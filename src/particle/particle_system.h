@@ -789,6 +789,17 @@ public:
     void rippleQueueDrop(float iu0, float iv0, float iu1, float iv1,
                          float radiusPx, float strength);
 
+    // #9888 水面事件队列 — 物理CS触水事件(浮叶涟漪/雹水花/陨石爆)经
+    // render()回读入队(GL owner线程), 主线程drain后injectDropAt注入DX水波场。
+    // WaterDrop = (图片u, 图片v(v=0顶), radiusPx, strength)
+    struct WaterDrop { float u, v, radius, strength; };
+    // 取走全部排队事件(交换清空); 任意线程可调(mutex保护)
+    void drainWaterDrops(std::vector<WaterDrop>& out) {
+        std::lock_guard<std::mutex> lk(waterDropMtx_);
+        out.swap(pendingWaterDrops_);
+        pendingWaterDrops_.clear();
+    }
+
     // 全局环境光颜色(图片平均色) + 环境光系数
     void setEnvAmbient(float r, float g, float b) { envAmbientR_ = r; envAmbientG_ = g; envAmbientB_ = b; }
     void setEnvAmbientCoef(float c) { envAmbientCoef_ = c; }
@@ -939,6 +950,9 @@ private:
     float oceanAlignA_[4] = {0, 0, 0, 0};  // 海洋3D对齐 (#9888) 见 setOceanAlign
     float oceanAlignB_[4] = {0, 0, 1, 0};
     float oceanAlignC_[4] = {0, 0, 0.5f, 0.5f};
+    // #9888 水面事件队列 (GL owner线程render()写 / 主线程drain读)
+    std::mutex waterDropMtx_;
+    std::vector<WaterDrop> pendingWaterDrops_;
 
     // === #2073/#9361: 鱼群取景与生物网格域 ===
     // 内置鱼群(type=Fish槽)且发射位置=全图(0)/全屏(5)在场 → 生物网格

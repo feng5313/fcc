@@ -34,7 +34,49 @@ uniform vec2  uWorldScreen;
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 屏幕判定域, y上
 // 海洋3D对齐开关 (#2100): x>0.5=海洋水体模式 — 水面=图内mask域(3D几何),
 // 图外=岸(waterAt3Scr消费); CPU worker帧setOceanAlign同源上传。
+// w=粒子相机距离px(cPx=2·displayH, vs_particle_mesh cameraDist同源) —
+// 水面投影线/pxPerM换算消费 (#9888)。
 uniform vec4  uOceanAlignA;
+// #9888 水面交互物理: x=horizonV(图片v), y=fovV(rad), z=aspect, w=波高m
+uniform vec4  uOceanAlignB;
+// #9888 粒子域px→图片UV仿射: iuv = pos.xy·C.xy + C.zw (与VS同源)
+uniform vec4  uOceanAlignC;
+// #9888 GL水波sim高度场(TEXTURE9, R=height; 域=全FBO[0,1]² v向上)
+uniform sampler2D uRippleHFPhy;
+uniform float uRippleHFOn;
+// #9888 水面事件队列 (binding=16): 粒子触水→(iuv.xy, radiusPx, strength)
+// CPU帧首清零count, 物理CS原子append, render()回读→主线程injectDropAt
+layout(std430, binding = 16) coherent buffer WaterEvents {
+    uint weCount; uint wePad[3]; vec4 weEv[64];
+};
+void waterEvent(vec2 iuv, float radiusPx, float strength) {
+    uint ei = atomicAdd(weCount, 1u);
+    if (ei < 64u) weEv[ei] = vec4(iuv, radiusPx, strength);
+}
+// 粒子(RT居中px+y上, z深度px) → 3D水面(y=0平面)在当前深度的屏幕投影线。
+// 对齐链与天空/海洋同源: pitch=(horizonV-iuv.y)·fovV, d_m=k·(cPx-z),
+// 水面 pitch_c=asin(-camH/d_m) → yPx=(0.5-v_c)·H_rt。
+// 返回(yPx, pitchC, dM): yPx=水线RT居中y上; pitchC=该处射线俯仰(rad<0);
+// dM=相机到水面点距离m(浮体bob幅度px/m换算用)。
+vec3 oceanSurfPx(vec2 posXY, float zPx) {
+    float cPx  = max(uOceanAlignA.w, 1.0);
+    float viewZ = max(cPx - zPx, cPx * 0.08);
+    float dM   = max(uOceanAlignA.z * viewZ, 1e-3);
+    float s    = clamp(-uOceanAlignA.y / dM, -0.9995, 0.9995);
+    float pc   = asin(s);
+    float vC   = uOceanAlignB.x - pc / max(uOceanAlignB.y, 1e-4);
+    return vec3((0.5 - vC) * uCollision2.x, pc, dM);
+}
+// 水上运动域最小离水高度m (#9888 风主令: 空中实体永远在3D水面以上;
+// 与 vs oceanTypeHeight 同值)
+float oceanMinHtM(uint t) {
+    if (t == 5u)  return 6.0;    // 飞鸟
+    if (t == 16u) return 1.5;    // 昆虫
+    if (t == 10u) return 2.0;    // 火焰
+    if (t == 11u) return 6.0;    // 云雾
+    if (t == 12u) return 5.0;    // 烟雾
+    return 0.0;
+}
 // 水波透视T(0~1, 全局) — 生产权威链: Ripple emitter vfxE →
 // main_dx11 rp.perspective → dx11ripples → getWindParams → setRippleWindParams
 // → ripplePersp_(与mesh VS鱼折射/透视渲染uRippleB.x同源); CPU随

@@ -515,6 +515,8 @@ struct ParticleSystem::GPUResources {
     // 生物粒子空间网格 SSBO (binding=15): 64³格×4槽(ids+info各uvec4, 8MB)
     // + bioOwner[maxParticles]槽位归属表(4MB@1M)。鱼行为域6专用; killAll整块清零。
     GLuint bioGridSSBO = 0;
+    // 水面事件SSBO (binding=16, #9888): 粒子触水→(iuv,rad,str)→DX水波注入
+    GLuint waterEventsSSBO = 0;
     // Lua出生staging SSBO (binding=17): [0]=count + 2048项×20f;
     // CPU批量SubData后单dispatch消费
     GLuint luaSpawnSSBO = 0;
@@ -758,6 +760,13 @@ std::vector<uint32_t> counters(506, 0); // 506=头鱼槽414(46物种×9zone)+余
     uint32_t initAliveRead[4] = {};
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAliveRead), initAliveRead, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // 水面事件SSBO (binding=16, #9888): [0]=count+pad, [4..]=64×vec4(iuv.xy,radPx,str)
+    // 物理CS触水事件原子append; render()与compact计数同点回读→主线程injectDropAt
+    glGenBuffers(1, &gpu_->waterEventsSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->waterEventsSSBO);
+    uint32_t initWE[4] = {};   // 16B头(count+pad3)清零, 事件体无需初始化
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 16 + 64 * 16, initWE, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 渲染着色器 ----
     // renderProgram(279KB bin)懒加载 — billboard pass仅
@@ -831,6 +840,7 @@ void ParticleSystem::shutdown() {
         if (gpu_->counterAliveSSBO) glDeleteBuffers(1, &gpu_->counterAliveSSBO);
         if (gpu_->counterReadSSBO) glDeleteBuffers(1, &gpu_->counterReadSSBO);
         if (gpu_->counterAliveReadSSBO) glDeleteBuffers(1, &gpu_->counterAliveReadSSBO);
+        if (gpu_->waterEventsSSBO) glDeleteBuffers(1, &gpu_->waterEventsSSBO);
         if (gpu_->compactFence && myDeleteSync) { myDeleteSync(gpu_->compactFence); gpu_->compactFence = nullptr; }
         if (gpu_->warmFence && myDeleteSync) { myDeleteSync(gpu_->warmFence); gpu_->warmFence = nullptr; }
         if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
@@ -2685,11 +2695,39 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // 水面线框mask → CS (鱼群活动域限制, TEXTURE7; 鱼群出生rejection在emit端)
         bindWaterMaskUniforms(gpu_->physicsProgram, 7);
 
-        // 海洋3D对齐开关 → 物理CS (#2100: waterAt3Scr图外=岸判定消费)
+        // 海洋3D对齐 → 物理CS (#2100: waterAt3Scr图外=岸; #9888: 水面交互物理)
+        // A=(enable,camH,k,cPx相机距离px); B=(horizonV,fovV,aspect,波高m);
+        // C=粒子域px→图片UV仿射(与VS同源) — oceanSurfPx水面投影线消费
         {
             GLint oaLocP = myGetUniformLocation(gpu_->physicsProgram,
                                                 "uOceanAlignA");
             if (oaLocP >= 0) myUniform4fv(oaLocP, 1, oceanAlignA_);
+            GLint oaLocB = myGetUniformLocation(gpu_->physicsProgram,
+                                                "uOceanAlignB");
+            if (oaLocB >= 0) myUniform4fv(oaLocB, 1, oceanAlignB_);
+            GLint oaLocC = myGetUniformLocation(gpu_->physicsProgram,
+                                                "uOceanAlignC");
+            if (oaLocC >= 0) myUniform4fv(oaLocC, 1, oceanAlignC_);
+        }
+        // #9888 水面事件SSBO (binding=16): 帧首清零count(物理CS原子append,
+        // render()回读); 浮叶随波起伏采样GL水波高度场(TEXTURE9, R=height)
+        if (gpu_->waterEventsSSBO) {
+            const uint32_t weZero[4] = {};
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->waterEventsSSBO);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(weZero), weZero);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 16, gpu_->waterEventsSSBO);
+        }
+        {
+            const bool rActPhy = rippleSimReady_ && queryRippleActive();
+            glActiveTexture(GL_TEXTURE0 + 9);
+            if (rActPhy) glBindTexture(GL_TEXTURE_2D, rippleTex_[rippleRead_]);
+            else glBindTexture(GL_TEXTURE_2D, 0);
+            GLint hfLoc = myGetUniformLocation(gpu_->physicsProgram, "uRippleHFPhy");
+            if (hfLoc >= 0) myUniform1i(hfLoc, 9);
+            GLint hfoLoc = myGetUniformLocation(gpu_->physicsProgram, "uRippleHFOn");
+            if (hfoLoc >= 0) myUniform1f(hfoLoc, rActPhy ? 1.0f : 0.0f);
+            glActiveTexture(GL_TEXTURE0);
         }
 
         // per-type 像素碰撞标志 (替代全局 uCollision2.w)
@@ -5175,6 +5213,26 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
             lastFishAlive_ = (curAlive[3] <= (uint32_t)maxParticles_) ? (int)curAlive[3] : 0;
         }
+        // #9888 水面事件回读 (与compact计数同点=共享同一GPU排空等待, 零新增
+        // 同步点): 物理CS本帧append的触水事件(浮叶/雹/陨) → 队列 →
+        // 主线程drainWaterDrops→dx11ripples::injectDropAt注入DX水波场
+        if (gpu_->waterEventsSSBO) {
+            uint32_t weHdr[4] = {};
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->waterEventsSSBO);
+            if (myGetBufferSubData)
+                myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(weHdr), weHdr);
+            uint32_t nEv = weHdr[0];
+            if (nEv > 64) nEv = 64;
+            if (nEv > 0 && myGetBufferSubData) {
+                float ev[64 * 4];
+                myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 16, sizeof(ev), ev);
+                std::lock_guard<std::mutex> lk(waterDropMtx_);
+                for (uint32_t e = 0; e < nEv; e++)
+                    pendingWaterDrops_.push_back(
+                        {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3]});
+            }
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
         // 每60帧打印活数趋势 (env FCC_PARTDBG=1启用)
         static int s_partDbgAge = 0; static bool s_partDbgInit = false; static bool s_partDbgOn = false;
         if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
@@ -6196,6 +6254,11 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out, int typeFilter,
     out.push_back(imgRectFbo_[3] > 1.0f ? imgRectFbo_[3] : 0.0f);
     out.push_back(waterSpanTop_);   // env块19..20: 水域v区间
     out.push_back(waterSpanBot_);
+    // env块21..32: 海洋3D对齐参数 (#9888 — CPU侧复算期望水线验证用)
+    // A=(enable,camH,k,cPx) B=(horizonV,fovV,aspect,waveH) C=RT→图片UV仿射
+    for (int i = 0; i < 4; i++) out.push_back(oceanAlignA_[i]);
+    for (int i = 0; i < 4; i++) out.push_back(oceanAlignB_[i]);
+    for (int i = 0; i < 4; i++) out.push_back(oceanAlignC_[i]);
     // Fish emitter块: [nEm] + 每emitter 11f(idx,mode,px,py,pz,sx,sy,sz,view,rate,vfxE,waterFish→12f)
     // 过滤门与uploadEmitterData waterFish判定同源(behaviorOf==6含动态
     // 鱼类型) — 动态鱼发射器位姿/水面鱼标志可dump验证。

@@ -16,9 +16,12 @@
     float aeroTorqueRoll = 0.0;
     float aeroTorqueYaw = 0.0;
     // 贴地后禁止翻滚扭矩 (避免雪花等落地仍滚)
-    bool grounded = (pos.y <= uGround.x + 0.75);
+    // 浮态叶/纸(#9888水面): extra2.x=1=c2置浮态标记 — 同禁翻滚扭矩
+    // (c2每帧展平pitch+零速, 扭矩每帧重加会压过展平收敛=持续翻滚)
+    bool floatingW = (type <= 3u && p.extra2.x > 0.5);
+    bool grounded = (pos.y <= uGround.x + 0.75) || floatingW;
 
-    if(type<=1u) {
+    if(type<=1u && !floatingW) {
         // === 叶子/花瓣: 翻滚(tumbling) + 随机突变 ===
         float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
         if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
@@ -42,13 +45,13 @@
                           + gustImpulse * 8.0;
             aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.4, pos.x*0.01)) * 12.0;
         }
-    } else if(type==2u) {
+    } else if(type==2u && !floatingW) {
         // 蒲公英: 极轻, 缓慢摇摆 + 阵风
         aeroTorquePitch = pitchNoise * turbFactor * 15.0 + sin(time*1.5+seed*5.0)*10.0
                         + gustImpulse * 12.0;
         aeroTorqueYaw = sin(time + seed*15.0) * 10.0 + gustImpulse * 8.0;
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
-    } else if(type==3u) {
+    } else if(type==3u && !floatingW) {
         // 纸片: 翻滚最明显 + 随机突变
         // per-variant倍率(variantParams, Lua可改):
         //   flutterMul×颤动频率 / tumbleMul×翻滚扭矩(整块) / yawSpin=追加自旋扭矩

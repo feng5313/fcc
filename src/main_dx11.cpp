@@ -6743,6 +6743,26 @@ int main(int argc, char **argv) {
         dx11ripples::setRenderSuppressed(
             weather::params().oceanEnabled &&
             fxcurvemask::active(fxcurvemask::Slot::Ripple));
+        // #9888 粒子触水事件注入DX水波场: 浮叶涟漪/雹水花/陨石爆波纹
+        // (GL owner线程render()回读入队 → 此处主线程消费, injectDropAt
+        // 非线程安全必须主线程; 海洋分层关闭时物理CS不产生事件)
+        if (s_oceanSplit && particles::g_particleSystem) {
+          static std::vector<particles::ParticleSystem::WaterDrop> s_wdrops;
+          s_wdrops.clear();
+          particles::g_particleSystem->drainWaterDrops(s_wdrops);
+          for (const auto& wd : s_wdrops)
+            dx11ripples::injectDropAt(wd.u, wd.v, wd.radius, wd.strength);
+          if (!s_wdrops.empty()) {
+            static int s_weN = 0;
+            s_weN += (int)s_wdrops.size();
+            if (logDebugEnabled() && (s_weN % 32) < (int)s_wdrops.size()) {
+              static int s_wePr = 0;
+              dbgPrint("[waterEvents#9888] 累计注入%d (+%zu 本帧)\n",
+                       s_weN, s_wdrops.size());
+              (void)s_wePr;
+            }
+          }
+        }
         dx11ripples::frame(mx, my, inside, down, rp);
       }
 
@@ -6772,6 +6792,7 @@ int main(int argc, char **argv) {
             oa[0] = 1.0f;
             oa[1] = wp.camHeight;
             oa[2] = wp.camHeight / (cPx * 0.86f * (-sinWm));   // k m/px
+            oa[3] = cPx;   // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
             oa[4] = wst.horizonV;
             oa[5] = fovV;
             oa[6] = aspect;

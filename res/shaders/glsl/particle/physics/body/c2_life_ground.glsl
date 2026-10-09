@@ -59,21 +59,64 @@
     // 雨配套假水花: 非水面区域 FS 绘制; 水面 mask 内避让 (DX 真水波), 可同屏共存
     // mesh 雨丝碰地即灭, 避免错误 mesh 相位
     float groundY = uGround.x;
+    // === #9888 海洋3D水面地板 ===
+    // 海洋模式+水mask内: 有效地板从屏幕底抬升到3D水面(y=0平面)在粒子当前
+    // 深度的投影线(oceanSurfPx 与天空/海洋相机同源)。类型按特性交互:
+    // 叶/瓣/蒲/纸=落水波纹+随波漂浮+展平, 雪=落水消失, 冰雹=消失+水花+波纹,
+    // 陨石=水面爆裂+大波纹, 火星/水花回落=熄灭, 鸟/虫/火/云/烟=顶回水上
+    // (oceanMinHtM最小离水高度, 3D一致px换算), 雨=碰线即灭。
+    // 陆地路径(overWater=false) floorY≡groundY, 行为与旧版严格一致。
+    float floorY = groundY;
+    float floorYW = -1e9;      // 原始水线(未加离水margin)
+    bool overWater = false;
+    float surfPitchC = 0.0;    // 水线处射线俯仰(rad<0)
+    float surfDM = 1.0;        // 相机→水面点距离m
+    if(uOceanAlignA.x > 0.5 && type != 6u){
+        float wAt = waterAt3Scr(pos.xy);      // 海洋模式图外=岸
+        if(wAt > 0.5){
+            vec3 spC = oceanSurfPx(pos.xy, pos.z);
+            if(spC.x > groundY){              // 水线在屏底上方才成为地板
+                overWater = true;
+                floorYW = spC.x;
+                surfPitchC = spC.y;
+                surfDM = spC.z;
+                float mHtM = oceanMinHtM(type);
+                if(mHtM > 0.0){
+                    float pxPerM = uCollision2.x
+                                 / max(cos(surfPitchC) * surfDM * uOceanAlignB.y, 1e-3);
+                    floorY = max(groundY, floorYW + mHtM * pxPerM);
+                } else {
+                    floorY = floorYW;
+                }
+            }
+        }
+    }
+    // 烟花碎片落水熄灭 (#9888): 自管物理块在c2后运行, 此处先判水线
+    if(type == 13u && overWater && pos.y < floorYW) life = 0.0;
+    // 闪电体积整体保持水上 (#9888): 螺栓quad体积底=中心-size·sS·0.45
+    if(type == 9u && overWater){
+        float boltBot = size * screenScale * 0.45;
+        if(pos.y - boltBot < floorYW) pos.y = floorYW + boltBot;
+    }
     // 烟花自管物理/寿命, 禁地面阻尼毁掉 rollVel(gravity)/pitchVel(decay)
     // 鱼群(t6)禁地面交互 — 域边界由游泳块管理(固定位置水下域)
     if(type!=13u && type!=6u){
     if(type==7u){
-        if(pos.y < groundY){
-            pos.y = groundY;
+        if(pos.y < floorY){
+            pos.y = floorY;
             life = 0.0;
             p.extra.w = 0.0;
             vel = vec3(0.0);
         }
-    } else if(pos.y < groundY) {
-        pos.y = groundY;
+    } else if(pos.y < floorY) {
         // 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+        // 陨石爆裂(陆地/水面同链): 水面在波线上爆+大波纹, 陆地在屏底爆
         if(type==8u && hvG >= 6u){
+            pos.y = floorY;
+            if(overWater)
+                waterEvent(pos.xy * uOceanAlignC.xy + uOceanAlignC.zw,
+                           max(18.0, size * 0.8) * screenScale, 0.13);
             // === 陨石落地爆炸 (四种爆炸方式完全不同) ===
             // 6陨铁=金属碎裂: 少量大碎片弹跳 + 白黄火花高速迸射
             // 7熔岩核=岩浆喷溅: 中速熔岩滴高抛 + 长燃残渣
@@ -140,7 +183,95 @@
             }
             life = 0.0;          // 走统一死亡回收
             vel = vec3(0.0);
-        } else if(type==3u) {
+        } else if(overWater){
+            // === #9888 水面交互 (类型特性分流) ===
+            if(type <= 3u){
+                // 落叶/花瓣/蒲公英/纸片: 落水涟漪 + 随波漂浮 + 展平 + 租约内浸没消亡
+                bool firstW = (p.extra2.x < 0.5);
+                if(firstW){
+                    p.extra2.x = 1.0;      // 浮态标记(c1停翻滚扭矩)
+                    waterEvent(pos.xy * uOceanAlignC.xy + uOceanAlignC.zw,
+                               max(6.0, 8.0 + size * 0.10) * screenScale, 0.045);
+                    life = min(life, 7.0 + seedB * 9.0);  // 漂浮租约(无限寿命也消亡=防水面积累)
+                }
+                // 随波起伏: 解析涌浪(幅度∝pxPerM·波高, 全GPU无FFT场近似) + GL交互波场
+                float pxPerM = uCollision2.x
+                             / max(cos(surfPitchC) * surfDM * uOceanAlignB.y, 1e-3);
+                float ampPx = uOceanAlignB.w * 0.33 * pxPerM;
+                float bob = (sin(time * 1.15 + pos.x * 0.011 + seed * 6.28) * 0.62
+                           + sin(time * 1.90 + pos.x * 0.006 - seed * 4.19) * 0.38) * ampPx;
+                if(uRippleHFOn > 0.5){
+                    vec2 hfUV = (pos.xy + vec2(uCollision.w, uCollision2.x) * 0.5)
+                              / vec2(uCollision.w, uCollision2.x);
+                    bob += textureLod(uRippleHFPhy, clamp(hfUV, 0.001, 0.999), 0.0).r
+                         * min(ampPx * 0.9, 10.0 * screenScale);
+                }
+                // 末期浸没下沉(最后3s最多6px, 淡出即沉没观感)
+                float sink = (1.0 - clamp(life * 0.333, 0.0, 1.0)) * 6.0 * screenScale;
+                pos.y = floorYW + bob - sink;
+                vel.y = 0.0;
+                // 水面漂移: 面板风弱分量 + 轨道摆动
+                vel.x = emWindBase.x * 0.12 + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
+                vel.z = 0.0;
+                // 展平: pitch→±(π/2-|pitchC|)=平贴波面的透视压缩(任意距离恒符);
+                // 取最近路径防跳变; 慢速收敛=自然展平过程
+                float flatA = 1.5707963 - abs(surfPitchC);
+                float tgt = (abs(pitch - flatA) <= abs(pitch + flatA)) ? flatA : -flatA;
+                pitch += (tgt - pitch) * min(1.0, 5.0 * dt);
+                pitchVel = 0.0;
+                rollVel *= 0.5; yawVel *= 0.5;
+                roll += yawVel * dt * 0.3;    // 残余慢速水面旋转(自然)
+            } else if(type == 8u && hvG <= 3u){
+                // 雪: 落水消失 (风主令: 消失即可, 雨涟漪由DX雨drop负责)
+                life = 0.0;
+                vel = vec3(0.0);
+            } else if(type == 8u && hvG <= 5u){
+                // 冰雹: 落水消失 + 水花子粒子(锥形上抛) + 波纹 (风主令)
+                pos.y = floorYW;
+                life = 0.0;
+                vel = vec3(0.0);
+                waterEvent(pos.xy * uOceanAlignC.xy + uOceanAlignC.zw,
+                           max(10.0, 12.0 + size * 0.4) * screenScale, 0.10);
+                for(int m = 0; m < 3; m++){
+                    uint ciH;
+                    if(!fwAllocChild(ciH)) break;
+                    float rH1 = fract(sin((float(idx) + float(m) * 19.7) * 91.17) * 43758.5453);
+                    float rH2 = fract(sin((float(idx) + float(m) * 7.31) * 23.71) * 87654.321);
+                    float angH = rH1 * 6.2831853;
+                    float spdH = mix(90.0, 210.0, rH2);   // px/s (cs_emit同单位域)
+                    float lifeH = mix(0.30, 0.50, rH2);
+                    Particle mp;
+                    mp.posSize = vec4(pos.x + cos(angH) * 3.0,
+                                      pos.y + 2.0,
+                                      pos.z + sin(angH) * 3.0,
+                                      mix(14.0, 24.0, rH1));  // 小水花冠(≤cap26)
+                    mp.velLife = vec4(cos(angH) * spdH * 0.35, spdH,
+                                      sin(angH) * spdH * 0.20, lifeH);
+                    mp.rotation = vec4(0.0, 0.0, lifeH, 0.0);
+                    // angVel: (pitchVel, seed, shapeParam, iyv) — seed随机化防同相
+                    mp.angVel = vec4(0.0, rH2 * 1000.0, 0.0, 0.0);
+                    mp.typeColor = vec4(14.0, -1.0, -1.0, 0.85);  // 独立水花(无贴图域)
+                    mp.extra = vec4(0.85, 0.0, 0.0, 1.0);  // w=1水花相位标记, z=0不占配额
+                    mp.extra2 = vec4(0.0); mp.extra3 = vec4(0.0);
+                    particles[ciH] = mp;
+                }
+            } else if(type == 4u || type == 14u){
+                // 火星落水熄灭 / 水花子粒子回落入水 (#9888 空中实体恒水上)
+                life = 0.0;
+                vel = vec3(0.0);
+            } else if(type == 15u) {
+                // 独立水波环: 保持发射 Y(贴波面), 仅阻尼水平扩散
+                vel.y = 0.0;
+                vel.xz *= max(0.0, 1.0 - 4.0*dt);
+                vel = vec3(0.0);
+            } else {
+                // 鸟/虫/火/云/烟(地板含离水margin): 顶回水面之上 + 上反弹
+                pos.y = floorY;
+                if(vel.y < 0.0) vel.y = -vel.y * 0.3 + 40.0 * screenScale;
+            }
+        } else {
+        pos.y = groundY;
+        if(type==3u) {
             // === 纸片柔着陆 ===
             // 纸片不走通用弹跳分支(groundBounce=max(typeBounce,uGround.y),
             // uGround.y默认0.3恒>0 → 纸落地弹跳违背轻纸物理)。纸落地=
@@ -177,5 +308,6 @@
             }
             life -= dt * 2.5;
         }
+    }
     }
     } // type!=13u ground
