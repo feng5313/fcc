@@ -14,6 +14,10 @@ struct FccConfig {
     // CPU 选核 (fcc.json "display.cpu_affinity")："48-63,70" 等 LP 规格；空/"all"=不限制。
     // 与钉核计算池共存时把 fcc 线程钉到空闲核；--cpu-affinity 命令行覆盖。
     std::string cpuAffinity;
+    // CUDA 可见设备 (fcc.json "display.cuda_visible_devices")："1" / "0,1" 等；空=不限制。
+    // 非空时在 mpv 硬解/DLSS 等任何 CUDA 上下文创建前导出为 CUDA_VISIBLE_DEVICES，
+    // 把 fcc 进程的 CUDA 工作固定到指定卡（如与推理计算服务共卡时避开 GPU0）；--cuda-visible-devices 覆盖。
+    std::string cudaVisibleDevices;
     float fitMargin = 0.1f;  // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
 
     // 缩放
