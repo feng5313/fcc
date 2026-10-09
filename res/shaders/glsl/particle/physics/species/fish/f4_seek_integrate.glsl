@@ -44,15 +44,13 @@
                 vec2 rHSu; vec2 lSu = maskLocal19(scrSu, rHSu);
                 float dESu = min(rHSu.x - abs(lSu.x), rHSu.y - abs(lSu.y));
                 bool edgeSu = dESu < 14.0 && waterAt3Scr(scrSu) > 0.25; // 贴边+非深陆
-                // 海洋模式kill值=waterAt3Scr(图外=岸0): waterMaskAt对图外UV钳制
-                // 采边缘texel=水 → 图外鱼不死(实测24~28条y<-352隐形滞留, 图底
-                // 水域看着空=驱离赶不到根因); 非海洋保持waterMaskAt零回归
-                float killM = (uOceanAlignA.x > 0.5) ? waterAt3Scr(scrSu)
-                                                    : waterMaskAt(scrSu);
                 // 淡出速率20×dt(0.15s衰完) — 视觉"游出即消失"(1秒级视觉
-                // 延迟主体=淡出动画时长)。
+                // 延迟主体=淡出动画时长)。kill值=waterMaskAt(图外UV钳制采
+                // 边缘texel): 斜视驱离冲出图底的鱼贴边=水不kill, 由回水块
+                // 拉回(#9951曾改waterAt3Scr图外=岸即杀 — 屏y≠plane y误诊,
+                // 实际鱼从未图外滞留, 即杀让冲出图底的鱼消失而非游回=有害)。
                 if(uWaterMaskActive > 0.5 && !schoolShow && !edgeSu
-                   && killM < 0.5){
+                   && waterMaskAt(scrSu) < 0.5){
                     life *= max(0.0, 1.0 - 20.0 * dt);
                     vel *= 0.85;   // 淡出期快速减速
                 }

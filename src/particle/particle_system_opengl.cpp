@@ -1555,6 +1555,48 @@ void ParticleSystem::computeFishDomain() {
         // z域改为水下深度带[8%·hz, hz](近水面8%留波峰穿越裕量)
         const float hz = std::min(screenW_, screenH_) * 0.50f;
         mn[2] = std::max(mn[2], hz * 0.08f); mx[2] = std::min(mx[2], hz);
+        // === #9951 海洋斜视域扩展 — 深度带上移补偿 ===
+        // 鱼屏位=py·ce+pz·|se|(b3视补偿链同源, 锚90°): 深度带z>0把鱼整体
+        // 推上屏(最多|se|·zMax≈207px@tV0.2) — 对称±0.56·RT域(Δ=0俯视
+        // 设计)在斜视下图底水带几何不可达: 可达屏y下限≈ce·(-hy)+|se|·zMin
+        // ≈-275, 图底带[-352,-275]永远无鱼(风主: 鼠标驱离完全无法把鱼赶
+        // 到图底海洋)。按倾斜水面鱼发射器扩y域: 覆盖可见水域屏y
+        // [水顶线, 图底]×全深度带[zMin,zMax]的投影盒。
+        float yLoE = 0.0f, yHiE = 0.0f;
+        bool yExt = false;
+        const float hhY = screenH_ * 0.5f;
+        const float margY = hhY * 0.12f;   // 与0.56(=1.12×hh)出界裕量同源
+        const float scrTopY = (waterMaskActive_ && waterMaskRes_ >= 8)
+                            ? (0.5f - waterSpanTop_) * screenH_ : hhY;
+        for (const auto& em : emitters_) {
+            if (em.type != (int)ParticleType::Fish) continue;
+            if (em.closeupStatic > 0.5f) continue;   // 特写展台静态, 域无关
+            const float wf = computeEmitterWaterFish(em.posX, em.posY,
+                                                     em.sizeX, em.sizeY);
+            if (wf < 0.5f) continue;
+            float tV = std::clamp(em.viewAngle, 0.0f, 1.0f);
+            if (std::fabs(tV - 0.5f) < 0.001f) tV = 0.0f; // 未动滑条=俯视(同b3)
+            const float angV = (tV < 0.5f)
+                ? (1.5708f * (1.0f - tV * 2.0f))
+                : (-1.5708f * ((tV - 0.5f) * 2.0f));
+            const float dVc = angV - 1.5708f;          // 鱼=环绕相机(b3同源)
+            const float aSe = std::fabs(std::sinf(dVc));
+            if (aSe < 1e-4f) continue;                 // 无倾斜: 旧域已覆盖
+            const float aCe = std::max(std::fabs(std::cosf(dVc)), 0.15f);
+            // 屏y=py·ce−pz·se(se<0) → py=(屏y−pz·|se|)/ce
+            float loE = (-hhY - margY - aSe * mx[2]) / aCe;
+            float hiE = (scrTopY + margY - aSe * mn[2]) / aCe;
+            // 近侧视(ce→0)域爆炸防御: |py|≤2.2·hh(0.15钳=shader vCeC同源)
+            loE = std::max(loE, -2.2f * hhY);
+            hiE = std::min(hiE, 2.2f * hhY);
+            if (!yExt || loE < yLoE) yLoE = loE;
+            if (!yExt || hiE > yHiE) yHiE = hiE;
+            yExt = true;
+        }
+        if (yExt) {
+            mn[1] = std::min(mn[1], yLoE);   // 下探扩出env界(图底水带可达)
+            mx[1] = std::min(mx[1], yHiE);   // 上界收到水顶线(省死格)
+        }
     }
     fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
     // #9361 维度
