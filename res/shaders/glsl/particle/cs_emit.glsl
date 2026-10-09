@@ -488,10 +488,23 @@ void main(){
                 float dMTL = -uOceanAlignA.y / sTL;
                 float zTL = clamp(uOceanAlignA.w - dMTL / max(uOceanAlignA.z, 1e-7),
                                   -uOceanAlignA.w * 0.50, uOceanAlignA.w * 0.62);
-                // 平面y(贴线) = c2落水钉线公式同源; 出生在线上方fallH
-                float yTL = (syL + zTL * seL) / ceCL;
-                float fallHL = (0.06 + rnd() * 0.14) * 2.0 * uFishMaskRect.w;
-                pos = vec3(txL, yTL + fallHL, zTL);
+                float yTL = (syL + zTL * seL) / ceCL;  // 落点平面y(贴线, c2钉线同源)
+                // #9955 出生3D空间反推 (风主令: 落地目标/风向/风速/质量/发射位置
+                // 参数五输入): 出生y=发射位置参数(上方sh盒采样, 顶部模式=图顶带)
+                // 不动; x/z=目标落点−飘落期间风漂移。
+                // 物理(与b2/b3/b4同源): 叶族mass<0.3钳制 → drag恒0.1,
+                // 姿态投影dragMulF∈[0.12,1](翻转平均~0.5) → 终端坠速
+                // vTerm=sqrt(g/dragK); 风稳态漂移=sqrt(风加速度/dragK),
+                // 风加速度=100·windFactor·windEnv.xy(面板风px/s²)。
+                float dragKL = 0.1 * mix(0.3, 0.7, rnd());   // 翻转姿态采样
+                float vTermL = sqrt(980.0 / dragKL);         // 终端坠速px/s
+                float tFallL = clamp((pos.y - yTL) / vTermL, 0.3, 30.0);
+                vec2 wAccL = e.windEnv.xy * (100.0 * max(e.extraParams.y, 0.0));
+                vec2 vDriftL = sign(wAccL) * sqrt(abs(wAccL) / dragKL);
+                pos.x = txL - vDriftL.x * tFallL;
+                pos.z = zTL - vDriftL.y * tFallL;
+                vel.xz *= 0.15;   // 反推=垂直飘落主导: 水平初速大幅衰减
+                                  // (初速z分量×tFall会把落点冲出目标带)
                 leafZT = zTL;
                 leafRT = true;
                 break;
@@ -1156,7 +1169,7 @@ void main(){
         }
         initLife = life;
     } else {
-        if(pt!=9u) vel.z += (rnd()-0.5)*sp*0.3;
+        if(pt!=9u && !leafRT) vel.z += (rnd()-0.5)*sp*0.3;
         if(pt==9u){ vel=vec3(0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
     }
     // 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
