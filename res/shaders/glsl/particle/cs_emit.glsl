@@ -463,9 +463,8 @@ void main(){
     if((pt==0u||pt==1u||pt==2u||pt==3u) && uOceanAlignA.x > 0.5
        && uWaterMaskActive > 0.5 && e.viewParams.w < 0.5){
         // 发射位置门: shape6=DiskXY固定位置(UI用户构图意图不改)。
-        // ⚠不能用extraParams.x — CPU仅对鸟/虫/鱼(行为域6)写emitPositionMode,
-        // 叶族该槽=rotationSpeed(≈3.x)非模式值(实测花瓣int(3.x+0.5)=3∉模式集
-        // →反推被静默跳过=只落中线根因)。
+        // ⚠extraParams.x对叶族=rotationSpeed(≈3.x)非模式值 — 模式经
+        // windEnv.w转发(CPU叶族分支写emitPositionMode), mode4在此补门
         if(uint(e.posShape.w) != 6u){
             // 叶mesh家族渲染角(与c2海洋块同源: 无鱼锚90°修正链)
             float tVL = clamp(e.viewParams.x, 0.0, 1.0);
@@ -489,19 +488,56 @@ void main(){
                 float zTL = clamp(uOceanAlignA.w - dMTL / max(uOceanAlignA.z, 1e-7),
                                   -uOceanAlignA.w * 0.50, uOceanAlignA.w * 0.62);
                 float yTL = (syL + zTL * seL) / ceCL;  // 落点平面y(贴线, c2钉线同源)
-                // #9955 出生3D空间反推 (风主令: 落地目标/风向/风速/质量/发射位置
-                // 参数五输入): 出生y=发射位置参数(上方sh盒采样, 顶部模式=图顶带)
-                // 不动; x/z=目标落点−飘落期间风漂移。
-                // 物理(与b2/b3/b4同源): 叶族mass<0.3钳制 → drag恒0.1,
-                // 姿态投影dragMulF∈[0.12,1](翻转平均~0.5) → 终端坠速
-                // vTerm=sqrt(g/dragK); 风稳态漂移=sqrt(风加速度/dragK),
-                // 风加速度=100·windFactor·windEnv.xy(面板风px/s²)。
+                // #9956 出生区域按发射位置模式 (风主令): 顶部=相机视野上方 /
+                // 逆风侧=视野外侧面且风吹入图 / 全图·底部=视野内盒采样(不低于
+                // 水线) / 全屏=屏幕上方外部。模式经windEnv.w转发(CPU对叶族写
+                // emitPositionMode; 旧盒几何推断对RPC/扩展emitters.add自建
+                // 发射器不可靠, 其盒不走applyEmitterPose可为任意几何):
+                // 0=全图 1=顶部 2=底部 3=逆风侧 5=全屏(FS系统)
                 float dragKL = 0.1 * mix(0.3, 0.7, rnd());   // 翻转姿态采样
                 float vTermL = sqrt(980.0 / dragKL);         // 终端坠速px/s
-                float tFallL = clamp((pos.y - yTL) / vTermL, 0.3, 30.0);
                 vec2 wAccL = e.windEnv.xy * (100.0 * max(e.extraParams.y, 0.0));
                 vec2 vDriftL = sign(wAccL) * sqrt(abs(wAccL) / dragKL);
-                pos.x = txL - vDriftL.x * tFallL;
+                uint modeL = uint(max(e.windEnv.w, 0.0) + 0.5);
+                if(modeL == 4u) continue;   // 固定位置: 用户构图意图, 不反推
+                                            // (半径≤0.5时shape=Box不触发外层
+                                            // shape6门控, 此处等价补门)
+                bool topL = (modeL == 1u || modeL == 5u);
+                bool sideL = (modeL == 3u);
+                if(topL){
+                    // 顶部/全屏: 相机视野上方外部带
+                    pos.y = uFishMaskRect.w + 14.0
+                          + rnd() * uFishMaskRect.w * 0.5;
+                }else if(sideL){
+                    // 逆风侧: y保留盒采样(侧面带), x由下方风吹入逻辑定
+                }else{
+                    // 全图/底部: 视野内盒采样, 钳不低于水线上方(防水下出生)
+                    pos.y = max(pos.y, yTL + 24.0);
+                }
+                float tFallL = clamp((pos.y - yTL) / vTermL, 0.3, 30.0);
+                if(sideL){
+                    // 逆风侧: 出生=风的来向侧图外(视野外), 漂移入图命中目标;
+                    // 出生深度封顶寿命内可达距离(防半路死图外), 风弱退化图内
+                    float wxL = (abs(vDriftL.x) > 0.5) ? sign(vDriftL.x)
+                              : (abs(e.windEnv.x) > 1e-4) ? sign(e.windEnv.x) : 0.0;
+                    float outW = uFishMaskRect.z + 30.0
+                               + rnd() * uFishMaskRect.z * 0.55;   // 图外带
+                    float tLife = max(e.lifeParams.x * 0.8, 0.5);   // 寿命约束
+                    float reachMax = abs(vDriftL.x) * tLife;        // 寿命内最大漂移
+                    float depth = min(outW, reachMax * 0.85);
+                    if(wxL != 0.0 && abs(vDriftL.x) > 1.0 && depth > 200.0){
+                        pos.x = -wxL * depth;                       // 逆风侧图外
+                        // 按需漂移时间反推出生高度(封顶寿命80%)
+                        float tNeed = clamp((abs(txL - pos.x)) / abs(vDriftL.x),
+                                            0.3, tLife);
+                        pos.y = yTL + tNeed * vTermL;
+                        tFallL = tNeed;
+                    }else{
+                        pos.x = txL - vDriftL.x * tFallL;           // 风弱: 图内保落点
+                    }
+                }else{
+                    pos.x = txL - vDriftL.x * tFallL;
+                }
                 pos.z = zTL - vDriftL.y * tFallL;
                 vel.xz *= 0.15;   // 反推=垂直飘落主导: 水平初速大幅衰减
                                   // (初速z分量×tFall会把落点冲出目标带)
@@ -510,6 +546,14 @@ void main(){
                 break;
             }
         }
+    }
+    // #9957 mode5全屏FS(无海洋对齐, 反推块被门控跳过): 叶族出生=屏幕上方
+    // 外部带(盒顶上方14~+25%盒高; FS盒=整屏满幅 → 屏顶上方) — 全屏粒子
+    // 从屏幕外上方飘入, 不在屏中间凭空出现
+    if((pt==0u||pt==1u||pt==2u||pt==3u) && !leafRT && uOceanAlignA.x <= 0.5
+       && uint(max(e.windEnv.w, 0.0) + 0.5) == 5u && e.viewParams.w < 0.5){
+        float shE = abs(e.sizeDir.y);
+        pos.y = shE * 0.5 + 14.0 + rnd() * shE * 0.25;
     }
     // 非反推路径: 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z分层错开防重叠
     // (帧内黄金比例序列铺满带宽, 帧间相位随机; 特写展台跳过保构图确定性)

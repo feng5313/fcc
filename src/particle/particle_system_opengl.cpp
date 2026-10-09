@@ -2062,14 +2062,27 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   鱼群(t6)   = 群游间距类型物理标定恒1.0(强制1.0防旧存档残留值隐形生效,
         //                CS消费已同步移除编队紧凑度)
         //   雪雹(t8) = vfxF 旋转翻滚倍率(恒1.0标定)
+        //   叶族(0-3) = emitPositionMode 转发 — cs_emit反推块读真实发射位置
+        //               模式(盒几何推断对RPC/扩展emitters.add自建发射器不可靠,
+        //               其盒不走applyEmitterPose可为任意几何)。昆虫星尘消费有
+        //               type==16门控/d3星尘分支, 叶族写入互不干扰; mode0=w=0与
+        //               现状pad一致零回归
         //   其他类型   = 星尘开关
         if (em.type == (int)ParticleType::Fish)
             g.windEnv[3] = 1.0f; // 编队紧凑度已标定恒1.0
         else if (em.type == (int)ParticleType::SnowHail)
             g.windEnv[3] = 1.0f; // 旋转翻滚已标定恒1.0,
                                  // 防旧存档vfxF残留值隐形生效(面板已无可调项)
-        else
-            g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // w=星尘开关 (昆虫per-emitter, CS读取)
+        else {
+            // 行为域判定(与shader uBehaviorAlias重映射同源: 内置=自身,
+            // 动态类型=注册behavior) — 叶族0-3含动态别名
+            int bevL = ParticleRegistry::instance().behaviorOf((int)em.type);
+            if ((int)ParticleType::Leaf <= bevL &&
+                bevL <= (int)ParticleType::Paper)
+                g.windEnv[3] = (float)em.emitPositionMode; // 叶族出生区域模式转发
+            else
+                g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // w=星尘开关 (昆虫per-emitter, CS读取)
+        }
 
         // per-emitter 光照/各向异性/法线+风系数 (昆虫多发射器不再互串)
         g.lightParams[0] = em.lightDirRoll;
