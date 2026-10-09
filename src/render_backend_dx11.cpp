@@ -2071,6 +2071,17 @@ int dx11PrecompileRenderShaders() {
         {kOverlayPS(), "ps_5_0"},
         {render::kCursorVSSrc(), "vs_5_0"},
         {render::kCursorPSSrc(), "ps_5_0"},
+        // 照片编辑器懒编译集(#2126: 首次编辑才编译 → 安装期预编):
+        // 笔刷/调光调色/模糊/美颜 — 与 compileBrushShaders 等
+        // 运行期路径同源同 entry, FNV 键一致命中。
+        // (getter 定义在 namespace render 内, 本函数在其外 → 需限定)
+        {render::kBrushVSSrc(), "vs_5_0"},
+        {render::kBrushPSSrc(), "ps_5_0"},
+        {render::kAdjustVSSrc(), "vs_5_0"},
+        {render::kAdjustPSSrc(), "ps_5_0"},
+        {render::kBlurPSSrc(), "ps_5_0"},
+        {render::kBeautySmoothPSSrc(), "ps_5_0"},
+        {render::kBeautyAdjustPSSrc(), "ps_5_0"},
     };
     for (const auto& it : items) {
         ID3DBlob* blob = nullptr;

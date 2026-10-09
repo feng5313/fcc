@@ -105,6 +105,11 @@ public:
     // fcc_lua_busy (未消费任务数 + 执行标志)。无插件/无导出返回0。
     int luaBusy() const;
 
+    // lua 启动脚本(lua/+scripts.txt+extensions/localDirs 的 loadAutoScripts)
+    // 是否全部执行完成。gen-shader-cache 等它判定"所有扩展注入已提交"。
+    // 无插件/无导出(老dll)返回 true(等不到信号, 调用方超时兜底)。
+    bool luaBootDone() const;
+
     // ---- Runtime enable/disable (called by settings UI) ----
     void toggleMpv(bool enabled);
 

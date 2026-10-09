@@ -991,6 +991,7 @@ int precompileShaders() {
         {kVS(), "vs_5_0"},
         {kPSClouds(), "ps_5_0"},
         {kPSSky(), "ps_5_0"},
+        {kPSMean(), "ps_5_0"},   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
     };
     int ok = 0;
     for (const auto& it : items) {

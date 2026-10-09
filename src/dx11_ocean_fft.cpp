@@ -585,6 +585,31 @@ void shutdown() {
     }
 }
 
+// 安装期(--gen-shader-cache)预编译全部 7 个 CS 变体(#2126): 运行期
+// ensureShaders 懒编译首跑冷编译 → 宏前缀串与 compileEntry 严格同构
+// (同 FNV 键命中)。仅 D3DCompile+落盘, 不创建设备/CS 对象。
+int precompileShaders() {
+    const char* src = shaderMgr::getSource("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft");
+    if (!src) return 0;
+    static const char* const passes[] = {
+        "PASS_SPECTRUM", "PASS_MODULATE", "PASS_BUTTERFLY", "PASS_FFT",
+        "PASS_TRANSPOSE", "PASS_UNPACK", "PASS_EVOLVE",
+    };
+    int ok = 0;
+    for (const char* p : passes) {
+        char def[64];
+        snprintf(def, sizeof(def), "#define %s\n#define MAP_SIZE %d\n", p,
+                 kMapSize);
+        std::string full = def + std::string(src);
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(full.c_str(), "main", "cs_5_0", &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
+}
+
 } // namespace dx11oceanfft
 
 #endif

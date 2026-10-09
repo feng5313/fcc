@@ -4446,6 +4446,21 @@ int PluginHost::luaBusy() const {
     return 0;
 }
 
+bool PluginHost::luaBootDone() const {
+    // 无 lua 插件 / 老版 dll 无导出 → 视为完成(等不到信号, 由调用方
+    // 超时+luaBusy 兜底, 不永久阻塞 gen 流程)。
+    for (const auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_BOOT_DONE_FN)(void);
+            auto fn =
+                (LUA_BOOT_DONE_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_boot_done");
+            if (fn) return fn() != 0;
+            break;
+        }
+    }
+    return true;
+}
+
 void PluginHost::requestThumbnailPri(const char* path, int maxDim, int priority) {
     cb_request_thumbnail_pri(path, maxDim, priority);
 }

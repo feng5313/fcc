@@ -906,5 +906,30 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
     return true;
 }
 
+#ifdef FCC_USE_DX11
+// 安装期(--gen-shader-cache)预编译全部 8 个 CS(#2126): 轮廓功能首次使用
+// 才懒编译 → 首次照片编辑冷编译。仅 D3DCompile+磁盘缓存(内容寻址同键),
+// 不创建专用 D3D 设备。GL 参考后端无此函数(条件编译由宿主 gen 分支保证)。
+int precompileShaders() {
+    static const char* const rels[] = {
+        "hlsl/contour/cs_seed_init.hlsl",  "hlsl/contour/cs_wand_scan.hlsl",
+        "hlsl/contour/cs_flag_init.hlsl",  "hlsl/contour/cs_flag_scan.hlsl",
+        "hlsl/contour/cs_mask_float.hlsl", "hlsl/contour/cs_blur.hlsl",
+        "hlsl/contour/cs_mask_build.hlsl", "hlsl/contour/cs_edge_extract.hlsl",
+    };
+    int ok = 0;
+    for (const char* rel : rels) {
+        const char* src = shaderMgr::getSource(rel, "contour");
+        if (!src) continue;
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(src, "main", "cs_5_0", &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
+}
+#endif
+
 } // namespace contourGpu
 #endif // FCC_USE_DX11

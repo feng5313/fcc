@@ -33,4 +33,10 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba,
                    int W, int H, const Params &p,
                    std::vector<ImVec2> &outBoundary, float *snapRatio = nullptr);
 
+// 安装期(--gen-shader-cache)预编译 8 个 CS(仅 DX11 构建, 定义于
+// FCC_USE_DX11 下)。返回成功编译数(全 8)。不需要 D3D 设备。
+#ifdef FCC_USE_DX11
+int precompileShaders();
+#endif
+
 } // namespace contourGpu

@@ -451,8 +451,16 @@ static std::string utf8ToWide(const std::string& utf8, std::wstring& out) {
 
 static bool ensureDirRecursive(const std::string& utf8Dir) {
 #ifdef _WIN32
+    // #2126: 逐级创建 — 旧实现单级 CreateDirectoryW, 深层路径(如快照的
+    // <tmp>/glsl/particle)因中间目录不存在 ERROR_PATH_NOT_FOUND →
+    // snapshotLastGood 恒 "wrote 0/N", LKG 快照从未落盘。中间级失败
+    // (已存在等)忽略, 由末级调用统一判定。
     std::wstring w;
     if (!utf8ToWide(utf8Dir, w).empty()) return false;
+    for (size_t i = 1; i < w.size(); i++) {
+        if (w[i] == L'\\' || w[i] == L'/')
+            CreateDirectoryW(std::wstring(w, 0, i).c_str(), nullptr);
+    }
     if (CreateDirectoryW(w.c_str(), nullptr)) return true;
     return GetLastError() == ERROR_ALREADY_EXISTS;
 #else
@@ -1429,6 +1437,8 @@ int snapshotLastGood() {
 #ifdef _WIN32
     {
         std::wstring wBase, wTmp;
+        // 本文件局部 utf8ToWide 返回错误串, 空=转换成功; 两路径都转换成功
+        // 才原子改名(整集换入, 防混合集)。
         if (utf8ToWide(base, wBase).empty() && utf8ToWide(tmp, wTmp).empty()) {
             if (!MoveFileW(wTmp.c_str(), wBase.c_str())) {
                 dbgPrint("[shaderMgr] #1960 snapshotLastGood: rename failed err=%lu\n",

@@ -311,20 +311,20 @@ if errorlevel 1 (
 )
 exit /b 0
 :install_prewarm
-rem #1939: install-phase cache prewarm for the install dir - DX shader bin
-rem plus atlas/mesh/perlin caches. FCC_GEN_NOGL=1 skips GL program warming:
-rem the NV driver GLCache is machine-wide with a ~1GB cap; compiling the
-rem no-extension variant set here would evict the extension-inject variants
-rem warmed by the build-tree gen - measured as a 10s cold recompile on the
-rem next dev-tree run. The machine-wide warm cache comes from the build-tree
-rem gen only, install phase does zero GL compiles.
+rem #1939: install-phase cache prewarm for the install dir - full pass
+rem (DX shader bins + GL programs incl. injected variants + atlas/mesh/perlin).
+rem The installer EXE itself already runs --gen-shader-cache during /S install
+rem (installThread step 3); this second pass is the fallback/verifier when that
+rem run was interrupted (timeout/crash) - warm driver caches make it fast.
+rem FCC_GEN_NOGL was REMOVED (#2126): its machine-wide GLCache eviction
+rem rationale is obsolete since #2108 gave each exe dir its own
+rem .cache\glcache (4GB); skipping GL here left injected variants cold on
+rem machines where the in-installer gen timed out.
 rem Failure is tolerated per #1708 - runtime compiles on demand. Exit code 3
 rem GLSL errors are already gated FATAL by the build-tree gen.
 if not exist "%LOCALAPPDATA%\fcc\fcc.exe" goto :install_prewarm_done
 echo === Install-phase cache prewarm ===
-set "FCC_GEN_NOGL=1"
 "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
-set "FCC_GEN_NOGL="
 if errorlevel 1 (
     echo WARNING: install-phase gen failed - tolerated, runtime compiles on demand
     goto :install_prewarm_done

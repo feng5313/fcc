@@ -358,7 +358,15 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         if (hLog) CloseHandle(hLog);
         return -1;
     }
-    WaitForSingleObject(pi.hProcess, 300000);
+    // #2126: 900s(15min) — 冷驱动缓存的安装期gen要编译全部GL程序变体
+    // (含扩展注入版, 大shader单程序冷编译可达数十秒), 旧300s会把gen
+    // 中途遗弃(预热不完整=首跑冷编译)。超时必须终止子进程: 残留的gen
+    // 进程会与用户首跑抢NV驱动GPU初始化锁(互踢卡顿)。
+    if (WaitForSingleObject(pi.hProcess, 900000) == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 2);
+        WaitForSingleObject(pi.hProcess, 5000);
+        dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
+    }
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);

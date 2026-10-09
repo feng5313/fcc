@@ -27,6 +27,10 @@ struct CascadeInfo {
 };
 CascadeInfo cascadeInfo(int i);
 
+// 安装期(--gen-shader-cache)预编译 7 个 CS 变体(宏前缀与运行期同构)。
+// 返回成功编译数(全 7)。仅 D3DCompile+磁盘缓存, 不需要 D3D 设备。
+int precompileShaders();
+
 void shutdown();
 
 } // namespace dx11oceanfft

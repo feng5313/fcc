@@ -127,6 +127,11 @@ static std::atomic<uint64_t> g_nextTaskId{1};
 // 忙碌标志(#2103): worker 正执行 exec 任务时置位, 供 fcc_lua_busy 查询
 // (扩展加载在飞判定)。队列深度并入 fcc_lua_busy 返回值(入队未消费也计)。
 static std::atomic<bool> g_luaExecuting{false};
+// 启动脚本(lua/+scripts.txt+extensions/localDirs 的 loadAutoScripts)执行完
+// 成标志 — gen-shader-cache 用它等全部扩展脚本跑完(其 set_inject 注入才会
+// 被安装期编译), 任意脚本线程晚到不再漏掉。loadAutoScripts 在 worker 起点
+// 锁内执行(不占任务队列), fcc_lua_busy 看不到它 → 需要独立信号。
+static std::atomic<bool> g_bootScriptsDone{false};
 
 // Pending update/image events for worker thread to process
 static std::atomic<bool> g_needUpdateCallback{false};
@@ -4137,6 +4142,9 @@ static void workerThreadFunc() {
         luaL_dostring(g_L, kExtRpcLuaGlue);
         loadAutoScripts();
     }
+    // 启动脚本(含扩展包/localDirs)全部执行完毕 — gen-shader-cache 据此判定
+    // "所有扩展的注入已提交", 安装期才不会漏编晚到扩展的 shader 变体。
+    g_bootScriptsDone.store(true, std::memory_order_release);
     while (g_workThreadRunning.load()) {
         // --- Drain task queue ---
         std::vector<LuaTask> tasks;
@@ -4607,4 +4615,12 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_busy(void) {
     if (g_luaExecuting.load(std::memory_order_acquire)) return 1;
     std::lock_guard<std::mutex> lk(g_taskQueueMutex);
     return (int64_t)g_taskQueue.size();
+}
+
+// 启动脚本(lua/+scripts.txt+extensions/localDirs)是否已全部执行完成。
+// 返回 1=完成(或插件已停用), 0=仍在执行。供 gen-shader-cache 等待扩展
+// 脚本跑完再收尾注入版编译 — 任意线程调用, 非阻塞。
+extern "C" __declspec(dllexport) int64_t fcc_lua_boot_done(void) {
+    if (!g_workThreadRunning.load(std::memory_order_acquire)) return 1;
+    return g_bootScriptsDone.load(std::memory_order_acquire) ? 1 : 0;
 }

@@ -71,6 +71,8 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "dx11_ripples.h"
 #include "dx11_sky.h"
 #include "dx11_ocean.h"
+#include "dx11_ocean_fft.h"    // oceanfft precompileShaders (gen)
+#include "contour_fit_gpu.h"   // contourGpu precompileShaders (gen)
 #include "gpu_profiler.h"      // GPU timestamp query pass级剖析
 #include "weather_system.h"   // 动态天空/体积云/海洋 天气状态
 #include "dx11_sway.h"
@@ -1209,18 +1211,26 @@ static void fccRunPumpTick(double curTime) {
 // 首跑现场编译550KB级注入版shader+现场生成贴图 = 粒子特效延迟数秒
 // (实证: 旧安装目录gl缓存 physics×2/mesh×2 双hash条目)。
 //
-// 流程:
+// 流程(#2126 全量安装期编译):
 //   1. 注入snippet兜底预应用(<root>/particle/inject/*.glsl, 与运行时lua读同
 //      批文件提交同内容 → setLuaInject幂等; lua插件缺席环境仍预热注入版)
 //   2. 粒子owner路由=job队列: GL调用全部留在本线程(持GL ctx), lua worker
 //      线程的粒子rpc(rpcOnOwnerSync/set_mesh)投递至此由pump消费
+//   2b. settingsInit加载用户fcc.json — 扩展开关/本地扩展目录与运行期
+//      装载集一致(禁用包不编, localDirs的注入不漏)
 //   3. 加载插件(mpv显式关闭): lua auto-scripts在扫描线程同步执行 —
 //      papers.lua set_inject 先于粒子首编译; applyOnce因粒子未就绪转
 //      on_update重试
-//   4. initParticleUI+4帧+ensureRainShader: 注入版程序编译写gl缓存
-//   5. pump(≤20s): 每轮 drainJobs+plugins().update+flushPendingUploads,
-//      等lua登记落地(ParticleRegistry出现custom variants即papers已
-//      register_variant+set_pixels) → atlas CPU缓冲含lua像素
+//   4. initParticleUI(主)+initParticleSystemFS(FS, MEM去重共享) 双系统
+//      base编译; 注册"particles"组重建回调(main流程的注册点在gen早退
+//      之后, 不注册则解除注入抑制后 pollHotReload 恒空转 — 注入版
+//      安装期从未编译=首跑冷编译10s~71s的根因); 4帧+ensure懒加载集
+//   5. 静默收敛泵(≤200s): drainJobs+update+pollHotReload+flush, 收敛
+//      条件=lua启动脚本完成(fcc_lua_boot_done)+worker空闲+注入代数
+//      稳定3s — 覆盖全部扩展(含安装目录既有包)晚到的set_inject
+//   5a. 双系统全量warmup(physics懒加载+dispatch JIT入驱动GLCache)
+//   5b/5c/5d. 宽限排水+法线槽泵(并入pollHotReload)+终局收敛(晚到注入
+//      收尾编译) — 落盘前程序集=最终注入态
 //   6. 落盘 atlas/perlin/mesh cache(此时覆盖lua登记数据) + prune孤儿
 //
 // 返回: 0=成功 | 3=GLSL编译/链接错误(调用方应阻断) | 2=GL/粒子初始化失败
@@ -1263,14 +1273,14 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
   glShaderCache::init();
   do {
     // ---- 0. FCC_GEN_NOGL=1 → 跳过GL程序预热(仅生成atlas/mesh/perlin
-    //      本地cache + lua数据) — NV驱动GLCache为机器级共享盘缓存(~1GB上限),
-    //      安装期gen(无扩展布局)编译no-inject变体集会驱逐build树gen已暖的
-    //      扩展注入变体(下次dev树运行10s冷编译);
-    //      安装期由build树gen的机器级暖缓存兜底, 本地GL预热纯属容量污染源。
+    //      本地cache + lua数据)。历史动机(#1939, 已过时): 机器级共享GLCache
+    //      会被安装期变体驱逐 — #2108起 __GL_SHADER_DISK_CACHE_PATH 指向
+    //      <exe>\.cache\glcache 独享目录(4GB), 各目录互不影响。
+    //      现仅作诊断开关保留; build.bat 安装期兜底gen已不再设置。
     bool noGL = false;
     if (const char* v = getenv("FCC_GEN_NOGL"))
       if (*v && atoi(v) == 1) noGL = true;
-    if (noGL) cliPrint("GL warmup SKIPPED (FCC_GEN_NOGL=1: machine-wide driver cache already warm from build-tree gen)\n");
+    if (noGL) cliPrint("GL warmup SKIPPED (FCC_GEN_NOGL=1)\n");
 
     // ---- 1. 注入snippet兜底预应用 ----
     int nInj = shaderMgr::loadInjectSnippets();
@@ -1296,6 +1306,21 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
     });
     particles::enterParticleOwnerThread();   // 本线程=owner: 直调零路由
 
+    // ---- 2b. 加载用户配置(#2126) ----
+    // gen 原本早于 main 的 settingsInit → fcc.json 的扩展开关
+    // (extension_enabled:*)与本地扩展目录(extensions.localDirs)不生效:
+    // 禁用扩展被白编、本地扩展目录的注入被漏编(首跑冷编译)。装载集
+    // 必须与运行期一致。I18n 已在 main 早期 init。
+    {
+      std::string cfgDir = fccExeDir();
+      if (!cfgDir.empty()) {
+        for (char& c : cfgDir)
+          if (c == '/') c = '\\';
+        settingsInit(cfgDir);
+        cliPrint("User config applied (extension switches + localDirs)\n");
+      }
+    }
+
     // ---- 3. 加载插件(lua): auto-scripts同步跑完(set_inject先于首编译) ----
     g_config.mpvPluginEnabled = false;       // gen无需视频后端(免libmpv开销)
     plugins().setCommandLine(argc, argv);
@@ -1317,13 +1342,22 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
     // worker启动路径(initParticleUI/A-B哑帧/part2 warmup)实际使用的程序集,
     // gen期暖它(本地gl盘缓存+机器级驱动缓存)保证任意冷缓存机器1秒出鱼;
     // !noGL时帧驱动后解除抑制+强制重建, pump(step5)收组编译注入版(运行期
-    // bg换装同款内容寻址键)。noGL保持抑制到底(安装期gen不编注入变体集,
-    // 防驱逐build树机器级暖缓存, 见FCC_GEN_NOGL注释)。
+    // bg换装同款内容寻址键)。noGL保持抑制到底(诊断模式, 不编注入变体集)。
     shaderMgr::setInjectSuppressed(true);
     bool ok = particles::initParticleUI(1280, 720);
     if (!ok || !particles::g_particleSystem) {
       cliPrint("GL shader cache WARNING: particle system init failed\n");
       break;
+    }
+    // ---- 4b. FS系统base预热(#2126) ----
+    // 运行期 part2 会 init FS 系统(独立131072池)并 warmup — gen 从不创建
+    // 它 → FS 基础版程序集安装期从未编译, 首跑 part2 冷编译。gen 在抑制期
+    // init FS(程序对象与主系统 MEM 去重共享, 增量成本≈0)。
+    if (!noGL) {
+      if (particles::initParticleSystemFS())
+        cliPrint("FS particle system init done (base programs shared via mem-dedup)\n");
+      else
+        cliPrint("WARNING: FS particle system init failed (runtime will compile on demand)\n");
     }
     // 触发所有 lazy shader (mesh/rain 等): 跑若干帧 update/render
     // (noGL模式跳过 — 帧驱动/ensure都会编译GL程序=驱动缓存污染源)
@@ -1340,6 +1374,26 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       // 懒加载不会触发, 显式预编译与水波sim预创建。
       particles::g_particleSystem->ensureRenderProgram();
       particles::g_particleSystem->ensureRippleSim();
+      // (FS系统的 rain/render/ripple 变体与主系统同源同key, MEM去重共享
+      //  — 上述 ensure 已覆盖其源码编译; FS 注入版由 4c 组重建+5a warmup 覆盖)
+      // ---- 4c. 注册particles组重建回调(#2126 根因修复) ----
+      // main 流程的 registerGroup("particles") 在 gen 早退点之后, gen 里
+      // pollHotReload 因组未注册而恒空转 → 解除注入抑制后注入版变体
+      // (含全部扩展注入)在安装期从未编译, 首跑冷编译10s~71s。
+      // gen线程=GL owner+持ctx, 回调直跑两系统 reloadPrograms(内容寻址,
+      // sig-skip 幂等) — 与运行期 legacy-sync 路径(fccParticlesHotReloadImpl)
+      // 同构。
+      shaderMgr::registerGroup(
+          "particles",
+          [](void*) {
+            unsigned gen0 = shaderMgr::injectGen();
+            if (particles::g_particleSystem)
+              particles::g_particleSystem->reloadPrograms();
+            if (particles::g_particleSystemFS)
+              particles::g_particleSystemFS->reloadPrograms();
+            shaderMgr::clearInjectDirtyIfUnchanged(gen0);
+          },
+          nullptr);
       // 注入版补编译 — 解除抑制+标记injectDirty, pump(step5)的
       // pollHotReload收组重建注入版, 5a双系统warmup覆盖FS同源注入集
       // (基础版帧驱动已在上面暖完)。
@@ -1347,53 +1401,78 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       shaderMgr::forceInjectRebuild();
     }
 
-    // ---- 5. pump: 等lua登记落地(atlas贴图/mesh; 400×25ms≈10s) ----
-    bool luaApplied = false;
-    for (int iP = 0; iP < 400 && !luaApplied; iP++) {
-      drainJobs();
-      plugins().update((double)iP * 0.05);
-      // 外层也收组重建 — lua未及时注册时j-loop不进, 注入版
-      // rebuild(injectDirty)需在此消费(noGL无dirty零动作); 500ms节流。
-      shaderMgr::pollHotReload();
-      if (particles::g_particleTextures)
-        particles::g_particleTextures->flushPendingUploads();
-      bool anyCustom = false;
-      // 动态注册类型(id≥17, register_type/register_variant)一并
-      // 判定 — 仅查 t<=16 会漏检动态类型 → 恒超时10s+cache缺lua数据
-      for (int t = 0; t < particles::kMaxParticleTypes; t++) {
-        if (particles::ParticleRegistry::instance().hasCustomVariants(t)) {
-          anyCustom = true;
-          break;
+    // ---- 5. 静默收敛泵(#2126): 等全部扩展脚本+注入重建完成 ----
+    // 旧版以 papers anyCustom(注册变体)为完成代理, 600ms收尾即退 —
+    // 排序在 papers 之后的扩展包脚本尚未跑完, 其 set_inject 晚到
+    // 永远等不到 → 安装后首跑冷编译该扩展注入变体。
+    // 收敛条件: lua启动脚本完成(fcc_lua_boot_done) + worker空闲
+    // (fcc_lua_busy) + 注入代数稳定3s; 硬上限200s(25ms×8000)。
+    {
+      double tQuiet = platformGetTime();
+      double tConv0 = tQuiet;
+      unsigned lastGen = shaderMgr::injectGen();
+      bool bootLogged = false;
+      bool dataLogged = false;
+      const double tBoot0 = platformGetTime();
+      for (int iP = 0; iP < 8000; iP++) {
+        drainJobs();
+        // 模拟t封顶295(< 5c法线槽泵的300+起点): t节流型扩展逻辑要求
+        // 单调前进, 越过300会让5c的t域落在过去 → 法线槽泵空转
+        double updT = (double)iP * 0.05;
+        if (updT > 295.0) updT = 295.0;
+        plugins().update(updT);
+        // 组重建(500ms节流) — 注入版编译在本线程同步执行(冷编译可数十秒,
+        // 阻塞本循环=正确, 编完继续收敛判定)
+        shaderMgr::pollHotReload();
+        if (particles::g_particleTextures)
+          particles::g_particleTextures->flushPendingUploads();
+        bool bootDone = plugins().luaBootDone();
+        if (bootDone && !bootLogged) {
+          bootLogged = true;
+          cliPrint("Lua boot scripts done in %.0f ms (all extension injects submitted)\n",
+                   (platformGetTime() - tBoot0) * 1000.0);
         }
-      }
-      if (anyCustom) {
-        // 已登记: 余量泵确保像素全部并入atlas CPU缓冲 + 注入版shader编译写
-        // gl cache(lua set_inject置injectDirty后需pollHotReload收组
-        // → particles组rebuild → 注入版程序编译 → 缓存落盘; 500ms节流下
-        // 600ms窗口至少一次有效轮询, j≥10后跑帧驱动懒加载程序)
-        for (int j = 0; j < 24; j++) {
-          drainJobs();
-          plugins().update(100.0 + (double)j * 0.05);
-          shaderMgr::pollHotReload();
-          if (particles::g_particleTextures)
-            particles::g_particleTextures->flushPendingUploads();
-          if (j >= 10 && !noGL && particles::g_particleSystem) {
-            particles::g_particleSystem->update(1.0f / 60.0f);
-            particles::g_particleSystem->render(
-                particles::g_particleTextures
-                    ? particles::g_particleTextures->getTextureHandle()
-                    : 0);
+        if (!dataLogged) {
+          bool anyCustom = false;
+          for (int t = 0; t < particles::kMaxParticleTypes; t++) {
+            if (particles::ParticleRegistry::instance().hasCustomVariants(t)) {
+              anyCustom = true;
+              break;
+            }
           }
-          Sleep(25);
+          if (anyCustom) {
+            dataLogged = true;
+            cliPrint("Lua particle data registered (atlas/mesh caches cover lua data)\n");
+          }
         }
-        luaApplied = true;
-        break;
+        unsigned genNow = shaderMgr::injectGen();
+        if (genNow != lastGen) {
+          lastGen = genNow;
+          tQuiet = platformGetTime();
+        } else if (plugins().luaBusy() > 0 || !bootDone) {
+          tQuiet = platformGetTime();
+        } else if (!dataLogged &&
+                   platformGetTime() - tConv0 < 60.0) {
+          // papers变体(atlas像素源)未注册 — 额外等(≤60s; 冷编译风暴阻塞
+          // 90s期间on_update不驱动, 注册被推迟; 超时放弃由5c/5d兜底)
+          tQuiet = platformGetTime();
+        }
+        // 周期帧驱动(500ms) — 懒加载程序用最终注入态编译(mesh/bb/ripple)
+        if (!noGL && (iP % 20) == 19 && particles::g_particleSystem) {
+          particles::g_particleSystem->update(1.0f / 60.0f);
+          particles::g_particleSystem->render(
+              particles::g_particleTextures
+                  ? particles::g_particleTextures->getTextureHandle()
+                  : 0);
+        }
+        if (platformGetTime() - tQuiet >= 3.0) break;
+        Sleep(25);
       }
-      Sleep(25);
+      if (!dataLogged)
+        cliPrint("WARNING: lua scripts did not register particle data in time\n");
+      cliPrint("Convergence pump done in %.0f ms (injectGen=%u)\n",
+               (platformGetTime() - tConv0) * 1000.0, lastGen);
     }
-    cliPrint(luaApplied
-                 ? "Lua particle data registered (atlas/mesh caches cover lua data)\n"
-                 : "WARNING: lua scripts did not register particle data in time\n");
 
     // ---- 5a. 双系统全量warmup(生成cache不得绑定分辨率) ----
     // physics/emit为懒加载(update首dispatch才建); gen期仅跑主系统帧(无发射器
@@ -1451,11 +1530,13 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
     // 安装后首跑每进程重算36次Sobel+上传。此处泵模拟t前进(0.25/步×120步
     // =30s模拟域, 覆盖36×0.15s节流+重试余量), 排水+冲刷+周期render推进
     // pending贴图并入atlas CPU缓冲; 步骤6的cache落盘在其后=法线槽一并入cache。
+    // #2126: 并入 pollHotReload — 法线槽驱动期晚到的注入也能收组重建编译。
     {
       double nP0 = platformGetTime();
       for (int iN = 0; iN < 120; iN++) {
         drainJobs();
         plugins().update(300.0 + (double)iN * 0.25);
+        shaderMgr::pollHotReload();
         if (particles::g_particleTextures)
           particles::g_particleTextures->flushPendingUploads();
         if ((iN % 10) == 9 && !noGL && particles::g_particleSystem) {
@@ -1469,6 +1550,28 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       }
       cliPrint("Normal-slot pump done (%.0f ms)\n",
                (platformGetTime() - nP0) * 1000.0);
+    }
+
+    // ---- 5d. 终局收敛(#2126): 5b/5c 期间晚到的注入收尾编译 ----
+    // 法线槽泵的 on_update 可能触发新 set_inject(注入代数前进), 此处泵到
+    // 注入代数+lua队列双静默(2s)或30s上限, 保证落盘前的程序集=最终注入态。
+    {
+      double tSettle = platformGetTime();
+      unsigned lastGen2 = shaderMgr::injectGen();
+      for (int iS = 0; iS < 1200; iS++) {
+        drainJobs();
+        plugins().update(400.0 + (double)iS * 0.05);
+        shaderMgr::pollHotReload();
+        if (particles::g_particleTextures)
+          particles::g_particleTextures->flushPendingUploads();
+        unsigned g2 = shaderMgr::injectGen();
+        if (g2 != lastGen2 || plugins().luaBusy() > 0) {
+          lastGen2 = g2;
+          tSettle = platformGetTime();
+        }
+        if (platformGetTime() - tSettle >= 2.0) break;
+        Sleep(25);
+      }
     }
 
     cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
@@ -2042,14 +2145,21 @@ int main(int argc, char **argv) {
     int nOrn = dx11orn::precompileShaders();
     int nSky = dx11sky::precompileShaders();
     int nOcean = dx11ocean::precompileShaders();
+    // #2126: 运行期懒编译集也安装期预编 — oceanfft(7个PASS_*宏变体CS)、
+    // contour(8 CS, 首次照片编辑才编) — 消除首跑现场 D3DCompile。
+    int nFft = dx11oceanfft::precompileShaders();
+    int nContour = contourGpu::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
     // expect: sway 预编译清单 vs+ps+csSwaySolver 共 3 个
     // (dx11_sway.cpp precompileShadersImpl)。
-    // 全量 = 7+6+4+3+2+3+2 = 27 (sky: vs+ps_clouds+ps_sky; ocean: vs+ps_ocean)。
-    const int expect = 7 + 6 + 4 + 3 + 2 + 3 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(3: vs+ps+cs) + ornament(2) + sky(3) + ocean(2)
-    int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean;
-    cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d  (total %d/%d, %.0f ms)\n",
-             nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, got, expect, ms);
+    // 全量 = 14+6+4+3+2+4+2+7+8 = 50 (#2126: render 7→14 含照片编辑器7;
+    // sky 3→4 含 ps_mean; 新增 oceanfft 7 + contour 8)。
+    const int expect = 14 + 6 + 4 + 3 + 2 + 4 + 2 + 7 + 8;
+    int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
+              nFft + nContour;
+    cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
+             nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft,
+             nContour, got, expect, ms);
 
     // GL 端 shader cache (粒子系统) — 统一helper(含运行lua: 注入版
     // 程序 + atlas/mesh登记数据一并预热落盘, 见 fccGenGLParticleCache 注释)
