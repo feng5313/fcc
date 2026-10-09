@@ -147,7 +147,13 @@
         vel.x *= max(0.0, 1.0 - 2.5 * dt);
         vel.z = 0.0;
         p.extra2.x = 2.0;   // 搁浅终态
-    } else if(pos.y < floorY) {
+    // #9971: 已漂浮叶族(extra2.x>0.5)恒进水交互 — 随波漂移使水线floorYW
+    // 持续下降, 旧"pos.y<floorY穿透"判定在下降水线上大量翻false → 漂浮
+    // 钉线帧间失联 → 重力自由坠-再钉线循环 = 落水后上下快速跳动(实测
+    // w3浮叶半秒坠50px再钉, 周期振荡)。漂浮态每帧强制钉线, 穿透判定
+    // 仅服务首次落水(未漂浮者)与其他类型。
+    } else if(pos.y < floorY
+              || (type <= 3u && p.extra2.x > 0.5 && overWater)) {
         // 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
         // 陨石爆裂(陆地/水面同链): 水面在波线上爆+大波纹, 陆地在屏底爆
@@ -247,10 +253,11 @@
                 // 范围(uFishPerspSpan), 逆投影f⁻¹得漂浮深度z*, 漂浮期z缓漂到
                 // z* = 叶摊开到全水面(近处叶大且低, 远处小且近岸, 透视自然)
                 if(abs(p.extra2.y) < 1e-4){
-                    // vT钳[0.97上限]: 水面多边形常画超出图底(v>1), 逆投影
-                    // z*会钉到图外不可见; 叶保持在图内水面
+                    // vT钳[0.90上限]: 水面多边形常画超出图底(v>1), 逆投影
+                    // z*会钉到图外不可见; 且近底带水线随z穿出RT底(#9971跳变源)
+                    // — 重采样目标保守收紧, 叶保持在图内水面
                     float vT = mix(uFishPerspSpan.x,
-                                   min(uFishPerspSpan.y, 0.97),
+                                   min(uFishPerspSpan.y, 0.90),
                                    fract(seed * 5.137));
                     float pcT = (uOceanAlignB.x - vT) * uOceanAlignB.y;
                     float sT = sin(pcT);             // <0(水域在地平线下)
@@ -277,8 +284,6 @@
                 // #9951 深度缓漂到重采样目标(extra2.y): 摊开期间y=f(z)随之
                 // 平滑滑动(落点→漂浮位=水流携带观感), 帧间连续无跳变
                 pos.z += (p.extra2.y - pos.z) * min(1.0, 0.6 * dt);
-                pos.y = (floorYW + bob - sink + pos.z*vSe) / vCeC;   // 屏幕线逆Rx落地
-                vel.y = 0.0;
                 // #9964 随波漂移(风主令): 方向=云风向, 速度=波速1/2 —
                 // x=屏幕px/s(峰波相速·pxPerM), z=RT深度px/s(÷A.z m/px;
                 // 世界+z远处=RT z减小故取负); 静风D.xy=(0,0)自然零漂移;
@@ -287,7 +292,18 @@
                       + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
                 vel.z = -uOceanAlignD.y * uOceanAlignD.z * 0.5
                       / max(uOceanAlignA.z, 1e-6);
+                // #9971 近岸停驻: 水线随z向近漂移持续下沉, 穿出RT底时
+                // overWater翻false→搁浅/地面分支边界都不命中→1帧自由落体
+                // →地面isLight快速消亡→slot循环重生 = 固定位置上下快速跳动
+                // (实测w3浮叶钉-352死循环)。近底带内z向近分量平滑衰减:
+                // 浮叶聚在近岸带稳定漂浮到租约淡出(岸线堆积观感)。
+                float rtHL = uCollision2.x * 0.5;
+                if(vel.z > 0.0)
+                    vel.z *= smoothstep(-rtHL + 24.0, -rtHL + 72.0, floorYW);
                 p.extra2.y += vel.z * dt;  // 重采样目标同步漂移(防缓漂拉回)
+                vel.y = 0.0;
+                pos.y = (floorYW + bob - sink + pos.z*vSe) / vCeC;   // 屏幕线逆Rx落地
+                pos.y = max(pos.y, -rtHL + 6.0);  // 水线短暂穿底时贴底漂浮不沉屏
                 // 展平: pitch→±(π/2-|pitchC|)=平贴波面的透视压缩(任意距离恒符);
                 // 取最近路径防跳变; 慢速收敛=自然展平过程
                 float flatA = 1.5707963 - abs(surfPitchC);

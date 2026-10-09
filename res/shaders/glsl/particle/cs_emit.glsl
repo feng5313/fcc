@@ -472,9 +472,11 @@ void main(){
                                       : mix(0.0, -1.5708, (tVL - 0.5) * 2.0);
             float ceL = cos(angVL), seL = sin(angVL);
             float ceCL = (abs(ceL) < 0.15) ? ((ceL >= 0.0) ? 0.15 : -0.15) : ceL;
-            // 目标v带 = 图底1/4 ∩ 水域span (带空=窄水回退全域span)
-            float vLoL = max(uFishPerspSpan.x, 0.75);
-            float vHiL = min(uFishPerspSpan.y, 0.97);
+                // 目标v带 = 图底1/4 ∩ 水域span (带空=窄水回退全域span)
+                // 上界0.92: 落点离图底留边(#9971 近底水线随漂移穿出RT底=
+                // 浮叶沉屏+死循环重生跳动, c2重采样0.90同源收紧)
+                float vLoL = max(uFishPerspSpan.x, 0.75);
+                float vHiL = min(uFishPerspSpan.y, 0.92);
             if(vHiL - vLoL < 0.04) vLoL = uFishPerspSpan.x;
             for(int tL = 0; tL < 8; tL++){
                 float vTL = mix(vLoL, vHiL, rnd());
