@@ -501,6 +501,22 @@ public:
     // mask矩形鱼域坐标计算与mesh VS绑定(鱼透视v坐标)
     void computeFishMaskRect(float &rcx, float &rcy, float &rhw, float &rhh) const;
     void bindFishMaskRectUniforms(uint32_t program);
+    // #2100 生物网格域快照 (bio_info RPC — 3D坐标对齐数据分析;
+    // GL线程每帧写, 读方为分析用途容忍近似值)
+    void getBioDomain(float mn[3], float mx[3], float dim[3]) const {
+        for (int i = 0; i < 3; i++) {
+            mn[i] = bioDomMin_[i]; mx[i] = bioDomMax_[i]; dim[i] = bioDim_[i];
+        }
+    }
+    bool waterMaskActive() const {
+        return waterMaskActive_ && waterMaskTex_ != 0 && waterMaskRes_ >= 8;
+    }
+    void waterMaskGeometry(float &cx, float &cy, float &dw, float &dh,
+                           float &cosR, float &sinR, int &res) const {
+        cx = waterMaskCenterX_; cy = waterMaskCenterY_;
+        dw = waterMaskDispW_; dh = waterMaskDispH_;
+        cosR = waterMaskCosR_; sinR = waterMaskSinR_; res = waterMaskRes_;
+    }
 
     // 碰撞/场景折射纹理
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }

@@ -32,6 +32,9 @@ uniform vec2  uWorldScreen;
 // — Δ=0(俯视锚/特写)恒等平面pos.xy。直采平面pos.xy在视角Δ≠0时
 // z泄漏屏幕y(0.2视角泄漏±0.59|z|)=视觉出框判定仍水内。
 uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 屏幕判定域, y上
+// 海洋3D对齐开关 (#2100): x>0.5=海洋水体模式 — 水面=图内mask域(3D几何),
+// 图外=岸(waterAt3Scr消费); CPU worker帧setOceanAlign同源上传。
+uniform vec4  uOceanAlignA;
 // 水波透视T(0~1, 全局) — 生产权威链: Ripple emitter vfxE →
 // main_dx11 rp.perspective → dx11ripples → getWindParams → setRippleWindParams
 // → ripplePersp_(与mesh VS鱼折射/透视渲染uRippleB.x同源); CPU随

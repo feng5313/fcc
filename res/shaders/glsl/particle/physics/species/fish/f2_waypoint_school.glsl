@@ -242,9 +242,10 @@
                            : (bioSpecies >= 256 && bioSpecies <= 291
                               ? int(bioSpecies - 246) : -1);
                 // #2100 海洋3D对齐: 物种槽×9空间zone(bioGrid xy 3×3, 按鱼
-                // 当前位置) — 同物种多群分布全水域(全图1群→9群), zone=选举
-                // 分区不限活动(群跨界巡游自然, 跨界成员汇入邻zone群或换届
-                // 重组=鱼群分裂/聚合动力学)。
+                // 当前位置) — 同物种多群分布全水域; zone=选举+锚定分区。
+                // ⚠勿超3×3: 6×6实测GPU爆炸(fps6/CS 50ms+) — zone域<15格
+                // 时bioStepWp航点搜索恒败=每帧全量重决策(头鱼轮流+邻格
+                // 扫描风暴), 3×3(zone~48×29格)搜索域充足零慢帧(d1dd4实测)。
                 if(shSlot >= 0){
                     vec3 zg3 = clamp((pos - uBioGridMin)
                                      / max(uBioGridMax - uBioGridMin,
@@ -395,11 +396,12 @@
                 // 成员目标=头鱼航点+偏移 — 全员同点收敛=到达格满claim
                 // 逐帧回退冻结(#9328原地不动); 目标由头鱼航点决策唯一
                 // 派生(非逐帧场, 铁律#9305), 偏移跨帧恒定无抖动
+                // #2100 3×3 zone(半径~334px)下offJ±3格(±90px)群不跨区合并。
                 vec3 gszJ = bioGridStep();
                 vec3 offJ = vec3((fract(seed * 7.13) - 0.5) * 6.0,
                                  (fract(seed * 3.71) - 0.5) * 6.0,
                                  (fract(seed * 11.37) - 0.5) * 4.0)
-                          * vec3(gszJ.x, gszJ.y, gszJ.z);
+                           * vec3(gszJ.x, gszJ.y, gszJ.z);
                 vec3 goalP = pos;
                 bool haveGoal = false;
                 // === 成员逃离事件航点(一次事件一次决策, 铁律#9305) ===
@@ -605,8 +607,12 @@
                           ? schoolHeadWp + offJ : schoolHeadPos;
                     // (逃离目标由上方成员事件航点块承载; 逐帧radial覆盖已废)
                     haveGoal = true;
-                } else if(!haveGoal && headOk && nJ > 0){
+                } else if(!haveGoal && headOk && nJ > 0 && nJ <= 12){
                     // 入群: 目标=头鱼航点(逐帧跟随, seek自然转向; 无航向锁定)
+                    // #2100 群密度上限: 邻域(27格)已入群同种>12=本地群满,
+                    // 不再入群(自巡游=别处汇入/成新群种子) — 局部密度软
+                    // 上限遏制巨群(472条实测), 群规模~25-35条。
+                    // 已入群成员跟随不受限(无边界抖动)。
                     // 已入群成员跟随航点统一=头鱼航点 — 不做
                     // "头鱼航点无效时 fallback 临近鱼航点"(临近鱼航点
                     // =群内目标分裂源); 头鱼暂无有效航点(瞬态)追头鱼当前位置。

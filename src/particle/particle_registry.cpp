@@ -2647,6 +2647,34 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["fs"] = dumpSys(g_particleSystemFS);
         return true;
     }
+    // === #2100 生物网格/水域几何快照 — 3D坐标对齐数据分析(不看图) ===
+    // 数值导出: bioGrid域(uBioGridMin/Max同源)+维度+格步, 水面mask矩形
+    // (uFishMaskRect同源)+激活态, 与fish_dump联用做分布覆盖分析。
+    if (!strcmp(op, "bio_info")) {
+        ParticleSystem* ps = g_particleSystem;
+        if (!ps) { out["error"] = "no particle system"; return true; }
+        out["ok"] = true;
+        float mn[3], mx[3], dim[3];
+        ps->getBioDomain(mn, mx, dim);
+        out["bioMin"] = {mn[0], mn[1], mn[2]};
+        out["bioMax"] = {mx[0], mx[1], mx[2]};
+        out["bioDim"] = {dim[0], dim[1], dim[2]};
+        out["cellStep"] = {(mx[0] - mn[0]) / std::max(dim[0], 1.0f),
+                           (mx[1] - mn[1]) / std::max(dim[1], 1.0f),
+                           (mx[2] - mn[2]) / std::max(dim[2], 1.0f)};
+        out["maskActive"] = ps->waterMaskActive();
+        float rcx, rcy, rhw, rhh;
+        ps->computeFishMaskRect(rcx, rcy, rhw, rhh);
+        out["fishMaskRect"] = {rcx, rcy, rhw, rhh};  // (cx,cy,hw,hh) 鱼域y上
+        float mcx, mcy, mdw, mdh, mcos, msin;
+        int mres;
+        ps->waterMaskGeometry(mcx, mcy, mdw, mdh, mcos, msin, mres);
+        out["maskCenter"] = {mcx, mcy};    // 屏幕px y下(桌面系)
+        out["maskDisp"] = {mdw, mdh};
+        out["maskRot"] = {mcos, msin};
+        out["maskRes"] = mres;
+        return true;
+    }
     // === #1873: FS系统发射器清单+状态 — debug-server"列举全屏粒子"API ===
     // HTTP: /rpc/particle/fs_list 或 /rpc/fs/list; lua: fcc.rpc('particle','fs_list')
     // owner线程同步读(FS发射器数组非线程安全)。

@@ -14,11 +14,15 @@
 //   水贴边处=水面延续(=水, 放行穿出图边, 不改速度方向; 鱼整体出图由oob
 //   销毁处理, 不滞留图外);
 //   陆贴边处=陆(延伸常量场: 不穿越陆地, 梯度≈0不再产生图边推回)。
+// #2100 海洋3D模式(uOceanAlignA.x>0.5): 水面=图内mask域(3D海洋几何,
+// 折射/波面以图片域为界) → 图外=岸硬拒(2D水波"无限水面延伸"语义关闭;
+// 实测鱼y分布131.8%出域/60%沉图片底部外的根因=图外贴边放行)。
 float waterAt3Scr(vec2 scrPx){
     vec2 rH19;
     vec2 l19 = maskLocal19(scrPx, rH19);
     vec2 sPx = scrPx;
     if(abs(l19.x) > rH19.x || abs(l19.y) > rH19.y){
+        if(uOceanAlignA.x > 0.5) return 0.0;   // 海洋模式: 图外=岸
         // 图外: 贴边最近点(角域clamp=角点)
         vec2 lc19 = clamp(l19, -rH19, rH19);
         sPx = vec2(uFishMaskRect.x + uWaterMaskCosSin.x*lc19.x

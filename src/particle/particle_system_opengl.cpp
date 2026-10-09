@@ -2685,6 +2685,13 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         // 水面线框mask → CS (鱼群活动域限制, TEXTURE7; 鱼群出生rejection在emit端)
         bindWaterMaskUniforms(gpu_->physicsProgram, 7);
 
+        // 海洋3D对齐开关 → 物理CS (#2100: waterAt3Scr图外=岸判定消费)
+        {
+            GLint oaLocP = myGetUniformLocation(gpu_->physicsProgram,
+                                                "uOceanAlignA");
+            if (oaLocP >= 0) myUniform4fv(oaLocP, 1, oceanAlignA_);
+        }
+
         // per-type 像素碰撞标志 (替代全局 uCollision2.w)
         {
             GLint pcLoc = myGetUniformLocation(gpu_->physicsProgram, "uTypePixelCollision[0]");
@@ -2912,6 +2919,12 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
 
             // 水面线框mask → CS (鱼群出生rejection采样, TEXTURE7)
             bindWaterMaskUniforms(gpu_->emitProgram, 7);
+            // 海洋3D对齐开关 → 出生CS (#2100: 同物理CS, 备用)
+            {
+                GLint oaLocE = myGetUniformLocation(gpu_->emitProgram,
+                                                    "uOceanAlignA");
+                if (oaLocE >= 0) myUniform4fv(oaLocE, 1, oceanAlignA_);
+            }
 
             int emitGroups = (totalEmit + 63) / 64;
             myDispatchCompute(emitGroups, 1, 1);
