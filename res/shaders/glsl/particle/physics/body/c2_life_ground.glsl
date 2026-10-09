@@ -139,15 +139,14 @@
         }
     } else if(type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5
               && !overWater && pos.y > floorY){
-        // === #9951 搁浅: 曾漂浮的叶/瓣/蒲/纸漂出水mask(斜边/岸线) ===
-        // 保持浮面高度(冻结y), 禁止落体到groundY — 斜边mask翻转时
-        // 浮线y≈f(z)与地线y=groundY相差~200px, 落体+回水重钉线=y乒乓
-        // 乱抖根源(风主: 斜边落叶乱抖)。水平速度阻尼=沿岸搁浅静止;
-        // 漂回水内(mask翻转回)时下方浮态分支自然接管(重钉线平滑)。
+        // === #9951/#9954 搁浅: 曾漂浮的叶/瓣/蒲/纸漂出水mask(斜边/岸线) ===
+        // 冻结y+水平阻尼=沿岸搁浅静止(extra2.x=2.0终态标记, c1翻滚门控/
+        // bob单发事件不重触发; 漂回水内由#9954搁浅终态分支接管=钉静水线,
+        // 不再回浮bob — 旧版冻结y↔波线y往复跳变+vel.x再激励=斜边乱抖)。
         vel.y = 0.0;
         vel.x *= max(0.0, 1.0 - 2.5 * dt);
         vel.z = 0.0;
-        p.extra2.x = 2.0;   // 搁浅态(c1翻滚门控/bob单发事件不重触发)
+        p.extra2.x = 2.0;   // 搁浅终态
     } else if(pos.y < floorY) {
         // 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
@@ -225,7 +224,15 @@
             vel = vec3(0.0);
         } else if(overWater){
             // === #9888 水面交互 (类型特性分流) ===
-            if(type <= 3u){
+            if(type <= 3u && p.extra2.x >= 1.5){
+                // #9954 搁浅终态: 曾漂出水mask的叶族(斜边/岸线搁浅)不再回浮 —
+                // 钉静水线+速度清零。旧版mask翻转回水内时重回浮分支: bob相位
+                // 跳变+vel.x再激励(冻结y↔波线y差值)=斜边乱抖根源; 终态化后
+                // 一次落定(岸线搁浅观感, 租约到期自然消亡)
+                pos.y = (floorYW + pos.z * vSe) / vCeC;
+                vel = vec3(0.0);
+                pitchVel = 0.0; rollVel *= 0.5; yawVel = 0.0;
+            } else if(type <= 3u){
                 // 落叶/花瓣/蒲公英/纸片: 落水涟漪 + 随波漂浮 + 展平 + 租约内浸没消亡
                 bool firstW = (p.extra2.x < 0.5);
                 if(firstW){

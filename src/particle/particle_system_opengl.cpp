@@ -3007,11 +3007,15 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
 
             // 水面线框mask → CS (鱼群出生rejection采样, TEXTURE7)
             bindWaterMaskUniforms(gpu_->emitProgram, 7);
-            // 海洋3D对齐开关 → 出生CS (#2100: 同物理CS, 备用)
+            // 海洋3D对齐开关 → 出生CS (#2100: 同物理CS, 备用;
+            // #9954 B=(horizonV,fovV)=叶族出生落点逆投影消费)
             {
                 GLint oaLocE = myGetUniformLocation(gpu_->emitProgram,
                                                     "uOceanAlignA");
                 if (oaLocE >= 0) myUniform4fv(oaLocE, 1, oceanAlignA_);
+                GLint oaLocEB = myGetUniformLocation(gpu_->emitProgram,
+                                                    "uOceanAlignB");
+                if (oaLocEB >= 0) myUniform4fv(oaLocEB, 1, oceanAlignB_);
             }
 
             int emitGroups = (totalEmit + 63) / 64;

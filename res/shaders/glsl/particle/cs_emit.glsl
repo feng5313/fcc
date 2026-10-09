@@ -33,6 +33,10 @@ uniform vec4  uFishMaskRect;   // (cx,cy,hw,hh) 鱼域坐标, y上
 // 水域纵向范围(mask局部v域[top,bot], 全图水域=[0,1]) — 出生z限带(f0 z带同源;
 // CPU bindWaterMaskUniforms每帧emit dispatch前上传, L4359)
 uniform vec2  uFishPerspSpan;
+// #9954 海洋3D对齐 (A=开关/camH/k m-per-px/cPx; B=horizonV/fovV/aspect/波高m)
+// — 叶族出生落点反推的逆投影消费(与cs_physics decl_env_water同源; CPU上传)
+uniform vec4  uOceanAlignA;
+uniform vec4  uOceanAlignB;
 // === 动态变体系统 ===
 // uTypeVariantCount[type]=随机发射变体域总数(=max(内置数, registry注册数))
 // — Lua注册的动态变体(槽位base+10..15)可被随机发射到
@@ -446,22 +450,57 @@ void main(){
     // own-domain texIdx)用 ptOrig(原始id, registry动态分配)
     const uint ptOrig = pt;
     if (aliasE) pt = uBehaviorAlias[min(ptOrig, 63u)];
-    // 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z分层错开防重叠:
-    //   DiskXY(sh==6, UI固定位置+半径)出生z偏移恒0(sizeZ被忽略) → 不分层则
-    //   全部粒子出生在同一深度平面, 屏幕重叠=零层次互相穿插; 小z域+同帧批量
-    //   出生独立均匀随机挤同一排序band(16px)概率高(birthday)。
-    // 分层(替换式): pos.z = posShape.z ± 分层深度域。
-    //   帧内序li走黄金比例低差异序列(additive recurrence 0.6180339887=1/φ):
-    //   同帧同发射器N个粒子的层位fract(li*φ+phase)铺满[0,1), 最小z间距≈带宽/N,
-    //   远优于独立随机的撞车概率; 帧间相位=rnd()(rngState含uTimeSeed每帧变)
-    //   → 跨帧不扎堆, 长期分布仍均匀。z是深度排序键/近大远小
-    //   depthF=1+z*0.001/俯视投影y2=y·ca-z·sa的单源 → 错开后重叠粒子获得
-    //   真实前后遮挡层次(排序band内id决胜保证层序稳定不闪)。
-    //   zHalf=max(|sizeZ|*0.5, 60px保底): 尊重发射器形状z域(全图Box 200→±100),
-    //   DiskXY(sz.z=40此路径本忽略)/点/小域由60px保底兜住充分错开。
-    //   特写静态展台(viewParams.w, 同case4陨石vFall=0判据)跳过: 特写构图确定性
-    //   + auto-test对照零漂移(不消耗rnd(), 后续属性随机序列逐位一致)。
-    if(pt==0u||pt==1u||pt==3u||pt==4u){
+    // === #9954 叶族出生落点反推 (风主令: 叶/瓣/蒲/纸应落图片底部1/4) ===
+    // 旧出生z=发射器带(strata±zHalf) → 落水线y=f(z)近似同值=只落中间一条屏线
+    // (#9951落水后重采样漂移=事后爬行补救, 观感仍是先钉线)。现直接以目标落点
+    // 反推发射点: 目标屏点=水域纵向带∩图底1/4(mask局部v∈[0.75,0.97], 窄水回退
+    // 全span), 逆投影z*(与c2漂浮重采样同式), 出生=目标水线上方fallH — 垂直飘落
+    // 命中目标(出生即摊开, 无钉线/无落水后横漂)。
+    // 门控: 海洋模式+水mask激活+非特写+shape≠6(DiskXY固定位置=用户构图意图
+    // 不改); 目标带8试无实心水=回退旧出生(零回归)。
+    bool leafRT = false;
+    float leafZT = 0.0;
+    if((pt==0u||pt==1u||pt==2u||pt==3u) && uOceanAlignA.x > 0.5
+       && uWaterMaskActive > 0.5 && e.viewParams.w < 0.5){
+        // 发射位置门: shape6=DiskXY固定位置(UI用户构图意图不改)。
+        // ⚠不能用extraParams.x — CPU仅对鸟/虫/鱼(行为域6)写emitPositionMode,
+        // 叶族该槽=rotationSpeed(≈3.x)非模式值(实测花瓣int(3.x+0.5)=3∉模式集
+        // →反推被静默跳过=只落中线根因)。
+        if(uint(e.posShape.w) != 6u){
+            // 叶mesh家族渲染角(与c2海洋块同源: 无鱼锚90°修正链)
+            float tVL = clamp(e.viewParams.x, 0.0, 1.0);
+            float angVL = (tVL < 0.5) ? mix(1.5708, 0.0, tVL * 2.0)
+                                      : mix(0.0, -1.5708, (tVL - 0.5) * 2.0);
+            float ceL = cos(angVL), seL = sin(angVL);
+            float ceCL = (abs(ceL) < 0.15) ? ((ceL >= 0.0) ? 0.15 : -0.15) : ceL;
+            // 目标v带 = 图底1/4 ∩ 水域span (带空=窄水回退全域span)
+            float vLoL = max(uFishPerspSpan.x, 0.75);
+            float vHiL = min(uFishPerspSpan.y, 0.97);
+            if(vHiL - vLoL < 0.04) vLoL = uFishPerspSpan.x;
+            for(int tL = 0; tL < 8; tL++){
+                float vTL = mix(vLoL, vHiL, rnd());
+                float txL = uFishMaskRect.x + (rnd() - 0.5) * 2.0 * uFishMaskRect.z;
+                float syL = uFishMaskRect.y + (0.5 - vTL) * 2.0 * uFishMaskRect.w;
+                if(waterMaskAt(vec2(txL, syL)) < 0.99) continue;  // 实心水才落
+                float pcTL = (uOceanAlignB.x - vTL) * uOceanAlignB.y;
+                float sTL = sin(pcTL);
+                if(sTL > -0.02) continue;              // 地平线上方带无效
+                float dMTL = -uOceanAlignA.y / sTL;
+                float zTL = clamp(uOceanAlignA.w - dMTL / max(uOceanAlignA.z, 1e-7),
+                                  -uOceanAlignA.w * 0.50, uOceanAlignA.w * 0.62);
+                // 平面y(贴线) = c2落水钉线公式同源; 出生在线上方fallH
+                float yTL = (syL + zTL * seL) / ceCL;
+                float fallHL = (0.06 + rnd() * 0.14) * 2.0 * uFishMaskRect.w;
+                pos = vec3(txL, yTL + fallHL, zTL);
+                leafZT = zTL;
+                leafRT = true;
+                break;
+            }
+        }
+    }
+    // 非反推路径: 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z分层错开防重叠
+    // (帧内黄金比例序列铺满带宽, 帧间相位随机; 特写展台跳过保构图确定性)
+    if((pt==0u||pt==1u||pt==3u||pt==4u) && !leafRT){
         bool zCloseup = (em >= 0 && em < int(uEmitterCount) && emitters[em].viewParams.w > 0.5);
         if(!zCloseup){
             float zHalf = max(abs(sz.z) * 0.5, 60.0);
@@ -1209,6 +1248,9 @@ void main(){
     float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
     p.extra=vec4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
     p.extra2=vec4(0.0); p.extra3=vec4(0.0); // 扩展自定义状态槽: 出生清零(自定义状态默认无效)
+    // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
+    // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
+    if(leafRT) p.extra2.y = leafZT;
     // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
     // mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)
