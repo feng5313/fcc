@@ -4766,10 +4766,14 @@ int main(int argc, char **argv) {
     // 树林/草地摆动 shader 预热 (首帧 Present 前, 避免出图后编译卡顿)
     if (hasWindSwayCurves())
       dx11sway::shouldRun(); // 触发 ensureShaders 编译路径 (frame 内惰性编译)
-    // 动态天空/体积云 + 海洋水体 shader 预热 (首帧 Present 前)
+    // 动态天空/体积云 + 海洋水体 shader 预热
     // (仅天气开且有对应线框时 — 空载零成本)
-    if (hasSkySurfaceCurves() && weather::params().skyEnabled)
-      dx11sky::warmUpForFirstFrame();
+    // #2131: 旧条件 skyEnabled 恒 false(#9750 开关移除) → sky 预热从未执行,
+    // bake+shader编译(~1.2s)全压首帧(首帧mesh 1.2s=出图慢根因)。改为与
+    // dx11sky::shouldRun 一致的条件 + 后台线程执行: 预热期间 frame() 早退,
+    // 天空/场景光照渐进出现(~1s), 图片立即出图。
+    if (hasSkySurfaceCurves() || weather::params().oceanEnabled)
+      std::thread([] { dx11sky::warmUpForFirstFrame(); }).detach();
     if (hasWaterSurfaceCurves() && weather::params().oceanEnabled)
       dx11ocean::warmUpForFirstFrame();
     // 挂饰摆动 shader 预热 (同样首帧前编译; 无独立预热入口,

@@ -1004,10 +1004,17 @@ int precompileShaders() {
     return ok;
 }
 
+// 后台预热进行中标志 (#2131): bake CPU烘焙+shader编译+RT创建实测~1.2s,
+// 由启动线程后台执行; 进行中 frame() 首部早退(天空/场景光照晚~1s渐进出现,
+// 图片立即出图)。store(release)/load(acquire) 保证后台写的 s_vs/s_noise3DSrv
+// 等对 gate 放行后的主线程可见 (happens-before)。
+static std::atomic<bool> s_warmPending{false};
+
 void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
+    s_warmPending.store(true, std::memory_order_release);
     double t0 = platformGetTime();
-    if (!ensureShaders()) return;
+    if (ensureShaders()) {
     bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次)
     if (g_dx11.width > 0 && g_dx11.height > 0) {
         ensureScene(g_dx11.width, g_dx11.height);
@@ -1015,7 +1022,9 @@ void warmUpForFirstFrame() {
         qualityFor(0, sp, st, ls);
         ensureCloudRT(g_dx11.width, g_dx11.height, sp);
     }
-    dbgPrint("[sky] warmUp: %.1fms\n", (platformGetTime() - t0) * 1000.0);
+    }
+    dbgPrint("[sky] warmUp: %.1fms (后台)\n", (platformGetTime() - t0) * 1000.0);
+    s_warmPending.store(false, std::memory_order_release);
 }
 
 bool shouldRun() {
@@ -1031,6 +1040,8 @@ float morphPhase() { return (float)s_morphPhase; }
 
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+    if (s_warmPending.load(std::memory_order_acquire))
+        return;   // #2131 后台预热进行中: 天空pass跳过(资源构建竞态防护)
     if (!ensureShaders()) return;
     bakeCloudNoise();   // #2100 幂等首帧烘焙 (warmUp 需天空线框, 无线框
                         // 实例由 frame 路径兜底 — 否则 t7 空绑定云全灭)
