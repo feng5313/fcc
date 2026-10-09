@@ -279,9 +279,15 @@
                 pos.z += (p.extra2.y - pos.z) * min(1.0, 0.6 * dt);
                 pos.y = (floorYW + bob - sink + pos.z*vSe) / vCeC;   // 屏幕线逆Rx落地
                 vel.y = 0.0;
-                // 水面漂移: 面板风弱分量 + 轨道摆动
-                vel.x = emWindBase.x * 0.12 + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
-                vel.z = 0.0;
+                // #9964 随波漂移(风主令): 方向=云风向, 速度=波速1/2 —
+                // x=屏幕px/s(峰波相速·pxPerM), z=RT深度px/s(÷A.z m/px;
+                // 世界+z远处=RT z减小故取负); 静风D.xy=(0,0)自然零漂移;
+                // 保留小幅轨道摆动(自然漂浮感)
+                vel.x = uOceanAlignD.x * uOceanAlignD.z * 0.5 * pxPerM
+                      + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
+                vel.z = -uOceanAlignD.y * uOceanAlignD.z * 0.5
+                      / max(uOceanAlignA.z, 1e-6);
+                p.extra2.y += vel.z * dt;  // 重采样目标同步漂移(防缓漂拉回)
                 // 展平: pitch→±(π/2-|pitchC|)=平贴波面的透视压缩(任意距离恒符);
                 // 取最近路径防跳变; 慢速收敛=自然展平过程
                 float flatA = 1.5707963 - abs(surfPitchC);

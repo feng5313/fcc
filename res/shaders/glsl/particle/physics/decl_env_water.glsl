@@ -41,6 +41,9 @@ uniform vec4  uOceanAlignA;
 uniform vec4  uOceanAlignB;
 // #9888 粒子域px→图片UV仿射: iuv = pos.xy·C.xy + C.zw (与VS同源)
 uniform vec4  uOceanAlignC;
+// #9964 浮叶随波漂移: x,y=云风向单位向量(世界xz, 与FFT波传播/体积云
+// 漂移同源; 静风=(0,0)), z=峰波相速m/s(√(gλ/2π)·waveSpeed倍率), w=0
+uniform vec4  uOceanAlignD;
 // 视角滑条全局回退值(c2海洋块视投影; 无归属粒子, sortProgram/VS同款)
 uniform float uViewAngle;
 // #9888 GL水波sim高度场(TEXTURE9, R=height; 域=全FBO[0,1]² v向上)

@@ -2983,9 +2983,10 @@ int main(int argc, char **argv) {
   static int s_fishPwPxSize = 0;
   // #9888 海洋折射分层: 主线程每帧更新 (worker GL核心读取; 标量宽松一致)
   static bool s_oceanSplit = false;
-  // 对齐参数 a=(enable,camH,k,0) b=(horizonV,fovV,aspect,waveH):
-  // 主线程合成段写 / worker setOceanAlign读 (值平缓, 撕裂帧无感)
-  static float s_oceanAlignParams[8] = {};
+  // 对齐参数 a=(enable,camH,k,0) b=(horizonV,fovV,aspect,waveH)
+  //   d=(风向x,风向z,峰波相速m/s,0): 主线程合成段写 / worker setOceanAlign读
+  //   (值平缓, 撕裂帧无感)
+  static float s_oceanAlignParams[12] = {};
   static uint8_t* s_fsPwPx = nullptr;    // 全屏粒子RT像素buffer(worker写/主读)
   static int s_fsPwPxSize = 0;
   // 投递一次性GL任务(任意线程; 主线程面板/切图/热重载路径)
@@ -3079,7 +3080,8 @@ int main(int argc, char **argv) {
       float c[4] = { 1.0f / (std::max)(particleW, 1),
                     -1.0f / (std::max)(particleH, 1), 0.5f, 0.5f };
       particles::g_particleSystem->setOceanAlign(&s_oceanAlignParams[0],
-                                                 &s_oceanAlignParams[4], c);
+                                                 &s_oceanAlignParams[4], c,
+                                                 &s_oceanAlignParams[8]);
     }
     static bool s_fboFuncsInitCore = false;
     if (!s_fboFuncsInitCore) {
@@ -6898,9 +6900,10 @@ int main(int argc, char **argv) {
 
       // ── #9888 海洋3D对齐: 粒子水下判定参数计算 (worker下一帧GL消费) ──
       //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
+      //    d组(#9964 浮叶随波漂移): 云风向(单位向量)+峰波相速
       s_oceanSplit = dx11ocean::shouldRun();
       {
-        float oa[8] = {};
+        float oa[12] = {};
         if (s_oceanSplit) {
           const weather::Params& wp = weather::params();
           const weather::State& wst = weather::state();
@@ -6927,9 +6930,21 @@ int main(int argc, char **argv) {
             oa[5] = fovV;
             oa[6] = aspect;
             oa[7] = (std::max)(wp.waveHeight, 0.05f);   // 波高软过渡带(m)
+            // #9964 浮叶随波漂移: 云风向(与FFT波传播/体积云漂移同源,
+            // dx11_ocean_fft L474同判定; 静风wl≤0.5方向未定义→零向量=零漂移)
+            // + 峰波相速 c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT L491同源)
+            float wlW = sqrtf(wst.cloudWindX * wst.cloudWindX
+                              + wst.cloudWindZ * wst.cloudWindZ);
+            if (wlW > 0.5f) {
+              oa[8] = wst.cloudWindX / wlW;
+              oa[9] = wst.cloudWindZ / wlW;
+            }
+            float peakLen = (std::max)(wp.waveLength, 4.0f);
+            oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
+            oa[11] = 0.0f;
           }
         }
-        for (int i = 0; i < 8; i++) s_oceanAlignParams[i] = oa[i];
+        for (int i = 0; i < 12; i++) s_oceanAlignParams[i] = oa[i];
       }
 
       // ── 粒子overlay合成前移 (#9657 鱼群水下): 涟漪后/海洋前 —

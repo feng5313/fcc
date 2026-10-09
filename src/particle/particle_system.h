@@ -566,10 +566,14 @@ public:
     // 海洋3D对齐 (#9888): 粒子3D位置 vs 海洋水面高度 → 水下权重(渲染分层)
     //   a = (enable, camH_m, k_m/px, 0); b = (horizonV, fovV_rad, aspect, waveH_m)
     //   c = 粒子域中心px→图片UV仿射 (iuv = pos.xy·c.xy + c.zw)
+    //   d = (windDirX, windDirZ, waveSpeed_m_s, 0)  #9964 浮叶随波漂移
+    //   (云风向单位向量, 静风=(0,0); 峰波相速√(gλ/2π)·waveSpeed倍率)
     //   由 main_dx11 每帧计算注入 (worker GL线程消费); enable=0 → 全水上=现状
-    void setOceanAlign(const float a[4], const float b[4], const float c[4]) {
+    void setOceanAlign(const float a[4], const float b[4], const float c[4],
+                       const float d[4] = nullptr) {
         for (int i = 0; i < 4; i++) {
             oceanAlignA_[i] = a[i]; oceanAlignB_[i] = b[i]; oceanAlignC_[i] = c[i];
+            oceanAlignD_[i] = d ? d[i] : 0.0f;
         }
     }
     // 昆虫展示模式: 1=单粒子展示(头向上翅膀展平居中, 仅影响炫彩蝶渲染), 0=正式飞行
@@ -950,6 +954,7 @@ private:
     float oceanAlignA_[4] = {0, 0, 0, 0};  // 海洋3D对齐 (#9888) 见 setOceanAlign
     float oceanAlignB_[4] = {0, 0, 1, 0};
     float oceanAlignC_[4] = {0, 0, 0.5f, 0.5f};
+    float oceanAlignD_[4] = {0, 0, 0, 0};  // #9964 (云风向xy单位, 峰波相速m/s, 0)
     // #9888 水面事件队列 (GL owner线程render()写 / 主线程drain读)
     std::mutex waterDropMtx_;
     std::vector<WaterDrop> pendingWaterDrops_;

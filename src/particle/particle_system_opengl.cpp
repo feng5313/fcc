@@ -2766,6 +2766,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             GLint oaLocC = myGetUniformLocation(gpu_->physicsProgram,
                                                 "uOceanAlignC");
             if (oaLocC >= 0) myUniform4fv(oaLocC, 1, oceanAlignC_);
+            // #9964 浮叶随波漂移: d=(云风向xy, 峰波相速m/s, 0) — c2消费
+            GLint oaLocD = myGetUniformLocation(gpu_->physicsProgram,
+                                                "uOceanAlignD");
+            if (oaLocD >= 0) myUniform4fv(oaLocD, 1, oceanAlignD_);
             // 视角滑条全局回退值 — c2海洋块视投影(无归属粒子回退,
             // mesh家族A/billboard角度与VS同源; sortProgram同款上传)
             GLint vaLocP = myGetUniformLocation(gpu_->physicsProgram,
