@@ -1574,9 +1574,35 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       }
     }
 
-    cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
-             glShaderCache::hitCount(), glShaderCache::missCount(),
-             (platformGetTime() - tg0) * 1000.0);
+    int nSlow = glShaderCache::slowCount();
+    cliPrint("GL shader cache done: misses=%d slow=%d (%.0f ms)%s\n",
+             glShaderCache::missCount(), nSlow,
+             (platformGetTime() - tg0) * 1000.0,
+             nSlow > 0 ? "  (slow>0: driver cache was cold this run)" : "");
+    // NV 驱动 GLCache 桶状态(诊断基线 — 落盘由驱动在进程退出后异步完成,
+    // 安装日志凭此目录前后对比可确认落盘是否发生)
+    {
+      std::string glc = fccCacheDir();
+      if (!glc.empty()) {
+        for (char& c : glc)
+          if (c == '/') c = '\\';
+        std::error_code ecS;
+        uintmax_t bytes = 0;
+        int files = 0;
+        for (auto it = std::filesystem::recursive_directory_iterator(
+                 std::filesystem::path(glc + "\\glcache"), ecS);
+             it != std::filesystem::recursive_directory_iterator();
+             it.increment(ecS)) {
+          if (ecS) break;
+          std::error_code ecE;
+          if (!it->is_regular_file(ecE) || ecE) continue;
+          bytes += it->file_size(ecE);
+          files++;
+        }
+        cliPrint("NV GLCache dir: %d file(s), %.1f MB\n", files,
+                 (double)bytes / (1024.0 * 1024.0));
+      }
+    }
     // 增量模式下清理旧hash孤儿缓存（源码变更遗留）
     int pruned = glShaderCache::pruneOrphans();
     if (pruned > 0)
@@ -1601,6 +1627,16 @@ static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
       }
     }
     rv = 0;
+    // ---- 6b. LKG快照推进(#2126): 真源(include展开)写入last-good ----
+    // 安装后首跑 serveLastGood 服役的快照=gen 编译用的同一份源 → init
+    // 基础版 hash 一致(NV 驱动缓存热) + disengage 零 dirty(消除首跑
+    // "旧快照热显→后台冷编新版"的 70s+ 冷编译路径)。仅全程无错时推进
+    // (编译失败保留旧好快照); 返回>0=有文件差异被写入, 0=无变化(常态)。
+    if (glShaderCache::errorCount() == 0) {
+      int nSnap = shaderMgr::snapshotLastGood();
+      if (nSnap > 0)
+        cliPrint("Last-good snapshot advanced: %d file(s)\n", nSnap);
+    }
   } while (false);
 
   // ---- 卸载插件(停lua worker线程; 之后粒子UI关闭无rpc进来) ----
@@ -2166,9 +2202,12 @@ int main(int argc, char **argv) {
     if (outDir && outDir[0]) {
       int glRv = fccGenGLParticleCache(outDir, argc, argv);
       if (glRv == 3)
-        fccForceExitNow(3);   // 真实GLSL错误 → 阻断构建/安装
+        fccGracefulExitNow(3);   // 真实GLSL错误 → 阻断构建/安装
     }
-    fccForceExitNow((got == expect) ? 0 : 2);
+    // 温和退出(ExitProcess): DLL_PROCESS_DETACH 让 NV 驱动把本会话编译的
+    // GL 程序 SASS 落盘 GLCache — fccForceExitNow(TerminateProcess) 会让
+    // gen 的全部编译成果丢失(实测安装版 glcache 桶 0 字节新增, 首跑全冷)。
+    fccGracefulExitNow((got == expect) ? 0 : 2);
   }
 #endif
 
@@ -2190,7 +2229,8 @@ int main(int argc, char **argv) {
     }
     int glRv = fccGenGLParticleCache(outDir, argc, argv);
     // 退出码: 3=GLSL错误(阻断) | 0=成功 | 10=其它失败(容错)
-    fccForceExitNow(glRv == 3 ? 3 : (glRv == 0 ? 0 : 10));
+    // 温和退出 — 同上: NV 驱动 GLCache 落盘依赖 DLL_PROCESS_DETACH。
+    fccGracefulExitNow(glRv == 3 ? 3 : (glRv == 0 ? 0 : 10));
   }
 
 

@@ -141,6 +141,7 @@ bool g_supported = false;
 std::vector<unsigned int> g_binaryFormats;
 std::atomic<int> g_hits{0};
 std::atomic<int> g_misses{0};
+std::atomic<int> g_slowCount{0};   // SRC>500ms 计数(gen完成度诊断)
 // 构建结果通知(#2077 shader_compiled事件源); set一次后只读
 BuildNotify g_notify = nullptr;
 void* g_notifyUser = nullptr;
@@ -470,11 +471,12 @@ unsigned int buildProgram(const char* name,
                                    g_notifyUser);
             return 0;
         }
-        if (g_sourceFirst && cMs > 500.0)
+        if (g_sourceFirst && cMs > 500.0) {
+            g_slowCount.fetch_add(1);
             dbgPrint("[gl_shader_cache] SRC slow %s %.0fms (driver cache cold? "
                      "run --gen-shader-cache to warm)\n",
                      name ? name : "?", cMs);
-        else
+        } else
             dbgPrint("[gl_shader_cache] SRC %s %.1fms\n", name ? name : "?", cMs);
         {   // 记入进程内复用表
             std::lock_guard<std::mutex> lk(g_memMtx);
@@ -545,6 +547,7 @@ std::string keyForCS(const char* name, const char* csSrc) {
 
 int hitCount()  { return g_hits.load(); }
 int missCount() { return g_misses.load(); }
+int slowCount() { return g_slowCount.load(); }
 
 void setBuildNotify(BuildNotify fn, void* user) {
     g_notify = fn;

@@ -325,13 +325,18 @@ end
 local srcInfo = debug.getinfo(1, "S").source
 local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
 
--- snippet 目录定位 + 读取 (fcc.read_file 走宽字符路径, Unicode安全)
+-- snippet 目录定位 + 读取 (fcc.read_file/file_exists 走宽字符路径且带
+-- fpk VFS 回退 — 安装版 shaders 打包在 fpk/res.fpk 内, 物理目录不存在,
+-- 相对资源路径 res/... 由 hostVfs 兜底命中包内文件)
 local SNIPPET_NAMES = { "vs_type_deform", "cs_paper_aero", "fs_paper_color" }
 local function injectDir()
   local d = THIS_PATH:match("^(.*)[\\/]") or "."
   local cands = {
     d .. "/../res/shaders/glsl/particle/inject",   -- 开发树: <repo>/lua -> res/
-    d .. "/../shaders/glsl/particle/inject",       -- 安装版: <安装>/lua -> shaders/
+    d .. "/../shaders/glsl/particle/inject",       -- 安装版物理: <安装>/lua -> shaders/
+    "res/shaders/glsl/particle/inject",            -- 安装版fpk: 资源VFS虚拟路径
+                                                   -- (与gen预热loadInjectSnippets
+                                                   -- 读同一份源 → 组合/hash一致)
   }
   for _, c in ipairs(cands) do
     if fcc.file_exists(c .. "/" .. SNIPPET_NAMES[1] .. ".glsl") then return c end

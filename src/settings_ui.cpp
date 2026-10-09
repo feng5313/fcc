@@ -2098,6 +2098,27 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   for (;;) { /* noreturn */ }
 }
 
+[[noreturn]] void fccGracefulExitNow(int exitCode) {
+  // 与 fccForceExitNow 相同的前置清理(钩子/配置落盘)，
+  // 但以 ExitProcess 结束 — DLL_PROCESS_DETACH 完整执行:
+  // NV 驱动(nvoglv64)在 detach 时把本进程编译的 GL 程序 SASS
+  // 写入 GLCache 磁盘桶; TerminateProcess 全部丢弃(实测 gen 会话
+  // 0 字节落盘, 正常退出会话 79.5MB)。
+  upd::requestCancel();
+  watchdog::suspendMainThreadCheck();
+  if (g_fccPreExitHook) {
+    try { g_fccPreExitHook(); } catch (...) {}
+    g_fccPreExitHook = nullptr;
+  }
+  try { settingsFlushPending(); } catch (...) {}
+  fflush(stdout);
+  fflush(stderr);
+#ifdef _WIN32
+  ExitProcess((UINT)exitCode);
+#endif
+  for (;;) { /* noreturn */ }
+}
+
 // ============================================================================
 // Right-click context menu
 // ============================================================================

@@ -31,6 +31,13 @@ void settingsFlushPending();
 /// 必须用此函数退出：TerminateProcess 避免 DLL_PROCESS_DETACH 卡死。
 [[noreturn]] void fccForceExitNow(int exitCode = 0, int waitMs = 400);
 
+/// 温和退出（--gen-shader-cache 安装期预热用）：同 fccForceExitNow 的
+/// 前置清理（钩子/配置落盘），但用 ExitProcess 而非 TerminateProcess —
+/// 走 DLL_PROCESS_DETACH 给 NV 驱动 GLCache 落盘机会（TerminateProcess
+/// 下 gen 编译的 GL 程序缓存 100% 丢失，安装后首跑全量冷编译）。
+/// gen 场景 mpv 等重 DLL 已禁用，无 detach 卡死顾虑。
+[[noreturn]] void fccGracefulExitNow(int exitCode = 0);
+
 /// 退出前置钩子 — fccForceExitNow 在任何动作前调用（可阻塞≤2s）。
 /// main_dx11 注册为 --lua 结果排水（所有退出路径统一: WM_CLOSE/WM_QUIT/
 /// shouldExit 检查/错误退出 全覆盖）。空指针=无钩子。

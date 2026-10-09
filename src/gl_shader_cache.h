@@ -72,6 +72,9 @@ std::string keyForCS(const char* name, const char* csSrc);
 int hitCount();
 /// 未命中而走完整编译的次数。
 int missCount();
+/// 源码编译耗时>500ms 的次数(NV驱动GLCache冷 — gen 完成度诊断:
+/// >0 说明本进程仍在付全量优化, 首跑可能同样冷)。
+int slowCount();
 
 /// 清理缓存目录中的陈旧 .bin（按文件年龄>7天淘汰，孤儿清理）。
 /// 内容寻址缓存在源码变更后留下旧 hash 孤儿文件，增量重建模式下由
