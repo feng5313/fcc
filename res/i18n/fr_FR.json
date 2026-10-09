@@ -1538,6 +1538,8 @@
     "摆动参数全局生效 (所有图片的挂饰)": "Réglages globaux (ornements de toutes les images)",
     "地面属性: 雨滴落地水花与水波落点仅在此区域生效\n(无水面线框时水波覆盖全图)": "Sol : les éclaboussures de pluie et gouttes d'ondulation n'apparaissent que dans cette zone\n(sans courbes de surface d'eau, l'eau couvre toute l'image)",
     "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Objet : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone",
-    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Visage : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone"
+    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Visage : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone",
+    "CUDA设备选择": "Choix périph. CUDA",
+    "不限制": "Illimité"
   }
 }

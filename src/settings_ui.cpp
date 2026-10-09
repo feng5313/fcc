@@ -3946,14 +3946,32 @@ void renderSettingsWindow() {
         }
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
-      // CUDA 可见设备 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
+      // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
       // 把 mpv 硬解/DLSS 等 CUDA 上下文固定到指定卡；仅启动时读取，改动重启生效。
-      // 布局照"分类"下拉框(pComboInt): <按钮> <下拉框> >按钮 + 右侧标签；
-      // 数据源 NVML 异步枚举，idx 0=不限制，1..=设备序号串。
+      // uiComboVec 统一布局（<下拉> <按钮> + 右侧标签，与上下行宽度对齐）；
+      // 数据源 NVML 异步枚举，idx 0=不限制，1..=设备序号串；
+      // 值不在枚举内(无NVML/手写多卡)时附加一项直显配置串。
       {
         const auto &devs = cudadev::list();  // 异步，首帧可能为空，就绪后自愈
-        int nItems = 1 + (int)devs.size();
-        int idx = 0;  // 当前值 -> items 下标
+        std::vector<const char *> items;
+        items.push_back(_("不限制"));
+        for (const auto &d : devs)
+          items.push_back(d.name.c_str());
+        int extra = -1;  // 配置串不在枚举内的附加项下标
+        if (!g_config.cudaVisibleDevices.empty()) {
+          bool found = false;
+          for (const auto &d : devs) {
+            if (g_config.cudaVisibleDevices == std::to_string(d.index)) {
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
+            extra = (int)items.size();
+            items.push_back(g_config.cudaVisibleDevices.c_str());
+          }
+        }
+        int idx = 0;
         if (!g_config.cudaVisibleDevices.empty()) {
           for (size_t i = 0; i < devs.size(); i++) {
             if (g_config.cudaVisibleDevices == std::to_string(devs[i].index)) {
@@ -3961,45 +3979,17 @@ void renderSettingsWindow() {
               break;
             }
           }
+          if (idx == 0 && extra >= 0)
+            idx = extra;
         }
-        float btnW = ImGui::GetFrameHeight() * 0.7f;
-        float lblW = ImGui::CalcTextSize(_("CUDA可见设备")).x + ImGui::GetStyle().ItemSpacing.x;
-        ImGui::PushID("cuda_visdev");
-        if (s_afRepeatButton("<", {btnW, 0})) {
-          idx = std::clamp(idx - 1, 0, nItems - 1);
-          g_config.cudaVisibleDevices = (idx == 0) ? "" : std::to_string(devs[idx - 1].index);
+        if (uiComboVec(_("CUDA设备选择"), &idx, items)) {
+          if (idx == 0)
+            g_config.cudaVisibleDevices.clear();
+          else if (idx <= (int)devs.size())
+            g_config.cudaVisibleDevices = std::to_string(devs[idx - 1].index);
+          // 附加项(=原值): 值不变
           settingsSave();
         }
-        ImGui::SameLine(0, 2);
-        float avail = ImGui::GetContentRegionAvail().x;
-        ImGui::SetNextItemWidth(std::max(avail - btnW - lblW - 6.0f, 40.0f));
-        std::vector<std::string> labels;
-        labels.push_back(_("不限制"));
-        for (const auto &d : devs)
-          labels.push_back(d.name);
-        if (labels[idx].empty())
-          labels[idx] = g_config.cudaVisibleDevices;  // 值不在枚举内(无NVML)时直显串
-        if (ImGui::BeginCombo("##c", labels[idx].c_str())) {
-          for (int i = 0; i < nItems; i++) {
-            bool sel = (i == idx);
-            if (ImGui::Selectable(labels[i].c_str(), sel)) {
-              idx = i;
-              g_config.cudaVisibleDevices = (i == 0) ? "" : std::to_string(devs[i - 1].index);
-              settingsSave();
-            }
-            if (sel) ImGui::SetItemDefaultFocus();
-          }
-          ImGui::EndCombo();
-        }
-        ImGui::SameLine(0, 2);
-        if (s_afRepeatButton(">", {btnW, 0})) {
-          idx = std::clamp(idx + 1, 0, nItems - 1);
-          g_config.cudaVisibleDevices = (idx == 0) ? "" : std::to_string(devs[idx - 1].index);
-          settingsSave();
-        }
-        ImGui::PopID();
-        ImGui::SameLine();
-        ImGui::TextUnformatted(_("CUDA可见设备"));
       }
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);

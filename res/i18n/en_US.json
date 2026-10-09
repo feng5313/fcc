@@ -1656,6 +1656,8 @@
     "摆动参数全局生效 (所有图片的挂饰)": "Sway settings apply globally (ornaments in all images)",
     "地面属性: 雨滴落地水花与水波落点仅在此区域生效\n(无水面线框时水波覆盖全图)": "Ground: rain splashes and ripple drops land only in this area\n(water covers the full image without water-surface curves)",
     "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Prop: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area",
-    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Face: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area"
+    "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Face: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area",
+    "CUDA设备选择": "CUDA Device",
+    "不限制": "Unrestricted"
   }
 }
