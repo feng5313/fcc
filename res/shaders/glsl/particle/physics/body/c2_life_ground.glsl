@@ -66,15 +66,43 @@
     // 陨石=水面爆裂+大波纹, 火星/水花回落=熄灭, 鸟/虫/火/云/烟=顶回水上
     // (oceanMinHtM最小离水高度, 3D一致px换算), 雨=碰线即灭。
     // 陆地路径(overWater=false) floorY≡groundY, 行为与旧版严格一致。
+    // 判定域=渲染屏幕px: mesh家族A(t0-3/5/8/16, vs_particle_mesh±90°)与
+    // billboard(t4/9/10/13, vs_particle压缩角+1.10~-0.50)渲染时pos被Rx(Δ)
+    // 旋转 → mask采样/水线深度/水线比较/事件UV全链用旋转后屏幕位置;
+    // 雨7/云11/烟12/水花14/水波15/静态17渲染不旋转=恒等。Δ=0(滑条0.5)
+    // 恒等旧平面直采(零回归); 平面y落地=屏幕线在固定plane z的逆Rx。
     float floorY = groundY;
-    float floorYW = -1e9;      // 原始水线(未加离水margin)
+    float floorYW = -1e9;      // 原始水线(屏幕px, 未加离水margin)
     bool overWater = false;
     float surfPitchC = 0.0;    // 水线处射线俯仰(rad<0)
     float surfDM = 1.0;        // 相机→水面点距离m
+    vec2  posScr = pos.xy;     // 渲染屏幕px(RT心y上)
+    float zScr  = pos.z;       // 渲染视深px
+    float vCe = 1.0, vSe = 0.0;   // Rx(Δ)因子
+    float vCeC = 1.0;             // |ce|≥0.15侧视钳(逆映射病态防护, fishPlaneY同款)
     if(uOceanAlignA.x > 0.5 && type != 6u){
-        float wAt = waterAt3Scr(pos.xy);      // 海洋模式图外=岸
+        bool meshFam = (type <= 3u || type == 5u || type == 8u || type == 16u);
+        bool bbFam   = (type == 4u || type == 9u || type == 10u || type == 13u);
+        if(meshFam || bbFam){
+            // per-emitter视角+无归属回退(vs/sort CS同源链)
+            float tV = uViewAngle;
+            int emIdV = int(p.extra.y);
+            if(emIdV >= 0 && emIdV < uEmitterWindCount)
+                tV = emitters[emIdV].viewParams.x;
+            tV = clamp(tV, 0.0, 1.0);
+            float angV = meshFam
+                ? ((tV < 0.5) ? mix(1.5708, 0.0, tV*2.0)
+                              : mix(0.0, -1.5708, (tV-0.5)*2.0))
+                : ((tV < 0.5) ? mix(1.10, 0.0, tV*2.0)
+                              : mix(0.0, -0.50, (tV-0.5)*2.0));
+            vCe = cos(angV); vSe = sin(angV);
+            posScr = vec2(pos.x, pos.y*vCe - pos.z*vSe);
+            zScr   = pos.y*vSe + pos.z*vCe;
+            vCeC = (abs(vCe) < 0.15) ? (vCe >= 0.0 ? 0.15 : -0.15) : vCe;
+        }
+        float wAt = waterAt3Scr(posScr);      // 海洋模式图外=岸(屏幕域)
         if(wAt > 0.5){
-            vec3 spC = oceanSurfPx(pos.xy, pos.z);
+            vec3 spC = oceanSurfPx(posScr, zScr);   // 水线@渲染视深
             if(spC.x > groundY){              // 水线在屏底上方才成为地板
                 overWater = true;
                 floorYW = spC.x;
@@ -84,19 +112,20 @@
                 if(mHtM > 0.0){
                     float pxPerM = uCollision2.x
                                  / max(cos(surfPitchC) * surfDM * uOceanAlignB.y, 1e-3);
-                    floorY = max(groundY, floorYW + mHtM * pxPerM);
+                    floorY = (max(groundY, floorYW + mHtM * pxPerM) + pos.z*vSe) / vCeC;
                 } else {
-                    floorY = floorYW;
+                    floorY = (floorYW + pos.z*vSe) / vCeC;
                 }
             }
         }
     }
-    // 烟花碎片落水熄灭 (#9888): 自管物理块在c2后运行, 此处先判水线
-    if(type == 13u && overWater && pos.y < floorYW) life = 0.0;
+    // 烟花碎片落水熄灭 (#9888): 自管物理块在c2后运行, 此处先判水线(屏幕域)
+    if(type == 13u && overWater && posScr.y < floorYW) life = 0.0;
     // 闪电体积整体保持水上 (#9888): 螺栓quad体积底=中心-size·sS·0.45
     if(type == 9u && overWater){
         float boltBot = size * screenScale * 0.45;
-        if(pos.y - boltBot < floorYW) pos.y = floorYW + boltBot;
+        if(posScr.y - boltBot < floorYW)
+            pos.y = (floorYW + boltBot + pos.z*vSe) / vCeC;
     }
     // 烟花自管物理/寿命, 禁地面阻尼毁掉 rollVel(gravity)/pitchVel(decay)
     // 鱼群(t6)禁地面交互 — 域边界由游泳块管理(固定位置水下域)
@@ -115,7 +144,7 @@
         if(type==8u && hvG >= 6u){
             pos.y = floorY;
             if(overWater)
-                waterEvent(pos.xy * uOceanAlignC.xy + uOceanAlignC.zw,
+                waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
                            max(18.0, size * 0.8) * screenScale, 0.13);
             // === 陨石落地爆炸 (四种爆炸方式完全不同) ===
             // 6陨铁=金属碎裂: 少量大碎片弹跳 + 白黄火花高速迸射
@@ -190,7 +219,7 @@
                 bool firstW = (p.extra2.x < 0.5);
                 if(firstW){
                     p.extra2.x = 1.0;      // 浮态标记(c1停翻滚扭矩)
-                    waterEvent(pos.xy * uOceanAlignC.xy + uOceanAlignC.zw,
+                    waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
                                max(6.0, 8.0 + size * 0.10) * screenScale, 0.045);
                     life = min(life, 7.0 + seedB * 9.0);  // 漂浮租约(无限寿命也消亡=防水面积累)
                 }
@@ -201,14 +230,14 @@
                 float bob = (sin(time * 1.15 + pos.x * 0.011 + seed * 6.28) * 0.62
                            + sin(time * 1.90 + pos.x * 0.006 - seed * 4.19) * 0.38) * ampPx;
                 if(uRippleHFOn > 0.5){
-                    vec2 hfUV = (pos.xy + vec2(uCollision.w, uCollision2.x) * 0.5)
+                    vec2 hfUV = (posScr + vec2(uCollision.w, uCollision2.x) * 0.5)
                               / vec2(uCollision.w, uCollision2.x);
                     bob += textureLod(uRippleHFPhy, clamp(hfUV, 0.001, 0.999), 0.0).r
                          * min(ampPx * 0.9, 10.0 * screenScale);
                 }
                 // 末期浸没下沉(最后3s最多6px, 淡出即沉没观感)
                 float sink = (1.0 - clamp(life * 0.333, 0.0, 1.0)) * 6.0 * screenScale;
-                pos.y = floorYW + bob - sink;
+                pos.y = (floorYW + bob - sink + pos.z*vSe) / vCeC;   // 屏幕线逆Rx落地
                 vel.y = 0.0;
                 // 水面漂移: 面板风弱分量 + 轨道摆动
                 vel.x = emWindBase.x * 0.12 + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
@@ -227,10 +256,10 @@
                 vel = vec3(0.0);
             } else if(type == 8u && hvG <= 5u){
                 // 冰雹: 落水消失 + 水花子粒子(锥形上抛) + 波纹 (风主令)
-                pos.y = floorYW;
+                pos.y = (floorYW + pos.z*vSe) / vCeC;   // 屏幕水线逆Rx落地
                 life = 0.0;
                 vel = vec3(0.0);
-                waterEvent(pos.xy * uOceanAlignC.xy + uOceanAlignC.zw,
+                waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
                            max(10.0, 12.0 + size * 0.4) * screenScale, 0.10);
                 for(int m = 0; m < 3; m++){
                     uint ciH;

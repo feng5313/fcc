@@ -41,6 +41,8 @@ uniform vec4  uOceanAlignA;
 uniform vec4  uOceanAlignB;
 // #9888 粒子域px→图片UV仿射: iuv = pos.xy·C.xy + C.zw (与VS同源)
 uniform vec4  uOceanAlignC;
+// 视角滑条全局回退值(c2海洋块视投影; 无归属粒子, sortProgram/VS同款)
+uniform float uViewAngle;
 // #9888 GL水波sim高度场(TEXTURE9, R=height; 域=全FBO[0,1]² v向上)
 uniform sampler2D uRippleHFPhy;
 uniform float uRippleHFOn;

@@ -2708,6 +2708,11 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             GLint oaLocC = myGetUniformLocation(gpu_->physicsProgram,
                                                 "uOceanAlignC");
             if (oaLocC >= 0) myUniform4fv(oaLocC, 1, oceanAlignC_);
+            // 视角滑条全局回退值 — c2海洋块视投影(无归属粒子回退,
+            // mesh家族A/billboard角度与VS同源; sortProgram同款上传)
+            GLint vaLocP = myGetUniformLocation(gpu_->physicsProgram,
+                                                "uViewAngle");
+            if (vaLocP >= 0) myUniform1f(vaLocP, viewAngle_);
         }
         // #9888 水面事件SSBO (binding=16): 帧首清零count(物理CS原子append,
         // render()回读); 浮叶随波起伏采样GL水波高度场(TEXTURE9, R=height)
@@ -6282,6 +6287,15 @@ int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out, int typeFilter,
     }
     out.push_back((float)nEm);
     out.insert(out.end(), emBlock.begin(), emBlock.end());
+    // 全发射器紧凑尾块(#9888视投影验证): [nEmAll] + 每emitter 3f
+    // (idx, type, viewAngle) — 非鱼类发射器(叶/鸟/雹等)视角滑条离线
+    // 复算Rx(Δ)渲染屏幕位置(粒子槽extra.y→emitter映射)
+    out.push_back((float)emitters_.size());
+    for (size_t ei = 0; ei < emitters_.size(); ei++) {
+        out.push_back((float)ei);
+        out.push_back((float)emitters_[ei].type);
+        out.push_back(emitters_[ei].viewAngle);
+    }
     return nFish;
 }
 
