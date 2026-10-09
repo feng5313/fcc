@@ -6828,6 +6828,8 @@ int main(int argc, char **argv) {
       // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
       // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
       // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
+      // 鱼层强制PBO回读行序(row0=GL底) → partFlip=true (overlay_vs同语义,
+      // ps_ocean puv.y翻转); interop单附件FBO承载不了MRT, 无flip=false分支。
       // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
       if (dx11ocean::shouldRun()) {
         static int s_noPart = -1;
@@ -6838,7 +6840,7 @@ int main(int argc, char **argv) {
         }
         dx11ocean::setParticleOverlay(
             (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr,
-            false, partOX, partOY, partOW, partOH);
+            true, partOX, partOY, partOW, partOH);
       }
 
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:

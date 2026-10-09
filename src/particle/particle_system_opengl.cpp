@@ -1550,8 +1550,11 @@ void ParticleSystem::computeFishDomain() {
         // 原env固定±500/±800不随图缩放, 横向小图时z域(1000px)>x域
         // (940px)>y域(627px), 旋转视角鱼群纵深主导=观感y>x反转);
         // 配合nz=min(nx,ny)格数, 格深=格宽=格子近似立方
+        // #9936/#9938: 鱼世界系z=0即3D水面平面(水面xy+z水深, 锚90°) —
+        // 旧对称域[-hz,+hz]半群z<0悬在水面上方(斜视角实测50/100条出水);
+        // z域改为水下深度带[8%·hz, hz](近水面8%留波峰穿越裕量)
         const float hz = std::min(screenW_, screenH_) * 0.50f;
-        mn[2] = std::max(mn[2], -hz); mx[2] = std::min(mx[2], hz);
+        mn[2] = std::max(mn[2], hz * 0.08f); mx[2] = std::min(mx[2], hz);
     }
     fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
     // #9361 维度
