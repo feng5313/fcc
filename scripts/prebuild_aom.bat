@@ -27,6 +27,7 @@ if not exist "3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt" (
     rem FCC_VS_GENERATOR env can override. (#1656: keep ASCII-only comments)
     if defined FCC_VS_GENERATOR (
         cmake ..\.. -G "%FCC_VS_GENERATOR%" -A x64 ^
+            -DAOM_TARGET_CPU=generic ^
             -DCMAKE_C_FLAGS:STRING=/utf-8 ^
             -DCONFIG_AV1_DECODER:BOOL=1 ^
             -DCONFIG_AV1_ENCODER:BOOL=1 ^
@@ -41,6 +42,7 @@ if not exist "3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt" (
             -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded
     ) else (
         cmake ..\.. -A x64 ^
+            -DAOM_TARGET_CPU=generic ^
             -DCMAKE_C_FLAGS:STRING=/utf-8 ^
             -DCONFIG_AV1_DECODER:BOOL=1 ^
             -DCONFIG_AV1_ENCODER:BOOL=1 ^
