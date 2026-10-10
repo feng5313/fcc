@@ -30,6 +30,7 @@
 #include <tuple>
 
 extern ViewerState g_viewer;
+extern void settingsSave();   // settings_ui.cpp: 全局 config 置脏落盘
 
 namespace weather {
 bool g_weatherPanelJustOpened = false;
@@ -263,6 +264,62 @@ void skySection() {
     if (st.flash > 0.01f) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.75f, 1.0f), "%s", _("⚡闪"));
+    }
+    ImGui::Separator();
+
+    // ── 实时天气 (#2133): 真实天气预报驱动天气模拟 (lua/weather.lua) ──
+    // 开关/地址/周期经 Env weather.live.* 与 weather.lua 双向互通;
+    // 状态行由 weather.lua 发布 (定位/天气/更新时刻/错误)。
+    {
+        bool live = g_config.weatherLiveEnabled;
+        if (ImGui::Checkbox(_("实时天气"), &live)) {
+            g_config.weatherLiveEnabled = live;
+            settingsSave();
+        }
+        if (g_config.weatherLiveEnabled) {
+            // 地址/城市: 空时 weather.lua 自动IP检测填入(写回config,
+            // 此处非编辑态同步显示); 每次编辑即提交(#2133风主反馈:
+            // 变更后立刻更新 — Lua端稳定性去抖后立即刷新)
+            static char s_locBuf[160];
+            static std::string s_locShown;    // 上次同步进缓冲的配置串
+            static bool s_locEditing = false;
+            std::string cfgLoc = liveLocation();
+            if (!s_locEditing && s_locShown != cfgLoc) {
+                snprintf(s_locBuf, sizeof(s_locBuf), "%s", cfgLoc.c_str());
+                s_locShown = cfgLoc;
+            }
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.62f);
+            bool edited = ImGui::InputTextWithHint(
+                "##wliveloc", _("地址/城市"), s_locBuf, sizeof(s_locBuf));
+            s_locEditing = ImGui::IsItemActive();
+            if (edited || ImGui::IsItemDeactivatedAfterEdit()) {
+                std::string v(s_locBuf);
+                size_t b = v.find_first_not_of(" \t");
+                size_t e = v.find_last_not_of(" \t");
+                v = (b == std::string::npos) ? std::string() : v.substr(b, e - b + 1);
+                if (v != cfgLoc) {   // 内容实际变更 → 即刻反馈+触发刷新
+                    setLiveLocation(v);
+                    setLiveStatus(_("获取天气中…"));   // Lua刷新完成后覆写
+                }
+                s_locShown = v;
+                snprintf(s_locBuf, sizeof(s_locBuf), "%s", v.c_str());
+            }
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", _("空=自动定位"));
+            // 更新周期 (分钟, 默认30; 左右微调按钮随 sliderF)
+            float per = g_config.weatherLivePeriodMin;
+            if (sliderF(_("更新周期 (分钟)"), &per, 5.0f, 120.0f, "%.0f")) {
+                g_config.weatherLivePeriodMin = per;
+                settingsSave();
+            }
+            // 状态行 (weather.lua 发布: 定位/天气概况/更新时刻/错误)
+            std::string stt = liveStatus();
+            if (!stt.empty())
+                ImGui::TextDisabled("%s", stt.c_str());
+            else
+                ImGui::TextDisabled("%s", _("等待扩展 weather.lua…"));
+        }
     }
     ImGui::Separator();
 

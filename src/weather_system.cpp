@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <mutex>
 
 #include <nlohmann/json.hpp>
 
@@ -50,6 +51,9 @@ Params g_params;
 State g_state;
 double g_lastSaveCheck = 0.0;
 std::string g_lastSavedJson;   // 与磁盘一致的最后序列化串 (变更检测)
+bool g_liveApply = false;      // #2133 实时天气接管: weather.lua 应用期间
+                               // per-image 落盘抑制(实时值=运行期覆盖,
+                               // 关闭恢复用户值后解除 → 磁盘恒为手设)
 
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 float smoothstepf(float e0, float e1, float x) {
@@ -687,19 +691,27 @@ void syncWeatherParticles(float dt) {
     };
 
     // 降水 kind → (type, rate, max, tex, alpha, vfxA) — 参数随强度滑条联动
-    // (#9656-C / 二轮×4增强): 雨调 不透明度/密度/雨丝粗细; 雪雹 发射率/
-    // 大小域×4; I=1 雨rate160/max320/alpha0.7 (旧40/64/0.3观感太弱)
+    // (#9656-C / 二轮×4增强 / #9985风主雨曲线重标定)
     const float I = clampf(p.precipIntensity, 0.05f, 1.0f);
     int pType = -1, tex = -1;
-    float rate = 0, vfxA = 0.85f, alpha = 1.0f, size = 0.0f;
+    float rate = 0, vfxA = 0.85f, vfxB = 0.70f, vfxC = 0.65f;
+    float alpha = 1.0f, size = 0.0f;
     int maxp = 64;
     switch (p.precipKind) {
-        case 1:  // 雨 (面板默认@I=1: rate160/max320/alpha0.70/粗细0.85)
-            pType = (int)particles::ParticleType::Rain;
-            rate = 32.0f + 128.0f * I;           // 密度 32~160
-            maxp = 64 + (int)(256.0f * I + 0.5f); // 64~320
-            alpha = 0.25f + 0.45f * I;           // 不透明度 0.25~0.70
-            vfxA = 0.55f + 0.40f * I;            // 雨丝视觉密度 0.55~0.95
+        case 1:  // 雨 #9985(风主): I=0.05→密度0.05/粗细0.2/不透明0.3/水花0.2,
+                 // I=1→密度0.5/粗细0.6/不透明1/水花1.5, 中间线性平滑过渡;
+                 // 速率/容量随密度同比例(轻雨少滴少涟漪, 全屏雨层
+                 // uIntensity=rate/40 与密度观感一致)
+            {
+                const float t = (I - 0.05f) / 0.95f;      // 平滑过渡因子 0~1
+                pType = (int)particles::ParticleType::Rain;
+                rate = 16.0f + 144.0f * t;                // 密度同比例 16~160
+                maxp = 32 + (int)(288.0f * t + 0.5f);     // 32~320
+                alpha = 0.3f + 0.7f * t;                  // 不透明度 0.3~1.0
+                vfxA = 0.05f + 0.45f * t;                 // 密度 0.05~0.5
+                vfxB = 0.2f + 0.4f * t;                   // 雨丝粗细 0.2~0.6
+                vfxC = 0.2f + 1.3f * t;                   // 水花 0.2~1.5
+            }
             break;
         case 3:  // 雪 (flake变体0; #9656五轮: 大小域2~10随强度, 湍流0.3~0.6)
             pType = (int)particles::ParticleType::SnowHail;
@@ -753,6 +765,9 @@ void syncWeatherParticles(float dt) {
             c.textureIndex = tex;
             c.colorAlpha = alpha;
             c.vfxA = vfxA;
+            // #9985: 雨丝粗细(vfxB)/水花(vfxC)随强度联动 (仅雨; 雪雹保持
+            // mkBase 的类型默认, 勿用 Rain 值覆盖)
+            if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
             // 冰雹 (#9656二轮减速可见轨迹 + 六轮全屏穿越): 雹famK=1.2 →
             // 700×1.2=840px/s; GPU cs_emit对雹寿命钳2.8s (hv4-9防堆积) →
@@ -793,6 +808,8 @@ void syncWeatherParticles(float dt) {
             c.maxParticles = maxp;
             c.vfxA = vfxA;
             c.colorAlpha = alpha;
+            // #9985: 雨丝粗细/水花实时联动 (仅雨)
+            if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;
             applyWind(c, false);
         }
@@ -843,6 +860,9 @@ void syncWeatherParticles(float dt) {
 
 // 主循环节流调用: 参数变化 → 写回 imageWeather + 触发 .fcc.json 落盘
 void autoSaveIfChanged(double now) {
+    // #2133: 实时天气接管期间不落盘 — 实时模拟值是运行期覆盖,
+    // per-image 磁盘保持用户手设(关闭时 weather.lua 恢复快照后解除)
+    if (g_liveApply) return;
     if (g_lastSaveCheck > 0.0 && now - g_lastSaveCheck < 0.5) return;
     g_lastSaveCheck = now;
     std::string cur = paramsToJsonString(g_params);
@@ -1033,6 +1053,59 @@ void registerEnv() {
                       [] { return params().edgeFade; },
                       [](double v) { params().edgeFade = (float)v; },
                       "线框边缘融合 0~1");
+
+    // ── 实时天气 (#2133): UI ↔ lua/weather.lua 共享通道 ──
+    env.registerBool("weather.live.enabled",
+                     [] { return g_config.weatherLiveEnabled; },
+                     [](bool v) { g_config.weatherLiveEnabled = v; settingsSave(); },
+                     "实时天气开关 (weather.lua 获取真实天气驱动模拟)");
+    env.registerFloat("weather.live.periodMin",
+                      [] { return g_config.weatherLivePeriodMin; },
+                      [](double v) {
+                          g_config.weatherLivePeriodMin =
+                              clampf((float)v, 1.0f, 720.0f);
+                          settingsSave();
+                      },
+                      "更新周期(分钟, 默认30)");
+    env.registerString("weather.live.location",
+                       [] { return liveLocation(); },
+                       [](const std::string& v) { setLiveLocation(v); },
+                       "地址/城市 (空=IP自动检测并填入)");
+    env.registerString("weather.live.status",
+                       [] { return liveStatus(); },
+                       [](const std::string& v) { setLiveStatus(v); },
+                       "实时天气状态行 (weather.lua 发布, 面板显示)");
+    env.registerBool("weather.live.apply",
+                     [] { return g_liveApply; },
+                     [](bool v) { g_liveApply = v; },
+                     "实时天气接管标志(true=参数应用不落盘per-image; "
+                     "weather.lua 开启时置位/关闭恢复后复位)");
+}
+
+// ---------------------------------------------------------------------------
+// 实时天气通道 (#2133): location 双线程写(UI/Lua worker), status Lua发布
+// ---------------------------------------------------------------------------
+static std::mutex g_liveMx;
+static std::string g_liveStatus;
+
+std::string liveLocation() {
+    std::lock_guard<std::mutex> lk(g_liveMx);
+    return g_config.weatherLiveLocation;
+}
+void setLiveLocation(const std::string& loc) {
+    {
+        std::lock_guard<std::mutex> lk(g_liveMx);
+        g_config.weatherLiveLocation = loc;
+    }
+    settingsSave();
+}
+std::string liveStatus() {
+    std::lock_guard<std::mutex> lk(g_liveMx);
+    return g_liveStatus;
+}
+void setLiveStatus(const std::string& s) {
+    std::lock_guard<std::mutex> lk(g_liveMx);
+    g_liveStatus = s;
 }
 
 } // namespace weather

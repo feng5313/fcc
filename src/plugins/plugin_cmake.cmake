@@ -200,17 +200,25 @@ set_target_properties(fcc_webm_plugin PROPERTIES
 # fcc_dlss_plugin.dll — NVIDIA DLSS/DLAA AI抗锯齿 (#2100)
 # dlss.dll 由用户自备(NVIDIA 许可禁止再分发), 运行时探测加载;
 # 无 dlss.dll 时插件常驻不激活(内置 FXAA 不受影响)。
+# #2133: 默认不编译不打包(安装器亦不含) — 显式开启:
+#   cmake .. -DFCC_BUILD_DLSS_PLUGIN=ON (build.bat 传 FCC_DLSS=1 自动追加)
 # ============================================================================
-add_library(fcc_dlss_plugin SHARED src/plugins/dlss/dlss_plugin.cpp)
-target_include_directories(fcc_dlss_plugin PRIVATE src src/plugins)
-if(MSVC)
-    target_compile_options(fcc_dlss_plugin PRIVATE /utf-8 /W1)
+option(FCC_BUILD_DLSS_PLUGIN "Build fcc_dlss_plugin.dll (NVIDIA DLSS/DLAA, not packaged into installer)" OFF)
+if(FCC_BUILD_DLSS_PLUGIN)
+    add_library(fcc_dlss_plugin SHARED src/plugins/dlss/dlss_plugin.cpp)
+    target_include_directories(fcc_dlss_plugin PRIVATE src src/plugins)
+    if(MSVC)
+        target_compile_options(fcc_dlss_plugin PRIVATE /utf-8 /W1)
+        set_target_properties(fcc_dlss_plugin PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    endif()
+    if(WIN32)
+        target_link_libraries(fcc_dlss_plugin PRIVATE d3d11 dxgi user32)
+    endif()
     set_target_properties(fcc_dlss_plugin PROPERTIES
-        MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+        LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
+    message(STATUS "fcc_dlss_plugin: ENABLED (installer still excludes it)")
+else()
+    message(STATUS "fcc_dlss_plugin: disabled by default (FCC_BUILD_DLSS_PLUGIN=OFF)")
 endif()
-if(WIN32)
-    target_link_libraries(fcc_dlss_plugin PRIVATE d3d11 dxgi user32)
-endif()
-set_target_properties(fcc_dlss_plugin PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
-    LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})

@@ -550,6 +550,11 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // fpk), 整目录删除安全。
     fs::remove_all(dir / "res", ec);
 
+    // #2133: DLSS 插件默认不再打包 — 卸载旧版安装残留(不在新包清单内,
+    // 宿主 plugins/*.dll 自动加载会复活陈旧插件)。需要者经
+    // -DFCC_BUILD_DLSS_PLUGIN=ON 自行构建放置(升级安装会再清一次)。
+    fs::remove(dir / "plugins" / "fcc_dlss_plugin.dll", ec);
+
     if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
         dbgPrint("[selfinst] fpk 映射表生成失败\n");
 

@@ -943,6 +943,10 @@ static json configToJson() {
   // 天气系统 (动态天空/体积云/海洋) — 全局UI状态 (参数per-image)
   j["weather"]["panel_open"] = g_config.weatherPanelOpen;
   j["weather"]["custom_presets"] = g_config.weatherCustomPresets;
+  // 实时天气 (#2133)
+  j["weather"]["live_enabled"] = g_config.weatherLiveEnabled;
+  j["weather"]["live_location"] = g_config.weatherLiveLocation;
+  j["weather"]["live_period_min"] = g_config.weatherLivePeriodMin;
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
@@ -1324,6 +1328,12 @@ static void jsonToConfig(const json &j) {
   g_config.weatherPanelOpen = false;   // #9661: 启动默认隐藏 (持久化保存
                                        // 的是会话内状态, 重启不再自动弹出)
   g_config.weatherCustomPresets = get("weather", "custom_presets", g_config.weatherCustomPresets);
+  // 实时天气 (#2133): 周期钳制 1~720 分钟
+  g_config.weatherLiveEnabled = get("weather", "live_enabled", g_config.weatherLiveEnabled);
+  g_config.weatherLiveLocation = get("weather", "live_location", g_config.weatherLiveLocation);
+  g_config.weatherLivePeriodMin = get("weather", "live_period_min", g_config.weatherLivePeriodMin);
+  if (g_config.weatherLivePeriodMin < 1.0f) g_config.weatherLivePeriodMin = 1.0f;
+  if (g_config.weatherLivePeriodMin > 720.0f) g_config.weatherLivePeriodMin = 720.0f;
   // Plugins
   g_config.opencvPluginEnabled =
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);

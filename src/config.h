@@ -300,6 +300,10 @@ struct FccConfig {
     // (.fcc_cache "weather"节); 此处仅全局 UI 状态与用户自定义预设
     bool weatherPanelOpen = false;     // 天气面板开关 (K键切换)
     std::string weatherCustomPresets;  // 用户自定义天气预设 (JSON串)
+    // 实时天气 (#2133): lua/weather.lua 获取真实天气驱动天气系统模拟
+    bool weatherLiveEnabled = false;      // 「实时天气」开关 (天气粒子区块下方)
+    std::string weatherLiveLocation;      // 地址/城市 (空=IP自动检测并填入)
+    float weatherLivePeriodMin = 30.0f;   // 更新周期 (分钟)
 
     // UI 主题（默认黑底白字 + 蓝色系强调）
     // 含 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效

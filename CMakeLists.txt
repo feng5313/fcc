@@ -1074,7 +1074,18 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     set(FCC_INSTALLER_LUA_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua"
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua"
-        "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua")
+        "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua"
+        "${CMAKE_CURRENT_SOURCE_DIR}/lua/weather.lua")
+    # #2133: DLSS 插件默认不编译不打包 — 仅 FCC_BUILD_DLSS_PLUGIN=ON 时
+    # staging 复制; 默认时清理增量staging可能残留的旧 DLL(防进安装包)。
+    set(FCC_DLSS_STAGING_CMD
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll")
+    set(FCC_INSTALLER_TARGET_DEPS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin)
+    if(TARGET fcc_dlss_plugin)
+        set(FCC_DLSS_STAGING_CMD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_dlss_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll")
+        list(APPEND FCC_INSTALLER_TARGET_DEPS fcc_dlss_plugin)
+    endif()
     # #1916(风主#8833): 扩展包不再纳入安装器 — 旧#1873R8镜像逻辑已移除,
     # 安装包不带extensions目录(扩展仅随开发构建build\Release本体部署)。
     add_custom_command(
@@ -1108,8 +1119,9 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
-        # #2100: DLSS/DLAA 插件(无dlss.dll时常驻不激活,内置FXAA兜底)
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_dlss_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll"
+        # #2100/#2133: DLSS/DLAA 插件 — 默认(FCC_BUILD_DLSS_PLUGIN=OFF)
+        # 清理staging残留不打包; 显式开启时复制(见 FCC_DLSS_STAGING_CMD)
+        ${FCC_DLSS_STAGING_CMD}
         # #2059: 插件API头文件随安装器分发(include/fcc_plugin_api.h) — 设置
         # 「扩展」页插件API文本运行期读取, 不再编译进 exe(消除文档漂移)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -1119,11 +1131,13 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
         # #1815: 纸片粒子类别重构(10变体, 面板联动+程序化贴图+每变体Shader参数)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua" "${INSTALLER_STAGING_DIR}/lua/particle-papers.lua"
+        # #2133: 实时天气预报扩展(open-meteo 驱动天气系统实时模拟)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/weather.lua" "${INSTALLER_STAGING_DIR}/lua/weather.lua"
         COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/res"
                 "${INSTALLER_STAGING_DIR}/fpk/res.fpk"
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
-        DEPENDS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin fcc_dlss_plugin
+        DEPENDS ${FCC_INSTALLER_TARGET_DEPS}
         DEPENDS fcc_map_hash
         DEPENDS ${FCC_INSTALLER_RES_DEPS}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"

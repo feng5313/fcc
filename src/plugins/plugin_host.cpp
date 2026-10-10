@@ -2205,7 +2205,12 @@ static bool cb_ui_mouse_down(int button) {
     return ImGui::GetIO().MouseDown[button];
 }
 static const char* cb_get_language() {
-    return I18n::instance().currentLanguageCode().c_str();
+    // currentLanguageCode() 返回临时 std::string, 直接 .c_str() 是悬空
+    // 指针(#2133: weather.lua geoLang 经 fcc.get_language 读到垃圾字节)
+    // — 存 thread_local 稳定缓冲(多线程调用无数据竞争)。
+    static thread_local std::string s_lang;
+    s_lang = I18n::instance().currentLanguageCode();
+    return s_lang.c_str();
 }
 static void cb_add_translation(const char* lang_code, const char* key, const char* value) {
     I18n::instance().setTranslation(lang_code, key, value);

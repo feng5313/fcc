@@ -168,6 +168,14 @@ bool paramsFromJsonString(const std::string& s, Params& out);
 // Env 注册 (weather.* — debug-server/Lua 实时控制)
 void registerEnv();
 
+// ── 实时天气通道 (#2133: 面板 UI ↔ lua/weather.lua, 经 Env weather.live.*) ──
+// location 由 UI(用户输入)与 Lua worker(IP自动检测)双线程写 → 互斥;
+// status 由 Lua 发布、面板显示。
+std::string liveLocation();
+void setLiveLocation(const std::string& loc);
+std::string liveStatus();
+void setLiveStatus(const std::string& s);
+
 // K键绑定 + 面板绘制 (weather_panel.cpp 实现; renderer/main 调用)
 void registerWeatherKeybinds();
 void drawWeatherPanel();

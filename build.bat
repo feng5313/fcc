@@ -181,6 +181,13 @@ if not exist "3rd\luajit\src\lua51.lib" (
     echo OK: LuaJIT already built
 )
 
+rem === #2133: DLSS plugin opt-in (default OFF: not built, not packaged) ===
+rem Set FCC_DLSS=1 before running build.bat to build fcc_dlss_plugin.dll.
+rem Toggle requires reconfigure: delete build\CMakeCache.txt (or run
+rem cmake -DFCC_BUILD_DLSS_PLUGIN=ON in the build dir manually).
+set "DLSS_FLAG="
+if "%FCC_DLSS%"=="1" set "DLSS_FLAG=-DFCC_BUILD_DLSS_PLUGIN=ON"
+
 rem === CMake configure -- only on first run or when config changes ===
 rem VS generator incremental build (ZERO_CHECK) auto-detects CMakeLists/cache changes and reruns configure
 rem No need to full configure every build -- avoids re-running libwebp SIMD flag tests
@@ -217,9 +224,9 @@ if "%NEED_CONFIGURE%"=="1" (
     rem target is always defined (see CMakeLists.txt) and is packed via a
     rem dedicated "cmake --build . --target installer" step below.
     if defined FCC_VS_GENERATOR (
-        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%"
+        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%" %DLSS_FLAG%
     ) else (
-        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%"
+        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%" %DLSS_FLAG%
     )
     if errorlevel 1 (
         echo CMAKE CONFIGURE FAILED
