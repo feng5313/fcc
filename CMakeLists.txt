@@ -209,7 +209,6 @@ if(FCC_AOM_PREBUILT)
     # #1656: /utf-8 让 cl 按 UTF-8 读 aom 源码（部分源文件含非 ASCII 字符，
     # 在 GBK(936) 代码页下触发 C4819 中文警告 → chcp 65001 控制台/日志乱码）。
     set(FCC_AOM_CACHE_ARGS
-        -DAOM_TARGET_CPU:STRING=generic
         -DCMAKE_C_FLAGS:STRING=/utf-8
         -DCONFIG_AV1_DECODER:BOOL=1
         -DCONFIG_AV1_ENCODER:BOOL=1
