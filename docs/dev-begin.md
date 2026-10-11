@@ -16,6 +16,7 @@ build\Release\fcc.exe <图片或目录>   :: 运行
 - ⚠️ **禁止直接调用 cmake**，必须走 build.bat / install.bat
 - **改 Shader（res/shaders/）和 Lua（lua/）无需编译**，运行期热加载
 - 首次构建自动初始化 submodule + 预构建第三方库，耗时几分钟正常
+- 首次构建自动下载汇编器 nasm/yasm（`scripts/fetch_nasm.bat`，锁定版本 SHA256 校验，存 `build_tools/`）；libaom 还需要 perl（`rtcd.pl` 生成 RTCD 源），`build.bat` 自动把 Git 自带 perl（`<git>\usr\bin`）加入 PATH；机器 PATH 无 perl 且无 Git 时自行安装
 
 ## 2. 关键代码
 

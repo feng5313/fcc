@@ -151,7 +151,33 @@ if exist "3rd\fastgltf\src\fastgltf.cpp" (
     )
 )
 
+rem === Auto-add Git's bundled perl to PATH (#7) ===
+rem libaom configure hard-requires perl (aom_configure.cmake find_package(Perl)
+rem FATAL - rtcd.pl generates RTCD sources). Building this repo presumes git is
+rem installed; Git for Windows bundles perl at <git-root>\usr\bin\perl.exe, but
+rem that dir is NOT on the default cmd PATH. Prepend it (process-scoped, no
+rem registry, no machine env change).
+set "PERL_BIN="
+for /f "usebackq delims=" %%i in (`where git 2^>nul`) do (
+    for %%d in ("%%~dpi..") do (
+        if exist "%%~fd\usr\bin\perl.exe" set "PERL_BIN=%%~fd\usr\bin"
+    )
+)
+if defined PERL_BIN (
+    echo === Adding Git perl to PATH: %PERL_BIN% ===
+    set "PATH=%PERL_BIN%;%PATH%"
+) else (
+    where perl >nul 2>nul
+    if errorlevel 1 echo WARNING: perl not found - libaom configure needs it ^(rtcd.pl^). Install Git for Windows or strawberryperl.
+)
+
 rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===
+rem Ensure an assembler exists first (#7): fetch_nasm.bat downloads a pinned,
+rem SHA256-verified nasm (or yasm) into build_tools\ and exports
+rem NASM_PATH/YASM_PATH (aom find_program search dirs) so the aom configure
+rem below finds it without touching the global PATH / registry.
+call scripts\fetch_nasm.bat
+if errorlevel 1 exit /b 1
 call scripts\prebuild_aom.bat
 if errorlevel 1 exit /b 1
 
