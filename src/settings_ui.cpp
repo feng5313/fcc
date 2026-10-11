@@ -6686,12 +6686,12 @@ void renderFileAssociationSection(bool* configDirty) {
   if (ImGui::Checkbox(_("自动"), &g_config.autoAssociate)) {
     if (configDirty) *configDirty = true;
     if (g_config.autoAssociate) {
-      // 打开全自动：立即补全全部支持类型关联
+      // 打开全自动：立即补全全部支持类型关联（GUI显式操作, interactive=引导系统设置页）
       if (!s_exePath.empty()) {
-        registerImageFileAssociationsAsync(s_exePath);
+        registerImageFileAssociationsAsync(s_exePath, true);
         if (plugins().mpvAvailable()) {
-          registerVideoFileAssociationsAsync(s_exePath);
-          registerMusicFileAssociationsAsync(s_exePath);
+          registerVideoFileAssociationsAsync(s_exePath, true);
+          registerMusicFileAssociationsAsync(s_exePath, true);
         }
       }
       g_config.associateImages = true;
@@ -6733,9 +6733,9 @@ void renderFileAssociationSection(bool* configDirty) {
     for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
     if (ImGui::Checkbox(_("全部"), &allOn)) {
       if (allOn) {
-        if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
-        else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath);
-        else registerMusicFileAssociationsAsync(s_exePath);
+        if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath, true);
+        else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath, true);
+        else registerMusicFileAssociationsAsync(s_exePath, true);
       } else {
         if (g.cat == AssocCategory::Image) unregisterImageFileAssociationsAsync();
         else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
@@ -6765,7 +6765,7 @@ void renderFileAssociationSection(bool* configDirty) {
       bool on = isExtAssociatedWithFcc(ext);
       ImGui::PushID(ext.c_str());
       if (ImGui::Checkbox(ext.c_str(), &on)) {
-        if (on) registerOneExtension(s_exePath, ext);
+        if (on) registerOneExtension(s_exePath, ext, true);
         else unregisterOneExtension(ext);
         if (configDirty) *configDirty = true;
       }
@@ -6921,12 +6921,12 @@ void renderAssocPrompt() {
   if (ImGui::Button(_("一键关联"), ImVec2(btnW, btnH))) {
     std::string exePath = getFccExePath();
     if (!exePath.empty()) {
-      registerImageFileAssociationsAsync(exePath);
+      registerImageFileAssociationsAsync(exePath, true);
       g_config.associateImages = true;
       if (mpvOk) {
-        registerVideoFileAssociationsAsync(exePath);
+        registerVideoFileAssociationsAsync(exePath, true);
         g_config.associateVideos = true;
-        registerMusicFileAssociationsAsync(exePath);
+        registerMusicFileAssociationsAsync(exePath, true);
         g_config.associateMusic = true;
       }
       settingsSave();

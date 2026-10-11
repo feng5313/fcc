@@ -32,10 +32,18 @@ std::string getExtProgId(const std::string& ext);
 bool isExtAssociatedWithFcc(const std::string& ext);
 
 // 注册单个扩展名关联到 fcc
-void registerOneExtension(const std::string& exePath, const std::string& ext);
+// interactive=true: 注册后若 Windows 权威判定生效默认仍非 fcc(Win11 有竞争格式,
+// 直写 hash 不被新机制认可)，打开「设置→默认应用」对应条目页引导用户点选
+void registerOneExtension(const std::string& exePath, const std::string& ext,
+                          bool interactive = false);
 
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
+
+// 批量注册完成后统一复查 Windows 权威判定(=COM QueryCurrentDefault), 统计生效默认≠fcc.*
+// 的项(Win11 有竞争格式 hash 不可伪造, 直写注册≠生效), 有则打开「设置→默认应用」总页
+// 一次引导用户点选。返回需确认项数。exts 元素带点或不带点均可。
+int guideDefaultAppsForPending(const std::vector<std::string>& exts);
 
 // 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并刷新关联：
 // FriendlyAppName=应用名；ProgID 类型名=「JPG 文件」等（按后缀区分，避免资源管理器类型列全是应用名）。
@@ -53,9 +61,11 @@ bool isContextMenuRegistered();
 
 // ---- 批量操作（内部遍历，异步执行）----
 // 注册所有图片/视频/音乐扩展名
-void registerImageFileAssociationsAsync(const std::string& exePath);
-void registerVideoFileAssociationsAsync(const std::string& exePath);
-void registerMusicFileAssociationsAsync(const std::string& exePath);
+// interactive=true: 完成后统计 Windows 权威判定≠fcc 的项，有则打开「设置→默认应用」
+// 总页一次引导用户点选（Win11 有竞争格式 hash 不可伪造，直写注册≠生效）
+void registerImageFileAssociationsAsync(const std::string& exePath, bool interactive = false);
+void registerVideoFileAssociationsAsync(const std::string& exePath, bool interactive = false);
+void registerMusicFileAssociationsAsync(const std::string& exePath, bool interactive = false);
 void unregisterImageFileAssociationsAsync();
 void unregisterVideoFileAssociationsAsync();
 void unregisterMusicFileAssociationsAsync();

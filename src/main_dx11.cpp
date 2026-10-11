@@ -2241,6 +2241,7 @@ int main(int argc, char **argv) {
     const char* eq = strchr(argv[i], '=');
     std::string exePath = getFccExePath();
     cliPrint(_("注册文件类型关联...\n"));
+    std::vector<std::string> regd;  // 本轮实际注册的扩展名(带点), 收尾统一引导
     if (eq) {
       // 选择性注册：解析逗号分隔的扩展名列表
       std::string extList(eq + 1);
@@ -2250,6 +2251,7 @@ int main(int argc, char **argv) {
           if (!cur.empty()) {
             std::string ext = (cur[0] != '.') ? ("." + cur) : cur;
             registerOneExtension(exePath, ext);
+            regd.push_back(ext);
           }
           cur.clear();
         } else {
@@ -2258,13 +2260,22 @@ int main(int argc, char **argv) {
       }
     } else {
       // 全部注册
-      for (const auto& ext : getImageExts())
+      for (const auto& ext : getImageExts()) {
         registerOneExtension(exePath, ext);
-      for (const auto& ext : getVideoExts())
+        regd.push_back(ext);
+      }
+      for (const auto& ext : getVideoExts()) {
         registerOneExtension(exePath, ext);
-      for (const auto& ext : getMusicExts())
+        regd.push_back(ext);
+      }
+      for (const auto& ext : getMusicExts()) {
         registerOneExtension(exePath, ext);
+        regd.push_back(ext);
+      }
     }
+    // Win11 24H2+ hash 不可伪造: 有竞争格式直写注册≠生效, 统一复查权威判定,
+    // 有需确认项 → 打开「设置→默认应用」引导(无UI进程: 仅拉起设置页, 无toast)
+    guideDefaultAppsForPending(regd);
     cliPrint(_("文件类型关联完成\n"));
     fccForceExitNow(0);
   }

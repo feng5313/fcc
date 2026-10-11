@@ -27,10 +27,20 @@
 #include <shlobj.h>    // SHChangeNotify
 #include <aclapi.h>
 #include <sddl.h>
+#include <objbase.h>   // CoCreateInstance (IApplicationAssociationRegistration)
 #include <string>
 #include <thread>
 #include <vector>
+#include <unordered_map>
+#include <mutex>
+#include <cstdarg>
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "ole32.lib")
+
+// 前向声明（COM 权威判定/设置页引导，定义在文件后部）
+static bool queryEffectiveProgId(const std::wstring& extDotLower,
+                                 std::string& outLower, bool force = false);
+static void openSettingsDefaultApps(const std::wstring& extDot);
 
 // ============================================================================
 // 扩展名定义（无前导点，与7-Zip一致）
@@ -341,6 +351,102 @@ static void deleteUserChoice(const std::wstring& ext) {
         }
     }
 
+    free(userSid);
+}
+
+// ============================================================================
+// UserChoiceLatest (Win11 24H2+ 权威默认程序来源, AppDefaultHashRotation)
+//   FileExts\.{ext}\UserChoiceLatest            : Hash (系统密钥产物, 不可伪造)
+//   FileExts\.{ext}\UserChoiceLatest\ProgId     : ProgId (子键)
+// ACL 保护与旧 UserChoice 相同 → 复用 take-ownership + DACL 解锁流程。
+// ============================================================================
+
+// 读取 UserChoiceLatest\ProgId 子键的 ProgId（空串=无或读取失败）
+static std::wstring readUserChoiceLatestProgId(const std::wstring& ext) {
+    std::wstring path =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\." + ext +
+        L"\\UserChoiceLatest\\ProgId";
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t val[256] = {};
+        DWORD len = sizeof(val);
+        std::wstring result;
+        if (RegQueryValueExW(hKey, L"ProgId", nullptr, nullptr,
+                             reinterpret_cast<BYTE*>(val), &len) == ERROR_SUCCESS)
+            result = val;
+        RegCloseKey(hKey);
+        return result;
+    }
+    return L"";
+}
+
+// 删除 UserChoiceLatest（含 ProgId 子键）; 复用 deleteUserChoice 的 ACL 解锁流程
+static void deleteUserChoiceLatest(const std::wstring& ext) {
+    std::wstring parentPath =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\." + ext;
+    std::wstring uclPath = parentPath + L"\\UserChoiceLatest";
+
+    // 当前用户 SID
+    PSID userSid = nullptr;
+    {
+        HANDLE hToken = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+            DWORD len = 0;
+            GetTokenInformation(hToken, TokenUser, nullptr, 0, &len);
+            if (len > 0) {
+                BYTE* buf = (BYTE*)malloc(len);
+                if (buf && GetTokenInformation(hToken, TokenUser, buf, len, &len)) {
+                    TOKEN_USER* tu = (TOKEN_USER*)buf;
+                    DWORD sidLen = GetLengthSid(tu->User.Sid);
+                    userSid = (PSID)malloc(sidLen);
+                    if (userSid) CopySid(sidLen, userSid, tu->User.Sid);
+                }
+                free(buf);
+            }
+            CloseHandle(hToken);
+        }
+    }
+    if (!userSid) return;
+
+    auto unlock = [&](const wchar_t* path, DWORD access) {
+        HKEY hKey;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, access, &hKey) != ERROR_SUCCESS)
+            return;
+        SECURITY_DESCRIPTOR sd;
+        InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
+        EXPLICIT_ACCESS_W ea;
+        memset(&ea, 0, sizeof(ea));
+        ea.grfAccessPermissions = KEY_ALL_ACCESS;
+        ea.grfAccessMode = SET_ACCESS;
+        ea.grfInheritance = NO_INHERITANCE;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+        ea.Trustee.ptstrName = (LPWSTR)userSid;
+        PACL dacl = nullptr;
+        if (SetEntriesInAclW(1, &ea, nullptr, &dacl) == ERROR_SUCCESS) {
+            SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);
+            // owner=当前用户: 本键创建者即用户, 一般直接成功; 失败不阻断(DACL已够)
+            SetSecurityDescriptorOwner(&sd, userSid, FALSE);
+            SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+            RegSetKeySecurity(hKey,
+                              DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION, &sd);
+            LocalFree(dacl);
+        }
+        RegCloseKey(hKey);
+    };
+
+    // 子键 ProgId + 本体都解锁（DELETE 权限最终靠 DACL；handle 需同时带
+    // WRITE_DAC|WRITE_OWNER 才能 SetSecurityDescriptorDacl+Owner 一次搞定）
+    unlock((uclPath + L"\\ProgId").c_str(), WRITE_DAC | WRITE_OWNER | READ_CONTROL | DELETE);
+    unlock(uclPath.c_str(), WRITE_DAC | WRITE_OWNER | READ_CONTROL | DELETE);
+
+    HKEY hParent;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, parentPath.c_str(), 0,
+                      DELETE | KEY_READ, &hParent) == ERROR_SUCCESS) {
+        RegDeleteKeyExW(hParent, L"UserChoiceLatest\\ProgId", KEY_WOW64_64KEY, 0);
+        RegDeleteKeyExW(hParent, L"UserChoiceLatest", KEY_WOW64_64KEY, 0);
+        RegCloseKey(hParent);
+    }
     free(userSid);
 }
 
@@ -681,6 +787,12 @@ void deleteShellExtensionInfo(const std::wstring& ext) {
         deleteUserChoice(ext);
     }
 
+    // Win11 24H2+ 权威来源 UserChoiceLatest: 若指向 fcc, 删除让 Windows 回退系统默认
+    // (hash 不可伪造 → fcc 的 UCLatest 条目只可能是用户在设置UI亲自选的, 删除安全)
+    if (_wcsicmp(readUserChoiceLatestProgId(ext).c_str(), progId.c_str()) == 0) {
+        deleteUserChoiceLatest(ext);
+    }
+
     // 从"打开方式"列表中移除
     removeFromOpenWithProgids(ext, progId);
 }
@@ -781,6 +893,106 @@ void addShellExtensionInfo(const std::wstring& ext,
 }
 
 // ============================================================================
+// Windows 权威有效默认程序判定 — COM IApplicationAssociationRegistration
+// Win11 24H2+ 生效默认 = UserChoiceLatest(系统密钥 hash, 第三方无法伪造) 优先,
+// 其后旧 UserChoice(校验) → HKCU/HKLM Classes 回退; 只有
+// QueryCurrentDefault 给出 Windows 真实答案(本机 26300 实测矩阵)。
+// UI 勾选状态以此为准; 结果缓存(设置面板每帧调用)。
+// CLSID {591209C7-767B-42B2-9FBA-44EE4615F2C7}
+// IID    {4E530B0A-E611-4C77-A3AC-9031D022281B} (ShObjIdl_core.h)
+// vtable: 0 QI / 1 AddRef / 2 Release / 3 QueryCurrentDefault
+// ============================================================================
+static const GUID kClsidAAR =
+    {0x591209c7, 0x767b, 0x42b2, {0x9f, 0xba, 0x44, 0xee, 0x46, 0x15, 0xf2, 0xc7}};
+static const GUID kIidIAAR =
+    {0x4e530b0a, 0xe611, 0x4c77, {0xa3, 0xac, 0x90, 0x31, 0xd0, 0x22, 0x28, 0x1b}};
+typedef HRESULT (STDAPICALLTYPE *PfnQueryCurrentDefault)(
+    void*, LPCWSTR, int, int, LPWSTR*);  // (obj,set,AT_FILEEXTENSION=0,AL_EFFECTIVE=1,&out)
+typedef HRESULT (STDAPICALLTYPE *PfnRelease)(void*);
+
+// COM 查询(单次, 调用方持 g_aarMtx; per-call CoInitialize 配对 Uninitialize)
+// 返回 false=COM 路不可用; true=Windows 权威答案写入 outLower(可空=无有效默认)
+static bool comQueryEffective(const std::wstring& extDot, std::string& outLower) {
+    outLower.clear();
+    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ownCo = (hrInit == S_OK);
+    if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) return false;
+    bool ok = false;
+    void* obj = nullptr;
+    if (SUCCEEDED(CoCreateInstance(kClsidAAR, nullptr, CLSCTX_INPROC_SERVER,
+                                   kIidIAAR, &obj)) && obj) {
+        void* fn = (*(void***)obj)[3];
+        LPWSTR out = nullptr;
+        if (SUCCEEDED(((PfnQueryCurrentDefault)fn)(obj, extDot.c_str(), 0, 1, &out))) {
+            ok = true;
+            if (out) {
+                for (wchar_t c : std::wstring(out)) {
+                    wchar_t l = (c >= L'A' && c <= L'Z') ? (wchar_t)(c + 32) : c;
+                    outLower += (char)l;  // ProgID 均 ASCII(AppX…/fcc.…/MSEdgeHTM/…)
+                }
+                CoTaskMemFree(out);
+            }
+        }
+        ((PfnRelease)(*(void***)obj)[2])(obj);
+    }
+    if (ownCo) CoUninitialize();
+    return ok;
+}
+
+static std::mutex g_aarMtx;
+// extLower(".jpeg") → (有效ProgID小写, 查询时刻tick); 仅存成功查询
+static std::unordered_map<std::wstring, std::pair<std::string, ULONGLONG>> g_aarCache;
+static const ULONGLONG kAarTtlMs = 10000;
+
+// 权威有效 ProgID(小写); 返回 false=COM 不可用(调用方回退旧逻辑)。force=true 跳过缓存
+// extL 不带点(COM AssocQueryString/QueryCurrentDefault 均可); outLower 可空=无有效默认
+static bool queryEffectiveProgId(const std::wstring& extL,
+                                 std::string& outLower, bool force) {
+    std::lock_guard<std::mutex> lk(g_aarMtx);
+    auto it = g_aarCache.find(extL);
+    if (!force && it != g_aarCache.end() &&
+        GetTickCount64() - it->second.second < kAarTtlMs) {
+        outLower = it->second.first;
+        return true;
+    }
+    std::string res;
+    if (!comQueryEffective(L"." + extL, res)) return false;  // COM 入参带点
+    g_aarCache[extL] = {res, GetTickCount64()};
+    outLower = res;
+    return true;
+}
+
+// 打开「设置 → 默认应用」(官方正规路: 用户在 UI 点选后由 Windows 写有效 hash 的
+// UserChoiceLatest)。ext 不带点小写; 空 = 总页。ms-settings URI 用带点扩展名。
+static void openSettingsDefaultApps(const std::wstring& ext) {
+    std::wstring uri = L"ms-settings:defaultapps";
+    if (!ext.empty())
+        uri += L"?fileExt=" + (ext[0] == L'.' ? ext : L"." + ext);
+    HINSTANCE r = ShellExecuteW(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    dbgPrint("[关联] 打开系统设置默认应用页: %S (hr=%lld)\n", uri.c_str(), (long long)(intptr_t)r);
+}
+
+// CLI/安装程序用: 批量注册完成后统一复查权威判定, 统计 Windows 生效默认≠fcc.*
+// 的项(Win11 有竞争格式 hash 不可伪造, 直写注册≠生效), 有则打开「设置→默认应用」
+// 总页一次引导用户点选(逐项弹会刷屏)。返回需确认项数。
+int guideDefaultAppsForPending(const std::vector<std::string>& exts) {
+    int need = 0;
+    for (const auto& e : exts) {
+        std::string el = (e.size() > 0 && e[0] == '.') ? e.substr(1) : e;
+        for (char& c : el) c = (char)tolower((unsigned char)c);
+        std::string eff;
+        if (!queryEffectiveProgId(toWStr(el), eff, true)) break;  // COM不可用: 无法引导
+        if (eff.rfind("fcc.", 0) != 0) need++;
+    }
+    if (need > 0) {
+        dbgPrint("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n",
+                 need, (int)exts.size());
+        openSettingsDefaultApps(L"");
+    }
+    return need;
+}
+
+// ============================================================================
 // SHChangeNotify
 // ============================================================================
 static void notifyShell() {
@@ -799,11 +1011,22 @@ static void notifyShell() {
 // ============================================================================
 
 // 对应 7-Zip CShellExtInfo::ReadFromRegistry + IsIt7Zip
-// 检查 fcc 是否已为该扩展名注册了 ProgID
+// ★ Win11 权威判定: COM QueryCurrentDefault(Windows 真实生效默认程序, 实测矩阵
+//   UserChoiceLatest>旧UserChoice>Classes 优先级); COM 不可用时回退原 Classes 检查。
+// 检查 fcc 是否已为该扩展名注册 ProgID
 // 注意：此函数只检查 fcc 的注册是否完成，不检查 Windows UserChoice
 // （UserChoice 由 Windows 控制，即使 fcc 注册了 ProgID，UserChoice 可能仍指向其他程序）
 bool isExtAssociatedWithFcc(const std::string& ext) {
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    std::string extLower = extNoDot;
+    for (char& c : extLower) c = (char)tolower((unsigned char)c);
+
+    // 权威路: Windows 有效默认 = fcc.* (含无竞品项 Classes 回退命中 fcc.*)
+    std::string eff;
+    if (queryEffectiveProgId(toWStr(extLower), eff))
+        return eff.rfind("fcc.", 0) == 0;
+
+    // 回退(CoCreate 失败): 原 HKCU\Classes 检查
     std::wstring wExt = toWStr(extNoDot);
     std::wstring extPath = L"Software\\Classes\\." + wExt;
 
@@ -967,8 +1190,10 @@ void cleanupLegacyAssociations() {
         notifyShell();
 }
 
-void registerOneExtension(const std::string& exePath, const std::string& ext) {
+void registerOneExtension(const std::string& exePath, const std::string& ext, bool interactive) {
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    std::string extLower = extNoDot;
+    for (char& c : extLower) c = (char)tolower((unsigned char)c);
     std::wstring wExt = toWStr(extNoDot);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
@@ -977,6 +1202,14 @@ void registerOneExtension(const std::string& exePath, const std::string& ext) {
     registerFccFriendlyAppName(wExe);
     addShellExtensionInfo(wExt, title, command, wExe, 0);
     notifyShell();
+
+    // Win11 24H2+: 有系统 App 竞争的格式, hash 不可伪造 → 注册不等于生效。
+    // 用户显式操作(设置面板勾选)时打开该项「设置→默认应用」页引导点选。
+    if (interactive) {
+        std::string eff;
+        if (queryEffectiveProgId(toWStr(extLower), eff) && eff.rfind("fcc.", 0) != 0)
+            openSettingsDefaultApps(toWStr(extLower));
+    }
 }
 
 void unregisterOneExtension(const std::string& ext) {
@@ -1046,7 +1279,10 @@ std::string getExtProgId(const std::string& ext) {
 // ============================================================================
 // 批量异步注册/取消
 // ============================================================================
-static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count) {
+// interactive=true: 批量完成后权威复查整批(强制跳过缓存), 有 Windows 生效默认≠fcc
+// 的项(需用户在系统设置点选) → 打开「设置→默认应用」总页一次并返回。
+static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count,
+                            bool interactive = false) {
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
     registerFccFriendlyAppName(wExe);
@@ -1068,6 +1304,20 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
     if (dirty)
         notifyShell();
     dbgPrint("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
+
+    if (interactive) {
+        int need = 0;
+        for (int i = 0; i < count; i++) {
+            std::string eff;
+            if (!queryEffectiveProgId(toWStr(exts[i]), eff, true))
+                break;  // COM 不可用: 无法引导
+            if (eff.rfind("fcc.", 0) != 0) need++;
+        }
+        if (need > 0) {
+            dbgPrint("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n", need, count);
+            openSettingsDefaultApps(L"");
+        }
+    }
 }
 
 void ensureFileAssociations(const std::string& exePath, bool includeVideoMusic) {
@@ -1086,24 +1336,24 @@ static void doUnregisterBatch(const char* const* exts, int count) {
     notifyShell();
 }
 
-void registerImageFileAssociationsAsync(const std::string& exePath) {
-    std::thread([exePath]() {
+void registerImageFileAssociationsAsync(const std::string& exePath, bool interactive) {
+    std::thread([exePath, interactive]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doRegisterBatch(exePath, kImageExts, kNumImageExts);
+        doRegisterBatch(exePath, kImageExts, kNumImageExts, interactive);
         dbgPrint("[关联] 图片关联完成\n");
     }).detach();
 }
-void registerVideoFileAssociationsAsync(const std::string& exePath) {
-    std::thread([exePath]() {
+void registerVideoFileAssociationsAsync(const std::string& exePath, bool interactive) {
+    std::thread([exePath, interactive]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doRegisterBatch(exePath, kVideoExts, kNumVideoExts);
+        doRegisterBatch(exePath, kVideoExts, kNumVideoExts, interactive);
         dbgPrint("[关联] 视频关联完成\n");
     }).detach();
 }
-void registerMusicFileAssociationsAsync(const std::string& exePath) {
-    std::thread([exePath]() {
+void registerMusicFileAssociationsAsync(const std::string& exePath, bool interactive) {
+    std::thread([exePath, interactive]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-        doRegisterBatch(exePath, kMusicExts, kNumMusicExts);
+        doRegisterBatch(exePath, kMusicExts, kNumMusicExts, interactive);
         dbgPrint("[关联] 音乐关联完成\n");
     }).detach();
 }
@@ -1349,8 +1599,9 @@ const std::vector<std::string>& getAllSupportedExts() { static std::vector<std::
 AssocCategory getExtCategory(const std::string&) { return AssocCategory::Image; }
 std::string getExtProgId(const std::string&) { return {}; }
 bool isExtAssociatedWithFcc(const std::string&) { return false; }
-void registerOneExtension(const std::string&, const std::string&) {}
+void registerOneExtension(const std::string&, const std::string&, bool) {}
 void unregisterOneExtension(const std::string&) {}
+int guideDefaultAppsForPending(const std::vector<std::string>&) { return 0; }
 void cleanupLegacyAssociations() {}
 void ensureFileAssociations(const std::string&, bool) {}
 void registerContextMenu(const std::string&) {}
