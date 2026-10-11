@@ -16,6 +16,7 @@
 #include "log.h"
 
 #ifdef _WIN32
+#include "ucl_hash/ucl_hash_api.h"  // vendored UserChoiceLatest hash (MIT, src/ucl_hash/VENDOR.md)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -125,6 +126,49 @@ static bool regSetStringIfChanged(HKEY hKey, const wchar_t* name, const wchar_t*
     return true;
 }
 
+// Capabilities/RegisteredApplications（对齐 GIMP/Krita 开源安装器实证：这是第三方
+// 应用出现在「设置→默认应用」的正规注册链；GIMP gimp-setup.iss / Krita
+// krita_shell_integration.nsh 均如此，从不伪造 hash）。幂等 IfChanged。
+static bool registerFccCapabilities(const std::wstring& exePath) {
+    const wchar_t* capKey = L"Software\\fcc\\Capabilities";
+    HKEY hCap;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, capKey, 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &hCap, nullptr) != ERROR_SUCCESS)
+        return false;
+    bool dirty = false;
+    std::wstring name = getLocalizedAppName();
+    dirty |= regSetStringIfChanged(hCap, L"AppName", name.c_str());
+    dirty |= regSetStringIfChanged(hCap, L"ApplicationName", name.c_str());
+    dirty |= regSetStringIfChanged(hCap, L"ApplicationDescription", L"FanSeeSee viewer");
+    std::wstring icon = exePath + L",0";
+    dirty |= regSetStringIfChanged(hCap, L"ApplicationIcon", icon.c_str());
+
+    HKEY hFA;
+    if (RegCreateKeyExW(hCap, L"FileAssociations", 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &hFA, nullptr) == ERROR_SUCCESS) {
+        for (int i = 0; i < kNumImageExts; i++)
+            dirty |= regSetStringIfChanged(hFA, (L"." + toWStr(kImageExts[i])).c_str(),
+                                           getProgIdForExt(toWStr(kImageExts[i])).c_str());
+        for (int i = 0; i < kNumVideoExts; i++)
+            dirty |= regSetStringIfChanged(hFA, (L"." + toWStr(kVideoExts[i])).c_str(),
+                                           getProgIdForExt(toWStr(kVideoExts[i])).c_str());
+        for (int i = 0; i < kNumMusicExts; i++)
+            dirty |= regSetStringIfChanged(hFA, (L"." + toWStr(kMusicExts[i])).c_str(),
+                                           getProgIdForExt(toWStr(kMusicExts[i])).c_str());
+        RegCloseKey(hFA);
+    }
+    RegCloseKey(hCap);
+
+    // HKCU\Software\RegisteredApplications\fcc → Software\fcc\Capabilities
+    HKEY hRA;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &hRA, nullptr) == ERROR_SUCCESS) {
+        dirty |= regSetStringIfChanged(hRA, L"fcc", capKey);
+        RegCloseKey(hRA);
+    }
+    return dirty;
+}
+
 // 写入 HKCU\Software\Classes\Applications\fcc.exe 的 FriendlyAppName（打开方式列表）
 // 返回是否写入了新值
 static bool registerFccFriendlyAppName(const std::wstring& exePath) {
@@ -148,6 +192,10 @@ static bool registerFccFriendlyAppName(const std::wstring& exePath) {
             RegCloseKey(hCmd);
         }
     }
+
+    // Capabilities+RegisteredApplications 与 FriendlyAppName 同为「应用注册链」，
+    // 一起保证（GIMP/Krita 安装器实证做法）→ 设置页可见可点选。
+    dirty |= registerFccCapabilities(exePath);
     return dirty;
 }
 
@@ -684,6 +732,128 @@ static std::string computeUserChoiceHash(const std::string& ext,
     return std::string(hashStr);
 }
 
+// --- 写入 UserChoiceLatest（Win11 24H2+ 权威默认程序来源）---
+// 算法=vendored src/ucl_hash（种子/表=Windows全局常量，跨机实证通用）。
+// 属已有直写链路(setUserChoiceWithHash)在 Win11 新权威位置的修复延伸(消息#6)。
+// 顺序铁律（本机e2e实测）：先写 ProgId 子键值 → 读 ProgId 子键 LastWrite →
+// SYSTEMTIME 往返 → canonical(整体lower) → hash → 最后回填父键 Hash。
+// hash 绑定 ProgId 子键时间戳（写 Hash 只动父键时间戳），顺序反了 hash 即失效。
+// 失败静默=维持旧行为（权威判定≠fcc → 调用方弹设置页引导兜底）。
+// ACL: UCL 键若存在但无写权限, take-ownership+DACL 解锁后重试(同 deleteUserChoiceLatest)。
+static void uclUnlockKey(const wchar_t* subkey) {
+    PSID userSid = nullptr;
+    HANDLE hToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
+        return;
+    DWORD len = 0;
+    GetTokenInformation(hToken, TokenUser, nullptr, 0, &len);
+    BYTE* buf = (len > 0) ? (BYTE*)malloc(len) : nullptr;
+    if (buf && GetTokenInformation(hToken, TokenUser, buf, len, &len))
+        userSid = ((TOKEN_USER*)buf)->User.Sid;
+    HKEY hKey;
+    if (userSid && RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0,
+                                 WRITE_DAC | WRITE_OWNER | READ_CONTROL, &hKey) == ERROR_SUCCESS) {
+        SECURITY_DESCRIPTOR sd;
+        InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
+        EXPLICIT_ACCESS_W ea;
+        memset(&ea, 0, sizeof(ea));
+        ea.grfAccessPermissions = KEY_ALL_ACCESS;
+        ea.grfAccessMode = SET_ACCESS;
+        ea.grfInheritance = NO_INHERITANCE;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+        ea.Trustee.ptstrName = (LPWSTR)userSid;
+        PACL dacl = nullptr;
+        if (SetEntriesInAclW(1, &ea, nullptr, &dacl) == ERROR_SUCCESS) {
+            SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);
+            SetSecurityDescriptorOwner(&sd, userSid, FALSE);
+            RegSetKeySecurity(hKey, DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION, &sd);
+            LocalFree(dacl);
+        }
+        RegCloseKey(hKey);
+    }
+    free(buf);
+    CloseHandle(hToken);
+}
+
+static void writeUserChoiceLatest(const std::wstring& ext, const std::wstring& progId) {
+    std::string mid, sid;
+    if (!uclhash::GetMachineIdTrimmed(mid) || !uclhash::GetSidString(sid)) {
+        dbgPrint("[关联] UCL 跳过(缺机器上下文): %S\n", ext.c_str());
+        return;
+    }
+    std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\." + ext;
+    std::wstring uclPath = base + L"\\UserChoiceLatest";
+    std::wstring pidPath = uclPath + L"\\ProgId";
+    HKEY hUcl, hPid;
+    LONG r1 = RegCreateKeyExW(HKEY_CURRENT_USER, uclPath.c_str(), 0, nullptr, 0,
+                              KEY_READ | KEY_WRITE, nullptr, &hUcl, nullptr);
+    if (r1 != ERROR_SUCCESS) {  // ACL 受限 → take-ownership+DACL 解锁后重试
+        uclUnlockKey(uclPath.c_str());
+        r1 = RegCreateKeyExW(HKEY_CURRENT_USER, uclPath.c_str(), 0, nullptr, 0,
+                             KEY_READ | KEY_WRITE, nullptr, &hUcl, nullptr);
+    }
+    if (r1 != ERROR_SUCCESS) {
+        dbgPrint("[关联] UCL 打开失败: %S\n", ext.c_str());
+        return;
+    }
+    LONG r2 = RegCreateKeyExW(HKEY_CURRENT_USER, pidPath.c_str(), 0,
+                              nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &hPid, nullptr);
+    if (r2 != ERROR_SUCCESS) {
+        uclUnlockKey(pidPath.c_str());
+        r2 = RegCreateKeyExW(HKEY_CURRENT_USER, pidPath.c_str(), 0,
+                             nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &hPid, nullptr);
+    }
+    if (r2 != ERROR_SUCCESS) {
+        RegCloseKey(hUcl);
+        return;
+    }
+
+    // 1) 先写 ProgId 子键的值（更新其时间戳 = hash 绑定的基线）
+    RegSetValueExW(hPid, L"ProgId", 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(progId.c_str()),
+                   (DWORD)((progId.size() + 1) * sizeof(wchar_t)));
+
+    // 2) 读 ProgId 子键 LastWrite → SYSTEMTIME 往返（对齐上游 FormatTimestampHexFromFileTime）
+    FILETIME ft;
+    if (RegQueryInfoKeyW(hPid, nullptr, nullptr, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, nullptr, &ft) != ERROR_SUCCESS) {
+        RegCloseKey(hPid);
+        RegCloseKey(hUcl);
+        return;
+    }
+    SYSTEMTIME st;
+    FILETIME ft2;
+    FileTimeToSystemTime(&ft, &st);
+    SystemTimeToFileTime(&st, &ft2);
+    char ts[32];
+    snprintf(ts, sizeof(ts), "%08x%08x", (unsigned)ft2.dwHighDateTime, (unsigned)ft2.dwLowDateTime);
+
+    // 3) canonical → hash（全部 ASCII 入参，小写）
+    std::string extL = "." + fromWStr(ext);
+    for (auto& c : extL) c = (char)tolower((unsigned char)c);
+    std::string pgL = fromWStr(progId);
+    for (auto& c : pgL) c = (char)tolower((unsigned char)c);
+    std::string hash = uclhash::ComputeHash(
+        uclhash::BuildCanonical(mid, extL, ts, pgL, sid));
+    if (hash.empty()) {
+        dbgPrint("[关联] UCL hash 计算失败: %S\n", ext.c_str());
+        RegCloseKey(hPid);
+        RegCloseKey(hUcl);
+        return;
+    }
+
+    // 4) 最后回填父键 Hash
+    std::wstring hashW(hash.begin(), hash.end());
+    RegSetValueExW(hUcl, L"Hash", 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(hashW.c_str()),
+                   (DWORD)((hashW.size() + 1) * sizeof(wchar_t)));
+
+    RegCloseKey(hPid);
+    RegCloseKey(hUcl);
+    dbgPrint("[关联] UCL 已写: %S → %S hash=%s\n", ext.c_str(), progId.c_str(), hash.c_str());
+}
+
 // --- 设置 UserChoice（内联 Hash 计算，无需外部工具） ---
 static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& progId) {
     std::wstring ucPath = getUserChoicePath(ext);
@@ -886,6 +1056,10 @@ void addShellExtensionInfo(const std::wstring& ext,
     // 我们已从 SetUserFTA.exe 逆向出完整算法，直接内联实现
     setUserChoiceWithHash(ext, progId);
 
+    // ★ Win11 24H2+ 权威位置 UserChoiceLatest：同一直写链路在新系统的延伸
+    // （vendored MIT 算法跨机实证通用；e2e 实测 hash 被系统接受 → 勾选即全自动生效）
+    writeUserChoiceLatest(ext, progId);
+
     // 添加到"打开方式"列表
     addToOpenWithProgids(ext, progId);
 
@@ -996,6 +1170,12 @@ int guideDefaultAppsForPending(const std::vector<std::string>& exts) {
 // SHChangeNotify
 // ============================================================================
 static void notifyShell() {
+    // 先作废 COM 判定缓存: UI 轮询期的陈旧缓存值(点击前=AppX)会让刚写成功的项
+    // 被误判为"需确认"→多弹设置页(单次勾选 bug 根因; 批量路 force 判定无此问题)
+    {
+        std::lock_guard<std::mutex> lk(g_aarMtx);
+        g_aarCache.clear();
+    }
     typedef void (WINAPI* PFN_SHChangeNotify)(LONG, UINT, LPCVOID, LPCVOID);
     HMODULE hShell32 = LoadLibraryW(L"shell32.dll");
     if (hShell32) {

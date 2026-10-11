@@ -756,6 +756,11 @@ add_executable(fcc WIN32
 
 if(WIN32)
     target_sources(fcc PRIVATE src/desktop_wallpaper.cpp src/screenshot_tool.cpp)
+    # UserChoiceLatest hash (Win11 24H2+) — vendored MIT impl + wrapper (src/ucl_hash/VENDOR.md)
+    target_sources(fcc PRIVATE
+        src/ucl_hash/ucl_hash_api.cpp
+        src/ucl_hash/HashCodec.cpp
+        src/ucl_hash/HashTables.cpp)
 endif()
 
 # ============================================================================
