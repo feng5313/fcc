@@ -1406,26 +1406,29 @@ bool copyFileToClipboard(const std::string& utf8Path) {
 }
 
 // ============================================================================
-// WASAPI 会话音量只读查询(#2118 诊断)
+// WASAPI 会话音量查询/设置(#2118 诊断 → #2154 自愈恢复)
 // ============================================================================
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
+#include <functional>
 #pragma comment(lib, "ole32")
 
-float win32QueryAppSessionVolume() {
+// 遍历默认渲染设备上本进程的全部音频会话(视频/音乐/MIDI/bgm可能各建会话),
+// 对每个会话调用 fn; fn 返回 true 计入返回值。返回 fn 命中的会话数。
+static int forEachSelfSession(const std::function<bool(IAudioSessionControl2*)>& fn) {
     // COM 自备初始化配对(调用线程可能未初始化COM — GUI主线程非必然);
     // 已初始化返回S_FALSE同样SUCCEEDED, 须配对CoUninitialize。
     // RPC_E_CHANGED_MODE(线程为MTA)时沿用既有COM, 不做配对。
     const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const bool needUninit = SUCCEEDED(hrInit);
 
-    float result = -1.0f;
+    int matched = 0;
     IMMDeviceEnumerator* devEnum = nullptr;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   IID_PPV_ARGS(&devEnum));
     if (FAILED(hr) || !devEnum) {
         if (needUninit) CoUninitialize();
-        return -1.0f;
+        return 0;
     }
 
     IMMDevice* dev = nullptr;
@@ -1433,7 +1436,7 @@ float win32QueryAppSessionVolume() {
     devEnum->Release();
     if (FAILED(hr) || !dev) {
         if (needUninit) CoUninitialize();
-        return -1.0f;
+        return 0;
     }
 
     IAudioSessionManager2* mgr = nullptr;
@@ -1442,7 +1445,7 @@ float win32QueryAppSessionVolume() {
     dev->Release();
     if (FAILED(hr) || !mgr) {
         if (needUninit) CoUninitialize();
-        return -1.0f;
+        return 0;
     }
 
     IAudioSessionEnumerator* sesEnum = nullptr;
@@ -1450,7 +1453,7 @@ float win32QueryAppSessionVolume() {
     mgr->Release();
     if (FAILED(hr) || !sesEnum) {
         if (needUninit) CoUninitialize();
-        return -1.0f;
+        return 0;
     }
 
     int count = 0;
@@ -1463,22 +1466,47 @@ float win32QueryAppSessionVolume() {
             if (SUCCEEDED(ctrl->QueryInterface(&ctrl2)) && ctrl2) {
                 DWORD pid = 0;
                 if (SUCCEEDED(ctrl2->GetProcessId(&pid)) && pid == selfPid) {
-                    ISimpleAudioVolume* sav = nullptr;
-                    if (SUCCEEDED(ctrl2->QueryInterface(&sav)) && sav) {
-                        float v = 1.0f;
-                        if (SUCCEEDED(sav->GetMasterVolume(&v))) result = v;
-                        sav->Release();
-                    }
+                    if (fn(ctrl2)) matched++;
                 }
                 ctrl2->Release();
             }
             ctrl->Release();
-            if (result >= 0.0f) break;
         }
     }
     sesEnum->Release();
     if (needUninit) CoUninitialize();
+    return matched;
+}
+
+float win32QueryAppSessionVolume() {
+    // 多会话取最小值 = 当前最受限程度
+    float result = -1.0f;
+    forEachSelfSession([&](IAudioSessionControl2* ctrl2) {
+        ISimpleAudioVolume* sav = nullptr;
+        if (SUCCEEDED(ctrl2->QueryInterface(&sav)) && sav) {
+            float v = 1.0f;
+            if (SUCCEEDED(sav->GetMasterVolume(&v)))
+                result = (result < 0.0f) ? v : std::min(result, v);
+            sav->Release();
+            return true;
+        }
+        return false;
+    });
     return result;
+}
+
+int win32SetAppSessionVolume(float v01) {
+    if (v01 < 0.0f) v01 = 0.0f;
+    if (v01 > 1.0f) v01 = 1.0f;
+    return forEachSelfSession([&](IAudioSessionControl2* ctrl2) {
+        ISimpleAudioVolume* sav = nullptr;
+        if (SUCCEEDED(ctrl2->QueryInterface(&sav)) && sav) {
+            HRESULT hr = sav->SetMasterVolume(v01, nullptr);
+            sav->Release();
+            return SUCCEEDED(hr);
+        }
+        return false;
+    });
 }
 
 // ============================================================================

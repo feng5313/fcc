@@ -791,6 +791,7 @@ static json configToJson() {
   j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
   j["display"]["embedded_width"] = g_config.embeddedDisplayWidth;
   j["display"]["media_volume"] = g_config.mediaVolume;
+  j["display"]["audio_session_heal"] = g_config.audioSessionHeal;
   // Equalizer
   j["eq"]["balance"] = g_config.audioBalance;
   {
@@ -1121,6 +1122,8 @@ static void jsonToConfig(const json &j) {
   g_config.lyricsShadowB =
       get("display", "lyrics_shadow_b", g_config.lyricsShadowB);
   g_config.mediaVolume = get("display", "media_volume", g_config.mediaVolume);
+  g_config.audioSessionHeal =
+      get("display", "audio_session_heal", g_config.audioSessionHeal);
   // Equalizer
   g_config.audioBalance = get("eq", "balance", g_config.audioBalance);
   if (j.contains("eq") && j["eq"].contains("gains") && j["eq"]["gains"].is_array()) {
@@ -4189,6 +4192,7 @@ void renderSettingsWindow() {
             FccConfig d{};
             g_config.videoPanelAutoHide = d.videoPanelAutoHide;
             g_config.musicPanelAutoHide = d.musicPanelAutoHide;
+            g_config.audioSessionHeal = d.audioSessionHeal;
             g_config.videoPanelHeight = d.videoPanelHeight;
             g_config.lyricsFontSize = d.lyricsFontSize;
             g_config.lyricsFontName = d.lyricsFontName;
@@ -4222,6 +4226,13 @@ void renderSettingsWindow() {
         // ---- 歌词显示 ----
         ImGui::Dummy(ImVec2(0, 2));
         configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
+
+        // 音量受限自动修复(#2154): 恢复Windows音量混合器记忆调低的会话音量
+        configCheckbox(_("音量受限自动修复"), &g_config.audioSessionHeal);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", _("Windows音量混合器按应用记忆音量，被调低时导致"
+                                   "本程序音量拉满输出仍偏小。开启后播放期间自动"
+                                   "恢复100%%，输出音量完全由本程序音量控制决定"));
         configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
         configSliderInt(_("歌词字号"), &g_config.lyricsFontSize, 10, 48);
 

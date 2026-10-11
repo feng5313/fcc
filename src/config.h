@@ -194,6 +194,10 @@ struct FccConfig {
     // 视频/音乐音量（持久化到 fcc.json）
     int mediaVolume = 50;
 
+    // 音频会话音量自愈(#2154): Windows音量混合器记忆的本应用会话音量<100%
+    // 时播放期间自动恢复, 使输出音量完全由fcc自身音量控制决定
+    bool audioSessionHeal = true;
+
     // 均衡器设置（持久化到 fcc.json）
     float audioBalance = 0.0f;  // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右
     // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS

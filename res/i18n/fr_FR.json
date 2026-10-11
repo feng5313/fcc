@@ -528,6 +528,8 @@
     "音乐模式禁止滚轮切换": "Commutation par molette désactivée en mode musique",
     "音乐视频": "Musique et vidéo",
     "音乐面板自动隐藏": "Masquer auto. le panneau musique",
+    "音量受限自动修复": "Correction auto du volume limité",
+    "Windows音量混合器按应用记忆音量，被调低时导致本程序音量拉满输出仍偏小。开启后播放期间自动恢复100%%，输出音量完全由本程序音量控制决定": "Le mélangeur de volume Windows mémorise le volume par application ; une valeur abaissée rend la sortie faible même au volume max. de l'app. Activé, la lecture la restaure automatiquement à 100%% — le volume de sortie dépend uniquement du réglage de volume de cette application.",
     "Ctrl+滚轮上": "Ctrl+Molette haut",
     "Ctrl+滚轮下": "Ctrl+Molette bas",
     "Shift+滚轮上": "Shift+Molette haut",
