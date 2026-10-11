@@ -1195,7 +1195,6 @@
     "关闭桌面背景模式...\n": "Disabling desktop wallpaper mode...\n",
     "桌面背景模式已关闭\n": "Desktop wallpaper mode disabled\n",
     "粒子系统初始化: %s\n": "Particle system init: %s\n",
-    "详见 C:\\Tools\\fcc\\particle_shader_error.txt\n": "See C:\\Tools\\fcc\\particle_shader_error.txt for details\n",
     "烟花 90 帧 update/render: OK\n": "Fireworks 90 frames update/render: OK\n",
     "错误: %s\n": "Error: %s\n",
     "错误: --edit-fcp-test 需要指定 .fcc 动画文件\n": "Error: --edit-fcp-test requires a .fcc animation file\n",

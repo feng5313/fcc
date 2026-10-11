@@ -1174,7 +1174,6 @@
     "关闭桌面背景模式...\n": "Désactivation du mode fond d'écran...\n",
     "桌面背景模式已关闭\n": "Mode fond d'écran désactivé\n",
     "粒子系统初始化: %s\n": "Initialisation particules : %s\n",
-    "详见 C:\\Tools\\fcc\\particle_shader_error.txt\n": "Voir C:\\Tools\\fcc\\particle_shader_error.txt\n",
     "烟花 90 帧 update/render: OK\n": "Feux d'artifice 90 images update/render : OK\n",
     "错误: %s\n": "Erreur : %s\n",
     "错误: --edit-fcp-test 需要指定 .fcc 动画文件\n": "Erreur : --edit-fcp-test requiert un fichier animation .fcc\n",

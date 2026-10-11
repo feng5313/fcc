@@ -1172,7 +1172,6 @@
     "关闭桌面背景模式...\n": "Desktop-Hintergrundmodus wird deaktiviert...\n",
     "桌面背景模式已关闭\n": "Desktop-Hintergrundmodus deaktiviert\n",
     "粒子系统初始化: %s\n": "Partikelsystem-Initialisierung: %s\n",
-    "详见 C:\\Tools\\fcc\\particle_shader_error.txt\n": "Siehe C:\\Tools\\fcc\\particle_shader_error.txt\n",
     "烟花 90 帧 update/render: OK\n": "Feuerwerk 90 Bilder update/render: OK\n",
     "错误: %s\n": "Fehler: %s\n",
     "错误: --edit-fcp-test 需要指定 .fcc 动画文件\n": "Fehler: --edit-fcp-test erfordert eine .fcc-Animationsdatei\n",
