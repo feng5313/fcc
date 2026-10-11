@@ -176,10 +176,13 @@
             float dHueU = (hueIn < 0.0) ? dHueG : hueIn;   // 锁色尊重用户色相
             float hashG = fract(sin(float(idx)*12.9898 + time*3.71)*43758.5453);
             // 每变体独立: 数量/速度域/仰角域/尺寸域/寿命域
+            // #10077 风主裁决: 陨铁碎裂=烟尘(受光烟雾, 非自发光) — 旧炽热
+            // 火星迸射群视觉=自发光亮烟, 夜间过亮; 熔岩/星尘/金焰为熔融/
+            // 光尘/火焰语义, 保留发光火星渲染。
             float nExF, spdLo, spdHi, elLo, elHi, szLo, szHi, lifeLo, lifeHi, alG;
             if(hvG==6u){
-                nExF=20.0; spdLo=60.0; spdHi=380.0; elLo=0.25; elHi=1.20;
-                szLo=10.0; szHi=30.0; lifeLo=0.20; lifeHi=0.45; alG=0.95;
+                nExF=20.0; spdLo=45.0; spdHi=190.0; elLo=0.30; elHi=1.25;
+                szLo=16.0; szHi=42.0; lifeLo=0.70; lifeHi=1.60; alG=0.85;
             } else if(hvG==7u){
                 nExF=16.0; spdLo=50.0; spdHi=170.0; elLo=0.55; elHi=1.35;
                 szLo=14.0; szHi=34.0; lifeLo=0.80; lifeHi=1.50; alG=0.90;
@@ -221,7 +224,11 @@
                                   lifeG);
                 mg.rotation = vec4(0.0, 0.0, lifeG, raG*1.2);
                 mg.angVel   = vec4(0.0, seed + raG*100.0, 0.0, 0.0);
-                mg.typeColor = vec4(4.0, 165.0, floor(clamp(dHueU,0.0,360.0)) + 0.96, alG);
+                // #10077: 陨铁碎裂子粒子=烟雾(t12/sv128炊烟灰白, 受光 — 出口
+                // 乘昼夜/天气光照); 其余变体=炽热火星(t4/slot165, 自发光豁免)
+                mg.typeColor = (hvG==6u)
+                    ? vec4(12.0, 128.0, 0.0, alG)
+                    : vec4(4.0, 165.0, floor(clamp(dHueU,0.0,360.0)) + 0.96, alG);
                 mg.extra = vec4(0.95, 0.0, 0.0, 0.0);           // extra.z=0 不占发射器配额
                 mg.extra2 = vec4(0.0); mg.extra3 = vec4(0.0);   // 扩展槽清零
                 particles[ciG] = mg;

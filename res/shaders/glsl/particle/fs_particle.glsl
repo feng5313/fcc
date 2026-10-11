@@ -922,14 +922,15 @@ void main(){
         else if(vType==10u) renderFire(rgb, a);
         else volumetricRaymarch(rgb, a);
         a *= atmosW;
-        // 火焰禁discard — alpha测试在三角形边界处产生选择性丢弃
-        // (半透明边缘两侧插值差半像素→一侧discard一侧存活→行/列边界2px锯齿缝);
-        // 预乘over下a=0像素rgb×a=0无贡献, discard纯浪费
-        if(a < 0.004 && vType != 10u) discard;
-        // 预乘 over (与蒸汽/烟 mesh 一致); 禁非预乘倾倒亮 rgb
-        fragSet(vec4(rgb * a, a));
-        return;
-    }
+         // 火焰禁discard — alpha测试在三角形边界处产生选择性丢弃
+         // (半透明边缘两侧插值差半像素→一侧discard一侧存活→行/列边界2px锯齿缝);
+         // 预乘over下a=0像素rgb×a=0无贡献, discard纯浪费
+         if(a < 0.004 && vType != 10u) discard;
+         // 预乘 over (与蒸汽/烟 mesh 一致); 禁非预乘倾倒亮 rgb
+         // (发光体不乘昼夜/天气光照 — #10077 风主: 自发光亮度不随昼夜变暗)
+         fragSet(vec4(rgb * a, a));
+         return;
+     }
 
     // 雪花: 翻滚时 pitch 负值翻转 UV, 体现双面面片
     vec4 tc = sampleAtlas(vUV);
@@ -975,6 +976,7 @@ void main(){
             }
         }
         // additive SRC_ALPHA,ONE: 直通色×形状alpha; 贴图边必须已归零
+        // (火星/流星尾迹/萤火虫=自发光体, 不乘昼夜/天气光照 — #10077 风主裁决)
         fragSet(vec4(col * atmosW, a));
         return;
     } else {

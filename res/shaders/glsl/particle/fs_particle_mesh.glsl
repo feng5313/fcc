@@ -55,6 +55,11 @@ uniform int uPaperDepthPass = 0;
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
 uniform vec3 uEnvAmbient = vec3(0.15, 0.15, 0.15); // 全局环境光颜色(图片平均色)
 uniform float uEnvAmbientCoef = 1.0; // 环境光系数(0~2, 用户控制)
+// 昼夜/天气光照色 (#10077): 存在天空线框时 weather 派生(强度+色调, 场景
+// sceneLight 同源), 无=恒等(1,1,1)。受光通道相乘(云雾/烟雾/鱼/鸟/昆虫/
+// 雪雹/纸片叶瓣); 自发光豁免(风主裁决: 火焰/闪电/火星/烟花/陨石灼热/
+// 炫彩蝶/小精灵等发光粒子亮度不随昼夜变暗)。
+uniform vec3 uWeatherLight = vec3(1.0);
 uniform vec3 uLtGlow;
 uniform sampler2D uSceneTex;
 uniform int uHasScene; // 1=可采样背景做真折射
@@ -1651,18 +1656,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     } else {
      albedo=applyUserColor(vec3(1.0));
     }
-    if(sv<=2){
-     // 水蒸气(sv0-2): 云雾水蒸气同款 — energy+cover双门
-     float energy=clamp(dot(accum, vec3(0.333))*lifeFade, 0.0, 2.0);
-     float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
-     alpha=smoothstep(0.08, 0.42, cover)*0.68;
-    } else {
-     // 热雾(sv3-5)/烟(sv6-9): 云雾乌云/毒气同款 — 陡门消洋葱纹
-     float cover=clamp(alpha, 0.0, 1.0);
-     alpha=clamp(smoothstep(0.08, 0.52, cover)*1.25, 0.0, 0.92);
+     if(sv<=2){
+      // 水蒸气(sv0-2): 云雾水蒸气同款 — energy+cover双门
+      float energy=clamp(dot(accum, vec3(0.333))*lifeFade, 0.0, 2.0);
+      float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
+      alpha=smoothstep(0.08, 0.42, cover)*0.68;
+     } else {
+      // 热雾(sv3-5)/烟(sv6-9): 云雾乌云/毒气同款 — 陡门消洋葱纹
+      float cover=clamp(alpha, 0.0, 1.0);
+      alpha=clamp(smoothstep(0.08, 0.52, cover)*1.25, 0.0, 0.92);
+     }
+     // #10077 风主: 烟雾不自发光 — 受发射器光照强度调制 (lStr=1默认恒等,
+     // 0=纯环境0.35, 灰尘烟在关光场景随光照变暗); 夜间另经出口×天气光照
+     rgb = albedo * mix(0.35, 1.0, clamp(vEmLight.z, 0.0, 1.0));
     }
-    rgb=albedo;
-   }
   }
  // 云雾/烟雾: 密度滑条统一影响alpha透明度(低=稀薄, 高=浓密), 不碰rgb亮度
  // 放在所有变体后处理之后, 确保不被覆盖
@@ -1727,9 +1734,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    a *= gl_FrontFacing ? 0.78 : 0.35;
   }
   a *= atmosW;
-  // 云雾/烟雾: 预乘 over — 亮云 rgb 已是固有色, *a 得白软边 (禁止边缘灰 rgb 造成黑圈)
-   if(vType==11u||vType==12u){
-    vec3 col=clamp(rgb, 0.0, 1.0);
+   // 云雾/烟雾: 预乘 over — 亮云 rgb 已是固有色, *a 得白软边 (禁止边缘灰 rgb 造成黑圈)
+    if(vType==11u||vType==12u){
+    // 云雾受昼夜/天气光照 (#10077): 全 sv 变体出口×天气光照色
+    // (方向分量已由 VS vEmLight.z×亮度压暗, 此处×全量统一色调与强度;
+    //  方向立体分量夜间趋匀 = 夜云观感正确)
+    vec3 col=clamp(rgb, 0.0, 1.0) * uWeatherLight;
     // 不做alpha dither — 8bit量化带仅~0.4%对比度非洋葱圈主因,
     // IGN dither会在云内部产生可见格纹, 保持纯净输出
     float aOut=clamp(a, 0.0, 1.0);
@@ -1769,6 +1779,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             // alpha提高50%(保证光晕可见)
             float a = haloF * (0.25 + gs * 0.18) * 1.5;
             if(a < 0.005) discard;
+            // (发光光晕不乘昼夜/天气光照 — 自发光体 #10077 风主裁决)
             fragSet(vec4(rgb * a, a)); // premultiplied over blend
             return;
         }
@@ -1824,12 +1835,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             if(dx < 0.006) vein = max(vein, (1.0 - dx/0.006)*0.5);
        }
        float a = shapeA * (0.35 + 0.10*wingU) * vColor.a * endFade * atmosW;
-       vec3 col = vec3(0.80, 0.82, 0.75) * (1.0 - vein*0.5);
-        col = pbrShadeMesh(col, vec2(wingU, wingV), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
-        if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
-        a *= (1.0 - vein*0.15);
-        if(a < 0.005) discard;
-        fragSet(vec4(col*a, a));
+        vec3 col = vec3(0.80, 0.82, 0.75) * (1.0 - vein*0.5);
+         col = pbrShadeMesh(col, vec2(wingU, wingV), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
+         if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
+         a *= (1.0 - vein*0.15);
+         if(a < 0.005) discard;
+         col *= uWeatherLight; // 甲虫膜翅×昼夜/天气光照 (#10077)
+         fragSet(vec4(col*a, a));
        return;
        }
         // === 翅膀贴图采样: 飞鸟走 TEX_FLY_BASE; 凤蝶等走内嵌PNG slot ===
@@ -2099,11 +2111,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
                 col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
             }
         }
-        if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
-        // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异
-        // 归一化会把增亮的眩光斑点压回1.0, 抹掉明暗对比
-        col = clamp(col, 0.0, 4.0);
-        fragSet(vec4(col*a, a));
+         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
+         // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异
+         // 归一化会把增亮的眩光斑点压回1.0, 抹掉明暗对比
+         col = clamp(col, 0.0, 4.0);
+         // 昼夜/天气光照 (#10077): 受光昆虫翅膀乘; 炫彩蝶/小精灵等发光体
+         // 不乘 (风主: 自发光粒子亮度不随昼夜变暗)
+         bool glowInsect = (isv >= 8) || (vGlow > 0.01);
+         if(!glowInsect) col *= uWeatherLight;
+         fragSet(vec4(col*a, a));
         return;
       } else if(vType==5u){
        // 飞鸟非翅部件: 物种 albedo, 着色参数与凤蝶身体完全相同
@@ -2187,10 +2203,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
          col = vColor.rgb * 0.5;
         }
        }
-       // 与凤蝶身体同一行 pbrShadeMesh 参数 (isv==1 蝴蝶身体)
-       col = pbrShadeMesh(col, shadeUV, vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
-       if(vAtlasColor == 0 && utag >= 4.0) col += vColor.rgb * vRim * 0.3;
-       fragSet(vec4(col*bodyA, bodyA));
+        // 与凤蝶身体同一行 pbrShadeMesh 参数 (isv==1 蝴蝶身体)
+        col = pbrShadeMesh(col, shadeUV, vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
+        if(vAtlasColor == 0 && utag >= 4.0) col += vColor.rgb * vRim * 0.3;
+        col *= uWeatherLight; // 鸟身×昼夜/天气光照 (#10077 出口统一)
+        fragSet(vec4(col*bodyA, bodyA));
        return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
@@ -2257,14 +2274,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
             bodyCol = pbrShadeMesh(bodyCol, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
             if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
           } else {
-          // 自定义颜色模式
-          bodyCol = pbrShadeMesh(vColor.rgb * 0.5, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
-          float seg=fract(bodyPos*14.0);
-          if(seg>0.8) bodyCol*=0.65;
-          bodyCol += vColor.rgb * vRim * 0.3;
-          if(vGlow>0.01) bodyCol += vColor.rgb * vGlow * 0.5;
-         }
-        fragSet(vec4(bodyCol*bodyA,bodyA));
+           // 自定义颜色模式
+           bodyCol = pbrShadeMesh(vColor.rgb * 0.5, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
+           float seg=fract(bodyPos*14.0);
+           if(seg>0.8) bodyCol*=0.65;
+           bodyCol += vColor.rgb * vRim * 0.3;
+           if(vGlow>0.01) bodyCol += vColor.rgb * vGlow * 0.5;
+          }
+         // 昼夜/天气光照 (#10077): 受光昆虫身体乘; 发光种类(炫彩蝶/小精灵)豁免
+         if(!(isv >= 8 || vGlow > 0.01)) bodyCol *= uWeatherLight;
+         fragSet(vec4(bodyCol*bodyA,bodyA));
         return;
       } else if(utag >= 4.0) {
        // === 复眼: 光泽球体 (增亮+强高光) ===
@@ -2277,11 +2296,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float eyeHi = pow(vRim, 0.4);
         eyeCol += vec3(0.15, 0.15, 0.15) * eyeHi;
         eyeCol *= (0.8 + vLight * 0.20);
-       } else {
-        eyeCol = vColor.rgb * (0.7 + vLight * 0.35);
-       }
-       if(vGlow > 0.01) eyeCol += vColor.rgb * vGlow * 0.3;
-       fragSet(vec4(eyeCol * bodyA, bodyA));
+        } else {
+         eyeCol = vColor.rgb * (0.7 + vLight * 0.35);
+        }
+        if(vGlow > 0.01) eyeCol += vColor.rgb * vGlow * 0.3;
+        // 昼夜/天气光照 (#10077): 受光昆虫复眼乘; 发光种类整颗豁免(风主裁决)
+        if(!(isv >= 8 || vGlow > 0.01)) eyeCol *= uWeatherLight;
+        fragSet(vec4(eyeCol * bodyA, bodyA));
        return;
       } else if(utag >= 2.55) {
        // === 腿 (增亮+分节高光) ===
@@ -2302,13 +2323,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
          } else legCol = vec3(0.15, 0.12, 0.08);
         float seg = fract(vUV.y * 8.0);
         if(seg > 0.7) legCol *= 0.6;
-        legCol *= (0.8 + vLight * 0.25);
-        // Rim光: 腿轮廓可见
-        legCol += vec3(0.15, 0.12, 0.10) * vRim;
-       } else {
-        legCol = vColor.rgb * (0.5 + vLight * 0.5);
-       }
-       fragSet(vec4(legCol * bodyA, bodyA));
+         legCol *= (0.8 + vLight * 0.25);
+         // Rim光: 腿轮廓可见
+         legCol += vec3(0.15, 0.12, 0.10) * vRim;
+        } else {
+         legCol = vColor.rgb * (0.5 + vLight * 0.5);
+        }
+        if(!(isv >= 8 || vGlow > 0.01)) legCol *= uWeatherLight; // 腿×昼夜/天气(#10077; 发光种类豁免)
+        fragSet(vec4(legCol * bodyA, bodyA));
        return;
       } else {
        // === 触角 (增亮+末端球杆) ===
@@ -2328,13 +2350,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // 末端球杆 (凤蝶特征: 触角末端膨大)
         float antTip = smoothstep(0.6, 1.0, vUV.y);
         antCol = mix(antCol, vec3(0.30,0.22,0.16), antTip * 0.6);
-        antCol *= (0.75 + vLight * 0.30);
-        // Rim光
-        antCol += vec3(0.12, 0.10, 0.08) * vRim;
-       } else {
-        antCol = vColor.rgb * (0.5 + vLight * 0.5);
-       }
-        fragSet(vec4(antCol * bodyA, bodyA));
+         antCol *= (0.75 + vLight * 0.30);
+         // Rim光
+         antCol += vec3(0.12, 0.10, 0.08) * vRim;
+        } else {
+         antCol = vColor.rgb * (0.5 + vLight * 0.5);
+        }
+        if(!(isv >= 8 || vGlow > 0.01)) antCol *= uWeatherLight; // 触角×昼夜/天气(#10077; 发光种类豁免)
+         fragSet(vec4(antCol * bodyA, bodyA));
         return;
        }
    }
@@ -2732,6 +2755,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // 不做鳍尖渐隐/鳍区alpha旁路 — 身体/鳍/尾统一alpha路径(同一pixel shader)
     float a=tc.a*vColor.a*endFade*atmosW;
+    body *= uWeatherLight; // 鱼×昼夜/天气光照 (#10077 出口统一 — PBR/保底/
+                           // 菲涅尔/焦散/眼盘全量, 夜里整体随场景变暗)
     if(a<0.005)discard;
     if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
     // 群鱼半透明暂停 — 半透明pass二次绘制同深度=z-fighting竖条纹
@@ -2768,23 +2793,25 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // 贴图slots82-85程序化六芒星(透明底), VS quad四角UV[0,1]²直采; 恒面向相机
      // 增益≤0.85保留facet层次(增益>1会把贴图六分区/棱线明暗全截断255,
      // 枝晶内部=实心白块); 枝缘AA带冰棱透光; 镜面弱化
-     float lit=mix(0.55, 0.92, NdL);
-     col=tc.rgb*(0.50+0.34*lit);
-     float edgeGlow = smoothstep(0.18, 0.68, tc.a) * (1.0 - smoothstep(0.68, 0.96, tc.a));
-     col += vec3(0.78,0.89,1.0)*edgeGlow*0.38*flakeF_adj;       // 枝缘冰棱透光(冷蓝)
-     col += vec3(0.93,0.97,1.0)*pow(NdL,12.0)*0.14*flakeF_adj;  // 柔镜面(旧pow18×0.28过锐)
-     // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动; vfxD自发光)
-     if(hv==3){
-      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
-      col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
-     }
-      // hv0-2(粉雪/棱雪/霜花)自发光 —
-      // 贴图本色呼吸辉光(系数低于hv3彩光, 防
-      // 默认emitGain=0.6时过曝; 0=熄灭→1.5=强辉光全程可感知)
-     if(hv<3){
-      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
-      col+=tc.rgb*(0.55+0.45*pulse)*emitGain*0.55;
-     }
+      float lit=mix(0.55, 0.92, NdL);
+      col=tc.rgb*(0.50+0.34*lit);
+      float edgeGlow = smoothstep(0.18, 0.68, tc.a) * (1.0 - smoothstep(0.68, 0.96, tc.a));
+       col += vec3(0.78,0.89,1.0)*edgeGlow*0.38*flakeF_adj;       // 枝缘冰棱透光(冷蓝)
+       col += vec3(0.93,0.97,1.0)*pow(NdL,12.0)*0.14*flakeF_adj;  // 柔镜面(旧pow18×0.28过锐)
+      col *= uWeatherLight; // 雪flake受光基底×昼夜/天气光照 (#10077;
+                            // hv3/hv0-2呼吸辉光=自发光豁免 — 风主裁决)
+      // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动; vfxD自发光)
+      if(hv==3){
+       float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+       col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
+      }
+       // hv0-2(粉雪/棱雪/霜花)自发光 —
+       // 贴图本色呼吸辉光(系数低于hv3彩光, 防
+       // 默认emitGain=0.6时过曝; 0=熄灭→1.5=强辉光全程可感知)
+      if(hv<3){
+       float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+       col+=tc.rgb*(0.55+0.45*pulse)*emitGain*0.55;
+      }
      a=clamp(tc.a*vColor.a*endFade*atmosW,0.0,1.0);
      a=min(a*1.04+0.02,1.0);                            // 冰晶存在感微增
      a=clamp(a*flakeA_adj,0.0,1.0);                     // vfxA=冰晶透感(alpha调制)
@@ -2802,8 +2829,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    float lit=mix(0.35, 0.95, NdL);
    col=iceBody*(lit*0.55+0.25+0.35*facetBand);
    col+=iceBody*trans*1.1;
-   col+=vec3(0.92,0.97,1.0)*spec;
-   col=mix(col, col*vec3(0.70,0.78,0.92), crack);
+    col+=vec3(0.92,0.97,1.0)*spec;
+    col=mix(col, col*vec3(0.70,0.78,0.92), crack);
+    col*=uWeatherLight; // 冰雹受光基底×昼夜/天气光照 (#10077;
+                        // hv4/5呼吸辉光=自发光豁免 — 风主裁决)
     // 辉光雹(hv5): 内芯呼吸辉光 (自发光玄幻语义; hv3已移flake billboard分支; vfxD自发光)
     if(hv==5){
      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
@@ -2860,9 +2889,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float rimMul = (hv==8) ? 0.55 : 1.0;                    // hv8暗星尘rim收敛
     col+=rimC*rimE*(0.60+0.80*ember)*pulse*metF_adj*rimMul;
    col*= (0.9+0.5*vGlow);
-   a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
-   col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白(激波白炽1.6)
-  }
+    a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
+    col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白(激波白炽1.6)
+    // (陨石=灼热发光体, 不乘昼夜/天气光照 — #10077 风主: 自发光不随昼夜变暗)
+   }
   if(a<0.005)discard;
   fragSet(vec4(col*a,a));
   return;
@@ -2884,10 +2914,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    // 叶/瓣等非昆虫实体mesh: 简单光照(master分支方式), 不走PBR
     // vRim掠射角因子与光照参数无关, vLight=0时vRim>0 → 边缘残亮;
     // rim受vLight门控(光照全关→全黑, 同鱼分支lightGate语义)
-   float litGateG = smoothstep(0.0, 0.06, vLight);
-   if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim*litGateG)*1.15; }
-   else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
-   if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
+    float litGateG = smoothstep(0.0, 0.06, vLight);
+    if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim*litGateG)*1.15; }
+    else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
+    col*=uWeatherLight; // 叶/瓣/纸片受光×昼夜/天气光照 (#10077; vGlow发光豁免)
+    if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
     // 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
     // 否则会被光照赋值覆盖=注入无效
    // @LUA_INJECT:fs_paper_color

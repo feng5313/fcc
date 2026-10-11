@@ -3058,6 +3058,9 @@ int main(int argc, char **argv) {
   //   d=(风向x,风向z,峰波相速m/s,0): 主线程合成段写 / worker setOceanAlign读
   //   (值平缓, 撕裂帧无感)
   static float s_oceanAlignParams[12] = {};
+  // #10077 昼夜/天气光照色 (weather::state().partLight 快照): 天气帧推进段写 /
+  //   worker GL核心 setWeatherLight读 (主+FS双粒子系统; 值平缓同oceanAlign模式)
+  static float s_weatherLight[3] = {1.0f, 1.0f, 1.0f};
   static uint8_t* s_fsPwPx = nullptr;    // 全屏粒子RT像素buffer(worker写/主读)
   static int s_fsPwPxSize = 0;
   // 投递一次性GL任务(任意线程; 主线程面板/切图/热重载路径)
@@ -3149,10 +3152,17 @@ int main(int argc, char **argv) {
     // (粒子RT=图片AABB 1:1 → iuv.x=0.5+pos.x/Wrt, iuv.y=0.5-pos.y/Hrt)
     if (particles::g_particleSystem) {
       float c[4] = { 1.0f / (std::max)(particleW, 1),
-                    -1.0f / (std::max)(particleH, 1), 0.5f, 0.5f };
+                     -1.0f / (std::max)(particleH, 1), 0.5f, 0.5f };
       particles::g_particleSystem->setOceanAlign(&s_oceanAlignParams[0],
                                                  &s_oceanAlignParams[4], c,
                                                  &s_oceanAlignParams[8]);
+      // #10077 昼夜/天气光照: 主+FS 双粒子系统受光通道相乘
+      // (天空线框存在时 weather 派生, 无=恒等 — 见 weather frameUpdate)
+      particles::g_particleSystem->setWeatherLight(
+          s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
+      if (particles::g_particleSystemFS)
+        particles::g_particleSystemFS->setWeatherLight(
+            s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
     }
     static bool s_fboFuncsInitCore = false;
     if (!s_fboFuncsInitCore) {
@@ -6400,6 +6410,13 @@ int main(int argc, char **argv) {
         weather::frameUpdate(wDt);
         weather::syncWeatherParticles(wDt);   // 天气→雨/雪/冰雹/闪电发射器 (#9632)
         weather::autoSaveIfChanged(wNow);
+        // #10077 昼夜/天气光照快照 → 粒子受光通道 (GL owner线程消费)
+        {
+          const float* pl = weather::state().partLight;
+          s_weatherLight[0] = pl[0];
+          s_weatherLight[1] = pl[1];
+          s_weatherLight[2] = pl[2];
+        }
       }
 
       // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)

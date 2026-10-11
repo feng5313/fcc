@@ -550,6 +550,38 @@ void frameUpdate(float dt) {
     s_hvSmooth += (hv - s_hvSmooth) * alpha;
     if (fabsf(s_hvSmooth - hv) < 0.0005f) s_hvSmooth = hv;
     g_state.horizonV = s_hvSmooth;
+
+    // ── 昼夜/天气光照色 (#10077): 供粒子系统等受光物体光照相乘 ──
+    // 与 ps_sky.hlsl sceneLight (#9631) 同源: 昼夜强度/暮暖/夜蓝/风暴压暗/
+    // 闪电瞬时打光, lightInfluence 门控; 不含图片亮度自适应与饱和/对比度
+    // (那是照片调光专用, 粒子是3D受光物体只取光照本身)。
+    // 天空线框不存在 → 恒等 (1,1,1), 粒子零回归。
+    if (!p.skyEnabled) {
+        g_state.partLight[0] = g_state.partLight[1] = g_state.partLight[2] = 1.0f;
+    } else {
+        float nightF = 1.0f - g_state.dayF;
+        float duskF = expf(-fabsf(g_state.sunDir[1]) * 5.5f);
+        float stormF = smoothstepf(0.55f, 1.0f, p.cloudCoverage);
+        // HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升); 闪电瞬时打光夜间最显著
+        float inten = 1.0f - nightF * (1.0f - (0.14f + 0.06f * g_state.moonI));
+        inten += g_state.flashScene * (2.6f + 1.6f * nightF);
+        // 风暴压暗 (与天空同族, 略浅保持画面可读)
+        float storm = 1.0f - stormF * 0.48f;
+        // 色相: 晨昏暖橙 × 夜间月光蓝, 闪光冷白 (两层lerp相乘再向闪白lerp,
+        // 与 sceneLight 的 warmTint*nightTint→flash lerp 严格同式)
+        float flashTint = g_state.flashScene * 0.35f;
+        const float kWarm[3]  = {1.08f, 0.78f, 0.55f};
+        const float kNight[3] = {0.62f, 0.74f, 1.12f};
+        const float kFlash[3] = {0.85f, 0.92f, 1.12f};
+        for (int c = 0; c < 3; c++) {
+            float warm = 1.0f + (kWarm[c] - 1.0f) * duskF * 0.6f;
+            float night = 1.0f + (kNight[c] - 1.0f) * nightF * 0.85f;
+            float tint = warm * night;
+            tint += (kFlash[c] - tint) * flashTint;
+            float w = inten * storm * tint;
+            g_state.partLight[c] = clampf(1.0f + (w - 1.0f) * p.lightInfluence, 0.0f, 4.0f);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

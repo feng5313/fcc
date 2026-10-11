@@ -120,6 +120,9 @@ struct State {
     float flashScene = 0.0f;         // 全画面打光分量 (#9656: 云内闪仅0.15,
                                      // 云外bolt全量; 与flash独立衰减)
     float flashX = 0.5f, flashY = 0.3f;  // 云内闪点 (图片UV, #9656 云层内部照亮)
+    float partLight[3] = {1, 1, 1};  // 昼夜/天气光照色 (强度+色调, 供粒子等
+                                     // 受光物体相乘; 天空线框不存在=恒等,
+                                     // 与 ps_sky.hlsl sceneLight 同源) #10077
 };
 
 // 当前生效参数 (全局单实例; 面板/JSON加载写入)

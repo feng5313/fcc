@@ -30,6 +30,9 @@ uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 uniform vec3 uRainColor;
 uniform int uUseCustomColor; // 1=非随机模型用自定义色
+// 昼夜/天气光照色 (#10077): 存在天空线框时 weather 派生, 雨/水花受光出口
+// 相乘 (夜里雨暗带夜蓝色调); 彩虹为用户显式特效不乘。
+uniform vec3 uWeatherLight = vec3(1.0);
 // === 雨「固定位置」=彩虹 — 圆心(XY)+半径圆形上GPU绘制拱形彩虹 ===
 uniform int uRainbowCount;      // 彩虹弧条数(=mode4雨emitter数, 0=关)
 uniform vec4 uRainbowArc[4];    // 每弧: x,y=圆心DX像素(y向下), z=半径px, w=弧长占整圆比例0-1
@@ -389,6 +392,8 @@ void main(){
     a = clamp(a + rbow.a, 0.0, 1.0);
     if(a < 0.01) discard;
     vec3 rainCol = (uUseCustomColor != 0) ? uRainColor : vec3(0.72, 0.80, 0.90);
+    rainCol *= uWeatherLight;   // 雨丝受昼夜/天气光照 (#10077)
+    waterRgb *= uWeatherLight;  // 水花受昼夜/天气光照 (#10077)
     float op = max(uOpacity, 0.001) * atmosW;
     vec3 premul = rainCol * (rainA * op) + waterRgb * (waterA * op) + rbow.rgb;
     fragColor = vec4(premul, a);
@@ -398,5 +403,6 @@ void main(){
   a = clamp(a, 0.0, 1.0);
   if(a < 0.01) discard;
   vec3 col = (uUseCustomColor != 0) ? uRainColor : vec3(0.78, 0.84, 0.92);
+  col *= uWeatherLight;   // 雨丝受昼夜/天气光照 (#10077)
   fragColor = vec4(col * a, a);
 }

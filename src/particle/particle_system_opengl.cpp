@@ -4735,6 +4735,9 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
         loc = myGetUniformLocation(rainProgram_, "uUseCustomColor");
         if (loc >= 0) myUniform1i(loc, useCustom);
     }
+    // 昼夜/天气光照色 (#10077): 雨丝/水花受光, FS 出口相乘
+    loc = myGetUniformLocation(rainProgram_, "uWeatherLight");
+    if (loc >= 0) myUniform3f(loc, weatherLightR_, weatherLightG_, weatherLightB_);
 // 场景背景 → 落地水花真折射
     glActiveTexture(GL_TEXTURE0 + 1);
     if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -5570,6 +5573,10 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
         loc = myGetUniformLocation(meshProgram_, "uEnvAmbientCoef");
         if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
+        // 昼夜/天气光照色 (#10077): 方向光强度×亮度(VS) + PBR环境光色调
+        // (装配处乘) + 受光出口×色调(FS)
+        loc = myGetUniformLocation(meshProgram_, "uWeatherLight");
+        if (loc >= 0) myUniform3f(loc, weatherLightR_, weatherLightG_, weatherLightB_);
 // 场景背景 → 水花/水波屏幕空间折射
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -5901,6 +5908,9 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvAmbientCoef");
         if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
+        // 昼夜/天气光照色 (#10077; billboard 发光粒子 FS 不消费, 防御性上传)
+        loc = myGetUniformLocation(gpu_->renderProgram, "uWeatherLight");
+        if (loc >= 0) myUniform3f(loc, weatherLightR_, weatherLightG_, weatherLightB_);
         {
 // 闪电光晕: 直接用emitter RGB (禁色相往返)
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;

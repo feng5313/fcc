@@ -811,6 +811,14 @@ public:
     float envAmbientG() const { return envAmbientG_; }
     float envAmbientB() const { return envAmbientB_; }
 
+    // 昼夜/天气光照色 (#10077): 存在天空线框时 weather 派生 (强度+色调,
+    // 与场景 sceneLight 同源), 粒子受光通道相乘; 无=恒等(1,1,1)零回归。
+    // 主线程天气帧推进写快照, GL owner线程 render() 消费 (值平缓, 同
+    // setOceanAlign 模式)。
+    void setWeatherLight(float r, float g, float b) {
+        weatherLightR_ = r; weatherLightG_ = g; weatherLightB_ = b;
+    }
+
     // 各向异性 (per-emitter, 写入所有emitter)
     void setAniso(float r, float g, float b, float strength) {
         for (auto& em : emitters_) { em.anisoR = r; em.anisoG = g; em.anisoB = b; em.anisoStrength = strength; }
@@ -1236,6 +1244,7 @@ private:
 
     // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
+    float weatherLightR_ = 1.0f, weatherLightG_ = 1.0f, weatherLightB_ = 1.0f; // #10077 天气光照色
     float envAmbientCoef_ = 0.8f;
 
     // 内部: 上传发射器数据到GPU
