@@ -179,6 +179,9 @@ void setLiveStatus(const std::string& s);
 // K键绑定 + 面板绘制 (weather_panel.cpp 实现; renderer/main 调用)
 void registerWeatherKeybinds();
 void drawWeatherPanel();
+// 独立面板当前是否实际显示 (开关开 + 非快速渲染/视频/GIF/音乐模式,
+// 与 drawWeatherPanel 早退条件同源) — 输入层速退豁免/ESC关闭判定用
+bool isPanelVisible();
 
 // ── 可嵌入分区 (局部物体属性面板: 天空/水面 属性联动; weather_panel.cpp) ──
 namespace ui {
@@ -187,3 +190,6 @@ void waterSection();  // 海洋/水波 模式选择 + 海洋参数
 }
 
 } // namespace weather
+
+// 面板开关切换 (weather_panel.cpp; 右键菜单/快捷键/ESC关闭共用)
+void weatherTogglePanel();

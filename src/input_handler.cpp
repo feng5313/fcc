@@ -360,6 +360,46 @@ static void inputEnsureVkMap() {
 }
 
 // ============================================================================
+// fcc 独立面板窗口统一枚举 — 输入层豁免的根治机制
+// ============================================================================
+// fcc 的 UI 面板(设置/物理参数/局部物体/粒子特效编辑/天气/关联提示/
+// 崩溃报告/热重载报错/AI助手/截屏工具/性能面板/3D查看器/插件面板/
+// 右键菜单与下拉框…)都是 ImGui 独立窗口。输入层不再逐面板维护豁免
+// 名单, 统一遍历 ImGui 窗口表判定: 新增面板零改动自动纳入速退豁免。
+// 排除项(非面板语义, 见各分支注释):
+static bool isIndependentPanelWindow(const ImGuiWindow *window) {
+  if (!window || !window->Active || window->Hidden) return false;
+  if (window->Flags & ImGuiWindowFlags_ChildWindow)
+    return false;   // 子区域: 所属父窗口已覆盖
+  if (window->Flags & ImGuiWindowFlags_Tooltip)
+    return false;   // hover 瞬态提示, 不构成面板
+  const char *name = window->Name;
+  if (!name) return false;
+  if (strcmp(name, "##fcc") == 0)
+    return false;   // 全屏主窗口 = 图片本体(速退判定的对象)
+  if (strcmp(name, "##vpanel") == 0 || strcmp(name, "##mpanel") == 0)
+    return false;   // 视频/音乐控制面板: 常驻且自动淡入淡出, 其速退语义
+                    // 由 mouseInPanel 矩形豁免承担(保持"鼠标离视频区即退")
+  if (strcmp(name, "###PayBadgeWin") == 0)
+    return false;   // 图片右下角常驻徽章隐形热区(非交互面板, 常驻会令
+                    // 速退永久失效)
+  if (strstr(name, "Raw GLFW events") != nullptr)
+    return false;   // 后端调试日志窗口(与滚轮/hitRgn排除名单同款)
+  return true;
+}
+
+// 是否有任意独立面板窗口打开 — 速退"离图退出"判定/ESC关闭的豁免依据:
+// 面板打开期间用户在与 UI 交互, 鼠标不在图片上不应判定为离图退出。
+// 注: ImGui 窗口表 Active 为上一渲染帧状态(存在一帧滞后), 打开当帧由
+// 各面板的权威即时状态(isSettingsOpen/isPanelVisible…)补充覆盖。
+static bool anyPanelWindowOpen() {
+  if (!GImGui) return false;
+  for (ImGuiWindow *window : GImGui->Windows)
+    if (isIndependentPanelWindow(window)) return true;
+  return false;
+}
+
+// ============================================================================
 // GLFW 回调（非 Windows — Windows 使用 WndProc 事件驱动键盘）
 // ============================================================================
 static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
@@ -526,6 +566,13 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         } else if (particles::g_particleUI &&
                    particles::g_particleUI->isPanelOpen()) {
           particles::g_particleUI->toggleUI();
+          popupClosed = true;
+        } else if (weather::isPanelVisible()) {
+          // 天气面板: Esc优先关面板, 不退出程序
+          weatherTogglePanel();
+          popupClosed = true;
+        } else if (anyPanelWindowOpen()) {
+          // 其他独立面板打开: Esc不退出(统一枚举兜底, 新面板零改动)
           popupClosed = true;
         }
       } else if (act == "exit") {
@@ -1045,10 +1092,18 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         return;   // 单动作粒度=函数返回
       }
 #endif
-      // close_popup: 关闭弹窗（粒子面板），优先于exit处理
+      // close_popup: 关闭弹窗（面板），优先于exit处理
       if (action == "close_popup") {
         if (particlePanelOpen && particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
+          popupClosedThisKey = true;
+        } else if (weather::isPanelVisible()) {
+          // 天气面板: Esc优先关面板, 不退出程序
+          weatherTogglePanel();
+          popupClosedThisKey = true;
+        } else if (anyPanelWindowOpen()) {
+          // 其他独立面板(AI助手/插件面板/下拉框…)打开: Esc不退出程序,
+          // 面板由自身交互关闭 — 统一枚举兜底, 新面板零改动
           popupClosedThisKey = true;
         }
         return;   // 单动作粒度=函数返回
@@ -2468,10 +2523,15 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
 
   bool particlePanelOpen =
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+  // 统一面板豁免: 任意独立面板窗口(粒子/天气/AI助手/插件面板/右键菜单
+  // 与下拉框…, 见 anyPanelWindowOpen)打开期间, 鼠标不在图片上不算"离图",
+  // 速退不触发 — 新面板零改动自动纳入, 不再逐面板维护豁免名单。
+  // isSettingsOpen等权威即时状态保留: 覆盖面板打开当帧(窗口表滞后一帧)。
   s.settingsActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                      isCurvePhysicsOpen() || isAssocPromptOpen() ||
                      crashrep::isCrashReportWindowOpen() ||
-                     wasSettingsOpen || particlePanelOpen;
+                     wasSettingsOpen || particlePanelOpen ||
+                     anyPanelWindowOpen();
 
   if (!GetCursorPos(&s.cursorPos))
     return false;
@@ -2576,13 +2636,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     return;
   }
 
-  // 粒子面板刚被关闭（X按钮/Esc/快捷键）: 鼠标可能停留在原面板区域(不在图片上)，
-  // 此时不应触发"鼠标移出图片区域退出"，直接重置为未进入图片状态
-  static bool s_particlePanelWasOpen = false;
-  if (s_particlePanelWasOpen && !particlePanelOpen) {
+  // 独立面板窗口刚被关闭（X按钮/Esc/快捷键）: 鼠标可能停留在原面板区域
+  // (不在图片上)，此时不应触发"鼠标移出图片区域退出"，直接重置为未进入
+  // 图片状态。统一枚举覆盖粒子/天气/设置…所有面板的关闭沿(新面板零改动)。
+  // 注: 窗口表滞后一帧, 关闭当帧 settingsActive 仍为 true 兜住, 下一帧
+  // 此处重置后才解除豁免。
+  static bool s_anyPanelWasOpen = false;
+  bool anyPanelOpen = anyPanelWindowOpen();
+  if (s_anyPanelWasOpen && !anyPanelOpen)
     v.mouseWasOnImage = false;
-  }
-  s_particlePanelWasOpen = particlePanelOpen;
+  s_anyPanelWasOpen = anyPanelOpen;
 
   // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
@@ -2683,7 +2746,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
   // 粒子面板打开时不阻止鼠标操作！
   // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
-  // 注意：settingsActive 已包含 particlePanelOpen，不会因鼠标离开图片而触发退出
+  // 注意：settingsActive 已含 particlePanelOpen + anyPanelWindowOpen()
+  // (统一枚举所有独立面板窗口)，不会因鼠标离开图片而触发退出
   bool ctrlDown = inputKeyDown(VK_CONTROL);
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方

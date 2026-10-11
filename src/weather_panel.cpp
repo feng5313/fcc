@@ -485,6 +485,18 @@ void registerWeatherKeybinds() {
 // ============================================================================
 // 独立面板 (Ctrl+W键 / 右键菜单) — 分区组合 (与局部物体属性面板同源)
 // ============================================================================
+// 独立面板当前是否实际显示 — 与 drawWeatherPanel 早退条件同源:
+// 视频/GIF/音乐/快速渲染模式下面板不绘制, 开关开着也不算可见
+// (输入层速退豁免用, 见 input_handler.cpp settingsActive)
+bool isPanelVisible() {
+    if (!g_config.weatherPanelOpen) return false;
+#ifdef FCC_USE_DX11
+    if (g_fastRenderMode) return false;
+#endif
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) return false;
+    return true;
+}
+
 // 面板吸附/跟随机制与特效编辑面板同款 (particle_ui.cpp):
 //   打开时默认吸附: 面板左缘紧贴图片右缘, 面板顶与图片顶对齐;
 //   拖拽面板 = 图片跟随一起移动 (面板是图片附属编辑工具, 不脱钩),
