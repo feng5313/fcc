@@ -157,12 +157,14 @@ float4 main(PS_IN i) : SV_Target {
 
     float m = 1.0;
     if (useMask > 0.5) {
-        // GPU端AA: 3-tap线性窄模糊 (mask栅格化无CPU blur)
+        // GPU端AA: 3-tap线性窄模糊 (mask含CPU覆盖度AA)
         m = maskTex.Sample(sampMask, iuv).r * 2.0;
         m += maskTex.Sample(sampMask, iuv + float2(0.002, 0)).r;
         m += maskTex.Sample(sampMask, iuv - float2(0.002, 0)).r;
         m *= 0.25;
-        if (m < 0.25) return plain;
+        // 0.45~0.55 窄带AA重映射 (与海洋/天空融合下界一致)
+        m = saturate((m - 0.45) * 10.0);
+        if (m <= 0.0) return plain;
     }
 
     float p = saturate(perspective);

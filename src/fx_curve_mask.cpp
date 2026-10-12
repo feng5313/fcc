@@ -120,7 +120,11 @@ void destroyTex(SlotState& s) {
 }
 
 bool ensureTex(SlotState& s, int res) {
-    if (s.tex && s.res == res) return true;
+    if (s.tex) {
+        D3D11_TEXTURE2D_DESC cur;
+        s.tex->GetDesc(&cur);
+        if (s.res == res && cur.MipLevels > 1) return true;  // 须带 mip 链
+    }
     destroyTex(s);
     s.res = res;
     D3D11_TEXTURE2D_DESC td = {};
@@ -174,10 +178,7 @@ void collectSlotPolys(const std::vector<BezierCurve>& curves, Slot slot,
 
 /// 纯CPU栅格化: 正片并集 − 挖除并集 → R8 (255=mask内); 无模糊纯硬边,
 /// 边缘融合/AA统一由GPU消费端(shader)处理 (风主令: 不要CPU端blur流程)
-/// 扫描线偶奇填充: 每行收集与多边形边的交点(条件与公式和 pointInPolygon
-/// 严格同源, 偶奇语义逐像素等价), 排序配对成 span 后整段写入。
-/// 复杂度 O(res·E+面积); 1024² 天空槽从逐像素 PIP 的数十ms 降到几ms
-/// (拖动线框时每帧重栅格化, 旧算法阻塞主渲染线程致拖动卡顿)。
+/// 扫描线偶奇填充: 纯硬边二值 (融合/AA全在GPU消费端, 风主令 #10112)
 void rasterizePolys(std::vector<uint8_t>& cpu, int res,
                     const std::vector<PolyBB>& pos,
                     const std::vector<PolyBB>& excl) {
@@ -186,54 +187,34 @@ void rasterizePolys(std::vector<uint8_t>& cpu, int res,
 
     std::vector<float> xs;
     xs.reserve(64);
+    auto fillSpans = [&](float v, uint8_t* row, uint8_t val) {
+        for (const auto& poly : (val ? pos : excl)) {
+            if (v < poly.minV || v > poly.maxV) continue;
+            const auto& p = poly.pts;
+            const int n = (int)p.size();
+            xs.clear();
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                float yi = p[i].y, yj = p[j].y;
+                if ((yi > v) != (yj > v))
+                    xs.push_back((p[j].x - p[i].x) * (v - yi) / (yj - yi) +
+                                 p[i].x);
+            }
+            if (xs.size() < 2) continue;
+            std::sort(xs.begin(), xs.end());
+            for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+                float a = xs[k], b = xs[k + 1];
+                if (b <= a) continue;
+                int x0 = std::clamp((int)std::floor(a * res - 0.5f) + 1, 0, res);
+                int x1 = std::clamp((int)std::ceil(b * res - 0.5f), 0, res);
+                for (int x = x0; x < x1; x++) row[x] = val;
+            }
+        }
+    };
     for (int y = 0; y < res; y++) {
         float v = ((float)y + 0.5f) / (float)res;
         uint8_t* row = &cpu[(size_t)y * (size_t)res];
-        // 正片: 逐多边形独立偶奇 span (并集语义, 同逐像素 PIP 的"任一内")
-        for (const auto& poly : pos) {
-            if (v < poly.minV || v > poly.maxV) continue;
-            const auto& p = poly.pts;
-            const int n = (int)p.size();
-            xs.clear();
-            for (int i = 0, j = n - 1; i < n; j = i++) {
-                float yi = p[i].y, yj = p[j].y;
-                if ((yi > v) != (yj > v))
-                    xs.push_back((p[j].x - p[i].x) * (v - yi) / (yj - yi) +
-                                 p[i].x);
-            }
-            if (xs.size() < 2) continue;
-            std::sort(xs.begin(), xs.end());
-            // 像素x中心 u=(x+0.5)/res ∈ (a,b) ⇔ x ∈ (a·res−0.5, b·res−0.5)
-            for (size_t k = 0; k + 1 < xs.size(); k += 2) {
-                float a = xs[k], b = xs[k + 1];
-                if (b <= a) continue;
-                int x0 = std::clamp((int)std::floor(a * res - 0.5f) + 1, 0, res);
-                int x1 = std::clamp((int)std::ceil(b * res - 0.5f), 0, res);
-                for (int x = x0; x < x1; x++) row[x] = 255;
-            }
-        }
-        // 挖除: 逐多边形独立偶奇 span 清零 (挖除优先, 同逐像素"落入任一即0")
-        for (const auto& poly : excl) {
-            if (v < poly.minV || v > poly.maxV) continue;
-            const auto& p = poly.pts;
-            const int n = (int)p.size();
-            xs.clear();
-            for (int i = 0, j = n - 1; i < n; j = i++) {
-                float yi = p[i].y, yj = p[j].y;
-                if ((yi > v) != (yj > v))
-                    xs.push_back((p[j].x - p[i].x) * (v - yi) / (yj - yi) +
-                                 p[i].x);
-            }
-            if (xs.size() < 2) continue;
-            std::sort(xs.begin(), xs.end());
-            for (size_t k = 0; k + 1 < xs.size(); k += 2) {
-                float a = xs[k], b = xs[k + 1];
-                if (b <= a) continue;
-                int x0 = std::clamp((int)std::floor(a * res - 0.5f) + 1, 0, res);
-                int x1 = std::clamp((int)std::ceil(b * res - 0.5f), 0, res);
-                for (int x = x0; x < x1; x++) row[x] = 0;
-            }
-        }
+        fillSpans(v, row, 255);
+        fillSpans(v, row, 0);
     }
 }
 

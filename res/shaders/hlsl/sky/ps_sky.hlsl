@@ -921,8 +921,10 @@ float4 main(PS_IN i) : SV_Target {
     // 改 ocean 同款不对称 smoothstep(0.50, bandHi): mBlur<0.5 (线框外)
     // blend=0 严格零溢出, 融合带只在 mask 内侧渐入 (低档 [0.50,0.53]≈2px
     // 硬边界 / 高档 0.95 宽融合单侧渐入, 线框外一律原图)
-    float bandHi = lerp(0.5001, 0.95, ef);
-    float blend = smoothstep(0.50, bandHi, m);
+    // 全GPU融合: ef=0 窄AA满覆盖 → ef=1 边缘透明度渐入 (同 ps_ocean)
+    float bandLo = lerp(0.45, 0.0, ef);
+    float bandHi = lerp(0.55, 0.95, ef);
+    float blend = smoothstep(bandLo, bandHi, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
     //    线框在天空线框内时, 其轮廓处保留原图 (树/山/塔挡住天空);
@@ -938,7 +940,7 @@ float4 main(PS_IN i) : SV_Target {
     if (bits & 4u)
         occl = max(occl, grassTex.Sample(sampMask, iuv).r);
     if (bits & 8u)
-        occl = max(occl, waterTex.Sample(sampMask, iuv).r);
+        occl = max(occl, skMaskBlur(waterTex, sampMask, iuv, skBlurR));
     if (occl > 0.001)
         blend *= (1.0 - saturate(occl));
     return float4(lerp(sceneG, skyDisp, blend), scene.a);
