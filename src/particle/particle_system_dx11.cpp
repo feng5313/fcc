@@ -748,8 +748,14 @@ void ParticleSystem::ensureZeroFillCS() {
     blob->Release();
 }
 void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
-    if (!gpu_ || !gpu_->csZeroFill || !buf || !g_dx11.context || byteLen < 4)
-        return;
+    if (!gpu_ || !buf || !g_dx11.context || byteLen < 4) return;
+    // #10112残留根因: ensureZeroFillCS曾是孤儿函数(零调用点) → csZeroFill
+    // 恒NULL → 本函数L751静默return → killAllParticles的粒子池/bioGrid
+    // 清零从未执行 → 无限寿命粒子(萤火虫99996s/云雾烟雾1e5)kill后永生残留
+    // +freeList重置后新粒子与旧粒子同槽互踩=旧残留/新不显示(风主#10108)。
+    // GL版glClearBufferSubData真清零故无此症状。此处幂等补编译(首次~ms级)。
+    ensureZeroFillCS();
+    if (!gpu_->csZeroFill) return;
     // 复用u0槽的临时UAV(stride4 uint视图) — 清零用途专用, 不与pass冲突
     ID3D11UnorderedAccessView* uav = createStructUav(buf, 4);
     if (!uav) return;
