@@ -91,8 +91,9 @@ struct CBOcean {
     float fftOn, normalStr, skyOn, fftPad1;             // r18 (#2100 FFT + #10112 skyOn: 天空mask有效)
     float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
     float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
+    float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线)
 };
-static_assert(sizeof(CBOcean) == 336, "CBOcean must be 336 bytes (r0~r20)");
+static_assert(sizeof(CBOcean) == 352, "CBOcean must be 352 bytes (r0~r21)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -428,6 +429,17 @@ void frame() {
     // ps_ocean 在天空mask覆盖处(天空线框∩水面线框重叠带)全遮盖
     const bool skyActive = fxcurvemask::active(fxcurvemask::Slot::Sky);
     cb.skyOn = skyActive ? 1.0f : 0.0f;
+    // #10112三轮: 海洋几何地平线 = 水面线框 bbox 顶边 (CPU getBoundsUV,
+    // 亚像素精确) — 天际线是天空属性(手动/自动)完全不进海洋; 水面mask
+    // 256² 逐列二分搜索顶缘会 texel 量化跳变(台阶条纹), bbox 顶边无此问题
+    {
+        float uMin, vMin, uMax, vMax;
+        cb.oceanHorizon = (fxcurvemask::active(fxcurvemask::Slot::Ripple) &&
+                           fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin,
+                                                    vMin, uMax, vMax))
+                              ? (vMin < 0.15f ? 0.15f : (vMin > 0.97f ? 0.97f : vMin))
+                              : 0.6f;
+    }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     cb.histOn = s_histSrv ? 1.0f : 0.0f;
 

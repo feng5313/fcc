@@ -953,9 +953,9 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     // t10=starCell 桶索引 (#风主十一轮)
     ID3D11ShaderResourceView* sv6_10[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv6_10);
-    ID3D11ShaderResourceView* srv[11] = {};
-    for (int i = 0; i < nSrv && i < 11; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 11, srv);
+    ID3D11ShaderResourceView* srv[12] = {};
+    for (int i = 0; i < nSrv && i < 12; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 12, srv);
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[6] = {};
     g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
@@ -1383,13 +1383,15 @@ void frame() {
             dst[i][3] = kPlanets[i].amp;
         }
     }
-    // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地 (按需采样,
+    // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地|bit3水面
+    // (#10112: 天空mask优先级最低 — 水面线框遮蔽天空, 按需采样,
     // 未激活层绑天空 mask 占位避免未绑定采样 UB)
     const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
     const bool forestActive = fxcurvemask::active(fxcurvemask::Slot::Forest);
     const bool grassActive = fxcurvemask::active(fxcurvemask::Slot::Grass);
+    const bool waterActive = fxcurvemask::active(fxcurvemask::Slot::Ripple);
     cb.occlBits = (float)((obstActive ? 1 : 0) | (forestActive ? 2 : 0) |
-                          (grassActive ? 4 : 0));
+                          (grassActive ? 4 : 0) | (waterActive ? 8 : 0));
 
     ID3D11ShaderResourceView* skySrv = fxcurvemask::srv(fxcurvemask::Slot::Sky);
     ensureStarBuf();   // #9656二轮: 亮星星表 t6 (一次)
@@ -1410,15 +1412,17 @@ void frame() {
     cb.cloudAltM = p.cloudAltitude + p.cloudThickness * 0.35f;
     cb.ageShow = (float)std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
     cb.agePrev = (float)std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
-    ID3D11ShaderResourceView* srvs[11] = { s_sceneSrv, cloudShow, skySrv,
+    ID3D11ShaderResourceView* srvs[12] = { s_sceneSrv, cloudShow, skySrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                           grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
                                           s_starSrv, cloudPrev, s_microSrv, s_microCellSrv,
-                                          s_starCellSrv };
+                                          s_starCellSrv,
+                                          waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
+                                                      : skySrv };  // t11 水面mask(#10112 天空优先级最低)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs,
-             s_starSrv ? 11 : 6, s_cbSky, &cb, sizeof(cb));
+             (s_starSrv || waterActive) ? 12 : 6, s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);

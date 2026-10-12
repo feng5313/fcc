@@ -81,6 +81,7 @@ Texture2D cloudPrevTex : register(t7); // #2100 上一快照 (时域混合 cross
 StructuredBuffer<float4> microBuf : register(t8);     // #2100 微星表 (白噪声)
 StructuredBuffer<uint2> microCell : register(t9);     // #2100 桶索引 (start,count)
 StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表桶索引
+Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -923,7 +924,9 @@ float4 main(PS_IN i) : SV_Target {
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
     //    线框在天空线框内时, 其轮廓处保留原图 (树/山/塔挡住天空);
-    //    位掩码按需采样未激活层, blend *= (1-遮挡度) 边缘柔化一致 ──
+    //    位掩码按需采样未激活层, blend *= (1-遮挡度) 边缘柔化一致
+    //    #10112(风主): 天空mask优先级最低 — bit3水面线框同样遮蔽天空,
+    //    重叠带天空不渲染, 水面/海洋pass接管 (海洋后渲染覆盖) ──
     uint bits = (uint)occlBits;
     float occl = 0.0;
     if (bits & 1u)
@@ -932,6 +935,13 @@ float4 main(PS_IN i) : SV_Target {
         occl = max(occl, forestTex.Sample(sampMask, iuv).r);
     if (bits & 4u)
         occl = max(occl, grassTex.Sample(sampMask, iuv).r);
+    if (bits & 8u) {
+        // #10112 水面遮蔽: blur 半径与 ps_ocean 的 blend 边缘同款
+        // (lerp(0.004,0.08,edgeFade)) — 两 pass 软边同宽平滑衔接, 不锯齿
+        float wb = skMaskBlur(waterTex, sampMask, iuv,
+                              lerp(0.004, 0.08, saturate(edgeFade)));
+        occl = max(occl, wb);
+    }
     if (occl > 0.001)
         blend *= (1.0 - saturate(occl));
     return float4(lerp(sceneG, skyDisp, blend), scene.a);

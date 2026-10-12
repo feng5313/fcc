@@ -5140,7 +5140,10 @@ int main(int argc, char **argv) {
                                    g_overlay.isDraggingCurve ||
                                    g_overlay.isDrawing;
         const MaskJob jobs[] = {
-            { fxcurvemask::Slot::Ripple, anyWater, 256 },
+            // #10112三轮: 水面槽 1024² (同 Sky) — 256² 在 2000px 图上
+            // 1 texel≈7.8px, 岸检测/折射门控的 mask tap 与边缘光栅化在该
+            // 粒度量化跳变 = 交界带横向红黑交替条纹; 1024² (≈2px) 亚像素级
+            { fxcurvemask::Slot::Ripple, anyWater, curveInteract ? 256 : 1024 },
             { fxcurvemask::Slot::Ground, anyGround, 256 },
             { fxcurvemask::Slot::Sky, anySky, curveInteract ? 256 : 1024 },
             { fxcurvemask::Slot::Obstacle, anyObstacle, 256 },

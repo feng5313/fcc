@@ -7,7 +7,8 @@
 //   + 屏幕空间平面反射 (绕地平线镜像采样: 反射动态天空+岸上景物)
 //   + 折射 (采原图 + 水深吸收/散射) + Schlick Fresnel
 //   + GGX 太阳耀斑/月光 + 浪尖/岸边/雨滴泡沫 + 大气透视
-// 几何: 与天空同一虚拟相机 (地平线 v=horizonV); 相机高 camH, 水面平面 y=0。
+// 几何: 海洋自带地平线 = 本列水面线框mask顶缘 (#10112三轮: 天际线是天空
+// 属性, 海洋渲染不理会之 — 天池/人工水面); 相机高 camH, 水面平面 y=0。
 // ============================================================================
 #include "hlsl/common/sky_common.hlsl"
 
@@ -33,6 +34,7 @@ cbuffer CB : register(b0) {
     float4 r18;  // x=fftOn, y=normalStr, z=skyOn(#10112天空mask有效), w=保留 (#2100)
     float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve (#2100云影)
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
+    float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -87,6 +89,7 @@ cbuffer CB : register(b0) {
 #define windVX       r20.x
 #define windVZ       r20.y
 #define cloudDens    r20.z
+#define oceanHorizon r21.x
 
 Texture2D sceneTex  : register(t0);   // 天空pass后的画面 (折射源)
 Texture2D maskTex   : register(t1);   // 水面线框 mask (R8)
@@ -381,8 +384,15 @@ float4 main(PS_IN i) : SV_Target {
     float m = maskTex.Sample(sampMask, iuv).r;
     if (m < 0.015) return scene;
 
-    float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);
-    if (rd.y >= -0.0015) return scene;    // 地平线以上: 非水面 (mask误绘保护)
+    // ── #10112三轮(风主令): 天际线是天空的属性, 海洋渲染不理会天际线 ──
+    // 海洋几何地平线 = 水面线框 bbox 顶边 (CPU 亚像素精确值, r21.x) —
+    // 天空的天际线参数(手动拉深/天池/人工水面高于天际线)不影响海洋,
+    // mask 内恒有 rd.y<0: 顶缘处≈0⁻(远海)向下渐陡(近水)。
+    // (旧版逐列二分搜索 mask 顶缘做锚: 256² mask texel 量化 → 顶带暗线
+    // 位置逐列跳变 = 交界台阶条纹; bbox 顶边无量化)
+    float3 rd = skImageUVToRay(iuv, oceanHorizon, fovV, aspect);
+    rd.y = min(rd.y, -0.0015);            // 保险钳制 (顶缘软边内 rd.y≈0)
+    rd = normalize(rd);
 
     // ── 水面平面求交 ──
     float t = camH / (-rd.y);             // 距离 (m)
@@ -432,6 +442,14 @@ float4 main(PS_IN i) : SV_Target {
     float3 V = -rd;
     float cosV = max(dot(-V, n), 0.0);    // 视线与法线夹角余弦
 
+    // ── #10112三轮: 水线顶带波纹亚像素化根修 (风主: 交界红黑穿插线) ──
+    // 海洋视线锚改水面mask顶缘后, 顶带(掠射 cosV≈|rd.y|→0)处波距 ~1km 但
+    // 波LOD(lodFade/tile55)衰减不足, 8m 波长屏上 ≈4px = 亚像素条纹, 波峰
+    // 透红/波谷背光黑交替。按掠射度把法线幅度与泡沫压平 → 顶带平滑远海
+    // 渐入, cosV>0.08 (≈v 顶带以下) 恢复全波 (默认观感不变)
+    float crestFade = smoothstep(0.0, 0.08, cosV);
+    n = normalize(float3(n.x * crestFade, 1.0, n.z * crestFade));
+
     // ── 天空环境 (反射回退/环境光/雾色) ──
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
 
@@ -445,6 +463,7 @@ float4 main(PS_IN i) : SV_Target {
     float3 rrMir = float3(rd.x, -rd.y, rd.z);       // 镜像方向 (解析天空用)
     float3 skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 1.30;
     // 当前列水线: [0, iuv.y] 二分搜索 mask 顶缘 (mask单调向下填充假设)
+    // (#10112三轮: 视线锚已改用 bbox 顶边 r21, 此处仅 SSR 反射支点用)
     float yLo = 0.0, yHi = iuv.y;
     [unroll] for (int k = 0; k < 8; k++) {
         float ym = 0.5 * (yLo + yHi);
@@ -633,9 +652,11 @@ float4 main(PS_IN i) : SV_Target {
                  * smoothstep(-0.04, 0.03, sunDir.y) * 0.90;
     }
 
-    // ── Fresnel (Schlick基准+艺术增益): F0 0.02物理中角度仅2~5%反射不可见
-    //    (#9656 v6平板蓝根因), 提到0.05+增益0.95让全FB倒影在深水区仍可辨 ──
-    float F = 0.05 + 0.95 * pow(1.0 - cosV, 5.0);
+    // ── Fresnel (Schlick基准+艺术增益): #10112三轮 — 海洋视线锚改水面mask
+    //    顶缘后, 顶带 cosV≈0 旧式 F→1 = 掠射天空镜像铺满水线以下(星星/云
+    //    倒映成"天空延伸到水面下方"); 压低基准+幅度让折射透底主导
+    //    (水面线框内="透原图的水"观感, 反射成点缀), reflStr 仍可调观感 ──
+    float F = 0.02 + 0.16 * pow(1.0 - cosV, 5.0);
     F = saturate(F * reflStr * 0.95);
 
     // ── 太阳/月亮 GGX 耀斑: 高光用平滑法线 (细节波/交互波减半 —
@@ -802,6 +823,7 @@ float4 main(PS_IN i) : SV_Target {
     float grains = n1 * 0.65 + n2 * 0.35;
     float foam = saturate(crest + shoreFoam * foamAmt + rainFoam)
                * lerp(0.42, 1.0, saturate((grains - 0.34) * 2.8));
+    foam *= crestFade;   // #10112: 顶带泡沫同步压平 (白沫亚像素化同条纹源)
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);
