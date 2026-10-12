@@ -1,8 +1,10 @@
 // ============================================================================
 // 闭合曲线并集 → DX11 R8 mask (图片 UV)
-// Slot::Ripple: 水面并集 − 其他线框内容(挖除; 天空线框除外 — 天空是远景,
-//               水面/海洋优先级高于天空 #10112, 重叠区域归水面)
-// Slot::Sky:    天空并集 − 水面线框(挖除; #10112 水面/海洋遮挡天空)
+// mask语义原则(#10112 风主指示): 每槽mask忠实表达本槽线框几何, 跨槽遮挡
+// 关系一律由渲染端shader动态判定(ps_ocean/ps_sky), 不在mask层挖除。
+// Slot::Ripple: 水面并集 − 前景物线框(挖除; 天空线框除外 — 天空是水面远景,
+//               #10112 水面/海洋优先级高于天空, 重叠带由 ps_ocean 动态全遮盖)
+// Slot::Sky:    天空并集 (纯净, 不跨槽挖除)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -62,14 +64,16 @@ bool kindMatchesSlot(ObjectKind k, Slot slot) {
 /// 曲线在该slot mask中的角色
 enum class PolyRole { None, Positive, Exclude };
 
-/// 水面线框生成水面mask时, 排除其他线框内容:
+/// mask语义原则(#10112 风主指示): 每槽mask忠实表达本槽线框几何, 跨槽
+/// 遮挡关系由渲染端shader动态判定(ps_ocean 重叠带全遮盖), 不在mask层挖除。
 /// - Slot::Ripple: 正相水面线框 = 正片(并集);
-///   其他线框(非Water)正相曲线 = 挖除(如水面内的小船/静物, 水波不得画在其上);
-///   天空线框除外 (#10112: 天空是水面远景, 水面/海洋优先级高于天空,
-///   重叠区域归水面, 由 Sky 槽侧挖除, 天空线框不得"顶开"水波/海洋);
+///   前景物线框(非Water)正相曲线 = 挖除(如水面内的小船/静物, 水波不得画在其上);
+///   天空线框除外 — 天空是水面远景非前景 (#10112: 水面/海洋优先级高于
+///   天空, 天空线框不得"顶开"水波/海洋; 重叠带遮挡在 ps_ocean 内判定);
 ///   反相水面线框(inverted) = 挖除(结构体注释「删除mask区域(挖孔)」语义)
-/// - Slot::Sky: 天空线框 = 正片; 正相水面线框 = 挖除 (#10112 水面遮挡天空)
-/// - 反相的其他线框: 其挖孔语义只作用于自身属性mask(未实现), 不影响水面/天空mask
+/// - Slot::Sky: 天空线框 = 正片; 纯净不挖除水面 (天空pass先于海洋pass,
+///   重叠带被海洋全遮盖, 边缘融合带背景是天空pass输出而非原图)
+/// - 反相的其他线框: 其挖孔语义只作用于自身属性mask(未实现), 不影响水面mask
 /// - 其余slot维持并集语义
 PolyRole classifyCurveRole(const BezierCurve& c, Slot slot) {
     if (c.anchors.size() < 3) return PolyRole::None;
@@ -79,12 +83,6 @@ PolyRole classifyCurveRole(const BezierCurve& c, Slot slot) {
         if (match) return PolyRole::Positive;
         if (c.objectKind == ObjectKind::Sky) return PolyRole::None;
         return PolyRole::Exclude;
-    }
-    if (slot == Slot::Sky) {
-        // 水面正相线框挖除天空 (#10112): 重叠区域归水面/海洋,
-        // 天空pass不绘制, 水波/海洋pass接管
-        if (!match && !c.inverted && c.objectKind == ObjectKind::Water)
-            return PolyRole::Exclude;
     }
     return match ? PolyRole::Positive : PolyRole::None;
 }

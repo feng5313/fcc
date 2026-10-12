@@ -30,7 +30,7 @@ cbuffer CB : register(b0) {
     float4 r15;  // xy=粒子overlay绘制矩形origin(窗口像素), zw=矩形尺寸 (#9657)
     float4 r16;  // xy=FFT级联0 uvScale(1/tile), z=dispScale, w=normScale (#2100)
     float4 r17;  // FFT级联1 同上
-    float4 r18;  // x=fftOn, y=normalStr, zw=保留 (#2100)
+    float4 r18;  // x=fftOn, y=normalStr, z=skyOn(#10112天空mask有效), w=保留 (#2100)
     float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve (#2100云影)
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
 };
@@ -79,6 +79,7 @@ cbuffer CB : register(b0) {
 #define rippleOn     r13.x
 #define fogDensity   r13.y
 #define waveLayers   r13.z
+#define skyOn        r18.z
 #define cloudShadow  r19.x
 #define cloudBase    r19.y
 #define cloudThick   r19.z
@@ -96,6 +97,7 @@ Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水�
 Texture2D worleyTex : register(t6);   // worley图集 (#9656二轮: 泡沫形态/演化)
 Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (#2100: 级联0/1)
 Texture2DArray fftNormTex : register(t8);  // FFT 法线图 xy=梯度 z=Jxx w=泡沫场 (#2100)
+Texture2D skyMaskTex : register(t9);  // 天空线框 mask (#10112: 重叠带动态全遮盖)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 SamplerState sampW : register(s2);   // WRAP (#9656二轮: worley平铺采样)
@@ -857,6 +859,18 @@ float4 main(PS_IN i) : SV_Target {
     float mBlur = skMaskBlur(maskTex, sampMask, iuv, blurR);
     float bandHi = lerp(0.62, 0.88, saturate(edgeFade));
     float blend = smoothstep(0.50, bandHi, mBlur);
+
+    // ── #10112 水面/海洋优先级高于天空 — 遮挡关系shader内动态判定
+    //    (mask层不跨槽挖除): 天空mask覆盖处 = 天空线框∩水面线框重叠带,
+    //    海洋不做边缘渐入, blend 直接提到天空覆盖度 → 重叠带全遮盖。
+    //    边缘融合带(内侧 ~blurR) 透露的背景是 sceneTex = 天空pass已渲染
+    //    输出(天空pass在本pass之前完整渲染其线框), 不再露出 sceneG 原图
+    //    底色。几何边缘外 (mBlur<0.5) 门=0: 外侧零溢出语义不变;
+    //    障碍遮挡在其后相乘: 前景物(船桥/岸景)优先级仍高于水面 ──
+    if (skyOn > 0.5) {
+        float skyCov = saturate(skyMaskTex.Sample(sampMask, iuv).r);
+        blend = max(blend, skyCov * smoothstep(0.4995, 0.5005, mBlur));
+    }
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
     //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──

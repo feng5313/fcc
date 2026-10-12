@@ -88,7 +88,7 @@ struct CBOcean {
     float partOrig[2], partSize[2];                      // r15 (#9657 overlay绘制矩形, 窗口像素)
     float casc0[4];                                      // r16 (#2100 FFT: uvScale.xy, dispScale, normScale)
     float casc1[4];                                      // r17 (级联1)
-    float fftOn, normalStr, fftPad0, fftPad1;            // r18 (#2100 FFT: 就绪标记/法线强度)
+    float fftOn, normalStr, skyOn, fftPad1;             // r18 (#2100 FFT + #10112 skyOn: 天空mask有效)
     float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
     float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
 };
@@ -423,13 +423,18 @@ void frame() {
     // 占位 (obstacleOn=0, shader 不采样), 避免未绑定资源采样 UB
     const bool obstActive = fxcurvemask::active(fxcurvemask::Slot::Obstacle);
     cb.obstacleOn = obstActive ? 1.0f : 0.0f;
+    // #10112 水面/海洋优先级高于天空 — 遮挡关系shader内动态判定(mask不跨槽
+    // 挖除): 天空mask绑 t9 (未激活绑水面mask占位, skyOn=0 不采样),
+    // ps_ocean 在天空mask覆盖处(天空线框∩水面线框重叠带)全遮盖
+    const bool skyActive = fxcurvemask::active(fxcurvemask::Slot::Sky);
+    cb.skyOn = skyActive ? 1.0f : 0.0f;
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     cb.histOn = s_histSrv ? 1.0f : 0.0f;
 
     ID3D11ShaderResourceView* wsrv = dx11worley::srv();   // t6 (#9656二轮)
     if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
         g_dx11.context->PSSetSamplers(2, 1, &ws);   // s2 WRAP (drawQuad只设s0/s1)
-    ID3D11ShaderResourceView* srvs[9] = { s_sceneSrv,
+    ID3D11ShaderResourceView* srvs[10] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -440,7 +445,9 @@ void frame() {
                                           fftOn ? fftDisp
                                                 : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t7 FFT位移(占位mask)
                                           fftOn ? fftNorm
-                                                : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple) }; // t8 FFT法线(占位)
+                                                : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t8 FFT法线(占位)
+                                          skyActive ? fxcurvemask::srv(fxcurvemask::Slot::Sky)
+                                                    : fxcurvemask::srv(fxcurvemask::Slot::Ripple) };  // t9 天空mask(#10112, 占位mask)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
@@ -464,7 +471,7 @@ void frame() {
     cb.cloudDens = p.cloudDensity;
     cb.morphPhase = dx11sky::morphPhase();   // #2100 演化相位 CPU 积分同步
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 9, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 10, &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
