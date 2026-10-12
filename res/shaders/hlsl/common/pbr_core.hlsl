@@ -1,0 +1,180 @@
+// ============================================================================
+// hlsl/common/pbr_core.hlsl — 通用渲染架构共享 PBR 着色核心 (DX11译自 glsl/common/pbr_core.glsl)
+//
+// 粒子系统 (fs_particle_mesh.hlsl) 与 FBX 场景查看器 (scene/fs_scene_mesh.hlsl)
+// 统一使用本文件的 BRDF 数学核心 — 单一事实源, 两大管线观感严格一致。
+//
+// 包含 (与 fbx CPU 光栅 pbrShadeFbx 逐项同构):
+//   ggxNDF    — GGX/Trowbridge-Reitz 法线分布 (窄叶锐利高光峰)
+//   smithVis  — height-correlated Smith 联合遮蔽-阴影 (Karis 2013)
+//   schlickF  — Schlick 菲涅尔近似
+//   rgb2hsv / hsv2rgb — 各向异性结构色 HSV 色相偏移空间转换
+// ============================================================================
+#ifndef PBR_CORE_HLSL
+#define PBR_CORE_HLSL
+
+// GLSL mod为floor语义(HLSL fmod是截断语义, 负数结果不同) — 按规范 a-b*floor(a/b)
+float pbrMod(float a, float b){ return a - b * floor(a / b); }
+
+// GGX法线分布函数 D(NdotH, α) — Trowbridge-Reitz分布
+// 微表面理论: D描述法线指向H方向的微面密度; N接近H的像素产生可见高光斑
+// a²/π / (NdotH²×(a²-1)+1)²  (省略π由Vis的0.5系数补偿)
+float ggxNDF(float NdotH, float a){
+    float a2=a*a;                            // a²=roughness⁴: GGX的alpha平方参数
+    float f=(NdotH*a2-NdotH)*NdotH+1.0;      // 分母核心
+    return a2/max(f*f, 1e-8);                // max防爆零
+}
+
+// Smith联合遮蔽-阴影函数 Vis(NdotV, NdotL, a²) — height-correlated (Karis 2013)
+// 模拟微表面掠射角互相遮挡; G/(4×NdotV×NdotL)合并为0.5/(gv+gl)
+float smithVis(float NdotV, float NdotL, float a2){
+    float gv=NdotL*sqrt(NdotV*NdotV*(1.0-a2)+a2);
+    float gl=NdotV*sqrt(NdotL*NdotL*(1.0-a2)+a2);
+    return 0.5/max(gv+gl, 1e-8);
+}
+
+// Schlick菲涅尔近似 F(V·H, F0) — 掠射角反射率趋近100%
+float3 schlickF(float VH, float3 F0){
+    return F0+(1.0-F0)*pow(1.0-VH, 5.0);
+}
+
+// RGB→HSV (6段线性模型; 黑色保护: 无色相)
+float3 rgb2hsv(float3 c){
+    float cmax = max(c.r, max(c.g, c.b));
+    float cmin = min(c.r, min(c.g, c.b));
+    float delta = cmax - cmin;
+    if(cmax < 1e-6) return float3(0.0, 0.0, 0.0);
+    float h = 0.0;
+    if(delta > 1e-6){
+        if(cmax == c.r){
+            h = 60.0 * pbrMod((c.g - c.b) / delta, 6.0);
+        } else if(cmax == c.g){
+            h = 60.0 * ((c.b - c.r) / delta + 2.0);
+        } else {
+            h = 60.0 * ((c.r - c.g) / delta + 4.0);
+        }
+        h = h / 360.0;
+    }
+    float s = (cmax > 1e-6) ? delta / cmax : 0.0;
+    return float3(h, s, cmax);
+}
+
+// HSV→RGB
+float3 hsv2rgb(float3 hsv){
+    float h = hsv.x * 360.0;
+    float s = hsv.y, v = hsv.z;
+    float c = v * s;
+    float x = c * (1.0 - abs(pbrMod(h / 60.0, 2.0) - 1.0));
+    float m = v - c;
+    float3 rgb;
+    if(h < 60.0)       rgb = float3(c, x, 0.0);
+    else if(h < 120.0) rgb = float3(x, c, 0.0);
+    else if(h < 180.0) rgb = float3(0.0, c, x);
+    else if(h < 240.0) rgb = float3(0.0, x, c);
+    else if(h < 300.0) rgb = float3(x, 0.0, c);
+    else               rgb = float3(c, 0.0, x);
+    return rgb + m;
+}
+
+// ============================================================================
+// pbrShadeCore — 通用 PBR 着色核心 (粒子/场景统一)
+// 与 pbrShadeMesh 同构: wrap双面漫反射 + 环境光黑图兜底0.30 + GGX双叶高光
+// + 能量守恒kd + 各向异性HSV结构色掠射角色相偏移。调用方按各自管线
+// (粒子=视图空间V=(0,0,1) + perlin贴图法线 / 场景=世界空间camDirV + 解析
+// 噪声法线) 提供输入 — BRDF数学100%共享。
+// ============================================================================
+struct PbrCoreCtx {
+    float3 N;              // 几何法线(已双面翻转, 单位)
+    float3 V;              // 视线方向(指向相机, 单位)
+    float3 L;              // 光源方向(指向光源, 单位)
+    float lStr;          // 光照强度 0~2
+    float3 envAmbient;     // 全局环境光颜色(图片平均色)
+    float ambCoef;       // 环境光系数 0~2
+    float4 aniso;          // 各向异性 xyz=颜色 w=强度(0=关)
+    float useNormalMap;  // 0/1
+    float normalStrength;// 法线贴图强度
+    float roughness;     // 粗糙度
+    float metallic;      // 金属度
+    float specScale;     // 高光强度
+};
+
+// 返回: 漫反射+高光+各向异性结构色 (最终色)
+// NspecOverride: 法线贴图扰动后的高光法线(未扰动传 x<-10 哨兵 → 用几何法线)
+float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C){
+    // 环境光: 强度由lStr推导 + 黑图兜底0.30 + ambCoef乘法总开关
+    float ambientStrength = lerp(0.08, 0.30, clamp(C.lStr, 0.0, 1.0));
+    float ambCoef = max(C.ambCoef, 0.0);
+    float3 envA = max(C.envAmbient, float3(0.30, 0.31, 0.33));
+    float3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0)) * clamp(ambCoef, 0.0, 1.0)
+                        + float3(max(ambCoef - 1.0, 0.0), max(ambCoef - 1.0, 0.0), max(ambCoef - 1.0, 0.0)); // GL: vec3(scalar) splat → float3(x,x,x)
+
+    float3 N = C.N;                 // 几何法线(平滑, 漫反射/各向异性用)
+    float3 geoN = N;
+    // 法线贴图扰动: 仅高光; NspecOverride非负长度=调用方已提供扰动法线
+    float3 N_spec = N;
+    if(NspecOverride.x > -10.0) N_spec = normalize(NspecOverride);
+
+    float3 L = C.L;
+    float3 V = C.V;
+    float3 H = normalize(L + V);
+
+    // 有符号NdotV: 正反面 — 阶跃0.35→渐变0.55 (体侧生硬明暗分界线根治)
+    float facingDot = dot(N, V);
+    float facingMul = (facingDot >= 0.0) ? 1.0 : lerp(1.0, 0.55, clamp(-facingDot*2.5, 0.0, 1.0));
+
+    // wrap双面漫反射
+    float NdotL = max(abs(dot(N, L)) * 0.5 + 0.5 * max(dot(N, L), 0.0), 0.0);
+    float NdotV = max(abs(dot(N, V)), 0.001);
+    float NdotH = max(dot(N_spec, H), 0.0);
+    float VdotH = max(dot(V, H), 0.001);
+
+    // GGX双叶高光 (窄叶roughness锐利细节 + 宽叶0.75宽角度柔和可见性)
+    float metallic = C.metallic;
+    float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
+
+    float a = C.roughness * C.roughness;
+    float a2 = a * a;
+    float specNdotL = max(abs(dot(N_spec, L)) * 0.5 + 0.5 * max(dot(N_spec, L), 0.0), 0.0);
+    float specNdotV = max(abs(dot(N_spec, V)), 0.001);
+
+    float D = ggxNDF(NdotH, a);
+    float Vis = smithVis(specNdotV, specNdotL, a2);
+    float3 F = schlickF(VdotH, F0);
+    float lGate = clamp(C.lStr, 0.0, 1.0);
+    float3 specular = D * Vis * F * specNdotL * C.specScale * 3.0 * lGate;
+
+    float roughWide = 0.75;
+    float aWide = roughWide * roughWide;
+    float a2Wide = aWide * aWide;
+    float D_wide = ggxNDF(NdotH, aWide);
+    float Vis_wide = smithVis(specNdotV, specNdotL, a2Wide);
+    specular += D_wide * Vis_wide * F * specNdotL * C.specScale * 1.0 * lGate;
+
+    // 漫反射 (能量守恒 kd; 环境光不吃kd/facingMul)
+    float3 kd = (1.0 - F) * (1.0 - metallic);
+    float3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * C.lStr * 0.70);
+
+    // 各向异性结构色: 特定角度(掠射带)下向设定颜色偏色 — 亮度保持式偏色:
+    // aniso色按当前diffuse亮度缩放后lerp, 只偏色相/饱和度, 明度结构不变
+    // (不用HSV色相旋转 — 最短路径可达±180°跨色族, 会产生彩虹分层带与明度台阶)。
+    // 强度全量程0..2直乘 + anisoFactor^0.7γ提升: 正对相机时anisoFactor仅
+    // 0.1~0.2, γ展开后 w=0.5细微/1明显/2角度带中心饱和全偏, 响应单调无阈值。
+    float3 finalDiffuse = diffuse;
+    if(C.aniso.w > 0.001){
+        float signedNdotV = dot(geoN, V);
+        float geoNdotL = dot(geoN, L);
+        float anisoFactor = 1.0 - geoNdotL * geoNdotL;
+        anisoFactor *= 0.4 + 0.6 * (1.0 - abs(signedNdotV));
+        if(anisoFactor > 0.001){
+            float lumD = max(dot(diffuse, float3(0.333, 0.333, 0.333)), 1e-4);
+            float lumA = max(dot(C.aniso.xyz, float3(0.333, 0.333, 0.333)), 1e-4);
+            float3 target = C.aniso.xyz * (lumD / lumA);
+            float blend = min(pow(anisoFactor, 0.7) * clamp(C.aniso.w, 0.0, 2.0), 1.0);
+            finalDiffuse = lerp(diffuse, target, blend);
+        }
+    }
+
+    return finalDiffuse + specular;
+}
+
+#endif // PBR_CORE_HLSL

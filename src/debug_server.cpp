@@ -406,9 +406,8 @@ nlohmann::json buildHelpJson() {
     dom("hotreload",
         "热重载/Shader编译状态查询(#2077): status→{watcher_live,"
         "gl_thread_live,in_flight(进行中周期数),last{label,ok,done_at},"
-        "shader{hits,misses,errors,last_error}}。lua事件总线可订阅: "
-        "fcc.events.on('shader_compiled',fn)每个GL program构建完成"
-        "{name,ok,cached,ms}; fcc.events.on('hot_reload',fn)每周期完成"
+        "shader{hits,misses,errors,last_error}}(DX域统计=HLSL DXBC磁盘缓存)。"
+        "lua事件总线可订阅: fcc.events.on('hot_reload',fn)每周期完成"
         "{label,ok,error} — 扩展可据此做'shader就绪前2D兜底/就绪后切3D'",
         {"status"});
     dom("plugin",

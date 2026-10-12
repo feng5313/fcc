@@ -11,10 +11,9 @@
 //   - watcher线程(150ms): shaderMgr::pollEvents(静默0.5s去抖+10s冷却)→
 //     按组后台重建; extensions/<pkg>/** 目录监视→按包重跑lua(fcc.lua_exec
 //     →lua worker线程, 尾部fcc.show_toast=完成时刻准确)。
-//   - 后台执行: DX11组(D3DCompile+设备Create线程安全)后台编译→fcc::
-//     mainThreadPost主线程换装; particles组=专用GL后台线程(WGL共享ctx,
-//     program对象跨ctx共享)编译→粒子owner线程毫秒级换装(旧program持续
-//     渲染=画面不冻结)。
+//   - 后台执行: 全组(D3DCompile+设备Create线程安全)后台编译→fcc::
+//     mainThreadPost主线程换装 / particles组→粒子owner线程毫秒级换装
+//     (旧shader持续渲染=画面不冻结)。
 //   - 主线程兜底: diag legacy模式(无owner路由)经setParticlesLegacyFallback
 //     走主线程同步路径(mainThreadPost)。
 //
@@ -23,22 +22,13 @@
 // ============================================================================
 namespace hotreload {
 
-/// 主线程调用一次(渲染器/插件加载后, 主循环开始前): 启动watcher+GL后台线程。
+/// 主线程调用一次(渲染器/插件加载后, 主循环开始前): 启动watcher+后台编译线程。
 void init();
 
 /// 主线程调用(主循环退出后, 粒子/GL worker销毁前): 停线程并join。
 void shutdown();
 
-#ifdef _WIN32
-/// 粒子GL worker线程调用 — 交付"后台编译专用GL窗口"(worker线程内
-/// glfwCreateWindow(share=worker窗口)创建后传出HWND+HGLRC)。后台编译
-/// 线程仅对该ctx做MakeCurrent(program对象经GLFW共享链跨ctx可见;
-/// 自建ctx+ShareLists在worker常驻ctx占用下ERROR_BUSY实测不可行)。
-/// 传入的窗口所有权归热重载中心(进程生命周期, 不销毁)。
-void setParticleShareGfx(void* hwnd, void* hglrc);
-#endif
-
-/// 注册particles组legacy兜底(主线程同步MakeCurrent+reloadPrograms,
+/// 注册particles组legacy兜底(主线程同步reloadPrograms,
 /// 诊断模式无owner路由时使用)。fn须线程安全投递(内部经mainThreadPost)。
 /// 返回1=已投递/执行(完成计数→toast); 0=粒子未就绪早退(不计数不发假
 /// "已重载"toast, injectDirty保留由下轮冷却后重试)。
@@ -73,17 +63,17 @@ void loadLuaScript(const std::string& pkgUtf8, const std::string& pathUtf8);
 /// ---- 运行状态查询(#2077: rpc域 hotreload.status / 扩展等shader就绪判定) ----
 struct Status {
     bool watcherLive = false;       // watcher线程运行中
-    bool glThreadLive = false;      // GL后台编译线程运行中
+    bool glThreadLive = false;      // 后台编译job线程运行中(DX域无GL)
     int inFlight = 0;               // 进行中的重载周期数(组未全部完成)
     std::string inFlightLabel;      // 在飞周期标签(#2103: 文件名/相对路径,
                                     //   多周期合并; 空=无)。编译着色器提示用。
     std::string lastLabel;          // 最近完成周期标签(空=尚无)
     bool lastOk = false;            // 最近完成周期成败
     double lastDoneAt = 0.0;        // 最近完成时刻(进程steady秒, 0=无)
-    int shaderHits = 0;             // GL program binary缓存命中数
-    int shaderMisses = 0;           // 完整编译数
-    int shaderErrors = 0;           // 编译/链接失败数
-    std::string lastShaderError;    // 最近一次失败infoLog(粘性)
+    int shaderHits = 0;             // HLSL DXBC磁盘缓存命中数
+    int shaderMisses = 0;           // 完整D3DCompile数
+    int shaderErrors = 0;           // 编译失败数
+    std::string lastShaderError;    // 最近一次失败原因(粘性)
 };
 Status status();
 

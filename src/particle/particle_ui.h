@@ -460,13 +460,14 @@ public:
   // 与hasFsEmitters对称: 否则RPC发射器存在但update/render门控恒关
   // =粒子死区(update不跑→bio网格域不更新+鱼不出生)。
   bool hasMainEmitters() const;
-  // 全屏系统整帧: 独立全屏RT(静态FBO+D24)+FS物理+渲染+回读。GL owner线程
-  // 调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(R3=窗口1:1)。
-  // 返回是否有emitter渲染 (像素写入pixelBuffer, 预乘RGBA(GL混合GL_ONE/
-  // INV_SRC_ALPHA已预乘), GL bottom-up行序 — 主线程consume上传D3D流式纹理
-  // 后经DComp合成交换链呈现, 见dx11_context dx11FsOverlayPresent)
+  // 全屏系统整帧: FS物理+渲染到FS粒子系统自持RT(DX域)+按需staging回读。
+  // 主线程调用; winW/winH=显示世界尺寸(=窗口), w/h=RT尺寸(R3=窗口1:1)。
+  // 返回是否有emitter渲染。DX域上屏=RT SRV直通(queryRenderTargetDX→
+  // dx11AdoptExternalSrv, 附录A#0); pixelBuffer仅在wantPixels=true时回读
+  // (规范§0零CPU回读——诊断/快照例外, 主循环steady态传false), 回读像素
+  // =预乘RGBA、顶行在前行序(附录A#4)。
   bool renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
-                        float dt, int winW, int winH);
+                        float dt, int winW, int winH, bool wantPixels = true);
 
 private:
   void setScreenSize(int w, int h) {

@@ -49,8 +49,6 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "particle/insect_config.h"
 #include "particle/particle_mesh.h"
 #include "stb_image_write.h"
-#include "particle_dx_interop.h"
-#include "gl_shader_cache.h"
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_ui.h"
 #include "fcp_format.h"
@@ -116,6 +114,9 @@ extern "C" uint32_t dx11CreateColorTexture(int w, int h);
 extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId);
 extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t *rgba, int w, int h);
+// F#2173: 外部SRV直挂登记(粒子RT直通合成, 附录A#0) — external条目
+// destroy只摘登记不Release(SRV生命周期归owner)
+extern "C" uint32_t dx11AdoptExternalSrv(void *srv, int w, int h);
 // 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY = false);
 void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h,
@@ -124,24 +125,25 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h,
                                 bool alphaBlend, bool flipY,
                                 ID3D11ShaderResourceView* maskSrv,
                                 const float* imageMap8);
-// OpenGL函数加载器初始化（定义在 imgui_impl_opengl3.cpp 中）
-extern "C" int imgl3wInit(void);
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 
 // ── debug-server 全屏粒子(FS)层像素快照桥 ────────────────────────────
-// worker每帧把FS渲染回读像素写入s_fsPwPx(PBO双缓冲, 预乘RGBA, RT=窗口1:1)。
+// F#2173 DX域: steady态FS层=RT SRV直通上屏(规范§0零CPU回读) — staging回读
+// 仅在快照请求(g_fsFrameWant)驱动的主循环下一帧wantPixels=true时产出。
 // 快照消费方(debug-server HTTP/lua)经下方seqlock接口拷贝最近可用帧:
-// publish(渲染worker, 帧产出后): px/w/h写入+seq自增(release);
-// snapshot(HTTP线程): seq前读→拷贝→seq后读, 不一致=拷贝期间有新帧→重试。
-// 零每帧开销(worker只做几次原子写), 撕裂由读侧重试兜底(≤4次)。
+// publish(主循环, 按需回读后): px/w/h写入+seq自增(release);
+// snapshot(HTTP线程): 置want→等新帧(≤150ms, 超时回退最近帧)→
+// seq前读→拷贝→seq后读, 不一致=拷贝期间有新帧→重试。
+// 零steady态开销(主循环只读一个atomic), 撕裂由读侧重试兜底(≤4次)。
 static struct FsFrameBridge {
     std::atomic<uint32_t> seq{0};
     std::atomic<uint8_t*> px{nullptr};
     std::atomic<int> w{0};
     std::atomic<int> h{0};
 } g_fsFrameBridge;
+static std::atomic<bool> g_fsFrameWant{false};   // 快照请求(主循环消费后清)
 static void fsFramePublish(uint8_t* px, int w, int h) {
     g_fsFrameBridge.px.store(px, std::memory_order_release);
     g_fsFrameBridge.w.store(w, std::memory_order_release);
@@ -150,6 +152,14 @@ static void fsFramePublish(uint8_t* px, int w, int h) {
 }
 bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
                                 int reqX, int reqY, int reqW, int reqH) {
+    // 请求新帧: 主循环下一帧做staging回读+publish(FS pass未激活时无新帧,
+    // 超时回退最近一帧 — 与"尚无FS帧产出"语义兼容)
+    g_fsFrameWant.store(true, std::memory_order_release);
+    uint32_t seq0 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
+    for (int spin = 0; spin < 75; spin++) {
+        if (g_fsFrameBridge.seq.load(std::memory_order_acquire) != seq0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     for (int attempt = 0; attempt < 4; attempt++) {
         uint32_t s1 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
         uint8_t* px = g_fsFrameBridge.px.load(std::memory_order_acquire);
@@ -163,13 +173,12 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
         int ch = (reqH <= 0 || y + reqH > h) ? (h - y) : reqH;
         if (cw <= 0 || ch <= 0) return false;
         out.resize((size_t)cw * ch * 4);
-        // 行拷贝+垂直翻转: 源缓冲=glReadPixels回读(行0=画面底; 屏幕呈现由
-        // overlay_vs.hlsl按V翻转采样), 输出需屏幕序顶行优先 — 与/screenshot
-        // 及PNG/BMP编码器(encodePng/BmpFromRgba均按顶行优先输入)约定一致。
+        // 行直拷(附录A#4): DX staging回读行0=画面顶(顶行优先), 输出屏幕序
+        // 顶行优先 — 与/screenshot及PNG/BMP编码器(顶行优先输入)约定一致。
         // 预乘RGBA原样保留
         for (int r = 0; r < ch; r++)
             memcpy(&out[(size_t)r * cw * 4],
-                   px + ((size_t)(h - 1 - (y + r)) * w + x) * 4,
+                   px + ((size_t)(y + r) * w + x) * 4,
                    (size_t)cw * 4);
         uint32_t s2 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
         if (s1 == s2 || attempt == 3) {  // 撕裂重试(末次容忍)
@@ -183,16 +192,6 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
 
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
-
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include <GLFW/glfw3.h>
-#ifdef _WIN32
-#define GLFW_EXPOSE_NATIVE_WIN32
-#define GLFW_EXPOSE_NATIVE_WGL
-#include <GLFW/glfw3native.h>   // glfwGetWin32Window/WGLContext(热重载后台GL窗口交付)
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1202,464 +1201,32 @@ static void fccRunPumpTick(double curTime) {
 }
 
 // ============================================================================
-// GL粒子cache生成核心 — 供 --gen-shader-cache / --gen-gl-shader-cache
-// 共用 (安装期生成cache必须运行lua脚本)。
-//
-// lua脚本会登记: Shader注入(shader.set_inject → cs_physics/vs/fs_particle_mesh
-// 注入版源码) + atlas纹理/程序化贴图(particle.set_pixels) + 程序化模型
-// (particle.set_mesh)。不跑lua的预热只覆盖非注入版程序与内置贴图 → 安装后
-// 首跑现场编译550KB级注入版shader+现场生成贴图 = 粒子特效延迟数秒
-// (实证: 旧安装目录gl缓存 physics×2/mesh×2 双hash条目)。
-//
-// 流程(#2126 全量安装期编译):
-//   1. 注入snippet兜底预应用(<root>/particle/inject/*.glsl, 与运行时lua读同
-//      批文件提交同内容 → setLuaInject幂等; lua插件缺席环境仍预热注入版)
-//   2. 粒子owner路由=job队列: GL调用全部留在本线程(持GL ctx), lua worker
-//      线程的粒子rpc(rpcOnOwnerSync/set_mesh)投递至此由pump消费
-//   2b. settingsInit加载用户fcc.json — 扩展开关/本地扩展目录与运行期
-//      装载集一致(禁用包不编, localDirs的注入不漏)
-//   3. 加载插件(mpv显式关闭): lua auto-scripts在扫描线程同步执行 —
-//      papers.lua set_inject 先于粒子首编译; applyOnce因粒子未就绪转
-//      on_update重试
-//   4. initParticleUI(主)+initParticleSystemFS(FS, MEM去重共享) 双系统
-//      base编译; 注册"particles"组重建回调(main流程的注册点在gen早退
-//      之后, 不注册则解除注入抑制后 pollHotReload 恒空转 — 注入版
-//      安装期从未编译=首跑冷编译10s~71s的根因); 4帧+ensure懒加载集
-//   5. 静默收敛泵(≤200s): drainJobs+update+pollHotReload+flush, 收敛
-//      条件=lua启动脚本完成(fcc_lua_boot_done)+worker空闲+注入代数
-//      稳定3s — 覆盖全部扩展(含安装目录既有包)晚到的set_inject
-//   5a. 双系统全量warmup(physics懒加载+dispatch JIT入驱动GLCache)
-//   5b/5c/5d. 宽限排水+法线槽泵(并入pollHotReload)+终局收敛(晚到注入
-//      收尾编译) — 落盘前程序集=最终注入态
-//   6. 落盘 atlas/perlin/mesh cache(此时覆盖lua登记数据) + prune孤儿
-//
-// 返回: 0=成功 | 3=GLSL编译/链接错误(调用方应阻断) | 2=GL/粒子初始化失败
-// (容错语义, 运行期按需现编) | 1=glfwInit失败。
+// F#2173 DX粒子域预热 — 纯D3DCompile批量预热(dx11CompileShaderEx带FNV-1a
+// 磁盘缓存; 无GL上下文/无窗口/无D3D设备需求), 供 --gen-shader-cache 调用。
+// 覆盖两类键(与运行期编译路径同键, 首跑全HIT):
+//   ① 基础版(=运行期init同键): buildBaseProgramSet(getSourceCopyBase) —
+//      10 CS + 9渲染入口(vs/fs_particle、mesh、rain、ripple×3)
+//   ② 磁盘snippet注入版(=热重载buildReloadProgs同键): loadInjectSnippets
+//      预应用(papers等; 与运行期lua提交同内容幂等)后getSourceCopy注入拼接
+// 运行期lua自定义注入(fish子目录等)按需现场编译(~百ms级/个, D3DCompile
+// 而非GL驱动级30s冷编, 无阻塞风险)。atlas/perlin/mesh本地cache改由运行期
+// 首跑生成(CPU程序化纹理, 无GL依赖)。
+// 返回: 0=成功 | 3=HLSL编译错误(构建/安装阻断)。
 // ============================================================================
-static int fccGenGLParticleCache(const char* outDir, int argc, char** argv) {
-  cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
-  double tg0 = platformGetTime();
-  if (!glfwInit()) { cliPrint("Error: glfwInit failed\n"); return 1; }
-  // GL 卡跟随渲染卡（图形设置指定卡持有显示器时窗口建其上，
-  // 使 GL 缓存编译落在与运行期一致的 GPU；无显示器保持默认）
-  {
-    LONG mx = 0, my = 0;
-    if (dx11RenderAdapterMonitorOrigin(&mx, &my)) {
-        glfwWindowHint(GLFW_POSITION_X, (int)mx);
-        glfwWindowHint(GLFW_POSITION_Y, (int)my);
-    }
-  }
-  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-  GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
-  if (!gw) {
-    cliPrint("Error: cannot create GL 4.3 context\n");
-    glfwTerminate();
-    return 2;
-  }
-  glfwMakeContextCurrent(gw);
-  if (imgl3wInit() != 0) {
-    cliPrint("Error: imgl3wInit failed\n");
-    glfwMakeContextCurrent(nullptr);
-    glfwDestroyWindow(gw);
-    glfwTerminate();
-    return 2;
-  }
-  int rv = 2;   // 兜底: 粒子初始化失败(容错, 运行期按需现编)
-  std::string glDir = std::string(outDir) + "\\gl";
-  glShaderCache::setCacheDir(glDir.c_str());
-  glShaderCache::init();
-  do {
-    // ---- 0. FCC_GEN_NOGL=1 → 跳过GL程序预热(仅生成atlas/mesh/perlin
-    //      本地cache + lua数据)。历史动机(#1939, 已过时): 机器级共享GLCache
-    //      会被安装期变体驱逐 — #2108起 __GL_SHADER_DISK_CACHE_PATH 指向
-    //      <exe>\.cache\glcache 独享目录(4GB), 各目录互不影响。
-    //      现仅作诊断开关保留; build.bat 安装期兜底gen已不再设置。
-    bool noGL = false;
-    if (const char* v = getenv("FCC_GEN_NOGL"))
-      if (*v && atoi(v) == 1) noGL = true;
-    if (noGL) cliPrint("GL warmup SKIPPED (FCC_GEN_NOGL=1)\n");
-
-    // ---- 1. 注入snippet兜底预应用 ----
-    int nInj = shaderMgr::loadInjectSnippets();
-    if (nInj > 0)
-      cliPrint("Inject snippets pre-applied: %d\n", nInj);
-    else
-      cliPrint("Inject snippets: none found\n");
-
-    // ---- 2. owner路由=job队列(GL留本线程, pump消费) ----
-    static std::mutex s_genJobMtx;
-    static std::vector<std::function<void()>> s_genJobs;
-    auto drainJobs = []() {
-      std::vector<std::function<void()>> take;
-      {
-        std::lock_guard<std::mutex> lk(s_genJobMtx);
-        take.swap(s_genJobs);
-      }
-      for (auto& j : take) j();
-    };
-    particles::setParticleOwnerRoute([&](std::function<void()> j) {
-      std::lock_guard<std::mutex> lk(s_genJobMtx);
-      s_genJobs.push_back(std::move(j));
-    });
-    particles::enterParticleOwnerThread();   // 本线程=owner: 直调零路由
-
-    // ---- 2b. 加载用户配置(#2126) ----
-    // gen 原本早于 main 的 settingsInit → fcc.json 的扩展开关
-    // (extension_enabled:*)与本地扩展目录(extensions.localDirs)不生效:
-    // 禁用扩展被白编、本地扩展目录的注入被漏编(首跑冷编译)。装载集
-    // 必须与运行期一致。I18n 已在 main 早期 init。
-    {
-      std::string cfgDir = fccExeDir();
-      if (!cfgDir.empty()) {
-        for (char& c : cfgDir)
-          if (c == '/') c = '\\';
-        settingsInit(cfgDir);
-        cliPrint("User config applied (extension switches + localDirs)\n");
-      }
-    }
-
-    // ---- 3. 加载插件(lua): auto-scripts同步跑完(set_inject先于首编译) ----
-    g_config.mpvPluginEnabled = false;       // gen无需视频后端(免libmpv开销)
-    plugins().setCommandLine(argc, argv);
-    plugins().load(false);
-    {
-      int wMs = 0;
-      while (!plugins().pluginsScanned() && wMs < 30000) {
-        Sleep(10);
-        wMs += 10;
-        drainJobs();
-      }
-      cliPrint(plugins().pluginsScanned()
-                   ? "Plugins loaded (lua auto-scripts ran)\n"
-                   : "WARNING: plugin scan timeout, lua data may be missing\n");
-    }
-
-    // ---- 4. 粒子初始化+帧跑(注入版程序编译写缓存) ----
-    // gen同款base-first — 抑制注入init编基础版: 基础版=运行期
-    // worker启动路径(initParticleUI/A-B哑帧/part2 warmup)实际使用的程序集,
-    // gen期暖它(本地gl盘缓存+机器级驱动缓存)保证任意冷缓存机器1秒出鱼;
-    // !noGL时帧驱动后解除抑制+强制重建, pump(step5)收组编译注入版(运行期
-    // bg换装同款内容寻址键)。noGL保持抑制到底(诊断模式, 不编注入变体集)。
-    shaderMgr::setInjectSuppressed(true);
-    bool ok = particles::initParticleUI(1280, 720);
-    if (!ok || !particles::g_particleSystem) {
-      cliPrint("GL shader cache WARNING: particle system init failed\n");
-      break;
-    }
-    // ---- 4b. FS系统base预热(#2126) ----
-    // 运行期 part2 会 init FS 系统(独立131072池)并 warmup — gen 从不创建
-    // 它 → FS 基础版程序集安装期从未编译, 首跑 part2 冷编译。gen 在抑制期
-    // init FS(程序对象与主系统 MEM 去重共享, 增量成本≈0)。
-    if (!noGL) {
-      if (particles::initParticleSystemFS())
-        cliPrint("FS particle system init done (base programs shared via mem-dedup)\n");
-      else
-        cliPrint("WARNING: FS particle system init failed (runtime will compile on demand)\n");
-    }
-    // 触发所有 lazy shader (mesh/rain 等): 跑若干帧 update/render
-    // (noGL模式跳过 — 帧驱动/ensure都会编译GL程序=驱动缓存污染源)
-    particles::g_particleSystem->setScreenSize(1280, 720);
-    if (!noGL) {
-      for (int f = 0; f < 4; f++) {
-        particles::g_particleSystem->update(1.0f / 60.0f);
-        particles::g_particleSystem->render(
-            particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
-      }
-      // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
-      particles::g_particleSystem->ensureRainShader();
-      // billboard渲染/水波sim程序 — gen场景无对应发射器, render()内
-      // 懒加载不会触发, 显式预编译与水波sim预创建。
-      particles::g_particleSystem->ensureRenderProgram();
-      particles::g_particleSystem->ensureRippleSim();
-      // (FS系统的 rain/render/ripple 变体与主系统同源同key, MEM去重共享
-      //  — 上述 ensure 已覆盖其源码编译; FS 注入版由 4c 组重建+5a warmup 覆盖)
-      // ---- 4c. 注册particles组重建回调(#2126 根因修复) ----
-      // main 流程的 registerGroup("particles") 在 gen 早退点之后, gen 里
-      // pollHotReload 因组未注册而恒空转 → 解除注入抑制后注入版变体
-      // (含全部扩展注入)在安装期从未编译, 首跑冷编译10s~71s。
-      // gen线程=GL owner+持ctx, 回调直跑两系统 reloadPrograms(内容寻址,
-      // sig-skip 幂等) — 与运行期 legacy-sync 路径(fccParticlesHotReloadImpl)
-      // 同构。
-      shaderMgr::registerGroup(
-          "particles",
-          [](void*) {
-            unsigned gen0 = shaderMgr::injectGen();
-            if (particles::g_particleSystem)
-              particles::g_particleSystem->reloadPrograms();
-            if (particles::g_particleSystemFS)
-              particles::g_particleSystemFS->reloadPrograms();
-            shaderMgr::clearInjectDirtyIfUnchanged(gen0);
-          },
-          nullptr);
-      // 注入版补编译 — 解除抑制+标记injectDirty, pump(step5)的
-      // pollHotReload收组重建注入版, 5a双系统warmup覆盖FS同源注入集
-      // (基础版帧驱动已在上面暖完)。
-      shaderMgr::setInjectSuppressed(false);
-      shaderMgr::forceInjectRebuild();
-    }
-
-    // ---- 5. 静默收敛泵(#2126): 等全部扩展脚本+注入重建完成 ----
-    // 旧版以 papers anyCustom(注册变体)为完成代理, 600ms收尾即退 —
-    // 排序在 papers 之后的扩展包脚本尚未跑完, 其 set_inject 晚到
-    // 永远等不到 → 安装后首跑冷编译该扩展注入变体。
-    // 收敛条件: lua启动脚本完成(fcc_lua_boot_done) + worker空闲
-    // (fcc_lua_busy) + 注入代数稳定3s; 硬上限200s(25ms×8000)。
-    {
-      double tQuiet = platformGetTime();
-      double tConv0 = tQuiet;
-      unsigned lastGen = shaderMgr::injectGen();
-      bool bootLogged = false;
-      bool dataLogged = false;
-      const double tBoot0 = platformGetTime();
-      for (int iP = 0; iP < 8000; iP++) {
-        drainJobs();
-        // 模拟t封顶295(< 5c法线槽泵的300+起点): t节流型扩展逻辑要求
-        // 单调前进, 越过300会让5c的t域落在过去 → 法线槽泵空转
-        double updT = (double)iP * 0.05;
-        if (updT > 295.0) updT = 295.0;
-        plugins().update(updT);
-        // 组重建(500ms节流) — 注入版编译在本线程同步执行(冷编译可数十秒,
-        // 阻塞本循环=正确, 编完继续收敛判定)
-        shaderMgr::pollHotReload();
-        if (particles::g_particleTextures)
-          particles::g_particleTextures->flushPendingUploads();
-        bool bootDone = plugins().luaBootDone();
-        if (bootDone && !bootLogged) {
-          bootLogged = true;
-          cliPrint("Lua boot scripts done in %.0f ms (all extension injects submitted)\n",
-                   (platformGetTime() - tBoot0) * 1000.0);
-        }
-        if (!dataLogged) {
-          bool anyCustom = false;
-          for (int t = 0; t < particles::kMaxParticleTypes; t++) {
-            if (particles::ParticleRegistry::instance().hasCustomVariants(t)) {
-              anyCustom = true;
-              break;
-            }
-          }
-          if (anyCustom) {
-            dataLogged = true;
-            cliPrint("Lua particle data registered (atlas/mesh caches cover lua data)\n");
-          }
-        }
-        unsigned genNow = shaderMgr::injectGen();
-        if (genNow != lastGen) {
-          lastGen = genNow;
-          tQuiet = platformGetTime();
-        } else if (plugins().luaBusy() > 0 || !bootDone) {
-          tQuiet = platformGetTime();
-        } else if (!dataLogged &&
-                   platformGetTime() - tConv0 < 60.0) {
-          // papers变体(atlas像素源)未注册 — 额外等(≤60s; 冷编译风暴阻塞
-          // 90s期间on_update不驱动, 注册被推迟; 超时放弃由5c/5d兜底)
-          tQuiet = platformGetTime();
-        }
-        // 周期帧驱动(500ms) — 懒加载程序用最终注入态编译(mesh/bb/ripple)
-        if (!noGL && (iP % 20) == 19 && particles::g_particleSystem) {
-          particles::g_particleSystem->update(1.0f / 60.0f);
-          particles::g_particleSystem->render(
-              particles::g_particleTextures
-                  ? particles::g_particleTextures->getTextureHandle()
-                  : 0);
-        }
-        if (platformGetTime() - tQuiet >= 3.0) break;
-        Sleep(25);
-      }
-      if (!dataLogged)
-        cliPrint("WARNING: lua scripts did not register particle data in time\n");
-      cliPrint("Convergence pump done in %.0f ms (injectGen=%u)\n",
-               (platformGetTime() - tConv0) * 1000.0, lastGen);
-    }
-
-    // ---- 5a. 双系统全量warmup(生成cache不得绑定分辨率) ----
-    // physics/emit为懒加载(update首dispatch才建); gen期仅跑主系统帧(无发射器
-    // 场景FS pass不触发) → 扩展注入版physics/emit(FS同源内容)不在gen cache,
-    // pruneOrphans按"本次进程touched"判活把运行期生成的注入版bin当孤儿清掉
-    // = 安装后首跑必冷编译(31s)。双系统warmup把全部注入版程序(含FS同源)
-    // 在gen期构建+落cache并touch判活 → 运行期glProgramBinary直载(零编译)。
-    // 注: 注入内容已分辨率无关(ZD2发射器运行时读/sizeK常数), gen期编译的
-    // 字节码与运行期内容寻址键一致 → 跨分辨率命中。(此处init必已成功,
-    // 失败路径已break)
-    if (!noGL && particles::g_particleSystem) {
-      particles::g_particleSystem->warmupCompute();
-      cliPrint("Main system full warmup done\n");
-    }
-    if (!noGL && particles::g_particleSystemFS) {
-      particles::g_particleSystemFS->warmupCompute();
-      cliPrint("FS system full warmup done (mem-dedup: same-key programs shared)\n");
-    }
-
-    // ---- 5b. 宽限排水 ----
-    // 泵(step5)退出后本线程不再drainJobs, 但lua worker可能仍有**在途RPC链**
-    // (扩展applyOnce重试: mesh_groups解析1~2s间隙 + submitMeshes/set_texture_fbx
-    //  多段rpcOnOwnerSync) — job无人消费=lua worker阻塞在fut.get() →
-    // plugins().unload()的g_workThread.join()永久等待(Ensure .cache卡死)。
-    // 此处不tick plugins().update(不再派发新on_update, watchdog不触发), 只排水
-    // +冲刷异步贴图上传, 让在途链自然收尾: 队列静默5s退出, 硬上限45s。
-    {
-      double quietT0 = platformGetTime();
-      double graceT0 = quietT0;
-      int drainedTotal = 0;
-      for (int iG = 0; iG < 4500; iG++) {
-        int nJ = 0;
-        {
-          std::lock_guard<std::mutex> lk(s_genJobMtx);
-          nJ = (int)s_genJobs.size();
-        }
-        if (nJ > 0) {
-          drainJobs();
-          drainedTotal += nJ;
-          quietT0 = platformGetTime();
-        }
-        if (particles::g_particleTextures)
-          particles::g_particleTextures->flushPendingUploads();
-        double now = platformGetTime();
-        if (now - quietT0 >= 5.0 || now - graceT0 >= 45.0) break;
-        Sleep(10);
-      }
-      if (drainedTotal > 0)
-        cliPrint("Grace drain: %d late lua job(s) consumed\n", drainedTotal);
-    }
-
-    // ---- 5c. 法线槽驻场管线驱动 — lua侧buildNormalSlot按
-    // on_update的t节流0.15s/变体逐个计算+set_pixels异步上传(36×~40ms);
-    // 仅泵~1.2s模拟t(~8槽)不够 → atlas cache会缺法线槽数据,
-    // 安装后首跑每进程重算36次Sobel+上传。此处泵模拟t前进(0.25/步×120步
-    // =30s模拟域, 覆盖36×0.15s节流+重试余量), 排水+冲刷+周期render推进
-    // pending贴图并入atlas CPU缓冲; 步骤6的cache落盘在其后=法线槽一并入cache。
-    // #2126: 并入 pollHotReload — 法线槽驱动期晚到的注入也能收组重建编译。
-    {
-      double nP0 = platformGetTime();
-      for (int iN = 0; iN < 120; iN++) {
-        drainJobs();
-        plugins().update(300.0 + (double)iN * 0.25);
-        shaderMgr::pollHotReload();
-        if (particles::g_particleTextures)
-          particles::g_particleTextures->flushPendingUploads();
-        if ((iN % 10) == 9 && !noGL && particles::g_particleSystem) {
-          particles::g_particleSystem->update(1.0f / 60.0f);
-          particles::g_particleSystem->render(
-              particles::g_particleTextures
-                  ? particles::g_particleTextures->getTextureHandle()
-                  : 0);
-        }
-        Sleep(25);
-      }
-      cliPrint("Normal-slot pump done (%.0f ms)\n",
-               (platformGetTime() - nP0) * 1000.0);
-    }
-
-    // ---- 5d. 终局收敛(#2126): 5b/5c 期间晚到的注入收尾编译 ----
-    // 法线槽泵的 on_update 可能触发新 set_inject(注入代数前进), 此处泵到
-    // 注入代数+lua队列双静默(2s)或30s上限, 保证落盘前的程序集=最终注入态。
-    {
-      double tSettle = platformGetTime();
-      unsigned lastGen2 = shaderMgr::injectGen();
-      for (int iS = 0; iS < 1200; iS++) {
-        drainJobs();
-        plugins().update(400.0 + (double)iS * 0.05);
-        shaderMgr::pollHotReload();
-        if (particles::g_particleTextures)
-          particles::g_particleTextures->flushPendingUploads();
-        unsigned g2 = shaderMgr::injectGen();
-        if (g2 != lastGen2 || plugins().luaBusy() > 0) {
-          lastGen2 = g2;
-          tSettle = platformGetTime();
-        }
-        if (platformGetTime() - tSettle >= 2.0) break;
-        Sleep(25);
-      }
-    }
-
-    int nSlow = glShaderCache::slowCount();
-    cliPrint("GL shader cache done: misses=%d slow=%d (%.0f ms)%s\n",
-             glShaderCache::missCount(), nSlow,
-             (platformGetTime() - tg0) * 1000.0,
-             nSlow > 0 ? "  (slow>0: driver cache was cold this run)" : "");
-    // NV 驱动 GLCache 桶状态(诊断基线 — 落盘由驱动在进程退出后异步完成,
-    // 安装日志凭此目录前后对比可确认落盘是否发生)
-    {
-      std::string glc = fccCacheDir();
-      if (!glc.empty()) {
-        for (char& c : glc)
-          if (c == '/') c = '\\';
-        std::error_code ecS;
-        uintmax_t bytes = 0;
-        int files = 0;
-        for (auto it = std::filesystem::recursive_directory_iterator(
-                 std::filesystem::path(glc + "\\glcache"), ecS);
-             it != std::filesystem::recursive_directory_iterator();
-             it.increment(ecS)) {
-          if (ecS) break;
-          std::error_code ecE;
-          if (!it->is_regular_file(ecE) || ecE) continue;
-          bytes += it->file_size(ecE);
-          files++;
-        }
-        cliPrint("NV GLCache dir: %d file(s), %.1f MB\n", files,
-                 (double)bytes / (1024.0 * 1024.0));
-      }
-    }
-    // 增量模式下清理旧hash孤儿缓存（源码变更遗留）
-    int pruned = glShaderCache::pruneOrphans();
-    if (pruned > 0)
-      cliPrint("GL shader cache pruned %d orphan(s)\n", pruned);
-
-    // ---- 6. 落盘全部cache(此时atlas/mesh已含lua登记数据) ----
-    if (particles::g_particleTextures) {
-      std::string cacheDir = fccCacheDir();
-      fccEnsureCacheDir();
-      if (!cacheDir.empty()) {
-        for (char& c : cacheDir)
-          if (c == '/') c = '\\';
-        std::string atlasPath = cacheDir + "\\particle_atlas.cache";
-        if (particles::saveAtlasCache(atlasPath.c_str()))
-          cliPrint("Atlas cache saved -> %s\n", atlasPath.c_str());
-        std::string perlinPath = cacheDir + "\\particle_perlin.cache";
-        if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
-          cliPrint("Perlin cache saved -> %s\n", perlinPath.c_str());
-        std::string meshPath = cacheDir + "\\particle_mesh.cache";
-        if (particles::saveParticleMeshCache(meshPath.c_str()))
-          cliPrint("Mesh cache saved -> %s\n", meshPath.c_str());
-      }
-    }
-    rv = 0;
-    // ---- 6b. LKG快照推进(#2126): 真源(include展开)写入last-good ----
-    // 安装后首跑 serveLastGood 服役的快照=gen 编译用的同一份源 → init
-    // 基础版 hash 一致(NV 驱动缓存热) + disengage 零 dirty(消除首跑
-    // "旧快照热显→后台冷编新版"的 70s+ 冷编译路径)。仅全程无错时推进
-    // (编译失败保留旧好快照); 返回>0=有文件差异被写入, 0=无变化(常态)。
-    if (glShaderCache::errorCount() == 0) {
-      int nSnap = shaderMgr::snapshotLastGood();
-      if (nSnap > 0)
-        cliPrint("Last-good snapshot advanced: %d file(s)\n", nSnap);
-    }
-  } while (false);
-
-  // ---- 卸载插件(停lua worker线程; 之后粒子UI关闭无rpc进来) ----
-  plugins().unload();
-
-  // GLSL编译/链接失败必须暴露 — 退出码3供构建/安装阻断(2=容错, 3=真实GLSL错误)。
-  int glErr = glShaderCache::errorCount();
-  if (glErr > 0) {
-    cliPrint("GL shader cache FAILED: %d program compile/link error(s)\n"
+static int fccPrecompileParticleHlsl() {
+  int nInj = shaderMgr::loadInjectSnippets();
+  bool okBase = particles::ParticleSystem::buildBaseProgramSet();
+  bool okInj = particles::ParticleSystem::precompileInjectedSet();
+  if (!okBase || !okInj) {
+    cliPrint("Particle HLSL FAILED: base=%d injected=%d (snippets=%d)\n"
              "last error: %s\n",
-             glErr, glShaderCache::lastBuildError());
-    rv = 3;
+             (int)okBase, (int)okInj, nInj, dx11LastShaderError());
+    return 3;
   }
-  if (particles::g_particleUI) {
-    particles::g_particleUI->shutdown();
-    delete particles::g_particleUI;
-    particles::g_particleUI = nullptr;
-  }
-  glfwMakeContextCurrent(nullptr);
-  glfwDestroyWindow(gw);
-  glfwTerminate();
-  return rv;
+  cliPrint("Particle HLSL precompiled (base+injected, snippets=%d)\n", nInj);
+  return 0;
 }
+
 
 // 卡顿现场快照 (#9705): 主循环帧间隔超2s时枚举本进程全部线程抓RIP+所在
 // 模块偏移(仅 GetThreadContext, 无 StackWalk64/符号锁; 跨线程 Suspend 每线程
@@ -1806,34 +1373,6 @@ int main(int argc, char **argv) {
   // timeBeginPeriod 与 timeEndPeriod 必须配对；进程终止时系统自动回收，
   // fccForceExitNow(TerminateProcess) 路径无需显式恢复。
   timeBeginPeriod(1);
-#endif
-
-#ifdef _WIN32
-  // fcc专属NVIDIA GLCache目录。
-  // source-first架构的粒子GL程序SASS持久化全托付驱动盘缓存, 但
-  // GLCache按exe分区~1GB上限且机器级共享(其他GL程序+fcc海量program变体
-  // [多program×注入hash×pass模式]互相挤占): 分区写满后新源码hash永远
-  // 写不进 → 每次启动对同样源码全量冷编译(cs_physics注入版30s+)。
-  // 专属目录独享配额(驱动自LRU管理), 与机器共享池隔离
-  // → 改shader/lua只冷编译一次。
-  // ⚠必须在任何GL上下文创建(glfwInit)前设置 — 驱动在首个ctx创建时读取。
-  {
-    fccEnsureCacheDir();
-    std::string glc = fccCacheDir();
-    if (!glc.empty()) {
-      for (char& c : glc)
-        if (c == '/') c = '\\';
-      glc += "\\glcache";
-      std::error_code ecGlc;
-      std::filesystem::create_directories(std::filesystem::path(glc), ecGlc);
-      _putenv(("__GL_SHADER_DISK_CACHE_PATH=" + glc).c_str());
-      // 4GB: 扩展注入变体(gens持续变异+fish/board组合)单会话可写600MB+;
-      // 1GB时LRU驱逐稳定变体 → 下次启动冷编译(cs_physics注入版71s实测,
-      // #2108: 鱼特效10s~2min延迟+双开忙碌光标的根因)。磁盘充裕(>100GB空闲)。
-      _putenv("__GL_SHADER_DISK_CACHE_SIZE=4294967296");
-      dbgPrint("[fcc] GLCache专属目录: %s\n", glc.c_str());
-    }
-  }
 #endif
 
   // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
@@ -2195,23 +1734,18 @@ int main(int argc, char **argv) {
              nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft,
              nContour, got, expect, ms);
 
-    // GL 端 shader cache (粒子系统) — 统一helper(含运行lua: 注入版
-    // 程序 + atlas/mesh登记数据一并预热落盘, 见 fccGenGLParticleCache 注释)
-    if (outDir && outDir[0]) {
-      int glRv = fccGenGLParticleCache(outDir, argc, argv);
-      if (glRv == 3)
-        fccGracefulExitNow(3);   // 真实GLSL错误 → 阻断构建/安装
-    }
-    // 温和退出(ExitProcess): DLL_PROCESS_DETACH 让 NV 驱动把本会话编译的
-    // GL 程序 SASS 落盘 GLCache — fccForceExitNow(TerminateProcess) 会让
-    // gen 的全部编译成果丢失(实测安装版 glcache 桶 0 字节新增, 首跑全冷)。
+    // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
+    // 缓存, 基础版+磁盘snippet注入版; F#2173: GL程序缓存已随GL链移除)
+    int partRv = fccPrecompileParticleHlsl();
+    if (partRv == 3)
+      fccGracefulExitNow(3);   // 真实HLSL错误 → 阻断构建/安装
     fccGracefulExitNow((got == expect) ? 0 : 2);
   }
 #endif
 
-  // --gen-gl-shader-cache [目录]: 仅预编译 GL 端粒子 shader
-  // (与 --gen-shader-cache 中的 GL 段等价, 但跳过 HLSL, 用于单独刷新 GL cache;
-  //  同样经统一helper运行lua, 保证注入版程序与atlas/mesh登记数据完整)
+  // --gen-gl-shader-cache [目录]: 仅预编译粒子域 shader
+  // (与 --gen-shader-cache 中的粒子段等价, 但跳过其它HLSL组, 用于单独刷新
+  //  粒子缓存; F#2173 DX域: GL程序缓存已移除, 本开关语义=仅粒子HLSL预热)
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--gen-gl-shader-cache") != 0)
       continue;
@@ -2221,14 +1755,15 @@ int main(int argc, char **argv) {
     char bundled[MAX_PATH] = {};
     if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled)))
       outDir = bundled;
-    if (!outDir || !outDir[0]) {
-      cliPrint("Error: no output dir specified and default shader_cache dir unavailable\n");
+    if (outDir && outDir[0])
+      dx11SetShaderCacheWriteDir(outDir);
+    if (!dx11EnsureShaderCompiler()) {
+      cliPrint("Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n");
       fccForceExitNow(1);
     }
-    int glRv = fccGenGLParticleCache(outDir, argc, argv);
-    // 退出码: 3=GLSL错误(阻断) | 0=成功 | 10=其它失败(容错)
-    // 温和退出 — 同上: NV 驱动 GLCache 落盘依赖 DLL_PROCESS_DETACH。
-    fccGracefulExitNow(glRv == 3 ? 3 : (glRv == 0 ? 0 : 10));
+    int partRv = fccPrecompileParticleHlsl();
+    // 退出码: 3=HLSL错误(阻断) | 0=成功
+    fccGracefulExitNow(partRv == 3 ? 3 : 0);
   }
 
 
@@ -2990,150 +2525,100 @@ int main(int argc, char **argv) {
   g_viewer.screenW = (float)fbW;
   g_viewer.screenH = (float)fbH;
 
-  // ---- 粒子系统：全程异步（后台 GL 初始化；主线程分帧收尾 DX/设置）----
+  // ---- 粒子系统：全程异步（后台 init；主线程 DX 帧驱动+分帧收尾）----
   // 禁止在 Present 前/同帧同步 init（会卡 100ms+）。ImGui 面板仅主线程。
-  // static — captureless lambda(热重载注册/worker访问)要求
-  static GLFWwindow* glParticleCtx = nullptr;
+  // F#2173 DX域: 粒子update/render在主线程g_dx11即时context直跑(规范§5,
+  // D3D11 dispatch间隐式排序, 无GL worker/interop/PBO像素通道), RT产出
+  // =自持SRV直通合成(附录A#0零翻转零CPU回读)。
+  // static — captureless lambda(热重载注册)要求
   static bool s_particleInitDone = false;
-  static ParticleDxInterop s_particleInterop;
+  // 主粒子层/鱼水下层/FS全屏层texId: 由粒子RT SRV经dx11AdoptExternalSrv
+  // 登记而来(external条目 — SRV生命周期归粒子系统, RT重建时指针变化
+  // → 重新adopt, destroy只摘登记不Release)
   static uint32_t s_particleTex = 0;
   static int s_particleTexW = 0, s_particleTexH = 0;
-  static bool s_particleTexIsStreaming = false;
-  // #9888 水下层纹理 (海洋折射源 t5): MRT attachment1 像素上传;
+  // #9888 水下层纹理 (海洋折射源 t5): MRT attachment1;
   // 生命周期跟随 s_particleTex (rendered=false 时一并销毁)
   static uint32_t s_fishTex = 0;
   static int s_fishTexW = 0, s_fishTexH = 0;
-  // 全屏粒子流式纹理 — 主线程consume上传(dx11UpdateTexture)后经
-  // DComp合成交换链GPU呈现(dx11FsOverlayEnsure/Present), 零CPU拉伸零UPLW
+  // 全屏粒子层纹理 — SRV直通后经DComp合成交换链GPU呈现
+  // (dx11FsOverlayEnsure/Present), 零CPU拉伸零UPLW
   static uint32_t s_fsParticleTex = 0;
   static int s_fsParticleTexW = 0, s_fsParticleTexH = 0;
   // DComp overlay创建失败(无DComp环境)→永久停用, 防每帧刷错误日志
   static bool s_fsOvlDead = false;
-  // 0=idle 1=running 2=gl_ready 3=failed
+  // 0=idle 1=running 2=init_ready 3=failed
   static std::atomic<int> s_partAsync{0};
   static std::atomic<bool> s_partWantPanel{false};
   static std::atomic<bool> s_partWantWater{false};
-  static GLFWwindow* s_partAsyncCtx = nullptr;
   static int s_partAsyncFbW = 0, s_partAsyncFbH = 0;
-  // 主线程收尾: 1=apply 2=interop 3=water/warmUp 4=done
+  // 主线程收尾: 1=apply/warmUp 2=(保留) 3=water 35=atlas 36=ripple 4=done
   static int s_partFinishStage = 0;
-  // ===== 粒子GL专用线程 =====
-  // 驱动specialization账是per-thread的(worker代付无效, 主线程首次
-  // dispatch phys仍付2.07s), 主线程永不碰粒子GL。本线程接管粒子
-  // 全部GL工作(初始化收尾+每帧update/render), 主线程只做DX纹理消费+合成。
-  // auto-test/test-all/FCC_FISHSCENE等诊断模式→legacy主线程路径(见kick)。
-  static bool s_pwMode = false;          // worker模式(首次kick时裁定)
-  static bool s_pwModeDecided = false;
-  static std::mutex s_pwMtx;
-  static std::condition_variable s_pwCv;
-  static bool s_pwStop = false;
-  static bool s_pwFrameValid = false;    // 有待处理帧参数
-  static std::atomic<bool> s_pwReady{false};  // worker收尾链完成(替代stage>=4)
-  static std::atomic<bool> s_pwFinishPosted{false};  // worker自执行收尾前置位(atomic防pump双投递)
   static std::atomic<bool> s_sidecarReady{false};    // setCurrentImage后置位(worker part1等待侧车解析)
-  struct PwFrameParams { float dt = 0; int w = 0, h = 0; };
-  static PwFrameParams s_pwFrame;
-  // fsRendered/fsW/fsH=全屏粒子第二RT产出 (与图片RT独立 —
-  // 全屏slot单独全屏显示, 走默认PBO→DX11流纹理合成管线+鼠标穿透)
+  // 单帧产出(主线程直跑直消费, 无跨线程邮箱): SRV=本帧粒子系统RT产出
   struct PwResult {
-    bool rendered = false; bool usedInterop = false; int w = 0, h = 0;
+    bool rendered = false; int w = 0, h = 0;
+    ID3D11ShaderResourceView* mainSrv = nullptr;
+    // #9888 水下层有效 (MRT attachment1; 仅海洋分层时非null)
+    bool fishRendered = false;
+    ID3D11ShaderResourceView* fishSrv = nullptr;
+    // fsRendered/fsW/fsH/fsSrv=全屏粒子第二RT产出 (与图片RT独立 —
+    // 全屏slot单独全屏显示, SRV直通DComp合成+鼠标穿透)
     bool fsRendered = false; int fsW = 0, fsH = 0;
-    bool fishRendered = false;   // #9888 水下层有效 (MRT attachment1)
+    ID3D11ShaderResourceView* fsSrv = nullptr;
   };
-  static PwResult s_pwResult;            // worker最新帧产出(主线程消费)
-  static uint64_t s_pwResultSeq = 0;     // worker完成序号
-  static uint64_t s_pwConsumedSeq = 0;   // 主线程已消费序号
-  // #9882 节律诊断(FCC_PARTDBG): worker产出/主线程消费/投递延迟计数(每秒打印)
-  static std::atomic<int> s_pwStatProduced{0};
-  static std::atomic<int> s_pwStatConsumed{0};
-  static std::atomic<int> s_pwStatDeferred{0};
-  static std::vector<std::function<void()>> s_pwJobs;  // 一次性GL任务队列
-  static uint8_t* s_pwPx = nullptr;      // PBO路径共享像素buffer(worker写/主读)
-  static int s_pwPxSize = 0;
-  static uint8_t* s_fishPwPx = nullptr;  // #9888 水下层像素buffer(worker写/主读)
-  static int s_fishPwPxSize = 0;
-  // #9888 海洋折射分层: 主线程每帧更新 (worker GL核心读取; 标量宽松一致)
+  // #9888 海洋折射分层: 主线程每帧更新 (runParticleFrameDX消费; 标量宽松一致)
   static bool s_oceanSplit = false;
   // 对齐参数 a=(enable,camH,k,0) b=(horizonV,fovV,aspect,waveH)
-  //   d=(风向x,风向z,峰波相速m/s,0): 主线程合成段写 / worker setOceanAlign读
+  //   d=(风向x,风向z,峰波相速m/s,0): 主线程合成段写 / 帧核心 setOceanAlign读
   //   (值平缓, 撕裂帧无感)
   static float s_oceanAlignParams[12] = {};
   // #10077 昼夜/天气光照色 (weather::state().partLight 快照): 天气帧推进段写 /
-  //   worker GL核心 setWeatherLight读 (主+FS双粒子系统; 值平缓同oceanAlign模式)
+  //   帧核心 setWeatherLight读 (主+FS双粒子系统; 值平缓同oceanAlign模式)
   static float s_weatherLight[3] = {1.0f, 1.0f, 1.0f};
-  static uint8_t* s_fsPwPx = nullptr;    // 全屏粒子RT像素buffer(worker写/主读)
+  // FS层快照桥像素buffer(debug-server诊断请求wantPx驱动的staging回读消费,
+  // 零steady态回读; 顶行序附录A#4)
+  static uint8_t* s_fsPwPx = nullptr;
   static int s_fsPwPxSize = 0;
-  // 投递一次性GL任务(任意线程; 主线程面板/切图/热重载路径)
-  // captureless: 函数域static在无捕获lambda内可访问(热重载注册需无捕获)
-  static auto pwPostJob = [](std::function<void()> j) {
-    {
-      std::lock_guard<std::mutex> lk(s_pwMtx);
-      s_pwJobs.push_back(std::move(j));
-    }
-    s_pwCv.notify_all();
-  };
-  // worker销毁的DX纹理退休列表 (id, 完成seq): worker销毁时主线程可能正在
-  // 合成采样旧纹理 → 延迟2帧由主线程真正销毁
-  static std::vector<std::pair<uint32_t, uint64_t>> s_pwRetire;
-  // worker就绪后主线程一次性DX收尾(原stage3的DX部分)
-  static bool s_pwDxPostReady = false;
-  // 粒子系统就绪判定(worker模式=s_pwReady; legacy=stage>=4)
+  // 粒子系统就绪判定(分帧收尾完成)
   auto particlesReadyFlag = [&]() {
-    return s_pwMode ? s_pwReady.load() : s_partFinishStage >= 4;
+    return s_partFinishStage >= 4;
   };
-  // 粒子热重载访问器 (文件级桥接; registerGroup 需无捕获函数指针)
-  struct ParticleHotReloadAccess {
-    GLFWwindow** ctx; bool* initDone; int* finishStage;
-  };
-  static ParticleHotReloadAccess s_partAccess{&glParticleCtx, &s_particleInitDone, &s_partFinishStage};
+  // 粒子热重载 (文件级桥接; registerGroup 需无捕获函数指针)
+  // DX域: 主线程直跑reloadPrograms(编译=D3DCompile内容寻址缓存, 无GL ctx概念)。
+  // 早退路径不消费 injectDirty(pollHotReload为延迟清除)
+  // — 未就绪窗口期提交的注入保留 dirty 下轮重试;
+  // 实际执行 reloadPrograms 后 clearInjectDirtyIfUnchanged 对账清除。
+  // 返回1=已执行, 0=未就绪早退(热重载中心不发假"已重载"toast)
   static auto fccParticlesHotReloadImpl = []() -> int {
-    // worker模式 → reloadPrograms(GL)投递到owner线程;
-    // legacy → 主线程MakeCurrent直跑 (guarded by callers)
-    // 早退路径不消费 injectDirty(pollHotReload为延迟清除)
-    // — 未就绪窗口期提交的注入保留 dirty 下轮重试;
-    // 实际执行 reloadPrograms 后 clearInjectDirtyIfUnchanged 对账清除。
-    // 返回1=已投递/执行, 0=未就绪早退(热重载中心不发假"已重载"toast)
-    if (s_pwMode) {
-      if (!glParticleCtx || !s_particleInitDone || !s_pwReady.load())
-        return 0;
-      if (!particles::g_particleSystem) return 0;
-      unsigned gen = shaderMgr::injectGen();
-      dbgPrint("[particles] 热重载投递owner (via=legacy-pw)\n");
-      pwPostJob([gen] {                    // 按值捕获 — [&]引用捕获在
-        particles::g_particleSystem->reloadPrograms();  // 异步job执行时已悬垂
-        if (particles::g_particleSystemFS)              // FS系统同源热重载
-          particles::g_particleSystemFS->reloadPrograms();
-        shaderMgr::clearInjectDirtyIfUnchanged(gen);
-      });
-      return 1;
-    }
-    if (!*s_partAccess.ctx || !*s_partAccess.initDone ||
-        *s_partAccess.finishStage < 4)
+    if (!s_particleInitDone || s_partFinishStage < 4)
       return 0;
     if (!particles::g_particleSystem) return 0;
     unsigned gen = shaderMgr::injectGen();
-    dbgPrint("[particles] 热重载主线程直跑 (via=legacy-sync)\n");
-    glfwMakeContextCurrent(*s_partAccess.ctx);
+    dbgPrint("[particles] 热重载主线程直跑 (via=dx)\n");
     particles::g_particleSystem->reloadPrograms();
     if (particles::g_particleSystemFS)          // FS系统同源热重载
       particles::g_particleSystemFS->reloadPrograms();
-    glfwMakeContextCurrent(nullptr);
     shaderMgr::clearInjectDirtyIfUnchanged(gen);
     return 1;
   };
+  // 粒子owner=主线程: lua worker线程的粒子RPC(particleRunOnOwner)经
+  // mainThreadPost路由回主线程队列(主循环mainThreadPump逐帧泵) — 保守
+  // 方案, 同线程路径(render/热重载)直接执行不走队列。
+  particles::setParticleOwnerRoute(
+      [](std::function<void()> j) { fcc::mainThreadPost(std::move(j)); });
+  particles::enterParticleOwnerThread();
 
-  // ---- 粒子帧GL核心 — worker线程与legacy主线程共用 ----
-  // 只含GL调用+interop mutex内的DX拷贝(必须持NV mutex, 见原注释); 其余DX
-  // 纹理管理(PBO上传/销毁/退休)在主线程consumeParticleGLResult。
-  // 注意: 冗余wglMakeCurrent会强制冲刷pending队列(耗时可达1.9s), 已current则跳过。
-  static bool s_particleUseInteropFlip = false;
-  auto runParticleGLCore = [&](int particleW, int particleH,
-                               float particleDt) -> PwResult {
+  // ---- 粒子帧核心 — 主线程g_dx11即时context直跑(规范§5) ----
+  // update/render全DX11(dispatch间隐式排序), RT产出SRV随PwResult返回,
+  // 由主线程consumeParticleFrameDX adopt进texId池合成; FS层staging回读
+  // 仅debug-server快照请求(g_fsFrameWant)驱动的wantPx帧发生(零steady回读)。
+  auto runParticleFrameDX = [&](int particleW, int particleH,
+                                float particleDt) -> PwResult {
     PwResult r;
     r.w = particleW;
     r.h = particleH;
-    // 首次调用分段计时(一次性) — 定位A哑帧耗时构成
-    // (update/render均<50ms, 慢点在FS pass/主pass/收尾其中之一)
+    // 首次调用分段计时(一次性) — 定位首帧耗时构成
     static bool s_coreTimed = false;
     const bool coreTimed = !s_coreTimed;
     auto coreT0 = platformGetTime();
@@ -3142,8 +2627,6 @@ int main(int argc, char **argv) {
         dbgPrint("[coreT] %s %.0fms (%dx%d)\n", tag,
                  (platformGetTime() - coreT0) * 1000.0, particleW, particleH);
     };
-    if (glfwGetCurrentContext() != glParticleCtx)
-      glfwMakeContextCurrent(glParticleCtx);
     // 世界屏幕尺寸=显示空间(粒子世界坐标域) — uCollision/mask采样
     // 消费; 与RT尺寸(图片AABB量化)分离(RT泄漏进物理=4K鱼速缩到27%)。
     if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
@@ -3164,13 +2647,8 @@ int main(int argc, char **argv) {
         particles::g_particleSystemFS->setWeatherLight(
             s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
     }
-    static bool s_fboFuncsInitCore = false;
-    if (!s_fboFuncsInitCore) {
-      initFBOFuncs();
-      s_fboFuncsInitCore = true;
-    }
 
-    // GL水波折射桥 — (1)一次性注册DX落点转发钩子(内部mutex线程
+    // 水波折射桥 — (1)一次性注册DX落点转发钩子(内部mutex线程
     // 安全) (2)每帧传风生微波/透视同源参数
     if (particles::g_particleSystem) {
       static bool s_fwdReg = false;
@@ -3204,11 +2682,10 @@ int main(int argc, char **argv) {
     const bool fsPassOn =
         !partVideoBlocked && particles::g_particleUI->hasFsEmitters();
     if (fsPassOn || mainPassOn) {
-      // ===== 全屏粒子pass — 先于图片RT渲染(不同FBO, 顺序无关) =====
+      // ===== 全屏粒子pass — 先于图片RT渲染(D3D11同context隐式排序) =====
       // 发射位置=全屏(5)的slot的粒子在独立全屏RT渲染(物理域=RT px, 独立FS粒子
-      // 系统), PBO回读(预乘RGBA)后由主线程consume上传流式纹理+DComp合成交换链
-      // GPU呈现(1:1像素); 哑帧
-      // (16x16 JIT预热)跳过。无FS emitter时函数内部早退(仍消费pendingKillAllFs_
+      // 系统), steady态SRV直通consume→DComp合成交换链GPU呈现(1:1像素零回读,
+      // 附录A#0)。无FS emitter时函数内部早退(仍消费pendingKillAllFs_
       // 清残留粒子 — 模式切走后FS发射器已删但存量粒子需清场)。
       if (g_dx11.width > 16 && g_dx11.height > 16) {
         int fsw = g_dx11.width, fsh = g_dx11.height;
@@ -3220,109 +2697,53 @@ int main(int argc, char **argv) {
           s_fsPwPx = new uint8_t[fsNeed];
           s_fsPwPxSize = fsNeed;
         }
+        // 诊断快照请求(debug-server FS帧桥)驱动本帧staging回读+publish;
+        // 无请求wantPixels=false → 零CPU回读纯SRV直通(规范§0)
+        bool wantPx = g_fsFrameWant.exchange(false);
         r.fsRendered = particles::g_particleUI->renderFsToPixels(
-            s_fsPwPx, fsw, fsh, particleDt, g_dx11.width, g_dx11.height);
+            s_fsPwPx, fsw, fsh, particleDt, g_dx11.width, g_dx11.height,
+            wantPx);
         coreTag("fs-pass");
-        if (r.fsRendered)
-            fsFramePublish(s_fsPwPx, fsw, fsh);  // FS层快照发布
+        if (r.fsRendered) {
+          if (particles::g_particleSystemFS) {
+            ID3D11ShaderResourceView* fsSrv = nullptr;
+            int rw2 = 0, rh2 = 0;
+            if (particles::g_particleSystemFS->queryRenderTargetDX(
+                    &fsSrv, nullptr, &rw2, &rh2) &&
+                fsSrv)
+              r.fsSrv = fsSrv;
+          }
+          if (wantPx)
+            fsFramePublish(s_fsPwPx, fsw, fsh);  // FS层快照发布(顶行序)
+        }
       }
 
       // 仅FS pass (面板未开) → 主系统pass整段跳过, 与整块早退同语义
       // (r.rendered=false 原样返回; 主系统粒子/水面波等零影响)
-      if (!mainPassOn) return r;
+      if (!mainPassOn) { coreTag("core-end"); s_coreTimed = true; return r; }
 
-      // ---- 零拷贝路径 (仅legacy; interop的NV mutex/GL lock与主线程DXGI
-      // Present并发会驱动级死锁(t=10s冻结于present段),
-      // worker模式强制PBO: 无interop/无共享DX纹理/worker零D3D调用) ----
-      // #9888 海洋分层例外: interop FBO单附件无法承载MRT水下层 → 分层
-      // 帧强制走PBO (worker模式本就恒PBO, 仅legacy+海洋受影响)
-      if (!s_pwMode && !s_oceanSplit &&
-          (s_particleInterop.available || s_particleInterop.dxDevice)) {
-        if (!s_particleInterop.available)
-          particleInteropOpen(s_particleInterop);
-        // 在 interopBegin lock 之前同步 scene 背景纹理 (worker模式读主线程
-        // 投递的快照setSceneSnap; legacy直接读g_viewer)
-        if (s_particleInterop.available && particles::g_particleUI)
-          particles::g_particleUI->syncViewerImageToScene();
-        bool ensured =
-            s_particleInterop.available &&
-            particleInteropEnsureSize(s_particleInterop, particleW, particleH);
-        if (ensured && particleInteropBegin(s_particleInterop)) {
-          particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo,
-                                                   particleW, particleH);
-          r.rendered = particles::g_particleUI->renderToBoundFBO(
-              particleW, particleH, particleDt);
-          particleInteropEnd(s_particleInterop);
-          r.usedInterop = r.rendered;
-          if (r.rendered) {
-            // 展示帧禁止直接采样interop共享纹理 → Copy到私有DEFAULT纹理。
-            // worker模式: 旧纹理入退休列表(主线程可能正在合成采样), 延迟2帧
-            // 由主线程consume销毁; legacy(主线程同帧串行): 立即销毁。
-            if (s_particleTex &&
-                (s_particleTexW != particleW || s_particleTexH != particleH ||
-                 s_particleTex == s_particleInterop.dxTexId ||
-                 s_particleTexIsStreaming)) {
-              if (s_particleTex != s_particleInterop.dxTexId) {
-                if (s_pwMode) {
-                  std::lock_guard<std::mutex> lk(s_pwMtx);
-                  s_pwRetire.push_back({s_particleTex, s_pwResultSeq + 1});
-                } else {
-                  dx11DestroyTexture(s_particleTex);
-                }
-                s_particleTex = 0;
-              } else {
-                s_particleTex = 0;
-              }
-            }
-            if (!s_particleTex)
-              s_particleTex = dx11CreateColorTexture(particleW, particleH);
-            if (s_particleTex &&
-                dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId)) {
-              s_particleTexIsStreaming = false;
-              s_particleUseInteropFlip = false;
-            } else {
-              r.usedInterop = false;
-              r.rendered = false;
-            }
+      // ---- 主pass: 渲染到粒子系统自持RT(renderToBoundFBO内含RTV绑定+
+      // viewport+清屏, 返回=emitterCount>0), 取SRV直通(附录A#0: DX原生
+      // 纹理行序=顶行在前, 合成无需任何flip) ----
+      r.rendered = particles::g_particleUI->renderToBoundFBO(
+          particleW, particleH, particleDt);
+      coreTag("main-pass");
+      if (r.rendered && particles::g_particleSystem) {
+        ID3D11ShaderResourceView* mainSrv = nullptr;
+        ID3D11ShaderResourceView* fishSrv = nullptr;
+        int rw = 0, rh = 0;
+        if (particles::g_particleSystem->queryRenderTargetDX(
+                &mainSrv, s_oceanSplit ? &fishSrv : nullptr, &rw, &rh) &&
+            mainSrv) {
+          r.mainSrv = mainSrv;
+          r.fishSrv = fishSrv;
+          r.fishRendered = s_oceanSplit && fishSrv != nullptr;
+          if (rw > 0 && rh > 0) {
+            r.w = rw;
+            r.h = rh;
           }
-          particleInteropUnlock(s_particleInterop);
-          if (r.rendered) return r;
-        }
-      }
-      // ---- PBO 路径 (worker模式唯一路径; legacy为interop回退) ----
-      // (renderToPixels内部自带syncViewerImageToScene——worker模式读快照)
-      if (!r.usedInterop) {
-        int need = particleW * particleH * 4;
-        if (need > s_pwPxSize) {
-          delete[] s_pwPx;
-          s_pwPx = new uint8_t[need];
-          s_pwPxSize = need;
-        }
-        // #9888 海洋分层: 水下层像素buffer (MRT attachment1)
-        uint8_t* fishPx = nullptr;
-        if (s_oceanSplit) {
-          if (need > s_fishPwPxSize) {
-            delete[] s_fishPwPx;
-            s_fishPwPx = new uint8_t[need];
-            s_fishPwPxSize = need;
-          }
-          fishPx = s_fishPwPx;
-        }
-        coreTag("pre-mainpass");
-        r.rendered = particles::g_particleUI->renderToPixels(
-            s_pwPx, particleW, particleH, particleDt, fishPx);
-        r.fishRendered = r.rendered && fishPx != nullptr;
-        coreTag("main-pass");
-        // 像素写入完成后由主线程consume消费(互斥由doneSeq先后序保证:
-        // 主线程consume严格先于下一次post, worker此点空闲)
-        if (r.rendered) {
-          typedef void (*PFN_GLFLUSH)(void);
-          static PFN_GLFLUSH pFlush =
-              (PFN_GLFLUSH)glfwGetProcAddress("glFlush");
-          if (pFlush) pFlush();
-          coreTag("glFlush");
-          s_coreTimed = true;
-          return r;
+        } else {
+          r.rendered = false;   // RT未建/查询失败 — 视为未渲染
         }
       }
     }
@@ -3331,83 +2752,65 @@ int main(int argc, char **argv) {
     return r;   // rendered=false
   };
 
-  // ---- 主线程消费worker/legacy帧产出 ----
-  // PBO纹理管理+上传、未渲染清理、退休纹理销毁(延迟2帧)。调用纪律:
-  // 每帧"先consume再post"(worker在post后才动DX/GL, 与主线程无并发)。
-  auto consumeParticleGLResult = [&](const PwResult& r) {
-    static int s_lastPathW = 0, s_lastPathH = 0;
-    static bool s_lastPathInterop = false;
+  // ---- 主线程消费本帧产出(SRV直通adopt) ----
+  // RT SRV生命周期归粒子系统(RT重建时指针变化); adopt条目=external登记
+  // (destroy只摘登记不Release) — 指针未变时零开销, 变化时destroy旧+re-adopt。
+  auto consumeParticleFrameDX = [&](const PwResult& r) {
+    static ID3D11ShaderResourceView* s_mainSrvAdopted = nullptr;
+    static ID3D11ShaderResourceView* s_fishSrvAdopted = nullptr;
+    static ID3D11ShaderResourceView* s_fsSrvAdopted = nullptr;
     static bool s_z6FirstConsume = false;
     if (!s_z6FirstConsume && r.rendered) {
       s_z6FirstConsume = true;
       dbgPrint("[Z6c t=%6.0fms] 主线程首次consume → 鱼上屏 %dx%d\n",
                (platformGetTime() - g_fccBootT0) * 1000.0, r.w, r.h);
     }
-    if (r.rendered && (r.w != s_lastPathW || r.h != s_lastPathH ||
-                       r.usedInterop != s_lastPathInterop)) {
-      dbgPrint("[particle_path] %s %dx%d\n",
-               r.usedInterop ? "interop" : "pbo", r.w, r.h);
-      s_lastPathW = r.w;
-      s_lastPathH = r.h;
-      s_lastPathInterop = r.usedInterop;
-    }
-    if (r.rendered && r.usedInterop) {
-      // interop: 拷贝已在worker(持mutex)完成, 主线程只记尺寸
-      s_particleTexW = r.w;
-      s_particleTexH = r.h;
-    } else if (r.rendered) {
-      // PBO: 主线程纹理管理+上传
-      if (s_particleTex &&
-          (s_particleTexW != r.w || s_particleTexH != r.h ||
-           !s_particleTexIsStreaming ||
-           s_particleTex == s_particleInterop.dxTexId)) {
-        if (s_particleTex != s_particleInterop.dxTexId)
+    if (r.rendered && r.mainSrv) {
+      if (r.mainSrv != s_mainSrvAdopted) {   // RT重建 → re-adopt
+        dbgPrint("[particle_path] dx srv-adopt %dx%d\n", r.w, r.h);
+        if (s_particleTex)
           dx11DestroyTexture(s_particleTex);
-        s_particleTex = 0;
-      }
-      if (!s_particleTex) {
-        s_particleTex = dx11CreateStreamingTexture(r.w, r.h);
-        s_particleTexIsStreaming = true;
+        s_mainSrvAdopted = r.mainSrv;
+        s_particleTex = dx11AdoptExternalSrv(r.mainSrv, r.w, r.h);
+        s_particleTexW = r.w;
+        s_particleTexH = r.h;
+      } else {
         s_particleTexW = r.w;
         s_particleTexH = r.h;
       }
-      if (s_particleTex)
-        dx11UpdateTexture(s_particleTex, s_pwPx, r.w, r.h);
-      s_particleUseInteropFlip = false;
-      // #9888 水下层: 同款streaming纹理 (鱼层像素=渲染worker写出)
-      if (r.fishRendered && s_fishPwPx) {
-        if (s_fishTex && (s_fishTexW != r.w || s_fishTexH != r.h)) {
-          dx11DestroyTexture(s_fishTex);
-          s_fishTex = 0;
-        }
-        if (!s_fishTex) {
-          s_fishTex = dx11CreateStreamingTexture(r.w, r.h);
+      // #9888 水下层(MRT attachment1): 同款SRV adopt
+      if (r.fishRendered && r.fishSrv) {
+        if (r.fishSrv != s_fishSrvAdopted) {
+          if (s_fishTex)
+            dx11DestroyTexture(s_fishTex);
+          s_fishSrvAdopted = r.fishSrv;
+          s_fishTex = dx11AdoptExternalSrv(r.fishSrv, r.w, r.h);
+          s_fishTexW = r.w;
+          s_fishTexH = r.h;
+        } else {
           s_fishTexW = r.w;
           s_fishTexH = r.h;
         }
-        if (s_fishTex)
-          dx11UpdateTexture(s_fishTex, s_fishPwPx, r.w, r.h);
       } else if (s_fishTex) {
         // 分层关闭/鱼层无产出: 清除 (防旧鱼残影滞留折射)
         dx11DestroyTexture(s_fishTex);
         s_fishTex = 0;
         s_fishTexW = s_fishTexH = 0;
+        s_fishSrvAdopted = nullptr;
       }
     } else {
       // 未渲染帧: 保帧(#9400自动消除UI闪烁修复) — 粒子层仍有内容
       // (发射器在场或有活粒子)时保留上帧纹理继续合成, 单帧渲染跳过
-      // 不再整层闪黑; 层确已死亡才销毁(防死帧残留)。interop纹理所有权
-      // 在worker, 只清指针不销毁。
+      // 不再整层闪黑; 层确已死亡才销毁(防死帧残留)。
       const bool layerAlive =
           particles::g_particleUI &&
           particles::g_particleUI->hasMainEmitters();
-      if (s_particleTex == s_particleInterop.dxTexId) {
-        s_particleTex = 0;
-      } else if (s_particleTex && !layerAlive) {
+      if (s_particleTex && !layerAlive) {
         dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;
         s_particleTexW = 0;
         s_particleTexH = 0;
+        s_mainSrvAdopted = nullptr;
       } else if (s_particleTex && logDebugEnabled()) {
         static int s_keepLogged = 0;
         if (s_keepLogged++ < 8)
@@ -3419,26 +2822,26 @@ int main(int argc, char **argv) {
         dx11DestroyTexture(s_fishTex);
         s_fishTex = 0;
         s_fishTexW = s_fishTexH = 0;
+        s_fishSrvAdopted = nullptr;
       }
     }
     // ===== 全屏粒子第二RT呈现 — DComp合成交换链 =====
-    // FS像素(预乘RGBA, RT=窗口1:1)上传流式纹理 → 全穿透overlay窗口上的
+    // FS层SRV(预乘RGBA, RT=窗口1:1)直通 → 全穿透overlay窗口上的
     // CreateSwapChainForComposition(PREMULTIPLIED) GPU呈现; 合成走DWM
-    // GPU零CPU拉伸。overlay整窗WS_EX_TRANSPARENT穿透, 鼠标交互走
+    // GPU零CPU拉伸零回读。overlay整窗WS_EX_TRANSPARENT穿透, 鼠标交互走
     // GetCursorPos全局轮询不受影响。
-    if (!s_fsOvlDead && r.fsRendered && r.fsW > 0 && r.fsH > 0 && s_fsPwPx) {
-      if (s_fsParticleTex &&
-          (s_fsParticleTexW != r.fsW || s_fsParticleTexH != r.fsH)) {
-        dx11DestroyTexture(s_fsParticleTex);
-        s_fsParticleTex = 0;
-      }
-      if (!s_fsParticleTex) {
-        s_fsParticleTex = dx11CreateStreamingTexture(r.fsW, r.fsH);
+    if (!s_fsOvlDead && r.fsRendered && r.fsSrv && r.fsW > 0 && r.fsH > 0) {
+      if (r.fsSrv != s_fsSrvAdopted) {
+        if (s_fsParticleTex)
+          dx11DestroyTexture(s_fsParticleTex);
+        s_fsSrvAdopted = r.fsSrv;
+        s_fsParticleTex = dx11AdoptExternalSrv(r.fsSrv, r.fsW, r.fsH);
+        s_fsParticleTexW = r.fsW;
+        s_fsParticleTexH = r.fsH;
+      } else {
         s_fsParticleTexW = r.fsW;
         s_fsParticleTexH = r.fsH;
       }
-      if (s_fsParticleTex)
-        dx11UpdateTexture(s_fsParticleTex, s_fsPwPx, r.fsW, r.fsH);
       HWND ovl = platformFsOverlayAcquire(); // 壁纸模式/创建失败→nullptr(已隐藏)
       if (ovl) {
         if (!dx11FsOverlayEnsure(ovl, g_dx11.width, g_dx11.height)) {
@@ -3455,6 +2858,7 @@ int main(int argc, char **argv) {
       if (s_fsParticleTex) {
         dx11DestroyTexture(s_fsParticleTex);
         s_fsParticleTex = 0;
+        s_fsSrvAdopted = nullptr;
       }
       s_fsParticleTexW = 0;
       s_fsParticleTexH = 0;
@@ -3463,19 +2867,6 @@ int main(int argc, char **argv) {
       // 闪现上次全屏粒子; 清空后重显瞬间零残留(幂等早退, 停用期零开销)
       dx11FsOverlayClearPresent();
       platformFsOverlayHide();
-    }
-    // 退休纹理: 距其记录seq已消费≥2帧 → 主线程此刻空闲(worker仅在post后
-    // 活跃), 安全销毁
-    {
-      std::lock_guard<std::mutex> lk(s_pwMtx);
-      for (size_t i = 0; i < s_pwRetire.size();) {
-        if (s_pwConsumedSeq + 1 >= s_pwRetire[i].second + 2) {
-          dx11DestroyTexture(s_pwRetire[i].first);
-          s_pwRetire.erase(s_pwRetire.begin() + i);
-        } else {
-          i++;
-        }
-      }
     }
   };
 
@@ -3500,26 +2891,22 @@ int main(int argc, char **argv) {
   };
 
   auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
-    // GL上下文创建失败(如Hyper-V VM无OpenGL ICD)后进程内缓存,
-    // 不无限重试 — 否则带出厂水面曲线的图(fcc.jpg内嵌元数据)每帧
-    // 重新 glfwCreateWindow 失败, 日志刷屏且浪费主线程时间。
-    static bool s_glCtxFailed = false;
-    // 快速渲染模式(无GPU/VM) — 粒子系统直接禁用(建了也跑不动,
-    // 且GL在无ICD环境必然失败)。DX11水波依赖粒子系统, shouldRun 自动false。
-    if (s_glCtxFailed || g_fastRenderMode) {
+    // 快速渲染模式(无GPU/VM) — 粒子系统直接禁用(建了也跑不动)。
+    // DX11水波依赖粒子系统, shouldRun 自动false。
+    if (g_fastRenderMode) {
       glWindowPhaseMarkDone();  // #9640: 粒子禁用 — 无窗口创建, 放行预读
       return;
     }
     if (s_particleInitDone && particles::g_particleUI) {
-      glWindowPhaseMarkDone();  // #9640: 已初始化(窗口早已建完) — 放行预读
+      glWindowPhaseMarkDone();  // #9640: 已初始化 — 放行预读
       if (openPanel) s_partWantPanel.store(true);
       if (wantWater) s_partWantWater.store(true);
       if (particlesReadyFlag()) {
         if (wantWater && particles::g_particleUI)
-          particles::g_particleUI->ensureWaterRippleParticle();  // 自动路由owner
+          particles::g_particleUI->ensureWaterRippleParticle();  // 主线程=owner直跑
         if (openPanel && particles::g_particleUI && !particles::g_particleUI->isUIVisible())
           particles::g_particleUI->toggleUI();
-      } else if (!s_pwMode && s_partFinishStage == 0) {
+      } else if (s_partFinishStage == 0) {
         s_partFinishStage = 1;
       }
       return;
@@ -3528,628 +2915,214 @@ int main(int argc, char **argv) {
     if (wantWater) s_partWantWater.store(true);
     int st = s_partAsync.load();
     if (st == 1 || st == 2) return; // 已在飞/待收尾
-    // st==3: 等 pump 回收失败窗口后再踢; 勿叠建
+    // st==3: 等 pump 回收失败状态后再踢; 勿叠建
     if (st == 3) return;
 
     s_partAsyncFbW = fbW;
     s_partAsyncFbH = fbH;
     s_partAsync.store(1);
-    // #9621: 启动媒体判定快照(按值捕获进worker) — 启动即视频时粒子GL
-    // 让路视频首帧(见worker内让路块注释); isVideoFile纯视频容器表,
+    // #9621: 启动媒体判定快照(按值捕获进init线程) — 启动即视频时粒子init
+    // 让路视频首帧(见init线程内让路块注释); isVideoFile纯视频容器表,
     // 图片/音乐/GIF恒false → 零等待零改变。
     bool bootVideo = false;
     if (!g_viewer.images.empty()) {
       bootVideo = ImageList::isVideoFile(
           g_viewer.images.entry(g_viewer.images.currentIndex()).path);
     }
-    // ===== 模式裁定 (一次性) =====
-    // worker模式=粒子全部GL搬专用线程(主线程零GL);
-    // 诊断/自动测试模式保持legacy主线程路径(CI时序稳定, 诊断自带MakeCurrent)。
-    if (!s_pwModeDecided) {
-      s_pwModeDecided = true;
-      bool envDiag = false;
-      for (const char* e : {"FCC_FISHSCENE", "FCC_FISHDRIFT", "FCC_FISHSIZE"}) {
-        if (const char* v = getenv(e))
-          if (*v && atoi(v) > 0) envDiag = true;
-      }
-      s_pwMode = !envDiag && !g_fastRenderMode;
-      if (s_pwMode) {
-        // 主线程的粒子GL/重活调用 → 路由到worker作业队列
-        particles::setParticleOwnerRoute(
-            [&](std::function<void()> j) { pwPostJob(std::move(j)); });
-        dbgPrint("[fcc] Z6a: 粒子GL专用线程模式启用\n");
-      }
-    }
-    dbgPrint("[fcc] >>> 粒子系统异步初始化启动 (%s)\n",
-             s_pwMode ? "Z6c-v2 worker自建窗口" : "legacy后台线程");
-    if (s_pwMode) {
-      // ===== worker线程自建GLFW窗口 + 全链自执行 =====
-      // 本worker永不退出(常驻帧循环, 进程退出走TerminateProcess), HWND/GL ctx
-      // 不因线程退出而失效; 主线程零GL/零建窗(建窗~40ms在worker与主线程
-      // 启动并行, 不阻塞主线程出图路径)。
-      // #9640: D3D设备创建先于worker线程启动 — 进程内D3D先行/GL排队
-      // 其后(worker内等d3dCreateDone再取GPU锁), 消除D3D与GL创建在NV驱动全局
-      // 锁上的同进程互踢交错(实测互踢: DX11 1.3-2.1s随机+CreateWindow 1.2-2.7s,
-      // AI推理负载下放大到十几秒+桌面忙碌光标)。出图链只等D3D, 不被GL拖累。
-      // (#2131 已把首启点提前到main入口tStart后, 此处幂等跳过, 仅兜底;
-      //  --gen-shader-cache等skip场景 worker侧15s事件超时照跑, 有界)
-      dx11CreateDeviceAsync();
-      std::thread([&, bootVideo]() {
-        // #2108: 启动关键链提权 — 本线程的GPU初始化(glfwInit驱动wgl探测/
-        // ctx创建)+A/B哑帧在编译风暴(多python/cl满载)下按默认继承优先级
-        // 被调度饿死(实测无并行fcc时glfwInit >20s未返回 → 鱼十几秒不出)。
-        // 风主#9621b: 启动即视频时降为NORMAL — 视频模式不需要粒子特效,
-        // 粒子链CPU让位视频软解(dav1d多线程)与mpv缓冲建立。
-        SetThreadPriority(GetCurrentThread(), bootVideo
-                                              ? THREAD_PRIORITY_NORMAL
-                                              : THREAD_PRIORITY_ABOVE_NORMAL);
-        double t0 = platformGetTime();
-        auto zms = [&]() {
-          return (platformGetTime() - g_fccBootT0) * 1000.0;   // 绝对启动时刻
-        };
-        particles::enterParticleOwnerThread();
-        // base-first: init期抑制注入 — initParticleUI编基础版
-        // (指纹恒定不随lua注入内容漂移, 驱动GLCache恒热), lua注入冷编译
-        // (5~10s/程序, 改注入后全key失效)移到part2完成后的热重载后台线程。
-        InjectSuppressGuard isup;
-        isup.engage();
-        double wg0 = platformGetTime();
-        // #9640: 进程内D3D先行 — 等D3D设备创建结束(其GPU锁已释放)再acquire,
-        // 本进程内GL恒排在D3D之后(不互踢不交错); 出图链(dx11WaitDevice)在
-        // 主线程独立等D3D完成即出图。15s兜底(--gen-shader-cache等无D3D场景)。
-        dx11WaitD3dCreateDone(15000);
-        // #9621: 启动即视频 → 粒子GL让路视频首帧。
-        // 双卡机(显示2080Ti + AI 4090D)GL上下文全被NV驱动放4090D(无视
-        // 显示器归属, 无WGL选卡API), AI占显存时驱动GL操作被放大数倍
-        // (实测粒子CreateWindow 7.5s + initParticleUI 4.7s); 视频rc
-        // (lite-GL+GL探测)与粒子GL链(窗口创建+shader编译)在NV驱动全局
-        // 锁上串行 → 视频首帧被拖到13.6s(AI满载时成倍放大=风主"卡1分钟"
-        // 启动侧主因)。视频是启动核心体验, 粒子渐进出现晚数秒无感:
-        // 让路 = 视频rc先拿GPU锁(无竞争亚秒完成), 挂起补发装载mpv出
-        // 首帧, 之后粒子GL再开跑(CreateWindow不与mpv装载并发, 避免驱动
-        // 互踢, 见#9640 glWindowPhase门同因)。
-        // 退出: 首帧已上屏 / 12s兜底(rc或装载异常不饿死粒子) / 进程退出。
-        // 图片/音乐/GIF启动: isVideoFile=false零等待零改变。
-        if (bootVideo) {
-          double wy0 = platformGetTime();
-          while (!s_pwStop &&
-                 platformGetTime() - wy0 < 12.0 &&
-                 !g_videoFirstFrameShown.load(std::memory_order_acquire))
+    dbgPrint("[fcc] >>> 粒子系统异步初始化启动 (DX11 init线程, 帧驱动归主线程)\n");
+    // #9640: D3D设备创建先于init线程(#2131已在main入口提前发起, 此处幂等
+    // 跳过仅兜底; --gen-shader-cache等skip场景 15s事件超时照跑, 有界)
+    dx11CreateDeviceAsync();
+    std::thread([&, bootVideo]() {
+      // #2108: 启动关键链提权 — init(shader D3DCompile+程序构建)在编译
+      // 风暴(多python/cl满载)下按默认继承优先级可能被调度饿死。
+      // 风主#9621b: 启动即视频时降为NORMAL — 视频模式不需要粒子特效,
+      // 粒子链CPU让位视频软解(dav1d多线程)与mpv缓冲建立。
+      SetThreadPriority(GetCurrentThread(), bootVideo
+                                            ? THREAD_PRIORITY_NORMAL
+                                            : THREAD_PRIORITY_ABOVE_NORMAL);
+      double t0 = platformGetTime();
+      auto zms = [&]() {
+        return (platformGetTime() - g_fccBootT0) * 1000.0;   // 绝对启动时刻
+      };
+      // base-first: init期抑制注入 — initParticleUI编基础版
+      // (源码指纹恒定不随lua注入内容漂移, dx11CompileShader内容寻址磁盘
+      // 缓存恒热), lua注入冷编译(改注入后全key失效)移到init完成后的
+      // 热重载后台线程。
+      InjectSuppressGuard isup;
+      isup.engage();
+      // #9640: 等D3D设备创建结束再init(粒子DX11实现消费g_dx11设备;
+      // init内D3D资源创建与设备创建并发=驱动级竞态)。15s兜底。
+      dx11WaitD3dCreateDone(15000);
+      // #9621: 启动即视频 → 粒子init让路视频首帧+10s播放稳定期
+      // (mpv缓冲建立+软解全速+AO起播; 视频是启动核心体验, 粒子渐进
+      // 出现晚数秒无感)。退出: 首帧已上屏/12s兜底(rc或装载异常不饿死)。
+      // 图片/音乐/GIF启动: isVideoFile=false零等待零改变。
+      if (bootVideo) {
+        double wy0 = platformGetTime();
+        while (platformGetTime() - wy0 < 12.0 &&
+               !g_videoFirstFrameShown.load(std::memory_order_acquire))
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const bool wyFf = g_videoFirstFrameShown.load(std::memory_order_relaxed);
+        if (wyFf) {
+          double ws0 = platformGetTime();
+          while (platformGetTime() - ws0 < 10.0)
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-          const bool wyFf = g_videoFirstFrameShown.load(std::memory_order_relaxed);
-          double wyStab = 0.0;
-          // 风主#9621b: 视频模式不需要粒子特效 — 首帧后再让10s播放稳定期
-          // (mpv缓冲建立+软解全速+AO起播)。粒子链延后跑只为可能的切图
-          // 模式准备(不完全禁止); 视频模式粒子pump本就停用。
-          if (wyFf && !s_pwStop) {
-            double ws0 = platformGetTime();
-            while (!s_pwStop && platformGetTime() - ws0 < 10.0)
-              std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            wyStab = platformGetTime() - ws0;
-          }
-          dbgPrint("[Z6c] #9621 视频优先让路%s(首帧等待%.1fs+稳定期%.1fs)"
-                   " → 粒子GL开跑\n",
-                   wyFf ? "完成(首帧已上屏)" : "12s兜底超时",
-                   platformGetTime() - wy0 - wyStab, wyStab);
         }
-        // #2108: GPU驱动初始化串行锁 — glfwInit(驱动wgl探测ctx)+worker窗口
-        // +热重载bg共享窗口的创建全在NV驱动全局锁上排队; 多实例并发启动时
-        // GL ctx创建与D3D设备创建互相无界阻塞(实测CreateWindow 11.6s, 无
-        // 并行fcc也被拖20s+未返回 → "鱼十几秒~2分钟"+双开忙碌光标根因)。
-        // 8s有界等待, 超时照跑(临界区=窗口创建~40-300ms短事务, 不死锁;
-        // 单实例常态立即获得=零开销)。
-        const bool gpuLk = gpuInitLockAcquire(8000);
-        if (!gpuLk) dbgPrint("[Z6c] GPU初始化锁8s超时, 无锁直跑\n");
-        if (!glfwInit()) {
-          dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
-          if (gpuLk) gpuInitLockRelease();
-          glWindowPhaseMarkDone();  // #9640: 阶段结束(失败) — 放行预读装载
-          s_glCtxFailed = true;
-          s_partAsync.store(3);
-          return;
+        dbgPrint("[Z6c] #9621 视频优先让路%s → 粒子init开跑\n",
+                 wyFf ? "完成(首帧已上屏)" : "12s兜底超时");
+      }
+      // #9640: DX域无隐藏窗口创建阶段 — 直接放行视频预读的mpv装载
+      glWindowPhaseMarkDone();
+      // last-good先行(启动显示必须≤2秒) —
+      // 盘上粒子源码与上次成功构建快照不一致时, init期间getSource返回
+      // 快照源码(磁盘缓存必热, 免冷编译卡关键路径), init成功后disengage
+      // 切回真实源码(日志报精确变更数), 由热重载管线后台冷编新版无缝换装
+      // (失败保留旧+报错)。
+      shaderMgr::serveLastGood(true);
+      bool ok = particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH);
+      if (!ok) {
+        dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+        shaderMgr::serveLastGood(false);   // 恢复真实源码(pump重试不走快照)
+        s_partAsync.store(3);              // pump见3回收状态允许重踢
+        return;
+      }
+      s_particleInitDone = true;
+      s_partAsync.store(2);
+      dbgPrint("[Z6c t=%6.0fms] DX就绪(initParticleUI完成, 耗%.0fms)\n",
+               zms(), (platformGetTime() - t0) * 1000.0);
+      // ===== part1: 出鱼前置链(init线程仅CPU/资源部分; 渲染归主线程首帧
+      //  直跑 — GL版的A/B哑帧对应"GL驱动懒编译JIT账", DX域无对应物
+      //  (全部shader init期D3DCompile完成), 帧循环/part2一并移除) =====
+      // JIT锁GPU期间延迟SetWindowRgn(DWM同步卡1.7s)
+      setHitRgnDeferred(true);
+      // 等sidecar解析完成(setCurrentImage填充imageParticles+curves, 启动早期必达)
+      for (int i = 0; i < 100 && !s_sidecarReady.load(); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      bool wantWaterW = s_partWantWater.exchange(false);
+      std::vector<particles::ParticleSettings> list;
+      {
+        const std::string& curPath = g_overlay.currentImage;
+        std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+        auto partIt = g_overlay.imageParticles.find(curPath);
+        if (partIt != g_overlay.imageParticles.end())
+          list = partIt->second;
+      }
+      if (!list.empty()) {
+        particles::g_particleUI->applySettingsList(list);
+        particles::g_particleUI->clearPendingKillAll();
+      }
+      // 水面曲线sidecar后可知(早kick时主线程尚未解析)
+      if (!wantWaterW && hasWaterSurfaceCurves()) wantWaterW = true;
+      // 鱼群场景判定(内置Fish槽 + 动态鱼类行为域6=鱼缸):
+      // 决定emit defer+CPU爆发路径; 非鱼场景保持dt=1.0 GPU爆发
+      // 发射, 无回归)。鱼缸扩展注册的动态类型(behavior=6)同样启用
+      // rippleSimDeferred+gpuBurst(64) — 1秒出鱼的关键路径。
+      bool hasFishSlot = false;
+      for (const auto& s : list) {
+        if (!s.active) continue;
+        if (s.selectedType == (int)particles::ParticleType::Fish ||
+            (s.selectedType >= (int)particles::ParticleType::Count &&
+             particles::ParticleRegistry::instance().behaviorOf(
+                 s.selectedType) == 6)) {
+          hasFishSlot = true;
+          break;
         }
-        double wg1 = platformGetTime();
-        // GL 卡跟随渲染卡：图形设置指定卡持有活动显示器时，隐藏窗口建在
-        // 其上 → GL 上下文与 D3D 设备同卡（WGL 无法选卡，显示器路由是唯一
-        // 途径，见 dx11_context.h）。无活动显示器保持默认（主显示器卡，
-        // 跨卡由 interop 探测保护禁用）。
-        LONG glmX = 0, glmY = 0;
-        const bool glmHave = dx11RenderAdapterMonitorOrigin(&glmX, &glmY);
-        auto applyGlMonitorHint = [&]() {
-            if (glmHave) {
-                glfwWindowHint(GLFW_POSITION_X, (int)glmX);
-                glfwWindowHint(GLFW_POSITION_Y, (int)glmY);
-            }
-        };
-        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-        applyGlMonitorHint();
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        GLFWwindow* win = glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
-        double wg2 = platformGetTime();
-        glfwDefaultWindowHints();
-        double wg3 = platformGetTime();
-        dbgPrint("[Z6c细粒] glfwInit=%.0fms CreateWindow=%.0fms defaultHints=%.0fms (启动t=%.0fms)\n",
-                 (wg1 - wg0) * 1000.0, (wg2 - wg1) * 1000.0, (wg3 - wg2) * 1000.0,
-                 (wg3 - g_fccBootT0) * 1000.0);
-        if (!win) {
-          dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
-                   "VM/无OpenGL驱动环境下粒子系统不可用)\n");
-          if (gpuLk) gpuInitLockRelease();
-          glWindowPhaseMarkDone();  // #9640: 阶段结束(失败) — 放行预读装载
-          s_glCtxFailed = true;
-          s_partAsync.store(3);
-          return;
+      }
+      dbgPrint("[Z6c t=%6.0fms] part1-apply完成 slots=%zu water=%d fish=%d\n",
+               zms(), list.size(), (int)wantWaterW, (int)hasFishSlot);
+      if (particles::g_particleSystem) {
+        particles::g_particleSystem->setPhysDeferred(true);   // phys账延后(主线程warmup收)
+        // emit不defer — emit CS编译仅ms级; 出生走GPU cs_emit单源 +
+        // 水面sim init延后 — 主线程stage泵(stage36 ensureRippleSim)统一付账
+        if (hasFishSlot) {
+          particles::g_particleSystem->setRippleSimDeferred(true);
         }
-        dbgPrint("[Z6c t=%6.0fms] worker窗口就绪(自建)\n", zms());
-        glfwMakeContextCurrent(win);   // 常驻ctx: 不释放(release/重绑会冲刷
-                                       // pending队列收驱动账)
-        // 后台编译专用共享GL窗口 — worker线程内glfwCreateWindow
-        // (share=win)创建(GLFW标准共享链; 自建ctx+ShareLists在常驻ctx
-        // 占用下ERROR_BUSY不可行), 交付HWND+HGLRC给热重载中心后台线程
-        // MakeCurrent(program跨ctx共享, 编译期间本线程旧program持续渲染)。
-        // 版本/Profile提示必须与worker窗口(4.3 core)完全
-        // 一致 — 若bg ctx版本由驱动任选, 与worker不同版本时
-        // glProgramBinary 的blob跨ctx加载失败(LINK_STATUS≠TRUE)
-        // → 同key先HIT后MISS→bg重编译覆写blob → 下次启动worker ctx
-        // 又加载失败 = 跨运行ping-pong冷编译(每次启动几十秒才出鱼)。
-        {
-            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-            applyGlMonitorHint();   // share ctx 必须与 worker ctx 同卡（同显示器）
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-            GLFWwindow* hrBgWin =
-                glfwCreateWindow(16, 16, "fcc_hr_bggl", nullptr, win);
-            glfwDefaultWindowHints();
-            if (hrBgWin) {
-                hotreload::setParticleShareGfx(
-                    (void*)glfwGetWin32Window(hrBgWin),
-                    (void*)glfwGetWGLContext(hrBgWin));
-                dbgPrint("[Z6c] 热重载后台GL窗口就绪(共享)\n");
-            } else {
-                dbgPrint("[Z6c] 热重载后台GL窗口创建失败(particles组走兜底)\n");
-            }
+      }
+      // FS系统(鱼缸发射器所在)phys同样延后(1秒出鱼) — warmup归主线程stage泵
+      if (particles::g_particleSystemFS) {
+        particles::g_particleSystemFS->setPhysDeferred(true);
+      }
+      // 鱼纹理先行上GPU — flushPendingUploads触碰g_dx11即时context
+      // (非线程安全), init线程经owner路由转到主线程执行
+      if (particles::g_particleTextures)
+        particles::particleRunOnOwner(
+            [] { particles::g_particleTextures->flushPendingUploads(); });
+      // ===== 水面mask提前同步 — 主循环的setWaterMask要等收尾stage太晚;
+      // prebake(主线程物理预初始化, ~410ms完成)后fxcurvemask数据即可用。
+      // mode3鱼群出生水域rejection采样 + 首帧emitterWaterFish水面鱼判定
+      // (折射/俯视/变暗)都依赖mask就绪。(setWaterMask纯CPU+脏标记; 启动期
+      // 无曲线编辑, cpuData读侧无竞争)
+      if (wantWaterW && particles::g_particleSystem) {
+        // 水面在路上 → 冻结鱼类(出生至mask激活帧)
+        particles::g_particleSystem->setWaterMaskExpected(true);
+        // FS全屏系统(mode5鱼)同源冻结 — mask存在=约束
+        // (FS不设mask则全域洄游, mode5鱼出生无检测+物理无约束)。
+        if (particles::g_particleSystemFS)
+          particles::g_particleSystemFS->setWaterMaskExpected(true);
+        for (int i = 0; i < 200; i++) {
+          if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(2)); // ≤400ms
         }
-        // #2108: 两次GL ctx创建完成 → 归还GPU初始化锁(initParticleUI是
-        // shader加载(GLCache命中~ms级), 不入临界区避免拉长占用)
-        if (gpuLk) gpuInitLockRelease();
-        // #9640: 窗口创建阶段完成 — 放行视频预读的mpv装载(解码器探测的
-        // 驱动级D3D/CUDA创建须排在窗口创建之后, 并发=NV驱动全局锁互踢)
-        glWindowPhaseMarkDone();
-        // base-first下init建基础版
-        // 不依赖注入落地(注入版由part2后后台线程补编译adopt), 无需等
-        // lua扫描(扫描~190ms, 慢机2.5s上限, 等待白拖启动)。
-        // last-good先行(启动显示必须≤2秒) —
-        // 盘上粒子源码与上次成功构建快照不一致时, init期间getSource返回
-        // 快照源码(驱动GLCache必热, 免12s+冷编译卡关键路径), 显示秒级达成;
-        // init成功后disengage切回真实源码(日志报精确变更数), 由热重载管线
-        // (watcher→bg GL线程→adopt)后台冷编新版无缝换装(失败保留旧+报错)。
-        shaderMgr::serveLastGood(true);
-        bool ok = (imgl3wInit() == 0 &&
-                   particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
-        if (!ok) {
-          dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
-          shaderMgr::serveLastGood(false);   // 恢复真实源码(pump重试不走快照)
-          glfwMakeContextCurrent(nullptr);
-          glfwDestroyWindow(win);   // worker自毁(创建线程=本线程)
-          s_partAsync.store(3);     // pump见3重置(s_partAsyncCtx恒null, 不重复销毁)
-          return;
-        }
-        glParticleCtx = win;      // 主线程只读(诊断/门控)
-        s_particleInitDone = true;
-        s_partAsync.store(2);
-        dbgPrint("[Z6c t=%6.0fms] GL就绪(initParticleUI完成)\n", zms());
-        // 快照服役窗口必须覆盖**全部懒加载程序** — physics(part1-A
-        // 首update懒加载, 397KB级冷编译=几十秒)、render(part1-B needBillboard
-        // 懒加载)、ripple×3(part2 ensureRippleSim)、FS physics(part2 warmup)。
-        // disengage推迟到part2末尾(isup.release前, 见下方) — part1/part2
-        // 所有懒加载均用快照暖内容, 显示秒级达成后再后台冷编新版换装。
-        // ===== part1: 出鱼前置链(worker自执行, 不经pump投递) =====
-        // JIT锁GPU期间延迟SetWindowRgn(DWM同步卡1.7s)
-        setHitRgnDeferred(true);
-        // 等sidecar解析完成(setCurrentImage填充imageParticles+curves, 启动早期必达)
-        for (int i = 0; i < 100 && !s_sidecarReady.load() && !s_pwStop; i++)
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        bool wantWaterW = s_partWantWater.exchange(false);
-        std::vector<particles::ParticleSettings> list;
-        {
-          const std::string& curPath = g_overlay.currentImage;
-          std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-          auto partIt = g_overlay.imageParticles.find(curPath);
-          if (partIt != g_overlay.imageParticles.end())
-            list = partIt->second;
-        }
-        if (!list.empty()) {
-          particles::g_particleUI->applySettingsList(list);
-          particles::g_particleUI->clearPendingKillAll();
-        }
-        // 水面曲线sidecar后可知(早kick时主线程尚未解析)
-        if (!wantWaterW && hasWaterSurfaceCurves()) wantWaterW = true;
-        // 鱼群场景判定(内置Fish槽 + 动态鱼类行为域6=鱼缸):
-        // 决定emit defer+CPU爆发路径; 非鱼场景保持dt=1.0 GPU爆发
-        // 发射, 无回归)。鱼缸扩展注册的动态类型(behavior=6)同样启用
-        // rippleSimDeferred+gpuBurst(64) — 1秒出鱼的关键路径。
-        bool hasFishSlot = false;
-        for (const auto& s : list) {
-          if (!s.active) continue;
-          if (s.selectedType == (int)particles::ParticleType::Fish ||
-              (s.selectedType >= (int)particles::ParticleType::Count &&
-               particles::ParticleRegistry::instance().behaviorOf(
-                   s.selectedType) == 6)) {
-            hasFishSlot = true;
-            break;
-          }
-        }
-        dbgPrint("[Z6c t=%6.0fms] part1-apply完成 slots=%zu water=%d fish=%d\n",
-                 zms(), list.size(), (int)wantWaterW, (int)hasFishSlot);
-        // ===== part1核心: JIT前置 + A/B哑帧 =====
-        // 首帧渲染在"等post(460ms)"之后才付mesh JIT 313ms → 关键路径
-        // 388(GL就绪)→460空闲浪费。改为A哑帧在GL就绪后立即以16x16隐藏RT付清
-        // 全部JIT(update首帧账/compact/mesh draw specialization), post到达时
-        // B哑帧(正确RT尺寸)只剩CPU爆发注入+快渲染(~30ms) → 出鱼提前~60ms。
-        if (particles::g_particleSystem) {
-          particles::g_particleSystem->setPhysDeferred(true);   // phys账延后
-          // emit不defer — emit CS JIT仅4ms(warmup prePhys已预热);
-          // 出生走GPU cs_emit单源 + 水面sim init延后(3程序
-          // 编译+FBO ~50ms) — part2统一付账再启用
-          if (hasFishSlot) {
-            particles::g_particleSystem->setRippleSimDeferred(true);
-          }
-        }
-        // FS系统(鱼缸发射器所在)phys同样延后(1秒出鱼) — 仅主系统deferred时,
-        // FS首update即付鱼注入版physics首dispatch JIT(5.5s=A哑帧主体)
-        // → 出鱼被推到11s。FS defer后A哑帧只付emit/compact/sort JIT(ms级),
-        // B哑帧burst出生+渲染 → 鱼可见提前到~2s; physics JIT由part2支付
-        // (鱼出生点静态展示后开游)
-        if (particles::g_particleSystemFS) {
-          particles::g_particleSystemFS->setPhysDeferred(true);
-        }
-        if (particles::g_particleTextures)
-          particles::g_particleTextures->flushPendingUploads(); // 鱼纹理先行上GPU
-        // ---- A哑帧前排空GL任务队列(提交串行化) — 启动期lua扩展
-        // 的model_to_particle把commitFbxVariants(36模型mesh SSBO上传)投递为
-        // owner job, 与A/B帧并发=驱动级互踩(A帧fsT分段3.1s黑洞)。
-        // 此处顺序执行(同worker线程, 上传~百ms级) → A/B零竞争。
-        {
-          double tD0 = platformGetTime();
-          int drained = 0;
-          for (int iG = 0; iG < 4000 && !s_pwStop; iG++) {   // 硬上限~20s
-            std::vector<std::function<void()>> jobs;
-            {
-              std::lock_guard<std::mutex> lk(s_pwMtx);
-              jobs.swap(s_pwJobs);
-            }
-            if (jobs.empty()) break;
-            for (auto& j : jobs) {
-              try {
-                j();
-              } catch (...) {
-                dbgPrint("[fcc] part1 pre-drain job异常(忽略)\n");
-              }
-              drained++;
-            }
-          }
-          if (drained > 0)
-            dbgPrint("[Z6c t=%6.0fms] part1前置排水: %d个GL job 耗%.0fms\n",
-                     zms(), drained, (platformGetTime() - tD0) * 1000.0);
-        }
-        // ---- A哑帧: 16x16隐藏RT, dt=0(零发射/零物理), 仅付JIT账; 结果丢弃
-        //      (空粒子帧无消费价值; 16x16→后续大RT同程序specialization通用,
-        //      与窗口resize不重新JIT同机制) ----
-        {
-          double tA0 = platformGetTime();
-          PwResult rA = runParticleGLCore(16, 16, 0.0f);
-          dbgPrint("[Z6c t=%6.0fms] part1-A JIT哑帧完成 耗%.0fms rendered=%d\n",
-                   zms(), (platformGetTime() - tA0) * 1000.0, (int)rA.rendered);
-        }
-        // ===== 水面mask提前同步 — 主循环的setWaterMask要等
-        // part2 s_pwReady(~3.2s)太晚; prebake(主线程物理预初始化, ~410ms完成)
-        // 后fxcurvemask数据即可用。mode3鱼群出生水域rejection采样 + 首帧
-        // emitterWaterFish水面鱼判定(折射/俯视/变暗)都依赖mask就绪。
-        // (worker=GL线程, setWaterMask纯CPU+脏标记零GL调用; 启动期无曲线
-        // 编辑, cpuData读侧无竞争; A哑帧期间prebake通常已完成)
-        if (wantWaterW && particles::g_particleSystem) {
-          // 水面在路上 → 冻结鱼类
-          // 出生至mask激活帧(sidecar发射器恢复早于mask同步, 详见
-          // setWaterMaskExpected注释)
-          particles::g_particleSystem->setWaterMaskExpected(true);
-          // FS全屏系统(mode5鱼)同源
-          // 冻结 — mask存在=约束(FS不设mask则全域洄游, mode5
-          // 鱼出生无检测+物理无约束=出生水外且不回归)。
+        if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+          auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
+          const bool uvL = particles::g_particleUI &&
+                           particles::g_particleUI->isImageAreaScope();
+          particles::g_particleSystem->setWaterMask(
+              fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
+              fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
+              map.centerX, map.centerY, map.dispW, map.dispH,
+              map.cosR, map.sinR, uvL);
+          // FS同步(uvLocal=false=世界坐标系; computeFishMaskRect
+          // FullScreen分支center/disp→鱼域换算现成) — 同一mask数据双系统
           if (particles::g_particleSystemFS)
-            particles::g_particleSystemFS->setWaterMaskExpected(true);
-          for (int i = 0; i < 200 && !s_pwStop; i++) {
-            if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(2)); // ≤400ms
-          }
-          if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-            auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
-            const bool uvL = particles::g_particleUI &&
-                             particles::g_particleUI->isImageAreaScope();
-            particles::g_particleSystem->setWaterMask(
+            particles::g_particleSystemFS->setWaterMask(
                 fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
                 fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
                 map.centerX, map.centerY, map.dispW, map.dispH,
-                map.cosR, map.sinR, uvL);
-            // FS同步(uvLocal=false=世界坐标系; computeFishMaskRect
-            // FullScreen分支center/disp→鱼域换算现成) — 同一mask数据双系统
-            if (particles::g_particleSystemFS)
-              particles::g_particleSystemFS->setWaterMask(
-                  fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
-                  fxcurvemask::resolution(fxcurvemask::Slot::Ripple),
-                  map.centerX, map.centerY, map.dispW, map.dispH,
-                  map.cosR, map.sinR, false);
-            dbgPrint("[Z6c t=%6.0fms] 水面mask已提前同步 res=%d\n", zms(),
-                     fxcurvemask::resolution(fxcurvemask::Slot::Ripple));
-          } else {
-            dbgPrint("[Z6c t=%6.0fms] 水面mask未就绪(prebake超时) — 鱼出生走盒回退\n",
-                     zms());
-          }
+                map.cosR, map.sinR, false);
+          dbgPrint("[Z6c t=%6.0fms] 水面mask已提前同步 res=%d\n", zms(),
+                   fxcurvemask::resolution(fxcurvemask::Slot::Ripple));
+        } else {
+          dbgPrint("[Z6c t=%6.0fms] 水面mask未就绪(prebake超时) — 鱼出生走盒回退\n",
+                   zms());
         }
-        int dw = s_partAsyncFbW, dh = s_partAsyncFbH;
-        {
-          // 主循环若已post(通常A哑帧期间到达) → 用其精确RT尺寸;
-          // 早到时短等(≤30ms): post携带ImageArea正确宽高比, 避免4K屏幕尺寸
-          // 哑帧的33MB回读+宽高比错位(post晚到19ms)
-          for (int i = 0; i < 15 && !s_pwFrameValid && !s_pwStop; i++) {
-            {
-              std::unique_lock<std::mutex> lk(s_pwMtx);
-              if (s_pwFrameValid) break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-          }
-          std::lock_guard<std::mutex> lk(s_pwMtx);
-          if (s_pwFrameValid) {
-            dw = s_pwFrame.w;
-            dh = s_pwFrame.h;
-          }
-        }
-        {
-          // 鱼群爆发置数(纯GPU) — B哑帧update(dt)内
-          // uploadEmitterData按gpuBurstPending_调度本帧发射数, 出生采样/
-          // 水域rejection全部由cs_emit GPU单源执行; waitMask=wantWaterW:
-          // 水面mask数据未就绪(prebake超时)时逐帧保留pending, 就绪帧才
-          // 放行burst(必经水域采样=出生恒在水内)。64=图内全部, GPU侧
-          // min(emMax配额)截断。非鱼场景dt=1.0(GPU爆发发射路径)
-          if (particles::g_particleSystem && hasFishSlot)
-            particles::g_particleSystem->setGpuBurstPending(64, wantWaterW);
-          // 鱼缸FS发射器在FS系统(mode=5路由) — burst需双系统同设
-          // (主系统burst条件仍按Fish/行为域6判定, FS系统发射器存在才消费)
-          if (particles::g_particleSystemFS && hasFishSlot)
-            particles::g_particleSystemFS->setGpuBurstPending(64, wantWaterW);
-          double tf0 = platformGetTime();
-          PwResult r0 = runParticleGLCore(dw, dh,
-                                          hasFishSlot ? (1.0f / 60.0f) : 1.0f);
-          if (r0.rendered) {
-            std::lock_guard<std::mutex> lk(s_pwMtx);
-            s_pwResult = r0;
-            s_pwResultSeq++;
-          }
-          s_pwStatProduced++;   // #9882 节律诊断(哑帧一次产出)
-          dbgPrint("[Z6c t=%6.0fms] part1-B哑帧完成(鱼群爆发+快渲染) rendered=%d %dx%d 耗%.0fms\n",
-                   zms(), (int)r0.rendered, dw, dh,
-                   (platformGetTime() - tf0) * 1000.0);
-        }
-        dbgPrint("[Z6c t=%6.0fms] part1完成 → 鱼可显示(等主循环consume)\n", zms());
-        s_pwFinishPosted.store(true);   // 收尾自执行(防护)
-        // 首帧就绪 — 热重载派发恢复(此后bg编译不与JIT哑帧互踩),
-        // 同步RPC恢复正常阻塞语义
-        particles::setOwnerFirstFrameDone();
-        // hit-rgn gate提前到B帧后解除 — gate语义只覆盖"GPU可能被锁"的
-        // A/B哑帧窗口, 鱼可见即恢复交互(拖图/区域更新); part2剩余warmup
-        // 在worker线程, DX合成不受影响。
-        setHitRgnDeferred(false);
-        invalidateHitRegionCache();     // gate期间漏设区域→下一帧补设
-        // ---- 帧循环: 一次性jobs优先, 帧参数次之; 进程退出由TerminateProcess ----
-        // 主循环contentReady即post(松弛gate), 首帧post通常早于part1完成 →
-        // part1结束即渲染正确RT尺寸首帧(render JIT ~320ms在此付), 鱼与出图同屏
-        int frameN = 0;
-        bool part2Done = false;
-        double tLoop0 = platformGetTime();
-        for (;;) {
-          PwFrameParams f;
-          bool have = false;
-          std::vector<std::function<void()>> jobs;
-          {
-            std::unique_lock<std::mutex> lk(s_pwMtx);
-            // wait_for(400ms) — 超时兜底part2(视频/无帧场景), 正常帧驱动
-            s_pwCv.wait_for(lk, std::chrono::milliseconds(400), [] {
-              return s_pwStop || s_pwFrameValid || !s_pwJobs.empty();
-            });
-            if (s_pwStop) return;
-            if (!s_pwJobs.empty()) jobs.swap(s_pwJobs);
-            if (s_pwFrameValid) {
-              f = s_pwFrame;
-              s_pwFrameValid = false;
-              have = true;
-            }
-          }
-          // worker窗口消息泵(防御: Win32广播SendMessage到本线程窗口不死等)
-#ifdef _WIN32
-          MSG msgW;
-          while (PeekMessageW(&msgW, (HWND)0, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msgW);
-            DispatchMessageW(&msgW);
-          }
-#endif
-          for (auto& j : jobs) {
-            try {
-              j();
-            } catch (const std::exception& e) {
-              dbgPrint("[fcc] Z6a worker job异常: %s\n", e.what());
-            } catch (...) {
-              dbgPrint("[fcc] Z6a worker job未知异常\n");
-            }
-          }
-          // 异步贴图上传泵(0发射器/无post帧场景的唯一驱动): set_pixels/
-          // m2p的pending队列只由GL线程flushPendingUploads消费; 无发射器
-          // 时core内renderToPixels早退不再泵 → 扩展注册链(m2p槽上传→
-          // slot_info收敛→register_variant)永久滞留=资源死锁(#2070)。
-          // 每轮迭代(帧驱动或400ms空闲超时)泵一次, 空队列零开销。
-          if (particles::g_particleTextures)
-            particles::g_particleTextures->flushPendingUploads();
-          if (have) {
-            double tf0 = platformGetTime();
-            PwResult r = runParticleGLCore(f.w, f.h, f.dt);
-            {
-              std::lock_guard<std::mutex> lk(s_pwMtx);
-              s_pwResult = r;
-              s_pwResultSeq++;
-            }
-            s_pwStatProduced++;   // #9882 节律诊断
-            frameN++;
-            double ms = (platformGetTime() - tf0) * 1000.0;
-            if (frameN <= 3 || ms > 50.0)
-              dbgPrint("[pwFrame#%d] GL核心=%.1fms rendered=%d %dx%d\n",
-                       frameN, ms, (int)r.rendered, (int)r.usedInterop, r.w, r.h);
-            if (frameN == 1)
-              dbgPrint("[Z6c t=%6.0fms] 首帧渲染完成(render JIT付讫) → 鱼可见\n",
-                       zms());
-          }
-          // #2012变体补复活帧驱动检查点(deadline到期restore, 零开销轮询)
-          particles::varRevivePollStep();
-          // ===== part2: 首帧渲染后或400ms无帧兜底 → phys JIT付账+就绪 =====
-          if (!part2Done && (frameN >= 1 || platformGetTime() - tLoop0 > 0.4)) {
-            part2Done = true;
-            double p2t0 = platformGetTime();
-            if (!wantWaterW) wantWaterW = s_partWantWater.exchange(false);
-            if (particles::g_particleSystem) {
-              // ★付账: phys段sync warmup(含glFinish) ~2.2s在本worker线程收,
-              // 主线程以首帧PBO持续合成(DX11零冻结)
-              // 鱼群场景prePhys warmup
-              // 保留(防御性预热emit/compact JIT, ~4ms), phys JIT紧随其后
-              if (hasFishSlot) {
-                particles::g_particleSystem->warmupComputePrePhys();
-              }
-              particles::g_particleSystem->setRippleSimDeferred(false);
-              particles::g_particleSystem->warmupComputePhysOnly();
-              particles::g_particleSystem->setPhysDeferred(false);   // 鱼群开游
-            }
-            // FS系统(鱼缸)phys JIT同收 — warmup含懒建+首dispatch
-            // (鱼注入版physics 5.5s); 此时鱼已可见(B哑帧出生+首帧consume),
-            // 开游前账单在worker线程支付(主线程持续合成无冻结)
-            if (particles::g_particleSystemFS) {
-              particles::g_particleSystemFS->warmupComputePhysOnly();
-              particles::g_particleSystemFS->setPhysDeferred(false);
-            }
-            if (particles::g_particleTextures)
-              particles::g_particleTextures->flushPendingUploads();
-            if (particles::g_particleSystem)
-              particles::g_particleSystem->ensureRippleSim();
-            if (wantWaterW && particles::g_particleUI)
-              particles::g_particleUI->ensureWaterRippleParticle();
-            s_pwReady.store(true);
-            // #2108: 启动关键链完成 → 降回常规优先级(常驻帧循环低负载,
-            // 不长期抢占; 提权只覆盖GPU初始化+part1/part2启动链)
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-            // gate已在part1-B帧后解除, 此处无需再动
-            // 注入版后台换装 — part2(phys warmup)完成即解除抑制,
-            // injectDirty经watcher(≤150ms+0.25s静默)派发particles组后台编译:
-            // 注入key未变(稳态)=缓存HIT秒级adopt; lua已改=冷编译10~30s全在
-            // bg线程(鱼以基础版先游, 主线程/显示/交互零影响), 编完adopt无缝
-            // 换装正确行为。
-            if (selfinst::g_installerMode) {
-              // 安装 GUI 预览只需基础版程序(落叶/昆虫/水波); 注入换装会冷编译
-              // 数十秒占满 GPU, 向导交互卡顿。保持抑制到进程结束。
-              // 快照disengage同跳过 — 其派发的后台重建同样冷编译
-              // 占GPU(预览进程无后续换装消费, 服役快照内容即可)。
-              isup.disarm();
-            } else {
-              // 快照退役点=此处(part2末尾) — 上方part1/part2全链(init
-              // +A/B哑帧physics/render懒加载+ripple+FS warmup)已全部用快照暖
-              // 内容完成, 显示早已上屏; 现在切回真实源码并标dirty(静默派发),
-              // watcher收组后台冷编新版adopt换装(与注入版重建合并为同一周期)。
-              int nReal = shaderMgr::serveLastGood(false);
-              if (nReal > 0) {
-                dbgPrint("[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
-                         zms(), nReal);
-                // 显式告知当前是旧版、
-                // 新版后台编译换装中(快照收敛后 nReal=0 不再弹, 仅真改后首次启动一次)
-                g_viewer.showToast(std::to_string(nReal) +
-                                       _("个粒子shader已更新, 新版后台编译换装中"),
-                                   4.0);
-              }
-              isup.release();
-            }
-            dbgPrint("[Z6c t=%6.0fms] part2完成(phys warmup %.0fms+就绪) → 鱼群开游 + 注入版后台换装启动\n",
-                     zms(), (platformGetTime() - p2t0) * 1000.0);
-          }
-        }
-      }).detach();
-      return;
-    }
-    // ---- legacy(auto-test/诊断): 窗口仍主线程创建(原逻辑) ----
-    // glfwInit / glfwCreateWindow 必须在主线程。Win32 下窗口归创建线程所有；
-    // 若在 detach 后台线程里创建，线程退出后 HWND/GL 上下文失效 → 粒子永不显示。
-    // 重活 (shader 编译 / initParticleUI) 仍放到后台，避免卡住 Present。
-    // #2108: 主线程GL ctx创建进GPU初始化串行锁(同worker路径语义, 8s有界)。
-    const bool gpuLkL = gpuInitLockAcquire(8000);
-    if (!glfwInit()) {
-      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
-      if (gpuLkL) gpuInitLockRelease();
-      glWindowPhaseMarkDone();  // #9640: 阶段结束(失败) — 放行预读装载
-      s_glCtxFailed = true;
-      return;
-    }
-    // GL 卡跟随渲染卡（与 worker 模式同款；详见 worker 路径注释）
-    LONG glmXL = 0, glmYL = 0;
-    const bool glmHaveL = dx11RenderAdapterMonitorOrigin(&glmXL, &glmYL);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    if (glmHaveL) {
-        glfwWindowHint(GLFW_POSITION_X, (int)glmXL);
-        glfwWindowHint(GLFW_POSITION_Y, (int)glmYL);
-    }
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    GLFWwindow* win =
-        glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
-    glfwDefaultWindowHints();
-    if (gpuLkL) gpuInitLockRelease();
-    glWindowPhaseMarkDone();  // #9640: 主线程窗口创建完成 — 放行预读装载
-    if (!win) {
-      dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
-               "VM/无OpenGL驱动环境下粒子系统不可用)\n");
-      s_glCtxFailed = true;
-      return;
-    }
-    // 主线程不持有 current；交给后台做重初始化
-    glfwMakeContextCurrent(nullptr);
-
-    std::thread([win]() {
-#ifdef _WIN32
-      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
-      double t0 = platformGetTime();
-      glfwMakeContextCurrent(win);
-      // 与worker路径同款base-first — init期抑制注入(基础版指纹
-      // 恒定驱动缓存恒热), init成功后解除+强制注入版重建(legacy主线程
-      // pollHotReload ≤500ms收组回调重建)。
-      InjectSuppressGuard isup;
-      isup.engage();
-      bool ok = (imgl3wInit() == 0 &&
-                 particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH));
-      glfwMakeContextCurrent(nullptr);
-      if (!ok) {
-        dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
-        if (logDebugEnabled()) {
-          FILE* ef = fopen((getLogDir() + "\\particle_shader_error.txt").c_str(), "ab");
-          if (ef) {
-            fprintf(ef, "\n---- initParticleUI FAILED (async) ----\n");
-            fclose(ef);
-          }
-        }
-        // 窗口在主线程创建，销毁也回到主线程 (pump 见 failed 状态时处理)
-        s_partAsyncCtx = win;
-        s_partAsync.store(3);
-        return;
       }
-      s_partAsyncCtx = win;
-      s_partAsync.store(2);
-      dbgPrint("[fcc] 粒子系统异步GL就绪: %.0fms\n",
-               (platformGetTime() - t0) * 1000.0);
+      // 鱼群爆发置数(纯GPU) — 首帧update(dt)内
+      // uploadEmitterData按gpuBurstPending_调度本帧发射数, 出生采样/
+      // 水域rejection全部由cs_emit GPU单源执行; waitMask=wantWaterW:
+      // 水面mask数据未就绪(prebake超时)时逐帧保留pending, 就绪帧才
+      // 放行burst(必经水域采样=出生恒在水内)。64=图内全部, GPU侧
+      // min(emMax配额)截断。非鱼场景dt=1.0(GPU爆发发射路径)
+      if (particles::g_particleSystem && hasFishSlot)
+        particles::g_particleSystem->setGpuBurstPending(64, wantWaterW);
+      // 鱼缸FS发射器在FS系统(mode=5路由) — burst需双系统同设
+      // (主系统burst条件仍按Fish/行为域6判定, FS系统发射器存在才消费)
+      if (particles::g_particleSystemFS && hasFishSlot)
+        particles::g_particleSystemFS->setGpuBurstPending(64, wantWaterW);
+      // hit-rgn gate解除 — init链完成即恢复交互(拖图/区域更新)
+      setHitRgnDeferred(false);
+      invalidateHitRegionCache();     // gate期间漏设区域→下一帧补设
+      dbgPrint("[Z6c t=%6.0fms] part1完成 → 首帧渲染归主循环(收尾stage泵)\n", zms());
+      // 注入抑制解除/快照退役 — DX域无GL驱动懒编译账(全部init期
+      // D3DCompile完成), 直接在此收尾: 安装模式保持抑制(预览只需基础版,
+      // 注入换装冷编译占满GPU会让向导卡顿); 正常模式切回真实源码+标dirty
+      // (静默派发), watcher收组后台编译adopt换装。
+      if (selfinst::g_installerMode) {
+        isup.disarm();
+      } else {
+        int nReal = shaderMgr::serveLastGood(false);
+        if (nReal > 0) {
+          dbgPrint("[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
+                   zms(), nReal);
+          // 显式告知当前是旧版、新版后台编译换装中(快照收敛后 nReal=0
+          // 不再弹, 仅真改后首次启动一次)
+          g_viewer.showToast(std::to_string(nReal) +
+                                 _("个粒子shader已更新, 新版后台编译换装中"),
+                             4.0);
+        }
+        isup.release();
+      }
     }).detach();
   };
 
@@ -4408,106 +3381,43 @@ int main(int argc, char **argv) {
   auto pumpParticleAsync = [&]() {
     // 诊断: 每300帧输出粒子异步状态
     static int s_pumpDiagFrame = 0;
-    static double s_partWarmT0 = -1.0;   // stage1 warmup提交时刻
     s_pumpDiagFrame++;
     if (s_pumpDiagFrame % 300 == 0) {
       dbgPrint("[pumpDiag] frame=%d fno=%d async=%d initDone=%d stage=%d\n",
                s_pumpDiagFrame, g_frameNo, s_partAsync.load(), (int)s_particleInitDone, s_partFinishStage);
     }
-    // === worker模式 — 主线程零GL, 收尾/维护全走作业队列 ===
-    if (s_pwMode) {
-      // init 失败: 重置允许 kick 重试 (pwMode窗口由worker自建自毁,
-      // s_partAsyncCtx 恒为 null, 此处仅复位状态)
-      if (!s_particleInitDone && s_partAsync.load() == 3) {
-        if (s_partAsyncCtx) {
-          glfwDestroyWindow(s_partAsyncCtx);
-          s_partAsyncCtx = nullptr;
-        }
-        s_partAsync.store(0);
-        dbgPrint("[fcc] 粒子系统异步初始化失败, 已回收GL窗口\n");
-        return;
-      }
-      // 视频/GIF: 粒子暂停 (interop由视频路径的job关闭)
-      if (g_viewer.isVideo || g_viewer.isAnimatedGif)
-        return;
-      if (!s_particleInitDone || !glParticleCtx || !particles::g_particleUI)
-        return;
-      // (收尾链由worker在kick线程内自执行: part1(apply+prePhys JIT+physDeferred)
-      //  → 帧循环首帧(render JIT) → part2(physOnly JIT+ripple+s_pwReady+rgn gate off);
-      //  s_pwFinishPosted由worker置位, 此处不投递任何job)
-      // DX侧一次性收尾: ripples首帧预热 + 面板打开
-      if (s_pwReady.load() && !s_pwDxPostReady) {
-        s_pwDxPostReady = true;
-#ifdef FCC_USE_DX11
-        if (dx11ripples::shouldRun())
-          dx11ripples::warmUpForFirstFrame();
-#endif
-        if (s_partWantPanel.exchange(false) && particles::g_particleUI &&
-            !particles::g_particleUI->isUIVisible())
-          particles::g_particleUI->toggleUI();
-        dbgPrint("[fcc] Z6a: 粒子系统就绪(主线程DX收尾完成) fno=%d\n",
-                 g_frameNo);
-      }
-      return;   // 主线程零GL
-    }
-    // 后台 init 失败: 主线程销毁窗口 (创建线程=主线程), 允许 kick 重试
+    // init 失败: 复位状态允许 kick 重试
     if (!s_particleInitDone && s_partAsync.load() == 3) {
-      if (s_partAsyncCtx) {
-        glfwDestroyWindow(s_partAsyncCtx);
-        s_partAsyncCtx = nullptr;
-      }
       s_partAsync.store(0);
-      dbgPrint("[fcc] 粒子系统异步初始化失败, 已回收GL窗口\n");
+      dbgPrint("[fcc] 粒子系统异步初始化失败, 已回收\n");
       return;
     }
-    // 视频/GIF 播放时粒子 GL 与视频 NV-DX 抢同一 D3D 设备，约 2s 后 lock 失败或 0xC0000005。
+    // 视频/GIF: 粒子暂停
     if (g_viewer.isVideo || g_viewer.isAnimatedGif)
       return;
-    // 采纳后台 GL 上下文 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
-    if (!s_particleInitDone && s_partAsync.load() == 2) {
-      glParticleCtx = s_partAsyncCtx;
-      s_partAsyncCtx = nullptr;
-      s_particleInitDone = true;
-      // legacy模式无专用worker — init完成即视为首帧就绪
-      // (main线程pump天然逐帧驱动, 无JIT哑帧互踩窗口)
+    // 采纳init线程产出 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
+    if (s_partAsync.load() == 2) {
+      s_partAsync.store(0);
+      // init线程part1(apply等)经owner路由已在主线程落地; 主线程pump
+      // 逐帧驱动, 无JIT哑帧互踩窗口 — init完成即视为首帧就绪
       particles::setOwnerFirstFrameDone();
       s_partFinishStage = 1;
-      s_partAsync.store(0);
       dbgPrint("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");
       return;
     }
-    if (!s_particleInitDone || !glParticleCtx || !particles::g_particleUI)
+    if (!s_particleInitDone || !particles::g_particleUI)
       return;
     if (s_partFinishStage <= 0 || s_partFinishStage == 4)
-      return;   // 4=完成态; 1/2/3/35/36=分帧收尾步 (35=atlas上传 36=ripple+interop预热)
-    // (-37 gate在pump最前处理, 此处不可达)
-
-    {
-      // 接入后首个MakeCurrent计时(含在MakeContextCurrent内)
-      double _tMC = platformGetTime();
-      glfwMakeContextCurrent(glParticleCtx);
-      double _dtMC = platformGetTime() - _tMC;
-      static bool s_mcLogged = false;
-      if (!s_mcLogged) {
-        s_mcLogged = true;
-        dbgPrint("[fcc] stage1首帧MakeCurrent=%.1fms (从后台线程夺取ctx)\n",
-                 _dtMC * 1000.0);
-      } else if (_dtMC > 0.05) {
-        dbgPrint("[fcc] 收尾帧MakeCurrent-in=%.0fms fno=%d (已current则GLFW no-op)\n",
-                 _dtMC * 1000.0, g_frameNo);
-      }
-    }
+      return;   // 4=完成态; 1/3/35/36=分帧收尾步 (35=atlas上传 36=ripple)
     if (s_partFinishStage == 1) {
       double t0 = platformGetTime();
-      // 异步粒子初始化刚完成, particles::g_particleUI 是新建的, 此时还没有任何旧粒子或 emitter
-      // 必须应用 settings 才能让发射器创建并使 active_=true (否则渲染循环跳过整个粒子路径)
-      // 但首次应用不需要 killAll (粒子系统刚 init, SSBO 已经是全零/全空闲; 若设 pendingKillAll_
-      // 会让首两帧多花 30ms×2 做 CPU 分配+glBufferSubData 清零 96MB 数据)
+      // 兜底应用当前图粒子设置(init线程part1经owner路由已apply过一次,
+      // 此处幂等重放) — applySettingsList 内部已 setPendingKillAll=true;
+      // 首次应用时清掉它 (粒子系统刚 init, 缓冲已全零/全空闲, 无旧粒子可清)
       const std::string& curPath = g_overlay.currentImage;
       auto partIt = g_overlay.imageParticles.find(curPath);
       if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
         particles::g_particleUI->applySettingsList(partIt->second);
-        // applySettingsList 内部已 setPendingKillAll=true; 首次应用时清掉它 (无旧粒子可清)
         particles::g_particleUI->clearPendingKillAll();
         dbgPrint("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",
                  partIt->second.size(), (platformGetTime() - t0) * 1000.0);
@@ -4515,42 +3425,19 @@ int main(int argc, char **argv) {
         dbgPrint("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
                  (platformGetTime() - t0) * 1000.0);
       }
-      // legacy路径(auto-test/诊断模式)保留同步warmup —
-      // 驱动账per-thread由该线程冲刷点收取, 主线程无法免账;
-      // 正式场景由专用GL线程根治(见kick/pump的worker模式); 本处主线程付账
-      // ~2s仅在诊断模式可接受。
+      // warmup收phys deferred账(首dispatch; dx11Compile内容寻址缓存已热,
+      // 实际开销=ms级dispatch, GL版~2s驱动JIT账在DX域无对应物)
       if (particles::g_particleSystem) {
         setHitRgnDeferred(true);   // warmup锁GPU期间延迟SetWindowRgn(DWM同步卡)
         particles::g_particleSystem->warmupCompute();
+        // #2159: phys账收讫 — 恢复物理dispatch(Z6c置true后此前无清除点,
+        // 粒子永久静止不老化; DX warmupCompute为空实现仅编译预热)
+        particles::g_particleSystem->setPhysDeferred(false);
         setHitRgnDeferred(false);
         invalidateHitRegionCache();
       }
-      s_partFinishStage = 2;
-    } else if (s_partFinishStage == 2) {
-      double t0 = platformGetTime();
-      static bool s_fboFuncsInitAsync = false;
-      if (!s_fboFuncsInitAsync) {
-        initFBOFuncs();
-        s_fboFuncsInitAsync = true;
-      }
-      int pw = (std::max)(1, g_dx11.width > 0 ? g_dx11.width : fbW);
-      int ph = (std::max)(1, g_dx11.height > 0 ? g_dx11.height : fbH);
-      if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
-        dbgPrint("[fcc] 视频播放中跳过粒子 NV OpenDevice\n");
-      } else if (particleInteropOpen(s_particleInterop)) {
-        dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
-      }
-      if (s_particleInterop.available)
-        particleInteropEnsureSize(s_particleInterop, pw, ph);
-      if (!s_particleTex)
-        s_particleTex = dx11CreateColorTexture(pw, ph);
-      if (s_particleTex) {
-        s_particleTexW = pw;
-        s_particleTexH = ph;
-        s_particleTexIsStreaming = false;
-      }
-      dbgPrint("[fcc] 异步收尾: interop/RT %dx%d (%.1fms)\n", pw, ph,
-               (platformGetTime() - t0) * 1000.0);
+      if (particles::g_particleSystemFS)
+        particles::g_particleSystemFS->setPhysDeferred(false);  // FS系统同收
       s_partFinishStage = 3;
     } else if (s_partFinishStage == 3) {
       double t0 = platformGetTime();
@@ -4558,10 +3445,8 @@ int main(int argc, char **argv) {
           s_partWantWater.exchange(false) || hasWaterSurfaceCurves();
       if (wantWater)
         particles::g_particleUI->ensureWaterRippleParticle();
-#ifdef FCC_USE_DX11
       if (dx11ripples::shouldRun())
         dx11ripples::warmUpForFirstFrame();
-#endif
       if (s_partWantPanel.exchange(false) &&
           particles::g_particleUI && !particles::g_particleUI->isUIVisible())
         particles::g_particleUI->toggleUI();
@@ -4570,11 +3455,8 @@ int main(int argc, char **argv) {
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 35;
     } else if (s_partFinishStage == 35) {
-      // 分帧摊薄收尾重活: atlas全量上传(167slot 10.6MB+mipmap)、ripple惰性
-      // 创建、interop首次GL↔DX同步若并入首帧render会单帧冻结2.2s+
-      // ~1.2s驱动JIT渐进恢复。3.5a: atlas上传单独成帧; 3.5b: ripple预创建
-      // +interop空转预热。此后首帧render无大活。stage35/36期间 >=4 门控
-      // 跳过粒子渲染。
+      // 分帧摊薄收尾重活: atlas全量上传(167slot 10.6MB+mipmap)单独成帧;
+      // 此后首帧render无大活。stage35/36期间 >=4 门控跳过粒子渲染。
       double t0 = platformGetTime();
       if (particles::g_particleTextures)
         particles::g_particleTextures->flushPendingUploads();
@@ -4585,44 +3467,27 @@ int main(int argc, char **argv) {
       double t0 = platformGetTime();
       if (particles::g_particleSystem)
         particles::g_particleSystem->ensureRippleSim();   // 幂等(ready即return)
-      if (s_particleInterop.available) {
-        // interop GL↔DX 首次lock同步预热 (此后首帧render的lock无队列等待)
-        if (particleInteropBegin(s_particleInterop))
-          particleInteropEnd(s_particleInterop);
-      }
-      dbgPrint("[fcc] 异步收尾3.5b: ripple预创建+interop预热 (%.1fms)\n",
+      dbgPrint("[fcc] 异步收尾3.5b: ripple预创建 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 4;
       // 启动早期(异步init期间) lua 提交的注入会被 fccParticlesHotReloadImpl
       // (finishStage<4 早退) 与 reloadPrograms(!initialized_ 早退) 双重静默
       // 丢弃, 而 injectDirty 已被 shaderMgr 清除 → 注入永不生效。
-      // stage=4 时 GL 就绪, 主动补跑一次全组重建: reloadPrograms 重新
+      // stage=4 时就绪, 主动补跑一次全组重建: reloadPrograms 重新
       // getSource(拼接最新注入)后走内容寻址缓存 — 源码无变化 HIT 零成本,
       // 有新注入自动重编译, 幂等安全
       {
-          glfwMakeContextCurrent(glParticleCtx);
           dbgPrint("[particles] stage36注入补跑 (via=stage36泵)\n");
           if (particles::g_particleSystem)
               particles::g_particleSystem->reloadPrograms();
-          glfwMakeContextCurrent(nullptr);
       }
-    }
-
-    // 尾部释放ctx计时 — wglMakeCurrent(null)可能冲刷ctx待处理
-    // 队列(含stage1提交的phys dispatch specialization ~2s), >50ms打印定位
-    {
-      double _tMCOut = platformGetTime();
-      glfwMakeContextCurrent(nullptr);
-      double _dtMCOut = platformGetTime() - _tMCOut;
-      if (_dtMCOut > 0.05)
-        dbgPrint("[fcc] 收尾帧MakeCurrent-out=%.0fms fno=%d stage=%d\n",
-                 _dtMCOut * 1000.0, g_frameNo, s_partFinishStage);
     }
   };
 
+
   // ---- shader 热重载组注册 (res/shaders 运行期修改 → 自动重编) ----
   // pollHotReload 在主循环每帧调用 (内部节流500ms);
-  // 回调在主线程执行: DX11组直接重建; particles组先 MakeCurrent 再重建。
+  // 回调在主线程执行: DX11组直接重建; particles组主线程直跑reloadPrograms。
   {
     shaderMgr::init();
     shaderMgr::registerGroup("render", [](void*) {
@@ -6088,13 +4953,6 @@ int main(int argc, char **argv) {
       // 编辑器激活时: 暂停物理/粒子效果
       if (editor::isEditorActive() ||
           g_viewer.isVideo || g_viewer.isAnimatedGif) {
-        if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
-            s_particleInterop.dxDevice && glParticleCtx) {
-          // interop GL归owner线程(worker模式投递job)
-          particles::particleRunOnOwner(
-              [&] { particleInteropClose(s_particleInterop); });
-          dbgPrint("[视频] 已关闭粒子 NV OpenDevice（避免与视频抢同一 D3D 设备）\n");
-        }
         s_lastFrameTime = curTime;
         s_physicsAccumulator = 0;
         tPhysics = 0;
@@ -7055,8 +5913,10 @@ int main(int argc, char **argv) {
       if (contentReady && s_particleTex && !g_viewer.imageHidden) {
         float map8[8] = {};
         ID3D11ShaderResourceView* msrv = nullptr;
+        // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
+        // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
         dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                   true, s_particleUseInteropFlip, msrv, msrv ? map8 : nullptr);
+                                   true, true, msrv, msrv ? map8 : nullptr);
       }
       if (doRender) gpuprof::mark("ripple");
 
@@ -7065,8 +5925,8 @@ int main(int argc, char **argv) {
       // 累积颗粒化; 直接传SRV给shader在折射采样处按overlay矩形合成)
       // #9888 3D判定: t5=水下层(s_fishTex, MRT分层) — 只有3D位置在水面
       // 之下的粒子进入折射 (鱼群水下/雨滴入水); 水上粒子海洋后直绘。
-      // 鱼层强制PBO回读行序(row0=GL底) → partFlip=true (overlay_vs同语义,
-      // ps_ocean puv.y翻转); interop单附件FBO承载不了MRT, 无flip=false分支。
+      // DX域鱼层=RT SRV直通(顶行在前, 附录A#0) → partFlip=false
+      // (ps_ocean按GL底行数据flip; DX直通无需翻转)。
       // FCC_OCEAN_NO_PART=1: 诊断开关 — 禁用t5粒子注入定位水下合成问题
       if (dx11ocean::shouldRun()) {
         static int s_noPart = -1;
@@ -7077,7 +5937,7 @@ int main(int argc, char **argv) {
         }
         dx11ocean::setParticleOverlay(
             (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr,
-            true, partOX, partOY, partOW, partOH);
+            false, partOX, partOY, partOW, partOH);
       }
 
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
@@ -7107,7 +5967,7 @@ int main(int argc, char **argv) {
                             (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * scY2),
                             cosf(rotRad), sinf(rotRad) };
             dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                        true, s_particleUseInteropFlip, wmask, mapRow8);
+                                        true, true, wmask, mapRow8);
           }
         }
       }
@@ -7367,31 +6227,25 @@ int main(int argc, char **argv) {
       if (doRender) gpuprof::mark("swayorn");
       tMesh = platformGetTime() - t3DStart;
 
-      // 粒子系统渲染 (异步收尾完成前不碰 GL/DX, 避免出图后卡顿)
+      // 粒子系统渲染 (异步收尾完成前不碰粒子D3D, 避免出图后卡顿)
       g_curStageStr = "particle";
       double _tPartStart = platformGetTime();
       // (s_overlayX/Y/W/H 已提升至涟漪后合成点之前 — #9657 粒子合成前移海洋下)
-      // 优先: WGL_NV_DX_interop2 零拷贝 (GL直接写DX共享纹理) → 可达接近无粒子帧率
-      // 回退: FBO→PBO→CPU→streaming DX纹理 (旧路径, ~120fps上限)
-      // (PBO缓冲s_pwPx/interop翻转s_particleUseInteropFlip在
-      //  基础设施区, worker/legacy两路共用)
-      // 特效级别=无 — 粒子渲染全跳过; 但需在GL ctx内执行一次 killAll
+      // F#2173 DX域: 帧核心=主线程g_dx11直跑, RT产出SRV直通合成(附录A#0,
+      // 零回读零interop)
+      // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
       // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
-      if (aq::effectsDisabled() && s_particleInitDone && glParticleCtx &&
+      if (aq::effectsDisabled() && s_particleInitDone &&
           particles::g_particleSystem && s_particleTex &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
-        // killAllParticles含GL → 归owner线程 ([&]捕获main域static, 生存期=进程)
-        particles::particleRunOnOwner([&] {
-          particles::g_particleSystem->killAllParticles();
-          if (particles::g_particleSystemFS)   // FS粒子一并清场
-            particles::g_particleSystemFS->killAllParticles();
-        });
-        if (s_particleTex && s_particleTex != s_particleInterop.dxTexId)
-          dx11DestroyTexture(s_particleTex);
+        // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
+        particles::g_particleSystem->killAllParticles();
+        if (particles::g_particleSystemFS)   // FS粒子一并清场
+          particles::g_particleSystemFS->killAllParticles();
+        dx11DestroyTexture(s_particleTex);
         s_particleTex = 0;
         s_particleTexW = 0;
         s_particleTexH = 0;
-        s_pwPxSize = 0;   // (buffer容量保留, 复位标记)
         if (s_fishTex) {                  // 水下层一并清理 (#9888)
           dx11DestroyTexture(s_fishTex);
           s_fishTex = 0;
@@ -7404,17 +6258,6 @@ int main(int argc, char **argv) {
         }
         dx11FsOverlayClearPresent();          // 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();               // overlay隐藏
-      }
-      static bool s_nvClosedForVideo = false;
-      if (!(g_viewer.isVideo || g_viewer.isAnimatedGif) && s_nvClosedForVideo) {
-        s_nvClosedForVideo = false;
-        if (glParticleCtx && s_particleInitDone) {
-          // interop GL归owner线程
-          particles::particleRunOnOwner(
-              [&] { particleInteropOpen(s_particleInterop); });
-        }
-      } else if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
-        s_nvClosedForVideo = true;
       }
       // ===== FCC_FISHSCENE 真实场景注入钩子 =====
       // 离线基准(GL侧仅~2.3ms@4K)无法复现"鱼/鱼群致3000+fps暴降"类问题
@@ -7525,9 +6368,7 @@ int main(int argc, char **argv) {
         }
         // 漂移诊断: 每300帧输出鱼群质心/平均
         // 速度/散布 — 质心持续单向移动=整体漂移; FCC_FISHDRIFT=1独立门控
-        // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置);
-        // 注意: 主线程此点GL ctx未绑定, 无ctx的glBindBuffer/GetBufferSubData
-        // =静默no-op→buf全零nF=0, 必须显式MakeContextCurrent
+        // (不注入场景 → 配合用户图+.fcc_cache自动加载=复现真实用户配置)
         static int s_fdMode = -2;   // -2=env未读, 0=off, 1=on
         if (s_fdMode == -2) {
           s_fdMode = 0;
@@ -7537,11 +6378,9 @@ int main(int argc, char **argv) {
         static double s_fdT0 = -1.0;
         if (s_fdMode > 0 && contentReady && s_particleInitDone &&
             s_partFinishStage >= 4 && particles::g_particleSystem &&
-            glParticleCtx && (s_fsFrame % 300) == 0) {
-          glfwMakeContextCurrent(glParticleCtx);
+            (s_fsFrame % 300) == 0) {
           std::vector<float> fs;
           int nF = particles::g_particleSystem->readFishStates(fs, 512);
-          glfwMakeContextCurrent(nullptr);
           if (nF > 0) {
             if (s_fdT0 < 0) s_fdT0 = platformGetTime();
             double cx=0, cy=0, cz=0, mvx=0, mvy=0, mvz=0;
@@ -7572,9 +6411,8 @@ int main(int argc, char **argv) {
         }
         if (s_fszMode > 0 && s_fsFrame < 30000 && contentReady &&
             s_particleInitDone && s_partFinishStage >= 4 &&
-            particles::g_particleSystem && glParticleCtx &&
+            particles::g_particleSystem &&
             (s_fsFrame % 30) == 0 && s_fsFrame > 0) {
-          glfwMakeContextCurrent(glParticleCtx);
           std::vector<float> ds;
           int nFish = particles::g_particleSystem->dumpFishDiagnostics(ds);
           // FS第二系统(mode5扩展FS发射器)同dump — FS粒子诊断
@@ -7582,9 +6420,6 @@ int main(int argc, char **argv) {
           int nFishF = 0;
           if (particles::g_particleSystemFS) {
             nFishF = particles::g_particleSystemFS->dumpFishDiagnostics(dsF);
-            glfwMakeContextCurrent(nullptr);
-          } else {
-            glfwMakeContextCurrent(nullptr);
           }
           FILE* df = fopen("fishsize_diag.txt", "a");
           if (df) {
@@ -7598,27 +6433,21 @@ int main(int argc, char **argv) {
         }
         s_fsFrame++;
       }
-      // gate松弛 — pwMode下isActive即可入(s_pwReady要等part2的2.2s
-      // phys账), 使首帧post发生在worker part1完成后即刻被消费(正确scope尺寸
-      // +场景快照路径), 鱼与出图同屏; legacy仍等stage>=4(时序稳定)
-      // ★早期post: pwMode下dimsLoaded即可入(无需contentReady) — 帧参数只
-      // 需图像尺寸算ImageArea RT, 不需图像内容; worker哑帧等精确RT尺寸,
-      // 早post避免哑帧退回4K屏幕尺寸(33MB回读+宽高比错位)
+      // gate: 收尾完成(stage>=4)后粒子帧驱动开跑 — 主线程直跑直消费,
+      // 首帧即正确scope尺寸+场景路径, 鱼与出图同屏
       // (扩展FS发射器): 门控须含 hasFsEmitters() — 脚本/RPC 注册的 FS 发射器
-      // 面板未开时 isActive()=false, 若只按isActive门控主循环不投递粒子帧
+      // 面板未开时 isActive()=false, 若只按isActive门控主循环不跑粒子帧
       // → FS pass 永不执行(右键菜单开关扩展FS层不依赖粒子面板)。
       // (主系统RPC发射器): hasMainEmitters() 同理 — lua扩展在主系统直加的
-      // 发射器/emitter须触发粒子帧投递, 否则主系统pass死区(update不跑)。
+      // 发射器/emitter须触发粒子帧, 否则主系统pass死区(update不跑)。
       const bool extEmitterGate =
           particles::g_particleUI &&
           (particles::g_particleUI->hasFsEmitters() ||
            particles::g_particleUI->hasMainEmitters());
-      if ((contentReady || (s_pwMode && g_viewer.dimsLoaded)) &&
+      if (contentReady &&
           s_particleInitDone &&
-          (particlesReadyFlag() ||
-           (s_pwMode && particles::g_particleUI &&
-            (particles::g_particleUI->isActive() || extEmitterGate))) &&
-          particles::g_particleUI && glParticleCtx &&
+          particlesReadyFlag() &&
+          particles::g_particleUI &&
           (particles::g_particleUI->isActive() || extEmitterGate) &&
           !aq::effectsDisabled() &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
@@ -7765,9 +6594,8 @@ int main(int argc, char **argv) {
         const double kParticleInterval = 1.0 / 60.0;
         // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
         // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
-        // 高帧率下每渲染帧都post → worker单槽s_pwFrame被覆盖, 已扣预算的
-        // dt丢失 → 模拟时间∝worker吞吐/主循环帧率(222fps下env.time比率仅
-        // 0.228, 鱼速帧率强相关)。FS纹理存在后同样回落60Hz节流。
+        // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
+        // 同样回落60Hz节流。
         bool runParticleFrame = (s_particleBudget >= kParticleInterval) ||
                                 (!s_particleTex && !s_fsParticleTex);
 
@@ -7782,107 +6610,49 @@ int main(int argc, char **argv) {
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = (float)kParticleInterval;
         s_particleBudget = 0;
 
-        if (s_pwMode) {
-          // ===== 主线程零GL — 先消费worker产出, 再投递本帧 =====
-          // 纪律: 严格"先消费后投递" — worker仅在post后活跃, 主线程消费期间
-          // worker空闲, s_particleInterop.dxTexId/s_pwPx无并发访问。
-          {
-            bool hasNew = false;
-            PwResult r;
-            {
-              std::lock_guard<std::mutex> lk(s_pwMtx);
-              // #9882 根修(风主: 关vsync不限帧率时粒子系统非常卡顿): 旧版在
-              // 锁内无条件推进 s_pwConsumedSeq 后才判 doRender — 落在跳帧迭代
-              // (mode2渲染门控下约半数迭代 doRender=false)的 worker 结果被静默
-              // 丢弃且永不补消费 = ~50% 粒子帧丢失(60Hz→随机20-30Hz纹理更新)
-              // = 严重卡顿; vsync/上限模式 doRender 恒true零影响。
-              // 现: doRender=false 的迭代不取结果(单槽保留), 下个渲染帧消费
-              // 最新 — 落实"#9656 跳帧时不消费留单槽"的原设计意图。
-              if (doRender && s_pwResultSeq != s_pwConsumedSeq) {
-                r = s_pwResult;
-                s_pwConsumedSeq = s_pwResultSeq;
-                hasNew = true;
+        // ===== 主线程直跑DX帧核心+立即消费(规范§5; D3D11 dispatch间
+        // 隐式排序, 与本帧后续海洋/合成pass天然顺序一致) =====
+        // 场景同步快照 (music display override像素桥; 同线程读快照路径
+        // 与直读等价, 保留与GL链一致的覆盖切换语义)
+        {
+          particles::ParticleUI::SceneSnap snap;
+          snap.valid = true;
+          snap.source = g_viewer.currentSource;
+          snap.dimsLoaded = g_viewer.dimsLoaded;
+          if (plugins().isDisplayOverridden()) {
+            snap.ovActive = true;
+            snap.ovVer = plugins().displayOverrideVersion();
+            int ow = 0, oh = 0;
+            const uint8_t* op = plugins().displayOverridePixels(&ow, &oh);
+            if (op && ow > 0 && oh > 0) {
+              static uint64_t s_snapOvVer = 0;
+              static std::shared_ptr<std::vector<uint8_t>> s_snapOvPx;
+              if (snap.ovVer != s_snapOvVer || !s_snapOvPx) {
+                s_snapOvPx = std::make_shared<std::vector<uint8_t>>(
+                    op, op + (size_t)ow * oh * 4);
+                s_snapOvVer = snap.ovVer;
               }
-            }
-            if (hasNew) {
-              s_pwStatConsumed++;   // #9882 节律诊断
-              consumeParticleGLResult(r);
-            }
-          }
-          // 场景同步快照 (currentSource字符串/plugins override 不能跨线程直读;
-          // g_pixelCache自带g_pixelMutex可worker内安全访问)
-          {
-            particles::ParticleUI::SceneSnap snap;
-            snap.valid = true;
-            snap.source = g_viewer.currentSource;
-            snap.dimsLoaded = g_viewer.dimsLoaded;
-            if (plugins().isDisplayOverridden()) {
-              snap.ovActive = true;
-              snap.ovVer = plugins().displayOverrideVersion();
-              int ow = 0, oh = 0;
-              const uint8_t* op = plugins().displayOverridePixels(&ow, &oh);
-              if (op && ow > 0 && oh > 0) {
-                static uint64_t s_snapOvVer = 0;
-                static std::shared_ptr<std::vector<uint8_t>> s_snapOvPx;
-                if (snap.ovVer != s_snapOvVer || !s_snapOvPx) {
-                  s_snapOvPx = std::make_shared<std::vector<uint8_t>>(
-                      op, op + (size_t)ow * oh * 4);
-                  s_snapOvVer = snap.ovVer;
-                }
-                snap.ovPx = s_snapOvPx;
-                snap.ovW = ow;
-                snap.ovH = oh;
-              }
-            }
-            particles::g_particleUI->setSceneSnap(snap);
-          }
-          bool pwPostDeferred = false;
-          {
-            std::lock_guard<std::mutex> lk(s_pwMtx);
-            // dt合并守恒 — worker未消费上一帧(单槽仍valid)时新dt累加
-            // 进待处理帧而非覆盖: 覆盖=已扣预算(s_particleBudget清零)的dt凭空
-            // 蒸发 → 模拟时间变慢且∝worker吞吐/post率。上限0.25s与上方stall
-            // 恢复语义一致(极慢worker下一次大步进, 有界不爆)。
-            // #9882 单飞行帧纪律: 上一结果未被消费(跳帧期)时不投递新帧 —
-            // 否则 worker 立即开写 s_pwPx/s_fsPwPx, 与主线程稍后消费旧结果的
-            // 读取并发(撕裂帧); dt退还budget守恒, 渲染帧到来即投递, 模拟时间
-            // 零损失(粒子纹理更新率自适应=渲染帧率封顶, 显示看不到的不白算)。
-            if (s_pwResultSeq != s_pwConsumedSeq) {
-              pwPostDeferred = true;
-            } else {
-              if (s_pwFrameValid)
-                s_pwFrame.dt = (std::min)(s_pwFrame.dt + particleDt, 0.25f);
-              else
-                s_pwFrame.dt = particleDt;
-              s_pwFrame.w = particleW;
-              s_pwFrame.h = particleH;
-              s_pwFrameValid = true;
+              snap.ovPx = s_snapOvPx;
+              snap.ovW = ow;
+              snap.ovH = oh;
             }
           }
-          if (pwPostDeferred) {
-            s_pwStatDeferred++;   // #9882 节律诊断
-            s_particleBudget = particleDt;   // dt退还(budget仅主线程读写, 锁外安全)
-          } else {
-            static bool s_z6FirstPost = false;
-            if (!s_z6FirstPost) {
-              s_z6FirstPost = true;
-              dbgPrint("[Z6c t=%6.0fms] 主循环首帧post %dx%d\n",
-                       (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
-                       particleH);
-            }
-            s_pwCv.notify_all();
+          particles::g_particleUI->setSceneSnap(snap);
+        }
+        if (doRender) {
+          static bool s_z6FirstPost = false;
+          if (!s_z6FirstPost) {
+            s_z6FirstPost = true;
+            dbgPrint("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
+                     (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
+                     particleH);
           }
+          PwResult r = runParticleFrameDX(particleW, particleH, particleDt);
+          consumeParticleFrameDX(r);
         } else {
-          // ===== legacy(auto-test/诊断): 主线程直跑GL核心+立即消费 =====
-          if (doRender) {
-            PwResult r = runParticleGLCore(particleW, particleH, particleDt);
-            consumeParticleGLResult(r);
-          } else {
-            // #9882: 跳帧迭代未跑GL核心 — dt退还budget守恒(mode2下模拟
-            // 时间不随渲染门控丢帧而变慢)
-            s_particleBudget = particleDt;
-          }
-          glfwMakeContextCurrent(nullptr);
+          // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
+          // 时间不随渲染门控丢帧而变慢)
+          s_particleBudget = particleDt;
         }
         } // runParticleFrame — 跳过的帧复用上一张粒子纹理叠加
       } // particles active
@@ -7903,8 +6673,7 @@ int main(int argc, char **argv) {
       if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
           !particles::g_particleUI->hasFsEmitters() &&
           !particles::g_particleUI->hasMainEmitters() && s_particleTex) {
-        if (s_particleTex != s_particleInterop.dxTexId)
-          dx11DestroyTexture(s_particleTex);
+        dx11DestroyTexture(s_particleTex);   // external条目=只摘登记
         s_particleTex = 0;
         s_particleTexW = 0; s_particleTexH = 0;
         if (s_fishTex) {                  // 水下层一并清理 (#9888)
@@ -7917,7 +6686,7 @@ int main(int argc, char **argv) {
       // 粒子纹理叠加已前移至涟漪后/海洋前 (#9657 鱼群水下: 海洋折射底部
       // 含粒子overlay; 旧位置=海洋之上会让鱼群"飘在海面上")
       // 全屏粒子不进主swapchain合成 — DComp合成交换链overlay呈现
-      // (见consumeParticleGLResult内dx11FsOverlayPresent)
+      // (见consumeParticleFrameDX内dx11FsOverlayPresent)
 
       double _tAfterPart = platformGetTime();
       if (doRender) gpuprof::mark("part");
@@ -7941,15 +6710,9 @@ int main(int argc, char **argv) {
           if (ms > s_pdMax) s_pdMax = ms;
           if (ms > 4.0) s_pdSpikes++;
           if (curTime - s_pdStamp >= 1.0) {
-            // #9882 节律: produced=worker产出帧数(其GL核心节拍) /
-            // consumed=实际上传DX纹理的帧数(修复后≈produced, 修复前mode2
-            // 约半数落空) / deferred=结果未消费而延迟投递次数
-            printf("[partPerf] avg=%.2fms max=%.2fms spikes4ms=%d/%d frames "
-                   "pwCadence produced=%d consumed=%d deferred=%d\n",
-                   s_pdSum / std::max(s_pdN, 1), s_pdMax, s_pdSpikes, s_pdN,
-                   s_pwStatProduced.exchange(0),
-                   s_pwStatConsumed.exchange(0),
-                   s_pwStatDeferred.exchange(0));
+            // F#2173 DX域: 帧直跑直消费无邮箱节律, 仅part耗时统计
+            printf("[partPerf] avg=%.2fms max=%.2fms spikes4ms=%d/%d frames\n",
+                   s_pdSum / std::max(s_pdN, 1), s_pdMax, s_pdSpikes, s_pdN);
             fflush(stdout);
             s_pdSum = 0; s_pdN = 0; s_pdMax = 0; s_pdSpikes = 0;
             s_pdStamp = curTime;

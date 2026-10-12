@@ -1,0 +1,2084 @@
+// ============================================================================
+// particle_system_dx11_render.cpp — ParticleSystem DX11渲染管线 (FCC_USE_DX11,
+// 子任务E #2171)。GL参考= src/particle/particle_system_opengl.cpp:
+//   render() 5221-5970 / 全屏雨 4619-4787 / 水波sim 4789-5212 /
+//   FXAA 5982-6128 / 诊断回读 6130-6508 / 热重载渲染域。
+//
+// 语义铁律: pass顺序/混合态/深度态/实例数/均匀量与GL逐行对应, 注释保留
+// (GL措辞按规范§4修正)。计算侧(compact/sort/分类计数回读)已在
+// particle_system_dx11.cpp 的 update() 内完成 — render()只做draw部分。
+//
+// 关键裁定(附录A + bindings.h「§编译flag裁定」):
+//   #2 绕向: FrontCCW=FALSE + CULL_NONE(粒子全双面, glDisable(GL_CULL_FACE))
+//   #11 粒子VS直写NDC z: HLSL o.pos.z=depthNDC(窗口深度与GL逐位一致)
+//   #12 cs_physics/fs_particle/fs_particle_mesh 必须 SKIP_OPTIMIZATION(0x4)
+//       编译(dx11CompileShaderEx, flags混入缓存hash)
+//   - bb quad: GL TRIANGLE_FAN 4顶点 → DX TRIANGLESTRIP(全部FAN-pass四边形
+//     均为平行四边形(rot线性变换off), 仿射varying→逐像素等价; CULL_NONE下
+//     绕向无关)
+//   - 粒子RT=自持透明overlay(D规范§5): 帧首清全透(0,0,0,0)+清深1.0 —
+//     GL render只清深(GL颜色缓冲含场景), DX RT只含粒子须清颜色,
+//     合成语义等价(GL同FBO叠画 vs DX分层合成)。
+//   - 纹理桥: GL句柄(uint32)在DX域不可用 — F经 setAtlasSrvDX/
+//     setCollisionSrvDX/setPerlinNormalSrvDX 挂SRV到GPUResources桥接位,
+//     render()的textureAtlas参数仅为接口兼容被忽略。
+// ============================================================================
+#include "particle_system.h"
+
+#ifdef FCC_USE_DX11
+
+#include "particle_textures.h"   // TEX_DYN_BASE(动态域槽位起点)
+#include "particle_registry.h"   // behaviorOf/meshDepthModeOf/variantDomainCount/version
+#include "shader_manager.h"      // shaderMgr::getSourceCopy(rel,"particles",out)
+#include "log.h"
+#include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <chrono>
+#include <vector>
+#include <string>
+#include <algorithm>
+
+namespace particles {
+
+namespace {
+// ============================================================================
+// 本地小工具 — 与 particle_system_dx11.cpp 匿名ns同源(匿名ns跨TU不可见,
+// 此处为逐行同源副本; 修改须双侧同步)
+// ============================================================================
+constexpr int PARTICLE_FLOATS = kParticleSlotFloats;  // 32f/粒子
+
+// FNV-1a 内容签名(与 dx11CompileShader 磁盘缓存内容寻址同哲学)
+static uint64_t fnv1aLocal(const char* s, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 1099511628211ull; }
+    return h;
+}
+// cbuffer上传(DYNAMIC+MAP_DISCARD)
+static void uploadCb(ID3D11Buffer* cb, const void* data, size_t bytes) {
+    if (!cb || !g_dx11.context) return;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(g_dx11.context->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, data, bytes);
+        g_dx11.context->Unmap(cb, 0);
+    }
+}
+// DEFAULT堆buffer局部写入(GL glBufferSubData等价)
+static void updSub(ID3D11Buffer* buf, UINT offBytes, const void* data, size_t bytes) {
+    if (!buf || !g_dx11.context || bytes == 0) return;
+    D3D11_BOX box;
+    box.left = offBytes; box.right = offBytes + (UINT)bytes;
+    box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+    g_dx11.context->UpdateSubresource(buf, 0, &box, data, (UINT)bytes, 0);
+}
+// staging读回: CopySubresourceRegion→Map(阻塞) — GL GetBufferSubData同步点等价
+static bool readRangeDX(ID3D11Buffer* scratch, ID3D11Buffer* src,
+                        UINT srcOff, void* out, size_t bytes) {
+    if (!scratch || !src || !g_dx11.context || bytes == 0) return false;
+    D3D11_BOX box;
+    box.left = srcOff; box.right = srcOff + (UINT)bytes;
+    box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+    g_dx11.context->CopySubresourceRegion(scratch, 0, 0, 0, 0, src, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(scratch, 0, D3D11_MAP_READ, 0, &m))) return false;
+    memcpy(out, m.pData, bytes);
+    g_dx11.context->Unmap(scratch, 0);
+    return true;
+}
+// DYNAMIC cbuffer创建(ByteWidth向上取整到16B倍数)
+static ID3D11Buffer* createCb(size_t bytes) {
+    D3D11_BUFFER_DESC d = {};
+    d.Usage = D3D11_USAGE_DYNAMIC;
+    d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    d.ByteWidth = (UINT)((bytes + 15) & ~(size_t)15);
+    ID3D11Buffer* b = nullptr;
+    if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &b))) return nullptr;
+    return b;
+}
+// 火焰风感度(首Fire emitter的windFactorOverride, 默认0.2, clamp01)
+// — 与dx11.cpp匿名ns同源副本(那边被update消费, 这边被bb pass消费)
+static float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
+    float wf = 0.2f;
+    for (const auto& em : emitters) {
+        if (em.type != (int)ParticleType::Fire) continue;
+        if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
+        break;
+    }
+    return std::clamp(wf, 0.0f, 1.0f);
+}
+// hlsl源获取(锁内拷贝, 与热重载无指针竞争)
+static bool psrcCopy(const char* relPath, std::string& out) {
+    return shaderMgr::getSourceCopy(relPath, "particles", out);
+}
+// ---- per-type uniform公共表(uTexBase/uBehaviorAlias/uTypeVariantCount/
+//      uTypeDepthMode; GL uploadTypeUniforms的render域部分 — 版本缓存失效) ----
+struct TypeTablesE {
+    int texBase[kMaxParticleTypes];
+    unsigned int behaviorAlias[kMaxParticleTypes];
+    int variantCount[kMaxParticleTypes];
+    int depthMode[kMaxParticleTypes];
+};
+static void fillTypeTablesE(TypeTablesE& t) {
+    static uint32_t s_ver = 0xFFFFFFFFu;
+    static TypeTablesE s_cache;
+    uint32_t v = ParticleRegistry::instance().version();
+    if (s_ver != v) {
+        s_ver = v;
+        auto& reg = ParticleRegistry::instance();
+        for (int i = 0; i < kMaxParticleTypes; i++) {
+            s_cache.texBase[i] = particleTypeTexBase(i);
+            s_cache.behaviorAlias[i] = (unsigned int)reg.behaviorOf(i);
+            s_cache.variantCount[i] = reg.variantDomainCount(i);
+            s_cache.depthMode[i] = reg.meshDepthModeOf(i);
+        }
+    }
+    t = s_cache;
+}
+// ---- 渲染域VS/PS编译(源经getSourceCopy; flags=bindings.h「§编译flag裁定」) ----
+static bool compileVSFrom(const char* relPath, ID3D11VertexShader** out) {
+    std::string src;
+    if (!psrcCopy(relPath, src)) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(src.c_str(), "VSMain", "vs_5_0",
+                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+        return false;
+    HRESULT hr = g_dx11.device
+        ? g_dx11.device->CreateVertexShader(blob->GetBufferPointer(),
+                                            blob->GetBufferSize(), nullptr, out)
+        : E_FAIL;
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
+static bool compilePSFrom(const char* relPath, ID3D11PixelShader** out) {
+    std::string src;
+    if (!psrcCopy(relPath, src)) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(src.c_str(), "PSMain", "ps_5_0",
+                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+        return false;
+    HRESULT hr = g_dx11.device
+        ? g_dx11.device->CreatePixelShader(blob->GetBufferPointer(),
+                                           blob->GetBufferSize(), nullptr, out)
+        : E_FAIL;
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
+// 渲染域选择(ensureRenderProgramsDX)
+constexpr int kDomAll = 0, kDomRender = 1, kDomMesh = 2, kDomRain = 3;
+// 渲染域SRV解绑(帧尾: 防下帧CS UAV同资源hazard — SRV残留绑定与UAV互斥)
+static void unbindRenderSrvsDX(ID3D11DeviceContext* ctx) {
+    static ID3D11ShaderResourceView* nulls[17] = {};
+    if (!ctx) return;
+    ctx->VSSetShaderResources(0, 16, nulls);      // t0..t15 (缓冲)
+    ctx->VSSetShaderResources(32, 17, nulls);     // t32..t48 (纹理+水波读)
+    ctx->PSSetShaderResources(0, 16, nulls);
+    ctx->PSSetShaderResources(32, 17, nulls);
+}
+
+// ============================================================================
+// FXAA内嵌HLSL(GL 5982-6028 kFxaaVS/kFxaaFS/kFxaaCopyFS逐行翻译;
+// 内嵌非磁盘文件, flags=0默认全优化 — bindings.h「§编译flag裁定」)
+// ============================================================================
+static const char kFxaaVS[] = R"(// GL kFxaaVS: 属性化无关全屏大三角, 3顶点(0,0)(2,0)(0,2), 屏内uv∈[0,1]
+struct VsOut { float4 pos : SV_Position; float2 vUV : TEXCOORD0; };
+VsOut VSMain(uint vid : SV_VertexID) {
+    VsOut o;
+    float2 p = float2((float)((vid << 1) & 2), (float)(vid & 2));
+    o.vUV = p;
+    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    return o;
+}
+)";
+static const char kFxaaPS[] = R"(// FXAA 3.11 console定向边滤波(预乘RGBA整vec4滤波, 平坦区直通)
+Texture2D uTex : register(t0);
+SamplerState s0 : register(s0);
+cbuffer FxaaParams : register(b1) { float2 uInvSize; float2 _pad0; };
+float fxLuma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
+    // 附录A#0裁定: GL直通语义vUV(p)在D3D坐标系下垂直翻转 → 采样坐标局部修正
+    vUV = float2(vUV.x, 1.0 - vUV.y);
+    float4 cM = uTex.Sample(s0, vUV);
+    float3 rgbNW = uTex.Sample(s0, vUV + float2(-1.0, -1.0) * uInvSize).rgb;
+    float3 rgbNE = uTex.Sample(s0, vUV + float2( 1.0, -1.0) * uInvSize).rgb;
+    float3 rgbSW = uTex.Sample(s0, vUV + float2(-1.0,  1.0) * uInvSize).rgb;
+    float3 rgbSE = uTex.Sample(s0, vUV + float2( 1.0,  1.0) * uInvSize).rgb;
+    float lNW = fxLuma(rgbNW), lNE = fxLuma(rgbNE);
+    float lSW = fxLuma(rgbSW), lSE = fxLuma(rgbSE);
+    float lM  = fxLuma(cM.rgb);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    // 平坦区直通(保alpha/颜色精确零损耗)
+    if (lMax - lMin < max(0.0625 * lMax, 1.0 / 384.0)) return cM;
+    float2 dir = float2(-((lNW + lNE) - (lSW + lSE)),
+                         ((lNW + lSW) - (lNE + lSE)));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, float2(-8.0, -8.0), float2(8.0, 8.0)) * uInvSize;
+    float4 rgbA = 0.5 * (uTex.Sample(s0, vUV + dir * (1.0 / 3.0 - 0.5))
+                       + uTex.Sample(s0, vUV + dir * (2.0 / 3.0 - 0.5)));
+    float4 rgbB = rgbA * 0.5 + 0.25 * (uTex.Sample(s0, vUV + dir * -0.5)
+                                     + uTex.Sample(s0, vUV + dir *  0.5));
+    float lB = fxLuma(rgbB.rgb);
+    return (lB < lMin || lB > lMax) ? rgbA : rgbB;
+}
+)";
+static const char kFxaaCopyPS[] = R"(// scratch→原RT拷回
+Texture2D uTex : register(t0);
+SamplerState s0 : register(s0);
+float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
+    // 附录A#0裁定: 全屏blit类内嵌VS(GL直通语义)在D3D坐标系下垂直翻转
+    // → 采样坐标局部修正(与kFxaaPS同源修正; 两pass修正一致=往返还原,
+    //   FXAA滤波核上下对称, 数学上与GL逐像素一致)
+    vUV = float2(vUV.x, 1.0 - vUV.y);
+    return uTex.Sample(s0, vUV);
+}
+)";
+// F4 赋值辅助(避免聚合初始化的版本差异)
+static dxb::F4 mkF4(float x, float y, float z, float w) {
+    dxb::F4 v; v.x = x; v.y = y; v.z = z; v.w = w;
+    return v;
+}
+} // namespace
+
+// ----------------------------------------------------------------------------
+// dxb::compileFlagsFor — 编译flag裁定单一实现(bindings.h「§编译flag裁定」;
+// dx11.cpp的CS编译路径与本文件渲染域编译路径共同消费)
+// ----------------------------------------------------------------------------
+namespace dxb {
+uint32_t compileFlagsFor(const char* hlslRelPath) {
+    if (!hlslRelPath) return 0;
+    // d3dcompiler_47 优化器内部bug/非确定性栈溢出的三个shader必须跳过优化
+    if (strcmp(hlslRelPath, "hlsl/particle/cs_physics.hlsl") == 0 ||
+        strcmp(hlslRelPath, "hlsl/particle/fs_particle.hlsl") == 0 ||
+        strcmp(hlslRelPath, "hlsl/particle/fs_particle_mesh.hlsl") == 0)
+        return 0x4;   // D3DCOMPILE_SKIP_OPTIMIZATION
+    return 0;         // 其余全部默认(全优化)
+}
+} // namespace dxb
+
+// ============================================================================
+// GPUResources E域渲染资源生命周期
+// ============================================================================
+void ParticleSystem::GPUResources::releaseRenderState() {
+    // 渲染域VS/PS(热重载/懒编译产物)
+    SAFE_RELEASE(renderVS);   SAFE_RELEASE(renderPS);
+    SAFE_RELEASE(meshVS);     SAFE_RELEASE(meshPS);
+    SAFE_RELEASE(rainVS);     SAFE_RELEASE(rainPS);
+    SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
+    SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
+    SAFE_RELEASE(rippleRenderVS); SAFE_RELEASE(rippleRenderPS);
+    // 渲染域cbuffer
+    SAFE_RELEASE(cbBbVS); SAFE_RELEASE(cbBbFS);
+    SAFE_RELEASE(cbMeshVS); SAFE_RELEASE(cbMeshFS);
+    SAFE_RELEASE(cbRain);
+    SAFE_RELEASE(cbRippleDrop); SAFE_RELEASE(cbRippleUpdate);
+    SAFE_RELEASE(cbRippleRender); SAFE_RELEASE(cbFxaa);
+    // 固定功能状态对象
+    SAFE_RELEASE(rsCullNone);
+    SAFE_RELEASE(bsOverPremult); SAFE_RELEASE(bsAdditive); SAFE_RELEASE(bsNone);
+    SAFE_RELEASE(dsTestLequalNoWrite); SAFE_RELEASE(dsTestLequalWrite);
+    SAFE_RELEASE(dsTestOffNoWrite); SAFE_RELEASE(dsTestOffWrite);
+    // FXAA
+    SAFE_RELEASE(fxaaVS); SAFE_RELEASE(fxaaPS); SAFE_RELEASE(fxaaCopyPS);
+    SAFE_RELEASE(fxaaTex); SAFE_RELEASE(fxaaRtv); SAFE_RELEASE(fxaaSrv);
+    fxaaW = fxaaH = 0;
+    fxaaBroken = false;   // 对象已释放, 重试有意义
+    // 水波sim乒乓
+    for (int i = 0; i < 2; i++) {
+        SAFE_RELEASE(rippleTexD[i]);
+        SAFE_RELEASE(rippleRtv[i]);
+        SAFE_RELEASE(rippleSrv[i]);
+    }
+    // 诊断staging
+    SAFE_RELEASE(diagStaging);
+    diagStagingBytes = 0;
+    renderStateReady = false;
+    // 注: 桥接SRV(extAtlasSrv/extCollisionSrv/extPerlinNormalSrv/
+    // extRippleHfPhySrv)非本结构所有 — releaseAll只置null不Release。
+}
+
+// ============================================================================
+// DX11域纹理桥挂载(F/integration调用; 桥接SRV非本系统所有, 不Release前值)
+// ============================================================================
+void ParticleSystem::setAtlasSrvDX(ID3D11ShaderResourceView* srv) {
+    if (!gpu_) return;
+    gpu_->extAtlasSrv = srv;
+}
+void ParticleSystem::setCollisionSrvDX(ID3D11ShaderResourceView* srv) {
+    if (!gpu_) return;
+    gpu_->extCollisionSrv = srv;
+}
+void ParticleSystem::setPerlinNormalSrvDX(ID3D11ShaderResourceView* srv) {
+    if (!gpu_) return;
+    gpu_->extPerlinNormalSrv = srv;
+}
+
+// ============================================================================
+// 渲染域状态惰性创建 — cb+固定功能状态对象(帧首幂等; GL渲染状态序列的DX镜像)
+// ============================================================================
+void ParticleSystem::ensureRenderStateDX() {
+    if (!gpu_ || !g_dx11.device) return;
+    if (gpu_->renderStateReady) return;
+    // 渲染域cbuffer(结构=bindings.h §2C-E, 反射实测布局)
+    gpu_->cbBbVS = createCb(sizeof(dxb::ParticleBBVSParams));
+    gpu_->cbBbFS = createCb(sizeof(dxb::ParticleBBFSParams));
+    gpu_->cbMeshVS = createCb(sizeof(dxb::ParticleMeshVSParams));
+    gpu_->cbMeshFS = createCb(sizeof(dxb::ParticleMeshFSParams));
+    gpu_->cbRain = createCb(sizeof(dxb::FullscreenRainParams));
+    gpu_->cbRippleDrop = createCb(sizeof(dxb::RippleDropParams));
+    gpu_->cbRippleUpdate = createCb(sizeof(dxb::RippleUpdateParams));
+    gpu_->cbRippleRender = createCb(sizeof(dxb::RippleRenderParams));
+    gpu_->cbFxaa = createCb(sizeof(dxb::FxaaParams));
+    // 光栅化: glDisable(GL_CULL_FACE) → CULL_NONE(附录A#2: FrontCCW=FALSE;
+    // 粒子全双面, 绕向无关)
+    {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.FrontCounterClockwise = FALSE;
+        rd.DepthClipEnable = TRUE;
+        g_dx11.device->CreateRasterizerState(&rd, &gpu_->rsCullNone);
+    }
+    // 混合: GL(ONE, ONE_MINUS_SRC_ALPHA)预乘over — RGB与A同式, MRT两槽同态
+    {
+        D3D11_BLEND_DESC bd = {};
+        bd.IndependentBlendEnable = FALSE;
+        for (int i = 0; i < 2; i++) {
+            bd.RenderTarget[i].BlendEnable = TRUE;
+            bd.RenderTarget[i].SrcBlend = D3D11_BLEND_ONE;
+            bd.RenderTarget[i].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[i].BlendOp = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_ONE;
+            bd.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[i].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[i].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        }
+        g_dx11.device->CreateBlendState(&bd, &gpu_->bsOverPremult);
+        // GL(SRC_ALPHA, ONE) additive(火星/烟花发光) — RGB与A同式
+        D3D11_BLEND_DESC ba = bd;
+        for (int i = 0; i < 2; i++) {
+            ba.RenderTarget[i].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+            ba.RenderTarget[i].DestBlend = D3D11_BLEND_ONE;
+            ba.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA;
+            ba.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;
+        }
+        g_dx11.device->CreateBlendState(&ba, &gpu_->bsAdditive);
+        // glDisable(GL_BLEND)
+        D3D11_BLEND_DESC bn = {};
+        bn.IndependentBlendEnable = FALSE;
+        for (int i = 0; i < 2; i++)
+            bn.RenderTarget[i].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bn, &gpu_->bsNone);
+    }
+    // 深度: LEQUAL测试+按pass写开关(鱼/纸片/不透明/雹子pass族)
+    {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = TRUE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;   // 透明粒子不写深度仅测试
+        dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+        dd.StencilEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &gpu_->dsTestLequalNoWrite);
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        g_dx11.device->CreateDepthStencilState(&dd, &gpu_->dsTestLequalWrite);
+        dd.DepthEnable = FALSE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        g_dx11.device->CreateDepthStencilState(&dd, &gpu_->dsTestOffNoWrite);
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;    // 雹子passB: 不测但写深
+        g_dx11.device->CreateDepthStencilState(&dd, &gpu_->dsTestOffWrite);
+    }
+    if (!gpu_->cbBbVS || !gpu_->cbBbFS || !gpu_->cbMeshVS || !gpu_->cbMeshFS ||
+        !gpu_->cbRain || !gpu_->cbRippleDrop || !gpu_->cbRippleUpdate ||
+        !gpu_->cbRippleRender || !gpu_->cbFxaa || !gpu_->rsCullNone ||
+        !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsNone ||
+        !gpu_->dsTestLequalNoWrite || !gpu_->dsTestLequalWrite ||
+        !gpu_->dsTestOffNoWrite || !gpu_->dsTestOffWrite) {
+        dbgPrint("[particles] render state: 创建失败(cb/状态对象不完整)\n");
+        gpu_->releaseRenderState();   // 部分产物回收, 下帧重试
+        return;
+    }
+    gpu_->renderStateReady = true;
+}
+
+// ============================================================================
+// 渲染域VS/PS懒编译(域选择kDom*; 失败熔断renderProgFailCnt_≥3,
+// adoptReloadProgs成功复位) — GL renderProgram/rainProgram懒加载的DX等价
+// ============================================================================
+void ParticleSystem::ensureRenderProgramsDX(int domain) {
+    if (!gpu_ || !g_dx11.device) return;
+    if (renderProgFailCnt_ >= 3) return;
+    ensureRenderStateDX();
+    struct Pair { const char* vsRel; const char* fsRel;
+                  ID3D11VertexShader** vs; ID3D11PixelShader** ps; };
+    Pair pairs[3] = {
+        {"hlsl/particle/vs_particle.hlsl", "hlsl/particle/fs_particle.hlsl",
+         &gpu_->renderVS, &gpu_->renderPS},
+        {"hlsl/particle/vs_particle_mesh.hlsl", "hlsl/particle/fs_particle_mesh.hlsl",
+         &gpu_->meshVS, &gpu_->meshPS},
+        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_fullscreen_rain.hlsl",
+         &gpu_->rainVS, &gpu_->rainPS},
+    };
+    // domain是1基域号(kDomRender=1..kDomRain=3), pairs表下标0基(0=bb,1=mesh,2=rain)
+    // → 区间[domain-1, domain); kDomAll(0)编译全表[0,3)。
+    // (修复前from=domain越界: kDomRain读pairs[3]未初始化栈内存→*p.vs空指针崩溃
+    //  (E2E run27雨emitters.add即崩0xC0000005实锤); kDomRender误编mesh对/
+    //  kDomMesh误编rain对 → renderVS冷启动永不编译=bb族(火/闪电/烟花/火星)不可见)
+    const int from = (domain == kDomAll) ? 0 : domain - 1;
+    const int to = (domain == kDomAll) ? 3 : domain;
+    for (int i = from; i < to; i++) {
+        Pair& p = pairs[i];
+        if (*p.vs && *p.ps) continue;                        // 已编
+        if (!compileVSFrom(p.vsRel, p.vs) || !compilePSFrom(p.fsRel, p.ps)) {
+            dbgPrint("[particles] render program build FAILED (%s): %s\n",
+                     p.vsRel, dx11LastShaderError());
+            if (*p.vs) { (*p.vs)->Release(); *p.vs = nullptr; }
+            if (*p.ps) { (*p.ps)->Release(); *p.ps = nullptr; }
+            ++renderProgFailCnt_;
+            return;
+        }
+        dbgPrint("[particles] render program lazy build OK: %s\n", p.vsRel);
+    }
+}
+
+// 预编译全屏雨shader(--gen-shader-cache等离线场景; D域stub的E接力实现)
+void ParticleSystem::ensureRainShader() {
+    ensureRenderProgramsDX(kDomRain);
+}
+// billboard pass渲染程序预编译(离线gen场景无bb类型发射器, render()内
+// 懒加载不会触发 → 首跑现场编译; 与ensureRainShader同模式幂等)
+void ParticleSystem::ensureRenderProgram() {
+    ensureRenderProgramsDX(kDomRender);
+}
+// 全屏FS雨丝程序(drawFullscreenRain入口幂等)
+void ParticleSystem::ensureRainProgram() {
+    ensureRenderProgramsDX(kDomRain);
+}
+
+// ============================================================================
+// 全屏程序化雨丝 [GL drawFullscreenRain 4619-4787 逐行对应]
+// Pass 0(零mesh, 含配套水花); b1=FullscreenRainParams; t33/t34/t35/t39
+// ============================================================================
+void ParticleSystem::drawFullscreenRain(bool testMode) {
+    ensureRainProgram();
+    if (!gpu_ || !gpu_->rainVS || !gpu_->rainPS || !g_dx11.context) return;
+    auto* ctx = g_dx11.context;
+    float inten = 0.0f, fallPx = 500.0f, opac = 1.0f, wF = 0.25f, dens = 0.85f, streak = 0.7f, splash = 0.65f;
+    queryRainDrawParams(inten, fallPx, opac, wF, dens, streak, splash);
+    if (testMode) {
+        inten = 1.0f;
+        opac = 1.0f;
+        dens = 0.85f;
+    }
+    dxb::FullscreenRainParams rp = {};   // 全零初值(未用彩虹槽=0, 与GL myUniform1fv全4上传同构)
+    rp.uScreenSize[0] = (float)screenW_;
+    rp.uScreenSize[1] = (float)screenH_;
+    rp.uTime = env_.time;
+    rp.uIntensity = inten;
+    // 全屏雨风 = 首个雨emitter的per-emitter面板风 (无则0 —
+    // 禁止回退全局env_, 粒子面板没有全局参数)
+    {
+        float rwx = 0.0f, rwy = 0.0f;
+        for (const auto& e : emitters_) {
+            if (e.type != (int)ParticleType::Rain || e.emitRate <= 0.0f) continue;
+            // NaN哨兵 — 负风(9点/6点方向)是合法值, 仅NaN视为无效
+            if (!std::isnan(e.windBaseX) || !std::isnan(e.windBaseY)) {
+                rwx = e.windBaseX;
+                rwy = e.windBaseY;
+            }
+            break;
+        }
+        rp.uWind[0] = rwx;
+        rp.uWind[1] = rwy;
+    }
+    rp.uWindFactor = wF;
+    rp.uFallSpeed = fallPx;
+    rp.uOpacity = opac;
+    rp.uDensity = dens;
+    rp.uStreak = streak;
+    // 直接用发射器「水花强度」; 允许0; 禁止回落到0.65
+    rp.uSplash = splash;
+    rp.uTestMode = testMode ? 1 : 0;
+    // === 雨「固定位置」=彩虹 — 圆心(XY)+半径圆上GPU画拱形彩虹 ===
+    // 每条mode4雨emitter一条弧(≤4): 圆心=世界坐标(原点屏幕中心,Y上)→DX像素(y下);
+    // 半径=em.sizeX; 弧占比=大小参数%/100; 清晰度α=0.5*(1-不透明度参数)线性;
+    // 光照强度系数 f(L)=max(0,1-|L-1|); 视角参数=弧中心方位(v≤0.5经左半圆,
+    // v≥0.5经右半圆, 系数2π: 半个视角域走半圆)
+    {
+        float rbArc[4][4] = {};
+        float rbAlpha[4] = {};
+        float rbTheta[4] = {};
+        int rbCount = 0;
+        for (const auto& e : emitters_) {
+            if (e.type != (int)ParticleType::Rain || e.emitRate <= 0.0f) continue;
+            if (e.emitPositionMode != 4 || rbCount >= 4) continue;
+            rbArc[rbCount][0] = (float)screenW_ * 0.5f + e.posX;
+            rbArc[rbCount][1] = (float)screenH_ * 0.5f - e.posY;
+            rbArc[rbCount][2] = std::max(e.sizeX, 0.0f);
+            rbArc[rbCount][3] = std::clamp(e.sizeOverride, 0.0f, 100.0f) / 100.0f;
+            float lightK = (std::max)(0.0f, 1.0f - std::fabs(e.lightDirStr - 1.0f));
+            rbAlpha[rbCount] = 0.5f * (1.0f - std::clamp(e.colorAlpha, 0.0f, 1.0f)) * lightK;
+            float v = std::clamp(e.viewAngle, 0.0f, 1.0f);
+            rbTheta[rbCount] = (v <= 0.5f)
+                ? (-1.5707964f - v * 6.2831853f)
+                : (1.5707964f - (v - 0.5f) * 6.2831853f);
+            rbCount++;
+        }
+        rp.uRainbowCount = rbCount;
+        memcpy(rp.uRainbowArc, rbArc, sizeof(rbArc));
+        memcpy(rp.uRainbowAlpha, rbAlpha, sizeof(rbAlpha));
+        memcpy(rp.uRainbowTheta, rbTheta, sizeof(rbTheta));
+    }
+    // 非随机模型: 雨丝用自定义色(参考向量); 简易HSL→RGB(与shader hsl2rgb一致)
+    {
+        float rR = 0.72f, rG = 0.80f, rB = 0.90f;
+        int useCustom = 0;
+        for (const auto& e : emitters_) {
+            if ((int)e.type != 7 || e.emitRate <= 0.0f) continue;
+            if (e.textureIndex < 0 || e.colorHue < 0.0f) continue;
+            float hue = e.colorHue;
+            float sat = e.colorSaturation >= 0.0f ? e.colorSaturation : 0.45f;
+            float lit = e.colorLightness >= 0.0f ? e.colorLightness : 0.55f;
+            float h = std::fmod(hue, 360.0f) / 360.0f;
+            if (h < 0.0f) h += 1.0f;
+            float C = (1.0f - std::fabs(2.0f * lit - 1.0f)) * sat;
+            float X = C * (1.0f - std::fabs(std::fmod(h * 6.0f, 2.0f) - 1.0f));
+            float M = lit - C * 0.5f;
+            float rr = 0, gg = 0, bb = 0;
+            float H6 = h * 6.0f;
+            if (H6 < 1.0f)      { rr = C; gg = X; bb = 0; }
+            else if (H6 < 2.0f) { rr = X; gg = C; bb = 0; }
+            else if (H6 < 3.0f) { rr = 0; gg = C; bb = X; }
+            else if (H6 < 4.0f) { rr = 0; gg = X; bb = C; }
+            else if (H6 < 5.0f) { rr = X; gg = 0; bb = C; }
+            else                { rr = C; gg = 0; bb = X; }
+            float boost = 1.0f + lit * 0.5f;
+            rR = (rr + M) * boost; rG = (gg + M) * boost; rB = (bb + M) * boost;
+            useCustom = 1;
+            break;
+        }
+        rp.uRainColor[0] = rR;
+        rp.uRainColor[1] = rG;
+        rp.uRainColor[2] = rB;
+        rp.uUseCustomColor = useCustom;
+    }
+    // 昼夜/天气光照色 (#10077): 雨丝/水花受光, FS 出口相乘
+    rp.uWeatherLight[0] = weatherLightR_;
+    rp.uWeatherLight[1] = weatherLightG_;
+    rp.uWeatherLight[2] = weatherLightB_;
+    // 场景背景 → 落地水花真折射; 仅真实上传的场景图启用暗部过滤(纯黑纹理不算)
+    rp.uHasScene = (collisionTexture_ && hasSceneBg_) ? 1 : 0;
+    // 地面 mask → 落地水花/水波落点
+    rp.uUseGroundMask = (groundMaskActive_ && groundMaskTex_) ? 1 : 0;
+    rp.uImgCenter[0] = groundMaskCenterX_; rp.uImgCenter[1] = groundMaskCenterY_;
+    rp.uImgDisp[0] = groundMaskDispW_; rp.uImgDisp[1] = groundMaskDispH_;
+    rp.uImgCosSin[0] = groundMaskCosR_; rp.uImgCosSin[1] = groundMaskSinR_;
+    // 水面mask → 假水花避让 (DX真水波区域)
+    rp.uUseWaterMask = (waterMaskActive_ && waterMaskTex_) ? 1 : 0;
+    rp.uWaterCenter[0] = waterMaskCenterX_; rp.uWaterCenter[1] = waterMaskCenterY_;
+    rp.uWaterDisp[0] = waterMaskDispW_; rp.uWaterDisp[1] = waterMaskDispH_;
+    rp.uWaterCosSin[0] = waterMaskCosR_; rp.uWaterCosSin[1] = waterMaskSinR_;
+    // atmos mask(bindAtmosMaskUniforms→cbuffer字段; bindMaskUvUniforms同源)
+    rp.uAtmosMode = atmosMaskMode_;
+    rp.uMaskUvLocal = maskUvLocal_ ? 1 : 0;
+    rp.uAtmosCenter[0] = atmosMaskCenterX_; rp.uAtmosCenter[1] = atmosMaskCenterY_;
+    rp.uAtmosDisp[0] = atmosMaskDispW_; rp.uAtmosDisp[1] = atmosMaskDispH_;
+    rp.uAtmosCosSin[0] = atmosMaskCosR_; rp.uAtmosCosSin[1] = atmosMaskSinR_;
+    // mask纹理须在本上下文上传后再绑定(GL 4751 flushMaskTextures同位置)
+    flushMaskTextures();
+    uploadCb(gpu_->cbRain, &rp, sizeof(rp));
+    ctx->VSSetShader(gpu_->rainVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->rainPS, nullptr, 0);
+    ctx->PSSetConstantBuffers(1, 1, &gpu_->cbRain);   // b1(PS消费; VS无cb)
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    // PS SRV: t33场景/t35地面mask/t39水面mask/t34 atmos
+    ID3D11ShaderResourceView* srv33 =
+        collisionTexture_ ? gpu_->extCollisionSrv : nullptr;
+    ID3D11ShaderResourceView* srv35 =
+        (groundMaskActive_ && groundMaskTex_) ? gpu_->groundMaskSrv : nullptr;
+    ID3D11ShaderResourceView* srv39 =
+        (waterMaskActive_ && waterMaskTex_) ? gpu_->waterMaskSrv : nullptr;
+    ID3D11ShaderResourceView* srv34 =
+        (atmosMaskMode_ > 0 && atmosMaskTex_) ? gpu_->atmosMaskSrv : nullptr;
+    ctx->PSSetShaderResources(dxb::kTSceneBg, 1, &srv33);
+    ctx->PSSetShaderResources(dxb::kTGroundMask, 1, &srv35);
+    ctx->PSSetShaderResources(dxb::kTWaterMask, 1, &srv39);
+    ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &srv34);
+    // GL myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1) ≡ Draw(3) — 全屏大三角z=0
+    ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->Draw(3, 0);
+}
+
+// ============================================================================
+// 水波sim族 [GL 4789-5212 逐行对应] — RG32F乒乓RTV + PS draw(非CS)
+// t48=乒乓读SRV(s0); fs_ripple_render另采t33场景背景
+// ============================================================================
+void ParticleSystem::destroyRippleSim() {
+    if (gpu_) {
+        SAFE_RELEASE(gpu_->rippleDropVS);   SAFE_RELEASE(gpu_->rippleDropPS);
+        SAFE_RELEASE(gpu_->rippleUpdateVS); SAFE_RELEASE(gpu_->rippleUpdatePS);
+        SAFE_RELEASE(gpu_->rippleRenderVS); SAFE_RELEASE(gpu_->rippleRenderPS);
+        for (int i = 0; i < 2; i++) {
+            SAFE_RELEASE(gpu_->rippleTexD[i]);
+            SAFE_RELEASE(gpu_->rippleRtv[i]);
+            SAFE_RELEASE(gpu_->rippleSrv[i]);
+        }
+    }
+    rippleSimReady_ = false;
+    rippleDropAccum_ = 0.0f;
+    rippleWrite_ = 0;
+    rippleRead_ = 1;
+    // cbRipple*(renderState域)保留复用
+}
+
+void ParticleSystem::ensureRippleSim() {
+    // GL自有水波模拟器 (jquery.ripples 语义移植, 256² RG32F 双FBO乒乓)。
+    // 鱼群折射 (vs_particle_mesh mode4) 直采 sim 纹理, 零CPU回读上传。
+    // 落点由 dx11ripples 转发钩子排队注入 (雨/雹/微风/鼠标/声浪全事件统一)。
+    if (rippleSimReady_) return;
+    if (!gpu_ || !g_dx11.device || !g_dx11.context) return;
+    // 失败冷却: 连续失败3次后停止重试 (防每帧重试刷屏+白付创建开销; 热重载时destroy清零)
+    if (rippleSimFailCnt_ >= 3) return;
+    ensureRenderStateDX();
+    if (!gpu_->renderStateReady) return;
+    // 3对 VS/PS (VS复用全屏雨大三角; PS=fs_ripple_drop/update/render)
+    if (!compileVSFrom("hlsl/particle/vs_fullscreen_rain.hlsl", &gpu_->rippleDropVS) ||
+        !compilePSFrom("hlsl/particle/fs_ripple_drop.hlsl", &gpu_->rippleDropPS) ||
+        !compileVSFrom("hlsl/particle/vs_fullscreen_rain.hlsl", &gpu_->rippleUpdateVS) ||
+        !compilePSFrom("hlsl/particle/fs_ripple_update.hlsl", &gpu_->rippleUpdatePS) ||
+        !compileVSFrom("hlsl/particle/vs_fullscreen_rain.hlsl", &gpu_->rippleRenderVS) ||
+        !compilePSFrom("hlsl/particle/fs_ripple_render.hlsl", &gpu_->rippleRenderPS)) {
+        dbgPrint("[particles] ripple sim: program build FAILED (dropVS=%d dropPS=%d updVS=%d updPS=%d rndVS=%d rndPS=%d): %s\n",
+                 gpu_->rippleDropVS != nullptr, gpu_->rippleDropPS != nullptr,
+                 gpu_->rippleUpdateVS != nullptr, gpu_->rippleUpdatePS != nullptr,
+                 gpu_->rippleRenderVS != nullptr, gpu_->rippleRenderPS != nullptr,
+                 dx11LastShaderError());
+        destroyRippleSim();
+        return;   // 程序失败不计failCnt(GL同构: 热重载可修复)
+    }
+    // RG32F 256²×2 (RTV+SRV双视图; LINEAR+CLAMP由s0承载)
+    bool ok = true;
+    for (int i = 0; i < 2 && ok; i++) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)rippleResolution_;
+        td.Height = (UINT)rippleResolution_;
+        td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32G32_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &gpu_->rippleTexD[i]))) {
+            ok = false; break;
+        }
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        rd.Format = td.Format;
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        if (FAILED(g_dx11.device->CreateRenderTargetView(gpu_->rippleTexD[i], &rd,
+                                                         &gpu_->rippleRtv[i]))) {
+            ok = false; break;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MostDetailedMip = 0;
+        sd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(gpu_->rippleTexD[i], &sd,
+                                                           &gpu_->rippleSrv[i]))) {
+            ok = false; break;
+        }
+        // 初始静止水面 h=0,v=0
+        float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        g_dx11.context->ClearRenderTargetView(gpu_->rippleRtv[i], black);
+    }
+    if (!ok) {
+        dbgPrint("[particles] ripple sim: FBO/tex create FAILED\n");
+        destroyRippleSim();
+        ++rippleSimFailCnt_;
+        return;
+    }
+    rippleWrite_ = 0;
+    rippleRead_ = 1;
+    rippleSimReady_ = true;
+    rippleSimFailCnt_ = 0;
+    dbgPrint("[particles] ripple sim ready: res=%d RG32F ping-pong (DX自持波场, PS draw零CPU上传)\n",
+             rippleResolution_);
+}
+
+// 忠实移植 Ripples.prototype.drop(x, y, radius, strength)
+void ParticleSystem::rippleDrop(float x, float y, float elW, float elH,
+                                float radiusPx, float strength) {
+    if (!rippleSimReady_ || !gpu_ || !g_dx11.context) return;
+    if (!gpu_->rippleDropVS || !gpu_->rippleDropPS ||
+        !gpu_->rippleRtv[rippleWrite_] || !gpu_->rippleSrv[rippleRead_]) return;
+    if (elW < 1.0f || elH < 1.0f) return;
+    auto* ctx = g_dx11.context;
+
+    const float longestSide = std::max(elW, elH);
+    const float radius = radiusPx / longestSide;
+    // center=[0,1]域 (fs_ripple_drop: coord=fragCoord/res);
+    // y 原点在元素顶部; 半径长边归一 (纹理空间圆, 与 DX dropSegAtImageUV 同语义)
+    // ⚠附录A#0: GL版cy=1-y/elH基于GL fragCoord左下原点(顶行=高v); D3D
+    //   SV_Position左上原点(顶行=低v) — DX运行时无翻转变直除(全链drop/
+    //   update/render与D3D光栅同域自洽, 全链垂直镜像对径向波逐像素等价)
+    const float cx = x / elW;
+    const float cy = y / elH;
+
+    // 保存OM/viewport (GL prevFbo/prevVp; COM引用需Release)
+    ID3D11RenderTargetView* prevRtv[2] = {};
+    ID3D11DepthStencilView* prevDsv = nullptr;
+    ctx->OMGetRenderTargets(2, prevRtv, &prevDsv);
+    UINT prevVpN = 1;
+    D3D11_VIEWPORT prevVp = {};
+    ctx->RSGetViewports(&prevVpN, &prevVp);
+
+    ctx->OMSetRenderTargets(1, &gpu_->rippleRtv[rippleWrite_], nullptr);
+    D3D11_VIEWPORT vp = {0, 0, (FLOAT)rippleResolution_, (FLOAT)rippleResolution_,
+                         0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    // ⚠ SRV绑定在OM之后: runtime自动解绑与RTV冲突的旧SRV(read纹理≠write目标, 无冲突)
+    ID3D11ShaderResourceView* srvRead = gpu_->rippleSrv[rippleRead_];
+    ctx->PSSetShaderResources(48, 1, &srvRead);   // t48=水波乒乓读
+    // ⚠父事务裁定: 显式设GL继承态(ONE,INV_SRC_ALPHA)等价态bsOverPremult
+    // (GL版未显式设blend=继承render()入口态; RG32F采样展开a=1下两态逐位同)
+    ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+    dxb::RippleDropParams dp = {};
+    dp.center[0] = cx;
+    dp.center[1] = cy;
+    dp.radius = radius;
+    dp.strength = strength;
+    uploadCb(gpu_->cbRippleDrop, &dp, sizeof(dp));
+    ctx->VSSetShader(gpu_->rippleDropVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->rippleDropPS, nullptr, 0);
+    ctx->PSSetConstantBuffers(1, 1, &gpu_->cbRippleDrop);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->Draw(3, 0);
+    // swapBufferIndices
+    std::swap(rippleWrite_, rippleRead_);
+
+    // 恢复OM/viewport (GL 4971-4972)
+    ctx->OMSetRenderTargets(prevRtv[1] ? 2 : (prevRtv[0] ? 1 : 0), prevRtv, prevDsv);
+    if (prevVpN > 0) ctx->RSSetViewports(1, &prevVp);
+    if (prevRtv[0]) prevRtv[0]->Release();
+    if (prevRtv[1]) prevRtv[1]->Release();
+    if (prevDsv) prevDsv->Release();
+}
+
+void ParticleSystem::rippleUpdateSim() {
+    if (!rippleSimReady_ || !gpu_ || !g_dx11.context) return;
+    if (!gpu_->rippleUpdateVS || !gpu_->rippleUpdatePS ||
+        !gpu_->rippleRtv[rippleWrite_] || !gpu_->rippleSrv[rippleRead_]) return;
+    auto* ctx = g_dx11.context;
+
+    ID3D11RenderTargetView* prevRtv[2] = {};
+    ID3D11DepthStencilView* prevDsv = nullptr;
+    ctx->OMGetRenderTargets(2, prevRtv, &prevDsv);
+    UINT prevVpN = 1;
+    D3D11_VIEWPORT prevVp = {};
+    ctx->RSGetViewports(&prevVpN, &prevVp);
+
+    const float delta = 1.0f / (float)rippleResolution_;
+    ctx->OMSetRenderTargets(1, &gpu_->rippleRtv[rippleWrite_], nullptr);
+    D3D11_VIEWPORT vp = {0, 0, (FLOAT)rippleResolution_, (FLOAT)rippleResolution_,
+                         0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    ID3D11ShaderResourceView* srvRead = gpu_->rippleSrv[rippleRead_];
+    ctx->PSSetShaderResources(48, 1, &srvRead);   // t48
+    ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);   // 恒等混合(同rippleDrop注释)
+    ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+    dxb::RippleUpdateParams up = {};
+    up.delta[0] = delta;
+    up.delta[1] = delta;
+    uploadCb(gpu_->cbRippleUpdate, &up, sizeof(up));
+    ctx->VSSetShader(gpu_->rippleUpdateVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->rippleUpdatePS, nullptr, 0);
+    ctx->PSSetConstantBuffers(1, 1, &gpu_->cbRippleUpdate);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // ⚠父事务裁定: GL继承态(ONE,INV_SRC_ALPHA)等价态bsOverPremult
+    ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);   // 无DVS draw(GL无深度附件≡恒通过)
+    ctx->Draw(3, 0);
+    std::swap(rippleWrite_, rippleRead_);
+
+    ctx->OMSetRenderTargets(prevRtv[1] ? 2 : (prevRtv[0] ? 1 : 0), prevRtv, prevDsv);
+    if (prevVpN > 0) ctx->RSSetViewports(1, &prevVp);
+    if (prevRtv[0]) prevRtv[0]->Release();
+    if (prevRtv[1]) prevRtv[1]->Release();
+    if (prevDsv) prevDsv->Release();
+}
+
+// 模拟驱动 (render() mesh pass内调用 [GL 5024-5123]):
+//   - queryRippleActive() 门控: 无水波emitter零开销 (sim停步, uRippleE.z=0鱼折射关)
+//   - 消费DX转发落点队列 → 多点drop (线段插值, 连续线状) + 每帧 updateSim×1
+//   - testOn (testFlags 0x100 / testMode): 验收注入固定3 drops+12 update
+void ParticleSystem::rippleStepSim() {
+    // 首帧跳过水面sim初始化(3程序编译+FBO ~50ms移出关键路径) —
+    // part2的ensureRippleSim再启; queryRippleActive也免(避免早探)
+    if (rippleSimDeferred_) return;
+    const bool active = queryRippleActive();
+    if (!active) {
+        if (rippleSimWasActive_) rippleSimWasActive_ = false; // 下降沿: 下次激活清残留波场
+        return;
+    }
+    ensureRippleSim();
+    if (!rippleSimReady_ || !gpu_ || !g_dx11.context) return;
+    // 无场景图不跑 (避免无背景时浪费)
+    if (!(collisionTexture_ && hasSceneBg_)) return;
+
+    // 水波更新频率节流 — 高帧率(>maxHz)时 updateSim/落点消费降频。
+    // sim 是持久乒乓 FBO 状态: 跳步仅延迟波场推进(渲染继续采旧波场), 无闪烁。
+    // Env FCC_RIPPLE_MAX_HZ: 默认 120; >0=更新频率上限(封顶1000防呆); ≤0=禁用(波场冻结)。
+    static float s_maxHz = -1.0f;
+    if (s_maxHz < 0.0f) {
+        s_maxHz = 120.0f;
+        const char* e = getenv("FCC_RIPPLE_MAX_HZ");
+        if (e && e[0]) {
+            float v = (float)atof(e);
+            s_maxHz = (v > 0.0f) ? (std::min)(v, 1000.0f) : 0.0f;
+        }
+    }
+    if (s_maxHz <= 0.0f) return;
+    static double s_lastStepT = -1.0;
+    const double nowS = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (s_lastStepT >= 0.0 && (nowS - s_lastStepT) < 1.0 / (double)s_maxHz) return;
+    s_lastStepT = nowS;
+
+    // 保存OM/viewport + 当前VS/PS(GL保存prevProg — ripple sim内部drop/update
+    // 会切换着色器, 出口必须恢复mesh管线绑定, 否则随后的mesh draw用错shader)
+    auto* ctx = g_dx11.context;
+    ID3D11RenderTargetView* prevRtv[2] = {};
+    ID3D11DepthStencilView* prevDsv = nullptr;
+    ctx->OMGetRenderTargets(2, prevRtv, &prevDsv);
+    UINT prevVpN = 1;
+    D3D11_VIEWPORT prevVp = {};
+    ctx->RSGetViewports(&prevVpN, &prevVp);
+    ID3D11VertexShader* prevVs = nullptr;
+    ID3D11PixelShader* prevPs = nullptr;
+    ctx->VSGetShader(&prevVs, nullptr, nullptr);
+    ctx->PSGetShader(&prevPs, nullptr, nullptr);
+
+    // active上升沿: 清残留波场 (停机期间波场冻结, 重启时旧波闪现)
+    if (!rippleSimWasActive_) {
+        float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (int i = 0; i < 2; i++)
+            ctx->ClearRenderTargetView(gpu_->rippleRtv[i], black);
+        rippleSimWasActive_ = true;
+    }
+
+    const float elW = (float)screenW_, elH = (float)screenH_;
+    {
+        // 消费DX转发落点: 图片UV(v=0顶)→FBO fragcoord px(y向上)→元素内px(y向下)
+        std::vector<RippleDropSeg> segs;
+        {
+            std::lock_guard<std::mutex> lk(rippleDropMtx_);
+            segs.swap(pendingGlDrops_);
+        }
+        for (const auto& s : segs) {
+            if (imgRectFbo_[2] < 1.0f || imgRectFbo_[3] < 1.0f) break; // 无图片矩形
+            const float fx0 = imgRectFbo_[0] + s.iu0 * imgRectFbo_[2];
+            const float fy0 = imgRectFbo_[1] + (1.0f - s.iv0) * imgRectFbo_[3]; // fragcoord y向上
+            const float fx1 = imgRectFbo_[0] + s.iu1 * imgRectFbo_[2];
+            const float fy1 = imgRectFbo_[1] + (1.0f - s.iv1) * imgRectFbo_[3];
+            // 线段插值多点drop (步长≈半径一半, 快速鼠标移动仍连续线状)
+            const float segLen = std::sqrt((fx1 - fx0) * (fx1 - fx0) + (fy1 - fy0) * (fy1 - fy0));
+            int nSteps = (int)(segLen / (std::max)(s.radiusPx * 0.5f, 1.0f)) + 1;
+            if (nSteps > 64) nSteps = 64;
+            if (nSteps < 1) nSteps = 1;
+            for (int k = 0; k < nSteps; k++) {
+                const float t = (nSteps > 1) ? (float)k / (float)(nSteps - 1) : 0.0f;
+                const float fx = fx0 + (fx1 - fx0) * t;
+                const float fy = fy0 + (fy1 - fy0) * t;
+                rippleDrop(fx, elH - fy, elW, elH, s.radiusPx, s.strength); // 元素内y向下
+            }
+        }
+        rippleUpdateSim();
+    }
+
+    // 恢复OM/viewport/VS/PS (rippleDrop/Update内部各自成对保存恢复OM,
+    // 着色器由本层恢复 — GL 5117-5122对称)
+    ctx->OMSetRenderTargets(prevRtv[1] ? 2 : (prevRtv[0] ? 1 : 0), prevRtv, prevDsv);
+    if (prevVpN > 0) ctx->RSSetViewports(1, &prevVp);
+    ctx->VSSetShader(prevVs, nullptr, 0);
+    ctx->PSSetShader(prevPs, nullptr, 0);
+    if (prevVs) prevVs->Release();
+    if (prevPs) prevPs->Release();
+    if (prevRtv[0]) prevRtv[0]->Release();
+    if (prevRtv[1]) prevRtv[1]->Release();
+    if (prevDsv) prevDsv->Release();
+}
+
+// 水波折射覆盖层渲染(renderOnly/auto-test验收注入路径) [GL 5125-5212]
+void ParticleSystem::drawFullscreenRipples(bool testMode) {
+    if (!rippleSimDeferred_) ensureRippleSim(); // 首帧延后(同rippleStepSim)
+    if (!rippleSimReady_ || !gpu_ || !g_dx11.context) return;
+    auto* ctx = g_dx11.context;
+
+    // 无场景图: 绝不用(避免黑不透明盖住萤火虫/布料/其它粒子)
+    if (!testMode && !(collisionTexture_ && hasSceneBg_)) return;
+
+    float elW = (float)screenW_, elH = (float)screenH_;
+
+    float dropRate = 12.0f, strength = 1.0f, perturbance = 0.03f, radiusPx = 20.0f;
+    queryRippleDrawParams(dropRate, strength, perturbance, radiusPx);
+
+    ID3D11RenderTargetView* prevRtv[2] = {};
+    ID3D11DepthStencilView* prevDsv = nullptr;
+    ctx->OMGetRenderTargets(2, prevRtv, &prevDsv);
+    UINT prevVpN = 1;
+    D3D11_VIEWPORT prevVp = {};
+    ctx->RSGetViewports(&prevVpN, &prevVp);
+    ID3D11VertexShader* prevVs = nullptr;
+    ID3D11PixelShader* prevPs = nullptr;
+    ctx->VSGetShader(&prevVs, nullptr, nullptr);
+    ctx->PSGetShader(&prevPs, nullptr, nullptr);
+
+    if (testMode) {
+        strength = 1.0f;
+        perturbance = 0.03f;
+        radiusPx = 20.0f;
+        rippleDrop(elW * 0.50f, elH * 0.50f, elW, elH, radiusPx, 0.14f);
+        rippleDrop(elW * 0.35f, elH * 0.40f, elW, elH, radiusPx * 0.8f, 0.01f);
+        rippleDrop(elW * 0.65f, elH * 0.55f, elW, elH, radiusPx * 1.2f, 0.01f);
+        for (int i = 0; i < 12; i++) rippleUpdateSim();
+    } else {
+        // jquery.ripples interactive: 鼠标轨迹
+        if (ripplePtrInside_ && ripplePtrX_ >= 0.0f && ripplePtrY_ >= 0.0f) {
+            const bool moved = (ripplePrevX_ < 0.0f) ||
+                (std::fabs(ripplePtrX_ - ripplePrevX_) + std::fabs(ripplePtrY_ - ripplePrevY_) > 0.5f);
+            if (ripplePtrDown_ && !ripplePrevDown_) {
+                rippleDrop(ripplePtrX_, ripplePtrY_, elW, elH, radiusPx * 1.5f, 0.14f * strength);
+            } else if (moved) {
+                rippleDrop(ripplePtrX_, ripplePtrY_, elW, elH, radiusPx, 0.01f * strength);
+            }
+        }
+        ripplePrevX_ = ripplePtrX_;
+        ripplePrevY_ = ripplePtrY_;
+        ripplePrevDown_ = ripplePtrDown_;
+        rippleUpdateSim();
+    }
+
+    // 回到调用方FBO/视口(粒子overlay), 再画折射层
+    ctx->OMSetRenderTargets(prevRtv[1] ? 2 : (prevRtv[0] ? 1 : 0), prevRtv, prevDsv);
+    if (prevVpN > 0) ctx->RSSetViewports(1, &prevVp);
+
+    // GL containerRatio/uHasScene uniform在GLSL未声明(loc<0跳过) — HLSL亦无, 不传
+    const float delta = 1.0f / (float)rippleResolution_;
+    dxb::RippleRenderParams rp = {};
+    rp.delta[0] = delta;
+    rp.delta[1] = delta;
+    rp.perturbance = perturbance;
+    uploadCb(gpu_->cbRippleRender, &rp, sizeof(rp));
+    ID3D11ShaderResourceView* srv33 =
+        collisionTexture_ ? gpu_->extCollisionSrv : nullptr;
+    ID3D11ShaderResourceView* srv48 = gpu_->rippleSrv[rippleRead_];
+    ctx->PSSetShaderResources(dxb::kTSceneBg, 1, &srv33);   // t33背景
+    ctx->PSSetShaderResources(48, 1, &srv48);               // t48波场读
+    ctx->VSSetShader(gpu_->rippleRenderVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->rippleRenderPS, nullptr, 0);
+    ctx->PSSetConstantBuffers(1, 1, &gpu_->cbRippleRender);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);   // GL 5201-5202
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->Draw(3, 0);
+
+    // 恢复着色器+保存的引用(GL 5207-5211; OM已在上方重设)
+    ctx->VSSetShader(prevVs, nullptr, 0);
+    ctx->PSSetShader(prevPs, nullptr, 0);
+    if (prevVs) prevVs->Release();
+    if (prevPs) prevPs->Release();
+    if (prevRtv[0]) prevRtv[0]->Release();
+    if (prevRtv[1]) prevRtv[1]->Release();
+    if (prevDsv) prevDsv->Release();
+}
+
+// ============================================================================
+// 渲染粒子 — 全部draw pass [GL render() 5221-5970 逐行对应]
+// 计算侧(compact/sort/分类计数回读)已在update()内完成。
+// textureAtlas参数: GL句柄在DX域不可用(接口兼容保留), 实际图集SRV由
+// F经setAtlasSrvDX挂载到gpu_->extAtlasSrv(t32)。
+// ============================================================================
+void ParticleSystem::render(uint32_t textureAtlas) {
+    (void)textureAtlas;   // DX域: 图集SRV经setAtlasSrvDX桥接挂载
+    if (!initialized_ || !gpu_ || !g_dx11.context) return;
+    auto* ctx = g_dx11.context;
+    // render()首3帧分段计时(head/mesh/bb) — 简化版保留GL探针(head含状态+雨)
+    static int s_rN2 = 0;
+    static double s_rT2[4] = {0, 0, 0, 0};
+    int rIdx = ++s_rN2;
+    auto rMark2 = [&](int k) {
+        s_rT2[k] = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                       .count();
+    };
+    rMark2(0);
+
+    ensureRenderStateDX();
+    if (!gpu_->renderStateReady) return;
+    // 渲染目标(自持RGBA8+D24+鱼MRT; 尺寸变化幂等重建)
+    gpu_->ensureRenderTarget(screenW_, screenH_);
+    if (!gpu_->rtv || !gpu_->rtDsv) return;
+
+    // 保存调用方OM/viewport(GL render不切FBO, DX切自持RT须还)
+    ID3D11RenderTargetView* prevRtv[2] = {};
+    ID3D11DepthStencilView* prevDsv = nullptr;
+    ctx->OMGetRenderTargets(2, prevRtv, &prevDsv);
+    UINT prevVpN = 1;
+    D3D11_VIEWPORT prevVp = {};
+    ctx->RSGetViewports(&prevVpN, &prevVp);
+
+    // 帧首OM: 主RT+鱼MRT(SV_Target1)+深度; viewport(GL glViewport同位置)
+    ID3D11RenderTargetView* rtvs[2] = {gpu_->rtv, gpu_->rtFishRtv};
+    ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
+    D3D11_VIEWPORT vp = {0, 0, (FLOAT)gpu_->rtW, (FLOAT)gpu_->rtH, 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    // 无输入装配(全部VS=SV_VertexID/SV_InstanceID直读; GL dummyVAO等价)
+    ctx->IASetInputLayout(nullptr);
+    ID3D11Buffer* nullVb = nullptr;
+    UINT zero = 0;
+    ctx->IASetVertexBuffers(0, 1, &nullVb, &zero, &zero);
+    ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R16_UINT, 0);
+    // 帧首清屏(粒子RT=透明overlay, 合成语义等价GL同FBO叠画): 清全透+清深1.0
+    // (GL只清深—其颜色缓冲含场景; DX RT只含粒子须清颜色; 鱼MRT同清)
+    float k0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ctx->ClearRenderTargetView(gpu_->rtv, k0);
+    if (gpu_->rtFishRtv) ctx->ClearRenderTargetView(gpu_->rtFishRtv, k0);
+    ctx->ClearDepthStencilView(gpu_->rtDsv,
+                               D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+
+    // 设置渲染状态(GL 5432-5446): over预乘+LEQUAL测不写+CULL_NONE+采样器
+    ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0);
+    ctx->RSSetState(gpu_->rsCullNone);
+    ctx->VSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);   // vs_particle_mesh VS采样uRippleHF(s0)
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    // 曲线mask纹理必须在本上下文上传(GL 5430)
+    flushMaskTextures();
+    // 槽→页号表SSBO(binding14, FS读uAtlasPages[])每帧SubData [GL 5455-5465]
+    updSub(gpu_->atlasPages.buf, 0, atlasPages_, 512 * sizeof(int));
+
+    // ===== Pass 0: 全屏程序化雨丝(零mesh, 含配套水花/水波) =====
+    if ((drawTypeMask_ & (1ull << 7)) != 0)
+        drawFullscreenRain(false);
+
+    // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
+    // 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback
+    if (meshTotalVerts_ > 0 && (!gpu_->meshVS || !gpu_->meshPS))
+        ensureRenderProgramsDX(kDomMesh);
+    if (!gpu_->meshVS || !gpu_->meshPS || !gpu_->meshVerts.buf || meshTotalVerts_ <= 0) {
+        // mesh渲染管线未就绪 → 这是严重错误! 不回退到billboard → 让问题暴露
+        static int s_meshErrReported = 0;
+        if (s_meshErrReported < 3) {
+            s_meshErrReported++;
+            dbgPrint("[particle_render] !!! MESH PIPELINE BROKEN: vs=%d ps=%d ssbo=%d verts=%d — Leaf/Petal/Paper will be INVISIBLE!\n",
+                     gpu_->meshVS != nullptr, gpu_->meshPS != nullptr,
+                     gpu_->meshVerts.buf != nullptr, meshTotalVerts_);
+        }
+    } else {
+        dxb::ParticleMeshVSParams mp = {};
+        dxb::ParticleMeshFSParams mf = {};
+        // per-type四组数组(VS/FS两份各自cbuffer; GL同一program两stage)
+        memcpy(mp.uTypeVfx, typeVfx_, sizeof(mp.uTypeVfx));
+        memcpy(mp.uTypeLight, typeLight_, sizeof(mp.uTypeLight));
+        memcpy(mp.uTypeAniso, typeAniso_, sizeof(mp.uTypeAniso));
+        memcpy(mp.uTypeNormalWind, typeNormalWind_, sizeof(mp.uTypeNormalWind));
+        memcpy(mf.uTypeVfx, typeVfx_, sizeof(mf.uTypeVfx));
+        memcpy(mf.uTypeLight, typeLight_, sizeof(mf.uTypeLight));
+        memcpy(mf.uTypeAniso, typeAniso_, sizeof(mf.uTypeAniso));
+        memcpy(mf.uTypeNormalWind, typeNormalWind_, sizeof(mf.uTypeNormalWind));
+        // 海洋3D对齐 (#9888): VS水下判定 uniforms
+        memcpy(&mp.uOceanAlignA, oceanAlignA_, sizeof(float) * 4);
+        memcpy(&mp.uOceanAlignB, oceanAlignB_, sizeof(float) * 4);
+        memcpy(&mp.uOceanAlignC, oceanAlignC_, sizeof(float) * 4);
+        // 世界域尺寸 — VS鱼群透视cameraDist/focalLen消费
+        // (pos是世界域坐标, RT尺寸≠世界尺寸时persp跳变; worldW_≤0回退RT)
+        mp.uScreenSize[0] = (float)screenW_;
+        mp.uScreenSize[1] = (float)screenH_;
+        mp.uWorldScreen[0] = (float)(worldW_ > 0 ? worldW_ : screenW_);
+        mp.uWorldScreen[1] = (float)(worldH_ > 0 ? worldH_ : screenH_);
+        // ⚠ GL meshProgram_从不设置uEnvWindExt(GLSL声明了但render没传→默认0)
+        mp.uEnvWindExt[0] = 0.0f;
+        mp.uEnvWindExt[1] = 0.0f;
+        // 鱼群水波折射mask矩形+旋转(bindFishMaskRectUniforms同源)
+        mp.uWaterMaskCosSin[0] = waterMaskCosR_;
+        mp.uWaterMaskCosSin[1] = waterMaskSinR_;
+        {
+            float rcx, rcy, rhw, rhh;
+            computeFishMaskRect(rcx, rcy, rhw, rhh);
+            mp.uFishMaskRect = mkF4(rcx, rcy, rhw, rhh);
+        }
+        // 水域纵向范围(mask局部v域[0,1], row0=图顶) — 鱼透视上小下大参考域
+        mp.uFishPerspSpan[0] = waterSpanTop_;
+        mp.uFishPerspSpan[1] = waterSpanBot_;
+        mp.uTime = env_.time;
+        mp.uViewAngle = viewAngle_;
+        mp.uInsectDisplayMode = insectDisplayMode_;
+        // #2073: 鱼域取景相机后移量 — VS鱼群全图/全屏1:1平面推至域z最近端
+        mp.uFishCamBack = fishCamBack_;
+        mp.uCurrentType = -1;
+        mp.uHaloPass = 0;
+        mp.uHailPassMode = 0;
+        mp.uEmitterWindCount = emitterWindCount_;
+        mp.uDynTexBase = TEX_DYN_BASE;
+        // 云雾/烟雾 per-emitter 风致平流 — 仅补传 per-type 风感度回退表(无归属粒子用)
+        {
+            float wfTable[kMaxParticleTypes];
+            for (int i = 0; i < kMaxParticleTypes; i++) {
+                TypeParams tp = getDefaultParams((ParticleType)i);
+                wfTable[i] = tp.windFactor;
+            }
+            for (const auto& em : emitters_) {
+                int ti = (int)em.type;
+                if (ti < 0 || ti >= kMaxParticleTypes) continue;
+                if (em.windFactorOverride >= 0.0f)
+                    wfTable[ti] = em.windFactorOverride;
+            }
+            memcpy(mp.uTypeWindFactorArr, wfTable, sizeof(wfTable));
+        }
+        // per-type公共表(uTexBase/uBehaviorAlias/uTypeVariantCount/uTypeDepthMode)
+        {
+            TypeTablesE tt;
+            fillTypeTablesE(tt);
+            memcpy(mp.uTexBaseArr, tt.texBase, sizeof(mp.uTexBaseArr));
+            memcpy(mp.uBehaviorAliasArr, tt.behaviorAlias, sizeof(mp.uBehaviorAliasArr));
+            memcpy(mp.uTypeDepthModeArr, tt.depthMode, sizeof(mp.uTypeDepthModeArr));
+            memcpy(mp.uTypeVariantCountArr, tt.variantCount, sizeof(mp.uTypeVariantCountArr));
+            memcpy(mf.uTexBaseArr, tt.texBase, sizeof(mf.uTexBaseArr));
+        }
+        // FS侧
+        mf.uAtlasCount = atlasCount_ > 0 ? atlasCount_ : 1;
+        {
+            int auN = atlasCount_ > 0 ? atlasCount_ : 0;
+            if (auN > 512) auN = 512;
+            if (auN > 0) memcpy(mf.uAtlasUVs, atlasUVs_, (size_t)auN * 16);
+        }
+        // 各向异性参数 (从第一个emitter读取)
+        {
+            float fR = 0, fG = 0, fB = 0, fS = 0;
+            bool nme = true;
+            float nS = 0.3f;
+            if (!emitters_.empty()) {
+                const auto& e0 = emitters_[0];
+                fR = e0.anisoR; fG = e0.anisoG; fB = e0.anisoB; fS = e0.anisoStrength;
+                nme = e0.normalMapEnabled; nS = e0.normalStrength;
+            }
+            mf.uAniso = mkF4(fR, fG, fB, fS);
+            mf.uUseNormalMap = nme ? 1 : 0;
+            mf.uNormalStrength = nS;
+        }
+        mf.uImgRect = mkF4(imgRectFbo_[0], imgRectFbo_[1], imgRectFbo_[2], imgRectFbo_[3]);
+        // 方向光照 (棉花白云后处理用)
+        mf.uLightDir[0] = lightDirRoll_;
+        mf.uLightDir[1] = lightDirPitch_;
+        mf.uLightDir[2] = lightDirStr_;
+        // 全局环境光颜色(图片平均色) + 环境光系数
+        mf.uEnvAmbient[0] = envAmbientR_;
+        mf.uEnvAmbient[1] = envAmbientG_;
+        mf.uEnvAmbient[2] = envAmbientB_;
+        mf.uEnvAmbientCoef = envAmbientCoef_;
+        // 昼夜/天气光照色 (#10077): 方向光强度×亮度(VS) + 受光出口×色调(FS)
+        mf.uWeatherLight[0] = weatherLightR_;
+        mf.uWeatherLight[1] = weatherLightG_;
+        mf.uWeatherLight[2] = weatherLightB_;
+        {
+            // 闪电光晕: 直接用emitter RGB (禁色相往返)
+            float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
+            for (auto& em : emitters_) {
+                if (em.type != (int)ParticleType::Lightning) continue;
+                gr = em.glowR; gg = em.glowG; gb = em.glowB;
+                break;
+            }
+            mf.uLtGlow[0] = gr; mf.uLtGlow[1] = gg; mf.uLtGlow[2] = gb;
+        }
+        mf.uScreenSize[0] = (float)screenW_;
+        mf.uScreenSize[1] = (float)screenH_;
+        mf.uTime = env_.time;
+        mf.uAtmosCenter[0] = atmosMaskCenterX_;
+        mf.uAtmosCenter[1] = atmosMaskCenterY_;
+        mf.uAtmosDisp[0] = atmosMaskDispW_;
+        mf.uAtmosDisp[1] = atmosMaskDispH_;
+        mf.uAtmosCosSin[0] = atmosMaskCosR_;
+        mf.uAtmosCosSin[1] = atmosMaskSinR_;
+        mf.uAtmosMode = atmosMaskMode_;
+        mf.uMaskUvLocal = maskUvLocal_ ? 1 : 0;
+        // 场景背景 → 水花/水波屏幕空间折射(⚠ mesh与雨不同: 雨是&&hasSceneBg_, GL 5587)
+        mf.uHasScene = collisionTexture_ ? 1 : 0;
+        mf.uSceneUVMode = sceneUVMode_;
+        mf.uDynTexBase = TEX_DYN_BASE;
+        mf.uHaloPass = 0;
+        mf.uPaperDepthPass = 0;
+
+        // 绑定mesh管线: VS/PS + cb(b1=VS/b2=FS)
+        ctx->VSSetShader(gpu_->meshVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->meshPS, nullptr, 0);
+        ctx->VSSetConstantBuffers(1, 1, &gpu_->cbMeshVS);
+        ctx->PSSetConstantBuffers(2, 1, &gpu_->cbMeshFS);
+        // VS SRV: t0=粒子池(float视图) / t4=meshVerts / t5=meshInfo /
+        // t11=meshVarOff / t13=varParams / t3=emitters (t6按下述pass切换)
+        ctx->VSSetShaderResources(dxb::kTParticles, 1, &gpu_->particleSrvFloat);
+        ctx->VSSetShaderResources(dxb::kTMeshVerts, 1, &gpu_->meshVerts.srv);
+        ctx->VSSetShaderResources(dxb::kTMeshInfo, 1, &gpu_->meshInfo.srv);
+        ctx->VSSetShaderResources(dxb::kTMeshVarOff, 1, &gpu_->meshVarOff.srv);
+        ctx->VSSetShaderResources(dxb::kTVarParams, 1, &gpu_->varParams.srv);
+        ctx->VSSetShaderResources(dxb::kTEmitters, 1, &gpu_->emitters.srv);
+        ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+        // PS SRV: t32图集(桥接, 可null=GL绑0纹理同态) / t33场景 / t34 atmos /
+        // t36 Perlin法线 / t14页号表
+        {
+            ID3D11ShaderResourceView* srv33 =
+                collisionTexture_ ? gpu_->extCollisionSrv : nullptr;
+            ID3D11ShaderResourceView* srv34 =
+                (atmosMaskMode_ > 0 && atmosMaskTex_) ? gpu_->atmosMaskSrv : nullptr;
+            ID3D11ShaderResourceView* srv36 =
+                perlinNormalTex_ ? gpu_->extPerlinNormalSrv : nullptr;
+            ctx->PSSetShaderResources(dxb::kTAtlas, 1, &gpu_->extAtlasSrv);
+            ctx->PSSetShaderResources(dxb::kTSceneBg, 1, &srv33);
+            ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &srv34);
+            ctx->PSSetShaderResources(dxb::kTCollisionTex, 1, &srv36);
+            ctx->PSSetShaderResources(dxb::kTAtlasPages, 1, &gpu_->atlasPages.srv);
+        }
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const uint64_t mask = drawTypeMask_;  // 64类型位域
+
+        // 鱼群水波折射 (mode4固定位置) — 直采自有水波sim纹理 (零CPU上传)
+        // 驱动模拟: 消费DX转发落点 + updateSim×1 (无水波emitter时零开销跳过)
+        rippleStepSim();
+        {
+            const bool rAct = rippleSimReady_ && queryRippleActive();
+            ID3D11ShaderResourceView* srv37 = rAct ? gpu_->rippleSrv[rippleRead_] : nullptr;
+            ctx->VSSetShaderResources(dxb::kTRippleHF, 1, &srv37);
+            // ⚠父事务裁定#3: GL program级绑定VS/PS共享 — fs_particle_mesh.hlsl
+            //   亦声明t37 uRippleHF(鱼折射), PS侧须同绑(GL单绑双消费等价)
+            ctx->PSSetShaderResources(dxb::kTRippleHF, 1, &srv37);
+            // B=[水波透视vfxE, 折射幅度perturbance, 0, 0] (main_dx11同源传入)
+            dxb::F4 rB = mkF4(ripplePersp_, ripplePerturbance_, 0.0f, 0.0f);
+            // C=[windDirX, windDirY, windAmp, 0] (风生微波, dx11ripples同源)
+            dxb::F4 rC = mkF4(rippleWindDirX_, rippleWindDirY_, rippleWindAmp_, 0.0f);
+            dxb::F4 rD = mkF4(rippleTurbAmp_, rippleWindPhase_, rippleTurbPhase_, rippleGustAmp_);
+            // E=[0,0,active,0] (sim域=全FBO, VS直接由uScreenSize换算UV)
+            dxb::F4 rE = mkF4(0.0f, 0.0f, rAct ? 1.0f : 0.0f, 0.0f);
+            mp.uRippleB = rB; mp.uRippleC = rC; mp.uRippleD = rD; mp.uRippleE = rE;
+            mf.uRippleB = rB; mf.uRippleC = rC; mf.uRippleD = rD; mf.uRippleE = rE;
+        }
+        uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+
+        // Pass 1a0: 雪雹(t8)专属通道 — 二分draw
+        //   flake quad(billboard)与深度缓冲互相冲突 — LEQUAL对旧帧深度失败
+        //   (粒子漂移后新深度>旧深度) → 片元永久丢失。
+        //   flake是平面billboard无立体遮挡语义 → 独立无深度通道;
+        //   冰雹/陨石mesh(hv4-9)保留写深度(立体遮挡fish语义不变)。
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        if (meshCounts_[8] > 0 && (mask & (1ull << 8)) != 0) {
+            // meshIdx已按深度bitonic排序, 前lastHailAlive_槽不保证是冰雹
+            // → 临时把冰雹专属列表hailIdx(t9)绑到t6供VS读取, 画完恢复
+            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->hailIdx.srv);
+            mp.uCurrentType = 8;
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            const int hailDV = (meshVarMaxVerts_[8] > 0) ? meshVarMaxVerts_[8]
+                                                         : meshCounts_[8] / 10;
+
+            // ── 子pass A: 雪flake billboard (hv0-3) — 无深度测试/写入 ──
+            mp.uHailPassMode = 1;
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+            ctx->DrawInstanced(hailDV, lastHailAlive_, 0, 0);
+
+            // ── 子pass B: 冰雹/陨石mesh (hv4-9) — 关深度测试(stale深度毒害同源)
+            //    但保留深度写入 → 后续fish pass深度测试仍被球体遮挡 ──
+            mp.uHailPassMode = 2;
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            ctx->OMSetDepthStencilState(gpu_->dsTestOffWrite, 0);
+            ctx->DrawInstanced(hailDV, lastHailAlive_, 0, 0);
+            ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0); // 恢复给fish pass深度测试(GL depthWasOn=true)
+            mp.uHailPassMode = 0;
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+        }
+
+        // Pass 1a00: 鱼群(t6)专属通道 — 复刻冰雹机制: meshIdx共享链(sort/sentinel)
+        // 对新类型在部分帧序下不稳定导致整鱼不可见; fishIdx由compact直写不受
+        // sort影响, 直绘最稳。守卫=行为域6的全部类型(registry查表: 内置鱼群+
+        // 动态注册鱼类别); draw=max(各鱼类单变体展开顶点数);
+        // 动态鱼已在VS合并pass剔除(防双绘)
+        bool anyFishPass = false;
+        int fishDrawVerts = 0;
+        {
+            auto& fishReg = ParticleRegistry::instance();
+            for (int t = 0; t < kMaxParticleTypes; t++) {
+                if (t != 6 && fishReg.behaviorOf(t) != 6) continue;
+                if (meshCounts_[t] > 0 && (mask & (1ull << t)) != 0) {
+                    anyFishPass = true;
+                    int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                       : meshCounts_[t] / 10;
+                    if (dc > fishDrawVerts) fishDrawVerts = dc;
+                }
+            }
+        }
+        if (anyFishPass) {
+            // 临时把鱼群专属列表fishIdx(t10)绑到t6供VS读取, 画完恢复
+            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->fishIdx.srv);
+            mp.uCurrentType = -2;   // -2=鱼类专属pass混合模式(VS按粒子type寻址, 豁免动态鱼剔除)
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+            // ── 鱼pass真z-test ──
+            // ①清深度: 消stale跨帧深度毒害(旧帧鱼位置≠新帧, LEQUAL下边缘残迹闪烁;
+            //   冰雹跨类型遮挡语义让位于鱼自身像素级正确遮挡)
+            // ②显式enable test+LEQUAL+写深度: 背腹片投影重叠/鳍根埋入/眼球嵌体的
+            //   真实像素遮挡, 配合FS背面剔除双保险
+            ctx->ClearDepthStencilView(gpu_->rtDsv,
+                                       D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+            ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
+            // 绘制范围=各鱼类最大单变体展开顶点数 (VS按粒子type+texIdxF偏移+nv裁剪)
+            ctx->DrawInstanced(fishDrawVerts, lastFishAlive_, 0, 0);
+            ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0); // 恢复透明pass默认(不测不写)
+            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+        }
+        // ===== Pass 1a00c: 不透明mesh类型真深度通道 (per-type数据驱动,
+        // registry set_mesh_depth_mode=1; 先例=鱼pass/纸片Pass 1a01) =====
+        // 场景: 静态布局粒子(如棋盘格)排序键(-z)全等 → bitonic结果随compact
+        // 顺序逐帧翻转 → 粒子间交替覆盖遮挡错乱。本pass对该类类型的不透明
+        // 粒子(VS按alpha≥0.5分流, uCurrentType=-3)清深度+LEQUAL+写深度
+        // 硬遮挡=顺序无关像素级正确; 半透明粒子(玻璃等)仍走Pass 1a透明
+        // 混合(材质透明度自动分流, 材质切换零同步)。放在合并pass前: 透明
+        // 粒子(云雾/fx)后画恒浮于不透明块上, 层序语义与既有pass一致。
+        {
+            int opqDraw = 0;
+            bool anyOpq = false;
+            auto& regOpq = ParticleRegistry::instance();
+            for (int t = 0; t < kMaxParticleTypes; t++) {
+                if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
+                // 专属pass类型/行为域6鱼不参与(自有深度通道)
+                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 ||
+                    t == 14 || t == 15) continue;
+                if (regOpq.behaviorOf(t) == 6) continue;
+                if (!regOpq.meshDepthModeOf(t)) continue;
+                anyOpq = true;
+                int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                   : meshCounts_[t];
+                if (dc > opqDraw) opqDraw = dc;
+            }
+            if (anyOpq) {
+                mp.uCurrentType = -3;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+                ctx->ClearDepthStencilView(gpu_->rtDsv,
+                                           D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+                ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
+                // GPU-driven: 实例数=lastMeshAlive_, VS按-3+alpha分流裁剪
+                ctx->DrawInstanced(opqDraw, lastMeshAlive_, 0, 0);
+                ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+                mp.uCurrentType = -1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            }
+        }
+        // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
+        // 合并前: 每种type一个draw call (最多9个), 合并后: 1个 draw call
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        // 透明面Z-sort — 关闭深度写入(避免透明面闪烁)
+        // 昆虫翅膀绘制顺序由mesh顶点顺序保证: 后翅先画→前翅后画→前翅覆盖
+        ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+        {
+            // 计算Pass 1a需要渲染的最大顶点数 (合并变体type取单variant数)
+            int maxDraw = 0;
+            auto& regMerge = ParticleRegistry::instance();
+            for (int t = 0; t < kMaxParticleTypes; t++) {
+                if (meshCounts_[t] <= 0) continue;
+                // t6鱼群改走mesh pass, 从排他列表移除 (t8仍由深度pass专属绘制)
+                // t3纸片移出合并pass → 下方Pass 1a01真深度通道(防排序翻转闪烁)
+                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
+                // 行为域6(内置t6+动态鱼类别)全由鱼类专属pass(真z-test)绘制,
+                // 合并pass(无深度)再画一遍=远侧胸鳍/尾盖回身体上方(深度错乱) → 统一排除
+                if (regMerge.behaviorOf(t) == 6) continue;
+                if ((mask & (1ull << t)) == 0) continue;
+                int dc = meshCounts_[t];
+                if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
+                 || t == (int)ParticleType::Fish || t == (int)ParticleType::SnowHail)
+                    dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t] : meshCounts_[t] / 10; // 非均匀变体draw count=max
+                if (dc > maxDraw) maxDraw = dc;
+            }
+            if (maxDraw > 0) {
+                // uCurrentType=-1: shader按粒子自身type选择mesh范围
+                mp.uCurrentType = -1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+
+                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (over blend) ===
+                // uHaloPass=1: mesh顶点放大1.8x, FS输出halo色低alpha → 溢出到mesh外
+                // uHaloPass=0: 正常翅膀渲染; FS b2同步
+                mp.uHaloPass = 1;
+                mf.uHaloPass = 1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                // GPU-driven: 实例数=lastMeshAlive_ (compact分类索引+VS cull)
+                ctx->DrawInstanced(maxDraw, lastMeshAlive_, 0, 0);
+                mp.uHaloPass = 0;
+                mf.uHaloPass = 0;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                // 正常pass (uHaloPass=0): 合并mesh类型主体绘制
+                ctx->DrawInstanced(maxDraw, lastMeshAlive_, 0, 0);
+            }
+        }
+
+        // ===== Pass 1a01: 纸片(t3)真深度通道 (防z-fighting) =====
+        // 合并pass纯画家算法(cs_mesh_sort键=-z), 深折V形纸片间z接近→排序键
+        // 几乎相等→bitonic结果随compact顺序每帧翻转→交替覆盖闪烁。
+        // 纸片材质不透明→FS cutout(uPaperDepthPass=1, a<0.5 discard)+写深度
+        // 硬遮挡=顺序无关帧间稳定。放合并pass后: 云雾(键-1e6沉底先画)仍在纸片
+        // 颜色之下, 层序不变; 叶/瓣(不测深度)被纸片覆盖(罕见同场景, 记录)。
+        // draw count=meshCounts_[3]全量: 纸片=单quad+VS shape变换架构(非10变体合并流)
+        if (meshCounts_[3] > 0 && (mask & (1ull << 3)) != 0) {
+            mp.uCurrentType = 3;
+            mf.uPaperDepthPass = 1;
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+            // 清stale跨帧深度(纸片翻滚每帧位置变, LEQUAL对旧帧深度失败→残迹
+            // 丢失, 雪flake同因); 雹/鱼像素已画入颜色缓冲, 清深度不影响
+            ctx->ClearDepthStencilView(gpu_->rtDsv,
+                                       D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+            ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
+            // GPU-driven: 实例数=lastMeshAlive_, VS按uCurrentType=3裁剪非纸片
+            // draw count: 变体表模式取max变体宽(未来set_mesh), 均匀模式=单quad全量
+            const int pd = (meshVarMaxVerts_[3] > 0) ? meshVarMaxVerts_[3] : meshCounts_[3];
+            ctx->DrawInstanced(pd, lastMeshAlive_, 0, 0);
+            ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+            mf.uPaperDepthPass = 0;
+            mp.uCurrentType = -1;
+            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+        }
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+    }
+    rMark2(1);   // mesh pass完成(含t15体积raymarch)
+
+    // ===== Pass 2: Billboard (Spark/Lightning/Fire/Firework; 飞鸟/鱼群走mesh pass) =====
+    const uint64_t bbMask = (1ull << 4) | (1ull << 9) | (1ull << 10) | (1ull << 13);
+    // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
+    // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
+    // 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存火星/雪花等)
+    // 雪雹(t8)的飞行拖尾/落地爆炸子粒子是type4(由cs_physics动态
+    // fwAllocChild spawn) — 纯陨石场景drawTypeMask只有bit8, 不开bb pass →
+    // 拖尾/爆炸火星永不渲染!
+    const bool needBoltFx = (drawTypeMask_ & (1ull << 8)) != 0;
+    const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1ull << 16)) != 0 || needBoltFx;
+    // renderProgram懒加载(首用即载, 非启动关键路径)
+    if (needBillboard && (!gpu_->renderVS || !gpu_->renderPS))
+        ensureRenderProgramsDX(kDomRender);
+    if (needBillboard && gpu_->renderVS && gpu_->renderPS) {
+        dxb::ParticleBBVSParams bv = {};
+        dxb::ParticleBBFSParams bf = {};
+        memcpy(bv.uTypeVfx, typeVfx_, sizeof(bv.uTypeVfx));
+        memcpy(&bv.uOceanAlignA, oceanAlignA_, sizeof(float) * 4);
+        memcpy(&bv.uOceanAlignB, oceanAlignB_, sizeof(float) * 4);
+        memcpy(&bv.uOceanAlignC, oceanAlignC_, sizeof(float) * 4);
+        bv.uScreenSize[0] = (float)screenW_;
+        bv.uScreenSize[1] = (float)screenH_;
+        bv.uTime = env_.time;
+        bv.uFwTrail = typeVfx_[13][1];   // 烟花曳尾长度 (vfxB)
+        // 面板风已per-emitter(VS读emitters[em].windEnv); uEnvWind仅传
+        // 外部风(越界兜底=纯外部风)。env_.windBase恒0 — 粒子面板没有全局参数
+        const float extWindX = env_.breezeWindX + env_.airwaveWindX;
+        const float extWindY = env_.breezeWindY + env_.airwaveWindY;
+        bv.uEnvWind[0] = extWindX;
+        bv.uEnvWind[1] = extWindY;
+        // per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
+        bv.uEnvWindExt[0] = extWindX;   // GL 5893/5896: 两处同值
+        bv.uEnvWindExt[1] = extWindY;
+        bv.uViewAngle = viewAngle_;
+        bv.uFireWindFactor = fireWindFactorFromEmitters(emitters_);
+        bv.uSkipMeshTypes = meshTotalVerts_ > 0 ? 1 : 0;
+        bv.uEmitterWindCount = emitterWindCount_;
+        // FS参数
+        memcpy(bf.uTypeVfx, typeVfx_, sizeof(bf.uTypeVfx));
+        memcpy(bf.uTypeLight, typeLight_, sizeof(bf.uTypeLight));
+        memcpy(bf.uTypeAniso, typeAniso_, sizeof(bf.uTypeAniso));
+        memcpy(bf.uTypeNormalWind, typeNormalWind_, sizeof(bf.uTypeNormalWind));
+        bf.uAtlasCount = atlasCount_ > 0 ? atlasCount_ : 1;
+        {
+            int auN = atlasCount_ > 0 ? atlasCount_ : 0;
+            if (auN > 512) auN = 512;
+            if (auN > 0) memcpy(bf.uAtlasUVs, atlasUVs_, (size_t)auN * 16);
+        }
+        {
+            // 闪电光晕: 直接用emitter RGB (禁色相往返)
+            float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
+            for (auto& em : emitters_) {
+                if (em.type != (int)ParticleType::Lightning) continue;
+                gr = em.glowR; gg = em.glowG; gb = em.glowB;
+                break;
+            }
+            bf.uLtGlow[0] = gr; bf.uLtGlow[1] = gg; bf.uLtGlow[2] = gb;
+        }
+        bf.uScreenSize[0] = (float)screenW_;
+        bf.uScreenSize[1] = (float)screenH_;
+        bf.uTime = env_.time;
+        bf.uEnvWind[0] = extWindX;
+        bf.uEnvWind[1] = extWindY;
+        bf.uAtmosCenter[0] = atmosMaskCenterX_;
+        bf.uAtmosCenter[1] = atmosMaskCenterY_;
+        bf.uAtmosDisp[0] = atmosMaskDispW_;
+        bf.uAtmosDisp[1] = atmosMaskDispH_;
+        bf.uAtmosCosSin[0] = atmosMaskCosR_;
+        bf.uAtmosCosSin[1] = atmosMaskSinR_;
+        bf.uAtmosMode = atmosMaskMode_;
+        bf.uMaskUvLocal = maskUvLocal_ ? 1 : 0;
+        // uTexBase per-type表(fs变体槽位查表零硬编码)
+        {
+            TypeTablesE tt;
+            fillTypeTablesE(tt);
+            memcpy(bf.uTexBaseArr, tt.texBase, sizeof(bf.uTexBaseArr));
+        }
+        // 注: GL防御性上传的uLightDir/uEnvAmbient/uEnvAmbientCoef/uWeatherLight
+        // 在fs_particle.hlsl未声明(loc<0跳过) — HLSL cbuffer无此字段, 不传
+        uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+        uploadCb(gpu_->cbBbFS, &bf, sizeof(bf));
+        ctx->VSSetShader(gpu_->renderVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->renderPS, nullptr, 0);
+        ctx->VSSetConstantBuffers(1, 1, &gpu_->cbBbVS);
+        ctx->PSSetConstantBuffers(2, 1, &gpu_->cbBbFS);
+        // VS SRV: t0粒子池(float视图) / t8=bbIdx / t3=emitters
+        ctx->VSSetShaderResources(dxb::kTParticles, 1, &gpu_->particleSrvFloat);
+        ctx->VSSetShaderResources(dxb::kTBbIdx, 1, &gpu_->bbIdx.srv);
+        ctx->VSSetShaderResources(dxb::kTEmitters, 1, &gpu_->emitters.srv);
+        // PS SRV: t32图集 / t34 atmos / t14页号表
+        {
+            ID3D11ShaderResourceView* srv34 =
+                (atmosMaskMode_ > 0 && atmosMaskTex_) ? gpu_->atmosMaskSrv : nullptr;
+            ctx->PSSetShaderResources(dxb::kTAtlas, 1, &gpu_->extAtlasSrv);
+            ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &srv34);
+            ctx->PSSetShaderResources(dxb::kTAtlasPages, 1, &gpu_->atlasPages.srv);
+        }
+
+        // Pass 2a: 非发光 billboard
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        // GL TRIANGLE_FAN 4顶点 → DX TRIANGLESTRIP(平行四边形+仿射varying逐像素等价)
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
+        ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
+        // 火焰细分网格pass — 单列×48行=288顶点 TRIANGLES, 弧线弯曲逐顶点求值
+        // (单列禁中缝劈裂; 单quad对角线折角 → 多三角形平滑过渡)
+        bv.uSkipMeshTypes = 3;
+        uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->DrawInstanced(1 * 48 * 6, lastBbAlive_, 0, 0);
+        bv.uSkipMeshTypes = 1;
+        uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+
+        // Pass 2b: 发光 billboard additive
+        bv.uSkipMeshTypes = 2;
+        uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+        ctx->OMSetBlendState(gpu_->bsAdditive, nullptr, 0xFFFFFFFF);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
+        ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
+    }
+
+    rMark2(2);
+    ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);
+    ctx->VSSetShader(nullptr, nullptr, 0);
+    ctx->PSSetShader(nullptr, nullptr, 0);
+    // Lua自注册管线渲染(render末 — mesh/bb pass后; 各管线自管状态,
+    // count[0]实例化绘制)。dummyVAO=0 → F的DX分支renderVSFS内部早退,
+    // 接口不变。
+    if (!luaPipelines_.empty())
+        luaPipelines_.renderVSFS(0, screenW_, screenH_, env_.time);
+    // FXAA后处理(3D渲染抗锯齿, 默认开启) — 全部pass完成后对粒子RT
+    // 颜色附件定向边滤波(mesh硬边/方块棱线锯齿), RT内乒乓+拷回
+    if (fxaaEnabled_.load(std::memory_order_relaxed))
+        applyFxaaPass(gpu_->rtW, gpu_->rtH);
+    rMark2(3);
+    // 解绑渲染域SRV(防下帧CS UAV同资源hazard — update的CS dispatch绑
+    // particles等UAV, 与残留SRV互斥)
+    unbindRenderSrvsDX(ctx);
+    // 恢复调用方OM/viewport(GL render不切FBO, DX必须还)
+    ctx->OMSetRenderTargets(prevRtv[1] ? 2 : (prevRtv[0] ? 1 : 0), prevRtv, prevDsv);
+    if (prevVpN > 0) ctx->RSSetViewports(1, &prevVp);
+    if (prevRtv[0]) prevRtv[0]->Release();
+    if (prevRtv[1]) prevRtv[1]->Release();
+    if (prevDsv) prevDsv->Release();
+    if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0)
+        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d)\n",
+                 rIdx, s_rT2[1] - s_rT2[0], s_rT2[2] - s_rT2[1],
+                 s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_);
+}
+
+// ============================================================================
+// FXAA后处理 [GL 6030-6128 逐行对应; 内嵌HLSL翻译(上方kFxaa*三段)]
+//   Pass1: 粒子RT →(fxaa)→ scratch纹理
+//   Pass2: scratch →(拷回)→ 粒子RT(只写SV_Target0, 鱼层不动)
+// interop路径已死(GL版自识别FBO), DX域恒为自持RT内乒乓。
+// ============================================================================
+void ParticleSystem::applyFxaaPass(int w, int h) {
+    if (!gpu_ || gpu_->fxaaBroken || !g_dx11.device || !g_dx11.context) return;
+    if (w < 128 || h < 128) return;
+    auto* ctx = g_dx11.context;
+    ensureRenderStateDX();
+    if (!gpu_->renderStateReady) return;
+    // 程序惰性构建(失败一次永久停用, 防每帧报错刷屏)
+    if (!gpu_->fxaaVS || !gpu_->fxaaPS || !gpu_->fxaaCopyPS) {
+        ID3DBlob* vsB = nullptr;
+        ID3DBlob* psB = nullptr;
+        ID3DBlob* csB = nullptr;
+        bool ok = dx11CompileShaderEx(kFxaaVS, "VSMain", "vs_5_0", 0, &vsB) && vsB
+               && dx11CompileShaderEx(kFxaaPS, "PSMain", "ps_5_0", 0, &psB) && psB
+               && dx11CompileShaderEx(kFxaaCopyPS, "PSMain", "ps_5_0", 0, &csB) && csB
+               && SUCCEEDED(g_dx11.device->CreateVertexShader(
+                     vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &gpu_->fxaaVS))
+               && SUCCEEDED(g_dx11.device->CreatePixelShader(
+                     psB->GetBufferPointer(), psB->GetBufferSize(), nullptr, &gpu_->fxaaPS))
+               && SUCCEEDED(g_dx11.device->CreatePixelShader(
+                     csB->GetBufferPointer(), csB->GetBufferSize(), nullptr, &gpu_->fxaaCopyPS));
+        if (vsB) vsB->Release();
+        if (psB) psB->Release();
+        if (csB) csB->Release();
+        if (!ok || !gpu_->fxaaVS || !gpu_->fxaaPS || !gpu_->fxaaCopyPS) {
+            gpu_->fxaaBroken = true;
+            dbgPrint("[particles] FXAA program build FAILED — disabled\n");
+            return;
+        }
+        static bool s_fxaaEnvInit = false;
+        if (!s_fxaaEnvInit) {
+            s_fxaaEnvInit = true;
+            const char* e = getenv("FCC_FXAA");
+            if (e && e[0] == '0') fxaaEnabled_.store(false);
+        }
+    }
+    // scratch纹理惰性重建(RT尺寸变化; RGBA8 RT|SRV)
+    if (gpu_->fxaaW != w || gpu_->fxaaH != h || !gpu_->fxaaTex) {
+        if (gpu_->fxaaTex) gpu_->fxaaTex->Release();
+        if (gpu_->fxaaRtv) gpu_->fxaaRtv->Release();
+        if (gpu_->fxaaSrv) gpu_->fxaaSrv->Release();
+        gpu_->fxaaTex = nullptr;
+        gpu_->fxaaRtv = nullptr;
+        gpu_->fxaaSrv = nullptr;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)w; td.Height = (UINT)h;
+        td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr, &gpu_->fxaaTex))) {
+            D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+            rd.Format = td.Format;
+            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            g_dx11.device->CreateRenderTargetView(gpu_->fxaaTex, &rd, &gpu_->fxaaRtv);
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+            sd.Format = td.Format;
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MostDetailedMip = 0;
+            sd.Texture2D.MipLevels = 1;
+            g_dx11.device->CreateShaderResourceView(gpu_->fxaaTex, &sd, &gpu_->fxaaSrv);
+        }
+        gpu_->fxaaW = w;
+        gpu_->fxaaH = h;
+    }
+    if (!gpu_->fxaaRtv || !gpu_->fxaaSrv || !gpu_->rtSrv) return;
+    // 无混合/无深度(GL 6095-6097状态保存段的等价终态)
+    ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+    D3D11_VIEWPORT vp = {0, 0, (FLOAT)w, (FLOAT)h, 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    dxb::FxaaParams fp = {};
+    fp.uInvSize[0] = 1.0f / (float)w;
+    fp.uInvSize[1] = 1.0f / (float)h;
+    // Pass1: 粒子RT →(FXAA)→ scratch
+    ctx->OMSetRenderTargets(1, &gpu_->fxaaRtv, nullptr);
+    ctx->VSSetShader(gpu_->fxaaVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->fxaaPS, nullptr, 0);
+    ctx->PSSetConstantBuffers(1, 1, &gpu_->cbFxaa);
+    uploadCb(gpu_->cbFxaa, &fp, sizeof(fp));
+    ctx->PSSetShaderResources(0, 1, &gpu_->rtSrv);   // t0=粒子RT
+    ctx->Draw(3, 0);
+    // Pass2: scratch →(拷回)→ 粒子RT(带DSV挂接=GL原FBO有深度附件; 不写)
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    ctx->PSSetShaderResources(0, 1, &nullSrv);        // 先解绑RT的SRV(防与RTV同资源hazard)
+    ctx->OMSetRenderTargets(1, &gpu_->rtv, gpu_->rtDsv);
+    ctx->VSSetShader(gpu_->fxaaVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->fxaaCopyPS, nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, &gpu_->fxaaSrv);  // t0=scratch
+    ctx->Draw(3, 0);
+    // 混合/深度/viewport由render()收尾统一恢复(调用方OM还原)
+}
+
+// ============================================================================
+// 热重载渲染域构建(buildReloadProgs的E域部分; 任意线程,
+// D3DCompile+Create*Shader线程安全)。失败返回false(n由调用方release清理)。
+// ============================================================================
+bool ParticleSystem::buildReloadRenderDomain(ReloadProgs& n, bool wantMesh,
+                                             bool wantRain, bool wantRipple) {
+    if (!g_dx11.device) return false;
+    struct Ent { const char* vsRel; const char* fsRel;
+                 ID3D11VertexShader** vs; ID3D11PixelShader** ps; bool want; };
+    Ent ents[] = {
+        {"hlsl/particle/vs_particle.hlsl", "hlsl/particle/fs_particle.hlsl",
+         &n.renderVS, &n.renderPS, true},
+        {"hlsl/particle/vs_particle_mesh.hlsl", "hlsl/particle/fs_particle_mesh.hlsl",
+         &n.meshVS, &n.meshPS, wantMesh},
+        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_fullscreen_rain.hlsl",
+         &n.rainVS, &n.rainPS, wantRain},
+        // 水波sim三对(VS复用全屏雨大三角, GL kVS_FullscreenRain同源)
+        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_ripple_drop.hlsl",
+         &n.rippleDropVS, &n.rippleDropPS, wantRipple},
+        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_ripple_update.hlsl",
+         &n.rippleUpdateVS, &n.rippleUpdatePS, wantRipple},
+        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_ripple_render.hlsl",
+         &n.rippleRenderVS, &n.rippleRenderPS, wantRipple},
+    };
+    for (auto& e : ents) {
+        if (!e.want) continue;
+        if (!compileVSFrom(e.vsRel, e.vs) || !compilePSFrom(e.fsRel, e.ps)) {
+            dbgPrint("[particles] buildReloadRenderDomain: %s 编译失败: %s\n",
+                     e.fsRel, dx11LastShaderError());
+            return false;   // 已建部分由调用方n.release()清理
+        }
+    }
+    return true;
+}
+
+// E域渲染源码内容签名(FNV-1a over 各hlsl, ':'分隔, 追加到acc;
+// mesh/rain/ripple按want条件选源 — 与buildReloadRenderDomain构建条件同源)。
+// 源缺失返回false。
+bool particleRenderDomainSig(bool mesh, bool rain, bool ripple, std::string& acc) {
+    struct Ent { const char* rel; bool want; };
+    Ent ents[] = {
+        {"hlsl/particle/vs_particle.hlsl", true},
+        {"hlsl/particle/fs_particle.hlsl", true},
+        {"hlsl/particle/vs_particle_mesh.hlsl", mesh},
+        {"hlsl/particle/fs_particle_mesh.hlsl", mesh},
+        {"hlsl/particle/vs_fullscreen_rain.hlsl", rain || ripple},
+        {"hlsl/particle/fs_fullscreen_rain.hlsl", rain},
+        {"hlsl/particle/fs_ripple_drop.hlsl", ripple},
+        {"hlsl/particle/fs_ripple_update.hlsl", ripple},
+        {"hlsl/particle/fs_ripple_render.hlsl", ripple},
+    };
+    char h[24];
+    for (auto& e : ents) {
+        if (!e.want) continue;
+        std::string s;
+        if (!psrcCopy(e.rel, s)) return false;
+        snprintf(h, sizeof(h), "%016llx:",
+                 (unsigned long long)fnv1aLocal(s.data(), s.size()));
+        acc += h;
+    }
+    return true;
+}
+
+// ============================================================================
+// GPU缓冲回读诊断 [GL 1027-1043 逐行对应; 仅owner线程(上下文)可调]
+// meshVarOff[type*258..+18] int / meshVerts[offset*32..+32] float —
+// readRangeDX(staging拷贝+Map, GL glGetBufferSubData同步点等价)
+// ============================================================================
+void ParticleSystem::debugMeshReadback(int type, int* varOff18, float* sample8) {
+    for (int i = 0; i < 18; i++) varOff18[i] = -777;
+    for (int i = 0; i < 8; i++) sample8[i] = -777.0f;
+    if (type < 0 || type >= 64) return;
+    if (!gpu_ || !g_dx11.device || !g_dx11.context) return;
+    // 窗口≤readScratch容量(2KB, dxb::kReadScratchBytes)
+    if (gpu_->meshVarOff.buf)
+        readRangeDX(gpu_->readScratch, gpu_->meshVarOff.buf,
+                    (UINT)(type * 258 * 4), varOff18, 18 * 4);
+    if (gpu_->meshVerts.buf && meshOffsets_[type] >= 0)
+        readRangeDX(gpu_->readScratch, gpu_->meshVerts.buf,
+                    (UINT)(meshOffsets_[type] * 2 * 16), sample8, 2 * 16);
+}
+
+// ============================================================================
+// 诊断回读基建 — 粒子池staging整拷/窗口拷+Map(GL GetBufferSubData同构)
+// ============================================================================
+bool ParticleSystem::readParticlePoolDX(float* out, int nParticles) const {
+    if (!out || nParticles <= 0 || !gpu_ || !gpu_->particles.buf ||
+        !g_dx11.device || !g_dx11.context)
+        return false;
+    if (nParticles > gpu_->maxParticles) nParticles = gpu_->maxParticles;
+    if (nParticles <= 0) return false;
+    const size_t bytes = (size_t)nParticles * kParticleSlotBytes;
+    // staging懒创建(容量=maxParticles×128B; 容量不足时释放重建)
+    if (gpu_->diagStagingBytes < (int)bytes || !gpu_->diagStaging) {
+        if (gpu_->diagStaging) {
+            gpu_->diagStaging->Release();
+            gpu_->diagStaging = nullptr;
+            gpu_->diagStagingBytes = 0;
+        }
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_STAGING;
+        d.ByteWidth = (UINT)((size_t)gpu_->maxParticles * kParticleSlotBytes);
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &gpu_->diagStaging)))
+            return false;
+        gpu_->diagStagingBytes = (int)d.ByteWidth;
+    }
+    if (nParticles == gpu_->maxParticles)
+        g_dx11.context->CopyResource(gpu_->diagStaging, gpu_->particles.buf);
+    else {
+        D3D11_BOX box;
+        box.left = 0; box.right = (UINT)bytes;
+        box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+        g_dx11.context->CopySubresourceRegion(gpu_->diagStaging, 0, 0, 0, 0,
+                                              gpu_->particles.buf, 0, &box);
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(gpu_->diagStaging, 0, D3D11_MAP_READ, 0, &m)))
+        return false;
+    memcpy(out, m.pData, bytes);
+    g_dx11.context->Unmap(gpu_->diagStaging, 0);
+    return true;
+}
+
+// ============================================================================
+// 诊断回读族 [GL 6130-6508 逐行对应]
+// ============================================================================
+// 回读type6鱼状态 — 每粒子8 floats
+// (px,py,pz, vx,vy,vz, yaw, beatE); 全池拷贝后按type过滤
+int ParticleSystem::readFishStates(std::vector<float>& out, int maxN) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    const int cnt = maxParticles_;
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
+    if (!readParticlePoolDX(buf.data(), cnt)) return 0;
+    for (int i = 0; i < cnt && (int)out.size() / 8 < maxN; i++) {
+        const float* pf = &buf[(size_t)i * PARTICLE_FLOATS];   // 32f/粒子
+        if (pf[7] > 0.0f && pf[16] == 6.0f) {
+            out.push_back(pf[0]);
+            out.push_back(pf[1]);
+            out.push_back(pf[2]);
+            out.push_back(pf[4]);
+            out.push_back(pf[5]);
+            out.push_back(pf[6]);
+            out.push_back(pf[15]);
+            out.push_back(pf[9]);   // beatE(rotation.y)
+        }
+    }
+    return (int)out.size() / 8;
+}
+
+// 行为域6粒子状态dump: 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸),
+// 回读pos/vel/size/type/texIdx — 邻近感知/逃离/群游行为诊断(RPC fish_dump)。
+// 布局32f/粒子([0..23]主数据+[24..27]extra2+[28..31]extra3):
+// [0..3]=posSize [4..7]=velLife [16]=typeColor.x [17]=typeColor.y
+// maxScan=回读窗口上限(粒子数) — 活鱼集中在池前段(defrag有序), 8192窗口
+// =1MB回读<1ms; 全池1M=128MB既慢又易撞rpcOnOwnerSync 10s超时。
+int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
+                                 int maxScan) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    int cnt = maxParticles_;
+    if (maxScan > 0 && maxScan < cnt) {
+        // 窗口精确化: 回读counter[81]=maxLiveSlot(活/待回收粒子索引上界,
+        // defrag帧首收集) — 活鱼集中在[0,maxLive], 回读窗口=maxLive+1与
+        // maxScan取大; 池1M全量=128MB回读既慢又易撞rpcOnOwnerSync 10s超时
+        uint32_t ml = 0;
+        if (!readRangeDX(gpu_->readScratch, gpu_->counters.buf,
+                         81 * sizeof(uint32_t), &ml, sizeof(uint32_t)))
+            return 0;
+        int win = (int)ml + 1 + 1024;   // +1024: defrag帧首与本帧emit出生的余量
+        cnt = win < maxScan ? win : maxScan;
+        if (cnt < 8192) cnt = 8192;
+        if (cnt > maxParticles_) cnt = maxParticles_;
+    }
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
+    if (!readParticlePoolDX(buf.data(), cnt)) return 0;
+    auto& reg = ParticleRegistry::instance();
+    for (int i = 0; i < cnt && (int)out.size() < maxN; i++) {
+        float* pf = &buf[(size_t)i * PARTICLE_FLOATS];   // 32f/粒子
+        if (pf[7] <= 0.0f) continue;                       // velLife.w=死亡
+        if (pf[16] < 0.0f || pf[16] >= (float)kMaxParticleTypes) continue;
+        int t = (int)pf[16];
+        if (reg.behaviorOf(t) != (int)ParticleType::Fish) continue;   // 行为域6
+        FishDumpRow r;
+        r.x = pf[0]; r.y = pf[1]; r.z = pf[2];
+        r.vx = pf[4]; r.vy = pf[5]; r.vz = pf[6];
+        r.sz = pf[3];
+        r.type = t;
+        r.tex = pf[17];
+        r.idx = i;          // 槽位号
+        r.life = pf[7];     // 寿命
+        r.extra3x = pf[28]; // 航点/年龄槽
+        out.push_back(r);
+    }
+    return (int)out.size();
+}
+
+// VS鱼尺寸公式全部输入单源快照(诊断用) [GL 6273-6376]
+int ParticleSystem::dumpFishDiagnostics(std::vector<float>& out, int typeFilter,
+                                        int maxFish, int* nTotal) const {
+    out.clear();
+    if (!gpu_ || !initialized_) return 0;
+    if (maxFish < 1) maxFish = 1;
+    if (maxFish > 20000) maxFish = 20000;
+    const int cnt = maxParticles_;
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
+    if (!readParticlePoolDX(buf.data(), cnt)) return 0;
+    // 活粒子槽: velLife.w>0, typeFilter>=0只留该type(测量无截断假象,
+    // nTotal=过滤后总数不受maxFish截断), 每粒子原样拷32f(含尾部
+    // extra2/extra3自定义状态槽, RPC报stride=32)
+    int nFish = 0;
+    int nAll = 0;
+    for (int i = 0; i < cnt; i++) {
+        if (buf[(size_t)i * PARTICLE_FLOATS + 7] > 0.0f) {
+            if (typeFilter >= 0) {
+                int ty = (int)(buf[(size_t)i * PARTICLE_FLOATS + 16] + 0.5f);
+                if (ty != typeFilter) continue;
+            }
+            nAll++;
+            if (nFish >= maxFish) continue;
+            for (int k = 0; k < PARTICLE_FLOATS; k++)
+                out.push_back(buf[(size_t)i * PARTICLE_FLOATS + k]);
+            nFish++;
+        }
+    }
+    if (nTotal) *nTotal = nAll;
+    // env/uniform块(19): time, dt, ripplePersp, perturb, rAct, maskActive,
+    // cx, cy, dw, dh, cosR, sinR, rtW, rtH, worldW, worldH, uvLocal, imgRectW, imgRectH
+    out.push_back((float)env_.time);
+    out.push_back(env_.deltaTime);
+    out.push_back(ripplePersp_);
+    out.push_back(ripplePerturbance_);
+    out.push_back((rippleSimReady_ && queryRippleActive()) ? 1.0f : 0.0f);
+    out.push_back(waterMaskActive_ ? 1.0f : 0.0f);
+    out.push_back(waterMaskCenterX_);
+    out.push_back(waterMaskCenterY_);
+    out.push_back(waterMaskDispW_);
+    out.push_back(waterMaskDispH_);
+    out.push_back(waterMaskCosR_);
+    out.push_back(waterMaskSinR_);
+    out.push_back((float)screenW_);
+    out.push_back((float)screenH_);
+    out.push_back((float)worldW_);
+    out.push_back((float)worldH_);
+    out.push_back(maskUvLocal_ ? 1.0f : 0.0f);
+    out.push_back(imgRectFbo_[2] > 1.0f ? imgRectFbo_[2] : 0.0f);
+    out.push_back(imgRectFbo_[3] > 1.0f ? imgRectFbo_[3] : 0.0f);
+    out.push_back(waterSpanTop_);   // env块19..20: 水域v区间
+    out.push_back(waterSpanBot_);
+    // env块21..32: 海洋3D对齐参数 (#9888 — CPU侧复算期望水线验证用)
+    // A=(enable,camH,k,cPx) B=(horizonV,fovV,aspect,waveH) C=RT→图片UV仿射
+    for (int i = 0; i < 4; i++) out.push_back(oceanAlignA_[i]);
+    for (int i = 0; i < 4; i++) out.push_back(oceanAlignB_[i]);
+    for (int i = 0; i < 4; i++) out.push_back(oceanAlignC_[i]);
+    // Fish emitter块: [nEm] + 每emitter 12f(idx,mode,px,py,pz,sx,sy,sz,
+    // view,rate,vfxE,waterFish) — 过滤门与uploadEmitterData waterFish判定
+    // 同源(behaviorOf==6含动态鱼类型)
+    int nEm = 0;
+    std::vector<float> emBlock;
+    for (size_t ei = 0; ei < emitters_.size(); ei++) {
+        const auto& em = emitters_[ei];
+        if (em.type != (int)ParticleType::Fish &&
+            !((int)em.type >= (int)ParticleType::Count &&
+              ParticleRegistry::instance().behaviorOf((int)em.type) == 6))
+            continue;
+        emBlock.push_back((float)ei);
+        emBlock.push_back((float)em.emitPositionMode);
+        emBlock.push_back(em.posX); emBlock.push_back(em.posY); emBlock.push_back(em.posZ);
+        emBlock.push_back(em.sizeX); emBlock.push_back(em.sizeY); emBlock.push_back(em.sizeZ);
+        emBlock.push_back(em.viewAngle);
+        emBlock.push_back(em.emitRate);
+        emBlock.push_back(em.vfxE);
+        emBlock.push_back(computeEmitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY));
+        nEm++;
+    }
+    out.push_back((float)nEm);
+    out.insert(out.end(), emBlock.begin(), emBlock.end());
+    // 全发射器紧凑尾块(#9888视投影验证): [nEmAll] + 每emitter 3f
+    // (idx, type, viewAngle) — 非鱼类发射器(叶/鸟/雹等)视角滑条离线
+    // 复算Rx(Δ)渲染屏幕位置(粒子槽extra.y→emitter映射)
+    out.push_back((float)emitters_.size());
+    for (size_t ei = 0; ei < emitters_.size(); ei++) {
+        out.push_back((float)ei);
+        out.push_back((float)emitters_[ei].type);
+        out.push_back(emitters_[ei].viewAngle);
+    }
+    return nFish;
+}
+
+// update()尾部分隔采样 — 粒子池回读+25f/粒子帧流拼装 [GL 6415-6508]
+void ParticleSystem::trackSample() {
+    if (!trackActive_ || !gpu_ || !initialized_) return;
+    const int cnt = maxParticles_;
+    std::vector<float> buf((size_t)cnt * PARTICLE_FLOATS, 0.0f);
+    if (!readParticlePoolDX(buf.data(), cnt)) return;
+
+    const size_t kStride = 25;
+    std::vector<float> frame;
+    frame.reserve(2 + (size_t)cnt * kStride);
+    frame.push_back((float)trackElapsed_);
+    frame.push_back(0.0f);                              // n占位(frame[1]回填)
+    int n = 0;
+    for (int i = 0; i < cnt; i++) {
+        const float* b = &buf[(size_t)i * PARTICLE_FLOATS];  // 32f/粒子
+        if (b[7] <= 0.0f) continue;                       // velLife.w=life
+        int type = (int)b[16];                            // typeColor.x
+        if (trackTypeFilter_ >= 0 && type != trackTypeFilter_) continue;
+        frame.push_back(b[0]);  frame.push_back(b[1]);  frame.push_back(b[2]);
+        frame.push_back(b[4]);  frame.push_back(b[5]);  frame.push_back(b[6]);
+        frame.push_back(b[15]);                          // yaw = angVel.w
+        frame.push_back(b[9]);                           // rotation.y(鱼=beatE尾摆能量)
+        frame.push_back(b[8]);                           // roll = rotation.x
+        frame.push_back(b[3]);                           // size = posSize.w
+        frame.push_back(b[7]);                           // life
+        frame.push_back(b[13]);                          // seed = angVel.y
+        frame.push_back(b[17]);                          // variant = typeColor.y
+        frame.push_back(b[16]);                          // type
+        frame.push_back((float)i);                       // slot
+        frame.push_back(b[12]);                          // angVel.x = yawEMA cos
+        frame.push_back(b[14]);                          // shapeParam = angVel.z
+        frame.push_back(b[11]);                          // rotation.w = yawEMA sin
+        frame.push_back(b[10]);                          // initLife = rotation.z
+        frame.push_back(b[18]);                          // typeColor.z(鱼=pitchEMA-4编码)
+        // 速度与头部朝向水平夹角(带符号°): 头=(−sin yaw,−cos yaw),
+        // cos=点积, sin=叉积符号; 速度水平分量过小时记0°
+        {
+            float vx = b[4], vz = b[6], yaw = b[15];
+            float hx = -std::sin(yaw), hz = -std::cos(yaw);
+            float sxz = std::sqrt(vx * vx + vz * vz);
+            float aDeg = 0.0f;
+            if (sxz > 1e-4f) {
+                float cs = (vx * hx + vz * hz) / sxz;
+                float sn = (vx * hz - vz * hx) / sxz;
+                aDeg = std::atan2(sn, cs) * (180.0f / 3.14159265f);
+            }
+            frame.push_back(aDeg);
+        }
+        float spd3 = std::sqrt(b[4] * b[4] + b[5] * b[5] + b[6] * b[6]);
+        frame.push_back(spd3);
+        // 状态机状态: yawEMA=atan2(sin槽,cos槽)(权威朝向EMA), pitchEMA=typeColor.z+4
+        frame.push_back(std::atan2(b[11], b[12]) * (180.0f / 3.14159265f));
+        frame.push_back(b[18] + 4.0f);
+        // 真实渲染朝向与速度的3D夹角: 渲染头=Ry(yaw)Rx(pEMA)(0,0,-1)
+        //   =(−cosP·sinYaw, sinP, −cosP·cosYaw), pEMA编码域守卫与VS一致
+        {
+            float rawH = b[18];
+            float pE = (rawH > -6.0f && rawH < -2.6f)
+                     ? std::max(-1.30f, std::min(1.30f, rawH + 4.0f)) : 0.0f;
+            float spE = std::sin(pE), cpE = std::cos(pE);
+            float yawH = b[15];
+            float nx = -cpE * std::sin(yawH);
+            float ny = spE;
+            float nz = -cpE * std::cos(yawH);
+            float rDeg = 0.0f;
+            if (spd3 > 1e-4f) {
+                float dot = (b[4] * nx + b[5] * ny + b[6] * nz) / spd3;
+                dot = std::max(-1.0f, std::min(1.0f, dot));
+                rDeg = std::acos(dot) * (180.0f / 3.14159265f);
+            }
+            frame.push_back(rDeg);
+        }
+        n++;
+    }
+    frame[1] = (float)n;
+    trackData_.insert(trackData_.end(), frame.begin(), frame.end());
+    trackFrames_++;
+    if (trackFrames_ >= trackMaxFrames_ || trackElapsed_ >= trackMaxSec_)
+        trackActive_ = false;
+}
+
+} // namespace particles
+
+#endif // FCC_USE_DX11

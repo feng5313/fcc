@@ -22,6 +22,13 @@
 #include "particle_system.h"
 #include <cstdint>
 
+// F#2173: D3D接口前置声明必须在全局作用域(与d3d11.h真实声明同域统一;
+// 误入namespace particles会产生独立不完整类型→跨域指针不可转换)
+#ifdef FCC_USE_DX11
+struct ID3D11Texture2D;
+struct ID3D11ShaderResourceView;
+#endif
+
 namespace particles {
 
 // ============================================================================
@@ -54,6 +61,11 @@ public:
     // 获取碰撞纹理句柄 (供compute shader绑定)
     uint32_t getCollisionTexture() const { return collisionTex_; }
     uint32_t getCollisionTextureUnit() const { return 4; } // t4 slot
+#ifdef FCC_USE_DX11
+    // F#2173 DX桥: 碰撞纹理SRV(经setCollisionSrvDX挂粒子系统t36/t33)。
+    // 未创建返回nullptr。
+    ID3D11ShaderResourceView* collisionSrvDX() const;
+#endif
 
     // 碰撞参数
     float luminanceThreshold = 0.05f;  // 亮度 > 此值=有图像内容
@@ -64,7 +76,14 @@ public:
 
 private:
     uint32_t collisionTex_ = 0; // GL_RGBA8 纹理, 存储完整FBO颜色供亮度分析
+                                // DX域: 非0=已创建标志
     int texW_ = 0, texH_ = 0;
+#ifdef FCC_USE_DX11
+    // F#2173 DX域资源(归本系统; SRV暴露给粒子系统桥位t36/t33)
+    ID3D11Texture2D* texD_ = nullptr;
+    ID3D11ShaderResourceView* srvD_ = nullptr;
+    void ensureTexDX(int w, int h);   // 懒建/尺寸变化重建
+#endif
 
     // 窗口边界 (屏幕坐标)
     int winX_ = 0, winY_ = 0, winW_ = 1920, winH_ = 1080;

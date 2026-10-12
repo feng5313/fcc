@@ -76,10 +76,13 @@ using namespace fcc;
 // #9707/#9711: 看门狗卡死提示(左下角, 点击→crashrep崩溃报告窗) — watchdog_ui.cpp
 void renderWatchdogOverlay();
 
+// GLFW类型(g_window)仅GL构建需要(glfw_impl后端); DX构建无GLFW(F#2173)
+#ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
 #include <GLFW/glfw3.h>
+#endif
 
 #include <algorithm>
 #include <chrono>

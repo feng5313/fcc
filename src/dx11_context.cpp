@@ -823,7 +823,9 @@ void dx11FsOverlayPresent(uint32_t texId, int w, int h) {
         return;
     FLOAT clr[4] = {0, 0, 0, 0}; // 预乘透明
     g_dx11.context->ClearRenderTargetView(g_dx11.fsRtv, clr);
-    dx11DrawTexturedRectMaskedOnRTV(g_dx11.fsRtv, texId, 0, 0, w, h, true, false);
+    // F#2173: flipY=true — FS层源=粒子RT SRV直通(顶行在前, 附录A#0);
+    // 旧false对应GL PBO回读底行数据, DX直通后按顶行语义采样
+    dx11DrawTexturedRectMaskedOnRTV(g_dx11.fsRtv, texId, 0, 0, w, h, true, true);
     // 左右翻转 — FS层与主RT同轴镜像(鱼群等FS内容对齐镜像水面)
     if (g_viewer.flipHRendered()) {
         float sxScale = (g_viewer.screenW > 0.0f)
@@ -1915,6 +1917,8 @@ static bool tryLoadCachedBlob(const char* cachePath, uint64_t h, ID3DBlob** outB
 // 最近一次编译失败原因(线程安全) — 热重载toast报错用
 static std::mutex s_lastErrMtx;
 static std::string s_lastShaderError;
+// 编译统计(F#2173: 接替glShaderCache::hit/miss/errorCount, hot_reload status消费)
+static std::atomic<int> s_shHits{0}, s_shMisses{0}, s_shErrors{0};
 static void setLastShaderError(const char* fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -1923,14 +1927,20 @@ static void setLastShaderError(const char* fmt, ...) {
     va_end(ap);
     std::lock_guard<std::mutex> lk(s_lastErrMtx);
     s_lastShaderError = buf;
+    s_shErrors.fetch_add(1, std::memory_order_relaxed);
 }
 const char* dx11LastShaderError() {
     std::lock_guard<std::mutex> lk(s_lastErrMtx);
     return s_lastShaderError.c_str();
 }
+void dx11CompileStats(int* hits, int* misses, int* errors) {
+    if (hits) *hits = s_shHits.load(std::memory_order_relaxed);
+    if (misses) *misses = s_shMisses.load(std::memory_order_relaxed);
+    if (errors) *errors = s_shErrors.load(std::memory_order_relaxed);
+}
 
-bool dx11CompileShader(const char* src, const char* entry, const char* target,
-                       ID3DBlob** outBlob) {
+bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
+                         UINT flags, ID3DBlob** outBlob) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
     if (!s_pD3DCompile || !outBlob) return false;
     // 源码/入口判空 — shaderMgr::getSource 对缺失文件(部署不全/shaders被删)
@@ -1945,12 +1955,19 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
     }
     *outBlob = nullptr;
 
-    // hash = FNV-1a(source + entry + target)
+    // hash = FNV-1a(source + entry + target [+ flags文本])
+    // flags≠0 时混入flags → 同源不同flag各自寻址(缓存互不串扰);
+    // flags=0 保持原键(既有磁盘缓存命中保留, 零失效)。
     size_t srcLen = strlen(src);
     uint64_t h = 0xcbf29ce484222325ULL;
     for (size_t i = 0; i < srcLen; i++) { h ^= (uint8_t)src[i]; h *= 0x100000001b3ULL; }
     for (const char* p = entry; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
     for (const char* p = target; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    if (flags) {
+        char fb[16];
+        snprintf(fb, sizeof(fb), "|f%08x", flags);
+        for (const char* p = fb; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    }
 
     bool loadedFromCache = false;
     std::vector<std::string> searchDirs;
@@ -1964,8 +1981,11 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
             break;
         }
     }
+    if (loadedFromCache)
+        s_shHits.fetch_add(1, std::memory_order_relaxed);
 
     if (!loadedFromCache) {
+        s_shMisses.fetch_add(1, std::memory_order_relaxed);
         // 编译窗口看门狗预算: 主线程ensureShaders(自动重建组热重载下一帧)
         // 的D3DCompile属不可分片同步长操作, 大shader+系统高负载实测可>5s
         // (wd_20261006_172747: ps_clouds 5141ms被watchdog误杀)。
@@ -1973,7 +1993,7 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
         watchdog::selfBudget(30000);
         ID3DBlob* error = nullptr;
         HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr, nullptr,
-            entry, target, 0, 0, outBlob, &error);
+            entry, target, flags, 0, outBlob, &error);
         if (FAILED(hr)) {
             if (error) {
                 dbgPrint("[DX11] 着色器编译失败(%s/%s): %.*s\n", entry, target,
@@ -2015,6 +2035,12 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
     }
 
     return true;
+}
+
+// flags=0 通道 — 与历史行为逐位一致(hash/缓存/D3DCompile flags全同)
+bool dx11CompileShader(const char* src, const char* entry, const char* target,
+                       ID3DBlob** outBlob) {
+    return dx11CompileShaderEx(src, entry, target, 0, outBlob);
 }
 
 #endif // FCC_USE_DX11

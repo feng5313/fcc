@@ -1,0 +1,247 @@
+// ============================================================================
+// [cs_physics·body/b2_type_params.hlsl] 类型物理参数加载(alias重映射/重力/风感/质量/阻力/纸片变体/雪雹家族坠速) — 含cs_paper_aero注入标记行(位置不可动)
+// (DX11译自 glsl/particle/physics/body/b2_type_params.glsl)
+// 管线位置: main()体
+// ============================================================================
+
+    float dt=uFrameParams.x;
+    float time=uWindParams.z;
+    uint type=uint(p.typeColor.x);
+    // 动态类型: 行为域重映射(查表) — 动态注册类型(register_type
+    // behavior=X)的全部 type==Xu 物理分支(巡游/鼠标吸引/主鱼块/群游/oob回收)
+    // 自动生效; 洄游shapeParam==9与群游邻居过滤见 aliasP 旁路。
+    // uTypePhysics/UBO压缩表按重映射后行为域索引(≤16, 零扩容)与CPU端
+    // per-type数组写槽对齐(uploadEmitterData tiEff=registry behavior查表)。
+    const bool aliasP = (uBehaviorAliasAt(min(type, 63u)) != type);
+    if (aliasP) type = uBehaviorAliasAt(min(type, 63u));
+    float seed=p.angVel.y;
+    float shapeParam=p.angVel.z;
+    float3 pos=p.posSize.xyz; float3 vel=p.velLife.xyz;
+    float3 posPreSwim = pos;
+    float3 velStep = vel;
+    float life=p.velLife.w, initLife=p.rotation.z, size=p.posSize.w;
+    float roll=p.rotation.x, pitch=p.rotation.y;
+    float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
+
+    // 独立水花/水波: 贴在发射高度, 禁止每帧钉死到 groundY(否则永远沉底全屏闪)
+    if(type==14u || type==15u){
+        vel.y = 0.0;
+        pitchVel = 0.0; rollVel = 0.0;
+    }
+
+    // === 类型物理参数 ===
+    float4 tp = uTypePhysics[min(type, 16u)];
+    float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
+    float typeBounce = tp.y;    // 类型反弹系数 (冰雹等); 烟花复用=曳尾密度
+    float windFactor = tp.z;
+    // 风感度 per-emitter — uTypePhysics.z是per-type表(同type多slot时
+    // overrideWind后写覆盖先写→风感度互串)。有归属时读emitters[emId].extraParams.y
+    // (CPU uploadEmitterData已写入该emitter override后的tp.windFactor)。
+    // 粒子面板没有全局参数, 所有粒子只使用自己的发射器参数
+    {
+        int emIdWf = int(p.extra.y);
+        if(emIdWf >= 0 && emIdWf < uEmitterWindCount){
+            windFactor = emitters[emIdWf].extraParams.y;
+        }
+    }
+    float turbFactor = tp.w;
+    // 烟花: UI「大小」→爆星寿命系数 (turb 槽复用); 禁用统一物理
+    float fwStarLifeScale = 1.0;
+    if(type==13u){
+        fwStarLifeScale = clamp(tp.w, 0.0, 3.0);
+        gravity = 0.0; windFactor = 0.0; turbFactor = 0.0;
+    }
+    // 闪电段/领袖: 无重力, 纯 CS 路径延伸
+    if(type==9u){
+        gravity = 0.0;
+        windFactor = 0.0;
+        turbFactor = 0.0;
+    }
+    // 火焰: 禁风场平移 (歪斜=VS×风感度; 分离=发射域)
+    // 根部固定位置和方向 — 火焰是"喷口锚定的连续焰体", 任何风力/湍流/
+    // 声浪/微风都不得移动火焰粒子; 视觉歪斜全部由VS顶点变形承担
+    if(type==10u){
+        windFactor = 0.0;
+        turbFactor = 0.0;   // 湍流漂移力归零(残余会导致缓慢漂移)
+    }
+    // 昆虫: 漂浮飞行 (mass=0 → 无重力, 自由飞舞)
+    if(type==16u){
+        gravity = 0.0;
+    }
+    // 飞鸟: 漂浮飞行 (mass=0 → 无重力; 目标驱动+鸟群编队在下方专用块)
+    if(type==5u){
+        gravity = 0.0;
+    }
+    // 鱼群: 水中巡游 — 无重力(漂浮), 风感度/湍流一并清零(水下鱼不受
+    // 风场/微风/声浪, 面板风也不推动鱼漂移; 火焰t10同款处理), 专用游动块(飞鸟同构)接管运动
+    if(type==6u){
+        gravity = 0.0;
+        windFactor = 0.0;
+        turbFactor = 0.0;
+    }
+    // drag 从 mass 推导
+
+    // === 每粒子随机参数 ===
+    float seedA = frac(sin(seed * 0.013) * 43758.5453);
+    float seedB = frac(sin(seed * 0.0291) * 16384.0 + 0.5);
+    float seedC = frac(sin(seed * 0.0737) * 8192.0 + 0.3);
+    float3 noiseOffset = float3(seedA*500.0, seedB*500.0, seedC*500.0);
+
+    // === 统一物理模型: gravity=980常量, mass决定一切 ===
+    // mass > 0 → 下落 (重物)
+    // mass < 0 → 上升浮力 (火焰/蒸汽/烟雾)
+    // mass ≈ 0 → 漂浮 (蒲公英/萤火虫)
+    // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) → 轻=阻力大(慢), 重=阻力小(快)
+    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / AIR_CONST)
+    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
+    uint tIdx = min(type, 16u);
+    float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
+    // 火星(type4)变体分化 — 质量/重力/阻力 per-variant:
+    //   v5萤火虫: mass0漂浮; v6熔滴/v8流星: 正重力下坠; 其余: 火星默认浮力上升
+    // 流星(sv8)质量3.0 — 致密陨石必须正质量下坠, 绝不允许负质量上升!
+    uint svSp4 = (type==4u) ? uint(clamp(p.typeColor.y - 42.0, 0.0, 9.0)) : 0u;
+    if(type==4u){
+        if(svSp4 == 5u)       baseMass = 0.0;   // 萤火虫: 漂浮
+        else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
+        else if(svSp4 == 8u)  baseMass = 3.0;   // 流星: 致密陨石 正质量下坠
+    }
+    // 真实流星(sv8): 弹道物理 —
+    //  - 重力×0.16: 高速划落时重力弯曲可忽略, 轨迹近似直线 (真实流星以
+    //    11~72km/s进入大气层, 视觉上是一条直线火线而非抛物线)
+    //  - 风感度0: 平流层流星不受任何风场/湍流影响
+    if(type==4u && svSp4==8u){
+        gravity *= 0.16;
+        windFactor = 0.0;
+    }
+    // t8不按hv强制质量分化 — 完全信任CPU uTypeMass
+    // (面板质量滑条per-slot传递: flake默认0.1/变体切换冰雹3/陨石10, 用户可调;
+    //  "下落速度和质量相关"→用户改质量滑条→坠速即时变, GPU不再覆盖用户值)
+    float absMass = abs(baseMass);
+    float massInv;
+    if (absMass < 0.01) {
+        // 质量为0: 无重力, 高风感度, 自由漂浮
+        massInv = 5.0;
+        gravity = 0.0;
+    } else {
+        massInv = (1.0 / absMass) * (0.7 + seedB * 0.6);
+        // 负质量 = 浮力上升 (重力反向)
+        if (baseMass < 0.0) gravity = -gravity;
+    }
+    // mass=0.1→massInv≈10会把
+    // 通用气动公式(湍流飘移driftMag/升力liftMag/翻滚扭矩)全部×10放大 —
+    // driftMag≈gravity×1.2×turb×10≈13000px/s² > 重力13倍 → 雪花被湍流抛着走落不下来。
+    // 雪花"轻"已由坠速块(termV)+drag(0.1)+风力直加(不经massInv)表达; 气动响应
+    // 封顶=落叶级(massInv≈1.0), 冰雹3/陨石10的massInv 0.33/0.1不受影响
+    if(type==8u && massInv > 1.0) massInv = 1.0;
+    // === 纸片per-variant飘落参数(读一次, 质量/阻力/滑翔/摆动/扭矩块共用) ===
+    // 默认 fallA=(1,1,0,0) fallB=(0,0,1,1) = 硬编码观感
+    float4 paperFA = float4(1.0, 1.0, 0.0, 0.0);   // flutterMul, tumbleMul, yawSpin, swayAmp
+    float4 paperFB = float4(0.0, 0.0, 1.0, 1.0);   // swayHz, glide, dragMul, massMul
+    float4 paperUser = float4(0.0, 0.0, 0.0, 0.0); // user通道(lua注入代码消费)
+    if(type==3u){
+        uint pv3 = uint(clamp(p.typeColor.y - float(uTexBaseAt(3)), 0.0, 15.0));
+        paperFA   = varParams[3*1024 + pv3*4 + 1];
+        paperFB   = varParams[3*1024 + pv3*4 + 2];
+        paperUser = varParams[3*1024 + pv3*4 + 3];
+        // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
+        massInv /= max(paperFB.w, 0.05);
+        // ===== Lua 注入钩子 — 纸片气动特性扩展入口 =====
+        // 本体只放标记行: shader.set_inject("cs_paper_aero", code) 注册的
+        // HLSL(Lua运行时提交)整行替换此标记 → 重编译 → CS每帧GPU执行。
+        // 作用域可见: type(uint)/pv3(纸片变体号)/paperFA,paperFB,paperUser/
+        // massInv/gravity/dt/p(seed,vel,pos,rot...)。修改质量/重力/后续
+        // drag/翻滚扭矩块消费的参数即可改变气动特性(与VS形变闭环)。
+        // @LUA_INJECT:cs_paper_aero
+    }
+    // 空气阻力系数: 从质量推导
+    // 质量为0的粒子(萤火虫/蒲公英): 极低阻力, 保持灵动飞舞
+    float drag;
+    if (absMass < 0.01) {
+        drag = 0.005;  // 萤火虫/蒲公英: 极低阻力→高速漂移→灵动飞舞
+    } else {
+        drag = 0.03 / max(absMass, 0.3);
+        // 熔滴(6) — 液滴致密, 略高阻力防秒速坠落
+        // 流星(8) — 陨石烧蚀减速极缓 (0.0004: 1200px/s时减速≈576px/s²,
+        //        约半个重力加速度 → 全程高速划落, 末期由烧蚀块接管)
+        if(type==4u && svSp4==6u)      drag = 0.015;
+        else if(type==4u && svSp4==8u) drag = 0.0004;
+    }
+    // 冰雹/雨: turb 槽位已被 CPU 写成目标下落速度(px/s), 先取出再随机化真实湍流
+    // 雪flake(hv0-3)不走冰雹fallTarget强对齐(强力对齐+压横向漂移
+    // 会让雪花像石头直线砸落)。
+    // flake走专属飘落: 雪速=滑条×0.035+正弦摇摆+翻滚气动
+    //   (默认滑条1600→56px/s, 落入真实雪25~60px/s飘逸区间;
+    //    288px/s仍是"急雪砸落", 56px/s才是轻雪飘舞)
+    // vfxE坠速倍率(emitShift.w, CPU恒1.0)对flake/hv4-9全家族生效。
+    float fallTargetPx = 0.0;
+    uint hvPhys = (type==8u) ? uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0)) : 0u;
+    bool boltMeshFamP = (type==8u && hvPhys >= 4u);   // 冰雹(hv4/5)+陨石(hv6-9)保留坠落物理
+    // 特写静态展台 — viewParams.w=closeupStatic(特写API专用, 生产恒0):
+    // 坠落对齐/重力全关, 岩体原地展示形态+双层辉光融合本体,
+    // 火星拖尾以零速门放行(火花迸溅绕体)
+    int emIdSt = int(p.extra.y);
+    bool boltStatic = (type==8u && hvPhys>=4u && emIdSt>=0 && emIdSt<uEmitterWindCount
+                       && emitters[emIdSt].viewParams.w > 0.5);
+    float vfxEFall = 1.0;                             // 雪雹坠速倍率 (emitShift.w)
+    if(type==8u){
+        int emIdEf = int(p.extra.y);
+        if(emIdEf >= 0 && emIdEf < uEmitterWindCount)
+            vfxEFall = max(emitters[emIdEf].emitShift.w, 0.05);
+    }
+    if(type==7u || type==8u){
+        // famK家族
+        // 坠速表(与cs_emit初速严格同表同值, 单源双写): flake0.28(448@1600)/冰雹1.2(1920)
+        // /陨铁1.75(2800)/熔岩1.30(2080)/星尘0.95(1520)/焰星2.05(3280)/雨1.0。
+        // 出生vel=终端坠速恒速落地, approach仅回弹风扰(起点=终点, 分级approach=坠感保留)
+        float famK = (type==7u) ? 1.0
+                   : (hvPhys<=3u) ? 0.14 : (hvPhys<=5u) ? 1.2
+                   : (hvPhys==6u) ? 1.75 : (hvPhys==7u) ? 1.30 : (hvPhys==8u) ? 0.95 : 2.05;
+        // 滑条/特写API速度=0 → 悬停(fallTargetPx=0, 下行重力清零配合)
+        fallTargetPx = (turbFactor > 0.5)
+                     ? clamp(turbFactor, 80.0, 3000.0) * vfxEFall * famK : 0.0;
+        // 湍流响应(陨石0.60/冰雹0.45/雨0.06) + flake 1.1轻灵摇摆
+        turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : (hvPhys<=3u) ? 1.1 : 0.45) : 0.06;
+    }
+    // glide(纸片滑翔): 重力按滑翔系数衰减 — 信纸大面滑翔缓降,
+    // 报纸/纸屑 glide=0 观感不变; drag/massMul独立控制终端速度层次
+    if(type==3u && paperFB.y > 0.001)
+        gravity *= clamp(1.0 - 0.85 * paperFB.y, 0.15, 1.0);
+    gravity *= (0.8 + seedA * 0.4);
+    if(boltStatic) gravity = 0.0;   // 特写静态展台: 零重力 (mesh陨石原地展示)
+    // flake(hv0-3)垂直运动由坠速块全权接管: 重力/阻力清零
+    // (通用重力+二次阻力会与坠速approach对抗, 把坠速钉死在sqrt(g/dragK)地板),
+    // flake垂直速度=termV精确可达(默认mass0.1≈450px/s; 质量滑条单调加速)。
+    // drag必须=0(非小值!): 二次阻力dragK×v²在450px/s下显著上向减速;
+    // flake的vel.xz由摆动块一阶趋近全权接管。
+    // 匀速语义下重力/阻力必须清零(初速=终端坠速, 重力在则恒速段被加速破坏);
+    // 风扰由approach回弹。fallTargetPx=0(特写/滑条0)=悬停也清零
+    // (否则自由落体破坏悬停)
+    if(type==8u && (hvPhys<=3u || fallTargetPx < 0.5)){
+        gravity = 0.0;
+        drag = 0.0;
+    }
+    // hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
+    // 雪flake飘落块drift 1.5 + CPU默认windFactor 0.8(轻雪高风感) —
+    // 滑条风感度是用户全权控制, GPU不保底压制滑条低段
+    if(type==8u && hvPhys>=6u) windFactor = max(windFactor, 0.45);
+    if(type==8u && hvPhys==4u) windFactor = max(windFactor, 0.30);
+    if(type==8u && hvPhys==5u) windFactor = max(windFactor, 0.30);
+    if(type!=7u && type!=8u && type!=9u)
+        turbFactor *= (0.6 + seedC * 0.8);
+
+    // ===== Lua 注入钩子 — 静态mesh域(behavior=17)物理扩展入口 =====
+    // 本体只放标记行: shader.set_inject("cs_mesh_physics", code) 注册的
+    // HLSL(Lua运行时提交)整行替换此标记 → 重编译 → CS每帧GPU执行。
+    // 作用域可见: type(重映射后, 17=mesh域)/gravity/windFactor/turbFactor/
+    // baseMass/drag/vel/pos/p(粒子struct)/life/initLife/size/dt —
+    // 修改后由b3/b4消费(重力/风/阻力/速度直改)。钉住粒子不经b2(注入不生效)。
+    // @LUA_INJECT:cs_mesh_physics
+
+    float speed=length(vel);
+    float3 velDir=speed>0.01?vel/speed:float3(0.0,-1.0,0.0);
+
+    // === 形状分类 ===
+    float aspectOrFlat = shapeParam;
+    bool isFlat = (type<=3u) && aspectOrFlat > 0.1; // 仅叶/纸; 鱼群(t6)走专用游动块(飞鸟同构), 不算扁平气动
+    bool isLight = (type<=2u || type==6u || type==7u); // Leaf/Petal/Dandelion/鱼群(漂浮无落地)/Rain: no bounce on ground
+    float aspect = shapeParam; // leaf=aspect ratio

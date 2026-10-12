@@ -26,6 +26,13 @@
 
 #include "lua_pipeline.h"   // Lua自注册渲染/计算管线(xgl域)
 
+#ifdef FCC_USE_DX11
+// DX11域: D3D11类型 + 寄存器绑定契约(表2A/2B/2C/2D单一登记处,
+// 与res/shaders/hlsl/particle/*.hlsl头部注释互为镜像 — 详见该头文件)
+#include <d3d11.h>
+#include "particle_dx11_bindings.h"
+#endif
+
 namespace particles {
 
 struct ParticleMesh; // 前向声明
@@ -522,6 +529,25 @@ public:
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }
     // Perlin法线贴图纹理 (TEXTURE4)
     void setPerlinNormalTex(uint32_t tex) { perlinNormalTex_ = tex; }
+#ifdef FCC_USE_DX11
+    // === DX11域纹理桥挂载(子任务E; F/integration调用) ===
+    // GL句柄(uint32)在DX域不可用 — 实际SRV由此挂载到GPUResources桥接位,
+    // render()/update()按位消费(同setCollisionTexture的非0句柄门控语义):
+    //   setAtlasSrvDX        → t32 图集Texture2DArray(render域)
+    //   setCollisionSrvDX    → t33场景bg(render)/t36碰撞(physics)
+    //   setPerlinNormalSrvDX → t36 Perlin法线(render mesh pass)
+    void setAtlasSrvDX(ID3D11ShaderResourceView* srv);
+    void setCollisionSrvDX(ID3D11ShaderResourceView* srv);
+    void setPerlinNormalSrvDX(ID3D11ShaderResourceView* srv);
+    // === DX11域RT产出查询(F#2173: 主循环合成直通消费, 附录A#0零翻转) ===
+    // 返回false=RT尚未创建(render未跑过)。outMain=主RT SRV(全粒子层),
+    // outFish=鱼水下层MRT SRV(无海洋分层时nullptr), w/h=RT像素尺寸。
+    // SRV生命周期归粒子系统(ensureRenderTarget尺寸变化时重建 — 调用方
+    // 按指针变化重新adopt, 勿跨代缓存)。
+    bool queryRenderTargetDX(ID3D11ShaderResourceView** outMain,
+                             ID3D11ShaderResourceView** outFish,
+                             int* w, int* h);
+#endif
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
     // sceneUVMode: 0=全屏UV(验收棋盘), 1=图片UV(ImageArea 原图折射)
     void setSceneUVMode(int mode) { sceneUVMode_ = mode; }
@@ -748,10 +774,13 @@ public:
     }
 
 private:
+#ifndef FCC_USE_DX11
     // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
     // sync=true: defrag+phys提交后立即return — 见上方Z3注释)
     // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — Z6b分段
+    // (DX11域: D3D编译期已完成无驱动SASS JIT账, warmup系列为轻空实现)
     void warmupComputeImpl(bool asyncMode, int stage = 0);
+#endif
     bool physDeferred_ = false;   // Z6b: update()跳过phys dispatch(首帧先出)
     bool rippleSimDeferred_ = false; // Z6c-v2: 首帧跳过水面sim init
     int gpuBurstPending_ = 0;     // GPU burst待发数(鱼群发射器)
@@ -888,6 +917,37 @@ public:
 
     // 资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
     /// 编译期间粒子继续用旧 program 渲染(画面不冻结), 编毕换装毫秒级。
+#ifdef FCC_USE_DX11
+    /// DX11版程序集: 计算域CS句柄(D域10个; D3DCompile后台线程+主线程换装,
+    /// 仿 render::dx11CompileRenderShadersBg)。render/mesh/rain/ripple为
+    /// VS/PS渲染域句柄 — 子任务E(particle_system_dx11_render.cpp)挂载点,
+    /// D域恒null(D版adopt不校验渲染域; E接力后按需填充)。
+    struct ReloadProgs {
+        ID3D11ComputeShader* physics = nullptr;
+        ID3D11ComputeShader* emit = nullptr;
+        ID3D11ComputeShader* defrag = nullptr;
+        ID3D11ComputeShader* compact = nullptr;
+        ID3D11ComputeShader* sort = nullptr;        // cs_mesh_sort
+        ID3D11ComputeShader* bbSort = nullptr;      // cs_bb_sort
+        ID3D11ComputeShader* luaSpawn = nullptr;    // Lua精确出生CS
+        ID3D11ComputeShader* luaClear = nullptr;    // Lua快照清场CS
+        ID3D11ComputeShader* luaSetState = nullptr; // Lua活粒子属性批更新CS
+        ID3D11ComputeShader* fillSentinel = nullptr;
+        // ---- 子任务E挂载点: 渲染域(VS/PS)句柄 ----
+        ID3D11VertexShader* renderVS = nullptr;  ID3D11PixelShader* renderPS = nullptr;
+        ID3D11VertexShader* meshVS = nullptr;    ID3D11PixelShader* meshPS = nullptr;
+        ID3D11VertexShader* rainVS = nullptr;    ID3D11PixelShader* rainPS = nullptr;
+        ID3D11VertexShader* rippleDropVS = nullptr;  ID3D11PixelShader* rippleDropPS = nullptr;
+        ID3D11VertexShader* rippleUpdateVS = nullptr; ID3D11PixelShader* rippleUpdatePS = nullptr;
+        ID3D11VertexShader* rippleRenderVS = nullptr; ID3D11PixelShader* rippleRenderPS = nullptr;
+        /// 释放全部对象并归零(失败/放弃路径; 所有权未转移产物自清)
+        void release();
+        /// 程序集内容签名(FNV-1a over 各hlsl源码, 与 dx11CompileShader
+        /// 磁盘缓存内容寻址同哲学)。非空且与 progsSig_ 一致 + 全 handle
+        /// =null ⇒ buildReloadProgs 判定"内容未变"的跳过产物。
+        std::string sig;
+    };
+#else
     struct ReloadProgs {
         unsigned int physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0,
                      bbSort = 0, render = 0;
@@ -902,6 +962,7 @@ public:
         /// 的跳过产物(adopt 直接确认, 不换装)。
         std::string sig;
     };
+#endif
     /// 编译全部程序 (任意持有共享 GL context 的线程; 源码经 getSourceCopy
     /// 锁内拷贝, 与主流程热重载无指针竞争)。失败返回 false (产物内部自清)。
     /// mesh/rain/ripple 可选程序按当前系统状态决定是否构建(标志读取良性)。
@@ -921,6 +982,11 @@ public:
     /// 须持共享 GL context 线程调用(热重载 bg GL 线程)。失败返回 false
     /// (快照不推进, 下次启动自动重试)。
     static bool buildBaseProgramSet();
+    /// F#2173: 注入版程序集预编(静态, gen-shader-cache预热) — 与
+    /// buildReloadProgs 同键(getSourceCopy注入拼接; 已注册snippet注入时
+    /// 产出注入版缓存条目, 未注册时与base版同键幂等)。任意线程,
+    /// 无D3D设备需求(纯D3DCompile+缓存落盘)。失败返回false。
+    static bool precompileInjectedSet();
 
     /// 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
@@ -1009,8 +1075,173 @@ private:
     // 本帧上传到 emitterSSBO 的发射器条目数 (per-emitter风场有效上界)
     int emitterWindCount_ = 0;
 
+#ifdef FCC_USE_DX11
+    // ========================================================================
+    // GPU资源 — DX11域完整定义(particle_system_dx11.cpp 实现 init/shutdown;
+    // 子任务E的 particle_system_dx11_render.cpp 直接访问 render-side 段)。
+    // 缓冲视图契约见 particle_dx11_bindings.h(与hlsl头部注释互为镜像)。
+    // ========================================================================
+    struct GPUResources {
+        // 惯用组合: buffer + 按需SRV/UAV视图(Buf::release统一释放)
+        struct Buf {
+            ID3D11Buffer* buf = nullptr;
+            ID3D11ShaderResourceView* srv = nullptr;
+            ID3D11UnorderedAccessView* uav = nullptr;
+            void release();   // 释放全部对象并归零
+        };
+        int maxParticles = 0;
+        bool initialized = false;
+
+        // ---- 计算管线缓冲 (t/u槽位见 bindings 表2A/2B) ----
+        Buf particles;    // 粒子池 128B×N; SRV=stride128 Particle / srvFloat=stride4
+        ID3D11ShaderResourceView* particleSrvFloat = nullptr; // t0 VS直读(RAW视图, ByteAddressBuffer按字节寻址 base=pi*32*4B)
+        Buf freeList;     // uint[N] (逆序初始化: [0]=N-1)
+        Buf counters;     // uint[506] (字段偏移见 dxb::kC*)
+        Buf emitters;     // EmitterGPU[64] stride224 (稳定槽位)
+        Buf slotEpochs;   // uint[N] (单调递增永不清零)
+        Buf varParams;    // float4[64×256×4] t13/u5 (per-variant参数)
+        Buf meshIdx;      // uint[N] t6 (mesh pass活粒子索引)
+        Buf bbIdx;        // uint[N] t8 (billboard索引)
+        Buf hailIdx;      // uint[N] t9 (冰雹专属)
+        Buf fishIdx;      // uint[N] t10 (鱼群专属)
+        Buf aliveCounter; // uint[4] t7 (mesh/bb/hail/fish alive)
+        Buf waterEvents;  // RAW 16+64×16 (#9888 触水事件)
+        Buf luaSpawnStage;      // RAW 16+2048×80 (binding17 staging)
+        Buf luaSetStateStage;   // RAW 16+2048×48 (binding18 staging)
+        Buf bioGrid;      // uint[262144*8 + N*8] (bioCells[c*8+i]+owner区;
+                          //  A/B定稿RWStructuredBuffer<uint>统一u7)
+        Buf meshVerts;    // float4[] t4 (mesh顶点流)
+        Buf meshInfo;     // int4[64] t5 (offset/count/变体模式/uvRaw)
+        Buf meshVarOff;   // int[64*258] t11 (非均匀变体偏移表)
+        Buf atlasPages;   // int[512] t14 (槽→页号; render消费, 子任务E)
+
+        // ---- 常量缓冲 (b0=Env; b1=各shader Params, 结构见 bindings 2C) ----
+        ID3D11Buffer* cbEnv = nullptr;          // b0 (EnvParams, 832B)
+        ID3D11Buffer* cbPhysics = nullptr;      // b1 cs_physics
+        ID3D11Buffer* cbEmit = nullptr;         // b1 cs_emit
+        ID3D11Buffer* cbDefrag = nullptr;       // b1 cs_defrag
+        ID3D11Buffer* cbLuaClear = nullptr;     // b1 cs_lua_clear
+        ID3D11Buffer* cbLuaSpawn = nullptr;     // b1 cs_lua_spawn
+        ID3D11Buffer* cbLuaSetState = nullptr;  // b1 cs_lua_setstate
+        ID3D11Buffer* cbCompact = nullptr;      // b1 cs_compact
+        ID3D11Buffer* cbSort = nullptr;         // b1 cs_mesh_sort/cs_bb_sort共用
+        ID3D11Buffer* cbFillSentinel = nullptr; // b1 cs_fill_sentinel
+
+        // ---- 计算着色器 (D域10个; 源自 hlsl/particle/cs_*.hlsl) ----
+        ID3D11ComputeShader* csPhysics = nullptr;
+        ID3D11ComputeShader* csEmit = nullptr;
+        ID3D11ComputeShader* csDefrag = nullptr;
+        ID3D11ComputeShader* csLuaSpawn = nullptr;
+        ID3D11ComputeShader* csLuaClear = nullptr;
+        ID3D11ComputeShader* csLuaSetState = nullptr;
+        ID3D11ComputeShader* csCompact = nullptr;
+        ID3D11ComputeShader* csMeshSort = nullptr;
+        ID3D11ComputeShader* csBbSort = nullptr;
+        ID3D11ComputeShader* csFillSentinel = nullptr;
+        ID3D11ComputeShader* csZeroFill = nullptr; // 内嵌清零CS(glClearBufferSubData等价)
+
+        // ---- 采样器 (表2D: s0..s3 静态4态) ----
+        ID3D11SamplerState* samplers[dxb::kSamplerCount] = {};
+
+        // ---- CPU回读中转 (STAGING; owner线程串行 Map 前一次性Copy) ----
+        ID3D11Buffer* readScratch = nullptr;    // 2KB STAGING (计数器小片读)
+        bool counterCopyIssued = false;         // 2Hz统计异步拷贝首拍守卫(GL同构)
+
+        // ---- mask纹理 (setGround/Water/AtmosMask; flushMaskTextures上传) ----
+        // 线性过滤+CLAMP(R8); waterField=RGBA32F点采样(t41)。
+        // 对应 ParticleSystem 的 groundMaskTex_/waterMaskTex_/waterFieldTex_/
+        // atmosMaskTex_ uint32成员在DX域仅作"纹理已创建"非0标志。
+        ID3D11Texture2D* groundMaskTexD = nullptr;
+        ID3D11ShaderResourceView* groundMaskSrv = nullptr;   // t35(雨,E)/内部
+        int groundMaskRes = 0;
+        ID3D11Texture2D* waterMaskTexD = nullptr;
+        ID3D11ShaderResourceView* waterMaskSrv = nullptr;    // t39 (physics/emit)
+        int waterMaskRes = 0;
+        ID3D11Texture2D* waterFieldTexD = nullptr;
+        ID3D11ShaderResourceView* waterFieldSrv = nullptr;   // t41 (最近水点场)
+        ID3D11Texture2D* atmosMaskTexD = nullptr;
+        ID3D11ShaderResourceView* atmosMaskSrv = nullptr;    // t34 (render/E)
+        int atmosMaskRes = 0;
+        void releaseMaskTextures();
+
+        // ---- 渲染目标 (子任务E挂载点; init按当前屏幕尺寸创建,
+        //      ensureRenderTarget(w,h)幂等重建 — E的render()消费) ----
+        ID3D11Texture2D* rtTex = nullptr;         // RGBA8_UNORM 主RT
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11ShaderResourceView* rtSrv = nullptr;   // 产出SRV交主循环合成
+        ID3D11Texture2D* rtDepthTex = nullptr;    // D24_UNORM_S8_UINT
+        ID3D11DepthStencilView* rtDsv = nullptr;
+        ID3D11Texture2D* rtFishTex = nullptr;     // 鱼水下层 MRT(SV_Target1, RGBA8)
+        ID3D11RenderTargetView* rtFishRtv = nullptr;
+        ID3D11ShaderResourceView* rtFishSrv = nullptr;
+        int rtW = 0, rtH = 0;
+        void ensureRenderTarget(int w, int h);    // 幂等; 尺寸变化释放重建
+        void releaseRenderTarget();
+
+        // ---- 子任务E挂载点: 外部纹理桥接 ----
+        // setCollisionTexture(uint32_t)的GL句柄在DX域不可用; E/integration
+        // 把场景碰撞/暗部纹理(dx11CaptureBackground产物)的SRV挂到这里,
+        // update()按 uHasSceneBg=(collisionTexture_&&hasSceneBg_) 门控绑 t36。
+        ID3D11ShaderResourceView* extCollisionSrv = nullptr;   // t36(physics)/t33(render场景bg)
+        ID3D11ShaderResourceView* extRippleHfPhySrv = nullptr; // t42 physics波高场
+        ID3D11ShaderResourceView* extAtlasSrv = nullptr;       // t32 图集Texture2DArray(F挂载)
+        ID3D11ShaderResourceView* extPerlinNormalSrv = nullptr;// t36 render侧Perlin法线(F挂载)
+        // 注: 以上桥接SRV非本结构所有(releaseAll只置null不Release)。
+
+        // ---- 渲染域状态(E: particle_system_dx11_render.cpp 生命周期管理;
+        //      惰性创建于render()首帧, releaseRenderState()统一释放) ----
+        // 渲染域VS/PS句柄(热重载ReloadProgs换装/懒编译兜底)
+        ID3D11VertexShader* renderVS = nullptr;    ID3D11PixelShader* renderPS = nullptr;
+        ID3D11VertexShader* meshVS = nullptr;      ID3D11PixelShader* meshPS = nullptr;
+        ID3D11VertexShader* rainVS = nullptr;      ID3D11PixelShader* rainPS = nullptr;
+        ID3D11VertexShader* rippleDropVS = nullptr;   ID3D11PixelShader* rippleDropPS = nullptr;
+        ID3D11VertexShader* rippleUpdateVS = nullptr; ID3D11PixelShader* rippleUpdatePS = nullptr;
+        ID3D11VertexShader* rippleRenderVS = nullptr; ID3D11PixelShader* rippleRenderPS = nullptr;
+        // 渲染域cbuffer(b1=VS参数/b2=PS参数; 结构=bindings.h §2C-E, 反射实测)
+        ID3D11Buffer* cbBbVS = nullptr;       // ParticleBBVSParams
+        ID3D11Buffer* cbBbFS = nullptr;       // ParticleBBFSParams
+        ID3D11Buffer* cbMeshVS = nullptr;     // ParticleMeshVSParams
+        ID3D11Buffer* cbMeshFS = nullptr;     // ParticleMeshFSParams
+        ID3D11Buffer* cbRain = nullptr;       // FullscreenRainParams
+        ID3D11Buffer* cbRippleDrop = nullptr;   // RippleDropParams
+        ID3D11Buffer* cbRippleUpdate = nullptr; // RippleUpdateParams
+        ID3D11Buffer* cbRippleRender = nullptr; // RippleRenderParams
+        ID3D11Buffer* cbFxaa = nullptr;       // FxaaParams(内嵌shader)
+        // 固定功能状态对象(GL渲染状态序列的DX镜像; ensureRenderStateDX创建)
+        ID3D11RasterizerState* rsCullNone = nullptr;      // glDisable(GL_CULL_FACE)
+        ID3D11BlendState* bsOverPremult = nullptr;        // (ONE, INV_SRC_ALPHA)×MRT2
+        ID3D11BlendState* bsAdditive = nullptr;           // (SRC_ALPHA, ONE)
+        ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND)
+        ID3D11DepthStencilState* dsTestLequalNoWrite = nullptr; // 测试LEQUAL+不写
+        ID3D11DepthStencilState* dsTestLequalWrite = nullptr;   // 测试LEQUAL+写
+        ID3D11DepthStencilState* dsTestOffNoWrite = nullptr;    // 不测不写
+        ID3D11DepthStencilState* dsTestOffWrite = nullptr;      // 不测+写深度(雹子passB)
+        // FXAA后处理(E内嵌HLSL翻译; 乒乓scratch纹理+拷回)
+        ID3D11VertexShader* fxaaVS = nullptr;
+        ID3D11PixelShader* fxaaPS = nullptr;
+        ID3D11PixelShader* fxaaCopyPS = nullptr;
+        ID3D11Texture2D* fxaaTex = nullptr;
+        ID3D11RenderTargetView* fxaaRtv = nullptr;
+        ID3D11ShaderResourceView* fxaaSrv = nullptr;
+        int fxaaW = 0, fxaaH = 0;
+        bool fxaaBroken = false;   // 程序构建失败永久停用(防每帧重试)
+        // 水波sim RG32F乒乓(jquery.ripples语义; 256², RTV+SRV双视图)
+        ID3D11Texture2D* rippleTexD[2] = {nullptr, nullptr};
+        ID3D11RenderTargetView* rippleRtv[2] = {nullptr, nullptr};
+        ID3D11ShaderResourceView* rippleSrv[2] = {nullptr, nullptr};
+        // 诊断回读staging(全池粒子读回; 懒创建, 容量=maxParticles×128B)
+        ID3D11Buffer* diagStaging = nullptr;
+        int diagStagingBytes = 0;
+        // 渲染域状态就绪标志(cb+状态对象已建; shader句柄各自懒编译)
+        bool renderStateReady = false;
+
+        void releaseAll();   // shutdown: 释放全部D3D对象
+        void releaseRenderState();   // E域渲染资源释放(releaseAll尾部调用)
+    };
+#else
     // GPU资源 (后端特定实现)
     struct GPUResources;
+#endif
     GPUResources* gpu_ = nullptr;
 
     int maxParticles_ = 0;
@@ -1039,12 +1270,15 @@ private:
     // === FXAA后处理(3D渲染抗锯齿, 默认开启) ===
     // render()末对当前FBO颜色附件做FXAA定向边滤波(乒乓scratch纹理+拷回),
     // interop/PBO两条上屏路径通吃; 编译失败/尺寸过小自动跳过。
+    // (DX11域FXAA由子任务E实现; 此处仅保留开关状态)
     std::atomic<bool> fxaaEnabled_{true};
+#ifndef FCC_USE_DX11
     unsigned int fxaaProg_ = 0, fxaaCopyProg_ = 0;   // FXAA滤波/拷回
     unsigned int fxaaTex_ = 0, fxaaFbo_ = 0;         // scratch(RGBA8)
     int fxaaW_ = 0, fxaaH_ = 0;
     bool fxaaBroken_ = false;                        // 程序构建失败永久停用
     void applyFxaaPass(int w, int h);
+#endif
     // 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
@@ -1174,17 +1408,24 @@ private:
     std::mutex rippleDropMtx_;
     struct RippleDropSeg { float iu0, iv0, iu1, iv1, radiusPx, strength; };
     std::vector<RippleDropSeg> pendingGlDrops_;
-    void flushMaskTextures(); // 粒子 GL 上下文内上传脏 mask
+    // mask纹理上传: GL=粒子GL上下文 / DX=主线程D3D11(gpu_->*MaskTexD)
+    void flushMaskTextures();
+#ifndef FCC_USE_DX11
     void bindAtmosMaskUniforms(uint32_t program, int texUnit);
     void bindMaskUvUniforms(uint32_t program);
+#endif
     // 发射器水面鱼判定(自uploadEmitterData lambda抽取, 诊断复用同源)
     float computeEmitterWaterFish(float posX, float posY, float halfW, float halfH) const;
+#ifndef FCC_USE_DX11
     // 水面线框mask → CS (鱼群出生rejection+活动域限制) — emit/physics dispatch前调用; texUnit建议7(4已被collision占用)
     void bindWaterMaskUniforms(uint32_t program, int texUnit);
+#endif
     // 纹理图集UV数据
     float atlasUVs_[512 * 4] = {}; // 512槽位(TEX_SLOT_CAPACITY), 每个(u0,v0,u1,v1)
     int atlasPages_[512] = {};     // 槽→页号(2D_ARRAY层)
+#ifndef FCC_USE_DX11
     uint32_t atlasPagesSSBO_ = 0;  // 页号表SSBO(binding14)
+#endif
     int atlasCount_ = 0;
     // === per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
     std::mutex variantMtx_;
@@ -1198,20 +1439,35 @@ private:
     // 亚微秒级)。空=未知(首次/init失败), 永不触发跳过。
     std::string progsSig_;
     std::mutex progsSigMtx_;
+#ifdef FCC_USE_DX11
+    // DX11域私有: GPU资源本体全在 GPUResources(见上方完整定义)
+    void ensureVariantBuffer();            // 变体参数buffer(=init即建, GL同构调用点)
+    void uploadVariantParamsDX();          // dirty时整表UpdateSubresource(1MB, 低频)
+    void ensureZeroFillCS();               // 内嵌zero-fill CS一次性编译(owner线程)
+    void dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen); // GPU清零(glClearBufferSubData等价)
+#else
     uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
     void ensureVariantSSBO();        // GL线程: 懒创建+首上传
     void uploadVariantParamsGL();    // GL线程: dirty时整表上传(52KB, 低频)
+#endif
     // 复用UBO
+#ifndef FCC_USE_DX11
     uint32_t envUBO_ = 0;
     uint32_t emitUBO_ = 0;
+#endif
 
+#ifndef FCC_USE_DX11
     uint32_t meshVertSSBO_=0, meshInfoSSBO_=0, meshProgram_=0;
     // 多变体mesh非均匀偏移表 — binding=11, [type*12+variant]
     // =展开顶点流起始偏移, [+10]=末变体结束, [+11]=max变体展开数(draw count)。
     // 网格无此表时meshInfo.z>0走旧均匀步长模式, 零破坏兼容。
     uint32_t meshVarOffSSBO_ = 0;
+#endif
     int meshVarMaxVerts_[kMaxParticleTypes] = {};   // 每type最大变体展开顶点数 (0=均匀模式)
+#ifndef FCC_USE_DX11
     uint32_t rainProgram_ = 0; // 全屏程序化雨丝 (零 mesh)
+#endif
+#ifndef FCC_USE_DX11
     // 全图水波 (jquery.ripples 高度场)
     uint32_t rippleDropProgram_ = 0;
     uint32_t rippleUpdateProgram_ = 0;
@@ -1222,6 +1478,7 @@ private:
     int rippleRead_ = 1;
     int rippleResolution_ = 256;
     float rippleDropAccum_ = 0.0f;
+#endif
     bool rippleSimReady_ = false;
     bool rippleSimWasActive_ = false; // active上升沿清残留波场
     int rippleSimFailCnt_ = 0;        // 创建失败冷却计数 (≥3停止重试)
@@ -1252,13 +1509,16 @@ private:
     // 统一兜底: 未初始化的 typeVfx_[i] 槽位填权威默认值 (唯一默认值来源=getDefaultVfx*/getDefaultParams)
     // 哨兵: typeVfx_[i][3]<0.5 = 未初始化 (Lightning槽存vfxD≥1, 其余存sizeBase>0.5)
     void fillDefaultTypeVfx();
-    // 全屏 FS 雨丝
+#ifndef FCC_USE_DX11
+    // 全屏 FS 雨丝 (DX域雨渲染=子任务E)
     void ensureRainProgram();
     void drawFullscreenRain(bool testMode);
+#endif
     float queryRainIntensity() const;
     void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
                              float& windFactor, float& density, float& streak,
                              float& splash) const;
+#ifndef FCC_USE_DX11
     // 水波sim预创建 → 已公开化至上方 public 区
     void destroyRippleSim();
     // x,y: 元素内像素坐标, 原点左上 (与 jquery.ripples drop() 一致)
@@ -1268,10 +1528,50 @@ private:
     // 消费DX转发落点队列 + 每帧 updateSim×1; testMode=0x100验收注入
     void rippleStepSim();
     void drawFullscreenRipples(bool testMode);
+#endif
+#ifdef FCC_USE_DX11
+    // ===== DX11域渲染私有(子任务E; 实现见particle_system_dx11_render.cpp) =====
+    // 全屏FS雨丝(DX: b1=FullscreenRainParams, t33/t34/t35/t39)
+    void ensureRainProgram();
+    void drawFullscreenRain(bool testMode);
+    // 水波sim族(DX: RG32F乒乓RTV+t48读SRV, PS draw非CS)
+    void destroyRippleSim();
+    void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);
+    void rippleUpdateSim();
+    void rippleStepSim();
+    void drawFullscreenRipples(bool testMode);
+    // FXAA后处理(内嵌HLSL翻译+乒乓scratch; render()末对粒子RT滤波)
+    void applyFxaaPass(int w, int h);
+    // 渲染域状态惰性创建: cb+固定功能状态对象(帧首幂等)
+    void ensureRenderStateDX();
+    // 渲染域VS/PS懒编译(kDom*=域选择; 失败熔断, adoptReloadProgs成功复位)
+    void ensureRenderProgramsDX(int domain);
+    // 热重载: 渲染域VS/PS构建(buildReloadProgs的E域部分; 任意线程,
+    // D3DCompile+Create*Shader线程安全)。失败返回false(n由调用方清理)。
+    bool buildReloadRenderDomain(ReloadProgs& n, bool wantMesh, bool wantRain,
+                                 bool wantRipple);
+    // 诊断回读基建: 粒子池staging整拷/窗口拷+Map(GL GetBufferSubData同构)
+    bool readParticlePoolDX(float* out, int nParticles) const;
+    // 水波sim乒乓索引(DX; GL版在上方#ifndef块)
+    int rippleWrite_ = 0;
+    int rippleRead_ = 1;
+    int rippleResolution_ = 256;
+    float rippleDropAccum_ = 0.0f;
+    // 渲染域懒编译失败熔断计数(≥3停试; adoptReloadProgs成功复位)
+    int renderProgFailCnt_ = 0;
+#endif
     bool queryRippleActive() const;
     void queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,
                                float& radiusPx) const;
 };
+
+#ifdef FCC_USE_DX11
+// E域渲染源码内容签名拼装(FNV-1a over 各hlsl, ':'分隔, 追加到acc;
+// mesh/rain/ripple按want条件选源 — 与buildReloadProgs构建条件同源)。
+// 供 particle_system_dx11.cpp 的 progsSigForDX 调用;
+// 定义于 particle_system_dx11_render.cpp。源缺失返回false。
+bool particleRenderDomainSig(bool mesh, bool rain, bool ripple, std::string& acc);
+#endif
 
 // 全局粒子系统实例
 extern ParticleSystem* g_particleSystem;

@@ -50,11 +50,10 @@
 #include "imgui_impl_opengl3_loader.h"
 #endif
 
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
+// 统一键码常量: GL构建=glfw3.h原文; DX构建(GLFW移除)=本地同值常量
+// (F#2173, 见 fcc_keycodes.h)
 #include "platform_time.h"
-#include <GLFW/glfw3.h>
+#include "fcc_keycodes.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -400,11 +399,12 @@ static bool anyPanelWindowOpen() {
 }
 
 // ============================================================================
-// GLFW 回调（非 Windows — Windows 使用 WndProc 事件驱动键盘）
+// GLFW 回调（非 Windows — Windows 使用 WndProc 事件驱动键盘; F#2173:
+// Windows构建(含DX/GL)整段不编译, 消除GLFW类型/函数依赖）
 // ============================================================================
+#ifndef _WIN32
 static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
                         int mods) {
-#ifndef _WIN32
   if (action != GLFW_PRESS && action != GLFW_REPEAT)
     return;
   auto &v = g_viewer;
@@ -641,12 +641,10 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     }
     break;
   }
-#endif // !_WIN32
 }
 
 static void mouseButtonCallback(GLFWwindow *window, int button, int action,
                                 int mods) {
-#ifndef _WIN32
   auto &v = g_viewer;
   if (button == GLFW_MOUSE_BUTTON_LEFT) {
     if (action == GLFW_PRESS) {
@@ -665,7 +663,6 @@ static void mouseButtonCallback(GLFWwindow *window, int button, int action,
       }
     }
   }
-#endif
 }
 
 static void cursorPosCallback(GLFWwindow *window, double x, double y) {
@@ -694,21 +691,19 @@ static void scrollCallback(GLFWwindow *window, double xoff, double yoff) {
   getZoomAnchor(ax, ay);
   zoomAtMouse(factor, ax, ay);
 }
+#endif // !_WIN32
 
 void registerInputCallbacks() {
-#ifdef FCC_USE_DX11
-  // DX11 模式：输入通过 imgui_impl_win32 的 WndProc 处理
-  // 不需要 GLFW 回调注册
-#else
-  // OpenGL 模式：ImGui_ImplGlfw 已安装GLFW回调
-  // 我们的mouseButtonCallback/cursorPosCallback在Win32下是空操作
-  // 且会覆盖ImGui的回调导致按钮无响应
-  // 修复：不覆盖ImGui的回调，鼠标/键盘事件由Win32原生处理(processMouse/processKeyboard)
-  // GLFW回调仅用于非Win32平台
+  // DX11模式: 输入通过 imgui_impl_win32 的 WndProc 处理, 无回调注册;
+  // GL模式: ImGui_ImplGlfw 已安装回调, 鼠标/键盘事件由Win32原生处理
+  // (processMouse/processKeyboard); GLFW回调仅用于非Win32平台
+#ifndef FCC_USE_DX11
 # ifndef _WIN32
   glfwSetKeyCallback(g_window, keyCallback);
   glfwSetMouseButtonCallback(g_window, mouseButtonCallback);
   glfwSetCursorPosCallback(g_window, cursorPosCallback);
+# else
+  (void)0;   // Win32 GL: WndProc驱动, 无注册
 # endif
 #endif
 }

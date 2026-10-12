@@ -11,8 +11,8 @@
 #include "log.h"
 #include "main_dispatch.h"        // fcc::mainThreadPost (主线程marshal)
 #include "dx11_context.h"         // Dx11RenderShaderBuild / dx11HoldPipelineReload
+                                     // dx11LastShaderError / dx11CompileStats
 #include "softbody_gpu.h"         // SbShaderBuild
-#include "gl_shader_cache.h"      // lastBuildError (失败toast)
 #include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
 #include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
 #include "plugins/plugin_host.h"  // plugins().luaExec
@@ -61,63 +61,16 @@ std::thread s_watchThr;
 int (*s_legacyFallback)() = nullptr;
 
 #ifdef _WIN32
-// 后台编译专用GL窗口(worker线程经glfwCreateWindow(share=worker窗口)
-// 创建后交付) — 自建ctx+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行,
-// GLFW共享链是唯一可行路径。
-std::atomic<void*> s_bgHwnd{nullptr};
-std::atomic<void*> s_bgHglrc{nullptr};
-
-// ---- GL后台编译线程 (借用ctx, 常驻current; 首job时MakeCurrent) ----
+// ---- 后台编译job线程 (DX域: 纯D3DCompile+设备Create, 线程安全, 无GL ctx;
+// F#2173: 借用ctx/wgl段整体移除, 保留job队列架构 — particles组后台编译
+// 与render组同类, 换装仍经particleRunOnOwner回owner(主线程)线程) ----
 std::thread s_glThr;
 std::mutex s_glMtx;
 std::condition_variable s_glCv;
 std::deque<std::function<void()>> s_glJobs;
 bool s_glStop = false;
-std::atomic<bool> s_glCtxFailed{false};
-HDC s_bgHdc = nullptr;
-
-// ---- wgl核心函数动态解析 (项目惯例: 零opengl32.lib链接依赖,
-// 与gpu_scene.cpp loadWglCore同模式) ----
-static BOOL(WINAPI* s_wglMakeCurrent)(HDC, HGLRC);
-
-static bool loadWglCore() {
-    static HMODULE ogl = LoadLibraryW(L"opengl32.dll");
-    if (!ogl) return false;
-    if (!s_wglMakeCurrent)
-        s_wglMakeCurrent =
-            (BOOL(WINAPI*)(HDC, HGLRC))GetProcAddress(ogl, "wglMakeCurrent");
-    return s_wglMakeCurrent != nullptr;
-}
-
-// 在GL后台线程调用: 对worker交付的共享GL窗口ctx做MakeCurrent(常驻)。
-// ctx/window由worker线程glfwCreateWindow(share=worker窗口)创建(GLFW共享
-// 链; 自建+ShareLists在worker常驻ctx占用下ERROR_BUSY不可行)。
-bool ensureBgCtxCurrent() {
-    if (s_glCtxFailed.load()) return false;
-    if (!loadWglCore()) {
-        dbgPrint("[hot-reload] bgctx失败@loadWglCore\n");
-        return false;
-    }
-    HWND hwnd = (HWND)s_bgHwnd.load();
-    HGLRC hglrc = (HGLRC)s_bgHglrc.load();
-    if (!hwnd || !hglrc) {
-        dbgPrint("[hot-reload] bgctx失败@共享GL窗口未交付(worker未就绪)\n");
-        return false;
-    }
-    s_bgHdc = GetDC(hwnd);
-    if (!s_bgHdc) {
-        dbgPrint("[hot-reload] bgctx失败@GetDC err=%lu\n", GetLastError());
-        return false;
-    }
-    if (s_wglMakeCurrent(s_bgHdc, hglrc) != TRUE) {
-        dbgPrint("[hot-reload] bgctx失败@MakeCurrent err=%lu\n", GetLastError());
-        return false;
-    }
-    return true;
-}
 
 void glThreadLoop() {
-    bool ctxTried = false;
     for (;;) {
         std::function<void()> j;
         {
@@ -129,20 +82,7 @@ void glThreadLoop() {
             j = std::move(s_glJobs.front());
             s_glJobs.pop_front();
         }
-        if (!ctxTried) {
-            ctxTried = true;
-            if (!ensureBgCtxCurrent()) {
-                dbgPrint("[hot-reload] GL后台ctx失败, particles组改走主线程兜底\n");
-                s_glCtxFailed.store(true);
-            } else {
-                dbgPrint("[hot-reload] GL后台共享ctx就绪(GLFW借用)\n");
-            }
-        }
-        j();   // ctx常驻current; s_glCtxFailed时job内自查兜底
-    }
-    // 借用ctx仅解绑不销毁(所有权=worker的GLFW窗口, 进程生命周期)
-    if (s_bgHdc) {
-        s_wglMakeCurrent(nullptr, nullptr);
+        j();
     }
 }
 
@@ -207,17 +147,6 @@ void emitLuaEvent(const char* event, const std::string& payloadJson) {
                                    ".emit('") + event + "', " + payloadJson +
                        ") end";
     plugins().luaExec(code.c_str());
-}
-
-// gl_shader_cache 构建通知 → shader_compiled 事件(GL后台/粒子worker线程)
-void onGlShaderBuilt(const char* name, bool ok, bool cached, double ms,
-                     void* /*user*/) {
-    char p[512];
-    snprintf(p, sizeof(p),
-             "{name=\"%s\", ok=%s, cached=%s, ms=%.1f}",
-             jsonEsc(name ? name : "?").c_str(), ok ? "true" : "false",
-             cached ? "true" : "false", ms);
-    emitLuaEvent("shader_compiled", p);
 }
 
 // 最近完成周期快照(rpc hotreload.status数据源)
@@ -428,9 +357,8 @@ void maybeRunBaseSnapshot(double now) {
     }
     if (s_partInflight.load()) return;   // 换装中: 不摘arm(完成时会顺延)
 #ifdef _WIN32
-    if (!(s_bgHglrc.load() && s_bgHwnd.load() && !s_glCtxFailed.load() &&
-          particles::particleRouteActive()))
-        return;   // 后台GL路由未就绪(主线程兜底模式): 不补编
+    if (!particles::particleRouteActive())
+        return;   // owner路由未就绪(主线程兜底模式): 不补编
 #endif
     {
         std::lock_guard<std::mutex> lk(s_baseMtx);
@@ -464,18 +392,9 @@ void dispatchParticles(unsigned long long seq) {
         return;
     }
     unsigned gen = shaderMgr::injectGen();
-    if (s_bgHglrc.load() && s_bgHwnd.load() && !s_glCtxFailed.load() &&
-        particles::particleRouteActive()) {
+    if (particles::particleRouteActive()) {
         dbgPrint("[hot-reload] particles组后台编译开始 (via=hr-bg)\n");
         postGlJob([gen, seq] {
-            if (s_glCtxFailed.load()) {   // 首建失败的兜底(job投递窗口期)
-                fcc::mainThreadPost([] {
-                    if (s_legacyFallback) s_legacyFallback();
-                });
-                s_partInflight.store(false);
-                cycleDone(seq);
-                return;
-            }
             particles::ParticleSystem* sysArr[2] = {particles::g_particleSystem,
                                                     particles::g_particleSystemFS};
             bool anyBuilt = false, anyFail = false, anyRealProg = false;
@@ -488,7 +407,7 @@ void dispatchParticles(unsigned long long seq) {
                 if (!sys->buildReloadProgs(*n)) {
                     // 编译失败: owner线程走adopt失败分支(保留旧+错误上报)
                     dbgPrint("[hot-reload] particles后台编译失败, 保留旧shader\n");
-                    if (!anyFail) firstErr = glShaderCache::lastBuildError();
+                    if (!anyFail) firstErr = dx11LastShaderError();
                     anyFail = true;
                     particles::particleRunOnOwner([sys] {
                         particles::ParticleSystem::ReloadProgs z;
@@ -1395,8 +1314,6 @@ void init() {
     if (s_run.exchange(true)) return;   // 幂等
     luaScanInit();   // lua/ 快照就绪(Ctrl+L 对比基准)
     forceScanSnapInit();   // shader/extensions 扫描级快照基线
-    // #2077: GL program 构建结果 → lua事件 shader_compiled{name,ok,cached,ms}
-    glShaderCache::setBuildNotify(onGlShaderBuilt, nullptr);
     s_watchThr = std::thread(watchLoop);
 #ifdef _WIN32
     {
@@ -1405,12 +1322,11 @@ void init() {
     }
     s_glThr = std::thread(glThreadLoop);
 #endif
-    dbgPrint("[hot-reload] 资源热重载中心已启动 (watcher+GL后台线程)\n");
+    dbgPrint("[hot-reload] 资源热重载中心已启动 (watcher+后台编译线程)\n");
 }
 
 void shutdown() {
     if (!s_run.exchange(false)) return;
-    glShaderCache::setBuildNotify(nullptr, nullptr);   // 停shader事件
     if (s_watchThr.joinable()) s_watchThr.join();
 #ifdef _WIN32
     {
@@ -1422,13 +1338,6 @@ void shutdown() {
 #endif
     dbgPrint("[hot-reload] 资源热重载中心已停止\n");
 }
-
-#ifdef _WIN32
-void setParticleShareGfx(void* hwnd, void* hglrc) {
-    s_bgHwnd.store(hwnd);
-    s_bgHglrc.store(hglrc);
-}
-#endif
 
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
@@ -1468,10 +1377,10 @@ Status status() {
         st.lastOk = s_lastOk;
         st.lastDoneAt = s_lastDoneAt;
     }
-    st.shaderHits = glShaderCache::hitCount();
-    st.shaderMisses = glShaderCache::missCount();
-    st.shaderErrors = glShaderCache::errorCount();
-    if (const char* e = glShaderCache::lastBuildError())
+    // DX域统计源=dx11CompileShader(FNV-1a磁盘缓存): hits=缓存命中,
+    // misses=完整D3DCompile, errors=失败(F#2173接替glShaderCache计数)
+    dx11CompileStats(&st.shaderHits, &st.shaderMisses, &st.shaderErrors);
+    if (const char* e = dx11LastShaderError())
         if (*e) st.lastShaderError = e;
     return st;
 }

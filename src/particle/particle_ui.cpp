@@ -96,10 +96,17 @@ extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, cons
 #include <windows.h>
 #endif
 
+#ifndef FCC_USE_DX11
+// GL域(F#2173): GLFW过程地址 + imgui loader符号(glViewport/glClear等)
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
 #include <GLFW/glfw3.h>
+#include "imgui_impl_opengl3_loader.h"
+#else
+// DX域: 渲染函数走D3D11(粒子系统自持RT); dx11_context供设备查询
+#include "../dx11_context.h"
+#endif
 
 #include "imgui.h"
 #include "imgui_internal.h" // GImGui, GetCurrentWindowRead (面板拖拽检测)
@@ -107,8 +114,6 @@ extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, cons
 #include <cstdio>
 #include <cstring>
 #include <vector>
-
-#include "imgui_impl_opengl3_loader.h"
 
 namespace particles {
 
@@ -667,6 +672,8 @@ void ParticleUI::rebuildAllEmitters() {
 }
 
 void ParticleUI::setupEnvironment() {
+  if (!g_particleSystem)
+    return;   // 半初始化窗口防御(applySettingsList已守卫,双保险)
   Environment &env = g_particleSystem->getEnvironment();
   env.groundY = -screenH_ * 0.5f;
   // 边界margin按屏幕尺寸比例: 4K等高分屏需要更大的绝对margin
@@ -1797,8 +1804,17 @@ void ParticleUI::updateAndRender(float dt) {
   if (g_collisionSystem && g_collisionSystem->isReady()) {
     g_particleSystem->setCollisionTexture(
         g_collisionSystem->getCollisionTexture());
+#ifdef FCC_USE_DX11
+    // F#2173 DX桥: 碰撞/场景bg SRV挂粒子系统t36(physics)/t33(render)
+    g_particleSystem->setCollisionSrvDX(g_collisionSystem->collisionSrvDX());
+#endif
   }
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
+#ifdef FCC_USE_DX11
+  // F#2173 DX桥: 图集t32 + Perlin法线t36(render mesh pass)
+  g_particleSystem->setAtlasSrvDX(g_particleTextures->atlasSrvDX());
+  g_particleSystem->setPerlinNormalSrvDX(g_particleTextures->perlinSrvDX());
+#endif
   // pixelCollision 现已改为 per-emitter 参数, 不再使用全局开关
   // (碰撞纹理仍需上传, per-type 像素碰撞标志由 uploadEmitterData 自动收集)
 
@@ -4210,12 +4226,16 @@ bool initParticleUI(int screenW, int screenH) {
     if (g_particleUI)
       g_particleUI->restoreFromPersisted();
   };
-  g_particleUI = new ParticleUI();
-  if (!g_particleUI->init(screenW, screenH)) {
-    delete g_particleUI;
-    g_particleUI = nullptr;
+  // 局部构造+成功后发布 — 禁止半初始化实例暴露到全局指针:
+  // init耗时数秒(纹理+GPU池), 窗口期内主线程setCurrentImage→
+  // applySettingsList→setupEnvironment会解引用尚未创建的g_particleSystem
+  // (实测崩溃: crash 20261012_131424 setupEnvironment+0x46)。
+  ParticleUI* ui = new ParticleUI();
+  if (!ui->init(screenW, screenH)) {
+    delete ui;
     return false;
   }
+  g_particleUI = ui;
   // Load custom presets from config
   if (!g_config.particleCustomPresets.empty()) {
     try {
@@ -5565,6 +5585,11 @@ void ParticleUI::applySettings(const ParticleSettings &s) {
 }
 
 void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
+  // 粒子系统未就绪(懒初始化中/初始化失败) — 本调用为窗口期早到:
+  // 设置由init线程成功后经main_dx11侧车路径补应用, 此处直接丢弃
+  // (任何g_particleSystem解引用都会崩溃)。
+  if (!g_particleSystem)
+    return;
   // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, list] { applySettingsList(list); });
@@ -6016,37 +6041,22 @@ void ParticleUI::syncViewerImageToScene() {
 
 bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 #ifdef FCC_USE_DX11
+  // F#2173 DX版: "bound FBO"语义=粒子系统自持RT(E的render()帧首绑RTV+清
+  // 全透+清深+viewport, GL版此处的外部FBO清屏职责已内化) — 本函数只做
+  // 尺寸同步+碰撞背景+updateAndRender。
   if (pendingKillAll_) {
     if (g_particleSystem)
       g_particleSystem->killAllParticles();
     pendingKillAll_ = false;
   }
-  // 多slot: 任一slot有发射器即需渲染 (勿用当前编辑slot的active_)
-  // (hasMainEmitters含RPC/扩展直加主系统的发射器 — 不经面板slot组)
   bool anyEmitters = hasMainEmitters();
   if (!anyEmitters || !g_particleSystem)
     return false;
-
-  glViewport(0, 0, w, h);
-  glClearColor(0, 0, 0, 0);
-  // 帧首连深度一起清 — interop FBO已挂D24附件,
-  // 消除跨帧stale深度(上帧鱼/纸片位置≠本帧, LEQUAL对旧深度失败→片元残迹丢失);
-  // 粒子每帧全量重画, 清深度零副作用。
-  // ⚠ GL规范: DepthMask(FALSE)时glClear(DEPTH)是NO-OP — 上一帧
-  // renderParticles收尾停在FALSE, 此处必须先置TRUE。
-  {
-    typedef void (*GLDepthMaskProc)(int);
-    static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
-    if (pDepthMask) pDepthMask(GL_TRUE);
-  }
-  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
 
   bool screenSizeChanged = (screenW_ != w || screenH_ != h);
   g_particleSystem->setScreenSize(w, h);
   screenW_ = w;
   screenH_ = h;
-  // 尺寸变化由 updateAndRender 内 syncAllEmitterTransforms + viewScale 处理
-  // 禁止此处 rebuildAll (缩放时 RT 每帧变 → killAll 会闪断且拖垮帧率)
   (void)screenSizeChanged;
 
   if (hasPendingCollisionBg_ && g_collisionSystem) {
@@ -6084,14 +6094,12 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
     if (g_particleSystem) {
       g_particleSystem->setCollisionTexture(
           g_collisionSystem->getCollisionTexture());
+      g_particleSystem->setCollisionSrvDX(g_collisionSystem->collisionSrvDX());
       g_particleSystem->setSceneUVMode(0);
       g_particleSystem->setHasSceneBg(true);
     }
-  } else {
-    // (syncViewerImageToScene 移至下方诊断打点段统一调用)
   }
 
-  // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
   // 首帧卡死定位 — sync/updateAndRender 分段计时(前5帧)
   double tDiag0 = platformGetTime();
   syncViewerImageToScene();
@@ -6153,366 +6161,142 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   // 解决: 让 update() 先执行, 在渲染后检查是否有粒子输出。
 
 #ifdef FCC_USE_DX11
-// DX11模式: 使用独立GL上下文的FBO
-#ifndef GL_FRAMEBUFFER
-#define GL_FRAMEBUFFER 0x8D40
-#endif
-#ifndef GL_COLOR_ATTACHMENT0
-#define GL_COLOR_ATTACHMENT0 0x8CE0
-#endif
-#ifndef GL_FRAMEBUFFER_COMPLETE
-#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
-#endif
-  typedef void (*GLGenFramebuffersProc)(int, unsigned int *);
-  typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int *);
-  typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
-  typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int,
-                                             unsigned int, unsigned int, int);
-  static GLGenFramebuffersProc pGenFBO =
-      (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
-  static GLDeleteFramebuffersProc pDelFBO =
-      (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
-  static GLBindFramebufferProc pBindFBO =
-      (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
-  static GLFramebufferTexture2DProc pFBOTexture =
-      (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
-  if (!pGenFBO || !pBindFBO || !pFBOTexture)
-    return false;
-
-  static unsigned int s_fbo = 0, s_fboTex = 0, s_fboDepthRb = 0; // 深度附件
-  static unsigned int s_fboTex2 = 0;   // 水下层附件 (#9888 MRT color1)
-  static int s_fboW = 0, s_fboH = 0;
-
-  // 尺寸变化时重建FBO
-  if (s_fboW != w || s_fboH != h) {
-    if (s_fboTex) {
-      glDeleteTextures(1, &s_fboTex);
-      s_fboTex = 0;
-    }
-    if (s_fboTex2) {
-      glDeleteTextures(1, &s_fboTex2);
-      s_fboTex2 = 0;
-    }
-    if (s_fboDepthRb) { // 旧深度附件
-      typedef void (*GLDeleteRenderbuffersProc)(int, const unsigned int *);
-      static GLDeleteRenderbuffersProc pDelRb = (GLDeleteRenderbuffersProc)glfwGetProcAddress("glDeleteRenderbuffers");
-      if (pDelRb) {
-        pDelRb(1, &s_fboDepthRb);
-        s_fboDepthRb = 0;
-      }
-    }
-    if (s_fbo && pDelFBO) {
-      pDelFBO(1, &s_fbo);
-      s_fbo = 0;
-    }
-  }
-  if (!s_fbo) {
-    pGenFBO(1, &s_fbo);
-    glGenTextures(1, &s_fboTex);
-    glBindTexture(GL_TEXTURE_2D, s_fboTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                 nullptr); // GL_RGBA8
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    // 水下层 color1 (#9888 MRT): FS 按 vUnder 分写, 非海洋帧恒0
-    glGenTextures(1, &s_fboTex2);
-    glBindTexture(GL_TEXTURE_2D, s_fboTex2);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                 nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    pBindFBO(GL_FRAMEBUFFER, s_fbo);
-    pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fboTex,
-                0);
-#ifndef GL_COLOR_ATTACHMENT1
-#define GL_COLOR_ATTACHMENT1 0x8CE1
-#endif
-    pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, s_fboTex2,
-                0);
-    // MRT draw buffers: 两附件都启用 (FS未写color1的类型=该层无贡献=恒水上)
-    {
-      typedef void (*PFN_DRAWBUFFERS)(int, const unsigned int*);
-      static PFN_DRAWBUFFERS pDrawBufs =
-          (PFN_DRAWBUFFERS)glfwGetProcAddress("glDrawBuffers");
-      if (pDrawBufs) {
-        const unsigned int bufs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-        pDrawBufs(2, bufs);
-      }
-    }
-    // PBO回读FBO挂24bit深度附件(纯GL侧资源) —
-    // 使鱼/纸片真深度通道在本路径真实生效(无深度附件则深度语义全no-op)
-    {
-      typedef void (*GLGenRenderbuffersProc)(int, unsigned int *);
-      typedef void (*GLBindRenderbufferProc)(unsigned int, unsigned int);
-      typedef void (*GLRenderbufferStorageProc)(unsigned int, unsigned int,
-                                                int, int);
-      typedef void (*GLFramebufferRenderbufferProc)(unsigned int, unsigned int,
-                                                    unsigned int, unsigned int);
-      static GLGenRenderbuffersProc pGenRb = (GLGenRenderbuffersProc)glfwGetProcAddress("glGenRenderbuffers");
-      static GLBindRenderbufferProc pBindRb = (GLBindRenderbufferProc)glfwGetProcAddress("glBindRenderbuffer");
-      static GLRenderbufferStorageProc pRbStorage = (GLRenderbufferStorageProc)glfwGetProcAddress("glRenderbufferStorage");
-      static GLFramebufferRenderbufferProc pFboRb = (GLFramebufferRenderbufferProc)glfwGetProcAddress("glFramebufferRenderbuffer");
-      if (pGenRb && pBindRb && pRbStorage && pFboRb) {
-        pGenRb(1, &s_fboDepthRb);
-        pBindRb(0x8D41 /*GL_RENDERBUFFER*/, s_fboDepthRb);
-        pRbStorage(0x8D41 /*GL_RENDERBUFFER*/, 0x81A6 /*GL_DEPTH_COMPONENT24*/, w, h);
-        pBindRb(0x8D41 /*GL_RENDERBUFFER*/, 0);
-        pFboRb(GL_FRAMEBUFFER, 0x8D00 /*GL_DEPTH_ATTACHMENT*/, 0x8D41 /*GL_RENDERBUFFER*/, s_fboDepthRb);
-      }
-    }
-    pBindFBO(GL_FRAMEBUFFER, 0);
-    s_fboW = w;
-    s_fboH = h;
-  }
-
-  pBindFBO(GL_FRAMEBUFFER, s_fbo);
-  glViewport(0, 0, w, h);
-  glClearColor(0, 0, 0, 0);
-  // 帧首清深度(附件已挂) — 消除跨帧stale深度毒害
-  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP — 先置TRUE
-  {
-    typedef void (*GLDepthMaskProc)(int);
-    static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
-    if (pDepthMask) pDepthMask(GL_TRUE);
-  }
-  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
-
-  // 关键: 确保粒子系统的屏幕尺寸与FBO匹配!
-  // render()中的VS使用uScreenSize计算NDC坐标:
-  //   ndc = (pos.xy + offset) / (uScreenSize * 0.5)
-  // 如果screenW_/screenH_与FBO不一致, 粒子NDC坐标会出错 → 渲染到屏幕外
+  // F#2173 DX版: 主pass常规路径=renderToBoundFBO(粒子RT直通SRV, 附录A#0)。
+  // 本函数保留给需要CPU像素的消费方(诊断/快照): 流程与renderToBoundFBO
+  // 同源(尺寸同步+碰撞背景+updateAndRender), 之后staging回读主RT/鱼MRT
+  // (附录A#4: 顶行直拷=GL底→顶回读+行翻转的逐字节同构输出)。
+  // GL版PBO双缓冲(1帧延迟读旧帧)在DX下无对应物 — 同步CopyResource+Map
+  // (即时context串行, 无并发hazard)。
   bool screenSizeChanged = (screenW_ != w || screenH_ != h);
   g_particleSystem->setScreenSize(w, h);
   screenW_ = w;
   screenH_ = h;
-  // 尺寸变化交给 syncAllEmitterTransforms, 勿 rebuildAll
   (void)screenSizeChanged;
 
-  // 延迟上传碰撞背景数据 (在GL上下文中执行)
+  // 延迟上传碰撞背景 (同renderToBoundFBO款: 含envAmbient均值+场景bg
+  // SRV挂载; DX域uploadBackground=UpdateSubresource无上下文绑定要求)
   if (hasPendingCollisionBg_ && g_collisionSystem) {
     g_collisionSystem->uploadBackground(
         pendingCollisionBg_.data(), pendingCollisionBgW_, pendingCollisionBgH_,
         pendingCollisionBgIsBGRA_);
-    hasPendingCollisionBg_ = false;
-    sceneUVMode_ = 0;
-    sceneImageSource_.clear();
-    if (g_particleSystem) {
-      g_particleSystem->setCollisionTexture(
-          g_collisionSystem->getCollisionTexture());
-      g_particleSystem->setSceneUVMode(0);
-      g_particleSystem->setHasSceneBg(true);
-    }
-  } else {
-    syncViewerImageToScene();
-  }
-
-  setCollisionFBO(s_fbo, w, h);
-  updateAndRender(dt);
-
-  // 渲染后优化: 如果确实没有活跃粒子且没有emitter, 跳过PBO回读
-  // 注意: 不能仅凭activeParticles==0就跳过 — 新创建的emitter可能尚未发射出粒子
-  // (首帧emitAccumulator=0, activeParticles=0, 但下一帧就会开始发射)
-  // 检查emitterCount: 有emitter时必须继续回读(否则首次跳过后永远不回读=死锁)
-  {
-    const auto &stats = g_particleSystem->getStats();
-    int emitterCount = g_particleSystem->getEmitterCount();
-    if (emitterCount <= 0) {
-      pBindFBO(GL_FRAMEBUFFER, 0);
-      return false; // 无粒子: 跳过8MB GPU→CPU传输
-    }
-  }
-
-// ========================================================================
-// PBO 双缓冲异步回读
-// 同步glReadPixels强制GPU完成所有工作才能返回数据(~7ms stall)
-// PBO方案: 异步发起glReadPixels到PBO, 下一帧再映射读取(已GPU完成)
-// 代价: 1帧延迟(~7ms@130fps), 粒子叠加层可接受
-// ========================================================================
-#ifndef GL_PIXEL_PACK_BUFFER
-#define GL_PIXEL_PACK_BUFFER 0x88EB
-#endif
-#ifndef GL_STREAM_READ
-#define GL_STREAM_READ 0x88E5
-#endif
-#ifndef GL_READ_ONLY_ARB
-#define GL_READ_ONLY_ARB 0x88BA
-#endif
-
-  // glMapBufferRange需要正确的64位签名: offset=GLintptr, length=GLsizeiptr
-  // (64-bit on x64)
-  typedef void *(*PFN_MAPBUFFER_PBO)(unsigned int, unsigned int);
-  typedef bool (*PFN_UNMAPBUFFER_PBO)(unsigned int);
-  typedef void *(*PFN_MAPBUFFERRANGE_PBO)(unsigned int, long long, long long,
-                                          unsigned int);
-  static PFN_MAPBUFFER_PBO pMapBuf =
-      (PFN_MAPBUFFER_PBO)glfwGetProcAddress("glMapBuffer");
-  static PFN_UNMAPBUFFER_PBO pUnmapBuf =
-      (PFN_UNMAPBUFFER_PBO)glfwGetProcAddress("glUnmapBuffer");
-  static PFN_MAPBUFFERRANGE_PBO pMapRange =
-      (PFN_MAPBUFFERRANGE_PBO)glfwGetProcAddress("glMapBufferRange");
-#ifndef GL_MAP_READ_BIT
-#define GL_MAP_READ_BIT 0x0001
-#define GL_MAP_UNSYNCHRONIZED_BIT 0x0020
-#endif
-
-  pBindFBO(GL_FRAMEBUFFER, s_fbo);
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-
-  size_t frameSize = (size_t)w * h * 4;
-
-  if (pMapRange && pUnmapBuf) {
-    // PBO双缓冲 + glMapBufferRange
-    // 使用GL_MAP_READ_BIT (不带UNSYNCHRONIZED): 驱动会等待GPU完成对该PBO的写入
-    // PBO双缓冲保证读的是上一帧的数据(已有1帧时间), stall概率低
-    static unsigned int s_pbo[2] = {0, 0};
-    static int s_pboIdx = 0;
-    static int s_pboReady = 0;      // 已发起readback的帧数
-    static long long s_pboSize = 0; // PBO当前分配大小
-
-    // 尺寸变化时重建PBO
-    if (s_pboSize != (long long)frameSize) {
-      for (int i = 0; i < 2; i++) {
-        if (s_pbo[i]) {
-          glDeleteBuffers(1, &s_pbo[i]);
-          s_pbo[i] = 0;
-        }
-        glGenBuffers(1, &s_pbo[i]);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
-        glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
-      }
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      s_pboSize = (long long)frameSize;
-      s_pboReady = 0;
-    }
-
-    // 1. 异步发起: GPU完成渲染后将FBO像素复制到PBO[current]
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE,
-                 nullptr); // GL_RGBA, nullptr=写入PBO
-
-    if (s_pboReady > 0) {
-      // 2. 读取上一帧的PBO (GPU已有1+帧时间完成写入)
-      int prev = 1 - s_pboIdx;
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
-      void *ptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0, (long long)frameSize,
-                            GL_MAP_READ_BIT);
-      if (ptr) {
-        memcpy(pixelBuffer, ptr, frameSize);
-        pUnmapBuf(GL_PIXEL_PACK_BUFFER);
-      } else {
-        memset(pixelBuffer, 0, frameSize);
-      }
-    } else {
-      // 首帧同步回读本帧(一次~7ms) —
-      // 若memset透明帧 → 首个消费帧是空纹理, 真鱼像素要等frame#2
-      // (若phys JIT先跑则+2.1s) — 出图与鱼相差数秒
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    s_pboIdx = 1 - s_pboIdx;
-    s_pboReady++;
-  } else if (pMapBuf && pUnmapBuf) {
-    // 回退: PBO双缓冲 + glMapBuffer (同步但正确)
-    static unsigned int s_pbo[2] = {0, 0};
-    static int s_pboIdx = 0;
-    static int s_pboReady = 0;
-    static size_t s_pboSize = 0;
-    if (s_pboSize != frameSize) {
-      for (int i = 0; i < 2; i++) {
-        if (s_pbo[i]) {
-          glDeleteBuffers(1, &s_pbo[i]);
-          s_pbo[i] = 0;
-        }
-        glGenBuffers(1, &s_pbo[i]);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[i]);
-        glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
-      }
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      s_pboSize = frameSize;
-      s_pboReady = 0;
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[s_pboIdx]);
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
-    if (s_pboReady > 0) {
-      int prev = 1 - s_pboIdx;
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, s_pbo[prev]);
-      void *ptr = pMapBuf(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY_ARB);
-      if (ptr) {
-        memcpy(pixelBuffer, ptr, frameSize);
-        pUnmapBuf(GL_PIXEL_PACK_BUFFER);
-      }
-    } else {
-      memset(pixelBuffer, 0, frameSize);
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    s_pboIdx = 1 - s_pboIdx;
-    s_pboReady++;
-  } else {
-    // 最终回退: 同步glReadPixels
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
-  }
-
-  // ── 水下层回读 (#9888 MRT): attachment1 → fishBuffer, 独立PBO双缓冲
-  //    (与主层同款时序: 读上一帧内容, 1帧滞后与主层一致) ──
-  if (fishBuffer) {
-    if (pMapRange && pUnmapBuf) {
-      static unsigned int s_fpbo[2] = {0, 0};
-      static int s_fpboIdx = 0, s_fpboReady = 0;
-      static long long s_fpboSize = 0;
-      if (s_fpboSize != (long long)frameSize) {
-        for (int i = 0; i < 2; i++) {
-          if (s_fpbo[i]) {
-            glDeleteBuffers(1, &s_fpbo[i]);
-            s_fpbo[i] = 0;
-          }
-          glGenBuffers(1, &s_fpbo[i]);
-          glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fpbo[i]);
-          glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
-        }
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        s_fpboSize = (long long)frameSize;
-        s_fpboReady = 0;
-      }
-      typedef void (*PFN_READBUFFER)(unsigned int);
-      static PFN_READBUFFER pReadBuf =
-          (PFN_READBUFFER)glfwGetProcAddress("glReadBuffer");
-      if (pReadBuf) {
-        pReadBuf(GL_COLOR_ATTACHMENT1);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fpbo[s_fpboIdx]);
-        glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
-        if (s_fpboReady > 0) {
-          int prev = 1 - s_fpboIdx;
-          glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fpbo[prev]);
-          void *fptr = pMapRange(GL_PIXEL_PACK_BUFFER, 0,
-                                 (long long)frameSize, GL_MAP_READ_BIT);
-          if (fptr) {
-            memcpy(fishBuffer, fptr, frameSize);
-            pUnmapBuf(GL_PIXEL_PACK_BUFFER);
-          } else {
-            memset(fishBuffer, 0, frameSize);
-          }
+    // v50: 计算图片平均颜色作为全局环境光
+    {
+      const uint8_t *px = pendingCollisionBg_.data();
+      int pw = pendingCollisionBgW_, ph = pendingCollisionBgH_;
+      bool isBGRA = pendingCollisionBgIsBGRA_;
+      int stride = std::max(1, (pw * ph) / 4096);
+      uint64_t sumR = 0, sumG = 0, sumB = 0, count = 0;
+      for (int i = 0; i < pw * ph; i += stride) {
+        if (isBGRA) {
+          sumB += px[i * 4 + 0];
+          sumG += px[i * 4 + 1];
+          sumR += px[i * 4 + 2];
         } else {
-          glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-          glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, fishBuffer);
+          sumR += px[i * 4 + 0];
+          sumG += px[i * 4 + 1];
+          sumB += px[i * 4 + 2];
         }
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        s_fpboIdx = 1 - s_fpboIdx;
-        s_fpboReady++;
-        pReadBuf(GL_COLOR_ATTACHMENT0);   // 恢复主层读源
-      } else {
-        memset(fishBuffer, 0, frameSize);
+        count++;
       }
-    } else {
-      // 无 mapRange 回退路径: 水下层置空 (退化为全水上)
-      memset(fishBuffer, 0, frameSize);
+      if (count > 0) {
+        g_particleSystem->setEnvAmbient((float)(sumR / count) / 255.0f,
+                                        (float)(sumG / count) / 255.0f,
+                                        (float)(sumB / count) / 255.0f);
+      }
     }
+    hasPendingCollisionBg_ = false;
+    sceneUVMode_ = 0; // 显式背景=全屏 UV (验收棋盘)
+    sceneImageSource_.clear();
+    g_particleSystem->setCollisionTexture(
+        g_collisionSystem->getCollisionTexture());
+    g_particleSystem->setCollisionSrvDX(g_collisionSystem->collisionSrvDX());
+    g_particleSystem->setSceneUVMode(0);
+    g_particleSystem->setHasSceneBg(true);
   }
 
-  pBindFBO(GL_FRAMEBUFFER, 0);
+  syncViewerImageToScene();
+  updateAndRender(dt); // 内部含 update()+render()(E: 自持RT+帧首清屏)
 
+  // 无emitter内容时跳过回读 (省整屏GPU→CPU传输; 有emitter时必须回读,
+  // 否则首帧跳过后消费方永不更新=死锁 — 同GL版语义)
+  if (g_particleSystem->getEmitterCount() <= 0)
+    return false;
+
+  // ---- staging回读(主RT + 鱼MRT) ----
+  if (!g_dx11.device || !g_dx11.context)
+    return false;
+  ID3D11ShaderResourceView* mainSrv = nullptr;
+  ID3D11ShaderResourceView* fishSrv = nullptr;
+  int rtW = 0, rtH = 0;
+  if (!g_particleSystem->queryRenderTargetDX(&mainSrv, &fishSrv, &rtW,
+                                             &rtH) ||
+      !mainSrv || rtW != w || rtH != h)
+    return false;
+
+  // staging纹理懒建(尺寸变化重建; RGBA8与RT同格式)
+  static ID3D11Texture2D* s_stg = nullptr;
+  static int s_stgW = 0, s_stgH = 0;
+  auto ensureStaging = [&](int sw, int sh) -> bool {
+    if (s_stg && s_stgW == sw && s_stgH == sh)
+      return true;
+    if (s_stg) {
+      s_stg->Release();
+      s_stg = nullptr;
+    }
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = (UINT)sw;
+    d.Height = (UINT)sh;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(g_dx11.device->CreateTexture2D(&d, nullptr, &s_stg)))
+      return false;
+    s_stgW = sw;
+    s_stgH = sh;
+    return true;
+  };
+  if (!ensureStaging(w, h))
+    return false;
+
+  auto readRtToPixels = [&](ID3D11ShaderResourceView* srv,
+                            unsigned char* out) -> bool {
+    if (!srv || !out)
+      return false;
+    ID3D11Resource* res = nullptr;
+    srv->GetResource(&res);
+    if (!res)
+      return false;
+    g_dx11.context->CopyResource(s_stg, res);
+    res->Release();
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (FAILED(g_dx11.context->Map(s_stg, 0, D3D11_MAP_READ, 0, &m)))
+      return false;
+    // 附录A#4: 行序=顶行在前(RGBA8逐行直拷, 无GL翻转)
+    size_t rowBytes = (size_t)w * 4;
+    if (m.RowPitch == rowBytes) {
+      memcpy(out, m.pData, rowBytes * (size_t)h);
+    } else {
+      for (int y = 0; y < h; y++)
+        memcpy(out + rowBytes * (size_t)y,
+               (const uint8_t*)m.pData + (size_t)y * m.RowPitch, rowBytes);
+    }
+    g_dx11.context->Unmap(s_stg, 0);
+    return true;
+  };
+
+  if (!readRtToPixels(mainSrv, pixelBuffer))
+    return false;
+  // 鱼MRT: 无SRV(未建)时置零(GL失败路径同款: 消费方按层开关判定)
+  if (fishBuffer) {
+    if (!readRtToPixels(fishSrv, fishBuffer))
+      memset(fishBuffer, 0, (size_t)w * h * 4);
+  }
 
   return true;
+
 #else
   // OpenGL模式: 使用标准FBO
   if (!ensureFBO(w, h))
@@ -6580,17 +6364,18 @@ void ParticleUI::clearPanelSlotGroups() {
   emitterIds_.clear();
 }
 
-// 全屏粒子系统整帧 — 独立全屏RT渲染FS slot的粒子并回读。
-// 架构: 与主系统完全隔离的第二次渲染目标; 回读像素=预乘RGBA
-// (GL混合GL_ONE/INV_SRC_ALPHA已预乘) 由主线程consume上传D3D流式纹理并经
-// DComp合成交换链GPU呈现(dx11FsOverlayPresent, RT=窗口1:1零拉伸) — 不占主
-// swapchain、不进窗口区域 → FS粒子像素永不拦截鼠标(SetWindowRgn在DComp窗口
-// 同时裁剪渲染+命中, 区域方案无法"可见且穿透", 区域方案会闪烁+拦截)。
-// 世界=整屏(原点=屏心), 永不设水面/地面mask → 全屏鱼群
+// 全屏粒子系统整帧 — FS系统自持RT渲染FS slot的粒子。
+// DX域: 上屏=RT SRV直通(queryRenderTargetDX→主循环adopt, DComp合成
+// GPU呈现) — 不占主swapchain、不进窗口区域 → FS粒子像素永不拦截鼠标
+// (SetWindowRgn在DComp窗口同时裁剪渲染+命中, 区域方案无法"可见且穿透",
+// 区域方案会闪烁+拦截)。staging回读仅诊断路径(wantPixels=true, 规范§0
+// 零CPU回读例外)。世界=整屏(原点=屏心), 永不设水面/地面mask → 全屏鱼群
 // 不受水面mask约束(无mask=全域洄游)。
-// 调用: GL owner线程(runParticleGLCore), 与图片RT渲染同帧先后无关。
+// 调用: 主线程runParticleFrameDX, 与图片RT渲染同帧先后无关(D3D11同
+// context隐式排序)。
 bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
-                                  float dt, int winW, int winH) {
+                                  float dt, int winW, int winH,
+                                  bool wantPixels) {
 #ifdef FCC_USE_DX11
   if (!g_particleSystemFS || !pixelBuffer || w <= 0 || h <= 0)
     return false;
@@ -6604,137 +6389,28 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                (platformGetTime() - fsT0) * 1000.0, w, h, winW, winH);
   };
 
-  // ==== FS回读PBO双缓冲流水线状态 (函数级static,
-  // 早退路径与时间间隔检测都需重置) ====
-  // PBO ping-pong 读的是"上一次调用"的内容; 跨会话间隔(发射位置切走/面板
-  // 关闭/视频播放期间本函数不被调用或早退)后 PBO 里残留**上一会话最后一帧**
-  // (满屏旧粒子) → 重新启用全屏粒子时首帧把它 memcpy 上屏 = "闪现上次全屏
-  // 粒子"。重置 s_fsPboReady=0 → 首帧走同步回读当前真实内容(下方既有分支)。
-  static unsigned int s_fsPbo[2] = {0, 0};
-  static int s_fsPboIdx = 0;
-  static int s_fsPboReady = 0;
-  static long long s_fsPboSize = 0;
-  static double s_fsLastRenderT = -1e9;
-  if (platformGetTime() - s_fsLastRenderT > 0.5) // 距上次实际渲染>0.5s → PBO内容必陈旧
-    s_fsPboReady = 0;
+  // F#2173 DX版: GL的PBO双缓冲状态机(s_fsPbo*/间隔检测)整体移除 —
+  // DX staging同步回读每帧读当前真实内容, 无"闪现上一会话旧帧"问题;
+  // pendingKillAllFs_/fsPboInvalidate_标志仍需消费(防止累积误判)。
 
   bool anyEmitters = hasFsEmitters();
   // 即使无发射器, pendingKillAllFs_仍需消费(GPU清零旧粒子)
   if (pendingKillAllFs_) {
     g_particleSystemFS->killAllParticles();
     pendingKillAllFs_ = false;
-    // 内容不连续 — 全场清空后PBO双缓冲里残留的上一帧
-    // 旧粒子画面(满屏)无效, 不重置则下一帧呈现的仍是它 = "闪现上次全屏粒子"
-    // (连续渲染时无时间间隔, 间隔检测覆盖不到, 必须在清场点显式失效)
-    s_fsPboReady = 0;
   }
   if (fsPboInvalidate_) {
-    // slot删除路径killEmitterParticles(rawFs)同理 — 存量粒子被定向
-    // 清除后, 上一帧画面(含被删slot的粒子)不再代表当前状态
+    // slot删除路径killEmitterParticles(rawFs)置位 — DX下回读恒为当前帧,
+    // 标志本身无待失效内容, 仅消费复位
     fsPboInvalidate_ = false;
-    s_fsPboReady = 0;
   }
-  if (!anyEmitters) {
-    s_fsPboReady = 0; // 会话结束, PBO流水线重置(下次激活首帧同步回读)
-    return false;
-  }
-  s_fsLastRenderT = platformGetTime();
-
-  // FBO函数 (与renderToPixels同款加载方式)
-#ifndef GL_FRAMEBUFFER
-#define GL_FRAMEBUFFER 0x8D40
-#endif
-#ifndef GL_COLOR_ATTACHMENT0
-#define GL_COLOR_ATTACHMENT0 0x8CE0
-#endif
-  typedef void (*GLGenFramebuffersProc)(int, unsigned int *);
-  typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int *);
-  typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
-  typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int,
-                                             unsigned int, unsigned int, int);
-  static GLGenFramebuffersProc pGenFBO =
-      (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
-  static GLDeleteFramebuffersProc pDelFBO =
-      (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
-  static GLBindFramebufferProc pBindFBO =
-      (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
-  static GLFramebufferTexture2DProc pFBOTexture =
-      (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
-  if (!pGenFBO || !pBindFBO || !pFBOTexture)
+  if (!anyEmitters)
     return false;
 
-  // 独立静态FBO (RGBA8颜色+D24深度, 鱼/纸片真深度通道同renderToPixels)
-  static unsigned int s_fsFbo = 0, s_fsFboTex = 0, s_fsFboDepthRb = 0;
-  static int s_fsFboW = 0, s_fsFboH = 0;
-  if (s_fsFboW != w || s_fsFboH != h) {
-    if (s_fsFboTex) {
-      glDeleteTextures(1, &s_fsFboTex);
-      s_fsFboTex = 0;
-    }
-    if (s_fsFboDepthRb) {
-      typedef void (*GLDeleteRenderbuffersProc)(int, const unsigned int *);
-      static GLDeleteRenderbuffersProc pDelRb =
-          (GLDeleteRenderbuffersProc)glfwGetProcAddress("glDeleteRenderbuffers");
-      if (pDelRb) {
-        pDelRb(1, &s_fsFboDepthRb);
-        s_fsFboDepthRb = 0;
-      }
-    }
-    if (s_fsFbo && pDelFBO) {
-      pDelFBO(1, &s_fsFbo);
-      s_fsFbo = 0;
-    }
-  }
-  if (!s_fsFbo) {
-    pGenFBO(1, &s_fsFbo);
-    glGenTextures(1, &s_fsFboTex);
-    glBindTexture(GL_TEXTURE_2D, s_fsFboTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                 nullptr); // GL_RGBA8
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    pBindFBO(GL_FRAMEBUFFER, s_fsFbo);
-    pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fsFboTex,
-                0);
-    {
-      typedef void (*GLGenRenderbuffersProc)(int, unsigned int *);
-      typedef void (*GLBindRenderbufferProc)(unsigned int, unsigned int);
-      typedef void (*GLRenderbufferStorageProc)(unsigned int, unsigned int,
-                                                int, int);
-      typedef void (*GLFramebufferRenderbufferProc)(unsigned int, unsigned int,
-                                                    unsigned int, unsigned int);
-      static GLGenRenderbuffersProc pGenRb =
-          (GLGenRenderbuffersProc)glfwGetProcAddress("glGenRenderbuffers");
-      static GLBindRenderbufferProc pBindRb =
-          (GLBindRenderbufferProc)glfwGetProcAddress("glBindRenderbuffer");
-      static GLRenderbufferStorageProc pRbStorage =
-          (GLRenderbufferStorageProc)glfwGetProcAddress("glRenderbufferStorage");
-      static GLFramebufferRenderbufferProc pFboRb =
-          (GLFramebufferRenderbufferProc)glfwGetProcAddress("glFramebufferRenderbuffer");
-      if (pGenRb && pBindRb && pRbStorage && pFboRb) {
-        pGenRb(1, &s_fsFboDepthRb);
-        pBindRb(0x8D41 /*GL_RENDERBUFFER*/, s_fsFboDepthRb);
-        pRbStorage(0x8D41, 0x81A6 /*GL_DEPTH_COMPONENT24*/, w, h);
-        pBindRb(0x8D41, 0);
-        pFboRb(GL_FRAMEBUFFER, 0x8D00 /*GL_DEPTH_ATTACHMENT*/, 0x8D41,
-               s_fsFboDepthRb);
-      }
-    }
-    pBindFBO(GL_FRAMEBUFFER, 0);
-    s_fsFboW = w;
-    s_fsFboH = h;
-  }
 
-  pBindFBO(GL_FRAMEBUFFER, s_fsFbo);
-  glViewport(0, 0, w, h);
-  glClearColor(0, 0, 0, 0);
-  {
-    typedef void (*GLDepthMaskProc)(int);
-    static GLDepthMaskProc pDepthMask =
-        (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
-    if (pDepthMask) pDepthMask(GL_TRUE);
-  }
-  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+  // F#2173 DX版: FS渲染目标=FS粒子系统自持RT(E的render()帧首幂等建RT+
+  // 绑RTV+viewport+清屏) — GL版此处的独立FBO/D24装配与清屏整体移除。
+
 
   // 世界/RT尺寸语义与主系统同构: setScreenSize=RT(渲染),
   // setWorldScreenSize=显示空间(=窗口) — 透视(focalLen)/uCollision等
@@ -6841,7 +6517,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     fsMouse_.lmbWasDown = lmbDown;
   }
 
-  // 纹理图集/perlin (GL全局资源, 每帧重绑)
+  // 纹理图集/perlin (DX域: 全局DX纹理, 每帧向FS系统挂SRV桥)
   if (g_particleTextures) {
     // set_pixels/setSlotPixelsAsync的像素经本泵上GPU(异步队列拾取); 上传泵
     // 只挂主系统渲染管线 — 仅FS发射器活跃(主系统渲染早退)时像素永不上传
@@ -6849,12 +6525,18 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     fsTag("flush-uploads");
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures->getPerlinNormalTex());
+    // FS系统=独立ParticleSystem实例: 图集t32/Perlin t36 SRV桥单独挂载
+    // (主系统updateAndRender内的挂载不共享到本实例)
+    g_particleSystemFS->setAtlasSrvDX(g_particleTextures->atlasSrvDX());
+    g_particleSystemFS->setPerlinNormalSrvDX(
+        g_particleTextures->perlinSrvDX());
   }
 
   // 无场景折射源 (FS粒子不采图片像素; 碰撞纹理不设)
   g_particleSystemFS->setCollisionTexture(0);
   g_particleSystemFS->setSceneUVMode(0);
   g_particleSystemFS->setHasSceneBg(false);
+
 
   g_particleSystemFS->update(dt);
   fsTag("fs-update");
@@ -6864,92 +6546,75 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
   // 无emitter内容时跳过回读 (省整屏GPU→CPU传输)
   if (g_particleSystemFS->getEmitterCount() <= 0) {
-    pBindFBO(GL_FRAMEBUFFER, 0);
-    s_fsPboReady = 0; // 无内容帧, PBO流水线重置(防下次激活闪现旧帧)
     return false;
   }
   fsTag("emitter-count");
 
-  // PBO双缓冲回读 (与renderToPixels同款: 1帧延迟换零stall)
-#ifndef GL_PIXEL_PACK_BUFFER
-#define GL_PIXEL_PACK_BUFFER 0x88EB
-#endif
-#ifndef GL_STREAM_READ
-#define GL_STREAM_READ 0x88E5
-#endif
-#ifndef GL_READ_ONLY_ARB
-#define GL_READ_ONLY_ARB 0x88BA
-#endif
-#ifndef GL_MAP_READ_BIT
-#define GL_MAP_READ_BIT 0x0001
-#endif
-  typedef void *(*PFN_MAPBUFFER_PBO2)(unsigned int, unsigned int);
-  typedef bool (*PFN_UNMAPBUFFER_PBO2)(unsigned int);
-  typedef void *(*PFN_MAPBUFFERRANGE_PBO2)(unsigned int, long long, long long,
-                                           unsigned int);
-  static PFN_MAPBUFFER_PBO2 pMapBuf2 =
-      (PFN_MAPBUFFER_PBO2)glfwGetProcAddress("glMapBuffer");
-  fsTag("proc-glMapBuffer");
-  static PFN_UNMAPBUFFER_PBO2 pUnmapBuf2 =
-      (PFN_UNMAPBUFFER_PBO2)glfwGetProcAddress("glUnmapBuffer");
-  fsTag("proc-glUnmapBuffer");
-  static PFN_MAPBUFFERRANGE_PBO2 pMapRange2 =
-      (PFN_MAPBUFFERRANGE_PBO2)glfwGetProcAddress("glMapBufferRange");
-  fsTag("proc-glMapBufferRange");
-
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  fsTag("pixelstore");
-  size_t frameSize = (size_t)w * h * 4;
-  fsTag("pbo-alloc");
-  // 回读GL_RGBA (dx11UpdateTexture流式纹理输入; RT内已是预乘值
-  // — GL混合GL_ONE/INV_SRC_ALPHA, overlay像素着色器按预乘语义采样输出)
-  if (pMapRange2 && pUnmapBuf2) {
-    // s_fsPbo/s_fsPboIdx/s_fsPboReady/s_fsPboSize 已提升到函数开头
-    // (早退路径/时间间隔检测需重置 — 防跨会话残留上一会话最后一帧闪现)
-    if (s_fsPboSize != (long long)frameSize) {
-      for (int i = 0; i < 2; i++) {
-        if (s_fsPbo[i]) {
-          glDeleteBuffers(1, &s_fsPbo[i]);
-          s_fsPbo[i] = 0;
-        }
-        glGenBuffers(1, &s_fsPbo[i]);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fsPbo[i]);
-        glBufferData(GL_PIXEL_PACK_BUFFER, frameSize, nullptr, GL_STREAM_READ);
-      }
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      s_fsPboSize = (long long)frameSize;
-      s_fsPboReady = 0;
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fsPbo[s_fsPboIdx]);
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, nullptr);
-    if (s_fsPboReady > 0) {
-      int prev = 1 - s_fsPboIdx;
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, s_fsPbo[prev]);
-      void *ptr = pMapRange2(GL_PIXEL_PACK_BUFFER, 0, (long long)frameSize,
-                             GL_MAP_READ_BIT);
-      if (ptr) {
-        memcpy(pixelBuffer, ptr, frameSize);
-        pUnmapBuf2(GL_PIXEL_PACK_BUFFER);
-      } else {
-        memset(pixelBuffer, 0, frameSize);
-      }
-    } else {
-      // 首帧同步回读: 首个消费帧即有真实内容;
-      // 会话重启/间隔>0.5s后也走此路径 — PBO内容必陈旧
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    s_fsPboIdx = 1 - s_fsPboIdx;
-    s_fsPboReady++;
-  } else {
-    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+  // steady态主循环(wantPixels=false): 上屏走SRV直通, 跳过整屏staging回读
+  // (Map=GPU同步点, 每帧stall与规范§0"零CPU回读"相悖)
+  if (!wantPixels) {
+    fsTag("skip-readback");
+    s_fsTimed = true;
+    return true;
   }
 
-  pBindFBO(GL_FRAMEBUFFER, 0);
+  // ---- staging回读 FS系统RT(独立ParticleSystem实例, 自持RT) ----
+  if (!g_dx11.device || !g_dx11.context)
+    return false;
+  {
+    ID3D11ShaderResourceView* fsSrv = nullptr;
+    ID3D11ShaderResourceView* fishSrv = nullptr;
+    int rtW = 0, rtH = 0;
+    if (!g_particleSystemFS->queryRenderTargetDX(&fsSrv, &fishSrv, &rtW,
+                                                 &rtH) ||
+        !fsSrv || rtW != w || rtH != h)
+      return false;
+    // FS专用staging(尺寸可与主系统RT不同, 独立懒建)
+    static ID3D11Texture2D* s_fsStg = nullptr;
+    static int s_fsStgW = 0, s_fsStgH = 0;
+    if (!s_fsStg || s_fsStgW != w || s_fsStgH != h) {
+      if (s_fsStg) {
+        s_fsStg->Release();
+        s_fsStg = nullptr;
+      }
+      D3D11_TEXTURE2D_DESC d = {};
+      d.Width = (UINT)w;
+      d.Height = (UINT)h;
+      d.MipLevels = 1;
+      d.ArraySize = 1;
+      d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      d.SampleDesc.Count = 1;
+      d.Usage = D3D11_USAGE_STAGING;
+      d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      if (FAILED(g_dx11.device->CreateTexture2D(&d, nullptr, &s_fsStg)))
+        return false;
+      s_fsStgW = w;
+      s_fsStgH = h;
+    }
+    ID3D11Resource* res = nullptr;
+    fsSrv->GetResource(&res);
+    if (!res)
+      return false;
+    g_dx11.context->CopyResource(s_fsStg, res);
+    res->Release();
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (FAILED(g_dx11.context->Map(s_fsStg, 0, D3D11_MAP_READ, 0, &m)))
+      return false;
+    // 附录A#4: 行序=顶行在前(RGBA8预乘, overlay消费方按预乘语义采样输出)
+    size_t rowBytes = (size_t)w * 4;
+    if (m.RowPitch == rowBytes) {
+      memcpy(pixelBuffer, m.pData, rowBytes * (size_t)h);
+    } else {
+      for (int y = 0; y < h; y++)
+        memcpy(pixelBuffer + rowBytes * (size_t)y,
+               (const uint8_t*)m.pData + (size_t)y * m.RowPitch, rowBytes);
+    }
+    g_dx11.context->Unmap(s_fsStg, 0);
+  }
   fsTag("readback");
   s_fsTimed = true;
   return true;
+
 #else
   (void)pixelBuffer; (void)w; (void)h; (void)dt; (void)winW; (void)winH;
   return false;

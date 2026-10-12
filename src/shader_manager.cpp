@@ -84,9 +84,15 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
-// GL粒子域前缀(res/shaders 下) — LKG快照过滤/注入snippet
-// 目录的单一事实源。
+// 粒子域前缀(res/shaders 下, P#2159/F#2173域切换: Windows DX11构建=hlsl,
+// 其余平台=glsl) — LKG快照过滤/注入snippet目录的单一事实源。
+#ifdef FCC_USE_DX11
+static const char kParticleDirPrefix[] = "hlsl/particle/";
+static const char kInjectExt[] = ".hlsl";      // 注入snippet文件扩展
+#else
 static const char kParticleDirPrefix[] = "glsl/particle/";
+static const char kInjectExt[] = ".glsl";
+#endif
 // last-good 快照服役开关 (g_mutex 保护) — true 期间 GL粒子域源码
 // 加载后用快照内容覆盖(见 reloadEntryLocked)。
 bool g_serveLastGood = false;
@@ -1081,8 +1087,8 @@ unsigned injectGen() {
 
 // 已注册注入 hook 对应的磁盘载体文件相对路径(#2103: 热重载"shader注入"
 // 提示要显示实际文件)。注入代码经 @LUA_INJECT:hook 标记行拼接进粒子 shader,
-// 磁盘载体 = <root>/glsl/particle/inject/<hook>.glsl。返回正斜杠相对路径,
-// 文件名(去扩展)字典序。无注册 hook 返回空。
+// 磁盘载体 = <root>/<域>/particle/inject/<hook><域扩展名>。返回正斜杠相对
+// 路径, 文件名(去扩展)字典序。无注册 hook 返回空。
 std::vector<std::string> getInjectFiles() {
     std::lock_guard<std::mutex> lk(g_mutex);
     std::vector<std::string> out;
@@ -1093,7 +1099,7 @@ std::vector<std::string> getInjectFiles() {
             if (!(isalnum((unsigned char)c) || c == '_')) { safe = false; break; }
         if (!safe) continue;
         out.push_back(std::string(kParticleDirPrefix) + "inject/" + kv.first +
-                      ".glsl");
+                      kInjectExt);
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -1300,11 +1306,16 @@ int loadInjectSnippets() {
     MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, dirW.data(), wlen);
     if (!dirW.empty() && dirW.back() == L'\0') dirW.pop_back();
 
-    // 收集 (stem, 内容) — 文件名(去.glsl)=hook名, 内容原样字节
+    // 收集 (stem, 内容) — 文件名(去扩展名)=hook名, 内容原样字节
     struct Snip { std::string hook, code; };
     std::vector<Snip> snips;
+#ifdef FCC_USE_DX11
+    const wchar_t* kExtW = L".hlsl";
+#else
+    const wchar_t* kExtW = L".glsl";
+#endif
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((dirW + L"\\*.glsl").c_str(), &fd);
+    HANDLE h = FindFirstFileW((dirW + L"\\*" + kExtW).c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -1347,7 +1358,7 @@ int loadInjectSnippets() {
             std::string ext = d.name.substr(dot);
             for (char& c : ext)
                 c = (char)tolower((unsigned char)c);
-            if (ext != ".glsl") continue;
+            if (ext != kInjectExt) continue;
             std::string hook = d.name.substr(0, dot);
             bool dup = false;
             for (auto& s : snips)

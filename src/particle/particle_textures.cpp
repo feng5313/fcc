@@ -20,11 +20,17 @@
 using ptex::clamp01;
 using ptex::packRGBA;
 
+#ifndef FCC_USE_DX11
+// GL域: imgui loader符号(imgl3wProcs) + GLFW过程地址加载
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
 #include "imgui_impl_opengl3_loader.h"
 #include <GLFW/glfw3.h>
+#else
+// DX域(F#2173): 纹理走D3D11(g_dx11设备), 无GL依赖
+#include "../dx11_context.h"
+#endif
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -33,6 +39,7 @@ namespace particles {
 
 static std::string texCacheDirOf();
 
+#ifndef FCC_USE_DX11
 // 手动加载glGenerateMipmap
 typedef void (*PFN_GENMIPMAP)(void);
 static PFN_GENMIPMAP pglGenerateMipmap = nullptr;
@@ -72,6 +79,92 @@ static void ensureTex3D() {
     if (!pglTexImage3D || !pglTexSubImage3D)
         dbgPrint("[particle_textures] glTexImage3D/glTexSubImage3D not available!\n");
 }
+#else
+// DX域(F#2173): atlas 2D_ARRAY/perlin的D3D实现 — 资源归本manager,
+// SRV经atlasSrvDX()/perlinSrvDX()暴露, 由调用方挂粒子系统桥位
+// (setAtlasSrvDX t32 / setPerlinNormalSrvDX t36, 与GL的
+// getTextureHandle()/getPerlinNormalTex()门控语义对应)。
+void ParticleTextureManager::releaseAtlasGPU_DX() {
+    if (atlasSrvD_) { atlasSrvD_->Release(); atlasSrvD_ = nullptr; }
+    if (atlasTexD_) { atlasTexD_->Release(); atlasTexD_ = nullptr; }
+    atlasTexture_ = 0;   // 非0标志复位(mask纹理同款约定)
+}
+
+void ParticleTextureManager::ensureAtlasGPU_DX() {
+    if (atlasTexD_ || !layoutReady_) return;
+    if (!g_dx11.device) return;
+    const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
+    const int pageH = atlas_.pages.empty() ? 0 : atlas_.pages[0].height;
+    const int pageN = atlas_.pageCount();
+    if (pageW <= 0 || pageH <= 0 || pageN <= 0) return;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)pageW;
+    td.Height = (UINT)pageH;
+    td.MipLevels = 1;   // 单层mip(GL版同构: glTexImage3D仅level0+MIN_FILTER
+                        // =LINEAR无mip; 全mip链会被三线性采样器在粒子缩小
+                        // 时取mip1+均色=方块/模糊/暗淡, #2159风主③⑧根因)
+    td.ArraySize = (UINT)pageN;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = 0;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &atlasTexD_))) {
+        atlasTexD_ = nullptr;
+        return;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+    svd.Format = td.Format;
+    svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    svd.Texture2DArray.ArraySize = (UINT)pageN;
+    svd.Texture2DArray.MipLevels = (UINT)-1;   // 全链
+    if (FAILED(g_dx11.device->CreateShaderResourceView(atlasTexD_, &svd,
+                                                       &atlasSrvD_))) {
+        releaseAtlasGPU_DX();
+        return;
+    }
+    atlasTexture_ = 1;   // 非0=已创建标志
+    dbgPrint("[ptex] ensureAtlasGPU_DX: 2D_ARRAY %dx%d %d页 created (mips=auto)\n",
+             pageW, pageH, pageN);
+}
+
+void ParticleTextureManager::ensurePerlinTexDX(int w, int h) {
+    if (perlinTexD_ || w <= 0 || h <= 0 || !g_dx11.device) return;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &perlinTexD_))) {
+        perlinTexD_ = nullptr;
+        return;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+    svd.Format = td.Format;
+    svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    svd.Texture2D.MipLevels = 1;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(perlinTexD_, &svd,
+                                                       &perlinSrvD_))) {
+        if (perlinSrvD_) { perlinSrvD_->Release(); perlinSrvD_ = nullptr; }
+        perlinTexD_->Release();
+        perlinTexD_ = nullptr;
+        return;
+    }
+    perlinNormalTex_ = 1;   // 非0=已创建标志
+}
+
+void ParticleTextureManager::uploadPerlinDataDX(const uint8_t* rgba,
+                                                int w, int h) {
+    ensurePerlinTexDX(w, h);
+    if (!perlinTexD_ || !g_dx11.context || !rgba) return;
+    // GL版wrap=REPEAT(平铺噪声); DX采样器语义由消费shader侧s2(linear+wrap)承担
+    g_dx11.context->UpdateSubresource(perlinTexD_, 0, nullptr, rgba, w * 4, 0);
+}
+#endif  // FCC_USE_DX11
 
 
 ParticleTextureManager* g_particleTextures = nullptr;
@@ -492,12 +585,17 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
     // 查询硬件上限(atlas尺寸只受硬件限制)
+#ifdef FCC_USE_DX11
+    // DX域: D3D11无GL_MAX_TEXTURE_SIZE运行期查询 — FL11_x纹理上限恒
+    // ≥16384, maxTexDim_默认8192(成员初始化)恒安全, 无需调整
+#else
     // (init在owner线程GL上下文内; 无上下文时保持8192兜底)
     {
         GLint md = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &md);
         if (md >= 256) maxTexDim_ = md;
     }
+#endif
     // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
     // 像素在ensureSlots()中按需生成, 或从cache加载
     computeLayout();
@@ -687,7 +785,7 @@ void ParticleTextureManager::computeLayout() {
     pushAtlasTablesToSystems();
 }
 
-// GPU atlas纹理(2D_ARRAY)懒创建 — 仅GL owner线程调用
+// GPU atlas纹理(2D_ARRAY)懒创建 — 仅owner线程调用
 // (flushPendingUploads/relayout; 需GL上下文)。已存在=幂等零操作。
 void ParticleTextureManager::ensureAtlasGPU() {
     if (atlasTexture_) return;
@@ -696,6 +794,9 @@ void ParticleTextureManager::ensureAtlasGPU() {
     const int pageH = atlas_.pages.empty() ? 0 : atlas_.pages[0].height;
     const int pageN = atlas_.pageCount();
     if (pageW <= 0 || pageH <= 0 || pageN <= 0) return;
+#ifdef FCC_USE_DX11
+    ensureAtlasGPU_DX();
+#else
     ensureGenMipmap();
     glGenTextures(1, &atlasTexture_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
@@ -709,6 +810,7 @@ void ParticleTextureManager::ensureAtlasGPU() {
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     dbgPrint("[ptex] ensureAtlasGPU: 2D_ARRAY %dx%dx%d页 created (handle=%u)\n",
              pageW, pageH, pageN, atlasTexture_);
+#endif
 }
 
 // ============================================================================
@@ -838,11 +940,29 @@ void ParticleTextureManager::uploadSlotToGPU(int slot, const ptex::Texture& tex)
         memcpy(atlas_.pages[e.page].pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
     }
     // 上传到GPU (2D_ARRAY分层)
+#ifdef FCC_USE_DX11
+    // UpdateSubresource带Box=区域上传(GL TexSubImage3D同语义);
+    // subresource = mip0 × arraySlice(页)
+    if (!atlasTexD_ || !g_dx11.context) return;
+    UINT mips = 0;   // MipLevels=0创建的纹理查实际链长
+    D3D11_TEXTURE2D_DESC td = {};
+    atlasTexD_->GetDesc(&td);
+    mips = td.MipLevels;
+    UINT sub = D3D11CalcSubresource(0, (UINT)e.page, mips);
+    D3D11_BOX box;
+    box.left = (UINT)e.x; box.top = (UINT)e.y; box.front = 0;
+    box.right = (UINT)(e.x + tex.width);
+    box.bottom = (UINT)(e.y + tex.height);
+    box.back = 1;
+    g_dx11.context->UpdateSubresource(atlasTexD_, sub, &box, tex.data.data(),
+                                      tex.width * 4, 0);
+#else
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
     pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, e.x, e.y, e.page,
                     tex.width, tex.height, 1,
                     GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+#endif
 }
 
 // ============================================================================
@@ -1031,6 +1151,51 @@ void ParticleTextureManager::flushPendingUploads() {
         return;
     }
 
+#ifdef FCC_USE_DX11
+    // DX: 逐slot区域UpdateSubresource(2D_ARRAY slice=页); 批次尾GenerateMips
+    // (GL版pglGenerateMipmap同构 — 粒子缩小采样的mip过滤)。
+    int uploadedAny = 0;
+    UINT mips = 1;
+    if (atlasTexD_) {
+        D3D11_TEXTURE2D_DESC td = {};
+        atlasTexD_->GetDesc(&td);
+        mips = td.MipLevels;
+    }
+    for (int slot : dirtySlots) {
+        const auto& e = atlas_.entries[slot];
+        if (e.page < 0 || e.page >= atlas_.pageCount()) continue;
+        const ptex::Texture& pageTex = atlas_.pages[e.page];
+        // 页内越界钳制(声明变化窗口期防御)
+        const int minX = std::max(0, std::min(e.x, pageTex.width - 1));
+        const int minY = std::max(0, std::min(e.y, pageTex.height - 1));
+        const int maxX = std::min(e.x + e.w, pageTex.width);
+        const int maxY = std::min(e.y + e.h, pageTex.height);
+        int regionW = maxX - minX, regionH = maxY - minY;
+        if (regionW <= 0 || regionH <= 0) continue;
+        std::vector<uint8_t> regionData((size_t)regionW * regionH * 4);
+        for (int y = 0; y < regionH; y++) {
+            memcpy(&regionData[(size_t)y * regionW * 4],
+                   pageTex.pixel(minX, minY + y),
+                   (size_t)regionW * 4);
+        }
+        if (atlasTexD_ && g_dx11.context) {
+            UINT sub = D3D11CalcSubresource(0, (UINT)e.page, mips);
+            D3D11_BOX box;
+            box.left = (UINT)minX; box.top = (UINT)minY; box.front = 0;
+            box.right = (UINT)(minX + regionW);
+            box.bottom = (UINT)(minY + regionH);
+            box.back = 1;
+            g_dx11.context->UpdateSubresource(atlasTexD_, sub, &box,
+                                              regionData.data(), regionW * 4, 0);
+        }
+        ++uploadedAny;
+        dbgPrint("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
+                 slot, e.page, minX, minY, regionW, regionH);
+    }
+    // 单层mip无mip链可生成(且GL版无mip — 生成即偏离参照, #2159)
+    // if (uploadedAny > 0 && atlasTexD_ && atlasSrvD_ && g_dx11.context)
+    //     g_dx11.context->GenerateMips(atlasSrvD_);
+#else
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
     int uploadedAny = 0;
     for (int slot : dirtySlots) {
@@ -1059,6 +1224,7 @@ void ParticleTextureManager::flushPendingUploads() {
     }
     if (uploadedAny > 0 && pglGenerateMipmap) pglGenerateMipmap();
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+#endif
 
     pendingUploadStart_ = TEX_SLOT_CAPACITY;
     pendingUploadEnd_ = 0;
@@ -1212,6 +1378,26 @@ void ParticleTextureManager::uploadToGPU() {
     const int pageW = atlas_.pages[0].width;
     const int pageH = atlas_.pages[0].height;
     if (pageW <= 0 || pageH <= 0) return;
+#ifdef FCC_USE_DX11
+    // DX: 重建纹理(全mip链)后逐页整层UpdateSubresource+一次GenerateMips
+    releaseAtlasGPU_DX();
+    ensureAtlasGPU_DX();
+    if (!atlasTexD_ || !g_dx11.context) return;
+    UINT mips = 1;
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        atlasTexD_->GetDesc(&td);
+        mips = td.MipLevels;
+    }
+    for (size_t p = 0; p < atlas_.pages.size(); p++) {
+        UINT sub = D3D11CalcSubresource(0, (UINT)p, mips);
+        g_dx11.context->UpdateSubresource(
+            atlasTexD_, sub, nullptr, atlas_.pages[p].data.data(),
+            (UINT)pageW * 4, 0);
+    }
+    // 单层mip无mip链可生成(GL版无mip, #2159)
+    // if (atlasSrvD_) g_dx11.context->GenerateMips(atlasSrvD_);
+#else
     ensureGenMipmap();
     if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
     glGenTextures(1, &atlasTexture_);
@@ -1229,6 +1415,7 @@ void ParticleTextureManager::uploadToGPU() {
                         atlas_.pages[p].data.data());
     if (pglGenerateMipmap) pglGenerateMipmap();
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+#endif
 }
 
 void ParticleTextureManager::shutdown() {
@@ -1239,10 +1426,17 @@ void ParticleTextureManager::shutdown() {
         if (workerThread_.joinable()) workerThread_.join();
         workerStarted_ = false;
     }
+#ifdef FCC_USE_DX11
+    releaseAtlasGPU_DX();
+    if (perlinSrvD_) { perlinSrvD_->Release(); perlinSrvD_ = nullptr; }
+    if (perlinTexD_) { perlinTexD_->Release(); perlinTexD_ = nullptr; }
+    perlinNormalTex_ = 0;
+#else
     if (atlasTexture_) {
         glDeleteTextures(1, &atlasTexture_);
         atlasTexture_ = 0;
     }
+#endif
     initialized_ = false;
 }
 
@@ -1465,7 +1659,11 @@ void ParticleTextureManager::relayout() {
     relayoutPending_ = false;
     // GPU纹理按旧尺寸创建过 → 显式废弃(新布局尺寸不同),
     // computeLayout后由ensureAtlasGPU按新尺寸重建(本函数在GL owner线程)
+#ifdef FCC_USE_DX11
+    releaseAtlasGPU_DX();
+#else
     if (atlasTexture_) { glDeleteTextures(1, &atlasTexture_); atlasTexture_ = 0; }
+#endif
     computeLayout();           // owner线程: 新布局(CPU) + ensureAtlasGPU新GPU纹理
     ensureAtlasGPU();
     // 真实重建后内置程序槽全裸 → 重排队再生(异步; 动态域跳过, 由外部上传
@@ -1794,6 +1992,9 @@ bool ParticleTextureManager::loadPerlinCache(const char* path) {
     std::vector<uint8_t> data(dataSize);
     if(fread(data.data(),1,dataSize,fp)!=dataSize){fclose(fp);return false;}
     fclose(fp);
+#ifdef FCC_USE_DX11
+    uploadPerlinDataDX(data.data(), w, h);
+#else
     glGenTextures(1,&perlinNormalTex_);
     glBindTexture(GL_TEXTURE_2D,perlinNormalTex_);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
@@ -1802,6 +2003,7 @@ bool ParticleTextureManager::loadPerlinCache(const char* path) {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data.data());
     glBindTexture(GL_TEXTURE_2D,0);
+#endif
     dbgPrint("[ptex] Perlin cache已加载: %s (%dx%d)\n",path,w,h);
     return true;
 }
@@ -1832,6 +2034,9 @@ void ParticleTextureManager::ensurePerlinNormalTex() {
     // cache不存在, 实时生成 (同步路径: auto-test/CLI cache生成使用)
     ptex::Texture tex = ptex::generatePerlinNormalCPU();
     if (!tex.valid()) return;
+#ifdef FCC_USE_DX11
+    uploadPerlinDataDX(tex.data.data(), tex.width, tex.height);
+#else
     glGenTextures(1, &perlinNormalTex_);
     glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -1840,6 +2045,7 @@ void ParticleTextureManager::ensurePerlinNormalTex() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tex.width, tex.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
     glBindTexture(GL_TEXTURE_2D, 0);
+#endif
     dbgPrint("[ptex] Perlin法线贴图已生成: %dx%d, tex=%u\n", tex.width, tex.height, perlinNormalTex_);
 }
 
@@ -1885,6 +2091,11 @@ void ParticleTextureManager::uploadPendingIndependents() {
         if (pst == 2) { ptexData = std::move(perlinPending_); perlinPending_ = ptex::Texture(); perlinState_ = 3; }
     }
     if (ptexData.valid() && !perlinNormalTex_) {
+#ifdef FCC_USE_DX11
+        uploadPerlinDataDX(ptexData.data.data(), ptexData.width, ptexData.height);
+        dbgPrint("[ptex] Perlin法线贴图后台就绪并上传GPU: %dx%d (DX)\n",
+                 ptexData.width, ptexData.height);
+#else
         glGenTextures(1,&perlinNormalTex_);
         glBindTexture(GL_TEXTURE_2D,perlinNormalTex_);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
@@ -1894,6 +2105,7 @@ void ParticleTextureManager::uploadPendingIndependents() {
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,ptexData.width,ptexData.height,0,GL_RGBA,GL_UNSIGNED_BYTE,ptexData.data.data());
         glBindTexture(GL_TEXTURE_2D,0);
         dbgPrint("[ptex] Perlin法线贴图后台就绪并上传GPU: %dx%d, tex=%u\n", ptexData.width, ptexData.height, perlinNormalTex_);
+#endif
     }
 }
 

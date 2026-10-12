@@ -1,0 +1,553 @@
+#pragma once
+// ============================================================================
+// particle_dx11_bindings.h — 粒子系统 DX11 域寄存器绑定契约(单一登记处)
+//
+// 依据: docs/dx11-glsl2hlsl-spec.md 表2A(SRV全局)/2B(UAV局部)/2C(cbuffer)/
+//       2D(sampler) + 第5节 C++架构。
+//
+// ⚠ 契约协议: 本文件与 res/shaders/hlsl/particle/*.hlsl 头部注释互为镜像。
+//   子事务A/B/C按本文件布局翻译 GLSL; 若 hlsl 落地后与本文冲突,
+//   **以 hlsl 实际为准并回填此处登记**(规范§2B脚注)。
+//   C++ 侧(particle_system_dx11.cpp)按本文创建视图/上传常量。
+//
+// 布局约定(规范§2C):
+//   - 每个 GLSL 标量/vec2/vec3 松散 uniform → HLSL 单个 float4 寄存器
+//     (名同GL, 分量补零); C++ 侧用 F4(16B)成员对应。
+//   - int/uint 标量按出现顺序 4个/寄存器 组包为 I4/U4(不足补零)。
+//   - GLSL 数组 uniform(int[64]/uint[64]/vec4[8]) → 原名扁平数组,
+//     长度为4的倍数(HLSL cbuffer 自动4元素/寄存器, 与C++字节一致)。
+//   - b0 = Env 块(与 GL std140 EnvUBO 逐字节一致, 规范§2C)。
+// ============================================================================
+#include <cstdint>
+
+namespace particles {
+namespace dxb {
+
+// ----------------------------------------------------------------------------
+// 表2D — 采样器 (C++ 端 init 创建4个静态 sampler, shader 按语义选用)
+// ----------------------------------------------------------------------------
+enum SamplerSlot {
+    kSmpLinearClamp  = 0,   // s0: linear + clamp   (mask/场景/波场采样)
+    kSmpPointClamp   = 1,   // s1: point  + clamp   (texelFetch精确取cell)
+    kSmpLinearWrap   = 2,   // s2: linear + wrap    (程序化纹理平铺)
+    kSmpLinearMirror = 3,   // s3: linear + mirror
+    kSamplerCount    = 4,
+};
+
+// ----------------------------------------------------------------------------
+// 表2A — SRV 全局 t 表 (全 shader 统一, 只读)
+//   缓冲(t0..t18): 与 GL SSBO binding 同号; 纹理(t32..t47): t = 32 + GL纹理单元
+// ----------------------------------------------------------------------------
+enum SrvSlot {
+    kTParticles    = 0,   // StructuredBuffer<Pool128> 粒子池 (stride128, VS块Load取分量;
+                           //   D3D11禁structured+RAW双misc标志→无stride4 float视图)
+    kTFreeList     = 1,   // StructuredBuffer<uint>  (GL binding1)
+    kTCounters     = 2,   // StructuredBuffer<uint>  (GL binding2)
+    kTEmitters     = 3,   // StructuredBuffer<EmitterGPU> (stride224, GL binding3)
+    kTMeshVerts    = 4,   // StructuredBuffer<float4> (GL binding4)
+    kTMeshInfo     = 5,   // StructuredBuffer<int4> [64] (GL binding5)
+    kTMeshIdx      = 6,   // StructuredBuffer<uint> (GL binding6)
+    kTAliveCounter = 7,   // StructuredBuffer<uint> [4] (GL binding7)
+    kTBbIdx        = 8,   // StructuredBuffer<uint> (GL binding8)
+    kTHailIdx      = 9,   // StructuredBuffer<uint> (GL binding9)
+    kTFishIdx      = 10,  // StructuredBuffer<uint> (GL binding10)
+    kTMeshVarOff   = 11,  // StructuredBuffer<int> (GL binding11)
+    kTSlotEpochs   = 12,  // StructuredBuffer<uint> (GL binding12)
+    kTVarParams    = 13,  // StructuredBuffer<float4> (GL binding13)
+    kTAtlasPages   = 14,  // StructuredBuffer<int> [512] (GL binding14; render消费, 子任务E)
+    kTBioGrid      = 15,  // StructuredBuffer<uint> (GL binding15→UAV u7; 布局见视图契约)
+    kTWaterEvents  = 16,  // StructuredBuffer<WaterEventsBuf> (UAV u6; t16槽现无消费方)
+    kTLuaSpawn     = 17,  // StructuredBuffer<float4> (UAV u3; t17槽现无消费方)
+    kTLuaSetState  = 18,  // StructuredBuffer<float4> (UAV u1; t18槽现无消费方)
+    // ---- 纹理: t = 32 + 原GL纹理单元 ----
+    kTexFirst      = 32,
+    kTAtlas        = 32,  // Texture2DArray 图集 (GL u0, render/E)
+    kTSceneBg      = 33,  // Texture2D 场景背景 uSceneTex (GL u1, render/E)
+    kTAtmosMask    = 34,  // Texture2D uAtmosMask (GL u2, render/E)
+    kTGroundMask   = 35,  // Texture2D 雨uGroundMask (GL u3, render/E)
+    kTCollisionTex = 36,  // Texture2D uCollisionTex (GL u4, physics CS像素碰撞/暗部)
+    kTRippleHF     = 37,  // Texture2D uRippleHF (GL u5, mesh VS波高, render/E)
+    kTReserved38   = 38,
+    kTWaterMask    = 39,  // Texture2D uWaterMaskTex (t39; physics/emit/render,
+                          //   消费方各自声明 — water_mask.hlsl为纯函数库零资源,
+                          //   A/B协调定稿, 父事务#2159转达)
+    kTReserved40   = 40,  // 预留
+    kTWaterField   = 41,  // Texture2D uWaterFieldTex (t41; 最近水点场 —
+                          //   A/B协调定稿=规范表2A条目"t41=uWaterFieldTex"采纳,
+                          //   非主规则32+GL单元的t40)
+    kTRippleHFPhy  = 42,  // Texture2D uRippleHFPhy (GL u9, physics CS波高采样;
+                          //   t42顺延登记, 待B(#2161) hlsl落地核对回填)
+};
+
+// ----------------------------------------------------------------------------
+// 表2B — UAV 局部 u 表 (每shader头部注释声明, ≤8; FL11 CS上限u0..u7)
+//   规范§2B脚注: 移植中新发现的RW缓冲按"声明顺序续排"局部编号并在此登记。
+// ----------------------------------------------------------------------------
+enum : int {
+    // cs_physics: GL bindings 0,1,2,3,12,13,16 + 15(bioGrid续排)
+    kUPhyParticles = 0, kUPhyFreeList = 1, kUPhyCounters = 2,
+    kUPhyEmitters  = 3, kUPhySlotEpochs = 4, kUPhyVarParams = 5,
+    kUPhyWaterEvents = 6, kUPhyBioGrid = 7,      // ⚠ bioGrid=续排登记(GL b15)
+    // cs_emit: GL bindings 0,1,2,3,12,13 + 15(bioGrid统一u7; A/B定稿,
+    //   u6预留 — 父事务#2159转达: cs_physics/cs_emit bioBuf统一@u7,
+    //   宏BIO_GRID_UAV可覆盖)
+    kUEmitParticles = 0, kUEmitFreeList = 1, kUEmitCounters = 2,
+    kUEmitEmitters = 3, kUEmitSlotEpochs = 4, kUEmitVarParams = 5,
+    kUEmitReserved6 = 6, kUEmitBioGrid = 7,
+    // cs_defrag
+    kUDefragParticles = 0, kUDefragFreeList = 1, kUDefragCounters = 2,
+    // cs_compact
+    kUCmpParticles = 0, kUCmpMeshIdx = 1, kUCmpAliveCounter = 2,
+    kUCmpBbIdx = 3, kUCmpHailIdx = 4, kUCmpFishIdx = 5,
+    // cs_fill_sentinel
+    kUFillMeshIdx = 0, kUFillBbIdx = 1, kUFillAliveCounter = 2,
+    // cs_mesh_sort
+    kUMshSortParticles = 0, kUMshSortMeshIdx = 1, kUMshSortEmitters = 2,
+    // cs_bb_sort
+    kUBbSortParticles = 0, kUBbSortBbIdx = 1, kUBbSortEmitters = 2,
+    // cs_lua_spawn
+    kULuaSpawnParticles = 0, kULuaSpawnFreeList = 1, kULuaSpawnCounters = 2,
+    kULuaSpawnStaging = 3, kULuaSpawnSlotEpochs = 4,
+    // cs_lua_setstate
+    kULuaSetParticles = 0, kULuaSetStaging = 1,
+    // cs_lua_clear
+    kULuaClrParticles = 0,
+};
+
+// ----------------------------------------------------------------------------
+// §2B-L — Lua自注册管线(xgl域, F#2173): 独立于粒子系统管线的私有缓冲。
+//   StructuredBuffer<float> stride4, binding20..23按声明序→
+//   CS: RWStructuredBuffer u0..u3(UAV写) / 只读StructuredBuffer t0..t3(SRV);
+//   VS/FS: StructuredBuffer t0..t3(SRV读)。
+//   (同一buffer持有SRV+UAV双视图, 但单次dispatch/draw仅按shader声明槽位
+//    绑其一 — D3D11禁同资源同时SRV+UAV绑定; 槽位掩码=D3DReflect实测,
+//    lua_pipeline.cpp reflectStage。)
+//   cbuffer: 任意布局($Globals松散uniform亦可), b寄存器=反射BindPoint,
+//   uniform按name逐个定位(=GL glGetUniformLocation语义)。
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// 视图类型契约 (C++按此创建 SRV/UAV; hlsl 声明须对应)
+//   - 标量u32缓冲(freeList/counters/slotEpochs/meshIdx/bbIdx/hailIdx/
+//     fishIdx/aliveCounter/meshVarOff/atlasPages/bioGrid):
+//       StructuredBuffer<uint>/RWStructuredBuffer<uint>  — stride 4
+//   - 粒子池: RWStructuredBuffer<Particle> (stride128, CS写u0) +
+//     StructuredBuffer<Pool128>(t0, VS块Load取分量pdF) — 同一 buffer
+//     结构化视图×3(UAV+SRV+SRV), 布局见规范§3(128B=32f);
+//     ⚠D3D11禁structured+RAW双misc标志(实测E_INVALIDARG)→无RAW/float视图
+//   - emitters: StructuredBuffer<EmitterGPU>/RW — stride 224 (14×vec4, 规范§3)
+//   - varParams / meshVerts: stride 16 (float4); meshInfo: stride 16 (int4)
+//   - bioGrid (A/B定稿, 父事务#2159转达): 单缓冲
+//       RWStructuredBuffer<uint> bioBuf @ cs_physics/cs_emit统一u7
+//       (宏BIO_GRID_UAV可覆盖); 内存布局与GL binding15单SSBO逐字节同构:
+//         bioCells区: uint cell[8] → bioBuf[c*8 + i] (i: 0..3=ids, 4..7=info)
+//         owner区:   bioBuf[BIO_OWNER_BASE + idx*8 + k], BIO_OWNER_BASE=262144*8
+//       总u32数 = 262144*8 + maxParticles*8 (8MB+maxParticles*32B)
+//   - 混合布局缓冲(结构化整块stride, shader侧声明为准):
+//       waterEvents: RWStructuredBuffer<WaterEventsBuf> stride1040×1
+//                    (头16B count+pad + 64×vec4(iuv.xy,radPx,str))
+//       luaSpawn staging: RWStructuredBuffer<float4> stride16
+//                    (头16B count+pad + 2048×80B, 条目luaSpawn[5i+1..5])
+//       luaSetState staging: RWStructuredBuffer<float4> stride16
+//                    (头16B count+pad + 2048×48B, 条目luaSetState[3i+1..3])
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// 缓冲容量常量 (与 GL init 一致)
+// ----------------------------------------------------------------------------
+enum : int {
+    kMaxEmittersGpu   = 64,    // 发射器SSBO槽位(稳定槽位, GL init同值)
+    kCounterU32       = 506,   // counters(uint): 头鱼槽414+余量(GL同值)
+    kWaterEventsMax   = 64,    // 水面事件容量
+    kLuaSpawnItems    = 2048,  // Lua出生staging条目
+    kLuaSpawnItemF    = 20,    // 每条目float数
+    kLuaSetStateItems = 2048,  // set_state staging条目
+    kLuaSetStateItemF = 12,    // 每条目float数
+    kAtlasPageSlots   = 512,   // 槽→页号表容量(TEX_SLOT_CAPACITY同值)
+    kMaxKillEmittersCb = 64,   // uKillEmitters[64](cs_physics)
+};
+static_assert(kLuaSpawnItems * kLuaSpawnItemF == 2048 * 20, "staging布局");
+// Counters 字段偏移 (与 GL cs_defrag/cs_physics 严格一致, 规范§3)
+enum : int {
+    kCFreeCount = 0, kCAliveCount = 1, kCEmitterAlive = 2,   // [2..65]
+    kCFwSfx = 66,      // [66..69] mortar/lightBoom/heavyBoom/crackle
+    kCFwRing = 70,
+    kCFwKindAlive = 71, // [71..80]
+    kCMaxLiveSlot = 81,
+    kCLiveCount = 82,
+    kCBioGridless = 83, kCBioBlocked = 84, kCBioEaten = 85, kCBioSlotsPeak = 86,
+    kCSchoolDisband = 87, kCSchoolHeads = 88,  // [88..501] 物种×9 zone
+};
+
+// ----------------------------------------------------------------------------
+// 16B 对齐基本类型 (HLSL cbuffer 寄存器镜像; 平台无关POD)
+// ----------------------------------------------------------------------------
+struct F4 { float x = 0, y = 0, z = 0, w = 0; };
+
+// ----------------------------------------------------------------------------
+// ⚠ 布局权威说明: 以下各 struct 的字段顺序/偏移/总大小 = **编译后DXBC反射
+// 实测**(工具 temp/psD_refl.cpp + D3DReflect)。fxc采用紧打包(连续float2
+// 共享一个16B寄存器、标量4个/寄存器、数组按整寄存器对齐), 与各hlsl头部
+// 手写"r编号"注释多处不一致(如 decl_core.hlsl "832B=52reg"实为816B/51reg;
+// cs_emit.hlsl float2逐寄存器编号实为两两共享)。按规范§2C"hlsl实际优先,
+// 冲突在此登记" — 反射布局为唯一权威, hlsl注释勘误由A/B侧后续修订。
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// b0 — Env 块 (cs_physics; 与 GL std140 EnvUBO 逐字段/逐字节一致, 规范§2C)
+// ----------------------------------------------------------------------------
+struct alignas(16) EnvParams {
+    F4 uWindBase;            // +0   CPU恒0 (粒子面板无全局风; 越界回退=无风)
+    F4 uWindParams;          // +16  (windScale, windTimeScale, time, viewScale)
+    F4 uGround;              // +32  (groundY, groundBounce, 水花强度vfxC, 水波时长参考)
+    F4 uBoundsMin;           // +48  (minX, minY, minZ, viewPivotX)
+    F4 uBoundsMax;           // +64  (maxX, maxY, maxZ, viewPivotY)
+    F4 uFrameParams;         // +80  (dt, csRange, viewDeltaX, viewDeltaY)
+    F4 uCollision;           // +96  (0.25, 0.3, 0.7, screenW)
+    F4 uCollision2;          // +112 (screenH, 雨密度vfxA, 雨丝粗细vfxB, anyPixelCollision)
+    F4 uTypePhysics[17];     // +128 per type: gravity, bounce, windFactor, turbFactor
+    float uTypeMass[20];     // +400 uTypeMass[type] 扁平(=GL vec4[5]同字节)
+    float uTypeBuoyancy[20]; // +480 同上(昆虫vfxA/飞鸟vfxA/烟雾升腾等复用槽)
+    F4 uBreezeWind;          // +560 (breezeX, breezeY, 0, 0)
+    F4 uAirwaveWind;         // +576
+    float uTypeWindScale[36];// +592 [type*2]=breezeScale, [type*2+1]=airwaveScale
+    F4 uMouse;               // +736 (mouseX, mouseY, 吸引激活度, 散开冲量)
+    F4 uMouseRadiusScale;    // +752 x=半径倍率
+    F4 uViewScale2;          // +768 x=viewScaleY(RT高比例)
+    F4 uImgContent;          // +784 图片内容矩形(居中世界系min.xy+size.zw)
+    F4 uScreenRT;            // +800 (RT宽, RT高, 0, 0)
+};
+static_assert(sizeof(EnvParams) == 816, "Env=51×float4(std140同构, 反射实测816B)");
+
+// ----------------------------------------------------------------------------
+// b1 — 每 shader 松散 uniform 参数块 (规范§2C; 布局=反射实测)
+// ----------------------------------------------------------------------------
+
+// cs_defrag (16B)
+struct alignas(16) DefragParams {
+    int32_t uDefragRange;    // +0
+    int32_t uDefragBudget;   // +4 死槽入栈预算(窗口回落, 见cs_defrag头注)
+    int32_t _pad0[2];        // +8
+};
+
+// cs_lua_clear (16B)
+struct alignas(16) LuaClearParams {
+    int32_t uMaxParticles;   // +0
+    int32_t uClearType;      // +4 快照批逐type清场
+    int32_t _pad0[2];        // +8
+};
+
+// cs_lua_setstate (528B)
+struct alignas(16) LuaSetStateParams {
+    int32_t uMaxParticles;        // +0
+    int32_t _pad0[3];             // +4 (int3)
+    int32_t uTypeVariantCount[64];// +16 (hlsl int4[16], 64类型)
+    int32_t uTexBase[64];         // +272
+};
+
+// cs_lua_spawn (560B; 条目由 t17 staging SRV 提供)
+struct alignas(16) LuaSpawnParams {
+    int32_t uMaxParticles;        // +0
+    int32_t uPhysRange;           // +4 出生候选边界
+    int32_t uTimeSeedLS;          // +8
+    int32_t _padA;                // +12
+    int32_t uTypeVariantCount[64];// +16
+    int32_t uTexBase[64];         // +272
+    F4 uImgContent;               // +528 b1p锚点基准
+    F4 uScreenRT;                 // +544
+};
+
+// cs_physics (1600B = 100 reg; 命名与GL uniform一一对应)
+struct alignas(16) PhysicsParams {
+    float uTypePixelCollision[64]; // +0   (hlsl float4[16]: [type]扁平)
+    F4 uLuaKillTag[8];             // +256 (type,tag,mask,1+exGen/256)×8
+    F4 uLuaMove[12];               // +384 4槽×3×vec4
+    F4 uFishMaskRect;              // +576 (rcx,rcy,rhw,rhh) 鱼域坐标y上
+    F4 uOceanAlignA;               // +592
+    F4 uOceanAlignB;               // +608
+    F4 uOceanAlignC;               // +624
+    F4 uOceanAlignD;               // +640
+    F4 uBioGrid;                   // +656 (enable,predation,悬殊倍率,eatScale)
+    float uBioGridMin[3]; float _padB1_0; // +672
+    float uBioGridMax[3]; float _padB1_1; // +688
+    float uBioDim[3];    float _padB1_2;  // +704
+    float uWaterMaskScreen[2];     // +720 (W,H) 世界域px
+    float uWaterMaskCenter[2];     // +728 mask中心(屏幕px, y向下)
+    float uWaterMaskDisp[2];       // +736 mask显示尺寸px
+    float uWaterMaskCosSin[2];     // +744 旋转cos/sin
+    float uWaterFieldInfo[2];      // +752 (场分辨率, 有水1/0)
+    float uWorldScreen[2];         // +760 世界屏幕尺寸(显示空间)
+    float uFishPerspSpan[2];       // +768 水域纵向范围[top,bot]
+    float _padB1_3[2];             // +776
+    float uHasSceneBg;             // +784
+    float uWaterMaskActive;        // +788
+    float uViewAngle;              // +792 全局回退(0俯视~1仰视)
+    float uRippleHFOn;             // +796 波高场开关
+    float uFishPerspT;             // +800 水波透视T(0~1)
+    int32_t uWaterMaskUvLocal;     // +804 ImageArea: FBO即图片矩形
+    int32_t uKillFire;             // +808 单帧脉冲
+    int32_t uKillType;             // +812 -1=无
+    int32_t uEmitterWindCount;     // +816 风场条目上界
+    int32_t uMaxParticlesPhys;     // +820 fwAllocChild边界
+    int32_t _padB1_4, _padB1_5;    // +824/+828
+    int32_t uKillEmitters4[64];    // +832 (hlsl int4[16]) -1=空槽
+    int32_t uTexBase4[64];         // +1088
+    uint32_t uBehaviorAlias4[64];  // +1344
+};
+static_assert(sizeof(PhysicsParams) == 1600, "PhysicsParams=100reg(反射实测)");
+
+// cs_emit (992B = 62 reg; 原std140 EmitUniform(uint×4+float)并入r0/r1开头)
+struct alignas(16) EmitParams {
+    uint32_t uEmitterCount;        // +0   稳定槽位记录数(含死槽占位)
+    uint32_t uMaxParticles;        // +4
+    uint32_t uAliveLimit;          // +8   Σ em.maxParticles
+    uint32_t uTimeSeed;            // +12
+    float uElapsedTime;            // +16
+    float uWaterMaskActive;        // +20
+    int32_t uWaterMaskUvLocal;     // +24
+    int32_t uPhysRange;            // +28  物理CS扫描窗口(=csRange)
+    float uWaterMaskScreen[2];     // +32  (W,H) px
+    float uWaterMaskCosSin[2];     // +40
+    float uWaterMaskCenter[2];     // +48
+    float uWaterMaskDisp[2];       // +56
+    float uFishPerspSpan[2];      // +64
+    float uWaterFieldInfo[2];     // +72
+    float _pad0[2];               // +80
+    float _padF4[2];              // +88 fxc行对齐垫片: 前2对float2紧打包后
+                                  //     余8B, float4不可跨16B寄存器行→跳到+96
+                                  //     (std140无此紧打包, GL→DX翻译陷阱;
+                                  //     缺此垫片则后续全部字段-8B错位=变体表
+                                  //     /texBase/alias/bioGrid全读错位数据,
+                                  //     t16昆虫被变体门拒生实锤 run31探针)
+    F4 uFishMaskRect;              // +96  鱼域坐标y上(同cs_physics头注)
+    F4 uOceanAlignA;               // +112
+    F4 uOceanAlignB;               // +128
+    int32_t uDynTexBase;           // +144 动态域槽位起点(TEX_DYN_BASE)
+    int32_t _pad1[3];              // +148
+    int32_t uTypeVariantCount[64]; // +160
+    int32_t uTexBase[64];          // +416
+    uint32_t uBehaviorAlias[64];   // +672
+    float uBioGridMin[3]; float _p2; // +928
+    float uBioGridMax[3]; float _p3; // +944
+    float uBioDim[3];    float _p4;  // +960
+    F4 uBioGrid;                   // +976 (enable,predation,悬殊倍率,eatScale)
+};
+static_assert(sizeof(EmitParams) == 992, "EmitParams=62reg(反射实测)");
+static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
+static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
+static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");
+static_assert(offsetof(EmitParams, uBehaviorAlias) == 672, "alias@r42");
+static_assert(offsetof(EmitParams, uBioGrid) == 976, "bioGrid@r61");
+
+// cs_compact (272B; 数组整寄存器对齐→+4..15空隙)
+struct alignas(16) CompactParams {
+    int32_t uScanRange;            // +0
+    int32_t _pad0[3];              // +4 数组@+16(整寄存器对齐空隙)
+    uint32_t uBehaviorAlias[64];   // +16
+};
+
+// cs_mesh_sort (288B)
+struct alignas(16) MeshSortParams {
+    int32_t uEmitterWindCount;     // +0
+    float uViewAngle;              // +4
+    int32_t uCount;                // +8
+    int32_t uStage;                // +12 bitonic k
+    int32_t uPass;                 // +16 bitonic j
+    float _pad0[3];                // +20
+    uint32_t uBehaviorAlias[64];   // +32
+};
+
+// cs_bb_sort (32B; 无别名表 — bb族不查behavior)
+struct alignas(16) BbSortParams {
+    int32_t uEmitterWindCount;     // +0
+    int32_t uCount;                // +4
+    int32_t uStage;                // +8
+    int32_t uPass;                 // +12
+    float uViewAngle;              // +16 per-emitter视角回退
+    float _pad0[3];                // +20
+};
+
+// cs_fill_sentinel (16B)
+struct alignas(16) FillSentinelParams {
+    int32_t uPadded;               // +0
+    int32_t uMode;                 // +4 0=填meshIdx, 1=填bbIdx
+    int32_t _pad0[2];              // +8
+};
+
+static_assert(sizeof(DefragParams) == 16, "DefragParams 16B");
+static_assert(sizeof(LuaClearParams) == 16, "LuaClearParams 16B");
+static_assert(sizeof(LuaSetStateParams) == 528, "LuaSetStateParams 528B");
+static_assert(sizeof(LuaSpawnParams) == 560, "LuaSpawnParams 560B");
+static_assert(sizeof(CompactParams) == 272, "CompactParams 272B");
+static_assert(sizeof(MeshSortParams) == 288, "MeshSortParams 288B");
+static_assert(sizeof(BbSortParams) == 32, "BbSortParams 32B");
+static_assert(sizeof(FillSentinelParams) == 16, "FillSentinelParams 16B");
+
+// ----------------------------------------------------------------------------
+// 子任务E挂载点 (render()/雨/水波sim/FXAA/track诊断/readback):
+//   渲染侧 VS/PS 的 b1/b2 参数结构体(RtParams/MeshParams/RainParams/
+//   RippleParams等)由子任务E在其hlsl头部定义后追加登记到本节,
+//   并与 particle_system_dx11_render.cpp 的上传结构镜像。
+//   消费的SRV纹理(t32图集/t33场景/t34 atmos/t35 ground/t37 rippleHF)、
+//   RT(RGBA8+D24+鱼MRT)与渲染shader句柄见 particle_system.h
+//   #ifdef FCC_USE_DX11 区块 GPUResources 的 render-side 注释段。
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// §2C-E — 渲染域 b1/b2 参数块 (子任务E; 布局=temp/psD_refl.exe D3DReflect
+//   实测, 与各hlsl头部"等价C++ struct"注释互为印证 — fs_particle_mesh/
+//   fs_particle用SKIP_OPTIMIZATION反射, 其余默认级别, 布局与优化级别无关)
+// ----------------------------------------------------------------------------
+
+// vs_particle b1 (1120B = 70 reg)
+struct alignas(16) ParticleBBVSParams {
+    F4 uTypeVfx[64];            // +0    per-type A/B/C/D
+    F4 uOceanAlignA;            // +1024
+    F4 uOceanAlignB;            // +1040
+    F4 uOceanAlignC;            // +1056
+    float uScreenSize[2];       // +1072
+    float uTime;                // +1080
+    float uFwTrail;             // +1084 烟花曳尾(vfxB)
+    float uEnvWind[2];          // +1088 面板风+微风+声浪(火焰VS剪切兜底)
+    float uEnvWindExt[2];       // +1096 外部风(与uEnvWind同值, GL 5893/5896)
+    float uViewAngle;           // +1104
+    float uFireWindFactor;      // +1108
+    int32_t uSkipMeshTypes;     // +1112 0/1=quad族, 2=additive族, 3=火焰细分
+    int32_t uEmitterWindCount;  // +1116
+};
+static_assert(sizeof(ParticleBBVSParams) == 1120, "ParticleBBVS=70reg(反射实测)");
+
+// fs_particle b2 (12624B = 789 reg)
+struct alignas(16) ParticleBBFSParams {
+    F4 uTypeVfx[64];            // +0
+    F4 uTypeLight[64];          // +1024
+    F4 uTypeAniso[64];          // +2048
+    F4 uTypeNormalWind[64];     // +3072
+    F4 uAtlasUVs[512];          // +4096 512槽位(仅前atlasCount_个有效)
+    float uLtGlow[3]; float _p0;         // +12288 闪电光晕色
+    float uScreenSize[2]; float uTime; float _p1; // +12304
+    float uEnvWind[2]; float uAtmosCenter[2];     // +12320
+    float uAtmosDisp[2]; float uAtmosCosSin[2];   // +12336
+    int32_t uAtlasCount; int32_t uAtmosMode; int32_t uMaskUvLocal; int32_t _p2; // +12352
+    int32_t uTexBaseArr[64];    // +12368 (hlsl int4[16], 4个/reg打包)
+};
+static_assert(sizeof(ParticleBBFSParams) == 12624, "ParticleBBFS=789reg(反射实测)");
+
+// vs_particle_mesh b1 (5584B = 349 reg)
+struct alignas(16) ParticleMeshVSParams {
+    F4 uTypeVfx[64];            // +0
+    F4 uTypeLight[64];          // +1024
+    F4 uTypeAniso[64];          // +2048
+    F4 uTypeNormalWind[64];     // +3072
+    F4 uOceanAlignA;            // +4096
+    F4 uOceanAlignB;            // +4112
+    F4 uOceanAlignC;            // +4128
+    F4 uRippleB;                // +4144 [水波透视vfxE, perturbance, 0, 0]
+    F4 uRippleC;                // +4160 [windDirX, windDirY, windAmp, 0]
+    F4 uRippleD;                // +4176 [turbAmp, windPhase, turbPhase, gustAmp]
+    F4 uRippleE;                // +4192 [0, 0, active, 0]
+    F4 uFishMaskRect;           // +4208 (cx,cy,hw,hh) 鱼域坐标y上
+    float uScreenSize[2];       // +4224
+    float uWorldScreen[2];      // +4232 世界域尺寸(透视cameraDist用, 非RT)
+    float uEnvWindExt[2];       // +4240 ⚠ GL meshProgram_从不设置→恒{0,0}
+    float uWaterMaskCosSin[2];  // +4248 图旋转cos/sin(同maskLocal19)
+    float uFishPerspSpan[2];    // +4256 水域纵向范围[mask局部v: top,bot]
+    float uTime;                // +4264
+    float uViewAngle;           // +4268
+    float uInsectDisplayMode;   // +4272
+    float uFishCamBack;         // +4276 鱼域取景相机后移量
+    int32_t uCurrentType;       // +4280 -1=按粒子type / 3=纸片 / 8=雹 / -2=鱼 / -3=不透明
+    int32_t uHaloPass;          // +4284 1=光晕溢出pass(mesh放大, FS b2同步)
+    int32_t uHailPassMode;      // +4288 雪雹二分: 1=flake无深度 / 2=mesh写深度
+    int32_t uEmitterWindCount;  // +4292
+    int32_t uDynTexBase;        // +4296 动态域槽位起点(TEX_DYN_BASE)
+    int32_t _p0;                // +4300
+    float uTypeWindFactorArr[64];  // +4304 (hlsl float4[16]) per-type风感度回退表
+    int32_t uTexBaseArr[64];       // +4560 (hlsl int4[16])
+    int32_t uBehaviorAliasArr[64]; // +4816 (hlsl uint4[16]; 字节同int4)
+    int32_t uTypeDepthModeArr[64]; // +5072 (hlsl int4[16]) registry深度模式
+    int32_t uTypeVariantCountArr[64]; // +5328 (hlsl int4[16])
+};
+static_assert(sizeof(ParticleMeshVSParams) == 5584, "ParticleMeshVS=349reg(反射实测)");
+
+// fs_particle_mesh b2 (12816B = 801 reg)
+struct alignas(16) ParticleMeshFSParams {
+    F4 uTypeVfx[64];            // +0
+    F4 uTypeLight[64];          // +1024
+    F4 uTypeAniso[64];          // +2048
+    F4 uTypeNormalWind[64];     // +3072
+    F4 uAtlasUVs[512];          // +4096
+    F4 uAniso;                  // +12288 xyz=颜色 w=强度(首emitter)
+    F4 uImgRect;                // +12304 FBO像素 left,bottom,width,height
+    F4 uRippleB;                // +12320
+    F4 uRippleC;                // +12336
+    F4 uRippleD;                // +12352
+    F4 uRippleE;                // +12368
+    float uLightDir[3]; float _p0;      // +12384 roll°,pitch°,强度
+    float uEnvAmbient[3]; float _p1;    // +12400 全局环境光色(图片平均色)
+    float uEnvAmbientCoef; float _p2[3];// +12416
+    float uWeatherLight[3]; float _p3;  // +12432 昼夜/天气光照色(#10077)
+    float uLtGlow[3]; float _p4;        // +12448
+    float uScreenSize[2]; float uTime; float _p5; // +12464
+    float uAtmosCenter[2]; float uAtmosDisp[2];   // +12480
+    float uAtmosCosSin[2]; float uNormalStrength; float _p6; // +12496
+    int32_t uAtlasCount; int32_t uSceneUVMode; int32_t uHasScene; int32_t uAtmosMode; // +12512
+    int32_t uMaskUvLocal; int32_t uUseNormalMap; int32_t uHaloPass; int32_t uPaperDepthPass; // +12528
+    int32_t uDynTexBase; int32_t _p7[3];          // +12544
+    int32_t uTexBaseArr[64];    // +12560 (hlsl int4[16])
+};
+static_assert(sizeof(ParticleMeshFSParams) == 12816, "ParticleMeshFS=801reg(反射实测)");
+
+// vs/fs_fullscreen_rain b1 (288B = 18 reg; VS无参数, 仅PS消费)
+struct alignas(16) FullscreenRainParams {
+    float uScreenSize[2]; float uTime; float uIntensity;          // +0
+    float uWind[2]; float uWindFactor; float uFallSpeed;          // +16
+    float uOpacity; float uDensity; float uStreak; float uSplash; // +32
+    int32_t uTestMode; int32_t uHasScene; int32_t uUseGroundMask; int32_t uUseWaterMask; // +48
+    float uImgCenter[2]; float uImgDisp[2];                       // +64
+    float uImgCosSin[2]; float uWaterCenter[2];                   // +80
+    float uWaterDisp[2]; float uWaterCosSin[2];                   // +96
+    int32_t uAtmosMode; int32_t uMaskUvLocal; int32_t uUseCustomColor; int32_t uRainbowCount; // +112
+    float uAtmosCenter[2]; float uAtmosDisp[2];                   // +128
+    float uAtmosCosSin[2]; float _pad0[2];                        // +144
+    float uRainColor[3]; float _pad1;                             // +160
+    float uWeatherLight[3]; float _pad2;                          // +176
+    float uRainbowArc[4][4];                                      // +192 x,y=圆心DX像素(y向下) z=半径px w=弧占比
+    float uRainbowAlpha[4];                                       // +256
+    float uRainbowTheta[4];                                       // +272 (GL C++侧对未用槽上传0, count门控)
+};
+static_assert(sizeof(FullscreenRainParams) == 288, "FullscreenRain=18reg(反射实测)");
+
+// fs_ripple_drop b1 (16B; 单寄存器块无打包歧义)
+struct alignas(16) RippleDropParams {
+    float center[2]; float radius; float strength;   // [0,1]域(v向上)/长边归一
+};
+// fs_ripple_update b1 (16B)
+struct alignas(16) RippleUpdateParams {
+    float delta[2]; float _pad0[2];                  // 1/res 邻域步长
+};
+// fs_ripple_render b1 (16B)
+struct alignas(16) RippleRenderParams {
+    float delta[2]; float perturbance; float _pad0;  // 折射强度
+};
+// FXAA b1 (16B; E内嵌翻译shader, 非磁盘hlsl文件)
+struct alignas(16) FxaaParams {
+    float uInvSize[2]; float _pad0[2];               // 1/宽, 1/高
+};
+
+// ----------------------------------------------------------------------------
+// §编译flag裁定 (父事务#2159转达C(#2162)最终裁定 + A/C实测; 2026-10):
+//   ⚠ d3dcompiler_47 优化器(/O1=LEVEL1及以上)对以下3个shader触发内部bug:
+//     - cs_physics (8.6k行巨函数): 优化器非确定性栈溢出(A/C实测)
+//     - fs_particle / fs_particle_mesh: "internal error: argument pulled
+//       into unrelated predicate"(C 20+二分实验+4处数学等价重构无法根治)
+//   → 此3者必须 D3DCOMPILE_SKIP_OPTIMIZATION(0x4) 编译(dx11CompileShaderEx)。
+//   其余(vs_particle/vs_particle_mesh/全部其余CS/雨/水波/FXAA/E内嵌)默认
+//   级别(全优化)全部通过。渲染PS非优化的掉帧风险由PS吞吐富余覆盖(实测裁定)。
+//   实现: particle_system_dx11_render.cpp 定义 compileFlagsFor(relPath);
+//   particle_system_dx11.cpp 的 CS编译路径与本表同步消费。
+// ----------------------------------------------------------------------------
+uint32_t compileFlagsFor(const char* hlslRelPath);  // relPath如"hlsl/particle/cs_physics.hlsl"
+
+} // namespace dxb
+} // namespace particles

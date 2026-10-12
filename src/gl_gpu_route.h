@@ -12,9 +12,11 @@
 //   adapterMonitorOrigin() 适配器名 → 真实活动显示器桌面原点（GL 隐藏窗口
 //                          创建在该坐标上即落在该卡，与 D3D 设备同卡对齐）
 //
-// 使用方：src/dx11_context.cpp（主渲染）、src/particle_dx_interop.cpp、
+// 使用方：src/dx11_context.cpp（主渲染）、
 // src/plugins/video_gpu_dx11.cpp（mpv 插件 DLL，无法链接主 exe 符号）、
 // src/gpu_scene/gpu_scene.cpp。纯 Win32 API，任意已含 windows.h 处可用。
+// (F#2173: particle_dx_interop.cpp 已随GL链移除; 主exe侧GL跟随选卡
+//  消费方已不存在, 插件DLL保留现状)
 // ============================================================================
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

@@ -173,9 +173,21 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h);
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob);
 
+/// 带编译flags版（#2164/#2171 粒子域编译flag裁定通道）:
+///   flags=0 与 dx11CompileShader 完全同键（既有磁盘缓存命中保留）;
+///   flags≠0 (如 D3DCOMPILE_SKIP_OPTIMIZATION=0x4) 混入缓存hash —
+///   同源不同flag产出不同DXBC, 缓存互不串扰。
+bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
+                         UINT flags, ID3DBlob** outBlob);
+
 /// 最近一次 dx11CompileShader 失败原因(线程安全; 成功清空) —
 /// 热重载中心toast报告具体编译错误用。空串=无错/未编译。
 const char* dx11LastShaderError();
+
+/// dx11CompileShader 进程累计统计(F#2173: 接替glShaderCache hit/miss/error
+/// 计数, hotreload::status消费)。hits=磁盘缓存命中; misses=完整D3DCompile;
+/// errors=失败(含源码缺失拦截)。
+void dx11CompileStats(int* hits, int* misses, int* errors);
 
 /// 确保已加载 d3dcompiler（无需创建 D3D 设备即可预编译缓存）
 bool dx11EnsureShaderCompiler();

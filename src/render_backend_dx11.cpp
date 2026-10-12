@@ -36,7 +36,8 @@ static const char* kVS() { return shaderMgr::getSource("hlsl/render/vs.hlsl", "r
 // shader 外部化 — 源码见 res/shaders/hlsl/render/ps.hlsl (shaderMgr 加载+热重载)
 static const char* kPS() { return shaderMgr::getSource("hlsl/render/ps.hlsl", "render"); }
 // DX11 纹理池
-struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false; };
+struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false;
+                 bool external=false; };   // F#2173: external=外部SRV直挂条目(纹理/SRV归owner, 本池只登记)
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
 uint32_t g_nextTexId = 1;
 
@@ -45,6 +46,7 @@ uint32_t g_nextTexId = 1;
 // 销毁纹理时, Present前驱动仍会解引用这些SRV → NVIDIA驱动AV(nvwgf2umx 0x300fba)。
 // 方案: destroyTexture将对象移入retire队列, 下一帧beginFrame(上一帧已Present
 // 完毕, 所有GPU引用已解除)再真正Release。两代队列保证至少隔一帧。
+// external条目不进retire(SRV生命周期归owner, 摘map即完事 — 指针仍有效)。
 static std::vector<DX11Tex> g_texRetireNow;   // 待释放(下一帧flush)
 static std::vector<DX11Tex> g_texRetirePrev;  // 上一代(本帧flush后清空)
 void dx11FlushRetiredTextures() {
@@ -281,9 +283,15 @@ public:
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) {
-            // 帧内可能仍被draw data引用 → 延迟到隔帧释放(见dx11FlushRetiredTextures)
-            g_texRetireNow.push_back(it->second);
-            g_dx11Textures.erase(it);
+            if (it->second.external) {
+                // 外部SRV条目: 对象归owner(粒子RT等), 摘map即完事 —
+                // SRV指针仍有效(owner保证存活), 不进retire不Release。
+                g_dx11Textures.erase(it);
+            } else {
+                // 帧内可能仍被draw data引用 → 延迟到隔帧释放(见dx11FlushRetiredTextures)
+                g_texRetireNow.push_back(it->second);
+                g_dx11Textures.erase(it);
+            }
         }
         // 清理缓存的RTV
         auto rit = g_brushRTVs.find(id);
@@ -1659,6 +1667,22 @@ int precompileBuiltinShaders() {
 extern "C" void* dx11GetTextureSRV(uint32_t handle) {
     auto it = render::g_dx11Textures.find(handle);
     return it != render::g_dx11Textures.end() ? (void*)it->second.srv : nullptr;
+}
+
+// F#2173: 外部SRV直挂 — 粒子系统RT(D/E自持ID3D11Texture2D+SRV)经此登记进
+// texId池, 主循环合成(dx11DrawTexturedRect*/FsOverlayPresent)按texId统一消费,
+// 零CopyResource零CPU通道(附录A#0: DX原生纹理直通, 无GL-interop/PBO的flipY)。
+// SRV/纹理生命周期归owner(粒子系统); 摘除用dx11DestroyTexture(external路径)。
+extern "C" uint32_t dx11AdoptExternalSrv(void* srv, int w, int h) {
+    if (!srv || w <= 0 || h <= 0) return 0;
+    render::DX11Tex e;
+    e.srv = (ID3D11ShaderResourceView*)srv;
+    e.w = w;
+    e.h = h;
+    e.external = true;   // tex=nullptr; SRV归owner
+    uint32_t id = render::g_nextTexId++;
+    render::g_dx11Textures[id] = e;
+    return id;
 }
 
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h) {

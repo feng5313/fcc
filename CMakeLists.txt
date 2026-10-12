@@ -109,11 +109,17 @@ else()
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O2")
 endif()
 
-# GLFW
-set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-add_subdirectory(3rd/glfw)
+# DX11后端选项 — 须先于glfw/imgui等后端相关分支定义(F#2173:
+# DX11构建(GLFW整体移除)不引入glfw子目录/头文件/链接)
+option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
+
+# GLFW — 仅非DX11构建引入(DX11构建零GLFW依赖)
+if(NOT (FCC_USE_DX11 AND WIN32))
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    add_subdirectory(3rd/glfw)
+endif()
 
 # ---- nlohmann/json (header-only, via submodule) ----
 set(JSON_BuildTests OFF CACHE INTERNAL "")
@@ -442,9 +448,6 @@ else()
 endif()
 
 # ---- 渲染后端选择 ----
-option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
-
-# ImGui
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rd/imgui)
 if(FCC_USE_DX11 AND WIN32)
     set(IMGUI_BACKEND_SOURCES
@@ -452,10 +455,9 @@ if(FCC_USE_DX11 AND WIN32)
         ${IMGUI_DIR}/imgui_draw.cpp
         ${IMGUI_DIR}/imgui_tables.cpp
         ${IMGUI_DIR}/imgui_widgets.cpp
+        # F#2173: DX11构建零OpenGL — 仅dx11+win32后端
         ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
         ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
-        # 粒子系统使用OpenGL渲染，需要 imgui_impl_opengl3 提供GL函数
-        ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
     )
     set(IMGUI_BACKEND_INCLUDES
         ${IMGUI_DIR}
@@ -656,10 +658,13 @@ endif()
 if(FCC_USE_DX11 AND WIN32)
     set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
     set(FCC_COMPILE_DEFS FCC_USE_DX11)
+    # #2163: gpu_scene DX11化 — 纯D3D11实现(专用设备worker线程), GL版gpu_scene.cpp保留
+    set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
     message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
 else()
     set(FCC_RENDER_BACKEND_SRC src/render_backend_opengl.cpp src/gl_helpers.cpp)
     set(FCC_COMPILE_DEFS "")
+    set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene.cpp)
     message(STATUS "fcc 渲染后端: OpenGL + UpdateLayeredWindow")
 endif()
 
@@ -683,7 +688,7 @@ add_executable(fcc WIN32
     src/webm_player.cpp
     src/fbx_model.cpp      # #1773: FBX 解析/蒙皮/动画烘焙（ufbx）
     src/gltf_model.cpp     # #1951: glb/glTF 解析(fastgltf) → FbxSceneData
-    src/gpu_scene/gpu_scene.cpp  # #1876: 通用GPU场景渲染架构 (粒子+FBX统一, 纯GPU)
+    ${FCC_GPU_SCENE_SRC}   # #1876: 通用GPU场景渲染架构 (粒子+FBX统一, 纯GPU; #2163 DX11分支用gpu_scene_dx11.cpp)
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
     src/preloader.cpp
     src/busy_indicator.cpp   # #2103: 后台忙碌提示(图片左下角黑边黄字)
@@ -873,7 +878,9 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
+    # F#2173: gl_shader_cache(GL程序缓存)与particle_dx_interop(WGL_NV_DX
+    # interop)已随GL链移除; gl_helpers.cpp保留(DX空壳实现, 多文件include)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
 else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()
@@ -887,7 +894,6 @@ target_sources(fcc PRIVATE
     src/particle/procedural_textures4.cpp
     src/particle/procedural_textures5.cpp
     src/particle/particle_system.cpp
-    src/particle/particle_system_opengl.cpp
     src/particle/particle_textures.cpp
     src/particle/particle_ui.cpp
     src/particle/particle_mesh.cpp
@@ -900,6 +906,16 @@ target_sources(fcc PRIVATE
     src/sfx_file.cpp  # #2077: 通用文件音频播放(WAV/OGG/MID→XAudio2+midiOut, audio域)
     src/plugins/midi_parser.cpp  # #9602: SMF解析(sfx_file MIDI播放; 与mpv插件各编译一份)
 )
+# 粒子系统后端: DX11分支用D域计算管线实现, GL分支保留参考实现
+# (GL路径零破坏, docs/dx11-glsl2hlsl-spec.md §5)
+if(FCC_USE_DX11 AND WIN32)
+    target_sources(fcc PRIVATE
+        src/particle/particle_system_dx11.cpp
+        src/particle/particle_system_dx11_render.cpp  # E(#2171): render/雨/水波/FXAA/诊断
+    )
+else()
+    target_sources(fcc PRIVATE src/particle/particle_system_opengl.cpp)
+endif()
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 
 if(WIN32)
@@ -919,8 +935,11 @@ target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
-# GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
-target_include_directories(fcc PRIVATE 3rd/glfw/include)
+# GLFW头文件/链接 — 仅非DX11构建(GL构建的glfw后端/imgui_impl_glfw/
+# 隐藏GL上下文消费); DX11构建零GLFW(F#2173)
+if(NOT (FCC_USE_DX11 AND WIN32))
+    target_include_directories(fcc PRIVATE 3rd/glfw/include)
+endif()
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 # Clipper2: 多边形布尔运算 (#1702 线框合并/去重)
 target_link_libraries(fcc PRIVATE clipper2)
@@ -939,8 +958,10 @@ target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv
 # (avif_static = avif+aom 静态合并库, ~9MB; 主体断链, 仅插件链接)
 # libwebm: WebM(Matroska) 容器 muxer/demuxer — #1624: 仅webm插件链接(主体不链)
 # libopus: WebM A_OPUS 音轨编码 (#1567) — #1624: 仅webm插件链接
-# 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
-target_link_libraries(fcc PRIVATE glfw)
+# GLFW链接 — 仅非DX11构建(DX11无隐藏GL上下文, F#2173)
+if(NOT (FCC_USE_DX11 AND WIN32))
+    target_link_libraries(fcc PRIVATE glfw)
+endif()
 
 if(FCC_COMPILE_DEFS)
     target_compile_definitions(fcc PRIVATE ${FCC_COMPILE_DEFS})

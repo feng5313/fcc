@@ -1,0 +1,3807 @@
+// ============================================================================
+// particle_system_dx11.cpp — 纯GPU 3D粒子系统 DX11实现 (FCC_USE_DX11)
+//
+// 与 particle_system_opengl.cpp (GL参考实现) 逐pass对应:
+//   init/shutdown/ensureUBO / 资源创建 / masks / lua队列 / kill系列 /
+//   update()计算管线(defrag→lua spawn/clear/setstate→physics→emit→compact
+//   →fill_sentinel→mesh_sort→bb_sort) / 热重载(D3DCompile后台+主线程换装) /
+//   GPU清零CS(=glClearBufferSubData等价) / RT(RGBA8+D24+鱼MRT)创建。
+//
+// 语义铁律: 全部计算公式/组数/阈值/原子语义与GL版逐行对应; 注释保留并
+// 修正GL措辞(见 docs/dx11-glsl2hlsl-spec.md §4)。
+//   - glMemoryBarrier → 不需要(D3D11 同 context 命令流隐式顺序保证);
+//     但 SRV/UAV 同缓冲交替绑定前必须显式解绑(防resource hazard)。
+//   - 线程模型(规范§5): update/init/adopt在主线程 g_dx11 immediate
+//     context; buildReloadProgs后台线程仅 D3DCompile+CreateComputeShader
+//     (设备无SINGLETHREADED标志=线程安全, 同 render::dx11CompileRenderShadersBg)。
+//
+// 子任务E挂载点(particle_system_dx11_render.cpp 接力): render()各pass/
+// 全屏雨/水波sim/FXAA/track采样/GPU回读诊断/图集页号表上传 — 见文内
+// [E-挂载点] 注释与 GPUResources 渲染域段落。
+// ============================================================================
+#include "particle_system.h"
+
+#ifdef FCC_USE_DX11
+
+#include "particle_mesh.h"
+#include "particle_textures.h"
+#include "particle_registry.h"   // per-variant参数registry快照/typeTexBase
+#include "shader_manager.h"      // shaderMgr::getSourceCopy/getSourceCopyBase/injectGen
+#include "firework_sfx.h"
+#include "log.h"
+#include "../dx11_context.h"     // g_dx11 / dx11CompileShader / dx11LastShaderError
+#include "../plugins/plugin_host.h"
+#include "../softbody_render.h" // getBreezeEmitMult
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <climits>
+#include <chrono>
+#include <vector>
+#include <string>
+#include <algorithm>
+
+namespace particles {
+
+namespace {
+// ============================================================================
+// 公共CPU辅助 (与GL版逐行同源 — 基本与GL无关, 直接搬)
+// ============================================================================
+bool isWindEmitBoostType(ParticleType t) {
+    // 落叶/花瓣/纸片/火星的boost豁免统一在uploadEmitterData的
+    // emitFidelity 处理(与云雾/烟雾/流星同类), 此处保留判定供其余类型使用
+    return t == ParticleType::Leaf || t == ParticleType::Petal
+        || t == ParticleType::Dandelion || t == ParticleType::Paper
+        || t == ParticleType::Spark;
+}
+// 「最大粒子数」是硬上限 — 所有类型(含落叶/花瓣/蒲公英/纸片/
+// 火星五大加速类)活粒子数恒 ≤ em.maxParticles, 任何情况不得膨胀。
+// boost只加速发射率(补员速度, 发射率<1严格不加速/流星不加速),
+// 数量上限严格=参数值。
+float particleEmitBoost() {
+    float bass = plugins().bassBurstEmitMult();
+    float breeze = getBreezeEmitMult();
+    return (bass > breeze) ? bass : breeze;
+}
+// 发射随机数 (xorshift32; 主线程 uploadEmitterData 单点调用)
+static uint32_t s_emitRng = 0x9E3779B9u;
+float s_emitRand01() {
+    s_emitRng ^= s_emitRng << 13; s_emitRng ^= s_emitRng >> 17; s_emitRng ^= s_emitRng << 5;
+    return (float)(s_emitRng >> 8) / 16777216.0f;
+}
+float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
+    float wf = 0.2f;
+    for (const auto& em : emitters) {
+        if (em.type != (int)ParticleType::Fire) continue;
+        if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
+        break;
+    }
+    return std::clamp(wf, 0.0f, 1.0f);
+}
+// 弹体数会话上限 — 成长按活跃发射时间+20/s(对齐~1发/s的maxSize+=20节奏);
+// 无烟花发射器时回落160, 重开烟花/切图重新渐进。
+static float s_fwMaxSize = 160.0f; // 勿从过低起步爬出劣质头几发
+
+// ---- DX11 小工具 ----
+// FNV-1a 内容签名(与 dx11CompileShader 磁盘缓存内容寻址同哲学)
+static uint64_t fnv1a(const char* s, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 1099511628211ull; }
+    return h;
+}
+// cbuffer上传(DYNAMIC+MAP_DISCARD — GL orphan式重分配的等价零同步语义)
+static void uploadCb(ID3D11Buffer* cb, const void* data, size_t bytes) {
+    if (!cb || !g_dx11.context) return;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(g_dx11.context->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, data, bytes);
+        g_dx11.context->Unmap(cb, 0);
+    }
+}
+// DEFAULT堆buffer局部写入(GL glBufferSubData等价; 隐式同步由D3D11保证)
+static void updSub(ID3D11Buffer* buf, UINT offBytes, const void* data, size_t bytes) {
+    if (!buf || !g_dx11.context || bytes == 0) return;
+    D3D11_BOX box;
+    box.left = offBytes; box.right = offBytes + (UINT)bytes;
+    box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+    g_dx11.context->UpdateSubresource(buf, 0, &box, data, (UINT)bytes, 0);
+}
+// staging读回: CopySubresourceRegion→Map(阻塞) — GL GetBufferSubData同步点等价
+// (bytes ≤ readScratch容量2KB; owner线程串行使用)
+static bool readRangeDX(ID3D11Buffer* scratch, ID3D11Buffer* src,
+                        UINT srcOff, void* out, size_t bytes) {
+    if (!scratch || !src || !g_dx11.context || bytes == 0) return false;
+    D3D11_BOX box;
+    box.left = srcOff; box.right = srcOff + (UINT)bytes;
+    box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+    g_dx11.context->CopySubresourceRegion(scratch, 0, 0, 0, 0, src, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(scratch, 0, D3D11_MAP_READ, 0, &m))) return false;
+    memcpy(out, m.pData, bytes);
+    g_dx11.context->Unmap(scratch, 0);
+    return true;
+}
+// CS SRV/UAV 解绑(同缓冲SRV↔UAV交替前的hazard防御; 规范§5)
+static void clearCsSrvs(int first, int count) {
+    ID3D11ShaderResourceView* nulls[16] = {};
+    if (count > 16) count = 16;
+    if (count > 0) g_dx11.context->CSSetShaderResources(first, count, nulls);
+}
+static void clearCsUavs(int first, int count) {
+    ID3D11UnorderedAccessView* nulls[8] = {};
+    UINT zeros[8] = {};
+    if (count > 8) count = 8;
+    if (count > 0) g_dx11.context->CSSetUnorderedAccessViews(first, count, nulls, zeros);
+}
+static void bindUav(int slot, ID3D11UnorderedAccessView* uav) {
+    UINT zero = 0;   // initialCount(仅append/consume消费, 结构化缓冲忽略)
+    g_dx11.context->CSSetUnorderedAccessViews(slot, 1, &uav, &zero);
+}
+// DYNAMIC cbuffer创建(ByteWidth向上取整到16B倍数)
+static ID3D11Buffer* createCb(size_t bytes) {
+    D3D11_BUFFER_DESC d = {};
+    d.Usage = D3D11_USAGE_DYNAMIC;
+    d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    d.ByteWidth = (UINT)((bytes + 15) & ~(size_t)15);
+    ID3D11Buffer* b = nullptr;
+    if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &b))) return nullptr;
+    return b;
+}
+// 结构化缓冲创建(DEFAULT + SRV/UAV按需; stride=元素字节数)
+// ⚠ 结构化视图(BUFFER维度+Format=UNKNOWN)要求MISC_BUFFER_STRUCTURED标志,
+//   缺失=CreateShaderResourceView/CreateUnorderedAccessView恒E_INVALIDARG
+//   (0x80070057)。
+// ⚠ D3D11铁律(实测0x80070057, temp/h_d3d11_pool_test*.py): MISC_BUFFER_STRUCTURED
+//   与MISC_BUFFER_ALLOW_RAW_VIEWS互斥 — 单buffer不能同时出结构化+RAW视图;
+//   RAW视图落在结构化buffer上同样E_INVALIDARG。混合布局缓冲须整块化stride
+//   (如luaSpawn=16B float4, waterEvents=1040B WaterEventsBuf)。
+static ID3D11Buffer* createStructBuf(size_t elemBytes, size_t elemCount,
+                                     const void* initData,
+                                     bool wantSrv, bool wantUav) {
+    D3D11_BUFFER_DESC d = {};
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.ByteWidth = (UINT)(elemBytes * elemCount);
+    d.BindFlags = (wantSrv ? D3D11_BIND_SHADER_RESOURCE : 0)
+                | (wantUav ? D3D11_BIND_UNORDERED_ACCESS : 0);
+    if (wantSrv || wantUav) {
+        // 结构化视图要求: MISC_BUFFER_STRUCTURED + StructureByteStride=元素
+        // 字节数(MSDN: 必须设置; ByteWidth须为其倍数) — 缺失=E_INVALIDARG
+        d.MiscFlags |= D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        d.StructureByteStride = (UINT)elemBytes;
+    }
+    D3D11_SUBRESOURCE_DATA sd = {};
+    sd.pSysMem = initData;
+    ID3D11Buffer* b = nullptr;
+    HRESULT hr = g_dx11.device->CreateBuffer(&d, initData ? &sd : nullptr, &b);
+    if (FAILED(hr)) {
+        dbgPrint("[particles] createStructBuf FAIL hr=0x%08X %zuB srv=%d uav=%d\n",
+                 (unsigned)hr, (size_t)d.ByteWidth, wantSrv ? 1 : 0,
+                 wantUav ? 1 : 0);
+        return nullptr;
+    }
+    return b;
+}
+// 结构化缓冲视图 — stride由shader声明(StructuredBuffer<T>)承载, 视图仅
+// 划定元素数(Format=UNKNOWN + BUFFER/BUFFER_UAV维度; stride仅用于元素计数)
+static ID3D11ShaderResourceView* createStructSrv(ID3D11Buffer* buf, UINT stride) {
+    if (!stride || !buf) return nullptr;
+    D3D11_BUFFER_DESC bd;
+    buf->GetDesc(&bd);
+    D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    d.Buffer.FirstElement = 0;
+    d.Buffer.NumElements = bd.ByteWidth / stride;
+    ID3D11ShaderResourceView* srv = nullptr;
+    HRESULT hr = g_dx11.device->CreateShaderResourceView(buf, &d, &srv);
+    if (FAILED(hr)) {
+        dbgPrint("[particles] createStructSrv FAIL hr=0x%08X stride=%u bytes=%u\n",
+                 (unsigned)hr, stride, bd.ByteWidth);
+        return nullptr;
+    }
+    return srv;
+}
+static ID3D11UnorderedAccessView* createStructUav(ID3D11Buffer* buf, UINT stride) {
+    if (!stride || !buf) return nullptr;
+    D3D11_BUFFER_DESC bd;
+    buf->GetDesc(&bd);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    d.Buffer.FirstElement = 0;
+    d.Buffer.NumElements = bd.ByteWidth / stride;
+    d.Buffer.Flags = 0;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    HRESULT hr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
+    if (FAILED(hr)) {
+        dbgPrint("[particles] createStructUav FAIL hr=0x%08X stride=%u bytes=%u\n",
+                 (unsigned)hr, stride, bd.ByteWidth);
+        return nullptr;
+    }
+    return uav;
+}
+// ---- per-type uniform公共表(uTexBase/uBehaviorAlias/uTypeVariantCount;
+//      GL uploadTypeUniforms的DX等价 — 版本缓存失效, owner线程单线程) ----
+struct TypeTables {
+    int texBase[kMaxParticleTypes];
+    unsigned int behaviorAlias[kMaxParticleTypes];
+    int variantCount[kMaxParticleTypes];
+};
+static void buildTypeTablesDX(TypeTables& t) {
+    static uint32_t s_ver = 0xFFFFFFFFu;
+    static TypeTables s_cache;
+    uint32_t v = ParticleRegistry::instance().version();
+    if (s_ver != v) {
+        s_ver = v;
+        auto& reg = ParticleRegistry::instance();
+        for (int i = 0; i < kMaxParticleTypes; i++) {
+            s_cache.texBase[i] = particleTypeTexBase(i);
+            s_cache.behaviorAlias[i] = (unsigned int)reg.behaviorOf(i);
+            s_cache.variantCount[i] = reg.variantDomainCount(i);
+        }
+    }
+    t = s_cache;
+}
+
+// ---- hlsl CS编译(源经getSourceCopy锁内拷贝, 与热重载无指针竞争;
+//      flags=bindings.h「§编译flag裁定」— cs_physics必须SKIP_OPTIMIZATION) ----
+static bool psrcCopy(const char* relPath, std::string& out) {
+    return shaderMgr::getSourceCopy(relPath, "particles", out);
+}
+static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
+    std::string src;
+    if (!psrcCopy(relPath, src)) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
+                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+        return false;
+    HRESULT hr = g_dx11.device
+        ? g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                             blob->GetBufferSize(), nullptr, out)
+        : E_FAIL;
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
+// 当前程序集内容签名(FNV-1a over 各CS源码+渲染域源, 固定顺序; 空串=源缺失) —
+// buildReloadProgs与init共用(GL progsSigFor的DX等价)
+// mesh/rain/ripple: 可选渲染域按系统状态选源(与buildReloadRenderDomain
+// 构建条件同源; 尾部拼particleRenderDomainSig, 定义于render文件)
+static std::string progsSigForDX(bool mesh, bool rain, bool ripple);   // 定义于热重载段(前置声明供init)
+// 内嵌zero-fill CS — glClearBufferSubData的D3D11等价(GPU端清零,
+// 128MB粒子池/40MB bioGrid零CPU带宽; 编译一次owner线程缓存)
+static const char kCSZeroSrc[] =
+    "RWStructuredBuffer<uint> zbuf : register(u0);\n"
+    "[numthreads(256,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {\n"
+    "    zbuf[id.x] = 0u;\n"
+    "}\n";
+} // namespace
+
+// ============================================================================
+// GPUResources — D3D对象生命周期
+// ============================================================================
+void ParticleSystem::GPUResources::Buf::release() {
+    if (buf) buf->Release();
+    if (srv) srv->Release();
+    if (uav) uav->Release();
+    buf = nullptr; srv = nullptr; uav = nullptr;
+}
+void ParticleSystem::GPUResources::releaseMaskTextures() {
+    if (groundMaskTexD) groundMaskTexD->Release();
+    if (groundMaskSrv) groundMaskSrv->Release();
+    if (waterMaskTexD) waterMaskTexD->Release();
+    if (waterMaskSrv) waterMaskSrv->Release();
+    if (waterFieldTexD) waterFieldTexD->Release();
+    if (waterFieldSrv) waterFieldSrv->Release();
+    if (atmosMaskTexD) atmosMaskTexD->Release();
+    if (atmosMaskSrv) atmosMaskSrv->Release();
+    groundMaskTexD = waterMaskTexD = waterFieldTexD = atmosMaskTexD = nullptr;
+    groundMaskSrv = waterMaskSrv = waterFieldSrv = atmosMaskSrv = nullptr;
+    groundMaskRes = waterMaskRes = atmosMaskRes = 0;
+}
+void ParticleSystem::GPUResources::releaseRenderTarget() {
+    if (rtTex) rtTex->Release();
+    if (rtv) rtv->Release();
+    if (rtSrv) rtSrv->Release();
+    if (rtDepthTex) rtDepthTex->Release();
+    if (rtDsv) rtDsv->Release();
+    if (rtFishTex) rtFishTex->Release();
+    if (rtFishRtv) rtFishRtv->Release();
+    if (rtFishSrv) rtFishSrv->Release();
+    rtTex = nullptr; rtv = nullptr; rtSrv = nullptr;
+    rtDepthTex = nullptr; rtDsv = nullptr;
+    rtFishTex = nullptr; rtFishRtv = nullptr; rtFishSrv = nullptr;
+    rtW = rtH = 0;
+}
+// 粒子渲染目标(规范§5: RGBA8_UNORM + 可选D24 + 鱼MRT层RGBA8) — 子任务E
+// 的render()消费; init按当前屏幕尺寸创建, 尺寸变化幂等重建。
+void ParticleSystem::GPUResources::ensureRenderTarget(int w, int h) {
+    if (w < 1 || h < 1) return;
+    if (!g_dx11.device) return;
+    if (rtTex && rtW == w && rtH == h) return;
+    releaseRenderTarget();
+    // 主色RT(RGBA8, 预乘alpha合成链路)
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w; td.Height = (UINT)h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr, &rtTex))) {
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        rd.Format = td.Format;
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        g_dx11.device->CreateRenderTargetView(rtTex, &rd, &rtv);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        g_dx11.device->CreateShaderResourceView(rtTex, &sd, &rtSrv);
+    }
+    // 深度D24 (鱼/纸片/不透明mesh真深度pass)
+    D3D11_TEXTURE2D_DESC dd = td;
+    dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&dd, nullptr, &rtDepthTex))) {
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsd = {};
+        dsd.Format = dd.Format;
+        dsd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        g_dx11.device->CreateDepthStencilView(rtDepthTex, &dsd, &rtDsv);
+    }
+    // 鱼水下层MRT(SV_Target1, RGBA8)
+    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr, &rtFishTex))) {
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        rd.Format = td.Format;
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        g_dx11.device->CreateRenderTargetView(rtFishTex, &rd, &rtFishRtv);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        g_dx11.device->CreateShaderResourceView(rtFishTex, &sd, &rtFishSrv);
+    }
+    rtW = w; rtH = h;
+}
+void ParticleSystem::GPUResources::releaseAll() {
+    particles.release();
+    if (particleSrvFloat) { particleSrvFloat->Release(); particleSrvFloat = nullptr; }
+    freeList.release();
+    counters.release();
+    emitters.release();
+    slotEpochs.release();
+    varParams.release();
+    meshIdx.release();
+    bbIdx.release();
+    hailIdx.release();
+    fishIdx.release();
+    aliveCounter.release();
+    waterEvents.release();
+    luaSpawnStage.release();
+    luaSetStateStage.release();
+    bioGrid.release();
+    meshVerts.release();
+    meshInfo.release();
+    meshVarOff.release();
+    atlasPages.release();
+    SAFE_RELEASE(cbEnv); SAFE_RELEASE(cbPhysics); SAFE_RELEASE(cbEmit);
+    SAFE_RELEASE(cbDefrag); SAFE_RELEASE(cbLuaClear); SAFE_RELEASE(cbLuaSpawn);
+    SAFE_RELEASE(cbLuaSetState); SAFE_RELEASE(cbCompact); SAFE_RELEASE(cbSort);
+    SAFE_RELEASE(cbFillSentinel);
+    SAFE_RELEASE(csPhysics); SAFE_RELEASE(csEmit); SAFE_RELEASE(csDefrag);
+    SAFE_RELEASE(csLuaSpawn); SAFE_RELEASE(csLuaClear);
+    SAFE_RELEASE(csLuaSetState); SAFE_RELEASE(csCompact);
+    SAFE_RELEASE(csMeshSort); SAFE_RELEASE(csBbSort);
+    SAFE_RELEASE(csFillSentinel); SAFE_RELEASE(csZeroFill);
+    for (int i = 0; i < dxb::kSamplerCount; i++) SAFE_RELEASE(samplers[i]);
+    SAFE_RELEASE(readScratch);
+    releaseRenderState();          // E域渲染资源(句柄/cb/状态对象/FXAA/ripple/diag)统一释放
+    releaseMaskTextures();
+    releaseRenderTarget();
+    extCollisionSrv = nullptr;      // 外部挂载SRV(E桥接), 非本结构所有
+    extRippleHfPhySrv = nullptr;
+    initialized = false;
+}
+
+// ============================================================================
+// 生命周期
+// ============================================================================
+ParticleSystem::~ParticleSystem() {
+    shutdown();
+}
+
+bool ParticleSystem::init(int maxParticles) {
+    if (initialized_) return true;
+    // D3D11结构化缓冲字节宽度上限=2^27(134217728B); GL版1M×128B恰好等值,
+    // NV驱动在恰好等值处拒绝(CreateBuffer/视图均E_INVALIDARG, 实测
+    // 20261012 run6/7) — 钳到2^27-128=1048575槽(全链无2^N依赖, 容量损失1槽)。
+    if (maxParticles > 1048575) maxParticles = 1048575;
+    // DX11设备必须就绪(主循环 dx11WaitDevice 之后调用; 无设备=init失败
+    // 由调用方重试 — GL版loadGLFuncs失败的等价物)
+    if (!g_dx11.device || !g_dx11.context) {
+        dbgPrint("[particles] init: D3D11设备未就绪\n");
+        return false;
+    }
+    // 快照注入代数 — lua插件加载(提交注入)与粒子系统init的时序竞争:
+    // init尾部比对代数补一次reload(与GL版同构, 见下方)
+    unsigned initInjectGen = shaderMgr::injectGen();
+
+    maxParticles_ = maxParticles;
+    // kill脉冲槽位清空 (-1=无; 默认零初始化的0是合法发射器ID, 禁当空槽)
+    for (int &k : pendingKillEmitters_)
+        k = -1;
+    gpu_ = new GPUResources();
+    gpu_->maxParticles = maxParticles;
+
+    // ---- 创建粒子池(每粒子128B=32f, 规范§3; 全零=死亡态life0) ----
+    // ⚠ init线程创建: 全零经CPU initData上传(CreateBuffer线程安全),
+    // 禁用zero-fill CS dispatch — immediate context归主线程, init线程
+    // 与主循环并发使用=未定义行为(实测崩溃根因)。
+    {
+        std::vector<uint8_t> zeroPool((size_t)maxParticles * 128, 0);
+        // t0(VS)=同缓冲结构化SRV(stride128 Pool128块Load, D3D11禁structured+RAW
+        // 双视图 — VS侧pdF按128B块内取分量, 见vs_particle*.hlsl)
+        gpu_->particles.buf = createStructBuf(128, (size_t)maxParticles,
+                                              zeroPool.data(), true, true);
+        if (!gpu_->particles.buf) {
+            dbgPrint("[particles] init: 粒子池buffer创建失败\n");
+            shutdown(); return false;
+        }
+        // 三视图: UAV=stride128(CS写Particle) / SRV=stride128(CS读) /
+        // SRV=stride128(VS的t0, 块Load取分量)
+        gpu_->particles.uav = createStructUav(gpu_->particles.buf, 128);
+        gpu_->particles.srv = createStructSrv(gpu_->particles.buf, 128);
+        gpu_->particleSrvFloat = createStructSrv(gpu_->particles.buf, 128);
+        if (!gpu_->particles.uav || !gpu_->particles.srv ||
+            !gpu_->particleSrvFloat) {
+            dbgPrint("[particles] init: 粒子池视图创建失败 "
+                     "(uav=%p srv=%p srvRaw=%p)\n",
+                     (void*)gpu_->particles.uav, (void*)gpu_->particles.srv,
+                     (void*)gpu_->particleSrvFloat);
+            shutdown(); return false;
+        }
+    }
+    // ---- 创建空闲列表(uint[N]) ----
+    // 初始空闲列表包含所有粒子索引
+    // 逆序初始化: freeIndices[0]=N-1, ..., freeIndices[N-1]=0
+    // emit从栈末尾pop → 第一个分配的是freeIndices[N-1]=0 (索引0)
+    //     这样活跃粒子聚集在低索引, 提高遍历效率(test_runner/render)
+    {
+        std::vector<uint32_t> freeIndices((size_t)maxParticles);
+        for (int i = 0; i < maxParticles; i++)
+            freeIndices[(size_t)i] = (uint32_t)(maxParticles - 1 - i);
+        gpu_->freeList.buf = createStructBuf(4, (size_t)maxParticles,
+                                             freeIndices.data(), true, true);
+        gpu_->freeList.uav = createStructUav(gpu_->freeList.buf, 4);
+        gpu_->freeList.srv = createStructSrv(gpu_->freeList.buf, 4);
+    }
+    // ---- 创建计数器(uint[506]) ----
+    // [0]=freeCount, [1]=aliveCount, [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
+    // [70]=fwRing, [71..80]=fwKindAlive[10], [81]=maxLiveSlot, [82]=liveCount
+    // [83..86]=bio统计, [87]=schoolDisband, [88..501]=头鱼槽: 物种×9空间zone
+    // (#2100多群), [502..505]留余量.
+    // emitterAlive 64槽与发射器缓冲容量同步(否则动态类型36变体分组
+    // 发射器 em≥32 越界写踩 fwSfx/fwRing = 配额门控失效超发)。
+    {
+        std::vector<uint32_t> counters(dxb::kCounterU32, 0);
+        counters[0] = (uint32_t)maxParticles; // freeCount
+        gpu_->counters.buf = createStructBuf(4, dxb::kCounterU32,
+                                             counters.data(), true, true);
+        gpu_->counters.uav = createStructUav(gpu_->counters.buf, 4);
+        gpu_->counters.srv = createStructSrv(gpu_->counters.buf, 4);
+    }
+    // ---- 每槽epoch(uint[N], 全零, 单调递增永不清零) ----
+    {
+        std::vector<uint32_t> zeroEpoch((size_t)maxParticles, 0);
+        gpu_->slotEpochs.buf = createStructBuf(4, (size_t)maxParticles,
+                                               zeroEpoch.data(), true, true);
+        gpu_->slotEpochs.uav = createStructUav(gpu_->slotEpochs.buf, 4);
+        gpu_->slotEpochs.srv = createStructSrv(gpu_->slotEpochs.buf, 4);
+    }
+    // ---- 生物粒子空间网格(A/B定稿: 单缓冲uint[262144*8 + N*8]) ----
+    // 布局与GL binding15单SSBO逐字节同构: bioCells区 cell[c] = u32[8]
+    // (0..3=ids, 4..7=info), owner区 BIO_OWNER_BASE=262144*8。
+    // 全零=全部槽位空+全部owner无 — 粒子出生后由物理CS首帧claim。
+    {
+        const size_t nU32 = (size_t)262144 * 8 + (size_t)maxParticles * 8;
+        // 同上: CPU initData清零(线程安全), 不走context dispatch
+        std::vector<uint32_t> zeroBio(nU32, 0);
+        gpu_->bioGrid.buf = createStructBuf(4, nU32, zeroBio.data(), false, true);
+        gpu_->bioGrid.uav = createStructUav(gpu_->bioGrid.buf, 4);
+        if (!gpu_->bioGrid.uav) {
+            dbgPrint("[particles] init: bioGrid UAV创建失败\n");
+            shutdown(); return false;
+        }
+    }
+    // ---- Lua出生staging(structured float4 stride16, 与cs_lua_spawn的
+    //      RWStructuredBuffer<float4> luaSpawn声明一致; 16B头+2048项×80B,
+    //      条目访问luaSpawn[5i+1..5]) ----
+    {
+        std::vector<uint32_t> initZ((16 + (size_t)2048 * 80) / 4, 0);
+        gpu_->luaSpawnStage.buf = createStructBuf(16, (16 + (size_t)2048 * 80) / 16,
+                                                  initZ.data(), true, true);
+        gpu_->luaSpawnStage.srv = createStructSrv(gpu_->luaSpawnStage.buf, 16);
+        gpu_->luaSpawnStage.uav = createStructUav(gpu_->luaSpawnStage.buf, 16);
+        if (!gpu_->luaSpawnStage.uav || !gpu_->luaSpawnStage.srv) {
+            dbgPrint("[particles] init: luaSpawnStage 视图创建失败\n");
+            shutdown(); return false;
+        }
+    }
+    // ---- Lua set_state staging(structured float4 stride16; 16B头+2048项×48B) ----
+    {
+        std::vector<uint32_t> initZ((16 + (size_t)2048 * 48) / 4, 0);
+        gpu_->luaSetStateStage.buf = createStructBuf(16, (16 + (size_t)2048 * 48) / 16,
+                                                     initZ.data(), true, true);
+        gpu_->luaSetStateStage.srv = createStructSrv(gpu_->luaSetStateStage.buf, 16);
+        gpu_->luaSetStateStage.uav = createStructUav(gpu_->luaSetStateStage.buf, 16);
+        if (!gpu_->luaSetStateStage.uav || !gpu_->luaSetStateStage.srv) {
+            dbgPrint("[particles] init: luaSetStateStage 视图创建失败\n");
+            shutdown(); return false;
+        }
+    }
+    // ---- 创建发射器缓冲(EmitterGPU[64], 每个224字节: 14×float4) ----
+    // 预分配最大64个发射器(含风场+光照/各向异性/法线+emitShift+视角/水面标志)
+    // 稳定槽位: GPU下标恒==CPU数组下标, 记录数=数组大小(增删不移位);
+    // 槽只增不减(freelist复用), 上限=会话内并发发射器峰值。
+    {
+        gpu_->emitters.buf = createStructBuf(224, dxb::kMaxEmittersGpu,
+                                             nullptr, true, true);
+        gpu_->emitters.uav = createStructUav(gpu_->emitters.buf, 224);
+        gpu_->emitters.srv = createStructSrv(gpu_->emitters.buf, 224);
+    }
+    // ---- drawIndices: 双列表各=窗口最大值(maxParticles, 安全侧) ----
+    auto createIdxBuf = [this](ParticleSystem::GPUResources::Buf& b) {
+        b.buf = createStructBuf(4, (size_t)maxParticles_, nullptr, true, true);
+        b.uav = createStructUav(b.buf, 4);
+        b.srv = createStructSrv(b.buf, 4);
+    };
+    createIdxBuf(gpu_->meshIdx);   // mesh pass活粒子索引
+    createIdxBuf(gpu_->bbIdx);     // billboard pass索引
+    createIdxBuf(gpu_->hailIdx);   // 冰雹专属(排序后meshIdx前N槽不保证是冰雹)
+    createIdxBuf(gpu_->fishIdx);   // 鱼群(t6)专属(compact直写→直绘)
+    // 分类活数计数(uint[4]: mesh/bb/hail/fish alive, 帧首清零compact累加)
+    {
+        uint32_t initAlive[16] = {};   // 全零(≥shader块64B, GL同构)
+        gpu_->aliveCounter.buf = createStructBuf(4, 16, initAlive, true, true);
+        gpu_->aliveCounter.uav = createStructUav(gpu_->aliveCounter.buf, 4);
+        gpu_->aliveCounter.srv = createStructSrv(gpu_->aliveCounter.buf, 4);
+    }
+    // 水面事件(structured WaterEventsBuf stride1040×1, 与decl_env_water的
+    //   RWStructuredBuffer<WaterEventsBuf>声明一致: 头16B(count+pad)+64×vec4(iuv,rad,str)):
+    //   物理CS触水事件原子append; update()与compact计数同点回读→
+    //   主线程drainWaterDrops→dx11ripples::injectDropAt注入DX水波场
+    {
+        uint32_t initWE[4] = {};   // 16B头清零, 事件体无需初始化
+        gpu_->waterEvents.buf = createStructBuf(1040, 1, initWE, false, true);
+        gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 1040);
+        if (!gpu_->waterEvents.uav) {
+            dbgPrint("[particles] init: waterEvents UAV创建失败\n");
+            shutdown(); return false;
+        }
+    }
+    // ---- CPU回读中转(STAGING 2KB: 计数器小片读/compact计数/事件头) ----
+    {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_STAGING;
+        d.ByteWidth = 2048;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dx11.device->CreateBuffer(&d, nullptr, &gpu_->readScratch);
+    }
+    // ---- cbuffer(b0=Env; b1=各CS Params, 结构见particle_dx11_bindings.h) ----
+    gpu_->cbEnv = createCb(sizeof(dxb::EnvParams));
+    gpu_->cbPhysics = createCb(sizeof(dxb::PhysicsParams));
+    gpu_->cbEmit = createCb(sizeof(dxb::EmitParams));
+    gpu_->cbDefrag = createCb(sizeof(dxb::DefragParams));
+    gpu_->cbLuaClear = createCb(sizeof(dxb::LuaClearParams));
+    gpu_->cbLuaSpawn = createCb(sizeof(dxb::LuaSpawnParams));
+    gpu_->cbLuaSetState = createCb(sizeof(dxb::LuaSetStateParams));
+    gpu_->cbCompact = createCb(sizeof(dxb::CompactParams));
+    gpu_->cbSort = createCb(sizeof(dxb::MeshSortParams)); // mesh288B/bb32B共用(取大)
+    gpu_->cbFillSentinel = createCb(sizeof(dxb::FillSentinelParams));
+    // ---- 采样器(表2D: s0 linear+clamp / s1 point+clamp / s2 linear+wrap /
+    //      s3 linear+mirror; 启动创建4个静态sampler) ----
+    {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sd.MinLOD = 0; sd.MaxLOD = D3D11_FLOAT32_MAX;
+        auto mk = [&](D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a) {
+            sd.Filter = f;
+            sd.AddressU = sd.AddressV = sd.AddressW = a;
+            ID3D11SamplerState* s = nullptr;
+            g_dx11.device->CreateSamplerState(&sd, &s);
+            return s;
+        };
+        gpu_->samplers[dxb::kSmpLinearClamp] = mk(D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                                                  D3D11_TEXTURE_ADDRESS_CLAMP);
+        gpu_->samplers[dxb::kSmpPointClamp] = mk(D3D11_FILTER_MIN_MAG_MIP_POINT,
+                                                 D3D11_TEXTURE_ADDRESS_CLAMP);
+        gpu_->samplers[dxb::kSmpLinearWrap] = mk(D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                                                 D3D11_TEXTURE_ADDRESS_WRAP);
+        gpu_->samplers[dxb::kSmpLinearMirror] = mk(D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                                                   D3D11_TEXTURE_ADDRESS_MIRROR);
+    }
+    // ---- per-variant参数buffer(registry快照=内置默认/零回归基准) ----
+    initVariantParamsFromRegistry();
+    ensureVariantBuffer();
+    // buffer刚以initData=最新快照创建, 无需再上传(且init线程禁碰context
+    // — uploadVariantParamsDX走updSub, 仅owner主线程可用); 直接清脏标。
+    variantDirty_.exchange(false);
+    // ---- 渲染目标(RGBA8+D24+鱼MRT; 子任务E消费, 当前屏幕尺寸) ----
+    gpu_->ensureRenderTarget(screenW_, screenH_);
+    // ---- 编译Compute Shaders(D3D编译期即完成 — warmup系列接口为空实现;
+    //      经dx11CompileShader磁盘缓存, 内容寻址自动失效) ----
+    struct CsEntry { const char* rel; ID3D11ComputeShader** dst; const char* name; };
+    CsEntry csList[] = {
+        {"hlsl/particle/cs_emit.hlsl",          &gpu_->csEmit,        "cs_emit"},
+        {"hlsl/particle/cs_lua_spawn.hlsl",     &gpu_->csLuaSpawn,    "cs_lua_spawn"},
+        {"hlsl/particle/cs_lua_clear.hlsl",     &gpu_->csLuaClear,    "cs_lua_clear"},
+        {"hlsl/particle/cs_lua_setstate.hlsl",  &gpu_->csLuaSetState, "cs_lua_setstate"},
+        {"hlsl/particle/cs_defrag.hlsl",        &gpu_->csDefrag,      "cs_defrag"},
+        {"hlsl/particle/cs_compact.hlsl",       &gpu_->csCompact,     "cs_compact"},
+        {"hlsl/particle/cs_mesh_sort.hlsl",     &gpu_->csMeshSort,    "cs_mesh_sort"},
+        {"hlsl/particle/cs_bb_sort.hlsl",       &gpu_->csBbSort,      "cs_bb_sort"},
+        {"hlsl/particle/cs_fill_sentinel.hlsl", &gpu_->csFillSentinel,"cs_fill_sentinel"},
+        {"hlsl/particle/cs_physics.hlsl",       &gpu_->csPhysics,     "cs_physics"},
+    };
+    for (auto& e : csList) {
+        if (!compileCSFrom(e.rel, e.dst) || !*e.dst) {
+            dbgPrint("[particles] init: %s 编译失败: %s\n", e.name,
+                     dx11LastShaderError());
+            shutdown();
+            return false;
+        }
+    }
+    // ---- 统计缓冲/页号表(E域render期上传; 预创建挂载) ----
+    {
+        gpu_->atlasPages.buf = createStructBuf(4, dxb::kAtlasPageSlots,
+                                               nullptr, true, false);
+        gpu_->atlasPages.srv = createStructSrv(gpu_->atlasPages.buf, 4);
+    }
+
+    gpu_->initialized = true;
+    initialized_ = true;
+    stats_.maxParticles = maxParticles;
+    // init程序集签名基准 — 此后任何 reloadPrograms(init泵/热重载派发/兜底
+    // 多重触发)先比对签名, 内容未变零成本跳过。(mesh域=有mesh数据时选入;
+    // rain/ripple此刻必未初始化 — 懒加载, 热重载时按状态重算签名)
+    {
+        std::string sig = progsSigForDX(meshTotalVerts_ > 0, false, false);
+        if (!sig.empty()) {
+            std::lock_guard<std::mutex> lk(progsSigMtx_);
+            progsSig_ = std::move(sig);
+        }
+    }
+    // init完成后比对注入代数 — lua提交晚于本init各getSource首调时,
+    // 主动补一次全组重建(与GL版同构)。
+    if (shaderMgr::injectGen() != initInjectGen) {
+        dbgPrint("[particles] init: injectGen %u→%u 前进, 补跑 reloadPrograms\n",
+                 initInjectGen, shaderMgr::injectGen());
+        reloadPrograms();
+    }
+    dbgPrint("[particles] DX11 init OK (maxP=%d, 池=%.1fMB bioGrid=%.1fMB)\n",
+             maxParticles, maxParticles * 128.0 / 1048576.0,
+             ((double)262144 * 8 * 4 + (double)maxParticles * 32.0) / 1048576.0);
+    return true;
+}
+
+void ParticleSystem::shutdown() {
+    if (!initialized_) return;
+    if (gpu_) {
+        gpu_->releaseAll();
+        delete gpu_;
+        gpu_ = nullptr;
+    }
+    luaPipelines_.shutdown();   // xgl管线清场(CPU状态; GL对象由其内部自管)
+    clearGroundMask();
+    clearWaterMask();
+    clearAtmosMask();
+    // GL水波sim销毁 → DX域: rippleSimReady_复位(E的sim状态机随之复位)
+    rippleSimReady_ = false;
+    initialized_ = false;
+    emitters_.clear();
+    emitterFreeList_.clear();
+}
+
+// 复用常量缓冲(GL ensureUBO等价 — 预创建避免每帧alloc)
+void ParticleSystem::ensureUBO() {
+    // DX11域: 全部cbuffer已在init创建(见GPUResources), 此处保留调用点
+    // 与GL同构; 缺失时兜底重建(防御)。
+    if (!gpu_ || !g_dx11.device) return;
+    if (!gpu_->cbEnv) gpu_->cbEnv = createCb(sizeof(dxb::EnvParams));
+    if (!gpu_->cbPhysics) gpu_->cbPhysics = createCb(sizeof(dxb::PhysicsParams));
+    if (!gpu_->cbEmit) gpu_->cbEmit = createCb(sizeof(dxb::EmitParams));
+}
+
+// F#2173: RT产出查询 — 主循环合成直通消费(SRV生命周期归本系统)
+bool ParticleSystem::queryRenderTargetDX(ID3D11ShaderResourceView** outMain,
+                                         ID3D11ShaderResourceView** outFish,
+                                         int* w, int* h) {
+    if (!gpu_ || !gpu_->rtSrv || gpu_->rtW <= 0) {
+        if (outMain) *outMain = nullptr;
+        if (outFish) *outFish = nullptr;
+        if (w) *w = 0;
+        if (h) *h = 0;
+        return false;
+    }
+    if (outMain) *outMain = gpu_->rtSrv;
+    if (outFish) *outFish = gpu_->rtFishSrv;
+    if (w) *w = gpu_->rtW;
+    if (h) *h = gpu_->rtH;
+    return true;
+}
+
+// ============================================================================
+// zero-fill CS(glClearBufferSubData等价) — GPU端清零零CPU带宽
+// ============================================================================
+void ParticleSystem::ensureZeroFillCS() {
+    if (gpu_->csZeroFill || !g_dx11.device) return;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShader(kCSZeroSrc, "CSMain", "cs_5_0", &blob) || !blob) {
+        dbgPrint("[particles] zero-fill CS编译失败(不应发生)\n");
+        return;
+    }
+    g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                       blob->GetBufferSize(), nullptr,
+                                       &gpu_->csZeroFill);
+    blob->Release();
+}
+void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
+    if (!gpu_ || !gpu_->csZeroFill || !buf || !g_dx11.context || byteLen < 4)
+        return;
+    // 复用u0槽的临时UAV(stride4 uint视图) — 清零用途专用, 不与pass冲突
+    ID3D11UnorderedAccessView* uav = createStructUav(buf, 4);
+    if (!uav) return;
+    // 调用点均在pass间隙(init/killAll/维度跳变), 直接绑定+结束后统一解绑
+    g_dx11.context->CSSetShader(gpu_->csZeroFill, nullptr, 0);
+    bindUav(0, uav);
+    UINT groups = (byteLen / 4 + 255) / 256;
+    g_dx11.context->Dispatch(groups, 1, 1);
+    clearCsUavs(0, 8);
+    uav->Release();   // 临时视图即刻释放(引用计数安全)
+}
+
+// ============================================================================
+// 图集/变体参数
+// ============================================================================
+void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
+    if (count > 512) count = 512;   // 512槽(TEX_SLOT_CAPACITY)
+    memcpy(atlasUVs_, uvs, (size_t)count * 4 * sizeof(float));
+    atlasCount_ = count;
+}
+
+void ParticleSystem::setAtlasPages(const int* pages, int count) {
+    // 页号表同步(单页全0无害 — 层0); render期上传到gpu_->atlasPages(E)
+    if (count > 512) count = 512;
+    if (count > 0) memcpy(atlasPages_, pages, (size_t)count * sizeof(int));
+}
+
+// ============================================================================
+// per-variant Shader参数(动态注册/修改; t13/u5缓冲)
+// ============================================================================
+void ParticleSystem::setVariantParams(int type, int variantIdx,
+                                      const float shape[4], const float fallA[4],
+                                      const float fallB[4], const float user[4]) {
+    if (type < 0 || type >= kMaxParticleTypes || variantIdx < 0 ||
+        variantIdx >= kMaxVariantsPerType) return;
+    int off = (type * kMaxVariantsPerType + variantIdx) * 4 * 4;   // 4×vec4/变体(+user通道)
+    {
+        std::lock_guard<std::mutex> lk(variantMtx_);
+        if (shape) memcpy(&variantParams_[off + 0],  shape,  4 * sizeof(float));
+        if (fallA) memcpy(&variantParams_[off + 4],  fallA,  4 * sizeof(float));
+        if (fallB) memcpy(&variantParams_[off + 8],  fallB,  4 * sizeof(float));
+        if (user)  memcpy(&variantParams_[off + 12], user,   4 * sizeof(float));
+    }
+    variantDirty_.store(true);
+}
+
+void ParticleSystem::initVariantParamsFromRegistry() {
+    auto& reg = ParticleRegistry::instance();
+    std::lock_guard<std::mutex> lk(variantMtx_);
+    for (int t = 0; t < kMaxParticleTypes; t++) {
+        VariantParams snap[kMaxVariantsPerType];
+        reg.snapshotParams(t, snap);
+        // 未注册类型 snapshot 填默认 VariantParams{} = 零回归基准
+        // (shape=(0,1,1,0) / fallA=(1,1,0,0) / fallB=(0,0,1,1) / user=(0,0,0,0))
+        int off = t * kMaxVariantsPerType * 4 * 4;   // 4×vec4/变体
+        for (int v = 0; v < kMaxVariantsPerType; v++) {
+            memcpy(&variantParams_[off + v * 16 + 0],  snap[v].shape,  16);
+            memcpy(&variantParams_[off + v * 16 + 4],  snap[v].fallA,  16);
+            memcpy(&variantParams_[off + v * 16 + 8],  snap[v].fallB,  16);
+            memcpy(&variantParams_[off + v * 16 + 12], snap[v].user,   16);
+        }
+    }
+    variantDirty_.store(true);
+}
+
+void ParticleSystem::ensureVariantBuffer() {
+    if (gpu_->varParams.buf || !g_dx11.device) return;
+    std::lock_guard<std::mutex> lk(variantMtx_);
+    if (gpu_->varParams.buf) return;   // 双检
+    // float4[type*1024 + variant*4 + i] — 64类型×256变体×4vec4 = 1MB
+    gpu_->varParams.buf = createStructBuf(16,
+        (size_t)kMaxParticleTypes * kMaxVariantsPerType * 4,
+        variantParams_, true, true);
+    gpu_->varParams.srv = createStructSrv(gpu_->varParams.buf, 16);
+    gpu_->varParams.uav = createStructUav(gpu_->varParams.buf, 16);
+}
+
+void ParticleSystem::uploadVariantParamsDX() {
+    if (!gpu_->varParams.buf) return;
+    std::lock_guard<std::mutex> lk(variantMtx_);
+    updSub(gpu_->varParams.buf, 0, variantParams_, sizeof(variantParams_));
+}
+
+// GPU缓冲回读诊断 — 实现于 particle_system_dx11_render.cpp (readRangeDX
+// staging基建旁, GL 1027-1043逐行对应: meshVarOff窗口72B/meshVerts窗口32B)
+
+void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
+    if (!meshes || count <= 0) return;
+    // 展平所有mesh顶点到一个大缓冲
+    // 每顶点 2个vec4 = [xyz, u] [v, nx, ny, nz]
+    std::vector<float> flatData;
+    int totalVerts = 0;
+
+    for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+        meshOffsets_[i] = totalVerts;
+        // 按索引展开为flat non-indexed顶点(实例化绘制需要)
+        const auto& mesh = meshes[i];
+        if (!mesh.indices.empty()) {
+            meshCounts_[i] = (int)mesh.indices.size();
+            // type内全局索引(uint32域, 97K+顶点fbx来源) —
+            // 展开流=按索引顺序重排的顶点(直通索引时=顶点原序)
+            for (uint32_t idx : mesh.indices) {
+                if (idx < mesh.vertices.size()) {
+                    auto& v = mesh.vertices[idx];
+                    flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+                    flatData.push_back(v.u);
+                    flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+                    flatData.push_back(v.nz);
+                }
+            }
+        } else {
+            // 无索引, 直接按顶点顺序
+            meshCounts_[i] = (int)mesh.vertices.size();
+            for (auto& v : mesh.vertices) {
+                flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+                flatData.push_back(v.u);
+                flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+                flatData.push_back(v.nz);
+            }
+        }
+        totalVerts += meshCounts_[i];
+    }
+    meshTotalVerts_ = totalVerts;
+
+    if (!g_dx11.device) return;
+    // 创建/更新顶点缓冲(float4流, t4)
+    gpu_->meshVerts.release();
+    gpu_->meshVerts.buf = flatData.empty()
+        ? nullptr
+        : createStructBuf(16, flatData.size() / 4, flatData.data(), true, false);
+    if (gpu_->meshVerts.buf)
+        gpu_->meshVerts.srv = createStructSrv(gpu_->meshVerts.buf, 16);
+
+    // 创建/更新meshInfo缓冲(int4[64] — 动态类型) + 非均匀变体偏移表(t11)
+    int info[kMaxParticleTypes * 4] = {};
+    // 非均匀变体偏移表 — 各变体tri数自由, 不要求一致!
+    //   表布局 18项/变体×16变体 → 变体域256(动态类型大变体域):
+    //   [type*258+v](v=0..255) + [256]=总数 + [257]=max; VS寻址*258
+    int vOff[kMaxParticleTypes * 258];
+    for (int i = 0; i < kMaxParticleTypes * 258; i++) vOff[i] = 0;
+    for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+        const auto& mesh = meshes[i];
+        if (mesh.variantOffsets.size() >= 2) {
+            int nVar = (int)mesh.variantOffsets.size() - 1;   // 末项=总数
+            if (nVar > kMaxVariantsPerType) nVar = kMaxVariantsPerType;
+            int maxV = 0;
+            for (int v = 0; v <= nVar; v++) {
+                int start = mesh.variantOffsets[v];
+                int end = (v < nVar) ? mesh.variantOffsets[v + 1]
+                                     : mesh.variantOffsets[nVar];
+                if (v < kMaxVariantsPerType) vOff[i * 258 + v] = start;
+                int span = end - start;
+                if (span > maxV) maxV = span;
+            }
+            vOff[i * 258 + 256] = mesh.variantOffsets[nVar];
+            vOff[i * 258 + 257] = maxV;
+            meshVarMaxVerts_[i] = maxV;                      // draw count上限
+            if (i >= 17 && logDebugEnabled()) {   // #2077诊断: 动态类型表上传
+                std::string os;
+                for (int k = 0; k <= nVar && k < 8; ++k)
+                    os += std::to_string(mesh.variantOffsets[k]) + ",";
+                dbgPrint("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
+                         i, meshCounts_[i], (int)mesh.variantOffsets.size(),
+                         os.c_str(), maxV);
+            }
+            // 负值=VS偏移表模式+mesh变体数(VS钳mvidx防越表) —
+            // 鱼群=单chunk基础mesh(1变体)而粒子携带物种texIdx62-66,
+            // fvidx=texIdx-base须钳界, 否则fvidx≥1查零宽偏移(nv≤0)
+            // 只有小鱼显示; z≤0表模式门控语义(0=无表默认)
+            info[i * 4 + 2] = -nVar;
+        } else {
+            meshVarMaxVerts_[i] = 0;                          // 均匀模式
+        }
+    }
+    gpu_->meshVarOff.release();
+    gpu_->meshVarOff.buf = createStructBuf(4, kMaxParticleTypes * 258,
+                                           vOff, true, false);
+    gpu_->meshVarOff.srv = createStructSrv(gpu_->meshVarOff.buf, 4);
+    for (int i = 0; i < kMaxParticleTypes; i++) {
+        info[i * 4]     = meshOffsets_[i];
+        info[i * 4 + 1] = meshCounts_[i];
+        // .w = uvRaw标志(1=来源原生UV, VS/FS跳过内置UV分区动画/
+        // 皮肤路径, 由注入代码按原生UV自绘) — 上传端单源写, 渲染端只读。
+        if (i < count) info[i * 4 + 3] = meshes[i].uvRaw ? 1 : 0;
+    }
+    // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
+    // variantOffsets非空时.z=0 (VS走偏移表模式, 上方已置0)
+    if (meshVarMaxVerts_[5]  == 0) info[5 * 4 + 2]  = meshCounts_[5] / 10;   // 飞鸟: 10种独立mesh
+    if (meshVarMaxVerts_[16] == 0) info[16 * 4 + 2] = meshCounts_[16] / 10;
+    // 雪雹(t8)/鱼群(t6) 同构十变体合并mesh
+    if (meshVarMaxVerts_[8]  == 0) info[8 * 4 + 2]  = meshCounts_[8] / 10;
+    if (meshVarMaxVerts_[6]  == 0) info[6 * 4 + 2]  = meshCounts_[6] / 10;
+    gpu_->meshInfo.release();
+    gpu_->meshInfo.buf = createStructBuf(16, kMaxParticleTypes, info, true, false);
+    gpu_->meshInfo.srv = createStructSrv(gpu_->meshInfo.buf, 16);
+    // [E-挂载点] mesh/rain渲染程序(vs/fs_particle_mesh等)由子任务E在
+    // particle_system_dx11_render.cpp懒编译(render()消费)
+    // 打印mesh数据统计
+    for (int i = 0; i < kMaxParticleTypes; i++) {
+        if (meshCounts_[i] > 0)
+            dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n", i, meshOffsets_[i], meshCounts_[i]);
+    }
+    dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
+}
+
+// ============================================================================
+// 发射器管理 (CPU侧逻辑与GL无关 — 直接搬)
+// ============================================================================
+int ParticleSystem::addEmitter(const EmitterConfig& config) {
+    int id;
+    if (!emitterFreeList_.empty()) {
+        id = emitterFreeList_.back();
+        emitterFreeList_.pop_back();
+        emitters_[id] = config;
+        // 稳定槽位: 槽复用 → 残留emitterAlive[id]计数清零登记
+        // (uploadEmitterData消费; GPU侧出生/死亡同槽加减恒配平, 复用时旧计数
+        // 属于已消亡配置, 不清零会让新发射器继承幽灵配额=莫名停发)
+        pendingAliveReset_.push_back(id);
+    } else {
+        id = (int)emitters_.size();
+        emitters_.push_back(config);
+    }
+    // 发射器ID被复用 → 撤销该ID的待清除脉冲 (防误杀新发射器的粒子)
+    for (int &k : pendingKillEmitters_) {
+        if (k == id)
+            k = -1;
+    }
+    return id;
+}
+
+void ParticleSystem::removeEmitter(int id) {
+    if (id >= 0 && id < (int)emitters_.size()) {
+        // 火焰发射器销毁 → 无限寿命火焰粒子须随之消亡 (下一帧CS清除)
+        if (emitters_[id].type == (int)ParticleType::Fire)
+            pendingKillFire_ = true;
+        // 鸟顶格30=无限寿命同理 — 销毁鸟发射器时清除鸟粒子(火焰同语义,
+        // 防孤儿永生鸟; killTypeParticles排队清除, 存量鸟发射器按配额即时重发)
+        if (emitters_[id].type == (int)ParticleType::Bird)
+            killTypeParticles((int)ParticleType::Bird);
+        emitters_[id].type = -1; // 标记为无效(禁用Count当哨兵: 与动态类型17冲突)
+        emitters_[id].emitRate = 0;
+        emitterFreeList_.push_back(id);
+    }
+}
+
+// 清除火焰粒子 (发射器销毁/隐藏) — 置标志, 下一帧物理CS执行
+void ParticleSystem::killFireParticles() {
+    pendingKillFire_ = true;
+}
+
+// 清除指定类型所有粒子 — 参数变更时旧参数粒子即时消亡, 新参数重发
+// (水波15/雨7 无需清除: 水波无持久粒子, 雨是全屏程序化)
+void ParticleSystem::killTypeParticles(int typeIdx) {
+    // 动态类型合法(kill_type 经此路径)
+    if (typeIdx < 0 || typeIdx >= kMaxParticleTypes) return;
+    if (typeIdx == (int)ParticleType::Ripple || typeIdx == (int)ParticleType::Splash ||
+        typeIdx == (int)ParticleType::Rain)
+        return;
+    {
+        std::lock_guard<std::mutex> lk(killTypeMtx_);
+        // 当前槽命中: 重置重发窗口(持续spawn的兜杀窗口延长)
+        if (pendingKillType_ == typeIdx) {
+            pendingKillRepeat_ = 3;
+        } else {
+            // 已排队同type: 重置其重发窗口; 否则队尾入队 — 连发多type
+            // 不再互相覆盖(每帧消费一个type, 依次清场)
+            bool queued = false;
+            for (auto& k : pendingKillQueue_) {
+                if (k.first == typeIdx) { k.second = 3; queued = true; break; }
+            }
+            if (!queued) pendingKillQueue_.push_back({typeIdx, 3});
+        }
+    }
+    // 同步清spawn出生类型渲染位(该类全灭后不再参与渲染pass)
+    luaSpawnTypeMask_ &= ~(1ull << typeIdx);
+}
+
+// 清除指定发射器所有存量粒子 — 面板删除slot时立刻清除该slot粒子显示
+// (发射器移除只停发射; 已发射粒子会存活到自然消亡, 鱼/鸟等长寿命类型残留明显)
+// 置pendingKillEmitters_空槽; 下一帧物理CS对extra.y=命中ID的粒子置life=0,
+// 走统一死亡回收(写死态+入freeList+counter清账)。
+void ParticleSystem::killEmitterParticles(const std::vector<int> &ids) {
+    for (int id : ids) {
+        if (id < 0)
+            continue;
+        bool already = false;
+        for (int &k : pendingKillEmitters_) {
+            if (k == id) { already = true; break; }
+            if (k < 0) { k = id; already = true; break; }
+        }
+        // 64槽=emitterAlive槽位上界, 唯一id恒容纳
+        // (语义见cs_physics uKillEmitters)
+        (void)already;
+    }
+}
+
+// ============================================================================
+// Lua精确出生staging / 标签击杀 / 生物网格信息 (CPU侧 — 直接搬)
+// ============================================================================
+int ParticleSystem::setLuaSpawnBatch(const std::vector<float>& items) {
+    if (items.empty()) return 0;
+    static constexpr int kItemFloats = 20;
+    int n = (int)(items.size() / kItemFloats);
+    int queued = 0, dropped = 0;
+    // spawn_batch出生的类型并入渲染typeMask — typeMask按emitters构建,
+    // 无emitter的出生类型不在掩码→渲染pass跳过="粒子在但不显示"。
+    // 置位保持到killAll/killType。
+    {
+        int maskN = std::min(n, (int)items.size() / kItemFloats);
+        for (int i = 0; i < maskN; i++) {
+            int ty = (int)items[(size_t)i * kItemFloats + 8];
+            if (ty >= 0 && ty < 64) luaSpawnTypeMask_ |= (1ull << ty);
+        }
+    }
+    std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+    for (int i = 0; i < n; i += 2048) {
+        int cnt = std::min(2048, n - i);
+        // 排队上限16批(32768项): 防owner停滞无限堆积(调用方按负数感知丢弃)
+        if ((int)luaSpawnPending_.size() >= 16) { dropped += cnt; continue; }
+        LuaSpawnEntry e;
+        e.items.assign(items.begin() + (size_t)i * kItemFloats,
+                       items.begin() + (size_t)(i + cnt) * kItemFloats);
+        luaSpawnPending_.push_back(std::move(e));
+        queued += cnt;
+    }
+    return dropped ? -dropped : queued;
+}
+
+int ParticleSystem::snapshotBatch(const std::vector<float>& items,
+                                  const std::vector<int>& clearTypes) {
+    static constexpr int kItemFloats = 20;
+    if (items.size() / kItemFloats > 2048) return 0;   // 快照必须单批原子
+    // 快照type渲染掩码置位(同spawn) + 清staging/kill队列旧项 + 取消
+    // kill重发 — 全部在锁内原子完成, 防旧快照项/旧kill与新快照交错
+    {
+        std::lock_guard<std::mutex> klk(luaKillMtx_);
+        for (int ty : clearTypes) {
+            if (ty < 0 || ty >= 64) continue;
+            // 1. kill队列同type项剔除(tag kill会杀新快照块)
+            luaKillPending_.erase(
+                std::remove_if(luaKillPending_.begin(), luaKillPending_.end(),
+                               [ty](const LuaKillTag& k) {
+                                   return (int)k.type == ty;
+                               }),
+                luaKillPending_.end());
+            // 2. kill_type重发取消(重发兜杀会误杀新快照块) — 当前槽+排队项
+            // (锁序: luaKillMtx_→killTypeMtx_, 与消费端单锁无环)
+            {
+                std::lock_guard<std::mutex> klk2(killTypeMtx_);
+                if (pendingKillType_ == ty) { pendingKillRepeat_ = 0; }
+                pendingKillQueue_.erase(
+                    std::remove_if(pendingKillQueue_.begin(),
+                                   pendingKillQueue_.end(),
+                                   [ty](const std::pair<int, int>& k) {
+                                       return k.first == ty;
+                                   }),
+                    pendingKillQueue_.end());
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+        for (int ty : clearTypes) {
+            if (ty < 0 || ty >= 64) continue;
+            // 3. staging旧批同type项剔除(旧快照/普通项晚出生=残留)
+            for (auto& ent : luaSpawnPending_) {
+                if (ent.clearTypes.empty()) continue;   // 普通批fx等: 剔除同type项
+                std::vector<float> keep;
+                keep.reserve(ent.items.size());
+                for (size_t i = 0; i + kItemFloats <= ent.items.size();
+                     i += kItemFloats) {
+                    if ((int)ent.items[i + 8] == ty) continue;
+                    keep.insert(keep.end(), ent.items.begin() + i,
+                                ent.items.begin() + i + kItemFloats);
+                }
+                // 快照批整体丢弃(被更新的快照取代, 清场由新批负责)
+                ent.items.swap(keep);
+            }
+            // 旧快照批(含同clearType)整体移除
+            luaSpawnPending_.erase(
+                std::remove_if(luaSpawnPending_.begin(), luaSpawnPending_.end(),
+                               [ty](const LuaSpawnEntry& e) {
+                                   for (int ct : e.clearTypes)
+                                       if (ct == ty) return true;
+                                   return false;
+                               }),
+                luaSpawnPending_.end());
+            luaSpawnTypeMask_ |= (1ull << ty);
+        }
+        // 4. 前插(优先消费, 下一Pass0b即生效)
+        LuaSpawnEntry e;
+        e.items = items;
+        e.clearTypes = clearTypes;
+        luaSpawnPending_.insert(luaSpawnPending_.begin(), std::move(e));
+    }
+    return (int)(items.size() / kItemFloats);
+}
+
+int ParticleSystem::killTagged(int type, uint32_t tag, uint32_t mask,
+                               int exGen, float spawnSeq) {
+    if (type < 0 || type >= kMaxParticleTypes) return 0;
+    std::lock_guard<std::mutex> lk(luaKillMtx_);
+    // 队列上限64: 每帧消费kLuaKillBatch条(480/s), 正常需求远低于此;
+    // 溢出丢弃由返回0感知(调用方降级/重试)
+    if (luaKillPending_.size() >= 64) return 0;
+    // 重发3帧: 兜杀spawn出生落在窗口外的高位槽(窗口下帧才扩展)
+    luaKillPending_.push_back({(float)type, (float)tag, (float)mask, 1.0f,
+                                3, exGen & 0xFF, spawnSeq});
+    return (int)luaKillPending_.size();
+}
+
+int ParticleSystem::moveTagged(int type, uint32_t tag, uint32_t mask,
+                               float dx, float dy, float scale,
+                               float px, float py, float sizeScale,
+                               float spawnSeq) {
+    if (type < 0 || type >= kMaxParticleTypes) return 0;
+    std::lock_guard<std::mutex> lk(luaMoveMtx_);
+    // 与kill同容量; 每帧消费4条(240/s); spawnSeq=出生批水位门栏
+    if (luaMovePending_.size() >= 64) return 0;
+    luaMovePending_.push_back({(float)type, (float)tag, (float)mask, 1.0f,
+                                dx, dy, scale, px, py, sizeScale, spawnSeq});
+    return (int)luaMovePending_.size();
+}
+
+int ParticleSystem::setStateBatch(const std::vector<float>& items) {
+    if (items.empty() || items.size() % 12 != 0) return 0;
+    std::lock_guard<std::mutex> lk(luaSetStateMtx_);
+    // 队列上限16批: 每帧消费一批(2048条); 溢出整批丢弃由返回0感知
+    if (luaSetStatePending_.size() >= 16) return 0;
+    int n = (int)(items.size() / 12);
+    if (n > 2048) n = 2048;
+    luaSetStatePending_.push_back(std::vector<float>(
+        items.begin(), items.begin() + (size_t)n * 12));
+    return n;
+}
+
+ParticleSystem::BioGridInfo ParticleSystem::getBioGridInfo() const {
+    BioGridInfo b;
+    b.enabled = false;
+    auto& reg = ParticleRegistry::instance();
+    for (const auto& em : emitters_) {
+        if (em.type < 0) continue;
+        if (reg.behaviorOf(em.type) == (int)ParticleType::Fish) {
+            b.enabled = true;
+            break;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        b.dim[i] = bioDim_[i];
+        b.min[i] = bioDomMin_[i];
+        b.max[i] = bioDomMax_[i];
+        b.cell[i] = (bioDomMax_[i] - bioDomMin_[i]) /
+                    std::max(b.dim[i], 1.0f);
+    }
+    b.cellDiag = std::sqrt(b.cell[0] * b.cell[0] + b.cell[1] * b.cell[1] +
+                           b.cell[2] * b.cell[2]);
+    return b;
+}
+
+void ParticleSystem::clearEmitters() {
+    // 含火焰发射器时, 无限寿命火焰粒子须随之消亡
+    // 鸟顶格30=无限寿命同理 — 含鸟发射器时鸟粒子须随之消亡
+    for (const auto& em : emitters_) {
+        if (em.type == (int)ParticleType::Fire) pendingKillFire_ = true;
+        if (em.type == (int)ParticleType::Bird)
+            killTypeParticles((int)ParticleType::Bird);
+    }
+    emitters_.clear();
+    emitterFreeList_.clear();
+    // 稳定槽位: 槽位体系整体复位 — 冻结快照/待清计数随槽一起消亡
+    lastLiveEmitter_.clear();
+    pendingAliveReset_.clear();
+}
+
+void ParticleSystem::killAllParticles() {
+    if (!gpu_) return;
+    luaSpawnTypeMask_ = 0;   // 全灭清spawn出生渲染位
+    // 重建空闲列表: 所有粒子都可用
+    // 逆序初始化, 与init()一致; 第一个分配的是索引0
+    std::vector<uint32_t> freeIndices((size_t)maxParticles_);
+    for (int i = 0; i < maxParticles_; i++)
+        freeIndices[(size_t)i] = (uint32_t)(maxParticles_ - 1 - i);
+    updSub(gpu_->freeList.buf, 0, freeIndices.data(),
+           (size_t)maxParticles_ * sizeof(uint32_t));
+
+    // 重置计数器: freeCount=maxParticles, 其余清零(含头鱼槽[88..501])
+    std::vector<uint32_t> counters(dxb::kCounterU32, 0);
+    counters[0] = (uint32_t)maxParticles_;
+    updSub(gpu_->counters.buf, 0, counters.data(),
+           dxb::kCounterU32 * sizeof(uint32_t));
+
+    // 清零粒子数据 (life=0 → 死亡状态) — GPU端zero-fill CS
+    // (避免 CPU 分配+memset+上传 128MB 大块传输卡顿)
+    dispatchZeroFillDX(gpu_->particles.buf,
+                       (UINT)((size_t)maxParticles_ * kParticleSlotBytes));
+
+    // 生物网格整块清零: 全粒子即灭 → 槽位(ids)+归属表(owner)全部归空。
+    // 槽位id是粒子idx+1, 槽位复用时idx会被重新分配 → 不清零=幽灵槽位指向
+    // 新生粒子(其首帧读到非零owner误认旧槽=错格迁移)。GPU端清零(含
+    // bioOwnerN 8段表 40MB@1M池)。
+    clearBioGridLocked();
+
+    stats_.activeParticles = 0;
+    stats_.emitAccumulator = 0;
+    // 切图/重建后禁止沿用旧累积, 否则首帧按 maxParticles 打光
+    for (auto& em : emitters_)
+        em.emitAccumulator = 0.0f;
+    fwEmitSoftStart_ = true;
+    // 全池清零后无任何活粒子 → 窗口下限同步归零, 恢复按需扩窗
+    csRangeFloor_ = 0;
+    fwMaxLiveSlot_ = 0; // 窗口安全下限同步归零 (counters[81]/[82]已被上方全量重置覆盖)
+    // 全灭(清空/切图/重开) → 烟花弹体会话上限同步回落
+    s_fwMaxSize = 160.0f;
+    // 渲染实例数同步归零 (否则下帧仍按旧值 draw 死槽)
+    lastMeshAlive_ = 0;
+    lastBbAlive_ = 0;
+    lastHailAlive_ = 0;
+    lastFishAlive_ = 0;
+}
+
+// === #2073/#9361: 生物网格整块清零(格槽ids+归属表owner) ===
+// killAll(全粒子即灭)与维度跳变(旧owner索引按旧布局编码=错格)共用。
+void ParticleSystem::clearBioGridLocked() {
+    if (!gpu_ || !gpu_->bioGrid.buf) return;
+    const size_t nU32 = (size_t)262144 * 8 + (size_t)maxParticles_ * 8;
+    dispatchZeroFillDX(gpu_->bioGrid.buf, (UINT)(nU32 * 4));
+}
+
+// === #2073/#9361: 鱼群取景域+生物网格维度计算(每帧bio上传前, 纯CPU) ===
+// ①内置鱼群(type=Fish槽)且发射位置=全图(0)/全屏(5)在场 → 网格x/y域收紧
+//   (细节语义见GL版同名函数注释 — 逐行同源)
+// ②维度xy按域长宽比、z=min(nx,ny); 总格数守恒≤64³=262144
+// ③维度跳变 → clearBioGridLocked(布局编码变化); 域min/max微变不清零
+void ParticleSystem::computeFishDomain() {
+    bool fullFish = false;
+    for (const auto& em : emitters_) {
+        if (em.type != (int)ParticleType::Fish) continue;   // 仅内置鱼群槽
+        if (em.emitPositionMode == 0 || em.emitPositionMode == 5) {
+            fullFish = true;
+            break;
+        }
+    }
+    float mn[3] = {env_.boundMinX, env_.boundMinY, env_.boundMinZ};
+    float mx[3] = {env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ};
+    if (fullFish) {
+        // 域x/y=±0.56×RT — persp中位内缩补偿+半条出界裕量(详见GL版注释)
+        const float hx = screenW_ * 0.56f, hy = screenH_ * 0.56f;
+        mn[0] = std::max(mn[0], -hx); mx[0] = std::min(mx[0], hx);
+        mn[1] = std::max(mn[1], -hy); mx[1] = std::min(mx[1], hy);
+        // z域=min(W,H)全幅; 水下深度带[8%·hz, hz](#9936/#9938)
+        const float hz = std::min(screenW_, screenH_) * 0.50f;
+        mn[2] = std::max(mn[2], hz * 0.08f); mx[2] = std::min(mx[2], hz);
+        // === #9951 海洋斜视域扩展 — 深度带上移补偿(详见GL版注释) ===
+        float yLoE = 0.0f, yHiE = 0.0f;
+        bool yExt = false;
+        const float hhY = screenH_ * 0.5f;
+        const float margY = hhY * 0.12f;   // 与0.56(=1.12×hh)出界裕量同源
+        const float scrTopY = (waterMaskActive_ && waterMaskRes_ >= 8)
+                            ? (0.5f - waterSpanTop_) * screenH_ : hhY;
+        for (const auto& em : emitters_) {
+            if (em.type != (int)ParticleType::Fish) continue;
+            if (em.closeupStatic > 0.5f) continue;   // 特写展台静态, 域无关
+            const float wf = computeEmitterWaterFish(em.posX, em.posY,
+                                                     em.sizeX, em.sizeY);
+            if (wf < 0.5f) continue;
+            float tV = std::clamp(em.viewAngle, 0.0f, 1.0f);
+            if (std::fabs(tV - 0.5f) < 0.001f) tV = 0.0f; // 未动滑条=俯视(同b3)
+            const float angV = (tV < 0.5f)
+                ? (1.5708f * (1.0f - tV * 2.0f))
+                : (-1.5708f * ((tV - 0.5f) * 2.0f));
+            const float dVc = angV - 1.5708f;          // 鱼=环绕相机(b3同源)
+            const float aSe = std::fabs(std::sinf(dVc));
+            if (aSe < 1e-4f) continue;                 // 无倾斜: 旧域已覆盖
+            const float aCe = std::max(std::fabs(std::cosf(dVc)), 0.15f);
+            // 屏y=py·ce−pz·se(se<0) → py=(屏y−pz·|se|)/ce
+            float loE = (-hhY - margY - aSe * mx[2]) / aCe;
+            float hiE = (scrTopY + margY - aSe * mn[2]) / aCe;
+            // 近侧视(ce→0)域爆炸防御: |py|≤2.2·hh(0.15钳=shader vCeC同源)
+            loE = std::max(loE, -2.2f * hhY);
+            hiE = std::min(hiE, 2.2f * hhY);
+            if (!yExt || loE < yLoE) yLoE = loE;
+            if (!yExt || hiE > yHiE) yHiE = hiE;
+            yExt = true;
+        }
+        if (yExt) {
+            mn[1] = std::min(mn[1], yLoE);   // 下探扩出env界(图底水带可达)
+            mx[1] = std::min(mx[1], yHiE);   // 上界收到水顶线(省死格)
+        }
+    }
+    fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
+    // #9361 维度
+    const float wDom = std::max(mx[0] - mn[0], 1.0f);
+    const float hDom = std::max(mx[1] - mn[1], 1.0f);
+    const float aspect = wDom / hDom;
+    const float amax = std::max(aspect, 1.0f / aspect);
+    float k = std::cbrt(262144.0f / amax);
+    k = std::clamp(k, 24.0f, 64.0f);
+    float nx = std::round(k * std::max(aspect, 1.0f));
+    float ny = std::round(k * std::max(1.0f / aspect, 1.0f));
+    float nz = std::min(nx, ny);
+    double total = (double)nx * (double)ny * (double)nz;   // 取整溢出防御
+    if (total > 262144.0) {
+        const float shrink = (float)(262144.0 / total);
+        const float c3 = std::cbrt(shrink);
+        nx = std::max(std::floor(nx * c3), 24.0f);
+        ny = std::max(std::floor(ny * c3), 24.0f);
+        nz = std::min(nx, ny);
+    }
+    const bool dimChanged = (int)nx != (int)bioDim_[0]
+                         || (int)ny != (int)bioDim_[1]
+                         || (int)nz != (int)bioDim_[2];
+    bioDim_[0] = nx; bioDim_[1] = ny; bioDim_[2] = nz;
+    bioDomMin_[0] = mn[0]; bioDomMin_[1] = mn[1]; bioDomMin_[2] = mn[2];
+    bioDomMax_[0] = mx[0]; bioDomMax_[1] = mx[1]; bioDomMax_[2] = mx[2];
+    if (dimChanged) clearBioGridLocked();
+}
+
+int ParticleSystem::recommendedCapacity() const {
+    // 按发射器峰值估算; 烟花爆炸子粒子远大于「烟花个数」配额
+    long long need = 8192;
+    for (const auto& em : emitters_) {
+        if (em.type < 0) continue;
+        int n = std::max(em.maxParticles, 1);
+        if (em.type == (int)ParticleType::Firework) {
+            // 每壳: 爆星+拖尾高峰远大于壳配额; 拉满时按 ~2500/壳预留
+            need = std::max(need, (long long)n * 2500LL);
+        } else {
+            need += (long long)n * 3LL;
+        }
+    }
+    need += need / 4; // 25% headroom
+    if (need < 8192) need = 8192;
+    if (need > INT_MAX / 2) need = INT_MAX / 2;
+    return (int)need;
+}
+
+bool ParticleSystem::ensureCapacity(int minParticles) {
+    // 动态扩容已禁用: 保持init容量, 避免拉满后帧环无法回收
+    (void)minParticles;
+    return initialized_ && gpu_ && maxParticles_ > 0;
+}
+
+bool ParticleSystem::shrinkCapacity(int targetParticles) {
+    (void)targetParticles;
+    return true;
+}
+
+// 统一兜底: 未初始化的 typeVfx_[i] 槽位填权威默认值
+// 唯一默认值来源 = getDefaultVfx*/getDefaultParams (particle_system.h)
+// — 统一为"仅空槽填充"
+void ParticleSystem::fillDefaultTypeVfx() {
+    // 动态类型槽也填默认(getDefaultVfx default分支; 注册后由
+    // uploadEmitterData 按行为域写槽覆盖)
+    for (int i = 0; i < kMaxParticleTypes; i++) {
+        if (typeVfx_[i][3] >= 0.5f) continue; // 已初始化
+        float a, b, c;
+        getDefaultVfx((ParticleType)i, a, b, c);
+        typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
+        typeVfx_[i][3] = (i == (int)ParticleType::Lightning)
+            ? getDefaultVfxD(ParticleType::Lightning)   // 闪电: w=递归深度
+            : getDefaultParams((ParticleType)i).sizeBase;
+    }
+}
+
+// ── 发射器水面范围判定(纯CPU — 与GL逐行同源; 判定优先级注释见GL版) ──
+float ParticleSystem::computeEmitterWaterFish(float posX, float posY, float halfW, float halfH) const {
+    // 世界域尺寸(渲染路径把screenW_覆写成RT尺寸, 发射器坐标是世界域)
+    const float ewW = (float)(worldW_ > 0 ? worldW_ : screenW_);
+    const float ewH = (float)(worldH_ > 0 ? worldH_ : screenH_);
+    if (ewW < 1.0f || ewH < 1.0f) return 0.0f;
+    // 图片显示矩形(桌面系y下): 中心(centerX,centerY)+disp — mask纹理域
+    const float hwImg = waterMaskDispW_ * 0.5f, hhImg = waterMaskDispH_ * 0.5f;
+    // 单点采样: frag坐标(y向下) → 水内1 / 岸或域外0 / 无mask体系-1
+    const bool imgRectOk = (waterMaskDispW_ >= 8.0f && waterMaskDispH_ >= 8.0f);
+    auto maskSample = [&](float fx, float fy) -> int {
+        if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
+            float u, v;
+            if (imgRectOk) {
+                // 图片局部坐标(含旋转) + 贴边钳入矩形(图外发射域采样最近图边)
+                float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
+                float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
+                float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
+                lx = std::clamp(lx, -hwImg, hwImg);
+                ly = std::clamp(ly, -hhImg, hhImg);
+                u = lx / (2.0f * hwImg) + 0.5f;
+                v = ly / (2.0f * hhImg) + 0.5f;
+            } else {
+                // 旧uvLocal世界全域语义(mask矩形=全屏)
+                u = fx / std::max(ewW, 1.0f);
+                v = fy / std::max(ewH, 1.0f);
+            }
+            if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0;
+            int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
+            int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
+            return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1 : 0;
+        }
+        // 无线框但水波sim激活 → 图片显示矩形=水面(DX域: sim由E接管,
+        // rippleSimReady_在E就绪前恒false — 语义同GL)
+        if (rippleSimReady_ && queryRippleActive() &&
+            imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
+            const float fyUp = ewH - fy;
+            return (fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
+                    fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3]) ? 1 : 0;
+        }
+        return -1;
+    };
+    // 锚点+发射域5×5采样 (halfW/H=发射域半宽高; 详见GL版注释)
+    int water = 0, unknown = 0;
+    for (int sy = -2; sy <= 2; sy++) {
+        for (int sx = -2; sx <= 2; sx++) {
+            float fx = posX + ewW * 0.5f + (float)sx * halfW * 0.5f;
+            float fy = ewH * 0.5f - (posY + (float)sy * halfH * 0.5f);
+            int r = maskSample(fx, fy);
+            if (r > 0) water++;
+            else if (r < 0) unknown++;
+        }
+    }
+    if (unknown == 25) return 0.0f; // 无任何水面mask体系 → 非水面鱼
+    return water > 0 ? 1.0f : 0.0f;
+}
+
+void ParticleSystem::uploadEmitterData() {
+    if (!gpu_ || emitters_.empty()) return;
+
+    // 构建发射器GPU数据 (每个发射器 14*float4=224字节)
+    // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams,
+    //       extraParams, dirCone, windEnv, lightParams, anisoParams,
+    //       normalWind, emitShift, viewParams
+    // ⚠ HLSL端 struct EmitterGPU 必须与本文严格一致 (14×float4; 勿加占位成员!)
+    // 稳定槽位映射 — 死槽(type<0)上传"冻结占位记录"而非跳过,
+    // GPU数组下标恒==CPU emitters_下标(语义见GL版同名函数注释)。
+    struct EmitterGPUData {
+        float posShape[4];     // xyz=center, w=shape
+        float sizeDir[4];      // xyz=size, w=alpha
+        float velParams[4];    // x=effMaxP(发射CS), y=vfxB(发光), z=vfxC(鼠标吸引), w=vfxA(翅膀频率) — 昆虫per-emitter
+        float typeParams[4];   // x=type, y=texIdx, z=hue, w=lightness
+        float lifeParams[4];   // x=lifeBase, y=lifeVar, z=sizeBase, w=sizeVar
+        float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=vfxF(昆虫飞行速度倍率/火焰喷射方向角)
+        float extraParams[4];  // x=rotSpeed(飞鸟=emitPositionMode), y=windFactor, z=锁变体, w=typeBase
+        float dirCone[4];      // xyz=dir, w=coneAngleRad
+        float windEnv[4];      // per-emitter 风: x=windBaseX, y=windBaseY, z=windTurbulence, w=复用槽
+        float lightParams[4];  // per-emitter 光照: x=roll, y=pitch, z=strength, w=ambientCoef
+        float anisoParams[4];  // per-emitter 各向异性: x=R, y=G, z=B, w=strength
+        float normalWind[4];   // per-emitter 法线+风: x=normalMapOn, y=normalStrength, z=breeze, w=airwave
+        float emitShift[4];    // 一次性平移增量: xy=shift, 已有粒子GPU端pos+=shift后CPU清零
+        float viewParams[4];   // x=视角(0俯视~0.5平视~1仰视), y=水面鱼标志, z=水面线y, w=特写静态
+    };
+
+    std::vector<EmitterGPUData> gpuEmitters;
+    float totalEmit = 0;
+    bool burstConsumed = false; // GPU burst本帧是否已消费(循环尾置0)
+    const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取大
+    const bool emitBoosting = emitBoost > 1.001f;
+
+    // 重置 per-type 像素碰撞标志 (由 emitter 循环中按需置 1)
+    memset(typePixelCollision_, 0, sizeof(typePixelCollision_));
+    // 重置 per-type 星尘开关
+    memset(typeStardust_, 0, sizeof(typeStardust_));
+
+    anyWaterFish_ = false; // 每帧重算水面鱼存在标志
+
+    bool sawFireworkEmitter = false; // 无烟花发射器→s_fwMaxSize回落重渐进
+
+    const int emSlotCount = (int)emitters_.size();
+    if ((int)lastLiveEmitter_.size() < emSlotCount)
+        lastLiveEmitter_.resize(emSlotCount);
+    for (int ei = 0; ei < emSlotCount; ++ei) {
+        const bool dead = emitters_[ei].type < 0;
+        EmitterConfig emLocal;
+        if (dead) {
+            emLocal = lastLiveEmitter_[ei];
+            if (emLocal.type < 0) { // 从未活过的槽(防御; freelist只含曾活槽)
+                gpuEmitters.push_back(EmitterGPUData{});
+                continue;
+            }
+            emLocal.emitRate = 0.0f; // 占位不发射 (emitParams.x=0)
+        } else {
+            emLocal = emitters_[ei];
+        }
+        EmitterConfig& em = emLocal;
+
+        TypeParams tp = getDefaultParams((ParticleType)em.type);
+
+        // 覆盖参数 (gravity不再受override → 统一9.8常量)
+        if (em.windFactorOverride >= 0) tp.windFactor = em.windFactorOverride;
+        if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
+        if (em.sizeVariance >= 0) tp.sizeVariance = em.sizeVariance; // 按物种体长派生的方差
+        if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
+
+        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/云雾/烟雾/火星不加速
+        const bool emitFidelity =
+            em.type == (int)ParticleType::Leaf || em.type == (int)ParticleType::Petal ||
+            em.type == (int)ParticleType::Paper || em.type == (int)ParticleType::CloudMist ||
+            em.type == (int)ParticleType::Smoke || em.type == (int)ParticleType::Spark;
+        // typeBoost只加速发射率(见下方emitExpected), 不膨胀配额
+        const float typeBoost =
+            (emitBoosting && isWindEmitBoostType((ParticleType)em.type) && !emitFidelity && em.emitRate >= 1.0f)
+                ? emitBoost : 1.0f;
+        // 「最大粒子数」=活粒子数硬上限(语义见GL版注释)
+        const int effMaxP = std::max(em.maxParticles, 1);
+
+        EmitterGPUData g = {};
+        // 鱼与昆虫/渲染同原生语义 pos.xy=屏幕/z=纵深, 全链无特殊轴
+        g.posShape[0] = em.posX; g.posShape[1] = em.posY; g.posShape[2] = em.posZ;
+        g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
+        g.posShape[3] = (float)em.shape;
+        g.sizeDir[3] = em.colorAlpha; // alpha传到发射CS的sizeDir.w
+        g.velParams[0] = (float)effMaxP; // 每发射器活跃上限 (发射 CS)
+        g.typeParams[0] = (float)em.type;
+        // textureIndex: emitter中存储的是相对变体索引(0=第一种..),
+        // tp.textureIndex是该类型的atlas基地址; 绝对槽位=基地址+相对索引
+        g.typeParams[1] = (float)(em.textureIndex >= 0
+            ? variantAtlasSlot(tp.textureIndex, em.textureIndex)
+            : tp.textureIndex);
+        // 每种类型的默认颜色(hue/sat/lightness) → 树叶/花瓣外走经典色表
+        float defHue = 90.0f, defSat = 0.5f, defLit = 0.5f;
+        if (em.type == (int)ParticleType::Leaf) {
+            defHue = 90.0f; defSat = 0.70f; defLit = 0.45f;
+        } else if (em.type == (int)ParticleType::Petal) {
+            defHue = 340.0f; defSat = 0.80f; defLit = 0.70f;
+        } else {
+            getParticleClassicColor((ParticleType)em.type, defHue, defSat, defLit);
+        }
+        // textureIndex<0(随机) 或 colorHue<0(关闭自定义颜色) → 使用贴图自带颜色
+        if (em.textureIndex < 0 || em.colorHue < 0.0f) {
+            g.typeParams[2] = -1.0f;
+            g.typeParams[3] = 1.0f;
+        } else {
+            float hue = em.colorHue >= 0 ? em.colorHue : defHue;
+            float sat = em.colorSaturation >= 0 ? em.colorSaturation : defSat;
+            // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
+            g.typeParams[2] = floorf(hue) + std::min(std::max(sat, 0.0f), 0.99f);
+            g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
+        }
+
+        g.lifeParams[0] = tp.lifeBase;
+        g.lifeParams[1] = tp.lifeVariance;
+        g.lifeParams[2] = tp.sizeBase;
+        g.lifeParams[3] = tp.sizeVariance;
+
+        // 本帧发射数量 = 泊松薄化(随机时间间隔, 禁固定间隔; 详见GL版注释)
+        const bool fullscreenWater = (em.type == (int)ParticleType::Ripple || em.type == (int)ParticleType::Splash);
+        const bool isFirework = (em.type == (int)ParticleType::Firework);
+        // 烟花: 切图/卡顿后dt可達0.25s — 按满dt累积会一次打光整份壳配额
+        float emitDt = env_.deltaTime;
+        if (emitDt < 0.0f) emitDt = 0.0f;
+        if (isFirework && emitDt > (1.0f / 30.0f))
+            emitDt = 1.0f / 30.0f;
+        float emitExpected = em.emitRate * typeBoost * emitDt;
+        if (fullscreenWater) emitExpected = 0.0f;
+        int emitThisFrame = (int)emitExpected;
+        float emitFrac = emitExpected - (float)emitThisFrame;
+        if (emitFrac > 1e-6f && s_emitRand01() < emitFrac)
+            emitThisFrame += 1;
+        // 未注册动态类型的发射器禁发(语义见GL版注释) — 注册后下帧自动开闸
+        if (em.type >= (int)ParticleType::Count &&
+            !ParticleRegistry::instance().getTypeMeta(em.type)) {
+            emitThisFrame = 0;
+            emitFrac = 0.0f;
+        }
+        em.emitAccumulator = 0.0f; // 泊松薄化不再使用累加器 (字段保留兼容存档)
+        // 烟花: 弹体数走会话上限(与UI「大小」无关); 「大小」→爆星寿命系数
+        if (isFirework) {
+            if (!dead) sawFireworkEmitter = true; // 死槽占位不算活烟花发射器
+            // 单帧按发射率×本帧dt封顶(至少1), 禁止用maxParticles当作单帧上限
+            int rateCap = (int)std::ceil((double)em.emitRate * (double)emitDt + 1e-9);
+            if (rateCap < 1) rateCap = 1;
+            emitThisFrame = std::min(emitThisFrame, rateCap);
+            if (fwEmitSoftStart_)
+                emitThisFrame = std::min(emitThisFrame, 1);
+            emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
+            float maxS = std::min(350.0f, s_fwMaxSize);
+            g.lifeParams[2] = maxS;
+            // lifeParams.w: 随机同时种类上限 (原sizeVariance对烟花无用)
+            int maxKinds = em.fwMaxRandomKinds;
+            if (maxKinds < 1) maxKinds = 1;
+            if (maxKinds > 10) maxKinds = 10;
+            g.lifeParams[3] = (float)maxKinds;
+        }
+        // GPU鱼群burst — CPU只调度本帧发射数量(语义见GL版注释)
+        bool fishLikeBurst =
+            em.type == (int)ParticleType::Fish ||
+            ((int)em.type >= (int)ParticleType::Count &&
+             ParticleRegistry::instance().behaviorOf((int)em.type) == 6);
+        // 场景水面mask在路上但未激活 → 冻结鱼类出生(详见GL版注释)
+        const bool maskWaitBirth =
+            fishLikeBurst &&
+            waterMaskExpected_.load(std::memory_order_relaxed) && !waterMaskActive_;
+        if (maskWaitBirth) emitThisFrame = 0;
+        if (!dead && fishLikeBurst && gpuBurstPending_ > 0 && !maskWaitBirth &&
+            ParticleRegistry::instance().variantDomainCount((int)em.type) > 0 &&
+            (!gpuBurstWaitMask_ || waterMaskActive_)) {
+            int burstN = std::min(gpuBurstPending_, std::max(em.maxParticles, 1));
+            if (emitThisFrame < burstN) emitThisFrame = burstN;
+            burstConsumed = true;
+        }
+        g.emitParams[0] = (float)emitThisFrame;
+        g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
+        g.emitParams[2] = tp.speedVariance;
+        // emitParams.w 复用 — 昆虫=飞行速度倍率vfxF; 火焰=喷射方向vfxE
+        if (em.type == (int)ParticleType::Fire)
+            g.emitParams[3] = em.vfxE;
+        else
+            g.emitParams[3] = em.vfxF;
+
+        // 昆虫per-emitter特效参数: velParams.yzw = vfxB/vfxC/vfxA
+        g.velParams[1] = em.vfxB;
+        g.velParams[2] = em.vfxC;
+        g.velParams[3] = em.vfxA;
+
+        // 动态鱼类别(行为域6)同Fish转发emitPositionMode(CS出生模式消费)
+        bool fishLikeEm = (em.type == (int)ParticleType::Bird ||
+                           em.type == (int)ParticleType::Insect ||
+                           em.type == (int)ParticleType::Fish ||
+                           ((int)em.type >= (int)ParticleType::Count &&
+                            ParticleRegistry::instance().behaviorOf((int)em.type) == 6));
+        g.extraParams[0] = fishLikeEm
+                               ? (float)em.emitPositionMode
+                               : tp.rotationSpeed;
+        g.extraParams[1] = tp.windFactor;
+        g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
+        g.extraParams[3] = (float)tp.textureIndex; // atlas基础索引(typeBase)
+
+        // 特效参数 → 每类型表(死槽占位不聚合per-type表 — 语义见GL版注释)
+        int ti = (int)em.type;
+        if (!dead && ti >= 0 && ti < kMaxParticleTypes) {
+            int tiEff = (ti >= (int)ParticleType::Count)
+                          ? ParticleRegistry::instance().behaviorOf(ti) : ti;
+            ti = tiEff;
+            typeVfx_[ti][0] = em.vfxA;
+            typeVfx_[ti][1] = em.vfxB;
+            typeVfx_[ti][2] = em.vfxC;
+            typeVfx_[ti][3] = tp.sizeBase;
+            // 闪电: w=递归深度; 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度
+            if (ti == (int)ParticleType::Lightning)
+                typeVfx_[ti][3] = em.vfxD;
+            if (ti == (int)ParticleType::Firework)
+                typeVfx_[ti][3] = 1.0f;
+            if (ti == (int)ParticleType::SnowHail)
+                typeVfx_[ti][3] = em.vfxD;
+            // per-type 光照/各向异性/法线+风/像素碰撞/星尘(见GL版注释)
+            typeLight_[ti][0] = em.lightDirRoll;
+            typeLight_[ti][1] = em.lightDirPitch;
+            typeLight_[ti][2] = em.lightDirStr;
+            typeLight_[ti][3] = em.envAmbientCoef;
+            typeAniso_[ti][0] = em.anisoR;
+            typeAniso_[ti][1] = em.anisoG;
+            typeAniso_[ti][2] = em.anisoB;
+            typeAniso_[ti][3] = em.anisoStrength;
+            typeNormalWind_[ti][0] = em.normalMapEnabled ? 1.0f : 0.0f;
+            typeNormalWind_[ti][1] = em.normalStrength;
+            typeNormalWind_[ti][2] = em.breezeScale;
+            typeNormalWind_[ti][3] = em.airwaveScale;
+            if (em.pixelCollision) typePixelCollision_[ti] = 1.0f;
+            if (em.stardustEnabled) typeStardust_[ti] = 1.0f;
+        }
+
+        // 方向归一化
+        float dlen = sqrtf(em.dirX*em.dirX + em.dirY*em.dirY + em.dirZ*em.dirZ);
+        if (dlen > 0.001f) {
+            g.dirCone[0] = em.dirX / dlen;
+            g.dirCone[1] = em.dirY / dlen;
+            g.dirCone[2] = em.dirZ / dlen;
+        } else {
+            // 方向为零时 球形扩散 (如花瓣分点): (0,1,0)+大coneAngle
+            g.dirCone[0] = 0.0f;
+            g.dirCone[1] = 1.0f;
+            g.dirCone[2] = 0.0f;
+        }
+        // coneAngle始终上传 — shape控制发射位置分布, coneAngle控制速度方向扩散
+        g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
+
+        // per-emitter 风场(NaN哨兵=未设置→0; 语义见GL版注释)
+        g.windEnv[0] = std::isnan(em.windBaseX) ? 0.0f : em.windBaseX;
+        g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
+        g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
+        // windEnv.w 按类型复用(鱼群=编队1.0 / 雪雹=翻滚1.0 / 叶族=出生模式 /
+        // 其他=星尘开关; 详见GL版注释)
+        if (em.type == (int)ParticleType::Fish)
+            g.windEnv[3] = 1.0f; // 编队紧凑度已标定恒1.0
+        else if (em.type == (int)ParticleType::SnowHail)
+            g.windEnv[3] = 1.0f; // 旋转翻滚已标定恒1.0
+        else {
+            int bevL = ParticleRegistry::instance().behaviorOf((int)em.type);
+            if ((int)ParticleType::Leaf <= bevL &&
+                bevL <= (int)ParticleType::Paper)
+                g.windEnv[3] = (float)em.emitPositionMode; // 叶族出生区域模式转发
+            else
+                g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // w=星尘开关
+        }
+
+        // per-emitter 光照/各向异性/法线+风系数 (逐项打包 — 语义见GL版注释)
+        g.lightParams[0] = em.lightDirRoll;
+        g.lightParams[1] = em.lightDirPitch;
+        g.lightParams[2] = em.lightDirStr;
+        g.lightParams[3] = em.envAmbientCoef;
+        g.anisoParams[0] = em.anisoR;
+        g.anisoParams[1] = em.anisoG;
+        g.anisoParams[2] = em.anisoB;
+        g.anisoParams[3] = em.anisoStrength;
+        g.normalWind[0] = em.normalMapEnabled ? 1.0f : 0.0f;
+        g.normalWind[1] = em.normalStrength;
+        g.normalWind[2] = em.breezeScale;
+        g.normalWind[3] = em.airwaveScale;
+        // 一次性平移增量 — GPU应用后CPU清零
+        g.emitShift[0] = em.shiftX;
+        g.emitShift[1] = em.shiftY;
+        // 鱼群: emitShift.z 复用 = 水波透视(已停用恒0); w=雪雹vfxE坠速倍率
+        g.emitShift[2] = 0.0f;
+        g.emitShift[3] = (em.type == (int)ParticleType::SnowHail) ? 1.0f : 0.0f;
+        // per-emitter 视角+水面鱼标志(水面鱼判定通用化到鱼行为域, 见GL版注释)
+        const bool fishWaterType =
+            (em.type == (int)ParticleType::Fish ||
+             ((int)em.type >= (int)ParticleType::Count &&
+              ParticleRegistry::instance().behaviorOf((int)em.type) == 6));
+        const float waterFish = (!dead && fishWaterType)
+            ? computeEmitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY) : 0.0f;
+        if (waterFish > 0.5f) anyWaterFish_ = true; // 本帧存在水面鱼 (诊断/聚合)
+        g.viewParams[0] = em.viewAngle;
+        g.viewParams[1] = waterFish;
+        g.viewParams[2] = em.posY;
+        g.viewParams[3] = em.closeupStatic; // 特写静态展台标志(生产恒0)
+        // 稳定槽位: shift清零作用于真身; 快照在清零后保存(见GL版注释)
+        if (!dead) {
+            emitters_[ei].shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
+            emitters_[ei].shiftY = 0.0f;
+            em.shiftX = 0.0f; em.shiftY = 0.0f;
+            lastLiveEmitter_[ei] = emitters_[ei];
+        } else {
+            g.emitShift[0] = 0.0f; // 占位防御: 快照shift恒0, 双保险
+            g.emitShift[1] = 0.0f;
+        }
+
+        gpuEmitters.push_back(g);
+        totalEmit += emitThisFrame;
+    }
+    fwEmitSoftStart_ = false;
+    // GPU burst一次性消费(burstConsumed在鱼群发射器调度处置位)
+    if (burstConsumed) gpuBurstPending_ = 0;
+    // 烟花弹体会话上限成长(⚠必须按每帧累加 — 语义见GL版注释)
+    if (sawFireworkEmitter) {
+        float gdt = env_.deltaTime;
+        if (gdt < 0.0f) gdt = 0.0f;
+        if (gdt > 1.0f / 30.0f) gdt = 1.0f / 30.0f;
+        s_fwMaxSize = std::min(350.0f, s_fwMaxSize + 20.0f * gdt);
+    } else {
+        s_fwMaxSize = 160.0f;
+    }
+
+    stats_.emitAccumulator = (int)totalEmit;
+
+    // 上传发射器数据 (上限64个, 与预分配缓冲区匹配; 稳定槽位记录数=槽位数)
+    int emitCount = (int)gpuEmitters.size();
+    if (emitCount > 64) emitCount = 64;
+    emitterWindCount_ = emitCount; // physics CS per-emitter 风场有效上界
+    updSub(gpu_->emitters.buf, 0, gpuEmitters.data(),
+           (size_t)emitCount * sizeof(EmitterGPUData));
+
+    // 稳定槽位: 槽复用 → 残留emitterAlive计数清零(计数布局[2+id]与
+    // cs_physics一致)。在本帧任何dispatch前写, 无竞态。
+    if (!pendingAliveReset_.empty() && gpu_->counters.buf) {
+        for (int id : pendingAliveReset_) {
+            if (id >= 0 && id < 64) {
+                const uint32_t zero = 0;
+                updSub(gpu_->counters.buf,
+                       (2 + id) * sizeof(uint32_t), &zero, sizeof(zero));
+            }
+        }
+        pendingAliveReset_.clear();
+    }
+}
+
+// ============================================================================
+// update() — GPU物理步进完整计算管线
+//   GL update()(2202-3262) + GL render()头部compact/排序块(5236-5425)的
+//   DX11移植: defrag→lua spawn/clear/setstate消费→physics→emit→
+//   compact→fill_sentinel→mesh_sort→bb_sort (计算pass全部在update内,
+//   render()(E)只做draw — 主线程immediate context顺序一致)。
+// ============================================================================
+void ParticleSystem::update(float dt) {
+    if (!initialized_ || !gpu_ || !g_dx11.context) return;
+    // 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —
+    // 出图后卡死监控
+    auto updClock0 = std::chrono::steady_clock::now();
+    // 首帧分段计时(一次性, 每系统一次) — 出鱼关键路径构成定位
+    const bool tFirst = !firstFrameTimed_;
+    auto tMs = [&]() {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - updClock0)
+            .count();
+    };
+    auto tTag = [&](const char* tag) {
+        if (tFirst) dbgPrint("[updT] %s %.0fms\n", tag, tMs());
+    };
+    auto* ctx = g_dx11.context;
+
+
+    // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
+    env_.deltaTime = dt;
+    env_.time += dt;
+
+    // 雨落地复用type14/15 dens: 无独立水花/水波发射器时也要有默认VFX
+    fillDefaultTypeVfx(); // 统一兜底: 未初始化槽位填权威默认值
+
+    ensureUBO();
+    uploadEmitterData();
+    // #2073/#9361: 鱼域收紧+网格维度计算(emit/physics上传共用单源;
+    // 维度跳变清零bio grid)。emit可独立于physics dispatch执行,
+    // 必须先于两者计算。
+    computeFishDomain();
+
+    // ---- per-variant参数缓冲 懒创建+脏标记上传(物理/发射/渲染全消费方前置) ----
+    ensureVariantBuffer();
+    if (gpu_->varParams.buf && variantDirty_.exchange(false))
+        uploadVariantParamsDX();
+
+    // ---- emit常量(EmitUniform并入cbEmit r0) ----
+    // GL版提前到所有dispatch之前上传是为规避GL驱动deferred验证(纯GL优化);
+    // D3D11无此账 — 整块在emit dispatch前单次上传, 值同源等价。
+    uint32_t emitEmitterCount = 0, emitMaxP = 0, emitAliveLimit = 0, emitTimeSeed = 0;
+    float emitElapsed = 0.0f;
+    {
+        int recN = (int)emitters_.size();
+        if (recN > 64) recN = 64;
+        emitEmitterCount = (uint32_t)recN;   // 稳定槽位: 记录数含死槽占位
+        emitMaxP = (uint32_t)maxParticles_;
+        uint32_t aliveLimitPre = 0;
+        for (auto& em : emitters_) {
+            if (em.type < 0) continue;
+            aliveLimitPre += (uint32_t)std::max(em.maxParticles, 0);
+        }
+        emitAliveLimit = aliveLimitPre;
+        static uint32_t s_frameSeedPre = 0;
+        s_frameSeedPre++;
+        emitTimeSeed = s_frameSeedPre * 2654435761u + (uint32_t)(rand() << 8) + 1u;
+        emitElapsed = (float)env_.time;
+    }
+
+    // ---- Pass 0: freeList 重建 + 窗口安全下限收集 (详见cs_defrag) ----
+    // 上一帧 emit/physics 已完成 = 粒子数据静态快照: CPU清零
+    // freeCount/maxLiveSlot[81]/liveCount[82] → defrag CS 扫描窗口
+    // (语义见GL版注释: liveCount替代伪active, maxLiveSlot作窗口回落硬下限)
+    tTag("pre-defrag");
+    if (gpu_->csDefrag && csRangeFloor_ > 0) {
+        uint32_t zeros2[2] = {0, 0};
+        updSub(gpu_->counters.buf, 0, zeros2, 4);                       // freeCount
+        updSub(gpu_->counters.buf, 81 * sizeof(uint32_t), zeros2,
+               sizeof(zeros2));                                         // maxLiveSlot/liveCount
+        dxb::DefragParams dp = {};
+        dp.uDefragRange = csRangeFloor_;
+        // 预算: 真活数×3+2048 (下限4096, 上限窗口) — 分配聚集低索引 → 窗口可回落;
+        // 爆发期饥饿由环抢(偷活拖尾)兜底
+        int aliveEst = std::max(stats_.activeParticles, 0);
+        int budget = aliveEst * 3 + 2048;
+        if (budget < 4096) budget = 4096;
+        if (budget > csRangeFloor_) budget = csRangeFloor_;
+        dp.uDefragBudget = budget;
+        uploadCb(gpu_->cbDefrag, &dp, sizeof(dp));
+        ctx->CSSetShader(gpu_->csDefrag, nullptr, 0);
+        ctx->CSSetConstantBuffers(1, 1, &gpu_->cbDefrag);
+        bindUav(dxb::kUDefragParticles, gpu_->particles.uav);
+        bindUav(dxb::kUDefragFreeList, gpu_->freeList.uav);
+        bindUav(dxb::kUDefragCounters, gpu_->counters.uav);
+        int defragGroups = (csRangeFloor_ + 63) / 64;
+        ctx->Dispatch(defragGroups, 1, 1);
+        clearCsUavs(0, 8);
+    }
+
+    // ---- Pass 0b: Lua精确批出生 (defrag重建freeList后/物理前) ----
+    // 消费staging队列一批/帧(2048项); 快照批先cs_lua_clear逐type清场
+    // (死态+orphan标记→同帧physics的b1_recycle统一回收)再出生 —
+    // 同帧原子"清+写", 渲染层数据纯函数快照。
+    {
+        LuaSpawnEntry entry;
+        {
+            std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+            if (!luaSpawnPending_.empty()) {
+                entry = std::move(luaSpawnPending_.front());
+                luaSpawnPending_.erase(luaSpawnPending_.begin());
+                luaSpawnConsumed_++;   // 水位: move脉冲消费的门栏
+            }
+        }
+        TypeTables tt;
+        buildTypeTablesDX(tt);
+        if (!entry.clearTypes.empty() && gpu_->csLuaClear) {
+            for (int ct : entry.clearTypes) {
+                dxb::LuaClearParams lp = {};
+                lp.uMaxParticles = maxParticles_;
+                lp.uClearType = ct;
+                uploadCb(gpu_->cbLuaClear, &lp, sizeof(lp));
+                ctx->CSSetShader(gpu_->csLuaClear, nullptr, 0);
+                ctx->CSSetConstantBuffers(1, 1, &gpu_->cbLuaClear);
+                bindUav(dxb::kULuaClrParticles, gpu_->particles.uav);
+                int clearGroups = (maxParticles_ + 63) / 64;
+                ctx->Dispatch(clearGroups, 1, 1);
+                clearCsUavs(0, 8);
+            }
+            ctx->CSSetShader(nullptr, nullptr, 0);
+        }
+        const std::vector<float>& batch = entry.items;
+        if (!batch.empty() && gpu_->csLuaSpawn && gpu_->luaSpawnStage.buf) {
+            int cnt = (int)(batch.size() / 20);
+            if (cnt > 2048) cnt = 2048;
+            uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};
+            updSub(gpu_->luaSpawnStage.buf, 0, hdr, 16);
+            updSub(gpu_->luaSpawnStage.buf, 16, batch.data(), (size_t)cnt * 80);
+
+            dxb::LuaSpawnParams lp = {};
+            lp.uMaxParticles = maxParticles_;
+            lp.uPhysRange = std::max(csRangeFloor_, 512);
+            lp.uTimeSeedLS = (int)(uint32_t)((uint32_t)(env_.time * 1000.0) ^ 0x9E3779B9u);
+            lp.uImgContent = {imgContentRect_[0], imgContentRect_[1],
+                              imgContentRect_[2], imgContentRect_[3]};
+            lp.uScreenRT = {(float)screenW_, (float)screenH_, 0.0f, 0.0f};
+            memcpy(lp.uTexBase, tt.texBase, sizeof(lp.uTexBase));
+            memcpy(lp.uTypeVariantCount, tt.variantCount,
+                   sizeof(lp.uTypeVariantCount));
+            uploadCb(gpu_->cbLuaSpawn, &lp, sizeof(lp));
+            ctx->CSSetShader(gpu_->csLuaSpawn, nullptr, 0);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbLuaSpawn);
+            bindUav(dxb::kULuaSpawnParticles, gpu_->particles.uav);
+            bindUav(dxb::kULuaSpawnFreeList, gpu_->freeList.uav);
+            bindUav(dxb::kULuaSpawnCounters, gpu_->counters.uav);
+            bindUav(dxb::kULuaSpawnStaging, gpu_->luaSpawnStage.uav);
+            bindUav(dxb::kULuaSpawnSlotEpochs, gpu_->slotEpochs.uav);
+            int lsGroups = (cnt + 63) / 64;
+            ctx->Dispatch(lsGroups, 1, 1);
+            clearCsUavs(0, 8);
+            ctx->CSSetShader(nullptr, nullptr, 0);
+        }
+    }
+
+    // ---- Pass 0c: Lua活粒子属性批更新 (set_state, 出生后/物理前) ----
+    // 消费staging一批/帧(2048条): 全池扫描dispatch→命中窄写。
+    {
+        std::vector<float> batch;
+        {
+            std::lock_guard<std::mutex> lk(luaSetStateMtx_);
+            if (!luaSetStatePending_.empty()) {
+                batch = std::move(luaSetStatePending_.front());
+                luaSetStatePending_.erase(luaSetStatePending_.begin());
+            }
+        }
+        if (!batch.empty() && gpu_->csLuaSetState && gpu_->luaSetStateStage.buf) {
+            int cnt = (int)(batch.size() / 12);
+            if (cnt > 2048) cnt = 2048;
+            if (cnt > 0) {
+                uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};
+                updSub(gpu_->luaSetStateStage.buf, 0, hdr, 16);
+                updSub(gpu_->luaSetStateStage.buf, 16, batch.data(),
+                       (size_t)cnt * 48);
+                TypeTables tt;
+                buildTypeTablesDX(tt);
+                dxb::LuaSetStateParams sp = {};
+                sp.uMaxParticles = maxParticles_;
+                memcpy(sp.uTexBase, tt.texBase, sizeof(sp.uTexBase));
+                memcpy(sp.uTypeVariantCount, tt.variantCount,
+                       sizeof(sp.uTypeVariantCount));
+                uploadCb(gpu_->cbLuaSetState, &sp, sizeof(sp));
+                ctx->CSSetShader(gpu_->csLuaSetState, nullptr, 0);
+                ctx->CSSetConstantBuffers(1, 1, &gpu_->cbLuaSetState);
+                bindUav(dxb::kULuaSetParticles, gpu_->particles.uav);
+                bindUav(dxb::kULuaSetStaging, gpu_->luaSetStateStage.uav);
+                int ssGroups = (maxParticles_ + 63) / 64;
+                ctx->Dispatch(ssGroups, 1, 1);
+                clearCsUavs(0, 8);
+                ctx->CSSetShader(nullptr, nullptr, 0);
+            }
+        }
+    }
+
+    // ---- Pass 1: 物理步进 ----
+    // (DX版init已全量编译含physics — 无GL懒加载账; 保留懒加载守卫做
+    // 热重载失败后的防御重建路径)
+    tTag("post-defrag");
+    if (!gpu_->csPhysics) {
+        compileCSFrom("hlsl/particle/cs_physics.hlsl", &gpu_->csPhysics);
+        tTag("phys-load");
+    }
+    if (!gpu_->csPhysics) return;
+
+    dxb::EnvParams envU = {};
+    // 全局面板风消灭 — uWindBase恒0 (越界/无归属粒子回退=无风;
+    // 正常粒子走per-emitter emitters[em].windEnv)
+    envU.uWindBase = {0, 0, 0, 0};
+    envU.uWindParams = {env_.windScale, env_.windTimeScale, env_.time,
+                        env_.viewScale};   // 图片缩放比 → CS 绕pivot变换粒子
+    envU.uViewScale2 = {env_.viewScaleY, 0, 0, 0};   // RT高比例独立跟随
+    envU.uImgContent = {imgContentRect_[0], imgContentRect_[1],
+                        imgContentRect_[2], imgContentRect_[3]};
+    envU.uScreenRT = {(float)screenW_, (float)screenH_, 0.0f, 0.0f};
+    envU.uGround = {env_.groundY, env_.groundBounce,
+                    typeVfx_[7][2], typeVfx_[7][2]};  // z=水花强度vfxC; w=水波时长参考
+    envU.uBoundsMin = {env_.boundMinX, env_.boundMinY, env_.boundMinZ,
+                       env_.viewPivotX};   // 缩放枢轴 X
+    envU.uBoundsMax = {env_.boundMaxX, env_.boundMaxY, env_.boundMaxZ,
+                       env_.viewPivotY};   // 缩放枢轴 Y
+    // CS 处理范围: 活跃粒子按需扩窗(fwAllocChild环抢/候选限制在
+    // [0, csRange)内 → 活粒子索引恒 < csRange; 详见GL版注释)
+    int totalEmit = stats_.emitAccumulator;
+    int emCap = 0;
+    // 窗口上界也严格按maxParticles累加, 不随boost膨胀
+    for (const auto& em : emitters_) {
+        if (em.type < 0) continue;
+        emCap += std::max(em.maxParticles, 0);
+    }
+    int alive = std::max(stats_.activeParticles, 0);
+    // 窗口公式: computed(计数×2)只是量级估计; fwMaxLiveSlot_(defrag帧首收集的
+    // 最大活/待回收索引∪emit新分配索引)作硬下限(语义见GL版注释)
+    int csRange = std::max(emCap, alive) * 2 + 512;
+    if (csRange < 512) csRange = 512;
+    {
+        int mlFloor = (int)fwMaxLiveSlot_ + 64;
+        if (csRange < mlFloor) csRange = mlFloor;
+    }
+    if (csRange > maxParticles_) csRange = maxParticles_;
+    csRangeFloor_ = csRange;
+
+    envU.uFrameParams = {dt, (float)csRange,   // CS只处理[0,csRange)范围的粒子
+                         env_.viewDeltaX,      // 视图偏移增量X (图片拖动)
+                         env_.viewDeltaY};
+    envU.uCollision = {0.25f,   // 像素碰撞alpha阈值(v5)
+                       0.3f,    // bounce factor
+                       0.7f,    // friction
+                       (float)screenW_};
+    envU.uCollision2 = {(float)screenH_,
+                        typeVfx_[7][0],   // 雨密度(vfxA) → CS 水花生成环
+                        typeVfx_[7][1],   // 雨丝粗细(vfxB) → 水波尺寸
+                        0.0f};
+    // uCollision2.w: 已废弃的全局像素碰撞开关 — 保留为"任一类型启用"标志
+    bool anyPixelCollision = false;
+    for (int i = 0; i < kMaxParticleTypes; i++) {
+        if (typePixelCollision_[i] > 0.5f) { anyPixelCollision = true; break; }
+    }
+    envU.uCollision2.w =
+        (anyPixelCollision && collisionTexture_) ? 1.0f : 0.0f;
+    // === 每类型物理参数 → 直接填充 (gravity=9.8×100 m/s²→px/s² 统一) ===
+    // 收集emitter的per-type override (windFactor/mass)
+    float overrideWind[17] = {};
+    bool hasWindOverride[17] = {};
+    float overrideMass[17] = {};
+    bool hasMassOverride[17] = {};
+    for (auto& em : emitters_) {
+        if (em.type < 0) continue;
+        int ti = (int)em.type;
+        if (ti < 0 || ti >= (int)ParticleType::Count) continue;
+        if (em.windFactorOverride >= 0) { overrideWind[ti] = em.windFactorOverride; hasWindOverride[ti] = true; }
+        if (em.massOverride > -999.0f)  { overrideMass[ti] = em.massOverride;       hasMassOverride[ti] = true; }
+    }
+    for (int i = 0; i < (int)ParticleType::Count; i++) {
+        {
+            TypeParams tp = getDefaultParams((ParticleType)i);
+            envU.uTypePhysics[i].x = tp.gravity * 100.0f;   // 9.8 m/s² → 980 px/s²
+            envU.uTypePhysics[i].y = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
+            envU.uTypePhysics[i].z = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
+            envU.uTypePhysics[i].w = tp.turbulenceFactor;
+            // 鱼: bounce槽位空闲 → 复用透传per-type vfxC(见GL版注释)
+            if (i == (int)ParticleType::Fish && typeVfx_[i][3] >= 0.5f)
+                envU.uTypePhysics[i].y = typeVfx_[i][2];
+            // 烟花: bounce→曳尾密度, turb→爆星寿命系数(UI「大小」0~3)
+            if (i == (int)ParticleType::Firework && typeVfx_[i][3] >= 0.5f) {
+                envU.uTypePhysics[i].y = typeVfx_[i][1];
+                float lifeScale = getDefaultParams(ParticleType::Firework).sizeBase;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    if (em.sizeOverride >= 0.0f) lifeScale = em.sizeOverride;
+                }
+                envU.uTypePhysics[i].w = std::clamp(lifeScale, 0.0f, 3.0f);
+            }
+            // 冰雹/雪 turb槽位 → 下落速度(px/s) (速度滑条真正生效)
+            if ((i == (int)ParticleType::SnowHail || i == (int)ParticleType::Rain)) {
+                float fallSpd = tp.speedBase;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    if (em.speedOverride >= 0.0f) fallSpd = em.speedOverride;
+                }
+                envU.uTypePhysics[i].w = fallSpd;
+            }
+            // (type5=飞鸟, 飞行由专用CS块驱动; 无萤火虫vfxA传参)
+            envU.uTypeMass[i] =
+                hasMassOverride[i] ? overrideMass[i] : getDefaultMass((ParticleType)i);
+        }
+        envU.uTypeBuoyancy[i] = 0.0f;
+        // 昆虫(16): 复用废弃的 buoyancy 槽位传递 vfxA (翅膀频率) 到 CS 物理
+        if (i == (int)ParticleType::Insect) {
+            envU.uTypeBuoyancy[i] = typeVfx_[i][0];
+            // 星尘开关: 存入 uTypeBuoyancy[17] (=GL vec4[4].y, 仅昆虫用)
+            envU.uTypeBuoyancy[17] = typeStardust_[16];
+            // 飞行速度倍率 vfxF → uTypeBuoyancy[18] (=GL vec4[4].z; per-type
+            // 回退: 第一个昆虫emitter的vfxF)
+            {
+                float f19 = 1.0f;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    f19 = std::clamp(em.vfxF, 0.0f, 3.0f);
+                    break;
+                }
+                envU.uTypeBuoyancy[18] = f19;
+            }
+        }
+        // 飞鸟(5): vfxA(扇翅频率Hz) → typeBuoyancy[5] (CS物理回退槽;
+        // per-emitter vfxA 由 emitters[].velParams.w 直读)
+        if (i == (int)ParticleType::Bird) {
+            envU.uTypeBuoyancy[i] =
+                std::clamp(typeVfx_[i][0], 0.0f, 30.0f);
+        }
+    }
+    // 烟雾(升腾系): vfxC升腾速度→buoyancy[12], vfxB扩散速度→buoyancy[13]
+    // 放循环外: typeBuoyancy[13]会被 i==13 迭代清零(详见GL版注释)
+    {
+        int smokeI = (int)ParticleType::Smoke;
+        envU.uTypeBuoyancy[smokeI] =
+            std::clamp(typeVfx_[smokeI][2], 0.0f, 10.0f);   // vfxC升腾速度(0~10)
+        envU.uTypeBuoyancy[smokeI + 1] =
+            std::clamp(typeVfx_[smokeI][1], 0.0f, 3.0f);    // vfxB扩散速度
+    }
+    // 火焰: 「火焰强度」vfxA(0~1.5) → typeBuoyancy[10]
+    envU.uTypeBuoyancy[10] =
+        std::clamp(typeVfx_[10][0], 0.0f, 1.5f);
+
+    // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大
+    envU.uBreezeWind = {env_.breezeWindX, env_.breezeWindY, 0, 0};
+    // 声浪风力: directWind + clothWind
+    envU.uAirwaveWind = {env_.airwaveWindX, env_.airwaveWindY, 0, 0};
+    // per-type 风力系数: [type*2]=breeze, [type*2+1]=airwave (GL 2types/vec4同字节)
+    for (int i = 0; i < 17; i++) {
+        envU.uTypeWindScale[i * 2]     = typeNormalWind_[i][2]; // breezeScale
+        envU.uTypeWindScale[i * 2 + 1] = typeNormalWind_[i][3]; // airwaveScale
+    }
+
+    // 昆虫鼠标交互(uMouse语义见GL版注释)
+    envU.uMouse = {env_.mouseWorldX, env_.mouseWorldY, 0.0f, env_.scatterImpulse};
+    float mouseAttractNorm = env_.attractStrength;
+    {
+        // 除数=面板当前slot的|vfxC|(mouseAttractBase) — 单发射器时激活度≈原语义
+        float vfxCMag = fabsf(env_.mouseAttractBase);
+        if (vfxCMag > 0.001f && fabsf(env_.attractStrength) > 0.001f)
+            mouseAttractNorm = copysignf(fminf(fabsf(env_.attractStrength) / vfxCMag, 1.0f), env_.attractStrength);
+    }
+    envU.uMouse.z = env_.mouseInside ? mouseAttractNorm : 0.0f;
+    envU.uMouse.w = env_.scatterImpulse;
+    // 鼠标吸引/驱离影响半径倍率 (主系统1.0; FS全屏2.0)
+    envU.uMouseRadiusScale = {env_.mouseRadiusScale, 0, 0, 0};
+    // uMouse调试覆盖 — 激活时四分量取覆盖值(z绕过mouseInside门控,
+    // w与真实散开冲量取大), 每次update消耗1帧, 耗尽恢复真实鼠标。
+    {
+        MouseDebugOverride md;
+        if (particleConsumeMouseDebug(md)) {
+            // 翻转显示下调试覆盖同轴镜像(语义见GL版注释)
+            if (env_.mouseFlipH)
+                md.x = 2.0f * env_.mouseFlipAxisWorldX - md.x;
+            envU.uMouse = {md.x, md.y, md.attract,
+                           std::max(envU.uMouse.w, md.scatter)};
+        }
+    }
+    // 散开冲量衰减 (CPU端每帧×0.92 — GL注释写0.85, 实码0.92, 以实码为准)
+    env_.scatterImpulse *= 0.92f;
+    if (env_.scatterImpulse < 0.01f) env_.scatterImpulse = 0.0f;
+
+    // b0上传(DYNAMIC+MAP_DISCARD — GL orphan式重分配同义零同步)
+    uploadCb(gpu_->cbEnv, &envU, sizeof(envU));
+
+    // ---- physics b1(PhysicsParams) + 绑定/dispatch ----
+    dxb::PhysicsParams pp = {};
+    TypeTables tt;
+    buildTypeTablesDX(tt);
+    pp.uMaxParticlesPhys = maxParticles_;   // fwAllocChild边界
+    pp.uEmitterWindCount = emitterWindCount_;
+    pp.uKillFire = pendingKillFire_ ? 1 : 0;
+    // 清除指定类型粒子 (队列: 当前槽空闲时出队一个type — 语义见GL版注释)
+    if (pendingKillType_ < 0) {
+        std::lock_guard<std::mutex> lk(killTypeMtx_);
+        if (!pendingKillQueue_.empty()) {
+            pendingKillType_ = pendingKillQueue_.front().first;
+            pendingKillRepeat_ = pendingKillQueue_.front().second;
+            pendingKillQueue_.erase(pendingKillQueue_.begin());
+        }
+    }
+    pp.uKillType = pendingKillType_;
+    // killType(烟花)参数变更即时重发 — 残留fwSfx事件在dispatch前清零丢弃
+    // (命令序: 清零→physics杀粒子, 无合法事件丢失; 详见GL版注释)
+    if (pendingKillType_ == (int)ParticleType::Firework && gpu_->counters.buf) {
+        uint32_t zeros4[4] = {0, 0, 0, 0};
+        updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
+               sizeof(zeros4));
+    }
+    // 仅在phys dispatch实际执行时消费(physDeferred帧保留到实际dispatch消费)
+    if (!physDeferred_) {
+        if (pendingKillRepeat_ > 1) {
+            pendingKillRepeat_--;     // 重发帧: 窗口扩展后兜杀高位槽
+        } else {
+            pendingKillType_ = -1;    // 本帧已消费(或重发次数用尽)
+        }
+    }
+    pendingKillFire_ = false;   // 本帧已消费
+    // 清除指定发射器存量粒子 (uKillEmitters[64]; 消费语义见GL版注释)
+    {
+        bool kePending = false;
+        for (int i = 0; i < kMaxKillEmitters; i++) {
+            pp.uKillEmitters4[i] = pendingKillEmitters_[i];
+            if (pp.uKillEmitters4[i] >= 0) kePending = true;
+        }
+        if (!physDeferred_ && kePending) {
+            for (int &k : pendingKillEmitters_)
+                k = -1;
+        }
+    }
+    // Lua标签击杀脉冲批量(每帧最多kLuaKillBatch=8条; 消费语义见GL版注释)
+    {
+        float killTag[8][4] = {};
+        int nKill = 0;
+        {
+            std::lock_guard<std::mutex> lk(luaKillMtx_);
+            std::vector<LuaKillTag> repush;   // 帧后回队=跨帧重发
+            while (nKill < kLuaKillBatch && !luaKillPending_.empty()) {
+                const LuaKillTag k = luaKillPending_.front();
+                // 水位门栏: 队头spawnSeq>已消费出生批数→保留到下帧
+                if (physDeferred_
+                    || k.spawnSeq > (float)luaSpawnConsumed_ + 0.5f)
+                    break;
+                luaKillPending_.erase(luaKillPending_.begin());
+                // 重发仅在队列空闲时(机会主义)+跨帧(详见GL版注释)
+                if (k.repeat > 1 && luaKillPending_.empty())
+                    repush.push_back(
+                        {(float)k.type, (float)k.tag, (float)k.mask,
+                         1.0f, k.repeat - 1, k.exGen, k.spawnSeq});
+                killTag[nKill][0] = k.type;
+                killTag[nKill][1] = k.tag;
+                killTag[nKill][2] = k.mask;
+                // w=1+排除代/256: shader解析(floor((w-1)*256+0.5))
+                killTag[nKill][3] = 1.0f + (float)(k.exGen & 0xFF) / 256.0f;
+                nKill++;
+            }
+            for (const auto& rk : repush)
+                luaKillPending_.push_back(rk);
+        }
+        memcpy(pp.uLuaKillTag, killTag, sizeof(killTag));
+        // move_tagged脉冲批量(4槽×3vec4, 每帧drain 4条=240/s; 见GL版注释)
+        {
+            float moveTag[48] = {};
+            int nMove = 0;
+            {
+                std::lock_guard<std::mutex> lk(luaMoveMtx_);
+                while (nMove < 4 && !luaMovePending_.empty()) {
+                    const LuaMoveTag& m = luaMovePending_.front();
+                    if (physDeferred_
+                        || m.spawnSeq > (float)luaSpawnConsumed_ + 0.5f)
+                        break;
+                    float* dst = moveTag + nMove * 12;
+                    dst[0] = m.type;  dst[1] = m.tag;
+                    dst[2] = m.mask;  dst[3] = m.enable;
+                    dst[4] = m.dx;    dst[5] = m.dy;
+                    dst[6] = m.scale; dst[7] = m.px;
+                    dst[8] = m.py;    dst[9] = m.sizeScale;
+                    luaMovePending_.erase(luaMovePending_.begin());
+                    nMove++;
+                }
+            }
+            memcpy(pp.uLuaMove, moveTag, sizeof(moveTag));
+        }
+    }
+    // per-type 像素碰撞标志(64类型扁平, shader按[type/4][type%4]解包)
+    for (int i = 0; i < kMaxParticleTypes; i++)
+        pp.uTypePixelCollision[i] = typePixelCollision_[i];
+    memcpy(pp.uTexBase4, tt.texBase, sizeof(pp.uTexBase4));
+    memcpy(pp.uBehaviorAlias4, tt.behaviorAlias, sizeof(pp.uBehaviorAlias4));
+    // 生物网格: 域=鱼域收紧值(#2073); 无鱼发射器时uBioGrid.x=0全路径旁路
+    bool anyFishBio = false;
+    {
+        auto& regBio = ParticleRegistry::instance();
+        for (const auto& em : emitters_) {
+            if (em.type < 0) continue;
+            if (regBio.behaviorOf(em.type) == (int)ParticleType::Fish) {
+                anyFishBio = true;
+                break;
+            }
+        }
+    }
+    // z=悬殊体长倍率(2.0); w=eatScale捕食判定距离系数(0.35, 见GL版注释)
+    pp.uBioGrid = {anyFishBio ? 1.0f : 0.0f, 1.0f, 2.0f, 0.35f};
+    pp.uBioGridMin[0] = bioDomMin_[0]; pp.uBioGridMin[1] = bioDomMin_[1];
+    pp.uBioGridMin[2] = bioDomMin_[2];
+    pp.uBioGridMax[0] = bioDomMax_[0]; pp.uBioGridMax[1] = bioDomMax_[1];
+    pp.uBioGridMax[2] = bioDomMax_[2];
+    pp.uBioDim[0] = bioDim_[0]; pp.uBioDim[1] = bioDim_[1];
+    pp.uBioDim[2] = bioDim_[2];
+    // 海洋3D对齐(#9888/#9964) + 视角全局回退
+    pp.uOceanAlignA = {oceanAlignA_[0], oceanAlignA_[1], oceanAlignA_[2], oceanAlignA_[3]};
+    pp.uOceanAlignB = {oceanAlignB_[0], oceanAlignB_[1], oceanAlignB_[2], oceanAlignB_[3]};
+    pp.uOceanAlignC = {oceanAlignC_[0], oceanAlignC_[1], oceanAlignC_[2], oceanAlignC_[3]};
+    pp.uOceanAlignD = {oceanAlignD_[0], oceanAlignD_[1], oceanAlignD_[2], oceanAlignD_[3]};
+    pp.uViewAngle = viewAngle_;
+    // 场景背景(雨配套水花暗部检测): 仅真实上传的场景图启用 — DX域
+    // collisionTexture_桥接SRV由E挂gpu_->extCollisionSrv
+    pp.uHasSceneBg = (collisionTexture_ && hasSceneBg_) ? 1.0f : 0.0f;
+    // 水面线框mask字段(bindWaterMaskUniforms等价) + 波高场开关
+    flushMaskTextures();
+    const bool wmActivePhy =
+        waterMaskActive_ && waterMaskTex_ != 0 && waterMaskRes_ >= 8;
+    {
+        float rcx = 0, rcy = 0, rhw = 0, rhh = 0;
+        computeFishMaskRect(rcx, rcy, rhw, rhh);
+        int mw = (worldW_ > 0 && worldH_ > 0) ? worldW_ : screenW_;
+        int mh = (worldW_ > 0 && worldH_ > 0) ? worldH_ : screenH_;
+        pp.uWaterMaskActive = wmActivePhy ? 1.0f : 0.0f;
+        pp.uWaterMaskUvLocal = maskUvLocal_ ? 1 : 0;
+        pp.uWaterMaskScreen[0] = (float)mw;
+        pp.uWaterMaskScreen[1] = (float)mh;
+        pp.uWaterMaskCenter[0] = waterMaskCenterX_;
+        pp.uWaterMaskCenter[1] = waterMaskCenterY_;
+        pp.uWaterMaskDisp[0] = waterMaskDispW_;
+        pp.uWaterMaskDisp[1] = waterMaskDispH_;
+        pp.uWaterMaskCosSin[0] = waterMaskCosR_;
+        pp.uWaterMaskCosSin[1] = waterMaskSinR_;
+        pp.uFishMaskRect = {rcx, rcy, rhw, rhh};
+        // 水波透视T: 权威生产链见GL版注释; rAct门控(水波未激活→0)
+        const bool rActPhy = rippleSimReady_ && queryRippleActive();
+        pp.uFishPerspT = rActPhy ? ripplePersp_ : 0.0f;
+        pp.uFishPerspSpan[0] = waterSpanTop_;
+        pp.uFishPerspSpan[1] = waterSpanBot_;
+        pp.uWorldScreen[0] = (float)(worldW_ > 0 ? worldW_ : screenW_);
+        pp.uWorldScreen[1] = (float)(worldH_ > 0 ? worldH_ : screenH_);
+        pp.uWaterFieldInfo[0] =
+            (float)((wmActivePhy && waterFieldHasWater_) ? waterMaskRes_ : 0);
+        pp.uWaterFieldInfo[1] =
+            (wmActivePhy && waterFieldHasWater_) ? 1.0f : 0.0f;
+        // #9888 浮叶随波起伏采样波高场(uRippleHFPhy, t42) — DX域sim由E
+        // 接管前恒关(uRippleHFOn=0+null SRV, GL无sim时同态)
+        pp.uRippleHFOn = (rActPhy && gpu_->extRippleHfPhySrv) ? 1.0f : 0.0f;
+    }
+    uploadCb(gpu_->cbPhysics, &pp, sizeof(pp));
+
+    // 生物网格计数器[83..86]帧首清零(供本帧统计)
+    if (anyFishBio && gpu_->bioGrid.buf) {
+        uint32_t bioZeros[4] = {0, 0, 0, 0};   // [83-85]计数+[86]slotsPeak
+        updSub(gpu_->counters.buf, 83 * sizeof(uint32_t), bioZeros,
+               sizeof(bioZeros));
+    }
+    // #9888 水面事件: 帧首清零count(物理CS原子append, 本帧末回读)
+    if (gpu_->waterEvents.buf) {
+        const uint32_t weZero[4] = {};
+        updSub(gpu_->waterEvents.buf, 0, weZero, sizeof(weZero));
+    }
+
+    ctx->CSSetShader(gpu_->csPhysics, nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &gpu_->cbEnv);
+    ctx->CSSetConstantBuffers(1, 1, &gpu_->cbPhysics);
+    bindUav(dxb::kUPhyParticles, gpu_->particles.uav);
+    bindUav(dxb::kUPhyFreeList, gpu_->freeList.uav);
+    bindUav(dxb::kUPhyCounters, gpu_->counters.uav);
+    bindUav(dxb::kUPhyEmitters, gpu_->emitters.uav);
+    bindUav(dxb::kUPhySlotEpochs, gpu_->slotEpochs.uav);
+    bindUav(dxb::kUPhyVarParams, gpu_->varParams.uav);
+    bindUav(dxb::kUPhyWaterEvents, gpu_->waterEvents.uav);
+    bindUav(dxb::kUPhyBioGrid, gpu_->bioGrid.uav);
+    // 纹理SRV: t36碰撞(E桥接) / t39水mask / t41水点场 / t42波高(E)
+    {
+        ID3D11ShaderResourceView* srv36 =
+            (collisionTexture_ && gpu_->extCollisionSrv) ? gpu_->extCollisionSrv
+                                                         : nullptr;
+        ctx->CSSetShaderResources(dxb::kTCollisionTex, 1, &srv36);
+        ID3D11ShaderResourceView* srv39 = wmActivePhy ? gpu_->waterMaskSrv : nullptr;
+        ctx->CSSetShaderResources(dxb::kTWaterMask, 1, &srv39);
+        ID3D11ShaderResourceView* srv41 =
+            (wmActivePhy && waterFieldHasWater_) ? gpu_->waterFieldSrv : nullptr;
+        ctx->CSSetShaderResources(dxb::kTWaterField, 1, &srv41);
+        ID3D11ShaderResourceView* srv42 = gpu_->extRippleHfPhySrv;
+        ctx->CSSetShaderResources(dxb::kTRippleHFPhy, 1, &srv42);
+    }
+    // physDeferred(收尾job首帧先出窗口) — 跳过phys dispatch,
+    // 常量/绑定照常(零成本); 仅启动收尾几秒内使用
+    if (!physDeferred_) {
+        tTag("pre-phys-dispatch");
+        int numGroups = (csRange + 63) / 64;
+        ctx->Dispatch(numGroups, 1, 1);
+        tTag("post-phys-dispatch");
+    }
+    clearCsUavs(0, 8);
+    clearCsSrvs(dxb::kTAtlas, 16);   // t32..t47
+
+    // ---- Pass 2: 粒子发射 ----
+    // 出生由GPU cs_emit单源(单源保证出生与水域判定同步)
+    if (totalEmit > 0 && gpu_->csEmit) {
+        dxb::EmitParams ep = {};
+        ep.uEmitterCount = emitEmitterCount;
+        ep.uMaxParticles = emitMaxP;
+        ep.uAliveLimit = emitAliveLimit;
+        ep.uTimeSeed = emitTimeSeed;
+        ep.uElapsedTime = emitElapsed;
+        ep.uWaterMaskActive = wmActivePhy ? 1.0f : 0.0f;
+        ep.uWaterMaskUvLocal = maskUvLocal_ ? 1 : 0;
+        ep.uPhysRange = csRange;
+        ep.uDynTexBase = TEX_DYN_BASE;   // 动态域槽位起点(CPU单源)
+        {
+            int mw = (worldW_ > 0 && worldH_ > 0) ? worldW_ : screenW_;
+            int mh = (worldW_ > 0 && worldH_ > 0) ? worldH_ : screenH_;
+            ep.uWaterMaskScreen[0] = (float)mw;
+            ep.uWaterMaskScreen[1] = (float)mh;
+        }
+        ep.uWaterMaskCosSin[0] = waterMaskCosR_;
+        ep.uWaterMaskCosSin[1] = waterMaskSinR_;
+        ep.uWaterMaskCenter[0] = waterMaskCenterX_;
+        ep.uWaterMaskCenter[1] = waterMaskCenterY_;
+        ep.uWaterMaskDisp[0] = waterMaskDispW_;
+        ep.uWaterMaskDisp[1] = waterMaskDispH_;
+        {
+            float rcx = 0, rcy = 0, rhw = 0, rhh = 0;
+            computeFishMaskRect(rcx, rcy, rhw, rhh);
+            ep.uFishMaskRect = {rcx, rcy, rhw, rhh};
+        }
+        ep.uFishPerspSpan[0] = waterSpanTop_;
+        ep.uFishPerspSpan[1] = waterSpanBot_;
+        ep.uWaterFieldInfo[0] =
+            (float)((wmActivePhy && waterFieldHasWater_) ? waterMaskRes_ : 0);
+        ep.uWaterFieldInfo[1] =
+            (wmActivePhy && waterFieldHasWater_) ? 1.0f : 0.0f;
+        ep.uBioGrid = {anyFishBio ? 1.0f : 0.0f, 1.0f, 2.0f, 0.35f};
+        ep.uBioGridMin[0] = bioDomMin_[0]; ep.uBioGridMin[1] = bioDomMin_[1];
+        ep.uBioGridMin[2] = bioDomMin_[2];
+        ep.uBioGridMax[0] = bioDomMax_[0]; ep.uBioGridMax[1] = bioDomMax_[1];
+        ep.uBioGridMax[2] = bioDomMax_[2];
+        ep.uBioDim[0] = bioDim_[0]; ep.uBioDim[1] = bioDim_[1];
+        ep.uBioDim[2] = bioDim_[2];
+        ep.uOceanAlignA = {oceanAlignA_[0], oceanAlignA_[1], oceanAlignA_[2], oceanAlignA_[3]};
+        ep.uOceanAlignB = {oceanAlignB_[0], oceanAlignB_[1], oceanAlignB_[2], oceanAlignB_[3]};
+        memcpy(ep.uTexBase, tt.texBase, sizeof(ep.uTexBase));
+        memcpy(ep.uBehaviorAlias, tt.behaviorAlias, sizeof(ep.uBehaviorAlias));
+        memcpy(ep.uTypeVariantCount, tt.variantCount, sizeof(ep.uTypeVariantCount));
+        uploadCb(gpu_->cbEmit, &ep, sizeof(ep));
+
+        ctx->CSSetShader(gpu_->csEmit, nullptr, 0);
+        ctx->CSSetConstantBuffers(1, 1, &gpu_->cbEmit);
+        bindUav(dxb::kUEmitParticles, gpu_->particles.uav);
+        bindUav(dxb::kUEmitFreeList, gpu_->freeList.uav);
+        bindUav(dxb::kUEmitCounters, gpu_->counters.uav);
+        bindUav(dxb::kUEmitEmitters, gpu_->emitters.uav);
+        bindUav(dxb::kUEmitSlotEpochs, gpu_->slotEpochs.uav);
+        bindUav(dxb::kUEmitVarParams, gpu_->varParams.uav);
+        bindUav(dxb::kUEmitBioGrid, gpu_->bioGrid.uav);
+        ID3D11ShaderResourceView* srv39 = wmActivePhy ? gpu_->waterMaskSrv : nullptr;
+        ctx->CSSetShaderResources(dxb::kTWaterMask, 1, &srv39);
+        ID3D11ShaderResourceView* srv41 =
+            (wmActivePhy && waterFieldHasWater_) ? gpu_->waterFieldSrv : nullptr;
+        ctx->CSSetShaderResources(dxb::kTWaterField, 1, &srv41);
+        int emitGroups = (totalEmit + 63) / 64;
+        ctx->Dispatch(emitGroups, 1, 1);
+        clearCsUavs(0, 8);
+        clearCsSrvs(dxb::kTAtlas, 16);
+    }
+
+    // ---- 帧末回读窗口安全下限/真活数 ----
+    // [81]=maxLiveSlot, [82]=liveCount (defrag真活数, 替代 max-free 伪active)
+    // 供下帧 uploadEmitterData: floor=max(computed, maxLive+64) — 窗口永不切活粒子
+    tTag("post-emit");
+    {
+        uint32_t hb[2] = {0, 0};
+        readRangeDX(gpu_->readScratch, gpu_->counters.buf,
+                    81 * sizeof(uint32_t), hb, sizeof(hb));
+        fwMaxLiveSlot_ = hb[0];
+        stats_.activeParticles =
+            (hb[1] <= (uint32_t)maxParticles_) ? (int)hb[1] : 0;
+    }
+
+    // 活跃类型掩码: 有发射器的类型必画; 另用emitterAlive粘住仍在消亡的粒子类型
+    // (满池全类型实例化会把FPS拖到个位数, 故按掩码跳过无发射器/无存活类型)
+    uint64_t typeMask = 0;
+    for (size_t i = 0; i < emitters_.size(); ++i) {
+        const auto& em = emitters_[i];
+        if (em.type < 0) continue;
+        int ti = (int)em.type;
+        if (ti < 0 || ti >= kMaxParticleTypes) continue;
+        // 只按实际发射率+已发出仍存活的靠下方sticky(emitterAlive)
+        if (em.emitRate > 0.0f)
+            typeMask |= (1ull << ti);
+    }
+
+    // 读取活跃粒子计数 — 仅供UI统计/烟花音效
+    // (GL异步双缓冲读在D3D11的等价: 2Hz节流点同步读352B — Map阻塞
+    // 等价GL GetBufferSubData同步点; 数据比GL双缓冲更新鲜一拍, 统计用途
+    // 语义等价。烟花needSfx当帧事件计数恒同步读 — 与GL一致。)
+    {
+        static int s_counterReadAge = 0;
+        static uint64_t s_stickyTypes = 0;  // 64类型位域
+        const int kReadEvery = 30;          // ~2Hz at 60Hz particle update
+        bool needSfx = (drawTypeMask_ & (1ull << 13)) != 0;
+        for (auto& em : emitters_) {
+            if (em.type == (int)ParticleType::Firework && em.emitRate > 0.0f) { needSfx = true; break; }
+        }
+        if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0 || needSfx) {
+            if (!needSfx) s_counterReadAge = 0;
+            else s_counterReadAge = std::min(s_counterReadAge, kReadEvery);
+            uint32_t cntSnap[88] = {};
+            readRangeDX(gpu_->readScratch, gpu_->counters.buf, 0, cntSnap,
+                        sizeof(cntSnap));
+            s_stickyTypes = 0;
+            for (size_t i = 0; i < emitters_.size() && i < 64; ++i) {
+                uint32_t aliveCnt = cntSnap[2 + i];
+                if (aliveCnt == 0) continue;
+                const auto& em = emitters_[i];
+                if (em.type < 0) continue;
+                int ti = (int)em.type;
+                if (ti >= 0 && ti < kMaxParticleTypes) s_stickyTypes |= (1ull << ti);
+            }
+            if (stats_.activeParticles <= 0) s_stickyTypes = 0;
+            // 残弹音画同步: 壳/hold占位计数(fwKindAlive[71..80])是
+            // "烟花演出未结束"精确信号(语义见GL版注释)
+            if (!(s_stickyTypes & (1ull << 13))) {
+                uint32_t kindAlive = 0;
+                for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[71 + k];
+                if (kindAlive) s_stickyTypes |= (1ull << 13);
+            }
+            // fwSfx残留事件: 非播放窗口读到非零 → 丢弃+清零源counter[66..69]
+            // (语义见GL版注释: needSfx=true恒走同步分支, 与此互斥不吞合法事件)
+            if (!needSfx &&
+                (cntSnap[66] | cntSnap[67] | cntSnap[68] | cntSnap[69])) {
+                uint32_t zeros4[4] = {0, 0, 0, 0};
+                updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
+                       sizeof(zeros4));
+            }
+            // fwSfx事件消费(needSfx路径; 语义见GL版注释)
+            unsigned mortar = needSfx ? cntSnap[66] : 0,
+                     lightB = needSfx ? cntSnap[67] : 0,
+                     heavyB = needSfx ? cntSnap[68] : 0,
+                     crackle = needSfx ? cntSnap[69] : 0;
+            if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热
+            if (mortar | lightB | heavyB | crackle) {
+                // 大slot: 取活跃烟花发射器的最大音量+其位置(3D声源#2077)
+                float vol = 1.0f;
+                float fx = 0.f, fy = 0.f;
+                bool gotVol = false;
+                for (size_t ei = 0; ei < emitters_.size(); ++ei) {
+                    const auto& em = emitters_[ei];
+                    if (em.type != (int)ParticleType::Firework || em.emitRate <= 0.0f) continue;
+                    float v = em.sfxVolume;
+                    if (v < 0.0f) v = 0.0f;
+                    if (v > 1.0f) v = 1.0f;
+                    if (!gotVol || v > vol) {
+                        vol = v; gotVol = true;
+                        fx = em.posX; fy = em.posY;   // 最大音量者定位
+                    }
+                }
+                fireworkSfxSetMasterVolume(vol);
+                fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle, fx, fy);
+                uint32_t zeros4[4] = {0, 0, 0, 0};
+                updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
+                       sizeof(zeros4));
+            }
+            if (needSfx) s_counterReadAge = 0;
+        }
+        typeMask |= s_stickyTypes;
+    }
+    // spawn_batch出生类型并入(无emitter的类型渲染掩码缺口)
+    typeMask |= luaSpawnTypeMask_;
+    drawTypeMask_ = typeMask ? typeMask : 0ull;
+    // 慢帧探针输出 (">200ms=卡死级冻结, 正常稳态<5ms)
+    {
+        double updMs = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - updClock0).count();
+        if (updMs > 200.0)
+            dbgPrint("[upd-slow] dispatch序列=%.0fms (alive=%d em=%d)\n",
+                     updMs, stats_.activeParticles, (int)emitters_.size());
+    }
+    // 渲染实例数 ≥ 本帧物理CS窗口 (csRangeFloor_): fwAllocChild分配限制在窗口内,
+    // 活粒子索引恒 < csRange → 烟花/昆虫星尘不再触发满池1M实例化 (满池=2fps)
+    {
+        int aliveR = std::max(stats_.activeParticles, 0);
+        // 基于发射器配置容量(emCap) + 少量余量, 避免GPU处理大量无效instance
+        int emCapR = 0;
+        for (const auto& em : emitters_) {
+            if (em.type < 0) continue;
+            emCapR += std::max(em.maxParticles, 0);
+        }
+        // 昆虫星尘/烟花爆星子粒子窗口由 csRangeFloor_ 保证覆盖
+        int extra = 64;
+        int need = std::max(emCapR, aliveR) + extra;
+        if (need < 32) need = 32;
+        if (need < csRangeFloor_) need = csRangeFloor_;
+        if (need > maxParticles_) need = maxParticles_;
+        renderInstanceCount_ = need;
+    }
+
+    // ========================================================================
+    // GPU-driven compact + 排序 (GL render()头部块的DX移植 — draw走E)
+    // 渲染实例数=上一帧分类活数, draw 走普通 instanced; GPU 负载与 indirect
+    // 完全相同: 实例数=活粒子数零死槽, 死粒子由 VS life<=0 cull;
+    // 爆发帧 1 帧滞后(下帧补上)。
+    // ========================================================================
+    {
+        // === 本帧compact后回读本帧真实分类活数 ===
+        // draw实例数/排序范围基址/compact计数/有效条目必须同帧一致
+        // (语义见GL版注释: 沿用上一帧值会读到stale→"消失又闪现")。
+        // A) CPU清零计数(compact atomicAdd从0起累加本帧计数)
+        uint32_t zeros16[16] = {};   // ≥shader块64B
+        updSub(gpu_->aliveCounter.buf, 0, zeros16, sizeof(zeros16));
+
+        // B) compact: 窗口扫描→分类压缩索引+计数(写入aliveCounter供本帧回读)
+        if (gpu_->csCompact) {
+            dxb::CompactParams cp = {};
+            cp.uScanRange = renderInstanceCount_;
+            memcpy(cp.uBehaviorAlias, tt.behaviorAlias, sizeof(cp.uBehaviorAlias));
+            uploadCb(gpu_->cbCompact, &cp, sizeof(cp));
+            ctx->CSSetShader(gpu_->csCompact, nullptr, 0);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbCompact);
+            bindUav(dxb::kUCmpParticles, gpu_->particles.uav);
+            bindUav(dxb::kUCmpMeshIdx, gpu_->meshIdx.uav);
+            bindUav(dxb::kUCmpAliveCounter, gpu_->aliveCounter.uav);
+            bindUav(dxb::kUCmpBbIdx, gpu_->bbIdx.uav);
+            bindUav(dxb::kUCmpHailIdx, gpu_->hailIdx.uav);
+            bindUav(dxb::kUCmpFishIdx, gpu_->fishIdx.uav);
+            int compactGroups = (renderInstanceCount_ + 63) / 64;
+            ctx->Dispatch(compactGroups, 1, 1);
+            clearCsUavs(0, 8);
+        }
+
+        // C) compact后同步回读本帧真实分类活数。
+        // 性能注: 本回读是每帧CPU↔GPU同步点(D3D11: CopySubresourceRegion
+        // →staging Map阻塞), 其余每帧同步点均已消除; GPU-bound稳态下等价于
+        // 帧节流 — 与GL render()的同步回读同语义(fence/staging+DO_NOT_WAIT
+        // 异步方案在无限帧率/auto-test场景CPU大幅超前GPU时Map永不到达
+        // →draw=0全黑, 已废弃 — 见tryConsumeCompactCounters)。
+        {
+            uint32_t curAlive[4] = {};
+            readRangeDX(gpu_->readScratch, gpu_->aliveCounter.buf, 0,
+                        curAlive, sizeof(curAlive));
+            lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
+            lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
+            lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
+            lastFishAlive_ = (curAlive[3] <= (uint32_t)maxParticles_) ? (int)curAlive[3] : 0;
+        }
+        // #9888 水面事件回读 (与compact计数同点=共享同一GPU排空等待, 零新增
+        // 同步点): 物理CS本帧append的触水事件(浮叶/雹/陨) → 队列 →
+        // 主线程drainWaterDrops→dx11ripples::injectDropAt注入DX水波场
+        if (gpu_->waterEvents.buf) {
+            uint32_t weHdr[4] = {};
+            readRangeDX(gpu_->readScratch, gpu_->waterEvents.buf, 0,
+                        weHdr, sizeof(weHdr));
+            uint32_t nEv = weHdr[0];
+            if (nEv > 64) nEv = 64;
+            if (nEv > 0) {
+                float ev[64 * 4];
+                readRangeDX(gpu_->readScratch, gpu_->waterEvents.buf, 16,
+                            ev, sizeof(ev));
+                std::lock_guard<std::mutex> lk(waterDropMtx_);
+                for (uint32_t e = 0; e < nEv; e++)
+                    pendingWaterDrops_.push_back(
+                        {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3]});
+            }
+        }
+        // 每60帧打印活数趋势 (env FCC_PARTDBG=1启用)
+        static int s_partDbgAge = 0;
+        static bool s_partDbgInit = false;
+        static bool s_partDbgOn = false;
+        if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
+        if (s_partDbgOn && ++s_partDbgAge >= 60) {
+            s_partDbgAge = 0;
+            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d fishAlive=%d inst=%d csRangeFloor=%d emit=%d\n",
+                   (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_, lastFishAlive_,
+                   renderInstanceCount_, csRangeFloor_, stats_.emitAccumulator);
+            fflush(stdout);
+        }
+
+        // 3b) meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
+        //   (流程约束/家族A键/排序范围语义详见GL版注释:
+        //   ①fill CS物理填哨兵 ②纯排序条目只在数组内重排, 零丢失)
+        tTag("compact-done");
+        if (gpu_->csMeshSort && gpu_->csFillSentinel && lastMeshAlive_ > 1) {
+            int nReal = lastMeshAlive_;
+            int padded = 1;
+            while (padded < nReal) padded <<= 1;      // 补到2的幂
+            // ① fill: [meshAlive(本帧GPU活数), padded) 物理写哨兵
+            dxb::FillSentinelParams fp = {};
+            fp.uPadded = padded;
+            fp.uMode = 0;   // uMode: 0=填meshIdx
+            uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
+            ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
+            bindUav(dxb::kUFillMeshIdx, gpu_->meshIdx.uav);
+            bindUav(dxb::kUFillBbIdx, gpu_->bbIdx.uav);
+            bindUav(dxb::kUFillAliveCounter, gpu_->aliveCounter.uav);
+            int fillGroups = (padded + 255) / 256;
+            ctx->Dispatch(fillGroups, 1, 1);
+            clearCsUavs(0, 8);
+            // ② 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
+            //   绑emitter缓冲 + uViewAngle/uEmitterWindCount/uBehaviorAlias)
+            ctx->CSSetShader(gpu_->csMeshSort, nullptr, 0);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
+            bindUav(dxb::kUMshSortParticles, gpu_->particles.uav);
+            bindUav(dxb::kUMshSortMeshIdx, gpu_->meshIdx.uav);
+            bindUav(dxb::kUMshSortEmitters, gpu_->emitters.uav);
+            dxb::MeshSortParams sp = {};
+            sp.uEmitterWindCount = emitterWindCount_;
+            sp.uViewAngle = viewAngle_;
+            sp.uCount = padded;
+            memcpy(sp.uBehaviorAlias, tt.behaviorAlias, sizeof(sp.uBehaviorAlias));
+            int sortGroups = (padded + 255) / 256;
+            for (int k = 2; k <= padded; k <<= 1) {
+                for (int j = k >> 1; j > 0; j >>= 1) {
+                    sp.uStage = k;
+                    sp.uPass = j;
+                    uploadCb(gpu_->cbSort, &sp, sizeof(sp));
+                    ctx->Dispatch(sortGroups, 1, 1);
+                }
+            }
+            clearCsUavs(0, 8);
+        }
+
+        // 3c) bbIdx 深度排序 (bitonic) — 雪花/火焰/烟花/萤火虫交叠闪烁同理
+        //   键 = 视角俯仰旋转后 -z2 升序 = z2降序 = 远→近 (与绘制深度同键)
+        if (gpu_->csBbSort && gpu_->csFillSentinel && lastBbAlive_ > 1) {
+            int nReal = lastBbAlive_;
+            int padded = 1;
+            while (padded < nReal) padded <<= 1;
+            // ① fill: [bbAlive, padded) 物理写哨兵
+            dxb::FillSentinelParams fp = {};
+            fp.uPadded = padded;
+            fp.uMode = 1;   // uMode: 1=填bbIdx
+            uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
+            ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
+            bindUav(dxb::kUFillMeshIdx, gpu_->meshIdx.uav);
+            bindUav(dxb::kUFillBbIdx, gpu_->bbIdx.uav);
+            bindUav(dxb::kUFillAliveCounter, gpu_->aliveCounter.uav);
+            int fillGroups = (padded + 255) / 256;
+            ctx->Dispatch(fillGroups, 1, 1);
+            clearCsUavs(0, 8);
+            // ② 纯 bitonic 排序全范围(per-emitter视角 — 排序CS按粒子归属
+            //   emitter读viewParams.x; bb族无behavior别名表=反射布局32B)
+            ctx->CSSetShader(gpu_->csBbSort, nullptr, 0);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
+            bindUav(dxb::kUBbSortParticles, gpu_->particles.uav);
+            bindUav(dxb::kUBbSortBbIdx, gpu_->bbIdx.uav);
+            bindUav(dxb::kUBbSortEmitters, gpu_->emitters.uav);
+            dxb::BbSortParams sp = {};
+            sp.uEmitterWindCount = emitterWindCount_;
+            sp.uCount = padded;
+            sp.uViewAngle = viewAngle_;
+            int sortGroups = (padded + 255) / 256;
+            for (int k = 2; k <= padded; k <<= 1) {
+                for (int j = k >> 1; j > 0; j >>= 1) {
+                    sp.uStage = k;
+                    sp.uPass = j;
+                    uploadCb(gpu_->cbSort, &sp, sizeof(sp));
+                    ctx->Dispatch(sortGroups, 1, 1);
+                }
+            }
+            clearCsUavs(0, 8);
+        }
+        tTag("sorts-done");
+        // [E-挂载点] render(): VS读取分类索引 SRV — t6=meshIdx / t8=bbIdx /
+        // t0=particles(stride4 float) / t4/t5/t11=mesh流 / t13=varParams /
+        // t14=atlasPages + 图集t32/场景t33/atmos t34/Perlin t36/波高t37 —
+        // 子任务E在particle_system_dx11_render.cpp执行全部draw pass。
+    }
+
+    // 轨迹记录: 分隔采样(owner线程)
+    if (trackActive_) {
+        trackAccum_ += dt;
+        trackElapsed_ += dt;
+        if (trackAccum_ >= trackInterval_) {
+            trackAccum_ = 0.0f;
+            trackSample();   // [E-挂载点] DX回读采样在render侧实现
+        }
+    }
+
+    if (tFirst) {
+        tTag("update-end");
+        firstFrameTimed_ = true;
+    }
+    // Lua自注册管线(F#2173接入): 帧首排空跨线程上传队列 + CS dispatch
+    // (与GL版particle_system_opengl.cpp update末尾同位置语义)。
+    // dispatchCS内部对无注册管线/编译失败零开销早退; D3D11 immediate context
+    // 上执行(主线程直跑模型, 规范§5)。
+    if (!luaPipelines_.empty()) {
+        luaPipelines_.drainUploads();
+        luaPipelines_.dispatchCS(env_.time);
+    }
+    ctx->CSSetShader(nullptr, nullptr, 0);
+}
+
+// ============================================================================
+// warmup系列 — DX11域轻实现
+// ============================================================================
+// GL版warmup收取驱动SASS JIT账(per-thread lazy, 见头文件注释); D3D11域
+// CS在编译期已生成最终字节码(dx11CompileShader), 驱动无GL式JIT概念 →
+// 各接口保留调用点空/轻实现(main_dx11 stage泵时序零变更)。
+void ParticleSystem::warmupCompute() {
+    dbgPrint("[particles] warmupCompute: DX11域CS编译期已完成, 无驱动JIT预热账\n");
+}
+void ParticleSystem::warmupComputeAsync() {
+    // GL Z3异步方案(phys提交后立即return+计时gate)在DX域无对应成本
+}
+void ParticleSystem::warmupComputePrePhys() {
+    // GL分段warmup(出鱼优先)在DX域无对应成本
+}
+void ParticleSystem::warmupComputePhysOnly() {
+    // GL phys首dispatch specialization ~2.2s在DX域无对应成本
+}
+
+// ============================================================================
+// 热重载 — ReloadProgs生命周期/DX版
+// (D3DCompile后台线程+主线程换装, 仿 render::dx11CompileRenderShadersBg;
+//  规范§5: 设备无SINGLETHREADED标志=Create*线程安全)
+// ============================================================================
+void ParticleSystem::ReloadProgs::release() {
+    // D域10个CS
+    SAFE_RELEASE(physics);
+    SAFE_RELEASE(emit);
+    SAFE_RELEASE(defrag);
+    SAFE_RELEASE(compact);
+    SAFE_RELEASE(sort);
+    SAFE_RELEASE(bbSort);
+    SAFE_RELEASE(luaSpawn);
+    SAFE_RELEASE(luaClear);
+    SAFE_RELEASE(luaSetState);
+    SAFE_RELEASE(fillSentinel);
+    // E域渲染句柄(D域恒null; E接力后有效)
+    SAFE_RELEASE(renderVS);   SAFE_RELEASE(renderPS);
+    SAFE_RELEASE(meshVS);     SAFE_RELEASE(meshPS);
+    SAFE_RELEASE(rainVS);     SAFE_RELEASE(rainPS);
+    SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
+    SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
+    SAFE_RELEASE(rippleRenderVS); SAFE_RELEASE(rippleRenderPS);
+    sig.clear();
+}
+
+namespace {
+// D域10个CS的hlsl路径(init的csList同序; progsSigForDX/buildReloadProgs/
+// buildBaseProgramSet三处共用 — 增删需与init csList同步)
+const char* const kDxCsRel[] = {
+    "hlsl/particle/cs_emit.hlsl",
+    "hlsl/particle/cs_lua_spawn.hlsl",
+    "hlsl/particle/cs_lua_clear.hlsl",
+    "hlsl/particle/cs_lua_setstate.hlsl",
+    "hlsl/particle/cs_defrag.hlsl",
+    "hlsl/particle/cs_compact.hlsl",
+    "hlsl/particle/cs_mesh_sort.hlsl",
+    "hlsl/particle/cs_bb_sort.hlsl",
+    "hlsl/particle/cs_fill_sentinel.hlsl",
+    "hlsl/particle/cs_physics.hlsl",
+};
+constexpr int kDxCsCount = (int)(sizeof(kDxCsRel) / sizeof(kDxCsRel[0]));
+
+// 当前程序集内容签名 — FNV-1a over 10个CS源码(固定序) + 渲染域源
+// (particleRenderDomainSig按mesh/rain/ripple选源), ':'分隔;
+// 任一源缺失返回空串(调用方不跳过)。GL progsSigFor的DX等价
+// (glShaderCache::keyFor → FNV-1a内容寻址, 与dx11CompileShader磁盘缓存
+// 同哲学)。任意线程(源码经getSourceCopy锁内拷贝)。
+static std::string progsSigForDX(bool mesh = false, bool rain = false,
+                                 bool ripple = false) {
+    std::string acc, s;
+    char h[24];
+    for (int i = 0; i < kDxCsCount; i++) {
+        if (!psrcCopy(kDxCsRel[i], s)) return std::string();
+        snprintf(h, sizeof(h), "%016llx:",
+                 (unsigned long long)fnv1a(s.data(), s.size()));
+        acc += h;
+    }
+    if (!particleRenderDomainSig(mesh, rain, ripple, acc))
+        return std::string();
+    return acc;
+}
+
+// mask纹理(R8/RGBA32F)整体重建+SRV — GL版dirty路径每次glTexImage2D
+// 全量重指定(驱动内重分配)的DX等价: 释放旧对象按INIT数据重建。
+// 采样行为由shader侧声明承载(mask=Sample(s0线性clamp)/waterField=
+// Load(texelFetch), 表2D); D3D纹理对象不携带过滤状态。
+void createMaskTex2DDX(ID3D11Texture2D*& tex, ID3D11ShaderResourceView*& srv,
+                       const void* cpu, int res, DXGI_FORMAT fmt, UINT pitch) {
+    if (tex) { tex->Release(); tex = nullptr; }
+    if (srv) { srv->Release(); srv = nullptr; }
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)res; td.Height = (UINT)res;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd = {};
+    sd.pSysMem = cpu;
+    sd.SysMemPitch = pitch;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, &sd, &tex))) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+    sv.Format = fmt;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MostDetailedMip = 0;
+    sv.Texture2D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(tex, &sv, &srv);
+}
+} // namespace
+
+// 编译全部程序(D域10 CS + E域渲染VS/PS) — 任意线程(后台热重载线程;
+// D3DCompile+Create*Shader均线程安全)。失败返回false, n内已建对象自清;
+// 成功所有权转移给adopt。
+bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
+    // 内容签名先行比对 — 与已采纳集一致(源码未变)时跳过全部构建
+    // (10×D3DCompile+Create), 启动期init泵/stage泵/热重载派发等冗余触发
+    // 收敛为亚毫秒no-op; handles全null+sig=skip标记。
+    // want标志=与GL版同构(已持有句柄或有mesh数据/rain已建/sim已就绪)。
+    const bool wantMesh = (gpu_ && gpu_->meshVS) || meshTotalVerts_ > 0;
+    const bool wantRain = gpu_ && gpu_->rainVS;
+    const bool wantRipple = rippleSimReady_;
+    std::string sig = progsSigForDX(wantMesh, wantRain, wantRipple);
+    if (sig.empty()) {
+        dbgPrint("[particles] buildReloadProgs: shader 源文件缺失\n");
+        n.release();
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(progsSigMtx_);
+        if (sig == progsSig_) {
+            n.sig = std::move(sig);
+            dbgPrint("[particles] 热重载: 程序内容未变, 跳过重建\n");
+            return true;
+        }
+    }
+    struct CsDst { ID3D11ComputeShader** dst; };
+    CsDst csDst[kDxCsCount] = {
+        {&n.emit}, {&n.luaSpawn}, {&n.luaClear}, {&n.luaSetState},
+        {&n.defrag}, {&n.compact}, {&n.sort}, {&n.bbSort},
+        {&n.fillSentinel}, {&n.physics},
+    };
+    for (int i = 0; i < kDxCsCount; i++) {
+        if (!compileCSFrom(kDxCsRel[i], csDst[i].dst) || !*csDst[i].dst) {
+            dbgPrint("[particles] buildReloadProgs: %s 编译失败: %s\n",
+                     kDxCsRel[i], dx11LastShaderError());
+            n.release();
+            return false;
+        }
+    }
+    // E域渲染VS/PS(render/mesh/rain/ripple按want构建; 实现于render文件)
+    if (!buildReloadRenderDomain(n, wantMesh, wantRain, wantRipple)) {
+        n.release();
+        return false;
+    }
+    n.sig = std::move(sig);
+    return true;
+}
+
+// 换装 — 主线程粒子owner调用(hot_reload经particleRunOnOwner路由;
+// reloadPrograms在init内主线程直调); 校验→采纳新→释放旧, 失败保留旧。
+void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
+    // buildReloadProgs"内容未变"跳过产物(handles全null)且签名与当前
+    // 已采纳集一致 — 无对象可换装, 直接确认(内容即生效版本); 其余全null
+    // 产物(编译失败占位/防御性空集)仍走下方失败分支。
+    if (!n.sig.empty() && !n.physics && !n.emit && !n.defrag && !n.compact &&
+        !n.sort && !n.bbSort && !n.fillSentinel && !n.luaSpawn &&
+        !n.luaClear && !n.luaSetState &&
+        !n.renderVS && !n.renderPS && !n.meshVS && !n.meshPS &&
+        !n.rainVS && !n.rainPS &&
+        !n.rippleDropVS && !n.rippleDropPS &&
+        !n.rippleUpdateVS && !n.rippleUpdatePS &&
+        !n.rippleRenderVS && !n.rippleRenderPS) {
+        std::lock_guard<std::mutex> lk(progsSigMtx_);
+        if (n.sig == progsSig_) {
+            lastReloadOk_.store(true);   // 编译状态回报(lua注入验证)
+            setReloadError("");          // 成功清空编译错误
+            return;
+        }
+    }
+    // D域10个CS任一无效 → 失败保留旧。DX域每系统独立CreateComputeShader
+    // 独占COM对象(引用计数制), 无GL glShaderCache MEM去重的跨系统共享
+    // → 释放即真释放, 无holdsProgram互查需求。
+    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
+        !n.bbSort || !n.fillSentinel || !n.luaSpawn || !n.luaClear ||
+        !n.luaSetState) {
+        lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
+        setReloadError(dx11LastShaderError());
+        dbgPrint("[particles] 热重载: 新 CS 编译失败, 保留旧 shader\n");
+        n.release();
+        return;
+    }
+    // E域渲染VS/PS校验: render对恒必建; mesh/rain按系统状态(GL同构);
+    // ripple竞争窗口(wantRipple在bg构建期读取, rippleSimReady_在owner
+    // adopt期读取 — part2 ensureRippleSim恰好落在两时点之间时, n.ripple*=0
+    // 但sim已就绪=假"编译失败"。未构建≠失败: 静默保留旧, 与GL 3977-3991同构)
+    if (!n.renderVS || !n.renderPS) {
+        lastReloadOk_.store(false);
+        setReloadError(dx11LastShaderError());
+        dbgPrint("[particles] 热重载: render program 编译失败, 保留旧 shader\n");
+        n.release();
+        return;
+    }
+    if (((gpu_ && gpu_->meshVS) || meshTotalVerts_ > 0) && (!n.meshVS || !n.meshPS)) {
+        lastReloadOk_.store(false);
+        setReloadError(dx11LastShaderError());
+        dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
+        n.release();
+        return;
+    }
+    if (gpu_ && gpu_->rainVS && (!n.rainVS || !n.rainPS)) {
+        lastReloadOk_.store(false);
+        setReloadError(dx11LastShaderError());
+        dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
+        n.release();
+        return;
+    }
+    if (!(rippleSimReady_ && n.rippleDropVS && n.rippleUpdateVS &&
+          n.rippleRenderVS) &&
+        (n.rippleDropVS || n.rippleUpdateVS || n.rippleRenderVS ||
+         n.rippleDropPS || n.rippleUpdatePS || n.rippleRenderPS)) {
+        // 部分构建=真编译失败(buildReloadRenderDomain已拦截, 防御性兜底)
+        lastReloadOk_.store(false);
+        setReloadError(dx11LastShaderError());
+        dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
+        n.release();
+        return;
+    } // else: 未构建(wantRipple=false竞争窗口) → 保留旧, 静默跳过
+    // 全部成功 → 采纳新, 释放旧(所有权从n转移到gpu_)
+    auto swapCs = [&](ID3D11ComputeShader*& cur, ID3D11ComputeShader* nu) {
+        if (nu == cur) return;   // 同对象: 已生效(防御; sig门控下不会发生)
+        if (cur) cur->Release();
+        cur = nu;
+    };
+    swapCs(gpu_->csEmit,        n.emit);
+    swapCs(gpu_->csLuaSpawn,    n.luaSpawn);
+    swapCs(gpu_->csLuaClear,    n.luaClear);
+    swapCs(gpu_->csLuaSetState, n.luaSetState);
+    swapCs(gpu_->csDefrag,      n.defrag);
+    swapCs(gpu_->csCompact,     n.compact);
+    swapCs(gpu_->csMeshSort,    n.sort);
+    swapCs(gpu_->csBbSort,      n.bbSort);
+    swapCs(gpu_->csFillSentinel, n.fillSentinel);
+    swapCs(gpu_->csPhysics,     n.physics);
+    // E域渲染VS/PS换装(13对; ripple按竞争窗口条件采纳, 未采纳产物释放)
+    auto swapVsPs = [&](ID3D11VertexShader*& curV, ID3D11VertexShader* nuV,
+                        ID3D11PixelShader*& curP, ID3D11PixelShader* nuP) {
+        if (curV) curV->Release();
+        if (curP) curP->Release();
+        curV = nuV;
+        curP = nuP;
+    };
+    swapVsPs(gpu_->renderVS, n.renderVS, gpu_->renderPS, n.renderPS);
+    if (n.meshVS || n.meshPS)
+        swapVsPs(gpu_->meshVS, n.meshVS, gpu_->meshPS, n.meshPS);
+    if (n.rainVS || n.rainPS)
+        swapVsPs(gpu_->rainVS, n.rainVS, gpu_->rainPS, n.rainPS);
+    // ripple sim program 采纳 — sim就绪且三个都构建了才换装
+    // (未构建=wantRipple竞争窗口, 保留旧; 见上方竞争窗口注释)
+    if (rippleSimReady_ && n.rippleDropVS && n.rippleUpdateVS && n.rippleRenderVS) {
+        swapVsPs(gpu_->rippleDropVS, n.rippleDropVS, gpu_->rippleDropPS, n.rippleDropPS);
+        swapVsPs(gpu_->rippleUpdateVS, n.rippleUpdateVS, gpu_->rippleUpdatePS, n.rippleUpdatePS);
+        swapVsPs(gpu_->rippleRenderVS, n.rippleRenderVS, gpu_->rippleRenderPS, n.rippleRenderPS);
+    } else {
+        // 系统未启用 ripple 但编了: 释放防泄漏
+        if (n.rippleDropVS) n.rippleDropVS->Release();
+        if (n.rippleDropPS) n.rippleDropPS->Release();
+        if (n.rippleUpdateVS) n.rippleUpdateVS->Release();
+        if (n.rippleUpdatePS) n.rippleUpdatePS->Release();
+        if (n.rippleRenderVS) n.rippleRenderVS->Release();
+        if (n.rippleRenderPS) n.rippleRenderPS->Release();
+    }
+    n.renderVS = nullptr; n.renderPS = nullptr;
+    n.meshVS = nullptr;   n.meshPS = nullptr;
+    n.rainVS = nullptr;   n.rainPS = nullptr;
+    n.rippleDropVS = nullptr;   n.rippleDropPS = nullptr;
+    n.rippleUpdateVS = nullptr; n.rippleUpdatePS = nullptr;
+    n.rippleRenderVS = nullptr; n.rippleRenderPS = nullptr;
+    renderProgFailCnt_ = 0;   // 渲染域编译成功复位懒编译熔断
+    // 指针已转移, 防调用方(shared_ptr持有至lambda析构)重复Release
+    n.emit = n.luaSpawn = n.luaClear = n.luaSetState = nullptr;
+    n.defrag = n.compact = n.sort = n.bbSort = nullptr;
+    n.fillSentinel = n.physics = nullptr;
+    std::string sigAdopt;               // 采纳签名(先取, 下方n所有权重置)
+    if (!n.sig.empty()) sigAdopt = std::move(n.sig);
+    n.sig.clear();
+    lastReloadOk_.store(true);   // 编译状态回报(lua注入验证)
+    setReloadError("");          // 成功清空编译错误
+    if (!sigAdopt.empty()) {     // 采纳签名(此后冗余触发零成本跳过)
+        std::lock_guard<std::mutex> lk(progsSigMtx_);
+        progsSig_ = std::move(sigAdopt);
+    }
+    // 注意: 此处不推进 last-good快照 — 与GL版同因(adopt构建的是注入版
+    // 变体, 快照唯一推进点=init成功的base编译不变式)。
+    dbgPrint("[particles] 热重载: 全部 CS+渲染程序 重建成功\n");
+}
+
+// 热重载入口 — 用新源码重建全部CS(SSBO/UAV/纹理等全部D3D资源保留)。
+// 主线程调用(init收尾injectGen补跑/热重载派发)。
+void ParticleSystem::reloadPrograms() {
+    if (!gpu_ || !initialized_) return;
+    ReloadProgs n;
+    if (!buildReloadProgs(n)) {
+        lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
+        setReloadError(dx11LastShaderError());   // 失败原因(RPC可查)
+        return;
+    }
+    adoptReloadProgs(n);
+}
+
+// 本系统是否正持有该program对象 — GL版供热重载adopt/cleanup互查
+// (glShaderCache MEM去重后主/FS两系统可能共享同一program对象)。
+// DX域每系统独立编译独占COM对象 → 恒false(保留接口兼容)。
+bool ParticleSystem::holdsProgram(unsigned int prog) const {
+    (void)prog;
+    return false;
+}
+
+// base形态CS集构建 — 用getSourceCopyBase的源码(无注入拼接)把D域10个CS
+// + E域9个渲染源(vs_particle/fs_particle, vs_particle_mesh/fs_particle_mesh,
+// vs/fs_fullscreen_rain, fs_ripple_drop/update/render)全部dx11CompileShader
+// 一遍(内容寻址磁盘缓存落盘; 编译器自动加载, 无需D3D设备 —
+// --gen-shader-cache离线场景同模式)。已编内容缓存全HIT零成本。
+// 成功⇒快照可安全推进; 失败返回false(快照不推进, 下次自动重试)。
+// (离线gen场景无发射器时render内懒加载不会触发 → 首跑现场编译, 此处
+// 预编消除 — GL版同构)
+// E域渲染入口清单(vs_*→VSMain/vs_5_0; 其余PSMain/ps_5_0; flags=
+// compileFlagsFor: fs_particle/fs_particle_mesh=SKIP_OPTIMIZATION) —
+// buildBaseProgramSet/precompileInjectedSet共用
+struct DxRsEnt { const char* rel; const char* entry; const char* target; };
+static const DxRsEnt kDxRsRel[] = {
+    {"hlsl/particle/vs_particle.hlsl",         "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_particle.hlsl",         "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_particle_mesh.hlsl",    "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_particle_mesh.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_fullscreen_rain.hlsl",  "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_fullscreen_rain.hlsl",  "PSMain", "ps_5_0"},
+    {"hlsl/particle/fs_ripple_drop.hlsl",      "PSMain", "ps_5_0"},
+    {"hlsl/particle/fs_ripple_update.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/fs_ripple_render.hlsl",    "PSMain", "ps_5_0"},
+};
+bool ParticleSystem::buildBaseProgramSet() {
+    bool ok = true;
+    for (int i = 0; i < kDxCsCount; i++) {
+        std::string src;
+        if (!shaderMgr::getSourceCopyBase(kDxCsRel[i], src)) {
+            dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
+                     kDxCsRel[i]);
+            return false;
+        }
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
+                                 dxb::compileFlagsFor(kDxCsRel[i]), &blob) ||
+            !blob) {
+            dbgPrint("[particles] buildBaseProgramSet: %s 失败: %s\n",
+                     kDxCsRel[i], dx11LastShaderError());
+            ok = false;
+            continue;   // 继续预热其余条目(多落盘一个是一个)
+        }
+        blob->Release();   // 产物不持有: 仅编译+缓存落盘
+    }
+    for (auto& e : kDxRsRel) {
+        std::string src;
+        if (!shaderMgr::getSourceCopyBase(e.rel, src)) {
+            dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
+                     e.rel);
+            return false;
+        }
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShaderEx(src.c_str(), e.entry, e.target,
+                                 dxb::compileFlagsFor(e.rel), &blob) || !blob) {
+            dbgPrint("[particles] buildBaseProgramSet: %s 失败: %s\n",
+                     e.rel, dx11LastShaderError());
+            ok = false;
+            continue;
+        }
+        blob->Release();
+    }
+    return ok;
+}
+
+// F#2173: 注入版预编(gen预热) — 与buildReloadProgs的psrcCopy同键
+// (getSourceCopy注入拼接); snippet注入已注册时产出注入版缓存条目,
+// 未注册时与base版同键幂等零新增。任意线程; 无D3D设备需求。
+bool ParticleSystem::precompileInjectedSet() {
+    bool ok = true;
+    for (int i = 0; i < kDxCsCount; i++) {
+        std::string src;
+        if (!psrcCopy(kDxCsRel[i], src)) {
+            dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
+                     kDxCsRel[i]);
+            return false;
+        }
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
+                                 dxb::compileFlagsFor(kDxCsRel[i]), &blob) ||
+            !blob) {
+            dbgPrint("[particles] precompileInjectedSet: %s 失败: %s\n",
+                     kDxCsRel[i], dx11LastShaderError());
+            ok = false;
+            continue;
+        }
+        blob->Release();
+    }
+    for (auto& e : kDxRsRel) {
+        std::string src;
+        if (!psrcCopy(e.rel, src)) {
+            dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
+                     e.rel);
+            return false;
+        }
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShaderEx(src.c_str(), e.entry, e.target,
+                                 dxb::compileFlagsFor(e.rel), &blob) || !blob) {
+            dbgPrint("[particles] precompileInjectedSet: %s 失败: %s\n",
+                     e.rel, dx11LastShaderError());
+            ok = false;
+            continue;
+        }
+        blob->Release();
+    }
+    return ok;
+}
+
+// ============================================================================
+// render域入口 (实现迁移至 particle_system_dx11_render.cpp — 子任务E交付:
+// ensureRainShader/ensureRenderProgram/ensureRippleSim/render + 全屏雨/水波
+// sim族/FXAA/诊断回读/热重载渲染域构建; D域已交付基建: 分类索引SRV
+// (t6/t8/t9/t10)+alive计数(last*Alive_)+RT(RGBA8+D24+鱼MRT)+atlasPages+
+// 粒子池三视图+渲染域cb/状态对象字段(GPUResources E段))
+// ============================================================================
+
+// ============================================================================
+// 雨帘/水波参数查询 (纯CPU, 与GL逐行同源)
+// ============================================================================
+float ParticleSystem::queryRainIntensity() const {
+    float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f, splash = 0.0f;
+    queryRainDrawParams(inten, fall, opac, wf, dens, streak, splash);
+    return inten;
+}
+
+void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
+                                         float& windFactor, float& density, float& streak,
+                                         float& splash) const {
+    float rate = 0.0f;
+    float alphaSum = 0.0f;
+    float densSum = 0.0f;
+    float streakSum = 0.0f;
+    float splashSum = 0.0f;
+    float speedSum = 0.0f;
+    float windSum = 0.0f;
+    int n = 0;
+    TypeParams rainDef = getDefaultParams(ParticleType::Rain);
+    for (const auto& e : emitters_) {
+        if ((int)e.type != 7 || e.emitRate <= 0.0f) continue;
+        rate += e.emitRate;
+        alphaSum += std::clamp(e.colorAlpha, 0.0f, 1.0f);
+        densSum += e.vfxA;
+        streakSum += e.vfxB;
+        splashSum += e.vfxC;
+        float sp = (e.speedOverride >= 0.0f) ? e.speedOverride : rainDef.speedBase;
+        speedSum += sp;
+        float wf = (e.windFactorOverride >= 0.0f) ? e.windFactorOverride : rainDef.windFactor;
+        windSum += wf;
+        n++;
+    }
+    if (n <= 0) {
+        bool sticky = (drawTypeMask_ & (1ull << 7)) != 0;
+        intensity = sticky ? 1.0f : 0.0f;
+        fallSpeedPx = rainDef.speedBase;
+        opacity = sticky ? 1.0f : 0.0f;
+        windFactor = rainDef.windFactor;
+// 允许0: 禁止用>0.01回落默认, 否则面板拉到0仍可见
+        if (typeVfx_[7][3] >= 0.5f) {
+            density = typeVfx_[7][0];
+            streak = typeVfx_[7][1];
+            splash = typeVfx_[7][2];
+        } else {
+            density = 0.85f;
+            streak = 0.70f;
+            splash = 0.65f;
+        }
+        return;
+    }
+    intensity = std::clamp(rate / 40.0f, 0.35f, 2.2f);
+    fallSpeedPx = std::clamp(speedSum / (float)n, 40.0f, 1200.0f);
+    opacity = std::clamp(alphaSum / (float)n, 0.05f, 1.0f);
+    windFactor = std::clamp(windSum / (float)n, 0.0f, 15.0f);
+    density = std::clamp(densSum / (float)n, 0.0f, 1.5f);
+    streak = std::clamp(streakSum / (float)n, 0.0f, 1.5f);
+    splash = std::clamp(splashSum / (float)n, 0.0f, 1.5f);
+}
+
+bool ParticleSystem::queryRippleActive() const {
+// 仅「水波」发射器激活时才画 → 禁止误染萤火虫/其它粒子
+    if ((drawTypeMask_ & (1ull << 15)) != 0) return true;
+    for (const auto& e : emitters_) {
+        if (e.type == (int)ParticleType::Ripple && e.emitRate > 0.0f)
+            return true;
+    }
+    return false;
+}
+
+void ParticleSystem::queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,
+                                           float& radiusPx) const {
+    // jquery.ripples DEFAULTS: dropRadius=20, perturbance=0.03
+    // mousemove strength=0.01, mousedown=0.14
+    // UI: vfxA=水面远近, vfxB=折射幅度, vfxC=涟漪强度
+    float rateSum = 0.0f, aSum = 0.0f, bSum = 0.0f, cSum = 0.0f;
+    int n = 0;
+    for (const auto& e : emitters_) {
+        if (e.type != (int)ParticleType::Ripple && e.type != (int)ParticleType::Splash) continue;
+        if (e.emitRate <= 0.0f) continue;
+        rateSum += e.emitRate;
+        aSum += e.vfxA; bSum += e.vfxB; cSum += e.vfxC;
+        n++;
+    }
+    float va = 0.30f, vb = 0.30f, vc = 0.30f;
+    if (n > 0) {
+        dropRate = std::clamp(rateSum / (float)n, 1.0f, 80.0f);
+        va = aSum / (float)n; vb = bSum / (float)n; vc = cSum / (float)n;
+    } else if (typeVfx_[15][3] >= 0.5f) {
+        dropRate = 12.0f;
+        va = typeVfx_[15][0]; vb = typeVfx_[15][1]; vc = typeVfx_[15][2];
+    } else {
+        getDefaultVfx(ParticleType::Ripple, va, vb, vc);
+        dropRate = 12.0f;
+    }
+    float a01 = std::clamp(va / 1.5f, 0.0f, 1.0f);
+    float b01 = std::clamp(vb / 1.5f, 0.0f, 1.0f);
+    float c01 = std::clamp(vc / 1.5f, 0.0f, 1.0f);
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    radiusPx = lerp(12.0f, 36.0f, a01);          // 默认 ~20
+    perturbance = lerp(0.01f, 0.06f, b01);       // 默认 ~0.03
+    strength = lerp(0.5f, 2.0f, c01);            // 鼠标落点强度倍率
+}
+
+// ============================================================================
+// mask体系 (纯CPU状态+几何 — 与GL逐行同源; D3D纹理上传见flushMaskTextures)
+// ============================================================================
+void ParticleSystem::clearGroundMask() {
+    groundMaskActive_ = false;
+    groundMaskCpu_.clear();
+    groundMaskRes_ = 0;
+    groundMaskDirty_ = true; // flush 时删 D3D 纹理
+}
+
+void ParticleSystem::clearWaterMask() {
+    waterMaskActive_ = false;
+    waterMaskCpu_.clear();
+    waterMaskRes_ = 0;
+    waterMaskDirty_ = true;
+    // 水点场随mask一起失效
+    waterFieldHasWater_ = false;
+    waterFieldCpu_.clear();
+    waterFieldDirty_ = true;
+}
+
+void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
+                                   float centerX, float centerY, float dispW, float dispH,
+                                   float cosR, float sinR, bool uvLocal) {
+    if (!r8 || res < 8) {
+        clearGroundMask();
+        return;
+    }
+// 变换每帧更新; 像素仅变化时拷贝/标记脏(避免显示后每帧纹理上传卡顿)
+    groundMaskCenterX_ = centerX;
+    groundMaskCenterY_ = centerY;
+    groundMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
+    groundMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
+    groundMaskCosR_ = cosR;
+    groundMaskSinR_ = sinR;
+    maskUvLocal_ = uvLocal;
+    size_t n = (size_t)res * (size_t)res;
+    bool same = groundMaskActive_ && groundMaskRes_ == res &&
+                groundMaskCpu_.size() == n &&
+                std::memcmp(groundMaskCpu_.data(), r8, n) == 0;
+    if (!same) {
+        groundMaskCpu_.assign(r8, r8 + n);
+        groundMaskRes_ = res;
+        groundMaskDirty_ = true;
+    }
+    groundMaskActive_ = true;
+}
+
+// 最近水点场重建 — 多源BFS(8连通)对mask全域求"每cell最近水点"。
+// 两源集: any=raw>127(水内判定与全代码一致), deep=raw≥217(0.85深水, 锚点
+// 0.85/回水0.75双阈值统一为场查询参数); 无深水源时deep别名any。BFS FIFO队列
+// 次序=Chebyshev距离环递增 → 首达源即最近水点。输出RGBA32F(每cell:
+// xy=any水点uv, zw=deep水点uv, uv=cell中心/res) — uv存储使场与显示缩放/平移/
+// 旋转解耦(shader查询时经maskLocal19正逆变换), 任意图尺寸/缩放零失效。
+// 纯CPU(仅像素变更时调用, O(N)≈65k cell亚毫秒), 无GPU调用(任意线程协议安全)。
+// 无任何水cell → waterFieldHasWater_=false(shader侧waterFieldOk()禁用, 消费
+// 路径退回各自兜底/流浪者消散)。
+void ParticleSystem::rebuildWaterFieldLocked_() {
+    const int res = waterMaskRes_;
+    waterFieldHasWater_ = false;
+    waterFieldDirty_ = true;
+    if (res < 8 || waterMaskCpu_.size() != (size_t)res * (size_t)res) {
+        waterFieldCpu_.clear();
+        return;
+    }
+    const int n = res * res;
+    const uint8_t* m = waterMaskCpu_.data();
+    std::vector<int> srcAny, srcDeep;
+    srcAny.reserve(n / 4);
+    srcDeep.reserve(n / 8);
+    for (int i = 0; i < n; i++) {
+        if (m[i] > 127) srcAny.push_back(i);
+        if (m[i] >= 217) srcDeep.push_back(i);
+    }
+    if (srcAny.empty()) {          // mask激活但无水: 场禁用(shader退回自身兜底)
+        waterFieldCpu_.clear();
+        return;
+    }
+    if (srcDeep.empty()) srcDeep = srcAny;
+    waterFieldHasWater_ = true;
+    waterFieldCpu_.assign((size_t)n * 4, 0.0f);
+    float* out = waterFieldCpu_.data();
+    // bfs: from[cell]=首达源cell(-1=未访问); 8连通FIFO=Chebyshev环序
+    auto bfs = [&](const std::vector<int>& src, float* xy) {
+        std::vector<int> q;
+        q.reserve(n);
+        std::vector<int> from(n, -1);
+        for (int s : src) {
+            from[s] = s;
+            q.push_back(s);
+        }
+        for (size_t h = 0; h < q.size(); h++) {
+            const int c = q[h];
+            const int cx = c % res, cy = c / res;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const int nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || ny < 0 || nx >= res || ny >= res) continue;
+                    const int nc = ny * res + nx;
+                    if (from[nc] >= 0) continue;
+                    from[nc] = from[c];
+                    q.push_back(nc);
+                }
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            const int s2 = from[i];
+            xy[(size_t)4 * i] = ((float)(s2 % res) + 0.5f) / (float)res;
+            xy[(size_t)4 * i + 1] = ((float)(s2 / res) + 0.5f) / (float)res;
+        }
+    };
+    bfs(srcAny, out);
+    bfs(srcDeep, out + 2);
+}
+
+void ParticleSystem::setWaterMask(const uint8_t* r8, int res,
+                                  float centerX, float centerY, float dispW, float dispH,
+                                  float cosR, float sinR, bool uvLocal) {
+    if (!r8 || res < 8) {
+        clearWaterMask();
+        return;
+    }
+    waterMaskCenterX_ = centerX;
+    waterMaskCenterY_ = centerY;
+    waterMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
+    waterMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
+    waterMaskCosR_ = cosR;
+    waterMaskSinR_ = sinR;
+    maskUvLocal_ = uvLocal;
+    size_t n = (size_t)res * (size_t)res;
+    bool same = waterMaskActive_ && waterMaskRes_ == res &&
+                waterMaskCpu_.size() == n &&
+                std::memcmp(waterMaskCpu_.data(), r8, n) == 0;
+    if (!same) {
+        waterMaskCpu_.assign(r8, r8 + n);
+        waterMaskRes_ = res;
+        waterMaskDirty_ = true;
+        // 水域纵向范围扫描(行=mask局部v, row0=图顶) — 首末含水行
+        // 归一化为v∈[0,1]区间; 无水行兜底[0,1](全图透视, 消费端clamp安全)
+        int rowTop = -1, rowBot = -1;
+        for (int y = 0; y < res; y++) {
+            const uint8_t* row = waterMaskCpu_.data() + (size_t)y * res;
+            for (int x = 0; x < res; x++) {
+                if (row[x] > 127) { if (rowTop < 0) rowTop = y; rowBot = y; break; }
+            }
+        }
+        if (rowTop >= 0) {
+            waterSpanTop_ = std::clamp((float)rowTop / (float)res, 0.0f, 0.95f);
+            waterSpanBot_ = std::clamp((float)(rowBot + 1) / (float)res,
+                                       waterSpanTop_ + 0.05f, 1.0f);
+        } else {
+            waterSpanTop_ = 0.0f;
+            waterSpanBot_ = 1.0f;
+        }
+        // 像素变更(线框编辑/重栅格化) → 重建最近水点场
+        rebuildWaterFieldLocked_();
+    }
+    waterMaskActive_ = true;
+}
+
+void ParticleSystem::clearAtmosMask() {
+    atmosMaskMode_ = 0;
+    atmosMaskCpu_.clear();
+    atmosMaskCpuRes_ = 0;
+    atmosMaskDirty_ = true; // flush 时删 D3D 纹理
+}
+
+void ParticleSystem::setAtmosMask(const uint8_t* r8, int res, int mode,
+                                  float centerX, float centerY, float dispW, float dispH,
+                                  float cosR, float sinR, bool uvLocal) {
+    if (!r8 || res < 8 || mode <= 0) {
+        clearAtmosMask();
+        return;
+    }
+    atmosMaskCenterX_ = centerX;
+    atmosMaskCenterY_ = centerY;
+    atmosMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
+    atmosMaskDispH_ = dispH > 1.0f ? dispH : 1.0f;
+    atmosMaskCosR_ = cosR;
+    atmosMaskSinR_ = sinR;
+    maskUvLocal_ = uvLocal;
+    size_t n = (size_t)res * (size_t)res;
+    bool same = atmosMaskMode_ == mode && atmosMaskCpuRes_ == res &&
+                atmosMaskCpu_.size() == n &&
+                std::memcmp(atmosMaskCpu_.data(), r8, n) == 0;
+    if (!same) {
+        atmosMaskCpu_.assign(r8, r8 + n);
+        atmosMaskCpuRes_ = res;
+        atmosMaskDirty_ = true;
+    }
+    atmosMaskMode_ = mode;
+}
+
+// mask纹理上传 — GL版flushMaskTextures的D3D11等价(owner线程, update帧首):
+//   - 失效: 释放D3D纹理+SRV, uint32标志(*MaskTex_)清0(waterMaskActive()
+//     等消费判据归false), gpu_->*Res镜像清0;
+//   - dirty: ground/water(R8)与waterField(RGBA32F)整体重建(GL版每次
+//     glTexImage2D全量重指定同语义); atmos(R8)res未变时UpdateSubresource
+//     (GL版glTexSubImage2D同语义)。
+// 纹理首行=v0布局与GL texImage2D一致(CPU r8行序=图顶)。
+void ParticleSystem::flushMaskTextures() {
+    if (!g_dx11.device || !g_dx11.context) return;
+
+    if (!groundMaskActive_ || groundMaskCpu_.empty() || groundMaskRes_ < 1) {
+        if (gpu_) {
+            if (gpu_->groundMaskTexD) gpu_->groundMaskTexD->Release();
+            if (gpu_->groundMaskSrv) gpu_->groundMaskSrv->Release();
+            gpu_->groundMaskTexD = nullptr;
+            gpu_->groundMaskSrv = nullptr;
+            gpu_->groundMaskRes = 0;
+        }
+        groundMaskTex_ = 0;
+        groundMaskDirty_ = false;
+    } else if (groundMaskDirty_ && gpu_) {
+        createMaskTex2DDX(gpu_->groundMaskTexD, gpu_->groundMaskSrv,
+                          groundMaskCpu_.data(), groundMaskRes_,
+                          DXGI_FORMAT_R8_UNORM, (UINT)groundMaskRes_);
+        gpu_->groundMaskRes = groundMaskRes_;
+        groundMaskTex_ = gpu_->groundMaskTexD ? 1 : 0;   // 非0=纹理已创建
+        groundMaskDirty_ = false;
+    }
+
+    if (!waterMaskActive_ || waterMaskCpu_.empty() || waterMaskRes_ < 1) {
+        if (gpu_) {
+            if (gpu_->waterMaskTexD) gpu_->waterMaskTexD->Release();
+            if (gpu_->waterMaskSrv) gpu_->waterMaskSrv->Release();
+            gpu_->waterMaskTexD = nullptr;
+            gpu_->waterMaskSrv = nullptr;
+            gpu_->waterMaskRes = 0;
+        }
+        waterMaskTex_ = 0;
+        waterMaskDirty_ = false;
+    } else if (waterMaskDirty_ && gpu_) {
+        createMaskTex2DDX(gpu_->waterMaskTexD, gpu_->waterMaskSrv,
+                          waterMaskCpu_.data(), waterMaskRes_,
+                          DXGI_FORMAT_R8_UNORM, (UINT)waterMaskRes_);
+        gpu_->waterMaskRes = waterMaskRes_;
+        waterMaskTex_ = gpu_->waterMaskTexD ? 1 : 0;
+        waterMaskDirty_ = false;
+    }
+
+    // 最近水点场上传(与mask同dirty协议; Load(texelFetch)精确取cell)。
+    // 消费=cs_physics/cs_emit水域钳制/出生域(water_mask.hlsl waterFieldAt)。
+    if (!waterFieldHasWater_ || waterFieldCpu_.empty() || waterMaskRes_ < 1) {
+        if (gpu_) {
+            if (gpu_->waterFieldTexD) gpu_->waterFieldTexD->Release();
+            if (gpu_->waterFieldSrv) gpu_->waterFieldSrv->Release();
+            gpu_->waterFieldTexD = nullptr;
+            gpu_->waterFieldSrv = nullptr;
+        }
+        waterFieldTex_ = 0;
+        waterFieldDirty_ = false;
+    } else if (waterFieldDirty_ && gpu_) {
+        // res与waterMask同源(rebuildWaterFieldLocked_按waterMaskRes_生成)
+        createMaskTex2DDX(gpu_->waterFieldTexD, gpu_->waterFieldSrv,
+                          waterFieldCpu_.data(), waterMaskRes_,
+                          DXGI_FORMAT_R32G32B32A32_FLOAT,
+                          (UINT)waterMaskRes_ * 16u);
+        waterFieldTex_ = gpu_->waterFieldTexD ? 1 : 0;
+        waterFieldDirty_ = false;
+    }
+
+    if (atmosMaskMode_ <= 0 || atmosMaskCpu_.empty() || atmosMaskCpuRes_ < 1) {
+        if (gpu_) {
+            if (gpu_->atmosMaskTexD) gpu_->atmosMaskTexD->Release();
+            if (gpu_->atmosMaskSrv) gpu_->atmosMaskSrv->Release();
+            gpu_->atmosMaskTexD = nullptr;
+            gpu_->atmosMaskSrv = nullptr;
+            gpu_->atmosMaskRes = 0;
+        }
+        atmosMaskTex_ = 0;
+        atmosMaskRes_ = 0;
+        atmosMaskDirty_ = false;
+    } else if (atmosMaskDirty_ && gpu_) {
+        if (!gpu_->atmosMaskTexD || gpu_->atmosMaskRes != atmosMaskCpuRes_) {
+            createMaskTex2DDX(gpu_->atmosMaskTexD, gpu_->atmosMaskSrv,
+                              atmosMaskCpu_.data(), atmosMaskCpuRes_,
+                              DXGI_FORMAT_R8_UNORM, (UINT)atmosMaskCpuRes_);
+            gpu_->atmosMaskRes = atmosMaskCpuRes_;
+        } else {
+            // res未变: 局部更新(GL glTexSubImage2D同语义)
+            g_dx11.context->UpdateSubresource(gpu_->atmosMaskTexD, 0, nullptr,
+                                              atmosMaskCpu_.data(),
+                                              (UINT)atmosMaskCpuRes_, 0);
+        }
+        atmosMaskTex_ = gpu_->atmosMaskTexD ? 1 : 0;
+        atmosMaskRes_ = atmosMaskCpuRes_;
+        atmosMaskDirty_ = false;
+    }
+}
+
+// 水面线框mask → 鱼域矩形(与GL逐行同源) —
+// 语义与fs_fullscreen_rain的screenGlUvToImageUv严格一致:
+//   粒子中心化px(y向上) → fx=posX+W/2, fy=H/2-posY(y向下);
+//   uvLocal(ImageArea): uv=(fx/W, 1-fy/H); 常规: 旋转(R = [[c,s],[-s,c]])+中心+dW/dH+0.5
+//   v=0=纹理首行=图顶 (CPU waterMaskCpu_[row*res+col]同序)
+// mask矩形用鱼模拟域坐标单源 — 鱼域=VS渲染域(ndc=pos/(uScreenSize/2)):
+// ImageArea=图片AABB RT局部(原点图心, RT有2x屏像素封顶+256x64块量化滞回),
+// FullScreen=全屏RT局部(原点屏心)。所有mask消费点
+// (waterMaskAt/maskRectIn/waterAt3/oob/rc3/cs_emit出生域/VS鱼透视)
+// 统一消费本矩形。ImageArea: 矩形=RT边界本身(0,0,RT/2) — 天然免疫封顶/
+// 量化/图心偏移; FullScreen: center/disp转鱼域坐标(鱼域==世界)。
+void ParticleSystem::computeFishMaskRect(float &rcx, float &rcy,
+                                         float &rhw, float &rhh) const {
+    const float fw = (screenW_ > 0) ? (float)screenW_
+                    : (float)((worldW_ > 0) ? worldW_ : 1);
+    const float fh = (screenH_ > 0) ? (float)screenH_
+                    : (float)((worldH_ > 0) ? worldH_ : 1);
+    if (maskUvLocal_) {
+        rcx = 0.0f; rcy = 0.0f;
+        rhw = fw * 0.5f; rhh = fh * 0.5f;
+    } else {
+        const float W = (worldW_ > 0) ? (float)worldW_ : fw;
+        const float H = (worldH_ > 0) ? (float)worldH_ : fh;
+        rcx = waterMaskCenterX_ - W * 0.5f;
+        rcy = H * 0.5f - waterMaskCenterY_;
+        rhw = waterMaskDispW_ * 0.5f;
+        rhh = waterMaskDispH_ * 0.5f;
+    }
+}
+
+// mesh VS消费的矩形+旋转绑定 — DX域无per-program uniform概念; 鱼透视
+// 矩形参数由子任务E在render()的b1 cbuffer组装(vs_particle_mesh头部
+// 注释同登记)。
+void ParticleSystem::bindFishMaskRectUniforms(uint32_t program) {
+    (void)program;
+}
+
+// compact分类计数异步消费 — 已废弃恒返回false(保留接口防外部引用)。
+// GL fence异步方案在无限帧率/auto-test场景CPU大幅超前GPU时fence永不到达,
+// draw=0全黑; 其他每帧同步点消除后同步回读已不构成帧率瓶颈。
+// DX注: update()内已在compact后经readScratch同步读取curAlive[4]刷新
+// last*Alive_(D3D11 CopySubresourceRegion+Map同步读, 帧内一次μs级);
+// 若未来需要真异步: staging CopyResource + Map(READ|DO_NOT_WAIT)轮询,
+// 与GL fence语义同构。
+bool ParticleSystem::tryConsumeCompactCounters() {
+    return false;
+}
+
+// ============================================================================
+// 诊断回读 (RPC路由既有) — readFishStates/readFishDump/dumpFishDiagnostics/
+// trackSample 实现于 particle_system_dx11_render.cpp (readParticlePoolDX
+// staging基建, GL glGetBufferSubData语义等价)。
+// ============================================================================
+
+// 生物网格统计回读: counters[83..86](CPU帧首清零, 本帧GPU累计) —
+// D域counters缓冲小片直读(readScratch同步拷贝, GL 6170段同构)。
+int ParticleSystem::readBioStats(uint32_t outStats[4]) const {
+    outStats[0] = outStats[1] = outStats[2] = outStats[3] = 0;
+    if (!gpu_ || !initialized_ || !g_dx11.context) return 0;
+    uint32_t cnt[4] = {0, 0, 0, 0};
+    if (!readRangeDX(gpu_->readScratch, gpu_->counters.buf,
+                     83 * sizeof(uint32_t), cnt, sizeof(cnt)))
+        return 0;
+    outStats[0] = cnt[0];   // gridless: 占位失败(满格新生儿)
+    outStats[1] = cnt[1];   // blocked: 满格移动拒绝(滑动/回退)
+    outStats[2] = cnt[2];   // eaten: 被捕食消亡
+    outStats[3] = cnt[3];   // slotsPeak: 最大单鱼占用格数(大鱼分段指标)
+    return 4;
+}
+
+// readFishDump / dumpFishDiagnostics — 全池扫描回读实现于render.cpp。
+
+bool ParticleSystem::hasExternalWindConsumers() const {
+    if (!initialized_) return false;
+    for (const auto& em : emitters_) {
+        if (em.type < 0) continue;
+        // 火焰(type10)在外部风路径被豁免(仅VS歪斜), 不算消费者
+        if (em.type == (int)ParticleType::Fire) continue;
+        if (em.breezeScale > 0.0f || em.airwaveScale > 0.0f) return true;
+    }
+    return false;
+}
+
+// ============================================================================
+// 粒子轨迹记录器 (CPU状态机与GL逐行同源; 采样=GPU回读[E-挂载点])
+// ============================================================================
+bool ParticleSystem::trackStart(float intervalSec, float maxSec,
+                                int typeFilter, int maxFrames) {
+    if (!gpu_ || !initialized_) return false;
+    trackInterval_ = std::max(intervalSec, 0.016f);
+    trackMaxSec_ = maxSec > 0.0f ? maxSec : 60.0f;
+    trackTypeFilter_ = typeFilter;
+    trackMaxFrames_ = maxFrames > 0 ? maxFrames : 600;
+    trackData_.clear();
+    trackFrames_ = 0;
+    trackAccum_ = 0.0f;
+    trackElapsed_ = 0.0;
+    trackActive_ = true;
+    return true;
+}
+
+bool ParticleSystem::trackStop() {
+    trackActive_ = false;
+    return true;
+}
+
+bool ParticleSystem::trackStatus(int& frames, float& elapsedSec, bool& active) const {
+    frames = trackFrames_;
+    elapsedSec = (float)trackElapsed_;
+    active = trackActive_;
+    return true;
+}
+
+bool ParticleSystem::trackExport(std::vector<float>& out, int& frames) const {
+    out = trackData_;
+    frames = trackFrames_;
+    return true;
+}
+
+// update()尾部分隔采样 — 粒子池回读+25f/粒子帧流拼装(GL 6415-6508段)
+// 实现于 particle_system_dx11_render.cpp; D域间隔计时照常推进。
+
+// ============================================================================
+// 水波交互状态 (纯CPU, 与GL逐行同源)
+// ============================================================================
+void ParticleSystem::setRipplePointer(float x, float y, bool inside, bool buttonDown) {
+    ripplePtrX_ = x;
+    ripplePtrY_ = y;
+    ripplePtrInside_ = inside;
+    ripplePtrDown_ = buttonDown;
+}
+
+// DX落点桥队列 (dx11ripples::dropSegAtImageUV 转发钩子调用, 任意线程安全)
+// iu/iv: 图片UV (v=0顶, 与 DX imageUVToHf 同域); radiusPx/strength: DX 透视衰减后值
+void ParticleSystem::rippleQueueDrop(float iu0, float iv0, float iu1, float iv1,
+                                     float radiusPx, float strength) {
+    if (radiusPx < 0.05f || strength < 1e-6f) return;
+    std::lock_guard<std::mutex> lk(rippleDropMtx_);
+    // 队列上限 (DX每帧≤~2落点, 正常远小于此; 溢出丢弃最旧防无界增长)
+    if (pendingGlDrops_.size() > 64)
+        pendingGlDrops_.erase(pendingGlDrops_.begin());
+    pendingGlDrops_.push_back({ iu0, iv0, iu1, iv1, radiusPx, strength });
+}
+
+} // namespace particles
+
+#endif // FCC_USE_DX11

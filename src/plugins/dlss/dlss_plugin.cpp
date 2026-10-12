@@ -295,9 +295,7 @@ static bool dlssInit(const FccHostApi* host) {
                             nullptr, nullptr);
         setStatus("未找到 dlss.dll — 放到 fcc.exe 目录或 plugins 目录 "
                   "(来源: 支持 DLSS 的游戏目录 / NVIDIA NGX SDK)");
-        if (host->ui_show_toast)
-            host->ui_show_toast("DLSS插件: 未找到 dlss.dll, 见 dlss/status");
-        return true;   // 常驻等待用户放置
+        return true;   // 常驻等待用户放置 (静默, 不弹 toast, dlss/status 可查)
     }
     if (!resolveExports()) {
         setStatus("dlss.dll 导出缺失 (非 NGX 生产库?)");
