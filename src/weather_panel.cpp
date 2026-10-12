@@ -335,7 +335,8 @@ void skySection() {
         if (sliderF(_("天际线 (0=底部天空,1=顶部地面)"), &sl, 0.0f, 1.0f))
             p.horizonV = 1.0f - std::clamp(sl, 0.0f, 1.0f);
     }
-    sliderF(_("线框边缘融合"), &p.edgeFade, 0.0f, 1.0f);
+    // #10112风主令: 每种线框mask独立边缘融合 — 此滑条只管天空线框
+    sliderF(_("天空线框边缘融合"), &p.edgeFadeSky, 0.0f, 1.0f);
     sliderF(_("场景光照影响"), &p.lightInfluence, 0.0f, 2.0f);
 }
 
@@ -360,6 +361,9 @@ void waterSection() {
     ImGui::RadioButton(_("水波 (涟漪特效)"), &oceanSel, 0);
     ImGui::PopStyleColor();
     p.oceanEnabled = (oceanSel == 1);
+    // #10112风主令: 每种线框mask独立边缘融合 — 此滑条只管水面线框
+    // (水波/海洋两模式共用的几何融合参数, 放在模式切换后不受早退影响)
+    sliderF(_("水面线框边缘融合"), &p.edgeFadeWater, 0.0f, 1.0f);
     if (oceanSel == 0) {
         ImGui::TextDisabled("%s", _("已切回经典水波折射 (交互/雨滴仍生效)"));
         return;

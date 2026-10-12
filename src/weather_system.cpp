@@ -110,6 +110,8 @@ bool Params::operator==(const Params& o) const {
             cloudShadow == o.cloudShadow &&
             shoreFoamWidth == o.shoreFoamWidth && horizonV == o.horizonV &&
             edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
+            edgeFadeSky == o.edgeFadeSky &&
+            edgeFadeWater == o.edgeFadeWater &&
             precipKind == o.precipKind &&
            precipIntensity == o.precipIntensity && lightning == o.lightning &&
             snowAmount == o.snowAmount;
@@ -167,6 +169,8 @@ std::string paramsToJsonString(const Params& p) {
     j["shoreFoamWidth"] = p.shoreFoamWidth;
     j["horizonV"] = p.horizonV;
     j["edgeFade"] = p.edgeFade;
+    j["edgeFadeSky"] = p.edgeFadeSky;      // #10112: 每种线框mask独立边缘融合
+    j["edgeFadeWater"] = p.edgeFadeWater;
     return j.dump();
 }
 
@@ -233,6 +237,9 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.shoreFoamWidth = getF("shoreFoamWidth", out.shoreFoamWidth);
         out.horizonV = getF("horizonV", out.horizonV);
         out.edgeFade = getF("edgeFade", out.edgeFade);
+        // #10112: 独立边缘融合 — 旧档缺省继承 edgeFade (观感无缝迁移)
+        out.edgeFadeSky = getF("edgeFadeSky", out.edgeFade);
+        out.edgeFadeWater = getF("edgeFadeWater", out.edgeFade);
         out.lightInfluence = getF("lightInfluence", out.lightInfluence);
         out.precipKind = getI("precipKind", out.precipKind);
         out.precipIntensity = getF("precipIntensity", out.precipIntensity);
@@ -1088,7 +1095,15 @@ void registerEnv() {
     env.registerFloat("weather.edgeFade",
                       [] { return params().edgeFade; },
                       [](double v) { params().edgeFade = (float)v; },
-                      "线框边缘融合 0~1");
+                      "线框边缘融合 0~1 (legacy: 兼容通道, 写入同步两新字段)");
+    env.registerFloat("weather.edgeFadeSky",
+                      [] { return params().edgeFadeSky; },
+                      [](double v) { params().edgeFadeSky = (float)v; },
+                      "天空线框边缘融合 0~1 (#10112 每种线框mask独立配置)");
+    env.registerFloat("weather.edgeFadeWater",
+                      [] { return params().edgeFadeWater; },
+                      [](double v) { params().edgeFadeWater = (float)v; },
+                      "水面线框边缘融合 0~1 (海洋blend+天空侧水面遮蔽软边)");
 
     // ── 实时天气 (#2133): UI ↔ lua/weather.lua 共享通道 ──
     env.registerBool("weather.live.enabled",

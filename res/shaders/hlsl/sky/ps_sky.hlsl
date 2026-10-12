@@ -786,7 +786,9 @@ float4 main(PS_IN i) : SV_Target {
     // (a91a226f/70e3c876) 语义 — blur 半径由 edgeFade 控制 (0→0.0015≈1.1px
     // texel级AA, CPU端Sky槽blur已同步清零 → 折线锐角保留 / 1→0.014 旧羽化量),
     // 且 blend 不对称 (行~830): mBlur<0.5 线框外 blend=0 严格零溢出
-    float skBlurR = lerp(0.002, 0.014, saturate(edgeFade));
+    // 边缘融合 (仅天空线框自己的mask): 0=硬边(mask栅格化值直切) → 1=宽融合
+    float ef = saturate(edgeFade);
+    float skBlurR = ef * 0.014;
     float m = skMaskBlur(maskTex, sampMask, iuv, skBlurR);
 
     // 线框外 (及融合带的原图分量): 施加场景光照评分 (#9631)
@@ -919,7 +921,7 @@ float4 main(PS_IN i) : SV_Target {
     // 改 ocean 同款不对称 smoothstep(0.50, bandHi): mBlur<0.5 (线框外)
     // blend=0 严格零溢出, 融合带只在 mask 内侧渐入 (低档 [0.50,0.53]≈2px
     // 硬边界 / 高档 0.95 宽融合单侧渐入, 线框外一律原图)
-    float bandHi = lerp(0.53, 0.95, saturate(edgeFade));
+    float bandHi = lerp(0.5001, 0.95, ef);
     float blend = smoothstep(0.50, bandHi, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
@@ -935,13 +937,8 @@ float4 main(PS_IN i) : SV_Target {
         occl = max(occl, forestTex.Sample(sampMask, iuv).r);
     if (bits & 4u)
         occl = max(occl, grassTex.Sample(sampMask, iuv).r);
-    if (bits & 8u) {
-        // #10112 水面遮蔽: blur 半径与 ps_ocean 的 blend 边缘同款
-        // (lerp(0.004,0.08,edgeFade)) — 两 pass 软边同宽平滑衔接, 不锯齿
-        float wb = skMaskBlur(waterTex, sampMask, iuv,
-                              lerp(0.004, 0.08, saturate(edgeFade)));
-        occl = max(occl, wb);
-    }
+    if (bits & 8u)
+        occl = max(occl, waterTex.Sample(sampMask, iuv).r);
     if (occl > 0.001)
         blend *= (1.0 - saturate(occl));
     return float4(lerp(sceneG, skyDisp, blend), scene.a);

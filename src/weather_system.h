@@ -92,9 +92,14 @@ struct Params {
 
     // ── 几何 / 融合 ──
     float horizonV = 0.5f;        // 天际线(图片v, 0=顶部/1=底部; 天际线参数=1-v:
-                                  // 0=图底全图天空, 1=图顶全图地面/海面, 默认0.5)
-                                  // (旧档负值=自动: 天空mask底/水面mask顶, 兼容保留)
+                                   // 0=图底全图天空, 1=图顶全图地面/海面, 默认0.5)
+                                   // (旧档负值=自动: 天空mask底/水面mask顶, 兼容保留)
     float edgeFade = 1.0f;         // 线框边缘融合宽度 0~1 (风主九轮: 默认最高)
+                                   // (legacy: 仅作旧档兼容/新字段缺省回退, 运行时
+                                   //  不再直接消费 — #10112: 每种线框mask独立配置)
+    float edgeFadeSky = 1.0f;      // 天空线框边缘融合 0~1 (#10112风主令: 独立配置;
+                                   // 旧档缺省=继承 edgeFade 值)
+    float edgeFadeWater = 1.0f;    // 水面线框边缘融合 0~1 (同上; 仅海洋pass消费)
 
     // 字段级比较 (memcmp 会连 padding 垃圾字节, 误判 changed → 每帧写盘)
     bool operator==(const Params& o) const;

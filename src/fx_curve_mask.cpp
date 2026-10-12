@@ -143,42 +143,6 @@ bool ensureTex(SlotState& s, int res) {
     return true;
 }
 
-void boxBlurR8(std::vector<uint8_t>& img, int res, int radius) {
-    if (radius < 1 || res < 2) return;
-    std::vector<uint8_t> tmp((size_t)res * (size_t)res);
-    std::vector<int> pref((size_t)res + 1);
-
-    // 横向
-    for (int y = 0; y < res; y++) {
-        const uint8_t* row = img.data() + (size_t)y * (size_t)res;
-        pref[0] = 0;
-        for (int x = 0; x < res; x++)
-            pref[x + 1] = pref[x] + (int)row[x];
-        uint8_t* out = tmp.data() + (size_t)y * (size_t)res;
-        for (int x = 0; x < res; x++) {
-            int x0 = x - radius; if (x0 < 0) x0 = 0;
-            int x1 = x + radius; if (x1 >= res) x1 = res - 1;
-            int sum = pref[x1 + 1] - pref[x0];
-            int cnt = x1 - x0 + 1;
-            out[x] = (uint8_t)((sum + cnt / 2) / cnt);
-        }
-    }
-    // 纵向
-    for (int x = 0; x < res; x++) {
-        pref[0] = 0;
-        for (int y = 0; y < res; y++)
-            pref[y + 1] = pref[y] + (int)tmp[(size_t)y * (size_t)res + (size_t)x];
-        for (int y = 0; y < res; y++) {
-            int y0 = y - radius; if (y0 < 0) y0 = 0;
-            int y1 = y + radius; if (y1 >= res) y1 = res - 1;
-            int sum = pref[y1 + 1] - pref[y0];
-            int cnt = y1 - y0 + 1;
-            img[(size_t)y * (size_t)res + (size_t)x] =
-                (uint8_t)((sum + cnt / 2) / cnt);
-        }
-    }
-}
-
 struct PolyBB {
     std::vector<ImVec2> pts;
     float minU = 0, maxU = 1, minV = 0, maxV = 1;
@@ -208,14 +172,15 @@ void collectSlotPolys(const std::vector<BezierCurve>& curves, Slot slot,
     }
 }
 
-/// 纯CPU栅格化: 正片并集 − 挖除并集 → R8 (255=mask内); 末尾单次盒模糊柔边
+/// 纯CPU栅格化: 正片并集 − 挖除并集 → R8 (255=mask内); 无模糊纯硬边,
+/// 边缘融合/AA统一由GPU消费端(shader)处理 (风主令: 不要CPU端blur流程)
 /// 扫描线偶奇填充: 每行收集与多边形边的交点(条件与公式和 pointInPolygon
 /// 严格同源, 偶奇语义逐像素等价), 排序配对成 span 后整段写入。
 /// 复杂度 O(res·E+面积); 1024² 天空槽从逐像素 PIP 的数十ms 降到几ms
 /// (拖动线框时每帧重栅格化, 旧算法阻塞主渲染线程致拖动卡顿)。
 void rasterizePolys(std::vector<uint8_t>& cpu, int res,
                     const std::vector<PolyBB>& pos,
-                    const std::vector<PolyBB>& excl, int blurR = 1) {
+                    const std::vector<PolyBB>& excl) {
     cpu.assign((size_t)res * (size_t)res, 0);
     if (pos.empty()) return;
 
@@ -270,20 +235,12 @@ void rasterizePolys(std::vector<uint8_t>& cpu, int res,
             }
         }
     }
-
-    // 单次盒模糊 + 线性采样即可柔边; blur=1 保持 3 纹素窄柔边 (≈1.2%@256),
-    // 避免 128+blur3 时 ~5.5% 图片宽的柔边让水波溢出水面线框 (远超 AA 像素范围)
-    if (blurR > 0)
-        boxBlurR8(cpu, res, blurR);
 }
 
 void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot slot, int res) {
     std::vector<PolyBB> pos, excl;
     collectSlotPolys(curves, slot, pos, excl);
-    // #9656八轮 (风主: 线框有明显锐角mask没有 → blur0后报大锯齿):
-    // Sky槽 1024²(锯齿基底1.28px) + blurR=1(3texel≈3.8px AA) — 锐角圆化仅
-    // ~4px(塔尖保留) vs 旧512²+双层blur的5-20px磨圆; 对齐精度=PIP精确边界。
-    // 水面/地面/障碍等槽 256²+blur1 语义不变
+    // #10112: 统一GPU端 — 栅格化纯硬边无CPU blur, 融合/AA在各消费端shader做
     rasterizePolys(s.cpu, res, pos, excl);
 }
 

@@ -157,7 +157,11 @@ float4 main(PS_IN i) : SV_Target {
 
     float m = 1.0;
     if (useMask > 0.5) {
-        m = maskTex.Sample(sampMask, iuv).r;
+        // GPU端AA: 3-tap线性窄模糊 (mask栅格化无CPU blur)
+        m = maskTex.Sample(sampMask, iuv).r * 2.0;
+        m += maskTex.Sample(sampMask, iuv + float2(0.002, 0)).r;
+        m += maskTex.Sample(sampMask, iuv - float2(0.002, 0)).r;
+        m *= 0.25;
         if (m < 0.25) return plain;
     }
 
@@ -215,8 +219,9 @@ float4 main(PS_IN i) : SV_Target {
     bool sampleOk = all(iuv2 >= 0.0) && all(iuv2 <= 1.0);
     float m2 = 1.0;
     if (sampleOk && useMask > 0.5) {
+        // 折射采样点门控: 单tap即可 (仅剔除mask外越界, AA由m完成)
         m2 = maskTex.Sample(sampMask, iuv2).r;
-        sampleOk = m2 >= 0.25;
+        sampleOk = m2 >= 0.5;
     }
     if (sampleOk)
         bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));

@@ -402,7 +402,7 @@ void frame() {
     memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
     cb.turbidity = p.turbidity;
     memcpy(cb.moonColor, st.moonColor, sizeof(cb.moonColor));
-    cb.edgeFade = p.edgeFade;
+    cb.edgeFade = p.edgeFadeWater;   // #10112: 水面线框独立边缘融合
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
 

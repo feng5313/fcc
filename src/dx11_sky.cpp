@@ -1270,7 +1270,7 @@ void frame() {
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
     cb.time = st.timeSec;
     cb.exposure = p.exposure;
-    cb.edgeFade = p.edgeFade;
+    cb.edgeFade = p.edgeFadeSky;          // 天空线框自己的边缘融合
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.sunDiskSize = 1.35f;
     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));

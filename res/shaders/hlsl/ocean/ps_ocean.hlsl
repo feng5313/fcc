@@ -323,9 +323,7 @@ float lightCloudShadow(float2 xz, float3 L) {
     float3 p0 = float3(xz.x, 0.0, xz.y);
     float d = oceanCloudDensity(p0 + L * ((cloudBase + cloudThick * 0.35) / Ly));
     float occ = exp(-d * 6.3 / Ly);
-    // #10112: 低角度光 (夜间月光 Ly≈0.15) 衰减系数 6.3/Ly≈42 → 云影二值化,
-    // 云场边界单像素跳变 = 红黑交替高频暗点; 物理上弱掠射光影子浅,
-    // 云影调制幅度随 Ly 收敛 (Ly≥0.4 全强度不变)
+    // 低角度光云影幅度收敛 (二值化云场边界=单像素暗线)
     return lerp(1.0, occ, saturate(Ly * 2.5));
 }
 
@@ -388,18 +386,15 @@ float4 main(PS_IN i) : SV_Target {
     float m = maskTex.Sample(sampMask, iuv).r;
     if (m < 0.015) return scene;
 
-    // ── #10112三轮(风主令): 天际线是天空的属性, 海洋渲染不理会天际线 ──
-    // 海洋几何地平线 = 水面线框 bbox 顶边 (CPU 亚像素精确值, r21.x) —
-    // 天空的天际线参数(手动拉深/天池/人工水面高于天际线)不影响海洋,
-    // mask 内恒有 rd.y<0: 顶缘处≈0⁻(远海)向下渐陡(近水)。
-    // (旧版逐列二分搜索 mask 顶缘做锚: 256² mask texel 量化 → 顶带暗线
-    // 位置逐列跳变 = 交界台阶条纹; bbox 顶边无量化)
+    // ── #10112: 海洋几何地平线 = 水面线框 bbox 顶缘 (r21, CPU亚像素);
+    //    天空天际线不参与海洋几何 (mask顶缘以上=远海, 向下渐近) ──
     float3 rd = skImageUVToRay(iuv, oceanHorizon, fovV, aspect);
-    rd.y = min(rd.y, -0.0015);            // 保险钳制 (顶缘软边内 rd.y≈0)
+    rd.y = min(rd.y, -0.0015);
     rd = normalize(rd);
 
     // ── 水面平面求交 ──
-    float t = camH / (-rd.y);             // 距离 (m)
+    // t 钳 ≤600m: 顶缘 rd.y→0⁻ 时 t→∞ → 大气透视满幅混天空雾色 (暗线)
+    float t = min(camH / (-rd.y), 600.0);           // 距离 (m)
     float2 xz = rd.xz * t;
     // #9734(八轮): 波场采样域按 camH 补偿 — 相机高→世界足迹拉伸会把屏幕
     // 波长观感压缩(调相机离水高=波长联动观感, 风主指示解耦)。基准 4.5m:
@@ -446,11 +441,8 @@ float4 main(PS_IN i) : SV_Target {
     float3 V = -rd;
     float cosV = max(dot(-V, n), 0.0);    // 视线与法线夹角余弦
 
-    // ── #10112三轮: 水线顶带波纹亚像素化根修 (风主: 交界红黑穿插线) ──
-    // 海洋视线锚改水面mask顶缘后, 顶带(掠射 cosV≈|rd.y|→0)处波距 ~1km 但
-    // 波LOD(lodFade/tile55)衰减不足, 8m 波长屏上 ≈4px = 亚像素条纹, 波峰
-    // 透红/波谷背光黑交替。按掠射度把法线幅度与泡沫压平 → 顶带平滑远海
-    // 渐入, cosV>0.08 (≈v 顶带以下) 恢复全波 (默认观感不变)
+    // 掠射顶带法线/泡沫压平: 波LOD衰减不足区 (8m波长屏上~4px) 波场
+    // 亚像素化=红黑闪; 按掠射度(cosV<0.08)把法线幅度与泡沫门控压平
     float crestFade = smoothstep(0.0, 0.08, cosV);
     n = normalize(float3(n.x * crestFade, 1.0, n.z * crestFade));
 
@@ -633,8 +625,9 @@ float4 main(PS_IN i) : SV_Target {
     // 取证图 refrCol 主导层确认; 真实城市河=灰绿低饱和)
     scatter *= 0.38 + 0.62 * clarity;  // 浑浊吸光: 清澈度→水体亮度单调 (#9656五轮)
     scatter *= 0.85;
-    float3 refrCol = lerp(bottom * lerp(1.0, absorb * 2.6, 0.42), scatter,
-                          saturate(depthAbs));
+    // 清澈度=透底权重: 0=全遮盖(纯水体色) / 1=清澈透底(浅水透底图)
+    float3 refrCol = lerp(scatter, bottom * lerp(1.0, absorb * 2.6, 0.42),
+                          saturate(1.0 - depthAbs) * clarity);
     // 云影直射分量 (#2100): 水体散射/透射的水底受光被云遮挡压暗 — 天空环境
     // 光与镜面反射(映的是天空)不受影 (物理: 影下暗斑在深水区最明显, 掠射
     // 反射主导区不可见)。太阳约占水体受照 55%, 影下沉暗不死黑
@@ -656,10 +649,7 @@ float4 main(PS_IN i) : SV_Target {
                  * smoothstep(-0.04, 0.03, sunDir.y) * 0.90;
     }
 
-    // ── Fresnel (Schlick基准+艺术增益): #10112三轮 — 海洋视线锚改水面mask
-    //    顶缘后, 顶带 cosV≈0 旧式 F→1 = 掠射天空镜像铺满水线以下(星星/云
-    //    倒映成"天空延伸到水面下方"); 压低基准+幅度让折射透底主导
-    //    (水面线框内="透原图的水"观感, 反射成点缀), reflStr 仍可调观感 ──
+    // ── Fresnel: 顶带掠射反射压低 (折射透底主导, 避免满带天空镜像) ──
     float F = 0.02 + 0.16 * pow(1.0 - cosV, 5.0);
     F = saturate(F * reflStr * 0.95);
 
@@ -881,22 +871,13 @@ float4 main(PS_IN i) : SV_Target {
     // edgeFade 直接控制 (0→4px≈硬边界仅盖 mask 自带软边 / 1→80px 宽融合),
     // 过渡上界同步 (窄档 [0.50,0.62]≈2px / 宽档 [0.50,0.88] 保持旧观感);
     // 下界 0.50 不变: mBlur<0.5 (mask 外) blend=0 外侧零溢出语义保留
-    float blurR = lerp(0.004, 0.08, saturate(edgeFade));
+    // 边缘融合 (仅水面线框自己的mask): 0=硬边(mask栅格化值直切, 零过渡
+    // 带不露底图) → 1=宽融合带 (半径0→80px, band 0.5→0.88 内侧渐入)
+    float ef = saturate(edgeFade);
+    float blurR = ef * 0.08;
     float mBlur = skMaskBlur(maskTex, sampMask, iuv, blurR);
-    float bandHi = lerp(0.62, 0.88, saturate(edgeFade));
+    float bandHi = lerp(0.5001, 0.88, ef);
     float blend = smoothstep(0.50, bandHi, mBlur);
-
-    // ── #10112 水面/海洋优先级高于天空 — 遮挡关系shader内动态判定
-    //    (mask层不跨槽挖除): 天空mask覆盖处 = 天空线框∩水面线框重叠带,
-    //    海洋不做边缘渐入, blend 直接提到天空覆盖度 → 重叠带全遮盖。
-    //    边缘融合带(内侧 ~blurR) 透露的背景是 sceneTex = 天空pass已渲染
-    //    输出(天空pass在本pass之前完整渲染其线框), 不再露出 sceneG 原图
-    //    底色。几何边缘外 (mBlur<0.5) 门=0: 外侧零溢出语义不变;
-    //    障碍遮挡在其后相乘: 前景物(船桥/岸景)优先级仍高于水面 ──
-    if (skyOn > 0.5) {
-        float skyCov = saturate(skyMaskTex.Sample(sampMask, iuv).r);
-        blend = max(blend, skyCov * smoothstep(0.4995, 0.5005, mBlur));
-    }
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
     //    在水面线框内时其轮廓保留原图 — 与天空同一套 Obstacle mask ──
