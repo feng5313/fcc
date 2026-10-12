@@ -441,9 +441,11 @@ float4 main(PS_IN i) : SV_Target {
     float3 V = -rd;
     float cosV = max(dot(-V, n), 0.0);    // 视线与法线夹角余弦
 
-    // 掠射顶带法线/泡沫压平: 波LOD衰减不足区 (8m波长屏上~4px) 波场
-    // 亚像素化=红黑闪; 按掠射度(cosV<0.08)把法线幅度与泡沫门控压平
-    float crestFade = smoothstep(0.0, 0.08, cosV);
+    // 波场法线距离LOD: 远海(t大)波幅渐平 (亚像素化=红黑闪), 近处全幅
+    // (立体感/GGX耀斑载体); 顶带 t≈200-600 → 幅度×0.11-0.34, 近水 t<50 → ×0.9+
+    float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
+    float crestFade = saturate(1.0 - distFade);
+    crestFade *= crestFade;
     n = normalize(float3(n.x * crestFade, 1.0, n.z * crestFade));
 
     // ── 天空环境 (反射回退/环境光/雾色) ──
@@ -455,7 +457,6 @@ float4 main(PS_IN i) : SV_Target {
     // 源压回岸带自身 → 无上下镜像观感, 且源落水区被回退解析天空=平板色带)。
     // 深度方向不均匀拉伸: φ(u)=top·(1-(1-u)^γ), γ=dMax/top → 根部斜率=1(镜像),
     // 近处收敛到图片顶 — 完整FB(天空/云/岸景/粒子)全利用, 无裁切无出界。
-    float distFade = 1.0 - exp(-t * 0.0009);        // 远距反射细节收敛
     float3 rrMir = float3(rd.x, -rd.y, rd.z);       // 镜像方向 (解析天空用)
     float3 skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 1.30;
     // 当前列水线: [0, iuv.y] 二分搜索 mask 顶缘 (mask单调向下填充假设)
@@ -649,8 +650,8 @@ float4 main(PS_IN i) : SV_Target {
                  * smoothstep(-0.04, 0.03, sunDir.y) * 0.90;
     }
 
-    // ── Fresnel: 顶带掠射反射压低 (折射透底主导, 避免满带天空镜像) ──
-    float F = 0.02 + 0.16 * pow(1.0 - cosV, 5.0);
+    // ── Fresnel: 掠射带天空镜像与近处倒影立体感的折中 (中档增益) ──
+    float F = 0.05 + 0.45 * pow(1.0 - cosV, 5.0);
     F = saturate(F * reflStr * 0.95);
 
     // ── 太阳/月亮 GGX 耀斑: 高光用平滑法线 (细节波/交互波减半 —

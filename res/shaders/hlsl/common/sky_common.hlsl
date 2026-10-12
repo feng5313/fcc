@@ -265,26 +265,15 @@ float3 skTonemap(float3 c, float exposure) {
 }
 
 // ----------------------------------------------------------------------------
-// 线框 mask 宽羽化 (#9750 十五轮D)
-// CPU 栅格化 mask 仅 256² (1 texel ≈ 5.5 屏幕px) 且盒模糊半径=1 → 软边总
-// 宽 ~5px。天空/海洋这类"大面积内容替换"在该窄边上必然读出硬边界 (实测
-// 亮度 2px 内落差 30/255)。本函数 9 taps 采样 (±radiusUV 方环 + 半环)
-// 把过渡带展宽到 ~40px, 边界位置不变 (对称平均), 内容边缘彻底无硬边。
-// radiusUV 建议 0.014 (≈20 屏幕px @1425宽)。
-// ----------------------------------------------------------------------------
+// 线框 mask 宽羽化 (#9750 十五轮D → #10112 mip 版)
+// mask 纹理带全 mip 链 (fx_curve_mask GenerateMips): blur 半径按 UV 换算
+// texel 数 → mip 级 (log2), SampleLevel 三线 = 硬件连续 box 滤波, 任意
+// 半径平滑无锯齿。旧 9-tap 在宽半径 (edgeFade=1 → 0.08 UV ≈ 82 texel)
+// 下采样点间隔 ~40px, 斜边/弯边形状丢失 = 融合档锯齿根因。
+// mask 分辨率按 1024 换算 (交互期 256 时带宽 ×4, 粗档可容忍)。
 float skMaskBlur(Texture2D tex, SamplerState smp, float2 uv, float radiusUV) {
-    float r = radiusUV;
-    float acc = tex.Sample(smp, uv).r * 4.0;
-    acc += tex.Sample(smp, uv + float2(r, 0.0)).r * 2.0;
-    acc += tex.Sample(smp, uv - float2(r, 0.0)).r * 2.0;
-    acc += tex.Sample(smp, uv + float2(0.0, r)).r * 2.0;
-    acc += tex.Sample(smp, uv - float2(0.0, r)).r * 2.0;
-    float d = r * 0.7071;
-    acc += tex.Sample(smp, uv + float2(d, d)).r;
-    acc += tex.Sample(smp, uv + float2(d, -d)).r;
-    acc += tex.Sample(smp, uv + float2(-d, d)).r;
-    acc += tex.Sample(smp, uv + float2(-d, -d)).r;
-    return acc / 16.0;
+    float mip = log2(max(radiusUV * 1024.0, 1.0));
+    return tex.SampleLevel(smp, uv, mip).r;
 }
 
 // 有序抖动去色带

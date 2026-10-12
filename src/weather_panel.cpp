@@ -371,7 +371,7 @@ void waterSection() {
 
     ImGui::Separator();
     sectionTitle(_("海洋/湖泊水体"));
-    sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 2.0f);
+    sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 16.0f, "%.1f");
     sliderF(_("波长 (米)"), &p.waveLength, 4.0f, 120.0f, "%.0f");
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);
     sliderF(_("细节波"), &p.waveDetail, 0.0f, 2.0f);

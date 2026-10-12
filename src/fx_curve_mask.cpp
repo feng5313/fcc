@@ -125,17 +125,17 @@ bool ensureTex(SlotState& s, int res) {
     s.res = res;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = td.Height = (UINT)res;
-    td.MipLevels = 1;
+    td.MipLevels = 0;               // 全 mip 链 (GPU端融合 blur 用, #10112)
     td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s.tex))) return false;
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.Format = td.Format;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    sd.Texture2D.MipLevels = 1;
+    sd.Texture2D.MipLevels = (UINT)-1;   // 全链视图
     if (FAILED(g_dx11.device->CreateShaderResourceView(s.tex, &sd, &s.srv))) {
         destroyTex(s);
         return false;
@@ -312,6 +312,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
     box.bottom = (UINT)res;
     box.back = 1;
     g_dx11.context->UpdateSubresource(s.tex, 0, &box, s.cpu.data(), (UINT)res, 0);
+    g_dx11.context->GenerateMips(s.srv);   // mip0更新后重建全链 (#10112 GPU端融合)
 
     // bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次)
     s.boundsValid = false;
