@@ -333,13 +333,20 @@ void ParticleSystem::ensureRenderStateDX() {
     gpu_->cbRippleUpdate = createCb(sizeof(dxb::RippleUpdateParams));
     gpu_->cbRippleRender = createCb(sizeof(dxb::RippleRenderParams));
     gpu_->cbFxaa = createCb(sizeof(dxb::FxaaParams));
-    // 光栅化: glDisable(GL_CULL_FACE) → CULL_NONE(附录A#2: FrontCCW=FALSE;
-    // 粒子全双面, 绕向无关)
+    // 光栅化: glDisable(GL_CULL_FACE) → CULL_NONE。
+    // ⚠FrontCounterClockwise必须=TRUE: D3D11绕序判定在NDC(y向上)语义下进行,
+    // 视口Y翻转(Yp=(1-Yndc)*H/2)不反转绕序语义 → vs_particle_mesh输出XY直通
+    // GL clip的GL-CCW三角形在D3D仍判CCW → TRUE(CCW=正面)与GL gl_FrontFacing
+    // 逐三角形等价。实证(P7/P8探针, #2159): FALSE下体积壳97%像素判背面→
+    // fs_particle_mesh L1782 `体积类型&&!front→discard`整体灭灯(烟雾/云雾
+    // /火焰mesh隐形); VS clip.y取反(绕序翻转)后front 3%→97%翻转, 机理闭环。
+    // ⚠TRUE时雨/水花双面alpha(L1793-1796)与体积壳面向语义才与GL一致;
+    // bb pass(fs_particle.hlsl)不消费SV_IsFrontFace不受影响。
     {
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
-        rd.FrontCounterClockwise = FALSE;
+        rd.FrontCounterClockwise = TRUE;   // #2159 复审重编(绕序语义链详见上方注释)
         rd.DepthClipEnable = TRUE;
         g_dx11.device->CreateRasterizerState(&rd, &gpu_->rsCullNone);
     }
