@@ -2,9 +2,10 @@
 -- particle-papers.lua — 纸片类别 + 报纸气动折叠
 --
 -- ★ 契约:
---   纸片新行为(含V形折叠)完全用本脚本实现 — 形变逻辑以 GLSL 字符串
---   形式写在本文件里, 经 shader.set_inject 通用API运行时注入
---   vs_particle_mesh/cs_physics 的 @LUA_INJECT 钩子并热编译;
+--   纸片新行为(含V形折叠)完全用本脚本实现 — 形变逻辑以注入代码snippet
+--   文件持有(Windows/DX11域=HLSL, 其余平台GL域=GLSL, 见INJ_DOMAIN),
+--   经 shader.set_inject 通用API运行时注入 vs_particle_mesh/cs_physics/
+--   fs_particle_mesh 的 @LUA_INJECT 钩子并热编译;
 --   折叠每帧在 vertex shader(GPU)执行, lua 零每帧几何计算;
 --   本体零纸片逻辑(只提供通用注入API)。
 --
@@ -14,11 +15,11 @@
 --      set_pixels 程序化128×128贴图
 --      废纸片×3+彩纸屑×4 形状两两各异(皱缩团块/不规则多边形/细长条/
 --      三角形/方形/矩形/三角切角五边), 出生每片大小随机(cs_emit 0.55~1.5×)
---   2. NEWSPAPER_VS_DEFORM: 报纸V形折叠 vertex shader 代码(lua持有,
+--   2. NEWSPAPER_VS_DEFORM: 报纸V形折叠 vertex shader 代码(snippet持有,
 --      注入 vs_type_deform 钩子) — 两翼绕脊线(muv.y=0.5)旋转+法线同步,
 --      折角=user.x(SSBO每帧读; 气动状态机10Hz写)+seed每片±15%差异;
 --      折态pitch锁定(V形侧对镜头两翼张开); xy投影收窄任意视角可辨
---   3. PAPER_CS_AERO: 报纸折态 compute shader 气动(lua持有, 注入
+--   3. PAPER_CS_AERO: 报纸折态 compute shader 气动(snippet持有, 注入
 --      cs_paper_aero 钩子) — per-particle 折角×速度 → 翻滚阻尼/阻力
 --      修正(快纸片折得更稳, 与VS形变同源闭环)
 --   4. 气动状态机(on_update 10Hz节流): 面板风+动压闭环 → foldF 惯性
@@ -308,9 +309,9 @@ end
 -- ============================================================================
 -- ★ 报纸 V形折叠 — vertex shader 注入代码 (snippet 文件持有, 注入运行)
 -- ============================================================================
--- 注入 GLSL 外置为 shader 目录 snippet 文件 — <本文件所在>/../res/
--- shaders/glsl/particle/inject (开发树) 或 /../shaders/glsl/particle/inject
--- (安装版), 文件名(去.glsl)=hook名。与 --gen-shader-cache 预热共享同一份源码:
+-- 注入代码外置为 shader 目录 snippet 文件 — <本文件所在>/../res/shaders/
+-- <域>/particle/inject (开发树) 或 /../shaders/<域>/particle/inject
+-- (安装版), 文件名(去扩展名)=hook名。与 --gen-shader-cache 预热共享同一份源码:
 -- 预热按注入版编译缓存 + 本脚本运行时提交相同代码串 → 缓存键一致 →
 -- 安装后首跑即命中缓存(免首次运行现场编译延迟)。
 -- 经 fcc.rpc("shader","set_inject",{hook="vs_type_deform"}) 注入
@@ -325,6 +326,21 @@ end
 local srcInfo = debug.getinfo(1, "S").source
 local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
 
+-- 注入语言域 = 宿主shader语言(注入体与宿主在同一次编译里拼接):
+--   Windows构建=DX11 → HLSL (res/shaders/hlsl/particle/inject/*.hlsl,
+--     docs/dx11-glsl2hlsl-spec.md §1; Windows版全面去OpenGL);
+--   其余平台=GL → GLSL (res/shaders/glsl/particle/inject/*.glsl, 原样)。
+-- 探测: LuaJIT jit.os(宿主luaL_openlibs加载jit库); package.config目录
+-- 分隔符兜底(Windows='\\')。引擎loadInjectSnippets(owner="papers")预注册
+-- 读同域文件 → 幂等零churn。两域文件在仓库并存, 禁止按"文件存在"跨域
+-- 回退 — 错误语言注入=宿主编译失败(部署错误必须暴露, 不静默吞)。
+local INJ_DOMAIN = "glsl"
+if (jit and jit.os == "Windows")
+   or (package and package.config and package.config:sub(1, 1) == "\\") then
+  INJ_DOMAIN = "hlsl"
+end
+local INJ_EXT = "." .. INJ_DOMAIN
+
 -- snippet 目录定位 + 读取 (fcc.read_file/file_exists 走宽字符路径且带
 -- fpk VFS 回退 — 安装版 shaders 打包在 fpk/res.fpk 内, 物理目录不存在,
 -- 相对资源路径 res/... 由 hostVfs 兜底命中包内文件)
@@ -332,21 +348,21 @@ local SNIPPET_NAMES = { "vs_type_deform", "cs_paper_aero", "fs_paper_color" }
 local function injectDir()
   local d = THIS_PATH:match("^(.*)[\\/]") or "."
   local cands = {
-    d .. "/../res/shaders/glsl/particle/inject",   -- 开发树: <repo>/lua -> res/
-    d .. "/../shaders/glsl/particle/inject",       -- 安装版物理: <安装>/lua -> shaders/
-    "res/shaders/glsl/particle/inject",            -- 安装版fpk: 资源VFS虚拟路径
-                                                   -- (与gen预热loadInjectSnippets
-                                                   -- 读同一份源 → 组合/hash一致)
+    d .. "/../res/shaders/" .. INJ_DOMAIN .. "/particle/inject", -- 开发树: <repo>/lua -> res/
+    d .. "/../shaders/" .. INJ_DOMAIN .. "/particle/inject",     -- 安装版物理: <安装>/lua -> shaders/
+    "res/shaders/" .. INJ_DOMAIN .. "/particle/inject",          -- 安装版fpk: 资源VFS虚拟路径
+                                                                 -- (与gen预热loadInjectSnippets
+                                                                 -- 读同一份源 → 组合/hash一致)
   }
   for _, c in ipairs(cands) do
-    if fcc.file_exists(c .. "/" .. SNIPPET_NAMES[1] .. ".glsl") then return c end
+    if fcc.file_exists(c .. "/" .. SNIPPET_NAMES[1] .. INJ_EXT) then return c end
   end
   return nil
 end
 local function loadSnippet(name)
   local dir = injectDir()
   if not dir then return nil end
-  return fcc.read_file(dir .. "/" .. name .. ".glsl")
+  return fcc.read_file(dir .. "/" .. name .. INJ_EXT)
 end
 
 local NEWSPAPER_VS_DEFORM = loadSnippet("vs_type_deform")
@@ -356,7 +372,7 @@ local NEWSPAPER_VS_DEFORM = loadSnippet("vs_type_deform")
 --   同源的foldC直接缩放气动参数 = 真"折叠/展开→气动变化":
 --   折起→翻滚骤停+低阻疾坠+滑翔关闭; 展开→全量恢复自然乱舞缓降。
 --   CS每帧本就执行注入代码 = 气动联动在GPU, lua零参与。
--- 内容外置 inject/cs_paper_aero.glsl (与预热共享源码)。
+-- 内容外置 inject/cs_paper_aero.{hlsl|glsl} (随INJ_DOMAIN, 与预热共享源码)。
 local PAPER_CS_AERO = loadSnippet("cs_paper_aero")
 
 -- ★ 彩纸屑随机色 FS 注入(纯lua; 未指定自定义颜色时每片出生随机):
@@ -364,7 +380,7 @@ local PAPER_CS_AERO = loadSnippet("cs_paper_aero")
 --   hue=-1哨兵(未指定色)→vAtlasColor=1直通贴图色路径; 红38/金39/蓝40按
 --   vSeed每片固定随机色相旋转(出生即定, 一生不变, HSL转HSV域); 彩虹41
 --   保持渐变语义; vAtlasColor=0(用户指定色)不进本分支(自定义色优先)
--- 内容外置 inject/fs_paper_color.glsl (与预热共享源码)。
+-- 内容外置 inject/fs_paper_color.{hlsl|glsl} (随INJ_DOMAIN, 与预热共享源码)。
 local PAPER_FS_COLOR = loadSnippet("fs_paper_color")
 
 -- 提交全部 shader 注入(幂等: 内容相同注入代数不变不重编)
@@ -380,7 +396,7 @@ local function submitShaders()
   for k, it in ipairs(items) do
     if it.code == nil then
       print("[papers] 警告: snippet缺失 " .. it.hook ..
-            ".glsl (inject目录定位失败) — 该注入跳过")
+            INJ_EXT .. " (inject目录定位失败) — 该注入跳过")
       oks[k] = false
       gens[k] = "?"
     else
@@ -412,13 +428,13 @@ local function fileSig(path)
 end
 
 -- snippet文件hash(fcc.read_file宽字符路径, Unicode安全) — watchdog
--- 并入监视: 编辑inject/*.glsl → 重载本脚本 → 重新读取+提交注入+热编译
+-- 并入监视: 编辑inject/下snippet(当前域) → 重载本脚本 → 重新读取+提交注入+热编译
 local function snippetsSig()
   local dir = injectDir()
   if not dir then return "" end
   local parts = {}
   for _, n in ipairs(SNIPPET_NAMES) do
-    local d = fcc.read_file(dir .. "/" .. n .. ".glsl")
+    local d = fcc.read_file(dir .. "/" .. n .. INJ_EXT)
     if d then
       local h = 5381
       for i = 1, #d do h = (h * 33 + d:byte(i)) % 4294967296 end
