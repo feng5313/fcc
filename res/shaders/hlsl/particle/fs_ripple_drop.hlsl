@@ -21,7 +21,10 @@ void PSMain(float4 fragCoord : SV_Position, out float4 oHeight : SV_Target0)
 {
     uint tw, th;
     texture0.GetDimensions(tw, th);
-    float2 coord = fragCoord.xy / float2(tw, th);
+    // sim域=GL v向上(文件头/CPU rippleDrop契约): SV_Position顶起→y翻转,
+    // cone落在与CPU center同域texel (vs_particle_mesh鱼折射/c2物理bob的
+    // v向上采样才不镜像)
+    float2 coord = float2(fragCoord.x, float(th) - fragCoord.y) / float2(tw, th);
     float4 info = texture0.SampleLevel(s0, coord, 0.0);
     // 圆锥形水位注入, sqrt 让波前更锐利 (jquery.ripples 原版行为)
     float drop = max(0.0, 1.0 - length(center - coord) / max(radius, 1e-5));

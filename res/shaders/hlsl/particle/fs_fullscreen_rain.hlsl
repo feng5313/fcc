@@ -317,7 +317,9 @@ float4 rainbowComposite(float2 fragDx){
 
 void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
 {
-  float2 frag = fragCoord.xy;
+    // GL gl_FragCoord.y=底起 vs DX SV_Position.y=顶起 — 翻转一次成GL等价,
+    // 全下游公式(atmos/水花落点gY/雨层uv/彩虹)与GL逐位一致(#10108水花在顶根因)
+    float2 frag = float2(fragCoord.x, uScreenSize.y - fragCoord.y);
   float atmosW = atmosObstacleWeight(frag);
   if(atmosW < 0.002) discard;
   float2 uv = frag / max(uScreenSize, float2(1.0, 1.0));

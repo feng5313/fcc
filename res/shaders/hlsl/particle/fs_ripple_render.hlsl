@@ -23,7 +23,10 @@ void PSMain(float4 fragCoord : SV_Position, out float4 oHeight : SV_Target0)
 {
     uint tw, th;
     samplerRipples.GetDimensions(tw, th);
-    float2 coord = fragCoord.xy / float2(tw, th);
+    // sim域=GL v向上(fs_ripple_drop同约定): y翻转采样;
+    // 背景RT=DX顶起存储 → bgUV.y=1-coord.y, offset.y随之取反(∇h的v向上
+    // 分量作用于顶起域), 与GL折射方向逐位一致
+    float2 coord = float2(fragCoord.x, float(th) - fragCoord.y) / float2(tw, th);
     // 大步长对称差分求 ∇h (vs_particle_mesh 鱼折射同语义)
     float2 dx = float2(delta.x * 2.0, 0.0);
     float2 dy = float2(0.0, delta.y * 2.0);
@@ -31,5 +34,6 @@ void PSMain(float4 fragCoord : SV_Position, out float4 oHeight : SV_Target0)
     float hy = samplerRipples.SampleLevel(s0, coord - dy, 0.0).r - samplerRipples.SampleLevel(s0, coord + dy, 0.0).r;
     // 视线向坡度下坡偏折: 内容位移 = -∇h * 强度 (背景与鱼折射方向一致)
     float2 offset = -float2(hx, hy) * perturbance * 40.0;
-    oHeight = samplerBackground.SampleLevel(s0, clamp(coord + offset, float2(0.001, 0.001), float2(0.999, 0.999)), 0.0);
+    float2 bgUV = float2(coord.x + offset.x, 1.0 - coord.y - offset.y);
+    oHeight = samplerBackground.SampleLevel(s0, clamp(bgUV, float2(0.001, 0.001), float2(0.999, 0.999)), 0.0);
 }

@@ -3007,7 +3007,10 @@ void PSMain(PsoIn i, bool front : SV_IsFrontFace,
     vEmLight=i.vEmLight; vEmAniso=i.vEmAniso; vCamPitch=i.vCamPitch;
     vEmNormal=i.vEmNormal; vWindDrv=i.vWindDrv; vWindDir=i.vWindDir;
     vUnder=i.vUnder;
-    gl_FragCoord = i.pos;      // 像素中心 (x+0.5,y+0.5), 与GL gl_FragCoord一致
+    // GL gl_FragCoord.y=底起 vs DX SV_Position.y=顶起 — y翻转成GL等价:
+    // fragToImageUv/atmos mask查表(L348-352)/uImgRect底起域(L1520)/鱼折射
+    // sUV底起域(L2492)全部与GL逐位一致(#10108云雾mask镜像→错位团块根因)
+    gl_FragCoord = float4(i.pos.x, uScreenSize.y - i.pos.y, i.pos.z, i.pos.w);
     gl_FrontFacing = front;
 
     float4 fragColor  = float4(0.0, 0.0, 0.0, 0.0);

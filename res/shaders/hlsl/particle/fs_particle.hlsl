@@ -963,7 +963,9 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
     vBlink = i.vBlink; vSeed = i.vSeed; vSplash = i.vSplash;
     vType = i.vType; vAtlasColor = i.vAtlasColor; vBillRs = i.vBillRs;
     vUnder = i.vUnder;
-    gl_FragCoord = i.pos;   // SV_Position (像素中心+0.5, 与GL gl_FragCoord一致)
+    // GL gl_FragCoord.y=底起 vs DX SV_Position.y=顶起 — y翻转成GL等价,
+    // fragToImageUv/atmos查表(L97-101)与GL逐位一致(#10108)
+    gl_FragCoord = float4(i.pos.x, uScreenSize.y - i.pos.y, i.pos.z, i.pos.w);
 
     if(vLifeRatio<=0.0) discard;
     float atmosW = atmosCoverage(vType);
