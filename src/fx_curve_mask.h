@@ -1,9 +1,11 @@
 #pragma once
 // ============================================================================
 // 闭合曲线并集 → R8 mask (图片 UV [0,1]²)
-// Slot::Ripple    — ObjectKind::Water (水面水波; 水面内其他线框内容挖除)
+// Slot::Ripple    — ObjectKind::Water (水面水波; 水面内其他线框内容挖除,
+//                   天空线框除外 — #10112 水面/海洋优先级高于天空)
 // Slot::Ground    — ObjectKind::Ground (雨落地水花/水波落点)
-// Slot::Sky       — ObjectKind::Sky (云雾仅在天空内显示)
+// Slot::Sky       — ObjectKind::Sky (云雾仅在天空内显示; 与水面线框重叠
+//                   区域挖除 #10112 — 归水面/海洋遮挡)
 // Slot::Obstacle  — Cloth|Prop|Face|Ornament (无天空时: 天气效果避开障碍)
 // Slot::Forest    — ObjectKind::Forest (树林风吹摆动)
 // Slot::Grass     — ObjectKind::Grass (草地风吹摆动)

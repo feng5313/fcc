@@ -1,6 +1,8 @@
 // ============================================================================
 // 闭合曲线并集 → DX11 R8 mask (图片 UV)
-// Slot::Ripple: 水面并集 − 其他线框内容(挖除)
+// Slot::Ripple: 水面并集 − 其他线框内容(挖除; 天空线框除外 — 天空是远景,
+//               水面/海洋优先级高于天空 #10112, 重叠区域归水面)
+// Slot::Sky:    天空并集 − 水面线框(挖除; #10112 水面/海洋遮挡天空)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -63,15 +65,26 @@ enum class PolyRole { None, Positive, Exclude };
 /// 水面线框生成水面mask时, 排除其他线框内容:
 /// - Slot::Ripple: 正相水面线框 = 正片(并集);
 ///   其他线框(非Water)正相曲线 = 挖除(如水面内的小船/静物, 水波不得画在其上);
+///   天空线框除外 (#10112: 天空是水面远景, 水面/海洋优先级高于天空,
+///   重叠区域归水面, 由 Sky 槽侧挖除, 天空线框不得"顶开"水波/海洋);
 ///   反相水面线框(inverted) = 挖除(结构体注释「删除mask区域(挖孔)」语义)
-/// - 反相的其他线框: 其挖孔语义只作用于自身属性mask(未实现), 不影响水面mask
+/// - Slot::Sky: 天空线框 = 正片; 正相水面线框 = 挖除 (#10112 水面遮挡天空)
+/// - 反相的其他线框: 其挖孔语义只作用于自身属性mask(未实现), 不影响水面/天空mask
 /// - 其余slot维持并集语义
 PolyRole classifyCurveRole(const BezierCurve& c, Slot slot) {
     if (c.anchors.size() < 3) return PolyRole::None;
     const bool match = kindMatchesSlot(c.objectKind, slot);
     if (slot == Slot::Ripple) {
         if (c.inverted) return match ? PolyRole::Exclude : PolyRole::None;
-        return match ? PolyRole::Positive : PolyRole::Exclude;
+        if (match) return PolyRole::Positive;
+        if (c.objectKind == ObjectKind::Sky) return PolyRole::None;
+        return PolyRole::Exclude;
+    }
+    if (slot == Slot::Sky) {
+        // 水面正相线框挖除天空 (#10112): 重叠区域归水面/海洋,
+        // 天空pass不绘制, 水波/海洋pass接管
+        if (!match && !c.inverted && c.objectKind == ObjectKind::Water)
+            return PolyRole::Exclude;
     }
     return match ? PolyRole::Positive : PolyRole::None;
 }

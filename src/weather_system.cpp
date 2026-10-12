@@ -522,21 +522,25 @@ void frameUpdate(float dt) {
         if (g_state.flashScene < 0.003f) g_state.flashScene = 0.0f;
     }
 
-    // 天际线 v: 手动 > 自动 (天空mask底 / 水面mask顶), 平滑过渡防跳变
+    // 天际线 v: 手动 > 自动 (水面mask顶 / 天空mask底), 平滑过渡防跳变
     // (面板"天际线"参数=1-v: 0=图底全天空, 1=图顶全地面; 旧档负值=自动兼容)
+    // #10112 水面/海洋优先级高于天空: 两者共存时取水面线框顶边 — 天空线框
+    // 底边可能深入水面之下, 旧优先序会把地平线拉进水内, ps_ocean 地平线
+    // 保护(rd.y>=-0.0015)将拒绘重叠带的海洋 = 天空遮挡水面
     float hv = p.horizonV;
     g_state.autoHorizon = hv < 0.0f;
     if (g_state.autoHorizon) {
         hv = 0.6f;
 #ifdef FCC_USE_DX11
         float uMin, vMin, uMax, vMax;
-        if (fxcurvemask::active(fxcurvemask::Slot::Sky) &&
-            fxcurvemask::getBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin, uMax, vMax)) {
-            hv = vMax;        // 天空线框底边 = 地平线
-        } else if (fxcurvemask::active(fxcurvemask::Slot::Ripple) &&
-                   fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
+        if (fxcurvemask::active(fxcurvemask::Slot::Ripple) &&
+            fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
+                                     uMax, vMax)) {
+            hv = vMin;        // 水面线框顶边 = 地平线 (水面优先 #10112)
+        } else if (fxcurvemask::active(fxcurvemask::Slot::Sky) &&
+                   fxcurvemask::getBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin,
                                             uMax, vMax)) {
-            hv = vMin;        // 水面线框顶边 = 地平线
+            hv = vMax;        // 天空线框底边 = 地平线
         }
 #endif
         hv = clampf(hv, 0.15f, 0.97f);
