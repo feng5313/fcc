@@ -6113,8 +6113,13 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
                (tDiag1 - tDiag0) * 1000.0, (tDiag2 - tDiag1) * 1000.0);
   }
 
-  int emitterCount = g_particleSystem->getEmitterCount();
-  return emitterCount > 0;
+  // 跑完updateAndRender=render()已重绘RT(帧首清屏, 无粒子=全透明帧) —
+  // 必须返回true让consume adopt当前RT真值。旧版按emitterCount>0返回false
+  // →consume保帧分支丢弃刚清干净的RT继续叠加旧纹理 = 切发射位置到全屏
+  // (mode5)后唯一发射器迁往FS系统, 主系统RT已透明但主画面永远叠着切换
+  // 前的旧粒子帧(#10108"旧粒子严重残留"; GL版粒子画进场景FBO每帧重建
+  // 无此问题)。发射器计数仅是渲染开关, 不再透传为返回值。
+  return true;
 #else
   (void)w;
   (void)h;
@@ -6359,6 +6364,23 @@ bool ParticleUI::hasMainEmitters() const {
 // 调用方另行清理; 此处只斩断syncAllEmitterTransforms的每帧重建链(按slot组+
 // 面板默认参数rebuild, 与外部RPC管理的发射器体系冲突)
 void ParticleUI::clearPanelSlotGroups() {
+  // 面板slot组里的FS域发射器实体必须同步删除 — 调用方(registry
+  // emitters.clear默认)只清主系统本体, FS id若只清记录=FS系统实体脱管
+  // (泄漏: mode5旧类型发射器持续发射旧粒子, #10108全屏切换旧粒子残留)。
+  // 主系统id本体已被调用方clearEmitters全删, 此处只处理FS域;
+  // removeEmitter对同一死槽重复调用会把id重复压入freelist(双重分配),
+  // set去重防护(emitterIds_与slotEmitterGroups_[currentSlot_]同id双份)。
+  if (g_particleSystemFS) {
+    std::map<int, bool> fsRawSeen;   // rawId → true (去重)
+    auto collect = [&](int id) {
+      if (fsIsFsId(id)) fsRawSeen[fsRawId(id)] = true;
+    };
+    for (auto &g : slotEmitterGroups_)
+      for (int id : g) collect(id);
+    for (int id : emitterIds_) collect(id);
+    for (auto &kv : fsRawSeen)
+      g_particleSystemFS->removeEmitter(kv.first);
+  }
   for (auto &g : slotEmitterGroups_)
     g.clear();
   emitterIds_.clear();

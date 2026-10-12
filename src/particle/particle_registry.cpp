@@ -3248,6 +3248,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         rpcOnOwnerAsync([] {
             g_particleSystem->killAllParticles();
+            // FS系统粒子一并清除 — 全屏slot粒子在独立FS池, 漏清时永生
+            // 类型(萤火虫9999s等)在FS层永不消亡(#10108全屏残留)
+            if (g_particleSystemFS)
+                g_particleSystemFS->killAllParticles();
         });
         out["ok"] = true;
         return true;

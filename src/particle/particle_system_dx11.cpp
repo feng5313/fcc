@@ -756,16 +756,37 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
     // GL版glClearBufferSubData真清零故无此症状。此处幂等补编译(首次~ms级)。
     ensureZeroFillCS();
     if (!gpu_->csZeroFill) return;
-    // 复用u0槽的临时UAV(stride4 uint视图) — 清零用途专用, 不与pass冲突
-    ID3D11UnorderedAccessView* uav = createStructUav(buf, 4);
-    if (!uav) return;
-    // 调用点均在pass间隙(init/killAll/维度跳变), 直接绑定+结束后统一解绑
+    // 分段清零: Dispatch x维度上限65535(D3D11硬限制) — 主池128MB=131076组
+    // 超限, 单发dispatch整体无效(release层静默丢弃; 实测恰为65535组的段
+    // 也被丢, 留一半余量取32768组/段)。每段独立UAV视图(FirstElement=段
+    // 起点, RWStructuredBuffer在视图内从0重编号); 尾组越界写被NumElements
+    // 边界丢弃(安全)。
+    const UINT totalUint = byteLen / 4;
+    const UINT kMaxGroups = 32768u;                 // Dispatch x上限65535的一半
+    const UINT uintPerSeg = kMaxGroups * 256u;      // 每段元素数(32MB)
     g_dx11.context->CSSetShader(gpu_->csZeroFill, nullptr, 0);
-    bindUav(0, uav);
-    UINT groups = (byteLen / 4 + 255) / 256;
-    g_dx11.context->Dispatch(groups, 1, 1);
+    UINT done = 0;
+    while (done < totalUint) {
+        UINT n = (totalUint - done < uintPerSeg) ? (totalUint - done) : uintPerSeg;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
+        d.Format = DXGI_FORMAT_UNKNOWN;
+        d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        d.Buffer.FirstElement = done;               // 段起点(视图内相对0)
+        d.Buffer.NumElements = n;
+        d.Buffer.Flags = 0;
+        ID3D11UnorderedAccessView* uav = nullptr;
+        HRESULT uhr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
+        if (FAILED(uhr) || !uav) {
+            dbgPrint("[zero-fill] UAV FAIL hr=0x%08X first=%u n=%u bytes=%u\n",
+                     (unsigned)uhr, done, n, byteLen);
+            break;
+        }
+        bindUav(0, uav);
+        g_dx11.context->Dispatch((n + 255) / 256, 1, 1);
+        uav->Release();   // 临时视图即刻释放(引用计数安全)
+        done += n;
+    }
     clearCsUavs(0, 8);
-    uav->Release();   // 临时视图即刻释放(引用计数安全)
 }
 
 // ============================================================================
