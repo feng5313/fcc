@@ -36,6 +36,9 @@ struct Params {
     float windAmp = 0.0f;          // 微波斜率幅值 0~0.07 (0=无风无微波)
     float windTurb = 0.0f;         // 湍流调幅 0~2 (微波区域空间不均匀)
     float gustAmp = 0.0f;          // 阵风增强 0~1.5 (声浪→波幅增强+相位加速)
+    // #10112: 水面线框边缘融合 0~1 (调用方从 weather.edgeFadeWater 同步;
+    // 水波模式边缘AA/融合与海洋pass同语义, 见 ps_render.hlsl)
+    float edgeFade = 1.0f;
 };
 
 /// 仅预编译水波 HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。

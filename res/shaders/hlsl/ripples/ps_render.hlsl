@@ -23,7 +23,7 @@ cbuffer CB : register(b0) {
     float windPhase;    // 波相时间累积 (CPU 端帧率无关累积, 受阵风加速)
     float turbPhase;    // 湍流噪声时间 (噪声自身演化)
     float gustAmp;      // 阵风增强 0~1.5 (声浪→波浪移动加速+幅度增强)
-    float _windPad;     // 对齐 128 字节
+    float edgeFade;     // 水面线框边缘融合 0~1 (#10112: 与海洋/天空同语义)
 };
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
@@ -157,13 +157,18 @@ float4 main(PS_IN i) : SV_Target {
 
     float m = 1.0;
     if (useMask > 0.5) {
-        // GPU端AA: 3-tap线性窄模糊 (mask含CPU覆盖度AA)
-        m = maskTex.Sample(sampMask, iuv).r * 2.0;
-        m += maskTex.Sample(sampMask, iuv + float2(0.002, 0)).r;
-        m += maskTex.Sample(sampMask, iuv - float2(0.002, 0)).r;
-        m *= 0.25;
-        // 0.45~0.55 窄带AA重映射 (与海洋/天空融合下界一致)
-        m = saturate((m - 0.45) * 10.0);
+        // #10112八轮: mip 链模糊 (与 ps_sky/ps_ocean 同语义) — mask 纹理带
+        // 全 mip 链, 半径按实际分辨率换算 mip 级, SampleLevel 三线性 = 连续
+        // box 滤波。ef=0: 1.5texel AA 基底 + band(0.30,0.70) 用满覆盖坡
+        // (不露底图不锯齿); ef=1: 0.08 宽融合带下界 0 起渐入。
+        // (旧 3-tap 横向窄模糊是 #10112 之前 CPU 覆盖度AA时代的遗留)
+        float ef = saturate(edgeFade);
+        float blurR = lerp(1.5 / 1024.0, 0.08, ef);
+        uint mw, mh, mlv;
+        maskTex.GetDimensions(0, mw, mh, mlv);
+        float mip = log2(max(blurR * (float)mw, 1.0));
+        m = maskTex.SampleLevel(sampMask, iuv, mip).r;
+        m = smoothstep(lerp(0.30, 0.0, ef), lerp(0.70, 0.88, ef), m);
         if (m <= 0.0) return plain;
     }
 

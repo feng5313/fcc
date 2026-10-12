@@ -184,7 +184,7 @@ struct CBRender {
     float windPhase;   // 波相时间累积 (帧率无关, 阵风时加速)
     float turbPhase;   // 湍流噪声演化时间
     float gustAmp;     // 阵风增强 0~1.5 (声浪)
-    float _windPad;    // 对齐到 128 字节
+    float edgeFade;    // 水面线框边缘融合 (#10112: 占原 _windPad 槽, 128B布局不变)
 };
 static_assert(sizeof(CBRender) == 128, "CBRender must be 128 bytes for DX11 cbuffer");
 static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
@@ -913,6 +913,8 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         // 无风保护: 幅值≈0 时清零方向 (shader 早退)
         if (cb.windAmp < 1e-4f) cb.windAmp = 0.0f;
     }
+    // #10112: 水波模式同用"水面线框边缘融合"滑条 (与海洋模式同一参数)
+    cb.edgeFade = p.edgeFade;
 
     static float s_loggedPersp = -1.0f;
     static int s_loggedMask = -1;

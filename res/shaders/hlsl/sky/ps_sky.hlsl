@@ -783,12 +783,12 @@ float4 main(PS_IN i) : SV_Target {
 
     // #9656八轮 (风主: 天空mask没有严格对齐天空线框/线框有锐角mask没有):
     // 旧固定 blur 0.014 (≈20屏幕px) 对称羽化 = 天空渗出+锐角磨圆; 对齐 ocean
-    // (a91a226f/70e3c876) 语义 — blur 半径由 edgeFade 控制 (0→0.0015≈1.1px
-    // texel级AA, CPU端Sky槽blur已同步清零 → 折线锐角保留 / 1→0.014 旧羽化量),
-    // 且 blend 不对称 (行~830): mBlur<0.5 线框外 blend=0 严格零溢出
-    // 边缘融合 (仅天空线框自己的mask): 0=硬边(mask栅格化值直切) → 1=宽融合
+    // (a91a226f/70e3c876) 语义 — blur 半径由 edgeFade 控制, 且 blend 不对称:
+    // mBlur<带下界 线框外 blend=0 严格零溢出。
+    // #10112八轮: ef=0 也保留 1.5 texel 最小模糊基底 (mip=log2(1.5)≈0.58,
+    // 三线性混 mip0/1) — mip 链修复后硬边档不再露底图/锯齿 (band 见行~920)
     float ef = saturate(edgeFade);
-    float skBlurR = ef * 0.014;
+    float skBlurR = lerp(1.5 / 1024.0, 0.014, ef);
     float m = skMaskBlur(maskTex, sampMask, iuv, skBlurR);
 
     // 线框外 (及融合带的原图分量): 施加场景光照评分 (#9631)
@@ -918,12 +918,12 @@ float4 main(PS_IN i) : SV_Target {
     // = "城市鬼影/白纱越界"); 低档 0.40→0.06 (硬边界)
     // #9656八轮 (风主: 天空mask没有严格对齐天空线框): 对称 smoothstep
     // (0.5±bandW/2) 在 mask 几何边缘处 blend=0.5 = 天空半渗线框外;
-    // 改 ocean 同款不对称 smoothstep(0.50, bandHi): mBlur<0.5 (线框外)
-    // blend=0 严格零溢出, 融合带只在 mask 内侧渐入 (低档 [0.50,0.53]≈2px
-    // 硬边界 / 高档 0.95 宽融合单侧渐入, 线框外一律原图)
-    // 全GPU融合: ef=0 窄AA满覆盖 → ef=1 边缘透明度渐入 (同 ps_ocean)
-    float bandLo = lerp(0.45, 0.0, ef);
-    float bandHi = lerp(0.55, 0.95, ef);
+    // 改 ocean 同款不对称: 融合带只在 mask 内侧渐入, 线框外一律原图
+    // 全GPU融合: ef=0 → 1.5texel窄AA, band(0.30,0.70) 用满覆盖坡
+    // (m>0.70 即全天空, 不再在边界 texel 留 50% 半透底图带);
+    // ef=1 → 宽融合带单侧渐入 (下界 0 起)
+    float bandLo = lerp(0.30, 0.0, ef);
+    float bandHi = lerp(0.70, 0.95, ef);
     float blend = smoothstep(bandLo, bandHi, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)

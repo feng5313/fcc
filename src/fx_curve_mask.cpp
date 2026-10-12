@@ -135,6 +135,9 @@ bool ensureTex(SlotState& s, int res) {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    // GenerateMips 必需此标志: 缺失时运行时静默忽略调用, mip1+ 保持黑
+    // (#10112八轮: skMaskBlur 采高级mip恒0 = 融合调节无作用的根因)
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s.tex))) return false;
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.Format = td.Format;

@@ -270,9 +270,12 @@ float3 skTonemap(float3 c, float exposure) {
 // texel 数 → mip 级 (log2), SampleLevel 三线 = 硬件连续 box 滤波, 任意
 // 半径平滑无锯齿。旧 9-tap 在宽半径 (edgeFade=1 → 0.08 UV ≈ 82 texel)
 // 下采样点间隔 ~40px, 斜边/弯边形状丢失 = 融合档锯齿根因。
-// mask 分辨率按 1024 换算 (交互期 256 时带宽 ×4, 粗档可容忍)。
+// 分辨率运行时自取 (交互期 256 / 最终 1024, 硬编码 1024 会使交互期
+// blur 带宽 ×4 误差)。
 float skMaskBlur(Texture2D tex, SamplerState smp, float2 uv, float radiusUV) {
-    float mip = log2(max(radiusUV * 1024.0, 1.0));
+    uint w, h, lv;
+    tex.GetDimensions(0, w, h, lv);
+    float mip = log2(max(radiusUV * (float)w, 1.0));
     return tex.SampleLevel(smp, uv, mip).r;
 }
 

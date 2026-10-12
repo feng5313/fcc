@@ -5743,6 +5743,8 @@ int main(int argc, char **argv) {
             rp.ambientCoef = la;
           }
         }
+        // #10112: 水波模式同用"水面线框边缘融合"滑条 (海洋/水波同参数)
+        rp.edgeFade = weather::params().edgeFadeWater;
         if (particles::g_particleSystem) {
           // 全图平均亮度: envAmbient RGB → 灰度
           float ar = particles::g_particleSystem->envAmbientR();

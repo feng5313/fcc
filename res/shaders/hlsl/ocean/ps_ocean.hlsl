@@ -872,13 +872,14 @@ float4 main(PS_IN i) : SV_Target {
     // edgeFade 直接控制 (0→4px≈硬边界仅盖 mask 自带软边 / 1→80px 宽融合),
     // 过渡上界同步 (窄档 [0.50,0.62]≈2px / 宽档 [0.50,0.88] 保持旧观感);
     // 下界 0.50 不变: mBlur<0.5 (mask 外) blend=0 外侧零溢出语义保留
-    // 边缘融合 (全GPU): ef=0 → 窄AA满覆盖 (blend [0.45,0.55] 1px, 不露底);
-    // ef=1 → 边缘像素透明度→0 (下界0 起渐入, blur 0.08 宽融合带)
+    // 边缘融合 (全GPU): ef=0 → 1.5texel窄AA, band(0.30,0.70) 用满覆盖坡
+    // (m>0.70 即全海洋, 边界不再留 50% 半透底图带); ef=1 → blur 0.08 宽
+    // 融合带下界 0 起渐入
     float ef = saturate(edgeFade);
-    float blurR = ef * 0.08;
+    float blurR = lerp(1.5 / 1024.0, 0.08, ef);
     float mBlur = skMaskBlur(maskTex, sampMask, iuv, blurR);
-    float bandLo = lerp(0.45, 0.0, ef);
-    float bandHi = lerp(0.55, 0.88, ef);
+    float bandLo = lerp(0.30, 0.0, ef);
+    float bandHi = lerp(0.70, 0.88, ef);
     float blend = smoothstep(bandLo, bandHi, mBlur);
 
     // ── 障碍遮挡 (#9634): 前景物体(船桥/岸景/栏杆 Prop/Face/Ornament线框)
