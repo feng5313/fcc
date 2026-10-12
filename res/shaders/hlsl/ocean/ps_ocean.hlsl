@@ -322,7 +322,11 @@ float lightCloudShadow(float2 xz, float3 L) {
     float Ly = max(L.y, 0.15);
     float3 p0 = float3(xz.x, 0.0, xz.y);
     float d = oceanCloudDensity(p0 + L * ((cloudBase + cloudThick * 0.35) / Ly));
-    return exp(-d * 6.3 / Ly);
+    float occ = exp(-d * 6.3 / Ly);
+    // #10112: 低角度光 (夜间月光 Ly≈0.15) 衰减系数 6.3/Ly≈42 → 云影二值化,
+    // 云场边界单像素跳变 = 红黑交替高频暗点; 物理上弱掠射光影子浅,
+    // 云影调制幅度随 Ly 收敛 (Ly≥0.4 全强度不变)
+    return lerp(1.0, occ, saturate(Ly * 2.5));
 }
 
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
