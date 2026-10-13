@@ -307,8 +307,11 @@ int ParticleRegistry::defineVariant(
             }
             if (slot < 0) return -1;  // 变体域已满
         } else {
-            // 内置类型: 优先 type 内第 10..15 变体位(对应 atlas 动态槽)
-            for (int v = 10; v < 16; v++) {
+            // 内置类型: 动态变体位从内置变体数开始 — 花瓣12(10/11=梅花/
+            // 腊梅内置位, 占用会在UI覆盖内置名+锁死内置贴图), 其余10。
+            // 位号语义与variantAtlasSlot/builtinAtlasVariants单源。
+            int firstDyn = builtinAtlasVariants(base);
+            for (int v = firstDyn; v < 16; v++) {
                 if (list[v].slot < 0) { slot = base + v; break; }
             }
             if (slot < 0) return -1;  // 该类型动态位已满

@@ -697,10 +697,10 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     }
     // 变体号解析: texIdx 有两个合法域——
     //   ①类型域 base+variant (v0..15): 随机变体路径
-    //   ②动态域 TEX_DYN_BASE+variant-10 = 167+ (variant>=10 的 atlas槽,
+    //   ②动态域 TEX_DYN_BASE+variant-10 = 167+ (variant越过内置数的 atlas槽,
     //     与 particle_textures.h variantAtlasSlot/TEX_DYN_BASE 严格同源):
     //     CPU锁定变体(emitter.textureIndex>=0)时 g.typeParams[1] 已是该值
-    //     (particle_system_opengl uploadEmitterData), 不得再算
+    //     (uploadEmitterData), 不得再算
     //     texIdx-typeBase二次映射(越界槽+variant被钳15=贴图/变体号全错)。
     // own-domain优先 — 动态域类型(base≥uDynTexBase, registry分配槽段)的
     // texIdx∈[typeBase, typeBase+varDom) ⇒ variant=texIdx-typeBase 直接有效。
@@ -712,7 +712,13 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
                    texIdx < typeBase + float(uTypeVariantCount[ownIdx >> 2][ownIdx & 3]));
     if(texIdx >= dynBE && !ownDom) variant = uint(texIdx - dynBE) + 10u;
     else                           variant = uint(max(0.0, texIdx - typeBase));
-    if(variant >= 10u && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
+    // 内置槽域边界: 花瓣12(变体10/11=梅花/腊梅专属槽20/21, 随机路径
+    // texIdx=base+10/11是合法内置槽), 其余类型10 — variant越过内置域
+    // 才落共享动态池(锚定variant-10, 与variantAtlasSlot同源)。旧逻辑
+    // 一律variant>=10即重映射, 梅花/腊梅被错误踢到空动态槽167/168
+    // =贴图采空槽UV错乱。
+    uint builtinDom = (pt==1u) ? 12u : 10u;
+    if(variant >= builtinDom && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
             static const float la[10] = {0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65};

@@ -93,10 +93,16 @@ static constexpr int TEX_COUNT   = 167;
 static constexpr int TEX_SLOT_CAPACITY = 512;
 static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 
-// 变体号→atlas槽映射 — 变体0-9=类型域base+v(内置布局),
-// 变体10-15=动态域TEX_DYN_BASE+v-10(128x128预排槽)。
-// 动态变体位不能落在类型域base+10..15: 其atlas槽号与其他类型内置槽冲突
-// (如type6鱼base=62→72=雨滴槽TEX_RAIN_BASE, 73-81未定义0x0), register_variant
+// 内置类型atlas槽域的内置变体数 — 花瓣12(槽10-21含梅花10/腊梅11),
+// 其余有域类型10。variant<内置数=类型专属内置槽(如梅花20/腊梅21);
+// 越过内置数=Lua动态变体位, 落共享动态域(锚定variant-10)。
+static inline int builtinAtlasVariants(int base) {
+    return (base == TEX_PETAL_BASE) ? TEX_PETAL_COUNT : 10;
+}
+// 变体号→atlas槽映射 — 变体<内置数=类型域base+v(专属槽: 花瓣12,
+// 其余10), 变体≥内置数=动态域TEX_DYN_BASE+v-10(128x128预排槽)。
+// 动态变体位不能落在类型域base+v(其他类型内置槽): 如type6鱼base=62
+// →72=雨滴槽TEX_RAIN_BASE, 73-81未定义0x0; register_variant
 // 分配的动态变体位没有可用的atlas槽, set_pixels必然size mismatch;
 // 故动态变体位统一映射到TEX_DYN_BASE动态域(专属槽, 零冲突)。
 // 动态域类型(base≥TEX_DYN_BASE, 如registry register_type
@@ -105,7 +111,7 @@ static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 // VS own-domain fvidx。
 static inline int variantAtlasSlot(int base, int variant) {
     if (base >= TEX_DYN_BASE) return base + variant;
-    if (variant < 10) return base + variant;
+    if (variant < builtinAtlasVariants(base)) return base + variant;
     return TEX_DYN_BASE + (variant - 10);
 }
 
