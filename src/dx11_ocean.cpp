@@ -532,16 +532,27 @@ void frame() {
     // ps_ocean 在天空mask覆盖处(天空线框∩水面线框重叠带)全遮盖
     const bool skyActive = fxcurvemask::active(fxcurvemask::Slot::Sky);
     cb.skyOn = skyActive ? 1.0f : 0.0f;
-    // #10112三轮: 海洋几何地平线 = 水面线框 bbox 顶边 (CPU getBoundsUV,
-    // 亚像素精确) — 天际线是天空属性(手动/自动)完全不进海洋; 水面mask
-    // 256² 逐列二分搜索顶缘会 texel 量化跳变(台阶条纹), bbox 顶边无此问题
+    // #10112三轮 / #10150二轮: 海洋几何地平线锚点 (oceanHorizon) —
+    // 全链消费 (全屏rd / 网格VS投影 / SSR逆投影)。物理判据: 无限海面的
+    // 像素必然在相机水平线之下; mask 顶缘悬于天际线上方 = 局部抬升水面
+    // (高山天池/人工水面) — 有限水面, 无海平线语义:
+    //   ① 无天空线框: 无天际线 — 锚点上移 7% 图高, mask 顶缘像素 t≈600m
+    //      有限 (不再雾成假海平线; 顶缘由岸坡水深透明过渡接管=岸)
+    //   ② 有天空但 mask 顶缘 > 天际线上方 (天池): 同①有限水面
+    //   ③ 海景 (mask 顶缘 ≈/低于 天际线): 锚=mask 顶缘 = 真海平线 (原语义)
     {
         float uMin, vMin, uMax, vMax;
-        cb.oceanHorizon = (fxcurvemask::active(fxcurvemask::Slot::Ripple) &&
-                           fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin,
-                                                    vMin, uMax, vMax))
-                              ? (vMin < 0.15f ? 0.15f : (vMin > 0.97f ? 0.97f : vMin))
-                              : 0.6f;
+        bool has = fxcurvemask::active(fxcurvemask::Slot::Ripple) &&
+                   fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin,
+                                            vMin, uMax, vMax);
+        if (!has) {
+            cb.oceanHorizon = 0.6f;
+        } else if (!skyActive || vMin < st.horizonV - 0.02f) {
+            cb.oceanHorizon = (std::max)(vMin - 0.07f, 0.005f);   // 天池/无天空
+        } else {
+            cb.oceanHorizon = (vMin < 0.15f) ? 0.15f
+                             : (vMin > 0.97f) ? 0.97f : vMin;      // 海景
+        }
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     cb.histOn = s_histSrv ? 1.0f : 0.0f;

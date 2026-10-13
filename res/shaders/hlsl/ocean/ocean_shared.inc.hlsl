@@ -325,12 +325,15 @@ float ggxSpec(float3 n, float3 v, float3 l, float rough) {
 }
 
 // 世界点 → 图片UV (虚拟相机逆投影: skImageUVToRay 的反向, SSR 用)
+// #10150二轮: v 锚点= oceanHorizon (水面mask顶缘) 与射线构建一致 —
+// 不受天气天际线限制 (天池/人工水面 mask 可位于天际线上方)。
 float2 worldToImageUV(float3 P) {
     float3 d = normalize(P - float3(0.0, camH, 0.0));
     float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
     float yaw = atan2(d.x, d.z);
     float pitch = asin(clamp(d.y, -1.0, 1.0));
-    return float2(0.5 + yaw / max(fovH, 1e-4), horizonV - pitch / max(fovV, 1e-4));
+    return float2(0.5 + yaw / max(fovH, 1e-4),
+                  oceanHorizon - pitch / max(fovV, 1e-4));
 }
 
 // ----------------------------------------------------------------------------

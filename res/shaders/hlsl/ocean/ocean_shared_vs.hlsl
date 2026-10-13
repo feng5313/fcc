@@ -37,6 +37,9 @@ cbuffer CB : register(b0) {
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
 #define horizonV     r1.z
+#define oceanHorizon r21.x   // #10150二轮: 水面线框bbox顶缘 (锚点=海洋自身
+                             // 几何地平线 — 不受天气天际线限制, 天池/人工
+                             // 水面 mask 可位于天际线上方)
 #define fovV         r1.w
 #define aspect       r2.x
 #define camH         r2.z
@@ -71,6 +74,8 @@ float2 imageUVToScreenUV(float2 iuv) {
 // 真透视: 成像面 x=f·tan(yaw) → u=0.5+tan(yaw)/(2·tan(fovH/2)), v 同构。
 // u∈[0,1] ⇔ yaw∈[-fovH/2,fovH/2] 视场不变; 本函数仅供网格 VS — 全屏版
 // skImageUVToRay 保持角度模型 (260~320m 过渡带两模型轻微错位可接受)。
+// #10150二轮: v 锚点= oceanHorizon (水面mask bbox顶缘, CPU端按场景定
+// 海景/天池语义) — 替代天气天际线 horizonV, 水面网格可铺满任意位置 mask。
 float2 worldToImageUV(float3 P) {
     float3 d = P - float3(0.0, camH, 0.0);
     float tY = tan(fovV * 0.5);
@@ -80,5 +85,5 @@ float2 worldToImageUV(float3 P) {
     float yaw = atan2(d.x, d.z);
     float pitch = asin(clamp(d.y / len, -1.0, 1.0));
     return float2(0.5 + tan(yaw) / (2.0 * tX),
-                  horizonV - tan(pitch) / (2.0 * tY));
+                  oceanHorizon - tan(pitch) / (2.0 * tY));
 }
