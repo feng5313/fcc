@@ -12,6 +12,7 @@
 #include "dx11_ocean.h"
 #include "dx11_context.h"
 #include "dx11_ocean_fft.h"   // #2100 FFT 波场 (GodotOceanWaves 移植)
+#include "dx11_ocean_grid.h"  // #2180 3D 网格几何 pass (风主钦定方案B)
 #include "dx11_worley.h"   // #9656二轮: 泡沫worley图集
 #include "adaptive_quality.h"
 #include "dx11_ripples.h"
@@ -93,12 +94,13 @@ struct CBOcean {
     float partOrig[2], partSize[2];                      // r15 (#9657 overlay绘制矩形, 窗口像素)
     float casc0[4];                                      // r16 (#2100 FFT: uvScale.xy, dispScale, normScale)
     float casc1[4];                                      // r17 (级联1)
-    float fftOn, normalStr, skyOn, fftPad1;             // r18 (#2100 FFT + #10112 skyOn: 天空mask有效)
+    float fftOn, normalStr, skyOn, wireOn;             // r18 (#2100 FFT + #10112 skyOn + #2180 wireOn: 网格线框pass标志, 实体pass恒0)
     float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
     float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
     float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线)
+    float camGridX, camGridZ, gridOn, gridRadius;     // r22 (#2180 网格pass: 虚拟眼正下方世界xz / grid开关 / 覆盖半径m)
 };
-static_assert(sizeof(CBOcean) == 352, "CBOcean must be 352 bytes (r0~r21)");
+static_assert(sizeof(CBOcean) == 368, "CBOcean must be 368 bytes (r0~r22)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -236,10 +238,10 @@ void ShaderBuild::release() {
     *this = ShaderBuild{};
 }
 
-// 任意线程: D3DCompile+设备Create(无SINGLETHREADED标志=线程安全);
+// 任意线程: 纯 D3DCompile 产 blob (#2180 崩溃根修推广 — bg 零设备调用:
+// 设备 Create* 与主线程 Present 并发在 NVIDIA 驱动有崩溃路径);
 // 源码经 getSourceCopy 锁内拷贝(并发热重载无指针悬挂)。失败保留旧shader。
 bool compileShadersBg(ShaderBuild& b) {
-    if (!g_dx11.device) return false;
     std::string vsSrc, psSrc;
     if (!shaderMgr::getSourceCopy("hlsl/sky/vs_full.hlsl", "ocean", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean.hlsl", "ocean", psSrc)) {
@@ -249,41 +251,50 @@ bool compileShadersBg(ShaderBuild& b) {
     ID3DBlob* vsBlob = nullptr;
     if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
         return false;
-    ID3D11VertexShader* vs = nullptr;
-    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                                    vsBlob->GetBufferSize(), nullptr, &vs);
-    vsBlob->Release();
-    if (FAILED(hr) || !vs) return false;
-    ID3DBlob* b2 = nullptr;
-    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &b2) || !b2) {
-        vs->Release();
-        return false;
-    }
-    ID3D11PixelShader* ps = nullptr;
-    hr = g_dx11.device->CreatePixelShader(b2->GetBufferPointer(), b2->GetBufferSize(),
-                                          nullptr, &ps);
-    b2->Release();
-    if (FAILED(hr) || !ps) {
-        vs->Release();
+    ID3DBlob* psBlob = nullptr;
+    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &psBlob) || !psBlob) {
+        vsBlob->Release();
         return false;
     }
     b.release();
-    b.vs = vs;
-    b.ps = ps;
+    b.vs = vsBlob;
+    b.ps = psBlob;
+    // #2180 网格 pass shader 同链编译 (blob 模式; grid 模块自持;
+    // 失败不阻 ocean 主换装 — 网格懒回退全屏)
+    if (!dx11oceangrid::compileGridBg())
+        dbgPrint("[ocean] grid shader bg 编译失败 (网格pass停用)\n");
     return true;
 }
 
-// 主线程: 换装(全成功才替换旧对象+建CB/sampler; 失败/不完整自清保留旧)
+// 主线程: blob → 设备对象 + 换装(全成功才替换旧对象+建CB/sampler;
+// 失败/不完整自清保留旧)
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.vs || !b.ps) {
         dbgPrint("[ocean] 热重载: 换装产物不完整, 保留旧shader\n");
         b.release();
         return;
     }
+    ID3D11VertexShader* vs = nullptr;
+    if (FAILED(g_dx11.device->CreateVertexShader(b.vs->GetBufferPointer(),
+                                                 b.vs->GetBufferSize(),
+                                                 nullptr, &vs)) || !vs) {
+        b.release();
+        dbgPrint("[ocean] 主线程 VS Create 失败, 保留旧shader\n");
+        return;
+    }
+    ID3D11PixelShader* ps = nullptr;
+    if (FAILED(g_dx11.device->CreatePixelShader(b.ps->GetBufferPointer(),
+                                                b.ps->GetBufferSize(),
+                                                nullptr, &ps)) || !ps) {
+        vs->Release();
+        b.release();
+        dbgPrint("[ocean] 主线程 PS Create 失败, 保留旧shader\n");
+        return;
+    }
     SAFE_RELEASE(s_vs); SAFE_RELEASE(s_ps);
-    s_vs = b.vs; s_ps = b.ps;
+    s_vs = vs; s_ps = ps;
     s_shaderGen = (int)shaderMgr::version();
-    b = ShaderBuild{};
+    b.release();   // blob 消费完毕释放
 
     if (!s_cb) {
         D3D11_BUFFER_DESC d = {};
@@ -321,6 +332,7 @@ void adoptShaders(ShaderBuild& b) {
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         g_dx11.device->CreateBlendState(&bd, &s_bs);
     }
+    dx11oceangrid::adoptGrid();   // #2180 网格 pass 换装 (bg暂存→正式槽+mesh/state)
     dbgPrint("[ocean] 热重载: shader 重建成功\n");
 }
 
@@ -347,6 +359,10 @@ int precompileShaders() {
     const Item items[] = {
         {kVS(), "vs_5_0"},
         {kPSOcean(), "ps_5_0"},
+        // #2180 网格几何 pass (风主钦定方案B) — grid 模块运行期热重载链编译,
+        // 安装期同批预编磁盘缓存 (同键命中)
+        {shaderMgr::getSource("hlsl/ocean/vs_ocean_grid.hlsl", "ocean"), "vs_5_0"},
+        {shaderMgr::getSource("hlsl/ocean/ps_ocean_grid.hlsl", "ocean"), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -559,8 +575,34 @@ void frame() {
     cb.windVZ = st.cloudWindZ * 10.0f;
     cb.cloudDens = p.cloudDensity;
     cb.morphPhase = dx11sky::morphPhase();   // #2100 演化相位 CPU 积分同步
+    // r22 (#2180): 网格几何 pass — 虚拟眼固定 (0,camH,0) → 网格原点=世界(0,0);
+    // gridOn=网格实际绘制 (全屏入口据此在内圈早退防双算)
+    cb.camGridX = 0.0f; cb.camGridZ = 0.0f;
+    // #2180 自愈: ready 失败 (设备瞬时 removed/资源临界致 Create 失败) 时
+    // 每帧幂等重试 (blob 保留于 grid 模块), 条件恢复后自动激活网格 pass
+    if (!dx11oceangrid::ready()) dx11oceangrid::adoptGrid();
+    const bool gridDraw = fftOn && dx11oceangrid::ready();
+    cb.gridOn = gridDraw ? 1.0f : 0.0f;
+    cb.gridRadius = dx11oceangrid::kGridRadius;
+
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 10, &cb, sizeof(cb));
+
+    // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
+    // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
+    // 覆盖上去 (srvs/cb 此刻全为实际资源, draw 内部自绑全槽+恢复入态)
+    if (gridDraw) {
+        dx11oceangrid::DrawCtx gc;
+        gc.cbData = &cb; gc.cbSize = sizeof(cb);
+        gc.sceneSrv = srvs[0]; gc.maskSrv = srvs[1]; gc.rippleSrv = srvs[2];
+        gc.obstSrv = srvs[3]; gc.histSrv = srvs[4]; gc.partSrv = srvs[5];
+        gc.worleySrv = srvs[6]; gc.dispSrv = srvs[7]; gc.normSrv = srvs[8];
+        gc.skyMaskSrv = srvs[9];
+        gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
+        gc.w = g_dx11.width; gc.h = g_dx11.height;
+        gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加
+        dx11oceangrid::draw(gc);
+    }
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -580,6 +622,7 @@ void setParticleOverlay(void* srv, bool flipY,
 void shutdown() {
     destroyScene();
     dx11oceanfft::shutdown();   // #2100 FFT 波场资源
+    dx11oceangrid::shutdown();  // #2180 网格几何 pass 资源
     SAFE_RELEASE(s_histSrv);
     SAFE_RELEASE(s_histTex);
     s_histW = s_histH = 0;

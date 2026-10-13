@@ -1,0 +1,63 @@
+
+// ============================================================================
+// vs_ocean_grid.hlsl — 3D 海洋网格顶点位移 VS (#2180 风主钦定方案B)
+//
+// 参考 GodotOceanWaves water.gdshader vertex() 直译: UV=VERTEX.xz; 逐cascade
+// displacement += texture(displacements, uv*scales.xy, i).xyz * scales.z;
+// distance_factor=exp衰减(150m起); VERTEX += displacement — 全位移(xyz),
+// 同 xz 同位移 → clipmap 环共享边界顶点焊接天然水密。
+// 投影: fcc 虚拟相机角度模型 (skImageUVToRay 逆运算) → iuv → 屏幕 → NDC;
+// w=1 → 插值对世界 xz/距离线性 (仿射语义, 位移幅度物理正确)。
+// cbuffer = dx11_ocean.cpp CBOcean (r16/r17=级联 uvScale/dispScale/normScale)。
+// ============================================================================
+#include "hlsl/ocean/ocean_shared_vs.hlsl"
+
+struct VS_IN {
+    float3 pos : POSITION;    // 世界 xz 网格点 (y=0 静水面), CPU 生成焊接
+};
+struct VS_OUT {
+    float4 pos : SV_POSITION;
+    // noperspective 必须与 ps_ocean_grid PS_IN 一致 — w=1 仿射下两种模式数值
+    // 等价, 但 VS/PS 签名插值模式不匹配 = D3D11 linkage 非法 → 驱动崩溃
+    noperspective float2 iuv : TEXCOORD0;   // 图片UV (投影链终点, PS mask/折射用)
+    noperspective float2 scrUV : TEXCOORD1; // 屏幕UV (scene/hist 采样用)
+    noperspective float3 wp : TEXCOORD2;    // 位移后世界点 (t/rd 用)
+};
+
+VS_OUT main(VS_IN i) {
+    VS_OUT o;
+    float2 xz = i.pos.xz;
+
+    // ── 参考 vertex() 直译: 全 cascade 位移累加 (物理量, 无假增益) ──
+    float3 disp = 0.0;
+    [unroll] for (int c = 0; c < 2; c++) {
+        float4 sc = (c == 0) ? r16 : r17;
+        if (sc.x == 0.0 && sc.y == 0.0) continue;   // 未初始化级联跳过
+        disp += fftDispTex.SampleLevel(sampWLin, float3(xz * sc.xy, (float)c), 0).xyz
+              * sc.z;
+    }
+    // 位移软钳 (水密: 同 xz 同钳) — 极端波高 (滑条 16m → 位移 ±13m) 对
+    // clipmap cell 过采样 → 几何自交/深度撕裂; soft-limit 保平滑波峰
+    float dm = length(disp);
+    float dmax = max(2.0, waveHeight * 0.3);
+    if (dm > dmax) disp *= dmax * (1.0 - exp(-dm / dmax)) / dm;
+    float dc = length(xz - camXZ);                  // 相机足迹距离 (参考 CAMERA_POSITION_WORLD.xz)
+    float df = min(exp(-(dc - 150.0) * 0.007), 1.0);   // 参考 vertex() 衰减式
+    float3 P = float3(xz.x, 0.0, xz.y) + disp * df;
+
+    // ── 投影链 (角度模型逆运算; camH=虚拟眼高) ──
+    float2 iuv = worldToImageUV(P);
+    o.iuv = iuv;
+    o.scrUV = imageUVToScreenUV(iuv);
+    o.wp = P;
+    // iuv → 屏幕像素 → NDC (y 翻转: 图片V向下, D3D NDC y向上)
+    float2 spPx = o.scrUV * screenSize;
+    o.pos = float4(spPx.x / max(screenSize.x, 1.0) * 2.0 - 1.0,
+                   1.0 - spPx.y / max(screenSize.y, 1.0) * 2.0,
+                   0.0, 1.0);
+    // 硬件深度: w=1 → z 插值对世界线性; z=sat(相机到顶点距离/600) (与全屏
+    // ray-plane t 钳一致) — D3D11 NDC z∈[0,1], LESS = 近者胜
+    float d3 = length(P - float3(0.0, camH, 0.0));
+    o.pos.z = saturate(d3 / 600.0);
+    return o;
+}

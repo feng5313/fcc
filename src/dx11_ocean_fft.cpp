@@ -150,9 +150,9 @@ bool compileEntry(const char* passDefine, const char* entry,
     return SUCCEEDED(hr) && *out;
 }
 
-// 任意线程版: 源码锁内拷贝 (后台编译线程用, 无指针悬挂)
+// 任意线程版: 源码锁内拷贝 + 纯 D3DCompile 产 blob (#2180: bg 零设备调用)
 bool compileEntryCopy(const std::string& src, const char* passDefine,
-                      const char* entry, ID3D11ComputeShader** out) {
+                      const char* entry, ID3DBlob** out) {
     char buf[64];
     snprintf(buf, sizeof(buf), "#define %s\n#define MAP_SIZE %d\n", passDefine,
              kMapSize);
@@ -160,10 +160,8 @@ bool compileEntryCopy(const std::string& src, const char* passDefine,
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShader(full.c_str(), entry, "cs_5_0", &blob) || !blob)
         return false;
-    HRESULT hr = g_dx11.device->CreateComputeShader(
-        blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
-    blob->Release();
-    return SUCCEEDED(hr) && *out;
+    *out = blob;
+    return true;
 }
 
 bool ensureShaders() {
@@ -605,10 +603,10 @@ void ShaderBuild::release() {
     *this = ShaderBuild{};
 }
 
-// 任意线程: D3DCompile 7 变体+设备Create(无线程标志=线程安全);
+// 任意线程: 纯 D3DCompile 产 blob (零设备调用, #2180 崩溃根修推广 —
+// 设备 Create* 与主线程 Present 并发在 NVIDIA 驱动有崩溃路径);
 // 源码 getSourceCopy 锁内拷贝。失败保留旧 CS。
 bool compileShadersBg(ShaderBuild& b) {
-    if (!g_dx11.device) return false;
     std::string src;
     if (!shaderMgr::getSourceCopy("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft",
                                   src)) {
@@ -629,21 +627,49 @@ bool compileShadersBg(ShaderBuild& b) {
     return true;
 }
 
-// 主线程: 换装(全成功才替换; 失败/不完整自清保留旧)
+// 主线程: blob → CS 对象 + 换装 (全部 Create 成功才替换; 失败自清保留旧)
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.spectrum || !b.modulate || !b.butterfly ||
         !b.fft || !b.transpose || !b.unpack || !b.evolve) {
         b.release();
         return;
     }
+    auto mkCs = [](ID3DBlob* blob) -> ID3D11ComputeShader* {
+        ID3D11ComputeShader* cs = nullptr;
+        if (FAILED(g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                                      blob->GetBufferSize(),
+                                                      nullptr, &cs)) || !cs)
+            return nullptr;
+        return cs;
+    };
+    ID3D11ComputeShader* nSpec = mkCs(b.spectrum);
+    ID3D11ComputeShader* nMod = mkCs(b.modulate);
+    ID3D11ComputeShader* nBfy = mkCs(b.butterfly);
+    ID3D11ComputeShader* nFft = mkCs(b.fft);
+    ID3D11ComputeShader* nTr = mkCs(b.transpose);
+    ID3D11ComputeShader* nUn = mkCs(b.unpack);
+    ID3D11ComputeShader* nEv = mkCs(b.evolve);
+    if (!nSpec || !nMod || !nBfy || !nFft || !nTr || !nUn || !nEv) {
+        // 部分失败: 弃新留旧 (blob 已消费释放)
+        if (nSpec) nSpec->Release();
+        if (nMod) nMod->Release();
+        if (nBfy) nBfy->Release();
+        if (nFft) nFft->Release();
+        if (nTr) nTr->Release();
+        if (nUn) nUn->Release();
+        if (nEv) nEv->Release();
+        b.release();
+        dbgPrint("[oceanfft] 主线程 CS Create 失败, 保留旧shader\n");
+        return;
+    }
     SAFE_RELEASE(s_spectrum.cs); SAFE_RELEASE(s_modulate.cs);
     SAFE_RELEASE(s_butterfly.cs); SAFE_RELEASE(s_fft.cs);
     SAFE_RELEASE(s_transpose.cs); SAFE_RELEASE(s_unpack.cs);
     SAFE_RELEASE(s_evolve.cs);
-    s_spectrum.cs = b.spectrum; s_modulate.cs = b.modulate;
-    s_butterfly.cs = b.butterfly; s_fft.cs = b.fft;
-    s_transpose.cs = b.transpose; s_unpack.cs = b.unpack; s_evolve.cs = b.evolve;
-    b = ShaderBuild{};
+    s_spectrum.cs = nSpec; s_modulate.cs = nMod;
+    s_butterfly.cs = nBfy; s_fft.cs = nFft;
+    s_transpose.cs = nTr; s_unpack.cs = nUn; s_evolve.cs = nEv;
+    b.release();
     s_shaderGen = (int)shaderMgr::version();
     s_butterflyDone = false;   // 着色器重建 → 蝴蝶表重算 (buffer 若还在也无害)
     dbgPrint("[oceanfft] 热重载: CS 重建成功\n");

@@ -1725,9 +1725,10 @@ int main(int argc, char **argv) {
     double ms = (platformGetTime() - t0) * 1000.0;
     // expect: sway 预编译清单 vs+ps+csSwaySolver 共 3 个
     // (dx11_sway.cpp precompileShadersImpl)。
-    // 全量 = 14+6+4+3+2+4+2+7+8 = 50 (#2126: render 7→14 含照片编辑器7;
-    // sky 3→4 含 ps_mean; 新增 oceanfft 7 + contour 8)。
-    const int expect = 14 + 6 + 4 + 3 + 2 + 4 + 2 + 7 + 8;
+    // 全量 = 14+6+4+3+2+6+2+7+8 = 52 (#2126: render 7→14 含照片编辑器7;
+    // sky 3→4 含 ps_mean; 新增 oceanfft 7 + contour 8)。#2180: ocean 2→4
+    // (+网格几何 pass vs/ps_ocean_grid)。
+    const int expect = 14 + 6 + 4 + 3 + 2 + 6 + 2 + 7 + 8;
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",

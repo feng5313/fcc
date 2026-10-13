@@ -74,6 +74,7 @@ struct Params {
     float waveDetail = 1.0f;       // 细节毛细波 0~2
     float waveSpeed = 1.0f;        // 波速倍率 0.1~3
     float camHeight = 4.5f;        // 相机离水面高度 1~30 m
+    bool oceanWireframe = false;   // #2180 风主令: 海洋mesh线框叠加显示 (网格几何调试)
     float waterShallowR = 0.20f;   // 浅水色
     float waterShallowG = 0.42f;
     float waterShallowB = 0.38f;

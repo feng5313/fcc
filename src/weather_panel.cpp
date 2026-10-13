@@ -371,6 +371,9 @@ void waterSection() {
 
     ImGui::Separator();
     sectionTitle(_("海洋/湖泊水体"));
+    // #2180 风主令: mesh线框叠加 (青色网格线直观验证顶点位移几何);
+    // 持久化走 autoSaveIfChanged 轮询 (同 oceanEnabled 单选)
+    ImGui::Checkbox(_("显示线框 (海洋mesh)"), &p.oceanWireframe);
     sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 16.0f, "%.1f");
     sliderF(_("波长 (米)"), &p.waveLength, 4.0f, 120.0f, "%.0f");
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);

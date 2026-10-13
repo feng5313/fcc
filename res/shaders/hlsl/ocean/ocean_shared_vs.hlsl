@@ -1,0 +1,69 @@
+
+// ============================================================================
+// ocean_shared_vs.hlsl — 网格 VS 专用公共声明 (#2180)
+//
+// VS 不能用 ocean_shared.inc.hlsl (其 Core 含 ddx/ddy 导数指令 = PS-only)。
+// cbuffer 布局与 dx11_ocean.cpp CBOcean 严格一致 (23×float4=368B)。
+// 采样器: sampWWrap = CPU PSSetSamplers 风格槽位; VS 端 CPU VSSetSamplers(0)
+// 绑 WRAP。纹理 t7 = FFT 位移图 (CPU VSSetShaderResources)。
+// ============================================================================
+
+cbuffer CB : register(b0) {
+    float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
+    float4 r1;   // xy=cosSin, z=horizonV, w=fovV(弧度)
+    float4 r2;   // x=aspect, y=time(秒), z=camHeight(m), w=exposure
+    float4 r3;   // xy=风Worldxz(单位向量), z=waveHeight(m), w=waveLength(m)
+    float4 r4;   // x=choppy, y=waveDetail, z=waveSpeed, w=reflStr
+    float4 r5;   // x=refrStr, y=clarity, z=foamAmt, w=sunGlitter
+    float4 r6;   // xyz=shallowColor, w=deepMixBias
+    float4 r7;   // xyz=deepColor, w=shoreFoamWidth(UV)
+    float4 r8;   // xyz=sunDir, w=dayFactor
+    float4 r9;   // xyz=moonDir, w=moonIntensity
+    float4 r10;  // xyz=sunColor, w=turbidity
+    float4 r11;  // xyz=moonColor, w=edgeFade
+    float4 r12;  // xy=screenSize, z=rippleRes, w=rippleStr
+    float4 r13;  // x=rippleOn, y=fogDensity, z=波数(层), w=云覆盖率
+    float4 r14;  // x=闪电亮度, y=障碍mask有效, z=历史帧有效, w=粒子overlay翻转
+    float4 r15;  // xy=粒子overlay绘制矩形origin, zw=矩形尺寸
+    float4 r16;  // xy=FFT级联0 uvScale(1/tile), z=dispScale, w=normScale
+    float4 r17;  // FFT级联1 同上
+    float4 r18;  // x=fftOn, y=normalStr, z=skyOn, w=wireOn(#2180 PS线框pass标志, VS不用)
+    float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve
+    float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留
+    float4 r21;  // x=oceanHorizon 水面线框bbox顶边
+    float4 r22;  // #2180: xy=网格原点世界xz(虚拟眼正下方), z=gridOn, w=保留
+};
+#define imageCenter  r0.xy
+#define imageDisp    r0.zw
+#define cosSin       r1.xy
+#define horizonV     r1.z
+#define fovV         r1.w
+#define aspect       r2.x
+#define camH         r2.z
+#define waveHeight   r3.z
+#define screenSize   r12.xy
+#define camXZ        r22.xy
+
+Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (VS 采样)
+SamplerState sampWWrap : register(s0);     // WRAP (CPU VSSetSamplers 绑)
+SamplerState sampWLin : register(s1);      // WRAP+LINEAR (#10150 根修: 网格
+                                           // 顶点≠texel 对齐, POINT 跨 texel
+                                           // 跳变=横贯屏幕拉丝; LINEAR 平滑)
+
+// 图片UV → 屏幕UV (与 ps_ocean imageUVToScreenUV 同式)
+float2 imageUVToScreenUV(float2 iuv) {
+    float2 local = (iuv - 0.5) * imageDisp;
+    float2 sp = imageCenter + float2(
+        cosSin.x * local.x - cosSin.y * local.y,
+        cosSin.y * local.x + cosSin.x * local.y);
+    return sp / max(screenSize, float2(1, 1));
+}
+
+// 世界点 → 图片UV (虚拟相机逆投影 skImageUVToRay 反向; PS worldToImageUV 同式)
+float2 worldToImageUV(float3 P) {
+    float3 d = normalize(P - float3(0.0, camH, 0.0));
+    float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
+    float yaw = atan2(d.x, d.z);
+    float pitch = asin(clamp(d.y, -1.0, 1.0));
+    return float2(0.5 + yaw / max(fovH, 1e-4), horizonV - pitch / max(fovV, 1e-4));
+}

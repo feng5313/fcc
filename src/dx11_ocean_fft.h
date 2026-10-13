@@ -7,20 +7,23 @@
 // ============================================================================
 #pragma once
 
+#include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
+
 struct ID3D11ComputeShader;
 
 namespace dx11oceanfft {
 
-// ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
-// D3DCompile, 编译/报错期间旧 CS 继续跑波场 = 画面与UI不卡) ----
+// #2180 崩溃根修推广: bg 线程只 D3DCompile 产 blob (零设备调用 — 设备
+// Create* 与主线程 Present 并发在 NVIDIA 驱动有崩溃路径), Create 收归
+// 主线程 adoptShaders
 struct ShaderBuild {
-    ID3D11ComputeShader* spectrum = nullptr;
-    ID3D11ComputeShader* modulate = nullptr;
-    ID3D11ComputeShader* butterfly = nullptr;
-    ID3D11ComputeShader* fft = nullptr;
-    ID3D11ComputeShader* transpose = nullptr;
-    ID3D11ComputeShader* unpack = nullptr;
-    ID3D11ComputeShader* evolve = nullptr;
+    ID3DBlob* spectrum = nullptr;
+    ID3DBlob* modulate = nullptr;
+    ID3DBlob* butterfly = nullptr;
+    ID3DBlob* fft = nullptr;
+    ID3DBlob* transpose = nullptr;
+    ID3DBlob* unpack = nullptr;
+    ID3DBlob* evolve = nullptr;
     void release();
 };
 /// 任意线程: 编译 7 个 PASS_* CS 变体 (源码经 getSourceCopy 锁内拷贝);

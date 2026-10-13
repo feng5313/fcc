@@ -1,0 +1,60 @@
+#pragma once
+// ============================================================================
+// dx11_ocean_grid.h — 3D 海洋网格几何 pass (#2180 风主钦定方案B)
+//
+// 真·clipmap 焊接网格 (每 ring 独立栅格, 共享位置顶点重复条目 — VS 同 xz
+// 采同位移 = 水密) + VS 采 FFT 位移图顶点位移 (参考 GodotOceanWaves
+// water.gdshader vertex() 直译) — 波高物理量直接成为几何起伏 (mesh 波浪/
+// 轮廓/视差/自遮挡)。生命周期并入 dx11_ocean 热重载链 (#10138)。
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+#include <cstddef>
+#include <cstdint>
+
+struct ID3D11ShaderResourceView;
+struct ID3D11SamplerState;
+
+namespace dx11oceangrid {
+
+// 网格覆盖半径 (m): ring cell 1/2/4m, 半宽 64/160/320 — shader r22.w 同值
+constexpr float kGridRadius = 320.0f;
+
+// dx11_ocean::frame() 打包注入 (本模块不持有引用, 每帧现取)
+struct DrawCtx {
+    const void* cbData = nullptr;       // CBOcean (r22 就绪), 内部 Map+绑 b0
+    size_t cbSize = 0;
+    ID3D11ShaderResourceView* sceneSrv = nullptr;   // t0
+    ID3D11ShaderResourceView* maskSrv = nullptr;    // t1 (Ripple)
+    ID3D11ShaderResourceView* rippleSrv = nullptr;  // t2
+    ID3D11ShaderResourceView* obstSrv = nullptr;    // t3
+    ID3D11ShaderResourceView* histSrv = nullptr;    // t4
+    ID3D11ShaderResourceView* partSrv = nullptr;    // t5
+    ID3D11ShaderResourceView* worleySrv = nullptr;  // t6
+    ID3D11ShaderResourceView* dispSrv = nullptr;    // t7 (+VS 采样)
+    ID3D11ShaderResourceView* normSrv = nullptr;    // t8
+    ID3D11ShaderResourceView* skyMaskSrv = nullptr; // t9
+    ID3D11SamplerState* sampClamp = nullptr;        // s0/s1 (CLAMP, 同 dx11_ocean)
+    ID3D11SamplerState* sampWrap = nullptr;         // PS s2 WRAP+LINEAR (泡沫/fbm场)
+    int w = 0, h = 0;
+    bool wireframe = false;  // #2180 风主令: 实体pass后追加青色mesh线框叠加pass
+};
+
+/// 后台线程 (dx11_ocean compileShadersBg 调用): 编译 vs_ocean_grid/
+/// ps_ocean_grid + 建输入布局, 产物暂存待 adoptGrid。返回成败。
+bool compileGridBg();
+
+/// 主线程 (dx11_ocean adoptShaders 调用): 换装后台产物 + 懒建设备资源。
+void adoptGrid();
+
+/// ready = shader/IL/VB/IB/state 全就绪 (否则 draw 早退)
+bool ready();
+
+/// 帧末绘制到当前 RT (调用方已绑 rtv+viewport)。
+void draw(const DrawCtx& ctx);
+
+void shutdown();
+
+} // namespace dx11oceangrid
+
+#endif

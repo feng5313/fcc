@@ -100,7 +100,8 @@ bool Params::operator==(const Params& o) const {
            cloudEvolve == o.cloudEvolve &&
            waveHeight == o.waveHeight && waveLength == o.waveLength &&
            waveChoppy == o.waveChoppy && waveDetail == o.waveDetail &&
-           waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
+            waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
+            oceanWireframe == o.oceanWireframe &&
            waterShallowR == o.waterShallowR && waterShallowG == o.waterShallowG &&
            waterShallowB == o.waterShallowB && waterDeepR == o.waterDeepR &&
            waterDeepG == o.waterDeepG && waterDeepB == o.waterDeepB &&
@@ -153,6 +154,7 @@ std::string paramsToJsonString(const Params& p) {
     j["waveDetail"] = p.waveDetail;
     j["waveSpeed"] = p.waveSpeed;
     j["camHeight"] = p.camHeight;
+    j["oceanWireframe"] = p.oceanWireframe;
     j["waterShallowR"] = p.waterShallowR;
     j["waterShallowG"] = p.waterShallowG;
     j["waterShallowB"] = p.waterShallowB;
@@ -221,6 +223,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.waveDetail = getF("waveDetail", out.waveDetail);
         out.waveSpeed = getF("waveSpeed", out.waveSpeed);
         out.camHeight = getF("camHeight", out.camHeight);
+        out.oceanWireframe = getB("oceanWireframe", out.oceanWireframe);
         out.waterShallowR = getF("waterShallowR", out.waterShallowR);
         out.waterShallowG = getF("waterShallowG", out.waterShallowG);
         out.waterShallowB = getF("waterShallowB", out.waterShallowB);
@@ -929,6 +932,10 @@ void registerEnv() {
                      [] { return params().oceanEnabled; },
                      [](bool v) { params().oceanEnabled = v; },
                      "3D海洋水面总开关(需水面线框)");
+    env.registerBool("weather.oceanWireframe",
+                     [] { return params().oceanWireframe; },
+                     [](bool v) { params().oceanWireframe = v; },
+                     "海洋mesh线框叠加显示(#2180 网格几何调试)");
     env.registerFloat("weather.timeOfDay",
                       [] { return params().timeOfDay; },
                       [](double v) { params().timeOfDay = (float)v; },

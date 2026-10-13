@@ -9,19 +9,17 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+#include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
+
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
 
 namespace dx11ocean {
 
-/// 仅预编译 HLSL → 磁盘 shader cache (无需 D3D 设备)。返回成功数 (2)。
-int precompileShaders();
-
-// ---- 资源热重载: 后台编译 + 主线程换装 (主线程帧路径永不做 D3DCompile,
-// 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
+// #2180 崩溃根修推广: bg 线程只产 blob (零设备调用), Create 收归主线程
 struct ShaderBuild {
-    ID3D11VertexShader* vs = nullptr;
-    ID3D11PixelShader* ps = nullptr;
+    ID3DBlob* vs = nullptr;
+    ID3DBlob* ps = nullptr;
     void release();   // 释放全部对象并归零
 };
 /// 任意线程: 编译 vs_full/ps_ocean (源码经 getSourceCopy 锁内拷贝);
@@ -34,6 +32,8 @@ bool tryBeginBgCompile();
 void endBgCompile();
 /// 首编后台派发 (无可用 shader 时; triedGen 失败闸防每帧重派风暴)。
 void kickBgCompile();
+/// 安装期(--gen-shader-cache)预编译 ocean shader。仅 D3DCompile+磁盘缓存。
+int precompileShaders();
 
 /// 首帧 Present 前预热
 void warmUpForFirstFrame();
