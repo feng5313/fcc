@@ -116,7 +116,9 @@ if(EXISTS "${LUAJIT_LIB}")
         LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
 
     # Copy Lua scripts to lua/ directory
-    file(GLOB LUA_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/lua/*.lua")
+    # #2194: CONFIGURE_DEPENDS(同CMakeLists#1771) — 此GLOB结果生成POST_BUILD复制
+    # 规则, 无此项时新增/删除lua脚本要等全新configure才生效(复制清单冻结).
+    file(GLOB LUA_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lua/*.lua")
     if(LUA_SCRIPTS)
         add_custom_command(TARGET fcc_lua_plugin POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/lua")

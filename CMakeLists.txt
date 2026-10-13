@@ -1012,7 +1012,9 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     # 1. Collect all files into staging directory (= 已安装布局)
     # shaders/i18n/sounds/textures/fcc.jpg/.fcc_cache 打成 fpk/res.fpk,
     # 不再散落复制. GLOB 仅作 DEPENDS 增量触发.
-    file(GLOB_RECURSE FCC_INSTALLER_RES_FILES
+    # #2194: CONFIGURE_DEPENDS (同#1771) — 无此项时GLOB冻结在旧configure结果,
+    # res文件删除(ps_fxaa.hlsl)后仍写进DEPENDS → MSBuild报MSB8064且增量判定失效.
+    file(GLOB_RECURSE FCC_INSTALLER_RES_FILES CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/res/*")
     set(FCC_INSTALLER_RES_DEPS "")
     foreach(_rf IN LISTS FCC_INSTALLER_RES_FILES)
