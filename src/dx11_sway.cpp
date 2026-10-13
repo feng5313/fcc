@@ -1051,6 +1051,7 @@ void adoptShaders(ShaderBuild& b) {
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;   // 零初始化MaxLOD=0会钳死SampleLevel的mip (#2192)
         g_dx11.device->CreateSamplerState(&sd, &s_samp);
     }
 
@@ -1058,6 +1059,7 @@ void adoptShaders(ShaderBuild& b) {
         D3D11_SAMPLER_DESC sdMask = {};
         sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sdMask.MaxLOD = D3D11_FLOAT32_MAX;   // #2192: MaxLOD=0钳死mask mip采样
         g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
     }
 

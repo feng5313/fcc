@@ -310,12 +310,15 @@ void adoptShaders(ShaderBuild& b) {
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;   // 零初始化MaxLOD=0会钳死SampleLevel的mip (#2192)
         g_dx11.device->CreateSamplerState(&sd, &s_samp);
     }
     if (!s_sampMask) {
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;   // #2192: 旧MaxLOD=0把skMaskBlur的mip级
+                                         // 全钳回mip0=水面线框边缘融合无效果根因
         g_dx11.device->CreateSamplerState(&sd, &s_sampMask);
     }
     if (!s_rs) {
