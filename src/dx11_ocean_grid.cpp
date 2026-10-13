@@ -107,6 +107,12 @@ void buildMesh() {
                 if (hIn > 0.0f && x0 >= -hIn && z0 >= -hIn &&
                     x0 + rd.cell <= hIn && z0 + rd.cell <= hIn)
                     continue;   // 洞内 quad 已由更密内环覆盖
+                // #10178 相机身后 quad 剔除: 网格方形以相机原点为中心,
+                // z<0 半区在虚拟眼背后 — tan(yaw≈±90°) 爆炸值使身后三角形
+                // 跨 NDC±∞ 被 GPU 裁剪成横贯屏幕的水平长线 (CPU 诊断实锤
+                // z=-2..-4m 顶点投影到 sx≈26000/顶点 sy 高度集中堆叠)。
+                if (z0 + rd.cell <= 0.5f)
+                    continue;
                 uint32_t a = base + (uint32_t)(j * (n + 1) + i);
                 uint32_t b = a + 1;
                 uint32_t c = a + (uint32_t)(n + 1);

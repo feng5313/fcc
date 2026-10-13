@@ -45,6 +45,17 @@ VS_OUT main(VS_IN i) {
     float df = min(exp(-(dc - 150.0) * 0.007), 1.0);   // 参考 vertex() 衰减式
     float3 P = float3(xz.x, 0.0, xz.y) + disp * df;
 
+    // #10178 相机平面防御剔除: 身后顶点 (P.z<=0.5) tan(yaw≈±90°) 爆炸值,
+    // 与前方顶点构成的三角形跨 NDC±∞ 被裁剪成横贯屏幕水平长线。
+    // 索引侧已剔除身后 quad (buildMesh), 此处防御跨界残余/位移拉回的顶点。
+    if (P.z < 0.5) {
+        o.pos = float4(-4.0, -4.0, 0.5, 1.0);   // 屏外固定点 (iuv=2 亦出界)
+        o.iuv = float2(2.0, 2.0);
+        o.scrUV = float2(2.0, 2.0);
+        o.wp = P;
+        return o;
+    }
+
     // ── #10178 GPU侧取证 (r20.w, env FCC_GRID_DEBUG): 旁路取证分支。
     // ⚠️ 标志用 r20.w (保留位=0) — 首版误用 r22.w=gridRadius(320)>0.5
     // 恒真, 正常渲染被取证分支永久劫持 (18:16-18:22 验证图全废)。
