@@ -359,7 +359,7 @@ nlohmann::json buildHelpJson() {
         json::array({"play", "pos", "listener", "stop", "stop_all", "volume",
                      "master", "status"}));
     dom("shader",
-        "GLSL运行时注入+热重载(args={hook, code}, code空=清除; 源标记行"
+        "shader运行时注入+热重载(args={hook, code}, code空=清除; 源标记行"
         "替换, ≤500ms经热重载组重建生效)",
         {"set_inject", "info"});
     dom("fs", "全屏粒子(FS)层: 发射器清单/截图(png_b64或写文件)/atlas导出",

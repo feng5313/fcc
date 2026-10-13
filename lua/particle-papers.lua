@@ -327,9 +327,8 @@ local srcInfo = debug.getinfo(1, "S").source
 local THIS_PATH = (srcInfo:sub(1, 1) == "@") and srcInfo:sub(2) or srcInfo
 
 -- 注入语言域 = 宿主shader语言(注入体与宿主在同一次编译里拼接):
---   Windows构建=DX11 → HLSL (res/shaders/hlsl/particle/inject/*.hlsl,
---     docs/dx11-glsl2hlsl-spec.md §1; Windows版全面去OpenGL);
---   其余平台=GL → GLSL (res/shaders/glsl/particle/inject/*.glsl, 原样)。
+--   注入片段=HLSL (res/shaders/hlsl/particle/inject/*.hlsl,
+--     docs/dx11-glsl2hlsl-spec.md §1; #10086 GL链清除, DX11唯一)。
 -- 探测: LuaJIT jit.os(宿主luaL_openlibs加载jit库); package.config目录
 -- 分隔符兜底(Windows='\\')。引擎loadInjectSnippets(owner="papers")预注册
 -- 读同域文件 → 幂等零churn。两域文件在仓库并存, 禁止按"文件存在"跨域

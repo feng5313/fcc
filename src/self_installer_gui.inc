@@ -566,7 +566,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         // 安装版首次运行即最新shader
         fs::remove_all(dir / ".cache" / "shader_cache", ec);
         // 编译错误必须暴露: stderr落盘gen_install.txt +
-        // 退出码3(GLSL编译错误, fcc端errorCount计数) → 报错终止安装。
+        // 退出码3(shader编译错误, fcc端errorCount计数) → 报错终止安装。
         std::wstring genLog = dirW + L"\\.cache\\shader_cache\\gen_install.txt";
         // runFccExeLogged 的 CreateFileW 不会建父目录 — 上方 remove_all 已
         // 删整个 shader_cache, 不重建则句柄创建失败=输出无重定向(容错继续
@@ -601,7 +601,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             std::lock_guard<std::mutex> lk(st.mtx);
             // 相对名gen_install.txt用户在任意工作目录下无法定位,
             // 直接给出绝对路径
-            st.error = _("错误: shader 预编译失败(GLSL 语法错误), 安装中止 — 详见: ") +
+            st.error = _("错误: shader 预编译失败(HLSL 语法错误), 安装中止 — 详见: ") +
                        fcc::pathToUtf8(fs::path(dir) / ".cache" / "shader_cache" /
                                        "gen_install.txt") +
                        ":\n" + summary;

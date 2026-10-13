@@ -109,17 +109,9 @@ else()
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O2")
 endif()
 
-# DX11后端选项 — 须先于glfw/imgui等后端相关分支定义(F#2173:
-# DX11构建(GLFW整体移除)不引入glfw子目录/头文件/链接)
-option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
-
-# GLFW — 仅非DX11构建引入(DX11构建零GLFW依赖)
-if(NOT (FCC_USE_DX11 AND WIN32))
-    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    add_subdirectory(3rd/glfw)
-endif()
+# DX11唯一后端(#10086 GL链清除) — FCC_USE_DX11宏恒定义(共享代码#ifdef
+# 消费); 旧GL构建分支/GLFW依赖已随GL源文件一并移除
+set(FCC_USE_DX11 ON)
 
 # ---- nlohmann/json (header-only, via submodule) ----
 set(JSON_BuildTests OFF CACHE INTERNAL "")
@@ -447,39 +439,22 @@ else()
     message(WARNING "3rd/opus 不存在 — WebM 音轨编码降级(运行 build.bat 自动克隆 libopus)")
 endif()
 
-# ---- 渲染后端选择 ----
+# ---- 渲染后端(DX11唯一, #10086 GL链清除) ----
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rd/imgui)
-if(FCC_USE_DX11 AND WIN32)
-    set(IMGUI_BACKEND_SOURCES
-        ${IMGUI_DIR}/imgui.cpp
-        ${IMGUI_DIR}/imgui_draw.cpp
-        ${IMGUI_DIR}/imgui_tables.cpp
-        ${IMGUI_DIR}/imgui_widgets.cpp
-        # F#2173: DX11构建零OpenGL — 仅dx11+win32后端
-        ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
-        ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
-    )
-    set(IMGUI_BACKEND_INCLUDES
-        ${IMGUI_DIR}
-        ${IMGUI_DIR}/backends
-    )
-    message(STATUS "ImGui 后端: DX11 + Win32")
-else()
-    set(IMGUI_BACKEND_SOURCES
-        ${IMGUI_DIR}/imgui.cpp
-        ${IMGUI_DIR}/imgui_draw.cpp
-        ${IMGUI_DIR}/imgui_tables.cpp
-        ${IMGUI_DIR}/imgui_widgets.cpp
-        ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
-        ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
-    )
-    set(IMGUI_BACKEND_INCLUDES
-        ${IMGUI_DIR}
-        ${IMGUI_DIR}/backends
-        ${CMAKE_CURRENT_SOURCE_DIR}/3rd/glfw/include
-    )
-    message(STATUS "ImGui 后端: GLFW + OpenGL3")
-endif()
+set(IMGUI_BACKEND_SOURCES
+    ${IMGUI_DIR}/imgui.cpp
+    ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp
+    # F#2173: DX11构建零OpenGL — 仅dx11+win32后端
+    ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
+)
+set(IMGUI_BACKEND_INCLUDES
+    ${IMGUI_DIR}
+    ${IMGUI_DIR}/backends
+)
+message(STATUS "ImGui 后端: DX11 + Win32")
 add_library(imgui STATIC ${IMGUI_BACKEND_SOURCES})
 target_include_directories(imgui PUBLIC ${IMGUI_BACKEND_INCLUDES})
 if(MSVC)
@@ -654,19 +629,12 @@ if(WIN32)
     endif()
 endif()
 
-# ---- fcc 源文件 ----
-if(FCC_USE_DX11 AND WIN32)
-    set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
-    set(FCC_COMPILE_DEFS FCC_USE_DX11)
-    # #2163: gpu_scene DX11化 — 纯D3D11实现(专用设备worker线程), GL版gpu_scene.cpp保留
-    set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
-    message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
-else()
-    set(FCC_RENDER_BACKEND_SRC src/render_backend_opengl.cpp src/gl_helpers.cpp)
-    set(FCC_COMPILE_DEFS "")
-    set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene.cpp)
-    message(STATUS "fcc 渲染后端: OpenGL + UpdateLayeredWindow")
-endif()
+# ---- fcc 源文件(DX11唯一后端, #10086 GL链清除) ----
+set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
+set(FCC_COMPILE_DEFS FCC_USE_DX11)
+# #2163: gpu_scene DX11化 — 纯D3D11实现(专用设备worker线程)
+set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
+message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
 
 add_executable(fcc WIN32
     src/cpu_affinity.cpp
@@ -835,7 +803,6 @@ add_custom_target(fcc_map_hash ALL
 # custom_target — MSBuild 命令行构建中 PostBuildEvent/POST_BUILD 每次必跑
 # (即使零变更也会重跑 cache 生成); stamp 形式可被增量判定,
 # fcc.exe 与 shaders 均未变时整步跳过。fcc 变更(重链接)后仍自动刷新。
-if(FCC_USE_DX11 AND WIN32)
     # #1771: CONFIGURE_DEPENDS — 新增/删除 shader 文件时构建期自动重跑
     # configure 重展开 GLOB。R20 新增 cs_defrag.glsl 后因无此项, GLOB 清单
     # 冻结在旧 configure 结果 → installer staging 逐文件复制漏掉新文件 →
@@ -870,20 +837,15 @@ if(FCC_USE_DX11 AND WIN32)
     # 闭包; 安装后运行期按需生成 cache, 无需此步。
     add_custom_target(fcc_runtime_cache ALL
         DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fcc_runtime_cache.stamp")
-endif()
 
 # backward.cpp: MinGW 用，MSVC 用自己的 SEH 处理
 if(NOT MSVC)
     target_sources(fcc PRIVATE src/backward.cpp)
 endif()
 
-if(FCC_USE_DX11 AND WIN32)
-    # F#2173: gl_shader_cache(GL程序缓存)与particle_dx_interop(WGL_NV_DX
-    # interop)已随GL链移除; gl_helpers.cpp保留(DX空壳实现, 多文件include)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
-else()
-    target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
-endif()
+# ---- fcc 主源(渲染/主循环/设备, DX11唯一 #10086) ----
+# gl_helpers.cpp: DX空壳实现(多文件include, F#2173)
+target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
 
 # ---- 粒子系统 + 程序化贴图系统 ----
 target_sources(fcc PRIVATE
@@ -906,16 +868,11 @@ target_sources(fcc PRIVATE
     src/sfx_file.cpp  # #2077: 通用文件音频播放(WAV/OGG/MID→XAudio2+midiOut, audio域)
     src/plugins/midi_parser.cpp  # #9602: SMF解析(sfx_file MIDI播放; 与mpv插件各编译一份)
 )
-# 粒子系统后端: DX11分支用D域计算管线实现, GL分支保留参考实现
-# (GL路径零破坏, docs/dx11-glsl2hlsl-spec.md §5)
-if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE
-        src/particle/particle_system_dx11.cpp
-        src/particle/particle_system_dx11_render.cpp  # E(#2171): render/雨/水波/FXAA/诊断
-    )
-else()
-    target_sources(fcc PRIVATE src/particle/particle_system_opengl.cpp)
-endif()
+# 粒子系统后端: DX11计算管线实现(#10086 GL参考实现已随GL链移除)
+target_sources(fcc PRIVATE
+    src/particle/particle_system_dx11.cpp
+    src/particle/particle_system_dx11_render.cpp  # E(#2171): render/雨/水波/FXAA/诊断
+)
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 
 if(WIN32)
@@ -935,11 +892,6 @@ target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
-# GLFW头文件/链接 — 仅非DX11构建(GL构建的glfw后端/imgui_impl_glfw/
-# 隐藏GL上下文消费); DX11构建零GLFW(F#2173)
-if(NOT (FCC_USE_DX11 AND WIN32))
-    target_include_directories(fcc PRIVATE 3rd/glfw/include)
-endif()
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 # Clipper2: 多边形布尔运算 (#1702 线框合并/去重)
 target_link_libraries(fcc PRIVATE clipper2)
@@ -958,11 +910,6 @@ target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv
 # (avif_static = avif+aom 静态合并库, ~9MB; 主体断链, 仅插件链接)
 # libwebm: WebM(Matroska) 容器 muxer/demuxer — #1624: 仅webm插件链接(主体不链)
 # libopus: WebM A_OPUS 音轨编码 (#1567) — #1624: 仅webm插件链接
-# GLFW链接 — 仅非DX11构建(DX11无隐藏GL上下文, F#2173)
-if(NOT (FCC_USE_DX11 AND WIN32))
-    target_link_libraries(fcc PRIVATE glfw)
-endif()
-
 if(FCC_COMPILE_DEFS)
     target_compile_definitions(fcc PRIVATE ${FCC_COMPILE_DEFS})
 endif()
@@ -978,27 +925,20 @@ if(WIN32)
         target_link_options(fcc PRIVATE -mwindows)
     endif()
 
-    if(FCC_USE_DX11)
-        target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32 oleaut32 shlwapi shell32)
-        message(STATUS "链接: d3d11 dxgi dcomp")
+    target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32 oleaut32 shlwapi shell32)
+    message(STATUS "链接: d3d11 dxgi dcomp")
 
-        # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
-        # comdlg32.dll: 仅GetSaveFileNameW(用户保存图片时)
-        # psapi.dll 被 backward.hpp 和 texture_cache.cpp 直接使用,
-        #   且代码中有 #pragma comment(lib,"psapi.lib") 强制直接链接,
-        #   无法延迟加载,故直接链接。
-        if(MSVC)
-            target_link_options(fcc PRIVATE
-                "/DELAYLOAD:comdlg32.dll"
-            )
-            target_link_libraries(fcc PRIVATE delayimp)
-            message(STATUS "DELAYLOAD: comdlg32.dll")
-        endif()
-    else()
-        find_package(OpenGL REQUIRED)
-        if(OPENGL_FOUND)
-            target_link_libraries(fcc PRIVATE ${OPENGL_gl_LIBRARY})
-        endif()
+    # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
+    # comdlg32.dll: 仅GetSaveFileNameW(用户保存图片时)
+    # psapi.dll 被 backward.hpp 和 texture_cache.cpp 直接使用,
+    #   且代码中有 #pragma comment(lib,"psapi.lib") 强制直接链接,
+    #   无法延迟加载,故直接链接。
+    if(MSVC)
+        target_link_options(fcc PRIVATE
+            "/DELAYLOAD:comdlg32.dll"
+        )
+        target_link_libraries(fcc PRIVATE delayimp)
+        message(STATUS "DELAYLOAD: comdlg32.dll")
     endif()
 endif()
 

@@ -87,15 +87,10 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
-// 粒子域前缀(res/shaders 下, P#2159/F#2173域切换: Windows DX11构建=hlsl,
-// 其余平台=glsl) — LKG快照过滤/注入snippet目录的单一事实源。
-#ifdef FCC_USE_DX11
+// 粒子域前缀(res/shaders 下; #10086 GL链清除后DX11唯一) — LKG快照过滤/
+// 注入snippet目录的单一事实源。
 static const char kParticleDirPrefix[] = "hlsl/particle/";
 static const char kInjectExt[] = ".hlsl";      // 注入snippet文件扩展
-#else
-static const char kParticleDirPrefix[] = "glsl/particle/";
-static const char kInjectExt[] = ".glsl";
-#endif
 // last-good 快照服役开关 (g_mutex 保护) — true 期间 GL粒子域源码
 // 加载后用快照内容覆盖(见 reloadEntryLocked)。
 bool g_serveLastGood = false;
@@ -1323,11 +1318,7 @@ int loadInjectSnippets() {
     // 收集 (stem, 内容) — 文件名(去扩展名)=hook名, 内容原样字节
     struct Snip { std::string hook, code; };
     std::vector<Snip> snips;
-#ifdef FCC_USE_DX11
     const wchar_t* kExtW = L".hlsl";
-#else
-    const wchar_t* kExtW = L".glsl";
-#endif
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dirW + L"\\*" + kExtW).c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
