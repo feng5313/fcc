@@ -41,11 +41,19 @@ bool s_meshReady = false;
 //   FCC_GRID_NO_PS=1  PS 绑 null (顶点照跑, 隔离像素侧)
 //   FCC_GRID_NO_DS=1  不绑 DSV/不清深度 (隔离 D24S8 深度)
 //   FCC_GRID_NO_VSRES=1 VS 不绑 t7/s1 (隔离 VS 纹理采样)
+//   FCC_GRID_DEBUG=1 GPU侧VS取证 (#10178): r22.w=1 → VS 正交投影
+//   直出位移后网格 (x→NDC.x, z→NDC.y), PS 按波浪高度 P.y 上色 — 角度
+//   投影链被旁路, VS 计算后的真实顶点分布/位移场直接成像可像素反解
+//   FCC_GRID_DEBUG=2 二段取证: r22.w=2 → VS 直出角度投影链终点 scrUV
+//   (NDC=scrUV*2-1) — 顶点/位移已证正常, 本模式分离"投影函数"与
+//   "光栅化/深度/裁剪"哪一环出错
 bool envFlag(const char* k) { const char* e = getenv(k); return e && *e && *e != '0'; }
 const bool s_noDraw  = envFlag("FCC_GRID_NODRAW");
 const bool s_noPs    = envFlag("FCC_GRID_NO_PS");
 const bool s_noDepth = envFlag("FCC_GRID_NO_DS");
 const bool s_noVsRes = envFlag("FCC_GRID_NO_VSRES");
+const float s_debugProj = getenv("FCC_GRID_DEBUG") ?
+                          (float)atof(getenv("FCC_GRID_DEBUG")) : 0.0f;
 
 // 正式槽 (主线程 Create/换装) + 后台编译 blob 暂存 (#2180 根修: bg 线程
 // 纯 D3DCompile 零设备调用 — 设备 Create* 与主线程 Present 并发有
@@ -384,11 +392,20 @@ void draw(const DrawCtx& ctx) {
     g_dx11.context->OMSetBlendState(s_bsAlpha, nullptr, 0xffffffff);
 
     // cbuffer: 调用方 CBOcean 数据 Map 进本 pass 独立 CB, VS/PS b0 同绑
+    // FCC_GRID_DEBUG: r20.w=1 正交取证 / =2 scrUV 取证
+    // (r20.w 保留位恒 0; 勿用 r22.w — 那是 gridRadius=320 恒>0.5 会劫持)
+    float cbLocal[92];
+    const void* cbSrc = ctx.cbData;
+    if (s_debugProj > 0.5f && ctx.cbSize == sizeof(cbLocal)) {
+        memcpy(cbLocal, ctx.cbData, sizeof(cbLocal));
+        cbLocal[20 * 4 + 3] = s_debugProj;   // r20.w = debugProj (1 or 2)
+        cbSrc = cbLocal;
+    }
     D3D11_MAPPED_SUBRESOURCE mapped;
     bool cbOk = SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD,
                                               0, &mapped));
     if (cbOk) {
-        memcpy(mapped.pData, ctx.cbData, ctx.cbSize);
+        memcpy(mapped.pData, cbSrc, ctx.cbSize);
         g_dx11.context->Unmap(s_cb, 0);
     }
 
@@ -434,7 +451,7 @@ void draw(const DrawCtx& ctx) {
         // 只画三角边; 深度只读 (实体pass深度上遮挡测试, 不污染)
         if (ctx.wireframe && !s_noDepth) {
             float wireCb[92];   // 368B = 23×float4 (CBOcean 布局)
-            memcpy(wireCb, ctx.cbData, ctx.cbSize);
+            memcpy(wireCb, cbSrc, ctx.cbSize);
             wireCb[18 * 4 + 3] = 1.0f;   // r18.w = wireOn
             static bool s_wireLogged = false;
             if (!s_wireLogged) {

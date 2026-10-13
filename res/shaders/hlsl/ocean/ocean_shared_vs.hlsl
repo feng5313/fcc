@@ -59,11 +59,21 @@ float2 imageUVToScreenUV(float2 iuv) {
     return sp / max(screenSize, float2(1, 1));
 }
 
-// 世界点 → 图片UV (虚拟相机逆投影 skImageUVToRay 反向; PS worldToImageUV 同式)
+// 世界点 → 图片UV (#10178 根修: 真针孔透视)
+// 原角度线性模型 (u=0.5+yaw/fovH) 把波浪 pitch 等值面压成水平线堆 —
+// 近场波峰/波谷顶点 (不同 z 同 pitch) 投影到同一水平线, 三角形退化成
+// 横条 = 线框大量长直横线 (GPU 取证 mode2 实锤, 位移场/顶点已证零错乱)。
+// 真透视: 成像面 x=f·tan(yaw) → u=0.5+tan(yaw)/(2·tan(fovH/2)), v 同构。
+// u∈[0,1] ⇔ yaw∈[-fovH/2,fovH/2] 视场不变; 本函数仅供网格 VS — 全屏版
+// skImageUVToRay 保持角度模型 (260~320m 过渡带两模型轻微错位可接受)。
 float2 worldToImageUV(float3 P) {
-    float3 d = normalize(P - float3(0.0, camH, 0.0));
-    float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
+    float3 d = P - float3(0.0, camH, 0.0);
+    float tY = tan(fovV * 0.5);
+    float fovH = 2.0 * atan(tY * max(aspect, 1e-4));
+    float tX = tan(fovH * 0.5);
+    float len = max(length(d), 1e-6);
     float yaw = atan2(d.x, d.z);
-    float pitch = asin(clamp(d.y, -1.0, 1.0));
-    return float2(0.5 + yaw / max(fovH, 1e-4), horizonV - pitch / max(fovV, 1e-4));
+    float pitch = asin(clamp(d.y / len, -1.0, 1.0));
+    return float2(0.5 + tan(yaw) / (2.0 * tX),
+                  horizonV - tan(pitch) / (2.0 * tY));
 }

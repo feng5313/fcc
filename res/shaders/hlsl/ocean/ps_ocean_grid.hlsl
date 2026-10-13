@@ -24,11 +24,21 @@ float4 main(PS_IN i) : SV_Target {
     float m = maskTex.Sample(sampMask, i.iuv).r;
     if (m < 0.015) discard;   // 线框外: 底图直接透出 (深度不写)
 
-    // #2180 线框 pass (CPU 端以 r18.w=1 重复提交): 青色网格线 + 远距淡出
+    // #10178 GPU取证 (r20.w=1): 波浪高度 P.y 上色 — 红=波峰(+2m) 蓝=波谷
+    // (-2m) 绿≈静水; h=(R-B)*2 可从像素直接反解 (线框模式同色画三角边)
+    // ⚠️ 标志在 r20.w (保留位), 勿用 r22.w (=gridRadius 320 恒真劫持)
+    if (r20.w > 0.5) {
+        float h = clamp(i.wp.y, -2.0, 2.0);
+        return float4(max(h, 0.0) * 0.5, 0.15, max(-h, 0.0) * 0.5, 1.0);
+    }
+
+    // #2180 线框 pass (CPU 端以 r18.w=1 重复提交): 青色网格线 + 近场淡出
     // (wireframe 光栅化只画三角边; 深度测试读实体pass写入, 波谷线被波峰遮挡)
+    // fade 30~90m (#10178): 中远场掠射角下 x 格线被透视压缩成断续横线堆
+    // (物理正确但视觉杂乱) — 线框只保留近场大三角区 (效果最佳视野)
     if (r18.w > 0.5) {
         float t = length(i.wp - float3(0.0, camH, 0.0));
-        float fade = 1.0 - smoothstep(60.0, 250.0, t);
+        float fade = 1.0 - smoothstep(30.0, 90.0, t);
         if (fade <= 0.004) discard;
         return float4(0.10, 1.00, 0.90, 0.42 * fade);
     }
