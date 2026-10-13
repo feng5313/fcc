@@ -56,14 +56,14 @@ VS_OUT main(VS_IN i) {
         return o;
     }
 
-    // ── #10178 GPU侧取证 (r20.w, env FCC_GRID_DEBUG): 旁路取证分支。
-    // ⚠️ 标志用 r20.w (保留位=0) — 首版误用 r22.w=gridRadius(320)>0.5
-    // 恒真, 正常渲染被取证分支永久劫持 (18:16-18:22 验证图全废)。
+    // ── #10178 GPU侧取证 (r21.y=ohPad[0]真保留位, env FCC_GRID_DEBUG):
+    // ⚠️ 标志勿用 r22.w(=gridRadius 320) 或 r20.w(=morphPhase 云演化相位
+    // 随时间>0.5) — 两者恒/频>0.5 会劫持正常渲染, 均已踩坑实锤。
     // mode1: 正交直出 VS 计算后顶点 (x→NDC.x, z→NDC.y), P.y 由 PS 上色 —
     //   网格结构/位移场成像 (已验证: 零错乱, |Δh|中位0.05m)。
-    // mode2: 直出角度投影链终点 scrUV (NDC=scrUV*2-1, y翻转) — 实锤
-    //   角度线性模型把波浪 pitch 等值面压成横线堆 → tan 透视根修依据。
-    if (r20.w > 1.5) {
+    // mode2: 直出角度投影链终点 scrUV — 实锤角度线性模型压扁+身后顶点
+    //   tan 爆炸 → tan 透视+身后剔除根修依据。
+    if (r21.y > 1.5) {
         float2 su = imageUVToScreenUV(worldToImageUV(P));
         o.pos = float4(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0, 0.3, 1.0);
         o.iuv = float2(0.5, 0.5);
@@ -71,9 +71,9 @@ VS_OUT main(VS_IN i) {
         o.wp = P;
         return o;
     }
-    if (r20.w > 0.5) {
+    if (r21.y > 0.5) {
         o.pos = float4(P.x / 320.0, P.z / 320.0, 0.3, 1.0);
-        o.iuv = float2(0.5, 0.5);    // mask 中心 (免 discard, 全水面mask下必在水域)
+        o.iuv = float2(0.5, 0.5);
         o.scrUV = float2(0.5, 0.5);
         o.wp = P;
         return o;

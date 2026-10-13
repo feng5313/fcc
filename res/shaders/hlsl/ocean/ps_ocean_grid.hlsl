@@ -24,10 +24,9 @@ float4 main(PS_IN i) : SV_Target {
     float m = maskTex.Sample(sampMask, i.iuv).r;
     if (m < 0.015) discard;   // 线框外: 底图直接透出 (深度不写)
 
-    // #10178 GPU取证 (r20.w=1): 波浪高度 P.y 上色 — 红=波峰(+2m) 蓝=波谷
-    // (-2m) 绿≈静水; h=(R-B)*2 可从像素直接反解 (线框模式同色画三角边)
-    // ⚠️ 标志在 r20.w (保留位), 勿用 r22.w (=gridRadius 320 恒真劫持)
-    if (r20.w > 0.5) {
+    // #10178 GPU取证 (r21.y=ohPad保留位): 波浪高度 P.y 上色 — 红=波峰 蓝=波谷
+    // ⚠️ 勿用 r22.w(gridRadius)/r20.w(morphPhase) — 运行期>0.5 劫持正常渲染
+    if (r21.y > 0.5) {
         float h = clamp(i.wp.y, -2.0, 2.0);
         return float4(max(h, 0.0) * 0.5, 0.15, max(-h, 0.0) * 0.5, 1.0);
     }
