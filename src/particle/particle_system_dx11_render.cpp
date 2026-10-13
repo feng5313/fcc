@@ -279,7 +279,7 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     SAFE_RELEASE(cbRippleRender); SAFE_RELEASE(cbFxaa);
     // 固定功能状态对象
     SAFE_RELEASE(rsCullNone);
-    SAFE_RELEASE(bsOverPremult); SAFE_RELEASE(bsAdditive); SAFE_RELEASE(bsNone);
+    SAFE_RELEASE(bsOverPremult); SAFE_RELEASE(bsAdditive); SAFE_RELEASE(bsGlowAdd); SAFE_RELEASE(bsNone);
     SAFE_RELEASE(dsTestLequalNoWrite); SAFE_RELEASE(dsTestLequalWrite);
     SAFE_RELEASE(dsTestOffNoWrite); SAFE_RELEASE(dsTestOffWrite);
     // FXAA
@@ -374,6 +374,17 @@ void ParticleSystem::ensureRenderStateDX() {
             ba.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;
         }
         g_dx11.device->CreateBlendState(&ba, &gpu_->bsAdditive);
+        // 光晕glow加色: RGB=(SRC_ALPHA,ONE)只加亮, alpha=(ZERO,ONE)不回写 —
+        // 粒子RT合成(ONE,INV_SRC_ALPHA)按RT alpha遮背景, halo若抬alpha
+        // 则(1-a)遮蔽背景=暗块(#10188); alpha零回写=光晕纯加光永不压暗
+        D3D11_BLEND_DESC bg2 = bd;
+        for (int i = 0; i < 2; i++) {
+            bg2.RenderTarget[i].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+            bg2.RenderTarget[i].DestBlend = D3D11_BLEND_ONE;
+            bg2.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_ZERO;
+            bg2.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;
+        }
+        g_dx11.device->CreateBlendState(&bg2, &gpu_->bsGlowAdd);
         // glDisable(GL_BLEND)
         D3D11_BLEND_DESC bn = {};
         bn.IndependentBlendEnable = FALSE;
@@ -400,7 +411,7 @@ void ParticleSystem::ensureRenderStateDX() {
     if (!gpu_->cbBbVS || !gpu_->cbBbFS || !gpu_->cbMeshVS || !gpu_->cbMeshFS ||
         !gpu_->cbRain || !gpu_->cbRippleDrop || !gpu_->cbRippleUpdate ||
         !gpu_->cbRippleRender || !gpu_->cbFxaa || !gpu_->rsCullNone ||
-        !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsNone ||
+        !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsGlowAdd || !gpu_->bsNone ||
         !gpu_->dsTestLequalNoWrite || !gpu_->dsTestLequalWrite ||
         !gpu_->dsTestOffNoWrite || !gpu_->dsTestOffWrite) {
         dbgPrint("[particles] render state: 创建失败(cb/状态对象不完整)\n");
@@ -1414,9 +1425,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
 
-                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (over blend) ===
-                // uHaloPass=1: mesh顶点放大1.8x, FS输出halo色低alpha → 溢出到mesh外
+                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (glow加色) ===
+                // uHaloPass=1: mesh顶点放大1.4x, FS输出halo色; blend=glow加色
+                // (RGB加亮+alpha零回写) — 光晕纯加光不抬RT alpha,
+                // 合成时背景全透出=柔亮光晕, 根治暗色矩形(#10188)
                 // uHaloPass=0: 正常翅膀渲染; FS b2同步
+                ctx->OMSetBlendState(gpu_->bsGlowAdd, nullptr, 0xFFFFFFFF);
                 mp.uHaloPass = 1;
                 mf.uHaloPass = 1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
@@ -1427,7 +1441,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mf.uHaloPass = 0;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                // 正常pass (uHaloPass=0): 合并mesh类型主体绘制
+                // 正常pass (uHaloPass=0): 恢复预乘over后绘制
+                ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->DrawInstanced(maxDraw, lastMeshAlive_, 0, 0);
             }
         }

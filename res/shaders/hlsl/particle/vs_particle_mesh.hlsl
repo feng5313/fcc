@@ -2061,13 +2061,17 @@ if(emIdC >= 0 && emIdC < uEmitterWindCount){
 // FS注入(fs_fish_skin)旋转贴图色相(零硬编码ID, 动态域通用)。
 if(hue < 0.0f){
 vAtlasColor=1;
-// 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
-// (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)
-if(type==16u && vTexIdx==156){
-    vColor=float4(200.0/255.0, 52.0/255.0, 245.0/255.0, alpha);
-}else{
-    vColor=float4(meshClassicRGB(type),alpha);
-}
+    // 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
+    // (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)
+    if(type==16u && vTexIdx==156){
+        vColor=float4(200.0/255.0, 52.0/255.0, 245.0/255.0, alpha);
+    }else if(type==16u && vTexIdx==157){
+        // 小精灵(isv==9)默认金色 FFDF07 — 与纹理本色同源(#10188: halo色取
+        // vColor, 通用昆虫蓝会把光晕染蓝)
+        vColor=float4(255.0/255.0, 223.0/255.0, 7.0/255.0, alpha);
+    }else{
+        vColor=float4(meshClassicRGB(type),alpha);
+    }
 }else{
 vAtlasColor=0;
 // typeColor.z 编码: 整数部分=hue, 小数部分=saturation override

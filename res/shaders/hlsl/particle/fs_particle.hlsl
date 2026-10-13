@@ -777,7 +777,7 @@ void volumetricRaymarch(inout float3 rgb, inout float alpha){
     float edgeCut = (vType==10u) ? 1.05 : 1.08;
     if(vType!=10u && rr > edgeCut){ alpha=0.0; return; }
     float zHalf = (vType==10u)
-        ? lerp(0.55, 1.0, smoothstep(1.0, 0.15, rr)) * 0.95
+        ? lerp(0.55, 1.0, 1.0 - smoothstep(0.15, 1.0, rr)) * 0.95
         : sqrt(max(0.0, 1.0 - min(rr*rr/(edgeCut*edgeCut), 1.0)));
     float3 seedOff = float3(frac(vSeed*0.013)*50.0, frac(vSeed*0.029)*50.0, frac(vSeed*0.071)*50.0);
     float lifeFade = smoothstep(0.0,0.07,vLifeRatio)*smoothstep(0.0,0.18,1.0-vLifeRatio*0.08);

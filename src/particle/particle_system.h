@@ -1211,6 +1211,7 @@ private:
         ID3D11RasterizerState* rsCullNone = nullptr;      // glDisable(GL_CULL_FACE)
         ID3D11BlendState* bsOverPremult = nullptr;        // (ONE, INV_SRC_ALPHA)×MRT2
         ID3D11BlendState* bsAdditive = nullptr;           // (SRC_ALPHA, ONE)
+        ID3D11BlendState* bsGlowAdd = nullptr;            // RGB=(SRC_ALPHA,ONE)加色, A=(ZERO,ONE)不增 — 发光光晕只加亮不遮背景
         ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND)
         ID3D11DepthStencilState* dsTestLequalNoWrite = nullptr; // 测试LEQUAL+不写
         ID3D11DepthStencilState* dsTestLequalWrite = nullptr;   // 测试LEQUAL+写

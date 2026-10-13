@@ -233,7 +233,7 @@ float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float 
     float2 p = (uv - float2(px, gY)) * float2(1.0, uScreenSize.y / max(uScreenSize.x, 1.0));
     float rad = length(float2(p.x * 0.5, p.y)); // 横椭圆 2:1
     // ---- 水花: 大小×0.3 ----
-    float splFade = smoothstep(0.38, 0.10, age);
+    float splFade = 1.0 - smoothstep(0.10, 0.38, age);
     float crownR = (0.004 + age * 0.018 * str) * smSpl;
     float crown = exp(-pow((rad - crownR) * (220.0 / max(smSpl, 0.05)), 2.0));
     float up = max(0.0, p.y);
@@ -257,7 +257,7 @@ float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float 
     body += (splash * 0.45 + rip * 0.38) * envelope * str;
     crestAcc += (crest * 0.80 + tip * 0.70 + crown * splFade * 0.25) * envelope * str;
   }
-  float gate = useGnd ? 1.0 : smoothstep(0.14, 0.0, uv.y); // 有地面 mask 时不限底部带
+  float gate = useGnd ? 1.0 : (1.0 - smoothstep(0.0, 0.14, uv.y)); // 有地面 mask 时不限底部带
   return float2(body * gate, crestAcc * gate);
 }
 

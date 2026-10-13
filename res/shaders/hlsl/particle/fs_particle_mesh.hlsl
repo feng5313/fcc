@@ -543,7 +543,7 @@ float volCloudLifeFade(float age, float lifeR){
 }
 float volSoftBound(float3 p){
  float b=max(abs(p.x),max(abs(p.y),abs(p.z)));
- return smoothstep(0.92, 0.28, b);
+ return 1.0 - smoothstep(0.28, 0.92, b);
 }
 // 云雾: 盒只防 raymarch 漏边; 外形严禁吃盒 (否则方块洋葱)
 // 注意: 必须 edge0<edge1; 降序 smoothstep 在部分驱动上恒为0 → 整团消失
@@ -758,7 +758,7 @@ float volDensity(float3 p, uint type, float splash, out float3 emitCol, out floa
   float thin=38.0+22.0*va+clamp(spd*0.05,0.0,22.0);
   float r=length(p.xz);
   float body=exp(-r*r*thin);
-  float along=smoothstep(1.1,0.3,abs(p.y));
+   float along=(1.0-smoothstep(0.3,1.1,abs(p.y)));
   float tip=exp(-r*r*(thin*1.6))*exp(-pow(abs(abs(p.y)-0.7)*2.8,2.0));
   dens=(body*along*1.6+tip*0.9)*lifeGate;
   dens*=0.88+0.12*volFbm2(volNoiseP(p*float3(7.0,1.6,7.0),vSeed,adv,tSlow*0.25));
@@ -1831,7 +1831,9 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
             // 光晕从中心向四周柔和扩散到mesh外 (smoothstep上界必须≥放大倍数)
             float dc = length(float2(wingFu - 0.5, vUV.y - 0.5) * 2.0);
             // 宽衰减曲线: 中心亮, 向边缘平滑淡出到mesh外 (覆盖放大后整个范围)
-            float haloF = exp(-dc * dc * 0.5) * smoothstep(1.6, 0.05, dc);
+            // 注: 反序edge0>edge1是GLSL/HLSL规范双双未定义行为(实测fxc按公式
+            // 展开数学正确, 部分驱动恒0), 统一规范化为升序恒等式: 1-smoothstep(b,a,x)
+            float haloF = exp(-dc * dc * 0.5) * (1.0 - smoothstep(0.05, 1.6, dc));
             // 时间呼吸
             haloF *= (0.75 + 0.25 * sin(uTime * 2.0 + vSeed * 0.3));
             // 光晕亮度受vGlow控制
@@ -1841,7 +1843,8 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
             float a = haloF * (0.25 + gs * 0.18) * 1.5;
             if(a < 0.005) discard;
             // (发光光晕不乘昼夜/天气光照 — 自发光体 #10077 风主裁决)
-            fragSet(float4(rgb * a, a)); // premultiplied over blend
+            // glow加色(SRC_ALPHA,ONE): 输出非预乘, SrcBlend自动乘a; alpha零回写
+            fragSet(float4(rgb, a));
             return;
         }
         // 非发光昆虫或身体部分: halo pass跳过
@@ -2118,8 +2121,8 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
              float2 wingPos = float2(wingU, vUV.y) * 5.0;
              float2 wor1 = worley2D(wingPos + float2(uTime * 2.0, uTime * 1.2), 1.0);
              float2 wor2 = worley2D(wingPos * 1.6 + float2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
-             float worFlow = pow(smoothstep(0.50, 0.0, wor1.x), 1.5) * 0.6
-                           + pow(smoothstep(0.50, 0.0, wor2.x), 1.5) * 0.4;
+              float worFlow = pow(1.0 - smoothstep(0.0, 0.50, wor1.x), 1.5) * 0.6
+                            + pow(1.0 - smoothstep(0.0, 0.50, wor2.x), 1.5) * 0.4;
              // mix: 眩光处向更亮的vColor混合, 非眩光处保持PBR着色结果
              float3 glowCol = vColor.rgb * 1.5;  // 眩光色: 基础色提亮50%
              col = lerp(col, glowCol, worFlow * 0.6);
@@ -2168,7 +2171,7 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
              // 仅炫彩蝶(isv==8): 小精灵(isv==9)已去除worley眩光
              if(isv == 8){
                  float2 cycW = worley2D(float2(wingU, vUV.y) * 5.0 + float2(uTime * 2.0, -uTime * 1.2), 1.0);
-                 float cycGlow = smoothstep(0.50, 0.02, cycW.x);
+                  float cycGlow = 1.0 - smoothstep(0.02, 0.50, cycW.x);
                  col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
              }
          }
