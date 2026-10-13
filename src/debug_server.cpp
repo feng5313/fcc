@@ -1397,7 +1397,7 @@ void debugServerCaptureFrameTick() {
         // 在 GPU 队列中等待 DWM 取帧的 flip 之后 — DWM 被共卡 AI 任务饿死时
         // Present/flip 阻塞可达数秒 (pause 呈现也救不了已入队的 flip),
         // Copy+Map 跟着卡 = 三版方案全败根因。sceneTex 是我们完全拥有的
-        // 资源, 无 flip 交互, Map 即时完成。差异: 不含 ImGui UI/FXAA (调试
+        // 资源, 无 flip 交互, Map 即时完成。差异: 不含 ImGui UI (调试
         // 场景截图无碍)。
         if (!dx.sceneTex) { fail(); return; }
         D3D11_TEXTURE2D_DESC d;
