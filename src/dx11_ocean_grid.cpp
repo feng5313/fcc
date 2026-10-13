@@ -84,15 +84,18 @@ ID3D11DepthStencilState* s_dssWire = nullptr;
 // dx11_ocean s_cb, 避免跨 pass Map 争用)
 ID3D11Buffer* s_cb = nullptr;
 
-// 目标网格倍率 (#10186/#10187 风主令分级): 特效 High=0.25(密度×4,
-// cell 0.31/1.25/5m) / Mid=1(cell 1.25/5/20 ≈77k) / Low=2(cell 2.5/10/40
-// ≈19k); 显示宽<1280 (小窗口亚像素浪费) 再×2。
+// 目标网格倍率 (#10186/#10187 分级 + #10150 尺度根修后重标定):
+// kRings 已按 200m 取景重定 (cell 1.25/5/20m, 每环80格) — High×4 旧语义
+// (cell 0.31m) 在 4K 下已亚像素无意义且 108万顶点 draw 开销 ~1.7ms
+// (#10150 风主令帧率回归: High 持久化档 360fps vs Mid 1117fps 实测);
+// High=0.5 (cell 0.625/2.5/10m ≈15万顶点, 4K 近场 ~0.8px 精度) /
+// Mid=1 (cell 1.25/5/20 ≈5.6万) / Low=2; 显示宽<1280 再×2。
 // 倍率均为 2 的幂 → half 仍是 cell 整数倍 (回字形对齐前提成立)。
 static float targetMeshMul() {
     float m = 1.0f;
     if (aq::mode() == (int)aq::Mode::Low) m = 2.0f;
     else if (aq::mode() == (int)aq::Mode::Mid) m = 1.0f;
-    else if (aq::mode() == (int)aq::Mode::High) m = 0.25f;
+    else if (aq::mode() == (int)aq::Mode::High) m = 0.5f;
     if (g_dx11.width > 0 && g_dx11.width < 1280) m *= 2.0f;
     return m;
 }
@@ -101,6 +104,10 @@ float s_meshMul = 0.0f;   // 当前 mesh 倍率 (0=未建; 变化时 draw 前重
 void buildMesh(float mul) {
     std::vector<V3> verts;
     std::vector<uint32_t> idx;
+    // reserve: High 档 ~15万顶点/60万索引, 无 reserve 的倍增扩容拷贝
+    // 实测 buildMesh 12ms (perf #10150 帧率回归追查) — 一次性预分配
+    verts.reserve(200000);
+    idx.reserve(800000);
     // #2180 回字形 clipmap (#10150 根修): 原三环全量重叠 — 中心区三层
     // 三角形同位置 (z 相同 → z-fighting 闪烁 / 3x overdraw / 64m 处密度
     // 骤降 4x 断崖)。修复: 每环只画"回"字环带 (外框 [-half,half]² 挖内框
