@@ -494,11 +494,16 @@ void draw(const DrawCtx& ctx) {
         ID3D11SamplerState* samps[3] = { ctx.sampClamp, ctx.sampClamp, ctx.sampWrap };
         g_dx11.context->PSSetSamplers(0, 3, samps);
         // VS: t7 位移图 + s1 POINT WRAP (shader 声明 sampWPoint s1)
+        //     t1 水面mask + s2 CLAMP (#10150 岸坡截断 VS 采样)
         if (!s_noVsRes) {   // #2180 二分诊断: 隔离 VS 纹理采样
             ID3D11ShaderResourceView* disp = ctx.dispSrv;
             ID3D11SamplerState* pnt = s_pointWrap;
             g_dx11.context->VSSetShaderResources(7, 1, &disp);
             g_dx11.context->VSSetSamplers(1, 1, &pnt);
+            ID3D11ShaderResourceView* msk = ctx.maskSrv;
+            ID3D11SamplerState* clp = ctx.sampClamp;
+            g_dx11.context->VSSetShaderResources(1, 1, &msk);
+            g_dx11.context->VSSetSamplers(2, 1, &clp);
         }
 
         for (int r = 0; r < 3; ++r)
@@ -536,6 +541,8 @@ void draw(const DrawCtx& ctx) {
         ID3D11SamplerState* nullSamp = nullptr;
         g_dx11.context->VSSetShaderResources(7, 1, &nullSrv);
         g_dx11.context->VSSetSamplers(1, 1, &nullSamp);
+        g_dx11.context->VSSetShaderResources(1, 1, &nullSrv);
+        g_dx11.context->VSSetSamplers(2, 1, &nullSamp);
     }
 
     // 恢复主管线绑定 (#9656十六轮驱动崩溃修复纪律)

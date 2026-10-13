@@ -109,9 +109,10 @@ bool Params::operator==(const Params& o) const {
            foamAmount == o.foamAmount && reflectionStr == o.reflectionStr &&
            refractionStr == o.refractionStr && clarity == o.clarity &&
             sunGlitter == o.sunGlitter && rippleStr == o.rippleStr &&
-            cloudShadow == o.cloudShadow &&
-            shoreFoamWidth == o.shoreFoamWidth && horizonV == o.horizonV &&
-            edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
+             cloudShadow == o.cloudShadow &&
+             shoreSlope == o.shoreSlope &&
+             horizonV == o.horizonV &&
+             edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
             edgeFadeSky == o.edgeFadeSky &&
             edgeFadeWater == o.edgeFadeWater &&
             precipKind == o.precipKind &&
@@ -169,7 +170,7 @@ std::string paramsToJsonString(const Params& p) {
     j["sunGlitter"] = p.sunGlitter;
     j["cloudShadow"] = p.cloudShadow;
     j["rippleStr"] = p.rippleStr;
-    j["shoreFoamWidth"] = p.shoreFoamWidth;
+    j["shoreSlope"] = p.shoreSlope;
     j["horizonV"] = p.horizonV;
     j["edgeFade"] = p.edgeFade;
     j["edgeFadeSky"] = p.edgeFadeSky;      // #10112: 每种线框mask独立边缘融合
@@ -244,7 +245,8 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.sunGlitter = getF("sunGlitter", out.sunGlitter);
         out.cloudShadow = getF("cloudShadow", out.cloudShadow);
         out.rippleStr = getF("rippleStr", out.rippleStr);
-        out.shoreFoamWidth = getF("shoreFoamWidth", out.shoreFoamWidth);
+        out.shoreSlope = getF("shoreSlope", out.shoreSlope);
+        // #10150 旧字段 shoreFoamWidth(0~0.15 UV带宽)已删 — 忽略不迁移
         out.horizonV = getF("horizonV", out.horizonV);
         out.edgeFade = getF("edgeFade", out.edgeFade);
         // #10112: 独立边缘融合 — 旧档缺省继承 edgeFade (观感无缝迁移)
@@ -332,7 +334,7 @@ void copyOceanFields(Params& dst, const Params& src) {
     dst.sunGlitter = src.sunGlitter;
     dst.cloudShadow = src.cloudShadow;
     dst.rippleStr = src.rippleStr;
-    dst.shoreFoamWidth = src.shoreFoamWidth;
+    dst.shoreSlope = src.shoreSlope;
 }
 
 // 自动名 "基名N": 取现有同名前缀最大N+1 (防删除后重名)
@@ -1096,10 +1098,11 @@ void registerEnv() {
                       [] { return params().foamAmount; },
                       [](double v) { params().foamAmount = (float)v; },
                       "泡沫量 0~2");
-    env.registerFloat("weather.shoreFoamWidth",
-                      [] { return params().shoreFoamWidth; },
-                      [](double v) { params().shoreFoamWidth = (float)v; },
-                      "岸边泡沫带宽(图片UV) 0~0.15 (#9656三轮: 原漏注册env)");
+    env.registerFloat("weather.shoreSlope",
+                      [] { return params().shoreSlope; },
+                      [](double v) { params().shoreSlope = (float)v; },
+                      "岸边坡度 tan 0.02~1.0 (#10150: 岸沿高=波高的坡面截断,"
+                      "破碎带宽=波高/坡度自动算泡沫)");
     env.registerFloat("weather.reflectionStr",
                       [] { return params().reflectionStr; },
                       [](double v) { params().reflectionStr = (float)v; },

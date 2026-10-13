@@ -442,7 +442,7 @@ void waterSection() {
     sliderF(_("太阳耀斑"), &p.sunGlitter, 0.0f, 0.5f);
     sliderF(_("云影强度"), &p.cloudShadow, 0.0f, 1.0f);
     sliderF(_("交互波强度"), &p.rippleStr, 0.0f, 2.0f);
-    sliderF(_("岸边泡沫宽"), &p.shoreFoamWidth, 0.0f, 0.15f, "%.3f");
+    sliderF(_("岸边坡度"), &p.shoreSlope, 0.02f, 1.0f, "%.2f");
 }
 
 } // namespace ui

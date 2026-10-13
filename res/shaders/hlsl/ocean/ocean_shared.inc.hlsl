@@ -21,7 +21,7 @@ cbuffer CB : register(b0) {
     float4 r4;   // x=choppy, y=waveDetail, z=waveSpeed, w=reflStr
     float4 r5;   // x=refrStr, y=clarity, z=foamAmt, w=sunGlitter
     float4 r6;   // xyz=shallowColor, w=deepMixBias
-    float4 r7;   // xyz=deepColor, w=shoreFoamWidth(UV)
+    float4 r7;   // xyz=deepColor, w=shoreSlope(tan 岸边坡度 #10150)
     float4 r8;   // xyz=sunDir, w=dayFactor
     float4 r9;   // xyz=moonDir, w=moonIntensity
     float4 r10;  // xyz=sunColor, w=turbidity
@@ -68,7 +68,7 @@ cbuffer CB : register(b0) {
 #define shallowCol   r6.xyz
 #define deepMixBias  r6.w
 #define deepCol      r7.xyz
-#define shoreFoamW   r7.w
+#define shoreSlope   r7.w
 #define sunDir       r8.xyz
 #define dayF         r8.w
 #define moonDir      r9.xyz
@@ -439,15 +439,25 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     reflCol *= lerp(float3(1, 1, 1), saturate(waterTint), 0.68) * 0.86;
 
     // ── 折射: 采原图 + 水深吸收 (近岸清/远深蓝) ──
-    float sfs = max(shoreFoamW, 0.004);
+    // #10150 风主令: 岸坡物理 — 岸距搜索步固定(与带宽解耦), 破碎带包络
+    // shoreEnv = 1−D_m/(波高/坡度): 泡沫带宽=波高/slope 自动 (缓坡宽带/
+    // 陡坡窄带); D_m = shoreDist×200m 图宽标定。旧 shoreFoamWidth 手动
+    // 带宽参数已删。
     float shoreEnv = 0.0;
     float shoreDist = 1e3;
-    if (shoreFoamW > 0.001) {
+    float shoreMCache = 1e4;   // 岸距 m (泡沫段浅水物理消费)
+    {
+        float sfs = 0.02;   // 搜索步基准 (UV, ≈4m)
+        // #10150 风主反馈修复: 泡沫内侧多层硬边界 — 根因=搜索窗口三层离散
+        // 截断 (4级上限8m跳0 / nearShore检测窗8m / dBreak边)。改: 粗检测
+        // (4@60m) 命中才细搜; 7级对数 lv 0.25~16×sfs 覆盖 1~64m; 窗口顶
+        // 端渐隐 — shoreEnv 全程连续。
+        float winMax = sfs * 16.0;                 // 最远级 ≈64m
         bool nearShore = (m < 0.5);
-        {
+        if (!nearShore) {
             float2 gd[4] = { float2(0, 1), float2(0, -1), float2(1, 0), float2(-1, 0) };
             [unroll] for (int g = 0; g < 4; g++) {
-                float2 uv2 = iuv + gd[g] * (sfs * 2.0);
+                float2 uv2 = iuv + gd[g] * (sfs * 15.0);   // 粗检测 ≈60m
                 float mt2 = maskTex.Sample(sampMask, uv2).r;
                 float vt2 = obstOn > 0.5 ? saturate(obstTex.Sample(sampMask, uv2).r) : 0.0;
                 if (mt2 * (1.0 - vt2) < 0.5) nearShore = true;
@@ -455,10 +465,10 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         }
         if (nearShore) {
             float2 dirs[4] = { float2(0, 1), float2(0, -1), float2(1, 0), float2(-1, 0) };
-            float lv[4] = { 0.25, 0.5, 1.0, 2.0 };
+            float lv[7] = { 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0 };
             [unroll] for (int q = 0; q < 4; q++) {
                 float prevM = m, prevD = 0.0;
-                [unroll] for (int k = 0; k < 4; k++) {
+                [unroll] for (int k = 0; k < 7; k++) {
                     float d = sfs * lv[k];
                     float mt = maskTex.Sample(sampMask, iuv + dirs[q] * d).r;
                     float vt = obstOn > 0.5
@@ -472,7 +482,14 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                     prevM = vm; prevD = d;
                 }
             }
-            shoreEnv = (m < 0.5) ? 1.0 : exp(-shoreDist * 1.6 / sfs);
+            // 破碎带包络 (米域): 带宽=波高/坡度 × 窗口渐隐 (64m 顶端连续收敛)
+            float dBreak = max(waveHeight / max(shoreSlope, 0.02), 0.5);
+            float shoreM = shoreDist * 200.0;
+            shoreMCache = shoreM;
+            float winFade = saturate((winMax * 200.0 - shoreM) / (winMax * 200.0 * 0.35));
+            shoreEnv = (m < 0.5)
+                ? 1.0
+                : saturate(1.0 - shoreM / dBreak) * winFade;
         }
     }
     float depthN = saturate((1.0 - exp(-t * 0.0012)) * (1.0 - shoreEnv * 0.8) + deepMixBias);
@@ -594,8 +611,19 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float pulse = pow(saturate(surgePh * 0.5 + 0.5), 2.0);
     float shoreFoam; float rainFoam;
     if (r18.x > 0.5) {
+        // #10150 风主令: FFT 海洋岸边泡沫=浅水破碎物理 (非硬编码):
+        //   水深 d=岸距×slope → Green 浅水变形放大 → 破碎极限 0.78d
+        //   (Miche 准则) 钳制 → 超限能量转白沫 (连续等值线边界)。
+        //   泡沫出现位置/带宽/强度全由 波高×坡度×FFT局部波高 物理决定。
         float jFoam = saturate(fftFoam * 0.9 + max(-rip.z, 0.0) * 1.6);
-        float foamTex = smoothstep(0.0, 1.0, jFoam * 0.75) * foamGrain;
+        float depth = max(shoreM_cache * shoreSlope, 0.01);   // 水深 m
+        float dRef = max(waveHeight / max(shoreSlope, 0.02), 0.5);  // 破碎带沿宽
+        float greenK = 1.0 + 0.8 * (1.0 - saturate(depth / dRef));  // 浅水变形
+        float hCap = 0.78 * depth;                            // Miche破碎极限
+        float hWant = abs(wsH) * greenK * 2.0;                // 深水波高(FFT有效波高~2σ)
+        float foamE = saturate(hWant / max(hCap, 1e-3) - 0.85); // 破碎能量余量
+        float foamTex = saturate(smoothstep(0.0, 1.0, jFoam * 0.75 + foamE)
+                                 * foamGrain);
         float2 e = float2(2.2, 0.0);
         float hX = fftHeight(xzW + e, t);
         float hY = fftHeight(xzW + e.yx, t);
@@ -605,8 +633,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         surgePh += (fineTex - 0.5) * 3.5;
         float waveGrp = pow(saturate(0.5 + 0.5 * sin(surgePh)), 1.5);
         float pulseK = lerp(0.45, 1.0, waveGrp);
-        float locK = 0.1 * pow(250.0, saturate(shoreEnv * 1.4));
-        shoreFoam = saturate(jFoam * locK + breakF) * pulseK * foamTex
+        shoreFoam = saturate(foamE + breakF * 0.6) * pulseK * foamTex
                   * exp(-t * 0.0075 / kW0);
         rainFoam = smoothstep(0.28, 0.52, -rip.z) * saturate(fftFoam * 1.3)
                  * foamGrain * 0.7;

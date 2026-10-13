@@ -41,14 +41,17 @@ cbuffer CB : register(b0) {
 #define aspect       r2.x
 #define camH         r2.z
 #define waveHeight   r3.z
+#define shoreSlope   r7.w   // #10150 岸边坡度 tan (vs岸坡截断用)
 #define screenSize   r12.xy
 #define camXZ        r22.xy
 
 Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (VS 采样)
+Texture2D<float> maskTexVS : register(t1);  // 水面mask (#10150 岸坡截断 VS 采样)
 SamplerState sampWWrap : register(s0);     // WRAP (CPU VSSetSamplers 绑)
 SamplerState sampWLin : register(s1);      // WRAP+LINEAR (#10150 根修: 网格
                                            // 顶点≠texel 对齐, POINT 跨 texel
                                            // 跳变=横贯屏幕拉丝; LINEAR 平滑)
+SamplerState sampMaskVS : register(s2);    // CLAMP (mask 采样, CPU 绑 sampClamp)
 
 // 图片UV → 屏幕UV (与 ps_ocean imageUVToScreenUV 同式)
 float2 imageUVToScreenUV(float2 iuv) {

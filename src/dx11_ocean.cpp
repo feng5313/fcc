@@ -83,7 +83,7 @@ struct CBOcean {
     float choppy, waveDetail, waveSpeed, reflStr;        // r4
     float refrStr, clarity, foamAmt, sunGlitter;         // r5
     float shallowCol[3], deepMixBias;                    // r6
-    float deepCol[3], shoreFoamW;                        // r7
+    float deepCol[3], shoreSlope;                       // r7 (岸边坡度 tan)
     float sunDir[3], dayF;                               // r8
     float moonDir[3], moonI;                             // r9
     float sunColor[3], turbidity;                        // r10
@@ -495,7 +495,7 @@ void frame() {
     cb.deepCol[0] = p.waterDeepR;
     cb.deepCol[1] = p.waterDeepG;
     cb.deepCol[2] = p.waterDeepB;
-    cb.shoreFoamW = p.shoreFoamWidth;
+    cb.shoreSlope = (std::max)(p.shoreSlope, 0.02f);   // #10150 岸坡(下限防除0)
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.dayF = st.dayF;
     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));

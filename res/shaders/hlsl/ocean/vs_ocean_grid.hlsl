@@ -41,6 +41,23 @@ VS_OUT main(VS_IN i) {
     float dm = length(disp);
     float dmax = max(2.0, waveHeight * 0.3);
     if (dm > dmax) disp *= dmax * (1.0 - exp(-dm / dmax)) / dm;
+    // ── #10150 风主令: 岸坡交互 — 坡面 cap(D)=waveHeight−slope·D (岸沿高=
+    // 波高, D=岸距 m); 浪头被坡面截断 (水不越过 mask 边界) + 浅水幅度衰减;
+    // 岸距用 mask 边带 1 采样近似: (1−m)∈(0,1) 跨融合带≈D/带宽(线性)。
+    // 深水区 (1−m)=0 → cap=waveHeight → 分支不触发, 零额外成本。
+    {
+        float2 iuvS = worldToImageUV(float3(xz.x, 0.0, xz.y));
+        float mS = maskTexVS.SampleLevel(sampMaskVS, saturate(iuvS), 0).r;
+        float shoreM = (1.0 - mS) * 8.0;   // 米 (mask 融合带≈0.04UV≈8m/200m)
+        float cap = waveHeight - shoreSlope * shoreM;
+        if (cap < waveHeight) {            // 岸带内才干预
+            float c = max(cap, 0.0);
+            float k = saturate(c / max(waveHeight, 0.05));   // 岸线0→深水1
+            disp.y *= (0.3 + 0.7 * k);     // 浅水幅度压缩
+            disp.y = min(disp.y, c);       // 浪头 ≤ 坡面轨迹 (不越岸沿)
+            disp.xz *= (0.25 + 0.75 * k);  // 水平位移同步衰减 (不穿墙)
+        }
+    }
     float dc = length(xz - camXZ);                  // 相机足迹距离 (参考 CAMERA_POSITION_WORLD.xz)
     float df = min(exp(-(dc - 150.0) * 0.007), 1.0);   // 参考 vertex() 衰减式
     float3 P = float3(xz.x, 0.0, xz.y) + disp * df;

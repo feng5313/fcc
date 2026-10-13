@@ -93,7 +93,11 @@ struct Params {
     float cloudShadow = 0.0f;      // 云影强度 0~1 (#2100: 太阳被云遮挡→水面
                                    // 光斑,沿光路径采样云密度场; 0=旧全局覆盖遮挡)
     float rippleStr = 1.0f;        // 交互波强度 0~2 (鼠标/雨/声浪)
-    float shoreFoamWidth = 0.03f;  // 岸边泡沫带宽 (图片UV) 0~0.15
+    // #10150 风主令: 岸边坡度 (tan, 水面mask边界的岸面坡度) — 岸沿高=
+    // 波高 h, 坡面 cap(D)=h-slope·D (D=岸距 m, 图宽 200m 标定): 浪头被
+    // 坡面截断不越界; 破碎带宽=h/slope 自动决定岸边泡沫带 (缓坡宽带/
+    // 陡坡窄带), 替代旧 shoreFoamWidth 手动带宽
+    float shoreSlope = 0.15f;      // 岸边坡度 0.02~1.0 (tan)
 
     // ── 几何 / 融合 ──
     float horizonV = 0.5f;        // 天际线(图片v, 0=顶部/1=底部; 天际线参数=1-v:
