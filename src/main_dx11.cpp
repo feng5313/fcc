@@ -6757,8 +6757,8 @@ int main(int argc, char **argv) {
           !g_viewer.imageHidden) // 隐藏帧(全透明)不入hold
         dx11HoldFrameCapture();
 
-      // ImGui 渲染（最上层, 画后备缓冲）
-      // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
+      // ImGui 渲染（最上层, 画后备缓冲 — 不经FXAA, 字体清晰）
+      // #9656三改: 合成(sceneTex→后备缓冲 FXAA/直拷/DLSS)与UI绘制分离;
       // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
       // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
       // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
@@ -6766,7 +6766,7 @@ int main(int argc, char **argv) {
       // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
       if (doRender) {
         dx11CompositeScene();
-        gpuprof::mark("composite");
+        gpuprof::mark("fxaa");
         g_curStageStr = "imgui";
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标

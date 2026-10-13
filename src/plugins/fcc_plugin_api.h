@@ -893,9 +893,9 @@ typedef struct FccHostApi {
 
     // ---- v39: 上采样/抗锯齿器挂载 (#2100 DLSS插件, append-only) ----
     // 插件(DLSS等)注册全屏处理回调: Present 路径 sceneTex→backbuffer,
-    // 优先于内置直拷。同分辨率(DLAA 模式 AI 抗锯齿)或未来低→高
+    // 优先于内置 FXAA/直拷。同分辨率(DLAA 模式 AI 抗锯齿)或未来低→高
     // 超分。回调在渲染线程(主线程) Present 时调用, 必须同步完成并返回:
-    //   true  = 已处理 backbuffer 内容(跳过内置直拷)
+    //   true  = 已处理 backbuffer 内容(跳过内置 FXAA/copy)
     //   false = 本帧不处理(回退内置路径; 插件可按需逐帧决策)
     // device/context: ID3D11Device*/ID3D11DeviceContext*
     // src/dst: ID3D11Texture2D* (src=sceneTex 离屏场景, dst=backbuffer)

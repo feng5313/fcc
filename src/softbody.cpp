@@ -1534,18 +1534,11 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
 void SoftBodyDeformer::rebuildFullMesh() {
   int pdiv = physDiv;
   if (pdiv < 4) {
-    // #2190: 网格过小布料不激活(配置层已钳制≥16, 此处兜底留痕防静默死)
-    dbgPrint("[全图布料] rebuildFullMesh: physDiv=%d <4, 布料不激活\n", pdiv);
     active = false;
     return;
   }
 
   float scale = g_config.sbScale;
-  if (scale < 0.01f) {
-    // #2190: scale≈0 → 质点全部重合 → 约束=0 → active=false 静默死
-    dbgPrint("[全图布料] rebuildFullMesh: scale=%.3g 异常, 回退默认0.27\n", scale);
-    scale = 0.27f;
-  }
   int freeCount = 0;
   // 每粒子质量 = sbClothMass / physDiv² (与rebuildHybrid一致)
   float perParticleMass = std::max(g_config.sbClothMass, g_config.sbMinMass) / (float)(pdiv * pdiv);
