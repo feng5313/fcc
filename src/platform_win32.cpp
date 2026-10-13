@@ -723,8 +723,9 @@ void updateWindowHitRegion() {
     }
 
     // 1. 确定是否为全屏粒子模式 / 桌面背景模式（需整屏黑底可见）
+    // 全屏粒子判定=发射器在场(数据在场即激活, #10227)+非图片区scope
     bool particleFullScreen = particles::g_particleUI &&
-        particles::g_particleUI->isActive() &&
+        particles::g_particleUI->hasMainEmitters() &&
         !particles::g_particleUI->isImageAreaScope();
     bool desktopFullScreen = desktopWallpaperIsActive();
     bool forceFullScreen = particleFullScreen || desktopFullScreen;

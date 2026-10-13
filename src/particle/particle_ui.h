@@ -55,7 +55,7 @@ void varRevivePollStep();
 
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {
-  bool active = false;
+  // active开关已删除(#2196/#10227): 面板slot数据存在即激活, 无数据无粒子
   int preset =
       -1; // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
   int particleCount = 80;
@@ -147,7 +147,7 @@ struct ParticleSettings {
 // 变化)一起比较, 自动持久化每帧误判changed→每帧全量写盘;
 // C++17无默认比较, 手写全字段==(padding免疫)
 inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
-  return a.active == b.active && a.preset == b.preset &&
+  return a.preset == b.preset &&
          a.particleCount == b.particleCount &&
          a.windStrength == b.windStrength &&
          a.windDirection == b.windDirection &&
@@ -287,9 +287,8 @@ public:
     customPresets_ = presets;
   }
 
-  // 激活/停用
-  void setActive(bool active) { active_ = active; }
-  bool isActive() const { return active_; }
+  // 激活/停用API已删除(#2196/#10227): 有slot数据即激活; 帧门控用
+  // hasMainEmitters()/hasFsEmitters()
   int selectedType() const { return selectedType_; }
   /// 水波透视滑条当前值 (面板编辑中的值; 渲染侧应与此同步)
   float ripplePerspective() const { return vfxE_; }
@@ -476,7 +475,6 @@ private:
   }
 
 private:
-  bool active_ = false;
   int currentPreset_ = -1; // -1=None, 0-8=builtin, 100+=custom preset index
   int screenW_ = 1920, screenH_ = 1080;
 

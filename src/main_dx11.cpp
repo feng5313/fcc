@@ -2672,17 +2672,16 @@ int main(int argc, char **argv) {
           wp.turbAmp, wp.windPhase, wp.turbPhase, wp.gustAmp);
     }
 
-    // FS全屏粒子pass 解耦于粒子面板开关(isActive) — 脚本/RPC 注册的
-    // FS 发射器(extensions 注册的FS发射器)必须自行上屏: 面板未开时
-    // isActive()=false。主系统pass 仍严格由 isActive 门控; FS pass 由
+    // FS全屏粒子pass 解耦于粒子面板开关 — 脚本/RPC 注册的
+    // FS 发射器(extensions 注册的FS发射器)必须自行上屏。
+    // 主系统pass由 hasMainEmitters 门控(含面板slot组 — 数据在场即激活,
+    // #10227); FS pass 由
     // hasFsEmitters() 门控(含"FS系统有活跃发射器"与"面板slot组含FS id"
     // 两种来源)。
     const bool partVideoBlocked = (g_viewer.isVideo || g_viewer.isAnimatedGif);
-    // hasMainEmitters: 主系统RPC直加发射器(lua扩展/脚本路径, 面板未开时
-    // isActive()=false)同样触发主系统pass — 与FS pass的hasFsEmitters对称
+    // hasMainEmitters: 主系统RPC直加发射器(lua扩展/脚本路径)与面板slot组
     const bool mainPassOn =
-        !partVideoBlocked && (particles::g_particleUI->isActive() ||
-                              particles::g_particleUI->hasMainEmitters());
+        !partVideoBlocked && particles::g_particleUI->hasMainEmitters();
     const bool fsPassOn =
         !partVideoBlocked && particles::g_particleUI->hasFsEmitters();
     if (fsPassOn || mainPassOn) {
@@ -3024,7 +3023,7 @@ int main(int argc, char **argv) {
       // rippleSimDeferred+gpuBurst(64) — 1秒出鱼的关键路径。
       bool hasFishSlot = false;
       for (const auto& s : list) {
-        if (!s.active) continue;
+        // 数据在场即激活(#10227): 全部slot计入
         if (s.selectedType == (int)particles::ParticleType::Fish ||
             (s.selectedType >= (int)particles::ParticleType::Count &&
              particles::ParticleRegistry::instance().behaviorOf(
@@ -4830,12 +4829,11 @@ int main(int argc, char **argv) {
                         crashrep::isCrashReportWindowOpen() ||
                         hotreload::isErrorWindowOpen() ||  // 报错窗口打开期间不休眠
                         editor::isEditorActive() ||
-                        (particles::g_particleUI &&
-                         (particles::g_particleUI->isPanelOpen() ||
-                          particles::g_particleUI->isActive() ||
-                          // RPC/扩展发射器在跑(面板可关) — 休眠=粒子帧停更
-                          particles::g_particleUI->hasMainEmitters() ||
-                          particles::g_particleUI->hasFsEmitters())) ||
+                         (particles::g_particleUI &&
+                          (particles::g_particleUI->isPanelOpen() ||
+                           // RPC/扩展发射器/面板slot组在跑 — 数据在场即激活(#10227)
+                           particles::g_particleUI->hasMainEmitters() ||
+                           particles::g_particleUI->hasFsEmitters())) ||
                         plugins().hasDrawCallbacks();
         if (!g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
@@ -6377,7 +6375,6 @@ int main(int argc, char **argv) {
             addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
             addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
           }
-          particles::g_particleUI->setActive(true);   // 复活全帧渲染路径(否则空闲休眠)
           dbgPrint("[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n", s_fsMode);
         }
         // 漂移诊断: 每300帧输出鱼群质心/平均
@@ -6449,12 +6446,10 @@ int main(int argc, char **argv) {
       }
       // gate: 收尾完成(stage>=4)后粒子帧驱动开跑 — 主线程直跑直消费,
       // 首帧即正确scope尺寸+场景路径, 鱼与出图同屏
-      // (扩展FS发射器): 门控须含 hasFsEmitters() — 脚本/RPC 注册的 FS 发射器
-      // 面板未开时 isActive()=false, 若只按isActive门控主循环不跑粒子帧
-      // → FS pass 永不执行(右键菜单开关扩展FS层不依赖粒子面板)。
-      // (主系统RPC发射器): hasMainEmitters() 同理 — lua扩展在主系统直加的
-      // 发射器/emitter须触发粒子帧, 否则主系统pass死区(update不跑)。
-      const bool extEmitterGate =
+      // 粒子帧门控 = 发射器在场(数据在场即激活, #10227) — hasFsEmitters()/
+      // hasMainEmitters()覆盖脚本/RPC直加发射器与面板slot组两种来源；
+      // 无发射器无粒子时门控关(update不跑)语义不变。
+      const bool particleGate =
           particles::g_particleUI &&
           (particles::g_particleUI->hasFsEmitters() ||
            particles::g_particleUI->hasMainEmitters());
@@ -6462,7 +6457,7 @@ int main(int argc, char **argv) {
           s_particleInitDone &&
           particlesReadyFlag() &&
           particles::g_particleUI &&
-          (particles::g_particleUI->isActive() || extEmitterGate) &&
+          particleGate &&
           !aq::effectsDisabled() &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         int particleW = g_dx11.width;
@@ -6673,8 +6668,8 @@ int main(int argc, char **argv) {
 
       // 粒子未激活时清理残留纹理
       // FS纹理清理+overlay隐藏
-      // 面板未开但有 FS 发射器(脚本注册的FS发射器)时禁止清理/隐藏 — 否则FS层不可见
-      if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
+      // 无发射器(数据在场即激活, #10227)时才清理/隐藏 — 有FS发射器禁止
+      if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
           !particles::g_particleUI->hasFsEmitters()) {
         if (s_fsParticleTex) {
           dx11DestroyTexture(s_fsParticleTex);
@@ -6684,9 +6679,8 @@ int main(int argc, char **argv) {
         dx11FsOverlayClearPresent(); // 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();
       }
-      if (particles::g_particleUI && !particles::g_particleUI->isActive() &&
-          !particles::g_particleUI->hasFsEmitters() &&
-          !particles::g_particleUI->hasMainEmitters() && s_particleTex) {
+      if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
+          !particles::g_particleUI->hasFsEmitters() && s_particleTex) {
         dx11DestroyTexture(s_particleTex);   // external条目=只摘登记
         s_particleTex = 0;
         s_particleTexW = 0; s_particleTexH = 0;

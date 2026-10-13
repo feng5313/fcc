@@ -2580,9 +2580,9 @@ void drawPerfPanel() {
       int n = (int)std::min(savedN, (size_t)kMaxCfg);
       for (int i = 0; i < n; i++) {
         const auto &s = list[i];
-        ImGui::Text("  cfg%-2d active=%d type=%d preset=%d count=%d rate=%.1f "
+        ImGui::Text("  cfg%-2d type=%d preset=%d count=%d rate=%.1f "
                     "size=%.0f",
-                    i, (int)s.active, s.selectedType, s.preset, s.particleCount,
+                    i, s.selectedType, s.preset, s.particleCount,
                     s.paramEmitRate, s.paramSize);
       }
       if ((int)savedN > n)

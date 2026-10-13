@@ -77,7 +77,7 @@ TypeParams getDefaultParams(ParticleType type) {
         case ParticleType::Leaf:
             // 落叶柳叶实测参数 (所有落叶/花瓣/纸片统一)
             p.windFactor = 0.32f;
-            p.sizeBase = 22.5f;
+            p.sizeBase = 12.0f;
             p.sizeVariance = 4.8f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
@@ -90,7 +90,7 @@ TypeParams getDefaultParams(ParticleType type) {
         case ParticleType::Petal:
             // 同落叶
             p.windFactor = 0.32f;
-            p.sizeBase = 22.5f;
+            p.sizeBase = 12.0f;
             p.sizeVariance = 4.0f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
@@ -115,7 +115,7 @@ TypeParams getDefaultParams(ParticleType type) {
         case ParticleType::Paper:
             // 同落叶
             p.windFactor = 0.32f;
-            p.sizeBase = 22.5f;
+            p.sizeBase = 12.0f;
             p.sizeVariance = 6.0f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 3.0f;

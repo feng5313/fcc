@@ -1236,7 +1236,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             //  =LNK2019 fccrpc::g_overlay根因, 删除)
             // v2修正: 旧版"unresolved=getTypeMeta(现id)"在register_type执行
             // 时本类型刚注册完=恒false → 永不重建(实测冷启动0鱼)。改判据=
-            // 当前媒体存在**激活的**本类型按名槽位 — 冷启动sidecar解析早于
+            // 当前媒体存在**本类型按名数据槽**(数据在场即激活,#10227) —
+            // 冷启动sidecar解析早于
             // 扩展注册, 之前面板重建(createCustomEmitter守卫)跳过该槽 →
             // 注册即补全量restoreFromPersisted(killAll+按槽重发, 同图同参数
             // 无感); 非当前媒体只做id按名归一不触发。
@@ -1248,8 +1249,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         if (ps.selectedTypeName != name) continue;
                         if (ps.selectedType < (int)ParticleType::Count) continue;
                         ps.selectedType = type;      // id按名归一(悬空/旧id校正)
-                        if (ps.active && kv.first == ::g_overlay.currentImage)
-                            needRestore = true;
+                        if (kv.first == ::g_overlay.currentImage)
+                            needRestore = true;   // 数据在场即激活(#10227)
                     }
                 }
             }
@@ -1598,7 +1599,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 auto it = ::g_overlay.imageParticles.find(cur);
                 if (it != ::g_overlay.imageParticles.end())
                     for (const auto& ps : it->second)
-                        if (ps.selectedType == type && ps.active &&
+                        if (ps.selectedType == type &&
                             ps.paramTexIdx == 0 && ps.variantCountN > 0) {
                             queueVariantReviveRestore();
                             break;

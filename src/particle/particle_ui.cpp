@@ -653,7 +653,6 @@ void ParticleUI::rebuildAllEmitters() {
           (vec[savedSlot].preset >= (int)PresetEffect::CustomPresetBase)
               ? vec[savedSlot].preset
               : -1;
-      active_ = vec[savedSlot].active;
       if (savedSlot < (int)slotEmitterGroups_.size())
         emitterIds_ = slotEmitterGroups_[savedSlot];
       else
@@ -1047,7 +1046,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   // (新增后再点「飞鸟」应把当前slot换成飞鸟, 而不是跳到已有飞鸟slot)
   if (!force) {
   // 当前类型按钮被点击且已有活跃emitter: 不重置
-  if (selectedType_ == typeIdx && !emitterIds_.empty() && active_) {
+  if (selectedType_ == typeIdx && !emitterIds_.empty()) {
     return;
   }
   } // end if (!force)
@@ -1411,7 +1410,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   applyAnisoDefaults(typeIdx, 0);
 
   currentPreset_ = -1;
-  active_ = true;
   pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 清掉上一类型残留粒子
   rebuildCurrentSlotEmitter();
 }
@@ -1505,7 +1503,6 @@ int ParticleUI::saveCustomPreset(const char *name) {
   CustomPreset cp;
   cp.name = name ? name : _(u8"未命名");
   cp.settings = getSettings();
-  cp.settings.active = true;
   cp.settings.preset =
       (int)PresetEffect::CustomPresetBase + (int)customPresets_.size();
   customPresets_.push_back(cp);
@@ -1606,7 +1603,7 @@ float ParticleUI::maxFixedEmitRadiusPx() const {
       n = currentSlot_; // currentSlot已用面板值, 跳过持久化副本
     for (int i = 0; i < n; i++) {
       const ParticleSettings &s = it->second[i];
-      if (s.active && s.emitPositionMode == 4) {
+      if (s.emitPositionMode == 4) {
         float r = std::clamp(s.emitRadius, 0.0f, 1.0f) * base;
         if (r > best)
           best = r;
@@ -1705,7 +1702,6 @@ void ParticleUI::emitIconBeginDrag(int slot) {
       currentSlot_ = slot;
       setMembersFromSettings(vec[slot]);
       currentPreset_ = vec[slot].preset;
-      active_ = vec[slot].active;
       if (slot < (int)slotEmitterGroups_.size())
         emitterIds_ = slotEmitterGroups_[slot];
       else
@@ -1790,8 +1786,8 @@ void ParticleUI::updateAndRender(float dt) {
   if (g_particleTextures)
     g_particleTextures->flushPendingUploads();
 
-  // 多slot: 只要任一slot仍有发射器就继续更新, 不能用当前编辑slot的active_一刀切
-  // 否则切换到未激活的slot编辑时, 其它正在发射的配置也会全部停更
+  // 多slot: 只要任一slot仍有发射器就继续更新 (数据在场即激活, #10227)
+  // 否则切换到其它slot编辑时, 其它正在发射的配置也会全部停更
   // (hasMainEmitters含RPC/扩展直加主系统的发射器 — 不经面板slot组)
   bool anyEmitters = hasMainEmitters();
   if (!anyEmitters || !g_particleSystem)
@@ -2109,7 +2105,6 @@ void ParticleUI::renderUI() {
                           : vec[slot].selectedType;
       currentPreset_ = (vec[slot].preset >= (int)PresetEffect::CustomPresetBase)
                           ? vec[slot].preset : -1;
-      active_ = vec[slot].active;
       if (slot < (int)slotEmitterGroups_.size())
         emitterIds_ = slotEmitterGroups_[slot];
     }
@@ -2210,17 +2205,9 @@ void ParticleUI::renderUI() {
                    ImGui::GetWindowContentRegionMin().x;
   ImGui::PushItemWidth(contentW * 0.5f);
 
-  // === 状态控制 (当前slot) ===
-  if (ImGui::Checkbox(TI(u8"激活", "##active").c_str(), &active_)) {
-    if (active_) {
-      rebuildCurrentSlotEmitter();
-    } else {
-      clearEmitters(); // 仅清除当前slot的发射器, 其它slot继续发射
-    }
-  }
-
   // === 多配置Slot选择 ===
-  // 粒子面板是编辑工具: 切换/新增/删除只改变面板编辑目标, 不影响其他slot的显示
+  // 粒子面板是编辑工具: 切换只改变编辑目标; 新增/删除即时作用于显示
+  // (数据在场即激活, #10227)
   {
     extern OverlayState g_overlay;
     extern std::recursive_mutex g_imgPartMtx;   // 写imageParticles
@@ -2328,11 +2315,11 @@ void ParticleUI::renderUI() {
       ImGui::SameLine();
       if (ImGui::Button(TI(u8"添加", "##addfirst").c_str())) {
         ParticleSettings newSlot = getSettings();
-        newSlot.active = false;
         vec.push_back(newSlot);
         currentSlot_ = 0;
         slotEmitterGroups_.resize(1);
         emitterIds_.clear();
+        rebuildCurrentSlotEmitter(); // 有数据即激活 (#10227)
         g_overlay.save(g_overlay.currentImage);
       }
     } else {
@@ -2358,7 +2345,6 @@ void ParticleUI::renderUI() {
             currentSlot_ = i;
             setMembersFromSettings(vec[i]);
             currentPreset_ = vec[i].preset;
-            active_ = vec[i].active;
             if (i < (int)slotEmitterGroups_.size())
               emitterIds_ = slotEmitterGroups_[i];
             else
@@ -2418,14 +2404,12 @@ void ParticleUI::renderUI() {
           // 删除了最后一个slot: 清空所有状态, 标记清除残留粒子
           currentSlot_ = 0;
           emitterIds_.clear();
-          active_ = false;
           currentPreset_ = -1;
           pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
         } else {
           if (currentSlot_ >= (int)vec.size())
             currentSlot_ = (int)vec.size() - 1;
           setMembersFromSettings(vec[currentSlot_]);
-          active_ = vec[currentSlot_].active;
           currentPreset_ = vec[currentSlot_].preset;
           if (currentSlot_ < (int)slotEmitterGroups_.size())
             emitterIds_ = slotEmitterGroups_[currentSlot_];
@@ -2470,7 +2454,6 @@ void ParticleUI::renderUI() {
       // 自适应宽度: 按钮宽度=文字宽度+padding, 不占满整行
       if (ImGui::Button(btnId, ImVec2(contentW * 0.5f, 0))) {
         setPreset(presetId);
-        active_ = true;
       }
       ImGui::SameLine();
       if (ImGui::Button(TI(u8"改名", "##rencp").c_str(), ImVec2(44, 0))) {
@@ -3956,8 +3939,8 @@ void ParticleUI::renderUI() {
       auto it = g_overlay.imageParticles.find(curPath);
       bool hasExistingSettings =
           (it != g_overlay.imageParticles.end() && !it->second.empty());
-      // 保存条件: 有活跃粒子/有预设/已有保存记录
-      bool shouldSave = active_ || currentPreset_ >= 0 || hasExistingSettings;
+      // 保存条件: 有预设/本图已有保存记录 (无数据无预设的空面板不写盘)
+      bool shouldSave = currentPreset_ >= 0 || hasExistingSettings;
       if (shouldSave) {
         // 确保有vector且currentSlot_有效
         auto &vec = g_overlay.imageParticles[curPath];
@@ -4245,7 +4228,6 @@ bool initParticleUI(int screenW, int screenH) {
         for (const auto &p : root) {
           CustomPreset cp;
           cp.name = p.value("name", _(u8"未命名"));
-          cp.settings.active = p.value("active", false);
           cp.settings.preset =
               (int)PresetEffect::CustomPresetBase + (int)presets.size();
           cp.settings.particleCount = p.value("count", 80);
@@ -4317,7 +4299,6 @@ ParticleSettings ParticleUI::getSettings() const {
   // 垃圾(逐帧变化); 比较已用operator==(padding免疫, 见下自动持久化块),
   // 此处零初始化为防御性加固(防memcmp复用复发每帧写盘)
   ParticleSettings s{};
-  s.active = active_;
   s.preset = currentPreset_;
   s.particleCount = particleCount_;
   s.windStrength = windStrength_;
@@ -4975,8 +4956,6 @@ void ParticleUI::syncAllEmitterTransforms() {
     // 扫描当前图的水波slot风向 — 鱼群逆风侧发射方向来源
     rippleWindDirDeg_ = -1.0f;
     for (const auto &ps : *list) {
-      if (!ps.active)
-        continue;
       if (ps.selectedType == (int)ParticleType::Ripple ||
           ps.selectedType == (int)ParticleType::Splash) {
         rippleWindDirDeg_ = ps.windDirection;
@@ -4984,8 +4963,6 @@ void ParticleUI::syncAllEmitterTransforms() {
       }
     }
     for (int si = 0; si < (int)list->size(); si++) {
-      if (!(*list)[si].active)
-        continue;
       if (si >= (int)slotEmitterGroups_.size())
         continue;
       ParticleSettings s = (*list)[si];
@@ -5096,8 +5073,6 @@ void ParticleUI::syncFsEmitterTransforms() {
   if (!list)
     return;
   for (int si = 0; si < (int)list->size(); si++) {
-    if (!(*list)[si].active)
-      continue;
     if (si >= (int)slotEmitterGroups_.size())
       continue;
     ParticleSettings s = (*list)[si];
@@ -5542,7 +5517,6 @@ void ParticleUI::restoreFromPersisted() {
     currentPreset_ = (vec[savedSlot].preset >= (int)PresetEffect::CustomPresetBase)
                          ? vec[savedSlot].preset
                          : -1;
-    active_ = vec[savedSlot].active;
     if (savedSlot < (int)slotEmitterGroups_.size())
       emitterIds_ = slotEmitterGroups_[savedSlot];
     else
@@ -5550,7 +5524,6 @@ void ParticleUI::restoreFromPersisted() {
   } else {
     currentSlot_ = 0;
     currentPreset_ = -1;
-    active_ = false;
     emitterIds_.clear();
   }
 }
@@ -5560,28 +5533,14 @@ void ParticleUI::applySettings(const ParticleSettings &s) {
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, s] { applySettings(s); });
   setMembersFromSettings(s);
-  if (s.preset >= (int)PresetEffect::CustomPresetBase) {
-    // 自定义预设: 使用实际保存的设置(非模板), 用户可能已修改过参数
-    currentPreset_ = s.preset;
-    clearEmitters();
-    setupEnvironment();
-    createCustomEmitter(s, emitterIds_);
-    active_ = s.active;
-    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
-    syncCurrentSlotEmitters();
-  } else if (s.active) {
-    // 单粒子类型模式 (preset=-1, 旧内置预设0~8降级为-1)
-    currentPreset_ = -1;
-    clearEmitters();
-    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
-    setupEnvironment();
-    createCustomEmitter(s, emitterIds_);
-    active_ = true;
-    syncCurrentSlotEmitters();
-  } else {
-    clearEmitters();
-    active_ = false;
-  }
+  // 有数据即激活(#10227): 传入设置即建发射器, active开关已删除
+  currentPreset_ =
+      (s.preset >= (int)PresetEffect::CustomPresetBase) ? s.preset : -1;
+  clearEmitters();
+  setupEnvironment();
+  createCustomEmitter(s, emitterIds_);
+  pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
+  syncCurrentSlotEmitters();
 }
 
 void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
@@ -5597,7 +5556,6 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
     clearAllSlotEmitters();
     lastAppliedSettings_.clear();
     haveLastImgWorld_ = false;
-    setActive(false);
     return;
   }
 
@@ -5615,12 +5573,10 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
   setMembersFromSettings(list[0]);
   setupEnvironment();
 
-  // 为每个active slot创建emitter
+  // 为每个slot创建emitter (有数据即激活, #10227)
   slotEmitterGroups_.resize(list.size());
   for (int si = 0; si < (int)list.size(); si++) {
     slotEmitterGroups_[si].clear();
-    if (!list[si].active)
-      continue;
 
     // 临时设置成员变量以复用createCustomEmitter
     setMembersFromSettings(list[si]);
@@ -5642,7 +5598,6 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
   currentPreset_ = (list[0].preset >= (int)PresetEffect::CustomPresetBase)
                        ? list[0].preset
                        : -1;
-  active_ = list[0].active;
   if (currentSlot_ < (int)slotEmitterGroups_.size())
     emitterIds_ = slotEmitterGroups_[currentSlot_];
   else
@@ -5661,7 +5616,6 @@ static ParticleSettings makeRippleAutoSlotSettings() {
   ParticleSettings s{};
   constexpr ParticleType T = ParticleType::Ripple;
   const TypeParams tp = getDefaultParams(T);
-  s.active = true;
   s.preset = -1;
   s.particleCount = 1;
   s.windStrength = 3.0f;
@@ -5717,7 +5671,7 @@ void ParticleUI::ensureWaterRippleParticle() {
     return;
 
   // 零面板成员触碰 — 不能经
-  // applyTypeDefaults(Ripple,true) 改写全部共享面板成员(selectedType_/active_/
+  // applyTypeDefaults(Ripple,true) 改写全部共享面板成员(selectedType_/
   // vfx*…), 其尾部 rebuildCurrentSlotEmitter() 按水波默认重建用户当前槽
   // (动态注册类型如type17)=场景槽位被吃, 且 pendingKillAll 每帧清屏; 再叠加
   // setMembersFromSettings/backup恢复 与面板渲染竞态。改为
@@ -5743,7 +5697,6 @@ void ParticleUI::ensureWaterRippleParticle() {
   ParticleSettings ripple = makeRippleAutoSlotSettings();
   if (rippleIdx >= 0) {
     ripple = vec[rippleIdx];
-    ripple.active = true;
     if (ripple.paramEmitRate < 1.0f)
       ripple.paramEmitRate = 12.0f;
     vec[rippleIdx] = ripple;
@@ -5762,9 +5715,8 @@ void ParticleUI::ensureWaterRippleParticle() {
   setupEnvironment();
   createCustomEmitter(ripple, slotEmitterGroups_[rippleIdx]);
 
-  // 当前槽恰为水波: 仅同步激活态与发射器id (面板成员本就归属该槽, 不改写)
+  // 当前槽恰为水波: 仅同步发射器id (面板成员本就归属该槽, 不改写)
   if (currentSlot_ == rippleIdx) {
-    active_ = true;
     emitterIds_ = slotEmitterGroups_[rippleIdx];
   }
 
@@ -5833,7 +5785,6 @@ void ParticleUI::clearWaterRippleParticles() {
   if (vec.empty()) {
     currentSlot_ = 0;
     emitterIds_.clear();
-    active_ = false;
     currentPreset_ = -1;
     pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
     g_overlay.imageParticles.erase(path);
@@ -5843,7 +5794,6 @@ void ParticleUI::clearWaterRippleParticles() {
       oldSlot = (int)vec.size() - 1;
     currentSlot_ = oldSlot;
     setMembersFromSettings(vec[currentSlot_]);
-    active_ = vec[currentSlot_].active;
     currentPreset_ = vec[currentSlot_].preset;
     if (currentSlot_ < (int)slotEmitterGroups_.size())
       emitterIds_ = slotEmitterGroups_[currentSlot_];
@@ -6653,7 +6603,7 @@ void ParticleUI::rippleWindScale(float &breeze, float &airwave) const {
     if (it != g_overlay.imageParticles.end()) {
         for (const auto &s : it->second) {
             int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
-            if (st == (int)ParticleType::Ripple && s.active) {
+            if (st == (int)ParticleType::Ripple) {
                 breeze = s.breezeScale;
                 airwave = s.airwaveScale;
                 return;
@@ -6670,7 +6620,7 @@ bool ParticleUI::getRippleSlotLight(float &roll, float &pitch, float &str, float
     if (it != g_overlay.imageParticles.end()) {
         for (const auto &s : it->second) {
             int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
-            if (st == (int)ParticleType::Ripple && s.active) {
+            if (st == (int)ParticleType::Ripple) {
                 roll = s.lightDirRoll;
                 pitch = s.lightDirPitch;
                 str = s.lightDirStr;
@@ -6690,7 +6640,7 @@ bool ParticleUI::getRippleSlotWind(float &windX, float &windY, float &turb) cons
     if (it != g_overlay.imageParticles.end()) {
         for (const auto &s : it->second) {
             int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
-            if (st == (int)ParticleType::Ripple && s.active) {
+            if (st == (int)ParticleType::Ripple) {
                 // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
                 float windRad = s.windDirection * 3.14159265f / 180.0f;
                 windX = sinf(windRad) * s.windStrength;

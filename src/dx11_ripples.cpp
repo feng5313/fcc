@@ -1118,7 +1118,7 @@ bool shouldRun() {
     if (weather::params().oceanEnabled &&
         fxcurvemask::active(fxcurvemask::Slot::Ripple))
         return true;
-    // 多 slot: 不以当前编辑槽 active_ 为准 (水面自动补的水波可能在其它槽)
+    // 多 slot: 扫描全部emitter判定 (水面自动补的水波可能在其它槽)
     if (!particles::g_particleUI || !particles::g_particleSystem) return false;
     bool hasWeather = false;
     for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {

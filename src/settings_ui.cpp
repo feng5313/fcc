@@ -1720,7 +1720,7 @@ static void settingsCollectPresetsAndKeybinds() {
         json p;
         p["name"] = cp.name;
         const auto& s = cp.settings;
-        p["active"] = s.active; p["preset"] = s.preset; p["count"] = s.particleCount;
+        p["preset"] = s.preset; p["count"] = s.particleCount;
         p["windStrength"] = s.windStrength; p["windDirection"] = s.windDirection;
         p["turbulence"] = s.turbulence; p["scope"] = s.scope;
         p["selectedType"] = s.selectedType;

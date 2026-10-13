@@ -82,15 +82,14 @@ bool hasWaterRippleEffect() {
   // 水面线框本身即水波特效来源
   if (hasWaterSurfaceCurves())
     return true;
-  // 激活的水波粒子slot (Ripple/Splash; Splash加载时重映射为Ripple)
+  // 水波粒子slot (Ripple/Splash; Splash加载时重映射为Ripple)
+  // — 数据在场即激活(#10227)
   // imageParticles读需互斥(worker ensureWater可写)
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &imgParticles = g_overlay.imageParticles;
   auto it = imgParticles.find(g_overlay.currentImage);
   if (it != imgParticles.end())
     for (const auto &s : it->second) {
-      if (!s.active)
-        continue;
       const int t = s.selectedType;
       if (t == (int)particles::ParticleType::Ripple ||
           t == (int)particles::ParticleType::Splash)
@@ -100,16 +99,12 @@ bool hasWaterRippleEffect() {
 }
 
 bool hasActiveParticleEffect() {
+  // 有粒子数据即激活(#10227): 当前图存在slot配置
   // imageParticles读需互斥
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &imgParticles = g_overlay.imageParticles;
   auto it = imgParticles.find(g_overlay.currentImage);
-  if (it == imgParticles.end())
-    return false;
-  for (const auto &s : it->second)
-    if (s.active)
-      return true;
-  return false;
+  return it != imgParticles.end() && !it->second.empty();
 }
 
 bool hasGroundSurfaceCurves() {
@@ -645,7 +640,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
     // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器
-    // (因 setActive(false) 会残留水波等 emitter → 切图后水波不重置)
+    // (否则残留水波等 emitter → 切图后水波不重置)
     if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
       if (partIt != imageParticles.end() && !partIt->second.empty()) {
@@ -1033,7 +1028,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     // 值初始化{}压栈残留padding — ParticleSettings含5个bool后各
     // 3字节padding为栈垃圾(每帧变化), 零初始化防御性清零
     particles::ParticleSettings ps{}; // 使用结构体默认值
-    ps.active        = pj.value("active", ps.active);
+    // active开关已删除(#10227): slot数据存在即激活; 旧档"active"字段忽略
     ps.preset        = pj.value("preset", ps.preset);
     ps.particleCount = pj.value("count", ps.particleCount);
     ps.windStrength  = pj.value("windStrength", ps.windStrength);
@@ -1043,12 +1038,13 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.scope         = pj.value("scope", ps.scope);
     ps.selectedType  = pj.value("selectedType", ps.selectedType);
     {
-      // 动态类型(扩展注册)按名解析 — 数字id与会话注册
-      // 序耦合(扩展缺席/注册顺序变化即悬空), 名字跨会话稳定:
+      // 动态类型(扩展注册)按名解析 — 数字id与会话注册序耦合(扩展缺席/注册
+      // 顺序变化即悬空), 名字跨会话稳定:
       //   名字可解析 → selectedType=当前会话id(注册序无关);
-      //   名字未注册(冷启动sidecar解析早于扩展lua注册) → 保留active/名字/
-      //     id原样 — register_type注册成功时按名扫描复活+重建当前媒体发射器;
-      //   无名/空名旧档+动态id未注册 → 同样休眠(仅存数字id无从解析)。
+      //   名字未注册(冷启动sidecar解析早于扩展lua注册) → 保留名字/id原样 —
+      //     register_type注册成功时按名扫描复活+重建当前媒体发射器;
+      //   无名/空名旧档+动态id未注册 → 数据保留无发射器(创建侧防御;
+      //     active开关已删除, 数据在场即激活).
       // 创建侧防御见createCustomEmitter(未注册动态类型跳过建发射器)。
       std::string tn = pj.value("selectedTypeName", std::string());
       if (!tn.empty()) {
@@ -1058,10 +1054,6 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
           if (byName >= 0)
             ps.selectedType = byName;
         }
-      } else if (ps.selectedType >= (int)particles::ParticleType::Count &&
-                 !particles::ParticleRegistry::instance().getTypeMeta(
-                     ps.selectedType)) {
-        ps.active = false; // 旧档裸id: 扩展缺席 → 休眠
       }
     }
     ps.paramTexIdx   = pj.value("paramTexIdx", ps.paramTexIdx);
@@ -1311,7 +1303,6 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
   json pArr = json::array();
   for (const auto &ps : list) {
     json p;
-    p["active"] = ps.active;
     p["preset"] = ps.preset;
     p["count"] = ps.particleCount;
     p["windStrength"] = round6(ps.windStrength);
@@ -2005,7 +1996,6 @@ static std::string serializeSingleImage(
     json parr = json::array();
     for (const auto& ps : *particleList) {
       json p;
-      p["active"] = ps.active;
       p["preset"] = ps.preset;
       p["count"] = ps.particleCount;
       p["windStrength"] = round6(ps.windStrength);
@@ -2059,7 +2049,6 @@ static std::string serializeSingleImage(
   } else if (particle) {
     // 单slot兼容模式
     json p;
-    p["active"] = particle->active;
     p["preset"] = particle->preset;
     p["count"] = particle->particleCount;
     p["windStrength"] = round6(particle->windStrength);
