@@ -1595,6 +1595,29 @@ bool isFullClothDisplayReady() {
 #endif
 }
 
+// 天空/海洋后处理 pass 布料变形场 (#2191): s_gpuActive 与主图 VS deform
+// 绑定同帧一致 (updateSoftBody 每帧刷新, 后处理 pass 在其之后执行),
+// 未激活帧返回 nullptr → 调用方 deformOn=0 跳过校正 (与主图平面图一致)。
+// --cpu 路径 deform 走 VBO 无 SRV, 不支持 (返回 nullptr = 现状行为)。
+void *getDeformFieldForPostFX(int &div) {
+  div = 0;
+#ifdef FCC_USE_DX11
+  if (s_forceCPU)
+    return nullptr;
+  if (!s_useGPU.load(std::memory_order_acquire))
+    return nullptr;
+  if (!s_gpuActive || s_meshDiv < 2)
+    return nullptr;
+  void *srv = sbgpu::getRenderSRV();
+  if (!srv)
+    return nullptr;
+  div = s_meshDiv;
+  return srv;
+#else
+  return nullptr;
+#endif
+}
+
 void setClothWind(bool active, float forceX, float forceY) {
   s_clothWindActive = active;
   s_clothWindForceX = forceX;

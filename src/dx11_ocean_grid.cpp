@@ -402,13 +402,13 @@ void draw(const DrawCtx& ctx) {
     if (!ready() || !g_dx11.context) return;
     if (s_noDraw) return;   // #2180 二分诊断: 编译/状态照常, 仅跳过 draw
     if (ctx.w < 1 || ctx.h < 1 || !ctx.dispSrv) return;
-    if (!ctx.cbData || ctx.cbSize != 368) return;   // CBOcean 布局一致性
+    if (!ctx.cbData || ctx.cbSize != 384) return;   // CBOcean 布局一致性 (#2191 r0~r23)
     if (!ensureDepth(ctx.w, ctx.h)) return;
 
-    // PS t0~t10 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
+    // PS t0~t11 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
     // 给主管线留陌生绑定 — 本 pass 自绑全部槽位, 恢复入态)
-    ID3D11ShaderResourceView* srvGet[11] = {};
-    g_dx11.context->PSGetShaderResources(0, 11, srvGet);
+    ID3D11ShaderResourceView* srvGet[12] = {};
+    g_dx11.context->PSGetShaderResources(0, 12, srvGet);
     ID3D11SamplerState* sampGet[3] = {};
     g_dx11.context->PSGetSamplers(0, 3, sampGet);
     // VS/IA/RS/OM 同纪律保存恢复 (虽然下帧 drawQuad 全量覆盖, pass 自身
@@ -452,7 +452,7 @@ void draw(const DrawCtx& ctx) {
     // FCC_GRID_DEBUG: r21.y=1 正交取证 / =2 scrUV 取证
     // (r21.y=ohPad[0]真保留位恒0; 勿用 r22.w=gridRadius / r20.w=morphPhase
     // — 两者运行期恒>0.5 会劫持正常渲染, 均已踩坑实锤)
-    float cbLocal[92];
+    float cbLocal[96];
     const void* cbSrc = ctx.cbData;
     if (s_debugProj > 0.5f && ctx.cbSize == sizeof(cbLocal)) {
         memcpy(cbLocal, ctx.cbData, sizeof(cbLocal));
@@ -487,11 +487,12 @@ void draw(const DrawCtx& ctx) {
         if (s_noPs) ps = nullptr;   // #2180 二分诊断: 隔离像素侧
         g_dx11.context->PSSetShader(ps, nullptr, 0);
 
-        ID3D11ShaderResourceView* srv[11] = {
+        ID3D11ShaderResourceView* srv[12] = {
             ctx.sceneSrv, ctx.maskSrv, ctx.rippleSrv, ctx.obstSrv, ctx.histSrv,
             ctx.partSrv, ctx.worleySrv, ctx.dispSrv, ctx.normSrv, ctx.skyMaskSrv,
-            ctx.shoreSrv };   // t10 岸距离场 (#10150; null=纹理未绑, 深水语义)
-        g_dx11.context->PSSetShaderResources(0, 11, srv);
+            ctx.shoreSrv,   // t10 岸距离场 (#10150; null=纹理未绑, 深水语义)
+            ctx.deformSrv };  // t11 布料变形场 (#2191; null=布料未激活)
+        g_dx11.context->PSSetShaderResources(0, 12, srv);
         ID3D11SamplerState* samps[3] = { ctx.sampClamp, ctx.sampClamp, ctx.sampWrap };
         g_dx11.context->PSSetSamplers(0, 3, samps);
         // VS: t7 位移图 + s1 WRAP LINEAR (FFT 位移采样)
@@ -518,7 +519,7 @@ void draw(const DrawCtx& ctx) {
         // wireOn(r18.w)=1 → PS 线框分支 (青色+远距淡出); RS=WIREFRAME
         // 只画三角边; 深度只读 (实体pass深度上遮挡测试, 不污染)
         if (ctx.wireframe && !s_noDepth) {
-            float wireCb[92];   // 368B = 23×float4 (CBOcean 布局)
+            float wireCb[96];   // 384B = 24×float4 (CBOcean 布局, #2191 +r23)
             memcpy(wireCb, cbSrc, ctx.cbSize);
             wireCb[18 * 4 + 3] = 1.0f;   // r18.w = wireOn
             static bool s_wireLogged = false;
@@ -551,8 +552,8 @@ void draw(const DrawCtx& ctx) {
     }
 
     // 恢复主管线绑定 (#9656十六轮驱动崩溃修复纪律)
-    g_dx11.context->PSSetShaderResources(0, 11, srvGet);
-    for (int i = 0; i < 11; i++) if (srvGet[i]) srvGet[i]->Release();
+    g_dx11.context->PSSetShaderResources(0, 12, srvGet);
+    for (int i = 0; i < 12; i++) if (srvGet[i]) srvGet[i]->Release();
     g_dx11.context->PSSetSamplers(0, 3, sampGet);
     for (int i = 0; i < 3; i++) if (sampGet[i]) sampGet[i]->Release();
     // VS/IA/RS/OM 恢复入态

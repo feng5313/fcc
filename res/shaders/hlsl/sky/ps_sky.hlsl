@@ -8,6 +8,7 @@
 //   + 地平线雾 + mask 边缘柔性融合 (保持原图无缝)
 // ============================================================================
 #include "hlsl/common/sky_common.hlsl"
+#include "hlsl/common/deform_warp.hlsl"   // #2191 布料变形场 UV 校正
 
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
@@ -29,6 +30,7 @@ cbuffer CB : register(b0) {
     float4 r16;  // 行星3
     float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
     float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
+    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -69,6 +71,8 @@ cbuffer CB : register(b0) {
 #define cloudAltM    r17.z
 #define ageShow      r18.x
 #define agePrev      r18.y
+#define deformOn     r19.x
+#define deformDiv    r19.y
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
@@ -82,6 +86,7 @@ StructuredBuffer<float4> microBuf : register(t8);     // #2100 微星表 (白噪
 StructuredBuffer<uint2> microCell : register(t9);     // #2100 桶索引 (start,count)
 StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表桶索引
 Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
+StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 主图 VS 同款)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -780,6 +785,12 @@ float4 main(PS_IN i) : SV_Target {
     float4 scene = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return scene;
+
+    // #2191 布料变形场校正: 刚性反查 UV → 布料上真实 UV (mask/遮挡/rd
+    // 全部用校正后 UV → 天空内容随全图布料晃动扭动; deformOn=0 布料
+    // 未激活帧跳过, 与主图 deform 绑定状态同帧一致)
+    if (deformOn > 0.5)
+        iuv = deformWarpUV(deformBuf, iuv, (int)deformDiv);
 
     // #9656八轮 (风主: 天空mask没有严格对齐天空线框/线框有锐角mask没有):
     // 旧固定 blur 0.014 (≈20屏幕px) 对称羽化 = 天空渗出+锐角磨圆; 对齐 ocean

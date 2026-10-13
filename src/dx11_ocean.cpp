@@ -23,6 +23,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
+#include "softbody_render.h"   // getDeformFieldForPostFX (#2191 布料跟随)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 
 #include <atomic>
@@ -99,8 +100,9 @@ struct CBOcean {
     float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
     float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线)
     float camGridX, camGridZ, gridOn, gridRadius;     // r22 (#2180 网格pass: 虚拟眼正下方世界xz / grid开关 / 覆盖半径m)
+    float deformOn, deformDiv, ohPad2[2];             // r23 (#2191 布料变形场跟随)
 };
-static_assert(sizeof(CBOcean) == 368, "CBOcean must be 368 bytes (r0~r22)");
+static_assert(sizeof(CBOcean) == 384, "CBOcean must be 384 bytes (r0~r23)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -210,12 +212,12 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
     ID3D11ShaderResourceView* sv610[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv610);
-    ID3D11ShaderResourceView* srv[11] = {};
-    for (int i = 0; i < nSrv && i < 11; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 11, srv);
+    ID3D11ShaderResourceView* srv[12] = {};
+    for (int i = 0; i < nSrv && i < 12; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 12, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[11] = {};
-    g_dx11.context->PSSetShaderResources(0, 11, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[12] = {};
+    g_dx11.context->PSSetShaderResources(0, 12, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv610);     // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv610[i]) sv610[i]->Release();
 }
@@ -548,7 +550,14 @@ void frame() {
     if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
         g_dx11.context->PSSetSamplers(2, 1, &ws);   // s2 WRAP (drawQuad只设s0/s1)
     ID3D11ShaderResourceView* shoreSrv = fxcurvemask::shoreDistSrv();
-    ID3D11ShaderResourceView* srvs[11] = { s_sceneSrv,
+    // #2191 布料变形场: 全图布料激活帧启用海面 UV 校正 (跟随晃动);
+    // deformOn=0 时 shader 不访问 t11, null 绑定安全
+    int deformDiv = 0;
+    ID3D11ShaderResourceView* deformSrv =
+        (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
+    cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
+    cb.deformDiv = (float)deformDiv;
+    ID3D11ShaderResourceView* srvs[12] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -563,7 +572,8 @@ void frame() {
                                           skyActive ? fxcurvemask::srv(fxcurvemask::Slot::Sky)
                                                     : fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t9 天空mask(#10112, 占位mask)
                                           shoreSrv ? shoreSrv
-                                                   : fxcurvemask::srv(fxcurvemask::Slot::Ripple) };  // t10 岸距离场 (#10150; 极端缺失时mask占位=近岸保守降级)
+                                                   : fxcurvemask::srv(fxcurvemask::Slot::Ripple),   // t10 岸距离场 (#10150; 极端缺失时mask占位=近岸保守降级)
+                                          deformSrv };  // t11 布料变形场 (#2191)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
@@ -597,7 +607,7 @@ void frame() {
     cb.gridRadius = dx11oceangrid::kGridRadius;
 
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 11, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 12, &cb, sizeof(cb));
 
     // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
     // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
@@ -610,6 +620,7 @@ void frame() {
         gc.worleySrv = srvs[6]; gc.dispSrv = srvs[7]; gc.normSrv = srvs[8];
         gc.skyMaskSrv = srvs[9];
         gc.shoreSrv = srvs[10];   // t10 岸距离场 (#10150 岸坡物理)
+        gc.deformSrv = srvs[11];  // t11 布料变形场 (#2191)
         gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
         gc.w = g_dx11.width; gc.h = g_dx11.height;
         gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加

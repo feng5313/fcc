@@ -12,6 +12,7 @@
 //     物理直出 (=1, 禁止弄虚作假); iuv/xzW/t/rd 由 VS 投影链给出
 // ----------------------------------------------------------------------------
 #include "hlsl/common/sky_common.hlsl"
+#include "hlsl/common/deform_warp.hlsl"   // #2191 布料变形场 UV 校正
 
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
@@ -37,6 +38,7 @@ cbuffer CB : register(b0) {
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112)
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
+    float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -93,6 +95,8 @@ cbuffer CB : register(b0) {
 #define cloudDens    r20.z
 #define oceanHorizon r21.x
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
+#define deformOn     r23.x    // #2191 布料变形场有效
+#define deformDiv    r23.y    // #2191 deform 网格分度
 
 static const float G_ACC = 9.81;
 
@@ -108,6 +112,8 @@ Texture2DArray fftNormTex : register(t8);  // FFT 法线图 xy=梯度 z=Jxx w=�
 Texture2D skyMaskTex : register(t9);  // 天空线框 mask (#10112: 重叠带动态全遮盖)
 Texture2D<float> shoreDistTex : register(t10);  // #10150 岸距离场 R32F (米,
                                                 // 水>0岸<0; CPU EDT 连续场)
+StructuredBuffer<float4> deformBuf : register(t11);  // #2191 布料变形场 (主图 VS 同款;
+                                                     // deformOn=0 时保证不访问, null 安全)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 SamplerState sampW : register(s2);   // WRAP (#9656二轮: worley平铺采样)

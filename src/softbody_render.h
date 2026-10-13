@@ -132,6 +132,13 @@ bool alwaysClothes();
 /// clothEnabled（默认开）时生效；关闭布料则允许平面图
 bool isFullClothDisplayReady();
 
+/// 天空/海洋后处理 pass 布料变形场 (#2191 跟随全图布料晃动)。
+/// 返回主图 VS 同款 deform SRV (DX11: ID3D11ShaderResourceView*,
+/// StructuredBuffer<float4>, div² 顶点, idx=j*div+i, xy=变形后局部NDC,
+/// rest=(i/(div-1)*2-1, j/(div-1)*2-1)) 并经 div 输出网格分度;
+/// 布料未激活/GPU未就绪/--cpu 路径返回 nullptr (调用方跳过校正)。
+void *getDeformFieldForPostFX(int &div);
+
 /// 设置布料专用风力 (插件声浪系统气动方向)
 /// 独立于direct_wind，仅作用于全图布料粒子，不影响曲线柔体
 void setClothWind(bool active, float forceX, float forceY);

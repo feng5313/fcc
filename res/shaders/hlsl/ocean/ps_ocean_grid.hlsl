@@ -21,7 +21,13 @@ struct PS_IN {
 float4 main(PS_IN i) : SV_Target {
     if (any(i.iuv < 0.0) || any(i.iuv > 1.0)) discard;
 
-    float m = maskTex.Sample(sampMask, i.iuv).r;
+    // #2191 布料变形场校正: VS 投影链给出的 iuv 是刚性反查 → 校正为
+    // 布料上真实 UV (mask/岸场/BSDF 采样跟随晃动; 顶点波浪几何不动)
+    float2 iuv = i.iuv;
+    if (deformOn > 0.5)
+        iuv = deformWarpUV(deformBuf, iuv, (int)deformDiv);
+
+    float m = maskTex.Sample(sampMask, iuv).r;
     if (m < 0.015) discard;   // 线框外: 底图直接透出 (深度不写)
 
     // #10178 GPU取证 (r21.y=ohPad保留位): 波浪高度 P.y 上色 — 红=波峰 蓝=波谷
@@ -50,5 +56,5 @@ float4 main(PS_IN i) : SV_Target {
     float t = length(i.wp - float3(0.0, camH, 0.0));
 
     // 网格入口物理直出: Core gridMode=1 → slopeGain=1 / hGain=cGain=禁用
-    return OceanBSDFCore(i.iuv, i.scrUV, i.pos.xy, xz, xz, t, rd, m, 1.0, 1);
+    return OceanBSDFCore(iuv, i.scrUV, i.pos.xy, xz, xz, t, rd, m, 1.0, 1);
 }

@@ -19,6 +19,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
+#include "softbody_render.h"   // getDeformFieldForPostFX (#2191 布料跟随)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 
 #include <atomic>
@@ -97,7 +98,7 @@ struct CBClouds {                 // 192B
     float evolve, flashI, flashX, flashY;        // r10
     float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位)
 };
-struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
+struct CBSky {                    // r0~r19 = 20×float4 = 320B (#9656二轮: +天球旋转/行星; #2191: +deform)
     float imageCenter[2], imageDisp[2];          // r0
     float cosSin[2], horizonV, fovV;             // r1
     float aspect, time, exposure, edgeFade;      // r2
@@ -117,6 +118,7 @@ struct CBSky {                    // 272B (#9656二轮: +天球旋转/行星)
     float planet3[4];                            // r16
     float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
+    float deformOn, deformDiv, pad6, pad7;       // r19 (#2191 布料变形场跟随)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -893,12 +895,12 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     // t10=starCell 桶索引 (#风主十一轮)
     ID3D11ShaderResourceView* sv6_10[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv6_10);
-    ID3D11ShaderResourceView* srv[12] = {};
-    for (int i = 0; i < nSrv && i < 12; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 12, srv);
+    ID3D11ShaderResourceView* srv[13] = {};
+    for (int i = 0; i < nSrv && i < 13; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 13, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[6] = {};
-    g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[13] = {};
+    g_dx11.context->PSSetShaderResources(0, 13, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv6_10);   // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
 }
@@ -1494,17 +1496,25 @@ void frame() {
     cb.cloudAltM = p.cloudAltitude + p.cloudThickness * 0.35f;
     cb.ageShow = (float)std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
     cb.agePrev = (float)std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
-    ID3D11ShaderResourceView* srvs[12] = { s_sceneSrv, cloudShow, skySrv,
-                                          obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
-                                          forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
-                                          grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
-                                          s_starSrv, cloudPrev, s_microSrv, s_microCellSrv,
-                                          s_starCellSrv,
-                                          waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
-                                                      : skySrv };  // t11 水面mask(#10112 天空优先级最低)
+    // #2191 布料变形场: 全图布料激活帧启用天空 UV 校正 (跟随晃动);
+    // 未激活帧 deformOn=0 — shader 不访问 t12, null 绑定安全
+    int deformDiv = 0;
+    ID3D11ShaderResourceView* deformSrv =
+        (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
+    cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
+    cb.deformDiv = (float)deformDiv;
+    ID3D11ShaderResourceView* srvs[13] = { s_sceneSrv, cloudShow, skySrv,
+                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
+                                           forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
+                                           grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
+                                           s_starSrv, cloudPrev, s_microSrv, s_microCellSrv,
+                                           s_starCellSrv,
+                                           waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
+                                                       : skySrv,   // t11 水面mask(#10112 天空优先级最低)
+                                           deformSrv };  // t12 布料变形场 (#2191)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs,
-             (s_starSrv || waterActive) ? 12 : 6, s_cbSky, &cb, sizeof(cb));
+             (s_starSrv || waterActive || deformSrv) ? 13 : 7, s_cbSky, &cb, sizeof(cb));
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);

@@ -21,6 +21,11 @@ float4 main(PS_IN i) : SV_Target {
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return sceneTex.Sample(samp, i.uv);
 
+    // #2191 布料变形场校正: mask/rd/BSDF 全部用校正后 UV → 海面随全图
+    // 布料晃动扭动 (与天空 pass 同款; deformOn=0 布料未激活帧跳过)
+    if (deformOn > 0.5)
+        iuv = deformWarpUV(deformBuf, iuv, (int)deformDiv);
+
     float m = maskTex.Sample(sampMask, iuv).r;
     if (m < 0.015) return sceneTex.Sample(samp, i.uv);
 
