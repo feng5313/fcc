@@ -84,9 +84,14 @@ bool fileBlob(const std::string& name, const uint8_t** data, uint64_t* size);
 //     *.fpk 递归收集但跳过 extensions/(扩展包不进安装器)
 // 基础 exe = 自身剥离旧尾部(若自身已是安装版)。
 // progress(可选): 打包进度回调(0..1, 工作线程调用; UI 进度条用)。
+// cliCtx(可选): 命令行 --installer 场景(结果/错误经 cliPrint 输出):
+//   stdout 为管道(典型: MSBuild 捕获自定义命令输出按 ACP 打回控制台)时
+//   UTF-8 中文必乱码 → 自动改用英文文案; 真实控制台与 GUI 打包(错误显示
+//   在界面)不受影响, 始终用 i18n 翻译文案。
 // 返回空串=成功; 否则 UTF-8 错误消息。
 std::string makeInstaller(const std::string& targetPath,
-                          const std::function<void(float)>& progress = {});
+                          const std::function<void(float)>& progress = {},
+                          bool cliCtx = false);
 
 // ── 运行期加载钩子(安装版全功能运行) ──────────────────────────────────────
 

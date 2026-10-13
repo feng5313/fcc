@@ -288,6 +288,9 @@ if "%BUILD_INSTALLER%"=="1" (
     del /q fcc-setup-*-x64.exe 2>nul
     del /q fcc-setup-*-x64.exe.manifest 2>nul
     del /q fcc_uninstaller.exe.manifest 2>nul
+    rem Leftover = target exe held by a running installer or AV scan;
+    rem fcc.exe --installer retries briefly, then fails with a Win32 error code.
+    if exist fcc-setup-*-x64.exe echo WARNING: old setup EXE still locked - running installer or AV scan holds it
     echo OK: old setup EXE and manifest cleaned
     echo.
     echo === Build installer EXE - single pass, includes any stale targets ===

@@ -1514,10 +1514,13 @@ int main(int argc, char **argv) {
     if (strcmp(argv[i], "--installer") != 0) continue;
     const char* target = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1] : nullptr;
     if (!target) {
-      cliPrint(_("错误: --installer 需要指定目标路径\n"));
+      // 管道(MSBuild 捕获)下 UTF-8 中文按 ACP 回打必乱码 → 英文
+      cliPrint("%s", cliIsRealConsole()
+                          ? _("错误: --installer 需要指定目标路径\n")
+                          : "ERROR: --installer requires a target path\n");
       fccForceExitNow(1);
     }
-    std::string err = selfinst::makeInstaller(target);
+    std::string err = selfinst::makeInstaller(target, {}, true);
     if (!err.empty()) {
       cliPrint("%s", err.c_str());
       fccForceExitNow(1);

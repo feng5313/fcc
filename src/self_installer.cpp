@@ -345,16 +345,28 @@ struct PackItem {
     std::vector<uint8_t> memData;  // 内存条目(LZMS 压缩产物); 非空优先于其余来源
 };
 
+// 打包错误文案: cliCtx 且 stdout 是管道(典型: MSBuild 捕获自定义命令输出
+// 按 ACP 解码打回控制台)时 UTF-8 中文必乱码 → 英文; 其余场景(真实控制台
+// 交互 CLI / GUI 打包, 错误显示在界面上)用 i18n 翻译文案。
+static std::string packErr(bool cliCtx, const char* cn, const char* en) {
+    return (cliCtx && !cliIsRealConsole()) ? std::string(en)
+                                           : std::string(_(cn));
+}
+
 std::string makeInstaller(const std::string& targetPath,
-                          const std::function<void(float)>& progress) {
+                          const std::function<void(float)>& progress,
+                          bool cliCtx) {
     const State& s = ensureDetected();
 
     // 1. 基础 exe = 自身(已安装版=全文件; 安装版=剥离旧尾)
     std::vector<uint8_t> exe;
-    if (!readSelfExe(exe)) return _("错误: 无法读取自身 exe\n");
+    if (!readSelfExe(exe))
+        return packErr(cliCtx, "错误: 无法读取自身 exe\n",
+                       "ERROR: cannot read self exe\n");
     if (s.installerMode) {
         if (s.baseExeSize == 0 || s.baseExeSize > exe.size())
-            return _("错误: 自身尾部基础 exe 大小非法\n");
+            return packErr(cliCtx, "错误: 自身尾部基础 exe 大小非法\n",
+                           "ERROR: invalid base exe size in self tail\n");
         exe.resize((size_t)s.baseExeSize);
     }
     if (progress) progress(0.02f);
@@ -369,7 +381,9 @@ std::string makeInstaller(const std::string& targetPath,
     std::vector<PackItem> items;
     wchar_t wexe[MAX_PATH * 4];
     DWORD n = GetModuleFileNameW(nullptr, wexe, MAX_PATH * 4);
-    if (n == 0) return _("错误: 无法确定 exe 路径\n");
+    if (n == 0)
+        return packErr(cliCtx, "错误: 无法确定 exe 路径\n",
+                       "ERROR: cannot determine exe path\n");
     fs::path exeDir = fs::path(wexe).parent_path();
     // 2a. 自身尾部文件(安装版): 全部纳入, 尾部优先(与磁盘同名时去重保留尾部)
     for (const auto& e : s.entries)
@@ -531,11 +545,15 @@ std::string makeInstaller(const std::string& targetPath,
                     }
                 }
                 if (resSrc.empty())
-                    return _("错误: 未找到 res 目录, 无法打包 res.fpk\n");
+                    return packErr(cliCtx,
+                                   "错误: 未找到 res 目录, 无法打包 res.fpk\n",
+                                   "ERROR: res directory not found, cannot "
+                                   "pack res.fpk\n");
                 fs::path fpkOut = exeDir / "fpk" / "res.fpk";
                 fs::create_directories(fpkOut.parent_path(), ec);
                 if (!fpk::packResFpk(resSrc, fcc::pathToUtf8(fpkOut)))
-                    return _("错误: 打包 res.fpk 失败\n");
+                    return packErr(cliCtx, "错误: 打包 res.fpk 失败\n",
+                                   "ERROR: failed to pack res.fpk\n");
                 disk.push_back({"fpk/res.fpk", fpkOut});
             }
             // *.fpk 覆盖包(相对 exe; 跳过缓存/扩展包目录 — 扩展不进安装器)
@@ -588,7 +606,10 @@ std::string makeInstaller(const std::string& targetPath,
             }
             std::vector<uint8_t> comp;
             if (!readOk || !lzCompressBlob(raw.data(), raw.size(), comp))
-                return _("错误: fcc.map 读取/压缩失败(崩溃符号表无法打包)\n");
+                return packErr(cliCtx,
+                               "错误: fcc.map 读取/压缩失败(崩溃符号表无法打包)\n",
+                               "ERROR: fcc.map read/compress failed - crash "
+                               "symbols not packed\n");
             PackItem it;
             it.name = "fcc.map.lz";
             it.memData = std::move(comp);
@@ -613,7 +634,8 @@ std::string makeInstaller(const std::string& targetPath,
                 items.end());
 
     if (items.empty())
-        return _("错误: exe 目录下未找到任何可打包文件\n");
+        return packErr(cliCtx, "错误: exe 目录下未找到任何可打包文件\n",
+                       "ERROR: no packable files found in exe directory\n");
 
     // 3. 组装 payload + 文件表
     std::vector<uint8_t> payload, table;
@@ -634,13 +656,21 @@ std::string makeInstaller(const std::string& targetPath,
                    (size_t)sz);
         } else {
             std::ifstream f(it.diskPath, std::ios::binary);
-            if (!f) return _("错误: 无法读取文件: ") + it.name + "\n";
+            if (!f)
+                return packErr(cliCtx, "错误: 无法读取文件: ",
+                               "ERROR: cannot read file: ") +
+                       it.name + "\n";
             sz = (uint64_t)fs::file_size(it.diskPath, ec);
-            if (ec) return _("错误: 无法获取大小: ") + it.name + "\n";
+            if (ec)
+                return packErr(cliCtx, "错误: 无法获取大小: ",
+                               "ERROR: cannot get size: ") +
+                       it.name + "\n";
             payload.resize((size_t)(start + sz));
             f.read((char*)payload.data() + start, (std::streamsize)sz);
             if ((uint64_t)f.gcount() != sz)
-                return _("错误: 读取不完整: ") + it.name + "\n";
+                return packErr(cliCtx, "错误: 读取不完整: ",
+                               "ERROR: short read: ") +
+                       it.name + "\n";
         }
         if (progress)
             progress(0.10f + 0.80f * (float)(itemIdx + 1) / (float)itemCount);
@@ -658,11 +688,32 @@ std::string makeInstaller(const std::string& targetPath,
 
     // 4. 写 target: base exe + payload + table + trailer
     fs::path target = fcc::utf8ToPath(targetPath);
-    std::ofstream out(target, std::ios::binary | std::ios::trunc);
-    if (!out) return _("错误: 无法创建目标文件: ") + targetPath + "\n";
-    out.write((const char*)exe.data(), (std::streamsize)exe.size());
-    out.write((const char*)payload.data(), (std::streamsize)payload.size());
-    out.write((const char*)table.data(), (std::streamsize)table.size());
+    // CreateFileW 而非 ofstream: 需要精确的 Win32 错误码定位打开失败原因。
+    // 同名旧 exe 常被杀毒/索引器短暂独占, 或被运行中的安装包/并发构建占用
+    // (sharing violation) — 占用类错误先短暂重试, 其余(路径/权限/盘满)立即报错。
+    HANDLE hOut = INVALID_HANDLE_VALUE;
+    DWORD openErr = 0;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        hOut = CreateFileW(target.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+        if (hOut != INVALID_HANDLE_VALUE) break;
+        openErr = GetLastError();
+        if (openErr != ERROR_SHARING_VIOLATION &&
+            openErr != ERROR_LOCK_VIOLATION && openErr != ERROR_ACCESS_DENIED)
+            break;
+        Sleep(200);
+    }
+    if (hOut == INVALID_HANDLE_VALUE) {
+        char eb[96];
+        snprintf(eb, sizeof(eb), " (Win32 error %lu)", (unsigned long)openErr);
+        return packErr(cliCtx,
+                       "错误: 无法创建目标文件 - 可能被占用(运行中的安装"
+                       "包/杀毒扫描/并发构建): ",
+                       "ERROR: cannot create target file - locked? running "
+                       "installer/AV scan/concurrent build: ") +
+               targetPath + eb + "\n";
+    }
     // CRC32(payload||table) 一次性计算
     std::vector<uint8_t> pt(payload);
     pt.insert(pt.end(), table.begin(), table.end());
@@ -675,29 +726,55 @@ std::string makeInstaller(const std::string& targetPath,
     wrU32(tr + 28, (uint32_t)items.size());
     wrU32(tr + 32, crc);
     wrU32(tr + 36, kTrailerSize);
-    out.write((const char*)tr, kTrailerSize);
-    if (!out.good()) return _("错误: 写入目标文件失败: ") + targetPath + "\n";
-    out.close();
+    auto writeAll = [&](const void* p, size_t n) -> bool {
+        const uint8_t* q = (const uint8_t*)p;
+        while (n > 0) {
+            DWORD chunk = n > 0x40000000u ? 0x40000000u : (DWORD)n;
+            DWORD wrote = 0;
+            if (!WriteFile(hOut, q, chunk, &wrote, nullptr) || wrote != chunk)
+                return false;
+            q += wrote;
+            n -= wrote;
+        }
+        return true;
+    };
+    bool wok = writeAll(exe.data(), exe.size()) &&
+               writeAll(payload.data(), payload.size()) &&
+               writeAll(table.data(), table.size()) &&
+               writeAll(tr, kTrailerSize);
+    if (!wok) {
+        DWORD err = GetLastError();
+        CloseHandle(hOut);
+        char eb[96];
+        snprintf(eb, sizeof(eb), " (Win32 error %lu)", (unsigned long)err);
+        return packErr(cliCtx, "错误: 写入目标文件失败: ",
+                       "ERROR: write to target file failed: ") +
+               targetPath + eb + "\n";
+    }
+    CloseHandle(hOut);
     if (progress) progress(1.0f);
 
-    char buf[512];
+    // 结果文案仅 CLI(--installer)输出; GUI 打包由设置页进度/结果 UI 呈现。
     // 管道模式(MSBuild 捕获自定义命令输出按 ACP 打回控制台)下
     // UTF-8 中文必乱码 → 真实控制台用翻译文案, 管道用英文。
-    if (cliIsRealConsole()) {
-        snprintf(buf, sizeof(buf),
-                 _("安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n"),
-                 targetPath.c_str(), (unsigned long long)exe.size(),
-                 (unsigned long long)(payload.size() + table.size() + kTrailerSize),
-                 items.size());
-    } else {
-        snprintf(buf, sizeof(buf),
-                 "Installer generated: %s\nBase exe %llu bytes + payload %llu "
-                 "bytes (%zu files)\n",
-                 targetPath.c_str(), (unsigned long long)exe.size(),
-                 (unsigned long long)(payload.size() + table.size() + kTrailerSize),
-                 items.size());
+    if (cliCtx) {
+        char buf[512];
+        if (cliIsRealConsole()) {
+            snprintf(buf, sizeof(buf),
+                     _("安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n"),
+                     targetPath.c_str(), (unsigned long long)exe.size(),
+                     (unsigned long long)(payload.size() + table.size() + kTrailerSize),
+                     items.size());
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "Installer generated: %s\nBase exe %llu bytes + payload "
+                     "%llu bytes (%zu files)\n",
+                     targetPath.c_str(), (unsigned long long)exe.size(),
+                     (unsigned long long)(payload.size() + table.size() + kTrailerSize),
+                     items.size());
+        }
+        cliPrint("%s", buf);
     }
-    cliPrint("%s", buf);
     return std::string();  // 成功
 }
 
