@@ -32,9 +32,11 @@ struct DrawCtx {
     ID3D11ShaderResourceView* histSrv = nullptr;    // t4
     ID3D11ShaderResourceView* partSrv = nullptr;    // t5
     ID3D11ShaderResourceView* worleySrv = nullptr;  // t6
-    ID3D11ShaderResourceView* dispSrv = nullptr;    // t7 (+VS 采样)
-    ID3D11ShaderResourceView* normSrv = nullptr;    // t8
-    ID3D11ShaderResourceView* skyMaskSrv = nullptr; // t9
+    ID3D11ShaderResourceView* dispSrv = nullptr;     // t7 (+VS 采样)
+    ID3D11ShaderResourceView* normSrv = nullptr;     // t8
+    ID3D11ShaderResourceView* skyMaskSrv = nullptr;  // t9
+    ID3D11ShaderResourceView* shoreSrv = nullptr;    // #10150 岸距离场 R32F
+                                                     // (PS t10 + VS t1)
     ID3D11SamplerState* sampClamp = nullptr;        // s0/s1 (CLAMP, 同 dx11_ocean)
     ID3D11SamplerState* sampWrap = nullptr;         // PS s2 WRAP+LINEAR (泡沫/fbm场)
     int w = 0, h = 0;

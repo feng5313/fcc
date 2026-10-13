@@ -405,10 +405,10 @@ void draw(const DrawCtx& ctx) {
     if (!ctx.cbData || ctx.cbSize != 368) return;   // CBOcean 布局一致性
     if (!ensureDepth(ctx.w, ctx.h)) return;
 
-    // PS t0~t9 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
+    // PS t0~t10 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
     // 给主管线留陌生绑定 — 本 pass 自绑全部槽位, 恢复入态)
-    ID3D11ShaderResourceView* srvGet[10] = {};
-    g_dx11.context->PSGetShaderResources(0, 10, srvGet);
+    ID3D11ShaderResourceView* srvGet[11] = {};
+    g_dx11.context->PSGetShaderResources(0, 11, srvGet);
     ID3D11SamplerState* sampGet[3] = {};
     g_dx11.context->PSGetSamplers(0, 3, sampGet);
     // VS/IA/RS/OM 同纪律保存恢复 (虽然下帧 drawQuad 全量覆盖, pass 自身
@@ -487,22 +487,27 @@ void draw(const DrawCtx& ctx) {
         if (s_noPs) ps = nullptr;   // #2180 二分诊断: 隔离像素侧
         g_dx11.context->PSSetShader(ps, nullptr, 0);
 
-        ID3D11ShaderResourceView* srv[10] = {
+        ID3D11ShaderResourceView* srv[11] = {
             ctx.sceneSrv, ctx.maskSrv, ctx.rippleSrv, ctx.obstSrv, ctx.histSrv,
-            ctx.partSrv, ctx.worleySrv, ctx.dispSrv, ctx.normSrv, ctx.skyMaskSrv };
-        g_dx11.context->PSSetShaderResources(0, 10, srv);
+            ctx.partSrv, ctx.worleySrv, ctx.dispSrv, ctx.normSrv, ctx.skyMaskSrv,
+            ctx.shoreSrv };   // t10 岸距离场 (#10150; null=纹理未绑, 深水语义)
+        g_dx11.context->PSSetShaderResources(0, 11, srv);
         ID3D11SamplerState* samps[3] = { ctx.sampClamp, ctx.sampClamp, ctx.sampWrap };
         g_dx11.context->PSSetSamplers(0, 3, samps);
-        // VS: t7 位移图 + s1 POINT WRAP (shader 声明 sampWPoint s1)
-        //     t1 水面mask + s2 CLAMP (#10150 岸坡截断 VS 采样)
+        // VS: t7 位移图 + s1 WRAP LINEAR (FFT 位移采样)
+        //     t1 岸距离场 R32F + s2 CLAMP (#10150 岸坡物理 — 连续距离场,
+        //     替代二值mask采样; null 时绑 mask 占位, VS shoreM≈0 会压扁
+        //     波幅 — 距离场缺失时禁岸交互由 CPU 侧保证非null)
         if (!s_noVsRes) {   // #2180 二分诊断: 隔离 VS 纹理采样
             ID3D11ShaderResourceView* disp = ctx.dispSrv;
             ID3D11SamplerState* pnt = s_pointWrap;
             g_dx11.context->VSSetShaderResources(7, 1, &disp);
             g_dx11.context->VSSetSamplers(1, 1, &pnt);
-            ID3D11ShaderResourceView* msk = ctx.maskSrv;
+            ID3D11ShaderResourceView* shore = ctx.shoreSrv
+                ? ctx.shoreSrv : ctx.maskSrv;   // 占位防未绑UB (距离场缺失时
+                                                // mask 值 0~1≈近岸 → 保守)
             ID3D11SamplerState* clp = ctx.sampClamp;
-            g_dx11.context->VSSetShaderResources(1, 1, &msk);
+            g_dx11.context->VSSetShaderResources(1, 1, &shore);
             g_dx11.context->VSSetSamplers(2, 1, &clp);
         }
 
@@ -546,8 +551,8 @@ void draw(const DrawCtx& ctx) {
     }
 
     // 恢复主管线绑定 (#9656十六轮驱动崩溃修复纪律)
-    g_dx11.context->PSSetShaderResources(0, 10, srvGet);
-    for (int i = 0; i < 10; i++) if (srvGet[i]) srvGet[i]->Release();
+    g_dx11.context->PSSetShaderResources(0, 11, srvGet);
+    for (int i = 0; i < 11; i++) if (srvGet[i]) srvGet[i]->Release();
     g_dx11.context->PSSetSamplers(0, 3, sampGet);
     for (int i = 0; i < 3; i++) if (sampGet[i]) sampGet[i]->Release();
     // VS/IA/RS/OM 恢复入态

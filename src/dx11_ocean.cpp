@@ -206,18 +206,18 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
         }
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-    // t6~t9 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
+    // t6~t10 进入时保存 — #9656十六轮驱动崩溃修复: pass 末尾清 SRV 若清到
     // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
-    ID3D11ShaderResourceView* sv69[4] = {};
-    g_dx11.context->PSGetShaderResources(6, 4, sv69);
-    ID3D11ShaderResourceView* srv[10] = {};
-    for (int i = 0; i < nSrv && i < 10; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 10, srv);
+    ID3D11ShaderResourceView* sv610[5] = {};
+    g_dx11.context->PSGetShaderResources(6, 5, sv610);
+    ID3D11ShaderResourceView* srv[11] = {};
+    for (int i = 0; i < nSrv && i < 11; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 11, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[6] = {};
-    g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
-    g_dx11.context->PSSetShaderResources(6, 4, sv69);    // 恢复主管线绑定
-    for (int i = 0; i < 4; i++) if (sv69[i]) sv69[i]->Release();
+    ID3D11ShaderResourceView* nullSrv[11] = {};
+    g_dx11.context->PSSetShaderResources(0, 11, nullSrv);
+    g_dx11.context->PSSetShaderResources(6, 5, sv610);     // 恢复主管线绑定
+    for (int i = 0; i < 5; i++) if (sv610[i]) sv610[i]->Release();
 }
 
 } // namespace
@@ -547,7 +547,8 @@ void frame() {
     ID3D11ShaderResourceView* wsrv = dx11worley::srv();   // t6 (#9656二轮)
     if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
         g_dx11.context->PSSetSamplers(2, 1, &ws);   // s2 WRAP (drawQuad只设s0/s1)
-    ID3D11ShaderResourceView* srvs[10] = { s_sceneSrv,
+    ID3D11ShaderResourceView* shoreSrv = fxcurvemask::shoreDistSrv();
+    ID3D11ShaderResourceView* srvs[11] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -560,7 +561,9 @@ void frame() {
                                           fftOn ? fftNorm
                                                 : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t8 FFT法线(占位)
                                           skyActive ? fxcurvemask::srv(fxcurvemask::Slot::Sky)
-                                                    : fxcurvemask::srv(fxcurvemask::Slot::Ripple) };  // t9 天空mask(#10112, 占位mask)
+                                                    : fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t9 天空mask(#10112, 占位mask)
+                                          shoreSrv ? shoreSrv
+                                                   : fxcurvemask::srv(fxcurvemask::Slot::Ripple) };  // t10 岸距离场 (#10150; 极端缺失时mask占位=近岸保守降级)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
@@ -594,7 +597,7 @@ void frame() {
     cb.gridRadius = dx11oceangrid::kGridRadius;
 
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 10, &cb, sizeof(cb));
+    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 11, &cb, sizeof(cb));
 
     // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
     // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
@@ -606,6 +609,7 @@ void frame() {
         gc.obstSrv = srvs[3]; gc.histSrv = srvs[4]; gc.partSrv = srvs[5];
         gc.worleySrv = srvs[6]; gc.dispSrv = srvs[7]; gc.normSrv = srvs[8];
         gc.skyMaskSrv = srvs[9];
+        gc.shoreSrv = srvs[10];   // t10 岸距离场 (#10150 岸坡物理)
         gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
         gc.w = g_dx11.width; gc.h = g_dx11.height;
         gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加

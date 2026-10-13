@@ -46,7 +46,9 @@ cbuffer CB : register(b0) {
 #define camXZ        r22.xy
 
 Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (VS 采样)
-Texture2D<float> maskTexVS : register(t1);  // 水面mask (#10150 岸坡截断 VS 采样)
+Texture2D<float> shoreDistTexVS : register(t1);  // #10150 有符号岸距离场 (米,
+                                                // 水>0岸<0; CPU EDT 连续场 —
+                                                // 替代二值mask采样根治岸带量化)
 SamplerState sampWWrap : register(s0);     // WRAP (CPU VSSetSamplers 绑)
 SamplerState sampWLin : register(s1);      // WRAP+LINEAR (#10150 根修: 网格
                                            // 顶点≠texel 对齐, POINT 跨 texel

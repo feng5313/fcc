@@ -51,6 +51,12 @@ void prebakeResetProgress();
 
 bool active(Slot slot);
 ID3D11ShaderResourceView* srv(Slot slot);
+
+/// Ripple 槽有符号岸距离场 (R32F, LINEAR/CLAMP 采样):
+/// 值=米 — 水内>0 (到最近岸像元的欧氏距离), 岸内<0。横向标定 UV 宽=200m。
+/// 连续场 (#10150 岸坡物理): shader 直接采样, 无逐像素 raymarch 级距量化。
+/// 未激活/未算时返回 nullptr (消费端回退深水语义)。
+ID3D11ShaderResourceView* shoreDistSrv();
 ImageMap currentImageMap(Slot slot);
 bool containsUV(Slot slot, float u, float v);
 bool containsScreenPixel(Slot slot, float screenX, float screenY);

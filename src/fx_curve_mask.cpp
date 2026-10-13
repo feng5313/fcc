@@ -36,6 +36,9 @@ struct SlotState {
     std::string lastImage;
     size_t lastCurveSig = 0;
     std::vector<uint8_t> cpu;
+    // #10150 岸距离场 (Ripple 槽专用): 有符号米制, 水>0 岸<0
+    ID3D11Texture2D* distTex = nullptr;
+    ID3D11ShaderResourceView* distSrv = nullptr;
     // bounds 缓存: getBoundsUV 每帧 O(1) 读取, O(res²) 全量扫描仅在
     //   sync() 光栅化时做一次
     bool boundsValid = false;
@@ -116,6 +119,8 @@ size_t curveSignature(const std::vector<BezierCurve>& curves, Slot slot) {
 void destroyTex(SlotState& s) {
     SAFE_RELEASE(s.srv);
     SAFE_RELEASE(s.tex);
+    SAFE_RELEASE(s.distSrv);
+    SAFE_RELEASE(s.distTex);
     s.res = 0;
 }
 
@@ -228,6 +233,130 @@ void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot sl
     rasterizePolys(s.cpu, res, pos, excl);
 }
 
+// ----------------------------------------------------------------------------
+// #10150 岸距离场 — Meijster 精确欧氏距离变换 (2-pass 分离下包络)
+// 根治多层硬边界: 旧 PS 逐像素 raymarch 在二值 mask 上插值退化 → 岸距
+// 量化成级距环带。CPU 一次算全场 (O(res²)), shader 双线性采样天然连续。
+// ----------------------------------------------------------------------------
+
+/// 每像素到 seed 集的平方欧氏距离 (seed(x,y)=true → 0)。
+/// Meijster 2-pass: phase1=一维线性距离 G, phase2 抛物线组合 (u-i)²+G²。
+/// seed 集为空时输出 ~(res-1)² (消费端 400m 封顶=深水语义)。
+void edtSquared(const std::vector<uint8_t>& cpu, int res, bool seedInside,
+                std::vector<int>& d2) {
+    const int INF = res + 1;
+    d2.assign((size_t)res * (size_t)res, INF);
+    // phase 1: 逐列一维线性距离 (垂直扫描, 两次)
+    for (int x = 0; x < res; x++) {
+        bool seedv = ((cpu[(size_t)x] > 127) == seedInside);
+        d2[(size_t)x] = seedv ? 0 : INF;
+        for (int y = 1; y < res; y++) {
+            size_t i = (size_t)y * (size_t)res + (size_t)x;
+            seedv = ((cpu[i] > 127) == seedInside);
+            d2[i] = seedv ? 0 : 1 + d2[i - (size_t)res];
+        }
+        for (int y = res - 2; y >= 0; y--) {
+            size_t i = (size_t)y * (size_t)res + (size_t)x;
+            int dn = d2[i + (size_t)res] + 1;
+            if (dn < d2[i]) d2[i] = dn;
+        }
+    }
+    // phase 2: 逐行分离下包络 (Meijster scan; F(i,x)=(x-i)²+G[i]²)
+    std::vector<int> s(res), t(res), out((size_t)res);
+    for (int y = 0; y < res; y++) {
+        const size_t rb = (size_t)y * (size_t)res;
+        int q = 0;
+        s[0] = 0; t[0] = 0;
+        for (int u = 1; u < res; u++) {
+            const int gu2 = d2[rb + (size_t)u] * d2[rb + (size_t)u];
+            while (q >= 0) {
+                const int gs2 = d2[rb + (size_t)s[q]] * d2[rb + (size_t)s[q]];
+                const int dt = t[q] - s[q];
+                const int du2 = t[q] - u;
+                if (dt * dt + gs2 > du2 * du2 + gu2) q--;
+                else break;
+            }
+            if (q < 0) {
+                q = 0; s[0] = u; t[0] = 0;
+            } else {
+                const int gs2 = d2[rb + (size_t)s[q]] * d2[rb + (size_t)s[q]];
+                const int num = u * u + gu2 - s[q] * s[q] - gs2;
+                const int den = 2 * u - 2 * s[q];   // >0 恒成立
+                int wq = num / den;                  // floor (num 可负)
+                if (num % den != 0 && num < 0) wq--;
+                const int w = 1 + wq;
+                if (w < res) {
+                    q++; s[q] = u; t[q] = w;
+                }
+            }
+        }
+        for (int u = res - 1; u >= 0; u--) {
+            const int du = u - s[q];
+            const int gs2 = d2[rb + (size_t)s[q]] * d2[rb + (size_t)s[q]];
+            out[u] = du * du + gs2;
+            if (u == t[q]) q--;
+        }
+        for (int u = 0; u < res; u++) d2[rb + (size_t)u] = out[u];
+    }
+}
+
+bool ensureDistTex(SlotState& s, int res) {
+    if (s.distTex) {
+        D3D11_TEXTURE2D_DESC cur;
+        s.distTex->GetDesc(&cur);
+        if (s.res == res && cur.Width == (UINT)res) return true;
+        SAFE_RELEASE(s.distSrv);
+        SAFE_RELEASE(s.distTex);
+    }
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = td.Height = (UINT)res;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s.distTex)))
+        return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(s.distTex, &sd,
+                                                       &s.distSrv))) {
+        SAFE_RELEASE(s.distTex);
+        return false;
+    }
+    return true;
+}
+
+/// Ripple mask → 有符号岸距离场 (米, 水>0 岸<0), R32F 上传。
+/// 横向标定 UV 宽=200m (与海洋取景一致); 距离封顶 ±400m (全水/全岸)。
+void computeShoreDistance(SlotState& s) {
+    const int res = s.res;
+    if (res < 2 || s.cpu.empty() || !g_dx11.device) return;
+    static std::vector<int> d2w, d2l;   // 帧外复用 (编辑期才触发)
+    static std::vector<float> out;
+    edtSquared(s.cpu, res, false, d2w);   // seed=岸 → 水内侧距离
+    edtSquared(s.cpu, res, true, d2l);    // seed=水 → 岸内侧距离
+    out.resize((size_t)res * (size_t)res);
+    const float mpp = 200.0f / (float)res;
+    const float cap = 400.0f;
+    for (size_t i = 0; i < out.size(); i++) {
+        float d = (s.cpu[i] > 127)
+                      ? sqrtf((float)d2w[i]) * mpp
+                      : -sqrtf((float)d2l[i]) * mpp;
+        out[i] = std::clamp(d, -cap, cap);
+    }
+    if (!ensureDistTex(s, res)) return;
+    D3D11_BOX box = {};
+    box.right = (UINT)res;
+    box.bottom = (UINT)res;
+    box.back = 1;
+    g_dx11.context->UpdateSubresource(s.distTex, 0, &box, out.data(),
+                                      (UINT)(res * sizeof(float)), 0);
+}
+
 bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
     for (const auto& c : curves) {
         if (kindMatchesSlot(c.objectKind, slot) && c.anchors.size() >= 3)
@@ -297,6 +426,9 @@ bool sync(Slot slot, bool enabled, int resolution) {
     box.back = 1;
     g_dx11.context->UpdateSubresource(s.tex, 0, &box, s.cpu.data(), (UINT)res, 0);
     g_dx11.context->GenerateMips(s.srv);   // mip0更新后重建全链 (#10112 GPU端融合)
+
+    // #10150 岸距离场: Ripple 槽 mask 变化时重算 (连续场, 海洋岸坡物理用)
+    if (slot == Slot::Ripple) computeShoreDistance(s);
 
     // bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次)
     s.boundsValid = false;
@@ -385,6 +517,11 @@ bool active(Slot slot) {
 
 ID3D11ShaderResourceView* srv(Slot slot) {
     return active(slot) ? slotRef(slot).srv : nullptr;
+}
+
+ID3D11ShaderResourceView* shoreDistSrv() {
+    const SlotState& s = slotRef(Slot::Ripple);
+    return (s.active && s.distSrv) ? s.distSrv : nullptr;
 }
 
 ImageMap currentImageMap(Slot slot) {
