@@ -43,7 +43,10 @@ namespace {
 struct ShaderEntry {
     std::string relPath;      // 规范化 (正斜杠)
     std::string fsPath;       // 实际文件系统路径 (正斜杠)
-    std::string group;        // 逻辑组名
+    // 逻辑组名集合 (#10138: 单值→多组 — vs_full 被 sky+ocean 共享、
+    // vs_top_left 被 ripples+sway+ornament 共享, 文件变化须派发全部
+    // 消费组重建; getSource 每次调用追加登记归属)
+    std::set<std::string> groups;
     std::string content;      // 缓存内容 (展开#include后, NUL 结尾由 c_str 保证)
     uint64_t mtime = 0;       // 上次 stat 的 mtime (100ns)
     int64_t size = -1;        // 上次 stat 的 size
@@ -680,8 +683,10 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     uint64_t mt;
     int64_t sz;
     if (!statFile(e.fsPath, mt, sz) || !readFileUtf8(e.fsPath, content)) {
-        dbgPrint("[shaderMgr] ERROR cannot read %s (group=%s)\n",
-                 e.fsPath.c_str(), e.group.c_str());
+        std::string gs;
+        for (auto& g : e.groups) gs += gs.empty() ? g : "," + g;
+        dbgPrint("[shaderMgr] ERROR cannot read %s (groups=%s)\n",
+                 e.fsPath.c_str(), gs.c_str());
         return false;
     }
     // 含 #include 才走展开路径 (纯文件零开销)
@@ -745,8 +750,10 @@ const char* getSource(const char* relPath, const char* group) {
         ShaderEntry e;
         e.relPath = key;
         e.fsPath = g_root + "/" + key;
-        e.group = group;
+        e.groups.insert(group);
         it = g_entries.emplace(key, std::move(e)).first;
+    } else {
+        it->second.groups.insert(group);   // #10138 追加消费组归属
     }
     ShaderEntry& e = it->second;
     if (!e.loaded) {
@@ -785,8 +792,10 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
         ShaderEntry e;
         e.relPath = key;
         e.fsPath = g_root + "/" + key;
-        e.group = group;
+        e.groups.insert(group);
         it = g_entries.emplace(key, std::move(e)).first;
+    } else {
+        it->second.groups.insert(group);   // #10138 追加消费组归属
     }
     ShaderEntry& e = it->second;
     if (!e.loaded) {
@@ -814,7 +823,7 @@ bool getSourceCopyBase(const char* relPath, std::string& out) {
         ShaderEntry e;
         e.relPath = key;
         e.fsPath = g_root + "/" + key;
-        e.group = "particles";
+        e.groups.insert("particles");
         it = g_entries.emplace(key, std::move(e)).first;
     }
     ShaderEntry& e = it->second;
@@ -865,8 +874,10 @@ static bool detectLocked(bool* fileActivity) {
                 e.contentChanged = true;      // 事件侧文件名收集
                 anyDirty = true;
                 if (fileActivity) *fileActivity = true;
-                dbgPrint("[shaderMgr] RELOAD %s (group=%s)\n",
-                         e.relPath.c_str(), e.group.c_str());
+                std::string gs;
+                for (auto& g : e.groups) gs += gs.empty() ? g : "," + g;
+                dbgPrint("[shaderMgr] RELOAD %s (groups=%s)\n",
+                         e.relPath.c_str(), gs.c_str());
             }
             // 内容相同(touch-only/include无实质变化): mtime/size 已在 reload 更新
         }
@@ -890,8 +901,11 @@ static void collectLocked(std::vector<GroupEntry>& toRebuild,
         if (!e.dirty && !e.injectDirty && !e.contentChanged) continue;
         if (e.dirty) {
             e.dirty = false;
-            auto git = g_groups.find(e.group);
-            if (git != g_groups.end()) {
+            // #10138: 多组归属 — 文件被多组消费时全部收集(共享vs_full/
+            // vs_top_left 等); 去重后压入
+            for (auto& gn : e.groups) {
+                auto git = g_groups.find(gn);
+                if (git == g_groups.end()) continue;
                 bool dup = false;
                 for (auto& t : toRebuild)
                     if (t.name == git->second.name) { dup = true; break; }
@@ -932,7 +946,7 @@ int markGroupDirty(const char* group) {
     std::lock_guard<std::mutex> lk(g_mutex);
     int n = 0;
     for (auto& kv : g_entries) {
-        if (kv.second.group == group && kv.second.loaded) {
+        if (kv.second.groups.count(group) && kv.second.loaded) {
             kv.second.dirty = true;
             n++;
         }

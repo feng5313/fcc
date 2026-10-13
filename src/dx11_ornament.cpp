@@ -26,6 +26,12 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"     // shader 外部化+热重载
+#include "main_dispatch.h"      // fcc::mainThreadPost (后台编译完成主线程换装)
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <thread>
 
 #include <algorithm>
 #include <cmath>
@@ -674,82 +680,13 @@ void releaseShaders() {
 }
 
 bool ensureShaders() {
-    if (s_vs && s_psOrn && s_shaderGen == (int)shaderMgr::version())
-        return true;
-    releaseShaders();
-    s_shaderGen = (int)shaderMgr::version();
-
-    const char* vsSrc = shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples");
-    if (!vsSrc) return false;
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_vs);
-    vsBlob->Release();
-    if (!s_vs) return false;
-    if (!compilePS(kPSOrn(), &s_psOrn)) return false;
-
-    D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 128; // CBOrn
-    cbd.Usage = D3D11_USAGE_DYNAMIC;
-    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb))) return false;
-
-    // StructuredBuffer (容量固定 kMaxOrnaments; 只在数据变化时重建内容)
-    if (!s_ornBuf0) {
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = kMaxOrnaments * 16;
-        bd.Usage = D3D11_USAGE_DEFAULT;
-        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        bd.StructureByteStride = 16;
-        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf0))) return false;
-        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        sd.Buffer.NumElements = kMaxOrnaments;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf0, &sd, &s_ornSRV0)))
-            return false;
-
-        bd.ByteWidth = kMaxOrnaments * 16;
-        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf1))) return false;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf1, &sd, &s_ornSRV1)))
-            return false;
-
-        // 链段角度buffer: float4[kMax*2] = (th0..th3),(th4,th5,_,_)
-        bd.ByteWidth = kMaxOrnaments * 2 * 16;
-        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_segBuf))) return false;
-        sd.Buffer.NumElements = kMaxOrnaments * 2;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_segBuf, &sd, &s_segSRV)))
-            return false;
-        s_ornCapacity = kMaxOrnaments;
-    }
-
-    D3D11_SAMPLER_DESC sd = {};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    g_dx11.device->CreateSamplerState(&sd, &s_samp);
-
-    D3D11_SAMPLER_DESC sdMask = {};
-    sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
-
-    D3D11_RASTERIZER_DESC rd = {};
-    rd.FillMode = D3D11_FILL_SOLID;
-    rd.CullMode = D3D11_CULL_NONE;
-    g_dx11.device->CreateRasterizerState(&rd, &s_rs);
-
-    D3D11_DEPTH_STENCIL_DESC dd = {};
-    dd.DepthEnable = FALSE;
-    g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
-
-    D3D11_BLEND_DESC bd = {};
-    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    g_dx11.device->CreateBlendState(&bd, &s_bsOpaque);
-
-    s_inited = true;
-    return true;
+    // #10138 热重载查询化: 主线程不做 D3DCompile。有可用shader→继续渲染
+    // (后台重建期间旧版继续出图); 无→派发后台首编, 完成前跳过挂饰pass。
+    if (s_vs && s_psOrn && s_inited) return true;
+    kickBgCompile();
+    return false;
 }
+
 
 // 重建 Texture2DArray (层数/分辨率变化时)
 bool rebuildMaskArray() {
@@ -919,6 +856,150 @@ bool hasOrnamentCurves() {
 }
 
 } // namespace
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
+static std::atomic<bool> s_bgInflight{false};
+static int s_bgTriedGen = -1;
+
+bool tryBeginBgCompile() {
+    bool idle = false;
+    return s_bgInflight.compare_exchange_strong(idle, true);
+}
+void endBgCompile() { s_bgInflight.store(false); }
+
+void ShaderBuild::release() {
+    if (vs) vs->Release();
+    if (ps) ps->Release();
+    *this = ShaderBuild{};
+}
+
+// 任意线程: D3DCompile+设备Create(无线程标志=线程安全); 源码经
+// getSourceCopy 锁内拷贝。失败保留旧 shader。
+bool compileShadersBg(ShaderBuild& b) {
+    if (!g_dx11.device) return false;
+    std::string vsSrc, psSrc;
+    if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/ornament/ps_ornament.hlsl", "ornament", psSrc)) {
+        dbgPrint("[orn] 热重载bg: shader 源文件缺失\n");
+        return false;
+    }
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+        return false;
+    ID3D11VertexShader* vs = nullptr;
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                      vsBlob->GetBufferSize(), nullptr, &vs);
+    vsBlob->Release();
+    if (!vs) return false;
+    b.release();
+    b.vs = vs;
+    if (!compilePS(psSrc.c_str(), &b.ps)) { b.release(); return false; }
+    return true;
+}
+
+// 主线程: 换装(全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)
+void adoptShaders(ShaderBuild& b) {
+    if (!g_dx11.device || !b.vs || !b.ps) {
+        dbgPrint("[orn] 热重载: 换装产物不完整, 保留旧shader\n");
+        b.release();
+        return;
+    }
+    SAFE_RELEASE(s_vs);
+    SAFE_RELEASE(s_psOrn);
+    s_vs = b.vs; s_psOrn = b.ps;
+    b = ShaderBuild{};
+    s_shaderGen = (int)shaderMgr::version();
+
+    if (!s_cb) {
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.ByteWidth = 128; // CBOrn
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb);
+    }
+
+    // StructuredBuffer (容量固定 kMaxOrnaments; 只在数据变化时重建内容)
+    if (!s_ornBuf0) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = kMaxOrnaments * 16;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf0))) return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = kMaxOrnaments;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf0, &sd, &s_ornSRV0)))
+            return;
+
+        bd.ByteWidth = kMaxOrnaments * 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf1))) return;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf1, &sd, &s_ornSRV1)))
+            return;
+
+        // 链段角度buffer: float4[kMax*2] = (th0..th3),(th4,th5,_,_)
+        bd.ByteWidth = kMaxOrnaments * 2 * 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_segBuf))) return;
+        sd.Buffer.NumElements = kMaxOrnaments * 2;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_segBuf, &sd, &s_segSRV)))
+            return;
+        s_ornCapacity = kMaxOrnaments;
+    }
+
+    if (!s_samp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_samp);
+    }
+
+    if (!s_sampMask) {
+        D3D11_SAMPLER_DESC sdMask = {};
+        sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
+    }
+
+    if (!s_rs) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+    }
+
+    if (!s_dss) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+    }
+
+    if (!s_bsOpaque) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_bsOpaque);
+    }
+    s_inited = true;
+    dbgPrint("[orn] 热重载: shader 重建成功\n");
+}
+
+// 首编后台派发: 主线程 ensureShaders 发现无可用 shader 时调用。
+void kickBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (s_bgTriedGen == (int)v) return;
+    if (!tryBeginBgCompile()) return;
+    s_bgTriedGen = (int)v;
+    std::thread([] {
+        auto b = std::make_shared<ShaderBuild>();
+        bool ok = compileShadersBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) adoptShaders(*b);
+            else b->release();
+            endBgCompile();
+        });
+    }).detach();
+}
 
 int precompileShaders() {
     return precompileShadersImpl();

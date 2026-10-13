@@ -10,7 +10,31 @@
 
 #include "fx_curve_mask.h"
 
+struct ID3D11VertexShader;
+struct ID3D11PixelShader;
+
 namespace dx11ripples {
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
+// D3DCompile; 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
+struct ShaderBuild {
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* psDrop = nullptr;
+    ID3D11PixelShader* psUpdate = nullptr;
+    ID3D11PixelShader* psRender = nullptr;
+    ID3D11PixelShader* psCopy = nullptr;
+    void release();
+};
+/// 任意线程: 编译全部水波 shader (源码经 getSourceCopy 锁内拷贝);
+/// 失败返回 false。
+bool compileShadersBg(ShaderBuild& b);
+/// 主线程: 换装 (全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)。
+void adoptShaders(ShaderBuild& b);
+/// 后台编译原子闸。
+bool tryBeginBgCompile();
+void endBgCompile();
+/// 首编后台派发 (无可用 shader 时; triedGen 失败闸防每帧重派)。
+void kickBgCompile();
 
 struct Params {
     // jquery.ripples: 高度场=图片 UV; drop/render 同一图片空间

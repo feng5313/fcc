@@ -7,7 +7,32 @@
 // ============================================================================
 #pragma once
 
+struct ID3D11ComputeShader;
+
 namespace dx11oceanfft {
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
+// D3DCompile, 编译/报错期间旧 CS 继续跑波场 = 画面与UI不卡) ----
+struct ShaderBuild {
+    ID3D11ComputeShader* spectrum = nullptr;
+    ID3D11ComputeShader* modulate = nullptr;
+    ID3D11ComputeShader* butterfly = nullptr;
+    ID3D11ComputeShader* fft = nullptr;
+    ID3D11ComputeShader* transpose = nullptr;
+    ID3D11ComputeShader* unpack = nullptr;
+    ID3D11ComputeShader* evolve = nullptr;
+    void release();
+};
+/// 任意线程: 编译 7 个 PASS_* CS 变体 (源码经 getSourceCopy 锁内拷贝);
+/// 失败返回 false。
+bool compileShadersBg(ShaderBuild& b);
+/// 主线程: 换装 (全部成功才替换; 失败/不完整自清保留旧)。
+void adoptShaders(ShaderBuild& b);
+/// 后台编译原子闸。
+bool tryBeginBgCompile();
+void endBgCompile();
+/// 首编后台派发 (无可用 CS 时; triedGen 失败闸防每帧重派)。
+void kickBgCompile();
 
 // 主循环海洋帧内调用 (每帧): 调度并派发 compute 管线。
 // enabled=false 零开销早退 (海洋关闭)。

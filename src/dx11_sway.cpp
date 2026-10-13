@@ -28,6 +28,12 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"     // shader 外部化+热重载
+#include "main_dispatch.h"      // fcc::mainThreadPost (后台编译完成主线程换装)
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <thread>
 
 #include <algorithm>
 #include <cmath>
@@ -539,34 +545,13 @@ void releaseSolver() {
 }
 
 bool ensureSolver() {
+    // #10138 查询化: solver CS 编译移后台; 缓冲资源(毫秒级)惰性建。
     if (!g_dx11.device || !g_dx11.context) return false;   // 防御: 设备未就绪/已移除
-    if (s_solverCS && s_solverGen == (int)shaderMgr::version()) return true;
-    releaseSolver();
-    s_solverGen = (int)shaderMgr::version();
-    const char* psSrc = kPSSway();
-    if (!psSrc) {
-        cliPrint("[sway] ensureSolver FAIL: psSrc null\n");
-        releaseSolver();   // 失败整体回滚 — 杜绝半初始化状态误判
+    if (!s_solverCS) {   // CS 缺 → 后台编译(adopt 换装), 完成前摆动跳过
+        kickBgCompile();
         return false;
     }
-    {
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShader(psSrc, "csSwaySolver", "cs_5_0", &blob) || !blob) {
-            cliPrint("[sway] ensureSolver FAIL: compile csSwaySolver\n");
-            releaseSolver();   // 失败整体回滚
-            return false;
-        }
-        HRESULT hr = g_dx11.device->CreateComputeShader(
-            blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
-            &s_solverCS);
-        blob->Release();
-        if (!SUCCEEDED(hr) || !s_solverCS) {
-            cliPrint("[sway] ensureSolver FAIL: CreateComputeShader hr=0x%08lX\n",
-                     (unsigned long)hr);
-            releaseSolver();   // 失败整体回滚
-            return false;
-        }
-    }
+    if (s_oscBuf && s_oscSrv && s_oscUav && s_solverCb) return true;
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 2048 * 16;
     bd.Usage = D3D11_USAGE_DEFAULT;
@@ -609,14 +594,13 @@ bool ensureSolver() {
         return false;
     }
     // θ回读 staging (--debug 探针: GPU弹簧角位移统计 → 幅度↔风力关联)
-    D3D11_BUFFER_DESC sbd = {};
-    sbd.ByteWidth = 2048 * 16;
-    sbd.Usage = D3D11_USAGE_STAGING;
-    sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(g_dx11.device->CreateBuffer(&sbd, nullptr, &s_oscStaging))) {
-        cliPrint("[sway] ensureSolver FAIL: CreateBuffer oscStaging\n");
-        releaseSolver();   // 失败整体回滚
-        return false;
+    if (!s_oscStaging) {
+        D3D11_BUFFER_DESC sbd = {};
+        sbd.ByteWidth = 2048 * 16;
+        sbd.Usage = D3D11_USAGE_STAGING;
+        sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(g_dx11.device->CreateBuffer(&sbd, nullptr, &s_oscStaging)))
+            s_oscStaging = nullptr;   // 仅诊断探针, 失败不阻断
     }
     return true;
 }
@@ -669,118 +653,13 @@ void releaseShaders() {
 }
 
 bool ensureShaders() {
-    if (s_vs && s_psSway && s_shaderGen == (int)shaderMgr::version())
-        return true;
-    releaseShaders();
-    s_shaderGen = (int)shaderMgr::version();
-
-    const char* vsSrc = shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples");
-    if (!vsSrc) return false;
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_vs);
-    vsBlob->Release();
-    if (!s_vs) return false;
-    if (!compilePS(kPSSway(), &s_psSway)) return false;
-
-    D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 176; // CBSway (11×float4)
-    cbd.Usage = D3D11_USAGE_DYNAMIC;
-    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb))) return false;
-
-    // 线条 StructuredBuffer (容量固定 kMaxLines)
-    if (!s_lineBuf) {
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = kMaxLines * 16;
-        bd.Usage = D3D11_USAGE_DEFAULT;
-        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        bd.StructureByteStride = 16;
-        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_lineBuf))) return false;
-        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        sd.Buffer.NumElements = kMaxLines;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_lineBuf, &sd, &s_lineSRV)))
-            return false;
-        s_lineCapacity = kMaxLines;
-    }
-
-    // 植株实体 StructuredBuffer (A/B双表)
-    if (!s_unitBuf) {
-        D3D11_BUFFER_DESC ubd = {};
-        ubd.ByteWidth = kMaxEntities * 16;
-        ubd.Usage = D3D11_USAGE_DEFAULT;
-        ubd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        ubd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        ubd.StructureByteStride = 16;
-        if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_unitBuf))) return false;
-        D3D11_SHADER_RESOURCE_VIEW_DESC usd = {};
-        usd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        usd.Buffer.NumElements = kMaxEntities;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_unitBuf, &usd, &s_unitSRV)))
-            return false;
-        if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_anchorBuf))) return false;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_anchorBuf, &usd, &s_anchorSRV)))
-            return false;
-    }
-
-    // 粗网格索引纹理 64×64 R32G32_UINT (offset,count → CSR)
-    if (!s_entGridTex) {
-        D3D11_TEXTURE2D_DESC gd = {};
-        gd.Width = kGridRes;
-        gd.Height = kGridRes;
-        gd.MipLevels = 1;
-        gd.ArraySize = 1;
-        gd.Format = DXGI_FORMAT_R32G32_UINT;
-        gd.SampleDesc.Count = 1;
-        gd.Usage = D3D11_USAGE_DEFAULT;
-        gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g_dx11.device->CreateTexture2D(&gd, nullptr, &s_entGridTex)))
-            return false;
-        D3D11_SHADER_RESOURCE_VIEW_DESC gsd = {};
-        gsd.Format = DXGI_FORMAT_R32G32_UINT;
-        gsd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        gsd.Texture2D.MipLevels = 1;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(s_entGridTex, &gsd,
-                                                           &s_entGridSRV))) {
-            SAFE_RELEASE(s_entGridTex);
-            return false;
-        }
-    }
-
-    D3D11_SAMPLER_DESC sd = {};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    g_dx11.device->CreateSamplerState(&sd, &s_samp);
-
-    D3D11_SAMPLER_DESC sdMask = {};
-    sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
-
-    D3D11_RASTERIZER_DESC rd = {};
-    rd.FillMode = D3D11_FILL_SOLID;
-    rd.CullMode = D3D11_CULL_NONE;
-    g_dx11.device->CreateRasterizerState(&rd, &s_rs);
-
-    // scissor 光栅化 — sway 只写 mask bounds∪ 覆盖区, 区域外像素
-    //   完全不跑 PS (全屏 PS 对 mask 外像素也需做 scene+mask 采样 early-out)
-    rd.ScissorEnable = TRUE;
-    g_dx11.device->CreateRasterizerState(&rd, &s_rsScissor);
-
-    D3D11_DEPTH_STENCIL_DESC dd = {};
-    dd.DepthEnable = FALSE;
-    g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
-
-    D3D11_BLEND_DESC bd = {};
-    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    g_dx11.device->CreateBlendState(&bd, &s_bsOpaque);
-
-    s_inited = true;
-    return true;
+    // #10138 热重载查询化: 主线程不做 D3DCompile。有可用shader→继续渲染
+    // (后台重建期间旧版继续出图); 无→派发后台首编, 完成前跳过摆动pass。
+    if (s_vs && s_psSway && s_inited) return true;
+    kickBgCompile();
+    return false;
 }
+
 
 // 线条数据变化 → 上传 StructuredBuffer
 // 分槽布局: [0..nF)=forest 段(保序), [nF..nF+nG)=grass 段(保序) —
@@ -1025,6 +904,206 @@ int precompileShadersImpl() {
 }
 
 } // namespace
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
+static std::atomic<bool> s_bgInflight{false};
+static int s_bgTriedGen = -1;
+
+bool tryBeginBgCompile() {
+    bool idle = false;
+    return s_bgInflight.compare_exchange_strong(idle, true);
+}
+void endBgCompile() { s_bgInflight.store(false); }
+
+void ShaderBuild::release() {
+    if (vs) vs->Release();
+    if (ps) ps->Release();
+    if (solverCS) solverCS->Release();
+    *this = ShaderBuild{};
+}
+
+// 任意线程: D3DCompile+设备Create(无线程标志=线程安全); 源码经
+// getSourceCopy 锁内拷贝。失败保留旧 shader。
+bool compileShadersBg(ShaderBuild& b) {
+    if (!g_dx11.device) return false;
+    std::string vsSrc, psSrc;
+    if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/sway/ps_sway.hlsl", "sway", psSrc)) {
+        dbgPrint("[sway] 热重载bg: shader 源文件缺失\n");
+        return false;
+    }
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+        return false;
+    ID3D11VertexShader* vs = nullptr;
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                      vsBlob->GetBufferSize(), nullptr, &vs);
+    vsBlob->Release();
+    if (!vs) return false;
+    b.release();
+    b.vs = vs;
+    if (!compilePS(psSrc.c_str(), &b.ps)) { b.release(); return false; }
+    {
+        // 弹簧积分器: 同一 ps_sway.hlsl 的 csSwaySolver 入口
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShader(psSrc.c_str(), "csSwaySolver", "cs_5_0", &blob) ||
+            !blob) {
+            b.release();
+            return false;
+        }
+        HRESULT hr = g_dx11.device->CreateComputeShader(
+            blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
+            &b.solverCS);
+        blob->Release();
+        if (FAILED(hr) || !b.solverCS) {
+            b.release();
+            return false;
+        }
+    }
+    return true;
+}
+
+// 主线程: 换装(全成功才替换+建CB/sampler; 失败/不完整自清保留旧)
+void adoptShaders(ShaderBuild& b) {
+    if (!g_dx11.device || !b.vs || !b.ps || !b.solverCS) {
+        dbgPrint("[sway] 热重载: 换装产物不完整, 保留旧shader\n");
+        b.release();
+        return;
+    }
+    SAFE_RELEASE(s_vs);
+    SAFE_RELEASE(s_psSway);
+    SAFE_RELEASE(s_solverCS);
+    s_vs = b.vs; s_psSway = b.ps; s_solverCS = b.solverCS;
+    b = ShaderBuild{};
+    s_shaderGen = (int)shaderMgr::version();
+    s_solverGen = (int)shaderMgr::version();
+
+    if (!s_cb) {
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.ByteWidth = 176; // CBSway (11×float4)
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb);
+    }
+
+    // 线条 StructuredBuffer (容量固定 kMaxLines)
+    if (!s_lineBuf) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = kMaxLines * 16;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_lineBuf))) return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = kMaxLines;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_lineBuf, &sd, &s_lineSRV)))
+            return;
+        s_lineCapacity = kMaxLines;
+    }
+
+    // 植株实体 StructuredBuffer (A/B双表)
+    if (!s_unitBuf) {
+        D3D11_BUFFER_DESC ubd = {};
+        ubd.ByteWidth = kMaxEntities * 16;
+        ubd.Usage = D3D11_USAGE_DEFAULT;
+        ubd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ubd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        ubd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_unitBuf))) return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC usd = {};
+        usd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        usd.Buffer.NumElements = kMaxEntities;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_unitBuf, &usd, &s_unitSRV)))
+            return;
+        if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_anchorBuf))) return;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_anchorBuf, &usd, &s_anchorSRV)))
+            return;
+    }
+
+    // 粗网格索引纹理 64×64 R32G32_UINT (offset,count → CSR)
+    if (!s_entGridTex) {
+        D3D11_TEXTURE2D_DESC gd = {};
+        gd.Width = kGridRes;
+        gd.Height = kGridRes;
+        gd.MipLevels = 1;
+        gd.ArraySize = 1;
+        gd.Format = DXGI_FORMAT_R32G32_UINT;
+        gd.SampleDesc.Count = 1;
+        gd.Usage = D3D11_USAGE_DEFAULT;
+        gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&gd, nullptr, &s_entGridTex)))
+            return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC gsd = {};
+        gsd.Format = DXGI_FORMAT_R32G32_UINT;
+        gsd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        gsd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_entGridTex, &gsd,
+                                                           &s_entGridSRV))) {
+            SAFE_RELEASE(s_entGridTex);
+            return;
+        }
+    }
+
+    if (!s_samp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_samp);
+    }
+
+    if (!s_sampMask) {
+        D3D11_SAMPLER_DESC sdMask = {};
+        sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
+    }
+
+    if (!s_rs) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+        // scissor 光栅化 — sway 只写 mask bounds∪ 覆盖区, 区域外像素
+        //   完全不跑 PS (全屏 PS 对 mask 外像素也需做 scene+mask 采样 early-out)
+        rd.ScissorEnable = TRUE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_rsScissor);
+    }
+
+    if (!s_dss) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+    }
+
+    if (!s_bsOpaque) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_bsOpaque);
+    }
+    s_inited = true;
+    dbgPrint("[sway] 热重载: shader 重建成功\n");
+}
+
+// 首编后台派发: 主线程 ensureShaders/ensureSolver 发现缺失时调用。
+void kickBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (s_bgTriedGen == (int)v) return;
+    if (!tryBeginBgCompile()) return;
+    s_bgTriedGen = (int)v;
+    std::thread([] {
+        auto b = std::make_shared<ShaderBuild>();
+        bool ok = compileShadersBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) adoptShaders(*b);
+            else b->release();
+            endBgCompile();
+        });
+    }).detach();
+}
+
 
 int precompileShaders() {
     return precompileShadersImpl();

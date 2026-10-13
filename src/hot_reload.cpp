@@ -11,7 +11,13 @@
 #include "log.h"
 #include "main_dispatch.h"        // fcc::mainThreadPost (主线程marshal)
 #include "dx11_context.h"         // Dx11RenderShaderBuild / dx11HoldPipelineReload
-                                     // dx11LastShaderError / dx11CompileStats
+                                      // dx11LastShaderError / dx11CompileStats
+#include "dx11_sky.h"             // #10138 特效组后台编译/换装
+#include "dx11_ocean.h"
+#include "dx11_ocean_fft.h"
+#include "dx11_ripples.h"
+#include "dx11_sway.h"
+#include "dx11_ornament.h"
 #include "softbody_gpu.h"         // SbShaderBuild
 #include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
 #include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
@@ -482,6 +488,34 @@ void dispatchParticles(unsigned long long seq) {
 }
 
 // ---------------------------------------------------------------- shader组分发
+// #10138: 特效组(sky/ocean/oceanfft/ripples/sway/ornament)后台编译+主线程
+// 换装 — 与 render/softbody 同模式。主线程帧路径 ensureShaders 已查询化
+// (旧shader继续渲染=画面不冻结), 编译成败在本周期如实上报(成功toast/
+// 失败toast+报错窗口)。组级原子闸在飞时放弃本轮(dirty重标, watcher冷却
+// 后重派); end() 在主线程 adopt 之后放闸 → 连续周期不乱序。
+template <typename Build>
+void dispatchFxGroup(unsigned long long seq, const char* group,
+                     bool (*tryBegin)(), bool (*compile)(Build&),
+                     void (*adopt)(Build&), void (*end)()) {
+    if (!tryBegin()) {
+        dbgPrint("[hot-reload] %s组在飞, 跳过本轮派发(冷却后重试)\n", group);
+        cycleAbandon(seq);
+        shaderMgr::markGroupDirty(group);
+        return;
+    }
+    runBg([seq, group, compile, adopt, end] {
+        auto b = std::make_shared<Build>();
+        bool ok = compile(*b);
+        cycleReport(seq, group, ok, ok ? "" : dx11LastShaderError());
+        fcc::mainThreadPost([b, ok, adopt, end] {
+            if (ok) adopt(*b);
+            else b->release();   // 失败产物自清(旧shader保留继续渲染)
+            end();
+        });
+        cycleDone(seq);
+    });
+}
+
 void dispatchGroups(const std::vector<std::string>& files,
                     const std::vector<std::string>& groups) {
     // toast标签: 单文件=文件名(相对路径); 多文件=N着色器(i18n); 纯注入=注入
@@ -523,7 +557,8 @@ void dispatchGroups(const std::vector<std::string>& files,
     int n = 0;
     for (auto& g : groups) {
         if (g == "render" || g == "dx11-hold" || g == "softbody" ||
-            g == "particles")
+            g == "particles" || g == "sky" || g == "ocean" || g == "oceanfft" ||
+            g == "ripples" || g == "sway" || g == "ornament")
             n++;
     }
     unsigned long long seq = cycleBegin(label, n, injectOnly);
@@ -564,6 +599,32 @@ void dispatchGroups(const std::vector<std::string>& files,
             });
         } else if (g == "particles") {
             dispatchParticles(seq);
+        } else if (g == "sky") {
+            dispatchFxGroup(seq, "sky", dx11sky::tryBeginBgCompile,
+                            dx11sky::compileShadersBg, dx11sky::adoptShaders,
+                            dx11sky::endBgCompile);
+        } else if (g == "ocean") {
+            dispatchFxGroup(seq, "ocean", dx11ocean::tryBeginBgCompile,
+                            dx11ocean::compileShadersBg, dx11ocean::adoptShaders,
+                            dx11ocean::endBgCompile);
+        } else if (g == "oceanfft") {
+            dispatchFxGroup(seq, "oceanfft", dx11oceanfft::tryBeginBgCompile,
+                            dx11oceanfft::compileShadersBg,
+                            dx11oceanfft::adoptShaders,
+                            dx11oceanfft::endBgCompile);
+        } else if (g == "ripples") {
+            dispatchFxGroup(seq, "ripples", dx11ripples::tryBeginBgCompile,
+                            dx11ripples::compileShadersBg,
+                            dx11ripples::adoptShaders,
+                            dx11ripples::endBgCompile);
+        } else if (g == "sway") {
+            dispatchFxGroup(seq, "sway", dx11sway::tryBeginBgCompile,
+                            dx11sway::compileShadersBg, dx11sway::adoptShaders,
+                            dx11sway::endBgCompile);
+        } else if (g == "ornament") {
+            dispatchFxGroup(seq, "ornament", dx11orn::tryBeginBgCompile,
+                            dx11orn::compileShadersBg, dx11orn::adoptShaders,
+                            dx11orn::endBgCompile);
         }
     }
 }

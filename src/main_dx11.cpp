@@ -3506,6 +3506,11 @@ int main(int argc, char **argv) {
     shaderMgr::registerGroup("ocean", [](void*) {
       // ocean 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
     }, nullptr);
+    shaderMgr::registerGroup("oceanfft", [](void*) {
+      // #10138: FFT 波场 CS 组(cs_ocean_fft.hlsl group="oceanfft") —
+      // 原先从未注册 = 该文件改动不触发热重载派发(既有bug)。
+      // 重建由热重载中心后台编译+换装(同 ocean 组)。
+    }, nullptr);
     shaderMgr::registerGroup("sway", [](void*) {
       // sway 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
     }, nullptr);

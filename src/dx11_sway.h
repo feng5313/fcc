@@ -11,8 +11,30 @@
 #include <vector>
 
 struct ImDrawList;
+struct ID3D11VertexShader;
+struct ID3D11PixelShader;
+struct ID3D11ComputeShader;
 
 namespace dx11sway {
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
+// D3DCompile; 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
+struct ShaderBuild {
+    ID3D11VertexShader* vs = nullptr;      // ripples/vs_top_left (共享)
+    ID3D11PixelShader* ps = nullptr;       // sway/ps_sway
+    ID3D11ComputeShader* solverCS = nullptr;  // ps_sway @csSwaySolver 弹簧积分器
+    void release();
+};
+/// 任意线程: 编全部 sway shader (源码经 getSourceCopy 锁内拷贝);
+/// 失败返回 false。
+bool compileShadersBg(ShaderBuild& b);
+/// 主线程: 换装 (全成功才替换; 失败/不完整自清保留旧)。
+void adoptShaders(ShaderBuild& b);
+/// 后台编译原子闸。
+bool tryBeginBgCompile();
+void endBgCompile();
+/// 首编后台派发 (渲染 shader 或 solver CS 缺失时; triedGen 失败闸)。
+void kickBgCompile();
 
 struct Params {
     // 风源合成结果 (图片UV空间: +u=右, +v=下)

@@ -19,6 +19,12 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
+#include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <thread>
 
 #include <cmath>
 #include <cstring>
@@ -647,78 +653,12 @@ static void ensureStarBuf() {
 }
 
 bool ensureShaders() {
-    if (s_vs && s_psClouds && s_psSky && s_shaderGen == (int)shaderMgr::version())
-        return true;
-    // 版本变化或未建: 释放重建 (失败保留旧 → 先编译后释放)
-    ID3DBlob* vsBlob = nullptr;
-    ID3D11VertexShader* vs = nullptr;
-    ID3D11PixelShader* psC = nullptr;
-    ID3D11PixelShader* psS = nullptr;
-    if (!dx11CompileShader(kVS(), "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
-    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                                   vsBlob->GetBufferSize(), nullptr, &vs);
-    vsBlob->Release();
-    if (FAILED(hr) || !vs) return false;
-    auto mkPS = [&](const char* src, ID3D11PixelShader** out) {
-        ID3DBlob* b = nullptr;
-        if (!dx11CompileShader(src, "main", "ps_5_0", &b) || !b) return false;
-        hr = g_dx11.device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(),
-                                              nullptr, out);
-        b->Release();
-        return SUCCEEDED(hr) && *out;
-    };
-    if (!mkPS(kPSClouds(), &psC) || !mkPS(kPSSky(), &psS)) return false;
-
-    // 编译全部成功 → 换装
-    SAFE_RELEASE(s_vs); SAFE_RELEASE(s_psClouds); SAFE_RELEASE(s_psSky);
-    s_vs = vs; s_psClouds = psC; s_psSky = psS;
-    s_shaderGen = (int)shaderMgr::version();
-
-    if (!s_cbClouds) {
-        D3D11_BUFFER_DESC d = {};
-        d.Usage = D3D11_USAGE_DYNAMIC;
-        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d.ByteWidth = sizeof(CBClouds);
-        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbClouds);
-    }
-    if (!s_cbSky) {
-        D3D11_BUFFER_DESC d = {};
-        d.Usage = D3D11_USAGE_DYNAMIC;
-        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d.ByteWidth = sizeof(CBSky);
-        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbSky);
-    }
-    if (!s_samp) {
-        D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        g_dx11.device->CreateSamplerState(&sd, &s_samp);
-    }
-    if (!s_sampMask) {
-        D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        g_dx11.device->CreateSamplerState(&sd, &s_sampMask);
-    }
-    if (!s_rs) {
-        D3D11_RASTERIZER_DESC rd = {};
-        rd.FillMode = D3D11_FILL_SOLID;
-        rd.CullMode = D3D11_CULL_NONE;
-        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
-    }
-    if (!s_dss) {
-        D3D11_DEPTH_STENCIL_DESC dd = {};
-        dd.DepthEnable = FALSE;
-        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
-    }
-    if (!s_bs) {
-        D3D11_BLEND_DESC bd = {};
-        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        g_dx11.device->CreateBlendState(&bd, &s_bs);
-    }
-    return true;
+    // #10138 热重载查询化: 主线程不做 D3DCompile(ps_clouds 冷编译实测
+    // 可达5s=UI卡死根因; 报错时每帧重试失败编译更糟)。有可用shader→直接
+    // 渲染(后台重建期间旧版继续出图); 无→派发后台首编, 完成前跳过天空pass。
+    if (s_vs && s_psClouds && s_psSky) return true;
+    kickBgCompile();
+    return false;
 }
 
 void destroyScene() {
@@ -985,6 +925,133 @@ double s_lastCloudT = -1.0;
 
 } // namespace
 
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
+static std::atomic<bool> s_bgInflight{false};
+static int s_bgTriedGen = -1;
+
+bool tryBeginBgCompile() {
+    bool idle = false;
+    return s_bgInflight.compare_exchange_strong(idle, true);
+}
+void endBgCompile() { s_bgInflight.store(false); }
+
+void ShaderBuild::release() {
+    if (vs) vs->Release();
+    if (psClouds) psClouds->Release();
+    if (psSky) psSky->Release();
+    *this = ShaderBuild{};
+}
+
+// 任意线程: D3DCompile+设备Create(无线程标志=线程安全); 源码经
+// getSourceCopy 锁内拷贝。失败保留旧 shader。
+bool compileShadersBg(ShaderBuild& b) {
+    if (!g_dx11.device) return false;
+    std::string vsSrc, psCloudsSrc, psSkySrc;
+    if (!shaderMgr::getSourceCopy("hlsl/sky/vs_full.hlsl", "sky", vsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/sky/ps_clouds.hlsl", "sky", psCloudsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/sky/ps_sky.hlsl", "sky", psSkySrc)) {
+        dbgPrint("[sky] 热重载bg: shader 源文件缺失\n");
+        return false;
+    }
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+        return false;
+    ID3D11VertexShader* vs = nullptr;
+    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                                    vsBlob->GetBufferSize(), nullptr, &vs);
+    vsBlob->Release();
+    if (FAILED(hr) || !vs) return false;
+    b.release();
+    b.vs = vs;
+    auto mkPS = [&](const char* src, ID3D11PixelShader** out) {
+        ID3DBlob* bl = nullptr;
+        if (!dx11CompileShader(src, "main", "ps_5_0", &bl) || !bl) return false;
+        hr = g_dx11.device->CreatePixelShader(bl->GetBufferPointer(),
+                                              bl->GetBufferSize(), nullptr, out);
+        bl->Release();
+        return SUCCEEDED(hr) && *out;
+    };
+    if (!mkPS(psCloudsSrc.c_str(), &b.psClouds)) { b.release(); return false; }
+    if (!mkPS(psSkySrc.c_str(), &b.psSky)) { b.release(); return false; }
+    return true;
+}
+
+// 主线程: 换装(全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)
+void adoptShaders(ShaderBuild& b) {
+    if (!g_dx11.device || !b.vs || !b.psClouds || !b.psSky) {
+        dbgPrint("[sky] 热重载: 换装产物不完整, 保留旧shader\n");
+        b.release();
+        return;
+    }
+    SAFE_RELEASE(s_vs); SAFE_RELEASE(s_psClouds); SAFE_RELEASE(s_psSky);
+    s_vs = b.vs; s_psClouds = b.psClouds; s_psSky = b.psSky;
+    b = ShaderBuild{};
+    s_shaderGen = (int)shaderMgr::version();
+
+    if (!s_cbClouds) {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        d.ByteWidth = sizeof(CBClouds);
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbClouds);
+    }
+    if (!s_cbSky) {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        d.ByteWidth = sizeof(CBSky);
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbSky);
+    }
+    if (!s_samp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_samp);
+    }
+    if (!s_sampMask) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_sampMask);
+    }
+    if (!s_rs) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+    }
+    if (!s_dss) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+    }
+    if (!s_bs) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_bs);
+    }
+    dbgPrint("[sky] 热重载: shader 重建成功\n");
+}
+
+// 首编后台派发: 主线程 ensureShaders/warmUp 发现无可用 shader 时调用。
+void kickBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (s_bgTriedGen == (int)v) return;
+    if (!tryBeginBgCompile()) return;
+    s_bgTriedGen = (int)v;
+    std::thread([] {
+        auto b = std::make_shared<ShaderBuild>();
+        bool ok = compileShadersBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) adoptShaders(*b);
+            else b->release();
+            endBgCompile();
+        });
+    }).detach();
+}
+
 int precompileShaders() {
     struct Item { const char* src; const char* target; };
     const Item items[] = {
@@ -1004,24 +1071,38 @@ int precompileShaders() {
     return ok;
 }
 
-// 后台预热进行中标志 (#2131): bake CPU烘焙+shader编译+RT创建实测~1.2s,
-// 由启动线程后台执行; 进行中 frame() 首部早退(天空/场景光照晚~1s渐进出现,
-// 图片立即出图)。store(release)/load(acquire) 保证后台写的 s_vs/s_noise3DSrv
-// 等对 gate 放行后的主线程可见 (happens-before)。
+// 后台预热进行中标志 (#2131): bake CPU烘焙+RT创建实测~1.2s, 由启动线程
+// 后台执行; 进行中 frame() 首部早退(天空/场景光照晚~1s渐进出现, 图片立即
+// 出图)。#10138: shader 编译改 kickBgCompile 后台派发(主线程/warmUp线程
+// 都不做秒级 D3DCompile)。store(release)/load(acquire) 保证后台写的
+// s_vs/s_noise3DSrv 等对 gate 放行后的主线程可见 (happens-before)。
 static std::atomic<bool> s_warmPending{false};
+
+// 云噪声烘焙后台闸 (#10138): bake ~1.2s CPU 烘焙绝不上主线程
+// (warmUp 未跑过的场景 frame() 兜底触发时)。
+static std::atomic<bool> s_bakeInflight{false};
+static void kickBakeNoise() {
+    if (s_noise3DSrv) return;   // 已烘焙
+    bool idle = false;
+    if (!s_bakeInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([] {
+        bakeCloudNoise();
+        s_bakeInflight.store(false);
+        g_viewer.needsUpdate = true;   // 烘焙完成唤醒渲染帧
+    }).detach();
+}
 
 void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     s_warmPending.store(true, std::memory_order_release);
     double t0 = platformGetTime();
-    if (ensureShaders()) {
-    bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次)
+    kickBgCompile();   // #10138 首编后台派发(主线程/本线程都不做秒级编译)
+    bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次; 本函数在后台线程)
     if (g_dx11.width > 0 && g_dx11.height > 0) {
         ensureScene(g_dx11.width, g_dx11.height);
         int sp; float st, ls;
         qualityFor(0, sp, st, ls);
         ensureCloudRT(g_dx11.width, g_dx11.height, sp);
-    }
     }
     dbgPrint("[sky] warmUp: %.1fms (后台)\n", (platformGetTime() - t0) * 1000.0);
     s_warmPending.store(false, std::memory_order_release);
@@ -1043,8 +1124,9 @@ void frame() {
     if (s_warmPending.load(std::memory_order_acquire))
         return;   // #2131 后台预热进行中: 天空pass跳过(资源构建竞态防护)
     if (!ensureShaders()) return;
-    bakeCloudNoise();   // #2100 幂等首帧烘焙 (warmUp 需天空线框, 无线框
-                        // 实例由 frame 路径兜底 — 否则 t7 空绑定云全灭)
+    // #2100/#10138 幂等首帧烘焙兜底改后台派发(warmUp 未跑过的场景;
+    // CPU烘焙~1.2s绝不上主线程 — 完成前 t7 空绑定云渐现, 图片不受影响)
+    kickBakeNoise();
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
     if (!captureScene()) return;

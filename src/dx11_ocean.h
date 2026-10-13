@@ -9,10 +9,31 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+struct ID3D11VertexShader;
+struct ID3D11PixelShader;
+
 namespace dx11ocean {
 
 /// 仅预编译 HLSL → 磁盘 shader cache (无需 D3D 设备)。返回成功数 (2)。
 int precompileShaders();
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (主线程帧路径永不做 D3DCompile,
+// 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
+struct ShaderBuild {
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    void release();   // 释放全部对象并归零
+};
+/// 任意线程: 编译 vs_full/ps_ocean (源码经 getSourceCopy 锁内拷贝);
+/// 失败返回 false (错误文本见 dx11LastShaderError)。
+bool compileShadersBg(ShaderBuild& b);
+/// 主线程: 换装 (全成功才替换旧对象并建 CB/sampler; 失败/不完整自清保留旧)。
+void adoptShaders(ShaderBuild& b);
+/// 后台编译原子闸 (true=获得编译权, 调用方须在结束时 endBgCompile)。
+bool tryBeginBgCompile();
+void endBgCompile();
+/// 首编后台派发 (无可用 shader 时; triedGen 失败闸防每帧重派风暴)。
+void kickBgCompile();
 
 /// 首帧 Present 前预热
 void warmUpForFirstFrame();

@@ -22,10 +22,15 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
+#include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <algorithm>
+#include <memory>
+#include <string>
+#include <thread>
 #include <d3dcompiler.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -120,63 +125,12 @@ int s_partOX = 0, s_partOY = 0, s_partOW = 0, s_partOH = 0;
 int s_histW = 0, s_histH = 0;
 
 bool ensureShaders() {
-    if (s_vs && s_ps && s_shaderGen == (int)shaderMgr::version()) return true;
-    ID3DBlob* vsBlob = nullptr;
-    ID3D11VertexShader* vs = nullptr;
-    ID3D11PixelShader* ps = nullptr;
-    if (!dx11CompileShader(kVS(), "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
-    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                                   vsBlob->GetBufferSize(), nullptr, &vs);
-    vsBlob->Release();
-    if (FAILED(hr) || !vs) return false;
-    ID3DBlob* b = nullptr;
-    if (!dx11CompileShader(kPSOcean(), "main", "ps_5_0", &b) || !b) return false;
-    hr = g_dx11.device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(),
-                                          nullptr, &ps);
-    b->Release();
-    if (FAILED(hr) || !ps) return false;
-
-    SAFE_RELEASE(s_vs); SAFE_RELEASE(s_ps);
-    s_vs = vs; s_ps = ps;
-    s_shaderGen = (int)shaderMgr::version();
-
-    if (!s_cb) {
-        D3D11_BUFFER_DESC d = {};
-        d.Usage = D3D11_USAGE_DYNAMIC;
-        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d.ByteWidth = sizeof(CBOcean);
-        g_dx11.device->CreateBuffer(&d, nullptr, &s_cb);
-    }
-    if (!s_samp) {
-        D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        g_dx11.device->CreateSamplerState(&sd, &s_samp);
-    }
-    if (!s_sampMask) {
-        D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        g_dx11.device->CreateSamplerState(&sd, &s_sampMask);
-    }
-    if (!s_rs) {
-        D3D11_RASTERIZER_DESC rd = {};
-        rd.FillMode = D3D11_FILL_SOLID;
-        rd.CullMode = D3D11_CULL_NONE;
-        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
-    }
-    if (!s_dss) {
-        D3D11_DEPTH_STENCIL_DESC dd = {};
-        dd.DepthEnable = FALSE;
-        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
-    }
-    if (!s_bs) {
-        D3D11_BLEND_DESC bd = {};
-        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        g_dx11.device->CreateBlendState(&bd, &s_bs);
-    }
-    return true;
+    // #10138 热重载查询化: 主线程永不做 D3DCompile(冷编译实测可达5s=UI卡死
+    // 根因; 报错时每帧重试失败编译更糟)。有可用shader→直接渲染(后台重建
+    // 期间旧版继续出图); 无→派发后台首编, 完成前跳过海洋pass。
+    if (s_vs && s_ps) return true;
+    kickBgCompile();
+    return false;
 }
 
 void destroyScene() {
@@ -266,6 +220,128 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 
 } // namespace
 
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
+static std::atomic<bool> s_bgInflight{false};
+static int s_bgTriedGen = -1;   // 已派发过的版本(失败后不再每帧重派, 等版本前进)
+
+bool tryBeginBgCompile() {
+    bool idle = false;
+    return s_bgInflight.compare_exchange_strong(idle, true);
+}
+void endBgCompile() { s_bgInflight.store(false); }
+
+void ShaderBuild::release() {
+    if (vs) vs->Release();
+    if (ps) ps->Release();
+    *this = ShaderBuild{};
+}
+
+// 任意线程: D3DCompile+设备Create(无SINGLETHREADED标志=线程安全);
+// 源码经 getSourceCopy 锁内拷贝(并发热重载无指针悬挂)。失败保留旧shader。
+bool compileShadersBg(ShaderBuild& b) {
+    if (!g_dx11.device) return false;
+    std::string vsSrc, psSrc;
+    if (!shaderMgr::getSourceCopy("hlsl/sky/vs_full.hlsl", "ocean", vsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean.hlsl", "ocean", psSrc)) {
+        dbgPrint("[ocean] 热重载bg: shader 源文件缺失\n");
+        return false;
+    }
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+        return false;
+    ID3D11VertexShader* vs = nullptr;
+    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                                    vsBlob->GetBufferSize(), nullptr, &vs);
+    vsBlob->Release();
+    if (FAILED(hr) || !vs) return false;
+    ID3DBlob* b2 = nullptr;
+    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &b2) || !b2) {
+        vs->Release();
+        return false;
+    }
+    ID3D11PixelShader* ps = nullptr;
+    hr = g_dx11.device->CreatePixelShader(b2->GetBufferPointer(), b2->GetBufferSize(),
+                                          nullptr, &ps);
+    b2->Release();
+    if (FAILED(hr) || !ps) {
+        vs->Release();
+        return false;
+    }
+    b.release();
+    b.vs = vs;
+    b.ps = ps;
+    return true;
+}
+
+// 主线程: 换装(全成功才替换旧对象+建CB/sampler; 失败/不完整自清保留旧)
+void adoptShaders(ShaderBuild& b) {
+    if (!g_dx11.device || !b.vs || !b.ps) {
+        dbgPrint("[ocean] 热重载: 换装产物不完整, 保留旧shader\n");
+        b.release();
+        return;
+    }
+    SAFE_RELEASE(s_vs); SAFE_RELEASE(s_ps);
+    s_vs = b.vs; s_ps = b.ps;
+    s_shaderGen = (int)shaderMgr::version();
+    b = ShaderBuild{};
+
+    if (!s_cb) {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        d.ByteWidth = sizeof(CBOcean);
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cb);
+    }
+    if (!s_samp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_samp);
+    }
+    if (!s_sampMask) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_sampMask);
+    }
+    if (!s_rs) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+    }
+    if (!s_dss) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+    }
+    if (!s_bs) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_bs);
+    }
+    dbgPrint("[ocean] 热重载: shader 重建成功\n");
+}
+
+// 首编后台派发: 主线程 ensureShaders/warmUp 发现无可用 shader 时调用。
+void kickBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (s_bgTriedGen == (int)v) return;   // 本版本已派发过(含失败): 等版本前进
+    if (!tryBeginBgCompile()) return;
+    s_bgTriedGen = (int)v;
+    std::thread([] {
+        auto b = std::make_shared<ShaderBuild>();
+        bool ok = compileShadersBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) adoptShaders(*b);
+            else b->release();
+            endBgCompile();
+        });
+    }).detach();
+}
+
+
 int precompileShaders() {
     struct Item { const char* src; const char* target; };
     const Item items[] = {
@@ -286,10 +362,11 @@ int precompileShaders() {
 void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     double t0 = platformGetTime();
-    if (!ensureShaders()) return;
+    kickBgCompile();   // #10138 首编后台派发(主线程不再同步编译)
     if (g_dx11.width > 0 && g_dx11.height > 0)
         ensureScene(g_dx11.width, g_dx11.height);
-    dbgPrint("[ocean] warmUp: %.1fms\n", (platformGetTime() - t0) * 1000.0);
+    dbgPrint("[ocean] warmUp(编译后台派发): %.1fms\n",
+             (platformGetTime() - t0) * 1000.0);
 }
 
 // SSR 历史帧更新 (#9642-5): Present 前由主循环调用。 复制本帧最终画面

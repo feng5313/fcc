@@ -21,11 +21,15 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
+#include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <thread>
 #include <algorithm>
 #include <d3dcompiler.h>
 
@@ -146,33 +150,28 @@ bool compileEntry(const char* passDefine, const char* entry,
     return SUCCEEDED(hr) && *out;
 }
 
-bool ensureShaders() {
-    if (s_spectrum.cs && s_shaderGen == (int)shaderMgr::version()) return true;
-    ID3D11ComputeShader *sp = nullptr, *sm = nullptr, *sb = nullptr, *sf = nullptr,
-                        *st = nullptr, *su = nullptr, *se = nullptr;
-    if (!compileEntry("PASS_SPECTRUM", "main", &sp) ||
-        !compileEntry("PASS_MODULATE", "main", &sm) ||
-        !compileEntry("PASS_BUTTERFLY", "main", &sb) ||
-        !compileEntry("PASS_FFT", "main", &sf) ||
-        !compileEntry("PASS_TRANSPOSE", "main", &st) ||
-        !compileEntry("PASS_UNPACK", "main", &su) ||
-        !compileEntry("PASS_EVOLVE", "main", &se)) {
-        // 部分失败 → 全释放, 下一帧重试
-        SAFE_RELEASE(sp); SAFE_RELEASE(sm); SAFE_RELEASE(sb);
-        SAFE_RELEASE(sf); SAFE_RELEASE(st); SAFE_RELEASE(su);
-        SAFE_RELEASE(se);
-        dbgPrint("[oceanfft] shader compile FAIL\n");
+// 任意线程版: 源码锁内拷贝 (后台编译线程用, 无指针悬挂)
+bool compileEntryCopy(const std::string& src, const char* passDefine,
+                      const char* entry, ID3D11ComputeShader** out) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "#define %s\n#define MAP_SIZE %d\n", passDefine,
+             kMapSize);
+    std::string full = buf + src;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShader(full.c_str(), entry, "cs_5_0", &blob) || !blob)
         return false;
-    }
-    SAFE_RELEASE(s_spectrum.cs); SAFE_RELEASE(s_modulate.cs);
-    SAFE_RELEASE(s_butterfly.cs); SAFE_RELEASE(s_fft.cs);
-    SAFE_RELEASE(s_transpose.cs); SAFE_RELEASE(s_unpack.cs);
-    SAFE_RELEASE(s_evolve.cs);
-    s_spectrum.cs = sp; s_modulate.cs = sm; s_butterfly.cs = sb;
-    s_fft.cs = sf; s_transpose.cs = st; s_unpack.cs = su; s_evolve.cs = se;
-    s_shaderGen = (int)shaderMgr::version();
-    s_butterflyDone = false;   // 着色器重建 → 蝴蝶表重算 (buffer 若还在也无害)
-    return true;
+    HRESULT hr = g_dx11.device->CreateComputeShader(
+        blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
+
+bool ensureShaders() {
+    // #10138 查询化: 主线程不做 D3DCompile。有CS→继续跑波场(后台重建期间
+    // 旧版继续); 无→派发后台首编, 完成前 frameUpdate 走资源早退。
+    if (s_spectrum.cs) return true;
+    kickBgCompile();
+    return false;
 }
 
 bool createTexArray(DXGI_FORMAT fmt, UINT bindUav,
@@ -583,6 +582,88 @@ void shutdown() {
         c.acc = 0; c.dirty = true; c.time = 120.0f;
         c.evolveLeft = 0; c.specInit = false;
     }
+}
+
+// ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
+static std::atomic<bool> s_bgInflight{false};
+static int s_bgTriedGen = -1;
+
+bool tryBeginBgCompile() {
+    bool idle = false;
+    return s_bgInflight.compare_exchange_strong(idle, true);
+}
+void endBgCompile() { s_bgInflight.store(false); }
+
+void ShaderBuild::release() {
+    if (spectrum) spectrum->Release();
+    if (modulate) modulate->Release();
+    if (butterfly) butterfly->Release();
+    if (fft) fft->Release();
+    if (transpose) transpose->Release();
+    if (unpack) unpack->Release();
+    if (evolve) evolve->Release();
+    *this = ShaderBuild{};
+}
+
+// 任意线程: D3DCompile 7 变体+设备Create(无线程标志=线程安全);
+// 源码 getSourceCopy 锁内拷贝。失败保留旧 CS。
+bool compileShadersBg(ShaderBuild& b) {
+    if (!g_dx11.device) return false;
+    std::string src;
+    if (!shaderMgr::getSourceCopy("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft",
+                                  src)) {
+        dbgPrint("[oceanfft] 热重载bg: CS 源文件缺失\n");
+        return false;
+    }
+    if (!compileEntryCopy(src, "PASS_SPECTRUM", "main", &b.spectrum) ||
+        !compileEntryCopy(src, "PASS_MODULATE", "main", &b.modulate) ||
+        !compileEntryCopy(src, "PASS_BUTTERFLY", "main", &b.butterfly) ||
+        !compileEntryCopy(src, "PASS_FFT", "main", &b.fft) ||
+        !compileEntryCopy(src, "PASS_TRANSPOSE", "main", &b.transpose) ||
+        !compileEntryCopy(src, "PASS_UNPACK", "main", &b.unpack) ||
+        !compileEntryCopy(src, "PASS_EVOLVE", "main", &b.evolve)) {
+        b.release();
+        dbgPrint("[oceanfft] 热重载bg: CS 编译失败, 保留旧shader\n");
+        return false;
+    }
+    return true;
+}
+
+// 主线程: 换装(全成功才替换; 失败/不完整自清保留旧)
+void adoptShaders(ShaderBuild& b) {
+    if (!g_dx11.device || !b.spectrum || !b.modulate || !b.butterfly ||
+        !b.fft || !b.transpose || !b.unpack || !b.evolve) {
+        b.release();
+        return;
+    }
+    SAFE_RELEASE(s_spectrum.cs); SAFE_RELEASE(s_modulate.cs);
+    SAFE_RELEASE(s_butterfly.cs); SAFE_RELEASE(s_fft.cs);
+    SAFE_RELEASE(s_transpose.cs); SAFE_RELEASE(s_unpack.cs);
+    SAFE_RELEASE(s_evolve.cs);
+    s_spectrum.cs = b.spectrum; s_modulate.cs = b.modulate;
+    s_butterfly.cs = b.butterfly; s_fft.cs = b.fft;
+    s_transpose.cs = b.transpose; s_unpack.cs = b.unpack; s_evolve.cs = b.evolve;
+    b = ShaderBuild{};
+    s_shaderGen = (int)shaderMgr::version();
+    s_butterflyDone = false;   // 着色器重建 → 蝴蝶表重算 (buffer 若还在也无害)
+    dbgPrint("[oceanfft] 热重载: CS 重建成功\n");
+}
+
+// 首编后台派发: 主线程 ensureShaders 发现无可用 CS 时调用。
+void kickBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (s_bgTriedGen == (int)v) return;
+    if (!tryBeginBgCompile()) return;
+    s_bgTriedGen = (int)v;
+    std::thread([] {
+        auto b = std::make_shared<ShaderBuild>();
+        bool ok = compileShadersBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) adoptShaders(*b);
+            else b->release();
+            endBgCompile();
+        });
+    }).detach();
 }
 
 // 安装期(--gen-shader-cache)预编译全部 7 个 CS 变体(#2126): 运行期
