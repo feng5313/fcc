@@ -1234,7 +1234,7 @@ public:
         }
 
         // #9656: MSAA 已移除 — 光标直接画在当前离屏 RT (sceneTex),
-        // FXAA 在 Present 路径覆盖 (颗粒hash逐像素一致, 无子样本问题)
+        // Present 路径经 upscaler/直拷到 backbuffer (颗粒hash逐像素一致, 无子样本问题)
         // 保存当前RT/viewport
         ID3D11RenderTargetView* prevRTV = nullptr;
         ID3D11DepthStencilView* prevDSV = nullptr;

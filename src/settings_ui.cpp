@@ -977,7 +977,6 @@ static json configToJson() {
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
   j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
-  j["window"]["anti_alias_level"] = g_config.antiAliasLevel; // 抗锯齿级别
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -1082,14 +1081,27 @@ static void jsonToConfig(const json &j) {
     }
     return def;
   };
+  // #2190 防呆读: 值域外(NaN/denormal 垃圾/越界)回退默认 — 免疫 fcc.json
+  // 位模式污染(int↔float 错位写坏内存后忠实序列化出 1.26e-43 类垃圾,
+  // 曾致 sbScale≈0→布料约束=0→active=false→图片完全不显示)。
+  bool saneFallback = false;
+  auto getRanged = [&](const char *cat, const char *key, auto def,
+                       double lo, double hi) {
+    auto v = get(cat, key, def);
+    if ((double)v >= lo && (double)v <= hi) return v; // NaN 不满足比较
+    saneFallback = true;
+    dbgPrint("[设置] 配置域校验: %s.%s=%g 越界[%g,%g], 回退 %g\n",
+             cat, key, (double)v, lo, hi, (double)def);
+    return def;
+  };
   // Display
   g_config.preloadCount =
       get("display", "preload_count", g_config.preloadCount);
   g_config.cpuAffinity = get("display", "cpu_affinity", g_config.cpuAffinity);
   g_config.cudaVisibleDevices = get("display", "cuda_visible_devices", g_config.cudaVisibleDevices);
   g_config.fitMargin = get("display", "fit_margin", g_config.fitMargin);
-  g_config.meshDivisions =
-      get("display", "mesh_divisions", g_config.meshDivisions);
+  g_config.meshDivisions = getRanged(
+      "display", "mesh_divisions", g_config.meshDivisions, 16, 2048);
   g_config.infoBarDurationMs =
       get("display", "info_bar_duration_ms", g_config.infoBarDurationMs);
   g_config.jpegQuality = get("display", "jpeg_quality", g_config.jpegQuality);
@@ -1176,57 +1188,74 @@ static void jsonToConfig(const json &j) {
   g_config.mouseFps = get("interaction", "mouse_update_fps", g_config.mouseFps);
   if (g_config.mouseFps < 30) g_config.mouseFps = 30;
   if (g_config.mouseFps > 240) g_config.mouseFps = 240;
-  // Physics
+  // Physics (#2190 域校验: 垃圾值回退默认, 保物理链/图片显示可用)
   g_config.sbEnabled = get("softbody", "enabled", g_config.sbEnabled);
-  g_config.sbGravity = get("softbody", "gravity", g_config.sbGravity);
-  g_config.physicsFps = get("softbody", "physics_fps", g_config.physicsFps);
-  g_config.sbScale = get("softbody", "scale", g_config.sbScale);
-  g_config.sbMass = get("softbody", "mass", g_config.sbMass);
-  g_config.sbMinMass = get("softbody", "min_mass", g_config.sbMinMass);
+  g_config.sbGravity =
+      getRanged("softbody", "gravity", g_config.sbGravity, 0.1, 100.0);
+  g_config.physicsFps =
+      getRanged("softbody", "physics_fps", g_config.physicsFps, 30, 240);
+  g_config.sbScale =
+      getRanged("softbody", "scale", g_config.sbScale, 0.01, 10.0);
+  g_config.sbMass =
+      getRanged("softbody", "mass", g_config.sbMass, 0.01, 1e6);
+  g_config.sbMinMass =
+      getRanged("softbody", "min_mass", g_config.sbMinMass, 1e-5, 100.0);
   g_config.sbMeshDivisions =
-      get("softbody", "mesh_divisions", g_config.sbMeshDivisions);
-  g_config.sbIterations = get("softbody", "iterations", g_config.sbIterations);
-  g_config.sbDamping = get("softbody", "damping", g_config.sbDamping);
-  g_config.sbStiffness = get("softbody", "stiffness", g_config.sbStiffness);
-  g_config.sbSpringK = get("softbody", "spring_k", g_config.sbSpringK);
-  g_config.sbDomeHeight = get("softbody", "dome_height", g_config.sbDomeHeight);
+      getRanged("softbody", "mesh_divisions", g_config.sbMeshDivisions, 16, 1024);
+  g_config.sbIterations =
+      getRanged("softbody", "iterations", g_config.sbIterations, 1, 4096);
+  g_config.sbDamping =
+      getRanged("softbody", "damping", g_config.sbDamping, 0.0, 2000.0);
+  g_config.sbStiffness =
+      getRanged("softbody", "stiffness", g_config.sbStiffness, 0.0, 1.0);
+  g_config.sbSpringK =
+      getRanged("softbody", "spring_k", g_config.sbSpringK, 0.0, 10000.0);
+  g_config.sbDomeHeight =
+      getRanged("softbody", "dome_height", g_config.sbDomeHeight, 0.0, 100.0);
   g_config.sbCollisionIterations =
-      get("softbody", "collision_iterations", g_config.sbCollisionIterations);
+      getRanged("softbody", "collision_iterations",
+                g_config.sbCollisionIterations, 0, 64);
   g_config.sbInitialImpulse =
-      get("softbody", "initial_impulse", g_config.sbInitialImpulse);
+      getRanged("softbody", "initial_impulse", g_config.sbInitialImpulse, 0.0, 1000.0);
   g_config.sbPokeStrength =
-      get("softbody", "poke_strength", g_config.sbPokeStrength);
+      getRanged("softbody", "poke_strength", g_config.sbPokeStrength, 0.0, 1e5);
   g_config.sbDragInfluence =
-      get("softbody", "drag_influence", g_config.sbDragInfluence);
+      getRanged("softbody", "drag_influence", g_config.sbDragInfluence, 0.0, 100.0);
   g_config.sbNestingMassMult =
-      get("softbody", "nesting_mass_mult", g_config.sbNestingMassMult);
-  g_config.sbMaxStretch = get("softbody", "max_stretch", g_config.sbMaxStretch);
-  g_config.sbRmbImpulse = get("softbody", "rmb_impulse", g_config.sbRmbImpulse);
+      getRanged("softbody", "nesting_mass_mult", g_config.sbNestingMassMult, 0.0, 100.0);
+  g_config.sbMaxStretch =
+      getRanged("softbody", "max_stretch", g_config.sbMaxStretch, 0.001, 4.0);
+  g_config.sbRmbImpulse =
+      getRanged("softbody", "rmb_impulse", g_config.sbRmbImpulse, 0.0, 1e4);
   g_config.sbRmbImpulseRadius =
-      get("softbody", "rmb_impulse_radius", g_config.sbRmbImpulseRadius);
+      getRanged("softbody", "rmb_impulse_radius", g_config.sbRmbImpulseRadius, 1e-4, 10.0);
   g_config.sbRmbDragBreak =
-      get("softbody", "rmb_drag_break", g_config.sbRmbDragBreak);
+      getRanged("softbody", "rmb_drag_break", g_config.sbRmbDragBreak, 1e-4, 1.0);
   g_config.sbRmbDragRadius =
-      get("softbody", "rmb_drag_radius", g_config.sbRmbDragRadius);
+      getRanged("softbody", "rmb_drag_radius", g_config.sbRmbDragRadius, 1e-4, 10.0);
   g_config.sbRmbDragStrength =
-      get("softbody", "rmb_drag_strength", g_config.sbRmbDragStrength);
+      getRanged("softbody", "rmb_drag_strength", g_config.sbRmbDragStrength, 0.0, 100.0);
   g_config.rmbHoldDuration =
-      get("softbody", "rmb_hold_duration", g_config.rmbHoldDuration);
-  // Cloth
+      getRanged("softbody", "rmb_hold_duration", g_config.rmbHoldDuration, 0.05, 10.0);
+  // Cloth (#2190: mesh_divisions 下限16 — <4 时 rebuildFullMesh 静默早退
+  // active=false, 主图布料死亡且无日志, 是"图片完全不显示"直接根因之一)
   g_config.clothEnabled = get("cloth", "enabled", g_config.clothEnabled);
   g_config.sbClothMeshDivisions =
-      get("cloth", "mesh_divisions", g_config.sbClothMeshDivisions);
-  g_config.sbClothMass = get("cloth", "mass", g_config.sbClothMass);
-  g_config.sbClothDamping = get("cloth", "damping", g_config.sbClothDamping);
+      getRanged("cloth", "mesh_divisions", g_config.sbClothMeshDivisions, 16, 512);
+  g_config.sbClothMass =
+      getRanged("cloth", "mass", g_config.sbClothMass, 0.01, 1e6);
+  g_config.sbClothDamping =
+      getRanged("cloth", "damping", g_config.sbClothDamping, 0.0, 1000.0);
   g_config.sbClothStiffness =
-      get("cloth", "stiffness", g_config.sbClothStiffness);
-  g_config.sbClothSpringK = get("cloth", "spring_k", g_config.sbClothSpringK);
+      getRanged("cloth", "stiffness", g_config.sbClothStiffness, 0.0, 100.0);
+  g_config.sbClothSpringK =
+      getRanged("cloth", "spring_k", g_config.sbClothSpringK, 0.0, 1e5);
   g_config.sbClothDragInfluence =
-      get("cloth", "drag_influence", g_config.sbClothDragInfluence);
+      getRanged("cloth", "drag_influence", g_config.sbClothDragInfluence, 0.0, 100.0);
   g_config.sbClothInitialImpulse =
-      get("cloth", "initial_impulse", g_config.sbClothInitialImpulse);
+      getRanged("cloth", "initial_impulse", g_config.sbClothInitialImpulse, 0.0, 1000.0);
   g_config.sbClothMaxStretch =
-      get("cloth", "max_stretch", g_config.sbClothMaxStretch);
+      getRanged("cloth", "max_stretch", g_config.sbClothMaxStretch, 0.001, 4.0);
   g_config.sbClothRmbDragBreak =
       get("cloth", "rmb_drag_break", g_config.sbClothRmbDragBreak);
   g_config.sbClothRmbDragRadius =
@@ -1448,12 +1477,6 @@ static void jsonToConfig(const json &j) {
       int fq = get("window", "fx_quality", g_config.fxQuality);
       if (fq < 0 || fq > 4) fq = 4;
       g_config.fxQuality = fq;
-  }
-  // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认1=旧FXAA观感)
-  {
-      int aa = get("window", "anti_alias_level", g_config.antiAliasLevel);
-      if (aa < 0 || aa > 3) aa = 1;
-      g_config.antiAliasLevel = aa;
   }
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
@@ -4086,17 +4109,8 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      // 抗锯齿级别 (#2100 风主令: 显示设置滑动条) — 0=关闭 1=标准 2=高 3=超高
-      {
-        const char* aaNames[] = {_("关闭"), _("标准"), _("高"), _("超高")};
-        int aaVal = g_config.antiAliasLevel;
-        if (uiSliderInt(_("抗锯齿级别"), &aaVal, 0, 3)) {
-          g_config.antiAliasLevel = aaVal;
-          s_configDirty = true;
-        }
-        ImGui::SameLine();
-        ImGui::TextUnformatted(aaNames[g_config.antiAliasLevel]);
-      }
+      // #2190 风主令: 抗锯齿级别滑条删除 (FXAA 整体移除 — 对线框 mask
+      // 渐变边缘锯齿无效, 详见 dx11_context.cpp 合成段注释)
       // 物理帧率与鼠标更新频率(帧率无关)显示于FPS模式下方
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
       configSliderInt(_("鼠标更新频率"), &g_config.mouseFps, 30, 240);

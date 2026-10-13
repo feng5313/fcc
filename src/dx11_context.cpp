@@ -596,10 +596,9 @@ bool dx11Init(HWND hwnd, int w, int h) {
              (tRTV - tInitStart) * 1000);
 
     // 6. 离屏场景RT (#9656: MSAA移除) — 全部渲染写 sceneTex,
-    // dx11Present 时 FXAA(sceneSrv→backbuffer)→Present。
-    // 4x MSAA 的 ResolveSubresource 在 4K 下极慢且 FLIP 模型 DWM 合成
-    // 队列有吞吐墙(60Hz×3帧), 抗锯齿统一 FXAA (Present 提交帧摊销)。
-    // 失败回退: rtv 保持 backbuffer 视图(直渲, 无 FXAA)
+    // dx11CompositeScene 时直拷(sceneTex→backbuffer)→Present。
+    // (#2190: FXAA 已移除 — 离屏RT用于渲染/呈现分离架构本身)
+    // 失败回退: rtv 保持 backbuffer 视图(直渲)
     {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = w; td.Height = h;
@@ -619,7 +618,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
                 // 清零 (全透明): 新建纹理内容未定义 — DComp PREMULTIPLIED 下
                 // 随机 alpha>0 的未渲染区呈不透明黑 = "启动黑屏几秒"根因 (#9656)
                 g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k_sceneInitClear);
-                dbgPrint("[DX11] 离屏场景RT就绪 (%dx%d), FXAA路径\n", w, h);
+                dbgPrint("[DX11] 离屏场景RT就绪 (%dx%d)\n", w, h);
             } else {
                 // RTV 创建失败: 回退 backbuffer 直渲
                 SAFE_RELEASE(g_dx11.sceneTex);
@@ -641,10 +640,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
 // 左右翻转FB管线资源(定义见 dx11HoldFrameBlit 之后)
 static void releaseFlipPipeline();
-// FXAA管线资源(定义见 dx11Present 之前) — shutdown 前向声明
-static void releaseFxaaPipeline();
-
-// v39 插件上采样/抗锯齿器(#2100 DLSS插件) — 注册后优先于 FXAA
+// v39 插件上采样/抗锯齿器(#2100 DLSS插件) — 注册后优先于直拷
 // (插件回调在渲染线程同步执行; 返回 false 逐帧回退内置路径)
 static FccUpscaleFn s_upscalerFn = nullptr;
 static bool s_upscalerReset = true;   // 尺寸/场景变化时置 true 供回调
@@ -652,7 +648,7 @@ static bool s_upscalerReset = true;   // 尺寸/场景变化时置 true 供回�
 void dx11RegisterUpscaler(FccUpscaleFn fn) {
     s_upscalerFn = fn;
     s_upscalerReset = true;   // 换实现时重置插件时序历史
-    dbgPrint("[DX11] upscaler %s\n", fn ? "registered (DLSS/插件优先)" : "cleared (内置FXAA)");
+    dbgPrint("[DX11] upscaler %s\n", fn ? "registered (DLSS/插件优先)" : "cleared (内置直拷)");
 }
 static void dx11UpscalerNotifyReset() { s_upscalerReset = true; }
 
@@ -720,7 +716,6 @@ void dx11Shutdown() {
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
     releaseFlipPipeline();  // 翻转FB管线
-    releaseFxaaPipeline();  // FXAA管线
     SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
     SAFE_RELEASE(g_dx11.sceneTex);
@@ -868,7 +863,7 @@ void dx11FsOverlayRelease() {
 void dx11BeginFrame() {
     // 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();
-    // #9656: MSAA 已移除 — 统一离屏 sceneTex 渲染 (FXAA 在 Present 路径)
+    // #9656: MSAA 已移除 — 统一离屏 sceneTex 渲染 (合成直拷至 Present)
     g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
@@ -1149,97 +1144,13 @@ void dx11FsOverlayFlipH(float mirrorUC) {
 }
 
 // ============================================================================
-// FXAA 管线 (#9656: MSAA 移除后的统一抗锯齿) — sceneTex → backbuffer
+// #2190 风主令: FXAA 整体移除 — 实测对天空/树林/草地/布料等线框 mask 边缘
+// 锯齿无效 (mask 渐变带非像素级跳变, 后处理 AA 无从着力)。合成仅保留:
+// 插件 upscaler(#2100 DLSS) → CopyResource 直拷。
 // ============================================================================
-static ID3D11VertexShader* s_fxaaVS = nullptr;
-static ID3D11PixelShader* s_fxaaPS = nullptr;
-static ID3D11SamplerState* s_fxaaSamp = nullptr;
-static ID3D11Buffer* s_fxaaCB = nullptr;
-static ID3D11BlendState* s_fxaaBlend = nullptr;
-static ID3D11RasterizerState* s_fxaaRS = nullptr;
-static ID3D11DepthStencilState* s_fxaaDSS = nullptr;
-static ID3D11InputLayout* s_fxaaIL = nullptr;
-static bool s_fxaaBroken = false;   // 编译/创建失败熔断(不再重试)
 
-static void releaseFxaaPipeline() {
-    SAFE_RELEASE(s_fxaaVS);
-    SAFE_RELEASE(s_fxaaPS);
-    SAFE_RELEASE(s_fxaaSamp);
-    SAFE_RELEASE(s_fxaaCB);
-    SAFE_RELEASE(s_fxaaBlend);
-    SAFE_RELEASE(s_fxaaRS);
-    SAFE_RELEASE(s_fxaaDSS);
-    SAFE_RELEASE(s_fxaaIL);
-    s_fxaaBroken = false;
-}
-
-static bool ensureFxaaPipeline() {
-    if (s_fxaaBroken) return false;
-    if (s_fxaaVS && s_fxaaPS && s_fxaaSamp && s_fxaaCB && s_fxaaBlend)
-        return true;
-    if (!g_dx11.device) return false;
-    // 每次编译前重新 getSource (热重载后源码指针更新; vs 复用 hold 全屏 triangle)
-    const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-fxaa");
-    const char* psSrc = shaderMgr::getSource("hlsl/post/ps_fxaa.hlsl", "dx11-fxaa");
-    if (!vsSrc || !psSrc) return false;
-    ID3DBlob* vsBlob = nullptr;
-    ID3DBlob* psBlob = nullptr;
-    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob)
-        return false;
-    if (!dx11CompileShader(psSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
-        vsBlob->Release();
-        return false;
-    }
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                      vsBlob->GetBufferSize(), nullptr, &s_fxaaVS);
-    g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(),
-                                     psBlob->GetBufferSize(), nullptr, &s_fxaaPS);
-    g_dx11.device->CreateInputLayout(nullptr, 0, vsBlob->GetBufferPointer(),
-                                     vsBlob->GetBufferSize(), &s_fxaaIL);
-    vsBlob->Release();
-    psBlob->Release();
-    if (!s_fxaaSamp) {
-        D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;   // 像素对齐采样 (FXAA自带插值)
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        g_dx11.device->CreateSamplerState(&sd, &s_fxaaSamp);
-    }
-    if (!s_fxaaCB) {
-        D3D11_BUFFER_DESC bd = {};
-        bd.Usage = D3D11_USAGE_DYNAMIC;
-        bd.ByteWidth = 32;   // float4 rcpM + float4 quality (#2100 抗锯齿级别)
-        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dx11.device->CreateBuffer(&bd, nullptr, &s_fxaaCB);
-    }
-    if (!s_fxaaBlend) {
-        D3D11_BLEND_DESC b = {};
-        b.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        g_dx11.device->CreateBlendState(&b, &s_fxaaBlend);
-    }
-    if (!s_fxaaRS) {
-        D3D11_RASTERIZER_DESC rd = {};
-        rd.FillMode = D3D11_FILL_SOLID;
-        rd.CullMode = D3D11_CULL_NONE;
-        g_dx11.device->CreateRasterizerState(&rd, &s_fxaaRS);
-    }
-    if (!s_fxaaDSS) {
-        D3D11_DEPTH_STENCIL_DESC dd = {};
-        dd.DepthEnable = FALSE;
-        g_dx11.device->CreateDepthStencilState(&dd, &s_fxaaDSS);
-    }
-    bool ok = s_fxaaVS && s_fxaaPS && s_fxaaSamp && s_fxaaCB && s_fxaaBlend;
-    if (!ok) {
-        dbgPrint("[DX11] FXAA管线创建失败, 回退直拷\n");
-        releaseFxaaPipeline();
-        s_fxaaBroken = true;
-    }
-    return ok;
-}
-
-// #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (FXAA/直拷/DLSS)。
-// UI(ImGui) 在本函数之后直绘后备缓冲: FXAA 只作用于图片区域内容,
-// UI 文本不被滤糊 (风主令 "FXAA只算图片区域, UI区域分离")。
+// #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (DLSS/直拷)。
+// UI(ImGui) 在本函数之后直绘后备缓冲 (UI 文本清晰不被处理)。
 // 完成后保持后备缓冲 RTV 绑定 (下一帧 dx11BeginFrame 重绑 sceneTex)。
 // WARP 快速模式: UI 保持画 sceneTex (present 端整体回读含 UI)。
 void dx11CompositeScene() {
@@ -1271,71 +1182,11 @@ void dx11CompositeScene() {
                                 s_upscalerReset);
             s_upscalerReset = false;
         }
-        // ② 内置 FXAA / 直拷 (#2100: 抗锯齿级别 0=关 1=标准 2=高 3=超高)
-        int aaLevel = g_config.antiAliasLevel;
-        if (aaLevel < 0) aaLevel = 0;
-        if (aaLevel > 3) aaLevel = 3;
-        if (!done && aaLevel == 0) {
-            // 关闭: 直拷 (无任何滤波, 边缘原生锯齿)
-            if (g_dx11.sceneTex)
-                g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
-            done = true;
-        }
-        if (!done) {
-        if (g_dx11.sceneSrv && ensureFxaaPipeline()) {
-            ID3D11RenderTargetView* bbRtv = nullptr;
-            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &bbRtv);
-            if (bbRtv) {
-                g_dx11.context->OMSetRenderTargets(1, &bbRtv, nullptr);
-                D3D11_VIEWPORT vp = {};
-                vp.Width = (float)g_dx11.width;
-                vp.Height = (float)g_dx11.height;
-                vp.MaxDepth = 1.0f;
-                g_dx11.context->RSSetViewports(1, &vp);
-                // cbuffer: rcpM + quality (#2100 级别参数: spanMax/reduceMul/
-                // reduceMin/subpixel — 沿用 FXAA 3.11 preset 收紧思路:
-                // 高档=短搜索半径+低阈值+子像素混合)
-                {
-                    struct QP { float spanMax, reduceMul, reduceMin, subpixel; };
-                    static const QP s_aaQP[3] = {
-                        { 8.0f, 1.0f / 8.0f,  1.0f / 128.0f, 0.0f },   // 1 标准(=旧观感)
-                        { 5.0f, 1.0f / 10.0f, 1.0f / 256.0f, 0.25f },  // 2 高
-                        { 3.0f, 1.0f / 12.0f, 1.0f / 384.0f, 0.50f },  // 3 超高
-                    };
-                    const QP& qp = s_aaQP[aaLevel - 1];
-                    struct { float x, y, z, w; QP q; } cb = {
-                        1.0f / g_dx11.width, 1.0f / g_dx11.height, 1.0f, 0.0f,
-                        qp };
-                    D3D11_MAPPED_SUBRESOURCE mp = {};
-                    if (SUCCEEDED(g_dx11.context->Map(s_fxaaCB, 0,
-                                                      D3D11_MAP_WRITE_DISCARD,
-                                                      0, &mp))) {
-                        memcpy(mp.pData, &cb, sizeof(cb));
-                        g_dx11.context->Unmap(s_fxaaCB, 0);
-                    }
-                }
-                g_dx11.context->OMSetBlendState(s_fxaaBlend, nullptr, 0xffffffff);
-                g_dx11.context->OMSetDepthStencilState(s_fxaaDSS, 0);
-                g_dx11.context->RSSetState(s_fxaaRS);
-                g_dx11.context->IASetInputLayout(s_fxaaIL);
-                g_dx11.context->IASetPrimitiveTopology(
-                    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                g_dx11.context->VSSetShader(s_fxaaVS, nullptr, 0);
-                g_dx11.context->PSSetShader(s_fxaaPS, nullptr, 0);
-                g_dx11.context->PSSetShaderResources(0, 1, &g_dx11.sceneSrv);
-                g_dx11.context->PSSetSamplers(0, 1, &s_fxaaSamp);
-                g_dx11.context->PSSetConstantBuffers(0, 1, &s_fxaaCB);
-                g_dx11.context->VSSetConstantBuffers(0, 1, &s_fxaaCB);
-                g_dx11.context->Draw(3, 0);
-                bbRtv->Release();   // 绑定保持 (context 持引用), UI 随后直绘
-            } else {
-                g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
-            }
-        } else if (g_dx11.sceneTex) {
+        // ② 直拷 (#2190 风主令: FXAA 移除 — 无任何滤波, 边缘原生像素)
+        if (!done && g_dx11.sceneTex) {
             g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
         }
-        }   // !done (内置 FXAA/直拷)
-        // 非 FXAA 路径: UI 直绘后备缓冲需 RTV 绑定 (FXAA 分支已绑)
+        // UI 直绘后备缓冲需 RTV 绑定
         ID3D11RenderTargetView* cur = nullptr;
         g_dx11.context->OMGetRenderTargets(1, &cur, nullptr);
         if (cur) {
@@ -1485,7 +1336,7 @@ bool dx11PresentIdle() {
 }
 
 void dx11Present(int syncInterval) {
-    // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 FXAA/无 Present)
+    // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 Present)
     // (UI 已由 dx11CompositeScene 保持画在 sceneTex, 回读含 UI)
     if (g_fastRenderMode) {
         extern void presentFastUplw(uint8_t* bgra);
@@ -1715,7 +1566,7 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    // #9656: 离屏 sceneTex 直拷 (当前帧内容, FXAA 前); 无离屏时回退 backbuffer
+    // #9656: 离屏 sceneTex 直拷 (当前帧内容); 无离屏时回退 backbuffer
     ID3D11Texture2D* src = g_dx11.sceneTex;
     ID3D11Texture2D* backBuf = nullptr;
     if (!src) {
