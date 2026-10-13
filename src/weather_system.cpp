@@ -30,6 +30,7 @@ extern ViewerState g_viewer;
 #include "curve.h"           // hasSkySurfaceCurves — 天空特效开关派生 (#9750)
 #include "particle/particle_system.h"   // 天气→粒子联动 (#9632)
 #include "dx11_context.h"               // g_fastRenderMode
+#include "adaptive_quality.h"           // effectsDisabled(): 特效级别=无 #10189
 #include <random>
 #endif
 
@@ -219,10 +220,16 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 旧0~5配置兼容→clamp到0~3
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
+        // #10150 旧档出厂值迁移: 0.45/26 → 新默认 0.16/4 (200m取景标定
+        // 后的微风细浪基准; 用户自定义其他值保留)
+        if (out.waveHeight == 0.45f) out.waveHeight = 0.16f;
+        if (out.waveLength == 26.0f) out.waveLength = 4.0f;
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
         out.waveDetail = getF("waveDetail", out.waveDetail);
         out.waveSpeed = getF("waveSpeed", out.waveSpeed);
         out.camHeight = getF("camHeight", out.camHeight);
+        // #10150 旧档迁移: 旧默认 4.5 → 0(自动200m取景); 用户其他手动值保留
+        if (out.camHeight == 4.5f) out.camHeight = 0.0f;
         out.oceanWireframe = getB("oceanWireframe", out.oceanWireframe);
         out.waterShallowR = getF("waterShallowR", out.waterShallowR);
         out.waterShallowG = getF("waterShallowG", out.waterShallowG);
@@ -433,6 +440,7 @@ void applyOceanPreset(int idx) {
     Params tmp;
     if (!paramsFromJsonString(g_oceanPresets[idx].paramsJson, tmp)) return;
     copyOceanFields(g_params, tmp);   // 只覆盖海洋域
+    clampWaveCoupling();              // #10189: 旧预设可能存不合规组合
     dbgPrint("[weather] 应用海洋预设 '%s'\n", g_oceanPresets[idx].name.c_str());
 }
 
@@ -445,6 +453,16 @@ void deleteOceanPreset(int idx) {
 void restoreOceanDefaults() {
     Params d;
     copyOceanFields(g_params, d);
+    clampWaveCoupling();   // #10189 波陡约束 (默认值合规, 统一入口兜底)
+}
+
+// #10189 风主令: 波陡物理约束 — 波长下限 = 波高×2。H/L > 0.5 超过
+// Stokes 极限陡度, FFT 位移场水平位移超过半波长会自交叠撕裂; 面板滑条/
+// env 写入/预设应用/旧档加载全部写入口统一调用 (保存预设走 g_params
+// 快照, g_params 已恒合规, 序列化路径无需处理)。
+void clampWaveCoupling() {
+    Params& p = g_params;
+    if (p.waveLength < p.waveHeight * 2.0f) p.waveLength = p.waveHeight * 2.0f;
 }
 
 // ---------------------------------------------------------------------------
@@ -605,6 +623,7 @@ void loadForImage(const std::string& imagePath) {
     if (!weatherLoadFromOverlay(imagePath)) {
         g_params = Params();   // 无记录 → 默认 (开关=false)
     }
+    clampWaveCoupling();   // #10189: 旧档案可能存 波长<波高×2 组合
     g_lastSavedJson = paramsToJsonString(g_params);
 }
 
@@ -627,6 +646,10 @@ void resetAnimClock() {
 #ifdef FCC_USE_DX11
 void syncWeatherParticles(float dt) {
     if (g_fastRenderMode) return;
+    // #10189 风主令: 特效级别=无 — 天气粒子/闪电全旁路 (粒子渲染/update
+    // 已被 main_dx11 effectsDisabled 门控短路+killAll 清场, 此处 return
+    // 同时停掉闪电 flash 产生源; 切回特效档自动恢复发射器同步)
+    if (aq::effectsDisabled()) return;
     particles::ParticleSystem* ps = particles::g_particleSystem;
     if (!ps) return;
 
@@ -1045,11 +1068,17 @@ void registerEnv() {
                       nullptr, "太阳高度角(只读,度)");
     env.registerFloat("weather.waveHeight",
                       [] { return params().waveHeight; },
-                      [](double v) { params().waveHeight = (float)v; },
+                      [](double v) {
+                          params().waveHeight = (float)v;
+                          clampWaveCoupling();   // #10189: 抬波高推波长下限
+                      },
                       "海洋有效波高 m");
     env.registerFloat("weather.waveLength",
                       [] { return params().waveLength; },
-                      [](double v) { params().waveLength = (float)v; },
+                      [](double v) {
+                          params().waveLength = (float)v;
+                          clampWaveCoupling();   // #10189: 压波长受波高下限
+                      },
                       "海洋主波长 m");
     env.registerFloat("weather.waveChoppy",
                       [] { return params().waveChoppy; },
@@ -1090,7 +1119,7 @@ void registerEnv() {
     env.registerFloat("weather.camHeight",
                       [] { return params().camHeight; },
                       [](double v) { params().camHeight = (float)v; },
-                      "相机离水高 m 1~30");
+                       "相机离水高 m; 0=自动(默认) 200m取景标定");
     env.registerFloat("weather.clarity",
                       [] { return params().clarity; },
                       [](double v) { params().clarity = (float)v; },

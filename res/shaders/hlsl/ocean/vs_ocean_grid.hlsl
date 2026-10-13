@@ -72,7 +72,7 @@ VS_OUT main(VS_IN i) {
         return o;
     }
     if (r21.y > 0.5) {
-        o.pos = float4(P.x / 320.0, P.z / 320.0, 0.3, 1.0);
+        o.pos = float4(P.x / 1600.0, P.z / 1600.0, 0.3, 1.0);
         o.iuv = float2(0.5, 0.5);
         o.scrUV = float2(0.5, 0.5);
         o.wp = P;
@@ -89,9 +89,10 @@ VS_OUT main(VS_IN i) {
     o.pos = float4(spPx.x / max(screenSize.x, 1.0) * 2.0 - 1.0,
                    1.0 - spPx.y / max(screenSize.y, 1.0) * 2.0,
                    0.0, 1.0);
-    // 硬件深度: w=1 → z 插值对世界线性; z=sat(相机到顶点距离/600) (与全屏
-    // ray-plane t 钳一致) — D3D11 NDC z∈[0,1], LESS = 近者胜
+    // 硬件深度: w=1 → z 插值对世界线性; z=sat(相机到顶点距离/1600) (#10150
+    // 200m取景标定后网格半径 1600m — 与全屏 ray-plane t 钳一致) — D3D11 NDC
+    // z∈[0,1], LESS = 近者胜
     float d3 = length(P - float3(0.0, camH, 0.0));
-    o.pos.z = saturate(d3 / 600.0);
+    o.pos.z = saturate(d3 / 1600.0);
     return o;
 }

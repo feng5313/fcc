@@ -29,20 +29,24 @@ float4 main(PS_IN i) : SV_Target {
     rd.y = min(rd.y, -0.0015);
     rd = normalize(rd);
 
-    // ── 水面平面求交 (t 钳 ≤600m) ──
-    float t = min(camH / (-rd.y), 600.0);
+    // ── 水面平面求交 (t 钳 ≤1600m — #10150 200m取景标定后网格/远场域扩大) ──
+    float t = min(camH / (-rd.y), 1600.0);
     float2 xz = rd.xz * t;
-    // #9734(八轮): 波场采样域按 camH 补偿 — 基准 4.5m: camH=4.5 不变(字节
-    // 等效); dist(LOD/雾化)保持物理距离。
-    float2 xzW = xz * (4.5 / max(camH, 0.5));
+    // #10150: 采样域物理直出 (删 #9734 的 4.5m 基准补偿) — 200m 取景标定
+    // (camH auto) 下世界域=物理域, 波长/波高观感与网格版统一;
+    // #9734 旧补偿把波场锁死在 4.5m 近景观感(波长26m>图宽), 已由
+    // camHeight auto 标定取代。
+    float2 xzW = xz;
 
     // #2180 分区: gridOn 且像素在网格方形覆盖内 → 网格 pass 绘制, 本入口早退
     // (网格=clipmap 方形 [-r,r]², 用 Chebyshev 距离精确匹配; 圆形判据会在
     // 四角双算 — 全屏平面+网格几何同帧叠加)。
-    // 边界缩进 60m: 网格 PS 远场 gFade 在 [r-50, r] 淡出 (alpha→0), 早退若
-    // 用满半径 r, 该环带全屏早退+网格淡出 = 双空窗露出原图水面 (地平线处
-    // 横带)。缩进后 [r-60, r] 带由本入口完整 BSDF 打底, 网格叠加渐隐平滑。
-    if (r22.z > 0.5 && max(abs(xz.x), abs(xz.y)) <= r22.w - 60.0)
+    // 边界缩进 ×kW (camH/4.5 视觉域缩放): 网格 PS 远场 gFade 在 [r-50·kW, r]
+    // 淡出 (alpha→0), 早退若用满半径 r, 该环带全屏早退+网格淡出 = 双空窗
+    // 露出原图水面 (地平线处横带)。缩进后 [r-60·kW, r] 带由本入口完整 BSDF
+    // 打底, 网格叠加渐隐平滑。
+    float kW = camH / 4.5;
+    if (r22.z > 0.5 && max(abs(xz.x), abs(xz.y)) <= r22.w - 60.0 * kW)
         return sceneTex.Sample(samp, i.uv);
 
     return OceanBSDFCore(iuv, i.uv, i.pos.xy, xzW, xz, t, rd, m,

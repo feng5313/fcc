@@ -67,13 +67,17 @@ struct Params {
                                    // 3=延时摄影级翻滚; 云海高覆盖配高演化)
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
 
-    // ── 海洋 / 湖泊 ──
-    float waveHeight = 0.45f;      // 有效波高 0~2 m
-    float waveLength = 26.0f;      // 主波长 4~120 m
+    // ── 海洋 / 湖泊 ── (#10150 风主令: 波高域 0~10m 默认0.16 / 波长域
+    // 0~60m 默认4; 波陡耦合约束 波长≥波高×2 #10189)
+    float waveHeight = 0.16f;      // 有效波高 0~10 m
+    float waveLength = 4.0f;       // 主波长 0~60 m (0=谱端兜底4m)
     float waveChoppy = 1.0f;       // Gerstner 陡度 0~2
-    float waveDetail = 1.0f;       // 细节毛细波 0~2
+    float waveDetail = 0.3f;       // 细节毛细波 0~2 (#10150 风主令: 默认0.3)
     float waveSpeed = 1.0f;        // 波速倍率 0.1~3
-    float camHeight = 4.5f;        // 相机离水面高度 1~30 m
+    // #10150 风主令: 0=自动(默认) — 图片近场横向=200m 取景标定
+    // (camH=200·(1-horizonV)/aspect, 随照片地平线/宽高比动态); >0.1=用户
+    // 手动视高(米, 物理直出观感)。旧档默认4.5加载时迁移为0。
+    float camHeight = 0.0f;        // 相机离水面高
     bool oceanWireframe = false;   // #2180 风主令: 海洋mesh线框叠加显示 (网格几何调试)
     float waterShallowR = 0.20f;   // 浅水色
     float waterShallowG = 0.42f;
@@ -133,6 +137,10 @@ struct State {
 
 // 当前生效参数 (全局单实例; 面板/JSON加载写入)
 Params& params();
+// #10189 风主令: 波陡物理约束 — 波长下限=波高×2 (H/L>0.5 超 Stokes
+// 极限陡度, FFT 位移场自交叠撕裂); 所有 waveHeight/waveLength 写入口
+// (面板滑条/env/预设应用/旧档加载) 统一调用联动
+void clampWaveCoupling();
 // 每帧派生状态
 const State& state();
 

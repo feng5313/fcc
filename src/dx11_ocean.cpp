@@ -458,7 +458,15 @@ void frame() {
     cb.fovV = 62.0f * 3.14159265f / 180.0f;
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
     cb.time = st.timeSec;
-    cb.camHeight = p.camHeight;
+    // #10150 风主令: 图片近场横向=200m 世界尺度标定 — 真透视 v 模型下
+    // 图底(v=1)水面距离 D=camH/tan(pitch_b),
+    // pitch_b=atan(2·tan(fovV/2)·(1-horizonV)) → 横向宽 2·D·tan(fovH/2)
+    // =200 ⟺ camH=200·(1-horizonV)/aspect (fovV 项约去)。
+    // camHeight<=0.1(默认0=自动) 生效; 用户滑条>0.1 手动视高优先。
+    // 旧观感(默认4.5m 近景, 波长26m>图宽)为观感偏高/看不出波浪根因之一。
+    float camHAuto = 200.0f * (1.0f - st.horizonV) /
+                     (std::max)(cb.aspect, 1e-4f);
+    cb.camHeight = (p.camHeight > 0.1f) ? p.camHeight : camHAuto;
     cb.exposure = p.exposure;
     // 风: 云风向 (世界xz) → 波场主向
     float wl = sqrtf(st.cloudWindX * st.cloudWindX + st.cloudWindZ * st.cloudWindZ);

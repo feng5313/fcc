@@ -483,11 +483,15 @@ void frameUpdate(bool enabled) {
 
     for (int c = 0; c < kCascades; ++c) {
         Cascade& C = s_c[c];
-        // 级联0: 谱峰=waveLength (UI语义), tile 2.2× 容纳峰+长波尾巴
-        // 级联1: tile 0.55×, 峰=waveLength·0.28 (细节带), 风略强(更碎)
-        float peakLen = (c == 0) ? (std::max)(p.waveLength, 4.0f)
-                                 : (std::max)(p.waveLength * 0.28f, 1.5f);
-        float tile = peakLen * ((c == 0) ? 2.2f : 2.0f);
+        // 级联0: 谱峰=waveLength (UI语义), tile 2.2× 容纳峰+长波尾巴;
+        //         谱生成端加 2m 低通 (cs fft) — 短于 2m 的细节带全归级联1
+        // #10150 风主令: 级联1 tile 固定 4m (谱峰自动=4/2.2≈1.8m,
+        //         细节带 2m~1.6cm) — 细节波波长与主波长解耦 (调主波长
+        //         不再改变细节波尺度; 新默认主波4m下 2m 分界语义正确);
+        //         200m 取景标定下细节波≈1%图宽=毛细波纹理观感。
+        //         细节总量由 normScale(waveDetail) 独立控制 (0=无细节波)
+        float peakLen = (std::max)(p.waveLength, 4.0f);
+        float tile = (c == 0) ? peakLen * 2.2f : 4.0f;
         float wind = (c == 0) ? wl : (std::min)(wl * 1.4f, 34.0f);
         // auto-fetch: 把 JONSWAP 峰放进 tile (k_p=2π/peakLen; ω_p=深水色散)。
         // 系数 266700 → fetch≈550km (Godot 默认域, α≈0.008): 旧 10648 反推
@@ -502,8 +506,17 @@ void frameUpdate(bool enabled) {
             : 0.0f;   // #9766 细节级联不起沫 (原版 main.tscn cascade1 foam=0):
                       // 细波(峰7.3m/tile52m)折叠散布全水面 = 雪花斑根因
         float dispS = p.waveHeight * ((c == 0) ? 0.85f : 0.30f);
-        float normS = (c == 0) ? 1.0f
-                               : (std::min)((std::max)(p.waveDetail, 0.0f) * 0.6f, 1.2f);
+        // #10150 风主令: 级联0(主波) 法线增益随波高同步 — FFT 谱能量由
+        // 风速/fetch 决定 (与 waveHeight 无关), 旧恒 1.0 → 波高0时位移平坦
+        // 但主波光影照常汹涌 ("平静水面仍有明显波浪"根因); 归一锚点
+        // 0.45m=旧观感 (slopeGain 2.4 配套)。
+        // 级联1(细节波) 独立由 waveDetail 控制 (不乘波高 — 波高0+细节2
+        // 仍有细碎波纹, 波高0+细节0 全平静): 法线=光影细节, 位移幅度
+        // 仍随波高 (细节波不改变水面起伏量级)。
+        float hNorm = p.waveHeight / 0.45f;
+        float normS = (c == 0) ? hNorm
+                               : (std::min)((std::max)(p.waveDetail, 0.0f) * 0.6f,
+                                            1.2f);
         // 参数变化 → 谱重算 (幅度/泡沫类只影响 modulate/unpack, 不触发)。
         // ε比较: 云风矢量在静风时抖动 (日志 wind=±0.0001) → ang 每帧跳变,
         // 精确比较会每帧重谱+GPU 满载 (实测 fps 100-300)

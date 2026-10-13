@@ -198,7 +198,7 @@ WaveSum gerstnerWaves(float2 xz, float dist) {
 // 程序化细节法线 (高频毛细波, 远距淡出)
 float2 detailNormal(float2 xz, float dist) {
     if (waveDetail <= 0.001) return 0.0;
-    float fade = exp(-dist * 0.0012) * waveDetail;
+    float fade = exp(-dist * 0.0012 / (camH / 4.5)) * waveDetail;   // #10150 ×kW
     if (fade < 0.01) return 0.0;
     float2 q = xz * 1.15 + windXZ * time * 1.1;
     float e = 0.35;
@@ -233,7 +233,10 @@ FftSum fftWavesG(float2 xz, float dist,
         s.grad += n4.xy * sc.w * fade;
         s.foam += n4.w * fade;
     }
-    float flat = lerp(0.015, 1.0, exp(-dist * 0.0175));
+    // #10150 200m取景标定: 远场法线趋平/细节衰减的视觉距离随 kW=camH/4.5
+    // 等比放大 (camH=45m 取景下"远场"=10×远); tileLen·55 物理平铺域不变
+    float kW = camH / 4.5;
+    float flat = lerp(0.015, 1.0, exp(-dist * 0.0175 / kW));
     float hGain = (hGainBase > 0.0) ? waveHeight / hGainBase : 1.0;
     float cGain = (cGainBase > 0.0)
         ? lerp(0.4, 2.4, saturate(choppy)) * 0.669 : 1.0;
@@ -388,7 +391,9 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float cosV = max(dot(-V, n), 0.0);
 
     // 波场法线距离LOD: 远海波幅渐平, 近处全幅 (立体感/GGX耀斑载体)
-    float distFade = 1.0 - exp(-t * 0.0009);
+    // #10150: 远场视觉距离 ×kW (200m取景标定, camH=45 时远场域 10×)
+    float kW0 = camH / 4.5;
+    float distFade = 1.0 - exp(-t * 0.0009 / kW0);
     float crestFade = saturate(1.0 - distFade);
     crestFade *= crestFade;
     // 网格入口顶点已含真实起伏, 法线不再压平 (物理直出): gridMode 强制1
@@ -576,7 +581,8 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float foamGrain = lerp(0.38, 1.0, fineC) * lerp(0.55, 1.0, midC);
 
     float crest = (r18.x > 0.5)
-        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075) * foamGrain
+        ? smoothstep(0.0, 1.0, fftFoam * 0.75) * exp(-t * 0.0075 / kW0)
+          * foamGrain
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85
           * saturate(1.0 - distFade * 0.6);
     crest *= lerp(0.40, 1.0, dayF);
@@ -601,7 +607,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         float pulseK = lerp(0.45, 1.0, waveGrp);
         float locK = 0.1 * pow(250.0, saturate(shoreEnv * 1.4));
         shoreFoam = saturate(jFoam * locK + breakF) * pulseK * foamTex
-                  * exp(-t * 0.0075);
+                  * exp(-t * 0.0075 / kW0);
         rainFoam = smoothstep(0.28, 0.52, -rip.z) * saturate(fftFoam * 1.3)
                  * foamGrain * 0.7;
     } else {

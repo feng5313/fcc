@@ -374,12 +374,15 @@ void waterSection() {
     // #2180 风主令: mesh线框叠加 (青色网格线直观验证顶点位移几何);
     // 持久化走 autoSaveIfChanged 轮询 (同 oceanEnabled 单选)
     ImGui::Checkbox(_("显示线框 (海洋mesh)"), &p.oceanWireframe);
-    sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 16.0f, "%.1f");
-    sliderF(_("波长 (米)"), &p.waveLength, 4.0f, 120.0f, "%.0f");
+    sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 10.0f, "%.2f");
+    sliderF(_("波长 (米)"), &p.waveLength, 0.0f, 60.0f, "%.0f");
+    // #10189 风主令: 波陡物理约束 — 波长下限=波高×2 (超 Stokes 极限
+    // 陡度 FFT 位移自交叠撕裂); 拖波高自动推高波长, 压波长受波高钳制
+    clampWaveCoupling();
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);
     sliderF(_("细节波"), &p.waveDetail, 0.0f, 2.0f);
     sliderF(_("波速"), &p.waveSpeed, 0.1f, 3.0f);
-    sliderF(_("相机离水高 (米)"), &p.camHeight, 1.0f, 30.0f, "%.0f");
+    sliderF(_("相机视高 (0=自动200m取景)"), &p.camHeight, 0.0f, 60.0f, "%.1f");
     // 水色: 色相单旋钮驱动 浅/深水色 (湖绿→深海蓝全谱可达)
     {
         auto rgb2hue = [](float r, float g, float b) {

@@ -11,6 +11,7 @@
 
 #include "dx11_ocean_grid.h"
 #include "dx11_context.h"
+#include "adaptive_quality.h"   // #10186 aq::Mode 特效分级
 #include "shader_manager.h"
 #include "log.h"
 
@@ -23,10 +24,14 @@ namespace dx11oceangrid {
 namespace {
 
 struct RingDef { float cell; float half; };
-// #2180 加密版 (V2): 原 cell 2/4/8m 对 FFT 位移 (±1.7m@4m档) 过采样 →
-// 三角形拉长插值撕裂; 加密 5.8x 后 cell/位移比达参考级 (GodotOceanWaves
-// clipmap_high cell≈0.7m/位移±1m)。顶点 69k/索引 405k, GPU 负载仍轻量。
-const RingDef kRings[3] = { {1.0f, 64.0f}, {2.0f, 160.0f}, {4.0f, 320.0f} };
+// #10150 200m 取景标定 (camH auto=200·(1-horizonV)/aspect≈45~60m): 视高
+// 从 4.5m 近景拉远 → 网格覆盖域 320→1600m (延伸至地平线 ~camH/tan2°);
+// 每环恒 80 格 (half/cell=80): 环0 cell1.25m (8m 细节波 6.4 采样/波),
+// 环1 5m, 环2 20m; 整除关系 (hIn=cell 整数倍) 全档位保持 — 回字形对齐
+// 前提成立 (High×0.25/Low×2/小窗×2 均不改整除性)。
+// 位移衰减 distance_factor 150m 保持物理域 (参考 GodotOceanWaves 原版,
+// 1600m 边缘 exp(-10)≈0 平滑收敛至地平线)。
+const RingDef kRings[3] = { {1.25f, 100.0f}, {5.0f, 400.0f}, {20.0f, 1600.0f} };
 
 struct V3 { float x, y, z; };
 
@@ -79,7 +84,21 @@ ID3D11DepthStencilState* s_dssWire = nullptr;
 // dx11_ocean s_cb, 避免跨 pass Map 争用)
 ID3D11Buffer* s_cb = nullptr;
 
-void buildMesh() {
+// 目标网格倍率 (#10186/#10187 风主令分级): 特效 High=0.25(密度×4,
+// cell 0.31/1.25/5m) / Mid=1(cell 1.25/5/20 ≈77k) / Low=2(cell 2.5/10/40
+// ≈19k); 显示宽<1280 (小窗口亚像素浪费) 再×2。
+// 倍率均为 2 的幂 → half 仍是 cell 整数倍 (回字形对齐前提成立)。
+static float targetMeshMul() {
+    float m = 1.0f;
+    if (aq::mode() == (int)aq::Mode::Low) m = 2.0f;
+    else if (aq::mode() == (int)aq::Mode::Mid) m = 1.0f;
+    else if (aq::mode() == (int)aq::Mode::High) m = 0.25f;
+    if (g_dx11.width > 0 && g_dx11.width < 1280) m *= 2.0f;
+    return m;
+}
+float s_meshMul = 0.0f;   // 当前 mesh 倍率 (0=未建; 变化时 draw 前重建)
+
+void buildMesh(float mul) {
     std::vector<V3> verts;
     std::vector<uint32_t> idx;
     // #2180 回字形 clipmap (#10150 根修): 原三环全量重叠 — 中心区三层
@@ -91,27 +110,27 @@ void buildMesh() {
     // 数学验证 temp/m2180_clipmap_verify.py: 全覆盖/零重叠/对齐/共享 4 证明。
     float prevHalf = 0.0f;
     for (int r = 0; r < 3; ++r) {
-        const RingDef& rd = kRings[r];
-        int n = (int)(2.0f * rd.half / rd.cell);
+        const float cell = kRings[r].cell * (float)mul;   // #10186 LOD 倍率
+        const float half = kRings[r].half;
+        int n = (int)(2.0f * half / cell);
         uint32_t base = (uint32_t)verts.size();
         for (int j = 0; j <= n; ++j)
             for (int i = 0; i <= n; ++i)
-                verts.push_back({-rd.half + i * rd.cell, 0.0f,
-                                 -rd.half + j * rd.cell});
+                verts.push_back({-half + i * cell, 0.0f, -half + j * cell});
         const float hIn = prevHalf;   // 挖空内框 (ring0 无洞)
         s_ringBase[r] = (UINT)idx.size();
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
-                float x0 = -rd.half + i * rd.cell;
-                float z0 = -rd.half + j * rd.cell;
+                float x0 = -half + i * cell;
+                float z0 = -half + j * cell;
                 if (hIn > 0.0f && x0 >= -hIn && z0 >= -hIn &&
-                    x0 + rd.cell <= hIn && z0 + rd.cell <= hIn)
+                    x0 + cell <= hIn && z0 + cell <= hIn)
                     continue;   // 洞内 quad 已由更密内环覆盖
                 // #10178 相机身后 quad 剔除: 网格方形以相机原点为中心,
                 // z<0 半区在虚拟眼背后 — tan(yaw≈±90°) 爆炸值使身后三角形
                 // 跨 NDC±∞ 被 GPU 裁剪成横贯屏幕的水平长线 (CPU 诊断实锤
                 // z=-2..-4m 顶点投影到 sx≈26000/顶点 sy 高度集中堆叠)。
-                if (z0 + rd.cell <= 0.5f)
+                if (z0 + cell <= 0.5f)
                     continue;
                 uint32_t a = base + (uint32_t)(j * (n + 1) + i);
                 uint32_t b = a + 1;
@@ -120,7 +139,7 @@ void buildMesh() {
                 idx.insert(idx.end(), {a, c, b, b, c, d});
             }
         s_ringCount[r] = (UINT)idx.size() - s_ringBase[r];
-        prevHalf = rd.half;
+        prevHalf = half;
     }
     D3D11_BUFFER_DESC bd = {};
     bd.Usage = D3D11_USAGE_DEFAULT;
@@ -325,7 +344,18 @@ void adoptGrid() {
             s_bgPsBlob->Release(); s_bgPsBlob = nullptr;   // 消费成功
         }
     }
-    if (!s_meshReady) buildMesh();
+    // #10186 分级: 倍率变化 (特效级别/分辨率切换) → 重建 mesh
+    // (buildMesh High档~1M顶点≈20ms 主线程一次性可接受; VB/IB 换新释放)
+    float want = targetMeshMul();
+    if (s_meshReady && want != s_meshMul) {
+        SAFE_RELEASE(s_vb); SAFE_RELEASE(s_ib);
+        s_meshReady = false;
+        dbgPrint("[oceangrid] mesh LOD %gx→%gx 重建\n", s_meshMul, want);
+    }
+    if (!s_meshReady) {
+        s_meshMul = want;
+        buildMesh(want);
+    }
     ensureStates();
 }
 
@@ -348,6 +378,20 @@ bool ready() {
 }
 
 void draw(const DrawCtx& ctx) {
+    // #10186 分级: 倍率变化时每帧检测重建 (adoptGrid 仅换装/自愈时进入,
+    // ready 后不再被调 → LOD 切换在此兜底)
+    {
+        float want = targetMeshMul();
+        if (s_meshReady && want != s_meshMul) {
+            SAFE_RELEASE(s_vb); SAFE_RELEASE(s_ib);
+            s_meshReady = false;
+            dbgPrint("[oceangrid] mesh LOD %gx→%gx 重建\n", s_meshMul, want);
+        }
+        if (!s_meshReady && g_dx11.device && s_vs && s_ps) {
+            s_meshMul = want;
+            buildMesh(want);
+        }
+    }
     if (!ready() || !g_dx11.context) return;
     if (s_noDraw) return;   // #2180 二分诊断: 编译/状态照常, 仅跳过 draw
     if (ctx.w < 1 || ctx.h < 1 || !ctx.dispSrv) return;

@@ -129,7 +129,7 @@ float tmaSpectrum(float w, float wp, float alpha) {
     float kita = (wh <= 1.0) ? 0.5 * wh * wh : 1.0 - 0.5 * (2.0 - wh) * (2.0 - wh);
     return jonswap * kita;
 }
-float2 getSpectrumAmp(int2 id, int2 dims) {
+float2 getSpectrumAmp(int2 id, int2 dims, float kCut) {
     float2 dk = 2.0 * SK_PI / c0.zw;             // tile.xy
     float2 kv = (float2(id) - dims * 0.5) * dk;
     float k = length(kv) + 1e-6;
@@ -138,21 +138,28 @@ float2 getSpectrumAmp(int2 id, int2 dims) {
     float w = disp.x;
     float wNorm = disp.y / k * dk.x * dk.y;
     float s = tmaSpectrum(w, c1.y, c1.x);        // ωp, α
+    // #10150 风主令: 级联0 低通 (kCut=2π/2m) — 短于 2m 的细节带全归
+    // 级联1 (tile 固定 4m, 与主波长解耦); 级联1 kCut=0 → lp=1。
+    // 旧 detail 衰减项 exp(-(1-d)²k²) 已删: d=0/2 对称相等=两头失效。
+    float lp = 1.0;
+    if (kCut > 0.0) { float kr = k / kCut; lp = exp(-kr * kr * kr * kr); }
     float d = lerp(0.5 / SK_PI,
-                   hasselmannSpread(w, c1.y, c1.z, theta),
-                   1.0 - c2.w)                   // spread
-            * exp(-(1.0 - c2.z) * (1.0 - c2.z) * k * k);   // detail 高频衰减
+                    hasselmannSpread(w, c1.y, c1.z, theta),
+                    1.0 - c2.w)                   // spread
+             * lp;
     return gaussian(hashU2((id + (int2)c0.xy))) * sqrt(max(2.0 * s * d * wNorm, 0.0));
 }
 [numthreads(16, 16, 1)]
 void main(uint3 gid : SV_DispatchThreadID) {
     int2 dims = int2((int)c3.y, (int)c3.y);
     if (gid.x >= (uint)dims.x || gid.y >= (uint)dims.y) return;
+    // 级联0: 2m 波长低通截止; 级联1: 无低通 (细节带本体)
+    float kCut = (c3.x < 0.5) ? (2.0 * SK_PI / 2.0) : 0.0;
     int2 id0 = int2(gid.xy);
     int2 id1 = (dims - id0) % dims;              // mod(-id, N)
     int3 coord = int3(gid.xy, (int)c3.x);
-    specU[coord] = float4(getSpectrumAmp(id0, dims),
-                          conjc(getSpectrumAmp(id1, dims)));
+    specU[coord] = float4(getSpectrumAmp(id0, dims, kCut),
+                          conjc(getSpectrumAmp(id1, dims, kCut)));
 }
 
 #elif defined(PASS_EVOLVE)

@@ -33,11 +33,13 @@ float4 main(PS_IN i) : SV_Target {
 
     // #2180 线框 pass (CPU 端以 r18.w=1 重复提交): 青色网格线 + 近场淡出
     // (wireframe 光栅化只画三角边; 深度测试读实体pass写入, 波谷线被波峰遮挡)
-    // fade 30~90m (#10178): 中远场掠射角下 x 格线被透视压缩成断续横线堆
-    // (物理正确但视觉杂乱) — 线框只保留近场大三角区 (效果最佳视野)
+    // fade (30~90m)×kW (#10178/#10150): 中远场掠射角下 x 格线被透视压缩成
+    // 断续横线堆 (物理正确但视觉杂乱) — 线框只保留近场大三角区; kW=camH/4.5
+    // 视觉域随 200m 取景标定等比放大 (camH=45 → 300~900m)
     if (r18.w > 0.5) {
         float t = length(i.wp - float3(0.0, camH, 0.0));
-        float fade = 1.0 - smoothstep(30.0, 90.0, t);
+        float kW = camH / 4.5;
+        float fade = 1.0 - smoothstep(30.0 * kW, 90.0 * kW, t);
         if (fade <= 0.004) discard;
         return float4(0.10, 1.00, 0.90, 0.42 * fade);
     }

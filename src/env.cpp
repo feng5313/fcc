@@ -20,6 +20,7 @@
 #include "log.h"
 #include "particle/particle_ui.h"  // g_particleUI(particle.uiVisible)
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
+#include "adaptive_quality.h"      // aq::mode/effectsDisabled (#2180 特效级别env)
 #include <set>
 #include <vector>
 
@@ -381,6 +382,30 @@ void Env::initBuiltins() {
             envGetDx11Size(&w, &h);
             return (long long)h;
         }, nullptr, "DX11 后端高");
+    }
+
+    // ---- aq.* (特效级别 #2180: debug-server/Lua 实时切换) ----
+    {
+        registerInt("aq.mode",
+            [] { return (long long)aq::mode(); },
+            [](long long v) {
+                int m = (int)v;
+                if (m < 0 || m > 4 || aq::fastRenderBypass()) return;
+                // setMode→setSbDiv→meshHook 涉 D3D 网格重建 → 主线程路由
+                // (与信息栏切换 input_handler 同路径: setMode+persist)
+                fcc::mainThreadPost([m] {
+                    aq::setMode(m);
+                    g_config.fxQuality = m;
+                    settingsSave();
+                });
+            },
+            "特效级别 0无/1低/2中/3高/4自动 (写=主线程立即生效+持久化)");
+        registerBool("aq.effectsDisabled",
+                     [] { return aq::effectsDisabled(); }, nullptr,
+                     "特效全禁(级别=无)");
+        registerInt("aq.currentLevel",
+                    [] { return (long long)aq::currentLevel(); }, nullptr,
+                    "实际档位 0全开..12最低(只读)");
     }
 
     // ---- particle.* (粒子系统可能尚未初始化 → 访问器自带判空) ----

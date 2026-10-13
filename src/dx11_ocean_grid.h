@@ -17,8 +17,9 @@ struct ID3D11SamplerState;
 
 namespace dx11oceangrid {
 
-// 网格覆盖半径 (m): ring cell 1/2/4m, 半宽 64/160/320 — shader r22.w 同值
-constexpr float kGridRadius = 320.0f;
+// 网格覆盖半径 (m): #10150 200m 取景标定 — ring cell 1.25/5/20m, 半宽
+// 100/400/1600 (camH auto≈45-60m 时延伸至地平线) — shader r22.w 同值
+constexpr float kGridRadius = 1600.0f;
 
 // dx11_ocean::frame() 打包注入 (本模块不持有引用, 每帧现取)
 struct DrawCtx {
