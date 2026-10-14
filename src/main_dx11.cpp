@@ -5885,8 +5885,10 @@ int main(int argc, char **argv) {
             // 锚定: 贴屏浅层最近端 z=+0.14C 恰在水面 (y=0), 浅层主体(z≤0)
             // 沉水下~0.16·camH — 鱼域整体水下✓, 比例与分辨率无关
             oa[0] = 1.0f;
-            oa[1] = wp.camHeight;
-            oa[2] = wp.camHeight / (cPx * 0.86f * (-sinWm));   // k m/px
+            // 视高下限2m, 与海洋渲染同源
+            float camH = (std::max)(wp.camHeight, weather::Params::kCamHeightMin);
+            oa[1] = camH;
+            oa[2] = camH / (cPx * 0.86f * (-sinWm));   // k m/px
             oa[3] = cPx;   // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
             oa[4] = wst.horizonV;
             oa[5] = fovV;

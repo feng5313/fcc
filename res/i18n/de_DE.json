@@ -1486,7 +1486,7 @@
     "波峰陡度": "Wellensteilheit",
     "细节波": "Detailwellen",
     "波速": "Wellengeschwindigkeit",
-    "相机视高 (0=自动200m取景)": "Kamerahöhe (0=automatisch 200m-Bildausschnitt)",
+    "相机视高 (米)": "Kamerahöhe (m)",
     "相机离水高 (米)": "Kamerahöhe über Wasser (m)",
     "水色色相 (湖绿→海蓝)": "Wasserfarbe (Seegrün → Ozeanblau)",
     "清澈度": "Wasserklarheit",

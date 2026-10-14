@@ -24,8 +24,7 @@ namespace dx11oceangrid {
 namespace {
 
 struct RingDef { float cell; float half; };
-// #10150 200m 取景标定 (camH auto=200·(1-horizonV)/aspect≈45~60m): 视高
-// 从 4.5m 近景拉远 → 网格覆盖域 320→1600m (延伸至地平线 ~camH/tan2°);
+// 网格覆盖域 320→1600m (视高10~60m, 延伸至地平线 ~camH/tan2°);
 // 每环恒 80 格 (half/cell=80): 环0 cell1.25m (8m 细节波 6.4 采样/波),
 // 环1 5m, 环2 20m; 整除关系 (hIn=cell 整数倍) 全档位保持 — 回字形对齐
 // 前提成立 (High×0.25/Low×2/小窗×2 均不改整除性)。

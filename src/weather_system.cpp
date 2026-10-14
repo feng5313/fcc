@@ -229,8 +229,6 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.waveDetail = getF("waveDetail", out.waveDetail);
         out.waveSpeed = getF("waveSpeed", out.waveSpeed);
         out.camHeight = getF("camHeight", out.camHeight);
-        // #10150 旧档迁移: 旧默认 4.5 → 0(自动200m取景); 用户其他手动值保留
-        if (out.camHeight == 4.5f) out.camHeight = 0.0f;
         out.oceanWireframe = getB("oceanWireframe", out.oceanWireframe);
         out.waterShallowR = getF("waterShallowR", out.waterShallowR);
         out.waterShallowG = getF("waterShallowG", out.waterShallowG);
@@ -1129,7 +1127,7 @@ void registerEnv() {
     env.registerFloat("weather.camHeight",
                       [] { return params().camHeight; },
                       [](double v) { params().camHeight = (float)v; },
-                       "相机离水高 m; 0=自动(默认) 200m取景标定");
+                       "相机视高 m (域2~60, 默认10)");
     env.registerFloat("weather.clarity",
                       [] { return params().clarity; },
                       [](double v) { params().clarity = (float)v; },

@@ -74,10 +74,9 @@ struct Params {
     float waveChoppy = 1.0f;       // Gerstner 陡度 0~2
     float waveDetail = 0.3f;       // 细节毛细波 0~2 (#10150 风主令: 默认0.3)
     float waveSpeed = 1.0f;        // 波速倍率 0.1~3
-    // #10150 风主令: 0=自动(默认) — 图片近场横向=200m 取景标定
-    // (camH=200·(1-horizonV)/aspect, 随照片地平线/宽高比动态); >0.1=用户
-    // 手动视高(米, 物理直出观感)。旧档默认4.5加载时迁移为0。
-    float camHeight = 0.0f;        // 相机离水面高
+    // 相机视高域 [2,60]m: <2 近场水面距离<波长 → 波场采样走样(图底乱模)
+    static constexpr float kCamHeightMin = 2.0f;
+    float camHeight = 10.0f;       // 相机离水面高 (米)
     bool oceanWireframe = false;   // #2180 风主令: 海洋mesh线框叠加显示 (网格几何调试)
     float waterShallowR = 0.20f;   // 浅水色
     float waterShallowG = 0.42f;

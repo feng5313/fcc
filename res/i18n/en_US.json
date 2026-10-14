@@ -1606,7 +1606,7 @@
     "波峰陡度": "Wave steepness",
     "细节波": "Detail waves",
     "波速": "Wave speed",
-    "相机视高 (0=自动200m取景)": "Camera height (0=auto 200m framing)",
+    "相机视高 (米)": "Camera height (m)",
     "相机离水高 (米)": "Camera height above water (m)",
     "水色色相 (湖绿→海蓝)": "Water hue (lake green → ocean blue)",
     "清澈度": "Water clarity",

@@ -434,7 +434,9 @@ void waterSection() {
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);
     sliderF(_("细节波"), &p.waveDetail, 0.0f, 2.0f);
     sliderF(_("波速"), &p.waveSpeed, 0.1f, 3.0f);
-    sliderF(_("相机视高 (0=自动200m取景)"), &p.camHeight, 0.0f, 60.0f, "%.1f");
+    // 视高域 2~60m (默认10)
+    sliderF(_("相机视高 (米)"), &p.camHeight, weather::Params::kCamHeightMin,
+            60.0f, "%.1f");
     // 水色: 色相单旋钮驱动 浅/深水色 (湖绿→深海蓝全谱可达)
     {
         auto rgb2hue = [](float r, float g, float b) {
