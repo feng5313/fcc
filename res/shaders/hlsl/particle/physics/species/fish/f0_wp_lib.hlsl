@@ -731,6 +731,24 @@ int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
     return int(bioCellIndex(cM));
 }
 
+// === #2212 idle/慢游航点深度钳 ===
+// 下一航段状态为idle/慢游时, 航点深度变化不超过生物网格1格(悬停/慢游鱼
+// 不做深度穿越) — 航点z格钳到鱼当前z格±1; 钳后落岸(mask<0.85)时退回鱼
+// 自身格(鱼在水内=格必合法, 原地休游)。调用点=各航点决策写入前
+// (wpAvoidMouse/wpAvoidSameSpecies等后处理完成后的最终格)。
+int wpClampDz1(int cell, int3 ccRef, float ceW, float seW){
+    int3 cD1 = bioCellXYZ(uint(cell));
+    if(abs(cD1.z - ccRef.z) <= 1) return cell;
+    cD1.z = clamp(clamp(cD1.z, ccRef.z - 1, ccRef.z + 1), 1, int(bioDim().z) - 2);
+    int cN1 = int(bioCellIndex(cD1));
+    if(uWaterMaskActive > 0.5
+       && waterAt3P(bioCellCenter(cN1), ceW, seW) < 0.85){
+        int3 cSelf1 = clamp(ccRef, int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
+        cN1 = int(bioCellIndex(cSelf1));
+    }
+    return cN1;
+}
+
 // === 夺食四阶段航点状态机 ===
 // ①快速转身加速冲向鼠标(航点=鼠标投影点, 逐帧跟随) ②到达后不减速继续前冲
 // 3~6身长(航点=前方位置, 进入②时快照) ③减速转弯绕鼠标慢速游2~3秒(航点=

@@ -372,15 +372,17 @@
             // attOn夺食期跳过 — schoolHeadPos/anchorVelF未维护(群游
             // 决策链已旁路), 朝其加速=朝原点假目标拉扯
             // 逃离(evtW)保持群游(成员追头鱼, 群不散)
+            // #2212 整群idle/慢游航段(paceSp≤1或节律档)豁免追赶/锚推力
+            // — 否则悬停成员被锚速力拉起, 破坏整群休游。
             if(isSchool && !attOn && life > 0.7 && schoolPace > 1.0){
                 if(schoolAmHead){
                     float sHdL = length(vel);
-                    if(sHdL <= 1.0 && length(anchorVelF) > 1.0)
-                        accel += normalize(anchorVelF) * schoolPace * 2.0;
+                    if(sHdL <= 1.0 && length(anchorVelF) > 1.0 && paceSp > 1.0)
+                        accel += normalize(anchorVelF) * max(paceSp, 1.0) * 2.0;
                 } else {
                     float sNowF = length(vel);
                     if(sNowF < schoolFloor && bioThreatD >= 1e8
-                       && !escRun6){
+                       && !escRun6 && paceSp > 1.0){
                         // 追赶方向=头鱼航点(群去向汇合点,
                         // 不追头鱼当前位置移动靶); evtW/schoolHeadWp
                         // 无效时回退头鱼当前位置
@@ -394,8 +396,9 @@
                         }
                         if(length(dirL) > 0.5)
                             accel += float3(normalize(dirL), 0.0) * schoolPace * 2.0;
-                    } else if(sNowF <= 0.5 && length(anchorVelF) > 1.0){
-                        accel += normalize(anchorVelF) * schoolPace * 2.0;
+                    } else if(sNowF <= 0.5 && length(anchorVelF) > 1.0
+                               && paceSp > 1.0){
+                        accel += normalize(anchorVelF) * max(paceSp, 1.0) * 2.0;
                     }
                 }
             }
@@ -537,6 +540,9 @@
                 float vminF = isSchool
                     ? max(maxSpdF * 0.08, length(anchorVelF) * 0.85)
                     : maxSpdF * 0.45;
+                // #2212 群整群idle悬停(paceSp=0): 地板≈0 — 锚速地板
+                // (0.85×锚速)会把悬停成员强行拉起, 破坏整群休游。
+                if(isSchool && paceSp < 1.0) vminF = maxSpdF * 0.02;
                 // ram ventilation(快速鱼任何时候都应该快速, 慢下来就会死) —
                 // 远洋速游鱼(巡航≥115px/s@1080: 蓝枪150/
                 // 黄鳍135/蓝旗140/鲣128/银鲨122)呼吸依赖持续游动, 无悬停
@@ -569,8 +575,11 @@
                    && !escRun6 && !flowOnF){
                     if(paceSp < 1.0){
                         // idle残余模钳(渐停阻尼在积分前; 方向保留)
+                        // #2212 渐停: 硬钳2pxS=巡航→idle一帧瞬停观感,
+                        // 指数衰减(τ≈0.25s)平滑滑停
                         float sCr = length(vel);
-                        if(sCr > 2.0 * pxS) vel *= (2.0 * pxS) / sCr;
+                        if(sCr > 2.0 * pxS)
+                            vel *= max((2.0 * pxS) / sCr, 1.0 - 4.0 * dt);
                     }
                     else {
                         float sCr = length(vel);
@@ -580,17 +589,33 @@
                 if(isSchool && fishSteerW <= 0.001 && bioThreatD >= 1e8
                    && !escRun6 && !flowOnF){          // #2210 水流豁免(同上)
                     float sCr = length(vel);
-                    if(sCr > max(paceSp, 1.0)) vel *= paceSp / sCr;
+                    // #2212 群整群idle渐停(硬钳0=瞬停; τ≈0.25s滑停);
+                    // 慢游/巡游档原模钳不变
+                    if(paceSp < 1.0){
+                        if(sCr > 2.0 * pxS)
+                            vel *= max((2.0 * pxS) / sCr, 1.0 - 4.0 * dt);
+                    }
+                    else if(sCr > max(paceSp, 1.0)) vel *= paceSp / sCr;
                 }
                 // 头鱼锁巡游速度; 逃离期(信号+粘滞航段)豁免(压回巡航=逃离变慢)
                 if(schoolAmHead && life > 0.7 && schoolPace > 1.0
                    && fishSteerW <= 0.001 && bioThreatD >= 1e8
                    && !escRun6 && !flowOnF){          // #2210 水流豁免(头鱼顶流漂移=拖散群)
-                    float sHd = length(vel);
-                    if(sHd > 1.0)
-                        vel *= schoolPace / sHd;
-                    else if(length(anchorVelF) > 1.0)
-                        vel = normalize(anchorVelF) * schoolPace;
+                    // #2212 头鱼节律档锁速(idle悬停豁免硬锁=渐停,
+                    // 慢游锁半速 — 硬锁全速会破坏整群休游)
+                    if(paceSp >= 1.0){
+                        float lockHd4 = (paceSp < schoolPace) ? paceSp
+                                                              : schoolPace;
+                        float sHd = length(vel);
+                        if(sHd > 1.0)
+                            vel *= lockHd4 / sHd;
+                        else if(length(anchorVelF) > 1.0)
+                            vel = normalize(anchorVelF) * lockHd4;
+                    } else {
+                        float sHd = length(vel);
+                        if(sHd > 2.0 * pxS)
+                            vel *= max((2.0 * pxS) / sHd, 1.0 - 4.0 * dt);
+                    }
                 }
             }
 

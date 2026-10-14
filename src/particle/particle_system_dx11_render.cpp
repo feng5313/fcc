@@ -1922,7 +1922,9 @@ int ParticleSystem::readFishDump(std::vector<FishDumpRow>& out, int maxN,
         r.tex = pf[17];
         r.idx = i;          // 槽位号
         r.life = pf[7];     // 寿命
-        r.extra3x = pf[28]; // 航点/年龄槽
+        r.extra3x = pf[28]; // 航点(负)/年龄槽
+        r.extra3y = pf[29]; // #2212 航段节律(4=idle/5=慢游; 0-3=夺食相位)
+        r.extra2w = pf[27]; // #2212 航点持有到期time(负)/事件航点0
         out.push_back(r);
     }
     return (int)out.size();

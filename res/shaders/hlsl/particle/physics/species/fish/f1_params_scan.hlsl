@@ -61,6 +61,7 @@
         float3  schoolHeadPos = float3(0.0, 0.0, 0.0);
         float3  schoolHeadVel = float3(0.0, 0.0, 0.0);
         bool  schoolHaveHead = false;
+        bool  schoolHeadRest = false;   // #2212 头鱼航段=idle/慢游(休游期解散检测豁免)
         float3  schoolHeadWp = float3(0.0, 0.0, 0.0);   // 头鱼航点世界坐标(落群/追赶目标源; 0=无效)
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
         // 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —
@@ -665,10 +666,37 @@
         // 速度四档, 基准=当前群游速度(0.30×maxSpd). 每鱼±30%固定.
         float wobSp = lerp(0.70, 1.30, frac(sin(seed * 78.233) * 43758.5453));
         float baseNow = maxSpdF * 0.30;
+        // === #2212 航段级idle/慢游状态消费 ===
+        // extra3.y=4(idle)/5(慢游)由航点决策掷骰写入(f2), 持续整个航段
+        // (0/1/2/3=夺食相位, 10~12=lua pin, 域不冲突)。生效门逐帧评估,
+        // 条件失活即回巡游=自愈:
+        //   非快速鱼(ram ventilation巡航≤115px/s@1080, 与f4巡游下限
+        //   同判据: 蓝枪150/黄鳍135/蓝旗140/鲣128/银鲨122等恒速呼吸鱼
+        //   慢下来会死, 不休游) + 静水(水流<0.5m/s) + 无事件(交互/威胁/
+        //   事件航点粘滞/捕食hunt) + 非洄游mode3/展台/特写。
+        // 概率(掷骰在f2决策点): 非群游30%idle+30%慢游, 群游10%idle+30%慢游
+        // (群游=头鱼决策成员拷贝=整群同节律)。
+        float legState6 = -1.0;
+        {
+            float stL6 = p.extra3.y;
+            if(stL6 > 3.5 && stL6 < 5.5) legState6 = stL6;
+        }
+        bool restGate6 = (fishCruiseF <= 115.0)
+                      && (!flowOnF || uOceanAlignD.z < 0.5)
+                      && fishSteerW <= 0.001 && bioThreatD >= 1e8
+                      && condT >= 0.0 && p.extra3.x >= -262144.5
+                      && fishModeF != 3 && !schoolShow && !fishStatic;
+        bool restOn6 = restGate6 && (legState6 > 3.5);
+        if(restOn6){
+            fishIdleK = (legState6 < 4.5) ? 1.0 : max(fishIdleK, 0.5);
+        }
         float tierSp = 3.0;
         if(isSchool){
-            // 群游鱼不进idle. 只有逃离升档.
+            // 群游鱼不进idle(物种固有). 只有逃离升档; #2212整群节律档
+            // (头鱼idle/慢游决策, 成员拷贝状态)例外。
             if(bioThreatD < 1e8) tierSp = 6.0;
+            else if(restOn6 && legState6 < 4.5) tierSp = 0.0;
+            else if(restOn6) tierSp = 1.5;
         } else if(fishIdleK > 0.75) tierSp = 0.0;
         else if(bioThreatD < 1e8) tierSp = 6.0;
         else if(fishIdleK > 0.20) tierSp = 1.5;
@@ -681,8 +709,13 @@
         // 入群即更新速度 — isSchool巡游档(tierSp=3.0)期望
         // 速度paceSp(seek velDes/模钳上限消费)也统一到schoolPace; 威胁
         // 6.0档保留(逃命加速)。
-        if(isSchool && tierSp < 5.0)
+        if(isSchool && tierSp < 5.0){
             paceSp = schoolPace;
+            // #2212 群整群节律档: idle=悬停(0速)/慢游=半速 — 头鱼与成员
+            // 同档(成员状态拷贝自头鱼), 落群/模锁/追赶力按paceSp门豁免。
+            if(restOn6)
+                paceSp = (legState6 < 4.5) ? 0.0 : schoolPace * 0.5;
+        }
         float schoolFloor = schoolPace * 0.30;
         // 统一逃离执行态(#9337): 活信号(驱离/点击/威胁)或事件航点粘滞
         // 航段(extra3.x<-262144.5) — 下游速度钳/模锁/航点时长统一消费

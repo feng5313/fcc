@@ -889,8 +889,11 @@ public:
     // x,y,z, vx,vy,vz, size(posSize.w) — 邻近感知/逃离/群游行为分析用
     // maxScan=回读窗口上限(粒子数, 缺省8192 — 全池1M回读128MB既慢又易撞
     // rpcOnOwnerSync 10s超时)
+    // extra3y=#2212航段节律槽(4=idle/5=慢游, 0/1/2/3=夺食相位);
+    // extra2w=航点持有到期time(负; 事件航点=0)
     struct FishDumpRow { float x, y, z, vx, vy, vz, sz; int type; float tex;
-                         int idx; float life; float extra3x; };
+                         int idx; float life; float extra3x;
+                         float extra3y; float extra2w; };
     int readFishDump(std::vector<FishDumpRow>& out, int maxN = 512,
                      int maxScan = 8192) const;
 

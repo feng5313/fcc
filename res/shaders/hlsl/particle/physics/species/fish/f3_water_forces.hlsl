@@ -62,6 +62,7 @@
                         int3 cR = clamp(int3(floor(relR)), int3(1, 1, 1),
                                          int3(bioDim()) - int3(2, 2, 2));
                         p.extra3.x = -(float(bioCellIndex(cR)) + 1.0);
+                        p.extra3.y = 0.0;   // #2212 重生=脱离休游节律(全新航段)
                     }
                 } else if(condT < 0.0 && bioPreyFarD < 1e8){
                     // hunt追击: 状态机5%触发后(condT<0)朝远场锁定猎物

@@ -227,23 +227,33 @@
                 // 拉回schoolPace, 落群标记不误触发)
                 // 逃离统一(#9337): fleeOn=escRun6, 模带目标fleeSp=escSpdF
                 bool fleeOn = escRun6 || attOn;
+                // #2212 整群idle悬停档(paceSp=0): 解除头鱼模锁/成员模带
+                // 匹配/落群标记(任何速度钳都会把悬停鱼拉起); 慢游档按
+                // 半速匹配; 过速压回由seek自然减速承载(硬钳=瞬降观感)。
+                bool restHover5 = (!fleeOn && paceSp < 1.0);
+                bool restSlow5 = (!fleeOn && paceSp >= 1.0
+                                  && paceSp < schoolPace * 0.75);
                 if(schoolAmHead){
                     schoolJoin = true;
-                    if(!fleeOn){
+                    if(!fleeOn && !restOn6){
+                        float lockSp5 = restSlow5 ? paceSp : schoolPace;
                         float sHd2 = length(vel);
                         if(sHd2 > 1.0)
-                            vel *= schoolPace / sHd2;   // 模锁(方向保留)
+                            vel *= lockSp5 / sHd2;   // 模锁(方向保留)
                     }
                 } else {
                     float sNow = length(vel);
                     float fleeSp = escRun6 ? max(escSpdF, schoolPace)
                                            : schoolPace;
-                    if(sNow < schoolFloor && !fleeOn){
+                    if(restSlow5) fleeSp = paceSp;   // #2212 慢游档半速匹配
+                    if(sNow < schoolFloor && !fleeOn && !restHover5){
                         // 落群标记(追赶力在积分前); 逃离期不落群防误标记
+                        // #2212 整群idle悬停成员不误标落群
                         schoolJoin = false;
-                    } else if(sNow > 0.5 && sNow < fleeSp){
+                    } else if(!restHover5 && sNow > 0.5 && sNow < fleeSp){
                         vel *= fleeSp / sNow;       // 模带匹配(方向保留)
-                    } else if(sNow > fleeSp * 1.05 && !fleeOn){
+                    } else if(!restHover5 && !restOn6
+                              && sNow > fleeSp * 1.05 && !fleeOn){
                         // 过快余速压回群速(事件冲刺残留
                         // 2.2×maxSpdF在回归群游后立即归位; 5%死带防抖)
                         vel *= fleeSp / sNow;

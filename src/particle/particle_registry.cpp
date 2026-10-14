@@ -2999,6 +2999,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             j["idx"] = r.idx;         // 槽位号
             j["life"] = r.life;       // 寿命
             j["extra3x"] = r.extra3x; // 航点(负)/年龄槽
+            j["extra3y"] = r.extra3y; // #2212 航段节律(4=idle/5=慢游)
+            j["extra2w"] = r.extra2w; // #2212 航点持有到期time(负)
             jf.push_back(std::move(j));
         }
         out["ok"] = true;
