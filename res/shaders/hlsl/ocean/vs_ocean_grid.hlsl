@@ -70,8 +70,11 @@ VS_OUT main(VS_IN i) {
         float shoreM = shoreDistTexVS.SampleLevel(sampMaskVS, saturate(iuvS), 0).r;
         float depth = max(shoreM, 0.0) * shoreSlope;          // 水深 m
         float cap = waveHeight - shoreSlope * max(shoreM, 0.0);
-        float d0 = waveHeight / 1.56;                          // 浅水幅度半衰锚点
-        float k = depth / (depth + d0);                        // 连续 0→1
+        // H=0 时 d0=0，与陆地侧顶点 (shoreM≤0 → depth=0) 组成 0/0=NaN →
+        // 顶点全 NaN 被光栅器整三角形丢弃 = 岸带大块三角缺 (#10262)。
+        // 下限 0.1mm: H→0 水域 k→1 / 陆地 k=0 全程连续, H>0 行为不变。
+        float d0 = max(waveHeight / 1.56, 1e-4);               // 浅水幅度半衰锚点
+        float k = depth / (depth + d0);                        // 连续 0→1 (防0/0 NaN)
         disp.y *= k;
         disp.y = min(disp.y, max(cap, 0.0));   // 浪头 ≤ 坡面轨迹 (不越岸沿)
         disp.xz *= k;                          // 水平位移同步衰减 (不穿墙)
