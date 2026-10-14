@@ -2219,6 +2219,38 @@ void ParticleUI::renderUI() {
     if (currentSlot_ < 0)
       currentSlot_ = 0;
 
+    // #10321 风主令: 水波slot(水面线框自动补槽, 参数走「水面」分区编辑)
+    // 不在粒子列表下拉框显示 — Splash(旧水花)已合并为水波, 一并过滤
+    auto slotIsRipple = [&](int idx) -> bool {
+      if (idx < 0 || idx >= slotCount)
+        return false;
+      int st = vec[idx].selectedType;
+      if (st == (int)ParticleType::Splash)
+        st = (int)ParticleType::Ripple;
+      return st == (int)ParticleType::Ripple;
+    };
+    int firstVisible = -1;
+    int visibleCount = 0;
+    for (int i = 0; i < slotCount; i++) {
+      if (slotIsRipple(i))
+        continue;
+      if (firstVisible < 0)
+        firstVisible = i;
+      visibleCount++;
+    }
+    // currentSlot_停在水波槽(旧档选中/删槽后下标漂移)且有可见槽 → 切回
+    // 首个可见槽(与combo切换同语义); 水波槽由ensureWaterRippleParticle
+    // 自动管理, 此处不回写面板成员(防覆盖「水面」分区已调好的参数)
+    if (slotIsRipple(currentSlot_) && firstVisible >= 0) {
+      currentSlot_ = firstVisible;
+      setMembersFromSettings(vec[currentSlot_]);
+      currentPreset_ = vec[currentSlot_].preset;
+      if (currentSlot_ < (int)slotEmitterGroups_.size())
+        emitterIds_ = slotEmitterGroups_[currentSlot_];
+      else
+        emitterIds_.clear();
+    }
+
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
@@ -2309,15 +2341,24 @@ void ParticleUI::renderUI() {
       return std::string(out);
     };
 
-    if (slotCount == 0) {
+    if (visibleCount == 0) {
       // 空列表: 显示提示文字 + 添加按钮 (不自动创建, 等待用户操作)
+      // (全部slot为自动水波槽时同样示空态 — 水波槽不参与面板编辑#10321)
       ImGui::TextDisabled(_(u8"暂无粒子配置"));
       ImGui::SameLine();
       if (ImGui::Button(TI(u8"添加", "##addfirst").c_str())) {
-        ParticleSettings newSlot = getSettings();
+        // 真空列表: 克隆当前面板成员(原语义); 全水波槽: 面板成员=水波
+        // 参数, 克隆会再造一个隐藏槽 → 改用默认落叶槽
+        bool allRipple = (slotCount > 0);
+        ParticleSettings newSlot = allRipple ? ParticleSettings{}
+                                             : getSettings();
+        if (allRipple) {
+          setMembersFromSettings(newSlot);
+          currentPreset_ = -1;
+        }
         vec.push_back(newSlot);
-        currentSlot_ = 0;
-        slotEmitterGroups_.resize(1);
+        currentSlot_ = (int)vec.size() - 1;
+        slotEmitterGroups_.resize(vec.size());
         emitterIds_.clear();
         rebuildCurrentSlotEmitter(); // 有数据即激活 (#10227)
         g_overlay.save(g_overlay.currentImage);
@@ -2336,6 +2377,8 @@ void ParticleUI::renderUI() {
       ImGui::PushItemWidth(contentW * 0.5f);
       if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
         for (int i = 0; i < slotCount; i++) {
+          if (slotIsRipple(i))
+            continue; // #10321: 自动水波槽不在列表显示
           char label[256];
           snprintf(label, sizeof(label), "%s", getSlotName(i).c_str());
           bool selected = (currentSlot_ == i);
