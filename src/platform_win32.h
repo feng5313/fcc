@@ -50,6 +50,27 @@ void killMusicInstances();
 bool gpuInitLockAcquire(DWORD timeoutMs);
 void gpuInitLockRelease();
 
+/// 目录级跨实例互斥(#2217): 锁名 = Local\Fcc<suffix>_<exe目录hash16>。
+/// 场景: 同目录多个fcc实例并发"编译shader/生成cache"(D3DCompile+驱动
+/// DXBC→ISA JIT+磁盘cache写)会打NV驱动机器级编译锁互踢(实测卡死)且
+/// cache文件交叉损坏 — 同目录实例在锁上串行, 异目录(安装版/开发树)
+/// 互不拖累。等待用MsgWaitForMultipleObjects+泵消息(主线程窗口不失
+/// 响应); 超时返回nullptr=调用方降级直跑/用旧版, 宁可短暂并发不卡死。
+/// 返回非null=持锁(须fccDirMutexRelease归还); WAIT_ABANDONED(持锁进程
+/// 已死)视为获得锁正常继续。
+void* fccDirMutexAcquire(const char* suffix, DWORD timeoutMs);
+void fccDirMutexRelease(void* h);
+
+/// RAII形态: 构造acquire/析构release; h==nullptr(超时降级)时析构no-op。
+struct FccDirMutexGuard {
+    void* h = nullptr;
+    explicit FccDirMutexGuard(const char* suffix, DWORD timeoutMs)
+        : h(fccDirMutexAcquire(suffix, timeoutMs)) {}
+    ~FccDirMutexGuard() { if (h) fccDirMutexRelease(h); }
+    FccDirMutexGuard(const FccDirMutexGuard&) = delete;
+    FccDirMutexGuard& operator=(const FccDirMutexGuard&) = delete;
+};
+
 /// #9640 GL窗口创建阶段门: 粒子worker窗口/共享窗/MakeCurrent创建阶段完成
 /// 信号(manual-reset一次性)。视频预读的mpv装载(解码器探测在驱动层创建
 /// D3D/CUDA对象)须等此门 — 与窗口创建并发会互踢NV驱动全局锁(实测

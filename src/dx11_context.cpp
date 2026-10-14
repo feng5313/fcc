@@ -1876,6 +1876,22 @@ bool dx11GenCreateDevice() {
     return SUCCEEDED(hr) && g_dx11.device && g_dx11.context;
 }
 
+// 磁盘缓存查找(searchDirs顺序探测) — 独立函数供两阶段复用(#2217):
+// 拿锁前快查 + 持锁后double-check(等锁期间另一实例可能已把编译成果落盘)。
+static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
+                                        ID3DBlob** outBlob) {
+    std::vector<std::string> searchDirs;
+    collectSearchDirs(searchDirs);
+    for (const auto& cacheDir : searchDirs) {
+        char cachePath[MAX_PATH];
+        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
+                 cacheDir.c_str(), (unsigned long long)h, target);
+        if (tryLoadCachedBlob(cachePath, h, outBlob))
+            return true;
+    }
+    return false;
+}
+
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                          UINT flags, ID3DBlob** outBlob) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
@@ -1906,20 +1922,47 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         for (const char* p = fb; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
     }
 
-    bool loadedFromCache = false;
-    std::vector<std::string> searchDirs;
-    collectSearchDirs(searchDirs);
-    for (const auto& cacheDir : searchDirs) {
-        char cachePath[MAX_PATH];
-        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
-                 cacheDir.c_str(), (unsigned long long)h, target);
-        if (tryLoadCachedBlob(cachePath, h, outBlob)) {
-            loadedFromCache = true;
-            break;
+    // (#2217) 同目录多实例编译互斥: 并发D3DCompile+驱动DXBC→ISA JIT+cache
+    // 落盘会打NV驱动机器级编译锁互踢(实测卡死)且cache文件交叉损坏。
+    // 协议: ①无锁快查磁盘cache(另一实例可能已编好同款落盘→直接用免锁;
+    // gen搬运模式除外——命中仍需落盘显式目录); ②拿目录锁(等锁泵消息有界
+    // 10s, 窗口不失响应); ③持锁double-check cache(等锁期间可能被落盘);
+    // ④仍miss才编译+落盘+暖机JIT(全程持锁); ⑤锁超时→false, 调用方保持
+    // 旧程序先跑("先使用老版本"), 下次调用自然重试(重试先查cache=若他方
+    // 已编好则免编译)。
+    bool loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
+    if (loadedFromCache) {
+        s_shHits.fetch_add(1, std::memory_order_relaxed);
+        if (s_shaderCacheWriteDir.empty()) {   // 非gen: 命中即用
+            std::lock_guard<std::mutex> lk(s_lastErrMtx);
+            s_lastShaderError.clear();   // 成功(缓存命中)清空
+            return true;
+        }
+        // gen搬运模式: 命中后仍落盘显式目录(下方写盘段), 走持锁路径
+    }
+    // gen批处理模式(--gen-shader-cache显式目录)等锁放宽到120s: 一次性安装
+    // 期编译, 等待优于失败(10s内另一实例单条编译秒级释放, 120s覆盖整段
+    // 编译风暴让位); 运行期实例保持10s(锁忙false→调用方用旧程序先跑)。
+    FccDirMutexGuard shBuildLock(
+        "ShBuild", s_shaderCacheWriteDir.empty() ? 10000 : 120000);
+    if (!shBuildLock.h) {
+        dbgPrint("[DX11] Shader编译锁忙(同目录另一实例编译中?), 本次用旧版"
+                 "稍后重试: %s/%s\n", entry, target);
+        setLastShaderError("shader build lock busy: %s/%s (另一同目录实例编译中)",
+                           entry, target);
+        return false;
+    }
+    if (!loadedFromCache) {                    // double-check: 等锁期间被落盘?
+        loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
+        if (loadedFromCache) {
+            s_shHits.fetch_add(1, std::memory_order_relaxed);
+            if (s_shaderCacheWriteDir.empty()) {
+                std::lock_guard<std::mutex> lk(s_lastErrMtx);
+                s_lastShaderError.clear();
+                return true;
+            }
         }
     }
-    if (loadedFromCache)
-        s_shHits.fetch_add(1, std::memory_order_relaxed);
 
     if (!loadedFromCache) {
         s_shMisses.fetch_add(1, std::memory_order_relaxed);
@@ -1946,12 +1989,9 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             return false;
         }
         if (error) error->Release();
-    } else {
-        std::lock_guard<std::mutex> lk(s_lastErrMtx);
-        s_lastShaderError.clear();   // 成功(缓存命中)清空
     }
 
-    // 写入磁盘:
+    // 写入磁盘(持锁内):
     // - 显式 --gen-shader-cache 目录: 始终落盘（可从其它缓存搬运）
     // - 默认路径: 仅在 miss 后写入 TEMP / exe旁
     if (*outBlob && (!loadedFromCache || !s_shaderCacheWriteDir.empty())) {

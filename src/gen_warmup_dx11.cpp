@@ -17,6 +17,7 @@
 #include "image_save.h"        // cliPrint
 #include "log.h"               // dbgPrint
 #include "platform_time.h"     // platformGetTime
+#include "platform_win32.h"    // FccDirMutexGuard — cache落盘同目录实例互斥(#2217)
 #include "settings_ui.h"       // settingsInit
 #include "plugins/plugin_host.h"
 
@@ -255,20 +256,28 @@ int particleChain() {
 
     // 落盘全部 cache(此时 atlas/mesh 已含 lua 登记数据) — 路径 = 运行期 init
     // 读取路径(.cache/), 首跑零生成。
+    // (#2217) 同目录实例互斥: atlas/perlin/mesh 是MB级大文件, 与另一实例
+    // (安装器prewarm/手动gen/运行实例)交叉写同一cache文件必坏; 等锁泵消息
+    // 有界10s, 超时降级跳过落盘(本次gen产物留内存, 首跑重新生成, 慢不坏)。
     std::string cacheDir = fccCacheDir();
     fccEnsureCacheDir();
     if (!cacheDir.empty()) {
+        FccDirMutexGuard cacheWriteLock("ShBuild", 10000);
         for (char& c : cacheDir)
             if (c == '/') c = '\\';
-        if (particles::g_particleTextures) {
-            if (particles::saveAtlasCache((cacheDir + "\\particle_atlas.cache").c_str()))
-                cliPrint("Atlas cache saved -> %s\\particle_atlas.cache\n", cacheDir.c_str());
-            if (particles::g_particleTextures->savePerlinCache(
-                    (cacheDir + "\\particle_perlin.cache").c_str()))
-                cliPrint("Perlin cache saved -> %s\\particle_perlin.cache\n", cacheDir.c_str());
+        if (cacheWriteLock.h) {
+            if (particles::g_particleTextures) {
+                if (particles::saveAtlasCache((cacheDir + "\\particle_atlas.cache").c_str()))
+                    cliPrint("Atlas cache saved -> %s\\particle_atlas.cache\n", cacheDir.c_str());
+                if (particles::g_particleTextures->savePerlinCache(
+                        (cacheDir + "\\particle_perlin.cache").c_str()))
+                    cliPrint("Perlin cache saved -> %s\\particle_perlin.cache\n", cacheDir.c_str());
+            }
+            if (particles::saveParticleMeshCache((cacheDir + "\\particle_mesh.cache").c_str()))
+                cliPrint("Mesh cache saved -> %s\\particle_mesh.cache\n", cacheDir.c_str());
+        } else {
+            cliPrint("WARN: cache write skipped — dir lock busy (another instance?)\n");
         }
-        if (particles::saveParticleMeshCache((cacheDir + "\\particle_mesh.cache").c_str()))
-            cliPrint("Mesh cache saved -> %s\\particle_mesh.cache\n", cacheDir.c_str());
     }
 
     // LKG 快照推进: 真源(含注入展开)写入 last-good — 首跑服役快照 = gen 编译用

@@ -290,6 +290,64 @@ void gpuInitLockRelease() {
 }
 
 // ============================================================================
+// 目录级跨实例互斥(#2217) — 语义见 platform_win32.h 声明处注释。
+// ============================================================================
+static std::wstring fccDirMutexName(const char* suffix) {
+    // exe所在目录(小写化, 文件系统大小写不敏感) FNV-1a → 同目录同名锁
+    wchar_t exePath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    const wchar_t* slash = wcsrchr(exePath, L'\\');
+    std::wstring dir = slash ? std::wstring(exePath, (size_t)(slash - exePath)) : L"";
+    for (auto& c : dir) c = (wchar_t)towlower(c);
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (wchar_t c : dir) {
+        h ^= (uint8_t)(c & 0xff); h *= 0x100000001b3ULL;
+        h ^= (uint8_t)(c >> 8);   h *= 0x100000001b3ULL;
+    }
+    char name[96];
+    snprintf(name, sizeof(name), "Local\\Fcc%s_%016llx",
+             suffix, (unsigned long long)h);
+    return std::wstring(name, name + strlen(name));  // 全ASCII安全
+}
+
+void* fccDirMutexAcquire(const char* suffix, DWORD timeoutMs) {
+    if (!suffix || !suffix[0]) return nullptr;
+    HANDLE h = CreateMutexW(nullptr, FALSE, fccDirMutexName(suffix).c_str());
+    if (!h) return nullptr;   // 创建失败: 无锁直跑(锁是串行优化非正确性前提)
+    DWORD start = GetTickCount();
+    for (;;) {
+        // 泵消息(仅当队首不是WM_QUIT): 主线程等锁窗口不失响应; 非GUI线程
+        // PeekMessage取不到消息立即返回, 无害。WM_QUIT留在队列不dispatch
+        // (主流程消息循环稍后自取, 不吞退出消息)。
+        MSG probe;
+        if (!PeekMessageW(&probe, nullptr, WM_QUIT, WM_QUIT, PM_NOREMOVE)) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        DWORD waited = GetTickCount() - start;
+        DWORD remain = (waited >= timeoutMs) ? 0 : (timeoutMs - waited);
+        DWORD r = MsgWaitForMultipleObjects(1, &h, FALSE, remain, QS_ALLINPUT);
+        if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED)
+            return h;                          // 获得锁(ABANDONED=持锁进程已死)
+        if (r == WAIT_TIMEOUT) {               // 超时: 降级, 调用方无锁直跑
+            CloseHandle(h);
+            return nullptr;
+        }
+        // r == WAIT_OBJECT_0+1 (有消息) → 循环头部泵消息后继续等
+    }
+}
+
+void fccDirMutexRelease(void* p) {
+    HANDLE h = (HANDLE)p;
+    if (!h) return;
+    ReleaseMutex(h);   // 仅持锁线程调用(成对)
+    CloseHandle(h);
+}
+
+// ============================================================================
 // #9640 GL窗口创建阶段门 — 语义见 platform_win32.h 声明处注释。
 // 惰性创建 manual-reset 事件(首个调用者创建, 全局共享); 未标记时等待方
 // 有界阻塞, 标记后恒立即返回。

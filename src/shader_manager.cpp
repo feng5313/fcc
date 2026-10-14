@@ -1426,7 +1426,11 @@ int snapshotLastGood() {
         if (identical) return 0;
     }
     // 整集原子写: tmp目录写全量 → 删旧 → 换名(防混合集被下次启动服役)。
-    std::string tmp = base + "_tmp";
+    // tmp带pid后缀(#2217): 同目录多实例并发snapshot互不踩tmp(rename目标
+    // 同名原子替换语义不变, 落败方读到对端整集=同一份真源, 无害)。
+    char pidTag[24];
+    snprintf(pidTag, sizeof(pidTag), "_%lu", GetCurrentProcessId());
+    std::string tmp = base + "_tmp" + pidTag;
     std::string parent = base.substr(0, base.find_last_of('/'));
     removeDirRecursive(tmp);
     if (!ensureDirRecursive(parent) || !ensureDirRecursive(tmp)) {
