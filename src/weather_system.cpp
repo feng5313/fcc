@@ -795,12 +795,13 @@ void syncWeatherParticles(float dt) {
             fallVpx = (0.8f + 1.2f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
             // 密度补偿: 稳态屏内数N=rate×穿越时长, 速度提升×(v/旧112px/s)补
-            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul;
+            // #10265风主令: 发射率×0.3 (过密)
+            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul * 0.3f;
             // 寿命几何推导: 出生(≈1.5×水矩形半高)→图底全程,
             // ×0.85覆盖风扰/摇摆路径变长
             snowLife = (sh * 1.225f) / (fallVpx * 0.85f) + 1.0f;
             maxp = (int)(3000.0f * bandMul + 0.5f);
-            tex = 0; size = 2.0f + 8.0f * I;
+            tex = 0; size = (2.0f + 8.0f * I) * 0.3f;  // ×0.3(#10265风主令:粒子过大)
             break;
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
             // #10251风主令: 真实冰雹坠速 — 雹径1~3cm终端速度9~18m/s,
@@ -808,10 +809,10 @@ void syncWeatherParticles(float dt) {
             // #10251风主令: 过密 → maxp/发射率基数减半(1800→900, 24+336I→12+168I)
             fallVpx = (8.0f + 7.0f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul;  // ×(v/旧600)补密度
+            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul * 0.3f;  // ×(v/旧600)补密度 ×0.3(#10265过密)
             fallLife = (sh * 1.225f) / fallVpx + 0.6f;   // 出生带→图底+余量
             maxp = (int)(900.0f * bandMul + 0.5f);
-            tex = 4; size = 3.0f + 9.0f * I;
+            tex = 4; size = (3.0f + 9.0f * I) * 0.3f;  // ×0.3(#10265风主令:粒子过大)
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
     }
