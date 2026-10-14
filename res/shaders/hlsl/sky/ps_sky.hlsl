@@ -31,6 +31,7 @@ cbuffer CB : register(b0) {
     float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
     float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
     float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191)
+    float4 r20;  // x=live闪核振幅, yz=闪点图片UV, w=保留 (#10323 闪电同步)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -73,6 +74,8 @@ cbuffer CB : register(b0) {
 #define agePrev      r18.y
 #define deformOn     r19.x
 #define deformDiv    r19.y
+#define flashCore    r20.x
+#define flashPos     r20.yz
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
@@ -918,6 +921,20 @@ float4 main(PS_IN i) : SV_Target {
 
     // #2100 删风暴整幕压暗 (风主: >0.6 天空变黑完全是狗屎 — 旧 ×0.14
     // 把满铺云幕压成黑天; 覆盖率只控填充面积, 不做暗天 grade)
+
+    // #10323 闪电同步 (风主令): 天空分支打光移到合成端逐像素施加 — 云 RT 是分块
+    // 快照 (s_snap 冻结, 全 dome 一周期 ~0.5s), 快照内 flash 冻结 = 天空比水面/
+    // 图片晚亮; 现全局项与云内闪核都吃 CB live 值, 与水面 (ocean r14.x)/
+    // 图片 (sceneLight)/粒子 (partLight) 同帧同源, 增益式与 sceneLight 一致。
+    if (lightInfl > 0.001) {
+        float nf = 1.0 - dayF;
+        float fg = flashI * lightInfl;
+        lin *= 1.0 + fg * (2.6 + 1.6 * nf);
+        lin = lerp(lin, lin * float3(0.85, 0.92, 1.12), saturate(fg * 0.35));
+        float2 fd = iuv - flashPos;
+        lin += float3(1.0, 0.97, 1.0) *
+               (flashCore * exp(-dot(fd, fd) * 20.0) * 5.0 * saturate(cloudA) * lightInfl);
+    }
 
     // ── 色调映射 → 显示空间 (scene 已在显示空间, 分路保原样) ──
     float3 skyDisp = skTonemap(max(lin, 0.0), exposure);

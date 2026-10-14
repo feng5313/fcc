@@ -98,7 +98,8 @@ struct CBClouds {                 // 192B
     float evolve, flashI, flashX, flashY;        // r10
     float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位)
 };
-struct CBSky {                    // r0~r19 = 20×float4 = 320B (#9656二轮: +天球旋转/行星; #2191: +deform)
+struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行星; #2191:
+                 // +deform; #10323: +live闪电振幅/闪点图片UV — 与 ps_sky.hlsl 严格一致)
     float imageCenter[2], imageDisp[2];          // r0
     float cosSin[2], horizonV, fovV;             // r1
     float aspect, time, exposure, edgeFade;      // r2
@@ -119,6 +120,7 @@ struct CBSky {                    // r0~r19 = 20×float4 = 320B (#9656二轮: +�
     float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
     float deformOn, deformDiv, pad6, pad7;       // r19 (#2191 布料变形场跟随)
+    float flashCore, flashImgX, flashImgY, pad8; // r20 (#10323 live闪核/闪点图片UV)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -1378,6 +1380,11 @@ void frame() {
     cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
     cb.flash = st.flashScene;             // #9632/#9656 全图打光=云外bolt分量
                                           // (云内闪仅0.15, 主打云层内部)
+    // #10323 闪电同步: live 闪核振幅 + 闪点图片UV (不经 s_snap 快照冻结;
+    // ps_clouds 用的是 dome oct UV, 合成端 ps_sky 直接用图片UV)
+    cb.flashCore = st.flash;
+    cb.flashImgX = st.flashX;
+    cb.flashImgY = st.flashY;
     // ── 天球旋转 + 行星: 恒星时使天球绕北天极旋转 —
     //    链: dir_world = A · M0 · dir_eq
     //    M0: 赤道系→世界系基变换 (北天极z→世界(0,sL,-cL), RA6h→东+X);

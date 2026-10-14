@@ -327,9 +327,10 @@ float4 main(PS_IN i) : SV_Target {
 
     // 云内闪电照亮 (#9656-D/二轮): 闪点为中心高斯晕, 只照亮云体(乘d)并受
     // 累积透射T自遮挡 — 云层内部区域闪亮而非全屏白闪
-    float2 fduv = iuv - float2(cflashX, cflashY);
-    float3 cloudFlash = float3(1.0, 0.97, 1.0) * cflashI
-                      * exp(-dot(fduv, fduv) * 20.0) * 5.0;
+    // #10323 闪电同步 (风主令): 本 pass 是分块快照渲染 (s_snap 冻结, 4-8块/帧,
+    // 全 dome 一周期 ~0.5s), 用冻结的 cflashI/闪点打光 = 天空比水面/图片晚亮且
+    // 逐块"扫"过来; 闪照移到 ps_sky 合成端逐像素 live 施加, 此处归零防二次叠加
+    float3 cloudFlash = 0.0;
 
     // 视/光消光统一标度 K=0.2 (#2100 参考场值域对齐): 参考链 od=density·d·路径
     // (density默认0.05, d~0.1) → 垂直od≈12; 我们 R 修复后 d~0.02-0.10 (参考
