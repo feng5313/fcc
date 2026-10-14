@@ -30,6 +30,7 @@ struct GuiL10n {
     const char* optDesktop;     // 桌面快捷方式
     const char* optThumbExt;    // 资源管理器缩略图总开关
     const char* optThumbExtTip;
+    const char* optThumbExtUac;  // 勾选后需管理员权限(UAC)提示行
     const char* optDir;         // 安装目录
     const char* browse;         // 浏览...
     const char* optLibmpv;      // 下载视频解码组件
@@ -46,7 +47,7 @@ struct GuiL10n {
     const char* licDecline;
     const char* btnExit;
     const char* installing;
-    const char* step[5];        // 提取/缓存/关联/快捷方式/完成
+    const char* step[6];        // 提取/缩略图注册(UAC)/缓存/关联/快捷方式/完成
     const char* done;
     const char* doneDesc;
     const char* failed;
@@ -59,6 +60,7 @@ static GuiL10n guiL10n() {
         _("关联媒体文件类型"), _("创建桌面快捷方式"),
         _("资源管理器缩略图"),
         _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"),
+        _("安装时会弹出管理员权限确认（UAC）"),
         _("安装目录"), _("浏览..."),
         _("下载视频解码组件（libmpv，约120MB）"),
         _("视频播放/缩略图所需的 libmpv-2.dll（超过分发体积限制，安装时联网下载；跳过后可在 设置→扩展 页一键下载）"),
@@ -66,8 +68,8 @@ static GuiL10n guiL10n() {
         _("全选"), _("全不选"), _("安装"), _("取消"),
         _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
         _("正在安装..."),
-        {_("提取文件"), _("生成缓存"), _("关联文件类型"),
-         _("快捷方式与注册表"), _("安装完成！")},
+        {_("提取文件"), _("注册缩略图扩展"), _("生成缓存"),
+         _("关联文件类型"), _("快捷方式与注册表"), _("安装完成！")},
         _("安装完成！"), _("已成功安装到你的计算机。"), _("安装失败")};
 }
 
@@ -445,6 +447,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 步骤文案存【中文键id】(字面量), UI 显示时经 _() 按当前语言翻译
     // → 安装过程中切换语言, 进度页步骤文案即时跟随。
     static const char* const kStepExtract = "提取文件";
+    static const char* const kStepShellExt = "注册缩略图扩展";  // 全流程唯一弹UAC的步骤
     static const char* const kStepCache = "生成缓存";
     static const char* const kStepAssoc = "关联文件类型";
     static const char* const kStepShortcut = "快捷方式与注册表";
@@ -467,7 +470,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     }
 
     // 2. 提取: 基础 exe → fcc.exe(无尾部 → 安装后为已安装版); 其余按表
-    setProg(st, 0.05f, kStepExtract);
+    setProg(st, 0.02f, kStepExtract);
     {
         std::vector<uint8_t> exe;
         if (!readSelfExe(exe)) {
@@ -505,7 +508,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                 Sleep(200);
                 if (extractOne(s, e, dir, ec)) {
                     ++idx;
-                    setProg(st, 0.05f + 0.60f * (float)idx / (float)s.entries.size(),
+                    setProg(st, 0.02f + 0.33f * (float)idx / (float)s.entries.size(),
                             kStepExtract);
                     continue;
                 }
@@ -558,9 +561,23 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
         dbgPrint("[selfinst] fpk 映射表生成失败\n");
 
-    // 3. 预生成缓存
+    // 3. 资源管理器缩略图 Shell 扩展 —— 全流程【唯一】可能弹 UAC 的动作
+    //    (非提升进程经 runas 自身副本调 regsvr32 写 HKLM; Win11 24H2 per-user
+    //    COM 激活无效, 提升注册是正路, 拒绝 UAC 才回退进程内 HKCU)。
+    //    总开关, 不做按格式选择; 独立于"关联文件类型"(缩略图显示非侵入,
+    //    无打开方式语义); 取消勾选 → 主动注销, 不残留。
+    //    #10254: 该步骤必须紧跟提取(FccThumb.dll 落盘是硬前置)、排在一切耗时
+    //    步骤(缓存预编译数分钟/网络下载)之前 —— 用户在点击安装后数秒内被询问
+    //    一次, 处理后安装无人值守跑完, 不再"装到几分钟末尾才冒出无法预期的弹窗"。
+    //    取消勾选且注册表无登记 → 无物可注销, 跳过(不做无谓弹窗)。
+    if (o.thumbExt || isShellThumbExtRegistered()) {
+        setProg(st, 0.40f, kStepShellExt);
+        registerShellExt(dir, o.thumbExt);
+    }
+
+    // 4. 预生成缓存
     if (o.cache) {
-        setProg(st, 0.70f, kStepCache);
+        setProg(st, 0.45f, kStepCache);
         // 先删旧版缓存 — 旧条目按旧源码SHA1键控永远不会再命中, 残留只
         // 占空间且语义陈旧; 清空后 gen-shader-cache 按当前源码全新编译,
         // 安装版首次运行即最新shader
@@ -610,12 +627,13 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         }
     }
 
-    // 4. 关联文件类型: 勾选即设置全部支持类型为默认打开方式
+    // 5. 关联文件类型: 勾选即设置全部支持类型为默认打开方式
     //    "关联文件类型"选项语义 = "设为默认查看器": 勾选走无参
     //    --associate_file_types(fcc 内部 = image+video+music 全部注册);
     //    卸载侧 --unassociate_file_types 全清, 语义对称。
     //    取消勾选不得残留关联(auto_associate=0 + 主动清)。
-    setProg(st, 0.82f, kStepAssoc);
+    //    HKCU 关联(HKLM 尝试无权限静默失败) — 不弹 UAC。
+    setProg(st, 0.75f, kStepAssoc);
     runFccExe(dirW,
               std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
     if (o.assoc) {
@@ -624,15 +642,9 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         runFccExe(dirW, L"--unassociate_file_types");
     }
 
-    // 4b. 资源管理器缩略图 Shell 扩展（总开关, 不做按格式选择;
-    //     独立于"关联文件类型" — 缩略图显示非侵入, 无打开方式语义。
-    //     取消勾选 → 主动注销, 不残留）
-    registerShellExt(dir, o.thumbExt);
-
-
-    // 5. 快捷方式 + 卸载注册表(不写 Software\fcc 热键注册表 —
+    // 6. 快捷方式 + 卸载注册表(不写 Software\fcc 热键注册表 —
     //    热键默认配置由 fcc 首启自身处理)
-    setProg(st, 0.90f, kStepShortcut);
+    setProg(st, 0.85f, kStepShortcut);
     {
         // 图标: 优先安装目录 fcc.ico, 不存在则用 fcc.exe
         std::wstring ico = dirW + L"\\fcc.ico";
@@ -681,9 +693,9 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         }
     }
 
-    // 6. 按需下载 libmpv-2.dll(视频组件; 失败仅警告不中止 — 插件页可补下)
+    // 7. 按需下载 libmpv-2.dll(视频组件; 失败仅警告不中止 — 插件页可补下)
     if (o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir / "plugins"))) {
-        setProg(st, 0.95f, kStepLibmpv);
+        setProg(st, 0.92f, kStepLibmpv);
         std::string err;
         mpvfetch::FetchResult fr =
             mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err);
@@ -1047,9 +1059,11 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optCacheTip);
         ImGui::Checkbox(L.optAssoc, &g_opts.assoc);
         ImGui::Checkbox(L.optDesktop, &g_opts.desktop);
-        // 缩略图总开关(单开关, 不做按格式选择)
+        // 缩略图总开关(单开关, 不做按格式选择) — 唯一需要管理员权限的步骤,
+        // #10254: 提示行明示"会弹 UAC", 用户在勾选时就预期到弹窗。
         ImGui::Checkbox(L.optThumbExt, &g_opts.thumbExt);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optThumbExtTip);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s\n%s", L.optThumbExtTip, L.optThumbExtUac);
         // 视频组件联网下载(默认开; dll超分发体积限制不打包)
         ImGui::Checkbox(L.optLibmpv, &g_opts.libmpv);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optLibmpvTip);

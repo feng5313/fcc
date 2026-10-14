@@ -1685,7 +1685,11 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
             sei.lpParameters = myArgs.c_str();
             sei.nShow = SW_HIDE;
             if (ShellExecuteExW(&sei) && sei.hProcess) {
-                WaitForSingleObject(sei.hProcess, 30000);
+                // #10254: 等待覆盖【用户阅读并应答 UAC 弹窗】的时间 — 旧 30s 会把
+                // 稍慢的决定判为超时, 静默回退进程内 HKCU 注册(而 Win11 24H2
+                // per-user COM 激活无效 = 缩略图实际不生效)。调用方均在后台线程
+                // (安装线程 / 设置页分离线程), 放宽到 5 分钟。
+                WaitForSingleObject(sei.hProcess, 300000);
                 DWORD code = STILL_ACTIVE;
                 GetExitCodeProcess(sei.hProcess, &code);
                 CloseHandle(sei.hProcess);
