@@ -27,6 +27,8 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 | [simdjson](https://github.com/simdjson/simdjson) | `3rd/fastgltf/deps/simdjson` | Apache-2.0 | JSON parsing backend required by fastgltf (#1951) |
 | [Clipper2](https://github.com/AngusJohnson/Clipper2) | `3rd/clipper2` | zlib/libpng | Polygon boolean ops (wireframe merge/dedup, #1702) |
 | [fireworks](https://github.com/Lallassu/fireworks) | `src/particle` (ported, not vendored) | MIT | GPU firework particle system reference, ported from the WebGL/ThreeJS original (`fireworks.js`); firework sound clips in `res/sounds/firework/` come from the repo's `sounds/` directory |
+| [GodotOceanWaves](https://github.com/2Retr0/GodotOceanWaves) | `src/` (ported, not vendored) | MIT | FFT ocean-wave field (JONSWAP/TMA spectrum, clipmap grid, displacement/foam): ported to DX11 compute in `src/dx11_ocean_fft.cpp` / `src/dx11_ocean_grid.*` (#2100) |
+| [godot-volumetric-cloud-demo-v2](https://github.com/clayjohn/godot-volumetric-cloud-demo-v2) | `src/` (ported, not vendored) | MIT (Godot contributors; atmosphere shader © Fernando García Liñán) | Volumetric cloud reference: large/small-scale cloud-noise 3D textures regenerated on CPU in `src/dx11_sky.cpp` (#2100) |
 | [mpv / libmpv](https://mpv.io) | `3rd/mpv` (binary) | LGPL-2.1-or-later (GPL-2.0-or-later build options) | Video/audio playback engine. Distributed as a separate `libmpv-2.dll`, loaded at runtime by the mpv plugin (`plugins/fcc_mpv_plugin.dll`); the main application does not link against it. |
 | [stb](https://github.com/nothings/stb) | header-only, vendored in `src/` | MIT / Public Domain | `stb_image`, `stb_image_write`, etc. |
 | [backward-cpp](https://github.com/bombela/backward-cpp) | `src/backward.hpp` | MIT | Stack traces |

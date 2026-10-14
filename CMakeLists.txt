@@ -1083,6 +1083,10 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
                 "$<TARGET_FILE_DIR:fcc>/fcc.map" "${INSTALLER_STAGING_DIR}/fcc.map"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${INSTALLER_STAGING_DIR}/LICENSE"
+        # README/第三方许可清单 随安装器分发(关于页第三方许可按钮运行期读取
+        # <exe>/THIRD_PARTY_LICENSES.md, 不编译进 exe 防文档漂移)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "${INSTALLER_STAGING_DIR}/README.md"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/THIRD_PARTY_LICENSES.md" "${INSTALLER_STAGING_DIR}/THIRD_PARTY_LICENSES.md"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
@@ -1109,6 +1113,8 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         DEPENDS fcc_map_hash
         DEPENDS ${FCC_INSTALLER_RES_DEPS}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/THIRD_PARTY_LICENSES.md"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
         DEPENDS ${FCC_INSTALLER_LUA_FILES}
         COMMENT "Collecting files for installer staging"

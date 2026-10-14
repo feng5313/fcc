@@ -446,23 +446,25 @@ std::string makeInstaller(const std::string& targetPath,
             sweep(exeDir, "");
         } else {
             // 开发树白名单
-            // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收;
-            // 用户协议页数据源)
+            // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE / README.md
+            // (存在才收; LICENSE=用户协议页数据源, README/许可清单=关于页
+            // 第三方许可按钮与随安装文档)
             // map.hash: fcc.map 指纹 — 打包进安装包, 崩溃报告
             // 读取它记录 map_hash 行供符号化端校验
             // fcc.map: Release 链接器符号表(存在才收, 下方统一转 LZMS
             // 压缩条目 fcc.map.lz)
             // FccThumb.dll: 资源管理器缩略图 Shell 扩展
             for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe",
-                                  "LICENSE", "map.hash", "FccThumb.dll",
-                                  "fcc.map"}) {
+                                  "LICENSE", "README.md", "map.hash",
+                                  "FccThumb.dll", "fcc.map"}) {
                 fs::path p = exeDir / f;
                 if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {
                     disk.push_back({f, p});
                     continue;
                 }
-                // 开发树回退: exe 在 build\Release, LICENSE 在仓库根 — 向上最多3级查找
-                if (strcmp(f, "LICENSE") == 0) {
+                // 开发树回退: exe 在 build\Release, LICENSE/README.md 在仓库根
+                // — 向上最多3级查找
+                if (strcmp(f, "LICENSE") == 0 || strcmp(f, "README.md") == 0) {
                     fs::path q = exeDir;
                     for (int up = 0; up < 3; up++) {
                         q = q.parent_path();
@@ -471,6 +473,27 @@ std::string makeInstaller(const std::string& targetPath,
                             disk.push_back({f, cand});
                             break;
                         }
+                    }
+                }
+            }
+            // THIRD_PARTY_LICENSES.md — 第三方开源许可清单随安装器分发:
+            // staging 命中(打包机)或开发树向上回源 3rd/
+            {
+                fs::path staged = exeDir / "THIRD_PARTY_LICENSES.md";
+                if (fs::exists(staged, ec) && fs::is_regular_file(staged, ec)) {
+                    disk.push_back({"THIRD_PARTY_LICENSES.md", staged});
+                } else {
+                    fs::path q = exeDir;
+                    for (int up = 0; up < 6; up++) {
+                        fs::path cand = q / "3rd" / "THIRD_PARTY_LICENSES.md";
+                        if (fs::exists(cand, ec) &&
+                            fs::is_regular_file(cand, ec)) {
+                            disk.push_back({"THIRD_PARTY_LICENSES.md", cand});
+                            break;
+                        }
+                        fs::path parent = q.parent_path();
+                        if (parent == q) break;
+                        q = parent;
                     }
                 }
             }

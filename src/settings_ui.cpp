@@ -5673,48 +5673,125 @@ void renderSettingsWindow() {
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 6));
 
+      // exe 目录(进程内缓存; 关于页各文档按钮共用; 扩展页同名变量
+      // 作用域仅限该 tab)
+      static std::string s_aboutExeDir = [] {
+        wchar_t w[MAX_PATH * 4] = {};
+        DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 4);
+        return n ? fcc::pathToUtf8(std::filesystem::path(w).parent_path())
+                 : std::string(".");
+      }();
+
       // 软件简介
       ImGui::TextColored(getAccentColor(), _("软件简介"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
-          _("风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果"
-            "、视频"
-            "播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"));
+          _("在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。"));
       ImGui::PopTextWrapPos();
-
-      ImGui::Dummy(ImVec2(0, 6));
-
-      // 主要特性
-      ImGui::TextColored(getAccentColor(), _("主要特性"));
-      const char *features[] = {_("高性能图片浏览，后台预加载"),
-                                _("布料物理引擎，果冻质感交互"),
-                                _("全图布料模拟，真实拖拽惯性"),
-                                _("微风效果，随机力模拟自然风"),
-                                _("MPV视频播放，支持字幕/音轨/声道"),
-                                _("多语言界面（中/英/日/法/德/西/繁）"),
-                                _("插件系统，纯DLL第三方扩展"),
-                                _("文件关联，支持图片和视频格式")};
-      for (auto &f : features) {
-        ImGui::Bullet();
-        ImGui::TextUnformatted(f);
-      }
 
       ImGui::Dummy(ImVec2(0, 6));
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 6));
 
-      // 版权声明
-      ImGui::TextColored(getAccentColor(), _("版权声明"));
-      ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-      ImGui::TextUnformatted(
-          _("版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"));
-      ImGui::TextUnformatted(
-          _("本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
-            "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"));
-      ImGui::TextUnformatted(
-          _("本软件按\"原样\"提供，不附带任何明示或暗示的担保。作者不对因使用本"
-            "软件而产生的任何直接或间接损失承担责任。"));
-      ImGui::PopTextWrapPos();
+      // 用户协议: 展开/收起按钮 + 只读 LICENSE 全文(与第三方开源许可同构)
+      {
+        static bool s_uaShown = false;
+        if (ImGui::Button(s_uaShown ? _("隐藏用户协议") : _("用户协议")))
+          s_uaShown = !s_uaShown;
+        if (s_uaShown) {
+          // LICENSE: 运行期读取(安装版 <exe>/ → 开发树 <root>/),
+          // 不编译进 exe(防文档漂移)
+          static std::string s_uaText;
+          static bool s_uaLoaded = false;
+          if (!s_uaLoaded) {
+            s_uaLoaded = true;
+            bool got = false;
+            auto tryRead = [&](const std::filesystem::path& p) {
+              std::error_code ec;
+              if (got || !std::filesystem::exists(p, ec) ||
+                  !std::filesystem::is_regular_file(p, ec))
+                return;
+              std::ifstream f(p, std::ios::binary);
+              if (!f) return;
+              std::ostringstream ss;
+              ss << f.rdbuf();
+              s_uaText = ss.str();
+              got = !s_uaText.empty();
+            };
+            tryRead(fcc::utf8ToPath(s_aboutExeDir) / "LICENSE");
+            if (!got) {  // 开发树: exe 在 build/*, LICENSE 在 <root>/
+              std::filesystem::path q = fcc::utf8ToPath(s_aboutExeDir);
+              for (int up = 0; up < 6 && !got; up++) {
+                tryRead(q / "LICENSE");
+                std::filesystem::path parent = q.parent_path();
+                if (parent == q) break;
+                q = parent;
+              }
+            }
+            if (!got)
+              s_uaText = _("用户协议文件缺失，重新安装程序可恢复");
+          }
+          float uaTextH =
+              std::max(dpi(150.0f), ImGui::GetContentRegionAvail().y);
+          static std::string s_uaBuf;  // 只读展示缓冲(NUL安全)
+          s_uaBuf = s_uaText;
+          ImGui::InputTextMultiline("##licenseFull", s_uaBuf.data(),
+                                    s_uaBuf.size() + 1, ImVec2(-1, uaTextH),
+                                    ImGuiInputTextFlags_ReadOnly);
+        }
+      }
+
+      ImGui::Dummy(ImVec2(0, 6));
+
+      // 第三方开源许可: 展开/收起按钮 + 只读全文(与扩展页插件API同构)
+      {
+        static bool s_licShown = false;
+        if (ImGui::Button(s_licShown ? _("隐藏第三方开源许可")
+                                     : _("第三方开源许可")))
+          s_licShown = !s_licShown;
+        if (s_licShown) {
+          // 许可清单: 运行期读取(安装版 <exe>/ → 开发树 <root>/3rd/),
+          // 不编译进 exe(防文档漂移)
+          static std::string s_licText;
+          static bool s_licLoaded = false;
+          if (!s_licLoaded) {
+            s_licLoaded = true;
+            bool got = false;
+            auto tryRead = [&](const std::filesystem::path& p) {
+              std::error_code ec;
+              if (got || !std::filesystem::exists(p, ec) ||
+                  !std::filesystem::is_regular_file(p, ec))
+                return;
+              std::ifstream f(p, std::ios::binary);
+              if (!f) return;
+              std::ostringstream ss;
+              ss << f.rdbuf();
+              s_licText = ss.str();
+              got = !s_licText.empty();
+            };
+            tryRead(fcc::utf8ToPath(s_aboutExeDir) /
+                    "THIRD_PARTY_LICENSES.md");
+            if (!got) {  // 开发树: exe 在 build/*, 文档在 <root>/3rd/
+              std::filesystem::path q = fcc::utf8ToPath(s_aboutExeDir);
+              for (int up = 0; up < 6 && !got; up++) {
+                tryRead(q / "3rd" / "THIRD_PARTY_LICENSES.md");
+                std::filesystem::path parent = q.parent_path();
+                if (parent == q) break;
+                q = parent;
+              }
+            }
+            if (!got)
+              s_licText = _("第三方开源许可文件缺失，重新安装程序可恢复");
+          }
+          float licTextH =
+              std::max(dpi(150.0f), ImGui::GetContentRegionAvail().y);
+          static std::string s_licBuf;  // 只读展示缓冲(NUL安全)
+          s_licBuf = s_licText;
+          ImGui::InputTextMultiline("##thirdPartyLic", s_licBuf.data(),
+                                    s_licBuf.size() + 1, ImVec2(-1, licTextH),
+                                    ImGuiInputTextFlags_ReadOnly);
+        }
+      }
 
       ImGui::Dummy(ImVec2(0, 6));
       ImGui::Separator();
