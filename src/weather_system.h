@@ -68,11 +68,11 @@ struct Params {
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
 
     // ── 海洋 / 湖泊 ── (#10150 风主令: 波高域 0~10m 默认0.16 / 波长域
-    // 0~60m 默认4; 波陡耦合约束 波长≥波高×2 #10189)
+    // 0~60m 默认8 (#10263); 波陡耦合约束 波长≥波高×2 #10189)
     float waveHeight = 0.16f;      // 有效波高 0~10 m
-    float waveLength = 4.0f;       // 主波长 0~60 m (0=谱端兜底4m)
+    float waveLength = 8.0f;       // 主波长 0~60 m (#10263 默认8; 0=谱端兜底4m)
     float waveChoppy = 1.0f;       // Gerstner 陡度 0~2
-    float waveDetail = 0.3f;       // 细节毛细波 0~2 (#10150 风主令: 默认0.3)
+    float waveDetail = 1.0f;       // 细节毛细波 0~2 (#10263 默认1.0)
     float waveSpeed = 1.0f;        // 波速倍率 0.1~3
     // 相机视高域 [2,60]m: <2 近场水面距离<波长 → 波场采样走样(图底乱模)
     static constexpr float kCamHeightMin = 2.0f;
@@ -89,14 +89,15 @@ struct Params {
     float refractionStr = 1.0f;    // 折射强度 0~2
     float clarity = 0.45f;         // 清澈度 0~1 (高=透见湖底)
     float sunGlitter = 0.33f;      // 太阳耀斑 0~0.5 (风主: 默认0.33域减半)
-    float cloudShadow = 0.0f;      // 云影强度 0~1 (#2100: 太阳被云遮挡→水面
-                                   // 光斑,沿光路径采样云密度场; 0=旧全局覆盖遮挡)
+    float cloudShadow = 0.3f;      // 云影强度 0~1 (#2100: 太阳被云遮挡→水面
+                                   // 光斑,沿光路径采样云密度场; 0=旧全局覆盖遮挡;
+                                   // #10263 默认0.3)
     float rippleStr = 1.0f;        // 交互波强度 0~2 (鼠标/雨/声浪)
     // #10150 风主令: 岸边坡度 (tan, 水面mask边界的岸面坡度) — 岸沿高=
     // 波高 h, 坡面 cap(D)=h-slope·D (D=岸距 m, 图宽 200m 标定): 浪头被
     // 坡面截断不越界; 破碎带宽=h/slope 自动决定岸边泡沫带 (缓坡宽带/
     // 陡坡窄带), 替代旧 shoreFoamWidth 手动带宽
-    float shoreSlope = 0.15f;      // 岸边坡度 0.02~1.0 (tan)
+    float shoreSlope = 0.3f;       // 岸边坡度 0.02~1.0 (tan; #10263 默认0.3)
 
     // ── 几何 / 融合 ──
     float horizonV = 0.5f;        // 天际线(图片v, 0=顶部/1=底部; 天际线参数=1-v:

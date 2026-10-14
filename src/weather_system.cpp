@@ -221,10 +221,10 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 旧0~5配置兼容→clamp到0~3
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
-        // #10150 旧档出厂值迁移: 0.45/26 → 新默认 0.16/4 (200m取景标定
-        // 后的微风细浪基准; 用户自定义其他值保留)
+        // #10150 旧档出厂值迁移: 0.45/26 → 当前出厂默认 0.16/8 (#10263 调
+        // 默认观感; 200m取景标定的微风细浪基准; 用户自定义其他值保留)
         if (out.waveHeight == 0.45f) out.waveHeight = 0.16f;
-        if (out.waveLength == 26.0f) out.waveLength = 4.0f;
+        if (out.waveLength == 26.0f) out.waveLength = 8.0f;
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
         out.waveDetail = getF("waveDetail", out.waveDetail);
         out.waveSpeed = getF("waveSpeed", out.waveSpeed);
