@@ -545,8 +545,10 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             return true;
         }
         // 主线程执行+捕获执行后viewer上下文(变化/坐标信息)
+        // action按值捕获: mainThreadSync超时路径已改取消式, 此处双保险
+        // (旧实现超时后延迟执行悬挂[&action]引用=20261014-15三次崩溃根因)
         nlohmann::json ctxAfter = fcc::mainThreadSync<nlohmann::json>(
-            [&action] {
+            [action] {
                 bool ok = executeUIActionNow(action);
                 nlohmann::json r;
                 r["ok"] = ok;
