@@ -33,7 +33,7 @@ cbuffer CB : register(b0) {
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边
     float4 r22;  // #2180: xy=网格原点世界xz(虚拟眼正下方), z=gridOn, w=保留
     float4 r23;  // #2191 x=deformOn, y=deformDiv (VS不用, 布局占位)
-    float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz), z=flowSpeed, w=保留
+    float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -56,11 +56,23 @@ Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (VS 采样)
 Texture2D<float> shoreDistTexVS : register(t1);  // #10150 有符号岸距离场 (米,
                                                 // 水>0岸<0; CPU EDT 连续场 —
                                                 // 替代二值mask采样根治岸带量化)
+Texture2D rippleTexVS : register(t2);   // #2209 交互波高度场 (RG32F, R=height;
+                                        // HF 各向异性域 [0,1]², 与 PS t2 同资源)
 SamplerState sampWWrap : register(s0);     // WRAP (CPU VSSetSamplers 绑)
-SamplerState sampWLin : register(s1);      // WRAP+LINEAR (#10150 根修: 网格
-                                           // 顶点≠texel 对齐, POINT 跨 texel
-                                           // 跳变=横贯屏幕拉丝; LINEAR 平滑)
+SamplerState sampWLin : register(s1);     // WRAP+LINEAR (#10150 根修: 网格
+                                            // 顶点≠texel 对齐, POINT 跨 texel
+                                            // 跳变=横贯屏幕拉丝; LINEAR 平滑)
 SamplerState sampMaskVS : register(s2);    // CLAMP (mask 采样, CPU 绑 sampClamp)
+
+#define rippleOnVS   r13.x   // #2209 交互波有效
+#define rippleStrVS  r12.w   // #2209 交互波强度 (高度→米标定)
+
+// 图片UV → 交互波高度场UV (#2209: 与 ps_ocean interactionRipple 的 imageToHf
+// 同式 — HF 值域恒落 [0,1]² 内, 竖图 u∈[0,asp] 横图 v∈[0,1/asp])
+float2 imageToHfVS(float2 s) {
+    if (aspect < 1.0) return float2(s.x * aspect, s.y);
+    return float2(s.x, s.y / aspect);
+}
 
 // 图片UV → 屏幕UV (与 ps_ocean imageUVToScreenUV 同式)
 float2 imageUVToScreenUV(float2 iuv) {

@@ -116,6 +116,10 @@ ID3D11ShaderResourceView* heightFieldSrv();
 /// 高度场分辨率 (未建返回 0)
 int heightFieldRes();
 
+/// #10288 涟漪HF累计平流偏移 (HF UV, [0,1)): 内容不动, 消费端 -offset 采样,
+/// 注入端 +offset 回写 = 零扩散刚体平移 (ocean CB r24.zw / ps_render advUV)
+void getAdvUV(float out[2]);
+
 /// 渲染抑制 (海洋水体模式): true=仅保留仿真(落点/传播), 扭曲渲染由
 /// dx11ocean 接管水面; 跳帧缓存/场景捕获一并停用 (无渲染无需)。
 void setRenderSuppressed(bool suppressed);

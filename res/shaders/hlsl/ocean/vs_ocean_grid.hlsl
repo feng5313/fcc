@@ -34,10 +34,10 @@ VS_OUT main(VS_IN i) {
     float2 xz = i.pos.xz;
 
     // ── 参考 vertex() 直译: 全 cascade 位移累加 (物理量, 无假增益) ──
-    // #2209 水流平流: FFT 位移采样域沿水流向量偏移 (r24.xy·time·waveSpeed,
-    // 与 ocean_shared.inc.hlsl flowOff 同式) — 几何波峰随水流输运,
-    // 与 PS 波场法线/泡沫采样域对齐; WRAP 采样无缝
-    float2 flowOff = r24.xy * r2.y * r4.z;
+    // #2209 水流平流: FFT 位移采样域沿水流向量偏移 (r24.xy·time —
+    // 输运=flowSpeed 纯值与 ocean_shared flowOff 同式) — 几何波峰随水流
+    // 输运, 与 PS 波场法线/泡沫采样域对齐; WRAP 采样无缝
+    float2 flowOff = r24.xy * r2.y;
     float3 disp = 0.0;
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
@@ -79,7 +79,21 @@ VS_OUT main(VS_IN i) {
         // 下限 0.1mm: H→0 水域 k→1 / 陆地 k=0 全程连续, H>0 行为不变。
         float d0 = max(waveHeight / 1.56, 1e-4);               // 浅水幅度半衰锚点
         float k = depth / (depth + d0);                        // 连续 0→1 (防0/0 NaN)
+        // ── #2209 交互波 3D 化 (#10283): 鼠标/声场/雨/雹涟漪进顶点位移 ──
+        // #10288 平流=采样域偏移: HF内容不动, 采样 -r24.zw (与ps_ocean/
+        // 注入端同源); WRAP采样环流出界回卷。数值链: 涟漪σ=0.65m(细节波=
+        // 1%图宽权威定义, 见 dx11_ripples dropSegAtImageUV); 环小于网格cell
+        // (1.25m@Mid) → 顶点只响应粗包络, 增益×0.8 防欠采样锯齿放大;
+        // 高频视觉主力=PS 法线链 interactionRipple×0.55 (毛细纹理);
+        // 采样 sampWLin(LINEAR, #10150 同理); ×rippleStr 面板; 浅水k+cap同治
+        float ripH = 0.0;
+        if (rippleOnVS > 0.5 && rippleStrVS > 0.001) {
+            float2 hfUV = imageToHfVS(saturate(iuvS)) - r24.zw;
+            ripH = rippleTexVS.SampleLevel(sampWLin, hfUV, 0).r
+                 * rippleStrVS * 0.8;
+        }
         disp.y *= k;
+        disp.y += ripH * k;
         disp.y = min(disp.y, max(cap, 0.0));   // 浪头 ≤ 坡面轨迹 (不越岸沿)
         disp.xz *= k;                          // 水平位移同步衰减 (不穿墙)
     }

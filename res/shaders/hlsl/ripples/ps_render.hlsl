@@ -24,6 +24,7 @@ cbuffer CB : register(b0) {
     float turbPhase;    // 湍流噪声时间 (噪声自身演化)
     float gustAmp;      // 阵风增强 0~1.5 (声浪→波浪移动加速+幅度增强)
     float edgeFade;     // 水面线框边缘融合 0~1 (#10112: 与海洋/天空同语义)
+    float2 advUV;       // #10288 涟漪HF累计平流偏移 (offset 128, 与CBRender一致)
 };
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
@@ -177,12 +178,18 @@ float4 main(PS_IN i) : SV_Target {
     float tNear = iuv.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
     float2 hf = imageToHf(iuv, p, asp, tNear, rowHalf, dHyDsy, xMap);
 
-    float2 ripplesCoord = saturate(hf);
+    // #10288 平流=采样域偏移: HF 内容不动, 采样 -advUV (与 ps_ocean/vs_ocean_grid/
+    // 注入端同源); samp 是 CLAMP → frac 手动回卷替代 saturate 钉边 (环流出界回卷),
+    // 梯度 tap 同样回卷 (跨缝法线不断裂, 与 ocean 端 WRAP 采样语义一致)
+    float2 ripplesCoord = hf - advUV;
+    ripplesCoord -= floor(ripplesCoord);
     float2 dUx = float2(delta.x * xMap, 0);
     float2 dUy = float2(0, delta.y * max(dHyDsy, 1e-4));
     float height = ripplesTex.Sample(samp, ripplesCoord).r;
-    float heightX = ripplesTex.Sample(samp, ripplesCoord + dUx).r;
-    float heightY = ripplesTex.Sample(samp, ripplesCoord + dUy).r;
+    float2 cX = ripplesCoord + dUx;  cX -= floor(cX);
+    float2 cY = ripplesCoord + dUy;  cY -= floor(cY);
+    float heightX = ripplesTex.Sample(samp, cX).r;
+    float heightY = ripplesTex.Sample(samp, cY).r;
     float3 dxv = float3(delta.x * xMap, heightX - height, 0);
     float3 dyv = float3(0, heightY - height, delta.y * max(dHyDsy, 1e-4));
     float3 nrm = cross(dyv, dxv);

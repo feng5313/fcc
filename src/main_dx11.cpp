@@ -2643,6 +2643,13 @@ int main(int argc, char **argv) {
       particles::g_particleSystem->setOceanAlign(&s_oceanAlignParams[0],
                                                  &s_oceanAlignParams[4], c,
                                                  &s_oceanAlignParams[8]);
+      // #10284 波面信息图 (真实波高/浮力方向/流速 — 浮叶贴波面随流漂移;
+      // 海洋帧由 dx11ocean::frame 生成, 非海洋帧 null → 粒子端 D.w 门控)
+      particles::g_particleSystem->setOceanSurfSrv(
+          s_oceanSplit ? dx11ocean::surfaceInfoSrv() : nullptr);
+      // #10287 海洋几何地平线 (与渲染水面同源; 非海洋帧 -1=回退解析天际线)
+      particles::g_particleSystem->setOceanHorizon(
+          s_oceanSplit ? dx11ocean::oceanHorizonV() : -1.0f);
       // #10077 昼夜/天气光照: 主+FS 双粒子系统受光通道相乘
       // (天空线框存在时 weather 派生, 无=恒等 — 见 weather frameUpdate)
       particles::g_particleSystem->setWeatherLight(
@@ -5451,9 +5458,11 @@ int main(int argc, char **argv) {
                 float durScale = g_config.airwaveDuration / 0.16f; // 1.0=默认
                 if (durScale < 0.0f) durScale = 0.0f;
                 if (durScale > 3.0f) durScale = 3.0f;
-                const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f;
+                const float rad = rp.dropRadiusPx * (1.6f + 0.4f * t);
                 const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-                const float str = 0.14f * strScale * (0.5f + 0.5f * t) * awScale * volScale;
+                // #10288 风主令: 声场标准音量强度=鼠标交互 — 基准0.14·strScale
+                // (旧0.14×(0.5+0.5t)弱一半, 半径×0.5再砍半), 节拍冲击满强度档
+                const float str = 0.14f * strScale * (0.8f + 0.4f * t) * awScale * volScale;
                 // 冲击强度越高, 落点数越多 (3~6), 多点分散冲击形成明显水波
                 // 持续时间也影响落点数
                 int nDrops = 2 + (int)((awScale + 0.5f) * durScale);
@@ -5534,8 +5543,8 @@ int main(int argc, char **argv) {
                 // 直接映射到真实bounds: 高频定位到水面顶部边缘, 低频定位到底部边缘
                 float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
 
-                // 半径: 能量越大, 水滴越大
-                float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce);
+                // 半径: 与鼠标交互统一 (radiusPx×2.0, #9656十一轮标定)
+                float rad = rp.dropRadiusPx * 2.0f;
                 if (rad < 0.05f) rad = 0.05f;
                 // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
                 float awScale = (rippleAirwave / 30000.0f) * 2.0f;
@@ -5543,7 +5552,11 @@ int main(int argc, char **argv) {
                 // 低音力度过渡: 从低音阈值(~250Hz, sy≈-0.1)开始系数1.0, 到最低频(sy=-1)系数2.0
                 // sy > -0.1 → 系数1.0; sy = -1 → 系数2.0; 中间线性过渡
                 float bassBoost = 1.0f + std::clamp((-sy - 0.1f) / 0.9f, 0.0f, 1.0f);
-                float str = 0.16f * strScale * sforce * bassBoost * g_config.airwaveVolume * awScale;
+                // #10288 风主令: 标准音量强度=鼠标交互 (鼠标=0.14·strengthScale)
+                // sforce 重映射: 标准音量典型能量~0.35→倍率0.88≈鼠标, 峰值→1.2略强
+                float sfE = std::clamp(sforce * 2.5f, 0.0f, 1.2f);
+                float str = 0.14f * strScale * sfE * bassBoost
+                          * g_config.airwaveVolume * awScale;
 
                 // 超低音特殊处理: 120Hz以下(band 0~7, bassSpread>0.5)
                 // 超低音难以区分左右, 在识别位置基础上叠加频率偏移, 对称触发2个水波
@@ -5983,20 +5996,33 @@ int main(int argc, char **argv) {
             oa[4] = wst.horizonV;
             oa[5] = fovV;
             oa[6] = aspect;
-            oa[7] = (std::max)(wp.waveHeight, 0.05f);   // 波高软过渡带(m)
+            // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;
+            // #10287 海洋地平线锚改走粒子 b1 uOceanHorizon 独立槽)
+            oa[7] = (std::max)(wp.waveHeight, 0.05f);
             // #9964 浮叶随波漂移: 云风向(与FFT波传播/体积云漂移同源,
             // dx11_ocean_fft L474同判定; 静风wl≤0.5方向未定义→零向量=零漂移)
             // + 峰波相速 c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT L491同源)
-            float wlW = sqrtf(wst.cloudWindX * wst.cloudWindX
-                              + wst.cloudWindZ * wst.cloudWindZ);
-            if (wlW > 0.5f) {
-              oa[8] = wst.cloudWindX / wlW;
-              oa[9] = wst.cloudWindZ / wlW;
+            // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
+            //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
+            {
+                float wlW = sqrtf(wst.cloudWindX * wst.cloudWindX
+                                  + wst.cloudWindZ * wst.cloudWindZ);
+                if (wlW > 0.5f) {
+                    oa[8] = wst.cloudWindX / wlW;
+                    oa[9] = wst.cloudWindZ / wlW;
+                }
+                float peakLen = (std::max)(wp.waveLength, 4.0f);
+                oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
+                oa[11] = 0.0f;
+                if (wp.flowSpeed > 0.001f) {
+                    float fd = wp.flowDir * 3.14159265f / 180.0f;
+                    oa[8] = sinf(fd);
+                    oa[9] = cosf(fd);
+                    oa[10] = wp.flowSpeed;
+                    oa[11] = 1.0f;   // mode=水流
+                }
             }
-            float peakLen = (std::max)(wp.waveLength, 4.0f);
-            oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
-            oa[11] = 0.0f;
-          }
+        }
         }
         for (int i = 0; i < 12; i++) s_oceanAlignParams[i] = oa[i];
       }

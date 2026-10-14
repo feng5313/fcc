@@ -74,6 +74,7 @@ ImageXform makeImageXform() {
 
 const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "ocean"); }
 const char* kPSOcean() { return shaderMgr::getSource("hlsl/ocean/ps_ocean.hlsl", "ocean"); }
+const char* kPSOceanSurface() { return shaderMgr::getSource("hlsl/ocean/ps_ocean_surface.hlsl", "ocean"); }
 
 // ── cbuffer 布局 (与 ps_ocean.hlsl 严格一致, 14×float4=224B) ──
 struct CBOcean {
@@ -101,14 +102,22 @@ struct CBOcean {
     float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线)
     float camGridX, camGridZ, gridOn, gridRadius;     // r22 (#2180 网格pass: 虚拟眼正下方世界xz / grid开关 / 覆盖半径m)
     float deformOn, deformDiv, ohPad2[2];             // r23 (#2191 布料变形场跟随)
-    float flowVX, flowVZ, flowSpeed, ohPad3;          // r24 (#2209 水流平流:
-                                                      //  xy=流速向量m/s世界xz, z=标量)
+    float flowVX, flowVZ;                     // r24.xy #2209 流速向量(m/s 世界xz)
+    float rippleAdvU, rippleAdvV;             // r24.zw #10288 涟漪HF累计平流偏移
+                                              // (HF UV; 消费端 -offset 采样=零扩散)
 };
 static_assert(sizeof(CBOcean) == 400, "CBOcean must be 400 bytes (r0~r24)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
+// #10284 波面信息图 (RGBA16F 512² 图片UV域; 粒子物理消费)
+ID3D11PixelShader* s_psSurface = nullptr;
+ID3D11Texture2D* s_surfTex = nullptr;
+ID3D11RenderTargetView* s_surfRtv = nullptr;
+ID3D11ShaderResourceView* s_surfSrv = nullptr;
+constexpr int kSurfMapRes = 512;
 ID3D11Buffer* s_cb = nullptr;
+float s_oceanHorizonCur = -1.0f;   // #10287 本帧海洋几何地平线 (浮叶锚定)
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
@@ -239,6 +248,7 @@ void endBgCompile() { s_bgInflight.store(false); }
 void ShaderBuild::release() {
     if (vs) vs->Release();
     if (ps) ps->Release();
+    if (psSurface) psSurface->Release();
     *this = ShaderBuild{};
 }
 
@@ -260,9 +270,20 @@ bool compileShadersBg(ShaderBuild& b) {
         vsBlob->Release();
         return false;
     }
+    // #10284 波面信息图 PS (可选: 失败只缺 surface 图, 不阻断主链)
+    ID3DBlob* psSurfBlob = nullptr;
+    {
+        std::string surfSrc;
+        if (shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_surface.hlsl", "ocean",
+                                     surfSrc))
+            dx11CompileShader(surfSrc.c_str(), "main", "ps_5_0", &psSurfBlob);
+        if (!psSurfBlob)
+            dbgPrint("[ocean] 波面信息图 PS bg 编译失败 (浮叶贴波面停用)\n");
+    }
     b.release();
     b.vs = vsBlob;
     b.ps = psBlob;
+    b.psSurface = psSurfBlob;
     // #2180 网格 pass shader 同链编译 (blob 模式; grid 模块自持;
     // 失败不阻 ocean 主换装 — 网格懒回退全屏)
     if (!dx11oceangrid::compileGridBg())
@@ -297,6 +318,16 @@ void adoptShaders(ShaderBuild& b) {
     }
     SAFE_RELEASE(s_vs); SAFE_RELEASE(s_ps);
     s_vs = vs; s_ps = ps;
+    // #10284 波面信息图 PS (可选链: 失败保留旧/无)
+    if (b.psSurface) {
+        ID3D11PixelShader* psS = nullptr;
+        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                b.psSurface->GetBufferPointer(), b.psSurface->GetBufferSize(),
+                nullptr, &psS)) && psS) {
+            SAFE_RELEASE(s_psSurface);
+            s_psSurface = psS;
+        }
+    }
     s_shaderGen = (int)shaderMgr::version();
     b.release();   // blob 消费完毕释放
 
@@ -307,6 +338,21 @@ void adoptShaders(ShaderBuild& b) {
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         d.ByteWidth = sizeof(CBOcean);
         g_dx11.device->CreateBuffer(&d, nullptr, &s_cb);
+    }
+    // #10284 波面信息图 RT (512² RGBA16F, 图片UV域)
+    if (!s_surfTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = kSurfMapRes;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_surfTex))) {
+            g_dx11.device->CreateRenderTargetView(s_surfTex, nullptr, &s_surfRtv);
+            g_dx11.device->CreateShaderResourceView(s_surfTex, nullptr, &s_surfSrv);
+        }
     }
     if (!s_samp) {
         D3D11_SAMPLER_DESC sd = {};
@@ -370,6 +416,8 @@ int precompileShaders() {
         // 安装期同批预编磁盘缓存 (同键命中)
         {shaderMgr::getSource("hlsl/ocean/vs_ocean_grid.hlsl", "ocean"), "vs_5_0"},
         {shaderMgr::getSource("hlsl/ocean/ps_ocean_grid.hlsl", "ocean"), "ps_5_0"},
+        // #10284 波面信息图
+        {kPSOceanSurface(), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -496,12 +544,16 @@ void frame() {
     cb.deepCol[1] = p.waterDeepG;
     cb.deepCol[2] = p.waterDeepB;
     cb.shoreSlope = (std::max)(p.shoreSlope, 0.02f);   // #10150 岸坡(下限防除0)
-    // #2209 水流平流: 方向语义同云风 (0°=+Z画面深处, 90°=+X右)
+    // #2209 水流平流: 方向语义同云风 (0°=+Z画面深处, 90°=+X右);
+    // #10288 涟漪HF平流=采样域偏移(r24.zw, CPU积分与注入端严格同源)
     {
         float fdir = p.flowDir * 3.14159265f / 180.0f;
         cb.flowVX = sinf(fdir) * p.flowSpeed;
         cb.flowVZ = cosf(fdir) * p.flowSpeed;
-        cb.flowSpeed = p.flowSpeed;
+        float adv[2] = {0.0f, 0.0f};
+        dx11ripples::getAdvUV(adv);
+        cb.rippleAdvU = adv[0];
+        cb.rippleAdvV = adv[1];
     }
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.dayF = st.dayF;
@@ -558,6 +610,7 @@ void frame() {
             cb.oceanHorizon = (vMin < 0.15f) ? 0.15f
                              : (vMin > 0.97f) ? 0.97f : vMin;      // 海景
         }
+        s_oceanHorizonCur = cb.oceanHorizon;   // #10287 浮叶贴面锚导出
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     cb.histOn = s_histSrv ? 1.0f : 0.0f;
@@ -643,6 +696,12 @@ void frame() {
         dx11oceangrid::draw(gc);
     }
 
+    // ── #10284 波面信息图 (图片UV域任意2D点→真实波高/浮力方向/流速) ──
+    // 复用本帧 CB/srvs 全链; 512² 开销微小; 失败静默 (消费端见 null 回退)
+    if (s_psSurface && s_surfRtv && s_surfSrv)
+        drawQuad(s_surfRtv, kSurfMapRes, kSurfMapRes, s_psSurface, srvs, 12,
+                 &cb, sizeof(cb));
+
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
@@ -658,6 +717,14 @@ void setParticleOverlay(void* srv, bool flipY,
     s_partOX = ox; s_partOY = oy; s_partOW = ow; s_partOH = oh;
 }
 
+void* surfaceInfoSrv() {   // #10284 波面信息图
+    return (s_psSurface && s_surfSrv) ? s_surfSrv : nullptr;
+}
+
+float oceanHorizonV() {   // #10287 浮叶贴面锚 (与渲染水面同源)
+    return s_oceanHorizonCur;
+}
+
 void shutdown() {
     destroyScene();
     dx11oceanfft::shutdown();   // #2100 FFT 波场资源
@@ -667,6 +734,10 @@ void shutdown() {
     s_histW = s_histH = 0;
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_ps);
+    SAFE_RELEASE(s_psSurface);
+    SAFE_RELEASE(s_surfSrv);
+    SAFE_RELEASE(s_surfRtv);
+    SAFE_RELEASE(s_surfTex);
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_samp);
     SAFE_RELEASE(s_sampMask);

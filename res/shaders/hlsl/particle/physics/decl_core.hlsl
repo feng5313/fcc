@@ -161,7 +161,9 @@ cbuffer PhysicsParams : register(b1) {
     int   uKillType;        // 清除指定类型所有粒子 (参数变更→即时重发射); -1=无
     int   uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
     int   uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
-    int   _padB1_4; int _padB1_5;
+    float uOceanHorizon;  // #10287 海洋几何地平线图片v(-1=无效; 浮叶贴面锚,
+                          // dx11ocean::oceanHorizonV — 水流模式替代B.x天际线)
+    int   _padB1_5;
     // --- int数组(4个/reg打包, 经索引helper访问) ---
     // 清除指定发射器所有存量粒子 (面板删除slot→该slot粒子立刻消亡);
     // 粒子 extra.y=发射器槽位(稳定槽位: ==CPU数组下标, 增删不移位);

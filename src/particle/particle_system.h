@@ -595,8 +595,10 @@ public:
     // 海洋3D对齐 (#9888): 粒子3D位置 vs 海洋水面高度 → 水下权重(渲染分层)
     //   a = (enable, camH_m, k_m/px, 0); b = (horizonV, fovV_rad, aspect, waveH_m)
     //   c = 粒子域中心px→图片UV仿射 (iuv = pos.xy·c.xy + c.zw)
-    //   d = (windDirX, windDirZ, waveSpeed_m_s, 0)  #9964 浮叶随波漂移
-    //   (云风向单位向量, 静风=(0,0); 峰波相速√(gλ/2π)·waveSpeed倍率)
+    //   d = (windDirX, windDirZ, waveSpeed_m_s, mode)  浮叶漂移双模式
+    //   mode<0.5 #9964 随波: 云风向单位向量×峰波相速√(gλ/2π)·waveSpeed(静风=0向量)
+    //   mode≥0.5 #10284 水流: (flowX, flowZ)水流方向单位向量×flowSpeed m/s
+    //        — 同时使能波面信息图采样(uOceanSurfTex 真实波高贴面)
     //   由 main_dx11 每帧计算注入 (worker GL线程消费); enable=0 → 全水上=现状
     void setOceanAlign(const float a[4], const float b[4], const float c[4],
                        const float d[4] = nullptr) {
@@ -605,6 +607,16 @@ public:
             oceanAlignD_[i] = d ? d[i] : 0.0f;
         }
     }
+    // #10284 波面信息图注入 (DX11: dx11ocean::surfaceInfoSrv; GL域忽略;
+    // nullptr=停用 → 浮叶回退解析 bob/随波漂移)。非本系统所有, 不 Release。
+    void setOceanSurfSrv(void* srv) {
+#ifdef FCC_USE_DX11
+        if (gpu_) gpu_->extOceanSurfSrv = (ID3D11ShaderResourceView*)srv;
+#endif
+    }
+    // #10287 海洋几何地平线 (图片v; dx11ocean::oceanHorizonV, -1=无效) —
+    // 水流模式浮叶贴面锚 (B.w 保持波高单一语义, 见 decl_env_water)
+    void setOceanHorizon(float v) { oceanHorizon_ = v; }
     // 昆虫展示模式: 1=单粒子展示(头向上翅膀展平居中, 仅影响炫彩蝶渲染), 0=正式飞行
     void setInsectDisplayMode(bool m) { insectDisplayMode_ = m ? 1.0f : 0.0f; }
     bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
@@ -1032,6 +1044,7 @@ private:
     float oceanAlignB_[4] = {0, 0, 1, 0};
     float oceanAlignC_[4] = {0, 0, 0.5f, 0.5f};
     float oceanAlignD_[4] = {0, 0, 0, 0};  // #9964 (云风向xy单位, 峰波相速m/s, 0)
+    float oceanHorizon_ = -1.0f;           // #10287 海洋地平线v(-1=无效)
     // #9888 水面事件队列 (GL owner线程render()写 / 主线程drain读)
     std::mutex waterDropMtx_;
     std::vector<WaterDrop> pendingWaterDrops_;
@@ -1187,6 +1200,8 @@ private:
         // update()按 uHasSceneBg=(collisionTexture_&&hasSceneBg_) 门控绑 t36。
         ID3D11ShaderResourceView* extCollisionSrv = nullptr;   // t36(physics)/t33(render场景bg)
         ID3D11ShaderResourceView* extRippleHfPhySrv = nullptr; // t42 physics波高场
+        ID3D11ShaderResourceView* extOceanSurfSrv = nullptr;   // t40 #10284 波面信息图
+                                                              // (dx11ocean::surfaceInfoSrv)
         ID3D11ShaderResourceView* extAtlasSrv = nullptr;       // t32 图集Texture2DArray(F挂载)
         ID3D11ShaderResourceView* extPerlinNormalSrv = nullptr;// t36 render侧Perlin法线(F挂载)
         // 注: 以上桥接SRV非本结构所有(releaseAll只置null不Release)。

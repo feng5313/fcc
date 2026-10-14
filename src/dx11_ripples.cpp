@@ -164,6 +164,7 @@ struct CBUpdate {
     float delta[2];
     float damp;
     float heightDamp; // 高度耗散 0.999~0.99 (占原 _pad 槽, cbuffer 布局不变)
+    float _pad2[2];   // 对齐 32 字节 (原 advUV 槽退役 #10288 — 平流改采样域偏移)
 };
 struct CBRender {
     float delta[2];
@@ -191,8 +192,10 @@ struct CBRender {
     float turbPhase;   // 湍流噪声演化时间
     float gustAmp;     // 阵风增强 0~1.5 (声浪)
     float edgeFade;    // 水面线框边缘融合 (#10112: 占原 _windPad 槽, 128B布局不变)
+    float advUV[2];    // #10288 涟漪HF累计平流偏移 (offset 128, 消费端 -advUV 采样)
+    float _pad3[2];    // 补齐 16 字节倍数 (DX11 常量缓冲硬性要求)
 };
-static_assert(sizeof(CBRender) == 128, "CBRender must be 128 bytes for DX11 cbuffer");
+static_assert(sizeof(CBRender) == 144, "CBRender=128B+advUV#10288 (DX11 cbuffer 16B倍数)");
 static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
 static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
@@ -205,6 +208,7 @@ ID3D11PixelShader* s_psRender = nullptr;
 ID3D11Buffer* s_cb = nullptr;
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
+ID3D11SamplerState* s_sampWrap = nullptr;   // #10288 海洋模式模拟域环绕 (与消费域WRAP统一)
 ID3D11RasterizerState* s_rs = nullptr;
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bsOpaque = nullptr;
@@ -216,6 +220,10 @@ ID3D11Texture2D* s_heightStaging = nullptr;
 int s_write = 0, s_read = 1;
 int s_res = 256;
 int s_dropDiagLeft = 30; // 前 N 次落点做 GPU 峰值回读
+// #10288 涟漪HF平流累计偏移 (HF UV, [0,1)回卷): 内容不动, 消费端 -offset
+// 采样 / 注入端 +offset 回写 (半拉格朗日逐步重采样=沿流向累积低通扩散
+// → 环沿流向抹平"波纹残缺"根修)
+float s_advAccum[2] = {0.0f, 0.0f};
 
 // ── 水波高度场分辨率选择 ──────────────────────────────────────────────
 // 返回当前帧应使用的高度场边长, 并输出 speedComp(波速补偿因子)。
@@ -368,6 +376,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_sampMask);
+    SAFE_RELEASE(s_sampWrap);
     SAFE_RELEASE(s_samp);
     SAFE_RELEASE(s_rs);
     SAFE_RELEASE(s_dss);
@@ -563,7 +572,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11ShaderResourceView* srv0,
                 ID3D11ShaderResourceView* srv1,
                 ID3D11ShaderResourceView* srv2,
-                const void* cbData, size_t cbSize);   // blitDispFrame 前向引用
+                const void* cbData, size_t cbSize,
+                ID3D11SamplerState* samp0Override = nullptr);   // blitDispFrame 前向引用
 static void captureDisp() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return;
@@ -621,7 +631,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11ShaderResourceView* srv0,
                 ID3D11ShaderResourceView* srv1,
                 ID3D11ShaderResourceView* srv2,
-                const void* cbData, size_t cbSize) {
+                const void* cbData, size_t cbSize,
+                ID3D11SamplerState* samp0Override) {
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)vpW;
     vp.Height = (float)vpH;
@@ -635,7 +646,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->VSSetShader(s_vs, nullptr, 0);
     g_dx11.context->PSSetShader(ps, nullptr, 0);
-    ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
+    ID3D11SamplerState* samps[2] = { samp0Override ? samp0Override : s_samp,
+                                     s_sampMask ? s_sampMask : s_samp };
     g_dx11.context->PSSetSamplers(0, 2, samps);
 
     if (cbData && cbSize > 0) {   // blitDispFrame 复用本函数时不带 cb (nullptr,0) — 防 memcpy UB
@@ -668,23 +680,45 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     const float iu = 0.5f * (iu0 + iu1);
     const float iv = 0.5f * (iv0 + iv1);
 
-    // 透视高度衰减: 触发点越高(顶部 v→0) 半径和强度越小
+    // 透视高度衰减: 触发点越高(顶部 v→0) 强度越小
     // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
     // 声场模式 (skipPerspFade) 跳过此衰减: 中高频定位在水面顶部不应被削弱
     const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     const float height = 1.0f - iv;
     float hCoef = skipPerspFade ? 1.0f : (1.0f - p * height);
     if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免视觉断层
-    radiusPx *= hCoef;
     strength *= hCoef;
-    // 海洋模式: 注入半径×2 — 3D水体尺度下涟漪环需更大才与波浪比例协调
-    // (#2100 反馈#10); 位置不变 (仅半径), 高度场分辨率按小半径档保持精细。
+    // #10283 海洋模式: 注入半径=世界恒定 (真实3D涟漪, 近大远小由透视投影
+    // 自然呈现) — 旧屏幕像素半径全场等大=2D伪波根因。半径不再走 hCoef 高度
+    // 衰减 (世界恒定已隐含透视缩小)。
+    // 数值链(全部可验证): 「细节波」定义=dx11_ocean_fft L490 权威标定「200m
+    // 取景下≈1%图宽=毛细波纹理观感」→ 环σ=0.65m (res1024 档=10 texel σ,
+    // ≥8 texel 模拟可分辨下限); 波高目标 0.14m=细节级联位移(0.30×H≈0.13m)
+    // 字面量级 (主波 0.85×H 的 ~16%) → 法线链×0.55 毛细纹理主力, vs 顶点
+    // 增益×0.8 (环<网格cell, 顶点只响应粗包络, 高频视觉归法线链)。
+    // 投影同源 skImageUVToRay(#9745 波速对齐同式): t=camH/-sin((hzv-v)·fovV),
+    // 图片 v 全跨世界米=2·t·tan(fovV/2) → 等效像素 = R/vSpan·dh。
+    // 平流=采样域偏移(adv 日志实证推进正常, 与浮叶/FFT 三方同速)。
     // #9642 的"保留40%跳稀"已移至 injectRandomDrops 入队时 (只稀疏雨/雹/微风
     // 环境注入): 此处是 click/move/声场/鱼群全部注入的共用路径, 跳稀会丢
     // 60% 点击落点(#9656 "点击大概率无效"根因) + 划水线段断续(十二轮前
     // jump阈值/锁存修复无效的真因 — 它们修在错误层面)
     if (weather::params().oceanEnabled) {
-        radiusPx *= 2.0f;
+        const float fovV = 62.0f * 3.14159265f / 180.0f;  // = dx11_ocean 常量
+        float hzv = weather::state().horizonV;
+        if (hzv < 0.0f) hzv = 0.0f;
+        if (hzv > 0.92f) hzv = 0.92f;
+        float sinP = sinf((hzv - iv) * fovV);   // <0=地平线下(水面)
+        if (sinP < -0.02f) {                    // 贴地平线带(t>225m)不注入
+            const float Rm = radiusPx * (0.65f / 20.0f);  // 世界半径 m (σ)
+            const float t = 4.5f / -sinP;                 // 相机距离 m (camH=4.5)
+            const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
+            radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
+        } else {
+            return;   // 地平线以上/贴线: 非可采样水面
+        }
+    } else {
+        radiusPx *= hCoef;   // 图片2D模式: 既有透视高度衰减 (强度+半径)
     }
 
     float L = (std::max)(dw, dh);
@@ -693,6 +727,25 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     imageUVToHf(iu0, iv0, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
     // 线段终点映射到高度场 (图片UV→HF 为轴对齐缩放, 直线→直线, 端点直接映射)
     imageUVToHf(iu1, iv1, dw, dh, s_perspective, cb.segEnd[0], cb.segEnd[1]);
+    // #10288 平流=采样域偏移: 注入写内容域 HF[c0-adv] (消费端 c-adv 采样 →
+    // 注入即时屏幕显示于鼠标处, 之后波心随水流顺流而下)。旧 +adv 回写是
+    // 双重根因: c0+adv 出 RTV quad 域 [0,1)²=整段无效(adv 大时)=「鼠标波
+    // 偶尔有效」, 且即时显示位置=c0+2·adv 偏离鼠标=「波心偏差」。
+    // 端点 frac 回卷 [0,1); 跨缝线段(帧内鼠标划过 HF 域 0 缝)平移 segEnd
+    // 同周期, 出界半段被 quad 自然裁掉 (断段≤帧内位移, 下一帧相邻段即接上;
+    // 点注入[雨/声场/点击] frac 后恒有效)
+    cb.dropUV[0] -= s_advAccum[0];
+    cb.dropUV[1] -= s_advAccum[1];
+    cb.segEnd[0] -= s_advAccum[0];
+    cb.segEnd[1] -= s_advAccum[1];
+    cb.dropUV[0] -= floorf(cb.dropUV[0]);
+    cb.dropUV[1] -= floorf(cb.dropUV[1]);
+    cb.segEnd[0] -= floorf(cb.segEnd[0]);
+    cb.segEnd[1] -= floorf(cb.segEnd[1]);
+    if (cb.segEnd[0] - cb.dropUV[0] > 0.5f) cb.segEnd[0] -= 1.0f;
+    else if (cb.dropUV[0] - cb.segEnd[0] > 0.5f) cb.segEnd[0] += 1.0f;
+    if (cb.segEnd[1] - cb.dropUV[1] > 0.5f) cb.segEnd[1] -= 1.0f;
+    else if (cb.dropUV[1] - cb.segEnd[1] > 0.5f) cb.segEnd[1] += 1.0f;
     // 高度场纹理空间圆形落点: 波纹在HF中各向同性传播→映射回屏幕为圆形
     // perspective扁椭圆由渲染层dHyDsy=1/stretch实现, 不影响HF传播
     // 最小texel半径: 防止亚像素点脉冲 (音乐/雨丝小落点 < 1 texel → 棋盘纹)
@@ -759,7 +812,7 @@ void updateSim(float damp, float heightDamp = -1.0f) {
     cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
     // 高度耗散: damp 只衰减速度 g; 雨滴负高斯凹陷是准直流(h 偏移), 速度阻尼
-    // 对其无效, 持续注入会使高度场直流分量无限堆积 → 满屏细密波纹。
+    // 对其无效, 持续注入会使高度场直流分量无限堆积 → 满屏密集细小波纹。
     // 每步 h *= heightDamp, 与 vfxD 衰减速度联动映射:
     //   vfxD=0   (damp=1.0  "永不衰减") → hd=0.9990  (仅保底耗散, 波纹寿命极长)
     //   vfxD=0.6 (damp=0.995 标准)      → hd=0.9980
@@ -767,8 +820,11 @@ void updateSim(float damp, float heightDamp = -1.0f) {
     // 持续雨滴下各配置均能收敛到稳态, 动态波纹传播期衰减 <15% 视觉无感。
     // 子步模式由调用方传入 pow(hd, 1/n) 补偿值, 保证与速度阻尼同策略等量耗散。
     cb.heightDamp = heightDamp > 0.0f ? heightDamp : dampToHeightDamp(damp);
+    // #10288 海洋模式: 传播 stencil 用环绕采样 (与消费域 WRAP 统一, 见
+    // s_sampWrap 注释); 非海洋保持 CLAMP 边界反射 (原版 2D 语义)
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
-               s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
+               s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb),
+               weather::params().oceanEnabled ? s_sampWrap : nullptr);
     std::swap(s_write, s_read);
 }
 
@@ -879,6 +935,8 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
     }
     // #10112: 水波模式同用"水面线框边缘融合"滑条 (与海洋模式同一参数)
     cb.edgeFade = p.edgeFade;
+    cb.advUV[0] = s_advAccum[0];   // #10288 涟漪HF平流偏移 (采样域偏移)
+    cb.advUV[1] = s_advAccum[1];
 
     static float s_loggedPersp = -1.0f;
     static int s_loggedMask = -1;
@@ -994,7 +1052,7 @@ void adoptShaders(ShaderBuild& b) {
 
     if (!s_cb) {
         D3D11_BUFFER_DESC cbd = {};
-        cbd.ByteWidth = 128; // CBRender (含光照 + 风生微波参数)
+        cbd.ByteWidth = sizeof(CBRender); // 含光照+风生微波+平流偏移 (144B)
         cbd.Usage = D3D11_USAGE_DYNAMIC;
         cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1013,6 +1071,18 @@ void adoptShaders(ShaderBuild& b) {
         sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sdMask.MaxLOD = D3D11_FLOAT32_MAX;   // #2192: MaxLOD=0钳死mask mip采样
         g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
+    }
+    if (!s_sampWrap) {
+        // #10288 海洋模式模拟域环绕: 传播 stencil 跨 HF 域边界回卷 — 与
+        // 消费端 WRAP(-adv 采样)语义统一。旧 CLAMP=边界反射, HF[1-ε]与
+        // HF[ε]内容从不交换, 消费端 WRAP 强拼 = 法线不连续亮线随 adv 扫屏
+        // (「海洋分裂线随水流移动」根因)。非海洋模式保持 CLAMP (无平流,
+        // 边缘反射=原版 2D 语义, 缝钉在图片边缘不可见)。
+        D3D11_SAMPLER_DESC sdW = {};
+        sdW.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sdW.AddressU = sdW.AddressV = sdW.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        sdW.MaxLOD = D3D11_FLOAT32_MAX;
+        g_dx11.device->CreateSamplerState(&sdW, &s_sampWrap);
     }
     if (!s_rs) {
         D3D11_RASTERIZER_DESC rd = {};
@@ -1402,6 +1472,35 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_prevDown = buttonDown;
 
     s_simAccum += frameDt;
+    // #2209 水流平流: 涟漪场随水流输运 (方向语义同海洋 flowOff;
+    // 输运速度=flowSpeed 纯值 — 与 FFT flowOff/浮叶漂移三方同速,
+    // 不乘 waveSpeed(波速滑条只缩放波传播, 不缩放水体输运))
+    // 世界 m/s → 图片 UV/s: 取景宽恒 200m → 高 200/asp m
+    // (asp=dw/dh), v 向下而 +Z 深处对应图像向上 → v 分量取负 → HF
+    // 各向异性域 (imageUVToHf 导数同式: 竖图u·asp / 横图v/asp)
+    float advPerSec[2] = {0.0f, 0.0f};
+    {
+        const weather::Params& fp = weather::params();
+        if (fp.flowSpeed > 0.001f) {
+            float fd = fp.flowDir * 3.14159265f / 180.0f;
+            float fx = sinf(fd) * fp.flowSpeed;
+            float fz = cosf(fd) * fp.flowSpeed;
+            float asp = (std::max)(xf.dw, 1e-4f) / (std::max)(xf.dh, 1e-4f);
+            float duImg = fx / 200.0f;               // 图片u UV/s
+            float dvImg = -fz * asp / 200.0f;        // 图片v UV/s (高=200/asp m)
+            advPerSec[0] = (asp < 1.0f) ? duImg * asp : duImg;
+            advPerSec[1] = (asp < 1.0f) ? dvImg : dvImg / asp;
+        }
+        // [DEBUG-2209] 平流值实证日志 (2s节流; --debug/--log 调试构建可见)
+        static double s_advDbgT = 0.0;
+        double nowDbg = platformGetTime();
+        if (logDebugEnabled() && nowDbg - s_advDbgT > 2.0) {
+            s_advDbgT = nowDbg;
+            dbgPrint("[ripples#2209] adv: flow=%.2f dir=%.0f adv/s=(%.5f,%.5f)\n",
+                     fp.flowSpeed, fp.flowDir,
+                     advPerSec[0], advPerSec[1]);
+        }
+    }
     int steps = 0;
     const int kMaxSteps = 3;
     // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
@@ -1414,7 +1513,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
-            updateSim(damp);
+            updateSim(damp, -1.0f);
         } else {
             // waveSpeed > 1: delta 已钳为 1 texel (CFL 安全), 用子步加速
             // 分数累加器保证非整数 waveSpeed (如 1.5) 时间平均精确
@@ -1430,6 +1529,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             for (int i = 0; i < subSteps; i++)
                 updateSim(subDamp, subHd);
         }
+        // #10288 平流=采样域偏移: 累计偏移随模拟钟推进 (HF UV, [0,1)回卷);
+        // 消费端(ps_ocean/vs_grid/ps_render)以 -s_advAccum 采样, 注入端
+        // 以 +s_advAccum 回写 — 高度场内容永不重采样 = 零扩散刚体平移
+        s_advAccum[0] += advPerSec[0] * (float)kSimDt;
+        s_advAccum[1] += advPerSec[1] * (float)kSimDt;
+        s_advAccum[0] -= floorf(s_advAccum[0]);
+        s_advAccum[1] -= floorf(s_advAccum[1]);
         s_simAccum -= kSimDt;
         steps++;
     }
@@ -1512,6 +1618,12 @@ void injectDropAt(float u, float v, float radiusPx, float strength) {
     // maskSlot=-1 表示不做mask复核 (精确位置注入)
     // skipPerspFade=true: 声场模式跳过透视高度衰减, 中高频力度不被削弱
     s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0, true});
+}
+
+void getAdvUV(float out[2]) {   // #10288 涟漪HF累计平流偏移 (ocean CB r24.zw)
+    if (!out) return;
+    out[0] = s_advAccum[0];
+    out[1] = s_advAccum[1];
 }
 
 void injectDelayedDrops(int count, float radiusPx, float strength,

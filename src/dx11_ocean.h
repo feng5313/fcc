@@ -20,6 +20,7 @@ namespace dx11ocean {
 struct ShaderBuild {
     ID3DBlob* vs = nullptr;
     ID3DBlob* ps = nullptr;
+    ID3DBlob* psSurface = nullptr;   // #10284 波面信息图 (可选, 失败不阻断)
     void release();   // 释放全部对象并归零
 };
 /// 任意线程: 编译 vs_full/ps_ocean (源码经 getSourceCopy 锁内拷贝);
@@ -53,6 +54,15 @@ void updateHistory();
 /// ox/oy/ow/oh=overlay绘制矩形(窗口像素) — 纹理按该矩形映射, 图片非满
 /// 窗时 screenUV≠纹理UV, 必须用矩形换算)
 void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh);
+
+/// #10284 波面信息图 SRV (RGBA16F 512², 图片UV域): R=叠加波面高度m(grid面
+/// +FFT主/细节+交互波, 岸坡截断), G/B=浮力方向(法线)xz, A=水流速度m/s
+/// (A<0=非水面无效; 流向=全局 flowXZ 方向)。海洋未运行/资源未就绪=nullptr。
+void* surfaceInfoSrv();
+
+/// #10287 本帧海洋几何地平线 (图片v; cb.oceanHorizon — 浮叶贴面锚定用,
+/// 与渲染水面同源, 区别于天气天际线 horizonV)。海洋未运行返回 -1。
+float oceanHorizonV();
 
 void shutdown();
 

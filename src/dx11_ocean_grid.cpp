@@ -505,10 +505,15 @@ void draw(const DrawCtx& ctx) {
             g_dx11.context->VSSetSamplers(1, 1, &pnt);
             ID3D11ShaderResourceView* shore = ctx.shoreSrv
                 ? ctx.shoreSrv : ctx.maskSrv;   // 占位防未绑UB (距离场缺失时
-                                                // mask 值 0~1≈近岸 → 保守)
+                                                 // mask 值 0~1≈近岸 → 保守)
             ID3D11SamplerState* clp = ctx.sampClamp;
             g_dx11.context->VSSetShaderResources(1, 1, &shore);
             g_dx11.context->VSSetSamplers(2, 1, &clp);
+            // #2209 交互波 3D 化: VS t2 = 交互波高度场 (顶点位移涟漪;
+            // null=未就绪, shader rippleOnVS=0 不采样)
+            ID3D11ShaderResourceView* rip = ctx.rippleSrv
+                ? ctx.rippleSrv : ctx.maskSrv;
+            g_dx11.context->VSSetShaderResources(2, 1, &rip);
         }
 
         for (int r = 0; r < 3; ++r)
@@ -548,6 +553,7 @@ void draw(const DrawCtx& ctx) {
         g_dx11.context->VSSetSamplers(1, 1, &nullSamp);
         g_dx11.context->VSSetShaderResources(1, 1, &nullSrv);
         g_dx11.context->VSSetSamplers(2, 1, &nullSamp);
+        g_dx11.context->VSSetShaderResources(2, 1, &nullSrv);   // #2209 交互波
     }
 
     // 恢复主管线绑定 (#9656十六轮驱动崩溃修复纪律)

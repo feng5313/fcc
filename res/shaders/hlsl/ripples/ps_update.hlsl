@@ -3,11 +3,16 @@ cbuffer CB : register(b0) {
     float2 delta;       // delta.x=X步长, delta.y=Y步长 (各向异性: p=1时 deltaY=8*deltaX → 波纹8:1)
     float damp;
     float heightDamp;   // 高度耗散 0<hd≤1 (0.999=稳态; 1=关闭)
+    float2 _pad;        // 对齐 32 字节 (原 advUV 槽退役 #10288 — 平流改
+                        // 采样域偏移: 内容永不重采样=零扩散, 见消费侧)
 };
 Texture2D tex : register(t0);
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
+    // 传播(纯): 9点stencil+中心; #2209 水流平流已移至消费端采样域偏移
+    // (半拉格朗日逐步重采样 = 沿流向累积低通 → 环沿流向抹平"波纹残缺"
+    // 根因; 静态场+连续偏移采样 = 刚体平移零扩散)
     float4 info = tex.Sample(samp, i.uv);
     float2 dx = float2(delta.x, 0);
     float2 dy = float2(0, delta.y);

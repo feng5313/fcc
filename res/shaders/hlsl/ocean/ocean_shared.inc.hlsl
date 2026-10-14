@@ -39,7 +39,8 @@ cbuffer CB : register(b0) {
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112)
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
     float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度)
-    float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz), z=flowSpeed, w=保留
+    float4 r24;  // #2209: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
+                 // 偏移(HF UV — 消费端 -offset 采样/注入端 +offset 回写=零扩散)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -100,8 +101,10 @@ cbuffer CB : register(b0) {
 #define deformDiv    r23.y    // #2191 deform 网格分度
 #define flowXZ       r24.xy   // #2209 水流速度向量 m/s 世界xz (含方向)
 // #2209 水流平流偏移: 波场/泡沫/细节采样域沿水流向量整体输运
-// (time×waveSpeed = 水体动画统一钟, 波速滑条同时缩放平流与谱传播)
-#define flowOff      (flowXZ * time * waveSpeed)
+// (输运速度=flowSpeed 纯值 — 水体质量输运与波动画钟解耦: waveSpeed 只
+// 缩放谱相速传播, 不再缩放输运, 与涟漪HF平流/浮叶漂移三方同速一致;
+// ws=1 时与旧式逐字节等价)
+#define flowOff      (flowXZ * time)
 
 static const float G_ACC = 9.81;
 
@@ -301,17 +304,18 @@ float lightCloudShadow(float2 xz, float3 L) {
 }
 
 // 交互波梯度 (鼠标/雨/声浪 → 高度场), 返回 (gradXY, height)
+// #10288 平流=采样域偏移: HF内容不动, 采样坐标 -r24.zw (CPU注入端同源
+// +offset 回写); WRAP采样=环流出边界回卷, 替代旧saturate钉边
 float3 interactionRipple(float2 iuv) {
     if (rippleOn < 0.5 || rippleStr <= 0.001) return 0.0;
     float asp = aspect;
-    float2 hf = imageToHf(iuv, asp);
-    float2 tc = saturate(hf);
+    float2 hf = imageToHf(iuv, asp) - r24.zw;
     float dt_ = 2.0 / max(rippleRes, 8.0);
-    float hP = rippleTex.Sample(samp, saturate(tc + float2(dt_, 0))).r
-             - rippleTex.Sample(samp, saturate(tc - float2(dt_, 0))).r;
-    float hQ = rippleTex.Sample(samp, saturate(tc + float2(0, dt_))).r
-             - rippleTex.Sample(samp, saturate(tc - float2(0, dt_))).r;
-    float h0 = rippleTex.Sample(samp, tc).r;
+    float hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r
+             - rippleTex.Sample(sampW, hf - float2(dt_, 0)).r;
+    float hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r
+             - rippleTex.Sample(sampW, hf - float2(0, dt_)).r;
+    float h0 = rippleTex.Sample(sampW, hf).r;
     float2 g = float2(hP, hQ) / (2.0 * dt_);
     g = clamp(g, float2(-1.5, -1.5), float2(1.5, 1.5));
     if (asp < 1.0) g.x /= max(asp, 1e-4);

@@ -18,6 +18,14 @@ Texture2D uWaterMaskTex : register(t39);
 Texture2D uWaterFieldTex : register(t41);  // RGBA32F res×res (规范2A: t41)
 // #9888 GL水波sim高度场(GL TEXTURE9; R=height; 域=全FBO[0,1]² v向上) → t37
 Texture2D uRippleHFPhy : register(t37);
+// #10284 波面信息图(dx11ocean surfaceInfoSrv; RGBA16F 图片UV域) → t40:
+//   R=叠加波面高度m(grid面+FFT主/细节+交互波, 岸坡截断) G,B=浮力方向(法线)
+//   xz A=水流速度m/s(A<0=非水面无效)。流向单位向量=全局水流方向
+//   (uOceanAlignD.w>0.5 模式: D.xy)。浮叶贴波面起伏/随流漂移消费。
+Texture2D uOceanSurfTex : register(t40);
+float4 oceanSurfAt(float2 iuv) {
+    return uOceanSurfTex.SampleLevel(s0, saturate(iuv), 0.0);
+}
 // #9888 水面事件队列 (GL binding=16 → UAV表u6): 粒子触水→(iuv.xy, radiusPx, strength)
 // CPU帧首清零count, 物理CS原子append, render()回读→主线程injectDropAt
 struct WaterEventsBuf {
@@ -32,6 +40,8 @@ void waterEvent(float2 iuv, float radiusPx, float strength) {
 // 粒子(RT居中px+y上, z深度px) → 3D水面(y=0平面)在当前深度的屏幕投影线。
 // 对齐链与天空/海洋同源: pitch=(horizonV-iuv.y)·fovV, d_m=k·(cPx-z),
 // 水面 pitch_c=asin(-camH/d_m) → yPx=(0.5-v_c)·H_rt。
+// #10287 水流模式(D.w≥0.5)且海洋地平线有效: 锚=uOceanHorizon (与渲染水面
+// 同源, 天际线≠水面顶缘时叶贴错水线=远场浮空根因); 否则保持 B.x 天际线。
 // 返回(yPx, pitchC, dM): yPx=水线RT居中y上; pitchC=该处射线俯仰(rad<0);
 // dM=相机到水面点距离m(浮体bob幅度px/m换算用)。
 float3 oceanSurfPx(float2 posXY, float zPx) {
@@ -40,7 +50,9 @@ float3 oceanSurfPx(float2 posXY, float zPx) {
     float dM   = max(uOceanAlignA.z * viewZ, 1e-3);
     float s    = clamp(-uOceanAlignA.y / dM, -0.9995, 0.9995);
     float pc   = asin(s);
-    float vC   = uOceanAlignB.x - pc / max(uOceanAlignB.y, 1e-4);
+    float anch = (uOceanAlignD.w > 0.5 && uOceanHorizon >= 0.0)
+               ? uOceanHorizon : uOceanAlignB.x;
+    float vC   = anch - pc / max(uOceanAlignB.y, 1e-4);
     return float3((0.5 - vC) * uCollision2.x, pc, dM);
 }
 // 水上运动域最小离水高度m (#9888 风主令: 空中实体永远在3D水面以上;
