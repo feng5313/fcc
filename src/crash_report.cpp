@@ -295,6 +295,18 @@ char g_osBuf[80] = {};
 volatile LONG g_inFilter = 0;
 typedef WORD(WINAPI* RtlCaptureStackBackTraceFn)(ULONG, ULONG, PVOID*, PULONG);
 RtlCaptureStackBackTraceFn g_captureStack = nullptr;
+#ifdef _M_X64
+// 异常上下文锚定回溯（见 writeCrashReport）：以崩溃时刻 RIP/RSP 为锚的
+// RtlVirtualUnwind 手工回溯，替代从 filter 自身帧出发的捕获
+typedef PVOID(NTAPI* RtlVirtualUnwindFn)(DWORD, DWORD64, DWORD64,
+                                         PRUNTIME_FUNCTION, PCONTEXT, PVOID*,
+                                         PDWORD64, PKNONVOLATILE_CONTEXT_POINTERS);
+typedef PRUNTIME_FUNCTION(NTAPI* RtlLookupFunctionEntryFn)(
+    DWORD64, PDWORD64, PUNWIND_HISTORY_TABLE);
+RtlVirtualUnwindFn g_vUnwind = nullptr;
+RtlLookupFunctionEntryFn g_lookupEntry = nullptr;
+CONTEXT g_unwindCtx = {};   // 回溯工作副本（g_inFilter 单飞；与 g_fr* 同暴露面）
+#endif
 
 // 当前文件名快照（双缓冲 + 索引翻转；渲染线程写，filter 免锁读）
 struct FileSnap {
@@ -437,36 +449,96 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
             wBaseToUtf8(wpath, excMod, sizeof(excMod));
     }
 
-    // 栈回溯（≤64 帧；每帧归属模块 + rva）
+    // 栈回溯（≤64 帧；每帧归属模块 + rva）。
+    // 锚点 = 异常上下文 ContextRecord（崩溃时刻 RIP/RSP）：从真实出错点起
+    // 回溯，天然剔除报告与异常分发机械帧（writeCrashReport/crashFilter/
+    // KERNELBASE/ntdll）。此前从 filter 自身帧捕获：NVIDIA 驱动线程等栈内
+    // 无 fcc 帧的崩溃，可读调用栈/call chain 只剩报告机械帧（#2198）。
+    // 无 ContextRecord（合成异常/--test-crash）或回溯 0 帧 → 回退
+    // RtlCaptureStackBackTrace（含机械帧，保底）。
     ULONG n = 0;
     void* frames[kMaxFrames] = {};
-    if (g_captureStack)
-        g_captureStack(0, (ULONG)kMaxFrames, frames, &n);
-    uint32_t frCount = 0;
-    for (ULONG i = 0; i < n && i < kMaxFrames; i++) {
-        uint64_t a = (uint64_t)(uintptr_t)frames[i];
-        uint64_t base = 0;
-        char mod[40] = {};
-        if (a && VirtualQuery((void*)(uintptr_t)a, &mbi, sizeof(mbi)) >= sizeof(mbi)
-            && mbi.AllocationBase) {
-            base = (uint64_t)(uintptr_t)mbi.AllocationBase;
-            wchar_t wpath[MAX_PATH * 2] = {};
-            if (GetModuleFileNameW((HMODULE)base, wpath, MAX_PATH * 2) > 0)
-                wBaseToUtf8(wpath, mod, sizeof(mod));
-        }
-        if (a >= base) {
-            g_frAddr[frCount] = a;
-            lstrcpynA(g_frMod[frCount], mod, (int)sizeof(g_frMod[0]));
-            g_frIn[frCount].addr = a;
-            g_frIn[frCount].rva = a - base;
-            g_frIn[frCount].mod = g_frMod[frCount];
-            frCount++;
+#ifdef _M_X64
+    CONTEXT* xc = ep ? ep->ContextRecord : nullptr;
+    if (xc && g_vUnwind && g_lookupEntry && xc->Rip && xc->Rsp) {
+        g_unwindCtx = *xc;
+        uint64_t prevRsp = 0;
+        for (ULONG i = 0; i < kMaxFrames; i++) {
+            frames[n++] = (void*)(uintptr_t)g_unwindCtx.Rip;
+            uint64_t rsp = g_unwindCtx.Rsp;
+            // 栈可读性防护：后续 unwind/叶子启发式均需读 [rsp] 起栈内存
+            MEMORY_BASIC_INFORMATION sm;
+            if (rsp < 8 ||
+                VirtualQuery((void*)(uintptr_t)rsp, &sm, sizeof(sm)) <
+                    sizeof(sm) ||
+                sm.State != MEM_COMMIT ||
+                (sm.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
+                sm.Protect == PAGE_EXECUTE)
+                break;
+            DWORD64 imgBase = 0;
+            PRUNTIME_FUNCTION fe =
+                g_lookupEntry(g_unwindCtx.Rip, &imgBase, nullptr);
+            uint64_t nextRip, nextRsp;
+            if (fe) {
+                // 返回值=SEH handler 地址（无 handler 的普通帧为 NULL，
+                // 探针实测）——调用方上下文在更新后的 ContextRecord 里
+                PVOID hd = nullptr;
+                DWORD64 est = 0;
+                g_vUnwind(0, imgBase, g_unwindCtx.Rip, fe, &g_unwindCtx, &hd,
+                          &est, nullptr);
+                nextRip = g_unwindCtx.Rip;
+                nextRsp = g_unwindCtx.Rsp;
+            } else {
+                // 无 unwind 信息（叶子/JIT 码）：启发式 [rsp]=返回地址
+                nextRip = *(uint64_t*)(uintptr_t)rsp;
+                nextRsp = rsp + 8;
+            }
+            if (!nextRip || nextRsp <= prevRsp) break;  // 栈顶/无进展防护
+            prevRsp = nextRsp;
+            g_unwindCtx.Rip = nextRip;
+            g_unwindCtx.Rsp = nextRsp;
         }
     }
-    // 尾部无效帧修剪：RtlCaptureStackBackTrace 在栈底之外仍会返回地址，
-    // 这些地址 VirtualQuery 无法归属模块 → 从尾部截断连续空模块帧
-    // （中间夹杂的未知模块帧保留，原始地址输出仍有诊断价值）
-    while (frCount > 0 && g_frMod[frCount - 1][0] == 0) frCount--;
+#endif  // _M_X64
+    if (n == 0 && g_captureStack)
+        g_captureStack(0, (ULONG)kMaxFrames, frames, &n);
+    // 帧归属模块（VirtualQuery → AllocationBase）+ 尾部无效帧修剪：
+    // RtlCaptureStackBackTrace/叶子启发式在栈底之外仍会给出地址，这些地址
+    // VirtualQuery 无法归属模块 → 从尾部截断连续空模块帧（中间夹杂的未知
+    // 模块帧保留，原始地址输出仍有诊断价值）
+    auto attributeFrames = [&](ULONG cnt) -> uint32_t {
+        uint32_t frCount = 0;
+        for (ULONG i = 0; i < cnt && i < kMaxFrames; i++) {
+            uint64_t a = (uint64_t)(uintptr_t)frames[i];
+            uint64_t base = 0;
+            char mod[40] = {};
+            if (a && VirtualQuery((void*)(uintptr_t)a, &mbi, sizeof(mbi)) >= sizeof(mbi)
+                && mbi.AllocationBase) {
+                base = (uint64_t)(uintptr_t)mbi.AllocationBase;
+                wchar_t wpath[MAX_PATH * 2] = {};
+                if (GetModuleFileNameW((HMODULE)base, wpath, MAX_PATH * 2) > 0)
+                    wBaseToUtf8(wpath, mod, sizeof(mod));
+            }
+            if (a >= base) {
+                g_frAddr[frCount] = a;
+                lstrcpynA(g_frMod[frCount], mod, (int)sizeof(g_frMod[0]));
+                g_frIn[frCount].addr = a;
+                g_frIn[frCount].rva = a - base;
+                g_frIn[frCount].mod = g_frMod[frCount];
+                frCount++;
+            }
+        }
+        while (frCount > 0 && g_frMod[frCount - 1][0] == 0) frCount--;
+        return frCount;
+    };
+    uint32_t frCount = attributeFrames(n);
+    // 上下文回溯全帧无法归属（如 JIT 码崩溃且调用链全毁）→ 回退 filter
+    // 自身帧捕获，保证报告可解析加载（栈含机械帧但胜于丢失）
+    if (frCount == 0 && g_captureStack) {
+        n = 0;
+        g_captureStack(0, (ULONG)kMaxFrames, frames, &n);
+        frCount = attributeFrames(n);
+    }
 
     // 内存状态
     MEMORYSTATUSEX ms;
@@ -585,6 +657,11 @@ void installFilter() {
         RtlGetVersionFn gv = (RtlGetVersionFn)GetProcAddress(nt, "RtlGetVersion");
         g_captureStack = (RtlCaptureStackBackTraceFn)GetProcAddress(
             nt, "RtlCaptureStackBackTrace");
+#ifdef _M_X64
+        g_vUnwind = (RtlVirtualUnwindFn)GetProcAddress(nt, "RtlVirtualUnwind");
+        g_lookupEntry = (RtlLookupFunctionEntryFn)GetProcAddress(
+            nt, "RtlLookupFunctionEntry");
+#endif
         if (gv) {
             RTL_OSVERSIONINFOW vi;
             memset(&vi, 0, sizeof(vi));
@@ -1163,7 +1240,8 @@ void clearPendingMarker() {
     DeleteFileW((crashDirW() + L"\\pending.flag").c_str());
 }
 
-// 保留最近 kKeepReports 份 .txt（文件名字典序=时间序）
+// 保留最近 kKeepReports 份 .txt（文件名字典序=时间序）；wd_ 卡死报告与
+// 崩溃报告分家族各保留（互不挤占）
 void pruneOldReports() {
     const std::wstring& dir = crashDirW();
     if (dir.empty()) return;
@@ -1176,11 +1254,21 @@ void pruneOldReports() {
             names.push_back(fd.cFileName);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    if (names.size() <= (size_t)kKeepReports) return;
-    std::sort(names.begin(), names.end());
-    size_t del = names.size() - (size_t)kKeepReports;
-    for (size_t i = 0; i < del; i++)
-        DeleteFileW((dir + L"\\" + names[i]).c_str());
+    // 分家族各保留 kKeepReports 份：wd_*(看门狗卡死报告)字典序恒排在
+    // 崩溃报告(20*)之后，混排裁剪会把真实崩溃报告全部挤出（#2198）
+    std::vector<std::wstring> crashNames, stallNames;
+    for (auto& nm : names)
+        (nm.rfind(L"wd_", 0) == 0 ? stallNames : crashNames)
+            .push_back(std::move(nm));
+    auto trim = [&](std::vector<std::wstring>& v) {
+        if (v.size() <= (size_t)kKeepReports) return;
+        std::sort(v.begin(), v.end());
+        size_t del = v.size() - (size_t)kKeepReports;
+        for (size_t i = 0; i < del; i++)
+            DeleteFileW((dir + L"\\" + v[i]).c_str());
+    };
+    trim(crashNames);
+    trim(stallNames);
 }
 
 // 脱敏(预览与提交体同源):
@@ -1585,7 +1673,15 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
                                 out += " -> ";
                                 out += dm;
                                 out += off;
-                                if (isFrame &&
+                                // 报告机械帧不入调用链（#2198：旧格式报告
+                                // 栈锚定 filter 自身帧，链=纯机械帧误导）
+                                static const char* kMachinery[] = {
+                                    "writeCrashReport", "crashFilter"};
+                                bool machinery = false;
+                                for (const char* m : kMachinery)
+                                    if (dm.find(m) != std::string::npos)
+                                        machinery = true;
+                                if (isFrame && !machinery &&
                                     (chain.empty() || chain.back() != dm))
                                     chain.push_back(dm);
                             } else {

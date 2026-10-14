@@ -36,7 +36,7 @@ build_pay_tests\crash_tests.exe
 | dpapi | protect/unprotect 往返；密文不含明文；空 token；损坏 blob/垃圾/空输入拒绝不崩 |
 | parse issue url | 201 body 完整/空 url/缺键/非字符串/非 JSON/401 形态 body |
 | submit flow | 注入 http+pay 钩子：201→OK（fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；pay 拒绝→DUP；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
-| retention | 14 份→保留最新 10 份（字典序=时间序） |
+| retention | 14 份→保留最新 10 份（字典序=时间序）；wd_ 卡死报告与崩溃报告分家族各保留 10 份（#2198：wd_ 字典序靠后曾把真实崩溃报告挤出删除） |
 | star check | 无 token→NEED_TOKEN 不发网不动 pay；204→pay(true)/STARRED+URL 断言；404→pay(false)/NOT_STARRED；500/传输失败→FAILED 且 pay 不动（24h 离线宽限语义） |
 | symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹→跳过符号化+note 行（宁缺毋错）/ 无 map_hash 行→兼容照常；无 map→note 行说明 |
 | large map | ~2.5MB（3.5 万符号）map 正常读取与符号化 — readFileAllW 曾有 1MB 上限挡住 27MB 真实 fcc.map 的回归防线 |

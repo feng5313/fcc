@@ -456,9 +456,11 @@ static void testSubmitFlow() {
     crashrep::stackFingerprint(stackText, want);
     CHECK(memcmp(g_issueLastFp, want, 16) == 0);
 
-    // 提交体：脱敏（无 file_raw）+ 用户补充 + 无 token 泄漏
+    // 提交体：脱敏（file_raw 仅留扩展名，6d449fd9 默认脱敏为扩展名）+
+    // 用户补充 + 无 token 泄漏
     std::string body = crashrep::lastBodyForTest();
-    CHECK(body.find("file_raw") == std::string::npos);
+    CHECK(body.find("file_raw: (.jpg)") != std::string::npos);
+    CHECK(body.find("IMG_20260801") == std::string::npos);
     CHECK(body.find("file_hash: 3f2a9c0d1b8e7f45") != std::string::npos);
     CHECK(body.find("happens on close") != std::string::npos);
     CHECK(body.find("ghp_testToken") == std::string::npos);
@@ -599,6 +601,38 @@ static void testPruneOldReports() {
     CHECK(!std::filesystem::exists(g_crashDir / "20260104_000000_C0000094.txt"));
     CHECK(std::filesystem::exists(g_crashDir / "20260105_000000_C0000094.txt"));
     CHECK(std::filesystem::exists(g_crashDir / "20260114_000000_C0000094.txt"));
+
+    // --- wd_ 卡死报告与崩溃报告分家族保留（#2198：wd_ 字典序靠后，
+    //     混排裁剪曾把真实崩溃报告全部挤出）---
+    banner("retention: wd_ stall reports kept separately");
+    setupCommon();
+    for (int i = 0; i < 14; i++) {
+        char name[64];
+        sprintf(name, "202602%02d_000000_C0000005.txt", i + 1);
+        writeFileStr(g_crashDir / name, "x");
+    }
+    for (int i = 0; i < 6; i++) {
+        char name[64];
+        sprintf(name, "wd_202602%02d_000000.txt", i + 1);
+        writeFileStr(g_crashDir / name, "x");
+    }
+    crashrep::startupCoreForTest();
+    int cLeft = 0, wLeft = 0;
+    for (int i = 0; i < 14; i++) {
+        char name[64];
+        sprintf(name, "202602%02d_000000_C0000005.txt", i + 1);
+        if (std::filesystem::exists(g_crashDir / name)) cLeft++;
+    }
+    for (int i = 0; i < 6; i++) {
+        char name[64];
+        sprintf(name, "wd_202602%02d_000000.txt", i + 1);
+        if (std::filesystem::exists(g_crashDir / name)) wLeft++;
+    }
+    CHECK_EQ_ULL(cLeft, 10);   // 崩溃报告 14→10，wd_ 不挤占其名额
+    CHECK_EQ_ULL(wLeft, 6);    // wd_ 6 份全保留（未超 kKeepReports）
+    // 崩溃报告最旧 4 份被裁、wd_ 最旧一份仍在
+    CHECK(!std::filesystem::exists(g_crashDir / "20260201_000000_C0000005.txt"));
+    CHECK(std::filesystem::exists(g_crashDir / "wd_20260201_000000.txt"));
 }
 
 // =====================================================================================
