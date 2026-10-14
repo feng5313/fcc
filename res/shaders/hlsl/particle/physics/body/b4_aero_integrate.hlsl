@@ -24,9 +24,8 @@
     if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
         float gAbs = max(abs(gravity), 1.0);
         dragK = gAbs / max(fallTargetPx * fallTargetPx, 100.0);
-        // 压横向飘移, 冰雹要砸下来不是飘 (0.60: 风感度保底0.30后
-        // 有效0.18, 面板风横向力可感但仍显著弱于flake, 保留"冰雹直落"物理层次)
-        if(type==8u){ windFactor *= 0.60; }
+        // #10150: 雹风感由CPU windFactorOverride(0.6)直接承载 —
+        // 原二次×0.60压制后稳态仅~19px/s@99m/s(600px/s坠速1.8°)不可感
     }
     // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
     if(type!=16u && type!=5u && type!=6u)

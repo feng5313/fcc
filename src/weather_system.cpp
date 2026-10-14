@@ -855,10 +855,12 @@ void syncWeatherParticles(float dt) {
                 c.speedOverride = 500.0f;
                 c.lifeOverride = 5.0f;
             }
-            // #9656五轮: 天气降水温和风耦合 — 方向与云风线性同源(风向不变),
-            // 幅度0.35 (type默认0.8在cloudWind≥14时横扫出屏); 极端风40m/s仍
-            // 达原0.66水平=暴风雪观感保留。
-            c.windFactorOverride = 0.35f;
+            // #9656五轮→#10150复查: 云风对降水的可见性 — wf 0.35时雪漂移仅
+            // 19°斜角(被湍流摆动掩盖)=风主观感无效。恢复风感档位: 雪/雨0.8
+            // (#9656四轮验收观感: 99m/s/dir90雪67°斜落暴风雪/雨丝倾角~10°),
+            // 雹0.6(重雹直落层次); 逆推出生落点随风平移, 超水域部分落陆
+            // 消失, 不再横扫堆积(寿命=几何推导, 非顶部带时代10s硬编码)
+            c.windFactorOverride = (p.precipKind == 4) ? 0.6f : 0.8f;
             applyWind(c, false);
             if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
                 // 七轮: 旧槽归属我方(type8/rain同族) → 就地改写+定向清场
@@ -885,6 +887,7 @@ void syncWeatherParticles(float dt) {
             c.maxParticles = maxp;
             c.vfxA = vfxA;
             c.colorAlpha = alpha;
+            c.windFactorOverride = (p.precipKind == 4) ? 0.6f : 0.8f;
             // #9985: 雨丝粗细/水花实时联动 (仅雨)
             if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;
