@@ -130,7 +130,7 @@ std::string paramsToJsonString(const Params& p) {
     j["oceanEnabled"] = p.oceanEnabled;
     j["timeOfDay"] = p.timeOfDay;
     j["autoCycle"] = p.autoCycle;
-    j["cycleSpeed"] = p.cycleSpeed;   // #9736 分/秒 (旧名cycleSecPerDay兼容读取)
+    j["cycleSpeed"] = p.cycleSpeed;   // 分/秒
     j["sunAzimuth"] = p.sunAzimuth;
     j["sunMaxElev"] = p.sunMaxElev;
     j["moonPhase"] = p.moonPhase;
@@ -199,13 +199,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.oceanEnabled = getB("oceanEnabled", out.oceanEnabled);
         out.timeOfDay = getF("timeOfDay", out.timeOfDay);
         out.autoCycle = getB("autoCycle", out.autoCycle);
-        // #9736: 优先读新名; 旧 cycleSecPerDay(秒/天)兼容迁移 speed=1440/旧值
-        if (j.contains("cycleSpeed") && j["cycleSpeed"].is_number()) {
-            out.cycleSpeed = (float)j["cycleSpeed"];
-        } else if (j.contains("cycleSecPerDay") && j["cycleSecPerDay"].is_number()) {
-            float oldSecPerDay = (float)j["cycleSecPerDay"];
-            out.cycleSpeed = oldSecPerDay > 0.01f ? 1440.0f / oldSecPerDay : 0.0f;
-        }
+        out.cycleSpeed = getF("cycleSpeed", out.cycleSpeed);
         out.sunAzimuth = getF("sunAzimuth", out.sunAzimuth);
         out.sunMaxElev = getF("sunMaxElev", out.sunMaxElev);
         out.moonPhase = getF("moonPhase", out.moonPhase);
@@ -221,13 +215,9 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudWind = (std::min)(getF("cloudWind", out.cloudWind), 1000.0f);  // 0~1000 (#9888)
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
-        out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 旧0~5配置兼容→clamp到0~3
+        out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 0~3
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
-        // #10150 旧档出厂值迁移: 0.45/26 → 当前出厂默认 0.16/8 (#10263 调
-        // 默认观感; 200m取景标定的微风细浪基准; 用户自定义其他值保留)
-        if (out.waveHeight == 0.45f) out.waveHeight = 0.16f;
-        if (out.waveLength == 26.0f) out.waveLength = 8.0f;
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
         out.waveDetail = getF("waveDetail", out.waveDetail);
         out.waveSpeed = getF("waveSpeed", out.waveSpeed);
@@ -249,16 +239,12 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.shoreSlope = getF("shoreSlope", out.shoreSlope);
         out.flowSpeed = getF("flowSpeed", out.flowSpeed);   // #2209 水流平流
         out.flowDir = getF("flowDir", out.flowDir);
-        // #10150 旧字段 shoreFoamWidth(0~0.15 UV带宽)已删 — 忽略不迁移
         out.horizonV = getF("horizonV", out.horizonV);
         out.edgeFade = getF("edgeFade", out.edgeFade);
-        // #10112: 独立边缘融合 — 旧档缺省继承 edgeFade (观感无缝迁移)
-        out.edgeFadeSky = getF("edgeFadeSky", out.edgeFade);
-        out.edgeFadeWater = getF("edgeFadeWater", out.edgeFade);
-        out.lightInfluence = getF("lightInfluence", out.lightInfluence);
+        out.edgeFadeSky = getF("edgeFadeSky", out.edgeFadeSky);
+        out.edgeFadeWater = getF("edgeFadeWater", out.edgeFadeWater);
         out.precipKind = getI("precipKind", out.precipKind);
         out.precipIntensity = getF("precipIntensity", out.precipIntensity);
-        if (out.precipKind == 2) out.precipKind = 0;   // 旧暴雨档已删(#9656)
         out.lightning = getF("lightning", out.lightning);
         out.snowAmount = getF("snowAmount", out.snowAmount);
         return true;
@@ -630,7 +616,7 @@ void loadForImage(const std::string& imagePath) {
     if (!weatherLoadFromOverlay(imagePath)) {
         g_params = Params();   // 无记录 → 默认 (开关=false)
     }
-    clampWaveCoupling();   // #10189: 旧档案可能存 波长<波高×2 组合
+    clampWaveCoupling();   // #10189 波陡约束
     g_lastSavedJson = paramsToJsonString(g_params);
 }
 

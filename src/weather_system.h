@@ -34,8 +34,7 @@ struct Params {
     // #9736 循环速度: 每秒现实时间对应图片天空特效的分钟数 (分/秒)。
     // 值越大循环越快; 范围 0~120 (最大: 现实 1 秒 = 特效 2 小时);
     // 0 = 对应现实时间 (1:1 实时, 1 现实秒 = 1 特效秒)。
-    // 旧字段 cycleSecPerDay(秒/天) 兼容迁移: speed = 1440 / 旧值
-    float cycleSpeed = 12.0f;      // (旧默认 120秒/天 = 12 分/秒)
+    float cycleSpeed = 50.0f;      // 分/秒, 50=28.8秒/天
     float sunAzimuth = 180.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
     float sunMaxElev = 62.0f;      // 正午太阳高度角 (度)
     float moonPhase = 0.5f;        // 月相 0 新月 ~ 0.5 满月 ~ 1
@@ -44,8 +43,7 @@ struct Params {
     float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)
 
     // ── 天气粒子联动 (#9632) ──
-    int   precipKind = 0;          // 降水: 0关 1雨 3雪 4冰雹 (2暴雨已删#9656,
-                                   // 强度滑条取代; 旧持久化2→按关处理)
+    int   precipKind = 0;          // 降水: 0关 1雨 3雪 4冰雹
     float precipIntensity = 1.0f;  // 降水强度 0~1 (#9656: 雨→不透明度/密度/
                                    // 雨丝粗细/水花大小; 雪雹→发射率2~30/大小2~12)
     float lightning = 0.0f;        // 闪电强度 0~1 (云内闪1次/秒+云外1次/分钟×I)
@@ -112,8 +110,7 @@ struct Params {
     float edgeFade = 1.0f;         // 线框边缘融合宽度 0~1 (风主九轮: 默认最高)
                                    // (legacy: 仅作旧档兼容/新字段缺省回退, 运行时
                                    //  不再直接消费 — #10112: 每种线框mask独立配置)
-    float edgeFadeSky = 1.0f;      // 天空线框边缘融合 0~1 (#10112风主令: 独立配置;
-                                   // 旧档缺省=继承 edgeFade 值)
+    float edgeFadeSky = 1.0f;      // 天空线框边缘融合 0~1
     float edgeFadeWater = 1.0f;    // 水面线框边缘融合 0~1 (同上; 仅海洋pass消费)
 
     // 字段级比较 (memcmp 会连 padding 垃圾字节, 误判 changed → 每帧写盘)
