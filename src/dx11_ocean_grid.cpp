@@ -219,7 +219,7 @@ bool ensureStates() {
         d.Usage = D3D11_USAGE_DYNAMIC;
         d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d.ByteWidth = 368;    // CBOcean r0~r22 (dx11_ocean static_assert)
+        d.ByteWidth = 400;    // CBOcean r0~r24 (dx11_ocean static_assert; #2209 +r24)
         if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &s_cb)))
             return false;
     }
@@ -401,7 +401,7 @@ void draw(const DrawCtx& ctx) {
     if (!ready() || !g_dx11.context) return;
     if (s_noDraw) return;   // #2180 二分诊断: 编译/状态照常, 仅跳过 draw
     if (ctx.w < 1 || ctx.h < 1 || !ctx.dispSrv) return;
-    if (!ctx.cbData || ctx.cbSize != 384) return;   // CBOcean 布局一致性 (#2191 r0~r23)
+    if (!ctx.cbData || ctx.cbSize != 400) return;   // CBOcean 布局一致性 (#2209 r0~r24)
     if (!ensureDepth(ctx.w, ctx.h)) return;
 
     // PS t0~t11 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
@@ -451,7 +451,7 @@ void draw(const DrawCtx& ctx) {
     // FCC_GRID_DEBUG: r21.y=1 正交取证 / =2 scrUV 取证
     // (r21.y=ohPad[0]真保留位恒0; 勿用 r22.w=gridRadius / r20.w=morphPhase
     // — 两者运行期恒>0.5 会劫持正常渲染, 均已踩坑实锤)
-    float cbLocal[96];
+    float cbLocal[100];   // 400B = 25×float4 (CBOcean r0~r24, #2209 +r24)
     const void* cbSrc = ctx.cbData;
     if (s_debugProj > 0.5f && ctx.cbSize == sizeof(cbLocal)) {
         memcpy(cbLocal, ctx.cbData, sizeof(cbLocal));
@@ -518,7 +518,7 @@ void draw(const DrawCtx& ctx) {
         // wireOn(r18.w)=1 → PS 线框分支 (青色+远距淡出); RS=WIREFRAME
         // 只画三角边; 深度只读 (实体pass深度上遮挡测试, 不污染)
         if (ctx.wireframe && !s_noDepth) {
-            float wireCb[96];   // 384B = 24×float4 (CBOcean 布局, #2191 +r23)
+            float wireCb[100];  // 400B = 25×float4 (CBOcean 布局, #2209 +r24)
             memcpy(wireCb, cbSrc, ctx.cbSize);
             wireCb[18 * 4 + 3] = 1.0f;   // r18.w = wireOn
             static bool s_wireLogged = false;

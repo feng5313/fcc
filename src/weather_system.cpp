@@ -109,9 +109,10 @@ bool Params::operator==(const Params& o) const {
            foamAmount == o.foamAmount && reflectionStr == o.reflectionStr &&
            refractionStr == o.refractionStr && clarity == o.clarity &&
             sunGlitter == o.sunGlitter && rippleStr == o.rippleStr &&
-             cloudShadow == o.cloudShadow &&
-             shoreSlope == o.shoreSlope &&
-             horizonV == o.horizonV &&
+              cloudShadow == o.cloudShadow &&
+              shoreSlope == o.shoreSlope &&
+              flowSpeed == o.flowSpeed && flowDir == o.flowDir &&
+              horizonV == o.horizonV &&
              edgeFade == o.edgeFade && lightInfluence == o.lightInfluence &&
             edgeFadeSky == o.edgeFadeSky &&
             edgeFadeWater == o.edgeFadeWater &&
@@ -171,6 +172,8 @@ std::string paramsToJsonString(const Params& p) {
     j["cloudShadow"] = p.cloudShadow;
     j["rippleStr"] = p.rippleStr;
     j["shoreSlope"] = p.shoreSlope;
+    j["flowSpeed"] = p.flowSpeed;      // #2209 水流平流
+    j["flowDir"] = p.flowDir;
     j["horizonV"] = p.horizonV;
     j["edgeFade"] = p.edgeFade;
     j["edgeFadeSky"] = p.edgeFadeSky;      // #10112: 每种线框mask独立边缘融合
@@ -244,6 +247,8 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudShadow = getF("cloudShadow", out.cloudShadow);
         out.rippleStr = getF("rippleStr", out.rippleStr);
         out.shoreSlope = getF("shoreSlope", out.shoreSlope);
+        out.flowSpeed = getF("flowSpeed", out.flowSpeed);   // #2209 水流平流
+        out.flowDir = getF("flowDir", out.flowDir);
         // #10150 旧字段 shoreFoamWidth(0~0.15 UV带宽)已删 — 忽略不迁移
         out.horizonV = getF("horizonV", out.horizonV);
         out.edgeFade = getF("edgeFade", out.edgeFade);
@@ -333,6 +338,8 @@ void copyOceanFields(Params& dst, const Params& src) {
     dst.cloudShadow = src.cloudShadow;
     dst.rippleStr = src.rippleStr;
     dst.shoreSlope = src.shoreSlope;
+    dst.flowSpeed = src.flowSpeed;   // #2209 水流平流 (海洋预设域)
+    dst.flowDir = src.flowDir;
 }
 
 // 自动名 "基名N": 取现有同名前缀最大N+1 (防删除后重名)
@@ -1156,6 +1163,15 @@ void registerEnv() {
                       [] { return params().rippleStr; },
                       [](double v) { params().rippleStr = (float)v; },
                       "交互波强度 0~2");
+    env.registerFloat("weather.flowSpeed",
+                      [] { return params().flowSpeed; },
+                      [](double v) { params().flowSpeed =
+                          (float)(v < 0.0 ? 0.0 : (v > 10.0 ? 10.0 : v)); },
+                      "水流速度 0~10 m/s (#2209 波场平流流水, 0=关)");
+    env.registerFloat("weather.flowDir",
+                      [] { return params().flowDir; },
+                      [](double v) { params().flowDir = (float)v; },
+                      "水流方向 0~360度 (0=画面深处, 90=右; #2209)");
     env.registerFloat("weather.edgeFade",
                       [] { return params().edgeFade; },
                       [](double v) { params().edgeFade = (float)v; },

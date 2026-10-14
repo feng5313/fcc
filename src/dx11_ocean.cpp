@@ -101,8 +101,10 @@ struct CBOcean {
     float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线)
     float camGridX, camGridZ, gridOn, gridRadius;     // r22 (#2180 网格pass: 虚拟眼正下方世界xz / grid开关 / 覆盖半径m)
     float deformOn, deformDiv, ohPad2[2];             // r23 (#2191 布料变形场跟随)
+    float flowVX, flowVZ, flowSpeed, ohPad3;          // r24 (#2209 水流平流:
+                                                      //  xy=流速向量m/s世界xz, z=标量)
 };
-static_assert(sizeof(CBOcean) == 384, "CBOcean must be 384 bytes (r0~r23)");
+static_assert(sizeof(CBOcean) == 400, "CBOcean must be 400 bytes (r0~r24)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -494,6 +496,13 @@ void frame() {
     cb.deepCol[1] = p.waterDeepG;
     cb.deepCol[2] = p.waterDeepB;
     cb.shoreSlope = (std::max)(p.shoreSlope, 0.02f);   // #10150 岸坡(下限防除0)
+    // #2209 水流平流: 方向语义同云风 (0°=+Z画面深处, 90°=+X右)
+    {
+        float fdir = p.flowDir * 3.14159265f / 180.0f;
+        cb.flowVX = sinf(fdir) * p.flowSpeed;
+        cb.flowVZ = cosf(fdir) * p.flowSpeed;
+        cb.flowSpeed = p.flowSpeed;
+    }
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.dayF = st.dayF;
     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));

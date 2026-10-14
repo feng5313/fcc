@@ -39,6 +39,7 @@ cbuffer CB : register(b0) {
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112)
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
     float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度)
+    float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz), z=flowSpeed, w=保留
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -97,6 +98,10 @@ cbuffer CB : register(b0) {
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
+#define flowXZ       r24.xy   // #2209 水流速度向量 m/s 世界xz (含方向)
+// #2209 水流平流偏移: 波场/泡沫/细节采样域沿水流向量整体输运
+// (time×waveSpeed = 水体动画统一钟, 波速滑条同时缩放平流与谱传播)
+#define flowOff      (flowXZ * time * waveSpeed)
 
 static const float G_ACC = 9.81;
 
@@ -351,6 +356,12 @@ float2 worldToImageUV(float3 P) {
 float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                      float2 xzPhys, float t, float3 rd, float m,
                      float sceneAlpha, int gridMode) {
+    // #2209 水流平流: 波场采样域沿水流向量整体偏移 — FFT位移/法线/泡沫、
+    // Gerstner、细节毛细波、worley/fbm 泡沫域全部随水流输运 (本函数内
+    // xzW 的全部消费点均为水面固有属性, 均应平流; 常数偏移不动 ddx/ddy)。
+    // 与 vs_ocean_grid 顶点位移采样域同源平移 = 几何波峰/法线/泡沫对齐。
+    // 不平流: xzPhys (云影物理点)/iuv (mask/岸距场/折射/SSR 图片空间)。
+    xzW -= flowOff;
     // 采样域增益: 全屏=视觉增益(无几何位移, 假坡度×5 补观感); 网格=真顶点
     // 位移已承担大尺度起伏, 法线增益取 2.4 让光照响应与位移几何匹配
     // (#10150 目检实测: 1.0 时波峰剪影线 std 仅 2.5px 波浪观感缺失)

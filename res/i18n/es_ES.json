@@ -1495,6 +1495,8 @@
     "云影强度": "Intensidad de sombra de nubes",
     "交互波强度": "Intensidad de ondas interactivas",
     "岸边坡度": "Pendiente de la orilla",
+    "水流速度 (米/秒)": "Velocidad de corriente (m/s)",
+    "水流方向 (度)": "Dirección de corriente (grados)",
     "岸边泡沫宽": "Ancho de espuma en orilla",
     "天际线 (0=底部天空,1=顶部地面)": "Horizonte (0=abajo cielo, 1=arriba suelo)",
     "边缘融合": "Fusión de bordes",

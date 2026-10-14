@@ -32,6 +32,8 @@ cbuffer CB : register(b0) {
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边
     float4 r22;  // #2180: xy=网格原点世界xz(虚拟眼正下方), z=gridOn, w=保留
+    float4 r23;  // #2191 x=deformOn, y=deformDiv (VS不用, 布局占位)
+    float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz), z=flowSpeed, w=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw

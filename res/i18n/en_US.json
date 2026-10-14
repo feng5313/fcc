@@ -1611,6 +1611,8 @@
     "云影强度": "Cloud shadow strength",
     "交互波强度": "Interactive ripple strength",
     "岸边坡度": "Shore slope",
+    "水流速度 (米/秒)": "Water flow speed (m/s)",
+    "水流方向 (度)": "Water flow direction (deg)",
     "岸边泡沫宽": "Shore foam width",
     "天际线 (0=底部天空,1=顶部地面)": "Skyline (0=bottom sky, 1=top ground)",
     "边缘融合": "Edge blending",

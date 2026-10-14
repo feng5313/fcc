@@ -34,11 +34,15 @@ VS_OUT main(VS_IN i) {
     float2 xz = i.pos.xz;
 
     // ── 参考 vertex() 直译: 全 cascade 位移累加 (物理量, 无假增益) ──
+    // #2209 水流平流: FFT 位移采样域沿水流向量偏移 (r24.xy·time·waveSpeed,
+    // 与 ocean_shared.inc.hlsl flowOff 同式) — 几何波峰随水流输运,
+    // 与 PS 波场法线/泡沫采样域对齐; WRAP 采样无缝
+    float2 flowOff = r24.xy * r2.y * r4.z;
     float3 disp = 0.0;
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         if (sc.x == 0.0 && sc.y == 0.0) continue;   // 未初始化级联跳过
-        disp += fftDispTex.SampleLevel(sampWLin, float3(xz * sc.xy, (float)c), 0).xyz
+        disp += fftDispTex.SampleLevel(sampWLin, float3((xz - flowOff) * sc.xy, (float)c), 0).xyz
               * sc.z;
     }
     // 位移软钳 (水密: 同 xz 同钳) — 极端波高 (滑条 16m → 位移 ±13m) 对

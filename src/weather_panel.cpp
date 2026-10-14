@@ -434,6 +434,10 @@ void waterSection() {
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);
     sliderF(_("细节波"), &p.waveDetail, 0.0f, 2.0f);
     sliderF(_("波速"), &p.waveSpeed, 0.1f, 3.0f);
+    // #2209 风主令: 水流平流叠加 — 波场/泡沫/细节波整体沿流向输运
+    // (0=无流, 观感与既有海洋完全一致)
+    sliderF(_("水流速度 (米/秒)"), &p.flowSpeed, 0.0f, 10.0f, "%.1f");
+    sliderF(_("水流方向 (度)"), &p.flowDir, 0.0f, 360.0f, "%.0f");
     // 视高域 2~60m (默认10)
     sliderF(_("相机视高 (米)"), &p.camHeight, weather::Params::kCamHeightMin,
             60.0f, "%.1f");
