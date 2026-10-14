@@ -310,6 +310,16 @@ public:
   bool getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const;
   /// 水波slot的面板风 (per-slot): 风力×风向/湍流 → 风生微波
   bool getRippleSlotWind(float &windX, float &windY, float &turb) const;
+  /// 水波(涟漪特效)参数读写 — 局部物体属性「水面」分区编辑入口 (#10231):
+  /// "水波"类型按钮已从特效编辑面板删除, 该分区为唯一用户调节入口。
+  /// 取当前图水波slot设置副本 (无水波slot返回false)
+  bool getRippleSlotSettings(ParticleSettings &out) const;
+  /// 写回水波slot: 更新slot数据 + 同步全部水波emitter(vfx/光照/微风声浪)
+  /// + 落盘; 特效编辑面板正编辑水波槽时同步面板成员, 防陈旧值经auto-save回写
+  void applyRippleSlotSettings(const ParticleSettings &s);
+  /// 恢复水波slot特效/环境参数为默认值 — 「水面」分区水波模式
+  /// "恢复默认"按钮 (#10236); slot缺失时先自动补齐再写默认
+  void restoreRippleSlotDefaults();
   /// 风向时钟值 (0≡12=上, 3=右, 6=下, 9=左; 无随机风向)
   float rippleWindDir() const { return windDirection_; }
   /// 光照参数 (水波高光使用)

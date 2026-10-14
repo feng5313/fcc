@@ -12,6 +12,7 @@
 #include "weather_system.h"
 #include "config.h"
 #include "curve.h"            // hasSkySurfaceCurves/hasWaterSurfaceCurves
+#include "particle/particle_ui.h"  // 水波slot参数读写 (#10231 水面分区)
 #include "viewer.h"
 #include "i18n.h"             // _() 状态词条翻译
 #include "keybind_system.h"
@@ -179,7 +180,13 @@ static void customPresetUI(bool sky) {
     ImGui::SameLine();
     if (ImGui::Button(_("恢复默认"))) {
         if (sky) restoreSkyDefaults();
-        else     restoreOceanDefaults();
+        else if (!params().oceanEnabled) {
+            // 水波(涟漪特效)模式: 恢复水波特效/环境参数默认值 (#10236);
+            // 海洋模式走海洋默认 — 按当前模式恢复对应默认值
+            if (particles::g_particleUI)
+                particles::g_particleUI->restoreRippleSlotDefaults();
+        }
+        else restoreOceanDefaults();
     }
     ImGui::PopID();
 }
@@ -261,10 +268,7 @@ void skySection() {
             sliderF(_("降水强度"), &p.precipIntensity, 0.05f, 1.0f);
     }
     sliderF(_("闪电强度"), &p.lightning, 0.0f, 1.0f);
-    if (st.flash > 0.01f) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.75f, 1.0f), "%s", _("⚡闪"));
-    }
+    // (#10150 风主令: 旧"⚡闪"闪动指示器删除 — emoji 字形缺失显示"?闪")
     ImGui::Separator();
 
     // ── 实时天气 (#2133): 真实天气预报驱动天气模拟 (lua/weather.lua) ──
@@ -336,8 +340,54 @@ void skySection() {
             p.horizonV = 1.0f - std::clamp(sl, 0.0f, 1.0f);
     }
     // #10112风主令: 每种线框mask独立边缘融合 — 此滑条只管天空线框
-    sliderF(_("天空线框边缘融合"), &p.edgeFadeSky, 0.0f, 1.0f);
+    // (#10150 风主令: 标签简化为"边缘融合"; 水面侧滑条已删, 水面融合
+    // 走参数默认值)
+    sliderF(_("边缘融合"), &p.edgeFadeSky, 0.0f, 1.0f);
     sliderF(_("场景光照影响"), &p.lightInfluence, 0.0f, 2.0f);
+}
+
+// ============================================================================
+// 水波(涟漪特效)参数区 (#10231): 数据源=当前图水波粒子slot
+// (水面线框存在时主循环自动补槽; 特效编辑面板"水波"按钮已删, 此处为
+// 唯一调节入口)。特效参数(vfx)实时同步水波emitter; 环境参数(风/光照/
+// 微风声浪)渲染层每帧从slot读取(getRippleSlotWind/Light)。
+// ============================================================================
+static void rippleFxSection() {
+    if (!particles::g_particleUI)
+        return; // 粒子系统未就绪(异步初始化/快速渲染): 就绪后自动出现
+    particles::ParticleSettings rs;
+    if (!particles::g_particleUI->getRippleSlotSettings(rs)) {
+        // 无水波slot — 现场自动补槽(幂等; 含孤儿emitter半态修复),
+        // 保证选中水波(涟漪特效)即见参数, 不依赖水面线框/主循环时序
+        particles::g_particleUI->ensureWaterRippleParticle();
+        if (!particles::g_particleUI->getRippleSlotSettings(rs))
+            return; // 粒子异步初始化窗口期: 下一帧自动出现
+    }
+    bool ch = false;
+    sectionTitle(_("特效参数"));
+    // vfxA=水面远近(落点半径/视觉大小), vfxB=折射, vfxC=涟漪强度
+    ch |= sliderF(_("水面远近"), &rs.vfxA, 0.0f, 1.0f);
+    ch |= sliderF(_("折射幅度"), &rs.vfxB, 0.0f, 1.5f);
+    ch |= sliderF(_("涟漪强度"), &rs.vfxC, 0.0f, 1.0f);
+    ch |= sliderF(_("衰减速度"), &rs.vfxD, 0.0f, 1.5f);
+    ch |= sliderF(_("透视效果"), &rs.vfxE, 0.0f, 1.0f);
+    ch |= sliderF(_("波纹速度"), &rs.vfxF, 0.0f, 2.0f);
+    ImGui::Separator();
+    sectionTitle(_("环境参数"));
+    // 风生微波: 风力×风向/湍流 (getRippleSlotWind → 风生毛细波)
+    ch |= sliderF(_("风力"), &rs.windStrength, 0.0f, 30.0f);
+    ch |= sliderF(_("风向"), &rs.windDirection, 0.0f, 360.0f, "%.0f");
+    ch |= sliderF(_("湍流"), &rs.turbulence, 0.0f, 2.0f);
+    // 方向光照 (getRippleSlotLight → 水波高光)
+    ch |= sliderF(_("光照水平角度"), &rs.lightDirRoll, 0.0f, 360.0f, "%.0f°");
+    ch |= sliderF(_("光照俯仰角度"), &rs.lightDirPitch, 0.0f, 360.0f, "%.0f°");
+    ch |= sliderF(_("光照强度"), &rs.lightDirStr, 0.0f, 2.0f);
+    ch |= sliderF(_("环境光系数"), &rs.envAmbientCoef, 0.0f, 2.0f);
+    // 微风/声浪触发水波的概率系数 (rippleWindScale)
+    ch |= sliderF(_("微风系数"), &rs.breezeScale, 0.0f, 80000.0f, "%.3f");
+    ch |= sliderF(_("声浪系数"), &rs.airwaveScale, 0.0f, 30000.0f, "%.3f");
+    if (ch)
+        particles::g_particleUI->applyRippleSlotSettings(rs);
 }
 
 // ============================================================================
@@ -363,9 +413,11 @@ void waterSection() {
     p.oceanEnabled = (oceanSel == 1);
     // #10112风主令: 每种线框mask独立边缘融合 — 此滑条只管水面线框
     // (水波/海洋两模式共用的几何融合参数, 放在模式切换后不受早退影响)
-    sliderF(_("水面线框边缘融合"), &p.edgeFadeWater, 0.0f, 1.0f);
+    // (#10150 风主令: UI滑条已删, 参数走默认值1.0/预设/env)
     if (oceanSel == 0) {
-        ImGui::TextDisabled("%s", _("已切回经典水波折射 (交互/雨滴仍生效)"));
+        // 水波(涟漪特效)参数区 (#10231): "水波"按钮已从特效编辑面板删除,
+        // 特效/环境参数改在此处调节 (无水波slot时现场自动补槽)
+        rippleFxSection();
         return;
     }
 
@@ -373,7 +425,7 @@ void waterSection() {
     sectionTitle(_("海洋/湖泊水体"));
     // #2180 风主令: mesh线框叠加 (青色网格线直观验证顶点位移几何);
     // 持久化走 autoSaveIfChanged 轮询 (同 oceanEnabled 单选)
-    ImGui::Checkbox(_("显示线框 (海洋mesh)"), &p.oceanWireframe);
+    // (#10150 风主令: "显示线框"勾选框已删, oceanWireframe 走默认关/预设/env)
     sliderF(_("波高 (米)"), &p.waveHeight, 0.0f, 10.0f, "%.2f");
     sliderF(_("波长 (米)"), &p.waveLength, 0.0f, 60.0f, "%.0f");
     // #10189 风主令: 波陡物理约束 — 波长下限=波高×2 (超 Stokes 极限
