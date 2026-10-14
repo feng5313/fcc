@@ -1790,6 +1790,92 @@ void dx11CompileStats(int* hits, int* misses, int* errors) {
     if (errors) *errors = s_shErrors.load(std::memory_order_relaxed);
 }
 
+// ============================================================================
+// 安装期 gen 暖机(#2203) — 驱动 DXBC→ISA JIT 在安装进程内收取: blob 到手后
+// 建对象即触发驱动编译(机器级驱动缓存随之落盘), 首跑零 JIT。仅 gen 进程置
+// warm 标志(运行期恒 false=零变化); 设备由 dx11GenCreateDevice 无窗口创建。
+// ============================================================================
+static std::atomic<bool> s_warmMode{false};
+static std::atomic<int> s_warmCreated{0}, s_warmSlow{0};
+static std::atomic<long long> s_warmUs{0};   // 累计耗时(µs, 整数原子)
+static std::mutex s_warmMtx;
+static std::string s_warmSlowList;           // 单条>500ms 明细
+
+void dx11SetCompileWarmMode(bool on) {
+    s_warmMode.store(on, std::memory_order_relaxed);
+}
+
+void dx11WarmStats(int* created, int* slow, double* ms) {
+    if (created) *created = s_warmCreated.load(std::memory_order_relaxed);
+    if (slow) *slow = s_warmSlow.load(std::memory_order_relaxed);
+    if (ms) *ms = (double)s_warmUs.load(std::memory_order_relaxed) / 1000.0;
+}
+
+const char* dx11WarmSlowList() {
+    std::lock_guard<std::mutex> lk(s_warmMtx);
+    return s_warmSlowList.c_str();
+}
+
+// target 前缀→对象类型, 建后立即释放(JIT 账已付)。D3D 设备无 SINGLETHREADED
+// 标志=Create* 线程安全, 编译线程可调。
+static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
+    if (!g_dx11.device || !blob) return;
+    const bool isVs = (target[0] == 'v' && target[1] == 's');
+    const bool isPs = (target[0] == 'p' && target[1] == 's');
+    const bool isCs = (target[0] == 'c' && target[1] == 's');
+    if (!isVs && !isPs && !isCs) return;
+    double t0 = platformGetTime();
+    HRESULT hr = E_INVALIDARG;
+    if (isCs) {
+        ID3D11ComputeShader* p = nullptr;
+        hr = g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                                blob->GetBufferSize(), nullptr, &p);
+        if (p) p->Release();
+    } else if (isVs) {
+        ID3D11VertexShader* p = nullptr;
+        hr = g_dx11.device->CreateVertexShader(blob->GetBufferPointer(),
+                                               blob->GetBufferSize(), nullptr, &p);
+        if (p) p->Release();
+    } else {
+        ID3D11PixelShader* p = nullptr;
+        hr = g_dx11.device->CreatePixelShader(blob->GetBufferPointer(),
+                                              blob->GetBufferSize(), nullptr, &p);
+        if (p) p->Release();
+    }
+    double ms = (platformGetTime() - t0) * 1000.0;
+    s_warmCreated.fetch_add(1, std::memory_order_relaxed);
+    s_warmUs.fetch_add((long long)(ms * 1000.0 + 0.5), std::memory_order_relaxed);
+    if (FAILED(hr)) {
+        dbgPrint("[DX11] 暖机建对象失败(%llu_%s): 0x%08lX\n",
+                 (unsigned long long)h, target, (unsigned long)hr);
+        return;
+    }
+    if (ms > 500.0) {
+        s_warmSlow.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lk(s_warmMtx);
+        char line[160];
+        snprintf(line, sizeof(line), "slow JIT %llu_%s %.0f ms\n",
+                 (unsigned long long)h, target, ms);
+        s_warmSlowList += line;
+    }
+}
+
+// gen 暖机链无窗口设备 — 复用运行期同款卡裁定(pickDisplayAdapter+GPU
+// preference)与 GPU 串行锁, 仅 device+context(无交换链/DComp)。
+bool dx11GenCreateDevice() {
+    loadDLLs();
+    if (!s_pD3D11CreateDevice) return false;
+    if (g_dx11.device) return true;
+    IDXGIAdapter1* selAd = pickDisplayAdapter();
+    double lw = 0, dm = 0;
+    D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = createDeviceLocked(selAd, &lw, &dm, &obtainedFL);
+    if (selAd) selAd->Release();
+    dbgPrint("[DX11] gen 设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms) FL=0x%X\n",
+             (unsigned long)hr, dm, lw, obtainedFL);
+    return SUCCEEDED(hr) && g_dx11.device && g_dx11.context;
+}
+
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                          UINT flags, ID3DBlob** outBlob) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
@@ -1884,6 +1970,11 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             }
         }
     }
+
+    // 安装期暖机(#2203): warm模式+设备就绪 → 建对象即驱动 DXBC→ISA JIT
+    // (磁盘缓存命中条目同样收取 — 首跑直载 DXBC 也要付这笔账)
+    if (s_warmMode.load(std::memory_order_relaxed))
+        warmDriverJit(h, target, *outBlob);
 
     return true;
 }

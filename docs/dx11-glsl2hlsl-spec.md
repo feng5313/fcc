@@ -176,7 +176,7 @@ D3D11 FL11 约束：CS 单次 dispatch 最多 **8 个 UAV (u0..u7)**；SRV 每�
 - 线程模型：粒子 update/render 在**主线程** g_dx11 immediate context 上执行（D3D11 提交开销低且顺序一致；移除 GL worker 线程/隐藏 GL 上下文/interop/PBO 像素通道）。
 - 渲染目标：粒子直接渲染到自持 `ID3D11Texture2D`（RGBA8_UNORM，+可选 depth D24 + MRT 鱼水下层 L8A8→RGBA8），产出 SRV 交主循环合成；RT 尺寸逻辑（ImageArea/量化/云雾降采样）沿用 main_dx11 现有计算。
 - 热重载：仿 `render::dx11CompileRenderShadersBg/Dx11AdoptRenderShaders` 模式（后台 D3DCompile 线程安全；换装在主线程）。`ReloadProgs` 换为 DX 句柄集结构。
-- gen-shader-cache：Windows 端仅编译全部 HLSL（dx11CompileShader，无需 D3D 设备），不再生成 GL program 缓存。
+- gen-shader-cache：Windows 端编译全部 HLSL（dx11CompileShader）+ 安装期全量暖机链 `genwarm`（#2203）——无窗口设备、编译出口建对象收驱动 DXBC→ISA JIT、插件/注入收敛泵、atlas/perlin/mesh 数据落盘、last-good 快照推进；不再生成 GL program 缓存。
 
 ## 6. 验证要求（每子事务必做）
 

@@ -188,6 +188,22 @@ const char* dx11LastShaderError();
 /// errors=失败(含源码缺失拦截)。
 void dx11CompileStats(int* hits, int* misses, int* errors);
 
+/// 安装期 gen 暖机链(#2203): true = dx11CompileShaderEx 取到 blob(磁盘缓存命中
+/// 或新编译)后按 target 前缀在设备上 Create{Vertex,Pixel,Compute}Shader+Release
+/// — 驱动 DXBC→ISA JIT 在本进程收取(机器级驱动缓存落盘, 首跑零 JIT)。
+/// 仅 gen 进程置位; 运行期恒 false = 行为零变化。需已有 device。
+void dx11SetCompileWarmMode(bool on);
+
+/// warm 模式统计: created=建过对象的条目数(=JIT 收取数), slow=单条>500ms,
+/// ms=累计耗时。slowList()=慢条目明细(ASCII, 无条目返回空串)。
+void dx11WarmStats(int* created, int* slow, double* ms);
+const char* dx11WarmSlowList();
+
+/// 安装期 gen 暖机链(#2203): 无窗口创建 D3D11 设备(与运行期同
+/// pickDisplayAdapter 卡裁定), 仅 device+context, 无交换链/DComp。
+/// 失败(无 GPU/驱动不可用)返回 false = 调用方跳暖机, 维持纯编译现状。
+bool dx11GenCreateDevice();
+
 /// 确保已加载 d3dcompiler（无需创建 D3D 设备即可预编译缓存）
 bool dx11EnsureShaderCompiler();
 

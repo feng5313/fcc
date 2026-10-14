@@ -347,8 +347,9 @@ if errorlevel 1 (
 )
 exit /b 0
 :install_prewarm
-rem #1939: install-phase cache prewarm for the install dir - full pass
-rem (DX shader bins + GL programs incl. injected variants + atlas/mesh/perlin).
+rem #1939/#2203: install-phase cache prewarm for the install dir - full pass:
+rem DXBC bins + driver JIT on a windowless device + lua inject convergence +
+rem atlas/mesh/perlin data caches.
 rem The installer EXE itself already runs --gen-shader-cache during /S install
 rem (installThread step 3); this second pass is the fallback/verifier when that
 rem run was interrupted (timeout/crash) - warm driver caches make it fast.

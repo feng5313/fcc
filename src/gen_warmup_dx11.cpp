@@ -1,0 +1,328 @@
+// ============================================================================
+// fcc — 安装期全量暖机链(#2203) — 声明见 gen_warmup.h; 调用方 main_dx11.cpp
+// (--gen-shader-cache / --gen-gl-shader-cache: 安装器 /S、build.bat prewarm、
+// 开发树 fcc_runtime_cache stamp gen)。旧 GL 链 fccGenGLParticleCache(F#2173
+// 移除)的 DX 域等价物 — 结构对齐(装载→设备→编译→粒子域→泵→落盘→快照),
+// 驱动缓存层换成 dx11CompileShaderEx 暖机钩子(建对象即驱动 DXBC→ISA JIT)。
+// gen 期诊断走 cliPrint(ASCII: MSBuild 管道代码页不可控), dbgPrint 仅 --debug。
+// ============================================================================
+#include "gen_warmup.h"
+
+#ifdef FCC_USE_DX11
+
+#include "dx11_context.h"
+#include "shader_manager.h"
+#include "cache_paths.h"
+#include "config.h"
+#include "image_save.h"        // cliPrint
+#include "log.h"               // dbgPrint
+#include "platform_time.h"     // platformGetTime
+#include "settings_ui.h"       // settingsInit
+#include "plugins/plugin_host.h"
+
+#include "particle/particle_ui.h"
+#include "particle/particle_system.h"
+#include "particle/particle_textures.h"
+#include "particle/particle_mesh.h"
+#include "particle/particle_registry.h"
+#include "particle/particle_collision.h"   // shutdownCollisionSystem(容错关闭路径)
+
+#include <windows.h>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace genwarm {
+namespace {
+
+// owner 路由 job 队列 — lua worker 线程的粒子 rpc(rpcOnOwnerSync/set_mesh)
+// 投递至此, 由本线程各泵消费(本线程 = owner, 直调零路由)。
+std::mutex g_jobMtx;
+std::vector<std::function<void()>> g_jobs;
+bool g_deviceReady = false;   // setup 已建设备并打开暖机钩子
+
+void drainJobs() {
+    std::vector<std::function<void()>> take;
+    {
+        std::lock_guard<std::mutex> lk(g_jobMtx);
+        take.swap(g_jobs);
+    }
+    for (auto& j : take) j();
+}
+
+double msSince(double t0) { return (platformGetTime() - t0) * 1000.0; }
+
+// 泵单拍: 排水 + lua on_update + 组重建(注入版编译在本线程同步执行, 冷编译
+// 数十秒阻塞本循环 = 正确, 编完继续收敛判定) + CPU 像素镜像冲刷上传。
+// frameDrive: 周期帧驱动(懒加载程序用最终注入态构建)。
+void pumpTick(double updT, bool frameDrive) {
+    drainJobs();
+    plugins().update(updT);
+    shaderMgr::pollHotReload();
+    if (particles::g_particleTextures)
+        particles::g_particleTextures->flushPendingUploads();
+    if (frameDrive && particles::g_particleSystem) {
+        particles::g_particleSystem->update(1.0f / 60.0f);
+        particles::g_particleSystem->render(0);   // DX域图集SRV经setAtlasSrvDX桥接
+    }
+}
+
+bool anyLuaParticleData() {
+    auto& reg = particles::ParticleRegistry::instance();
+    for (int t = 0; t < particles::kMaxParticleTypes; t++)
+        if (reg.hasCustomVariants(t)) return true;
+    return false;
+}
+
+}  // namespace
+
+int setup(int argc, char** argv) {
+    double t0 = platformGetTime();
+
+    // 用户配置: gen 早于 main 的 settingsInit — fcc.json 的扩展开关
+    // (extension_enabled:*)与本地扩展目录(localDirs)不生效则禁用包白编、
+    // 本地注入漏编(首跑冷编译); 装载集必须与运行期一致。
+    std::string cfgDir = fccExeDir();
+    if (!cfgDir.empty()) {
+        for (char& c : cfgDir)
+            if (c == '/') c = '\\';
+        settingsInit(cfgDir);
+        cliPrint("User config applied (extension switches + localDirs)\n");
+    }
+
+    // shader 源中心(外部化, fpk 已在 main 早期 init) + lua 注入 snippet 兜底
+    // 预应用(与运行期 papers.lua 同内容幂等; 插件缺席环境仍预热注入版)
+    shaderMgr::init();
+    int nInj = shaderMgr::loadInjectSnippets();
+    cliPrint(nInj > 0 ? "Inject snippets pre-applied: %d\n"
+                      : "Inject snippets: none found\n",
+             nInj);
+
+    // owner 路由 = job 队列(本线程 = owner: 直调零路由, worker rpc 投递至此)
+    particles::setParticleOwnerRoute([](std::function<void()> j) {
+        std::lock_guard<std::mutex> lk(g_jobMtx);
+        g_jobs.push_back(std::move(j));
+    });
+    particles::enterParticleOwnerThread();
+    // 首帧就绪门(rpcOnOwnerSync 快失败判据, 运行期=worker part1 完成点) —
+    // gen 有泵, 置位后 lua worker 的同步 rpc 才会真正入队被消费
+    particles::setOwnerFirstFrameDone();
+
+    // 插件(lua): auto-scripts 在扫描线程同步执行(set_inject/set_pixels 先于首编译)
+    g_config.mpvPluginEnabled = false;   // gen 无需视频后端(免 libmpv 开销)
+    plugins().setCommandLine(argc, argv);
+    plugins().load(false);
+    {
+        int wMs = 0;
+        while (!plugins().pluginsScanned() && wMs < 30000) {
+            Sleep(10);
+            wMs += 10;
+            drainJobs();
+        }
+        cliPrint(plugins().pluginsScanned()
+                     ? "Plugins loaded (lua auto-scripts ran)\n"
+                     : "WARNING: plugin scan timeout, lua data may be missing\n");
+    }
+
+    // 无窗口设备 — 驱动 DXBC→ISA JIT 落点(与运行期同卡裁定);
+    // 无 GPU/VM(BasicRender)=容错跳暖机, 维持纯编译现状(#1708 语义)。
+    if (dx11IsBasicRenderDriver()) {
+        cliPrint("Warmup chain SKIPPED: basic render driver / no GPU (compile-only)\n");
+        return 2;
+    }
+    if (!dx11GenCreateDevice()) {
+        cliPrint("Warmup chain SKIPPED: D3D device creation failed (compile-only)\n");
+        return 2;
+    }
+    g_deviceReady = true;
+    dx11SetCompileWarmMode(true);   // 编译出口建对象 = 驱动 JIT 收取
+    cliPrint("Warmup device ready (%.0f ms) - compile-time driver JIT enabled\n",
+             msSince(t0));
+    return 0;
+}
+
+int particleChain() {
+    if (!g_deviceReady) return 2;   // 无 GPU: 仅纯编译(现状行为)
+    double t0 = platformGetTime();
+
+    // base-first: 抑制注入期 init 编基础版(=运行期 worker 启动路径实际使用的
+    // 程序集, gen 暖它保证任意冷缓存机器秒级出粒子); init 在设备上建 GPU
+    // 对象 = 驱动 JIT 在此自然发生。
+    shaderMgr::setInjectSuppressed(true);
+    if (!particles::initParticleUI(1280, 720) || !particles::g_particleSystem) {
+        cliPrint("Warmup WARNING: particle system init failed (runtime compiles on demand)\n");
+        return 2;
+    }
+    double tInit = msSince(t0);
+
+    // 懒加载程序集: gen 场景无对应发射器, render() 内懒加载不触发 → 显式构建
+    particles::g_particleSystem->setScreenSize(1280, 720);
+    for (int f = 0; f < 4; f++) {
+        particles::g_particleSystem->update(1.0f / 60.0f);
+        particles::g_particleSystem->render(0);
+    }
+    particles::g_particleSystem->ensureRainShader();
+    particles::g_particleSystem->ensureRenderProgram();
+    particles::g_particleSystem->ensureRippleSim();
+    double tFrame = msSince(t0);
+
+    // 注册 particles 组重建回调(main 流程的注册点在 gen 早退之后; 不注册则
+    // 解除抑制后 pollHotReload 恒空转 = 注入版安装期从未编译 = 首跑冷编译) —
+    // gen 线程 = owner, 回调直跑两系统 reloadPrograms(内容寻址, sig-skip 幂等)
+    shaderMgr::registerGroup(
+        "particles",
+        [](void*) {
+            unsigned gen0 = shaderMgr::injectGen();
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->reloadPrograms();
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->reloadPrograms();
+            shaderMgr::clearInjectDirtyIfUnchanged(gen0);
+        },
+        nullptr);
+    // 注入版补编译 — 解除抑制 + 标 injectDirty, 下面收敛泵的 pollHotReload
+    // 收组重建注入版(运行期热重载同款内容寻址键)
+    shaderMgr::setInjectSuppressed(false);
+    shaderMgr::forceInjectRebuild();
+
+    // 静默收敛泵(≤200s): 收敛条件 = lua 启动脚本完成(fcc_lua_boot_done) +
+    // worker 空闲(fcc_lua_busy) + 注入代数稳定 3s — 覆盖全部扩展(含安装目录
+    // 既有包)晚到的 set_inject; papers 变体未注册再加等 ≤60s。
+    double tConv0 = platformGetTime();
+    double tQuiet = tConv0;
+    unsigned lastGen = shaderMgr::injectGen();
+    bool bootLogged = false, dataLogged = anyLuaParticleData();
+    const double tBoot0 = tConv0;
+    for (int iP = 0; iP < 8000; iP++) {
+        double updT = (double)iP * 0.05;
+        if (updT > 295.0) updT = 295.0;   // 法线槽泵从 300 起, t 域须单调前进
+        pumpTick(updT, (iP % 20) == 19);
+        bool bootDone = plugins().luaBootDone();
+        if (bootDone && !bootLogged) {
+            bootLogged = true;
+            cliPrint("Lua boot scripts done in %.0f ms (all extension injects submitted)\n",
+                     msSince(tBoot0));
+        }
+        if (!dataLogged && anyLuaParticleData()) {
+            dataLogged = true;
+            cliPrint("Lua particle data registered (atlas/mesh caches cover lua data)\n");
+        }
+        unsigned genNow = shaderMgr::injectGen();
+        if (genNow != lastGen) {
+            lastGen = genNow;
+            tQuiet = platformGetTime();
+        } else if (plugins().luaBusy() > 0 || !bootDone) {
+            tQuiet = platformGetTime();
+        } else if (!dataLogged && msSince(tConv0) < 60000.0) {
+            tQuiet = platformGetTime();   // 像素源未注册: 多等(超时由后段泵兜底)
+        }
+        if (msSince(tQuiet) >= 3000.0) break;
+        Sleep(25);
+    }
+    if (!dataLogged)
+        cliPrint("WARNING: lua scripts did not register particle data in time\n");
+    double tConv = msSince(tConv0);
+    cliPrint("Convergence pump done in %.0f ms (injectGen=%u)\n", tConv, lastGen);
+
+    // 法线槽泵: lua 侧 buildNormalSlot 按 on_update 的 t 节流逐个计算 + 异步
+    // 上传; 模拟 t 前进(0.25s/步 ×120 = 30s 模拟域)覆盖全部槽, 落盘在其后
+    // = 法线槽数据一并入 cache(否则安装后每进程重算 Sobel + 上传)。
+    double tSlot0 = platformGetTime();
+    for (int iN = 0; iN < 120; iN++) {
+        pumpTick(300.0 + (double)iN * 0.25, (iN % 10) == 9);
+        Sleep(25);
+    }
+    double tSlot = msSince(tSlot0);
+    cliPrint("Normal-slot pump done (%.0f ms)\n", tSlot);
+
+    // 终局收敛: 上段泵期间晚到的注入收尾编译 — 泵到注入代数 + lua 队列双静默
+    // (2s)或 30s 上限, 保证落盘前的程序集 = 最终注入态。
+    double tSettle0 = platformGetTime();
+    unsigned lastGen2 = shaderMgr::injectGen();
+    double tSetQuiet = tSettle0;
+    for (int iS = 0; iS < 1200; iS++) {
+        pumpTick(400.0 + (double)iS * 0.05, false);
+        unsigned g2 = shaderMgr::injectGen();
+        if (g2 != lastGen2 || plugins().luaBusy() > 0) {
+            lastGen2 = g2;
+            tSetQuiet = platformGetTime();
+        }
+        if (msSince(tSetQuiet) >= 2000.0) break;
+        Sleep(25);
+    }
+    double tSettle = msSince(tSettle0);
+
+    // 落盘全部 cache(此时 atlas/mesh 已含 lua 登记数据) — 路径 = 运行期 init
+    // 读取路径(.cache/), 首跑零生成。
+    std::string cacheDir = fccCacheDir();
+    fccEnsureCacheDir();
+    if (!cacheDir.empty()) {
+        for (char& c : cacheDir)
+            if (c == '/') c = '\\';
+        if (particles::g_particleTextures) {
+            if (particles::saveAtlasCache((cacheDir + "\\particle_atlas.cache").c_str()))
+                cliPrint("Atlas cache saved -> %s\\particle_atlas.cache\n", cacheDir.c_str());
+            if (particles::g_particleTextures->savePerlinCache(
+                    (cacheDir + "\\particle_perlin.cache").c_str()))
+                cliPrint("Perlin cache saved -> %s\\particle_perlin.cache\n", cacheDir.c_str());
+        }
+        if (particles::saveParticleMeshCache((cacheDir + "\\particle_mesh.cache").c_str()))
+            cliPrint("Mesh cache saved -> %s\\particle_mesh.cache\n", cacheDir.c_str());
+    }
+
+    // LKG 快照推进: 真源(含注入展开)写入 last-good — 首跑服役快照 = gen 编译用
+    // 的同一份源(hash 一致 + disengage 零 dirty, 消除首跑"旧快照热显→后台冷编"
+    // 路径)。仅全程无错时推进(编译失败保留旧好快照); >0 = 有差异被写入。
+    int hits = 0, misses = 0, errors = 0;
+    dx11CompileStats(&hits, &misses, &errors);
+    if (errors == 0) {
+        int nSnap = shaderMgr::snapshotLastGood();
+        if (nSnap > 0)
+            cliPrint("Last-good snapshot advanced: %d file(s)\n", nSnap);
+    }
+
+    int wCreated = 0, wSlow = 0;
+    double wMs = 0.0;
+    dx11WarmStats(&wCreated, &wSlow, &wMs);
+    cliPrint("Warmup summary: init %.0f ms, frames %.0f ms, converge %.0f ms, "
+             "normal-slot %.0f ms, settle %.0f ms, total %.0f ms\n",
+             tInit, tFrame - tInit, tConv, tSlot, tSettle, msSince(t0));
+    cliPrint("Driver JIT: entries=%d slow=%d total=%.0f ms (compile hits=%d miss=%d err=%d)\n",
+             wCreated, wSlow, wMs, hits, misses, errors);
+    const char* slow = dx11WarmSlowList();
+    if (slow && slow[0])
+        cliPrint("%s", slow);
+    return errors > 0 ? 3 : 0;
+}
+
+void finish() {
+    // 卸载插件(停 lua worker 线程) — 之后子系统关闭期无在途 rpc
+    plugins().unload();
+
+    if (particles::g_particleUI) {
+        particles::g_particleUI->shutdown();   // meshes→collision→system→textures
+        delete particles::g_particleUI;
+        particles::g_particleUI = nullptr;
+    } else {
+        // init 失败容错路径: 已建起来的子系统单独关闭(各自判空幂等)
+        particles::shutdownParticleMeshes();
+        particles::shutdownCollisionSystem();
+        particles::shutdownParticleSystem();
+        particles::shutdownParticleTextures();
+    }
+
+    // 设备释放(仅本链创建的 device/context) — GPU 对象全部归还后再交还驱动,
+    // 调用方随后 fccGracefulExitNow(ExitProcess → detach 期驱动缓存落盘)。
+    dx11SetCompileWarmMode(false);
+    if (g_deviceReady) {
+        if (g_dx11.context) g_dx11.context->Flush();
+        SAFE_RELEASE(g_dx11.context);
+        SAFE_RELEASE(g_dx11.device);
+        g_deviceReady = false;
+    }
+}
+
+}  // namespace genwarm
+
+#endif  // FCC_USE_DX11

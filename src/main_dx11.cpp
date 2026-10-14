@@ -55,6 +55,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "screenshot_tool.h"
 #include "self_installer.h"  // 自安装单文件(--installer/安装GUI)
 #include "cache_paths.h"
+#include "gen_warmup.h"      // #2203 安装期全量暖机链(gen CLI 入口调用)
 #include "updater.h"         // 自动更新(--update-orchestrate stage 编排 + init)
 #include "crash_report.h"    // 崩溃捕获/报告/issue 提交/加星检测(docs/pay.md §4.6)
 #include "env.h"             // 全局状态统一单例(远程调试)
@@ -1209,8 +1210,8 @@ static void fccRunPumpTick(double curTime) {
 //   ② 磁盘snippet注入版(=热重载buildReloadProgs同键): loadInjectSnippets
 //      预应用(papers等; 与运行期lua提交同内容幂等)后getSourceCopy注入拼接
 // 运行期lua自定义注入(fish子目录等)按需现场编译(~百ms级/个, D3DCompile
-// 而非GL驱动级30s冷编, 无阻塞风险)。atlas/perlin/mesh本地cache改由运行期
-// 首跑生成(CPU程序化纹理, 无GL依赖)。
+// 而非GL驱动级30s冷编, 无阻塞风险)。atlas/perlin/mesh cache 与驱动 JIT 由
+// gen 暖机链(genwarm, #2203)在安装期收取并落盘, 首跑零生成。
 // 返回: 0=成功 | 3=HLSL编译错误(构建/安装阻断)。
 // ============================================================================
 static int fccPrecompileParticleHlsl() {
@@ -1711,6 +1712,11 @@ int main(int argc, char **argv) {
       fccForceExitNow(1);
     }
 
+    // #2203 安装期全量暖机装载(settingsInit/shaderMgr/插件/无窗口设备+编译JIT
+    // 钩子) — 先于编译段, 使全部条目建对象时收驱动 DXBC→ISA JIT 账;
+    // 无 GPU = 返回2, 容错跳暖机(维持纯编译现状, #1708)。
+    int warmRv = genwarm::setup(argc, argv);
+
     cliPrint("Building shader cache -> %s\n",
              outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
@@ -1726,12 +1732,11 @@ int main(int argc, char **argv) {
     int nFft = dx11oceanfft::precompileShaders();
     int nContour = contourGpu::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    // expect: sway 预编译清单 vs+ps+csSwaySolver 共 3 个
-    // (dx11_sway.cpp precompileShadersImpl)。
-    // 全量 = 14+6+4+3+2+6+2+7+8 = 52 (#2126: render 7→14 含照片编辑器7;
-    // sky 3→4 含 ps_mean; 新增 oceanfft 7 + contour 8)。#2180: ocean 2→4
-    // (+网格几何 pass vs/ps_ocean_grid)。
-    const int expect = 14 + 6 + 4 + 3 + 2 + 6 + 2 + 7 + 8;
+    // expect: 各组 precompileShaders() 清单条数(代码核实; #2203 修正陈旧公式 —
+    // sky 6→4, ocean→5): render 14(内置2+overlay/cursor 5+照片编辑器7);
+    // softbody 6; ripples 4; sway 3(vs+ps+csSwaySolver); ornament 2; sky 4(含
+    // ps_mean); ocean 5(含#2180 grid两笔+波面信息图); oceanfft 7; contour 8。
+    const int expect = 14 + 6 + 4 + 3 + 2 + 4 + 5 + 7 + 8;
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
@@ -1741,9 +1746,17 @@ int main(int argc, char **argv) {
     // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
     // 缓存, 基础版+磁盘snippet注入版; F#2173: GL程序缓存已随GL链移除)
     int partRv = fccPrecompileParticleHlsl();
-    if (partRv == 3)
+    // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
+    // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
+    int chainRv = genwarm::particleChain();
+    genwarm::finish();
+    if (partRv == 3 || chainRv == 3)
       fccGracefulExitNow(3);   // 真实HLSL错误 → 阻断构建/安装
-    fccGracefulExitNow((got == expect) ? 0 : 2);
+    if (got != expect)
+      cliPrint("WARNING: precompile count %d/%d (group lists changed?)\n", got,
+               expect);
+    // 退出码: 0=成功 | 2=容错(设备在但粒子 init 失败, 运行期按需现编, #1708)
+    fccGracefulExitNow((warmRv == 0 && chainRv == 2) ? 2 : 0);
   }
 #endif
 
@@ -1765,9 +1778,20 @@ int main(int argc, char **argv) {
       cliPrint("Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n");
       fccForceExitNow(1);
     }
+#ifdef FCC_USE_DX11
+    // #2203 暖机链(装载→粒子HLSL→设备/JIT/泵/落盘/快照) — 与 --gen-shader-cache
+    // 同款, 仅跳过其它 HLSL 组(本开关语义=只刷新粒子域)
+    int warmRv = genwarm::setup(argc, argv);
+    int partRv = fccPrecompileParticleHlsl();
+    int chainRv = genwarm::particleChain();
+    genwarm::finish();
+    // 退出码: 3=HLSL错误(阻断) | 2=容错(设备在但粒子init失败) | 0=成功
+    fccGracefulExitNow(partRv == 3 ? 3 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
+#else
     int partRv = fccPrecompileParticleHlsl();
     // 退出码: 3=HLSL错误(阻断) | 0=成功
     fccGracefulExitNow(partRv == 3 ? 3 : 0);
+#endif
   }
 
 
