@@ -43,6 +43,7 @@ cbuffer CB : register(b0) {
 #define fovV         r1.w
 #define aspect       r2.x
 #define camH         r2.z
+#define choppy       r4.x   // #10150 波峰陡度 (网格侧水平位移增益消费)
 #define waveHeight   r3.z
 #define shoreSlope   r7.w   // #10150 岸边坡度 tan (vs岸坡截断用)
 #define screenSize   r12.xy

@@ -1857,7 +1857,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 在盒内, 屏外部分纯浪费填充率)。1600=4K屏高, 覆盖最大可见需求。
         else if(type==12u) cap=1600.0;
         else if(type==15u) cap=130.0;
-        else if(type==14u) cap=26.0;
+        else if(type==14u) cap=40.0;  // #10150: 雹落水水花冠(60-96px×0.345=21-33)
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
     // === Phase1: 真正的3D透视投影 ===

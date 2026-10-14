@@ -38,6 +38,10 @@ VS_OUT main(VS_IN i) {
     }
     // 位移软钳 (水密: 同 xz 同钳) — 极端波高 (滑条 16m → 位移 ±13m) 对
     // clipmap cell 过采样 → 几何自交/深度撕裂; soft-limit 保平滑波峰
+    // #10150 波峰陡度 (choppy): 水平 chop 位移增益 (与全屏入口 cGain 同式
+    // lerp(0.4,2.4,sat)×0.669) — 网格版几何位移直出曾不受 choppy 调节
+    // (调节无效根因), 确定性增益=同 xz 同结果水密保持
+    disp.xz *= lerp(0.4, 2.4, saturate(choppy)) * 0.669;
     float dm = length(disp);
     float dmax = max(2.0, waveHeight * 0.3);
     if (dm > dmax) disp *= dmax * (1.0 - exp(-dm / dmax)) / dm;

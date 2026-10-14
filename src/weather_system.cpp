@@ -723,8 +723,9 @@ void syncWeatherParticles(float dt) {
         c.speedOverride = tp.speedBase;
         c.gravityOverride = tp.gravity;
         c.windFactorOverride = tp.windFactor;
-        c.breezeScale = particles::getDefaultBreeze(t);
-        c.airwaveScale = particles::getDefaultAirwave(t);
+        // #10150风主令: 天气粒子(雨/雪/雹)微风/声浪系数=0 — 降水不受微风云浪驱动
+        c.breezeScale = 0.0f;
+        c.airwaveScale = 0.0f;
         c.viewAngle = particles::getDefaultViewAngle(t);
         c.shape = particles::EmitterShape::Box;
         c.dirX = 0.0f; c.dirY = -1.0f; c.dirZ = 0.0f;
@@ -766,7 +767,7 @@ void syncWeatherParticles(float dt) {
     const float I = clampf(p.precipIntensity, 0.05f, 1.0f);
     int pType = -1, tex = -1;
     float rate = 0, vfxA = 0.85f, vfxB = 0.70f, vfxC = 0.65f;
-    float alpha = 1.0f, size = 0.0f;
+    float alpha = 1.0f, size = 0.0f, snowLife = 0.0f;
     int maxp = 64;
     switch (p.precipKind) {
         case 1:  // 雨 #9985(风主): I=0.05→密度0.05/粗细0.2/不透明0.3/水花0.2,
@@ -785,17 +786,22 @@ void syncWeatherParticles(float dt) {
             }
             break;
         case 3:  // 雪 (flake变体0; #9656五轮: 大小域2~10随强度, 湍流0.3~0.6)
+            // #10150风主令: 密度×3 (强度1过稀)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (8.0f + 112.0f * I) * bandMul;   // 带外扩×带宽维持屏内密度
-            // 六轮: flake终端坠速=famK0.14×1600=224px/s — 寿命10s(家族默认)
-            // =2240px行程才够全屏穿越(屏高2137+屏外顶带); 速率×10s需上限1000
-            maxp = (int)(1000.0f * bandMul + 0.5f);
+            rate = (24.0f + 336.0f * I) * bandMul;   // 带外扩×带宽维持屏内密度
+            // #10150: 雪寿命按几何推导: 出生(≈1.5×水矩形半高)→图底全程, flake
+            // 终端坠速=speedBase×famK0.07(=112px/s, 与cs_emit/b2坠速表同源双写),
+            // ×0.85覆盖速度方差最慢档
+            snowLife = (sh * 1.225f) / (particles::getDefaultParams(
+                particles::ParticleType::SnowHail).speedBase * 0.07f * 0.85f) + 1.0f;
+            maxp = (int)(3000.0f * bandMul + 0.5f);
             tex = 0; size = 2.0f + 8.0f * I;
             break;
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
+            // #10150风主令: 密度×3 (强度1过稀)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (8.0f + 112.0f * I) * bandMul;
-            maxp = (int)(600.0f * bandMul + 0.5f);
+            rate = (24.0f + 336.0f * I) * bandMul;
+            maxp = (int)(1800.0f * bandMul + 0.5f);
             tex = 4; size = 3.0f + 9.0f * I;
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
@@ -840,19 +846,19 @@ void syncWeatherParticles(float dt) {
             // mkBase 的类型默认, 勿用 Rain 值覆盖)
             if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
-            // 冰雹 (#9656二轮减速可见轨迹 + 六轮全屏穿越): 雹famK=1.2 →
-            // 700×1.2=840px/s; GPU cs_emit对雹寿命钳2.8s (hv4-9防堆积) →
-            // 840×2.8=2352px ≥ 全屏行程(屏2137+屏外带) — 不再下半屏消失
+            // #10150: 雪寿命按屏高几何推导 (10s硬编码高分屏行程不足)
+            if (snowLife > 0.0f) c.lifeOverride = snowLife;
+            // 冰雹: #10150雹坠速对齐fallTargetPx(去陨石1.75×加成), 500×1.2=
+            // 600px/s(3.6s穿越2K屏=自然砸落节奏); 反推出生行程可达~2540px →
+            // 寿命5.0s(GPU钳5.5内) 全程落线不半路消亡
             if (p.precipKind == 4) {
-                c.speedOverride = 700.0f;
-                c.lifeOverride = 2.8f;
+                c.speedOverride = 500.0f;
+                c.lifeOverride = 5.0f;
             }
             // #9656五轮: 天气降水温和风耦合 — 方向与云风线性同源(风向不变),
             // 幅度0.35 (type默认0.8在cloudWind≥14时横扫出屏); 极端风40m/s仍
             // 达原0.66水平=暴风雪观感保留。
             c.windFactorOverride = 0.35f;
-            // 雪寿命=家族默认10s (六轮: flake终端坠速224px/s×10s=2240px
-            // 全屏穿越; 湍流已降0.3~0.6+坠速主导, 无上升滞留堆积, 不再钳短)
             applyWind(c, false);
             if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
                 // 七轮: 旧槽归属我方(type8/rain同族) → 就地改写+定向清场
@@ -882,6 +888,7 @@ void syncWeatherParticles(float dt) {
             // #9985: 雨丝粗细/水花实时联动 (仅雨)
             if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;
+            if (snowLife > 0.0f) c.lifeOverride = snowLife;  // 窗口尺寸变化即时适配
             applyWind(c, false);
         }
     }

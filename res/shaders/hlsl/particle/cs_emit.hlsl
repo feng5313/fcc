@@ -719,6 +719,45 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // =贴图采空槽UV错乱。
     uint builtinDom = (pt==1u) ? 12u : 10u;
     if(variant >= builtinDom && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
+    // === #10150 雪雹出生落点反推 (风主令: 参考落叶#9954, 3D空间粒子) ===
+    // 旧出生带z≈0扁平 → 全部同深度 → 同一投影水线(z≈0线, 图片中段)齐刷刷
+    // 消失。反推: 目标落点=水域∩图底1/4(叶#9954同带v[0.75,0.92], 窄水回退
+    // 全span), 逆投影出生z* → 各flake落到自深度的水线: 雪落水消失/雹砸水花,
+    // 天然摊开; 出生=水面矩形上方外部带(叶top同式)。落点列不做风漂预
+    // 补偿: 云风漂移直接改变轨迹与落点分布(#9656顶部带同语义, 风可见)。
+    // 门控: 海洋模式+水mask+非特写; 8试无有效俯仰=回退旧出生带(零回归)。
+    bool precipRT = false;
+    if(pt==8u && variant <= 5u && uOceanAlignA.x > 0.5
+       && uWaterMaskActive > 0.5 && e.viewParams.w < 0.5
+       && uint(e.posShape.w) != 6u){   // 固定位置出生盘=用户构图意图不改(叶同门)
+        float tVP = clamp(e.viewParams.x, 0.0, 1.0);
+        float angVP = (tVP < 0.5) ? lerp(1.5708, 0.0, tVP * 2.0)
+                                  : lerp(0.0, -1.5708, (tVP - 0.5) * 2.0);
+        float ceP = cos(angVP), seP = sin(angVP);
+        float ceCP = (abs(ceP) < 0.15) ? ((ceP >= 0.0) ? 0.15 : -0.15) : ceP;
+        float vLoP = max(uFishPerspSpan.x, 0.75);
+        float vHiP = min(uFishPerspSpan.y, 0.92);
+        if(vHiP - vLoP < 0.04) vLoP = uFishPerspSpan.x;
+        for(int tP = 0; tP < 8; tP++){
+            float vTP = lerp(vLoP, vHiP, rnd());
+            float txP = uFishMaskRect.x + (rnd() - 0.5) * 2.0 * uFishMaskRect.z;
+            float syP = uFishMaskRect.y + (0.5 - vTP) * 2.0 * uFishMaskRect.w;
+            // 雪/雹全图宽下落(与叶不同: 叶必须落在水上漂浮, 雪雹列不限水;
+            // 落点列若为陆, c2按屏位走地面分支落到图底=出图消失)
+            float pcTP = (uOceanAlignB.x - vTP) * uOceanAlignB.y;
+            float sTP = sin(pcTP);
+            if(sTP > -0.02) continue;              // 地平线上方带无效
+            float dMTP = -uOceanAlignA.y / sTP;
+            float zTP = clamp(uOceanAlignA.w - dMTP / max(uOceanAlignA.z, 1e-7),
+                              -uOceanAlignA.w * 0.50, uOceanAlignA.w * 0.62);
+            float yTP = (syP + zTP * seP) / ceCP;  // 落点平面y(贴自深度水线)
+            pos.y = uFishMaskRect.w + 14.0 + rnd() * uFishMaskRect.w * 0.5;
+            pos.x = txP;
+            pos.z = zTP;
+            precipRT = true;
+            break;
+        }
+    }
     switch(pt){
         case 0: { // Leaf — aspect ratio决定空气动力学行为
             static const float la[10] = {0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65};
@@ -843,10 +882,10 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             int hv=int(min(variant,9u));
             // 雪花/冰雹/陨石 初速=终端坠速(恒速落地, 无收敛段):
             // famK家族坠速表 — 与cs_physics fallTargetPx家族表严格同值(单源双写):
-            //   flake0.28(448@1600) / 冰雹1.2(1920) / 陨铁1.75(2800) / 熔岩1.30(2080)
-            //   / 星尘0.95(1520) / 焰星2.05(3280)。出生vel=dir×sp×famK=终端坠速;
+            //   flake0.07(112@1600) / 冰雹1.2 / 陨铁1.75 / 熔岩1.30
+            //   / 星尘0.95 / 焰星2.05。出生vel=dir×sp×famK=终端坠速;
             //   cs_physics approach仅回弹风扰(起点=终点, 分级approach=坠感保留)
-            float famK = (hv<=3) ? 0.14 : (hv<=5) ? 1.2
+            float famK = (hv<=3) ? 0.07 : (hv<=5) ? 1.2
                        : (hv==6) ? 1.75 : (hv==7) ? 1.30 : (hv==8) ? 0.95 : 2.05;
             float vFall = sp * famK;
             if(hv<=3){
@@ -1199,8 +1238,10 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         // 大小滑条最小值0全类型 — 下限0 (0=不可见合法值)
         psize = clamp(psize, 0.0, 160.0);
         // 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
-        // 冰雹/陨石(hv4-9)坠落很快出画, 钳2.8s防堆积(与家族默认一致)
-        if(variant >= 4u) life = min(life, 2.8);
+        // 冰雹/陨石(hv4-9)坠落很快出画钳短防堆积 — #10150雹(hv4-5)放宽5.5s:
+        // 反推出生在视野上方+坠速600px/s, 落底部水线需~4.2s, 短钳会半路消亡
+        if(variant >= 6u) life = min(life, 2.8);
+        else if(variant >= 4u) life = min(life, 5.5);
     }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
@@ -1286,7 +1327,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         }
         initLife = life;
     } else {
-        if(pt!=9u && !leafRT) vel.z += (rnd()-0.5)*sp*0.3;
+        if(pt!=9u && !leafRT && !precipRT) vel.z += (rnd()-0.5)*sp*0.3;
         if(pt==9u){ vel=float3(0.0,0.0,0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
     }
     // 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5

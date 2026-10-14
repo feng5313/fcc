@@ -323,15 +323,18 @@
                 roll += yawVel * dt * 0.3;    // 残余慢速水面旋转(自然)
             } else if(type == 8u && hvG <= 3u){
                 // 雪: 落水消失 (风主令: 消失即可, 雨涟漪由DX雨drop负责)
+                // #10150: 3D出生深度分布(见cs_emit) → 各flake落自深水线, 天然摊开
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 8u && hvG <= 5u){
                 // 冰雹: 落水消失 + 水花子粒子(锥形上抛) + 波纹 (风主令)
+                // #10150: 水花要可见 — 旧spawn 14-24px×VS sizeMul0.345=5-8px
+                // 肉眼只见白点; 对齐雨配套水花的~70px量级(60-96→21-33px冠)
                 pos.y = (floorYW + pos.z*vSe) / vCeC;   // 屏幕水线逆Rx落地
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
                 waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                           max(10.0, 12.0 + size * 0.4) * screenScale, 0.10);
+                           max(14.0, 16.0 + size * 0.6) * screenScale, 0.16);
                 [loop] for(int m = 0; m < 3; m++){
                     uint ciH;
                     if(!fwAllocChild(ciH)) break;
@@ -344,7 +347,7 @@
                     mp.posSize = float4(pos.x + cos(angH) * 3.0,
                                       pos.y + 2.0,
                                       pos.z + sin(angH) * 3.0,
-                                      lerp(14.0, 24.0, rH1));  // 小水花冠(≤cap26)
+                                      lerp(60.0, 96.0, rH1));  // 水花冠(21-33px可见)
                     mp.velLife = float4(cos(angH) * spdH * 0.35, spdH,
                                       sin(angH) * spdH * 0.20, lifeH);
                     mp.rotation = float4(0.0, 0.0, lifeH, 0.0);

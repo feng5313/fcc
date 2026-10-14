@@ -85,7 +85,8 @@
                 // 熔岩核沉缓(中), 星尘飘(慢approach=轻盈悬浮感)
                 float apR = (hvPhys==6u) ? 3.0 : (hvPhys==7u) ? 2.0
                           : (hvPhys==8u) ? 1.1 : 3.4;
-                vel.y = lerp(vel.y, -fallTargetPx*1.75, clamp(apR*dt, 0.0, 1.0));
+                float vyT8 = (hvPhys >= 6u) ? -fallTargetPx * 1.75 : -fallTargetPx;
+                vel.y = lerp(vel.y, vyT8, clamp(apR*dt, 0.0, 1.0));
             } else {
                 vel.y = lerp(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
                 vel.xz *= max(0.0, 1.0 - 2.5*dt);
@@ -111,10 +112,8 @@
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
-            // 终端坠速=sqrt(g×m/drag)×14.4: mass0.1→450px/s;
-            // drag=0.03/m随质量反比→重=阻力小=快, 物理自洽。
-            // termV单源化=-fallTargetPx
-            //   (=speedBase×0.28×vfxEFall, 与cs_emit初速同表同值) — 出生即匀速;
+            // 终端坠速: termV单源化=-fallTargetPx
+            //   (=speedBase×famK0.07×vfxEFall, 与cs_emit初速同表同值) — 出生即匀速;
             //   质量滑条不关联坠速(改管风感/摆动惯量), 速度滑条全权管坠速
             float termV = -fallTargetPx;
             float driftX = windForce.x / 1.5;                      // 风漂稳态速度
