@@ -701,12 +701,6 @@ void syncWeatherParticles(float dt) {
     const float windXN = sinf(windRad) * windStr;             // [-1..1]+
     const float driftW = fabsf(windXN) * sw * 1.5f;           // 漂移行程(图宽比)
     const float bandMul = 1.0f + driftW / (sw > 1.0f ? sw : 1.0f);
-    // 雪/雹逆推出生门控 (与cs_emit precipRT同条件: 海洋+水mask):
-    // 该路径出生域=水矩形固定全宽, 不随风外扩 — bandMul密度补偿只对
-    // 顶部带出生有效, 误用时高风rate/max爆炸(1000m/s横风bandMul=76)
-    // 且爆炸淹没风向效果
-    const bool precipRTcpu = p.oceanEnabled && ps->waterMaskActive();
-    const float rtMul = precipRTcpu ? 1.0f : bandMul;
 
     static int s_precipId = -1;
     static int s_precipKind = -1;
@@ -794,20 +788,20 @@ void syncWeatherParticles(float dt) {
         case 3:  // 雪 (flake变体0; #9656五轮: 大小域2~10随强度, 湍流0.3~0.6)
             // #10150风主令: 密度×3 (强度1过稀)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (24.0f + 336.0f * I) * rtMul;   // 带外扩密度补偿仅顶部带出生
+            rate = (24.0f + 336.0f * I) * bandMul;   // 带外扩×带宽维持屏内密度
             // #10150: 雪寿命按几何推导: 出生(≈1.5×水矩形半高)→图底全程, flake
             // 终端坠速=speedBase×famK0.07(=112px/s, 与cs_emit/b2坠速表同源双写),
             // ×0.85覆盖速度方差最慢档
             snowLife = (sh * 1.225f) / (particles::getDefaultParams(
                 particles::ParticleType::SnowHail).speedBase * 0.07f * 0.85f) + 1.0f;
-            maxp = (int)(3000.0f * rtMul + 0.5f);
+            maxp = (int)(3000.0f * bandMul + 0.5f);
             tex = 0; size = 2.0f + 8.0f * I;
             break;
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
             // #10150风主令: 密度×3 (强度1过稀)
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (24.0f + 336.0f * I) * rtMul;
-            maxp = (int)(1800.0f * rtMul + 0.5f);
+            rate = (24.0f + 336.0f * I) * bandMul;
+            maxp = (int)(1800.0f * bandMul + 0.5f);
             tex = 4; size = 3.0f + 9.0f * I;
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
@@ -861,12 +855,10 @@ void syncWeatherParticles(float dt) {
                 c.speedOverride = 500.0f;
                 c.lifeOverride = 5.0f;
             }
-            // #9656五轮→#10150复查: 云风对降水的可见性 — wf 0.35时雪漂移仅
-            // 19°斜角(被湍流摆动掩盖)=风主观感无效。恢复风感档位: 雪/雨0.8
-            // (#9656四轮验收观感: 99m/s/dir90雪67°斜落暴风雪/雨丝倾角~10°),
-            // 雹0.6(重雹直落层次); 逆推出生落点随风平移, 超水域部分落陆
-            // 消失, 不再横扫堆积(寿命=几何推导, 非顶部带时代10s硬编码)
-            c.windFactorOverride = (p.precipKind == 4) ? 0.6f : 0.8f;
+            // #9656五轮: 天气降水温和风耦合 — 方向与云风线性同源(风向不变),
+            // 幅度0.35 (type默认0.8在cloudWind≥14时横扫出屏); 极端风40m/s仍
+            // 达原0.66水平=暴风雪观感保留。
+            c.windFactorOverride = 0.35f;
             applyWind(c, false);
             if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
                 // 七轮: 旧槽归属我方(type8/rain同族) → 就地改写+定向清场
@@ -893,7 +885,6 @@ void syncWeatherParticles(float dt) {
             c.maxParticles = maxp;
             c.vfxA = vfxA;
             c.colorAlpha = alpha;
-            c.windFactorOverride = (p.precipKind == 4) ? 0.6f : 0.8f;
             // #9985: 雨丝粗细/水花实时联动 (仅雨)
             if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;

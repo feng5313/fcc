@@ -24,8 +24,9 @@
     if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
         float gAbs = max(abs(gravity), 1.0);
         dragK = gAbs / max(fallTargetPx * fallTargetPx, 100.0);
-        // #10150: 雹风感由CPU windFactorOverride(0.6)直接承载 —
-        // 原二次×0.60压制后稳态仅~19px/s@99m/s(600px/s坠速1.8°)不可感
+        // 压横向飘移, 冰雹要砸下来不是飘 (0.60: 风感度保底0.30后
+        // 有效0.18, 面板风横向力可感但仍显著弱于flake, 保留"冰雹直落"物理层次)
+        if(type==8u){ windFactor *= 0.60; }
     }
     // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
     if(type!=16u && type!=5u && type!=6u)
@@ -78,19 +79,16 @@
         // 雪雹家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向);
         // 雪flake(hv0-3)不走对齐 — 飘落专属块(下方)负责摇摆+慢速终端
         if((type==7u || boltMeshFamP) && fallTargetPx > 1.0 && !boltStatic){
-            // 风向Y分量(顺风朝深处/朝镜头)调制坠速目标 — 顺风加速下落/
-            // 逆风减缓, 与X分量(横向漂移)合成全角度风向响应
-            float vyW = windForce.y * 0.45;   // Y向风感(风漂稳态折算)
+            float vyT = -fallTargetPx;   // 无per-particle随机域(坠速恒一)
             if(type==8u){
                 // 姿态/坠感分化: 收敛速率分级 — 陨铁/焰星硬弹道(快收敛),
                 // 熔岩核沉缓(中), 星尘飘(慢approach=轻盈悬浮感)
                 float apR = (hvPhys==6u) ? 3.0 : (hvPhys==7u) ? 2.0
                           : (hvPhys==8u) ? 1.1 : 3.4;
-                float vyT8 = (hvPhys >= 6u) ? -fallTargetPx * 1.75
-                                              : -fallTargetPx + vyW;
+                float vyT8 = (hvPhys >= 6u) ? -fallTargetPx * 1.75 : -fallTargetPx;
                 vel.y = lerp(vel.y, vyT8, clamp(apR*dt, 0.0, 1.0));
             } else {
-                vel.y = lerp(vel.y, -fallTargetPx + vyW, clamp(6.0*dt, 0.0, 1.0));
+                vel.y = lerp(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
                 vel.xz *= max(0.0, 1.0 - 2.5*dt);
             }
         }
@@ -117,8 +115,7 @@
             // 终端坠速: termV单源化=-fallTargetPx
             //   (=speedBase×famK0.07×vfxEFall, 与cs_emit初速同表同值) — 出生即匀速;
             //   质量滑条不关联坠速(改管风感/摆动惯量), 速度滑条全权管坠速
-            // 风向Y分量调制: 顺风(朝深处)加速飘落/逆风(朝镜头)减缓或托举
-            float termV = -fallTargetPx + windForce.y * 0.45;
+            float termV = -fallTargetPx;
             float driftX = windForce.x / 1.5;                      // 风漂稳态速度
             float driftZ = windForce.z / 1.5;
             vel.x += (swX + driftX - vel.x) * min(3.5*dt, 1.0);    // 一阶趋近摆动+风漂目标
