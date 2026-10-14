@@ -5666,8 +5666,10 @@ int main(int argc, char **argv) {
           float hailRate = 0.0f;
           float rainVfxCSum = 0.0f;  // 累加 Rain 的 vfxC(水花大小) 用于力度系数
           int rainN = 0, hailN = 0;
-          if (rippleDriveOn && weatherMaskOn && !soundRippleSuppress &&
-              particles::g_particleSystem) {
+          // #10268: 发射器扫描不再被mask/声浪抑制门死 — 水花冠独立于
+          // 波纹高度场(声浪抑制只让波纹避让, 冠花照常; 无mask场景冠花
+          // 走底部带回落 = 旧"雨有花雹无花"根因之一)
+          if (rippleDriveOn && particles::g_particleSystem) {
             for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
               const auto& e = particles::g_particleSystem->getEmitter(i);
               if (e.emitRate <= 0.0f) continue;
@@ -5707,6 +5709,23 @@ int main(int argc, char **argv) {
             // #10268风主令: 雨/雹·所有水面随机水花冠 — 与波纹落点同位, 经
             // lua_spawn通道出生type14独立水花(程序化冠, 钉发射高度, 不占
             // 发射器配额); 冠径(1080基准px)由调用方按降水强度给出。
+            // 自选落点UV(不动高度场只出冠花): 有mask=mask内采样;
+            // 无mask=底部带(v0.88~0.985, 对齐雨FS假水花落域)
+            auto pickCrownUVs = [&](float* cu, float* cv, int want) {
+              const bool slotOn = fxcurvemask::active(weatherSlot);
+              int got = 0;
+              for (int t = 0; t < want * 32 && got < want; t++) {
+                float u = (float)(rand() % 10000) / 9999.0f;
+                float v = (float)(rand() % 10000) / 9999.0f;
+                if (slotOn) {
+                  if (!fxcurvemask::containsUV(weatherSlot, u, v)) continue;
+                } else {
+                  v = 0.88f + v * 0.105f;   // 底部带回落
+                }
+                cu[got] = u; cv[got] = v; got++;
+              }
+              return got;
+            };
             auto spawnWaterCrowns = [&](const float* cu, const float* cv,
                                         int queued, float crownBase,
                                         float lifeLo, float lifeHi) {
@@ -5749,8 +5768,15 @@ int main(int argc, char **argv) {
               if (n > 0) {
                 s_rainDropAccum -= (double)n;
                 float cu[3] = {}, cv[3] = {};
-                int queued = dx11ripples::injectRandomDropsUV(
-                    n, rad, str, weatherSlot, true, cu, cv, 3);
+                int queued = 0;
+                if (weatherMaskOn && !soundRippleSuppress) {
+                  // 波纹高度场注入(冠花与落点同位)
+                  queued = dx11ripples::injectRandomDropsUV(
+                      n, rad, str, weatherSlot, true, cu, cv, 3);
+                } else {
+                  // 声浪抑制(波纹避让)或无mask: 只出冠花
+                  queued = pickCrownUVs(cu, cv, n);
+                }
                 // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
                 const float sizeN =
                     std::clamp(rainSplashCoef / 1.5f, 0.0f, 1.0f);
@@ -5773,16 +5799,24 @@ int main(int argc, char **argv) {
               if (n > 3) n = 3; // 每帧≤3 (环径小, 干涉风险低)
               if (n > 0) {
                 s_hailDropAccum -= (double)n;
-                // 海洋模式水面由GPU每雹落水冠负责(c2_life_ground), 此处
-                // 仅非海洋水面mask生成CPU冠, 避免双重冠花。
+                float cu[3] = {}, cv[3] = {};
+                int queued = 0;
+                if (weatherMaskOn && !soundRippleSuppress) {
+                  // 波纹高度场注入(海洋模式40%跳稀后只返真实落点)
+                  queued = dx11ripples::injectRandomDropsUV(
+                      n, rad, str, weatherSlot, true, cu, cv, 3);
+                } else {
+                  // 声浪抑制(波纹避让)或无mask: 只出冠花
+                  queued = pickCrownUVs(cu, cv, n);
+                }
+                // 海洋模式水面由GPU每雹落水冠负责(c2_life_ground),
+                // 仅非海洋水面生成CPU冠, 避免双重冠花。
+                // #10268风主令: 雹冠=雨冠×3 (雨22+34·sizeN → 雹66+102·I)
                 const bool oceanWater = weather::params().oceanEnabled &&
                     fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                float cu[3] = {}, cv[3] = {};
-                int queued = dx11ripples::injectRandomDropsUV(
-                    n, rad, str, weatherSlot, true, cu, cv, 3);
                 if (!oceanWater)
                   spawnWaterCrowns(cu, cv, queued,
-                                   34.0f + 62.0f * std::clamp(
+                                   66.0f + 102.0f * std::clamp(
                                        weather::params().precipIntensity,
                                        0.05f, 1.0f),
                                    0.38f, 0.62f);

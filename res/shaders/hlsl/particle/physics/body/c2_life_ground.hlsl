@@ -330,14 +330,15 @@
                 // 冰雹: 落水消失 + 水花子粒子(锥形上抛) + 波纹 (风主令)
                 // #10150: 水花要可见 — 旧spawn 14-24px×VS sizeMul0.345=5-8px
                 // 肉眼只见白点; 对齐雨配套水花的~70px量级(60-96→21-33px冠)
-                // #10268风主令: 冠尺寸∝降水强度 — 父雹size∝I(0.93~3.6),
-                // 基准cbH=20+21·size(I=1→96与旧观感一致, 弱雹→~40)
+                // #10268风主令: 冠尺寸∝降水强度且=雨冠×3 — 父雹size∝I
+                // (0.93~3.6), cbH=32+38·size ≈ 66+102·I (雨CPU冠22+34·I的3倍;
+                // I=1→168, 弱雹→~67)
                 pos.y = (floorYW + pos.z*vSe) / vCeC;   // 屏幕水线逆Rx落地
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
                 waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
                            max(14.0, 16.0 + size * 0.6) * screenScale, 0.16);
-                float cbH = 20.0 + 21.0 * size;
+                float cbH = 32.0 + 38.0 * size;
                 [loop] for(int m = 0; m < 3; m++){
                     uint ciH;
                     if(!fwAllocChild(ciH)) break;
