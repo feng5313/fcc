@@ -249,8 +249,12 @@ FftSum fftWavesG(float2 xz, float dist,
     float kW = camH / 4.5;
     float flat = lerp(0.015, 1.0, exp(-dist * 0.0175 / kW));
     float hGain = (hGainBase > 0.0) ? waveHeight / hGainBase : 1.0;
+    // #2201 choppy 分段映射 (与 vs_ocean_grid.hlsl cg 同式同步): 修旧
+    // saturate 上半程 [1,2] 死区; ≤1 与旧值逐字节一致 (默认观感不变)
     float cGain = (cGainBase > 0.0)
-        ? lerp(0.4, 2.4, saturate(choppy)) * 0.669 : 1.0;
+        ? ((choppy < 1.0) ? lerp(0.4, 2.4, max(choppy, 0.0))
+                          : lerp(2.4, 3.2, min(choppy, 2.0) - 1.0)) * 0.669
+        : 1.0;
     s.grad *= flat * slopeGain * hGain * cGain;
     return s;
 }
@@ -562,8 +566,12 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         float hCrest = max(wsH, 0.0) * 2.0;
         brkEx = saturate(hCrest / max(0.78 * depth, 0.05) - 1.0);
     }
+    // #2201 白帽边缘破碎: Jacobian 场经 smoothstep 后边缘过分光滑 (屏幕
+    // 上呈光滑椭圆 blob = "贴片感"); fbm ±11% 扰动 mask 输入 → 白帽边缘
+    // 破碎化且随波漂移, 呈浮沫形态而非独立面片
+    float foamEdgeN = skFbm2(xzW * 2.6 - windXZ * time * 0.04, 2, 2.4, 0.55) - 0.5;
     float crest = (r18.x > 0.5)
-        ? smoothstep(0.0, 1.0, fftFoam * 0.75 + brkEx * 1.3)
+        ? smoothstep(0.0, 1.0, fftFoam * 0.75 + brkEx * 1.3 + foamEdgeN * 0.22)
           * exp(-t * 0.0075 / kW0)
           * foamGrain * foamK * lerp(0.5, 1.6, shallow)
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85 * foamK

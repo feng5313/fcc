@@ -16,6 +16,7 @@ struct PS_IN {
     noperspective float2 iuv : TEXCOORD0;    // 图片UV (投影链终点)
     noperspective float2 scrUV : TEXCOORD1;  // 屏幕UV (scene/hist采样)
     noperspective float3 wp : TEXCOORD2;     // 位移后世界点
+    noperspective float2 xz0 : TEXCOORD3;    // #2201 未位移平面域坐标
 };
 
 float4 main(PS_IN i) : SV_Target {
@@ -50,11 +51,17 @@ float4 main(PS_IN i) : SV_Target {
         return float4(0.10, 1.00, 0.90, 0.42 * fade);
     }
 
-    // 物理坐标 (网格世界点, 基准=虚拟眼正下方 camXZ); 采样域=物理直出
+    // 物理坐标 (网格世界点, 基准=虚拟眼正下方 camXZ)
+    // #2201 波场采样域: FFT 法线/泡沫/Jacobian 场定义在未位移 Euler 平面
+    // 网格上 — 旧版用位移后 wp.xz 采样 = 错位 D (chop 后 1~3m) >> 白帽
+    // 窄带宽 → 泡沫脱离浪尖漂成独立贴片, 法线/SSS 同错位。波场改用 VS
+    // 原生平面域 xz0 (顶点处精确=VS 位移采样坐标, 仿射插值精确, H=0 时
+    // 与 wp.xz 恒等); t/rd/云影/岸坡仍用位移后真实点。
     float2 xz = i.wp.xz - camXZ;
+    float2 xzF = i.xz0;
     float3 rd = normalize(i.wp - float3(0.0, camH, 0.0));   // 视线 (自虚拟眼)
     float t = length(i.wp - float3(0.0, camH, 0.0));
 
     // 网格入口物理直出: Core gridMode=1 → slopeGain=1 / hGain=cGain=禁用
-    return OceanBSDFCore(iuv, i.scrUV, i.pos.xy, xz, xz, t, rd, m, 1.0, 1);
+    return OceanBSDFCore(iuv, i.scrUV, i.pos.xy, xzF, xz, t, rd, m, 1.0, 1);
 }

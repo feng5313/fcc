@@ -22,6 +22,11 @@ struct VS_OUT {
     noperspective float2 iuv : TEXCOORD0;   // 图片UV (投影链终点, PS mask/折射用)
     noperspective float2 scrUV : TEXCOORD1; // 屏幕UV (scene/hist 采样用)
     noperspective float3 wp : TEXCOORD2;    // 位移后世界点 (t/rd 用)
+    noperspective float2 xz0 : TEXCOORD3;   // #2201 未位移平面域坐标 (FFT
+                                            // 法线/泡沫场采样 — 场定义在
+                                            // Euler 平面网格上; 仿射插值精确
+                                            // = 顶点 xz 线性, H=0 时与
+                                            // wp.xz 恒等)
 };
 
 VS_OUT main(VS_IN i) {
@@ -38,12 +43,19 @@ VS_OUT main(VS_IN i) {
     }
     // 位移软钳 (水密: 同 xz 同钳) — 极端波高 (滑条 16m → 位移 ±13m) 对
     // clipmap cell 过采样 → 几何自交/深度撕裂; soft-limit 保平滑波峰
-    // #10150 波峰陡度 (choppy): 水平 chop 位移增益 (与全屏入口 cGain 同式
-    // lerp(0.4,2.4,sat)×0.669) — 网格版几何位移直出曾不受 choppy 调节
-    // (调节无效根因), 确定性增益=同 xz 同结果水密保持
-    disp.xz *= lerp(0.4, 2.4, saturate(choppy)) * 0.669;
+    // #10150 波峰陡度 (choppy): 水平 chop 位移增益 — #2201 修两处失效:
+    //   ① saturate 死区: ≤1 分段与旧版同值 (逐字节, 默认观感不变),
+    //      >1 增益 2.4→3.2 (旧版 [1,2] 全钳成 1 = 上半程零效果)
+    //   ② 软钳吸收: 实测波高域 (H≥1m) dm 触钳, 固定钳限把增益吃掉
+    //      (风主实测调节无感) — dmax 仅在 cg>2.4 (上半程) 同比放大;
+    //      ≤默认档钳限原样。物理: chop 拉尖波峰=xz占比升/y占比降,
+    //      y 分量≤旧默认 (浪高有界不暴涨), 默认档逐字节一致。
+    float cg = (choppy < 1.0) ? lerp(0.4, 2.4, max(choppy, 0.0))
+                              : lerp(2.4, 3.2, min(choppy, 2.0) - 1.0);
+    disp.xz *= cg * 0.669;
     float dm = length(disp);
     float dmax = max(2.0, waveHeight * 0.3);
+    if (cg > 2.4) dmax *= cg / 2.4;
     if (dm > dmax) disp *= dmax * (1.0 - exp(-dm / dmax)) / dm;
     // ── #10150 岸坡物理: 距离场驱动 (CPU EDT 连续场, 根治多层硬边界) ──
     //   水深 d = max(shoreM,0)·slope; 浅水幅度 k = d/(d+d0), d0=H/1.56
@@ -72,6 +84,7 @@ VS_OUT main(VS_IN i) {
         o.iuv = float2(2.0, 2.0);
         o.scrUV = float2(2.0, 2.0);
         o.wp = P;
+        o.xz0 = xz;
         return o;
     }
 
@@ -88,6 +101,7 @@ VS_OUT main(VS_IN i) {
         o.iuv = float2(0.5, 0.5);
         o.scrUV = su;
         o.wp = P;
+        o.xz0 = xz;
         return o;
     }
     if (r21.y > 0.5) {
@@ -95,6 +109,7 @@ VS_OUT main(VS_IN i) {
         o.iuv = float2(0.5, 0.5);
         o.scrUV = float2(0.5, 0.5);
         o.wp = P;
+        o.xz0 = xz;
         return o;
     }
 
@@ -103,6 +118,7 @@ VS_OUT main(VS_IN i) {
     o.iuv = iuv;
     o.scrUV = imageUVToScreenUV(iuv);
     o.wp = P;
+    o.xz0 = xz;
     // iuv → 屏幕像素 → NDC (y 翻转: 图片V向下, D3D NDC y向上)
     float2 spPx = o.scrUV * screenSize;
     o.pos = float4(spPx.x / max(screenSize.x, 1.0) * 2.0 - 1.0,
