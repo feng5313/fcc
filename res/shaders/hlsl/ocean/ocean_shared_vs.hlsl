@@ -45,6 +45,7 @@ cbuffer CB : register(b0) {
 #define camH         r2.z
 #define choppy       r4.x   // #10150 波峰陡度 (网格侧水平位移增益消费)
 #define waveHeight   r3.z
+#define waveLength   r3.w   // #2201v5 水平软钳上限 (半波长防自交撕裂)
 #define shoreSlope   r7.w   // #10150 岸边坡度 tan (vs岸坡截断用)
 #define screenSize   r12.xy
 #define camXZ        r22.xy

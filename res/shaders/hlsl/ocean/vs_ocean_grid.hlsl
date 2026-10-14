@@ -43,20 +43,24 @@ VS_OUT main(VS_IN i) {
     }
     // 位移软钳 (水密: 同 xz 同钳) — 极端波高 (滑条 16m → 位移 ±13m) 对
     // clipmap cell 过采样 → 几何自交/深度撕裂; soft-limit 保平滑波峰
-    // #10150 波峰陡度 (choppy): 水平 chop 位移增益 — #2201 修两处失效:
-    //   ① saturate 死区: ≤1 分段与旧版同值 (逐字节, 默认观感不变),
-    //      >1 增益 2.4→3.2 (旧版 [1,2] 全钳成 1 = 上半程零效果)
-    //   ② 软钳吸收: 实测波高域 (H≥1m) dm 触钳, 固定钳限把增益吃掉
-    //      (风主实测调节无感) — dmax 仅在 cg>2.4 (上半程) 同比放大;
-    //      ≤默认档钳限原样。物理: chop 拉尖波峰=xz占比升/y占比降,
-    //      y 分量≤旧默认 (浪高有界不暴涨), 默认档逐字节一致。
-    float cg = (choppy < 1.0) ? lerp(0.4, 2.4, max(choppy, 0.0))
-                              : lerp(2.4, 3.2, min(choppy, 2.0) - 1.0);
-    disp.xz *= cg * 0.669;
-    float dm = length(disp);
+    // #2201v5 波峰陡度根修 — y 波高与陡度彻底解耦:
+    // 旧版软钳因子 f 作用于含 xz 增益的 3D 模长 → y 钳后波高随 choppy
+    // 漂移 (增益放大 dm=波高被压 / dmax 随增益放大=波高暴涨, v1/v4 两次
+    // 翻车同因), 且 saturate 把 [1,2] 上半程钳死 + 高波高域增益被钳吸收
+    // = 调节无感。v5: f 统一按默认档增益 (2.4×0.669=1.606) 的 dm 计算 →
+    // y 输出与旧版 choppy=1 逐字节一致且与滑条无关 (浪高唯一由波高滑条
+    // 决定, 历史标定不变); xz = 谱位移 × 陡度增益 g × f (默认档 g=旧版
+    // 同值); 独立水平软钳 (半波长级) 只防极端自交撕裂, 与波高标定无关。
+    float dm = length(float2(length(disp.xz) * 1.606, disp.y));
     float dmax = max(2.0, waveHeight * 0.3);
-    if (cg > 2.4) dmax *= cg / 2.4;
-    if (dm > dmax) disp *= dmax * (1.0 - exp(-dm / dmax)) / dm;
+    float f = (dm > dmax) ? dmax * (1.0 - exp(-dm / dmax)) / dm : 1.0;
+    disp.y *= f;
+    float g = ((choppy < 1.0) ? lerp(0.4, 2.4, max(choppy, 0.0))
+                              : lerp(2.4, 3.2, min(choppy, 2.0) - 1.0)) * 0.669;
+    disp.xz *= g * f;
+    float um = length(disp.xz);
+    float umax = max(2.0, waveLength * 0.48);
+    if (um > umax) disp.xz *= umax * (1.0 - exp(-um / umax)) / um;
     // ── #10150 岸坡物理: 距离场驱动 (CPU EDT 连续场, 根治多层硬边界) ──
     //   水深 d = max(shoreM,0)·slope; 浅水幅度 k = d/(d+d0), d0=H/1.56
     //   (Miche 0.78d=H/2 锚点); 坡面截断: 浪头 ≤ H−slope·D (岸沿高=波高,
