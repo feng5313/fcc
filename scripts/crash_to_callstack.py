@@ -300,28 +300,45 @@ def resolve_report(report: CrashReport, sym: Symbolizer,
     # 已加载 map 概览 + 指纹校验。报告 map_hash 语义 = 崩溃实例 exe 旁
     # map.hash（fcc.map 指纹，构建期 gen_map_hash.cmake 生成）→ 只与
     # fcc.map 比对；其余 map 仅展示指纹供人工核对。
-    # 指纹不符 → fcc 帧拒绝符号化（与 app 内 symbolizeText 行为一致，
-    # 宁缺毋错）；--force 可强行符号化（诊断用）。
+    # 指纹不符（开发目录并行构建高频重链）→ 优先取构建期归档的崩溃构建
+    # 专属 map（crash/maps/<hash>.map，gen_map_hash.cmake 每次重链自动
+    # 留存，#2198）精确符号化；无归档才拒绝（宁缺毋错）；--force 可强行
+    # 符号化（诊断用）。
     hash_ok = True
     for stem in ('fcc', 'fcc_cli'):
         m = sym.maps.get(stem)
         if not isinstance(m, MapFile):
             continue
         rh = h.get('map_hash', '')
-        if stem == 'fcc' and rh and m.hash16 == rh:
+        if stem != 'fcc' or not rh:
+            if stem == 'fcc':
+                verdict = ('report has no map_hash (crash exe had no map.hash; '
+                           'map timestamp %08x)' % (m.timestamp or 0))
+            else:
+                verdict = 'hash %s (info only)' % m.hash16
+        elif m.hash16 == rh:
             verdict = 'map hash MATCHES report (%s)' % rh
-        elif stem == 'fcc' and rh:
-            hash_ok = False
-            verdict = ('WARNING: map hash %s != report map_hash %s - '
-                       'DIFFERENT build, fcc frames NOT symbolized '
-                       '(%sforce to override)'
-                       % (m.hash16, rh,
-                          '--' if sym.force else 'use --'))
-        elif stem == 'fcc':
-            verdict = ('report has no map_hash (crash exe had no map.hash; '
-                       'map timestamp %08x)' % (m.timestamp or 0))
         else:
-            verdict = 'hash %s (info only)' % m.hash16
+            arch = sym.map_dir / 'crash' / 'maps' / ('%s.map' % rh)
+            am = None
+            if arch.is_file():
+                try:
+                    am = MapFile(arch, sym.raw)
+                except (OSError, ValueError) as e:
+                    sym.notes.append('archived map load failed: %s (%s)'
+                                     % (arch.name, e))
+            if am is not None and am.hash16 == rh:
+                sym.maps['fcc'] = am   # 崩溃构建专属 map 精确符号化
+                verdict = ('map hash %s != report %s - DIFFERENT build, '
+                           'using ARCHIVED map of crashed build: %s'
+                           % (m.hash16, rh, arch))
+            else:
+                hash_ok = False
+                verdict = ('WARNING: map hash %s != report map_hash %s - '
+                           'DIFFERENT build and no archived map, fcc frames '
+                           'NOT symbolized (%sforce to override)'
+                           % (m.hash16, rh,
+                              '--' if sym.force else 'use --'))
         print('  map: %s [%d syms]  %s' % (m.path, len(m.names), verdict))
     if not hash_ok and sym.force:
         hash_ok = True   # --force：明知不符仍要求符号化

@@ -68,6 +68,7 @@ const char* kStarUrl = "https://api.github.com/user/starred/feng5313/fcc";
 const char* kRepoPage = "https://github.com/feng5313/fcc";
 const uint32_t kHttpTimeoutMs = 20000;
 const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
+const int kKeepMaps = 5;                  // 归档 map 保留最近 N 份（风主定量）
 const int kStarFirstDelaySec = 5 * 60;    // 启动后 5 分钟首检（docs §4.6）
 const int kStarFirstDelaySecMock = 5;     // mock：5 秒（便于观测）
 const int kStarPeriodSec = 24 * 3600;     // 每 24h
@@ -1240,11 +1241,45 @@ void clearPendingMarker() {
     DeleteFileW((crashDirW() + L"\\pending.flag").c_str());
 }
 
+// 归档 map 清理（独立于报告裁剪：无 .txt 也要执行）。构建期归档
+// crash\maps\<hash>.map（gen_map_hash.cmake 每次重链自动留存），按
+// mtime 保留最新 kKeepMaps(5) 份 — 名字=指纹不可字典序，用
+// ftLastWriteTime；startup 中符号化先于本函数，pending 报告的 map
+// 必然还在
+static void pruneArchivedMaps(const std::wstring& dir) {
+    std::wstring mdir = dir + L"\\maps";
+    WIN32_FIND_DATAW md;
+    HANDLE hm = FindFirstFileW((mdir + L"\\*.map").c_str(), &md);
+    if (hm == INVALID_HANDLE_VALUE) return;
+    struct MapEnt {
+        std::wstring name;
+        FILETIME ft;
+    };
+    std::vector<MapEnt> ents;
+    do {
+        if (!(md.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            ents.push_back({md.cFileName, md.ftLastWriteTime});
+    } while (FindNextFileW(hm, &md));
+    FindClose(hm);
+    if (ents.size() <= (size_t)kKeepMaps) return;
+    auto ftLess = [](const FILETIME& a, const FILETIME& b) {
+        if (a.dwHighDateTime != b.dwHighDateTime)
+            return a.dwHighDateTime < b.dwHighDateTime;
+        return a.dwLowDateTime < b.dwLowDateTime;
+    };
+    std::sort(ents.begin(), ents.end(),
+              [&](const MapEnt& a, const MapEnt& b) { return ftLess(a.ft, b.ft); });
+    size_t del = ents.size() - (size_t)kKeepMaps;
+    for (size_t i = 0; i < del; i++)
+        DeleteFileW((mdir + L"\\" + ents[i].name).c_str());
+}
+
 // 保留最近 kKeepReports 份 .txt（文件名字典序=时间序）；wd_ 卡死报告与
 // 崩溃报告分家族各保留（互不挤占）
 void pruneOldReports() {
     const std::wstring& dir = crashDirW();
     if (dir.empty()) return;
+    pruneArchivedMaps(dir);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\*.txt").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -1610,7 +1645,7 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         (!g_exeBaseName.empty() ? g_exeBaseName : std::string("fcc.exe"));
     std::vector<MapSym> syms;
     bool haveSyms = false;
-    std::string note;   // 未符号化原因（附注行，随预览/提交体可见）
+    std::string note;   // 来源/未符号化说明行（随预览/提交体可见）
     {
         std::string mapText;
         if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
@@ -1618,21 +1653,49 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         else if (mapText.size() >= 32u * 1024 * 1024)
             note = "note: fcc.map too large - callstack shown as raw module+rva\n";
         else {
-            bool hashOk = true;
+            // 指纹匹配当前 fcc.map → 直接用；不符（开发目录并行构建高频
+            // 重链，崩溃到下次启动间常隔一次重链）→ 取构建期归档的崩溃
+            // 构建专属 map（gen_map_hash.cmake 落 crash\maps\<hash>.map，
+            // 内容指纹复核）精确符号化；归档缺失才宁缺毋错（#1923）
+            bool useCurrent = true;
             if (!expectMapHash.empty()) {
                 uint8_t d[32];
                 sha256(mapText.data(), mapText.size(), d);
                 char hex[17];
                 hex16Of(d, hex);
-                hashOk = expectMapHash == hex;
-                if (!hashOk) {
-                    LOGW("[crash] fcc.map 指纹与报告不符(%s != %.16s)，"
-                         "跳过符号化\n", hex, expectMapHash.c_str());
-                    note = "note: fcc.map fingerprint != report map_hash "
-                           "(exe rebuilt after crash?) - callstack NOT symbolized\n";
+                if (expectMapHash != hex) {
+                    useCurrent = false;
+                    std::wstring archW = crashDirW() + L"\\maps\\";
+                    bool nameOk = !crashDirW().empty();
+                    for (char c : expectMapHash) {
+                        if ((unsigned char)c >= 128) { nameOk = false; break; }
+                        archW += (wchar_t)(unsigned char)c;
+                    }
+                    std::string archText;
+                    if (nameOk &&
+                        readFileAllW(archW + L".map", archText,
+                                     32u * 1024 * 1024)) {
+                        sha256(archText.data(), archText.size(), d);
+                        char ahex[17];
+                        hex16Of(d, ahex);
+                        if (expectMapHash == ahex) {
+                            mapText.swap(archText);
+                            useCurrent = true;
+                            note = "note: exe rebuilt after crash - symbolized "
+                                   "from archived build map\n";
+                            LOGI("[crash] 指纹不符，使用归档 map 精确符号化\n");
+                        }
+                    }
+                    if (!useCurrent) {
+                        LOGW("[crash] fcc.map 指纹与报告不符且无归档 map，"
+                             "跳过符号化\n");
+                        note = "note: fcc.map fingerprint != report map_hash "
+                               "(exe rebuilt after crash?) - callstack NOT "
+                               "symbolized\n";
+                    }
                 }
             }
-            if (hashOk) {
+            if (useCurrent) {
                 haveSyms = parseMapSymbols(mapText, syms);
                 if (!haveSyms)
                     note = "note: fcc.map parse failed - callstack shown as raw module+rva\n";

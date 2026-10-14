@@ -206,6 +206,24 @@ static const char *kMapFixture =
     "\n"
     " 0001:00000300       ?staticHelper@@YAXXZ       0000000140001300 f   renderer.obj\n";
 
+// 归档 map fixture（#2198）：与 kMapFixture 关键 RVA 同布局但符号名不同
+// （0xb1b0 处 archivedPoint vs crashPoint）→ 归档命中用例借此证明符号化
+// 来源是 crash\maps\<hash>.map 归档而非当前 fcc.map
+static const char *kMapFixture2 =
+    " fcc.exe\n"
+    "\n"
+    " Timestamp is 66e4a1b9 (Sat Sep 14 01:00:07 2026)\n"
+    "\n"
+    " Preferred load address is 0000000140000000\n"
+    "\n"
+    " Section 1: (virtual address 00001000 - 000a1000)\n"
+    " .text\n"
+    "\n"
+    " Address         Publics by Value           Rva+Base            Lib:Object\n"
+    "\n"
+    " 0001:00000100       _main                       0000000140001100 f   main.obj\n"
+    " 0001:0000a1b0      ?archivedPoint@@YAXXZ      000000014000b1b0 f   test.obj\n";
+
 // =====================================================================================
 // T1 MAP 符号化
 // =====================================================================================
@@ -633,6 +651,26 @@ static void testPruneOldReports() {
     // 崩溃报告最旧 4 份被裁、wd_ 最旧一份仍在
     CHECK(!std::filesystem::exists(g_crashDir / "20260201_000000_C0000005.txt"));
     CHECK(std::filesystem::exists(g_crashDir / "wd_20260201_000000.txt"));
+
+    // --- 归档 map 保留（#2198 构建期归档，运行期按 mtime 留最新 5 份；
+    //     名字=指纹不可字典序，靠 ftLastWriteTime 排序；风主定量 5 份）---
+    banner("retention: archived maps keep newest 5 by mtime");
+    setupCommon();
+    std::filesystem::create_directories(g_crashDir / "maps");
+    for (int i = 0; i < 12; i++) {
+        char name[64];
+        sprintf(name, "%016x.map", (unsigned)i);
+        writeFileStr(g_crashDir / "maps" / name, "x");
+        SleepEx(20, FALSE);   // 拉开 mtime
+    }
+    crashrep::startupCoreForTest();   // 无 pending.flag → 仅触发 prune
+    int mLeft = 0;
+    for (int i = 0; i < 12; i++) {
+        char name[64];
+        sprintf(name, "%016x.map", (unsigned)i);
+        if (std::filesystem::exists(g_crashDir / "maps" / name)) mLeft++;
+    }
+    CHECK_EQ_ULL(mLeft, 5);
 }
 
 // =====================================================================================
@@ -739,8 +777,7 @@ static void testSymbolizeEndToEnd() {
     crashrep::runSubmitForTest(false, nullptr);
     body = crashrep::lastBodyForTest();
     CHECK(body.find("fcc.exe+0009a1b0 -> crashPoint+0x8f000") != std::string::npos);
-    // 错误指纹（本地 map 与崩溃实例非同次链接）→ 宁缺毋错，跳过符号化
-    // （附 note 行说明原因）
+    // 错误指纹且无归档 map → 宁缺毋错，跳过符号化（附 note 行说明原因）
     seedWithMapHash("ffffffffffffffff", "20260914_030000_C0000094.txt");
     g_httpStatus = 201;
     g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/202\"}";
@@ -752,6 +789,40 @@ static void testSymbolizeEndToEnd() {
     CHECK(body.find("fcc.exe+0009a1b0") != std::string::npos);       // 帧行仍在
     CHECK(body.find("note: fcc.map fingerprint != report map_hash") !=
           std::string::npos);                                        // 原因可见
+
+    // --- 归档 map 命中（#2198）：构建期 gen_map_hash.cmake 按指纹归档
+    // crash\maps\<hash>.map。当前 fcc.map(kMapFixture) 与报告指纹
+    // (=kMapFixture2，并行事务已重链场景)不符，但归档存在 → 用崩溃构建
+    // 专属 map 精确符号化（符号名来自归档 fixture2 而非当前 fixture1）
+    {
+        setupCommon();
+        uint8_t d2[32];
+        crashrep::sha256(kMapFixture2, strlen(kMapFixture2), d2);
+        char hex2[17];
+        for (int i = 0; i < 8; i++)
+            snprintf(hex2 + i * 2, 3, "%02x", d2[i]);
+        std::string rep = kSampleReport;
+        rep.insert(rep.find("stack:\n"),
+                   std::string("map_hash: ") + hex2 + "\n");
+        writeFileStr(g_crashDir / "20260914_040000_C0000094.txt", rep);
+        writeFileStr(g_crashDir / "pending.flag",
+                     "20260914_040000_C0000094.txt\n");
+        writeFileStr(g_exeDir / "fcc.map", kMapFixture);   // 当前=重链后
+        std::filesystem::create_directories(g_crashDir / "maps");
+        writeFileStr(g_crashDir / "maps" / (std::string(hex2) + ".map"),
+                     kMapFixture2);                        // 归档=崩溃构建
+        g_httpStatus = 201;
+        g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/203\"}";
+        crashrep::startupCoreForTest();
+        CHECK(crashrep::pendingLoadedForTest());
+        crashrep::runSubmitForTest(false, nullptr);
+        body = crashrep::lastBodyForTest();
+        CHECK(body.find("fcc.exe+0009a1b0 -> archivedPoint+0x8f000") !=
+              std::string::npos);   // 符号来自归档 map
+        CHECK(body.find("crashPoint+0x8f000") == std::string::npos);
+        CHECK(body.find("note: exe rebuilt after crash - symbolized "
+                        "from archived build map") != std::string::npos);
+    }
 
     // --- 一键调用链 + 无 map 时 note 行 ---
     // 多函数调用链：帧分别命中 _main(0x1100区) / renderFrame(0x1200区) /
