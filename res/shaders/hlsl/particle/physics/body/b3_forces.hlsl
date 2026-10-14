@@ -132,7 +132,10 @@
     // flake湍流飘移与质量解耦 — 锚定坠速(飘移加速度≈坠速度级):
     // 通用公式(gravity×1.2×turb×massInv)在mass0.1下≈1300px/s²(经massInv封顶1.0),
     // 相对坠速56px/s仍偏大; 雪花摆飘加速度≈坠速×1.2×湍流 = 温和摇摆不夺下落
-    if(type==8u && hvPhys <= 3u) driftMag = fallTargetPx * 0.6 * turbUI * screenScale;  // 锚回坠速112基准
+    // 滑条路径fallTargetPx=1080基准值→×screenScale归本屏; #10251绝对通道
+    // (天气真实坠速)已是本屏px/s→不乘(否则高分辨率漂移平方放大超坠速乱舞)
+    if(type==8u && hvPhys <= 3u)
+        driftMag = fallTargetPx * 0.6 * turbUI * ((fallAbs > 0.5) ? 1.0 : screenScale);  // 锚回坠速112基准
     // 流星(sv8): 弹道直线 — 湍流漂移几乎归零 (仅余1%微扰保持火花活感)
     if(type==4u && svSp4==8u) driftMag *= 0.01;
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart

@@ -316,6 +316,9 @@ struct EmitterConfig {
     float vfxD = 0.6f;  // 四级: 水波衰减 / 闪电递归深度(1-8)
     float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
     float vfxF = 0.0f;  // 六级: 水波波纹速度; 昆虫飞行速度倍率
+    // 雪雹终端坠速px/s绝对覆盖 (#10251: 天气按"图片高度=近场10米"把真实m/s
+    // 换算成本屏px/s; 负=滑条famK路径; 经emitShift.w上传, b2/cs_emit直读)
+    float fallSpeedPx = -1.0f;
     // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
     // 烟花音效音量 (0~1; 其它类型忽略)

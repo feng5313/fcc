@@ -1784,9 +1784,11 @@ void ParticleSystem::uploadEmitterData() {
         // 一次性平移增量 — GPU应用后CPU清零
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
-        // 鱼群: emitShift.z 复用 = 水波透视(已停用恒0); w=雪雹vfxE坠速倍率
+        // 鱼群: emitShift.z 复用 = 水波透视(已停用恒0);
+        // w=雪雹终端坠速px/s (#10251: 天气米制绝对坠速; 0=滑条famK路径)
         g.emitShift[2] = 0.0f;
-        g.emitShift[3] = (em.type == (int)ParticleType::SnowHail) ? 1.0f : 0.0f;
+        g.emitShift[3] = (em.type == (int)ParticleType::SnowHail)
+                             ? std::max(em.fallSpeedPx, 0.0f) : 0.0f;
         // per-emitter 视角+水面鱼标志(水面鱼判定通用化到鱼行为域, 见GL版注释)
         const bool fishWaterType =
             (em.type == (int)ParticleType::Fish ||

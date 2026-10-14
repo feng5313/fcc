@@ -92,8 +92,9 @@
                 vel.xz *= max(0.0, 1.0 - 2.5*dt);
             }
         }
-        // 速度上限(防止异常)
-        float maxSpeed = 2000.0;
+        // 速度上限(防止异常); #10251: 天气真实坠速通道按坠速×1.2抬上限
+        // (4K冰雹15m/s=3240px/s>2000会被钳失真), 滑条路径恒2000观感不变
+        float maxSpeed = (fallAbs > 0.5) ? max(2000.0, fallTargetPx * 1.2) : 2000.0;
         if(dot(vel,vel) > maxSpeed*maxSpeed) vel = normalize(vel)*maxSpeed;
         // 雪flake(hv0-3) 飘落专属: 慢终端+正弦横摆 (避免"像石头砸落")
         // 雪速=面板速度滑条×0.035(fallTargetPx已乘, 默认56px/s飘逸);

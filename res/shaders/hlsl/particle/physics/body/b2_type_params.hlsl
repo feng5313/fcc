@@ -182,11 +182,14 @@
     int emIdSt = int(p.extra.y);
     bool boltStatic = (type==8u && hvPhys>=4u && emIdSt>=0 && emIdSt<uEmitterWindCount
                        && emitters[emIdSt].viewParams.w > 0.5);
-    float vfxEFall = 1.0;                             // 雪雹坠速倍率 (emitShift.w)
-    if(type==8u){
+    // #10251: 天气雪雹真实坠速 — CPU按"图片高=近场10米"把m/s换算成本屏px/s,
+    // 经emitShift.w直传(b2/cs_emit单源双读, 出生=终端); <0.5=未设→滑条famK路径
+    float fallAbs = 0.0;
+    if(type==8u && hvPhys <= 5u){
         int emIdEf = int(p.extra.y);
         if(emIdEf >= 0 && emIdEf < uEmitterWindCount)
-            vfxEFall = max(emitters[emIdEf].emitShift.w, 0.05);
+            fallAbs = emitters[emIdEf].emitShift.w;
+        if(fallAbs < 0.5) fallAbs = 0.0;
     }
     if(type==7u || type==8u){
         // famK家族
@@ -196,9 +199,11 @@
         float famK = (type==7u) ? 1.0
                    : (hvPhys<=3u) ? 0.07 : (hvPhys<=5u) ? 1.2
                    : (hvPhys==6u) ? 1.75 : (hvPhys==7u) ? 1.30 : (hvPhys==8u) ? 0.95 : 2.05;
-        // 滑条/特写API速度=0 → 悬停(fallTargetPx=0, 下行重力清零配合)
-        fallTargetPx = (turbFactor > 0.5)
-                     ? clamp(turbFactor, 80.0, 3000.0) * vfxEFall * famK : 0.0;
+        // 滑条/特写API速度=0 → 悬停(fallTargetPx=0, 下行重力清零配合);
+        // 绝对通道(天气真实坠速px/s)优先, 滑条域clamp(80,3000)不变
+        fallTargetPx = (fallAbs > 0.5) ? fallAbs
+                     : (turbFactor > 0.5)
+                     ? clamp(turbFactor, 80.0, 3000.0) * famK : 0.0;
         // 湍流响应(陨石0.60/冰雹0.45/雨0.06) + flake 1.1轻灵摇摆
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : (hvPhys<=3u) ? 1.1 : 0.45) : 0.06;
     }

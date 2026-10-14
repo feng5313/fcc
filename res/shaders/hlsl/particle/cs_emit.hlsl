@@ -888,6 +888,9 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             float famK = (hv<=3) ? 0.07 : (hv<=5) ? 1.2
                        : (hv==6) ? 1.75 : (hv==7) ? 1.30 : (hv==8) ? 0.95 : 2.05;
             float vFall = sp * famK;
+            // #10251: 天气真实坠速(米制换算本屏px/s, emitShift.w绝对通道) —
+            // 出生vel=终端坠速(雪花hv0-3/冰雹hv4-5, 与b2 fallTargetPx同源)
+            if(hv <= 5 && e.emitShift.w > 0.5) vFall = e.emitShift.w;
             if(hv<=3){
                 psize *= lerp(0.95, 1.30, rnd());
                 vel = dir * vFall;

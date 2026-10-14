@@ -762,10 +762,15 @@ void syncWeatherParticles(float dt) {
 
     // 降水 kind → (type, rate, max, tex, alpha, vfxA) — 参数随强度滑条联动
     // (#9656-C / 二轮×4增强 / #9985风主雨曲线重标定)
+    // #10251风主令: 场景尺度 = 图片(显示域)高度对应近场10米 —
+    // 真实速度m/s × sh/kSceneMeters = 本屏px/s, 任意分辨率穿越时长恒定
+    // (根治旧绝对px/s雪112/雹600在高分屏穿越19s/8.8s超慢)
+    const float kSceneMeters = 10.0f;
     const float I = clampf(p.precipIntensity, 0.05f, 1.0f);
     int pType = -1, tex = -1;
     float rate = 0, vfxA = 0.85f, vfxB = 0.70f, vfxC = 0.65f;
     float alpha = 1.0f, size = 0.0f, snowLife = 0.0f;
+    float fallVpx = 0.0f, fallLife = 0.0f;   // 雪雹真实坠速px(s)/寿命(米制)
     int maxp = 64;
     switch (p.precipKind) {
         case 1:  // 雨 #9985(风主): I=0.05→密度0.05/粗细0.2/不透明0.3/水花0.2,
@@ -785,21 +790,27 @@ void syncWeatherParticles(float dt) {
             break;
         case 3:  // 雪 (flake变体0; #9656五轮: 大小域2~10随强度, 湍流0.3~0.6)
             // #10150风主令: 密度×3 (强度1过稀)
+            // #10251风主令: 真实雪花坠速 — 气象终端速度0.5~2m/s,
+            // 0.8(弱)~2.0(急雪) m/s 随强度; 换算基准=图高10米
+            fallVpx = (0.8f + 1.2f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (24.0f + 336.0f * I) * bandMul;   // 带外扩×带宽维持屏内密度
-            // #10150: 雪寿命按几何推导: 出生(≈1.5×水矩形半高)→图底全程, flake
-            // 终端坠速=speedBase×famK0.07(=112px/s, 与cs_emit/b2坠速表同源双写),
-            // ×0.85覆盖速度方差最慢档
-            snowLife = (sh * 1.225f) / (particles::getDefaultParams(
-                particles::ParticleType::SnowHail).speedBase * 0.07f * 0.85f) + 1.0f;
+            // 密度补偿: 稳态屏内数N=rate×穿越时长, 速度提升×(v/旧112px/s)补
+            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul;
+            // 寿命几何推导: 出生(≈1.5×水矩形半高)→图底全程,
+            // ×0.85覆盖风扰/摇摆路径变长
+            snowLife = (sh * 1.225f) / (fallVpx * 0.85f) + 1.0f;
             maxp = (int)(3000.0f * bandMul + 0.5f);
             tex = 0; size = 2.0f + 8.0f * I;
             break;
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
-            // #10150风主令: 密度×3 (强度1过稀)
+            // #10251风主令: 真实冰雹坠速 — 雹径1~3cm终端速度9~18m/s,
+            // 8(小雹弱降)~15(大雹砸落) m/s 随强度; 换算基准=图高10米
+            // #10251风主令: 过密 → maxp/发射率基数减半(1800→900, 24+336I→12+168I)
+            fallVpx = (8.0f + 7.0f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (24.0f + 336.0f * I) * bandMul;
-            maxp = (int)(1800.0f * bandMul + 0.5f);
+            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul;  // ×(v/旧600)补密度
+            fallLife = (sh * 1.225f) / fallVpx + 0.6f;   // 出生带→图底+余量
+            maxp = (int)(900.0f * bandMul + 0.5f);
             tex = 4; size = 3.0f + 9.0f * I;
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
@@ -844,15 +855,17 @@ void syncWeatherParticles(float dt) {
             // mkBase 的类型默认, 勿用 Rain 值覆盖)
             if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;   // 雪雹大小随强度 (#9656)
-            // #10150: 雪寿命按屏高几何推导 (10s硬编码高分屏行程不足)
-            if (snowLife > 0.0f) c.lifeOverride = snowLife;
-            // 冰雹: #10150雹坠速对齐fallTargetPx(去陨石1.75×加成), 500×1.2=
-            // 600px/s(3.6s穿越2K屏=自然砸落节奏); 反推出生行程可达~2540px →
-            // 寿命5.0s(GPU钳5.5内) 全程落线不半路消亡
-            if (p.precipKind == 4) {
-                c.speedOverride = 500.0f;
-                c.lifeOverride = 5.0f;
+            // #10251: 雪雹真实坠速(米制换算px/s)走 emitShift.w 绝对通道
+            // (b2 fallTargetPx/cs_emit初速直读); speedOverride=-1 不写
+            // per-type滑条槽(否则污染同场面板雪雹的famK路径)
+            if (fallVpx > 0.0f) {
+                c.fallSpeedPx = fallVpx;
+                c.speedOverride = -1.0f;
             }
+            // 寿命按屏高几何推导: 雪=snowLife(全程+方差余量), 雹=fallLife
+            // (#10150旧10s硬编码高分屏行程不足; GPU侧hv4-5钳5.5s内)
+            if (snowLife > 0.0f) c.lifeOverride = snowLife;
+            if (fallLife > 0.0f) c.lifeOverride = fallLife;
             // #9656五轮: 天气降水温和风耦合 — 方向与云风线性同源(风向不变),
             // 幅度0.35 (type默认0.8在cloudWind≥14时横扫出屏); 极端风40m/s仍
             // 达原0.66水平=暴风雪观感保留。
@@ -887,6 +900,12 @@ void syncWeatherParticles(float dt) {
             if (p.precipKind == 1) { c.vfxB = vfxB; c.vfxC = vfxC; }
             if (size > 0.0f) c.sizeOverride = size;
             if (snowLife > 0.0f) c.lifeOverride = snowLife;  // 窗口尺寸变化即时适配
+            // #10251: 坠速随分辨率即时重算; 寿命防0覆盖(雪fallLife=0勿冲掉snowLife,
+            // 实测该bug曾把雪lifeOverride清0→粒子0.1s即死屏外带内不可见)
+            if (fallVpx > 0.0f) {
+                c.fallSpeedPx = fallVpx;
+                if (fallLife > 0.0f) c.lifeOverride = fallLife;
+            }
             applyWind(c, false);
         }
     }
