@@ -54,10 +54,28 @@
             // 逃离期摆尾满档 — 掉头一帧完成后yawStepF归零, 执行率门把
             // 激励清零=只见跳变不见摆尾; C-start全程大幅快摆
             if(fleeAll6) turnBstF = 1.0;
+            // #2210 急流顶水激励: 顶流鱼(vel与flow对向)摆尾强度挂水流
+            // 对抗 — 真实鱼急流顶流=burst持续全力摆尾(频率可达巡航3×,
+            // 幅度满档), 而kinC只反映|vel|(钳maxSpd后≈1.1档悠闲观感)=
+            // 摆尾跟不上水流速度。oppos=速度对水流的方向余弦(纯方向,
+            // 与速度模无关 — 满速顶流=1); effort=flow/maxSpd(>1钳1=
+            // 顶不住满档)。频率专线flowBst×3.0(持续全力>机动瞬时1.6×,
+            // 锦鲤1.4Hz→4.2Hz), 幅度走turnBst管线(beatE+1.1×满档)。
+            // 顺流游鱼oppos≈0零加成, 静水flowOnF=false零影响。
+            float flowBstF = 0.0;
+            if(flowOnF){
+                float flowSpdF5 = length(flowPx3);
+                float opposF5 = clamp(-dot(vel, flowPx3)
+                                      / max(length(vel) * flowSpdF5, 1.0),
+                                      0.0, 1.0);
+                float effortF5 = clamp(flowSpdF5 / max(maxSpdF, 1.0), 0.0, 1.0);
+                flowBstF = opposF5 * effortF5;
+                turnBstF = max(turnBstF, flowBstF);
+            }
             // 总频率钳6Hz(60fps下每帧<36°相位步进, 小鱼4.6Hz物种×2.0机动
             // 加成=9.2Hz闪烁; 钳后全物种视觉连续)
             // 机动频率加成1.6 — 真实鱼急转频增≤1.6×(2.0×与速度脱钩过强)。
-            float hzEffF = min(max(kinCF, turnBstF * 1.6),
+            float hzEffF = min(max(max(kinCF, turnBstF * 1.6), flowBstF * 3.0),
                                6.0 / max(swimHzF, 0.5));
             p.extra.w = glslMod(p.extra.w + 6.2831853 * swimHzF * hzEffF
                             * lerp(0.85, 1.15, frac(seed*0.031)) * dt, 6.2831853);
@@ -347,7 +365,13 @@
                                 }
                             }
                         }
-                        if(!slidBg){
+                        if(!slidBg
+                           // #2210 水流豁免: 顶不住的冲走鱼(被生态循环
+                           // 接管)不回退 — 满格回退使鱼冻结在下游网格域边
+                           // =永远出不了图(销毁循环断裂)+推进/回退帧级循环
+                           // 抖动; 穿过满格直至出域(bioCoverCells失败释放
+                           // 槽位), 平流推出图由自杀块销毁+源头补发。
+                           && !(flowOnF && length(flowPx3) > maxSpdF)){
                             pos = posSafeF;
                             // 头鱼位移完全被拒(三轴滑行全败
                             // =满格死锁; 此时速度向量仍被模锁/模带匹配拉高,

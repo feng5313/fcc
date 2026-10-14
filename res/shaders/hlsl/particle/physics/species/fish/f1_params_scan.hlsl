@@ -252,6 +252,23 @@
         float pxS = max(screenScale, 0.05);
         maxSpdF *= flyMulF * pxS;
 
+        // === #2210 水流: 世界3D恒定向量(海洋系流向/流速 uOceanAlignD双模式
+        // #2209: xy=流向单位(海洋x,z), z=流速m/s, w=1激活) → 鱼系水面平面
+        // (x, y=海洋z: 鱼y正=图顶/远处, 见L284透视t01同源), z垂直零分量。
+        // 消费: f4悬停阻尼/总速钳/平流 — vel=相对水速度(≤maxSpd),
+        // 绝对速度=vel+flow(平流pos+=flow)。pxPerM=uWorldScreen.x/200
+        // (世界屏宽200m取景, 涟漪advUV同源)。mode4固定圆盘/aliasP鱼缸
+        // =静水豁免; fishStatic(f4块级else豁免)/schoolShow(f4消费点)豁免。
+        float3 flowPx3 = float3(0.0, 0.0, 0.0);
+        bool flowOnF = (uOceanAlignA.x > 0.5 && uOceanAlignD.w > 0.5
+                        && uOceanAlignD.z > 0.001 && fishModeF != 4
+                        && !aliasP);
+        if(flowOnF){
+            float pxPerMFlow = uWorldScreen.x / 200.0;
+            flowPx3 = float3(uOceanAlignD.x, uOceanAlignD.y, 0.0)
+                    * (uOceanAlignD.z * pxPerMFlow);
+        }
+
         // 水波透视游速衰减(上慢下快) — 图片底部正常速度,
         // 图片顶部×(1-T)线性过渡(T=水波slot「透视效果」vfxE, 鱼无独立透视滑条
         // 复用水波)。maxSpdF是全部速度统一源(mode3锚速/前速/seek/钳制/
@@ -266,7 +283,9 @@
         // ×T后速度仅剩44%~20% → 鼠标驱散/吸引的转向动力同步衰减=几乎无响应
         // 观感; 飞鸟交互力直推accel独立于巡航速度恒生效。交互期恢复全速,
         // 驶出影响域(fishSteerW归零)自然回落透视减速 — 透视观感与交互灵敏兼得。
-        if(fishSteerW <= 0.001){
+        // #2210 水流豁免: 水域顶×0.2的maxSpd<水流速=顶流失能, 鱼被平流
+        // 推到岸线, 回水/自杀判定与平流帧级对抗=疯狂抖动(z向水流实测)。
+        if(fishSteerW <= 0.001 && !flowOnF){
             if(uFishPerspT > 0.001){
                 // 域=活动区y范围: mask激活用mask矩形(hw>0.5双保险防默认值0.5误判),
                 // 否则emitter盒(posShape.y±sizeDir.y*0.5), 越界兜底全速

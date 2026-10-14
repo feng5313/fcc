@@ -60,6 +60,9 @@ cbuffer EmitParams : register(b1)
     float3 uBioDim;         // r63   每轴格数(nx,ny,nz) #9361 长宽比维度
     float  _p4;
     float4 uBioGrid;        // r64   x=enable(1=开) y=predation z=悬殊槽位倍率 w=eatScale
+    float4 uFlowSpawn;      // r65   #2210 水流源头出生: xy=源点(屏幕px, mask
+                            //      矩形沿逆流向边中点内缩0.9), zw=屏幕流向单位
+                            //      (y向下系; 模0=未激活, CPU海洋+flow>0才填)
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {
@@ -81,6 +84,7 @@ cbuffer EmitParams : register(b1)
 //     float bioGridMax[3]; float p3;                            // r62
 //     float bioDim[3]; float p4;                                // r63
 //     float bioGrid[4];                                         // r64
+//     float flowSpawn[4];                                       // r65 (#2210 水流源头出生)
 // };
 struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; }; // extra2/extra3=扩展自定义状态槽(96B→128B)
 RWStructuredBuffer<Particle> particles : register(u0);   // ParticleBuffer(GL binding=0)
@@ -171,6 +175,36 @@ bool fishBirthWaterSample(out float2 xyOut){
     for(int tR = 0; tR < 16; tR++){
         float2 pTry = float2(cxS + (rnd() - 0.5) * wWs, cyS + (rnd() - 0.5) * wHs);
         if(waterMaskAt(pTry) > 0.99){ xyOut = pTry; return true; }
+    }
+    return false;
+}
+// === #2210 水流源头出生采样 ===
+// 水流激活(海洋+flowSpeed>0)时新鱼从源头带进入 — 被冲出图的鱼销毁后
+// emitter自动补发到源头=生态循环闭环(源头进鱼→逆流顶水/顺流漂移→
+// 出图销毁→源头再补)。源带=源点(uFlowSpawn.xy, CPU=mask矩形沿逆流向
+// 边中点)沿源边(垂直流向)±0.85×投影半长 + 顺流向0~0.22×图短边; 采样
+// 语义与fishBirthWaterSample同构(场收缩到最近深水点+实心0.99复检;
+// 源边全旱=带内无水, 调用方fallback全域水域保活)。生物3D网格/航点/
+// 锚点相对图片2D固定(#10286), 源头出生不迁移网格域。
+// ⚠ xyOut=屏幕px(判定域); 调用方经fishPlaneY逆映射回平面出生pos.xy。
+bool fishFlowSrcSample(out float2 xyOut){
+    float2 fS = uFlowSpawn.zw;
+    if(dot(fS, fS) < 0.5) return false;   // 模0=未激活(单位向量模≈1)
+    fS = normalize(fS);
+    float2 perp = float2(-fS.y, fS.x);
+    // 源边半长=perp方向矩形投影(斜流向时对角分量)
+    float eH = abs(perp.x) * uFishMaskRect.z + abs(perp.y) * uFishMaskRect.w;
+    float band = 0.22 * min(uFishMaskRect.z, uFishMaskRect.w);
+    for(int tQ = 0; tQ < 9; tQ++){
+        float2 pQ = uFlowSpawn.xy
+                  + perp * ((rnd() - 0.5) * 1.70 * eH)
+                  + fS * (rnd() * band);
+        if(waterFieldOk()){
+            float2 pFq = waterFieldAt(pQ, true);
+            if(waterMaskAt(pFq) > 0.99){ xyOut = pFq; return true; }
+        } else if(waterMaskAt(pQ) > 0.99){
+            xyOut = pQ; return true;
+        }
     }
     return false;
 }
@@ -1149,6 +1183,29 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
                 domHi2.xy = e.posShape.xy + emitters[em].sizeDir.xy * 0.5;
             }
             bool born2 = false, waterHit2 = false;
+            // #2210 水流源头出生: 水流激活(海洋+flow>0, uFlowSpawn模>0)时
+            // 新鱼从源边带进入(生态循环: 顺流出图销毁→源头补发) — 出生点=
+            // fishFlowSrcSample(源带随机+场收缩+实心复检); 格满→归还配额
+            // 下帧重试(源带鱼顶流游散后释放, 不fallback保源头语义); 带内
+            // 无水(源边全旱)→走下方原盒采样/fallback全域保活。z=域心带
+            // 随机(与fallback路径同式)。
+            {
+                float2 xySrc6;
+                if(uWaterMaskActive > 0.5 && fishFlowSrcSample(xySrc6)){
+                    pos.z = fishSpawnZBand(
+                        fishCellZ(e.posShape.z,
+                                  (uBioGridMax.z - uBioGridMin.z) * 0.5),
+                        ceE, seE);
+                    // 源点=屏幕px → 平面xy(保持z逆映射)
+                    pos.xy = float2(xySrc6.x,
+                                    fishPlaneY(xySrc6.y, pos.z, ceE, seE));
+                    if(bioBirthBlocked(pos, bioFwdE, bioLenE)){
+                        if(emMax > 0u) InterlockedAdd(counters[0].emitterAlive[em], 0xFFFFFFFFu);
+                        return;
+                    }
+                    born2 = true;
+                }
+            }
             for(int t2 = 0; t2 < 9 && !born2; t2++){
                 if(!fishGridSpawn(domLo2, domHi2, pos)) continue;
                 if(uWaterMaskActive > 0.5){
@@ -1215,7 +1272,18 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
                 // 两级阈值循环提取为fishBirthWaterSample共用
                 // (mode2全败fallback同源; 行为等价: 0.72首级+0.5降级+z独立采样)
                 float2 xyW3;
-                if(fishBirthWaterSample(xyW3)){
+                // #2210 水流源头出生优先(洄游鱼=顺流生态循环主体):
+                // 命中→出生点=源带; 源带全旱/未激活→原全域水域采样
+                if(fishFlowSrcSample(xyW3)){
+                    pos.z = fishCellZ(e.posShape.z, max(abs(emitters[em].sizeDir.z), 176.0));
+                    // 场点=屏幕px → 平面xy(保持z逆映射)
+                    pos.xy = float2(xyW3.x,
+                                    fishPlaneY(xyW3.y, pos.z, ceE, seE));
+                    if(bioBirthBlocked(pos, bioFwdE, bioLenE)){
+                        if(emMax > 0u) InterlockedAdd(counters[0].emitterAlive[em], 0xFFFFFFFFu);
+                        return;
+                    }
+                } else if(fishBirthWaterSample(xyW3)){
                     pos.z = fishCellZ(e.posShape.z, max(abs(emitters[em].sizeDir.z), 176.0));
                     // 场点=屏幕px → 平面xy(保持z逆映射)
                     pos.xy = float2(xyW3.x,

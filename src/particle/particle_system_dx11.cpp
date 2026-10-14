@@ -29,6 +29,7 @@
 #include "shader_manager.h"      // shaderMgr::getSourceCopy/getSourceCopyBase/injectGen
 #include "firework_sfx.h"
 #include "log.h"
+#include "../weather_system.h"     // #2210 水流源头出生: flowSpeed/flowDir
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShader / dx11LastShaderError
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
@@ -402,6 +403,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     releaseRenderTarget();
     extCollisionSrv = nullptr;      // 外部挂载SRV(E桥接), 非本结构所有
     extRippleHfPhySrv = nullptr;
+    extOceanSurfSrv = nullptr;      // #10284 波面信息图(非所有)
     initialized = false;
 }
 
@@ -2246,6 +2248,7 @@ void ParticleSystem::update(float dt) {
     TypeTables tt;
     buildTypeTablesDX(tt);
     pp.uMaxParticlesPhys = maxParticles_;   // fwAllocChild边界
+    pp.uOceanHorizon = oceanHorizon_;       // #10287 浮叶贴面锚(-1=回退B.x)
     pp.uEmitterWindCount = emitterWindCount_;
     pp.uKillFire = pendingKillFire_ ? 1 : 0;
     // 清除指定类型粒子 (队列: 当前槽空闲时出队一个type — 语义见GL版注释)
@@ -2447,6 +2450,9 @@ void ParticleSystem::update(float dt) {
         ctx->CSSetShaderResources(dxb::kTWaterField, 1, &srv41);
         ID3D11ShaderResourceView* srv42 = gpu_->extRippleHfPhySrv;
         ctx->CSSetShaderResources(dxb::kTRippleHFPhy, 1, &srv42);
+        // #10284 波面信息图 (uOceanAlignD.w>0.5 门控采样; null=回退解析bob)
+        ID3D11ShaderResourceView* srv40 = gpu_->extOceanSurfSrv;
+        ctx->CSSetShaderResources(dxb::kTOceanSurf, 1, &srv40);
     }
     // physDeferred(收尾job首帧先出窗口) — 跳过phys dispatch,
     // 常量/绑定照常(零成本); 仅启动收尾几秒内使用
@@ -2488,6 +2494,26 @@ void ParticleSystem::update(float dt) {
             float rcx = 0, rcy = 0, rhw = 0, rhh = 0;
             computeFishMaskRect(rcx, rcy, rhw, rhh);
             ep.uFishMaskRect = {rcx, rcy, rhw, rhh};
+            // #2210 水流源头出生: 海洋模式+水流>0 时新鱼从mask矩形逆流向
+            // 边中点进入(生态循环: 顺流出图销毁→源头补发)。源点=矩形中心
+            // 沿逆流向到边×0.9内缩; 屏幕流向=世界(x,z)投影(x→屏x, z→屏y,
+            // 鱼域y上, 与f1 flowPx3同源)。静水/非海洋/无mask传零(GPU按模0门控)。
+            ep.uFlowSpawn = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (wmActivePhy && oceanAlignA_[0] > 0.5f) {
+                const weather::Params& fwp = weather::params();
+                if (fwp.flowSpeed > 0.001f) {
+                    float fd = fwp.flowDir * 3.14159265f / 180.0f;
+                    float fx = sinf(fd), fz = cosf(fd);
+                    float fl = sqrtf(fx * fx + fz * fz);
+                    if (fl > 1e-4f) {
+                        float sx = fx / fl, sy = fz / fl;
+                        float tX = (fabsf(sx) > 1e-4f) ? rhw / fabsf(sx) : 1e9f;
+                        float tY = (fabsf(sy) > 1e-4f) ? rhh / fabsf(sy) : 1e9f;
+                        float t = (std::min)(tX, tY) * 0.9f;
+                        ep.uFlowSpawn = {rcx - sx * t, rcy - sy * t, sx, sy};
+                    }
+                }
+            }
         }
         ep.uFishPerspSpan[0] = waterSpanTop_;
         ep.uFishPerspSpan[1] = waterSpanBot_;

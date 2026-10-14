@@ -248,8 +248,11 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             stiffness = ph.value("stiffness", 0.66f);
             springK = ph.value("springK", 16.0f);
         }
+        // ⚠值捕获: 超时后任务仍会在主线程稍后执行(mainThreadSync语义),
+        // 引用捕获会悬空调用方(HTTP线程)栈帧=0xC0000005(主线程卡顿期
+        // overlay/add实测崩溃); pts/vector/标量全部按值拷贝安全。
         bool ok = mainThreadSync<bool>(
-            [&] {
+            [=] {
                 auto& curves = g_overlay.currentCurves();
                 if ((int)curves.size() >= 4096) return false;  // 防御: 单图上限
                 BezierCurve c = rect ? makeRectCurve(pts)
@@ -484,9 +487,9 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             out["error"] = "autofit: contour match failed (adjust tolerance/mode)";
             return true;
         }
-        // 主线程写回 + undo + 持久化
+        // 主线程写回 + undo + 持久化 (fitted值捕获: 超时后主线程仍执行)
         json r = mainThreadSync<json>(
-            [idx, &fitted, ratio] {
+            [idx, fitted, ratio] {
                 auto& curves = g_overlay.currentCurves();
                 if (idx < 0 || idx >= (int)curves.size()) return json();
                 g_overlay.pushUndo();
@@ -702,8 +705,9 @@ bool rpcPhysics(const char* op, const json& args, json& out) {
     // ---- set: 本图覆盖(应用+持久化) ----
     if (!strcmp(op, "set")) {
         bool physics = args.value("physics", true);   // 物理覆盖active标志
+        // 值捕获args: 超时后主线程仍执行(同add悬空防御)
         json r = mainThreadSync<json>(
-            [&args, physics] {
+            [args, physics] {
                 PhysicsParams& p = g_overlay.imagePhysics[g_overlay.currentImage];
                 int n = physicsApplyFields(p, args);
                 if (n == 0) return json{{"error", "physics.set: no valid fields"}};
@@ -762,8 +766,9 @@ bool rpcPhysics(const char* op, const json& args, json& out) {
     }
     // ---- global: 全局默认参数读/写 ----
     if (!strcmp(op, "global")) {
+        // 值捕获args: 超时后主线程仍执行(同add悬空防御)
         json r = mainThreadSync<json>(
-            [&args] {
+            [args] {
                 PhysicsParams& sys = systemPhysics();
                 if (args.empty() || !args.is_object() || args.size() == 0)
                     return json{{"ok", true},

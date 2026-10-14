@@ -360,10 +360,22 @@ rem Failure is tolerated per #1708 - runtime compiles on demand. Exit code 3
 rem GLSL errors are already gated FATAL by the build-tree gen.
 if not exist "%LOCALAPPDATA%\fcc\fcc.exe" goto :install_prewarm_done
 echo === Install-phase cache prewarm ===
+rem #2210: 安装器/S收尾期(installThread步骤3自身也跑gen)与本处gen并发
+rem 的shader_cache单实例锁竞态会非零退出=虚假WARNING; 锁窗口=安装器
+rem 收尾数秒, 递增等待重试(1s+3s+6s)覆盖; 用户正在运行安装版fcc.exe时
+rem 锁恒持=终败容忍(运行时按需编译, #1708设计语义, NOTE非WARNING)。
 "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
 if errorlevel 1 (
-    echo WARNING: install-phase gen failed - tolerated, runtime compiles on demand
-    goto :install_prewarm_done
+    ping -n 2 127.0.0.1 >nul
+    "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+    if errorlevel 1 (
+        ping -n 4 127.0.0.1 >nul
+        "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
+        if errorlevel 1 (
+            echo NOTE: install-phase gen skipped - cache locked, runtime compiles on demand
+            goto :install_prewarm_done
+        )
+    )
 )
 echo OK: install cache prewarmed
 :install_prewarm_done

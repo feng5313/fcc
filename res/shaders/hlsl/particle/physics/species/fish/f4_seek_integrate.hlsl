@@ -29,6 +29,8 @@
             yawVel = -1.5707963; pitchVel = 0.0; rollVel = 1.0;
             roll = 0.0; pitch = 0.30;
         } else {
+            // #2210 水流: 本帧在水内(下方自杀块赋值) — 平流门控
+            bool inWaterCur6 = false;
             // 鱼每帧检测自身是否在水面内, 不在水面(裸mask<0.5, 图外=0自动含)
             // →立刻自杀淡出(life快速衰减~0.4s, 走统一死亡回收) — 终极兜底,
             // 任何漏网(出生异常/游出/瞬态)都活不过一帧检测; 软边带0.5~0.95
@@ -44,14 +46,24 @@
                 float2 scrSu = fishScrXY(pos, fishViewCe, fishViewSe);
                 float2 rHSu; float2 lSu = maskLocal19(scrSu, rHSu);
                 float dESu = min(rHSu.x - abs(lSu.x), rHSu.y - abs(lSu.y));
-                bool edgeSu = dESu < 14.0 && waterAt3Scr(scrSu) > 0.25; // 贴边+非深陆
+                float wSu = waterAt3Scr(scrSu);
+                // #2210 水流门控: 在水内(软判定, 图边放行带=水面延续)
+                // — 平流只对水中鱼生效(岸/图外无水力)
+                inWaterCur6 = wSu > 0.5;
+                bool edgeSu = dESu < 14.0 && wSu > 0.25; // 贴边+非深陆
+                // 图外判定共用(lSu/rHSu同源, 回水块outWF21复用)
+                bool outsideImgSu = abs(lSu.x) > rHSu.x || abs(lSu.y) > rHSu.y;
+                // #2210 顺流出图销毁: 水流激活时图外即杀(绕过edgeSu贴边
+                // 豁免与图外钳制采样 — 下游边texel是水则waterMaskAt>0.5
+                // 永不kill, 鱼无限外漂; 生态闭环: 出图杀→源头补发)
+                bool flowKillSu = flowOnF && outsideImgSu;
                 // 淡出速率20×dt(0.15s衰完) — 视觉"游出即消失"(1秒级视觉
                 // 延迟主体=淡出动画时长)。kill值=waterMaskAt(图外UV钳制采
                 // 边缘texel): 斜视驱离冲出图底的鱼贴边=水不kill, 由回水块
                 // 拉回(#9951曾改waterAt3Scr图外=岸即杀 — 屏y≠plane y误诊,
                 // 实际鱼从未图外滞留, 即杀让冲出图底的鱼消失而非游回=有害)。
-                if(uWaterMaskActive > 0.5 && !schoolShow && !edgeSu
-                   && waterMaskAt(scrSu) < 0.5){
+                if(uWaterMaskActive > 0.5 && !schoolShow
+                   && (flowKillSu || (!edgeSu && waterMaskAt(scrSu) < 0.5))){
                     life *= max(0.0, 1.0 - 20.0 * dt);
                     vel *= 0.85;   // 淡出期快速减速
                 }
@@ -77,7 +89,14 @@
             // (出生禁软边, 活动同样不留软边)。
             bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow
                            && (outsideImg21 || waterMaskAt(scrW21) < 0.75)
-                           && waterFieldOk();
+                           && waterFieldOk()
+                           // #2210 顺流豁免: 水流>maxSpd(顶不住)=被冲走鱼的
+                           // 生态循环(平流推出图→自杀块销毁→源头补发), 回水
+                           // 6×maxSpd拉回与平流对抗=边界秒级往复乒乓=疯狂
+                           // 抖动。flow≤maxSpd(顶得住)不豁免: 鱼有能力逆流
+                           // 游回深水, 回水语义不变。禁用dot(vel,flow)方向
+                           // 判定 — 巡航鱼转向使dot帧级翻转=豁免开关抖动。
+                           && !(flowOnF && length(flowPx3) > maxSpdF);
             if(outWF21){
                 // 回水下限=绝对180px/s(不随pxS缩水; ≈1.5s回200px,
                 // 视觉"立即回水")
@@ -382,9 +401,12 @@
             }
 
             // idle悬停阻尼(渐停, 方向保持) — 逃逸期豁免(事件航点seek驱动)
+            // #2210 水流: 悬停目标=顶流悬停(vel→−flowPx=全力对抗水流;
+            // flow>maxSpd时总速钳后vel=−maxSpd, 绝对速度=flow−maxSpd>0
+            // =顶不住被慢冲顺流而下); 静水目标vel→0语义不变
             if(fishSteerW <= 0.001 && !isSchool && paceSp < 1.0 && !fishStatic
                && !escRun6)
-                accel -= vel * 8.0;
+                accel -= (flowOnF ? (vel + flowPx3) : vel) * 8.0;
 
             // === 游动力二次积分 (飞鸟/昆虫同构) ===
             // mode3消亡鱼(life<0.66)力拦截 — flightAccelF替换为速度指数
@@ -528,7 +550,9 @@
                 // 下限钳=3D总速地板(方向不变, 纯垂直游同样保活) —
                 // 水平分量地板会在z速大时掩盖xy停滞, 且把
                 // 垂直游强拉水平分量=深度变化的水平陪衬压制。
-                if(maxSpdF > 1.0 && life > 0.7){
+                // #2210 水流豁免: 顶流悬停鱼vel=−flowPx≠0本在"游动"(相对
+                // 水), 地板拉升会过补偿向上游爬; 静水悬停仍受地板
+                if(maxSpdF > 1.0 && life > 0.7 && !flowOnF){
                     float spdVF = length(vel);
                     if(spdVF < vminF && spdVF > 0.01)
                         vel *= min(vminF / spdVF, 1.25);
@@ -539,8 +563,10 @@
                     }
                 }
                 // 非鼠标: 速度停在当前档; 逃离期(威胁+escRun6粘滞航段)豁免
+                // #2210 水流豁免: idle模钳(2pxS)会砍掉顶流速度=鱼被冲走;
+                // 巡航/群模钳会削减全力顶流(|vel|=maxSpd)成慢速漂移
                 if(fishSteerW <= 0.001 && bioThreatD >= 1e8 && !isSchool
-                   && !escRun6){
+                   && !escRun6 && !flowOnF){
                     if(paceSp < 1.0){
                         // idle残余模钳(渐停阻尼在积分前; 方向保留)
                         float sCr = length(vel);
@@ -552,13 +578,14 @@
                     }
                 }
                 if(isSchool && fishSteerW <= 0.001 && bioThreatD >= 1e8
-                   && !escRun6){
+                   && !escRun6 && !flowOnF){          // #2210 水流豁免(同上)
                     float sCr = length(vel);
                     if(sCr > max(paceSp, 1.0)) vel *= paceSp / sCr;
                 }
                 // 头鱼锁巡游速度; 逃离期(信号+粘滞航段)豁免(压回巡航=逃离变慢)
                 if(schoolAmHead && life > 0.7 && schoolPace > 1.0
-                   && fishSteerW <= 0.001 && bioThreatD >= 1e8 && !escRun6){
+                   && fishSteerW <= 0.001 && bioThreatD >= 1e8
+                   && !escRun6 && !flowOnF){          // #2210 水流豁免(头鱼顶流漂移=拖散群)
                     float sHd = length(vel);
                     if(sHd > 1.0)
                         vel *= schoolPace / sHd;
@@ -593,6 +620,17 @@
             if(fishModeF==3 && !schoolShow && maxSpdF > 1.0 && life > 0.7){
                 float spd3mF = length(vel);
                 if(spd3mF > 1.0) vel *= maxSpdF / spd3mF;
+            }
+            // === #2210 水流总速钳: vel=相对水速度(平流pos+=flow另加),
+            // 钳|vel|≤maxSpd=最大游速物理上限(有限推力)。悬停阻尼目标
+            // vel=−flow与群槽位恢复会推vel超maxSpd=无限推力(鱼完美无视
+            // 水流: 横向游不被冲走/悬停鱼顶任意流速)。钳后: 横向游鱼绝对
+            // 速度=(钳向+水流)斜漂, 悬停鱼flow>maxSpd被慢冲(顺流而下),
+            // 巡航鱼顶流失败被冲退 — 绝对速度=vel+flow单一物理。
+            // mode3恒速钳已含上限(模恒maxSpd); 消亡鱼豁免(同上语义)。
+            if(flowOnF && !schoolShow && maxSpdF > 1.0 && life > 0.7){
+                float sVlF = length(vel);
+                if(sVlF > maxSpdF) vel *= maxSpdF / sVlF;
             }
             // === #2079 鱼位置z物理钳带(mask场景硬兜底) ===
             // F3钳航点z, 但鱼位置z可被事件逃离冲量/数值误差推出带 —
@@ -698,4 +736,9 @@
             // =摆尾幅度与速度完全脱钩(恒底幅微摆)。rotation.y出生即0
             // (cs_emit case6无initPitch), 鱼块内heading不再写此槽
             // (heading pitch由VS从vel计算) → EMA从槽值跨帧正确衔接。
+
+            // #2210 水流平流: pos+=flow·dt(vel保持相对水); 头朝向/摆尾消费
+            // vel=逆流顶水时头朝上游。出图由上方自杀块销毁+cs_emit源头
+            // 补发闭环; 生物3D网格/航点/锚点图片域固定, 鱼由f5槽位换格迁移。
+            if(flowOnF && inWaterCur6 && !schoolShow) pos += flowPx3 * dt;
         }

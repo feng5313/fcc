@@ -71,10 +71,11 @@ enum SrvSlot {
     kTWaterMask    = 39,  // Texture2D uWaterMaskTex (t39; physics/emit/render,
                           //   消费方各自声明 — water_mask.hlsl为纯函数库零资源,
                           //   A/B协调定稿, 父事务#2159转达)
-    kTReserved40   = 40,  // 预留
+    kTOceanSurf    = 40,  // Texture2D uOceanSurfTex (#10284 波面信息图, physics CS
+                           //   浮叶贴波面/随流漂移; dx11ocean::surfaceInfoSrv 桥接)
     kTWaterField   = 41,  // Texture2D uWaterFieldTex (t41; 最近水点场 —
-                          //   A/B协调定稿=规范表2A条目"t41=uWaterFieldTex"采纳,
-                          //   非主规则32+GL单元的t40)
+                           //   A/B协调定稿=规范表2A条目"t41=uWaterFieldTex"采纳,
+                           //   非主规则32+GL单元的t40)
     kTRippleHFPhy  = 42,  // Texture2D uRippleHFPhy (GL u9, physics CS波高采样;
                           //   t42顺延登记, 待B(#2161) hlsl落地核对回填)
 };
@@ -289,7 +290,8 @@ struct alignas(16) PhysicsParams {
     int32_t uKillType;             // +812 -1=无
     int32_t uEmitterWindCount;     // +816 风场条目上界
     int32_t uMaxParticlesPhys;     // +820 fwAllocChild边界
-    int32_t _padB1_4, _padB1_5;    // +824/+828
+    float uOceanHorizon;            // +824 #10287 海洋地平线v(-1=无效)
+    int32_t _padB1_5;               // +828
     int32_t uKillEmitters4[64];    // +832 (hlsl int4[16]) -1=空槽
     int32_t uTexBase4[64];         // +1088
     uint32_t uBehaviorAlias4[64];  // +1344
@@ -331,13 +333,17 @@ struct alignas(16) EmitParams {
     float uBioGridMax[3]; float _p3; // +944
     float uBioDim[3];    float _p4;  // +960
     F4 uBioGrid;                   // +976 (enable,predation,悬殊倍率,eatScale)
+    F4 uFlowSpawn;                 // +992 #2210 水流源头出生: xy=源点(屏幕px,
+                                   //      mask矩形逆流向边中点内缩0.9), zw=屏幕
+                                   //      流向单位(模0=未激活; 海洋+flow>0才填)
 };
-static_assert(sizeof(EmitParams) == 992, "EmitParams=62reg(反射实测)");
+static_assert(sizeof(EmitParams) == 1008, "EmitParams=63reg(+uFlowSpawn)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");
 static_assert(offsetof(EmitParams, uBehaviorAlias) == 672, "alias@r42");
 static_assert(offsetof(EmitParams, uBioGrid) == 976, "bioGrid@r61");
+static_assert(offsetof(EmitParams, uFlowSpawn) == 992, "flowSpawn@r62(#2210)");
 
 // cs_compact (272B; 数组整寄存器对齐→+4..15空隙)
 struct alignas(16) CompactParams {
