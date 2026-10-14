@@ -84,6 +84,12 @@ void injectRandomDrops(int count, float radiusPx, float strength,
                        fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple,
                        bool avoidObstacle = false);
 
+/// 同上, 但把实际入队的落点UV写回 (供水花冠粒子与波纹同位生成;
+/// 海洋模式40%跳稀后只返回真实落点)。outU/outV可空, outCap=数组容量。
+int injectRandomDropsUV(int count, float radiusPx, float strength,
+                        fxcurvemask::Slot maskSlot, bool avoidObstacle,
+                        float* outU, float* outV, int outCap);
+
 /// 在指定 UV 坐标注入一个精确落点 (声场模式用)
 /// u,v: 图片UV坐标 (0~1)
 /// radiusPx: 落点半径(像素), strength: 落点强度

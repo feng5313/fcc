@@ -1455,11 +1455,18 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
 
 void injectRandomDrops(int count, float radiusPx, float strength,
                        fxcurvemask::Slot maskSlot, bool avoidObstacle) {
-    if (count <= 0) return;
-    if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
+    injectRandomDropsUV(count, radiusPx, strength, maskSlot, avoidObstacle,
+                        nullptr, nullptr, 0);
+}
+
+int injectRandomDropsUV(int count, float radiusPx, float strength,
+                        fxcurvemask::Slot maskSlot, bool avoidObstacle,
+                        float* outU, float* outV, int outCap) {
+    if (count <= 0) return 0;
+    if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return 0;
     if (radiusPx < 0.05f) radiusPx = 0.05f;
     if (strength < 0.0f) strength = 0.0f;
-    if (strength < 1e-6f) return; // 涟漪强度≈0: 不排队
+    if (strength < 1e-6f) return 0; // 涟漪强度≈0: 不排队
 
     const bool maskOn = fxcurvemask::active(maskSlot);
     const bool obstOn = avoidObstacle && fxcurvemask::active(fxcurvemask::Slot::Obstacle);
@@ -1469,6 +1476,7 @@ void injectRandomDrops(int count, float radiusPx, float strength,
     // #9656十四轮b: 从 dropSegAtImageUV(所有注入共用路径, click/move 被
     // 误伤60%) 移到此处入队时 — 只稀疏雨/雹/微风等环境量注入
     static unsigned s_oceanSkip = 0;
+    int queued = 0;
     for (int i = 0; i < count; i++) {
         float u = 0.5f, v = 0.5f;
         bool ok = false;
@@ -1486,7 +1494,13 @@ void injectRandomDrops(int count, float radiusPx, float strength,
             if (s_oceanSkip % 5u < 3u) continue;   // 保留 40% 落点
         }
         s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot, 0.0});
+        if (outU && outV && queued < outCap) {
+            outU[queued] = u;
+            outV[queued] = v;
+        }
+        queued++;
     }
+    return queued;
 }
 
 void injectDropAt(float u, float v, float radiusPx, float strength) {

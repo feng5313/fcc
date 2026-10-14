@@ -5704,32 +5704,88 @@ int main(int argc, char **argv) {
             s_weatherDropLastT = curTime;
             if (dtDrop < 0.0) dtDrop = 0.0;
             if (dtDrop > 0.25) dtDrop = 0.25;
+            // #10268风主令: 雨/雹·所有水面随机水花冠 — 与波纹落点同位, 经
+            // lua_spawn通道出生type14独立水花(程序化冠, 钉发射高度, 不占
+            // 发射器配额); 冠径(1080基准px)由调用方按降水强度给出。
+            auto spawnWaterCrowns = [&](const float* cu, const float* cv,
+                                        int queued, float crownBase,
+                                        float lifeLo, float lifeHi) {
+              if (queued <= 0) return;
+              particles::ParticleSystem* ps = particles::g_particleSystem;
+              if (!ps) return;
+              const float* icr = ps->imgContentRect();
+              if (icr[2] <= 1.0f || icr[3] <= 1.0f) return;
+              std::vector<float> items;
+              items.reserve((size_t)queued * 20);
+              for (int k = 0; k < queued; k++) {
+                // 图片UV → 居中世界系(粒子池同域); z小负值=微远层次
+                const float wx = icr[0] + cu[k] * icr[2];
+                const float wy = icr[1] + (1.0f - cv[k]) * icr[3];
+                const float wz = -(float)(rand() % 41);
+                const float r1 = (float)(rand() % 1000) / 999.0f;
+                const float r2 = (float)(rand() % 1000) / 999.0f;
+                // {pos.xyz,size, vel.xyz,life, type,variant,emitter,tag,
+                //  pin,hue,light,alpha, fx4}
+                float it[20] = {wx, wy, wz, crownBase * (0.8f + 0.4f * r1),
+                                0, 0, 0, lifeLo + (lifeHi - lifeLo) * r2,
+                                14.0f, 0.0f, -1.0f, 0.0f,
+                                0.0f, 0.0f, 0.0f, 0.85f,
+                                0, 0, 0, 0};
+                items.insert(items.end(), it, it + 20);
+              }
+              ps->setLuaSpawnBatch(items);
+            };
             if (rainN > 0 && rainRate > 0.0f) {
-              if (rainRate > 60.0f) rainRate = 60.0f; // 限频: 每帧最多1个落点 (避免多水波叠加→棋盘纹)
+              // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
+              // 环径已×0.3缩放, 叠加干涉风险低)
+              if (rainRate > 180.0f) rainRate = 180.0f;
               // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
               float rad = baseRad * kWeatherRadMul
                         * std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
               float str = kRainStr * baseStr * rainSplashCoef;
               s_rainDropAccum += (double)rainRate * dtDrop;
               int n = (int)s_rainDropAccum;
-              if (n > 1) n = 1;
+              if (n > 3) n = 3;
               if (n > 0) {
                 s_rainDropAccum -= (double)n;
-                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
+                float cu[3] = {}, cv[3] = {};
+                int queued = dx11ripples::injectRandomDropsUV(
+                    n, rad, str, weatherSlot, true, cu, cv, 3);
+                // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
+                const float sizeN =
+                    std::clamp(rainSplashCoef / 1.5f, 0.0f, 1.0f);
+                spawnWaterCrowns(cu, cv, queued, 22.0f + 34.0f * sizeN,
+                                 0.30f, 0.50f);
               }
             } else {
               s_rainDropAccum = 0.0;
             }
             if (hailN > 0 && hailRate > 0.0f) {
-              if (hailRate > 24.0f) hailRate = 24.0f;
-              float rad = baseRad * kHailRadMul;
-              float str = kHailStr * baseStr;
+              // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点)
+              if (hailRate > 72.0f) hailRate = 72.0f;
+              // #10268风主令: 雹·波纹/水花大小随降水强度 (对齐雨的做法)
+              const float hailI =
+                  std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
+              float rad = baseRad * kHailRadMul * hailI;
+              float str = kHailStr * baseStr * (0.6f + 0.4f * hailI);
               s_hailDropAccum += (double)hailRate * dtDrop;
               int n = (int)s_hailDropAccum;
-              if (n > 1) n = 1; // 每帧最多1个 (避免多水波叠加→棋盘纹)
+              if (n > 3) n = 3; // 每帧≤3 (环径小, 干涉风险低)
               if (n > 0) {
                 s_hailDropAccum -= (double)n;
-                dx11ripples::injectRandomDrops(n, rad, str, weatherSlot, true);
+                // 海洋模式水面由GPU每雹落水冠负责(c2_life_ground), 此处
+                // 仅非海洋水面mask生成CPU冠, 避免双重冠花。
+                const bool oceanWater = weather::params().oceanEnabled &&
+                    fxcurvemask::active(fxcurvemask::Slot::Ripple);
+                float cu[3] = {}, cv[3] = {};
+                int queued = dx11ripples::injectRandomDropsUV(
+                    n, rad, str, weatherSlot, true, cu, cv, 3);
+                if (!oceanWater)
+                  spawnWaterCrowns(cu, cv, queued,
+                                   34.0f + 62.0f * std::clamp(
+                                       weather::params().precipIntensity,
+                                       0.05f, 1.0f),
+                                   0.38f, 0.62f);
               }
             } else {
               s_hailDropAccum = 0.0;
