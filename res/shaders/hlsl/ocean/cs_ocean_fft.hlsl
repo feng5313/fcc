@@ -139,7 +139,7 @@ float2 getSpectrumAmp(int2 id, int2 dims, float kCut) {
     float wNorm = disp.y / k * dk.x * dk.y;
     float s = tmaSpectrum(w, c1.y, c1.x);        // ωp, α
     // #10150 风主令: 级联0 低通 (kCut=2π/2m) — 短于 2m 的细节带全归
-    // 级联1 (tile 固定 4m, 与主波长解耦); 级联1 kCut=0 → lp=1。
+    // 级联1 (tile=tile0×0.28 恒比例, #2215); 级联1 kCut=0 → lp=1。
     // 旧 detail 衰减项 exp(-(1-d)²k²) 已删: d=0/2 对称相等=两头失效。
     float lp = 1.0;
     if (kCut > 0.0) { float kr = k / kCut; lp = exp(-kr * kr * kr * kr); }

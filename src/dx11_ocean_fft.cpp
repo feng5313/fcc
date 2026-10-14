@@ -43,7 +43,11 @@ struct F4 {
 };
 struct I2 { int x, y; };
 
-const int kMapSize = 256;      // FFT 分辨率 (High 档可升 512)
+const int kMapSize = 512;      // FFT 分辨率 (#2215 256→512: texel 密度×4
+                               // 根治泡沫/细节波平铺棋盘感 — 4m tile/256
+                               // = 6.25px/m 泡沫斑块粗稀成显眼圆斑阵列,
+                               // 512 = 128px/m 细腻; GPU 显存+48MB/FFT单次
+                               // ~1.6ms(50Hz 轮转单级联) 实测可承受)
 const int kCascades = 2;       // 级联数 (主波 + 细节)
 const float kDepth = 20.0f;    // 水深 m (Godot DEPTH)
 const float kSwell = 0.8f;     // 涌浪整形
@@ -485,13 +489,15 @@ void frameUpdate(bool enabled) {
         Cascade& C = s_c[c];
         // 级联0: 谱峰=waveLength (UI语义), tile 2.2× 容纳峰+长波尾巴;
         //         谱生成端加 2m 低通 (cs fft) — 短于 2m 的细节带全归级联1
-        // #10150 风主令: 级联1 tile 固定 4m (谱峰自动=4/2.2≈1.8m,
-        //         细节带 2m~1.6cm) — 细节波波长与主波长解耦 (调主波长
-        //         不再改变细节波尺度; 新默认主波4m下 2m 分界语义正确);
-        //         200m 取景标定下细节波≈1%图宽=毛细波纹理观感。
-        //         细节总量由 normScale(waveDetail) 独立控制 (0=无细节波)
+        // #2215 级联1 恒比例 0.28 (tile1=tile0×0.28): ①频谱连续覆盖 —
+        //         旧恒 4m 在主波长拉大时 4m~tile0 间出现谱洞(中尺度波缺
+        //         失); ②两级联周期非公度错开 — 同向网格对齐叠加=平铺
+        //         棋盘感 (风主 #10341 实锤), 恒比例 3.6:1≈参考 88/57/16
+        //         的 57/16 比例, 网格永不对齐; ③细节总量仍由 normScale
+        //         (waveDetail) 独立控制。默认主波 8m 时 tile1≈4.9m 与旧
+        //         4m 观感连续。
         float peakLen = (std::max)(p.waveLength, 4.0f);
-        float tile = (c == 0) ? peakLen * 2.2f : 4.0f;
+        float tile = (c == 0) ? peakLen * 2.2f : peakLen * 2.2f * 0.28f;
         float wind = (c == 0) ? wl : (std::min)(wl * 1.4f, 34.0f);
         // auto-fetch: 把 JONSWAP 峰放进 tile (k_p=2π/peakLen; ω_p=深水色散)。
         // 系数 266700 → fetch≈550km (Godot 默认域, α≈0.008): 旧 10648 反推
@@ -503,8 +509,12 @@ void frameUpdate(bool enabled) {
         float alpha = jonswapAlpha(wind, fetch);
         float foamAmtG = (c == 0)
             ? (std::min)((std::max)(p.foamAmount, 0.0f) * 4.0f, 10.0f)
-            : 0.0f;   // #9766 细节级联不起沫 (原版 main.tscn cascade1 foam=0):
-                      // 细波(峰7.3m/tile52m)折叠散布全水面 = 雪花斑根因
+            // #2215 细节级联起沫 (对齐参考 main.tscn cascade2 foam=3):
+            // 浪尖细碎白沫主力 — 级联1 细波折叠只在最陡处 (whitecap 0.75
+            // 高门槛) = 浪尖细节; #9766 删除时级联1=52m 中尺度波折叠散布
+            // 全水面雪花斑, 现为 0.28×tile 细波语义已变。
+            // 量级 0.35×: 泡沫量拉满(foamAmtG=8)时细节沫=2.8 ≈ 参考 3.0。
+            : (std::min)((std::max)(p.foamAmount, 0.0f) * 4.0f, 10.0f) * 0.35f;
         float dispS = p.waveHeight * ((c == 0) ? 0.85f : 0.30f);
         // #10150 风主令: 级联0(主波) 法线增益随波高同步 — FFT 谱能量由
         // 风速/fetch 决定 (与 waveHeight 无关), 旧恒 1.0 → 波高0时位移平坦
@@ -533,7 +543,9 @@ void frameUpdate(bool enabled) {
         }
         C.tile = tile; C.windSpeed = wind; C.angle = ang;
         C.alpha = alpha; C.wp = wp;
-        C.whitecap = (c == 0) ? 0.5f : 0.4f;
+        // 级联1 whitecap 0.75 高门槛: 4m 毛细波只在最陡折叠处起沫
+        // (#2215 浪尖细节沫, 防全水面散布雪花斑)
+        C.whitecap = (c == 0) ? 0.5f : 0.75f;
         C.foamAmount = foamAmtG;
         C.dispScale = dispS; C.normScale = normS;
         C.acc += dt;

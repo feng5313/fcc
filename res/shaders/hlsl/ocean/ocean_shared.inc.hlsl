@@ -250,8 +250,10 @@ FftSum fftWavesG(float2 xz, float dist,
         s.foam += n4.w * fade;
     }
     // #10150 泡沫波高联动: Jacobian 白帽场是谱固有属性 (与 waveHeight 无关)
-    // — 波高0时位移平坦但泡沫场仍非零 = "平静水面挂白沫"。锚点 0.45m。
-    s.foam *= saturate(waveHeight * 2.2);
+    // — 波高0时位移平坦但泡沫场仍非零 = "平静水面挂白沫"。
+    // #2215 系数 2.2→4.0: 默认微浪 0.16m 下旧值压制泡沫至 35% (量级远低
+    // 参考项目), 4.0 时默认 64%/0.25m 全量/波高0 仍归零 (语义不变)。
+    s.foam *= saturate(waveHeight * 4.0);
     // #10150 200m取景标定: 远场法线趋平/细节衰减的视觉距离随 kW=camH/4.5
     // 等比放大 (camH=45m 取景下"远场"=10×远); tileLen·55 物理平铺域不变
     float kW = camH / 4.5;
@@ -546,7 +548,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
           * sunGlitter * 0.22 * occl;
     spec = min(spec, float3(5.5, 5.5, 5.5));
 
-    // ── 泡沫 (worley Gerstner回退 / FFT Jacobian 场 + fbm碎粒) ──
+    // ── 泡沫 (worley Gerstner回退 / FFT Jacobian 场 + fbm边缘破碎) ──
     float wMix = 0.0; float patchW = 0.0;
     if (r18.x <= 0.5) {
         float2 fuv = xzW * 0.55 + rip.xy * 0.05 + waveGrad * 1.15;
@@ -563,18 +565,17 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                                    worleyTex.SampleLevel(sampW, xzW * 0.22, 0).r);
         patchW = (0.60 * patch + 0.40 * patchFine) * lerp(0.55, 1.0, feather);
     }
-    float2 fuvF = xzW * 1.1 + rip.xy * 0.06 - windXZ * time * 0.02;
-    float fineTex = skFbm2(fuvF, 2, 2.5, 0.55);
-    float midTex = skFbm2(fuvF * 0.22 + 3.7, 2, 2.5, 0.55);
-    float fineC = saturate((fineTex - 0.44) * 2.8 + 0.5);
-    float midC = saturate((midTex - 0.44) * 2.8 + 0.5);
-    float foamGrain = lerp(0.38, 1.0, fineC) * lerp(0.55, 1.0, midC);
 
     // #10150 岸边泡沫 = FFT 波场涌现 (非叠加带): 白帽场 (Jacobian 破碎,
     // 随波峰运动) + 浅水破碎超限 brkEx (实际波峰高 max(wsH,0)·2 vs Miche
     // 极限 0.78d — 波峰拍岸经过时超限起沫/随波退去, 完全动态无静态包络;
     // 波高0→brkEx=0+白帽场×0=无泡沫; 缓坡宽带/陡坡窄带自动)。
     // 泡沫量 foamAmt(0~2) = 全场泡沫总闸 (0=无沫; 浅水破碎带随量增强)。
+    // #2215 泡沫量级对齐参考项目 (GodotOceanWaves water.gdshader:86
+    //   foam_factor = smoothstep(0,1,foam*0.75)*exp(-dist*0.0075) 直 mix):
+    // 旧版 FFT 路径额外叠 foamGrain fbm 掩码 × grains 二次掩码 × dayF
+    // 三层衰减 (连乘典型 ~0.06) = 泡沫被压成"浪尖少量椭圆斑块"根因;
+    // 夜间变暗由 foamLitK 颜色承担 (覆盖范围不随昼夜缩, 物理正确)。
     float foamK = 1.15 * foamAmt;                          // 泡沫量总闸
     float brkEx = 0.0;
     if (shallow > 0.004) {
@@ -588,27 +589,18 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float crest = (r18.x > 0.5)
         ? smoothstep(0.0, 1.0, fftFoam * 0.75 + brkEx * 1.3 + foamEdgeN * 0.22)
           * exp(-t * 0.0075 / kW0)
-          * foamGrain * foamK * lerp(0.5, 1.6, shallow)
+          * foamK * lerp(0.5, 1.6, shallow)
         : smoothstep(0.46, 0.24, jacProxy) * patchW * 0.85 * foamK
           * saturate(1.0 - distFade * 0.6);
-    crest *= lerp(0.40, 1.0, dayF);   // 夜间白沫变暗 (月光)
 
     float rainFoam;
     if (r18.x > 0.5) {
         rainFoam = smoothstep(0.28, 0.52, -rip.z) * saturate(fftFoam * 1.3)
-                 * foamGrain * 0.7;
+                 * 0.7;
     } else {
         rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
     }
-    float2 dxw = ddx(xzW), dyw = ddy(xzW);
-    float wpp = max(length(dxw), length(dyw));
-    wpp = max(wpp, 1e-4);
-    float2 buv2 = (xzW - windXZ * time * 0.03 + rip.xy * 0.15) / (3.0 * wpp);
-    float n1 = skFbm2(buv2, 2, 2.2, 0.55);
-    float n2 = skFbm2(buv2 * 2.7 + 4.4, 2, 2.2, 0.55);
-    float grains = n1 * 0.65 + n2 * 0.35;
-    float foam = saturate(crest + rainFoam)
-               * lerp(0.42, 1.0, saturate((grains - 0.34) * 2.8));
+    float foam = saturate(crest + rainFoam);
     foam *= crestFade;
 
     // ── 合成 (线性) ──
