@@ -196,10 +196,10 @@ struct PhysicsParams {
   // 布料(曲线)物理
   float sbScale = 0.27f;        // 物理缩放: 1 NDC = 此值米
   float sbMass = 16.0f;          // 布料总质量(kg)
-  float sbDamping = 160.0f;      // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+  float sbDamping = 60.0f;       // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
                                   // 实际zeta = sbDamping * forceFactor(0.001)
-  float sbStiffness = 0.66f;    // PBD约束刚度(0~1)
-  float sbSpringK = 16.0f;       // 位置弹簧刚度(N/m)
+  float sbStiffness = 0.5f;      // PBD约束刚度(0~1)
+  float sbSpringK = 12.0f;       // 位置弹簧刚度(N/m)
   float sbDomeHeight = 0.02f;    // 穹顶中心高度(米)
   float sbInitialImpulse = 0.0f;    // 初始冲量(米)
   float sbPokeStrength = 9.0f;      // 戳刺力度(m)

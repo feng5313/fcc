@@ -202,7 +202,7 @@ void KeyBindSystem::initDefaults() {
       // Mouse actions
       {"drag_whole_curve", "拖拽整条曲线而非单个控制点", "鼠标", false},
       {"softbody_impulse", "对布料/全图布料施加深度冲击", "鼠标", false},
-      {"rmb_drag_particle", "右键拖拽布料/全图布料质点", "鼠标", false},
+      {"rmb_drag_particle", "拖拽布料/全图布料质点", "鼠标", false},
 
       // Media keys (merged into navigation/display actions)
       {"volume_up", "媒体键：音量增大", "媒体", false},
@@ -378,7 +378,7 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Mouse, 0, BIND_MOD_ALT, "drag_whole_curve", "Alt+左键"},
       {BindInputType::Mouse, 1, BIND_MOD_SHIFT, "softbody_impulse",
        "Shift+右键"},
-      {BindInputType::Mouse, 1, BIND_MOD_NONE, "rmb_drag_particle", "右键"},
+      // rmb_drag_particle 无默认绑定, 可在键鼠设置中自定义
 
       // Media keys (merged: MediaPlay→toggle_pause, MediaPrev→video_seek_back,
       // MediaNext→video_seek_fwd)
@@ -1066,10 +1066,6 @@ void KeyBindSystem::renderTab() {
   ImGui::TextWrapped(
       "- %s", _("右键绘制曲线: "
                 "线框可见时右键拖拽绘制贝塞尔曲线（始终绑定右键，不可修改）"));
-  ImGui::TextWrapped(
-      "- %s",
-      _("右键长按: "
-        "线框可见时右键长按切换线框显示/隐藏（始终绑定右键，不可修改）"));
   ImGui::TextWrapped(
       "- %s", _("曲线拖拽时滚轮: "
                 "拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"));

@@ -3178,7 +3178,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static double s_lastRmbClickTime = 0;
   static float s_rmbDownX = 0, s_rmbDownY = 0;
   static bool s_rmbDraggingParticle = false;
-  static bool s_rmbLongPressed = false; // 长按已触发(防止松开时再触发单击)
+  static bool s_rmbLongPressed = false; // 右键长按已判定(松开时抑制单击检测)
   static bool s_dragInCurve = false;    // 拖动起点在曲线内
   static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
   static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
@@ -3386,16 +3386,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.needsUpdate = true;
     }
   } else if (rmbDown && s_rmbWasDown) {
-    // 按住期间: 检测是否开始拖动, 取消绘制/布料拖拽
+    // 按住期间: 长按事件检测
     float moveDist = std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
-    // FBX 模式长按无意义(线框覆盖切换对3D模型无意义)且易误触 —
-    // 按住右键旋转期间不标记长按
+    // FBX 模式按住右键旋转模型, 不标记长按
     if (moveDist > g_config.dragThreshold) {
-      // 已开始拖动, 取消可能的长按
+      // 已开始拖动, 取消长按判定
       s_rmbLongPressed = false;
     } else if (!s_rmbOrbitFbx) {
-      // 未移动, 到时间标记长按(释放时才真正触发)
+      // 未移动, 到时间标记长按
       double holdDur = curTime - s_rmbDownTime;
       if (holdDur >= g_config.rmbHoldDuration &&
           holdDur <= g_config.longPressMaxDuration) {
@@ -3478,11 +3477,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                   (float)std::pow(cursorPos.y - s_rmbDownY, 2));
     wasDragged = wasDragged && (releaseMoveDist >= g_config.dragThreshold);
 
-    // 右键长按触发（鼠标抬起时判定）
-    if (s_rmbLongPressed) {
-      toggleOverlayWithResident();
-    } else {
-      // 右键单击检测 (快速松开+无拖拽, 且非长按)
+    // 长按松开不触发单击检测(单击/菜单/冲量)
+    if (!s_rmbLongPressed) {
+      // 右键单击检测 (快速松开+无拖拽)
       double pressDur = curTime - s_rmbDownTime;
       float moveDist = releaseMoveDist;
       if (pressDur < 0.3 && moveDist < g_config.dragThreshold && !wasDragged &&
@@ -4043,7 +4040,8 @@ void toggleOverlayWithResident() {
       applyResidentMode(v.savedResidentMode);
     }
   }
-  v.showToast(g_overlay.visible ? _("右键画线框") : _("右键拖拽"));
+  if (g_overlay.visible)
+    v.showToast(_("右键画线框"));
   v.needsUpdate = true;
 }
 

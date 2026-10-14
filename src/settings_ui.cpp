@@ -3114,30 +3114,6 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
-      ImGui::Separator();
-      // 局部物体参数（仅线框可见且右键点击控制点时可用）
-      {
-        std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
-        bool localSelected =
-            isCurvePhysicsOpen() && curvePhysicsCurveIdx() == s_menuCtrlPtCurve;
-        if (g_overlay.visible &&
-            ImGui::MenuItem(_("局部物体参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
-                            localSelected, s_menuCtrlPtCurve >= 0)) {
-          toggleCurvePhysicsParams(s_menuCtrlPtCurve);
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      // 局部物体编辑
-      {
-        std::string sc = keybinds().shortcutForAction("toggle_overlay");
-        if (sc.empty())
-          sc = "B";
-        if (ImGui::MenuItem(g_overlay.visible ? _("退出物体编辑") : _("局部物体编辑"),
-                            sc.c_str())) {
-          toggleOverlayWithResident();
-          ImGui::CloseCurrentPopup();
-        }
-      }
       ImGui::EndMenu();
     }
     // 图片参数 (本图专用, 位于特效编辑上方)
@@ -3147,6 +3123,17 @@ void renderContextMenu() {
                           ipSc.empty() ? nullptr : ipSc.c_str(),
                           isPhysicsParamsOpen())) {
         togglePhysicsParams();
+        ImGui::CloseCurrentPopup();
+      }
+    }
+    // 局部物体编辑(切换线框编辑模式)
+    {
+      std::string sc = keybinds().shortcutForAction("toggle_overlay");
+      if (sc.empty())
+        sc = "B";
+      if (ImGui::MenuItem(g_overlay.visible ? _("退出物体编辑") : _("局部物体编辑"),
+                          sc.c_str())) {
+        toggleOverlayWithResident();
         ImGui::CloseCurrentPopup();
       }
     }
@@ -4196,6 +4183,23 @@ void renderSettingsWindow() {
       configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 48.0f,
                         "%.0f");
 
+      // ---- 贝塞尔曲线 ----
+      ImGui::Separator();
+      ImGui::TextColored(getAccentColor(), _("贝塞尔曲线"));
+      {
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("恢复默认##bezier"))) {
+          FccConfig d{};
+          g_config.bezierControlPoints = d.bezierControlPoints;
+          g_config.bezierHandleRadius = d.bezierHandleRadius;
+          s_configDirty = true;
+        }
+      }
+      configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3,
+                      64);
+      configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f,
+                        30.0f, "%.0f");
+
       // ---- 音乐视频（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
@@ -4443,6 +4447,9 @@ void renderSettingsWindow() {
           gp.sbDamping = d.sbDamping; gp.sbStiffness = d.sbStiffness;
           gp.sbSpringK = d.sbSpringK;
           gp.sbCollisionIterations = d.sbCollisionIterations;
+          gp.sbInitialImpulse = d.sbInitialImpulse;
+          gp.sbDragInfluence = d.sbDragInfluence; gp.sbNestingMassMult = d.sbNestingMassMult;
+          gp.sbMaxStretch = d.sbMaxStretch;
           applySystemPhysicsToRuntime();
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
@@ -4459,42 +4466,12 @@ void renderSettingsWindow() {
       sysSliderFloat(_("弹簧刚度"), &systemPhysics().sbSpringK, 0.0f, 36.0f,
                      "%.3f");
       sysSliderInt(_("碰撞迭代"), &systemPhysics().sbCollisionIterations, 0, 6);
-
-      ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
-      {
-        ImGui::SameLine(0, 20);
-        if (ImGui::SmallButton(_("恢复默认##cloth_inter"))) {
-          FccConfig d{};
-          PhysicsParams &gp = systemPhysics();
-          gp.sbInitialImpulse = d.sbInitialImpulse;
-          gp.sbDragInfluence = d.sbDragInfluence; gp.sbNestingMassMult = d.sbNestingMassMult;
-          gp.sbMaxStretch = d.sbMaxStretch;
-          g_config.sbRmbImpulse = d.sbRmbImpulse;
-          g_config.sbRmbImpulseRadius = d.sbRmbImpulseRadius; g_config.sbRmbDragBreak = d.sbRmbDragBreak;
-          g_config.sbRmbDragRadius = d.sbRmbDragRadius; g_config.sbRmbDragStrength = d.sbRmbDragStrength;
-          applySystemPhysicsToRuntime();
-          s_configDirty = true; g_viewer.needsUpdate = true;
-        }
-      }
       sysSliderFloat(_("初始冲量"), &systemPhysics().sbInitialImpulse, 0.0f, 0.02f,
                      "%.4f");
-      sysSliderFloat(_("拖拽惯性"), &systemPhysics().sbDragInfluence, 0.0f, 5.0f,
-                     "%.2f");
       sysSliderFloat(_("嵌套质量倍率"), &systemPhysics().sbNestingMassMult, 1.0f,
                      10.0f, "%.1f");
       sysSliderFloat(_("最大拉伸"), &systemPhysics().sbMaxStretch, 1.0f, 2.0f,
                      "%.2f");
-      configSliderFloat(_("右键单击冲量"), &g_config.sbRmbImpulse, 0.0f, 50.0f,
-                       "%.2f");
-      configSliderFloat(_("右键冲量半径"), &g_config.sbRmbImpulseRadius, 0.01f,
-                        0.1f, "%.4f");
-      configSliderFloat(_("右键拖拽截断"), &g_config.sbRmbDragBreak, 0.05f,
-                        0.3f, "%.4f");
-      configSliderFloat(_("右键拖拽半径"), &g_config.sbRmbDragRadius, 0.02f,
-                        0.15f, "%.4f");
-      configSliderFloat(_("右键拖拽力度"), &g_config.sbRmbDragStrength, 0.0f,
-                        3.0f, "%.2f");
 
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("全图布料"));
@@ -4508,6 +4485,8 @@ void renderSettingsWindow() {
           gp.sbClothMass = d.sbClothMass; gp.sbClothDamping = d.sbClothDamping;
           gp.sbClothStiffness = d.sbClothStiffness; gp.sbClothSpringK = d.sbClothSpringK;
           gp.sbClothDragInfluence = d.sbClothDragInfluence;
+          gp.sbClothInitialImpulse = d.sbClothInitialImpulse;
+          gp.sbClothMaxStretch = d.sbClothMaxStretch;
           applySystemPhysicsToRuntime();
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
@@ -4523,38 +4502,10 @@ void renderSettingsWindow() {
                      1.0f, "%.2f");
       sysSliderFloat(_("全图布料弹簧"), &systemPhysics().sbClothSpringK, 0.0f,
                      36.0f, "%.3f");
-      sysSliderFloat(_("全图布料拖拽惯性"), &systemPhysics().sbClothDragInfluence,
-                     0.0f, 12.0f, "%.1f");
-
-      ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), _("全图布料初始与交互"));
-      {
-        ImGui::SameLine(0, 20);
-        if (ImGui::SmallButton(_("恢复默认##fullcloth_inter"))) {
-          FccConfig d{};
-          PhysicsParams &gp = systemPhysics();
-          gp.sbClothInitialImpulse = d.sbClothInitialImpulse; gp.sbClothMaxStretch = d.sbClothMaxStretch;
-          g_config.sbClothRmbImpulse = d.sbClothRmbImpulse; g_config.sbClothRmbImpulseRadius = d.sbClothRmbImpulseRadius;
-          g_config.sbClothRmbDragBreak = d.sbClothRmbDragBreak; g_config.sbClothRmbDragRadius = d.sbClothRmbDragRadius;
-          g_config.sbClothRmbDragStrength = d.sbClothRmbDragStrength;
-          applySystemPhysicsToRuntime();
-          s_configDirty = true; g_viewer.needsUpdate = true;
-        }
-      }
       sysSliderFloat(_("全图布料初始冲量"), &systemPhysics().sbClothInitialImpulse,
                      0.0f, 5.0f, "%.2f");
       sysSliderFloat(_("全图布料最大拉伸"), &systemPhysics().sbClothMaxStretch,
                      1.0f, 2.0f, "%.2f");
-      configSliderFloat(_("全图布料右键单击冲量"), &g_config.sbClothRmbImpulse,
-                       0.0f, 20.0f, "%.2f");
-      configSliderFloat(_("全图布料右键冲量半径"),
-                        &g_config.sbClothRmbImpulseRadius, 0.01f, 0.1f, "%.4f");
-      configSliderFloat(_("全图布料右键拖拽截断"),
-                        &g_config.sbClothRmbDragBreak, 0.02f, 0.15f, "%.4f");
-      configSliderFloat(_("全图布料右键拖拽半径"),
-                        &g_config.sbClothRmbDragRadius, 0.02f, 0.2f, "%.4f");
-      configSliderFloat(_("全图布料右键拖拽力度"),
-                        &g_config.sbClothRmbDragStrength, 0.0f, 1.5f, "%.2f");
 
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("微风"));
@@ -4595,23 +4546,6 @@ void renderSettingsWindow() {
                      "%.3f");
       sysSliderFloat(_("波纹频率"), &systemPhysics().windFrequency, 0.0f, 3.0f,
                      "%.2f");
-
-      // ---- 贝塞尔曲线 ----
-      ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), _("贝塞尔曲线"));
-      {
-        ImGui::SameLine(0, 20);
-        if (ImGui::SmallButton(_("恢复默认##bezier"))) {
-          FccConfig d{};
-          g_config.bezierControlPoints = d.bezierControlPoints;
-          g_config.bezierHandleRadius = d.bezierHandleRadius;
-          s_configDirty = true;
-        }
-      }
-      configSliderInt(_("贝塞尔控制点数"), &g_config.bezierControlPoints, 3,
-                      64);
-      configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f,
-                        30.0f, "%.0f");
       ImGui::PopItemWidth();
       ImGui::EndChild();
       ImGui::EndTabItem();
@@ -6196,23 +6130,13 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (uiSliderInt(_("碰撞迭代"), &params.sbCollisionIterations, 0, 6))
     s_ppDirty = true;
-
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
   if (uiSliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
-                   "%.4f"))
-    s_ppDirty = true;
-  if (uiSliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 30.0f,
-                   "%.2f"))
-    s_ppDirty = true;
-  if (uiSliderFloat(_("拖拽惯性"), &params.sbDragInfluence, 0.0f, 5.0f,
-                   "%.2f"))
+                    "%.4f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("嵌套质量倍率"), &params.sbNestingMassMult, 1.0f,
-                   10.0f, "%.1f"))
+                    10.0f, "%.1f"))
     s_ppDirty = true;
-  if (uiSliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f,
-                   "%.2f"))
+  if (uiSliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f, "%.2f"))
     s_ppDirty = true;
 
   ImGui::Separator();
@@ -6229,13 +6153,10 @@ void renderPhysicsParamsWindow() {
                    1.0f, "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 36.0f,
-                   "%.3f"))
-    s_ppDirty = true;
-  if (uiSliderFloat(_("全图布料拖拽惯性"), &params.sbClothDragInfluence,
-                   0.0f, 12.0f, "%.1f"))
+                    "%.3f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
-                   0.0f, 5.0f, "%.2f"))
+                    0.0f, 5.0f, "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
                    2.0f, "%.2f"))
