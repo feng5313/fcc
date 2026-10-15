@@ -234,9 +234,35 @@ float2 detailNormal(float2 xz, float dist) {
 // ----------------------------------------------------------------------------
 struct FftSum { float h; float2 grad; float foam; };
 
+// ── #2218 参考 water.gdshader L41-70 直译: 三次 B 样条权重 + 4-tap
+// bicubic 采样 (GPU Gems2 Ch20)。远距法线纹理欠采样 (屏幕像素>texel) 时
+// bilinear 单点采样=空间混叠噪声, FFT 场每帧演化 → 噪声每帧重随机 =
+// 高频闪烁 (浪尖果冻样抖动源)。bicubic ≈4×4 加权平滑根治。
+float4 oceanCubicW(float a) {
+    float a2 = a * a, a3 = a2 * a;
+    return float4(-a3 + 3 * a2 - 3 * a + 1, 3 * a3 - 6 * a2 + 4,
+                  -3 * a3 + 3 * a2 + 3 * a + 1, a3) * (1.0 / 6.0);
+}
+float4 oceanTexBicubic(Texture2DArray t, SamplerState smp, float3 uvw,
+                       float mapSize) {
+    float2 uv = uvw.xy * mapSize + 0.5;
+    float2 f = frac(uv);
+    float4 wx = oceanCubicW(f.x), wy = oceanCubicW(f.y);
+    float4 g = float4(wx.xz + wx.yw, wy.xz + wy.yw);
+    float4 h = (float4(wx.yw, wy.yw) / g
+                + float2(-1.5, 0.5).xyxy + floor(uv).xxyy) / mapSize;
+    float2 w = g.xz / (g.xz + g.yw);
+    return lerp(
+        lerp(t.Sample(smp, float3(h.yw, uvw.z)),
+             t.Sample(smp, float3(h.xw, uvw.z)), w.x),
+        lerp(t.Sample(smp, float3(h.yz, uvw.z)),
+             t.Sample(smp, float3(h.xz, uvw.z)), w.x), w.y);
+}
+
 FftSum fftWavesG(float2 xz, float dist,
                  float slopeGain, float hGainBase, float cGainBase) {
     FftSum s = { 0.0, float2(0, 0), 0.0 };
+    static const float kMapSize = 512.0;   // dx11_ocean_fft kMapSize 同源
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         float2 uv = xz * sc.xy;
@@ -244,7 +270,12 @@ FftSum fftWavesG(float2 xz, float dist,
         float fade = saturate(1.0 - dist / (tileLen * 55.0));
         if (fade <= 0.0) continue;
         float4 d = fftDispTex.Sample(sampW, float3(uv, (float)c));
-        float4 n4 = fftNormTex.Sample(sampW, float3(uv, (float)c));
+        // #2218 参考同源: 远距 (ppm<10) bicubic 平滑 / 近距 bilinear 保锐
+        float ppm = kMapSize * min(sc.x, sc.y);
+        float4 n4 = lerp(oceanTexBicubic(fftNormTex, sampW,
+                                         float3(uv, (float)c), kMapSize),
+                         fftNormTex.Sample(sampW, float3(uv, (float)c)),
+                         saturate(ppm * 0.1));
         s.h += d.y * sc.z * fade;
         s.grad += n4.xy * sc.w * fade;
         s.foam += n4.w * fade;
