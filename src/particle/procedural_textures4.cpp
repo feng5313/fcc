@@ -32,7 +32,8 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
             float dx = x - cx, dy = y - cy;
             float r = sqrtf(dx*dx + dy*dy);
             // 火星默认橙红 (hue18 s0.95 l0.62); 电弧(7)/萤火虫(5)各自覆盖
-            float alpha = 0, R = 255, G = 130, B = 45;
+            // (255,78,18) 深饱和橙红 — additive白热渗透下G过高显黄, 贴近真实炭火
+            float alpha = 0, R = 255, G = 78, B = 18;
 
             switch (variant) {
                 case 0: { // 球形光点 (亮度饱和度拉满: 白热核+饱和橙红晕)
@@ -41,7 +42,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     float haloA = powf(clamp01(1.0f - r / (30.0f * s)), 1.3f);
                     alpha = std::max(coreA, haloA * 0.92f);
                     if (coreA > 0.01f) { R = 255; G = 255; B = 245; }   // 白热核
-                    else               { R = 255; G = 96;  B = 26; }    // 饱和橙红晕
+                    else               { R = 255; G = 74;  B = 14; }    // 饱和橙红晕(深橙消黄化)
                     break;
                 }
                 case 1: // 星形(4角)
@@ -115,18 +116,20 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     break;
                 case 8: { // 流星 — 真实流星形态: 白热球状头部 + 锥形烧蚀尾迹
                     // 方向约定: atlas无翻转, sprite顶(v=1)=生成图底部(dy>0) →
-                    // 头部画在 dy≈+28s (sprite最顶=v≈0.94=运动方向前端);
+                    // 头部画在 dy≈+20s (sprite v≈0.81=运动方向前端区);
                     // 物理CS roll=atan(-vel.x,vel.y)使sprite顶指向速度方向 → 头前尾后严格对齐;
-                    // VS按速度向尾侧(-off.y)拉伸时头部锚定在前端 (近 Tip 无前导空带)
+                    // VS按速度向尾侧(-off.y)拉伸 — 头部不再贴quad顶边(v旧值0.94距顶仅8px
+                    // <光晕σ11px → 边缘强度0.77被quad硬切=方头, 风主#2222);
+                    // 现头心距顶16px + σ收至9px → 边缘强度≈0.2 圆头无切断线
                     float hx = dx;
-                    float hy = dy - 28.0f * s;          // 头部中心 (0, +28s → v=0.9375)
+                    float hy = dy - 20.0f * s;          // 头部中心 (0, +20s → v≈0.81)
                     float rHead2 = hx * hx + hy * hy;
-                    // 头部: 白热核心 + 暖色光晕 (高斯; 光晕近顶边自然裁切=头部贴前端)
+                    // 头部: 白热核心 + 暖色光晕 (高斯; σ×3=27px<距顶40px 完整内含)
                     float core = expf(-rHead2 / (2.0f * (2.2f * s) * (2.2f * s))) * 1.5f;
-                    float halo = expf(-rHead2 / (2.0f * (5.5f * s) * (5.5f * s))) * 0.55f;
+                    float halo = expf(-rHead2 / (2.0f * (4.0f * s) * (4.0f * s))) * 0.55f;
                     // 尾迹: 从头部向 -dy (sprite下=尾侧) 延伸, 锥形收窄+平方亮度衰减
                     float tLen = 52.0f * s;
-                    float tT = clamp01((28.0f * s - dy) / tLen); // 0=头部, 1=尾尖
+                    float tT = clamp01((20.0f * s - dy) / tLen); // 0=头部, 1=尾尖
                     float tw = (3.2f * s) * (1.0f - 0.88f * tT); // 尾宽随距离收窄
                     float lat = fabsf(dx) / std::max(tw, 0.01f);
                     float tProfile = (1.0f - tT); tProfile *= tProfile;
@@ -139,15 +142,15 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                         // 色温: 头白热 → 尾橙红 (烧蚀温度梯度)
                         float heat = clamp01(core / (core + halo * 0.6f + trail + 1e-4f));
                         R = 255;
-                        G = (int)(120.0f + 135.0f * heat);
-                        B = (int)(20.0f + 235.0f * heat * heat);
+                        G = (int)(104.0f + 151.0f * heat);
+                        B = (int)(16.0f + 239.0f * heat * heat);
                         alpha = aF;
                     }
                     break;
                 }
                 case 9: { // 光斑 (萤火虫光晕算法+橙红, 行为同光点)
-                    // 萤火虫billboard光晕复刻, 颜色改饱和橙红 (255,115,40)
-                    const float fR = 255.0f, fG = 115.0f, fB = 40.0f;
+                    // 萤火虫billboard光晕复刻, 颜色改饱和橙红 (255,95,28)
+                    const float fR = 255.0f, fG = 95.0f, fB = 28.0f;
                     const float coreR = 0.045f, glowR = 0.22f, inten = 1.0f;
                     float nx = (x + 0.5f - cx) / cx;
                     float ny = (y + 0.5f - cy) / cy;
@@ -236,8 +239,8 @@ Texture generateEmberTexture(uint32_t seed) {
                     float hot = clamp01(gaussF(rr2, 0.20f));   // 白热因子
                     float mid = clamp01(gaussF(rr2, 0.42f));   // 橙红因子
                     R = 200.0f + 55.0f * mid + 0.0f * hot;     // 边200 → 中255 → 核255
-                    G = 18.0f  + 97.0f * mid + 120.0f * hot;   // 18 → 115 → 235
-                    B = 18.0f  + 22.0f * mid + 130.0f * hot;   // 18 → 40  → 170
+                    G = 18.0f  + 86.0f * mid + 120.0f * hot;   // 18 → 104 → 235
+                    B = 18.0f  + 18.0f * mid + 130.0f * hot;   // 18 → 36 → 170
                     alpha = aF;
                 }
             }

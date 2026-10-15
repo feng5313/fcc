@@ -128,8 +128,13 @@ float4 sampleAtlas(float2 uv){
     if(vTexIdx>=0 && vTexIdx<uAtlasCount){
         float4 a=uAtlasUVs[vTexIdx];
         uv=lerp(a.xy,a.zw,uv);
-        // 分页atlas — 层=槽位页号(单页=层0兼容)
-        return uTextureAtlas.Sample(s0, float3(uv, (float)uAtlasPages[vTexIdx]));
+        float3 auv=float3(uv, (float)uAtlasPages[vTexIdx]);
+        // 火星(type4)强制mip0 — 小quad下自动mip平均稀释发光核心:
+        // 128px slot→16px quad (LOD≈3) 白核α1.0被4x4盒平均稀释到<0.4,
+        // heatCore/additive能量同塌 = 自发光体暗淡根因;
+        // mip0高频星芒在小quad自然采样丢失, 残留核心=亮度完整光点(火星即点状发光体)
+        if(vType==4u) return uTextureAtlas.SampleLevel(s0, auv, 0.0);
+        return uTextureAtlas.Sample(s0, auv);
     }
     return float4(1.0,1.0,1.0,1.0);
 }
@@ -1028,29 +1033,64 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
         float3 mcol;
         if(meteorSv8) mcol = vColor.rgb; else mcol = tc.rgb;
         if(vAtlasColor != 0){
-            col = mcol;
-            col *= (0.75 + vBlink * 0.25);
-            col += mcol * vGlow * 0.35;
+            // 真实炭火火星: 程序化色温梯度主体(白热核→饱和主色晕) + 贴图形状余晖
+            // (additive LDR下色温梯度是唯一能同时保"亮"与"饱和"的路径:
+            //  贴图色×统一增益会R/G同爆→黄白; 分通道色温让外围G/B<1显饱和橙红)
+            col = mcol * (0.88 + vBlink * 0.12);     // 贴图原色底(暗部/臂余晖)
+            if(!meteorSv8){
+                // 流星跳过程序化核/晕: 速度拉伸quad上头部锚定核(圆心v≈0.94,
+                // 半径0.06~0.16)上缘超出quad边界被硬切=方头; 流星自有VS色温
+                // 动态+贴图白热头核+锥形尾迹的完整设计, 仅提亮即可
+                float2 pc = vUV - 0.5;
+                float rad2 = dot(pc, pc) * 4.0;      // 0=中心, 1=quad边缘(半径归一平方)
+                // 白热核快速过渡(半径12~21%) — 过渡带过宽会让中段G 0.5~1成黄带
+                float heatCore = 1.0 - smoothstep(0.015, 0.045, rad2);
+                float haloG = exp(-rad2 * 4.0);      // 高斯主色晕(有效半径~50% quad)
+                float mx = max(max(mcol.r, mcol.g), mcol.b);
+                float3 emberRGB = mcol / max(mx, 1e-3);  // 贴图色相饱和主色(亮度归一)
+                float3 body = emberRGB * (0.55 + 0.85 * haloG) * vGlow;
+                body = lerp(body, float3(1.0, 0.97, 0.88) * 2.4, heatCore * 0.52);
+                col = lerp(col, body, 0.85);         // 主体换程序化梯度(贴图色15%保细节)
+                col += emberRGB * tc.a * 0.5;        // 贴图形状余晖(星芒/螺旋/十字臂)
+                a = clamp(a + haloG * 0.55 * vColor.a * lifeAlpha, 0.0, 1.0);
+            } else {
+                col += mcol * vGlow * 1.1;           // 流星: 贴图色温+形态直出提亮
+            }
         } else {
             // 自定义色: 形状=alpha, 颜色=用户色 (亮度随 alpha, 禁止满亮铺方块)
             col = tintCol();
             if(vTexIdx == 42){
                 // 星尘粒子: 颜色完全=昆虫自定义色, 不冲白不掺白
                 col = tintCol();
-                col *= (0.85 + vBlink * 0.15);
+                col *= (0.88 + vBlink * 0.12);
+                col += tintCol() * vGlow * 0.90;
             } else if(vTexIdx == 165){
                 // 主题色重建 — 亮度从贴图提取, 色相从tintCol(vColor hue)重建
                 // (tc.rgb直出则hue染色无效, 四变体尾迹全同色)
                 // 白核→亮主题色(蓝焰=青白/金焰=亮金), 橙环→饱和主题色
                 col = tc.rgb * (0.88 + vBlink * 0.12);
-                col = lerp(col, tintCol() * dot(tc.rgb, float3(0.50,0.50,0.50)) * 1.8, 0.65);
+                col = lerp(col, tintCol() * dot(tc.rgb, float3(0.50,0.50,0.50)) * 2.3, 0.65);
+                col += col * vGlow * 0.55;
             } else {
-                // 降低冲白保持自定义颜色 (Spark纹理alpha高, 默认0.55冲白会把颜色冲成白色)
-                float coreWhite = clamp(tc.a * 0.30, 0.0, 0.30);
+                // 核心按密度向白热偏移 (真实火星核心近白; 旧0.30冲白不足显灰暗)
+                float coreWhite = clamp(tc.a * 0.50, 0.0, 0.50);
                 col = lerp(col, float3(1.0,1.0,1.0), coreWhite);
-                col *= (0.75 + vBlink * 0.25);
-                col += tintCol() * vGlow * 0.30;
+                col *= (0.88 + vBlink * 0.12);
+                col += tintCol() * vGlow * 1.10;
             }
+            // 自定义色同标准: 程序化色温梯度(白热核+用户色相饱和晕) + 形状余晖
+            float3 tcol = tintCol();
+            float tmx = max(max(tcol.r, tcol.g), tcol.b);
+            float3 emberU = tcol / max(tmx, 1e-3);
+            float2 pcU = vUV - 0.5;
+            float rad2U = dot(pcU, pcU) * 4.0;
+            float heatU = 1.0 - smoothstep(0.015, 0.045, rad2U);
+            float haloU = exp(-rad2U * 4.0);
+            float3 bodyU = emberU * (0.55 + 0.85 * haloU) * vGlow;
+            bodyU = lerp(bodyU, float3(1.0, 0.97, 0.88) * 2.4, heatU * 0.52);
+            col = lerp(col, bodyU, 0.85);
+            col += emberU * tc.a * 0.5;
+            a = clamp(a + haloU * 0.55 * vColor.a * lifeAlpha, 0.0, 1.0);
         }
         // additive SRC_ALPHA,ONE: 直通色×形状alpha; 贴图边必须已归零
         // (火星/流星尾迹/萤火虫=自发光体, 不乘昼夜/天气光照 — #10077 风主裁决)

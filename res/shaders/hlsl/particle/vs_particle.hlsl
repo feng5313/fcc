@@ -201,6 +201,11 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
+    // 火星视觉放大2.0x — 真实炭火火星=小而醒目的自发光体; 旧8px基准在
+    // screenScale<1(小图RT)时quad仅~5px, 白热核+光晕不足1-2px=暗淡小点
+    // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
+    // 星尘(42)随后覆写rs不受影响; 流星(50)头部在2.0x上再×1.15更醒目
+    if(type==4u) rs *= 2.0;
     // 星尘粒子(texIdx=42): 随z变化大小 (近=9px, 远=5px)
     if(type==4u && (int)texIdxF==42){
         float zNorm = clamp(pos.z * 0.001 + 0.5, 0.0, 1.0);
@@ -531,7 +536,12 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         float phase = frac(sin(seed * 0.013) * 43758.5453) * 6.2831853;
         float t = uTime * 6.2831853;
         float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
-        o.vBlink = 0.3 + 0.7 * (0.5 + 0.5 * blinkRaw);
+        // 火星(4)闪烁基线0.60 — 真实炭火火星围绕亮基准小幅波动
+        // (旧基线0.3忽暗到30%如信号灯, 平均亮度也被砍~17%)
+        // 标量if/else非三元 — 本文件历史上三元多次触发fxc优化器内部bug
+        float bBase = 0.30;
+        if(type==4u) bBase = 0.60;
+        o.vBlink = bBase + (1.0 - bBase) * (0.5 + 0.5 * blinkRaw);
     } else {
         o.vBlink = 1.0;
     }
