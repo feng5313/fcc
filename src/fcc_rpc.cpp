@@ -59,6 +59,16 @@
                             // debug-server API 的进程内等价实现(HTTP/lua同源)
 #include "fcc_version.h"    // app.info 对齐 /health 需 version 字段
 #include "sfx_file.h"       // audio域(WAV/OGG→XAudio2文件播放)
+#include "weather_system.h" // ocean域 — 海洋参数/状态读取与线框开关 (#2218)
+#include "dx11_ocean.h"     // ocean域 — oceanHorizonV (#2218)
+#include "dx11_ocean_fft.h" // ocean域 — FFT级联参数/位移法线图回读 (#2218)
+#include "dx11_ocean_grid.h" // ocean域 — 网格结构快照 (#2218)
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1085,6 +1095,328 @@ static bool rpcPlugin(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ---- ocean 域 — 海洋调试 (#2218 风主令): grid线框切换 + grid数据导出 ----
+namespace {
+
+// WRAP 双线性采样 RGBA 浮点场 (z外层: slice*N*N*4) — 与 VS sampWLin 同语义
+void oceanSample4(const float* f, int N, float u, float v, float* o) {
+    u -= floorf(u); v -= floorf(v);
+    float x = u * N, y = v * N;
+    int x0 = (int)floorf(x), y0 = (int)floorf(y);
+    float fx = x - x0, fy = y - y0;
+    int x1 = (x0 + 1) % N, y1 = (y0 + 1) % N;
+    x0 %= N; y0 %= N;
+    auto at = [&](int yy, int xx, int c) {
+        return f[((size_t)yy * N + xx) * 4 + c];
+    };
+    for (int c = 0; c < 4; ++c) {
+        o[c] = (at(y0, x0, c) * (1 - fx) + at(y0, x1, c) * fx) * (1 - fy)
+             + (at(y1, x0, c) * (1 - fx) + at(y1, x1, c) * fx) * fy;
+    }
+}
+
+float oceanChoppyGain(float ch) {   // 同 ocean_shared/vs_ocean_grid choppy 映射
+    float g = (ch < 1.0f) ? (0.4f + (std::max)(ch, 0.0f) * 2.0f)
+                          : (2.4f + ((std::min)(ch, 2.0f) - 1.0f) * 0.8f);
+    return g * 0.669f;
+}
+
+// PGM(P5, 8bit) 便于目检; 写入失败返回 false
+bool oceanWritePgm(const std::string& path, int N, const std::vector<uint8_t>& px) {
+    std::ofstream f(path.c_str(), std::ios::binary);
+    if (!f) return false;
+    char hdr[64];
+    snprintf(hdr, sizeof(hdr), "P5\n%d %d\n255\n", N, N);
+    f.write(hdr, (std::streamsize)strlen(hdr));
+    f.write((const char*)px.data(), (std::streamsize)px.size());
+    return (bool)f;
+}
+
+} // namespace
+
+static bool rpcOcean(const char* op, const nlohmann::json& args,
+                     nlohmann::json& out) {
+    // ① 切换海洋 grid 线框叠加 ({on?=toggle} — 与海洋面板 mesh线框同字段)
+    if (!strcmp(op, "wireframe")) {
+        bool was = weather::params().oceanWireframe;
+        bool on = args.contains("on") ? args["on"].get<bool>() : !was;
+        weather::params().oceanWireframe = on;
+        out["ok"] = true;
+        out["was"] = was;
+        out["on"] = weather::params().oceanWireframe;
+        return true;
+    }
+    // ② 快照: 参数/派生/网格/级联状态 (无GPU回读)
+    if (!strcmp(op, "info")) {
+        const weather::Params& p = weather::params();
+        const weather::State& st = weather::state();
+        float wind = sqrtf(st.cloudWindX * st.cloudWindX +
+                           st.cloudWindZ * st.cloudWindZ);
+        out["ok"] = true;
+        out["oceanEnabled"] = p.oceanEnabled;
+        out["oceanWireframe"] = p.oceanWireframe;
+        out["gridReady"] = dx11oceangrid::ready();
+        out["oceanHorizon"] = dx11ocean::oceanHorizonV();
+        out["params"] = nlohmann::json::parse(
+            weather::paramsToJsonString(p), nullptr, false);
+        out["derived"] = {
+            {"windSpeed", wind},
+            {"cbWaveHeight", p.waveHeight * (0.55f + (std::min)(wind, 40.0f) / 34.0f)},
+            {"waveLength", p.waveLength}, {"choppy", p.waveChoppy},
+            {"choppyGain", oceanChoppyGain(p.waveChoppy)},
+            {"timeSec", st.timeSec},
+            {"flowX", sinf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
+            {"flowZ", cosf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
+        };
+        return true;
+    }
+    // ③ 导出海洋 grid 数据: FFT位移/法线图回读(raw+pgm) + 级联/网格参数 +
+    //    CPU 复刻 VS 链按各环顶点密度采样的诊断统计(软钳触发/阈值带/翻折率)。
+    //    {dir?=输出目录(缺省%TEMP%\fcc_ocean_grid), raw?=true, sample?=true}
+    if (!strcmp(op, "grid_export")) {
+        bool wantRaw = args.value("raw", true);
+        bool wantSample = args.value("sample", true);
+        std::string dir = args.value("dir", "");
+        char defDir[MAX_PATH];
+        GetTempPathA(MAX_PATH, defDir);
+        if (dir.empty()) dir = std::string(defDir) + "fcc_ocean_grid";
+        CreateDirectoryA(dir.c_str(), nullptr);
+        // 主线程执行: D3D 回读 + CPU 采样 (weather/state 只读快照)
+        auto job = [dir, wantRaw, wantSample]() -> nlohmann::json {
+            nlohmann::json j;
+            j["dir"] = dir;
+            const weather::Params& p = weather::params();
+            const weather::State& st = weather::state();
+            int N = dx11oceanfft::debugMapSize();
+            int C = dx11oceanfft::debugCascadeCount();
+            j["fft"] = {{"mapSize", N}, {"cascades", C},
+                        {"depth", dx11oceanfft::debugDepth()},
+                        {"ready", dx11oceanfft::ready()}};
+            j["gridReady"] = dx11oceangrid::ready();
+            j["oceanHorizon"] = dx11ocean::oceanHorizonV();
+            // ── 级联参数 ──
+            nlohmann::json cas = nlohmann::json::array();
+            for (int c = 0; c < C; ++c) {
+                dx11oceanfft::CascadeDebug cd;
+                dx11oceanfft::cascadeDebug(c, cd);
+                cas.push_back({
+                    {"tile", cd.tile}, {"windSpeed", cd.windSpeed},
+                    {"angle", cd.angle}, {"alpha", cd.alpha}, {"wp", cd.wp},
+                    {"whitecap", cd.whitecap}, {"foamAmount", cd.foamAmount},
+                    {"dispScale", cd.dispScale}, {"normScale", cd.normScale},
+                    {"time", cd.time}, {"acc", cd.acc}, {"dirty", cd.dirty},
+                    {"uvScale", 1.0f / (std::max)(cd.tile, 1e-3f)}});
+            }
+            j["cascades"] = std::move(cas);
+            // ── 天气/派生 (与 dx11_ocean.cpp CBOcean 填充同式) ──
+            float wind = sqrtf(st.cloudWindX * st.cloudWindX +
+                               st.cloudWindZ * st.cloudWindZ);
+            float cbWaveHeight =
+                p.waveHeight * (0.55f + (std::min)(wind, 40.0f) / 34.0f);
+            float fdir = p.flowDir * 3.14159265f / 180.0f;
+            float flowX = sinf(fdir) * p.flowSpeed;
+            float flowZ = cosf(fdir) * p.flowSpeed;
+            float gGain = oceanChoppyGain(p.waveChoppy);
+            // #2218 v5 (vs_ocean_grid.hlsl 同步): y×dispScale, xz×horizGain
+            // (物理场) — 旧 knee/umax/gMax 钳制栈全删 (dx11_ocean.cpp r25)
+            float gCap = 2.06f / (std::max)(0.55f + (std::min)(wind, 40.0f) / 34.0f, 1.0f);
+            float hg0 = (std::min)(gGain, gCap);
+            float hg1 = hg0 * 0.35f;
+            j["params"] = nlohmann::json::parse(
+                weather::paramsToJsonString(p), nullptr, false);
+            j["derived"] = {
+                {"windSpeed", wind}, {"cbWaveHeight", cbWaveHeight},
+                {"choppyGain", gGain}, {"horizGain0", hg0},
+                {"horizGain1", hg1},
+                {"timeSec", st.timeSec}, {"flowX", flowX}, {"flowZ", flowZ},
+                {"camHeight", (std::max)(p.camHeight,
+                                         weather::Params::kCamHeightMin)}};
+            // ── GPU 纹理回读 ──
+            nlohmann::json jfiles = nlohmann::json::array();
+            std::vector<float> dispF, normF;
+            if (!dx11oceanfft::readbackFields(dispF, normF)) {
+                j["error"] = "readback failed (fft not ready?)";
+                return j;
+            }
+            // 纹理逐通道统计 + raw/PGM 落盘
+            for (int c = 0; c < C; ++c) {
+                const float* d = &dispF[(size_t)c * N * N * 4];
+                const float* n = &normF[(size_t)c * N * N * 4];
+                nlohmann::json chs = nlohmann::json::array();
+                const char* dname[4] = {"hx", "hy", "hz", "w"};
+                for (int ch = 0; ch < 4; ++ch) {
+                    double mn = 1e30, mx = -1e30, ss = 0;
+                    for (int i = 0; i < N * N; ++i) {
+                        float v = d[(size_t)i * 4 + ch];
+                        mn = (std::min)(mn, (double)v);
+                        mx = (std::max)(mx, (double)v);
+                        ss += (double)v * v;
+                    }
+                    chs.push_back({{"name", dname[ch]}, {"min", mn},
+                                   {"max", mx},
+                                   {"std", sqrt(ss / (double)(N * N))}});
+                }
+                j["dispStats"].push_back({{"cascade", c},
+                                          {"channels", std::move(chs)}});
+                if (wantRaw) {
+                    char path[MAX_PATH];
+                    snprintf(path, sizeof(path), "%s\\ocean_disp_c%d.f32",
+                             dir.c_str(), c);
+                    std::ofstream f(path, std::ios::binary);
+                    f.write((const char*)d,
+                            (std::streamsize)(sizeof(float) * N * N * 4));
+                    if (f) jfiles.push_back(path);
+                }
+                {   // PGM 预览: hy 高度场 (±|max| 拉伸, 中灰=0)
+                    std::vector<uint8_t> px((size_t)N * N);
+                    float sc = 0.0f;
+                    for (int i = 0; i < N * N; ++i)
+                        sc = (std::max)(sc, fabsf(d[(size_t)i * 4 + 1]));
+                    for (int i = 0; i < N * N; ++i) {
+                        float v = d[(size_t)i * 4 + 1] / (sc > 1e-6f ? sc : 1);
+                        px[i] = (uint8_t)((v * 0.5f + 0.5f) * 255.0f);
+                    }
+                    char path[MAX_PATH];
+                    snprintf(path, sizeof(path), "%s\\ocean_disp_c%d_hy.pgm",
+                             dir.c_str(), c);
+                    if (oceanWritePgm(path, N, px)) jfiles.push_back(path);
+                }
+                if (wantRaw) {
+                    char path[MAX_PATH];
+                    snprintf(path, sizeof(path), "%s\\ocean_norm_c%d.f32",
+                             dir.c_str(), c);
+                    std::ofstream f(path, std::ios::binary);
+                    f.write((const char*)n,
+                            (std::streamsize)(sizeof(float) * N * N * 4));
+                    if (f) jfiles.push_back(path);
+                }
+            }
+            // ── CPU 复刻 vs_ocean_grid.hlsl 顶点链, 按环顶点密度采样诊断 ──
+            // ⚠️ 与 vs_ocean_grid.hlsl 同步维护 (岸坡项缺距离场不建模)
+            if (wantSample) {
+                dx11oceangrid::MeshInfo mi = dx11oceangrid::meshInfo();
+                j["mesh"] = {{"cell", {mi.cell[0], mi.cell[1], mi.cell[2]}},
+                             {"half", {mi.half[0], mi.half[1], mi.half[2]}},
+                             {"ringIndices",
+                              {mi.ringIndices[0], mi.ringIndices[1],
+                               mi.ringIndices[2]}},
+                             {"vertCount", mi.vertCount},
+                             {"idxCount", mi.idxCount},
+                             {"meshMul", mi.meshMul},
+                             {"meshReady", mi.meshReady}};
+                struct RingStat {
+                    const char* name;
+                    float cell;
+                    float x0, x1, z0, z1;
+                };
+                RingStat rings[3] = {
+                    {"ring0", mi.cell[0], -64, 64, 4, 132},
+                    {"ring1", mi.cell[1], -200, 200, 110, 510},
+                    {"ring2", mi.cell[2], -320, 320, 420, 1220}};
+                nlohmann::json rs = nlohmann::json::object();
+                float flowOffX = flowX * st.timeSec;
+                float flowOffZ = flowZ * st.timeSec;
+                auto chainAt = [&](float wx, float wz, float& rawY,
+                                   float& yOut, float& dx, float& dz,
+                                   float& dm) {
+                    float dv[3] = {0, 0, 0};     // raw 物理 (无 dispScale)
+                    float out[3] = {0, 0, 0};    // v5 输出
+                    float dcC = sqrtf(wx * wx + wz * wz);
+                    for (int c = 0; c < C; ++c) {
+                        float s4[4];
+                        dx11oceanfft::CascadeDebug cd;
+                        dx11oceanfft::cascadeDebug(c, cd);
+                        oceanSample4(&dispF[(size_t)c * N * N * 4], N,
+                                     (wx - flowOffX) / (std::max)(cd.tile, 1e-3f),
+                                     (wz - flowOffZ) / (std::max)(cd.tile, 1e-3f),
+                                     s4);
+                        // #2218 级联1几何距离衰减 (shader 同步)
+                        float cFade = (c == 1)
+                            ? expf(-(std::max)(dcC - 100.0f, 0.0f) * 0.025f)
+                            : 1.0f;
+                        float hg = (c == 0 ? hg0 : hg1) * cFade;
+                        dv[0] += s4[0]; dv[1] += s4[1]; dv[2] += s4[2];
+                        out[0] += s4[0] * hg;
+                        out[1] += s4[1] * cd.dispScale * cFade;
+                        out[2] += s4[2] * hg;
+                    }
+                    rawY = out[1];
+                    dm = sqrtf(powf(sqrtf(dv[0] * dv[0] + dv[2] * dv[2]) *
+                                       1.606f, 2.0f) + dv[1] * dv[1]);
+                    yOut = out[1];
+                    dx = out[0];
+                    dz = out[2];
+                    float df = (std::min)(expf(-(dcC - 150.0f) * 0.007f), 1.0f);
+                    yOut *= df;
+                };
+                for (int r = 0; r < 3; ++r) {
+                    const RingStat& R = rings[r];
+                    int nx = (int)((R.x1 - R.x0) / R.cell);
+                    int nz = (int)((R.z1 - R.z0) / R.cell);
+                    std::vector<float> DX((size_t)nx * nz),
+                        DZ((size_t)nx * nz), YY((size_t)nx * nz),
+                        RY((size_t)nx * nz), DM((size_t)nx * nz);
+                    for (int jz = 0; jz < nz; ++jz)
+                        for (int jx = 0; jx < nx; ++jx) {
+                            float wx = R.x0 + jx * R.cell;
+                            float wz = R.z0 + jz * R.cell;
+                            size_t k = (size_t)jz * nx + jx;
+                            chainAt(wx, wz, RY[k], YY[k], DX[k], DZ[k], DM[k]);
+                        }
+                    auto pct = [](std::vector<float> v, double q) {
+                        if (v.empty()) return 0.0;
+                        size_t k = (size_t)(q / 100.0 * (double)(v.size() - 1));
+                        std::nth_element(v.begin(), v.begin() + k, v.end());
+                        return (double)v[k];
+                    };
+                    double foldCnt = 0;
+                    double tot = (double)(nx > 1 && nz > 1 ? (nx - 1) * (nz - 1)
+                                                           : 1);
+                    for (int jz = 0; jz + 1 < nz; ++jz)
+                        for (int jx = 0; jx + 1 < nx; ++jx) {
+                            size_t k = (size_t)jz * nx + jx;
+                            float a = (DX[k + 1] - DX[k]) / R.cell;   // ∂Dx/∂x
+                            float d2 = (DZ[k + 1] - DZ[k]) / R.cell;  // ∂Dz/∂x
+                            float c2 = (DX[k + nx] - DX[k]) / R.cell; // ∂Dx/∂z
+                            float b = (DZ[k + nx] - DZ[k]) / R.cell;  // ∂Dz/∂z
+                            float J = (1 + a) * (1 + b) - c2 * d2;
+                            if (J < 0) foldCnt += 1.0;
+                        }
+                    rs[R.name] = {
+                        {"cell", R.cell},
+                        {"samples", nx * nz},
+                        {"y_p50", pct(std::vector<float>(YY.begin(),
+                                                         YY.end()), 50)},
+                        {"y_p99", pct(std::vector<float>(YY.begin(),
+                                                         YY.end()), 99)},
+                        {"y_absmax", pct(std::vector<float>(YY.begin(),
+                                                            YY.end()), 100)},
+                        {"dmPhys_p50", pct(std::vector<float>(DM.begin(),
+                                                              DM.end()), 50)},
+                        {"dmPhys_p99", pct(std::vector<float>(DM.begin(),
+                                                              DM.end()), 99)},
+                        {"foldPct", foldCnt / tot * 100.0},
+                        {"note", "岸坡项未建模(缺距离场); 相机距离按原点近似; "
+                                 "v5链: y×dispScale, xz×horizGain(物理场), "
+                                 "dmPhys=物理场位移模(1.606水平加权)"}};
+                }
+                j["ringStats"] = std::move(rs);
+            }
+            j["files"] = std::move(jfiles);
+            j["ok"] = true;
+            return j;
+        };
+        nlohmann::json res = fcc::mainThreadSync<nlohmann::json>(
+            job, nlohmann::json({{"ok", false},
+                                 {"error", "mainThreadSync timeout"}}),
+            15000);
+        out = std::move(res);
+        return true;
+    }
+    out["error"] = std::string("ocean: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -1121,6 +1453,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "net") == 0) handled = fccrpc::rpcNet(op, args, out);
         else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
         else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
+        else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
         else {
             // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;
             // v34: 单桥兼容(未升级注册的旧插件); 均未命中回落报错。

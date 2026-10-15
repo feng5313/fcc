@@ -52,7 +52,7 @@ const int kCascades = 2;       // 级联数 (主波 + 细节)
 const float kDepth = 20.0f;    // 水深 m (Godot DEPTH)
 const float kSwell = 0.8f;     // 涌浪整形
 const float kSpread = 0.2f;    // 方向扩展混合
-const float kUpdateHz = 50.0f; // 每级联更新率上限 (Godot updates_per_second)
+// (#2218 终修: 每帧更新, 无频率上限 — 参考 updates_per_second=0 语义)
 const float kPi = 3.14159265358979f;
 const float kG = 9.81f;
 
@@ -553,16 +553,23 @@ void frameUpdate(bool enabled) {
 
     if (!s_butterflyDone) dispatchButterfly();
 
-    // 调度: 每帧最多 1 个最久未更的级联 (≥1/50s)
-    int best = -1;
-    for (int c = 0; c < kCascades; ++c)
-        if (s_c[c].acc >= 1.0f / kUpdateHz && (best < 0 || s_c[c].acc > s_c[best].acc))
-            best = c;
-    if (best >= 0) {
-        float step = (std::min)(s_c[best].acc, 0.1f);
-        s_c[best].time += step * p.waveSpeed;
-        updateCascade(best, step);
-        s_c[best].acc = 0.0f;
+    // 调度: 每帧同步更新全部级联, 不设频率上限 (#2218 果冻晃动根修·终)。
+    // 旧三层问题逐个实锤: ①"每帧只更1个级联"→两级联交替相位错位; ②50Hz
+    // tick 上限 → 本机 600~900fps 渲染下 12~18 帧平台期后单帧瞬跳 20ms
+    // 相位 (λ17 峰波≈3.4cm/跳, 短波更大, 每秒 50 次) — 波峰线 50Hz 粘滑
+    // 振荡 = "果冻样快速晃动", 且与位移链完全无关 (v2~v5 四次重写不变,
+    // 时间采样问题); ③该伪影在 60fps 下不可见 (每帧本就有新内容), 高帧
+    // 率下才爆发 — 与参考同机对比差异的根源。参考 water.gd L77:
+    // updates_per_second==0 → 每帧更新 是其一等公民语义; fcc 抄 50Hz
+    // 上限当默认 = 高帧率时间混叠。step=各自 acc (=dt, clamp 0.1s),
+    // 两级联同步推进; GPU 成本 ~1ms/帧×2级联 (GPU Prof ocean≤1.3ms 有
+    // 裕量); 泡沫 grow/decay 按 dtStep 累积, 总速率不变。
+    for (int c = 0; c < kCascades; ++c) {
+        float step = (std::min)(s_c[c].acc, 0.1f);
+        if (step <= 0.0f) continue;
+        s_c[c].time += step * p.waveSpeed;
+        updateCascade(c, step);
+        s_c[c].acc = 0.0f;
     }
 }
 
@@ -577,6 +584,92 @@ CascadeInfo cascadeInfo(int i) {
     ci.dispScale = s_c[i].dispScale;
     ci.normScale = s_c[i].normScale;
     return ci;
+}
+
+// ---- #2218 调试导出 ----
+int debugMapSize() { return kMapSize; }
+int debugCascadeCount() { return kCascades; }
+float debugDepth() { return kDepth; }
+void cascadeDebug(int i, CascadeDebug& out) {
+    out = {};
+    if (i < 0 || i >= kCascades) return;
+    const Cascade& C = s_c[i];
+    out.tile = C.tile; out.windSpeed = C.windSpeed; out.angle = C.angle;
+    out.alpha = C.alpha; out.wp = C.wp;
+    out.whitecap = C.whitecap; out.foamAmount = C.foamAmount;
+    out.dispScale = C.dispScale; out.normScale = C.normScale;
+    out.time = C.time; out.acc = C.acc; out.dirty = C.dirty;
+}
+
+// half(float16) → float 标准位变换 (RGBA16F 回读解码)
+static float halfToFloat(uint16_t h) {
+    uint32_t sign = (uint32_t)(h >> 15) & 1u;
+    uint32_t exp = (uint32_t)(h >> 10) & 0x1Fu;
+    uint32_t man = (uint32_t)h & 0x3FFu;
+    uint32_t bits;
+    if (exp == 0) {
+        if (man == 0) {
+            bits = sign << 31;                       // ±0
+        } else {                                     // 次正规数 → 规格化
+            int e = 0;
+            while (!(man & 0x400u)) { man <<= 1; e++; }
+            man &= 0x3FFu;
+            uint32_t fe = (uint32_t)(127 - 15 + 1 - e);
+            bits = (sign << 31) | (fe << 23) | (man << 13);
+        }
+    } else if (exp == 0x1Fu) {
+        bits = (sign << 31) | 0x7F800000u | (man << 13);   // inf/NaN
+    } else {
+        bits = (sign << 31) | ((exp - 15 + 127) << 23) | (man << 13);
+    }
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+
+// 纹理数组(2切片 RGBA16F)整资源回读; 输出 float[N*N*4*C] (z外层)
+static bool readbackTexArray(ID3D11Texture2D* tex, int slices,
+                             std::vector<float>& outFloat) {
+    if (!tex || !g_dx11.device || !g_dx11.context) return false;
+    D3D11_TEXTURE2D_DESC td;
+    tex->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging)) || !staging)
+        return false;
+    g_dx11.context->CopyResource(staging, tex);
+    const int N = (int)td.Width;
+    outFloat.resize((size_t)N * N * 4 * slices);
+    bool ok = true;
+    for (int s = 0; s < slices && ok; ++s) {
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        UINT sub = D3D11CalcSubresource(0, (UINT)s, td.MipLevels);
+        if (SUCCEEDED(g_dx11.context->Map(staging, sub, D3D11_MAP_READ, 0, &m))) {
+            const uint16_t* row = (const uint16_t*)m.pData;
+            const size_t rowHalfs = (size_t)N * 4;
+            for (int y = 0; y < N; ++y) {
+                const uint16_t* src = row + (size_t)y * (m.RowPitch / 2);
+                float* dst = &outFloat[((size_t)s * N + y) * N * 4];
+                for (size_t x = 0; x < rowHalfs; ++x) dst[x] = halfToFloat(src[x]);
+            }
+            g_dx11.context->Unmap(staging, sub);
+        } else {
+            ok = false;
+        }
+    }
+    staging->Release();
+    return ok;
+}
+
+bool readbackFields(std::vector<float>& disp, std::vector<float>& norm) {
+    if (!ready() || !s_dispTex || !s_normTex) return false;
+    disp.clear(); norm.clear();
+    if (!readbackTexArray(s_dispTex, kCascades, disp)) return false;
+    return readbackTexArray(s_normTex, kCascades, norm);
 }
 
 void shutdown() {

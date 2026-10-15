@@ -55,6 +55,18 @@ void adoptGrid();
 /// ready = shader/IL/VB/IB/state 全就绪 (否则 draw 早退)
 bool ready();
 
+/// #2218 调试导出 (RPC ocean.grid_export): 网格结构快照
+struct MeshInfo {
+    float cell[3];        // 各环 cell 米 (×meshMul 后实际值)
+    float half[3];        // 各环半宽 米
+    int ringIndices[3];   // 各环索引数
+    int vertCount = 0;
+    int idxCount = 0;
+    float meshMul = 0;    // 当前 LOD 倍率
+    bool meshReady = false;
+};
+MeshInfo meshInfo();
+
 /// 帧末绘制到当前 RT (调用方已绑 rtv+viewport)。
 void draw(const DrawCtx& ctx);
 

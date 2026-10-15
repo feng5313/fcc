@@ -33,38 +33,30 @@ VS_OUT main(VS_IN i) {
     VS_OUT o;
     float2 xz = i.pos.xz;
 
-    // ── 参考 vertex() 直译: 全 cascade 位移累加 (物理量, 无假增益) ──
-    // #2209 水流平流: FFT 位移采样域沿水流向量偏移 (r24.xy·time —
-    // 输运=flowSpeed 纯值与 ocean_shared flowOff 同式) — 几何波峰随水流
-    // 输运, 与 PS 波场法线/泡沫采样域对齐; WRAP 采样无缝
+    // ── 参考 vertex() 位移累加 + #2218 v5 解耦: y×dispScale(波高滑条),
+    // xz×horizGain(choppy 滑条作用于物理场) — #2201v5"波高与陡度解耦"
+    // 意图的正解。旧链 dispScale 同乘 xz: 大波高 (w3 6.21m → 5.3×) 把
+    // 水平位移一并推出物理界 (QkA p50 0.89 ≈ Gerstner 回环阈), knee/
+    // gMax 钳制栈饱和 (实测 91.7% 顶点范数钉死) → 浪尖果冻样晃动 +
+    // 翻折 7% (w3 风主实锤)。物理场本身 fold 0% (GPU 回读实测, 与参考
+    // 增益=1.0 语义一致); 纯高度位移不可能翻折 → 全部阈值/饱和钳删除,
+    // 零饱和零跳变按构造成立。封顶与 c1 比例见 dx11_ocean.cpp r25 填充。
+    // #2218 级联1(细波)几何距离衰减保留: tile1=10.6m 细波在环1(5m
+    // cell) 亚奈奎斯特混叠 → 100m 外指数衰减 (250m≈0), 法线链全域。
     float2 flowOff = r24.xy * r2.y;
+    float dcC = length(xz - camXZ);                 // 相机足迹距离 (共用)
     float3 disp = 0.0;
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         if (sc.x == 0.0 && sc.y == 0.0) continue;   // 未初始化级联跳过
-        disp += fftDispTex.SampleLevel(sampWLin, float3((xz - flowOff) * sc.xy, (float)c), 0).xyz
-              * sc.z;
+        float cFade = (c == 1) ? exp(-max(dcC - 100.0, 0.0) * 0.025) : 1.0;
+        float3 s = fftDispTex.SampleLevel(sampWLin,
+            float3((xz - flowOff) * sc.xy, (float)c), 0).xyz;
+        disp.y += s.y * sc.z * cFade;
+        float hg = ((c == 0) ? r25.x : r25.y) * cFade;
+        disp.x += s.x * hg;
+        disp.z += s.z * hg;
     }
-    // 位移软钳 (水密: 同 xz 同钳) — 极端波高 (滑条 16m → 位移 ±13m) 对
-    // clipmap cell 过采样 → 几何自交/深度撕裂; soft-limit 保平滑波峰
-    // #2201v5 波峰陡度根修 — y 波高与陡度彻底解耦:
-    // 旧版软钳因子 f 作用于含 xz 增益的 3D 模长 → y 钳后波高随 choppy
-    // 漂移 (增益放大 dm=波高被压 / dmax 随增益放大=波高暴涨, v1/v4 两次
-    // 翻车同因), 且 saturate 把 [1,2] 上半程钳死 + 高波高域增益被钳吸收
-    // = 调节无感。v5: f 统一按默认档增益 (2.4×0.669=1.606) 的 dm 计算 →
-    // y 输出与旧版 choppy=1 逐字节一致且与滑条无关 (浪高唯一由波高滑条
-    // 决定, 历史标定不变); xz = 谱位移 × 陡度增益 g × f (默认档 g=旧版
-    // 同值); 独立水平软钳 (半波长级) 只防极端自交撕裂, 与波高标定无关。
-    float dm = length(float2(length(disp.xz) * 1.606, disp.y));
-    float dmax = max(2.0, waveHeight * 0.3);
-    float f = (dm > dmax) ? dmax * (1.0 - exp(-dm / dmax)) / dm : 1.0;
-    disp.y *= f;
-    float g = ((choppy < 1.0) ? lerp(0.4, 2.4, max(choppy, 0.0))
-                              : lerp(2.4, 3.2, min(choppy, 2.0) - 1.0)) * 0.669;
-    disp.xz *= g * f;
-    float um = length(disp.xz);
-    float umax = max(2.0, waveLength * 0.48);
-    if (um > umax) disp.xz *= umax * (1.0 - exp(-um / umax)) / um;
     // ── #10150 岸坡物理: 距离场驱动 (CPU EDT 连续场, 根治多层硬边界) ──
     //   水深 d = max(shoreM,0)·slope; 浅水幅度 k = d/(d+d0), d0=H/1.56
     //   (Miche 0.78d=H/2 锚点); 坡面截断: 浪头 ≤ H−slope·D (岸沿高=波高,

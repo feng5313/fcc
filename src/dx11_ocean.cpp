@@ -105,8 +105,11 @@ struct CBOcean {
     float flowVX, flowVZ;                     // r24.xy #2209 流速向量(m/s 世界xz)
     float rippleAdvU, rippleAdvV;             // r24.zw #10288 涟漪HF累计平流偏移
                                               // (HF UV; 消费端 -offset 采样=零扩散)
+    float horizGain[2], hgPad[2];             // r25 #2218 v5: x=级联0水平位移增益
+                                              // (作用于物理场, choppy滑条), y=级联1
+                                              // (×0.35 #2215细节比例)
 };
-static_assert(sizeof(CBOcean) == 400, "CBOcean must be 400 bytes (r0~r24)");
+static_assert(sizeof(CBOcean) == 416, "CBOcean must be 416 bytes (r0~r25)");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -527,6 +530,21 @@ void frame() {
     }
     // 风速联动波高 (微风时浪小, 云风大浪高): 波高×(0.5+风速/30)
     cb.waveHeight = p.waveHeight * (0.55f + (std::min)(wl, 40.0f) / 34.0f);
+    // #2218 v5 水平位移增益 (r25): y=dispScale(波高滑条) × xz=horizGain
+    // (choppy滑条作用于物理场) — #2201v5"波高与陡度解耦"意图的正解。
+    // 旧链 dispScale 同乘 xz → 大波高(6.2m→5.3×) QkA 超物理 → knee/gMax
+    // 饱和 (91.7% 范数钉死) → 果冻晃动 (w3 风主实锤), 全钳制栈已删。
+    // 封顶 2.06/factor: 风联动谱幅值锚定 (w25→1.60 实测 fold 0.03%,
+    // w40→1.19); 低风 factor<1.28 不封 (小波 QkA 天然安全)。
+    {
+        float gch = ((p.waveChoppy < 1.0f)
+                         ? 0.4f + (std::max)(p.waveChoppy, 0.0f) * 2.0f
+                         : 2.4f + ((std::min)(p.waveChoppy, 2.0f) - 1.0f) * 0.8f)
+                    * 0.669f;
+        float gCap = 2.06f / (std::max)(0.55f + (std::min)(wl, 40.0f) / 34.0f, 1.0f);
+        cb.horizGain[0] = (std::min)(gch, gCap);
+        cb.horizGain[1] = cb.horizGain[0] * 0.35f;   // #2215 细节级联比例
+    }
     cb.waveLength = p.waveLength;
     cb.choppy = p.waveChoppy;
     cb.waveDetail = p.waveDetail;

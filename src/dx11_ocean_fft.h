@@ -7,7 +7,10 @@
 // ============================================================================
 #pragma once
 
-#include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
+#include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3DBlob 的 typedef, 不可前向声明)
+
+#include <cstdint>
+#include <vector>
 
 struct ID3D11ComputeShader;
 
@@ -58,6 +61,28 @@ CascadeInfo cascadeInfo(int i);
 // 安装期(--gen-shader-cache)预编译 7 个 CS 变体(宏前缀与运行期同构)。
 // 返回成功编译数(全 7)。仅 D3DCompile+磁盘缓存, 不需要 D3D 设备。
 int precompileShaders();
+
+// ---- #2218 调试导出 (RPC ocean.grid_export 消费) ----
+// 级联运行期参数快照 (谱参数/增益/模拟钟)
+struct CascadeDebug {
+    float tile = 0;        // tile 边长 m
+    float windSpeed = 0;   // 谱风速 m/s
+    float angle = 0;       // 风向 rad (世界xz)
+    float alpha = 0, wp = 0;   // JONSWAP α / 峰频
+    float whitecap = 0;    // 白帽门槛
+    float foamAmount = 0;  // Godot 0-10
+    float dispScale = 0, normScale = 0;
+    float time = 0;        // 模拟钟
+    float acc = 0;         // 更新累计
+    bool dirty = false;
+};
+int debugMapSize();        // FFT 分辨率 N
+int debugCascadeCount();   // 级联数
+float debugDepth();        // 水深常量
+void cascadeDebug(int i, CascadeDebug& out);
+/// 主线程: 位移/法线图全级联回读为 float (RGBA×N×N×C 顺序;
+/// 未就绪/回读失败返回 false)。字段语义同 t7/t8 注释。
+bool readbackFields(std::vector<float>& disp, std::vector<float>& norm);
 
 void shutdown();
 

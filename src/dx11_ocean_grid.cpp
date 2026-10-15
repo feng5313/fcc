@@ -38,6 +38,7 @@ ID3D11Buffer* s_vb = nullptr;
 ID3D11Buffer* s_ib = nullptr;
 UINT s_ringBase[3] = {};        // 各 ring 索引起点 (per-ring DrawIndexed)
 int s_ringCount[3] = {};
+int s_vertCount = 0;            // #2218 调试导出: 当前 VB 顶点数
 bool s_meshReady = false;
 
 // #2180 崩溃二分诊断开关 (env 一次性读取, 默认全关=正常路径):
@@ -160,6 +161,7 @@ void buildMesh(float mul) {
     bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
     D3D11_SUBRESOURCE_DATA sdI = {idx.data(), 0, 0};
     if (FAILED(g_dx11.device->CreateBuffer(&bd, &sdI, &s_ib))) { dbgPrint("[oceangrid] IB FAIL\n"); s_vb->Release(); s_vb = nullptr; return; }
+    s_vertCount = (int)verts.size();
     s_meshReady = true;
     dbgPrint("[oceangrid] mesh: %zu verts / %zu indices\n", verts.size(), idx.size());
 }
@@ -219,7 +221,7 @@ bool ensureStates() {
         d.Usage = D3D11_USAGE_DYNAMIC;
         d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d.ByteWidth = 400;    // CBOcean r0~r24 (dx11_ocean static_assert; #2209 +r24)
+        d.ByteWidth = 416;    // CBOcean r0~r25 (dx11_ocean static_assert; #2218 +r25水平增益)
         if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &s_cb)))
             return false;
     }
@@ -356,6 +358,7 @@ void adoptGrid() {
     if (s_meshReady && want != s_meshMul) {
         SAFE_RELEASE(s_vb); SAFE_RELEASE(s_ib);
         s_meshReady = false;
+        s_vertCount = 0;
         dbgPrint("[oceangrid] mesh LOD %gx→%gx 重建\n", s_meshMul, want);
     }
     if (!s_meshReady) {
@@ -383,6 +386,20 @@ bool ready() {
     return ok;
 }
 
+MeshInfo meshInfo() {   // #2218 调试导出: 读静态网格结构 (主线程)
+    MeshInfo mi = {};
+    for (int r = 0; r < 3; ++r) {
+        mi.cell[r] = kRings[r].cell * (s_meshMul > 0 ? s_meshMul : 1.0f);
+        mi.half[r] = kRings[r].half;
+        mi.ringIndices[r] = s_ringCount[r];
+        mi.idxCount += s_ringCount[r];
+    }
+    mi.vertCount = s_vertCount;
+    mi.meshMul = s_meshMul;
+    mi.meshReady = s_meshReady;
+    return mi;
+}
+
 void draw(const DrawCtx& ctx) {
     // #10186 分级: 倍率变化时每帧检测重建 (adoptGrid 仅换装/自愈时进入,
     // ready 后不再被调 → LOD 切换在此兜底)
@@ -401,7 +418,7 @@ void draw(const DrawCtx& ctx) {
     if (!ready() || !g_dx11.context) return;
     if (s_noDraw) return;   // #2180 二分诊断: 编译/状态照常, 仅跳过 draw
     if (ctx.w < 1 || ctx.h < 1 || !ctx.dispSrv) return;
-    if (!ctx.cbData || ctx.cbSize != 400) return;   // CBOcean 布局一致性 (#2209 r0~r24)
+    if (!ctx.cbData || ctx.cbSize != 416) return;   // CBOcean 布局一致性 (r0~r25, #2218 +r25)
     if (!ensureDepth(ctx.w, ctx.h)) return;
 
     // PS t0~t11 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
@@ -451,7 +468,7 @@ void draw(const DrawCtx& ctx) {
     // FCC_GRID_DEBUG: r21.y=1 正交取证 / =2 scrUV 取证
     // (r21.y=ohPad[0]真保留位恒0; 勿用 r22.w=gridRadius / r20.w=morphPhase
     // — 两者运行期恒>0.5 会劫持正常渲染, 均已踩坑实锤)
-    float cbLocal[100];   // 400B = 25×float4 (CBOcean r0~r24, #2209 +r24)
+    float cbLocal[104];  // 416B = 26×float4 (CBOcean r0~r25, #2218 +r25)
     const void* cbSrc = ctx.cbData;
     if (s_debugProj > 0.5f && ctx.cbSize == sizeof(cbLocal)) {
         memcpy(cbLocal, ctx.cbData, sizeof(cbLocal));
@@ -523,7 +540,7 @@ void draw(const DrawCtx& ctx) {
         // wireOn(r18.w)=1 → PS 线框分支 (青色+远距淡出); RS=WIREFRAME
         // 只画三角边; 深度只读 (实体pass深度上遮挡测试, 不污染)
         if (ctx.wireframe && !s_noDepth) {
-            float wireCb[100];  // 400B = 25×float4 (CBOcean 布局, #2209 +r24)
+            float wireCb[104];  // 416B = 26×float4 (CBOcean r0~r25, #2218 +r25)
             memcpy(wireCb, cbSrc, ctx.cbSize);
             wireCb[18 * 4 + 3] = 1.0f;   // r18.w = wireOn
             static bool s_wireLogged = false;
@@ -590,6 +607,7 @@ void shutdown() {
     SAFE_RELEASE(s_pointWrap);
     SAFE_RELEASE(s_cb);
     s_meshReady = false;
+    s_vertCount = 0;
     s_depthW = s_depthH = 0;
     for (int r = 0; r < 3; ++r) { s_ringBase[r] = 0; s_ringCount[r] = 0; }
 }
