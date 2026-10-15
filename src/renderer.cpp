@@ -19,6 +19,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "video_control_panel.h"
 #include "music_control_panel.h"
 #include "settings_ui.h"
+#include "input_handler.h"     // consumeCloseImGuiPopupsRequest (#2220 Esc关闭链)
 #include "llm/llm_ui.h"       // AI助手窗口(L键)
 #include "i18n.h"
 #include "ui_theme.h"
@@ -1206,6 +1207,9 @@ void renderFrame() {
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     ImGui::NewFrame();
     g_rfStage = "rf.theme";
+
+    // #2220: 消费Esc弹窗关闭请求 — 必须在所有BeginPopup之前 → 当帧即关
+    consumeCloseImGuiPopupsRequest();
 
     // 应用 UI 主题颜色（每帧，影响所有后续 ImGui 窗口/面板/弹窗）
     applyUITheme();

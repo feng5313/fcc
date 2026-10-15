@@ -2114,6 +2114,7 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
 FccPreExitFn g_fccPreExitHook = nullptr;
 
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
+  dbgPrint("[退出] fccForceExitNow exitCode=%d waitMs=%d\n", exitCode, waitMs);
   // 退出时取消更新检查/下载（worker 在步骤间隙响应；进程终止兜底）
   upd::requestCancel();
   // #9707: 冻结看门狗主线程卡死检测 — 排空钩子(--lua结果)/配置落盘可慢,
@@ -2130,6 +2131,7 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   try { settingsFlushPending(); } catch (...) {}
   if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
+  dbgPrint("[退出] TerminateProcess\n");
 #ifdef _WIN32
   TerminateProcess(GetCurrentProcess(), (UINT)exitCode);
 #endif

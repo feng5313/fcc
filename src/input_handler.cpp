@@ -399,6 +399,46 @@ static bool anyPanelWindowOpen() {
 }
 
 // ============================================================================
+// #2220 Esc统一关闭链 — 替代旧"ESC名单"三处重复if-else链
+// 语义(风主钦定): Esc明确先关闭ImGui界面; 没有弹出ImGui时才退出程序。
+// ============================================================================
+static bool s_closeImGuiPopupsReq = false;
+
+void requestCloseImGuiPopups() { s_closeImGuiPopupsReq = true; }
+
+void consumeCloseImGuiPopupsRequest() {
+  if (!s_closeImGuiPopupsReq) return;
+  s_closeImGuiPopupsReq = false;
+  // ref=nullptr → 清空整个弹窗栈(右键菜单/嵌套子菜单/下拉框/模态确认框)
+  ImGui::ClosePopupsOverWindow(nullptr, true);
+}
+
+bool escCloseImGuiUI() {
+  // ① ImGui弹窗族(含右键菜单): 输入线程仅读弹窗栈深度置请求, 帧内统一关闭;
+  //    一次Esc清整个弹窗栈(菜单+子菜单/面板+其下拉框逐层关闭体验)
+  if (GImGui && GImGui->OpenPopupStack.Size > 0) {
+    requestCloseImGuiPopups();
+    return true;
+  }
+  // ② owner面板: 各自专属关闭函数, 即时生效(同旧名单, 新面板补充于此)
+  if (isCurvePhysicsOpen()) { closeCurvePhysicsParams(); return true; }
+  if (isPhysicsParamsOpen()) { closePhysicsParams(); return true; }
+  if (isSettingsOpen()) { closeSettings(); return true; }
+  if (isAssocPromptOpen()) { closeAssocPrompt(); return true; }
+  if (crashrep::isCrashReportWindowOpen()) { crashrep::closeCrashReportWindow(); return true; }
+  if (particles::g_particleUI && particles::g_particleUI->isPanelOpen()) {
+    particles::g_particleUI->toggleUI();
+    return true;
+  }
+  if (weather::isPanelVisible()) { weatherTogglePanel(); return true; }
+  if (isPerfPanelVisible()) { setPerfPanelVisible(false); return true; }
+  // ③ 其余独立面板(AI助手/3D查看器/截屏工具/插件面板…): 无统一关闭入口,
+  //    保持"打开期间Esc不退出"(与旧行为一致), 由各自交互关闭
+  if (anyPanelWindowOpen()) return true;
+  return false;
+}
+
+// ============================================================================
 // GLFW 回调（非 Windows — Windows 使用 WndProc 事件驱动键盘; F#2173:
 // Windows构建(含DX/GL)整段不编译, 消除GLFW类型/函数依赖）
 // ============================================================================
@@ -539,42 +579,14 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     v.showInfoBar();
     break;
   case GLFW_KEY_ESCAPE: {
-    // ESC通过keybind系统同时绑定close_popup和exit
-    // close_popup优先：有弹窗打开时仅关闭弹窗，不退出程序
+    // ESC同时绑定close_popup和exit(#2220统一关闭链):
+    // close_popup优先 — 关闭打开的ImGui UI; 都没开时exit才退出程序
     auto escActions = keybinds().findActions(BindInputType::Keyboard,
                                               GLFW_KEY_ESCAPE, 0);
     bool popupClosed = false;
     for (auto &act : escActions) {
       if (act == "close_popup") {
-        if (isCurvePhysicsOpen()) {
-          closeCurvePhysicsParams();
-          popupClosed = true;
-        } else if (isPhysicsParamsOpen()) {
-          closePhysicsParams();
-          popupClosed = true;
-        } else if (isSettingsOpen()) {
-          closeSettings();
-          popupClosed = true;
-        } else if (isAssocPromptOpen()) {
-          // ESC 关闭关联提示（等同"下次再说"）
-          closeAssocPrompt();
-          popupClosed = true;
-        } else if (crashrep::isCrashReportWindowOpen()) {
-          // ESC 关闭崩溃报告窗口（待提交标记保留）
-          crashrep::closeCrashReportWindow();
-          popupClosed = true;
-        } else if (particles::g_particleUI &&
-                   particles::g_particleUI->isPanelOpen()) {
-          particles::g_particleUI->toggleUI();
-          popupClosed = true;
-        } else if (weather::isPanelVisible()) {
-          // 天气面板: Esc优先关面板, 不退出程序
-          weatherTogglePanel();
-          popupClosed = true;
-        } else if (anyPanelWindowOpen()) {
-          // 其他独立面板打开: Esc不退出(统一枚举兜底, 新面板零改动)
-          popupClosed = true;
-        }
+        popupClosed = escCloseImGuiUI();
       } else if (act == "exit") {
         if (!popupClosed && !g_noExit)
           v.shouldExit = true;
@@ -1068,11 +1080,11 @@ static std::deque<std::string> s_uiActionQueue;   // 待主线程执行的动作
 static std::map<int, int> s_fbxMoveKeys;
 
 // 单个动作分发 — processKeyboard原分发循环体(continue→return语义等价)。
-// glfwKey: 源按键(0=编程调用, 仅exit的Esc特判用); particlePanelOpen:
-// 粒子面板状态(close_popup用); popupClosedThisKey/deferredNav: 同批动作间
-// 共享状态(close_popup后同键exit不退出; 导航类延迟到批末执行)。
+// glfwKey: 源按键(0=编程调用, 仅exit的Esc特判用);
+// popupClosedThisKey/deferredNav: 同批动作间共享状态(close_popup后同键
+// exit不退出; 导航类延迟到批末执行)。
 static void dispatchUIAction(const std::string &action, ViewerState &v,
-                             int glfwKey, bool particlePanelOpen,
+                             int glfwKey,
                              bool &popupClosedThisKey,
                              std::string &deferredNav) {
       // 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
@@ -1087,20 +1099,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         return;   // 单动作粒度=函数返回
       }
 #endif
-      // close_popup: 关闭弹窗（面板），优先于exit处理
+      // close_popup(#2220统一关闭链): 关闭打开的ImGui UI, 优先于exit处理
       if (action == "close_popup") {
-        if (particlePanelOpen && particles::g_particleUI) {
-          particles::g_particleUI->toggleUI();
-          popupClosedThisKey = true;
-        } else if (weather::isPanelVisible()) {
-          // 天气面板: Esc优先关面板, 不退出程序
-          weatherTogglePanel();
-          popupClosedThisKey = true;
-        } else if (anyPanelWindowOpen()) {
-          // 其他独立面板(AI助手/插件面板/下拉框…)打开: Esc不退出程序,
-          // 面板由自身交互关闭 — 统一枚举兜底, 新面板零改动
-          popupClosedThisKey = true;
-        }
+        popupClosedThisKey = escCloseImGuiUI();
         return;   // 单动作粒度=函数返回
       }
       // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
@@ -1779,10 +1780,7 @@ bool executeUIActionNow(const std::string &action) {
   auto &v = g_viewer;
   bool popupClosed = false;
   std::string deferredNav;
-  dispatchUIAction(action, v, 0,
-                   particles::g_particleUI &&
-                       particles::g_particleUI->isPanelOpen(),
-                   popupClosed, deferredNav);
+  dispatchUIAction(action, v, 0, popupClosed, deferredNav);
   if (!deferredNav.empty())
     execDeferredNav(deferredNav);
   return true;
@@ -1805,7 +1803,6 @@ static void processKeyboard(double curTime) {
 
   // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
-  bool particlePanelOpen = (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
       isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
     // 如果按键绑定系统正在捕获：所有按键（含Esc）都被捕获为绑定
@@ -1851,16 +1848,7 @@ static void processKeyboard(double curTime) {
         };
 
         if (has("close_popup")) {
-          if (isCurvePhysicsOpen())
-            closeCurvePhysicsParams();
-          else if (isPhysicsParamsOpen())
-            closePhysicsParams();
-          else if (isSettingsOpen())
-            closeSettings();
-          else if (isAssocPromptOpen())
-            closeAssocPrompt();
-          else if (crashrep::isCrashReportWindowOpen())
-            crashrep::closeCrashReportWindow();
+          escCloseImGuiUI();   // #2220统一关闭链(此处必然命中owner面板分支)
           break;
         }
         // 设置 / 键鼠设置：只开关设置窗，不误关物理参数窗
@@ -1893,7 +1881,7 @@ static void processKeyboard(double curTime) {
           std::string dummyNav;
           for (const auto &a : acts) {
             if (a == "toggle_debug_server" || a == "toggle_llm_chat")
-              dispatchUIAction(a, v, glfwKey, particlePanelOpen, dummyClosed,
+              dispatchUIAction(a, v, glfwKey, dummyClosed,
                                dummyNav);
           }
           break;
@@ -2008,9 +1996,6 @@ static void processKeyboard(double curTime) {
     if (llm::wantsKeyCapture())
       continue;
 
-    dbgPrint("[kbd-probe] edge glfw=%d vk=%X mods=%d wantText=%d\n", glfwKey,
-             vk, mods, (int)ImGui::GetIO().WantTextInput); // 临时探针
-
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
     // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
     // 非字符键(F1/Esc/方向键等)不受影响, 保留其原有行为
@@ -2038,10 +2023,6 @@ static void processKeyboard(double curTime) {
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
-    dbgPrint("[kbd-probe] acts glfw=%d n=%d", glfwKey, (int)actions.size()); // 临时探针
-    for (auto &a : actions)
-      dbgPrint(" '%s'", a.c_str());
-    dbgPrint("\n");
 
     if (actions.empty())
       continue;
@@ -2051,7 +2032,7 @@ static void processKeyboard(double curTime) {
     std::string deferredNav; // "next_image" or "prev_image", 延迟执行
     bool popupClosedThisKey = false; // close_popup是否已处理（防止同键exit重复退出）
     for (auto &action : actions)
-      dispatchUIAction(action, v, glfwKey, particlePanelOpen,
+      dispatchUIAction(action, v, glfwKey,
                        popupClosedThisKey, deferredNav);
 
     execDeferredNav(deferredNav);

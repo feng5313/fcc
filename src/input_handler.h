@@ -51,3 +51,18 @@ void queueUIAction(const std::string& action);
 void pumpUIActions();
 /// 主线程立即执行一个动作并等待完成（同步）。未知动作返回false。仅主线程。
 bool executeUIActionNow(const std::string& action);
+
+// ============================================================================
+// #2220 Esc统一关闭链 — 替代旧ESC名单if-else链(风主钦定语义:
+// Esc明确先关闭ImGui界面; 没有弹出ImGui时才退出程序)
+// ============================================================================
+/// 关闭当前打开的ImGui UI: ①ImGui弹窗族(右键菜单/下拉框/确认框,含嵌套,
+/// 帧内统一关闭) ②owner面板(设置/物理参数/曲线物理/关联提示/崩溃报告/
+/// 粒子/天气/性能,各自专属关闭) ③其余独立面板无统一关闭入口(不退出兜底)。
+/// 返回true=本轮关闭/存在打开的UI(该次Esc不应退出)。仅主线程。
+bool escCloseImGuiUI();
+/// 请求下一ImGui帧关闭全部弹窗(输入线程安全置标志)。
+void requestCloseImGuiPopups();
+/// 每帧ImGui::NewFrame()后立即调用: 消费弹窗关闭请求(必须处于ImGui帧内,
+/// 所有BeginPopup之前 → 当帧即关)。
+void consumeCloseImGuiPopupsRequest();

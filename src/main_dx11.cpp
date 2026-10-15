@@ -781,8 +781,6 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     return 0;
   case WM_KEYDOWN:
   case WM_SYSKEYDOWN:
-    dbgPrint("[kbd-probe] down VK=%X lParam=%llX\n", (unsigned)wParam,
-             (unsigned long long)lParam); // 临时探针
     inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
     break;
   case WM_KEYUP:
