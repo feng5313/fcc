@@ -90,10 +90,6 @@ ID3D11UnorderedAccessView* s_normUav = nullptr;
 ID3D11Buffer* s_foamBuf = nullptr;
 ID3D11UnorderedAccessView* s_foamUav = nullptr;
 
-// #2218 per-k 水流多普勒相位累加器 (modulate CS 专属, stride=4 float)
-ID3D11Buffer* s_phaseBuf = nullptr;
-ID3D11UnorderedAccessView* s_phaseUav = nullptr;
-
 bool s_butterflyDone = false;   // 蝴蝶表初始化一次
 bool s_unpackedOnce = false;    // 至少一个完整帧场 (ready 判据)
 
@@ -107,8 +103,6 @@ struct Cascade {
     float foamAmount = 5;        // Godot 0-10
     float dispScale = 1, normScale = 1;
     float time = 120.0f;         // 模拟钟 (Godot: 120+π·i 起始错相)
-    float flowX = 0, flowZ = 0;  // #2218 水流速度 m/s 世界xz (modulate 多普勒)
-    float flowTime = 0;          // #2218 水流钟 (全速累积, 不受 waveSpeed 缩放)
     float acc = 0;               // 更新累计
     bool dirty = true;           // 谱需重算
     int evolveLeft = 0;          // 谱演化剩余步 (参数过渡平滑)
@@ -286,7 +280,6 @@ void releaseResources() {
     SAFE_RELEASE(s_dispSrv); SAFE_RELEASE(s_dispUav); SAFE_RELEASE(s_dispTex);
     SAFE_RELEASE(s_normSrv); SAFE_RELEASE(s_normUav); SAFE_RELEASE(s_normTex);
     SAFE_RELEASE(s_foamUav); SAFE_RELEASE(s_foamBuf);
-    SAFE_RELEASE(s_phaseUav); SAFE_RELEASE(s_phaseBuf);   // #2218
 }
 
 bool ensureResources() {
@@ -332,11 +325,7 @@ bool ensureResources() {
                            &s_normSrv, &s_normUav) &&
             createBuffer((UINT64)kMapSize * kMapSize * kCascades * 4,
                           D3D11_BIND_UNORDERED_ACCESS, 0, 4, &s_foamBuf,
-                          nullptr, &s_foamUav) &&
-            // #2218 per-k 水流相位累加 (stride 4 float; 垃圾由 CS 首帧兜底)
-            createBuffer((UINT64)kMapSize * kMapSize * kCascades * 4,
-                         D3D11_BIND_UNORDERED_ACCESS, 0, 4, &s_phaseBuf,
-                         nullptr, &s_phaseUav);
+                          nullptr, &s_foamUav);
         if (!ok) {
             releaseResources();
             return false;   // 下一帧从头干净重试
@@ -413,13 +402,11 @@ void updateCascade(int c, float dtStep) {
         g_dx11.context->CSSetShader(s_modulate.cs, nullptr, 0);
         ID3D11ShaderResourceView* srv = s_specSrv[s_specRead];
         g_dx11.context->CSSetShaderResources(0, 1, &srv);
-        // #2218 u0=fftBuf + u1=相位累加器 (multi-View 绑定; shader 侧 u1)
-        ID3D11UnorderedAccessView* uavs[2] = { s_fftUav, s_phaseUav };
-        g_dx11.context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        ID3D11UnorderedAccessView* uav = s_fftUav;
+        g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
         FftCB cb = {};
         cb.q[0] = F4(C.tile, C.tile, kDepth, C.time);
-        cb.q[1] = F4((float)c, (float)kMapSize, C.flowX, C.flowZ);  // #2218 zw=流速
-        cb.q[2] = F4(dtStep, 0, 0, 0);                              // #2218 dt
+        cb.q[1] = F4((float)c, (float)kMapSize, 0, 0);
         setCB(&cb);
         g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
         clearCsBindings();
@@ -561,12 +548,6 @@ void frameUpdate(bool enabled) {
         C.whitecap = (c == 0) ? 0.5f : 0.75f;
         C.foamAmount = foamAmtG;
         C.dispScale = dispS; C.normScale = normS;
-        // #2218 水流速度世界xz m/s (与 dx11_ocean r24 同式) — modulate 多普勒输入
-        {
-            float fdir = p.flowDir * 3.14159265f / 180.0f;
-            C.flowX = sinf(fdir) * p.flowSpeed;
-            C.flowZ = cosf(fdir) * p.flowSpeed;
-        }
         C.acc += dt;
     }
 
