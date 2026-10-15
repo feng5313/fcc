@@ -121,6 +121,12 @@ ID3D11ShaderResourceView* s_surfSrv = nullptr;
 constexpr int kSurfMapRes = 512;
 ID3D11Buffer* s_cb = nullptr;
 float s_oceanHorizonCur = -1.0f;   // #10287 本帧海洋几何地平线 (浮叶锚定)
+
+// #2218 调试: 逐帧 CB time/flow 环形缓冲 (flowOff 输入源头探针, cbTrace 读)
+static constexpr int kCbDbgCap = 4096;   // 2 的幂 (环形掩码)
+struct CbDbg { double qpc; float t, fx, fz; };
+static CbDbg s_cbDbg[kCbDbgCap];
+static long long s_cbDbgN = 0;           // 总写入数 (只增; idx = N & (cap-1))
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
@@ -572,6 +578,13 @@ void frame() {
         dx11ripples::getAdvUV(adv);
         cb.rippleAdvU = adv[0];
         cb.rippleAdvV = adv[1];
+        // #2218 调试: 逐帧 CB time/flow 环形缓冲 (flowOff 输入源头探针)
+        CbDbg& d = s_cbDbg[s_cbDbgN & (kCbDbgCap - 1)];
+        d.qpc = platformGetTime();
+        d.t = cb.time;
+        d.fx = cb.flowVX;
+        d.fz = cb.flowVZ;
+        ++s_cbDbgN;
     }
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.dayF = st.dayF;
@@ -741,6 +754,20 @@ void* surfaceInfoSrv() {   // #10284 波面信息图
 
 float oceanHorizonV() {   // #10287 浮叶贴面锚 (与渲染水面同源)
     return s_oceanHorizonCur;
+}
+
+int cbTrace(CbFrameDebug* out, int maxN) {   // #2218 调试探针读出
+    if (!out || maxN <= 0) return 0;
+    if (maxN > kCbDbgCap) maxN = kCbDbgCap;
+    if ((long long)maxN > s_cbDbgN) maxN = (int)s_cbDbgN;
+    for (int i = 0; i < maxN; ++i) {          // 最新在前 (倒序)
+        const CbDbg& d = s_cbDbg[(s_cbDbgN - 1 - i) & (kCbDbgCap - 1)];
+        out[i].qpc = d.qpc;
+        out[i].t = d.t;
+        out[i].fx = d.fx;
+        out[i].fz = d.fz;
+    }
+    return maxN;
 }
 
 void shutdown() {

@@ -30,9 +30,15 @@ cbuffer CB : register(b0) {
 #endif
 #ifdef PASS_MODULATE
 cbuffer CBM : register(b0) {
-    float4 m0;   // x=tile.x, y=tile.y, z=depth, w=time
-    float4 m1;   // x=cascadeIndex, y=mapSize, z=0, w=0
+    float4 m0;   // x=tile.x, y=tile.y, z=depth, w=time(波钟, ×waveSpeed)
+    float4 m1;   // x=cascadeIndex, y=mapSize, zw=水流m/s世界xz (#2218)
+    float4 m2;   // x=本帧dt秒 (#2218 多普勒相位累加增量用)
 };
+// #2218 per-k 水流多普勒相位累加器 (u1, 索引 cascade·N²+y·N+x):
+// dφ=k·u·dt 每帧累加 (拖流速滑条只影响未来增量 = 无历史跳变;
+// flow×t 乘法在拖动时整场瞬跳); wrap [0,2π) 保持 float 精度。
+// 单线程读-改-写自己 texel = 无竞争 (CS [] 下标读写合法)。
+RWStructuredBuffer<float> phaseRW : register(u1);
 #endif
 #ifdef PASS_BUTTERFLY
 cbuffer CBB : register(b0) {
@@ -237,7 +243,20 @@ void main(uint3 gid : SV_DispatchThreadID) {
     // texel fetch (等价 imageLoad): R32G32B32A32 不可过滤格式;
     // HLSL Texture2DArray.Load 必须 int4=(x,y,slice,mip), int3 不编译!
     float4 h0 = specT.Load(int4(int2(gid.xy), (int)cascade, 0));
-    float ph = sqrt(G_ACC * k * tanhSat(k * depth)) * time;
+    // #2218 水流多普勒根治: 水体输运入 per-k 相位 — 采样域平移 x-u·t 对
+    // 每平面波等价相位 (ω − k·u)·t (cos(k(x-ut)+ωt)=cos(kx+(ω-ku)t),
+    // k·u 项按 shader 原 e^{+iωt} 约定取负)。渲染链 (VS位移/PS法线/
+    // 泡沫/SSR) 采样域因此静止 = 消灭平移链与管线的帧间错拍
+    // (浪尖果冻抖动根因, 风主实测 flow>0 才抖)。dφ=k·u·dt 每帧累加
+    // (flow=0 时增量=0 不影响相位; waveSpeed=0 时水仍输运波=物理)。
+    uint pidx = cascade * N * N + gid.y * N + gid.x;
+    float dphi = dot(kv, m1.zw) * m2.x;
+    float phAcc = phaseRW[pidx] + dphi;
+    // 未初始化显存垃圾 (NaN/inf/巨值) 首帧复位到正常累加轨道 (foamBuf 同源问题)
+    if (!(phAcc > -1e6f && phAcc < 1e6f)) phAcc = dphi;
+    phAcc = phAcc - floor(phAcc * 0.15915494f) * 6.2831855e0f;   // wrap [0,2π)
+    phaseRW[pidx] = phAcc;
+    float ph = sqrt(G_ACC * k * tanhSat(k * depth)) * time - phAcc;
     float2 modE = expc(ph);
     float2 h = cmul(h0.xy, modE) + cmul(h0.zw, conjc(modE));
     float2 hi = float2(-h.y, h.x);               // j·h
