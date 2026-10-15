@@ -64,16 +64,6 @@ void* surfaceInfoSrv();
 /// 与渲染水面同源, 区别于天气天际线 horizonV)。海洋未运行返回 -1。
 float oceanHorizonV();
 
-/// #2218 调试: 逐帧 CB 采样条目 (flowOff 输入源头探针)
-struct CbFrameDebug {
-    double qpc;       // platformGetTime() 采样时刻
-    float t;          // cb.time (r2.y — flowOff 乘子)
-    float fx, fz;     // cb.flowVX/Z (r24.xy)
-};
-/// #2218 调试: 最近 min(maxN, 写入总数, 4096) 帧的 CB 采样 (最新在前)。
-/// 返回条数。flow 果冻抖动定位用: time/flow/帧间隔任何跳变在此一网打尽。
-int cbTrace(CbFrameDebug* out, int maxN);
-
 void shutdown();
 
 } // namespace dx11ocean

@@ -234,35 +234,9 @@ float2 detailNormal(float2 xz, float dist) {
 // ----------------------------------------------------------------------------
 struct FftSum { float h; float2 grad; float foam; };
 
-// ── #2218 参考 water.gdshader L41-70 直译: 三次 B 样条权重 + 4-tap
-// bicubic 采样 (GPU Gems2 Ch20)。远距法线纹理欠采样 (屏幕像素>texel) 时
-// bilinear 单点采样=空间混叠噪声, FFT 场每帧演化 → 噪声每帧重随机 =
-// 高频闪烁 (浪尖果冻样抖动源)。bicubic ≈4×4 加权平滑根治。
-float4 oceanCubicW(float a) {
-    float a2 = a * a, a3 = a2 * a;
-    return float4(-a3 + 3 * a2 - 3 * a + 1, 3 * a3 - 6 * a2 + 4,
-                  -3 * a3 + 3 * a2 + 3 * a + 1, a3) * (1.0 / 6.0);
-}
-float4 oceanTexBicubic(Texture2DArray t, SamplerState smp, float3 uvw,
-                       float mapSize) {
-    float2 uv = uvw.xy * mapSize + 0.5;
-    float2 f = frac(uv);
-    float4 wx = oceanCubicW(f.x), wy = oceanCubicW(f.y);
-    float4 g = float4(wx.xz + wx.yw, wy.xz + wy.yw);
-    float4 h = (float4(wx.yw, wy.yw) / g
-                + float2(-1.5, 0.5).xyxy + floor(uv).xxyy) / mapSize;
-    float2 w = g.xz / (g.xz + g.yw);
-    return lerp(
-        lerp(t.Sample(smp, float3(h.yw, uvw.z)),
-             t.Sample(smp, float3(h.xw, uvw.z)), w.x),
-        lerp(t.Sample(smp, float3(h.yz, uvw.z)),
-             t.Sample(smp, float3(h.xz, uvw.z)), w.x), w.y);
-}
-
 FftSum fftWavesG(float2 xz, float dist,
                  float slopeGain, float hGainBase, float cGainBase) {
     FftSum s = { 0.0, float2(0, 0), 0.0 };
-    static const float kMapSize = 512.0;   // dx11_ocean_fft kMapSize 同源
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         float2 uv = xz * sc.xy;
@@ -270,12 +244,7 @@ FftSum fftWavesG(float2 xz, float dist,
         float fade = saturate(1.0 - dist / (tileLen * 55.0));
         if (fade <= 0.0) continue;
         float4 d = fftDispTex.Sample(sampW, float3(uv, (float)c));
-        // #2218 参考同源: 远距 (ppm<10) bicubic 平滑 / 近距 bilinear 保锐
-        float ppm = kMapSize * min(sc.x, sc.y);
-        float4 n4 = lerp(oceanTexBicubic(fftNormTex, sampW,
-                                         float3(uv, (float)c), kMapSize),
-                         fftNormTex.Sample(sampW, float3(uv, (float)c)),
-                         saturate(ppm * 0.1));
+        float4 n4 = fftNormTex.Sample(sampW, float3(uv, (float)c));
         s.h += d.y * sc.z * fade;
         s.grad += n4.xy * sc.w * fade;
         s.foam += n4.w * fade;
@@ -393,12 +362,11 @@ float2 worldToImageUV(float3 P) {
 float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                      float2 xzPhys, float t, float3 rd, float m,
                      float sceneAlpha, int gridMode) {
-    // #2209 水流平流: 波场采样域沿水流向量整体偏移 — Gerstner、细节毛细波、
-    // worley/fbm 泡沫域随水流输运 (本函数内 xzW 的消费点除 fftWavesG 外均为
-    // 计算/噪声场, 平移=图案输运; 常数偏移不动 ddx/ddy)。
-    // #2218 根治: FFT 场 (fftWavesG) 采样域静止 — 水流转入 modulate CS 的
-    // per-k 多普勒相位 (数学等价), 消除平移链与渲染管线 (SSR历史帧/双层混合)
-    // 的帧间错拍 = 浪尖果冻抖动根修。不平流: xzPhys/iuv (mask/折射/SSR图片空间)。
+    // #2209 水流平流: 波场采样域沿水流向量整体偏移 — FFT位移/法线/泡沫、
+    // Gerstner、细节毛细波、worley/fbm 泡沫域全部随水流输运 (本函数内
+    // xzW 的全部消费点均为水面固有属性, 均应平流; 常数偏移不动 ddx/ddy)。
+    // 与 vs_ocean_grid 顶点位移采样域同源平移 = 几何波峰/法线/泡沫对齐。
+    // 不平流: xzPhys (云影物理点)/iuv (mask/岸距场/折射/SSR 图片空间)。
     xzW -= flowOff;
     // 采样域增益: 全屏=视觉增益(无几何位移, 假坡度×5 补观感); 网格=真顶点
     // 位移已承担大尺度起伏, 法线增益取 2.4 让光照响应与位移几何匹配
@@ -414,8 +382,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float fftFoam = 0.0;      // FFT 泡沫场 (演化累计)
     float3 n = 0.0;
     if (r18.x > 0.5) {
-        // #2218 xzW+flowOff = 还原静止世界域 (FFT 场水流转 CS 多普勒相位)
-        FftSum fs = fftWavesG(xzW + flowOff, t, slopeGain, hGainBase, cGainBase);
+        FftSum fs = fftWavesG(xzW, t, slopeGain, hGainBase, cGainBase);
         wsH = fs.h;
         waveGrad = fs.grad;
         fftFoam = fs.foam;

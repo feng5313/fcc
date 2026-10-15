@@ -1018,9 +1018,11 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         if (fr == mpvfetch::FetchResult::Fail) {
             std::lock_guard<std::mutex> lk(st.mtx);
             // (#10359) 取消与网络失败分开提示; 两者都不中止安装
+            // (#10404) 取消(用户按钮/停滞看门狗)不拼 err — 取消是主动
+            // 行为非网络错误, "已取消…稍后补下"语义完整, 再挂"(下载失败,
+            // 检查网络后再试)"是愚蠢的多余提示
             st.warn = cancelled
-                ? std::string(_("已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载")) +
-                      (err.empty() ? "" : " (" + err + ")")
+                ? std::string(_("已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载"))
                 : std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→扩展 页一键下载")) +
                       " (" + err + ")";
         } else {
@@ -1060,6 +1062,24 @@ static std::thread g_installTh;
 // libmpv)或安装目录已有 libmpv-2.dll。每 0.5s 一次磁盘检查(勾选即时生效)。
 static bool wizardVideoMusicAvail() {
     if (g_opts.libmpv) return true;
+    static double s_lastChk = -10.0;
+    static bool s_cached = false;
+    double now = ImGui::GetTime();
+    if (now - s_lastChk >= 0.5) {
+        s_lastChk = now;
+        std::error_code ec;
+        s_cached = fs::exists(fs::path(installDirW(g_opts.customDir)) /
+                                  L"plugins" / L"libmpv-2.dll",
+                              ec) &&
+                   !ec;
+    }
+    return s_cached;
+}
+
+// (#10404) 目标安装目录已有 libmpv-2.dll → 隐藏"下载视频解码组件"选项
+// (安装逻辑 installThread 已判存在跳过下载, 选项无意义)。0.5s 磁盘检查
+// 缓存(目录输入框可编辑, 改目录即时跟随)。
+static bool wizardLibmpvAlreadyPresent() {
     static double s_lastChk = -10.0;
     static bool s_cached = false;
     double now = ImGui::GetTime();
@@ -1456,8 +1476,12 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s\n%s", L.optThumbExtTip, L.optThumbExtUac);
         // 视频组件联网下载(默认开; dll超分发体积限制不打包)
-        ImGui::Checkbox(L.optLibmpv, &g_opts.libmpv);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optLibmpvTip);
+        // (#10404) 目标目录已有 libmpv-2.dll → 隐藏选项(安装逻辑判存在
+        // 不重下, 勾选框无意义); 视频/音乐关联选项经 dll 存在照常显示
+        if (!wizardLibmpvAlreadyPresent()) {
+            ImGui::Checkbox(L.optLibmpv, &g_opts.libmpv);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optLibmpvTip);
+        }
 
         // ---- 安装目录: 输入框 + 浏览按钮 ----
         ImGui::Separator();

@@ -43,8 +43,7 @@ VS_OUT main(VS_IN i) {
     // 零饱和零跳变按构造成立。封顶与 c1 比例见 dx11_ocean.cpp r25 填充。
     // #2218 级联1(细波)几何距离衰减保留: tile1=10.6m 细波在环1(5m
     // cell) 亚奈奎斯特混叠 → 100m 外指数衰减 (250m≈0), 法线链全域。
-    // #2218 水流根治: FFT 场采样域静止 — 水流转入 modulate CS 多普勒相位
-    // (per-k dφ=k·u·dt 累加), VS 不再平移采样域; 涟漪 HF 平流 r24.zw 保留。
+    float2 flowOff = r24.xy * r2.y;
     float dcC = length(xz - camXZ);                 // 相机足迹距离 (共用)
     float3 disp = 0.0;
     [unroll] for (int c = 0; c < 2; c++) {
@@ -52,7 +51,7 @@ VS_OUT main(VS_IN i) {
         if (sc.x == 0.0 && sc.y == 0.0) continue;   // 未初始化级联跳过
         float cFade = (c == 1) ? exp(-max(dcC - 100.0, 0.0) * 0.025) : 1.0;
         float3 s = fftDispTex.SampleLevel(sampWLin,
-            float3(xz * sc.xy, (float)c), 0).xyz;
+            float3((xz - flowOff) * sc.xy, (float)c), 0).xyz;
         disp.y += s.y * sc.z * cFade;
         float hg = ((c == 0) ? r25.x : r25.y) * cFade;
         disp.x += s.x * hg;

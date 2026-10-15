@@ -1414,7 +1414,42 @@ void dx11Present(int syncInterval) {
             }
             if (s_uplwBuf) {
                 dx11Readback(s_uplwBuf, w, h);
-                presentFastUplw(s_uplwBuf);
+                // (#10404) UPLW 脏检测 + 变化限频 — UPLW 是同步 win32k 调用,
+                // VM(WARP/DWM软件合成)上 5-9ms/帧 + 忙时尖峰 30ms+; 旧版每帧
+                // 无条件 memcpy 8MB + UPLW(静止画面也全链重跑), 菜单弹出/
+                // 悬停期间每帧阻塞主线程 = 弹出卡顿 + 输入迟滞(交互卡死感)。
+                // ① 回读内容全量比较(SSE memcmp 8MB≈0.5ms, 零漏检): 未变跳过
+                //    UPLW, 静止时零系统调用
+                // ② 有变化时限频 30fps(UPLW 间隔 ≥33ms): 动画流畅且 UPLW
+                //    占用减半, 主循环消息泵延迟显著下降
+                static uint8_t* s_uplwPrev = nullptr;
+                static int s_prevW = 0, s_prevH = 0;
+                if (!s_uplwPrev || s_prevW != w || s_prevH != h) {
+                    delete[] s_uplwPrev;
+                    s_uplwPrev = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
+                    s_prevW = w; s_prevH = h;
+                }
+                bool doUplw = true;
+                if (s_uplwPrev) {
+                    bool changed = memcmp(s_uplwBuf, s_uplwPrev,
+                                          (size_t)w * h * 4) != 0;
+                    if (changed) {
+                        double now = platformGetTime();
+                        static double s_uplwLastT = 0.0;
+                        if (s_uplwLastT > 0.0 && now - s_uplwLastT < 0.033) {
+                            doUplw = false;   // 限频: 30fps 内的中间帧不上屏
+                        } else {
+                            s_uplwLastT = now;
+                        }
+                    } else {
+                        doUplw = false;       // 静止: 跳过 UPLW(画面保持)
+                    }
+                }
+                if (doUplw) {
+                    presentFastUplw(s_uplwBuf);
+                    if (s_uplwPrev)
+                        memcpy(s_uplwPrev, s_uplwBuf, (size_t)w * h * 4);
+                }
             }
         }
         return;
