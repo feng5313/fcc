@@ -1136,6 +1136,36 @@ bool oceanWritePgm(const std::string& path, int N, const std::vector<uint8_t>& p
 
 static bool rpcOcean(const char* op, const nlohmann::json& args,
                      nlohmann::json& out) {
+    // ⓪ 热改海洋参数 (#2218 flow果冻抖动二分实验): 支持字段与滑条同名,
+    // 缺省字段不动; waveHeight/waveLength 改后走 clampWaveCoupling (波陡
+    // 物理约束, 与面板滑条同一写入口); autoSaveIfChanged 随后节流落盘。
+    if (!strcmp(op, "set")) {
+        weather::Params& p = weather::params();
+        nlohmann::json applied = nlohmann::json::object();
+        auto setF = [&args, &applied](const char* k, float& v) {
+            if (args.contains(k)) {
+                v = args[k].get<float>();
+                applied[k] = v;
+            }
+        };
+        setF("waveHeight", p.waveHeight);
+        setF("waveLength", p.waveLength);
+        setF("waveChoppy", p.waveChoppy);
+        setF("waveDetail", p.waveDetail);
+        setF("waveSpeed", p.waveSpeed);
+        setF("flowSpeed", p.flowSpeed);
+        setF("flowDir", p.flowDir);
+        setF("foamAmount", p.foamAmount);
+        setF("rippleStr", p.rippleStr);   // #2218 G组实验: 涟漪链分离
+        setF("reflectionStr", p.reflectionStr);   // #2218 I组: SSR闪烁分离
+        setF("sunGlitter", p.sunGlitter);         // #2218 I组: 耀斑分离
+        if (args.contains("oceanEnabled"))
+            p.oceanEnabled = args["oceanEnabled"].get<bool>();
+        weather::clampWaveCoupling();
+        out["ok"] = true;
+        out["applied"] = applied;
+        return true;
+    }
     // ① 切换海洋 grid 线框叠加 ({on?=toggle} — 与海洋面板 mesh线框同字段)
     if (!strcmp(op, "wireframe")) {
         bool was = weather::params().oceanWireframe;
@@ -1144,6 +1174,23 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
         out["ok"] = true;
         out["was"] = was;
         out["on"] = weather::params().oceanWireframe;
+        return true;
+    }
+    // ①b 逐帧 CB 采样序列 (#2218 flow 果冻抖动定位: time/flow/帧间隔跳变)
+    //     {n?=600} → frames: [{qpc,t,fx,fz}...] 最新在前
+    if (!strcmp(op, "cbtrace")) {
+        int n = args.value("n", 600);
+        if (n < 1) n = 1;
+        if (n > 4096) n = 4096;
+        std::vector<dx11ocean::CbFrameDebug> buf(n);
+        int got = dx11ocean::cbTrace(buf.data(), n);
+        nlohmann::json frames = nlohmann::json::array();
+        for (int i = 0; i < got; ++i)
+            frames.push_back({{"qpc", buf[i].qpc}, {"t", buf[i].t},
+                              {"fx", buf[i].fx}, {"fz", buf[i].fz}});
+        out["ok"] = true;
+        out["count"] = got;
+        out["frames"] = frames;
         return true;
     }
     // ② 快照: 参数/派生/网格/级联状态 (无GPU回读)

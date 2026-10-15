@@ -41,7 +41,8 @@ float4 main(PS_IN i) : SV_Target {
             float tileLen = 1.0 / max(min(sc.x, sc.y), 1e-6);
             float fade = saturate(1.0 - t / (tileLen * 55.0));
             if (fade <= 0.0) continue;
-            float2 uv = xzS * sc.xy;
+            // #2218 FFT 场静止采样域 (水流转 CS 多普勒相位, 与渲染链同源)
+            float2 uv = xz * sc.xy;
             float4 d = fftDispTex.Sample(sampW, float3(uv, (float)c));
             float4 n4 = fftNormTex.Sample(sampW, float3(uv, (float)c));
             wy += d.y * sc.z * fade;

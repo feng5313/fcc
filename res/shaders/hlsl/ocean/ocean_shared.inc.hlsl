@@ -393,11 +393,12 @@ float2 worldToImageUV(float3 P) {
 float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                      float2 xzPhys, float t, float3 rd, float m,
                      float sceneAlpha, int gridMode) {
-    // #2209 水流平流: 波场采样域沿水流向量整体偏移 — FFT位移/法线/泡沫、
-    // Gerstner、细节毛细波、worley/fbm 泡沫域全部随水流输运 (本函数内
-    // xzW 的全部消费点均为水面固有属性, 均应平流; 常数偏移不动 ddx/ddy)。
-    // 与 vs_ocean_grid 顶点位移采样域同源平移 = 几何波峰/法线/泡沫对齐。
-    // 不平流: xzPhys (云影物理点)/iuv (mask/岸距场/折射/SSR 图片空间)。
+    // #2209 水流平流: 波场采样域沿水流向量整体偏移 — Gerstner、细节毛细波、
+    // worley/fbm 泡沫域随水流输运 (本函数内 xzW 的消费点除 fftWavesG 外均为
+    // 计算/噪声场, 平移=图案输运; 常数偏移不动 ddx/ddy)。
+    // #2218 根治: FFT 场 (fftWavesG) 采样域静止 — 水流转入 modulate CS 的
+    // per-k 多普勒相位 (数学等价), 消除平移链与渲染管线 (SSR历史帧/双层混合)
+    // 的帧间错拍 = 浪尖果冻抖动根修。不平流: xzPhys/iuv (mask/折射/SSR图片空间)。
     xzW -= flowOff;
     // 采样域增益: 全屏=视觉增益(无几何位移, 假坡度×5 补观感); 网格=真顶点
     // 位移已承担大尺度起伏, 法线增益取 2.4 让光照响应与位移几何匹配
@@ -413,7 +414,8 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float fftFoam = 0.0;      // FFT 泡沫场 (演化累计)
     float3 n = 0.0;
     if (r18.x > 0.5) {
-        FftSum fs = fftWavesG(xzW, t, slopeGain, hGainBase, cGainBase);
+        // #2218 xzW+flowOff = 还原静止世界域 (FFT 场水流转 CS 多普勒相位)
+        FftSum fs = fftWavesG(xzW + flowOff, t, slopeGain, hGainBase, cGainBase);
         wsH = fs.h;
         waveGrad = fs.grad;
         fftFoam = fs.foam;
