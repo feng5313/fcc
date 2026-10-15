@@ -102,6 +102,7 @@ struct Cascade {
     float whitecap = 0.5f;
     float foamAmount = 5;        // Godot 0-10
     float dispScale = 1, normScale = 1;
+    float sigmaF = 0;             // 纹理谱长时平均σ (标定 dispS, 参数变化时重算)
     float time = 120.0f;         // 模拟钟 (Godot: 120+π·i 起始错相)
     float acc = 0;               // 更新累计
     bool dirty = true;           // 谱需重算
@@ -467,6 +468,90 @@ float jonswapPeakOmega(float u, float fetchM) {
     return 22.0f * powf(kG * kG / (u * fetchM), 1.0f / 3.0f);
 }
 
+// 场σ标定 — 复刻 cs_ocean_fft getSpectrumAmp 全链的"本种子长时平均σ"。
+// h0(k) = g(hashU2(id+seed)) · sqrt(2·s·d(θ)·lp·wNorm)  (Box-Muller);
+// h(k,t) = h0(k)e^{iωt} + conj(h0(-k))e^{-iωt}  (h0(-k) 独立随机数);
+// σ²(t)=Σ|h(k,t)|² 随 t 呼吸 (窄带谱峰环仅数 bin → ±10% 群性, 物理正确);
+// 长时平均 σ² = 2·Σ_k m_k·|g_k|²  (交叉项时均→0, |g|²=-2·ln(u0))。
+// 与 GPU 全链仿真 (hash 逐位+BM+无归一化IFFT) 对照:
+//   sim 0.62729 vs grid_export 实测 0.62706 (+0.04%); 长时 0.64342 =
+//   600s 时序均值 0.64306 (0.06%)。实测 1.6ms/次 — 仅参数变化时调用。
+static float calcFieldSigma(float tile, float alpha, float wp, float wind,
+                            float angle, uint32_t seedX, uint32_t seedY,
+                            bool c0Lp) {
+    const int N = kMapSize;
+    const float dk = 2.0f * (float)kPi / tile;
+    const float kCut = 2.0f * (float)kPi / 2.0f;
+    const float lnG = 1.19392f;               // ln(3.3)
+    const float sqDH = sqrtf(kDepth / kG);
+    // ω窗 [wp/6, 8wp]: 种子σ口径实测损耗 c0 +0.00%/c1 −0.03% (旧窄窗
+    // [wp/2.2, 3wp] 漏掉 w>3wp 尾巴 c1 −1.58% var — w^-5 谱在多 bin 上积累)
+    const float wLo = wp / 6.0f, wHi = wp * 8.0f;
+    const float dirMix = 1.0f - kSpread;      // lerp(1/2π, hasselmann, dirMix)
+    double var = 0.0;
+    for (int j = 0; j < N; ++j) {
+        const float kz = ((float)j - N * 0.5f) * dk;
+        const float kz2 = kz * kz;
+        const uint32_t Y = (uint32_t)j + seedY;
+        for (int i = 0; i < N; ++i) {
+            const float kx = ((float)i - N * 0.5f) * dk;
+            const float k = sqrtf(kx * kx + kz2) + 1e-6f;
+            const float a = k * kDepth;
+            float th = tanhf(a);
+            if (th > 0.99999997f) th = 0.99999997f;   // tanhSat 饱和
+            const float w = sqrtf(kG * k * th);
+            if (w < wLo || w > wHi) continue;
+            const float wm = (std::max)(w, 1e-4f);
+            // ── tmaSpectrum(w, wp, alpha) — γ^r 用 exp(r·lnγ) ──
+            const float sig = (w <= wp) ? 0.07f : 0.09f;
+            const float dw0 = w - wp;
+            const float r = expf(-dw0 * dw0 / (2.0f * sig * sig * wp * wp));
+            const float w2 = wm * wm, w4 = w2 * w2;
+            const float q = wp / wm, q2 = q * q;
+            const float js = alpha * kG * kG / w4 / wm
+                           * expf(-1.25f * q2 * q2) * expf(r * lnG);
+            const float whf = (std::min)(w * sqDH, 2.0f);
+            const float kita = (whf <= 1.0f)
+                ? 0.5f * whf * whf
+                : 1.0f - 0.5f * (2.0f - whf) * (2.0f - whf);
+            const float s = js * kita;
+            float lp = 1.0f;
+            if (c0Lp) {
+                const float kr = k / kCut, kr2 = kr * kr;
+                lp = expf(-kr2 * kr2);
+            }
+            // ── 方向扩展 d(θ) = hasselmannSpread × lp (shader 同式) ──
+            const float p = w / wp, pr = fabsf(p) + 1e-6f;
+            const float sd = (w <= wp)
+                ? 6.97f * powf(pr, 4.06f)
+                : 9.77f * powf(pr, -2.33f - 1.45f * (wind * wp / kG - 1.17f));
+            const float sXi = 16.0f * tanhf((std::min)(wp / wm, 9.0f))
+                            * kSwell * kSwell;
+            const float st = (std::max)(sd + sXi, 0.0f);
+            const float sa = sqrtf(st);
+            const float lhn = (st < 0.4f)
+                ? 0.5f / kPi + st * (0.220636f + st * (-0.109f + st * 0.090f))
+                : (1.0f / sqrtf(kPi)) * (sa * 0.5f + 0.0625f / sa);
+            const float ch = fabsf(cosf((atan2f(kx, kz) - angle) * 0.5f));
+            const float d = (kSpread * (0.5f / kPi) + dirMix * lhn
+                             * powf(ch, 2.0f * st)) * lp;
+            // ── wNorm=dω/dk/k·dk²; m=2·s·d·wNorm → 长时平均贡献 2·m·|g|² ──
+            const float dwk = 0.5f * kG * (th + a * (1.0f - th * th)) / wm;
+            const float m = 2.0f * s * d * (dwk / k * dk * dk);
+            if (m <= 0.0f) continue;
+            // hashU2((id+seed)) 逐位复刻: |g|² = -2·ln(u0)
+            const uint32_t X = (uint32_t)i + seedX;
+            uint32_t h32 = Y + 374761393u + X * 3266489917u;
+            h32 = 2246822519u * (h32 ^ (h32 >> 15));
+            h32 = 3266489917u * (h32 ^ (h32 >> 13));
+            const uint32_t n = h32 ^ (h32 >> 16);
+            const float u0 = (float)((n >> 1) & 0x7FFFFFFFu) / 2147483647.0f;
+            var += 2.0 * (double)m * (-2.0 * (double)logf((std::max)(u0, 1e-9f)));
+        }
+    }
+    return sqrtf((float)var);
+}
+
 void frameUpdate(bool enabled) {
     if (!enabled) return;
     if (!g_dx11.device || !g_dx11.context) return;
@@ -488,6 +573,7 @@ void frameUpdate(bool enabled) {
     s_lastT = now;
     if (dt < 0.0f || dt > 0.5f) dt = 0.016f;
 
+    float c0DispS = 0.85f;   // c1 细节级联取 c0 的 dispS ×0.353
     for (int c = 0; c < kCascades; ++c) {
         Cascade& C = s_c[c];
         // 级联0: 谱峰=waveLength (UI语义), tile 2.2× 容纳峰+长波尾巴;
@@ -518,7 +604,37 @@ void frameUpdate(bool enabled) {
             // 全水面雪花斑, 现为 0.28×tile 细波语义已变。
             // 量级 0.35×: 泡沫量拉满(foamAmtG=8)时细节沫=2.8 ≈ 参考 3.0。
             : (std::min)((std::max)(p.foamAmount, 0.0f) * 4.0f, 10.0f) * 0.35f;
-        float dispS = p.waveHeight * ((c == 0) ? 0.85f : 0.30f);
+        // 参数变化 → 谱重算 (幅度/泡沫类只影响 modulate/unpack, 不触发)。
+        // ε比较: 云风矢量在静风时抖动 (日志 wind=±0.0001) → ang 每帧跳变,
+        // 精确比较会每帧重谱+GPU 满载 (实测 fps 100-300)。
+        // time 不重置: 谱经 EVOLVE 平滑演化 (相位结构不变), time 连续
+        // → 波面连续变形; 旧版 time=120+πc 重置会让拖动滑条时波面冻结
+        // + 松手整幅换波 (跳变)
+        auto eps = [](float a, float b, float e) { return fabsf(a - b) <= e; };
+        bool paramChg = !eps(tile, C.tile, tile * 0.005f) ||
+                        !eps(wind, C.windSpeed, wind * 0.02f + 0.05f) ||
+                        !eps(ang, C.angle, 0.03f) ||
+                        !eps(alpha, C.alpha, alpha * 0.02f + 1e-5f) ||
+                        !eps(wp, C.wp, wp * 0.005f);
+        if (paramChg) C.dirty = true;
+        // #2218 dispScale 归一化: 几何有效波高 Hs=4σ=waveHeight (滑条语义)。
+        // 纹理谱幅度由风/fetch/λ 决定与 wh 无关 — 旧 wh×0.85 固定系数使
+        // 实际波高漂移 (λ20/风25 旧实测 Hs=10.7m, 风主 #10436/#10437 实锤)。
+        // σF=本种子长时平均σ (calcFieldSigma 全链复刻, ~1ms, 仅参数变化时
+        // 重算 — 拖波高滑条只线性缩放不触发); dispS 标定场到 4σ=wh:
+        // 长时平均 Hs=wh 精确, 瞬时 ±7% 窄带群性呼吸 (物理正确)。
+        // c1 保持 c0×0.353 (原 0.30/0.85 细节比例)。
+        float dispS;
+        if (c == 0) {
+            if (paramChg || C.sigmaF <= 1e-4f)
+                C.sigmaF = calcFieldSigma(tile, alpha, wp, wind, ang,
+                                          (uint32_t)kSeeds[0].x,
+                                          (uint32_t)kSeeds[0].y, true);
+            dispS = (std::max)(p.waveHeight, 0.05f) * 0.25f
+                  / (std::max)(C.sigmaF, 1e-3f);
+        } else {
+            dispS = c0DispS * (0.30f / 0.85f);
+        }
         // #10150 风主令: 级联0(主波) 法线增益随波高同步 — FFT 谱能量由
         // 风速/fetch 决定 (与 waveHeight 无关), 旧恒 1.0 → 波高0时位移平坦
         // 但主波光影照常汹涌 ("平静水面仍有明显波浪"根因); 归一锚点
@@ -526,24 +642,12 @@ void frameUpdate(bool enabled) {
         // 级联1(细节波) 独立由 waveDetail 控制 (不乘波高 — 波高0+细节2
         // 仍有细碎波纹, 波高0+细节0 全平静): 法线=光影细节, 位移幅度
         // 仍随波高 (细节波不改变水面起伏量级)。
-        float hNorm = p.waveHeight / 0.45f;
-        float normS = (c == 0) ? hNorm
-                               : (std::min)((std::max)(p.waveDetail, 0.0f) * 0.6f,
-                                            1.2f);
-        // 参数变化 → 谱重算 (幅度/泡沫类只影响 modulate/unpack, 不触发)。
-        // ε比较: 云风矢量在静风时抖动 (日志 wind=±0.0001) → ang 每帧跳变,
-        // 精确比较会每帧重谱+GPU 满载 (实测 fps 100-300)
-        auto eps = [](float a, float b, float e) { return fabsf(a - b) <= e; };
-        if (!eps(tile, C.tile, tile * 0.005f) ||
-            !eps(wind, C.windSpeed, wind * 0.02f + 0.05f) ||
-            !eps(ang, C.angle, 0.03f) ||
-            !eps(alpha, C.alpha, alpha * 0.02f + 1e-5f) ||
-            !eps(wp, C.wp, wp * 0.005f)) {
-            C.dirty = true;
-            // time 不重置: 谱经 EVOLVE 平滑演化 (相位结构不变), time 连续
-            // → 波面连续变形; 旧版 time=120+πc 重置会让拖动滑条时波面冻结
-            // + 松手整幅换波 (跳变)
-        }
+        // #2218: normS 与 dispS 同比例 (normS=dispS/0.3825, 0.3825=0.85×0.45
+        // 旧锚) — 位移归一化后法线增益同步缩放, 保持几何坡度/光影一致。
+        float normS = (c == 0)
+            ? dispS / 0.3825f
+            : (std::min)((std::max)(p.waveDetail, 0.0f) * 0.6f, 1.2f);
+        if (c == 0) c0DispS = dispS;
         C.tile = tile; C.windSpeed = wind; C.angle = ang;
         C.alpha = alpha; C.wp = wp;
         // 级联1 whitecap 0.75 高门槛: 4m 毛细波只在最陡折叠处起沫

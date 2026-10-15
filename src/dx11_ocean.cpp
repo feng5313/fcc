@@ -634,8 +634,11 @@ void frame() {
         cb.windXZ[0] = 0.0f;
         cb.windXZ[1] = 1.0f;
     }
-    // 风速联动波高 (微风时浪小, 云风大浪高): 波高×(0.5+风速/30)
-    cb.waveHeight = p.waveHeight * (0.55f + (std::min)(wl, 40.0f) / 34.0f);
+    // #2218: 几何波高已按 Hs=4σ=waveHeight 精确标定 (fft dispScale 归一化,
+    // 与风无关) — CB 波高锚点 (岸坡 cap/d0/泡沫/SSS/破碎带) 必须同值, 旧
+    // 风增益 ×(0.55+wl/34) 是谱幅度随风漂移时代的补偿, 如今双重计入风
+    // (w25 时锚 6.43m vs 实际显示 5.0m), 已删。
+    cb.waveHeight = p.waveHeight;
     // #2218 v5 水平位移增益 (r25): y=dispScale(波高滑条) × xz=horizGain
     // (choppy滑条作用于物理场) — #2201v5"波高与陡度解耦"意图的正解。
     // 旧链 dispScale 同乘 xz → 大波高(6.2m→5.3×) QkA 超物理 → knee/gMax

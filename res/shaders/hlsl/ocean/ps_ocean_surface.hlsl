@@ -65,7 +65,11 @@ float4 main(PS_IN i) : SV_Target {
     float cap = waveHeight - shoreSlope * max(shoreM, 0.0);
     float d0 = max(waveHeight / 1.56, 1e-4);
     float k = depth / (depth + d0);
-    wy = min(wy * k + ripH * k, max(cap, 0.0));
+    float wyS = wy * k + ripH * k;
+    // 坡线没入水下 (cap≤0, 离岸 > H/slope) 无约束 — 旧 max(cap, 0) 把正
+    // 位移削平为 0 = 波面信息图出现 0 平台 (#10434, 浮叶贴面同源修正)
+    if (cap > 0.0) wyS = min(wyS, cap);
+    wy = wyS;
 
     // ── 浮力方向 = 波面法线 (FFT 梯度 + 交互波梯度; 与 BSDF 法线链同源) ──
     float3 n = normalize(float3(-(nGrad.x + rip.x * 0.55), 1.0,

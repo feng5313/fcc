@@ -76,7 +76,12 @@ VS_OUT main(VS_IN i) {
         // 交互波涟漪不进几何: 环 σ≈0.65m 小于任何画质档 cell, 几何不可
         // 表示 (雨滴 64 点/帧随机注入 = 顶点噪声); 视觉由 PS 法线链承担。
         disp.y *= k;
-        disp.y = min(disp.y, max(cap, 0.0));   // 浪头 ≤ 坡面轨迹 (不越岸沿)
+        // 浪头 ≤ 岸坡线 (H − slope·D): 仅当坡线仍高于水面 (cap>0) 才约束。
+        // 旧式 max(cap, 0) 在离岸 D > H/slope 处把 cap 归零 → min(disp.y, 0)
+        // 把正半周全削平为 0 = 水面 "0 平台 + 孤立深谷" 陡峭尖刺 (#10434:
+        // 河心实测 11m 宽 0 平台与半波谷交替, 周期=主波长 20m); 远水无岸坡
+        // 约束, 边界不越界由 k→0 保证。
+        if (cap > 0.0) disp.y = min(disp.y, cap);
         disp.xz *= k;                          // 水平位移同步衰减 (不穿墙)
     }
     float dc = length(xz - camXZ);                  // 相机足迹距离 (参考 CAMERA_POSITION_WORLD.xz)

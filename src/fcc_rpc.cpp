@@ -1222,8 +1222,9 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
             // ── 天气/派生 (与 dx11_ocean.cpp CBOcean 填充同式) ──
             float wind = sqrtf(st.cloudWindX * st.cloudWindX +
                                st.cloudWindZ * st.cloudWindZ);
-            float cbWaveHeight =
-                p.waveHeight * (0.55f + (std::min)(wind, 40.0f) / 34.0f);
+            // #2218: 与 dx11_ocean.cpp CBOcean 同式 — 波高已按 Hs=4σ=wh
+            // 精确标定, CB 锚点=wh 本值 (旧风增益已删)
+            float cbWaveHeight = p.waveHeight;
             float fdir = p.flowDir * 3.14159265f / 180.0f;
             float flowX = sinf(fdir) * p.flowSpeed;
             float flowZ = cosf(fdir) * p.flowSpeed;
