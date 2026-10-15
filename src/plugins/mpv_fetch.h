@@ -16,6 +16,9 @@
 // ============================================================================
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+#include <functional>
 #include <string>
 
 namespace mpvfetch {
@@ -37,7 +40,13 @@ bool dllPresentIn(const std::string& dirUtf8);
 
 // 同步下载 libmpv-2.dll 到 <dirUtf8>/libmpv-2.dll(或运行中被占用时到
 // libmpv-2.dll.new)。多源回退(镜像→直连→镜像2), 每源 3 分钟接收超时。
-FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8);
+// onProgress(可选): 每接收一块调用 (已收字节, 总字节; 总量未知=0)。
+// cancel(可选,#10359): 置位即中止下载(当前源与后续源都不再尝试, 返回 Fail;
+// "取消"与"网络失败"调用方以 cancel 标志定性)。
+FetchResult fetchTo(
+    const std::string& dirUtf8, std::string* errUtf8,
+    const std::function<void(uint64_t, uint64_t)>& onProgress = {},
+    const std::atomic<bool>* cancel = nullptr);
 
 // 启动期(插件加载前)调用: 遍历目录内全部 *.dll.new 占位文件换名为正式 dll
 // (libmpv 一键下载与插件市场下载共用机制 — 运行中被占用的 dll 先落 .new,

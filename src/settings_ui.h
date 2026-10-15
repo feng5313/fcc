@@ -150,12 +150,16 @@ void closeSettingsClassWindowsOnHide();
 // 在当前 ImGui 窗口内绘制文件关联区块（自动/图片/视频/音乐 分组复选，
 // 直接读写注册表，7-Zip SystemPage 方式）。
 // configDirty: 传入设置窗口的脏标记指针（可为 nullptr，安装向导用）。
-void renderFileAssociationSection(bool* configDirty);
+// videoMusicAvail(#10358): 覆盖视频/音乐组展示判定; nullptr=沿用
+// plugins().mpvAvailable()(设置窗口语义), 安装向导传 libmpv 播放能力判定。
+void renderFileAssociationSection(bool* configDirty,
+                                  const bool* videoMusicAvail = nullptr);
 
 // 计算文件关联区块在给定内容宽度下占用的总高度（像素）。
 // 与 renderFileAssociationSection 布局逐行同源模拟（改布局必须同步改这里!）。
-// 供安装向导精确自适应窗口高度（窗口高度=内容高度, 无滚动条）。
-float calcFileAssociationSectionHeight(float contentWidth);
+// videoMusicAvail: 与 renderFileAssociationSection 同值(两处必须一致)。
+float calcFileAssociationSectionHeight(float contentWidth,
+                                       const bool* videoMusicAvail = nullptr);
 
 // ---- 渐进式提示 (toast hint) ----
 // 受频率限制的toast提示：每5分钟最多1次，总共最多maxCount次。

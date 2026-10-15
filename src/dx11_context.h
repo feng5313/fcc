@@ -199,6 +199,14 @@ void dx11SetCompileWarmMode(bool on);
 void dx11WarmStats(int* created, int* slow, double* ms);
 const char* dx11WarmSlowList();
 
+/// (#2219) gen 安装期编译进度钩子: dx11CompileShaderEx 每完成一条(成功,
+/// 含磁盘缓存命中)调用 cb(进程累计完成条数)。仅 --gen-shader-cache 子进程
+/// 注册(安装器轮询 GENPROG 行映射进度); 运行期恒 nullptr = 零行为变化。
+void dx11SetCompileProgressHook(void (*cb)(int totalCompiled));
+/// (#2219) 当前编译进度累计值(dx11SetCompileProgressHook 回调的 n 同源) —
+/// gen 分支在编译段切换时读基线, 回调侧换算段内计数。
+int dx11CompileProgressCount();
+
 /// 安装期 gen 暖机链(#2203): 无窗口创建 D3D11 设备(与运行期同
 /// pickDisplayAdapter 卡裁定), 仅 device+context, 无交换链/DComp。
 /// 失败(无 GPU/驱动不可用)返回 false = 调用方跳暖机, 维持纯编译现状。

@@ -385,7 +385,9 @@ HttpResult postStream(const std::string& url, const std::string& body,
 }
 
 bool downloadToFile(const std::string& url, const std::wstring& destPath,
-                    uint32_t timeoutMs) {
+                    uint32_t timeoutMs,
+                    const std::function<void(uint64_t, uint64_t)>& onProgress,
+                    const std::atomic<bool>* cancel) {
     wchar_t ua[64];
     swprintf_s(ua, L"fcc/%hs", FCC_VERSION_STR);
 
@@ -404,6 +406,7 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
     bool ok = false;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     HINTERNET hConnect = nullptr, hRequest = nullptr;
+    uint64_t progTotal = 0, progGot = 0;   // (#2219) 须声明于全部 goto 之前
 
     if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) goto done;
     {
@@ -437,7 +440,19 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) goto done;
 
+        // (#2219) Content-Length 总量(缺失/chunked=0, 进度显示为仅已收字节)
+        {
+            DWORD cl = 0, clSz = sizeof(cl);
+            if (WinHttpQueryHeaders(hRequest,
+                                    WINHTTP_QUERY_CONTENT_LENGTH |
+                                        WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &cl, &clSz,
+                                    WINHTTP_NO_HEADER_INDEX))
+                progTotal = cl;
+        }
         for (;;) {
+            // (#10359) 取消检查: 用户"取消下载"/停滞看门狗置位即中止
+            if (cancel && cancel->load(std::memory_order_relaxed)) goto done;
             DWORD avail = 0;
             if (!WinHttpQueryDataAvailable(hRequest, &avail)) goto done;
             if (avail == 0) break;
@@ -448,6 +463,10 @@ bool downloadToFile(const std::string& url, const std::wstring& destPath,
             if (got == 0) break;
             DWORD written = 0;
             if (!WriteFile(hFile, buf, got, &written, nullptr) || written != got) goto done;
+            if (onProgress) {
+                progGot += got;
+                onProgress(progGot, progTotal);
+            }
         }
         CloseHandle(hFile); hFile = INVALID_HANDLE_VALUE;
         if (!MoveFileExW(tmp.c_str(), destPath.c_str(),

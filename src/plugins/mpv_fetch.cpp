@@ -57,7 +57,9 @@ bool dllPresentIn(const std::string& dirUtf8) {
     return !ec && sz > 1024 * 1024;  // 合法 dll 远大于 1MB
 }
 
-FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
+FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8,
+                    const std::function<void(uint64_t, uint64_t)>& onProgress,
+                    const std::atomic<bool>* cancel) {
     if (errUtf8) errUtf8->clear();
     std::error_code ec;
     fs::path dir = fcc::utf8ToPath(dirUtf8);
@@ -80,7 +82,12 @@ FetchResult fetchTo(const std::string& dirUtf8, std::string* errUtf8) {
 
     bool got = false;
     for (const auto& u : urls) {
-        if (net::downloadToFile(u, tmp.wstring(), 180000)) { got = true; break; }
+        // (#10359) 取消: 置位后不再尝试后续源
+        if (cancel && cancel->load(std::memory_order_relaxed)) break;
+        if (net::downloadToFile(u, tmp.wstring(), 180000, onProgress, cancel)) {
+            got = true;
+            break;
+        }
         fs::remove(fs::path(tmp) += L".part", ec);  // 换源前清理残留
     }
     if (!got) {

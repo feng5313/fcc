@@ -1228,6 +1228,23 @@ static int fccPrecompileParticleHlsl() {
   return 0;
 }
 
+// (#2219) gen 编译进度: dx11CompileShaderEx 出口钩子 → GENPROG 行(安装器
+// 轮询解析)。phase 0=9组HLSL(0.06..0.42, 53条) 1=粒子域(0.42..0.52, 38条)。
+// 回调 n 为进程累计 — 按段基线换算段内计数; 编译段结束注销(泵期走阶段进度)。
+static int s_genHlslPhase = 0;
+static int s_genHlslBase = 0;
+static void genCompileProgress(int n) {
+  const bool ph = s_genHlslPhase != 0;
+  const double base = ph ? 0.42 : 0.06;
+  const double span = ph ? 0.10 : 0.36;
+  const int total = ph ? 38 : 53;
+  int seg = n - s_genHlslBase;
+  if (seg < 0) seg = 0;
+  if (seg > total) seg = total;
+  genwarm::genProgress(base + span * (double)seg / (double)total,
+                       ph ? "particle_hlsl" : "hlsl", seg, total);
+}
+
 
 // 卡顿现场快照 (#9705): 主循环帧间隔超2s时枚举本进程全部线程抓RIP+所在
 // 模块偏移(仅 GetThreadContext, 无 StackWalk64/符号锁; 跨线程 Suspend 每线程
@@ -1720,6 +1737,8 @@ int main(int argc, char **argv) {
     cliPrint("Building shader cache -> %s\n",
              outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
+    dx11SetCompileProgressHook(genCompileProgress);   // (#2219) 9组HLSL段
+    s_genHlslPhase = 0;
     int nRender = dx11PrecompileRenderShaders();
     int nSoft = sbgpu::precompileShaders();
     int nRipple = dx11ripples::precompileShaders();
@@ -1745,11 +1764,16 @@ int main(int argc, char **argv) {
 
     // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
     // 缓存, 基础版+磁盘snippet注入版; F#2173: GL程序缓存已随GL链移除)
+    s_genHlslPhase = 1;   // (#2219) 粒子域段(base+注入 19+19 条)
+    s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线(=53)
+    genwarm::genProgress(0.42, "particle_hlsl", 0, 38);
     int partRv = fccPrecompileParticleHlsl();
+    dx11SetCompileProgressHook(nullptr);   // (#2219) 编译段结束 — 泵期走阶段进度
     // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
     // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
     int chainRv = genwarm::particleChain();
     genwarm::finish();
+    genwarm::genProgress(1.0, "done");   // (#2219) 无设备/容错路径补终点(单调保护)
     if (partRv == 3 || chainRv == 3)
       fccGracefulExitNow(3);   // 真实HLSL错误 → 阻断构建/安装
     if (got != expect)
@@ -1782,9 +1806,15 @@ int main(int argc, char **argv) {
     // #2203 暖机链(装载→粒子HLSL→设备/JIT/泵/落盘/快照) — 与 --gen-shader-cache
     // 同款, 仅跳过其它 HLSL 组(本开关语义=只刷新粒子域)
     int warmRv = genwarm::setup(argc, argv);
+    s_genHlslPhase = 1;   // (#2219) 本开关=仅粒子域段
+    s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
+    genwarm::genProgress(0.42, "particle_hlsl", 0, 38);
+    dx11SetCompileProgressHook(genCompileProgress);
     int partRv = fccPrecompileParticleHlsl();
+    dx11SetCompileProgressHook(nullptr);
     int chainRv = genwarm::particleChain();
     genwarm::finish();
+    genwarm::genProgress(1.0, "done");   // (#2219) 容错路径补终点(单调保护)
     // 退出码: 3=HLSL错误(阻断) | 2=容错(设备在但粒子init失败) | 0=成功
     fccGracefulExitNow(partRv == 3 ? 3 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
 #else

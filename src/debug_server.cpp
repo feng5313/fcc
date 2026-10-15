@@ -34,6 +34,11 @@
 #include "stb_image_write.h"   // /screenshot PNG编码(stbi_write_png_to_func)
 #include "stb_image.h"         // LLM截图助手: PNG解码(降采样重编码)
 
+// (#2219) ImGui 窗口列举/截图 — tick 在渲染线程(ImGui 上下文线程)消费。
+// imgui.h 声明全局 operator new, 必须在命名空间外 include。
+#include "imgui.h"
+#include "imgui_internal.h"    // ImGuiWindow/GImGui (窗口表遍历)
+
 #include "env.h"
 #include "fcc_rpc.h"
 #include "fcc_version.h"
@@ -235,9 +240,16 @@ nlohmann::json buildHelpJson() {
        "所有UI功能, 自动化测试友好)");
     ep("GET", "/screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
        "渲染帧区域抓取(只截fcc自渲染内容; 无坐标参数默认=图片显示区"
-       "viewer.imgRect; 默认PNG, fmt=bmp=24bpp兼容)");
+       "viewer.imgRect; 默认PNG, fmt=bmp=24bpp兼容; #2219 layer=all|imgui="
+       "抓backbuffer全帧含ImGui全部UI层, 坐标=客户区像素)");
     ep("GET", "/fs_screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
        "全屏粒子(FS)层区域抓取(独立RT+DComp合成层, /screenshot 抓不到)");
+    ep("GET|POST", "/ui_windows",
+       "#2219: 列举全部 ImGui 窗口 → {windows:[{name,full_name,pos,size,"
+       "visible,collapsed},...]} (渲染线程下一帧快照)");
+    ep("GET", "/window_screenshot?name=<显示名|全名|前缀>[&fmt=bmp|png]",
+       "#2219: 截取指定 ImGui 窗口内容(矩形含标题栏, 从backbuffer全帧裁剪) "
+       "→ PNG/BMP 直出; 窗口名先 GET /ui_windows 列出");
     ep("GET", "/env[?prefix=]",
        "Env全量快照(可选前缀过滤: config. / viewer. / app.)");
     ep("GET", "/env/<name>", "读单字段: {name, value}");
@@ -417,6 +429,13 @@ nlohmann::json buildHelpJson() {
         "call={domain,op,args?}定向调用插件API(只查插件注册表, 区别于"
         "/rpc/<domain>/<op>的内建域优先)",
         {"list", "rpc_domains", "call"});
+    dom("ocean",
+        "海洋调试(#2218): wireframe={on?=切换}海洋grid mesh线框显示 / "
+        "info=参数+派生(有效波高/陡度增益)+网格+级联状态快照 / "
+        "grid_export={dir?,raw?,sample?}=导出grid数据: FFT位移/法线图回读"
+        "(f32 raw+PGM高度预览)+级联参数+网格结构+CPU复刻VS链按环采样诊断"
+        "(软钳触发率/阈值带/雅可比翻折率)",
+        {"wireframe", "info", "grid_export"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----
@@ -611,17 +630,22 @@ void handleClientImpl(SOCKET client) {
     // 渲染帧区域抓取 — 只截fcc自渲染内容(图片/粒子/面板/
     // 设置窗口), 不碰屏幕DC。**无坐标参数时默认=图片显示区域(viewer.imgRect
     // 精确矩形, 含纸片)**; 带x/y/w/h截任意区域; 返回PNG(默认, image/png)或
-    // ?fmt=bmp(24bpp兼容)
+    // ?fmt=bmp(24bpp兼容)。
+    // (#2219 风主令) ?layer=all|imgui: 抓 swapchain backbuffer 全帧
+    // (**含 ImGui 全部UI层** — 默认 sceneTex 源不含 ImGui), 坐标=客户区像素。
     if (isGet && path == "/screenshot") {
         int x = atoi(queryParam("x").c_str());
         int y = atoi(queryParam("y").c_str());
         int w = atoi(queryParam("w").c_str());
         int h = atoi(queryParam("h").c_str());
+        const std::string layer = queryParam("layer");
+        const bool fullFrame = _stricmp(layer.c_str(), "all") == 0 ||
+                               _stricmp(layer.c_str(), "imgui") == 0;
         const bool explicitRect = !queryParam("x").empty() ||
                                   !queryParam("y").empty() ||
                                   !queryParam("w").empty() ||
                                   !queryParam("h").empty();
-        if (!explicitRect) {
+        if (!explicitRect && !fullFrame) {
             Env::JsonRef r;
             if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
                 r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {
@@ -634,7 +658,8 @@ void handleClientImpl(SOCKET client) {
         const bool asBmp = _stricmp(queryParam("fmt").c_str(), "bmp") == 0;
         std::vector<uint8_t> img;
         int ow = 0, oh = 0;
-        if (!debugServerCaptureFrame(x, y, w, h, asBmp, &img, &ow, &oh)) {
+        if (!debugServerCaptureFrame(x, y, w, h, asBmp, &img, &ow, &oh,
+                                     fullFrame)) {
             sendJson(client, 503,
                      {{"error", "capture failed (render not ready / timeout / "
                                 "concurrent capture in progress)"}});
@@ -690,6 +715,55 @@ void handleClientImpl(SOCKET client) {
                           "Content-Length: %zu\r\n"
                           "Connection: close\r\n\r\n",
                           asBmp ? "bmp" : "png", fw, fh, img.size());
+        if (hn > 0) {
+            sendAll(client, hdr, (size_t)hn);
+            sendAll(client, (const char*)img.data(), img.size());
+        }
+        return;
+    }
+    // ── (#2219 风主令) ImGui 窗口列举 ────────────────────────────────────
+    // GET/POST /ui_windows → JSON {windows:[{name,full_name,pos,size,
+    // visible,collapsed},...]} — 渲染线程下一帧快照(≤1帧延迟)。
+    if (path == "/ui_windows") {
+        nlohmann::json out;
+        std::string err;
+        if (!debugServerUiWindows(&out, err)) {
+            sendJson(client, 503, {{"error", err}});
+            return;
+        }
+        sendJson(client, 200, {{"windows", out}});
+        return;
+    }
+    // ── (#2219 风主令) 截取指定 ImGui 窗口内容 → PNG/BMP 直出 ─────────────
+    // GET /window_screenshot?name=<显示名|全名|前缀>[&fmt=bmp] — 窗口矩形
+    // (含标题栏)从 backbuffer 全帧裁剪; 坐标=客户区像素。
+    if (isGet && path == "/window_screenshot") {
+        const std::string name = queryParam("name");
+        if (name.empty()) {
+            sendJson(client, 400,
+                     {{"error",
+                       "expected ?name=<window title> (GET /ui_windows "
+                       "lists all)"}});
+            return;
+        }
+        const bool asBmp = _stricmp(queryParam("fmt").c_str(), "bmp") == 0;
+        std::vector<uint8_t> img;
+        int ow = 0, oh = 0;
+        std::string err;
+        if (!debugServerUiWindowShot(name, asBmp, &img, &ow, &oh, err)) {
+            sendJson(client, 503, {{"error", err}});
+            return;
+        }
+        char hdr[160];
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "HTTP/1.1 200 OK\r\n"
+                          "Content-Type: image/%s\r\n"
+                          "X-Capture-W: %d\r\n"
+                          "X-Capture-H: %d\r\n"
+                          "Access-Control-Allow-Origin: *\r\n"
+                          "Content-Length: %zu\r\n"
+                          "Connection: close\r\n\r\n",
+                          asBmp ? "bmp" : "png", ow, oh, img.size());
         if (hn > 0) {
             sendAll(client, hdr, (size_t)hn);
             sendAll(client, (const char*)img.data(), img.size());
@@ -1008,6 +1082,9 @@ void acceptLoop(int port) {
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #include <d3d11.h>
+// 项目不链 uuid.lib — 本地 GUID(同 dx11_context.cpp)
+static const IID IID_ID3D11Texture2D_ = {
+    0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c }};
 #endif
 
 namespace {
@@ -1017,11 +1094,33 @@ struct SnapReq {
     bool pending = false;   // HTTP线程置位 → 渲染线程消费
     bool done = false;
     int x = 0, y = 0, w = 0, h = 0;
+    // (#2219) true=抓 swapchain backbuffer 全帧(含 ImGui 层) — tick 在
+    // Present 前执行, Copy 提交排在 flip 之前不被 DWM 阻挡(#2100 教训);
+    // 坐标系=窗口客户区像素(与 sceneTex 渲染分辨率口径可能不同)。
+    // false=sceneTex 源(现状, 不含 ImGui)。
+    bool fullFrame = false;
     std::vector<uint8_t> rgba;   // 紧凑RGBA(顶行优先, w*h*4); 编码前原始像素
     int ow = 0, oh = 0;
     bool ok = false;
 };
 SnapReq g_snap;
+
+// (#2219) ImGui 窗口列举/截图请求 — tick(渲染线程=ImGui 上下文线程)消费。
+// 列举: 遍历 GImGui->Windows 快照; 截图: 匹配窗口矩形 → 全帧裁剪。
+struct UiWinReq {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool pending = false;
+    bool done = false;
+    bool ok = false;
+    bool wantShot = false;      // false=列举 true=截指定窗口
+    std::string name;           // window_shot: 窗口名(显示名或含###全名)
+    nlohmann::json windows = nlohmann::json::array();
+    std::vector<uint8_t> rgba;  // window_shot: 裁剪后 RGBA
+    int ow = 0, oh = 0;
+    std::string err;
+};
+UiWinReq g_uiWin;
 
 // ── RGBA → PNG(RGB 24bpp) 内存编码 ─────────────────────────────────────────
 // stb_image_write 写到内存缓冲; alpha 不参与(后备缓冲alpha无语义, 文件更小)。
@@ -1316,13 +1415,19 @@ bool debugServerFsScreenshot(const std::string& pathUtf8,
     return true;
 }
 
+// (#2219) fullFrame=true: 抓 backbuffer 全帧(含 ImGui 层, 坐标=客户区像素);
+// false: sceneTex 源(现状, 渲染分辨率坐标, 不含 ImGui)。
 bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
-                             std::vector<uint8_t>* outImg, int* outW, int* outH) {    {
+                             std::vector<uint8_t>* outImg, int* outW, int* outH,
+                             bool fullFrame) {
+    {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
         if (g_snap.pending) return false;   // 上一请求未消费(并发占用)
         g_snap.x = x; g_snap.y = y; g_snap.w = w; g_snap.h = h;
+        g_snap.fullFrame = fullFrame;
         g_snap.pending = true; g_snap.done = false; g_snap.ok = false;
-        dbgPrint("[snapDiag] req x=%d y=%d w=%d h=%d\n", x, y, w, h);
+        dbgPrint("[snapDiag] req x=%d y=%d w=%d h=%d full=%d\n", x, y, w, h,
+                 (int)fullFrame);
     }
     auto deadline = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(2500);
@@ -1374,13 +1479,15 @@ void debugServerCaptureFrameTick() {
     if (!dx.swapChain || !dx.device || !dx.context) { fail(); return; }
 
     int x = 0, y = 0, w = 0, h = 0;
+    bool fullFrame = false;
     {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
         if (!g_snap.pending || g_snap.done) return;
         x = g_snap.x; y = g_snap.y; w = g_snap.w; h = g_snap.h;
+        fullFrame = g_snap.fullFrame;
     }
     dbgPrint("[snapDiag] tick stage=%d w=%d h=%d\n", s_stage, w, h);
-    if (w <= 0 || h <= 0) { fail(); return; }
+    if (w <= 0 && h <= 0 && !fullFrame) { fail(); return; }
     auto steadyNow = [] {
         return std::chrono::duration<double>(
                    std::chrono::steady_clock::now().time_since_epoch())
@@ -1393,12 +1500,49 @@ void debugServerCaptureFrameTick() {
         // sceneTex 源无 flip 阻挡 — 同帧直接回读 (下方 stage==1 分支)
     }
     if (s_stage == 1) {
-        // #2100 数据源改 sceneTex (自有离屏场景RT): backbuffer 源的 Copy 排
-        // 在 GPU 队列中等待 DWM 取帧的 flip 之后 — DWM 被共卡 AI 任务饿死时
+        // #2100 数据源改 sceneTex (自有离屏场景RT): backbuffer 源的 Copy 排        // 在 GPU 队列中等待 DWM 取帧的 flip 之后 — DWM 被共卡 AI 任务饿死时
         // Present/flip 阻塞可达数秒 (pause 呈现也救不了已入队的 flip),
         // Copy+Map 跟着卡 = 三版方案全败根因。sceneTex 是我们完全拥有的
         // 资源, 无 flip 交互, Map 即时完成。差异: 不含 ImGui UI (调试
         // 场景截图无碍)。
+        // (#2219) fullFrame: 抓 backbuffer 全帧(含 ImGui)。本 tick 在主循环
+        // Present 之前调用, 此处提交的 Copy 排在本帧 flip 之前, Map 即时。
+        // 坐标=窗口客户区像素。
+        if (fullFrame) {
+            ID3D11Texture2D* bb = nullptr;
+            HRESULT hrb = dx.swapChain->GetBuffer(
+                0, IID_ID3D11Texture2D_, (void**)&bb);
+            if (FAILED(hrb) || !bb) { fail(); return; }
+            D3D11_TEXTURE2D_DESC d;
+            bb->GetDesc(&d);
+            const int W = (int)d.Width, H = (int)d.Height;
+            x = x < 0 ? 0 : (x >= W ? W - 1 : x);
+            y = y < 0 ? 0 : (y >= H ? H - 1 : y);
+            w = (w <= 0 || x + w > W) ? (W - x) : w;
+            h = (h <= 0 || y + h > H) ? (H - y) : h;
+            if (w <= 0 || h <= 0) { bb->Release(); fail(); return; }
+            if (!s_staging || s_stW != w || s_stH != h) {
+                if (s_staging) { s_staging->Release(); s_staging = nullptr; }
+                D3D11_TEXTURE2D_DESC sd = d;
+                sd.Width = (UINT)w; sd.Height = (UINT)h;
+                sd.MipLevels = 1; sd.ArraySize = 1;
+                sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+                sd.Usage = D3D11_USAGE_STAGING;
+                sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                sd.MiscFlags = 0;
+                if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &s_staging)) ||
+                    !s_staging) {
+                    bb->Release();
+                    fail(); return;
+                }
+                s_stW = w; s_stH = h;
+            }
+            D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
+                           (UINT)(x + w), (UINT)(y + h), 1u };
+            dx.context->CopySubresourceRegion(s_staging, 0, 0, 0, 0, bb, 0,
+                                              &box);
+            bb->Release();
+        } else {
         if (!dx.sceneTex) { fail(); return; }
         D3D11_TEXTURE2D_DESC d;
         dx.sceneTex->GetDesc(&d);
@@ -1426,6 +1570,7 @@ void debugServerCaptureFrameTick() {
                        (UINT)(x + w), (UINT)(y + h), 1u };
         dx.context->CopySubresourceRegion(s_staging, 0, 0, 0, 0,
                                           dx.sceneTex, 0, &box);
+        }   // !fullFrame
         D3D11_MAPPED_SUBRESOURCE mp;
         if (FAILED(dx.context->Map(s_staging, 0, D3D11_MAP_READ, 0, &mp))) {
             fail(); return;
@@ -1453,7 +1598,198 @@ void debugServerCaptureFrameTick() {
         g_snap.cv.notify_all();
         s_stage = 0;                   // staging 保留复用
     }
+
+    // ── (#2219) ImGui 窗口列举/截图请求消费(渲染线程=ImGui 上下文线程) ──
+    {
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        if (!g_uiWin.pending || g_uiWin.done) return;
+    }
+    auto uiWinFail = [](const char* why) {
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        g_uiWin.err = why;
+        g_uiWin.done = true; g_uiWin.ok = false;
+        g_uiWin.cv.notify_all();
+    };
+    ImGuiContext* ic = ImGui::GetCurrentContext();
+    if (!ic) { uiWinFail("imgui context not ready"); return; }
+    if (!g_uiWin.wantShot) {
+        // 列举: name=显示名(### 前), pos/size=窗口矩形(客户区像素)
+        nlohmann::json arr = nlohmann::json::array();
+        for (ImGuiWindow* w : ic->Windows) {
+            if (!w) continue;
+            const char* full = w->Name ? w->Name : "?";
+            const char* hash = strstr(full, "###");
+            char disp[160];
+            snprintf(disp, sizeof(disp), "%.*s",
+                     (int)(hash ? hash - full : strlen(full)), full);
+            arr.push_back({
+                {"name", disp},
+                {"full_name", full},
+                {"pos", {w->Pos.x, w->Pos.y}},
+                {"size", {w->Size.x, w->Size.y}},
+                {"visible", w->WasActive && !w->Hidden},
+                {"collapsed", w->Collapsed},
+            });
+        }
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        g_uiWin.windows = std::move(arr);
+        g_uiWin.done = true; g_uiWin.ok = true;
+        g_uiWin.cv.notify_all();
+        return;
+    }
+    // 截指定窗口: 匹配(显示名/全名/不分大小写子串) → 全帧抓取 → 裁剪
+    ImGuiWindow* hit = nullptr;
+    char wantLow[160], winLow[160];
+    {
+        const std::string& q = g_uiWin.name;
+        for (int i = 0; q[i] && i < 158; i++)
+            wantLow[i] = (char)tolower((unsigned char)q[i]);
+        wantLow[q.size() < 158 ? q.size() : 158] = '\0';
+        auto ieq = [](const char* a, const char* b) {
+            while (*a && *b) { if (tolower((unsigned char)*a) !=
+                                   tolower((unsigned char)*b)) return false; ++a; ++b; }
+            return *a == '\0' && *b == '\0';
+        };
+        for (ImGuiWindow* w : ic->Windows) {
+            if (!w || !w->Name) continue;
+            const char* full = w->Name;
+            const char* hash = strstr(full, "###");
+            if (ieq(full, g_uiWin.name.c_str())) { hit = w; break; }
+            if (hash && ieq(std::string(full, hash - full).c_str(),
+                            g_uiWin.name.c_str())) { hit = w; break; }
+        }
+        if (!hit) {
+            for (ImGuiWindow* w : ic->Windows) {   // 兜底: 子串匹配
+                if (!w || !w->Name) continue;
+                const char* full = w->Name;
+                const char* hash2 = strstr(full, "###");
+                snprintf(winLow, sizeof(winLow), "%.*s",
+                         (int)(hash2 ? hash2 - full : strlen(full)), full);
+                if (strstr(winLow, wantLow) == winLow) { hit = w; break; }
+            }
+        }
+    }
+    if (!hit) { uiWinFail("window not found (GET /ui_windows 列出全部)"); return; }
+    if (!dx.swapChain || !dx.device || !dx.context) {
+        uiWinFail("d3d not ready"); return;
+    }
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(dx.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&bb)) ||
+        !bb) {
+        uiWinFail("GetBuffer failed"); return;
+    }
+    D3D11_TEXTURE2D_DESC d;
+    bb->GetDesc(&d);
+    const int W = (int)d.Width, H = (int)d.Height;
+    // 窗口矩形(ImGui 坐标=客户区像素) → 夹取到 backbuffer
+    int rx = (int)hit->Pos.x, ry = (int)hit->Pos.y;
+    int rw = (int)hit->Size.x, rh = (int)hit->Size.y;
+    bb->Release();
+    if (rx < 0) { rw += rx; rx = 0; }
+    if (ry < 0) { rh += ry; ry = 0; }
+    if (rw > W - rx) rw = W - rx;
+    if (rh > H - ry) rh = H - ry;
+    if (rw <= 0 || rh <= 0) { uiWinFail("window off-screen"); return; }
+    bb = nullptr;
+    if (FAILED(dx.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&bb)) ||
+        !bb) {
+        uiWinFail("GetBuffer failed"); return;
+    }
+    D3D11_TEXTURE2D_DESC sd = d;
+    sd.Width = (UINT)rw; sd.Height = (UINT)rh;
+    sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D* stg = nullptr;
+    if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &stg)) || !stg) {
+        bb->Release();
+        uiWinFail("staging create failed"); return;
+    }
+    D3D11_BOX box{ (UINT)rx, (UINT)ry, 0u, (UINT)(rx + rw), (UINT)(ry + rh), 1u };
+    dx.context->CopySubresourceRegion(stg, 0, 0, 0, 0, bb, 0, &box);
+    bb->Release();
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (FAILED(dx.context->Map(stg, 0, D3D11_MAP_READ, 0, &mp))) {
+        stg->Release();
+        uiWinFail("Map failed"); return;
+    }
+    std::vector<uint8_t> rgba((size_t)rw * rh * 4);
+    for (int r = 0; r < rh; r++) {
+        const uint8_t* src = (const uint8_t*)mp.pData + (size_t)r * mp.RowPitch;
+        uint8_t* dst = &rgba[(size_t)r * rw * 4];
+        for (int c = 0; c < rw; c++) {
+            dst[c*4+0] = src[c*4+2];
+            dst[c*4+1] = src[c*4+1];
+            dst[c*4+2] = src[c*4+0];
+            dst[c*4+3] = src[c*4+3];
+        }
+    }
+    dx.context->Unmap(stg, 0);
+    stg->Release();
+    {
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        g_uiWin.rgba.swap(rgba);
+        g_uiWin.ow = rw; g_uiWin.oh = rh;
+        g_uiWin.done = true; g_uiWin.ok = true;
+        g_uiWin.cv.notify_all();
+    }
 #endif // FCC_USE_DX11
+}
+
+// ── (#2219) ImGui 窗口列举/截图 — HTTP 线程入口 ──────────────────────────
+// 置请求 → 渲染线程下一帧 tick 消费; PNG 编码在本线程。
+bool debugServerUiWindows(nlohmann::json* out, std::string& err) {
+    {
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        if (g_uiWin.pending) { err = "busy (previous request pending)"; return false; }
+        g_uiWin.wantShot = false;
+        g_uiWin.pending = true; g_uiWin.done = false; g_uiWin.ok = false;
+        g_uiWin.err.clear();
+    }
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(2500);
+    std::unique_lock<std::mutex> lk(g_uiWin.mtx);
+    g_uiWin.cv.wait_until(lk, deadline, [] { return g_uiWin.done; });
+    if (!g_uiWin.done || !g_uiWin.ok) {
+        g_uiWin.pending = false;
+        err = g_uiWin.err.empty() ? "timeout (render stalled?)" : g_uiWin.err;
+        return false;
+    }
+    *out = g_uiWin.windows;
+    g_uiWin.pending = false;
+    return true;
+}
+
+bool debugServerUiWindowShot(const std::string& name, bool asBmp,
+                             std::vector<uint8_t>* outImg, int* outW, int* outH,
+                             std::string& err) {
+    {
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        if (g_uiWin.pending) { err = "busy (previous request pending)"; return false; }
+        g_uiWin.wantShot = true;
+        g_uiWin.name = name;
+        g_uiWin.pending = true; g_uiWin.done = false; g_uiWin.ok = false;
+        g_uiWin.err.clear();
+    }
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(2500);
+    std::unique_lock<std::mutex> lk(g_uiWin.mtx);
+    g_uiWin.cv.wait_until(lk, deadline, [] { return g_uiWin.done; });
+    if (!g_uiWin.done || !g_uiWin.ok) {
+        g_uiWin.pending = false;
+        err = g_uiWin.err.empty() ? "timeout (render stalled?)" : g_uiWin.err;
+        return false;
+    }
+    std::vector<uint8_t> rgba;
+    rgba.swap(g_uiWin.rgba);
+    int w = g_uiWin.ow, h = g_uiWin.oh;
+    g_uiWin.pending = false;
+    lk.unlock();
+    *outW = w; *outH = h;
+    return asBmp ? encodeBmpFromRgba(rgba, w, h, outImg)
+                 : encodePngFromRgba(rgba, w, h, outImg);
 }
 
 // ============================================================================

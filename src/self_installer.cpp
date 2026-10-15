@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +23,8 @@
 #include <set>
 #include <sstream>   // 安装器shader预编译失败摘要读文件(std::ostringstream)
 #include <thread>
+
+#include <nlohmann/json.hpp>  // (#2220) 无显卡机器安装后写默认特效级别=无(合并fcc.json)
 
 #include "self_installer.h"
 #include "str_convert.h"

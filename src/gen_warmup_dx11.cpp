@@ -78,8 +78,22 @@ bool anyLuaParticleData() {
 
 }  // namespace
 
+// (#2219) gen 进度上报 — cliPrint 每条 fflush, 安装器轮询实时可读。
+void genProgress(double frac, const char* stage, int n, int m) {
+    static double s_maxFrac = -1.0;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    if (frac <= s_maxFrac) return;   // 单调不回退(回退值/重复终点丢弃)
+    s_maxFrac = frac;
+    if (n >= 0 && m > 0)
+        cliPrint("GENPROG %.4f %s %d %d\n", frac, stage ? stage : "", n, m);
+    else
+        cliPrint("GENPROG %.4f %s\n", frac, stage ? stage : "");
+}
+
 int setup(int argc, char** argv) {
     double t0 = platformGetTime();
+    genProgress(0.005, "setup_config");   // (#2219) 安装器 UI 进度
 
     // 用户配置: gen 早于 main 的 settingsInit — fcc.json 的扩展开关
     // (extension_enabled:*)与本地扩展目录(localDirs)不生效则禁用包白编、
@@ -94,6 +108,7 @@ int setup(int argc, char** argv) {
 
     // shader 源中心(外部化, fpk 已在 main 早期 init) + lua 注入 snippet 兜底
     // 预应用(与运行期 papers.lua 同内容幂等; 插件缺席环境仍预热注入版)
+    genProgress(0.010, "setup_shaders");
     shaderMgr::init();
     int nInj = shaderMgr::loadInjectSnippets();
     cliPrint(nInj > 0 ? "Inject snippets pre-applied: %d\n"
@@ -116,11 +131,19 @@ int setup(int argc, char** argv) {
     plugins().load(false);
     {
         int wMs = 0;
+        int lastProgMs = -1;
         while (!plugins().pluginsScanned() && wMs < 30000) {
             Sleep(10);
             wMs += 10;
             drainJobs();
+            // (#2219) 插件扫描等待按已耗时/上限爬升(每 ~1s 一行)
+            if (wMs - lastProgMs >= 1000) {
+                lastProgMs = wMs;
+                genProgress(0.015 + 0.035 * (double)wMs / 30000.0,
+                            "setup_plugins");
+            }
         }
+        genProgress(0.050, "setup_plugins");
         cliPrint(plugins().pluginsScanned()
                      ? "Plugins loaded (lua auto-scripts ran)\n"
                      : "WARNING: plugin scan timeout, lua data may be missing\n");
@@ -132,6 +155,7 @@ int setup(int argc, char** argv) {
         cliPrint("Warmup chain SKIPPED: basic render driver / no GPU (compile-only)\n");
         return 2;
     }
+    genProgress(0.055, "setup_device");
     if (!dx11GenCreateDevice()) {
         cliPrint("Warmup chain SKIPPED: D3D device creation failed (compile-only)\n");
         return 2;
@@ -146,6 +170,7 @@ int setup(int argc, char** argv) {
 int particleChain() {
     if (!g_deviceReady) return 2;   // 无 GPU: 仅纯编译(现状行为)
     double t0 = platformGetTime();
+    genProgress(0.53, "pump_init");   // (#2219) init 含驱动 JIT, 可达数十秒
 
     // base-first: 抑制注入期 init 编基础版(=运行期 worker 启动路径实际使用的
     // 程序集, gen 暖它保证任意冷缓存机器秒级出粒子); init 在设备上建 GPU
@@ -158,6 +183,7 @@ int particleChain() {
     double tInit = msSince(t0);
 
     // 懒加载程序集: gen 场景无对应发射器, render() 内懒加载不触发 → 显式构建
+    genProgress(0.57, "pump_lazy");
     particles::g_particleSystem->setScreenSize(1280, 720);
     for (int f = 0; f < 4; f++) {
         particles::g_particleSystem->update(1.0f / 60.0f);
@@ -195,6 +221,7 @@ int particleChain() {
     unsigned lastGen = shaderMgr::injectGen();
     bool bootLogged = false, dataLogged = anyLuaParticleData();
     const double tBoot0 = tConv0;
+    genProgress(0.58, "pump_converge");   // (#2219) 最长段: 按已耗时/上限爬升
     for (int iP = 0; iP < 8000; iP++) {
         double updT = (double)iP * 0.05;
         if (updT > 295.0) updT = 295.0;   // 法线槽泵从 300 起, t 域须单调前进
@@ -209,6 +236,10 @@ int particleChain() {
             dataLogged = true;
             cliPrint("Lua particle data registered (atlas/mesh caches cover lua data)\n");
         }
+        // (#2219) 收敛时长不可预知 → 按已耗时/200s上限爬升(每 ~1s 一行)
+        if ((iP % 40) == 39)
+            genProgress(0.58 + 0.20 * msSince(tConv0) / 200000.0,
+                        "pump_converge");
         unsigned genNow = shaderMgr::injectGen();
         if (genNow != lastGen) {
             lastGen = genNow;
@@ -230,9 +261,13 @@ int particleChain() {
     // 上传; 模拟 t 前进(0.25s/步 ×120 = 30s 模拟域)覆盖全部槽, 落盘在其后
     // = 法线槽数据一并入 cache(否则安装后每进程重算 Sobel + 上传)。
     double tSlot0 = platformGetTime();
+    genProgress(0.78, "pump_normal");   // (#2219) 固定 120 步 → 精确完成度
     for (int iN = 0; iN < 120; iN++) {
         pumpTick(300.0 + (double)iN * 0.25, (iN % 10) == 9);
         Sleep(25);
+        if ((iN % 12) == 11)
+            genProgress(0.78 + 0.04 * (double)(iN + 1) / 120.0, "pump_normal",
+                        iN + 1, 120);
     }
     double tSlot = msSince(tSlot0);
     cliPrint("Normal-slot pump done (%.0f ms)\n", tSlot);
@@ -242,8 +277,12 @@ int particleChain() {
     double tSettle0 = platformGetTime();
     unsigned lastGen2 = shaderMgr::injectGen();
     double tSetQuiet = tSettle0;
+    genProgress(0.82, "pump_settle");
     for (int iS = 0; iS < 1200; iS++) {
         pumpTick(400.0 + (double)iS * 0.05, false);
+        // (#2219) 按 已耗时/30s上限 爬升(每 ~1s 一行)
+        if ((iS % 40) == 39)
+            genProgress(0.82 + 0.03 * msSince(tSettle0) / 30000.0, "pump_settle");
         unsigned g2 = shaderMgr::injectGen();
         if (g2 != lastGen2 || plugins().luaBusy() > 0) {
             lastGen2 = g2;
@@ -261,6 +300,7 @@ int particleChain() {
     // 有界10s, 超时降级跳过落盘(本次gen产物留内存, 首跑重新生成, 慢不坏)。
     std::string cacheDir = fccCacheDir();
     fccEnsureCacheDir();
+    genProgress(0.86, "save_cache");   // (#2219) atlas/perlin/mesh MB级落盘
     if (!cacheDir.empty()) {
         FccDirMutexGuard cacheWriteLock("ShBuild", 10000);
         for (char& c : cacheDir)
@@ -286,6 +326,7 @@ int particleChain() {
     int hits = 0, misses = 0, errors = 0;
     dx11CompileStats(&hits, &misses, &errors);
     if (errors == 0) {
+        genProgress(0.95, "snapshot");   // (#2219) LKG 快照推进
         int nSnap = shaderMgr::snapshotLastGood();
         if (nSnap > 0)
             cliPrint("Last-good snapshot advanced: %d file(s)\n", nSnap);
@@ -302,6 +343,7 @@ int particleChain() {
     const char* slow = dx11WarmSlowList();
     if (slow && slow[0])
         cliPrint("%s", slow);
+    genProgress(1.0, "done");   // (#2219) gen 全流程完成
     return errors > 0 ? 3 : 0;
 }
 

@@ -71,8 +71,17 @@ bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
 //       debugServerCaptureFrameTick() 消费(DX11 CopySubresource→staging→Map
 //       →BGRA→RGBA 转储), 两线程仅经请求状态交互。
 // 返回 false: 超时/并发占用/渲染未就绪。
+// (#2219 风主令) fullFrame=true: 抓 swapchain backbuffer 全帧(**含 ImGui
+// 全部UI层**) — Present 前同帧提交 Copy 无 flip 阻挡; 坐标=客户区像素。
 bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
-                             std::vector<uint8_t>* outImg, int* outW, int* outH);
+                             std::vector<uint8_t>* outImg, int* outW, int* outH,
+                             bool fullFrame = false);
+// (#2219 风主令) ImGui 窗口列举/指定窗口截图 — HTTP /ui_windows 与
+// /window_screenshot?name= 的实现(渲染线程下一帧 tick 快照, ≤1帧延迟)。
+bool debugServerUiWindows(nlohmann::json* out, std::string& err);
+bool debugServerUiWindowShot(const std::string& name, bool asBmp,
+                             std::vector<uint8_t>* outImg, int* outW, int* outH,
+                             std::string& err);
 // 渲染主循环每帧调用(Present前): 有pending请求则执行抓帧并唤醒等待者
 void debugServerCaptureFrameTick();
 // 是否有截图请求待消费 — 主循环空闲休眠的唤醒条件(否则截图饿死超时)

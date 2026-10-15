@@ -29,5 +29,10 @@ int particleChain();
 // 释放(需设备, 先于设备释放) → 关暖机钩子 → 释放设备。
 void finish();
 
+// (#2219) gen 进度上报: 输出 "GENPROG <frac> <stage> [n m]" 行到 stdout。
+// 安装器经重定向日志轮询解析; frac∈[0,1] 单调不回退; n/m=可选条目计数。
+// stage 为 ASCII id, 安装器侧 genStageDetail 映射为本地化文案(两处同步维护)。
+void genProgress(double frac, const char* stage, int n = -1, int m = -1);
+
 }  // namespace genwarm
 #endif

@@ -191,6 +191,10 @@ struct InstallState {
     std::mutex mtx;
     float progress = 0;             // 0..1
     std::string step;               // 当前步骤文案(UTF-8)
+    double tStep0 = 0;              // (#2219) 当前步骤开始时刻(nowSec 秒)
+    float stepFrac = -1;            // (#2219) 步骤内完成度 0..1; <0=未知(不确定段)
+    std::string detail;             // (#2219) 步骤内详情(如 编译着色器 45/91)
+    std::string hint;               // (#2219) 补充提示行(UAC/预计时长等)
     bool done = false;
     bool ok = false;
     std::string error;              // 失败信息
@@ -199,6 +203,17 @@ struct InstallState {
     InstallState(const InstallState&) {}
     InstallState& operator=(const InstallState&) { return *this; }
 };
+
+// (#2219) 安装线程与 UI 共享时钟源(steady; /S 静默场景无 ImGui 上下文)
+static double nowSec() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// (#10359) libmpv 下载取消标志: UI按钮/停滞看门狗置位, 下载链消费。
+// 定义于 installThread 之前(其 libmpv 段引用)。
+static std::atomic<bool> g_libmpvCancel{false};
 
 // 关联扩展名列表复用 file_association.h 的 getImageExts() 等,
 // 不再自持重复数组。
@@ -314,7 +329,14 @@ static void killDllhostHolding(const std::wstring& dllPath) {
 
 // 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
-                           const wchar_t* logPath);
+                           const wchar_t* logPath, InstallState* watch = nullptr,
+                           float watchFrom = 0.f, float watchTo = 1.f);
+// (#2219) 进度更新(定义见下; gen watch 轮询在 runFccExeLogged 内调用)
+static void setProg(InstallState& st, float p, const char* step,
+                    float frac = -1, const char* detail = nullptr,
+                    const char* hint = nullptr);
+// (#2219) gen 子进程 GENPROG stage → 本地化详情文案(n/m 可选计数后缀)
+static std::string genStageDetail(const char* stage, int n, int m);
 
 // 运行安装目录 fcc.exe <params>, 返回退出码(-1=启动失败)
 static int runFccExe(const std::wstring& dir, const std::wstring& params) {
@@ -325,8 +347,13 @@ static int runFccExe(const std::wstring& dir, const std::wstring& params) {
 // stdout/stderr(含 [gl_shader_cache] compile error 详细日志)会丢弃;
 // 退出码被忽略则坏 shader 静默安装。
 // logPath 非空: 重定向子进程 stdout/stderr 到该文件供事后诊断。
+// watch 非空(#2219): 等待期间增量读日志, 解析最后一条
+// "GENPROG <frac> <stage> [n m]" 行, frac 映射到 [watchFrom, watchTo]
+// 更新进度/步骤内完成度/详情。
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
-                           const wchar_t* logPath) {
+                           const wchar_t* logPath, InstallState* watch,
+                           float watchFrom, float watchTo) {
+    if (!logPath) watch = nullptr;   // watch 依赖日志文件可读
     std::wstring exe = dir + L"\\fcc.exe";
     std::wstring cmd = L"\"" + exe + L"\" " + params;
     STARTUPINFOW si{}; si.cb = sizeof(si);
@@ -364,7 +391,75 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
     // (含扩展注入版, 大shader单程序冷编译可达数十秒), 旧300s会把gen
     // 中途遗弃(预热不完整=首跑冷编译)。超时必须终止子进程: 残留的gen
     // 进程会与用户首跑抢NV驱动GPU初始化锁(互踢卡顿)。
-    if (WaitForSingleObject(pi.hProcess, 900000) == WAIT_TIMEOUT) {
+    if (watch) {
+        // (#2219) gen 进度监视: 轮询增量读日志尾部 → 解析最后 GENPROG 行
+        const DWORD kGenTimeoutMs = 900000;   // 与上方 900s 直等同上限
+        DWORD waitedMs = 0;
+        ULONGLONG lastReadTick = 0;
+        LONGLONG readOff = 0;
+        bool truncated = false;   // 尾部窗口截断过(首行可能残缺需跳过)
+        char buf[8193];
+        while (waitedMs < kGenTimeoutMs) {
+            DWORD w = WaitForSingleObject(pi.hProcess, 250);
+            if (w == WAIT_OBJECT_0) break;
+            waitedMs += 250;
+            ULONGLONG nowTick = GetTickCount64();
+            if (nowTick - lastReadTick < 400) continue;
+            lastReadTick = nowTick;
+            // 增量读: 子进程持写句柄, 父进程以共享读+写打开(ifstream 同理)
+            HANDLE hR = CreateFileW(logPath, GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hR == INVALID_HANDLE_VALUE) continue;
+            LARGE_INTEGER fsz{}, off{};
+            if (!GetFileSizeEx(hR, &fsz)) { CloseHandle(hR); continue; }
+            if (fsz.QuadPart <= readOff) {   // 无新增量
+                CloseHandle(hR);
+                continue;
+            }
+            LONGLONG avail = fsz.QuadPart - readOff;
+            if (avail > (LONGLONG)(sizeof(buf) - 1)) {
+                // 只保留尾部窗口(错误 infoLog 可能很长)
+                off.QuadPart = fsz.QuadPart - (LONGLONG)(sizeof(buf) - 1);
+                SetFilePointerEx(hR, off, nullptr, FILE_BEGIN);
+                avail = sizeof(buf) - 1;
+                readOff = off.QuadPart;
+                truncated = true;
+            }
+            DWORD rd = 0;
+            ReadFile(hR, buf, (DWORD)avail, &rd, nullptr);
+            CloseHandle(hR);
+            if (rd == 0) continue;
+            readOff += rd;
+            buf[rd] = '\0';
+            // 从后往前找最后一个行首完整的 GENPROG 行
+            const char* hit = nullptr;
+            for (const char* p = buf + (rd >= 8 ? rd - 8 : 0); p >= buf; --p) {
+                if (strncmp(p, "GENPROG", 7) != 0) continue;
+                if (p == buf && truncated) continue;   // 窗口起点残行
+                if (p > buf && p[-1] != '\n') continue;  // 非行首
+                hit = p;
+                break;
+            }
+            if (!hit) continue;
+            double frac = -1;
+            char stage[32] = {};
+            int n = -1, m = -1;
+            if (sscanf(hit, "GENPROG %lf %31s %d %d", &frac, stage, &n,
+                       &m) < 2 || frac < 0)
+                continue;
+            float p2 = watchFrom + (watchTo - watchFrom) * (float)frac;
+            std::string det = genStageDetail(stage, n, m);
+            setProg(*watch, p2, nullptr, (float)frac,
+                    det.empty() ? nullptr : det.c_str());
+        }
+        if (waitedMs >= kGenTimeoutMs) {
+            TerminateProcess(pi.hProcess, 2);
+            WaitForSingleObject(pi.hProcess, 5000);
+            dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
+        }
+    } else if (WaitForSingleObject(pi.hProcess, 900000) == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 2);
         WaitForSingleObject(pi.hProcess, 5000);
         dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
@@ -397,10 +492,50 @@ static bool mkLnk(const std::wstring& tgt, const std::wstring& lnk,
     return ok;
 }
 
-static void setProg(InstallState& st, float p, const char* step) {
+static void setProg(InstallState& st, float p, const char* step,
+                    float frac, const char* detail, const char* hint) {
     std::lock_guard<std::mutex> lk(st.mtx);
+    // 步骤切换 → 重置步骤内状态(计时/完成度/详情); step=nullptr=保持当前步骤
+    if (step && st.step != step) {
+        st.step = step;
+        st.tStep0 = nowSec();
+        st.stepFrac = -1;
+        st.detail.clear();
+        st.hint.clear();
+    }
     st.progress = p;
-    if (step) st.step = step;
+    if (frac >= 0) st.stepFrac = frac;
+    if (detail) st.detail = detail;
+    if (hint) st.hint = hint;
+}
+
+// (#2219) gen 子进程 GENPROG stage id → 本地化详情文案。
+// stage 表与 gen_warmup_dx11.cpp genProgress 调用点/main_dx11.cpp
+// genCompileProgress 同步维护(子进程与安装器恒同版本发布)。
+static std::string genStageDetail(const char* stage, int n, int m) {
+    const char* zh = nullptr;
+    if (!strcmp(stage, "setup_config"))       zh = "读取用户配置";
+    else if (!strcmp(stage, "setup_shaders")) zh = "装载着色器源";
+    else if (!strcmp(stage, "setup_plugins")) zh = "装载扩展脚本";
+    else if (!strcmp(stage, "setup_device"))  zh = "初始化图形设备";
+    else if (!strcmp(stage, "hlsl"))          zh = "编译着色器";
+    else if (!strcmp(stage, "particle_hlsl")) zh = "编译粒子着色器";
+    else if (!strcmp(stage, "pump_init"))     zh = "初始化粒子系统";
+    else if (!strcmp(stage, "pump_lazy"))     zh = "构建粒子渲染程序";
+    else if (!strcmp(stage, "pump_converge")) zh = "等待扩展脚本收敛";
+    else if (!strcmp(stage, "pump_normal"))   zh = "生成法线槽数据";
+    else if (!strcmp(stage, "pump_settle"))   zh = "最终收敛检查";
+    else if (!strcmp(stage, "save_cache"))    zh = "保存缓存文件";
+    else if (!strcmp(stage, "snapshot"))      zh = "写入着色器快照";
+    else if (!strcmp(stage, "done"))          zh = "完成";
+    if (!zh) return {};   // 未知 stage(异常/未来版本) → 不显示详情
+    std::string s = _(zh);
+    if (n >= 0 && m > 0) {
+        char cnt[40];
+        snprintf(cnt, sizeof(cnt), " %d/%d", n, m);
+        s += cnt;
+    }
+    return s;
 }
 
 // 提取单个尾文件到目录
@@ -433,6 +568,92 @@ static bool registerShellExt(const fs::path& dir, bool register_) {
     std::string dirU8 = fcc::pathToUtf8(dir);
     return register_ ? registerShellThumbExt(dirU8)
                      : unregisterShellThumbExt(dirU8);
+}
+
+// ============================================================================
+// (#2220) 无显卡/不支持DX11检测 — 该类机器安装时跳过 shader 缓存生成。
+// 适用对象: VM/BasicRender(ven=0x1414) 或 FL11 硬件设备建不起来
+// (仅DX10老GPU/驱动缺失/d3d11.dll不存在)。这类机器运行期强制特效级别=无
+// (g_fastRenderMode, 全部特效shader永不执行) → 预编译缓存毫无收益; 且VM上
+// gen 实测 6 分钟+(53 shader 编译 120s, epyc 同活仅 10s), 曾被用户视为
+// "生成缓存界面卡死"(更叠加 WARP 楔死主线程 readback → UI Not Responding)。
+// ============================================================================
+// 探测结果进程内缓存(一次安装只判一次; -1=未探测 0=有GPU+DX11 1=无)
+#ifdef FCC_USE_DX11
+static int s_noGpuNoDx11 = -1;
+static bool noGpuNoDx11() {
+    if (s_noGpuNoDx11 >= 0) return s_noGpuNoDx11 == 1;
+    bool noGpu = false;
+    // ① VM/BasicRenderDriver — DXGI 适配器枚举判定, 无需设备(与运行期同源)
+    if (dx11IsBasicRenderDriver()) {
+        noGpu = true;
+    } else {
+        // ② FL11 硬件设备探测(一次性, D3D11CreateDevice 毫秒级) — 覆盖
+        //    "不支持dx11"(仅DX10老GPU/driver缺失/d3d11.dll不存在)
+        HMODULE d3d = LoadLibraryW(L"d3d11.dll");
+        if (!d3d) {
+            noGpu = true;
+        } else {
+            typedef HRESULT(WINAPI * PFN_CreateDevT)(
+                IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+                const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**,
+                D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+            auto pCreate =
+                (PFN_CreateDevT)GetProcAddress(d3d, "D3D11CreateDevice");
+            if (!pCreate) {
+                noGpu = true;
+            } else {
+                const D3D_FEATURE_LEVEL fl11 = D3D_FEATURE_LEVEL_11_0;
+                D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_9_1;
+                ID3D11Device* dev = nullptr;
+                if (FAILED(pCreate(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   0, &fl11, 1, D3D11_SDK_VERSION, &dev, &got,
+                                   nullptr)) || !dev)
+                    noGpu = true;
+                if (dev) dev->Release();
+            }
+            FreeLibrary(d3d);
+        }
+    }
+    if (noGpu)
+        dbgPrint("[selfinst] 无显卡/不支持DX11检出(BasicRender或FL11设备不可建)\n");
+    s_noGpuNoDx11 = noGpu ? 1 : 0;
+    return noGpu;
+}
+#else   // GL 构建: 无 BasicRender/FL11 概念, 恒走缓存生成
+static bool noGpuNoDx11() { return false; }
+#endif  // FCC_USE_DX11
+
+// (#2220) 无显卡机器安装后默认特效级别=无 — 幂等合并进 <dir>\fcc.json
+// (window.fx_quality=0; 用户既有配置原样保留; 损坏/缺失则重建最小对象)。
+// 运行期本就强制特效级别无且禁止切换(g_fastRenderMode), 落盘使其成为
+// 持久化默认, 设置/信息栏显示一致。
+static void writeDefaultFxQualityNone(const fs::path& dir) {
+    try {
+        fs::path p = dir / "fcc.json";
+        nlohmann::json j = nlohmann::json::object();
+        std::error_code ec;
+        if (fs::exists(p, ec)) {
+            std::ifstream in(p, std::ios::binary);
+            if (in) {
+                try {
+                    nlohmann::json parsed = nlohmann::json::parse(in);
+                    if (parsed.is_object()) j = parsed;
+                } catch (...) {
+                    // 损坏配置: 保留最小对象重建(与运行期容错读一致)
+                }
+            }
+        }
+        j["window"]["fx_quality"] = 0;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out << j.dump(2) << "\n";
+            dbgPrint("[selfinst] 默认特效级别=无已写入 %s\n",
+                     fcc::pathToUtf8(p).c_str());
+        }
+    } catch (...) {
+        dbgPrint("[selfinst] fcc.json 默认特效级别写入失败(忽略)\n");
+    }
 }
 
 
@@ -508,8 +729,14 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                 Sleep(200);
                 if (extractOne(s, e, dir, ec)) {
                     ++idx;
-                    setProg(st, 0.02f + 0.33f * (float)idx / (float)s.entries.size(),
-                            kStepExtract);
+                    {
+                        char d[80];
+                        snprintf(d, sizeof(d), "%s %d/%d", _("已提取"),
+                                 idx, (int)s.entries.size());
+                        setProg(st, 0.02f + 0.33f * (float)idx / (float)s.entries.size(),
+                                kStepExtract,
+                                (float)idx / (float)s.entries.size(), d);
+                    }
                     continue;
                 }
             }
@@ -518,8 +745,14 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             st.done = true; st.ok = false; return;
         }
         ++idx;
-        setProg(st, 0.05f + 0.60f * (float)idx / (float)s.entries.size(),
-                kStepExtract);
+        {
+            char d[80];
+            snprintf(d, sizeof(d), "%s %d/%d", _("已提取"),
+                     idx, (int)s.entries.size());
+            setProg(st, 0.05f + 0.60f * (float)idx / (float)s.entries.size(),
+                    kStepExtract,
+                    (float)idx / (float)s.entries.size(), d);
+        }
     }
 
     // 写安装清单文件 — 卸载器优先按本清单删除(文件与安装包尾部
@@ -571,13 +804,25 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     //    一次, 处理后安装无人值守跑完, 不再"装到几分钟末尾才冒出无法预期的弹窗"。
     //    取消勾选且注册表无登记 → 无物可注销, 跳过(不做无谓弹窗)。
     if (o.thumbExt || isShellThumbExtRegistered()) {
-        setProg(st, 0.40f, kStepShellExt);
+        setProg(st, 0.40f, kStepShellExt, -1, nullptr,
+                _("注册时如弹出系统权限确认(UAC)窗口，请点击“是”"));
         registerShellExt(dir, o.thumbExt);
     }
 
     // 4. 预生成缓存
-    if (o.cache) {
-        setProg(st, 0.45f, kStepCache);
+    // (#2220) 无显卡/不支持DX11: 运行期强制特效级别=无, 特效shader永不
+    // 执行 → 预编译缓存无收益; 且VM上gen实测6分钟+(53 shader编译120s,
+    // epyc同活10s), 曾被用户视为"生成缓存界面卡死" → 跳过, 进度平滑带过,
+    // 同时落默认特效级别=无(运行期禁止切换, #10357修订需求)。
+    if (o.cache && noGpuNoDx11()) {
+        dbgPrint("[selfinst] 无显卡/不支持DX11 → 跳过shader缓存生成\n");
+        writeDefaultFxQualityNone(dir);
+        setProg(st, 0.74f, kStepCache, -1, nullptr,
+                _("无显卡环境无需预编译着色器，已自动跳过"));
+    }
+    if (o.cache && !noGpuNoDx11()) {
+        setProg(st, 0.45f, kStepCache, -1, nullptr,
+                _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
         // 先删旧版缓存 — 旧条目按旧源码SHA1键控永远不会再命中, 残留只
         // 占空间且语义陈旧; 清空后 gen-shader-cache 按当前源码全新编译,
         // 安装版首次运行即最新shader
@@ -589,8 +834,11 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         // 删整个 shader_cache, 不重建则句柄创建失败=输出无重定向(容错继续
         // 但摘要恒空)。显式重建目录(gen按当前源码全新编译)。
         fs::create_directories(fs::path(dir) / ".cache" / "shader_cache", ec);
+        // (#2219) watch 模式: 轮询 gen_install.txt 的 GENPROG 行 →
+        // 进度映射 0.45..0.744 区间(下一固定点 assoc=0.75)
         int grc = runFccExeLogged(dirW, L"--gen-shader-cache \"" + dirW +
-                                       L"\\.cache\\shader_cache\"", genLog.c_str());
+                                       L"\\.cache\\shader_cache\"", genLog.c_str(),
+                                  &st, 0.45f, 0.744f);
         if (grc == 3) {
             // 读取gen_install.txt内容(路径转字符串≠读文件)
             std::string tail;
@@ -633,7 +881,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     //    卸载侧 --unassociate_file_types 全清, 语义对称。
     //    取消勾选不得残留关联(auto_associate=0 + 主动清)。
     //    HKCU 关联(HKLM 尝试无权限静默失败) — 不弹 UAC。
-    setProg(st, 0.75f, kStepAssoc);
+    setProg(st, 0.75f, kStepAssoc, -1, _("正在注册文件关联..."));
     runFccExe(dirW,
               std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
     if (o.assoc) {
@@ -644,7 +892,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 
     // 6. 快捷方式 + 卸载注册表(不写 Software\fcc 热键注册表 —
     //    热键默认配置由 fcc 首启自身处理)
-    setProg(st, 0.85f, kStepShortcut);
+    setProg(st, 0.85f, kStepShortcut, -1, _("正在创建快捷方式与卸载信息..."));
     {
         // 图标: 优先安装目录 fcc.ico, 不存在则用 fcc.exe
         std::wstring ico = dirW + L"\\fcc.ico";
@@ -695,13 +943,50 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 
     // 7. 按需下载 libmpv-2.dll(视频组件; 失败仅警告不中止 — 插件页可补下)
     if (o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir / "plugins"))) {
-        setProg(st, 0.92f, kStepLibmpv);
+        setProg(st, 0.92f, kStepLibmpv, -1, nullptr,
+                _("正在下载视频解码组件(libmpv)，大小约 120MB…"));
+        g_libmpvCancel.store(false, std::memory_order_relaxed);
         std::string err;
-        mpvfetch::FetchResult fr =
-            mpvfetch::fetchTo(fcc::pathToUtf8(dir / "plugins"), &err);
+        // (#2219) 下载进度回调: 映射 0.92..0.97; 200ms 节流更新。
+        // (#10359) 停滞看门狗: 10s 无字节进展 → 置取消标志。
+        // 状态用 mutable 值捕获(每次安装新建 lambda 归零)。
+        auto dlProg = [&st, lastTick = 0ULL, lastGot = 0ULL,
+                       gotTick = 0ULL](uint64_t got, uint64_t total) mutable {
+            ULONGLONG nowTick = GetTickCount64();
+            // 停滞检测: 字节数距上次增长超 10s → 取消(#10359)
+            if (got != lastGot) {
+                lastGot = got;
+                gotTick = nowTick;
+            } else if (gotTick != 0 && nowTick - gotTick > 10000) {
+                g_libmpvCancel.store(true, std::memory_order_relaxed);
+                dbgPrint("[selfinst] libmpv download stalled >10s, cancel\n");
+            }
+            if (nowTick - lastTick < 200 && (total == 0 || got < total))
+                return;
+            lastTick = nowTick;
+            char d[96];
+            if (total > 0) {
+                snprintf(d, sizeof(d), "%s %.1f / %.1f MB", _("已下载"),
+                         got / 1048576.0, total / 1048576.0);
+            } else {
+                snprintf(d, sizeof(d), "%s %.1f MB", _("已下载"),
+                         got / 1048576.0);
+            }
+            float f = total > 0 ? (float)((double)got / (double)total) : -1.0f;
+            setProg(st, 0.92f + 0.05f * (f >= 0 ? f : 0.0f), nullptr, f, d);
+        };
+        mpvfetch::FetchResult fr = mpvfetch::fetchTo(
+            fcc::pathToUtf8(dir / "plugins"), &err, dlProg, &g_libmpvCancel);
+        const bool cancelled =
+            g_libmpvCancel.load(std::memory_order_relaxed);
+        g_libmpvCancel.store(false, std::memory_order_relaxed);
         if (fr == mpvfetch::FetchResult::Fail) {
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.warn = std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→扩展 页一键下载")) +
+            // (#10359) 取消与网络失败分开提示; 两者都不中止安装
+            st.warn = cancelled
+                ? std::string(_("已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载")) +
+                      (err.empty() ? "" : " (" + err + ")")
+                : std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→扩展 页一键下载")) +
                       " (" + err + ")";
         } else {
             // PendingRestart(目标dll被占, 已存.new重启换名)安装场景极罕见,
@@ -735,6 +1020,25 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 static InstallOpts g_opts;
 static InstallState g_inst;
 static std::thread g_installTh;
+
+// (#10358) 视频/音乐关联选项的可用性 — 勾选"下载视频解码组件"(安装后有
+// libmpv)或安装目录已有 libmpv-2.dll。每 0.5s 一次磁盘检查(勾选即时生效)。
+static bool wizardVideoMusicAvail() {
+    if (g_opts.libmpv) return true;
+    static double s_lastChk = -10.0;
+    static bool s_cached = false;
+    double now = ImGui::GetTime();
+    if (now - s_lastChk >= 0.5) {
+        s_lastChk = now;
+        std::error_code ec;
+        s_cached = fs::exists(fs::path(installDirW(g_opts.customDir)) /
+                                  L"plugins" / L"libmpv-2.dll",
+                              ec) &&
+                   !ec;
+    }
+    return s_cached;
+}
+
 
 static void wizardCloseWizard() {
     g_wizardActive = false;
@@ -864,6 +1168,44 @@ static const char* licenseText() {
     return licenseFullText().c_str();
 }
 
+// (#2219) 旋转弧 spinner — DrawList 分段直绘尾部渐隐, 不依赖字体 glyph。
+static void drawSpinner(ImDrawList* dl, const ImVec2& c, float radius,
+                        float thickness, double t) {
+    const int segs = 12;
+    const float sweep = 2.3f;   // 弧总张角(弧度)
+    float a0 = (float)fmod(t * 3.6, 6.2831853);
+    for (int i = 0; i < segs; i++) {
+        float f0 = (float)i / segs, f1 = (float)(i + 1) / segs;
+        float fade = 1.0f - f0;   // 头亮尾暗(方向感)
+        dl->PathArcTo(c, radius, a0 + sweep * f0, a0 + sweep * f1, 8);
+        dl->PathStroke(IM_COL32(120, 175, 255, (int)(235 * fade)), 0,
+                       thickness);
+    }
+}
+
+// (#2219) 秒 → "mm:ss" / "h:mm:ss"(已用时长显示)
+static void fmtDur(char* buf, size_t n, double sec) {
+    if (sec < 0) sec = 0;
+    int total = (int)(sec + 0.5);
+    if (total >= 3600)
+        snprintf(buf, n, "%d:%02d:%02d", total / 3600, (total / 60) % 60,
+                 total % 60);
+    else
+        snprintf(buf, n, "%02d:%02d", total / 60, total % 60);
+}
+
+// (#2219) 预计剩余时长文案: <60s 按秒, 否则按分钟(保守向上取整)
+static std::string fmtEta(double sec) {
+    if (sec < 0) sec = 0;
+    char buf[96];
+    if (sec < 60.0)
+        snprintf(buf, sizeof(buf), _("预计还需约 %d 秒"), (int)(sec + 0.9));
+    else
+        snprintf(buf, sizeof(buf), _("预计还需约 %d 分钟"),
+                 (int)(sec / 60.0 + 0.9));
+    return buf;
+}
+
 // 弹性推底 + 底部【居中】按钮行: 所有页按钮统一底部居中。
 // grow = 按钮行总宽(含间距); 调用前 cursor 已在内容流末尾。
 // 弹簧: availH-btnH-ItemSpacing.y(Dummy 项后 ImGui 自动加一次 ItemSpacing,
@@ -925,8 +1267,11 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                   (st.FramePadding.y * 2.0f + st.ItemSpacing.y) /*Separator*/ +
                   st.ItemSpacing.y + licChildH + st.ItemSpacing.y +
                   btnH0 + fontH /*安全余量*/;
+    // (#10358) 视频/音乐组可用性: 高度模拟与渲染传同一判定值(必须一致)
+    bool vmAvail = wizardVideoMusicAvail();
     float assocH = g_opts.assoc
-                       ? calcFileAssociationSectionHeight(contentW - 16.0f) +
+                       ? calcFileAssociationSectionHeight(contentW - 16.0f,
+                                                          &vmAvail) +
                              st.ItemSpacing.y /*Separator*/ + fontH +
                              st.ItemSpacing.y /*"文件关联"标题*/ + dpii(16) /*余量*/
                        : 0;
@@ -938,8 +1283,19 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                     fontH + st.ItemSpacing.y /*路径校验提示行(常驻防跳变)*/) +
                    (g_opts.assoc ? st.ItemSpacing.y + assocH : 0) +
                    btnH0 /*按钮行*/;
-    float phMid = titleH + st.WindowPadding.y * 2.0f + fontH + st.ItemSpacing.y +
-                  dpii(18) + st.ItemSpacing.y + fontH /*进度页*/;
+    // (#2219) 进度页高度: spinner标题行 + Dummy(10) + bar(18) + step + detail
+    // + 已用/预计 + hint(可两行wrap) + 取消按钮行(#10359, 恒留位防窗口跳动)
+    // — 渲染序列逐项同源; hint 按 2 行估(宁多勿少, 矮了会出滚动条)。
+    float spD = fontH * 1.5f;   // spinner 直径(与渲染处一致)
+    float phMid = titleH + st.WindowPadding.y * 2.0f +
+                  spD + st.ItemSpacing.y +
+                  dpii(10) + st.ItemSpacing.y +
+                  dpii(18) + st.ItemSpacing.y +
+                  fontH + st.ItemSpacing.y /*step*/ +
+                  fontH + st.ItemSpacing.y /*detail*/ +
+                  fontH + st.ItemSpacing.y /*已用/预计*/ +
+                  fontH * 2.0f + st.ItemSpacing.y /*hint(≤2行)*/ +
+                  cbH + dpii(8) /*取消按钮行+余量*/;
     float phDone = titleH + st.WindowPadding.y * 2.0f +
                    ImGui::CalcTextSize(L.doneDesc, nullptr, false, contentW).y +
                    st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/;
@@ -1137,10 +1493,11 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         // ---- 文件关联: 复用设置窗口关联区块 ----
         // renderFileAssociationSection 首行是 SameLine(0,20) 的"自动"checkbox,
         // 需要一个前驱标题行(与设置窗口"文件关联"标题同构) → 对齐一致。
+        // (#10358) 视频/音乐组随 libmpv 播放能力显隐(与上方高度模拟同判定)
         if (g_opts.assoc) {
             ImGui::Separator();
             ImGui::TextUnformatted(_("文件关联"));
-            renderFileAssociationSection(nullptr);  // configDirty=nullptr
+            renderFileAssociationSection(nullptr, &vmAvail);  // configDirty=nullptr
         }
 
         // 底部按钮: 弹性推底 + 右对齐 [取消|安装], 文本自适应宽
@@ -1156,33 +1513,120 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         ImGui::SameLine();
         if (ImGui::Button(L.btnInstall, ImVec2(wInstall, btnH))) {
             g_wizardPage = 2;
-            g_inst = InstallState{};
+            // 逐字段重置(operator= 为空实现)
+            {
+                std::lock_guard<std::mutex> lk(g_inst.mtx);
+                g_inst.progress = 0;
+                g_inst.step.clear();
+                g_inst.tStep0 = 0;
+                g_inst.stepFrac = -1;
+                g_inst.detail.clear();
+                g_inst.hint.clear();
+                g_inst.done = false;
+                g_inst.ok = false;
+                g_inst.error.clear();
+                g_inst.warn.clear();
+            }
             g_installTh = std::thread(installThread, g_opts, &g_inst);
         }
     } else if (g_wizardPage == 2) {
-        // ---- 安装中(流式: 居中块用 Dummy 间距近似, 不用手动坐标) ----
-        float p = 0;
-        std::string step;
+        // ---- 安装中: spinner + 百分比 + 步骤 + 详情 + 已用/预计 + 提示
+        float p = 0, stepFrac = -1;
+        double tStep0 = 0;
+        bool instDone = false;
+        std::string step, detail, hint;
         {
             std::lock_guard<std::mutex> lk(g_inst.mtx);
             p = g_inst.progress;
             step = g_inst.step;
+            stepFrac = g_inst.stepFrac;
+            tStep0 = g_inst.tStep0;
+            detail = g_inst.detail;
+            hint = g_inst.hint;
+            instDone = g_inst.done;
         }
         float availH = ImGui::GetContentRegionAvail().y;
-        float blockH = fontH + st.ItemSpacing.y + dpii(18) +
-                       st.ItemSpacing.y + fontH;
+        float spD = fontH * 1.5f;   // spinner 直径(标题行高)
+        float blockH = spD + st.ItemSpacing.y + dpii(10) + st.ItemSpacing.y +
+                       dpii(18) + st.ItemSpacing.y + fontH + st.ItemSpacing.y +
+                       fontH + st.ItemSpacing.y + fontH + st.ItemSpacing.y +
+                       fontH * 2.0f + st.ItemSpacing.y +
+                       cbH + dpii(8);   // 末项=hint(≤2行)+取消按钮行(#10359)
         if (availH > blockH + dpii(24))
             ImGui::Dummy(ImVec2(0, (availH - blockH) * 0.5f));  // 垂直居中
-        // 标题居中: 以文本宽度偏移(流式内合法对齐手段)
+        // 标题行居中: spinner 占位 + "正在安装..."(流式内合法对齐手段)
         float availW = ImGui::GetContentRegionAvail().x;
-        float tw = ImGui::CalcTextSize(L.installing).x;
+        float tw = ImGui::CalcTextSize(L.installing).x + spD + dpii(8);
         if (tw < availW)
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - tw) * 0.5f);
-        ImGui::TextUnformatted(L.installing);
+        {
+            ImVec2 sp0 = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(spD, spD));
+            ImGui::SameLine(0, dpii(8));
+            // spinner 与文字垂直居中对齐
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (spD - fontH) * 0.5f);
+            ImGui::TextUnformatted(L.installing);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            drawSpinner(dl,
+                        ImVec2(sp0.x + spD * 0.5f, sp0.y + spD * 0.5f),
+                        spD * 0.42f, dpi(2.0f), ImGui::GetTime());
+        }
         ImGui::Dummy(ImVec2(0, dpii(10)));
-        ImGui::ProgressBar(p, ImVec2(-1, dpii(18)), "");  // -1=占满内容宽
+        // 进度条 + 百分比 overlay
+        char pct[16];
+        snprintf(pct, sizeof(pct), "%.0f%%", p * 100.0f);
+        ImGui::ProgressBar(p, ImVec2(-1, dpii(18)), pct);
         if (!step.empty())
             ImGui::TextDisabled("%s", _(step.c_str()));  // 显示时按当前语言翻译
+        if (!detail.empty())
+            ImGui::TextDisabled("%s", detail.c_str());
+        // 已用时长 + 预计剩余(步骤内完成度已知且样本充足时线性外推, EWMA 平滑)
+        {
+            double elapsed = nowSec() - tStep0;
+            if (elapsed < 0) elapsed = 0;
+            // 步骤切换(或向导重开)重置平滑器
+            static double s_etaSmooth = -1.0;
+            static double s_etaT0 = -1.0;
+            if (tStep0 != s_etaT0) {
+                s_etaT0 = tStep0;
+                s_etaSmooth = -1.0;
+            }
+            if (stepFrac >= 0.03f && elapsed > 6.0) {
+                double rawEta = elapsed * (1.0 - (double)stepFrac) /
+                                (double)stepFrac;
+                s_etaSmooth = s_etaSmooth < 0
+                                  ? rawEta
+                                  : s_etaSmooth * 0.88 + rawEta * 0.12;
+            }
+            char el[16];
+            fmtDur(el, sizeof(el), elapsed);
+            char usedBuf[160];
+            snprintf(usedBuf, sizeof(usedBuf), _("已用 %s"), el);
+            std::string line = usedBuf;
+            if (s_etaSmooth > 0) {
+                line += " · ";
+                line += fmtEta(s_etaSmooth);
+            }
+            ImGui::TextDisabled("%s", line.c_str());
+        }
+        if (!hint.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.62f, 0.62f, 1));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(hint.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
+        // (#10359) libmpv 下载中: "取消下载"按钮(中止下载继续安装, 不算失败)
+        if (step == "下载视频组件" && !instDone) {
+            float bAvail = ImGui::GetContentRegionAvail().x;
+            const char* bl = _("取消下载");
+            float bw = ImGui::CalcTextSize(bl).x + st.FramePadding.x * 2.0f;
+            if (bw < bAvail)
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                                     (bAvail - bw) * 0.5f);
+            if (ImGui::Button(bl, ImVec2(bw, 0)))
+                g_libmpvCancel.store(true, std::memory_order_relaxed);
+        }
     } else {
         // ---- 完成("退出"按钮退出程序) ----
         // 标题+描述合并一行: "安装完成！ 已成功安装到你的计算机。"

@@ -318,6 +318,9 @@ bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y) {
 static std::atomic<bool> s_deviceCreating{false};
 static std::atomic<bool> s_deviceCreated{false};
 
+// (#2220) 设备实际特性级别 — 异步/同步创建成功时记录; dx11Init 据此对
+// FL<11_0(不支持DX11, 如仅DX10老GPU)强制快速渲染模式(特效级别=无)
+static std::atomic<D3D_FEATURE_LEVEL> s_deviceFL{D3D_FEATURE_LEVEL_11_0};
 // #9640: D3D设备创建结束事件(manual-reset, 成败均set) — 粒子worker的GL链
 // 等此事件后再取GPU初始化锁, 保证进程内 D3D先/GL后 严格有序: 消除两者在
 // NV驱动全局锁上的同进程互踢交错(实测互踢下DX11 1.3-2.1s随机波动+
@@ -384,6 +387,7 @@ void dx11CreateDeviceAsync() {
         dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
         if (SUCCEEDED(hr)) {
             dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
+            s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
             s_deviceCreated.store(true, std::memory_order_release);
         } else {
             dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
@@ -426,6 +430,8 @@ bool dx11Init(HWND hwnd, int w, int h) {
             double lw = 0, dm = 0;
             D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
             hr = createDeviceLocked(selAd, &lw, &dm, &obtainedFL);
+            if (SUCCEEDED(hr))
+                s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
             dbgPrint("[DX11] 同步fallback设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms)\n",
                      hr, dm, lw);
             if (selAd) selAd->Release();
@@ -461,7 +467,13 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // 3. 交换链
     // Hyper-V视频/Basic Render Driver 下 DComp 内容不上屏 →
     // 降级为 CreateSwapChainForHwnd（DWM 重定向表面，兼容性最高，无逐像素alpha）
-    g_dx11.hwndSwapChain = dx11IsBasicRenderDriver();
+    // (#2220) 不支持DX11(设备特性级别<11_0, 如仅DX10老GPU)同样走 HWND 兼容:
+    // FL<11_0 建不了 cs_5_0/ps_5_0 特效shader, 特效无法运行 → 与无显卡同
+    // 策略(快速渲染模式, 特效级别=无, 全UI经 fastRenderBypass 禁止切换),
+    // 呈现走 readback+UPLW(窗口恒带 WS_EX_LAYERED, createLayeredWindow)。
+    D3D_FEATURE_LEVEL devFL = s_deviceFL.load(std::memory_order_relaxed);
+    g_dx11.hwndSwapChain = dx11IsBasicRenderDriver() ||
+                           (devFL < D3D_FEATURE_LEVEL_11_0);
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = w; scd.Height = h;
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -479,7 +491,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
             dbgPrint("[DX11] CreateSwapChainForHwnd 失败: 0x%08lX\n", hr);
             return false;
         }
-        dbgPrint("[DX11] VM/BasicRenderDriver: HWND交换链兼容模式 (%dx%d, 不透明)\n", w, h);
+        dbgPrint("[DX11] %s: HWND交换链兼容模式 (%dx%d, 不透明)\n",
+                 devFL < D3D_FEATURE_LEVEL_11_0 ? "不支持DX11(FL<11_0)"
+                                                : "VM/BasicRenderDriver",
+                 w, h);
         // 软件渲染性能极低 → 快速渲染模式(禁用阴影/布料/柔体/粒子,
         // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
         g_fastRenderMode = true;
@@ -1535,14 +1550,55 @@ int dx11RefreshRateHz() {
 }
 
 // 共用: 从staging纹理读取像素到buffer
+// (#2220) 有界等待 — 旧 Map(D3D11_MAP_READ,0) 无界等待驱动完成; 无显卡VM的
+// WARP(Hyper-V BasicRender)偶发楔死 → Map 永不返回, 主线程永久冻结
+// (win10 VM 实锤: 安装器主线程卡死 Map 6分钟+ 全程 Not Responding)。
+// 改 DO_NOT_WAIT 轮询 250ms 预算: 超时放弃本帧回读(画面保持上一帧),
+// 主循环照常泵消息不冻结。极老驱动不支持 DO_NOT_WAIT(E_INVALIDARG)才
+// 永久回退旧语义。
+// 极老 SDK 的 d3d11.h 未放出该枚举 (条件编译) → 兜底定义 (D3D11 规范值)
+#ifndef D3D11_MAP_DO_NOT_WAIT
+#define D3D11_MAP_DO_NOT_WAIT ((D3D11_MAP)0x100000)
+#endif
+// 位或结果为 int, Map 形参是强类型 D3D11_MAP → 统一经 cast (#2218 代修)
+static D3D11_MAP d3d11MapReadDnw() {
+    return (D3D11_MAP)(D3D11_MAP_READ | D3D11_MAP_DO_NOT_WAIT);
+}
 static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
-        int rowBytes = w * 4;
-        for (int y = 0; y < h; y++)
-            memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
-        g_dx11.context->Unmap(staging, 0);
+    static bool s_mapNoDnw = false;   // DO_NOT_WAIT 不被支持 → 旧语义 Map
+    HRESULT hr = E_FAIL;
+    if (!s_mapNoDnw) {
+        hr = g_dx11.context->Map(staging, 0, d3d11MapReadDnw(), 0, &mapped);
+        if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING)
+            s_mapNoDnw = true;   // E_INVALIDARG 等 = 标志不支持
     }
+    if (s_mapNoDnw) {
+        hr = g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
+    } else if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        // 有界轮询(~250ms): 正常 WARP 回读毫秒级; 超时 = 驱动楔死, 弃帧
+        const ULONGLONG t0 = GetTickCount64();
+        for (;;) {
+            hr = g_dx11.context->Map(staging, 0, d3d11MapReadDnw(), 0,
+                                     &mapped);
+            if (hr != DXGI_ERROR_WAS_STILL_DRAWING) break;
+            if (GetTickCount64() - t0 >= 250) break;   // 放弃本帧
+            Sleep(1);
+        }
+    }
+    if (FAILED(hr)) {
+        // 超时/设备移除等: 放弃本帧回读 — 上帧画面保持, 主循环继续
+        static unsigned s_readSkip = 0;
+        ++s_readSkip;
+        if (s_readSkip == 1 || (s_readSkip % 600) == 0)
+            dbgPrint("[DX11] readback Map失败 hr=0x%08lX (已跳过%u帧 — "
+                     "WARP楔死/设备移除?)\n", (unsigned long)hr, s_readSkip);
+        return;
+    }
+    int rowBytes = w * 4;
+    for (int y = 0; y < h; y++)
+        memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+    g_dx11.context->Unmap(staging, 0);
 }
 
 // 共用: 创建staging纹理
@@ -1816,6 +1872,22 @@ const char* dx11WarmSlowList() {
     return s_warmSlowList.c_str();
 }
 
+// (#2219) gen 安装期编译进度钩子: 仅 --gen-shader-cache 子进程注册,
+// 运行期恒 nullptr = 零开销零行为变化(原子读+分支)。
+static std::atomic<int> s_shCompiledTotal{0};
+static std::atomic<void (*)(int)> s_compileProgressCb{nullptr};
+static void notifyCompileProgress() {
+    void (*cb)(int) = s_compileProgressCb.load(std::memory_order_relaxed);
+    if (!cb) return;
+    cb(s_shCompiledTotal.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+void dx11SetCompileProgressHook(void (*cb)(int totalCompiled)) {
+    s_compileProgressCb.store(cb, std::memory_order_relaxed);
+}
+int dx11CompileProgressCount() {
+    return s_shCompiledTotal.load(std::memory_order_relaxed);
+}
+
 // target 前缀→对象类型, 建后立即释放(JIT 账已付)。D3D 设备无 SINGLETHREADED
 // 标志=Create* 线程安全, 编译线程可调。
 static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
@@ -1936,6 +2008,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         if (s_shaderCacheWriteDir.empty()) {   // 非gen: 命中即用
             std::lock_guard<std::mutex> lk(s_lastErrMtx);
             s_lastShaderError.clear();   // 成功(缓存命中)清空
+            notifyCompileProgress();     // (#2219) 计数在 return 前
             return true;
         }
         // gen搬运模式: 命中后仍落盘显式目录(下方写盘段), 走持锁路径
@@ -1959,6 +2032,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             if (s_shaderCacheWriteDir.empty()) {
                 std::lock_guard<std::mutex> lk(s_lastErrMtx);
                 s_lastShaderError.clear();
+                notifyCompileProgress();       // (#2219) 计数在 return 前
                 return true;
             }
         }
@@ -2016,6 +2090,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     if (s_warmMode.load(std::memory_order_relaxed))
         warmDriverJit(h, target, *outBlob);
 
+    notifyCompileProgress();   // (#2219) gen 进度: 编译出口计数(主路径)
     return true;
 }
 

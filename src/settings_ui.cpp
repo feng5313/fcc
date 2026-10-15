@@ -24,7 +24,9 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "keybind_system.h"
 #include "log.h"
 #include "shader_manager.h"  // getLuaInjectsJson(#9628 扩展着色器编译状态)
-#include "pay/pay_stub.h" // 关于页付费区块挂载点（实现位于密文模块）
+#ifdef GITHUB  // 付费挂载点仅 GitHub 版（docs/pay.md §3.1；实现位于密文模块）
+#include "pay/pay_stub.h"
+#endif
 #include "updater.h"      // 关于页更新区块挂载点（明文通用模块）
 #include "crash_report.h"  // 关于页反馈与贡献/加星区块挂载点（明文通用模块）
 #include "compat.h"       // config_version 迁移链（明文纯迁移框架）
@@ -5735,12 +5737,13 @@ void renderSettingsWindow() {
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           __DATE__, __TIME__);
 
-      // 关于页「付费支持」区块（docs/pay.md §4.2.1；渲染语义全在密文模块）
+      // GitHub 版专属区块（FCC_GITHUB）: 「付费支持」(docs/pay.md §4.2.1, 渲染
+      // 语义全在密文模块) + 「反馈与贡献」(§4.6, GitHub 访问令牌管理 + 加星支持;
+      // 崩溃报告 UI 在独立窗口)。非 GitHub 版不编译 → 关于页无这三类。
+#ifdef GITHUB
       pay::renderAboutPaySection();
-
-      // 关于页「反馈与贡献」区块（docs/pay.md §4.6）：
-      // GitHub 访问令牌管理 + 加星支持；崩溃报告 UI 在独立窗口
       crashrep::renderAboutStarSection();
+#endif
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
       // 挂载于「付费支持」与「安装目录」之间）
@@ -6700,10 +6703,15 @@ static bool shouldShowAssocPrompt() {
 // 路径 — 安装线程(installThread)按需以 --associate_file_types 重注册,
 // 此处 UI 仅负责选择状态展示与即时注册操作。
 // ============================================================================
-void renderFileAssociationSection(bool* configDirty) {
+void renderFileAssociationSection(bool* configDirty,
+                                  const bool* videoMusicAvail) {
   static std::string s_exePath;
   static bool s_exeInit = false;
   if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
+
+  // (#10358) 视频/音乐组展示判定: 调用方覆盖, 缺省沿用 mpv 可用性
+  const bool vmAvail =
+      videoMusicAvail ? *videoMusicAvail : plugins().mpvAvailable();
 
   ImGui::SameLine(0, 20);
   if (ImGui::Checkbox(_("自动"), &g_config.autoAssociate)) {
@@ -6741,7 +6749,7 @@ void renderFileAssociationSection(bool* configDirty) {
   };
 
   for (auto& g : groups) {
-    if (g.cat != AssocCategory::Image && !plugins().mpvAvailable())
+    if (g.cat != AssocCategory::Image && !vmAvail)
       continue;
 
     ImGui::Dummy(ImVec2(0, 2));
@@ -6802,12 +6810,15 @@ void renderFileAssociationSection(bool* configDirty) {
 
 // 与 renderFileAssociationSection 布局逐行同源的高度模拟(不绘制)。
 // 改布局必须同步改这里! 返回区块总高度(像素, 含首行 SameLine 的行高)。
-float calcFileAssociationSectionHeight(float contentWidth) {
+// videoMusicAvail: 与 renderFileAssociationSection 同值。
+float calcFileAssociationSectionHeight(float contentWidth,
+                                       const bool* videoMusicAvail) {
   const ImGuiStyle& st = ImGui::GetStyle();
   const float fontH = ImGui::GetTextLineHeight();
   const float cbH = ImGui::GetFrameHeight();  // checkbox/按钮行高
   float H = cbH;  // 首行"自动"checkbox(与标题 SameLine, 不额外占行)
-  bool mpv = plugins().mpvAvailable();
+  const bool mpv =
+      videoMusicAvail ? *videoMusicAvail : plugins().mpvAvailable();
 
   struct GroupH { int n; };  // 仅需各组扩展名数量
   const std::vector<std::string>* extLists[3] = {

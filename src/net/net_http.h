@@ -66,8 +66,15 @@ HttpResult postStream(const std::string& url,
                       const std::function<bool(const char* data, size_t len)>& onData);
 
 // 下载到文件（分块写盘；成功返回 true）。失败时可能留下部分文件，由调用方清理。
+// onProgress(可选): 每接收一块调用 (已收字节, 总字节; Content-Length 缺失
+// 或 chunked 时 total=0)。调用线程=本函数调用线程(worker)。
+// cancel(可选,#10359): 非空时每个接收分块间检查, 置位即中止(返回 false,
+// 与传输失败不可区分 — 调用方自查 cancel 定性)。10s 无进展的停滞取消由
+// 调用方在 onProgress 回调侧计时置位 *cancel。
 bool downloadToFile(const std::string& url,
                     const std::wstring& destPath,
-                    uint32_t timeoutMs = kDefaultTimeoutMs);
+                    uint32_t timeoutMs = kDefaultTimeoutMs,
+                    const std::function<void(uint64_t, uint64_t)>& onProgress = {},
+                    const std::atomic<bool>* cancel = nullptr);
 
 } // namespace net
