@@ -41,9 +41,10 @@ float4 main(PS_IN i) : SV_Target {
             float tileLen = 1.0 / max(min(sc.x, sc.y), 1e-6);
             float fade = saturate(1.0 - t / (tileLen * 55.0));
             if (fade <= 0.0) continue;
+            // 两级联均平流域 (粒子物理=精确场: 不模糊、mip0 定值)
             float2 uv = xzS * sc.xy;
-            float4 d = fftDispTex.Sample(sampW, float3(uv, (float)c));
-            float4 n4 = fftNormTex.Sample(sampW, float3(uv, (float)c));
+            float4 d = fftDispTex.SampleLevel(sampW, float3(uv, (float)c), 0.0);
+            float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv, (float)c), 0.0);
             wy += d.y * sc.z * fade;
             nGrad += n4.xy * sc.w * fade;
         }

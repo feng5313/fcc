@@ -32,10 +32,11 @@ cbuffer CB : register(b0) {
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边
     float4 r22;  // #2180: xy=网格原点世界xz(虚拟眼正下方), z=gridOn, w=保留
-    float4 r23;  // #2191 x=deformOn, y=deformDiv (VS不用, 布局占位)
+    float4 r23;  // #2191 x=deformOn, y=deformDiv (VS不用, 布局占位);
+                 // zw=#2218 水流平流累计偏移(CPU积分, vs_ocean_grid 消费)
     float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
-    float4 r25;  // #2218 v5: x=级联0水平位移增益(物理场, choppy滑条), y=级联1
-                 // 同(×0.35 #2215细节比例), zw=保留
+    float4 r25;  // x=级联0水平位移增益(choppy), y=级联1(×0.35),
+                 // z=ring0 网格 cell 米 (含画质倍率, VS 位移 mip 低通用), w=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw

@@ -38,9 +38,11 @@ cbuffer CB : register(b0) {
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112)
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
-    float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度)
+    float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度);
+                 // zw=#2218 水流平流累计偏移(世界xz m, CPU积分 — 拖流速滑条连续)
     float4 r24;  // #2209: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
                  // 偏移(HF UV — 消费端 -offset 采样/注入端 +offset 回写=零扩散)
+    float4 r25;  // #2218 v5: x=级联0水平位移增益, y=级联1 (choppy滑条物理场)
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -100,11 +102,12 @@ cbuffer CB : register(b0) {
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
 #define flowXZ       r24.xy   // #2209 水流速度向量 m/s 世界xz (含方向)
-// #2209 水流平流偏移: 波场/泡沫/细节采样域沿水流向量整体输运
-// (输运速度=flowSpeed 纯值 — 水体质量输运与波动画钟解耦: waveSpeed 只
-// 缩放谱相速传播, 不再缩放输运, 与涟漪HF平流/浮叶漂移三方同速一致;
-// ws=1 时与旧式逐字节等价)
-#define flowOff      (flowXZ * time)
+// #2218 水流平流偏移 = r23.zw (CPU 每帧积分 u·dt, 仿涟漪 r24.zw 模式):
+// 旧式 flowXZ·time 乘法在拖流速滑条时 u 突变 → 偏移瞬跳 Δu·t 整场瞬移;
+// 积分式换速只改变后续增量, 波面连续。输运速度=flowSpeed 纯值
+// (水体质量输运与波动画钟解耦: waveSpeed 只缩放谱相速传播, 不缩放输运,
+// 与涟漪HF平流/浮叶漂移三方同速一致)。
+#define flowOff      (r23.zw)
 
 static const float G_ACC = 9.81;
 
@@ -237,17 +240,44 @@ struct FftSum { float h; float2 grad; float foam; };
 FftSum fftWavesG(float2 xz, float dist,
                  float slopeGain, float hGainBase, float cGainBase) {
     FftSum s = { 0.0, float2(0, 0), 0.0 };
+    // 水流=整体平移 (r23.zw 积分偏移, 调用方已减 flowOff); c1 法线/泡沫
+    // 沿流向三角模糊 (1,2,3,2,1)/9, 跨度 W=u/30s — 平移表观>30Hz 的频闪
+    // 归零, 横向细节保留; u=0 时 W=0 单点=与原版一致。c0 谱端 2m 低通,
+    // 显示安全单 tap。采样显式 LOD (像素足迹 vs texel): mip 链由 CPU 端
+    // GenerateMips 生成, 兼作远场反走样。
+    float uMag = length(flowXZ);
+    float2 blurDir = (uMag > 0.001)
+        ? flowXZ / uMag * (min(uMag / 30.0, 0.5) / 4.0) : 0.0;
+    float pxW = dist * (2.0 * tan(fovV * 0.5)) / max(screenSize.y, 1.0);
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         float2 uv = xz * sc.xy;
         float tileLen = 1.0 / max(min(sc.x, sc.y), 1e-6);
         float fade = saturate(1.0 - dist / (tileLen * 55.0));
         if (fade <= 0.0) continue;
-        float4 d = fftDispTex.Sample(sampW, float3(uv, (float)c));
-        float4 n4 = fftNormTex.Sample(sampW, float3(uv, (float)c));
-        s.h += d.y * sc.z * fade;
-        s.grad += n4.xy * sc.w * fade;
-        s.foam += n4.w * fade;
+        float lod = max(0.0, log2(pxW / (tileLen / 512.0)));
+        float h = 0.0, foam = 0.0, wsum = 0.0;
+        float2 grad = 0.0;
+        if (c == 0) {
+            float4 d = fftDispTex.SampleLevel(sampW, float3(uv, 0.0), lod);
+            float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv, 0.0), lod);
+            s.h += d.y * sc.z * fade;
+            s.grad += n4.xy * sc.w * fade;
+            s.foam += n4.w * fade;
+            continue;
+        }
+        float2 dUV = blurDir * sc.xy;
+        [unroll] for (int k = -2; k <= 2; ++k) {
+            float w = 3.0 - abs((float)k);
+            float2 o = dUV * (float)k;
+            float4 d = fftDispTex.SampleLevel(sampW, float3(uv + o, 1.0), lod);
+            float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv + o, 1.0), lod);
+            h += d.y * w; grad += n4.xy * w; foam += n4.w * w;
+            wsum += w;
+        }
+        s.h += h / wsum * sc.z * fade;
+        s.grad += grad / wsum * sc.w * fade;
+        s.foam += foam / wsum * fade;
     }
     // #10150 泡沫波高联动: Jacobian 白帽场是谱固有属性 (与 waveHeight 无关)
     // — 波高0时位移平坦但泡沫场仍非零 = "平静水面挂白沫"。

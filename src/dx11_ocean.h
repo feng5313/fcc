@@ -10,6 +10,7 @@
 #ifdef FCC_USE_DX11
 
 #include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
+#include <string>
 
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
@@ -63,6 +64,29 @@ void* surfaceInfoSrv();
 /// #10287 本帧海洋几何地平线 (图片v; cb.oceanHorizon — 浮叶贴面锚定用,
 /// 与渲染水面同源, 区别于天气天际线 horizonV)。海洋未运行返回 -1。
 float oceanHorizonV();
+
+/// #2218 水流平流累计偏移 (世界xz m, CPU积分 u·dt — r23.zw 同源;
+/// grid_export 诊断链重建采样域用)。
+void flowOffset(float& x, float& z);
+
+/// #2218 逐帧突发采集: 连续 frames 渲染帧在网格 draw 前快照
+/// CBOcean 416B + FFT位移图 mips[firstMip..9] (两级联, GPU真实字节)
+/// + 墙钟/FFT钟 → 内存, 完成后落盘 dir (bNNN_cb.f32/bNNN_mips.f32/
+/// burst.json)。任意线程发起 (下一帧生效); 重复调用重启采集。
+void startBurst(int frames, int firstMip, const char* dir);
+
+/// #2218 突发采集状态 (captured=target 且 running=false = 完成已落盘)
+struct BurstStatus {
+    bool running = false;
+    int captured = 0;
+    int target = 0;
+    std::string dir;
+    std::string error;
+};
+BurstStatus burstStatus();
+
+/// #2218 最近一帧 CBOcean 真实字节快照 (104 floats; 海洋未跑全零)
+void cbSnapshot(float out[104]);
 
 void shutdown();
 

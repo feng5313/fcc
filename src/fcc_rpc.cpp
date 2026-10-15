@@ -1152,11 +1152,20 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
         const weather::State& st = weather::state();
         float wind = sqrtf(st.cloudWindX * st.cloudWindX +
                            st.cloudWindZ * st.cloudWindZ);
+        float foX = 0.0f, foZ = 0.0f;
+        dx11ocean::flowOffset(foX, foZ);   // #2218 r23.zw 积分偏移
+        float cb104[104];
+        dx11ocean::cbSnapshot(cb104);      // #2218 CB 真实字节直读
         out["ok"] = true;
         out["oceanEnabled"] = p.oceanEnabled;
         out["oceanWireframe"] = p.oceanWireframe;
         out["gridReady"] = dx11oceangrid::ready();
         out["oceanHorizon"] = dx11ocean::oceanHorizonV();
+        {
+            nlohmann::json cb = nlohmann::json::array();
+            for (int i = 0; i < 104; ++i) cb.push_back(cb104[i]);
+            out["cb104"] = std::move(cb);   // r0~r25 (416B, 行主序×4)
+        }
         out["params"] = nlohmann::json::parse(
             weather::paramsToJsonString(p), nullptr, false);
         out["derived"] = {
@@ -1167,6 +1176,8 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
             {"timeSec", st.timeSec},
             {"flowX", sinf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
             {"flowZ", cosf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
+            {"flowOffX", foX},   // #2218 r23.zw 积分偏移 (诊断同源)
+            {"flowOffZ", foZ},
         };
         return true;
     }
@@ -1216,6 +1227,10 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
             float fdir = p.flowDir * 3.14159265f / 180.0f;
             float flowX = sinf(fdir) * p.flowSpeed;
             float flowZ = cosf(fdir) * p.flowSpeed;
+            // #2218 采样域偏移 = r23.zw CPU 积分 (拖滑条连续; 旧 u·t
+            // 乘法式瞬跳) — 与渲染链同源 (chainAt/分析脚本重建采样域用)
+            float flowOffX = 0.0f, flowOffZ = 0.0f;
+            dx11ocean::flowOffset(flowOffX, flowOffZ);
             float gGain = oceanChoppyGain(p.waveChoppy);
             // #2218 v5 (vs_ocean_grid.hlsl 同步): y×dispScale, xz×horizGain
             // (物理场) — 旧 knee/umax/gMax 钳制栈全删 (dx11_ocean.cpp r25)
@@ -1229,6 +1244,7 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                 {"choppyGain", gGain}, {"horizGain0", hg0},
                 {"horizGain1", hg1},
                 {"timeSec", st.timeSec}, {"flowX", flowX}, {"flowZ", flowZ},
+                {"flowOffX", flowOffX}, {"flowOffZ", flowOffZ},
                 {"camHeight", (std::max)(p.camHeight,
                                          weather::Params::kCamHeightMin)}};
             // ── GPU 纹理回读 ──
@@ -1314,8 +1330,7 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                     {"ring1", mi.cell[1], -200, 200, 110, 510},
                     {"ring2", mi.cell[2], -320, 320, 420, 1220}};
                 nlohmann::json rs = nlohmann::json::object();
-                float flowOffX = flowX * st.timeSec;
-                float flowOffZ = flowZ * st.timeSec;
+                // flowOffX/Z 已在 derived 前取 dx11ocean::flowOffset (#2218)
                 auto chainAt = [&](float wx, float wz, float& rawY,
                                    float& yOut, float& dx, float& dz,
                                    float& dm) {
@@ -1326,6 +1341,9 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                         float s4[4];
                         dx11oceanfft::CascadeDebug cd;
                         dx11oceanfft::cascadeDebug(c, cd);
+                        // #2218 水流=整体平移 (vs_ocean_grid 同步): 两级联
+                        // 均平流域采样 (显示层 c1 流向运动模糊不建模=诊断
+                        // 精确场)
                         oceanSample4(&dispF[(size_t)c * N * N * 4], N,
                                      (wx - flowOffX) / (std::max)(cd.tile, 1e-3f),
                                      (wz - flowOffZ) / (std::max)(cd.tile, 1e-3f),
@@ -1411,6 +1429,61 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                                  {"error", "mainThreadSync timeout"}}),
             15000);
         out = std::move(res);
+        return true;
+    }
+    // ④ #2218 逐帧突发采集: 连续 N 渲染帧快照 CB 416B + 位移图 mips
+    //    (GPU 真实字节, 零复刻) — 背靠背帧级抖动取证
+    if (!strcmp(op, "burst")) {
+        int frames = args.value("frames", 120);
+        int firstMip = args.value("first_mip", 2);
+        std::string dir = args.value("dir", "");
+        if (dir.empty()) {
+            char defDir[MAX_PATH];
+            GetTempPathA(MAX_PATH, defDir);
+            dir = std::string(defDir) + "fcc_ocean_burst";
+        }
+        dx11ocean::startBurst(frames, firstMip, dir.c_str());
+        out["ok"] = true;
+        out["dir"] = dir;
+        out["frames"] = frames;
+        return true;
+    }
+    // ⑤ #2218 SO 顶点坐标导出 (风主令: grid数据=顶点坐标) — GPU 真实
+    //    VS 输出逐帧流输出落盘, 零复刻零假设
+    if (!strcmp(op, "grid_vertices")) {
+        int frames = args.value("frames", 120);
+        std::string dir = args.value("dir", "");
+        if (dir.empty()) {
+            char defDir[MAX_PATH];
+            GetTempPathA(MAX_PATH, defDir);
+            dir = std::string(defDir) + "fcc_grid_vertices";
+        }
+        CreateDirectoryA(dir.c_str(), nullptr);
+        dx11oceangrid::startGridSo(frames, dir.c_str());
+        out["ok"] = true;
+        out["dir"] = dir;
+        out["frames"] = frames;
+        return true;
+    }
+    if (!strcmp(op, "grid_vertices_poll")) {
+        int done = 0, total = 0;
+        const char* err = nullptr;
+        bool finished = dx11oceangrid::gridSoStatus(&done, &total, &err);
+        out["ok"] = true;
+        out["running"] = !finished;
+        out["captured"] = done;
+        out["target"] = total;
+        if (err && *err) out["error"] = err;
+        return true;
+    }
+    if (!strcmp(op, "burst_poll")) {
+        dx11ocean::BurstStatus st = dx11ocean::burstStatus();
+        out["ok"] = true;
+        out["running"] = st.running;
+        out["captured"] = st.captured;
+        out["target"] = st.target;
+        out["dir"] = st.dir;
+        if (!st.error.empty()) out["error"] = st.error;
         return true;
     }
     out["error"] = std::string("ocean: unknown op '") + op + "'";

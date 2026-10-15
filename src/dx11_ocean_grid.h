@@ -38,7 +38,7 @@ struct DrawCtx {
     ID3D11ShaderResourceView* shoreSrv = nullptr;    // #10150 岸距离场 R32F
                                                      // (PS t10 + VS t1)
     ID3D11ShaderResourceView* deformSrv = nullptr;   // #2191 布料变形场 (PS t11;
-                                                     // null=布料未激活, shader 不访问)
+                                       // null=布料未激活, shader deformOn=0 不采样)
     ID3D11SamplerState* sampClamp = nullptr;        // s0/s1 (CLAMP, 同 dx11_ocean)
     ID3D11SamplerState* sampWrap = nullptr;         // PS s2 WRAP+LINEAR (泡沫/fbm场)
     int w = 0, h = 0;
@@ -69,6 +69,13 @@ MeshInfo meshInfo();
 
 /// 帧末绘制到当前 RT (调用方已绑 rtv+viewport)。
 void draw(const DrawCtx& ctx);
+
+/// #2218 SO 顶点坐标导出 (风主令: grid数据=顶点坐标): 连续 N 帧把 VS 输出
+/// 的每顶点世界坐标 (float32 xyz, 顶点序=VB 序) 流输出落盘 dir/vNNNN.f32
+/// (尾附帧时刻文本)。GS=gs_ocean_grid_so.hlsl 直通 (NO_RASTERIZED_STREAM,
+/// 零像素零画面劫持)。
+void startGridSo(int frames, const char* dir);
+bool gridSoStatus(int* done, int* total, const char** err);
 
 void shutdown();
 

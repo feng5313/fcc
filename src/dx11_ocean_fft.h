@@ -84,6 +84,12 @@ void cascadeDebug(int i, CascadeDebug& out);
 /// 未就绪/回读失败返回 false)。字段语义同 t7/t8 注释。
 bool readbackFields(std::vector<float>& disp, std::vector<float>& norm);
 
+/// #2218 主线程: 位移图 mip 范围回读 (burst 逐帧快照)。输出布局
+/// float[级联c][mip m][y][x][RGBA] (c 外层, m 从 mip0 计); mapSize=mip0 尺寸。
+/// 未就绪/失败返回 false。
+bool readbackDispMips(int mip0, int mip1, std::vector<float>& out,
+                      int& mapSize);
+
 void shutdown();
 
 } // namespace dx11oceanfft

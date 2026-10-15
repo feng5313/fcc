@@ -28,11 +28,15 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <fstream>
+#include <vector>
 #include <d3dcompiler.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -110,6 +114,81 @@ struct CBOcean {
                                               // (×0.35 #2215细节比例)
 };
 static_assert(sizeof(CBOcean) == 416, "CBOcean must be 416 bytes (r0~r25)");
+
+// #2218 r23.zw 水流平流累计偏移 (CPU 每帧积分; frame() 更新,
+// grid_export 诊断链同源消费 — 匿名 ns 内部链接, 访问器见 ns 外)
+static float s_flowOffX = 0.0f, s_flowOffZ = 0.0f;
+
+// ── #2218 逐帧突发采集: 连续 N 渲染帧快照 CB+位移mips (真实GPU字节) ──
+struct BurstRec {
+    double tWall = 0;
+    float fftTime = 0;
+    float cb[104] = {};
+    std::vector<float> mips;   // [cascade][mip][y][x][RGBA] float
+};
+static std::mutex s_burstMu;
+struct BurstReq { bool pending = false; int frames = 0; int firstMip = 2;
+                  std::string dir; };
+static BurstReq s_burstReq;
+static bool s_burstRun = false;      // 主线程采集进行中
+static int s_burstCap = 0, s_burstTarget = 0, s_burstM0 = 2;
+static std::string s_burstDir, s_burstErr;
+static std::vector<BurstRec> s_burstRecs;
+static float s_cbSnap[104] = {};     // 每帧 CB 快照 (cbSnapshot 访问器)
+
+// #2218 burst 落盘: bNNN_cb.f32(416B) + bNNN_mips.f32 + burst.json (布局/参数)
+static void burstWriteFiles() {
+    if (s_burstDir.empty()) return;
+    CreateDirectoryA(s_burstDir.c_str(), nullptr);
+    char path[1024];
+    std::string js = "[";
+    for (size_t i = 0; i < s_burstRecs.size(); ++i) {
+        const BurstRec& r = s_burstRecs[i];
+        snprintf(path, sizeof(path), "%s\\b%03d_cb.f32",
+                 s_burstDir.c_str(), (int)i);
+        {
+            std::ofstream f(path, std::ios::binary);
+            if (!f) { s_burstErr = "cb write fail"; return; }
+            f.write((const char*)r.cb, sizeof(r.cb));
+        }
+        snprintf(path, sizeof(path), "%s\\b%03d_mips.f32",
+                 s_burstDir.c_str(), (int)i);
+        {
+            std::ofstream f(path, std::ios::binary);
+            if (!f) { s_burstErr = "mips write fail"; return; }
+            f.write((const char*)r.mips.data(),
+                    (std::streamsize)(r.mips.size() * sizeof(float)));
+        }
+        char row[160];
+        snprintf(row, sizeof(row),
+                 "%s{\"i\":%d,\"tWall\":%.6f,\"fftTime\":%.6f}",
+                 i ? "," : "", (int)i, r.tWall, r.fftTime);
+        js += row;
+    }
+    js += "]";
+    dx11oceanfft::CascadeDebug c0, c1;
+    dx11oceanfft::cascadeDebug(0, c0);
+    dx11oceanfft::cascadeDebug(1, c1);
+    dx11oceangrid::MeshInfo mi = dx11oceangrid::meshInfo();
+    char hdr[1536];
+    snprintf(hdr, sizeof(hdr),
+        "{\"frames\":%d,\"firstMip\":%d,\"mapSize\":%d,"
+        "\"mipLayout\":\"cascade-major, mip firstMip..9, then y,x,RGBA; "
+        "per-mip size=(512>>m) squared\","
+        "\"cascade0\":{\"tile\":%.4f,\"dispScale\":%.4f,\"normScale\":%.4f},"
+        "\"cascade1\":{\"tile\":%.4f,\"dispScale\":%.4f,\"normScale\":%.4f},"
+        "\"mesh\":{\"cell\":[%.4f,%.4f,%.4f],\"half\":[%.1f,%.1f,%.1f],"
+        "\"meshMul\":%.3f},"
+        "\"framesData\":",
+        (int)s_burstRecs.size(), s_burstM0, 512 >> s_burstM0,
+        c0.tile, c0.dispScale, c0.normScale,
+        c1.tile, c1.dispScale, c1.normScale,
+        mi.cell[0], mi.cell[1], mi.cell[2],
+        mi.half[0], mi.half[1], mi.half[2], mi.meshMul);
+    snprintf(path, sizeof(path), "%s\\burst.json", s_burstDir.c_str());
+    std::ofstream f(path, std::ios::binary);
+    if (f) f << hdr << js << "}";
+}
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_ps = nullptr;
@@ -237,6 +316,33 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 }
 
 } // namespace
+void flowOffset(float& x, float& z) {   // #2218 r23.zw 积分偏移 (诊断同源)
+    x = s_flowOffX;
+    z = s_flowOffZ;
+}
+
+void startBurst(int frames, int firstMip, const char* dir) {   // #2218
+    std::lock_guard<std::mutex> lk(s_burstMu);
+    s_burstReq.pending = true;
+    s_burstReq.frames = frames < 1 ? 1 : (frames > 600 ? 600 : frames);
+    s_burstReq.firstMip = firstMip < 0 ? 0 : (firstMip > 9 ? 9 : firstMip);
+    s_burstReq.dir = dir ? dir : "";
+}
+
+BurstStatus burstStatus() {   // #2218
+    std::lock_guard<std::mutex> lk(s_burstMu);
+    BurstStatus st;
+    st.running = s_burstRun;
+    st.captured = s_burstCap;
+    st.target = s_burstTarget;
+    st.dir = s_burstDir;
+    st.error = s_burstErr;
+    return st;
+}
+
+void cbSnapshot(float out[104]) {   // #2218 最近一帧 CB 真实字节
+    memcpy(out, s_cbSnap, sizeof(s_cbSnap));
+}
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
 static std::atomic<bool> s_bgInflight{false};
@@ -543,7 +649,8 @@ void frame() {
                     * 0.669f;
         float gCap = 2.06f / (std::max)(0.55f + (std::min)(wl, 40.0f) / 34.0f, 1.0f);
         cb.horizGain[0] = (std::min)(gch, gCap);
-        cb.horizGain[1] = cb.horizGain[0] * 0.35f;   // #2215 细节级联比例
+        cb.horizGain[1] = cb.horizGain[0] * 0.35f;   // 细节级联比例
+        cb.hgPad[0] = dx11oceangrid::meshInfo().cell[0];   // r25.z: ring0 cell (VS位移LOD)
     }
     cb.waveLength = p.waveLength;
     cb.choppy = p.waveChoppy;
@@ -572,6 +679,29 @@ void frame() {
         dx11ripples::getAdvUV(adv);
         cb.rippleAdvU = adv[0];
         cb.rippleAdvV = adv[1];
+    }
+    // r23.zw: 水流平流累计偏移 (CPU 每帧积分 u·dt)。wrap 周期=7×tile0
+    // (=25×tile1, 两级联均为整数周期) — wrap 瞬间纹样无缝; 非 tile 整数倍
+    // 的 wrap 会让全场跳非整数残余位移。fmodf 负数不回卷 (旧 bug: 负向
+    // 流速下偏移越过 -wp 后永不回卷无界漂移) — 显式负修正。
+    {
+        static double s_flowLastT = -1.0;
+        double fnow = platformGetTime();
+        float fdt = (float)(s_flowLastT > 0 ? fnow - s_flowLastT : 0.016);
+        s_flowLastT = fnow;
+        if (fdt < 0.0f || fdt > 0.5f) fdt = 0.016f;
+        dx11oceanfft::CascadeDebug cd;
+        dx11oceanfft::cascadeDebug(0, cd);
+        float wp = 7.0f * (cd.tile > 1.0f ? cd.tile : 22.0f);
+        auto wrapHalf = [wp](float v) {
+            v = fmodf(v + wp, 2.0f * wp);
+            if (v < 0.0f) v += 2.0f * wp;
+            return v - wp;
+        };
+        s_flowOffX = wrapHalf(s_flowOffX + cb.flowVX * fdt);
+        s_flowOffZ = wrapHalf(s_flowOffZ + cb.flowVZ * fdt);
+        cb.ohPad2[0] = s_flowOffX;
+        cb.ohPad2[1] = s_flowOffZ;
     }
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.dayF = st.dayF;
@@ -644,7 +774,7 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
-    ID3D11ShaderResourceView* srvs[12] = { s_sceneSrv,
+    ID3D11ShaderResourceView* srvs[13] = { s_sceneSrv,
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -694,6 +824,45 @@ void frame() {
     cb.gridRadius = dx11oceangrid::kGridRadius;
 
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
+
+    // ── #2218 逐帧突发采集: 本帧网格 draw 前的真实状态 (CB+GPU mips+钟) ──
+    memcpy(s_cbSnap, &cb, sizeof(cb));
+    {
+        std::lock_guard<std::mutex> lk(s_burstMu);
+        if (s_burstReq.pending) {
+            s_burstReq.pending = false;
+            s_burstRun = true;
+            s_burstCap = 0;
+            s_burstTarget = s_burstReq.frames;
+            s_burstM0 = s_burstReq.firstMip;
+            s_burstDir = s_burstReq.dir;
+            s_burstErr.clear();
+            s_burstRecs.clear();
+            s_burstRecs.reserve((size_t)(std::max)(s_burstTarget, 0));
+        }
+    }
+    if (s_burstRun) {
+        BurstRec r;
+        r.tWall = platformGetTime();
+        dx11oceanfft::CascadeDebug cd;
+        dx11oceanfft::cascadeDebug(0, cd);
+        r.fftTime = cd.time;
+        memcpy(r.cb, &cb, sizeof(cb));
+        int mapSize = 0;
+        if (!dx11oceanfft::readbackDispMips(s_burstM0, 9, r.mips, mapSize)) {
+            s_burstRun = false;
+            s_burstErr = "readbackDispMips failed (fft not ready?)";
+            s_burstRecs.clear();
+        } else {
+            s_burstRecs.push_back(std::move(r));
+            if (++s_burstCap >= s_burstTarget) {
+                // 完成: 落盘 (主线程一次性, ~85MB/120帧)
+                s_burstRun = false;
+                burstWriteFiles();
+            }
+        }
+    }
+
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 12, &cb, sizeof(cb));
 
     // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──

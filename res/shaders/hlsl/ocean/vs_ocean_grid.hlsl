@@ -33,29 +33,30 @@ VS_OUT main(VS_IN i) {
     VS_OUT o;
     float2 xz = i.pos.xz;
 
-    // ── 参考 vertex() 位移累加 + #2218 v5 解耦: y×dispScale(波高滑条),
-    // xz×horizGain(choppy 滑条作用于物理场) — #2201v5"波高与陡度解耦"
-    // 意图的正解。旧链 dispScale 同乘 xz: 大波高 (w3 6.21m → 5.3×) 把
-    // 水平位移一并推出物理界 (QkA p50 0.89 ≈ Gerstner 回环阈), knee/
-    // gMax 钳制栈饱和 (实测 91.7% 顶点范数钉死) → 浪尖果冻样晃动 +
-    // 翻折 7% (w3 风主实锤)。物理场本身 fold 0% (GPU 回读实测, 与参考
-    // 增益=1.0 语义一致); 纯高度位移不可能翻折 → 全部阈值/饱和钳删除,
-    // 零饱和零跳变按构造成立。封顶与 c1 比例见 dx11_ocean.cpp r25 填充。
-    // #2218 级联1(细波)几何距离衰减保留: tile1=10.6m 细波在环1(5m
-    // cell) 亚奈奎斯特混叠 → 100m 外指数衰减 (250m≈0), 法线链全域。
-    float2 flowOff = r24.xy * r2.y;
+    // ── 位移累加: y×dispScale, xz×horizGain (波高/陡度解耦)。
+    // 几何只取 c0 (细节波由 PS 法线域承担); 采样按顶点所属环 cell
+    // 低通 (mip LOD): λ<cell 的内容网格欠采样, 平移时表现为顶点级
+    // 拍频抖动, 谱端已按 2×cell 截断 (风主实测 Low/Mid 抖/High 弱)。
+    // r25.z = ring0 实际 cell (含画质倍率, CPU 每帧填充)。
+    float2 flowOff = r23.zw;
     float dcC = length(xz - camXZ);                 // 相机足迹距离 (共用)
     float3 disp = 0.0;
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         if (sc.x == 0.0 && sc.y == 0.0) continue;   // 未初始化级联跳过
-        float cFade = (c == 1) ? exp(-max(dcC - 100.0, 0.0) * 0.025) : 1.0;
+        if (c == 1) continue;                       // 细节波: 仅 PS 法线域
+        float texel0 = 1.0 / (512.0 * max(sc.x, 1e-9));
+        float boxM = max(abs(xz.x), abs(xz.y));       // 环为方形域 (half 100/400/1600)
+        float ringF = lerp(1.0, 4.0, smoothstep(88.0, 112.0, boxM));
+        ringF *= lerp(1.0, 4.0, smoothstep(352.0, 448.0, boxM));
+        float cellM = max(r25.z, 0.05) * ringF;
+        // 截止 λ≥2·cell (网格每波≥2顶点): mip texel=λ_Nyq/2=cell → lod=log2(cell/texel0)
+        float lod = max(0.0, log2(cellM / texel0));
         float3 s = fftDispTex.SampleLevel(sampWLin,
-            float3((xz - flowOff) * sc.xy, (float)c), 0).xyz;
-        disp.y += s.y * sc.z * cFade;
-        float hg = ((c == 0) ? r25.x : r25.y) * cFade;
-        disp.x += s.x * hg;
-        disp.z += s.z * hg;
+            float3((xz - flowOff) * sc.xy, 0.0), lod).xyz;
+        disp.y += s.y * sc.z;
+        disp.x += s.x * r25.x;
+        disp.z += s.z * r25.x;
     }
     // ── #10150 岸坡物理: 距离场驱动 (CPU EDT 连续场, 根治多层硬边界) ──
     //   水深 d = max(shoreM,0)·slope; 浅水幅度 k = d/(d+d0), d0=H/1.56
@@ -71,21 +72,9 @@ VS_OUT main(VS_IN i) {
         // 下限 0.1mm: H→0 水域 k→1 / 陆地 k=0 全程连续, H>0 行为不变。
         float d0 = max(waveHeight / 1.56, 1e-4);               // 浅水幅度半衰锚点
         float k = depth / (depth + d0);                        // 连续 0→1 (防0/0 NaN)
-        // ── #2209 交互波 3D 化 (#10283): 鼠标/声场/雨/雹涟漪进顶点位移 ──
-        // #10288 平流=采样域偏移: HF内容不动, 采样 -r24.zw (与ps_ocean/
-        // 注入端同源); WRAP采样环流出界回卷。数值链: 涟漪σ=0.65m(细节波=
-        // 1%图宽权威定义, 见 dx11_ripples dropSegAtImageUV); 环小于网格cell
-        // (1.25m@Mid) → 顶点只响应粗包络, 增益×0.8 防欠采样锯齿放大;
-        // 高频视觉主力=PS 法线链 interactionRipple×0.55 (毛细纹理);
-        // 采样 sampWLin(LINEAR, #10150 同理); ×rippleStr 面板; 浅水k+cap同治
-        float ripH = 0.0;
-        if (rippleOnVS > 0.5 && rippleStrVS > 0.001) {
-            float2 hfUV = imageToHfVS(saturate(iuvS)) - r24.zw;
-            ripH = rippleTexVS.SampleLevel(sampWLin, hfUV, 0).r
-                 * rippleStrVS * 0.8;
-        }
+        // 交互波涟漪不进几何: 环 σ≈0.65m 小于任何画质档 cell, 几何不可
+        // 表示 (雨滴 64 点/帧随机注入 = 顶点噪声); 视觉由 PS 法线链承担。
         disp.y *= k;
-        disp.y += ripH * k;
         disp.y = min(disp.y, max(cap, 0.0));   // 浪头 ≤ 坡面轨迹 (不越岸沿)
         disp.xz *= k;                          // 水平位移同步衰减 (不穿墙)
     }

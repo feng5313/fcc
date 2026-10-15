@@ -176,18 +176,21 @@ bool ensureShaders() {
     return false;
 }
 
-bool createTexArray(DXGI_FORMAT fmt, UINT bindUav,
+bool createTexArray(DXGI_FORMAT fmt, UINT bindUav, int fullMips,
                     ID3D11Texture2D** tex, ID3D11ShaderResourceView** srv,
                     ID3D11UnorderedAccessView** uav) {
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = td.Height = (UINT)kMapSize;
-    td.MipLevels = 1;
+    td.MipLevels = fullMips ? 0 : 1;   // 0 = 完整链 (GenerateMips 用)
     td.ArraySize = kCascades;
     td.Format = fmt;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE |
+                   (fullMips ? D3D11_BIND_RENDER_TARGET : 0) |   // mip生成所需
                    (bindUav ? D3D11_BIND_UNORDERED_ACCESS : 0);
+    // GenerateMips 必需标志 — 缺失时静默不生成 (mip1..9全零, #2218实测实锤)
+    td.MiscFlags = fullMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     HRESULT hr = g_dx11.device->CreateTexture2D(&td, nullptr, tex);
     if (FAILED(hr)) {
         dbgPrint("[oceanfft] CreateTexture2D FAIL hr=0x%08lx fmt=%d\n",
@@ -198,7 +201,7 @@ bool createTexArray(DXGI_FORMAT fmt, UINT bindUav,
     sv.Format = fmt;
     sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
     sv.Texture2DArray.MostDetailedMip = 0;
-    sv.Texture2DArray.MipLevels = 1;    // 显式 1 mip (MipLevels=0 有驱动差异)
+    sv.Texture2DArray.MipLevels = fullMips ? -1 : 1;   // -1 = 全链
     sv.Texture2DArray.ArraySize = kCascades;
     hr = g_dx11.device->CreateShaderResourceView(*tex, &sv, srv);
     if (FAILED(hr)) {
@@ -303,11 +306,11 @@ bool ensureResources() {
         int stages = 0;
         { int n = kMapSize; while (n > 1) { n >>= 1; stages++; } }
         bool ok =
-            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTex[0],
+            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, &s_specTex[0],
                            &s_specSrv[0], &s_specUav[0]) &&
-            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTex[1],
+            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, &s_specTex[1],
                            &s_specSrv[1], &s_specUav[1]) &&
-            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, &s_specTgtTex,
+            createTexArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, &s_specTgtTex,
                            &s_specTgtSrv, &s_specTgtUav) &&
             createBuffer((UINT)(stages * kMapSize) * 16,
                           D3D11_BIND_SHADER_RESOURCE |
@@ -319,9 +322,9 @@ bool ensureResources() {
                 (UINT64)kMapSize * kMapSize * 4 * 2 * kCascades * 8,
                 D3D11_BIND_UNORDERED_ACCESS, 0, 8, &s_fftBuf, nullptr,
                 &s_fftUav) &&
-            createTexArray(DXGI_FORMAT_R16G16B16A16_FLOAT, 1, &s_dispTex,
+            createTexArray(DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1, &s_dispTex,
                            &s_dispSrv, &s_dispUav) &&
-            createTexArray(DXGI_FORMAT_R16G16B16A16_FLOAT, 1, &s_normTex,
+            createTexArray(DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1, &s_normTex,
                            &s_normSrv, &s_normUav) &&
             createBuffer((UINT64)kMapSize * kMapSize * kCascades * 4,
                           D3D11_BIND_UNORDERED_ACCESS, 0, 4, &s_foamBuf,
@@ -571,6 +574,12 @@ void frameUpdate(bool enabled) {
         updateCascade(c, step);
         s_c[c].acc = 0.0f;
     }
+    // 位移/法线图 mip 链: VS 按网格 cell 选 LOD (欠采样带不进几何),
+    // PS 按像素足迹选 LOD (远场反走样)。RGBA16F + RT bind 可自动生成。
+    if (s_unpackedOnce && s_dispSrv && s_normSrv) {
+        g_dx11.context->GenerateMips(s_dispSrv);
+        g_dx11.context->GenerateMips(s_normSrv);
+    }
 }
 
 void* displacementSrv() { return s_dispSrv; }
@@ -670,6 +679,58 @@ bool readbackFields(std::vector<float>& disp, std::vector<float>& norm) {
     disp.clear(); norm.clear();
     if (!readbackTexArray(s_dispTex, kCascades, disp)) return false;
     return readbackTexArray(s_normTex, kCascades, norm);
+}
+
+// #2218 burst: 位移图 mip 范围回读 — staging 整资源拷贝后逐 (mip,slice) Map
+bool readbackDispMips(int mip0, int mip1, std::vector<float>& out,
+                      int& mapSize) {
+    out.clear();
+    if (!ready() || !s_dispTex || !g_dx11.device || !g_dx11.context)
+        return false;
+    D3D11_TEXTURE2D_DESC td;
+    s_dispTex->GetDesc(&td);
+    if (mip0 < 0 || mip1 < mip0 || mip1 >= (int)td.MipLevels) return false;
+    mapSize = (int)(td.Width >> mip0);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging)) || !staging)
+        return false;
+    g_dx11.context->CopyResource(staging, s_dispTex);
+    // 尺寸预算: 每级联 Σ (N>>m)² ·4ch
+    size_t total = 0;
+    for (int m = mip0; m <= mip1; ++m) {
+        size_t w = (size_t)td.Width >> m;
+        total += w * w * 4 * td.ArraySize;
+    }
+    out.resize(total);
+    float* dst = out.data();
+    bool ok = true;
+    for (UINT s = 0; s < td.ArraySize && ok; ++s) {
+        for (int m = mip0; m <= mip1 && ok; ++m) {
+            UINT sub = D3D11CalcSubresource((UINT)m, s, td.MipLevels);
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (SUCCEEDED(g_dx11.context->Map(staging, sub, D3D11_MAP_READ,
+                                              0, &mp))) {
+                const int w = (int)td.Width >> m;
+                const uint16_t* base = (const uint16_t*)mp.pData;
+                for (int y = 0; y < w; ++y) {
+                    const uint16_t* src = base + (size_t)y * (mp.RowPitch / 2);
+                    float* d = dst + (size_t)y * w * 4;
+                    for (int x = 0; x < w * 4; ++x) d[x] = halfToFloat(src[x]);
+                }
+                dst += (size_t)w * w * 4;
+                g_dx11.context->Unmap(staging, sub);
+            } else {
+                ok = false;
+            }
+        }
+    }
+    staging->Release();
+    return ok;
 }
 
 void shutdown() {
