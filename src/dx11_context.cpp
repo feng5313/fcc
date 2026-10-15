@@ -1396,6 +1396,41 @@ bool dx11PresentIdle() {
     return true;   // 同步架构: 调用点即帧尾, 无在途 Present
 }
 
+// (#2220) 帧率统计共用 — 快速渲染路径(WARP/UPLW)在 dx11Present 内提前
+// return 到不了末尾统计, 信息栏 FPS 恒 0; 提取为函数, 两条路径都调用。
+// presented=本帧真实上屏(swapchain: Present 成功; 快速路径: UPLW 执行)。
+static void dx11CountFrameFps(bool presented) {
+    // 真实呈现帧计数 (0.5s 窗口) — 呈现率诊断 (日志 presFps)
+    {
+        double nowT2 = platformGetTime();
+        static double s_winT = -1e9;
+        static unsigned s_winN = 0;
+        if (presented) s_winN++;
+        if (s_winT < 0.0) s_winT = nowT2;
+        if (nowT2 - s_winT >= 0.5) {
+            s_presentedFps = (double)s_winN / (nowT2 - s_winT);
+            s_winT = nowT2;
+            s_winN = 0;
+        }
+        g_dx11.presentedFps = s_presentedFps;
+    }
+    // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
+    // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
+    // 步进, 本值与呈现率一致, 口径无变化)
+    {
+        static double s_loopT = -1e9;
+        static unsigned s_loopN = 0;
+        s_loopN++;
+        double now = platformGetTime();
+        if (s_loopT < 0.0) s_loopT = now;
+        if (now - s_loopT >= 1.0) {
+            g_dx11.loopFps = (double)s_loopN / (now - s_loopT);
+            s_loopT = now;
+            s_loopN = 0;
+        }
+    }
+}
+
 void dx11Present(int syncInterval) {
     // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 Present)
     // (UI 已由 dx11CompositeScene 保持画在 sceneTex, 回读含 UI)
@@ -1404,6 +1439,7 @@ void dx11Present(int syncInterval) {
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
         static int s_bufW = 0, s_bufH = 0;
+        bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
         if (w > 0 && h > 0) {
             if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
                 delete[] s_uplwBuf;
@@ -1429,7 +1465,7 @@ void dx11Present(int syncInterval) {
                     s_uplwPrev = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
                     s_prevW = w; s_prevH = h;
                 }
-                bool doUplw = true;
+                doUplw = true;
                 if (s_uplwPrev) {
                     bool changed = memcmp(s_uplwBuf, s_uplwPrev,
                                           (size_t)w * h * 4) != 0;
@@ -1452,6 +1488,8 @@ void dx11Present(int syncInterval) {
                 }
             }
         }
+        // (#2220) 快速路径也计帧率 — presented=本帧 UPLW 实际上屏
+        dx11CountFrameFps(doUplw);
         return;
     }
 
@@ -1517,35 +1555,8 @@ void dx11Present(int syncInterval) {
             presented = true;
         }
     }
-    // 真实呈现帧计数 (0.5s 窗口) — 呈现率诊断 (日志 presFps)
-    {
-        double nowT2 = platformGetTime();
-        static double s_winT = -1e9;
-        static unsigned s_winN = 0;
-        if (presented) s_winN++;
-        if (s_winT < 0.0) s_winT = nowT2;
-        if (nowT2 - s_winT >= 0.5) {
-            s_presentedFps = (double)s_winN / (nowT2 - s_winT);
-            s_winT = nowT2;
-            s_winN = 0;
-        }
-        g_dx11.presentedFps = s_presentedFps;
-    }
-    // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
-    // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
-    // 步进, 本值与呈现率一致, 口径无变化)
-    {
-        static double s_loopT = -1e9;
-        static unsigned s_loopN = 0;
-        s_loopN++;
-        double now = platformGetTime();
-        if (s_loopT < 0.0) s_loopT = now;
-        if (now - s_loopT >= 1.0) {
-            g_dx11.loopFps = (double)s_loopN / (now - s_loopT);
-            s_loopT = now;
-            s_loopN = 0;
-        }
-    }
+    // (#2220) 帧率统计已提取为 dx11CountFrameFps(两条呈现路径共用)
+    dx11CountFrameFps(presented);
 }
 
 double dx11GetPresentedFps() {

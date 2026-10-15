@@ -20,6 +20,12 @@ void settingsSave();
 // 真正的全量写盘（粒子 preset + keybindings + pretty-print）
 void settingsSaveNow();
 
+// (#2220) 配置只读模式 — gen 进程(--gen-shader-cache 安装期预热)在内存中
+// 临时改动插件开关等(免重 DLL 开销), 退出落盘会把内存态毒化进用户 fcc.json
+// (实测 mpv_enabled:false 被持久化 → 装机后视频/音乐不可用)。
+// gen 启动时置 true: settingsSaveNow/settingsFlushPending 全部跳过。
+void settingsSetReadOnly(bool readOnly);
+
 // 每帧 tick：脏且距上次落盘 ≥500ms 才写盘（主循环/设置窗口帧末调用）。
 // 返回 true 表示本帧执行了写盘。
 bool settingsTick();

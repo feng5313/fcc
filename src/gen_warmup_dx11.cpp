@@ -95,6 +95,13 @@ int setup(int argc, char** argv) {
     double t0 = platformGetTime();
     genProgress(0.005, "setup_config");   // (#2219) 安装器 UI 进度
 
+    // (#2220) 配置只读 — gen 在内存中禁用 mpv 插件(见下方 setup_plugins),
+    // 退出路径 fccGracefulExitNow → settingsFlushPending 会把该内存态全量
+    // 落盘, 毒化用户 fcc.json (实测全新安装 mpv_enabled:false 被持久化,
+    // 装机后视频/音乐不可用)。置只读后 settingsInit 的版本落章同样不落盘
+    // (gen 无需持久化任何配置)。
+    settingsSetReadOnly(true);
+
     // 用户配置: gen 早于 main 的 settingsInit — fcc.json 的扩展开关
     // (extension_enabled:*)与本地扩展目录(localDirs)不生效则禁用包白编、
     // 本地注入漏编(首跑冷编译); 装载集必须与运行期一致。

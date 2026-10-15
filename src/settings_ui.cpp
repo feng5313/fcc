@@ -1712,6 +1712,17 @@ static bool s_configDirty = false;
 // 上次落盘时间（settingsTick 500ms 节流用）
 static double s_lastSettingsFlush = -1e9;
 
+// (#2220) 配置只读模式 — gen 进程(--gen-shader-cache 安装期预热)在内存中
+// 临时禁用插件开关(mpvPluginEnabled=false 等, 免重 DLL 开销), 退出时
+// fccGracefulExitNow → settingsFlushPending 全量落盘会把 gen 的内存态
+// 毒化进用户 fcc.json (实测全新安装 mpv_enabled:false 被持久化 → 装机后
+// 视频/音乐全部不可用)。gen 启动时置 true, 一切写盘直接跳过。
+static bool s_settingsReadOnly = false;
+
+void settingsSetReadOnly(bool readOnly) {
+    s_settingsReadOnly = readOnly;
+}
+
 // 粒子自定义 preset + 键位绑定 → s_userSettings（完整/快写两路径共用，
 // 保证退出快写也不丢这两类数据）
 static void settingsCollectPresetsAndKeybinds() {
@@ -1776,6 +1787,8 @@ void settingsSave() {
 
 // 真正的全量写盘（原 settingsSave 逻辑；preset/keybind 收集见共享函数）
 void settingsSaveNow() {
+  if (s_settingsReadOnly)   // (#2220) gen 只读: 不落盘
+    return;
   if (s_jsonPath.empty())
     return;
   // 持久化前先更新全局物理默认值快照(仅当前图片无专有参数时)，
@@ -2031,6 +2044,8 @@ bool getPhysicsParamsWindowRect(float &left, float &top, float &right,
 
 
 void settingsFlushPending() {
+  if (s_settingsReadOnly)   // (#2220) gen 只读: 不落盘(防毒化用户配置)
+    return;
   if (!s_configDirty)
     return;
   s_configDirty = false;
