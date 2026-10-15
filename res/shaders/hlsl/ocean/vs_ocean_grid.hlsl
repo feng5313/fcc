@@ -38,7 +38,8 @@ VS_OUT main(VS_IN i) {
     // 低通 (mip LOD): λ<cell 的内容网格欠采样, 平移时表现为顶点级
     // 拍频抖动, 谱端已按 2×cell 截断 (风主实测 Low/Mid 抖/High 弱)。
     // r25.z = ring0 实际 cell (含画质倍率, CPU 每帧填充)。
-    float2 flowOff = r23.zw;
+    // #2218: grid 波水流平移已去除 (风主令) — 采样域固定静止, 水流平移
+    // 仅由细节波/泡沫链 (PS flowOff=r23.zw) 承担。
     float dcC = length(xz - camXZ);                 // 相机足迹距离 (共用)
     float3 disp = 0.0;
     [unroll] for (int c = 0; c < 2; c++) {
@@ -53,7 +54,7 @@ VS_OUT main(VS_IN i) {
         // 截止 λ≥2·cell (网格每波≥2顶点): mip texel=λ_Nyq/2=cell → lod=log2(cell/texel0)
         float lod = max(0.0, log2(cellM / texel0));
         float3 s = fftDispTex.SampleLevel(sampWLin,
-            float3((xz - flowOff) * sc.xy, 0.0), lod).xyz;
+            float3(xz * sc.xy, 0.0), lod).xyz;
         disp.y += s.y * sc.z;
         disp.x += s.x * r25.x;
         disp.z += s.z * r25.x;
