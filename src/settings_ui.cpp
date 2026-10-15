@@ -6228,8 +6228,17 @@ static void forestSwaySection() {
 }
 
 // 草地专属: 草摆动物理 (dx11_sway 弹簧; 参数全局)
-static void grassSwaySection() {
+// #2223: 草高/硬度 = per-线框参数 (curve.grass, 随.fcc.json持久化, dirty经
+// cpDirty回传由属性窗口保存); 其余滑条仍为全局 fcc.json 参数。
+static void grassSwaySection(BezierCurve *curve, bool *cpDirty) {
   ImGui::TextColored(getAccentColor(), _("草地摆动"));
+  // ── per-线框参数 (#2223): 草高/硬度 ──
+  if (curve && cpDirty) {
+    if (uiSliderFloat(_("草高"), &curve->grass.height, 0.0f, 1.0f, "%.2f"))
+      *cpDirty = true;
+    if (uiSliderFloat(_("硬度"), &curve->grass.hardness, 0.0f, 1.0f, "%.2f"))
+      *cpDirty = true;
+  }
   if (uiSliderFloat(_("草幅度倍数"), &g_config.swayGrassAmpMult, 0.0f, 6.0f,
                     "%.2f"))
     s_configDirty = true;
@@ -6523,7 +6532,7 @@ void renderCurvePhysicsWindow() {
       ImGui::Separator();
       break;
     case ObjectKind::Grass:
-      grassSwaySection();
+      grassSwaySection(&curve, &s_cpDirty);
       ImGui::Separator();
       break;
     case ObjectKind::Ornament:

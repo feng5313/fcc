@@ -46,6 +46,15 @@ struct CurvePhysicsParams {
   float springK = 16.0f;     // 位置弹簧刚度(N/m)
 };
 
+// 草地属性专属参数 (#2223, per-线框) — dx11_sway 草地摆动效果重构驱动数据
+struct CurveGrassParams {
+  float height = 0.2f;    // 草高: 草的高度占线框高度的比例 (0~1, 默认0.2)
+                          //   大草(芦苇)=1 → 整体绕底部晃动;
+                          //   小草(0.05~0.25) → 随风波浪, 草高对应草浪波长
+  float hardness = 0.8f;  // 硬度: 草叶/茎硬度 (0~1, 默认0.8)
+                          //   硬度大 → 大草受风弯曲小 / 小草草浪波幅小
+};
+
 // 兼容旧名（物体属性为全局 ObjectKind）
 using CurveObjectKind = ObjectKind;
 inline const char* curveObjectKindKey(ObjectKind k) { return objectKindKey(k); }
@@ -60,6 +69,8 @@ struct BezierCurve {
   bool inverted = false;
   // 线框独立物理参数
   CurvePhysicsParams physics;
+  // 草地属性专属参数 (#2223: 草高/硬度, per-线框)
+  CurveGrassParams grass;
   // 局部物体属性（全局 ObjectKind，默认布料）
   ObjectKind objectKind = kDefaultObjectKind;
 

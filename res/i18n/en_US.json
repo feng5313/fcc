@@ -1661,6 +1661,7 @@
     "草频率下限 (Hz)": "Grass freq min (Hz)",
     "草频率上限 (Hz)": "Grass freq max (Hz)",
     "草驱动增益": "Grass drive gain",
+    "草高": "Grass height",
     "摆动幅度倍率": "Sway amplitude scale",
     "柔性倍率": "Flexibility scale",
     "阻尼倍率": "Damping scale",

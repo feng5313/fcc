@@ -1545,6 +1545,7 @@
     "草频率下限 (Hz)": "Frecuencia césped mín (Hz)",
     "草频率上限 (Hz)": "Frecuencia césped máx (Hz)",
     "草驱动增益": "Ganancia de impulso (césped)",
+    "草高": "Altura del césped",
     "摆动幅度倍率": "Escala de amplitud de balance",
     "柔性倍率": "Escala de flexibilidad",
     "阻尼倍率": "Escala de amortiguación",

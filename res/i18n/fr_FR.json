@@ -1546,6 +1546,7 @@
     "草频率下限 (Hz)": "Fréquence herbe min (Hz)",
     "草频率上限 (Hz)": "Fréquence herbe max (Hz)",
     "草驱动增益": "Gain d'entraînement (herbe)",
+    "草高": "Hauteur de l'herbe",
     "摆动幅度倍率": "Échelle d'amplitude de balancement",
     "柔性倍率": "Échelle de flexibilité",
     "阻尼倍率": "Échelle d'amortissement",

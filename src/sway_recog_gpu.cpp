@@ -689,7 +689,8 @@ static std::vector<Vec2> clipPolyRect(const std::vector<Vec2>& poly) {
 
 bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
                const std::vector<std::vector<Vec2>>& grassPolys,
-               Result& out, const RecogParams& rp) {
+               Result& out, const RecogParams& rp,
+               const std::vector<GrassPolyParams>& grassParams) {
     out = Result{};
     double t0 = platformGetTime();
     for (const auto& poly0 : forestPolys) {
@@ -701,7 +702,11 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
         out.segTotal += (int)segs.size();
         for (const auto& s : segs) emitSeg(s, true, rp, out);
     }
-    for (const auto& poly0 : grassPolys) {
+    for (size_t pi = 0; pi < grassPolys.size(); pi++) {
+        const auto& poly0 = grassPolys[pi];
+        // #2223: 本线框草地参数 (草高/硬度) → 本poly产出的实体一继承
+        const GrassPolyParams gp =
+            pi < grassParams.size() ? grassParams[pi] : GrassPolyParams{};
         std::vector<Vec2> poly = clipPolyRect(poly0);
         if (poly.size() < 3) continue;
         std::vector<Seg> segs;
@@ -712,7 +717,12 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
             else out.nArcG++;
         }
         out.segTotal += (int)segs.size();
+        size_t entBegin = out.entities.size();
         for (const auto& s : segs) emitSeg(s, false, rp, out);
+        for (size_t ei = entBegin; ei < out.entities.size(); ei++) {
+            out.entities[ei].grassH = gp.height;
+            out.entities[ei].hardness = gp.hardness;
+        }
         // ── 草丛轮廓曲线: 物理数据曲线 = 用户线框多边形
         //    本身 (封闭贝塞尔样条化) — 完全以线框为标准, 无任何补齐
         //    竖直线/自由发挥; 上缘锯齿精确匹配; 填满线框、不重叠 ──

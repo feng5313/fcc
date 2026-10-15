@@ -84,7 +84,7 @@ ImageXform makeImageXform() {
 // shader 外部化 — 源码见 res/shaders/hlsl/sway/ps_sway.hlsl
 static const char* kPSSway() { return shaderMgr::getSource("hlsl/sway/ps_sway.hlsl", "sway"); }
 
-// cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (11×float4 = 176 字节)
+// cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (12×float4 = 192 字节)
 struct CBSway {
     float r0[4];   // xy=imageCenter, zw=imageDisp
     float r1[4];   // xy=cosSin, z=useMask, w=time
@@ -97,8 +97,9 @@ struct CBSway {
     float r8[4];   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=保留
     float r9[4];   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量
     float r10[4];  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
+    float r11[4];  // #2223 x=保留, y=声场局部风半径UV(0.13), z=声场基础增益(2.5), w=保留
 };
-static_assert(sizeof(CBSway) == 176, "CBSway must be 176 bytes for DX11 cbuffer");
+static_assert(sizeof(CBSway) == 192, "CBSway must be 192 bytes (12×float4) for DX11 cbuffer");
 
 // ============================================================================
 // 识别 = 纯 CPU 形态学 (sway_recog_gpu) — 本文件只消费结果
@@ -211,6 +212,23 @@ ID3D11Buffer* s_unitBuf = nullptr;       // StructuredBuffer<float4> 实体A表
 ID3D11ShaderResourceView* s_unitSRV = nullptr;
 ID3D11Buffer* s_anchorBuf = nullptr;     // StructuredBuffer<float4> 实体B表
 ID3D11ShaderResourceView* s_anchorSRV = nullptr;
+// #2223: 草地参数表 — PS t10, float4×2048 (x=草高, y=硬度, zw=保留)
+ID3D11Buffer* s_entPBuf = nullptr;
+ID3D11ShaderResourceView* s_entPSRV = nullptr;
+// #2223: 声场事件 cbuffer — PS b2 (CBSF, 与 HLSL 严格一致)
+struct CBSF {
+    int count;   int p0; int p1; int p2;
+    float sf[8][4];   // xy=imageUV位置(全图), z=当前幅度, w=年龄s
+};
+static_assert(sizeof(CBSF) == 144, "CBSF must be 144 bytes");
+ID3D11Buffer* s_sfCb = nullptr;
+// 声场事件环形缓冲 (主线程: airwave转接写入, frame消费)
+struct SFRing { float u, v, peak; double birth; };   // birth=platformGetTime()
+SFRing s_sfRing[8];
+int s_sfRingIdx = 0;
+// 声场事件寿命/衰减 (秒) — 快攻0.05s + 指数衰τ=0.6 (参照水波冲击瞬时感)
+constexpr double kSFTtl = 2.5;
+constexpr float kSFAttack = 0.05f, kSFTau = 0.6f;
 // 粗网格空间索引 — shader归属循环只遍历所在格实体(O(5~15))
 constexpr int kGridRes = 64;
 ID3D11Texture2D* s_entGridTex = nullptr;            // R32G32_UINT (offset,count)
@@ -363,6 +381,18 @@ void probeFrameEnd() {
     s_probeIdx = (s_probeIdx + 1) % kProbeN;
 }
 
+// #2223: 声场事件转接 (airwave 主线程每帧推送; 参照水面波纹触发原理 —
+// 全图声场坐标 x,y∈[-1,1] → 图片UV; force=归一化能量0~1)
+static void sfPush(float x, float y, float force) {
+    if (force <= 1e-5f) return;
+    SFRing& R = s_sfRing[s_sfRingIdx];
+    R.u = (x + 1.0f) * 0.5f;
+    R.v = (1.0f - y) * 0.5f;   // 声场y: -1低频/底 → v=1底 (与PS imageUV一致)
+    R.peak = force;
+    R.birth = platformGetTime();
+    s_sfRingIdx = (s_sfRingIdx + 1) % 8;
+}
+
 void runLineDetection() {
     double t0 = platformGetTime();
     // 不预清旧数据: 识别失败时保留旧曲线 → 叠加显示不闪烁
@@ -382,6 +412,7 @@ void runLineDetection() {
     rp.rootSkewMax = g_config.recogRootSkewMax;
     rp.trunkTopRatio = g_config.recogTrunkTopRatio;
     std::vector<std::vector<swayrecog::Vec2>> fPolys, gPolys;
+    std::vector<swayrecog::GrassPolyParams> gPolyParams;  // #2223 与gPolys一一对应
     {
         for (const auto& c : g_overlay.currentCurves()) {
             if (c.anchors.size() < 3) continue;
@@ -392,11 +423,12 @@ void runLineDetection() {
             std::vector<swayrecog::Vec2> poly;
             poly.reserve(pts.size());
             for (const auto& p : pts) poly.push_back({p.x, p.y});
+            if (isG) gPolyParams.push_back({c.grass.height, c.grass.hardness});
             (isF ? fPolys : gPolys).push_back(std::move(poly));
         }
     }
     swayrecog::Result res;
-    if (!swayrecog::recognize(fPolys, gPolys, res, rp)) {
+    if (!swayrecog::recognize(fPolys, gPolys, res, rp, gPolyParams)) {
         LOGW("[摆动#1694] 识别失败 (保持旧数据)\n");  // 错误路径归级
         return;
     }
@@ -690,12 +722,13 @@ void uploadLines() {
     s_lineCountF = nF;   // PS r7.z (森林段长)
 }
 
-// 实体表 → GPU 双StructuredBuffer (entityA/entityB)
+// 实体表 → GPU 双StructuredBuffer (entityA/entityB) + #2223 草地参数表entP
 void uploadUnits() {
-    if (!s_unitBuf || !s_anchorBuf || !s_detect.valid) return;
-    static std::vector<float> upad, apad;
+    if (!s_unitBuf || !s_detect.valid) return;
+    static std::vector<float> upad, apad, padP;
     upad.assign((size_t)kMaxEntities * 4, 0.0f);
     apad.assign((size_t)kMaxEntities * 4, 0.0f);
+    padP.assign((size_t)kMaxEntities * 4, 0.0f);
     int n = (int)s_entities.size();
     if (n > kMaxEntities) n = kMaxEntities;
     for (int i = 0; i < n; i++) {
@@ -709,9 +742,14 @@ void uploadUnits() {
         apad[i * 4 + 2] = std::min(E.areaF / 4000.0f, 1.0f); // 面积归一
         // w = 16*槽位 + 类型 (GPU同槽过滤+类型物理查表)
         apad[i * 4 + 3] = (E.isForest ? 16.0f : 0.0f) + (float)E.type;
+        // #2223 entP: x=草高, y=硬度 (识别从源曲线继承; 树林默认值不消费)
+        padP[i * 4 + 0] = E.grassH;
+        padP[i * 4 + 1] = E.hardness;
     }
     g_dx11.context->UpdateSubresource(s_unitBuf, 0, nullptr, upad.data(), 0, 0);
     g_dx11.context->UpdateSubresource(s_anchorBuf, 0, nullptr, apad.data(), 0, 0);
+    if (s_entPBuf)
+        g_dx11.context->UpdateSubresource(s_entPBuf, 0, nullptr, padP.data(), 0, 0);
 
     // 粗网格空间索引: AABB光栅化→64×64 CSR (offset,count+索引表)
     if (!s_entGridTex || !s_entGridSRV) return;
@@ -980,7 +1018,7 @@ void adoptShaders(ShaderBuild& b) {
 
     if (!s_cb) {
         D3D11_BUFFER_DESC cbd = {};
-        cbd.ByteWidth = 176; // CBSway (11×float4)
+        cbd.ByteWidth = sizeof(CBSway);   // 192 (12×float4, #2223 r11)
         cbd.Usage = D3D11_USAGE_DYNAMIC;
         cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1004,7 +1042,7 @@ void adoptShaders(ShaderBuild& b) {
         s_lineCapacity = kMaxLines;
     }
 
-    // 植株实体 StructuredBuffer (A/B双表)
+    // 植株实体 StructuredBuffer (A/B双表 + #2223 P草地参数表)
     if (!s_unitBuf) {
         D3D11_BUFFER_DESC ubd = {};
         ubd.ByteWidth = kMaxEntities * 16;
@@ -1021,6 +1059,19 @@ void adoptShaders(ShaderBuild& b) {
         if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_anchorBuf))) return;
         if (FAILED(g_dx11.device->CreateShaderResourceView(s_anchorBuf, &usd, &s_anchorSRV)))
             return;
+        if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_entPBuf))) return;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_entPBuf, &usd, &s_entPSRV)))
+            return;
+    }
+
+    // #2223 声场事件 cbuffer (PS b2, DYNAMIC 144B)
+    if (!s_sfCb) {
+        D3D11_BUFFER_DESC scbd = {};
+        scbd.ByteWidth = sizeof(CBSF);
+        scbd.Usage = D3D11_USAGE_DYNAMIC;
+        scbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        scbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(g_dx11.device->CreateBuffer(&scbd, nullptr, &s_sfCb))) return;
     }
 
     // 粗网格索引纹理 64×64 R32G32_UINT (offset,count → CSR)
@@ -1110,6 +1161,9 @@ void kickBgCompile() {
 int precompileShaders() {
     return precompileShadersImpl();
 }
+
+// #2223 声场事件转接 (头文件声明; airwave 主线程推送) → 内部环形缓冲 sfPush
+void onSoundFieldImpact(float x, float y, float force) { sfPush(x, y, force); }
 
 bool shouldRun() {
     // 性能A/B诊断: FCC_SWAY_OFF=1 → 完全跳过摆动pass
@@ -1420,6 +1474,33 @@ void frame(const Params& p) {
     cb.r10[1] = g_config.swayGrassStretchAmp;
     cb.r10[2] = g_config.swayGrassWaveHTimeMul;
     cb.r10[3] = g_config.swayGrassBendVTimeMul;
+    // #2223: 声场局部风 — y=小范围半径(imageUV), z=事件基础增益倍率
+    cb.r11[0] = 0.0f;
+    cb.r11[1] = 0.13f;
+    cb.r11[2] = 2.5f;
+    cb.r11[3] = 0.0f;
+
+    // ── #2223 声场事件 → CBSF (PS b2) ──
+    // 每事件瞬时风: 快攻 kSFAttack + 指数衰 kSFTau, TTL 后静默 (参照水波落点冲击)
+    CBSF sfCb = {};
+    {
+        for (int i = 0; i < 8; i++) {
+            const SFRing& R = s_sfRing[i];
+            if (R.peak <= 0.0f) continue;
+            float age = (float)(now - (double)R.birth);
+            if (age < 0.0f) age = 0.0f;
+            if (age > (float)kSFTtl) continue;
+            float env = (age < kSFAttack) ? (age / kSFAttack)
+                                          : expf(-(age - kSFAttack) / kSFTau);
+            if (sfCb.count >= 8) break;   // 越界防护 (环形容量=CB容量)
+            int dst = sfCb.count;
+            sfCb.sf[dst][0] = R.u;
+            sfCb.sf[dst][1] = R.v;
+            sfCb.sf[dst][2] = R.peak * env;
+            sfCb.sf[dst][3] = age;
+            sfCb.count++;
+        }
+    }
 
     // 诊断探针(--debug, 节流1s)
     {
@@ -1506,10 +1587,21 @@ void frame(const Params& p) {
             g_dx11.context->Unmap(s_cb, 0);
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
+        // #2223: 声场 cbuffer b2 (与 b0 同批每帧刷新)
+        if (s_sfCb) {
+            D3D11_MAPPED_SUBRESOURCE msf;
+            if (SUCCEEDED(g_dx11.context->Map(s_sfCb, 0, D3D11_MAP_WRITE_DISCARD,
+                                              0, &msf))) {
+                memcpy(msf.pData, &sfCb, sizeof(sfCb));
+                g_dx11.context->Unmap(s_sfCb, 0);
+            }
+            g_dx11.context->PSSetConstantBuffers(2, 1, &s_sfCb);
+        }
 
         // v12: t0 scene, t1 forestMask, t2 grassMask, t3 entA, t4 lines,
-        //      t5 height, t6 entB, t7 grid, t8 idx, t9 oscRd
-        ID3D11ShaderResourceView* srvs[10] = {
+        //      t5 height, t6 entB, t7 grid, t8 idx, t9 oscRd,
+        //      t10 entP (#2223 草高/硬度)
+        ID3D11ShaderResourceView* srvs[11] = {
             s_sceneSrv,
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
@@ -1520,8 +1612,9 @@ void frame(const Params& p) {
             s_entGridSRV,       // t7 粗网格(offset,count)
             s_entIdxSRV,        // t8 CSR实体索引
             s_oscSrv,           // t9 弹簧状态 (树+草共用)
+            s_entPSRV,          // t10 草地参数 (草高/硬度) #2223
         };
-        g_dx11.context->PSSetShaderResources(0, 10, srvs);
+        g_dx11.context->PSSetShaderResources(0, 11, srvs);
         // 双矩形绘制: 森林/草地各自 scissor 分别 Draw (PS 像素 = 两矩形
         //   并集, 远小于 bounds∪ 单矩形); 重叠区两次绘制输出相同 (确定性幂等);
         //   诊断: FCC_SWAY_NODRAW=1 跳过Draw (保留拷贝/solver)
@@ -1547,8 +1640,8 @@ void frame(const Params& p) {
             }
         }
 
-        ID3D11ShaderResourceView* nullSrv[10] = {};
-        g_dx11.context->PSSetShaderResources(0, 10, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[11] = {};
+        g_dx11.context->PSSetShaderResources(0, 11, nullSrv);
     }
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
     probeFrameEnd();
@@ -1581,6 +1674,11 @@ void shutdown() {
     SAFE_RELEASE(s_entIdxSRV);
     SAFE_RELEASE(s_entIdxBuf);
     s_entIdxCapacity = 0;
+    SAFE_RELEASE(s_entPSRV);   // #2223 草地参数表
+    SAFE_RELEASE(s_entPBuf);
+    SAFE_RELEASE(s_sfCb);      // #2223 声场 cbuffer
+    memset(&s_sfRing, 0, sizeof(s_sfRing));
+    s_sfRingIdx = 0;
     SAFE_RELEASE(s_heightSrv);
     SAFE_RELEASE(s_heightTex);
     s_heightUploaded = false;

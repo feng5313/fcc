@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "dx11_sway.h"   // #2223 声场事件→草地摆动转接 (FCC_USE_DX11)
+
 namespace airwave {
 
 AirWaveSystem::AirWaveSystem() {
@@ -762,6 +764,9 @@ void frameUpdateAirwave() {
             auto impacts = g_airwave.consumeSoundFieldImpacts();
             for (const auto& imp : impacts) {
                 plugins().addSoundFieldImpact(imp.x, imp.y, imp.force);
+                // #2223 草地摆动: 声场事件同步转接 (全图声场→声音位置小范围风;
+                // PluginHost单消费者链不动, 此处fork副本给dx11_sway)
+                dx11sway::onSoundFieldImpact(imp.x, imp.y, imp.force);
             }
         }
     } else {
