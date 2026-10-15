@@ -1547,6 +1547,8 @@
     "草频率上限 (Hz)": "Fréquence herbe max (Hz)",
     "草驱动增益": "Gain d'entraînement (herbe)",
     "草高": "Hauteur de l'herbe",
+    "草高≈1为芦苇类长草(每凸起一根, 整体绕底部摆动);\n0.05~0.25为低矮草地(随风波浪, 草高对应草浪波长)":
+        "Hauteur≈1 = grands roseaux (un par bosse, plante entière oscillant autour de sa base);\n0,05~0,25 = herbe basse (ondes au vent, hauteur = longueur d'onde)",
     "摆动幅度倍率": "Échelle d'amplitude de balancement",
     "柔性倍率": "Échelle de flexibilité",
     "阻尼倍率": "Échelle d'amortissement",

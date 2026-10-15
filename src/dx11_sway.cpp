@@ -3,11 +3,19 @@
 //
 // 架构:
 //   - 识别 = 纯 CPU 形态学几何 (sway_recog_gpu): 上部凸起 → 椭圆树冠
-//     +中线树干; 草: 三角丛/半椭圆丛/窄条叶。
-//   - 草的摆动完全复用树的摆动代码 (同一 csSwaySolver 弹簧积分器)。
-//   - 树: 幅度上限 CAP_T, 幅度随风力 (微风+声浪叠加), 频率固定;
-//     草: 幅度上限 3×CAP_T, 幅度+频率随风力 (0.5~2Hz) + 纵向弯曲 +
-//     横向水波伸缩 (ps_sway.hlsl)。
+//     +中线树干; 草: 每个顶部凸起 = 一株草 (一一对应, #10381)。
+//   - 树: 弹簧积分器 θ (csSwaySolver) → 刚体绕根旋转; 频率按树高
+//     (高树慢矮树快), 幅度跟随风力 (微风+声浪)。
+//   - 草 (#2223v3, 无调参): per-线框 草高/硬度 → 全内部推导:
+//       长草(草高≈1, 芦苇) = 摆动完全复用树的弹簧θ刚体旋转 (#10384
+//         参考树林线框): 惯性/共振/风停余振, 每凸起一根整根绕底锚摆,
+//         幅度×硬度(硬度大弯曲小);
+//       矮草(0.05~0.25) = 行波草浪 φ=2π·s/λ−ω·t (相位全局连续),
+//         λ∝草高×区域宽 → 短波密浪横扫草高带, 波幅×硬度(硬度大浪小);
+//         smoothstep(0.35,0.60,草高) 两形态连续混合。
+//       风源: windAmp(微风/声浪); 声场事件 (airwave fork, 参照水面波纹
+//         触发原理) 两路消费 — solver 草实体中心高斯驱动 (长草受迫)
+//         + 行波门增益 (矮草局部翻涌)。
 //   - 物理数据【仅数据不显示】: 识别数据管线保留 (摆动实体/茎线/
 //     JSON·叠加图审计导出同源)。
 //
@@ -84,7 +92,9 @@ ImageXform makeImageXform() {
 // shader 外部化 — 源码见 res/shaders/hlsl/sway/ps_sway.hlsl
 static const char* kPSSway() { return shaderMgr::getSource("hlsl/sway/ps_sway.hlsl", "sway"); }
 
-// cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (12×float4 = 192 字节)
+// cbuffer 布局 — 必须与 ps_sway.hlsl 严格一致 (9×float4 = 144 字节)
+// #2223v2: 草地效果全部由 per-线框 草高/硬度 驱动(行波场内部推导),
+//   全局草调参行(r8~r11 旧布局)已删除 — 只保留树参数+sf声场常数。
 struct CBSway {
     float r0[4];   // xy=imageCenter, zw=imageDisp
     float r1[4];   // xy=cosSin, z=useMask, w=time
@@ -92,14 +102,11 @@ struct CBSway {
     float r3[4];   // x=windAmp, y=turbAmp, z=gustAmp, w=实体数
     float r4[4];   // xy=forestBoundsMin, zw=forestBoundsMax
     float r5[4];   // xy=grassBoundsMin, zw=grassBoundsMax
-    float r6[4];   // x=树位移cap, y=草位移cap, z=grassFreq(Hz), w=线条总数
-    float r7[4];   // x=waveLen(1/UV), y=树基频(Hz), z=森林段线条数, w=保留
-    float r8[4];   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=保留
-    float r9[4];   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量
-    float r10[4];  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
-    float r11[4];  // #2223 x=保留, y=声场局部风半径UV(0.13), z=声场基础增益(2.5), w=保留
+    float r6[4];   // x=树位移cap, y=草位移cap(=树×3), z=grassFreq(Hz), w=线条总数
+    float r7[4];   // x=waveLen(1/UV), y=树基频(Hz,弃用), z=森林段线条数, w=保留
+    float r8[4];   // x=树位移系数, y=茎判定余量, z=声场半径UV, w=声场增益
 };
-static_assert(sizeof(CBSway) == 192, "CBSway must be 192 bytes (12×float4) for DX11 cbuffer");
+static_assert(sizeof(CBSway) == 144, "CBSway must be 144 bytes (9×float4) for DX11 cbuffer");
 
 // ============================================================================
 // 识别 = 纯 CPU 形态学 (sway_recog_gpu) — 本文件只消费结果
@@ -229,6 +236,9 @@ int s_sfRingIdx = 0;
 // 声场事件寿命/衰减 (秒) — 快攻0.05s + 指数衰τ=0.6 (参照水波冲击瞬时感)
 constexpr double kSFTtl = 2.5;
 constexpr float kSFAttack = 0.05f, kSFTau = 0.6f;
+// #2223v3 声场小范围风常数 — PS r8.zw 与 solver sw1.z/sw3.w 共用
+constexpr float kSFRadius = 0.13f;   // 事件高斯半径 (imageUV)
+constexpr float kSFGain = 2.5f;      // 声场增益倍率
 // 粗网格空间索引 — shader归属循环只遍历所在格实体(O(5~15))
 constexpr int kGridRes = 64;
 ID3D11Texture2D* s_entGridTex = nullptr;            // R32G32_UINT (offset,count)
@@ -638,17 +648,18 @@ bool ensureSolver() {
 }
 
 // 每帧一步弹簧积分 (ps 绘制前调用; ps_sway 读 oscRd 得各实体 θ)
+// #2223v3: baseFreq(弃用)→sfGain, 新增 sfRadius — 草实体声场驱动 (b2 CBSF)
 void runSolver(float dt, float windAmp, float gustAmp, float turbAmp,
-               float dirX, float dirY, float baseFreq, float waveLen,
+               float dirX, float dirY, float sfGain, float waveLen,
                float phase, float grassFreq, float grassDriveGain,
                float treeFreqShort, float treeFreqTall,
-               float treeFreqHeightRef, int entCount) {
+               float treeFreqHeightRef, float sfRadius, int entCount) {
     if (entCount <= 0) return;
     if (!ensureSolver()) return;
     float cb[16] = { dt, windAmp, gustAmp, turbAmp,
-                     dirX, dirY, baseFreq, waveLen,
+                     dirX, dirY, sfGain, waveLen,
                      phase, (float)entCount, grassFreq, grassDriveGain,
-                     treeFreqShort, treeFreqTall, treeFreqHeightRef, 0.0f };
+                     treeFreqShort, treeFreqTall, treeFreqHeightRef, sfRadius };
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(g_dx11.context->Map(s_solverCb, 0, D3D11_MAP_WRITE_DISCARD,
                                       0, &m))) {
@@ -661,6 +672,8 @@ void runSolver(float dt, float windAmp, float gustAmp, float turbAmp,
     UINT initCounts = 0;
     g_dx11.context->CSSetShader(s_solverCS, nullptr, 0);
     g_dx11.context->CSSetConstantBuffers(1, 1, &s_solverCb);
+    // #2223v3: 声场事件 b2 (solver 草实体驱动; 数据已在本函数调用前上传)
+    if (s_sfCb) g_dx11.context->CSSetConstantBuffers(2, 1, &s_sfCb);
     g_dx11.context->CSSetShaderResources(0, 7, srvs);
     g_dx11.context->CSSetUnorderedAccessViews(0, 1, &s_oscUav, &initCounts);
     g_dx11.context->Dispatch((UINT)((entCount + 63) / 64), 1, 1);
@@ -668,6 +681,8 @@ void runSolver(float dt, float windAmp, float gustAmp, float turbAmp,
     g_dx11.context->CSSetShaderResources(0, 7, nullSrv);
     ID3D11UnorderedAccessView* nullUav[1] = {};
     g_dx11.context->CSSetUnorderedAccessViews(0, 1, nullUav, &initCounts);
+    ID3D11Buffer* nullCb = nullptr;          // 解绑 b2 (PS 自行绑定)
+    g_dx11.context->CSSetConstantBuffers(2, 1, &nullCb);
     g_dx11.context->CSSetShader(nullptr, nullptr, 0);
 }
 
@@ -1342,8 +1357,7 @@ void frame(const Params& p) {
     //    相邻/重叠时合并为一次拷贝 (重复拷贝浪费带宽); 全失败 → 全屏。
     {
         float capMaxUV = (std::max)(g_config.swayCapTree,
-                                    g_config.swayCapTree *
-                                        g_config.swayGrassAmpMult);
+                                    g_config.swayCapTree * 3.0f);
         float diag = sqrtf(xf.dw * xf.dw + xf.dh * xf.dh);
         const int R = (int)ceilf(capMaxUV * diag) + 6;
         auto expandClamp = [&](const D3D11_RECT& in) {
@@ -1391,8 +1405,8 @@ void frame(const Params& p) {
 
     // ── 弹簧积分步 (每帧; ps_sway 读 oscRd 得各实体 θ — 树+草共用) ──
     float ampForSolver = (s_ampSmooth < 1e-4f) ? 0.0f : s_ampSmooth;
-    // 草频率: 风速(微风/声浪叠加)<swayGrassFreqWindLo → 固定
-    //   swayGrassFreqMin; ≥ → 随风速线性升到 swayGrassFreqMax
+    // 草浪频率 (风速映射, #2223v2 内部档位 — 草调参已删):
+    //   风速<3m/s → 固定0.5Hz; ≥3 → 线性升到 2.0Hz@10m/s (随风越强浪越快)
     {
         float wsp = (std::max)(p.windSpeed, 0.0f);
         // 频率档位专用强低通 (τ=1.5s 恒定) — 大风力应"逐渐增加摆动频率"
@@ -1403,21 +1417,48 @@ void frame(const Params& p) {
                            (1.0f - expf(-dt / 1.5f));
     }
     float grassFreqHz;
-    if (s_windSpdSmooth < g_config.swayGrassFreqWindLo) {
-        grassFreqHz = g_config.swayGrassFreqMin;
+    if (s_windSpdSmooth < 3.0f) {
+        grassFreqHz = 0.5f;
     } else {
-        float t = (s_windSpdSmooth - g_config.swayGrassFreqWindLo) /
-                  (std::max)(g_config.swayGrassFreqWindHi -
-                             g_config.swayGrassFreqWindLo, 0.1f);
-        grassFreqHz = g_config.swayGrassFreqMin +
-                      (g_config.swayGrassFreqMax - g_config.swayGrassFreqMin) *
-                          (std::min)(t, 1.0f);
+        float t = (s_windSpdSmooth - 3.0f) / 7.0f;
+        grassFreqHz = 0.5f + 1.5f * (std::min)(t, 1.0f);
     }
+    // ── #2223 声场事件 → CBSF (solver b2 + PS b2 共用) ──
+    // 每事件瞬时风: 快攻 kSFAttack + 指数衰 kSFTau, TTL 后静默 (参照水波落点冲击)
+    // #2223v3: 上传前移至 runSolver 之前 — solver 草实体声场驱动也消费 b2
+    CBSF sfCb = {};
+    {
+        for (int i = 0; i < 8; i++) {
+            const SFRing& R = s_sfRing[i];
+            if (R.peak <= 0.0f) continue;
+            float age = (float)(now - (double)R.birth);
+            if (age < 0.0f) age = 0.0f;
+            if (age > (float)kSFTtl) continue;
+            float env = (age < kSFAttack) ? (age / kSFAttack)
+                                          : expf(-(age - kSFAttack) / kSFTau);
+            if (sfCb.count >= 8) break;   // 越界防护 (环形容量=CB容量)
+            int dst = sfCb.count;
+            sfCb.sf[dst][0] = R.u;
+            sfCb.sf[dst][1] = R.v;
+            sfCb.sf[dst][2] = R.peak * env;
+            sfCb.sf[dst][3] = age;
+            sfCb.count++;
+        }
+    }
+    if (s_sfCb) {
+        D3D11_MAPPED_SUBRESOURCE msf;
+        if (SUCCEEDED(g_dx11.context->Map(s_sfCb, 0, D3D11_MAP_WRITE_DISCARD,
+                                          0, &msf))) {
+            memcpy(msf.pData, &sfCb, sizeof(sfCb));
+            g_dx11.context->Unmap(s_sfCb, 0);
+        }
+    }
+    // 草弹簧驱动增益 2.0 (轻质 — 同风下草响应比树明显; 内部常数)
     runSolver(dt, ampForSolver, s_gustSmooth, p.windTurb, s_dirX, s_dirY,
-              (std::max)(g_config.windFrequency, 0.3f), 0.18f, s_phase,
-              grassFreqHz, g_config.swayGrassDriveGain,
+              kSFGain, 0.18f, s_phase,
+              grassFreqHz, 2.0f,
               g_config.swayTreeFreqShort, g_config.swayTreeFreqTall,
-              g_config.swayTreeFreqHeightRef, (int)s_entities.size());
+              g_config.swayTreeFreqHeightRef, kSFRadius, (int)s_entities.size());
     probeMark(2);
 
     // ── 填充 cbuffer (8×float4 行布局, 与 ps_sway.hlsl 一致) ──
@@ -1450,57 +1491,21 @@ void frame(const Params& p) {
         cb.r5[0] = gB[0]; cb.r5[1] = gB[1];
         cb.r5[2] = gB[2]; cb.r5[3] = gB[3];
     }
-    // 位移上限 (树×1.5 / 草=树×swayGrassAmpMult — config可配)
+    // 位移上限 (树 / 草=树×3 — #2223v2 内部常数, 草调参已删)
     cb.r6[0] = g_config.swayCapTree;
-    cb.r6[1] = g_config.swayCapTree * g_config.swayGrassAmpMult;
-    cb.r6[2] = grassFreqHz;               // 草摆动频率 (config 档位)
+    cb.r6[1] = g_config.swayCapTree * 3.0f;
+    cb.r6[2] = grassFreqHz;               // 草浪频率 (风速映射, 内部档位)
     cb.r6[3] = (float)((int)s_detect.lines.size());
     cb.r7[0] = 0.18f;                     // waveLen: 包络波长(UV)
     // 树基频来自 微风图片独立参数 windFrequency (固定, 不随风力)
     cb.r7[1] = (std::max)(g_config.windFrequency, 0.3f);
     cb.r7[2] = (float)s_lineCountF;       // 森林段线条数 (分槽布局)
-    // 草两向波动 (config): 纵弯波长数/波幅除数, 横波波长数/(伸缩率幅在r10)
-    cb.r8[0] = g_config.swayGrassBendVLen;
-    cb.r8[1] = g_config.swayGrassBendVAmp;
-    cb.r8[2] = g_config.swayGrassWaveHLen;
-    cb.r8[3] = 0.0f;                      // 保留 (伸缩率幅→r10.y)
-    // 草驱动增益 / 树草位移系数 / 茎判定余量
-    cb.r9[0] = g_config.swayGrassDriveGain;
-    cb.r9[1] = g_config.swayTreeBendAmp;
-    cb.r9[2] = g_config.swayGrassBendAmp;
-    cb.r9[3] = 0.006f;                    // stemThresh: 茎附近判定余量(UV)
-    // 草两向波动 (config): 风幅门控/伸缩率幅/横波·纵弯时间频率倍率
-    cb.r10[0] = g_config.swayGrassWaveWindGain;
-    cb.r10[1] = g_config.swayGrassStretchAmp;
-    cb.r10[2] = g_config.swayGrassWaveHTimeMul;
-    cb.r10[3] = g_config.swayGrassBendVTimeMul;
-    // #2223: 声场局部风 — y=小范围半径(imageUV), z=事件基础增益倍率
-    cb.r11[0] = 0.0f;
-    cb.r11[1] = 0.13f;
-    cb.r11[2] = 2.5f;
-    cb.r11[3] = 0.0f;
-
-    // ── #2223 声场事件 → CBSF (PS b2) ──
-    // 每事件瞬时风: 快攻 kSFAttack + 指数衰 kSFTau, TTL 后静默 (参照水波落点冲击)
-    CBSF sfCb = {};
-    {
-        for (int i = 0; i < 8; i++) {
-            const SFRing& R = s_sfRing[i];
-            if (R.peak <= 0.0f) continue;
-            float age = (float)(now - (double)R.birth);
-            if (age < 0.0f) age = 0.0f;
-            if (age > (float)kSFTtl) continue;
-            float env = (age < kSFAttack) ? (age / kSFAttack)
-                                          : expf(-(age - kSFAttack) / kSFTau);
-            if (sfCb.count >= 8) break;   // 越界防护 (环形容量=CB容量)
-            int dst = sfCb.count;
-            sfCb.sf[dst][0] = R.u;
-            sfCb.sf[dst][1] = R.v;
-            sfCb.sf[dst][2] = R.peak * env;
-            sfCb.sf[dst][3] = age;
-            sfCb.count++;
-        }
-    }
+    cb.r7[3] = 0.0f;
+    // 树位移系数 / 茎判定余量 / 声场局部风常数 (#2223v2 合并行)
+    cb.r8[0] = g_config.swayTreeBendAmp;
+    cb.r8[1] = 0.006f;                    // stemThresh: 茎附近判定余量(UV)
+    cb.r8[2] = kSFRadius;                   // sfRadius: 声场小范围半径(imageUV)
+    cb.r8[3] = kSFGain;                     // sfGain: 声场增益倍率
 
     // 诊断探针(--debug, 节流1s)
     {
@@ -1548,7 +1553,7 @@ void frame(const Params& p) {
                 if (cntT > 0 || cntG > 0) {
                     double wa = (double)ampSafe;
                     double thTree = 0.45 * 0.06 * wa * 0.8;
-                    double thGrass = thTree * (double)g_config.swayGrassDriveGain;
+                    double thGrass = thTree * 2.0;   // 草弹簧驱动增益(内部常数)
                     dbgPrint("[摆动θ] windAmp=%.2f tree mean=%.5f max=%.5f "
                              "(n=%d, 理论ss≈%.5f) grass mean=%.5f max=%.5f "
                              "(n=%d, 理论ss≈%.5f)\n",
@@ -1587,16 +1592,8 @@ void frame(const Params& p) {
             g_dx11.context->Unmap(s_cb, 0);
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-        // #2223: 声场 cbuffer b2 (与 b0 同批每帧刷新)
-        if (s_sfCb) {
-            D3D11_MAPPED_SUBRESOURCE msf;
-            if (SUCCEEDED(g_dx11.context->Map(s_sfCb, 0, D3D11_MAP_WRITE_DISCARD,
-                                              0, &msf))) {
-                memcpy(msf.pData, &sfCb, sizeof(sfCb));
-                g_dx11.context->Unmap(s_sfCb, 0);
-            }
-            g_dx11.context->PSSetConstantBuffers(2, 1, &s_sfCb);
-        }
+        // #2223v3: 声场 cbuffer b2 (数据已在 runSolver 前 uploadSfCb 上传)
+        if (s_sfCb) g_dx11.context->PSSetConstantBuffers(2, 1, &s_sfCb);
 
         // v12: t0 scene, t1 forestMask, t2 grassMask, t3 entA, t4 lines,
         //      t5 height, t6 entB, t7 grid, t8 idx, t9 oscRd,

@@ -897,24 +897,10 @@ static json configToJson() {
   //   grass_bend_amp 12.0); v2及更旧json值作废, config.h 新默认生效
   j["sway"]["version"] = 3;
   j["sway"]["cap_tree"] = g_config.swayCapTree;
-  j["sway"]["grass_amp_mult"] = g_config.swayGrassAmpMult;
-  j["sway"]["grass_freq_min"] = g_config.swayGrassFreqMin;
-  j["sway"]["grass_freq_max"] = g_config.swayGrassFreqMax;
-  j["sway"]["grass_freq_wind_lo"] = g_config.swayGrassFreqWindLo;
-  j["sway"]["grass_freq_wind_hi"] = g_config.swayGrassFreqWindHi;
   j["sway"]["tree_freq_short"] = g_config.swayTreeFreqShort;
   j["sway"]["tree_freq_tall"] = g_config.swayTreeFreqTall;
   j["sway"]["tree_freq_height_ref"] = g_config.swayTreeFreqHeightRef;
-  j["sway"]["grass_bend_v_len"] = g_config.swayGrassBendVLen;
-  j["sway"]["grass_bend_v_amp"] = g_config.swayGrassBendVAmp;
-  j["sway"]["grass_wave_h_len"] = g_config.swayGrassWaveHLen;
-  j["sway"]["grass_stretch_amp"] = g_config.swayGrassStretchAmp;
-  j["sway"]["grass_wave_wind_gain"] = g_config.swayGrassWaveWindGain;
-  j["sway"]["grass_wave_h_time_mul"] = g_config.swayGrassWaveHTimeMul;
-  j["sway"]["grass_bend_v_time_mul"] = g_config.swayGrassBendVTimeMul;
-  j["sway"]["grass_drive_gain"] = g_config.swayGrassDriveGain;
   j["sway"]["tree_bend_amp"] = g_config.swayTreeBendAmp;
-  j["sway"]["grass_bend_amp"] = g_config.swayGrassBendAmp;
   j["sway"]["recog_min_depth"] = g_config.recogMinDepth;
   j["sway"]["recog_blade_max_w"] = g_config.recogBladeMaxW;
   j["sway"]["recog_blade_min_depth"] = g_config.recogBladeMinDepth;
@@ -1294,24 +1280,10 @@ static void jsonToConfig(const json &j) {
   //        → 识别键永远只在 >=2 加载
   if (get("sway", "version", 0) >= 3) {
     g_config.swayCapTree = get("sway", "cap_tree", g_config.swayCapTree);
-    g_config.swayGrassAmpMult = get("sway", "grass_amp_mult", g_config.swayGrassAmpMult);
-    g_config.swayGrassFreqMin = get("sway", "grass_freq_min", g_config.swayGrassFreqMin);
-    g_config.swayGrassFreqMax = get("sway", "grass_freq_max", g_config.swayGrassFreqMax);
-    g_config.swayGrassFreqWindLo = get("sway", "grass_freq_wind_lo", g_config.swayGrassFreqWindLo);
-    g_config.swayGrassFreqWindHi = get("sway", "grass_freq_wind_hi", g_config.swayGrassFreqWindHi);
     g_config.swayTreeFreqShort = get("sway", "tree_freq_short", g_config.swayTreeFreqShort);
     g_config.swayTreeFreqTall = get("sway", "tree_freq_tall", g_config.swayTreeFreqTall);
     g_config.swayTreeFreqHeightRef = get("sway", "tree_freq_height_ref", g_config.swayTreeFreqHeightRef);
-    g_config.swayGrassBendVLen = get("sway", "grass_bend_v_len", g_config.swayGrassBendVLen);
-    g_config.swayGrassBendVAmp = get("sway", "grass_bend_v_amp", g_config.swayGrassBendVAmp);
-    g_config.swayGrassWaveHLen = get("sway", "grass_wave_h_len", g_config.swayGrassWaveHLen);
-    g_config.swayGrassStretchAmp = get("sway", "grass_stretch_amp", g_config.swayGrassStretchAmp);
-    g_config.swayGrassWaveWindGain = get("sway", "grass_wave_wind_gain", g_config.swayGrassWaveWindGain);
-    g_config.swayGrassWaveHTimeMul = get("sway", "grass_wave_h_time_mul", g_config.swayGrassWaveHTimeMul);
-    g_config.swayGrassBendVTimeMul = get("sway", "grass_bend_v_time_mul", g_config.swayGrassBendVTimeMul);
-    g_config.swayGrassDriveGain = get("sway", "grass_drive_gain", g_config.swayGrassDriveGain);
     g_config.swayTreeBendAmp = get("sway", "tree_bend_amp", g_config.swayTreeBendAmp);
-    g_config.swayGrassBendAmp = get("sway", "grass_bend_amp", g_config.swayGrassBendAmp);
   }
   if (get("sway", "version", 0) >= 2) {
     g_config.recogMinDepth = get("sway", "recog_min_depth", g_config.recogMinDepth);
@@ -6227,33 +6199,18 @@ static void forestSwaySection() {
     s_configDirty = true;
 }
 
-// 草地专属: 草摆动物理 (dx11_sway 弹簧; 参数全局)
-// #2223: 草高/硬度 = per-线框参数 (curve.grass, 随.fcc.json持久化, dirty经
-// cpDirty回传由属性窗口保存); 其余滑条仍为全局 fcc.json 参数。
+// 草地专属 (#2223v2): 效果全由 per-线框 草高/硬度 驱动 (curve.grass,
+// 随.fcc.json持久化, dirty经cpDirty回传由属性窗口保存); 全局草调参已删。
 static void grassSwaySection(BezierCurve *curve, bool *cpDirty) {
   ImGui::TextColored(getAccentColor(), _("草地摆动"));
-  // ── per-线框参数 (#2223): 草高/硬度 ──
   if (curve && cpDirty) {
     if (uiSliderFloat(_("草高"), &curve->grass.height, 0.0f, 1.0f, "%.2f"))
       *cpDirty = true;
     if (uiSliderFloat(_("硬度"), &curve->grass.hardness, 0.0f, 1.0f, "%.2f"))
       *cpDirty = true;
   }
-  if (uiSliderFloat(_("草幅度倍数"), &g_config.swayGrassAmpMult, 0.0f, 6.0f,
-                    "%.2f"))
-    s_configDirty = true;
-  if (uiSliderFloat(_("草摆动位移系数"), &g_config.swayGrassBendAmp, 0.0f,
-                    30.0f, "%.1f"))
-    s_configDirty = true;
-  if (uiSliderFloat(_("草频率下限 (Hz)"), &g_config.swayGrassFreqMin, 0.1f,
-                    4.0f, "%.2f"))
-    s_configDirty = true;
-  if (uiSliderFloat(_("草频率上限 (Hz)"), &g_config.swayGrassFreqMax, 0.1f,
-                    4.0f, "%.2f"))
-    s_configDirty = true;
-  if (uiSliderFloat(_("草驱动增益"), &g_config.swayGrassDriveGain, 0.0f, 6.0f,
-                    "%.2f"))
-    s_configDirty = true;
+  ImGui::TextDisabled("%s", _("草高≈1为芦苇类长草(每凸起一根, 整体绕底部摆动);\n"
+                              "0.05~0.25为低矮草地(随风波浪, 草高对应草浪波长)"));
 }
 
 // 挂饰专属: 摆动物理倍率 (dx11_ornament 多段链; 参数全局)

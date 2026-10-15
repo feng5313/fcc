@@ -1546,6 +1546,8 @@
     "草频率上限 (Hz)": "Frecuencia césped máx (Hz)",
     "草驱动增益": "Ganancia de impulso (césped)",
     "草高": "Altura del césped",
+    "草高≈1为芦苇类长草(每凸起一根, 整体绕底部摆动);\n0.05~0.25为低矮草地(随风波浪, 草高对应草浪波长)":
+        "Altura≈1 = juncos altos (uno por protuberancia, toda la planta mece alrededor de su base);\n0,05~0,25 = césped bajo (olas con el viento, altura = longitud de onda)",
     "摆动幅度倍率": "Escala de amplitud de balance",
     "柔性倍率": "Escala de flexibilidad",
     "阻尼倍率": "Escala de amortiguación",
