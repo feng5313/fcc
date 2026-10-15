@@ -58,6 +58,7 @@
 #include "image_save.h"  // cliPrint（stage 编排诊断输出）
 #include "imgui.h"
 #include "platform_win32.h"  // dpi()
+#include "self_installer.h"  // isInstallerMode: 安装程序版(尾部 payload)判定
 #include "settings_ui.h"
 #include "ui_theme.h"        // getAccentColor()
 #include "viewer.h"
@@ -789,8 +790,21 @@ bool runCheck(bool manual) {
 #ifndef UPDATER_CORE_ONLY
 
 // ============================================================================
-// Env 注册（debug-server 可观测；只读）
+// 更新功能开关 + Env 注册（debug-server 可观测；只读）
 // ============================================================================
+
+// 仅安装版检查更新（风主令#10362）：安装程序版（exe 尾部 payload）或已安装
+// 布局（exe 目录有 uninstall.exe / uninstall_manifest.txt，判定同
+// self_installer makeInstaller）。非安装版（开发树等）不联网、不提醒。
+bool updateEnabled() {
+    if (selfinst::isInstallerMode()) return true;
+    std::error_code ec;
+    const auto exeDir = exeDirW();
+    if (exeDir.empty()) return false;
+    return std::filesystem::exists(exeDir / L"uninstall.exe", ec) ||
+           std::filesystem::exists(exeDir / L"uninstall_manifest.txt", ec);
+}
+
 void registerUpdaterEnv() {
     Env::instance().registerString(
         "update.latest", [] { return snap().latest; }, nullptr,
@@ -798,6 +812,9 @@ void registerUpdaterEnv() {
     Env::instance().registerString(
         "update.state", [] { return std::string(stName(snap().state)); }, nullptr,
         "更新状态机 IDLE/CHECKING/AVAILABLE/UP_TO_DATE/DOWNLOADING/VERIFYING/READY/INSTALLING/FAILED");
+    Env::instance().registerBool(
+        "update.enabled", [] { return updateEnabled(); }, nullptr,
+        "仅安装版(安装程序版/已安装布局)检查更新");
     Env::instance().registerBool(
         "update.remindEnabled", [] { return g_config.updateRemindEnabled; },
         nullptr, "有新版本时提醒(remind)");
@@ -989,6 +1006,11 @@ void init() {
     registerUpdaterEnv();
     g_lastCheckFt.store(g_config.updateLastCheckFt);
     g_inited = true;
+    if (!updateEnabled()) {
+        // 非安装版：不启动 worker（不联网首检/24h 检查、不提醒、不自动安装）
+        LOGI("[updater] 非安装版 — 不检查更新(worker 未启动)\n");
+        return;
+    }
     std::thread(workerLoop).detach();
 #endif
 }
@@ -1025,6 +1047,7 @@ void tick() {
 
 void checkNow() {
 #ifndef UPDATER_CORE_ONLY
+    if (!updateEnabled()) return;  // 非安装版不检查更新（风主令#10362）
     if (busyState()) return;
     if (!g_inited.load()) {
         // init 之前的手动检查（理论上 UI 未开不会发生，兜底一次性执行）
@@ -1117,11 +1140,12 @@ int runOrchestrator(const std::string& planPathUtf8) {
 }
 
 // ============================================================================
-// UI（关于页「更新」区块 — 明文通用语义；挂载于「付费支持」区块之后）
+// UI（关于页「更新」区块 — 明文通用语义；仅安装版渲染，非安装版不检查更新）
 // ============================================================================
 #ifndef UPDATER_CORE_ONLY
 
 void renderAboutUpdateSection() {
+    if (!updateEnabled()) return;  // 非安装版整块不显示（风主令#10362）
     Snapshot s = snap();
     ImGui::Dummy(ImVec2(0, 6));
     ImGui::Separator();

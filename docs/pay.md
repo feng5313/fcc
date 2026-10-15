@@ -204,6 +204,10 @@ days ≥ 365 且 owe>0 且 now ≥ chFail+90d → 显示角标（见 4.2.3）
 
 #### 4.2.1 关于页「付费支持」区块（主动入口，常驻）
 
+编译开关（#2221/风主令#10362）：本区块与「反馈与贡献」「为本项目加星」两类同由
+CMake `option(FCC_GITHUB ...)`（宏 `GITHUB`，默认 OFF）门控——非 GitHub 版不编译
+（密文模块本体不动，门控落在明文侧挂载点 `settings_ui.cpp`）。
+
 位置：`settings_ui.cpp` 关于页「构建信息」之后、「安装目录」之前。内容：
 
 ```
@@ -274,6 +278,7 @@ CMake:
 
 ### 4.5 updater 自动更新（R7）
 
+- 仅安装版检查更新（#2221/风主令#10362）：判定 = 安装程序版（exe 尾部 payload）或已安装布局（exe 目录有 `uninstall.exe` / `uninstall_manifest.txt`）。非安装版（开发树等运行）不启动 worker——不联网、不首检、无提醒 Toast、无自动安装，关于页「更新」区块亦不渲染。
 - 检查：`GET https://api.github.com/repos/feng5313/fcc/releases/latest`（UA `fcc/<ver>`）→ `tag_name` 与 `FCC_VERSION_STR` semver 比较；启动 + 每 24h；失败静默。
 - 选项（fcc.json `update` 节）：`remind_enabled`(默认 true)、`auto_enabled`(默认 false)、`last_check`。
 - 提醒：关于页顶部横幅「新版本 vX.Y.Z 可用」+「查看更新」打开 releases 页 + Toast（仅提醒模式）。

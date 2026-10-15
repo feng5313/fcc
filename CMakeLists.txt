@@ -632,6 +632,12 @@ endif()
 # ---- fcc 源文件(DX11唯一后端, #10086 GL链清除) ----
 set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
 set(FCC_COMPILE_DEFS FCC_USE_DX11)
+# GitHub 版功能开关(#2221/风主令#10362): 付费支持/反馈与贡献/加星区块及明文侧
+# 付费挂载点仅在 ON(宏 GITHUB)时编译; 默认 OFF = 相关代码不编译进 fcc。
+option(FCC_GITHUB "GitHub edition: pay system and its UI mounts" OFF)
+if(FCC_GITHUB)
+    list(APPEND FCC_COMPILE_DEFS GITHUB)
+endif()
 # #2163: gpu_scene DX11化 — 纯D3D11实现(专用设备worker线程)
 set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
 message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
