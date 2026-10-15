@@ -14,11 +14,13 @@
 #include "adaptive_quality.h"   // #10186 aq::Mode 特效分级
 #include "shader_manager.h"
 #include "log.h"
+#include "platform_time.h"      // platformGetTime (#2218 SO 帧时刻)
 
 #include <d3dcompiler.h>
 #include <cstring>
 #include <string>
 #include <vector>
+#include <fstream>
 
 namespace dx11oceangrid {
 namespace {
@@ -95,7 +97,8 @@ static float targetMeshMul() {
     float m = 1.0f;
     if (aq::mode() == (int)aq::Mode::Low) m = 2.0f;
     else if (aq::mode() == (int)aq::Mode::Mid) m = 1.0f;
-    else if (aq::mode() == (int)aq::Mode::High) m = 0.5f;
+    else if (aq::mode() == (int)aq::Mode::High ||
+             aq::mode() == (int)aq::Mode::Auto) m = 0.5f;
     if (g_dx11.width > 0 && g_dx11.width < 1280) m *= 2.0f;
     return m;
 }
@@ -400,6 +403,138 @@ MeshInfo meshInfo() {   // #2218 调试导出: 读静态网格结构 (主线程)
     return mi;
 }
 
+// ── #2218 SO 顶点坐标导出 (风主令: grid数据=顶点坐标, GPU真实VS输出) ──
+// gs_ocean_grid_so.hlsl 直通 GS (NO_RASTERIZED_STREAM): POINTLIST 重放
+// VB, 每顶点 VS→GS→SO, 零像素零画面劫持; 每帧 CopyResource→staging→落盘。
+static ID3D11GeometryShader* s_soGs = nullptr;
+static ID3D11Buffer* s_soBuf = nullptr;    // SO target (DEFAULT)
+static ID3D11Buffer* s_soStage = nullptr;  // staging 回读
+static int s_soVertCap = 0;                // 建 buffer 时顶点数 (mesh 重建则换)
+static int s_soFrames = 0, s_soTotal = 0, s_soDone = 0;
+static std::string s_soDir;
+static std::string s_soErr;
+static double s_soT0 = 0.0;
+
+static bool ensureSo() {
+    if (!s_meshReady || !g_dx11.device || !g_dx11.context) return false;
+    if (s_soGs && s_soBuf && s_soVertCap == s_vertCount) return true;
+    // mesh 重建 (画质/分辨率切换) → 换 buffer
+    if (s_soVertCap != s_vertCount) {
+        SAFE_RELEASE(s_soBuf); SAFE_RELEASE(s_soStage);
+        s_soVertCap = 0;
+    }
+    if (!s_soGs) {
+        std::string gsSrc;
+        if (!shaderMgr::getSourceCopy("hlsl/ocean/gs_ocean_grid_so.hlsl",
+                                      "ocean", gsSrc)) {
+            s_soErr = "gs source not found";
+            return false;
+        }
+        ID3DBlob* gsBlob = nullptr;
+        if (!dx11CompileShader(gsSrc.c_str(), "main", "gs_5_0", &gsBlob) ||
+            !gsBlob) {
+            s_soErr = "gs compile failed";
+            return false;
+        }
+        // SO 声明: TEXCOORD2 xyz (wp), stride=12B, 不光栅化
+        D3D11_SO_DECLARATION_ENTRY decl[1] = {
+            {0, "TEXCOORD", 2, 0, 3, 0},
+        };
+        UINT strides[1] = {12};
+        HRESULT hr = g_dx11.device->CreateGeometryShaderWithStreamOutput(
+            gsBlob->GetBufferPointer(), gsBlob->GetBufferSize(),
+            decl, 1, strides, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
+            &s_soGs);
+        gsBlob->Release();
+        if (FAILED(hr) || !s_soGs) {
+            s_soErr = "CreateGeometryShaderWithStreamOut failed";
+            return false;
+        }
+    }
+    if (!s_soBuf) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.ByteWidth = (UINT)(s_vertCount * 12);
+        bd.BindFlags = D3D11_BIND_STREAM_OUTPUT;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_soBuf))) {
+            s_soErr = "SO buffer create failed";
+            return false;
+        }
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.BindFlags = 0;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_soStage))) {
+            s_soErr = "staging create failed";
+            return false;
+        }
+        s_soVertCap = s_vertCount;
+    }
+    return true;
+}
+
+void startGridSo(int frames, const char* dir) {
+    s_soFrames = frames > 0 ? frames : 0;
+    s_soTotal = s_soFrames;
+    s_soDone = 0;
+    s_soDir = dir ? dir : "";
+    s_soErr.clear();
+    s_soT0 = platformGetTime();
+    if (!s_soDir.empty()) CreateDirectoryA(s_soDir.c_str(), nullptr);
+}
+
+bool gridSoStatus(int* done, int* total, const char** err) {
+    if (done) *done = s_soDone;
+    if (total) *total = s_soTotal;
+    if (err) *err = s_soErr.c_str();
+    return s_soFrames <= 0;   // true=完成
+}
+
+static void captureSo() {   // draw() 实体+线框 pass 之后调用 (主线程)
+    if (s_soFrames <= 0) return;
+    if (!ensureSo()) {
+        if (s_soErr.empty()) s_soErr = "ensureSo failed (mesh/device not ready)";
+        s_soFrames = 0;
+        return;
+    }
+    // POINTLIST 重放 VB (顶点序=VB 序, 帧间身份对齐)
+    g_dx11.context->GSSetShader(s_soGs, nullptr, 0);
+    ID3D11Buffer* soB = s_soBuf;
+    UINT soOff = 0;
+    g_dx11.context->SOSetTargets(1, &soB, &soOff);
+    g_dx11.context->IASetPrimitiveTopology(
+        D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    g_dx11.context->Draw(s_vertCount, 0);
+    ID3D11Buffer* nullB = nullptr;
+    UINT nullO = 0;
+    g_dx11.context->SOSetTargets(1, &nullB, &nullO);
+    g_dx11.context->GSSetShader(nullptr, nullptr, 0);
+    g_dx11.context->IASetPrimitiveTopology(
+        D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);   // 恢复 (下帧 draw 全量重设)
+    // 回读落盘: vNNNN.f32 = 每顶点 xyz float32 (纯顶点坐标, 无其他)
+    g_dx11.context->CopyResource(s_soStage, s_soBuf);
+    D3D11_MAPPED_SUBRESOURCE mr = {};
+    if (SUCCEEDED(g_dx11.context->Map(s_soStage, 0, D3D11_MAP_READ, 0, &mr))) {
+        if (!s_soDir.empty()) {
+            char path[MAX_PATH];
+            snprintf(path, sizeof(path), "%s\\v%04d.f32",
+                     s_soDir.c_str(), s_soDone);
+            std::ofstream f(path, std::ios::binary);
+            f.write((const char*)mr.pData,
+                    (std::streamsize)(s_vertCount * 12));
+            char meta[128];
+            snprintf(meta, sizeof(meta), "%.6f\n",
+                     platformGetTime() - s_soT0);
+            f.write(meta, (std::streamsize)strlen(meta));
+        }
+        g_dx11.context->Unmap(s_soStage, 0);
+    }
+    s_soDone++;
+    s_soFrames--;
+    if (s_soFrames == 0)
+        dbgPrint("[oceangrid] SO capture done: %d frames -> %s\n",
+                 s_soDone, s_soDir.c_str());
+}
+
 void draw(const DrawCtx& ctx) {
     // #10186 分级: 倍率变化时每帧检测重建 (adoptGrid 仅换装/自愈时进入,
     // ready 后不再被调 → LOD 切换在此兜底)
@@ -563,6 +698,10 @@ void draw(const DrawCtx& ctx) {
             }
         }
 
+        // #2218 SO 顶点坐标捕获 (风主令: grid数据=顶点坐标): wire pass 后
+        // POINTLIST 重放 (VS 纹理/CB 绑定仍在本 pass 作用域内)
+        captureSo();
+
         // VS 槽恢复空 (防下帧主管线残留本 pass 资源)
         ID3D11ShaderResourceView* nullSrv = nullptr;
         ID3D11SamplerState* nullSamp = nullptr;
@@ -606,6 +745,8 @@ void shutdown() {
     SAFE_RELEASE(s_rsWire); SAFE_RELEASE(s_dssWire);
     SAFE_RELEASE(s_pointWrap);
     SAFE_RELEASE(s_cb);
+    SAFE_RELEASE(s_soGs); SAFE_RELEASE(s_soBuf); SAFE_RELEASE(s_soStage);
+    s_soVertCap = 0; s_soFrames = 0;
     s_meshReady = false;
     s_vertCount = 0;
     s_depthW = s_depthH = 0;
