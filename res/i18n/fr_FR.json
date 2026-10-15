@@ -167,6 +167,7 @@
     "取消下载": "Annuler le téléchargement",
     "已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载": "Téléchargement du composant vidéo annulé — téléchargeable plus tard dans Paramètres → Extensions",
     "无显卡环境无需预编译着色器，已自动跳过": "Aucun GPU détecté — la précompilation des shaders est inutile et a été ignorée automatiquement",
+    "着色器预编译停滞，已跳过（首次运行时自动编译）": "Précompilation des shaders bloquée — ignorée (compilation automatique au premier lancement)",
     "ON": "Oui",
     "OFF": "Non",
     "OK": "OK",

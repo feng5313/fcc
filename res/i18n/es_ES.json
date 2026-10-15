@@ -167,6 +167,7 @@
     "取消下载": "Cancelar descarga",
     "已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载": "Descarga del componente de video cancelada — puede descargarla luego en Configuración → Extensiones",
     "无显卡环境无需预编译着色器，已自动跳过": "Sin GPU detectada: no es necesario precompilar sombreadores, se omitió automáticamente",
+    "着色器预编译停滞，已跳过（首次运行时自动编译）": "La precompilación de shaders se detuvo — omitida (se compilará automáticamente en el primer uso)",
     "ON": "Sí",
     "OFF": "No",
     "OK": "OK",

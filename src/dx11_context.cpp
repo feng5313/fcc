@@ -95,6 +95,46 @@ static void loadDLLs() {
 // 须降级为 CreateSwapChainForHwnd 兼容路径。结果进程内缓存（适配器拓扑不变）。
 // 通过独立 DXGI 工厂枚举适配器描述判断，不依赖 D3D 设备，可在窗口创建前调用。
 // ============================================================================
+// (#2220v3) 单适配器是否微软软件适配器(Hyper-V 视频/Basic Render Driver,
+// ven=0x1414 微软; 名称兜底关键词防 ven 异常的瞬态)。
+static bool isMicrosoftSoftwareAdapter(const DXGI_ADAPTER_DESC1& desc) {
+    if (desc.VendorId == 0x1414) return true;
+    if (wcsstr(desc.Description, L"Hyper-V") != nullptr) return true;
+    if (wcsstr(desc.Description, L"Basic Render Driver") != nullptr) return true;
+    return false;
+}
+
+// (#2220v3) 首个真实第三方硬件适配器 — 全枚举(不只适配器0): VM 显示子
+// 系统会话瞬态下适配器0可能枚举异常/返回软件项, 真实拓扑须全量确认。
+// 工厂创建失败/枚举0适配器/全微软软件 → nullptr(=无显卡)。
+IDXGIAdapter1* dx11FindRealHardwareAdapter() {
+    IDXGIAdapter1* found = nullptr;
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return nullptr;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) ||
+        !factory)
+        return nullptr;
+    for (UINT i = 0; !found; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) &&
+            !isMicrosoftSoftwareAdapter(desc)) {
+            found = adapter;   // 转移引用, 调用方 Release
+        } else {
+            adapter->Release();
+        }
+    }
+    factory->Release();
+    return found;
+}
+
 bool dx11IsBasicRenderDriver() {
     static int s_cached = -1;  // -1=未检测 0=否 1=是
     if (s_cached >= 0) return s_cached != 0;
@@ -113,13 +153,8 @@ bool dx11IsBasicRenderDriver() {
             if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
                 DXGI_ADAPTER_DESC1 desc = {};
                 if (SUCCEEDED(adapter->GetDesc1(&desc))) {
-                    // 0x1414 = Microsoft Corporation
-                    // Hyper-V 视频 / Basic Render Driver 均为微软软件适配器
-                    if (desc.VendorId == 0x1414 ||
-                        wcsstr(desc.Description, L"Hyper-V") != nullptr ||
-                        wcsstr(desc.Description, L"Basic Render Driver") != nullptr) {
+                    if (isMicrosoftSoftwareAdapter(desc))
                         isVM = true;
-                    }
                     char name[128] = {};
                     WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name,
                                         sizeof(name), nullptr, nullptr);
@@ -129,6 +164,17 @@ bool dx11IsBasicRenderDriver() {
                 adapter->Release();
             }
             factory->Release();
+        }
+    }
+    // (#2220v3) 加固: 适配器0未命中(枚举异常/瞬态)时全枚举兜底 — 进程内
+    // 不存在任何真实硬件适配器(全微软软件/0适配器/工厂失败)同样判 VM。
+    if (!isVM) {
+        IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
+        if (!real) {
+            isVM = true;
+            dbgPrint("[DX11] 无真实硬件适配器(全软件/枚举异常) → VM/软件渲染\n");
+        } else {
+            real->Release();
         }
     }
     s_cached = isVM ? 1 : 0;
@@ -1361,7 +1407,9 @@ void dx11Present(int syncInterval) {
         if (w > 0 && h > 0) {
             if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
                 delete[] s_uplwBuf;
-                s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4];
+                // (#2220) 零初始化: 回读弃帧时(查询超时)呈现上一帧内容,
+                // 首帧即弃帧不呈现未初始化内存
+                s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
                 s_bufW = w; s_bufH = h;
             }
             if (s_uplwBuf) {
@@ -1549,56 +1597,52 @@ int dx11RefreshRateHz() {
     return hz;
 }
 
-// 共用: 从staging纹理读取像素到buffer
-// (#2220) 有界等待 — 旧 Map(D3D11_MAP_READ,0) 无界等待驱动完成; 无显卡VM的
-// WARP(Hyper-V BasicRender)偶发楔死 → Map 永不返回, 主线程永久冻结
-// (win10 VM 实锤: 安装器主线程卡死 Map 6分钟+ 全程 Not Responding)。
-// 改 DO_NOT_WAIT 轮询 250ms 预算: 超时放弃本帧回读(画面保持上一帧),
-// 主循环照常泵消息不冻结。极老驱动不支持 DO_NOT_WAIT(E_INVALIDARG)才
-// 永久回退旧语义。
-// 极老 SDK 的 d3d11.h 未放出该枚举 (条件编译) → 兜底定义 (D3D11 规范值)
-#ifndef D3D11_MAP_DO_NOT_WAIT
-#define D3D11_MAP_DO_NOT_WAIT ((D3D11_MAP)0x100000)
-#endif
-// 位或结果为 int, Map 形参是强类型 D3D11_MAP → 统一经 cast (#2218 代修)
-static D3D11_MAP d3d11MapReadDnw() {
-    return (D3D11_MAP)(D3D11_MAP_READ | D3D11_MAP_DO_NOT_WAIT);
-}
+// 共用: 从staging纹理读取像素到buffer — GPU完成度经查询事件有界轮询
+// (#2220 v2) 无显卡VM(WARP/Hyper-V)卡死复盘(两代dump取证):
+//   ① 旧 Map(D3D11_MAP_READ,0) 在 WARP 内核楔死时无限等待 → 主线程永久冻结;
+//     首版 DO_NOT_WAIT 方案失败 — WARP 运行时对 READ|DO_NOT_WAIT 恒返回
+//     E_INVALIDARG(该旗标语义仅对 WRITE 类映射有效), 首版"永久回退旧Map"
+//     兜底等于永久恢复无界等待, 复现同样卡死(s_mapNoDnw=1 实锤)。
+//   ② v2 改用 D3D11_QUERY_EVENT: End 后 GetData 轮询(S_FALSE=GPU未完成,
+//     非阻塞, 全驱动通用无旗标歧义), S_OK 后 Map(READ,0) 即时完成。
+//     250ms 预算超时 = WARP 楔死 → 弃本帧回读(画面保持上一帧), 主循环
+//     照常泵消息, 对 WARP 任何状态主线程都不冻结。
 static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    static bool s_mapNoDnw = false;   // DO_NOT_WAIT 不被支持 → 旧语义 Map
-    HRESULT hr = E_FAIL;
-    if (!s_mapNoDnw) {
-        hr = g_dx11.context->Map(staging, 0, d3d11MapReadDnw(), 0, &mapped);
-        if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING)
-            s_mapNoDnw = true;   // E_INVALIDARG 等 = 标志不支持
+    static ID3D11Query* s_fence = nullptr;   // 查询事件(尺寸无关, 进程级缓存)
+    if (!s_fence) {
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        g_dx11.device->CreateQuery(&qd, &s_fence);
     }
-    if (s_mapNoDnw) {
-        hr = g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
-    } else if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-        // 有界轮询(~250ms): 正常 WARP 回读毫秒级; 超时 = 驱动楔死, 弃帧
+    bool gpuDone = false;
+    if (s_fence) {
+        // End 栅栏含调用方已入队的 CopyResource — GetData 轮询其完成
+        g_dx11.context->End(s_fence);
         const ULONGLONG t0 = GetTickCount64();
         for (;;) {
-            hr = g_dx11.context->Map(staging, 0, d3d11MapReadDnw(), 0,
-                                     &mapped);
-            if (hr != DXGI_ERROR_WAS_STILL_DRAWING) break;
-            if (GetTickCount64() - t0 >= 250) break;   // 放弃本帧
+            HRESULT gh = g_dx11.context->GetData(s_fence, nullptr, 0, 0);
+            if (gh == S_OK) { gpuDone = true; break; }
+            if (gh != S_FALSE) break;   // 设备移除等异常 → 弃帧
+            if (GetTickCount64() - t0 >= 250) break;   // WARP楔死超时 → 弃帧
             Sleep(1);
         }
     }
-    if (FAILED(hr)) {
-        // 超时/设备移除等: 放弃本帧回读 — 上帧画面保持, 主循环继续
+    if (!gpuDone) {
+        // 弃帧: 画面保持上一帧, 主循环继续(消息泵不失响应)
         static unsigned s_readSkip = 0;
         ++s_readSkip;
         if (s_readSkip == 1 || (s_readSkip % 600) == 0)
-            dbgPrint("[DX11] readback Map失败 hr=0x%08lX (已跳过%u帧 — "
-                     "WARP楔死/设备移除?)\n", (unsigned long)hr, s_readSkip);
+            dbgPrint("[DX11] readback GPU未完成超时 (已跳过%u帧 — "
+                     "WARP楔死/设备移除?)\n", s_readSkip);
         return;
     }
-    int rowBytes = w * 4;
-    for (int y = 0; y < h; y++)
-        memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
-    g_dx11.context->Unmap(staging, 0);
+    if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        int rowBytes = w * 4;
+        for (int y = 0; y < h; y++)
+            memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+        g_dx11.context->Unmap(staging, 0);
+    }
 }
 
 // 共用: 创建staging纹理
@@ -1632,11 +1676,20 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
         if (!src) return;
     }
 
-    ID3D11Texture2D* staging = createStaging(w, h);
-    if (staging) {
-        g_dx11.context->CopyResource(staging, src);
-        readbackFromStaging(staging, buffer, w, h);
-        staging->Release();
+    // (#2220) staging 缓存(按尺寸重建) — 旧版每帧 CreateTexture2D 新建 8MB 级
+    // staging再Release, 在 WARP/Hyper-V 上引发内核分配churn(实测 working set
+    // 1分钟 305→804MB + 内核态烧1核), 是无显卡VM渲染楔死的触发器。
+    // (dx11CaptureBackground 同款缓存模式)
+    static ID3D11Texture2D* s_staging = nullptr;
+    static int s_stgW = 0, s_stgH = 0;
+    if (s_stgW != w || s_stgH != h) {
+        SAFE_RELEASE(s_staging);
+        s_staging = createStaging(w, h);
+        s_stgW = w; s_stgH = h;
+    }
+    if (s_staging) {
+        g_dx11.context->CopyResource(s_staging, src);
+        readbackFromStaging(s_staging, buffer, w, h);
     }
     if (backBuf) backBuf->Release();
     // 恢复离屏 RT 绑定
@@ -1932,6 +1985,82 @@ static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
     }
 }
 
+// (#2220v3.1) 设备渲染探针 — "设备能建" ≠ "渲染能完成": VM 显示子系统
+// 瞬态下 DXGI 可枚举出假硬件适配器(GPU-PV 残留等), 其 CreateDevice 返回
+// S_OK 但 GPU 命令永不完成(gen 暖机主线程等待楔死, PID 5364 dump 实锤;
+// 同机同 exe 两次安装一次跳过一次误放行 = 枚举瞬态可复现)。探针 = tiny RT
+// Clear + CopyResource(staging) + Query 事件 3s 有界轮询 + Map 读验证:
+// 任一步超时/失败 = 设备不可用。资源创建失败时保守放行(不阻断真机)。
+bool dx11ProbeDeviceRenderable(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+    if (!dev || !ctx) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = td.Height = 32;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* rt = nullptr;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &rt)) || !rt)
+        return true;   // 环境异常时保守放行(真机不受影响)
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* stg = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11Query* ev = nullptr;
+    D3D11_QUERY_DESC qd = {};
+    qd.Query = D3D11_QUERY_EVENT;
+    bool renderDone = true;
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &stg)) || !stg ||
+        FAILED(dev->CreateRenderTargetView(rt, nullptr, &rtv)) ||
+        !rtv ||
+        FAILED(dev->CreateQuery(&qd, &ev)) || !ev) {
+        renderDone = true;   // 资源建不全 = 保守放行
+    } else {
+        // 0/1 分量 → 8bit 量化无舍入歧义: B=0x00 G=0xFF R=0x00 A=0xFF
+        const float clr[4] = {0.f, 1.f, 0.f, 1.f};
+        ctx->ClearRenderTargetView(rtv, clr);
+        ctx->CopyResource(stg, rt);
+        ctx->End(ev);
+        // GPU 完成 3s 有界轮询(S_FALSE=在途; 楔死设备永不 S_OK)
+        const ULONGLONG t0 = GetTickCount64();
+        bool gpuDone = false;
+        for (;;) {
+            HRESULT gh = ctx->GetData(ev, nullptr, 0, 0);
+            if (gh == S_OK) { gpuDone = true; break; }
+            if (gh != S_FALSE) break;   // 设备移除等 → 失败
+            if (GetTickCount64() - t0 >= 3000) break;
+            Sleep(2);
+        }
+        if (gpuDone) {
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (SUCCEEDED(ctx->Map(stg, 0, D3D11_MAP_READ, 0, &mp))) {
+                const UINT32 px = *(const UINT32*)mp.pData;   // BGRA 小端
+                ctx->Unmap(stg, 0);
+                // 期望 A=FF R=00 G=FF B=00 → 0xFF00FF00
+                if (px != 0xFF00FF00) {
+                    renderDone = false;
+                    dbgPrint("[DX11] gen 探针像素校验失败 px=0x%08X\n", px);
+                }
+            } else {
+                renderDone = false;
+                dbgPrint("[DX11] gen 探针 Map 失败(GPU完成但读不回)\n");
+            }
+        } else {
+            renderDone = false;
+            dbgPrint("[DX11] gen 探针超时: 设备可建但渲染不完成"
+                     "(VM 假适配器/楔死) → 跳过暖机\n");
+        }
+    }
+    if (ev) ev->Release();
+    if (rtv) rtv->Release();
+    if (stg) stg->Release();
+    rt->Release();
+    return renderDone;
+}
+
 // gen 暖机链无窗口设备 — 复用运行期同款卡裁定(pickDisplayAdapter+GPU
 // preference)与 GPU 串行锁, 仅 device+context(无交换链/DComp)。
 bool dx11GenCreateDevice() {
@@ -1945,7 +2074,15 @@ bool dx11GenCreateDevice() {
     if (selAd) selAd->Release();
     dbgPrint("[DX11] gen 设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms) FL=0x%X\n",
              (unsigned long)hr, dm, lw, obtainedFL);
-    return SUCCEEDED(hr) && g_dx11.device && g_dx11.context;
+    if (FAILED(hr) || !g_dx11.device || !g_dx11.context) return false;
+    // (#2220v3.1) 渲染探针失败 → 设备不可用, 销毁并报失败(gen 走 SKIPPED
+    // 纯编译路径, 安装期对楔死设备零暴露)
+    if (!dx11ProbeDeviceRenderable(g_dx11.device, g_dx11.context)) {
+        SAFE_RELEASE(g_dx11.context);
+        SAFE_RELEASE(g_dx11.device);
+        return false;
+    }
+    return true;
 }
 
 // 磁盘缓存查找(searchDirs顺序探测) — 独立函数供两阶段复用(#2217):

@@ -393,17 +393,27 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
     // 进程会与用户首跑抢NV驱动GPU初始化锁(互踢卡顿)。
     if (watch) {
         // (#2219) gen 进度监视: 轮询增量读日志尾部 → 解析最后 GENPROG 行
+        // (#2220v3) 停滞保险丝: gen 各阶段均有周期性输出(setup_plugins/
+        // pump 段每 ~1s 一行 GENPROG, 编译段每条即时; 单条冷编译上限数十秒),
+        // 日志 120s 无新增字节 = 子进程楔死(VM 软件渲染时序下 WARP 暖机曾
+        // 实测无输出卡死) → 终止子进程降级继续安装(缓存缺失=首跑现编#1708,
+        // 不致命)。900s 总超时保留兜底。
         const DWORD kGenTimeoutMs = 900000;   // 与上方 900s 直等同上限
+        const DWORD kGenStallMs = 120000;     // 日志停滞判死阈值
         DWORD waitedMs = 0;
         ULONGLONG lastReadTick = 0;
+        ULONGLONG lastGrowTick = GetTickCount64();   // 日志最近一次增长
         LONGLONG readOff = 0;
         bool truncated = false;   // 尾部窗口截断过(首行可能残缺需跳过)
         char buf[8193];
+        bool stalled = false;
         while (waitedMs < kGenTimeoutMs) {
             DWORD w = WaitForSingleObject(pi.hProcess, 250);
             if (w == WAIT_OBJECT_0) break;
             waitedMs += 250;
             ULONGLONG nowTick = GetTickCount64();
+            // (#2220v3) 停滞判死统一检查点(日志未建/读失败/无新增均计入)
+            if (nowTick - lastGrowTick > kGenStallMs) { stalled = true; break; }
             if (nowTick - lastReadTick < 400) continue;
             lastReadTick = nowTick;
             // 增量读: 子进程持写句柄, 父进程以共享读+写打开(ifstream 同理)
@@ -418,6 +428,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                 CloseHandle(hR);
                 continue;
             }
+            lastGrowTick = nowTick;
             LONGLONG avail = fsz.QuadPart - readOff;
             if (avail > (LONGLONG)(sizeof(buf) - 1)) {
                 // 只保留尾部窗口(错误 infoLog 可能很长)
@@ -454,7 +465,16 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             setProg(*watch, p2, nullptr, (float)frac,
                     det.empty() ? nullptr : det.c_str());
         }
-        if (waitedMs >= kGenTimeoutMs) {
+        if (stalled) {
+            TerminateProcess(pi.hProcess, 2);
+            WaitForSingleObject(pi.hProcess, 5000);
+            dbgPrint("[selfinst] gen cache child stalled (no log output "
+                     "120s), terminated\n");
+            // step=nullptr 保持当前步骤(缓存生成), 仅更新提示文案
+            if (watch)
+                setProg(*watch, 0.74f, nullptr, -1, nullptr,
+                        _("着色器预编译停滞，已跳过（首次运行时自动编译）"));
+        } else if (waitedMs >= kGenTimeoutMs) {
             TerminateProcess(pi.hProcess, 2);
             WaitForSingleObject(pi.hProcess, 5000);
             dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
@@ -584,12 +604,17 @@ static int s_noGpuNoDx11 = -1;
 static bool noGpuNoDx11() {
     if (s_noGpuNoDx11 >= 0) return s_noGpuNoDx11 == 1;
     bool noGpu = false;
-    // ① VM/BasicRenderDriver — DXGI 适配器枚举判定, 无需设备(与运行期同源)
-    if (dx11IsBasicRenderDriver()) {
+    // ① (#2220v3) 全枚举裁定无真实硬件适配器(VM/BasicRender/Hyper-V视频/
+    //    枚举异常瞬态) — 与运行期 dx11IsBasicRenderDriver 同源加固, 覆盖
+    //    适配器0枚举瞬态误放行(实测 VM 会话切换下曾发生 → gen 跑进 WARP
+    //    暖机链楔死)。
+    IDXGIAdapter1* hw = dx11FindRealHardwareAdapter();
+    if (!hw) {
         noGpu = true;
     } else {
-        // ② FL11 硬件设备探测(一次性, D3D11CreateDevice 毫秒级) — 覆盖
-        //    "不支持dx11"(仅DX10老GPU/driver缺失/d3d11.dll不存在)
+        // ② FL11 硬件设备探测(一次性, 毫秒级) — 在①枚举到的**该真实适配器**
+        // 上建(DRIVER_TYPE_UNKNOWN+显式适配器, 不经 D3D 默认路由), 覆盖
+        // "不支持dx11"(仅DX10老GPU/driver缺失/d3d11.dll不存在)。
         HMODULE d3d = LoadLibraryW(L"d3d11.dll");
         if (!d3d) {
             noGpu = true;
@@ -606,17 +631,27 @@ static bool noGpuNoDx11() {
                 const D3D_FEATURE_LEVEL fl11 = D3D_FEATURE_LEVEL_11_0;
                 D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_9_1;
                 ID3D11Device* dev = nullptr;
-                if (FAILED(pCreate(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                ID3D11DeviceContext* devCtx = nullptr;
+                if (FAILED(pCreate(hw, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                    0, &fl11, 1, D3D11_SDK_VERSION, &dev, &got,
-                                   nullptr)) || !dev)
+                                   &devCtx)) || !dev) {
                     noGpu = true;
+                } else {
+                    // (#2220v3.1) FL11 建成 ≠ 渲染能完成: VM 瞬态假适配器
+                    // 建设备 S_OK 但命令永不完成(实测同机同包两次安装一次
+                    // 误放行) → 渲染探针 3s 有界验证, 失败同样判无显卡。
+                    if (!dx11ProbeDeviceRenderable(dev, devCtx))
+                        noGpu = true;
+                }
                 if (dev) dev->Release();
+                if (devCtx) devCtx->Release();
             }
             FreeLibrary(d3d);
         }
+        hw->Release();
     }
     if (noGpu)
-        dbgPrint("[selfinst] 无显卡/不支持DX11检出(BasicRender或FL11设备不可建)\n");
+        dbgPrint("[selfinst] 无显卡/不支持DX11检出(全枚举无真实硬件适配器或FL11设备不可建)\n");
     s_noGpuNoDx11 = noGpu ? 1 : 0;
     return noGpu;
 }

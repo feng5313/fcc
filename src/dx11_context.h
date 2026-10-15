@@ -61,7 +61,23 @@ extern bool g_fastRenderMode;
 /// 检测 VM/软件渲染环境（Hyper-V视频/Basic Render Driver, ven=0x1414）。
 /// 该环境下 DComp 内容不上屏，须降级 HWND 交换链兼容路径。
 /// 结果进程内缓存；不依赖 D3D 设备，可在窗口创建前调用。
+/// (#2220v3) 加固: 除适配器0关键词外, 全枚举确认进程内不存在任何真实
+/// 第三方硬件适配器(枚举失败/仅微软软件适配器同样视为 VM) — 覆盖 VM
+/// 显示子系统会话瞬态(适配器0枚举异常)导致的误放行。
 bool dx11IsBasicRenderDriver();
+
+/// (#2220v3) 枚举返回首个真实第三方硬件适配器(ven≠0x1414 微软/Hyper-V/
+/// Basic Render 等软件适配器全部排除)。DXGI 工厂创建失败/枚举 0 适配器/
+/// 全为微软软件适配器 → 返回 nullptr。返回的 IDXGIAdapter1* 引用归调用方
+/// (用毕 Release)。安装器(noGpuNoDx11)与运行期(dx11IsBasicRenderDriver)
+/// 同源判定, 两处永不漂移。
+IDXGIAdapter1* dx11FindRealHardwareAdapter();
+
+/// (#2220v3.1) 设备渲染探针: "设备能建"≠"渲染能完成"(VM 假适配器
+/// CreateDevice S_OK 但 GPU 命令永不完成)。tiny RT Clear+staging 拷回+
+/// Query 事件 3s 有界轮询+像素校验; 任一环超时/失败 → false(设备不可用)。
+/// 资源创建失败时保守放行 true(不阻断真机)。安装器判定与 gen 暖机共用。
+bool dx11ProbeDeviceRenderable(ID3D11Device* dev, ID3D11DeviceContext* ctx);
 
 /// 用户是否在 Windows 图形设置(显示→显卡)为本 exe 显式指定了 GPU。
 /// 注册表 HKCU\Software\Microsoft\DirectX\UserGpuPreferences：
