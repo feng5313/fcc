@@ -3363,7 +3363,20 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  ShowWindow(g_hwnd, SW_SHOWNORMAL);
+  // (#2220) fast 模式(VM/软件渲染)延迟显示窗口: ULW 层窗口的显示与鼠标
+  // 命中都按已呈现位图的逐像素 alpha — ShowWindow 后首帧 UPLW 呈现完成
+  // 前, 整窗全透明: 期间用户点击(双击图片打开=解码+回读+UPLW, 窗口期可
+  // 达数秒)全部穿透到下层窗口(资源管理器/桌面) = "第一次点击无反应",
+  // 且穿透点击会激活下层窗口盖到 fcc 之上(鼠标"卡死"感)。无参启动
+  // (embedded 内嵌图首帧即就绪)与音乐/视频(持续呈现)无此暴露窗口。
+  // 正常 DComp 路径 SLWA(255) 整窗命中, 不受内容呈现时机影响, 照常显示。
+  // 首帧内容由 presentFastUplw 首次成功提交时 ShowWindow 兜底。
+  bool deferShow = false;
+#ifdef FCC_USE_DX11
+  deferShow = dx11IsBasicRenderDriver() && !desktopWallpaperIsActive();
+#endif
+  if (!deferShow)
+    ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
   // WS_EX_TOPMOST 降级为 NOTOPMOST）

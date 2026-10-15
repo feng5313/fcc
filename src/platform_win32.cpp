@@ -1228,8 +1228,18 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
     POINT ptSrc = { 0, 0 };
     SIZE sizeWnd = { w, h };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    if (!UpdateLayeredWindow(g_hwnd, nullptr, nullptr, &sizeWnd,
-                             g_uplwDC, &ptSrc, 0, &blend, ULW_ALPHA)) {
+    if (UpdateLayeredWindow(g_hwnd, nullptr, nullptr, &sizeWnd,
+                            g_uplwDC, &ptSrc, 0, &blend, ULW_ALPHA)) {
+        // (#2220) 首帧内容就绪 → 显示窗口(fast 模式延迟显示, 见 main_dx11
+        // createLayeredWindow 后 deferShow): 窗口出现时已带完整内容,
+        // ULW 像素 alpha 命中即刻有效; 语义与原主流程 SW_SHOWNORMAL 一致
+        // (激活+任务栏)。仅首帧一次。
+        static bool s_shownOnce = false;
+        if (!s_shownOnce) {
+            s_shownOnce = true;
+            ShowWindow(g_hwnd, SW_SHOWNORMAL);
+        }
+    } else {
         dbgPrint("UpdateLayeredWindow 失败: 错误 %lu\n", GetLastError());
     }
 }
