@@ -787,6 +787,23 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   case WM_SYSKEYUP:
     inputOnKeyMessage((int)wParam, false, false);
     break;
+  case WM_LBUTTONDOWN:
+  case WM_RBUTTONDOWN:
+  case WM_MBUTTONDOWN:
+    // (#2220) 按下期间捕获鼠标 — 拖拽/点击越过窗口边界时(快速渲染模式
+    // ULW 逐像素 alpha 穿透区/阴影带/窗口边缘), WM_xBUTTONUP 会被路由给
+    // 下层窗口, 本窗口收不到释放消息 → ImGui MouseDown 残留按下态:
+    // 后续点击没有按下沿("第一次点击无反应, 第二次点击才执行第一次的
+    // 操作"), 且 WantCaptureMouse 持续抑制图片交互(鼠标"卡死"感, 键盘
+    // 走焦点不受影响)。SetCapture 标准语义: 捕获期间全部鼠标消息直达
+    // 本窗口, 释放消息必然到达。
+    SetCapture(hWnd);
+    break;
+  case WM_LBUTTONUP:
+  case WM_RBUTTONUP:
+  case WM_MBUTTONUP:
+    ReleaseCapture();
+    break;
   case WM_SETFOCUS:
     g_fccKeyboardFocusLost = false;
     inputOnFocusChanged(true);

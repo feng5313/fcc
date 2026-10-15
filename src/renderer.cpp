@@ -1205,6 +1205,21 @@ void renderFrame() {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+#ifdef _WIN32
+    // (#2220) 鼠标键态物理校正 — 消息驱动的 ImGui 键态在释放消息丢失时
+    // (窗口失焦/最小化/切换瞬间的边角, 与上方 WndProc 捕获互补) 残留
+    // MouseDown=true: 后续点击没有按下沿("第一次点击无反应"), 持续抑制
+    // 图片交互("卡死"感)。物理键态与窗口消息路由无关, 每帧用它校正残留
+    // (物理已释放而消息态仍按下 → 补发释放事件)。
+    {
+        bool physL = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        bool physR = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        bool physM = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+        if (io.MouseDown[0] && !physL) io.AddMouseButtonEvent(0, false);
+        if (io.MouseDown[1] && !physR) io.AddMouseButtonEvent(1, false);
+        if (io.MouseDown[2] && !physM) io.AddMouseButtonEvent(2, false);
+    }
+#endif
     ImGui::NewFrame();
     g_rfStage = "rf.theme";
 
