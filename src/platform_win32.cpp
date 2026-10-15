@@ -441,6 +441,34 @@ static HRGN s_interactiveRgn = nullptr;  // 真实交互区域(不含阴影带, 
 static HRGN s_lastSetRgn = nullptr;  // 上次SetWindowRgn的区域，用于EqualRgn对比
 HRGN getInteractiveRgn() { return s_interactiveRgn; }
 
+#ifdef FCC_USE_DX11
+// (#2220) 交互区域矩形快照 — 快速渲染模式 UPLW 呈现前按区域提升 alpha≥1。
+// ULW 层窗口的 OS 级命中测试(WindowFromPoint/点击/滚轮投递)按[已呈现位图]的
+// 逐像素 alpha: alpha=0 → 穿透到下层窗口。区域(每帧更新, 权威)与内容 alpha
+// 脱节 = 交互死角: 信息栏隐藏后顶部 8px 触发条 alpha=0 → 贴顶悬停永远无法
+// 唤醒; UI 刚出现的 33ms 呈现窗内点击穿透 — "第一次点击无反应, 第二次点击
+// 才执行第一次的操作"根因(点击被路由到下层 Explorer 等窗口)。
+// 主线程调用(与 updateWindowHitRegion/dx11Present 同线程, 无需加锁)。
+int fccInteractiveRectsSnapshot(RECT* out, int maxRects) {
+    if (!out || maxRects <= 0 || !s_interactiveRgn) return 0;
+    DWORD need = GetRegionData(s_interactiveRgn, 0, nullptr);
+    if (need < sizeof(RGNDATAHEADER)) return 0;
+    static RGNDATA* s_buf = nullptr;
+    static DWORD s_bufCap = 0;
+    if (need > s_bufCap) {
+        RGNDATA* nb = (RGNDATA*)realloc(s_buf, need);
+        if (!nb) return 0;
+        s_buf = nb;
+        s_bufCap = need;
+    }
+    if (GetRegionData(s_interactiveRgn, s_bufCap, s_buf) == 0) return 0;
+    int n = (int)s_buf->rdh.nCount;
+    if (n > maxRects) n = maxRects;
+    memcpy(out, s_buf->Buffer, (size_t)n * sizeof(RECT));
+    return n;
+}
+#endif
+
 // SetWindowRgn 的 DWM 同步会等 GPU. 着色器编译/phys 占着驱动时, 在主线程
 // 调用会把消息泵卡住(拖图、点其他程序都停). 区域本身始终是当前图片矩形
 // (含阴影/面板), 图片外穿透; 不扩成全屏.

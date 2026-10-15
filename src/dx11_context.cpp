@@ -1450,6 +1450,36 @@ void dx11Present(int syncInterval) {
             }
             if (s_uplwBuf) {
                 dx11Readback(s_uplwBuf, w, h);
+                // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
+                // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
+                // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
+                // 脱节 = 交互死角: 信息栏隐藏后顶部触发条 alpha=0 → 贴顶悬停
+                // 无法唤醒; UI 刚出现的呈现窗内点击穿透 — "第一次点击无反应,
+                // 第二次点击才执行第一次的操作"根因(点击路由到下层窗口)。
+                // 区域内真透明像素(纯黑)提升为 alpha=1(0.4% 不可见, 预乘一致,
+                // 不改变画面); 加色发光像素(rgb>0,a=0)不动; 区域外不动。
+                {
+                    extern int fccInteractiveRectsSnapshot(RECT* out,
+                                                           int maxRects);
+                    RECT rects[48];
+                    int nR = fccInteractiveRectsSnapshot(rects, 48);
+                    for (int ri = 0; ri < nR; ri++) {
+                        int x1 = (int)rects[ri].left, y1 = (int)rects[ri].top;
+                        int x2 = (int)rects[ri].right, y2 = (int)rects[ri].bottom;
+                        if (x1 < 0) x1 = 0;
+                        if (y1 < 0) y1 = 0;
+                        if (x2 > w) x2 = w;
+                        if (y2 > h) y2 = h;
+                        for (int yy = y1; yy < y2; yy++) {
+                            uint8_t* row = s_uplwBuf + (size_t)yy * w * 4;
+                            for (int xx = x1; xx < x2; xx++) {
+                                uint8_t* p = row + xx * 4;
+                                if (!(p[0] | p[1] | p[2] | p[3]))
+                                    p[3] = 1;
+                            }
+                        }
+                    }
+                }
                 // (#10404) UPLW 脏检测 + 变化限频 — UPLW 是同步 win32k 调用,
                 // VM(WARP/DWM软件合成)上 5-9ms/帧 + 忙时尖峰 30ms+; 旧版每帧
                 // 无条件 memcpy 8MB + UPLW(静止画面也全链重跑), 菜单弹出/

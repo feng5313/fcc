@@ -46,6 +46,7 @@
 #include "str_convert.h"  // utf8ToWide/wideToUtf8: 重启命令行中文路径零编码损耗
 #include "plugins/plugin_host.h"
 #include "viewer.h"
+#include "main_dispatch.h"  // (#2220) mainThreadSync: /input_hittest 主线程查询
 
 // model域渲染核心(实现在 model_rpc.cpp; /model_render与
 // rpc model.render 同一数据通路, 本端点直出PNG字节)
@@ -55,6 +56,10 @@ bool modelRenderRgba(const nlohmann::json& args, std::vector<uint8_t>& outRgba,
 bool modelEncodePng(const uint8_t* rgbaPremul, int w, int h, bool withAlpha,
                     std::vector<uint8_t>& out);
 } // namespace fccrpc
+
+// (#2220) /input_hittest 查询依赖 — extern "C" 不允许块作用域, 提到文件级
+extern HWND g_hwnd;                              // platform_win32.cpp
+extern "C" bool fccIsPointInteractive(int screenX, int screenY);  // main_dx11.cpp
 
 namespace {
 
@@ -587,6 +592,39 @@ void handleClientImpl(SOCKET client) {
         h["status"] = "ok";
         h["version"] = std::string(FCC_VERSION_STR);
         h["app"] = Env::instance().dumpJson("app.");
+        sendJson(client, 200, h);
+        return;
+    }
+    // ── (#2220) 输入命中测试查询 — 纯查询零副作用(不动鼠标/不发事件) ──
+    // GET /input_hittest?x=&y= → 屏幕坐标处的 OS 级窗口命中与交互区域判定。
+    // 用途: 验证 ULW 层窗口逐像素 alpha 命中(快速渲染模式)与交互区域一致性;
+    // onOurWindow=false 的点 = 点击会被路由到下层窗口(穿透)。
+    // 查询整体路由主线程(mainThreadSync): s_interactiveRgn 每帧 Delete/重建,
+    // 异线程直接 PtInRegion 会撞悬垂句柄。
+    if (isGet && path == "/input_hittest") {
+        long x = strtol(queryParam("x").c_str(), nullptr, 10);
+        long y = strtol(queryParam("y").c_str(), nullptr, 10);
+        struct HitR { bool onOur, inter; LONG cx, cy; uintptr_t at; };
+        auto r = fcc::mainThreadSync<HitR>(
+            [x, y]() {
+                POINT pt = { (LONG)x, (LONG)y };
+                HWND at = WindowFromPoint(pt);
+                HWND self = g_hwnd;
+                POINT cl = pt;
+                if (self) ScreenToClient(self, &cl);
+                return HitR{ at == self && self != nullptr,
+                             fccIsPointInteractive((int)x, (int)y),
+                             cl.x, cl.y, (uintptr_t)at };
+            },
+            HitR{ false, false, 0, 0, 0 }, 5000);
+        nlohmann::json h;
+        h["x"] = x;
+        h["y"] = y;
+        h["client"] = { {"x", r.cx}, {"y", r.cy} };
+        h["onOurWindow"] = r.onOur;
+        h["interactive"] = r.inter;
+        h["hwndAtPoint"] = r.at;
+        h["hwndSelf"] = (uintptr_t)g_hwnd;
         sendJson(client, 200, h);
         return;
     }
