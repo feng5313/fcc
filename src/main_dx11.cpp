@@ -4923,7 +4923,13 @@ int main(int argc, char **argv) {
                            // RPC/扩展发射器/面板slot组在跑 — 数据在场即激活(#10227)
                            particles::g_particleUI->hasMainEmitters() ||
                            particles::g_particleUI->hasFsEmitters())) ||
-                        plugins().hasDrawCallbacks();
+                         plugins().hasDrawCallbacks() ||
+                         // (#2220) ImGui 弹窗(右键菜单/下拉框/模态框)或独立
+                         // 面板打开期间不休眠 — 弹窗是活动 UI, 其 hover/点击
+                         // 依赖渲染帧消费 ImGui 事件队列(消息泵只入队); 休眠
+                         // = NewFrame 停 = 事件停滞: 菜单点击无反应/迟一拍
+                         // 执行/卡死感(键盘走 keybind 不受影响)。
+                         anyPanelOrPopupOpen();
         if (!g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
             !softBodyActive && !videoPlaying && !uiActive &&

@@ -398,6 +398,16 @@ static bool anyPanelWindowOpen() {
   return false;
 }
 
+// (#2220) ImGui 独立面板/弹窗打开判定(主循环休眠条件用) — 弹窗打开期间
+// 必须保持渲染: ImGui 的鼠标事件队列由消息泵入队、NewFrame 消费, 休眠则
+// 事件停滞(菜单点击无反应/迟一拍执行/hover 死)。打开当帧由右键菜单触发
+// 标志(输入线程置位, 无渲染帧滞后)权威覆盖; 稳态由窗口表承担(滞后一帧,
+// 与 trackCursor settingsActive 同款双保险)。
+bool anyPanelOrPopupOpen() {
+  if (g_contextMenuTriggered) return true;
+  return anyPanelWindowOpen();
+}
+
 // ============================================================================
 // #2220 Esc统一关闭链 — 替代旧"ESC名单"三处重复if-else链
 // 语义(风主钦定): Esc明确先关闭ImGui界面; 没有弹出ImGui时才退出程序。

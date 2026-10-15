@@ -66,3 +66,10 @@ void requestCloseImGuiPopups();
 /// 每帧ImGui::NewFrame()后立即调用: 消费弹窗关闭请求(必须处于ImGui帧内,
 /// 所有BeginPopup之前 → 当帧即关)。
 void consumeCloseImGuiPopupsRequest();
+
+/// (#2220) ImGui 独立面板/弹窗(右键菜单/下拉框/模态框)是否打开 — 主循环
+/// 休眠判定用: 弹窗是活动 UI, 其 hover/点击依赖渲染帧消费 ImGui 事件队列
+/// (消息泵只入队不消费); 休眠 = renderFrame 停 = NewFrame 停 = 事件停滞
+/// → 菜单点击无反应/迟一拍执行("第二次点击才执行第一次的操作")/hover 死
+/// ("鼠标卡死"感; 键盘走 keybind 系统不受影响)。仅主线程。
+bool anyPanelOrPopupOpen();
