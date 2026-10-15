@@ -54,13 +54,6 @@ struct RecogParams {
     float envRes = 2048.0f;    // 上包络分箱分辨率 (2048: 亚箱峰插值误差≤0.5px@5120)
 };
 
-/// 草地线框参数 (#2223): 草高(占线框高比例, 大草→绕根摆动/小草→风浪+波长∝草高)
-/// 与 grassPolys 一一对应 (per-线框; 实体从属源曲线继承此参数)
-struct GrassPolyParams {
-    float height = 0.2f;     // 草高 0~1 (默认0.2)
-    float hardness = 0.8f;   // 硬度 0~1 (默认0.8, 大草弯曲小/小草波幅小)
-};
-
 /// 植株实体 (兼容 dx11_sway 上传 / ps_sway.hlsl A·B 表语义)
 ///   GPU 编码: A.x=cx, A.y=rootY, A.z=radius, A.w=vTop
 ///             B.x=trunkX, B.y=crownV, B.z=面积, B.w=16*槽位+type
@@ -80,9 +73,6 @@ struct Entity {
     float trunkX = 0, trunkTop = 0;   // 顶轴 x (树=干轴/草=丛顶·叶梢 x)
     float baseV = 0;             // 凸起基线 v (三角/椭圆的弦)
     float grassW = 0;            // 草丛全宽 (UV; 草波动波长/波幅基准)
-    // 草地属性参数 (#2223, per-源曲线继承; 树林实体不消费保持默认)
-    float grassH = 0.2f;         // 草高 (0~1, 默认0.2)
-    float hardness = 0.8f;       // 硬度 (0~1, 默认0.8)
 };
 
 /// 线条 (ps_sway lineBuf 兼容: halfW 符号编码槽位 >0=forest)
@@ -127,12 +117,10 @@ struct Result {
 
 /// 纯贝塞尔识别: 每条线框的采样多边形 (UV, Catmull-Rom 闭合采样) →
 /// 上包络 → 凸起 (波峰=实体, 一一对应) → 分类+几何补齐 → 物理数据。
-/// forestPolys/grassPolys 可为空 (槽关闭)。grassParams 与 grassPolys 一一对应
-/// (#2223 草高/硬度; 空=全部默认)。失败返回 false。
+/// forestPolys/grassPolys 可为空 (槽关闭)。失败返回 false。
 bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
                const std::vector<std::vector<Vec2>>& grassPolys,
-               Result& out, const RecogParams& rp = RecogParams{},
-               const std::vector<GrassPolyParams>& grassParams = {});
+               Result& out, const RecogParams& rp = RecogParams{});
 
 /// 物理数据 JSON 导出 (实体+曲线+统计)
 bool exportJson(const Result& r, const char* imagePath, const char* outPath);

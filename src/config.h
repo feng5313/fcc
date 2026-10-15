@@ -234,17 +234,32 @@ struct FccConfig {
     float windWavelength = 0.4f;  // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
     float windFrequency = 0.8f;   // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
-    // 树林/草地随风摆动 — 识别=形态学几何, 摆动=树弹簧+草行波场
+    // 树林/草地随风摆动 — 识别=形态学几何, 摆动=树草共用弹簧
     // 位移∝windAmp 全程线性(稳态不触cap), cap 仅作阵风/惯性瞬态安全钳。
-    // #2223v2: 草地全局调参已删 — 草效果全部由 per-线框 草高/硬度 驱动
-    //   (dx11_sway 内部常数: 草cap=树cap×3, 频率0.5~2Hz@风速3~10m/s, 驱动2.0)
     float swayCapTree = 0.006f;         // 树摆动位移上限(UV): 瞬态钳≈30px@4K; 满风稳态≈12px
+    float swayGrassAmpMult = 2.0f;      // 草摆动幅度上限 = 树上限 × 此倍数
+    float swayGrassFreqMin = 0.5f;      // 草摆动频率下限(Hz); 风速<阈值时固定
+    float swayGrassFreqMax = 2.0f;      // 草摆动频率上限(Hz)
+    float swayGrassFreqWindLo = 3.0f;   // 风速<此值 → 草频率固定FreqMin
+    float swayGrassFreqWindHi = 10.0f;  // 风速≥此值 → 草频率取FreqMax (线性段)
     // 树摆动频率按树高线性插值 (范围0.5~1Hz — 高树慢矮树快)
     float swayTreeFreqShort = 1.0f;  // 矮树摆动频率 (Hz) — 树高≈0 → 此值
     float swayTreeFreqTall = 0.5f;   // 高树摆动频率 (Hz) — 树高≥HeightRef → 此值
     float swayTreeFreqHeightRef =
         0.25f;                       // 树高(UV=rootY-vTop)线性段上界: 0→FreqShort, 此值→FreqTall
+    float swayGrassBendVLen = 2.0f;  // 草纵向弯曲: 高度内波长数 (波长=高/此值; 需求: 波长=高/2)
+    float swayGrassBendVAmp = 5.0f;  // 草纵向弯曲: 波幅 = 宽 / 此值 (需求: 波幅=宽/5)
+    float swayGrassWaveHLen = 3.0f;  // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
+    float swayGrassStretchAmp =
+        0.12f;  // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割)
+    float swayGrassWaveWindGain =
+        1.6f;  // 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
+    float swayGrassWaveHTimeMul =
+        1.0f;  // 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
+    float swayGrassBendVTimeMul = 1.0f;  // 草纵弯时间频率倍率 (×grassFreq)
+    float swayGrassDriveGain = 2.0f;     // 草弹簧驱动增益 (轻质: 同风响应倍数)
     float swayTreeBendAmp = 0.80f;       // 树弹簧角→UV位移系数 (满风顶摆≈12px@4K)
+    float swayGrassBendAmp = 12.0f;      // 草弹簧角→UV位移系数 (满风草梢≈28px@4K)
     // 识别 (sway_recog 贝塞尔直算 — UV 单位, 线框凸起=实体一一对应)
     float recogMinDepth = 0.006f;      // 最小凸起深度 (UV) — 去锚点抖动
     float recogBladeMaxW = 0.01f;      // 窄条判定: 宽 (UV) ≤ 此值 → 草叶

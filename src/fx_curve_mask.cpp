@@ -100,13 +100,6 @@ size_t curveSignature(const std::vector<BezierCurve>& curves, Slot slot) {
         const auto& a = curves[ci].anchors;
         h ^= a.size() + 0x9e3779b9;
         h = h * 1315423911u + (size_t)curves[ci].objectKind * 0x85ebca6bu;
-        // 草地参数(草高/硬度)入签 (#2223) — 纯参数变化须触发重识别/摆动
-        if (curves[ci].objectKind == ObjectKind::Grass) {
-            uint32_t gh, gk;
-            memcpy(&gh, &curves[ci].grass.height, 4);
-            memcpy(&gk, &curves[ci].grass.hardness, 4);
-            h = h * 1315423911u + gh * 0x9E3779B1u + gk;
-        }
         // 反相标志影响角色分类(正片↔挖除), 必须入签
         if (curves[ci].inverted)
             h = h * 1315423911u + 0x1BADB002u;

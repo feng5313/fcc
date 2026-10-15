@@ -7,18 +7,6 @@
 //     (固有节奏 ωn 不随风力变化)。
 //   - 草: 幅度上限 3×CAP_T, 幅度+频率跟随风力; 频率范围 0.5~2 Hz
 //     (grassFreq = 0.5 + 1.5×windAmp, CPU 传入)。
-//   - #2223v3 草地 (per-线框 草高/硬度 → 全内部推导, 无调参):
-//       长草(草高≈1, 芦苇): 摆动完全复用树的弹簧θ刚体旋转 (#10384 参考
-//         树林线框实现) — 受迫阻尼弹簧(惯性/共振/风停余振), 每顶部凸起
-//         一根 (#10381), 整根绕底锚摆动; 幅度×lerp(1.3,0.35,硬度)
-//         (硬度大→弯曲小);
-//       矮草(0.05~0.25): 行波场 φ(s,t)=2π·s/λ−ω·t (相位全局连续),
-//         λ=区域宽×lerp(0.08,1.1,草高) → 短波密浪沿风向横扫草高带=草浪,
-//         波幅×lerp(1.35,0.30,硬度) (硬度大→波幅小);
-//       权重 smoothstep(0.35,0.60,草高) 长草/草浪连续混合;
-//       声场 (CBSF b2 ≤8事件, CPU包络) 两路: solver 草实体中心高斯驱动力
-//         (长草弹簧受迫="声音位置触发小范围风力") + 行波门增益 (矮草翻涌);
-//         树不消费声场。
 //   - 草附加两向波动 (频率=摆动频率):
 //       纵向弯曲: 沿高度正弦 (波长=高度/2, 波幅=宽度/5) — 左右弯;
 //       横向波动: 沿横向正弦 (波长=宽度/3) — 水波式像素伸缩。
@@ -30,8 +18,7 @@
 //   树: 2=椭圆冠 (0 保留兼容不再输出) | 草: 4=三角丛 5=半椭圆丛 6=窄条叶
 // 坐标约定: mask = 图片 UV [0,1]² (v 向下, 根=底)
 // ============================================================================
-// cbuffer 布局: 9个float4行 (144字节, 与 C++ CBSway 严格一致)
-// #2223v2: 草地效果全部由 per-线框 草高/硬度 行波场内部推导, 草调参行已删
+// cbuffer 布局: 11个float4行 (176字节, 与 C++ CBSway 严格一致)
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
     float4 r1;   // xy=cosSin(旋转), z=useMask, w=time(相位秒)
@@ -39,9 +26,11 @@ cbuffer CB : register(b0) {
     float4 r3;   // x=windAmp(0~1), y=turbAmp(0~2), z=gustAmp(0~1.5), w=实体数
     float4 r4;   // xy=forestBoundsMin, zw=forestBoundsMax
     float4 r5;   // xy=grassBoundsMin, zw=grassBoundsMax
-    float4 r6;   // x=树位移cap(UV), y=草位移cap(UV,=树×3), z=grassFreq(Hz), w=线条数
-    float4 r7;   // x=波浪波长(UV), y=树基频(Hz,弃用), z=森林段线条数(分槽), w=保留
-    float4 r8;   // x=树位移系数, y=茎判定余量(UV), z=声场半径UV, w=声场增益倍率
+    float4 r6;   // x=树位移cap(UV), y=草位移cap(UV), z=grassFreq(Hz), w=线条数
+    float4 r7;   // x=波浪波长(UV), y=树基频(Hz,windFrequency), z=森林段线条数(分槽), w=保留
+    float4 r8;   // x=草纵弯波长数, y=草纵弯波幅除数, z=草横波波长数, w=草横波波幅除数
+    float4 r9;   // x=草驱动增益, y=树位移系数, z=草位移系数, w=茎判定余量(UV)
+    float4 r10;  // x=草波动风幅门控增益, y=草横波伸缩率幅, z=草横波时间频率倍率, w=草纵弯时间频率倍率
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -65,10 +54,18 @@ cbuffer CB : register(b0) {
 #define waveLen      r7.x
 #define baseFreq     r7.y
 #define lineCountF   r7.z   // 森林段线条数 (线条分槽布局 [0..nF)=forest)
-#define treeBendAmp  r8.x   // 树弹簧角→UV位移系数
-#define stemThresh   r8.y   // 茎判定余量(UV)
-#define sfRadius     r8.z   // 声场事件→小范围风 半径 (imageUV)
-#define sfGainBase   r8.w   // 声场事件增益倍率
+#define bendVLen     r8.x   // 草纵向弯曲: 高度内波长数 (波长=高/此值)
+#define bendVAmpDiv  r8.y   // 草纵向弯曲: 波幅 = 宽/此值
+#define waveHLen     r8.z   // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值)
+#define waveHAmpDiv  r8.w   // (保留 — 伸缩率幅在 r10.y)
+#define grassDrive   r9.x   // 草弹簧驱动增益
+#define treeBendAmp  r9.y   // 树弹簧角→UV位移系数
+#define grassBendAmp r9.z   // 草弹簧角→UV位移系数
+#define stemThresh   r9.w   // 茎判定余量(UV)
+#define grassWaveWindGain r10.x  // 草两向波动风幅门控增益 (无风→波动静默)
+#define grassStretchAmp   r10.y  // 草横波伸缩率幅 (伸缩式水波, 无平移分量)
+#define grassWaveHTimeMul r10.z  // 草横波时间频率倍率 (×grassFreq)
+#define grassBendVTimeMul r10.w  // 草纵弯时间频率倍率 (×grassFreq)
 
 Texture2D sceneTex : register(t0);
 Texture2D forestMask : register(t1);
@@ -81,15 +78,6 @@ Texture2D<uint2> entGrid : register(t7);       // 64×64 粗网格 (offset,count
 StructuredBuffer<uint> entIdx : register(t8);  // CSR实体索引表
 // 弹簧状态 (θ, vel, 0, 0)/实体 — csSwaySolver 每帧更新 (树+草共用)
 StructuredBuffer<float4> oscRd : register(t9);
-// #2223: 草地参数表 — x=草高(0~1), y=硬度(0~1), zw=保留 (识别从源曲线继承)
-StructuredBuffer<float4> entP : register(t10);
-
-// #2223 声场事件 (与 C++ CBSF 144B 严格一致) — xy=imageUV位置(全图),
-// z=当前幅度(CPU包络: 快攻0.05s+指数衰τ0.6s, TTL2.5s), w=年龄s
-cbuffer CBSF : register(b2) {
-    int sfCount; int sfP0; int sfP1; int sfP2;
-    float4 sfEvents[8];
-};
 
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
@@ -137,9 +125,9 @@ float2 imageUVToScreenUV(float2 iuv) {
 // ============================================================================
 cbuffer SolverCB : register(b1) {
     float4 sw0;   // dt, windAmp(平滑), gustAmp(平滑), turbAmp
-    float4 sw1;   // windDirX, windDirY, sfGain(声场增益, #2223v3), waveLen
+    float4 sw1;   // windDirX, windDirY, baseFreq(Hz,弃用), waveLen
     float4 sw2;   // time(phase), entityCount, grassFreq(Hz草), grassDriveGain
-    float4 sw3;   // treeFreqShort(矮树Hz), treeFreqTall(高树Hz), treeFreqHeightRef(UV), sfRadius(#2223v3)
+    float4 sw3;   // treeFreqShort(矮树Hz), treeFreqTall(高树Hz), treeFreqHeightRef(UV), 0
 };
 RWStructuredBuffer<float4> oscState : register(u0);  // (θ, vel, 0, 0)/实体
 
@@ -180,17 +168,6 @@ void csSwaySolver(uint3 id : SV_DispatchThreadID) {
     float gGain = isTree ? 1.0 : max(sw2.w, 0.1); // 草驱动增益 (config)
     float F = sw0.y * env * 0.45 * side * (1.0 + 0.3 * sw0.w) * gGain;
     F += sw0.z * 0.30 * env * gGain;
-    // #2223v3 声场→草实体小范围受风 (事件中心高斯 σ=R/2, 参照水波落点冲击
-    //   原理: 以全图为声场, 声音位置触发小范围风力; 树不消费声场)
-    if (!isTree) {
-        float sfB = 0.0;
-        float2 c = float2(A.x, 0.5 * (A.y + A.w));   // 实体中心
-        [loop] for (int i = 0; i < sfCount; i++) {
-            float2 dd = c - sfEvents[i].xy;
-            sfB += sfEvents[i].z * exp(-dot(dd, dd) / (0.5 * sw3.w * sw3.w));
-        }
-        F += sw1.z * sfB * 0.45 * env;
-    }
     // 半隐式欧拉积分 (kDrive=0.06: θ_ss≈0.035rad 满风)
     float th = oscState[k].x;
     float vel = oscState[k].y;
@@ -204,17 +181,6 @@ float stemFlex(float4 L, float freqScale) {
     float seed = L.x * 137.0 + abs(L.z) * 61.0;
     float rate = 0.3 * freqScale;
     return sNoise(float2(seed * 0.29, time * rate)) - 0.5;
-}
-
-// #2223 声场局部增益 (草地专属; "以全图为声场, 在声音相应位置触发小范围风力"):
-// 事件半径内高斯响应 (σ=半径/2), 无事件/无声音场 → 0 (不改变现状行为)
-float sfBoostAt(float2 uv) {
-    float s = 0.0;
-    [loop] for (int i = 0; i < sfCount; i++) {
-        float2 d = uv - sfEvents[i].xy;
-        s += sfEvents[i].z * exp(-dot(d, d) / (0.5 * sfRadius * sfRadius));
-    }
-    return s;
 }
 
 // ============================================================================
@@ -265,7 +231,6 @@ float4 main(PS_IN i) : SV_Target {
     float bestD1 = 1e9, bestD2 = 1e9;
     float4 eA1 = float4(0, 0, 0, 0), eB1 = float4(0, 0, 0, 0);
     float4 eA2 = float4(0, 0, 0, 0), eB2 = float4(0, 0, 0, 0);
-    float4 eP1 = float4(0.2, 0.8, 0, 0), eP2 = float4(0.2, 0.8, 0, 0);  // #2223
     uint bestK1 = 0, bestK2 = 0;
     int2 gc = clamp((int2)(iuv * 64.0), int2(0, 0), int2(63, 63));
     uint2 oc = entGrid.Load(int3(gc, 0));
@@ -278,10 +243,10 @@ float4 main(PS_IN i) : SV_Target {
         float tp0 = B0.w - (entF ? 16.0 : 0.0);
         float dd = entityDist2(iuv, A, B0, tp0);
         if (dd < bestD1) {
-            bestD2 = bestD1; eA2 = eA1; eB2 = eB1; bestK2 = bestK1; eP2 = eP1;
-            bestD1 = dd; eA1 = A; eB1 = B0; bestK1 = k; eP1 = entP[k];
+            bestD2 = bestD1; eA2 = eA1; eB2 = eB1; bestK2 = bestK1;
+            bestD1 = dd; eA1 = A; eB1 = B0; bestK1 = k;
         } else if (dd < bestD2) {
-            bestD2 = dd; eA2 = A; eB2 = B0; bestK2 = k; eP2 = entP[k];
+            bestD2 = dd; eA2 = A; eB2 = B0; bestK2 = k;
         }
     }
     if (bestD1 > 9.0 || !(bestD1 < 1e8)) return plain;  // 远离任何实体
@@ -305,6 +270,8 @@ float4 main(PS_IN i) : SV_Target {
     float rootLock = smoothstep(0.008, 0.035, max(eA1.y - iuv.y, 0.0));
 
     // 实体角位移 — 树+草全走弹簧积分结果
+    float tp1 = eB1.w - (eB1.w >= 8.0 ? 16.0 : 0.0);
+    float tp2 = eB2.w - (eB2.w >= 8.0 ? 16.0 : 0.0);
     float th1 = (bestD1 < 1e8) ? oscRd[bestK1].x : 0.0;
     float th2 = (bestD2 < 1e8) ? oscRd[bestK2].x : 0.0;
 
@@ -335,52 +302,46 @@ float4 main(PS_IN i) : SV_Target {
 
     if (hN1 * hN1 < 1e-4) return plain;        // mask根部行不动
 
-    // ── #2223v3 草地: 长草=树式弹簧 / 矮草=行波草浪 (权重连续混合) ──
-    //   长草(草高≈1, 芦苇; #10381 每顶部凸起=一根): #10384 参考树林线框实现 —
-    //     弹簧θ刚体旋转 (位移=垂直于(根→像素)×θ×半径), 杠杆 hN²(底0顶满),
-    //     惯性/共振/风停余振与树同款; 幅度×lerp(1.3,0.35,硬度)(硬度大弯曲小)
-    //   矮草(0.05~0.25): 行波场 φ(s,t)=2π·s/λ−ω·t (相位全局连续),
-    //     λ=区域宽×lerp(0.08,1.1,草高) → 短波密浪横扫草高带=草浪,
-    //     波幅×lerp(1.35,0.30,硬度)(硬度大波幅小);
-    //     风源 gate=windAmp(微风+声浪)+声场局部增益(声音位置矮草翻涌)
-    //   reed=smoothstep(0.35,0.60,草高) 连续混合无跳变
-    float2 duv;
-    if (isForest) {
-        // 树: 弹簧θ刚体旋转路径 (现状 — 草参数不消费)
-        duv = lerp(d1 * lev1 * big1 * hN1 * hN1,
-                   d2 * lev2 * big2 * hN2 * hN2,
-                   1.0 - w1) * treeBendAmp;
-    } else {
-        // 草: 草高/硬度 → 长草弹簧/矮草行波 全内部推导, 无调参
-        float gpH = lerp(eP1.x, eP2.x, w2);   // 草高 (归属两实体混合连续)
-        float gpK = lerp(eP1.y, eP2.y, w2);   // 硬度
-        float reed = smoothstep(0.35, 0.60, gpH);    // 长草权重 (草高→1)
-        // ① 长草: 树式弹簧θ刚体旋转 — 与树同构 (绕底锚整根摆, 惯性余振)
-        //    幅度自标定 reedAmp=5 (树treeBendAmp不适用): 芦苇细长轻质,
-        //    微风顶摆≈自身高8% (θ0.023×len×5), 满风≈15%~capGrass;
-        //    硬度大→弯曲小 (lerp单调)
-        float hardS = lerp(1.3, 0.35, gpK);          // 硬度→弯曲幅度 (单调降)
-        float2 dSp = lerp(d1 * hN1 * hN1, d2 * hN2 * hN2, 1.0 - w1)
-                   * 5.0 * hardS;
-        // ② 矮草: 行波草浪
-        float hFull = max(eA1.y - eA1.w, 0.005);        // 实体高 (根→顶)
-        float hNc = saturate((eA1.y - iuv.y) / hFull);  // 0根→1顶
-        float sfB = sfBoostAt(iuv);                     // 声场局部增益
-        float spanW = max(grassBounds2.x - grassBounds.x, 0.05);
-        float lam = spanW * lerp(0.08, 1.1, gpH);       // 波长 ∝ 草高 × 区域宽
-        float amp = lam * 0.25 * lerp(1.35, 0.30, gpK);// 波幅 (硬度大→波幅小;
-                                                        //  0.25标定: h0.15带
-                                                        //  波幅≈λ/4×响应→像素错切感明显)
-        float s2 = dot(iuv - 0.5 * (grassBounds + grassBounds2), windDir);
+    // 实体场位移 (树+草全走此路 — 草复用树的摆动); 高度权重逐实体
+    float bendAmp = isForest ? treeBendAmp : grassBendAmp; // 弧度→UV系数
+    float2 duv = lerp(d1 * lev1 * big1 * hN1 * hN1,
+                      d2 * lev2 * big2 * hN2 * hN2,
+                      1.0 - w1);
+    duv *= bendAmp;
+
+    // ── 草专属两向波动 (摆动同源风驱动) ──
+    //   频率 = 摆动频率 grassFreq (0.5~2Hz 随风力); 幅度 × 风幅门控
+    //   (windGate: 无风→波动静默, 微风小动, 强风全幅 — 与微风/声浪强关联)
+    if (!isForest && tp1 >= 3.5) {
+        float hFull = max(eA1.y - eA1.w, 0.005);   // 实体高 (根→顶)
+        float hNc = saturate((eA1.y - iuv.y) / hFull); // 0根→1顶
+        float wGrass = max(eA1.z * 2.0, 0.004);    // 实体宽 (UV)
         float omg = 6.2831853 * max(grassFreq, 0.05);
-        float ph = 6.2831853 * s2 / max(lam, 0.01) - omg * time;
-        float gate = saturate(windAmp + sfGainBase * sfB); // 微风/声浪 + 声场
-        // 草高带门(带顶羽化; 草高=1全域) + 带内杠杆平方(底0顶满=绕底摆)
-        float band = 1.0 - smoothstep(max(gpH - 0.03, 0.0), gpH, hNc);
-        float lever = min(hNc, gpH) / max(gpH, 0.03);
-        lever *= lever;
-        duv = dSp * reed
-            + windDir * (amp * sin(ph)) * (1.0 - reed) * band * lever * gate;
+        // 实体相位 (位置 hash — 草丛间独立, 同丛连贯)
+        float ph0 = sHash(float2(eB1.x * 91.7, eA1.y * 57.3)) * 6.2831853;
+        float windGate = saturate(windAmp * grassWaveWindGain);
+        // 纵向弯曲 (伸缩式 — 拉伸/压缩像素实现, 禁切断平移):
+        //   伸缩率场沿高度 sin
+        //   (波长=高/bendVLen=高/2), 位移=伸缩率空间积分 (节点位移0,
+        //   竖向像素围绕节点拉伸/压缩成弯曲); 波幅=位移幅=宽/bendVAmpDiv=宽/5
+        float kh = 6.2831853 * max(bendVLen, 0.5) / hFull;
+        float phV = -omg * time * grassBendVTimeMul + ph0;
+        float ampV = wGrass / max(bendVAmpDiv, 0.5);
+        float bendV = ampV * 0.5 *
+                      (cos(phV) - cos(kh * hFull * hNc + phV));
+        // 横向伸缩水波: 伸缩率场沿横向 sin (波长=宽/waveHLen=宽/3),
+        //   位移 = 伸缩率的空间积分 (节点处位移 0, 无平移分量) —
+        //   两侧像素围绕节点拉伸/压缩, 图像连续不切割
+        float kw = 6.2831853 * max(waveHLen, 0.5) / wGrass;
+        float phH = ph0 * 1.7;
+        float cxAx = lerp(eA1.x, eB1.x, hNc);      // 该高度斜中轴
+        float phT = omg * time * grassWaveHTimeMul + phH;
+        float dispH = (grassStretchAmp / kw) *
+                      (cos(phT) - cos(kw * (iuv.x - cxAx) + phT));
+        // 高度权重: 根部锁死 → 顶部全量 (hNc²); 频率=摆动频率;
+        //   风幅门控 windGate: 无风→两向波动静默, 与微风/声浪强关联
+        float gw = hNc * hNc * rootLock;
+        duv.x += (bendV + dispH) * gw * windGate;
     }
 
     // ── 实体晕界平滑衰减: bestD1>9 硬截断会使位移在实体覆盖边界从满幅
@@ -416,7 +377,7 @@ float4 main(PS_IN i) : SV_Target {
         break;
     }
 
-    // 根锁统一作用 — 实体场/草浪/茎弯全部位移过闸 (悬臂梁固定端)
+    // 根锁统一作用 — 实体场/草波动/茎弯全部位移过闸 (悬臂梁固定端)
     duv *= rootLock;
 
     // 最终位移上限二次钳: 摆幅绝不能超上限 — 茎内微弯在首轮cap后叠加,

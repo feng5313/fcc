@@ -19,7 +19,6 @@
 //   set_points   — {idx, points}             重设锚点集
 //   set_physics  — {idx, active?, massMult?, damping?, stiffness?, springK?}
 //                                            线框独立物理参数
-//   set_grass    — {idx, height?, hardness?} 草地属性参数(草高/硬度 0~1, #2223)
 //   autofit      — {idx, tolerance?, feather?, precision?, mode?}
 //                  自动匹配轮廓(纯GPU N点并发魔术棒): mode 1=外扩(环外侧
 //                  边界,默认) 0=收缩(环内侧边界); 成功写回新锚点并持久化
@@ -44,7 +43,6 @@
 #include "photo_editor/editor.h" // 编辑器画布合成 (autofit像素源)
 
 #include <nlohmann/json.hpp>
-#include <algorithm>    // std::clamp (set_grass/add)
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -133,8 +131,6 @@ static json curveToJson(int idx, const BezierCurve& c) {
                     {"damping", ph.damping},
                     {"stiffness", ph.stiffness},
                     {"springK", ph.springK}};
-    // 草地属性参数 (#2223 草高/硬度)
-    j["grass"] = {{"height", c.grass.height}, {"hardness", c.grass.hardness}};
     return j;
 }
 
@@ -252,15 +248,6 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             stiffness = ph.value("stiffness", 0.66f);
             springK = ph.value("springK", 16.0f);
         }
-        // 可选草地参数 (#2223 草高/硬度; -1=保持默认) — 值捕获用标量
-        float grassH = -1.f, grassK = -1.f;
-        if (args.contains("grass") && args["grass"].is_object()) {
-            const auto& gr = args["grass"];
-            if (gr.contains("height") && gr["height"].is_number())
-                grassH = std::clamp(gr["height"].get<float>(), 0.f, 1.f);
-            if (gr.contains("hardness") && gr["hardness"].is_number())
-                grassK = std::clamp(gr["hardness"].get<float>(), 0.f, 1.f);
-        }
         // ⚠值捕获: 超时后任务仍会在主线程稍后执行(mainThreadSync语义),
         // 引用捕获会悬空调用方(HTTP线程)栈帧=0xC0000005(主线程卡顿期
         // overlay/add实测崩溃); pts/vector/标量全部按值拷贝安全。
@@ -277,8 +264,6 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
                 c.physics.damping = damping;
                 c.physics.stiffness = stiffness;
                 c.physics.springK = springK;
-                if (grassH >= 0.0f) c.grass.height = grassH;    // #2223
-                if (grassK >= 0.0f) c.grass.hardness = grassK;  // #2223
                 g_overlay.pushUndo();
                 curves.push_back(std::move(c));
                 g_overlay.save(g_overlay.currentImage);
@@ -556,34 +541,6 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             },
             json());
         if (r.is_null()) { out["error"] = "set_physics: invalid idx or main thread busy"; return true; }
-        out["ok"] = true;
-        out["curve"] = std::move(r);
-        return true;
-    }
-
-    // ---- set_grass: 草地属性参数 (#2223 草高/硬度, 0~1) ----
-    if (!strcmp(op, "set_grass")) {
-        int idx = args.value("idx", -1);
-        // 只覆盖给出的字段, 其余保持原值
-        bool hasH = args.contains("height");
-        float height = args.value("height", 0.2f);
-        bool hasK = args.contains("hardness");
-        float hardness = args.value("hardness", 0.8f);
-        json r = mainThreadSync<json>(
-            [=] {
-                auto& curves = g_overlay.currentCurves();
-                if (idx < 0 || idx >= (int)curves.size()) return json();
-                g_overlay.pushUndo();
-                auto& gr = curves[idx].grass;
-                if (hasH) gr.height = std::clamp(height, 0.f, 1.f);
-                if (hasK) gr.hardness = std::clamp(hardness, 0.f, 1.f);
-                g_overlay.save(g_overlay.currentImage);
-                g_viewer.needsUpdate = true;
-                noteCurvesExternallyModified();   // 草地参数入rebuild hash
-                return curveChangeJsonMT(idx, curves[idx], false);
-            },
-            json());
-        if (r.is_null()) { out["error"] = "set_grass: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
         out["curve"] = std::move(r);
         return true;

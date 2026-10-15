@@ -37,8 +37,6 @@ static CurveSnap snapshotCurves() {
         cd.damping = c.physics.damping;
         cd.stiffness = c.physics.stiffness;
         cd.springK = c.physics.springK;
-        cd.grassHeight = c.grass.height;      // #2223
-        cd.grassHardness = c.grass.hardness;  // #2223
         snap.curves.push_back(std::move(cd));
     }
     return snap;
@@ -60,8 +58,6 @@ static void restoreCurves(const CurveSnap& snap) {
         c.physics.damping = cd.damping;
         c.physics.stiffness = cd.stiffness;
         c.physics.springK = cd.springK;
-        c.grass.height = cd.grassHeight;      // #2223
-        c.grass.hardness = cd.grassHardness;  // #2223
         curves.push_back(std::move(c));
     }
 }

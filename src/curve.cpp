@@ -989,7 +989,6 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
       nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
     nc.isRect = c.isRect; // 复制矩形线框标志
     nc.physics = c.physics; // 复制线框独立物理参数
-    nc.grass = c.grass;     // 复制草地属性参数 (#2223)
     nc.objectKind = c.objectKind;
     currentCurves().push_back(std::move(nc));
   }
@@ -1242,9 +1241,6 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
       cobj["isRect"] = true;
     // 局部物体属性 (默认布料不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
     cobj["objectKind"] = (int)c.objectKind;
-    // 草地属性参数 (#2223 草高/硬度 — 统一写出便于编辑, 同objectKind策略)
-    cobj["grass"] = {{"height", round6(c.grass.height)},
-                     {"hardness", round6(c.grass.hardness)}};
     // 线框独立物理参数
     if (c.physics.active) {
       json ph;
@@ -1283,12 +1279,6 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
     {
       int k = cj.value("objectKind", (int)kDefaultObjectKind);
       curve.objectKind = objectKindFromInt(k);
-    }
-    // 草地属性参数 (#2223 草高/硬度) — 缺省=默认值 (旧档无grass节)
-    if (cj.contains("grass") && cj["grass"].is_object()) {
-      const auto &gr = cj["grass"];
-      curve.grass.height = gr.value("height", 0.2f);
-      curve.grass.hardness = gr.value("hardness", 0.8f);
     }
     // 线框独立物理参数
     if (cj.contains("physics") && cj["physics"].is_object()) {

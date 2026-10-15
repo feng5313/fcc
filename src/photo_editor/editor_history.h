@@ -32,9 +32,6 @@ struct CurveSnap {
         float damping = 160.0f;
         float stiffness = 0.66f;
         float springK = 16.0f;
-        // CurveGrassParams (#2223 草高/硬度)
-        float grassHeight = 0.2f;
-        float grassHardness = 0.8f;
     };
     std::vector<CurveData> curves; // 每条曲线的完整数据
 };

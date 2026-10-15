@@ -1661,9 +1661,6 @@
     "草频率下限 (Hz)": "Grass freq min (Hz)",
     "草频率上限 (Hz)": "Grass freq max (Hz)",
     "草驱动增益": "Grass drive gain",
-    "草高": "Grass height",
-    "草高≈1为芦苇类长草(每凸起一根, 整体绕底部摆动);\n0.05~0.25为低矮草地(随风波浪, 草高对应草浪波长)":
-        "Height≈1 = tall reeds (one per bump, whole plant swaying around its base);\n0.05~0.25 = short grass (wind waves, height sets the wave length)",
     "摆动幅度倍率": "Sway amplitude scale",
     "柔性倍率": "Flexibility scale",
     "阻尼倍率": "Damping scale",
