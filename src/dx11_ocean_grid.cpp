@@ -371,6 +371,99 @@ void adoptGrid() {
     ensureStates();
 }
 
+// ── #2233 首帧分帧换装: VS/PS Create 各含 ~200ms NV 驱动同步 JIT (77KB
+// PS 后端编译), 一次性全链(VS+PS+mesh+states)全挤一帧 = 出图后 831ms
+// 冻结; 拆三步每帧推一步(每帧 ≤~250ms), 未 ready 前 draw 走既有全屏版
+// 语义 (gridDraw=false, 画面渐进出现)。新 blob 到达沿(热重载重建)重置
+// 从头分帧; Create 失败(blob 保留)停当前步下帧重试 = 既有自愈语义。──
+static int s_adoptStep = 0;        // 0=VS+IL 1=PS 2=mesh+states 3=done
+static bool s_hadVsBlob = false, s_hadPsBlob = false;
+
+void adoptGridStep() {
+    if (!g_dx11.device) return;
+    // 新 blob 到达沿: 从头分帧 (热重载/重建产物, VS 与 PS 沿独立检测)
+    {
+        bool hasVs = s_bgVsBlob != nullptr, hasPs = s_bgPsBlob != nullptr;
+        if ((hasVs && !s_hadVsBlob) || (hasPs && !s_hadPsBlob))
+            s_adoptStep = 0;
+        s_hadVsBlob = hasVs;
+        s_hadPsBlob = hasPs;
+    }
+    if (s_adoptStep == 0) {
+        bool done = !s_bgVsBlob;              // 无 blob 在途 = 本步完成
+        if (s_bgVsBlob) {
+            ID3D11VertexShader* vs = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    s_bgVsBlob->GetBufferPointer(), s_bgVsBlob->GetBufferSize(),
+                    nullptr, &vs)) && vs) {
+                const D3D11_INPUT_ELEMENT_DESC lay[] = {
+                    {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
+                     D3D11_INPUT_PER_VERTEX_DATA, 0},
+                };
+                ID3D11InputLayout* il = nullptr;
+                if (FAILED(g_dx11.device->CreateInputLayout(
+                        lay, 1, s_bgVsBlob->GetBufferPointer(),
+                        s_bgVsBlob->GetBufferSize(), &il)) || !il) {
+                    vs->Release();            // IL 失败: blob 保留下帧重试
+                } else {
+                    SAFE_RELEASE(s_vs); SAFE_RELEASE(s_il);
+                    s_vs = vs; s_il = il;
+                    dbgPrint("[oceangrid] grid VS+IL adopt(step1/3, 分帧)\n");
+                    s_bgVsBlob->Release(); s_bgVsBlob = nullptr;
+                    done = true;
+                }
+            }
+        }
+        if (done) s_adoptStep = 1;
+        return;
+    }
+    if (s_adoptStep == 1) {
+        bool done = !s_bgPsBlob;
+        if (s_bgPsBlob) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    s_bgPsBlob->GetBufferPointer(), s_bgPsBlob->GetBufferSize(),
+                    nullptr, &ps)) && ps) {
+                SAFE_RELEASE(s_ps);
+                s_ps = ps;
+                dbgPrint("[oceangrid] grid PS adopt(step2/3, 分帧)\n");
+                s_bgPsBlob->Release(); s_bgPsBlob = nullptr;
+                done = true;
+            }
+        }
+        if (done) s_adoptStep = 2;
+        return;
+    }
+    if (s_adoptStep == 2) {
+        if (!s_vs || !s_ps) return;   // VS/PS 未就绪: 等前序步(blob在途/
+                                      // Create失败重试), 不提前建 mesh
+        float want = targetMeshMul();
+        if (s_meshReady && want != s_meshMul) {
+            SAFE_RELEASE(s_vb); SAFE_RELEASE(s_ib);
+            s_meshReady = false;
+            s_vertCount = 0;
+            dbgPrint("[oceangrid] mesh LOD %gx→%gx 重建\n", s_meshMul, want);
+        }
+        if (!s_meshReady) {
+            s_meshMul = want;
+            buildMesh(want);
+        }
+        ensureStates();
+        if (ready()) s_adoptStep = 3;
+        return;
+    }
+    // step==3: 稳态 — 仅 LOD 变化兜底(draw 内已有同逻辑, 此处幂等)
+    if (s_meshReady && targetMeshMul() != s_meshMul) {
+        SAFE_RELEASE(s_vb); SAFE_RELEASE(s_ib);
+        s_meshReady = false;
+        s_vertCount = 0;
+    }
+    if (!s_meshReady && s_vs && s_ps) {
+        s_meshMul = targetMeshMul();
+        buildMesh(s_meshMul);
+    }
+}
+
 bool ready() {
     // #2180 诊断: ready 结果变化时打印分量快照 (定位 wire 引入后 false 的原因)
     static int s_last = -1;
@@ -750,6 +843,8 @@ void shutdown() {
     s_meshReady = false;
     s_vertCount = 0;
     s_depthW = s_depthH = 0;
+    s_adoptStep = 0;                    // #2233 分帧状态机复位
+    s_hadVsBlob = s_hadPsBlob = false;
     for (int r = 0; r < 3; ++r) { s_ringBase[r] = 0; s_ringCount[r] = 0; }
 }
 

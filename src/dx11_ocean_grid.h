@@ -52,6 +52,13 @@ bool compileGridBg();
 /// 主线程 (dx11_ocean adoptShaders 调用): 换装后台产物 + 懒建设备资源。
 void adoptGrid();
 
+/// #2233 分帧版换装: frame() 每帧推一步 (VS+IL→PS→mesh+states) —
+/// VS/PS Create 各含 ~200ms 驱动同步 JIT, 一次全链挤一帧 = 出图后
+/// 大幅冻结; 分帧后每帧 ≤~250ms, 未 ready 期间 draw 走全屏版语义。
+/// 新 blob 到达沿(热重载重建)自动重置从头分帧; Create 失败停当前步
+/// 下帧重试(自愈语义不变)。
+void adoptGridStep();
+
 /// ready = shader/IL/VB/IB/state 全就绪 (否则 draw 早退)
 bool ready();
 

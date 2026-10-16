@@ -3584,13 +3584,15 @@ int main(int argc, char **argv) {
       // 启动早期(异步init期间) lua 提交的注入会被 fccParticlesHotReloadImpl
       // (finishStage<4 早退) 与 reloadPrograms(!initialized_ 早退) 双重静默
       // 丢弃, 而 injectDirty 已被 shaderMgr 清除 → 注入永不生效。
-      // stage=4 时就绪, 主动补跑一次全组重建: reloadPrograms 重新
-      // getSource(拼接最新注入)后走内容寻址缓存 — 源码无变化 HIT 零成本,
-      // 有新注入自动重编译, 幂等安全
+      // stage=4 时就绪, 主动补跑一次全组重建 — #2233: 改 markGroupDirty
+      // 后台派发(旧 reloadPrograms 主线程直跑 D3DCompile, 双实例 ShBuild
+      // 锁竞争时主线程与 GL 编译互锁 = 出图后 22s 冻结根因); watcher
+      // 150ms 内 pollEvents 收集 → dispatchParticles → GL 后台编译 +
+      // owner adopt 标准链, sig 比对保证内容未变时零成本, 幂等安全
       {
-          dbgPrint("[particles] stage36注入补跑 (via=stage36泵)\n");
-          if (particles::g_particleSystem)
-              particles::g_particleSystem->reloadPrograms();
+          int marked = shaderMgr::markGroupDirty("particles");
+          dbgPrint("[particles] stage36注入补跑已转后台派发 (markGroupDirty=%d)\n",
+                   marked);
       }
     }
   };
@@ -6198,7 +6200,6 @@ int main(int argc, char **argv) {
                                    true, true, msrv, msrv ? map8 : nullptr);
       }
       if (doRender) gpuprof::mark("ripple");
-      tp3dMark("ripple");
 
       // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
       // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
@@ -6252,7 +6253,6 @@ int main(int argc, char **argv) {
         }
       }
       if (doRender) gpuprof::mark("ocean");
-      tp3dMark("ocean");
 
       // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
       // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
@@ -6506,7 +6506,6 @@ int main(int argc, char **argv) {
         dx11orn::frame(op);
       }
       if (doRender) gpuprof::mark("swayorn");
-      tp3dMark("swayorn");
       tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染 (异步收尾完成前不碰粒子D3D, 避免出图后卡顿)

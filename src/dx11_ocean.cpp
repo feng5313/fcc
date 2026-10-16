@@ -494,7 +494,8 @@ void adoptShaders(ShaderBuild& b) {
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         g_dx11.device->CreateBlendState(&bd, &s_bs);
     }
-    dx11oceangrid::adoptGrid();   // #2180 网格 pass 换装 (bg暂存→正式槽+mesh/state)
+    // #2233: grid 换装不再此处理(SAS一次全链挤一帧=冻结) — frame() 每帧
+    // adoptGridStep 分帧推进 (VS→PS→mesh+states 各一帧, blob 到达沿重置)
     dbgPrint("[ocean] 热重载: shader 重建成功\n");
 }
 
@@ -819,9 +820,11 @@ void frame() {
     // r22 (#2180): 网格几何 pass — 虚拟眼固定 (0,camH,0) → 网格原点=世界(0,0);
     // gridOn=网格实际绘制 (全屏入口据此在内圈早退防双算)
     cb.camGridX = 0.0f; cb.camGridZ = 0.0f;
-    // #2180 自愈: ready 失败 (设备瞬时 removed/资源临界致 Create 失败) 时
-    // 每帧幂等重试 (blob 保留于 grid 模块), 条件恢复后自动激活网格 pass
-    if (!dx11oceangrid::ready()) dx11oceangrid::adoptGrid();
+    // #2180 自愈 + #2233 分帧: 每帧推一步换装 (ready 失败幂等重试原语义
+    // 并入 — Create 失败停当前步下帧重试); VS/PS Create 各 ~200ms 驱动
+    // JIT 分摊到不同帧, 出图后不再单帧 800ms+ 冻结; 未 ready 帧 gridDraw
+    // =false, 全屏版先行 (画面渐进出现)
+    dx11oceangrid::adoptGridStep();
     const bool gridDraw = fftOn && dx11oceangrid::ready();
     cb.gridOn = gridDraw ? 1.0f : 0.0f;
     cb.gridRadius = dx11oceangrid::kGridRadius;

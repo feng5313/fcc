@@ -966,6 +966,15 @@ public:
         /// 磁盘缓存内容寻址同哲学)。非空且与 progsSig_ 一致 + 全 handle
         /// =null ⇒ buildReloadProgs 判定"内容未变"的跳过产物。
         std::string sig;
+        /// #2233 build时系统状态快照: adopt校验用(消假失败) — build(bg线程)
+        /// 与adopt(owner线程)两时点间 mesh数据/rain/ripple就绪态可能前进
+        /// (fishtank模型加载/ensureRippleSim), 实时重读会把"未构建"误判为
+        /// "编译失败" → hot-reload keepDirty重试风暴(1.2s×N, 双实例锁竞争
+        /// 下22s编译黑洞)。校验一律按build时快照, 快照外的状态变化由下轮
+        /// sig变化(progsSigForDX含want)自然触发重编。
+        bool wantMesh = false;
+        bool wantRain = false;
+        bool wantRipple = false;
     };
 #else
     struct ReloadProgs {

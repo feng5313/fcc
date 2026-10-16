@@ -3046,6 +3046,9 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         n.release();
         return false;
     }
+    n.wantMesh = wantMesh;   // #2233 want快照: adopt校验按build时状态
+    n.wantRain = wantRain;   // (消mesh加载期build/adopt竞争窗口假失败)
+    n.wantRipple = wantRipple;
     n.sig = std::move(sig);
     return true;
 }
@@ -3087,10 +3090,11 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
         n.release();
         return;
     }
-    // E域渲染VS/PS校验: render对恒必建; mesh/rain按系统状态(GL同构);
-    // ripple竞争窗口(wantRipple在bg构建期读取, rippleSimReady_在owner
-    // adopt期读取 — part2 ensureRippleSim恰好落在两时点之间时, n.ripple*=0
-    // 但sim已就绪=假"编译失败"。未构建≠失败: 静默保留旧, 与GL 3977-3991同构)
+    // E域渲染VS/PS校验: render对恒必建; mesh/rain/ripple按**build时快照**
+    // (#2233: 旧实时重读系统状态在build(bg线程)与adopt(owner线程)两时点
+    // 间状态前进时[fishtank模型加载/ensureRippleSim]把"未构建"误判"编译
+    // 失败" → keepDirty重试风暴, 双实例ShBuild锁竞争下22s编译黑洞)。
+    // 快照外的新状态(want变化)由下轮sig变化(progsSigForDX含want)重编。
     if (!n.renderVS || !n.renderPS) {
         lastReloadOk_.store(false);
         setReloadError(dx11LastShaderError());
@@ -3098,31 +3102,30 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
         n.release();
         return;
     }
-    if (((gpu_ && gpu_->meshVS) || meshTotalVerts_ > 0) && (!n.meshVS || !n.meshPS)) {
+    if (n.wantMesh && (!n.meshVS || !n.meshPS)) {
         lastReloadOk_.store(false);
         setReloadError(dx11LastShaderError());
         dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
         n.release();
         return;
     }
-    if (gpu_ && gpu_->rainVS && (!n.rainVS || !n.rainPS)) {
+    if (n.wantRain && (!n.rainVS || !n.rainPS)) {
         lastReloadOk_.store(false);
         setReloadError(dx11LastShaderError());
         dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
         n.release();
         return;
     }
-    if (!(rippleSimReady_ && n.rippleDropVS && n.rippleUpdateVS &&
-          n.rippleRenderVS) &&
-        (n.rippleDropVS || n.rippleUpdateVS || n.rippleRenderVS ||
-         n.rippleDropPS || n.rippleUpdatePS || n.rippleRenderPS)) {
+    if (n.wantRipple &&
+        !(n.rippleDropVS && n.rippleUpdateVS && n.rippleRenderVS &&
+          n.rippleDropPS && n.rippleUpdatePS && n.rippleRenderPS)) {
         // 部分构建=真编译失败(buildReloadRenderDomain已拦截, 防御性兜底)
         lastReloadOk_.store(false);
         setReloadError(dx11LastShaderError());
         dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
         n.release();
         return;
-    } // else: 未构建(wantRipple=false竞争窗口) → 保留旧, 静默跳过
+    } // else: 未构建(want=false快照) → 保留旧, 静默跳过
     // Phase1前置防御: 系统已回收/设备未建 → 静默放弃(产物自清; 极端
     // 场景, watcher下轮重派自愈)
     if (!gpu_ || !g_dx11.device) {
