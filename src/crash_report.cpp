@@ -1171,27 +1171,38 @@ bool splitSymOffset(const std::string& sym, std::string& name,
 
 // #2236（消息#10502）启动符号化写回：崩溃 filter 落盘只有模块+RVA（红线：
 // 零 CRT/零堆，崩溃上下文不能解析 27MB map），符号化结果过去只在弹窗/issue
-// 提交体可见 — 现同步写回 txt 本体。只处理无既有标注的文件（幂等）；符号化
-// 有真实命中（含 " -> " 标注行）才写回 — 指纹失配/无自有帧的报告保持原样
-// （宁缺毋错，note 只进弹窗不进文件）。在 loadPendingAndSymbolize 之后执行：
-// pending 内存状态（含指纹）基于原始文本计算，写回不影响本次提交流程。
+// 提交体可见 — 现同步写回 txt 本体。
+// #10520（风主）：只处理最后一条（mtime 最新）报告，其余不处理 — 多条逐份
+// 符号化（每份 = 27MB fcc.map 读盘 + SHA256 + 解析）与启动设备创建并发争
+// 磁盘 IO，实测把出图拖到 2s。
+// 只处理无既有标注的文件（幂等）；符号化有真实命中（含 " -> " 标注行）才
+// 写回 — 指纹失配/无自有帧的报告保持原样（宁缺毋错，note 只进弹窗不进
+// 文件）。在 loadPendingAndSymbolize 之后执行：pending 内存状态（含指纹）
+// 基于原始文本计算，写回不影响本次提交流程。
 void symbolizeReportsOnDisk() {
     const std::wstring& dir = crashDirW();
     if (dir.empty()) return;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\*.txt").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
-    std::vector<std::wstring> names;
+    std::wstring newest;   // 最后一条报告（ftLastWriteTime 最新）
+    unsigned long long newestKey = 0;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            names.push_back(fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        unsigned long long key =
+            ((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) |
+            fd.ftLastWriteTime.dwLowDateTime;
+        if (key >= newestKey) {   // 同刻多份取枚举序最后
+            newestKey = key;
+            newest = fd.cFileName;
+        }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     int done = 0;
-    for (const auto& nm : names) {
+    if (!newest.empty()) {
         std::string raw;
-        if (!readFileAllW(dir + L"\\" + nm, raw, 256 * 1024)) continue;
-        if (raw.find(" -> ") != std::string::npos) continue;  // 已标注 → 跳过（幂等）
+        if (!readFileAllW(dir + L"\\" + newest, raw, 256 * 1024)) return;
+        if (raw.find(" -> ") != std::string::npos) return;  // 已标注 → 跳过（幂等）
         // 报告头部 map_hash 行（16 hex；空 = 走 symbolizeText 免校验兼容路径）
         std::string mapHash;
         {
@@ -1210,8 +1221,8 @@ void symbolizeReportsOnDisk() {
             }
         }
         std::string sym = symbolizeText(raw, mapHash);
-        if (sym.find(" -> ") == std::string::npos) continue;   // 无命中 → 原样保留
-        if (writeFileAllW(dir + L"\\" + nm, sym.data(), sym.size())) done++;
+        if (sym.find(" -> ") == std::string::npos) return;  // 无命中 → 原样保留
+        if (writeFileAllW(dir + L"\\" + newest, sym.data(), sym.size())) done++;
     }
     if (done) LOGI("[crash] startup symbolize write-back: %d report file(s)\n", done);
 }
@@ -2012,7 +2023,6 @@ void startup() {
             std::lock_guard<std::mutex> lk(g_stMx);
             hasPending = g_pending.has;
         }
-        if (hasPending && !g_config.crashSilent) g_winOpen = true;
         if (hasPending && !g_config.crashSilent) g_winOpen = true;
         // 演练钩子②：FCC_CRASH_MOCK_ISSUE=1 → 3s 后自动提交待定报告（假 201）
         // (#2233 随符号化后台化迁移: hasPending 此刻才可靠)

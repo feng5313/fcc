@@ -1496,6 +1496,24 @@ private:
     // sig空=无产物(编译失败)。shutdown释放残留blob。
     ReloadProgs pendingAdoptInit_;
     std::atomic<bool> pendingInitReady_{false};
+    // #2233 adopt分帧状态机: Phase1的22×Create*Shader在NVIDIA驱动实测
+    // ~11ms/个, 启动期一次性挤单帧=240ms(出图后卡顿主源之一)。拆成每帧
+    // 限额推进(ensureAdoptInitProgs启动init路径); 全部完成才Phase2指针
+    // 换装(全有或全无语义不变)。热重载路径(adoptReloadProgs)同步跑完
+    // (watchdog完成计数依赖换装job尾部语义, #7b063496f)。
+    // owner线程独占(ensureAdoptInitProgs/adoptReloadProgs均在主线程)。
+    struct AdoptState {
+        ReloadProgs n;                       // blob所有权(校验已通过)
+        ID3D11ComputeShader* cs[10] = {};    // 同mkCs序: emit..physics
+        ID3D11VertexShader* vs[6] = {};      // 0=render 1=mesh 2=rain 3..5=ripple
+        ID3D11PixelShader* ps[6] = {};
+        int done = 0;                        // 已推进Create步(0..22)
+        bool active = false;
+    } adopt_;
+    void adoptBegin(ReloadProgs&& n);        // 校验后产物入列(丢弃旧半成品)
+    bool adoptStep(int budget);              // 推≤budget个Create; true=换装完成
+    void adoptFinishPhase2();                // 全Create后指针换装+收尾
+    void adoptAbortCreate();                 // Create失败: 半成品自清+错误上报
 #else
     uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
     void ensureVariantSSBO();        // GL线程: 懒创建+首上传
