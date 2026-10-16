@@ -335,6 +335,34 @@ void tick(double /*frameSec*/, double curTime) {
     // 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
     reapplyParticleLevelIfNeeded();
 
+    // ── 启动期快速降档通道 (#2233) ──
+    // EMA(τ≈0.5s)在低帧率下需30+帧爬升(5fps≈6s), 叠加下方5s启动门禁
+    // 与2.5s降档冷却 = 出图后GPU实时过载(4K全特效 sky+ocean 51ms/帧)
+    // 掉帧持续5~8s才充分降档 — "出图后卡顿几秒"的根因。
+    // 连续8帧>目标×1.6 视为实时过载(区别于解码尖峰: 后台解码大图是
+    // 单帧100~220ms尖峰非连续慢), 立即降一档, 冷却1s。异常帧(>200ms)
+    // 已被上方丢弃不进计数; EMA照常更新供稳态决策/面板显示。
+    {
+        static int s_overloadRun = 0;
+        const bool autoMode = (Mode)s_mode == Mode::Auto;
+        if (autoMode && frameMs > s_targetFrameMs * 1.6) {
+            if (++s_overloadRun >= 8 && s_level < kMaxLevel &&
+                !s_degradeFuse &&
+                (curTime - s_lastDegradeT) > 1.0) {
+                s_overloadRun = 0;
+                s_lastDegradeT = curTime;
+                s_lastRecoverT = curTime - 4.0;
+                s_emaAtLastDegrade = s_emaFrameMs;
+                s_ineffectiveDegrades = 0;
+                dbgPrint("[自适应画质] 启动快速降档: 连续过载(EMA %.1fms "
+                         "目标%.1fms) L%d→L%d\n",
+                         s_emaFrameMs, s_targetFrameMs, s_level, s_level + 1);
+                applyLevel(s_level + 1, curTime);
+            }
+        } else {
+            s_overloadRun = 0;
+        }
+    }
     // 压测两阶段: 阶段1(前20s)目标240fps驱动全链降级;
     //            阶段2(20s后)目标切回60fps → 帧率远超目标 → 验证逐档恢复
     bool stressPhase1 = s_stress && curTime < 20.0;

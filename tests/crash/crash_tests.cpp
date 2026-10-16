@@ -1071,6 +1071,92 @@ static void testLargeMapSymbolize() {
     CHECK(body.find("call chain: fn00000 <- fn00001") != std::string::npos);
 }
 
+// =====================================================================================
+// T15 启动符号化写回 txt + 运行期归档闭环（#2236 消息#10502）
+// =====================================================================================
+static void testSymbolizeWriteBackToDisk() {
+    banner("write-back: startup symbolizes report txt + archives map + idempotent");
+
+    // kMapFixture 内容指纹（map.hash 格式 = SHA-256 前 8 字节 hex16）
+    uint8_t digest[32];
+    crashrep::sha256(kMapFixture, strlen(kMapFixture), digest);
+    char hex[17];
+    for (int i = 0; i < 8; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    const char *kSymMark = "fcc.exe+0009a1b0 -> crashPoint+0x8f000";
+
+    auto seedWithHash = [&](const char *mh, const char *name) {
+        std::string rep = kSampleReport;
+        rep.insert(rep.find("stack:\n"), std::string("map_hash: ") + mh + "\n");
+        writeFileStr(g_crashDir / name, rep);
+    };
+
+    setupCommon();
+    seedWithHash(hex, "20260917_010000_C0000094.txt");
+    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    writeFileStr(g_exeDir / "map.hash", std::string(hex) + "\n");
+    crashrep::startupCoreForTest();
+    std::string onDisk;
+    CHECK(readFileStr(g_crashDir / "20260917_010000_C0000094.txt", onDisk));
+    // 文件本体获得函数名标注（帧行 + exc_module 行 + 调用链），头部字段保留
+    CHECK(onDisk.find(kSymMark) != std::string::npos);
+    CHECK(onDisk.find("exc_module: fcc.exe+0009a1b0 -> crashPoint+0x8f000") !=
+          std::string::npos);
+    CHECK(onDisk.find("call chain:") != std::string::npos);
+    CHECK(onDisk.find("map_hash: ") != std::string::npos);
+    CHECK(onDisk.find("file_raw: IMG_20260801.jpg") != std::string::npos);
+    // 运行期自存档（安装端闭环）：crash\maps\<指纹>.map 生成
+    CHECK(std::filesystem::exists(g_crashDir / "maps" / (std::string(hex) + ".map")));
+
+    // 幂等：再跑启动 → 文件内容逐字节不变
+    const std::string written = onDisk;
+    crashrep::startupCoreForTest();
+    CHECK(readFileStr(g_crashDir / "20260917_010000_C0000094.txt", onDisk));
+    CHECK(onDisk == written);
+
+    // 写回后仍可加载为 pending（parseReportText 兼容标注行）；提交体指纹
+    // = 原始未标注栈文本的指纹（DUP 判定不受写回影响 — 奖励去重红线）
+    writeFileStr(g_crashDir / "pending.flag", "20260917_010000_C0000094.txt\n");
+    g_httpStatus = 201;
+    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/400\"}";
+    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
+    crashrep::startupCoreForTest();
+    CHECK(crashrep::pendingLoadedForTest());
+    crashrep::runSubmitForTest(false, nullptr);
+    CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
+    CHECK(strstr(crashrep::lastBodyForTest(), kSymMark) != nullptr);
+    {
+        // 期望指纹：kSampleReport 原始 mod+rva 栈（写回前 filter 落盘形态）
+        const char *rawStack =
+            "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n"
+            "fcc.exe+0000200a\n";
+        uint8_t want[16];
+        crashrep::stackFingerprint(rawStack, want);
+        CHECK(memcmp(g_issueLastFp, want, 16) == 0);
+    }
+
+    // 指纹不符且无归档 → 宁缺毋错，文件保持原样（note 只进弹窗不进文件）
+    setupCommon();
+    seedWithHash("ffffffffffffffff", "20260917_020000_C0000094.txt");
+    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    crashrep::startupCoreForTest();
+    CHECK(readFileStr(g_crashDir / "20260917_020000_C0000094.txt", onDisk));
+    CHECK(onDisk.find(" -> ") == std::string::npos);
+
+    // 无自有模块帧（全系统 DLL）→ 无命中 → 原样保留
+    setupCommon();
+    std::string rep3 =
+        "=== fcc crash report ===\ntime: x\nversion: 1\nbuild: Release\n"
+        "os: Windows\nexc_code: c0000005\nexc_addr: 0\n"
+        "exc_module: ntdll.dll+1\nthread: 1\nmem_phys_mb: 1/1\n"
+        "mem_virt_mb: 1/1\nfile_hash: \nfile_raw: \nmap_hash: ";
+    rep3 += std::string(hex) + "\nstack:\n  0: ntdll.dll+001a2b3c\n=== end ===\n";
+    writeFileStr(g_crashDir / "20260917_030000_C0000005.txt", rep3);
+    writeFileStr(g_exeDir / "fcc.map", kMapFixture);
+    crashrep::startupCoreForTest();
+    CHECK(readFileStr(g_crashDir / "20260917_030000_C0000005.txt", onDisk));
+    CHECK(onDisk == rep3);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     {
@@ -1101,6 +1187,7 @@ int main() {
     testRealFormatRoundtrip();
     testDemangle();
     testLargeMapSymbolize();
+    testSymbolizeWriteBackToDisk();
 
     // 收尾清理
     crashrep::resetForTest();

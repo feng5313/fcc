@@ -4942,18 +4942,54 @@ int main(int argc, char **argv) {
       // 后台忙碌提示采样(#2103): 热重载/编译/插件/扩展/预加载/缩略图状态聚合
       busy::tick();
 
-      // 主循环节奏 — (#2220 风主钦定) 全模式统一, 不允许任何整段休眠:
-      // 旧「脏标志优化」在空闲时 sleep+continue 跳过全部帧内环节, 唯一影响
-      // = ImGui 事件队列停消费(消息泵只入队): 首击只唤醒、二击执行首击操作;
-      // 音乐/视频模式从不落入该分支(媒体播放列入不可休眠名单)所以从无此病。
-      // 现删除该分支 — 每帧跑完整流程, 循环节奏只由帧尾既有帧率限制器
-      // (fpsMode/hpWaitUntil, 与音乐模式同款)控制; 呈现层限频(UPLW 30fps/
-      // pmode2 900fps 空转节流)保留, 且欠屏标志保证被跳过的变化帧必补屏。
+      // 脏标志优化
       {
         bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||
                          g_viewer.isDragging;
+        bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
+                             g_overlay.isDraggingCurve ||
+                             g_overlay.hoverCurveIdx >= 0;
+        bool hasVisibleCurves = hasSoftbodyCurves(g_overlay.currentCurves());
+        bool softBodyActive = hasVisibleCurves || g_softbody.active;
+        // 树林/草地摆动持续动画 (微风/声浪驱动) — 不可休眠
+        // 挂饰摆动同理 — 不可休眠
+        bool swayAnimating = hasWindSwayCurves() || dx11orn::shouldRun();
         if (animating)
           g_viewer.showInfoBar();
+        bool needsRefresh = g_viewer.infoBarVisible ||
+                            (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime);
+        bool pendingLoad = !g_viewer.pendingImagePath.empty();
+        bool videoPlaying =
+            g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+        bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
+                        isCurvePhysicsOpen() || isAssocPromptOpen() ||
+                        crashrep::isCrashReportWindowOpen() ||
+                        hotreload::isErrorWindowOpen() ||  // 报错窗口打开期间不休眠
+                        editor::isEditorActive() ||
+                         (particles::g_particleUI &&
+                          (particles::g_particleUI->isPanelOpen() ||
+                           // RPC/扩展发射器/面板slot组在跑 — 数据在场即激活(#10227)
+                           particles::g_particleUI->hasMainEmitters() ||
+                           particles::g_particleUI->hasFsEmitters())) ||
+                         plugins().hasDrawCallbacks() ||
+                         // (#2220) ImGui 弹窗(右键菜单/下拉框/模态框)或独立
+                         // 面板打开期间不休眠 — 弹窗是活动 UI, 其 hover/点击
+                         // 依赖渲染帧消费 ImGui 事件队列(消息泵只入队); 休眠
+                         // = NewFrame 停 = 事件停滞: 菜单点击无反应/迟一拍
+                         // 执行/卡死感(键盘走 keybind 不受影响)。
+                         anyPanelOrPopupOpen();
+        if (!g_viewer.needsUpdate && !animating && !overlayActive &&
+            !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
+            !softBodyActive && !videoPlaying && !uiActive &&
+            !g_viewer.slideshowActive && // 幻灯片模式定时切图不可休眠
+            !dx11FastPresentOwed() && // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
+            g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
+            g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0 &&
+            !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
+            !debugServerCapturePending()) {
+          std::this_thread::sleep_for(std::chrono::microseconds(500));
+          continue;
+        }
         g_viewer.needsUpdate = false;
       }
 
@@ -5180,7 +5216,6 @@ int main(int argc, char **argv) {
       const bool contentReady = mediaReady && (editor::isEditorActive() || isFullClothDisplayReady());
 
       double t3DStart = platformGetTime();
-      g_curStageStr = "3d-draw";
       // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
       const bool doRender = dx11RenderDue();
       if (doRender) gpuprof::frameBegin(g_dx11.context);
@@ -5400,10 +5435,10 @@ int main(int argc, char **argv) {
       if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && dx11sky::shouldRun()) {
         g_curStageStr = "sky";
+
         dx11sky::frame();
       }
       if (doRender) gpuprof::mark("sky");
-
       // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
       // 编辑器激活时暂停水波(与物理/柔体/粒子一致):
       //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
@@ -6163,6 +6198,7 @@ int main(int argc, char **argv) {
                                    true, true, msrv, msrv ? map8 : nullptr);
       }
       if (doRender) gpuprof::mark("ripple");
+      tp3dMark("ripple");
 
       // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
       // 图片模式基图非每帧重绘, 重捕会把上一帧海洋输出引入折射=反馈
@@ -6216,6 +6252,7 @@ int main(int argc, char **argv) {
         }
       }
       if (doRender) gpuprof::mark("ocean");
+      tp3dMark("ocean");
 
       // 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
       // 风源合成: 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
@@ -6469,6 +6506,7 @@ int main(int argc, char **argv) {
         dx11orn::frame(op);
       }
       if (doRender) gpuprof::mark("swayorn");
+      tp3dMark("swayorn");
       tMesh = platformGetTime() - t3DStart;
 
       // 粒子系统渲染 (异步收尾完成前不碰粒子D3D, 避免出图后卡顿)

@@ -68,7 +68,8 @@ RE_MAP_SYM = re.compile(
 RE_PREF_BASE = re.compile(r'Preferred load address is ([0-9a-fA-F]+)')
 RE_TIMESTAMP = re.compile(r'Timestamp is ([0-9a-fA-F]+)')
 # 报告帧行: 可选前导空格 + 1~3位帧号 + ": " + token（与 C++ parseStackLineToken 同源）
-RE_FRAME = re.compile(r'^\s*(\d{1,3}): (\S+)$')
+# #2236: token 允许尾随 " -> 符号"（启动写回后的 txt 重跑本脚本 → 取 mod+rva 段）
+RE_FRAME = re.compile(r'^\s*(\d{1,3}): (\S+?)(?: -> .*)?$')
 RE_MOD_RVA = re.compile(r'^([^+]+)\+([0-9a-fA-F]+)$')
 RE_HEX16 = re.compile(r'^[0-9a-fA-F]{16}$')
 
@@ -205,6 +206,8 @@ class CrashReport:
             elif ': ' in s:
                 k, v = s.split(': ', 1)
                 if k == 'exc_module':
+                    # #2236: 已符号化报告的 exc_module 行带 " -> 符号" 尾注 → 取前段
+                    v = v.split(' -> ', 1)[0]
                     mm = RE_MOD_RVA.match(v)
                     if mm:
                         self.exc_module = (mm.group(1), mm.group(2))

@@ -427,6 +427,12 @@ void dx11CreateDeviceAsync() {
     s_deviceCreating.store(true, std::memory_order_release);
 
     std::thread([]() {
+        // #2233: 启动出图关键链 — 开发机常驻编译负载(16核外部进程)下
+        // 默认优先级被公平调度挤压, D3D11CreateDevice 从空闲 ~300ms 恶化
+        // 到 ~1400ms(实测×4.7, 出图墙钟2s的主因)。提为 HIGHEST 让驱动
+        // 初始化(DLL加载+驱动内部初始化)优先完成; 粒子init线程
+        // ABOVE_NORMAL 在等 d3dCreateDone 事件, 不竞争反而受益。
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         if (!s_pD3D11CreateDevice) {
             dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
             s_deviceCreating.store(false, std::memory_order_release);

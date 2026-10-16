@@ -494,6 +494,21 @@ CMake:
     FCC_CRASH_MOCK_STAR=1 → `star.state=STARRED` + `pay.starActive=true`；关于页 UI 截屏
     （付费区块+反馈区块+加星区块同屏，奖励「至 2027-09-13」）。构建 RelWithDebInfo BUILD OK，
     fcc.exe +127,488B（20,137,984→20,265,472）≤400KB 预算；`--exit-sec 5` 冒烟 exit 0。
+- **实施实况（2026-10-17，事务#2236，消息#10502）**：crash 目录 txt 启动时**自动符号化写回本体**
+  （风主：报告必须直接带人类可读函数名列表，不许只给地址）：
+  - `startup()` 新增 `symbolizeReportsOnDisk()`：遍历 crash 目录 *.txt（crash+wd_ 两家族）→
+    无既有标注的文件走 `symbolizeText`（map_hash 指纹校验/归档回退，宁缺毋错）→ 有真实
+    `-> demangled+0xoff` 命中才写回原文件；无命中（第三方/系统模块帧、指纹失配）保持原样。
+    幂等：已标注文件跳过，重复启动零改动。
+  - 解析层兼容（`parseStackLineToken` 取 " -> " 前段）：已符号化文件重解析时**栈指纹仍=原始
+    mod+rva 栈指纹**（DUP 去重红线不受影响），离线脚本 `crash_to_callstack.py` 同步兼容。
+  - 安装端归档闭环 `archiveCurrentMap()`：启动时把当前构建 fcc.map 按 map.hash 指纹名落进
+    crash\maps\（开发树由 gen_map_hash.cmake 构建期归档 #2198；安装版此前无来源）→ 升级安装
+    覆盖 exe 旁 map 后，本构建期间产生的报告下次启动仍可精确符号化（#2230「现存报告引用的
+    指纹永不删」提供生命周期）。
+  - 边界（不变）：崩溃 filter 内仍零 CRT/零堆只写模块+RVA（红线）；NVIDIA 等第三方闭源驱动
+    帧无公开符号，保持 mod+rva；RelWithDebInfo 无 map 构建维持原样。
+  - 单测 tests/crash 新增 write-back 组（目录注入 e2e：写回/幂等/归档/指纹稳定/失配不改）。
 - **验收**：人为崩溃→提交→奖励生效；加星/取消星即时反映到计费（✅ 见上）
 
 ### P7 compat 版本兼容（2d）

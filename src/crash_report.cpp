@@ -1089,6 +1089,8 @@ bool exeDirLineMatches(const std::string& exeLine) {
 // 栈行解析：[空格*]帧号(1-3位数字)": "token。
 // 兼容 buildReportText 的对齐输出（帧<10 双空格 / >=10 单空格）与
 // 任意前导空格变体；其余格式（无帧号/无": "/空 token）一律拒绝。
+// #2236：已符号化行 " N: mod+rva -> sym" 取 " -> " 前段 — 写回文件重解析
+// 时指纹 token 仍 = 原始 mod+rva（指纹稳定、加载/提交流程幂等）。
 static bool parseStackLineToken(const std::string& line, std::string& tok) {
     size_t i = 0;
     while (i < line.size() && line[i] == ' ') i++;
@@ -1096,6 +1098,8 @@ static bool parseStackLineToken(const std::string& line, std::string& tok) {
     while (d < line.size() && d - i < 3 && isdigit((unsigned char)line[d])) d++;
     if (d == i || line.compare(d, 2, ": ") != 0) return false;
     tok = line.substr(d + 2);
+    size_t arrow = tok.find(" -> ");
+    if (arrow != std::string::npos) tok.resize(arrow);
     return !tok.empty();
 }
 
@@ -1147,6 +1151,81 @@ bool splitSymOffset(const std::string& sym, std::string& name,
     name = sym.substr(0, pl);
     off = sym.substr(pl);
     return true;
+}
+
+// #2236（消息#10502）安装端归档闭环：构建期 gen_map_hash.cmake 只给开发树
+// 留 crash\maps\<指纹>.map（#2198）；升级安装覆盖 exe 旁 fcc.map 后，旧报告
+// 的 map_hash 便永久失配。启动时把「当前构建指纹 + fcc.map」按指纹名落一份进
+// crash\maps\ → 下次升级后本构建的报告仍可从符号化归档回退取回（#2230 铁律
+// 「现存报告引用的指纹永不删」负责生命周期）。幂等：目标已存在则跳过。
+void archiveCurrentMap() {
+    if (crashDirW().empty() || exeDirW().empty()) return;
+    std::string mh;
+    if (!readFileAllW(exeDirW() + L"\\map.hash", mh, 64)) return;  // 空文件=无 map 构建
+    std::string h;
+    for (char c : mh) {
+        if (c == '\n' || c == '\r' || c == ' ') continue;
+        if (!isHexDigitChar(c)) return;   // 垃圾内容 → 放弃
+        h += (char)tolower((unsigned char)c);
+    }
+    if (h.size() != 16) return;
+    std::wstring dst = crashDirW() + L"\\maps\\";
+    for (char c : h) dst += (wchar_t)c;
+    dst += L".map";
+    if (GetFileAttributesW(dst.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    std::string mapText;
+    if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
+        return;
+    if (mapText.empty()) return;
+    if (writeFileAllW(dst, mapText.data(), mapText.size()))
+        LOGI("[crash] startup archived current map: %s\n", h.c_str());
+}
+
+// #2236（消息#10502）启动符号化写回：崩溃 filter 落盘只有模块+RVA（红线：
+// 零 CRT/零堆，崩溃上下文不能解析 27MB map），符号化结果过去只在弹窗/issue
+// 提交体可见 — 现同步写回 txt 本体。只处理无既有标注的文件（幂等）；符号化
+// 有真实命中（含 " -> " 标注行）才写回 — 指纹失配/无自有帧的报告保持原样
+// （宁缺毋错，note 只进弹窗不进文件）。在 loadPendingAndSymbolize 之后执行：
+// pending 内存状态（含指纹）基于原始文本计算，写回不影响本次提交流程。
+void symbolizeReportsOnDisk() {
+    const std::wstring& dir = crashDirW();
+    if (dir.empty()) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*.txt").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> names;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            names.push_back(fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    int done = 0;
+    for (const auto& nm : names) {
+        std::string raw;
+        if (!readFileAllW(dir + L"\\" + nm, raw, 256 * 1024)) continue;
+        if (raw.find(" -> ") != std::string::npos) continue;  // 已标注 → 跳过（幂等）
+        // 报告头部 map_hash 行（16 hex；空 = 走 symbolizeText 免校验兼容路径）
+        std::string mapHash;
+        {
+            size_t pos = 0;
+            while (pos + 10 <= raw.size()) {
+                size_t eol = raw.find('\n', pos);
+                if (eol == std::string::npos) eol = raw.size();
+                if (raw.compare(pos, 10, "map_hash: ") == 0) {
+                    mapHash = raw.substr(pos + 10, eol - pos - 10);
+                    if (!mapHash.empty() && mapHash.back() == '\r')
+                        mapHash.pop_back();
+                    break;
+                }
+                if (eol == raw.size()) break;
+                pos = eol + 1;
+            }
+        }
+        std::string sym = symbolizeText(raw, mapHash);
+        if (sym.find(" -> ") == std::string::npos) continue;   // 无命中 → 原样保留
+        if (writeFileAllW(dir + L"\\" + nm, sym.data(), sym.size())) done++;
+    }
+    if (done) LOGI("[crash] startup symbolize write-back: %d report file(s)\n", done);
 }
 }  // anonymous namespace
 
@@ -1768,7 +1847,8 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         std::string line = raw.substr(pos, eol - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
         out += line;
-        if (haveSyms) {
+        // 已含 " -> " 标注的行跳过 — 启动写回文件重复符号化时幂等（#2236）
+        if (haveSyms && line.find(" -> ") == std::string::npos) {
             // 栈帧行（" N: mod+rva"）或异常点行（"exc_module: mod+rva"）
             std::string tok;
             bool isFrame = parseStackLineToken(line, tok);
@@ -1914,22 +1994,41 @@ void startup() {
     s_done = true;
 
     resolveDirsReal();
-    loadPendingAndSymbolize();
-    pruneOldReports();
 
-    bool hasPending = false;
-    {
-        std::lock_guard<std::mutex> lk(g_stMx);
-        hasPending = g_pending.has;
-    }
+    // #2233: 崩溃报告加载/符号化/归档移后台线程 — 磁盘每个报告符号化
+    // ~370ms(27MB fcc.map 解析), 主线程同步跑 N 个直接拖慢启动出图
+    // (实测10个报告≈3.4s)。后台完成后才弹崩溃窗(渐进, 不挡出图);
+    // 内部顺序保持 归档→符号化→写回(1367注释依赖), 状态经 g_stMx 锁,
+    // 写回幂等(#2236)。g_config 已由 settingsInit 先行加载(读安全)。
+    std::thread([] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        loadPendingAndSymbolize();
+        archiveCurrentMap();       // #2236 安装端按指纹自存档（写回前的归档闭环）
+        symbolizeReportsOnDisk();  // #2236 符号化写回 txt 本体
+        pruneOldReports();
+        bool hasPending = false;
+        {
+            std::lock_guard<std::mutex> lk(g_stMx);
+            hasPending = g_pending.has;
+        }
+        if (hasPending && !g_config.crashSilent) g_winOpen = true;
+        if (hasPending && !g_config.crashSilent) g_winOpen = true;
+        // 演练钩子②：FCC_CRASH_MOCK_ISSUE=1 → 3s 后自动提交待定报告（假 201）
+        // (#2233 随符号化后台化迁移: hasPending 此刻才可靠)
+        if (mockIssueEnabled() && hasPending) {
+            std::thread([] {
+                Sleep(3000);
+                runSubmitLocked(false, "");
+            }).detach();
+            LOGI("[crash] FCC_CRASH_MOCK_ISSUE=1: 3s 后自动提交\n");
+        }
+    }).detach();
 
     // pay 回调接线（明文侧仅触发；奖励/窗口语义全在密文内核）
     g_issuePay = [](const char* url, const uint8_t fp[16]) {
         return pay::onIssueSubmitted(url, fp);
     };
     g_starPay = [](bool starred) { pay::reportStarCheck(starred); };
-
-    if (hasPending && !g_config.crashSilent) g_winOpen = true;
 
     registerCrashEnv();
 
@@ -1957,14 +2056,8 @@ void startup() {
         }).detach();
         LOGI("[crash] FCC_CRASH_TEST=1: 5s 后主动崩溃演练\n");
     }
-    // 演练钩子②：FCC_CRASH_MOCK_ISSUE=1 → 3s 后自动提交待定报告（假 201）
-    if (mockIssueEnabled() && hasPending) {
-        std::thread([] {
-            Sleep(3000);
-            runSubmitLocked(false, "");
-        }).detach();
-        LOGI("[crash] FCC_CRASH_MOCK_ISSUE=1: 3s 后自动提交\n");
-    }
+    // 演练钩子②：FCC_CRASH_MOCK_ISSUE → 3s 后自动提交待定报告（假 201）
+    // (#2233: 已随符号化后台化迁移至 startup 后台线程, hasPending 在彼处可靠)
     // worker：加星自动检测（+5min 首检，此后每 24h；有 token/mock 才做）
     std::thread([] {
         const bool fastMock = mockStarMode() != 0;
@@ -2381,6 +2474,8 @@ void setPayHooksForTest(bool (*issue)(const char*, const uint8_t*),
 void startupCoreForTest() {
     resolveDirsReal();   // 解析 exeBaseName（map 帧归属判定用）
     loadPendingAndSymbolize();
+    archiveCurrentMap();       // #2236（单测断言按指纹生成归档）
+    symbolizeReportsOnDisk();  // #2236（单测断言写回/幂等）
     pruneOldReports();
 }
 
