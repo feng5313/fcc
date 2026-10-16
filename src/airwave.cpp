@@ -642,8 +642,8 @@ void frameUpdateAirwave() {
     bool isVideoMode = g_viewer.isVideo || g_viewer.isAnimatedGif;
     bool isMusicMode = g_viewer.isMusic;
 
-    // 图片模式: 分析必要条件 = 柔体线框 或 水波特效(hasWaterRippleEffect:
-    //   水面线框/水波粒子slot)。声浪力仅作用于曲线柔体, 声场冲击仅作用于水波,
+    // 图片模式: 分析必要条件 = 柔体线框 或 水波特效(hasWaterRippleEffect
+    //   =水面线框, #10446)。声浪力仅作用于曲线柔体, 声场冲击仅作用于水波,
     //   两者都无 → 分析结果无处消费 → 停捕获+跳过分析。
     // 音乐模式无条件需要分析; 声浪面板打开时保持分析(实时曲线监控)。
     // 粒子发射器(云雾/烟雾等)与全屏粒子带声浪系数>0 也是消费方, 需一并判定。

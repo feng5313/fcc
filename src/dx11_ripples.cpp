@@ -1195,8 +1195,15 @@ bool shouldRun() {
         const auto& e = particles::g_particleSystem->getEmitter(i);
         if (e.emitRate <= 0.0f) continue;
         if (e.type == (int)particles::ParticleType::Ripple ||
-            e.type == (int)particles::ParticleType::Splash)
-            return true;
+            e.type == (int)particles::ParticleType::Splash) {
+            // #10446 风主令: 不存在水面线框 → 水波特效删除。水波粒子
+            // (含旧sidecar残留slot)仅在水面mask(水面线框并集)激活时驱动
+            // 高度场; 无mask时不回退"全图水波"旧语义。不提前return —
+            // 同帧继续扫雨/雹发射器(地面mask路径照常)。
+            if (fxcurvemask::active(fxcurvemask::Slot::Ripple))
+                return true;
+            continue;
+        }
         // 雨丝/冰雹冲击: 水面或地面 mask 任一即可驱动高度场
         if (e.type == (int)particles::ParticleType::Rain ||
             e.type == (int)particles::ParticleType::SnowHail)

@@ -339,9 +339,17 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             [idx, kind] {
                 auto& curves = g_overlay.currentCurves();
                 if (idx < 0 || idx >= (int)curves.size()) return json();
+                // #10446: 水面→其它属性后无水面线框时, 清除水波粒子
+                // (同 deleteCurve — 否则残留slot=无线框水波旧数据)
+                const bool wasWater =
+                    curves[idx].objectKind == ObjectKind::Water &&
+                    curves[idx].anchors.size() >= 3;
                 g_overlay.pushUndo();
                 curves[idx].objectKind = kind;
                 g_overlay.save(g_overlay.currentImage);
+                if (wasWater && !hasWaterSurfaceCurves() &&
+                    particles::g_particleUI)
+                    particles::g_particleUI->clearWaterRippleParticles();
                 g_viewer.needsUpdate = true;
                 noteCurvesExternallyModified();   // 属性入rebuild hash
                 return curveChangeJsonMT(idx, curves[idx], false);

@@ -165,11 +165,15 @@ inline bool hasBindCurves(const std::vector<BezierCurve> &curves) {
 
 /// 是否存在可用于水波 mask 的「水面」线框 (不限条数)
 bool hasWaterSurfaceCurves();
-/// 是否存在水波特效: 水面线框 或 当前图片激活的水波粒子slot(Ripple/Splash)
-/// 用于"全图气动(idleMult)"默认值判定: 有线框或水波特效 → 默认0
+/// 是否存在水波特效 (#10446): 仅由水面线框决定 — 无线框时残留水波slot不激活
+/// 用于"全图气动(idleMult)"默认值判定与声浪分析必要性: 有水波特效 → 默认0
 bool hasWaterRippleEffect();
+/// #10446 删除旧数据残留的"无线框水波": 当前图无水面线框时删除水波
+/// slot(Ripple/Splash)数据并保存sidecar; 返回true=删除了slot。
+/// (setCurrentImage 在 applySettingsList 前调用 — emitter按清理后列表重建)
+bool pruneOrphanWaterRippleSlots();
 /// 是否存在激活的粒子效果: 当前图片任一粒子slot active=true
-/// (Ripple/Splash水波slot已含于hasWaterRippleEffect, 此处含全部类型)
+/// (全部类型; 水波slot特效归 hasWaterRippleEffect/#10446 判定)
 /// 用于"全图气动(idleMult)"默认值判定: 有粒子效果 → 默认0
 bool hasActiveParticleEffect();
 /// 是否存在可用于地面 mask 的「地面」线框 (不限条数)
@@ -568,8 +572,9 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
                           float dispW, float dispH, float rotationDeg,
                           bool flipH = false);
 
-// 天际线屏幕线段 (#2131): 有水面/天空线框时返回 true 并输出线段两端点
+// 天际线屏幕线段 (#2131): 有天空线框时返回 true 并输出线段两端点
 // (图片u向 0→1, 旋转/翻转正确), v=weather 天际线平滑生效值(图片v)
+// (#10446: 无天空线框不显示 — 仅水面线框存在时也不显示)
 bool skyLineSegmentScreen(ImVec2 &a, ImVec2 &b, float centerX, float centerY,
                           float dispW, float dispH, float rotationDeg,
                           bool flipH = false);

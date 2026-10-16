@@ -5403,17 +5403,30 @@ int main(int argc, char **argv) {
         plugins().consumeSoundFieldImpacts(); // 编辑期间持续排空(丢弃), 防退出爆发
       }
       s_ripplePrevEditorActive = rippleEditorActive;
-      if (doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
+      const bool rippleRun =
+          doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
-          dx11ripples::shouldRun()) {
+          dx11ripples::shouldRun();
+      // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
+      // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
+      if (!rippleRun && !rippleEditorActive)
+        plugins().consumeSoundFieldImpacts();
+      if (rippleRun) {
         g_curStageStr = "ripples";   // 异常定位标记
         dx11ripples::Params rp;
         rp.perspective = 0.0f; // 初始化为0, 由emitter vfxE取max覆盖 (默认值1.0会导致透视永远固定)
         bool hasRippleEmitter = false;
+        // #10446 风主令: 无水面线框(水面mask未激活) → 残留水波slot不算
+        // 有效发射器: 不驱动鼠标轨迹/声浪/声场水波(否则在地面mask或
+        // 默认区域内产生本应删除的水波特效)
+        const bool rippleMaskOn =
+            fxcurvemask::active(fxcurvemask::Slot::Ripple);
         if (particles::g_particleSystem) {
           for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
             const auto& e = particles::g_particleSystem->getEmitter(i);
             if (e.type != (int)particles::ParticleType::Ripple || e.emitRate <= 0.0f)
+              continue;
+            if (!rippleMaskOn)
               continue;
             hasRippleEmitter = true;
             // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance), vfxC=涟漪强度(strengthScale)

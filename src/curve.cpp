@@ -79,23 +79,47 @@ bool hasWaterSurfaceCurves() {
 }
 
 bool hasWaterRippleEffect() {
-  // 水面线框本身即水波特效来源
+  // #10446 风主令: 不存在水面线框 → 水波特效不存在(不渲染/不激活):
+  // 旧 sidecar 残留的水波粒子slot(Ripple/Splash)在场但无线框 ≠ 特效。
+  // 有水面线框 → 主循环自动补水波slot, 特效必然在场。
+  return hasWaterSurfaceCurves();
+}
+
+bool pruneOrphanWaterRippleSlots() {
+  // #10446 风主令: 删除旧数据残留的"无线框水波" — 当前图无水面线框时,
+  // 从 imageParticles 删除水波slot(Ripple/Splash)数据并保存 sidecar
+  // (旧版本slot在场可在无水面线框时激活全图水波)。纯数据清理:
+  // emitter 由随后的 applySettingsList 按清理后列表重建 — 不可用
+  // clearWaterRippleParticles(切图瞬间面板仍是旧图状态, 其
+  // vec[currentSlot_]=getSettings() 会把旧图槽态写进新图数据)。
+  // 返回 true=本次删除了水波slot。
   if (hasWaterSurfaceCurves())
-    return true;
-  // 水波粒子slot (Ripple/Splash; Splash加载时重映射为Ripple)
-  // — 数据在场即激活(#10227)
-  // imageParticles读需互斥(worker ensureWater可写)
+    return false;
+  const std::string &path = g_overlay.currentImage;
+  if (path.empty())
+    return false;
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-  const auto &imgParticles = g_overlay.imageParticles;
-  auto it = imgParticles.find(g_overlay.currentImage);
-  if (it != imgParticles.end())
-    for (const auto &s : it->second) {
-      const int t = s.selectedType;
-      if (t == (int)particles::ParticleType::Ripple ||
-          t == (int)particles::ParticleType::Splash)
-        return true;
+  auto it = g_overlay.imageParticles.find(path);
+  if (it == g_overlay.imageParticles.end())
+    return false;
+  auto &vec = it->second;
+  bool removed = false;
+  for (int i = (int)vec.size() - 1; i >= 0; i--) {
+    int t = vec[i].selectedType;
+    if (t == (int)particles::ParticleType::Splash)
+      t = (int)particles::ParticleType::Ripple; // Splash加载时重映射为Ripple
+    if (t == (int)particles::ParticleType::Ripple) {
+      vec.erase(vec.begin() + i);
+      removed = true;
     }
-  return false;
+  }
+  if (!removed)
+    return false;
+  if (vec.empty())
+    g_overlay.imageParticles.erase(it);
+  g_overlay.save(path);
+  dbgPrint("[#10446] 已删除无线框残留水波slot: %s\n", path.c_str());
+  return true;
 }
 
 bool hasActiveParticleEffect() {
@@ -641,6 +665,9 @@ void OverlayState::setCurrentImage(const std::string &path) {
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
     // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器
     // (否则残留水波等 emitter → 切图后水波不重置)
+    // #10446 风主令: 删除旧数据残留的"无线框水波" — 先清数据再应用列表,
+    // 新图 emitter 天然无水波 (有水面线框时slot保留, 特效正常)
+    pruneOrphanWaterRippleSlots();
     if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
       if (partIt != imageParticles.end() && !partIt->second.empty()) {
@@ -2665,7 +2692,8 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
 }
 
 // ============================================================================
-// 天际线 (#2131) — 浅蓝横线, 线框编辑模式且有水面/天空线框时显示
+// 天际线 (#2131) — 浅蓝横线, 线框编辑模式且有天空线框时显示
+// (#10446 风主令: 无天空线框不显示 — 水面线框单独存在也不显示)
 // ============================================================================
 namespace editor {
 bool isEditorActive(); // photo_editor/editor.h (前置声明避免头依赖)
@@ -2674,7 +2702,7 @@ bool isEditorActive(); // photo_editor/editor.h (前置声明避免头依赖)
 bool skyLineSegmentScreen(ImVec2 &a, ImVec2 &b, float centerX, float centerY,
                           float dispW, float dispH, float rotationDeg,
                           bool flipH) {
-  if (!hasWaterSurfaceCurves() && !hasSkySurfaceCurves())
+  if (!hasSkySurfaceCurves())
     return false;
   float hv = weather::state().horizonV; // 平滑生效值 (手动/自动解析)
   a = normalizedToScreen(ImVec2(0.0f, hv), centerX, centerY, dispW, dispH,
@@ -3775,8 +3803,9 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     }
   }
 
-  // 天际线 (#2131): 线框编辑模式且有水面/天空线框 → 浅蓝横线;
+  // 天际线 (#2131): 线框编辑模式且有天空线框 → 浅蓝横线;
   // hover/拖动加亮 (交互在 input_handler, 拖动同步 weather 天际线参数)
+  // (#10446: 无天空线框不显示 — 仅水面线框存在时也不显示)
   if (!editor::isEditorActive()) {
     ImVec2 sa, sb;
     if (skyLineSegmentScreen(sa, sb, centerX, centerY, dispW, dispH,
