@@ -1241,37 +1241,93 @@ void clearPendingMarker() {
     DeleteFileW((crashDirW() + L"\\pending.flag").c_str());
 }
 
+// 现存报告(.txt, crash+wd_ 两家族)引用的 map 指纹集合 — 归档裁剪的
+// 保留依据。指纹格式=16 hex（buildReportText 的 map_hash 行 / wd_ 报告
+// 同款头部）；空指纹（无 map 构建）与垃圾内容忽略。
+static void collectReferencedMapHashes(const std::wstring& dir,
+                                       std::vector<std::string>& out) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*.txt").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::string text;
+        // 上限与 loadPendingAndSymbolize 的报告尺寸约束一致（wd_ 报告
+        // 带 [log tail] 可达数十 KB；map_hash 行位于 stack 前的头部）
+        if (!readFileAllW(dir + L"\\" + fd.cFileName, text, 256 * 1024))
+            continue;
+        size_t pos = 0;
+        while (pos + 10 <= text.size()) {
+            size_t eol = text.find('\n', pos);
+            if (eol == std::string::npos) eol = text.size();
+            if (text.compare(pos, 10, "map_hash: ") == 0) {
+                std::string v = text.substr(pos + 10, eol - pos - 10);
+                if (!v.empty() && v.back() == '\r') v.pop_back();
+                if (v.size() == 16) {
+                    bool hex = true;
+                    for (char c : v)
+                        if (!isHexDigitChar(c)) { hex = false; break; }
+                    if (hex) out.push_back(v);
+                }
+                break;   // 每份报告仅一行 map_hash（头部）
+            }
+            if (eol == text.size()) break;
+            pos = eol + 1;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 // 归档 map 清理（独立于报告裁剪：无 .txt 也要执行）。构建期归档
-// crash\maps\<hash>.map（gen_map_hash.cmake 每次重链自动留存），按
-// mtime 保留最新 kKeepMaps(5) 份 — 名字=指纹不可字典序，用
-// ftLastWriteTime；startup 中符号化先于本函数，pending 报告的 map
-// 必然还在
+// crash\maps\<hash>.map（gen_map_hash.cmake 每次重链自动留存）。
+// #2230: 现存报告引用的指纹归档永不删 — 报告在 → 其所属构建的 map
+// 必在，符号化归档回退（symbolizeText/crash_to_callstack.py）永不落空。
+// 此前纯 mtime 留 kKeepMaps(5) 份：并行高频重链下几小时即冲光，留存
+// 报告（kKeepReports=10 份）反而永远失配。未引用的按 mtime 保留最新
+// kKeepMaps 份兜底（名字=指纹不可字典序，用 ftLastWriteTime）；
+// startup 中符号化先于本函数，pending 报告的 map 必然还在。
 static void pruneArchivedMaps(const std::wstring& dir) {
     std::wstring mdir = dir + L"\\maps";
     WIN32_FIND_DATAW md;
     HANDLE hm = FindFirstFileW((mdir + L"\\*.map").c_str(), &md);
     if (hm == INVALID_HANDLE_VALUE) return;
+    std::vector<std::string> refs;
+    collectReferencedMapHashes(dir, refs);
     struct MapEnt {
         std::wstring name;
         FILETIME ft;
+        bool referenced;
     };
     std::vector<MapEnt> ents;
     do {
-        if (!(md.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            ents.push_back({md.cFileName, md.ftLastWriteTime});
+        if (md.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        MapEnt e{md.cFileName, md.ftLastWriteTime, false};
+        // 归档名 = <指纹16hex>.map（小写）；其余形态(遗留/垃圾)视作未引用
+        std::string stem;
+        for (wchar_t c : e.name) {
+            if (c == L'.') break;
+            if (c < 128) stem += (char)tolower((int)c);
+        }
+        for (const std::string& r : refs)
+            if (r == stem) { e.referenced = true; break; }
+        ents.push_back(std::move(e));
     } while (FindNextFileW(hm, &md));
     FindClose(hm);
-    if (ents.size() <= (size_t)kKeepMaps) return;
+    // 未引用者按 mtime 从旧到新排序，超出 kKeepMaps 份的删除
     auto ftLess = [](const FILETIME& a, const FILETIME& b) {
         if (a.dwHighDateTime != b.dwHighDateTime)
             return a.dwHighDateTime < b.dwHighDateTime;
         return a.dwLowDateTime < b.dwLowDateTime;
     };
-    std::sort(ents.begin(), ents.end(),
-              [&](const MapEnt& a, const MapEnt& b) { return ftLess(a.ft, b.ft); });
-    size_t del = ents.size() - (size_t)kKeepMaps;
+    std::vector<MapEnt*> unref;
+    for (auto& e : ents)
+        if (!e.referenced) unref.push_back(&e);
+    if (unref.size() <= (size_t)kKeepMaps) return;
+    std::sort(unref.begin(), unref.end(),
+              [&](const MapEnt* a, const MapEnt* b) { return ftLess(a->ft, b->ft); });
+    size_t del = unref.size() - (size_t)kKeepMaps;
     for (size_t i = 0; i < del; i++)
-        DeleteFileW((mdir + L"\\" + ents[i].name).c_str());
+        DeleteFileW((mdir + L"\\" + unref[i]->name).c_str());
 }
 
 // 保留最近 kKeepReports 份 .txt（文件名字典序=时间序）；wd_ 卡死报告与

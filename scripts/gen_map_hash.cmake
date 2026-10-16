@@ -20,6 +20,22 @@ get_filename_component(_dir "${FCC_EXE}" DIRECTORY)
 get_filename_component(_name "${FCC_EXE}" NAME_WE)
 set(_map "${_dir}/${_name}.map")
 set(_out "${_dir}/map.hash")
+# #2230: exe↔map 配套铁律 — 链接器 map 只写构建目录中间路径(FCC_LINK_MAP)，
+# 本脚本（DEPENDS fcc，仅链接成功后执行）把它拷到 exe 旁再算指纹归档：
+# MSVC 链接器先写 map 后写 exe，此前 /MAP 直写 exe 旁，exe 被运行实例锁定
+# 时 LNK1168 链接失败、但 map 已被新内容覆盖 → 旧 exe 配新 map = 崩溃报告
+# map_hash 指纹失配。copy_if_different 内容相同零拷贝，不扰动 mtime
+# （运行期归档裁剪按 mtime 排序）。
+if(FCC_LINK_MAP AND EXISTS "${FCC_LINK_MAP}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${FCC_LINK_MAP}" "${_map}"
+        RESULT_VARIABLE _cp_rc)
+    if(NOT _cp_rc EQUAL 0)
+        message(FATAL_ERROR
+                "gen_map_hash: copy '${FCC_LINK_MAP}' -> '${_map}' failed rc=${_cp_rc}")
+    endif()
+endif()
 if(EXISTS "${_map}")
     file(SHA256 "${_map}" _h)
     string(SUBSTRING "${_h}" 0 16 _h16)

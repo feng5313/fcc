@@ -671,6 +671,34 @@ static void testPruneOldReports() {
         if (std::filesystem::exists(g_crashDir / "maps" / name)) mLeft++;
     }
     CHECK_EQ_ULL(mLeft, 5);
+
+    // --- #2230: 报告驱动保留 — 现存 .txt 引用的指纹归档永不裁 ---
+    // 12 份归档 mtime 递增（i=0 最旧），报告引用最旧的 0000..0100
+    // （纯 mtime 留 5 模式下必被裁）→ 其保留，未引用的裁到 5 份兜底
+    banner("retention: archived maps referenced by reports are kept");
+    setupCommon();
+    std::filesystem::create_directories(g_crashDir / "maps");
+    for (int i = 0; i < 12; i++) {
+        char name[64];
+        sprintf(name, "%016x.map", 0x100u + (unsigned)i);
+        writeFileStr(g_crashDir / "maps" / name, "x");
+        SleepEx(20, FALSE);   // 拉开 mtime
+    }
+    writeFileStr(g_crashDir / "20260201_000000_C0000005.txt",
+                 "=== fcc crash report ===\n"
+                 "time: 2026-02-01 00:00:00\nversion: 1.2.13\nbuild: Release\n"
+                 "exc_code: c0000005\nmap_hash: 0000000000000100\n"
+                 "stack:\n  0: fcc.exe+00001000\n=== end ===\n");
+    crashrep::startupCoreForTest();
+    CHECK(std::filesystem::exists(g_crashDir / "maps" /
+                                  "0000000000000100.map"));   // 被引用保留
+    int mLeft2 = 0;
+    for (int i = 0; i < 12; i++) {
+        char name[64];
+        sprintf(name, "%016x.map", 0x100u + (unsigned)i);
+        if (std::filesystem::exists(g_crashDir / "maps" / name)) mLeft2++;
+    }
+    CHECK_EQ_ULL(mLeft2, 6);   // 5 兜底（未引用最新）+ 1 报告引用（最旧）
 }
 
 // =====================================================================================

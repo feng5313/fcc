@@ -92,8 +92,13 @@ if(MSVC)
     set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG" CACHE STRING "" FORCE)
     set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG" CACHE STRING "" FORCE)
     add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
-    # #1637: Release 生成 MAP 文件（无PDB时用RVA定位静态函数，诊断崩溃用）
-    add_link_options("$<$<CONFIG:Release>:/MAP>" "$<$<CONFIG:Release>:/MAPINFO:EXPORTS>" "$<$<CONFIG:Release>:/MAPINFO:LINES>")
+    # #1637: Release 生成 MAP 文件（无PDB时用RVA定位静态函数，诊断崩溃用）。
+    # #2230: /MAP 移至 fcc/fcc_cli 的 target_link_options（见 target 定义处，
+    # 中间路径+链接成功后落位方案）— 此前目录级 /MAP 直写 exe 旁 map：
+    # MSVC 链接器先写 map 后写 exe，exe 被运行中实例锁定时 LNK1168 失败、
+    # 但 map 已被新内容覆盖 → 旧 exe 配新 map = exe↔map 指纹失配。
+    # 其余 target 的 map 无符号化消费者，不再生成。
+    add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
     # 静态链接 CRT (/MT) — 不依赖 vcruntime/msvcp DLL
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
     # stb_image 的 DEFLATE/PNG 解码器在栈上有固定大小缓冲区，
@@ -776,17 +781,38 @@ if(MSVC)
 endif()
 
 # ============================================================================
+# #1637/#2230: fcc 链接器 map — 构建目录中间路径，链接成功后由
+# gen_map_hash.cmake（下方 stamp，DEPENDS fcc）拷到 exe 旁再算指纹。
+# /MAP 中间路径：MSVC 链接器先写 map 后写 exe，exe 被运行中实例锁定时
+# LNK1168 失败、但直写模式下的 exe 旁 map 已被新内容覆盖 → 旧 exe 配新
+# map = 崩溃报告 map_hash 指纹失配。exe/map/map.hash 三件套只在完整构建
+# 成功时一起更新。Release 与 RelWithDebInfo 均生成（后者报告 map_hash
+# 不再为空，符号化链路全通）。不用 POST_BUILD：MSBuild 批处理层对
+# genex 分号列表的引号转义有坑（参数粘连），stamp command 由 CMake 以
+# 正规 argv 调用且为项目既有惯例（#1764）。
+# ============================================================================
+if(MSVC)
+    target_link_options(fcc PRIVATE
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAP:${CMAKE_CURRENT_BINARY_DIR}/fcc.link$<CONFIG>.map>"
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:EXPORTS>"
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:LINES>")
+endif()
+
+# ============================================================================
 # #1923: map.hash — fcc.map 的 SHA-256 前 8 字节 hex16 指纹文件
 # (scripts/gen_map_hash.cmake 生成)。链接后产出于 exe 旁；installer 打包
 # 安装它；崩溃报告(crashrep)读它记录 map_hash 行 →
 # 符号化端据此确定所用 fcc.map 与崩溃实例是同一次链接产物。
 # map 本体由 makeInstaller 压缩(fcc.map.lz, LZMS)进包, 安装时解压还原。
 # stamp 模式(#1764): DEPENDS fcc → 重链接才重算, 增量构建零开销。
+# #2230: FCC_LINK_MAP=链接器中间 map → 脚本先拷到 exe 旁再算指纹（exe↔map
+# 只在链接成功后一起落位，见上方 fcc target_link_options 注释）。
 # MinGW 无 /MAP(无 fcc.map) → 脚本写空指纹文件, 语义=无 map 可校验。
 # ============================================================================
 add_custom_command(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp"
     COMMAND ${CMAKE_COMMAND} -DFCC_EXE=$<TARGET_FILE:fcc>
+            -DFCC_LINK_MAP=${CMAKE_CURRENT_BINARY_DIR}/fcc.link$<CONFIG>.map
             -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_map_hash.cmake
     COMMAND ${CMAKE_COMMAND} -E touch
             "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp"
@@ -796,6 +822,24 @@ add_custom_command(
 )
 add_custom_target(fcc_map_hash ALL
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/map.hash.stamp")
+
+# #2230: fcc_cli.map 落位（同款原子性：链接成功后从中间路径拷到 exe 旁，
+# 供 scripts/crash_to_callstack.py 对 fcc_cli 帧符号化）。不走
+# gen_map_hash.cmake — 它写 exe 旁 map.hash，fcc_cli 与 fcc 同目录会互相
+# 覆盖指纹；fcc_cli 无崩溃报告链路（未编入 crash_report.cpp），只需 map 本体。
+add_custom_command(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.map.stamp"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.link$<CONFIG>.map"
+            "$<TARGET_FILE_DIR:fcc_cli>/fcc_cli.map"
+    COMMAND ${CMAKE_COMMAND} -E touch
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.map.stamp"
+    DEPENDS fcc_cli
+    COMMENT "Placing fcc_cli.map (post-link, atomic with exe)"
+    VERBATIM
+)
+add_custom_target(fcc_cli_map_place ALL
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.map.stamp")
 
 # ============================================================================
 # 运行期资产: 生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
@@ -957,6 +1001,13 @@ add_executable(fcc_cli src/fcc_cli.cpp)
 if(MSVC)
     set_target_properties(fcc_cli PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
     target_compile_options(fcc_cli PRIVATE /utf-8 /W1 /O2)
+    # #2230: 同 fcc — map 走构建目录中间路径（crash_to_callstack.py 对
+    # fcc_cli 帧的符号化依赖 exe 旁 fcc_cli.map，由下方 fcc_cli_map_hash
+    # stamp 拷贝落位）
+    target_link_options(fcc_cli PRIVATE
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAP:${CMAKE_CURRENT_BINARY_DIR}/fcc_cli.link$<CONFIG>.map>"
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:EXPORTS>"
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:LINES>")
 endif()
 
 # ============================================================================
@@ -1117,6 +1168,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS ${FCC_INSTALLER_TARGET_DEPS}
         DEPENDS fcc_map_hash
+        DEPENDS fcc_cli_map_place
         DEPENDS ${FCC_INSTALLER_RES_DEPS}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
