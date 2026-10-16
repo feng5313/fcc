@@ -638,11 +638,19 @@ endif()
 set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
 set(FCC_COMPILE_DEFS FCC_USE_DX11)
 # GitHub 版功能开关(#2221/风主令#10362): 付费支持/反馈与贡献/加星区块及明文侧
-# 付费挂载点仅在 ON(宏 GITHUB)时编译; 默认 OFF = 相关代码不编译进 fcc。
-option(FCC_GITHUB "GitHub edition: pay system and its UI mounts" ON)
+# 付费挂载点仅在定义宏 GITHUB 时编译。真源=本文件默认值(改它即生效): option() 不
+# 刷新已存在的缓存条目(#2221实测坑: 默认值改ON后旧build目录仍编出OFF版), 故用
+# FORCE 写缓存; 需临时反向覆盖时走环境变量 FCC_GITHUB=OFF/ON(同 PAY_SHARD_B 注入方式)。
+set(FCC_GITHUB_DESC "GitHub edition: pay system and its UI mounts")
+if(DEFINED ENV{FCC_GITHUB})
+    set(FCC_GITHUB "$ENV{FCC_GITHUB}" CACHE BOOL "${FCC_GITHUB_DESC}" FORCE)
+else()
+    set(FCC_GITHUB ON CACHE BOOL "${FCC_GITHUB_DESC}" FORCE)
+endif()
 if(FCC_GITHUB)
     list(APPEND FCC_COMPILE_DEFS GITHUB)
 endif()
+message(STATUS "FCC_GITHUB(GITHUB宏) = ${FCC_GITHUB}")
 # #2163: gpu_scene DX11化 — 纯D3D11实现(专用设备worker线程)
 set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
 message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
