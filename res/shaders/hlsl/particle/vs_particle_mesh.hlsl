@@ -1379,9 +1379,11 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     // 原理: 先做pitch(绕X轴), 再做roll(绕Z轴)
     //   昆虫: pitch和roll由CS计算为微弱banking值, 主要朝向由heading旋转处理
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
-    // GLSL列主序mat3转置为HLSL行主序; mul(v,M) ≡ GL M*v (column-major)
-    float3x3 mx=float3x3(1,0,0, 0,cp,sp, 0,-sp,cp);  // Rx(pitch)
-    float3x3 mz=float3x3(cr,sr,0, -sr,cr,0, 0,0,1);  // Rz(roll)
+    // mul(v,M)≡GL M·v 需 M=M_glᵀ(HLSL行主序的行=GLSL列主序的列) — 构造
+    // 参数与GLSL逐字相同即正确; 曾误以为行主序需转置参数→双重转置=
+    // Rx(−pitch)·Rz(−roll) 旋转反转(#2234: 注入倾角露底不露顶根因)
+    float3x3 mx=float3x3(1,0,0, 0,cp,-sp, 0,sp,cp);  // Rx(pitch) ≡GLSL
+    float3x3 mz=float3x3(cr,-sr,0, sr,cr,0, 0,0,1);  // Rz(roll) ≡GLSL
     float3 rp; float3 rn; float3 rtan; float3 rbit; float3 rnr;
     if(flakeBB){
         // billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
