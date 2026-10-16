@@ -159,6 +159,13 @@
                     }
                 }
             }
+            // #10475 idle腿原地: 目标=自身位置(原地原方向悬停) — 航点
+            // 决策层语义(idle航点=自身格), 消费端seek目标归零=velDes=0,
+            // vel渐停, |vel.xy|<信任门后头EMA冻结=idle入口朝向全程保持。
+            // 事件航点(idleInv/evtW)期extra3.y被f2清0不触发。
+            if(p.extra3.y > 3.5 && p.extra3.y < 4.5
+               && p.extra3.x >= -262144.5)
+                targetF = pos;
             float3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
             // #2225 航点arrive制动: 持有期内接近航点(制动距=0.8s期望速度
@@ -246,7 +253,10 @@
                     // 单鱼: arrive-seek (近目标35%减速盘旋)
                     // arrive减速带统一120pxS固定(内置鱼群原语义)
                     float arrRF = 120.0 * pxS;
-                    float3 seekDirF = toTgtF / distF;
+                    // #10475 idle腿原地(distF=0)除零守卫: 无位移目标=
+                    // 期望速度0(悬停); 其余按seek方向
+                    float3 seekDirF = (distF > 1.0) ? toTgtF / distF
+                                                    : float3(0.0, 0.0, 0.0);
                     // 出水鱼arrive减速豁免 — 近距目标0.35×减速=
                     // 岸边低速徘徊; 出水期期望速度恒满档(maxSpdF≥120pxS),
                     // 入水后恢复正常arrive语义。

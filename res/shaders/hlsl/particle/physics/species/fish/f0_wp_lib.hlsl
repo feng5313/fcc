@@ -755,6 +755,29 @@ int wpClampDz1(int cell, int3 ccRef, float ceW, float seW, bool wmOn){
     return cN1;
 }
 
+// === #10475 原方向航点格(idle出口慢游) ===
+// 头向(yawVel冻结的idle入口朝向)×距离直行, 无随机偏转; 出域(贴边朝外)
+// 距离逐档减半重试, 全败回自身格(原地=继续悬停语义)。
+// z=0(慢游保持当前深度层)。域判定与bioStepWp常规候选同源(bioWpInside+rim)。
+int wpStraightDir(int3 ccSelf, float yawHd, float3 fromPos, float dist,
+                  float3 domCn, float3 domExt, float diskR){
+    float3 hdS = float3(-sin(yawHd), cos(yawHd), 0.0);
+    float3 gszS = bioGridStep();
+    float dS = max(dist, gszS.x);
+    [loop] for(int kS = 0; kS < 4; kS++){
+        float3 relS = (fromPos + hdS * dS - uBioGridMin) / gszS - 0.5;
+        int3 cS = clamp(int3(round(relS)), int3(1, 1, 1),
+                        int3(bioDim()) - int3(2, 2, 2));
+        float3 ctrS = bioCellCenter(int(bioCellIndex(cS)));
+        if(bioWpInside(ctrS, domCn, domExt, diskR)
+           && !bioCellRim(cS, domCn, domExt, diskR))
+            return int(bioCellIndex(cS));
+        dS *= 0.5;
+    }
+    return int(bioCellIndex(clamp(ccSelf, int3(1, 1, 1),
+                                  int3(bioDim()) - int3(2, 2, 2))));
+}
+
 // === 夺食四阶段航点状态机 ===
 // ①快速转身加速冲向鼠标(航点=鼠标投影点, 逐帧跟随) ②到达后不减速继续前冲
 // 3~6身长(航点=前方位置, 进入②时快照) ③减速转弯绕鼠标慢速游2~3秒(航点=
