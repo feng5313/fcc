@@ -70,6 +70,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "dx11_ripples.h"
 #include "dx11_sky.h"
 #include "dx11_ocean.h"
+#include "dx11_ocean_grid.h"   // #2233 adoptGridStep 泵段统一推进
 #include "dx11_ocean_fft.h"    // oceanfft precompileShaders (gen)
 #include "contour_fit_gpu.h"   // contourGpu precompileShaders (gen)
 #include "gpu_profiler.h"      // GPU timestamp query pass级剖析
@@ -1767,10 +1768,11 @@ int main(int argc, char **argv) {
     int nContour = contourGpu::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
     // expect: 各组 precompileShaders() 清单条数(代码核实; #2203 修正陈旧公式 —
-    // sky 6→4, ocean→5): render 14(内置2+overlay/cursor 5+照片编辑器7);
-    // softbody 6; ripples 4; sway 3(vs+ps+csSwaySolver); ornament 2; sky 4(含
-    // ps_mean); ocean 5(含#2180 grid两笔+波面信息图); oceanfft 7; contour 8。
-    const int expect = 14 + 6 + 4 + 3 + 2 + 4 + 5 + 7 + 8;
+    // sky 6→4, ocean→5): render 17(内置2+overlay/cursor 5+hold/flip 3(#2235)
+    // +照片编辑器7); softbody 6; ripples 5(含#2235 ps_copy); sway 3(vs+ps+
+    // csSwaySolver); ornament 2; sky 4(含 ps_mean); ocean 5(含#2180 grid两笔+
+    // 波面信息图); oceanfft 7; contour 8。
+    const int expect = 17 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 8;
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
@@ -4185,6 +4187,12 @@ int main(int argc, char **argv) {
           !g_viewer.isVideo && !g_viewer.isAnimatedGif)
           pumpParticleAsync();
       preSeg("pumpParticleAsync");
+      // #2233 grid分帧换装统一推进点(原dx11ocean::frame()内): 每帧恰好
+      // 一次(主循环全帧覆盖, 含泵帧) — blob在帧顶mainThreadPump就绪后,
+      // step1(VS+IL ~110ms Create)落进不Present的泵帧, 出图帧免这笔;
+      // 无blob/已完成时零成本早退; 主线程且泵帧无Present=#2228铁律更稳
+      dx11oceangrid::adoptGridStep();
+      preSeg("gridAdoptStep");
       g_curStageStr = "pre2";
 
       // 延迟视频初始化（等待MPV插件异步加载完成）

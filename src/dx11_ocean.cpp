@@ -823,8 +823,9 @@ void frame() {
     // #2180 自愈 + #2233 分帧: 每帧推一步换装 (ready 失败幂等重试原语义
     // 并入 — Create 失败停当前步下帧重试); VS/PS Create 各 ~200ms 驱动
     // JIT 分摊到不同帧, 出图后不再单帧 800ms+ 冻结; 未 ready 帧 gridDraw
-    // =false, 全屏版先行 (画面渐进出现)
-    dx11oceangrid::adoptGridStep();
+    // 走全屏版语义; adoptGridStep 推进点已挪主循环泵段(main_dx11.cpp,
+    // #2233: 出图前的泵帧也推进 — blob就绪后 step1(VS+IL ~110ms Create)
+    // 落进不Present的泵帧, 出图帧免这笔)
     const bool gridDraw = fftOn && dx11oceangrid::ready();
     cb.gridOn = gridDraw ? 1.0f : 0.0f;
     cb.gridRadius = dx11oceangrid::kGridRadius;
