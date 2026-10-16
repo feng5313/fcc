@@ -704,6 +704,11 @@
         if(restOn6){
             fishIdleK = (legState6 < 4.5) ? 1.0 : max(fishIdleK, 0.5);
         }
+        // #2225 航点arrive进场制动系数(1=不制动) — f4 seek块按目标距离
+        // 赋值(慢游腿持有期内近距/成员收敛点), f5模带匹配豁免消费;
+        // 声明于type6块级(f4的else块内声明f5不可见)。
+        float arrBrake6 = 1.0;
+        float arrMem6 = 1.0;
         float tierSp = 3.0;
         if(isSchool){
             // 群游鱼不进idle(物种固有). 只有逃离升档; #2212整群节律档

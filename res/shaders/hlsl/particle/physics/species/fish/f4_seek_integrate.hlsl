@@ -161,6 +161,20 @@
             }
             float3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
+            // === #2225 航点arrive进场制动 (arrBrake6/arrMem6声明在f1) ===
+            // 满速seek无减速+持有期门控重决策: 到达早于持有期满的鱼继续
+            // seek已到达航点=穿越目标点, seek方向翻转180°(转弯半径≈
+            // slowRef/6≈8px)满速折返再穿越=原地乒乓打转直到持有期满
+            // (慢游腿持有3~6s)。arrive=近距期望速度按距离比例衰减, 减速
+            // 滑入航点悬停等重决策; 巡航腿行程3~6s>持有1.3~2.2s到达即换
+            // 点, 制动恒1零影响。成员(arrMem6)目标=头鱼航点+偏移, 无自有
+            // 持有期, 按近距驻留(头鱼换点/换届夺槽恢复满速)。
+            bool restLegA6 = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+            bool wpHoldA6 = (p.extra2.w < -0.5 && -p.extra2.w > time);
+            arrBrake6 = (restLegA6 && wpHoldA6 && p.extra3.x < -1.5
+                         && !escRun6 && fishSteerW <= 0.001)
+                      ? clamp(distF / max(paceSp * 0.8, 1.0), 0.0, 1.0)
+                      : 1.0;
             // velDes与vel夹角余弦 — 大夹角(掉头中)时减速转身+豁免vmin。
             // 高刚度seek+vmin钳恒拉会迫使鱼恒速小半径螺旋打转;
             // 真实鱼掉头=先减速→转身→加速。
@@ -201,7 +215,14 @@
                             float3 dirSeek = (distF > 1.0) ? (toTgtF / distF)
                                          : ((length(anchorVelF) > 1.0) ? normalize(anchorVelF)
                                                                        : float3(0.0, 0.0, 0.0));
-                            velDesF = dirSeek * paceSp;
+                            // #2225 成员arrive驻留: 近距(0.5s行程)目标减速
+                            // 驻留 — 慢游腿/换届封锁期全群收敛点各自满速穿越
+                            // 偏移点=整群原地乒乓; 头鱼(arrBrake6)按自有持有期
+                            if(isSchool && !schoolAmHead && !escRun6
+                               && fishSteerW <= 0.001)
+                                arrMem6 = clamp(distF / max(paceSp * 0.5, 1.0),
+                                                0.0, 1.0);
+                            velDesF = dirSeek * paceSp * arrBrake6 * arrMem6;
                         }
                     }
                     float capF = (fishSteerW > 0.001 && fishSteerOrbit > 1.5)
@@ -245,7 +266,8 @@
                         paceF = min(paceF, 0.45);
                     float3 velDesiredF = seekDirF * ((fishSteerW > 0.001
                                                      || escRun6)
-                                      ? escSpdF * paceF : paceSp);
+                                      ? escSpdF * paceF
+                                      : paceSp * arrBrake6);   // #2225 arrive
                     float vdLenBF = length(velDesiredF);
                     if(vlBF > 1.0 && vdLenBF > 1.0){
                         cosSeekF = dot(velDesiredF, vel) / (vlBF * vdLenBF);
@@ -377,12 +399,13 @@
             if(isSchool && !attOn && life > 0.7 && schoolPace > 1.0){
                 if(schoolAmHead){
                     float sHdL = length(vel);
-                    if(sHdL <= 1.0 && length(anchorVelF) > 1.0 && paceSp > 1.0)
+                    if(sHdL <= 1.0 && length(anchorVelF) > 1.0 && paceSp > 1.0
+                       && arrBrake6 >= 1.0)
                         accel += normalize(anchorVelF) * max(paceSp, 1.0) * 2.0;
                 } else {
                     float sNowF = length(vel);
                     if(sNowF < schoolFloor && bioThreatD >= 1e8
-                       && !escRun6 && paceSp > 1.0){
+                       && !escRun6 && paceSp > 1.0 && arrMem6 >= 1.0){
                         // 追赶方向=头鱼航点(群去向汇合点,
                         // 不追头鱼当前位置移动靶); evtW/schoolHeadWp
                         // 无效时回退头鱼当前位置
@@ -548,6 +571,11 @@
                 // (悬停失效); 地板0.02×maxSpd≈2pxS<信任门→航向冻结+真悬停,
                 // 与群游idle同语义(航点决策下一状态为idle时不再转向)。
                 if(paceSp < 1.0) vminF = maxSpdF * 0.02;
+                // #2225 arrive驻留豁免巡航/锚速地板 — 否则地板把穿越速度
+                // 重新注回=满速折返乒乓复辟; 驻留微速2pxS<信任门=真悬停。
+                // (ram ventilation地板在下方仍生效: 速游鱼物种无休游腿,
+                // arrBrake6本就不触发, 成员驻留也保持0.72×minSpd不停游)
+                if(arrBrake6 < 1.0 || arrMem6 < 1.0) vminF = maxSpdF * 0.02;
                 // ram ventilation(快速鱼任何时候都应该快速, 慢下来就会死) —
                 // 远洋速游鱼(巡航≥115px/s@1080: 蓝枪150/
                 // 黄鳍135/蓝旗140/鲣128/银鲨122)呼吸依赖持续游动, 无悬停
@@ -608,7 +636,8 @@
                    && !escRun6 && !flowOnF){          // #2210 水流豁免(头鱼顶流漂移=拖散群)
                     // #2212 头鱼节律档锁速(idle悬停豁免硬锁=渐停,
                     // 慢游锁半速 — 硬锁全速会破坏整群休游)
-                    if(paceSp >= 1.0){
+                    // #2225: arrive制动中豁免(锁速把驻留减速拉回=乒乓复辟)
+                    if(paceSp >= 1.0 && arrBrake6 >= 1.0){
                         float lockHd4 = (paceSp < schoolPace) ? paceSp
                                                               : schoolPace;
                         float sHd = length(vel);
