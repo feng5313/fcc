@@ -6672,6 +6672,14 @@ int main(int argc, char **argv) {
           particles::g_particleUI &&
           (particles::g_particleUI->hasFsEmitters() ||
            particles::g_particleUI->hasMainEmitters());
+      // #2229: 贴图上传泵无条件每帧执行(0发射器/视频/编辑器暂停也泵) —
+      // set_pixels/setSlotPixelsAsync 的 pending 队列只由渲染线程 flush
+      // 消费, 下方 particleGate 在0发射器时整块跳过 → 热重载后扩展 m2p
+      // 重传贴图永不上传 → 槽收敛 uploaded 永 false → 扩展资源管线死锁
+      // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
+      // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
+      if (s_particleInitDone && particles::g_particleTextures)
+        particles::g_particleTextures->flushPendingUploads();
       if (contentReady &&
           s_particleInitDone &&
           particlesReadyFlag() &&

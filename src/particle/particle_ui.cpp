@@ -6086,6 +6086,11 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
     pendingKillAll_ = false;
   }
   bool anyEmitters = hasMainEmitters();
+  // 0发射器早退前仍要泵异步贴图上传(set_pixels/m2p的pending队列只由
+  // 渲染线程flush消费) — #2070同款(renderToPixels已修): 否则"资源就绪
+  // 前无发射器"场景槽永不上传, 扩展注册链死锁。空队列零开销。
+  if (g_particleTextures)
+    g_particleTextures->flushPendingUploads();
   if (!anyEmitters || !g_particleSystem)
     return false;
 
