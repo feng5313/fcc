@@ -63,6 +63,13 @@ double nowSec() {
         .count();
 }
 
+// ---- 看门狗协作窗口(#10504) ----
+// 周期起点悬置时长(冷缓存全族编译+跨实例ShBuild锁等待可超60s, 窗口内
+// 看门狗只延迟不漏检)与周期全部完成后的收敛尾窗(换装落地后的首绑帧:
+// 驱动对新shader的首次JIT仍属合法停顿)。
+constexpr uint32_t kCycleWindowMs = 180000;
+constexpr uint32_t kCycleTailMs = 5000;
+
 // ---------------------------------------------------------------- 全局状态
 std::atomic<bool> s_run{false};
 std::thread s_watchThr;
@@ -194,8 +201,9 @@ unsigned long long cycleBegin(const std::string& label, int n, bool silent) {
     if (s_cycles.size() > 8)   // 防御: 异常滞留的老周期不无限累积
         s_cycles.erase(s_cycles.begin());
     // 重载周期内 Shader 编译/主线程换装等长操作合法停顿 → 看门狗全局放宽
-    // (60s 窗口; 周期全部完成时 cycleDone 提前结束)
-    watchdog::suspendAll(60000);
+    // (周期全部完成时 cycleDone 以短尾窗收敛 — 完成计数已移至主线程换装
+    // 落地之后, 见 dispatchFxGroup/dispatchParticles)
+    watchdog::suspendAll(kCycleWindowMs);
     return seq;
 }
 
@@ -296,8 +304,8 @@ void cycleDone(unsigned long long seq) {
         if (++it->second.done < it->second.total) return;
         c = std::move(it->second);
         s_cycles.erase(it);
-        if (s_cycles.empty())   // 周期全部完成: 提前结束看门狗放宽窗口
-            watchdog::suspendAll(0);
+        if (s_cycles.empty())   // 周期全部完成: 放宽窗口收敛为短尾窗
+            watchdog::suspendAll(kCycleTailMs);   // (换装后首绑帧驱动JIT仍需覆盖)
     }
     cycleFinish(std::move(c));
 }
@@ -336,12 +344,12 @@ void cycleAbandon(unsigned long long seq) {
             if (--it->second.total <= it->second.done) {
                 c = std::move(it->second);
                 s_cycles.erase(it);
-                if (s_cycles.empty()) watchdog::suspendAll(0);
+                if (s_cycles.empty()) watchdog::suspendAll(kCycleTailMs);
                 finish = true;
             }   // 否则: 其余组未完成, 周期保留待其 cycleDone
         } else {
             s_cycles.erase(it);
-            if (s_cycles.empty()) watchdog::suspendAll(0);
+            if (s_cycles.empty()) watchdog::suspendAll(kCycleTailMs);
         }
     }
     if (finish) cycleFinish(std::move(c));
@@ -500,14 +508,20 @@ void dispatchParticles(unsigned long long seq) {
                 } else {
                     s_failStreak = 0;
                 }
-                particles::particleRunOnOwner([gen, keepDirty] {
+                particles::particleRunOnOwner([gen, keepDirty, seq] {
                     shaderMgr::clearInjectDirtyIfUnchanged(gen, keepDirty);
                     s_partInflight.store(false);
+                    // FIFO 队列保证本 job 在两系统 adopt job 之后: 完成
+                    // 计数随换装落地(防看门狗放宽窗口在换装前被撤而误报
+                    // 卡死, #10504)
+                    cycleDone(seq);
                 });
             } else {
                 s_partInflight.store(false);   // 未就绪: 释放标记, dirty保留重试
+                // !anyBuilt 已由上方 cycleAbandon 收尾; 不再计数 — 旧代码
+                // 此处还无条件 cycleDone, 混批周期会被 abandon(减total)+
+                // done(加done)双计数提前收尾(其余组仍在飞即toast+撤看门狗窗口)
             }
-            cycleDone(seq);
         });
         return;
     }
@@ -555,12 +569,15 @@ void dispatchFxGroup(unsigned long long seq, const char* group,
             return;
         }
         cycleReport(seq, group, ok, ok ? "" : dx11LastShaderError());
-        fcc::mainThreadPost([b, ok, adopt, end] {
+        // 完成计数必须随主线程换装落地: cycleDone 会收敛看门狗放宽窗口,
+        // 后台线程立即计数=换装尚未执行窗口即被撤 → 主线程 Create*/首绑
+        // 驱动JIT 超5s被看门狗误报卡死弹系统窗(#10504)
+        fcc::mainThreadPost([b, ok, adopt, end, seq] {
             if (ok) adopt(*b);
             else b->release();   // 失败产物自清(旧shader保留继续渲染)
             end();
+            cycleDone(seq);
         });
-        cycleDone(seq);
     });
 }
 
@@ -649,8 +666,15 @@ void dispatchGroups(const std::vector<std::string>& files,
                 auto b = std::make_shared<sbgpu::SbShaderBuild>();
                 bool ok = sbgpu::compileShadersGPUBg(*b);
                 cycleReport(seq, "softbody", ok, ok ? "" : dx11LastShaderError());
-                if (ok) fcc::mainThreadPost([b] { sbgpu::adoptShadersGPU(*b); });
-                cycleDone(seq);
+                // 完成计数随主线程换装落地(同 dispatchFxGroup, 防看门狗
+                // 放宽窗口在换装前被撤而误报卡死, #10504)
+                if (ok)
+                    fcc::mainThreadPost([b, seq] {
+                        sbgpu::adoptShadersGPU(*b);
+                        cycleDone(seq);
+                    });
+                else
+                    cycleDone(seq);   // 无换装: 失败已上报, 直接完成
             });
         } else if (g == "particles") {
             dispatchParticles(seq);
