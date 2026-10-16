@@ -161,17 +161,12 @@
             }
             float3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
-            // === #2225 航点arrive进场制动 (arrBrake6/arrMem6声明在f1) ===
-            // 满速seek无减速+持有期门控重决策: 到达早于持有期满的鱼继续
-            // seek已到达航点=穿越目标点, seek方向翻转180°(转弯半径≈
-            // slowRef/6≈8px)满速折返再穿越=原地乒乓打转直到持有期满
-            // (慢游腿持有3~6s)。arrive=近距期望速度按距离比例衰减, 减速
-            // 滑入航点悬停等重决策; 巡航腿行程3~6s>持有1.3~2.2s到达即换
-            // 点, 制动恒1零影响。成员(arrMem6)目标=头鱼航点+偏移, 无自有
-            // 持有期, 按近距驻留(头鱼换点/换届夺槽恢复满速)。
-            bool restLegA6 = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+            // #2225 航点arrive制动: 持有期内接近航点(制动距=0.8s期望速度
+            // 行程)时期望速度按距离比例衰减, 减速滑入航点悬停等重决策,
+            // 不满速穿越航点折返。常规航段行程3~6s>持有期1.3~2.2s到达即
+            // 重决策, 制动恒1。arrBrake6/arrMem6声明在f1(f5消费)。
             bool wpHoldA6 = (p.extra2.w < -0.5 && -p.extra2.w > time);
-            arrBrake6 = (restLegA6 && wpHoldA6 && p.extra3.x < -1.5
+            arrBrake6 = (wpHoldA6 && p.extra3.x < -1.5
                          && !escRun6 && fishSteerW <= 0.001)
                       ? clamp(distF / max(paceSp * 0.8, 1.0), 0.0, 1.0)
                       : 1.0;
@@ -469,7 +464,11 @@
                  float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
                  float vl = length(vel);
                  float wMax = 6.0 * vl / slowRef;             // 转弯速度×2
-                 wMax = max(wMax, 6.0 + 26.0 * turnSeekF);   // 32rad/s(180°掉头0.1s)
+                 // #10457: C-start地板仅逃离/交互期/速度信任开(≥0.30×
+                 // 巡航)时放行 — 低速悬停鱼ω上限回落速度耦合, 不原地转向。
+                 if(fleeAll6 || fishSteerW > 0.001
+                    || vl > 0.30 * max(cruiseBaseF, 1.0))
+                     wMax = max(wMax, 6.0 + 26.0 * turnSeekF);
                 float3 vn = vel / vl;
                 // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
                 float3 axisW = cross(velDir0F, vn);
