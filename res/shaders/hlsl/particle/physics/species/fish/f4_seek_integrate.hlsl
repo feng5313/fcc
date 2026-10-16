@@ -464,10 +464,12 @@
                  float slowRef = max(baseNow * 1.5 * wobSp, 1.0);
                  float vl = length(vel);
                  float wMax = 6.0 * vl / slowRef;             // 转弯速度×2
-                 // #10457: C-start地板仅逃离/交互期/速度信任开(≥0.30×
-                 // 巡航)时放行 — 低速悬停鱼ω上限回落速度耦合, 不原地转向。
+                 // #10457/#10470: C-start地板仅逃离/交互期/速度信任开
+                 // (≥0.30×巡航)且当前腿非idle/低速腿时放行 — idle腿
+                 // (paceSp<1)残留巡航速度也不放行, ω回落速度耦合
+                 // 6×v/slowRef, 低速不原地转向。
                  if(fleeAll6 || fishSteerW > 0.001
-                    || vl > 0.30 * max(cruiseBaseF, 1.0))
+                    || (paceSp >= 1.0 && vl > 0.30 * max(cruiseBaseF, 1.0)))
                      wMax = max(wMax, 6.0 + 26.0 * turnSeekF);
                 float3 vn = vel / vl;
                 // 3D航向变化: 轴=axisW(模=sin dAng), 角=dAng∈[0,π]
@@ -564,17 +566,17 @@
                     : maxSpdF * 0.45;
                 // #2212 群整群idle悬停(paceSp=0): 地板≈0 — 锚速地板
                 // (0.85×锚速)会把悬停成员强行拉起, 破坏整群休游。
-                // #2225(需求③): 单鱼idle同样豁免 — 巡航地板0.45在vel衰减
-                // ≤0.01时按脉冲向idle航点(本格中心+jitter, 方向任意)重注
-                // 速度, 幅值高于yaw信任门(6~20pxS)=idle鱼逐脉冲转向+爬行
-                // (悬停失效); 地板0.02×maxSpd≈2pxS<信任门→航向冻结+真悬停,
-                // 与群游idle同语义(航点决策下一状态为idle时不再转向)。
-                if(paceSp < 1.0) vminF = maxSpdF * 0.02;
+                // #2225(#10470): 单鱼/群idle腿地板归0 — 0.02×maxSpd对
+                // 大maxSpdF鱼(600pxS→12pxS)超过yaw信任门低端(6pxS),
+                // 静态拉升使idle稳态速度常驻信任带(trustF>0)=EMA头跟随
+                // 分离力/噪声方向=idle直接转向; 归0后vel阻尼归零, 头冻结。
+                if(paceSp < 1.0) vminF = 0.0;
                 // #2225 arrive驻留豁免巡航/锚速地板 — 否则地板把穿越速度
-                // 重新注回=满速折返乒乓复辟; 驻留微速2pxS<信任门=真悬停。
+                // 重新注回=满速折返乒乓复辟; 驻留地板归0同idle(信任带内
+                // 静态拉升=头跟随)。
                 // (ram ventilation地板在下方仍生效: 速游鱼物种无休游腿,
                 // arrBrake6本就不触发, 成员驻留也保持0.72×minSpd不停游)
-                if(arrBrake6 < 1.0 || arrMem6 < 1.0) vminF = maxSpdF * 0.02;
+                if(arrBrake6 < 1.0 || arrMem6 < 1.0) vminF = 0.0;
                 // ram ventilation(快速鱼任何时候都应该快速, 慢下来就会死) —
                 // 远洋速游鱼(巡航≥115px/s@1080: 蓝枪150/
                 // 黄鳍135/蓝旗140/鲣128/银鲨122)呼吸依赖持续游动, 无悬停
