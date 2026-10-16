@@ -4942,54 +4942,18 @@ int main(int argc, char **argv) {
       // 后台忙碌提示采样(#2103): 热重载/编译/插件/扩展/预加载/缩略图状态聚合
       busy::tick();
 
-      // 脏标志优化
+      // 主循环节奏 — (#2220 风主钦定) 全模式统一, 不允许任何整段休眠:
+      // 旧「脏标志优化」在空闲时 sleep+continue 跳过全部帧内环节, 唯一影响
+      // = ImGui 事件队列停消费(消息泵只入队): 首击只唤醒、二击执行首击操作;
+      // 音乐/视频模式从不落入该分支(媒体播放列入不可休眠名单)所以从无此病。
+      // 现删除该分支 — 每帧跑完整流程, 循环节奏只由帧尾既有帧率限制器
+      // (fpsMode/hpWaitUntil, 与音乐模式同款)控制; 呈现层限频(UPLW 30fps/
+      // pmode2 900fps 空转节流)保留, 且欠屏标志保证被跳过的变化帧必补屏。
       {
         bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||
                          g_viewer.isDragging;
-        bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
-                             g_overlay.isDraggingCurve ||
-                             g_overlay.hoverCurveIdx >= 0;
-        bool hasVisibleCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-        bool softBodyActive = hasVisibleCurves || g_softbody.active;
-        // 树林/草地摆动持续动画 (微风/声浪驱动) — 不可休眠
-        // 挂饰摆动同理 — 不可休眠
-        bool swayAnimating = hasWindSwayCurves() || dx11orn::shouldRun();
         if (animating)
           g_viewer.showInfoBar();
-        bool needsRefresh = g_viewer.infoBarVisible ||
-                            (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime);
-        bool pendingLoad = !g_viewer.pendingImagePath.empty();
-        bool videoPlaying =
-            g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
-        bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
-                        isCurvePhysicsOpen() || isAssocPromptOpen() ||
-                        crashrep::isCrashReportWindowOpen() ||
-                        hotreload::isErrorWindowOpen() ||  // 报错窗口打开期间不休眠
-                        editor::isEditorActive() ||
-                         (particles::g_particleUI &&
-                          (particles::g_particleUI->isPanelOpen() ||
-                           // RPC/扩展发射器/面板slot组在跑 — 数据在场即激活(#10227)
-                           particles::g_particleUI->hasMainEmitters() ||
-                           particles::g_particleUI->hasFsEmitters())) ||
-                         plugins().hasDrawCallbacks() ||
-                         // (#2220) ImGui 弹窗(右键菜单/下拉框/模态框)或独立
-                         // 面板打开期间不休眠 — 弹窗是活动 UI, 其 hover/点击
-                         // 依赖渲染帧消费 ImGui 事件队列(消息泵只入队); 休眠
-                         // = NewFrame 停 = 事件停滞: 菜单点击无反应/迟一拍
-                         // 执行/卡死感(键盘走 keybind 不受影响)。
-                         anyPanelOrPopupOpen();
-        if (!g_viewer.needsUpdate && !animating && !overlayActive &&
-            !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
-            !softBodyActive && !videoPlaying && !uiActive &&
-            !g_viewer.slideshowActive && // 幻灯片模式定时切图不可休眠
-            !dx11FastPresentOwed() && // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
-            g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
-            g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0 &&
-            !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
-            !debugServerCapturePending()) {
-          std::this_thread::sleep_for(std::chrono::microseconds(500));
-          continue;
-        }
         g_viewer.needsUpdate = false;
       }
 
