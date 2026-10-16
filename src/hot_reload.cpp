@@ -69,9 +69,11 @@ std::thread s_watchThr;
 int (*s_legacyFallback)() = nullptr;
 
 #ifdef _WIN32
-// ---- 后台编译job线程 (DX域: 纯D3DCompile+设备Create, 线程安全, 无GL ctx;
-// F#2173: 借用ctx/wgl段整体移除, 保留job队列架构 — particles组后台编译
-// 与render组同类, 换装仍经particleRunOnOwner回owner(主线程)线程) ----
+// ---- 后台编译job线程 (#2217/#2228铁律: **纯D3DCompile产blob, 零设备
+// Create\*调用** — Create*Shader与主线程Present并发在NVIDIA驱动有崩溃
+// 路径, 实锤nvwgf2umx驱动线程C0000005; particles/softbody组blob→Create*
+// 统一经particleRunOnOwner/mainThreadPost回owner主线程adopt;
+// F#2173: 借用ctx/wgl段整体移除, 保留job队列架构) ----
 std::thread s_glThr;
 std::mutex s_glMtx;
 std::condition_variable s_glCv;

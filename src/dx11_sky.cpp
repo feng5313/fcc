@@ -288,6 +288,9 @@ static void bakeWorker(BakeStats* s, int N) {
         }
     }
 }
+// 主线程上传段前置声明(#2217: 设备Create*归主线程; 定义在bakeCloudNoise后)
+void bakeCloudNoiseUpload(
+    std::vector<std::vector<unsigned short>>&& mips);
 void bakeCloudNoise() {
     static bool s_bakeDone = false;         // 失败也只试一次 (防每帧重试刷屏)
     if (s_bakeDone || s_noise3DSrv || !g_dx11.device || !g_dx11.context) return;
@@ -337,30 +340,6 @@ void bakeCloudNoise() {
                     }
                 }
     }
-    // ── 纹理创建 (初始数据上传; TEXTURE3D UAV 本机不可用 → 无需 UAV) ──
-    D3D11_TEXTURE3D_DESC td = {};
-    td.Width = N; td.Height = N; td.Depth = N;
-    td.MipLevels = kMips;                   // 全链 (march 按步距 LOD 抗混叠)
-    // #2100 根因: 本机驱动 TEXTURE3D typed UAV 全格式 E_INVALIDARG
-    // (uav_test.cpp 实证: RGBA8/RGBA16F/R32* 均 0x80070057, 2D UAV 正常)
-    // → GPU CS 烘焙从未写入, t7 一直采样空纹理 → 云密度均匀 = 无云
-    // CPU 烘焙后无 UAV 需求 → 直接 16F (8bit 量化等值线 = 棱角隙/闪粉)
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    td.Usage = D3D11_USAGE_IMMUTABLE;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA init[kMips] = {};
-    for (int m = 0; m < kMips; m++) {
-        const UINT ns = (UINT)N >> m;
-        init[m].pSysMem = mips[m].data();
-        init[m].SysMemPitch = ns * 8;
-        init[m].SysMemSlicePitch = ns * ns * 8;
-    }
-    HRESULT hrt = g_dx11.device->CreateTexture3D(&td, init, &s_noise3D);
-    if (FAILED(hrt) || !s_noise3D) {
-        bakeLog("[sky] 噪声 3D 纹理创建失败 hr=0x%08lx", (unsigned long)hrt);
-        return;
-    }
-    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA16F 128^3 + %d级mip链)", kMips);
     // ── 读回验证 (一次性): 统计各通道 min/max/mean — 平场/空纹理直接暴露
     //    (#2100 0.108 平场事故的根因定位器) ──
     {
@@ -389,6 +368,50 @@ void bakeCloudNoise() {
                     mn[2], mx[2], sum[2] / cnt,
                     mn[3], mx[3], sum[3] / cnt);
     }
+    // ── 上传投递主线程 (#2217/#2228铁律: 设备Create*与主线程Present并发
+    //    在NVIDIA驱动有崩溃路径 — 本函数在后台warmUp/kickBake线程执行,
+    //    CreateTexture3D/SRV/Sampler移主线程; 数据经shared_ptr move,
+    //    主循环mainThreadPump泵到即上传, frame()消费s_noise3DSrv语义
+    //    不变(上传前null早退=渐进出现)) ──
+    auto mipsPtr =
+        std::make_shared<std::vector<std::vector<unsigned short>>>(
+            std::move(mips));
+    fcc::mainThreadPost([mipsPtr] {
+        bakeCloudNoiseUpload(std::move(*mipsPtr));
+    });
+}
+
+// 主线程: 烘焙数据→GPU纹理 (bakeCloudNoise后台数据段投递; #2217设备
+// Create*归主线程)。mips 所有权消费(一次性)。
+void bakeCloudNoiseUpload(
+    std::vector<std::vector<unsigned short>>&& mips) {
+    const UINT N = 128;
+    const int kMips = (int)mips.size();   // 8: 128,64,...,1
+    if (kMips < 1 || !g_dx11.device) return;
+    // ── 纹理创建 (初始数据上传; TEXTURE3D UAV 本机不可用 → 无需 UAV) ──
+    D3D11_TEXTURE3D_DESC td = {};
+    td.Width = N; td.Height = N; td.Depth = N;
+    td.MipLevels = kMips;                 // 全链 (march 按步距 LOD 抗混叠)
+    // #2100 根因: 本机驱动 TEXTURE3D typed UAV 全格式 E_INVALIDARG
+    // (uav_test.cpp 实证: RGBA8/RGBA16F/R32* 均 0x80070057, 2D UAV 正常)
+    // → GPU CS 烘焙从未写入, t7 一直采样空纹理 → 云密度均匀 = 无云
+    // CPU 烘焙后无 UAV 需求 → 直接 16F (8bit 量化等值线 = 棱角隙/闪粉)
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init[8] = {};
+    for (int m = 0; m < kMips && m < 8; m++) {
+        const UINT ns = (UINT)N >> m;
+        init[m].pSysMem = mips[m].data();
+        init[m].SysMemPitch = ns * 8;
+        init[m].SysMemSlicePitch = ns * ns * 8;
+    }
+    HRESULT hrt = g_dx11.device->CreateTexture3D(&td, init, &s_noise3D);
+    if (FAILED(hrt) || !s_noise3D) {
+        bakeLog("[sky] 噪声 3D 纹理创建失败 hr=0x%08lx", (unsigned long)hrt);
+        return;
+    }
+    bakeLog("[sky] bake CPU烘焙完成并上传 (RGBA16F 128^3 + %d级mip链)", kMips);
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.Format = td.Format;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
@@ -403,6 +426,7 @@ void bakeCloudNoise() {
     spd.MaxLOD = D3D11_FLOAT32_MAX;
     g_dx11.device->CreateSamplerState(&spd, &s_samp3D);
     bakeLog("[sky] 云噪声 3D 纹理烘焙完成 srv=%d", s_noise3DSrv ? 1 : 0);
+    g_viewer.needsUpdate = true;   // 上传完成唤醒渲染帧(数据段唤醒时SRV未必就绪)
 }
 
 // 场景快照 (合成 pass 基底)

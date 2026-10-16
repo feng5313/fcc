@@ -12,6 +12,10 @@
 #include <cstdint>
 #include <vector>
 
+// d3dcommon.h: ID3DBlob完整声明(#2217 blob改造 — 裸前置声明与
+// interface ID3DBlob : IUnknown 在特定include顺序下C2371冲突)
+#include <d3dcommon.h>
+
 // COM指针前向声明 — 必须在namespace sbgpu之外的
 // 全局域(d3d11.h同名的完整定义兼容; 放namespace内会遮蔽全局COM类型)。
 struct ID3D11ComputeShader;
@@ -111,15 +115,19 @@ int precompileShaders();
 bool reloadShadersGPU();
 
 // 后台编译/主线程换装拆分 (热重载中心异步执行)。
+// #2217/#2228铁律: **blob形态** — 后台线程纯D3DCompile产blob零设备
+// Create\*调用(Create*Shader与主线程Present并发在NVIDIA驱动有崩溃
+// 路径, 实锤nvwgf2umx驱动线程C0000005); blob→Create*Shader归主线程
+// adoptShadersGPU。
 struct SbShaderBuild {
-  ID3D11ComputeShader *verlet = nullptr, *pbd = nullptr, *render = nullptr,
-                      *renderBilinear = nullptr, *bindRigidAccum = nullptr,
-                      *bindRigidApply = nullptr;
+  ID3DBlob *verlet = nullptr, *pbd = nullptr, *render = nullptr,
+           *renderBilinear = nullptr, *bindRigidAccum = nullptr,
+           *bindRigidApply = nullptr;
   void release();
 };
-/// 任意线程: 编译+创建全部CS (源码锁内拷贝); 失败返回false(产物自清)。
+/// 任意线程: **纯D3DCompile产blob**(零设备Create*); 失败返回false(产物自清)。
 bool compileShadersGPUBg(SbShaderBuild &b);
-/// 主线程: 换装 (失败/不完整产物自清, 保留旧shader)。
+/// 主线程: 换装 (blob→Create*Shader+swap; 失败/不完整产物自清, 保留旧shader)。
 void adoptShadersGPU(SbShaderBuild &b);
 
 /// 上传粒子数据到GPU（rebuild时调用）

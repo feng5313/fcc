@@ -24,6 +24,7 @@
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
 #include "fx_curve_mask.h"
+#include "main_dispatch.h"   // fcc::mainThreadPost (#2217: initGPU设备Create*归主线程)
 // 快速渲染模式标志 (dx11_context.cpp)
 extern bool g_fastRenderMode;
 #endif
@@ -242,16 +243,24 @@ void initSoftBodyRender() {
     dbgPrint("[布料渲染] CPU模式 (--cpu 强制)\n");
     return;
   }
-  // 异步初始化GPU：在后台线程编译compute shader，
-  // 不阻塞首图显示。GPU就绪前物理效果不可用，图片直接显示。
+  // 异步初始化GPU：后台线程只做纯D3DCompile预热磁盘缓存(#2217/#2228
+  // 铁律: Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径,
+  // 实锤nvwgf2umx驱动线程C0000005 — 旧版后台initGPU在init线程
+  // compileCS含CreateComputeShader=崩溃路径), 设备对象创建(initGPU:
+  // Create*Shader×6+常量/结构化缓冲)投递主线程执行 — 主循环mainThreadPump
+  // 泵到即建(磁盘缓存已热, 毫秒级); 就绪前物理效果不可用, 图片直接显示
+  // (与旧版"GPU就绪前不可用"语义一致)。
   std::thread([]() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    if (sbgpu::initGPU()) {
-      s_useGPU.store(true, std::memory_order_release);
-      dbgPrint("[布料渲染] GPU Compute Shader 模式 (异步初始化完成)\n");
-    } else {
-      dbgPrint("[布料渲染] GPU初始化失败\n");
-    }
+    sbgpu::precompileShaders();   // 纯D3DCompile写磁盘缓存(任意线程安全)
+    fcc::mainThreadPost([]() {
+      if (sbgpu::initGPU()) {
+        s_useGPU.store(true, std::memory_order_release);
+        dbgPrint("[布料渲染] GPU Compute Shader 模式 (主线程初始化完成)\n");
+      } else {
+        dbgPrint("[布料渲染] GPU初始化失败\n");
+      }
+    });
   }).detach();
 #else
   dbgPrint("[布料渲染] CPU模式 (非DX11)\n");

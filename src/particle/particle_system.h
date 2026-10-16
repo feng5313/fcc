@@ -936,28 +936,30 @@ public:
     // 资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
     /// 编译期间粒子继续用旧 program 渲染(画面不冻结), 编毕换装毫秒级。
 #ifdef FCC_USE_DX11
-    /// DX11版程序集: 计算域CS句柄(D域10个; D3DCompile后台线程+主线程换装,
-    /// 仿 render::dx11CompileRenderShadersBg)。render/mesh/rain/ripple为
-    /// VS/PS渲染域句柄 — 子任务E(particle_system_dx11_render.cpp)挂载点,
-    /// D域恒null(D版adopt不校验渲染域; E接力后按需填充)。
+    /// DX11版程序集: **blob形态**(D3DCompile产物; #2228铁律: 后台线程零
+    /// 设备Create* — Create*Shader与主线程Present并发在NVIDIA驱动有崩溃
+    /// 路径, 故buildReloadProgs(bg线程)只产blob, adoptReloadProgs(owner
+    /// 线程)才做blob→Create*Shader+换装)。D域10个CS blob + render/mesh/
+    /// rain/ripple渲染域VS/PS blob — 子任务E(particle_system_dx11_render.cpp)
+    /// 挂载点, D域恒null(D版adopt不校验渲染域; E接力后按需填充)。
     struct ReloadProgs {
-        ID3D11ComputeShader* physics = nullptr;
-        ID3D11ComputeShader* emit = nullptr;
-        ID3D11ComputeShader* defrag = nullptr;
-        ID3D11ComputeShader* compact = nullptr;
-        ID3D11ComputeShader* sort = nullptr;        // cs_mesh_sort
-        ID3D11ComputeShader* bbSort = nullptr;      // cs_bb_sort
-        ID3D11ComputeShader* luaSpawn = nullptr;    // Lua精确出生CS
-        ID3D11ComputeShader* luaClear = nullptr;    // Lua快照清场CS
-        ID3D11ComputeShader* luaSetState = nullptr; // Lua活粒子属性批更新CS
-        ID3D11ComputeShader* fillSentinel = nullptr;
-        // ---- 子任务E挂载点: 渲染域(VS/PS)句柄 ----
-        ID3D11VertexShader* renderVS = nullptr;  ID3D11PixelShader* renderPS = nullptr;
-        ID3D11VertexShader* meshVS = nullptr;    ID3D11PixelShader* meshPS = nullptr;
-        ID3D11VertexShader* rainVS = nullptr;    ID3D11PixelShader* rainPS = nullptr;
-        ID3D11VertexShader* rippleDropVS = nullptr;  ID3D11PixelShader* rippleDropPS = nullptr;
-        ID3D11VertexShader* rippleUpdateVS = nullptr; ID3D11PixelShader* rippleUpdatePS = nullptr;
-        ID3D11VertexShader* rippleRenderVS = nullptr; ID3D11PixelShader* rippleRenderPS = nullptr;
+        ID3DBlob* physics = nullptr;
+        ID3DBlob* emit = nullptr;
+        ID3DBlob* defrag = nullptr;
+        ID3DBlob* compact = nullptr;
+        ID3DBlob* sort = nullptr;        // cs_mesh_sort
+        ID3DBlob* bbSort = nullptr;      // cs_bb_sort
+        ID3DBlob* luaSpawn = nullptr;    // Lua精确出生CS
+        ID3DBlob* luaClear = nullptr;    // Lua快照清场CS
+        ID3DBlob* luaSetState = nullptr; // Lua活粒子属性批更新CS
+        ID3DBlob* fillSentinel = nullptr;
+        // ---- 子任务E挂载点: 渲染域(VS/PS) blob ----
+        ID3DBlob* renderVS = nullptr;  ID3DBlob* renderPS = nullptr;
+        ID3DBlob* meshVS = nullptr;    ID3DBlob* meshPS = nullptr;
+        ID3DBlob* rainVS = nullptr;    ID3DBlob* rainPS = nullptr;
+        ID3DBlob* rippleDropVS = nullptr;  ID3DBlob* rippleDropPS = nullptr;
+        ID3DBlob* rippleUpdateVS = nullptr; ID3DBlob* rippleUpdatePS = nullptr;
+        ID3DBlob* rippleRenderVS = nullptr; ID3DBlob* rippleRenderPS = nullptr;
         /// 释放全部对象并归零(失败/放弃路径; 所有权未转移产物自清)
         void release();
         /// 程序集内容签名(FNV-1a over 各hlsl源码, 与 dx11CompileShader
@@ -990,7 +992,18 @@ public:
     bool buildReloadProgs(ReloadProgs& n);
     /// 换装 (仅粒子owner线程): 全部有效→采纳新/删旧; 任一无效→保留旧并
     /// 置 lastReloadOk_=false + 编译错误。n 内对象所有权转移(成功)或自清(失败)。
+    /// #2228铁律: 内部做 blob→Create*Shader+换装 — 必须owner(主)线程调用
+    /// (Create*Shader与Present并发在NVIDIA驱动有崩溃路径)。
     void adoptReloadProgs(ReloadProgs& n);
+#ifdef FCC_USE_DX11
+    /// init线程产出的程序集blob在主线程换装(#2228铁律: init后台线程
+    /// 只D3DCompile产blob, Create*Shader归主线程)。主线程帧驱动入口
+    /// (runParticleFrameDX首部)每帧调用: pendingAdoptInit_ 非空→adopt
+    /// (Create×23+swap, 毫秒级一次性); 已消费/未就绪零成本查询返回。
+    /// 返回true=CS已就绪(或换装成功); false=blob仍在途/换装失败
+    /// (本帧跳过粒子dispatch)。
+    bool ensureAdoptInitProgs();
+#endif
 
     /// base 形态程序集构建(静态, 不依赖系统实例状态) — 用
     /// getSourceCopyBase 的源码(无注入拼接)构建全量粒子程序(核心8+render+
@@ -1467,6 +1480,13 @@ private:
     void uploadVariantParamsDX();          // dirty时整表UpdateSubresource(1MB, 低频)
     void ensureZeroFillCS();               // 内嵌zero-fill CS一次性编译(owner线程)
     void dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen); // GPU清零(glClearBufferSubData等价)
+    // init线程编译产出的程序集blob暂存(#2228铁律: init后台线程只产blob,
+    // Create*Shader归主线程) — init线程写pendingAdoptInit_后release置
+    // pendingInitReady_=true; 主线程ensureAdoptInitProgs acquire见true→
+    // adopt(move消费)后置false(原子序happens-before, 单写单读无竞争)。
+    // sig空=无产物(编译失败)。shutdown释放残留blob。
+    ReloadProgs pendingAdoptInit_;
+    std::atomic<bool> pendingInitReady_{false};
 #else
     uint32_t variantSSBO_ = 0;       // binding=13 (12=SlotEpochs 占用)
     void ensureVariantSSBO();        // GL线程: 懒创建+首上传

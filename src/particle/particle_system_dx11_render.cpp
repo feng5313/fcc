@@ -167,6 +167,30 @@ static bool compilePSFrom(const char* relPath, ID3D11PixelShader** out) {
     blob->Release();
     return SUCCEEDED(hr) && *out;
 }
+// 纯编译版(#2217/#2228铁律): 任意线程安全 — 只D3DCompile产blob,
+// 零设备Create*调用; blob→Create*Shader归owner线程adopt。
+// 热重载bg/init线程用; compileVS/PSFrom仅保留给主线程懒加载路径
+// (ensureRenderProgramsDX/ensureRippleSim)。
+static bool compileVSBlobFrom(const char* relPath, ID3DBlob** out) {
+    std::string src;
+    if (!psrcCopy(relPath, src)) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(src.c_str(), "VSMain", "vs_5_0",
+                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+        return false;
+    *out = blob;
+    return true;
+}
+static bool compilePSBlobFrom(const char* relPath, ID3DBlob** out) {
+    std::string src;
+    if (!psrcCopy(relPath, src)) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(src.c_str(), "PSMain", "ps_5_0",
+                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+        return false;
+    *out = blob;
+    return true;
+}
 // 渲染域选择(ensureRenderProgramsDX)
 constexpr int kDomAll = 0, kDomRender = 1, kDomMesh = 2, kDomRain = 3;
 // 渲染域SRV解绑(帧尾: 防下帧CS UAV同资源hazard — SRV残留绑定与UAV互斥)
@@ -1731,14 +1755,15 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
 }
 
 // ============================================================================
-// 热重载渲染域构建(buildReloadProgs的E域部分; 任意线程,
-// D3DCompile+Create*Shader线程安全)。失败返回false(n由调用方release清理)。
+// 热重载渲染域构建(buildReloadProgs的E域部分; 任意线程, **纯D3DCompile
+// 产blob零设备Create\***(#2217/#2228铁律 — Create*Shader与主线程Present
+// 并发在NVIDIA驱动有崩溃路径; blob→Create*归owner线程adopt))。
+// 失败返回false(n由调用方release清理)。
 // ============================================================================
 bool ParticleSystem::buildReloadRenderDomain(ReloadProgs& n, bool wantMesh,
                                              bool wantRain, bool wantRipple) {
-    if (!g_dx11.device) return false;
     struct Ent { const char* vsRel; const char* fsRel;
-                 ID3D11VertexShader** vs; ID3D11PixelShader** ps; bool want; };
+                 ID3DBlob** vs; ID3DBlob** ps; bool want; };
     Ent ents[] = {
         {"hlsl/particle/vs_particle.hlsl", "hlsl/particle/fs_particle.hlsl",
          &n.renderVS, &n.renderPS, true},
@@ -1756,7 +1781,7 @@ bool ParticleSystem::buildReloadRenderDomain(ReloadProgs& n, bool wantMesh,
     };
     for (auto& e : ents) {
         if (!e.want) continue;
-        if (!compileVSFrom(e.vsRel, e.vs) || !compilePSFrom(e.fsRel, e.ps)) {
+        if (!compileVSBlobFrom(e.vsRel, e.vs) || !compilePSBlobFrom(e.fsRel, e.ps)) {
             dbgPrint("[particles] buildReloadRenderDomain: %s 编译失败: %s\n",
                      e.fsRel, dx11LastShaderError());
             return false;   // 已建部分由调用方n.release()清理

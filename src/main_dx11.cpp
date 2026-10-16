@@ -2691,6 +2691,16 @@ int main(int argc, char **argv) {
     PwResult r;
     r.w = particleW;
     r.h = particleH;
+    // #2217/#2228铁律: init线程只产blob — 主线程首帧在此换装
+    // (blob→Create*Shader×23+swap, 一次性毫秒级; Create*Shader与Present
+    // 并发在NVIDIA驱动有崩溃路径)。任一系统CS未就绪→本帧跳过粒子帧
+    // (pending下帧继续, 换装完成后此处零成本查询)。
+    if (particles::g_particleSystem &&
+        !particles::g_particleSystem->ensureAdoptInitProgs())
+      return r;
+    if (particles::g_particleSystemFS &&
+        !particles::g_particleSystemFS->ensureAdoptInitProgs())
+      return r;
     // 首次调用分段计时(一次性) — 定位首帧耗时构成
     static bool s_coreTimed = false;
     const bool coreTimed = !s_coreTimed;

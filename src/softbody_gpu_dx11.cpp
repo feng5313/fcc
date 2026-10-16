@@ -219,6 +219,9 @@ static void initGPUImpl() {
 
 // 热重载 — 只重编 CS, 缓冲/UAV/常量全部保留。
 // 先编好新的再释放旧的: 任一失败时保留旧对象继续渲染。
+// 调用线程约束(#2217): 仅owner线程 — 主程序=gen暖机线程(无Present并发,
+// pollHotReload路径)或主线程; 热重载中心走compileShadersGPUBg(bg纯编译)
+// +mainThreadPost(adoptShadersGPU)分离路径(见hot_reload.cpp)。
 bool reloadShadersGPU() {
   if (!g_dx11.device) return false;
   SbShaderBuild b;
@@ -228,6 +231,7 @@ bool reloadShadersGPU() {
 }
 
 // ---- 资源热重载: softbody组 后台编译/主线程换装 ----
+// #2217/#2228铁律: blob形态 — bg纯D3DCompile, Create*Shader归主线程。
 void SbShaderBuild::release() {
   if (verlet) verlet->Release();
   if (pbd) pbd->Release();
@@ -238,10 +242,11 @@ void SbShaderBuild::release() {
   *this = SbShaderBuild{};
 }
 
-// 任意线程: D3DCompile+设备Create(无线程标志=安全); 源码锁内拷贝防悬挂。
+// 任意线程: **纯D3DCompile产blob**(零设备Create\*调用, #2217/#2228铁律:
+// Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径 — 旧注释
+// "无线程标志=安全"已被#2228实证推翻); 源码锁内拷贝防悬挂。
 bool compileShadersGPUBg(SbShaderBuild &b) {
-  if (!g_dx11.device) return false;
-  struct Item { const char *rel; ID3D11ComputeShader **out; const char *name; };
+  struct Item { const char *rel; ID3DBlob **out; const char *name; };
   std::string s[6];
   Item items[6] = {
       {"hlsl/softbody/cs_verlet.hlsl", &b.verlet, "Verlet"},
@@ -258,20 +263,43 @@ bool compileShadersGPUBg(SbShaderBuild &b) {
       return false;
     }
   for (int i = 0; i < 6; i++) {
-    *items[i].out = compileCS(s[i].c_str(), items[i].name);
-    if (!*items[i].out) {
+    ID3DBlob *blob = nullptr;
+    if (!dx11CompileShader(s[i].c_str(), "main", "cs_5_0", &blob) || !blob) {
       dbgPrint("[GPU布料] 热重载bg: CS编译失败 %s, 保留旧shader\n", items[i].name);
+      if (blob) blob->Release();
       b.release();
       return false;
     }
+    *items[i].out = blob;
   }
   return true;
 }
 
-// 主线程: 换装 — 释放旧CS, 采纳新 (失败/不完整产物自清保留旧)。
+// 主线程: 换装 — blob→Create*Shader(本线程)+释放旧CS+采纳新
+// (失败/不完整产物自清保留旧; 全有或全无)。
 void adoptShadersGPU(SbShaderBuild &b) {
+  if (!g_dx11.device) {   // 设备未建/已回收: 放弃换装(防御)
+    b.release();
+    return;
+  }
   if (!b.verlet || !b.pbd || !b.render || !b.renderBilinear ||
       !b.bindRigidAccum || !b.bindRigidApply) {
+    b.release();
+    return;
+  }
+  ID3D11ComputeShader *mk[6] = {};
+  bool ok = true;
+  ID3DBlob *blobs[6] = {b.verlet, b.pbd, b.render, b.renderBilinear,
+                        b.bindRigidAccum, b.bindRigidApply};
+  for (int i = 0; i < 6 && ok; i++)
+    ok = SUCCEEDED(g_dx11.device->CreateComputeShader(
+                       blobs[i]->GetBufferPointer(), blobs[i]->GetBufferSize(),
+                       nullptr, &mk[i]))
+         && mk[i];
+  if (!ok) {   // Create失败(设备移除等): 放弃换装保留旧
+    for (auto *p : mk)
+      if (p) p->Release();
+    dbgPrint("[GPU布料] 热重载: blob→Create*Shader失败, 保留旧shader\n");
     b.release();
     return;
   }
@@ -281,13 +309,13 @@ void adoptShadersGPU(SbShaderBuild &b) {
   if (s_csRenderBilinear) s_csRenderBilinear->Release();
   if (s_csBindRigidAccum) s_csBindRigidAccum->Release();
   if (s_csBindRigidApply) s_csBindRigidApply->Release();
-  s_csVerlet = b.verlet;
-  s_csPBD = b.pbd;
-  s_csRender = b.render;
-  s_csRenderBilinear = b.renderBilinear;
-  s_csBindRigidAccum = b.bindRigidAccum;
-  s_csBindRigidApply = b.bindRigidApply;
-  b = SbShaderBuild{};   // 所有权转移
+  s_csVerlet = mk[0];
+  s_csPBD = mk[1];
+  s_csRender = mk[2];
+  s_csRenderBilinear = mk[3];
+  s_csBindRigidAccum = mk[4];
+  s_csBindRigidApply = mk[5];
+  b.release();   // blob已Create消费, 释放+防调用方重复Release
   dbgPrint("[GPU布料] 热重载成功\n");
 }
 
