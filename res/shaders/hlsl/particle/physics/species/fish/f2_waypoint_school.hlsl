@@ -136,10 +136,10 @@
                     p.extra3.y = phN; p.extra2.w = t0N;
                     if(cellA >= 0){
                         p.extra3.x = -(float(cellA) + 1.0);
-                        // #10478 夺食意图点编码(格内偏移)
+                        // #10478/#10488 夺食意图点编码(格内xyz偏移)
                         float3 gszA = bioGridStep();
-                        p.extra.x = wpEncOff((wpExA - bioCellCenter(cellA)).xy
-                                             / gszA.xy);
+                        p.extra.x = wpEncOff((wpExA - bioCellCenter(cellA))
+                                             / gszA);
                         wpS = wpExA;
                         cellWpS = true;
                     }
@@ -260,12 +260,12 @@
                                      ? -(time + 3.0 + frac(seed * 2.17
                                                            + time * 3.71) * 3.0)
                                      : -(time + 1.3 + frac(saltS * 2.13) * 0.9);
-                            // #10478 意图点编码(最终格内偏移; idle/幻影腿
-                            // 消费端构造, extra.x=0无害)
+                            // #10478/#10488 意图点编码(最终格内xyz偏移;
+                            // idle/幻影腿消费端构造, extra.x编码pos偏移)
                             {
                                 float3 gszExS = bioGridStep();
-                                p.extra.x = wpEncOff((wpExS - bioCellCenter(pickS)).xy
-                                                     / gszExS.xy);
+                                p.extra.x = wpEncOff((wpExS - bioCellCenter(pickS))
+                                                     / gszExS);
                             }
                             cellS = pickS;
                             cellWpS = true;
@@ -555,11 +555,11 @@
                             cellM = pickM;
                             cellWpM = true;
                             isEvtWpM = evtW;
-                            // #10478 意图点编码(最终格内偏移)
+                            // #10478/#10488 意图点编码(最终格内xyz偏移)
                             {
                                 float3 gszExM = bioGridStep();
-                                p.extra.x = wpEncOff((wpExM - bioCellCenter(pickM)).xy
-                                                     / gszExM.xy);
+                                p.extra.x = wpEncOff((wpExM - bioCellCenter(pickM))
+                                                     / gszExM);
                             }
                             wpM = wpExM;
                         }
@@ -623,10 +623,10 @@
                         p.extra3.y = phN; p.extra2.w = t0N;
                         if(cellAh >= 0){
                             p.extra3.x = -(float(cellAh) + 1.0);
-                            // #10478 夺食意图点编码(格内偏移)
+                            // #10478/#10488 夺食意图点编码(格内xyz偏移)
                             float3 gszAh = bioGridStep();
-                            p.extra.x = wpEncOff((wpExAh - bioCellCenter(cellAh)).xy
-                                                 / gszAh.xy);
+                            p.extra.x = wpEncOff((wpExAh - bioCellCenter(cellAh))
+                                                 / gszAh);
                             headWp = wpExAh;
                             cellWp = true;
                         }
@@ -762,13 +762,13 @@
                                            ? -(time + 3.0 + frac(seed * 2.17
                                                                  + time * 3.71) * 3.0)
                                             : -(time + 1.3 + frac(saltH * 2.13) * 0.9);
-                                  // #10478 意图点编码(最终格内偏移; idle/幻影
-                                  // 腿消费端构造, extra.x=0无害)
-                                  {
-                                      float3 gszExH = bioGridStep();
-                                      p.extra.x = wpEncOff((wpExH - bioCellCenter(bestCell)).xy
-                                                           / gszExH.xy);
-                                  }
+                                   // #10478/#10488 意图点编码(最终格内xyz
+                                   // 偏移; idle/幻影腿消费端构造)
+                                   {
+                                       float3 gszExH = bioGridStep();
+                                       p.extra.x = wpEncOff((wpExH - bioCellCenter(bestCell))
+                                                            / gszExH);
+                                   }
                                   headWp = wpExH;
                                   cellWp = true;
                                  }
@@ -918,12 +918,13 @@
                                                   ? -(time + 3.0 + frac(seed * 2.17
                                                                       + time * 3.71) * 3.0)
                                                    : -(time + 1.3 + frac(saltJ2 * 2.13) * 0.9);
-                                        // #10478 意图点编码(最终格内偏移)
-                                        {
-                                            float3 gszExJ2 = bioGridStep();
-                                            p.extra.x = wpEncOff((wpExJ2 - bioCellCenter(pickJ2)).xy
-                                                                 / gszExJ2.xy);
-                                        }
+                                         // #10478/#10488 意图点编码(最终格内
+                                         // xyz偏移)
+                                         {
+                                             float3 gszExJ2 = bioGridStep();
+                                             p.extra.x = wpEncOff((wpExJ2 - bioCellCenter(pickJ2))
+                                                                  / gszExJ2);
+                                         }
                                         goalP = wpExJ2;
                                         haveGoal = true;
                                         gotH = true;
@@ -1073,12 +1074,12 @@
                                         : -(time + 1.3 + frac(saltL * 2.13) * 0.9);
                               cellL = pickL;
                               cellWpL = true;
-                              // #10478 意图点编码(最终格内偏移)
-                              {
-                                  float3 gszExL = bioGridStep();
-                                  p.extra.x = wpEncOff((wpExL - bioCellCenter(pickL)).xy
-                                                       / gszExL.xy);
-                              }
+                               // #10478/#10488 意图点编码(最终格内xyz偏移)
+                               {
+                                   float3 gszExL = bioGridStep();
+                                   p.extra.x = wpEncOff((wpExL - bioCellCenter(pickL))
+                                                        / gszExL);
+                               }
                               wpL = wpExL;
                          }
                      }

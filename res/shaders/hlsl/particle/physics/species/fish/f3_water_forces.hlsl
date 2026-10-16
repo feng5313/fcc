@@ -62,13 +62,13 @@
                         int3 cR = clamp(int3(floor(relR)), int3(1, 1, 1),
                                          int3(bioDim()) - int3(2, 2, 2));
                         p.extra3.x = -(float(bioCellIndex(cR)) + 1.0);
-                        // #10478 重生意图点=连续点tgt(格内偏移编码,
-                        // 本帧seek即朝精确重生点)
-                        {
-                            float3 gszR = bioGridStep();
-                            p.extra.x = wpEncOff((tgt - bioCellCenter(int(bioCellIndex(cR)))).xy
-                                                 / gszR.xy);
-                        }
+                         // #10478/#10488 重生意图点=连续点tgt(格内xyz
+                         // 偏移编码, 本帧seek即朝精确重生点)
+                         {
+                             float3 gszR = bioGridStep();
+                             p.extra.x = wpEncOff((tgt - bioCellCenter(int(bioCellIndex(cR))))
+                                                  / gszR);
+                         }
                         p.extra3.y = 0.0;   // #2212 重生=脱离休游节律(全新航段)
                     }
                 } else if(condT < 0.0 && bioPreyFarD < 1e8){

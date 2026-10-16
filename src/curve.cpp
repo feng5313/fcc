@@ -1435,11 +1435,18 @@ static OverlayState::OverlaySnapshot snapshotFromJson(const json &snap) {
   return s;
 }
 
-// 序列化历史快照
+// 序列化历史快照 — 只持久化最近 MAX_PERSIST_UNDO 条(尾部=最新, 与栈
+// 截断语义一致), 保证 .fcc.json 内 undo/redo 条数不超过上限
 static json historyToJsonObj(const std::vector<OverlayState::OverlaySnapshot> &hist) {
   json arr = json::array();
-  for (const auto &snapshot : hist)
-    arr.push_back(snapshotToJsonObj(snapshot));
+  size_t start = hist.size() > OverlayState::MAX_PERSIST_UNDO
+                     ? hist.size() - OverlayState::MAX_PERSIST_UNDO
+                     : 0;
+  if (start > 0)
+    dbgPrint("[Overlay] historyToJsonObj: 截断历史 %zu→%zu 条\n",
+             hist.size(), hist.size() - start);
+  for (size_t i = start; i < hist.size(); ++i)
+    arr.push_back(snapshotToJsonObj(hist[i]));
   return arr;
 }
 
@@ -1708,12 +1715,18 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
   }
 
   // undo/redo (仅当前图片; 支持纯曲线数组与{curves,particles}对象两种格式)
+  // 载入截断: 只取最近 MAX_PERSIST_UNDO 条(与持久化上限一致)
   if (fullImgPath == imagePath) {
     if (imgObj.contains("undo")) {
       const auto &undoArr = imgObj["undo"];
       if (undoArr.is_array()) {
-        for (const auto &snap : undoArr)
-          undoStack.push_back(snapshotFromJson(snap));
+        size_t start = undoArr.size() > MAX_PERSIST_UNDO
+                           ? undoArr.size() - MAX_PERSIST_UNDO : 0;
+        if (start > 0)
+          dbgPrint("[Undo#1818] 载入undo截断 %zu→%zu 条\n",
+                   undoArr.size(), undoArr.size() - start);
+        for (size_t i = start; i < undoArr.size(); ++i)
+          undoStack.push_back(snapshotFromJson(undoArr[i]));
         dbgPrint("[Undo#1818] 载入undo=%zu条(粒子条目=%zu)\n", undoStack.size(),
                  (size_t)std::count_if(undoStack.begin(), undoStack.end(),
                                        [](const OverlaySnapshot &s) {
@@ -1724,8 +1737,13 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     if (imgObj.contains("redo")) {
       const auto &redoArr = imgObj["redo"];
       if (redoArr.is_array()) {
-        for (const auto &snap : redoArr)
-          redoStack.push_back(snapshotFromJson(snap));
+        size_t start = redoArr.size() > MAX_PERSIST_UNDO
+                           ? redoArr.size() - MAX_PERSIST_UNDO : 0;
+        if (start > 0)
+          dbgPrint("[Undo#1818] 载入redo截断 %zu→%zu 条\n",
+                   redoArr.size(), redoArr.size() - start);
+        for (size_t i = start; i < redoArr.size(); ++i)
+          redoStack.push_back(snapshotFromJson(redoArr[i]));
         dbgPrint("[Undo#1818] 载入redo=%zu条\n", redoStack.size());
       }
     }
@@ -1920,12 +1938,24 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
     return;
 
   if (imgObj.contains("undo") && imgObj["undo"].is_array()) {
-    for (const auto &snap : imgObj["undo"])
-      undoStack.push_back(snapshotFromJson(snap));
+    const auto &undoArr = imgObj["undo"];
+    size_t start = undoArr.size() > MAX_PERSIST_UNDO
+                       ? undoArr.size() - MAX_PERSIST_UNDO : 0;
+    if (start > 0)
+      dbgPrint("[Undo#1818] 载入undo截断 %zu→%zu 条\n",
+               undoArr.size(), undoArr.size() - start);
+    for (size_t i = start; i < undoArr.size(); ++i)
+      undoStack.push_back(snapshotFromJson(undoArr[i]));
   }
   if (imgObj.contains("redo") && imgObj["redo"].is_array()) {
-    for (const auto &snap : imgObj["redo"])
-      redoStack.push_back(snapshotFromJson(snap));
+    const auto &redoArr = imgObj["redo"];
+    size_t start = redoArr.size() > MAX_PERSIST_UNDO
+                       ? redoArr.size() - MAX_PERSIST_UNDO : 0;
+    if (start > 0)
+      dbgPrint("[Undo#1818] 载入redo截断 %zu→%zu 条\n",
+               redoArr.size(), redoArr.size() - start);
+    for (size_t i = start; i < redoArr.size(); ++i)
+      redoStack.push_back(snapshotFromJson(redoArr[i]));
   }
   dbgPrint("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
            undoStack.size(), redoStack.size(), fname.c_str());
@@ -2630,14 +2660,21 @@ void OverlayState::load(const std::string &imagePath) {
             dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到拆分文件\n");
             // 如果拆分文件没有数据, 使用元数据中的 undo/redo
             // 纯曲线数组快照 → 转换为仅曲线条目 hasParticles=false
+            // 载入截断至最近 MAX_PERSIST_UNDO 条(与持久化上限一致)
             if (undoStack.empty() && !undoHist.empty()) {
-              for (auto &c : undoHist)
-                undoStack.push_back(OverlaySnapshot{std::move(c), {}, false});
+              size_t uStart = undoHist.size() > MAX_PERSIST_UNDO
+                                  ? undoHist.size() - MAX_PERSIST_UNDO : 0;
+              for (size_t i = uStart; i < undoHist.size(); ++i)
+                undoStack.push_back(
+                    OverlaySnapshot{std::move(undoHist[i]), {}, false});
               undoHist.clear();
             }
             if (redoStack.empty() && !redoHist.empty()) {
-              for (auto &c : redoHist)
-                redoStack.push_back(OverlaySnapshot{std::move(c), {}, false});
+              size_t rStart = redoHist.size() > MAX_PERSIST_UNDO
+                                  ? redoHist.size() - MAX_PERSIST_UNDO : 0;
+              for (size_t i = rStart; i < redoHist.size(); ++i)
+                redoStack.push_back(
+                    OverlaySnapshot{std::move(redoHist[i]), {}, false});
               redoHist.clear();
             }
             // 持久?undo/redo 到拆分文?(不修改图片文?

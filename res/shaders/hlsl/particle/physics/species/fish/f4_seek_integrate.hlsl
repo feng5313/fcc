@@ -174,8 +174,52 @@
                 if(p.extra3.y > 3.5 && p.extra3.y < 4.4){
                     targetF = pos;
                 } else if(p.extra3.y > 4.4 && p.extra3.y < 4.6){
-                    targetF = pos + float3(-sin(yawVel), cos(yawVel), 0.0)
-                            * (3.0 * bioGridStep().x);
+                    // #10482 域感知直行幻影: 原方向慢游朝墙时钳到墙前
+                    // (余量2格) — 无界幻影驱动直行撞墙=贴壁切向滑行(轴向
+                    // 平行源头)+边界驻留循环(实测12~14/21鱼聚边带, 贴壁
+                    // ±2250~2477); 钳后=墙前减速悬停等持有期满(4.5腿非
+                    // fromIdle→巡航骰可离墙)。域=决策链同源boundsCnF/
+                    // boundsExtF/diskWp(盘/盒), 不改方向只界目标(与上方
+                    // "越域目标回返=域内最近点"同族语义)。
+                    float3 hdF4 = float3(-sin(yawVel), cos(yawVel), 0.0);
+                    float tF4 = 3.0 * bioGridStep().x;
+                    float mrgF4 = 2.0 * max(bioGridStep().x, bioGridStep().y);
+                    if(diskWp > 0.5){
+                        float2 fqF4 = pos.xy - boundsCnF.xy;
+                        float rrF4 = max(diskWp - mrgF4, 1.0);
+                        float rqF4 = dot(fqF4, fqF4);
+                        if(rqF4 > rrF4 * rrF4){
+                            tF4 = 0.0;   // 已在边带: 原地悬停
+                        } else {
+                            float bF4 = dot(fqF4, hdF4.xy);
+                            float discF4 = bF4 * bF4 - (rqF4 - rrF4 * rrF4);
+                            if(discF4 > 0.0){
+                                float tHF4 = -bF4 - sqrt(discF4);
+                                if(tHF4 > 0.0) tF4 = min(tF4, tHF4);
+                            }
+                        }
+                    } else {
+                        if(abs(pos.x - boundsCnF.x) > boundsExtF.x - mrgF4
+                           || abs(pos.y - boundsCnF.y) > boundsExtF.y - mrgF4){
+                            tF4 = 0.0;   // 已在边带: 原地悬停
+                        } else {
+                            [loop] for(int aiF4 = 0; aiF4 < 2; aiF4++){
+                                float hAF4 = (aiF4 == 0) ? hdF4.x : hdF4.y;
+                                if(abs(hAF4) < 1e-4) continue;
+                                float pAF4 = (aiF4 == 0) ? pos.x : pos.y;
+                                float cAF4 = (aiF4 == 0) ? boundsCnF.x
+                                                          : boundsCnF.y;
+                                float eAF4 = (aiF4 == 0) ? boundsExtF.x
+                                                          : boundsExtF.y;
+                                float tAF4 = ((hAF4 > 0.0)
+                                              ? (cAF4 + eAF4 - mrgF4 - pAF4)
+                                              : (cAF4 - eAF4 + mrgF4 - pAF4))
+                                             / hAF4;
+                                if(tAF4 > 0.0) tF4 = min(tF4, tAF4);
+                            }
+                        }
+                    }
+                    targetF = pos + hdF4 * tF4;
                 }
             }
             float3 toTgtF = targetF - pos;

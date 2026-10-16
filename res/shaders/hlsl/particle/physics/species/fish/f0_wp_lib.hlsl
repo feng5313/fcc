@@ -71,27 +71,30 @@ float3 wpJitCenter(int cellJ, uint ownerJ){
                        (h3 - 0.5) * gszJ.z * 0.50);
 }
 
-// === #10478 精确航点坐标(风主: 航点=格内任意精确3D坐标) ===
+// === #10478/#10488 精确航点坐标(风主: 航点=格内任意精确3D坐标) ===
 // 存储: extra3.x=格索引(域合法性/到达判定/事件编码锚, 不变) +
-// extra.x=格内xy偏移编码(各10bit量化[-0.5,0.5]格, 打包≤2^20在float32
-// 尾数精确整数域); z=格z中心(决策链已wpClampDz1钳±1格=格级深度语义)。
+// extra.x=格内xyz偏移编码(各8bit量化[-0.5,0.5]格, 打包2^24=
+// float32尾数精确域, 精度格/256≈0.3px) — x/y/z三轴全连续,
+// 决策意图(方向×距离)零格离散(z=格点阵是轴向倾向源头, #10488)。
 // 决策端写编码(决策意图点: 扇区命中=fromPos+ndR×dK/兜底事件=连续点),
-// 消费端解码=格中心+精确偏移 — 方向零格离散(格中心+hash伪点会把
-// 短距慢游方向吸附轴向格=轴向倾向+跳变, #10478)。
-float wpEncOff(float2 offG){
-    float2 c = clamp(offG, float2(-0.5, -0.5), float2(0.5, 0.5)) + 0.5;
-    return float(int(clamp(c.x, 0.0, 1.0) * 1023.0 + 0.5) * 1024
-               + int(clamp(c.y, 0.0, 1.0) * 1023.0 + 0.5));
+// 消费端解码=格中心+精确偏移。
+float wpEncOff(float3 offG){
+    float3 c = clamp(offG, float3(-0.5, -0.5, -0.5), float3(0.5, 0.5, 0.5))
+             + 0.5;
+    return float(int(clamp(c.x, 0.0, 1.0) * 255.0 + 0.5) * 65536
+               + int(clamp(c.y, 0.0, 1.0) * 255.0 + 0.5) * 256
+               + int(clamp(c.z, 0.0, 1.0) * 255.0 + 0.5));
 }
 float3 wpExact(int cellE, float packedE){
     float3 cE = bioCellCenter(cellE);
     float3 gszE = bioGridStep();
     float nE = max(packedE, 0.0);
-    if(nE > 1048575.0) nE = 0.0;   // 域外防御(负/NaN/脏数据→格中心)
+    if(nE > 16777215.0) nE = 0.0;   // 域外防御(负/NaN/脏数据→格中心)
     int kE = int(nE + 0.5);
-    float ox = (float(kE / 1024) / 1023.0 - 0.5);
-    float oy = (float(kE - (kE / 1024) * 1024) / 1023.0 - 0.5);
-    return float3(cE.x + ox * gszE.x, cE.y + oy * gszE.y, cE.z);
+    float ox = float(kE / 65536) / 255.0 - 0.5;
+    float oy = float((kE / 256) % 256) / 255.0 - 0.5;
+    float oz = float(kE % 256) / 255.0 - 0.5;
+    return float3(cE.x + ox * gszE.x, cE.y + oy * gszE.y, cE.z + oz * gszE.z);
 }
 
 // 格子中心必须在鱼真正能停住的域里. 圆盘/方盒外的空格会被边墙挡成贴边滑行.
@@ -379,11 +382,14 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     float3 side = normalize(cross(d, up));
     float3 nd = normalize(d * cos(ang) + side * sin(ang));
     float pitR = 0.0;
-    // 巡游3D重瞄俯仰: 与偏航角同律(±17°~60°随机) — z与xy同角度分布
-    // =3D统一决策无轴向偏好; 事件航点保持逃离方向纯净
-    if(!evtC)
+    // 巡游3D重瞄俯仰: 浅偏置分布(平方偏置) — 帽~30°/均值~12°,
+    // 深俯仰(>45°)占比~0: 大角度俯仰腿=鱼正朝/背朝镜头游动(#10488
+    // 镜头向实测~35%巡航腿俯仰>45°的根治); 事件航点保持逃离方向纯净
+    if(!evtC){
+        float pwP = frac(salt * 3.11 + 0.37);
         pitR = (frac(salt * 7.31) < 0.5 ? -1.0 : 1.0)
-             * lerp(0.30, 1.05, frac(salt * 3.11 + 0.37));
+             * lerp(0.06, 0.52, pwP * pwP);
+    }
     float gszW = max(bioGridStep().x, 1e-3);
     float3 nOut = float3(0.0, 0.0, 0.0);
     bool hit = false;
@@ -587,8 +593,10 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
         float3 ctrE = bioCellCenter(int(bioCellIndex(use)));
         float dzE = ctrE.z - fromPos.z;
         float2 dhE = ctrE.xy - fromPos.xy;
-        if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 0.34)
+        if(abs(dzE) > 0.0 && dot(dhE, dhE) < dzE * dzE * 0.34){
             use.z = clamp(cc.z, 1, int(bioDim().z) - 2);
+            wpExOut.z = fromPos.z;   // #10488 意图点同步(格z拉回=意图z同回鱼层)
+        }
     }
     // 巡航航点距离终检(rim内推/z拉回缩水防御): <0.75×命中档距离→直航点
     // (同兜底语义, 无死锁); 事件航点不受限(8格下限独立保障)。
@@ -610,6 +618,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             }
             float3 relF = (pF - uBioGridMin) / gszF - 0.5;
             use = clamp(int3(round(relF)), int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
+            wpExOut = pF;   // #10488 直航点替换格同步意图点(防意图/格错位)
         }
     }
     // z边缘带深度位移下限(#9333顶底钉边根治): 边缘带常规航点z向内至少
@@ -622,10 +631,18 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
         float zMxG = bioDim().z - 2.0;
         int zcI = clamp(int(zcG + 0.5), 1, int(zMxG));
         int push8 = 8 + int(frac(salt * 3.71) * 17.0);   // 8..24格
-        if(zcG < 5.0 && use.z - zcI < push8)
+        if(zcG < 5.0 && use.z - zcI < push8){
             use.z = clamp(zcI + push8, 1, int(zMxG));
-        else if(zcG > zMxG - 4.0 && zcI - use.z < push8)
+            wpExOut.z = clamp(fromPos.z + float(push8) * gszW3.z,
+                              uBioGridMin.z + 1.5 * gszW3.z,
+                              uBioGridMax.z - 1.5 * gszW3.z);
+        }
+        else if(zcG > zMxG - 4.0 && zcI - use.z < push8){
             use.z = clamp(zcI - push8, 1, int(zMxG));
+            wpExOut.z = clamp(fromPos.z - float(push8) * gszW3.z,
+                              uBioGridMin.z + 1.5 * gszW3.z,
+                              uBioGridMax.z - 1.5 * gszW3.z);
+        }
     }
     // 出口水值终检(#2079): 后处理链(rim内推/终审锥/距离终检/z边缘
     // 推离)可把已验证候选改写到屏幕水外格 — 最终格水值<0.85时回退
@@ -640,6 +657,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             float3 relFin = (pFin - uBioGridMin) / max(bioGridStep(), float3(1e-4, 1e-4, 1e-4)) - 0.5;
             use = clamp(int3(round(relFin)), int3(1, 1, 1),
                         int3(bioDim()) - int3(2, 2, 2));
+            wpExOut = pFin;   // #10488 水场回退点同步意图点
         }
     }
     // #2079 mask场景z带+每腿Δz帽(最终修正, 在终检后防其回退远z):
@@ -681,6 +699,8 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
         else if(ctrKz < min(zLoZb, zHiZb)
                 && kzZb < int(bioDim().z) - 2) kzZb += 1;
         use.z = clamp(kzZb, 1, int(bioDim().z) - 2);
+        // #10488 z带格钳同步意图点z(钳入窗内=保亚格相位, 格/意图不错位)
+        wpExOut.z = clamp(wpExOut.z, min(zLoZb, zHiZb), max(zLoZb, zHiZb));
     }
     return int(bioCellIndex(use));
 }

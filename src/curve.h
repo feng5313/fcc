@@ -390,6 +390,10 @@ struct OverlayState {
   std::vector<OverlaySnapshot> undoStack;
   std::vector<OverlaySnapshot> redoStack;
   static const size_t MAX_UNDO = 50;
+  // .fcc.json 持久化的 undo/redo 条数上限: 写出与载入双向截断, 只保留最近
+  // 条目(与栈 erase(begin) 截断语义一致)。旧档/图片元数据迁移可能携带超量
+  // 历史, 防止 sidecar 文件无限膨胀。常规会话栈≤MAX_UNDO, 不受影响。
+  static const size_t MAX_PERSIST_UNDO = 200;
 
   // --- 粒子编辑撤销观察基准 ---
   // 最近一次入栈(或确认)的 imageParticles[currentImage] 快照 — 每帧行末
