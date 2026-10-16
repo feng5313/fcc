@@ -13,20 +13,24 @@ set "PAY_SHARD_B=0x24,0x0b,0x8a,0xa1,0xd9,0xac,0x6d,0x48,0x3d,0xbe,0xb7,0x45,0x0
 rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
 chcp 65001 >nul
 
-rem Usage: build.bat [Release|RelWithDebInfo|Debug|install]
+rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent]]
 rem Default: Release (optimized production build)
-rem install: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
+rem install: Release build + installer EXE only - NO install
+rem install silent: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
 
 set "BUILD_CONFIG=Release"
 set "BUILD_INSTALLER=0"
+set "BUILD_SILENT_INSTALL=0"
 
 if /I "%~1"=="install" (
     set "BUILD_CONFIG=Release"
     set "BUILD_INSTALLER=1"
+    if /I "%~2"=="silent" set "BUILD_SILENT_INSTALL=1"
 ) else if /I "%~1"=="installer" (
     rem backward-compatible alias of "install"
     set "BUILD_CONFIG=Release"
     set "BUILD_INSTALLER=1"
+    if /I "%~2"=="silent" set "BUILD_SILENT_INSTALL=1"
 ) else if not "%~1"=="" (
     set "BUILD_CONFIG=%~1"
 )
@@ -309,6 +313,11 @@ if "%BUILD_INSTALLER%"=="1" (
         echo MAP OK - %CD%\Release\fcc.map
     ) else (
         echo WARNING: fcc.map missing - crash reports cannot be symbolized
+    )
+    if not "%BUILD_SILENT_INSTALL%"=="1" (
+        echo Installer EXE built - NOT installed. Run install.bat to silently install.
+        popd
+        exit /b 0
     )
     echo.
     echo === Silent install ===

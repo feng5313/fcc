@@ -1,1 +1,1 @@
-call build.bat install
+call build.bat install silent
