@@ -502,13 +502,16 @@ CMake:
     幂等：已标注文件跳过，重复启动零改动。
   - 解析层兼容（`parseStackLineToken` 取 " -> " 前段）：已符号化文件重解析时**栈指纹仍=原始
     mod+rva 栈指纹**（DUP 去重红线不受影响），离线脚本 `crash_to_callstack.py` 同步兼容。
-  - 安装端归档闭环 `archiveCurrentMap()`：启动时把当前构建 fcc.map 按 map.hash 指纹名落进
-    crash\maps\（开发树由 gen_map_hash.cmake 构建期归档 #2198；安装版此前无来源）→ 升级安装
-    覆盖 exe 旁 map 后，本构建期间产生的报告下次启动仍可精确符号化（#2230「现存报告引用的
-    指纹永不删」提供生命周期）。
-  - 边界（不变）：崩溃 filter 内仍零 CRT/零堆只写模块+RVA（红线）；NVIDIA 等第三方闭源驱动
-    帧无公开符号，保持 mod+rva；RelWithDebInfo 无 map 构建维持原样。
-  - 单测 tests/crash 新增 write-back 组（目录注入 e2e：写回/幂等/归档/指纹稳定/失配不改）。
+   - 归档路径（#2198 符号化端归档回退）仅对**开发树**构建有意义（gen_map_hash.cmake 构建期
+     按指纹归档）；**安装端报告与 exe 旁配套 fcc.map 必然匹配（安装器 #9662），运行期自存档
+     机制已按风主钦定删除**（#2236：安装目录 map 必与 exe 一致，无需归档）。
+   - **报告机械帧整行剔除**（风主#10511）：采集侧 filter attributeFrames 按编译期静态函数
+     地址区间跳过 writeCrashReport/crashFilter 帧（零 CRT 纯地址比较）；符号化端 symbolizeText
+     对判定为机械帧的行整行剔除（覆盖存量已标注文件/弹窗视图），call chain 过滤保留（#2198）。
+   - 边界（不变）：崩溃 filter 内仍零 CRT/零堆只写模块+RVA（红线）；NVIDIA 等第三方闭源驱动
+     帧无公开符号，保持 mod+rva；RelWithDebInfo 无 map 构建维持原样。
+   - 单测 tests/crash 新增 write-back 组（目录注入 e2e：写回/幂等/机械帧整行剔除/指纹稳定/
+     失配不改）。
 - **验收**：人为崩溃→提交→奖励生效；加星/取消星即时反映到计费（✅ 见上）
 
 ### P7 compat 版本兼容（2d）

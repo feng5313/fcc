@@ -1169,34 +1169,6 @@ bool splitSymOffset(const std::string& sym, std::string& name,
     return true;
 }
 
-// #2236（消息#10502）安装端归档闭环：构建期 gen_map_hash.cmake 只给开发树
-// 留 crash\maps\<指纹>.map（#2198）；升级安装覆盖 exe 旁 fcc.map 后，旧报告
-// 的 map_hash 便永久失配。启动时把「当前构建指纹 + fcc.map」按指纹名落一份进
-// crash\maps\ → 下次升级后本构建的报告仍可从符号化归档回退取回（#2230 铁律
-// 「现存报告引用的指纹永不删」负责生命周期）。幂等：目标已存在则跳过。
-void archiveCurrentMap() {
-    if (crashDirW().empty() || exeDirW().empty()) return;
-    std::string mh;
-    if (!readFileAllW(exeDirW() + L"\\map.hash", mh, 64)) return;  // 空文件=无 map 构建
-    std::string h;
-    for (char c : mh) {
-        if (c == '\n' || c == '\r' || c == ' ') continue;
-        if (!isHexDigitChar(c)) return;   // 垃圾内容 → 放弃
-        h += (char)tolower((unsigned char)c);
-    }
-    if (h.size() != 16) return;
-    std::wstring dst = crashDirW() + L"\\maps\\";
-    for (char c : h) dst += (wchar_t)c;
-    dst += L".map";
-    if (GetFileAttributesW(dst.c_str()) != INVALID_FILE_ATTRIBUTES) return;
-    std::string mapText;
-    if (!readFileAllW(exeDirW() + L"\\fcc.map", mapText, 32u * 1024 * 1024))
-        return;
-    if (mapText.empty()) return;
-    if (writeFileAllW(dst, mapText.data(), mapText.size()))
-        LOGI("[crash] startup archived current map: %s\n", h.c_str());
-}
-
 // #2236（消息#10502）启动符号化写回：崩溃 filter 落盘只有模块+RVA（红线：
 // 零 CRT/零堆，崩溃上下文不能解析 27MB map），符号化结果过去只在弹窗/issue
 // 提交体可见 — 现同步写回 txt 本体。只处理无既有标注的文件（幂等）；符号化
@@ -1862,9 +1834,15 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
         if (eol == std::string::npos) eol = raw.size();
         std::string line = raw.substr(pos, eol - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        out += line;
-        // 已含 " -> " 标注的行跳过 — 启动写回文件重复符号化时幂等（#2236）
-        if (haveSyms && line.find(" -> ") == std::string::npos) {
+        std::string append;   // " -> symbol" 标注
+        bool drop = false;    // 报告机械帧 → 整行剔除（#2236 消息#10511）
+        // 未标注行正常判定；已标注但含机械帧名的存量行也进判定（命中→整行删）；
+        // 其余已标注行原样保留（写回文件重复符号化幂等，#2236）
+        bool hasAnnot = line.find(" -> ") != std::string::npos;
+        bool machineryName = hasAnnot &&
+            (line.find("writeCrashReport") != std::string::npos ||
+             line.find("crashFilter") != std::string::npos);
+        if (haveSyms && (!hasAnnot || machineryName)) {
             // 栈帧行（" N: mod+rva"）或异常点行（"exc_module: mod+rva"）
             std::string tok;
             bool isFrame = parseStackLineToken(line, tok);
@@ -1883,32 +1861,40 @@ std::string symbolizeText(const std::string& raw, const std::string& expectMapHa
                         std::string sym;
                         if (lookupSymbol(syms, rva, sym)) {
                             std::string name, off;
-                            if (splitSymOffset(sym, name, off)) {
+                            bool haveSplit = splitSymOffset(sym, name, off);
+                            // 报告机械帧（writeCrashReport/crashFilter 自身帧）
+                            // 对查 bug 无意义 — 整行不保留（风主 #10511；采集侧
+                            // 剔除见 attributeFrames，此处覆盖存量/回退路径）。
+                            // 判定串=拆分出的名字或整条 "name+0xoff"（修饰名
+                            // 恒含函数本名子串，无需 demangle）
+                            const char* check = haveSplit ? name.c_str()
+                                                          : sym.c_str();
+                            static const char* kMachinery[] = {
+                                "writeCrashReport", "crashFilter"};
+                            bool machinery = false;
+                            for (const char* m : kMachinery)
+                                if (strstr(check, m)) machinery = true;
+                            if (machinery) {
+                                drop = true;
+                            } else if (haveSplit) {
                                 std::string dm = demangleMsvc(name);
-                                out += " -> ";
-                                out += dm;
-                                out += off;
-                                // 报告机械帧不入调用链（#2198：旧格式报告
-                                // 栈锚定 filter 自身帧，链=纯机械帧误导）
-                                static const char* kMachinery[] = {
-                                    "writeCrashReport", "crashFilter"};
-                                bool machinery = false;
-                                for (const char* m : kMachinery)
-                                    if (dm.find(m) != std::string::npos)
-                                        machinery = true;
-                                if (isFrame && !machinery &&
+                                append = " -> " + dm + off;
+                                if (isFrame &&
                                     (chain.empty() || chain.back() != dm))
                                     chain.push_back(dm);
                             } else {
-                                out += " -> ";
-                                out += sym;
+                                append = " -> " + sym;
                             }
                         }
                     }
                 }
             }
         }
-        out += '\n';
+        if (!drop) {
+            out += line;
+            out += append;
+            out += '\n';
+        }
         if (eol == raw.size()) break;
         pos = eol + 1;
     }
@@ -2014,12 +2000,11 @@ void startup() {
     // #2233: 崩溃报告加载/符号化/归档移后台线程 — 磁盘每个报告符号化
     // ~370ms(27MB fcc.map 解析), 主线程同步跑 N 个直接拖慢启动出图
     // (实测10个报告≈3.4s)。后台完成后才弹崩溃窗(渐进, 不挡出图);
-    // 内部顺序保持 归档→符号化→写回(1367注释依赖), 状态经 g_stMx 锁,
+    // 内部顺序保持 符号化→写回, 状态经 g_stMx 锁,
     // 写回幂等(#2236)。g_config 已由 settingsInit 先行加载(读安全)。
     std::thread([] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         loadPendingAndSymbolize();
-        archiveCurrentMap();       // #2236 安装端按指纹自存档（写回前的归档闭环）
         symbolizeReportsOnDisk();  // #2236 符号化写回 txt 本体
         pruneOldReports();
         bool hasPending = false;
@@ -2490,7 +2475,6 @@ void setPayHooksForTest(bool (*issue)(const char*, const uint8_t*),
 void startupCoreForTest() {
     resolveDirsReal();   // 解析 exeBaseName（map 帧归属判定用）
     loadPendingAndSymbolize();
-    archiveCurrentMap();       // #2236（单测断言按指纹生成归档）
     symbolizeReportsOnDisk();  // #2236（单测断言写回/幂等）
     pruneOldReports();
 }

@@ -1093,7 +1093,6 @@ static void testSymbolizeWriteBackToDisk() {
     setupCommon();
     seedWithHash(hex, "20260917_010000_C0000094.txt");
     writeFileStr(g_exeDir / "fcc.map", kMapFixture);
-    writeFileStr(g_exeDir / "map.hash", std::string(hex) + "\n");
     crashrep::startupCoreForTest();
     std::string onDisk;
     CHECK(readFileStr(g_crashDir / "20260917_010000_C0000094.txt", onDisk));
@@ -1104,8 +1103,6 @@ static void testSymbolizeWriteBackToDisk() {
     CHECK(onDisk.find("call chain:") != std::string::npos);
     CHECK(onDisk.find("map_hash: ") != std::string::npos);
     CHECK(onDisk.find("file_raw: IMG_20260801.jpg") != std::string::npos);
-    // 运行期自存档（安装端闭环）：crash\maps\<指纹>.map 生成
-    CHECK(std::filesystem::exists(g_crashDir / "maps" / (std::string(hex) + ".map")));
 
     // 幂等：再跑启动 → 文件内容逐字节不变
     const std::string written = onDisk;
@@ -1155,6 +1152,35 @@ static void testSymbolizeWriteBackToDisk() {
     crashrep::startupCoreForTest();
     CHECK(readFileStr(g_crashDir / "20260917_030000_C0000005.txt", onDisk));
     CHECK(onDisk == rep3);
+
+    // 报告机械帧整行剔除（#10511）：writeCrashReport/crashFilter 命中 →
+    // 帧行/exc_module 行都不保留，只留有用的 callstack
+    setupCommon();
+    std::string map2 = std::string(kMapFixture) +
+        " 0001:00000500       ?writeCrashReport@@YAXXZ      "
+        "0000000140001500 f   cr.obj\n";
+    uint8_t d3[32];
+    crashrep::sha256(map2.data(), map2.size(), d3);
+    char hex3[17];
+    for (int i = 0; i < 8; i++) snprintf(hex3 + i * 2, 3, "%02x", d3[i]);
+    std::string rep4 =
+        "=== fcc crash report ===\ntime: x\nversion: 1\nbuild: Release\n"
+        "os: Windows\nexc_code: c0000005\nexc_addr: 0\n"
+        "exc_module: fcc.exe+00001500\nthread: 1\nmem_phys_mb: 1/1\n"
+        "mem_virt_mb: 1/1\nfile_hash: \nfile_raw: \nmap_hash: " +
+        std::string(hex3) + "\nstack:\n"
+        "  0: fcc.exe+00001500\n"   // writeCrashReport 机械帧 → 整行剔除
+        "  1: fcc.exe+00001200\n"   // renderFrame 有用 → 保留+标注
+        "=== end ===\n";
+    writeFileStr(g_crashDir / "20260917_040000_C0000005.txt", rep4);
+    writeFileStr(g_exeDir / "fcc.map", map2);
+    crashrep::startupCoreForTest();
+    CHECK(readFileStr(g_crashDir / "20260917_040000_C0000005.txt", onDisk));
+    CHECK(onDisk.find("  0: fcc.exe+00001500") == std::string::npos);
+    CHECK(onDisk.find("exc_module: fcc.exe+00001500") == std::string::npos);
+    CHECK(onDisk.find("  1: fcc.exe+00001200 -> renderFrame+0x0") !=
+          std::string::npos);
+    CHECK(onDisk.find("call chain:") == std::string::npos);  // 机械帧不入链
 }
 
 int main() {

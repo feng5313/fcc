@@ -40,7 +40,7 @@ build_pay_tests\crash_tests.exe
 | star check | 无 token→NEED_TOKEN 不发网不动 pay；204→pay(true)/STARRED+URL 断言；404→pay(false)/NOT_STARRED；500/传输失败→FAILED 且 pay 不动（24h 离线宽限语义） |
 | symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹**且无归档**→跳过符号化+note 行（宁缺毋错）/ 错误指纹**有归档**（crash\maps\<hash>.map，#2198 构建期 gen_map_hash.cmake 按指纹留存，并行构建重链场景）→归档 map 精确符号化+note 行 / 无 map_hash 行→兼容照常；无 map→note 行说明 |
 | large map | ~2.5MB（3.5 万符号）map 正常读取与符号化 — readFileAllW 曾有 1MB 上限挡住 27MB 真实 fcc.map 的回归防线 |
-| write-back (#2236) | 启动符号化写回 txt 本体：指纹匹配报告 → 文件获得帧/exc_module `-> demangled+0xoff` 标注 + call chain；运行期自存档 crash\maps\<指纹>.map（安装端闭环，配合 #2198/#2230）；幂等（重跑启动文件逐字节不变）；写回后文件仍可加载为 pending 且**提交栈指纹=原始 mod+rva 栈指纹**（DUP 判定不受写回影响）；指纹失配无归档/无自有帧 → 文件原样（宁缺毋错，note 只进弹窗） |
+| write-back (#2236) | 启动符号化写回 txt 本体：指纹匹配报告（exe 旁配套 fcc.map，安装器保证配套 #9662）→ 文件获得帧/exc_module `-> demangled+0xoff` 标注 + call chain；**报告机械帧（writeCrashReport/crashFilter）整行剔除**（风主#10511：只保留有用的 callstack；采集侧 attributeFrames 按地址区间+符号化端判定双保险，call chain 同步过滤 #2198）；幂等（重跑启动文件逐字节不变）；写回后文件仍可加载为 pending 且**提交栈指纹=原始 mod+rva 栈指纹**（DUP 判定不受写回影响）；指纹失配无归档/无自有帧 → 文件原样（宁缺毋错，note 只进弹窗） |
 | token file | save→exists；落盘为 DPAPI 密文（不含明文）；过短 token 拒绝 |
 | attribution | pending.flag exe= 行=当前 exe 目录→加载；大小写不敏感；归属其他实例→不加载且标记/报告保留；无归属行（v1）→兼容加载 |
 
