@@ -255,11 +255,23 @@ int particleChain() {
 
     // 静默收敛泵(≤200s): 收敛条件 = lua 启动脚本完成(fcc_lua_boot_done) +
     // worker 空闲(fcc_lua_busy) + 注入代数稳定 3s — 覆盖全部扩展(含安装目录
-    // 既有包)晚到的 set_inject; papers 变体未注册再加等 ≤60s。
+    // 既有包)晚来的 set_inject; papers 变体未注册再加等 ≤60s。
+    // (#2235-R2) 扩展激活期 shader 预编译广播: 激活型扩展(如 block-ai)的
+    // 类型注册+注入只在用户交互(菜单/--run)时提交 → gen 从未覆盖 → 安装后
+    // 首次激活现场冷编粒子组注入版(用户报告#10501复发)。boot 完成后向 lua
+    // 事件总线发射 'shader_precompile'(仅 gen 发射, 运行期无人发=订阅静默):
+    // 扩展自愿在 handler 里做激活前的 shader 准备(注册类型/纹理/提交注入,
+    // 不启动游戏逻辑)。发射后交由本收敛泵善后 — handler 在 worker 执行(其
+    // owner 同步 RPC 由泵 pumpTick 服务), 提交的注入 bump injectGen → 泵等
+    // 静默 → pollHotReload 收组重建 = 运行期激活同款内容寻址键进安装缓存。
+    // 不在发射点同步等结果: gen 线程若停泵等待会与 handler 的 owner 同步
+    // RPC 互等死锁, 结果在泵循环内异步收。
     double tConv0 = platformGetTime();
     double tQuiet = tConv0;
     unsigned lastGen = shaderMgr::injectGen();
     bool bootLogged = false, dataLogged = anyLuaParticleData();
+    bool precompileSent = false, precompileLogged = false;
+    int64_t precompileEv = 0;
     const double tBoot0 = tConv0;
     genProgress(0.58, "pump_converge");   // (#2219) 最长段: 按已耗时/上限爬升
     for (int iP = 0; iP < 8000; iP++) {
@@ -271,6 +283,27 @@ int particleChain() {
             bootLogged = true;
             cliPrint("Lua boot scripts done in %.0f ms (all extension injects submitted)\n",
                      msSince(tBoot0));
+        }
+        if (bootDone && !precompileSent) {
+            // boot 完成瞬间发射一次(早于订阅注册=事件丢失; 晚发射=多等一轮)
+            precompileSent = true;
+            precompileEv = plugins().luaExec(
+                "if fcc.events and fcc.events.emit then "
+                "fcc.events.emit('shader_precompile') return 'ok' end "
+                "return 'skip'");
+            tQuiet = platformGetTime();
+            if (precompileEv <= 0)
+                cliPrint("NOTE: shader_precompile dispatch failed (lua busy)\n");
+        }
+        if (precompileSent && !precompileLogged && precompileEv > 0) {
+            char rb[80];
+            int64_t rid = plugins().luaPoll(rb, sizeof(rb));
+            if (rid == precompileEv) {
+                precompileLogged = true;
+                cliPrint("Extension precompile event handled: %s\n", rb);
+            } else if (rid > 0) {
+                tQuiet = platformGetTime();   // 其他在飞lua任务: 不算静默
+            }
         }
         if (!dataLogged && anyLuaParticleData()) {
             dataLogged = true;
