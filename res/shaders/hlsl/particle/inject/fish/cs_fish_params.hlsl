@@ -8,8 +8,9 @@
 // 作用域(宿主main局部): aliasP(bool)/shapeParam/size/seed/p(Particle)/
 // emitters(t3)/uEmitterWindCount/activityF/screenScale + 8输出参数
 // maxSpdF/seekFF/turnMaxF/legPerF/altF/zUseF/bankGF/flockF + fishCruiseF/
-// fishHzF/fishCruiseRaw/fishEscK/fishEscStyle/fishEscT/fishLen1080/
-// fishSzRatio/fishBioLenF + lua前导数组 tankBeh/tankEsc/SCALE_P/LEN_CM/BLPS_P。
+// fishHzF/fishNoRestF/fishCruiseRaw/fishEscK/fishEscStyle/fishEscT/fishLen1080/
+// fishSzRatio/fishBioLenF + lua前导数组 tankBeh/tankEsc/SCALE_P/LEN_CM/BLPS_P/
+// NOREST_P。
 // 占位符: __NVM1__=变体数-1 — fish.lua bake() 替换。
 // 语法验证: temp/hlslC_inj_fish_cs.hlsl harness (fxc cs_5_0 0错误)。
 // ============================================================================
@@ -70,6 +71,11 @@ if(aliasP){
     // 出生z带按altF/zUseF习性偏置); 旧#8774五改+#1929的boids
     // 路径(fishFlockF邻域力)已废除, 群游形态与内置鱼群完全同源.
     flockF  = (b1.w > 0.5) ? 1.0 : 0.0;
+    // #2226(风主): noIdle恒游种(金枪/枪鱼/鲣等ram恒速呼吸鱼, 物种表NOREST_P)
+    // 禁休游 — 引擎restGate6速度判据(≤115px/s)按内置鱼域标定, 扩展域cm标定
+    // +观感减半后ram种cruise(黄鳍108/蓝旗85/蓝枪56px/s)全落线内被误休游,
+    // 经fishNoRestF直通拒绝(idle+慢游都不进)。
+    fishNoRestF = NOREST_P[spP];
     // 胆怯/逃离/急转/吸引游离在鱼群 cs_physics. 这里只写物种系数.
     fishCruiseRaw = cruiseSzF;
     fishEscK = tankEsc[spP].x;

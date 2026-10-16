@@ -115,6 +115,11 @@
         //   注入体计算, cs_fish_behavior注入体frzY冻结yaw消费(注入体作用域
         //   隔离, 必须经此main级声明传递); 内置鱼恒0。
         float fishCruiseF = 0.0, fishHzF = 0.0, fishIdleK = 0.0;
+        // fishNoRestF=恒游禁休游(1=禁idle+慢游, 0=默认): cs_fish_params注入体
+        // 按物种表noIdle写(#2226金枪/枪鱼/鲣等ram恒速呼吸种) — restGate6速度
+        // 判据(≤115px/s)按内置鱼域标定, 扩展域cm标定+观感减半后ram种cruise
+        // (黄鳍108/蓝旗85/蓝枪56px/s)全落线内被误休游, 经此标志直通拒绝。
+        float fishNoRestF = 0.0;
         // fishBioLenF=精确渲染全长px(cs_fish_params注入
         // 按VS同源链计算: 2.271×sizeK×cm×scaleOf×个体方差×szLive/10×pxS —
         // 近似size×spScale×1.75对动态鱼低估~3倍, 槽位/分离/体型判定会失准)。
@@ -162,7 +167,8 @@
         // 鱼缸: Lua注入钩子 — 物种表覆盖入口(fvidx 10-15动态变体的
         // 行为参数重定义: maxSpdF/seekFF/turnMaxF/legPerF/altF/zUseF/bankGF/flockF
         // 均可直接重新赋值; fishModeF=fsv9洄游映射亦在此后可改)。
-        // 作用域: 上述8参数 + fsv/emitModeF/fishModeF/activityF/pxS + emitters UAV。
+        // 作用域: 上述8参数 + fsv/emitModeF/fishModeF/activityF/pxS + emitters UAV
+        //   + fishCruiseF/fishHzF/fishNoRestF(#2226恒游禁休游)。
         // @LUA_INJECT:cs_fish_params
 
         // === #2225 水面mask范围约束有效性(鱼域统一门) ===
@@ -691,6 +697,7 @@
             if(stL6 > 3.5 && stL6 < 5.5) legState6 = stL6;
         }
         bool restGate6 = (fishCruiseF <= 115.0)
+                      && (fishNoRestF < 0.5)
                       && (!flowOnF || uOceanAlignD.z < 0.5)
                       && fishSteerW <= 0.001 && bioThreatD >= 1e8
                       && condT >= 0.0 && p.extra3.x >= -262144.5
