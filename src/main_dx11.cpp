@@ -1379,6 +1379,21 @@ static int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用)
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+  // #2233五轮根修: D3D设备创建在 main 第一行同步执行 — 探针A/B铁证:
+  // 此位(一切初始化前) 421~447ms, tStart后(+installFilter/pay::init/
+  // cpuaff) 1400ms, 后台线程 1400ms(线程/时机身份根因, HIGHEST/VEH/UEF/
+  // IO/负载/窗口/precompile并发逐项排除)。同步阻塞无窗口期main无泵需求
+  // (crash filter未装, 421ms窗口内崩溃无报告—可接受); 幂等, 后续前置点
+  // 调用跳过。gen离线模式预扫跳过(不需要设备, 免白付421ms+占GPU)。
+#ifdef FCC_USE_DX11
+  {
+    bool skipDevEarly = false;
+    for (int i = 1; i < argc; i++)
+      if (!strcmp(argv[i], "--gen-shader-cache") ||
+          !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDevEarly = true; break; }
+    if (!skipDevEarly) dx11CreateDeviceSync();
+  }
+#endif
   // 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
   // WM_QUIT/shouldExit检查/错误退出)统一先排干待打印的 --lua 结果
   g_fccPreExitHook = fccLuaPumpDrainOnExit;
@@ -2371,7 +2386,7 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDeviceEarly = true; break; }
     }
     if (!skipDeviceEarly)
-      dx11CreateDeviceAsync();
+      dx11CreateDeviceSync();   // #2233五轮: 幂等兜底(首行已建则跳过)
     // #2233 物理GPU链预热·最前置 — precompileShaders 纯D3DCompile(内容
     // 寻址磁盘缓存), 无设备/无shaderMgr依赖 → 与 D3D 设备创建(驱动级
     // 200~1400ms窗口)完全并行, 热缓存下~30ms完成; initGPU 经

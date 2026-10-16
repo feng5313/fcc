@@ -116,6 +116,11 @@ bool dx11Init(HWND hwnd, int w, int h);
 /// 后台异步创建D3D11设备（不依赖窗口，可与窗口创建并行）
 void dx11CreateDeviceAsync();
 
+/// #2233五轮: main线程同步创建D3D11设备（启动最前置点专用）— 实测
+/// main线程421~447ms vs 后台线程恒1400ms（线程身份根因，探针A/B铁证）。
+/// 调用点须无窗口（无消息泵需求）；async已在跑时泵消息等待收敛。
+void dx11CreateDeviceSync();
+
 /// 等待异步设备创建完成（内部已检查状态; 等待期间泵消息维持窗口响应）
 void dx11WaitDevice();
 

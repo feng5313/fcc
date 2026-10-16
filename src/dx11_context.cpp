@@ -418,6 +418,39 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     return hr;
 }
 
+// 设备创建工作体(调用线程执行; s_deviceCreating 已由入口置位):
+// 创建+计时+就绪标记+d3dCreateDone 信号。
+static void createDeviceWorker() {
+    // #2233五轮根修: 此处曾提 THREAD_PRIORITY_HIGHEST(59b17bf75) —
+    // 五轮探针A/B铁证(FCC_DEVPROBE): 后台线程恒 1385~1428ms, main线程
+    // 恒 421~447ms(×3.2), HIGHEST/Normal/VEH/UEF/IO优先级/进程负载逐项
+    // 排除后唯一稳定复现变量=线程身份(当年"负载下317ms"为环境侥幸)。
+    // 启动改走 main 线程同步(dx11CreateDeviceSync); 本工作体仍供
+    // async 运行期补建点复用(有窗口场景不能同步阻塞)。
+    if (!s_pD3D11CreateDevice) {
+        dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
+        s_deviceCreating.store(false, std::memory_order_release);
+        signalD3dCreateDone();
+        return;
+    }
+
+    IDXGIAdapter1* selAd = pickDisplayAdapter();
+    double lockWaitMs = 0, devMs = 0;
+    D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
+    if (selAd) selAd->Release();
+    dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
+    if (SUCCEEDED(hr)) {
+        dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
+        s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
+        s_deviceCreated.store(true, std::memory_order_release);
+    } else {
+        dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
+    }
+    s_deviceCreating.store(false, std::memory_order_release);
+    signalD3dCreateDone();  // 锁已释放, worker GL链可acquire
+}
+
 void dx11CreateDeviceAsync() {
     if (s_deviceCreated.load(std::memory_order_acquire)) return;
     if (s_deviceCreating.load(std::memory_order_acquire)) return;
@@ -427,36 +460,21 @@ void dx11CreateDeviceAsync() {
 
     s_deviceCreating.store(true, std::memory_order_release);
 
-    std::thread([]() {
-        // #2233: 启动出图关键链 — 开发机常驻编译负载(16核外部进程)下
-        // 默认优先级被公平调度挤压, D3D11CreateDevice 从空闲 ~300ms 恶化
-        // 到 ~1400ms(实测×4.7, 出图墙钟2s的主因)。提为 HIGHEST 让驱动
-        // 初始化(DLL加载+驱动内部初始化)优先完成; 粒子init线程
-        // ABOVE_NORMAL 在等 d3dCreateDone 事件, 不竞争反而受益。
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-        if (!s_pD3D11CreateDevice) {
-            dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
-            s_deviceCreating.store(false, std::memory_order_release);
-            signalD3dCreateDone();
-            return;
-        }
+    std::thread([]() { createDeviceWorker(); }).detach();
+}
 
-        IDXGIAdapter1* selAd = pickDisplayAdapter();
-        double lockWaitMs = 0, devMs = 0;
-        D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
-        HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
-        if (selAd) selAd->Release();
-        dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
-        if (SUCCEEDED(hr)) {
-            dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
-            s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
-            s_deviceCreated.store(true, std::memory_order_release);
-        } else {
-            dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
-        }
-        s_deviceCreating.store(false, std::memory_order_release);
-        signalD3dCreateDone();  // 锁已释放, worker GL链可acquire
-    }).detach();
+// #2233五轮: 启动main线程同步创建 — 实测421~447ms/次 vs 后台线程恒
+// 1400ms(线程身份根因, 见createDeviceWorker注释)。调用点须为无窗口期
+// (main最前置, 无消息泵需求); 已在创建中(async先发)则泵消息等待收敛。
+void dx11CreateDeviceSync() {
+    if (s_deviceCreated.load(std::memory_order_acquire)) return;
+    if (s_deviceCreating.load(std::memory_order_acquire)) {
+        dx11WaitDevice();
+        return;
+    }
+    loadDLLs();
+    s_deviceCreating.store(true, std::memory_order_release);
+    createDeviceWorker();
 }
 
 void dx11WaitDevice() {
