@@ -29,9 +29,11 @@
 #include "particle/particle_collision.h"   // shutdownCollisionSystem(容错关闭路径)
 
 #include <windows.h>
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace genwarm {
@@ -42,6 +44,36 @@ namespace {
 std::mutex g_jobMtx;
 std::vector<std::function<void()>> g_jobs;
 bool g_deviceReady = false;   // setup 已建设备并打开暖机钩子
+
+// (#2235) 心跳线程 — 每 30s 向 stdout 打一行 GENHEARTBEAT。安装器对 gen
+// 子进程有"日志停滞即楔死"保险丝(超时终止), 但单条大 shader 的合法慢编译
+// (600KB 级粒子 cs 冷编数十秒, 高负载机器更久)期间本就没有任何 GENPROG
+// 输出 → 曾被误杀成"半热缓存"(粒子段38条只编到15), 安装器静默放行 →
+// 首跑全量冷编译粒子+扩展注入 shader。心跳保证进程存活期间日志持续增长,
+// 保险丝只对真楔死(整进程冻结)生效; 安装器总超时仍是最终兜底。行内不含
+// "GENPROG" 前缀, 安装器进度解析按行首扫描自然跳过。
+std::atomic<bool> g_hbStop{false};
+std::thread g_hbThread;
+
+static void heartbeatStart() {
+    if (g_hbThread.joinable()) return;
+    g_hbStop.store(false);
+    g_hbThread = std::thread([] {
+        for (int beat = 1;; ++beat) {
+            for (int s = 0; s < 300; ++s) {   // 30s = 300×100ms(可中断粒度)
+                if (g_hbStop.load(std::memory_order_relaxed)) return;
+                Sleep(100);
+            }
+            cliPrint("GENHEARTBEAT %ds\n", beat * 30);
+        }
+    });
+}
+
+static void heartbeatStop() {
+    if (!g_hbThread.joinable()) return;
+    g_hbStop.store(true);
+    g_hbThread.join();
+}
 
 void drainJobs() {
     std::vector<std::function<void()>> take;
@@ -93,6 +125,7 @@ void genProgress(double frac, const char* stage, int n, int m) {
 
 int setup(int argc, char** argv) {
     double t0 = platformGetTime();
+    heartbeatStart();   // (#2235) 全程心跳: 长编译期喂养安装器停滞保险丝
     genProgress(0.005, "setup_config");   // (#2219) 安装器 UI 进度
 
     // (#2220) 配置只读 — gen 在内存中禁用 mpv 插件(见下方 setup_plugins),
@@ -350,11 +383,14 @@ int particleChain() {
     const char* slow = dx11WarmSlowList();
     if (slow && slow[0])
         cliPrint("%s", slow);
-    genProgress(1.0, "done");   // (#2219) gen 全流程完成
+    // (#2235) 终态 done 行不在本函数打印 — main 出口经 dx11VerifyCacheFiles
+    // 自校验(防"日志完成但文件缺失"半热缓存)后才打印, 安装器据此判定完备。
     return errors > 0 ? 3 : 0;
 }
 
 void finish() {
+    heartbeatStop();   // (#2235) 心跳线程先收(其后不再有任何输出)
+
     // 卸载插件(停 lua worker 线程) — 之后子系统关闭期无在途 rpc
     plugins().unload();
 

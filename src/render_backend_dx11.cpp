@@ -2223,6 +2223,12 @@ int dx11PrecompileRenderShaders() {
         {kOverlayPS(), "ps_5_0"},
         {render::kCursorVSSrc(), "vs_5_0"},
         {render::kCursorPSSrc(), "ps_5_0"},
+        // (#2235) hold/镜像blit管线(hlsl/backend/, 运行期 dx11HoldCompileBg
+        // 惰性后台编译) — 不预编则镜像开启/hold首帧现场编译(实测首跑4个
+        // 冷编残留项之一); 与运行期同文件同entry, FNV键一致命中。
+        {shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold"), "vs_5_0"},
+        {shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold"), "ps_5_0"},
+        {shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold"), "vs_5_0"},
         // 照片编辑器懒编译集(#2126: 首次编辑才编译 → 安装期预编):
         // 笔刷/调光调色/模糊/美颜 — 与 dx11CompileRenderShadersBg 后台
         // 编译链等

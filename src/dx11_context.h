@@ -260,6 +260,12 @@ void dx11SetShaderCacheWriteDir(const char* dir);
 /// 返回 exe 旁默认 .cache\shader_cache 路径（用于安装时生成）
 bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 
+/// #2235 gen 自校验 — 核对本次进程所有落盘过的缓存 .bin 仍存在。
+/// 返回缺失数(0=完备)。gen 批处理出口调用: 缺失>0 = 中途被并发清目录/
+/// 写失败(日志显示编完但文件缺失的半热缓存) → 不打终态行+退出码4,
+/// 安装器/build.bat 据此增量重试(首跑不再冷编译全部扩展注入 shader)。
+int dx11VerifyCacheFiles();
+
 /// 上一帧保持：切换图/视频/布料 rebuild 时禁止透明漏桌面
 /// 规则：从首图起任意时刻都必须有画面（无 hold 时用不透明黑底兜底）
 bool dx11HoldFrameValid();

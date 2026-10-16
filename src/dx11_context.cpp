@@ -24,6 +24,7 @@
 #include <thread>
 #include <condition_variable>
 #include <memory>    // std::make_shared (#2228 bg编译job产物)
+#include <set>       // (#2235) gen自校验: 落盘路径登记
 #include <string>
 #include <vector>
 
@@ -2068,6 +2069,29 @@ static void collectWriteDirs(std::vector<std::string>& dirs) {
         dirs.push_back(bundled);
 }
 
+// (#2235) gen 自校验登记: gen 批处理模式每次落盘的目标路径全量登记,
+// 进程出口逐条核对存在性 — 捕获"日志显示编完但文件缺失"的半热缓存
+// (并发安装 remove_all 清目录 / fopen_s 静默写失败, 实测03:49安装: gen
+// 打到 particle_hlsl 15/38 中断, 6 条有进度无文件)。运行期实例同样登记
+// 但只在 gen 出口核对, 常规成本=每编译一次 set 插入。
+static std::mutex s_cachePathsMtx;
+static std::set<std::string> s_cachePathsWritten;
+
+int dx11VerifyCacheFiles() {
+    std::lock_guard<std::mutex> lk(s_cachePathsMtx);
+    int missing = 0;
+    for (const auto& p : s_cachePathsWritten) {
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, p.c_str(), "rb") != 0) {
+            ++missing;
+            dbgPrint("[DX11] gen自校验: 缓存文件缺失 %s\n", p.c_str());
+            continue;
+        }
+        fclose(fp);
+    }
+    return missing;
+}
+
 static bool tryLoadCachedBlob(const char* cachePath, uint64_t h, ID3DBlob** outBlob) {
     FILE* fp = nullptr;
     if (fopen_s(&fp, cachePath, "rb") != 0 || !fp) return false;
@@ -2318,6 +2342,35 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
 static thread_local bool t_compileLockBusy = false;
 bool dx11CompileWasLockBusy() { return t_compileLockBusy; }
 
+// #2235 取证诊断插桩: FCC_SRC_DUMP_DIR 置位 → 每次编译(命中与未命中都记)落盘
+// <dir>\<hash16>_<entry>_<target>.src.txt(=参与寻址键的最终源全文, 同键=同内容
+// 故重复调用重写无妨) + 追加 <dir>\_map.csv(hash,entry,target,flags,len,结果)。
+// 用途: 钉死 gen 期与首跑期同一逻辑 shader 的拼接源字节差异点(内容寻址键漂移
+// =首跑现场冷编译根因取证)。常规部署无该env=零成本。
+static std::mutex s_srcDumpMtx;
+static void srcDumpRecord(const char* src, size_t srcLen, const char* entry,
+                          const char* target, UINT flags, uint64_t h, bool hit) {
+    static const char* s_dumpDir = getenv("FCC_SRC_DUMP_DIR");
+    const char* dir = s_dumpDir;
+    if (!dir || !dir[0]) return;
+    std::lock_guard<std::mutex> lk(s_srcDumpMtx);
+    char pth[1200];
+    snprintf(pth, sizeof(pth), "%s\\%016llx_%s_%s.src.txt", dir,
+             (unsigned long long)h, entry, target);
+    FILE* f = fopen(pth, "wb");
+    if (f) {
+        fwrite(src, 1, srcLen, f);
+        fclose(f);
+    }
+    snprintf(pth, sizeof(pth), "%s\\_map.csv", dir);
+    FILE* m = fopen(pth, "ab");
+    if (m) {
+        fprintf(m, "%016llx,%s,%s,0x%08x,%zu,%s\n", (unsigned long long)h, entry,
+                target, flags, srcLen, hit ? "HIT" : "MISS");
+        fclose(m);
+    }
+}
+
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                          UINT flags, ID3DBlob** outBlob) {
     t_compileLockBusy = false;   // #2228 每次编译入口清零(仅锁忙失败置位)
@@ -2358,6 +2411,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // 旧程序先跑("先使用老版本"), 下次调用自然重试(重试先查cache=若他方
     // 已编好则免编译)。
     bool loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
+    srcDumpRecord(src, srcLen, entry, target, flags, h, loadedFromCache);
     if (loadedFromCache) {
         s_shHits.fetch_add(1, std::memory_order_relaxed);
         if (s_shaderCacheWriteDir.empty()) {   // 非gen: 命中即用
@@ -2444,6 +2498,10 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             char cachePath[MAX_PATH];
             snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
                      cacheDir.c_str(), (unsigned long long)h, target);
+            {   // (#2235) 登记目标路径 — gen出口核对存在性(防半热缓存)
+                std::lock_guard<std::mutex> lk(s_cachePathsMtx);
+                s_cachePathsWritten.insert(cachePath);
+            }
             FILE* fp = nullptr;
             if (fopen_s(&fp, cachePath, "wb") == 0 && fp) {
                 fwrite(&h, 8, 1, fp);

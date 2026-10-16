@@ -391,6 +391,9 @@ int precompileShadersImpl() {
         {kPSDrop(), "ps_5_0"},
         {kPSUpdate(), "ps_5_0"},
         {kPSRender(), "ps_5_0"},
+        // (#2235) ps_copy=跳帧扭曲缓存blit — ensureShaders五件套之一,
+        // gen漏编则水波节流首帧现场编译(首跑冷编残留项, 同键补齐)
+        {kPSCopy(), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {

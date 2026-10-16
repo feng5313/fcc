@@ -1790,14 +1790,25 @@ int main(int argc, char **argv) {
     // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
     int chainRv = genwarm::particleChain();
     genwarm::finish();
-    genwarm::genProgress(1.0, "done");   // (#2219) 无设备/容错路径补终点(单调保护)
+    // (#2235) 缓存自校验: 逐条核对本次落盘文件仍在(防并发安装清目录/写
+    // 失败的"日志完成但文件缺失"半热缓存)。缺失=不打印终态done行+退出码4
+    // → 安装器/build.bat 按不完备增量重试(缓存内容寻址, 已编条目秒级HIT)。
+    int cacheMissing = dx11VerifyCacheFiles();
+    if (cacheMissing == 0) {
+        genwarm::genProgress(1.0, "done");   // (#2219) 无设备/容错路径补终点(单调保护)
+    } else {
+        cliPrint("WARNING: %d shader cache file(s) missing after gen "
+                 "(concurrent cache wipe or write failure)\n", cacheMissing);
+    }
     if (partRv == 3 || chainRv == 3)
       fccGracefulExitNow(3);   // 真实HLSL错误 → 阻断构建/安装
     if (got != expect)
       cliPrint("WARNING: precompile count %d/%d (group lists changed?)\n", got,
                expect);
     // 退出码: 0=成功 | 2=容错(设备在但粒子 init 失败, 运行期按需现编, #1708)
-    fccGracefulExitNow((warmRv == 0 && chainRv == 2) ? 2 : 0);
+    //          4=缓存不完备(#2235, 调用方应增量重试)
+    fccGracefulExitNow(cacheMissing > 0 ? 4
+                                        : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
   }
 #endif
 
@@ -1831,9 +1842,20 @@ int main(int argc, char **argv) {
     dx11SetCompileProgressHook(nullptr);
     int chainRv = genwarm::particleChain();
     genwarm::finish();
-    genwarm::genProgress(1.0, "done");   // (#2219) 容错路径补终点(单调保护)
-    // 退出码: 3=HLSL错误(阻断) | 2=容错(设备在但粒子init失败) | 0=成功
-    fccGracefulExitNow(partRv == 3 ? 3 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
+    // (#2235) 同 --gen-shader-cache: 自校验+不完备不打done+退出码4(增量重试语义)
+    int cacheMissing = dx11VerifyCacheFiles();
+    if (cacheMissing == 0) {
+        genwarm::genProgress(1.0, "done");   // (#2219) 容错路径补终点(单调保护)
+    } else {
+        cliPrint("WARNING: %d shader cache file(s) missing after gen\n",
+                 cacheMissing);
+    }
+    // 退出码: 3=HLSL错误(阻断) | 2=容错(设备在但粒子init失败) | 4=缓存不完备
+    //          (#2235) | 0=成功
+    fccGracefulExitNow(partRv == 3 ? 3
+                                   : (cacheMissing > 0
+                                          ? 4
+                                          : ((warmRv == 0 && chainRv == 2) ? 2 : 0)));
 #else
     int partRv = fccPrecompileParticleHlsl();
     // 退出码: 3=HLSL错误(阻断) | 0=成功

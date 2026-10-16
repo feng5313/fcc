@@ -328,9 +328,11 @@ static void killDllhostHolding(const std::wstring& dllPath) {
 }
 
 // 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
+// (#2235) totalTimeoutMs: 总超时(重试轮次用短预算, 首次默认900s)
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                            const wchar_t* logPath, InstallState* watch = nullptr,
-                           float watchFrom = 0.f, float watchTo = 1.f);
+                           float watchFrom = 0.f, float watchTo = 1.f,
+                           DWORD totalTimeoutMs = 900000);
 // (#2219) 进度更新(定义见下; gen watch 轮询在 runFccExeLogged 内调用)
 static void setProg(InstallState& st, float p, const char* step,
                     float frac = -1, const char* detail = nullptr,
@@ -352,7 +354,8 @@ static int runFccExe(const std::wstring& dir, const std::wstring& params) {
 // 更新进度/步骤内完成度/详情。
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                            const wchar_t* logPath, InstallState* watch,
-                           float watchFrom, float watchTo) {
+                           float watchFrom, float watchTo,
+                           DWORD totalTimeoutMs) {
     if (!logPath) watch = nullptr;   // watch 依赖日志文件可读
     std::wstring exe = dir + L"\\fcc.exe";
     std::wstring cmd = L"\"" + exe + L"\" " + params;
@@ -395,11 +398,15 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         // (#2219) gen 进度监视: 轮询增量读日志尾部 → 解析最后 GENPROG 行
         // (#2220v3) 停滞保险丝: gen 各阶段均有周期性输出(setup_plugins/
         // pump 段每 ~1s 一行 GENPROG, 编译段每条即时; 单条冷编译上限数十秒),
-        // 日志 120s 无新增字节 = 子进程楔死(VM 软件渲染时序下 WARP 暖机曾
+        // 日志无新增字节 = 子进程楔死(VM 软件渲染时序下 WARP 暖机曾
         // 实测无输出卡死) → 终止子进程降级继续安装(缓存缺失=首跑现编#1708,
         // 不致命)。900s 总超时保留兜底。
-        const DWORD kGenTimeoutMs = 900000;   // 与上方 900s 直等同上限
-        const DWORD kGenStallMs = 120000;     // 日志停滞判死阈值
+        // (#2235) 阈值 120s→180s + gen 侧 GENHEARTBEAT 心跳线程(30s/行):
+        // 高负载机器单条大 shader(600KB 级粒子 cs)合法慢编译可 >120s 无任何
+        // 输出 — 曾被误杀成半热缓存(粒子段 38 条编到 15), 装完首跑全量冷编
+        // 译粒子+扩展注入 shader。心跳喂养下本保险丝只对真楔死生效。
+        const DWORD kGenTimeoutMs = totalTimeoutMs;   // (#2235) 可配(重试短预算)
+        const DWORD kGenStallMs = 180000;     // 日志停滞判死阈值
         DWORD waitedMs = 0;
         ULONGLONG lastReadTick = 0;
         ULONGLONG lastGrowTick = GetTickCount64();   // 日志最近一次增长
@@ -479,16 +486,30 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             WaitForSingleObject(pi.hProcess, 5000);
             dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
         }
-    } else if (WaitForSingleObject(pi.hProcess, 900000) == WAIT_TIMEOUT) {
+    } else if (WaitForSingleObject(pi.hProcess, totalTimeoutMs) == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 2);
         WaitForSingleObject(pi.hProcess, 5000);
-        dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
+        dbgPrint("[selfinst] gen cache child timed out (%lums), terminated\n",
+                 (unsigned long)totalTimeoutMs);
     }
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
     if (hLog) CloseHandle(hLog);
     return (int)code;
+}
+
+// (#2235) gen 完备性判定: 成功跑完的 gen 日志必含终态行 "GENPROG 1.0000
+// done"(main_dx11 gen 全路径出口统一打印, 含无 GPU 容错路径)。缺失 = 中途
+// 崩溃/被停滞保险丝或总超时终止 = 粒子域(含全部扩展注入版)未编完 — 半热
+// 缓存是静默故障(旧版当作成功装完, 首跑现场冷编译全部本地扩展 shader,
+// 即用户报告的 bug), 必须识别后增量重试。
+static bool genLogReachedDone(const std::wstring& logPath) {
+    std::ifstream tf(fs::path(logPath), std::ios::binary);
+    if (!tf) return false;
+    std::ostringstream ss;
+    ss << tf.rdbuf();
+    return ss.str().find("GENPROG 1.0000 done") != std::string::npos;
 }
 
 // 快捷方式
@@ -858,6 +879,12 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     if (o.cache && !noGpuNoDx11()) {
         setProg(st, 0.45f, kStepCache, -1, nullptr,
                 _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
+        // (#2235) 缓存步骤整体套安装级目录锁: 双安装并发时, 一方的
+        // remove_all 会把另一方 gen 刚落盘的缓存条目清掉(实测形态: gen 日志
+        // 有进度但 .bin 文件消失)。与 gen 子进程的 ShBuild 锁(编译粒度持锁)
+        // 不同名不互斥; 等不到锁 = 另一安装实例正在做同一件事 → 跳过本步。
+        FccDirMutexGuard installCacheLock("ShInstall", 60000);
+        if (installCacheLock.h) {
         // 先删旧版缓存 — 旧条目按旧源码SHA1键控永远不会再命中, 残留只
         // 占空间且语义陈旧; 清空后 gen-shader-cache 按当前源码全新编译,
         // 安装版首次运行即最新shader
@@ -871,9 +898,28 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         fs::create_directories(fs::path(dir) / ".cache" / "shader_cache", ec);
         // (#2219) watch 模式: 轮询 gen_install.txt 的 GENPROG 行 →
         // 进度映射 0.45..0.744 区间(下一固定点 assoc=0.75)
-        int grc = runFccExeLogged(dirW, L"--gen-shader-cache \"" + dirW +
-                                       L"\\.cache\\shader_cache\"", genLog.c_str(),
-                                  &st, 0.45f, 0.744f);
+        // (#2235) 完备性校验+增量重试(≤3次): gen 中途崩溃/被停滞保险丝或
+        // 超时终止时退出码非3且无终态行 — 旧版静默放行半热缓存, 首跑现场
+        // 冷编译全部粒子+本地扩展注入 shader(用户可见"初次运行重新编译")。
+        // 缓存内容寻址=重试增量(已编条目秒级HIT); 重试用短总预算(5min)。
+        int grc = 0;
+        bool genComplete = false;
+        for (int attempt = 1; attempt <= 3 && !genComplete; ++attempt) {
+            grc = runFccExeLogged(
+                dirW, L"--gen-shader-cache \"" + dirW + L"\\.cache\\shader_cache\"",
+                genLog.c_str(), &st, 0.45f, 0.744f,
+                attempt == 1 ? 900000 : 300000);
+            if (grc == 3) break;   // HLSL 语法错误 → 下方致命路径
+            genComplete = genLogReachedDone(genLog);
+            if (!genComplete) {
+                dbgPrint("[selfinst] gen cache incomplete (attempt %d/3 rc=%d)"
+                         "%s\n", attempt, grc,
+                         attempt < 3 ? ", retrying (incremental)" : "");
+                if (attempt < 3)
+                    setProg(st, 0.45f, kStepCache, -1, nullptr,
+                            _("着色器预编译未完成，正在重试（增量续编）…"));
+            }
+        }
         if (grc == 3) {
             // 读取gen_install.txt内容(路径转字符串≠读文件)
             std::string tail;
@@ -907,6 +953,16 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
                        ":\n" + summary;
             st.done = true; st.ok = false;
             return;
+        }
+        if (!genComplete) {
+            // 重试耗尽仍不完备: 半热缓存静默装出=首跑冷编粒子+扩展shader,
+            // 必须明示降级语义(#1708 运行期按需编译, 不致命)
+            setProg(st, 0.74f, kStepCache, -1, nullptr,
+                    _("着色器预编译未完成，首次运行时将自动补全（略慢）"));
+        }
+        } else {
+            setProg(st, 0.74f, kStepCache, -1, nullptr,
+                    _("另一安装实例正在生成缓存，本步骤已跳过"));
         }
     }
 
