@@ -20,6 +20,8 @@ struct ShaderBuild {
     ID3D11VertexShader* vs = nullptr;
     ID3D11PixelShader* psClouds = nullptr;
     ID3D11PixelShader* psSky = nullptr;
+    ID3D11PixelShader* psMean = nullptr;   // #2228 场景均值PS(内联源,可选:
+                                          // 失败保留旧, computeSceneMean跳过)
     void release();
 };
 /// 任意线程: 编 vs_full/ps_clouds/ps_sky (源码经 getSourceCopy 锁内拷贝);

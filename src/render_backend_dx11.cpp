@@ -9,6 +9,7 @@
 #include "dx11_context.h"
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
+#include "main_dispatch.h"   // #2228 fcc::mainThreadPost (bg编译→主线程换装)
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -22,6 +23,10 @@
 #include <cstring>
 #include <vector>
 #include <unordered_map>
+#include <atomic>    // #2228 render组bg编译原子闸
+#include <memory>    // std::make_shared
+#include <thread>    // #2228 后台编译派发
+#include <string>
 
 namespace render {
 
@@ -598,8 +603,8 @@ public:
         // 设置画笔RT
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
         m_paintTexId = tex;
-        // 编译画笔着色器(惰性)
-        if (!m_brushPS) compileBrushShaders();
+        // #2228 主线程零编译: 缺对象→kick后台(paintDabs有完整守卫)
+        if (!m_brushVS || !m_brushPS || !m_brushIL) dx11KickRenderShadersBg();
         return true;
     }
 
@@ -629,8 +634,11 @@ public:
                    int channelMask = 0xF) override {
         if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
         if ((channelMask & 0xF) == 0) return; // 通道过滤: 无可写通道, 跳过绘制
-        if (!m_brushPS) compileBrushShaders();
-        if (!m_brushPS || !m_brushVS) return;
+        // #2228 主线程零编译: 缺对象(后台编译中/失败)→kick+跳过本批dab
+        if (!m_brushVS || !m_brushPS || !m_brushIL) {
+            dx11KickRenderShadersBg();
+            return;
+        }
         // DEBUG: airbrush trace
         if (shape == 2) {
             static int s_airbrushCalls = 0;
@@ -746,21 +754,8 @@ public:
         ctx->VSSetShader(m_brushVS, nullptr, 0);
         ctx->VSSetConstantBuffers(0, 1, &m_brushCB);
 
-        // 输入布局: position(xy) + cornerOffset(xy) + dabSeed(x)
-        if (!m_brushIL) {
-            D3D11_INPUT_ELEMENT_DESC lay[] = {
-                {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-                {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
-                {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
-            };
-            // 需要VS blob创建input layout
-            ID3DBlob* vsBlob = nullptr;
-            dx11CompileShader(kBrushVSSrc(), "main", "vs_5_0", &vsBlob);
-            if (vsBlob) {
-                g_dx11.device->CreateInputLayout(lay, 3, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_brushIL);
-                vsBlob->Release();
-            }
-        }
+        // 输入布局: m_brushIL 由后台编译adopt链创建(#2228 主线程零编译;
+        // 顶部守卫已确保非空, 此处仅防御)
         if (m_brushIL) {
             ctx->IASetInputLayout(m_brushIL);
             UINT off = 0;
@@ -905,8 +900,11 @@ public:
 
     void applyAdjustments(TexHandle srcTex, TexHandle dstTex,
                           int w, int h, const AdjustParams& params) override {
-        if (!m_adjustPS) compileAdjustShaders();
-        if (!m_adjustPS || !m_adjustVS) return;
+        // #2228 主线程零编译: 缺对象→kick后台+跳过本次(编辑器下帧重试)
+        if (!m_adjustVS || !m_adjustPS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
 
         auto sit = g_dx11Textures.find(srcTex);
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
@@ -969,8 +967,11 @@ public:
 
     void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
                        int w, int h, float radius, int direction) override {
-        if (!m_blurPS) compileAdjustShaders();
-        if (!m_blurPS || !m_adjustVS) return;
+        // #2228 主线程零编译: 缺对象→kick后台+跳过本次
+        if (!m_blurPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
 
         auto sit = g_dx11Textures.find(srcTex);
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
@@ -1020,42 +1021,13 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
-    void compileBeautyShaders() {
-        if (m_beautySmoothPS) return;
-        // 编译beauty smooth PS
-        ID3D11PixelShader* smoothPS = nullptr;
-        ID3DBlob* smoothBlob = nullptr;
-        if (!dx11CompileShader(kBeautySmoothPSSrc(), "main", "ps_5_0", &smoothBlob) || !smoothBlob) {
-            dbgPrint("[DX11] beauty smooth PS compilation failed!\n");
-        } else {
-            g_dx11.device->CreatePixelShader(smoothBlob->GetBufferPointer(), smoothBlob->GetBufferSize(), nullptr, &m_beautySmoothPS);
-            smoothBlob->Release();
-        }
-        // 编译beauty adjust PS
-        ID3DBlob* adjBlob = nullptr;
-        if (!dx11CompileShader(kBeautyAdjustPSSrc(), "main", "ps_5_0", &adjBlob) || !adjBlob) {
-            dbgPrint("[DX11] beauty adjust PS compilation failed!\n");
-        } else {
-            g_dx11.device->CreatePixelShader(adjBlob->GetBufferPointer(), adjBlob->GetBufferSize(), nullptr, &m_beautyAdjustPS);
-            adjBlob->Release();
-        }
-        // 创建constant buffers
-        D3D11_BUFFER_DESC cbd = {};
-        cbd.Usage = D3D11_USAGE_DYNAMIC;
-        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        cbd.ByteWidth = 16; // 4 floats (16 bytes), 16-aligned
-        cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
-        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_beautySmoothCB);
-        cbd.ByteWidth = 32; // 8 floats (32 bytes), 16-aligned
-        cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
-        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_beautyAdjustCB);
-    }
-
     void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,
                             int w, int h, float strength) override {
-        if (!m_beautySmoothPS) compileBeautyShaders();
-        if (!m_beautySmoothPS || !m_adjustVS) return;
+        // #2228 主线程零编译: 缺对象→kick后台+跳过本次(beauty复用adjust族VB/IL)
+        if (!m_beautySmoothPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
 
         auto sit = g_dx11Textures.find(srcTex);
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
@@ -1107,8 +1079,11 @@ public:
 
     void applyBeautyAdjust(TexHandle srcTex, TexHandle dstTex,
                             int w, int h, const BeautyParams& params) override {
-        if (!m_beautyAdjustPS) compileBeautyShaders();
-        if (!m_beautyAdjustPS || !m_adjustVS) return;
+        // #2228 主线程零编译: 缺对象→kick后台+跳过本次
+        if (!m_beautyAdjustPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
 
         auto sit = g_dx11Textures.find(srcTex);
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
@@ -1166,57 +1141,15 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
-    void compileCursorShaders() {
-        if (m_cursorVS) return;
-        ID3DBlob* vsBlob = nullptr;
-        if (!dx11CompileShader(kCursorVSSrc(), "main", "vs_5_0", &vsBlob) || !vsBlob) { dbgPrint("[DX11] cursor VS compile failed!\n"); return; }
-        g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_cursorVS);
-        ID3DBlob* psBlob = nullptr;
-        if (!dx11CompileShader(kCursorPSSrc(), "main", "ps_5_0", &psBlob) || !psBlob) { dbgPrint("[DX11] cursor PS compile failed!\n"); vsBlob->Release(); return; }
-        g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_cursorPS);
-        psBlob->Release();
-
-        // InputLayout: float2 pos
-        D3D11_INPUT_ELEMENT_DESC lay[] = {
-            {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        };
-        g_dx11.device->CreateInputLayout(lay, 1, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_cursorIL);
-        vsBlob->Release();
-
-        // 4顶点triangle strip quad: [-1,-1]~[1,1]
-        float verts[] = { -1.f,-1.f,  1.f,-1.f,  -1.f,1.f,  1.f,1.f };
-        D3D11_BUFFER_DESC vbd = {};
-        vbd.Usage = D3D11_USAGE_IMMUTABLE; vbd.ByteWidth = sizeof(verts); vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-        D3D11_SUBRESOURCE_DATA vsd = {}; vsd.pSysMem = verts;
-        g_dx11.device->CreateBuffer(&vbd, &vsd, &m_cursorVB);
-
-        // Constant buffer: 32 bytes (8 floats)
-        D3D11_BUFFER_DESC cbd = {};
-        cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE; cbd.ByteWidth = 32; // 16-aligned
-        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cursorCB);
-
-        // 反色blend: result = src.rgb * (1 - dst.rgb)
-        // SrcBlend=INV_DEST_COLOR: src*(1-dst), DestBlend=ZERO, BlendOp=ADD
-        // 当src=白色(1,1,1)时: result = 1*(1-dst) = 1-dst → 完美反色
-        D3D11_BLEND_DESC bd = {};
-        bd.RenderTarget[0].BlendEnable = TRUE;
-        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
-        bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
-        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-        // Alpha通道不变
-        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
-        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        g_dx11.device->CreateBlendState(&bd, &m_cursorInvertBlend);
-    }
-
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
         if (radius < 1.0f) return;
         if (!g_dx11.context) return;
-        compileCursorShaders();
-        if (!m_cursorVS || !m_cursorPS || !m_cursorVB || !m_cursorIL || !m_cursorCB || !m_cursorInvertBlend) return;
+        // #2228 主线程零编译: 缺对象→kick后台+跳过本帧(反色光标短暂缺席)
+        if (!m_cursorVS || !m_cursorPS || !m_cursorVB || !m_cursorIL ||
+            !m_cursorCB || !m_cursorInvertBlend) {
+            dx11KickRenderShadersBg();
+            return;
+        }
 
         auto* ctx = g_dx11.context;
         int fbW = g_dx11.width, fbH = g_dx11.height;
@@ -1352,14 +1285,10 @@ private:
     ID3D11Buffer* m_beautySmoothCB = nullptr;
     ID3D11Buffer* m_beautyAdjustCB = nullptr;
 
-    void compileAdjustShaders();
     void drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                             ID3D11InputLayout* il, ID3D11Buffer* vb,
                             ID3D11Buffer* cb, int cbSize,
                             ID3D11ShaderResourceView* srv);
-
-    // Krita-style dab brush shaders
-    void compileBrushShaders();
 
 public:
     // 热重载重建入口 (dx11ReloadRenderShaders 调用)
@@ -1402,32 +1331,260 @@ public:
         adoptRenderShaderBuild(b);
     }
 
-    // 主线程换装 — lazy组释放+主管线替换 (bg编译产物所有权吸收;
-    // 失败/不完整产物自清, 旧对象未动=保留旧shader)。
+    // 主线程换装 — blob→设备对象+逐族原子换装 (#2228: 全族后台重建,
+    // 不再"释放lazy族留给主线程重编" — 旧机制撞后台编译风暴的 ShBuild
+    // 锁每帧等10s = UI卡死根因)。族失败(缺blob/创建失败)保留旧族继续渲染;
+    // 主管线失败整体保留旧; 配套VB/CB/blend幂等补建(不随族重建)。
     void adoptRenderShaderBuild(Dx11RenderShaderBuild& b) {
-        if (!g_dx11.device || !b.vsBlob || !b.vs || !b.ps || !b.il5 || !b.il4) {
+        if (!g_dx11.device || !b.vsBlob || !b.psBlob) {
             dbgPrint("[DX11] 热重载: 换装产物不完整, 保留旧shader\n");
             b.release();
             return;
         }
-        // ---- 1. lazy 组: 先释放旧对象, 由各 draw 路径用新源码 lazy 重建 ----
-        // (brush/adjust/beauty/cursor/overlay 均有 if(!x) compileXxx() 守卫;
-        //  新源码语法错误时对象为nullptr, draw路径安全跳过 — 源码修复后自动恢复)
-        SAFE_RELEASE(m_brushVS); SAFE_RELEASE(m_brushPS); SAFE_RELEASE(m_brushIL);
-        SAFE_RELEASE(m_adjustVS); SAFE_RELEASE(m_adjustPS); SAFE_RELEASE(m_blurPS);
-        SAFE_RELEASE(m_adjustIL);
-        SAFE_RELEASE(m_beautySmoothPS); SAFE_RELEASE(m_beautyAdjustPS);
-        SAFE_RELEASE(m_cursorVS); SAFE_RELEASE(m_cursorPS); SAFE_RELEASE(m_cursorIL);
-        SAFE_RELEASE(s_overlayVS); SAFE_RELEASE(s_overlayVSFlip); SAFE_RELEASE(s_overlayPS);
-        // ---- 2. 主管线原子替换 (保留 m_vsBlob 供 mesh deform 路径复用) ----
+        // ---- 1. 主管线 (必成组: VS/PS/IL5/IL4 全部创建成功才替换) ----
+        ID3D11VertexShader* newVS = nullptr;
+        ID3D11PixelShader* newPS = nullptr;
+        ID3D11InputLayout* newIL5 = nullptr;
+        ID3D11InputLayout* newIL4 = nullptr;
+        bool ok = SUCCEEDED(g_dx11.device->CreateVertexShader(
+                                b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), nullptr, &newVS)) && newVS &&
+                  SUCCEEDED(g_dx11.device->CreatePixelShader(
+                                b.psBlob->GetBufferPointer(), b.psBlob->GetBufferSize(), nullptr, &newPS)) && newPS;
+        D3D11_INPUT_ELEMENT_DESC lay5f[] = {
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+        };
+        if (ok)
+            ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
+                    lay5f, 2, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), &newIL5)) && newIL5;
+        D3D11_INPUT_ELEMENT_DESC lay4f[] = {
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
+        };
+        if (ok)
+            ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
+                    lay4f, 2, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), &newIL4)) && newIL4;
+        if (!ok) {
+            dbgPrint("[DX11] 热重载: image shader 对象创建失败, 保留旧shader\n");
+            if (newVS) newVS->Release();
+            if (newPS) newPS->Release();
+            if (newIL5) newIL5->Release();
+            if (newIL4) newIL4->Release();
+            b.release();
+            return;
+        }
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
-        m_vs = b.vs; m_ps = b.ps;
-        m_inputLayout = b.il5; m_inputLayoutDyn = b.il4;
-        m_vsBlob = b.vsBlob;   // blob所有权转移(dx11CompileShader出参引用计数1)
-        b = Dx11RenderShaderBuild{};   // 其余所有权转移, 防重复释放
-        dbgPrint("[DX11] 热重载: image shader 重建成功\n");
+        m_vs = newVS; m_ps = newPS;
+        m_inputLayout = newIL5; m_inputLayoutDyn = newIL4;
+        m_vsBlob = b.vsBlob;               // 所有权转移(mesh deform 复用)
+        b.vsBlob = nullptr;
+        b.psBlob->Release(); b.psBlob = nullptr;
+
+        // ---- 2. overlay 族 (粒子/视频/FS overlay 每帧消费; 无IL) ----
+        if (b.ovVsB && b.ovVsFlipB && b.ovPsB) {
+            ID3D11VertexShader* vs = nullptr;
+            ID3D11VertexShader* vsF = nullptr;
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    b.ovVsB->GetBufferPointer(), b.ovVsB->GetBufferSize(), nullptr, &vs)) && vs &&
+                SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    b.ovVsFlipB->GetBufferPointer(), b.ovVsFlipB->GetBufferSize(), nullptr, &vsF)) && vsF &&
+                SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.ovPsB->GetBufferPointer(), b.ovPsB->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(s_overlayVS); SAFE_RELEASE(s_overlayVSFlip);
+                SAFE_RELEASE(s_overlayPS);
+                s_overlayVS = vs; s_overlayVSFlip = vsF; s_overlayPS = ps;
+            } else {
+                if (vs) vs->Release();
+                if (vsF) vsF->Release();
+                if (ps) ps->Release();
+                dbgPrint("[DX11] 热重载: overlay 族对象创建失败, 保留旧族\n");
+            }
+        }
+
+        // ---- 3. cursor 族 (反色光标; VS blob 建1元素IL; VB/CB/blend幂等) ----
+        if (b.curVsB && b.curPsB) {
+            ID3D11VertexShader* vs = nullptr;
+            ID3D11PixelShader* ps = nullptr;
+            ID3D11InputLayout* il = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    b.curVsB->GetBufferPointer(), b.curVsB->GetBufferSize(), nullptr, &vs)) && vs &&
+                SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.curPsB->GetBufferPointer(), b.curPsB->GetBufferSize(), nullptr, &ps)) && ps) {
+                D3D11_INPUT_ELEMENT_DESC lay1f[] = {
+                    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                };
+                if (SUCCEEDED(g_dx11.device->CreateInputLayout(
+                        lay1f, 1, b.curVsB->GetBufferPointer(),
+                        b.curVsB->GetBufferSize(), &il)) &&
+                    il) {
+                    SAFE_RELEASE(m_cursorVS); SAFE_RELEASE(m_cursorPS);
+                    SAFE_RELEASE(m_cursorIL);
+                    m_cursorVS = vs; m_cursorPS = ps; m_cursorIL = il;
+                    if (!m_cursorVB) {   // 4顶点triangle strip quad
+                        float verts[] = {-1.f,-1.f, 1.f,-1.f, -1.f,1.f, 1.f,1.f};
+                        D3D11_BUFFER_DESC vbd = {};
+                        vbd.Usage = D3D11_USAGE_IMMUTABLE;
+                        vbd.ByteWidth = sizeof(verts);
+                        vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+                        D3D11_SUBRESOURCE_DATA vsd = {};
+                        vsd.pSysMem = verts;
+                        g_dx11.device->CreateBuffer(&vbd, &vsd, &m_cursorVB);
+                    }
+                    if (!m_cursorCB) {
+                        D3D11_BUFFER_DESC cbd = {};
+                        cbd.Usage = D3D11_USAGE_DYNAMIC;
+                        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                        cbd.ByteWidth = 32;
+                        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cursorCB);
+                    }
+                    if (!m_cursorInvertBlend) {   // result = 1-dst (反色)
+                        D3D11_BLEND_DESC bd = {};
+                        bd.RenderTarget[0].BlendEnable = TRUE;
+                        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+                        bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+                        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+                        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+                        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+                        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                        g_dx11.device->CreateBlendState(&bd, &m_cursorInvertBlend);
+                    }
+                } else {
+                    if (vs) vs->Release();
+                    if (ps) ps->Release();
+                    dbgPrint("[DX11] 热重载: cursor IL 创建失败, 保留旧族\n");
+                }
+            } else {
+                if (vs) vs->Release();
+                if (ps) ps->Release();
+                dbgPrint("[DX11] 热重载: cursor 族对象创建失败, 保留旧族\n");
+            }
+        }
+
+        // ---- 4. brush 族 (画笔; VS blob 建3元素IL) ----
+        if (b.brVsB && b.brPsB) {
+            ID3D11VertexShader* vs = nullptr;
+            ID3D11PixelShader* ps = nullptr;
+            ID3D11InputLayout* il = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    b.brVsB->GetBufferPointer(), b.brVsB->GetBufferSize(), nullptr, &vs)) && vs &&
+                SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.brPsB->GetBufferPointer(), b.brPsB->GetBufferSize(), nullptr, &ps)) && ps) {
+                D3D11_INPUT_ELEMENT_DESC layBr[] = {
+                    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                    {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                };
+                if (SUCCEEDED(g_dx11.device->CreateInputLayout(
+                        layBr, 3, b.brVsB->GetBufferPointer(),
+                        b.brVsB->GetBufferSize(), &il)) &&
+                    il) {
+                    SAFE_RELEASE(m_brushVS); SAFE_RELEASE(m_brushPS);
+                    SAFE_RELEASE(m_brushIL);
+                    m_brushVS = vs; m_brushPS = ps; m_brushIL = il;
+                } else {
+                    if (vs) vs->Release();
+                    if (ps) ps->Release();
+                    dbgPrint("[DX11] 热重载: brush IL 创建失败, 保留旧族\n");
+                }
+            } else {
+                if (vs) vs->Release();
+                if (ps) ps->Release();
+                dbgPrint("[DX11] 热重载: brush 族对象创建失败, 保留旧族\n");
+            }
+        }
+
+        // ---- 5. adjust 族 (调光调色; VS/PS/IL) + blur PS 独立换装 ----
+        if (b.adjVsB && b.adjPsB) {
+            ID3D11VertexShader* vs = nullptr;
+            ID3D11PixelShader* ps = nullptr;
+            ID3D11InputLayout* il = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateVertexShader(
+                    b.adjVsB->GetBufferPointer(), b.adjVsB->GetBufferSize(), nullptr, &vs)) && vs &&
+                SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.adjPsB->GetBufferPointer(), b.adjPsB->GetBufferSize(), nullptr, &ps)) && ps) {
+                D3D11_INPUT_ELEMENT_DESC layAd[] = {
+                    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                };
+                if (SUCCEEDED(g_dx11.device->CreateInputLayout(
+                        layAd, 2, b.adjVsB->GetBufferPointer(),
+                        b.adjVsB->GetBufferSize(), &il)) &&
+                    il) {
+                    SAFE_RELEASE(m_adjustVS); SAFE_RELEASE(m_adjustPS);
+                    SAFE_RELEASE(m_adjustIL);
+                    m_adjustVS = vs; m_adjustPS = ps; m_adjustIL = il;
+                    if (!m_fullscreenVB) {   // 全屏quad: pos(xy)+uv
+                        float verts[] = {
+                            -1.f, -1.f, 0.f, 1.f,
+                             1.f, -1.f, 1.f, 1.f,
+                            -1.f,  1.f, 0.f, 0.f,
+                             1.f,  1.f, 1.f, 0.f,
+                        };
+                        D3D11_BUFFER_DESC vbd = {};
+                        vbd.Usage = D3D11_USAGE_IMMUTABLE;
+                        vbd.ByteWidth = sizeof(verts);
+                        vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+                        D3D11_SUBRESOURCE_DATA vsd = {};
+                        vsd.pSysMem = verts;
+                        g_dx11.device->CreateBuffer(&vbd, &vsd, &m_fullscreenVB);
+                    }
+                    if (!m_adjustBlend) {   // 不透明替换
+                        D3D11_BLEND_DESC bd = {};
+                        bd.RenderTarget[0].BlendEnable = FALSE;
+                        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                        g_dx11.device->CreateBlendState(&bd, &m_adjustBlend);
+                    }
+                } else {
+                    if (vs) vs->Release();
+                    if (ps) ps->Release();
+                    dbgPrint("[DX11] 热重载: adjust IL 创建失败, 保留旧族\n");
+                }
+            } else {
+                if (vs) vs->Release();
+                if (ps) ps->Release();
+                dbgPrint("[DX11] 热重载: adjust 族对象创建失败, 保留旧族\n");
+            }
+        }
+        if (b.blurB) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.blurB->GetBufferPointer(), b.blurB->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(m_blurPS);
+                m_blurPS = ps;
+            } else {
+                dbgPrint("[DX11] 热重载: blur PS 创建失败, 保留旧\n");
+            }
+        }
+
+        // ---- 6. beauty 族 (smooth/adjust 两个 PS 独立换装) ----
+        if (b.beSmoothB) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.beSmoothB->GetBufferPointer(), b.beSmoothB->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(m_beautySmoothPS);
+                m_beautySmoothPS = ps;
+            } else {
+                dbgPrint("[DX11] 热重载: beauty smooth PS 创建失败, 保留旧\n");
+            }
+        }
+        if (b.beAdjustB) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.beAdjustB->GetBufferPointer(), b.beAdjustB->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(m_beautyAdjustPS);
+                m_beautyAdjustPS = ps;
+            } else {
+                dbgPrint("[DX11] 热重载: beauty adjust PS 创建失败, 保留旧\n");
+            }
+        }
+
+        b.release();   // 剩余 blob(含失败族)清理
+        dbgPrint("[DX11] 热重载: render shader 重建成功(全族)\n");
     }
 
 private:
@@ -1447,73 +1604,6 @@ private:
         MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float),false}; m_meshDiv[h]=div; return h;
     }
 };
-
-void DX11Backend::compileBrushShaders() {
-    ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
-    if (!dx11CompileShader(kBrushVSSrc(), "main", "vs_5_0", &vsBlob) || !vsBlob) {
-        dbgPrint("[DX11] brush VS compilation failed!\n");
-    }
-    if (!dx11CompileShader(kBrushPSSrc(), "main", "ps_5_0", &psBlob) || !psBlob) {
-        dbgPrint("[DX11] brush PS compilation failed!\n");
-    }
-    if (vsBlob) { g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_brushVS); vsBlob->Release(); }
-    if (psBlob) { g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_brushPS); psBlob->Release(); }
-}
-
-void DX11Backend::compileAdjustShaders() {
-    ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *blurBlob = nullptr;
-    // 编译adjust VS
-    if (!dx11CompileShader(kAdjustVSSrc(), "main", "vs_5_0", &vsBlob) || !vsBlob) {
-        dbgPrint("[DX11] adjust VS compilation failed!\n");
-        return;
-    }
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_adjustVS);
-    // input layout: float2 pos, float2 uv
-    D3D11_INPUT_ELEMENT_DESC lay[] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
-    };
-    g_dx11.device->CreateInputLayout(lay, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_adjustIL);
-    vsBlob->Release();
-
-    // 编译adjust PS
-    if (!dx11CompileShader(kAdjustPSSrc(), "main", "ps_5_0", &psBlob) || !psBlob) {
-        dbgPrint("[DX11] adjust PS compilation failed!\n");
-        return;
-    }
-    g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_adjustPS);
-    psBlob->Release();
-
-    // 编译blur PS
-    if (!dx11CompileShader(kBlurPSSrc(), "main", "ps_5_0", &blurBlob) || !blurBlob) {
-        dbgPrint("[DX11] blur PS compilation failed!\n");
-    } else {
-        g_dx11.device->CreatePixelShader(blurBlob->GetBufferPointer(), blurBlob->GetBufferSize(), nullptr, &m_blurPS);
-        blurBlob->Release();
-    }
-
-    // 创建全屏quad顶点缓冲: 4顶点 triangle strip, 2 triangles covering [-1,1]
-    // pos(xy), uv
-    float verts[] = {
-        -1.f, -1.f,  0.f, 1.f,
-         1.f, -1.f,  1.f, 1.f,
-        -1.f,  1.f,  0.f, 0.f,
-         1.f,  1.f,  1.f, 0.f,
-    };
-    D3D11_BUFFER_DESC vbd = {};
-    vbd.Usage = D3D11_USAGE_IMMUTABLE;
-    vbd.ByteWidth = sizeof(verts);
-    vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    D3D11_SUBRESOURCE_DATA vsd = {};
-    vsd.pSysMem = verts;
-    g_dx11.device->CreateBuffer(&vbd, &vsd, &m_fullscreenVB);
-
-    // 不透明blend state (替换模式: 直接写入)
-    D3D11_BLEND_DESC bd = {};
-    bd.RenderTarget[0].BlendEnable = FALSE;
-    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    g_dx11.device->CreateBlendState(&bd, &m_adjustBlend);
-}
 
 void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                                       ID3D11InputLayout* il, ID3D11Buffer* vb,
@@ -1564,18 +1654,29 @@ void dx11ReloadRenderShaders() {
     b->reloadShadersForHotReload();
 }
 
-// ---- 资源热重载: render组 后台编译/主线程换装 ----
+// ---- 资源热重载: render组 后台编译/主线程换装 (#2228 全族化+纯blob) ----
 void Dx11RenderShaderBuild::release() {
     if (vsBlob) vsBlob->Release();
-    if (vs) vs->Release();
-    if (ps) ps->Release();
-    if (il5) il5->Release();
-    if (il4) il4->Release();
+    if (psBlob) psBlob->Release();
+    if (ovVsB) ovVsB->Release();
+    if (ovVsFlipB) ovVsFlipB->Release();
+    if (ovPsB) ovPsB->Release();
+    if (curVsB) curVsB->Release();
+    if (curPsB) curPsB->Release();
+    if (brVsB) brVsB->Release();
+    if (brPsB) brPsB->Release();
+    if (adjVsB) adjVsB->Release();
+    if (adjPsB) adjPsB->Release();
+    if (blurB) blurB->Release();
+    if (beSmoothB) beSmoothB->Release();
+    if (beAdjustB) beAdjustB->Release();
     *this = Dx11RenderShaderBuild{};
 }
 
-// 任意线程: D3DCompile(CPU编译)+设备Create(无SINGLETHREADED标志=线程安全);
-// 源码经 getSourceCopy 锁内拷贝(并发热重载无指针悬挂)。失败保留旧shader。
+// 任意线程: 纯 D3DCompile 产全族 blob (#2228起 bg 零设备调用, blob 模式
+// 同 ocean #2180); 主管线(vs/ps)失败返回 false 保留旧; lazy族(overlay/
+// cursor/brush/adjust/blur/beauty)独立成败 — 族失败仅缺 blob, adopt 保留
+// 旧族继续渲染(源码经 getSourceCopy 锁内拷贝, 并发热重载无指针悬挂)。
 bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, psSrc;
@@ -1593,56 +1694,90 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         if (psBlob) psBlob->Release();
         return false;
     }
-    ID3D11VertexShader* newVS = nullptr;
-    ID3D11PixelShader* newPS = nullptr;
-    ID3D11InputLayout* newIL5 = nullptr;
-    ID3D11InputLayout* newIL4 = nullptr;
-    bool ok = SUCCEEDED(g_dx11.device->CreateVertexShader(
-                            vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &newVS)) &&
-              newVS &&
-              SUCCEEDED(g_dx11.device->CreatePixelShader(
-                            psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &newPS)) &&
-              newPS;
-    D3D11_INPUT_ELEMENT_DESC lay5f[] = {
-        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-    };
-    if (ok)
-        ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
-                lay5f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL5)) && newIL5;
-    D3D11_INPUT_ELEMENT_DESC lay4f[] = {
-        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
-    };
-    if (ok)
-        ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
-                lay4f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL4)) && newIL4;
-    psBlob->Release();
-    if (!ok) {
-        dbgPrint("[DX11] 热重载bg: image shader 对象创建失败, 保留旧shader\n");
-        if (newVS) newVS->Release();
-        if (newPS) newPS->Release();
-        if (newIL5) newIL5->Release();
-        if (newIL4) newIL4->Release();
-        vsBlob->Release();
-        return false;
-    }
     b.release();
     b.vsBlob = vsBlob;
-    b.vs = newVS;
-    b.ps = newPS;
-    b.il5 = newIL5;
-    b.il4 = newIL4;
+    b.psBlob = psBlob;
+    // lazy 族 helper: 单文件编译, 失败留空(该族保留旧)
+    auto fam = [](const char* rel, const char* target, ID3DBlob** out) {
+        *out = nullptr;
+        std::string src;
+        if (!shaderMgr::getSourceCopy(rel, "render", src)) return false;
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShader(src.c_str(), "main", target, &blob) || !blob)
+            return false;
+        *out = blob;
+        return true;
+    };
+    // overlay (粒子overlay/视频/FS overlay — 每帧消费, 无IL)
+    if (!fam("hlsl/render/overlay_vs.hlsl", "vs_5_0", &b.ovVsB))
+        dbgPrint("[DX11] 热重载bg: overlay VS 失败(保留旧族)\n");
+    if (!fam("hlsl/render/overlay_vs_flip.hlsl", "vs_5_0", &b.ovVsFlipB))
+        dbgPrint("[DX11] 热重载bg: overlay flip VS 失败(保留旧族)\n");
+    if (!fam("hlsl/render/overlay_ps.hlsl", "ps_5_0", &b.ovPsB))
+        dbgPrint("[DX11] 热重载bg: overlay PS 失败(保留旧族)\n");
+    // cursor (照片编辑器反色光标)
+    if (!fam("hlsl/render/cursor_vs.hlsl", "vs_5_0", &b.curVsB))
+        dbgPrint("[DX11] 热重载bg: cursor VS 失败(保留旧族)\n");
+    if (!fam("hlsl/render/cursor_ps.hlsl", "ps_5_0", &b.curPsB))
+        dbgPrint("[DX11] 热重载bg: cursor PS 失败(保留旧族)\n");
+    // brush (画笔)
+    if (!fam("hlsl/render/brush_vs.hlsl", "vs_5_0", &b.brVsB))
+        dbgPrint("[DX11] 热重载bg: brush VS 失败(保留旧族)\n");
+    if (!fam("hlsl/render/brush_ps.hlsl", "ps_5_0", &b.brPsB))
+        dbgPrint("[DX11] 热重载bg: brush PS 失败(保留旧族)\n");
+    // adjust/blur (调光调色/模糊)
+    if (!fam("hlsl/render/adjust_vs.hlsl", "vs_5_0", &b.adjVsB))
+        dbgPrint("[DX11] 热重载bg: adjust VS 失败(保留旧族)\n");
+    if (!fam("hlsl/render/adjust_ps.hlsl", "ps_5_0", &b.adjPsB))
+        dbgPrint("[DX11] 热重载bg: adjust PS 失败(保留旧族)\n");
+    if (!fam("hlsl/render/blur_ps.hlsl", "ps_5_0", &b.blurB))
+        dbgPrint("[DX11] 热重载bg: blur PS 失败(保留旧)\n");
+    // beauty (美颜)
+    if (!fam("hlsl/render/beauty_smooth_ps.hlsl", "ps_5_0", &b.beSmoothB))
+        dbgPrint("[DX11] 热重载bg: beauty smooth PS 失败(保留旧)\n");
+    if (!fam("hlsl/render/beauty_adjust_ps.hlsl", "ps_5_0", &b.beAdjustB))
+        dbgPrint("[DX11] 热重载bg: beauty adjust PS 失败(保留旧)\n");
+    // #2228 lazy族瞬态锁忙(他实例持ShBuild目录锁): 失败族blob为空 → 保留
+    // dirty让watcher冷却后重派本组 — 否则该族改动静默丢失(主管线走缓存/
+    // 已成功不受影响, adopt照常换装其余族)。
+    if ((!b.ovVsB || !b.ovVsFlipB || !b.ovPsB || !b.curVsB || !b.curPsB ||
+         !b.brVsB || !b.brPsB || !b.adjVsB || !b.adjPsB || !b.blurB ||
+         !b.beSmoothB || !b.beAdjustB) &&
+        dx11CompileWasLockBusy())
+        shaderMgr::markGroupDirty("render");
     return true;
 }
 
-// 主线程: 换装 (DX11Backend成员; 无backend时产物自清)
+// 主线程: blob→设备对象+换装 (bg编译产物所有权吸收; 失败/不完整产物自清,
+// 旧对象未动=保留旧shader)。
 void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b) {
     DX11Backend* be = dynamic_cast<DX11Backend*>(g_backend);
     if (be)
         be->adoptRenderShaderBuild(b);
     else
         b.release();
+}
+
+// #2228 组级原子闸(防 watcher 连续派发重叠编译) + 首编/缺失后台派发
+// (启动预热/帧路径 lazy ensure 发现对象缺失时调用 — 主线程零编译)。
+static std::atomic<bool> s_renderBgInflight{false};
+bool dx11RenderTryBeginBgCompile() {
+    bool idle = false;
+    return s_renderBgInflight.compare_exchange_strong(idle, true);
+}
+void dx11RenderEndBgCompile() { s_renderBgInflight.store(false); }
+void dx11KickRenderShadersBg() {
+    if (!g_dx11.device) return;
+    if (!dx11RenderTryBeginBgCompile()) return;
+    std::thread([] {
+        auto b = std::make_shared<Dx11RenderShaderBuild>();
+        bool ok = dx11CompileRenderShadersBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) dx11AdoptRenderShaders(*b);
+            else b->release();
+            dx11RenderEndBgCompile();
+        });
+    }).detach();
 }
 
 int precompileBuiltinShaders() {
@@ -1960,18 +2095,11 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
 
-    if (!s_overlayVS) {
-        ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *vsFlipBlob = nullptr;
-        dx11CompileShader(kOverlayVS(), "main", "vs_5_0", &vsBlob);
-        dx11CompileShader(kOverlayVSFlip(), "main", "vs_5_0", &vsFlipBlob);
-        dx11CompileShader(kOverlayPS(), "main", "ps_5_0", &psBlob);
-        if (vsBlob) g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_overlayVS);
-        if (vsFlipBlob) g_dx11.device->CreateVertexShader(vsFlipBlob->GetBufferPointer(), vsFlipBlob->GetBufferSize(), nullptr, &s_overlayVSFlip);
-        if (psBlob) g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &s_overlayPS);
-        if (vsBlob) vsBlob->Release();
-        if (vsFlipBlob) vsFlipBlob->Release();
-        if (psBlob) psBlob->Release();
-    }
+    // #2228 主线程/worker零编译: overlay族缺失(后台编译中/失败)→kick后台
+    // +跳过本帧绘制(旧机制首次用/热重载后在此同步编译, 撞后台编译风暴
+    // ShBuild锁每帧等10s = UI卡死根因; 本函数主线程与FS粒子worker均调用)
+    if (!s_overlayVS || !s_overlayVSFlip || !s_overlayPS)
+        render::dx11KickRenderShadersBg();
     ID3D11VertexShader* vs = (flipY && s_overlayVSFlip) ? s_overlayVSFlip : s_overlayVS;
     if (!vs || !s_overlayPS) return;
 
@@ -2096,7 +2224,8 @@ int dx11PrecompileRenderShaders() {
         {render::kCursorVSSrc(), "vs_5_0"},
         {render::kCursorPSSrc(), "ps_5_0"},
         // 照片编辑器懒编译集(#2126: 首次编辑才编译 → 安装期预编):
-        // 笔刷/调光调色/模糊/美颜 — 与 compileBrushShaders 等
+        // 笔刷/调光调色/模糊/美颜 — 与 dx11CompileRenderShadersBg 后台
+        // 编译链等
         // 运行期路径同源同 entry, FNV 键一致命中。
         // (getter 定义在 namespace render 内, 本函数在其外 → 需限定)
         {render::kBrushVSSrc(), "vs_5_0"},

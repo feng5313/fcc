@@ -310,12 +310,20 @@ static std::wstring fccDirMutexName(const char* suffix) {
     return std::wstring(name, name + strlen(name));  // 全ASCII安全
 }
 
+// #2228 退出中标志(声明见platform_win32.h) — hot_reload::shutdown置位。
+std::atomic<bool> g_fccExiting{false};
+
 void* fccDirMutexAcquire(const char* suffix, DWORD timeoutMs) {
     if (!suffix || !suffix[0]) return nullptr;
     HANDLE h = CreateMutexW(nullptr, FALSE, fccDirMutexName(suffix).c_str());
     if (!h) return nullptr;   // 创建失败: 无锁直跑(锁是串行优化非正确性前提)
     DWORD start = GetTickCount();
     for (;;) {
+        // #2228 退出中: 立即放弃等锁(退出排空有界化, 调用方降级跑旧版)
+        if (g_fccExiting.load()) {
+            CloseHandle(h);
+            return nullptr;
+        }
         // 泵消息(仅当队首不是WM_QUIT): 主线程等锁窗口不失响应; 非GUI线程
         // PeekMessage取不到消息立即返回, 无害。WM_QUIT留在队列不dispatch
         // (主流程消息循环稍后自取, 不吞退出消息)。

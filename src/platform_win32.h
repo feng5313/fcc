@@ -5,12 +5,18 @@
 
 #ifdef _WIN32
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
 #include <windows.h>
 
 struct GLFWwindow;
+
+/// #2228 进程退出中标志: fccDirMutexAcquire 等待循环每轮检查 → 立即放弃
+/// 等锁返回nullptr(调用方降级跑旧版)。hot_reload::shutdown 置位 — 排空期
+/// 卡在 ShBuild 目录锁等待(10s泵消息)的后台编译线程秒退, 退出不再排空分钟级。
+extern std::atomic<bool> g_fccExiting;
 
 /// 启用 Per-Monitor DPI 感知（须在创建窗口 / GetSystemMetrics 之前调用）
 void enableDpiAwareness();

@@ -3609,6 +3609,12 @@ int main(int argc, char **argv) {
     shaderMgr::registerGroup("ornament", [](void*) {
       // ornament 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
     }, nullptr);
+    // #2228 contour 组注册 — 原先从未注册: collectLocked 查不到组 →
+    // 编辑 contour shader 弹假"已重载"toast 且无任何重建(首用才主线程
+    // 懒编译=卡UI)。现在接入热重载中心(bg编译+主线程换装, 见 hot_reload)
+    shaderMgr::registerGroup("contour", [](void*) {
+      // 重建由热重载中心后台编译+换装(同六特效组 #10138 模式)
+    }, nullptr);
     shaderMgr::registerGroup("softbody", [](void*) {
       sbgpu::reloadShadersGPU();
     }, nullptr);
@@ -3618,6 +3624,13 @@ int main(int argc, char **argv) {
       fccParticlesHotReloadImpl();
     }, nullptr);
   }
+
+  // #2228 运行期主线程零编译预热线: hold/flip + render全族(overlay/cursor/
+  // brush/adjust/beauty) 后台编译+主线程换装 — 首用零冷编零等锁(镜像blit/
+  // 粒子overlay/照片编辑器首帧即就绪)。(纯D3DCompile产blob, bg零设备调用)
+  // contour 不预热线: 其init要建独立D3D设备(重操作, 与启动期JIT风暴并发
+  // 不妥), 留待照片编辑首次轮廓时 kickBgInit(fitContourGpu入口自带)
+  { dx11HoldKickBgCompile(); render::dx11KickRenderShadersBg(); }
 
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
@@ -3996,6 +4009,10 @@ int main(int argc, char **argv) {
 
   // --exit-sec: N秒后自动退出（调试用）
   static double s_exitSecStart = 0;
+  // #2228 主线程运行期禁同步编译闸: 此后 dx11CompileShaderEx 对主线程
+  // cache-miss 立即失败(不等ShBuild锁不编译) — 编译一律后台, UI/图片
+  // 显示交互永不因shader编译卡死; 启动期(上方init)保持原同步行为
+  dx11MarkFrameLoopLive();
   while (running) {
     double frameStart = platformGetTime();
     g_frameNo++;   // 主循环帧号(文件级定义见上方)

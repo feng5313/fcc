@@ -37,6 +37,29 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba,
 // FCC_USE_DX11 下)。返回成功编译数(全 8)。不需要 D3D 设备。
 #ifdef FCC_USE_DX11
 int precompileShaders();
+
+// ============================================================================
+// #2228 主线程零编译 — 首次初始化与"contour"组热重载全后台化:
+// 旧路径 initGpuOnce 在照片编辑首次轮廓时于主线程同步建设备+编 8 CS
+// (冷编译秒级/撞后台编译风暴 ShBuild 锁 = UI卡死); 且 contour 组从未
+// registerGroup → 编辑 contour shader 弹假"已重载"toast 无实际重建。
+// ============================================================================
+/// 首次后台初始化(幂等): 后台线程建设备+编 8 CS → 主线程建对象置就绪;
+/// 未就绪期间 fitContourGpu 返回 false(调用方操作失败重试, 主线程零阻塞)。
+void kickBgInit();
+
+/// contour 组热重载: 后台编译 8 CS blob(纯 D3DCompile, 专用设备未建时
+/// 返回 true 空 build=静默跳过 — 功能从未使用则无可重建对象, 下次
+/// kickBgInit 读新源码) + 主线程换装(全成功才替换, 失败保留旧)。
+/// cs[i] = 不透明 ID3DBlob*(本头被curve等广泛包含, 不引入DX头; 实现内还原)
+struct ContourBuild {
+    void* cs[8] = {};   // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
+    void release();
+};
+bool tryBeginBgCompile();
+void endBgCompile();
+bool compileShadersBg(ContourBuild& b);
+void adoptShaders(ContourBuild& b);
 #endif
 
 } // namespace contourGpu

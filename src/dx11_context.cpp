@@ -23,6 +23,7 @@
 #include <atomic>
 #include <thread>
 #include <condition_variable>
+#include <memory>    // std::make_shared (#2228 bg编译job产物)
 #include <string>
 #include <vector>
 
@@ -31,8 +32,16 @@
 // #2100二十二期: D3DCompile可合法阻塞主线程(大shader+系统负载时>5s),
 // 看门狗误杀根修 — 编译窗口挂一次性长操作预算(纹理解码同款机制)
 #include "watchdog.h"
+// #2228 主线程运行期禁编译闸(onMainThread判定) + 后台编译换装 marshal
+#include "main_dispatch.h"
 
 DX11Ctx g_dx11;
+
+// #2228 帧循环运行期标志 — 置位后 dx11CompileShaderEx 对主线程 cache-miss
+// 立即失败(不等 ShBuild 锁不编译): 运行期编译一律走后台 kick 路径,
+// 主线程只做设备 Create(快/无锁)。启动期(帧循环未开)保持原同步行为。
+static std::atomic<bool> s_frameLoopLive{false};
+void dx11MarkFrameLoopLive() { s_frameLoopLive.store(true); }
 
 // pmode2 帧节奏: 交换链帧延迟可等待对象(定义见后部 pk 状态块) —
 // dx11Init 设置, dx11RenderDue 消费
@@ -952,6 +961,9 @@ static ID3D11RasterizerState* s_holdRS = nullptr;
 static ID3D11DepthStencilState* s_holdDSS = nullptr;
 static int s_holdW = 0, s_holdH = 0;
 static bool s_holdValid = false;
+// #2228 hold/flip 后台编译闸+版本闸(声明前置: dx11HoldPipelineReload 用)
+static std::atomic<bool> s_holdBgInflight{false};
+static int s_holdTriedGen = -1;   // 已派发过的版本(失败后不再每帧重派)
 
 // shader 源码外部化到 res/shaders/hlsl/backend/*.hlsl (经 shaderMgr 加载+热重载)
 
@@ -971,7 +983,8 @@ void dx11HoldFrameInvalidate() {
     releaseHoldResources();
 }
 
-// hold pipeline 热重载 — 释放旧 shader, 下次 blit 时 lazy 重建
+// hold pipeline 热重载 — 释放旧 shader; #2228: kick 后台重建(主线程
+// 不再 lazy 同步编译, ensure* 查询化见下)
 void dx11HoldPipelineReload() {
     SAFE_RELEASE(s_holdVS);
     SAFE_RELEASE(s_holdPS);
@@ -980,6 +993,8 @@ void dx11HoldPipelineReload() {
     SAFE_RELEASE(s_holdRS);
     SAFE_RELEASE(s_holdDSS);
     releaseFlipPipeline();   // 翻转FB管线同组热重载
+    s_holdTriedGen = -1;     // #2228 释放后强制允许重派(版本闸只防失败重试风暴)
+    dx11HoldKickBgCompile(); // #2228 后台重建自愈(legacy回调路径)
 }
 
 static bool ensureHoldTex(int w, int h) {
@@ -1007,49 +1022,13 @@ static bool ensureHoldTex(int w, int h) {
 }
 
 static bool ensureHoldPipeline() {
+    // #2228 查询化: 主线程永不做 D3DCompile(旧路径撞后台编译风暴的
+    // ShBuild 锁每帧等10s=UI卡死根因)。有对象→继续; 无→kick 后台编译
+    // +本帧跳过该 blit(编译完成 adopt 后自动恢复)。
     if (s_holdVS && s_holdPS && s_holdSamp && s_holdBlend) return true;
     if (!g_dx11.device) return false;
-    // 每次编译前重新 getSource (热重载后源码指针会更新)
-    const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold");
-    const char* psSrc = shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold");
-    if (!vsSrc || !psSrc) return false;
-    ID3DBlob* vsBlob = nullptr;
-    ID3DBlob* psBlob = nullptr;
-    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob)
-        return false;
-    if (!dx11CompileShader(psSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
-        vsBlob->Release();
-        return false;
-    }
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
-                                      nullptr, &s_holdVS);
-    g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
-                                     nullptr, &s_holdPS);
-    vsBlob->Release();
-    psBlob->Release();
-    if (!s_holdSamp) {
-        D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        g_dx11.device->CreateSamplerState(&sd, &s_holdSamp);
-    }
-    if (!s_holdBlend) {
-        D3D11_BLEND_DESC bd = {};
-        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        g_dx11.device->CreateBlendState(&bd, &s_holdBlend);
-    }
-    if (!s_holdRS) {
-        D3D11_RASTERIZER_DESC rd = {};
-        rd.FillMode = D3D11_FILL_SOLID;
-        rd.CullMode = D3D11_CULL_NONE;
-        g_dx11.device->CreateRasterizerState(&rd, &s_holdRS);
-    }
-    if (!s_holdDSS) {
-        D3D11_DEPTH_STENCIL_DESC dd = {};
-        dd.DepthEnable = FALSE;
-        g_dx11.device->CreateDepthStencilState(&dd, &s_holdDSS);
-    }
-    return s_holdVS && s_holdPS && s_holdSamp && s_holdBlend;
+    dx11HoldKickBgCompile();
+    return false;
 }
 
 void dx11HoldFrameCapture() {
@@ -1119,30 +1098,152 @@ static void releaseFlipPipeline() {
 }
 
 static bool ensureFlipPipeline() {
+    // #2228 查询化: 同 ensureHoldPipeline — 主线程零编译, 缺对象→kick后台
     if (s_flipVS && s_flipCB) return true;
     if (!g_dx11.device) return false;
-    // 每次编译前重新 getSource (热重载后源码指针会更新)
-    const char* vsSrc = shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold");
-    if (!vsSrc) return false;
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob)
+    dx11HoldKickBgCompile();
+    return false;
+}
+
+// ============================================================================
+// #2228 hold/flip 管线后台编译 + 主线程换装 — blob 模式(同 ocean #2180:
+// bg 零设备调用); 消除主线程帧路径同步编译(镜像开启时 dx11FlipFrameH/
+// dx11FsOverlayFlipH 每帧走 ensure*, 旧路径撞后台编译风暴的 ShBuild
+// 锁每帧等10s = UI卡死根因之一)。
+// (闸变量 s_holdBgInflight/s_holdTriedGen 声明见上方 hold 静态块)
+// ============================================================================
+
+bool dx11HoldTryBeginBgCompile() {
+    bool idle = false;
+    return s_holdBgInflight.compare_exchange_strong(idle, true);
+}
+void dx11HoldEndBgCompile() { s_holdBgInflight.store(false); }
+
+void Dx11HoldBuild::release() {
+    if (vsB) vsB->Release();
+    if (psB) psB->Release();
+    if (flipB) flipB->Release();
+    *this = Dx11HoldBuild{};
+}
+
+// 任意线程: 纯 D3DCompile 产 blob (源码经 getSourceCopy 锁内拷贝)
+bool dx11HoldCompileBg(Dx11HoldBuild& b) {
+    std::string vsSrc, psSrc, flipSrc;
+    if (!shaderMgr::getSourceCopy("hlsl/backend/hold_vs.hlsl", "dx11-hold",
+                                  vsSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/backend/hold_ps.hlsl", "dx11-hold",
+                                  psSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold",
+                                  flipSrc)) {
+        dbgPrint("[hold] 热重载bg: shader 源文件缺失\n");
         return false;
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
-                                      nullptr, &s_flipVS);
-    vsBlob->Release();
-    if (!s_flipVS) return false;
+    }
+    b.release();
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &b.vsB) || !b.vsB)
+        return false;
+    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &b.psB) || !b.psB) {
+        b.release();
+        return false;
+    }
+    // flip VS 可选: 失败只停用镜像blit, 不阻断 hold 主链
+    if (!dx11CompileShader(flipSrc.c_str(), "main", "vs_5_0", &b.flipB) ||
+        !b.flipB)
+        dbgPrint("[hold] flip VS bg 编译失败 (镜像blit本周期停用)\n");
+    return true;
+}
+
+// 主线程: blob → 设备对象 + 换装 (全成功才替换; 失败自清保留旧)
+void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
+    if (!g_dx11.device || !b.vsB || !b.psB) {
+        dbgPrint("[hold] 热重载: 换装产物不完整, 保留旧shader\n");
+        b.release();
+        return;
+    }
+    ID3D11VertexShader* vs = nullptr;
+    if (FAILED(g_dx11.device->CreateVertexShader(
+            b.vsB->GetBufferPointer(), b.vsB->GetBufferSize(), nullptr,
+            &vs)) ||
+        !vs) {
+        b.release();
+        dbgPrint("[hold] 主线程 VS Create 失败, 保留旧shader\n");
+        return;
+    }
+    ID3D11PixelShader* ps = nullptr;
+    if (FAILED(g_dx11.device->CreatePixelShader(
+            b.psB->GetBufferPointer(), b.psB->GetBufferSize(), nullptr,
+            &ps)) ||
+        !ps) {
+        vs->Release();
+        b.release();
+        dbgPrint("[hold] 主线程 PS Create 失败, 保留旧shader\n");
+        return;
+    }
+    ID3D11VertexShader* flip = nullptr;
+    if (b.flipB) {
+        if (FAILED(g_dx11.device->CreateVertexShader(
+                b.flipB->GetBufferPointer(), b.flipB->GetBufferSize(),
+                nullptr, &flip)) ||
+            !flip)
+            dbgPrint("[hold] flip VS 主线程创建失败 (镜像blit保留旧)\n");
+    }
+    SAFE_RELEASE(s_holdVS);
+    SAFE_RELEASE(s_holdPS);
+    s_holdVS = vs;
+    s_holdPS = ps;
+    if (flip) {
+        SAFE_RELEASE(s_flipVS);
+        s_flipVS = flip;
+    }
+    // 配套状态对象 (幂等: 仅缺失时创建)
+    if (!s_holdSamp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_holdSamp);
+    }
+    if (!s_holdBlend) {
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &s_holdBlend);
+    }
+    if (!s_holdRS) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_holdRS);
+    }
+    if (!s_holdDSS) {
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        g_dx11.device->CreateDepthStencilState(&dd, &s_holdDSS);
+    }
     if (!s_flipCB) {
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 16;
         bd.Usage = D3D11_USAGE_DYNAMIC;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_flipCB))) {
-            SAFE_RELEASE(s_flipVS);
-            return false;
-        }
+        g_dx11.device->CreateBuffer(&bd, nullptr, &s_flipCB);
     }
-    return true;
+    b.release();   // blob 消费完毕释放
+    dbgPrint("[hold] 热重载: shader 重建成功\n");
+}
+
+// 首编/缺失后台派发: 主线程 ensure*/warmUp 发现无可用 shader 时调用
+void dx11HoldKickBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (s_holdTriedGen == (int)v) return;   // 本版本已派发过(含失败)
+    if (!dx11HoldTryBeginBgCompile()) return;
+    s_holdTriedGen = (int)v;
+    std::thread([] {
+        auto b = std::make_shared<Dx11HoldBuild>();
+        bool ok = dx11HoldCompileBg(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) dx11HoldAdoptShaders(*b);
+            else b->release();
+            dx11HoldEndBgCompile();
+        });
+    }).detach();
 }
 
 // 共用: 把 s_holdSrv 内容按镜像轴 blit 回 rtv (不透明替换, 状态同 dx11HoldFrameBlit)
@@ -2177,8 +2278,14 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
     return false;
 }
 
+// #2228 本线程瞬态锁忙标记(thread_local): dx11CompileShaderEx 内置位/
+// 清零, dx11CompileWasLockBusy() 供热重载中心区分"真错误"与"锁忙重试"。
+static thread_local bool t_compileLockBusy = false;
+bool dx11CompileWasLockBusy() { return t_compileLockBusy; }
+
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                          UINT flags, ID3DBlob** outBlob) {
+    t_compileLockBusy = false;   // #2228 每次编译入口清零(仅锁忙失败置位)
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
     if (!s_pD3DCompile || !outBlob) return false;
     // 源码/入口判空 — shaderMgr::getSource 对缺失文件(部署不全/shaders被删)
@@ -2226,12 +2333,26 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         }
         // gen搬运模式: 命中后仍落盘显式目录(下方写盘段), 走持锁路径
     }
+    // (#2228) 主线程运行期禁同步编译: cache miss 时不等 ShBuild 锁
+    // (后台多组编译风暴串行持锁可达数十秒, 主线程每帧等锁10s+泵消息
+    // = UI卡死根因)。立即失败 — 调用方保留旧shader/kick后台重试;
+    // 缓存命中(上方)不受影响(纯文件读, 快且无锁)。
+    // 启动期(帧循环未开, s_frameLoopLive=false)保持原同步编译行为。
+    if (s_frameLoopLive.load() && fcc::onMainThread()) {
+        dbgPrint("[DX11] 主线程运行期编译拒绝(须走后台kick): %s/%s\n",
+                 entry, target);
+        setLastShaderError(
+            "main-thread runtime compile rejected (bg kick required): %s/%s",
+            entry, target);
+        return false;
+    }
     // gen批处理模式(--gen-shader-cache显式目录)等锁放宽到120s: 一次性安装
     // 期编译, 等待优于失败(10s内另一实例单条编译秒级释放, 120s覆盖整段
     // 编译风暴让位); 运行期实例保持10s(锁忙false→调用方用旧程序先跑)。
     FccDirMutexGuard shBuildLock(
         "ShBuild", s_shaderCacheWriteDir.empty() ? 10000 : 120000);
     if (!shBuildLock.h) {
+        t_compileLockBusy = true;   // #2228 瞬态锁忙标记(调用方保留dirty重试)
         dbgPrint("[DX11] Shader编译锁忙(同目录另一实例编译中?), 本次用旧版"
                  "稍后重试: %s/%s\n", entry, target);
         setLastShaderError("shader build lock busy: %s/%s (另一同目录实例编译中)",

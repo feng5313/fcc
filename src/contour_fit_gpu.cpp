@@ -20,8 +20,12 @@
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"     // dx11CompileShader (D3DCompile+磁盘缓存, 线程安全)
-#include "shader_manager.h"   // shaderMgr::getSource
+#include "shader_manager.h"   // shaderMgr::getSource/getSourceCopy
+#include "main_dispatch.h"    // #2228 fcc::mainThreadPost (bg初始化→主线程换装)
 #include <d3d11.h>
+#include <atomic>             // #2228 init/组重建派发闸
+#include <memory>             // std::make_shared
+#include <thread>             // #2228 后台初始化线程
 #endif
 
 #include <algorithm>
@@ -70,7 +74,7 @@ struct Prof {
     }
 };
 
-// ---- 专用设备 + 着色器 (懒初始化一次) ----
+// ---- 专用设备 + 着色器 (#2228: 首次初始化全后台化, 主线程零编译) ----
 struct Shaders {
     ID3D11ComputeShader *seed = nullptr, *wand = nullptr, *flagInit = nullptr;
     ID3D11ComputeShader *flagScan = nullptr, *maskFloat = nullptr;
@@ -79,30 +83,22 @@ struct Shaders {
 static ID3D11Device *s_dev = nullptr;
 static ID3D11DeviceContext *s_ctx = nullptr;
 static Shaders s_cs;
-static bool s_gpuOk = false;
-static std::once_flag s_gpuOnce;
+static std::atomic<bool> s_gpuOk{false};   // #2228 跨线程读取(bg编译线程跳过判定)
+static std::mutex s_mutex;                 // fit全流程串行(含资源复用;
+                                            // 声明前置: adoptShaders换装亦持锁)
 
-static ID3D11ComputeShader *compileCS(const char *rel) {
-    const char *src = shaderMgr::getSource(rel, "contour");
-    if (!src || !src[0]) {
-        dbgPrint("[轮廓GPU] CS源码缺失: %s\n", rel);
-        return nullptr;
-    }
-    ID3DBlob *blob = nullptr;
-    if (!dx11CompileShader(src, "main", "cs_5_0", &blob)) {
-        dbgPrint("[轮廓GPU] CS编译失败: %s (%s)\n", rel, dx11LastShaderError());
-        return nullptr;
-    }
-    ID3D11ComputeShader *cs = nullptr;
-    s_dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(),
-                               nullptr, &cs);
-    blob->Release();
-    return cs;
-}
+// #2228 8 CS 源文件表(编译/重建/预编译共用同一顺序)
+static const char* const kCsRels[8] = {
+    "hlsl/contour/cs_seed_init.hlsl",  "hlsl/contour/cs_wand_scan.hlsl",
+    "hlsl/contour/cs_flag_init.hlsl",  "hlsl/contour/cs_flag_scan.hlsl",
+    "hlsl/contour/cs_mask_float.hlsl", "hlsl/contour/cs_blur.hlsl",
+    "hlsl/contour/cs_mask_build.hlsl", "hlsl/contour/cs_edge_extract.hlsl",
+};
 
-static void initGpuOnce() {
+// 后台线程: 建专用设备(硬件→WARP回退); 纯设备创建零编译
+static bool ensureDeviceBg() {
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    dbgPrint("[轮廓GPU] 创建设备...\n");
+    dbgPrint("[轮廓GPU] 创建设备(bg)...\n");
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                                    0, &fl, 1, D3D11_SDK_VERSION, &s_dev,
                                    nullptr, &s_ctx);
@@ -112,27 +108,138 @@ static void initGpuOnce() {
                                1, D3D11_SDK_VERSION, &s_dev, nullptr, &s_ctx);
         if (FAILED(hr)) {
             dbgPrint("[轮廓GPU] 设备创建失败 0x%08lX\n", (unsigned long)hr);
-            return;
+            return false;
         }
         dbgPrint("[轮廓GPU] 使用WARP软件渲染设备\n");
     }
-    dbgPrint("[轮廓GPU] 设备就绪, 编译CS...\n");
-    s_cs.seed = compileCS("hlsl/contour/cs_seed_init.hlsl");
-    s_cs.wand = compileCS("hlsl/contour/cs_wand_scan.hlsl");
-    s_cs.flagInit = compileCS("hlsl/contour/cs_flag_init.hlsl");
-    s_cs.flagScan = compileCS("hlsl/contour/cs_flag_scan.hlsl");
-    s_cs.maskFloat = compileCS("hlsl/contour/cs_mask_float.hlsl");
-    s_cs.blur = compileCS("hlsl/contour/cs_blur.hlsl");
-    s_cs.maskBuild = compileCS("hlsl/contour/cs_mask_build.hlsl");
-    s_cs.edge = compileCS("hlsl/contour/cs_edge_extract.hlsl");
-    if (!s_cs.seed || !s_cs.wand || !s_cs.flagInit || !s_cs.flagScan ||
-        !s_cs.maskFloat || !s_cs.blur || !s_cs.maskBuild || !s_cs.edge) {
-        dbgPrint("[轮廓GPU] 着色器不完整, 功能禁用\n");
+    return true;
+}
+
+// ---- #2228 后台初始化/组重建派发闸 ----
+static std::atomic<bool> s_initInflight{false};   // kickBgInit 首次init
+static std::atomic<bool> s_grpInflight{false};    // contour组重建
+
+}  // namespace(匿名) — 以下公共API定义于 contourGpu 命名空间(与头文件声明同域)
+
+bool tryBeginBgCompile() {
+    bool idle = false;
+    return s_grpInflight.compare_exchange_strong(idle, true);
+}
+void endBgCompile() { s_grpInflight.store(false); }
+
+void ContourBuild::release() {
+    for (int i = 0; i < 8; i++)
+        if (cs[i]) { ((ID3DBlob*)cs[i])->Release(); cs[i] = nullptr; }
+}
+
+// 任意线程: 纯 D3DCompile 产 8 CS blob (源码经 getSourceCopy 锁内拷贝)
+static bool compileCsBlobs(ContourBuild& b) {
+    b.release();
+    for (int i = 0; i < 8; i++) {
+        std::string src;
+        if (!shaderMgr::getSourceCopy(kCsRels[i], "contour", src)) {
+            dbgPrint("[轮廓GPU] CS源码缺失: %s\n", kCsRels[i]);
+            b.release();
+            return false;
+        }
+        if (!dx11CompileShader(src.c_str(), "main", "cs_5_0",
+                               reinterpret_cast<ID3DBlob**>(&b.cs[i])) ||
+            !b.cs[i]) {
+            dbgPrint("[轮廓GPU] CS编译失败: %s\n", kCsRels[i]);
+            b.release();
+            return false;
+        }
+    }
+    return true;
+}
+
+// contour组热重载编译入口: 功能未初始化(专用设备未建/init在飞)→true空
+// build 静默跳过 — 无可重建对象, 下次 kickBgInit 自然读新源码;
+// 已就绪→编 8 blob(失败false, hot_reload如实报错保留旧)。
+bool compileShadersBg(ContourBuild& b) {
+    if (!s_gpuOk.load()) return true;
+    return compileCsBlobs(b);
+}
+
+// 主线程: blob→设备对象+换装(全成功才替换; under s_mutex 与 fit 串行;
+// 首次init路径置 s_gpuOk=true)
+void adoptShaders(ContourBuild& b) {
+    // 未初始化(compileShadersBg 静默跳过产空build): 静默释放, 不打日志
+    // (功能从未使用, 无可换装对象)
+    if (!s_gpuOk.load()) {
+        b.release();
         return;
     }
-    s_gpuOk = true;
-    dbgPrint("[轮廓GPU] 专用D3D11计算设备就绪\n");
+    std::lock_guard<std::mutex> lk(s_mutex);
+    if (!s_dev || !s_ctx) {
+        b.release();
+        return;
+    }
+    bool all = true;
+    for (int i = 0; i < 8; i++)
+        if (!b.cs[i]) { all = false; break; }
+    if (!all) {
+        b.release();
+        dbgPrint("[轮廓GPU] 换装产物不完整, 保留旧CS\n");
+        return;
+    }
+    ID3D11ComputeShader* n[8] = {};
+    for (int i = 0; i < 8; i++) {
+        ID3DBlob* bl = (ID3DBlob*)b.cs[i];
+        if (FAILED(s_dev->CreateComputeShader(bl->GetBufferPointer(),
+                                              bl->GetBufferSize(), nullptr,
+                                              &n[i])) ||
+            !n[i]) {
+            all = false;
+            break;
+        }
+    }
+    if (!all) {
+        for (int i = 0; i < 8; i++)
+            if (n[i]) n[i]->Release();
+        b.release();
+        dbgPrint("[轮廓GPU] CS对象创建失败, 保留旧CS\n");
+        return;
+    }
+    if (s_cs.seed) s_cs.seed->Release();
+    if (s_cs.wand) s_cs.wand->Release();
+    if (s_cs.flagInit) s_cs.flagInit->Release();
+    if (s_cs.flagScan) s_cs.flagScan->Release();
+    if (s_cs.maskFloat) s_cs.maskFloat->Release();
+    if (s_cs.blur) s_cs.blur->Release();
+    if (s_cs.maskBuild) s_cs.maskBuild->Release();
+    if (s_cs.edge) s_cs.edge->Release();
+    s_cs.seed = n[0]; s_cs.wand = n[1]; s_cs.flagInit = n[2];
+    s_cs.flagScan = n[3]; s_cs.maskFloat = n[4]; s_cs.blur = n[5];
+    s_cs.maskBuild = n[6]; s_cs.edge = n[7];
+    b.release();
+    bool first = !s_gpuOk.load();
+    s_gpuOk.store(true);
+    dbgPrint("[轮廓GPU] %s (8 CS就绪)\n",
+             first ? "后台初始化完成" : "热重载: CS 重建成功");
 }
+
+// 首次后台初始化(幂等): 设备+8 CS编译全在后台线程, 主线程只换装。
+// 旧路径在主线程(照片编辑首次轮廓)同步建设备+编译=卡UI根因之一。
+void kickBgInit() {
+    if (s_gpuOk.load()) return;
+    if (s_initInflight.exchange(true)) return;
+    std::thread([] {
+        if (!ensureDeviceBg()) {
+            s_initInflight.store(false);
+            return;
+        }
+        auto b = std::make_shared<ContourBuild>();
+        bool ok = compileCsBlobs(*b);
+        fcc::mainThreadPost([b, ok] {
+            if (ok) adoptShaders(*b);
+            else b->release();
+            s_initInflight.store(false);
+        });
+    }).detach();
+}
+
+namespace {  // 匿名命名空间恢复(工作资源等内部实现)
 
 // ---- 工作资源 (按尺寸懒建复用) ----
 struct Work {
@@ -156,7 +263,7 @@ struct Work {
     size_t edgeCap = 0;
 };
 static Work s_w;
-static std::mutex s_mutex; // fit全流程串行(含资源复用)
+// s_mutex 声明已前置(#2228 adoptShaders换装亦持该锁)
 
 template <typename T> static void rel(T *&p) {
     if (p) {
@@ -515,10 +622,13 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
     if (!rgba || W < 8 || H < 8 || poly.size() < 3)
         return false;
 
-    std::lock_guard<std::mutex> lk(s_mutex);
-    std::call_once(s_gpuOnce, initGpuOnce);
-    if (!s_gpuOk)
+    // #2228 主线程零编译: 未就绪(首次init未派发/后台编译中/失败)→kick
+    // 后台+本次返回false(调用方操作失败重试, 主线程零阻塞)
+    if (!s_gpuOk.load()) {
+        kickBgInit();
         return false;
+    }
+    std::lock_guard<std::mutex> lk(s_mutex);   // fit全流程串行(含资源复用)
     Prof prof;
 
     // 参数钳制 (语义与旧CPU实现一致)
@@ -911,14 +1021,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
 // 才懒编译 → 首次照片编辑冷编译。仅 D3DCompile+磁盘缓存(内容寻址同键),
 // 不创建专用 D3D 设备。GL 参考后端无此函数(条件编译由宿主 gen 分支保证)。
 int precompileShaders() {
-    static const char* const rels[] = {
-        "hlsl/contour/cs_seed_init.hlsl",  "hlsl/contour/cs_wand_scan.hlsl",
-        "hlsl/contour/cs_flag_init.hlsl",  "hlsl/contour/cs_flag_scan.hlsl",
-        "hlsl/contour/cs_mask_float.hlsl", "hlsl/contour/cs_blur.hlsl",
-        "hlsl/contour/cs_mask_build.hlsl", "hlsl/contour/cs_edge_extract.hlsl",
-    };
     int ok = 0;
-    for (const char* rel : rels) {
+    for (const char* rel : kCsRels) {
         const char* src = shaderMgr::getSource(rel, "contour");
         if (!src) continue;
         ID3DBlob* blob = nullptr;

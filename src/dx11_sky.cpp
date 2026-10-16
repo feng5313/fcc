@@ -817,13 +817,10 @@ static void computeSceneMean(double now) {
         g_dx11.device->CreateTexture2D(&st, nullptr, &s_meanStaging);
     }
     if (!s_psMean) {
-        ID3DBlob* b = nullptr;
-        if (dx11CompileShader(kPSMean(), "main", "ps_5_0", &b) && b) {
-            g_dx11.device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(),
-                                             nullptr, &s_psMean);
-            b->Release();
-        }
-        if (!s_psMean) return;
+        // #2228 主线程零编译: 缺PS→kick后台(并入sky bg编译链), 本次跳过
+        // (均值4s一次, 下一轮重算时已就绪; s_imgMeanLum保持旧值)
+        kickBgCompile();
+        return;
     }
     if (!s_meanRtv || !s_meanStaging) return;
     // 复用 s_cbSky (16B: 图片中心/宽高 — 此刻 pass B 尚未填充)
@@ -943,6 +940,7 @@ void ShaderBuild::release() {
     if (vs) vs->Release();
     if (psClouds) psClouds->Release();
     if (psSky) psSky->Release();
+    if (psMean) psMean->Release();
     *this = ShaderBuild{};
 }
 
@@ -977,6 +975,10 @@ bool compileShadersBg(ShaderBuild& b) {
     };
     if (!mkPS(psCloudsSrc.c_str(), &b.psClouds)) { b.release(); return false; }
     if (!mkPS(psSkySrc.c_str(), &b.psSky)) { b.release(); return false; }
+    // #2228 场景均值 PS(内联源, 可选): 旧路径在主线程 computeSceneMean 懒编
+    // 译, 首次cache miss撞后台编译风暴ShBuild锁=卡帧; 并入bg链(失败保留旧)
+    if (!mkPS(kPSMean(), &b.psMean))
+        dbgPrint("[sky] 场景均值 PS bg 编译失败 (保留旧/停用)\n");
     return true;
 }
 
@@ -989,6 +991,11 @@ void adoptShaders(ShaderBuild& b) {
     }
     SAFE_RELEASE(s_vs); SAFE_RELEASE(s_psClouds); SAFE_RELEASE(s_psSky);
     s_vs = b.vs; s_psClouds = b.psClouds; s_psSky = b.psSky;
+    if (b.psMean) {   // #2228 场景均值 PS(可选链)
+        SAFE_RELEASE(s_psMean);
+        s_psMean = b.psMean;
+        b.psMean = nullptr;
+    }
     b = ShaderBuild{};
     s_shaderGen = (int)shaderMgr::version();
 

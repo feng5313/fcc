@@ -199,6 +199,12 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
 /// 热重载中心toast报告具体编译错误用。空串=无错/未编译。
 const char* dx11LastShaderError();
 
+/// #2228 本线程最近一次 dx11CompileShader(Ex) 是否因跨实例 ShBuild 目录锁
+/// 忙而失败(瞬态, 他实例编译中; thread_local, 每次编译入口清零)。
+/// 热重载中心据此区分"真编译错误"与"锁忙" — 锁忙保留 dirty 冷却后重试,
+/// 不报失败toast(否则改动被静默丢弃)。
+bool dx11CompileWasLockBusy();
+
 /// dx11CompileShader 进程累计统计(F#2173: 接替glShaderCache hit/miss/error
 /// 计数, hotreload::status消费)。hits=磁盘缓存命中; misses=完整D3DCompile;
 /// errors=失败(含源码缺失拦截)。
@@ -231,6 +237,12 @@ bool dx11GenCreateDevice();
 /// 确保已加载 d3dcompiler（无需创建 D3D 设备即可预编译缓存）
 bool dx11EnsureShaderCompiler();
 
+/// #2228 主线程运行期禁同步编译闸 — 帧循环启动时调用(仅一次)。
+/// 此后 dx11CompileShaderEx 检测到 主线程+缓存miss → 立即返回 false
+/// (不等 ShBuild 锁不编译); 编译一律走后台 kick 路径, 主线程只做
+/// 设备 Create(快/无锁)。启动期(帧循环未开)保持原同步行为。
+void dx11MarkFrameLoopLive();
+
 /// 设置缓存写入目录；nullptr/空串恢复默认（写入 exe旁 .cache\shader_cache）
 void dx11SetShaderCacheWriteDir(const char* dir);
 
@@ -244,31 +256,70 @@ void dx11HoldFrameCapture(); // 从当前离屏RT抓取
 void dx11HoldFrameBlit();    // 不透明铺满当前 RT
 void dx11HoldFrameInvalidate();
 
-/// hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
+/// hold pipeline 热重载 — 释放 hold VS/PS; #2228: 同时 kick 后台重建
+/// (主线程不再 lazy 同步编译, 见下方 Dx11HoldBuild)
 void dx11HoldPipelineReload();
+
+// ============================================================================
+// #2228 hold/flip 管线后台编译 — blob 模式(同 ocean #2180: bg 零设备调用,
+// 设备 Create* 与主线程 Present 并发在 NVIDIA 驱动有崩溃路径);
+// 主线程 ensure* 查询化: 有对象→继续, 无→kick 后台+本帧跳过该 blit。
+// ============================================================================
+struct Dx11HoldBuild {
+    ID3DBlob* vsB = nullptr;    // hlsl/backend/hold_vs.hlsl
+    ID3DBlob* psB = nullptr;    // hlsl/backend/hold_ps.hlsl
+    ID3DBlob* flipB = nullptr;  // hlsl/backend/hold_vs_flip.hlsl
+    void release();             // 释放全部 blob 并归零
+};
+bool dx11HoldTryBeginBgCompile();        // 组级原子闸(CAS)
+void dx11HoldEndBgCompile();             // 主线程 adopt 后放闸
+bool dx11HoldCompileBg(Dx11HoldBuild& b);  // 任意线程: 纯 D3DCompile 产 blob
+void dx11HoldAdoptShaders(Dx11HoldBuild& b);  // 主线程: blob→设备对象+换装
+void dx11HoldKickBgCompile();            // 首编/缺失后台派发(失败版本闸防重派)
 
 /// 左右翻转 — 水平镜像翻转渲染完成的FB(而非图片本身)。
 /// mirrorUC = 镜像轴归一化u(图像显示中心像素x / 窗口像素宽)。
 /// 在图片+柔体渲染完成后、水波/摆动/粒子等后处理之前调用。
 void dx11FlipFrameH(float mirrorUC);
 
-// 资源热重载: render组(主管线 image VS/PS)拆分 —
-// 后台编译(D3DCompile+设备Create; 设备无SINGLETHREADED标志=线程安全)
-// + 主线程换装(lazy组释放+指针替换, 与渲染线程无竞争)。
+// 资源热重载: render组拆分 — 后台编译(纯D3DCompile产blob, #2228起bg零
+// 设备调用) + 主线程换装(blob→设备对象, 逐族原子替换, 与渲染线程无竞争)。
 // (实现于 render_backend_dx11.cpp 的 namespace render 内, 与声明同域)
 namespace render {
 struct Dx11RenderShaderBuild {
-    ID3DBlob* vsBlob = nullptr;          // 保留供 mesh deform 路径复用
-    ID3D11VertexShader* vs = nullptr;
-    ID3D11PixelShader* ps = nullptr;
-    ID3D11InputLayout* il5 = nullptr;    // 5f布局(pos3+uv2)
-    ID3D11InputLayout* il4 = nullptr;    // 4f布局(pos2+uv2)
-    void release();                      // 释放全部对象并归零(失败/放弃路径)
+    // ── 主管线 (image VS/PS + IL, 必成组: 失败整体保留旧) ──
+    ID3DBlob* vsBlob = nullptr;   // adopt成功后所有权转移backend(mesh deform复用)
+    ID3DBlob* psBlob = nullptr;   // adopt 建 PS 后释放
+    // ── #2228 lazy 族 blobs (族内 blob 齐=该族换装; 缺=保留旧族;
+    //    消除旧"adopt释放lazy族→主线程帧路径同步重编→撞ShBuild锁=卡死"链条) ──
+    // overlay: 粒子/视频/插件纹理矩形合成(每帧, 无IL)
+    ID3DBlob* ovVsB = nullptr;
+    ID3DBlob* ovVsFlipB = nullptr;
+    ID3DBlob* ovPsB = nullptr;
+    // cursor: 照片编辑器反色光标
+    ID3DBlob* curVsB = nullptr;
+    ID3DBlob* curPsB = nullptr;
+    // brush: 画笔
+    ID3DBlob* brVsB = nullptr;
+    ID3DBlob* brPsB = nullptr;
+    // adjust/blur: 调光调色/模糊
+    ID3DBlob* adjVsB = nullptr;
+    ID3DBlob* adjPsB = nullptr;
+    ID3DBlob* blurB = nullptr;
+    // beauty: 美颜
+    ID3DBlob* beSmoothB = nullptr;
+    ID3DBlob* beAdjustB = nullptr;
+    void release();                      // 释放全部 blob 并归零(失败/放弃路径)
 };
-/// 任意线程: 编译+创建 (源码经 getSourceCopy 锁内拷贝); 失败返回false保留旧。
+/// 任意线程: 纯 D3DCompile 产全族 blob (源码经 getSourceCopy 锁内拷贝);
+/// 主管线失败返回 false; lazy 族失败仅缺该族 blob(adopt 保留旧族)。
 bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b);
-/// 主线程: 换装 (lazy组释放+主管线原子替换); b 失效对象自清。
+/// 主线程: blob→设备对象+逐族原子换装(配套VB/IL/blend幂等补建); b 自清。
 void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b);
+/// #2228 组级原子闸(防 watcher 连续派发重叠编译) + 首编/缺失后台派发。
+bool dx11RenderTryBeginBgCompile();
+void dx11RenderEndBgCompile();
+void dx11KickRenderShadersBg();
 }  // namespace render
 
 // === 全屏粒子全穿透overlay (DComp合成交换链, GPU呈现零CPU拉伸) ===

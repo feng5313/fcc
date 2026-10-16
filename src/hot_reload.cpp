@@ -19,6 +19,7 @@
 #include "dx11_sway.h"
 #include "dx11_ornament.h"
 #include "softbody_gpu.h"         // SbShaderBuild
+#include "contour_fit_gpu.h"      // #2228 contour组后台编译/换装
 #include "particle/particle_system.h"  // g_particleSystem(FS) / ReloadProgs
 #include "particle/particle_ui.h"      // particleRunOnOwner / particleRouteActive
 #include "plugins/plugin_host.h"  // plugins().luaExec
@@ -48,6 +49,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "platform_win32.h"   // #2228 g_fccExiting(退出排空: 锁等待早退)
 #endif
 
 namespace hotreload {
@@ -75,18 +77,27 @@ std::mutex s_glMtx;
 std::condition_variable s_glCv;
 std::deque<std::function<void()>> s_glJobs;
 bool s_glStop = false;
+// #2228 退出排空有界化: s_glBusy=GL线程正在执行job(s_glMtx保护);
+// s_glIdleCv在job间空闲时通知 — shutdown有界等待(8s)超时则detach,
+// 由 fccForceExitNow 的 TerminateProcess 硬杀兜底(旧版无条件join等
+// 在飞重建跨实例锁等待可达分钟级 = 退出卡死感)。
+bool s_glBusy = false;
+std::condition_variable s_glIdleCv;
 
 void glThreadLoop() {
     for (;;) {
         std::function<void()> j;
         {
             std::unique_lock<std::mutex> lk(s_glMtx);
+            s_glBusy = false;
+            s_glIdleCv.notify_all();   // 空闲通知(退出等待方)
             s_glCv.wait_for(lk, std::chrono::milliseconds(400),
                             [] { return s_glStop || !s_glJobs.empty(); });
             if (s_glStop) break;
             if (s_glJobs.empty()) continue;
             j = std::move(s_glJobs.front());
             s_glJobs.pop_front();
+            s_glBusy = true;
         }
         j();
     }
@@ -206,36 +217,25 @@ void cycleReport(unsigned long long seq, const char* group, bool ok,
     }
 }
 
-void cycleDone(unsigned long long seq) {
+// 周期完成收尾(done==total, s_cycMtx锁外调用): 事件+toast+报错窗口。
+// #2228 从 cycleDone 抽出 — cycleAbandon 混批"全部其余组已完成"路径复用。
+void cycleFinish(CycleState c) {
     std::string text, fullErr, label;
     double dur = 3.0;
-    bool silent = false, failed = false, success = false;
-    {
-        std::lock_guard<std::mutex> lk(s_cycMtx);
-        auto it = s_cycles.find(seq);
-        if (it == s_cycles.end()) return;
-        if (++it->second.done < it->second.total) return;
-        CycleState c = std::move(it->second);
-        s_cycles.erase(it);
-        if (s_cycles.empty())   // 周期全部完成: 提前结束看门狗放宽窗口
-            watchdog::suspendAll(0);
-        silent = c.silent;
-        label = c.label;
-        if (c.failN > 0) {
-            failed = true;
-            success = false;
-            fullErr = std::move(c.fullErr);
-            char buf[512];
-            snprintf(buf, sizeof(buf), _("重载失败(%d组, 保留旧): %s"), c.failN,
-                     c.firstErr.c_str());
-            text = buf;
-            dur = 6.0;
-        } else {
-            success = true;
-            char buf[512];
-            snprintf(buf, sizeof(buf), _("已重载: %s"), c.label.c_str());
-            text = buf;
-        }
+    bool silent = c.silent, failed = false;
+    label = c.label;
+    if (c.failN > 0) {
+        failed = true;
+        fullErr = std::move(c.fullErr);
+        char buf[512];
+        snprintf(buf, sizeof(buf), _("重载失败(%d组, 保留旧): %s"), c.failN,
+                 c.firstErr.c_str());
+        text = buf;
+        dur = 6.0;
+    } else {
+        char buf[512];
+        snprintf(buf, sizeof(buf), _("已重载: %s"), c.label.c_str());
+        text = buf;
     }
     // #2077: hot_reload事件(lua events.emit) + 状态快照(rpc status)。
     // 在silent早退**之前**: silent只免toast, 事件照发(扩展等待就绪信号)。
@@ -259,13 +259,12 @@ void cycleDone(unsigned long long seq) {
     // 纯注入派发(lua启动登记/守护重提交)成功=非用户动作, 不打扰;
     // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
     // silent成功仍走成功报告判定(失败后首次成功=修复闭环, 下方)。
-    if (silent && success && s_successReported) {
+    if (silent && !failed && s_successReported) {
         dbgPrint("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
                  text.c_str());
         return;
     }
-    g_viewer.showToast(text, dur,
-                       failed ? kToastColReloadFail : kToastColReloadOk);
+    g_viewer.showToast(text, dur, failed ? kToastColReloadFail : kToastColReloadOk);
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
     // 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
     // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
@@ -284,6 +283,21 @@ void cycleDone(unsigned long long seq) {
         else if (!silent)
             s_successReported = true;   // 窗口未开丢弃也算已报(不回静默toast)
     }
+}
+
+void cycleDone(unsigned long long seq) {
+    CycleState c;
+    {
+        std::lock_guard<std::mutex> lk(s_cycMtx);
+        auto it = s_cycles.find(seq);
+        if (it == s_cycles.end()) return;
+        if (++it->second.done < it->second.total) return;
+        c = std::move(it->second);
+        s_cycles.erase(it);
+        if (s_cycles.empty())   // 周期全部完成: 提前结束看门狗放宽窗口
+            watchdog::suspendAll(0);
+    }
+    cycleFinish(std::move(c));
 }
 
 void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线程可接受
@@ -305,10 +319,30 @@ std::string sanitizeLabel(std::string s) {
 
 // 周期静默放弃(未就绪/在飞跳过等非失败场景): 不发toast, dirty由调用方
 // 语义保留, 冷却后下轮重试。
+// #2228 混批(一个周期多组共享seq): 仅递减本组计数 — 其余组全完成时走
+// cycleFinish照常收尾(旧实现整周期erase: particles在飞跳过会吞掉同批
+// render/hold的成功/失败上报 = 用户改shader零反馈)。
+// 单组周期(total==1)保持原静默丢弃语义。
 void cycleAbandon(unsigned long long seq) {
-    std::lock_guard<std::mutex> lk(s_cycMtx);
-    s_cycles.erase(seq);
-    if (s_cycles.empty()) watchdog::suspendAll(0);
+    CycleState c;
+    bool finish = false;
+    {
+        std::lock_guard<std::mutex> lk(s_cycMtx);
+        auto it = s_cycles.find(seq);
+        if (it == s_cycles.end()) return;
+        if (it->second.total > 1) {
+            if (--it->second.total <= it->second.done) {
+                c = std::move(it->second);
+                s_cycles.erase(it);
+                if (s_cycles.empty()) watchdog::suspendAll(0);
+                finish = true;
+            }   // 否则: 其余组未完成, 周期保留待其 cycleDone
+        } else {
+            s_cycles.erase(it);
+            if (s_cycles.empty()) watchdog::suspendAll(0);
+        }
+    }
+    if (finish) cycleFinish(std::move(c));
 }
 
 // ---------------------------------------------------------------- particles组
@@ -506,6 +540,18 @@ void dispatchFxGroup(unsigned long long seq, const char* group,
     runBg([seq, group, compile, adopt, end] {
         auto b = std::make_shared<Build>();
         bool ok = compile(*b);
+        // #2228 瞬态锁忙(同目录他实例持ShBuild编译中): 不算失败 — 保留
+        // dirty冷却后重试(watcher 10s节奏), 否则改动静默丢弃(下次保存才
+        // 生效); 旧实现报失败+清dirty一次过。
+        if (!ok && dx11CompileWasLockBusy()) {
+            dbgPrint("[hot-reload] %s组编译锁忙(同目录另一实例编译中), "
+                     "本轮放弃保留dirty, 冷却后重试\n", group);
+            cycleAbandon(seq);
+            shaderMgr::markGroupDirty(group);
+            b->release();
+            fcc::mainThreadPost([end] { end(); });   // 闸释放留主线程(与adopt同序)
+            return;
+        }
         cycleReport(seq, group, ok, ok ? "" : dx11LastShaderError());
         fcc::mainThreadPost([b, ok, adopt, end] {
             if (ok) adopt(*b);
@@ -558,7 +604,7 @@ void dispatchGroups(const std::vector<std::string>& files,
     for (auto& g : groups) {
         if (g == "render" || g == "dx11-hold" || g == "softbody" ||
             g == "particles" || g == "sky" || g == "ocean" || g == "oceanfft" ||
-            g == "ripples" || g == "sway" || g == "ornament")
+            g == "ripples" || g == "sway" || g == "ornament" || g == "contour")
             n++;
     }
     unsigned long long seq = cycleBegin(label, n, injectOnly);
@@ -577,18 +623,25 @@ void dispatchGroups(const std::vector<std::string>& files,
     }
     for (auto& g : groups) {
         if (g == "render") {
-            runBg([seq] {
-                auto b = std::make_shared<render::Dx11RenderShaderBuild>();
-                bool ok = render::dx11CompileRenderShadersBg(*b);
-                cycleReport(seq, "render", ok, ok ? "" : dx11LastShaderError());
-                if (ok)
-                    fcc::mainThreadPost(
-                        [b] { render::dx11AdoptRenderShaders(*b); });
-                cycleDone(seq);
-            });
+            // #2228 统一走 dispatchFxGroup: 组级闸防连续派发重叠编译;
+            // bg纯blob编译(全族), 主线程换装
+            dispatchFxGroup<render::Dx11RenderShaderBuild>(
+                seq, "render", render::dx11RenderTryBeginBgCompile,
+                render::dx11CompileRenderShadersBg,
+                render::dx11AdoptRenderShaders, render::dx11RenderEndBgCompile);
         } else if (g == "dx11-hold") {
-            fcc::mainThreadPost([] { dx11HoldPipelineReload(); });  // 释放+lazy
-            cycleDone(seq);
+            // #2228 旧路径只释放对象(主线程lazy重编=撞锁卡UI); 改后台
+            // 编译blob+主线程换装(ensure*查询化, 同六特效组模式)
+            dispatchFxGroup<Dx11HoldBuild>(
+                seq, "dx11-hold", dx11HoldTryBeginBgCompile,
+                dx11HoldCompileBg, dx11HoldAdoptShaders, dx11HoldEndBgCompile);
+        } else if (g == "contour") {
+            // #2228 contour组首次接入热重载(原先编辑无重建+假toast);
+            // 未初始化时compile返回true空build=静默跳过
+            dispatchFxGroup<contourGpu::ContourBuild>(
+                seq, "contour", contourGpu::tryBeginBgCompile,
+                contourGpu::compileShadersBg, contourGpu::adoptShaders,
+                contourGpu::endBgCompile);
         } else if (g == "softbody") {
             runBg([seq] {
                 auto b = std::make_shared<sbgpu::SbShaderBuild>();
@@ -1390,12 +1443,32 @@ void shutdown() {
     if (!s_run.exchange(false)) return;
     if (s_watchThr.joinable()) s_watchThr.join();
 #ifdef _WIN32
+    // #2228 退出排空有界化: 旧版无条件 join(GL线程) — 在飞particles重建
+    // (跨实例ShBuild锁等待10s×N+重编译)可达分钟级 = 退出卡死感(实测59s)。
+    // 三层: ①g_fccExiting令目录锁等待立即放弃 ②s_glStop令排队job跳过
+    // ③有界等待8s, 超时detach(fccForceExitNow随后的TerminateProcess硬杀
+    // 兜底, 无静态析构terminate风险)。
+    g_fccExiting.store(true);
     {
         std::lock_guard<std::mutex> lk(s_glMtx);
         s_glStop = true;
     }
     s_glCv.notify_all();
-    if (s_glThr.joinable()) s_glThr.join();
+    if (s_glThr.joinable()) {
+        bool idle;
+        {
+            std::unique_lock<std::mutex> lk(s_glMtx);
+            idle = s_glIdleCv.wait_for(lk, std::chrono::seconds(8),
+                                       [] { return !s_glBusy; });
+        }
+        if (idle) {
+            s_glThr.join();
+        } else {
+            dbgPrint("[hot-reload] 退出: 后台编译job 8s未完成, detach由"
+                     "进程退出终止(不阻塞退出)\n");
+            s_glThr.detach();
+        }
+    }
 #endif
     dbgPrint("[hot-reload] 资源热重载中心已停止\n");
 }
