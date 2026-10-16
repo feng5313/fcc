@@ -250,8 +250,13 @@ void initSoftBodyRender() {
   // Create*Shader×6+常量/结构化缓冲)投递主线程执行 — 主循环mainThreadPump
   // 泵到即建(磁盘缓存已热, 毫秒级); 就绪前物理效果不可用, 图片直接显示
   // (与旧版"GPU就绪前不可用"语义一致)。
+  // #2233: ①线程优先级 BELOW_NORMAL→NORMAL — 启动风暴(粒子init线程
+  // ABOVE_NORMAL+预加载8线程+字体扫描并发)下被饿1.4s, 出图等待物理从
+  // 历史~30ms恶化到必超时500ms的根因; ②本函数已提前到main入口tStart后
+  // 调用(与D3D设备创建1.4s窗口并行, precompileShaders纯D3DCompile无
+  // 设备/无shaderMgr依赖), 启动等待循环泵mainThreadPump执行initGPU。
   std::thread([]() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     sbgpu::precompileShaders();   // 纯D3DCompile写磁盘缓存(任意线程安全)
     fcc::mainThreadPost([]() {
       if (sbgpu::initGPU()) {
@@ -314,14 +319,18 @@ void noteCurvesExternallyModified() {
 
 bool prepareFirstFramePhysics() {
   // GPU 未就绪则短等, 禁止直接 return 导致首显无物理
+  // #2233: 等待中泵 mainThreadPump — #2217 起 initGPU 投递主线程执行,
+  // 无泵等待=自锁死等(旧版实测500ms白等); 泵后 precompile 完成即
+  // initGPU(磁盘缓存热, 毫秒级) → 等待实付≈物理初始化时间。
   {
     double t0 = platformGetTime();
     while (!isSoftBodyGPUReady()) {
+      fcc::mainThreadPump();
       if (platformGetTime() - t0 > 0.5) {
         dbgPrint("[物理预初始化] GPU未就绪, 跳过\n");
         return false;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
 
@@ -335,8 +344,7 @@ bool prepareFirstFramePhysics() {
   }
 
 #ifdef FCC_USE_DX11
-  // 2. 等待异步rebuild; 空闲时推进 mask 预烘焙, 避免出图后首帧再烤
-  fxcurvemask::prebakeResetProgress();
+  // 2. 等待异步rebuild (GPU已就绪路径, --cpu/泵等待后进入)
   if (s_rebuildRunning.load(std::memory_order_acquire)) {
     double tStart = platformGetTime();
     while (s_rebuildRunning.load(std::memory_order_acquire)) {
@@ -344,16 +352,10 @@ bool prepareFirstFramePhysics() {
         dbgPrint("[物理预初始化] rebuild等待超时\n");
         return false;
       }
-      // 有待烤 mask 就干活, 否则短睡
-      if (fxcurvemask::prebakeProgressOne())
-        continue;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     dbgPrint("[物理预初始化] 等待rebuild: %.1fms\n",
-             (platformGetTime() - tStart) * 1000.0);
-  }
-  // rebuild 已结束或本来就是同步 cloth: 把剩余 mask 烤完
-  while (fxcurvemask::prebakeProgressOne()) {
+             (platformGetTime() - tStart) * 1000);
   }
 
   // 3. 清除deform countdown

@@ -2348,6 +2348,14 @@ int main(int argc, char **argv) {
     }
     if (!skipDeviceEarly)
       dx11CreateDeviceAsync();
+    // #2233 物理GPU链预热·最前置 — precompileShaders 纯D3DCompile(内容
+    // 寻址磁盘缓存), 无设备/无shaderMgr依赖 → 与 D3D 设备创建(驱动级
+    // 200~1400ms窗口)完全并行, 热缓存下~30ms完成; initGPU 经
+    // mainThreadPost 投递, 由启动等待循环的泵(或主循环帧首泵)执行,
+    // 届时设备必已就绪。出图等待物理从"必超时500ms"恢复到历史~30ms。
+    // (--cpu 已在上方解析; 幂等, 3445 处调用空跑)
+    if (!skipDeviceEarly)
+      initSoftBodyRender();
   }
 #endif
 
@@ -3441,7 +3449,8 @@ int main(int argc, char **argv) {
   dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
   dx11Present(0);
 
-  // 预初始化布料GPU渲染（异步后台线程编译shader，与首图加载并行）
+  // 预初始化布料GPU渲染 — #2233 已提前至 main 入口(与D3D设备创建并行),
+  // 此处幂等空跑兜底(--gen-shader-cache 等跳过提前调用的场景)
   initSoftBodyRender();
 
   // ---- ImGui 后端绑定 (需要DX11设备) ----
@@ -3712,13 +3721,25 @@ int main(int argc, char **argv) {
   // ---- 加载第一张图片（预加载器可能已解码完成） ----
   double tLoadStart = platformGetTime();
 
-  // 等待物理GPU Shader编译完成（异步线程已启动，通常只需~6ms）
+  // 等待物理GPU Shader编译完成（异步线程已启动; 出图带物理效果）
+  // #2233: #2217 起 initGPU 经 mainThreadPost 投递主线程执行 — 等待中
+  // 必须泵 mainThreadPump 让 initGPU 真正执行, 否则主循环前泵不转 =
+  // 自锁死等(实测501ms+500ms双段白等, "首图+物理1004ms"全为超时等待);
+  // 且物理链已提速(precompile NORMAL优先级+提前至设备创建窗口并行),
+  // 热缓存下 precompile+initGPU ≈30ms, 等待实付极小。
   // --always-clothes: 禁止超时后“继续显示首图”(那是平面图掩盖)
   if (g_config.waitPhysicsReady || alwaysClothes()) {
     double tWaitStart = platformGetTime();
     const double kGpuWait =
         alwaysClothes() ? 5.0 : 0.5;
     while (!isSoftBodyGPUReady()) {
+      fcc::mainThreadPump();   // 泵投递任务: precompile 后的 initGPU 由此执行
+      MSG msg;
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) break;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
       double waited = platformGetTime() - tWaitStart;
       if (waited > kGpuWait) {
         if (alwaysClothes()) {
@@ -3729,11 +3750,11 @@ int main(int argc, char **argv) {
         }
         break;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     double tGPUReady = platformGetTime();
-    dbgPrint("[启动] 等待物理Shader: %.0fms\n",
-             (tGPUReady - tWaitStart) * 1000);
+    dbgPrint("[启动] 等待物理Shader: %.0fms ready=%d\n",
+             (tGPUReady - tWaitStart) * 1000, (int)isSoftBodyGPUReady());
   }
 
   showImage(
@@ -3887,7 +3908,7 @@ int main(int argc, char **argv) {
   static double s_prevFrameTotal = 0;  // 上一帧总耗时（秒）
   static int s_physStepsThisFrame = 3; // 本帧允许的物理步数
   // 第一帧跳过物理: 仅 waitPhysicsReady=false 时使用
-  // waitPhysicsReady=true 已在主循环前预模拟，首帧应直接渲染布料形变，不再人为跳过
+  // (waitPhysicsReady=true 已在主循环前等待物理就绪+预模拟, 首帧直接渲染布料形变)
   static bool s_firstFrameSkipped = false;
 
   // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）

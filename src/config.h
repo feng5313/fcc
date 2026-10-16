@@ -344,7 +344,10 @@ struct FccConfig {
     bool llmToolCmd = true;       // 工具: cmd(命令执行)
 
     // 启动行为
-    bool waitPhysicsReady = true;  // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)
+    // 等待物理Shader就绪再显示首图(默认开: 出图带物理效果)。
+    // #2233: 物理链已提速(precompile NORMAL优先级+与设备创建窗口并行+
+    // 等待循环泵mainThreadPump执行initGPU), 热缓存下等待实付~30ms。
+    bool waitPhysicsReady = true;
 
     // 插件动态加载
     bool opencvPluginEnabled = true;  // OpenCV SR插件开关（默认开）

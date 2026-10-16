@@ -43,7 +43,9 @@ bool sync(Slot slot, bool enabled, int resolution = 256);
 /// 若本帧重栅格化会很重则返回 true (用于分帧摊销)
 bool wouldRasterize(Slot slot, bool enabled, int resolution = 256);
 
-/// 启动期预烘焙当前图全部启用 mask (主线程). 应在首帧 Present 前调用, 避免出图后卡顿.
+/// 启动期预烘焙当前图全部启用 mask. #2233 起高分辨率(≥512)重栅格化在
+/// sync() 内自动走后台线程+主线程上传, 主循环首帧起自然预烤 — 本组接口
+/// 无关键路径调用者, 保留供诊断/工具使用(256² 同步路径)。
 void prebakeForCurrentImage(int resolution = 256);
 /// 与 hybrid rebuild 等待重叠: 每次推进一个待烘焙槽, 返回是否还有剩余.
 bool prebakeProgressOne(int resolution = 256);

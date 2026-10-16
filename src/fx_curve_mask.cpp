@@ -19,13 +19,22 @@
 #include "image_save.h"      // cliPrint (自测输出)
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include "main_dispatch.h"
 
 namespace fxcurvemask {
 namespace {
+
+// #2233: 后台重栅格化阈值 — ≥此分辨率的栅格化+岸距离场(O(res²)×2)
+// 后台线程执行(出图后首帧/切图首用不再有 100~350ms 主线程卡顿);
+// 交互编辑期(拖锚点, res=256)与空mask保持同步路径(几ms)。
+constexpr int kBgRasterMinRes = 512;
 
 struct SlotState {
     ID3D11Texture2D* tex = nullptr;
@@ -43,6 +52,21 @@ struct SlotState {
     //   sync() 光栅化时做一次
     bool boundsValid = false;
     float boundsUV[4] = { 0, 0, 0, 0 };
+    // #2233 后台重栅格化在飞标志(heavy路径) — CPU段后台线程, GPU上传段
+    // 经 mainThreadPost 主线程执行(#2217 设备Create*与Present并发铁律)
+    std::atomic<bool> bgBaking{false};
+};
+
+// #2233 后台烤产物包: CPU段(栅格化+EDT+bounds)输出, GPU上传段在主线程
+struct BgBakeResult {
+    int res = 0;
+    size_t sig = 0;
+    std::string img;
+    std::vector<uint8_t> cpu;
+    std::vector<float> dist;         // Ripple 槽: 有符号岸距离场(米)
+    float boundsUV[4] = { 0, 0, 0, 0 };
+    bool boundsValid = false;
+    double rasterMs = 0;
 };
 
 SlotState s_slots[(int)Slot::Count];
@@ -330,24 +354,30 @@ bool ensureDistTex(SlotState& s, int res) {
     return true;
 }
 
-/// Ripple mask → 有符号岸距离场 (米, 水>0 岸<0), R32F 上传。
+/// Ripple mask → 有符号岸距离场 CPU段 (米, 水>0 岸<0)。
 /// 横向标定 UV 宽=200m (与海洋取景一致); 距离封顶 ±400m (全水/全岸)。
-void computeShoreDistance(SlotState& s) {
-    const int res = s.res;
-    if (res < 2 || s.cpu.empty() || !g_dx11.device) return;
-    static std::vector<int> d2w, d2l;   // 帧外复用 (编辑期才触发)
-    static std::vector<float> out;
-    edtSquared(s.cpu, res, false, d2w);   // seed=岸 → 水内侧距离
-    edtSquared(s.cpu, res, true, d2l);    // seed=水 → 岸内侧距离
+/// #2233: 纯CPU计算段 — 后台线程可执行(局部缓冲, 无static竞争);
+/// GPU上传段见 uploadShoreDistance(主线程)。
+static void computeShoreData(const std::vector<uint8_t>& cpu, int res,
+                             std::vector<float>& out) {
+    std::vector<int> d2w, d2l;   // 局部缓冲: 同步/后台两路径并发安全
+    edtSquared(cpu, res, false, d2w);   // seed=岸 → 水内侧距离
+    edtSquared(cpu, res, true, d2l);    // seed=水 → 岸内侧距离
     out.resize((size_t)res * (size_t)res);
     const float mpp = 200.0f / (float)res;
     const float cap = 400.0f;
     for (size_t i = 0; i < out.size(); i++) {
-        float d = (s.cpu[i] > 127)
+        float d = (cpu[i] > 127)
                       ? sqrtf((float)d2w[i]) * mpp
                       : -sqrtf((float)d2l[i]) * mpp;
         out[i] = std::clamp(d, -cap, cap);
     }
+}
+
+/// 岸距离场 GPU上传段 (R32F纹理创建+拷贝) — 仅主线程(#2217 铁律)
+static void uploadShoreDistance(SlotState& s, const std::vector<float>& out,
+                                int res) {
+    if (!g_dx11.device || out.empty()) return;
     if (!ensureDistTex(s, res)) return;
     D3D11_BOX box = {};
     box.right = (UINT)res;
@@ -355,6 +385,14 @@ void computeShoreDistance(SlotState& s) {
     box.back = 1;
     g_dx11.context->UpdateSubresource(s.distTex, 0, &box, out.data(),
                                       (UINT)(res * sizeof(float)), 0);
+}
+
+void computeShoreDistance(SlotState& s) {
+    const int res = s.res;
+    if (res < 2 || s.cpu.empty() || !g_dx11.device) return;
+    std::vector<float> out;
+    computeShoreData(s.cpu, res, out);
+    uploadShoreDistance(s, out, res);
 }
 
 bool anyCurvesForSlot(const std::vector<BezierCurve>& curves, Slot slot) {
@@ -388,6 +426,96 @@ SlotState& slotRef(Slot slot) {
     return s_slots[i];
 }
 
+// ----------------------------------------------------------------------------
+// #2233 后台重栅格化 — 高分辨率(≥kBgRasterMinRes)栅格化+岸距离场后台
+// 线程执行, 主线程只做 GPU 上传换装(mainThreadPost, #2217 设备Create*
+// 与 Present 并发的驱动崩溃铁律)。出图后首帧/切图首用不再有主线程
+// 100~350ms 卡顿; 烤制期间沿用旧 mask(s.active 保持)渐进切换无闪烁,
+// 完成帧 g_viewer.needsUpdate 唤醒渲染。快照期间曲线/图片变化 → 上传
+// 段校验 sig 过期即丢弃, 下帧 sync 重新 kick。
+// ----------------------------------------------------------------------------
+void kickBgBake(Slot slot, const std::vector<BezierCurve>& curves,
+                const std::string& img, size_t sig, int res) {
+    SlotState& s = slotRef(slot);
+    if (s.bgBaking.exchange(true, std::memory_order_acq_rel))
+        return;   // 已在飞
+    std::vector<BezierCurve> snap = curves;   // 主线程快照(后台不碰共享态)
+    std::thread([slot, snap = std::move(snap), img, sig, res]() {
+        BgBakeResult r;
+        r.res = res;
+        r.sig = sig;
+        r.img = img;
+        double t0 = platformGetTime();
+        std::vector<PolyBB> pos, excl;
+        collectSlotPolys(snap, slot, pos, excl);
+        rasterizePolys(r.cpu, res, pos, excl);
+        if (slot == Slot::Ripple) computeShoreData(r.cpu, res, r.dist);
+        // bounds O(res²) 扫描 (与 sync 同步路径同款)
+        {
+            int xMin = res, xMax = -1, yMin = res, yMax = -1;
+            for (int y = 0; y < res; y++) {
+                const uint8_t* row = &r.cpu[(size_t)y * (size_t)res];
+                for (int x = 0; x < res; x++) {
+                    if (row[x] > 127) {
+                        if (x < xMin) xMin = x;
+                        if (x > xMax) xMax = x;
+                        if (y < yMin) yMin = y;
+                        if (y > yMax) yMax = y;
+                    }
+                }
+            }
+            if (xMax >= 0) {
+                r.boundsUV[0] = (float)xMin / (float)(res - 1);
+                r.boundsUV[1] = (float)yMin / (float)(res - 1);
+                r.boundsUV[2] = (float)xMax / (float)(res - 1);
+                r.boundsUV[3] = (float)yMax / (float)(res - 1);
+                r.boundsValid = true;
+            }
+        }
+        r.rasterMs = (platformGetTime() - t0) * 1000.0;
+        fcc::mainThreadPost([slot, r = std::move(r)]() mutable {
+            SlotState& s = slotRef(slot);
+            // 快照期间曲线/图已变(编辑/切图) → 丢弃, 下帧 sync 重新 kick
+            const auto& curvesNow = g_overlay.currentCurves();
+            size_t sigNow = curveSignature(curvesNow, slot) ^
+                            (anyCurvesForSlot(curvesNow, slot) ? 1u : 0u) ^
+                            0xB10Bu;
+            if (sigNow == r.sig && g_overlay.currentImage == r.img &&
+                g_dx11.device && g_dx11.context) {
+                double t1 = platformGetTime();
+                if (ensureTex(s, r.res)) {
+                    s.cpu = std::move(r.cpu);
+                    D3D11_BOX box = {};
+                    box.right = (UINT)r.res;
+                    box.bottom = (UINT)r.res;
+                    box.back = 1;
+                    g_dx11.context->UpdateSubresource(
+                        s.tex, 0, &box, s.cpu.data(), (UINT)r.res, 0);
+                    g_dx11.context->GenerateMips(s.srv);
+                    if (!r.dist.empty()) uploadShoreDistance(s, r.dist, r.res);
+                    s.boundsValid = r.boundsValid;
+                    if (r.boundsValid)
+                        memcpy(s.boundsUV, r.boundsUV, sizeof(float) * 4);
+                    s.lastEnabled = true;
+                    s.lastCurveSig = r.sig;
+                    s.lastImage = r.img;
+                    s.active = true;
+                    dbgPrint("[mask] bg sync slot=%d res=%d: 栅格化%.1fms(后台) 上传%.1fms(主线程)\n",
+                             (int)slot, r.res, r.rasterMs,
+                             (platformGetTime() - t1) * 1000.0);
+                    g_viewer.needsUpdate = true;   // 新mask就绪, 唤醒渲染帧
+                } else {
+                    s.active = false;
+                }
+            } else {
+                dbgPrint("[mask] bg sync slot=%d res=%d 过期丢弃(编辑/切图中)\n",
+                         (int)slot, r.res);
+            }
+            s.bgBaking.store(false, std::memory_order_release);
+        });
+    }).detach();
+}
+
 } // namespace
 
 bool sync(Slot slot, bool enabled, int resolution) {
@@ -410,6 +538,14 @@ bool sync(Slot slot, bool enabled, int resolution) {
     if (s.active && s.lastEnabled && s.lastCurveSig == sig &&
         s.lastImage == img && s.res == res && s.srv) {
         return true;
+    }
+
+    // #2233: heavy(高分辨率栅格化+Ripple岸距离场 O(res²))后台线程烤,
+    // 主线程零重活; 在飞/完成前本调用沿用旧mask(s.active)渐进过渡。
+    // 空mask与交互编辑期低分辨率(res<kBgRasterMinRes, ~几ms)保持同步路径。
+    if (any && res >= kBgRasterMinRes) {
+        kickBgBake(slot, curves, img, sig, res);
+        return s.active;
     }
 
     if (!ensureTex(s, res)) {
@@ -464,6 +600,9 @@ bool sync(Slot slot, bool enabled, int resolution) {
 bool wouldRasterize(Slot slot, bool enabled, int resolution) {
     if (!enabled || (int)slot < 0 || (int)slot >= (int)Slot::Count) return false;
     if (!g_dx11.device) return false;
+    // #2233: 后台烤在飞 — 本帧 sync 零主线程重活(kickBgBake 幂等跳过,
+    // 旧mask服役), 不占主循环 heavy 分帧配额(否则在飞槽会饿住后续槽)
+    if (slotRef(slot).bgBaking.load(std::memory_order_acquire)) return false;
     int res = std::clamp(resolution, 64, 1024);   // #9656八轮: Sky槽1024(锯齿AA)
     return slotNeedsRasterize(slotRef(slot), g_overlay.currentCurves(), slot, enabled, res, nullptr);
 }
