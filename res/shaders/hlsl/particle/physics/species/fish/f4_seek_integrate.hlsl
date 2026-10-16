@@ -62,7 +62,7 @@
                 // 边缘texel): 斜视驱离冲出图底的鱼贴边=水不kill, 由回水块
                 // 拉回(#9951曾改waterAt3Scr图外=岸即杀 — 屏y≠plane y误诊,
                 // 实际鱼从未图外滞留, 即杀让冲出图底的鱼消失而非游回=有害)。
-                if(uWaterMaskActive > 0.5 && !schoolShow
+                if(wmOn6 && !schoolShow
                    && (flowKillSu || (!edgeSu && waterMaskAt(scrSu) < 0.5))){
                     life *= max(0.0, 1.0 - 20.0 * dt);
                     vel *= 0.85;   // 淡出期快速减速
@@ -87,7 +87,7 @@
             // ②判定阈值0.75 — blur软带(0.5~0.99)的贴岸/贴缘徘徊鱼全部
             // 纳入回水, 回水目标=场深水点(实心内) — 与出生实心0.99对齐
             // (出生禁软边, 活动同样不留软边)。
-            bool outWF21 = uWaterMaskActive > 0.5 && !schoolShow
+            bool outWF21 = wmOn6 && !schoolShow
                            && (outsideImg21 || waterMaskAt(scrW21) < 0.75)
                            && waterFieldOk()
                            // #2210 顺流豁免: 水流>maxSpd(顶不住)=被冲走鱼的
@@ -314,7 +314,7 @@
                 float2 scrH = fishScrXY(pos, fishViewCe, fishViewSe);
                 float landChkH = (fishModeF==3 && !schoolShow)
                                ? 1.0 : waterAt3Scr(scrH);
-                if(uWaterMaskActive > 0.5 && !schoolShow && landChkH < 0.5){
+                if(wmOn6 && !schoolShow && landChkH < 0.5){
                     float2 eH = float2(2.0, 0.0);
                     float gxH = waterAt3Scr(scrH + eH) - waterAt3Scr(scrH - eH);
                     float gyH = waterAt3Scr(scrH + eH.yx) - waterAt3Scr(scrH - eH.yx);
@@ -542,7 +542,12 @@
                     : maxSpdF * 0.45;
                 // #2212 群整群idle悬停(paceSp=0): 地板≈0 — 锚速地板
                 // (0.85×锚速)会把悬停成员强行拉起, 破坏整群休游。
-                if(isSchool && paceSp < 1.0) vminF = maxSpdF * 0.02;
+                // #2225(需求③): 单鱼idle同样豁免 — 巡航地板0.45在vel衰减
+                // ≤0.01时按脉冲向idle航点(本格中心+jitter, 方向任意)重注
+                // 速度, 幅值高于yaw信任门(6~20pxS)=idle鱼逐脉冲转向+爬行
+                // (悬停失效); 地板0.02×maxSpd≈2pxS<信任门→航向冻结+真悬停,
+                // 与群游idle同语义(航点决策下一状态为idle时不再转向)。
+                if(paceSp < 1.0) vminF = maxSpdF * 0.02;
                 // ram ventilation(快速鱼任何时候都应该快速, 慢下来就会死) —
                 // 远洋速游鱼(巡航≥115px/s@1080: 蓝枪150/
                 // 黄鳍135/蓝旗140/鲣128/银鲨122)呼吸依赖持续游动, 无悬停
@@ -665,7 +670,7 @@
             // 钳带三源同式): 出带即钳回+动量反弹(mode3 z钳同构语义,
             // 纵深动量转回屏幕平面)。大水域/俯视带=半域上限=无操作,
             // 特写vel=0不触发, 展台豁免, 无mask零改动。
-            if(uWaterMaskActive > 0.5 && !schoolShow){
+            if(wmOn6 && !schoolShow){
                 float gzPz = max(bioGridStep().z, 1e-3);
                 float zMidPz = (uBioGridMin.z + uBioGridMax.z) * 0.5;
                 float spanPz = max(uFishPerspSpan.y - uFishPerspSpan.x, 0.02)

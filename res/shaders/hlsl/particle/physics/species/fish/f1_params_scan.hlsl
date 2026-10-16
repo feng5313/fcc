@@ -165,6 +165,14 @@
         // 作用域: 上述8参数 + fsv/emitModeF/fishModeF/activityF/pxS + emitters UAV。
         // @LUA_INJECT:cs_fish_params
 
+        // === #2225 水面mask范围约束有效性(鱼域统一门) ===
+        // 全屏(5)鱼(FS系统, 含全屏鱼缸)不受水面mask范围约束 — 出生/航点/
+        // 目标/锚点/回水/自杀/z带/单向阀/图边软域全部放开, 活动域由收紧
+        // 生物网格(±0.56屏)+通用bounds(窗口±15%)承载; 渲染效果(折射/透视)
+        // 与游速透视衰减(mask矩形参考域)不受本门影响仍按mask走。
+        // f2~f5的mask消费统一读wmOn6; f0航点库函数按参数wmOn传递。
+        bool wmOn6 = (uWaterMaskActive > 0.5) && (fishModeF != 5);
+
         // 鱼群/鱼缸共用: 胆怯、逃离余波、急转、吸引游离、大鱼驱离抬速.
         // 鱼缸注入只写 fishEsc*/fishLen1080/fishCruiseRaw, 算法在这里.
         {
@@ -437,16 +445,17 @@
             int emIdWm = int(p.extra.y);
             if(uWaterMaskActive > 0.5 && emIdWm >= 0 && emIdWm < uEmitterWindCount){
                 if(fishModeF == 4 || fishModeF == 0 || fishModeF == 1 ||
-                   fishModeF == 2 || fishModeF == 5){
+                   fishModeF == 2){
                     // 全盒域类
-                    // 发射器(0全图/1顶/2底/4固定圆盘/5全屏FS)mask激活即水域约束
+                    // 发射器(0全图/1顶/2底/4固定圆盘)mask激活即水域约束
                     // (inWaterF=true) — 出生端已保证水内出生(盒/盘内rejection+
                     // 全败不出生), 存量鱼必为水内鱼。(点采样无法覆盖任意发射域
                     // ∩水几何 — 窄水带与圆盘交叠可能避开采样点→软推/锚点水内化/
                     // 目标钳制全部旁路=鱼水外自由游。)
                     // 语义统一"mask存在=约束";
-                    // mode3保留行进线9点探针(横穿语义)。mode5(全屏FS)同链生效
-                    // (FS侧mask同步后)。
+                    // mode3保留行进线9点探针(横穿语义)。
+                    // #2225: mode5(全屏FS)移出本链 — 全屏鱼不受mask范围约束
+                    // (整屏自由游动, wmOn6=false旁路全部mask消费)。
                     inWaterF = true;
                 } else if(fishModeF == 3){
                     // 逆风侧/洄游群: 沿行进向穿水面矩形中心线的9点采样 —
@@ -686,7 +695,12 @@
                       && fishSteerW <= 0.001 && bioThreatD >= 1e8
                       && condT >= 0.0 && p.extra3.x >= -262144.5
                       && fishModeF != 3 && !schoolShow && !fishStatic;
-        bool restOn6 = restGate6 && (legState6 > 3.5);
+        // #2225 游动速度参数(flyMulF=滑条"游动速度"0~3, 1=原速)≥1的鱼
+        // 不得进入idle模式 — 仅拦idle(4)不拦慢游(5), idle骰值并入慢游分支;
+        // 存量idle腿当帧失效(restOn6清零+f2决策点作废强制重掷)。
+        bool noIdle6 = (flyMulF >= 1.0);
+        bool restOn6 = restGate6 && (legState6 > 3.5)
+                    && !(noIdle6 && legState6 < 4.5);
         if(restOn6){
             fishIdleK = (legState6 < 4.5) ? 1.0 : max(fishIdleK, 0.5);
         }

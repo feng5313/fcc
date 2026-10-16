@@ -1791,10 +1791,14 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 门控=fishWaterF单一(水面鱼=透视上小下大, 全图/顶部/底部/逆风侧/
         // 固定位置一律生效)。出生渐变mix(1px→全尺寸)与本因子相乘=出生即按
         // 当前高度透视正确。
+        // #10443: 全屏(mode5)鱼不遵守水面mask鱼上小下大规则 — 恒原大小
+        // (整屏覆盖语义, 与水面mask域无关; T21置0旁路整块)。
         if(fishWaterF > 0.5){
             int emIdP = (int)pdF(base+21);
             if(emIdP >= 0 && emIdP < uEmitterWindCount){
                 float T21 = clamp(uRippleB.x, 0.0, 1.0);
+                float emModeP = emitters[emIdP].extraParams.x;   // emitPositionMode
+                if(emModeP > 4.5 && emModeP < 5.5) T21 = 0.0;
                 if(T21 > 0.003){
                     float2 d21 = float2(pos.x - uFishMaskRect.x,
                                     uFishMaskRect.y - pos.y);

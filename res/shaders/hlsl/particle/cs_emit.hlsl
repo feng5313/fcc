@@ -1167,9 +1167,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         // fallback(与mode3同源)→bio复检→全败不出生归还配额) — 出生分布
         // 优先尊重发射盒, 盒整体旱区时fallback水域保活, 活动域由
         // cs_physics水域约束接管。
-        // mode5(全屏/FS系统)并入 — FS侧mask同步后(uvLocal=false世界系)
-        // 本分支语义一致(全屏盒=发射盒), 全屏鱼不在岸上任意出生。
+        // mode5(全屏/FS系统)并入出生分支但豁免mask水验(#2225: 全屏鱼不受
+        // 水面mask范围约束 — 全屏盒=发射盒均匀网格出生, 岸上/图外均可;
+        // mask仍同步到FS供渲染效果, 出生/物理约束侧 wmSp5=false 旁路)。
         else if(fishModeS == 0 || fishModeS == 1 || fishModeS == 2 || fishModeS == 5){
+            // #2225 本分支mask有效性(全屏mode5=false)
+            bool wmSp5 = (uWaterMaskActive > 0.5) && (fishModeS != 5);
             // 出生点=生物网格64×64×64随机格
             // (纯世界系, 与视角参数零相关 — 侧视下水深z轴贴屏幕竖直, 固定
             // 平面带会横线出生)。域盒: mode0/5=全网格64³, mode1/2=发射盒
@@ -1191,7 +1194,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             // 随机(与fallback路径同式)。
             {
                 float2 xySrc6;
-                if(uWaterMaskActive > 0.5 && fishFlowSrcSample(xySrc6)){
+                if(wmSp5 && fishFlowSrcSample(xySrc6)){
                     pos.z = fishSpawnZBand(
                         fishCellZ(e.posShape.z,
                                   (uBioGridMax.z - uBioGridMin.z) * 0.5),
@@ -1208,7 +1211,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             }
             for(int t2 = 0; t2 < 9 && !born2; t2++){
                 if(!fishGridSpawn(domLo2, domHi2, pos)) continue;
-                if(uWaterMaskActive > 0.5){
+                if(wmSp5){
                     // #2079 出生z限带(先钳后查): fishGridSpawn z域=全nz层
                     // 均匀, 投影水检查(y,z)等值线自由度放行→等值线远端出生
                     // (z=−255实锤)=3D出池, 航点带拉回浪费~10s/条
@@ -1228,7 +1231,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
                     if(emMax > 0u) InterlockedAdd(counters[0].emitterAlive[em], 0xFFFFFFFFu);
                     return;
                 }
-                if(uWaterMaskActive > 0.5){
+                if(wmSp5){
                     // 域内9试零水命中(域整体旱区/图外) → 图内水域
                     // 采样保活(出生点偏移域, 鱼被图边软域约束回水域)
                     float2 xyF2;

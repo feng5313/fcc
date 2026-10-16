@@ -156,7 +156,8 @@
                     // 存储航点水值复检(#2079): 水外航点的seek被单向阀
                     // 截停=永不到达, 到达门控的刷新永不触发 — 非事件期
                     // 水值<0.85(与选点终检同阈)强制重决策。
-                    bool wpBadW_S = (uWaterMaskActive > 0.5 && cellWpS
+                    // #2225: wmOn6(全屏mode5=false)旁路。
+                    bool wpBadW_S = (wmOn6 && cellWpS
                                      && !evtW
                                      && waterAt3P(wpS, fishViewCe,
                                                   fishViewSe) < 0.85);
@@ -169,7 +170,11 @@
                     // #2212 idle/慢游航段: 持有期承载航段时长(idle鱼不位移
                     // 无到达, 慢游半速到达可超时) — 持有期满即重决策。
                     bool restLegS = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
-                    if(!cellWpS || evtReS || wpBadW_S
+                    // #2225 存量idle腿作废(游速≥1): 强制重决策绕过持有期
+                    // (防巡游档速度磨蹭邻格idle航点=绕点打磨)。
+                    bool idleInvS = (noIdle6 && p.extra3.y > 3.5
+                                     && p.extra3.y < 4.5);
+                    if(!cellWpS || evtReS || wpBadW_S || idleInvS
                        || (!bioInGrid && cellWpS)
                        || ((restLegS || length(wpS - pos) < reachRS)
                            && !holdWpS)){
@@ -190,7 +195,8 @@
                                                    + saltS * 0.618)
                                                * 43758.5453);
                             float pIdlS = (!isSchool) ? 0.30 : 0.10;
-                            if(diceS < pIdlS) restS = 4;
+                            // #2225 游速≥1不进idle: idle骰值落入慢游分支
+                            if(diceS < pIdlS && !noIdle6) restS = 4;
                             else if(diceS < pIdlS + 0.30) restS = 5;
                         }
                         // 航段参考速度: idle退化距离(原地休游)/慢游半速×
@@ -202,7 +208,7 @@
                         int pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
                                               diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, spdWpS,
-                                              fishViewCe, fishViewSe);
+                                              fishViewCe, fishViewSe, wmOn6);
                         // -1=无合规航点(极窄水域), 保持旧航点粘滞
                         if(pickS >= 0){
                             // 常规航点避驱离圈(防航点引群回圈边对冲)
@@ -211,7 +217,7 @@
                             // #2212 idle/慢游航点深度钳: 深度变化≤1格
                             if(restS > 0)
                                 pickS = wpClampDz1(pickS, ccS,
-                                                   fishViewCe, fishViewSe);
+                                                   fishViewCe, fishViewSe, wmOn6);
                             // 事件区段编码: 逃离语义标记(夺食抑制/锚点豁免消费)
                             p.extra3.x = evtW ? -(float(pickS) + 262145.0)
                                               : -(float(pickS) + 1.0);
@@ -481,8 +487,8 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpM - pos), normalize(dirWpW)) < 0.3)
                         evtReM = true;
-                    // 存储航点水值复检(#2079, 同S分支)
-                    bool wpBadW_M = (uWaterMaskActive > 0.5 && cellWpM
+                    // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
+                    bool wpBadW_M = (wmOn6 && cellWpM
                                      && !evtW
                                      && waterAt3P(wpM, fishViewCe,
                                                   fishViewSe) < 0.85);
@@ -499,7 +505,7 @@
                                               evtW ? escSpdF : 0.0,
                                               evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp,
-                                              fishViewCe, fishViewSe);
+                                              fishViewCe, fishViewSe, wmOn6);
                         // -1=无合规航点, 保持旧航点(同S)
                         if(pickM >= 0){
                             pickM = wpAvoidMouse(pickM, fishMouseAttract,
@@ -587,21 +593,25 @@
                            && length(dirWpH) > 0.5
                            && dot(normalize(headWp - pos), normalize(dirWpH)) < 0.3)
                             evtReH = true;
-                        // 存储航点水值复检(#2079, 同S分支; 头鱼航点被成员拷贝)
-                        bool wpBadW_H = (uWaterMaskActive > 0.5 && cellWp
-                                         && !evtH
-                                         && waterAt3P(headWp, fishViewCe,
-                                                      fishViewSe) < 0.85);
-                         // #2079 最小持有期(同S分支, 铁律#9497): 头鱼节律
-                         // 即全群节律(成员拷贝头鱼航点)。
-                         bool holdWpH = (p.extra2.w < -0.5 && -p.extra2.w > time);
-                         // #2212 idle/慢游航段=持有期满即重决策(同S; 头鱼
-                         // 节律即全群节律)
-                         bool restLegH = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
-                         if(!cellWp || evtReH || wpBadW_H
-                            || (!bioInGrid && cellWp)
-                            || ((restLegH || length(headWp - pos) < reachRH)
-                                && !holdWpH)){
+                         // 存储航点水值复检(#2079, 同S分支; 头鱼航点被成员拷贝)
+                         // #2225: wmOn6(全屏mode5=false)旁路。
+                         bool wpBadW_H = (wmOn6 && cellWp
+                                          && !evtH
+                                          && waterAt3P(headWp, fishViewCe,
+                                                       fishViewSe) < 0.85);
+                          // #2079 最小持有期(同S分支, 铁律#9497): 头鱼节律
+                          // 即全群节律(成员拷贝头鱼航点)。
+                          bool holdWpH = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                          // #2212 idle/慢游航段=持有期满即重决策(同S; 头鱼
+                          // 节律即全群节律)
+                          bool restLegH = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+                          // #2225 存量idle腿作废(游速≥1, 同S分支)
+                          bool idleInvH = (noIdle6 && p.extra3.y > 3.5
+                                           && p.extra3.y < 4.5);
+                          if(!cellWp || evtReH || wpBadW_H || idleInvH
+                             || (!bioInGrid && cellWp)
+                             || ((restLegH || length(headWp - pos) < reachRH)
+                                 && !holdWpH)){
                              // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                              {
                                  int3 ccH = bioCellXYZ(myCellBg);
@@ -612,15 +622,16 @@
                                 // 群游概率表10%idle+30%慢游; 状态extra3.y
                                 // (4/5)随航点被成员拷贝=整群同档。
                                 // (哈希=捕食dice同款, 见S分支注)
-                                int restH = 0;
-                                if(restGate6 && !evtH){
-                                    float diceH = frac(sin(seed * 173.7
-                                                           + time * 91.7
-                                                           + saltH * 0.618)
-                                                       * 43758.5453);
-                                    if(diceH < 0.10) restH = 4;
-                                    else if(diceH < 0.40) restH = 5;
-                                }
+                                 int restH = 0;
+                                 if(restGate6 && !evtH){
+                                     float diceH = frac(sin(seed * 173.7
+                                                            + time * 91.7
+                                                            + saltH * 0.618)
+                                                        * 43758.5453);
+                                     // #2225 游速≥1不进idle(同S分支)
+                                     if(diceH < 0.10 && !noIdle6) restH = 4;
+                                     else if(diceH < 0.40) restH = 5;
+                                 }
                                 // 航段参考速度(同S分支语义)
                                 float spdWpH = paceSp;
                                 if(restH == 4) spdWpH = 1.0;
@@ -642,28 +653,28 @@
                                                        (uBioGridMax.z - uBioGridMin.z) * 0.5);
                                  float3 domCnW = evtH ? boundsCnF : zCnW;
                                  float3 domExtW = evtH ? boundsExtF : zExtW;
-                                 // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
-                                   int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, domCnW, domExtW,
-                                                             diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                             mouseWpP, inflR_W, spdWpH,
-                                                             fishViewCe, fishViewSe);
-                                    // -1=无合规航点, 保持旧航点(同S)
-                                    if(bestCell >= 0){
-                                   // 航点6邻格有同类 → 向前延伸重决策
-                                   bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                                  evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                                  bioSpecies, idx + 1u, pos, domCnW,
-                                                                  domExtW, diskWp,
-                                                                  mouseWpP, inflR_W, spdWpH,
-                                                                  fishViewCe, fishViewSe);
+                                  // 头鱼步进方向=自身3D速度(常规)/事件方向(逃向)
+                                    int bestCell = bioStepWp(ccH, dirWpH, saltH, pos, domCnW, domExtW,
+                                                              diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                              mouseWpP, inflR_W, spdWpH,
+                                                              fishViewCe, fishViewSe, wmOn6);
+                                     // -1=无合规航点, 保持旧航点(同S)
+                                     if(bestCell >= 0){
+                                    // 航点6邻格有同类 → 向前延伸重决策
+                                    bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
+                                                                   evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                                   bioSpecies, idx + 1u, pos, domCnW,
+                                                                   domExtW, diskWp,
+                                                                   mouseWpP, inflR_W, spdWpH,
+                                                                   fishViewCe, fishViewSe, wmOn6);
                                   // 常规航点避驱离圈(避让同类延伸后兜底)
                                  if(!evtH)
                                      bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
                                                              fishViewCe, fishViewSe, pxS);
-                                 // #2212 idle/慢游航点深度钳: 深度变化≤1格
-                                 if(restH > 0)
-                                     bestCell = wpClampDz1(bestCell, ccH,
-                                                           fishViewCe, fishViewSe);
+                                  // #2212 idle/慢游航点深度钳: 深度变化≤1格
+                                  if(restH > 0)
+                                      bestCell = wpClampDz1(bestCell, ccH,
+                                                            fishViewCe, fishViewSe, wmOn6);
                                  cellH = bestCell;
                                  // 事件区段编码: 逃离语义标记(成员拷贝传递全群)
                                  p.extra3.x = evtH ? -(float(bestCell) + 262145.0)
@@ -725,7 +736,7 @@
                         if(cellF >= 0 && cellF < 262144){
                             float3 wpH = wpJitCenter(cellF, hid);
                             if(bioWpInside(wpH, boundsCnF, boundsExtF, diskWp)
-                               && !(uWaterMaskActive > 0.5
+                               && !(wmOn6
                                     && waterAt3P(wpH, fishViewCe, fishViewSe) < 0.5)){
                                 // 到达头鱼航点 → 夺槽切换为头鱼
                                 // + 立即重新决策航点(轮流领航; CAS失败=他人
@@ -761,8 +772,9 @@
                                                                      + time * 91.7
                                                                      + saltJ2 * 0.618)
                                                                  * 43758.5453);
-                                            if(diceJ2 < 0.10) restJ2 = 4;
-                                            else if(diceJ2 < 0.40) restJ2 = 5;
+                                             // #2225 游速≥1不进idle(同S分支)
+                                             if(diceJ2 < 0.10 && !noIdle6) restJ2 = 4;
+                                             else if(diceJ2 < 0.40) restJ2 = 5;
                                         }
                                         float spdWpJ2 = paceSp;
                                         if(restJ2 == 4) spdWpJ2 = 1.0;
@@ -772,15 +784,15 @@
                                                                 boundsExtF, diskWp,
                                                                 evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                 mouseWpP, inflR_W, spdWpJ2,
-                                                                fishViewCe, fishViewSe);
-                                          // -1=无合规航点, 保持旧航点(同S)
-                                          if(pickJ2 >= 0){
-                                          pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
-                                                                      evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                                                      bioSpecies, idx + 1u, pos, boundsCnF,
-                                                                      boundsExtF, diskWp,
-                                                                      mouseWpP, inflR_W, spdWpJ2,
-                                                                      fishViewCe, fishViewSe);
+                                                                fishViewCe, fishViewSe, wmOn6);
+                                           // -1=无合规航点, 保持旧航点(同S)
+                                           if(pickJ2 >= 0){
+                                           pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
+                                                                       evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                                       bioSpecies, idx + 1u, pos, boundsCnF,
+                                                                       boundsExtF, diskWp,
+                                                                       mouseWpP, inflR_W, spdWpJ2,
+                                                                       fishViewCe, fishViewSe, wmOn6);
                                         // 常规航点避驱离圈
                                         if(!evtW)
                                             pickJ2 = wpAvoidMouse(pickJ2, fishMouseAttract,
@@ -788,7 +800,7 @@
                                         // #2212 idle/慢游航点深度钳: 深度变化≤1格
                                         if(restJ2 > 0)
                                             pickJ2 = wpClampDz1(pickJ2, ccJ2,
-                                                                fishViewCe, fishViewSe);
+                                                                fishViewCe, fishViewSe, wmOn6);
                                         // 事件区段编码(逃离语义标记, 同S/H)
                                         p.extra3.x = evtW ? -(float(pickJ2) + 262145.0)
                                                           : -(float(pickJ2) + 1.0);
@@ -822,7 +834,7 @@
                                     // 逐级折半收缩回航点; 逃离期由上方
                                     // 成员事件航点块短路, 仅常规跟随)
                                     goalP = wpH + offJ;
-                                    if(uWaterMaskActive > 0.5){
+                                    if(wmOn6){
                                         [loop] for(int kOF = 0; kOF < 3
                                             && waterAt3P(goalP, fishViewCe, fishViewSe) < 0.5; kOF++)
                                             goalP = lerp(goalP, wpH, 0.5);
@@ -873,49 +885,53 @@
                        && length(dirWpW) > 0.5
                        && dot(normalize(wpL - pos), normalize(dirWpW)) < 0.3)
                         evtReL = true;
-                    // 存储航点水值复检(#2079, 同S分支)
-                    bool wpBadW_L = (uWaterMaskActive > 0.5 && cellWpL
+                    // 存储航点水值复检(#2079, 同S分支; #2225 wmOn6旁路)
+                    bool wpBadW_L = (wmOn6 && cellWpL
                                      && !evtW
                                      && waterAt3P(wpL, fishViewCe,
                                                   fishViewSe) < 0.85);
-                     // #2079 最小持有期(同S/H, 铁律#9497)
-                     bool holdWpL = (p.extra2.w < -0.5 && -p.extra2.w > time);
-                     // #2212 idle/慢游航段=持有期满即重决策(同S/H)
-                     bool restLegL = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
-                     if(!cellWpL || evtReL || wpBadW_L
-                        || ((restLegL || length(wpL - pos) < reachRL)
-                            && !holdWpL)){
+                      // #2079 最小持有期(同S/H, 铁律#9497)
+                      bool holdWpL = (p.extra2.w < -0.5 && -p.extra2.w > time);
+                      // #2212 idle/慢游航段=持有期满即重决策(同S/H)
+                      bool restLegL = (p.extra3.y > 3.5 && p.extra3.y < 5.5);
+                      // #2225 存量idle腿作废(游速≥1, 同S分支)
+                      bool idleInvL = (noIdle6 && p.extra3.y > 3.5
+                                       && p.extra3.y < 4.5);
+                      if(!cellWpL || evtReL || wpBadW_L || idleInvL
+                         || ((restLegL || length(wpL - pos) < reachRL)
+                             && !holdWpL)){
                          int3 ccL = bioCellXYZ(myCellBg);
                          float saltL = frac(sin((float(idx + 1u) * 17.13
                                                   + time * 1.7321) * 43758.5453))
                                        * 977.0 + seed * 78.233;
                         // #2212 自巡游航段节律掷骰(群游概率表, 同H —
                         // 换届竞争帧自巡游与整群节律一致)
-                        int restL = 0;
-                        if(restGate6 && !evtW){
-                             float diceL = frac(sin(seed * 173.7 + time * 91.7
-                                                    + saltL * 0.618)
-                                                * 43758.5453);
-                            if(diceL < 0.10) restL = 4;
-                            else if(diceL < 0.40) restL = 5;
-                        }
-                        float spdWpL = paceSp;
-                        if(restL == 4) spdWpL = 1.0;
-                        else if(restL == 5) spdWpL = baseNow * 1.75;
-                        else if(paceSp < 1.0) spdWpL = baseNow * 3.0;
-                         int pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                               diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                               mouseWpP, inflR_W, spdWpL,
-                                               fishViewCe, fishViewSe);
+                         int restL = 0;
+                         if(restGate6 && !evtW){
+                              float diceL = frac(sin(seed * 173.7 + time * 91.7
+                                                     + saltL * 0.618)
+                                                 * 43758.5453);
+                             // #2225 游速≥1不进idle(同S分支)
+                             if(diceL < 0.10 && !noIdle6) restL = 4;
+                             else if(diceL < 0.40) restL = 5;
+                         }
+                         float spdWpL = paceSp;
+                         if(restL == 4) spdWpL = 1.0;
+                         else if(restL == 5) spdWpL = baseNow * 1.75;
+                         else if(paceSp < 1.0) spdWpL = baseNow * 3.0;
+                          int pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
+                                                diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                mouseWpP, inflR_W, spdWpL,
+                                                fishViewCe, fishViewSe, wmOn6);
                          // -1=无合规航点, 保持旧航点(同S)
                          if(pickL >= 0){
                              // 常规航点避驱离圈(无头鱼自巡游同避)
                              pickL = wpAvoidMouse(pickL, fishMouseAttract,
                                                   fishViewCe, fishViewSe, pxS);
-                             // #2212 idle/慢游航点深度钳: 深度变化≤1格
-                             if(restL > 0)
-                                 pickL = wpClampDz1(pickL, ccL,
-                                                    fishViewCe, fishViewSe);
+                              // #2212 idle/慢游航点深度钳: 深度变化≤1格
+                              if(restL > 0)
+                                  pickL = wpClampDz1(pickL, ccL,
+                                                     fishViewCe, fishViewSe, wmOn6);
                              // 事件区段编码(逃离语义标记, 同S/H/J2)
                              p.extra3.x = evtW ? -(float(pickL) + 262145.0)
                                                : -(float(pickL) + 1.0);

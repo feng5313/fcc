@@ -139,9 +139,10 @@ float3 fleeDirStable(float3 away3, float3 velV){
 // 出口恒最长=航点掉头=边界环带振荡。落岸(mask)候选无效取次优。
 // 一次事件一次决策由调用方承载。
 // ceW/seW=判定视投影角(b3修正链): 候选点平面3D视投影屏幕px采样mask。
+// wmOn=水面mask约束有效性(#2225: 全屏mode5鱼恒false=候选不验水)。
 float3 fleeRayGoal(float3 fromPos, float3 dirAway, float wantD,
                  float3 domCn, float3 domExt, float diskR,
-                 float ceW, float seW){
+                 float ceW, float seW, bool wmOn){
     float3 d = (length(dirAway) > 1e-3) ? normalize(dirAway)
                                       : float3(1.0, 0.0, 0.0);
     float3 gszC = bioGridStep();
@@ -185,7 +186,7 @@ float3 fleeRayGoal(float3 fromPos, float3 dirAway, float wantD,
         tEx = clamp(tEx, 0.0, wantD);
         if(tEx < 1.0) continue;
         float3 pB = fromPos + nR * tEx;
-        if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.5) continue;
+        if(wmOn && waterAt3P(pB, ceW, seW) < 0.5) continue;
         if(kR == 0 && tEx >= minD) return pB;   // 原方向可达过半=保方向直出
         // 前向扇(dot≥0, 含±90°贴墙滑行)内距离优先; 回头候选(±135/180°)
         // 仅当前向扇全空时兜底 — 远离边界处回头出口恒最长, 距离优先选中
@@ -210,10 +211,10 @@ float3 fleeRayGoal(float3 fromPos, float3 dirAway, float wantD,
 
 float3 fleeGoalShape(float3 fromPos, float3 dirAway, float dist,
                    float3 domCn, float3 domExt,
-                   float ceW, float seW){
+                   float ceW, float seW, bool wmOn){
     // 成员/单鱼逃离目标: 同事件航点射线几何(参数保留兼容调用方)
     return fleeRayGoal(fromPos, dirAway, max(dist, 60.0),
-                       domCn, domExt, 0.0, ceW, seW);
+                       domCn, domExt, 0.0, ceW, seW, wmOn);
 }
 
 // === 逃生寻路(粗格波前扩张, GPU侧生物网格寻路 #9303) ===
@@ -225,9 +226,10 @@ float3 fleeGoalShape(float3 fromPos, float3 dirAway, float dist,
 // (不穿刺激区, 绝境兜底可穿)。预算: 256格×≤32轮×8邻+每格1次mask
 // 采样, 仅事件决策帧执行(一次事件一次决策, 调用方存储粘滞), GPU可忽略。
 // ceW/seW=判定视投影角: 粗格平面xy网(格心z=fromPos.z深度横切面)视投影采样。
+// wmOn=水面mask约束有效性(#2225: 全屏mode5鱼恒false=不设不可通行)。
 float3 fleePathGoal(float3 fromPos, float3 dirAway, float wantD,
                   float2 mousePx, float inflR,
-                  float ceW, float seW){
+                  float ceW, float seW, bool wmOn){
     float3 d = (length(dirAway) > 1e-3) ? normalize(dirAway)
                                       : float3(1.0, 0.0, 0.0);
     float3 gszP = bioGridStep();
@@ -236,7 +238,7 @@ float3 fleePathGoal(float3 fromPos, float3 dirAway, float wantD,
     // -1=不可通行(陆/图外), 1e9=可通行未达, ≥0=已达路径深度
     float pd[PN * PN];
     float2 orgP = fromPos.xy - float2(float(PN / 2) - 0.5, float(PN / 2) - 0.5) * stepL;
-    bool maskOn = (uWaterMaskActive > 0.5);
+    bool maskOn = wmOn;   // #2225 调用方按mode5豁免后的mask有效性
     [loop] for(int j = 0; j < PN; ++j)
     [loop] for(int i = 0; i < PN; ++i){
         float st = 1e9;
@@ -310,8 +312,9 @@ float3 fleePathGoal(float3 fromPos, float3 dirAway, float wantD,
 
 // fromPos→航点连线穿岸检查(9内点采样, 任一点水值<0.5=阻断)
 // ceW/seW=判定视投影角: 连线平面插值点(z线性插值)视投影采样。
-bool wpPathBlocked(float3 fromP, float3 toP, float ceW, float seW){
-    if(uWaterMaskActive <= 0.5) return false;
+// wmOn=水面mask约束有效性(#2225: 全屏mode5鱼恒false=恒通)。
+bool wpPathBlocked(float3 fromP, float3 toP, float ceW, float seW, bool wmOn){
+    if(!wmOn) return false;
     [loop] for(int kPB = 1; kPB <= 9; kPB++){
         float3 qPB = lerp(fromP, toP, float(kPB) * 0.1);
         if(waterAt3P(qPB, ceW, seW) < 0.5) return true;
@@ -329,10 +332,11 @@ bool wpPathBlocked(float3 fromP, float3 toP, float ceW, float seW){
 // spdOv/durOv>阈值=事件航点(逃离/躲避/捕食/驱离: 最高速度挡位
 // ×固定2秒); 否则常规(当前速度×3~6秒)。mousePx/inflR=刺激圈几何
 // (事件寻路的鼠标惩罚消费)。ceW/seW=判定视投影角(候选点视投影采样)。
+// wmOn=水面mask约束有效性(#2225: 全屏mode5鱼恒false=航点不验水/无z带钳)。
 int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
               float3 domCn, float3 domExt, float diskR,
               float spdOv, float durOv, float2 mousePx, float inflR,
-              float cruiseSpd, float ceW, float seW){
+              float cruiseSpd, float ceW, float seW, bool wmOn){
     float3 d = dir;
     if(length(d) < 0.2)
         d = float3(cos(salt), sin(salt * 1.3), 0.0);
@@ -404,14 +408,14 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     if(evtC){
         float durE = (durOv > 0.1) ? durOv : 2.0;
         float3 pB = fleePathGoal(fromPos, nd, max(spdOv, 1.0) * durE,
-                               mousePx, inflR, ceW, seW);
+                                mousePx, inflR, ceW, seW, wmOn);
         float3 gszB = bioGridStep();
         // 逃程下限=min(8格#9328, 决策距离wantD): 弱驱离(#2040)不被抬升
         float minEvtD = min(8.0 * max(gszB.x, gszB.y), wantD);
         if(length(pB - fromPos) < minEvtD){
             float3 pB2 = fleeRayGoal(fromPos, nd,
                                      max(max(spdOv, 1.0) * durE, minEvtD),
-                                     domCn, domExt, diskR, ceW, seW);
+                                     domCn, domExt, diskR, ceW, seW, wmOn);
             if(length(pB2 - fromPos) > length(pB - fromPos)) pB = pB2;
             pB = clamp(pB, uBioGridMin + gszB, uBioGridMax - gszB);
             // 外推点仍在刺激圈内(角落clamp钳回)→切向滑出(垂直于鱼→
@@ -480,8 +484,8 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             if(length(ctrC - fromPos) < dK * 0.8) continue;
             if(!bioWpInside(ctrC, domCn, domExt, diskR)) continue;
             if(bioCellRim(cand, domCn, domExt, diskR)) continue;
-            if(uWaterMaskActive > 0.5 && waterAt3P(ctrC, ceW, seW) < 0.85) continue;
-            if(wpPathBlocked(fromPos, ctrC, ceW, seW)) continue;
+            if(wmOn && waterAt3P(ctrC, ceW, seW) < 0.85) continue;
+            if(wpPathBlocked(fromPos, ctrC, ceW, seW, wmOn)) continue;
             useS = cand; okS = true; dAccW = dK;
         }
         use = useS;
@@ -490,13 +494,13 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             // 直航点(沿速度方向wantD, 3档±45°避岸, 域内clamp) — 直游
             // 穿越窄角后自然恢复正常决策, 无死锁无近点
             float3 pB = fleeRayGoal(fromPos, nd, wantD,
-                                  domCn, domExt, diskR, ceW, seW);
+                                  domCn, domExt, diskR, ceW, seW, wmOn);
             if(length(pB - fromPos) < wantD * 0.75){
                 float3 dirV = (length(dir) > 1.0) ? normalize(dir) : nd;
                 float3 gszB0 = bioGridStep();
                 pB = clamp(fromPos + dirV * wantD,
                            uBioGridMin + gszB0, uBioGridMax - gszB0);
-                if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.85){
+                if(wmOn && waterAt3P(pB, ceW, seW) < 0.85){
                         [loop] for(int kV = 1; kV <= 3; kV++){
                         float aV = 0.7854 * float(kV);   // 45°
                         float3 dV = float3(dirV.x * cos(aV) - dirV.y * sin(aV),
@@ -520,7 +524,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             // (恒在水内); 场点fishPlaneY逆映射回平面。#2079: 保鱼自身z
             // (弃pB.z) — 保远z会把航点放到(y,z)等值线远端=3D出池
             // (z火箭/贴岸等值线滑行), 投影水检查对等值线全放行拦不住。
-            if(uWaterMaskActive > 0.5 && waterAt3P(pB, ceW, seW) < 0.85
+            if(wmOn && waterAt3P(pB, ceW, seW) < 0.85
                && waterFieldOk()){
                 float2 fldB0 = waterFieldAt(fishScrXY(pB, ceW, seW), true);
                 pB = float3(fldB0.x, fishPlaneY(fldB0.y, fromPos.z, ceW, seW),
@@ -565,7 +569,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             float3 pF = clamp(fromPos + dirV * dAccW,
                               uBioGridMin + gszF, uBioGridMax - gszF);
             // 终检直航点落岸时改用水场深水点(同上兜底; #2079保鱼层z)
-            if(uWaterMaskActive > 0.5 && waterAt3P(pF, ceW, seW) < 0.85
+            if(wmOn && waterAt3P(pF, ceW, seW) < 0.85
                && waterFieldOk()){
                 float2 fldF0 = waterFieldAt(fishScrXY(pF, ceW, seW), true);
                 pF = float3(fldF0.x, fishPlaneY(fldF0.y, fromPos.z, ceW, seW),
@@ -593,7 +597,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 出口水值终检(#2079): 后处理链(rim内推/终审锥/距离终检/z边缘
     // 推离)可把已验证候选改写到屏幕水外格 — 最终格水值<0.85时回退
     // 水场深水点(z对齐鱼层)。事件航点豁免(逃离方向优先)。
-    if(!evtC && uWaterMaskActive > 0.5){
+    if(!evtC && wmOn){
         float3 ctrFin = bioCellCenter(int(bioCellIndex(use)));
         if(waterAt3P(ctrFin, ceW, seW) < 0.85 && waterFieldOk()){
             float2 fldFin = waterFieldAt(fishScrXY(ctrFin, ceW, seW), true);
@@ -611,11 +615,11 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // ①|wp.z−鱼z|≤5格: 单腿深度渐进(多腿链仍可全域, 3~6s节律自然);
     // ②|wp.z−网格z心|≤zBand: zBand=水域屏幕高半幅/|se|(俯视se→0
     //   时带→全网格零回归), 下限3格 — 小池自动收紧深带, 大水域
-    //   (全图span)带=网格半域=原#9331全域语义保留。非mask场景零改动。
-    // #2079R2: 事件航点不再豁免 — 逃离航点z带外(实测z=−132/342)照样
-    // 3D出池=贴边滑行+z火箭源头; 逃离xy方向自由保留, 深度自由度
-    // 与常规航点同钳(带内逃离空间恒在)。
-    if(uWaterMaskActive > 0.5){
+    // (全图span)带=网格半域=原#9331全域语义保留。非mask场景零改动。
+    // #2079R2: 事件航点不再豁免 — 逃离航点z带外照样3D出池=贴边滑行+
+    // z火箭源头; 逃离xy方向自由保留, 深度自由度与常规航点同钳。
+    // #2225: wmOn=false(全屏mode5)整块跳过=z自由度归生物网格全域。
+    if(wmOn){
         float gzZb = max(bioGridStep().z, 1e-3);
         float zMidZb = (uBioGridMin.z + uBioGridMax.z) * 0.5;
         float spanZb = max(uFishPerspSpan.y - uFishPerspSpan.x, 0.02)
@@ -677,11 +681,12 @@ bool wpHasSameSpecies(int cell, uint species, uint selfPid){
 // 行进向(dir)每次前移2格重新bioStepWp(航点更前更远, salt递变重抽偏转角),
 // 最多4次仍拥挤则接受(防把头鱼推越界/死循环)。事件航点保持事件参数
 // (spdOv/durOv)。夺食状态机不经此(航点=鼠标锚定)。
+// wmOn=水面mask约束有效性(#2225, 转发bioStepWp)。
 int wpAvoidSameSpecies(int cellIn, int3 ccIn, float3 dir, float saltIn,
                        float spdOv, float durOv, uint species, uint selfPid,
                        float3 fromPos, float3 domCn, float3 domExt, float diskR,
                        float2 mousePx, float inflR, float cruiseSpd,
-                       float ceW, float seW){
+                       float ceW, float seW, bool wmOn){
     int cell = cellIn;
     int3 cc = ccIn;
     float salt = saltIn;
@@ -692,7 +697,7 @@ int wpAvoidSameSpecies(int cellIn, int3 ccIn, float3 dir, float saltIn,
         cc = clamp(cc, int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
         salt += 0.618034;                             // 盐递变 → 偏转重抽
         cell = bioStepWp(cc, dir, salt, fromPos, domCn, domExt, diskR, spdOv, durOv,
-                         mousePx, inflR, cruiseSpd, ceW, seW);
+                         mousePx, inflR, cruiseSpd, ceW, seW, wmOn);
         if(cell < 0) break;   // 无合规航点, 保持上一轮结果
     }
     return cell;
@@ -736,12 +741,13 @@ int wpAvoidMouse(int cell, float attractM, float vCeM, float vSeM, float pxsM){
 // 不做深度穿越) — 航点z格钳到鱼当前z格±1; 钳后落岸(mask<0.85)时退回鱼
 // 自身格(鱼在水内=格必合法, 原地休游)。调用点=各航点决策写入前
 // (wpAvoidMouse/wpAvoidSameSpecies等后处理完成后的最终格)。
-int wpClampDz1(int cell, int3 ccRef, float ceW, float seW){
+// wmOn=水面mask约束有效性(#2225: 全屏mode5鱼恒false=免落岸复检)。
+int wpClampDz1(int cell, int3 ccRef, float ceW, float seW, bool wmOn){
     int3 cD1 = bioCellXYZ(uint(cell));
     if(abs(cD1.z - ccRef.z) <= 1) return cell;
     cD1.z = clamp(clamp(cD1.z, ccRef.z - 1, ccRef.z + 1), 1, int(bioDim().z) - 2);
     int cN1 = int(bioCellIndex(cD1));
-    if(uWaterMaskActive > 0.5
+    if(wmOn
        && waterAt3P(bioCellCenter(cN1), ceW, seW) < 0.85){
         int3 cSelf1 = clamp(ccRef, int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
         cN1 = int(bioCellIndex(cSelf1));

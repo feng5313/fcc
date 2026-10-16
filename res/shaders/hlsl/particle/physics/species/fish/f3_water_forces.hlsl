@@ -48,7 +48,7 @@
                         float3 dirR = float3(cos(aR) * srR, sin(aR) * srR, czR); // 均匀球面
                         float distR = bioThreatLen * (2.5 + frac(seed * 7.77) * 1.5);
                         float3 tgt = thrPos + dirR * distR;
-                        if(uWaterMaskActive > 0.5){
+                        if(wmOn6){
                             // 收缩到水内: 从当前位置(水内)向tgt按0.55^k收敛(≤6次)
                             [loop] for(int k = 0; k < 6
                                 && waterAt3P(tgt, fishViewCe, fishViewSe) < 0.5; k++)
@@ -88,10 +88,10 @@
         // 图外向图心回拉+一阶速度阻尼(力语义, 鱼减速折返)。图边穿越自由度
         // 保留(推力温和, 洄游mode3恒向豁免/特写展台豁免)。锚点侧配套: 域心
         // 收缩全败→8向径向探测回水(上方锚点块)。
-        // 门控=uWaterMaskActive(场景级, 非inWaterF发射盒关联) — mode2发射盒
+        // 门控=wmOn6(场景级mask有效且非全屏mode5, #2225) — mode2发射盒
         // 整体图外时出生fallback进水域但inWaterF=false, 按inWaterF门控
         // 会漏掉这批鱼(无约束游出)。
-        if(uWaterMaskActive > 0.5 && fishModeF != 3 && !schoolShow){
+        if(wmOn6 && fishModeF != 3 && !schoolShow){
             float2 rHE2;
             // 图边带=屏幕域(视投影位置判定)
             float2 scrE2 = fishScrXY(pos, fishViewCe, fishViewSe);
@@ -140,7 +140,7 @@
         // 深陆全败); 全败保持原目标(无水场景零改动)。群成员目标=锚点+槽位
         // (锚点已有岸界让行+域心收缩+8向回水, 不走本块防双收缩打架)。
         // 判定/收缩在屏幕域(视投影); 场点/收缩点逆映射回平面(保持z)。
-        if(fishModeF != 3 && !schoolShow && !isSchool && uWaterMaskActive > 0.5){
+        if(fishModeF != 3 && !schoolShow && !isSchool && wmOn6){
             float2 scrT3 = fishScrXY(targetF, fishViewCe, fishViewSe);
             float2 scrP3 = fishScrXY(pos, fishViewCe, fishViewSe);
             if(waterAt3Scr(scrT3) < 0.5){
@@ -196,7 +196,7 @@
                                     fleeDirStable(float3(fishSteerDir2, fishSteerDirZ), vel),
                                     max(600.0 * pxS, 400.0),
                                     boundsCnF, boundsExtF,
-                                    fishViewCe, fishViewSe);
+                                    fishViewCe, fishViewSe, wmOn6);
         }
 
         // === mode3 逆风侧: 恒向穿越(逆着水波风向穿过水面mask) —

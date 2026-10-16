@@ -246,9 +246,10 @@
                 // 点击散开忽略发射半径范围外的鼠标事件 (飞鸟/昆虫/鱼群统一;
                 // 半径==0点发射器无鼠标域限制, 交互全图生效)
                 int emModeAt = int(emitters[emIdAt].extraParams.x + 0.5);
-                // 发射位置为全图(0)/顶部(1)/底部(2)时, 鼠标交互
-                // 不限制在水面mask内 — 仅mode3(逆风侧)/mode4(固定位置)保留mask限制
-                if(emitters[emIdAt].viewParams.y > 0.5 && emModeAt != 0 && emModeAt != 1 && emModeAt != 2){
+                // 发射位置为全图(0)/顶部(1)/底部(2)/全屏(5)时, 鼠标交互
+                // 不限制在水面mask内 — 仅mode3(逆风侧)/mode4(固定位置)保留
+                // mask限制; #2225: 全屏(5)鱼不受mask范围约束(整屏可交互)
+                if(emitters[emIdAt].viewParams.y > 0.5 && emModeAt != 0 && emModeAt != 1 && emModeAt != 2 && emModeAt != 5){
                     float mIn = (uWaterMaskActive > 0.5)
                         ? waterMaskAt(mousePos)
                         : ((mousePos.x > uBoundsMin.x && mousePos.x < uBoundsMax.x &&

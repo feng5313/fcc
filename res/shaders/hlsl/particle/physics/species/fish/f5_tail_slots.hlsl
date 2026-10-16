@@ -454,7 +454,8 @@
         // 分量(场最近深水点反方向; 出水鱼不再被分离力拖离, seek/软推必胜)。
         // 深水鱼梯度≈0不约束; 切向/向水全保留=沿岸滑行自然。
         // 判定/梯度=屏幕域(视投影); 法向/向水方向经方向逆映射转平面单位向量。
-        if(uWaterMaskActive > 0.5 && !schoolShow && fishModeF != 3){
+        // #2225: wmOn6(全屏mode5=false)整块旁路。
+        if(wmOn6 && !schoolShow && fishModeF != 3){
             float2 scrD = fishScrXY(pos, fishViewCe, fishViewSe);
             if(waterAt3Scr(scrD) >= 0.5){
                 // 双尺度梯度 — 尖滩宽软边平台(0.5~0.8宽30px+)6px梯度≈0
