@@ -110,7 +110,8 @@
                 int ipS = haveWpS ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                 int cellS = ipS - (ipS / 262144) * 262144;
                 bool cellWpS = haveWpS && cellS >= 0 && cellS < 262144;
-                float3 wpS = cellWpS ? wpJitCenter(cellS, idx) : pos;
+                float3 wpS = cellWpS ? wpExact(cellS, p.extra.x) : pos;
+                // #10478 航点=格内精确3D坐标(extra.x偏移编码)
                 // 到达判定: 距航点 < max(速度×0.6s, 30pxS) → 重新决策;
                 // 事件航点真到达60px — 逃离速284时170px半径对200~300px
                 // 截断航点=出发30px即伪到达≈10Hz重决策=逃离中摆动源
@@ -127,14 +128,19 @@
                     float t0A = (p.extra2.w > 0.0 && p.extra2.w <= time + 1.0)
                               ? p.extra2.w : 0.0;
                     float phN, t0N;
+                    float3 wpExA;
                     int cellA = attractWpCell(pos, vel, wpS, cellWpS, toMA,
                                               fishViewCe, fishViewSe, fishO3,
                                               seed, time, reachRS, phA, t0A,
-                                              phN, t0N);
+                                              phN, t0N, wpExA);
                     p.extra3.y = phN; p.extra2.w = t0N;
                     if(cellA >= 0){
                         p.extra3.x = -(float(cellA) + 1.0);
-                        wpS = wpJitCenter(cellA, idx);
+                        // #10478 夺食意图点编码(格内偏移)
+                        float3 gszA = bioGridStep();
+                        p.extra.x = wpEncOff((wpExA - bioCellCenter(cellA)).xy
+                                             / gszA.xy);
+                        wpS = wpExA;
                         cellWpS = true;
                     }
                 } else {
@@ -209,23 +215,21 @@
                         if(restS == 4) spdWpS = 1.0;
                         else if(restS == 5) spdWpS = baseNow * 1.5;
                         else if(paceSp < 1.0) spdWpS = baseNow * 3.0;
-                        // #10475 航点构造: idle=自身格(原地, 消费端targetF=
-                        // pos); idle出口慢游=头向直行(wpStraightDir, 原
-                        // 方向无偏转); 其余=bioStepWp扇区搜索(原逻辑)。
+                        // #10475/#10478 航点构造: idle与原方向慢游=自身格
+                        // (原地/方向标记, 消费端f4构造原地或头向前方幻影
+                        // 目标 — 格量化会把短距方向吸附轴向格=轴向倾向+
+                        // 跳变, 风主#10478); 其余=bioStepWp扇区搜索
+                        // (wpExS=意图精确点)。
                         int pickS;
-                        if(restS == 4){
+                        float3 wpExS = pos;
+                        if(restS == 4 || fromIdleS){
                             pickS = int(bioCellIndex(clamp(ccS, int3(1, 1, 1),
                                      int3(bioDim()) - int3(2, 2, 2))));
-                        } else if(fromIdleS){
-                            pickS = wpStraightDir(ccS, yawVel, pos,
-                                     spdWpS * (3.0 + frac(seed * 2.17
-                                              + time * 3.71) * 3.0),
-                                     boundsCnF, boundsExtF, diskWp);
                         } else {
                             pickS = bioStepWp(ccS, dirWpW, saltS, pos, boundsCnF, boundsExtF,
                                               diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, spdWpS,
-                                              fishViewCe, fishViewSe, wmOn6);
+                                              fishViewCe, fishViewSe, wmOn6, wpExS);
                         }
                         // -1=无合规航点(极窄水域), 保持旧航点粘滞
                         if(pickS >= 0){
@@ -239,8 +243,11 @@
                             // 事件区段编码: 逃离语义标记(夺食抑制/锚点豁免消费)
                             p.extra3.x = evtW ? -(float(pickS) + 262145.0)
                                               : -(float(pickS) + 1.0);
-                            // #2212 航段节律状态(事件=全速语义, 清休游态)
-                            p.extra3.y = evtW ? 0.0 : float(restS);
+                            // #2212 航段节律状态(事件=全速语义, 清休游态);
+                            // #10478 原方向慢游=4.5编码(f4消费端幻影直行)
+                            p.extra3.y = evtW ? 0.0
+                                      : ((restS == 5 && fromIdleS) ? 4.5
+                                                                   : float(restS));
                             // 持有期时间戳: 常规1.3~2.2s; idle航段2.2~5.4s
                             // /慢游3.0~6.0s(三档腿时长近似=决策概率即时间
                             // 占比, 30/30/40); 事件清0(到达即恢复)
@@ -249,13 +256,20 @@
                                      : (restS == 4)
                                        ? -(time + 2.2 + frac(seed * 2.17
                                                              + time * 3.71) * 3.2)
-                                     : (restS == 5)
-                                       ? -(time + 3.0 + frac(seed * 2.17
-                                                             + time * 3.71) * 3.0)
-                                       : -(time + 1.3 + frac(saltS * 2.13) * 0.9);
+                                   : (restS == 5)
+                                     ? -(time + 3.0 + frac(seed * 2.17
+                                                           + time * 3.71) * 3.0)
+                                     : -(time + 1.3 + frac(saltS * 2.13) * 0.9);
+                            // #10478 意图点编码(最终格内偏移; idle/幻影腿
+                            // 消费端构造, extra.x=0无害)
+                            {
+                                float3 gszExS = bioGridStep();
+                                p.extra.x = wpEncOff((wpExS - bioCellCenter(pickS)).xy
+                                                     / gszExS.xy);
+                            }
                             cellS = pickS;
                             cellWpS = true;
-                            wpS = wpJitCenter(pickS, idx);
+                            wpS = wpExS;
                         }
                     }
                 }
@@ -440,7 +454,7 @@
                         int ipW = int(-hqW.extra3.x - 1.0 + 0.5);
                         int cellW = ipW - (ipW / 262144) * 262144;
                         if(cellW >= 0 && cellW < 262144)
-                            schoolHeadWp = wpJitCenter(cellW, hid);
+                            schoolHeadWp = wpExact(cellW, hqW.extra.x);  // #10478
                     }
                 }
                 // 邻格同种已入群: 入群判定(仅计数; 成员航点统一=头鱼
@@ -496,7 +510,7 @@
                     int ipM = haveWpM ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                     int cellM = ipM - (ipM / 262144) * 262144;
                     bool cellWpM = haveWpM && cellM >= 0 && cellM < 262144;
-                    float3 wpM = cellWpM ? wpJitCenter(cellM, idx) : pos;
+                    float3 wpM = cellWpM ? wpExact(cellM, p.extra.x) : pos;
                     float reachRM = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpM) reachRM = min(reachRM, 60.0 * pxS);
                     // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
@@ -518,12 +532,14 @@
                         float saltM = frac(sin((float(idx + 1u) * 17.13
                                                  + time * 1.7321) * 43758.5453))
                                       * 977.0 + seed * 78.233;
+                        float3 wpExM = pos;   // #10478 意图精确点
                         int pickM = bioStepWp(ccM, dirWpW, saltM, pos, boundsCnF,
                                               boundsExtF, diskWp,
                                               evtW ? escSpdF : 0.0,
                                               evtW ? evtDurW : 0.0,
                                               mouseWpP, inflR_W, paceSp,
-                                              fishViewCe, fishViewSe, wmOn6);
+                                              fishViewCe, fishViewSe, wmOn6,
+                                              wpExM);
                         // -1=无合规航点, 保持旧航点(同S)
                         if(pickM >= 0){
                             pickM = wpAvoidMouse(pickM, fishMouseAttract,
@@ -539,7 +555,13 @@
                             cellM = pickM;
                             cellWpM = true;
                             isEvtWpM = evtW;
-                            wpM = wpJitCenter(pickM, idx);
+                            // #10478 意图点编码(最终格内偏移)
+                            {
+                                float3 gszExM = bioGridStep();
+                                p.extra.x = wpEncOff((wpExM - bioCellCenter(pickM)).xy
+                                                     / gszExM.xy);
+                            }
+                            wpM = wpExM;
                         }
                     }
                     if(cellWpM && isEvtWpM){
@@ -577,10 +599,10 @@
                     bool isEvtWpH = haveWp && p.extra3.x < -262144.5;
                     int ipH = haveWp ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                     int cellH = ipH - (ipH / 262144) * 262144;
-                    float3 headWp = pos;
-                    bool cellWp = haveWp && cellH >= 0 && cellH < 262144;
-                    if(cellWp)
-                        headWp = wpJitCenter(cellH, idx);
+                     float3 headWp = pos;
+                     bool cellWp = haveWp && cellH >= 0 && cellH < 262144;
+                     if(cellWp)
+                         headWp = wpExact(cellH, p.extra.x);  // #10478
                     float reachRH = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpH) reachRH = min(reachRH, 60.0 * pxS);
                     if(attOn){
@@ -593,14 +615,19 @@
                         float t0H = (p.extra2.w > 0.0 && p.extra2.w <= time + 1.0)
                                   ? p.extra2.w : 0.0;
                         float phN, t0N;
+                        float3 wpExAh;
                         int cellAh = attractWpCell(pos, vel, headWp, cellWp, toMH,
                                                    fishViewCe, fishViewSe, fishO3,
                                                    seed, time, reachRH, phH, t0H,
-                                                   phN, t0N);
+                                                   phN, t0N, wpExAh);
                         p.extra3.y = phN; p.extra2.w = t0N;
                         if(cellAh >= 0){
                             p.extra3.x = -(float(cellAh) + 1.0);
-                            headWp = wpJitCenter(cellAh, idx);
+                            // #10478 夺食意图点编码(格内偏移)
+                            float3 gszAh = bioGridStep();
+                            p.extra.x = wpEncOff((wpExAh - bioCellCenter(cellAh)).xy
+                                                 / gszAh.xy);
+                            headWp = wpExAh;
                             cellWp = true;
                         }
                     } else {
@@ -675,36 +702,37 @@
                                                        (uBioGridMax.z - uBioGridMin.z) * 0.5);
                                  float3 domCnW = evtH ? boundsCnF : zCnW;
                                  float3 domExtW = evtH ? boundsExtF : zExtW;
-                                   // #10475 航点构造(同S): idle=自身格/
-                                   // idle出口慢游=头向直行/其余=bioStepWp。
-                                   int bestCell;
-                                   if(restH == 4){
-                                       bestCell = int(bioCellIndex(clamp(ccH,
-                                                int3(1, 1, 1),
-                                                int3(bioDim()) - int3(2, 2, 2))));
-                                   } else if(fromIdleH){
-                                       bestCell = wpStraightDir(ccH, yawVel, pos,
-                                                spdWpH * (3.0 + frac(seed * 2.17
-                                                         + time * 3.71) * 3.0),
-                                                domCnW, domExtW, diskWp);
-                                   } else {
-                                       bestCell = bioStepWp(ccH, dirWpH, saltH, pos, domCnW, domExtW,
-                                                                 diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                                 mouseWpP, inflR_W, spdWpH,
-                                                                 fishViewCe, fishViewSe, wmOn6);
-                                   }
+                                   // #10475/#10478 航点构造(同S): idle与
+                                   // 原方向慢游=自身格标记/其余=bioStepWp。
+                                    int bestCell;
+                                    float3 wpExH = pos;   // #10478 意图精确点
+                                    if(restH == 4 || fromIdleH){
+                                        bestCell = int(bioCellIndex(clamp(ccH,
+                                                 int3(1, 1, 1),
+                                                 int3(bioDim()) - int3(2, 2, 2))));
+                                    } else {
+                                        bestCell = bioStepWp(ccH, dirWpH, saltH, pos, domCnW, domExtW,
+                                                                  diskWp, evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                                  mouseWpP, inflR_W, spdWpH,
+                                                                  fishViewCe, fishViewSe, wmOn6,
+                                                                  wpExH);
+                                    }
                                       // -1=无合规航点, 保持旧航点(同S)
                                       if(bestCell >= 0){
                                      // 航点6邻格有同类 → 向前延伸重决策
                                      // (#10475 idle原地豁免: 邻格同类必然
                                      // 存在, 避让会把原地推走)
-                                     if(restH != 4)
-                                         bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
-                                                                    evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
-                                                                    bioSpecies, idx + 1u, pos, domCnW,
-                                                                    domExtW, diskWp,
-                                                                    mouseWpP, inflR_W, spdWpH,
-                                                                    fishViewCe, fishViewSe, wmOn6);
+                                      if(restH != 4){
+                                          float3 wpExAvH;   // 哨兵1e9=未重决策
+                                          bestCell = wpAvoidSameSpecies(bestCell, ccH, dirWpH, saltH,
+                                                                     evtH ? escSpdF : 0.0, evtH ? evtDurW : 0.0,
+                                                                     bioSpecies, idx + 1u, pos, domCnW,
+                                                                     domExtW, diskWp,
+                                                                     mouseWpP, inflR_W, spdWpH,
+                                                                     fishViewCe, fishViewSe, wmOn6,
+                                                                     wpExAvH);
+                                          if(wpExAvH.x < 9e8) wpExH = wpExAvH;
+                                      }
                                   // 常规航点避驱离圈(避让同类延伸后兜底)
                                  if(!evtH)
                                      bestCell = wpAvoidMouse(bestCell, fishMouseAttract,
@@ -717,9 +745,12 @@
                                  // 事件区段编码: 逃离语义标记(成员拷贝传递全群)
                                  p.extra3.x = evtH ? -(float(bestCell) + 262145.0)
                                                    : -(float(bestCell) + 1.0);
-                                 // #2212 头鱼航段节律状态(事件=全速, 清休游态;
-                                 // 成员拷贝extra3.x时同步拷贝此状态)
-                                 p.extra3.y = evtH ? 0.0 : float(restH);
+                                  // #2212 头鱼航段节律状态(事件=全速, 清休游态;
+                                  // 成员拷贝extra3.x时同步拷贝此状态);
+                                  // #10478 原方向慢游=4.5编码(同S)
+                                  p.extra3.y = evtH ? 0.0
+                                            : ((restH == 5 && fromIdleH) ? 4.5
+                                                                         : float(restH));
                                   // 持有期时间戳(同S分支; idle 2.2~5.4s/
                                   // 慢游3.0~6.0s, #2212 时长哈希避开salt
                                   // 大幅值sin)
@@ -730,9 +761,16 @@
                                          : (restH == 5)
                                            ? -(time + 3.0 + frac(seed * 2.17
                                                                  + time * 3.71) * 3.0)
-                                           : -(time + 1.3 + frac(saltH * 2.13) * 0.9);
-                                 headWp = wpJitCenter(bestCell, idx);
-                                 cellWp = true;
+                                            : -(time + 1.3 + frac(saltH * 2.13) * 0.9);
+                                  // #10478 意图点编码(最终格内偏移; idle/幻影
+                                  // 腿消费端构造, extra.x=0无害)
+                                  {
+                                      float3 gszExH = bioGridStep();
+                                      p.extra.x = wpEncOff((wpExH - bioCellCenter(bestCell)).xy
+                                                           / gszExH.xy);
+                                  }
+                                  headWp = wpExH;
+                                  cellWp = true;
                                  }
                              }
                          }
@@ -772,7 +810,7 @@
                         int ipF = int(-hqF.extra3.x - 1.0 + 0.5);
                         int cellF = ipF - (ipF / 262144) * 262144;
                         if(cellF >= 0 && cellF < 262144){
-                            float3 wpH = wpJitCenter(cellF, hid);
+                            float3 wpH = wpExact(cellF, hqF.extra.x);  // #10478 头鱼精确点
                             if(bioWpInside(wpH, boundsCnF, boundsExtF, diskWp)
                                && !(wmOn6
                                     && waterAt3P(wpH, fishViewCe, fishViewSe) < 0.5)){
@@ -824,33 +862,34 @@
                                         if(restJ2 == 4) spdWpJ2 = 1.0;
                                         else if(restJ2 == 5) spdWpJ2 = baseNow * 1.75;
                                         else if(paceSp < 1.0) spdWpJ2 = baseNow * 3.0;
-                                        // #10475 航点构造(同S/H)。
+                                        // #10475/#10478 航点构造(同S/H)。
                                         int pickJ2;
-                                        if(restJ2 == 4){
+                                        float3 wpExJ2 = pos;   // #10478 意图精确点
+                                        if(restJ2 == 4 || fromIdleJ2){
                                             pickJ2 = int(bioCellIndex(clamp(ccJ2,
                                                      int3(1, 1, 1),
                                                      int3(bioDim()) - int3(2, 2, 2))));
-                                        } else if(fromIdleJ2){
-                                            pickJ2 = wpStraightDir(ccJ2, yawVel, pos,
-                                                     spdWpJ2 * (3.0 + frac(seed * 2.17
-                                                              + time * 3.71) * 3.0),
-                                                     boundsCnF, boundsExtF, diskWp);
                                         } else {
                                             pickJ2 = bioStepWp(ccJ2, dirWpW, saltJ2, pos, boundsCnF,
                                                                  boundsExtF, diskWp,
                                                                  evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                  mouseWpP, inflR_W, spdWpJ2,
-                                                                 fishViewCe, fishViewSe, wmOn6);
+                                                                 fishViewCe, fishViewSe, wmOn6,
+                                                                 wpExJ2);
                                         }
                                             // -1=无合规航点, 保持旧航点(同S)
                                             if(pickJ2 >= 0){
-                                            if(restJ2 != 4)
+                                            if(restJ2 != 4){
+                                                float3 wpExAvJ2;   // 哨兵1e9=未重决策
                                                 pickJ2 = wpAvoidSameSpecies(pickJ2, ccJ2, dirWpW, saltJ2,
                                                                         evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
                                                                         bioSpecies, idx + 1u, pos, boundsCnF,
                                                                         boundsExtF, diskWp,
                                                                         mouseWpP, inflR_W, spdWpJ2,
-                                                                        fishViewCe, fishViewSe, wmOn6);
+                                                                        fishViewCe, fishViewSe, wmOn6,
+                                                                        wpExAvJ2);
+                                                if(wpExAvJ2.x < 9e8) wpExJ2 = wpExAvJ2;
+                                            }
                                         // 常规航点避驱离圈
                                         if(!evtW)
                                             pickJ2 = wpAvoidMouse(pickJ2, fishMouseAttract,
@@ -862,8 +901,11 @@
                                         // 事件区段编码(逃离语义标记, 同S/H)
                                         p.extra3.x = evtW ? -(float(pickJ2) + 262145.0)
                                                           : -(float(pickJ2) + 1.0);
-                                        // #2212 新头鱼航段节律状态(同H)
-                                        p.extra3.y = evtW ? 0.0 : float(restJ2);
+                                         // #2212 新头鱼航段节律状态(同H)
+                                         // #10478 原方向慢游=4.5编码(同S/H)
+                                         p.extra3.y = evtW ? 0.0
+                                                   : ((restJ2 == 5 && fromIdleJ2) ? 4.5
+                                                                                  : float(restJ2));
                                          // 持有期时间戳(同S/H; 夺槽一次性
                                          // 决策后进入头鱼持有节律; idle
                                          // 2.2~5.4s/慢游3.0~6.0s, 哈希避开
@@ -875,8 +917,14 @@
                                                 : (restJ2 == 5)
                                                   ? -(time + 3.0 + frac(seed * 2.17
                                                                       + time * 3.71) * 3.0)
-                                                  : -(time + 1.3 + frac(saltJ2 * 2.13) * 0.9);
-                                        goalP = wpJitCenter(pickJ2, idx);
+                                                   : -(time + 1.3 + frac(saltJ2 * 2.13) * 0.9);
+                                        // #10478 意图点编码(最终格内偏移)
+                                        {
+                                            float3 gszExJ2 = bioGridStep();
+                                            p.extra.x = wpEncOff((wpExJ2 - bioCellCenter(pickJ2)).xy
+                                                                 / gszExJ2.xy);
+                                        }
+                                        goalP = wpExJ2;
                                         haveGoal = true;
                                         gotH = true;
                                         takeOver = true;
@@ -898,6 +946,7 @@
                                             goalP = lerp(goalP, wpH, 0.5);
                                     }
                                     p.extra3.x = hqF.extra3.x;
+                                    p.extra.x = hqF.extra.x;   // #10478 同步头鱼精确点
                                     // #2212 成员同步头鱼航段节律(idle/慢游
                                     // 整群一致; 头鱼巡航则清自身休游态)
                                     {
@@ -933,8 +982,8 @@
                     bool isEvtWpL = haveWpL && p.extra3.x < -262144.5;
                     int ipL = haveWpL ? int(-p.extra3.x - 1.0 + 0.5) : 0;
                     int cellL = ipL - (ipL / 262144) * 262144;
-                    bool cellWpL = haveWpL && cellL >= 0 && cellL < 262144;
-                    float3 wpL = cellWpL ? wpJitCenter(cellL, idx) : pos;
+                     bool cellWpL = haveWpL && cellL >= 0 && cellL < 262144;
+                     float3 wpL = cellWpL ? wpExact(cellL, p.extra.x) : pos;   // #10478
                     float reachRL = max(length(vel) * 0.6, 30.0 * pxS);
                     if(isEvtWpL) reachRL = min(reachRL, 60.0 * pxS);
                     // 事件航点接管: 新事件或航点方向与逃离向不符(同S)
@@ -980,22 +1029,20 @@
                           if(restL == 4) spdWpL = 1.0;
                           else if(restL == 5) spdWpL = baseNow * 1.75;
                           else if(paceSp < 1.0) spdWpL = baseNow * 3.0;
-                          // #10475 航点构造(同S/H/J2)。
-                          int pickL;
-                          if(restL == 4){
-                              pickL = int(bioCellIndex(clamp(ccL, int3(1, 1, 1),
-                                       int3(bioDim()) - int3(2, 2, 2))));
-                          } else if(fromIdleL){
-                              pickL = wpStraightDir(ccL, yawVel, pos,
-                                       spdWpL * (3.0 + frac(seed * 2.17
-                                                + time * 3.71) * 3.0),
-                                       boundsCnF, boundsExtF, diskWp);
-                          } else {
-                              pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
-                                                 diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
-                                                 mouseWpP, inflR_W, spdWpL,
-                                                 fishViewCe, fishViewSe, wmOn6);
-                          }
+                          // #10475/#10478 航点构造(同S/H/J2)。
+                           int pickL;
+                           float3 wpExL = pos;   // #10478 意图精确点
+                           if(restL == 4 || fromIdleL){
+                               pickL = int(bioCellIndex(clamp(ccL,
+                                        int3(1, 1, 1),
+                                        int3(bioDim()) - int3(2, 2, 2))));
+                           } else {
+                               pickL = bioStepWp(ccL, dirWpW, saltL, pos, boundsCnF, boundsExtF,
+                                                  diskWp, evtW ? escSpdF : 0.0, evtW ? evtDurW : 0.0,
+                                                  mouseWpP, inflR_W, spdWpL,
+                                                  fishViewCe, fishViewSe, wmOn6,
+                                                  wpExL);
+                           }
                          // -1=无合规航点, 保持旧航点(同S)
                          if(pickL >= 0){
                              // 常规航点避驱离圈(无头鱼自巡游同避)
@@ -1008,8 +1055,11 @@
                              // 事件区段编码(逃离语义标记, 同S/H/J2)
                              p.extra3.x = evtW ? -(float(pickL) + 262145.0)
                                                : -(float(pickL) + 1.0);
-                             // #2212 航段节律状态(同S/H/J2)
-                             p.extra3.y = evtW ? 0.0 : float(restL);
+                              // #2212 航段节律状态(同S/H/J2)
+                              // #10478 原方向慢游=4.5编码(同S/H/J2)
+                              p.extra3.y = evtW ? 0.0
+                                        : ((restL == 5 && fromIdleL) ? 4.5
+                                                                     : float(restL));
                                // 持有期时间戳(同S/H/J2; idle 2.2~5.4s/
                                // 慢游3.0~6.0s, #2212 时长哈希避开salt
                                // 大幅值sin)
@@ -1021,9 +1071,15 @@
                                         ? -(time + 3.0 + frac(seed * 2.17
                                                             + time * 3.71) * 3.0)
                                         : -(time + 1.3 + frac(saltL * 2.13) * 0.9);
-                             cellL = pickL;
-                             cellWpL = true;
-                             wpL = wpJitCenter(pickL, idx);
+                              cellL = pickL;
+                              cellWpL = true;
+                              // #10478 意图点编码(最终格内偏移)
+                              {
+                                  float3 gszExL = bioGridStep();
+                                  p.extra.x = wpEncOff((wpExL - bioCellCenter(pickL)).xy
+                                                       / gszExL.xy);
+                              }
+                              wpL = wpExL;
                          }
                      }
                     if(cellWpL){

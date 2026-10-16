@@ -434,6 +434,16 @@
                                     int3 wp9 = clamp(ccB9 + bestDir9 * 3,
                                                       int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
                                     p.extra3.x = -(float(bioCellIndex(wp9)) + 1.0);
+                                    // #10478 自救意图点=自身格心+bestDir9×3格步
+                                    // (保留疏散方向意图, 格内偏移编码; z向疏散
+                                    // xy偏移=0=格心)
+                                    {
+                                        float3 gsz9 = bioGridStep();
+                                        float3 ex9 = bioCellCenter(int(bioCellIndex(ccB9)))
+                                                   + float3(bestDir9) * 3.0 * gsz9;
+                                        p.extra.x = wpEncOff((ex9 - bioCellCenter(int(bioCellIndex(wp9)))).xy
+                                                             / gsz9.xy);
+                                    }
                                     // #2225: 自救航点配0.6s短持有 — 自救点
                                     // 仅3格(51px)<到达门(0.6v≈62px), 无持有时
                                     // 下帧f2立即重决策回挤原向=f2指向/f5改向

@@ -163,9 +163,21 @@
             // 决策层语义(idle航点=自身格), 消费端seek目标归零=velDes=0,
             // vel渐停, |vel.xy|<信任门后头EMA冻结=idle入口朝向全程保持。
             // 事件航点(idleInv/evtW)期extra3.y被f2清0不触发。
-            if(p.extra3.y > 3.5 && p.extra3.y < 4.5
-               && p.extra3.x >= -262144.5)
-                targetF = pos;
+            // #10478 原方向慢游(extra3.y=4.5专用编码, f1节律判定3.5~5.5
+            // 区间内自然落慢游档): 目标=头向前方3格幻影点(mode3洄游同款,
+            // 每帧构造零格化 — 格量化会把短距方向吸附轴向格=轴向倾向+
+            // 入口跳变, 风主#10478); 跨格持续有效(标记非格匹配), 成员拷贝
+            // 编码=整群各自原方向直行; 自洽P控制: velDes=hd×paceSp, 噪声
+            // 被(velDes-vel)×alignK压制, 恒速直行至持有期满(幻影永不到达,
+            // 持有期=唯一出口)。
+            if(p.extra3.x >= -262144.5){
+                if(p.extra3.y > 3.5 && p.extra3.y < 4.4){
+                    targetF = pos;
+                } else if(p.extra3.y > 4.4 && p.extra3.y < 4.6){
+                    targetF = pos + float3(-sin(yawVel), cos(yawVel), 0.0)
+                            * (3.0 * bioGridStep().x);
+                }
+            }
             float3 toTgtF = targetF - pos;
             float distF = length(toTgtF);
             // #2225 航点arrive制动: 持有期内接近航点(制动距=0.8s期望速度

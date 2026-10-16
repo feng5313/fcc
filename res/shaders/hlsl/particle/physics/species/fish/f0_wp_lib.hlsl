@@ -56,6 +56,8 @@ float3 bioCellCenter(int cell){
 // 不变, 决策/终检/避让仍格级零风险, 仅seek消费端轨迹自然化)。
 // 所有者idx传航点归属鱼(成员消费头鱼航点传头鱼idx=与头鱼自身消费
 // 同点, 群目标不分裂)。
+// #10478(风主): 航点=格内任意精确3D坐标 — 本hash重建已被精确偏移
+// 存储(wpExact, extra.x槽)取代, 保留仅供历史参考(无调用)。
 float3 wpJitCenter(int cellJ, uint ownerJ){
     float3 cJ = bioCellCenter(cellJ);
     float3 gszJ = bioGridStep();
@@ -67,6 +69,29 @@ float3 wpJitCenter(int cellJ, uint ownerJ){
     return cJ + float3((h1 - 0.5) * gszJ.x * 0.80,
                        (h2 - 0.5) * gszJ.y * 0.80,
                        (h3 - 0.5) * gszJ.z * 0.50);
+}
+
+// === #10478 精确航点坐标(风主: 航点=格内任意精确3D坐标) ===
+// 存储: extra3.x=格索引(域合法性/到达判定/事件编码锚, 不变) +
+// extra.x=格内xy偏移编码(各10bit量化[-0.5,0.5]格, 打包≤2^20在float32
+// 尾数精确整数域); z=格z中心(决策链已wpClampDz1钳±1格=格级深度语义)。
+// 决策端写编码(决策意图点: 扇区命中=fromPos+ndR×dK/兜底事件=连续点),
+// 消费端解码=格中心+精确偏移 — 方向零格离散(格中心+hash伪点会把
+// 短距慢游方向吸附轴向格=轴向倾向+跳变, #10478)。
+float wpEncOff(float2 offG){
+    float2 c = clamp(offG, float2(-0.5, -0.5), float2(0.5, 0.5)) + 0.5;
+    return float(int(clamp(c.x, 0.0, 1.0) * 1023.0 + 0.5) * 1024
+               + int(clamp(c.y, 0.0, 1.0) * 1023.0 + 0.5));
+}
+float3 wpExact(int cellE, float packedE){
+    float3 cE = bioCellCenter(cellE);
+    float3 gszE = bioGridStep();
+    float nE = max(packedE, 0.0);
+    if(nE > 1048575.0) nE = 0.0;   // 域外防御(负/NaN/脏数据→格中心)
+    int kE = int(nE + 0.5);
+    float ox = (float(kE / 1024) / 1023.0 - 0.5);
+    float oy = (float(kE - (kE / 1024) * 1024) / 1023.0 - 0.5);
+    return float3(cE.x + ox * gszE.x, cE.y + oy * gszE.y, cE.z);
 }
 
 // 格子中心必须在鱼真正能停住的域里. 圆盘/方盒外的空格会被边墙挡成贴边滑行.
@@ -333,14 +358,19 @@ bool wpPathBlocked(float3 fromP, float3 toP, float ceW, float seW, bool wmOn){
 // ×固定2秒); 否则常规(当前速度×3~6秒)。mousePx/inflR=刺激圈几何
 // (事件寻路的鼠标惩罚消费)。ceW/seW=判定视投影角(候选点视投影采样)。
 // wmOn=水面mask约束有效性(#2225: 全屏mode5鱼恒false=航点不验水/无z带钳)。
+// #10478 wpExOut=决策意图精确点(扇区命中=fromPos+ndR×命中距离/兜底事件=
+// 连续点pB): 格修正链(rim内推/终审锥/z推离/水值复检)只改格锚(合法性),
+// 意图点保留(消费端extra.x编码存储)。
 int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
               float3 domCn, float3 domExt, float diskR,
               float spdOv, float durOv, float2 mousePx, float inflR,
-              float cruiseSpd, float ceW, float seW, bool wmOn){
+              float cruiseSpd, float ceW, float seW, bool wmOn,
+              out float3 wpExOut){
     float3 d = dir;
     if(length(d) < 0.2)
         d = float3(cos(salt), sin(salt * 1.3), 0.0);
     d = normalize(d);
+    wpExOut = fromPos;
     bool evtC = (spdOv > 0.5);   // 事件航点(逃离/躲避/捕食/驱离)
     // 航段偏转角: 常规巡游±20°~±72°; 事件航点零偏转(直线逃离)
     float ang = evtC ? 0.0
@@ -450,6 +480,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
                 stD.z = (nd.z >= 0.0) ? 1 : -1;
             use = clamp(cc + stD, int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
         }
+        wpExOut = pB;   // #10478 事件腿意图点=寻路连续点
     } else {
         // 方向扇区搜索: 主向候选不满足(界内/域内/非rim/深水/连线通)时
         // 对称旋转档位重试, 距离恒=速度×3~6s; 起始角=主向±30°随机
@@ -487,6 +518,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             if(wmOn && waterAt3P(ctrC, ceW, seW) < 0.85) continue;
             if(wpPathBlocked(fromPos, ctrC, ceW, seW, wmOn)) continue;
             useS = cand; okS = true; dAccW = dK;
+            wpExOut = fromPos + ndR * dK;   // #10478 命中档意图点
         }
         use = useS;
         if(!okS){
@@ -533,6 +565,7 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
             float3 gszB = bioGridStep();
             float3 relB = (pB - uBioGridMin) / gszB - 0.5;
             use = clamp(int3(round(relB)), int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
+            wpExOut = pB;   // #10478 兜底意图点=射线/直航连续点
         }
     }
     // rim内推: 常规航点离边(域墙内一圈); 事件航点豁免(保持逃离方向,
@@ -682,14 +715,17 @@ bool wpHasSameSpecies(int cell, uint species, uint selfPid){
 // 最多4次仍拥挤则接受(防把头鱼推越界/死循环)。事件航点保持事件参数
 // (spdOv/durOv)。夺食状态机不经此(航点=鼠标锚定)。
 // wmOn=水面mask约束有效性(#2225, 转发bioStepWp)。
+// #10478 wpExOut透传(内部bioStepWp重决策时更新)。
 int wpAvoidSameSpecies(int cellIn, int3 ccIn, float3 dir, float saltIn,
                        float spdOv, float durOv, uint species, uint selfPid,
                        float3 fromPos, float3 domCn, float3 domExt, float diskR,
                        float2 mousePx, float inflR, float cruiseSpd,
-                       float ceW, float seW, bool wmOn){
+                       float ceW, float seW, bool wmOn,
+                       out float3 wpExOut){
     int cell = cellIn;
     int3 cc = ccIn;
     float salt = saltIn;
+    wpExOut = float3(1e9, 1e9, 1e9);   // 哨兵: 未重决策(调用方保留原意图点)
     [loop] for(int kA = 0; kA < 4; kA++){
         if(!wpHasSameSpecies(cell, species, selfPid)) break;
         float3 dA = (length(dir) > 0.2) ? normalize(dir) : float3(1.0, 0.0, 0.0);
@@ -697,7 +733,7 @@ int wpAvoidSameSpecies(int cellIn, int3 ccIn, float3 dir, float saltIn,
         cc = clamp(cc, int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
         salt += 0.618034;                             // 盐递变 → 偏转重抽
         cell = bioStepWp(cc, dir, salt, fromPos, domCn, domExt, diskR, spdOv, durOv,
-                         mousePx, inflR, cruiseSpd, ceW, seW, wmOn);
+                         mousePx, inflR, cruiseSpd, ceW, seW, wmOn, wpExOut);
         if(cell < 0) break;   // 无合规航点, 保持上一轮结果
     }
     return cell;
@@ -755,29 +791,6 @@ int wpClampDz1(int cell, int3 ccRef, float ceW, float seW, bool wmOn){
     return cN1;
 }
 
-// === #10475 原方向航点格(idle出口慢游) ===
-// 头向(yawVel冻结的idle入口朝向)×距离直行, 无随机偏转; 出域(贴边朝外)
-// 距离逐档减半重试, 全败回自身格(原地=继续悬停语义)。
-// z=0(慢游保持当前深度层)。域判定与bioStepWp常规候选同源(bioWpInside+rim)。
-int wpStraightDir(int3 ccSelf, float yawHd, float3 fromPos, float dist,
-                  float3 domCn, float3 domExt, float diskR){
-    float3 hdS = float3(-sin(yawHd), cos(yawHd), 0.0);
-    float3 gszS = bioGridStep();
-    float dS = max(dist, gszS.x);
-    [loop] for(int kS = 0; kS < 4; kS++){
-        float3 relS = (fromPos + hdS * dS - uBioGridMin) / gszS - 0.5;
-        int3 cS = clamp(int3(round(relS)), int3(1, 1, 1),
-                        int3(bioDim()) - int3(2, 2, 2));
-        float3 ctrS = bioCellCenter(int(bioCellIndex(cS)));
-        if(bioWpInside(ctrS, domCn, domExt, diskR)
-           && !bioCellRim(cS, domCn, domExt, diskR))
-            return int(bioCellIndex(cS));
-        dS *= 0.5;
-    }
-    return int(bioCellIndex(clamp(ccSelf, int3(1, 1, 1),
-                                  int3(bioDim()) - int3(2, 2, 2))));
-}
-
 // === 夺食四阶段航点状态机 ===
 // ①快速转身加速冲向鼠标(航点=鼠标投影点, 逐帧跟随) ②到达后不减速继续前冲
 // 3~6身长(航点=前方位置, 进入②时快照) ③减速转弯绕鼠标慢速游2~3秒(航点=
@@ -787,11 +800,14 @@ int wpStraightDir(int3 ccSelf, float yawHd, float3 fromPos, float dist,
 // 状态槽: extra3.y=相位(0=未激活/1/2/3), extra2.w=相位起始time(出生清零)。
 // 返回航点格(1..62); -1=保持当前航点(②前冲快照段); phOut/t0Out=新状态
 // (调用方写回槽; 吸引失活时由调用方清extra3.y=0)。
+// #10478 wpExOut=夺食航点意图点(wp连续点: 鼠标投影/前冲快照/绕行切向)。
 int attractWpCell(float3 posW, float3 velW, float3 wpCur, bool wpValid,
                   float2 toM, float vCe, float vSe, float o3,
                   float seedF, float timeF, float reachR,
                   float phIn, float t0In,
-                  out float phOut, out float t0Out){
+                  out float phOut, out float t0Out,
+                  out float3 wpExOut){
+    wpExOut = float3(1e9, 1e9, 1e9);   // 哨兵: keep=-1时调用方保留原值
     // 鼠标→世界投影(映射: 屏面(u1,u2)→世界(u1, u2·ce, −u2·se); 俯视
     // Δ=0时恒等鼠标xy — 目标点世界锚定, 与鱼自身航向零耦合=无自旋反馈)
     float tmL = length(toM);
@@ -846,9 +862,10 @@ int attractWpCell(float3 posW, float3 velW, float3 wpCur, bool wpValid,
     }
     phOut = ph; t0Out = t0;
     if(keep) return -1;
+    wpExOut = wp;   // #10478 夺食意图点(鼠标投影/前冲快照/绕行切向)
     // 世界点→网格格(1..dim-2避rim, 与捕食重生块同法)
     float3 relA = (wp - uBioGridMin) * bioDim()
-                / max(uBioGridMax - uBioGridMin, float3(1e-4, 1e-4, 1e-4));
+              / max(uBioGridMax - uBioGridMin, float3(1e-4, 1e-4, 1e-4));
     int3 cA = clamp(int3(floor(relA)), int3(1, 1, 1), int3(bioDim()) - int3(2, 2, 2));
     return int(bioCellIndex(cA));
 }
