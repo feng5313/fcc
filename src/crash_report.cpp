@@ -323,6 +323,15 @@ char g_frMod[kMaxFrames][40] = {};
 StackFrameInput g_frIn[kMaxFrames] = {};
 char g_reportBuf[kReportCap] = {};
 
+// #2236：报告机械帧剔除 — 报告自身函数（writeCrashReport/crashFilter）是
+// 采集机械帧（回退捕获/合成异常路径会出现），不该进报告栈。两函数均为本文件
+// 静态函数，installFilter 编译期取地址；回退路径按 [start, start+余量) 判定
+//（余量=保守函数体上限：writeCrashReport ~4KB / crashFilter ~1KB，-O2 实测远小）。
+uintptr_t g_wcrStart = 0;
+uintptr_t g_cfStart = 0;
+constexpr size_t kWcrSpan = 0x1000;
+constexpr size_t kCfSpan = 0x400;
+
 // ---- 零 CRT 追加格式化 ----
 static char* apChr(char* p, char* e, char c) {
     if (p < e) *p++ = c;
@@ -511,6 +520,10 @@ static void writeCrashReport(EXCEPTION_POINTERS* ep) {
         uint32_t frCount = 0;
         for (ULONG i = 0; i < cnt && i < kMaxFrames; i++) {
             uint64_t a = (uint64_t)(uintptr_t)frames[i];
+            // #2236：采集侧剔除报告机械帧（writeCrashReport/crashFilter 自身帧）
+            if ((g_wcrStart && a >= g_wcrStart && a < g_wcrStart + kWcrSpan) ||
+                (g_cfStart && a >= g_cfStart && a < g_cfStart + kCfSpan))
+                continue;
             uint64_t base = 0;
             char mod[40] = {};
             if (a && VirtualQuery((void*)(uintptr_t)a, &mbi, sizeof(mbi)) >= sizeof(mbi)
@@ -681,6 +694,9 @@ void installFilter() {
         }
     }
     SetUnhandledExceptionFilter(crashFilter);
+    // #2236：记录报告机械帧函数起始地址（采集侧剔除判据，编译期静态函数）
+    g_wcrStart = (uintptr_t)(void *)&writeCrashReport;
+    g_cfStart = (uintptr_t)(void *)&crashFilter;
 }
 
 // ============================================================================
