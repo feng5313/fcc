@@ -1532,6 +1532,12 @@ static void dx11CountFrameFps(bool presented) {
     }
 }
 
+// (#2220) 快速渲染路径"欠屏"标志 — 见 dx11_context.h 声明处注释。
+// 写点: dx11Present 限频跳过变化帧/回读弃帧; 清点: 真实 UPLW 上屏 或
+// 当前内容==已上屏内容(memcmp未变)。主循环休眠判定读它(禁止欠屏休眠)。
+static std::atomic<bool> s_uplwOwed{false};
+bool dx11FastPresentOwed() { return s_uplwOwed.load(std::memory_order_relaxed); }
+
 void dx11Present(int syncInterval) {
     // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 Present)
     // (UI 已由 dx11CompositeScene 保持画在 sceneTex, 回读含 UI)
@@ -1550,7 +1556,7 @@ void dx11Present(int syncInterval) {
                 s_bufW = w; s_bufH = h;
             }
             if (s_uplwBuf) {
-                dx11Readback(s_uplwBuf, w, h);
+                bool fresh = dx11ReadbackFresh(s_uplwBuf, w, h);
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
                 // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
@@ -1589,6 +1595,13 @@ void dx11Present(int syncInterval) {
                 //    UPLW, 静止时零系统调用
                 // ② 有变化时限频 30fps(UPLW 间隔 ≥33ms): 动画流畅且 UPLW
                 //    占用减半, 主循环消息泵延迟显著下降
+                // (#2220) ③ 欠屏不变式: 被限频跳过的"已变化"帧与回读弃帧
+                //    置 s_uplwOwed — 主循环休眠判定据此禁止休眠, 循环继续
+                //    渲染至 ≥33ms 到期真实上屏。旧版无此保证: 变化帧被跳过
+                //    后主循环随即休眠 → 最终帧永不呈现 → 屏幕冻结在旧位图
+                //    (右键菜单点击项/点外关闭后菜单仍显示; 用户点"幽灵菜单"
+                //    实际落到图片逻辑 = 鼠标事件混乱)。真上屏或内容回到已
+                //    上屏状态(memcmp相等)时清欠屏。
                 static uint8_t* s_uplwPrev = nullptr;
                 static int s_prevW = 0, s_prevH = 0;
                 if (!s_uplwPrev || s_prevW != w || s_prevH != h) {
@@ -1596,26 +1609,33 @@ void dx11Present(int syncInterval) {
                     s_uplwPrev = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
                     s_prevW = w; s_prevH = h;
                 }
-                doUplw = true;
-                if (s_uplwPrev) {
+                doUplw = false;
+                if (!fresh) {
+                    s_uplwOwed = true;   // 回读弃帧: 场景可能已领先屏幕
+                } else if (s_uplwPrev) {
                     bool changed = memcmp(s_uplwBuf, s_uplwPrev,
                                           (size_t)w * h * 4) != 0;
                     if (changed) {
                         double now = platformGetTime();
                         static double s_uplwLastT = 0.0;
                         if (s_uplwLastT > 0.0 && now - s_uplwLastT < 0.033) {
-                            doUplw = false;   // 限频: 30fps 内的中间帧不上屏
+                            s_uplwOwed = true;   // 限频跳过: 欠一次上屏
                         } else {
                             s_uplwLastT = now;
+                            doUplw = true;
                         }
                     } else {
-                        doUplw = false;       // 静止: 跳过 UPLW(画面保持)
+                        s_uplwOwed = false;  // 内容==已上屏 → 屏幕已正确
                     }
+                } else {
+                    doUplw = true;  // 脏跟踪缓冲不可用 → 兜底逐帧上屏
                 }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
-                    if (s_uplwPrev)
+                    if (s_uplwPrev) {
                         memcpy(s_uplwPrev, s_uplwBuf, (size_t)w * h * 4);
+                        s_uplwOwed = false;  // 真实上屏 → 清欠屏
+                    }
                 }
             }
         }
@@ -1784,7 +1804,8 @@ int dx11RefreshRateHz() {
 //     非阻塞, 全驱动通用无旗标歧义), S_OK 后 Map(READ,0) 即时完成。
 //     250ms 预算超时 = WARP 楔死 → 弃本帧回读(画面保持上一帧), 主循环
 //     照常泵消息, 对 WARP 任何状态主线程都不冻结。
-static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
+// 返回新鲜度: true=本次拷贝成功落盘 buffer; false=弃帧(buffer保留旧内容)
+static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     static ID3D11Query* s_fence = nullptr;   // 查询事件(尺寸无关, 进程级缓存)
     if (!s_fence) {
@@ -1812,14 +1833,16 @@ static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
         if (s_readSkip == 1 || (s_readSkip % 600) == 0)
             dbgPrint("[DX11] readback GPU未完成超时 (已跳过%u帧 — "
                      "WARP楔死/设备移除?)\n", s_readSkip);
-        return;
+        return false;
     }
     if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
         int rowBytes = w * 4;
         for (int y = 0; y < h; y++)
             memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
         g_dx11.context->Unmap(staging, 0);
+        return true;
     }
+    return false;
 }
 
 // 共用: 创建staging纹理
@@ -1836,8 +1859,12 @@ static ID3D11Texture2D* createStaging(int w, int h) {
     return staging;
 }
 
-void dx11Readback(uint8_t* buffer, int w, int h) {
-    if (!buffer || !g_dx11.context) return;
+void dx11Readback(uint8_t* buffer, int w, int h) {  // 旧签名包装(新鲜度走 dx11ReadbackFresh)
+    (void)dx11ReadbackFresh(buffer, w, h);
+}
+
+bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.context) return false;
 
     // 解绑RTV (CopyResource 要求源不被绑定为 RTV)
     ID3D11RenderTargetView* nullRtv = nullptr;
@@ -1847,10 +1874,10 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
     ID3D11Texture2D* src = g_dx11.sceneTex;
     ID3D11Texture2D* backBuf = nullptr;
     if (!src) {
-        if (!g_dx11.swapChain) return;
+        if (!g_dx11.swapChain) return false;
         g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
         src = backBuf;
-        if (!src) return;
+        if (!src) return false;
     }
 
     // (#2220) staging 缓存(按尺寸重建) — 旧版每帧 CreateTexture2D 新建 8MB 级
@@ -1864,14 +1891,16 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
         s_staging = createStaging(w, h);
         s_stgW = w; s_stgH = h;
     }
+    bool fresh = false;
     if (s_staging) {
         g_dx11.context->CopyResource(s_staging, src);
-        readbackFromStaging(s_staging, buffer, w, h);
+        fresh = readbackFromStaging(s_staging, buffer, w, h);
     }
     if (backBuf) backBuf->Release();
     // 恢复离屏 RT 绑定
     if (g_dx11.rtv)
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    return fresh;
 }
 
 // 从MSAA RT直接捕获背景, 不修改backbuffer (用于碰撞检测)

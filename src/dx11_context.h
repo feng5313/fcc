@@ -180,6 +180,17 @@ int dx11RefreshRateHz();
 /// 回读像素（仅测试用：staging texture）
 void dx11Readback(uint8_t* buffer, int w, int h);
 
+/// (#2220) dx11Readback 新鲜度版 — 返回 true=本帧内容已拷入;
+/// false=GPU栅栏超时/失败弃帧(buffer保留上次成功内容) — 快速路径据此
+/// 置欠屏标志(见 dx11FastPresentOwed)。
+bool dx11ReadbackFresh(uint8_t* buffer, int w, int h);
+
+/// (#2220) 快速渲染路径(WARP/UPLW)"欠屏"标志 — 有已变化内容被限频跳过
+/// 尚未真正上屏。主循环休眠判定必须包含它: 休眠则最终帧永不呈现=屏幕
+/// 冻结在旧位图(右键菜单点击关闭后仍显示, 鼠标点到"幽灵菜单"上落到图片
+/// 逻辑=鼠标事件混乱)。仅 fast 模式可能为 true。
+bool dx11FastPresentOwed();
+
 // 捕获当前离屏场景到staging buffer (不修改backbuffer, 不影响后续Present)
 // 用于粒子碰撞: 在图片渲染后、粒子渲染前调用
 void dx11CaptureBackground(uint8_t* buffer, int w, int h);

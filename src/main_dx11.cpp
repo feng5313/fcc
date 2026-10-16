@@ -4961,6 +4961,7 @@ int main(int argc, char **argv) {
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
             !softBodyActive && !videoPlaying && !uiActive &&
             !g_viewer.slideshowActive && // 幻灯片模式定时切图不可休眠
+            !dx11FastPresentOwed() && // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
             g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0 &&
             !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
