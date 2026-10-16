@@ -1115,7 +1115,7 @@ static void wizardCloseWizard() {
 // 进程内首次调用惰性加载一次, 后续直接返回缓存。
 // 非中文语言同样显示完整原文(LICENSE 本身即中英双语全文, 无需翻译)。
 
-// 静默安装(/S 参数 — build.bat install 静默装到 %LOCALAPPDATA%\fcc):
+// 静默安装(/S 参数 — install.bat 静默装到 %LOCALAPPDATA%\fcc):
 // 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
 // 返回 0=成功, 1=非安装版, 2=安装失败。console 输出结果(静默场景可见)。
 int silentInstall() {

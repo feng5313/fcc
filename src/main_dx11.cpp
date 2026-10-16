@@ -1568,7 +1568,7 @@ int main(int argc, char **argv) {
   // 插件/shader/lua 由尾部文件表提取加载(单 exe 全功能运行)。
   selfinst::g_installerMode = selfinst::isInstallerMode();
 
-  // ---- 自安装: /S 静默安装(兼容旧安装器参数, build.bat install 用) ----
+  // ---- 自安装: /S 静默安装(兼容旧安装器参数, install.bat 用) ----
   // 安装程序版: 无 UI 同步安装到 %LOCALAPPDATA%\fcc(默认全选项), 退出码=结果。
   // 处理点在下方 isCli AttachConsole 之后 — 保证静默安装的失败详情
   // (shader编译错误等)经cliPrint输出时console已挂接, build.bat 能看到原因。
