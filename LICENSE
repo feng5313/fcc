@@ -44,101 +44,91 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
   6.3 若本协议任何条款被具有实权的法律机构认定为无效，不影响其余条款的效力。
 
 ---------------------------------------------------------------------
-User Agreement (Legally Binding Full Terms)
+User Agreement (Binding Full Terms)
 ---------------------------------------------------------------------
 
-IMPORTANT: This User Agreement (the "Agreement") is a legally binding
-contract between you and the copyright holder(the "Author")
-governing your use of "Fan See See" (fcc, the "Software"). By
-obtaining, compiling, installing, or otherwise using the Software,
-you acknowledge that you have read, understood, and agree to be bound
-by all of the terms of this Agreement. If you do not agree, do not
-obtain, compile, install, or use the Software, and delete all copies
-immediately.
+IMPORTANT: This User Agreement (hereinafter the "Agreement") is a
+legally binding contract concluded between you and the copyright
+holder (hereinafter the "Author") regarding your use of
+"Fan See See" (fcc, hereinafter the "Software"). By obtaining,
+compiling, installing, or using the Software in any way, you
+acknowledge that you have read and understood, and agree to be bound
+by, all the terms of this Agreement. If you do not agree to this
+Agreement, do not obtain, compile, install, or use the Software, and
+you shall immediately delete all copies thereof.
 
-1. Source Availability; Post-Payment
-   1.1 The Software is source-available: anyone may obtain its source
-       code for reading, studying, verification, and self-compilation.
-   1.2 The same post-payment principle (Section 2) applies uniformly
-       to all users, whether personal or commercial.
+1. Source Availability and Post-Payment
+   1.1 The Software is source-available: anyone may obtain the
+       source code of the Software for reading, studying,
+       verification, and self-compilation, but shall not share,
+       disseminate, or distribute modified code or compiled
+       artifacts.
+   1.2 The Software uniformly applies the post-payment principle
+       (Section 2) to all users, whether personal or commercial.
 
 2. Post-Payment Principle
    2.1 The Software adopts a post-payment principle: use first, pay
-       voluntarily afterwards; use itself incurs no metered charges,
-       debt, or other payment obligation.
-   2.2 After one full year of use since you began using the Software,
-       if you are satisfied with it, you are welcome to voluntarily
-       pay a support fee for that year of use at a base rate of USD 36
-       per year; if you choose short-cycle (monthly) payment, the unit
-       price transitions linearly with the time already used within
-       the billing year, ranging from USD 2 to USD 3 per month (early
-       payment enjoys a discount; amounts are accurate to two decimal
-       places). The cumulative amount payable is capped at two years
-       (capped at USD 72, i.e. the sum of two years of the base price);
-       a single payment of the cap amount settles all amounts payable
-       and resets the usage timer. If your usage is less than one
-       month, you may apply, under the probability rules published in
-       the Software, for a waiver of the current month's fee; where a
-       payment fails due to payment-channel failure, three months of
-       fees are waived and the payment reminder is postponed
-       accordingly; by submitting a valid defect/crash report or
-       starring the project, you may receive, as published in the
-       Software, a waiver of fees for the corresponding period.
-       Whether and how much to pay is entirely voluntary; the specific
-       rules are as published in the Software or in the repository.
-   2.3 If you are not satisfied, you may decline payment, but you
-       shall stop using the Software and delete all copies; continued
-       use without payment shall be deemed satisfaction and voluntary
-       acceptance of payment under this Section.
-   2.4 Payment under this Section is honored on the honor system: it
-       is your voluntary support for the Software and does not
-       constitute a mandatory payment obligation; nor does the Author
-       assume any subsequent obligation by accepting it.
+       afterwards.
+   2.2 After one full year of use from the date you began using the
+       Software, if you are satisfied with the user experience,
+       please pay a fee for that year of use.
+   2.3 If you are not satisfied, you may choose not to pay the fee,
+       but you shall stop using the Software and delete all copies
+       thereof.
+   2.4 Payment of the fee represents your recognition of the
+       Software's user experience over the past year; the Author
+       does not assume any subsequent obligation by accepting the
+       payment.
+   2.5 Artifacts compiled by yourself from the Software's source
+       code cannot exempt you from the payment obligation.
 
 3. Redistribution Restrictions
-   3.1 You may not alter, remove, or conceal any copyright notice or
-       license information in the Software.
-   3.2 Without the Author's prior written permission, you may not
-       redistribute the source code or compiled artifacts of the
-       Software in any form or through any channel, including but
-       not limited to uploading to other code-hosting or download
-       sites, repackaging and republishing, or distributing with
-       other software or devices.
-   3.3 This Section does not restrict copying operations (such as
-       fork or clone) ordinarily performed by source-hosting
-       platforms (e.g., GitHub) under their terms of service.
+   3.1 You shall not alter, remove, or conceal the copyright notices
+       and license information in the Software.
+   3.2 Without the Author's prior written permission, you shall not
+       redistribute the source code of the Software or its compiled
+       artifacts in any form or through any channel, including but
+       not limited to: uploading to other code-hosting or download
+       sites, repackaging and republishing, or distributing together
+       with other software or devices.
+   3.3 This Section does not restrict copying acts (such as fork or
+       clone) that are necessary for the normal operation of
+       source-hosting platforms (e.g., GitHub) under their terms of
+       service. Copying acts do not change the copyright ownership
+       of the Software's code and compiled artifacts.
 
-4. Assumption of Risk; Disclaimer of Warranty
-   4.1 The Software is provided "AS IS", without warranty of any
-       kind, express or implied, including but not limited to the
-       warranties of merchantability, fitness for a particular
+4. Assumption of Risk and Disclaimer
+   4.1 The Software is provided on an "AS IS" basis, without any
+       express or implied warranties, including but not limited to
+       the warranties of merchantability, fitness for a particular
        purpose, and non-infringement.
-   4.2 Users assume all risks and consequences of running the
-       Software. To the maximum extent permitted by law, the Author
-       shall not be liable for any direct, indirect, incidental,
-       special, or punitive damages (including loss of data or
-       profits) arising from the use of or inability to use the
-       Software.
+   4.2 Users must bear all risks and consequences of running the
+       Software on their own. The Author shall not be liable for any
+       direct, indirect, incidental, special, or punitive losses
+       (including loss of data, loss of profits, etc.) arising from
+       the use of or inability to use the Software.
 
 5. Communication Channels
    5.1 The Author receives feedback only through the communication
-       channels provided within the Software (where applicable).
-   5.2 You shall not contact or disturb the Author through channels
-       not provided within the Software.
+       methods provided within the Software (where applicable).
+   5.2 You shall not use communication methods not provided within
+       the Software to contact or disturb the Author.
 
 6. Miscellaneous
    6.1 This Agreement is published and performed by the Author
-       domiciled in mainland China; matters not covered herein are
-       governed by the laws of the People's Republic of China, with
-       the place of performance and dispute resolution being the
-       Author's domicile. The Chinese text is denominated in
-       Renminbi (RMB) and the English text in US Dollars (USD),
-       with the amounts corresponding one-to-one; the difference in
-       currency denomination does not constitute a difference in
-       terms.
+       located in the mainland of the People's Republic of China;
+       matters not covered herein are governed by the laws of the
+       People's Republic of China, and the place of performance and
+       the place of dispute resolution shall both be the Author's
+       location. In the mainland of the People's Republic of China
+       prices are denominated in Renminbi (RMB); in other regions
+       prices are denominated in US Dollars (USD); differences in
+       currency denomination or pricing do not constitute
+       differences in terms.
    6.2 The Author reserves the right to amend this Agreement at any
-       time; amended terms are released with subsequent versions of
-       the Software, and continued use constitutes acceptance of the
+       time; the amended Agreement is released along with software
+       versions; continued use shall be deemed acceptance of the
        amended Agreement.
-   6.3 If any provision is held invalid, the remaining provisions
-       remain in full force.
+   6.3 If any provision of this Agreement is held invalid by a legal
+       authority with substantive power, the validity of the
+       remaining provisions shall not be affected.
