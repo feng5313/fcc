@@ -1111,6 +1111,18 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 // 身体/头: 扇翅反作用颠簸 (下扇时微升, 用flap01B峰值)
                 mpos.y += flap01B * 0.05;
             }
+
+            // 颈/躯干/头/喙/脚: 圆柱径向法线 (低模棱面黑纹根治) —
+            // 细长颈每棱仅2面, 面积加权平滑后法线仍锐利, 特定光向下呈黑色
+            // 锯齿棱线(麻雀对照实验证实: 短粗颈无纹/细长颈有纹=纯几何光照效应)。
+            // 以脊柱z轴为轴把法线80%投影为径向+20%保留原法线, 光照连续圆柱化。
+            if(utag >= 3.0){
+                float2 radialB = float2(mpos.x, mpos.y + 0.095);
+                float rlB = length(radialB);
+                if(rlB > 1e-4){
+                    mnor = normalize(float3(radialB.x / rlB, radialB.y / rlB, 0.0) * 0.8 + mnor * 0.2);
+                }
+            }
         }
 
         if(type==16u){

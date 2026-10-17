@@ -1667,7 +1667,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 324; // 飞鸟: 腿CTRL常量与几何同步(kFootFrontZ=0.205)+原始z公式 — 腿自尾下贴身向后伸, 鹤/火烈鸟露长腿
+static const uint32_t MESH_CACHE_VERSION = 325; // 飞鸟: 翼尖圆钝手术(+4顶点分裂前/后缘, tipChord=中段弦50%) — 根治翼尖针尖三角
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
