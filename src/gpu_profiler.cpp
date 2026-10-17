@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <mutex>    // (perf-rpc) 快照锁
 #include <string>
 
 namespace gpuprof {
@@ -39,6 +40,13 @@ int s_nLabels = 0;                 // 最大占用 label 下标 (从 1 起)
 double s_winT = -1e9;
 int s_winN = 0;
 double s_sumMs[kMaxSlots] = {};
+
+// (perf-rpc #2247) 最近完整窗口快照 — 窗口关闭时存储, RPC线程加锁读
+std::mutex s_snapMtx;
+std::vector<std::string> s_snapLabels;
+std::vector<double> s_snapAvgMs;   // 与labels对齐(段=相邻mark差,同日志行)
+double s_snapTotalMs = -1.0;
+int s_snapWinN = 0;
 
 int labelIndex(const char* label) {
     for (int i = 1; i <= s_nLabels; i++)
@@ -90,10 +98,20 @@ void readbackFrame(FrameQ& f) {
         snprintf(buf, sizeof(buf), "%.2f", s_sumMs[last] / s_winN);
         out += buf;
         out += "ms";
-        for (int i = 1; i <= last; i++) {
-            double seg = (s_sumMs[i] - s_sumMs[i - 1]) / s_winN;
-            snprintf(buf, sizeof(buf), "%.2f", seg < 0 ? 0.0 : seg);
-            out += " " + s_labels[i] + "=" + buf;
+        // (perf-rpc) 窗口滚动即快照分pass均值(锁保护, RPC线程只读)
+        {
+            std::lock_guard<std::mutex> lk(s_snapMtx);
+            s_snapLabels.clear();
+            s_snapAvgMs.clear();
+            for (int i = 1; i <= last; i++) {
+                double seg = (s_sumMs[i] - s_sumMs[i - 1]) / s_winN;
+                s_snapLabels.push_back(s_labels[i]);
+                s_snapAvgMs.push_back(seg < 0 ? 0.0 : seg);
+                snprintf(buf, sizeof(buf), "%.2f", seg < 0 ? 0.0 : seg);
+                out += " " + s_labels[i] + "=" + buf;
+            }
+            s_snapTotalMs = s_sumMs[last] / s_winN;
+            s_snapWinN = s_winN;
         }
         snprintf(buf, sizeof(buf), " (n=%d)", s_winN);
         out += buf;
@@ -165,6 +183,20 @@ void frameEnd() {
     if (f.dis) s_ctx->End(f.dis);
     f.issued = true;
     s_cur = (s_cur + 1) % kRingN;
+}
+
+void getLastWindowSnapshot(std::vector<std::string>& labels,
+                           std::vector<double>& avgMs, double& totalMs,
+                           int& windowFrames) {
+    labels.clear();
+    avgMs.clear();
+    totalMs = -1.0;
+    windowFrames = 0;
+    std::lock_guard<std::mutex> lk(s_snapMtx);
+    labels = s_snapLabels;
+    avgMs = s_snapAvgMs;
+    totalMs = s_snapTotalMs;
+    windowFrames = s_snapWinN;
 }
 
 } // namespace gpuprof

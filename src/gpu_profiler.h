@@ -4,6 +4,8 @@
 #pragma once
 
 #include <d3d11.h>
+#include <string>   // (perf-rpc) 快照接口所需
+#include <vector>
 
 namespace gpuprof {
 
@@ -15,5 +17,13 @@ void frameBegin(ID3D11DeviceContext* ctx);
 void mark(const char* label);
 // 帧尾: 末点 mark + disjoint End; 3s 窗口满输出日志
 void frameEnd();
+
+// (#2247/perf-rpc) 最近一个完整3s窗口的分pass均值(ms): labels=各label(含首点
+// 之后的分段), avgMs=并行数组(段GPU时间均值), totalMs=首→末全程均值。
+// 线程安全: 读锁快照(窗口滚动在GL/主线程)。窗口未满(启动<3s)时输出空数组+
+// windowFrames。
+void getLastWindowSnapshot(std::vector<std::string>& labels,
+                           std::vector<double>& avgMs, double& totalMs,
+                           int& windowFrames);
 
 } // namespace gpuprof

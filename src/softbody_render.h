@@ -46,6 +46,42 @@ struct FramePerfTimings {
 };
 void updateFramePerfStats(const FramePerfTimings &t);
 
+/// (#2247/perf-rpc) 帧分项峰值槽位数 — 与性能面板 TimingSlot 枚举对齐
+/// (cpp 内 static_assert 防漂移)。槽名见 perfTimingSlotName()。
+constexpr int kPerfTimingSlots = 21;
+constexpr int kPerfFpsHistSize = 60; // 60 秒 1s 均值历史(同面板曲线)
+
+/// (#2247/perf-rpc) 性能聚合快照 — RPC perf.stats 数据源。
+/// 主线程每帧写入(updateFramePerfStats 持锁), RPC线程经 getPerfRpcSnapshot
+/// 拷贝读取。面板关闭时 proc 指标由 accessor 现场采样(≥1s 限频)。
+struct PerfRpcSnapshot {
+  FramePerfTimings frame;             // 最新一帧分项(原始字段)
+  float stageNow[kPerfTimingSlots] = {};  // 槽位当前值ms(含other/cpuPhys/cpuBake)
+  float peakMs[kPerfTimingSlots] = {};    // 稳定后会话峰值ms
+  float fpsInstant = 0;   // 1000/frameMs
+  float fpsSmooth = 0;    // g_viewer.fps(平滑)
+  float fpsLast1s = 0;    // 最近完成1s均值
+  float fpsAvg = 0;       // 生命周期1s样本总均值
+  float fpsEma = 0, fpsMin = 0, fpsMax = 0;
+  bool  fpsStable = false, minMaxValid = false;
+  int   fpsHistCount = 0;
+  float fpsHist[kPerfFpsHistSize] = {}; // 最旧→最新
+  // 进程指标(面板数据源同款)
+  float cpuPercent = 0;
+  uint64_t workingSet = 0, privateBytes = 0, peakWorkingSet = 0;
+  uint64_t vramBudget = 0, vramUsage = 0, vramDedicated = 0;
+  unsigned threadCount = 0, handleCount = 0;
+  char  gpuName[128] = {};
+  float gpuUtilPercent = -1; // <0 = n/a
+  bool  procValid = false;
+  // 柔体步进率(steps/s, 原子计数差分, 不依赖面板开启)
+  float cpuStepsPerSec = 0, gpuStepsPerSec = 0;
+};
+/// 线程安全拷贝聚合快照。永远返回 true(预留失败语义)。
+bool getPerfRpcSnapshot(PerfRpcSnapshot &out);
+/// 帧分项槽名(与面板 perfTimeRow 行名一致, ASCII无空格), 越界返回 nullptr
+const char *perfTimingSlotName(int slot);
+
 /// Call before UI pass; drawPerfPanel fills it; main loop reads after.
 void clearPerfPanelDrawMs();
 float getPerfPanelDrawMs();

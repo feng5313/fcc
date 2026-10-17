@@ -63,6 +63,8 @@
 #include "dx11_ocean.h"     // ocean域 — oceanHorizonV (#2218)
 #include "dx11_ocean_fft.h" // ocean域 — FFT级联参数/位移法线图回读 (#2218)
 #include "dx11_ocean_grid.h" // ocean域 — 网格结构快照 (#2218)
+#include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
+#include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
 
 #include <cmath>
 #include <cstdint>
@@ -1491,6 +1493,88 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// perf域 (#2247) — 性能诊断聚合: FPS / 帧分项(now+peak) / 进程指标 /
+// 柔体步进率 / GPU pass耗时(最近完整3s窗口)。数据源=性能面板同款
+// (updateFramePerfStats每帧写入, RPC线程持锁拷贝), 面板无需开启。
+static bool rpcPerf(const char* op, const nlohmann::json& args,
+                    nlohmann::json& out) {
+    (void)args;
+    if (!strcmp(op, "stats")) {
+        PerfRpcSnapshot p;
+        getPerfRpcSnapshot(p);
+
+        nlohmann::json fps;
+        fps["instant"] = p.fpsInstant;   // 1000/frameMs
+        fps["smooth"] = p.fpsSmooth;     // g_viewer.fps平滑值
+        fps["last1s"] = p.fpsLast1s;     // 最近完成1s均值
+        fps["avg"] = p.fpsAvg;           // 生命周期1s样本总均值
+        fps["ema"] = p.fpsEma;
+        fps["min"] = p.fpsMin;           // 稳定后峰值/谷值
+        fps["max"] = p.fpsMax;
+        fps["stable"] = p.fpsStable;
+        fps["minMaxValid"] = p.minMaxValid;
+        nlohmann::json hist = nlohmann::json::array();
+        for (int i = 0; i < p.fpsHistCount && i < kPerfFpsHistSize; i++)
+            hist.push_back(p.fpsHist[i]);
+        fps["hist1s"] = std::move(hist); // 最旧→最新, 1s一采样
+        out["fps"] = std::move(fps);
+
+        out["frameMs"] = p.frame.frameMs;
+        nlohmann::json stages = nlohmann::json::array();
+        for (int i = 0; i < kPerfTimingSlots; i++) {
+            const char* nm = perfTimingSlotName(i);
+            if (!nm) break;
+            stages.push_back({{"name", nm},
+                              {"ms", p.stageNow[i]},
+                              {"peakMs", p.peakMs[i]}});
+        }
+        out["stages"] = std::move(stages);
+
+        nlohmann::json proc;
+        proc["valid"] = p.procValid;
+        proc["cpu"] = p.cpuPercent;      // 全机%(任务管理器口径)
+        proc["threads"] = p.threadCount;
+        proc["handles"] = p.handleCount;
+        proc["memWS"] = p.workingSet;
+        proc["memPrivate"] = p.privateBytes;
+        proc["memPeakWS"] = p.peakWorkingSet;
+        proc["gpu"] = p.gpuName;
+        proc["gpuUtil"] = p.gpuUtilPercent; // <0 = n/a
+        proc["vramUsage"] = p.vramUsage;
+        proc["vramBudget"] = p.vramBudget;
+        proc["vramDedicated"] = p.vramDedicated;
+        out["proc"] = std::move(proc);
+
+        out["softbody"] = {{"cpuStepsPerSec", p.cpuStepsPerSec},
+                           {"gpuStepsPerSec", p.gpuStepsPerSec}};
+
+        // GPU pass (GPU timestamp query, 最近完整3s窗口; totalMs<0=无数据)
+        std::vector<std::string> labels;
+        std::vector<double> avgMs;
+        double totalMs = -1.0;
+        int winN = 0;
+        gpuprof::getLastWindowSnapshot(labels, avgMs, totalMs, winN);
+        nlohmann::json gpu;
+        gpu["totalMs"] = totalMs;
+        gpu["windowFrames"] = winN;
+        nlohmann::json passes = nlohmann::json::array();
+        for (size_t i = 0; i < labels.size() && i < avgMs.size(); i++)
+            passes.push_back({{"label", labels[i]}, {"ms", avgMs[i]}});
+        gpu["passes"] = std::move(passes);
+        out["gpu"] = std::move(gpu);
+        return true;
+    }
+    if (!strcmp(op, "help")) {
+        out["domain"] = "perf";
+        out["ops"] = {"stats"};
+        out["stats_fields"] = {"fps", "frameMs", "stages", "proc",
+                               "softbody", "gpu"};
+        return true;
+    }
+    out["error"] = std::string("perf: unknown op '") + op + "'";
+    return true;
+}
+
 } // namespace
 
 const char* fccRpcDispatch(const char* domain, const char* op,
@@ -1528,6 +1612,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
         else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
         else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
+        else if (strcmp(domain, "perf") == 0) handled = rpcPerf(op, args, out);
         else {
             // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;
             // v34: 单桥兼容(未升级注册的旧插件); 均未命中回落报错。

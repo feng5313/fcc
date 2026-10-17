@@ -42,6 +42,7 @@ extern bool g_fastRenderMode;
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <thread>
@@ -1744,6 +1745,11 @@ double s_fpsBucketStart = -1.0;
 int s_fpsBucketFrames = 0;
 double s_fpsBucketMsSum = 0.0;
 
+// (#2247/perf-rpc) 跨线程快照锁 — 主线程写(updateFramePerfStats 持锁),
+// RPC线程读(getPerfRpcSnapshot 持锁)。面板绘制走主线程无需加锁;
+// RPC侧进程采样仅在面板关闭时进行(s_procPerf 与面板读不重叠)。
+std::mutex s_perfMtx;
+
 struct ProcessPerfSnapshot {
   float cpuPercent = 0.f; // 0..100 of whole machine (Task Manager style)
   uint64_t workingSet = 0;
@@ -2063,6 +2069,50 @@ struct TimingPeak {
 };
 TimingPeak s_timingPeaks[kTsCount] = {};
 
+// (#2247/perf-rpc) 槽名表 — RPC快照输出的stage名(与面板perfTimeRow行对应)
+static const char *const kTsNames[kTsCount] = {
+    "pump",   "hit",     "input",   "cursor",  "pre",
+    "plugin", "pending", "nav",     "ui",      "perfPanel",
+    "phys",   "dxBegin", "video",   "mesh",    "particles",
+    "imgui",  "render3d", "present", "other",  "cpuPhys",
+    "cpuBake"};
+static_assert(kTsCount == kPerfTimingSlots,
+              "perf slot table out of sync with softbody_render.h");
+
+// (#2247/perf-rpc) RPC侧步进率差分状态 — 仅 getPerfRpcSnapshot 持锁访问
+uint64_t s_rpcRateCpu = 0, s_rpcRateGpu = 0;
+double s_rpcRateStamp = -1e9;
+float s_rpcCpuRate = 0, s_rpcGpuRate = 0;
+
+// (#2247/perf-rpc) FramePerfTimings → 槽位数组(面板other行同款差额算法)
+void fillStageNow(const FramePerfTimings &t, float *out /*[kTsCount]*/) {
+  out[kTsPump] = t.pumpMs;
+  out[kTsHit] = t.hitMs;
+  out[kTsInput] = t.inputMs;
+  out[kTsCursor] = t.cursorMs;
+  out[kTsPre] = t.preMs;
+  out[kTsPlugin] = t.pluginMs;
+  out[kTsPending] = t.pendingMs;
+  out[kTsNav] = t.navMs;
+  out[kTsUI] = t.uiMs;
+  out[kTsPerfPanel] = t.perfPanelMs;
+  out[kTsPhys] = t.physMs;
+  out[kTsDxBegin] = t.dxBeginMs;
+  out[kTsVideo] = t.videoMs;
+  out[kTsMesh] = t.meshMs;
+  out[kTsPart] = t.partMs;
+  out[kTsImGui] = t.imguiMs;
+  out[kTs3D] = t.render3dMs;
+  out[kTsPresent] = t.presentMs;
+  float accounted = t.uiMs + t.hitMs + t.videoMs + t.pluginMs + t.physMs +
+                    t.meshMs + t.partMs + t.imguiMs + t.presentMs + t.pumpMs +
+                    t.inputMs + t.cursorMs + t.preMs + t.pendingMs + t.navMs +
+                    t.dxBeginMs + t.perfPanelMs;
+  out[kTsOther] = (t.frameMs > accounted) ? t.frameMs - accounted : 0.f;
+  out[kTsCpuPhys] = getLastCpuSoftBodyPhysMs();
+  out[kTsCpuBake] = getLastCpuSoftBodyBakeMs();
+}
+
 void fmtDurFixed(char *buf, size_t n, float ms) {
   if (ms >= 1.f)
     snprintf(buf, n, "%7.3fms", ms);
@@ -2084,7 +2134,9 @@ void noteTimingPeak(TimingSlot slot, float ms, float frameMs) {
 }
 
 void perfTimeRow(const char *label, float ms, float frameMs, TimingSlot slot) {
-  noteTimingPeak(slot, ms, frameMs);
+  // (#2247/perf-rpc) 峰值更新已移至 updateFramePerfStats(每帧,持s_perfMtx)
+  // — 此处仅展示, 消除主线程无锁写 s_timingPeaks 与 RPC快照读的竞争。
+  (void)slot;
   float pct = (frameMs > 1e-6f) ? (ms / frameMs * 100.f) : 0.f;
   char cur[16];
   fmtDurFixed(cur, sizeof(cur), ms);
@@ -2202,6 +2254,8 @@ bool togglePerfPanel() {
   s_perfPanelVisible = !s_perfPanelVisible;
   if (s_perfPanelVisible) {
     SoftBodyDebugState sb = getSoftBodyDebugState();
+    // (#2247/perf-rpc) s_lastProcSample 与RPC采样共享 — 持锁复位
+    std::lock_guard<std::mutex> lk(s_perfMtx);
     s_rateCpuSteps = sb.cpuSteps;
     s_rateGpuSteps = sb.gpuSteps;
     s_rateStamp = g_viewer.currentTime;
@@ -2212,6 +2266,8 @@ bool togglePerfPanel() {
 }
 
 void updateFramePerfStats(const FramePerfTimings &t) {
+  // (#2247/perf-rpc) RPC线程 getPerfRpcSnapshot 并发读 — 全部写入持锁
+  std::lock_guard<std::mutex> lk(s_perfMtx);
   s_framePerf = t;
 
   float fps = (t.frameMs > 1e-4f) ? (1000.f / t.frameMs) : 0.f;
@@ -2253,6 +2309,80 @@ void updateFramePerfStats(const FramePerfTimings &t) {
 
   // Timing peaks only after FPS avg is stable (same gate as FPS min/max).
   updateTimingPeaksFromFrame(t);
+  // (#2247/perf-rpc) cpuPhys/cpuBake 峰值原在面板 perfTimeRow 内更新
+  // (仅面板开启时); 移此每帧跟踪且持锁, 面板关闭时RPC快照亦有峰值。
+  noteTimingPeak(kTsCpuPhys, getLastCpuSoftBodyPhysMs(), t.frameMs);
+  noteTimingPeak(kTsCpuBake, getLastCpuSoftBodyBakeMs(), t.frameMs);
+}
+
+const char *perfTimingSlotName(int slot) {
+  if (slot < 0 || slot >= kTsCount)
+    return nullptr;
+  return kTsNames[slot];
+}
+
+bool getPerfRpcSnapshot(PerfRpcSnapshot &out) {
+  out = PerfRpcSnapshot{};
+  std::lock_guard<std::mutex> lk(s_perfMtx);
+  out.frame = s_framePerf;
+  fillStageNow(s_framePerf, out.stageNow);
+  for (int i = 0; i < kTsCount; i++)
+    out.peakMs[i] = s_timingPeaks[i].peakMs;
+  out.fpsInstant = s_fpsInstant;
+  out.fpsSmooth = g_viewer.fps;
+  out.fpsLast1s = s_fpsLast1s;
+  out.fpsAvg = (s_fpsN1s > 0) ? (float)(s_fpsSum1s / (double)s_fpsN1s) : 0.f;
+  out.fpsEma = s_fpsAvgEma;
+  out.fpsMin = s_fpsMin;
+  out.fpsMax = s_fpsMax;
+  out.fpsStable = s_fpsAvgStable;
+  out.minMaxValid = s_fpsMinMaxValid;
+  out.fpsHistCount = s_fpsHistCount;
+  for (int i = 0; i < s_fpsHistCount && i < kPerfFpsHistSize; i++)
+    out.fpsHist[i] = fpsHistGetter(nullptr, i);
+
+  // 柔体步进率 — 原子计数差分(≥1s刷新), 不依赖性能面板开启
+  {
+    SoftBodyDebugState sb = getSoftBodyDebugState();
+    double now = platformGetTime();
+    double dt = now - s_rpcRateStamp;
+    if (dt >= 1.0) {
+      if (s_rpcRateStamp > -1e8 && dt > 0) {
+        s_rpcCpuRate = (float)((double)(sb.cpuSteps - s_rpcRateCpu) / dt);
+        s_rpcGpuRate = (float)((double)(sb.gpuSteps - s_rpcRateGpu) / dt);
+      }
+      s_rpcRateCpu = sb.cpuSteps;
+      s_rpcRateGpu = sb.gpuSteps;
+      s_rpcRateStamp = now;
+    }
+    out.cpuStepsPerSec = s_rpcCpuRate;
+    out.gpuStepsPerSec = s_rpcGpuRate;
+  }
+
+#ifdef _WIN32
+  // 进程指标 — 面板关闭时现场采样(PDH较慢, ≥1s限频; 面板开启时由
+  // updateFramePerfStats 以0.5s节奏保鲜, 此处不重复采)。
+  if (!s_perfPanelVisible) {
+    double now = platformGetTime();
+    if (now - s_lastProcSample >= 1.0) {
+      s_lastProcSample = now;
+      sampleProcessPerf(now);
+    }
+  }
+#endif
+  out.cpuPercent = s_procPerf.cpuPercent;
+  out.workingSet = s_procPerf.workingSet;
+  out.privateBytes = s_procPerf.privateBytes;
+  out.peakWorkingSet = s_procPerf.peakWorkingSet;
+  out.vramBudget = s_procPerf.vramBudget;
+  out.vramUsage = s_procPerf.vramUsage;
+  out.vramDedicated = s_procPerf.vramDedicated;
+  out.threadCount = s_procPerf.threadCount;
+  out.handleCount = s_procPerf.handleCount;
+  memcpy(out.gpuName, s_procPerf.gpuName, sizeof(out.gpuName));
+  out.gpuUtilPercent = s_procPerf.gpuUtilPercent;
+  out.procValid = s_procPerf.valid;
+  return true;
 }
 
 void drawPerfPanel() {
