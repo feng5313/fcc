@@ -165,59 +165,60 @@ void I18n::initDefaults() {
   if (i18nDir.empty())
     dbgPrint("[i18n] WARNING: 未找到 i18n 数据目录(res/i18n 或 exe/i18n), "
              "全部语言回退中文key — 部署不完整?\n");
+  m_i18nDir = i18nDir;
 
-  // 2. 官方语言注册 + JSON 加载
+  // 2. 官方语言注册 (#2233 启动提速: 只注册条目不读json — 8语言json
+  //    读取+解析~28ms挪出启动关键路径, 首次查询时懒加载当前语言)
   m_availableList.clear();
-  int failed = 0;
   for (const auto &olf : kOfficialLangs) {
     m_availableList.push_back({olf.code, olf.name});
     LanguageData &ld = m_languages[olf.code];
     ld.code = olf.code;
     ld.name = olf.name;
-    if (i18nDir.empty()) {
-      failed++;
-      continue;
-    }
-    std::string path = i18nDir + "/" + olf.code + ".json";
-    try {
-      json j;
-      bool got = false;
-      {
-        std::ifstream ifs = i18nOpenIn(path);
-        if (ifs.is_open()) {
-          ifs >> j;
-          ifs.close();
-          got = true;
-        }
-      }
-      if (!got) {
-        std::vector<uint8_t> bytes;
-        if (fpk::vfsRead(path, bytes) && !bytes.empty()) {
-          j = json::parse(bytes.begin(), bytes.end());
-          got = true;
-        }
-      }
-      if (!got) {
-        failed++;
-        dbgPrint("[i18n] 打开失败: %s\n", path.c_str());
-        continue;
-      }
-      if (j.contains("name") && j["name"].is_string())
-        ld.name = j["name"].get<std::string>();
-      if (j.contains("translations") && j["translations"].is_object()) {
-        ld.translations.reserve(j["translations"].size());
-        for (auto &[key, val] : j["translations"].items())
-          ld.translations[key] = val.get<std::string>();
-      }
-    } catch (const std::exception &e) {
-      failed++;
-      dbgPrint("[i18n] 加载 %s 失败: %s\n", path.c_str(), e.what());
-      continue;
-    }
   }
-  if (failed > 0)
-    dbgPrint("[i18n] %d/%d 个语言数据加载失败(受影响语言回退中文key)\n", failed,
-             (int)(sizeof(kOfficialLangs) / sizeof(kOfficialLangs[0])));
+}
+
+// #2233 懒加载: 读入指定语言json(调用者须已持m_rwMtx)。
+// 失败时loaded也置true(避免每次查询重试IO), 该语言回退中文key。
+void I18n::ensureLangLoadedLocked(const std::string &code) const {
+  auto it = m_languages.find(code);
+  if (it == m_languages.end() || it->second.loaded) return;
+  LanguageData &ld = it->second;
+  ld.loaded = true;
+  if (m_i18nDir.empty()) return;
+  std::string path = m_i18nDir + "/" + code + ".json";
+  try {
+    json j;
+    bool got = false;
+    {
+      std::ifstream ifs = i18nOpenIn(path);
+      if (ifs.is_open()) {
+        ifs >> j;
+        ifs.close();
+        got = true;
+      }
+    }
+    if (!got) {
+      std::vector<uint8_t> bytes;
+      if (fpk::vfsRead(path, bytes) && !bytes.empty()) {
+        j = json::parse(bytes.begin(), bytes.end());
+        got = true;
+      }
+    }
+    if (!got) {
+      dbgPrint("[i18n] 打开失败: %s\n", path.c_str());
+      return;
+    }
+    if (j.contains("name") && j["name"].is_string())
+      ld.name = j["name"].get<std::string>();
+    if (j.contains("translations") && j["translations"].is_object()) {
+      ld.translations.reserve(j["translations"].size());
+      for (auto &[key, val] : j["translations"].items())
+        ld.translations[key] = val.get<std::string>();
+    }
+  } catch (const std::exception &e) {
+    dbgPrint("[i18n] 加载 %s 失败: %s\n", path.c_str(), e.what());
+  }
 }
 
 void I18n::init() {
@@ -379,6 +380,12 @@ void I18n::save(const std::string &path) const {
 bool I18n::dumpAll(const std::string &path) const {
   try {
     json j = json::object();
+    // #2233 懒加载: dump需完整表 — 全部语言读入
+    {
+      std::lock_guard<std::mutex> lk(m_rwMtx);
+      for (const auto &olf : kOfficialLangs)
+        ensureLangLoadedLocked(olf.code);
+    }
     // 官方语言按固定顺序, 自定义语言随后
     for (const auto &olf : kOfficialLangs) {
       auto it = m_languages.find(olf.code);
@@ -467,6 +474,8 @@ const char *I18n::tr(const char *key) const {
   // 并发保护(lua worker setTranslation与渲染线程tr同时发生)
   // (unordered_map元素引用稳定: 解锁后返回元素内部指针仍安全, 无erase路径)
   std::lock_guard<std::mutex> lk(m_rwMtx);
+  // #2233 懒加载: 首次查询时读入当前语言json
+  ensureLangLoadedLocked(m_currentCode);
   // Current language lookup
   auto it = m_languages.find(m_currentCode);
   if (it != m_languages.end()) {
@@ -501,6 +510,7 @@ std::string I18n::trIn(const std::string &langCode, const char *key) const {
   if (!key)
     return "";
   std::lock_guard<std::mutex> lk(m_rwMtx);
+  ensureLangLoadedLocked(langCode);   // #2233 懒加载
   auto it = m_languages.find(langCode);
   if (it != m_languages.end()) {
     auto tit = it->second.translations.find(key);
@@ -512,6 +522,7 @@ std::string I18n::trIn(const std::string &langCode, const char *key) const {
 
 bool I18n::hasTranslation(const std::string &key) const {
   std::lock_guard<std::mutex> lk(m_rwMtx);
+  ensureLangLoadedLocked(m_currentCode);   // #2233 懒加载
   auto it = m_languages.find(m_currentCode);
   if (it == m_languages.end())
     return false;

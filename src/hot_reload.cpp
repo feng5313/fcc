@@ -366,7 +366,10 @@ std::atomic<bool> s_partInflight{false};
 // base集只服务"下次启动秒显"(优化项, 非本轮换装所需) → 周期内只剩一次
 // 必要编译。快照推进不变式: 只在 base 成功后推进(见 runBaseSnapshotJob
 // 的 version 守护)。
-constexpr double kBaseSnapIdleSec = 20.0;   // 最后一次换装完成→空闲阈值
+constexpr double kBaseSnapIdleSec = 5.0;    // 最后一次换装完成→空闲阈值
+// (#2233实测: 20s时用户开关图片的短会话(<20s)永不收敛, 每次启动都弹
+//  "N个粒子shader已更新"toast — 降到5s: 换装(adopt)已落地, 与bg编译
+//  互踩由s_partInflight守护, 5s空闲足够安全)
 std::mutex s_baseMtx;
 double s_baseSnapAt = 0.0;                  // 0=未arm; >0=可执行时刻
 
