@@ -2189,16 +2189,16 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
        // 飞鸟非翅部件: 物种 albedo, 着色参数与凤蝶身体完全相同
        int bsv = clamp(vTexIdx - 52, 0, 9);
        float3 birdBody;
-       if(bsv==0){ birdBody=float3(0.72,0.54,0.36); }
-       else if(bsv==1){ birdBody=float3(0.32,0.38,0.55); }
-       else if(bsv==2){ birdBody=float3(0.58,0.42,0.26); }
-       else if(bsv==3){ birdBody=float3(0.64,0.56,0.44); }
-       else if(bsv==4){ birdBody=float3(0.90,0.90,0.88); }
-       else if(bsv==5){ birdBody=float3(0.62,0.64,0.70); }
-       else if(bsv==6){ birdBody=float3(0.74,0.56,0.38); }
-       else if(bsv==7){ birdBody=float3(0.64,0.56,0.44); }
-       else if(bsv==8){ birdBody=float3(0.90,0.91,0.93); }
-       else { birdBody=float3(0.95,0.62,0.66); }
+        if(bsv==0){ birdBody=float3(0.72,0.54,0.36); }
+        else if(bsv==1){ birdBody=float3(0.32,0.38,0.55); }
+        else if(bsv==2){ birdBody=float3(0.58,0.42,0.26); }
+        else if(bsv==3){ birdBody=float3(0.80,0.80,0.78); }  // 雁: 浅灰白(照图)
+        else if(bsv==4){ birdBody=float3(0.90,0.90,0.88); }
+        else if(bsv==5){ birdBody=float3(0.55,0.54,0.58); }  // 鸽: 灰蓝(照图)
+        else if(bsv==6){ birdBody=float3(0.74,0.56,0.38); }
+        else if(bsv==7){ birdBody=float3(0.80,0.80,0.78); }  // 雁阵
+        else if(bsv==8){ birdBody=float3(0.90,0.91,0.93); }
+        else { birdBody=float3(0.90,0.52,0.52); }            // 火烈鸟: 粉加深(照图)
        float bodyA = vColor.a * endFade * atmosW;
        if(bodyA < 0.005) discard;
        float3 col = birdBody;
@@ -2218,9 +2218,11 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
         if(vAtlasColor != 0){
          col = lerp(col, col*1.25, shaft*0.5);
          col *= (0.90 + 0.10 * smoothstep(0.0, 0.15, tv));
-         if(bsv==1) col = lerp(col, float3(0.10,0.10,0.16), endDark*0.9);
-         else if(bsv==4) col = lerp(col, float3(0.20,0.20,0.22), endDark*0.8);
-         else col = lerp(col, col*0.45, endDark*0.7);
+           if(bsv==1) col = lerp(col, float3(0.10,0.10,0.16), endDark*0.9);
+           else if(bsv==4) col = lerp(col, float3(0.84,0.84,0.85), endDark*0.45); // 白鹤尾白(照图)
+           else if(bsv==3||bsv==7) col = float3(0.30,0.26,0.22);  // 雁: 深褐尾(照图)
+           else if(bsv==5) col = float3(0.42,0.42,0.46);          // 鸽: 深灰尾(照图)
+           else col = lerp(col, col*0.45, endDark*0.7);
         } else {
          col = vColor.rgb * (0.5 + shaft*0.2);
          col *= (1.0 - endDark*0.35);
@@ -2228,19 +2230,30 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
         shadeUV = float2(tu, tv);
        } else if(utag < 4.0){
         if(vAtlasColor != 0){
-         if(utag >= 3.75){
-          if(bsv==4)      col = float3(0.55,0.32,0.15);
-          else if(bsv==9) col = float3(0.20,0.12,0.10);
-          else if(bsv==8) col = float3(0.65,0.55,0.25);
-          else if(bsv==2) col = float3(0.20,0.15,0.10);
-          else            col = float3(0.25,0.18,0.10);
-         } else if(utag >= 3.3){
-          if(bsv==1)      col = float3(0.10,0.10,0.16);
-          else if(bsv==2) col = float3(0.44,0.38,0.30);
-          else if(bsv==4) col = float3(0.90,0.90,0.88);
-          else if(bsv==8) col = float3(0.88,0.89,0.90);
-          if(bsv==4 && vUV.y > 0.55 && vUV.y < 0.78) col = float3(0.75,0.15,0.10);
-         } else {
+          if(utag >= 3.89){
+           // 脚(3.9): 白鹤黑脚(照图), 火烈鸟粉, 鸥黄褐, 其余暗灰
+           if(bsv==4)      col = float3(0.16,0.15,0.14);
+           else if(bsv==9) col = float3(0.90,0.58,0.58);
+           else if(bsv==8) col = float3(0.58,0.48,0.38);
+           else            col = float3(0.25,0.22,0.18);
+          } else if(utag >= 3.75){
+           // 喙: 白鹤浅褐(照图)
+           if(bsv==4)      col = float3(0.60,0.45,0.25);
+           else if(bsv==9) col = float3(0.20,0.12,0.10);
+           else if(bsv==8) col = float3(0.65,0.55,0.25);
+           else if(bsv==2) col = float3(0.20,0.15,0.10);
+           else            col = float3(0.25,0.18,0.10);
+          } else if(utag >= 3.3){
+           // 头: 白鹤头黑连黑颈, 额/眼周红斑(照图, v 0.40-0.54=喙侧前额)
+           if(bsv==4){
+            col = float3(0.13,0.12,0.12);
+            float rp = smoothstep(0.38,0.44,vUV.y) * (1.0 - smoothstep(0.50,0.58,vUV.y));
+            col = lerp(col, float3(0.82,0.28,0.14), rp);
+           }
+           else if(bsv==1) col = float3(0.10,0.10,0.16);
+           else if(bsv==2) col = float3(0.44,0.38,0.30);
+           else if(bsv==8) col = float3(0.88,0.89,0.90);
+          } else {
           if(bsv==4) col = float3(0.15,0.15,0.16);
           else if(bsv==1) col = float3(0.12,0.12,0.18);
           else if(bsv==5){
