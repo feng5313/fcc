@@ -618,6 +618,35 @@
             rollVel  = emaSB;   // rotation.w: yaw方向EMA sin (VS fallback)
         }
 
+        // === 俯仰EMA状态机 — pitch=atan(vy,|vxz|)与yaw同构获得时间常数 ===
+        // VS原直取瞬时atan2(vy,|vxz|)=俯仰跳变源(鱼同构坑已证"pitchEMA直写
+        // atan=俯仰跳变源"): 边界反弹vy瞬时翻转/8Hz扇翅升力/航路点航段切换/
+        // 群分离力阶跃/滑翔窗切换 全部1:1瞬时映射俯仰 — 短距离内头快速
+        // 上下甩动, 违反飞行惯性。EMA后: 高频vy噪声(τ≈0.33s低通)滤除=不点头,
+        // 行为级俯冲/拉起渐变跟随=自然抬头低头(与鱼的τ0.4s同构)。
+        // 不对称快充: 大角差(>0.12rad, 垂直机动启停)τ≈0.10s机动瞬态不滞后。
+        // 低速信任门(水平速, 与yaw状态机thrLo/thrHi同源): 悬停/低速期俯仰
+        // 目标锁零(头保持水平, 如海鸥悬停槽), 巡航满信任。
+        // 状态槽: base+26(extra2.z)编码=pitchEMA-4.0∈[-5.05,-2.95]恒<0;
+        // 出生清零(cs_emit)+域外守卫→EMA初值0(平飞, 与出生pitch=0衔接)。
+        // 槽位安全: extra2.x/.y/.w=鱼专用, extra3.x=昆虫星尘/Lua, extra2.z
+        // 全库无消费者(Lua fx通道z分量无库内读取方) — 鸟独占。
+        {
+            float spdHPB = length(vel.xz);
+            float thrLoPB = min(40.0 * pxS, maxSpdB * 0.55);
+            float thrHiPB = max(min(75.0 * pxS, maxSpdB * 1.15), thrLoPB + 8.0 * pxS);
+            float pitTrustB = smoothstep(thrLoPB, thrHiPB, spdHPB);
+            float rawPB = p.extra2.z;
+            float pitchPrevB = (rawPB > -5.05 && rawPB < -2.95) ? rawPB + 4.0 : 0.0;
+            float pitchTgtB = atan2(vel.y, max(spdHPB, 1.0)) * pitTrustB;
+            float kPitB = (abs(pitchTgtB - pitchPrevB) > 0.12) ? 10.0 : 3.0;
+            pitchPrevB += (pitchTgtB - pitchPrevB) * min(1.0, dt * kPitB);
+            pitchPrevB = clamp(pitchPrevB, -1.05, 1.05);
+            // 软死区(0.57°~2.3°)灭EMA后残余微抖(平飞俯仰归零)
+            pitchPrevB *= smoothstep(0.01, 0.04, abs(pitchPrevB));
+            p.extra2.z = pitchPrevB - 4.0;
+        }
+
         // === Banking roll: 转弯倾斜 (屏幕XY转向面; 物种增益bankG) ===
         {
             float bankF = 0.0;
