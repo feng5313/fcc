@@ -1377,6 +1377,23 @@ static bool wdAvoidImageRect(RECT& out) {
 }
 static int s_wdMainSlot = -1;  // #9707 主线程看门狗槽(beat用)
 
+// (#2247) 粒子init线程(detach)存活标志: 失败退出路径排空用。return式退出
+// 会走CRT静态析构 — atexit持onexit锁期间, 仍在跑的detach线程首次触达
+// magic-static(如birdUniversal)在_register_onexit_function上与主线程
+// 三角死锁(实测安装器冷缓存启动: 3D后端init失败return -1后进程永久
+// Not Responding)。所有离开main的路径须先drain再走force-exit。
+static std::atomic<bool> s_partThreadAlive{false};
+static void drainParticleInitThread(const char* why, double maxSec) {
+    if (!s_partThreadAlive.load()) return;
+    g_fccExiting.store(true);   // 线程内ShBuild等锁等待立即放弃, 加速排空
+    double t0 = platformGetTime();
+    while (s_partThreadAlive.load() && platformGetTime() - t0 < maxSec)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    dbgPrint("[fcc] 粒子init线程排空(%s): %s (%.1fs)\n", why,
+             s_partThreadAlive.load() ? "超时未退, 继续强制退出" : "已退出",
+             platformGetTime() - t0);
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
   // #2233五轮根修: D3D设备创建在 main 第一行同步执行 — 探针A/B铁证:
@@ -3073,6 +3090,12 @@ int main(int argc, char **argv) {
     // 跳过仅兜底; --gen-shader-cache等skip场景 15s事件超时照跑, 有界)
     dx11CreateDeviceAsync();
     std::thread([&, bootVideo]() {
+      // (#2247) 存活标志RAII: 覆盖本lambda全部return路径(失败3127与正常
+      // 收尾), 供drainParticleInitThread在退出前排空本线程。
+      s_partThreadAlive.store(true);
+      struct PartThreadAliveGuard {
+        ~PartThreadAliveGuard() { s_partThreadAlive.store(false); }
+      } partThreadAliveGuard;
       // #2108: 启动关键链提权 — init(shader D3DCompile+程序构建)在编译
       // 风暴(多python/cl满载)下按默认继承优先级可能被调度饿死。
       // 风主#9621b: 启动即视频时降为NORMAL — 视频模式不需要粒子特效,
@@ -3479,7 +3502,10 @@ int main(int argc, char **argv) {
   double tDx11Start = platformGetTime();
   if (!dx11Init(g_hwnd, fbW, fbH)) {
     dbgPrint("DX11 初始化失败\n");
-    return -1;
+    // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach
+    // 的粒子init线程与atexit锁三角死锁(窗口Not Responding永不退)。
+    drainParticleInitThread("DX11初始化失败", 60.0);
+    fccForceExitNow(-1);
   }
   double tDx11End = platformGetTime();
 
@@ -3508,7 +3534,10 @@ int main(int argc, char **argv) {
   beCfg.meshDivisions = g_config.meshDivisions;
   if (!render::g_backend->init(nullptr, beCfg)) {
     dbgPrint("3D 后端初始化失败\n");
-    return -1;
+    // #2247 同上: 排空detach的粒子init线程后force-exit(冷缓存机上它正持
+    // ShBuild锁编译程序集, 可能还要跑mesh生成, 60s排空+兜底强杀)。
+    drainParticleInitThread("3D后端初始化失败", 60.0);
+    fccForceExitNow(-1);
   }
   g_mesh = render::g_backend->createMesh();
   dbgPrint("[fcc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH,
@@ -7377,6 +7406,7 @@ int main(int argc, char **argv) {
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
   watchdog::stop();      // #9707 停看门狗线程(join≤1s; 此后主线程不再beat也不误报)
+  drainParticleInitThread("main兜底退出", 30.0);   // #2247 排空后force-exit
   hotreload::shutdown();   // 停watcher/GL后台线程(先于粒子GL worker销毁)
   fpk::shutdown();
   platformFsOverlayShutdown(); // 销毁FS全穿透overlay窗口(DComp交换链已由dx11Shutdown释放)

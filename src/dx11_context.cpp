@@ -2456,9 +2456,31 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // gen批处理模式(--gen-shader-cache显式目录)等锁放宽到120s: 一次性安装
     // 期编译, 等待优于失败(10s内另一实例单条编译秒级释放, 120s覆盖整段
     // 编译风暴让位); 运行期实例保持10s(锁忙false→调用方用旧程序先跑)。
-    FccDirMutexGuard shBuildLock(
-        "ShBuild", s_shaderCacheWriteDir.empty() ? 10000 : 120000);
-    if (!shBuildLock.h) {
+    // (#2247) 启动期主线程同步编译再放宽+重试: 同进程粒子init线程冷缓存
+    // 编译风暴串行持ShBuild锁可达分钟级(实测Intel UHD 620冷缓存
+    // initParticleSystem 70s+), 旧10s超时误判"另一实例编译中"→冷缓存无
+    // 旧版可回退→3D后端init失败整机退出。120s×5(600s,与安装期gen预算
+    // 同量级)重试; 等锁期间泵消息窗口不失响应。运行期非主线程保持10s
+    // (其锁忙降级路径已优雅: 保留dirty由热重载后台重试)。
+    const bool startupMainThreadSync = s_shaderCacheWriteDir.empty() &&
+                                       !s_frameLoopLive.load() &&
+                                       fcc::onMainThread();
+    const int lockAttempts = startupMainThreadSync ? 5 : 1;
+    struct ShBuildLockRel {
+        void operator()(void* p) const { if (p) fccDirMutexRelease(p); }
+    };
+    std::unique_ptr<void, ShBuildLockRel> shBuildLock;
+    for (int attempt = 0; attempt < lockAttempts && !shBuildLock; attempt++) {
+        shBuildLock.reset(fccDirMutexAcquire(
+            "ShBuild",
+            s_shaderCacheWriteDir.empty() ? (startupMainThreadSync ? 120000 : 10000)
+                                          : 120000));
+        if (!shBuildLock && attempt + 1 < lockAttempts)
+            dbgPrint("[DX11] Shader编译锁忙(本进程粒子init/同目录实例编译"
+                     "中?), 启动期重试 %d/%d: %s/%s\n",
+                     attempt + 1, lockAttempts, entry, target);
+    }
+    if (!shBuildLock) {
         t_compileLockBusy = true;   // #2228 瞬态锁忙标记(调用方保留dirty重试)
         dbgPrint("[DX11] Shader编译锁忙(同目录另一实例编译中?), 本次用旧版"
                  "稍后重试: %s/%s\n", entry, target);
@@ -2521,11 +2543,27 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                 s_cachePathsWritten.insert(cachePath);
             }
             FILE* fp = nullptr;
-            if (fopen_s(&fp, cachePath, "wb") == 0 && fp) {
+            // (#2247) 原子落盘: tmp+MoveFileExW替换 — 进程中途被杀/崩溃/
+            // 断电不留半截.bin(加载端仅校验hash头, 半截文件=永久毒缓存)。
+            // 同目标写入已被ShBuild锁串行, tmp重名无竞争; 替换失败(目标正
+            // 被并发读者持有)删tmp保留旧版, 下次编译重写。
+            char tmpPath[MAX_PATH + 8];
+            snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", cachePath);
+            if (fopen_s(&fp, tmpPath, "wb") == 0 && fp) {
                 fwrite(&h, 8, 1, fp);
                 fwrite((*outBlob)->GetBufferPointer(), 1,
                        (*outBlob)->GetBufferSize(), fp);
                 fclose(fp);
+                wchar_t wSrc[MAX_PATH + 8], wDst[MAX_PATH];
+                if (MultiByteToWideChar(CP_UTF8, 0, tmpPath, -1, wSrc,
+                                        MAX_PATH + 8) > 0 &&
+                    MultiByteToWideChar(CP_UTF8, 0, cachePath, -1, wDst,
+                                        MAX_PATH) > 0) {
+                    if (!MoveFileExW(wSrc, wDst, MOVEFILE_REPLACE_EXISTING))
+                        DeleteFileW(wSrc);
+                } else {
+                    DeleteFileA(tmpPath);
+                }
             }
         }
     }
