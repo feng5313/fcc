@@ -826,7 +826,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
 // sv: 0光点 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6熔滴 7电弧 8流星 9光斑
 static float sparkBlinkDefault(int sv) {
   if (sv == 1 || sv == 2 || sv == 4 || sv == 7)
-    return 3.0f;   // 星芒/十字光/六角星/电弧: 锐利形态闪烁醒目
+    return 12.0f;  // 星芒/十字光/六角星/电弧: 锐利形态闪烁醒目(风主#10539定12Hz)
   if (sv == 5)
     return 1.2f;   // 萤火虫: 慢闪(原shader硬编码1.2Hz观感保留)
   return 0.0f;     // 其余+流星: 恒亮
@@ -1354,7 +1354,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramEmitRate_ = 10.0f;
     paramLife_ = 3.0f; // 火星默认寿命3秒
     emitPositionMode_ = 0; // 火星默认全图发射 (流星sv8覆盖块另有顶部专属默认)
-    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角/电弧变体默认3, 萤火虫1.2)
+    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角/电弧变体默认12, 萤火虫1.2)
     // 火星开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
@@ -3356,14 +3356,10 @@ void ParticleUI::renderUI() {
           vfxB_ = std::clamp(vfxB_, 10.0f, 300.0f);
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else if (pt == ParticleType::Spark) {
-          // 火星: vfxA=闪烁频率(Hz) — 随机相位双正弦亮度脉动(星尘观感);
+          // 火星: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
           // 0=恒亮. 渲染期参数(vs每帧读emitter表), 拖动实时生效不清粒子
           pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
                        0.0f, 20.0f, "%.3f");
-          if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
-                _(u8"亮度随机相位闪烁; 0=恒亮. 星芒/十字光/六角星/电弧默认3, "
-                  u8"萤火虫默认1.2"));
           vfxA_ = std::clamp(vfxA_, 0.0f, 20.0f);
         } else {
           const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
