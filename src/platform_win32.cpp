@@ -28,6 +28,7 @@ namespace editor { bool isEditorActive(); }
 #include <cstring>
 #include <cmath>
 #include <atomic>
+#include "platform_time.h" // platformGetTime — 区域轨迹/应用耗时计时
 #include <mutex>
 #include <thread>
 #include <shellapi.h>
@@ -495,8 +496,21 @@ static void hitRgnApplyLoop() {
             s_rgnPending = nullptr;
             if (!rgn) { s_rgnApplying = false; return; }
         }
-        if (!g_hwnd || !SetWindowRgn(g_hwnd, rgn, FALSE))
+        // (#10573) 应用耗时观测: SetWindowRgn 的 DWM 同步等 GPU, 驱动积压时
+        // 百ms级 → 拖动中应用区域滞后于已呈现图片(轨迹包络补偿的依据)。
+        double t0 = platformGetTime();
+        BOOL ok = g_hwnd ? SetWindowRgn(g_hwnd, rgn, FALSE) : FALSE;
+        if (!ok)
             DeleteObject(rgn);
+        else {
+            static double s_lastSlowLog = -1e9;
+            double ms = (platformGetTime() - t0) * 1000.0;
+            if (ms > 50.0 && platformGetTime() - s_lastSlowLog > 1.0) {
+                s_lastSlowLog = platformGetTime();
+                dbgPrint("[Rgn] SetWindowRgn %.0fms (DWM同步等GPU, 拖动滞后来源)\n",
+                         ms);
+            }
+        }
     }
 }
 
@@ -570,6 +584,9 @@ void updateWindowHitRegion() {
     // （鼠标穿透到桌面/下层窗口；全屏粒子 overlay 是独立窗口不受影响）
     int softX1 = 0, softY1 = 0, softX2 = 0, softY2 = 0;
     bool softValid = false;
+    // (#10573) 拖动区域滞后补偿包络 — 见下方轨迹记录处注释
+    int envX1 = 0, envY1 = 0, envX2 = 0, envY2 = 0;
+    bool envValid = false;
     if (g_viewer.dimsLoaded && !g_viewer.imageHidden) {
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
@@ -603,6 +620,56 @@ void updateWindowHitRegion() {
         softX2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
         softY2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
         softValid = (softX2 > softX1 && softY2 > softY1);
+
+        // (#10573) 拖动区域滞后补偿: SetWindowRgn 由侧线程异步提交, 其 DWM
+        // 同步等 GPU, 驱动积压时(Intel核显+特效)百ms级 → 应用区域落后本帧
+        // 已呈现的图片位置, DComp 窗口区域同时裁剪渲染 → 拖动中图片边缘被
+        // 旧区域裁掉(显示不完整)。补偿: 记录软矩形近 kRgnTraceMs 轨迹, 窗口
+        // 期内有位移时 SetWindowRgn 目标并入轨迹包络(任意 ≤窗口期的应用延迟
+        // 下图片完整), 静止超过窗口期自然回缩(EqualRgn 静止零开销)。
+        // s_interactiveRgn 保持精确硬矩形; 空包络带由函数末尾
+        // WS_EX_TRANSPARENT 穿透开关直达桌面, 交互语义不变。
+        {
+            struct TraceRect { double t; float x1, y1, x2, y2; };
+            static std::vector<TraceRect> s_trace; // 仅主线程访问
+            constexpr double kRgnTraceWin = 0.5;   // 覆盖500ms应用延迟
+            double nowT = platformGetTime();
+            TraceRect cur{nowT, (float)softX1, (float)softY1,
+                          (float)softX2, (float)softY2};
+            if (!s_trace.empty() &&
+                s_trace.back().x1 == cur.x1 && s_trace.back().y1 == cur.y1 &&
+                s_trace.back().x2 == cur.x2 && s_trace.back().y2 == cur.y2) {
+                s_trace.back().t = nowT;   // 静止: 刷新时间戳不增样本
+            } else {
+                s_trace.push_back(cur);
+                if (s_trace.size() > 256)
+                    s_trace.erase(s_trace.begin(),
+                                  s_trace.begin() + (s_trace.size() - 256));
+            }
+            while (s_trace.size() > 1 &&
+                   nowT - s_trace.front().t > kRgnTraceWin)
+                s_trace.erase(s_trace.begin());
+            float ex1 = cur.x1, ey1 = cur.y1, ex2 = cur.x2, ey2 = cur.y2;
+            bool swept = false;
+            for (const TraceRect &r : s_trace) {
+                if (nowT - r.t > kRgnTraceWin)
+                    continue;
+                if (r.x1 != cur.x1 || r.y1 != cur.y1 ||
+                    r.x2 != cur.x2 || r.y2 != cur.y2)
+                    swept = true;
+                ex1 = std::min(ex1, r.x1);
+                ey1 = std::min(ey1, r.y1);
+                ex2 = std::max(ex2, r.x2);
+                ey2 = std::max(ey2, r.y2);
+            }
+            if (swept) {
+                envX1 = std::max(0, (int)ex1);
+                envY1 = std::max(0, (int)ey1);
+                envX2 = std::min((int)g_viewer.screenW, (int)ceilf(ex2));
+                envY2 = std::min((int)g_viewer.screenH, (int)ceilf(ey2));
+                envValid = (envX2 > envX1 && envY2 > envY1);
+            }
+        }
 
         // #2131 线框编辑模式: 图片AABB外的线框控制点并入命中区域 —
         // 控制点可拖出图片外, 区域外点击透穿到桌面将无法hover/拖动这些点。
@@ -847,6 +914,13 @@ void updateWindowHitRegion() {
             HRGN soft = CreateRectRgn(softX1, softY1, softX2, softY2);
             CombineRgn(targetRgn, targetRgn, soft, RGN_OR);
             DeleteObject(soft);
+        }
+        // (#10573) 拖动/缩放轨迹包络并入 — 见软矩形处注释; 仅渲染裁剪兜底,
+        // 不影响 s_interactiveRgn 精确命中语义
+        if (envValid) {
+            HRGN env = CreateRectRgn(envX1, envY1, envX2, envY2);
+            CombineRgn(targetRgn, targetRgn, env, RGN_OR);
+            DeleteObject(env);
         }
     }
     DeleteObject(hitRgn);
