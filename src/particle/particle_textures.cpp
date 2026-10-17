@@ -1744,7 +1744,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 89; // v89: 删鳃盖灰线(白底上0.40暗化弧=灰色粗条异物)
+static const uint32_t CACHE_VERSION = 90; // v90: #2240火星流星贴图圆头(头核放大+实心核+尾窄于头)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

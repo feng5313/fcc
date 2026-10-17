@@ -120,23 +120,29 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     // 物理CS roll=atan(-vel.x,vel.y)使sprite顶指向速度方向 → 头前尾后严格对齐;
                     // VS按速度向尾侧(-off.y)拉伸 — 头部不再贴quad顶边(v旧值0.94距顶仅8px
                     // <光晕σ11px → 边缘强度0.77被quad硬切=方头, 风主#2222);
-                    // 现头心距顶16px + σ收至9px → 边缘强度≈0.2 圆头无切断线
+                    // 头心dy=+20s(距sprite底边24px), 核σ10px+晕σ16px → 边缘强度≈0.24
                     float hx = dx;
                     float hy = dy - 20.0f * s;          // 头部中心 (0, +20s → v≈0.81)
                     float rHead2 = hx * hx + hy * hy;
-                    // 头部: 白热核心 + 暖色光晕 (高斯; σ×3=27px<距顶40px 完整内含)
-                    float core = expf(-rHead2 / (2.0f * (2.2f * s) * (2.2f * s))) * 1.5f;
-                    float halo = expf(-rHead2 / (2.0f * (4.0f * s) * (4.0f * s))) * 0.55f;
+                    float rHead = sqrtf(rHead2);
+                    // 头部: 实心白热核 + 白热高斯 + 暖色光晕
+                    // (#2240三轮: 旧核σ2.2s屏显仅≈2px且尾半宽6.4px>头 → 剪影=纯尖条;
+                    //  头放大σ5s+实心核, 边缘强度≈0.2 防quad顶边切断线)
+                    float core = expf(-rHead2 / (2.0f * (5.0f * s) * (5.0f * s))) * 1.5f;
+                    core = std::max(core, clamp01(1.0f - rHead / (2.2f * s)) * 0.95f);
+                    float halo = expf(-rHead2 / (2.0f * (8.0f * s) * (8.0f * s))) * 0.40f;
                     // 尾迹: 从头部向 -dy (sprite下=尾侧) 延伸, 锥形收窄+平方亮度衰减
-                    float tLen = 52.0f * s;
+                    // (#2240三轮: 尾半宽必须窄于头亮核且只在头心之后生长 → 头=剪影最宽处)
+                    float tLen = 60.0f * s;
                     float tT = clamp01((20.0f * s - dy) / tLen); // 0=头部, 1=尾尖
-                    float tw = (3.2f * s) * (1.0f - 0.88f * tT); // 尾宽随距离收窄
+                    float tw = (2.6f * s) * (1.0f - 0.9f * tT); // 尾宽随距离收窄
                     float lat = fabsf(dx) / std::max(tw, 0.01f);
                     float tProfile = (1.0f - tT); tProfile *= tProfile;
-                    float trail = clamp01(1.0f - lat) * tProfile * 0.65f;
+                    float trail = clamp01(1.0f - lat) * tProfile * 0.6f;
                     // 轻微烧蚀噪声 (尾迹锯齿感)
                     float nn = perlin.noise(x * 0.05f, y * 0.04f) * 0.5f + 0.5f;
-                    trail *= 0.75f + 0.25f * nn;
+                    trail *= 0.8f + 0.2f * nn;
+                    trail *= clamp01((20.0f * s - dy) / (2.0f * s)); // 尾只在头后生长
                     float aF = clamp01(core + halo + trail);
                     if (aF > 0.004f) {
                         // 色温: 头白热 → 尾橙红 (烧蚀温度梯度)

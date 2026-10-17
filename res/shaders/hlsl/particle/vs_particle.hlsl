@@ -94,7 +94,8 @@ struct PsoOut {
     nointerpolation uint vType : TEXCOORD9;
     nointerpolation int vAtlasColor : TEXCOORD10;  // 1=随机模型: 用贴图色, 禁止伪青色哨兵
     nointerpolation float vBillRs : TEXCOORD11;    // billboard 半宽(像素), 供闪电 3px 热芯
-    float vUnder : TEXCOORD12;                     // 海洋水下权重 (#9888): 1=水下(折射层)
+    float vUnder : TEXCOORD12;     // 海洋水下权重 (#9888): 1=水下(折射层)
+    nointerpolation float vDust : TEXCOORD13;   // 1=昆虫星尘子粒子(extra3.x标志)
 };
 
 float3 typeClassicRGB(uint type){
@@ -206,10 +207,14 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
     // 星尘(42)随后覆写rs不受影响; 流星(50)头部在2.0x上再×1.15更醒目
     if(type==4u) rs *= 2.0;
-    // 星尘粒子(texIdx=42): 随z变化大小 (近=9px, 远=5px)
-    if(type==4u && (int)texIdxF==42){
+    // 星尘粒子(texIdx=42+extra3.x标志): 随z变化大小 (近=9px, 远=5px)
+    // extra3.x标志区分: 火星sv0光点也用slot42 — 无标志走正常火星渲染
+    // (#2240: 旧无条件特判把火星光点也压成2.5~4.5px微点=不可见)
+    o.vDust = 0.0;
+    if(type==4u && (int)texIdxF==42 && pdF(base+28) > 0.5){
         float zNorm = clamp(pos.z * 0.001 + 0.5, 0.0, 1.0);
         rs = lerp(2.5, 4.5, zNorm);
+        o.vDust = 1.0;
     }
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
     // 生长因子 — 声明于函数作用域供 t10 块使用 (以根锚为不动点缩放)
@@ -526,12 +531,31 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     if(type==4u||type==5u)o.vGlow=1.0;else if(type==9u)o.vGlow=0.0;
     else if(type==10u)o.vGlow=0.0;else if(type==13u)o.vGlow=1.0;
     float blinkFreq = 0.0;
-    // ember(165)炽热火星恒亮 — 拖尾/溅射3Hz闪烁会打断光带连续性
-    if(type==4u) blinkFreq = (o.vTexIdx == 165) ? 0.0 : ((o.vTexIdx == 47) ? 1.2 : ((o.vTexIdx == 50) ? 0.0 : 3.0)); // 萤火虫(slot47)慢闪1.2Hz; 流星(slot50)稳定燃烧不闪; 其他火星3Hz
+    if(type==4u){
+        // 风主钦定(#2240三轮): 火星全部分类(含流星/ember)统一受面板「闪烁频率」控制
+        // — 无任何变体豁免; 唯一例外=昆虫星尘借道粒子(其发射器属昆虫, 参数=翅膀频率)
+        int emIdB=(int)pdF(base+21);
+        if(o.vDust > 0.5){
+            blinkFreq = 3.0;   // 星尘子粒子: 保持原3Hz(非火星面板, 观感已验收)
+        } else if(emIdB>=0 && emIdB<uEmitterWindCount){
+            blinkFreq = clamp(emitters[emIdB].velParams.w, 0.0, 20.0);  // 面板闪烁频率(Hz)
+        }
+    }
     else if(type==5u) blinkFreq=1.5;
     else if(type==9u) blinkFreq=5.5;
     // Fire: 体积噪声自带闪烁, 不再用硬闪
     else if(type==13u) blinkFreq=4.0;
+    if(type==4u && o.vDust < 0.5 && blinkFreq > 0.05){
+        // 火星闪烁机制 = 烟花「闪烁半球」主粒子 (physics/species/fireworks.hlsl
+        // seedT==1: 每tick按粒子种子重掷随机, 明/灭两态硬切换, 非平滑正弦);
+        // tick率=面板频率Hz(0=恒亮), 灭相留余烬微光保光带连续
+        float hsTw = frac(sin((seed + floor(uTime * blinkFreq)) * 0.019) * 43758.5453);
+        float litTw = step(0.5, hsTw);   // 50%占空, per-particle随机相位(参考同款)
+        float jrTw = frac(sin(seed * 0.031) * 24634.1);   // per-particle随机暗态深度
+        float darkTw = 0.12 + 0.30 * jrTw;
+        o.vBlink = lerp(darkTw, 1.0, litTw);
+        return o;
+    }
     if(blinkFreq > 0.5) {
         float phase = frac(sin(seed * 0.013) * 43758.5453) * 6.2831853;
         float t = uTime * 6.2831853;
