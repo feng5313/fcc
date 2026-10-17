@@ -1359,16 +1359,16 @@ struct BirdMorph {
 // 长腿物种(鹤/火烈鸟): footLen长 + footSize细, 腿后伸超尾尖(真实飞行姿态)
 const BirdMorph kBirdMorph[10] = {
     // name      span  chord sweep  hold  neck  thin droop  head  beakL beakD  body girth tailL tailS fork  footL footS scale
-    {"sparrow",   1.00f, 1.25f, 0.02f, 1.50f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"swallow",   1.32f, 0.80f, 0.28f, 0.60f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
-    {"eagle",     1.28f, 1.75f, -0.04f, 1.10f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 1.00f, 1.80f, 0.05f, 1.10f, 1.25f, 1.50f},
-    {"goose",     1.15f, 1.30f, 0.05f, 0.90f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"crane",     1.25f, 1.20f, 0.08f, 1.00f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.62f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
-    {"pigeon",    1.05f, 1.35f, 0.00f, 1.50f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 1.00f, 1.00f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"sparrowF",  1.00f, 1.25f, 0.02f, 1.50f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"gooseV",    1.15f, 1.30f, 0.05f, 0.90f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"seagull",   1.38f, 0.95f, 0.18f, 0.70f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
-    {"flamingo",  1.12f, 1.20f, 0.05f, 0.90f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
+    {"sparrow",   1.00f, 1.00f, 0.02f, 0.0f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"swallow",   1.25f, 0.85f, 0.28f, 0.0f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
+    {"eagle",     1.28f, 1.05f, -0.04f, 0.0f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 1.00f, 1.80f, 0.05f, 1.10f, 1.25f, 1.50f},
+    {"goose",     1.15f, 1.00f, 0.05f, 0.0f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"crane",     1.25f, 1.00f, 0.08f, 0.0f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.62f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
+    {"pigeon",    1.05f, 1.00f, 0.00f, 0.0f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 1.00f, 1.00f, 0.10f, 0.70f, 1.00f, 0.70f},
+    {"sparrowF",  1.00f, 1.00f, 0.02f, 0.0f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"gooseV",    1.15f, 1.00f, 0.05f, 0.0f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"seagull",   1.38f, 1.00f, 0.18f, 0.0f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
+    {"flamingo",  1.12f, 1.00f, 0.05f, 0.0f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
 };
 
 float birdSs(float a, float b, float x) {          // smoothstep
@@ -1485,10 +1485,12 @@ ParticleMesh generateBirdMesh(int variant) {
             zn = zn * (1 - wWing) + zc * wWing;
         }
         zn += sp.tailFork * fabsf(xnew) / std::max(spreadNow, 1e-4f) * 0.25f * wTail * (1 - wFoot);
-        // 腿: 前端锚定尾根=翅根后端(身体后侧伸出, 照参考图), footLen倍向后延伸
+        // 腿: 前端锚定尾根=翅根后端(身体后侧腹面伸出, 照参考图), footLen倍向后延伸
+        // 必须用原始z(U.pos)而非链式映射后的zn — 腿几何域[kFootFrontZ,kFootBackZ]
+        // 定义在原始空间, 吃链式值会把腿前端映射进颈区、后大半截埋进躯干/尾内
         {
             const float footAnchor = q5 + 0.02f;
-            zn = zn * (1 - wFoot) + (footAnchor + (zn - birddata::kFootFrontZ) * sp.footLen) * wFoot;
+            zn = zn * (1 - wFoot) + (footAnchor + (z - birddata::kFootFrontZ) * sp.footLen) * wFoot;
         }
 
         V[i] = {xnew, ynew, zn};
@@ -1665,7 +1667,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 321; // 飞鸟: 腿锚定尾根(翅根后端)+横向随girth(#10558风主)
+static const uint32_t MESH_CACHE_VERSION = 324; // 飞鸟: 腿CTRL常量与几何同步(kFootFrontZ=0.205)+原始z公式 — 腿自尾下贴身向后伸, 鹤/火烈鸟露长腿
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
