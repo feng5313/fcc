@@ -1346,6 +1346,7 @@ namespace {
 struct BirdMorph {
     const char* name;
     float wingSpan, wingChord, wingSweep;
+    float wingTipHold;   // 翼尖保弦: 弦缩放随展向二次增强(1+hold*t²), 消尖细三角
     float neckLen, neckThin, neckDroop, headS;
     float beakLen, beakDepth;
     float bodyLen, girth;
@@ -1357,17 +1358,17 @@ struct BirdMorph {
 // 长颈物种(鹤/火烈鸟/雁): neckLen大 + neckThin细 (长脖鸟颈细, 不缩细=香肠)
 // 长腿物种(鹤/火烈鸟): footLen长 + footSize细, 腿后伸超尾尖(真实飞行姿态)
 const BirdMorph kBirdMorph[10] = {
-    // name      span  chord sweep  neck  thin droop  head  beakL beakD  body girth tailL tailS fork  footL footS scale
-    {"sparrow",   1.00f, 1.25f, 0.02f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"swallow",   1.32f, 0.80f, 0.28f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
-    {"eagle",     1.28f, 1.75f, -0.04f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 1.00f, 1.80f, 0.05f, 1.10f, 1.25f, 1.50f},
-    {"goose",     1.15f, 1.30f, 0.05f, 2.00f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"crane",     1.25f, 1.20f, 0.08f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.62f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
-    {"pigeon",    1.05f, 1.35f, 0.00f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 1.00f, 1.00f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"sparrowF",  1.00f, 1.25f, 0.02f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"gooseV",    1.15f, 1.30f, 0.05f, 2.00f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"seagull",   1.38f, 0.95f, 0.18f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
-    {"flamingo",  1.12f, 1.20f, 0.05f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
+    // name      span  chord sweep  hold  neck  thin droop  head  beakL beakD  body girth tailL tailS fork  footL footS scale
+    {"sparrow",   1.00f, 1.25f, 0.02f, 1.50f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"swallow",   1.32f, 0.80f, 0.28f, 0.60f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
+    {"eagle",     1.28f, 1.75f, -0.04f, 1.10f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 1.00f, 1.80f, 0.05f, 1.10f, 1.25f, 1.50f},
+    {"goose",     1.15f, 1.30f, 0.05f, 0.90f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"crane",     1.25f, 1.20f, 0.08f, 1.00f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.62f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
+    {"pigeon",    1.05f, 1.35f, 0.00f, 1.50f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 1.00f, 1.00f, 0.10f, 0.70f, 1.00f, 0.70f},
+    {"sparrowF",  1.00f, 1.25f, 0.02f, 1.50f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"gooseV",    1.15f, 1.30f, 0.05f, 0.90f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"seagull",   1.38f, 0.95f, 0.18f, 0.70f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
+    {"flamingo",  1.12f, 1.20f, 0.05f, 0.90f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
 };
 
 float birdSs(float a, float b, float x) {          // smoothstep
@@ -1476,13 +1477,17 @@ ParticleMesh generateBirdMesh(int variant) {
             // 前缘线: z=p3处=kWingLeadZ0 → z=p6处=kWingLeadZ1 (按原始z插值)
             float leadZ = birddata::kWingLeadZ0 + (z - p3) / (p6 - p3) * (birddata::kWingLeadZ1 - birddata::kWingLeadZ0);
             leadZ = leadZ < birddata::kWingLeadZ0 ? birddata::kWingLeadZ0 : (leadZ > birddata::kWingLeadZ1 ? birddata::kWingLeadZ1 : leadZ);
-            float zc = leadZ + (zn - leadZ) * sp.wingChord;
+            // 翼尖保弦: 弦缩放随展向t二次增强 → 翼面饱满宽圆(照参考图), 消尖细三角
+            float tW = (ax - birddata::kWingRootX) / (birddata::kWingTipX - birddata::kWingRootX);
+            tW = tW < 0 ? 0 : (tW > 1 ? 1 : tW);
+            float chordT = sp.wingChord * (1.0f + sp.wingTipHold * tW * tW);
+            float zc = leadZ + (zn - leadZ) * chordT;
             zn = zn * (1 - wWing) + zc * wWing;
         }
         zn += sp.tailFork * fabsf(xnew) / std::max(spreadNow, 1e-4f) * 0.25f * wTail * (1 - wFoot);
-        // 腿: 前端锚定躯干后腹(贴身不脱离), footLen倍向后延伸
+        // 腿: 前端锚定尾根=翅根后端(身体后侧伸出, 照参考图), footLen倍向后延伸
         {
-            const float footAnchor = q4 + 0.05f;
+            const float footAnchor = q5 + 0.02f;
             zn = zn * (1 - wFoot) + (footAnchor + (zn - birddata::kFootFrontZ) * sp.footLen) * wFoot;
         }
 
@@ -1660,7 +1665,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 319; // 飞鸟: 腿前端锚定躯干后腹+翼弦全面加大(#2241)
+static const uint32_t MESH_CACHE_VERSION = 321; // 飞鸟: 腿锚定尾根(翅根后端)+横向随girth(#10558风主)
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
