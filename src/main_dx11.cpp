@@ -2429,6 +2429,9 @@ int main(int argc, char **argv) {
   // 生命周期 — 若惰性到 RPC/HTTP 线程创建, 该连接线程退出时隐式
   // CoUninitialize 拆 MTA → XAudio2 内部线程随后崩溃(0xC0000005
   // xaudio2_9.dll, 实测 audio.pos 后数秒必崩)。主线程启动即预热并永驻。
+  // (#2233 A/B实测: XAudio2Create的audiodg握手无论窗口前kick还是
+  //  ShowWindow后kick都会拖慢DWM窗口显示~900ms — 必须同步等它在窗口
+  //  创建前完整结束, 26ms成本换窗口速度。)
   fccaudio::ensure();
   // 应用持久化的特效级别(默认自动; 固定档立即生效)。
   // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。

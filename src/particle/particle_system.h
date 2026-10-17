@@ -136,6 +136,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.30f; b=0.50f; c=0.30f; break; // 水面远近(0~1)/折射幅度/涟漪强度 (衰减见 vfxD)
     case ParticleType::Insect:    a=6.0f;  b=0.0f;  c=-0.20f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引
+    case ParticleType::Spark:     a=0.0f;  b=0.60f; c=0.50f; break; // 火星: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }

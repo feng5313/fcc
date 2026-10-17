@@ -27,6 +27,7 @@ struct LanguageData {
     std::string code;      // e.g. "zh_CN", "en_US"
     std::string name;      // e.g. "中文", "English"
     std::unordered_map<std::string, std::string> translations;
+    bool loaded = false;   // #2233 懒加载: json是否已读入(启动只注册条目)
 };
 
 class I18n {
@@ -73,6 +74,9 @@ public:
 private:
     I18n();
     void initDefaults();
+    // #2233 懒加载: 首次查询某语言时读入其json(调用者须已持m_rwMtx)
+    void ensureLangLoadedLocked(const std::string &code) const;
+    mutable std::string m_i18nDir;   // initDefaults定位的数据目录
 
     // 运行期翻译注册(lua worker)与查询(渲染线程)并发保护。
     // unordered_map节点稳定(插入不失效既有元素引用) — tr()解锁后返回
@@ -83,8 +87,8 @@ private:
     alignas(64) std::string m_currentCode = "en_US";
     std::string m_jsonPath;
 
-    // All languages: code → LanguageData
-    std::unordered_map<std::string, LanguageData> m_languages;
+    // All languages: code → LanguageData (mutable: 懒加载按需填充)
+    mutable std::unordered_map<std::string, LanguageData> m_languages;
 
     // Available languages list (code, name)
     std::vector<std::pair<std::string, std::string>> m_availableList;

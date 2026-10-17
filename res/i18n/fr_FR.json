@@ -820,6 +820,8 @@
     "星尘": "Poussière d'étoiles",
     "各向异性": "Anisotropie",
     "掠射角边缘散射光效. 关闭=无散射": "Diffusion au bord en incidence rasante. Désactivé = pas de diffusion",
+    "闪烁频率(Hz)": "Fréq. scintil. (Hz)",
+    "亮度随机相位闪烁; 0=恒亮. 星芒/十字光/六角星/电弧默认3, 萤火虫默认1.2": "Scintillement de luminosité à phase aléatoire; 0=fixe. Étoile/croix/hexagone/arc par défaut 3, luciole 1.2",
     "翅膀频率": "Fréq. battement",
     "发光强度": "Lueur",
     "鼠标吸引": "Attraction souris",
