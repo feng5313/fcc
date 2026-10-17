@@ -756,7 +756,7 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
     for (int py = 0; py < sz; py++) {
         for (int px = 0; px < sz; px++) {
             float u = (float)px / (float)(sz - 1);        // 展向: 0翅根 1翅尖
-            float v = 1.0f - (float)py / (float)(sz - 1); // 1前缘 0后缘
+            float v = (float)py / (float)(sz - 1);        // 采样v: 1前缘 0后缘(D3D顶行=采样v=0=后缘数据)
             float n1 = perlin.noise(u * 7.0f, v * 7.0f) * 0.5f + 0.5f;
             float n2 = perlin2.noise(u * 18.0f, v * 18.0f) * 0.5f + 0.5f;
 
