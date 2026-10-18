@@ -143,7 +143,7 @@ int setup(int argc, char** argv) {
         for (char& c : cfgDir)
             if (c == '/') c = '\\';
         settingsInit(cfgDir);
-        cliPrint("User config applied (extension switches + localDirs)\n");
+        cliPrint("Settings applied (extension switches + localDirs)\n");
     }
 
     // shader 源中心(外部化, fpk 已在 main 早期 init) + lua 注入 snippet 兜底

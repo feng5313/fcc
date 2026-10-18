@@ -555,7 +555,10 @@ static void setProg(InstallState& st, float p, const char* step,
 // genCompileProgress 同步维护(子进程与安装器恒同版本发布)。
 static std::string genStageDetail(const char* stage, int n, int m) {
     const char* zh = nullptr;
-    if (!strcmp(stage, "setup_config"))       zh = "读取用户配置";
+    // (#2263) setup_config 实为装载程序自身 fcc.json(扩展开关+localDirs,
+    // 保证预编译装载集与运行期一致), 文案严禁出现"读取用户配置"等易被
+    // 误解为读取用户隐私的表述 — 用中性"初始化"。
+    if (!strcmp(stage, "setup_config"))       zh = "初始化";
     else if (!strcmp(stage, "setup_shaders")) zh = "装载着色器源";
     else if (!strcmp(stage, "setup_plugins")) zh = "装载扩展脚本";
     else if (!strcmp(stage, "setup_device"))  zh = "初始化图形设备";
