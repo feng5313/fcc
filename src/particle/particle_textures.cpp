@@ -334,18 +334,18 @@ float getPetalSizeScale(int variantIndex) {
 }
 
 float getBirdSizeBase(int variantIndex) {
-    // 未点名的种保持类型默认 18
+    // 风主#10618钦定: 老鹰6, 大雁/白鹤/雁阵/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
     static const float k[10] = {
         8.0f,  // 0 麻雀
         12.0f, // 1 燕子
-        12.0f, // 2 老鹰
-        18.0f, // 3 大雁
-        18.0f, // 4 白鹤
+        6.0f,  // 2 老鹰
+        12.0f, // 3 大雁
+        12.0f, // 4 白鹤
         12.0f, // 5 鸽子/鸽群
         8.0f,  // 6 雀群=麻雀
-        18.0f, // 7 雁阵
-        18.0f, // 8 海鸥
-        18.0f  // 9 火烈鸟
+        12.0f, // 7 雁阵
+        12.0f, // 8 海鸥
+        12.0f  // 9 火烈鸟
     };
     if (variantIndex < 0 || variantIndex > 9) return 18.0f;
     return k[variantIndex];
@@ -372,13 +372,13 @@ float getBirdFlapHz(int variantIndex) {
     static const float k[10] = {
         8.0f, // 0 麻雀
         5.0f, // 1 燕子
-        1.5f, // 2 老鹰
+        1.0f, // 2 老鹰
         2.0f, // 3 大雁
         2.0f, // 4 白鹤
         6.0f, // 5 鸽群
         8.0f, // 6 雀群
         2.0f, // 7 雁阵
-        3.6f, // 8 海鸥
+        1.6f, // 8 海鸥
         3.0f  // 9 火烈鸟
     };
     if (variantIndex < 0 || variantIndex > 9) return 6.0f;
@@ -389,6 +389,12 @@ float getBirdEmitRate(int variantIndex) {
     // 单鸟保持类型默认 5; 鸟群(鸽群/雀群/雁阵/海鸥/火烈鸟) 默认 20
     if (variantIndex >= 5 && variantIndex <= 9) return 20.0f;
     return 5.0f;
+}
+
+int getBirdEmitMode(int variantIndex) {
+    // 风主#10618钦定: 老鹰=顶部(1); -1=走公共默认(全图0)
+    if (variantIndex == 2) return 1;
+    return -1;
 }
 
 // ============================================================================

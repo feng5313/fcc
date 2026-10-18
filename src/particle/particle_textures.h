@@ -137,6 +137,7 @@ float getBirdSizeBase(int variantIndex);   // 0..9, 飞鸟变体默认大小(像
 int getBirdParticleCount(int variantIndex); // 0..9, 飞鸟变体默认最大粒子数
 float getBirdFlapHz(int variantIndex);      // 0..9, 飞鸟变体默认扇翅频率(Hz)
 float getBirdEmitRate(int variantIndex);    // 0..9, 飞鸟变体默认发射率(/秒); 鸟群=20
+int getBirdEmitMode(int variantIndex);      // 0..9, 飞鸟变体默认发射位置; -1=公共默认(全图)
 // 鱼群 per-variant 默认参数
 float getFishSizeBase(int variantIndex);   // 0..9, 鱼变体默认大小(像素)
 int getFishParticleCount(int variantIndex); // 0..9, 鱼变体默认最大粒子数

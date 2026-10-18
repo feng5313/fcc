@@ -85,7 +85,8 @@
             flyMulB = clamp(vfxFb, 0.0, 3.0);
         }
         // 面板飞行速度=1 为原生(物种m/s×图片px每米, 风主钦定300米基准)
-        maxSpdB *= flyMulB * m2pxB;
+        // ×2=风主#10618钦定全体鸟飞行速度加倍(m2pxB基准下原生观感偏慢)
+        maxSpdB *= flyMulB * m2pxB * 3.0;
         flapLiftB *= m2pxB;   // 气动升力同基准
         // 转向增益(物种机动性): seekF表×0.005 → 鹰0.9宽慢转/燕4.0急 darting
         // (速率参数不随flyMul/pxS缩放 — 慢动作时转向仍敏捷才是鸟)
