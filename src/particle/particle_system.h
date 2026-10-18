@@ -130,12 +130,12 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
-    case ParticleType::Bird:      a=6.0f;  b=0.0f;  c=-0.20f; break; // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫)
+    case ParticleType::Bird:      a=6.0f;  b=0.0f;  c=-0.30f; break; // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫; 风主#10596: 默认驱离加强-0.2→-0.3)
     case ParticleType::CloudMist:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
     case ParticleType::Smoke:     a=0.80f; b=0.50f; c=2.00f; break; // 密度/扩散速度/升腾速度(0~10,默认2) 升腾烟系
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.30f; b=0.50f; c=0.30f; break; // 水面远近(0~1)/折射幅度/涟漪强度 (衰减见 vfxD)
-    case ParticleType::Insect:    a=6.0f;  b=0.0f;  c=-0.20f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引
+    case ParticleType::Insect:    a=6.0f;  b=0.0f;  c=-0.30f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引 (风主#10596: 默认驱离加强-0.2→-0.3, 与鸟同值)
     case ParticleType::Spark:     a=0.0f;  b=0.60f; c=0.50f; break; // 火星: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }

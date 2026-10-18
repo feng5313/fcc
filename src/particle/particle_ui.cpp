@@ -2619,6 +2619,10 @@ void ParticleUI::renderUI() {
       particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
       vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
       paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
+      // 变体默认发射位置(-1=保持类型默认全图)
+      int birdMode = getBirdEmitMode(paramTexIdx_ - 1);
+      if (birdMode >= 0)
+        emitPositionMode_ = birdMode;
     }
     // 鱼群: 恢复当前变体默认 (大小/个数/尾摆频率/发射率)
     if ((ParticleType)selectedType_ == ParticleType::Fish && paramTexIdx_ > 0) {
@@ -2853,6 +2857,10 @@ void ParticleUI::renderUI() {
           particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
           vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
           paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
+          // 变体默认发射位置(-1=保持类型默认全图)
+          int birdMode = getBirdEmitMode(paramTexIdx_ - 1);
+          if (birdMode >= 0)
+            emitPositionMode_ = birdMode;
         }
         // 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
         if ((ParticleType)selectedType_ == ParticleType::Fish && paramTexIdx_ > 0) {

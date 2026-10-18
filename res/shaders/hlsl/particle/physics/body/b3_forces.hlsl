@@ -285,12 +285,14 @@
         float dist = length(toMouse);
         // 影响半径: |attract| × 图片宽度/2
         // attract<0驱散时半径×0.165 (驱散距离过大, 吸引分支不变);
+        // 飞鸟(type5)驱散半径×0.33 (风主#2253: 加倍 — 鸟全速飞行活体,
+        // 0.165≈148px半径远小于鸟机动域, 驱离"效果不明显"根源之一);
         // 滑条|attract|→0时半径→0(公式天然满足)。
         // ×uMouseRadiusScale.x — FS全屏粒子世界=窗口(常远
         // 小于用户放大图片的AABB), 半径体感太小 → FS设2.0(主系统1.0不变)。
         float imgW = uBoundsMax.x - uBoundsMin.x;
         float influenceR = abs(attract) * imgW * 0.5
-                         * ((attract < 0.0) ? 0.165 : 1.0)
+                         * ((attract < 0.0) ? ((type == 5u) ? 0.33 : 0.165) : 1.0)
                          * uMouseRadiusScale.x;
         // 鱼驱离半径(#2040): |attract|线性映射1~20生物格(格=网格xy最大轴)
         if(type == 6u && attract < 0.0){
@@ -414,9 +416,32 @@
                         fishSteerW = falloff;
                         fishSteerOrbit = 2.5;
                     }
+                } else if(type == 5u){
+                    // === 鸟吸引环飞: 行为学转向语义(对齐鱼steer) ===
+                    // 期望行进向=切向主导+径向修正(远则靠内近则退外=稳定环绕
+                    // 轨道), 由鸟块seek混合承载 — 纯直推大力会被鸟巡航速度
+                    // 上限钳制中和+seek回拉拔河 = "环飞不明显反应迟钝"根源;
+                    // 直推保留30%小份额快速建立环绕初速。
+                    float orbitR5 = lerp(influenceR * 0.4, influenceR * 0.08, attract);
+                    float orbitSign5 = (frac(seed * 0.137) > 0.5) ? 1.0 : -1.0;
+                    float2 tangent5 = float2(-dir.y, dir.x) * orbitSign5;
+                    float radialErr5 = clamp((dist - orbitR5) / max(orbitR5, 1.0),
+                                             -1.0, 1.0);
+                    float2 sd5 = tangent5 + dir * radialErr5 * 0.8;
+                    float sdL5 = max(length(sd5), 1e-4);
+                    fishSteerDir2 = sd5 / sdL5;
+                    fishSteerDirZ = 0.0;          // 鸟3D自主, 环飞不吃纵深
+                    fishSteerW = falloff;
+                    fishSteerOrbit = 2.0;         // +2=吸引(环绕)语义
+                    float radialF5 = sign(dist - orbitR5)
+                                   * min(abs(dist - orbitR5), 200.0)
+                                   * 50.0 * attract * falloff;
+                    float tangentF5 = attract * 8000.0 * falloff * orbitSign5;
+                    accel.xy += dir * radialF5 * 0.3
+                              + tangent5 * tangentF5 * 0.3;
                 } else {
 
-                // === 吸引(正值): 绕鼠标附近飞行, 不聚点 (昆虫/飞鸟保持直推) ===
+                // === 吸引(正值): 绕鼠标附近飞行, 不聚点 (昆虫保持直推) ===
                 float orbitR = lerp(influenceR * 0.4, influenceR * 0.08, attract);
                 float radialError = dist - orbitR;
                 float radialForce = sign(radialError) * min(abs(radialError), 200.0) * 50.0 * attract * falloff;
@@ -442,6 +467,17 @@
                     // C-start全或无激活: 圈65%内w满档1, 圈缘连续归零
                     fishSteerW = smoothstep(0.05, 0.35, falloff);
                     fishSteerOrbit = 0.0;
+                } else if(type == 5u){
+                    // === 鸟驱散: 行为学转向语义(对齐鱼) ===
+                    // 期望行进向=背离鼠标(带爬升分量=真鸟惊飞上扬), 由鸟块
+                    // seek混合承载(期望速度1.5×+刚度×7+上限1.6×放宽);
+                    // 直推斥力降为25%小份额(快速起逃, 主导权交行为转向 —
+                    // 满额直推被巡航上限钳制中和=驱离"反应迟钝"根源)。
+                    fishSteerDir2 = -dir;
+                    fishSteerDirZ = 0.0;
+                    fishSteerW = smoothstep(0.02, 0.18, falloff);   // 宽门: 圈82%内满档(0.30门时70%)
+                    fishSteerOrbit = 0.0;
+                    accel.xy += dir * (attract * 15000.0 * falloff) * 0.25;
                 } else {
                     float repelForce = attract * 15000.0 * falloff;
                     accel.xy += dir * repelForce;

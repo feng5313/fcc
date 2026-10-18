@@ -334,18 +334,18 @@ float getPetalSizeScale(int variantIndex) {
 }
 
 float getBirdSizeBase(int variantIndex) {
-    // 未点名的种保持类型默认 18
+    // 风主#10618钦定: 老鹰6, 大雁/白鹤/雁阵/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
     static const float k[10] = {
         8.0f,  // 0 麻雀
         12.0f, // 1 燕子
-        12.0f, // 2 老鹰
-        18.0f, // 3 大雁
-        18.0f, // 4 白鹤
+        6.0f,  // 2 老鹰
+        12.0f, // 3 大雁
+        12.0f, // 4 白鹤
         12.0f, // 5 鸽子/鸽群
         8.0f,  // 6 雀群=麻雀
-        18.0f, // 7 雁阵
-        18.0f, // 8 海鸥
-        18.0f  // 9 火烈鸟
+        12.0f, // 7 雁阵
+        12.0f, // 8 海鸥
+        12.0f  // 9 火烈鸟
     };
     if (variantIndex < 0 || variantIndex > 9) return 18.0f;
     return k[variantIndex];
@@ -372,13 +372,13 @@ float getBirdFlapHz(int variantIndex) {
     static const float k[10] = {
         8.0f, // 0 麻雀
         5.0f, // 1 燕子
-        1.5f, // 2 老鹰
+        1.0f, // 2 老鹰
         2.0f, // 3 大雁
         2.0f, // 4 白鹤
         6.0f, // 5 鸽群
         8.0f, // 6 雀群
         2.0f, // 7 雁阵
-        3.6f, // 8 海鸥
+        1.6f, // 8 海鸥
         3.0f  // 9 火烈鸟
     };
     if (variantIndex < 0 || variantIndex > 9) return 6.0f;
@@ -389,6 +389,12 @@ float getBirdEmitRate(int variantIndex) {
     // 单鸟保持类型默认 5; 鸟群(鸽群/雀群/雁阵/海鸥/火烈鸟) 默认 20
     if (variantIndex >= 5 && variantIndex <= 9) return 20.0f;
     return 5.0f;
+}
+
+int getBirdEmitMode(int variantIndex) {
+    // 风主#10618钦定: 老鹰=顶部(1); -1=走公共默认(全图0)
+    if (variantIndex == 2) return 1;
+    return -1;
 }
 
 // ============================================================================
@@ -1744,7 +1750,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 93; // v93: 合并#2241白鹤翅贴图后缘黑次级带(v92)+#2240火星流星贴图圆头(v90)
+static const uint32_t CACHE_VERSION = 95; // v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

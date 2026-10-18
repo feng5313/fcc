@@ -32,10 +32,22 @@
         int emModeOob = 0;
         if(emIdOob >= 0 && emIdOob < uEmitterWindCount)
             emModeOob = int(emitters[emIdOob].extraParams.x + 0.5);
-        if(emModeOob==3){
+        // 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式 — 同mode3
+        // 前进出口判据(方向=extra.w出生批方向; 图片半宽=uBounds世界域,
+        // 出生盒几何反推在mode0全图盒下不适用); 入口侧不杀(鸟不回头)。
+        int bsvOob5 = clamp(int(shapeParam + 0.5), 0, 9);
+        bool crossOob5 = (emModeOob == 0 && (bsvOob5 == 3 || bsvOob5 == 4
+                                            || bsvOob5 == 7 || bsvOob5 == 9));
+        if(emModeOob==3 || crossOob5){
             float halfW3 = uCollision.w * 0.5;
             float dirXO = 1.0;
-            if(emIdOob >= 0 && emIdOob < uEmitterWindCount){
+            if(crossOob5){
+                // 图片半宽=uImgContent.z(内容域矩形宽, 居中世界系) —
+                // uBounds=屏幕世界域(≫图片), 用它会飞出图一倍才死
+                halfW3 = (uImgContent.z > 1.0) ? uImgContent.z * 0.5
+                                               : uBoundsMax.x;
+                dirXO = (p.extra.w < 0.0) ? -1.0 : 1.0;
+            } else if(emIdOob >= 0 && emIdOob < uEmitterWindCount){
                 float hw3 = abs(emitters[emIdOob].posShape.x)
                           - emitters[emIdOob].sizeDir.x * 0.5;
                 if(hw3 > 60.0) halfW3 = hw3;            // 出生盒几何反推图片半宽
@@ -43,7 +55,11 @@
                 if(abs(dcx3) > 0.01) dirXO = sign(dcx3);
             }
             float rB = abs(p.posSize.w);
-            oob = (pos.x * dirXO - rB > halfW3 + 60.0);
+            // 出图销毁落地: 前进出口即life清零(d3统一死亡回收, 配额归还/
+            // freeList入栈全链路不变) — 历史上本块的oob布尔无消费者(死代码,
+            // mode3鸟实际靠寿命到期, 与"出图销毁"语义不符); 仅type5精确
+            // 前进出口路径落地, 通用bounds回收保持历史行为不动。
+            if(pos.x * dirXO - rB > halfW3 + 60.0) life = 0.0;
         }
         // 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
         // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)

@@ -756,7 +756,7 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
     for (int py = 0; py < sz; py++) {
         for (int px = 0; px < sz; px++) {
             float u = (float)px / (float)(sz - 1);        // 展向: 0翅根 1翅尖
-            float v = 1.0f - (float)py / (float)(sz - 1); // 1前缘 0后缘
+            float v = (float)py / (float)(sz - 1);        // 采样v: 1前缘 0后缘(D3D顶行=采样v=0=后缘数据)
             float n1 = perlin.noise(u * 7.0f, v * 7.0f) * 0.5f + 0.5f;
             float n2 = perlin2.noise(u * 18.0f, v * 18.0f) * 0.5f + 0.5f;
 
@@ -843,12 +843,12 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
                 b = bwMixf(b, 0.80f, edge2 * 0.30f);
             }
             if (variant == 4) {
-                // 白鹤(照图): 白翅+后缘黑次级羽带(v低=后缘), 翼尖略淡
-                float sec = bwSmooth(0.52f, 0.30f, v);
-                sec *= 0.80f + 0.20f * bwSmooth(0.85f, 0.55f, u);
-                r = bwMixf(r, 0.17f, sec);
-                g = bwMixf(g, 0.16f, sec);
-                b = bwMixf(b, 0.18f, sec);
+                // 白鹤(照图): 白覆羽+后缘黑次级飞羽大区(v低=后缘, 黑区占翅面近半), 翼尖略淡
+                float sec = bwSmooth(0.62f, 0.42f, v);
+                sec *= 0.85f + 0.15f * bwSmooth(0.85f, 0.55f, u);
+                r = bwMixf(r, 0.10f, sec);
+                g = bwMixf(g, 0.10f, sec);
+                b = bwMixf(b, 0.11f, sec);
             }
             if (variant == 5) {
                 // 鸽: 两道黑翼bar
@@ -882,8 +882,8 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
             b *= 0.97f + 0.06f * (n2 - 0.5f);
 
             float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-            if (lum < 0.34f) {
-                float scv = 0.34f / std::max(lum, 0.01f);
+            if (lum < 0.10f) {   // 地板0.10: 黑飞羽保持纯黑(照图), 仅防死黑
+                float scv = 0.10f / std::max(lum, 0.01f);
                 r *= scv; g *= scv; b *= scv;
             }
 

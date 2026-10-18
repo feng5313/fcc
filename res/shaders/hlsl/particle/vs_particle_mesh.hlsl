@@ -1111,6 +1111,18 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 // 身体/头: 扇翅反作用颠簸 (下扇时微升, 用flap01B峰值)
                 mpos.y += flap01B * 0.05;
             }
+
+            // 颈/躯干/头/喙/脚: 圆柱径向法线 (低模棱面黑纹根治) —
+            // 细长颈每棱仅2面, 面积加权平滑后法线仍锐利, 特定光向下呈黑色
+            // 锯齿棱线(麻雀对照实验证实: 短粗颈无纹/细长颈有纹=纯几何光照效应)。
+            // 以脊柱z轴为轴把法线80%投影为径向+20%保留原法线, 光照连续圆柱化。
+            if(utag >= 3.0){
+                float2 radialB = float2(mpos.x, mpos.y + 0.095);
+                float rlB = length(radialB);
+                if(rlB > 1e-4){
+                    mnor = normalize(float3(radialB.x / rlB, radialB.y / rlB, 0.0) * 0.8 + mnor * 0.2);
+                }
+            }
         }
 
         if(type==16u){
@@ -1524,7 +1536,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
 
     // === 飞鸟真3D航向 (与鱼/昆虫同构): 头≡3D速度方向 ===
     // 语义: yaw(CS角度平滑, angVel.w)对齐水平速度 atan(-vx,-vz);
-    //       pitch(本块从pVel.y算, trust门控)对齐垂直速度 → 头≡3D速度(构造性无倒飞)。
+    //       pitch(CS pitchEMA状态机, extra2.z编码)对齐垂直速度 → 头≡3D速度
+    //       (构造性无倒飞; 俯仰经τEMA惯性平滑, 非瞬时跟随)。
     // 视角滑条(camPitch)在Step3自然旋转mesh: 俯视看背/平视正侧影/仰视看腹,
     // 与鱼/昆虫渲染语义统一 — 鸟在3D空间的姿态随飞行方向真实变化。
     // 变换顺序: 先Pitch(局部俯仰)后Yaw(世界转向) — 与昆虫/鱼heading一致
@@ -1547,8 +1560,15 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         yawCur5 = glMod(yawCur5 + 3.14159265, 6.2831853) - 3.14159265;
         float dyaw5 = glMod(yawTgt5 - yawCur5 + 3.14159265, 6.2831853) - 3.14159265;
         float yawH = yawCur5 + dyaw5 * (trust5 * 0.25);
-        // Pitch: 俯仰跟垂直速度 (鸟可爬升/俯冲, 夹±60°防翻转)
-        float pitchH5 = clamp(atan2(pVel.y, max(spdH5, 0.001)) * trust5, -1.05, 1.05);
+        // Pitch: 消费CS pitchEMA状态机(τ≈0.33s EMA+不对称快充+水平速信任门+
+        // 软死区, extra2.z编码-4.0守卫域) — 原直取瞬时atan2(vy,|vxz|)为俯仰
+        // 跳变源(边界反弹vy翻转/8Hz扇翅/航段切换1:1瞬时映射=短距离快速俯仰,
+        // 违反飞行惯性), 鱼管线同构已证EMA状态机为标准解。出域(未初始化/
+        // Lua fx通道占用)回退原始atan2×trust5零回归。
+        float rawPB5 = pdF(base+26);   // extra2.z: CS pitchEMA编码槽
+        float pitchH5 = (rawPB5 > -6.0 && rawPB5 < -2.6)
+                      ? clamp(rawPB5 + 4.0, -1.05, 1.05)
+                      : clamp(atan2(pVel.y, max(spdH5, 0.001)) * trust5, -1.05, 1.05);
         // Step1: Pitch — 绕X轴(局部): 头(0,0,-1)经Rx(θ): y'=sinθ → pitchH>0头朝上
         float pca5 = cos(pitchH5), psa5 = sin(pitchH5);
         float rpy5 = rp.y*pca5 - rp.z*psa5;

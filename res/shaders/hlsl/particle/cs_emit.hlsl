@@ -420,6 +420,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMul;
     }
+    // 横穿种方向传出槽(#10592): case5批hash方向 → phaseW装配extra.w(±1, 0=非横穿)
+    float birdCross5 = 0.0;
     if(uint(e.typeParams.x)==5u){
         float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMul;
@@ -871,6 +873,27 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
             irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼)
             ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
+            // 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式默认川流横穿 —
+            // 批方向hash(批周期32~48s+发射器seed): 同批同向, 前进出口销毁,
+            // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(60~260px
+            // 随机), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
+            // 槽 — 鱼swimPhase/水花相位与鸟互斥, CS物理鸟块读extra.w定航向)
+            {
+                int bsv5 = int(min(variant, 9u));
+                int emitMode5 = int(e.extraParams.x + 0.5);
+                if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 7 || bsv5 == 9)){
+                    float batchPer5 = 32.0 + frac(float(em) * 0.371) * 16.0;
+                    float batchNo5 = floor(uElapsedTime / batchPer5);
+                    float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
+                                        * 43758.5453) > 0.5) ? 1.0 : -1.0;
+                    float boxHalfX5 = abs(e.sizeDir.x) * 0.5;
+                    pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 60.0 + rnd() * 200.0);
+                    dir = normalize(float3(dirX5, (rnd() - 0.5) * 0.18,
+                                           (rnd() - 0.5) * 0.35));
+                    sp = max(sp, 40.0);
+                    birdCross5 = dirX5;
+                }
+            }
             // 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
             // yaw=atan(-vx,-vz) (头(0,0,-1)经Ry(yaw)指向水平速度方向)
             iyv = atan2(-dir.x, -dir.z);
@@ -1481,6 +1504,9 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
     // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
     if(pt==6u) phaseW = 6.2831853 * rnd();
+    // 鸟extra.w=横穿种方向(#10592): ±1(0=非横穿; 出生后CS物理鸟块读
+    // extra.w定链式横穿航向 — 鸟域空闲槽, 与鱼swimPhase/水花相位互斥)
+    if(pt==5u) phaseW = birdCross5;
     // 鱼 typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
     // 分量; 出生lightness无读者) — 0=哨兵未计时, >0=计时起点, <0=hunt触发时刻
     if(pt==6u) p.typeColor.w = 0.0;
