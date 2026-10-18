@@ -1336,7 +1336,8 @@ ParticleMesh generateInsectMesh(int variant) {
 namespace {
 
 // 物种morph参数 — 通用模型=雀形目基准(span 2.0), 相对值
-//   wingSpan翼展 wingChord翼弦 wingSweep翼后掠
+//   wingSpan翼展 (翼平面形状=前缘/弦长曲线由bird_mesh_data.h的kSpLE/kSpCH
+//   参考图表独立精确控制, 不再用标量近似)
 //   neckLen颈长 neckDroop颈S下垂 headS头缩放
 //   beakLen喙长 beakDepth喙深
 //   bodyLen躯干长 girth躯干围度
@@ -1345,8 +1346,7 @@ namespace {
 //   overallScale整体体型(所有轴均匀, 展幅0.5~2.7拉开辨识度; 均匀缩放不改法线)
 struct BirdMorph {
     const char* name;
-    float wingSpan, wingChord, wingSweep;
-    float wingTipHold;   // 翼尖保弦: 弦缩放随展向二次增强(1+hold*t²), 消尖细三角
+    float wingSpan;
     float neckLen, neckThin, neckDroop, headS;
     float beakLen, beakDepth;
     float bodyLen, girth;
@@ -1357,18 +1357,20 @@ struct BirdMorph {
 // 生物学依据(L/展幅): 雀0.64 燕0.47 鹰0.40 雁0.51 鹤0.55 鸽0.53 鸥0.38 火烈鸟0.80
 // 长颈物种(鹤/火烈鸟/雁): neckLen大 + neckThin细 (长脖鸟颈细, 不缩细=香肠)
 // 长腿物种(鹤/火烈鸟): footLen长 + footSize细, 腿后伸超尾尖(真实飞行姿态)
+// 翼平面形状(照参考图俯视): kSpLE前缘后掠曲线/kSpCH弦长分布 — 燕镰刀锐尖/
+//   鹰宽板恒弦/鸥长尖/鸽雀短圆/火烈鸟圆头, 生成脚本描点CR采样17站
 const BirdMorph kBirdMorph[10] = {
-    // name      span  chord sweep  hold  neck  thin droop  head  beakL beakD  body girth tailL tailS fork  footL footS scale
-    {"sparrow",   1.00f, 1.00f, 0.02f, 0.0f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"swallow",   1.25f, 0.85f, 0.28f, 0.0f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
-    {"eagle",     1.28f, 1.05f, -0.04f, 0.0f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 1.00f, 1.80f, 0.05f, 1.10f, 1.25f, 1.50f},
-    {"goose",     1.15f, 1.00f, 0.05f, 0.0f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"crane",     1.25f, 1.00f, 0.08f, 0.0f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.62f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
-    {"pigeon",    1.05f, 1.00f, 0.00f, 0.0f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 1.00f, 1.00f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"sparrowF",  1.00f, 1.00f, 0.02f, 0.0f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"gooseV",    1.15f, 1.00f, 0.05f, 0.0f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"seagull",   1.38f, 1.00f, 0.18f, 0.0f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
-    {"flamingo",  1.12f, 1.00f, 0.05f, 0.0f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
+    // name      span  neck  thin droop  head  beakL beakD  body girth tailL tailS fork  footL footS scale
+    {"sparrow",   1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 0.85f, 0.95f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"swallow",   1.25f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
+    {"eagle",     1.28f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 0.80f, 1.45f, 0.05f, 1.10f, 1.25f, 1.50f},
+    {"goose",     1.15f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.55f, 0.90f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"crane",     1.25f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.55f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
+    {"pigeon",    1.05f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
+    {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"gooseV",    1.15f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"seagull",   1.38f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
+    {"flamingo",  1.12f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
 };
 
 float birdSs(float a, float b, float x) {          // smoothstep
@@ -1431,6 +1433,8 @@ ParticleMesh generateBirdMesh(int variant) {
 
     const int nv = (int)U.pos.size();
     std::vector<std::array<float, 3>> V(nv);
+    // 翼根链式位移(翼随躯干morph刚性平移; 表t=0锚定GLB翼根包络)
+    const float wingRootShift = birdChainZ(xsC, ysC, birddata::kSpTab[0][0][0]) - birddata::kSpTab[0][0][0];
     for (int i = 0; i < nv; i++) {
         const float x = U.pos[i][0], y = U.pos[i][1], z = U.pos[i][2];
         const float ax = fabsf(x);
@@ -1471,18 +1475,12 @@ ParticleMesh generateBirdMesh(int variant) {
         const float footY0 = birddata::kFootTopY;   // 缩细锚点=腿根(贴体腹), 细腿时底棱上收
         float yFoot = (y - footY0) * sp.footSize + footY0;
         ynew = ynew * (1 - wFoot) + yFoot * wFoot;
-        // z: 翼后掠 + 翼弦(绕前缘线) + 尾叉V + 脚后伸
-        zn += sp.wingSweep * (ax - birddata::kWingRootX) / (birddata::kWingTipX - birddata::kWingRootX) * wWing;
-        {
-            // 前缘线: z=p3处=kWingLeadZ0 → z=p6处=kWingLeadZ1 (按原始z插值)
-            float leadZ = birddata::kWingLeadZ0 + (z - p3) / (p6 - p3) * (birddata::kWingLeadZ1 - birddata::kWingLeadZ0);
-            leadZ = leadZ < birddata::kWingLeadZ0 ? birddata::kWingLeadZ0 : (leadZ > birddata::kWingLeadZ1 ? birddata::kWingLeadZ1 : leadZ);
-            // 翼尖保弦: 弦缩放随展向t二次增强 → 翼面饱满宽圆(照参考图), 消尖细三角
-            float tW = (ax - birddata::kWingRootX) / (birddata::kWingTipX - birddata::kWingRootX);
-            tW = tW < 0 ? 0 : (tW > 1 ? 1 : tW);
-            float chordT = sp.wingChord * (1.0f + sp.wingTipHold * tW * tW);
-            float zc = leadZ + (zn - leadZ) * chordT;
-            zn = zn * (1 - wWing) + zc * wWing;
+        // z: 翼平面形状 — mesh翼顶点(kSlot=站*6+f序)直查物种表(kSpTab:
+        // 17站×6弦向槽, 照参考图9控制点PCHIP采样+翼指锯齿, 生成脚本单一真源),
+        // +rootShift随躯干平移; 非翼顶点走链式remap
+        if (birddata::kSlot[i] >= 0) {
+            zn = birddata::kSpTab[variant][birddata::kSlot[i] / 6][birddata::kSlot[i] % 6]
+                 + wingRootShift;
         }
         zn += sp.tailFork * fabsf(xnew) / std::max(spreadNow, 1e-4f) * 0.25f * wTail * (1 - wFoot);
         // 腿: 前端锚定尾根=翅根后端(身体后侧腹面伸出, 照参考图), footLen倍向后延伸
@@ -1496,14 +1494,6 @@ ParticleMesh generateBirdMesh(int variant) {
         V[i] = {xnew, ynew, zn};
     }
 
-    // 翼域z极值(UV弦向归一用)
-    float wzmin = 1e9f, wzmax = -1e9f;
-    for (int i = 0; i < nv; i++) {
-        if (U.part[i] == birddata::P_WingL || U.part[i] == birddata::P_WingR) {
-            wzmin = std::min(wzmin, V[i][2]);
-            wzmax = std::max(wzmax, V[i][2]);
-        }
-    }
     const float tipXm = birddata::kWingRootX + (birddata::kWingTipX - birddata::kWingRootX) * sp.wingSpan;
 
     // 顶点 + UV分区
@@ -1515,11 +1505,11 @@ ParticleMesh generateBirdMesh(int variant) {
         const int part = U.part[i];
         float u, v;
         if (part == birddata::P_WingL || part == birddata::P_WingR) {
-            // 翅: u=2×展向(0根..0.999尖), v: 1前缘(小z) 0后缘
+            // 翅: u=2×展向(0根..0.999尖), v=1-f (f=弦向槽序/5, 1前缘0后缘)
             float t = (ax - birddata::kWingRootX) / std::max(tipXm - birddata::kWingRootX, 1e-4f);
             t = t < 0 ? 0 : (t > 0.999f ? 0.999f : t);
-            float tv = (wzmax - z) / std::max(wzmax - wzmin, 1e-4f);
-            u = 2.0f * t; v = tv < 0 ? 0 : (tv > 1 ? 1 : tv);
+            float sv = 1.0f - (birddata::kSlot[i] % 6) / 5.0f;
+            u = 2.0f * t; v = sv < 0 ? 0 : (sv > 1 ? 1 : sv);
         } else if (part == birddata::P_Tail || (z > q5 - 0.02f && part != birddata::P_FootL && part != birddata::P_FootR)) {
             // 尾: u横向(2.05..2.95) v根0..梢1
             float tu = 0.5f + x / (2 * std::max(spreadNow, 1e-4f));
@@ -1667,7 +1657,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 325; // 飞鸟: 翼尖圆钝手术(+4顶点分裂前/后缘, tipChord=中段弦50%) — 根治翼尖针尖三角
+static const uint32_t MESH_CACHE_VERSION = 330; // 飞鸟: slot编码6进制修复(旧10进制越界UB)+SPEC R5照参考图校准+PCHIP圆滑插值
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
