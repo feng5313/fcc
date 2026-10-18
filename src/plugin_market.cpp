@@ -68,6 +68,7 @@ std::string g_dlRepo, g_dlMsg;
 bool g_dlPendingRestart = false;
 uint64_t g_dlTaskSeq = 0;   // 任务代次(每次启动+1)
 uint64_t g_dlTask = 0;      // 当前任务代次(快照带出, UI Done一次性处理去重)
+uint64_t g_dlGot = 0, g_dlTotal = 0;  // Downloading 进度(net层onProgress上报)
 std::atomic<bool> g_dlRunning{false};
 std::atomic<bool> g_dlCancel{false};  // 取消请求(net层分块间+落盘逐文件检查)
 
@@ -79,7 +80,7 @@ std::atomic<bool> g_rmRunning{false};
 
 // 更新检测(#9321): 已安装扩展 marker 与 GitHub pushed_at 比对
 std::mutex g_updMx;
-std::map<std::string, std::string> g_updPkgs;  // pkg → "owner/repo"
+std::map<std::string, UpdateInfo> g_updPkgs;  // pkg → {pkg, repo, branch}
 std::atomic<bool> g_updRunning{false};
 // 上次触发时刻(UI线程读写; 10分钟限频)。负初始: steady_clock epoch 不定
 // (可能=开机), 0 初值会在开机后10分钟内抑制首次检测, 故取 -∞ 保证首检必发。
@@ -106,20 +107,34 @@ bool startsWithCI(const std::string& s, const char* prefix) {
     return true;
 }
 
-// GitHub API GET: 直连优先, 传输失败/403/429(匿名限额 core 60/h 极易触发)
-// 回退 gh-proxy 镜像代理(出口 IP 限额独立)。镜像也失败时返回直连结果
-// (错误信息真实)。path 形如 "/repos/owner/repo"。
-// cancel 非空时透传 net 层(分块间中止, err=ERROR_CANCELLED)。
+// GitHub API GET: api.github.com 直连优先, 传输失败/403/429(匿名限额 core 60/h
+// 极易触发)回退 gh-proxy 镜像代理(出口 IP 限额独立); 系统配有浏览器代理时
+// 再按 [走代理, 绕代理] 两种情况补试(#10650 — 代理对 GitHub 不通/绕代理更快
+// 均可能)。镜像也失败时返回最后一次结果(错误信息真实)。
+// path 形如 "/repos/owner/repo"。cancel 非空时透传 net 层(分块间中止,
+// err=ERROR_CANCELLED)。
 net::HttpResult apiGet(const std::string& path, bool raw = false,
                        const std::atomic<bool>* cancel = nullptr) {
     net::HttpHeaders h = apiHeaders(raw);
-    net::HttpResult r =
-        net::get(std::string(kApiBase) + path, h, kApiTimeoutMs, cancel);
-    if (r.ok() && r.status != 403 && r.status != 429) return r;
-    if (cancel && cancel->load(std::memory_order_relaxed)) return r;
-    net::HttpResult m = net::get(
-        std::string(kMirrorBase) + kApiBase + path, h, kApiTimeoutMs, cancel);
-    return m.ok() ? m : r;
+    net::HttpResult r, last;
+    // 候选序: [api直连, gh-proxy镜像]×[默认代理, 绕代理(仅系统配有代理时)]
+    const char* bases[] = {kApiBase, kMirrorBase};
+    const bool hasProxy = net::systemProxyConfigured();
+    for (int round = 0; round < 2; round++) {
+        bool noProxy = hasProxy && round == 1;
+        if (round == 1 && !hasProxy) break;
+        for (auto* base : bases) {
+            std::string url =
+                (base == kApiBase)
+                    ? (std::string(kApiBase) + path)
+                    : (std::string(kMirrorBase) + kApiBase + path);
+            r = net::get(url, h, kApiTimeoutMs, cancel, noProxy);
+            if (r.ok() && r.status != 403 && r.status != 429) return r;
+            if (r.ok()) last = r;   // 403/429 也留档(真实限额信息)
+            if (cancel && cancel->load(std::memory_order_relaxed)) return r;
+        }
+    }
+    return last.status != 0 ? last : r;
 }
 
 bool startsWithAnyPrefix(const std::string& name) {
@@ -301,6 +316,15 @@ void setDl(DlSt st, DlPhase phase, const std::string& msg, bool pending) {
     g_dlPhase = phase;
     g_dlMsg = msg;
     g_dlPendingRestart = pending;
+    g_dlGot = 0;   // 阶段切换进度归零(Downloading 期间由 setDlProgress 刷新)
+    g_dlTotal = 0;
+}
+
+// Downloading 进度上报(net 层 onProgress → worker 线程; UI 每帧经 dlSnap 读)
+void setDlProgress(uint64_t got, uint64_t total) {
+    std::lock_guard<std::mutex> lk(g_dlMx);
+    g_dlGot = got;
+    g_dlTotal = total;
 }
 
 // ---- 删除已安装插件/扩展 ----
@@ -506,6 +530,13 @@ void updateWorker() {
             size_t q = j.find('"', p + 8);
             if (q == std::string::npos) continue;
             std::string repo = j.substr(p + 8, q - p - 8);
+            std::string branch;   // 旧标记无 branch → 空(更新时回退API查询)
+            size_t bp = j.find("\"branch\":\"");
+            if (bp != std::string::npos) {
+                size_t bq = j.find('"', bp + 10);
+                if (bq != std::string::npos)
+                    branch = j.substr(bp + 10, bq - bp - 10);
+            }
             size_t tp = j.find("\"t\":");
             if (repo.empty() || tp == std::string::npos) continue;
             long long t = atoll(j.c_str() + tp + 4);
@@ -519,7 +550,7 @@ void updateWorker() {
             time_t pushed = parseGithubTime(jStr(jj, "pushed_at"));
             if (pushed > t + 60) {
                 std::lock_guard<std::mutex> lk(g_updMx);
-                g_updPkgs[name] = repo;
+                g_updPkgs[name] = {name, repo, branch};
             }
         }
     } catch (...) {
@@ -530,11 +561,13 @@ void updateWorker() {
 // ---- zip 安装核心 ----
 // zipBuf: 仓库 zip 字节; repoName: 仓库名(扩展目录名)
 // repoFull: "owner/repo"(写入安装标记供更新检测; 可空=无标记)
+// branch: 默认分支(写入标记, 更新时跳过元信息查询; 可空)
 // cancel: 非空时逐文件检查, 取消即清理半装产物并返回 "已取消"
 // 返回空串=成功(msgOut填成功提示), 否则错误消息
 std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                            const std::string& repoName,
                            const std::string& repoFull,
+                           const std::string& branch,
                            std::string& msgOut, bool& pendingOut,
                            const std::atomic<bool>* cancel = nullptr) {
     if (zipBuf.size() < 22 || zipBuf[0] != 'P' || zipBuf[1] != 'K')
@@ -658,11 +691,13 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
             fs::remove_all(dstDir, std::error_code{});
             return "仓库中未找到 Lua 脚本(扩展需含 *.lua)";
         }
-        // 安装标记(dot文件: lua扫描/watcher均跳过): 仓库全名+安装时刻,
-        // 更新检测据此比对 GitHub pushed_at
+        // 安装标记(dot文件: lua扫描/watcher均跳过): 仓库全名+默认分支+安装
+        // 时刻, 更新检测据此比对 GitHub pushed_at, branch 供更新时跳过
+        // 元信息查询(旧标记无 branch 字段, 兼容读取)
         if (!repoFull.empty()) {
-            std::string marker = "{\"repo\":\"" + repoFull +
-                                 "\",\"t\":" + std::to_string(time(nullptr)) +
+            std::string marker = "{\"repo\":\"" + repoFull + "\"" +
+                                 (branch.empty() ? "" : ",\"branch\":\"" + branch + "\"") +
+                                 ",\"t\":" + std::to_string(time(nullptr)) +
                                  "}";
             std::ofstream mk(dstDir / ".fcc_install.json",
                              std::ios::binary | std::ios::trunc);
@@ -740,7 +775,20 @@ void searchWorker() {
     g_searchRunning.store(false, std::memory_order_release);
 }
 
-void downloadWorker(std::string repoRef) {
+// ---- zip 下载候选构建 ----
+// 每分支 [codeload直连, gh-proxy镜像] × [系统浏览器代理, 绕代理直连](#10650
+// 自动尝试两种情况; 未配置代理时不重复)。慢速看门狗对非最终候选在
+// kSlowWinSec 窗口内平均速度 < kSlowMinBps 时中止换下一个 — 直连 GitHub
+// 慢网络(实测~12KB/s)自动切镜像(~100KB/s); 最终候选只靠接收超时防死停
+// (再慢也熬完, 保证可得性)。
+struct DlAttempt {
+    std::string url;
+    bool noProxy = false;
+};
+constexpr double kSlowWinSec = 15.0;             // 测速窗口(含首块起宽限)
+constexpr uint64_t kSlowMinBps = 32ull * 1024;   // <32KB/s 视为慢源
+
+void downloadWorker(std::string repoRef, std::string branchHint) {
     g_dlCancel.store(false, std::memory_order_release);
     std::string fullName = parseRepoRef(repoRef);
     {
@@ -748,10 +796,12 @@ void downloadWorker(std::string repoRef) {
         g_dlTaskSeq++;
         g_dlTask = g_dlTaskSeq;
         g_dlSt = DlSt::Working;
-        g_dlPhase = DlPhase::Downloading;
+        g_dlPhase = DlPhase::FetchingMeta;
         g_dlRepo = fullName;
         g_dlMsg.clear();
         g_dlPendingRestart = false;
+        g_dlGot = 0;
+        g_dlTotal = 0;
     }
     auto cancelled = [&] {
         return g_dlCancel.load(std::memory_order_acquire);
@@ -768,8 +818,13 @@ void downloadWorker(std::string repoRef) {
             break;
         }
         std::string repoName = fullName.substr(fullName.find('/') + 1);
-        // 1. 仓库元信息(默认分支; 失败回退 main/master 依次尝试)
-        std::string branch = fetchDefaultBranch(fullName, &g_dlCancel);
+        // 1. 默认分支: 已知 hint(搜索结果/安装标记)直接用, 省元信息 API
+        //    (慢网络下 fetchDefaultBranch 直连+回退可达数分钟); 未知才查
+        std::string branch = branchHint;
+        if (branch.empty()) {
+            setDl(DlSt::Working, DlPhase::FetchingMeta, "", false);
+            branch = fetchDefaultBranch(fullName, &g_dlCancel);
+        }
         if (cancelled()) { finishCancelled(); break; }
         std::vector<std::string> branches;
         if (!branch.empty()) branches.push_back(branch);
@@ -777,26 +832,72 @@ void downloadWorker(std::string repoRef) {
             if (std::find(branches.begin(), branches.end(), b) == branches.end())
                 branches.push_back(b);
 
-        // 2. 下载 zip: codeload 直连优先, gh-proxy 镜像回退
-        //    (cancel 传入 net 层 — 接收分块间即时中止)
-        std::string zipBody;
-        bool got = false;
-        for (auto& br : branches) {
-            std::string direct =
-                "https://codeload.github.com/" + fullName + "/zip/refs/heads/" + br;
-            std::string mirror = "https://gh-proxy.com/https://github.com/" +
-                                 fullName + "/archive/refs/heads/" + br + ".zip";
-            for (auto& url : {direct, mirror}) {
-                net::HttpResult r = net::get(url, {}, kZipTimeoutMs, &g_dlCancel);
-                if (cancelled()) break;
-                if (r.ok() && r.body.size() >= 22 && r.body.size() < kZipMaxBytes &&
-                    (unsigned char)r.body[0] == 'P' && (unsigned char)r.body[1] == 'K') {
-                    zipBody = std::move(r.body);
-                    got = true;
-                    break;
+        // 2. 下载 zip 候选序列(分支×[直连,镜像]×[代理,绕代理]), 逐个尝试:
+        //    传输失败/非 zip/慢速(看门狗) → 下一个候选
+        std::vector<DlAttempt> attempts;
+        {
+            const bool hasProxy = net::systemProxyConfigured();
+            for (auto& br : branches) {
+                std::string direct =
+                    "https://codeload.github.com/" + fullName +
+                    "/zip/refs/heads/" + br;
+                std::string mirror = "https://gh-proxy.com/https://github.com/" +
+                                     fullName + "/archive/refs/heads/" + br +
+                                     ".zip";
+                if (hasProxy) {
+                    attempts.push_back({direct, false});  // 浏览器代理→codeload
+                    attempts.push_back({mirror, false});  // 浏览器代理→镜像
+                    attempts.push_back({direct, true});   // 绕代理直连
+                    attempts.push_back({mirror, true});
+                } else {
+                    attempts.push_back({direct, false});  // 无代理配置=直连
+                    attempts.push_back({mirror, false});
                 }
             }
-            if (got || cancelled()) break;
+        }
+        std::string zipBody, gotBranch;
+        bool got = false;
+        for (size_t ai = 0; ai < attempts.size() && !got; ai++) {
+            if (cancelled()) break;
+            const DlAttempt& at = attempts[ai];
+            const bool isFinal = (ai + 1 == attempts.size());
+            std::atomic<bool> abortFlag{false};  // 用户取消|慢速中止(net层分块间生效)
+            double tFirst = 0, tWin = 0;
+            uint64_t gotWin = 0;
+            setDl(DlSt::Working, DlPhase::Downloading, "", false);
+            net::HttpResult r = net::get(
+                at.url, {}, kZipTimeoutMs, &abortFlag, at.noProxy,
+                [&](uint64_t g, uint64_t total) {
+                    setDlProgress(g, total);
+                    if (g_dlCancel.load(std::memory_order_relaxed)) {
+                        abortFlag.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    if (isFinal) return;  // 最终候选不因慢速放弃
+                    double now = updNowSec();
+                    if (tFirst == 0) {
+                        tFirst = tWin = now;
+                        gotWin = 0;
+                        return;
+                    }
+                    if (now - tWin >= kSlowWinSec) {
+                        double bps = (double)(g - gotWin) / (now - tWin);
+                        if (bps < (double)kSlowMinBps) {
+                            abortFlag.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                        tWin = now;
+                        gotWin = g;   // 滚动窗口
+                    }
+                });
+            if (cancelled()) break;
+            if (r.ok() && r.body.size() >= 22 && r.body.size() < kZipMaxBytes &&
+                (unsigned char)r.body[0] == 'P' && (unsigned char)r.body[1] == 'K') {
+                zipBody = std::move(r.body);
+                gotBranch = branches[ai / (net::systemProxyConfigured() ? 4 : 2)];
+                got = true;
+                break;
+            }
         }
         if (cancelled()) { finishCancelled(); break; }
         if (!got) {
@@ -810,8 +911,8 @@ void downloadWorker(std::string repoRef) {
         std::vector<uint8_t> zipBuf(zipBody.begin(), zipBody.end());
         std::string msg, err;
         bool pending = false;
-        err = installFromZip(zipBuf, repoName, fullName, msg, pending,
-                             &g_dlCancel);
+        err = installFromZip(zipBuf, repoName, fullName, gotBranch, msg,
+                             pending, &g_dlCancel);
         if (cancelled()) { finishCancelled(); break; }
         if (!err.empty()) {
             setDl(DlSt::Failed, DlPhase::Installing, err, false);
@@ -847,9 +948,9 @@ SearchSnap searchSnap() {
     return s;
 }
 
-bool downloadAsync(const std::string& repoOrUrl) {
+bool downloadAsync(const std::string& repoOrUrl, const std::string& branchHint) {
     if (g_dlRunning.exchange(true, std::memory_order_acq_rel)) return false;
-    std::thread(downloadWorker, repoOrUrl).detach();
+    std::thread(downloadWorker, repoOrUrl, branchHint).detach();
     return true;
 }
 
@@ -862,12 +963,27 @@ DlSnap dlSnap() {
     s.repo = g_dlRepo;
     s.message = g_dlMsg;
     s.pendingRestart = g_dlPendingRestart;
+    s.got = g_dlGot;
+    s.total = g_dlTotal;
     return s;
 }
 
 void cancelDownload() {
     if (g_dlRunning.load(std::memory_order_acquire))
         g_dlCancel.store(true, std::memory_order_release);
+}
+
+void cancelDownloadAndWait(uint32_t maxMs) {
+    if (!g_dlRunning.load(std::memory_order_acquire)) return;
+    g_dlCancel.store(true, std::memory_order_release);
+    // Installing 阶段逐文件检查+清理半装产物(毫秒级); Downloading 阶段无
+    // 落盘可即时放弃 — 停滞连接最迟一个接收超时窗口响应, 超时直接返回
+    // (调用方退出进程, worker 线程随进程终止)
+    uint32_t waited = 0;
+    while (g_dlRunning.load(std::memory_order_acquire) && waited < maxMs) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        waited += 25;
+    }
 }
 
 void removeAsync(RmKind kind, const std::string& name) {
@@ -898,7 +1014,7 @@ std::vector<UpdateInfo> updatesSnap() {
     std::lock_guard<std::mutex> lk(g_updMx);
     std::vector<UpdateInfo> v;
     v.reserve(g_updPkgs.size());
-    for (auto& kv : g_updPkgs) v.push_back({kv.first, kv.second});
+    for (auto& kv : g_updPkgs) v.push_back(kv.second);
     return v;
 }
 

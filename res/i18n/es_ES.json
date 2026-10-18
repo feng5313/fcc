@@ -153,7 +153,7 @@
     "最终收敛检查": "Verificación final de convergencia",
     "保存缓存文件": "Guardando archivos de caché",
     "写入着色器快照": "Escribiendo instantánea de shaders",
-    "完成": "Completado",
+    "完成": "Listo",
     "已提取": "Extraídos",
     "注册时如弹出系统权限确认(UAC)窗口，请点击“是”": "Si aparece una ventana de Control de cuentas de usuario (UAC), haga clic en \"Sí\"",
     "首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…": "La primera instalación precompila todos los shaders (1-5 min aprox., según la máquina y la caché del controlador de GPU). Espere…",
@@ -509,7 +509,6 @@
     "打开设置": "Abrir ajustes",
     "下次再说": "Más tarde",
     "图片": "Imagen",
-
     "始终置顶": "Siempre visible",
     "已启用": "Activado",
     "已禁用": "Desactivado",
@@ -930,7 +929,6 @@
     "复原": "Restablecer",
     "套索": "Lazo",
     "字号": "Tamaño de fuente",
-    "完成": "Listo",
     "容差": "Tolerancia",
     "宽度": "Ancho",
     "对比度": "Contraste",
@@ -1554,6 +1552,12 @@
     "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Objeto estático: la zona sigue rígidamente la tela de toda la imagen (desplazamiento conjunto, sin deformación interna)\nlos efectos meteorológicos (lluvia/nieve/nubes) evitan esta zona",
     "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Rostro: la zona sigue rígidamente la tela de toda la imagen (desplazamiento conjunto, sin deformación interna)\nlos efectos meteorológicos (lluvia/nieve/nubes) evitan esta zona",
     "CUDA设备选择": "Disp. CUDA",
-    "不限制": "Sin límite"
+    "不限制": "Sin límite",
+    "获取仓库信息中...": "Obteniendo información del repositorio...",
+    "退出确认": "Confirmar salida",
+    "有正在下载的扩展，退出将取消下载": "Hay una descarga de extensión en curso; salir la cancelará.",
+    "继续下载": "Seguir descargando",
+    "仍然退出": "Salir de todos modos",
+    "帧率过低，特效级别只能下调": "FPS demasiado bajos, el nivel de efectos solo puede reducirse"
   }
 }

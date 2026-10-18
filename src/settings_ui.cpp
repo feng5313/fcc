@@ -2174,6 +2174,66 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   for (;;) { /* noreturn */ }
 }
 
+// ---- #10645 用户退出前置确认: 市场下载任务进行中 → 弹窗确认 ----
+// 交互路径(WM_CLOSE/键鼠exit/菜单退出)统一先过 requestAppExitConfirm():
+// 无下载任务返回 true(照常退出); 有则置弹窗标记返回 false(本次不退出),
+// drawExitConfirmPopup() 每帧渲染(renderer 全局弹层, 无条件调用):
+//   [继续下载]=撤窗不退出; [仍然退出]=取消下载(Installing 阶段等半装
+//   清理≤1.5s)→shouldExit 走正常退出链。RPC/--exit-sec/壁纸变更等程序化
+//   退出不经过此门卫(自动化不被模态框挂死)。
+static bool s_exitConfirmShown = false;
+
+bool requestAppExitConfirm() {
+  if (s_exitConfirmShown) return false;   // 已在询问(重复关窗/按键忽略)
+  market::DlSnap ds = market::dlSnap();
+  if (ds.st != market::DlSt::Working) return true;
+  s_exitConfirmShown = true;
+  g_viewer.needsUpdate = true;   // 唤醒空闲帧泵绘制弹窗
+  return false;
+}
+
+void drawExitConfirmPopup() {
+  if (!s_exitConfirmShown) return;
+  market::DlSnap ds = market::dlSnap();
+  // 任务已结束(完成/取消/失败) → 前提消失, 撤窗不退出(用户如需可再退出)
+  if (ds.st != market::DlSt::Working) {
+    s_exitConfirmShown = false;
+    g_viewer.needsUpdate = true;
+    return;
+  }
+  // 居中小窗(仅两按钮可收场; 无标题栏关闭钮=无第三条路)
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                          ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dpi(18), dpi(14)));
+  if (ImGui::Begin(_("退出确认"), nullptr,
+                   ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoCollapse |
+                       ImGuiWindowFlags_NoSavedSettings)) {
+    ImGui::TextUnformatted(_("有正在下载的扩展，退出将取消下载"));
+    if (!ds.repo.empty()) ImGui::TextDisabled("%s", ds.repo.c_str());
+    ImGui::Dummy(ImVec2(0, dpi(4)));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0, dpi(6)));
+    float bw = dpi(150.0f);
+    if (ImGui::Button(_("继续下载"), ImVec2(bw, 0))) {
+      s_exitConfirmShown = false;   // 不退出, 继续下载
+    }
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1));
+    bool exitNow = ImGui::Button(_("仍然退出"), ImVec2(bw, 0));
+    ImGui::PopStyleColor();
+    if (exitNow) {
+      s_exitConfirmShown = false;
+      // 取消+Installing 阶段半装产物清理(逐文件检查, 毫秒级; Downloading
+      // 无落盘即时返回; 停滞连接最迟接收超时窗口, 超时放弃等待)
+      market::cancelDownloadAndWait(1500);
+      g_viewer.shouldExit = true;   // 正常退出链(主循环→配置落盘→退出)
+    }
+  }
+  ImGui::End();
+  ImGui::PopStyleVar();
+}
+
 // ============================================================================
 // Right-click context menu
 // ============================================================================
@@ -4825,6 +4885,64 @@ void renderSettingsWindow() {
         }
         ImGui::PopStyleColor();
       };
+      // 任务阶段文案(FetchingMeta=元信息查询, 慢网络下此阶段可达分钟级 —
+      // 显式文案防"卡死"误判)
+      auto dlPhaseText = [&]() -> const char* {
+        if (ds.phase == market::DlPhase::Installing) return _("安装中");
+        if (ds.phase == market::DlPhase::FetchingMeta)
+          return _("获取仓库信息中...");
+        return _("下载中");
+      };
+      // 下载进度后缀(风主令): "3.2/11.5MB 43% 98KB/s"; total未知→"3.2MB 98KB/s"
+      // 速率EWMA平滑(0.25s采样), 任务代次切换自动复位
+      auto dlProgressSuffix = [&]() -> std::string {
+        if (ds.phase != market::DlPhase::Downloading || ds.got == 0)
+          return std::string();
+        static uint64_t s_spdTask = 0, s_spdPrevGot = 0;
+        static double s_spdPrevT = -1e9, s_spdEwma = 0;
+        double now = ImGui::GetTime();
+        if (s_spdTask != ds.task) {
+          s_spdTask = ds.task;
+          s_spdPrevGot = ds.got;
+          s_spdPrevT = now;
+          s_spdEwma = 0;
+        } else if (now - s_spdPrevT > 0.25) {
+          if (now > s_spdPrevT && ds.got >= s_spdPrevGot)
+            s_spdEwma = s_spdEwma * 0.6 +
+                        ((double)(ds.got - s_spdPrevGot) / (now - s_spdPrevT)) *
+                            0.4;
+          s_spdPrevGot = ds.got;
+          s_spdPrevT = now;
+        }
+        auto fmtSz = [](uint64_t b) {
+          char buf[32];
+          if (b >= 10ull * 1024 * 1024)
+            snprintf(buf, sizeof buf, "%.0fMB", b / 1048576.0);
+          else if (b >= 1024)
+            snprintf(buf, sizeof buf, "%.1fKB", b / 1024.0);
+          else
+            snprintf(buf, sizeof buf, "%lluB", (unsigned long long)b);
+          return std::string(buf);
+        };
+        std::string s = " " + fmtSz(ds.got);
+        if (ds.total > 0) {
+          s += "/" + fmtSz(ds.total);
+          int pct = (int)(ds.got * 100 / ds.total);
+          if (pct > 100) pct = 100;
+          char pb[16];
+          snprintf(pb, sizeof pb, " %d%%", pct);
+          s += pb;
+        }
+        if (s_spdEwma > 0) {
+          char sb[32];
+          if (s_spdEwma >= 1048576.0)
+            snprintf(sb, sizeof sb, " %.1fMB/s", s_spdEwma / 1048576.0);
+          else
+            snprintf(sb, sizeof sb, " %.0fKB/s", s_spdEwma / 1024.0);
+          s += sb;
+        }
+        return s;
+      };
       // Done 一次性处理(task 代次去重): 插件→发现清单刷新(新dll即时入列);
       // 扩展→记"安装中"起点(watcher 装载完成前行状态)。启动扫描未完不置
       // 去重标记, 下帧重试。
@@ -5042,10 +5160,10 @@ void renderSettingsWindow() {
           ImGui::TextColored(getAccentColor(), "%s", dlRepoName.c_str());
           ImGui::SameLine();
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-          ImGui::TextUnformatted(
-              ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+          ImGui::Text("%s%s", dlPhaseText(),
+                      dlProgressSuffix().c_str());
           ImGui::PopStyleColor();
-          if (ds.phase == market::DlPhase::Downloading) {
+          if (ds.phase != market::DlPhase::Installing) {
             ImGui::SameLine();
             dlCancelButton("##dlcancel_plug");
           }
@@ -5198,10 +5316,10 @@ void renderSettingsWindow() {
             // 不混染(无磁盘行时下载状态在列表尾部独立伪行); 下载中可取消,
             // zip落盘=安装中
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-            ImGui::TextUnformatted(
-                ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+            ImGui::Text("%s%s", dlPhaseText(),
+                        dlProgressSuffix().c_str());
             ImGui::PopStyleColor();
-            if (ds.phase == market::DlPhase::Downloading) {
+            if (ds.phase != market::DlPhase::Installing) {
               ImGui::SameLine();
               dlCancelButton("##dlcancel_extrow");
             }
@@ -5255,7 +5373,8 @@ void renderSettingsWindow() {
                                   ImVec4(0.45f, 0.75f, 1.0f, 1));
             if (ImGui::SmallButton(
                     (std::string(_("更新")) + "##upd_" + pkg).c_str())) {
-              market::downloadAsync(u.repo);
+              // 安装标记记录的分支随任务传入(旧标记无分支=空→worker查询)
+              market::downloadAsync(u.repo, u.branch);
               market::clearUpdateFlag(pkg);
             }
             ImGui::PopStyleColor();
@@ -5312,10 +5431,10 @@ void renderSettingsWindow() {
             ImGui::TextColored(getAccentColor(), "%s", dlRepoName.c_str());
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-            ImGui::TextUnformatted(
-                ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+            ImGui::Text("%s%s", dlPhaseText(),
+                        dlProgressSuffix().c_str());
             ImGui::PopStyleColor();
-            if (ds.phase == market::DlPhase::Downloading) {
+            if (ds.phase != market::DlPhase::Installing) {
               ImGui::SameLine();
               dlCancelButton("##dlcancel_ext");
             }
@@ -5419,13 +5538,16 @@ void renderSettingsWindow() {
           ImGui::PopStyleColor();
         } else if (ss.st == market::SearchSt::Done) {
           // 过滤已安装项(#9355追记): 仅按磁盘目录判定(远程安装事实);
-          // 同名本地注册目录不算 — 本地行与远程安装是独立条目, 仍可下载
+          // 同名本地注册目录不算 — 本地行与远程安装是独立条目, 仍可下载。
+          // 下载任务进行中的项也隐藏(#10644: 点击下载即从结果列表移除,
+          // 任务状态由扩展/插件列表行或伪行体现; 取消/失败后自动回来)
           std::vector<const market::Repo*> visible;
           {
             std::error_code ec;
             std::filesystem::path extRoot =
                 fcc::utf8ToPath(s_exeDir) / "extensions";
             for (auto& r : ss.repos) {
+              if (dlActive && r.fullName == ds.repo) continue;  // 下载中
               if (r.name.rfind("fcc-extension-", 0) == 0) {
                 auto dir = extRoot / fcc::utf8ToPath(r.name);
                 if (std::filesystem::exists(dir, ec) &&
@@ -5494,7 +5616,8 @@ void renderSettingsWindow() {
                 if (ImGui::SmallButton(
                         (std::string(_("下载")) + "##dl_" + r.fullName)
                             .c_str())) {
-                  market::downloadAsync(r.fullName);
+                  // 搜索结果自带默认分支 → 跳过元信息API查询(慢网络省数分钟)
+                  market::downloadAsync(r.fullName, r.branch);
                 }
                 ImGui::EndDisabled();
               }
@@ -5513,10 +5636,10 @@ void renderSettingsWindow() {
           ImGui::TextDisabled("%s: %s", _("已取消"), ds.repo.c_str());
         } else if (dlActive && dlKind == 0) {
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-          ImGui::TextUnformatted(
-              ds.phase == market::DlPhase::Installing ? _("安装中") : _("下载中"));
+          ImGui::Text("%s%s", dlPhaseText(),
+                      dlProgressSuffix().c_str());
           ImGui::PopStyleColor();
-          if (ds.phase == market::DlPhase::Downloading) {
+          if (ds.phase != market::DlPhase::Installing) {
             ImGui::SameLine();
             ImGui::TextDisabled("%s", ds.repo.c_str());
             ImGui::SameLine();

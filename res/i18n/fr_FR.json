@@ -511,7 +511,6 @@
     "打开设置": "Ouvrir les paramètres",
     "下次再说": "Plus tard",
     "图片": "Image",
-
     "始终置顶": "Toujours au premier plan",
     "已启用": "Activé",
     "已禁用": "Désactivé",
@@ -932,7 +931,6 @@
     "复原": "Réinitialiser",
     "套索": "Lasso",
     "字号": "Taille de police",
-    "完成": "Terminé",
     "容差": "Tolérance",
     "宽度": "Largeur",
     "对比度": "Contraste",
@@ -1555,6 +1553,12 @@
     "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Objet : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone",
     "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Visage : la zone suit rigidement le tissu de l'image entière (déplacement d'ensemble, pas de déformation interne)\nles effets météo (pluie/neige/nuages) évitent cette zone",
     "CUDA设备选择": "Choix périph. CUDA",
-    "不限制": "Illimité"
+    "不限制": "Illimité",
+    "获取仓库信息中...": "Récupération des infos du dépôt...",
+    "退出确认": "Confirmer la sortie",
+    "有正在下载的扩展，退出将取消下载": "Un téléchargement d'extension est en cours ; quitter l'annulera.",
+    "继续下载": "Continuer le téléchargement",
+    "仍然退出": "Quitter quand même",
+    "帧率过低，特效级别只能下调": "FPS trop bas, le niveau d'effets ne peut être que réduit"
   }
 }

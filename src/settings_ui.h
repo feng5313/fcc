@@ -50,6 +50,16 @@ void settingsFlushPending();
 using FccPreExitFn = void (*)();
 extern FccPreExitFn g_fccPreExitHook;
 
+/// #10645 用户退出前置确认：市场下载任务进行中时弹窗确认
+/// （[继续下载]=不退出 / [仍然退出]=取消下载后正常退出链）。
+/// requestAppExitConfirm: 交互退出路径（WM_CLOSE/键鼠 exit/菜单退出）调用；
+/// 返回 true=无下载任务可照常退出；false=已弹确认框（本次不退出）。
+/// 程序化退出（RPC/--exit-sec/壁纸变更等）不经此门卫，自动化不被模态框挂死。
+bool requestAppExitConfirm();
+/// 退出确认弹窗渲染 — 每帧无条件调用（renderer 全局弹层；下载任务结束
+/// 自动撤窗不退出）。
+void drawExitConfirmPopup();
+
 // Render right-click context menu (call inside ImGui frame)
 // Returns true if a menu item was clicked (consumes the right-click)
 void renderContextMenu();

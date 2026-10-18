@@ -232,7 +232,6 @@
     "最终收敛检查": "Final convergence check",
     "保存缓存文件": "Saving cache files",
     "写入着色器快照": "Writing shader snapshot",
-    "完成": "Done",
     "已提取": "Extracted",
     "注册时如弹出系统权限确认(UAC)窗口，请点击“是”": "If a User Account Control (UAC) prompt appears, click \"Yes\"",
     "首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…": "First install pre-compiles all shaders, about 1-5 minutes (depends on machine and GPU driver cache). Please wait…",
@@ -831,7 +830,6 @@
     "打开设置": "Open Settings",
     "下次再说": "Later",
     "图片": "Image",
-
     "始终置顶": "Always on top",
     "已启用": "Enabled",
     "已禁用": "Disabled",
@@ -1670,6 +1668,12 @@
     "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Prop: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area",
     "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Face: area rigidly follows the whole-image cloth (moves as one, no internal deformation)\nweather effects (rain/snow/clouds) avoid this area",
     "CUDA设备选择": "CUDA Device",
-    "不限制": "Unrestricted"
+    "不限制": "Unrestricted",
+    "获取仓库信息中...": "Fetching repository info...",
+    "退出确认": "Exit Confirmation",
+    "有正在下载的扩展，退出将取消下载": "An extension download is in progress. Exiting will cancel it.",
+    "继续下载": "Keep Downloading",
+    "仍然退出": "Exit Anyway",
+    "帧率过低，特效级别只能下调": "FPS too low, effect level can only be lowered"
   }
 }

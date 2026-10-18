@@ -777,7 +777,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   // consumes the message.
   switch (msg) {
   case WM_CLOSE:
-    // 最先处理：不要让 ImGui / DestroyWindow / 当前帧拖住退出
+    // #10645: 市场下载任务进行中 → 弹退出确认框(下一帧渲染), 本次不退出;
+    // 其余路径保持原语义: 最先处理, 不让 ImGui/DestroyWindow/当前帧拖住退出
+    if (!requestAppExitConfirm()) {
+      g_viewer.needsUpdate = true;   // 唤醒帧泵渲染确认框
+      return 0;
+    }
     fccForceExitNow(0, 200);
     return 0;
   case WM_KEYDOWN:

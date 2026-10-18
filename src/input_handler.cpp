@@ -598,14 +598,14 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       if (act == "close_popup") {
         popupClosed = escCloseImGuiUI();
       } else if (act == "exit") {
-        if (!popupClosed && !g_noExit)
-          v.shouldExit = true;
+        if (!popupClosed && !g_noExit && requestAppExitConfirm())
+          v.shouldExit = true;   // #10645 下载中→弹确认框不退出
       }
     }
     break;
   }
   case GLFW_KEY_Q:
-    if (!g_noExit)
+    if (!g_noExit && requestAppExitConfirm())
       v.shouldExit = true;
     break;
   case GLFW_KEY_F1:
@@ -1131,7 +1131,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         }
         if (!g_noExit) {
           dbgPrint("[退出] keybind触发退出\n");
-          v.shouldExit = true;
+          if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
+            v.shouldExit = true;
         }
         return;   // 单动作粒度=函数返回
       }
@@ -2775,10 +2776,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
               !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
               !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
-              !editor::isEditorActive() &&
-              !v.imageHidden) { // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
+               !editor::isEditorActive() &&
+               !v.imageHidden) { // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
-    v.shouldExit = true;
+    if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
+      v.shouldExit = true;
   }
 
   // 鼠标不在我们的窗口上（被其他窗口遮挡或区域外）→ 不处理拖拽等交互
@@ -2847,7 +2849,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!lmbDownNow && v.lmbWasDown) {
         if (s_lmbPressedOnCloseBtn && onCloseBtn) {
           dbgPrint("[退出] 信息栏退出按钮被点击\n");
-          v.shouldExit = true;
+          if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
+            v.shouldExit = true;
         }
         if (s_lmbPressedOnMinBtn && onMinBtn) {
           dbgPrint("[最小化] 信息栏最小化按钮被点击\n");
@@ -2893,7 +2896,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!lmbDownNow && v.lmbWasDown) {
         if (s_lmbPressedOnImgCloseBtn && onCloseBtn) {
           dbgPrint("[退出] 图片右上角退出按钮被点击\n");
-          v.shouldExit = true;
+          if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
+            v.shouldExit = true;
         }
         if (s_lmbPressedOnImgMinBtn && onMinBtn) {
           // 图片右上角最小化按钮 → 隐藏图片与图片阴影（不最小化窗口）。
@@ -3055,17 +3059,28 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           } else {
             // 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
             int newFx = (aq::mode() + 1) % 5;
-            aq::setMode(newFx);
-            g_config.fxQuality = newFx;
-            settingsSave();
-            // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
-            // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
-            const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                       _("特效:中"), _("特效:高"),
-                                       _("特效:自动")};
-            v.showToast(fxLabels[newFx]);
-            v.showInfoBar();
-            v.needsUpdate = true;
+            // #10652: 平均帧率<20(信息栏FPS同口径 v.fps)时禁止升档 —
+            // 切入低/中/高固定档会进一步压垮渲染; 下调(→无)与转自动
+            // (负载自适应降级, 自保护)放行; fps=0(尚无样本)不拦
+            if (newFx >= 1 && newFx <= 3 && v.fps > 0.f && v.fps < 20.f) {
+              char fb[24];
+              snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
+              v.showToast(std::string(_("帧率过低，特效级别只能下调")) +
+                          " (" + fb + ")");
+              v.showInfoBar();
+            } else {
+              aq::setMode(newFx);
+              g_config.fxQuality = newFx;
+              settingsSave();
+              // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
+              // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
+              const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                         _("特效:中"), _("特效:高"),
+                                         _("特效:自动")};
+              v.showToast(fxLabels[newFx]);
+              v.showInfoBar();
+              v.needsUpdate = true;
+            }
           }
         }
         // 导航三按钮 — 左切换/右切换=切图；播放/暂停=媒体控制(同空格键)或幻灯片开关

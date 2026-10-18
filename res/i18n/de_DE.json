@@ -509,7 +509,6 @@
     "打开设置": "Einstellungen öffnen",
     "下次再说": "Später",
     "图片": "Bild",
-
     "始终置顶": "Immer im Vordergrund",
     "已启用": "Aktiviert",
     "已禁用": "Deaktiviert",
@@ -929,7 +928,6 @@
     "复原": "Zurücksetzen",
     "套索": "Lasso",
     "字号": "Schriftgröße",
-    "完成": "Fertig",
     "容差": "Toleranz",
     "宽度": "Breite",
     "对比度": "Kontrast",
@@ -1553,6 +1551,12 @@
     "静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Statisches Objekt: Bereich folgt starr dem Ganzbild-Stoff (Gesamtverschiebung, keine innere Verformung)\nWettereffekte (Regen/Schnee/Wolken) meiden diesen Bereich",
     "人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n天气效果(雨/雪/云雾)避开此区域": "Gesicht: Bereich folgt starr dem Ganzbild-Stoff (Gesamtverschiebung, keine innere Verformung)\nWettereffekte (Regen/Schnee/Wolken) meiden diesen Bereich",
     "CUDA设备选择": "CUDA-Gerät",
-    "不限制": "Unbegrenzt"
+    "不限制": "Unbegrenzt",
+    "获取仓库信息中...": "Repo-Infos werden abgerufen...",
+    "退出确认": "Beenden bestätigen",
+    "有正在下载的扩展，退出将取消下载": "Ein Erweiterungs-Download läuft; beim Beenden wird er abgebrochen.",
+    "继续下载": "Download fortsetzen",
+    "仍然退出": "Trotzdem beenden",
+    "帧率过低，特效级别只能下调": "FPS zu niedrig, die Effektstufe kann nur gesenkt werden"
   }
 }

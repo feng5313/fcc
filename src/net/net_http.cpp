@@ -105,8 +105,11 @@ static std::wstring toWide(const std::string& s) {
 
 // ---- 内部：读响应体（ReceiveResponse 之后调用，循环直到 EOF） ----
 // cancel 非空时每个分块间检查，置位即中止（err=ERROR_CANCELLED）。
+// onProgress 非空时每接收一块回调 (已收字节, 总字节)。
 static bool readBody(HINTERNET hRequest, std::string& out,
-                     const std::atomic<bool>* cancel) {
+                     const std::atomic<bool>* cancel, uint64_t total = 0,
+                     const std::function<void(uint64_t, uint64_t)>& onProgress =
+                         {}) {
     out.clear();
     for (;;) {
         if (cancel && cancel->load(std::memory_order_relaxed)) {
@@ -122,6 +125,7 @@ static bool readBody(HINTERNET hRequest, std::string& out,
         DWORD read = 0;
         if (!WinHttpReadData(hRequest, &out[old], avail, &read)) return false;
         out.resize(old + read);
+        if (onProgress) onProgress((uint64_t)out.size(), total);
         if (read == 0) return true;
     }
 }
@@ -138,10 +142,12 @@ static void addHeaders(HINTERNET hRequest, const HttpHeaders& headers) {
 
 // ---- 内部：一次同步请求（GET/POST 通用；body 为空 = GET） ----
 static HttpResult requestOnce(const std::string& method, const std::string& url,
-                              const std::string& body, const HttpHeaders& headers,
-                              uint32_t timeoutMs,
-                              const std::atomic<bool>* cancel = nullptr,
-                              bool noProxy = false) {
+                               const std::string& body, const HttpHeaders& headers,
+                               uint32_t timeoutMs,
+                               const std::atomic<bool>* cancel = nullptr,
+                               bool noProxy = false,
+                               const std::function<void(uint64_t, uint64_t)>&
+                                   onProgress = {}) {
     HttpResult rv;
 
     if (cancel && cancel->load(std::memory_order_relaxed)) {
@@ -214,7 +220,18 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz,
                                 WINHTTP_NO_HEADER_INDEX)) {
             rv.status = status;
-            if (!readBody(hRequest, rv.body, cancel)) {
+            // Content-Length(缺失/chunked=0) — 供进度回调
+            uint64_t total = 0;
+            {
+                DWORD cl = 0, clSz = sizeof(cl);
+                if (WinHttpQueryHeaders(hRequest,
+                                        WINHTTP_QUERY_CONTENT_LENGTH |
+                                            WINHTTP_QUERY_FLAG_NUMBER,
+                                        WINHTTP_HEADER_NAME_BY_INDEX, &cl, &clSz,
+                                        WINHTTP_NO_HEADER_INDEX))
+                    total = cl;
+            }
+            if (!readBody(hRequest, rv.body, cancel, total, onProgress)) {
                 rv.err = GetLastError();
                 rv.status = 0;
             }
@@ -231,14 +248,31 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
     return rv;
 }
 
+// ---- 内部: 系统(浏览器/WinINET)代理配置探测(缓存; #10650) ----
+bool systemProxyConfigured() {
+    static bool cached = [] {
+        WINHTTP_CURRENT_USER_IE_PROXY_CONFIG cfg = {};
+        // 无用户会话的服务上下文会失败 → 视为无代理(直连)
+        if (!WinHttpGetIEProxyConfigForCurrentUser(&cfg)) return false;
+        bool has = cfg.fAutoDetect ||
+                    (cfg.lpszProxy && cfg.lpszProxy[0]) ||
+                    (cfg.lpszAutoConfigUrl && cfg.lpszAutoConfigUrl[0]);
+        if (cfg.lpszProxy) GlobalFree(cfg.lpszProxy);
+        if (cfg.lpszProxyBypass) GlobalFree(cfg.lpszProxyBypass);
+        if (cfg.lpszAutoConfigUrl) GlobalFree(cfg.lpszAutoConfigUrl);
+        return has;
+    }();
+    return cached;
+}
+
 HttpResult get(const std::string& url, const HttpHeaders& headers,
                uint32_t timeoutMs, const std::atomic<bool>* cancel,
-               bool noProxy) {
+               bool noProxy, const std::function<void(uint64_t, uint64_t)>& onProgress) {
     HttpResult rv = requestOnce("GET", url, std::string(), headers, timeoutMs,
-                                cancel, noProxy);
+                                cancel, noProxy, onProgress);
     if (!rv.ok() && isConnectClassError(rv.err))
         rv = requestOnce("GET", rewriteUrlIpv4(url), std::string(), headers,
-                         timeoutMs, cancel, noProxy);
+                         timeoutMs, cancel, noProxy, onProgress);
     return rv;
 }
 

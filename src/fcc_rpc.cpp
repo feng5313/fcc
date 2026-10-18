@@ -705,13 +705,15 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
         return true;
     }
     if (!strcmp(op, "download")) {
-        // args.repo = "owner/repo" 或完整 URL; busy 时忽略(单任务串行)
+        // args.repo = "owner/repo" 或完整 URL; args.branch = 已知默认分支
+        // (搜索结果/安装标记; 传入则跳过元信息API查询); busy 时忽略(单任务串行)
         std::string repo = args.value("repo", args.value("url", ""));
         if (repo.empty()) {
             out["error"] = "market.download: missing 'repo'";
             return true;
         }
-        bool started = market::downloadAsync(repo);
+        std::string branch = args.value("branch", "");
+        bool started = market::downloadAsync(repo, branch);
         out["ok"] = started;
         if (!started) out["busy"] = true;
         out["note"] = "async; poll market.status";
@@ -821,14 +823,21 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
         default: dlName = "idle"; break;
         }
         out["download"]["state"] = dlName;
-        // working 子阶段: downloading(拉zip) / installing(解压落盘)
-        out["download"]["phase"] =
-            ds.phase == market::DlPhase::Installing ? "installing"
-                                                    : "downloading";
+        // working 子阶段: fetching(仓库元信息API) / downloading(拉zip) /
+        // installing(解压落盘)
+        const char* phName = "downloading";
+        switch (ds.phase) {
+        case market::DlPhase::FetchingMeta: phName = "fetching"; break;
+        case market::DlPhase::Installing: phName = "installing"; break;
+        default: break;
+        }
+        out["download"]["phase"] = phName;
         out["download"]["task"] = ds.task;
         out["download"]["repo"] = ds.repo;
         out["download"]["message"] = ds.message;
         out["download"]["pending_restart"] = ds.pendingRestart;
+        out["download"]["got"] = ds.got;    // Downloading 已收字节(进度)
+        out["download"]["total"] = ds.total; // 总字节(0=未知/chunked)
         const char* rmName;
         switch (rs.st) {
         case market::RmSt::Working: rmName = "working"; break;

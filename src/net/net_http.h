@@ -38,15 +38,22 @@ struct HttpResult {
 // 默认超时：解析 5s / 连接 5s / 发送 10s / 接收 15s（毫秒）
 constexpr uint32_t kDefaultTimeoutMs = 15000;
 
+// 系统(浏览器/WinINET)代理是否已配置 — 首次调用探测并缓存。
+// true 时调用方可依次尝试 [默认(走代理), noProxy(直连)] 两种情况(#10650)。
+bool systemProxyConfigured();
+
 // GET 请求。url 形如 https://host/path?query（http 也支持）。
 // cancel 非空时在请求前与每个接收分块间检查，置位即中止
 // （err=ERROR_CANCELLED；供大文件下载的即时取消）。
 // noProxy=true 绕过系统代理直连(搜索类请求避免代理出口被降级)。
+// onProgress(可选): 每接收一块调用 (已收字节, 总字节; Content-Length 缺失
+// 或 chunked 时 total=0)。调用线程=本函数调用线程(worker)。
 HttpResult get(const std::string& url,
                const HttpHeaders& headers = {},
                uint32_t timeoutMs = kDefaultTimeoutMs,
                const std::atomic<bool>* cancel = nullptr,
-               bool noProxy = false);
+               bool noProxy = false,
+               const std::function<void(uint64_t, uint64_t)>& onProgress = {});
 
 // POST 请求（body 原始字节；Content-Type 等由 headers 传入，缺省 application/json）。
 HttpResult post(const std::string& url,
