@@ -1338,16 +1338,16 @@ namespace {
 // 物种morph参数 — 通用模型=雀形目基准(span 2.0), 相对值
 //   wingSpan翼展 (翼平面形状=前缘/弦长曲线由bird_mesh_data.h的kSpLE/kSpCH
 //   参考图表独立精确控制, 不再用标量近似)
-//   neckLen颈长 neckDroop颈S下垂 headS头缩放
+//   neckLen颈长 neckDroop颈S下垂 headS头长(z) headThin头粗细(x/y截面)
 //   beakLen喙长 beakDepth喙深
-//   bodyLen躯干长 girth躯干围度
+//   bodyLen躯干长 girth躯干围度(x宽+y厚)
 //   tailLen尾长 tailSpread尾展 tailFork尾叉深
 //   footLen脚后伸 footSize脚粗细
 //   overallScale整体体型(所有轴均匀, 展幅0.5~2.7拉开辨识度; 均匀缩放不改法线)
 struct BirdMorph {
     const char* name;
     float wingSpan;
-    float neckLen, neckThin, neckDroop, headS;
+    float neckLen, neckThin, neckDroop, headS, headThin;
     float beakLen, beakDepth;
     float bodyLen, girth;
     float tailLen, tailSpread, tailFork;
@@ -1360,17 +1360,19 @@ struct BirdMorph {
 // 翼平面形状(照参考图俯视): kSpLE前缘后掠曲线/kSpCH弦长分布 — 燕镰刀锐尖/
 //   鹰宽板恒弦/鸥长尖/鸽雀短圆/火烈鸟圆头, 生成脚本描点CR采样17站
 const BirdMorph kBirdMorph[10] = {
-    // name      span  neck  thin droop  head  beakL beakD  body girth tailL tailS fork  footL footS scale
-    {"sparrow",   1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 0.85f, 0.95f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"swallow",   1.25f, 0.80f, 0.80f, 0.00f, 0.85f, 0.45f, 0.55f, 0.50f, 0.90f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
-    {"eagle",     1.28f, 1.05f, 1.00f, 0.00f, 1.30f, 1.00f, 1.60f, 0.68f, 1.15f, 0.80f, 1.45f, 0.05f, 1.10f, 1.25f, 1.50f},
-    {"goose",     1.15f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.55f, 0.90f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"crane",     1.25f, 4.00f, 0.45f, 0.06f, 0.85f, 1.70f, 0.80f, 0.60f, 1.05f, 0.55f, 0.90f, 0.05f, 5.20f, 1.00f, 1.55f},
-    {"pigeon",    1.05f, 1.20f, 0.90f, 0.00f, 1.00f, 0.70f, 0.90f, 0.78f, 1.45f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 0.80f, 1.00f, 0.80f, 1.35f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
-    {"gooseV",    1.15f, 2.60f, 0.72f, 0.02f, 0.90f, 1.15f, 1.20f, 0.88f, 1.30f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
-    {"seagull",   1.38f, 1.30f, 0.85f, 0.02f, 0.95f, 1.40f, 1.00f, 0.70f, 1.10f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
-    {"flamingo",  1.12f, 5.00f, 0.40f, 0.10f, 0.75f, 1.30f, 0.90f, 0.55f, 1.20f, 0.45f, 1.00f, 0.05f, 6.80f, 0.90f, 1.30f},
+    // name      span  neck  thin droop  head hThin beakL beakD  body girth tailL tailS fork  footL footS scale
+    {"sparrow",   1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 1.90f, 0.80f, 1.00f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"swallow",   1.25f, 0.80f, 0.80f, 0.00f, 0.85f, 0.85f, 0.45f, 0.55f, 1.00f, 1.00f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
+    // eagle: 除翅膀外整体粗细减半(girth/neckThin/headThin/beakD/tailS/footS ×0.5)
+    {"eagle",     1.28f, 1.05f, 0.50f, 0.00f, 1.30f, 0.65f, 1.00f, 0.80f, 1.00f, 0.75f, 0.80f, 0.40f, 0.05f, 1.10f, 0.625f, 1.50f},
+    // goose/gooseV: 脖子连头改细一半(neckThin/headThin/beakD ×0.5)
+    {"goose",     1.50f, 2.60f, 0.36f, 0.02f, 0.90f, 0.45f, 1.15f, 0.60f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"crane",     1.63f, 6.00f, 0.45f, 0.06f, 0.85f, 0.85f, 1.70f, 0.80f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 7.80f, 1.00f, 1.55f},
+    {"pigeon",    1.05f, 1.20f, 0.90f, 0.00f, 1.00f, 1.00f, 0.70f, 0.90f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
+    {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 1.90f, 0.80f, 1.00f, 1.00f, 1.00f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"gooseV",    1.50f, 2.60f, 0.36f, 0.02f, 0.90f, 0.45f, 1.15f, 0.60f, 1.00f, 1.00f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
+    {"seagull",   1.79f, 1.30f, 0.85f, 0.02f, 0.95f, 0.95f, 1.40f, 1.00f, 1.00f, 1.00f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
+    {"flamingo",  1.46f, 7.50f, 0.40f, 0.10f, 0.75f, 0.75f, 1.30f, 0.90f, 1.00f, 1.00f, 0.45f, 1.00f, 0.05f, 10.20f, 0.90f, 1.30f},
 };
 
 float birdSs(float a, float b, float x) {          // smoothstep
@@ -1453,12 +1455,12 @@ ParticleMesh generateBirdMesh(int variant) {
         // x: 翼展(绕翼根)/头宽/颈缩细/躯干围度/尾展 (顺序混合)
         float xw = (x >= 0 ? 1.0f : -1.0f) * (birddata::kWingRootX + (ax - birddata::kWingRootX) * sp.wingSpan);
         float xnew = x * sp.girth * (1 - wWing) + xw * wWing;
-        xnew = xnew * (1 - wHead) + x * sp.headS * wHead;
+        xnew = xnew * (1 - wHead) + x * sp.headThin * wHead;
         xnew = xnew * (1 - wNeck) + x * sp.neckThin * wNeck;
         xnew = xnew * (1 - wTail) + x * sp.tailSpread * wTail;
         xnew = xnew * (1 - wFoot) + x * sp.footSize * wFoot;   // 脚横细
-        // y: 躯干厚/颈S下垂+颈缩细/头高/喙深/脚粗
-        float ynew = y * (1 + (sp.girth - 1) * 0.6f * wTorso);
+        // y: 躯干厚(围度各向同性=截面圆)/颈缩细+颈S下垂/头高/喙深/脚粗
+        float ynew = y * (1 + (sp.girth - 1) * 1.0f * wTorso);
         {
             // 颈缩细: 绕颈部中轴高度中心缩放
             float neckY0 = birddata::kBodyBotY * 0.25f;
@@ -1470,10 +1472,11 @@ ParticleMesh generateBirdMesh(int variant) {
             t = t < 0 ? 0 : (t > 1 ? 1 : t);
             ynew -= sp.neckDroop * 0.35f * sinf(3.14159f * t) * wNeck;
         }
-        ynew = ynew * (1 - wHead) + y * sp.headS * wHead;
+        ynew = ynew * (1 - wHead) + y * sp.headThin * wHead;
         ynew = ynew * (1 - wBeak) + y * sp.beakDepth * wBeak;
-        const float footY0 = birddata::kFootTopY;   // 缩细锚点=腿根(贴体腹), 细腿时底棱上收
-        float yFoot = (y - footY0) * sp.footSize + footY0;
+        const float footG = 1.0f + (sp.girth - 1);        // 腿随躯干围度等比, 保持贴腹面
+        const float footY0 = birddata::kFootTopY * footG; // 缩细锚点=腿根(腹面)
+        float yFoot = (y * footG - footY0) * sp.footSize + footY0;
         ynew = ynew * (1 - wFoot) + yFoot * wFoot;
         // z: 翼平面形状 — mesh翼顶点(kSlot=站*6+f序)直查物种表(kSpTab:
         // 17站×6弦向槽, 照参考图9控制点PCHIP采样+翼指锯齿, 生成脚本单一真源),
@@ -1657,7 +1660,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 330; // 飞鸟: slot编码6进制修复(旧10进制越界UB)+SPEC R5照参考图校准+PCHIP圆滑插值
+static const uint32_t MESH_CACHE_VERSION = 336; // #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
