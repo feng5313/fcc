@@ -346,6 +346,13 @@ struct OverlayState {
   // 仅主线程读写 (面板/frameUpdate/load), 无需互斥。
   std::unordered_map<std::string, std::string> imageWeather;
 
+  // 媒体文件路径 → 水波(涟漪)参数 (#10321风主二令: 水波脱离特效编辑
+  // 粒子列表, 参照天气系统模式 — 独立"ripple" JSON节持久化, 不再以槽位
+  // 驻留imageParticles; 旧档particles数组内水波槽由loadFromJson迁移剥离)。
+  // 主线程写(ensure/水面分区滑条/切图load), 粒子GL线程读
+  // (getRippleSlotWind鱼群风向) → g_imgPartMtx保护(同imageParticles)。
+  std::unordered_map<std::string, particles::ParticleSettings> imageRipple;
+
   // 当前图片路径
   std::string currentImage;
 

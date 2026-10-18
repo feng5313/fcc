@@ -6,6 +6,7 @@
 #include "config.h"        // g_config
 #include "ui_theme.h"      // getAccentColor
 #include "curve.h"         // OverlayState / imageParticles
+#include "fx_curve_mask.h" // fxcurvemask::active (水波mask在场判定, rippleFrameTick)
 #include "gl_helpers.h"    // ensureFBO, g_fbo, myGl*
 #include "i18n.h"          // _()
 #include "image_decoder.h" // PixelData
@@ -2091,6 +2092,11 @@ void ParticleUI::updateAndRender(float dt) {
 }
 
 void ParticleUI::renderUI() {
+  // #10321风主二令: 水波发射器每帧自愈tick(天气模式) — renderer每帧调用
+  // renderUI(面板开关无关), 面板slot重建clearEmitters后模块id失效时
+  // 按type签名校验重建; 须在视频模式/showUI_早退之前(独立于面板生命周期)
+  rippleFrameTick();
+
   // 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
   // 视频播放时粒子GL冻结(与视频NV-DX抢设备), 面板无意义且编辑会写入视频路径
   // 的持久化配置。强制关闭+结束十字星拖拽, 落入下方!showUI_早退。
@@ -2247,38 +2253,6 @@ void ParticleUI::renderUI() {
     if (currentSlot_ < 0)
       currentSlot_ = 0;
 
-    // #10321 风主令: 水波slot(水面线框自动补槽, 参数走「水面」分区编辑)
-    // 不在粒子列表下拉框显示 — Splash(旧水花)已合并为水波, 一并过滤
-    auto slotIsRipple = [&](int idx) -> bool {
-      if (idx < 0 || idx >= slotCount)
-        return false;
-      int st = vec[idx].selectedType;
-      if (st == (int)ParticleType::Splash)
-        st = (int)ParticleType::Ripple;
-      return st == (int)ParticleType::Ripple;
-    };
-    int firstVisible = -1;
-    int visibleCount = 0;
-    for (int i = 0; i < slotCount; i++) {
-      if (slotIsRipple(i))
-        continue;
-      if (firstVisible < 0)
-        firstVisible = i;
-      visibleCount++;
-    }
-    // currentSlot_停在水波槽(旧档选中/删槽后下标漂移)且有可见槽 → 切回
-    // 首个可见槽(与combo切换同语义); 水波槽由ensureWaterRippleParticle
-    // 自动管理, 此处不回写面板成员(防覆盖「水面」分区已调好的参数)
-    if (slotIsRipple(currentSlot_) && firstVisible >= 0) {
-      currentSlot_ = firstVisible;
-      setMembersFromSettings(vec[currentSlot_]);
-      currentPreset_ = vec[currentSlot_].preset;
-      if (currentSlot_ < (int)slotEmitterGroups_.size())
-        emitterIds_ = slotEmitterGroups_[currentSlot_];
-      else
-        emitterIds_.clear();
-    }
-
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
@@ -2369,24 +2343,15 @@ void ParticleUI::renderUI() {
       return std::string(out);
     };
 
-    if (visibleCount == 0) {
+    if (slotCount == 0) {
       // 空列表: 显示提示文字 + 添加按钮 (不自动创建, 等待用户操作)
-      // (全部slot为自动水波槽时同样示空态 — 水波槽不参与面板编辑#10321)
       ImGui::TextDisabled(_(u8"暂无粒子配置"));
       ImGui::SameLine();
       if (ImGui::Button(TI(u8"添加", "##addfirst").c_str())) {
-        // 真空列表: 克隆当前面板成员(原语义); 全水波槽: 面板成员=水波
-        // 参数, 克隆会再造一个隐藏槽 → 改用默认落叶槽
-        bool allRipple = (slotCount > 0);
-        ParticleSettings newSlot = allRipple ? ParticleSettings{}
-                                             : getSettings();
-        if (allRipple) {
-          setMembersFromSettings(newSlot);
-          currentPreset_ = -1;
-        }
+        ParticleSettings newSlot = getSettings();
         vec.push_back(newSlot);
-        currentSlot_ = (int)vec.size() - 1;
-        slotEmitterGroups_.resize(vec.size());
+        currentSlot_ = 0;
+        slotEmitterGroups_.resize(1);
         emitterIds_.clear();
         rebuildCurrentSlotEmitter(); // 有数据即激活 (#10227)
         g_overlay.save(g_overlay.currentImage);
@@ -2405,8 +2370,6 @@ void ParticleUI::renderUI() {
       ImGui::PushItemWidth(contentW * 0.5f);
       if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
         for (int i = 0; i < slotCount; i++) {
-          if (slotIsRipple(i))
-            continue; // #10321: 自动水波槽不在列表显示
           char label[256];
           snprintf(label, sizeof(label), "%s", getSlotName(i).c_str());
           bool selected = (currentSlot_ == i);
@@ -4031,19 +3994,25 @@ void ParticleUI::renderUI() {
       auto it = g_overlay.imageParticles.find(curPath);
       bool hasExistingSettings =
           (it != g_overlay.imageParticles.end() && !it->second.empty());
-      // 保存条件: 有预设/本图已有保存记录 (无数据无预设的空面板不写盘)
-      bool shouldSave = currentPreset_ >= 0 || hasExistingSettings;
+      // 保存条件: 有预设/本图已有保存记录/当前槽发射器已建
+      // (#10321风主令: 空列表点「自定义」类型按钮=用户已显式配置 —
+      // 首槽即时落盘, 粒子列表立即显示新粒子; 空面板无发射器不写盘
+      // 语义保留)
+      bool shouldSave = currentPreset_ >= 0 || hasExistingSettings ||
+                        !emitterIds_.empty();
       if (shouldSave) {
         // 确保有vector且currentSlot_有效
         auto &vec = g_overlay.imageParticles[curPath];
-        if (vec.empty())
+        bool firstSlot = vec.empty();
+        if (firstSlot)
           vec.push_back(newSettings);
         if (currentSlot_ < 0 || currentSlot_ >= (int)vec.size())
           currentSlot_ = 0;
         // 字段级比较 — memcmp会连同bool后padding垃圾字节(栈残留
         // 逐帧变化)一起比较, 每帧误判changed→saveToJson每帧
         // 全量写盘(SSD磨损+I/O卡顿); operator==对padding免疫
-        bool changed = vec[currentSlot_] != newSettings;
+        // (首槽推入强制视为变更 — 即时写盘, 否则仅在下次滑条改动时落盘)
+        bool changed = firstSlot || vec[currentSlot_] != newSettings;
         if (changed) {
           vec[currentSlot_] = newSettings;
           lastAppliedSettings_ =
@@ -5022,6 +4991,10 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   }
 }
 
+// 前置声明 — 水波模块参数读取(定义见文件后部#10321水波模块块;
+// syncAllEmitterTransforms鱼群风向源在此前引用)
+static bool loadRippleSettings(ParticleSettings &out);
+
 void ParticleUI::syncAllEmitterTransforms() {
   // 图片拖动/缩放后: 粒子靠 viewDelta 跟随, 但发射器若停在旧世界坐标,
   // 新粒子会在图外生成并被边界立刻回收 → 短寿命的第2+配置表现为"停发"
@@ -5045,15 +5018,12 @@ void ParticleUI::syncAllEmitterTransforms() {
     list = &lastAppliedSettings_;
 
   if (list) {
-    // 扫描当前图的水波slot风向 — 鱼群逆风侧发射方向来源
+    // 读当前图水波条目风向 — 鱼群逆风侧发射方向来源
+    // (#10321: 水波参数移imageRipple独立节, 不再扫粒子列表)
     rippleWindDirDeg_ = -1.0f;
-    for (const auto &ps : *list) {
-      if (ps.selectedType == (int)ParticleType::Ripple ||
-          ps.selectedType == (int)ParticleType::Splash) {
-        rippleWindDirDeg_ = ps.windDirection;
-        break;
-      }
-    }
+    ParticleSettings rrs;
+    if (loadRippleSettings(rrs))
+      rippleWindDirDeg_ = rrs.windDirection;
     for (int si = 0; si < (int)list->size(); si++) {
       if (si >= (int)slotEmitterGroups_.size())
         continue;
@@ -5696,7 +5666,15 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
     emitterIds_.clear();
 }
 
-// 水波自动补槽settings直构 —
+// ── 水波(涟漪)模块 — #10321风主二令: 参照天气系统雨/雪/冰雹模式 ──
+// 参数: g_overlay.imageRipple独立"ripple"JSON节(不再以槽位驻留
+// imageParticles — 特效编辑粒子列表与水波彻底解耦, 面板slot操作/
+// 下拉框/序号命名零水波感知); 发射器: 模块自持id s_rippleEmId(不进
+// 面板slotEmitterGroups_), 每帧rippleFrameTick按type签名校验自愈
+// (面板slot重建clearEmitters后自动重建, 同syncWeatherParticles模式)。
+static int s_rippleEmId = -1;
+
+// 水波默认参数直构 —
 // 值域与面板 applyTypeDefaults(Ripple,true)+getSettings() 完全等价, 但
 // 零面板成员触碰(ensure每帧路径防槽位竞态专用):
 //   count=1 rate=12 emitMode=0(全图) lightDirStr=0.18(→DX水波高光);
@@ -5704,7 +5682,7 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
 //   vfxD=0.6 vfxE=0.8 vfxF=0.6; 经典色(200,0.20,0.52); aniso关(天蓝,0.4)
 //   normalMap关; 其余字段取 ParticleSettings NSDMI 默认(与applyTypeDefaults
 //   全量重置后的值一致: 风3/向300°/湍流1/视角0.5/光照roll90·pitch0)。
-static ParticleSettings makeRippleAutoSlotSettings() {
+static ParticleSettings defaultRippleSettings() {
   ParticleSettings s{};
   constexpr ParticleType T = ParticleType::Ripple;
   const TypeParams tp = getDefaultParams(T);
@@ -5739,6 +5717,43 @@ static ParticleSettings makeRippleAutoSlotSettings() {
   return s;
 }
 
+// 读当前图水波参数 — imageRipple条目优先, 无条目回默认值;
+// 返回值=条目在场(getRippleSlotLight/Wind的存在语义, 同旧"slot在册")
+static bool loadRippleSettings(ParticleSettings &out) {
+  // g_overlay 已由 curve.h 全局声明(extern) — 自由函数内块级extern会
+  // 在particles域再造同名新实体(LNK2019), 直接使用
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
+  auto it = g_overlay.imageRipple.find(g_overlay.currentImage);
+  if (it != g_overlay.imageRipple.end()) {
+    out = it->second;
+    return true;
+  }
+  out = defaultRippleSettings();
+  return false;
+}
+
+// 模块水波发射器在场且归属正确(type签名 — clearEmitters后槽位可能被
+// 面板slot复用, 单查id范围会误认; 面板slot永不再造水波type)
+static bool rippleEmitterAlive() {
+  if (!g_particleSystem || s_rippleEmId < 0 ||
+      s_rippleEmId >= g_particleSystem->getEmitterCount())
+    return false;
+  int t = g_particleSystem->getEmitter(s_rippleEmId).type;
+  return t == (int)ParticleType::Ripple ||
+         t == (int)ParticleType::Splash;
+}
+
+void ParticleUI::rippleFrameTick() {
+  // renderer每帧调用(renderUI顶部, 面板开关无关) — fast-path纯读零开销;
+  // 发射器失效(面板slot重建clearEmitters/槽位复用)且水面mask在场时经
+  // ensure自愈(内部自动路由owner线程)。mask撤除的清除走事件路径
+  // (curve.cpp水面线框删除→clearWaterRippleParticles), 不在此兜底防误删参数
+  if (!g_particleSystem)
+    return;
+  if (!rippleEmitterAlive() && fxcurvemask::active(fxcurvemask::Slot::Ripple))
+    ensureWaterRippleParticle();
+}
+
 void ParticleUI::ensureWaterRippleParticle() {
   // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
@@ -5746,115 +5761,45 @@ void ParticleUI::ensureWaterRippleParticle() {
   if (!g_particleSystem)
     return;
 
-  // 已有激活水波发射器且slot在册 → 幂等跳过;
-  // vec被整体替换(图片元数据重载/undo恢复等)后仅剩孤儿emitter的半态 →
-  // 不早退: 清孤儿后走下方补槽重建 (否则水波slot永久丢失=无参可调)
-  {
-    bool hasActiveRippleEm = false;
-    for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
-      const auto &e = g_particleSystem->getEmitter(i);
-      if (e.emitRate > 0.0f &&
-          (e.type == (int)ParticleType::Ripple ||
-           e.type == (int)ParticleType::Splash)) {
-        hasActiveRippleEm = true;
-        break;
-      }
-    }
-    if (hasActiveRippleEm) {
-      extern OverlayState g_overlay;
-      extern std::recursive_mutex g_imgPartMtx;
-      std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
-      const std::string &path = g_overlay.currentImage;
-      if (path.empty())
-        return;
-      bool slotInVec = false;
-      auto it = g_overlay.imageParticles.find(path);
-      if (it != g_overlay.imageParticles.end()) {
-        for (const auto &s : it->second) {
-          int st = (s.selectedType == (int)ParticleType::Splash)
-                       ? (int)ParticleType::Ripple
-                       : s.selectedType;
-          if (st == (int)ParticleType::Ripple) {
-            slotInVec = true;
-            break;
-          }
-        }
-      }
-      if (slotInVec)
-        return;
-      // 半态修复: 清掉在场全部水波emitter(孤儿), 由下方新slot重建, 防重复
-      // (removeEmitter按槽位标记type=-1, 索引不漂移, 顺序遍历安全)
-      for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
-        const auto &e = g_particleSystem->getEmitter(i);
-        if (e.type == (int)ParticleType::Ripple ||
-            e.type == (int)ParticleType::Splash)
-          g_particleSystem->removeEmitter(i);
-      }
-    }
-  }
-
-  extern OverlayState g_overlay;
-  extern std::recursive_mutex g_imgPartMtx;   // 写imageParticles(可跑GL线程)
-  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
-  const std::string &path = g_overlay.currentImage;
-  if (path.empty())
+  // 幂等fast-path: 模块发射器在场且type签名正确 → 返回 (每帧tick零开销)
+  if (rippleEmitterAlive())
     return;
 
-  // 零面板成员触碰 — 不能经
-  // applyTypeDefaults(Ripple,true) 改写全部共享面板成员(selectedType_/
-  // vfx*…), 其尾部 rebuildCurrentSlotEmitter() 按水波默认重建用户当前槽
-  // (动态注册类型如type17)=场景槽位被吃, 且 pendingKillAll 每帧清屏; 再叠加
-  // setMembersFromSettings/backup恢复 与面板渲染竞态。改为
-  // makeRippleAutoSlotSettings() 直构 + createCustomEmitter 直调(仅读传入s,
-  // 面板无关); setupEnvironment 保留(只写env边界+scope尺寸, 零成员触碰,
-  // 保证启动早期调用时scopeW_/scopeH_有效); 全程面板状态不变。
-  auto &vec = g_overlay.imageParticles[path];
-  // 写回当前编辑槽, 避免自动补槽覆盖未保存修改 (面板成员未触碰 ⇒ 安全)
-  if (!vec.empty() && currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
-    vec[currentSlot_] = getSettings();
+  // 清孤儿水波发射器(旧会话残留/半态; removeEmitter标记type=-1索引
+  // 不漂移, 顺序遍历安全) — 全场水波type发射器归本模块所有
+  for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+    int t = g_particleSystem->getEmitter(i).type;
+    if (t == (int)ParticleType::Ripple || t == (int)ParticleType::Splash)
+      g_particleSystem->removeEmitter(i);
+  }
 
-  int rippleIdx = -1;
-  for (int i = 0; i < (int)vec.size(); i++) {
-    int st = vec[i].selectedType;
-    if (st == (int)ParticleType::Splash)
-      st = (int)ParticleType::Ripple;
-    if (st == (int)ParticleType::Ripple) {
-      rippleIdx = i;
-      break;
+  // 参数: imageRipple条目或默认; 缺条目时补默认入map(内存态, 落盘由
+  // 「水面」分区滑条applyRippleSlotSettings触发 — 分区打开即见参数,
+  // 与旧ensure补槽后水面分区可调参同语义)
+  ParticleSettings ripple;
+  {
+    extern OverlayState g_overlay;
+    std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
+    const std::string &path = g_overlay.currentImage;
+    if (path.empty())
+      return;
+    auto it = g_overlay.imageRipple.find(path);
+    if (it != g_overlay.imageRipple.end()) {
+      ripple = it->second;
+    } else {
+      ripple = defaultRippleSettings();
+      g_overlay.imageRipple[path] = ripple;
     }
   }
+  if (ripple.paramEmitRate < 1.0f)
+    ripple.paramEmitRate = 12.0f;
 
-  ParticleSettings ripple = makeRippleAutoSlotSettings();
-  if (rippleIdx >= 0) {
-    ripple = vec[rippleIdx];
-    if (ripple.paramEmitRate < 1.0f)
-      ripple.paramEmitRate = 12.0f;
-    vec[rippleIdx] = ripple;
-  } else {
-    vec.push_back(ripple);
-    rippleIdx = (int)vec.size() - 1;
-    // 半态修复路径可能残留旧组记录(该索引曾属其它已换出的slot) —
-    // 清空防下方remove循环误删复用id的其他slot发射器
-    if (rippleIdx < (int)slotEmitterGroups_.size())
-      slotEmitterGroups_[rippleIdx].clear();
-  }
-
-  if (rippleIdx >= (int)slotEmitterGroups_.size())
-    slotEmitterGroups_.resize(rippleIdx + 1);
-
-  for (int id : slotEmitterGroups_[rippleIdx])
-    g_particleSystem->removeEmitter(id);
-  slotEmitterGroups_[rippleIdx].clear();
-
+  // createCustomEmitter直调(仅读传入s, 面板无关); setupEnvironment只写
+  // env边界+scope尺寸(零面板成员触碰, 保证启动早期scopeW_/scopeH_有效)
   setupEnvironment();
-  createCustomEmitter(ripple, slotEmitterGroups_[rippleIdx]);
-
-  // 当前槽恰为水波: 仅同步发射器id (面板成员本就归属该槽, 不改写)
-  if (currentSlot_ == rippleIdx) {
-    emitterIds_ = slotEmitterGroups_[rippleIdx];
-  }
-
-  lastAppliedSettings_ = vec;
+  std::vector<int> ids;
+  createCustomEmitter(ripple, ids);
+  s_rippleEmId = ids.empty() ? -1 : ids[0];
 }
 
 void ParticleUI::clearWaterRippleParticles() {
@@ -5864,80 +5809,23 @@ void ParticleUI::clearWaterRippleParticles() {
   if (!g_particleSystem)
     return;
 
+  // 清模块发射器+孤儿(同ensure归属约定: 全场水波type发射器归本模块;
+  // 在飞水波粒子寿命1.15s自然消亡, 与旧槽删除路径一致不killAll)
+  for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+    int t = g_particleSystem->getEmitter(i).type;
+    if (t == (int)ParticleType::Ripple || t == (int)ParticleType::Splash)
+      g_particleSystem->removeEmitter(i);
+  }
+  s_rippleEmId = -1;
+
+  // 参数条目删除(同旧槽语义: 水面线框移除→水波参数清除, 重加水线框回默认)
   extern OverlayState g_overlay;
+  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   const std::string &path = g_overlay.currentImage;
   if (path.empty())
     return;
-
-  // 读+删imageParticles(主线程面板/曲线清除路径) → 互斥
-  std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
-  auto it = g_overlay.imageParticles.find(path);
-  if (it == g_overlay.imageParticles.end() || it->second.empty()) {
-    // 仍清掉可能残留的水波发射器
-    bool anyRippleEm = false;
-    for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
-      const auto &e = g_particleSystem->getEmitter(i);
-      if (e.type == (int)ParticleType::Ripple || e.type == (int)ParticleType::Splash) {
-        anyRippleEm = true;
-        break;
-      }
-    }
-    if (!anyRippleEm)
-      return;
-  }
-
-  auto &vec = g_overlay.imageParticles[path];
-  if (!vec.empty() && currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
-    vec[currentSlot_] = getSettings();
-
-  // 从后往前删水波槽, 避免下标错乱
-  bool removed = false;
-  int oldSlot = currentSlot_;
-  for (int i = (int)vec.size() - 1; i >= 0; i--) {
-    int st = vec[i].selectedType;
-    if (st == (int)ParticleType::Splash)
-      st = (int)ParticleType::Ripple;
-    if (st != (int)ParticleType::Ripple)
-      continue;
-
-    if (i < (int)slotEmitterGroups_.size()) {
-      for (int id : slotEmitterGroups_[i])
-        g_particleSystem->removeEmitter(id);
-      slotEmitterGroups_.erase(slotEmitterGroups_.begin() + i);
-    }
-    vec.erase(vec.begin() + i);
-    removed = true;
-    if (oldSlot == i)
-      oldSlot = -1; // 当前编辑槽被删
-    else if (oldSlot > i)
-      oldSlot--;
-  }
-
-  if (!removed)
-    return;
-
-  if (vec.empty()) {
-    currentSlot_ = 0;
-    emitterIds_.clear();
-    currentPreset_ = -1;
-    pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
-    g_overlay.imageParticles.erase(path);
-    lastAppliedSettings_.clear();
-  } else {
-    if (oldSlot < 0 || oldSlot >= (int)vec.size())
-      oldSlot = (int)vec.size() - 1;
-    currentSlot_ = oldSlot;
-    setMembersFromSettings(vec[currentSlot_]);
-    currentPreset_ = vec[currentSlot_].preset;
-    if (currentSlot_ < (int)slotEmitterGroups_.size())
-      emitterIds_ = slotEmitterGroups_[currentSlot_];
-    else
-      emitterIds_.clear();
-    lastAppliedSettings_ = vec;
-    g_overlay.imageParticles[path] = vec;
-  }
-
-  g_overlay.save(path);
+  if (g_overlay.imageRipple.erase(path) > 0)
+    g_overlay.save(path); // "ripple"节随存档移除
 }
 
 void shutdownParticleUI() {
@@ -6735,107 +6623,60 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
 
 
-// 从水波slot读取参数, 不依赖当前编辑slot
+// ── 水波参数读写 — 数据源=当前图imageRipple条目(#10321独立"ripple"节,
+// 「局部物体属性=水面」分区编辑入口; API签名与旧槽实现保持不变) ──
 void ParticleUI::rippleWindScale(float &breeze, float &airwave) const {
-    extern OverlayState g_overlay;
-    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
-    if (it != g_overlay.imageParticles.end()) {
-        for (const auto &s : it->second) {
-            int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
-            if (st == (int)ParticleType::Ripple) {
-                breeze = s.breezeScale;
-                airwave = s.airwaveScale;
-                return;
-            }
-        }
+    ParticleSettings rs;
+    if (!loadRippleSettings(rs)) {
+        breeze = breezeScale_; // 无水波条目: 回退面板成员(原槽语义)
+        airwave = airwaveScale_;
+        return;
     }
-    breeze = breezeScale_;
-    airwave = airwaveScale_;
+    breeze = rs.breezeScale;
+    airwave = rs.airwaveScale;
 }
 
 bool ParticleUI::getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const {
-    extern OverlayState g_overlay;
-    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
-    if (it != g_overlay.imageParticles.end()) {
-        for (const auto &s : it->second) {
-            int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
-            if (st == (int)ParticleType::Ripple) {
-                roll = s.lightDirRoll;
-                pitch = s.lightDirPitch;
-                str = s.lightDirStr;
-                ambient = s.envAmbientCoef;
-                return true;
-            }
-        }
-    }
-    return false;
+    ParticleSettings rs;
+    if (!loadRippleSettings(rs))
+        return false;
+    roll = rs.lightDirRoll;
+    pitch = rs.lightDirPitch;
+    str = rs.lightDirStr;
+    ambient = rs.envAmbientCoef;
+    return true;
 }
 
-// 水波slot的面板风 (per-slot): 风力×风向/湍流, 供DX水波渲染风生微波
+// 水波条目的风 (供DX水波渲染风生微波)
 // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
 bool ParticleUI::getRippleSlotWind(float &windX, float &windY, float &turb) const {
-    extern OverlayState g_overlay;
-    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
-    if (it != g_overlay.imageParticles.end()) {
-        for (const auto &s : it->second) {
-            int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
-            if (st == (int)ParticleType::Ripple) {
-                // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
-                float windRad = s.windDirection * 3.14159265f / 180.0f;
-                windX = sinf(windRad) * s.windStrength;
-                windY = cosf(windRad) * s.windStrength;
-                turb = s.turbulence;
-                return true;
-            }
-        }
-    }
-    return false;
+    ParticleSettings rs;
+    if (!loadRippleSettings(rs))
+        return false;
+    // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+    float windRad = rs.windDirection * 3.14159265f / 180.0f;
+    windX = sinf(windRad) * rs.windStrength;
+    windY = cosf(windRad) * rs.windStrength;
+    turb = rs.turbulence;
+    return true;
 }
 
-// ── 水波(涟漪特效)参数读写 (#10231) — 局部物体属性「水面」分区编辑入口 ──
 bool ParticleUI::getRippleSlotSettings(ParticleSettings &out) const {
-    extern OverlayState g_overlay;
-    extern std::recursive_mutex g_imgPartMtx;
-    std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
-    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
-    if (it == g_overlay.imageParticles.end())
-        return false;
-    for (const auto &s : it->second) {
-        int st = (s.selectedType == (int)ParticleType::Splash)
-                     ? (int)ParticleType::Ripple
-                     : s.selectedType;
-        if (st == (int)ParticleType::Ripple) {
-            out = s;
-            return true;
-        }
-    }
-    return false;
+    return loadRippleSettings(out);
 }
 
 void ParticleUI::applyRippleSlotSettings(const ParticleSettings &s) {
     extern OverlayState g_overlay;
-    extern std::recursive_mutex g_imgPartMtx;
     std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
     const std::string &path = g_overlay.currentImage;
     if (path.empty())
         return;
-    auto &vec = g_overlay.imageParticles[path];
-    bool wrote = false;
-    for (auto &slot : vec) {
-        int st = (slot.selectedType == (int)ParticleType::Splash)
-                     ? (int)ParticleType::Ripple
-                     : slot.selectedType;
-        if (st != (int)ParticleType::Ripple)
-            continue;
-        slot = s; // s=getRippleSlotSettings拷贝, 仅滑条字段与本slot不同
-        wrote = true;
-        break;
-    }
-    if (!wrote)
-        return;
+    // 直写参数条目(「水面」分区为水波参数唯一编辑入口; 异步窗口期条目
+    // 可能尚未ensure — 滑条编辑即生效落参数, 并落盘"ripple"节)
+    g_overlay.imageRipple[path] = s;
     // 特效参数(vfxA~F)=渲染真值, 同步到系统内全部水波emitter
     // (与renderUI anyVfxChanged块同源); 风力/风向/光照/微风声浪渲染侧
-    // 每帧从slot读取(getRippleSlotWind/Light), emitter侧同步保持状态一致
+    // 每帧从条目读取(getRippleSlotWind/Light), emitter侧同步保持状态一致
     if (g_particleSystem) {
         for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
             EmitterConfig &em = g_particleSystem->getEmitter(i);
@@ -6856,25 +6697,15 @@ void ParticleUI::applyRippleSlotSettings(const ParticleSettings &s) {
             em.airwaveScale = s.airwaveScale;
         }
     }
-    // 特效编辑面板当前正编辑水波槽: 同步面板成员, 防陈旧成员值经
-    // renderUI auto-save(vec[currentSlot_]=getSettings())回写覆盖
-    if (currentSlot_ >= 0 && currentSlot_ < (int)vec.size()) {
-        int cst = (vec[currentSlot_].selectedType == (int)ParticleType::Splash)
-                      ? (int)ParticleType::Ripple
-                      : vec[currentSlot_].selectedType;
-        if (cst == (int)ParticleType::Ripple)
-            setMembersFromSettings(s);
-    }
-    lastAppliedSettings_ = vec; // 与磁盘状态同步(屏幕尺寸重应用回退源)
     g_overlay.save(path);
 }
 
-// 恢复水波slot参数为默认值 — 「水面」分区水波模式的"恢复默认"按钮 (#10236)
+// 恢复水波参数为默认值 — 「水面」分区水波模式的"恢复默认"按钮 (#10236)
 void ParticleUI::restoreRippleSlotDefaults() {
     ParticleSettings cur;
     if (!getRippleSlotSettings(cur))
-        ensureWaterRippleParticle(); // slot缺失(异步初始化窗口/半态)先补齐
-    applyRippleSlotSettings(makeRippleAutoSlotSettings()); // 整包默认值
+        ensureWaterRippleParticle(); // 条目缺失(异步初始化窗口/半态)先补齐
+    applyRippleSlotSettings(defaultRippleSettings()); // 整包默认值
 }
 
 } // namespace particles

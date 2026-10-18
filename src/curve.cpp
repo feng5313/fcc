@@ -87,38 +87,21 @@ bool hasWaterRippleEffect() {
 
 bool pruneOrphanWaterRippleSlots() {
   // #10446 风主令: 删除旧数据残留的"无线框水波" — 当前图无水面线框时,
-  // 从 imageParticles 删除水波slot(Ripple/Splash)数据并保存 sidecar
-  // (旧版本slot在场可在无水面线框时激活全图水波)。纯数据清理:
-  // emitter 由随后的 applySettingsList 按清理后列表重建 — 不可用
-  // clearWaterRippleParticles(切图瞬间面板仍是旧图状态, 其
-  // vec[currentSlot_]=getSettings() 会把旧图槽态写进新图数据)。
-  // 返回 true=本次删除了水波slot。
+  // 清除水波参数数据并保存 sidecar(旧版本水波槽在场可在无水面线框时
+  // 激活全图水波)。#10321风主二令后水波参数存 imageRipple 独立"ripple"
+  // 节(不再驻留imageParticles), 在此清除条目即可; emitter由随后的
+  // applySettingsList清场, rippleFrameTick因mask不在场不会重建。
+  // 返回 true=本次删除了水波参数条目。
   if (hasWaterSurfaceCurves())
     return false;
   const std::string &path = g_overlay.currentImage;
   if (path.empty())
     return false;
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-  auto it = g_overlay.imageParticles.find(path);
-  if (it == g_overlay.imageParticles.end())
+  if (g_overlay.imageRipple.erase(path) == 0)
     return false;
-  auto &vec = it->second;
-  bool removed = false;
-  for (int i = (int)vec.size() - 1; i >= 0; i--) {
-    int t = vec[i].selectedType;
-    if (t == (int)particles::ParticleType::Splash)
-      t = (int)particles::ParticleType::Ripple; // Splash加载时重映射为Ripple
-    if (t == (int)particles::ParticleType::Ripple) {
-      vec.erase(vec.begin() + i);
-      removed = true;
-    }
-  }
-  if (!removed)
-    return false;
-  if (vec.empty())
-    g_overlay.imageParticles.erase(it);
   g_overlay.save(path);
-  dbgPrint("[#10446] 已删除无线框残留水波slot: %s\n", path.c_str());
+  dbgPrint("[#10446] 已删除无线框残留水波参数: %s\n", path.c_str());
   return true;
 }
 
@@ -1324,11 +1307,8 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
   return curves;
 }
 
-// 粒子设置列表序列化 (持久化数据基准 — 撤销快照与imageParticles同源)
-static json
-particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
-  json pArr = json::array();
-  for (const auto &ps : list) {
+// 粒子设置单条序列化 (particlesListToJson列表项与"ripple"独立节共用)
+static json particleSettingsToJson(const particles::ParticleSettings &ps) {
     json p;
     p["preset"] = ps.preset;
     p["count"] = ps.particleCount;
@@ -1391,20 +1371,35 @@ particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
         vcArr.push_back(ps.variantCounts[i]);
       p["variantCounts"] = std::move(vcArr);
     }
-    pArr.push_back(std::move(p));
-  }
+    return p;
+}
+
+// 粒子设置列表序列化 (持久化数据基准 — 撤销快照与imageParticles同源)
+static json
+particlesListToJson(const std::vector<particles::ParticleSettings> &list) {
+  json pArr = json::array();
+  for (const auto &ps : list)
+    pArr.push_back(particleSettingsToJson(ps));
   return pArr;
 }
 
 // 粒子设置列表反序列化 ("particles"数组; 空数组/非数组返回空)
+// #10321风主二令: 水波槽(14/15)剥离 — 旧undo快照恢复不再把水波塞回
+// 粒子列表(水波参数已迁独立"ripple"节, 不随undo栈回滚)
 static std::vector<particles::ParticleSettings>
 particlesListFromJson(const json &arr) {
   std::vector<particles::ParticleSettings> vec;
   if (!arr.is_array())
     return vec;
-  for (const auto &pj : arr)
-    if (pj.is_object())
-      vec.push_back(parseParticleSettingsFromJson(pj));
+  for (const auto &pj : arr) {
+    if (!pj.is_object())
+      continue;
+    particles::ParticleSettings s = parseParticleSettingsFromJson(pj);
+    if (s.selectedType == (int)particles::ParticleType::Splash ||
+        s.selectedType == (int)particles::ParticleType::Ripple)
+      continue;
+    vec.push_back(std::move(s));
+  }
   return vec;
 }
 
@@ -1460,6 +1455,7 @@ static json buildImageJsonObj(
   const auto &imagePhysics = overlay->imagePhysics;
   const auto &musicCoverLabels = overlay->musicCoverLabels;
   const auto &imageParticles = overlay->imageParticles;
+  const auto &imageRipple = overlay->imageRipple;
   const auto *rotations = overlay->rotations;
   const auto &undoStack = overlay->undoStack;
   const auto &redoStack = overlay->redoStack;
@@ -1613,6 +1609,15 @@ static json buildImageJsonObj(
       } catch (...) {
       }
     }
+  }
+
+  // 水波(涟漪)参数 (#10321风主二令: 独立"ripple"节 — 水波脱离特效编辑
+  // 粒子列表, 与天气"weather"节同模式; 粒子GL线程会读本表 → 互斥)
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+    auto rit = imageRipple.find(imagePath);
+    if (rit != imageRipple.end())
+      imgObj["ripple"] = particleSettingsToJson(rit->second);
   }
 
   return imgObj;
@@ -1862,6 +1867,8 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
   }
 
   // particle settings 列表 (支持多个粒子配置; 向后兼容旧的单"particle" 对象)
+  // #10321风主二令: 旧档particles数组内的水波槽(selectedType 14/15)在此
+  // 剥离迁移 → "ripple"独立节 — 粒子列表不再含水波, 用户已调参数保留
   {
     std::vector<particles::ParticleSettings> vec;
     if (imgObj.contains("particles") && imgObj["particles"].is_array()) {
@@ -1870,9 +1877,29 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     } else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
       vec.push_back(parseParticleSettingsFromJson(imgObj["particle"]));
     }
-    if (!vec.empty()) {
-      std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-      imageParticles[fullImgPath] = std::move(vec);
+    particles::ParticleSettings legacyRipple;
+    bool hasLegacyRipple = false;
+    std::vector<particles::ParticleSettings> keep;
+    keep.reserve(vec.size());
+    for (auto &s : vec) {
+      if (s.selectedType == (int)particles::ParticleType::Splash ||
+          s.selectedType == (int)particles::ParticleType::Ripple) {
+        if (!hasLegacyRipple) { // 首条水波槽参数迁入ripple节(多条取首)
+          legacyRipple = s;
+          hasLegacyRipple = true;
+        }
+        continue;
+      }
+      keep.push_back(std::move(s));
+    }
+    std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+    if (!keep.empty())
+      imageParticles[fullImgPath] = std::move(keep);
+    // "ripple"独立节优先; 无节时用迁移的旧档水波槽参数
+    if (imgObj.contains("ripple") && imgObj["ripple"].is_object()) {
+      imageRipple[fullImgPath] = parseParticleSettingsFromJson(imgObj["ripple"]);
+    } else if (hasLegacyRipple) {
+      imageRipple[fullImgPath] = legacyRipple;
     }
   }
 

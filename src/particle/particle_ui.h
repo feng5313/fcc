@@ -327,10 +327,15 @@ public:
   float getLightPitch() const { return lightDirPitch_; }
   float getLightStr() const { return lightDirStr_; }
   float getAmbientCoef() const { return envAmbientCoef_; }
-  /// 有水面线框且尚无水波粒子时, 自动补一个激活的水波配置 (不切换当前编辑槽)
+  /// 有水面线框且尚无水波发射器时, 自动补一个激活的水波配置 (不触碰
+  /// 特效编辑粒子列表 — #10321风主二令: 水波走天气系统模式, 参数存
+  /// g_overlay.imageRipple独立"ripple"节, 发射器由模块自持id管理)
   void ensureWaterRippleParticle();
-  /// 删除最后一个水面线框时调用: 清除全部水波粒子配置
+  /// 删除最后一个水面线框时调用: 清除水波发射器与参数条目
   void clearWaterRippleParticles();
+  /// 水波发射器每帧自愈tick (renderUI顶部调用; 同天气syncWeatherParticles
+  /// 模式 — 面板slot重建clearEmitters后模块id失效, 按type签名校验重建)
+  void rippleFrameTick();
   // 雨/水花/水波折射: 用图片像素缓存, 禁止全屏捕获
   bool needsSceneCapture() const { return false; }
   // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
