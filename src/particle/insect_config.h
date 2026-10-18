@@ -53,7 +53,7 @@ struct InsectConfig {
     // --- 行为参数 ---
     float wingFreq = 3.0f;      // 翅膀频率 Hz
     float glow = 0.0f;          // 发光强度 0~1.5
-    float mouseAttract = -0.2f; // 鼠标吸引 -1~1
+    float mouseAttract = -0.3f; // 鼠标吸引 -1~1 (风主#10596: 默认驱离加强-0.2→-0.3, 与鸟/getDefaultVfx同值)
 
     // --- 默认颜色 (color_enabled=false时使用程序化贴图) ---
     bool  colorEnabled = false;
