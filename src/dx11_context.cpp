@@ -2195,6 +2195,40 @@ int dx11CompileProgressCount() {
     return s_shCompiledTotal.load(std::memory_order_relaxed);
 }
 
+// (#2260) gen 并行编译模式状态: 见 dx11_context.h dx11SetParallelCompile。
+static std::atomic<bool> s_parallelCompile{false};
+struct PendingJit { uint64_t h; std::string target; ID3DBlob* blob; };
+static std::mutex s_pendingJitMtx;
+static std::vector<PendingJit> s_pendingJit;
+
+void dx11SetParallelCompile(bool on) {
+    s_parallelCompile.store(on, std::memory_order_relaxed);
+}
+
+static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob);
+
+int dx11FlushParallelJit() {
+    std::vector<PendingJit> local;
+    {
+        std::lock_guard<std::mutex> lk(s_pendingJitMtx);
+        local.swap(s_pendingJit);
+    }
+    // 串行收取(#2217): 并发建对象曾实测 NV 驱动机器级编译锁互踢卡死。
+    for (auto& p : local) {
+        warmDriverJit(p.h, p.target.c_str(), p.blob);
+        p.blob->Release();
+    }
+    return (int)local.size();
+}
+
+// 并行模式 JIT 挂起登记(blob AddRef 由挂起表持有, flush 时收取后 Release)
+static void collectPendingJit(uint64_t h, const char* target, ID3DBlob* blob) {
+    if (!blob) return;
+    blob->AddRef();
+    std::lock_guard<std::mutex> lk(s_pendingJitMtx);
+    s_pendingJit.push_back({h, target, blob});
+}
+
 // target 前缀→对象类型, 建后立即释放(JIT 账已付)。D3D 设备无 SINGLETHREADED
 // 标志=Create* 线程安全, 编译线程可调。
 static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
@@ -2360,6 +2394,47 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
 static thread_local bool t_compileLockBusy = false;
 bool dx11CompileWasLockBusy() { return t_compileLockBusy; }
 
+// (#2260) 原子落盘共用: 串行(ShBuild锁内)/并行(无锁)两路径同款。
+// tmp 带线程id唯一化 — 并行模式下多线程/跨进程写同 hash 目标时
+// tmp 不重名(MoveFileEx 原子替换, 同 hash=同内容, 后写者幂等生效)。
+static void writeBlobToDirs(uint64_t h, const char* target, ID3DBlob* blob,
+                            bool loadedFromCache) {
+    if (!blob || (loadedFromCache && s_shaderCacheWriteDir.empty())) return;
+    std::vector<std::string> writeDirs;
+    collectWriteDirs(writeDirs);
+    for (const auto& cacheDir : writeDirs) {
+        char cachePath[MAX_PATH];
+        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
+                 cacheDir.c_str(), (unsigned long long)h, target);
+        {   // (#2235) 登记目标路径 — gen出口核对存在性(防半热缓存)
+            std::lock_guard<std::mutex> lk(s_cachePathsMtx);
+            s_cachePathsWritten.insert(cachePath);
+        }
+        FILE* fp = nullptr;
+        // (#2247) 原子落盘: tmp+MoveFileExW替换 — 进程中途被杀/崩溃/
+        // 断电不留半截.bin(加载端仅校验hash头, 半截文件=永久毒缓存)。
+        // 替换失败(目标正被并发读者持有)删tmp保留旧版, 下次编译重写。
+        char tmpPath[MAX_PATH + 16];
+        snprintf(tmpPath, sizeof(tmpPath), "%s.%04x.tmp", cachePath,
+                 (unsigned)(GetCurrentThreadId() & 0xffff));
+        if (fopen_s(&fp, tmpPath, "wb") == 0 && fp) {
+            fwrite(&h, 8, 1, fp);
+            fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize(), fp);
+            fclose(fp);
+            wchar_t wSrc[MAX_PATH + 16], wDst[MAX_PATH];
+            if (MultiByteToWideChar(CP_UTF8, 0, tmpPath, -1, wSrc,
+                                    MAX_PATH + 16) > 0 &&
+                MultiByteToWideChar(CP_UTF8, 0, cachePath, -1, wDst,
+                                    MAX_PATH) > 0) {
+                if (!MoveFileExW(wSrc, wDst, MOVEFILE_REPLACE_EXISTING))
+                    DeleteFileW(wSrc);
+            } else {
+                DeleteFileA(tmpPath);
+            }
+        }
+    }
+}
+
 // #2235 取证诊断插桩: FCC_SRC_DUMP_DIR 置位 → 每次编译(命中与未命中都记)落盘
 // <dir>\<hash16>_<entry>_<target>.src.txt(=参与寻址键的最终源全文, 同键=同内容
 // 故重复调用重写无妨) + 追加 <dir>\_map.csv(hash,entry,target,flags,len,结果)。
@@ -2453,6 +2528,37 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             entry, target);
         return false;
     }
+    // (#2260) gen 并行编译模式: 编译+落盘无锁(D3DCompile 纯 CPU 并发安全,
+    // d3dcompiler_47.dll 线程安全; 落盘=独立 hash 文件+线程唯一 tmp+原子
+    // 替换)。驱动 JIT 不在此即时收取(挂起登记, flush 串行 — #2217 并发
+    // 建对象曾实测 NV 驱动锁互踢卡死)。ShBuild 锁协议完整保留给运行期。
+    if (s_parallelCompile.load(std::memory_order_relaxed)) {
+        if (!loadedFromCache) {
+            s_shMisses.fetch_add(1, std::memory_order_relaxed);
+            ID3DBlob* error = nullptr;
+            HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr,
+                                       nullptr, entry, target, flags, 0,
+                                       outBlob, &error);
+            if (FAILED(hr)) {
+                if (error) {
+                    setLastShaderError("%s/%s: %.*s", entry, target,
+                                       (int)error->GetBufferSize(),
+                                       (char*)error->GetBufferPointer());
+                    error->Release();
+                } else {
+                    setLastShaderError("%s/%s: D3DCompile hr=0x%08lX",
+                                       entry, target, (unsigned long)hr);
+                }
+                return false;
+            }
+            if (error) error->Release();
+        }
+        writeBlobToDirs(h, target, *outBlob, loadedFromCache);
+        if (s_warmMode.load(std::memory_order_relaxed))
+            collectPendingJit(h, target, *outBlob);
+        notifyCompileProgress();
+        return true;
+    }
     // gen批处理模式(--gen-shader-cache显式目录)等锁放宽到120s: 一次性安装
     // 期编译, 等待优于失败(10s内另一实例单条编译秒级释放, 120s覆盖整段
     // 编译风暴让位); 运行期实例保持10s(锁忙false→调用方用旧程序先跑)。
@@ -2528,45 +2634,12 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         if (error) error->Release();
     }
 
-    // 写入磁盘(持锁内):
+    // 写入磁盘:
     // - 显式 --gen-shader-cache 目录: 始终落盘（可从其它缓存搬运）
     // - 默认路径: 仅在 miss 后写入 TEMP / exe旁
-    if (*outBlob && (!loadedFromCache || !s_shaderCacheWriteDir.empty())) {
-        std::vector<std::string> writeDirs;
-        collectWriteDirs(writeDirs);
-        for (const auto& cacheDir : writeDirs) {
-            char cachePath[MAX_PATH];
-            snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
-                     cacheDir.c_str(), (unsigned long long)h, target);
-            {   // (#2235) 登记目标路径 — gen出口核对存在性(防半热缓存)
-                std::lock_guard<std::mutex> lk(s_cachePathsMtx);
-                s_cachePathsWritten.insert(cachePath);
-            }
-            FILE* fp = nullptr;
-            // (#2247) 原子落盘: tmp+MoveFileExW替换 — 进程中途被杀/崩溃/
-            // 断电不留半截.bin(加载端仅校验hash头, 半截文件=永久毒缓存)。
-            // 同目标写入已被ShBuild锁串行, tmp重名无竞争; 替换失败(目标正
-            // 被并发读者持有)删tmp保留旧版, 下次编译重写。
-            char tmpPath[MAX_PATH + 8];
-            snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", cachePath);
-            if (fopen_s(&fp, tmpPath, "wb") == 0 && fp) {
-                fwrite(&h, 8, 1, fp);
-                fwrite((*outBlob)->GetBufferPointer(), 1,
-                       (*outBlob)->GetBufferSize(), fp);
-                fclose(fp);
-                wchar_t wSrc[MAX_PATH + 8], wDst[MAX_PATH];
-                if (MultiByteToWideChar(CP_UTF8, 0, tmpPath, -1, wSrc,
-                                        MAX_PATH + 8) > 0 &&
-                    MultiByteToWideChar(CP_UTF8, 0, cachePath, -1, wDst,
-                                        MAX_PATH) > 0) {
-                    if (!MoveFileExW(wSrc, wDst, MOVEFILE_REPLACE_EXISTING))
-                        DeleteFileW(wSrc);
-                } else {
-                    DeleteFileA(tmpPath);
-                }
-            }
-        }
-    }
+    // (#2260) 抽出共用: 串行(持ShBuild锁内)/并行(无锁, tmp线程唯一化)
+    // 两路径同款原子落盘。
+    writeBlobToDirs(h, target, *outBlob, loadedFromCache);
 
     // 安装期暖机(#2203): warm模式+设备就绪 → 建对象即驱动 DXBC→ISA JIT
     // (磁盘缓存命中条目同样收取 — 首跑直载 DXBC 也要付这笔账)

@@ -2214,7 +2214,7 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
     dx11DrawFullscreen(texId, alphaBlend, false);
 }
 
-int dx11PrecompileRenderShaders() {
+int dx11PrecompileRenderShaders(bool coreOnly) {
     int ok = render::precompileBuiltinShaders();
     struct Item { const char* src; const char* target; };
     const Item items[] = {
@@ -2242,7 +2242,12 @@ int dx11PrecompileRenderShaders() {
         {render::kBeautySmoothPSSrc(), "ps_5_0"},
         {render::kBeautyAdjustPSSrc(), "ps_5_0"},
     };
-    for (const auto& it : items) {
+    // 核心条数: 内置2(precompileBuiltinShaders) + overlay3 + cursor2 = 7;
+    // coreOnly 安装最小集只编到 cursorPS(第5项), hold/编辑器留给运行期。
+    const int kCoreItems = 5;
+    const int n = coreOnly ? kCoreItems : (int)(sizeof(items) / sizeof(items[0]));
+    for (int i = 0; i < n; i++) {
+        const auto& it = items[i];
         ID3DBlob* blob = nullptr;
         if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
             ++ok;

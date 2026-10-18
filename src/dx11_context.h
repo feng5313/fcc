@@ -271,6 +271,17 @@ bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 /// 安装器/build.bat 据此增量重试(首跑不再冷编译全部扩展注入 shader)。
 int dx11VerifyCacheFiles();
 
+/// #2260 gen 并行编译模式 — true 期间 dx11CompileShaderEx 走无锁并行路径:
+/// D3DCompile 纯 CPU(d3dcompiler_47.dll 线程安全)+落盘(独立 hash 文件名,
+/// tmp 带线程id唯一化+MoveFileEx 原子替换)并发安全; 驱动 JIT(warm 模式)
+/// 不在此路径即时收取, 而是挂起登记(blob AddRef), 由编译段结束后的
+/// dx11FlushParallelJit() 串行收取(#2217: 并发建对象曾实测 NV 驱动机器级
+/// 编译锁互踢卡死)。仅 gen 进程编译段使用; 运行期恒 false = 零行为变化。
+void dx11SetParallelCompile(bool on);
+/// 收取并行段挂起的驱动 JIT(串行, 每条 Create*Shader+Release), 返回条数。
+/// 调用后清空挂起表; 未开并行模式时调用为 no-op。
+int dx11FlushParallelJit();
+
 /// 上一帧保持：切换图/视频/布料 rebuild 时禁止透明漏桌面
 /// 规则：从首图起任意时刻都必须有画面（无 hold 时用不透明黑底兜底）
 bool dx11HoldFrameValid();

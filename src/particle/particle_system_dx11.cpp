@@ -45,6 +45,8 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <thread>      // (#2260) runPrecTasksParallel 并行预编译
+#include <atomic>
 
 namespace particles {
 
@@ -3369,86 +3371,155 @@ static const DxRsEnt kDxRsRel[] = {
     {"hlsl/particle/fs_ripple_update.hlsl",    "PSMain", "ps_5_0"},
     {"hlsl/particle/fs_ripple_render.hlsl",    "PSMain", "ps_5_0"},
 };
-bool ParticleSystem::buildBaseProgramSet() {
-    bool ok = true;
+// coreOnly 最小集过滤: mesh 渲染对跳过(预览无 FBX 粒子; 运行期 wantMesh
+// 现编, 内容寻址缓存兜底)
+static bool rsSkipCoreOnly(const char* rel) {
+    return !strcmp(rel, "hlsl/particle/vs_particle_mesh.hlsl") ||
+           !strcmp(rel, "hlsl/particle/fs_particle_mesh.hlsl");
+}
+
+// (#2260) 预编译条目(源码已串行收集, 编译可并行)
+struct PrecTask {
+    std::string src;
+    const char* entry;
+    const char* target;
+    UINT flags;
+    const char* rel;
+};
+
+// 并行执行编译任务(原子索引分发), 返回失败条数 — 调用方须已开
+// dx11SetParallelCompile(gen编译段)使 dx11CompileShaderEx 走无锁路径
+static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
+    std::atomic<size_t> next{0};
+    std::atomic<int> failed{0};
+    unsigned hw = std::thread::hardware_concurrency();
+    int nThreads = (int)std::min<size_t>(
+        tasks.size(),
+        std::max<unsigned>(2, std::min<unsigned>(8, hw ? hw - 1 : 3)));
+    auto worker = [&]() {
+        for (;;) {
+            size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= tasks.size()) return;
+            auto& t = tasks[i];
+            ID3DBlob* blob = nullptr;
+            if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
+                                     &blob) ||
+                !blob) {
+                failed.fetch_add(1, std::memory_order_relaxed);
+                dbgPrint("[particles] precompile: %s 失败: %s\n", t.rel,
+                         dx11LastShaderError());
+                continue;   // 继续预热其余条目(多落盘一个是一个)
+            }
+            blob->Release();   // 产物不持有: 仅编译+缓存落盘
+        }
+    };
+    std::vector<std::thread> ths;
+    for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
+    worker();   // 当前线程也参与
+    for (auto& t : ths) t.join();
+    return failed.load(std::memory_order_relaxed);
+}
+
+// 单条编译(串行路径共用)
+static bool precOne(const PrecTask& t, const char* who) {
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
+                             &blob) ||
+        !blob) {
+        dbgPrint("[particles] %s: %s 失败: %s\n", who, t.rel,
+                 dx11LastShaderError());
+        return false;
+    }
+    blob->Release();
+    return true;
+}
+
+bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
+    // 阶段1: 串行收集源码快照(shaderMgr 锁内拷贝)
+    std::vector<PrecTask> tasks;
+    tasks.reserve(kDxCsCount + 9);
     for (int i = 0; i < kDxCsCount; i++) {
-        std::string src;
-        if (!shaderMgr::getSourceCopyBase(kDxCsRel[i], src)) {
+        PrecTask t;
+        if (!shaderMgr::getSourceCopyBase(kDxCsRel[i], t.src)) {
             dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
                      kDxCsRel[i]);
             return false;
         }
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
-                                 dxb::compileFlagsFor(kDxCsRel[i]), &blob) ||
-            !blob) {
-            dbgPrint("[particles] buildBaseProgramSet: %s 失败: %s\n",
-                     kDxCsRel[i], dx11LastShaderError());
-            ok = false;
-            continue;   // 继续预热其余条目(多落盘一个是一个)
-        }
-        blob->Release();   // 产物不持有: 仅编译+缓存落盘
+        t.entry = "CSMain";
+        t.target = "cs_5_0";
+        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
+        t.rel = kDxCsRel[i];
+        tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {
-        std::string src;
-        if (!shaderMgr::getSourceCopyBase(e.rel, src)) {
+        if (coreOnly && rsSkipCoreOnly(e.rel)) continue;
+        PrecTask t;
+        if (!shaderMgr::getSourceCopyBase(e.rel, t.src)) {
             dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
                      e.rel);
             return false;
         }
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShaderEx(src.c_str(), e.entry, e.target,
-                                 dxb::compileFlagsFor(e.rel), &blob) || !blob) {
-            dbgPrint("[particles] buildBaseProgramSet: %s 失败: %s\n",
-                     e.rel, dx11LastShaderError());
-            ok = false;
-            continue;
-        }
-        blob->Release();
+        t.entry = e.entry;
+        t.target = e.target;
+        t.flags = dxb::compileFlagsFor(e.rel);
+        t.rel = e.rel;
+        tasks.push_back(std::move(t));
     }
+    // 阶段2: 编译(并行或串行) — 失败继续编其余(多落盘一个是一个)
+    if (parallel) {
+        dbgPrint("[particles] buildBaseProgramSet: %d 条并行编译%s\n",
+                 (int)tasks.size(), coreOnly ? " (core-only)" : "");
+        return runPrecTasksParallel(tasks) == 0;
+    }
+    bool ok = true;
+    for (const auto& t : tasks)
+        if (!precOne(t, "buildBaseProgramSet")) ok = false;
     return ok;
 }
 
 // F#2173: 注入版预编(gen预热) — 与buildReloadProgs的psrcCopy同键
 // (getSourceCopy注入拼接); snippet注入已注册时产出注入版缓存条目,
 // 未注册时与base版同键幂等零新增。任意线程; 无D3D设备需求。
-bool ParticleSystem::precompileInjectedSet() {
-    bool ok = true;
+bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
+    // 阶段1: 串行收集注入拼接源码快照
+    std::vector<PrecTask> tasks;
+    tasks.reserve(kDxCsCount + 9);
     for (int i = 0; i < kDxCsCount; i++) {
-        std::string src;
-        if (!psrcCopy(kDxCsRel[i], src)) {
+        PrecTask t;
+        if (!psrcCopy(kDxCsRel[i], t.src)) {
             dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
                      kDxCsRel[i]);
             return false;
         }
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
-                                 dxb::compileFlagsFor(kDxCsRel[i]), &blob) ||
-            !blob) {
-            dbgPrint("[particles] precompileInjectedSet: %s 失败: %s\n",
-                     kDxCsRel[i], dx11LastShaderError());
-            ok = false;
-            continue;
-        }
-        blob->Release();
+        t.entry = "CSMain";
+        t.target = "cs_5_0";
+        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
+        t.rel = kDxCsRel[i];
+        tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {
-        std::string src;
-        if (!psrcCopy(e.rel, src)) {
+        if (coreOnly && rsSkipCoreOnly(e.rel)) continue;
+        PrecTask t;
+        if (!psrcCopy(e.rel, t.src)) {
             dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
                      e.rel);
             return false;
         }
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShaderEx(src.c_str(), e.entry, e.target,
-                                 dxb::compileFlagsFor(e.rel), &blob) || !blob) {
-            dbgPrint("[particles] precompileInjectedSet: %s 失败: %s\n",
-                     e.rel, dx11LastShaderError());
-            ok = false;
-            continue;
-        }
-        blob->Release();
+        t.entry = e.entry;
+        t.target = e.target;
+        t.flags = dxb::compileFlagsFor(e.rel);
+        t.rel = e.rel;
+        tasks.push_back(std::move(t));
     }
+    // 阶段2: 编译(并行或串行) — 失败继续编其余
+    if (parallel) {
+        dbgPrint("[particles] precompileInjectedSet: %d 条并行编译%s\n",
+                 (int)tasks.size(), coreOnly ? " (core-only)" : "");
+        return runPrecTasksParallel(tasks) == 0;
+    }
+    bool ok = true;
+    for (const auto& t : tasks)
+        if (!precOne(t, "precompileInjectedSet")) ok = false;
     return ok;
 }
 

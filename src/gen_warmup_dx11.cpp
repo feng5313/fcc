@@ -254,7 +254,9 @@ int particleChain() {
     shaderMgr::forceInjectRebuild();
 
     // 静默收敛泵(≤200s): 收敛条件 = lua 启动脚本完成(fcc_lua_boot_done) +
-    // worker 空闲(fcc_lua_busy) + 注入代数稳定 3s — 覆盖全部扩展(含安装目录
+    // worker 空闲(fcc_lua_busy) + 注入代数稳定 1s(#2260: 3s→1s, 代数前进/
+    // busy/在飞任一活动都会重置静默计时, 窗口只兜尾段判定; 晚来注入由
+    // settle泵兜底) — 覆盖全部扩展(含安装目录
     // 既有包)晚来的 set_inject; papers 变体未注册再加等 ≤60s。
     // (#2235-R2) 扩展激活期 shader 预编译广播: 激活型扩展(如 block-ai)的
     // 类型注册+注入只在用户交互(菜单/--run)时提交 → gen 从未覆盖 → 安装后
@@ -322,9 +324,10 @@ int particleChain() {
         } else if (!dataLogged && msSince(tConv0) < 60000.0) {
             tQuiet = platformGetTime();   // 像素源未注册: 多等(超时由后段泵兜底)
         }
-        if (msSince(tQuiet) >= 3000.0) break;
-        Sleep(25);
-    }
+        if (msSince(tQuiet) >= 1000.0) break;   // #2260: 3s→1s (代数/busy/
+        Sleep(25);                              // 在飞任一活动都重置tQuiet,
+    }                                           // 窗口只兜"最后动作后无新增";
+                                                // 晚来注入由settle泵30s兜底)
     if (!dataLogged)
         cliPrint("WARNING: lua scripts did not register particle data in time\n");
     double tConv = msSince(tConv0);
@@ -345,8 +348,8 @@ int particleChain() {
     double tSlot = msSince(tSlot0);
     cliPrint("Normal-slot pump done (%.0f ms)\n", tSlot);
 
-    // 终局收敛: 上段泵期间晚到的注入收尾编译 — 泵到注入代数 + lua 队列双静默
-    // (2s)或 30s 上限, 保证落盘前的程序集 = 最终注入态。
+    // 终局收敛: 上段泵期间晚来的注入收尾编译 — 泵到注入代数 + lua 队列双静默
+    // (1s, #2260)或 30s 上限, 保证落盘前的程序集 = 最终注入态。
     double tSettle0 = platformGetTime();
     unsigned lastGen2 = shaderMgr::injectGen();
     double tSetQuiet = tSettle0;
@@ -361,7 +364,7 @@ int particleChain() {
             lastGen2 = g2;
             tSetQuiet = platformGetTime();
         }
-        if (msSince(tSetQuiet) >= 2000.0) break;
+        if (msSince(tSetQuiet) >= 1000.0) break;   // #2260: 2s→1s 同收敛泵
         Sleep(25);
     }
     double tSettle = msSince(tSettle0);

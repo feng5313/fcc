@@ -1235,30 +1235,37 @@ static void fccRunPumpTick(double curTime) {
 // gen 暖机链(genwarm, #2203)在安装期收取并落盘, 首跑零生成。
 // 返回: 0=成功 | 3=HLSL编译错误(构建/安装阻断)。
 // ============================================================================
-static int fccPrecompileParticleHlsl() {
+static int fccPrecompileParticleHlsl(bool coreOnly = false,
+                                     bool parallel = false) {
   int nInj = shaderMgr::loadInjectSnippets();
-  bool okBase = particles::ParticleSystem::buildBaseProgramSet();
-  bool okInj = particles::ParticleSystem::precompileInjectedSet();
+  bool okBase = particles::ParticleSystem::buildBaseProgramSet(coreOnly,
+                                                               parallel);
+  bool okInj = particles::ParticleSystem::precompileInjectedSet(coreOnly,
+                                                                parallel);
   if (!okBase || !okInj) {
     cliPrint("Particle HLSL FAILED: base=%d injected=%d (snippets=%d)\n"
              "last error: %s\n",
              (int)okBase, (int)okInj, nInj, dx11LastShaderError());
     return 3;
   }
-  cliPrint("Particle HLSL precompiled (base+injected, snippets=%d)\n", nInj);
+  cliPrint("Particle HLSL precompiled (base+injected, snippets=%d%s)\n", nInj,
+           coreOnly ? ", core-only" : "");
   return 0;
 }
 
 // (#2219) gen 编译进度: dx11CompileShaderEx 出口钩子 → GENPROG 行(安装器
-// 轮询解析)。phase 0=9组HLSL(0.06..0.42, 53条) 1=粒子域(0.42..0.52, 38条)。
+// 轮询解析)。phase 0=HLSL组(0.06..0.42) 1=粒子域(0.42..0.52)。
 // 回调 n 为进程累计 — 按段基线换算段内计数; 编译段结束注销(泵期走阶段进度)。
+// 段内总数随集模式变化: 全量(默认)=53/38, 核心子集(=core)=23/34。
 static int s_genHlslPhase = 0;
 static int s_genHlslBase = 0;
+static int s_genHlslTotalHlsl = 53;   // 9组段(最小集23: core7+soft6+rip5+sway3+orn2)
+static int s_genHlslTotalPart = 38;   // 粒子段(最小集34: 无mesh对×2版本)
 static void genCompileProgress(int n) {
   const bool ph = s_genHlslPhase != 0;
   const double base = ph ? 0.42 : 0.06;
   const double span = ph ? 0.10 : 0.36;
-  const int total = ph ? 38 : 53;
+  const int total = ph ? s_genHlslTotalPart : s_genHlslTotalHlsl;
   int seg = n - s_genHlslBase;
   if (seg < 0) seg = 0;
   if (seg > total) seg = total;
@@ -1755,13 +1762,30 @@ int main(int argc, char **argv) {
   }
 
 #ifdef FCC_USE_DX11
-  // 安装/构建: 预编译全部内置 HLSL → DXBC 磁盘缓存（无需窗口/设备）
+  // 安装/构建: 预编译全部 HLSL → DXBC 磁盘缓存（无需窗口/设备）
   // --shader_cache 是 --gen-shader-cache 的无参数别名（生成到 exe 旁 shader_cache）
+  // (#2260-R2 修正) 安装期 gen 恒全量(57+38条) — 保证安装后首跑零编译
+  // (含 sky/ocean/oceanfft/contour/照片编辑器/mesh粒子对); 安装程序预览
+  // 运行期的"只编所需"由运行时域裁剪实现(见 main 预热段), 与 gen 无关。
+  // `=core` 后缀=核心子集(7+34条, 调试/特殊裁剪用; 非安装默认)。
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--gen-shader-cache") != 0 &&
-        strcmp(argv[i], "--shader_cache") != 0)
+    bool isAlias = false;
+    bool genCore = false;
+    if (strcmp(argv[i], "--gen-shader-cache") == 0) {
+      // 下一参数为可选输出目录; `--gen-shader-cache core` / `=core`=核心子集
+      if (i + 1 < argc && strcmp(argv[i + 1], "core") == 0) {
+        genCore = true;
+        i++;   // 消费掉 "core" (其后仍可跟输出目录)
+      }
+    } else if (strcmp(argv[i], "--gen-shader-cache=core") == 0) {
+      genCore = true;
+    } else if (strcmp(argv[i], "--gen-shader-cache=all") == 0) {
+      // 兼容历史R1参数: 现默认即全量, no-op
+    } else if (strcmp(argv[i], "--shader_cache") == 0) {
+      isAlias = true;
+    } else {
       continue;
-    bool isAlias = (strcmp(argv[i], "--shader_cache") == 0);
+    }
     const char* outDir = nullptr;
     if (!isAlias && i + 1 < argc && argv[i + 1][0] != '-')
       outDir = argv[i + 1];
@@ -1787,29 +1811,54 @@ int main(int argc, char **argv) {
     // 无 GPU = 返回2, 容错跳暖机(维持纯编译现状, #1708)。
     int warmRv = genwarm::setup(argc, argv);
 
-    cliPrint("Building shader cache -> %s\n",
+    cliPrint("Building shader cache (%s set) -> %s\n",
+             genCore ? "core" : "full",
              outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
-    dx11SetCompileProgressHook(genCompileProgress);   // (#2219) 9组HLSL段
+    // (#2260) 并行编译模式: 组间并行(各域源文件集独立)+粒子域内部并行 —
+    // D3DCompile 纯CPU(d3dcompiler_47.dll线程安全), 落盘=独立hash文件+
+    // 线程唯一tmp+原子替换; 驱动JIT不即时收取(挂起登记, 段末串行flush —
+    // #2217并发建对象曾实测NV驱动锁互踢)。ShBuild锁协议完整保留给运行期。
+    dx11SetParallelCompile(true);
+    dx11SetCompileProgressHook(genCompileProgress);   // (#2219) HLSL组段
     s_genHlslPhase = 0;
-    int nRender = dx11PrecompileRenderShaders();
-    int nSoft = sbgpu::precompileShaders();
-    int nRipple = dx11ripples::precompileShaders();
-    int nSway = dx11sway::precompileShaders();
-    int nOrn = dx11orn::precompileShaders();
-    int nSky = dx11sky::precompileShaders();
-    int nOcean = dx11ocean::precompileShaders();
-    // #2126: 运行期懒编译集也安装期预编 — oceanfft(7个PASS_*宏变体CS)、
-    // contour(8 CS, 首次照片编辑才编) — 消除首跑现场 D3DCompile。
-    int nFft = dx11oceanfft::precompileShaders();
-    int nContour = contourGpu::precompileShaders();
+    // 默认全量(安装期必须全量预热, 安装后首跑零编译); =core 裁剪惰性集
+    // (sky/ocean/oceanfft/contour — 仅调试用)。
+    int nRender = 0, nSoft = 0, nRipple = 0, nSway = 0, nOrn = 0;
+    int nSky = 0, nOcean = 0, nFft = 0, nContour = 0;
+    {
+        std::thread thSoft([&] { nSoft = sbgpu::precompileShaders(); });
+        std::thread thRipple([&] { nRipple = dx11ripples::precompileShaders(); });
+        std::thread thSway([&] { nSway = dx11sway::precompileShaders(); });
+        std::thread thOrn([&] { nOrn = dx11orn::precompileShaders(); });
+        std::thread thSky, thOcean, thFft, thContour;
+        if (!genCore) {
+            thSky = std::thread([&] { nSky = dx11sky::precompileShaders(); });
+            thOcean = std::thread([&] { nOcean = dx11ocean::precompileShaders(); });
+            thFft = std::thread([&] { nFft = dx11oceanfft::precompileShaders(); });
+            thContour =
+                std::thread([&] { nContour = contourGpu::precompileShaders(); });
+        }
+        nRender = dx11PrecompileRenderShaders(genCore);   // 主线程做render组
+        thSoft.join();
+        thRipple.join();
+        thSway.join();
+        thOrn.join();
+        if (!genCore) {
+            thSky.join();
+            thOcean.join();
+            thFft.join();
+            thContour.join();
+        }
+    }
     double ms = (platformGetTime() - t0) * 1000.0;
     // expect: 各组 precompileShaders() 清单条数(代码核实; #2203 修正陈旧公式 —
-    // sky 6→4, ocean→5): render 17(内置2+overlay/cursor 5+hold/flip 3(#2235)
-    // +照片编辑器7); softbody 6; ripples 5(含#2235 ps_copy); sway 3(vs+ps+
+    // sky 6→4, ocean→5): render 全量17(内置2+overlay/cursor 5+hold/flip 3(#2235)
+    // +照片编辑器7)/核心7; softbody 6; ripples 5(含#2235 ps_copy); sway 3(vs+ps+
     // csSwaySolver); ornament 2; sky 4(含 ps_mean); ocean 5(含#2180 grid两笔+
-    // 波面信息图); oceanfft 7; contour 8。
-    const int expect = 17 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 8;
+    // 波面信息图); oceanfft 7; contour 8。核心集=core7+6+5+3+2=23。
+    const int expect = genCore ? (7 + 6 + 5 + 3 + 2)
+                               : (17 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 8);
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
@@ -1818,10 +1867,22 @@ int main(int argc, char **argv) {
 
     // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
     // 缓存, 基础版+磁盘snippet注入版; F#2173: GL程序缓存已随GL链移除)
-    s_genHlslPhase = 1;   // (#2219) 粒子域段(base+注入 19+19 条)
-    s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线(=53)
-    genwarm::genProgress(0.42, "particle_hlsl", 0, 38);
-    int partRv = fccPrecompileParticleHlsl();
+    // 默认全量38条(含mesh对 — 安装后首跑零编译); =core 跳过 mesh 对
+    // (141KB+167KB) → 34 条。
+    // (#2260) parallel: 函数内部多线程编译(大文件并行收益显著)。
+    s_genHlslPhase = 1;   // (#2219) 粒子域段
+    s_genHlslTotalHlsl = genCore ? 23 : 53;
+    s_genHlslTotalPart = genCore ? 34 : 38;
+    s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
+    genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
+    int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true);
+    // 并行段结束: 关无锁模式(此后泵内组重建回归 ShBuild 锁协议) +
+    // 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁互踢风险)。
+    dx11SetParallelCompile(false);
+    int nPendingJit = dx11FlushParallelJit();
+    if (nPendingJit > 0)
+        cliPrint("Parallel compile done, driver JIT flushed: %d entries\n",
+                 nPendingJit);
     dx11SetCompileProgressHook(nullptr);   // (#2219) 编译段结束 — 泵期走阶段进度
     // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
     // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
@@ -3734,18 +3795,29 @@ int main(int argc, char **argv) {
 
   // ---- 加载插件 DLL（此时 g_config 已从 fcc.json 加载完毕） ----
   double tPluginStart = platformGetTime();
-  plugins().setCommandLine(argc, argv);
-  // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
-  // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
-  if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
-    dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
-  // 清理「扩展」页删除被加载插件时的 *.dll.deleted 改名占位
-  if (int nDl = mpvfetch::cleanDeletedPlugins(mpvfetch::exePluginsDirUtf8()))
-    dbgPrint("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
-  // 清理被占用扩展删除时的 extensions/*.deleted 占位目录
-  if (int nEd = mpvfetch::cleanDeletedExtensions())
-    dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
-  plugins().load(g_config.mpvPluginEnabled);
+  // (#2260-R2) 安装程序模式自身显示不加载任何插件/扩展 — 预览场景
+  // (2D水波/柳叶/小精灵/布料/挂饰)全部内置实现; lua扩展(papers等注入)
+  // 只服务于安装后的完整版。跳过插件 = 消灭安装预览期的 lua 注入提交
+  // →inject-only dispatch 重建循环(实测安装版每1.2s风暴)+现场编译,
+  // 预览全走 base 版(gen全量预热恒HIT零编译)。gen 子进程(/S安装预热)
+  // 不受影响 — genwarm::setup 内自加载插件收编注入版缓存, 安装后首跑
+  // 完整版仍全量 HIT。
+  if (selfinst::g_installerMode) {
+    dbgPrint("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
+  } else {
+    plugins().setCommandLine(argc, argv);
+    // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
+    // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
+    if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
+      dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
+    // 清理「扩展」页删除被加载插件时的 *.dll.deleted 改名占位
+    if (int nDl = mpvfetch::cleanDeletedPlugins(mpvfetch::exePluginsDirUtf8()))
+      dbgPrint("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
+    // 清理被占用扩展删除时的 extensions/*.deleted 占位目录
+    if (int nEd = mpvfetch::cleanDeletedExtensions())
+      dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
+    plugins().load(g_config.mpvPluginEnabled);
+  }
   // 资源热重载中心 — watcher线程(shader事件+extensions目录
   // 监视→按包重跑lua)+后台组执行(DX11 bg编译/GL共享ctx编译)+完成toast+
   // 10s冷却。legacy(diag无owner路由)时particles组走fccParticlesHotReloadImpl

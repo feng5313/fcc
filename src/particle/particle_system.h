@@ -1022,12 +1022,19 @@ public:
     /// 启动 serve 即最新版秒显直达, 免"旧秒显→后台12s冷编→换装"窗口)。
     /// 须持共享 GL context 线程调用(热重载 bg GL 线程)。失败返回 false
     /// (快照不推进, 下次启动自动重试)。
-    static bool buildBaseProgramSet();
+    static bool buildBaseProgramSet(bool coreOnly = false,
+                                    bool parallel = false);
     /// F#2173: 注入版程序集预编(静态, gen-shader-cache预热) — 与
     /// buildReloadProgs 同键(getSourceCopy注入拼接; 已注册snippet注入时
     /// 产出注入版缓存条目, 未注册时与base版同键幂等)。任意线程,
     /// 无D3D设备需求(纯D3DCompile+缓存落盘)。失败返回false。
-    static bool precompileInjectedSet();
+    /// coreOnly=true 跳过 mesh 渲染对(vs/fs_particle_mesh, 141KB+167KB
+    /// 源码量大头) — 核心子集(gen =core 调试用): 场景无 FBX mesh 粒子,
+    /// 运行期 wantMesh 时按需现编(后台线程+内容寻址缓存)。
+    /// parallel=true gen编译段内部并行(#2260): 源码串行收集后多线程
+    /// D3DCompile(dx11SetParallelCompile 配套), 运行期调用方不传=串行。
+    static bool precompileInjectedSet(bool coreOnly = false,
+                                      bool parallel = false);
 
     /// 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧

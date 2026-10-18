@@ -308,5 +308,8 @@ void glParticlesReloadForHotReload();
 
 #ifdef FCC_USE_DX11
 /// 预编译 image + overlay HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
-int dx11PrecompileRenderShaders();
+/// coreOnly=true 只编核心 7 条(内置2+overlay3+cursor2) — 核心子集
+/// (gen =core 调试用): hold/镜像3条与照片编辑器7条为运行期惰性集
+/// (#2126/#2235 后台编译链兜底), 首次使用时现编(内容寻址缓存)。
+int dx11PrecompileRenderShaders(bool coreOnly = false);
 #endif
