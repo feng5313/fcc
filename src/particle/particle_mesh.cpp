@@ -1361,7 +1361,9 @@ struct BirdMorph {
 //   鹰宽板恒弦/鸥长尖/鸽雀短圆/火烈鸟圆头, 生成脚本描点CR采样17站
 const BirdMorph kBirdMorph[10] = {
     // name      span  neck  thin droop  head hThin beakL beakD  body girth tailL tailS fork  footL footS scale
-    {"sparrow",   1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 1.90f, 0.80f, 1.00f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.60f, 1.00f, 0.42f},
+    // sparrow/sparrowF: 麻雀=雀形目基准, head/headThin须为1.00(#10654: 曾误设1.90
+    //   头部x/y×1.9倍且y以0锚点缩放→喉部下缘压低1.9倍, 颈头过渡带下突=脖子下坠)
+    {"sparrow",   1.00f, 1.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0.80f, 1.00f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.60f, 1.00f, 0.42f},
     {"swallow",   1.25f, 0.80f, 0.80f, 0.00f, 0.85f, 0.85f, 0.45f, 0.55f, 1.00f, 1.00f, 1.70f, 1.15f, 0.55f, 0.50f, 0.80f, 0.48f},
     // eagle: 除翅膀外整体粗细减半(girth/neckThin/headThin/beakD/tailS/footS ×0.5)
     {"eagle",     1.28f, 1.05f, 0.50f, 0.00f, 1.30f, 0.65f, 1.00f, 0.80f, 1.00f, 0.75f, 0.80f, 0.40f, 0.05f, 1.10f, 0.625f, 1.50f},
@@ -1369,7 +1371,7 @@ const BirdMorph kBirdMorph[10] = {
     {"goose",     1.50f, 2.60f, 0.36f, 0.02f, 0.90f, 0.45f, 1.15f, 0.60f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 1.00f, 1.00f, 1.15f},
     {"crane",     1.63f, 6.00f, 0.45f, 0.06f, 0.85f, 0.85f, 1.70f, 0.80f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 7.80f, 1.00f, 1.55f},
     {"pigeon",    1.05f, 1.20f, 0.90f, 0.00f, 1.00f, 1.00f, 0.70f, 0.90f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
-    {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.90f, 1.90f, 0.80f, 1.00f, 1.00f, 1.00f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
+    {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0.80f, 1.00f, 1.00f, 1.00f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
     {"gooseV",    1.50f, 2.60f, 0.36f, 0.02f, 0.90f, 0.45f, 1.15f, 0.60f, 1.00f, 1.00f, 0.70f, 1.00f, 0.05f, 1.00f, 1.00f, 1.15f},
     {"seagull",   1.79f, 1.30f, 0.85f, 0.02f, 0.95f, 0.95f, 1.40f, 1.00f, 1.00f, 1.00f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
     {"flamingo",  1.46f, 7.50f, 0.40f, 0.10f, 0.75f, 0.75f, 1.30f, 0.90f, 1.00f, 1.00f, 0.45f, 1.00f, 0.05f, 10.20f, 0.90f, 1.30f},
@@ -1660,7 +1662,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 336; // #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
+static const uint32_t MESH_CACHE_VERSION = 337; // #10654: 麻雀/雀群头颈恢复默认比例(headS/headThin 1.90→1.00)修脖子下突; 336: #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
