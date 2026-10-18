@@ -28,41 +28,48 @@
             }
         }
 
+        // 尺度基准(风主#10592钦定): **图片宽度=300米** → m2pxB=内容域宽px/300
+        // =世界px每米; 物种maxSpd=现实m/s, 气动/米尺度项×m2pxB — 图片放大/
+        // 缩小视觉自然一致(旧×pxS致小图全体飞慢)。纯渲染幅度项保留pxS。
+        float pxS = max(screenScale, 0.05);
+        float m2pxB = (uImgContent.z > 1.0) ? uImgContent.z / 300.0 : 1024.0 / 300.0;
+
         // === 物种飞行特征参数 (全维分化) ===
-        // maxSpd/seekF: 巡航速度/转向刚度 | flapLift: 扇翅升力 | glide: 滑翔占比
-        // turnMax: 航路点扇区半角(rad) | legPer: 航段周期(s) | altB: 高度带(-1低~+1高)
-        // zUse: 纵深穿越幅度(0~1) | bankG: 转弯倾斜增益
+        // maxSpd=现实巡航速度m/s(物种生物学实测, ×图片宽px/300米换算=风主#10592
+        // 钦定基准, 图片放大/缩小视觉角速度自然一致) | seekF: 转向刚度
+        // flapLift: 扇翅升力 | glide: 滑翔占比 | turnMax: 航路点扇区半角(rad)
+        // legPer: 航段周期(s) | altB: 高度带(-1低~+1高) | zUse: 纵深(0~1) | bankG: 倾斜增益
         float maxSpdB, seekFB, flapLiftB, glideB, flockB;
         float turnMaxB, legPerB, altB, zUseB, bankGB;
-        if(bsv==0){            // 麻雀: 低速波浪弹跳, 频繁小转向, 高频扇翅
-            maxSpdB=280.0+activityB*80.0; seekFB=420.0; flapLiftB=60.0; glideB=0.05; flockB=0.0;
+        if(bsv==0){            // 麻雀: 灌丛短飞(burst快), 频繁小转向, 高频扇翅
+            maxSpdB=10.0+activityB*3.0; seekFB=420.0; flapLiftB=60.0; glideB=0.05; flockB=0.0;
             turnMaxB=0.75; legPerB=1.8+frac(seed*0.371)*1.2; altB=0.0;  zUseB=0.32; bankGB=1.0;
         } else if(bsv==1){     // 燕子: 高速俯冲急转zigzag, 大纵深穿越
-            maxSpdB=340.0+activityB*80.0; seekFB=800.0; flapLiftB=45.0; glideB=0.30; flockB=0.0;
+            maxSpdB=16.0+activityB*4.0; seekFB=800.0; flapLiftB=45.0; glideB=0.30; flockB=0.0;
             turnMaxB=1.35; legPerB=0.9+frac(seed*0.371)*1.1; altB=0.15; zUseB=0.55; bankGB=1.3;
         } else if(bsv==2){     // 老鹰: 大盘旋热气流滑翔(#10592强化: 长滑翔+顺气流悬浮)
-            maxSpdB=120.0+activityB*30.0; seekFB=180.0; flapLiftB=30.0; glideB=0.85; flockB=0.0;
+            maxSpdB=14.0+activityB*3.0; seekFB=180.0; flapLiftB=30.0; glideB=0.85; flockB=0.0;
             turnMaxB=0.50; legPerB=9.0+frac(seed*0.371)*7.0;  altB=0.65; zUseB=0.40; bankGB=0.8;
-        } else if(bsv==3){     // 大雁: 高空直线巡航, 极少转向, 稳定节律
-            maxSpdB=200.0+activityB*40.0; seekFB=350.0; flapLiftB=50.0; glideB=0.15; flockB=0.0;
+        } else if(bsv==3){     // 大雁: 迁徙高速直线巡航(54-72km/h), 极少转向, 稳定节律
+            maxSpdB=20.0+activityB*4.0; seekFB=350.0; flapLiftB=50.0; glideB=0.15; flockB=0.0;
             turnMaxB=0.35; legPerB=12.0+frac(seed*0.371)*8.0; altB=0.55; zUseB=0.18; bankGB=0.7;
-        } else if(bsv==4){     // 白鹤: 优雅大弧线慢扑, 中高空
-            maxSpdB=130.0+activityB*30.0; seekFB=260.0; flapLiftB=55.0; glideB=0.35; flockB=0.0;
+        } else if(bsv==4){     // 白鹤: 优雅大弧线, 中高空长途快速
+            maxSpdB=16.0+activityB*3.0; seekFB=260.0; flapLiftB=55.0; glideB=0.35; flockB=1.0;
             turnMaxB=0.60; legPerB=6.0+frac(seed*0.371)*4.0;  altB=0.35; zUseB=0.30; bankGB=0.9;
-        } else if(bsv==5){     // 鸽群: 领飞梯队+快速大回路巡飞
-            maxSpdB=270.0+activityB*60.0; seekFB=500.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
+        } else if(bsv==5){     // 鸽群: 领飞梯队+快速大回路巡飞(赛鸽60-100km/h)
+            maxSpdB=20.0+activityB*4.0; seekFB=500.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
             turnMaxB=1.0; legPerB=4.0; altB=0.0; zUseB=0.55; bankGB=1.2;
         } else if(bsv==6){     // 雀群: 领飞梯队+密集波浪行进
-            maxSpdB=300.0+activityB*80.0; seekFB=450.0; flapLiftB=60.0; glideB=0.05; flockB=1.0;
+            maxSpdB=11.0+activityB*3.0; seekFB=450.0; flapLiftB=60.0; glideB=0.05; flockB=1.0;
             turnMaxB=1.1; legPerB=3.0; altB=0.0; zUseB=0.45; bankGB=1.2;
-        } else if(bsv==7){     // 雁阵: 人字/一字编队直线巡航
-            maxSpdB=200.0+activityB*30.0; seekFB=380.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
+        } else if(bsv==7){     // 雁阵: 人字/一字编队迁徙巡航
+            maxSpdB=20.0+activityB*4.0; seekFB=380.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
             turnMaxB=0.35; legPerB=10.0; altB=0.55; zUseB=0.25; bankGB=0.7;
-        } else if(bsv==8){     // 海鸥: 沿岸往返滑翔+悬停
-            maxSpdB=160.0+activityB*40.0; seekFB=300.0; flapLiftB=40.0; glideB=0.55; flockB=1.0;
+        } else if(bsv==8){     // 海鸥: 沿岸往返滑翔+悬停(40-50km/h)
+            maxSpdB=13.0+activityB*3.0; seekFB=300.0; flapLiftB=40.0; glideB=0.55; flockB=1.0;
             turnMaxB=0.8; legPerB=5.0; altB=0.2; zUseB=0.60; bankGB=1.0;
-        } else {               // 火烈鸟: 低空线阵缓飞
-            maxSpdB=110.0+activityB*25.0; seekFB=240.0; flapLiftB=58.0; glideB=0.20; flockB=1.0;
+        } else {               // 火烈鸟: 长途疾飞(生物学~90km/h)+低空线阵
+            maxSpdB=24.0+activityB*5.0; seekFB=240.0; flapLiftB=58.0; glideB=0.20; flockB=1.0;
             turnMaxB=0.5; legPerB=7.0; altB=-0.6; zUseB=0.20; bankGB=0.8;
         }
 
@@ -77,15 +84,12 @@
             }
             flyMulB = clamp(vfxFb, 0.0, 3.0);
         }
-        // 面板飞行速度=1 为原生; 原生再×0.5 (原生基准观感校准)
-        maxSpdB *= flyMulB * 0.5;
+        // 面板飞行速度=1 为原生(物种m/s×图片px每米, 风主钦定300米基准)
+        maxSpdB *= flyMulB * m2pxB;
+        flapLiftB *= m2pxB;   // 气动升力同基准
         // 转向增益(物种机动性): seekF表×0.005 → 鹰0.9宽慢转/燕4.0急 darting
         // (速率参数不随flyMul/pxS缩放 — 慢动作时转向仍敏捷才是鸟)
         float alignKB = seekFB * 0.005;
-        // 巡航速度按图片/FBO 尺度 (1080 为 1): ImageArea 缩小时 FBO 变小, 不乘会相对图面飞太快
-        float pxS = max(screenScale, 0.05);
-        maxSpdB *= pxS;
-        flapLiftB *= pxS;
 
         // === 目标生成 ===
         float3 boundsCenterB = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
@@ -145,7 +149,7 @@
         }
         // 群参数在flock分支外 (mode3横穿编队块在分支之后, 需复用)
         int memberN = 0;
-        float spacing = 30.0 * pxS;
+        float spacing = 8.0 * m2pxB;   // 编队间距≈8m(300米基准)
         float flockSeed = 0.0;
 
         if(!isFlock){
@@ -177,7 +181,7 @@
                                : (bsv==3) ? 0.22 : (bsv==2) ? 0.28 : 0.32; // 物种爬升极限
                 float2 vXYB = vel.xy;
                 float hLenB = length(vXYB);
-                float2 hDirB = (hLenB > 20.0*pxS) ? vXYB / hLenB
+                float2 hDirB = (hLenB > 6.0*m2pxB) ? vXYB / hLenB
                             : normalize(float2(cos(seed*3.1), sin(seed*2.3)*0.4) + float2(1e-4, 1e-4));
                 float cycB = floor(time / legPerB + seed*0.01);
                 float t1 = frac(sin(cycB * 12.9898 + seed * 78.233) * 43758.5453);
@@ -321,7 +325,7 @@
             float sideS = (colF >= 0.0) ? 1.0 : -1.0;       // 左右翼
             float colA = abs(colF);                          // 距中轴
             // 阵型基础间距 (px, 随体型)
-            spacing = ((bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0) * pxS;
+            spacing = ((bsv==7) ? 13.0 : (bsv==9) ? 11.0 : 8.0) * m2pxB;
 
             // === 领飞粒子(寿终轮换) + 成员分离力 ===
             // 领飞者: 时间片轮换(任期鸽15s/雀12s, 步进7与32互素遍历全员;
@@ -341,7 +345,7 @@
                 int nBd = 0;
                 int spanBd = int(uFrameParams.y);
                 if(spanBd > 4096) spanBd = 4096;
-                float sepRadB = max(size * 3.0, 26.0 * pxS);
+                float sepRadB = max(size * 3.0, 8.0 * m2pxB);
                 [loop] for(int k = 0; k < spanBd; k++){
                     if(k == int(idx)) continue;
                     Particle q = particles[k];
@@ -499,7 +503,11 @@
                         // 波长~45s) → 大S弧线盘旋横穿(半程y漂移≈图高1/4)
                         float swayY3 = sin(time * (0.13 + frac(flockSeed * 0.37) * 0.05)
                                            + flockSeed * 2.3) * 450.0;
-                        dirW3 = normalize(float3(crossDirXB * 3000.0, swayY3, wobZ3));
+                        // 大盘旋(风主#10592强化): 水平面航向慢摆±18°级(1000/3000)
+                        // =迁徙大S弧线盘旋; 旧z摆≈7px只有莫名小转弯
+                        float swayZ3 = sin(time * (0.10 + frac(flockSeed * 0.29) * 0.04)
+                                           + flockSeed * 1.7) * 1000.0;
+                        dirW3 = normalize(float3(crossDirXB * 3000.0, swayY3, swayZ3));
                     }
                     anchorVelB = dirW3 * maxSpdB;
                     targetB = pos + dirW3 * 400.0;
@@ -510,7 +518,7 @@
                     // 白鹤大盘旋横穿: 大幅慢摆弧线(优雅慢弧物种特征强化)
                     float swayS5 = sin(time * (0.11 + frac(seed * 0.31) * 0.06)
                                        + seed * 6.2832) * 450.0;
-                    float swayZ5 = sin(time * 0.11 + seed * 3.1) * 90.0;
+                    float swayZ5 = sin(time * 0.11 + seed * 3.1) * 1000.0;   // 大盘旋航向摆
                     targetB = pos + normalize(float3(crossDirXB * 3000.0, swayS5, swayZ5)) * 400.0;
                 } else {
                     targetB = pos + float3(crossDirXB * 3000.0, 0.0, 0.0);
@@ -535,7 +543,7 @@
                 // 椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
                 // mode3: 链式跟随温和追赶 — velDes=锚速+槽位恢复×0.35
                 // (追赶温和±, 稳态误差→0即恒速; cap/末级1.12×吸收瞬态)。
-                bool m3FlockB = (emitModeB==3);
+                bool m3FlockB = (emitModeB==3 || isCrossB);
                 velDesB = m3FlockB ? anchorVelB + toTargetB * 0.35
                           : anchorVelB + toTargetB * 1.6;
                 if(m3FlockB){
@@ -550,7 +558,7 @@
             } else {
                 // 单鸟: arrive-seek (近目标35%减速盘旋)
                 float3 seekDirB = toTargetB / distB;
-                float arriveB = smoothstep(0.0, 160.0 * pxS, distB);
+                float arriveB = smoothstep(0.0, 47.0 * m2pxB, distB);
                 velDesB = seekDirB * maxSpdB * (0.35 + 0.65 * arriveB);
             }
         }
@@ -572,9 +580,9 @@
 
         // === 扇翅升力 + 滑翔 ===
         // 扇翅节律: 每鸟相位独立; 滑翔窗(能量保存式): 周期性停扑
-        float flapFreqB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.5
+        float flapFreqB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.0
                        : (bsv==3||bsv==7) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
-                       : (bsv==8) ? 3.6 : 3.0;
+                       : (bsv==8) ? 1.6 : 3.0;   // 鹰1.0/海鸥1.6=风主#10592钦定
         // 锁定变体: 用面板 vfxA (含 0=滑翔). 随机: 用上表, 不被类型默认6盖掉.
         {
             int emIdW = int(p.extra.y);
@@ -591,8 +599,8 @@
         accel.y += flapLiftNow;
         // 滑翔期微下沉+前倾加速 (真实滑翔能量交换)
         if(glideWin > 0.5){
-            accel.y -= 30.0 * pxS;
-            accel += velDir * 22.0 * pxS;
+            accel.y -= 10.0 * m2pxB;
+            accel += velDir * 7.0 * m2pxB;
         }
 
         // === 有机微扰 (20%噪声, 自然感) ===
@@ -601,17 +609,17 @@
         float wanderXB = fbm3(npB + float3(tFB * 0.15, 0.0, 0.0)) - 0.5;
         float wanderYB = fbm3(npB + float3(0.0, tFB * 0.15, 0.0)) - 0.5;
         float wanderZB = fbm3(npB + float3(0.0, 0.0, tFB * 0.15)) - 0.5;
-        accel += float3(wanderXB * (emitModeB==3 ? 0.15 : 1.0), wanderYB * 0.6, wanderZB * 0.8) * 30.0 * activityB * pxS;
+        accel += float3(wanderXB * (emitModeB==3 ? 0.15 : 1.0), wanderYB * 0.6, wanderZB * 0.8) * 10.0 * activityB * m2pxB;
 
         // 物种机动修饰:
         if(bsv==1 && emitModeB!=3){
             // 燕子: 中频急转zigzag (俯冲标志)
             float zzT = time * (5.0 + seedB * 3.0);
-            accel.xy += float2(sin(zzT + seed * 10.0), cos(zzT * 1.4 + seed * 5.0)) * 90.0 * activityB * flyMulB * pxS;
+            accel.xy += float2(sin(zzT + seed * 10.0), cos(zzT * 1.4 + seed * 5.0)) * 28.0 * activityB * flyMulB * m2pxB;
         } else if(bsv==0){
             // 麻雀: 高频小幅波浪 (弹跳式; vy幅≈11px/s=0.16×巡航, 不压水平速度)
             float hb = time * (8.0 + seedB * 4.0);
-            accel.y += sin(hb + seed * 7.0) * 90.0 * activityB * pxS;
+            accel.y += sin(hb + seed * 7.0) * 28.0 * activityB * m2pxB;
         }
 
         // === 飞行力二次积分 (与昆虫同构) ===
@@ -660,7 +668,7 @@
         }
         // 逆风侧: 锁定期望前进方向, 最低前飞速度, 禁止掉头
         if(emitModeB==3){
-            float minFwd = max(maxSpdB * 0.35, 20.0 * pxS);
+            float minFwd = max(maxSpdB * 0.35, 6.0 * m2pxB);
             vel.x = crossDirXB * max(abs(vel.x), minFwd);
         }
 
@@ -672,8 +680,8 @@
         // 门限随巡航速度缩放(鱼同款): 慢鸟(火烈鸟55px/s)巡游时trust不全冻结。
         {
             float spdHB = length(vel.xz);
-            float thrLoB = min(40.0 * pxS, maxSpdB * 0.55);
-            float thrHiB = max(min(75.0 * pxS, maxSpdB * 1.15), thrLoB + 8.0 * pxS);
+            float thrLoB = min(12.0 * m2pxB, maxSpdB * 0.55);
+            float thrHiB = max(min(22.0 * m2pxB, maxSpdB * 1.15), thrLoB + 2.5 * m2pxB);
             float trustB = smoothstep(thrLoB, thrHiB, spdHB);
             float yawCurB = yawVel;
             float emaCB = pitchVel, emaSB = rollVel;
@@ -714,8 +722,8 @@
         // 全库无消费者(Lua fx通道z分量无库内读取方) — 鸟独占。
         {
             float spdHPB = length(vel.xz);
-            float thrLoPB = min(40.0 * pxS, maxSpdB * 0.55);
-            float thrHiPB = max(min(75.0 * pxS, maxSpdB * 1.15), thrLoPB + 8.0 * pxS);
+            float thrLoPB = min(12.0 * m2pxB, maxSpdB * 0.55);
+            float thrHiPB = max(min(22.0 * m2pxB, maxSpdB * 1.15), thrLoPB + 2.5 * m2pxB);
             float pitTrustB = smoothstep(thrLoPB, thrHiPB, spdHPB);
             float rawPB = p.extra2.z;
             float pitchPrevB = (rawPB > -5.05 && rawPB < -2.95) ? rawPB + 4.0 : 0.0;
@@ -732,11 +740,11 @@
         {
             float bankF = 0.0;
             float spdXY = length(vel.xy);
-            if(spdXY > 5.0 * pxS && distB > 10.0 * pxS){
+            if(spdXY > 1.5 * m2pxB && distB > 3.0 * m2pxB){
                 float2 vDirB = vel.xy / spdXY;
                 float2 tDirB = toTargetB.xy / max(distB, 1.0);
                 float crossB = vDirB.x * tDirB.y - vDirB.y * tDirB.x;
-                float trustB2 = smoothstep(25.0 * pxS, 55.0 * pxS, spdXY);
+                float trustB2 = smoothstep(7.5 * m2pxB, 16.0 * m2pxB, spdXY);
                 bankF = clamp(crossB * 2.0, -0.45, 0.45) * bankGB * trustB2;
             }
             roll = clamp(bankF, -0.6, 0.6);
