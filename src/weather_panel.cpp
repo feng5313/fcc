@@ -506,7 +506,7 @@ void waterSection() {
 } // namespace ui
 
 // ============================================================================
-// K键绑定: 切换天气面板
+// K键绑定: 切换天气面板 (默认K, 风主#10674)
 // ============================================================================
 void registerWeatherKeybinds() {
     auto cb = [](const char* /*actionId*/, void* /*userdata*/) {
@@ -519,7 +519,7 @@ void registerWeatherKeybinds() {
 #endif
         // 视频模式禁用 (天空/海洋为图片特效)
         if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
-            dbgPrint("[天气] 视频模式: Ctrl+W 已禁用\n");
+            dbgPrint("[天气] 视频模式: K键已禁用\n");
             return;
         }
         weatherTogglePanel();
@@ -527,31 +527,29 @@ void registerWeatherKeybinds() {
     keybinds().registerPluginAction(
         "toggle_weather_panel", "天气/天空/海洋面板", "物理模拟",
         cb, nullptr);
-    // #9656十一轮: 旧默认K绑定迁移 — 用户fcc.json存有K键旧绑定时
-    // registerPluginBinding的hasExisting语义会跳过新默认注册, 风主按
-    // Ctrl+W无反应的根因("一直漠视"其实是绑定迁移缺失); 识别旧默认
-    // (K无修饰)改写为Ctrl+W, 用户自定义其他键不动
+    // fcc.json存有旧绑定(Ctrl+W)时hasExisting会跳过新默认注册;
+    // 识别精确项改写回K(仅改无修饰), 用户自定义其他键不动
     {
         auto& bs = keybinds().bindings();
         for (int i = (int)bs.size() - 1; i >= 0; i--) {
             if (bs[i].action == "toggle_weather_panel" &&
-                bs[i].key == 75 /*GLFW_KEY_K*/ &&
-                bs[i].modifiers == BIND_MOD_NONE) {
+                bs[i].key == 87 /*GLFW_KEY_W*/ &&
+                bs[i].modifiers == 1 /*BIND_MOD_CTRL*/) {
                 keybinds().removeBinding(i);
-                KeyBinding nb{BindInputType::Keyboard, 87 /*W*/, BIND_MOD_CTRL,
-                              "toggle_weather_panel", "Ctrl+W"};
+                KeyBinding nb{BindInputType::Keyboard, 75 /*GLFW_KEY_K*/, 0,
+                              "toggle_weather_panel", "K"};
                 keybinds().addBinding(nb);
-                dbgPrint("[天气] 旧K键绑定已迁移为Ctrl+W\n");
+                dbgPrint("[天气] Ctrl+W绑定已改回K键 (风主#10674)\n");
             }
         }
     }
     keybinds().registerPluginBinding(
         "toggle_weather_panel", BindInputType::Keyboard,
-        87 /*W*/, 1 /*Ctrl*/, "Ctrl+W");   // #9661: K → Ctrl+W (K与标注等冲突)
+        75 /*K*/, 0 /*无修饰*/, "K");   // 风主#10674: 默认K键
 }
 
 // ============================================================================
-// 独立面板 (Ctrl+W键 / 右键菜单) — 分区组合 (与局部物体属性面板同源)
+// 独立面板 (K键 / 右键菜单) — 分区组合 (与局部物体属性面板同源)
 // ============================================================================
 // 独立面板当前是否实际显示 — 与 drawWeatherPanel 早退条件同源:
 // 视频/GIF/音乐/快速渲染模式下面板不绘制, 开关开着也不算可见
