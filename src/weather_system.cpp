@@ -124,11 +124,12 @@ bool Params::operator==(const Params& o) const {
 // ---------------------------------------------------------------------------
 // 序列化 — 平面 JSON 字符串 (全字段写出; 读取端缺省容忍)
 // ---------------------------------------------------------------------------
-std::string paramsToJsonString(const Params& p) {
+std::string paramsToJsonString(const Params& p, bool forCompare) {
     nlohmann::json j;
     j["skyEnabled"] = p.skyEnabled;
     j["oceanEnabled"] = p.oceanEnabled;
-    j["timeOfDay"] = p.timeOfDay;
+    if (!forCompare)
+        j["timeOfDay"] = p.timeOfDay;   // 比较模式排除: autoCycle每帧推进, 演化≠配置变化
     j["autoCycle"] = p.autoCycle;
     j["cycleSpeed"] = p.cycleSpeed;   // 分/秒
     j["sunAzimuth"] = p.sunAzimuth;
@@ -617,7 +618,9 @@ void loadForImage(const std::string& imagePath) {
         g_params = Params();   // 无记录 → 默认 (开关=false)
     }
     clampWaveCoupling();   // #10189 波陡约束
-    g_lastSavedJson = paramsToJsonString(g_params);
+    // 基准用比较口径(排除演化字段): 与 autoSaveIfChanged 同口径,
+    // 否则加载时记录的含timeOfDay基准使首次比较即"变化"误触发保存
+    g_lastSavedJson = paramsToJsonString(g_params, true);
 }
 
 void resetAnimClock() {
@@ -954,12 +957,16 @@ void autoSaveIfChanged(double now) {
     if (g_liveApply) return;
     if (g_lastSaveCheck > 0.0 && now - g_lastSaveCheck < 0.5) return;
     g_lastSaveCheck = now;
-    std::string cur = paramsToJsonString(g_params);
-    if (cur == g_lastSavedJson) return;
-    g_lastSavedJson = cur;
+    // 比较口径排除运行期演化字段(timeOfDay随autoCycle每帧推进) —
+    // 否则字符串恒不等, 每0.5s全量重写sidecar(~300KB JSON序列化+写盘,
+    // #2281实测每秒2次持续IO)。落盘内容为全量(含当时timeOfDay快照,
+    // 用户改参数时接受当前状态为新基线, 重启从该时刻继续演化)。
+    std::string curCmp = paramsToJsonString(g_params, true);
+    if (curCmp == g_lastSavedJson) return;
+    g_lastSavedJson = curCmp;
     std::string img = weatherCurrentImage();
     if (!img.empty())
-        weatherSaveToOverlay(img, cur);
+        weatherSaveToOverlay(img, paramsToJsonString(g_params));
 }
 
 // ---------------------------------------------------------------------------

@@ -186,7 +186,9 @@ void persistCustomPresets();                      // 预设变更后落盘 fcc.j
 void* paramsToJsonBridge(const Params& p);        // 返回 json* (调用方 delete)
 bool paramsFromJsonBridge(void* j, Params& out);  // j = json*
 // 直接字符串桥 (避免头文件泄漏 json 依赖): "k":v,... 平面 JSON
-std::string paramsToJsonString(const Params& p);
+// forCompare=true 排除运行期演化字段(timeOfDay, autoCycle每帧推进) —
+// 供"参数变化检测"用: 演化值漂移不构成用户配置变化, 不触发落盘
+std::string paramsToJsonString(const Params& p, bool forCompare = false);
 bool paramsFromJsonString(const std::string& s, Params& out);
 
 // Env 注册 (weather.* — debug-server/Lua 实时控制)
