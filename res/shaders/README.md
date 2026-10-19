@@ -32,11 +32,23 @@ res/shaders/
 │   │   └── vs_scene_mesh.hlsl / fs_scene_mesh.hlsl
 │   └── particle/                  GPU 粒子系统(16类型+动态类型)
 │       ├── cs_physics.hlsl        物理步进(空气动力学/生物网格/鱼群行为)
-│       ├── cs_emit.hlsl           发射(水域采样/变体抽取/出生门)
+│       ├── cs_emit.hlsl           发射骨架(公共出生流程; 大类型case拆至 type/, 见下)
 │       ├── cs_defrag/_compact/_fill_sentinel/_mesh_sort/_bb_sort.hlsl
 │       ├── cs_lua_spawn/_lua_clear/_lua_setstate.hlsl   Lua出生/清场/状态写回
-│       ├── vs_particle / fs_particle             billboard 渲染
-│       ├── vs_particle_mesh / fs_particle_mesh   mesh 渲染(鱼群/昆虫/PBR)
+│       ├── vs_particle / fs_particle             billboard 渲染骨架
+│       ├── vs_particle_mesh / fs_particle_mesh   mesh 渲染骨架(鱼群/昆虫/PBR)
+│       ├── bb_fns.hlsl            billboard 渲染函数聚合器(仅 include type/bb_fn_*)
+│       ├── type/                  ★ 类型模块 (#10646 拆分; shaderMgr 按激活集过滤展开,
+│       │                            单文件不可独立编译 — 语法以展开后主文件为准)
+│       │   ├── vs_type2/3, vs_snowmesh, vs_fish_a/b/c, vs_bird_a/b,
+│       │   │   vs_insect_a/b, vs_smoke_size.hlsl        mesh VS 类型分支体
+│       │   ├── fs_rain/splash/water/lightning/fire/cloud/smoke,
+│       │   │   fs_snowvol/snow/fish/insect.hlsl         mesh FS 类型分支/函数群
+│       │   ├── cs_emit_spark/bird/fish/snow/fire/fw/fishspawn.hlsl  发射类型case体
+│       │   ├── bb_fn_firework/fire/vol/lightning/ripple/splash/rain.hlsl
+│       │   │                                            billboard 渲染函数群
+│       │   └── bb_call_firework/fire/vol/lightning/ripple/splash/rain.hlsl
+│       │                         billboard 类型调用片段(与 bb_fn_ 同生共死过滤)
 │       ├── vs/fs_fullscreen_rain, fs_ripple_*    全屏雨/涟漪模拟
 │       ├── physics/               物理步进分层包含(decl/body/species)
 │       └── inject/                ★ Lua 注入片段(引擎 loadInjectSnippets 自动注册)
@@ -62,8 +74,15 @@ res/shaders/
 - 根定位：安装尾部提取 → 各级祖先 `res/shaders`（开发树直读）→ `exe/shaders` → cwd → fpk vfs。
 - 热重载：mtime+size 轮询（150ms 节流+0.25s 静默窗），按**热重载组**重建
   （`render`/`particles`/`dx11-hold`/`ripples`/`softbody`/`sway`/`ornament`/`scene`）。
+  粒子域重编**完全后台异步**：`reloadProgramsAsync` 后台线程 D3DCompile + 主线程
+  帧驱动分帧 adopt（每帧 ≤3 个 Create），编译期间旧程序服役 UI 不冻结；
+  失败不自动重试（提交即清 dirty 天然退避），编译失败时 last-good 旧程序继续服役。
 - `#include "hlsl/common/xxx.hlsl"`：加载时文本展开 + `#line` 行号校正；被包含
   文件变化触发所有引用方重编（依赖检测内建）。
+- `#include "type/xxx.hlsl"`（**激活集过滤展开**, #10646）：shaderMgr 展开粒子
+  主文件时按**激活类型集**（场景发射器推导, `setActiveTypeFiles`）只展开命中的
+  type/ 模块；空集=全包含（`--gen-shader-cache` 预热即全包含 → 首跑零编译）。
+  未展开模块的内容不进缓存键 → 场景只用 2-3 个类型时编译量按比例骤降。
 - 内容寻址编译缓存：FNV-1a。**目录重组不改内容 ⇒ 缓存键不变 ⇒ 零重编**。
 - last-good 快照：`<cache>/shader_lkg/hlsl/particle/*` 镜像（粒子域专属,
   前缀常量 `kParticleDirPrefix`）。
@@ -79,6 +98,26 @@ res/shaders/
    `rpc shader.set_inject` 提交（owner=fish）；watchdog 10s 轮询模板内容，
    变化自动重提交 = **模板文件热重载**。
 
+## 类型模块化 (type/, #10646) — 维护铁律
+
+四大粒子主文件已按类型物理拆分（fs_particle_mesh 3045→1345 / vs_particle_mesh
+2204→1249 / cs_emit 1557→1094 / fs_particle 1142→404 行），模块内容与拆分前
+逐 token 等价（多重集校验零丢失），**改模块必须保持这些形态约束**：
+
+1. **类型分发必须 else-if 链形态 + 主文件链锚点 `if(false){}`**。独立
+   `if+return` 形态在 fs_particle_mesh volDensity 域实测触发 fxc X8000
+   验证器病态（temp r26 未初始化误报）；锚点保证全部模块被激活集过滤后
+   链仍语法合法。
+2. **cs_emit 大类型 case 已转独立 `if(pt==Nu){}`**（原 switch 17 case 全带
+   break 无 fallthrough，语义等价）；留在主 switch 的小 case 勿再增大。
+3. **模块间依赖须拓扑排序 + typeFilesFor 映射表连带**（src/particle_system_dx11.cpp）：
+   fs_splash 用 ripple/splash 函数、fireworks 用 fire 函数、fs_fish 内嵌
+   volDensity 雪花体积段 — 新拆模块必须同步维护该映射表，否则缺函数编译失败。
+4. type/ 单文件不可独立编译（分支体/函数片段粒度），语法以展开后为准；
+   模块头注释行不计入语义。
+5. bb_call_*（调用）与 bb_fn_*（定义）同生共死：过滤 bb_fn 必须同时过滤
+   bb_call，否则未定义引用。
+
 ## 修改影响面速查
 
 | 修改文件 | 重编程序(热重载组) |
@@ -86,6 +125,8 @@ res/shaders/
 | hlsl/common/* | 所有 #include 方(cs_physics/cs_emit/fs_particle/vs/fs_particle_mesh/fs_scene_mesh) |
 | hlsl/particle/cs_physics | particle_physics |
 | hlsl/particle/vs|fs_particle_mesh | particle_mesh |
+| hlsl/particle/cs_emit / fs_particle(+bb_fns) | particles 组(仅激活类型模块参与展开) |
+| hlsl/particle/type/单模块 | particles/particle_mesh 组中**激活该类型**的程序; 未激活模块不进缓存键 |
 | hlsl/render/* | render 组(毫秒级 D3DCompile) |
 | hlsl/particle/inject/*.hlsl | particles 组(注入版程序, 后台编译) |
 | hlsl/particle/inject/fish/* | fish.lua watchdog 自动重提交 → particles 组 |
@@ -94,3 +135,5 @@ res/shaders/
 
 - `physics/species/*` 分层后主入口仍较厚 — 内容寻址缓存+base-first+后台编译+
   LKG 快照四层优化已缓解；进一步拆分=行为级重构（permutation 化），待专项立项。
+- cs_physics 物理域尚未按类型拆分模块（发射/渲染域已拆）— 同激活集过滤思路
+  可复用，但物理是单一大 kernel，需 permutation 专项立项。
