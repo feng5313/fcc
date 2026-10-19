@@ -64,6 +64,22 @@ inline bool objectKindValid(int k) {
   return k >= 0 && k < (int)ObjectKind::Count;
 }
 
+// #2272 语义轮廓匹配支持的物体属性 → 语义类别值(即ObjectKind);
+// 其他属性返回0 = 魔术棒容差模式(不做语义打分)。
+// 支持: 水面/天空/人脸/树林/草地 (纯GPU逐像素类别打分, cs_semantic.hlsl)
+inline int objectKindSemanticClass(ObjectKind k) {
+  switch (k) {
+  case ObjectKind::Water:
+  case ObjectKind::Sky:
+  case ObjectKind::Face:
+  case ObjectKind::Forest:
+  case ObjectKind::Grass:
+    return (int)k;
+  default:
+    return 0;
+  }
+}
+
 inline ObjectKind objectKindFromInt(int k) {
   return objectKindValid(k) ? (ObjectKind)k : kDefaultObjectKind;
 }

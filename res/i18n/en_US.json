@@ -443,6 +443,8 @@
     "边界": "Edge",
     "轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)": "Contour simplification tolerance (px)\nLower = more control points (more detail)\nHigher = fewer control points (smoother)",
     "匹配失败 — 调整容差或切换外扩/收缩": "Match failed — adjust tolerance or toggle expand/shrink",
+    "语义识别": "Semantic",
+    "按线框物体属性自动识别目标区域\n(天空/水面/树林/草地/人脸)\n容差=识别严格度, 越大匹配越宽松": "Auto-recognize the target region by the wireframe's object kind\n(sky / water / forest / grass / face)\nTolerance = recognition strictness, higher is looser",
     "编辑器": "Editor",
     "看图": "Viewer",
     "吸附": "snapped",
