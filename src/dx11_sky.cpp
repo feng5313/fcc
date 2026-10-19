@@ -119,7 +119,8 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float planet3[4];                            // r16
     float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
-    float deformOn, deformDiv, pad6, pad7;       // r19 (#2191 布料变形场跟随)
+    float deformOn, deformDiv, pad6, aqMode;   // r19 (#2191 布料变形场跟随;
+                                                // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
     float flashCore, flashImgX, flashImgY, pad8; // r20 (#10323 live闪核/闪点图片UV)
 };
 
@@ -1572,6 +1573,7 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
+    cb.aqMode = (float)aq::mode();   // #2281 I5: 低档云采样降级分支
     ID3D11ShaderResourceView* srvs[13] = { s_sceneSrv, cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,

@@ -74,6 +74,7 @@ cbuffer CB : register(b0) {
 #define agePrev      r18.y
 #define deformOn     r19.x
 #define deformDiv    r19.y
+#define aqMode       r19.w   // #2281 I5 aq档位 (1=低: 云采样双线性降级)
 #define flashCore    r20.x
 #define flashPos     r20.yz
 
@@ -860,6 +861,7 @@ float4 main(PS_IN i) : SV_Target {
                            -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
                             f3.y) / 6.0;
         float4 cl = 0.0;
+        if (aqMode < 1.5) {   // 非低档: 4×4 B-spline (原路径)
         [unroll] for (int yy = 0; yy < 4; yy++) {
             float4 row = 0.0;
             [unroll] for (int xx = 0; xx < 4; xx++)
@@ -867,11 +869,18 @@ float4 main(PS_IN i) : SV_Target {
                     (fl + float2(xx, yy) + 0.5) / dims);
             cl += ch[yy] * row;
         }
+        } else {
+            // #2281 I5 低档: 双线性单采样 (dome 25%RT 本糊, B-spline 增益
+            // 微弱; 采样 16→1, mask 内天空像素主成本项)
+            cl = cloudTex.Sample(samp, cduv);
+        }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
         // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
         if (cloudBlend < 0.999) {
             float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
                        * dims - 0.5;
+            float4 cp = 0.0;
+            if (aqMode < 1.5) {   // 非低档: 4×4 B-spline (原路径)
             float2 fl2 = floor(puv);
             float2 g = puv - fl2;
             float2 g2 = g * g;
@@ -884,13 +893,17 @@ float4 main(PS_IN i) : SV_Target {
                                  3.0 * g3.y - 6.0 * g2.y + 4.0,
                                 -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
                                  g3.y) / 6.0;
-            float4 cp = 0.0;
             [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
                 float4 row2 = 0.0;
                 [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
                     row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
                         (fl2 + float2(xx2, yy2) + 0.5) / dims);
                 cp += ch2[yy2] * row2;
+            }
+            } else {
+                // #2281 I5 低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
+                cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
+                         pBase - windV * agePrev)));
             }
             cl = lerp(cp, cl, cloudBlend);
         }
