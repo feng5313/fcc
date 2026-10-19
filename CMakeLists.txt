@@ -22,7 +22,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 版本号自动递增：从 VERSION 文件读取版本，递增编译号，写回
 # 格式: major.minor.build (如 1.3.31)
 # 规则: 每次编译 build+1，build 达到 99 时归 1 并 minor+1
-# (#2281: 2026-10-20 触发reconfigure使VERSION=1.33.53生效)
+# (#2281: 2026-10-20 L1-revert 1.33.55)
 # ============================================================================
 set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 if(EXISTS "${FCC_VERSION_FILE}")

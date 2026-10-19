@@ -1587,16 +1587,24 @@ void dx11CompositeScene() {
         if (!done && g_dx11.sceneTex) {
             g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
         }
-        // UI 直绘后备缓冲需 RTV 绑定 — 复用 g_dx11.rtv(同为 swapchain
-        // buffer0 视图, resize 时随主 RTV 重建)。
-        // (#2281 leak-audit) 原实现每帧 OMGetRenderTargets(恒 null, 上方
-        // 刚解绑)→CreateRenderTargetView(backBuf)+Release = 每帧驱动对象
-        // churn(epyc audit 实测稳态 93 次/s); NVIDIA 上无害, Intel 驱动
-        // (UHD620)上内核对象/VA 持续累积 — xin S2/S3 场景 14MB/s 内存
-        // 增长直至 128TB VA 耗尽 igc64.dll 崩溃的头号嫌疑。无条件幂等
-        // 绑定语义等价(原"已有绑定则保持"分支保持的也是本视图)。
-        if (g_dx11.rtv)
-            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        // UI 直绘后备缓冲需 RTV 绑定
+        // (#2281 L1-revert) 每帧 Create RTV churn 修复曾改为无条件绑
+        // g_dx11.rtv — 实测信息栏显示异常(不更新→彻底不显示): 疑 g_dx11.rtv
+        // 与 GetBuffer(0) 在窗口模式/DComp 链下的视图生命周期存在差异,
+        // ImGui 直绘目标错位。先完整恢复原实现保可用性; churn 泄漏改由
+        // 其他路径根治(audit 计数保留供定位)。
+        ID3D11RenderTargetView* cur = nullptr;
+        g_dx11.context->OMGetRenderTargets(1, &cur, nullptr);
+        if (cur) {
+            cur->Release();
+        } else {
+            ID3D11RenderTargetView* bbRtv2 = nullptr;
+            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &bbRtv2);
+            if (bbRtv2) {
+                g_dx11.context->OMSetRenderTargets(1, &bbRtv2, nullptr);
+                bbRtv2->Release();
+            }
+        }
         backBuf->Release();
     }
 }
