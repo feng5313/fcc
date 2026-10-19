@@ -1186,6 +1186,12 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                         break;
                     }
                 }
+                // #2272 人脸: 侧光下同一张脸明度跨度极大(亮侧0.7/阴影侧
+                // 0.3), 小亮种子建立的val门会把阴影侧整块脸颊截断(右脸
+                // 生长前沿死点堆积=轮廓缺半边脸) — 肤色hue/sat连续性才是
+                // 人脸的稳健判据, 人脸类禁用val门
+                if (semantic == 6)
+                    valFloor = 0.0f;
             }
             float hist[64] = {};
             if (totalW < 1e-3) {
@@ -1382,11 +1388,13 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
             s_cb.semantic = (uint32_t)semantic;
             s_cb.semThresh = semThresh;
             // 生长限距(#10694): 仅人脸类 — 防同肤色跨脸(双人自拍两张脸
-            // 间距≥脸宽1.5倍)。旧值bboxMax×0.3+64px下限会把单脸也锁死
+            // 间距≥脸宽1.5倍)。旧值bboxMax×4+256px下限会把单脸也锁死
             // (小圆种子70px→64px限距, 脸宽520px大面积在外) → 种子×4+
-            // 256px下限(覆盖单脸, 跨脸600px+仍阻断); 区域类无限距
+            // 640px下限(小种子下脸宽~700px全覆盖, 跨脸>850px仍阻断,
+            // 连通生长本身不能跨非肤色间隙, 640只约束harvest跳点);
+            // 区域类无限距
             s_cb.seedX = semantic == 6
-                             ? (uint32_t)std::max(bboxMax * 4.0f, 256.0f)
+                             ? (uint32_t)std::max(bboxMax * 4.0f, 640.0f)
                              : 0u;
             s_cb.seedY = (uint32_t)mode;
             // 轮询2轮一查: 每轮回读强制GPU同步阻碍流水线, 碎片化
@@ -1429,8 +1437,9 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
             // 山脊/云隙分隔成多个连通块, 单区域flood只覆盖种子所在块
             // (w2河面左侧缺块根因) — 8×5网格扫描"未匹配且分数达阈值"
             // 占比>25%的格, 收割格内最高分像素为补充种子并入重跑wand。
-            // 纯GPU判定+小回读, 扩展模式专属
-            if (mode == 1 && semantic > 0 && s_cs.harvest) {
+            // 纯GPU判定+小回读, 扩展模式专属; 人脸类跳过(单连通目标,
+            // 跳点收割会跳到另一张同肤色脸)
+            if (mode == 1 && semantic > 0 && semantic != 6 && s_cs.harvest) {
                 clearUavUint(s_w.uavCounter);
                 s_cb = Cb{};
                 s_cb.w = (uint32_t)ww;
@@ -1531,7 +1540,7 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                         bool ch2 = true;
                         int rounds2 = 0;
                         s_cb.seedX = semantic == 6
-                                         ? (uint32_t)std::max(bboxMax * 4.0f, 256.0f)
+                                         ? (uint32_t)std::max(bboxMax * 4.0f, 640.0f)
                                          : 0u;
                         s_cb.seedY = (uint32_t)mode;
                         while (ch2 && rounds2 < 512) {
