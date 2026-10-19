@@ -211,15 +211,20 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
         // 相对变化部分: (ratio-1)/3 映射到 0~1
         float relForce = std::clamp((ratio - 1.0f) / 3.0f, 0.0f, 1.0f);
 
-        // 绝对能量部分: sqrt(归一化能量) 反映实际音量
-        // 典型值: 强音monoCur≈1e-4→sqrt≈0.01, 中等≈1e-6→0.001, 微弱≈1e-8→0.0001
-        // 用对数映射使力度范围更平滑: log10(monoCur) 从 -4(强) 到 -10(极弱)
-        // 映射到 0~1: energyScale = clamp((log10(monoCur)+10)/6, 0, 1)
+        // 绝对能量部分: 对数映射反映实际音量 (#2267 分段线性)
+        // 典型值: 强音monoCur≈1e-4, 中等≈1e-6, 微弱≈1e-8
+        // 强音段 (1e-7~1e-4): (lg+10)/6, lg=-7→0.5, lg=-4(强音)→1.0
+        //   与旧单段曲线完全一致, 标准/高音量手感与#10288标定零漂移
+        // 低音量段 (1e-13~1e-7): 斜率减半 0.5×(lg+13)/6, 1e-10→0.25, 1e-13→0
+        //   低音量事件不再被归零丢弃, 按线性比例产生浅水波;
+        //   1e-13(≈-130dBFS, 信噪底)以下仍触底为0, 只防微量信噪杂波
         float energyScale = 0.0f;
         if (monoCur > 1e-15f) {
             float lg = log10f(monoCur);
-            // lg=-4(1e-4,强音)→1.0, lg=-7(1e-7,中等)→0.5, lg=-10(1e-10,极弱)→0
-            energyScale = std::clamp((lg + 10.0f) / 6.0f, 0.0f, 1.0f);
+            if (lg >= -7.0f)
+                energyScale = std::clamp((lg + 10.0f) / 6.0f, 0.0f, 1.0f);
+            else
+                energyScale = std::clamp(0.5f * (lg + 13.0f) / 6.0f, 0.0f, 0.5f);
         }
         if (energyScale < 0.01f) continue;
 
