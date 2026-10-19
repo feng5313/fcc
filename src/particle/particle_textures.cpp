@@ -1098,7 +1098,7 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
 // ============================================================================
 // flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
-void ParticleTextureManager::flushPendingUploads() {
+void ParticleTextureManager::flushPendingUploads(int maxSlots) {
     // -1. 槽尺寸声明变化 → owner线程全量重建布局+GPU纹理
     //     (declareDynSlotDims在rpc线程只排队; 此处GL上下文安全执行)
     if (relayoutPending_) relayout();
@@ -1133,7 +1133,7 @@ void ParticleTextureManager::flushPendingUploads() {
         }
         if (!completed.empty())
             dbgPrint("[ptex] flushPendingUploads: picked up %d completed textures from worker\n",
-                     (int)completed.size());
+                      (int)completed.size());
     }
 
     // 2. 上传待上传区域到GPU
@@ -1145,13 +1145,21 @@ void ParticleTextureManager::flushPendingUploads() {
 
     // 按页分组各自bounding box上传(2D_ARRAY分层)。
     // 只上传已生成的槽位, 绝不把空白槽标成 uploaded (否则后续生成无法再上传)
+    // #2269 maxSlots>0: 分帧限量(启动收尾200+slot单帧~350ms主线程冻结 →
+    // 每帧N个, 剩余范围保留由下帧继续)
     std::vector<int> dirtySlots;
+    int remainingMin = TEX_SLOT_CAPACITY, remainingMax = -1;
     for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
         if (slotUploaded_[slot] || !slotGenerated_[slot]) continue;
+        if (maxSlots > 0 && (int)dirtySlots.size() >= maxSlots) {
+            remainingMin = std::min(remainingMin, slot);
+            remainingMax = std::max(remainingMax, slot + 1);
+            continue;
+        }
         slotUploaded_[slot] = true;
         dirtySlots.push_back(slot);
     }
-    if (dirtySlots.empty()) {
+    if (dirtySlots.empty() && remainingMax < 0) {
         pendingUploadStart_ = TEX_SLOT_CAPACITY;
         pendingUploadEnd_ = 0;
         return;
@@ -1232,8 +1240,22 @@ void ParticleTextureManager::flushPendingUploads() {
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 #endif
 
-    pendingUploadStart_ = TEX_SLOT_CAPACITY;
-    pendingUploadEnd_ = 0;
+    // #2269 分帧: 有剩余 → 保留范围下帧继续; 全部完成 → 复位。
+    // (worker中途完成的新slot会extend范围, 与保留范围自然合流)
+    if (remainingMax > remainingMin) {
+        pendingUploadStart_ = remainingMin;
+        pendingUploadEnd_ = remainingMax;
+    } else {
+        pendingUploadStart_ = TEX_SLOT_CAPACITY;
+        pendingUploadEnd_ = 0;
+    }
+}
+
+bool ParticleTextureManager::hasPendingAtlasUploads() const {
+    if (pendingUploadStart_ >= pendingUploadEnd_) return false;
+    for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++)
+        if (!slotUploaded_[slot] && slotGenerated_[slot]) return true;
+    return false;
 }
 
 void ParticleTextureManager::generateAll() {

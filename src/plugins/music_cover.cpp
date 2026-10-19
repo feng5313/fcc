@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <thread>
 
 // 图片解码完全由主体(host) API 提供:
 //   - 内嵌图片字节 → s_hostDecoders.decodeMem (host decode_image_memory)
@@ -583,7 +584,8 @@ int MusicCover::build(const std::string& musicPath) {
               musicPath.c_str(), m_lastPath.c_str(), m_items.size());
     if (musicPath == m_lastPath && !m_items.empty()) return (int)m_items.size();
 
-    reset();
+    std::lock_guard<std::mutex> lk(m_itemMtx);
+    resetLocked();
     m_lastPath = musicPath;
     m_buildGen++;
 
@@ -635,6 +637,7 @@ int MusicCover::build(const std::string& musicPath) {
 }
 
 int MusicCover::navigate(int direction) {
+    std::lock_guard<std::mutex> lk(m_itemMtx);
     if (m_items.size() <= 1) return m_idx;
     int n = (int)m_items.size();
     m_idx = ((m_idx + direction) % n + n) % n;
@@ -644,6 +647,7 @@ int MusicCover::navigate(int direction) {
 
 bool MusicCover::navigateToLabel(const std::string& label) {
     if (label.empty()) return false;
+    std::lock_guard<std::mutex> lk(m_itemMtx);
     for (int i = 0; i < (int)m_items.size(); i++) {
         if (m_items[i].itemLabel == label) {
             m_idx = i;
@@ -669,6 +673,7 @@ bool MusicCover::navigateToLabel(const std::string& label) {
 }
 
 bool MusicCover::navigateToFirstMusicEmbedded() {
+    std::lock_guard<std::mutex> lk(m_itemMtx);
     for (int i = 0; i < (int)m_items.size(); i++) {
         // 跳过程序内嵌 fcc.jpg，只找音乐文件自身的内嵌封面
         if (m_items[i].source == Source::EMBEDDED && m_items[i].itemLabel != "fcc.jpg") {
@@ -682,6 +687,7 @@ bool MusicCover::navigateToFirstMusicEmbedded() {
 }
 
 bool MusicCover::select(int idx) {
+    std::lock_guard<std::mutex> lk(m_itemMtx);
     if (idx < 0 || idx >= (int)m_items.size()) return false;
     m_idx = idx;
     updateFingerprint();
@@ -700,6 +706,7 @@ const std::string& MusicCover::itemLabelAt(int idx) const {
 
 bool MusicCover::loadExternalFile(const std::string& path) {
     if (path.empty()) return false;
+    std::lock_guard<std::mutex> lk(m_itemMtx);
     Item item;
     item.source = Source::DIRECTORY_FILE;
     item.filePath = path;
@@ -714,6 +721,11 @@ bool MusicCover::loadExternalFile(const std::string& path) {
 }
 
 void MusicCover::reset() {
+    std::lock_guard<std::mutex> lk(m_itemMtx);
+    resetLocked();
+}
+
+void MusicCover::resetLocked() {
     m_items.clear();
     m_idx = 0;
     m_lastPath.clear();
@@ -781,6 +793,7 @@ bool MusicCover::ensureDecoded(Item& item) {
 }
 
 bool MusicCover::getPixels(const uint8_t** outPx, int* outW, int* outH) {
+    std::lock_guard<std::mutex> lk(m_itemMtx);
     if (m_idx < 0 || m_idx >= (int)m_items.size()) return false;
     if (m_items[m_idx].source == Source::DEFAULT) return false;
 
@@ -792,6 +805,23 @@ bool MusicCover::getPixels(const uint8_t** outPx, int* outW, int* outH) {
     *outW = item.decW;
     *outH = item.decH;
     return true;
+}
+
+bool MusicCover::currentNeedsDecode() const {
+    if (m_idx < 0 || m_idx >= (int)m_items.size()) return false;
+    const auto& it = m_items[m_idx];
+    return it.source != Source::DEFAULT && !it.decoded;
+}
+
+void MusicCover::prefetchCurrentAsync() {
+    // #2269 后台预热: host解码器为thread_local单缓冲, 跨线程安全;
+    // 持m_itemMtx与build/navigate/getPixels互斥, 保证m_items结构稳定
+    std::thread([this]() {
+        std::lock_guard<std::mutex> lk(m_itemMtx);
+        if (m_idx < 0 || m_idx >= (int)m_items.size()) return;
+        if (m_items[m_idx].source == Source::DEFAULT) return;
+        ensureDecoded(m_items[m_idx]);
+    }).detach();
 }
 
 bool MusicCover::getRawData(const uint8_t** outData, int* outSize) const {

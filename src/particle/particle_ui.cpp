@@ -1815,7 +1815,7 @@ void ParticleUI::updateAndRender(float dt) {
 
   // 在GL上下文中flush待上传的按需贴图 (ensureSlots标记的CPU端贴图)
   if (g_particleTextures)
-    g_particleTextures->flushPendingUploads();
+    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
 
   // 多slot: 只要任一slot仍有发射器就继续更新 (数据在场即激活, #10227)
   // 否则切换到其它slot编辑时, 其它正在发射的配置也会全部停更
@@ -6028,7 +6028,7 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
   // 渲染线程flush消费) — #2070同款(renderToPixels已修): 否则"资源就绪
   // 前无发射器"场景槽永不上传, 扩展注册链死锁。空队列零开销。
   if (g_particleTextures)
-    g_particleTextures->flushPendingUploads();
+    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
   if (!anyEmitters || !g_particleSystem)
     return false;
 
@@ -6121,7 +6121,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   // GL线程flush消费) — 否则"资源就绪前无发射器"场景槽永不上传, 扩展
   // 注册链死锁(#2070)。空队列零开销; 与updateAndRender内每帧泵同源。
   if (g_particleTextures)
-    g_particleTextures->flushPendingUploads();
+    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
 
   // 即使当前无发射器, 如有pendingKillAll仍需执行(GPU清零)
   if (!anyEmitters && !pendingKillAll_)
@@ -6522,7 +6522,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   if (g_particleTextures) {
     // set_pixels/setSlotPixelsAsync的像素经本泵上GPU(异步队列拾取); 上传泵
     // 只挂主系统渲染管线 — 仅FS发射器活跃(主系统渲染早退)时像素永不上传
-    g_particleTextures->flushPendingUploads();
+    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
     fsTag("flush-uploads");
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures->getPerlinNormalTex());

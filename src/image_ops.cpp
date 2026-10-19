@@ -1693,6 +1693,24 @@ void tryCompletePendingVideo() {
     // mpvAvailable 在加载线程设置 funcs 后立即为 true, 但 handle 稍后才设置;
     // 窗口期内 media::init 因 vh==nullptr 静默失败且永久放弃 pending →
     // 视频管线起不来。
+    // ── #2269 封面先行: 封面列表构建是纯文件 I/O(TagReader+目录扫描, 零解码),
+    // 只需插件函数表就绪(musicCoverAvailable), 不等 videoReady(handle) 也不等
+    // media 两阶段init — 图片/面板与mpv解耦, 插件函数表发布后首帧即构建。
+    // 不调 syncMusicOverlayKey: build 默认选中 fcc.jpg, 插件update随即恢复
+    // 上次封面(w3.jpg等)并在推送像素时 sync — 避免中间态封面触发两次
+    // .fcc.json 元数据+undo 主线程载入(~120ms×2)。原media init后的构建调用
+    // 幂等保留(build对同路径早退)。
+    static std::string s_coverEarlyPath;
+    if (v.isMusic && v.pendingVideoInit && media::musicCoverAvailable() &&
+        s_coverEarlyPath != v.currentSource) {
+        s_coverEarlyPath = v.currentSource;
+        double _tCoverStart = platformGetTime();
+        media::musicCoverBuild(v.currentSource);
+        media::musicLyricsBuild(v.currentSource);
+        dbgPrint("[封面先行] 构建+歌词完成(不等mpv就绪): %.1fms %s\n",
+                 (platformGetTime() - _tCoverStart) * 1000.0,
+                 v.currentSource.c_str());
+    }
     if (!plugins().videoReady()) return;  // MPV仍在加载中(或handle未就绪)
 
     if (!v.mediaInitialized) {

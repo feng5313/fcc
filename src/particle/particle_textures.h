@@ -166,7 +166,8 @@ public:
     // 同步生成(仅测试代码使用): 阻塞直到所有贴图生成完成
     void ensureSlotsSync(int baseSlot, int count);
     // 处理待上传的贴图 (必须在GL上下文中调用): 拾取worker完成的纹理 + 上传GPU
-    void flushPendingUploads();
+    void flushPendingUploads(int maxSlots = -1);   // #2269 maxSlots>0=分帧限量
+    bool hasPendingAtlasUploads() const;  // #2269 分帧上传是否仍有剩余
 
     uint32_t getTextureHandle() const { return atlasTexture_; }
     // Perlin法线贴图纹理 (256x256, RGB=height/dhdx/dhdy)

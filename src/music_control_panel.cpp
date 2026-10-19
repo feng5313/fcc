@@ -539,8 +539,10 @@ bool renderMusicControlPanel() {
     auto& v=g_viewer;
     // 非动画fcp内嵌音频(fcpAudioActive+!fcpAudioAnimMode)→音乐面板控制
     bool fcpAudioCtx = v.fcpAudioActive && !v.fcpAudioAnimMode;
-    bool isMedia=(v.isMusic&&media::available())
-                 ||(fcpAudioCtx&&media::available());
+    // #2269 面板不等mpv: isMusic即显示(文件名/按钮/歌词不依赖播放器;
+    // 进度/时长等 media:: 调用内部判handle空安全返回0). fcp音频场景
+    // 保持原 available 条件(其语义依赖媒体会话存在)
+    bool isMedia = v.isMusic || (fcpAudioCtx && media::available());
     if(!isMedia){s_alpha=0;s_loopApplied=false;s_listPopupOpen=false;s_popupRectValid=false;return false;}
 
     // 重置弹出框跟踪（在渲染过程中重新设置）
@@ -553,7 +555,7 @@ bool renderMusicControlPanel() {
         for (const auto& path : requests) {
             if (path.empty()) continue;
             if (path == v.currentSource) {
-                media::musicLyricsBuild(path);
+                media::musicLyricsBuildForce(path);  // #2269 下载完成强制重建(绕过幂等)
                 s_lyricsVisible = true;  // 确保歌词显示（与原下载轮询块行为一致）
                 v.needsUpdate = true;
             }
@@ -572,7 +574,8 @@ bool renderMusicControlPanel() {
     // 文件切换时重新应用循环模式（showImage 中 setLoop(false) 重置了 m_loop）
     // fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
     static std::string s_lastAppliedSource;
-    if((!s_loopApplied || s_lastAppliedSource != curSource) && !fcpAudioCtx){
+    if((!s_loopApplied || s_lastAppliedSource != curSource) && !fcpAudioCtx
+       && media::available()){  // #2269 面板先行: mpv未就绪不apply(防no-op吞设置)
         media::setLoop(s_loopMode==1);
         media::setAudioBalance(g_config.audioBalance);
         media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
@@ -2086,7 +2089,8 @@ void renderMusicLyrics() {
     auto& v = g_viewer;
 
     // 仅在音乐模式且歌词开关开启时渲染
-    if (!v.isMusic || !media::available()) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
+    // #2269 不等mpv: position()未就绪安全返回0(显示首行,与播放开始一致)
+    if (!v.isMusic) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
     if (!s_lyricsVisible) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
     if (!media::musicLyricsHas()) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
 

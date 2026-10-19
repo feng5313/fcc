@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <mutex>
 
 // Plugin logging via host API (defined in mpv_plugin_impl.cpp)
 void pluginLog(const char* fmt, ...);
@@ -108,6 +109,13 @@ public:
     /// 相同图片数据 → 相同指纹；不同图片 → 不同指纹
     const std::string& fingerprint() const;
 
+    /// #2269 当前封面像素是否尚未解码(后台预热判定; DEFAULT项恒false)
+    bool currentNeedsDecode() const;
+
+    /// #2269 后台线程预热解码当前封面(host解码器为thread_local单缓冲,线程安全)。
+    /// 与 build/navigate/reset/getPixels 互斥(m_itemMtx), 立即返回不阻塞。
+    void prefetchCurrentAsync();
+
     /// 缩略图解析结果（独立于播放态单例）
     struct ThumbResult {
         std::vector<uint8_t> rgba;
@@ -143,9 +151,13 @@ private:
     std::string m_emptyLabel;
     std::string m_fingerprint;       // 缓存当前封面指纹（build/navigate 时更新）
     uint32_t m_buildGen = 0;
+    // #2269 后台预解码互斥: 保护 m_items 结构变更(build/navigate/reset)与
+    // ensureDecoded 解码写入(主线程getPixels/预热线程)不并发
+    mutable std::mutex m_itemMtx;
 
     void buildEmbedded(const std::string& musicPath);
     void buildDirectory(const std::string& musicPath);
     bool ensureDecoded(Item& item);
     void updateFingerprint();  // 根据 m_idx 计算并缓存 m_fingerprint
+    void resetLocked();        // #2269 无锁清空(调用方持有m_itemMtx)
 };

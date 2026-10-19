@@ -618,9 +618,24 @@ inline bool musicCoverGetNoneMode() {
 // ---- Music lyrics ----
 inline bool musicLyricsBuild(const std::string& musicPath) {
     auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_lyrics_build) return false;
+    // #2269 同路径幂等短路: 启动期 media-init完成块/插件恢复/面板/Z6c收尾
+    // 会多次调用(每次全量重建~12ms); 歌词文件未变时跳过。
+    // 强制重建(歌词下载完成等)走 musicLyricsBuildForce。
+    static std::string s_lastPath;
+    static bool s_lastOk = false;
+    if (s_lastOk && s_lastPath == musicPath) return true;
     auto* vh = plugins().videoHandle();
-    if (!mpv || !vh || !mpv->music_lyrics_build) return false;
-    return mpv->music_lyrics_build((VideoPluginHandle*)vh, musicPath.c_str());
+    bool ok = mpv->music_lyrics_build((VideoPluginHandle*)vh, musicPath.c_str());
+    s_lastOk = ok;
+    s_lastPath = musicPath;
+    return ok;
+}
+inline void musicLyricsBuildForce(const std::string& musicPath) {
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_lyrics_build) return;
+    auto* vh = plugins().videoHandle();
+    mpv->music_lyrics_build((VideoPluginHandle*)vh, musicPath.c_str());
 }
 inline bool musicLyricsHas() {
     auto* mpv = plugins().mpv();

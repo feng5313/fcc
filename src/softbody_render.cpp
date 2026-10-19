@@ -829,69 +829,40 @@ bool checkSoftBodyRebuild() {
         render::g_backend->updateMeshVertices(g_mesh, flatVBO.data(), div * div);
     }
 
-    if (cloth || (!hybrid && !cloth)) {
+    if (!hybrid && !cloth) {
       // ================================================================
-      // 同步路径: 纯布料(physDiv=64, <5ms)或清空
+      // 同步清空路径(无曲线且布料关): 快, 无重建
       // ================================================================
       s_rebuildGen.fetch_add(1, std::memory_order_acq_rel);
       s_rebuildResultReady.store(false, std::memory_order_release);
       s_rebuildPending.store(false, std::memory_order_release);
       s_awaitingAsyncRebuild = false;
       if (s_rebuildRunning.load(std::memory_order_acquire)) {
-        dbgPrint("[物理rebuild] 废弃旧异步hybrid(不阻塞等待)\n");
+        dbgPrint("[物理rebuild] 废弃旧异步(不阻塞等待)\n");
       }
 
       {
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
-        if (cloth) {
-          g_softbody.hybridMode = false;
-          g_softbody.fullMeshMode = true;
-          g_softbody.setCurves({});
-          g_softbody.setBindCurves(bindCopy);
-          g_softbody.setImageBounds(
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f),
-              std::max(0.0f, g_config.shadowBlur > 0 ? 0.02f : 0.0f),
-              std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f));
-          double tRb = platformGetTime();
-          g_softbody.rebuild(meshDiv);
-          g_softbody.computeRenderVertices();
-          // 首物理步用零 dt 推进, 防止大图加载期间累积的 frameDt 把冲击能量
-          // 瞬间消耗在弹簧约束上 (表现为"跳变了一下"而非完整振荡)
-          if (g_softbody.applyImpulse)
-            g_softbody.firstImpulseStep = true;
-          dbgPrint("[物理rebuild] 同步cloth: %.1fms physDiv=%d 质点=%d 约束=%zu 绑定=%zu\n",
-                   (platformGetTime() - tRb) * 1000.0,
-                   g_softbody.physDiv, g_softbody.particleCount,
-                   g_softbody.constraints.size(), g_softbody.bindCurves.size());
-
-          if (render::g_backend && g_mesh != render::INVALID_MESH &&
-              g_softbody.vertexCount > 0)
-            render::g_backend->updateMeshVertices(
-                g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
-
-          s_gpuUploaded = false;
-          if (s_useGPU.load(std::memory_order_acquire) && g_softbody.active)
-            uploadToGPU();
-        } else {
-          g_softbody.clear();
-          s_gpuUploaded = true;
-        }
+        g_softbody.clear();
+        s_gpuUploaded = true;
       }
 
       needRebuild = false;
-      // 同步rebuild: 同帧完成uploadToGPU，数据正确，不需要countdown保护
+      // 同步清空: 同帧完成, 不需要countdown保护
       s_deformClearCountdown = 0;
 
     } else if (s_rebuildRunning.load(std::memory_order_acquire)) {
-      // 旧hybrid线程仍在跑：绝不在渲染线程上 sleep 等待。
+      // 旧异步线程仍在跑(hybrid或纯布料): 绝不在渲染线程上 sleep 等待。
       // 只记 pending，等旧线程结束后由下方消费者强制再 rebuild 一帧。
       s_rebuildPending.store(true, std::memory_order_release);
       s_awaitingAsyncRebuild = true;
     } else {
       // ================================================================
-      // 异步路径: 仅混合模式(有曲线) physDiv=256
-      // 在私有scratch上重建，完成后短时加锁swap；世代不匹配则丢弃
+      // #2269 异步路径: hybrid(有曲线)或纯全图布料 — scratch重建+短锁swap+世代丢弃
+      // (纯布料原同步路径冷启动 rebuildFullMesh ~360ms 主线程卡顿 → 移后台;
+      //  音乐模式图片不等布料(isFullClothDisplayReady恒true), 平坦VBO先行
+      //  上屏, 布料后台就绪后接管; 非音乐模式门禁等 awaiting=false(hold
+      //  上一帧), 消费帧swap后上传VBO+GPU)
       // ================================================================
       s_rebuildRunning.store(true, std::memory_order_release);
       s_rebuildPending.store(false, std::memory_order_release);
@@ -905,10 +876,10 @@ bool checkSoftBodyRebuild() {
       const float imgMaxY = std::min(1.0f, g_config.shadowBlur > 0 ? 0.98f : 1.0f);
 
       std::thread([meshDiv, gen, applyImpulse, imgMinX, imgMaxX, imgMinY,
-                   imgMaxY, curvesCopy = std::move(curvesCopy),
+                   imgMaxY, hybrid, curvesCopy = std::move(curvesCopy),
                    bindCopy = std::move(bindCopy)]() {
         SoftBodyDeformer local;
-        local.hybridMode = true;
+        local.hybridMode = hybrid;
         local.fullMeshMode = true;
         local.applyImpulse = applyImpulse;
         local.setCurves(curvesCopy);
@@ -920,7 +891,8 @@ bool checkSoftBodyRebuild() {
         // 异步路径同样保护首物理步: 防止 frameDt 大时冲击被耗散
         if (local.applyImpulse)
           local.firstImpulseStep = true;
-        dbgPrint("[rebuild计时] hybrid异步段: %.1fms (绑定=%zu)\n",
+        dbgPrint("[rebuild计时] %s异步段: %.1fms (绑定=%zu)\n",
+                 hybrid ? "hybrid" : "cloth",
                  (platformGetTime() - tRb) * 1000.0, local.bindCurves.size());
 
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
@@ -928,7 +900,8 @@ bool checkSoftBodyRebuild() {
           g_softbody = std::move(local);
           s_rebuildResultReady.store(true, std::memory_order_release);
         } else {
-          dbgPrint("[物理rebuild] 丢弃过期hybrid结果 gen=%llu cur=%llu\n",
+          dbgPrint("[物理rebuild] 丢弃过期%s结果 gen=%llu cur=%llu\n",
+                   hybrid ? "hybrid" : "cloth",
                    (unsigned long long)gen,
                    (unsigned long long)s_rebuildGen.load(std::memory_order_relaxed));
         }

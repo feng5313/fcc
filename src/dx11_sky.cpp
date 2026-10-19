@@ -793,6 +793,10 @@ static ID3D11Texture2D* s_meanStaging = nullptr;
 static ID3D11PixelShader* s_psMean = nullptr;
 static double s_lastMeanT = -1e9;
 static float s_imgMeanLum = 0.35f;
+// 读回挂起: 已提交快照未Map。Map(READ)会同步排空GPU队列 — 首帧天空
+// raymarch+RT清零+scene copy积压数百ms全算进host帧 (#2269实测 fno=4
+// mesh=359ms 卡顿根因)。提交/读回分离后 Map 时 GPU 已消化一拍。
+static bool s_meanPending = false;
 
 static const char* kPSMean() {
     return "Texture2D tex : register(t0); SamplerState samp : register(s0);\n"
@@ -806,6 +810,7 @@ static const char* kPSMean() {
 }
 
 static void destroyMeanRT() {
+    s_meanPending = false;   // staging 已释放, 悬挂读回必须作废
     SAFE_RELEASE(s_meanRtv);
     SAFE_RELEASE(s_meanTex);
     SAFE_RELEASE(s_meanStaging);
@@ -822,9 +827,32 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
                  ID3D11Buffer* cb, const void* cbData, size_t cbSize);
 
 static void computeSceneMean(double now) {
+    if (!g_dx11.device || !g_dx11.context || !s_sceneSrv) return;
+    // 先消费上一拍提交的快照 (延迟一帧读回): 此时 GPU 已消化上次队列,
+    // Map 只等残差 — 平均亮度本就 4s 懒刷新, 一拍延迟零感知
+    if (s_meanPending && s_meanStaging) {
+        s_meanPending = false;
+        D3D11_MAPPED_SUBRESOURCE mr;
+        if (SUCCEEDED(g_dx11.context->Map(s_meanStaging, 0, D3D11_MAP_READ, 0, &mr))) {
+            double sum = 0.0; int cnt = 0;
+            const unsigned char* px = (const unsigned char*)mr.pData;
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    const unsigned char* p = px + (size_t)y * mr.RowPitch + x * 4;
+                    if (!p[3]) continue;   // 图片区域外
+                    double r = pow(p[0] / 255.0, 2.2), g = pow(p[1] / 255.0, 2.2),
+                           b = pow(p[2] / 255.0, 2.2);
+                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    cnt++;
+                }
+            }
+            g_dx11.context->Unmap(s_meanStaging, 0);
+            if (cnt > 8)
+                s_imgMeanLum = (float)(sum / cnt < 0.02 ? 0.02 : (sum / cnt > 1.0 ? 1.0 : sum / cnt));
+        }
+    }
     if (s_lastMeanT > 0.0 && now - s_lastMeanT < 4.0) return;
     s_lastMeanT = now;
-    if (!g_dx11.device || !g_dx11.context || !s_sceneSrv) return;
     if (!s_meanTex) {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = 16; td.Height = 16; td.MipLevels = 1; td.ArraySize = 1;
@@ -855,24 +883,7 @@ static void computeSceneMean(double now) {
         drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
     }
     g_dx11.context->CopyResource(s_meanStaging, s_meanTex);
-    D3D11_MAPPED_SUBRESOURCE mr;
-    if (SUCCEEDED(g_dx11.context->Map(s_meanStaging, 0, D3D11_MAP_READ, 0, &mr))) {
-        double sum = 0.0; int cnt = 0;
-        const unsigned char* px = (const unsigned char*)mr.pData;
-        for (int y = 0; y < 16; y++) {
-            for (int x = 0; x < 16; x++) {
-                const unsigned char* p = px + (size_t)y * mr.RowPitch + x * 4;
-                if (!p[3]) continue;   // 图片区域外
-                double r = pow(p[0] / 255.0, 2.2), g = pow(p[1] / 255.0, 2.2),
-                       b = pow(p[2] / 255.0, 2.2);
-                sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                cnt++;
-            }
-        }
-        g_dx11.context->Unmap(s_meanStaging, 0);
-        if (cnt > 8)
-            s_imgMeanLum = (float)(sum / cnt < 0.02 ? 0.02 : (sum / cnt > 1.0 ? 1.0 : sum / cnt));
-    }
+    s_meanPending = true;   // 本帧只提交; 读回延迟到下次进入(GPU已消化)
 }
 
 // 全屏 quad 绘制 (ripples drawQuadTo 同族; 本模块自持状态对象)

@@ -2452,6 +2452,21 @@ static void std_plugin_update(double curTime) {
                 s_lastMusicPath = curMusicPath;
                 s_lastBuildGen = curBuildGen;
             } else {
+                // #2269 新封面像素解码移后台(host解码器thread_local, 线程安全):
+                // 未解码本帧只预热不推送(消除主线程~90ms解码卡顿),
+                // 不更新跟踪变量 → 下一帧重进 needUpdate 命中缓存推送。
+                // 每(idx+label)只spawn一次: 解码失败下帧走同步兜底, 防线程风暴
+                static int s_warmTriedIdx = -2;
+                static std::string s_warmTriedLabel;
+                if (s_coverBrowser.currentNeedsDecode() &&
+                    (s_warmTriedIdx != curIdx || s_warmTriedLabel != curLabel)) {
+                    s_warmTriedIdx = curIdx;
+                    s_warmTriedLabel = curLabel;
+                    s_coverBrowser.prefetchCurrentAsync();
+                    pluginLog("[封面] 像素后台预热启动: idx=%d label='%s'\n",
+                              curIdx, curLabel.c_str());
+                    s_lastSentIdx = curIdx;  // 防同帧重复; 下帧靠listChanged重进
+                } else {
                 const uint8_t* px = nullptr;
                 int w = 0, h = 0;
                 if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
@@ -2497,6 +2512,7 @@ static void std_plugin_update(double curTime) {
                               curIdx, curBuildGen, curCount);
                     // 不更新 s_lastMusicPath/s_lastBuildGen，下一帧自动重试
                 }
+                } // #2269 预热分支闭合: 推送路径(解码已就绪或同步兜底)
             }
         }
     } else if (s_coverOverrideActive) {

@@ -2525,6 +2525,31 @@ int main(int argc, char **argv) {
   if (g_config.debugLogAlways && !logDebugEnabled())
     setDebugEnabled(true);
 
+  // ---- 加载插件 DLL（#2269 提前: 原在 DX11后端+shader预热后(~0.42s),
+  // mpv函数表 ~0.5s 才就绪, 音乐封面先行管线被插件加载串行拖住 →
+  // 出图慢。settingsInit 后立即启动异步扫描线程, DLL加载(含40MB
+  // libmpv-2.dll)与窗口/DX11/shader初始化完全并行; shaderMgr::init()
+  // 幂等(首次getSource/setLuaInject自动触发,线程安全), lua插件加载期
+  // 的LUA_INJECT无需DX11 — 函数表可最早发布。(#2260-R2)安装程序模式
+  // 跳过插件(预览纯内置特效, 零lua注入, 消灭inject-only重建风暴) ----
+  double tPluginStart = platformGetTime();
+  if (selfinst::g_installerMode) {
+    dbgPrint("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
+  } else {
+    plugins().setCommandLine(argc, argv);
+    // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
+    // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
+    if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
+      dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
+    // 清理「扩展」页删除被加载插件时的 *.dll.deleted 改名占位
+    if (int nDl = mpvfetch::cleanDeletedPlugins(mpvfetch::exePluginsDirUtf8()))
+      dbgPrint("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
+    // 清理被占用扩展删除时的 extensions/*.deleted 占位目录
+    if (int nEd = mpvfetch::cleanDeletedExtensions())
+      dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
+    plugins().load(g_config.mpvPluginEnabled);
+  }
+
   // ---- P5 自动更新接线（docs/pay.md §4.5）：settingsInit 之后（读 update
   // 配置与 last_check）、窗口创建之前；worker 延迟 3 分钟首检（mock 5 秒），
   // 全部网络在 worker 线程，失败静默。----
@@ -3300,7 +3325,7 @@ int main(int argc, char **argv) {
       // (非线程安全), init线程经owner路由转到主线程执行
       if (particles::g_particleTextures)
         particles::particleRunOnOwner(
-            [] { particles::g_particleTextures->flushPendingUploads(); });
+            [] { particles::g_particleTextures->flushPendingUploads(64); });  // #2269 限量分帧
       // ===== 水面mask提前同步 — 主循环的setWaterMask要等收尾stage太晚;
       // prebake(主线程物理预初始化, ~410ms完成)后fxcurvemask数据即可用。
       // mode3鱼群出生水域rejection采样 + 首帧emitterWaterFish水面鱼判定
@@ -3728,14 +3753,23 @@ int main(int argc, char **argv) {
                (platformGetTime() - t0) * 1000.0);
       s_partFinishStage = 35;
     } else if (s_partFinishStage == 35) {
-      // 分帧摊薄收尾重活: atlas全量上传(167slot 10.6MB+mipmap)单独成帧;
-      // 此后首帧render无大活。stage35/36期间 >=4 门控跳过粒子渲染。
+      // 分帧摊薄收尾重活: atlas上传每帧限量64slot(原200+slot单帧~350ms
+      // 主线程冻结); 剩余保留本stage下帧继续, 全部完成才进36。
+      // stage35/36期间 >=4 门控跳过粒子渲染。
       double t0 = platformGetTime();
-      if (particles::g_particleTextures)
-        particles::g_particleTextures->flushPendingUploads();
-      dbgPrint("[fcc] 异步收尾3.5a: atlas全量上传 (%.1fms)\n",
-               (platformGetTime() - t0) * 1000.0);
-      s_partFinishStage = 36;
+      bool more = false;
+      if (particles::g_particleTextures) {
+        particles::g_particleTextures->flushPendingUploads(64);
+        more = particles::g_particleTextures->hasPendingAtlasUploads();
+      }
+      if (more) {
+        dbgPrint("[fcc] 异步收尾3.5a: atlas分帧上传批 (%.1fms, 还有剩余)\n",
+                 (platformGetTime() - t0) * 1000.0);
+      } else {
+        dbgPrint("[fcc] 异步收尾3.5a: atlas全量上传完成 (%.1fms)\n",
+                 (platformGetTime() - t0) * 1000.0);
+        s_partFinishStage = 36;
+      }
     } else if (s_partFinishStage == 36) {
       double t0 = platformGetTime();
       if (particles::g_particleSystem)
@@ -3818,35 +3852,10 @@ int main(int argc, char **argv) {
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
 
-  // ---- 加载插件 DLL（此时 g_config 已从 fcc.json 加载完毕） ----
-  double tPluginStart = platformGetTime();
-  // (#2260-R2) 安装程序模式自身显示不加载任何插件/扩展 — 预览场景
-  // (2D水波/柳叶/小精灵/布料/挂饰)全部内置实现; lua扩展(papers等注入)
-  // 只服务于安装后的完整版。跳过插件 = 消灭安装预览期的 lua 注入提交
-  // →inject-only dispatch 重建循环(实测安装版每1.2s风暴)+现场编译,
-  // 预览全走 base 版(gen全量预热恒HIT零编译)。gen 子进程(/S安装预热)
-  // 不受影响 — genwarm::setup 内自加载插件收编注入版缓存, 安装后首跑
-  // 完整版仍全量 HIT。
-  if (selfinst::g_installerMode) {
-    dbgPrint("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
-  } else {
-    plugins().setCommandLine(argc, argv);
-    // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
-    // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
-    if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
-      dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
-    // 清理「扩展」页删除被加载插件时的 *.dll.deleted 改名占位
-    if (int nDl = mpvfetch::cleanDeletedPlugins(mpvfetch::exePluginsDirUtf8()))
-      dbgPrint("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
-    // 清理被占用扩展删除时的 extensions/*.deleted 占位目录
-    if (int nEd = mpvfetch::cleanDeletedExtensions())
-      dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
-    plugins().load(g_config.mpvPluginEnabled);
-  }
-  // 资源热重载中心 — watcher线程(shader事件+extensions目录
-  // 监视→按包重跑lua)+后台组执行(DX11 bg编译/GL共享ctx编译)+完成toast+
-  // 10s冷却。legacy(diag无owner路由)时particles组走fccParticlesHotReloadImpl
-  // 主线程同步兜底。
+  // ---- 插件DLL加载已提前到 settingsInit 后(见 #2269) —
+  // mpv函数表发布越早, 音乐封面先行管线(build+预热+推送)越早, 出图越早。
+  // 此处原 load() 调用点在 DX11后端+shader预热 之后(~0.42s), 函数表
+  // ~0.5s 才就绪 — 音乐模式出图被插件加载串行拖住。
   hotreload::setParticlesLegacyFallback(
       [] { return fccParticlesHotReloadImpl(); });
   hotreload::init();
@@ -6908,7 +6917,9 @@ int main(int argc, char **argv) {
       // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
       // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
       if (s_particleInitDone && particles::g_particleTextures)
-        particles::g_particleTextures->flushPendingUploads();
+        particles::g_particleTextures->flushPendingUploads(
+            64);  // #2269 限量分帧: 启动期worker产出的200+slot单帧全量
+                  // 上传~350ms主线程冻结; 运行期增量远小于64,行为不变
       if (contentReady &&
           s_particleInitDone &&
           particlesReadyFlag() &&
