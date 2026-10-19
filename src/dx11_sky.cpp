@@ -1136,14 +1136,23 @@ void warmUpForFirstFrame() {
     double t0 = platformGetTime();
     kickBgCompile();   // #10138 首编后台派发(主线程/本线程都不做秒级编译)
     bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次; 本函数在后台线程)
-    if (g_dx11.width > 0 && g_dx11.height > 0) {
-        ensureScene(g_dx11.width, g_dx11.height);
-        int sp; float st, ls;
-        qualityFor(0, sp, st, ls);
-        ensureCloudRT(g_dx11.width, g_dx11.height, sp);
-    }
-    dbgPrint("[sky] warmUp: %.1fms (后台)\n", (platformGetTime() - t0) * 1000.0);
-    s_warmPending.store(false, std::memory_order_release);
+    // #2271: ensureScene/ensureCloudRT 含设备 Create* 与 immediate context
+    // 清RT调用 — 本函数在后台线程, 与主线程渲染/Present 并发=NVIDIA驱动
+    // 崩溃路径(#2217/#2228铁律; crash 20261019_101218: 驱动挂起→
+    // TerminateProcess 僵尸→79s后驱动线程AV)。RT创建投递主线程执行,
+    // s_warmPending 改由创建完成帧放行(主循环 pump 先于渲染, gate
+    // 期间天空pass早退, 预热语义不变 — 放行帧幂等快路径命中)。
+    fcc::mainThreadPost([t0] {
+        if (g_dx11.width > 0 && g_dx11.height > 0) {
+            ensureScene(g_dx11.width, g_dx11.height);
+            int sp; float st, ls;
+            qualityFor(0, sp, st, ls);
+            ensureCloudRT(g_dx11.width, g_dx11.height, sp);
+        }
+        dbgPrint("[sky] warmUp: %.1fms (后台CPU+主线程RT)\n",
+                 (platformGetTime() - t0) * 1000.0);
+        s_warmPending.store(false, std::memory_order_release);
+    });
 }
 
 bool shouldRun() {
