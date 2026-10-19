@@ -73,6 +73,12 @@ bool dx11IsBasicRenderDriver();
 /// 同源判定, 两处永不漂移。
 IDXGIAdapter1* dx11FindRealHardwareAdapter();
 
+/// (#2283 C1) 进程内是否存在 NVIDIA 硬件适配器(ven=0x10DE)。SR 引擎(onnxruntime)
+/// 默认锁 NVIDIA CUDA EP(配置 sr.gpu_device="RTX 2080 Ti"); 纯 Intel/AMD 机器无
+/// CUDA → onnxruntime 回退 DML/Intel 驱动路径实测随机崩溃(Intel UHD620 igc64.dll
+/// shader 编译器 0xC0000005)。启动据此判定: 无 NVIDIA → 调用方强制禁 SR, 不进该路径。
+bool dx11HasNvidiaAdapter();
+
 /// (#2220v3.1) 设备渲染探针: "设备能建"≠"渲染能完成"(VM 假适配器
 /// CreateDevice S_OK 但 GPU 命令永不完成)。tiny RT Clear+staging 拷回+
 /// Query 事件 3s 有界轮询+像素校验; 任一环超时/失败 → false(设备不可用)。

@@ -145,6 +145,34 @@ IDXGIAdapter1* dx11FindRealHardwareAdapter() {
     return found;
 }
 
+// (#2283 C1) 进程内是否存在 NVIDIA 硬件适配器(ven=0x10DE)。SR 引擎(onnxruntime)
+// 默认锁 NVIDIA CUDA EP(配置 sr.gpu_device="RTX 2080 Ti"); 纯 Intel/AMD 机器无
+// CUDA → onnxruntime 回退 DML/Intel 驱动路径实测随机崩溃(Intel UHD620 igc64.dll
+// shader 编译器 0xC0000005)。启动据此判定: 无 NVIDIA → 调用方强制禁 SR, 不进该路径。
+bool dx11HasNvidiaAdapter() {
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return false;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory)
+        return false;
+    bool hasNvidia = false;
+    for (UINT i = 0; !hasNvidia; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x10DE)
+            hasNvidia = true;
+        adapter->Release();
+    }
+    factory->Release();
+    return hasNvidia;
+}
+
 bool dx11IsBasicRenderDriver() {
     static int s_cached = -1;  // -1=未检测 0=否 1=是
     if (s_cached >= 0) return s_cached != 0;

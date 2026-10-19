@@ -2509,6 +2509,14 @@ int main(int argc, char **argv) {
                                              : "--cuda-visible-devices");
     }
   }
+  // (#2283 C1) 无 NVIDIA CUDA 设备机器: SR 引擎(onnxruntime)默认锁 CUDA EP, 纯
+  // Intel/AMD 上回退驱动路径实测随机崩溃(Intel UHD620 igc64.dll shader 编译器
+  // 0xC0000005)+内存/VA 天量暴涨 → 启动强制禁 SR, 插件加载前生效(非功能倒退:
+  // 该类机器 SR 默认锁 RTX2080Ti 本就无法用 CUDA)。
+  if (!dx11HasNvidiaAdapter() && g_config.srEnabled) {
+    g_config.srEnabled = false;
+    dbgPrint("[启动] 无NVIDIA设备: 强制禁SR(防onnxruntime在非NVIDIA驱动上回退崩溃)\n");
+  }
   // ---- audio域预热(主线程; #2077): XAudio2 首次创建所在线程决定 COM MTA
   // 生命周期 — 若惰性到 RPC/HTTP 线程创建, 该连接线程退出时隐式
   // CoUninitialize 拆 MTA → XAudio2 内部线程随后崩溃(0xC0000005
