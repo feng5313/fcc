@@ -918,14 +918,15 @@ public:
 
         // 更新constant buffer
         struct AdjCB {
-            float p0[4], p1[4], p2[4], p3[4], p4[4];
+            float p0[4], p1[4], p2[4], p3[4], p4[4], p5[4];
         };
         AdjCB cbData = {};
         cbData.p0[0]=params.hdrExposure; cbData.p0[1]=params.hdrHighlight; cbData.p0[2]=params.hdrShadow; cbData.p0[3]=params.bcBrightness;
         cbData.p1[0]=params.bcContrast; cbData.p1[1]=params.hslHue; cbData.p1[2]=params.hslSaturation; cbData.p1[3]=params.hslLightness;
         cbData.p2[0]=params.levelsBlack; cbData.p2[1]=params.levelsWhite; cbData.p2[2]=params.levelsGamma; cbData.p2[3]=params.cbTemp;
         cbData.p3[0]=params.cbTint; cbData.p3[1]=params.sharpenAmount; cbData.p3[2]=params.noiseAmount; cbData.p3[3]=params.vignetteAmount;
-        cbData.p4[0]=params.vignetteSize; cbData.p4[1]=(float)w; cbData.p4[2]=(float)h; cbData.p4[3]=0.f;
+        cbData.p4[0]=params.vignetteSize; cbData.p4[1]=(float)w; cbData.p4[2]=(float)h; cbData.p4[3]=params.filmAmount;
+        cbData.p5[0]=params.vintageAmount;
 
         if (!m_adjustCB) {
             D3D11_BUFFER_DESC cbd = {};

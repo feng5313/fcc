@@ -1801,6 +1801,9 @@ static void cleanupPreviewResources();
 void exitEditor() {
     auto& ctx = g_ctx;
     waitForAsyncSave(); // 等待异步保存完成
+    // 是否已保存(含无修改): 决定退出后能否延续编辑视图 —
+    // 已保存: 原图文件=编辑结果(比例=退出时画布) ; 未保存丢弃: 原图=进入时原图(比例可能已不同)
+    bool wasSaved = !ctx.backupDirty;
     ctx.previewMode = false; // 退出预览状态
     cleanupPreviewResources(); // 释放预览播放器/纹理
     imageOpsStopFcpAudio(); // 停止fcp音频播放+清理临时文件
@@ -1846,14 +1849,22 @@ void exitEditor() {
         // isFullClothDisplayReady()返回false → 黑屏闪烁
         syncLastTextureId();
         // 恢复退出瞬间的显示参数 (保持图片位置/缩放不变)
-        g_viewer.scale = exitScale;
-        g_viewer.targetScale = exitScale;
-        g_viewer.offsetX = exitOffX;
-        g_viewer.offsetY = exitOffY;
-        g_viewer.targetOffsetX = exitOffX;
-        g_viewer.targetOffsetY = exitOffY;
-        g_viewer.baseW = exitBaseW;
-        g_viewer.baseH = exitBaseH;
+        // 仅当已保存(原图文件=编辑结果, 比例=退出时画布)时恢复编辑视图;
+        // 未保存丢弃时原图比例可能≠画布比例(如旋转90度后画布宽高互换),
+        // 恢复会把原图塞进错误比例显示区 → 保留showImage按原图的fit适配
+        float ratio = wasSaved ? (float)ctx.canvasW/(float)std::max(1,ctx.canvasH) : 0.f;
+        bool ratioMatch = ratio>0 && std::abs(
+            exitBaseW/std::max(1.f,exitBaseH) - ratio) < 0.02f;
+        if (ratioMatch) {
+            g_viewer.scale = exitScale;
+            g_viewer.targetScale = exitScale;
+            g_viewer.offsetX = exitOffX;
+            g_viewer.offsetY = exitOffY;
+            g_viewer.targetOffsetX = exitOffX;
+            g_viewer.targetOffsetY = exitOffY;
+            g_viewer.baseW = exitBaseW;
+            g_viewer.baseH = exitBaseH;
+        }
         g_viewer.zoomAnimating = false;
         g_viewer.offsetAnimating = false;
         g_viewer.needsUpdate = true;
@@ -3766,6 +3777,8 @@ static json adjustDataToJson(const EditorAdjustData& a) {
     j["noise_amount"] = a.noise_amount;
     j["vignette_amount"] = a.vignette_amount;
     j["vignette_size"] = a.vignette_size;
+    j["film_amount"] = a.film_amount;
+    j["vintage_amount"] = a.vintage_amount;
     // 美颜
     j["beauty_smooth"] = a.beauty_smooth;
     j["beauty_whiten"] = a.beauty_whiten;
@@ -3803,6 +3816,8 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
     a.noise_amount = getF("noise_amount", 0);
     a.vignette_amount = getF("vignette_amount", 0);
     a.vignette_size = getF("vignette_size", 1);
+    a.film_amount = getF("film_amount", 0);
+    a.vintage_amount = getF("vintage_amount", 0);
     // 美颜
     a.beauty_smooth = getF("beauty_smooth", 0);
     a.beauty_whiten = getF("beauty_whiten", 0);
@@ -3949,6 +3964,16 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
         gaussianBlur(&tmp, a.blur_radius, sp);
     if (a.sharpen_amount > 0.001f)
         sharpen(&tmp, a.sharpen_amount, sp);
+    if (a.film_amount > 0.001f) {
+        filmEffect(&tmp, a.film_amount, sp);
+        addNoise(&tmp, a.film_amount * 0.6f, sp);
+        vignette(&tmp, a.film_amount * 0.3f, 0.8f, sp);
+    }
+    if (a.vintage_amount > 0.001f) {
+        vintageEffect(&tmp, a.vintage_amount, sp);
+        addNoise(&tmp, a.vintage_amount * 0.4f, sp);
+        vignette(&tmp, a.vintage_amount * 0.45f, 0.85f, sp);
+    }
     if (a.noise_amount > 0.001f)
         addNoise(&tmp, a.noise_amount, sp);
     if (a.vignette_amount > 0.001f)

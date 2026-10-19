@@ -27,6 +27,7 @@
 //   get_pixels — {x,y,w,h,layer?=-1} 像素直读→b64 RGBA8(合成或指定图层)
 //   set_pixels — {x,y,w,h,b64,layer?=active} 像素直写(自动脏区+合成失效)
 //   undo/redo  — 统一历史(图层+曲线)
+//   transform  — {mode:rotate90|flip_h} 全图旋转/翻转(画布设置面板同款)
 //   save       — {path?} 异步保存(进度查info.saving)
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(编辑器上下文
@@ -1175,6 +1176,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 f("noise", a.noise_amount);
                 f("vignette", a.vignette_amount);
                 f("vignette_size", a.vignette_size);
+                f("film", a.film_amount);
+                f("vintage", a.vintage_amount);
                 f("beauty_smooth", a.beauty_smooth);
                 f("beauty_whiten", a.beauty_whiten);
                 f("beauty_redden", a.beauty_redden);
@@ -1392,6 +1395,56 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             },
             json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- bake_filters: 滤镜效果烘焙到0号层像素+滤镜恢复默认 (滤镜面板"应用"按钮同款) ----
+    if (!strcmp(op, "bake_filters")) {
+        json r = mainThreadSync<json>(
+            [] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "bake_filters: editor not active"}};
+                auto& a = editor::editorCtx().adjustData;
+                json before = {{"blur", a.blur_radius}, {"sharpen", a.sharpen_amount},
+                               {"noise", a.noise_amount}, {"vignette", a.vignette_amount},
+                               {"film", a.film_amount}, {"vintage", a.vintage_amount}};
+                editor::editorBakeFilters();
+                return json{{"ok", true},
+                            {"before", before},
+                            {"after", {{"blur", a.blur_radius}, {"sharpen", a.sharpen_amount},
+                                       {"noise", a.noise_amount}, {"vignette", a.vignette_amount},
+                                       {"film", a.film_amount}, {"vintage", a.vintage_amount}}},
+                            {"hasData", a.hasData}};
+            },
+            json());
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- transform: 全图旋转/翻转(画布设置面板同款功能) ----
+    if (!strcmp(op, "transform")) {
+        std::string mode = args.value("mode", "");
+        if (mode != "rotate90" && mode != "flip_h") {
+            out["error"] = "transform: mode must be 'rotate90' or 'flip_h'";
+            return true;
+        }
+        bool rot = (mode == "rotate90");
+        json r = mainThreadSync<json>(
+            [rot] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "transform: editor not active"}};
+                int w0 = editor::editorCtx().canvasW, h0 = editor::editorCtx().canvasH;
+                if (rot) editor::editorRotateCanvas90();
+                else     editor::editorFlipCanvasH();
+                auto& ctx = editor::editorCtx();
+                return json{{"ok", true},
+                            {"mode", rot ? "rotate90" : "flip_h"},
+                            {"canvasBefore", {w0, h0}},
+                            {"canvasAfter", {ctx.canvasW, ctx.canvasH}},
+                            {"layerCount", (int)ctx.layers.size()}};
+            },
+            json());
         out = std::move(r);
         return true;
     }

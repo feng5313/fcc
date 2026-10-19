@@ -91,5 +91,8 @@ void toGrayscale(Layer* l, const Selection* sel = nullptr);
 void sepia(Layer* l, const Selection* sel = nullptr);
 void addNoise(Layer* l, float amount, const Selection* sel = nullptr);
 void vignette(Layer* l, float amount, float size, const Selection* sel = nullptr);
+// 风格化滤镜 (与GPU adjust_ps.hlsl公式一致, amt: 0~1)
+void filmEffect(Layer* l, float amount, const Selection* sel = nullptr);    // 胶片效果
+void vintageEffect(Layer* l, float amount, const Selection* sel = nullptr); // 复古效果
 
 } // namespace editor

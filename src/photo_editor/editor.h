@@ -273,6 +273,8 @@ struct EditorAdjustData {
     float sharpen_amount = 0;
     float noise_amount = 0;
     float vignette_amount = 0, vignette_size = 1;
+    float film_amount = 0;      // 胶片效果强度 (0=off, 0~1)
+    float vintage_amount = 0;   // 复古效果强度 (0=off, 0~1)
 
     // 美颜
     float beauty_smooth = 0;     // 磨皮强度 (0=off, 0~1)
@@ -289,6 +291,7 @@ struct EditorAdjustData {
                cb_temp==0 && cb_tint==0 &&
                blur_radius==0 && sharpen_amount==0 && noise_amount==0 &&
                vignette_amount==0 &&
+               film_amount==0 && vintage_amount==0 &&
                beauty_smooth==0 && beauty_whiten==0 && beauty_redden==0 &&
                beauty_sharpen==0 && beauty_eye_brighten==0;
     }

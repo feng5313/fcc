@@ -15,6 +15,13 @@ void editorResetInteractionState();
 void cleanupEditorUIResources();
 // GPU调色后同步bg->pixels (在compositeLayers/save前调用)
 void editorSyncGpuPixels();
+// 全图旋转/翻转(画布设置面板按钮与RPC共用): 以当前状态为基准变换
+// 所有图层像素/mask/curve锚点/图层offset·rotation·scale/选区, 并入undo历史
+void editorRotateCanvas90();   // 顺时针旋转90度(画布宽高互换)
+void editorFlipCanvasH();     // 水平翻转(左右镜像)
+// 滤镜"应用"按钮同款功能: 当前滤镜效果GPU烘焙到0号层像素, 滤镜恢复默认并持久化
+// (调光调色/美颜参数不动; 无滤镜变更时no-op)
+void editorBakeFilters();
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();

@@ -992,6 +992,118 @@ void vignette(Layer* l, float amt, float sz, const Selection* sel) {
     applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=1.f-smoothstep(edge0,1.f,d)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});
 }
 
+// ── 风格化滤镜: 胶片/复古 (公式与GPU adjust_ps.hlsl一致) ──────────────
+// 胶片效果 (彩色负片Portra风格): 通道串扰矩阵(乳剂渗透签名)+特征密度曲线
+// (趾部上浮/肩部滚降/S对比)+分离色调(青蓝阴影/琥珀高光)+Vibrance+卤化晕光
+void filmEffect(Layer* l, float amt, const Selection* sel) {
+    if(!l||amt<=0)return;
+    int w=l->w,h=l->h;
+    // Halation源: 亮部提取(阈值0.60, 与GPU同) — 13点黄金角螺旋晕光累积
+    std::vector<float> bright((size_t)w*h*3), halo((size_t)w*h*3,0.f);
+    const uint8_t* px=l->pixels.data();
+    for(size_t i=0;i<(size_t)w*h;i++){
+        float r=px[i*4]/255.f,g=px[i*4+1]/255.f,b=px[i*4+2]/255.f;
+        float lum=0.299f*r+0.587f*g+0.114f*b;
+        float bp=std::clamp((lum-0.60f)/0.40f,0.f,1.f); bp*=bp;
+        bright[i*3]=r*bp; bright[i*3+1]=g*bp; bright[i*3+2]=b*bp;
+    }
+    const float GA=2.39996323f;
+    int Rpx=std::max(4,(int)(std::min(w,h)*0.03f));
+    for(int i=0;i<13;i++){
+        float fi=(float)i;
+        float rn=std::sqrt((fi+0.5f)/13.f);
+        int rr=std::max(1,(int)(rn*Rpx));
+        float ang=GA*fi;
+        int ox=(int)(std::cos(ang)*rr), oy=(int)(std::sin(ang)*rr);
+        float wgt=1.0f-0.6f*rn;
+        for(int y=0;y<h;y++){
+            int sy=std::clamp(y+oy,0,h-1);
+            const float* sr=&bright[(size_t)sy*w*3];
+            float* dr=&halo[(size_t)y*w*3];
+            for(int x=0;x<w;x++){
+                int sx=std::clamp(x+ox,0,w-1);
+                dr[x*3]+=sr[sx*3]*wgt; dr[x*3+1]+=sr[sx*3+1]*wgt; dr[x*3+2]+=sr[sx*3+2]*wgt;
+            }
+        }
+    }
+    const float hn=4.0f/13.f;
+    auto sstep=[](float v){v=std::clamp(v,0.f,1.f);return v*v*(3.f-2.f*v);};
+    applyToSelection(l,sel,[&](int x,int y,uint8_t*p){
+        float r=p[0]/255.f,g=p[1]/255.f,b=p[2]/255.f;
+        // 1. 通道串扰矩阵: 乳剂层对R/G/B相互渗透(行和=1白平衡中性) — 胶片色彩签名
+        float xr= 0.96f*r+0.10f*g-0.06f*b;
+        float xg= 0.02f*r+0.95f*g+0.03f*b;
+        float xb= 0.02f*r+0.09f*g+0.89f*b;
+        r+= (std::clamp(xr,0.f,1.f)-r)*amt;
+        g+= (std::clamp(xg,0.f,1.f)-g)*amt;
+        b+= (std::clamp(xb,0.f,1.f)-b)*amt;
+        // 2. 特征密度曲线: 中间调S对比+趾部上浮(褪色负片底)+肩部软滚降(高光不过曝)
+        auto curve=[&](float v){
+            float s=v*v*(3.f-2.f*v);
+            v+= (s-v)*(0.5f*amt);
+            float toe=sstep((v-0.30f)/-0.30f);
+            v+= ((0.05f+0.95f*v)-v)*(toe*0.85f*amt);
+            float sh=sstep((v-0.62f)/0.38f);
+            v+= ((0.42f+0.54f*v)-v)*(sh*0.8f*amt);
+            return v;};
+        r=curve(r); g=curve(g); b=curve(b);
+        // 3. 分离色调: 阴影偏青蓝/高光偏琥珀
+        float lum=0.299f*r+0.587f*g+0.114f*b;
+        float shW=sstep((lum-0.55f)/-0.55f), hlW=sstep((lum-0.45f)/0.55f);
+        r+=0.10f*hlW*amt; g+=(0.03f*shW+0.045f*hlW)*amt; b+=(0.07f*shW-0.02f*hlW)*amt;
+        // 4. Vibrance: 低饱和提升/高饱和微降
+        float mx=std::max(r,std::max(g,b)), mn=std::min(r,std::min(g,b));
+        float lum2=0.299f*r+0.587f*g+0.114f*b;
+        float vk=std::clamp(1.0f+0.15f*amt*(1.0f-(mx-mn))-0.05f*amt,0.f,1.f);
+        r=lum2+(r-lum2)*vk; g=lum2+(g-lum2)*vk; b=lum2+(b-lum2)*vk;
+        // 5. Halation卤化晕光: 亮部红橙渗光 (胶片最显著光学签名)
+        const float* hp=&halo[((size_t)y*w+x)*3];
+        r+=hp[0]*hn*amt*0.55f; g+=hp[1]*hn*amt*0.55f*0.42f; b+=hp[2]*hn*amt*0.55f*0.22f;
+        p[0]=(uint8_t)std::clamp(r*255.f,0.f,255.f);
+        p[1]=(uint8_t)std::clamp(g*255.f,0.f,255.f);
+        p[2]=(uint8_t)std::clamp(b*255.f,0.f,255.f);
+    });
+}
+// 复古效果 (老照片/交叉冲洗): 交叉冲洗曲线(蓝压碎/红绿中间调提升)+暗部黄变
+// (相纸老化)+sepia泛黄加强+重度褪色+暖调+降饱和
+void vintageEffect(Layer* l, float amt, const Selection* sel) {
+    if(!l||amt<=0)return;
+    applyToSelection(l,sel,[amt](int,int,uint8_t*p){
+        float r=p[0]/255.f,g=p[1]/255.f,b=p[2]/255.f;
+        // 1. 交叉冲洗(per-channel特征曲线): 红绿中间调提升, 蓝通道压碎带黄偏
+        float mr=r*(1.f-r)*4.f, mg=g*(1.f-g)*4.f, mb=b*(1.f-b)*4.f;
+        r+=(0.06f+0.05f*mr)*amt;
+        g+=(0.03f+0.04f*mg)*amt;
+        b+=(-0.10f*mb-0.06f*(1.f-mb)*b)*amt;
+        r=std::clamp(r,0.f,2.f); g=std::clamp(g,0.f,2.f); b=std::clamp(b,0.f,2.f);
+        // 2. 暗部黄变: 老相纸乳剂老化发黄 (越黑越黄)
+        float rr=std::clamp(r,0.f,1.f),gg=std::clamp(g,0.f,1.f),bb=std::clamp(b,0.f,1.f);
+        float lum=0.299f*rr+0.587f*gg+0.114f*bb;
+        float blackW=1.f-lum;
+        r+=0.09f*blackW*blackW*amt; g+=0.07f*blackW*blackW*amt; b+=0.03f*blackW*blackW*amt;
+        // 3. sepia矩阵泛黄加强
+        float sr=0.393f*r+0.769f*g+0.189f*b;
+        float sg=0.349f*r+0.686f*g+0.168f*b;
+        float sb=0.272f*r+0.534f*g+0.131f*b;
+        float k=0.65f*amt;
+        r+= (std::clamp(sr,0.f,1.f)-r)*k;
+        g+= (std::clamp(sg,0.f,1.f)-g)*k;
+        b+= (std::clamp(sb,0.f,1.f)-b)*k;
+        // 4. 重度褪色: 黑位大幅上浮+白场下压
+        float comp=1.f-0.28f*amt, lift=0.10f*amt;
+        r=r*comp+lift; g=g*comp+lift; b=b*comp+lift;
+        // 5. 暖黄色调 + 降饱和
+        r*=1.f+0.07f*amt; b*=1.f-0.20f*amt;
+        rr=std::clamp(r,0.f,1.f); gg=std::clamp(g,0.f,1.f); bb=std::clamp(b,0.f,1.f);
+        float lum2=0.299f*rr+0.587f*gg+0.114f*bb;
+        float sInv=1.f-0.25f*amt;
+        r=rr+(rr-lum2)*sInv; g=gg+(gg-lum2)*sInv; b=bb+(bb-lum2)*sInv;
+        p[0]=(uint8_t)std::clamp(r*255.f,0.f,255.f);
+        p[1]=(uint8_t)std::clamp(g*255.f,0.f,255.f);
+        p[2]=(uint8_t)std::clamp(b*255.f,0.f,255.f);
+    });
+}
+
 // ── 多边形填充(CPU光栅化) — RPC编程绘画 ────────────────────────────────
 // even-odd扫描线: 每行y取多边形边与扫描线的交点, 排序后成对填充。
 // 与选区/通道过滤/blendOver混合语义一致; bbox只记实际混合(alpha>0)的像素。

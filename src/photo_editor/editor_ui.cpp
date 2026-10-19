@@ -1686,6 +1686,218 @@ static render::TexHandle s_adjBaseGpuTex = render::INVALID_TEX;
 static render::TexHandle s_adjTempTexA = render::INVALID_TEX;
 static render::TexHandle s_adjTempTexB = render::INVALID_TEX;
 static bool s_adjGpuDirty = false; // GPU纹理已修改, bg->pixels需要回读同步
+static int s_adjBaseW = 0, s_adjBaseH = 0; // 基线快照宽高(w*h等积异形时字节数检查失效)
+
+// 调色基线快照失效: 0号层像素被整图修改(旋转/翻转/画布应用)后调用。
+// 清path+销毁基线纹理 → 下帧editorPreRenderAdjust的needRecreateBase成立,
+// 用当前bg->pixels重拍基线 — 否则旧基线经GPU调色管线覆盖bg纹理,
+// compositeLayers内editorSyncGpuPixels回读会把旧内容写回pixels毁掉修改结果。
+static void invalidateAdjustBaseline(){
+    s_adjBaseSnapshotPath.clear();
+    s_adjBaseW = s_adjBaseH = 0;
+    if(render::g_backend && s_adjBaseGpuTex!=render::INVALID_TEX){
+        render::g_backend->destroyTexture(s_adjBaseGpuTex);
+        s_adjBaseGpuTex = render::INVALID_TEX;
+    }
+}
+
+// ============================================================================
+// 全图旋转/翻转 (画布设置面板按钮与RPC共用) — 以当前状态为基准:
+// GPU调色像素/图层offset/rotation/scale变换/curve锚点/选区 全部跟随变换,
+// undo入历史。旋转90度=顺时针, 画布宽高互换; 水平翻转=左右镜像。
+// 变换推导(屏幕坐标y向下, Q=顺时针90°, F=x镜像):
+//   Q·R(r)·S(sx,sy)·Q⁻¹ = R(r)·S(sy,sx);  F·R(r)·F⁻¹ = R(-r);  F·S·F⁻¹ = S
+//   图层中心: 旋转 C'=(H-Cy,Cx); 镜像 C'=(W-Cx,Cy)
+// ============================================================================
+void editorRotateCanvas90(){
+    auto&ctx=editorCtx();
+    editorSyncGpuPixels(); // 背景层像素可能在GPU调色纹理中(pixels脱节) — 旋转前同步
+    int oldW=ctx.canvasW,oldH=ctx.canvasH;
+    bool anyCurve=false;
+    for(auto&l:ctx.layers){
+        if(l->isCurveLayer){
+            anyCurve=true;
+            // curve锚点(0-1归一化)顺时针旋转90°: (u,v)->(1-v,u)
+            for(auto&ca:l->curveAnchors)for(auto&pt:ca){float u=pt.x;pt.x=1.f-pt.y;pt.y=u;}
+            l->w=oldH;l->h=oldW;
+            l->texDirty=true;l->maskTexDirty=true;
+            l->invalidateDirtyRect();l->invalidateMaskDirtyRect();
+            l->releaseTexture();l->assignNewHistId();
+            continue;
+        }
+        int lw=l->w,lh=l->h;
+        if(lw>0&&lh>0&&(size_t)lw*lh*4==l->pixels.size()){
+            std::vector<uint8_t> np((size_t)lw*lh*4);
+            // 顺时针90°: 源(x,y) -> 新(行=x, 列=lh-1-y); 新图宽=lh, 高=lw
+            for(int y=0;y<lh;y++)for(int x=0;x<lw;x++)
+                memcpy(np.data()+((size_t)x*lh+(lh-1-y))*4, l->rowPtr(y)+(size_t)x*4,4);
+            l->pixels=std::move(np);
+        }
+        if(l->hasEraseMask()&&(size_t)lw*lh==l->eraseMask.size()){
+            std::vector<uint8_t> nm((size_t)lw*lh);
+            for(int y=0;y<lh;y++)for(int x=0;x<lw;x++)
+                nm[(size_t)x*lh+(lh-1-y)]=l->eraseMask[(size_t)y*lw+x];
+            l->eraseMask=std::move(nm);
+            l->maskTexDirty=true;l->invalidateMaskDirtyRect();
+        }
+        // 图层变换跟随旋转: 中心绕画布中心转90°(offsetX'=H-offsetY-h, offsetY'=offsetX);
+        // rotation不变(像素已旋转), scaleX/scaleY轴互换
+        float nox=(float)oldH-l->offsetY-(float)lh;
+        l->offsetY=l->offsetX;
+        l->offsetX=nox;
+        std::swap(l->scaleX,l->scaleY);
+        l->w=lh;l->h=lw;
+        l->texDirty=true;
+        l->invalidateDirtyRect();l->markFullChange();
+        l->releaseTexture();
+        l->assignNewHistId(); // 尺寸变化: undo走全量路径
+    }
+    // 选区mask同规则旋转(尺寸不符则直接重置); 顺时针: 新(行=x, 列=oldH-1-y)
+    if(ctx.selection.w==oldW&&ctx.selection.h==oldH&&!ctx.selection.isEmpty
+       &&(size_t)oldW*oldH==ctx.selection.mask.size()){
+        std::vector<uint8_t> nm((size_t)oldW*oldH);
+        for(int y=0;y<oldH;y++)for(int x=0;x<oldW;x++)
+            nm[(size_t)x*oldH+(oldH-1-y)]=ctx.selection.mask[(size_t)y*oldW+x];
+        ctx.selection.reset(oldH,oldW);
+        ctx.selection.mask=std::move(nm);
+        ctx.selection.isEmpty=false;
+        ++ctx.selection.version;
+    } else {
+        ctx.selection.reset(oldH,oldW);
+    }
+    if(anyCurve) syncOverlayFromCurveLayers();
+    ctx.canvasW=oldH;ctx.canvasH=oldW;
+    // 显示区跟随: 编辑器画布显示尺寸=g_viewer.baseW/baseH*scale(与canvasW无关),
+    // 旋转后画布宽高互换, 显示区必须同步互换 — 否则画布被塞进旧比例显示区非均匀拉伸变形;
+    // scale与平移不动: 像素密度与画布中心屏幕位置均保持
+    std::swap(g_viewer.baseW, g_viewer.baseH);
+    g_viewer.needsUpdate=true;
+    // 画布尺寸变了: 强制重建GPU调色基线; 且基线快照内容已过时(全图已旋转),
+    // 必须清path+销毁基线纹理强制下帧用新pixels重建 — 否则editorPreRenderAdjust
+    // 用旧基线覆盖GPU纹理, compositeLayers内editorSyncGpuPixels回读会毁掉旋转结果
+    s_adjPrevInit=false; s_adjGpuDirty=false;
+    invalidateAdjustBaseline();
+    ctx.markDirty();
+    pushHistorySnapshot();
+    g_viewer.showToast(std::string(_("已旋转90度: "))+std::to_string(oldW)+"x"+std::to_string(oldH)
+                       +" → "+std::to_string(oldH)+"x"+std::to_string(oldW));
+    dbgPrint("[editor#2274] 旋转90度: %dx%d → %dx%d layers=%zu\n",
+             oldW,oldH,oldH,oldW,ctx.layers.size());
+}
+
+void editorFlipCanvasH(){
+    auto&ctx=editorCtx();
+    editorSyncGpuPixels(); // 翻转前同步GPU调色像素到CPU
+    int cw=ctx.canvasW,ch=ctx.canvasH;
+    bool anyCurve=false;
+    for(auto&l:ctx.layers){
+        if(l->isCurveLayer){
+            anyCurve=true;
+            for(auto&ca:l->curveAnchors)for(auto&pt:ca)pt.x=1.f-pt.x;
+            continue; // curve层mask经s_curveMaskDirty重建
+        }
+        int lw=l->w,lh=l->h;
+        if(lw>0&&lh>0&&(size_t)lw*lh*4==l->pixels.size()){
+            for(int y=0;y<lh;y++){
+                uint8_t*r=l->rowPtr(y);
+                for(int x=0;x<lw/2;x++)for(int c=0;c<4;c++)std::swap(r[x*4+c],r[(lw-1-x)*4+c]);
+            }
+        }
+        if(l->hasEraseMask()&&(size_t)lw*lh==l->eraseMask.size()){
+            for(int y=0;y<lh;y++){
+                uint8_t*r=l->eraseMask.data()+(size_t)y*lw;
+                for(int x=0;x<lw/2;x++)std::swap(r[x],r[lw-1-x]);
+            }
+            l->maskTexDirty=true;l->invalidateMaskDirtyRect();
+        }
+        // 图层变换跟随镜像: 中心x镜像(offsetX'=W-offsetX-w), 旋转角取反
+        l->offsetX=(float)cw-l->offsetX-(float)lw;
+        l->rotation=-l->rotation;
+        l->texDirty=true;
+        l->markFullChange(); // 尺寸不变: undo走全层增量
+        l->releaseTexture();
+    }
+    // 选区mask镜像(尺寸不符则直接重置)
+    if(ctx.selection.w==cw&&ctx.selection.h==ch&&!ctx.selection.isEmpty
+       &&(size_t)cw*ch==ctx.selection.mask.size()){
+        for(int y=0;y<ch;y++){
+            uint8_t*r=ctx.selection.mask.data()+(size_t)y*cw;
+            for(int x=0;x<cw/2;x++)std::swap(r[x],r[cw-1-x]);
+        }
+        ++ctx.selection.version;
+    } else {
+        ctx.selection.reset(cw,ch);
+    }
+    if(anyCurve) syncOverlayFromCurveLayers();
+    g_viewer.needsUpdate=true;
+    // 全图内容已变: 调色基线快照过时, 强制下帧用翻转后pixels重建
+    // (同旋转: 否则旧基线经GPU管线覆盖→回读毁掉翻转结果)
+    s_adjPrevInit=false; s_adjGpuDirty=false;
+    invalidateAdjustBaseline();
+    ctx.markDirty();
+    pushHistorySnapshot();
+    g_viewer.showToast(_("已水平翻转"));
+    dbgPrint("[editor#2274] 水平翻转: %dx%d layers=%zu\n",cw,ch,ctx.layers.size());
+}
+
+// 滤镜"应用"按钮: 当前滤镜效果经GPU烘焙到0号层像素, 滤镜参数恢复默认并持久化。
+// 调光调色/美颜保持非破坏性(参数不动); 烘焙pass调光调色置零 → 结果=纯滤镜效果,
+// 与预览管线同一shader/顺序, 烘焙后视觉不变(滤镜成为像素一部分)。
+void editorBakeFilters(){
+    auto&ctx=editorCtx();
+    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
+    if(!bg||!render::g_backend||bg->w<=0||bg->h<=0) return;
+    auto&a=ctx.adjustData;
+    int w=bg->w,h=bg->h;
+    bool hasBlur=a.blur_radius>0.5f;
+    bool hasFx=hasBlur||a.sharpen_amount>0.001f||a.noise_amount>0.001f||
+        a.vignette_amount>0.001f||a.film_amount>0.001f||a.vintage_amount>0.001f;
+    if(!hasFx) return; // 无滤镜变更: no-op
+
+    if(s_adjTempTexA==render::INVALID_TEX) s_adjTempTexA=render::g_backend->createStagingTexture(w,h);
+    if(s_adjTempTexB==render::INVALID_TEX) s_adjTempTexB=render::g_backend->createStagingTexture(w,h);
+    if(s_adjTempTexA==render::INVALID_TEX||s_adjTempTexB==render::INVALID_TEX) return;
+
+    // 烘焙源: 0号层像素被直接修改过(texDirty, 如填充)时基线过期 → 用pixels上传;
+    // 否则用调色基线纹理(未应用滤镜的原始像素, 保证只烘焙滤镜、不重复调光调色)
+    render::TexHandle src=s_adjBaseGpuTex;
+    if(bg->texDirty||src==render::INVALID_TEX){
+        render::g_backend->updateTextureSubData(s_adjTempTexA,bg->pixels.data(),0,0,w,h);
+        src=s_adjTempTexA;
+    }
+    // GPU烘焙: 可选模糊pass + 滤镜pass(调光调色参数全零), dst=tempTexB
+    if(hasBlur){
+        render::g_backend->applyBlurPass(src,s_adjTempTexB,w,h,a.blur_radius,0);
+        render::g_backend->applyBlurPass(s_adjTempTexB,s_adjTempTexA,w,h,a.blur_radius,1);
+        src=s_adjTempTexA;
+    }
+    render::Backend::AdjustParams ap={};
+    ap.sharpenAmount=a.sharpen_amount;
+    ap.noiseAmount=a.noise_amount;
+    ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+    ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
+    ap.imgW=(float)w; ap.imgH=(float)h;
+    render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
+    render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
+
+    // 滤镜恢复默认 + 持久化
+    a.blur_radius=0; a.sharpen_amount=0; a.noise_amount=0;
+    a.vignette_amount=0; a.vignette_size=1;
+    a.film_amount=0; a.vintage_amount=0;
+    a.hasData=!a.isDefault();
+
+    // 像素已烘焙: 基线快照过时, 强制下帧用新pixels重建
+    // (同旋转/翻转: 否则旧基线经GPU管线覆盖bgTex→回读毁掉烘焙结果)
+    s_adjPrevInit=false; s_adjGpuDirty=false;
+    invalidateAdjustBaseline();
+    bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+    ctx.markDirty();
+    pushHistorySnapshot();
+    editorSaveAdjustData();
+    g_viewer.needsUpdate=true;
+    g_viewer.showToast(_("滤镜已应用"));
+    dbgPrint("[editor#2275] 滤镜应用: 烘焙到像素 %dx%d, 滤镜恢复默认\n",w,h);
+}
 
 // ============================================================================
 // 元数据条目编辑辅助 (导入/导出/编辑缓冲)
@@ -1944,6 +2156,16 @@ static void renderInlinePanels(){
         resetBtnAdj("reset_vig",[&](){ctx.adjustData.vignette_amount=0;ctx.adjustData.vignette_size=1;});
         sliderRow("##vigA",&ctx.adjustData.vignette_amount,0,2,_("强度"));
         sliderRow("##vigS",&ctx.adjustData.vignette_size,0.f,1.f,_("大小"));
+        ImGui::Separator();ImGui::Text("%s",_("胶片效果"));
+        resetBtnAdj("reset_film",[&](){ctx.adjustData.film_amount=0;});
+        sliderRow("##filmA",&ctx.adjustData.film_amount,0,1,_("强度"));
+        ImGui::Separator();ImGui::Text("%s",_("复古效果"));
+        resetBtnAdj("reset_vintage",[&](){ctx.adjustData.vintage_amount=0;});
+        sliderRow("##vintageA",&ctx.adjustData.vintage_amount,0,1,_("强度"));
+        // 底部"应用": 滤镜效果烘焙到图片像素, 滤镜恢复默认(调光调色/美颜保持)
+        ImGui::Separator();
+        if(ImGui::Button(_("应用"),ImVec2(-1,0)))
+            editorBakeFilters();
     }
     if(ImGui::CollapsingHeader(_("美颜"))){
         ImGui::Separator();ImGui::Text("%s",_("磨皮"));
@@ -2124,6 +2346,16 @@ static void renderInlinePanels(){
             g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
             dbgPrint("[editor#1622] 画布应用: %dx%d → %dx%d scale=%d anchor=(%d,%d) layers=%zu\n",
                      oldW,oldH,nw,nh,(int)scaleOriginal,anchorCol,anchorRow,ctx2.layers.size());
+        }
+        // ── 全图旋转/翻转: 以当前状态为基准(含GPU调色/图层变换)修改所有图层+画布 ──
+        float rfW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
+        if(ImGui::Button(_("旋转90度"),ImVec2(rfW,0))){
+            editorRotateCanvas90();
+            std::swap(sw,sh); // 面板宽高输入框跟画布保持一致
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(_("水平翻转"),ImVec2(rfW,0))){
+            editorFlipCanvasH();
         }
     }
     // ── 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
@@ -5426,7 +5658,7 @@ void editorPreRenderAdjust(){
     // 会以全屏quad拉伸绘制到新尺寸bgTex, 把用户重采样结果覆盖回旧内容(应用无反应)
     bool needRecreateBase = (s_adjBaseGpuTex==render::INVALID_TEX) ||
         (s_adjBaseSnapshotPath != ctx.sourceImagePath) ||
-        (s_adjBaseSnapshot.size() != (size_t)w*h*4);
+        s_adjBaseW != w || s_adjBaseH != h; // 精确宽高比较: w*h等积异形(如64x48↔48x64旋转)字节数相同
     if(needRecreateBase) {
         if(s_adjBaseGpuTex!=render::INVALID_TEX)
             dbgPrint("[editor#1622] 调色基线重建: 新基线=%dx%d (path=%s)\n",
@@ -5434,6 +5666,7 @@ void editorPreRenderAdjust(){
         // 保存原始像素快照 (供gpuPaintEnd回读时恢复)
         s_adjBaseSnapshot = bg->pixels;
         s_adjBaseSnapshotPath = ctx.sourceImagePath;
+        s_adjBaseW = w; s_adjBaseH = h;
         // 销毁旧纹理
         if(s_adjBaseGpuTex != render::INVALID_TEX) {
             render::g_backend->destroyTexture(s_adjBaseGpuTex);
@@ -5459,6 +5692,7 @@ void editorPreRenderAdjust(){
             a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
             a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
             a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
+            a.film_amount!=p.film_amount || a.vintage_amount!=p.vintage_amount ||
             a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
             a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
             a.beauty_eye_brighten!=p.beauty_eye_brighten;
@@ -5507,6 +5741,7 @@ void editorPreRenderAdjust(){
         ap.sharpenAmount=a.sharpen_amount;
         ap.noiseAmount=a.noise_amount;
         ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+        ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
         ap.imgW=(float)w; ap.imgH=(float)h;
         return ap;
     };
