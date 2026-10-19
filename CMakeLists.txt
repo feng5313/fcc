@@ -1234,3 +1234,4 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
 
     message(STATUS "Installer target: cmake --build . --target installer → ${INSTALLER_FILE_NAME}")
 
+# 2281-P2 version bump reconfigure trigger 

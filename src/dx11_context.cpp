@@ -25,6 +25,8 @@
 #include <condition_variable>
 #include <memory>    // std::make_shared (#2228 bg编译job产物)
 #include <set>       // (#2235) gen自校验: 落盘路径登记
+#include <map>       // (#2281 P2) bitblt backbuffer RTV 缓存
+#include <map>       // (#2281 P2) bitblt backbuffer RTV 缓存
 #include <string>
 #include <vector>
 
@@ -949,6 +951,29 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
 // 左右翻转FB管线资源(定义见 dx11HoldFrameBlit 之后)
 static void releaseFlipPipeline();
+
+// (#2281 P2) bitblt 后备缓冲 UI 直绘 RTV 缓存: buffer指针→视图(缓存持有,
+// 不每帧创建)。原实现每帧 CreateRTV+Release = 驱动对象 churn(epyc audit
+// 实测稳态 ~93/s, 20min 累计11万) — NVIDIA 上驱动内部对象表膨胀同样有代价:
+// 提交路径渐变慢 → 全管线减速(风主#10729实测 fps 500→300 渐降)。bitblt
+// swapchain 的 buffer0 生命周期内稳定(GetBuffer(0)恒返同一纹理), 缓存即零
+// churn; swapchain 重建(resize)/关停时清空。composite 仅主线程调用。
+static std::map<ID3D11Texture2D*, ID3D11RenderTargetView*> s_bbRtvCache;
+static ID3D11RenderTargetView* getBackbufRtv(ID3D11Texture2D* buf) {
+    auto it = s_bbRtvCache.find(buf);
+    if (it != s_bbRtvCache.end())
+        return it->second;
+    ID3D11RenderTargetView* rtv = nullptr;
+    if (FAILED(g_dx11.device->CreateRenderTargetView(buf, nullptr, &rtv)) || !rtv)
+        return nullptr;
+    s_bbRtvCache[buf] = rtv;
+    return rtv;
+}
+static void invalidateBackbufRtvCache(void) {
+    for (auto& kv : s_bbRtvCache)
+        kv.second->Release();
+    s_bbRtvCache.clear();
+}
 // v39 插件上采样/抗锯齿器(#2100 DLSS插件) — 注册后优先于直拷
 // (插件回调在渲染线程同步执行; 返回 false 逐帧回退内置路径)
 static FccUpscaleFn s_upscalerFn = nullptr;
@@ -981,6 +1006,7 @@ void dx11Resize(int w, int h) {
         }
     }
     if (SUCCEEDED(hr)) {
+        invalidateBackbufRtvCache();  // (#2281 P2) 旧交换链 buffer 视图作废
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
         if (backBuf) {
@@ -1022,6 +1048,7 @@ void dx11Resize(int w, int h) {
 
 void dx11Shutdown() {
     gpuprof::shutdown();
+    invalidateBackbufRtvCache();  // (#2281 P2) 视图须先于 device 释放
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
     releaseFlipPipeline();  // 翻转FB管线
@@ -1587,24 +1614,14 @@ void dx11CompositeScene() {
         if (!done && g_dx11.sceneTex) {
             g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
         }
-        // UI 直绘后备缓冲需 RTV 绑定
-        // (#2281 L1-revert) 每帧 Create RTV churn 修复曾改为无条件绑
-        // g_dx11.rtv — 实测信息栏显示异常(不更新→彻底不显示): 疑 g_dx11.rtv
-        // 与 GetBuffer(0) 在窗口模式/DComp 链下的视图生命周期存在差异,
-        // ImGui 直绘目标错位。先完整恢复原实现保可用性; churn 泄漏改由
-        // 其他路径根治(audit 计数保留供定位)。
-        ID3D11RenderTargetView* cur = nullptr;
-        g_dx11.context->OMGetRenderTargets(1, &cur, nullptr);
-        if (cur) {
-            cur->Release();
-        } else {
-            ID3D11RenderTargetView* bbRtv2 = nullptr;
-            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &bbRtv2);
-            if (bbRtv2) {
-                g_dx11.context->OMSetRenderTargets(1, &bbRtv2, nullptr);
-                bbRtv2->Release();
-            }
-        }
+        // UI 直绘后备缓冲需 RTV 绑定 — (#2281 P2) 按 buffer 指针查缓存视图,
+        // 消除每帧 CreateRTV+Release 驱动对象 churn(渐降根因, 见 helper 注释)。
+        // 视图须是 backBuf(buffer0) 的 — g_dx11.rtv 是 sceneTex 视图, 绑它
+        // ImGui 会画进 sceneTex 而 Present 只 Blt buffer0 = UI 丢失(#2281 L1
+        // 事故复盘, 勿再"优化"成绑 g_dx11.rtv)。
+        ID3D11RenderTargetView* bbRtv = getBackbufRtv(backBuf);
+        if (bbRtv)
+            g_dx11.context->OMSetRenderTargets(1, &bbRtv, nullptr);
         backBuf->Release();
     }
 }
