@@ -594,6 +594,10 @@ void updateHistory() {
 bool shouldRun() {
     if (aq::effectsDisabled()) return false;
     if (!weather::params().oceanEnabled) return false;
+    // 低档(#10722): 3D海洋(FFT波场+海面pass+水面粒子overlay注入)整体禁用,
+    // 水面线框区域保留 ripples 的 2D 水波输出(本pass在ripples之后替换水面,
+    // 不跑即不替换)。天空不受影响(sky shouldRun独立判断, 低档1/4分辨率RT)。
+    if (aq::mode() == (int)aq::Mode::Low) return false;
     return fxcurvemask::active(fxcurvemask::Slot::Ripple);
 }
 
