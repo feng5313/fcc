@@ -425,6 +425,173 @@ void dx11WaitD3dCreateDone(DWORD timeoutMs) {
     ensureD3dDoneEvent();
     WaitForSingleObject(s_d3dCreateDone, timeoutMs);
 }
+// ============================================================================
+// (#2281 C2) 弱 iGPU 建着色器对象错峰门 — 见 dx11_context.h 声明处说明。
+// 设计: 包装 g_dx11.device 为转发器(设备唯一创建口=createDeviceLocked,
+// 运行期/gen 两路共用), 全部 Create*Shader/InputLayout 过进程级门, 其余
+// 方法原样转发 → 零调用点修改、全覆盖、后续新增代码不可能绕过。
+// ============================================================================
+static std::mutex       s_gateMtx;           // 串行化所有建着色器对象调用
+static double           s_gateLastMs = 0.0;  // 上次建对象耗时(>kGateJitMs=发生过驱动JIT)
+static bool             s_gateEnabled = false;
+static int              s_gateCount = 0;     // 过门次数(诊断)
+static double           s_gateSleepMs = 0.0; // 累计错峰sleep(诊断)
+static constexpr double kGateJitMs = 10.0;   // 超过=判定驱动JIT刚发生
+static constexpr double kGateMaxGapMs = 80.0;
+
+void dx11ShaderCreateGateStats(int* gatedCreates, double* sleepMs,
+                               double* lastCreateMs) {
+    std::lock_guard<std::mutex> lk(s_gateMtx);
+    if (gatedCreates) *gatedCreates = s_gateCount;
+    if (sleepMs)      *sleepMs = s_gateSleepMs;
+    if (lastCreateMs) *lastCreateMs = s_gateLastMs;
+}
+
+// 签名逐条对照 Windows SDK 10.0.26100.0 um/d3d11.h ID3D11Device(14303-14441行),
+// `override` 提供编译期逐位校验 — 任何漂移直接编译失败而非运行期错位。
+class FccPacedDevice : public ID3D11Device {
+public:
+    explicit FccPacedDevice(ID3D11Device* real) : m_real(real) {}
+    ~FccPacedDevice() { if (m_real) m_real->Release(); }
+    FccPacedDevice(const FccPacedDevice&) = delete;
+    FccPacedDevice& operator=(const FccPacedDevice&) = delete;
+
+    // ---- IUnknown: 本体接口返自身(保 COM 识别一致), 其余转发 real ----
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D11Device)) {
+            *ppv = static_cast<ID3D11Device*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return m_real->QueryInterface(riid, ppv);   // IDXGIDevice/Device1..5 等
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return m_refs.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG n = m_refs.fetch_sub(1, std::memory_order_acq_rel);
+        if (n == 1) { delete this; return 0; }
+        return n - 1;
+    }
+
+    // ---- ID3D11Device: 全部转发; 建着色器对象 8 方法过门 ----
+    HRESULT STDMETHODCALLTYPE CreateBuffer(const D3D11_BUFFER_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Buffer** ppBuffer) override
+        { return m_real->CreateBuffer(pDesc, pInitialData, ppBuffer); }
+    HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture1D** ppTexture1D) override
+        { return m_real->CreateTexture1D(pDesc, pInitialData, ppTexture1D); }
+    HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture2D** ppTexture2D) override
+        { return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }
+    HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture3D** ppTexture3D) override
+        { return m_real->CreateTexture3D(pDesc, pInitialData, ppTexture3D); }
+    HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource* pResource, const D3D11_SHADER_RESOURCE_VIEW_DESC* pDesc, ID3D11ShaderResourceView** ppSRView) override
+        { return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }
+    HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource* pResource, const D3D11_UNORDERED_ACCESS_VIEW_DESC* pDesc, ID3D11UnorderedAccessView** ppUAView) override
+        { return m_real->CreateUnorderedAccessView(pResource, pDesc, ppUAView); }
+    HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource* pResource, const D3D11_RENDER_TARGET_VIEW_DESC* pDesc, ID3D11RenderTargetView** ppRTView) override
+        { return m_real->CreateRenderTargetView(pResource, pDesc, ppRTView); }
+    HRESULT STDMETHODCALLTYPE CreateDepthStencilView(ID3D11Resource* pResource, const D3D11_DEPTH_STENCIL_VIEW_DESC* pDesc, ID3D11DepthStencilView** ppDepthStencilView) override
+        { return m_real->CreateDepthStencilView(pResource, pDesc, ppDepthStencilView); }
+    HRESULT STDMETHODCALLTYPE CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC* pInputElementDescs, UINT NumElements, const void* pShaderBytecodeWithInputSignature, SIZE_T BytecodeLength, ID3D11InputLayout** ppInputLayout) override
+        { return gate([&]{ return m_real->CreateInputLayout(pInputElementDescs, NumElements, pShaderBytecodeWithInputSignature, BytecodeLength, ppInputLayout); }); }
+    HRESULT STDMETHODCALLTYPE CreateVertexShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11VertexShader** ppVertexShader) override
+        { return gate([&]{ return m_real->CreateVertexShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppVertexShader); }); }
+    HRESULT STDMETHODCALLTYPE CreateGeometryShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11GeometryShader** ppGeometryShader) override
+        { return gate([&]{ return m_real->CreateGeometryShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppGeometryShader); }); }
+    HRESULT STDMETHODCALLTYPE CreateGeometryShaderWithStreamOutput(const void* pShaderBytecode, SIZE_T BytecodeLength, const D3D11_SO_DECLARATION_ENTRY* pSODeclaration, UINT NumEntries, const UINT* pBufferStrides, UINT NumStrides, UINT RasterizedStream, ID3D11ClassLinkage* pClassLinkage, ID3D11GeometryShader** ppGeometryShader) override
+        { return gate([&]{ return m_real->CreateGeometryShaderWithStreamOutput(pShaderBytecode, BytecodeLength, pSODeclaration, NumEntries, pBufferStrides, NumStrides, RasterizedStream, pClassLinkage, ppGeometryShader); }); }
+    HRESULT STDMETHODCALLTYPE CreatePixelShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11PixelShader** ppPixelShader) override
+        { return gate([&]{ return m_real->CreatePixelShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppPixelShader); }); }
+    HRESULT STDMETHODCALLTYPE CreateHullShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11HullShader** ppHullShader) override
+        { return gate([&]{ return m_real->CreateHullShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppHullShader); }); }
+    HRESULT STDMETHODCALLTYPE CreateDomainShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11DomainShader** ppDomainShader) override
+        { return gate([&]{ return m_real->CreateDomainShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppDomainShader); }); }
+    HRESULT STDMETHODCALLTYPE CreateComputeShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11ComputeShader** ppComputeShader) override
+        { return gate([&]{ return m_real->CreateComputeShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppComputeShader); }); }
+    HRESULT STDMETHODCALLTYPE CreateClassLinkage(ID3D11ClassLinkage** ppLinkage) override
+        { return m_real->CreateClassLinkage(ppLinkage); }
+    HRESULT STDMETHODCALLTYPE CreateBlendState(const D3D11_BLEND_DESC* pBlendStateDesc, ID3D11BlendState** ppBlendState) override
+        { return m_real->CreateBlendState(pBlendStateDesc, ppBlendState); }
+    HRESULT STDMETHODCALLTYPE CreateDepthStencilState(const D3D11_DEPTH_STENCIL_DESC* pDepthStencilDesc, ID3D11DepthStencilState** ppDepthStencilState) override
+        { return m_real->CreateDepthStencilState(pDepthStencilDesc, ppDepthStencilState); }
+    HRESULT STDMETHODCALLTYPE CreateRasterizerState(const D3D11_RASTERIZER_DESC* pRasterizerDesc, ID3D11RasterizerState** ppRasterizerState) override
+        { return m_real->CreateRasterizerState(pRasterizerDesc, ppRasterizerState); }
+    HRESULT STDMETHODCALLTYPE CreateSamplerState(const D3D11_SAMPLER_DESC* pSamplerDesc, ID3D11SamplerState** ppSamplerState) override
+        { return m_real->CreateSamplerState(pSamplerDesc, ppSamplerState); }
+    HRESULT STDMETHODCALLTYPE CreateQuery(const D3D11_QUERY_DESC* pQueryDesc, ID3D11Query** ppQuery) override
+        { return m_real->CreateQuery(pQueryDesc, ppQuery); }
+    HRESULT STDMETHODCALLTYPE CreatePredicate(const D3D11_QUERY_DESC* pPredicateDesc, ID3D11Predicate** ppPredicate) override
+        { return m_real->CreatePredicate(pPredicateDesc, ppPredicate); }
+    HRESULT STDMETHODCALLTYPE CreateCounter(const D3D11_COUNTER_DESC* pCounterDesc, ID3D11Counter** ppCounter) override
+        { return m_real->CreateCounter(pCounterDesc, ppCounter); }
+    HRESULT STDMETHODCALLTYPE CreateDeferredContext(UINT ContextFlags, ID3D11DeviceContext** ppDeferredContext) override
+        { return m_real->CreateDeferredContext(ContextFlags, ppDeferredContext); }
+    HRESULT STDMETHODCALLTYPE OpenSharedResource(HANDLE hResource, REFIID ReturnedInterface, void** ppResource) override
+        { return m_real->OpenSharedResource(hResource, ReturnedInterface, ppResource); }
+    HRESULT STDMETHODCALLTYPE CheckFormatSupport(DXGI_FORMAT Format, UINT* pFormatSupport) override
+        { return m_real->CheckFormatSupport(Format, pFormatSupport); }
+    HRESULT STDMETHODCALLTYPE CheckMultisampleQualityLevels(DXGI_FORMAT Format, UINT SampleCount, UINT* pNumQualityLevels) override
+        { return m_real->CheckMultisampleQualityLevels(Format, SampleCount, pNumQualityLevels); }
+    void STDMETHODCALLTYPE CheckCounterInfo(D3D11_COUNTER_INFO* pCounterInfo) override
+        { m_real->CheckCounterInfo(pCounterInfo); }
+    HRESULT STDMETHODCALLTYPE CheckCounter(const D3D11_COUNTER_DESC* pDesc, D3D11_COUNTER_TYPE* pType, UINT* pActiveCounters, LPSTR szName, UINT* pNameLength, LPSTR szUnits, UINT* pUnitsLength, LPSTR szDescription, UINT* pDescriptionLength) override
+        { return m_real->CheckCounter(pDesc, pType, pActiveCounters, szName, pNameLength, szUnits, pUnitsLength, szDescription, pDescriptionLength); }
+    HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D11_FEATURE Feature, void* pFeatureSupportData, UINT FeatureSupportDataSize) override
+        { return m_real->CheckFeatureSupport(Feature, pFeatureSupportData, FeatureSupportDataSize); }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID guid, UINT* pDataSize, void* pData) override
+        { return m_real->GetPrivateData(guid, pDataSize, pData); }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID guid, UINT DataSize, const void* pData) override
+        { return m_real->SetPrivateData(guid, DataSize, pData); }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID guid, const IUnknown* pData) override
+        { return m_real->SetPrivateDataInterface(guid, pData); }
+    D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override
+        { return m_real->GetFeatureLevel(); }
+    UINT STDMETHODCALLTYPE GetCreationFlags() override
+        { return m_real->GetCreationFlags(); }
+    HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override
+        { return m_real->GetDeviceRemovedReason(); }
+    void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext** ppImmediateContext) override
+        { m_real->GetImmediateContext(ppImmediateContext); }
+    HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT RaiseFlags) override
+        { return m_real->SetExceptionMode(RaiseFlags); }
+    UINT STDMETHODCALLTYPE GetExceptionMode() override
+        { return m_real->GetExceptionMode(); }
+
+private:
+    // 门: NVIDIA/强GPU直通; 否则串行+自适应间隔(上次创建>10ms=驱动JIT刚
+    // 发生 → 等min(上次耗时,80ms)再建, 供驱动内部编译线程排空; 缓存命中
+    // 亚毫秒零间隔)。持锁Sleep=其他建对象者同步排队, 正是错峰语义。
+    template <typename F>
+    HRESULT gate(F&& fn) {
+        if (!s_gateEnabled) return fn();
+        std::lock_guard<std::mutex> lk(s_gateMtx);
+        if (s_gateLastMs > kGateJitMs) {
+            double gap = std::min(s_gateLastMs, kGateMaxGapMs);
+            if (gap >= 2.0) {
+                Sleep((DWORD)gap);
+                s_gateSleepMs += gap;
+            }
+        }
+        double t0 = platformGetTime();
+        HRESULT hr = fn();
+        s_gateLastMs = (platformGetTime() - t0) * 1000.0;
+        ++s_gateCount;
+        return hr;
+    }
+
+    ID3D11Device*          m_real;
+    std::atomic<ULONG>     m_refs{1};
+};
+
+
+ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw) {
+    if (!raw) return raw;
+    s_gateEnabled = !dx11HasNvidiaAdapter();   // 弱 iGPU 才启用
+    dbgPrint("[DX11] C2建着色器错峰门: %s\n",
+             s_gateEnabled ? "启用(无NVIDIA适配器)" : "关闭(NVIDIA直通)");
+    return new FccPacedDevice(raw);   // 接管 raw 引用
+}
+
 
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
@@ -441,6 +608,11 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
         &g_dx11.device, flOut, &g_dx11.context);
     double t2 = platformGetTime();
     if (lk) gpuInitLockRelease();
+    // (#2281 C2) 设备成功创建后挂错峰门包装器(建着色器对象串行+自适应
+    // 间隔, 仅弱 iGPU 生效) — 本函数是设备唯一创建口, 运行期/gen 两路共用,
+    // 包装后全局 g_dx11.device 即包装器, 58 处 Create*Shader 全部自动过门。
+    if (SUCCEEDED(hr) && g_dx11.device)
+        g_dx11.device = dx11InstallPacedShaderGate(g_dx11.device);
     if (lockWaitMs) *lockWaitMs = (t1 - t0) * 1000.0;
     if (devMs) *devMs = (t2 - t1) * 1000.0;
     return hr;

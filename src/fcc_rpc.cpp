@@ -37,6 +37,7 @@
 #include "viewer.h"   // g_viewer.shouldExit (app.exit 安全异步退出)
 #include "i18n.h"     // app.i18n 翻译查询(trIn)
 #include "log.h"
+#include "dx11_context.h" // (#2281 C2) dx11ShaderCreateGateStats (perf.stats)
 #include "input_handler.h" // ui域 — isKnownUIAction/queueUIAction/
                            // executeUIActionNow(所有模式所有UI功能调用)
 #include "main_dispatch.h" // mainThreadSync(ui.trigger_sync主线程执行)
@@ -1557,6 +1558,17 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
         out["softbody"] = {{"cpuStepsPerSec", p.cpuStepsPerSec},
                            {"gpuStepsPerSec", p.gpuStepsPerSec}};
 
+        // (#2281 C2) 弱 iGPU 建着色器错峰门诊断 — 远程验证门是否生效
+        // (gatedCreates>0=有建对象过门; sleepMs=累计错峰等待; lastCreateMs
+        // =最近一次建对象耗时, >10ms 即发生过驱动 JIT)
+        {
+            int gated = 0; double sleepMs = 0.0, lastMs = 0.0;
+            dx11ShaderCreateGateStats(&gated, &sleepMs, &lastMs);
+            out["shaderGate"] = {{"gatedCreates", gated},
+                                 {"sleepMs", sleepMs},
+                                 {"lastCreateMs", lastMs}};
+        }
+
         // GPU pass (GPU timestamp query, 最近完整3s窗口; totalMs<0=无数据)
         std::vector<std::string> labels;
         std::vector<double> avgMs;
@@ -1577,7 +1589,7 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
         out["domain"] = "perf";
         out["ops"] = {"stats"};
         out["stats_fields"] = {"fps", "frameMs", "stages", "proc",
-                               "softbody", "gpu"};
+                               "softbody", "shaderGate", "gpu"};
         return true;
     }
     out["error"] = std::string("perf: unknown op '") + op + "'";

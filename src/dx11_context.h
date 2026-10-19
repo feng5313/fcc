@@ -79,6 +79,25 @@ IDXGIAdapter1* dx11FindRealHardwareAdapter();
 /// shader 编译器 0xC0000005)。启动据此判定: 无 NVIDIA → 调用方强制禁 SR, 不进该路径。
 bool dx11HasNvidiaAdapter();
 
+/// (#2281 C2) 弱 iGPU 建着色器对象错峰门。Intel Gen11(UHD620) 驱动内部编译器
+/// (igc64.dll)对多线程近并发 Create*Shader 风暴随机 0xC0000005(同栈+0x7cdad0):
+/// DXBC 磁盘缓存随安装旅行, 机器级驱动 JIT 缓存不旅行, 弱机首用即 JIT —
+/// 启动 adopt+粒子 init/adopt+lua_pipeline 注入(gen2-6+forceInjectRebuild)
+/// 并发建对象 → 驱动编译线程崩。包装 ID3D11Device: 仅 6 个建着色器对象方法
+/// (Create[Vertex|Geometry|GeometryWithStream|Pixel|Compute]Shader 与
+/// CreateInputLayout)过进程级门(串行 mutex + 自适应间隔: 上次创建耗时>10ms
+/// =驱动 JIT 刚发生 → Sleep(min(上次耗时,80ms)) 再建, 供驱动内部线程排空;
+/// 驱动缓存命中亚毫秒零间隔=稳态零开销), 其余方法全部原样转发。
+/// 仅 !dx11HasNvidiaAdapter() 启用; NVIDIA 机器直通零变化(哲学同 #2217
+/// dx11FlushParallelJit: 编译可并行, 驱动 JIT 必须串行错峰)。
+/// 接管 raw 引用(包装器末次 Release 时释放)。仅 createDeviceLocked 调用。
+ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw);
+
+/// (#2281 C2) 错峰门诊断计数(线程安全): 过门建对象次数/累计错峰sleep毫秒/
+/// 最近一次建对象耗时。debug-server 侧可暴露验证门在弱机真实生效。
+void dx11ShaderCreateGateStats(int* gatedCreates, double* sleepMs,
+                               double* lastCreateMs);
+
 /// (#2220v3.1) 设备渲染探针: "设备能建"≠"渲染能完成"(VM 假适配器
 /// CreateDevice S_OK 但 GPU 命令永不完成)。tiny RT Clear+staging 拷回+
 /// Query 事件 3s 有界轮询+像素校验; 任一环超时/失败 → false(设备不可用)。
