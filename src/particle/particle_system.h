@@ -1240,6 +1240,12 @@ private:
         ID3D11Buffer* readScratch = nullptr;    // 2KB STAGING (计数器小片读)
         bool counterCopyIssued = false;         // 2Hz统计异步拷贝首拍守卫(GL同构)
 
+        // ---- GPU积压探针(#2269) — update()帧首End标记/下帧首GetData轮询 ----
+        // EVENT查询: S_FALSE=GPU尚未追平上帧提交(积压) → 本帧跳过全部
+        // dispatch与同步回读(Copy+Map会等整个积压队列=主线程秒级冻结)
+        ID3D11Query* frameQuery = nullptr;
+        bool frameQueryPending = false;         // 已End未轮询确认
+
         // ---- mask纹理 (setGround/Water/AtmosMask; flushMaskTextures上传) ----
         // 线性过滤+CLAMP(R8); waterField=RGBA32F点采样(t41)。
         // 对应 ParticleSystem 的 groundMaskTex_/waterMaskTex_/waterFieldTex_/
@@ -1349,6 +1355,9 @@ private:
     int csRangeFloor_ = 0;
    // defrag收集的窗口安全下限(最大活/待回收/新分配槽索引, 每帧post-emit回读)
    uint32_t fwMaxLiveSlot_ = 0;
+   // GPU积压门控(#2269): 上帧EVENT标记未完成=GPU仍在消化积压队列,
+   // 本帧update早退(零dispatch零回读); 索引表+计数保持一致快照对
+   int  gpuBacklogSkips_ = 0;    // 连续早退帧数(诊断日志)
     // 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
     // 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)

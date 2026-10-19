@@ -416,6 +416,8 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(csFillSentinel); SAFE_RELEASE(csZeroFill);
     for (int i = 0; i < dxb::kSamplerCount; i++) SAFE_RELEASE(samplers[i]);
     SAFE_RELEASE(readScratch);
+    SAFE_RELEASE(frameQuery);   // GPU积压探针(#2269)
+    frameQueryPending = false;
     releaseRenderState();          // E域渲染资源(句柄/cb/状态对象/FXAA/ripple/diag)统一释放
     releaseMaskTextures();
     releaseRenderTarget();
@@ -608,6 +610,14 @@ bool ParticleSystem::init(int maxParticles) {
         d.ByteWidth = 2048;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         g_dx11.device->CreateBuffer(&d, nullptr, &gpu_->readScratch);
+    }
+    // GPU积压探针(#2269): EVENT查询, update()帧首End/下帧首轮询。
+    // 只Create不End — immediate context归主线程使用(#2217/#2228同源),
+    // 首个update帧发标记并跳过1帧, 即可覆盖init线程排入的GPU风暴。
+    {
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        g_dx11.device->CreateQuery(&qd, &gpu_->frameQuery);
     }
     // ---- cbuffer(b0=Env; b1=各CS Params, 结构见particle_dx11_bindings.h) ----
     gpu_->cbEnv = createCb(sizeof(dxb::EnvParams));
@@ -1906,6 +1916,40 @@ void ParticleSystem::update(float dt) {
     // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
     env_.deltaTime = dt;
     env_.time += dt;
+
+    // ---- GPU积压门控(#2269) ----
+    // 帧首轮询上帧帧首EVENT标记: 未完成=GPU仍在消化≥上帧提交的队列
+    // (启动风暴=shader热重载adopt+atlas/mesh上传+水面prebake+柔体重建,
+    // 或外部实例GPU争抢)。此时任何同步回读(readRangeDX Copy+Map)都会
+    // 等整个积压队列排空=主线程秒级冻结(实测3s, flac出图延迟根因;
+    // minidump栈=update→d3d11→nvwgf2umx→WaitForSingleObject)。
+    // 积压帧整体早退: 零dispatch零回读→GPU全速清队; meshIdx/bbIdx与
+    // last*Alive_保持上一完成帧的快照对(render绘制一致性保持, 死粒子
+    // VS life<=0 cull兜底); fwMaxLiveSlot_/窗口下限仅在新鲜帧更新, 无
+    // 陈旧缩窗风险。首个update帧只发标记跳过1帧(覆盖init风暴)。
+    // DONOTFLUSH: 轮询不隐式Flush(等价GL fence轮询不冲命令流)。
+    if (gpu_->frameQuery) {
+        bool firstMark = !gpu_->frameQueryPending;
+        bool backlogged = false;
+        if (gpu_->frameQueryPending) {
+            HRESULT hr = ctx->GetData(gpu_->frameQuery, nullptr, 0,
+                                      D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            backlogged = (hr != S_OK);
+        }
+        ctx->End(gpu_->frameQuery);       // 本帧标记(下帧首轮询)
+        gpu_->frameQueryPending = true;
+        if (backlogged || firstMark) {
+            gpuBacklogSkips_++;
+            if (gpuBacklogSkips_ == 1 || gpuBacklogSkips_ % 600 == 0)
+                dbgPrint("[particles] GPU积压: 连续%d帧暂停dispatch+回读(防主线程冻结)\n",
+                         gpuBacklogSkips_);
+            return;
+        }
+        if (gpuBacklogSkips_) {
+            dbgPrint("[particles] GPU积压解除: 暂停%d帧后恢复\n", gpuBacklogSkips_);
+            gpuBacklogSkips_ = 0;
+        }
+    }
 
     // 雨落地复用type14/15 dens: 无独立水花/水波发射器时也要有默认VFX
     fillDefaultTypeVfx(); // 统一兜底: 未初始化槽位填权威默认值
