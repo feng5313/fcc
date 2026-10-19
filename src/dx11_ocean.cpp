@@ -255,6 +255,14 @@ bool s_partFlip = false;
 int s_partOX = 0, s_partOY = 0, s_partOW = 0, s_partOH = 0;
 int s_histW = 0, s_histH = 0;
 
+// (#2281 I6 风主令#10743) 低/中档禁 SSR: 历史帧复制(4K 全屏
+// CopyResource)停更+反射退化 scene 近似采样(ps_ocean 既有 histOn=0
+// 回退路径, 视觉=静态图反射而非动态世界反射)。高/自动保留完整 SSR。
+static bool ssrEnabled() {
+    int m = aq::mode();
+    return m == (int)aq::Mode::High || m == (int)aq::Mode::Auto;
+}
+
 bool ensureShaders() {
     // #10138 热重载查询化: 主线程永不做 D3DCompile(冷编译实测可达5s=UI卡死
     // 根因; 报错时每帧重试失败编译更糟)。有可用shader→直接渲染(后台重建
@@ -613,6 +621,8 @@ void warmUpForFirstFrame() {
 void updateHistory() {
     // 海洋未启用零开销早退 (主循环每帧无条件调用)
     if (!weather::params().oceanEnabled) return;
+    // (#2281 I6) 低/中档禁 SSR — 历史帧不更新不创建
+    if (!ssrEnabled()) return;
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     ID3D11Texture2D* src = nullptr;
     bool owned = false;
@@ -826,7 +836,8 @@ void frame() {
         s_oceanHorizonCur = cb.oceanHorizon;   // #10287 浮叶贴面锚导出
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
-    cb.histOn = s_histSrv ? 1.0f : 0.0f;
+    // (#2281 I6) 低/中档禁 SSR — histOn=0 走 shader 既有 scene 回退
+    cb.histOn = (s_histSrv && ssrEnabled()) ? 1.0f : 0.0f;
 
     ID3D11ShaderResourceView* wsrv = dx11worley::srv();   // t6 (#9656二轮)
     if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
@@ -844,7 +855,7 @@ void frame() {
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
                                                      : fxcurvemask::srv(fxcurvemask::Slot::Ripple),
-                                          s_histSrv ? s_histSrv : s_sceneSrv,
+                                          (s_histSrv && ssrEnabled()) ? s_histSrv : s_sceneSrv,
                                           s_partSrv,   // t5 粒子overlay (#9657)
                                           wsrv ? wsrv : s_sceneSrv,  // t6 worley(占位同mask惯例)
                                           fftOn ? fftDisp
