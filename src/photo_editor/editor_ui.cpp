@@ -5728,6 +5728,7 @@ void editorPreRenderAdjust(){
             a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
             a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
             a.film_amount!=p.film_amount || a.vintage_amount!=p.vintage_amount ||
+            a.scratch_seed!=p.scratch_seed ||
             a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
             a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
             a.beauty_eye_brighten!=p.beauty_eye_brighten;
@@ -5748,7 +5749,7 @@ void editorPreRenderAdjust(){
     auto& a = ctx.adjustData;
     // 复古划痕随机种子: 首次应用复古效果时生成并随参数持久化(每图划痕不同, 会话间稳定)
     if (a.vintage_amount > 0.001f && a.scratch_seed <= 0.0f) {
-        a.scratch_seed = (float)(rand() % 100000 + 1);
+        ensureVintageScratchSeed(a);
         editorSaveAdjustData();
     }
     bool hasBlur = a.blur_radius > 0.5f;

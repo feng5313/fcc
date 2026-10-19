@@ -803,14 +803,19 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         static std::string s_adjCachedPath;
         static editor::EditorAdjustData s_adjCachedData;
         static bool s_adjLiveHitPrev = false; // 上帧实时滤镜槽是否命中
+        static uint64_t s_adjCachedGen = 0;   // adjust磁盘代数(写盘时递增)
         int curIdx = v.images.currentIndex();
+        // adjust磁盘代数变化(面板"清除本图参数"等落盘) → 强制重载磁盘缓存
+        uint64_t adjDiskGen = editor::adjustDiskGeneration();
         // 实时滤镜槽(图片参数面板拖动中): 命中当前图则优先于磁盘缓存
         editor::EditorAdjustData liveAdj;
         bool liveHit = editor::getLiveAdjust(s_adjCachedPath, liveAdj);
         // 槽刚被清空(面板关闭, 槽内数据已由面板落盘) → 强制重载磁盘
         bool liveCleared = s_adjLiveHitPrev && !liveHit;
-        if (s_adjCachedIndex != curIdx || editorJustClosed || liveCleared) {
+        if (s_adjCachedIndex != curIdx || editorJustClosed || liveCleared ||
+            adjDiskGen != s_adjCachedGen) {
             s_adjCachedIndex = curIdx;
+            s_adjCachedGen = adjDiskGen;
             // 构造路径 + 读取JSON
             const auto& entry = v.images.entry(curIdx);
 #ifdef _WIN32
@@ -855,6 +860,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                         a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
                         a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
                         a.film_amount!=p.film_amount || a.vintage_amount!=p.vintage_amount ||
+                        a.scratch_seed!=p.scratch_seed ||
                         a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
                         a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
                         a.beauty_eye_brighten!=p.beauty_eye_brighten;

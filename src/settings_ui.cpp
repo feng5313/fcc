@@ -6360,10 +6360,19 @@ void renderPhysicsParamsWindow() {
       s_ppAdjustPath = imgPath;
       editor::editorLoadAdjustDataForPath(imgPath, s_ppAdjust);
       s_ppAdjustDirty = false;
+      // 老数据有复古效果但无划痕种子 → 生成并立即落盘
+      // (写盘递增磁盘代数 → renderer重载, scratch_seed比对触发重渲染出划痕)
+      if (s_ppAdjust.vintage_amount > 0.001f &&
+          s_ppAdjust.scratch_seed <= 0.0f) {
+        editor::ensureVintageScratchSeed(s_ppAdjust);
+        editor::saveAdjustDataForPath(imgPath, s_ppAdjust);
+        editor::setLiveAdjust(imgPath, s_ppAdjust);
+      }
     }
     // 任意参数修改: 写实时槽(renderer下帧生效) + 防抖落盘
     // (默认折叠, 仅"设置"默认展开)
     auto ppAdjustChanged = [&]() {
+      editor::ensureVintageScratchSeed(s_ppAdjust); // 复古首次应用→生成划痕种子
       s_ppAdjustDirty = true;
       s_ppAdjustLastEdit = ImGui::GetTime();
       editor::setLiveAdjust(imgPath, s_ppAdjust);

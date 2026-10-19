@@ -3832,6 +3832,11 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
 
 // 保存指定图片的adjustData到{目录}/.fcc_cache/{文件名}.fcc.json
 // (保留同文件内curves/physics等其他字段; 默认值时删除adjust字段)
+// 成功写盘(含删除)时递增磁盘代数 → renderer强制重载(清除本图参数等即时生效)
+static std::atomic<uint64_t> s_adjustDiskGen{0};
+uint64_t adjustDiskGeneration() {
+    return s_adjustDiskGen.load(std::memory_order_relaxed);
+}
 bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData& d) {
     if (imagePath.empty()) return false;
 
@@ -3864,6 +3869,7 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
         std::error_code rmEc;
         fs::remove(fs::u8path(cachePath), rmEc);
         dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
+        s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
@@ -3877,6 +3883,7 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
     f.close();
     setFileHidden_ed(cachePath);
     dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
+    s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 

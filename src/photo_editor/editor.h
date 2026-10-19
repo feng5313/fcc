@@ -16,6 +16,7 @@
 #include <vector>
 #include <memory>
 #include <functional>
+#include <cstdlib>   // rand (ensureVintageScratchSeed)
 #include <set>
 #include "../render_backend.h"
 #include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
@@ -522,6 +523,16 @@ void editorLoadAdjustDataForPath(const std::string& imagePath, EditorAdjustData&
 // 保存指定图片的adjustData到.fcc.json (editorSaveAdjustData的按路径版,
 // 保留同文件内physics等其他字段; 图片参数面板滤镜持久化用)
 bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData& d);
+// adjust磁盘数据代数: saveAdjustDataForPath成功写盘(含删除字段/文件)时递增;
+// renderer检测到代数变化强制重载磁盘缓存(面板"清除本图参数"等即时恢复原图)
+uint64_t adjustDiskGeneration();
+
+// 复古划痕随机种子: 首次应用复古效果时生成(每图随机, 持久化后会话间稳定;
+// 编辑器editorPreRenderAdjust与图片参数面板共用, 避免各处重复实现)
+inline void ensureVintageScratchSeed(EditorAdjustData& a) {
+    if (a.vintage_amount > 0.001f && a.scratch_seed <= 0.0f)
+        a.scratch_seed = (float)(rand() % 100000 + 1);
+}
 
 // 看图模式实时滤镜槽 (图片参数面板↔renderer, 互斥锁保护):
 // 面板拖动滑条时每帧写槽 → renderer直接取用(60fps实时反馈, 零磁盘I/O);
