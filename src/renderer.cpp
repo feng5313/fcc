@@ -1704,18 +1704,22 @@ void renderFrame() {
 
         // 信息提示：分为 info + 滚轮模式 + 隐藏开关 + 顶置开关 + 速退模式 五段
         // 提示栈缓冲(避免每帧 3 个 std::string 拼接堆分配)
+        // #2281 防误触: 开关组热区间用 kSwGap 真实间隙分隔(旧版前导空格
+        // 计入自身热区=相邻热区零间隙, 连点时鼠标抖动1px即跨按钮 — 误触
+        // "隐藏"开关致图片消失; 且组内文字宽度动态变化(FPS位数/suffix/档位
+        // 名)使按钮位置漂移, 放大误触概率)
         char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128];
-        snprintf(wheelHint, sizeof(wheelHint), "  %s",
+        snprintf(wheelHint, sizeof(wheelHint), "%s",
                  _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
         // 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
-        snprintf(hideHint, sizeof(hideHint), "  %s",
+        snprintf(hideHint, sizeof(hideHint), "%s",
                  _(v.imageHidden ? "隐藏: 开" : "隐藏: 关"));
         // 顶置开关文字（可点击切换；显示有效值 — 本图“设置”
         // 覆盖(settingsActive)优先，否则全局，与窗口实际z-order一致）
-        snprintf(topmostHint, sizeof(topmostHint), "  %s",
+        snprintf(topmostHint, sizeof(topmostHint), "%s",
                  _(imageAlwaysOnTop() ? "顶置: 开" : "顶置: 关"));
         // 速退模式文字（可点击切换）
-        snprintf(residentHint, sizeof(residentHint), "  %s",
+        snprintf(residentHint, sizeof(residentHint), "%s",
                  _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
 
         // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + topmostHint + residentHint
@@ -1746,6 +1750,7 @@ void renderFrame() {
         if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
         float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
         constexpr float kFxGap = 20.0f; // 左右间隔(像素)
+        constexpr float kSwGap = 14.0f; // #2281 开关组(fps..速退)热区间真实间隙
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
@@ -1755,7 +1760,7 @@ void renderFrame() {
         constexpr float kNavBtnGap = 2.0f;
         constexpr float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
         constexpr float kNavInfoGap = 10.0f;
-        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW;
+        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + kSwGap * 4;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -2058,7 +2063,7 @@ void renderFrame() {
         }
         curX += fpsW;
 
-        // suffix 部分（白色: 音量/进度等）
+        // suffix 部分（白色: 音量/进度等, 紧跟FPS的状态文字, 无热区）
         if (suffixStr[0]) {
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));
@@ -2066,6 +2071,7 @@ void renderFrame() {
             ImGui::PopStyleColor();
             curX += suffixW;
         }
+        curX += kSwGap;
 
         // 滚轮模式部分（可点击，hover 变色）
         {
@@ -2090,7 +2096,7 @@ void renderFrame() {
             g_infoBarWheelModeBtn.x2 = wx2; g_infoBarWheelModeBtn.y2 = wy2;
             g_infoBarWheelModeBtn.valid = true;
         }
-        curX += wheelW;
+        curX += wheelW + kSwGap;
 
         // 隐藏开关部分（可点击，hover 变色；隐藏中=橙色，显示中=白色，
         // 同顶置配色。点击切换图片隐藏状态，处理在 input_handler.cpp）
@@ -2117,7 +2123,7 @@ void renderFrame() {
             g_infoBarHideBtn.x2 = hx2; g_infoBarHideBtn.y2 = hy2;
             g_infoBarHideBtn.valid = true;
         }
-        curX += hideW;
+        curX += hideW + kSwGap;
 
         // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色）
         {
@@ -2143,7 +2149,7 @@ void renderFrame() {
             g_infoBarTopMostBtn.x2 = tx2; g_infoBarTopMostBtn.y2 = ty2;
             g_infoBarTopMostBtn.valid = true;
         }
-        curX += topmostW;
+        curX += topmostW + kSwGap;
 
         // 速退模式部分（可点击，hover 变色）
         {
