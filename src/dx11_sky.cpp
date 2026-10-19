@@ -752,7 +752,9 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     // 量化 (实测 cloud_v9); 1152² → ×2.25 texel, march 预算仍摊在分块
     // 快照内 (8块/帧)
     (void)w; (void)h; (void)scalePct;
-    const int kDome = 1152;
+    // (#2281 I7) 低档 dome 1152→768: march 像素×0.44+显存×0.44,
+    // 低档 25% 合成 RT 双线性下云颗粒感无可辨退化
+    const int kDome = (aq::mode() == (int)aq::Mode::Low) ? 768 : 1152;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -947,7 +949,10 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
 // =小窗口测试fps虚高/真机卡顿的根因, 半分=天空pass成本×0.25)
 void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps) {
     switch (aq::mode()) {
-        case (int)aq::Mode::Low:  scalePct = 25; steps = 24; lightSteps = 3; break;
+        // (#2281 I7) 低档 raymarch 减半 (24→12 步, 向光 3→2): 弱 iGPU
+        // (UHD620)上 dome 快照 march 是 sky pass 44ms 主体, 减半后云形
+        // 粗化在低档 25% 合成 RT 下不可辨
+        case (int)aq::Mode::Low:  scalePct = 25; steps = 12; lightSteps = 2; break;
         // #2281 I4 (风主#10737): 中档天空1/4分辨率 (原50% → 25%)
         case (int)aq::Mode::Mid:  scalePct = 25; steps = 40; lightSteps = 4; break;
         case (int)aq::Mode::High: scalePct = 58; steps = 72; lightSteps = 6; break;
@@ -1290,8 +1295,11 @@ void frame() {
             }
             // #2100 autoCycle 稳态 8 块/帧: 周期 8 帧 0.13s, 太阳滞后 ≤2°;
             // 非循环稳态 4 块/帧不变 (默认观感/性能零变化)
-            const int blocksPerFrame = (s_domeFull || p.autoCycle) ? 8 : 4;
-            const int kBlk = 144;   // 1152/8 (#2100 dome 1152²)
+            // (#2281 I7) 低档减半 (追赶 4/稳态 2): 快照周期 0.27→0.53s,
+            // 云演化速度减半 — 低档语义内可接受, crossfade 平滑掩盖
+            int blocksPerFrame = (s_domeFull || p.autoCycle) ? 8 : 4;
+            if (aq::mode() == (int)aq::Mode::Low) blocksPerFrame /= 2;
+            const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
             for (int b = 0; b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
@@ -1391,7 +1399,7 @@ void frame() {
                 cb.farKm = 40.0f;
                 cb.blockX = (float)(s_snapIdx % 64) * 1.7f;  // r11.x=快照种子(抖动相位交错)
                 cb.blockY = (float)by;
-                cb.domeSize = 1152.0f;   // #2100 dome 1152² (ps_clouds duv=dome像素/domeSize)
+                cb.domeSize = (float)s_cloudW;   // #2100 dome (ps_clouds duv=dome像素/domeSize; I7低档768)
                 cb.morphPhase = (float)s_snap.morph;
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
                 ID3D11ShaderResourceView* srvs[8] = { nullptr, wsrv, nullptr, nullptr,
