@@ -740,6 +740,7 @@ void ParticleSystem::shutdown() {
     emitters_.clear();
     emitterFreeList_.clear();
     ++emittersEpoch_;   // (#2281 I8) 集合整体重建代际(shutdown/reset)
+    dbgPrint("[aqDiag] shutdown epoch→%u\n", emittersEpoch_);
 }
 
 // 复用常量缓冲(GL ensureUBO等价 — 预创建避免每帧alloc)
@@ -1288,6 +1289,7 @@ void ParticleSystem::clearEmitters() {
     emitters_.clear();
     emitterFreeList_.clear();
     ++emittersEpoch_;   // (#2281 I8) 集合变更代际
+    dbgPrint("[aqDiag] clearEmitters epoch→%u\n", emittersEpoch_);
     // 稳定槽位: 槽位体系整体复位 — 冻结快照/待清计数随槽一起消亡
     lastLiveEmitter_.clear();
     pendingAliveReset_.clear();

@@ -95,6 +95,10 @@ void applyParticleLevel(int pl) {
         s_origMaxParticles.clear();
         for (int i = 0; i < ps->getEmitterCount(); i++)
             s_origMaxParticles[i] = ps->getEmitter(i).maxParticles;
+        dbgPrint("[aqDiag] 记录orig表: %zu项", s_origMaxParticles.size());
+        for (auto &kv : s_origMaxParticles)
+            dbgPrint("[aqDiag]   orig[%d]=%d (type=%d)", kv.first, kv.second,
+                     ps->getEmitter(kv.first).type);
     }
     static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
     // 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
@@ -104,6 +108,11 @@ void applyParticleLevel(int pl) {
         int orig = (it != s_origMaxParticles.end()) ? it->second
                                                     : ps->getEmitter(i).maxParticles;
         int want = std::max((int)std::lround(orig * kMul[pl]), 3);
+        if (ps->getEmitter(i).maxParticles != want)
+            dbgPrint("[aqDiag] 应用缩放 pl=%d: em[%d] type=%d %d→%d (orig=%d%s)",
+                     pl, i, ps->getEmitter(i).type, ps->getEmitter(i).maxParticles,
+                     want, orig,
+                     it != s_origMaxParticles.end() ? "" : " 表MISS!");
         ps->getEmitter(i).maxParticles = want;
     }
     // 降档时清除存量粒子 — maxParticles 只挡新出生(cs_emit.hlsl配额拒生),
@@ -148,6 +157,11 @@ void reapplyParticleLevelIfNeeded() {
     const bool rebuilt = (ep != s_lastEmitEpoch);       // 集合重建
     s_lastEmitEpoch = ep;
     if (!fresh && !rebuilt) return;
+    dbgPrint("[aqDiag] 重应用触发: %s epoch=%u→%u 当前max:",
+             fresh ? "fresh(orig表空)" : "rebuilt", s_lastEmitEpoch, ep);
+    for (int i = 0; i < ps->getEmitterCount(); i++)
+        dbgPrint("[aqDiag]   em[%d] type=%d max=%d", i,
+                 ps->getEmitter(i).type, ps->getEmitter(i).maxParticles);
     int target = s_particleLevel;
     s_particleLevel = 0;         // 重置为"全量"基准
     applyParticleLevel(target);  // 记录 orig + 应用目标档(含降档清场)
@@ -328,7 +342,8 @@ void setMode(int m) {
     if (m == s_mode) return;
     s_mode = m;
     static const char* names[5] = {"无", "低", "中", "高", "自动"};
-    dbgPrint("[自适应画质] 特效级别: %s\n", names[m]);
+    dbgPrint("[aqDiag] setMode(%d %s) 入口 level=%d pLv=%d origN=%zu\n",
+             m, names[m], s_level, s_particleLevel, s_origMaxParticles.size());
     applyModeProfile();
 }
 

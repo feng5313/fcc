@@ -26,6 +26,9 @@
 #include <vector>
 #include <atomic>
 
+// [aqDiag插桩] epoch递增日志(临时诊断, 声明见log.h)
+void dbgPrint(const char* fmt, ...);
+
 #include "lua_pipeline.h"   // Lua自注册渲染/计算管线(xgl域)
 
 #ifdef FCC_USE_DX11
@@ -521,7 +524,7 @@ public:
     }
     // 保存/恢复全部发射器 (用于 renderSingleParticleToPixels 内部状态隔离)
     std::vector<EmitterConfig> getEmitters() const { return emitters_; }
-    void setEmitters(const std::vector<EmitterConfig>& ems) { emitters_ = ems; emitterFreeList_.clear(); ++emittersEpoch_; }
+    void setEmitters(const std::vector<EmitterConfig>& ems) { emitters_ = ems; emitterFreeList_.clear(); ++emittersEpoch_; dbgPrint("[aqDiag] setEmitters(%zu) epoch→%u\n", ems.size(), emittersEpoch_); }
 
     // 设置环境参数
     void setEnvironment(const Environment& env) { env_ = env; }
