@@ -40,6 +40,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "plugins/mpv_fetch.h"  // libmpv-2.dll 一键下载
 #include "softbody_render.h"
 #include "curve.h" // imageShadowEnabled/applyImageBgmPlayback(g_overlay)
+#include "contour_fit_gpu.h" // #2272 contourGpu::resetGpu(会话fit预算)
 #include "weather_system.h" // 天空/水面属性 → 天气/海洋设置分区 (#2100)
 #include "watchdog.h"       // #9707 fccForceExitNow 冻结主线程卡死检测
 #include "viewer.h"
@@ -138,6 +139,9 @@ static double s_afRetryDue = 0;     // 下次自动重试时刻(ImGui::GetTime�
 static bool s_afEverFitOk = false;  // #2272 进程内曾成功过一次(此后不再自动重试)
 static bool s_afParamDirty = false; // #2272 参数变化待发起(防抖)
 static double s_afParamDue = 0;     // 参数防抖到期时刻
+static bool s_afParamChanged = false; // #2272 参数真变化信号(只在变化帧
+                                      // 设置一次due, 防每帧刷新致永不触发)
+static int s_afSessionFits = 0;       // #2272 会话fit计数(每8次resetGpu)
 // 异步拟合状态: curveAutoFitContour 单次 250-400ms+, 同步调用
 // 阻塞 UI 线程 → 拟合移到后台分离线程, UI 线程每帧只收取结果。
 // gen=会话代数(open/confirm/cancel 时++) — 迟到的旧会话结果按代数作废不应用。
@@ -207,6 +211,9 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     s_afSnapRatio = 0;
     s_afTouched = false;
     s_afDirty = false;
+    s_afParamDirty = false;
+    s_afParamChanged = false;
+    s_afSessionFits = 0;
     // #2272 GPU后台初始化就绪竞态的自动重试额度(0.4s间隔×20≈8s窗口)
     s_afRetryLeft = 20;
     s_afRetryDue = 0;
@@ -430,8 +437,15 @@ void renderAutoFitContourWindow() {
             // 实时写回(失败回退原状)
             curves[s_afCurveIdx] = s_afAsyncOk ? s_afAsyncResult : s_afOrigCurve;
             // 用发起时参数快照写回(拖动中滑块已变的场景防参数-结果错位)
-            s_afLastFitParams = s_afAsyncParams;
+        s_afLastFitParams = s_afAsyncParams;
             s_afDirty = s_afTouched; // 预览(未触摸)不落盘
+            // #2272 会话期fit预算: NVIDIA驱动多次fit后VA累积→随机崩溃
+            // (nvwgf2umx c0000005实测); 每8次fit重建contour专用设备
+            // (下次fit自动kickBgInit后台重建, 自动重试机制接管过渡)
+            if (++s_afSessionFits >= 8) {
+                s_afSessionFits = 0;
+                contourGpu::resetGpu();
+            }
             if (s_afAsyncOk) {
                 s_afRetryLeft = 0;   // #2272 成功即停止自动重试
                 s_afEverFitOk = true; // 进程级首成功: 此后真失败交还用户调参
@@ -558,8 +572,10 @@ void renderAutoFitContourWindow() {
         int tolI = (int)std::lround(s_afParams.tolerance);
         bool ch = false;
         bool hov = s_afSliderInt(_("容差"), &tolI, 0, 255, &ch);
-        if (ch)
+        if (ch) {
             s_afParams.tolerance = (float)tolI;
+            s_afParamChanged = true;
+        }
         if (hov)
             ImGui::SetTooltip("%s", _("与种子点颜色的相似度阈值\n值越大匹配范围越广"));
         changed |= ch;
@@ -568,8 +584,10 @@ void renderAutoFitContourWindow() {
         int feaI = (int)std::lround(s_afParams.feather);
         bool ch = false;
         bool hov = s_afSliderInt(_("羽化"), &feaI, 0, 50, &ch);
-        if (ch)
+        if (ch) {
             s_afParams.feather = (float)feaI;
+            s_afParamChanged = true;
+        }
         if (hov)
             ImGui::SetTooltip("%s", _("匹配区域边缘柔化半径(像素)\n值越大轮廓越平滑"));
         changed |= ch;
@@ -578,6 +596,8 @@ void renderAutoFitContourWindow() {
         bool ch = false;
         bool hov = s_afSliderFloat(_("粒度"), &s_afParams.precision, 0.1f, 3.0f,
                                    "%.2f", &ch);
+        if (ch)
+            s_afParamChanged = true;
         if (hov)
             ImGui::SetTooltip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
         changed |= ch;
@@ -603,6 +623,7 @@ void renderAutoFitContourWindow() {
                               ImVec2(btnW, btnH))) {
                 if (!active) {
                     s_afParams.mode = m;
+                    s_afParamChanged = true;
                     ch = true;
                 }
             }
@@ -626,6 +647,7 @@ void renderAutoFitContourWindow() {
         if (ImGui::Checkbox(_("语义识别"), &on)) {
             s_afParams.semantic =
                 on ? objectKindSemanticClass(s_afOrigCurve.objectKind) : 0;
+            s_afParamChanged = true;
             ch = true;
         }
         ImGui::SameLine();
@@ -649,8 +671,13 @@ void renderAutoFitContourWindow() {
         // #2272 参数变化→防抖0.15s后发起(拖动滑动条每帧都触发参数变化,
         // 无间隔连发fit=每次fit全量GPU资源重建, 密集fit在NVIDIA驱动层
         // 累积VA致随机c0000005崩溃实测 — 拖动停顿后才真正发起)
-        s_afParamDirty = true;
-        s_afParamDue = ImGui::GetTime() + 0.15;
+        // ⚠修复: due只在参数真正变化的那帧设置一次 — 旧实现每帧刷新due,
+        // "now >= due"永远差0.15s不成立, refit永不发起(滑条完全无效根因)
+        if (s_afParamChanged) {
+            s_afParamChanged = false;
+            s_afParamDirty = true;
+            s_afParamDue = ImGui::GetTime() + 0.15;
+        }
     } else if (!s_afLastFitOk && !s_afBusy.load(std::memory_order_acquire) &&
                s_afRetryLeft > 0 && !s_afEverFitOk &&
                ImGui::GetTime() >= s_afRetryDue) {
@@ -713,6 +740,48 @@ void renderAutoFitContourWindow() {
 }
 
 bool isAutoFitContourWindowOpen() { return s_afWinOpen; }
+
+// ---- (#2272 RPC) 调节窗口参数读写: 与真人拖滑条同路径 -----------------
+// set: 修改 s_afParams + 走参数防抖(render窗口的参数一致性检查下一帧
+// 捕获差异触发refit) — 与滑块变动完全一致的生效链路, RPC自动化可信。
+int setAutoFitParams(const AutoFitParamsOverride &o) {
+    if (!s_afWinOpen) return 0;
+    if (o.has & 0x1) s_afParams.tolerance = o.tolerance;
+    if (o.has & 0x2) s_afParams.feather = o.feather;
+    if (o.has & 0x4) s_afParams.precision = o.precision;
+    if (o.has & 0x8) s_afParams.mode = o.mode;
+    if (o.has & 0x10) {
+        s_afParams.semantic =
+            o.semantic == 0
+                ? 0
+                : objectKindSemanticClass(s_afOrigCurve.objectKind);
+    }
+    // 参数变化 → 防抖0.15s后refit(等价滑块拖动; 首帧哨兵已过, 一致性
+    // 检查在下一帧看到参数与lastFit不一致即置dirty)
+    s_afParamChanged = true;
+    s_afParamDirty = true;
+    s_afParamDue = ImGui::GetTime() + 0.15;
+    return 1;
+}
+
+AutoFitStateSnapshot getAutoFitState() {
+    AutoFitStateSnapshot s;
+    s.valid = s_afWinOpen;
+    if (!s_afWinOpen) return s;
+    s.curveIdx = s_afCurveIdx;
+    s.tolerance = s_afParams.tolerance;
+    s.feather = s_afParams.feather;
+    s.precision = s_afParams.precision;
+    s.mode = s_afParams.mode;
+    s.semantic = s_afParams.semantic;
+    s.busy = s_afBusy.load(std::memory_order_acquire);
+    s.lastFitOk = s_afLastFitOk;
+    s.snapRatio = s_afSnapRatio;
+    s.anchors = s_afLastFitOk
+                    ? (int)s_afLastFitResult.anchors.size()
+                    : 0;
+    return s;
+}
 
 // 关联提示窗口状态（前向声明，定义在文件后面 renderAssocPrompt 区域）
 static bool s_assocPromptOpen = false;

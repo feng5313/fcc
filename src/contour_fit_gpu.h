@@ -52,6 +52,11 @@ int precompileShaders();
 /// 未就绪期间 fitContourGpu 返回 false(调用方操作失败重试, 主线程零阻塞)。
 void kickBgInit();
 
+/// #2272 会话期设备重建: 释放全部contour GPU资源+关闭专用设备并置未就绪
+/// (NVIDIA驱动在多次fit后VA累积→随机c0000005崩溃实测; 每8次fit后由窗口
+/// 调用一次, 下次fit自动kickBgInit后台重建, 期间窗口自动重试接管)。
+void resetGpu();
+
 /// contour 组热重载: 后台编译 11 CS blob(纯 D3DCompile, 专用设备未建时
 /// 返回 true 空 build=静默跳过 — 功能从未使用则无可重建对象, 下次
 /// kickBgInit 读新源码) + 主线程换装(全成功才替换, 失败保留旧)。

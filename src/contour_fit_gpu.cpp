@@ -126,6 +126,7 @@ static bool ensureDeviceBg() {
 // ---- #2228 后台初始化/组重建派发闸 ----
 static std::atomic<bool> s_initInflight{false};   // kickBgInit 首次init
 static std::atomic<bool> s_grpInflight{false};    // contour组重建
+static void releaseWork();                        // #2272 resetGpu用(后置定义)
 
 }  // namespace(匿名) — 以下公共API定义于 contourGpu 命名空间(与头文件声明同域)
 
@@ -258,6 +259,31 @@ void kickBgInit() {
             s_initInflight.store(false);
         });
     }).detach();
+}
+
+// #2272 会话期设备重建(驱动VA累积根治): 释放全部资源+关闭专用设备并
+// 置未就绪 — 下次fitContourGpu自动kickBgInit后台重建(期间fit返回false,
+// 窗口自动重试机制接管)。语义: 调用后设备生命周期全新开始。
+void resetGpu() {
+    std::lock_guard<std::mutex> lk(s_mutex);
+    if (s_cs.seed) s_cs.seed->Release();
+    if (s_cs.wand) s_cs.wand->Release();
+    if (s_cs.flagInit) s_cs.flagInit->Release();
+    if (s_cs.flagScan) s_cs.flagScan->Release();
+    if (s_cs.maskFloat) s_cs.maskFloat->Release();
+    if (s_cs.blur) s_cs.blur->Release();
+    if (s_cs.maskBuild) s_cs.maskBuild->Release();
+    if (s_cs.edge) s_cs.edge->Release();
+    if (s_cs.semanticPrior) s_cs.semanticPrior->Release();
+    if (s_cs.semantic) s_cs.semantic->Release();
+    if (s_cs.seedStats) s_cs.seedStats->Release();
+    if (s_cs.harvest) s_cs.harvest->Release();
+    s_cs = Shaders{};
+    releaseWork();
+    if (s_ctx) { s_ctx->Release(); s_ctx = nullptr; }
+    if (s_dev) { s_dev->Release(); s_dev = nullptr; }
+    s_gpuOk.store(false);
+    dbgPrint("[轮廓GPU] 会话期resetGpu: 设备已重建初始化(下次fit自动重建)\n");
 }
 
 namespace {  // 匿名命名空间恢复(工作资源等内部实现)

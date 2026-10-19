@@ -24,6 +24,9 @@
 //                  边界,默认) 0=收缩(环内侧边界); semantic 0=关闭/1,2,6,7,8
 //                  =语义类别(缺省=按曲线物体属性自动); 成功写回新锚点并持久化
 //   autofit_window — {idx} 程序化打开"自动匹配轮廓"调节窗口(脚本/测试入口)
+//   autofit_set    — {tolerance?/feather?/precision?/mode?/semantic?} 调节窗口
+//                  参数写入(与拖滑条同路径: 防抖→后台refit→主线程写回)
+//   autofit_state  — 调节窗口当前参数+拟合状态(busy/ok/控制点数)读回
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(g_overlay 非线程安全;
 // 与 fbx_rpc.cpp 同款模式, 主循环卡顿时超时报错不挂死HTTP连接)。
@@ -541,6 +544,50 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
         out["ok"] = true;
         return true;
     }
+    // ---- autofit_set: 调节窗口参数写入 (#2272 RPC, 与拖滑条同路径refit) ----
+    // {tolerance?, feather?, precision?, mode?, semantic?} → 修改窗口当前
+    // 参数并经防抖触发后台重拟合(等价真人拖滑块); 窗口未开返回错误。
+    if (!strcmp(op, "autofit_set")) {
+        AutoFitParamsOverride o;
+        if (args.contains("tolerance"))
+            { o.tolerance = args.value("tolerance", 0.0f); o.has |= 0x1; }
+        if (args.contains("feather"))
+            { o.feather = args.value("feather", 0.0f); o.has |= 0x2; }
+        if (args.contains("precision"))
+            { o.precision = args.value("precision", 0.0f); o.has |= 0x4; }
+        if (args.contains("mode"))
+            { o.mode = args.value("mode", 1); o.has |= 0x8; }
+        if (args.contains("semantic"))
+            { o.semantic = args.value("semantic", 1); o.has |= 0x10; }
+        if (!o.has) {
+            out["error"] = "autofit_set: no fields given";
+            return true;
+        }
+        int ok = mainThreadSync<int>([o] { return setAutoFitParams(o); }, 0);
+        if (!ok) {
+            out["error"] = "autofit_set: window not open (autofit_window first)";
+            return true;
+        }
+        out["ok"] = true;
+        return true;
+    }
+    // ---- autofit_state: 调节窗口当前参数+拟合状态读回 (#2272 RPC) ----
+    if (!strcmp(op, "autofit_state")) {
+        AutoFitStateSnapshot s = getAutoFitState();
+        out["valid"] = s.valid;
+        out["curve_idx"] = s.curveIdx;
+        out["tolerance"] = s.tolerance;
+        out["feather"] = s.feather;
+        out["precision"] = s.precision;
+        out["mode"] = s.mode;
+        out["semantic"] = s.semantic;
+        out["busy"] = s.busy;
+        out["last_fit_ok"] = s.lastFitOk;
+        out["snap_ratio"] = s.snapRatio;
+        out["anchors"] = s.anchors;
+        return true;
+    }
+    // ---- set_physics: 物理参数(质量/阻尼/...) ----
     if (!strcmp(op, "set_physics")) {
         int idx = args.value("idx", -1);
         // 只覆盖给出的字段, 其余保持原值
