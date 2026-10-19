@@ -79,6 +79,7 @@ ImageXform makeImageXform() {
 const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "ocean"); }
 const char* kPSOcean() { return shaderMgr::getSource("hlsl/ocean/ps_ocean.hlsl", "ocean"); }
 const char* kPSOceanSurface() { return shaderMgr::getSource("hlsl/ocean/ps_ocean_surface.hlsl", "ocean"); }
+const char* kPSOceanUp() { return shaderMgr::getSource("hlsl/ocean/ps_ocean_up.hlsl", "ocean"); }
 
 // ── cbuffer 布局 (与 ps_ocean.hlsl 严格一致, 14×float4=224B) ──
 struct CBOcean {
@@ -207,6 +208,39 @@ ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bs = nullptr;
 int s_shaderGen = -1;
 
+// #2281 I4: 中档1/4分辨率海洋 (风主#10737 长宽各半=面积1/4) —
+// 海洋pass(全屏+网格)渲染到低RT, ps_ocean_up 上采样回主RT
+ID3D11PixelShader* s_psUp = nullptr;
+ID3D11Texture2D* s_lowTex = nullptr;
+ID3D11RenderTargetView* s_lowRtv = nullptr;
+ID3D11ShaderResourceView* s_lowSrv = nullptr;
+int s_lowW = 0, s_lowH = 0;
+
+bool ensureLowRT() {
+    int w = (std::max)(1, (g_dx11.width + 1) / 2);
+    int h = (std::max)(1, (g_dx11.height + 1) / 2);
+    if (s_lowTex && s_lowW == w && s_lowH == h) return true;
+    SAFE_RELEASE(s_lowSrv);
+    SAFE_RELEASE(s_lowRtv);
+    SAFE_RELEASE(s_lowTex);
+    s_lowW = w;
+    s_lowH = h;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;   // 与主RT同格式(上采样纯透传)
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_lowTex)))
+        return false;
+    g_dx11.device->CreateRenderTargetView(s_lowTex, nullptr, &s_lowRtv);
+    g_dx11.device->CreateShaderResourceView(s_lowTex, nullptr, &s_lowSrv);
+    return s_lowRtv != nullptr && s_lowSrv != nullptr;
+}
+
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
@@ -305,12 +339,12 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
     ID3D11ShaderResourceView* sv610[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv610);
-    ID3D11ShaderResourceView* srv[12] = {};
-    for (int i = 0; i < nSrv && i < 12; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 12, srv);
+    ID3D11ShaderResourceView* srv[13] = {};   // #2281 I4: t12=低RT上采样源
+    for (int i = 0; i < nSrv && i < 13; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 13, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[12] = {};
-    g_dx11.context->PSSetShaderResources(0, 12, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[13] = {};
+    g_dx11.context->PSSetShaderResources(0, 13, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv610);     // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv610[i]) sv610[i]->Release();
 }
@@ -358,6 +392,7 @@ void ShaderBuild::release() {
     if (vs) vs->Release();
     if (ps) ps->Release();
     if (psSurface) psSurface->Release();
+    if (psUp) psUp->Release();
     *this = ShaderBuild{};
 }
 
@@ -389,10 +424,20 @@ bool compileShadersBg(ShaderBuild& b) {
         if (!psSurfBlob)
             dbgPrint("[ocean] 波面信息图 PS bg 编译失败 (浮叶贴波面停用)\n");
     }
+    // #2281 I4 中档1/4分辨率上采样 PS (可选: 失败中档退全分辨率, 不阻断)
+    ID3DBlob* psUpBlob = nullptr;
+    {
+        std::string upSrc;
+        if (shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_up.hlsl", "ocean", upSrc))
+            dx11CompileShader(upSrc.c_str(), "main", "ps_5_0", &psUpBlob);
+        if (!psUpBlob)
+            dbgPrint("[ocean] 上采样 PS bg 编译失败 (中档退全分辨率)\n");
+    }
     b.release();
     b.vs = vsBlob;
     b.ps = psBlob;
     b.psSurface = psSurfBlob;
+    b.psUp = psUpBlob;
     // #2180 网格 pass shader 同链编译 (blob 模式; grid 模块自持;
     // 失败不阻 ocean 主换装 — 网格懒回退全屏)
     if (!dx11oceangrid::compileGridBg())
@@ -435,6 +480,16 @@ void adoptShaders(ShaderBuild& b) {
                 nullptr, &psS)) && psS) {
             SAFE_RELEASE(s_psSurface);
             s_psSurface = psS;
+        }
+    }
+    // #2281 I4 上采样 PS (可选链: 失败保留旧/无 → 中档退全分辨率)
+    if (b.psUp) {
+        ID3D11PixelShader* psU = nullptr;
+        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                b.psUp->GetBufferPointer(), b.psUp->GetBufferSize(),
+                nullptr, &psU)) && psU) {
+            SAFE_RELEASE(s_psUp);
+            s_psUp = psU;
         }
     }
     s_shaderGen = (int)shaderMgr::version();
@@ -528,6 +583,8 @@ int precompileShaders() {
         {shaderMgr::getSource("hlsl/ocean/ps_ocean_grid.hlsl", "ocean"), "ps_5_0"},
         // #10284 波面信息图
         {kPSOceanSurface(), "ps_5_0"},
+        // #2281 I4 中档1/4分辨率上采样
+        {kPSOceanUp(), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -874,24 +931,63 @@ void frame() {
         }
     }
 
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 12, &cb, sizeof(cb));
+    // ── #2281 I4: 中档1/4分辨率 (风主#10737 长宽各半) — 海洋pass(全屏+
+    // 网格)渲染到低RT后上采样回主RT。CB像素单位量(imageCenter/imageDisp/
+    // screenSize)同步×0.5: pos.xy低RT坐标系下 pixelToImageUV/BSDF LOD/dither
+    // 全链自洽; 归一化量(uv/iuv)与全分辨率纹理采样(scene/mask/hist按uv)不变。
+    // 波面信息图(512²图片UV域)与SSR历史帧(全分辨率)不受影响。
+    const bool midLowRes =
+        s_psUp && aq::mode() == (int)aq::Mode::Mid && ensureLowRT();
+    if (midLowRes) {
+        CBOcean cbLow = cb;
+        cbLow.imageCenter[0] *= 0.5f;
+        cbLow.imageCenter[1] *= 0.5f;
+        cbLow.imageDisp[0] *= 0.5f;
+        cbLow.imageDisp[1] *= 0.5f;
+        cbLow.screenSize[0] = (float)s_lowW;
+        cbLow.screenSize[1] = (float)s_lowH;
+        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 12, &cbLow, sizeof(cbLow));
+        if (gridDraw) {
+            dx11oceangrid::DrawCtx gc;
+            gc.cbData = &cbLow; gc.cbSize = sizeof(cbLow);
+            gc.sceneSrv = srvs[0]; gc.maskSrv = srvs[1]; gc.rippleSrv = srvs[2];
+            gc.obstSrv = srvs[3]; gc.histSrv = srvs[4]; gc.partSrv = srvs[5];
+            gc.worleySrv = srvs[6]; gc.dispSrv = srvs[7]; gc.normSrv = srvs[8];
+            gc.skyMaskSrv = srvs[9];
+            gc.shoreSrv = srvs[10]; gc.deformSrv = srvs[11];
+            gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
+            gc.w = s_lowW; gc.h = s_lowH;   // 低RT (draw用当前绑定=低RTV)
+            gc.wireframe = p.oceanWireframe;
+            dx11oceangrid::draw(gc);
+        }
+        // 上采样回主RT: CB=主RT像素单位(i.pos.xy主RT坐标→mask判定),
+        // t1=mask t11=deform t12=低RT输出 (deformOn>0.5时t11被采样须实绑)
+        ID3D11ShaderResourceView* upSrvs[13] = {};
+        upSrvs[1] = srvs[1];
+        upSrvs[11] = srvs[11];
+        upSrvs[12] = s_lowSrv;
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_psUp, upSrvs, 13,
+                 &cb, sizeof(cb));
+    } else {
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 12, &cb, sizeof(cb));
 
-    // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
-    // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
-    // 覆盖上去 (srvs/cb 此刻全为实际资源, draw 内部自绑全槽+恢复入态)
-    if (gridDraw) {
-        dx11oceangrid::DrawCtx gc;
-        gc.cbData = &cb; gc.cbSize = sizeof(cb);
-        gc.sceneSrv = srvs[0]; gc.maskSrv = srvs[1]; gc.rippleSrv = srvs[2];
-        gc.obstSrv = srvs[3]; gc.histSrv = srvs[4]; gc.partSrv = srvs[5];
-        gc.worleySrv = srvs[6]; gc.dispSrv = srvs[7]; gc.normSrv = srvs[8];
-        gc.skyMaskSrv = srvs[9];
-        gc.shoreSrv = srvs[10];   // t10 岸距离场 (#10150 岸坡物理)
-        gc.deformSrv = srvs[11];  // t11 布料变形场 (#2191)
-        gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
-        gc.w = g_dx11.width; gc.h = g_dx11.height;
-        gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加
-        dx11oceangrid::draw(gc);
+        // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
+        // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
+        // 覆盖上去 (srvs/cb 此刻全为实际资源, draw 内部自绑全槽+恢复入态)
+        if (gridDraw) {
+            dx11oceangrid::DrawCtx gc;
+            gc.cbData = &cb; gc.cbSize = sizeof(cb);
+            gc.sceneSrv = srvs[0]; gc.maskSrv = srvs[1]; gc.rippleSrv = srvs[2];
+            gc.obstSrv = srvs[3]; gc.histSrv = srvs[4]; gc.partSrv = srvs[5];
+            gc.worleySrv = srvs[6]; gc.dispSrv = srvs[7]; gc.normSrv = srvs[8];
+            gc.skyMaskSrv = srvs[9];
+            gc.shoreSrv = srvs[10];   // t10 岸距离场 (#10150 岸坡物理)
+            gc.deformSrv = srvs[11];  // t11 布料变形场 (#2191)
+            gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
+            gc.w = g_dx11.width; gc.h = g_dx11.height;
+            gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加
+            dx11oceangrid::draw(gc);
+        }
     }
 
     // ── #10284 波面信息图 (图片UV域任意2D点→真实波高/浮力方向/流速) ──
@@ -932,6 +1028,11 @@ void shutdown() {
     s_histW = s_histH = 0;
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_ps);
+    SAFE_RELEASE(s_psUp);
+    SAFE_RELEASE(s_lowSrv);
+    SAFE_RELEASE(s_lowRtv);
+    SAFE_RELEASE(s_lowTex);
+    s_lowW = s_lowH = 0;
     SAFE_RELEASE(s_psSurface);
     SAFE_RELEASE(s_surfSrv);
     SAFE_RELEASE(s_surfRtv);

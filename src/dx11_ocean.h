@@ -22,6 +22,7 @@ struct ShaderBuild {
     ID3DBlob* vs = nullptr;
     ID3DBlob* ps = nullptr;
     ID3DBlob* psSurface = nullptr;   // #10284 波面信息图 (可选, 失败不阻断)
+    ID3DBlob* psUp = nullptr;        // #2281 I4 中档1/4分辨率上采样 (可选, 失败不阻断)
     void release();   // 释放全部对象并归零
 };
 /// 任意线程: 编译 vs_full/ps_ocean (源码经 getSourceCopy 锁内拷贝);
