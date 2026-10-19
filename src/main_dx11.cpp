@@ -6282,12 +6282,29 @@ int main(int argc, char **argv) {
           }
           if (effTurb > 2.0f) effTurb = 2.0f;
           rp.windTurb = effTurb;
+          // 低档(2D水波替代3D海洋, #10722/#2281 I3a'): 无任何风源(面板风/
+          // 微风/声浪全0)时静态图片高度场平坦=水面死图, 注入云风向基础
+          // 微波(渲染层定向毛细波, ps_render 叠加折射扭曲)保证活水效果
+          if (aq::mode() == (int)aq::Mode::Low && !hasWind &&
+              weather::params().oceanEnabled &&
+              fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+            const weather::State& ws = weather::state();
+            float wl = sqrtf(ws.cloudWindX * ws.cloudWindX +
+                             ws.cloudWindZ * ws.cloudWindZ);
+            if (wl > 1e-4f) {
+              rp.windDirX = ws.cloudWindX / wl;
+              rp.windDirY = ws.cloudWindZ / wl;
+              rp.windAmp = 0.45f;   // ≈面板风2.5m/s: 波光粼粼(0.78=5m/s强)
+              rp.windTurb = 0.5f;
+            }
+          }
         }
         // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
-        // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)
-        dx11ripples::setRenderSuppressed(
-            weather::params().oceanEnabled &&
-            fxcurvemask::active(fxcurvemask::Slot::Ripple));
+        // 水面像素渲染由 dx11ocean 接管 (Gerstner 波面+反射/折射)。
+        // (#2281 I3a') 海洋真会渲染才抑制: 低档海洋禁用时 ripples 渲染
+        // 接管水面 = 2D水波替代。原条件(oceanEnabled)在海洋不跑的档位
+        // (低档/特效none)仍抑制 = 水面死图(ripples仿真相位但从不渲染)。
+        dx11ripples::setRenderSuppressed(dx11ocean::shouldRun());
         // #9888 粒子触水事件注入DX水波场: 浮叶涟漪/雹水花/陨石爆波纹
         // (GL owner线程render()回读入队 → 此处主线程消费, injectDropAt
         // 非线程安全必须主线程; 海洋分层关闭时物理CS不产生事件)
