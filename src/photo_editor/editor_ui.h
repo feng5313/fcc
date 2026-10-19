@@ -30,6 +30,13 @@ void renderFilterSection(EditorAdjustData& adj,
                          const std::function<void()>& onAdjust,
                          bool showApply = true,
                          int headerFlags = 0);
+// 调光调色/美颜分类渲染 (同上共用模式)
+void renderToneSection(EditorAdjustData& adj,
+                       const std::function<void()>& onAdjust,
+                       int headerFlags = 0);
+void renderBeautySection(EditorAdjustData& adj,
+                         const std::function<void()>& onAdjust,
+                         int headerFlags = 0);
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();

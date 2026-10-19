@@ -6349,11 +6349,11 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   } // 微风
 
-  // ---- 滤镜 (复用编辑器工具面板共享渲染renderFilterSection; 无"应用"按钮:
-  //       调节经实时槽实时生效+防抖持久化到.fcc.json adjust字段) ----
+  // ---- 调光调色/滤镜/美颜 (复用编辑器工具面板共享渲染; 调节经实时槽实时生效,
+  //      防抖持久化到.fcc.json adjust字段; 数据为整份adjust含全部三类参数) ----
   {
     // 数据重键: 面板(重)打开/切图 → 从.fcc.json加载整份adjust
-    // (保留调光调色/美颜字段, 本面板仅修改滤镜字段)
+    // (保证重开面板时滑条/选项数值同步为持久化数据)
     if (ppJustOpened || s_ppAdjustPath != imgPath) {
       if (s_ppAdjustDirty && !s_ppAdjustPath.empty())
         editor::saveAdjustDataForPath(s_ppAdjustPath, s_ppAdjust); // 旧图落盘
@@ -6361,17 +6361,18 @@ void renderPhysicsParamsWindow() {
       editor::editorLoadAdjustDataForPath(imgPath, s_ppAdjust);
       s_ppAdjustDirty = false;
     }
-    // 任意滤镜修改: 写实时槽(renderer下帧生效) + 防抖落盘
+    // 任意参数修改: 写实时槽(renderer下帧生效) + 防抖落盘
     // (默认折叠, 仅"设置"默认展开)
-    editor::renderFilterSection(
-        s_ppAdjust,
-        [&]() {
-          s_ppAdjustDirty = true;
-          s_ppAdjustLastEdit = ImGui::GetTime();
-          editor::setLiveAdjust(imgPath, s_ppAdjust);
-        },
-        /*showApply=*/false);
-  } // 滤镜
+    auto ppAdjustChanged = [&]() {
+      s_ppAdjustDirty = true;
+      s_ppAdjustLastEdit = ImGui::GetTime();
+      editor::setLiveAdjust(imgPath, s_ppAdjust);
+    };
+    editor::renderToneSection(s_ppAdjust, ppAdjustChanged);
+    editor::renderFilterSection(s_ppAdjust, ppAdjustChanged,
+                                /*showApply=*/false);
+    editor::renderBeautySection(s_ppAdjust, ppAdjustChanged);
+  } // 调光调色/滤镜/美颜
 
   if (ImGui::CollapsingHeader(_("布料"))) {
   if (uiSliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
@@ -6426,27 +6427,29 @@ void renderPhysicsParamsWindow() {
 
   ImGui::PopItemWidth();
 
-  // 按钮: 重置为全局默认 + 保存
+  // 按钮: 清除本图参数 + 关闭
   ImGui::Separator();
-  if (ImGui::Button(_("重置为全局默认"), ImVec2(contentW * 0.5f, 0))) {
-    // 从全局默认值恢复物理+微风字段 (不能用当前g_config，因为可能已被本图参数覆盖)。
-    // 该图声浪覆盖(如有)是独立数据, 不随物理参数重置。
-    params.adoptPhysicsFrom(getGlobalPhysicsDefaults());
-    params.active = true;
-    params.applyToConfig(g_config);
-    s_ppDirty = true;
-    v.needsUpdate = true;
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.45f, 0))) {
+  if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.5f, 0))) {
     params.active = false;
     g_overlay.imagePhysics.erase(imgPath);
     // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
     getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
     bgm::stop();    // 设置(含背景音乐)一并清除
+    // 调光调色/滤镜/美颜一并清除: 丢弃未落盘编辑→重置默认→删除adjust字段
+    // →清实时槽(renderer回退磁盘=原图)
+    s_ppAdjustDirty = false;
+    s_ppAdjust = editor::EditorAdjustData{};
+    editor::saveAdjustDataForPath(imgPath, s_ppAdjust); // isDefault→删adjust
+    editor::clearLiveAdjust();
     v.needsUpdate = true; // 阴影恢复全局默认
     closePhysicsParams();
+    ImGui::End();
+    return;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(_("关闭"), ImVec2(contentW * 0.45f, 0))) {
+    closePhysicsParams(); // 含滤镜等adjust立即落盘+清实时槽
     ImGui::End();
     return;
   }
