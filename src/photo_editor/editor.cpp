@@ -4037,8 +4037,9 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
             if (a.scratch_seed <= 0.0f) a.scratch_seed = (float)(rand() % 100000 + 1);
             float seed = a.scratch_seed;
             auto sstepf = [](float v) { v = std::clamp(v, 0.f, 1.f); return v * v * (3.f - 2.f * v); };
-            // 白色细小划痕 (与GPU 6.7一致): 最多28条∝amt; 微小短划(长1%~6%H, 任意方向, 半宽0.5px)
-            int nScr = (int)std::floor(std::clamp(a.vintage_amount, 0.f, 1.f) * 28.f + 0.001f);
+            // 白色细小划痕 (与GPU 6.7一致): 最多84条∝amt(按强度递减);
+            // 短划(长3%~18%H∝amt按强度递减, 任意方向, 半宽0.5px)
+            int nScr = (int)std::floor(std::clamp(a.vintage_amount, 0.f, 1.f) * 84.f + 0.001f);
             for (int i = 0; i < nScr; i++) {
                 float fi = (float)i;
                 float hx = scrHash(seed + fi * 17.31f, 3.7f);
@@ -4048,7 +4049,8 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
                 float hb = scrHash(seed + fi * 73.3f, 2.9f);
                 float ax = hx * w, ay = hy * h;
                 float ang = ha * 6.2832f;
-                float slen = (0.01f + 0.05f * hl) * h;
+                float slen = (0.03f + 0.15f * hl) * h *
+                            std::clamp(a.vintage_amount, 0.f, 1.f); // 长度∝amt(按强度递减)
                 float bx = ax + std::cos(ang) * slen;
                 float by = ay + std::sin(ang) * slen;
                 float bax = bx - ax, bay = by - ay;

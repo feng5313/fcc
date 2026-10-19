@@ -240,9 +240,10 @@
         // 每图种子驱动(不同图不同/会话稳定), 数量∝vintageAmt
         if (vintageAmt > 0.001 && scratchSeed > 0.0) {
             float2 ppx = float2(i.pos.x, i.pos.y);
-            // -- 白色细小划痕: 最多28条∝amt; 每条=微小短划(长1%~6%H, 任意方向, 半宽0.5px, 亮度柔)
-            int nScr = (int)floor(saturate(vintageAmt) * 28.0 + 0.001);
-            [loop] for (int i = 0; i < 28; i++) {
+            // -- 白色细小划痕: 最多84条∝amt(数量按强度递减); 每条=短划(长3%~18%H,
+            //    长度∝amt按强度递减, 任意方向, 半宽0.5px, 亮度柔)
+            int nScr = (int)floor(saturate(vintageAmt) * 84.0 + 0.001);
+            [loop] for (int i = 0; i < 84; i++) {
                 if (i >= nScr) break;
                 float fi = (float)i;
                 float hx = iqhash(float2(scratchSeed + fi * 17.31, 3.7));
@@ -252,7 +253,8 @@
                 float hb = iqhash(float2(scratchSeed + fi * 73.3, 2.9));
                 float2 sa = float2(hx * imgW, hy * imgH);
                 float ang = ha * 6.2832;
-                float2 sb = sa + float2(cos(ang), sin(ang)) * ((0.01 + 0.05 * hl) * imgH); // 微小短划
+                float2 sb = sa + float2(cos(ang), sin(ang)) *
+                    ((0.03 + 0.15 * hl) * imgH * saturate(vintageAmt)); // 长度∝amt(按强度递减)
                 float2 pa = ppx - sa, ba = sb - sa;
                 float t = saturate(dot(pa, ba) / max(dot(ba, ba), 1.0));
                 float d = length(pa - ba * t);
