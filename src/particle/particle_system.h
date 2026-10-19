@@ -210,6 +210,8 @@ inline float getDefaultBreeze(ParticleType t) {
     if (t == ParticleType::CloudMist) return 0.0f;
     // 鱼群默认不受微风影响 — 水下鱼无风语义
     if (t == ParticleType::Fish) return 0.0f;
+    // 烟雾/火焰默认微风系数1000 (风主#10670)
+    if (t == ParticleType::Smoke || t == ParticleType::Fire) return 1000.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
@@ -225,6 +227,8 @@ inline float getDefaultAirwave(ParticleType t) {
     if (t == ParticleType::CloudMist) return 0.0f;
     // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
     if (t == ParticleType::Fish) return 0.0f;
+    // 烟雾/火焰默认声浪系数1000 (风主#10670)
+    if (t == ParticleType::Smoke || t == ParticleType::Fire) return 1000.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
     if (t == ParticleType::Leaf || t == ParticleType::Petal ||
         t == ParticleType::Paper)
