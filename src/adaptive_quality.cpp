@@ -130,19 +130,29 @@ void applyParticleLevel(int pl) {
     s_particleLevel = pl;
 }
 
-// 粒子系统延迟就绪时的档位重应用。
-// setMode 可能早于粒子系统初始化(启动时应用持久化档位) —
-// ps 为 null 时 applyParticleLevel 只记了目标档; tick 里发现
-// 粒子系统已就绪(emitter>0)但 orig 表为空(说明从未成功记录)则重应用一次。
+// 粒子系统延迟就绪/重建时的档位重应用。
+// setMode 可能早于粒子系统初始化(启动时应用持久化档位) — ps 为 null 时
+// applyParticleLevel 只记了目标档; tick 里发现粒子系统已就绪(emitter>0)
+// 但 orig 表为空(说明从未成功记录)则重应用一次。
+// (#2281 I8) emitters 重建(sidecar 重载/场景重置/clear+重加)同样必须重
+// 应用: 新 emitter 的 maxParticles=sidecar 原值, setMode 幂等早退使降档
+// 缩放+清场对新发射器永不生效 — xin S2 实测 active=300 恒饱和(预期38),
+// I3b 降档清场失效的根因。经 emittersEpoch 代际检测触发。
 void reapplyParticleLevelIfNeeded() {
-    if (s_particleLevel == 0) return; // 全量档无需处理
+    if (s_particleLevel == 0) return;
     auto *ps = particles::g_particleSystem;
     if (!ps || ps->getEmitterCount() == 0) return;
-    if (!s_origMaxParticles.empty()) return; // 已成功应用过
+    static uint32_t s_lastEmitEpoch = 0xFFFFFFFFu;
+    const uint32_t ep = ps->emittersEpoch();
+    const bool fresh = s_origMaxParticles.empty();      // 从未成功记录
+    const bool rebuilt = (ep != s_lastEmitEpoch);       // 集合重建
+    s_lastEmitEpoch = ep;
+    if (!fresh && !rebuilt) return;
     int target = s_particleLevel;
     s_particleLevel = 0;         // 重置为"全量"基准
-    applyParticleLevel(target);  // 记录 orig + 应用目标档
-    dbgPrint("[自适应画质] 粒子系统就绪: 重应用粒子档位 %d/4\n", target);
+    applyParticleLevel(target);  // 记录 orig + 应用目标档(含降档清场)
+    dbgPrint("[自适应画质] 粒子档位重应用(emittersEpoch=%u): %d/4\n",
+             ep, target);
 }
 
 // ── 水波分辨率档位 ──────────────────────────────────────────────────────

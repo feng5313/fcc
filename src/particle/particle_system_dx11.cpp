@@ -739,6 +739,7 @@ void ParticleSystem::shutdown() {
     initialized_ = false;
     emitters_.clear();
     emitterFreeList_.clear();
+    ++emittersEpoch_;   // (#2281 I8) 集合整体重建代际(shutdown/reset)
 }
 
 // 复用常量缓冲(GL ensureUBO等价 — 预创建避免每帧alloc)
@@ -1036,6 +1037,9 @@ int ParticleSystem::addEmitter(const EmitterConfig& config) {
         id = (int)emitters_.size();
         emitters_.push_back(config);
     }
+    // (#2281 I8) 注: 单个 add/remove 不递增 emittersEpoch_ — 用户面板
+    // 操作不该触发档位全量重应用(清场闪烁); 仅集合整体重建
+    // (clearEmitters/setEmitters/shutdown)递增 = sidecar重载语义。
     // 发射器ID被复用 → 撤销该ID的待清除脉冲 (防误杀新发射器的粒子)
     for (int &k : pendingKillEmitters_) {
         if (k == id)
@@ -1283,6 +1287,7 @@ void ParticleSystem::clearEmitters() {
     }
     emitters_.clear();
     emitterFreeList_.clear();
+    ++emittersEpoch_;   // (#2281 I8) 集合变更代际
     // 稳定槽位: 槽位体系整体复位 — 冻结快照/待清计数随槽一起消亡
     lastLiveEmitter_.clear();
     pendingAliveReset_.clear();

@@ -499,6 +499,13 @@ public:
     // 获取发射器配置 (可修改)
     EmitterConfig& getEmitter(int id) { return emitters_[id]; }
     int getEmitterCount() const { return (int)emitters_.size(); }
+    // (#2281 I8) 发射器集合代际: add/remove/clear/set 时递增 — 外部(aq粒子
+    // 档位)检测 emitters 重建(sidecar重载/场景重置)后重应用降档配额,
+    // 否则新 emitter 的 maxParticles=sidecar 原值永不被降档(xin S2 实测
+    // active=300 恒饱和, I3b 失效根因)。用户拖滑条改单个 max 不增代
+    // (用户意图优先于档位缩放)。
+    uint32_t emittersEpoch() const { return emittersEpoch_; }
+    uint32_t emittersEpoch_ = 0;
     // 活跃发射器检查 — removeEmitter只标记type=Count不清槽, getEmitterCount
     // 恒含墓碑; 本方法只认有效type+正发射率 (FS整帧渲染门控消费)
     bool hasActiveEmitters() const {
@@ -514,7 +521,7 @@ public:
     }
     // 保存/恢复全部发射器 (用于 renderSingleParticleToPixels 内部状态隔离)
     std::vector<EmitterConfig> getEmitters() const { return emitters_; }
-    void setEmitters(const std::vector<EmitterConfig>& ems) { emitters_ = ems; emitterFreeList_.clear(); }
+    void setEmitters(const std::vector<EmitterConfig>& ems) { emitters_ = ems; emitterFreeList_.clear(); ++emittersEpoch_; }
 
     // 设置环境参数
     void setEnvironment(const Environment& env) { env_ = env; }
