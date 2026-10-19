@@ -1172,7 +1172,14 @@ bool shouldRun() {
     // 天空 pass 对全画面输出 sceneG, 天空分支自然跳过 m=0)
     const weather::Params& wp = weather::params();
     if (!wp.skyEnabled && !wp.oceanEnabled) return false;
-    return fxcurvemask::active(fxcurvemask::Slot::Sky) || wp.oceanEnabled;
+    // (#2281) oceanEnabled 单独不再放行: 海洋自身渲染需水面 Ripple mask
+    // (dx11ocean::shouldRun 同条件), 无水面时海洋不画 → 天空 pass 纯空转
+    // (弱iGPU实测~39ms/执行帧, 无任何可见输出; 其内部 #9631 亮度评分
+    // s_imgMeanLum 仅被天空 shader 自身消费, sky 不跑时无消费者=零影响;
+    // 且 pass 本就隔帧跳过, 跳帧帧渲染一致=视觉无差异)。仅当海洋真会
+    // 渲染(oceanEnabled+有水面)时才为它运行。
+    return fxcurvemask::active(fxcurvemask::Slot::Sky) ||
+           (wp.oceanEnabled && fxcurvemask::active(fxcurvemask::Slot::Ripple));
 }
 
 float morphPhase() { return (float)s_morphPhase; }
