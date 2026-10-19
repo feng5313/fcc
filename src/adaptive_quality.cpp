@@ -83,90 +83,123 @@ int s_mode = (int)Mode::Auto;
 int s_origClothDiv = 0;
 int s_origSbDiv = 0;
 std::unordered_map<int, int> s_origMaxParticles; // emitterId → 原始 maxParticles
+// orig表/档位应用与发射器集合的代际关联 (#2281 循环切档毒化根因):
+// 旧实现用 s_lastEmitEpoch 差异触发重应用, 但 pl==0 期间 early-return
+// 不更新该值 → 长时间高档后首次切低档, 陈旧 lastEpoch≠当前ep 误判
+// "集合重建" → 用**已降级**的 max 重记 orig 表 → 高档恢复永远只回
+// 降级值(实测 300/50/1 毒化成 38/6/3, 鸟群恒38只)。改为双戳记:
+//   s_origEpoch    — orig 表记录时刻的 emittersEpoch (表有效性判据)
+//   s_appliedEpoch — 档位缩放应用时刻的 emittersEpoch (应用幂等判据)
+uint32_t s_origEpoch = 0;     // 0=表未盖章(空表)
+uint32_t s_appliedEpoch = 0;  // 0=从未应用
+
+// 以当前发射器 max 记录 orig 表并盖章 (调用前提: 当前值=真实原始值,
+// 即全量档 pl==0, 或集合刚整体重建(sidecar重载/清空重加, 新发射器
+// 携带原始配置))
+void recordOrigTable() {
+    auto *ps = particles::g_particleSystem;
+    s_origMaxParticles.clear();
+    for (int i = 0; i < ps->getEmitterCount(); i++)
+        s_origMaxParticles[i] = ps->getEmitter(i).maxParticles;
+    s_origEpoch = ps->emittersEpoch();
+}
 
 // ── 粒子降级 ────────────────────────────────────────────────────────────
 void applyParticleLevel(int pl) {
-    if (pl == s_particleLevel) return;
     auto *ps = particles::g_particleSystem;
     if (!ps) { s_particleLevel = pl; return; } // 未就绪: 记目标档(tick重试)
+    const uint32_t ep = ps->emittersEpoch();
+    const bool tableValid =
+        !s_origMaxParticles.empty() && s_origEpoch == ep;
+    // 幂等: 同档且表对当前集合有效(已应用) — 含集合未变时的重复setMode
+    if (pl == s_particleLevel && tableValid && s_appliedEpoch == ep) return;
 
-    if (pl > s_particleLevel && s_particleLevel == 0) {
-        // 首次降级: 记录原始值
-        s_origMaxParticles.clear();
-        for (int i = 0; i < ps->getEmitterCount(); i++)
-            s_origMaxParticles[i] = ps->getEmitter(i).maxParticles;
-        dbgPrint("[aqDiag] 记录orig表: %zu项", s_origMaxParticles.size());
-        for (auto &kv : s_origMaxParticles)
-            dbgPrint("[aqDiag]   orig[%d]=%d (type=%d)", kv.first, kv.second,
-                     ps->getEmitter(kv.first).type);
-    }
-    static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
-    // 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
-    // (覆盖的是面板的粒子数, 属用户意图; 下次切档重新应用档位值)
-    for (int i = 0; i < ps->getEmitterCount(); i++) {
-        auto it = s_origMaxParticles.find(i);
-        int orig = (it != s_origMaxParticles.end()) ? it->second
-                                                    : ps->getEmitter(i).maxParticles;
-        int want = std::max((int)std::lround(orig * kMul[pl]), 3);
-        if (ps->getEmitter(i).maxParticles != want)
-            dbgPrint("[aqDiag] 应用缩放 pl=%d: em[%d] type=%d %d→%d (orig=%d%s)",
-                     pl, i, ps->getEmitter(i).type, ps->getEmitter(i).maxParticles,
-                     want, orig,
-                     it != s_origMaxParticles.end() ? "" : " 表MISS!");
-        ps->getEmitter(i).maxParticles = want;
-    }
-    // 降档时清除存量粒子 — maxParticles 只挡新出生(cs_emit.hlsl配额拒生),
-    // 永生物种(飞鸟/鱼)存量不死=渲染成本不随档位下降(#2281 epyc实测:
-    // 低档max=38/3 但 active 恒300 三分钟)。清场后发射器按新配额即时重发
-    // (killTypeParticles 重发窗口兜杀, emitterAlive 计数随死亡回收恢复)。
-    // 水波/雨/Splash 在 killTypeParticles 内部豁免(无持久粒子)。
-    // owner线程路由(与 kill_type RPC 同模式): tick路径=owner直跑零开销,
-    // setMode路径=RPC/lua线程投递。仅切档瞬间粒子清空再重生, 可接受。
-    if (pl > s_particleLevel) {
-        std::unordered_set<int> killTypes;
-        for (int i = 0; i < ps->getEmitterCount(); i++) {
-            int t = ps->getEmitter(i).type;
-            if (t >= 0) killTypes.insert(t);
+    if (pl > 0) {
+        // 表缺失/过期(集合重建) → 以当前(重建后的原始配置)重记
+        if (!tableValid) {
+            recordOrigTable();
+            dbgPrint("[aqDiag] 记录orig表(apply): %zu项 epoch=%u",
+                     s_origMaxParticles.size(), s_origEpoch);
         }
-        for (int t : killTypes)
-            particles::particleRunOnOwner([t] {
-                if (particles::g_particleSystem)
-                    particles::g_particleSystem->killTypeParticles(t);
-                if (particles::g_particleSystemFS)
-                    particles::g_particleSystemFS->killTypeParticles(t);
-            });
+        static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
+        // 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
+        // (覆盖的是面板的粒子数, 属用户意图; 下次切档重新应用档位值)
+        for (int i = 0; i < ps->getEmitterCount(); i++) {
+            auto it = s_origMaxParticles.find(i);
+            int orig = (it != s_origMaxParticles.end())
+                           ? it->second
+                           : ps->getEmitter(i).maxParticles;
+            int want = std::max((int)std::lround(orig * kMul[pl]), 3);
+            if (ps->getEmitter(i).maxParticles != want)
+                dbgPrint("[aqDiag] 应用缩放 pl=%d: em[%d] type=%d %d→%d (orig=%d%s)",
+                         pl, i, ps->getEmitter(i).type,
+                         ps->getEmitter(i).maxParticles, want, orig,
+                         it != s_origMaxParticles.end() ? "" : " 表MISS!");
+            ps->getEmitter(i).maxParticles = want;
+        }
+        // 降档时清除存量粒子 — maxParticles 只挡新出生(cs_emit.hlsl配额拒生),
+        // 永生物种(飞鸟/鱼)存量不死=渲染成本不随档位下降(#2281 epyc实测:
+        // 低档max=38/3 但 active 恒300 三分钟)。清场后发射器按新配额即时重发
+        // (killTypeParticles 重发窗口兜杀, emitterAlive 计数随死亡回收恢复)。
+        // 水波/雨/Splash 在 killTypeParticles 内部豁免(无持久粒子)。
+        // owner线程路由(与 kill_type RPC 同模式): tick路径=owner直跑零开销,
+        // setMode路径=RPC/lua线程投递。仅切档瞬间粒子清空再重生, 可接受。
+        if (pl > s_particleLevel) {
+            std::unordered_set<int> killTypes;
+            for (int i = 0; i < ps->getEmitterCount(); i++) {
+                int t = ps->getEmitter(i).type;
+                if (t >= 0) killTypes.insert(t);
+            }
+            for (int t : killTypes)
+                particles::particleRunOnOwner([t] {
+                    if (particles::g_particleSystem)
+                        particles::g_particleSystem->killTypeParticles(t);
+                    if (particles::g_particleSystemFS)
+                        particles::g_particleSystemFS->killTypeParticles(t);
+                });
+        }
+    } else if (tableValid) {
+        // 恢复全量: 按orig表还原 (表有效=集合未重建)
+        for (int i = 0; i < ps->getEmitterCount(); i++) {
+            auto it = s_origMaxParticles.find(i);
+            int orig = (it != s_origMaxParticles.end())
+                           ? it->second
+                           : ps->getEmitter(i).maxParticles;
+            if (ps->getEmitter(i).maxParticles != orig)
+                dbgPrint("[aqDiag] 还原全量: em[%d] type=%d %d→%d",
+                         i, ps->getEmitter(i).type,
+                         ps->getEmitter(i).maxParticles, orig);
+            ps->getEmitter(i).maxParticles = orig;
+        }
     }
+    // pl==0且表过期: 集合刚重建, 新发射器本就是原始配置 — 无需改写
     s_particleLevel = pl;
+    s_appliedEpoch = ep;
 }
 
 // 粒子系统延迟就绪/重建时的档位重应用。
 // setMode 可能早于粒子系统初始化(启动时应用持久化档位) — ps 为 null 时
 // applyParticleLevel 只记了目标档; tick 里发现粒子系统已就绪(emitter>0)
-// 但 orig 表为空(说明从未成功记录)则重应用一次。
+// 但从未对当前集合应用过(s_appliedEpoch≠当前ep)则重应用一次。
 // (#2281 I8) emitters 重建(sidecar 重载/场景重置/clear+重加)同样必须重
-// 应用: 新 emitter 的 maxParticles=sidecar 原值, setMode 幂等早退使降档
-// 缩放+清场对新发射器永不生效 — xin S2 实测 active=300 恒饱和(预期38),
-// I3b 降档清场失效的根因。经 emittersEpoch 代际检测触发。
+// 应用: 新 emitter 的 maxParticles=sidecar 原值, 幂等早退使降档缩放+清场
+// 对新发射器永不生效 — xin S2 实测 active=300 恒饱和(预期38)的根因。
+// 判据=emittersEpoch 与 s_appliedEpoch 失配(真实重建才触发, 杜绝旧实现
+// 的陈旧lastEpoch误判→orig表毒化)。
 void reapplyParticleLevelIfNeeded() {
     if (s_particleLevel == 0) return;
     auto *ps = particles::g_particleSystem;
     if (!ps || ps->getEmitterCount() == 0) return;
-    static uint32_t s_lastEmitEpoch = 0xFFFFFFFFu;
     const uint32_t ep = ps->emittersEpoch();
-    const bool fresh = s_origMaxParticles.empty();      // 从未成功记录
-    const bool rebuilt = (ep != s_lastEmitEpoch);       // 集合重建
-    s_lastEmitEpoch = ep;
-    if (!fresh && !rebuilt) return;
-    dbgPrint("[aqDiag] 重应用触发: %s epoch=%u→%u 当前max:",
-             fresh ? "fresh(orig表空)" : "rebuilt", s_lastEmitEpoch, ep);
+    if (ep == s_appliedEpoch && !s_origMaxParticles.empty()) return;
+    dbgPrint("[aqDiag] 重应用触发: ep=%u applied=%u origEp=%u (real rebuild)",
+             ep, s_appliedEpoch, s_origEpoch);
     for (int i = 0; i < ps->getEmitterCount(); i++)
         dbgPrint("[aqDiag]   em[%d] type=%d max=%d", i,
                  ps->getEmitter(i).type, ps->getEmitter(i).maxParticles);
-    int target = s_particleLevel;
-    s_particleLevel = 0;         // 重置为"全量"基准
-    applyParticleLevel(target);  // 记录 orig + 应用目标档(含降档清场)
+    applyParticleLevel(s_particleLevel); // 表过期时内部自动重记+缩放+清场
     dbgPrint("[自适应画质] 粒子档位重应用(emittersEpoch=%u): %d/4\n",
-             ep, target);
+             ep, s_particleLevel);
 }
 
 // ── 水波分辨率档位 ──────────────────────────────────────────────────────
