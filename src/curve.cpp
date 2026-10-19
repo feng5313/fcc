@@ -3300,6 +3300,29 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   constexpr float kRdpCrCompensation = 2.0f;
   float eps = std::clamp(params.precision, 0.1f, 3.0f) * kRdpCrCompensation;
   std::vector<ImVec2> anchors = collectAnchors(eps);
+  // #10694 直线段锚点加密: 贴图边直线段(水面底边/天空顶边等)RDP后仅剩
+  // 端点, 视觉上线框"缺一大块" — 相邻锚点间距>对角线10%时按弦插值补点
+  // (共线锚点CR渲染=直线不变, 纯视觉呈现加密)
+  {
+    const float maxSeg = 0.10f * std::sqrt((float)W * (float)W +
+                                           (float)H * (float)H);
+    std::vector<ImVec2> dens;
+    dens.reserve(anchors.size() * 2 + 16);
+    const size_t na = anchors.size();
+    for (size_t i = 0; i < na; i++) {
+      const ImVec2 &a = anchors[i];
+      const ImVec2 &b = anchors[(i + 1) % na];
+      dens.push_back(a);
+      float dx = b.x - a.x, dy = b.y - a.y;
+      float d = std::sqrt(dx * dx + dy * dy);
+      int ins = (int)(d / maxSeg);
+      for (int k = 1; k <= ins; k++) {
+        float t = (float)k / (float)(ins + 1);
+        dens.push_back(ImVec2(a.x + dx * t, a.y + dy * t));
+      }
+    }
+    anchors = std::move(dens);
+  }
   // 锚点预算升压 — 高噪声/复杂轮廓小eps下锚点数失控(控制点冗余),
   // eps×1.35迭代重简化直至≤256 (精度逐级让位于控制点预算; RDP eps单调
   // 递增保证收敛)

@@ -37,8 +37,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba,
                    int W, int H, const Params &p,
                    std::vector<ImVec2> &outBoundary, float *snapRatio = nullptr);
 
-// 安装期(--gen-shader-cache)预编译 11 个 CS(仅 DX11 构建, 定义于
-// FCC_USE_DX11 下)。返回成功编译数(全 11)。不需要 D3D 设备。
+// 安装期(--gen-shader-cache)预编译 12 个 CS(仅 DX11 构建, 定义于
+// FCC_USE_DX11 下)。返回成功编译数(全 12)。不需要 D3D 设备。
 #ifdef FCC_USE_DX11
 int precompileShaders();
 
@@ -57,7 +57,7 @@ void kickBgInit();
 /// kickBgInit 读新源码) + 主线程换装(全成功才替换, 失败保留旧)。
 /// cs[i] = 不透明 ID3DBlob*(本头被curve等广泛包含, 不引入DX头; 实现内还原)
 struct ContourBuild {
-    void* cs[11] = {};  // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
+    void* cs[12] = {};  // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
     void release();
 };
 bool tryBeginBgCompile();

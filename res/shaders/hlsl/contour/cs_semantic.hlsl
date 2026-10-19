@@ -54,19 +54,30 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint bs = min((uint)(s * 8.0), 7);
     // hue=类别硬约束(峰值归一直方图); 亮/饱和仅软调制 — 真实照片光照
     // 渐变跨bin时仍留在分布支撑内(直方图CPU侧已5点宽核+0.12下限)
-    // base=0.3让val/sat桶低支撑能真正压低score(天空/他类误匹配场景)
+    // gHueW槽在此pass复用为valFloor(种子亮度5%分位-0.25)
     float data;
-    if (s < 0.12) {
+    float grayData = 0.5 * gHist[36 + bv] + 0.5 * gHist[52 + bs];
+    float wC = smoothstep(0.10, 0.45, s);
+    if (s < 0.10) {
         // 灰白像素hue不可信(阴天云/雾): 由亮度+饱和分布承载
-        data = 0.5 * gHist[36 + bv] + 0.5 * gHist[52 + bs];
+        data = grayData;
     } else {
-        data = gHist[bh] * (0.3 + 0.35 * gHist[36 + bv] +
-                            0.35 * gHist[52 + bs]);
+        float colorData = gHist[bh] * (0.3 + 0.35 * gHist[36 + bv] +
+                                       0.35 * gHist[52 + bs]);
+        // 低饱和淡彩像素(白云偏蓝/雾偏黄)hue实为通道噪声所致不可信:
+        // 饱和度软混合(s=0.10纯灰白→s=0.45纯彩色), hue桶错位不硬断链
+        data = lerp(grayData, colorData, wC);
     }
+    // val门仅彩色路径(同hue暗异类如岩石被压); 灰白暗云是天空合法形态
+    // (prior高0.6+), 灰白暗异类(岩石灰纹理prior≈0)由prior调制压制
+    data *= lerp(1.0, smoothstep(gHueW, gHueW + 0.20, v), wC);
 
-    // 幂融合→乘性软调制: score = data × (0.6 + 0.4×prior)。
-    // 用户线框分布实质主导(秋草/换季非预设色 prior低仍可过), 类别知识
-    // 仅作跨类歧义偏好(线框圈住多类时本类 0.6→1.0 增益压它类)
-    float score = saturate(data) * (0.6 + 0.4 * saturate(prior));
+    // 幂融合→乘性软调制: score = data × priorMod。
+    // 灰白路径调制宽(0.15+0.85p): 亮云(prior0.9+)过/谷底平原亮雾(prior
+    // 0.03-0.2位置压)死 — hue不可信像素靠先验+位置区分; 彩色路径窄
+    // (0.6+0.4p): 数据直方图主导(秋草等非预设色 prior低仍可过)
+    float priorMod = lerp(0.15 + 0.85 * saturate(prior),
+                          0.6 + 0.4 * saturate(prior), wC);
+    float score = saturate(data) * priorMod;
     gScore[p] = score;
 }
