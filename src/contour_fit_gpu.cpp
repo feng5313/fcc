@@ -97,6 +97,8 @@ static const char* const kCsRels[8] = {
 
 // 后台线程: 建专用设备(硬件→WARP回退); 纯设备创建零编译
 static bool ensureDeviceBg() {
+    if (s_dev && s_ctx)
+        return true; // 已建(上次编译失败的失败重试路径): 复用防泄漏
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
     dbgPrint("[轮廓GPU] 创建设备(bg)...\n");
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
@@ -164,9 +166,16 @@ bool compileShadersBg(ContourBuild& b) {
 // 主线程: blob→设备对象+换装(全成功才替换; under s_mutex 与 fit 串行;
 // 首次init路径置 s_gpuOk=true)
 void adoptShaders(ContourBuild& b) {
-    // 未初始化(compileShadersBg 静默跳过产空build): 静默释放, 不打日志
-    // (功能从未使用, 无可换装对象)
-    if (!s_gpuOk.load()) {
+    // #2272 修复: 静默跳过仅限"功能从未初始化"(设备未建 — compileShadersBg
+    // 在未初始化时产空build)。旧守卫判 !s_gpuOk 会把 kickBgInit 首次初始化
+    // 的编译产物无条件丢弃(s_gpuOk 恰恰要在安装成功后才置true) → 功能永久
+    // 失效(编译→丢弃→重试死循环)。设备已建=s_gpuOk未置 → 正是首次init路径,
+    // 必须安装。
+    if (!s_dev || !s_ctx) {
+        b.release();
+        return;
+    }
+    if (!b.cs[0]) { // 空build(热重载静默跳过产物): 静默释放
         b.release();
         return;
     }
