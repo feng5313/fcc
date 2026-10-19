@@ -1297,7 +1297,11 @@ void frame() {
             // 非循环稳态 4 块/帧不变 (默认观感/性能零变化)
             // (#2281 I7) 低档减半 (追赶 4/稳态 2): 快照周期 0.27→0.53s,
             // 云演化速度减半 — 低档语义内可接受, crossfade 平滑掩盖
-            int blocksPerFrame = (s_domeFull || p.autoCycle) ? 8 : 4;
+            // (#2281 P1) autoCycle 稳态也降 4 块: epyc 4K 全特效实测 sky
+            // pass 4.6→1.5ms (march 块数减半主导)。周期=64块/(4块×渲染率),
+            // 高帧率下 <0.1s, 太阳滞后仍无感; 参数突变追赶(s_domeFull=8块)
+            // 保留 — 突变后云形/光照立即跟上语义不变
+            int blocksPerFrame = s_domeFull ? 8 : 4;
             if (aq::mode() == (int)aq::Mode::Low) blocksPerFrame /= 2;
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
             for (int b = 0; b < blocksPerFrame; b++) {
