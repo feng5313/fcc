@@ -1940,6 +1940,10 @@ void ParticleSystem::update(float dt) {
         gpu_->frameQueryPending = true;
         if (backlogged || firstMark) {
             gpuBacklogSkips_++;
+            // #2276: 早退帧(启动首帧必早退)也要把CPU可见的新激活类型并入掩码 —
+            // 否则render()按陈旧/初值掩码在零发射器下照画全屏雨/水波pass
+            // (粘滞位禁回读, 保留上次快照不丢)
+            drawTypeMask_ |= cpuActiveTypeMask();
             if (gpuBacklogSkips_ == 1 || gpuBacklogSkips_ % 600 == 0)
                 dbgPrint("[particles] GPU积压: 连续%d帧暂停dispatch+回读(防主线程冻结)\n",
                          gpuBacklogSkips_);
@@ -2639,16 +2643,7 @@ void ParticleSystem::update(float dt) {
 
     // 活跃类型掩码: 有发射器的类型必画; 另用emitterAlive粘住仍在消亡的粒子类型
     // (满池全类型实例化会把FPS拖到个位数, 故按掩码跳过无发射器/无存活类型)
-    uint64_t typeMask = 0;
-    for (size_t i = 0; i < emitters_.size(); ++i) {
-        const auto& em = emitters_[i];
-        if (em.type < 0) continue;
-        int ti = (int)em.type;
-        if (ti < 0 || ti >= kMaxParticleTypes) continue;
-        // 只按实际发射率+已发出仍存活的靠下方sticky(emitterAlive)
-        if (em.emitRate > 0.0f)
-            typeMask |= (1ull << ti);
-    }
+    uint64_t typeMask = cpuActiveTypeMask();   // 发射器(emitRate>0) ∪ lua spawn批
 
     // 读取活跃粒子计数 — 仅供UI统计/烟花音效
     // (GL异步双缓冲读在D3D11的等价: 2Hz节流点同步读352B — Map阻塞
@@ -2656,7 +2651,7 @@ void ParticleSystem::update(float dt) {
     // 语义等价。烟花needSfx当帧事件计数恒同步读 — 与GL一致。)
     {
         static int s_counterReadAge = 0;
-        static uint64_t s_stickyTypes = 0;  // 64类型位域
+        // #2276: 粘滞位=成员stickyTypes_ (per-instance) — 原函数级static被主/FS两实例共享污染
         const int kReadEvery = 30;          // ~2Hz at 60Hz particle update
         bool needSfx = (drawTypeMask_ & (1ull << 13)) != 0;
         for (auto& em : emitters_) {
@@ -2668,22 +2663,22 @@ void ParticleSystem::update(float dt) {
             uint32_t cntSnap[88] = {};
             readRangeDX(gpu_->readScratch, gpu_->counters.buf, 0, cntSnap,
                         sizeof(cntSnap));
-            s_stickyTypes = 0;
+            stickyTypes_ = 0;
             for (size_t i = 0; i < emitters_.size() && i < 64; ++i) {
                 uint32_t aliveCnt = cntSnap[2 + i];
                 if (aliveCnt == 0) continue;
                 const auto& em = emitters_[i];
                 if (em.type < 0) continue;
                 int ti = (int)em.type;
-                if (ti >= 0 && ti < kMaxParticleTypes) s_stickyTypes |= (1ull << ti);
+                if (ti >= 0 && ti < kMaxParticleTypes) stickyTypes_ |= (1ull << ti);
             }
-            if (stats_.activeParticles <= 0) s_stickyTypes = 0;
+            if (stats_.activeParticles <= 0) stickyTypes_ = 0;
             // 残弹音画同步: 壳/hold占位计数(fwKindAlive[71..80])是
             // "烟花演出未结束"精确信号(语义见GL版注释)
-            if (!(s_stickyTypes & (1ull << 13))) {
+            if (!(stickyTypes_ & (1ull << 13))) {
                 uint32_t kindAlive = 0;
                 for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[71 + k];
-                if (kindAlive) s_stickyTypes |= (1ull << 13);
+                if (kindAlive) stickyTypes_ |= (1ull << 13);
             }
             // fwSfx残留事件: 非播放窗口读到非零 → 丢弃+清零源counter[66..69]
             // (语义见GL版注释: needSfx=true恒走同步分支, 与此互斥不吞合法事件)
@@ -2723,7 +2718,7 @@ void ParticleSystem::update(float dt) {
             }
             if (needSfx) s_counterReadAge = 0;
         }
-        typeMask |= s_stickyTypes;
+        typeMask |= stickyTypes_;
     }
     // spawn_batch出生类型并入(无emitter的类型渲染掩码缺口)
     typeMask |= luaSpawnTypeMask_;
@@ -3717,6 +3712,19 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
 // ============================================================================
 // 雨帘/水波参数查询 (纯CPU, 与GL逐行同源)
 // ============================================================================
+
+// #2276 CPU端活跃类型位 — 发射器(emitRate>0) ∪ lua spawn批; update()常规路径与
+// GPU积压早退帧共用: 掩码任何一帧都须反映CPU已知的新激活类型 (防陈旧/初值误画全屏pass)
+uint64_t ParticleSystem::cpuActiveTypeMask() const {
+    uint64_t m = 0;
+    for (const auto& em : emitters_) {
+        if (em.type < 0) continue;
+        int ti = (int)em.type;
+        if (ti >= kMaxParticleTypes) continue;
+        if (em.emitRate > 0.0f) m |= (1ull << ti);
+    }
+    return m | luaSpawnTypeMask_;
+}
 float ParticleSystem::queryRainIntensity() const {
     float inten = 0.0f, fall = 0.0f, opac = 0.0f, wf = 0.0f, dens = 0.0f, streak = 0.0f, splash = 0.0f;
     queryRainDrawParams(inten, fall, opac, wf, dens, streak, splash);
@@ -3749,10 +3757,12 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
         n++;
     }
     if (n <= 0) {
-        bool sticky = (drawTypeMask_ & (1ull << 7)) != 0;
-        intensity = sticky ? 1.0f : 0.0f;
+        // #2276: 无活跃雨发射器 → 程序化雨层没有权威参数可画, 强度/不透明度=0
+        // (shader出口alpha×opacity→0全discard); 旧版按掩码sticky给1.0, 掩码初值全1
+        // +首帧早退时零配置图闪全屏雨 (billboard消亡窗口不受影响)
+        intensity = 0.0f;
         fallSpeedPx = rainDef.speedBase;
-        opacity = sticky ? 1.0f : 0.0f;
+        opacity = 0.0f;
         windFactor = rainDef.windFactor;
 // 允许0: 禁止用>0.01回落默认, 否则面板拉到0仍可见
         if (typeVfx_[7][3] >= 0.5f) {

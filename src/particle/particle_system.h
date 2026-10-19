@@ -1642,7 +1642,11 @@ private:
     float lightDirPitch_ = 0.0f;  // 光照俯仰角 (度)
     float lightDirStr_ = 1.0f;    // 0=无方向光照, 1=默认, 2=强
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
-    uint64_t drawTypeMask_ = 0xFFFFFFFFFFFFFFFFull;  // 64类型位掩码(动态类型)
+    // #2276: 初值0 — 首次update()完整跑完前无任何活跃类型; 旧初值全1使GPU积压早退帧
+    // (update()首帧必早退)在零发射器下照画全屏雨/水波pass = 启动闪现几帧全屏雨根因
+    uint64_t drawTypeMask_ = 0;                 // 64类型位掩码(动态类型)
+    // #2276 per-instance存活粘滞 — 原为update()函数级static, 主/FS两实例共享互相污染
+    uint64_t stickyTypes_ = 0;
 
     // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
@@ -1654,6 +1658,9 @@ private:
     // 统一兜底: 未初始化的 typeVfx_[i] 槽位填权威默认值 (唯一默认值来源=getDefaultVfx*/getDefaultParams)
     // 哨兵: typeVfx_[i][3]<0.5 = 未初始化 (Lightning槽存vfxD≥1, 其余存sizeBase>0.5)
     void fillDefaultTypeVfx();
+    // #2276 CPU端活跃类型位(发射器emitRate>0 ∪ lua spawn批): GPU积压早退帧也要并入掩码,
+    // 使render()在任何一帧都能看到新激活类型 (粘滞位不丢: 早退帧禁回读, 保留上次快照)
+    uint64_t cpuActiveTypeMask() const;
 #ifndef FCC_USE_DX11
     // 全屏 FS 雨丝 (DX域雨渲染=子任务E)
     void ensureRainProgram();

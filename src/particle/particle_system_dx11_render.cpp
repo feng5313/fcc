@@ -504,6 +504,18 @@ void ParticleSystem::ensureRainProgram() {
 // Pass 0(零mesh, 含配套水花); b1=FullscreenRainParams; t33/t34/t35/t39
 // ============================================================================
 void ParticleSystem::drawFullscreenRain(bool testMode) {
+    // #2276: 无活跃雨发射器且非验收testMode → 本pass无权威参数可画, 直接早退
+    // (掩码位7仍可能来自sticky粒子消亡窗口/lua spawn — queryRainDrawParams零发射器给0强度)
+    if (!testMode) {
+        bool hasRainEmitter = false;
+        for (const auto& e : emitters_) {
+            if (e.type == (int)ParticleType::Rain && e.emitRate > 0.0f) {
+                hasRainEmitter = true;
+                break;
+            }
+        }
+        if (!hasRainEmitter) return;
+    }
     ensureRainProgram();
     if (!gpu_ || !gpu_->rainVS || !gpu_->rainPS || !g_dx11.context) return;
     auto* ctx = g_dx11.context;
