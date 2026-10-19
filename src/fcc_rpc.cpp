@@ -1569,6 +1569,19 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
                                  {"lastCreateMs", lastMs}};
         }
 
+        // (#2281 leak-audit) D3D 资源创建累计计数 — 两次采样差值=创建速率;
+        // 稳态非零=泄漏点定位(buf/tex1d/tex2d/tex3d/srv/uav/rtv/dsv/
+        // query/state/shader/layout/misc)
+        {
+            uint64_t c[13] = {};
+            dx11DeviceCreateAudit(c);
+            out["d3dCreates"] = {{"buf", c[0]}, {"tex1d", c[1]}, {"tex2d", c[2]},
+                                 {"tex3d", c[3]}, {"srv", c[4]}, {"uav", c[5]},
+                                 {"rtv", c[6]}, {"dsv", c[7]}, {"query", c[8]},
+                                 {"state", c[9]}, {"shader", c[10]},
+                                 {"layout", c[11]}, {"misc", c[12]}};
+        }
+
         // GPU pass (GPU timestamp query, 最近完整3s窗口; totalMs<0=无数据)
         std::vector<std::string> labels;
         std::vector<double> avgMs;

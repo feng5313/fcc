@@ -98,6 +98,14 @@ ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw);
 void dx11ShaderCreateGateStats(int* gatedCreates, double* sleepMs,
                                double* lastCreateMs);
 
+/// (#2281 leak-audit) D3D 资源创建累计计数(线程安全)。索引:
+/// [0]buffer [1]tex1d [2]tex2d [3]tex3d [4]srv [5]uav [6]rtv [7]dsv
+/// [8]query/predicate [9]state(blend/ds/rasterizer/sampler)
+/// [10]shader(vs/ps/cs/hs/ds/gs) [11]inputLayout [12]classLinkage
+/// 稳态(无切档/resize/热重载)下持续增长=存在每帧创建不释放的泄漏点
+/// (弱 iGPU 上 D3D 对象=内核句柄+VA, 泄漏至 128TB VA 耗尽崩溃)。
+void dx11DeviceCreateAudit(uint64_t out[13]);
+
 /// (#2220v3.1) 设备渲染探针: "设备能建"≠"渲染能完成"(VM 假适配器
 /// CreateDevice S_OK 但 GPU 命令永不完成)。tiny RT Clear+staging 拷回+
 /// Query 事件 3s 有界轮询+像素校验; 任一环超时/失败 → false(设备不可用)。

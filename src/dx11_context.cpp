@@ -447,6 +447,19 @@ void dx11ShaderCreateGateStats(int* gatedCreates, double* sleepMs,
     if (lastCreateMs) *lastCreateMs = s_gateLastMs;
 }
 
+// ============================================================================
+// (#2281 leak-audit) D3D 资源创建累计计数 — 泄漏定位探针。
+// 稳态(无档位切换/无resize/无热重载)下任何 Create* 计数持续增长
+// = 存在每帧创建不释放的泄漏点。弱 iGPU(Intel)驱动给每个 D3D 对象
+// 分配内核句柄+VA, 泄漏在 xin(UHD620)上表现为 VA/内存持续增长直至
+// igc64.dll 崩溃; NVIDIA 上对象表膨胀同样有代价。计数器为原子累加,
+// 经 perf/stats 的 d3dCreates 字段暴露, 两次采样差值即创建速率。
+// ============================================================================
+static std::atomic<uint64_t> s_d3dCreates[13] = {};
+void dx11DeviceCreateAudit(uint64_t out[13]) {
+    for (int i = 0; i < 13; i++) out[i] = s_d3dCreates[i].load(std::memory_order_relaxed);
+}
+
 // 签名逐条对照 Windows SDK 10.0.26100.0 um/d3d11.h ID3D11Device(14303-14441行),
 // `override` 提供编译期逐位校验 — 任何漂移直接编译失败而非运行期错位。
 class FccPacedDevice : public ID3D11Device {
@@ -476,52 +489,53 @@ public:
     }
 
     // ---- ID3D11Device: 全部转发; 建着色器对象 8 方法过门 ----
+    // (#2281 leak-audit) Create* 累计计数(稳态非零=泄漏嫌疑)
     HRESULT STDMETHODCALLTYPE CreateBuffer(const D3D11_BUFFER_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Buffer** ppBuffer) override
-        { return m_real->CreateBuffer(pDesc, pInitialData, ppBuffer); }
+        { ++s_d3dCreates[0]; return m_real->CreateBuffer(pDesc, pInitialData, ppBuffer); }
     HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture1D** ppTexture1D) override
-        { return m_real->CreateTexture1D(pDesc, pInitialData, ppTexture1D); }
+        { ++s_d3dCreates[1]; return m_real->CreateTexture1D(pDesc, pInitialData, ppTexture1D); }
     HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture2D** ppTexture2D) override
-        { return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }
+        { ++s_d3dCreates[2]; return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }
     HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture3D** ppTexture3D) override
-        { return m_real->CreateTexture3D(pDesc, pInitialData, ppTexture3D); }
+        { ++s_d3dCreates[3]; return m_real->CreateTexture3D(pDesc, pInitialData, ppTexture3D); }
     HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource* pResource, const D3D11_SHADER_RESOURCE_VIEW_DESC* pDesc, ID3D11ShaderResourceView** ppSRView) override
-        { return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }
+        { ++s_d3dCreates[4]; return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }
     HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource* pResource, const D3D11_UNORDERED_ACCESS_VIEW_DESC* pDesc, ID3D11UnorderedAccessView** ppUAView) override
-        { return m_real->CreateUnorderedAccessView(pResource, pDesc, ppUAView); }
+        { ++s_d3dCreates[5]; return m_real->CreateUnorderedAccessView(pResource, pDesc, ppUAView); }
     HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource* pResource, const D3D11_RENDER_TARGET_VIEW_DESC* pDesc, ID3D11RenderTargetView** ppRTView) override
-        { return m_real->CreateRenderTargetView(pResource, pDesc, ppRTView); }
+        { ++s_d3dCreates[6]; return m_real->CreateRenderTargetView(pResource, pDesc, ppRTView); }
     HRESULT STDMETHODCALLTYPE CreateDepthStencilView(ID3D11Resource* pResource, const D3D11_DEPTH_STENCIL_VIEW_DESC* pDesc, ID3D11DepthStencilView** ppDepthStencilView) override
-        { return m_real->CreateDepthStencilView(pResource, pDesc, ppDepthStencilView); }
+        { ++s_d3dCreates[7]; return m_real->CreateDepthStencilView(pResource, pDesc, ppDepthStencilView); }
     HRESULT STDMETHODCALLTYPE CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC* pInputElementDescs, UINT NumElements, const void* pShaderBytecodeWithInputSignature, SIZE_T BytecodeLength, ID3D11InputLayout** ppInputLayout) override
-        { return gate([&]{ return m_real->CreateInputLayout(pInputElementDescs, NumElements, pShaderBytecodeWithInputSignature, BytecodeLength, ppInputLayout); }); }
+        { ++s_d3dCreates[11]; return gate([&]{ return m_real->CreateInputLayout(pInputElementDescs, NumElements, pShaderBytecodeWithInputSignature, BytecodeLength, ppInputLayout); }); }
     HRESULT STDMETHODCALLTYPE CreateVertexShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11VertexShader** ppVertexShader) override
-        { return gate([&]{ return m_real->CreateVertexShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppVertexShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreateVertexShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppVertexShader); }); }
     HRESULT STDMETHODCALLTYPE CreateGeometryShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11GeometryShader** ppGeometryShader) override
-        { return gate([&]{ return m_real->CreateGeometryShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppGeometryShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreateGeometryShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppGeometryShader); }); }
     HRESULT STDMETHODCALLTYPE CreateGeometryShaderWithStreamOutput(const void* pShaderBytecode, SIZE_T BytecodeLength, const D3D11_SO_DECLARATION_ENTRY* pSODeclaration, UINT NumEntries, const UINT* pBufferStrides, UINT NumStrides, UINT RasterizedStream, ID3D11ClassLinkage* pClassLinkage, ID3D11GeometryShader** ppGeometryShader) override
-        { return gate([&]{ return m_real->CreateGeometryShaderWithStreamOutput(pShaderBytecode, BytecodeLength, pSODeclaration, NumEntries, pBufferStrides, NumStrides, RasterizedStream, pClassLinkage, ppGeometryShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreateGeometryShaderWithStreamOutput(pShaderBytecode, BytecodeLength, pSODeclaration, NumEntries, pBufferStrides, NumStrides, RasterizedStream, pClassLinkage, ppGeometryShader); }); }
     HRESULT STDMETHODCALLTYPE CreatePixelShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11PixelShader** ppPixelShader) override
-        { return gate([&]{ return m_real->CreatePixelShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppPixelShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreatePixelShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppPixelShader); }); }
     HRESULT STDMETHODCALLTYPE CreateHullShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11HullShader** ppHullShader) override
-        { return gate([&]{ return m_real->CreateHullShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppHullShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreateHullShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppHullShader); }); }
     HRESULT STDMETHODCALLTYPE CreateDomainShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11DomainShader** ppDomainShader) override
-        { return gate([&]{ return m_real->CreateDomainShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppDomainShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreateDomainShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppDomainShader); }); }
     HRESULT STDMETHODCALLTYPE CreateComputeShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11ComputeShader** ppComputeShader) override
-        { return gate([&]{ return m_real->CreateComputeShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppComputeShader); }); }
+        { ++s_d3dCreates[10]; return gate([&]{ return m_real->CreateComputeShader(pShaderBytecode, BytecodeLength, pClassLinkage, ppComputeShader); }); }
     HRESULT STDMETHODCALLTYPE CreateClassLinkage(ID3D11ClassLinkage** ppLinkage) override
-        { return m_real->CreateClassLinkage(ppLinkage); }
+        { ++s_d3dCreates[12]; return m_real->CreateClassLinkage(ppLinkage); }
     HRESULT STDMETHODCALLTYPE CreateBlendState(const D3D11_BLEND_DESC* pBlendStateDesc, ID3D11BlendState** ppBlendState) override
-        { return m_real->CreateBlendState(pBlendStateDesc, ppBlendState); }
+        { ++s_d3dCreates[9]; return m_real->CreateBlendState(pBlendStateDesc, ppBlendState); }
     HRESULT STDMETHODCALLTYPE CreateDepthStencilState(const D3D11_DEPTH_STENCIL_DESC* pDepthStencilDesc, ID3D11DepthStencilState** ppDepthStencilState) override
-        { return m_real->CreateDepthStencilState(pDepthStencilDesc, ppDepthStencilState); }
+        { ++s_d3dCreates[9]; return m_real->CreateDepthStencilState(pDepthStencilDesc, ppDepthStencilState); }
     HRESULT STDMETHODCALLTYPE CreateRasterizerState(const D3D11_RASTERIZER_DESC* pRasterizerDesc, ID3D11RasterizerState** ppRasterizerState) override
-        { return m_real->CreateRasterizerState(pRasterizerDesc, ppRasterizerState); }
+        { ++s_d3dCreates[9]; return m_real->CreateRasterizerState(pRasterizerDesc, ppRasterizerState); }
     HRESULT STDMETHODCALLTYPE CreateSamplerState(const D3D11_SAMPLER_DESC* pSamplerDesc, ID3D11SamplerState** ppSamplerState) override
-        { return m_real->CreateSamplerState(pSamplerDesc, ppSamplerState); }
+        { ++s_d3dCreates[9]; return m_real->CreateSamplerState(pSamplerDesc, ppSamplerState); }
     HRESULT STDMETHODCALLTYPE CreateQuery(const D3D11_QUERY_DESC* pQueryDesc, ID3D11Query** ppQuery) override
-        { return m_real->CreateQuery(pQueryDesc, ppQuery); }
+        { ++s_d3dCreates[8]; return m_real->CreateQuery(pQueryDesc, ppQuery); }
     HRESULT STDMETHODCALLTYPE CreatePredicate(const D3D11_QUERY_DESC* pPredicateDesc, ID3D11Predicate** ppPredicate) override
-        { return m_real->CreatePredicate(pPredicateDesc, ppPredicate); }
+        { ++s_d3dCreates[8]; return m_real->CreatePredicate(pPredicateDesc, ppPredicate); }
     HRESULT STDMETHODCALLTYPE CreateCounter(const D3D11_COUNTER_DESC* pCounterDesc, ID3D11Counter** ppCounter) override
         { return m_real->CreateCounter(pCounterDesc, ppCounter); }
     HRESULT STDMETHODCALLTYPE CreateDeferredContext(UINT ContextFlags, ID3D11DeviceContext** ppDeferredContext) override
@@ -1573,19 +1587,16 @@ void dx11CompositeScene() {
         if (!done && g_dx11.sceneTex) {
             g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
         }
-        // UI 直绘后备缓冲需 RTV 绑定
-        ID3D11RenderTargetView* cur = nullptr;
-        g_dx11.context->OMGetRenderTargets(1, &cur, nullptr);
-        if (cur) {
-            cur->Release();
-        } else {
-            ID3D11RenderTargetView* bbRtv2 = nullptr;
-            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &bbRtv2);
-            if (bbRtv2) {
-                g_dx11.context->OMSetRenderTargets(1, &bbRtv2, nullptr);
-                bbRtv2->Release();
-            }
-        }
+        // UI 直绘后备缓冲需 RTV 绑定 — 复用 g_dx11.rtv(同为 swapchain
+        // buffer0 视图, resize 时随主 RTV 重建)。
+        // (#2281 leak-audit) 原实现每帧 OMGetRenderTargets(恒 null, 上方
+        // 刚解绑)→CreateRenderTargetView(backBuf)+Release = 每帧驱动对象
+        // churn(epyc audit 实测稳态 93 次/s); NVIDIA 上无害, Intel 驱动
+        // (UHD620)上内核对象/VA 持续累积 — xin S2/S3 场景 14MB/s 内存
+        // 增长直至 128TB VA 耗尽 igc64.dll 崩溃的头号嫌疑。无条件幂等
+        // 绑定语义等价(原"已有绑定则保持"分支保持的也是本视图)。
+        if (g_dx11.rtv)
+            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         backBuf->Release();
     }
 }
