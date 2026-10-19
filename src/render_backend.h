@@ -249,8 +249,9 @@ public:
     float imgW, imgH;                               // 19-20
     // 风格化滤镜
     float filmAmount, vintageAmount;                // 21-22 (胶片/复古效果强度0~1)
+    float scratchSeed;                              // 23 (复古划痕随机种子)
     // padding to 256 bytes (16 floats * 4 = 64 bytes per row, need 4 rows)
-    float _pad[9];                                  // pad (总大小与旧版一致)
+    float _pad[8];                                  // pad (总大小与旧版一致)
   };
 
   // 美颜参数: 单独的constant buffer结构 (与调色参数分离)

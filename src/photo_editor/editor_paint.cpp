@@ -994,7 +994,8 @@ void vignette(Layer* l, float amt, float sz, const Selection* sel) {
 
 // ── 风格化滤镜: 胶片/复古 (公式与GPU adjust_ps.hlsl一致) ──────────────
 // 胶片效果 (彩色负片Portra风格): 通道串扰矩阵(乳剂渗透签名)+特征密度曲线
-// (趾部上浮/肩部滚降/S对比)+分离色调(青蓝阴影/琥珀高光)+Vibrance+卤化晕光
+// (趾部上浮/肩部滚降/S对比)+分离色调(青蓝阴影/琥珀高光)+卤化晕光
+// (不加噪点/不降饱和度/不带暗角 — 由对应滑杆实现)
 void filmEffect(Layer* l, float amt, const Selection* sel) {
     if(!l||amt<=0)return;
     int w=l->w,h=l->h;
@@ -1051,12 +1052,7 @@ void filmEffect(Layer* l, float amt, const Selection* sel) {
         float lum=0.299f*r+0.587f*g+0.114f*b;
         float shW=sstep((lum-0.55f)/-0.55f), hlW=sstep((lum-0.45f)/0.55f);
         r+=0.10f*hlW*amt; g+=(0.03f*shW+0.045f*hlW)*amt; b+=(0.07f*shW-0.02f*hlW)*amt;
-        // 4. Vibrance: 低饱和提升/高饱和微降
-        float mx=std::max(r,std::max(g,b)), mn=std::min(r,std::min(g,b));
-        float lum2=0.299f*r+0.587f*g+0.114f*b;
-        float vk=std::clamp(1.0f+0.15f*amt*(1.0f-(mx-mn))-0.05f*amt,0.f,1.f);
-        r=lum2+(r-lum2)*vk; g=lum2+(g-lum2)*vk; b=lum2+(b-lum2)*vk;
-        // 5. Halation卤化晕光: 亮部红橙渗光 (胶片最显著光学签名)
+        // 4. Halation卤化晕光: 亮部红橙渗光 (胶片最显著光学签名)
         const float* hp=&halo[((size_t)y*w+x)*3];
         r+=hp[0]*hn*amt*0.55f; g+=hp[1]*hn*amt*0.55f*0.42f; b+=hp[2]*hn*amt*0.55f*0.22f;
         p[0]=(uint8_t)std::clamp(r*255.f,0.f,255.f);
@@ -1065,7 +1061,7 @@ void filmEffect(Layer* l, float amt, const Selection* sel) {
     });
 }
 // 复古效果 (老照片/交叉冲洗): 交叉冲洗曲线(蓝压碎/红绿中间调提升)+暗部黄变
-// (相纸老化)+sepia泛黄加强+重度褪色+暖调+降饱和
+// (相纸老化)+sepia泛黄加强+褪色 (不加噪点/降饱和/暗角/暖调 — 由对应滑杆实现)
 void vintageEffect(Layer* l, float amt, const Selection* sel) {
     if(!l||amt<=0)return;
     applyToSelection(l,sel,[amt](int,int,uint8_t*p){
@@ -1089,15 +1085,9 @@ void vintageEffect(Layer* l, float amt, const Selection* sel) {
         r+= (std::clamp(sr,0.f,1.f)-r)*k;
         g+= (std::clamp(sg,0.f,1.f)-g)*k;
         b+= (std::clamp(sb,0.f,1.f)-b)*k;
-        // 4. 重度褪色: 黑位大幅上浮+白场下压
+        // 4. 褪色: 黑位大幅上浮+白场下压 (老照片签名特征)
         float comp=1.f-0.28f*amt, lift=0.10f*amt;
         r=r*comp+lift; g=g*comp+lift; b=b*comp+lift;
-        // 5. 暖黄色调 + 降饱和
-        r*=1.f+0.07f*amt; b*=1.f-0.20f*amt;
-        rr=std::clamp(r,0.f,1.f); gg=std::clamp(g,0.f,1.f); bb=std::clamp(b,0.f,1.f);
-        float lum2=0.299f*rr+0.587f*gg+0.114f*bb;
-        float sInv=1.f-0.25f*amt;
-        r=rr+(rr-lum2)*sInv; g=gg+(gg-lum2)*sInv; b=bb+(bb-lum2)*sInv;
         p[0]=(uint8_t)std::clamp(r*255.f,0.f,255.f);
         p[1]=(uint8_t)std::clamp(g*255.f,0.f,255.f);
         p[2]=(uint8_t)std::clamp(b*255.f,0.f,255.f);

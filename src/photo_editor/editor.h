@@ -275,6 +275,7 @@ struct EditorAdjustData {
     float vignette_amount = 0, vignette_size = 1;
     float film_amount = 0;      // 胶片效果强度 (0=off, 0~1)
     float vintage_amount = 0;   // 复古效果强度 (0=off, 0~1)
+    float scratch_seed = 0;     // 复古划痕随机种子 (首次应用时生成, 持久化—每图划痕不同且稳定)
 
     // 美颜
     float beauty_smooth = 0;     // 磨皮强度 (0=off, 0~1)

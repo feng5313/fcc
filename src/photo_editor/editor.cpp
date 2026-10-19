@@ -3779,6 +3779,7 @@ static json adjustDataToJson(const EditorAdjustData& a) {
     j["vignette_size"] = a.vignette_size;
     j["film_amount"] = a.film_amount;
     j["vintage_amount"] = a.vintage_amount;
+    if (a.scratch_seed > 0.0f) j["scratch_seed"] = a.scratch_seed;
     // 美颜
     j["beauty_smooth"] = a.beauty_smooth;
     j["beauty_whiten"] = a.beauty_whiten;
@@ -3818,6 +3819,7 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
     a.vignette_size = getF("vignette_size", 1);
     a.film_amount = getF("film_amount", 0);
     a.vintage_amount = getF("vintage_amount", 0);
+    a.scratch_seed = getF("scratch_seed", 0);
     // 美颜
     a.beauty_smooth = getF("beauty_smooth", 0);
     a.beauty_whiten = getF("beauty_whiten", 0);
@@ -3935,6 +3937,13 @@ void editorLoadAdjustDataForPath(const std::string& imagePath, EditorAdjustData&
 }
 
 // 看图模式: 应用调整数据到像素 (已废弃, 保留供兼容)
+// 划痕hash (与GPU iqhash一致): frac(sin(dot(p,A))+0.5*sin(dot(p.yx,B)))*C
+static float scrHash(float x, float y) {
+    float px = std::fmod(x, 1024.f), py = std::fmod(y, 1024.f);
+    float v = std::sin(px * 127.1f + py * 311.7f) + 0.5f * std::sin(py * 269.5f + px * 183.3f);
+    float fv = v * 43758.5453f;
+    return fv - std::floor(fv);
+}
 // 从拆分文件读取adjustData, 应用到给定的RGBA像素缓冲区
 void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h) {
     if (imagePath.empty() || w <= 0 || h <= 0) return;
@@ -3965,14 +3974,82 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
     if (a.sharpen_amount > 0.001f)
         sharpen(&tmp, a.sharpen_amount, sp);
     if (a.film_amount > 0.001f) {
-        filmEffect(&tmp, a.film_amount, sp);
-        addNoise(&tmp, a.film_amount * 0.6f, sp);
-        vignette(&tmp, a.film_amount * 0.3f, 0.8f, sp);
+        filmEffect(&tmp, a.film_amount, sp);   // 不带噪点/暗角/降饱和 — 由对应滑杆实现
     }
     if (a.vintage_amount > 0.001f) {
         vintageEffect(&tmp, a.vintage_amount, sp);
-        addNoise(&tmp, a.vintage_amount * 0.4f, sp);
-        vignette(&tmp, a.vintage_amount * 0.45f, 0.85f, sp);
+        // 复古随机损伤 (与GPU 6.7一致): 白色细小划痕 + 小霉斑 — 每图种子驱动
+        {
+            if (a.scratch_seed <= 0.0f) a.scratch_seed = (float)(rand() % 100000 + 1);
+            float seed = a.scratch_seed;
+            auto sstepf = [](float v) { v = std::clamp(v, 0.f, 1.f); return v * v * (3.f - 2.f * v); };
+            // 白色细小划痕 (与GPU 6.7一致): 最多28条∝amt; 微小短划(长1%~6%H, 任意方向, 半宽0.5px)
+            int nScr = (int)std::floor(std::clamp(a.vintage_amount, 0.f, 1.f) * 28.f + 0.001f);
+            for (int i = 0; i < nScr; i++) {
+                float fi = (float)i;
+                float hx = scrHash(seed + fi * 17.31f, 3.7f);
+                float hy = scrHash(seed + fi * 29.7f, 8.1f);
+                float hl = scrHash(seed + fi * 41.9f, 5.3f);
+                float ha = scrHash(seed + fi * 57.1f, 9.7f);
+                float hb = scrHash(seed + fi * 73.3f, 2.9f);
+                float ax = hx * w, ay = hy * h;
+                float ang = ha * 6.2832f;
+                float slen = (0.01f + 0.05f * hl) * h;
+                float bx = ax + std::cos(ang) * slen;
+                float by = ay + std::sin(ang) * slen;
+                float bax = bx - ax, bay = by - ay;
+                float baba = std::max(bax * bax + bay * bay, 1e-3f);
+                float bright = (0.06f + 0.16f * hb) * a.vintage_amount * 255.f;
+                int x0 = std::max(0, (int)std::floor(std::min(ax, bx)) - 2);
+                int x1 = std::min(w - 1, (int)std::ceil(std::max(ax, bx)) + 2);
+                int y0 = std::max(0, (int)std::floor(std::min(ay, by)) - 2);
+                int y1 = std::min(h - 1, (int)std::ceil(std::max(ay, by)) + 2);
+                for (int y = y0; y <= y1; y++) {
+                    uint8_t* row = tmp.pixels.data() + (size_t)y * w * 4;
+                    for (int x = x0; x <= x1; x++) {
+                        float pax = (float)x - ax, pay = (float)y - ay;
+                        float t = std::clamp((pax * bax + pay * bay) / baba, 0.f, 1.f);
+                        float dx = pax - bax * t, dy = pay - bay * t;
+                        float d = std::sqrt(dx * dx + dy * dy);
+                        if (d >= 0.5f) continue;
+                        float addv = bright * (1.f - d / 0.5f);
+                        row[x*4+0] = (uint8_t)std::clamp(row[x*4+0] + addv, 0.f, 255.f);
+                        row[x*4+1] = (uint8_t)std::clamp(row[x*4+1] + addv, 0.f, 255.f);
+                        row[x*4+2] = (uint8_t)std::clamp(row[x*4+2] + addv, 0.f, 255.f);
+                    }
+                }
+            }
+            int nSpot = (int)std::floor(std::clamp(a.vintage_amount, 0.f, 1.f) * 5.f + 0.001f);
+            for (int j = 0; j < nSpot; j++) {
+                float fj = (float)j;
+                float cx = scrHash(seed * 1.13f + fj * 23.7f, 41.3f) * w;
+                float cy = scrHash(seed * 1.13f + fj * 37.9f, 47.1f) * h;
+                float cr = scrHash(seed * 1.13f + fj * 51.1f, 13.9f);
+                float ct = scrHash(seed * 1.13f + fj * 67.3f, 19.3f);
+                float rad = 1.5f + 4.5f * cr;
+                int x0 = std::max(0, (int)(cx - rad * 1.3f) - 1);
+                int x1 = std::min(w - 1, (int)(cx + rad * 1.3f) + 1);
+                int y0 = std::max(0, (int)(cy - rad * 1.3f) - 1);
+                int y1 = std::min(h - 1, (int)(cy + rad * 1.3f) + 1);
+                for (int y = y0; y <= y1; y++) {
+                    uint8_t* row = tmp.pixels.data() + (size_t)y * w * 4;
+                    for (int x = x0; x <= x1; x++) {
+                        float ir = 0.8f + 0.5f * scrHash((float)x * 0.9f + seed, (float)y * 0.9f);
+                        float d = std::sqrt((float)(x - cx) * (x - cx) + (float)(y - cy) * (y - cy)) / (rad * ir);
+                        float spot = sstepf((d - 1.0f) / -0.45f);
+                        if (spot <= 0.001f) continue;
+                        float lum = (0.299f * row[x*4] + 0.587f * row[x*4+1] + 0.114f * row[x*4+2]) / 255.f;
+                        float mr, mg, mb;
+                        if (ct < 0.5f) { mr = 0.32f * (0.4f + 0.8f * lum); mg = 0.27f * (0.4f + 0.8f * lum); mb = 0.19f * (0.4f + 0.8f * lum); }
+                        else           { mr = 0.90f * (0.6f + 0.5f * lum); mg = 0.87f * (0.6f + 0.5f * lum); mb = 0.80f * (0.6f + 0.5f * lum); }
+                        float kk = spot * 0.6f * a.vintage_amount;
+                        row[x*4+0] = (uint8_t)std::clamp(row[x*4+0] + (mr * 255.f - row[x*4+0]) * kk, 0.f, 255.f);
+                        row[x*4+1] = (uint8_t)std::clamp(row[x*4+1] + (mg * 255.f - row[x*4+1]) * kk, 0.f, 255.f);
+                        row[x*4+2] = (uint8_t)std::clamp(row[x*4+2] + (mb * 255.f - row[x*4+2]) * kk, 0.f, 255.f);
+                    }
+                }
+            }
+        }
     }
     if (a.noise_amount > 0.001f)
         addNoise(&tmp, a.noise_amount, sp);

@@ -1178,6 +1178,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 f("vignette_size", a.vignette_size);
                 f("film", a.film_amount);
                 f("vintage", a.vintage_amount);
+                f("scratch_seed", a.scratch_seed);
                 f("beauty_smooth", a.beauty_smooth);
                 f("beauty_whiten", a.beauty_whiten);
                 f("beauty_redden", a.beauty_redden);

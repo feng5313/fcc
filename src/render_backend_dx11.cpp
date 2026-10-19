@@ -926,7 +926,7 @@ public:
         cbData.p2[0]=params.levelsBlack; cbData.p2[1]=params.levelsWhite; cbData.p2[2]=params.levelsGamma; cbData.p2[3]=params.cbTemp;
         cbData.p3[0]=params.cbTint; cbData.p3[1]=params.sharpenAmount; cbData.p3[2]=params.noiseAmount; cbData.p3[3]=params.vignetteAmount;
         cbData.p4[0]=params.vignetteSize; cbData.p4[1]=(float)w; cbData.p4[2]=(float)h; cbData.p4[3]=params.filmAmount;
-        cbData.p5[0]=params.vintageAmount;
+        cbData.p5[0]=params.vintageAmount; cbData.p5[1]=params.scratchSeed;
 
         if (!m_adjustCB) {
             D3D11_BUFFER_DESC cbd = {};

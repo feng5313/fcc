@@ -5,7 +5,7 @@
         float4 p2;  // levelsBlack, levelsWhite, levelsGamma, cbTemp
         float4 p3;  // cbTint, sharpenAmount, noiseAmount, vignetteAmount
         float4 p4;  // vignetteSize, imgW, imgH, filmAmount
-        float4 p5;  // vintageAmount, pad, pad, pad
+        float4 p5;  // vintageAmount, scratchSeed, pad, pad
     };
     Texture2D srcTex : register(t0);
     SamplerState srcSamp : register(s0);
@@ -102,6 +102,7 @@
         float imgH = p4.z;
         float filmAmt = p4.w;
         float vintageAmt = p5.x;
+        float scratchSeed = p5.y;
 
         float3 rgb = col.rgb;
 
@@ -185,7 +186,8 @@
         }
 
         // 6.5 胶片效果 (彩色负片Portra风格, 与CPU filmEffect一致):
-        // 通道串扰(乳剂渗透签名)→特征密度曲线(趾部/肩部/S对比)→分离色调→Vibrance→Halation
+        // 通道串扰(乳剂渗透签名)→特征密度曲线(趾部/肩部/S对比)→分离色调→Halation
+        // (风主要求: 不加噪点, 不降饱和度)
         if (filmAmt > 0.001) {
             // 1. 通道串扰矩阵: 模拟乳剂层对R/G/B的相互渗透(行和=1保持白平衡中性) —
             //    R受G正串扰/B负串扰→肤色暖调; B被R/G渗透→蓝区青染。饱和度工具无法产生此特征
@@ -206,18 +208,12 @@
             float shW = smoothstep(0.55, 0.0, lum);
             float hlW = smoothstep(0.45, 1.0, lum);
             rgb += (float3(0.00, 0.03, 0.07) * shW + float3(0.10, 0.045, -0.02) * hlW) * filmAmt;
-            // 4. Vibrance: 低饱和色提升/高饱和色微降 (替代平坦降饱和)
-            float mx = max(rgb.r, max(rgb.g, rgb.b));
-            float mn = min(rgb.r, min(rgb.g, rgb.b));
-            float sat = mx - mn;
-            float lum2 = dot(rgb, float3(0.299, 0.587, 0.114));
-            rgb = lerp(float3(lum2, lum2, lum2), rgb,
-                       saturate(1.0 + 0.15 * filmAmt * (1.0 - sat) - 0.05 * filmAmt));
-            // 5. Halation卤化晕光: 亮部红橙渗光 (胶片最显著的光学签名)
+            // 4. Halation卤化晕光: 亮部红橙渗光 (胶片最显著的光学签名)
             rgb += halationGlow(i.uv) * (filmAmt * float3(1.0, 0.42, 0.22) * 0.55);
         }
         // 6.6 复古效果 (老照片/交叉冲洗, 与CPU vintageEffect一致):
-        // 交叉冲洗曲线(蓝压碎/红绿中间调提升)→暗部黄变(相纸老化)→sepia→褪色→暖调→降饱和
+        // 交叉冲洗曲线(蓝压碎/红绿中间调提升)→暗部黄变(相纸老化)→sepia泛黄→褪色
+        // (风主要求: 不加噪点/不降饱和度/不带暗角/不带暖调—这些由对应滑杆实现)
         if (vintageAmt > 0.001) {
             // 1. 交叉冲洗(per-channel特征曲线): 红绿中间调提升, 蓝通道压碎带黄偏
             float mr = rgb.r * (1.0 - rgb.r) * 4.0;   // 中间调权重(两端归零)
@@ -236,18 +232,60 @@
                 dot(rgb, float3(0.349, 0.686, 0.168)),
                 dot(rgb, float3(0.272, 0.534, 0.131)));
             rgb = lerp(rgb, saturate(sepia), 0.65 * vintageAmt);
-            // 4. 重度褪色: 黑位大幅上浮+白场下压
+            // 4. 褪色: 黑位大幅上浮+白场下压 (老照片签名特征)
             rgb = rgb * (1.0 - 0.28 * vintageAmt) + 0.10 * vintageAmt;
-            // 5. 暖黄色调 + 降饱和
-            rgb *= lerp(float3(1.0, 1.0, 1.0), float3(1.07, 1.0, 0.80), vintageAmt);
-            float lum2 = dot(saturate(rgb), float3(0.299, 0.587, 0.114));
-            rgb = lerp(float3(lum2, lum2, lum2), saturate(rgb), 1.0 - 0.25 * vintageAmt);
+        }
+
+        // 6.7 复古随机损伤: 白色细划痕(短段微斜1px) + 小霉斑(不规则斑点) —
+        // 每图种子驱动(不同图不同/会话稳定), 数量∝vintageAmt
+        if (vintageAmt > 0.001 && scratchSeed > 0.0) {
+            float2 ppx = float2(i.pos.x, i.pos.y);
+            // -- 白色细小划痕: 最多28条∝amt; 每条=微小短划(长1%~6%H, 任意方向, 半宽0.5px, 亮度柔)
+            int nScr = (int)floor(saturate(vintageAmt) * 28.0 + 0.001);
+            [loop] for (int i = 0; i < 28; i++) {
+                if (i >= nScr) break;
+                float fi = (float)i;
+                float hx = iqhash(float2(scratchSeed + fi * 17.31, 3.7));
+                float hy = iqhash(float2(scratchSeed + fi * 29.7, 8.1));
+                float hl = iqhash(float2(scratchSeed + fi * 41.9, 5.3));
+                float ha = iqhash(float2(scratchSeed + fi * 57.1, 9.7));
+                float hb = iqhash(float2(scratchSeed + fi * 73.3, 2.9));
+                float2 sa = float2(hx * imgW, hy * imgH);
+                float ang = ha * 6.2832;
+                float2 sb = sa + float2(cos(ang), sin(ang)) * ((0.01 + 0.05 * hl) * imgH); // 微小短划
+                float2 pa = ppx - sa, ba = sb - sa;
+                float t = saturate(dot(pa, ba) / max(dot(ba, ba), 1.0));
+                float d = length(pa - ba * t);
+                float w = 0.5;                       // 半宽0.5px = 1px细线
+                if (d < w) {
+                    rgb += (0.06 + 0.16 * hb) * (1.0 - d / w) * vintageAmt; // 亮度0.06~0.22
+                }
+            }
+            // -- 小霉斑: 最多5个, 可见数=floor(amt*5); 半径1.5~6px, 边缘不规则, 深褐/浅白两型
+            int nSpot = (int)floor(saturate(vintageAmt) * 5.0 + 0.001);
+            [loop] for (int j = 0; j < 5; j++) {
+                if (j >= nSpot) break;
+                float fj = (float)j;
+                float cx = iqhash(float2(scratchSeed * 1.13 + fj * 23.7, 41.3)) * imgW;
+                float cy = iqhash(float2(scratchSeed * 1.13 + fj * 37.9, 47.1)) * imgH;
+                float cr = iqhash(float2(scratchSeed * 1.13 + fj * 51.1, 13.9));
+                float ct = iqhash(float2(scratchSeed * 1.13 + fj * 67.3, 19.3));
+                float rad = 1.5 + 4.5 * cr;
+                // 边缘不规则: 像素级hash扰动半径
+                float ir = 0.8 + 0.5 * iqhash(ppx * 0.9 + scratchSeed);
+                float d = length(ppx - float2(cx, cy)) / (rad * ir);
+                float spot = smoothstep(1.0, 0.55, d);
+                if (spot > 0.001) {
+                    float lum = dot(rgb, float3(0.299, 0.587, 0.114));
+                    float3 moldC = (ct < 0.5) ? float3(0.32, 0.27, 0.19) * (0.4 + 0.8 * lum)
+                                              : float3(0.90, 0.87, 0.80) * (0.6 + 0.5 * lum);
+                    rgb = lerp(rgb, moldC, spot * 0.6 * vintageAmt);
+                }
+            }
         }
 
         // 7. 胶片噪点 (真实胶片效果: 基于亮度增强暗部噪点, 高斯分布, RGB独立)
-        // 胶片/复古效果附带颗粒: film*0.4 / vintage*0.35 (与独立噪点量叠加)
-        float noiseStrength = noiseAmt + filmAmt * 0.4 + vintageAmt * 0.35;
-        if (noiseStrength > 0.001) {
+        if (noiseAmt > 0.001) {
             // 使用整数像素坐标做hash, 避免float精度问题导致斜条纹
             float px = floor(i.pos.x);
             float py = floor(i.pos.y);
@@ -255,7 +293,7 @@
             float lum = dot(rgb, float3(0.299, 0.587, 0.114));
             float darkBoost = 1.0 + (1.0 - lum) * 0.8;
             // 高斯近似 (3次uniform求和→更接近高斯分布)
-            float strength = noiseStrength * darkBoost * 0.35;
+            float strength = noiseAmt * darkBoost * 0.35;
             float nr = (iqhash(float2(px+31.7, py)) + iqhash(float2(px, py+48.9)) + iqhash(float2(px+7.3, py+22.1)) - 1.5) * strength;
             float ng = (iqhash(float2(px+73.2, py+5.0)) + iqhash(float2(px+1.0, py+91.5)) + iqhash(float2(px+44.0, py+33.0)) - 1.5) * strength;
             float nb = (iqhash(float2(px+12.4, py+88.0)) + iqhash(float2(px+99.0, py+65.8)) + iqhash(float2(px+55.0, py+11.0)) - 1.5) * strength;
@@ -263,14 +301,12 @@
         }
 
         // 8. 暗角: vignetteSize=0时无暗角, 越大暗角越强/范围越大
-        // 复古/胶片效果附带暗角: vintage*0.5 / film*0.35 (与独立暗角叠加)
-        float vigTotal = vignetteAmt + filmAmt * 0.35 + vintageAmt * 0.5;
-        if (vigTotal > 0.001) {
+        if (vignetteAmt > 0.001) {
             float2 d = i.uv - 0.5;
             float maxDiag = length(float2(0.5, 0.5));
             float dist = length(d) / maxDiag; // 0=center, 1=corner
-            // vignetteSize越大, 暗角起始位置越往中心延伸; vigTotal是总强度(独立+滤镜附带)
-            float v = 1.0 - smoothstep(max(0.001, 1.0 - vignetteSize), 1.0, dist) * vigTotal;
+            // vignetteSize越大, 暗角起始位置越往中心延伸; vignetteAmt是基础强度
+            float v = 1.0 - smoothstep(max(0.001, 1.0 - vignetteSize), 1.0, dist) * vignetteAmt;
             rgb *= v;
         }
 

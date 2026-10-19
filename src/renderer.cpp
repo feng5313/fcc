@@ -845,6 +845,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                         a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
                         a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
                         a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
+                        a.film_amount!=p.film_amount || a.vintage_amount!=p.vintage_amount ||
                         a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
                         a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
                         a.beauty_eye_brighten!=p.beauty_eye_brighten;
@@ -879,6 +880,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                         ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
                         ap.sharpenAmount=a.sharpen_amount; ap.noiseAmount=a.noise_amount;
                         ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+                        ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
+                        ap.scratchSeed=a.scratch_seed;
                         ap.imgW=(float)texW; ap.imgH=(float)texH;
                         return ap;
                     };

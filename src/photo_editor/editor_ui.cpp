@@ -1876,6 +1876,7 @@ void editorBakeFilters(){
     ap.noiseAmount=a.noise_amount;
     ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
     ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
+    ap.scratchSeed=a.scratch_seed;
     ap.imgW=(float)w; ap.imgH=(float)h;
     render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
     render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
@@ -5711,6 +5712,11 @@ void editorPreRenderAdjust(){
     }
 
     auto& a = ctx.adjustData;
+    // 复古划痕随机种子: 首次应用复古效果时生成并随参数持久化(每图划痕不同, 会话间稳定)
+    if (a.vintage_amount > 0.001f && a.scratch_seed <= 0.0f) {
+        a.scratch_seed = (float)(rand() % 100000 + 1);
+        editorSaveAdjustData();
+    }
     bool hasBlur = a.blur_radius > 0.5f;
     bool hasBeautySmooth = a.beauty_smooth > 0.001f;
     bool hasBeautyAdjust = (a.beauty_whiten > 0.001f || a.beauty_redden > 0.001f ||
@@ -5742,6 +5748,7 @@ void editorPreRenderAdjust(){
         ap.noiseAmount=a.noise_amount;
         ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
         ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
+        ap.scratchSeed=a.scratch_seed;
         ap.imgW=(float)w; ap.imgH=(float)h;
         return ap;
     };
