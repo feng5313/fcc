@@ -2100,6 +2100,113 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
 #endif
 }
 
+// ── 调光调色/滤镜/美颜 共享渲染 (编辑器工具面板与图片参数面板共用, 唯一实现) ──
+// onAdjust: 任意参数值变化(滑条/恢复)后回调; headerFlags: CollapsingHeader附加flags
+
+// 共用小组件: 组恢复按钮(分组标题行右侧) + 滑条行(值真实变化时回调)
+template <typename F>
+static void adjResetBtn(const char* label, const std::function<void()>& onAdjust,
+                        F&& resetVals){
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x+ImGui::GetCursorPosX()-40);
+    ImGui::PushID(label);
+    if(ImGui::SmallButton(_("恢复"))){
+        resetVals();
+        onAdjust();
+    }
+    ImGui::PopID();
+}
+static void adjSliderRow(const char* id,float* v,float mn,float mx,
+                         const char* label,const std::function<void()>& onAdjust){
+    if(sliderRow(id,v,mn,mx,label))
+        onAdjust();
+}
+
+void renderToneSection(EditorAdjustData& adj,
+                       const std::function<void()>& onAdjust,
+                       int headerFlags) {
+    if(ImGui::CollapsingHeader(_("调光调色"), headerFlags)){
+        ImGui::Separator();ImGui::Text("%s",_("HDR"));
+        adjResetBtn("reset_hdr",onAdjust,[&](){adj.hdr_exposure=0;adj.hdr_highlight=0;adj.hdr_shadow=0;});
+        adjSliderRow("##hexp",&adj.hdr_exposure,-2,2,_("曝光"),onAdjust);
+        adjSliderRow("##hhl",&adj.hdr_highlight,0,100,_("高光"),onAdjust);
+        adjSliderRow("##hsh",&adj.hdr_shadow,0,100,_("阴影"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("亮度/对比度"));
+        adjResetBtn("reset_bc",onAdjust,[&](){adj.bc_brightness=0;adj.bc_contrast=0;});
+        adjSliderRow("##sb",&adj.bc_brightness,-100,100,_("亮度"),onAdjust);
+        adjSliderRow("##sc",&adj.bc_contrast,-100,100,_("对比度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("色相/饱和度"));
+        adjResetBtn("reset_hsl",onAdjust,[&](){adj.hsl_hue=0;adj.hsl_saturation=0;adj.hsl_lightness=0;});
+        adjSliderRow("##sh",&adj.hsl_hue,-180,180,_("色相"),onAdjust);
+        adjSliderRow("##ss",&adj.hsl_saturation,-100,100,_("饱和度"),onAdjust);
+        adjSliderRow("##sl",&adj.hsl_lightness,-100,100,_("明度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("色阶"));
+        adjResetBtn("reset_lv",onAdjust,[&](){adj.levels_black=0;adj.levels_white=255;adj.levels_gamma=1.0f;});
+        adjSliderRow("##sbp",&adj.levels_black,0,254,_("黑场"),onAdjust);
+        adjSliderRow("##swp",&adj.levels_white,adj.levels_black+1,255,_("白场"),onAdjust);
+        adjSliderRow("##sgamma",&adj.levels_gamma,0.1f,9.99f,_("Gamma"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("色彩平衡"));
+        adjResetBtn("reset_cb",onAdjust,[&](){adj.cb_temp=0;adj.cb_tint=0;});
+        adjSliderRow("##stemp",&adj.cb_temp,-100,100,_("色温"),onAdjust);
+        adjSliderRow("##stint",&adj.cb_tint,-100,100,_("色调"),onAdjust);
+    }
+}
+
+// 滤镜分类渲染 (onAdjust见上; showApply: 底部"应用"烘焙按钮, 仅编辑器)
+void renderFilterSection(EditorAdjustData& adj,
+                         const std::function<void()>& onAdjust,
+                         bool showApply,
+                         int headerFlags) {
+    if(ImGui::CollapsingHeader(_("滤镜"), headerFlags)){
+        ImGui::Separator();ImGui::Text("%s",_("高斯模糊"));
+        adjResetBtn("reset_blur",onAdjust,[&](){adj.blur_radius=0;});
+        adjSliderRow("##blurR",&adj.blur_radius,0.1f,50,_("半径"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("锐化"));
+        adjResetBtn("reset_sharp",onAdjust,[&](){adj.sharpen_amount=0;});
+        adjSliderRow("##sharpA",&adj.sharpen_amount,0,5,_("锐化量"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("噪点"));
+        adjResetBtn("reset_noise",onAdjust,[&](){adj.noise_amount=0;});
+        adjSliderRow("##noiseA",&adj.noise_amount,0,1,_("噪点量"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("暗角"));
+        adjResetBtn("reset_vig",onAdjust,[&](){adj.vignette_amount=0;adj.vignette_size=1;});
+        adjSliderRow("##vigA",&adj.vignette_amount,0,2,_("强度"),onAdjust);
+        adjSliderRow("##vigS",&adj.vignette_size,0.f,1.f,_("大小"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("胶片效果"));
+        adjResetBtn("reset_film",onAdjust,[&](){adj.film_amount=0;});
+        adjSliderRow("##filmA",&adj.film_amount,0,1,_("强度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("复古效果"));
+        adjResetBtn("reset_vintage",onAdjust,[&](){adj.vintage_amount=0;});
+        adjSliderRow("##vintageA",&adj.vintage_amount,0,1,_("强度"),onAdjust);
+        if(showApply){
+            // 底部"应用": 滤镜效果烘焙到图片像素, 滤镜恢复默认(调光调色/美颜保持)
+            ImGui::Separator();
+            if(ImGui::Button(_("应用"),ImVec2(-1,0)))
+                editorBakeFilters();
+        }
+    }
+}
+
+void renderBeautySection(EditorAdjustData& adj,
+                         const std::function<void()>& onAdjust,
+                         int headerFlags) {
+    if(ImGui::CollapsingHeader(_("美颜"), headerFlags)){
+        ImGui::Separator();ImGui::Text("%s",_("磨皮"));
+        adjResetBtn("reset_bsmooth",onAdjust,[&](){adj.beauty_smooth=0;});
+        adjSliderRow("##bsmooth",&adj.beauty_smooth,0.f,1.f,_("强度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("美白"));
+        adjResetBtn("reset_bwhiten",onAdjust,[&](){adj.beauty_whiten=0;});
+        adjSliderRow("##bwhiten",&adj.beauty_whiten,0.f,1.f,_("强度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("红润"));
+        adjResetBtn("reset_bredden",onAdjust,[&](){adj.beauty_redden=0;});
+        adjSliderRow("##bredden",&adj.beauty_redden,0.f,1.f,_("强度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("锐化"));
+        adjResetBtn("reset_bsharp",onAdjust,[&](){adj.beauty_sharpen=0;});
+        adjSliderRow("##bsharp",&adj.beauty_sharpen,0.f,1.f,_("强度"),onAdjust);
+        ImGui::Separator();ImGui::Text("%s",_("亮眼"));
+        adjResetBtn("reset_beye",onAdjust,[&](){adj.beauty_eye_brighten=0;});
+        adjSliderRow("##beye",&adj.beauty_eye_brighten,0.f,1.f,_("强度"),onAdjust);
+    }
+}
+
 static void renderInlinePanels(){
     auto&ctx=editorCtx();
 
@@ -2108,83 +2215,10 @@ static void renderInlinePanels(){
     // GPU调光调色 pipeline 已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // 此处仅负责UI控件渲染
 
-    auto resetBtnAdj=[&](const char* label, std::function<void()> resetVals){
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x+ImGui::GetCursorPosX()-40);
-        ImGui::PushID(label);
-        if(ImGui::SmallButton(_("恢复"))){
-            resetVals();
-            s_adjPrevInit = false;
-        }
-        ImGui::PopID();
-    };
-
-    if(ImGui::CollapsingHeader(_("调光调色"))){
-        ImGui::Separator();ImGui::Text("%s",_("HDR"));
-        resetBtnAdj("reset_hdr",[&](){ctx.adjustData.hdr_exposure=0;ctx.adjustData.hdr_highlight=0;ctx.adjustData.hdr_shadow=0;});
-        sliderRow("##hexp",&ctx.adjustData.hdr_exposure,-2,2,_("曝光"));
-        sliderRow("##hhl",&ctx.adjustData.hdr_highlight,0,100,_("高光"));
-        sliderRow("##hsh",&ctx.adjustData.hdr_shadow,0,100,_("阴影"));
-        ImGui::Separator();ImGui::Text("%s",_("亮度/对比度"));
-        resetBtnAdj("reset_bc",[&](){ctx.adjustData.bc_brightness=0;ctx.adjustData.bc_contrast=0;});
-        sliderRow("##sb",&ctx.adjustData.bc_brightness,-100,100,_("亮度"));
-        sliderRow("##sc",&ctx.adjustData.bc_contrast,-100,100,_("对比度"));
-        ImGui::Separator();ImGui::Text("%s",_("色相/饱和度"));
-        resetBtnAdj("reset_hsl",[&](){ctx.adjustData.hsl_hue=0;ctx.adjustData.hsl_saturation=0;ctx.adjustData.hsl_lightness=0;});
-        sliderRow("##sh",&ctx.adjustData.hsl_hue,-180,180,_("色相"));
-        sliderRow("##ss",&ctx.adjustData.hsl_saturation,-100,100,_("饱和度"));
-        sliderRow("##sl",&ctx.adjustData.hsl_lightness,-100,100,_("明度"));
-        ImGui::Separator();ImGui::Text("%s",_("色阶"));
-        resetBtnAdj("reset_lv",[&](){ctx.adjustData.levels_black=0;ctx.adjustData.levels_white=255;ctx.adjustData.levels_gamma=1.0f;});
-        sliderRow("##sbp",&ctx.adjustData.levels_black,0,254,_("黑场"));
-        sliderRow("##swp",&ctx.adjustData.levels_white,ctx.adjustData.levels_black+1,255,_("白场"));
-        sliderRow("##sgamma",&ctx.adjustData.levels_gamma,0.1f,9.99f,_("Gamma"));
-        ImGui::Separator();ImGui::Text("%s",_("色彩平衡"));
-        resetBtnAdj("reset_cb",[&](){ctx.adjustData.cb_temp=0;ctx.adjustData.cb_tint=0;});
-        sliderRow("##stemp",&ctx.adjustData.cb_temp,-100,100,_("色温"));
-        sliderRow("##stint",&ctx.adjustData.cb_tint,-100,100,_("色调"));
-    }
-    if(ImGui::CollapsingHeader(_("滤镜"))){
-        ImGui::Separator();ImGui::Text("%s",_("高斯模糊"));
-        resetBtnAdj("reset_blur",[&](){ctx.adjustData.blur_radius=0;});
-        sliderRow("##blurR",&ctx.adjustData.blur_radius,0.1f,50,_("半径"));
-        ImGui::Separator();ImGui::Text("%s",_("锐化"));
-        resetBtnAdj("reset_sharp",[&](){ctx.adjustData.sharpen_amount=0;});
-        sliderRow("##sharpA",&ctx.adjustData.sharpen_amount,0,5,_("锐化量"));
-        ImGui::Separator();ImGui::Text("%s",_("噪点"));
-        resetBtnAdj("reset_noise",[&](){ctx.adjustData.noise_amount=0;});
-        sliderRow("##noiseA",&ctx.adjustData.noise_amount,0,1,_("噪点量"));
-        ImGui::Separator();ImGui::Text("%s",_("暗角"));
-        resetBtnAdj("reset_vig",[&](){ctx.adjustData.vignette_amount=0;ctx.adjustData.vignette_size=1;});
-        sliderRow("##vigA",&ctx.adjustData.vignette_amount,0,2,_("强度"));
-        sliderRow("##vigS",&ctx.adjustData.vignette_size,0.f,1.f,_("大小"));
-        ImGui::Separator();ImGui::Text("%s",_("胶片效果"));
-        resetBtnAdj("reset_film",[&](){ctx.adjustData.film_amount=0;});
-        sliderRow("##filmA",&ctx.adjustData.film_amount,0,1,_("强度"));
-        ImGui::Separator();ImGui::Text("%s",_("复古效果"));
-        resetBtnAdj("reset_vintage",[&](){ctx.adjustData.vintage_amount=0;});
-        sliderRow("##vintageA",&ctx.adjustData.vintage_amount,0,1,_("强度"));
-        // 底部"应用": 滤镜效果烘焙到图片像素, 滤镜恢复默认(调光调色/美颜保持)
-        ImGui::Separator();
-        if(ImGui::Button(_("应用"),ImVec2(-1,0)))
-            editorBakeFilters();
-    }
-    if(ImGui::CollapsingHeader(_("美颜"))){
-        ImGui::Separator();ImGui::Text("%s",_("磨皮"));
-        resetBtnAdj("reset_bsmooth",[&](){ctx.adjustData.beauty_smooth=0;});
-        sliderRow("##bsmooth",&ctx.adjustData.beauty_smooth,0.f,1.f,_("强度"));
-        ImGui::Separator();ImGui::Text("%s",_("美白"));
-        resetBtnAdj("reset_bwhiten",[&](){ctx.adjustData.beauty_whiten=0;});
-        sliderRow("##bwhiten",&ctx.adjustData.beauty_whiten,0.f,1.f,_("强度"));
-        ImGui::Separator();ImGui::Text("%s",_("红润"));
-        resetBtnAdj("reset_bredden",[&](){ctx.adjustData.beauty_redden=0;});
-        sliderRow("##bredden",&ctx.adjustData.beauty_redden,0.f,1.f,_("强度"));
-        ImGui::Separator();ImGui::Text("%s",_("锐化"));
-        resetBtnAdj("reset_bsharp",[&](){ctx.adjustData.beauty_sharpen=0;});
-        sliderRow("##bsharp",&ctx.adjustData.beauty_sharpen,0.f,1.f,_("强度"));
-        ImGui::Separator();ImGui::Text("%s",_("亮眼"));
-        resetBtnAdj("reset_beye",[&](){ctx.adjustData.beauty_eye_brighten=0;});
-        sliderRow("##beye",&ctx.adjustData.beauty_eye_brighten,0.f,1.f,_("强度"));
-    }
+    // 调光调色/滤镜/美颜: 与图片参数面板共用渲染 (变化时强制GPU调色重同步)
+    renderToneSection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
+    renderFilterSection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
+    renderBeautySection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
     // GPU调光调色已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // ── 画布设置 ──
     if(ImGui::CollapsingHeader(_("画布设置"))){
@@ -5694,6 +5728,7 @@ void editorPreRenderAdjust(){
             a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
             a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
             a.film_amount!=p.film_amount || a.vintage_amount!=p.vintage_amount ||
+            a.scratch_seed!=p.scratch_seed ||
             a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
             a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
             a.beauty_eye_brighten!=p.beauty_eye_brighten;
@@ -5714,7 +5749,7 @@ void editorPreRenderAdjust(){
     auto& a = ctx.adjustData;
     // 复古划痕随机种子: 首次应用复古效果时生成并随参数持久化(每图划痕不同, 会话间稳定)
     if (a.vintage_amount > 0.001f && a.scratch_seed <= 0.0f) {
-        a.scratch_seed = (float)(rand() % 100000 + 1);
+        ensureVintageScratchSeed(a);
         editorSaveAdjustData();
     }
     bool hasBlur = a.blur_radius > 0.5f;

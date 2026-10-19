@@ -2072,9 +2072,37 @@ static ImVec2 s_curvePhysicsWinSize(0, 0);
 static bool s_curvePhysicsWinValid = false;
 
 void openPhysicsParams() { s_physicsParamsOpen = true; }
+
+// ── 图片参数面板: 滤镜实时调节+持久化 ──
+// 打开期间从.fcc.json加载整份adjust(保留调光调色/美颜字段, 仅修改滤镜字段);
+// 拖动滑条时写editor实时槽(renderer直接取用, 60fps实时反馈),
+// 落盘防抖0.4s; 面板关闭/切图/进编辑器时立即flush保证不丢数据。
+static editor::EditorAdjustData s_ppAdjust;   // 面板当前adjust数据
+static std::string s_ppAdjustPath;            // 所属图片路径
+static bool s_ppAdjustDirty = false;          // 待落盘
+static double s_ppAdjustLastEdit = -1e9;      // 最后编辑时刻(防抖基准)
+
+// 防抖落盘: dirty且距最后编辑≥0.4s时写.fcc.json (拖动中最多2.5次/秒)
+static void ppAdjustTrySave(double now) {
+  if (s_ppAdjustDirty && now - s_ppAdjustLastEdit >= 0.4 &&
+      !s_ppAdjustPath.empty()) {
+    s_ppAdjustDirty = false;
+    editor::saveAdjustDataForPath(s_ppAdjustPath, s_ppAdjust);
+  }
+}
+// 立即落盘+清实时槽 (面板任何关闭路径兜底, 幂等)
+static void ppAdjustFlush() {
+  if (s_ppAdjustDirty && !s_ppAdjustPath.empty()) {
+    s_ppAdjustDirty = false;
+    editor::saveAdjustDataForPath(s_ppAdjustPath, s_ppAdjust);
+  }
+  editor::clearLiveAdjust();
+}
+
 void closePhysicsParams() {
   s_physicsParamsOpen = false;
   s_physicsParamsWinValid = false;
+  ppAdjustFlush();
 }
 void togglePhysicsParams() {
   if (s_physicsParamsOpen)
@@ -6041,6 +6069,11 @@ void renderSettingsWindow() {
 // ============================================================================
 
 void renderPhysicsParamsWindow() {
+  // 开合沿检测: (重)打开时强制从.fcc.json重载滤镜数据(期间可能经编辑器改过)
+  static bool s_ppOpenPrev = false;
+  bool ppJustOpened = (s_physicsParamsOpen && !s_ppOpenPrev);
+  s_ppOpenPrev = s_physicsParamsOpen;
+
   if (!s_physicsParamsOpen)
     return;
 
@@ -6120,7 +6153,7 @@ void renderPhysicsParamsWindow() {
   }
 
   float initW = 520.0f;
-  float initH = 660.0f; // 含“设置”类别, 默认高度略增(仍可调整)
+  float initH = 400.0f; // 默认仅"设置"展开(其余折叠), 高度相应减小(可调)
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
@@ -6130,8 +6163,7 @@ void renderPhysicsParamsWindow() {
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
                           ImGuiCond_Appearing);
 
-  ImGuiWindowFlags flags =
-      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse; // 滚动条自动显示/隐藏
   std::string title = std::string(_("图片参数")) + "###PhysicsParamsWin";
   bool open = s_physicsParamsOpen;
   ImGui::Begin(title.c_str(), &open, flags);
@@ -6139,6 +6171,7 @@ void renderPhysicsParamsWindow() {
   if (!s_physicsParamsOpen) {
     ImGui::End();
     s_physicsParamsWinValid = false;
+    ppAdjustFlush(); // X按钮关闭: 立即落盘+清实时槽
     return;
   }
 
@@ -6159,9 +6192,7 @@ void renderPhysicsParamsWindow() {
                       imgPath.substr(imgPath.find_last_of("\\/") + 1).c_str());
 
   // ---- 设置 (阴影/背景音乐/音量) ----
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _("设置"));
-  {
+  if (ImGui::CollapsingHeader(_("设置"), ImGuiTreeNodeFlags_DefaultOpen)) {
     // 背景音乐路径输入框缓冲 (切图/浏览选曲后重载)
     static char s_bgmBuf[1024] = "";
     static std::string s_bgmBufImg; // 输入框缓冲所属图片
@@ -6293,9 +6324,8 @@ void renderPhysicsParamsWindow() {
     }
   }
 
-  // ---- 微风 (布料上方/设置下方) ----
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _("微风"));
+  // ---- 微风 (布料上方/设置下方; 默认折叠) ----
+  if (ImGui::CollapsingHeader(_("微风"))) {
   if (uiSliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
                    60.0f, "%.1f"))
     s_ppDirty = true;
@@ -6315,11 +6345,45 @@ void renderPhysicsParamsWindow() {
                    "%.3f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
-                   "%.2f"))
+                    "%.2f"))
     s_ppDirty = true;
+  } // 微风
 
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _("布料"));
+  // ---- 调光调色/滤镜/美颜 (复用编辑器工具面板共享渲染; 调节经实时槽实时生效,
+  //      防抖持久化到.fcc.json adjust字段; 数据为整份adjust含全部三类参数) ----
+  {
+    // 数据重键: 面板(重)打开/切图 → 从.fcc.json加载整份adjust
+    // (保证重开面板时滑条/选项数值同步为持久化数据)
+    if (ppJustOpened || s_ppAdjustPath != imgPath) {
+      if (s_ppAdjustDirty && !s_ppAdjustPath.empty())
+        editor::saveAdjustDataForPath(s_ppAdjustPath, s_ppAdjust); // 旧图落盘
+      s_ppAdjustPath = imgPath;
+      editor::editorLoadAdjustDataForPath(imgPath, s_ppAdjust);
+      s_ppAdjustDirty = false;
+      // 老数据有复古效果但无划痕种子 → 生成并立即落盘
+      // (写盘递增磁盘代数 → renderer重载, scratch_seed比对触发重渲染出划痕)
+      if (s_ppAdjust.vintage_amount > 0.001f &&
+          s_ppAdjust.scratch_seed <= 0.0f) {
+        editor::ensureVintageScratchSeed(s_ppAdjust);
+        editor::saveAdjustDataForPath(imgPath, s_ppAdjust);
+        editor::setLiveAdjust(imgPath, s_ppAdjust);
+      }
+    }
+    // 任意参数修改: 写实时槽(renderer下帧生效) + 防抖落盘
+    // (默认折叠, 仅"设置"默认展开)
+    auto ppAdjustChanged = [&]() {
+      editor::ensureVintageScratchSeed(s_ppAdjust); // 复古首次应用→生成划痕种子
+      s_ppAdjustDirty = true;
+      s_ppAdjustLastEdit = ImGui::GetTime();
+      editor::setLiveAdjust(imgPath, s_ppAdjust);
+    };
+    editor::renderToneSection(s_ppAdjust, ppAdjustChanged);
+    editor::renderFilterSection(s_ppAdjust, ppAdjustChanged,
+                                /*showApply=*/false);
+    editor::renderBeautySection(s_ppAdjust, ppAdjustChanged);
+  } // 调光调色/滤镜/美颜
+
+  if (ImGui::CollapsingHeader(_("布料"))) {
   if (uiSliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
@@ -6345,9 +6409,9 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (uiSliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f, "%.2f"))
     s_ppDirty = true;
+  } // 布料
 
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _("全图布料"));
+  if (ImGui::CollapsingHeader(_("全图布料"))) {
   if (uiSliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
@@ -6366,32 +6430,35 @@ void renderPhysicsParamsWindow() {
                     0.0f, 5.0f, "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
-                   2.0f, "%.2f"))
+                    2.0f, "%.2f"))
     s_ppDirty = true;
+  } // 全图布料
 
   ImGui::PopItemWidth();
 
-  // 按钮: 重置为全局默认 + 保存
+  // 按钮: 清除本图参数 + 关闭
   ImGui::Separator();
-  if (ImGui::Button(_("重置为全局默认"), ImVec2(contentW * 0.5f, 0))) {
-    // 从全局默认值恢复物理+微风字段 (不能用当前g_config，因为可能已被本图参数覆盖)。
-    // 该图声浪覆盖(如有)是独立数据, 不随物理参数重置。
-    params.adoptPhysicsFrom(getGlobalPhysicsDefaults());
-    params.active = true;
-    params.applyToConfig(g_config);
-    s_ppDirty = true;
-    v.needsUpdate = true;
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.45f, 0))) {
+  if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.5f, 0))) {
     params.active = false;
     g_overlay.imagePhysics.erase(imgPath);
     // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
     getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
     bgm::stop();    // 设置(含背景音乐)一并清除
+    // 调光调色/滤镜/美颜一并清除: 丢弃未落盘编辑→重置默认→删除adjust字段
+    // →清实时槽(renderer回退磁盘=原图)
+    s_ppAdjustDirty = false;
+    s_ppAdjust = editor::EditorAdjustData{};
+    editor::saveAdjustDataForPath(imgPath, s_ppAdjust); // isDefault→删adjust
+    editor::clearLiveAdjust();
     v.needsUpdate = true; // 阴影恢复全局默认
     closePhysicsParams();
+    ImGui::End();
+    return;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(_("关闭"), ImVec2(contentW * 0.45f, 0))) {
+    closePhysicsParams(); // 含滤镜等adjust立即落盘+清实时槽
     ImGui::End();
     return;
   }
@@ -6405,6 +6472,9 @@ void renderPhysicsParamsWindow() {
     g_overlay.save(imgPath);
     v.needsUpdate = true;
   }
+
+  // 滤镜防抖落盘 (拖动停止0.4s后写.fcc.json; 关闭面板时ppAdjustFlush兜底)
+  ppAdjustTrySave(ImGui::GetTime());
 }
 
 // ============================================================================

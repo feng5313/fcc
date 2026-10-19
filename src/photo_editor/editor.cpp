@@ -3830,12 +3830,18 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
     return a;
 }
 
-void editorSaveAdjustData() {
-    auto& ctx = g_ctx;
-    if (ctx.sourceImagePath.empty()) return;
+// 保存指定图片的adjustData到{目录}/.fcc_cache/{文件名}.fcc.json
+// (保留同文件内curves/physics等其他字段; 默认值时删除adjust字段)
+// 成功写盘(含删除)时递增磁盘代数 → renderer强制重载(清除本图参数等即时生效)
+static std::atomic<uint64_t> s_adjustDiskGen{0};
+uint64_t adjustDiskGeneration() {
+    return s_adjustDiskGen.load(std::memory_order_relaxed);
+}
+bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData& d) {
+    if (imagePath.empty()) return false;
 
-    std::string cachePath = getFccCacheJsonPath(ctx.sourceImagePath);
-    std::string cacheDir = getFccCacheDir(ctx.sourceImagePath);
+    std::string cachePath = getFccCacheJsonPath(imagePath);
+    std::string cacheDir = getFccCacheDir(imagePath);
 
     // 确保 .fcc_cache 目录存在(隐藏)
     fccEnsureHiddenDir(fs::u8path(cacheDir));
@@ -3850,12 +3856,12 @@ void editorSaveAdjustData() {
     }
     if (!imgObj.is_object()) imgObj = json::object();
 
-    if (ctx.adjustData.isDefault()) {
+    if (d.isDefault()) {
         // 参数为默认值: 删除adjust字段
         if (imgObj.contains("adjust"))
             imgObj.erase("adjust");
     } else {
-        imgObj["adjust"] = adjustDataToJson(ctx.adjustData);
+        imgObj["adjust"] = adjustDataToJson(d);
     }
 
     // 如果 imgObj 为空对象（所有字段都被删除），删除整个文件
@@ -3863,19 +3869,67 @@ void editorSaveAdjustData() {
         std::error_code rmEc;
         fs::remove(fs::u8path(cachePath), rmEc);
         dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
-        return;
+        s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
+        return true;
     }
 
     // 写文件
     std::ofstream f = openUtf8Ofstream_ed(cachePath);
     if (!f) {
         dbgPrint("[editor] saveAdjustData: FAILED to open %s\n", cachePath.c_str());
-        return;
+        return false;
     }
     f << imgObj.dump(2);
     f.close();
     setFileHidden_ed(cachePath);
     dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
+    s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void editorSaveAdjustData() {
+    auto& ctx = g_ctx;
+    if (ctx.sourceImagePath.empty()) return;
+    saveAdjustDataForPath(ctx.sourceImagePath, ctx.adjustData);
+}
+
+// ── 看图模式实时滤镜槽 (图片参数面板↔renderer) ──
+// 面板拖动滑条时UI线程写槽, renderer每帧getLiveAdjust取新鲜数据(60fps实时
+// 反馈, 拖动期间零磁盘I/O); 落盘由面板侧防抖, 清槽后renderer回退磁盘缓存。
+// 路径归一化: 面板传g_overlay.currentImage('/'分隔符), renderer传entry.path
+// ('\'分隔符), 裸字符串比较会miss → 统一'/' (与OverlayState::setCurrentImage
+// 同款归一化, 保证两侧key一致)。
+static std::string liveAdjKey(const std::string& imagePath) {
+    std::string k = imagePath;
+    for (char& c : k)
+        if (c == '\\') c = '/';
+    return k;
+}
+
+static std::mutex s_liveAdjMu;
+static std::string s_liveAdjPath;          // 已归一化
+static EditorAdjustData s_liveAdjData;
+static bool s_liveAdjValid = false;
+
+void setLiveAdjust(const std::string& imagePath, const EditorAdjustData& d) {
+    std::lock_guard<std::mutex> lk(s_liveAdjMu);
+    s_liveAdjPath = liveAdjKey(imagePath);
+    s_liveAdjData = d;
+    s_liveAdjValid = true;
+}
+
+void clearLiveAdjust() {
+    std::lock_guard<std::mutex> lk(s_liveAdjMu);
+    s_liveAdjValid = false;
+    s_liveAdjPath.clear();
+}
+
+bool getLiveAdjust(const std::string& imagePath, EditorAdjustData& out) {
+    std::lock_guard<std::mutex> lk(s_liveAdjMu);
+    if (!s_liveAdjValid || s_liveAdjPath != liveAdjKey(imagePath))
+        return false;
+    out = s_liveAdjData;
+    return true;
 }
 
 // 辅助: 从拆分文件读取单张图片的 adjust 字段
@@ -3983,8 +4037,9 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
             if (a.scratch_seed <= 0.0f) a.scratch_seed = (float)(rand() % 100000 + 1);
             float seed = a.scratch_seed;
             auto sstepf = [](float v) { v = std::clamp(v, 0.f, 1.f); return v * v * (3.f - 2.f * v); };
-            // 白色细小划痕 (与GPU 6.7一致): 最多28条∝amt; 微小短划(长1%~6%H, 任意方向, 半宽0.5px)
-            int nScr = (int)std::floor(std::clamp(a.vintage_amount, 0.f, 1.f) * 28.f + 0.001f);
+            // 白色细小划痕 (与GPU 6.7一致): 最多84条∝amt(按强度递减);
+            // 短划(长3%~18%H∝amt按强度递减, 任意方向, 半宽0.5px)
+            int nScr = (int)std::floor(std::clamp(a.vintage_amount, 0.f, 1.f) * 84.f + 0.001f);
             for (int i = 0; i < nScr; i++) {
                 float fi = (float)i;
                 float hx = scrHash(seed + fi * 17.31f, 3.7f);
@@ -3994,7 +4049,8 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
                 float hb = scrHash(seed + fi * 73.3f, 2.9f);
                 float ax = hx * w, ay = hy * h;
                 float ang = ha * 6.2832f;
-                float slen = (0.01f + 0.05f * hl) * h;
+                float slen = (0.03f + 0.15f * hl) * h *
+                            std::clamp(a.vintage_amount, 0.f, 1.f); // 长度∝amt(按强度递减)
                 float bx = ax + std::cos(ang) * slen;
                 float by = ay + std::sin(ang) * slen;
                 float bax = bx - ax, bay = by - ay;
