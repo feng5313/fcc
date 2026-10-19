@@ -847,6 +847,7 @@
     "视频面板自动隐藏": "Auto-hide video panel",
     "重启后生效": "Takes effect after restart",
     "音乐": "Music",
+    "视频模式禁止切换线框编辑": "Wireframe editing disabled in video mode",
     "音乐模式禁止速退": "Quick-exit disabled in music mode",
     "音乐模式禁止滚轮切换": "Wheel switching disabled in music mode",
     "音乐视频": "Music & Video",

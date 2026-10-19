@@ -4033,6 +4033,11 @@ void applyResidentMode(bool enabled) {
 
 void toggleOverlayWithResident() {
   auto &v = g_viewer;
+  // 风主令: 视频模式禁止进入线框编辑 (退出方向不限)
+  if (v.isVideo && !g_overlay.visible) {
+    v.showToast(_("视频模式禁止切换线框编辑"));
+    return;
+  }
   g_overlay.toggleVisible();
   if (g_overlay.visible) {
     // 进入线框编辑：保存当前速退状态，临时启用驻留(速退关闭)

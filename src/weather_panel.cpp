@@ -38,6 +38,10 @@ bool g_weatherPanelJustOpened = false;
 } // namespace weather
 
 void weatherTogglePanel() {
+    // 风主令: 视频/GIF模式禁止打开面板 (音乐模式允许); 已开时toggled=关闭, 不受限
+    if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
+        !g_config.weatherPanelOpen)
+        return;
     g_config.weatherPanelOpen = !g_config.weatherPanelOpen;
     if (g_config.weatherPanelOpen)
         weather::g_weatherPanelJustOpened = true;
@@ -552,14 +556,14 @@ void registerWeatherKeybinds() {
 // 独立面板 (K键 / 右键菜单) — 分区组合 (与局部物体属性面板同源)
 // ============================================================================
 // 独立面板当前是否实际显示 — 与 drawWeatherPanel 早退条件同源:
-// 视频/GIF/音乐/快速渲染模式下面板不绘制, 开关开着也不算可见
+// 视频/GIF/快速渲染模式下面板不绘制, 开关开着也不算可见; 音乐模式允许
 // (输入层速退豁免用, 见 input_handler.cpp settingsActive)
 bool isPanelVisible() {
     if (!g_config.weatherPanelOpen) return false;
 #ifdef FCC_USE_DX11
     if (g_fastRenderMode) return false;
 #endif
-    if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) return false;
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif) return false;
     return true;
 }
 
@@ -574,7 +578,7 @@ void drawWeatherPanel() {
 #ifdef FCC_USE_DX11
     if (g_fastRenderMode) return;
 #endif
-    if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) return;
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
 
     static int s_snapX = 0, s_snapY = 0;  // 吸附状态: 0=自由, 1~4=边缘对模式
     static int s_repositionFrames = 0;    // 打开后前N帧用实际尺寸精修对齐
