@@ -1856,9 +1856,10 @@ int main(int argc, char **argv) {
     // sky 6→4, ocean→5): render 全量17(内置2+overlay/cursor 5+hold/flip 3(#2235)
     // +照片编辑器7)/核心7; softbody 6; ripples 5(含#2235 ps_copy); sway 3(vs+ps+
     // csSwaySolver); ornament 2; sky 4(含 ps_mean); ocean 5(含#2180 grid两笔+
-    // 波面信息图); oceanfft 7; contour 8。核心集=core7+6+5+3+2=23。
+    // 波面信息图); oceanfft 7; contour 11(#2272 +cs_semantic_prior/final +
+    // cs_seed_stats 数据驱动语义)。核心集=core7+6+5+3+2=23。
     const int expect = genCore ? (7 + 6 + 5 + 3 + 2)
-                               : (17 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 8);
+                               : (17 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 11);
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",

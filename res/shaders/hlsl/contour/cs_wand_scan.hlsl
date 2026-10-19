@@ -19,8 +19,8 @@ cbuffer CB : register(b0) {
     float gValW;
     float gHsvSum;
     float gSigma2;
-    float gPad2;
-    float gPad3;
+    uint  gSemantic;   // #2272 语义类别(0=魔术棒YCbCr; 否则ObjectKind)
+    float gSemThresh;  // #2272 语义分数判定阈值
     uint  gSeedX;
     uint  gSeedY;
     uint  gCap;
@@ -29,11 +29,28 @@ cbuffer CB : register(b0) {
 
 Texture2D<uint4>       gRgba  : register(t0); // R8G8B8A8_UINT
 StructuredBuffer<float4> gSeedCol : register(t1); // [2i]=YCbCr [2i+1]=HSV
+Texture2D<float>       gScore : register(t2);  // #2272 语义类别分数(R32_FLOAT)
+StructuredBuffer<uint4> gSeedPos : register(t3); // #2272 种子窗口局部xy(生长限距用)
 RWTexture2D<uint>      gLabel : register(u0);
 RWStructuredBuffer<uint> gCounter : register(u1); // [0]=本轮变化像素数
 
 // 与 CPU 端 yccDist2 同源: YCbCr(色度0.25²权重) + HSV多维加权惩罚
+// #2272 语义模式: 判据改为 语义分数≥放宽阈值(×0.8) + 生长限距(≤gSeedX,
+// 到标签种子距离) — 种子过滤用严格semThresh保证种子在类核心, 生长放宽让
+// 先验中等区可连通(区域生长经典扩展); 限距=linecraft式局部性: 阻断"经
+// 相连肤色/同色系远景"蔓延到线框邻域外(人脸→另一脸/手臂, 海→天)
 bool matchSeed(uint x, uint y, uint lab) {
+    if (gSemantic != 0) {
+        if (gScore[int2(x, y)] < gSemThresh * 0.8)
+            return false;
+        if (gSeedX > 0) {
+            uint4 sp = gSeedPos[lab - 1];
+            int2 d = int2((int)x - (int)sp.x, (int)y - (int)sp.y);
+            if (dot(d, d) > (float)gSeedX * (float)gSeedX)
+                return false;
+        }
+        return true;
+    }
     uint4 c = gRgba[int2(x, y)];
     float r = (float)c.x, g = (float)c.y, b = (float)c.z;
     float4 sycc = gSeedCol[2 * (lab - 1)];

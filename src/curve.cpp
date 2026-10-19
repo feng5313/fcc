@@ -3199,14 +3199,27 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   gp.hueWeight = params.hueWeight;
   gp.satWeight = params.satWeight;
   gp.valWeight = params.valWeight;
+  gp.semantic = params.semantic; // #2272 语义识别透传
   std::vector<ImVec2> boundary;
   float ratio = 0;
   if (!contourGpu::fitContourGpu(poly, rgba, W, H, gp, boundary, &ratio)) {
-    if (std::getenv("FCC_FIT_REJECT")) // 诊断默认关, FCC_FIT_REJECT=1开启
-      fprintf(stderr,
-              "[fit-reject] gpu tol=%.1f mode=%d feather=%.1f prec=%.2f\n",
-              params.tolerance, params.mode, params.feather, params.precision);
-    return false; // GPU不可用/匹配溢出/边界退化 — 不改outCurve
+    // #2272 语义匹配失败 → 非语义颜色匹配兜底(线框颜色连通环):
+    // 混合场景(黄昏河面倒影+树丛的草地线框)先验无法认可时仍出结果
+    if (gp.semantic != 0) {
+      gp.semantic = 0;
+      if (!contourGpu::fitContourGpu(poly, rgba, W, H, gp, boundary, &ratio)) {
+        if (std::getenv("FCC_FIT_REJECT"))
+          fprintf(stderr, "[fit-reject] gpu-fallback tol=%.1f\n",
+                  params.tolerance);
+        return false;
+      }
+    } else {
+      if (std::getenv("FCC_FIT_REJECT")) // 诊断默认关
+        fprintf(stderr,
+                "[fit-reject] gpu tol=%.1f mode=%d feather=%.1f prec=%.2f\n",
+                params.tolerance, params.mode, params.feather, params.precision);
+      return false; // GPU不可用/匹配溢出/边界退化 — 不改outCurve
+    }
   }
   profStage("2-gpuwand");
   if (snapRatio)

@@ -435,6 +435,8 @@
     "边界": "Borde",
     "轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)": "Tolerancia de simplificación (px)\nBajo = más puntos de control (detalle)\nAlto = menos puntos (más suave)",
     "匹配失败 — 调整容差或切换外扩/收缩": "Fallo — ajusta la tolerancia o alterna expandir/contraer",
+    "语义识别": "Reconocimiento semántico",
+    "按线框物体属性自动识别目标区域\n(天空/水面/树林/草地/人脸)\n容差=识别严格度, 越大匹配越宽松": "Reconoce automáticamente la región objetivo según el tipo de objeto del marco\n(cielo / agua / bosque / hierba / rostro)\nTolerancia = rigidez del reconocimiento, mayor = más flexible",
     "编辑器": "Editor",
     "看图": "Visor",
     "吸附": "fijado",

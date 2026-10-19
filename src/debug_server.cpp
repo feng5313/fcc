@@ -683,7 +683,9 @@ void handleClientImpl(SOCKET client) {
                                   !queryParam("y").empty() ||
                                   !queryParam("w").empty() ||
                                   !queryParam("h").empty();
-        if (!explicitRect && !fullFrame) {
+        // #2272 默认=viewer.imgRect图像显示区域精确裁剪(含layer=all含UI层
+        // 模式 — 全帧默认只截出图像区, 不再输出窗口外黑边)
+        if (!explicitRect) {
             Env::JsonRef r;
             if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
                 r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {

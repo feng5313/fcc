@@ -131,6 +131,13 @@ static float s_afSnapRatio = 0;
 static ImVec2 s_afWinPos(0, 0), s_afWinSize(0, 0);
 static bool s_afTouched = false;    // 用户已改过参数(首次改时pushUndo)
 static bool s_afDirty = false;      // 拟合结果未落盘(滑块停止时flush)
+// #2272 拟合失败自动重试: GPU专用设备为后台懒初始化(#2228), 首次拟合大概率
+// 落在就绪前 — 失败后定时自动补跑直至就绪成功或额度耗尽(真失败也有限次)
+static int s_afRetryLeft = 0;       // 剩余自动重试次数
+static double s_afRetryDue = 0;     // 下次自动重试时刻(ImGui::GetTime秒)
+static bool s_afEverFitOk = false;  // #2272 进程内曾成功过一次(此后不再自动重试)
+static bool s_afParamDirty = false; // #2272 参数变化待发起(防抖)
+static double s_afParamDue = 0;     // 参数防抖到期时刻
 // 异步拟合状态: curveAutoFitContour 单次 250-400ms+, 同步调用
 // 阻塞 UI 线程 → 拟合移到后台分离线程, UI 线程每帧只收取结果。
 // gen=会话代数(open/confirm/cancel 时++) — 迟到的旧会话结果按代数作废不应用。
@@ -193,11 +200,16 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     s_afCurveIdx = curveIdx;
     s_afOrigCurve = curves[curveIdx];
     s_afParams = ContourFitParams();          // 默认参数
+    // #2272 属性线框(天空/水面/树林/草地/人脸)默认启用语义识别匹配
+    s_afParams.semantic = objectKindSemanticClass(curves[curveIdx].objectKind);
     s_afLastFitParams = ContourFitParams{-1, -1, -1, -1}; // 哨兵: tolerance<0强制首次拟合
     s_afLastFitOk = false;
     s_afSnapRatio = 0;
     s_afTouched = false;
     s_afDirty = false;
+    // #2272 GPU后台初始化就绪竞态的自动重试额度(0.4s间隔×20≈8s窗口)
+    s_afRetryLeft = 20;
+    s_afRetryDue = 0;
     // 异步状态复位: 代数++作废旧会话在途结果(在途线程自然跑完, 结果被丢弃)
     s_afGen.fetch_add(1, std::memory_order_release);
     s_afResultReady.store(false, std::memory_order_release);
@@ -420,12 +432,23 @@ void renderAutoFitContourWindow() {
             // 用发起时参数快照写回(拖动中滑块已变的场景防参数-结果错位)
             s_afLastFitParams = s_afAsyncParams;
             s_afDirty = s_afTouched; // 预览(未触摸)不落盘
+            if (s_afAsyncOk) {
+                s_afRetryLeft = 0;   // #2272 成功即停止自动重试
+                s_afEverFitOk = true; // 进程级首成功: 此后真失败交还用户调参
+            } else {
+                s_afRetryDue = ImGui::GetTime() + 0.4; // 失败: 0.4s后补跑
+            }
             v.needsUpdate = true;
         }
     }
 
     float initW = 420.0f;
-    float initH = 400.0f;
+    // #2272 窗口高度改为自适应内容(AlwaysAutoResize) — 消除固定400px的
+    // 大片底部空白; 定位只需估算高度(内容≈标题+3滑块+边界行+[语义行]
+    // +状态行+按钮行)
+    bool isSemanticKind =
+        objectKindSemanticClass(s_afOrigCurve.objectKind) != 0;
+    float estH = isSemanticKind ? 292.0f : 268.0f;
     // 窗口定位: 图片中心附近, 尽量避开原线框bbox(用户需要看着线框调滑块)
     // 策略: 中心/上/下/左/右五个候选位, 选与线框bbox重叠面积最小者
     ImVec2 winPos;
@@ -450,14 +473,14 @@ void renderAutoFitContourWindow() {
             }
         }
         // 五候选: 中心 + 四方向偏移(窗口贴着bbox边缘外)
-        ImVec2 c0(imgCX - initW * 0.5f, imgCY - initH * 0.5f);
+        ImVec2 c0(imgCX - initW * 0.5f, imgCY - estH * 0.5f);
         float margin = 16.0f;
         ImVec2 cUp(c0.x, 0.0f);
         ImVec2 cDown(c0.x, 0.0f);
         ImVec2 cLeft(0.0f, c0.y);
         ImVec2 cRight(0.0f, c0.y);
         if (boxValid) {
-            cUp.y = curveBox.y - initH - margin;    // bbox上方
+            cUp.y = curveBox.y - estH - margin;     // bbox上方
             cDown.y = curveBox.w + margin;          // bbox下方
             cLeft.x = curveBox.x - initW - margin;  // bbox左侧
             cRight.x = curveBox.z + margin;         // bbox右侧
@@ -468,7 +491,7 @@ void renderAutoFitContourWindow() {
             if (!boxValid) return 0;
             float ox = std::min(wp.x + initW, curveBox.z) -
                        std::max(wp.x, curveBox.x);
-            float oy = std::min(wp.y + initH, curveBox.w) -
+            float oy = std::min(wp.y + estH, curveBox.w) -
                        std::max(wp.y, curveBox.y);
             return std::max(ox, 0.0f) * std::max(oy, 0.0f);
         };
@@ -478,7 +501,7 @@ void renderAutoFitContourWindow() {
             if (wp.x < 0) off += -wp.x;
             if (wp.y < 0) off += -wp.y;
             if (wp.x + initW > v.screenW) off += wp.x + initW - v.screenW;
-            if (wp.y + initH > v.screenH) off += wp.y + initH - v.screenH;
+            if (wp.y + estH > v.screenH) off += wp.y + estH - v.screenH;
             return off;
         };
         winPos = c0;
@@ -486,10 +509,10 @@ void renderAutoFitContourWindow() {
         for (auto& c : cands) {
             // clamp到屏幕内再评估
             ImVec2 cc(std::clamp(c.x, 0.0f, std::max(v.screenW - initW, 0.0f)),
-                      std::clamp(c.y, 0.0f, std::max(v.screenH - initH, 0.0f)));
+                      std::clamp(c.y, 0.0f, std::max(v.screenH - estH, 0.0f)));
             // 主目标: 避开线框(重叠面积×10) + 次目标: 贴近图片中心(距离)
             float dx = (cc.x + initW * 0.5f) - imgCX;
-            float dy = (cc.y + initH * 0.5f) - imgCY;
+            float dy = (cc.y + estH * 0.5f) - imgCY;
             float centerDist = std::sqrt(dx * dx + dy * dy);
             float score = overlapArea(cc) * 10.0f + centerDist + offscreen(cc);
             if (score < bestScore) {
@@ -498,13 +521,14 @@ void renderAutoFitContourWindow() {
             }
         }
     }
-    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 320),
-                                        ImVec2(v.screenW, v.screenH));
+    // #2272 自适应高度: AlwaysAutoResize每帧按内容重算高度, 宽度经约束
+    // 固定420(min.x=max.x); 不再设固定尺寸(旧固定400px高底部大片空白)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(initW, 0.0f),
+                                        ImVec2(initW, FLT_MAX));
     ImGui::SetNextWindowPos(winPos, ImGuiCond_Appearing);
 
     ImGuiWindowFlags flags =
-        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
     char title[128];
     snprintf(title, sizeof(title), "%s #%d###AutoFitContourWin",
              _("自动匹配轮廓"), s_afCurveIdx + 1);
@@ -593,6 +617,25 @@ void renderAutoFitContourWindow() {
             ImGui::SetTooltip("%s", _("N点魔术棒匹配像素形成环绕线框的环\n外扩=吸到环外侧边界(线框画在目标内部/边框上)\n收缩=吸到环内侧边界(线框画在背景上时收紧到目标轮廓)"));
         changed |= ch;
     }
+    // #2272 语义识别开关 — 仅 物体属性线框(天空/水面/树林/草地/人脸) 显示:
+    // 纯GPU逐像素类别打分匹配目标连通域(参考lightcraft天空选择启发式)
+    if (isSemanticKind) {
+        bool ch = false;
+        bool on = s_afParams.semantic != 0;
+        ImGui::PushID("afsemantic");
+        if (ImGui::Checkbox(_("语义识别"), &on)) {
+            s_afParams.semantic =
+                on ? objectKindSemanticClass(s_afOrigCurve.objectKind) : 0;
+            ch = true;
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(objectKindColor(s_afOrigCurve.objectKind)),
+                           "%s", _(objectKindKey(s_afOrigCurve.objectKind)));
+        ImGui::PopID();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", _("按线框物体属性自动识别目标区域\n(天空/水面/树林/草地/人脸)\n容差=识别严格度, 越大匹配越宽松"));
+        changed |= ch;
+    }
     // (HSV 三个权重参数滑块不在UI中)
     // 底层HSV多维判据(hue/sat/valWeight)保留, 默认权重0 = 纯YCbCr判据行为不变
 
@@ -603,6 +646,27 @@ void renderAutoFitContourWindow() {
     if (s_afLastFitParams.tolerance < 0) {
         requestRefit(false); // 首帧哨兵(-1)
     } else if (!(s_afParams == s_afLastFitParams)) {
+        // #2272 参数变化→防抖0.15s后发起(拖动滑动条每帧都触发参数变化,
+        // 无间隔连发fit=每次fit全量GPU资源重建, 密集fit在NVIDIA驱动层
+        // 累积VA致随机c0000005崩溃实测 — 拖动停顿后才真正发起)
+        s_afParamDirty = true;
+        s_afParamDue = ImGui::GetTime() + 0.15;
+    } else if (!s_afLastFitOk && !s_afBusy.load(std::memory_order_acquire) &&
+               s_afRetryLeft > 0 && !s_afEverFitOk &&
+               ImGui::GetTime() >= s_afRetryDue) {
+        // #2272 自动补跑: 仅限"进程内从未成功过"的GPU后台懒初始化就绪竞态
+        // (首次使用/驱动重置), 以0.4s间隔重试直至首成功。成功后的真失败
+        // 不自动重试 — 防失败风暴(每轮3次窗口资源重建)在虚拟内存极限下
+        // 触发NVIDIA驱动崩溃(实测crash c0000005 nvwgf2umx, VA 99.99%满)
+        s_afRetryLeft--;
+        s_afRetryDue = ImGui::GetTime() + 0.4;
+        requestRefit(false);
+    }
+    // #2272 防抖到期且空闲 → 发起参数驱动的重拟合
+    if (s_afParamDirty && ImGui::GetTime() >= s_afParamDue &&
+        !s_afBusy.load(std::memory_order_acquire)) {
+        s_afParamDirty = false;
+        s_afRetryLeft = 20; // 参数驱动的新拟合: 重置自动重试额度
         requestRefit(true);
     }
     if (s_afLastFitOk) {

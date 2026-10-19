@@ -19,9 +19,11 @@
 //   set_points   — {idx, points}             重设锚点集
 //   set_physics  — {idx, active?, massMult?, damping?, stiffness?, springK?}
 //                                            线框独立物理参数
-//   autofit      — {idx, tolerance?, feather?, precision?, mode?}
+//   autofit      — {idx, tolerance?, feather?, precision?, mode?, semantic?}
 //                  自动匹配轮廓(纯GPU N点并发魔术棒): mode 1=外扩(环外侧
-//                  边界,默认) 0=收缩(环内侧边界); 成功写回新锚点并持久化
+//                  边界,默认) 0=收缩(环内侧边界); semantic 0=关闭/1,2,6,7,8
+//                  =语义类别(缺省=按曲线物体属性自动); 成功写回新锚点并持久化
+//   autofit_window — {idx} 程序化打开"自动匹配轮廓"调节窗口(脚本/测试入口)
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(g_overlay 非线程安全;
 // 与 fbx_rpc.cpp 同款模式, 主循环卡顿时超时报错不挂死HTTP连接)。
@@ -442,6 +444,11 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             out["error"] = "autofit: invalid idx or main thread busy";
             return true;
         }
+        // #2272 语义识别: 默认按曲线物体属性自动启用(天空/水面/树林/草地/
+        // 人脸); JSON "semantic" 显式覆盖(0=关闭, 或ObjectKind值1/2/6/7/8)
+        prm.semantic = args.contains("semantic")
+                           ? args.value("semantic", 0)
+                           : objectKindSemanticClass(snap.c.objectKind);
         // 像素获取: 编辑器=主线程合成画布; 看图=像素缓存(必要时同步解码)
         std::vector<uint8_t> pix;
         int pw = 0, ph = 0;
@@ -516,6 +523,22 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
         out["snap_ratio"] = ratio;
         out["anchors"] = (int)fitted.anchors.size();
         out["curve"] = std::move(r);
+        return true;
+    }
+    // ---- autofit_window: 自动匹配轮廓调节窗口程序化打开 (脚本/测试入口) ----
+    // {idx} → 主线程 openAutoFitContourWindow(像素快照+默认参数+首次自动
+    // 拟合, 属性线框自动启用语义识别); 打开失败(索引无效/像素不可用)报错。
+    if (!strcmp(op, "autofit_window")) {
+        int idx = args.value("idx", -1);
+        bool opened = mainThreadSync<bool>(
+            [idx] { return openAutoFitContourWindow(idx) == 1; }, false);
+        if (!opened) {
+            out["error"] =
+                "autofit_window: open failed (invalid idx or pixels "
+                "unavailable)";
+            return true;
+        }
+        out["ok"] = true;
         return true;
     }
     if (!strcmp(op, "set_physics")) {

@@ -673,11 +673,16 @@ struct ContourFitParams {
   float hueWeight = 0.0f;   // 色相权重 0~1 (色相环差异, 圆形度量)
   float satWeight = 0.0f;   // 饱和度权重 0~1
   float valWeight = 0.0f;   // 明度权重 0~1 (HSV明度=通道最大值, 与YCbCr亮度互补)
+  // #2272 语义识别 (纯GPU): 0=魔术棒容差模式; 否则=物体属性ObjectKind
+  // (水面Water=1/天空Sky=2/人脸Face=6/树林Forest=7/草地Grass=8) —
+  // GPU逐像素类别打分(lightcraft天空启发式+经典肤色/植被/水面色域),
+  // 生长判据改为 分数≥阈值(容差滑条=识别严格度)。仅这5种属性线框支持。
+  int semantic = 0;
   bool operator==(const ContourFitParams &o) const {
     return tolerance == o.tolerance && feather == o.feather &&
            precision == o.precision && mode == o.mode &&
            hueWeight == o.hueWeight && satWeight == o.satWeight &&
-           valWeight == o.valWeight;
+           valWeight == o.valWeight && semantic == o.semantic;
   }
 };
 

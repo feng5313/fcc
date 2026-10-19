@@ -16,13 +16,17 @@
 namespace contourGpu {
 
 struct Params {
-    float tolerance = 32.0f; // 容差 0~255 (YCbCr距离²阈值)
+    float tolerance = 32.0f; // 容差 0~255 (YCbCr距离²阈值; 语义模式下=识别严格度, 越大越宽松)
     float feather = 0.0f;    // 羽化半径px 0~50 (mask高斯σ=r/2, 0.5等值线)
     float precision = 2.0f;  // 粒度 0.1~3.0 (决定N: N=clamp(64/粒度,8,128))
     int mode = 1;            // 1=外扩(环外侧边界) 0=收缩(环内侧边界)
     float hueWeight = 0.0f;  // HSV多维判据权重(全0=纯YCbCr)
     float satWeight = 0.0f;
     float valWeight = 0.0f;
+    int semantic = 0;        // #2272 语义识别: 0=魔术棒容差模式; 否则=ObjectKind
+                             // (Water=1/Sky=2/Face=6/Forest=7/Grass=8) — GPU逐像素
+                             // 类别打分(lightcraft天空启发式+经典肤色/植被/水面域),
+                             // 魔术棒生长判据改为 分数≥阈值(容差映射严格度)
 };
 
 // poly: 闭合线框多边形(全图像素坐标); rgba: W×H×4 (RGBA8)
@@ -33,8 +37,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba,
                    int W, int H, const Params &p,
                    std::vector<ImVec2> &outBoundary, float *snapRatio = nullptr);
 
-// 安装期(--gen-shader-cache)预编译 8 个 CS(仅 DX11 构建, 定义于
-// FCC_USE_DX11 下)。返回成功编译数(全 8)。不需要 D3D 设备。
+// 安装期(--gen-shader-cache)预编译 11 个 CS(仅 DX11 构建, 定义于
+// FCC_USE_DX11 下)。返回成功编译数(全 11)。不需要 D3D 设备。
 #ifdef FCC_USE_DX11
 int precompileShaders();
 
@@ -44,16 +48,16 @@ int precompileShaders();
 // (冷编译秒级/撞后台编译风暴 ShBuild 锁 = UI卡死); 且 contour 组从未
 // registerGroup → 编辑 contour shader 弹假"已重载"toast 无实际重建。
 // ============================================================================
-/// 首次后台初始化(幂等): 后台线程建设备+编 8 CS → 主线程建对象置就绪;
+/// 首次后台初始化(幂等): 后台线程建设备+编 11 CS → 主线程建对象置就绪;
 /// 未就绪期间 fitContourGpu 返回 false(调用方操作失败重试, 主线程零阻塞)。
 void kickBgInit();
 
-/// contour 组热重载: 后台编译 8 CS blob(纯 D3DCompile, 专用设备未建时
+/// contour 组热重载: 后台编译 11 CS blob(纯 D3DCompile, 专用设备未建时
 /// 返回 true 空 build=静默跳过 — 功能从未使用则无可重建对象, 下次
 /// kickBgInit 读新源码) + 主线程换装(全成功才替换, 失败保留旧)。
 /// cs[i] = 不透明 ID3DBlob*(本头被curve等广泛包含, 不引入DX头; 实现内还原)
 struct ContourBuild {
-    void* cs[8] = {};   // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
+    void* cs[11] = {};  // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
     void release();
 };
 bool tryBeginBgCompile();
