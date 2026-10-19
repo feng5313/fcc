@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 // 简单时间源(模式切换日志用, 不做帧率决策)
 static double platformTimeNow();
@@ -104,6 +105,27 @@ void applyParticleLevel(int pl) {
                                                     : ps->getEmitter(i).maxParticles;
         int want = std::max((int)std::lround(orig * kMul[pl]), 3);
         ps->getEmitter(i).maxParticles = want;
+    }
+    // 降档时清除存量粒子 — maxParticles 只挡新出生(cs_emit.hlsl配额拒生),
+    // 永生物种(飞鸟/鱼)存量不死=渲染成本不随档位下降(#2281 epyc实测:
+    // 低档max=38/3 但 active 恒300 三分钟)。清场后发射器按新配额即时重发
+    // (killTypeParticles 重发窗口兜杀, emitterAlive 计数随死亡回收恢复)。
+    // 水波/雨/Splash 在 killTypeParticles 内部豁免(无持久粒子)。
+    // owner线程路由(与 kill_type RPC 同模式): tick路径=owner直跑零开销,
+    // setMode路径=RPC/lua线程投递。仅切档瞬间粒子清空再重生, 可接受。
+    if (pl > s_particleLevel) {
+        std::unordered_set<int> killTypes;
+        for (int i = 0; i < ps->getEmitterCount(); i++) {
+            int t = ps->getEmitter(i).type;
+            if (t >= 0) killTypes.insert(t);
+        }
+        for (int t : killTypes)
+            particles::particleRunOnOwner([t] {
+                if (particles::g_particleSystem)
+                    particles::g_particleSystem->killTypeParticles(t);
+                if (particles::g_particleSystemFS)
+                    particles::g_particleSystemFS->killTypeParticles(t);
+            });
     }
     s_particleLevel = pl;
 }
