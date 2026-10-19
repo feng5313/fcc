@@ -29,16 +29,16 @@ struct Params {
     bool oceanEnabled = false;     // 3D 海洋水面 (替代水波折射渲染)
 
     // ── 时间 / 昼夜 ──
-    float timeOfDay = 14.0f;       // 时刻 0~24 (6 日出 / 12 正午 / 18 日落)
+    float timeOfDay = 8.0f;        // 时刻 0~24 (6 日出 / 12 正午 / 18 日落)
     bool  autoCycle = false;       // 自动昼夜循环
     // #9736 循环速度: 每秒现实时间对应图片天空特效的分钟数 (分/秒)。
     // 值越大循环越快; 范围 0~120 (最大: 现实 1 秒 = 特效 2 小时);
     // 0 = 对应现实时间 (1:1 实时, 1 现实秒 = 1 特效秒)。
     float cycleSpeed = 50.0f;      // 分/秒, 50=28.8秒/天
-    float sunAzimuth = 180.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
-    float sunMaxElev = 62.0f;      // 正午太阳高度角 (度)
-    float moonPhase = 0.5f;        // 月相 0 新月 ~ 0.5 满月 ~ 1
-    float starIntensity = 1.0f;    // 星空强度 0~2
+    float sunAzimuth = 200.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
+    float sunMaxElev = 36.0f;      // 正午太阳高度角 (度)
+    float moonPhase = 0.75f;       // 月相 0 新月 ~ 0.5 满月 ~ 1
+    float starIntensity = 1.8f;    // 星空强度 0~2
     float exposure = 1.0f;         // 天空/海洋曝光 0.3~2
     float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)
 
@@ -54,14 +54,14 @@ struct Params {
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
     // ── 体积云 ──
-    float cloudCoverage = 0.42f;   // 覆盖率 0~1
+    float cloudCoverage = 0.2f;    // 覆盖率 0~1
     float cloudDensity = 0.55f;    // 密度 0.05~1
     float cloudAltitude = 1600.0f; // 云底高度 300~4000 m
-    float cloudThickness = 900.0f; // 云层厚度 100~2500 m
-    float cloudWind = 14.0f;       // 云风速 0~1000 m/s
+    float cloudThickness = 1600.0f;// 云层厚度 100~2500 m
+    float cloudWind = 250.0f;      // 云风速 0~1000 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360
     float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
-    float cloudEvolve = 0.4f;      // 云内部演化速度 0~3 (0=冻结, 1=自然,
+    float cloudEvolve = 1.2f;      // 云内部演化速度 0~3 (0=冻结, 1=自然,
                                    // 3=延时摄影级翻滚; 云海高覆盖配高演化)
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
 
