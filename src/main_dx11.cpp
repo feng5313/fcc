@@ -2791,20 +2791,39 @@ int main(int argc, char **argv) {
     return s_partFinishStage >= 4;
   };
   // 粒子热重载 (文件级桥接; registerGroup 需无捕获函数指针)
-  // DX域: 主线程直跑reloadPrograms(编译=D3DCompile内容寻址缓存, 无GL ctx概念)。
+  // DX域 #2260: 主线程只做提交(reloadProgramsAsync: 激活集推导+后台线程
+  // D3DCompile), 编译期间旧程序服役画面不冻结; 每帧runParticleFrameDX首部
+  // ensureAdoptReloadProgs消费产物分帧换装。
   // 早退路径不消费 injectDirty(pollHotReload为延迟清除)
   // — 未就绪窗口期提交的注入保留 dirty 下轮重试;
-  // 实际执行 reloadPrograms 后 clearInjectDirtyIfUnchanged 对账清除。
-  // 返回1=已执行, 0=未就绪早退(热重载中心不发假"已重载"toast)
+  // 后台忙(上轮编译未完)同样保留 dirty(watchdog 500ms 重试, 天然退避)。
+  // 实际提交成功后 clearInjectDirtyIfUnchanged 对账清除 — 编译失败亦不
+  // 自动重试(防失败编译风暴卡死UI, 用户改文件保存自然再触发)。
+  // 返回1=已提交后台, 0=未就绪/后台忙(热重载中心不发假"已重载"toast)
   static auto fccParticlesHotReloadImpl = []() -> int {
     if (!s_particleInitDone || s_partFinishStage < 4)
       return 0;
     if (!particles::g_particleSystem) return 0;
+    // 激活集推导: 主+FS两系统发射器并集, 统一设置一次 — 分两次设置会让
+    // 两系统后台build的getSourceCopy展开所用激活集中途切换(源码撕裂)。
+    // 任一系统含动态注册类型(forceAll)⇒全包含(空集)。
+    {
+      particles::ActiveTypeSet act;
+      if (particles::g_particleSystem)
+        act.merge(particles::g_particleSystem->activeTypeFilesForEmitters());
+      if (particles::g_particleSystemFS)
+        act.merge(particles::g_particleSystemFS->activeTypeFilesForEmitters());
+      shaderMgr::setActiveTypeFiles(act.forceAll ? std::set<std::string>{}
+                                                 : act.files);
+    }
     unsigned gen = shaderMgr::injectGen();
-    dbgPrint("[particles] 热重载主线程直跑 (via=dx)\n");
-    particles::g_particleSystem->reloadPrograms();
+    dbgPrint("[particles] 热重载提交后台编译 (via=dx async)\n");
+    bool submitted = particles::g_particleSystem->reloadProgramsAsync();
     if (particles::g_particleSystemFS)          // FS系统同源热重载
-      particles::g_particleSystemFS->reloadPrograms();
+      submitted =
+          particles::g_particleSystemFS->reloadProgramsAsync() && submitted;
+    if (!submitted)
+      return 0;   // 后台忙: injectDirty保留, watchdog下轮重试
     shaderMgr::clearInjectDirtyIfUnchanged(gen);
     return 1;
   };
@@ -2828,6 +2847,12 @@ int main(int argc, char **argv) {
     // (blob→Create*Shader×23+swap, 一次性毫秒级; Create*Shader与Present
     // 并发在NVIDIA驱动有崩溃路径)。任一系统CS未就绪→本帧跳过粒子帧
     // (pending下帧继续, 换装完成后此处零成本查询)。
+    // #2260: 热重载后台产物消费须在init消费之前(共享adopt_状态机,
+    // 先入列reload产物再由下方同帧/后续帧分帧推进Create换装)。
+    if (particles::g_particleSystem)
+      particles::g_particleSystem->ensureAdoptReloadProgs();
+    if (particles::g_particleSystemFS)
+      particles::g_particleSystemFS->ensureAdoptReloadProgs();
     if (particles::g_particleSystem &&
         !particles::g_particleSystem->ensureAdoptInitProgs())
       return r;

@@ -693,6 +693,15 @@ bool ParticleSystem::init(int maxParticles) {
 }
 
 void ParticleSystem::shutdown() {
+    // #2260: 热重载后台编译线程先回收(join)再清资源 — 线程可能仍持
+    // buildReloadProgs 局部产物(与gpu_释放无竞争, 但join保证析构安全)。
+    if (reloadWorker_.joinable()) reloadWorker_.join();
+    reloadBusy_.store(false, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(reloadMtx_);
+        pendingReload_.release();   // 未消费产物残留清理(防泄漏)
+    }
+    pendingReloadReady_.store(false, std::memory_order_relaxed);
     // #2217: init pending blob残留清理(早退路径也须清, 防泄漏)
     pendingAdoptInit_.release();
     pendingInitReady_.store(false, std::memory_order_relaxed);
@@ -3148,9 +3157,10 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     // 旧); Phase2纯指针换装(全成功才动gpu_, 保持旧版全有或全无语义)。
     // #2233 分帧: 22×Create*(NVIDIA驱动~11ms/个)启动期一次性挤单帧实测
     // 240ms(出图后卡顿主源) — Phase1经adoptBegin/adoptStep状态机可分步;
-    // 本同步入口循环跑完(热重载watchdog完成计数依赖job尾部语义不变)。
+    // Create推进由调用方驱动: 同步路径reloadPrograms一次跑完(gen暖机
+    // 线程, watchdog完成计数依赖job尾部语义), 异步路径ensureAdoptReload
+    // Progs每帧限额推进(#2260编译期间旧程序服役画面不冻结)。
     adoptBegin(std::move(n));
-    while (!adoptStep(INT_MAX)) {}
 }
 
 // ---- #2233 adopt分帧状态机(均在owner线程) ----
@@ -3299,17 +3309,146 @@ void ParticleSystem::adoptFinishPhase2() {
     dbgPrint("[particles] 热重载: 全部 CS+渲染程序 重建成功\n");
 }
 
-// 热重载入口 — 用新源码重建全部CS(SSBO/UAV/纹理等全部D3D资源保留)。
-// 主线程调用(legacy兜底/stage泵/gen暖机线程); init线程不再调用
-// (#2217: init产物走pendingAdoptInit_+主线程ensureAdoptInitProgs)。
+// 热重载入口(同步版) — 用新源码重建全部CS(SSBO/UAV/纹理等全部D3D资源保留)。
+// gen暖机线程调用(gen_warmup_dx11: gen线程=owner, 离线场景无发射器→激活集
+// 空=全包含); 运行期主线程一律走异步版reloadProgramsAsync(#2260)。
 void ParticleSystem::reloadPrograms() {
     if (!gpu_ || !initialized_) return;
+    // 激活集推导+全局设置(owner线程读emitters_安全; 幂等, sig门控自动
+    // 驱动增量重编)
+    {
+        ActiveTypeSet act = activeTypeFilesForEmitters();
+        shaderMgr::setActiveTypeFiles(act.forceAll ? std::set<std::string>{}
+                                                   : act.files);
+    }
     ReloadProgs n;
     if (!buildReloadProgs(n)) {
         lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
         setReloadError(dx11LastShaderError());   // 失败原因(RPC可查)
         return;
     }
+    adoptReloadProgs(n);
+    while (!adoptStep(INT_MAX)) {}   // 同步路径Create一次跑完(gen暖机语义)
+}
+
+// ---------------------------------------------------------------------------
+// #2260 热重载后台编译 — 编译移出主线程: 前台每帧只做毫秒级
+// ensureAdoptReloadProgs(消费产物+分帧Create), 编译期间旧程序服役画面
+// 不冻结; 编译失败不自动重试(提交时injectDirty已清, 天然退避, 避免编译
+// 风暴卡死UI)。
+// ---------------------------------------------------------------------------
+
+// 发射器类型 → type/模块激活集映射(与 res/shaders/hlsl/particle/type/
+// 拆分模块一一对应; 新拆模块必须同步维护此表 — fs_particle_mesh的
+// #include "type/fs_*.hlsl" 与 cs_emit.hlsl的 "type/cs_emit_*.hlsl"、
+// vs_particle_mesh.hlsl的 "type/vs_*.hlsl")。
+static void typeFilesFor(int t, std::set<std::string>& out) {
+    switch (t) {
+    case 2:  out.insert("vs_type2.hlsl"); break;        // 蒲公英(mesh形变)
+    case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
+    case 4:  // Spark 火星(萤火虫/流星变体)
+        out.insert("cs_emit_spark.hlsl"); break;
+    case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块; emit: 编队)
+        out.insert("fs_insect.hlsl"); out.insert("cs_emit_bird.hlsl");
+        out.insert("vs_bird_a.hlsl"); out.insert("vs_bird_b.hlsl"); break;
+    case 6:  // Fish 鱼群(雪花体积段在鱼body域; 出生预检/出生域重写;
+             // VS形变段a+尺寸段b+近域段c)
+        out.insert("fs_snowvol.hlsl"); out.insert("fs_fish.hlsl");
+        out.insert("cs_emit_fish.hlsl"); out.insert("cs_emit_fishspawn.hlsl");
+        out.insert("vs_fish_a.hlsl"); out.insert("vs_fish_b.hlsl");
+        out.insert("vs_fish_c.hlsl"); break;
+    case 7:  // Rain 雨(雨丝+落地水花+水波; rain内部分段调ripple/splash →
+             // fn 连带激活; call 片段无连带)
+        out.insert("fs_rain.hlsl"); out.insert("fs_splash.hlsl");
+        out.insert("fs_water.hlsl");
+        out.insert("bb_fn_rain.hlsl"); out.insert("bb_call_rain.hlsl");
+        out.insert("bb_fn_ripple.hlsl"); out.insert("bb_fn_splash.hlsl");
+        break;
+    case 8:  // SnowHail 雪雹(雪flake/冰雹/陨石 + VS mesh形变)
+        out.insert("fs_snow.hlsl"); out.insert("cs_emit_snow.hlsl");
+        out.insert("vs_snowmesh.hlsl"); break;
+    case 9:  out.insert("fs_lightning.hlsl"); break;   // Lightning 闪电
+    case 10: out.insert("fs_fire.hlsl");               // Fire 火焰(强度坍缩)
+             out.insert("cs_emit_fire.hlsl"); break;
+    case 11: // CloudMist 云雾 (billboard体积路径; vol 内部引用 renderFire
+             // 符号 → bb_fn_fire 必须连带激活)
+        out.insert("fs_cloud.hlsl");
+        out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
+        out.insert("bb_fn_fire.hlsl"); break;
+    case 12: // Smoke 烟雾 (同上 vol→fire 连带; +VS尺寸段)
+        out.insert("fs_smoke.hlsl"); out.insert("vs_smoke_size.hlsl");
+        out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
+        out.insert("bb_fn_fire.hlsl"); break;
+    case 13: out.insert("cs_emit_fw.hlsl"); break;     // Firework 烟花
+    case 14: out.insert("fs_splash.hlsl"); break;      // Splash 旧独立水花
+    case 15: out.insert("fs_water.hlsl"); break;       // Ripple 全图水波
+    case 16: // Insect 昆虫(翅膀/身体FS + VS形变a/渲染属性b)
+        out.insert("fs_insect.hlsl");
+        out.insert("vs_insect_a.hlsl"); out.insert("vs_insect_b.hlsl"); break;
+    default: break;   // 0-3 billboard基础类型(叶/瓣/蒲公英/纸)=主文件骨架
+    }
+}
+
+// 发射器类型并集 → 激活type模块集。动态注册类型(id≥Count, registry
+// 分配, 行为域=注册时别名映射到内置域)行为域未知 → forceAll=true(调用方
+// setActiveTypeFiles空集=全包含, 保守正确性: 宁可全编不可错编)。
+ActiveTypeSet ParticleSystem::activeTypeFilesForEmitters() const {
+    ActiveTypeSet out;
+    for (const auto& em : emitters_) {
+        if (em.type >= (int)ParticleType::Count || em.type < 0) {
+            out.forceAll = true;
+            out.files.clear();
+            break;
+        }
+        typeFilesFor(em.type, out.files);
+    }
+    return out;
+}
+
+// 异步提交 — owner线程(主线程)调用。推导激活集→启动后台编译线程。
+// busy=立即false(调用方保留injectDirty, watchdog下轮重试)。
+bool ParticleSystem::reloadProgramsAsync() {
+    if (!gpu_ || !initialized_) return true;   // 未就绪: 无事可做(非忙)
+    bool expect = false;
+    if (!reloadBusy_.compare_exchange_strong(expect, true))
+        return false;   // 上轮编译未完: dirty保留退避
+    // 回收上轮线程 + 丢弃未消费旧产物(新提交替代; blob防泄漏)
+    if (reloadWorker_.joinable()) reloadWorker_.join();
+    if (pendingReloadReady_.exchange(false, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> lk(reloadMtx_);
+        pendingReload_.release();
+    }
+    // ⚠ 激活集推导不在此处: 多系统场景各推各的会交替覆盖全局激活集,
+    // 后台build getSourceCopy展开所用gen中途切换=源码撕裂。统一由调用方
+    // (fccParticlesHotReloadImpl)做主+FS并集后 setActiveTypeFiles 一次;
+    // 单系统场景用同步版reloadPrograms(内置推导)。激活集变化→展开源码
+    // 变→内容sig变→buildReloadProgs自然重编, 无需显式触发。
+    reloadWorker_ = std::thread([this]() {
+        ReloadProgs n;
+        bool ok = buildReloadProgs(n);   // 纯D3DCompile零Create*(#2217)
+        {
+            std::lock_guard<std::mutex> lk(reloadMtx_);
+            pendingReload_ = ok ? std::move(n) : ReloadProgs{};   // 失败=空产物
+        }
+        pendingReloadReady_.store(true, std::memory_order_release);
+        reloadBusy_.store(false, std::memory_order_release);
+    });
+    return true;
+}
+
+// 帧驱动消费 — 主线程: 后台产物就绪→校验+入列adopt状态机(后续帧
+// ensureAdoptInitProgs同路径分帧推进Create, 编译期间旧程序已服役)。
+void ParticleSystem::ensureAdoptReloadProgs() {
+    if (!pendingReloadReady_.load(std::memory_order_acquire)) return;
+    pendingReloadReady_.store(false, std::memory_order_relaxed);
+    ReloadProgs n;
+    {
+        std::lock_guard<std::mutex> lk(reloadMtx_);
+        n = std::move(pendingReload_);
+        pendingReload_ = ReloadProgs{};
+    }
+    // 校验失败=保留旧+错误上报(内部处理); 通过=adoptBegin入列,
+    // 之后adopt_.active由ensureAdoptInitProgs每帧限额推进。
     adoptReloadProgs(n);
 }
 

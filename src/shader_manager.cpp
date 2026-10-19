@@ -66,6 +66,8 @@ struct ShaderEntry {
     // 真实源码并标 dirty 走热重载后台换装。mtime/size 始终记录真实文件
     // → 服役期 detectLocked 不会误派发。
     bool servedStale = false;
+    // 展开时使用的激活集代数 (≠g_activeTypeGen → getSource 按需重展开)
+    unsigned activeTypeGenApplied = 0;
     // #include 依赖 (common库): 展开时引用的文件 (含递归), 热重载需检测
     struct Dep {
         std::string relPath;
@@ -87,6 +89,11 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
+// 粒子类型模块激活集 (#10646 编译时间优化): 非空时, particle/type/ 目录下
+// basename 未命中的 #include 不展开(输出空行占位, 不记依赖) — 编译量从
+// 全类型降到场景实际类型。空集=全包含(gen 预热/开发默认, 等价拆分前行为)。
+std::set<std::string> g_activeTypeFiles;
+unsigned g_activeTypeGen = 0;   // 激活集变化代数 → entry 按需重展开
 // 粒子域前缀(res/shaders 下; #10086 GL链清除后DX11唯一) — LKG快照过滤/
 // 注入snippet目录的单一事实源。
 static const char kParticleDirPrefix[] = "hlsl/particle/";
@@ -623,6 +630,22 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
                          inc.c_str(), curRel.c_str(), lineNo);
                 return false;
             }
+            // 粒子类型模块过滤: 激活集非空且本模块未激活 → 不展开。
+            // 输出单空行占位 (include 行 1:1 替换, 行号零漂移), 不记依赖
+            // (不在编译产物中, 变化无需热重载; 激活集切换由 gen 强制重展开)。
+            if (!g_activeTypeFiles.empty() &&
+                incFs.find(std::string(kParticleDirPrefix) + "type/") !=
+                    std::string::npos) {
+                std::string base = inc;
+                size_t sl = base.find_last_of('/');
+                if (sl != std::string::npos) base = base.substr(sl + 1);
+                if (!g_activeTypeFiles.count(base)) {
+                    out += '\n';
+                    pos = next;
+                    lineNo++;
+                    continue;
+                }
+            }
             // 循环检测
             for (auto& s : stack) {
                 if (s == incFs) {
@@ -700,6 +723,7 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     e.mtime = mt;
     e.size = sz;
     e.loaded = true;
+    e.activeTypeGenApplied = g_activeTypeGen;   // 本次展开所用的激活集
     g_contentGen++;   // 内容代数++ → 各 entry 注入拼接缓存失效重拼
     // last-good 服役 — engage 期间粒子源码以快照内容覆盖(mtime/size
     // 保持真实文件值 → 服役期 detectLocked 不误派发); disengage 时由
@@ -730,6 +754,15 @@ void init() {
     initLocked();
 }
 
+void setActiveTypeFiles(const std::set<std::string>& names) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (names == g_activeTypeFiles) return;
+    g_activeTypeFiles = names;
+    g_activeTypeGen++;
+    dbgPrint("[shaderMgr] activeTypeFiles -> %u module(s), gen=%u\n",
+             (unsigned)names.size(), g_activeTypeGen);
+}
+
 const char* getSource(const char* relPath, const char* group) {
     if (!relPath || !*relPath || !group || !*group) return nullptr;
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -751,7 +784,7 @@ const char* getSource(const char* relPath, const char* group) {
         it->second.groups.insert(group);   // #10138 追加消费组归属
     }
     ShaderEntry& e = it->second;
-    if (!e.loaded) {
+    if (!e.loaded || e.activeTypeGenApplied != g_activeTypeGen) {
         if (!reloadEntryLocked(e)) return nullptr;
     }
     // 应用 Lua 注入标记行替换 (无标记文件零开销 — 拼接缓存签名命中)
@@ -793,7 +826,7 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
         it->second.groups.insert(group);   // #10138 追加消费组归属
     }
     ShaderEntry& e = it->second;
-    if (!e.loaded) {
+    if (!e.loaded || e.activeTypeGenApplied != g_activeTypeGen) {
         if (!reloadEntryLocked(e)) return false;
     }
     applyInjectsLocked(e);

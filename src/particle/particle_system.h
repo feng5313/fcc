@@ -20,7 +20,9 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 #include <atomic>
 
@@ -36,6 +38,20 @@
 namespace particles {
 
 struct ParticleMesh; // 前向声明
+
+/// 激活type模块集推导结果 — files=需激活的 type/ 模块文件名集(空=无独立
+/// 模块需求, 但**不是**全包含语义); forceAll=场景含动态注册类型(行为域
+/// 未知), 必须全包含(setActiveTypeFiles空集)。两字段分离避免"无需求"
+/// 与"强制全包含"在多系统并集合并时语义混淆。
+struct ActiveTypeSet {
+    std::set<std::string> files;
+    bool forceAll = false;
+    /// 并入其他系统推导结果(任一forceAll⇒整体全包含)
+    void merge(const ActiveTypeSet& o) {
+        if (o.forceAll) { forceAll = true; return; }
+        files.insert(o.files.begin(), o.files.end());
+    }
+};
 
 // ============================================================================
 // GPU粒子槽布局常量(单一来源) — 每粒子8*vec4=128B(32f)。
@@ -934,6 +950,30 @@ public:
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();
 
+    /// 热重载异步版(owner线程调用) — #2260: 编译移出主线程, 前台零卡顿。
+    /// ⚠ 激活集推导由调用方先完成(多系统须求并集后 setActiveTypeFiles
+    /// 一次 — 各系统各设会交替覆盖全局集, 后台展开源码撕裂): 单系统可
+    /// 先调 activeTypeFilesForEmitters 再本API; 主/FS双系统场景统一走
+    /// fccParticlesHotReloadImpl 并集路径。本API启动后台线程
+    /// buildReloadProgs(纯D3DCompile零Create*, #2217线程安全), 产物暂存
+    /// pendingReload_, 主线程帧驱动 ensureAdoptReloadProgs 换装。
+    /// busy(上轮编译未完)=false 且不动 injectDirty(调用方保留dirty, 下轮
+    /// watchdog重试, 天然退避); 提交成功=true(调用方可清injectDirty —
+    /// 编译失败不自动重试, 避免编译风暴)。
+    bool reloadProgramsAsync();
+
+    /// 主线程帧驱动 — 后台编译完成则消费产物: 校验失败保留旧(错误上报);
+    /// 校验通过入列 adopt_ 状态机分帧Create换装(#2233, 旧程序服役期间
+    /// 每帧限额推进, 画面不冻结)。挂载点 runParticleFrameDX 首部, 须在
+    /// ensureAdoptInitProgs 之前调用(共享 adopt_ 状态机)。
+    void ensureAdoptReloadProgs();
+
+    /// 发射器类型并集 → type/模块激活集推导(只读 emitters_, owner线程)。
+    /// 映射表与 res/shaders/hlsl/particle/type/ 拆分模块一一对应
+    /// (新拆模块必须同步维护此表)。动态注册类型(type≥Count)行为域未知
+    /// → forceAll=true(调用方 setActiveTypeFiles 空集=全包含, 保守正确性)。
+    ActiveTypeSet activeTypeFilesForEmitters() const;
+
     // 资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
     /// 编译期间粒子继续用旧 program 渲染(画面不冻结), 编毕换装毫秒级。
 #ifdef FCC_USE_DX11
@@ -1504,6 +1544,17 @@ private:
     // sig空=无产物(编译失败)。shutdown释放残留blob。
     ReloadProgs pendingAdoptInit_;
     std::atomic<bool> pendingInitReady_{false};
+    // 热重载后台编译(#2260): owner线程reloadProgramsAsync提交→reloadWorker_
+    // 跑buildReloadProgs(纯D3DCompile零Create*)→写pendingReload_(reloadMtx_
+    // 保护)后release置pendingReloadReady_ → 主线程ensureAdoptReloadProgs
+    // acquire消费换装(单写单读原子序happens-before)。busy=reloadBusy_ CAS;
+    // pendingReloadReady_未消费又来新提交→旧pending丢弃自清(新版本替代);
+    // 析构/shutdown join。⚠ reloadWorker_ 线程内禁止任何D3D设备Create*。
+    std::thread reloadWorker_;
+    std::atomic<bool> reloadBusy_{false};
+    ReloadProgs pendingReload_;
+    std::mutex reloadMtx_;
+    std::atomic<bool> pendingReloadReady_{false};
     // #2233 adopt分帧状态机: Phase1的22×Create*Shader在NVIDIA驱动实测
     // ~11ms/个, 启动期一次性挤单帧=240ms(出图后卡顿主源之一)。拆成每帧
     // 限额推进(ensureAdoptInitProgs启动init路径); 全部完成才Phase2指针

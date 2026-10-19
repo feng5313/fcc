@@ -24,12 +24,21 @@
 #pragma once
 
 #include <string>
+#include <set>
 #include <vector>
 
 namespace shaderMgr {
 
 /// 定位 shader 根目录 (幂等)。进程内首次 getSource/poll 时自动调用。
 void init();
+
+/// 设置粒子类型模块激活集 (#10646 编译时间优化)。names 为
+/// hlsl/particle/type/ 目录下模块文件名集合 (如 {"fs_insect.hlsl"});
+/// 激活集非空时, 未命中的 type/ #include 不展开 → 粒子 shader 编译量
+/// 从全类型降到场景实际类型。空集 = 全包含 (gen 预热/开发默认)。
+/// 集合变化后, 后续 getSource 按需重展开 (内容寻址缓存自动区分);
+/// 调用方需自行触发粒子组重建。
+void setActiveTypeFiles(const std::set<std::string>& names);
 
 /// 获取 shader 源码。relPath 形如 "glsl/particle/cs_physics.glsl"
 /// (AAA架构: 顶层按 RHI 分层 glsl/|hlsl/, 二级按功能域, 相对
