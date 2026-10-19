@@ -1075,7 +1075,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     ensureRenderStateDX();
     if (!gpu_->renderStateReady) return;
     // 渲染目标(自持RGBA8+D24+鱼MRT; 尺寸变化幂等重建)
-    gpu_->ensureRenderTarget(screenW_, screenH_);
+    // #2281性能: 粒子RT半分辨率 — NDC基准(uScreenSize=物理屏幕尺寸)不变,
+    // RT减半=等效下采样渲染, 合成端SRV按UV双线性上采样。粒子为soft-alpha
+    // overlay半分边缘柔化感知低; 换取4K下clear×3与PS像素成本×0.25
+    // (epyc实测part 0.96ms/帧=全特效档最大GPU单项, 清空粒子452→818fps)。
+    gpu_->ensureRenderTarget(std::max(screenW_ / 2, 1), std::max(screenH_ / 2, 1));
     if (!gpu_->rtv || !gpu_->rtDsv) return;
 
     // 保存调用方OM/viewport(GL render不切FBO, DX切自持RT须还)
