@@ -3830,12 +3830,13 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
     return a;
 }
 
-void editorSaveAdjustData() {
-    auto& ctx = g_ctx;
-    if (ctx.sourceImagePath.empty()) return;
+// 保存指定图片的adjustData到{目录}/.fcc_cache/{文件名}.fcc.json
+// (保留同文件内curves/physics等其他字段; 默认值时删除adjust字段)
+bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData& d) {
+    if (imagePath.empty()) return false;
 
-    std::string cachePath = getFccCacheJsonPath(ctx.sourceImagePath);
-    std::string cacheDir = getFccCacheDir(ctx.sourceImagePath);
+    std::string cachePath = getFccCacheJsonPath(imagePath);
+    std::string cacheDir = getFccCacheDir(imagePath);
 
     // 确保 .fcc_cache 目录存在(隐藏)
     fccEnsureHiddenDir(fs::u8path(cacheDir));
@@ -3850,12 +3851,12 @@ void editorSaveAdjustData() {
     }
     if (!imgObj.is_object()) imgObj = json::object();
 
-    if (ctx.adjustData.isDefault()) {
+    if (d.isDefault()) {
         // 参数为默认值: 删除adjust字段
         if (imgObj.contains("adjust"))
             imgObj.erase("adjust");
     } else {
-        imgObj["adjust"] = adjustDataToJson(ctx.adjustData);
+        imgObj["adjust"] = adjustDataToJson(d);
     }
 
     // 如果 imgObj 为空对象（所有字段都被删除），删除整个文件
@@ -3863,19 +3864,65 @@ void editorSaveAdjustData() {
         std::error_code rmEc;
         fs::remove(fs::u8path(cachePath), rmEc);
         dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
-        return;
+        return true;
     }
 
     // 写文件
     std::ofstream f = openUtf8Ofstream_ed(cachePath);
     if (!f) {
         dbgPrint("[editor] saveAdjustData: FAILED to open %s\n", cachePath.c_str());
-        return;
+        return false;
     }
     f << imgObj.dump(2);
     f.close();
     setFileHidden_ed(cachePath);
     dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
+    return true;
+}
+
+void editorSaveAdjustData() {
+    auto& ctx = g_ctx;
+    if (ctx.sourceImagePath.empty()) return;
+    saveAdjustDataForPath(ctx.sourceImagePath, ctx.adjustData);
+}
+
+// ── 看图模式实时滤镜槽 (图片参数面板↔renderer) ──
+// 面板拖动滑条时UI线程写槽, renderer每帧getLiveAdjust取新鲜数据(60fps实时
+// 反馈, 拖动期间零磁盘I/O); 落盘由面板侧防抖, 清槽后renderer回退磁盘缓存。
+// 路径归一化: 面板传g_overlay.currentImage('/'分隔符), renderer传entry.path
+// ('\'分隔符), 裸字符串比较会miss → 统一'/' (与OverlayState::setCurrentImage
+// 同款归一化, 保证两侧key一致)。
+static std::string liveAdjKey(const std::string& imagePath) {
+    std::string k = imagePath;
+    for (char& c : k)
+        if (c == '\\') c = '/';
+    return k;
+}
+
+static std::mutex s_liveAdjMu;
+static std::string s_liveAdjPath;          // 已归一化
+static EditorAdjustData s_liveAdjData;
+static bool s_liveAdjValid = false;
+
+void setLiveAdjust(const std::string& imagePath, const EditorAdjustData& d) {
+    std::lock_guard<std::mutex> lk(s_liveAdjMu);
+    s_liveAdjPath = liveAdjKey(imagePath);
+    s_liveAdjData = d;
+    s_liveAdjValid = true;
+}
+
+void clearLiveAdjust() {
+    std::lock_guard<std::mutex> lk(s_liveAdjMu);
+    s_liveAdjValid = false;
+    s_liveAdjPath.clear();
+}
+
+bool getLiveAdjust(const std::string& imagePath, EditorAdjustData& out) {
+    std::lock_guard<std::mutex> lk(s_liveAdjMu);
+    if (!s_liveAdjValid || s_liveAdjPath != liveAdjKey(imagePath))
+        return false;
+    out = s_liveAdjData;
+    return true;
 }
 
 // 辅助: 从拆分文件读取单张图片的 adjust 字段

@@ -2100,6 +2100,56 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
 #endif
 }
 
+// 滤镜分类渲染 (编辑器工具面板与图片参数面板共用, 唯一实现)
+// onAdjust: 任意滤镜值变化(滑条/恢复)后回调; showApply: 底部"应用"烘焙按钮(仅编辑器)
+void renderFilterSection(EditorAdjustData& adj,
+                         const std::function<void()>& onAdjust,
+                         bool showApply,
+                         int headerFlags) {
+    if(ImGui::CollapsingHeader(_("滤镜"), headerFlags)){
+        // 组恢复按钮: 分组标题行右侧
+        auto resetBtn=[&](const char* label, auto&& resetVals){
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x+ImGui::GetCursorPosX()-40);
+            ImGui::PushID(label);
+            if(ImGui::SmallButton(_("恢复"))){
+                resetVals();
+                onAdjust();
+            }
+            ImGui::PopID();
+        };
+        // 滑条行: 值真实变化时回调
+        auto filtSlider=[&](const char* id,float* v,float mn,float mx,const char* label){
+            if(sliderRow(id,v,mn,mx,label))
+                onAdjust();
+        };
+        ImGui::Separator();ImGui::Text("%s",_("高斯模糊"));
+        resetBtn("reset_blur",[&](){adj.blur_radius=0;});
+        filtSlider("##blurR",&adj.blur_radius,0.1f,50,_("半径"));
+        ImGui::Separator();ImGui::Text("%s",_("锐化"));
+        resetBtn("reset_sharp",[&](){adj.sharpen_amount=0;});
+        filtSlider("##sharpA",&adj.sharpen_amount,0,5,_("锐化量"));
+        ImGui::Separator();ImGui::Text("%s",_("噪点"));
+        resetBtn("reset_noise",[&](){adj.noise_amount=0;});
+        filtSlider("##noiseA",&adj.noise_amount,0,1,_("噪点量"));
+        ImGui::Separator();ImGui::Text("%s",_("暗角"));
+        resetBtn("reset_vig",[&](){adj.vignette_amount=0;adj.vignette_size=1;});
+        filtSlider("##vigA",&adj.vignette_amount,0,2,_("强度"));
+        filtSlider("##vigS",&adj.vignette_size,0.f,1.f,_("大小"));
+        ImGui::Separator();ImGui::Text("%s",_("胶片效果"));
+        resetBtn("reset_film",[&](){adj.film_amount=0;});
+        filtSlider("##filmA",&adj.film_amount,0,1,_("强度"));
+        ImGui::Separator();ImGui::Text("%s",_("复古效果"));
+        resetBtn("reset_vintage",[&](){adj.vintage_amount=0;});
+        filtSlider("##vintageA",&adj.vintage_amount,0,1,_("强度"));
+        if(showApply){
+            // 底部"应用": 滤镜效果烘焙到图片像素, 滤镜恢复默认(调光调色/美颜保持)
+            ImGui::Separator();
+            if(ImGui::Button(_("应用"),ImVec2(-1,0)))
+                editorBakeFilters();
+        }
+    }
+}
+
 static void renderInlinePanels(){
     auto&ctx=editorCtx();
 
@@ -2143,31 +2193,8 @@ static void renderInlinePanels(){
         sliderRow("##stemp",&ctx.adjustData.cb_temp,-100,100,_("色温"));
         sliderRow("##stint",&ctx.adjustData.cb_tint,-100,100,_("色调"));
     }
-    if(ImGui::CollapsingHeader(_("滤镜"))){
-        ImGui::Separator();ImGui::Text("%s",_("高斯模糊"));
-        resetBtnAdj("reset_blur",[&](){ctx.adjustData.blur_radius=0;});
-        sliderRow("##blurR",&ctx.adjustData.blur_radius,0.1f,50,_("半径"));
-        ImGui::Separator();ImGui::Text("%s",_("锐化"));
-        resetBtnAdj("reset_sharp",[&](){ctx.adjustData.sharpen_amount=0;});
-        sliderRow("##sharpA",&ctx.adjustData.sharpen_amount,0,5,_("锐化量"));
-        ImGui::Separator();ImGui::Text("%s",_("噪点"));
-        resetBtnAdj("reset_noise",[&](){ctx.adjustData.noise_amount=0;});
-        sliderRow("##noiseA",&ctx.adjustData.noise_amount,0,1,_("噪点量"));
-        ImGui::Separator();ImGui::Text("%s",_("暗角"));
-        resetBtnAdj("reset_vig",[&](){ctx.adjustData.vignette_amount=0;ctx.adjustData.vignette_size=1;});
-        sliderRow("##vigA",&ctx.adjustData.vignette_amount,0,2,_("强度"));
-        sliderRow("##vigS",&ctx.adjustData.vignette_size,0.f,1.f,_("大小"));
-        ImGui::Separator();ImGui::Text("%s",_("胶片效果"));
-        resetBtnAdj("reset_film",[&](){ctx.adjustData.film_amount=0;});
-        sliderRow("##filmA",&ctx.adjustData.film_amount,0,1,_("强度"));
-        ImGui::Separator();ImGui::Text("%s",_("复古效果"));
-        resetBtnAdj("reset_vintage",[&](){ctx.adjustData.vintage_amount=0;});
-        sliderRow("##vintageA",&ctx.adjustData.vintage_amount,0,1,_("强度"));
-        // 底部"应用": 滤镜效果烘焙到图片像素, 滤镜恢复默认(调光调色/美颜保持)
-        ImGui::Separator();
-        if(ImGui::Button(_("应用"),ImVec2(-1,0)))
-            editorBakeFilters();
-    }
+    // 滤镜分类: 与图片参数面板共用渲染 (变化时强制GPU调色重同步)
+    renderFilterSection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
     if(ImGui::CollapsingHeader(_("美颜"))){
         ImGui::Separator();ImGui::Text("%s",_("磨皮"));
         resetBtnAdj("reset_bsmooth",[&](){ctx.adjustData.beauty_smooth=0;});

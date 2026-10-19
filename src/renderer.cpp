@@ -802,8 +802,14 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         static int s_adjCachedIndex = -1;
         static std::string s_adjCachedPath;
         static editor::EditorAdjustData s_adjCachedData;
+        static bool s_adjLiveHitPrev = false; // 上帧实时滤镜槽是否命中
         int curIdx = v.images.currentIndex();
-        if (s_adjCachedIndex != curIdx || editorJustClosed) {
+        // 实时滤镜槽(图片参数面板拖动中): 命中当前图则优先于磁盘缓存
+        editor::EditorAdjustData liveAdj;
+        bool liveHit = editor::getLiveAdjust(s_adjCachedPath, liveAdj);
+        // 槽刚被清空(面板关闭, 槽内数据已由面板落盘) → 强制重载磁盘
+        bool liveCleared = s_adjLiveHitPrev && !liveHit;
+        if (s_adjCachedIndex != curIdx || editorJustClosed || liveCleared) {
             s_adjCachedIndex = curIdx;
             // 构造路径 + 读取JSON
             const auto& entry = v.images.entry(curIdx);
@@ -817,9 +823,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             s_adjCachedPath = entry.path.string();
 #endif
             editor::editorLoadAdjustDataForPath(s_adjCachedPath, s_adjCachedData);
+            liveHit = editor::getLiveAdjust(s_adjCachedPath, liveAdj);
         }
+        s_adjLiveHitPrev = liveHit;
         const auto& imgPath = s_adjCachedPath;
-        const auto& adjData = s_adjCachedData;
+        // 槽命中时用槽内新鲜数据(拖动中60fps实时), 否则用磁盘缓存
+        const editor::EditorAdjustData& adjData = liveHit ? liveAdj : s_adjCachedData;
         if (!adjData.isDefault()) {
             // 需要调色: 创建临时纹理, GPU调色
             static render::TexHandle s_viewerAdjTex = render::INVALID_TEX;

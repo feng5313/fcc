@@ -22,6 +22,14 @@ void editorFlipCanvasH();     // 水平翻转(左右镜像)
 // 滤镜"应用"按钮同款功能: 当前滤镜效果GPU烘焙到0号层像素, 滤镜恢复默认并持久化
 // (调光调色/美颜参数不动; 无滤镜变更时no-op)
 void editorBakeFilters();
+// 滤镜分类渲染 (编辑器工具面板与图片参数面板共用, 复用同一份控件代码):
+// adj=目标数据(直接修改); onAdjust=任意滤镜值变化回调(编辑器:重置GPU调色比对
+// 缓存; 图片参数面板:写实时槽+防抖落盘); showApply=显示底部"应用"烘焙按钮
+// (仅编辑器); headerFlags=CollapsingHeader附加flags(如DefaultOpen)
+void renderFilterSection(EditorAdjustData& adj,
+                         const std::function<void()>& onAdjust,
+                         bool showApply = true,
+                         int headerFlags = 0);
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();
