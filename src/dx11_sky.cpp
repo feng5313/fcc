@@ -1249,6 +1249,7 @@ void frame() {
             // = 分块边界零台阶 (旧逐帧漂移 sunDir/time → 边界撕裂根因)
             static int s_domeBlock = 0;
             static bool s_domeFull = true;
+            static float s_blockBudget = 0.0f;   // (#2281 P4) 稳态块预算跨帧累积
             static bool s_snapInit = false;
             static int s_snapIdx = 0;   // 快照序号 (抖动相位交错/crossfade去颗粒)
             static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
@@ -1301,8 +1302,26 @@ void frame() {
             // pass 4.6→1.5ms (march 块数减半主导)。周期=64块/(4块×渲染率),
             // 高帧率下 <0.1s, 太阳滞后仍无感; 参数突变追赶(s_domeFull=8块)
             // 保留 — 突变后云形/光照立即跟上语义不变
-            int blocksPerFrame = s_domeFull ? 8 : 4;
-            if (aq::mode() == (int)aq::Mode::Low) blocksPerFrame /= 2;
+            // (#2281 P4) 稳态改快照周期目标驱动的块预算制: 高/中档周期
+            // 0.4s, 低档 0.8s — 块/帧 = 64/(周期×fps) 跨帧累积, 高帧率下
+            // 每帧 ≤1 块 (march 摊销成本较固定4块降 4~8 倍)。固定 4 块在
+            // 260fps=每秒 16 个完整快照周期, 云演化是分钟级现象 = 结构性
+            // 过度更新; 0.4s 周期太阳滞后=cycleSpeed×0.4s (w3 实测 0.6°),
+            // crossfade 掩盖无感。突变追赶(8块全速)与低档减半语义保留。
+            int blocksPerFrame;
+            if (s_domeFull) {
+                blocksPerFrame = 8;
+                s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
+            } else {
+                const double cycleTarget =
+                    (aq::mode() == (int)aq::Mode::Low) ? 0.8 : 0.4;
+                const double fps = (g_viewer.fps > 30.0 && g_viewer.fps < 4000.0)
+                                       ? g_viewer.fps : 60.0;
+                s_blockBudget += (float)(64.0 / (cycleTarget * fps));
+                int n = (int)s_blockBudget;
+                s_blockBudget -= (float)n;
+                blocksPerFrame = std::clamp(n, 0, 4);
+            }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
             for (int b = 0; b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
