@@ -689,6 +689,13 @@ public:
     // 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
     // 水波(t15)/雨(t7)无持久粒子状态, 调用无效果
     void killTypeParticles(int typeIdx);
+    // 升档即时补满(#2281): 下一帧uploadEmitterData对活发射器一次性
+    // emitThisFrame=cap — GPU侧配额(emitterAlive<max)自动截断到缺口,
+    // 只补缺不超发。切档体验: 降档清场后升档粒子瞬时回位, 不再按
+    // 发射率慢慢挤(循环切档时鸟/叶长期稀疏="只显示部分种类"的根因)。
+    // 任意线程安全(原子标志, owner线程消费)。
+    void requestRefillBurst() { refillBurst_.store(true); }
+    std::atomic<bool> refillBurst_{false};
     // === Lua精确出生/标签击杀/生物网格信息 ===
     // 批量精确出生(任意线程): items每项20f=(x,y,z,size, vx,vy,vz,life,
     // type,variant,emitter,tag, pin,hue,light,备用0, fx1,fx2,fx3,fx4);

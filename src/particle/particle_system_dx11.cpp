@@ -1573,6 +1573,8 @@ void ParticleSystem::uploadEmitterData() {
     std::vector<EmitterGPUData> gpuEmitters;
     float totalEmit = 0;
     bool burstConsumed = false; // GPU burst本帧是否已消费(循环尾置0)
+    // 升档即时补满(#2281): 消费一次性标志(见requestRefillBurst注释)
+    const bool doBurst = refillBurst_.exchange(false);
     const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取大
     const bool emitBoosting = emitBoost > 1.001f;
 
@@ -1718,6 +1720,11 @@ void ParticleSystem::uploadEmitterData() {
             if (emitThisFrame < burstN) emitThisFrame = burstN;
             burstConsumed = true;
         }
+        // 升档即时补满(#2281): 一次性把本帧发射数提到cap, GPU配额截断到
+        // 缺口(只补缺)。豁免同killType(水波/水花/雨=程序化无持久粒子未清场)
+        // +烟花(会话节奏语义, 高发射率自然快速回位)+mask未就绪的鱼。
+        if (doBurst && !dead && !maskWaitBirth && !fullscreenWater && !isFirework)
+            emitThisFrame = std::max(emitThisFrame, effMaxP);
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;

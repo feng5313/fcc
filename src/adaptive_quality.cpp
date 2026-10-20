@@ -157,6 +157,13 @@ void applyParticleLevel(int pl) {
                     if (particles::g_particleSystemFS)
                         particles::g_particleSystemFS->killTypeParticles(t);
                 });
+        } else if (pl < s_particleLevel) {
+            // 升档(配额变大): 即时补满 — 降档清场杀掉了存量, 按发射率
+            // 慢慢回位在连续切档下永远追不上(实测循环切换高档只有~100/330
+            // =风主"粒子只显示部分种类")。burst由GPU配额截断只补缺。
+            ps->requestRefillBurst();
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->requestRefillBurst();
         }
     } else if (tableValid) {
         // 恢复全量: 按orig表还原 (表有效=集合未重建)
@@ -171,6 +178,10 @@ void applyParticleLevel(int pl) {
                          ps->getEmitter(i).maxParticles, orig);
             ps->getEmitter(i).maxParticles = orig;
         }
+        // 恢复全量=升档: 同样即时补满
+        ps->requestRefillBurst();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->requestRefillBurst();
     }
     // pl==0且表过期: 集合刚重建, 新发射器本就是原始配置 — 无需改写
     s_particleLevel = pl;
