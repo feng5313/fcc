@@ -83,11 +83,14 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 > 适用于任何包含付费体系（src/pay/、tools/paycrypt、seal 流程）的发布。
 > 付费方式实况（2026-10-20，事务#2288）：**仅年付**，固定 36.00（CNY/USD 1:1）；
 > 月付/结清/顶格方案与首月礼遇入口已按风主令移除。
-> 通道实况：PayPal = Payments Standard 托管按钮（内嵌默认 hosted_button_id，
-> `FCC_PAY_CREDS_FILE` JSON 的 `paypal.hosted_button_id` 可覆盖；浏览器付款 +
-> 用户点击「我已完成付款」落账；client_id/secret 齐全时自动切换 Orders API
-> 自动确认）；支付宝当面付 = 自动确认（凭据仍待作者注入，未注入时 3 次失败
-> → 通道故障豁免）。
+> 通道实况（2026-10-20 更新）：PayPal = ①Orders API（`FCC_PAY_CREDS_FILE` 注入
+> client_id/secret 时启用，自动确认；env `FCC_PAY_SANDBOX=1` 切沙箱联调——
+> **live secret 严禁内嵌分发**：refund 权限泄露=退款白嫖，仅作者本机
+> secrets/ 联调）；②托管按钮+PDT 验真（默认产品路径：webscr 收款 +
+> return=127.0.0.1 回跳捕获 tx + cmd=_notify-synch 官方验真四重校验
+> Completed/mc_gross=36.00/USD/invoice 后落账；无 pdt_identity_token 诚实
+> Fail 绝不落账）。支付宝当面付 = 自动确认（凭据仍待作者注入，未注入时
+> 3 次失败 → 通道故障豁免）。
 
 ### 7.1 源码形态（入库态）
 

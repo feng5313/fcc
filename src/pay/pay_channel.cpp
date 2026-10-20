@@ -52,8 +52,21 @@ LiveInfo g_live;
 
 const char kAlipayGateway[] = "https:" "/" "/openapi.alipay.com/gateway.do";
 const char kPaypalBase[] = "https:" "/" "/api-m.paypal.com";
+const char kPaypalSandboxBase[] = "https:" "/" "/api-m.sandbox.paypal.com";
 const char kPaypalHostedBtnDefault[] = "WAGJNGGMCPWXY";
 const char kPaypalWebscr[] = "https:" "/" "/www.paypal.com/cgi-bin/webscr";
+
+bool envFlag(const char* name) {
+    char buf[8] = {};
+    DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    return n > 0 && n < sizeof(buf) && buf[0] == '1' && buf[1] == 0;
+}
+
+// Orders API 基址：env FCC_PAY_SANDBOX=1 切沙箱（作者联调，凭据经
+// FCC_PAY_CREDS_FILE 注入；沙箱凭据与 live 互不通用）
+const char* paypalBase() {
+    return envFlag("FCC_PAY_SANDBOX") ? kPaypalSandboxBase : kPaypalBase;
+}
 
 // 本地回环监听器：捕获 PayPal 托管按钮付款完成后重定向回来的 tx token。
 // 本地收到的任何参数（st/amt/cc 等）一律不信，仅提取 tx 提交 PayPal PDT
@@ -138,12 +151,6 @@ struct LoopbackListener {
     }
     ~LoopbackListener() { stop(); }
 };
-
-bool envFlag(const char* name) {
-    char buf[8] = {};
-    DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
-    return n > 0 && n < sizeof(buf) && buf[0] == '1' && buf[1] == 0;
-}
 
 const char* b64Tab() {
     static const char t[] =
@@ -1257,7 +1264,7 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
                                                    creds.clientSecret).data(),
                                   (creds.clientId + ":" + creds.clientSecret).size());
     GatewayRequest gr;
-    gr.url = std::string(kPaypalBase) + "/v1/oauth2/token";
+    gr.url = std::string(paypalBase()) + "/v1/oauth2/token";
     gr.method = "POST";
     gr.body = "grant_type=client_credentials";
     gr.contentType = "application/x-www-form-urlencoded";
@@ -1283,7 +1290,7 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
     std::string tok = jt["access_token"].get<std::string>();
 
     GatewayRequest gc;
-    gc.url = std::string(kPaypalBase) + "/v2/checkout/orders";
+    gc.url = std::string(paypalBase()) + "/v2/checkout/orders";
     gc.method = "POST";
     gc.body = "{\"intent\":\"CAPTURE\",\"purchase_units\":[{\"amount\":"
               "{\"currency_code\":\"USD\",\"value\":\"" +
@@ -1343,7 +1350,7 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
             return TransferOutcome::Fail;
         }
         GatewayRequest gq;
-        gq.url = std::string(kPaypalBase) + "/v2/checkout/orders/" + live.outTradeNo;
+        gq.url = std::string(paypalBase()) + "/v2/checkout/orders/" + live.outTradeNo;
         gq.method = "GET";
         gq.authHeader = "Bearer " + tok;
         std::string qbody;
@@ -1384,7 +1391,7 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
         }
         if (stat == "APPROVED") {
             GatewayRequest gcap;
-            gcap.url = std::string(kPaypalBase) + "/v2/checkout/orders/" +
+            gcap.url = std::string(paypalBase()) + "/v2/checkout/orders/" +
                        live.outTradeNo + "/capture";
             gcap.method = "POST";
             gcap.body = "{}";
