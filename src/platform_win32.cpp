@@ -673,7 +673,9 @@ void updateWindowHitRegion() {
 
         // #2131 线框编辑模式: 图片AABB外的线框控制点并入命中区域 —
         // 控制点可拖出图片外, 区域外点击透穿到桌面将无法hover/拖动这些点。
-        // 仅图外锚点建小矩形(通常极少), AABB内锚点已被图片矩形覆盖;
+        // 仅当锚点抓取矩形[sp±ar]完整落在图片AABB内才跳过(已被图片矩形
+        // 真实覆盖); 跨边/贴边外锚点(距边<ar, 恰聚集在图片四角)必须建
+        // 矩形, 否则其中心不在任何区域 → 事件穿透桌面。
         // 区域不变时 EqualRgn 缓存跳过 SetWindowRgn → 静止时零开销。
         if (g_overlay.visible) {
             const float ar = g_config.bezierHandleRadius + 4.0f;
@@ -684,9 +686,9 @@ void updateWindowHitRegion() {
                     ImVec2 sp = normalizedToScreen(
                         a, cx, cy, halfW * 2.0f, halfH * 2.0f,
                         g_viewer.rotation, flipH);
-                    if (sp.x >= hx1 - ar && sp.x <= hx2 + ar &&
-                        sp.y >= hy1 - ar && sp.y <= hy2 + ar)
-                        continue;   // 图片AABB(+余量)内已被覆盖
+                    if (sp.x - ar >= hx1 && sp.x + ar <= hx2 &&
+                        sp.y - ar >= hy1 && sp.y + ar <= hy2)
+                        continue;   // 抓取矩形完整在图片AABB内已被覆盖
                     int x1 = std::max(0, (int)(sp.x - ar));
                     int y1 = std::max(0, (int)(sp.y - ar));
                     int x2 = std::min((int)g_viewer.screenW, (int)(sp.x + ar) + 1);
@@ -695,10 +697,13 @@ void updateWindowHitRegion() {
                         HRGN pr = CreateRectRgn(x1, y1, x2, y2);
                         CombineRgn(hitRgn, hitRgn, pr, RGN_OR);
                         DeleteObject(pr);
-                        if (++merged >= 64) break;   // 防御上限(异常数据)
+                        // 256: 覆盖密集轮廓曲线(锚点加密后单曲线百+锚,
+                        // 沿边曲线多数跨边)不被截断; 每rect CombineRgn
+                        // 微秒级且静止时EqualRgn缓存跳过提交
+                        if (++merged >= 256) break;
                     }
                 }
-                if (merged >= 64) break;
+                if (merged >= 256) break;
             }
         }
     }
