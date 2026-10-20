@@ -27,6 +27,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #endif
 
 #include "../config.h"
+#include "../settings_ui.h"
 #include "../debug_server.h"
 #include "../env.h"
 #include "../i18n.h"
@@ -43,7 +44,9 @@ bool g_open = false;
 char g_input[4096] = "";
 
 // ── 提示词历史(最新在前/去重/上限64): 上键弹列表/上下选择/Tab或点击替换 ──
-std::vector<std::string> g_history;
+// 持久化于 g_config.llmPromptHistory(fcc.json llm.prompt_history)
+static std::vector<std::string>& hist() { return g_config.llmPromptHistory; }
+std::string g_inputBackup;        // 输入框文本帧末快照(历史列表Del恢复用)
 bool g_histOpen = false;         // 历史列表浮窗开
 int g_histSel = 0;              // 选中项索引
 bool g_inputClearReq = false;   // 发送后清空输入框(经callback执行)
@@ -57,10 +60,10 @@ void pushHistory(const std::string& s) {
                           t.back() == ' ' || t.back() == '\t'))
         t.pop_back();   // 去尾空白(回车插入的\n)保证去重一致性
     if (t.empty()) return;
-    g_history.erase(
-        std::remove(g_history.begin(), g_history.end(), t), g_history.end());
-    g_history.insert(g_history.begin(), std::move(t));
-    if (g_history.size() > 64) g_history.resize(64);
+    hist().erase(std::remove(hist().begin(), hist().end(), t), hist().end());
+    hist().insert(hist().begin(), std::move(t));
+    if (hist().size() > 64) hist().resize(64);
+    settingsSave();   // 置脏持久化(settingsTick合并写fcc.json)
 }
 
 // InputText程序化编辑(ImGui官方途径): 激活态下外部直接改buf会被内部
@@ -617,23 +620,31 @@ void renderChatWindow() {
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
         !ImGui::IsKeyDown(ImGuiMod_Shift))
         send = true;
-    // ── 提示词历史键控: 上键(光标在首行)弹出 / 上下选择 / Tab替换 ──
-    if (ImGui::IsItemFocused() && !g_histOpen && !g_history.empty() &&
+    // ── 提示词历史键控: 上键(光标在首行)弹出 / 上下选择 / Tab替换 / Del删除 ──
+    if (ImGui::IsItemFocused() && !g_histOpen && !hist().empty() &&
         ImGui::IsKeyPressed(ImGuiKey_UpArrow) && g_cursorFirstLine) {
         g_histOpen = true;
         g_histSel = 0;
     }
-    if (g_histOpen && !g_history.empty()) {
-        if (g_histSel >= (int)g_history.size()) g_histSel = 0;
+    if (g_histOpen && !hist().empty()) {
+        if (g_histSel >= (int)hist().size()) g_histSel = 0;
         if (ImGui::IsKeyPressed(ImGuiKey_Tab)) {  // 选中项替换输入框
-            g_inputReplace = g_history[g_histSel];
+            g_inputReplace = hist()[g_histSel];
             g_histOpen = false;
             g_focusInput = true;   // Tab会移走输入框焦点, 替换后回焦输入框
         } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && g_histSel > 0) {
             g_histSel--;
         } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) &&
-                   g_histSel < (int)g_history.size() - 1) {
+                   g_histSel < (int)hist().size() - 1) {
             g_histSel++;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
+            // 删除选中历史项并持久化。激活的输入框widget同帧也消费了Del
+            // (删除光标后字符), 用帧末快照经callback恢复抵消, 保输入文本不变
+            hist().erase(hist().begin() + g_histSel);
+            if (g_histSel >= (int)hist().size()) g_histSel = (int)hist().size() - 1;
+            if (hist().empty()) g_histOpen = false;
+            g_inputReplace = g_inputBackup;
+            settingsSave();
         } else if (!inputActive) {
             g_histOpen = false;   // 输入框失焦(点击他处/Tab移焦)即关列表
         }
@@ -648,6 +659,8 @@ void renderChatWindow() {
         g_inputReplace.clear();
     }
     g_inputFocused = ImGui::IsItemFocused();   // 透传守卫: 含running只读态
+    // 帧末快照(Del恢复源): 待处理清空/替换时跳过, 避免快照到中间态
+    if (g_inputReplace.empty() && !g_inputClearReq) g_inputBackup = g_input;
     if (g_input[0] == '\0') {   // 占位提示(输入框内左上, 灰色)
         ImVec2 rmin = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddText(
@@ -685,11 +698,11 @@ void renderChatWindow() {
     }
 
     // ── 历史列表浮窗(输入框上方; 点击项=Tab同款替换; 失焦/Esc/Tab自动关) ──
-    if (g_histOpen && !g_history.empty()) {
+    if (g_histOpen && !hist().empty()) {
         const float itemH = ImGui::GetTextLineHeightWithSpacing();
         const int kMaxRows = 8;
-        int rows = (int)g_history.size() < kMaxRows ? (int)g_history.size()
-                                                    : kMaxRows;
+        int rows = (int)hist().size() < kMaxRows ? (int)hist().size()
+                                                 : kMaxRows;
         float W = inputRectMax.x - inputRectMin.x;
         float H = rows * itemH + ImGui::GetStyle().WindowPadding.y * 2;
         ImVec2 pos(inputRectMin.x, inputRectMin.y - H - 4);
@@ -703,15 +716,15 @@ void renderChatWindow() {
                              ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoFocusOnAppearing)) {
-            for (int i = 0; i < (int)g_history.size(); i++) {
-                std::string label = g_history[i];
+            for (int i = 0; i < (int)hist().size(); i++) {
+                std::string label = hist()[i];
                 if (label.size() > 120) label = label.substr(0, 120) + "…";
                 for (char& c : label)  // 单行化显示(换行→空格)
                     if (c == '\n' || c == '\r') c = ' ';
                 bool sel = (i == g_histSel);
                 ImGui::PushID(i);
                 if (ImGui::Selectable(label.c_str(), sel)) {  // 点击=替换
-                    g_inputReplace = g_history[i];
+                    g_inputReplace = hist()[i];
                     g_histOpen = false;
                     g_focusInput = true;   // 点击移走焦点, 替换后回焦输入框
                 }

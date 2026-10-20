@@ -1898,13 +1898,18 @@ static HANDLE fccNvDxMutex() {
     static HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\fccNvDxLock");
     return h;
 }
-static void fccNvDxEnter() {
+// 限时获取(#2299): 原无限等待在锁持有方变慢时卡死主线程 — 本机LLM推理/
+// 粒子着色器重编译共卡GPU时视频渲染线程持锁秒级, 主线程每帧的视频/封面
+// 纹理复制无限等 → 主线程5~10s无心跳 → watchdog判死弹窗"意外退出"。
+// 100ms拿不到=跳过本帧复制(调用方本就设计为失败保持旧画面, 无缝下帧重试)。
+static bool fccNvDxEnter(DWORD timeoutMs = 100) {
     HANDLE h = fccNvDxMutex();
-    if (h) WaitForSingleObject(h, INFINITE);
+    if (!h) return true;   // 锁创建失败: 无锁直跑(原语义)
+    return WaitForSingleObject(h, timeoutMs) == WAIT_OBJECT_0;
 }
 static void fccNvDxLeave() {
     HANDLE h = fccNvDxMutex();
-    if (h) ReleaseMutex(h);
+    if (h) ReleaseMutex(h);   // 仅持锁线程调用(成对)
 }
 static void dx11WaitGpu() {
     static ID3D11Query* q = nullptr;
@@ -1972,7 +1977,7 @@ extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId) {
     if (dit->second.w != sit->second.w || dit->second.h != sit->second.h)
         return false;
     dx11UnbindSrvs();
-    fccNvDxEnter();
+    if (!fccNvDxEnter()) return false;   // 锁争用: 跳过本帧(下帧重试)
     g_dx11.context->CopyResource(dit->second.tex, sit->second.tex);
     g_dx11.context->Flush();
     dx11SignalCopyFence();
@@ -1994,7 +1999,7 @@ extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d) {
         return false;
     }
     dx11UnbindSrvs();
-    fccNvDxEnter();
+    if (!fccNvDxEnter()) return false;   // 锁争用: 跳过本帧(下帧重试)
     bool ok = true;
     if (sd.Width == dw && sd.Height == dh) {
         g_dx11.context->CopyResource(dit->second.tex, (ID3D11Texture2D*)srcTex2d);

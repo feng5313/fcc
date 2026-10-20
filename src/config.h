@@ -342,6 +342,7 @@ struct FccConfig {
     bool llmToolFile = true;      // 工具: read/write/grep(文件读写搜索)
     bool llmToolWeb = true;       // 工具: web_search(网页搜索)
     bool llmToolCmd = true;       // 工具: cmd(命令执行)
+    std::vector<std::string> llmPromptHistory;  // AI助手提示词历史(最新在前; 上键弹列表)
 
     // 启动行为
     // 等待物理Shader就绪再显示首图(默认开: 出图带物理效果)。

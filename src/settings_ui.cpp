@@ -854,11 +854,8 @@ static std::string encryptLlmApiKey(const std::string &plain) {
   LocalFree(out.pbData);
   return s;
 }
-static std::string decryptLlmApiKey(const std::string &s) {
-  if (s.rfind("dpapi:", 0) != 0)
-    return s; // 旧明文
-  // 反查表程序化构建(硬编码表曾错位: 'A'→-1、134+字符→0, 解密必败把
-  // "dpapi:..."原文当key发出 → 服务端401)
+// 单层解密: "dpapi:"+base64(CryptProtectData) → 明文; 失败/损坏返回空串
+static std::string decryptLlmApiKeyOne(const std::string &s) {
   static signed char rev[256];
   static bool revInit = [] {
     memset(rev, -1, sizeof(rev));
@@ -880,7 +877,6 @@ static std::string decryptLlmApiKey(const std::string &s) {
       return std::string(); // 损坏 → 空串(绝不能把密文原文当key用)
     blob.push_back((BYTE)v);
   }
-  // 6bit流 → 字节
   std::string bytes;
   bytes.reserve(blob.size() * 3 / 4 + 3);
   unsigned acc = 0;
@@ -900,6 +896,23 @@ static std::string decryptLlmApiKey(const std::string &s) {
   std::string plain((const char *)out.pbData, out.cbData);
   LocalFree(out.pbData);
   return plain;
+}
+
+static std::string decryptLlmApiKey(const std::string &s) {
+  if (s.rfind("dpapi:", 0) != 0)
+    return s; // 旧明文
+  // 递归解套(≤16层): 旧版解密bug把"dpapi:..."原文当key驻留内存, 下次保存
+  // 又被当作明文重新加密 → 每次重启+保存加一层。逐层剥到非dpapi前缀即真key
+  // (真实API key不会以"dpapi:"开头); 中途失败=损坏返回空串
+  std::string cur = s;
+  for (int depth = 0; depth < 16 && cur.rfind("dpapi:", 0) == 0; depth++) {
+    cur = decryptLlmApiKeyOne(cur);
+    if (cur.empty())
+      return cur;
+  }
+  if (cur.rfind("dpapi:", 0) == 0)
+    return std::string(); // 超过16层仍密文: 视为损坏弃置
+  return cur;
 }
 #else
 static std::string encryptLlmApiKey(const std::string &s) { return s; }
@@ -1212,6 +1225,13 @@ static json configToJson() {
   j["llm"]["tool_file"] = g_config.llmToolFile;
   j["llm"]["tool_web"] = g_config.llmToolWeb;
   j["llm"]["tool_cmd"] = g_config.llmToolCmd;
+  // 提示词历史(最新在前; cap64/单条4KB防膨胀)
+  {
+    json arr = json::array();
+    for (size_t i = 0; i < g_config.llmPromptHistory.size() && i < 64; i++)
+      arr.push_back(g_config.llmPromptHistory[i].substr(0, 4096));
+    j["llm"]["prompt_history"] = std::move(arr);
+  }
   return j;
 }
 
@@ -1750,6 +1770,18 @@ static void jsonToConfig(const json &j) {
   g_config.llmToolFile = get("llm", "tool_file", g_config.llmToolFile);
   g_config.llmToolWeb = get("llm", "tool_web", g_config.llmToolWeb);
   g_config.llmToolCmd = get("llm", "tool_cmd", g_config.llmToolCmd);
+  // 缺key保留现值(部分应用语义, 同get默认值); 存在则整体替换
+  if (j.contains("llm") && j["llm"].contains("prompt_history") &&
+      j["llm"]["prompt_history"].is_array()) {
+    g_config.llmPromptHistory.clear();
+    for (const auto &e : j["llm"]["prompt_history"]) {
+      if (!e.is_string()) continue;
+      std::string s = e.get<std::string>();
+      if (s.empty() || s.size() > 4096) continue;
+      g_config.llmPromptHistory.push_back(std::move(s));
+      if (g_config.llmPromptHistory.size() >= 64) break;
+    }
+  }
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
