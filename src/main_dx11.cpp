@@ -5786,55 +5786,11 @@ int main(int argc, char **argv) {
           particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
         }
         // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
-        // (声浪冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
+        // (声场冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
         static double s_soundRippleLastT = 0.0;
-        // 重低音爆发→声浪冲击: 从下往上延迟触发 (底部0ms→顶部360ms)
-        // 声场模式开启时关闭此效果, 只允许声场对水波冲击
-        {
-          static bool s_bassBurstFired = false; // 当前爆发窗口是否已触发
-          if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f &&
-              !g_config.airwaveSoundField) {
-            if (!s_bassBurstFired) {
-              s_bassBurstFired = true;
-              // 声浪系数: airwaveScale/30000 → 0~2 强度倍率 (加倍)
-              float awScale = (rippleAirwave / 30000.0f) * 2.0f;
-              if (awScale > 2.0f) awScale = 2.0f;
-              if (awScale > 0.0f) {
-                float t = plugins().bassBurstIntensity();
-                if (t < 0.0f) t = 0.0f;
-                if (t > 1.0f) t = 1.0f;
-                // 力度系数(airwaveVolume)直接乘到水波强度, 让面板参数生效
-                float volScale = g_config.airwaveVolume;
-                if (volScale < 0.0f) volScale = 0.0f;
-                if (volScale > 2.0f) volScale = 2.0f;
-                // 持续时间(airwaveDuration)影响落点数: 持续越长→更多落点(更强冲击)
-                float durScale = g_config.airwaveDuration / 0.16f; // 1.0=默认
-                if (durScale < 0.0f) durScale = 0.0f;
-                if (durScale > 3.0f) durScale = 3.0f;
-                const float rad = rp.dropRadiusPx * (1.6f + 0.4f * t);
-                const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-                // #10288 风主令: 声场标准音量强度=鼠标交互 — 基准0.14·strScale
-                // (旧0.14×(0.5+0.5t)弱一半, 半径×0.5再砍半), 节拍冲击满强度档
-                const float str = 0.14f * strScale * (0.8f + 0.4f * t) * awScale * volScale;
-                // 冲击强度越高, 落点数越多 (3~6), 多点分散冲击形成明显水波
-                // 持续时间也影响落点数
-                int nDrops = 2 + (int)((awScale + 0.5f) * durScale);
-                if (nDrops < 3) nDrops = 3;
-                if (nDrops > 8) nDrops = 8;
-                // 从下往上延迟: UV空间 windDirV=-1 (v减小=向上)
-                // injectDelayedDrops按投影计算: v大(底部)→delay小, v小(顶部)→delay大
-                if (rad >= 0.05f && str >= 1e-6f) {
-                  dx11ripples::injectDelayedDrops(nDrops, rad, str,
-                                                  0.0f, -1.0f, 0.36f);
-                  s_soundRippleLastT = curTime;
-                }
-              }
-            }
-          } else {
-            s_bassBurstFired = false;
-          }
-        }
         // 声场模式冲击: 从 PluginHost 消费声场事件 → 水波/粒子/柔体
+        // (水波冲击统一归声场开关管理: 声场关=无音乐驱动水波,
+        //  bassBurst重低音水波旧路径已移除 — 与"只允许声场对水波冲击"原则一致)
         {
           auto sfImpacts = plugins().consumeSoundFieldImpacts();
           if (!sfImpacts.empty()) {
