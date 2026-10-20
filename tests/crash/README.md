@@ -1,9 +1,9 @@
-# tests/crash — P6 崩溃收集与奖励单元测试
+# tests/crash — P6 崩溃收集单元测试
 
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay、tests/updater
 同款方式）。`-DCRASH_TESTS -DCRASH_CORE_ONLY` 编入 crash_report 纯逻辑核心 +
 注入钩子（http / 目录 / exe 基名 / pay 回调），**不联网、不触碰真实
-%LOCALAPPDATA% 与 `HKCU\Software\fcc`**；工作目录全部位于
+%LOCALAPPDATA% 与 `HKCU\Software\FlowSeeSee`**；工作目录全部位于
 `build_pay_tests\crash_work\`。
 
 ## 编译运行（MSVC 环境，仓库根目录执行）
@@ -35,9 +35,8 @@ build_pay_tests\crash_tests.exe
 | fingerprint | 同栈两次一致/一帧之差即不同/空栈有定义值；与自含 SHA-256 一致；SHA-256 KAT("abc") |
 | dpapi | protect/unprotect 往返；密文不含明文；空 token；损坏 blob/垃圾/空输入拒绝不崩 |
 | parse issue url | 201 body 完整/空 url/缺键/非字符串/非 JSON/401 形态 body |
-| submit flow | 注入 http+pay 钩子：201→OK（fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；pay 拒绝→DUP；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
+| submit flow | 注入 http 钩子：201→OK（提交成功提示，无奖励判定；fp=SHA-256(栈文本)[0..16)、URL 传递、pending.flag 清理）；attach_raw 勾选→file_raw 保留、不勾选→剔除且保留 file_hash；401/422/传输失败/无 token/201 缺 html_url→FAILED（401 时 URL 断言+标记保留可重试）；标题=[crash] ver code；标记指向不存在/路径穿越/垃圾报告→忽略；dismiss 清标记留文件 |
 | retention | 14 份→保留最新 10 份（字典序=时间序）；wd_ 卡死报告与崩溃报告分家族各保留 10 份（#2198：wd_ 字典序靠后曾把真实崩溃报告挤出删除）；crash\maps\ 归档 map 保留：未引用的按 mtime 留最新 5 份（名字=指纹不可字典序；风主定量），**现存报告 map_hash 引用的指纹永不裁**（#2230：报告在→其构建 map 必在，符号化归档回退永不落空；此前纯 mtime 留 5 在并行高频重链下冲光致留存报告永远失配） |
-| star check | 无 token→NEED_TOKEN 不发网不动 pay；204→pay(true)/STARRED+URL 断言；404→pay(false)/NOT_STARRED；500/传输失败→FAILED 且 pay 不动（24h 离线宽限语义） |
 | symbolize e2e | exe 目录注入 fixture fcc.map → 提交体 fcc.exe 帧标注 `-> demangled+0xoff`（dbghelp 反修饰）；exc_module 行标注；`call chain:` 一行调用链；ntdll 帧不标注；#1923 报告 map_hash=正确指纹→标注生效 / 错误指纹**且无归档**→跳过符号化+note 行（宁缺毋错）/ 错误指纹**有归档**（crash\maps\<hash>.map，#2198 构建期 gen_map_hash.cmake 按指纹留存，并行构建重链场景）→归档 map 精确符号化+note 行 / 无 map_hash 行→兼容照常；无 map→note 行说明 |
 | large map | ~2.5MB（3.5 万符号）map 正常读取与符号化 — readFileAllW 曾有 1MB 上限挡住 27MB 真实 fcc.map 的回归防线 |
 | write-back (#2236) | 启动符号化写回 txt 本体：指纹匹配报告（exe 旁配套 fcc.map，安装器保证配套 #9662）→ 文件获得帧/exc_module `-> demangled+0xoff` 标注 + call chain；**报告机械帧（writeCrashReport/crashFilter）整行剔除**（风主#10511：只保留有用的 callstack；采集侧 attributeFrames 按地址区间+符号化端判定双保险，call chain 同步过滤 #2198）；幂等（重跑启动文件逐字节不变）；写回后文件仍可加载为 pending 且**提交栈指纹=原始 mod+rva 栈指纹**（DUP 判定不受写回影响）；指纹失配无归档/无自有帧 → 文件原样（宁缺毋错，note 只进弹窗） |
@@ -48,10 +47,10 @@ build_pay_tests\crash_tests.exe
 
 - `crashFilter` 真实崩溃路径（SEH/filter 内落盘）：涉及真实进程崩溃，属集成层 —
   由演练覆盖（`FCC_CRASH_TEST=1` 人为除零 → 报告落盘 → 重启独立报告窗口 →
-  `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 奖励生效），见 P6 实施记录。
-- UI 渲染段（`renderCrashReportWindow` / 关于页令牌+加星区块）/worker 线程节奏
-  （5min/24h）：交付形态编译，人工/debug-server 截屏与 Env（crash.*/star.*）验证
-  （P3/P5 同款验收）。
+  `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 提交成功提示），见 P6 实施记录。
+- UI 渲染段（`renderCrashReportWindow` / 设置面板内嵌 token 区）/worker 线程节奏
+  （5min）：交付形态编译，人工/debug-server 截屏与 Env（crash.*）验证
+  （P3/P5 同款验收）。奖励/加星机制已按事务#2288 移除（提交成功即 Ok）。
 
 ## 演练端到端（真实 fcc.exe，验收用）
 
@@ -69,13 +68,5 @@ set FCC_CRASH_TEST=
 set FCC_CRASH_MOCK_ISSUE=1
 build_RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --exit-sec 30
 curl http://127.0.0.1:8620/env?prefix=crash.
-curl http://127.0.0.1:8620/lua -d "return fcc.env_get('pay.rewardRemainDays')"
-rem 预期：crash.winOpen=true；crash.submitState=OK；pay.rewardRemainDays=365
-
-rem ③ 加星 mock（可选）：FCC_CRASH_MOCK_STAR=1(已加星)/2(未加星)，首检 5s
-set FCC_CRASH_MOCK_STAR=1
-build_RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --exit-sec 30
-curl http://127.0.0.1:8620/env?prefix=star.
-curl http://127.0.0.1:8620/lua -d "return fcc.env_get('pay.starActive')"
-rem 预期：star.state=STARRED；pay.starActive=true
+rem 预期：crash.winOpen=true；crash.submitState=OK（提交成功提示；奖励机制已删）
 ```

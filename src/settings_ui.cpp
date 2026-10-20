@@ -5970,11 +5970,11 @@ void renderSettingsWindow() {
                           __DATE__, __TIME__);
 
       // GitHub 版专属区块（FCC_GITHUB）: 「付费支持」(docs/pay.md §4.2.1, 渲染
-      // 语义全在密文模块) + 「反馈与贡献」(§4.6, GitHub 访问令牌管理 + 加星支持;
-      // 崩溃报告 UI 在独立窗口)。非 GitHub 版不编译 → 关于页无这三类。
+      // 语义全在密文模块)。「反馈与贡献」区块（token 管理 + 加星支持）已按
+      // 作者要求移除（2026-10-20）；token 配置入口在崩溃报告窗口内嵌区。
+      // 崩溃报告 UI 在独立窗口。非 GitHub 版不编译 → 关于页无此区块。
 #ifdef GITHUB
       pay::renderAboutPaySection();
-      crashrep::renderAboutStarSection();
 #endif
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，

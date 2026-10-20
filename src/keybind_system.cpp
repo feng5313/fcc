@@ -222,6 +222,17 @@ void KeyBindSystem::initDefaults() {
       {"open_extensions_settings", "打开设置「扩展」页（插件/扩展管理）", "设置",
        false},
 
+      // Pay dialog（无默认绑定；键位绑定与 debug-server 自动化入口）
+      {"open_pay_dialog", "打开付费支持对话框", "付费", false},
+      {"pay_pick_alipay", "付费对话框：选择支付宝通道", "付费", false},
+      {"pay_pick_paypal", "付费对话框：选择PayPal通道", "付费", false},
+      {"pay_next", "付费对话框：下一步", "付费", false},
+      {"pay_back", "付费对话框：上一步", "付费", false},
+      {"pay_confirm", "付费对话框：确认支付", "付费", false},
+      {"pay_check", "付费对话框：我已完成支付（检测一次）", "付费", false},
+      {"pay_cancel", "付费对话框：取消支付（检测后关闭）", "付费", false},
+      {"pay_close", "付费对话框：关闭", "付费", false},
+
       // Debug / AI (热键可改; debug-server开启时同步开启日志文件)
       {"toggle_debug_server", "启动/关闭调试服务 debug-server（含日志）", "调试",
        false},

@@ -1,5 +1,5 @@
 // =====================================================================================
-// crash_tests.cpp — P6 崩溃收集与奖励单测（独立 main，不引 gtest；不接入 CMake 主目标）
+// crash_tests.cpp — P6 崩溃收集单测（独立 main，不引 gtest；不接入 CMake 主目标）
 // =====================================================================================
 // 覆盖：
 //   1. MAP 符号化：真实格式 fixture → (rva,name) 表 + 最近符号查找；
@@ -8,12 +8,10 @@
 //   3. 指纹稳定性：同栈两次一致；异栈不同；空栈有定义值
 //   4. DPAPI 加解密往返；损坏 blob 拒绝（不崩）
 //   5. issue 201 响应 JSON 解析（html_url）；401/422 非 201 由状态机分支覆盖
-//   6. mock http 注入提交流：201→接受→OK；pay 钩子拒绝→DUP；
-//      401/422/传输失败→FAILED；file_raw 脱敏（不勾选剔除/勾选保留）；
-//      title=[crash] ver code；pending.flag 清理
-//   7. 加星检测：204→钩子(true)/STARRED；404→钩子(false)/NOT_STARRED；
-//      500→FAILED 且钩子不调用；无 token→NEED_TOKEN
-//   8. 实例归属：pending.flag exe= 行匹配当前 exe 目录才加载；不匹配跳过且
+//   6. mock http 注入提交流：201→OK；401/422/传输失败→FAILED；file_raw
+//      脱敏（不勾选剔除/勾选保留）；title=[crash] ver code；pending.flag 清理
+//      （奖励机制已按作者要求移除，提交成功即 Ok，无 pay 钩子）
+//   7. 实例归属：pending.flag exe= 行匹配当前 exe 目录才加载；不匹配跳过且
 //      保留标记；无归属行（v1）兼容加载
 //
 // 编译运行：见 tests/crash/README.md（cl 命令行，产物 build_pay_tests/）。
@@ -99,41 +97,16 @@ static const char *injectHttp(const char *url, int &statusOut) {
     return g_httpBody.c_str();
 }
 
-static int g_issueCalls = 0;
-static std::string g_issueLastUrl;
-static uint8_t g_issueLastFp[16];
-static bool g_issueAccept = true;
-static bool injectIssuePay(const char *url, const uint8_t fp[16]) {
-    g_issueCalls++;
-    g_issueLastUrl = url ? url : "";
-    memcpy(g_issueLastFp, fp, 16);
-    return g_issueAccept;
-}
-
-static int g_starCalls = 0;
-static bool g_starLastArg = false;
-static void injectStarPay(bool starred) {
-    g_starCalls++;
-    g_starLastArg = starred;
-}
-
-// 标准测试开局：注入目录 + http + 钩子 + 清空状态
+// 标准测试开局：注入目录 + http + 清空状态
 static void setupCommon() {
     crashrep::resetForTest();
     crashrep::setDirsForTest(g_crashDir.string().c_str(),
                              g_exeDir.string().c_str(), "fcc.exe");
     crashrep::setHttpForTest(injectHttp);
-    crashrep::setPayHooksForTest(injectIssuePay, injectStarPay);
     g_httpStatus = 0;
     g_httpBody.clear();
     g_httpTransportFail = false;
     g_httpLastUrl.clear();
-    g_issueCalls = 0;
-    g_issueLastUrl.clear();
-    memset(g_issueLastFp, 0, 16);
-    g_issueAccept = true;
-    g_starCalls = 0;
-    g_starLastArg = false;
     std::error_code ec;
     std::filesystem::remove_all(g_crashDir, ec);
     // 隔离: 清上一用例注入 exe 目录的 fcc.map（"无 map" 用例依赖其缺席）
@@ -360,32 +333,22 @@ static void testReportTextSnapshot() {
 }
 
 // =====================================================================================
-// T3 指纹稳定性
+// T3 SHA-256 基准（文件名脱敏哈希基底）
 // =====================================================================================
 static void testFingerprintStability() {
-    banner("fingerprint: stable for same stack, differs across stacks");
+    banner("sha256: KAT + same-input consistency");
 
     std::string s1 = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
     std::string s1b = "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n";
-    std::string s2 = "fcc.exe+0009a1b0\nfcc.exe+0009c2f9\nntdll.dll+001a2b3c\n";
-    std::string empty;
 
-    uint8_t f1[16], f1b[16], f2[16], fe[16];
-    crashrep::stackFingerprint(s1, f1);
-    crashrep::stackFingerprint(s1b, f1b);
-    crashrep::stackFingerprint(s2, f2);
-    crashrep::stackFingerprint(empty, fe);
-    CHECK(memcmp(f1, f1b, 16) == 0);   // 同栈两次一致
-    CHECK(memcmp(f1, f2, 16) != 0);    // 一帧之差即不同
-    uint8_t z[16] = {};
-    CHECK(memcmp(fe, z, 16) != 0);     // 空栈也有定义值（SHA256("") 前 16B）
-
-    // 与自含 SHA-256 一致性：fp = sha256(stack)[0..16)
-    uint8_t d[32];
-    crashrep::sha256(s1.data(), s1.size(), d);
-    CHECK(memcmp(f1, d, 16) == 0);
+    // 同输入两次一致
+    uint8_t f1[32], f1b[32];
+    crashrep::sha256(s1.data(), s1.size(), f1);
+    crashrep::sha256(s1b.data(), s1b.size(), f1b);
+    CHECK(memcmp(f1, f1b, 32) == 0);
 
     // SHA-256 KAT（FIPS 180-4 "abc"）
+    uint8_t d[32];
     crashrep::sha256("abc", 3, d);
     static const char *kAbcHex =
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -444,12 +407,12 @@ static void testParseIssueUrl() {
 }
 
 // =====================================================================================
-// T6 mock 提交流程（http 注入 + pay 钩子）
+// T6 mock 提交流程（http 注入）
 // =====================================================================================
 static void testSubmitFlow() {
-    banner("submit flow: 201/dup/401/422/transport + privacy redaction");
+    banner("submit flow: 201/401/422/transport + privacy redaction");
 
-    // --- 201 → 接受 → OK；fp 已传给 pay 钩子；pending.flag 已清 ---
+    // --- 201 → OK；pending.flag 已清 ---
     setupCommon();
     seedPending();
     SetEnvironmentVariableA("FCC_CRASH_MOCK_ISSUE", "0");   // 确保走注入 http
@@ -463,16 +426,6 @@ static void testSubmitFlow() {
 
     crashrep::runSubmitForTest(false, "happens on close");
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
-    CHECK(g_issueCalls == 1);
-    CHECK(g_issueLastUrl == "https://github.com/feng5313/fcc/issues/100");
-
-    // fp = sha256(原始栈 mod+rva 文本)[0..16)（帧集与 kSampleReport 一致）
-    std::string stackText =
-        "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n"
-        "fcc.exe+0000200a\n";
-    uint8_t want[16];
-    crashrep::stackFingerprint(stackText, want);
-    CHECK(memcmp(g_issueLastFp, want, 16) == 0);
 
     // 提交体：脱敏（file_raw 仅留扩展名，6d449fd9 默认脱敏为扩展名）+
     // 用户补充 + 无 token 泄漏
@@ -501,18 +454,6 @@ static void testSubmitFlow() {
     CHECK(body.find("file_raw: IMG_20260801.jpg") != std::string::npos);
     CHECK(body.find("(none)") != std::string::npos);   // 空补充说明占位
 
-    // --- pay 钩子拒绝（重复指纹）→ DUP ---
-    setupCommon();
-    seedPending();
-    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
-    g_issueAccept = false;
-    g_httpStatus = 201;
-    g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/102\"}";
-    crashrep::startupCoreForTest();
-    crashrep::runSubmitForTest(false, nullptr);
-    CHECK(strcmp(crashrep::submitStateStrForTest(), "DUP") == 0);
-    CHECK(g_issueCalls == 1);
-
     // --- 401（token 无效）→ FAILED；URL 已打到 api.github.com ---
     setupCommon();
     seedPending();
@@ -522,7 +463,6 @@ static void testSubmitFlow() {
     crashrep::startupCoreForTest();
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
-    CHECK(g_issueCalls == 0);   // 未到 pay 核账
     CHECK(g_httpLastUrl == "https://api.github.com/repos/feng5313/fcc/issues");
     CHECK(std::filesystem::exists(g_crashDir / "pending.flag"));  // 保留可重试
 
@@ -554,7 +494,6 @@ static void testSubmitFlow() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "FAILED") == 0);
     CHECK(g_httpLastUrl.empty());   // 未发请求
-    CHECK(g_issueCalls == 0);
 
     // --- 201 响应缺 html_url → FAILED ---
     setupCommon();
@@ -699,58 +638,6 @@ static void testPruneOldReports() {
         if (std::filesystem::exists(g_crashDir / "maps" / name)) mLeft2++;
     }
     CHECK_EQ_ULL(mLeft2, 6);   // 5 兜底（未引用最新）+ 1 报告引用（最旧）
-}
-
-// =====================================================================================
-// T8 加星检测
-// =====================================================================================
-static void testStarCheck() {
-    banner("star check: 204/404/500/no-token + state mapping");
-
-    // --- 无 token → NEED_TOKEN，不发网络不动 pay ---
-    setupCommon();
-    crashrep::runStarCheckForTest();
-    CHECK(strcmp(crashrep::starStateStrForTest(), "NEED_TOKEN") == 0);
-    CHECK(g_starCalls == 0);
-    CHECK(g_httpLastUrl.empty());
-
-    // --- 204 → pay(true) → STARRED ---
-    setupCommon();
-    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
-    g_httpStatus = 204;
-    g_httpBody = "";
-    crashrep::runStarCheckForTest();
-    CHECK(strcmp(crashrep::starStateStrForTest(), "STARRED") == 0);
-    CHECK(g_starCalls == 1);
-    CHECK(g_starLastArg == true);
-    CHECK(g_httpLastUrl == "https://api.github.com/user/starred/feng5313/fcc");
-
-    // --- 404 → pay(false) → NOT_STARRED ---
-    setupCommon();
-    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
-    g_httpStatus = 404;
-    g_httpBody = "";
-    crashrep::runStarCheckForTest();
-    CHECK(strcmp(crashrep::starStateStrForTest(), "NOT_STARRED") == 0);
-    CHECK(g_starCalls == 1);
-    CHECK(g_starLastArg == false);
-
-    // --- 500 → FAILED，pay 不动（失败不改变现有状态）---
-    setupCommon();
-    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
-    g_httpStatus = 500;
-    g_httpBody = "{\"message\":\"boom\"}";
-    crashrep::runStarCheckForTest();
-    CHECK(strcmp(crashrep::starStateStrForTest(), "FAILED") == 0);
-    CHECK(g_starCalls == 0);
-
-    // --- 传输失败（无网）→ FAILED，pay 不动（24h 宽限语义）---
-    setupCommon();
-    crashrep::saveTokenForTest("ghp_testToken_0123456789abcdef");
-    g_httpTransportFail = true;
-    crashrep::runStarCheckForTest();
-    CHECK(strcmp(crashrep::starStateStrForTest(), "FAILED") == 0);
-    CHECK(g_starCalls == 0);
 }
 
 // =====================================================================================
@@ -1110,8 +997,7 @@ static void testSymbolizeWriteBackToDisk() {
     CHECK(readFileStr(g_crashDir / "20260917_010000_C0000094.txt", onDisk));
     CHECK(onDisk == written);
 
-    // 写回后仍可加载为 pending（parseReportText 兼容标注行）；提交体指纹
-    // = 原始未标注栈文本的指纹（DUP 判定不受写回影响 — 奖励去重红线）
+    // 写回后仍可加载为 pending（parseReportText 兼容标注行）
     writeFileStr(g_crashDir / "pending.flag", "20260917_010000_C0000094.txt\n");
     g_httpStatus = 201;
     g_httpBody = "{\"html_url\":\"https://github.com/feng5313/fcc/issues/400\"}";
@@ -1121,17 +1007,8 @@ static void testSymbolizeWriteBackToDisk() {
     crashrep::runSubmitForTest(false, nullptr);
     CHECK(strcmp(crashrep::submitStateStrForTest(), "OK") == 0);
     CHECK(strstr(crashrep::lastBodyForTest(), kSymMark) != nullptr);
-    {
-        // 期望指纹：kSampleReport 原始 mod+rva 栈（写回前 filter 落盘形态）
-        const char *rawStack =
-            "fcc.exe+0009a1b0\nfcc.exe+0009c2f8\nntdll.dll+001a2b3c\n"
-            "fcc.exe+0000200a\n";
-        uint8_t want[16];
-        crashrep::stackFingerprint(rawStack, want);
-        CHECK(memcmp(g_issueLastFp, want, 16) == 0);
-    }
 
-    // 指纹不符且无归档 → 宁缺毋错，文件保持原样（note 只进弹窗不进文件）
+    // 指纹不符且无归档 → 宁缺毋错，文件保持原状（note 只进弹窗不进文件）
     setupCommon();
     seedWithHash("ffffffffffffffff", "20260917_020000_C0000094.txt");
     writeFileStr(g_exeDir / "fcc.map", kMapFixture);
@@ -1206,7 +1083,6 @@ int main() {
     testParseIssueUrl();
     testSubmitFlow();
     testPruneOldReports();
-    testStarCheck();
     testSymbolizeEndToEnd();
     testTokenFileRoundtrip();
     testInstanceAttribution();

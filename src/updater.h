@@ -24,7 +24,7 @@
 //   无配置加载），执行：等待安装器退出(≤10min) → GetFileVersionInfo 校验安装
 //   目录 fcc.exe 版本号 → 成功：按原命令行（去除 --exit-sec/--debug-server 类
 //   调试参数）重启新 fcc.exe；失败：回滚配置备份 + 写注册表结果标记
-//   (HKCU\Software\fcc\pay_upd\result)，下次启动 Toast 提示。
+//   (HKCU\Software\FlowSeeSee\pay_upd\result)，下次启动 Toast 提示。
 // ============================================================================
 #pragma once
 

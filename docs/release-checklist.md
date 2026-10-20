@@ -81,16 +81,21 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ## 7. 付费体系发布节（2026-10-20 更新；付费方式：仅年度付费）
 
 > 适用于任何包含付费体系（src/pay/、tools/paycrypt、seal 流程）的发布。
-> 付费方式实况（2026-10-20，事务#2288）：**仅年付**，固定 36.00（CNY/USD 1:1）；
-> 月付/结清/顶格方案与首月礼遇入口已按风主令移除。
-> 通道实况（2026-10-20 更新）：PayPal = ①Orders API（`FCC_PAY_CREDS_FILE` 注入
-> client_id/secret 时启用，自动确认；env `FCC_PAY_SANDBOX=1` 切沙箱联调——
-> **live secret 严禁内嵌分发**：refund 权限泄露=退款白嫖，仅作者本机
-> secrets/ 联调）；②托管按钮+PDT 验真（默认产品路径：webscr 收款 +
-> return=127.0.0.1 回跳捕获 tx + cmd=_notify-synch 官方验真四重校验
-> Completed/mc_gross=36.00/USD/invoice 后落账；无 pdt_identity_token 诚实
-> Fail 绝不落账）。支付宝当面付 = 自动确认（凭据仍待作者注入，未注入时
-> 3 次失败 → 通道故障豁免）。
+> 付费方式实况（2026-10-20，事务#2288）：**仅年付**，固定 36.00（CNY/USD 1:1，按
+> 用户地域自动选默认通道：美元区默认 PayPal、中国区默认支付宝）；月付/结清/顶格
+> 方案、首月礼遇入口与奖励（崩溃奖励/加星免计费）机制已按风主令移除；提前付费
+> =捐赠（有机会获不计费使用时长，倍率纯内部）：跨度 >2 年→本机本账户永久停止
+> 计费，≤2 年→暂停计费 N 天后恢复；超过一年需多次付费（每次固定一年金额）。
+> 事件驱动模型（#10811）：Working 页两按钮「取消支付/我已完成支付」，任一点击
+> 触发一次真实检测；未点击不自动轮询/无脑重试；单次通道故障即豁免（30 天延迟
+> 提醒）。注册表键 = HKCU\Software\FlowSeeSee（计费/文件关联均挂此键，值名 pay）。
+> 通道实况（2026-10-20 更新）：PayPal = **托管按钮+PDT 验真唯一形态**（Orders API
+> client_id/secret 通道已按作者要求移除）：webscr 收款 + return=127.0.0.1 回跳捕获
+> tx + cmd=_notify-synch 官方验真四重校验 Completed/mc_gross=36.00/USD/invoice 后
+> 落账；hosted_button_id 与 pdt_identity_token 均内嵌默认值（作者 paypal.com 实际
+> 配置；token 仅交易查询权限泄露无害），`FCC_PAY_CREDS_FILE` JSON 可覆盖；token
+> 缺失时诚实 Fail 绝不落账。支付宝当面付 = precreate 出码 + 按钮触发单次
+> alipay.trade.query 验签落账（凭据仍待作者注入；故障单次即豁免）。
 
 ### 7.1 源码形态（入库态）
 
@@ -124,8 +129,8 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 37、`update.*` 18、`crash.*` 22、`star.*` 8、
-  `editor.fcp_newer_readonly`（P7）各 1
+  `pay.*` 31、`update.*` 18、`crash.*` 25（star.* 与奖励键已随机制删除；
+  `editor.fcp_newer_readonly`（P7）各 1）
 - [ ] src 内 `_()` 引用的全部 key 六语齐备
 
 ### 7.4 版本一致性
@@ -144,17 +149,18 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.6 LICENSE 与文档
 
 - [ ] LICENSE 中英文条款逐条严格一致（第二条 2.1~2.7：后付费/金额以付费界面
-  为准/提前付费捐赠+随机 2~10 倍免费时长/系统重置与硬件更换可能计费重置；
+  为准/提前付费捐赠+随机倍率免费时长（UI 不提倍率，LICENSE 保持泛化表述）；
   6.4 中英不一致以中文为准）；金额与倍率语义与 `src/pay/pay_core.cpp`
-  实现一致（年费 3600 分、drawBonusMult 2~10）
+  实现一致（年费 3600 分、drawBonusMult 2~5=纯内部随机，捐赠跨度>2年=永久
+  停止计费/≤2年=暂停计费，UI 文案按风主 #10877 定稿）
 - [ ] AGENTS.md / pay_stub.h 文件头 / paycrypt --help 三处
   AI 协作协议声明一致（docs/pay.md 已作废删除，2026-10-20）
 - [ ] PayPal 托管按钮核对：作者 paypal.com 按钮设置中金额与产品年费一致
   （36 USD；若按钮端保存了固定金额则以按钮端为准，客户端 amount 参数
   仅在按钮未保存金额时生效）
-- [ ] PayPal PDT 凭据核对：商家后台开启 Payment Data Transfer 获得的
-  identity token 已注入 `FCC_PAY_CREDS_FILE` JSON
-  （`paypal.pdt_identity_token`；缺失时 hosted 通道诚实报 Fail 绝不落账）；
+- [ ] PayPal PDT 令牌核对：内嵌默认 `kPaypalPdtTokenDefault`（pay_channel.cpp）
+  与商家后台 Payment Data Transfer 页 Identity Token 一致（更换时同步常量并
+  重跑 T21b）；`FCC_PAY_CREDS_FILE` 的 `paypal.pdt_identity_token` 仅联调覆盖用；
   检查按钮/账户未锁定 return URL（否则付款后无回跳 → 诚实 Timeout）
 
 ---

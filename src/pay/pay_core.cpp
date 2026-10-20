@@ -35,11 +35,9 @@ constexpr uint64_t kYearPriceCents = 3600;
 constexpr uint64_t kBadgeMinDays = 395;  // 计费未满 13 个月绝不提示付费（风主钦定）
 constexpr uint64_t kGiftCooldown = 30 * kSec;
 constexpr uint64_t kChFailDelay = 30 * kDay;
-constexpr uint64_t kRewardDays = 365 * kDay;
-constexpr uint64_t kStarWindow = 48ULL * 3600 * kSec;
 
-static_assert(payfmt::kPlainSize == 160, "payfmt plain size mismatch");
-static_assert(payfmt::kBlobSize == 228, "payfmt blob size mismatch");
+static_assert(payfmt::kPlainSize == 144, "payfmt plain size mismatch");
+static_assert(payfmt::kBlobSize == 212, "payfmt blob size mismatch");
 
 struct PayState {
     uint32_t ver = payfmt::kStateVersion;
@@ -53,23 +51,22 @@ struct PayState {
     uint64_t counter = 0;
     uint64_t exemptLastTry = 0;
     uint64_t chFail = 0;
-    uint64_t rewardIssueUntil = 0;
-    uint64_t rewardStarUntil = 0;
+    uint64_t permFree = 0;      // 捐赠>2年：本机本账户永久停止计费
+    uint64_t pauseFrom = 0;     // 暂停计费起点（计费冻结基准）
+    uint64_t pauseUntil = 0;    // 暂停结束时刻（permFree=0 时使用）
     uint64_t updLastCheck = 0;
     uint64_t lastRun = 0;
-    uint64_t frzFrom = 0;
     uint32_t exemptGrants = 0;
-    uint8_t  issueFp[16] = {};
 
     bool operator==(const PayState& o) const {
         return ver == o.ver && !memcmp(hw, o.hw, sizeof(hw)) &&
                inst == o.inst && anchor == o.anchor && unl == o.unl &&
                delSec == o.delSec && paidCents == o.paidCents && oweCents == o.oweCents &&
                counter == o.counter && exemptLastTry == o.exemptLastTry &&
-               chFail == o.chFail && rewardIssueUntil == o.rewardIssueUntil &&
-               rewardStarUntil == o.rewardStarUntil && updLastCheck == o.updLastCheck &&
-               lastRun == o.lastRun && frzFrom == o.frzFrom &&
-               exemptGrants == o.exemptGrants && !memcmp(issueFp, o.issueFp, sizeof(issueFp));
+               chFail == o.chFail && permFree == o.permFree &&
+               pauseFrom == o.pauseFrom && pauseUntil == o.pauseUntil &&
+               updLastCheck == o.updLastCheck && lastRun == o.lastRun &&
+               exemptGrants == o.exemptGrants;
     }
 };
 
@@ -151,7 +148,7 @@ const uint8_t* ensureHw() {
 
 void ensurePaths() {
     if (!g_r2.empty() && !g_r3.empty()) return;
-    if (g_regKey.empty()) { g_regKey = L"Software\\fcc"; g_regVal = L"pay"; }
+    if (g_regKey.empty()) { g_regKey = L"Software\\FlowSeeSee"; g_regVal = L"pay"; }
     if (g_r2.empty()) {
         wchar_t la[MAX_PATH] = {};
         if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH))
@@ -182,13 +179,12 @@ std::vector<uint8_t> encodeBlob(const PayState& st) {
     wr(p + o::counter, st.counter);
     wr(p + o::exemptLastTry, st.exemptLastTry);
     wr(p + o::chFail, st.chFail);
-    wr(p + o::rewardIssueUntil, st.rewardIssueUntil);
-    wr(p + o::rewardStarUntil, st.rewardStarUntil);
+    wr(p + o::permFree, st.permFree);
+    wr(p + o::pauseFrom, st.pauseFrom);
+    wr(p + o::pauseUntil, st.pauseUntil);
     wr(p + o::updLastCheck, st.updLastCheck);
     wr(p + o::lastRun, st.lastRun);
-    wr(p + o::frzFrom, st.frzFrom);
     wr32(p + o::exemptGrants, st.exemptGrants);
-    memcpy(p + o::issueFp, st.issueFp, 16);
 
     uint8_t iv[payfmt::kIvLen] = {};
     if (!paycrypto::randBytes(iv, sizeof(iv))) return {};
@@ -241,13 +237,12 @@ bool decodeBlob(const uint8_t* buf, size_t len, PayState& out) {
     rd(p + o::counter, out.counter);
     rd(p + o::exemptLastTry, out.exemptLastTry);
     rd(p + o::chFail, out.chFail);
-    rd(p + o::rewardIssueUntil, out.rewardIssueUntil);
-    rd(p + o::rewardStarUntil, out.rewardStarUntil);
+    rd(p + o::permFree, out.permFree);
+    rd(p + o::pauseFrom, out.pauseFrom);
+    rd(p + o::pauseUntil, out.pauseUntil);
     rd(p + o::updLastCheck, out.updLastCheck);
     rd(p + o::lastRun, out.lastRun);
-    rd(p + o::frzFrom, out.frzFrom);
     rd32(p + o::exemptGrants, out.exemptGrants);
-    memcpy(out.issueFp, p + o::issueFp, 16);
     return memcmp(out.hw, ensureHw(), payfmt::kHwidLen) == 0;
 }
 
@@ -359,30 +354,36 @@ bool foldLocked(uint64_t now) {
         uint64_t span = now - g_st.unl;
         g_st.inst += span;
         g_st.anchor += span;
-        if (g_st.frzFrom > g_st.unl) g_st.frzFrom += span;
-        if (g_st.rewardIssueUntil > g_st.unl) g_st.rewardIssueUntil += span;
-        if (g_st.rewardStarUntil > g_st.unl) g_st.rewardStarUntil += span;
         if (g_st.chFail > g_st.unl) g_st.chFail += span;
+        if (g_st.permFree == 0) {
+            if (g_st.pauseFrom > g_st.unl) g_st.pauseFrom += span;
+            if (g_st.pauseUntil > g_st.unl) g_st.pauseUntil += span;
+        }
         g_st.delSec += span / kSec;
         g_st.unl = 0;
         ch = true;
     }
-    uint64_t until = std::max(g_st.rewardIssueUntil, g_st.rewardStarUntil);
-    if (g_st.frzFrom != 0) {
-        if (now >= until && until > g_st.frzFrom) {
-            g_st.anchor += until - g_st.frzFrom;
-            g_st.frzFrom = 0;
-            ch = true;
-        }
-    } else if (until != 0 && now < until) {
-        g_st.frzFrom = now;
+    // 捐赠暂停计费窗口到期：豁免暂停跨度（anchor 前移）后恢复计费；
+    // permFree 永久停止计费不恢复
+    if (g_st.permFree == 0 && g_st.pauseUntil != 0 && now >= g_st.pauseUntil) {
+        g_st.anchor += g_st.pauseUntil - g_st.pauseFrom;
+        g_st.pauseFrom = 0;
+        g_st.pauseUntil = 0;
         ch = true;
     }
     return ch;
 }
 
+// 计费冻结判定：永久停止计费或暂停窗口内 → 账期冻结在 pauseFrom
+bool billingFrozenLocked(uint64_t now) {
+    if (g_st.permFree != 0) return true;
+    return g_st.pauseUntil != 0 && now < g_st.pauseUntil;
+}
+
 uint64_t billDaysLocked(uint64_t now) {
-    uint64_t t = g_st.frzFrom != 0 ? g_st.frzFrom : std::max(now, g_st.lastRun);
+    uint64_t t = billingFrozenLocked(now)
+                     ? g_st.pauseFrom
+                     : std::max(now, g_st.lastRun);
     return elapsedDays(g_st.anchor, t);
 }
 
@@ -420,7 +421,7 @@ int drawBonusMult() {
     for (int i = 0; i < 8; i++) {
         uint8_t b = 0;
         if (!paycrypto::randBytes(&b, 1)) break;
-        if (b < 252) return 2 + (int)(b % 9);
+        if (b < 252) return 2 + (int)(b % 4);   // 内部倍率 2~5（UI 不提及）
     }
     return 2;
 }
@@ -679,24 +680,6 @@ uint64_t paidCents() {
     return g_init ? g_st.paidCents : 0;
 }
 
-int64_t rewardRemainDays() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return 0;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    uint64_t until = std::max(g_st.rewardIssueUntil, g_st.rewardStarUntil);
-    if (until <= now) return 0;
-    return (int64_t)((until - now + kDay - 1) / kDay);
-}
-
-bool starActive() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return false;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    return g_st.rewardStarUntil > now;
-}
-
 bool badgeVisible() {
     std::lock_guard<std::mutex> lk(g_mx);
     if (!g_init) return false;
@@ -704,7 +687,7 @@ bool badgeVisible() {
     foldLocked(now);
     // 计费未满 13 个月（395 天）绝不提示；满 13 个月且有应付年度才提醒
     return daysUsedLocked(now) >= kBadgeMinDays && oweLocked(now) > 0 &&
-           now >= g_st.chFail + kChFailDelay && g_st.frzFrom == 0;
+           now >= g_st.chFail + kChFailDelay;
 }
 
 bool channelOk() {
@@ -713,38 +696,6 @@ bool channelOk() {
     uint64_t now = nowFt();
     foldLocked(now);
     return now >= g_st.chFail + kChFailDelay;
-}
-
-bool onIssueSubmitted(const char* issueUrl, const uint8_t stackFp[16]) {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return false;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    if (stackFp) {
-        uint8_t z[16] = {};
-        if (memcmp(g_st.issueFp, z, 16) != 0 &&
-            memcmp(g_st.issueFp, stackFp, 16) == 0)
-            return false;
-        memcpy(g_st.issueFp, stackFp, 16);
-    } else if (issueUrl && *issueUrl) {
-        uint8_t h[32];
-        paycrypto::sha256((const uint8_t*)issueUrl, strlen(issueUrl), h);
-        if (memcmp(g_st.issueFp, h, 16) == 0) return false;
-        memcpy(g_st.issueFp, h, 16);
-    }
-    g_st.rewardIssueUntil = now + kRewardDays;
-    persistLocked();
-    return true;
-}
-
-void reportStarCheck(bool starred) {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return;
-    if (!starred) return;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    g_st.rewardStarUntil = now + kStarWindow;
-    persistLocked();
 }
 
 GiftResult tryFirstMonthGift() {
@@ -760,7 +711,6 @@ GiftResult tryFirstMonthGift() {
     int r = drawGiftRand();
     if (r < (int)(31 - n)) {
         g_st.inst = g_st.anchor = now;
-        g_st.frzFrom = 0;
         g_st.exemptGrants++;
         persistLocked();
         return GiftResult::Ok;
@@ -789,12 +739,22 @@ bool applyYearlyPayment() {
     uint64_t billDays = billDaysLocked(now);
     g_st.paidCents += kYearPriceCents;
     if (billDays < 365) {
+        // 未满整年提前支付 = 捐赠：有机会获取不计费使用时长（内部随机倍率）；
+        // 捐赠跨度 >2 年 → 本机本账户永久停止计费，否则暂停计费该天数
         int r = drawBonusMult();
         uint64_t freeDays = (365 - billDays) * (uint64_t)r;
-        g_st.anchor += (billDays + freeDays) * kDay;
         g_lastBonusDays = freeDays;
         g_lastBonusMult = r;
+        g_st.pauseFrom = now;
+        if (freeDays > 730) {
+            g_st.permFree = 1;
+            g_st.pauseUntil = 0;
+        } else {
+            g_st.permFree = 0;
+            g_st.pauseUntil = now + freeDays * kDay;
+        }
     } else {
+        // 满整年正常年付：计费基准前移一年（无捐赠奖励）
         g_st.anchor += 365 * kDay;
         g_lastBonusDays = 0;
         g_lastBonusMult = 0;
@@ -802,6 +762,14 @@ bool applyYearlyPayment() {
     persistLocked();
     return true;
 }
+
+bool permFreeActive() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return false;
+    foldLocked(nowFt());
+    return g_st.permFree != 0;
+}
+
 uint64_t lastPayBonusDays() {
     std::lock_guard<std::mutex> lk(g_mx);
     return g_lastBonusDays;
@@ -829,14 +797,6 @@ uint64_t deletedDays() {
     uint64_t now = nowFt();
     foldLocked(now);
     return g_st.delSec / 86400;
-}
-
-uint64_t rewardIssueUntilFt() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return 0;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    return g_st.rewardIssueUntil > now ? g_st.rewardIssueUntil : 0;
 }
 
 uint64_t chFailExemptUntilFt() {

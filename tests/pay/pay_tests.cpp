@@ -13,7 +13,7 @@
 //   9. 首月礼遇：(31-N)/31 概率、跨进程 ≥30s 间隔、资格判定
 //
 // 编译运行：见 tests/pay/README.md（cl 命令行，产物 build_pay_tests/）。
-// 测试使用独立注册表键与 build_pay_tests/ 下文件，绝不触碰真实 Software\fcc。
+// 测试使用独立注册表键与 build_pay_tests/ 下文件，绝不触碰真实 Software\FlowSeeSee。
 // =====================================================================================
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
@@ -241,31 +241,33 @@ static void testPaymentsLifecycle() {
     CHECK_EQ_U64(pay::daysUsed(), 0);
     CHECK_EQ_U64(pay::oweCents(), 0);
 
-    // day182（账期182，提前付费）：付固定 3600；注入倍率 r=2 →
-    // anchor += billDays(182) + (365-182)×2 = 548d → T0+548d
+    // day182（账期182，提前付费=捐赠）：付固定 3600；注入倍率 r=2 →
+    // 捐赠跨度 (365-182)×2 = 366d ≤730 → 暂停计费 366 天（T182 起）
     relaunch(dayFT(182));
     CHECK_EQ_U64(pay::oweCents(), 0);                // 首年未满 → 无应付（捐赠区）
     pay::setBonusRandomForTest(2);
     CHECK(pay::applyYearlyPayment());
     CHECK_EQ_U64(pay::paidCents(), 3600);
-    CHECK_EQ_U64(pay::lastPayBonusDays(), 366);      // (365-182)×2
-    CHECK_EQ_U64(pay::lastPayBonusMult(), 2);
-    CHECK_EQ_U64(pay::oweCents(), 0);                // 覆盖期内（至 T0+548）
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 366);      // (365-182)×2（暂停计费天数）
+    CHECK_EQ_U64(pay::lastPayBonusMult(), 2);        // 内部倍率（UI 不提及）
+    CHECK(!pay::permFreeActive());                   // ≤730 → 暂停而非永久
+    CHECK_EQ_U64(pay::oweCents(), 0);                // 暂停期内账期冻结在 T182
 
-    // day500：仍在赠送覆盖期内，无应付
+    // day500：仍在暂停窗口 [T182, T548) 内，无应付
     relaunch(dayFT(500));
     CHECK_EQ_U64(pay::oweCents(), 0);
 
-    // day609（账期61，提前付费再付一笔）：r=2 →
-    // anchor += 61 + (365-61)×2 = 671d → T0+548+671 = T0+1219d
+    // day609：暂停期满（T548）→ anchor 豁免推进 366d=T366，恢复计费；
+    // 账期 elapsed(T366,T609)=243 <365 → 再捐 r=2 → 跨度 (365-243)×2=244d 暂停
     relaunch(dayFT(609));
-    CHECK_EQ_U64(pay::oweCents(), 0);                // 账期 61 < 365 → 无应付
+    CHECK_EQ_U64(pay::oweCents(), 0);                // 账期 243 < 365 → 无应付
     CHECK(pay::applyYearlyPayment());
     CHECK_EQ_U64(pay::paidCents(), 7200);
-    CHECK_EQ_U64(pay::lastPayBonusDays(), 608);      // (365-61)×2（倍率仍生效）
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 244);      // (365-243)×2
     CHECK_EQ_U64(pay::oweCents(), 0);
 
-    // 年付@day30（r=10 上限）：free = (365-30)×10 = 3350d
+    // 捐赠大倍率（注入 r=10）：跨度 (365-30)×10 = 3350d > 730 →
+    // 本机本账户永久停止计费（#10810）
     setup();
     pay::init();
     relaunch(dayFT(30));
@@ -274,8 +276,22 @@ static void testPaymentsLifecycle() {
     CHECK_EQ_U64(pay::lastPayBonusDays(), 3350);
     CHECK_EQ_U64(pay::lastPayBonusMult(), 10);
     CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK(pay::permFreeActive());                    // >730 → 永久停止计费
     relaunch(dayFT(1000));
-    CHECK_EQ_U64(pay::oweCents(), 0);                // anchor=T0+3380d
+    CHECK_EQ_U64(pay::oweCents(), 0);                // 冻结在 pauseFrom=T30
+    CHECK(pay::permFreeActive());                    // 永久，不随时间失效
+
+    // 暂停期满恢复计费（anchor 豁免暂停跨度后追缴）：day182 r=2 暂停366d；
+    // T548 期满 anchor→T366；day800 账期 elapsed(T366,T800)=434 满一年 → 应付一笔
+    setup();
+    pay::init();
+    relaunch(dayFT(182));
+    pay::setBonusRandomForTest(2);
+    CHECK(pay::applyYearlyPayment());                // 暂停 [T182, T548)
+    relaunch(dayFT(549));                            // 期满：anchor=T0+366=T366
+    CHECK_EQ_U64(pay::oweCents(), 0);                // 账期 elapsed(T366,T549)=183
+    relaunch(dayFT(800));
+    CHECK_EQ_U64(pay::oweCents(), 3600);             // 账期 434 满一年 → 应付
 
     // 年付@day400（满首年应付一笔）：付款覆盖首年 → 第 2 年度进行中 → 应付 0
     setup();
@@ -496,42 +512,6 @@ static void testChannelFailExemption() {
 }
 
 // =====================================================================================
-// T10 奖励冻结（D6）：冻结不增长，期满恢复追缴（不核销）
-// =====================================================================================
-static void testRewardFreeze() {
-    banner("reward freeze (D6): gate frozen at grant, resume after expiry");
-
-    setup();
-    pay::init();
-    relaunch(dayFT(200));
-    uint64_t oweAtGrant = pay::oweCents();           // 首年内（账期200）→ 应付 0
-    CHECK_EQ_U64(oweAtGrant, 0);
-
-    // 崩溃报告奖励：issueUntil = now+365d（P6 前 URL 指纹路径，fp=nullptr）
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/1", nullptr));
-    CHECK_EQ_U64(pay::rewardRemainDays(), 365);
-
-    // 冻结期内账期冻结在授予时刻（无应付；覆盖=奖励免除本意）
-    relaunch(dayFT(300));
-    CHECK_EQ_U64(pay::oweCents(), 0);
-    CHECK(!pay::badgeVisible());                     // 奖励覆盖 → 无角标
-
-    // 期满（day566 = 授予日+366d）：解冻，账期恢复至授予时刻水平（冻结跨度免除）
-    // → 仍不满首年 → 应付 0；解冻补偿路径已执行（anchor/fold 状态机验证）
-    relaunch(dayFT(566));
-    CHECK_EQ_U64(pay::rewardRemainDays(), 0);
-    CHECK_EQ_U64(pay::oweCents(), 0);
-    CHECK(!pay::badgeVisible());                     // 无应付 → 无角标
-
-    // 继续使用到 day592（解冻后+26d，账期227）：仍未满首年 → 应付不增
-    relaunch(dayFT(592));
-    CHECK_EQ_U64(pay::oweCents(), 0);
-
-    // starActive：P1 占位返回缓存值（无检测通道写入 → false）
-    CHECK(!pay::starActive());
-}
-
-// =====================================================================================
 // T11 首月礼遇：(31-N)/31 概率 + 跨进程 ≥30s 间隔 + 资格
 // =====================================================================================
 static void testFirstMonthGift() {
@@ -582,8 +562,9 @@ static void testFirstMonthGift() {
 // =====================================================================================
 static void testFormatConstants() {
     banner("blob format constants");
-    CHECK_EQ_U64(payfmt::kBlobSize, 228);
-    CHECK_EQ_U64(payfmt::kPlainSize, 160);
+    CHECK_EQ_U64(payfmt::kBlobSize, 212);
+    CHECK_EQ_U64(payfmt::kPlainSize, 144);
+    CHECK_EQ_U64(payfmt::kStateVersion, 2);   // v2：捐赠暂停字段
     CHECK_EQ_U64(payfmt::kMacLen + sizeof(payfmt::kMagic) + 4 + payfmt::kIvLen, 52);
 }
 
@@ -643,86 +624,137 @@ static void testPayUiPlans() {
 }
 
 // =====================================================================================
-// T16 pay_ui 通道状态机（mock 三态：成功落账 / 超时 / 失败×3→通道故障豁免）
+// T16 pay_ui 事件驱动状态机（桩注入 ChannelApi：单次豁免/按钮检测/Unknown/取消/事件落账）
 // =====================================================================================
-static pay::TransferOutcome trOk(const pay::ChannelRequest&)   { return pay::TransferOutcome::Ok; }
-static pay::TransferOutcome trFail(const pay::ChannelRequest&) { return pay::TransferOutcome::Fail; }
-static pay::TransferOutcome trTimeout(const pay::ChannelRequest&) { return pay::TransferOutcome::Timeout; }
-
 static void payDlgWalkToConfirm() {
     pay::payDlgOpen();
     CHECK(strcmp(pay::uiStateStr(), "dlg:channel") == 0);
     pay::payDlgPickChannel(0);
     pay::payDlgAdvance();
-    CHECK(strcmp(pay::uiStateStr(), "dlg:plan") == 0);
-    pay::payDlgPickPlan(3);                          // 越界方案（历史Top）：拒选（停留 plan 页）
-    CHECK(pay::payDlgStageForTest() == 2);
-    pay::payDlgPickPlan((int)pay::PayPlan::Year);    // 单一方案直选
-    pay::payDlgAdvance();
-    CHECK(strcmp(pay::uiStateStr(), "dlg:confirm") == 0);
+    CHECK(strcmp(pay::uiStateStr(), "dlg:confirm") == 0);  // 仅年付 → 无方案页直达
+}
+
+// 测试桩：脚本化事件驱动 ChannelApi（pay_ui 状态机手动驱动，无真实通道）
+static struct { std::string start, check, poll; int stops; } g_uiScript;
+
+static pay::TransferOutcome uiStubOc(const std::string& m) {
+    if (m == "ok") return pay::TransferOutcome::Ok;
+    if (m == "timeout") return pay::TransferOutcome::Timeout;
+    if (m == "fail") return pay::TransferOutcome::Fail;
+    if (m == "unknown") return pay::TransferOutcome::Unknown;
+    return pay::TransferOutcome::Pending;
+}
+static pay::TransferOutcome uiStubStart(const pay::ChannelRequest&) { return uiStubOc(g_uiScript.start); }
+static pay::TransferOutcome uiStubCheck(const pay::ChannelRequest&) { return uiStubOc(g_uiScript.check); }
+static pay::TransferOutcome uiStubPoll(const pay::ChannelRequest&) { return uiStubOc(g_uiScript.poll); }
+static void uiStubStop(void) { g_uiScript.stops++; }
+static pay::ChannelApi uiStubApi() {
+    pay::ChannelApi a;
+    a.start = &uiStubStart;
+    a.check = &uiStubCheck;
+    a.pollEvent = &uiStubPoll;
+    a.stop = &uiStubStop;
+    return a;
+}
+
+static void uiScriptReset(const char* start, const char* check, const char* poll) {
+    g_uiScript.start = start;
+    g_uiScript.check = check;
+    g_uiScript.poll = poll;
+    g_uiScript.stops = 0;
 }
 
 static void testPayUiChannelMachine() {
-    banner("pay_ui: channel machine mock (ok/timeout/fail x3)");
+    banner("pay_ui: event-driven state machine (buttons, single-strike, unknown)");
 
-    // 默认通道测试注入
+    pay::setChannelApiForTest(uiStubApi());
     pay::setDefaultChannelForTest(0);
-    pay::payDlgOpen();
-    CHECK(pay::payDialogActive());
-    pay::payDlgClose();
-    CHECK(strcmp(pay::uiStateStr(), "idle") == 0);
 
-    // ① 失败×3 → 通道故障：写 chFail，提示文案分支（dlg:fail），channelOk=false
+    // ① start=Fail → 单次故障直接豁免（不再×3）：chFail 入账 dlg:fail
     setup();
     pay::init();
     relaunch(dayFT(400));
-    pay::setDefaultChannelForTest(0);
-    pay::setChannelTransportForTest(trFail);
+    uiScriptReset("fail", "unknown", "pending");
     payDlgWalkToConfirm();
     CHECK(pay::payDlgBusy() == false);
-    pay::payDlgStartTransfer();
-    CHECK(pay::payDlgBusy());
-    CHECK(strcmp(pay::uiStateStr(), "dlg:paying") == 0);
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Fail);
-    CHECK(pay::payDlgBusy());                              // 1 击未满
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Fail);
-    CHECK(pay::payDlgBusy());                              // 2 击未满
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Fail);
-    CHECK(!pay::payDlgBusy());                             // 3 击 → Fail 页
+    pay::payDlgStartTransfer();                      // CORE_ONLY：同步 start→dispatch
     CHECK(strcmp(pay::uiStateStr(), "dlg:fail") == 0);
-    CHECK(!pay::channelOk());                              // chFail 已入账 → 30 天提醒延迟
-    CHECK(!pay::badgeVisible());                           // 一个月内不再提示付费
+    CHECK(!pay::channelOk());                        // chFail 已入账 → 30 天提醒延迟
+    CHECK(!pay::badgeVisible());                     // 一个月内不再提示付费
     pay::payDlgClose();
     CHECK(strcmp(pay::uiStateStr(), "idle") == 0);
 
-    // ② 超时×3 → 同样走通道故障分支（三态之 Timeout）
+    // ② start=Timeout → 同样单次豁免走 Fail 页
     setup();
     pay::init();
     relaunch(dayFT(400));
-    pay::setChannelTransportForTest(trTimeout);
+    uiScriptReset("timeout", "unknown", "pending");
     payDlgWalkToConfirm();
     pay::payDlgStartTransfer();
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Timeout);
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Timeout);
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Timeout);
     CHECK(strcmp(pay::uiStateStr(), "dlg:fail") == 0);
     CHECK(!pay::channelOk());
     pay::payDlgClose();
 
-    // ③ 成功（年付）→ 自动落账：paidCents += 3600（固定年费，与实付一致），dlg:ok
+    // ③ start=Ok（注入即时成功）→ 立即落账 dlg:ok（年付固定 3600 @day182）
     setup();
     pay::init();
     relaunch(dayFT(182));
-    pay::setChannelTransportForTest(trOk);
+    uiScriptReset("ok", "pending", "pending");
     payDlgWalkToConfirm();
     pay::payDlgStartTransfer();
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 3600);                   // 年付固定 36.00
+    CHECK_EQ_U64(pay::paidCents(), 3600);
     pay::payDlgClose();
 
-    // 通道恢复默认（不泄漏到其他测试）
-    pay::setChannelTransportForTest(nullptr);
+    // ④ 按钮检测 Unknown → 留在页面提示（无脑不重试）
+    setup();
+    pay::init();
+    relaunch(dayFT(182));
+    uiScriptReset("pending", "unknown", "pending");
+    payDlgWalkToConfirm();
+    pay::payDlgStartTransfer();                      // Pending → 留 Working
+    CHECK(strcmp(pay::uiStateStr(), "dlg:paying") == 0);
+    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Pending);  // 无按钮无事件：不动作
+    CHECK(strcmp(pay::uiStateStr(), "dlg:paying") == 0);
+    pay::payDlgCheckClicked();                       // 「我已完成支付」
+    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Unknown);
+    CHECK(strcmp(pay::uiStateStr(), "dlg:paying") == 0);   // 无法确认 → 留在页面
+    CHECK(pay::payDlgLastCheckUnknownForTest());            // UI 提示行点亮
+
+    // ⑤ 被动事件 pollEvent=Ok（paypal 回跳验真）→ 即刻落账
+    g_uiScript.poll = "ok";
+    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
+    CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
+    CHECK_EQ_U64(pay::paidCents(), 3600);            // 同一笔：④未落账，此处落账
+    pay::payDlgClose();
+
+    // ⑥ 「取消支付」未确认付款 → api.check 一次后关对话框 + stop
+    setup();
+    pay::init();
+    relaunch(dayFT(182));
+    uiScriptReset("pending", "unknown", "pending");
+    payDlgWalkToConfirm();
+    pay::payDlgStartTransfer();
+    pay::payDlgCancelClicked();                      // 「取消支付」也先检测
+    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Unknown);
+    CHECK(strcmp(pay::uiStateStr(), "idle") == 0);   // 未付款 → 直接关闭
+    CHECK_EQ_U64(pay::paidCents(), 0);               // 不落账
+    CHECK_EQ_U64(g_uiScript.stops, 1u);              // 已调 api.stop
+
+    // ⑦ 「取消支付」但实际已付（check=Ok）→ 照常落账（两按钮均检测）
+    setup();
+    pay::init();
+    relaunch(dayFT(182));
+    uiScriptReset("pending", "ok", "pending");
+    payDlgWalkToConfirm();
+    pay::payDlgStartTransfer();
+    pay::payDlgCancelClicked();
+    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
+    CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
+    CHECK_EQ_U64(pay::paidCents(), 3600);            // 取消按钮也落账（#10811）
+    pay::payDlgClose();
+
+    pay::setChannelApiForTest(pay::ChannelApi{});    // 桩解除
     pay::setDefaultChannelForTest(-1);
 }
 
@@ -1181,6 +1213,14 @@ static int aliGateway(const pay::channel::GatewayRequest& gr, std::string& body)
                aliSign(inner) + "\"}";
         return 200;
     }
+    if (g_ali.mode == "now") {   // 即刻 TRADE_SUCCESS（pay_ui 集成按钮检测落账用）
+        std::string inner =
+            "{\"code\":\"10000\",\"out_trade_no\":\"X\",\"trade_status\":"
+            "\"TRADE_SUCCESS\"}";
+        body = "{\"alipay_trade_query_response\":" + inner + ",\"sign\":\"" +
+               aliSign(inner) + "\"}";
+        return 200;
+    }
     if (g_ali.queries <= 2) {
         body = "{\"alipay_trade_query_response\":{\"code\":\"40004\","
                "\"sub_code\":\"ACQ.TRADE_NOT_EXIST\"}}";
@@ -1220,132 +1260,125 @@ static void testAlipayChannelMatrix() {
     req.kind = 0;
     req.plan = (int)pay::PayPlan::Year;
     req.amountCents = 3600;
+    pay::ChannelApi api = pay::channel::channelApi();
 
-    // ① 成功：precreate + 前 2 次 NOT_EXIST + 第 3 次 TRADE_SUCCESS（验签通过）
+    // ① 成功链：precreate 出码 → check 三态（查无×2=Unknown → TRADE_SUCCESS 验签 Ok）
     g_ali.mode = "ok";
     g_ali.delays.clear();
     g_ali.precreateCount = 0;
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+    int before1 = pay::channel::gatewayCallCountForTest();
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);   // 码就绪等按钮
+    CHECK(api.check(req) == pay::TransferOutcome::Unknown);   // 查无交易
+    CHECK(api.check(req) == pay::TransferOutcome::Unknown);
+    CHECK(api.check(req) == pay::TransferOutcome::Ok);        // 验签通过落账
     CHECK(g_ali.precreateCount == 1);
-    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest(), 4u);
-    CHECK(g_ali.delays.size() == 3);
-    for (int d : g_ali.delays) CHECK_EQ_U64(d, 7);
+    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest() - before1, 4u);
     {
         pay::channel::LiveInfo li = pay::channel::liveInfo();
         CHECK(li.kind == 0);
         CHECK(li.qrSide > 0);
         CHECK(li.qrPayload == g_ali.qrUrl);
         CHECK_EQ_U64((uint64_t)li.qrModules.size(), (uint64_t)li.qrSide * li.qrSide);
-        CHECK_EQ_U64(li.polls, 3u);
-        CHECK(!li.active);
+        CHECK_EQ_U64(li.polls, 3u);                           // 3 次按钮检测
+        CHECK(li.active);                                     // 会话进行中
         CHECK(li.outTradeNo.size() == 25);
         CHECK(li.outTradeNo.compare(0, 3, "FCC") == 0);
     }
 
-    // ② precreate HTTP 500 → Fail（1 次调用）
+    // 会话结束（关闭对话框路径）：live active 落定
+    api.stop();
+    CHECK(!pay::channel::liveInfo().active);                  // 卸载监听/清理
+
+    // ② precreate HTTP 500 → Fail（start 即终态，1 次调用）
     g_ali.mode = "pre500";
     int before500 = pay::channel::gatewayCallCountForTest();
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(api.start(req) == pay::TransferOutcome::Fail);
     CHECK_EQ_U64(pay::channel::gatewayCallCountForTest() - before500, 1u);
 
     // ③ precreate 传输层超时（status 0）→ Timeout
     g_ali.mode = "preNet0";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
+    CHECK(api.start(req) == pay::TransferOutcome::Timeout);
 
-    // ④ query 传输层连续 3 次失败 → Timeout（3 次轮询后放弃）
+    // ④ query 传输层失败 → Timeout（单次检测如实上报；无脑重试已废除）
     g_ali.mode = "queryNetErr";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
-    {
-        pay::channel::LiveInfo li = pay::channel::liveInfo();
-        CHECK_EQ_U64(li.polls, 3u);
-    }
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);
+    CHECK(api.check(req) == pay::TransferOutcome::Timeout);
 
     // ⑤ query HTTP 500 → Fail
     g_ali.mode = "query500";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);
+    CHECK(api.check(req) == pay::TransferOutcome::Fail);
 
-    // ⑥ 网关业务异常累计 3 次 → Fail
+    // ⑥ 网关业务异常（20000）→ Fail
     g_ali.mode = "biz";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);
+    CHECK(api.check(req) == pay::TransferOutcome::Fail);
 
-    // ⑦ 验签失败（响应 sign 无效）→ Fail
+    // ⑦ precreate 验签失败（响应 sign 无效）→ Fail（start 阶段即终）
     g_ali.mode = "verifail";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(api.start(req) == pay::TransferOutcome::Fail);
 
     // ⑧ TRADE_CLOSED → Fail
     g_ali.mode = "closed";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);
+    CHECK(api.check(req) == pay::TransferOutcome::Fail);
 
-    // ⑨ 轮询预算耗尽 → Timeout（maxPolls=5 → 恰 5 次轮询 6 次网关调用）
+    // ⑨ 查无交易（未付款）→ Unknown 留在页面（不凭空落账、不自动重试）
     g_ali.mode = "exhaust";
-    pay::channel::setPollParamsForTest(3, 5);
-    g_ali.delays.clear();
-    int beforeEx = pay::channel::gatewayCallCountForTest();
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
-    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest() - beforeEx, 6u);
-    CHECK(g_ali.delays.size() == 5);
-    {
-        pay::channel::LiveInfo li = pay::channel::liveInfo();
-        CHECK_EQ_U64(li.polls, 5u);
-    }
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);
+    CHECK(api.check(req) == pay::TransferOutcome::Unknown);
 
-    // ⑩ 取消：另一线程 60ms 后取消 → 快速返回 Fail 且未跑满预算
-    g_ali.mode = "exhaust";
-    pay::channel::setPollParamsForTest(20, 400);
-    std::thread canceller([] {
-        Sleep(60);
-        pay::channel::requestCancel();
-    });
-    ULONGLONG t0 = GetTickCount64();
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
-    ULONGLONG elapsed = GetTickCount64() - t0;
-    CHECK(elapsed < 2000);
-    CHECK(pay::channel::gatewayCallCountForTest() < 400);
-    canceller.join();
+    // ⑩ 支付宝无主动推送事件：pollEvent 恒 Pending；stop 幂等可重入
+    CHECK(api.pollEvent(req) == pay::TransferOutcome::Pending);
+    api.stop();
+    api.stop();
 
     // ⑪ out_trade_no 唯一性（12 轮互异）
     g_ali.mode = "ok";
-    pay::channel::setPollParamsForTest(1, 150);
     std::vector<std::string> nos;
     for (int i = 0; i < 12; i++) {
-        CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+        CHECK(api.start(req) == pay::TransferOutcome::Pending);
         nos.push_back(pay::channel::liveInfo().outTradeNo);
+        api.stop();
     }
     for (size_t i = 0; i < nos.size(); i++)
         for (size_t j = i + 1; j < nos.size(); j++)
             CHECK(nos[i] != nos[j]);
 
-    // ⑫ pay_ui 集成：通道传输成功 → 自动落账（年付固定 3600 @day182）
+    // ⑫ pay_ui 集成：注入真通道 api + mock 网关，按钮检测落账（年付固定 3600 @day182）
     setup();
     pay::init();
     relaunch(dayFT(182));
-    pay::setChannelTransportForTest(&pay::channel::channelTransport);
+    g_ali.mode = "now";   // check 即刻 TRADE_SUCCESS（验签链全程真实）
+    pay::setChannelApiForTest(api);
     pay::setDefaultChannelForTest(0);
     payDlgWalkToConfirm();
-    pay::payDlgStartTransfer();
+    pay::payDlgStartTransfer();                       // 同步 start→Pending（码就绪）
+    CHECK(strcmp(pay::uiStateStr(), "dlg:paying") == 0);
+    pay::payDlgCheckClicked();                        // 用户扫码付款后点按钮
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
     CHECK_EQ_U64(pay::paidCents(), 3600);
     pay::payDlgClose();
 
-    // ⑬ 集成：Timeout×3 → chFail 豁免分支
+    // ⑬ 集成：单次真实故障（HTTP 500）→ 立即豁免 Fail（不再×3）
     setup();
     pay::init();
     relaunch(dayFT(400));
-    g_ali.mode = "exhaust";
-    pay::channel::setPollParamsForTest(1, 2);
-    pay::setChannelTransportForTest(&pay::channel::channelTransport);
+    g_ali.mode = "query500";
+    pay::setChannelApiForTest(api);
+    pay::setDefaultChannelForTest(0);
     payDlgWalkToConfirm();
-    pay::payDlgStartTransfer();
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Timeout);
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Timeout);
-    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Timeout);
+    pay::payDlgStartTransfer();                       // start 正常（gateway mode 只影响 query）
+    CHECK(strcmp(pay::uiStateStr(), "dlg:paying") == 0);
+    pay::payDlgCheckClicked();
+    CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Fail);
     CHECK(strcmp(pay::uiStateStr(), "dlg:fail") == 0);
     CHECK(!pay::channelOk());
     CHECK(!pay::badgeVisible());
     pay::payDlgClose();
 
-    pay::setChannelTransportForTest(nullptr);
+    pay::setChannelApiForTest(pay::ChannelApi{});
     pay::setDefaultChannelForTest(-1);
     pay::channel::setGatewayForTest(nullptr);
     pay::channel::setDelayForTest(nullptr);
@@ -1358,8 +1391,6 @@ static void testAlipayChannelMatrix() {
 // =====================================================================================
 struct PpScript {
     std::string mode;
-    int gets = 0;
-    std::vector<std::string> openedUrls;
 };
 static PpScript g_pp;
 
@@ -1369,7 +1400,12 @@ static int ppGateway(const pay::channel::GatewayRequest& gr, std::string& body) 
         CHECK(gr.method == "POST");
         CHECK(gr.body.find("cmd=_notify-synch") != std::string::npos);
         CHECK(gr.body.find("tx=TXTEST") != std::string::npos);
-        CHECK(gr.body.find("at=TESTPDT") != std::string::npos);
+        if (g_pp.mode == "defpdt")  // 零配置场景：内嵌默认 PDT 令牌生效
+            CHECK(gr.body.find(
+                      "at=UV7X5lDCMpXd9xKj--BHGs12Y0GTLTMqhhY0URbHoNMHJbOtmlQtqDK0PfS")
+                  != std::string::npos);
+        else
+            CHECK(gr.body.find("at=TESTPDT") != std::string::npos);
         if (g_pp.mode == "pdt500") { body.clear(); return 500; }
         if (g_pp.mode == "pdtfail") { body = "FAIL\n"; return 200; }
         std::string inv = pay::channel::liveInfo().outTradeNo;
@@ -1379,136 +1415,20 @@ static int ppGateway(const pay::channel::GatewayRequest& gr, std::string& body) 
                gross + "\nmc_currency=USD\ninvoice=" + inv + "\ntxn_id=TESTTX\n";
         return 200;
     }
-    if (gr.url.find("/v1/oauth2/token") != std::string::npos) {
-        if (g_pp.mode == "tok500") { body.clear(); return 500; }
-        if (g_pp.mode == "tokNet0") { body.clear(); return 0; }
-        CHECK(gr.body.find("grant_type=client_credentials") != std::string::npos);
-        CHECK(gr.authHeader.find("Basic ") == 0);
-        body = "{\"access_token\":\"A21\",\"token_type\":\"Bearer\"}";
-        return 200;
-    }
-    if (gr.method == "POST" && gr.url.find("/capture") == std::string::npos) {
-        if (g_pp.mode == "create500") { body.clear(); return 500; }
-        body = "{\"id\":\"ORD1\",\"links\":[{\"href\":"
-               "\"https://www.paypal.com/checkoutnow?token=ORD1\","
-               "\"rel\":\"approve\"}]}";
-        return 201;
-    }
-    if (gr.url.find("/capture") != std::string::npos) {
-        if (g_pp.mode == "cap500") { body.clear(); return 500; }
-        body = "{\"id\":\"ORD1\",\"status\":\"COMPLETED\"}";
-        return 201;
-    }
-    g_pp.gets++;
-    if (g_pp.mode == "exhaust") {
-        body = "{\"id\":\"ORD1\",\"status\":\"CREATED\"}";
-        return 200;
-    }
-    if (g_pp.mode == "voided") {
-        body = "{\"id\":\"ORD1\",\"status\":\"VOIDED\"}";
-        return 200;
-    }
-    if (g_pp.mode == "getNetErr") { body.clear(); return 0; }
-    if (g_pp.gets <= 1) body = "{\"id\":\"ORD1\",\"status\":\"CREATED\"}";
-    else body = "{\"id\":\"ORD1\",\"status\":\"APPROVED\"}";
-    return 200;
-}
-
-static bool ppOpenUrl(const std::string& url) {
-    g_pp.openedUrls.push_back(url);
-    return true;
+    return 404;
 }
 
 static void noopDelay(int) {}
 
-static void testPaypalChannelMatrix() {
-    banner("pay_channel paypal: tri-state matrix + browser hook");
-
-    clearMockEnvs();
-    pay::channel::PaypalCreds pc;
-    pc.clientId = "test-client-id";
-    pc.clientSecret = "test-client-secret";
-    pay::channel::setPaypalCredsForTest(pc);
-    pay::channel::setGatewayForTest(&ppGateway);
-    pay::channel::setDelayForTest(&noopDelay);
-    pay::channel::setOpenUrlForTest(&ppOpenUrl);
-    pay::channel::setPollParamsForTest(5, 150);
-
-    pay::ChannelRequest req;
-    req.kind = 1;
-    req.plan = (int)pay::PayPlan::Year;
-    req.amountCents = 3000;
-
-    // ① 成功：token → create → approve 链接打开 → 第 2 次轮询 APPROVED → capture
-    g_pp.mode = "ok";
-    g_pp.openedUrls.clear();
-    g_pp.gets = 0;
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
-    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest(), 5u);
-    CHECK(g_pp.openedUrls.size() == 1);
-    CHECK(g_pp.openedUrls[0] ==
-          std::string("https:") + "/" + "/www.paypal.com/checkoutnow?token=ORD1");
-    {
-        pay::channel::LiveInfo li = pay::channel::liveInfo();
-        CHECK(li.kind == 1);
-        CHECK(li.outTradeNo == "ORD1");
-        CHECK(!li.approveUrl.empty());
-        CHECK_EQ_U64(li.polls, 2u);
-        CHECK(!li.active);
-    }
-
-    // ② token HTTP 500 → Fail
-    g_pp.mode = "tok500";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
-    CHECK(g_pp.openedUrls.size() == 1);  // 未再开浏览器
-
-    // ③ token 传输超时 → Timeout
-    g_pp.mode = "tokNet0";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
-
-    // ④ create HTTP 500 → Fail
-    g_pp.mode = "create500";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
-
-    // ⑤ 轮询预算耗尽（一直 CREATED）→ Timeout
-    g_pp.mode = "exhaust";
-    pay::channel::setPollParamsForTest(2, 4);
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
-    {
-        pay::channel::LiveInfo li = pay::channel::liveInfo();
-        CHECK_EQ_U64(li.polls, 4u);
-    }
-
-    // ⑥ VOIDED → Fail
-    g_pp.mode = "voided";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
-
-    // ⑦ GET 连续传输失败 3 次 → Timeout
-    g_pp.mode = "getNetErr";
-    pay::channel::setPollParamsForTest(1, 150);
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
-
-    // ⑧ capture HTTP 500 → Fail
-    g_pp.mode = "cap500";
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
-
-    pay::channel::setGatewayForTest(nullptr);
-    pay::channel::setDelayForTest(nullptr);
-    pay::channel::setOpenUrlForTest(nullptr);
-    pay::channel::setPollParamsForTest(-1, -1);
-    pay::channel::clearCredsForTest();
-}
-
 // =====================================================================================
 // T21b PayPal 托管按钮（hosted button）流程：URL 构造（return=127.0.0.1 回跳口）/
-// 本地回跳捕获 tx / PDT 官方验真四重校验（Completed+金额+币种+invoice）/ 预算耗尽 /
-// 取消 / 打开失败 / 凭据文件覆盖 / Orders 凭据优先
+// 本地回跳捕获 tx（pollEvent 事件即刻验真）/ PDT 官方验真四重校验（Completed+金额+
+// 币种+invoice）/ 无事件诚实 Unknown / stop 幂等 / 打开失败 / 凭据文件覆盖 /
+// 零配置内嵌默认值（默认按钮+默认 PDT 令牌）
 // =====================================================================================
 static std::vector<std::string> g_hostUrls;
 static std::string g_lastHostUrl;
 static bool g_hostOpenOk = true;
-static bool g_kickOnce = false;
-static int g_hostDelays = 0;
 
 static bool hostOpenUrl(const std::string& url) {
     if (g_hostOpenOk) {
@@ -1545,30 +1465,29 @@ static void loopbackKick(const std::string& approveUrl) {
         "GET /pp-return?tx=TXTEST&st=Completed&amt=36.00&cc=USD HTTP/1.0\r\n"
         "Host: 127.0.0.1\r\n\r\n";
     send(s, req, (int)strlen(req), 0);
-    // 不等响应：服务端在 channelTransport 同一线程的下一轮 pollTx 才处理，
-    // 此处 recv 会自死锁；send 后直接关闭，backlog 数据照常送达服务端
+    // send 后直接关闭不等响应：数据进监听 backlog，由随后的 pollEvent（pollTx）
+    // accept+recv 处理；测试同线程 recv 会自死锁
     closesocket(s);
 }
 
-static void hostKickDelay(int) {
-    if (g_kickOnce) {
-        g_kickOnce = false;
-        loopbackKick(g_lastHostUrl);
-    }
-}
-
-static void hostCancelDelay(int) {
-    if (++g_hostDelays == 2) pay::channel::requestCancel();
+// 事件驱动一步跑通：start（开浏览器+回环监听）→ kick（模拟付款回跳）→ pollEvent 即刻验真
+static pay::TransferOutcome ppRun(const pay::ChannelRequest& req, bool doKick) {
+    pay::ChannelApi api = pay::channel::channelApi();
+    pay::TransferOutcome oc = api.start(req);
+    if (oc != pay::TransferOutcome::Pending) return oc;   // 未配置/开浏览器失败：即时终态
+    if (doKick) loopbackKick(g_lastHostUrl);
+    oc = api.pollEvent(req);
+    api.stop();
+    return oc;
 }
 
 static void testPaypalHostedFlow() {
-    banner("pay_channel paypal hosted: loopback tx + PDT verify matrix");
+    banner("paypal hosted: event-driven loopback tx + PDT verify matrix");
 
     clearMockEnvs();
     pay::channel::clearCredsForTest();
     pay::channel::setGatewayForTest(&ppGateway);  // PDT 验真走注入网关
     pay::channel::setOpenUrlForTest(&hostOpenUrl);
-    pay::channel::setPollParamsForTest(1, 40);
 
     pay::ChannelRequest req;
     req.kind = 1;
@@ -1577,14 +1496,17 @@ static void testPaypalHostedFlow() {
 
     // ① 无 PDT 验真令牌 → 通道未配置：诚实 Fail（不开浏览器、零网关调用）
     {
+        pay::channel::setNoDefaultPdtForTest(true);  // 禁用内嵌默认令牌
         pay::channel::PaypalCreds pc;
         pc.hostedButtonId = "WAGJNGGMCPWXY";
         pay::channel::setPaypalCredsForTest(pc);   // 仅按钮、无验真令牌
         g_hostUrls.clear();
         g_hostOpenOk = true;
-        pay::channel::setDelayForTest(&noopDelay);
-        CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+        int before1 = pay::channel::gatewayCallCountForTest();
+        CHECK(pay::channel::channelApi().start(req) == pay::TransferOutcome::Fail);
         CHECK(g_hostUrls.empty());
+        CHECK_EQ_U64(pay::channel::gatewayCallCountForTest() - before1, 0u);  // 零网关
+        pay::channel::setNoDefaultPdtForTest(false);
     }
 
     // ② 全凭据：webscr URL（return=127.0.0.1 回跳口 + rm=1）→ 付款回跳携带 tx →
@@ -1596,9 +1518,8 @@ static void testPaypalHostedFlow() {
         pay::channel::setPaypalCredsForTest(pc);
         g_pp.mode.clear();
         g_hostUrls.clear();
-        g_kickOnce = true;
-        pay::channel::setDelayForTest(&hostKickDelay);
-        CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+        int before2 = pay::channel::gatewayCallCountForTest();
+        CHECK(ppRun(req, true) == pay::TransferOutcome::Ok);
         CHECK(g_hostUrls.size() == 1);
         {
             const std::string& u = g_hostUrls[0];
@@ -1615,11 +1536,11 @@ static void testPaypalHostedFlow() {
             CHECK(u.find("no_shipping=1") != std::string::npos);
             CHECK(u.find("charset=utf-8") != std::string::npos);
         }
-        CHECK_EQ_U64(pay::channel::gatewayCallCountForTest(), 1u);  // 仅 PDT 验真 1 次
+        CHECK_EQ_U64(pay::channel::gatewayCallCountForTest() - before2, 1u);  // 仅 PDT 验真 1 次
         {
             pay::channel::LiveInfo li = pay::channel::liveInfo();
             CHECK(li.kind == 1);
-            CHECK(!li.active);
+            CHECK(!li.active);   // ppRun 已 stop
             CHECK(li.outTradeNo.rfind("FCC", 0) == 0);
         }
     }
@@ -1629,29 +1550,33 @@ static void testPaypalHostedFlow() {
         const char* modes[] = { "pdtfail", "amtbad", "invbad", "pdt500" };
         for (const char* m : modes) {
             g_pp.mode = m;
-            g_kickOnce = true;
-            pay::channel::setDelayForTest(&hostKickDelay);
-            CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+            CHECK(ppRun(req, true) == pay::TransferOutcome::Fail);
         }
         g_pp.mode.clear();
     }
 
-    // ⑦ 无回跳（用户未付款）→ 轮询预算耗尽 → Timeout（绝不凭空落账）
-    pay::channel::setPollParamsForTest(1, 3);
-    pay::channel::setDelayForTest(&noopDelay);
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Timeout);
+    // ⑦ 无回跳（用户未付款）→ pollEvent 恒 Pending、按钮检测诚实 Unknown：绝不凭空落账
+    {
+        pay::ChannelApi api = pay::channel::channelApi();
+        CHECK(api.start(req) == pay::TransferOutcome::Pending);
+        CHECK(api.pollEvent(req) == pay::TransferOutcome::Pending);  // 无事件
+        CHECK(api.check(req) == pay::TransferOutcome::Unknown);      // 无已捕获 tx
+        api.stop();
+    }
 
-    // ⑧ 用户取消 → Fail
-    pay::channel::setPollParamsForTest(1, 40);
-    g_hostDelays = 0;
-    pay::channel::setDelayForTest(&hostCancelDelay);
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    // ⑧ 取消/结束会话：stop 后监听释放，pollEvent 恒 Pending（幂等可重入）
+    {
+        pay::ChannelApi api = pay::channel::channelApi();
+        CHECK(api.start(req) == pay::TransferOutcome::Pending);
+        api.stop();
+        api.stop();
+        CHECK(api.pollEvent(req) == pay::TransferOutcome::Pending);
+    }
 
     // ⑨ 浏览器打开失败 → Fail（不进入等待）
     g_hostUrls.clear();
     g_hostOpenOk = false;
-    pay::channel::setDelayForTest(&noopDelay);
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(pay::channel::channelApi().start(req) == pay::TransferOutcome::Fail);
     CHECK(g_hostUrls.empty());
     g_hostOpenOk = true;
 
@@ -1669,31 +1594,22 @@ static void testPaypalHostedFlow() {
         }
         CHECK(pay::channel::loadCredentialsFromFile(path.c_str()));
         g_hostUrls.clear();
-        g_kickOnce = true;
-        pay::channel::setDelayForTest(&hostKickDelay);
-        CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+        CHECK(ppRun(req, true) == pay::TransferOutcome::Ok);
         CHECK(g_hostUrls.size() == 1);
         CHECK(g_hostUrls[0].find("hosted_button_id=XXTESTBTN01") != std::string::npos);
         DeleteFileW(path.c_str());
         pay::channel::clearCredsForTest();
     }
 
-    // ⑪ Orders 凭据齐全 → 优先 Orders API（hosted 不生效）
+    // ⑪ 零配置（无 creds 覆盖）：内嵌默认按钮 + 内嵌默认 PDT 令牌生效
     pay::channel::setGatewayForTest(&ppGateway);  // 重置网关调用计数
-    g_pp.mode = "ok";
-    g_pp.openedUrls.clear();
-    g_pp.gets = 0;
-    pay::channel::PaypalCreds pc2;
-    pc2.clientId = "test-client-id";
-    pc2.clientSecret = "test-client-secret";
-    pay::channel::setPaypalCredsForTest(pc2);
+    g_pp.mode = "defpdt";
     g_hostUrls.clear();
-    pay::channel::setDelayForTest(&noopDelay);
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
-    CHECK(g_hostUrls.size() == 1);                    // Orders approve 经同一 openUrl 钩子
-    CHECK(g_hostUrls[0].find("checkoutnow?token=ORD1") != std::string::npos);
-    CHECK(g_hostUrls[0].find("webscr") == std::string::npos);  // 非 hosted URL
-    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest(), 5u); // token+create+2 poll+capture
+    CHECK(ppRun(req, true) == pay::TransferOutcome::Ok);
+    CHECK(g_hostUrls.size() == 1);
+    CHECK(g_hostUrls[0].find("hosted_button_id=WAGJNGGMCPWXY") != std::string::npos);
+    CHECK(g_hostUrls[0].find("webscr") != std::string::npos);
+    g_pp.mode.clear();
 
     pay::channel::setGatewayForTest(nullptr);
     pay::channel::setDelayForTest(nullptr);
@@ -1709,147 +1625,52 @@ static void testMockEnvInjection() {
     banner("pay_channel mock env: FCC_PAY_MOCK_ALIPAY/FCC_PAY_MOCK_PAYPAL");
 
     clearMockEnvs();
-    pay::channel::setGatewayForTest(nullptr);
-    pay::channel::setDelayForTest(&noopDelay);
-    pay::channel::setPollParamsForTest(1, 10);
+    pay::channel::setGatewayForTest(nullptr);   // 内置 mockGateway（注入表为空时默认）
 
     pay::ChannelRequest req;
     req.kind = 0;
     req.plan = (int)pay::PayPlan::Year;
     req.amountCents = 3600;
+    pay::ChannelApi api = pay::channel::channelApi();
 
     SetEnvironmentVariableA("FCC_PAY_MOCK_ALIPAY", "1");
     CHECK(pay::channel::mockAlipayEnabled());
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);              // 出码
+    CHECK(api.check(req) == pay::TransferOutcome::Unknown);             // mock：第 1 次查无
+    CHECK(api.check(req) == pay::TransferOutcome::Unknown);             // 第 2 次查无
+    CHECK(api.check(req) == pay::TransferOutcome::Ok);                   // 第 3 次 TRADE_SUCCESS
     {
         pay::channel::LiveInfo li = pay::channel::liveInfo();
         CHECK(li.kind == 0);
         CHECK(li.qrSide > 0);
         CHECK(li.qrPayload.rfind(std::string("https:") + "/" + "/qr.alipay.com/mock",
                                  0) == 0);
-        CHECK_EQ_U64(li.polls, 3u);  // mock：2 次 NOT_EXIST + 1 次成功
+        CHECK_EQ_U64(li.polls, 3u);  // mock：2 次查无 + 1 次成功（按钮检测计数）
     }
+    api.stop();
     clearMockEnvs();
     CHECK(!pay::channel::mockAlipayEnabled());
 
     req.kind = 1;
     SetEnvironmentVariableA("FCC_PAY_MOCK_PAYPAL", "1");
     CHECK(pay::channel::mockPaypalEnabled());
-    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);             // mock：不开浏览器不监听
+    CHECK(api.check(req) == pay::TransferOutcome::Ok);                  // mock 模拟即时回跳→PDT 回显
     {
         pay::channel::LiveInfo li = pay::channel::liveInfo();
         CHECK(li.kind == 1);
-        CHECK(!li.approveUrl.empty());
-        CHECK(li.outTradeNo == "MOCKORD9F21");
+        CHECK(li.approveUrl.find("webscr") != std::string::npos);  // hosted 路径
+        CHECK(li.outTradeNo.rfind("FCC", 0) == 0);                 // invoice 单号
     }
+    api.stop();
     SetEnvironmentVariableA("FCC_PAY_MOCK", "1");
     CHECK(pay::channel::mockAlipayEnabled());
     CHECK(pay::channel::mockPaypalEnabled());
     clearMockEnvs();
 
-    pay::channel::setDelayForTest(nullptr);
     pay::channel::setPollParamsForTest(-1, -1);
 }
 
-
-// =====================================================================================
-// T23 崩溃奖励栈指纹去重（P6）
-// =====================================================================================
-static void testIssueFpDedup() {
-    banner("issue reward: stack-fp dedup + window renew");
-
-    uint8_t fp1[16], fp2[16], fpZero[16] = {};
-    for (int i = 0; i < 16; i++) {
-        fp1[i] = (uint8_t)(0x10 + i);
-        fp2[i] = (uint8_t)(0x80 + i);
-    }
-
-    setup();
-    pay::init();
-    relaunch(dayFT(200));
-
-    // 首次提交 fp1 → 接受，奖励 365 天
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/101", fp1));
-    CHECK_EQ_U64(pay::rewardRemainDays(), 365);
-
-    // 同 fp 重复提交 → 拒绝；+100d 后窗口不因重复提交顺延（剩 265 天）
-    CHECK(!pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/102", fp1));
-    relaunch(dayFT(300));
-    CHECK_EQ_U64(pay::rewardRemainDays(), 265);
-
-    // 不同 fp（新崩溃）→ 接受；窗口自新提交时刻重置 365 天
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/103", fp2));
-    CHECK_EQ_U64(pay::rewardRemainDays(), 365);
-
-    // 指纹持久化跨重启：当前记录 fp2；fp2 仍拒绝、fp1 视为新崩溃接受
-    relaunch(dayFT(301));
-    CHECK(!pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/104", fp2));
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/105", fp1));
-
-    // 全零指纹 = 状态侧「从未记录」哨兵（SHA-256 前缀全零概率 2^-128）：
-    // 存储槽保持零 → 重复全零指纹不会被去重（理论退化路径，实际不可达）
-    setup();
-    pay::init();
-    relaunch(dayFT(200));
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/106", fpZero));
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/107", fpZero));
-
-    // 无 fp 退化路径（旧调用形态）：URL 哈希去重
-    setup();
-    pay::init();
-    relaunch(dayFT(200));
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/201", nullptr));
-    CHECK(!pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/201", nullptr));
-    CHECK(pay::onIssueSubmitted("https://github.com/feng5313/fcc/issues/202", nullptr));
-}
-
-// =====================================================================================
-// T24 加星 48h 滑动窗口（P6）
-// =====================================================================================
-static void testStarWindow() {
-    banner("star reward: 48h sliding window / natural expiry / offline grace");
-
-    setup();
-    pay::init();
-    relaunch(dayFT(200));
-    CHECK(!pay::starActive());
-
-    // 检测到已加星 → 窗口 = now+48h（剩余天数向上取整 = 2）
-    pay::reportStarCheck(true);
-    CHECK(pay::starActive());
-    CHECK_EQ_U64(pay::rewardRemainDays(), 2);
-
-    // +24h 在线续期 → 窗口自该时刻再滑 48h
-    relaunch(dayFT(201));
-    pay::reportStarCheck(true);
-    CHECK(pay::starActive());
-    CHECK_EQ_U64(pay::rewardRemainDays(), 2);
-
-    // 离线宽限：+24h 无检测 → 窗口仍余 1 天（维持上次状态）
-    relaunch(dayFT(202));
-    CHECK(pay::starActive());
-    CHECK_EQ_U64(pay::rewardRemainDays(), 1);
-
-    // 取消加星（404）→ 不改状态、不立即失效；窗口自然过期（day203+1s）
-    pay::reportStarCheck(false);
-    CHECK(pay::starActive());
-    relaunch(secFT(dayFT(203), 1));
-    CHECK(!pay::starActive());
-    CHECK_EQ_U64(pay::rewardRemainDays(), 0);
-
-    // 过期后重新加星 → 重新激活（rewardRemainDays 取两窗口 max）
-    pay::reportStarCheck(true);
-    CHECK(pay::starActive());
-    CHECK_EQ_U64(pay::rewardRemainDays(), 2);
-
-    // 从未加星时 reportStarCheck(false) 为无害 no-op
-    setup();
-    pay::init();
-    relaunch(dayFT(200));
-    pay::reportStarCheck(false);
-    CHECK(!pay::starActive());
-    CHECK_EQ_U64(pay::rewardRemainDays(), 0);
-}
 
 
 int main() {
@@ -1875,7 +1696,6 @@ int main() {
     testUninstallEvent();
     testClockRollback();
     testChannelFailExemption();
-    testRewardFreeze();
     testFirstMonthGift();
     testPayUiFormatting();
     testPayUiPlans();
@@ -1883,11 +1703,8 @@ int main() {
     testQrEncoder();
     testRsaDer();
     testAlipayChannelMatrix();
-    testPaypalChannelMatrix();
     testPaypalHostedFlow();
     testMockEnvInjection();
-    testIssueFpDedup();
-    testStarWindow();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

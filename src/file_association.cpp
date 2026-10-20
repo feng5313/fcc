@@ -130,7 +130,7 @@ static bool regSetStringIfChanged(HKEY hKey, const wchar_t* name, const wchar_t*
 // 应用出现在「设置→默认应用」的正规注册链；GIMP gimp-setup.iss / Krita
 // krita_shell_integration.nsh 均如此，从不伪造 hash）。幂等 IfChanged。
 static bool registerFccCapabilities(const std::wstring& exePath) {
-    const wchar_t* capKey = L"Software\\fcc\\Capabilities";
+    const wchar_t* capKey = L"Software\\FlowSeeSee\\Capabilities";
     HKEY hCap;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, capKey, 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hCap, nullptr) != ERROR_SUCCESS)
@@ -159,11 +159,11 @@ static bool registerFccCapabilities(const std::wstring& exePath) {
     }
     RegCloseKey(hCap);
 
-    // HKCU\Software\RegisteredApplications\fcc → Software\fcc\Capabilities
+    // HKCU\Software\RegisteredApplications\FlowSeeSee → Software\FlowSeeSee\Capabilities
     HKEY hRA;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hRA, nullptr) == ERROR_SUCCESS) {
-        dirty |= regSetStringIfChanged(hRA, L"fcc", capKey);
+        dirty |= regSetStringIfChanged(hRA, L"FlowSeeSee", capKey);
         RegCloseKey(hRA);
     }
     return dirty;
@@ -1331,7 +1331,7 @@ static constexpr DWORD kLegacyAssocCleanupVer = 2;
 
 static bool isLegacyAssocCleanupDone() {
     HKEY hKey;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\fcc", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
         return false;
     DWORD ver = 0, size = sizeof(ver), type = 0;
     LONG r = RegQueryValueExW(hKey, L"LegacyAssocCleanupVer", nullptr, &type,
@@ -1342,7 +1342,7 @@ static bool isLegacyAssocCleanupDone() {
 
 static void markLegacyAssocCleanupDone() {
     HKEY hKey;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\fcc", 0, nullptr, 0,
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, nullptr, 0,
                         KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
         return;
     DWORD ver = kLegacyAssocCleanupVer;

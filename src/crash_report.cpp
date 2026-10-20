@@ -64,14 +64,10 @@ namespace crashrep {
 namespace {
 
 const char* kIssuesUrl = "https://api.github.com/repos/feng5313/fcc/issues";
-const char* kStarUrl = "https://api.github.com/user/starred/feng5313/fcc";
 const char* kRepoPage = "https://github.com/feng5313/fcc";
 const uint32_t kHttpTimeoutMs = 20000;
 const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
 const int kKeepMaps = 5;                  // 归档 map 保留最近 N 份（风主定量）
-const int kStarFirstDelaySec = 5 * 60;    // 启动后 5 分钟首检（docs §4.6）
-const int kStarFirstDelaySecMock = 5;     // mock：5 秒（便于观测）
-const int kStarPeriodSec = 24 * 3600;     // 每 24h
 
 std::wstring g_crashDirW;   // exe 目录\crash（开发版/安装版各自独立）
 std::wstring g_tokenPathW;  // %LOCALAPPDATA%\fcc\gh.token
@@ -109,13 +105,6 @@ bool envFlag(const char* name) {
 }
 
 bool mockIssueEnabled() { return envFlag("FCC_CRASH_MOCK_ISSUE"); }
-// 1=已加星(204) / 2=未加星(404)；其他=关闭
-int mockStarMode() {
-    char buf[8] = {};
-    DWORD n = GetEnvironmentVariableA("FCC_CRASH_MOCK_STAR", buf, sizeof(buf));
-    if (n == 0 || n >= sizeof(buf)) return 0;
-    return strcmp(buf, "1") == 0 ? 1 : (strcmp(buf, "2") == 0 ? 2 : 0);
-}
 
 void resolveDirsReal() {
     if (!g_crashDirW.empty()) return;
@@ -762,12 +751,6 @@ void sha256(const void* data, size_t len, uint8_t out[32]) {
     h.final(out);
 }
 
-void stackFingerprint(const std::string& rawStackText, uint8_t fpOut[16]) {
-    uint8_t d[32];
-    sha256(rawStackText.data(), rawStackText.size(), d);
-    memcpy(fpOut, d, 16);
-}
-
 namespace {
 
 bool isHexDigitChar(char c) {
@@ -1016,32 +999,18 @@ bool tokenConfigured() {
 }  // anonymous namespace
 
 // ============================================================================
-// 待提交报告状态 + 加载/符号化 + 提交 + 加星检测
+// 待提交报告状态 + 加载/符号化 + 提交
 // ============================================================================
-enum class SubmitState { Idle, Submitting, Ok, Dup, Failed };
-enum class StarState { Unknown, Checking, Starred, NotStarred, Failed, NeedToken };
+enum class SubmitState { Idle, Submitting, Ok, Failed };
 
 const char* submitStateName(SubmitState s) {
     switch (s) {
     case SubmitState::Idle: return "IDLE";
     case SubmitState::Submitting: return "SUBMITTING";
     case SubmitState::Ok: return "OK";
-    case SubmitState::Dup: return "DUP";
     case SubmitState::Failed: return "FAILED";
     }
     return "IDLE";
-}
-
-const char* starStateName(StarState s) {
-    switch (s) {
-    case StarState::Unknown: return "UNKNOWN";
-    case StarState::Checking: return "CHECKING";
-    case StarState::Starred: return "STARRED";
-    case StarState::NotStarred: return "NOT_STARRED";
-    case StarState::Failed: return "FAILED";
-    case StarState::NeedToken: return "NEED_TOKEN";
-    }
-    return "UNKNOWN";
 }
 
 struct Pending {
@@ -1056,18 +1025,13 @@ struct Pending {
     std::string stackFirst;
 };
 
-std::mutex g_stMx;                 // Pending / SubmitState / StarState 守卫
+std::mutex g_stMx;                 // Pending / SubmitState 守卫
 Pending g_pending;
 SubmitState g_submitState = SubmitState::Idle;
-StarState g_starState = StarState::Unknown;
 std::string g_lastReportName;      // Env：最近加载/提交报告名
 std::string g_lastBody;            // 测试断言用：最近提交体
 std::string g_lastTitle;           // 测试断言用：最近提交标题
 int g_mockIssueSeq = 1;
-
-// pay 回调（生产=pay_stub；CRASH_TESTS 注入）
-bool (*g_issuePay)(const char*, const uint8_t*) = nullptr;
-void (*g_starPay)(bool) = nullptr;
 
 #ifdef CRASH_TESTS
 const char* (*g_testHttp)(const char* url, int& statusOut) = nullptr;
@@ -1572,11 +1536,6 @@ void setSubmitState(SubmitState s) {
     g_submitState = s;
 }
 
-void setStarState(StarState s) {
-    std::lock_guard<std::mutex> lk(g_stMx);
-    g_starState = s;
-}
-
 // ---- 提交（worker 线程 / 测试线程共用；网络仅在此处，主线程禁入）----
 void runSubmitLocked(bool attachRaw, const std::string& note) {
     Pending p;
@@ -1634,58 +1593,14 @@ void runSubmitLocked(bool attachRaw, const std::string& note) {
         }
     }
 
-    // 栈指纹 → 密文核账（同 fp 已奖励 → false → DUP 提示）
-    uint8_t fp[16];
-    stackFingerprint(p.rawStack, fp);
-    bool accepted = g_issuePay ? g_issuePay(url.c_str(), fp) : false;
-    if (accepted) {
-        clearPendingMarker();
+    // 提交成功（issue 已创建）即完成；崩溃报告奖励机制已按作者要求移除
+    clearPendingMarker();
+    {
         std::lock_guard<std::mutex> lk(g_stMx);
         g_pending.has = false;
         g_submitState = SubmitState::Ok;
-        LOGI("[crash] 提交成功并获奖励\n");
-    } else {
-        setSubmitState(SubmitState::Dup);
-        LOGI("[crash] 提交成功但栈指纹已奖励过，拒绝重复\n");
     }
-}
-
-// ---- 加星检测（worker/测试共用；失败不改变现有状态=24h 离线宽限）----
-void runStarCheckLocked(bool manual) {
-    {
-        std::lock_guard<std::mutex> lk(g_stMx);
-        if (g_starState == StarState::Checking) return;
-        g_starState = StarState::Checking;
-    }
-    int mock = mockStarMode();
-    if (!mock && !tokenConfigured()) {
-        setStarState(manual ? StarState::NeedToken : StarState::Unknown);
-        return;
-    }
-    int status = 0;
-    if (mock == 1) status = 204;
-    else if (mock == 2) status = 404;
-    else {
-        std::string pat;
-        if (!loadToken(pat)) {
-            setStarState(manual ? StarState::NeedToken : StarState::Unknown);
-            return;
-        }
-        SimpleResp r = httpDo(kStarUrl, "token " + pat, std::string());
-        if (!r.transport) {
-            setStarState(StarState::Failed);   // 无网：不动 pay 状态
-            return;
-        }
-        status = r.status;
-    }
-    if (status != 204 && status != 404) {
-        setStarState(StarState::Failed);
-        return;
-    }
-    bool starred = (status == 204);
-    if (g_starPay) g_starPay(starred);
-    setStarState(starred ? StarState::Starred : StarState::NotStarred);
-    LOGI("[crash] 加星检测: %s\n", starred ? "starred" : "not-starred");
+    LOGI("[crash] 提交成功\n");
 }
 
 // ---- --test-crash 状态（3 触发点轮换）----
@@ -1990,13 +1905,6 @@ void registerCrashEnv() {
         "crash.winOpen",
         [] { return g_winOpen; },
         nullptr, "崩溃报告独立窗口打开");
-    Env::instance().registerString(
-        "star.state",
-        [] {
-            std::lock_guard<std::mutex> lk(g_stMx);
-            return std::string(starStateName(g_starState));
-        },
-        nullptr, "加星检测状态 UNKNOWN/CHECKING/STARRED/NOT_STARRED/FAILED");
 }
 
 }  // anonymous namespace
@@ -2035,14 +1943,6 @@ void startup() {
         }
     }).detach();
 
-    // pay 回调接线（明文侧仅触发；奖励/窗口语义全在密文内核）
-    g_issuePay = [](const char* url, const uint8_t fp[16]) {
-        return pay::onIssueSubmitted(url, fp);
-    };
-    g_starPay = [](bool starred) { pay::reportStarCheck(starred); };
-
-    registerCrashEnv();
-
     // --test-crash：3 触发点轮换（0=本处起线程延迟崩；1=渲染帧/2=主循环
     // 由各自 tick 计数触发）
     if (g_testCrashEnabled) {
@@ -2067,32 +1967,9 @@ void startup() {
         }).detach();
         LOGI("[crash] FCC_CRASH_TEST=1: 5s 后主动崩溃演练\n");
     }
-    // 演练钩子②：FCC_CRASH_MOCK_ISSUE → 3s 后自动提交待定报告（假 201）
-    // (#2233: 已随符号化后台化迁移至 startup 后台线程, hasPending 在彼处可靠)
-    // worker：加星自动检测（+5min 首检，此后每 24h；有 token/mock 才做）
-    std::thread([] {
-        const bool fastMock = mockStarMode() != 0;
-        const int first = fastMock ? kStarFirstDelaySecMock : kStarFirstDelaySec;
-        auto t0 = std::chrono::steady_clock::now();
-        auto lastCheck = t0 - std::chrono::seconds(kStarPeriodSec);
-        bool ranFirst = false;
-        for (;;) {
-            Sleep(1000);
-            auto now = std::chrono::steady_clock::now();
-            if (!ranFirst) {
-                if (std::chrono::duration_cast<std::chrono::seconds>(now - t0)
-                        .count() < first)
-                    continue;
-                ranFirst = true;
-            }
-            if (std::chrono::duration_cast<std::chrono::seconds>(now - lastCheck)
-                    .count() >= kStarPeriodSec) {
-                lastCheck = now;
-                if (mockStarMode() || tokenConfigured())
-                    runStarCheckLocked(false);
-            }
-        }
-    }).detach();
+
+    registerCrashEnv();
+
 }
 
 void tick(const std::string& currentFileUtf8) {
@@ -2122,7 +1999,7 @@ void testCrashMainTick() {
 }
 
 // ============================================================================
-// UI：独立崩溃报告窗口 + 关于页「反馈与贡献/加星支持」区块
+// UI：独立崩溃报告窗口（关于页「反馈与贡献/加星支持」区块已按作者要求移除）
 // ============================================================================
 
 // ---- 窗口状态 API（主线程调用）----
@@ -2189,13 +2066,8 @@ void renderSubmitStateLine(SubmitState ss) {
         ImGui::TextDisabled("%s", _("crash.submitting"));
         break;
     case SubmitState::Ok:
-        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f),
-                           _("crash.submitted_reward"),
-                           (int)pay::rewardRemainDays());
-        break;
-    case SubmitState::Dup:
-        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
-                           _("crash.submit_dup"));
+        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
+                           _("crash.submitted"));
         break;
     case SubmitState::Failed:
         ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
@@ -2364,75 +2236,6 @@ void renderCrashReportWindow() {
     ImGui::End();
 }
 
-// ---- 关于页「反馈与贡献」区块：GitHub 访问令牌管理 + 加星支持 ----
-
-void renderAboutStarSection() {
-    StarState st = StarState::Unknown;
-    {
-        std::lock_guard<std::mutex> lk(g_stMx);
-        st = g_starState;
-    }
-
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextColored(getAccentColor(), "%s", _("crash.title"));
-
-    // ---- GitHub 访问令牌（引导 + 保存/清除；token 绝不入日志/报告）----
-    if (tokenConfigured()) {
-        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
-                           _("crash.token_configured"));
-        ImGui::SameLine();
-        if (ImGui::Button(_("crash.token_clear"), ImVec2(dpi(90.0f), 0)))
-            clearTokenFile();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("crash.token_usage"));
-    } else {
-        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-        ImGui::TextDisabled("%s", _("crash.token_usage"));
-        ImGui::TextUnformatted(_("crash.token_guide"));
-        ImGui::PopTextWrapPos();
-        renderPatInputRow();
-    }
-
-    // ---- 加星支持 ----
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextColored(getAccentColor(), "%s", _("star.title"));
-    ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-    ImGui::TextUnformatted(_("star.benefit"));
-    ImGui::PopTextWrapPos();
-
-    bool starBusy = st == StarState::Checking;
-    ImGui::BeginDisabled(starBusy);
-    if (ImGui::Button(_("star.check"), ImVec2(dpi(150.0f), 0)))
-        std::thread([] { runStarCheckLocked(true); }).detach();
-    ImGui::EndDisabled();
-
-    switch (st) {
-    case StarState::Checking:
-        ImGui::TextDisabled("%s", _("star.checking"));
-        break;
-    case StarState::Starred:
-        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
-                           _("star.starred"));
-        break;
-    case StarState::NotStarred:
-        ImGui::TextDisabled("%s", _("star.not_starred"));
-        break;
-    case StarState::Failed:
-        ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
-                           _("star.check_failed"));
-        break;
-    case StarState::NeedToken:
-        ImGui::TextDisabled("%s", _("star.need_token"));
-        break;
-    default:
-        break;
-    }
-}
-
 #else  // CRASH_CORE_ONLY
 
 void startup() {}
@@ -2446,7 +2249,6 @@ bool getCrashReportWindowRect(float&, float&, float&, float&) {
     return false;
 }
 void renderCrashReportWindow() {}
-void renderAboutStarSection() {}
 void setTestCrashEnabled(bool) {}
 void testCrashFrameTick() {}
 void testCrashMainTick() {}
@@ -2476,12 +2278,6 @@ void setDirsForTest(const char* crashDir, const char* exeDir,
     }
 }
 
-void setPayHooksForTest(bool (*issue)(const char*, const uint8_t*),
-                        void (*star)(bool)) {
-    g_issuePay = issue;
-    g_starPay = star;
-}
-
 void startupCoreForTest() {
     resolveDirsReal();   // 解析 exeBaseName（map 帧归属判定用）
     loadPendingAndSymbolize();
@@ -2492,8 +2288,6 @@ void startupCoreForTest() {
 void runSubmitForTest(bool attachRaw, const char* note) {
     runSubmitLocked(attachRaw, note ? std::string(note) : std::string());
 }
-
-void runStarCheckForTest() { runStarCheckLocked(true); }
 
 void dismissPendingForTest() {
     clearPendingMarker();
@@ -2509,7 +2303,6 @@ void resetForTest() {
     std::lock_guard<std::mutex> lk(g_stMx);
     g_pending = Pending();
     g_submitState = SubmitState::Idle;
-    g_starState = StarState::Unknown;
     g_lastBody.clear();
     g_lastTitle.clear();
     g_lastReportName.clear();
@@ -2517,21 +2310,12 @@ void resetForTest() {
     g_testCrashDir.clear();
     g_testExeDir.clear();
     g_testExeBase.clear();
-    g_issuePay = nullptr;
-    g_starPay = nullptr;
 }
 
 const char* submitStateStrForTest() {
     static thread_local std::string s;
     std::lock_guard<std::mutex> lk(g_stMx);
     s = submitStateName(g_submitState);
-    return s.c_str();
-}
-
-const char* starStateStrForTest() {
-    static thread_local std::string s;
-    std::lock_guard<std::mutex> lk(g_stMx);
-    s = starStateName(g_starState);
     return s.c_str();
 }
 

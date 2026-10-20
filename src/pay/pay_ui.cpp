@@ -6,7 +6,6 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -37,44 +36,54 @@ namespace {
 
 std::mutex g_uiMx;
 
-enum class DlgStage : int { None = 0, Channel, Plan, Confirm, Working, Ok, Fail };
+enum class DlgStage : int { None = 0, Channel, Confirm, Working, Ok, Fail };
 
 struct PayDlgData {
     DlgStage stage = DlgStage::None;
     int channel = 0;
     int plan = -1;
-    int strikes = 0;
     uint64_t amount = 0;
     bool credited = false;
+    bool checkReq = false;          // 「我已完成支付」按钮请求
+    bool cancelReq = false;         // 「取消支付」按钮请求
+    bool lastCheckUnknown = false;  // 上次检测无法确认（UI 提示/测试）
     uint32_t gen = 0;
 };
 
 PayDlgData g_payDlg;
 
-ChannelTransport g_transport = nullptr;
+ChannelApi g_api;  // install() 注册的事件驱动通道 API
 void (*g_cancelHook)() = nullptr;
 int g_defaultChannelOverride = -1;
 int g_defaultChannelCached = -1;
 
 const uint64_t kYearPriceCents = 3600;
-const int kChannelFailStrikes = 3;
-
-TransferOutcome defaultTransport(const ChannelRequest&) {
-    Sleep(700);
-    return TransferOutcome::Fail;
-}
-
-ChannelTransport activeTransport() {
-    return g_transport ? g_transport : defaultTransport;
-}
 
 bool applyPlanPayment(int plan) {
     return (PayPlan)plan == PayPlan::Year && applyYearlyPayment();
 }
 
+// 分派一次通道结果；返回 true=终态（worker 退出）。内部自锁，勿持锁调用
+bool dispatchOutcome(TransferOutcome oc) {
+    std::lock_guard<std::mutex> lk(g_uiMx);
+    if (g_payDlg.stage != DlgStage::Working) return true;
+    if (oc == TransferOutcome::Ok) {
+        g_payDlg.stage = applyPlanPayment(g_payDlg.plan) ? DlgStage::Ok
+                                                         : DlgStage::Fail;
+    } else if (oc == TransferOutcome::Fail || oc == TransferOutcome::Timeout) {
+        g_payDlg.credited = recordChannelFailure();  // 单次真实故障 → 豁免（不再×3）
+        g_payDlg.stage = DlgStage::Fail;
+    }
+    // Pending/Unknown → 留在 Working 页等待按钮/事件
+    return g_payDlg.stage != DlgStage::Working;
 }
 
-void setChannelTransport(ChannelTransport fn) { g_transport = fn; }
+}
+
+void setChannelApi(const ChannelApi& api) {
+    std::lock_guard<std::mutex> lk(g_uiMx);
+    g_api = api;
+}
 
 void setChannelCancelHook(void (*fn)()) { g_cancelHook = fn; }
 
@@ -134,7 +143,6 @@ const char* uiStateStr() {
     std::lock_guard<std::mutex> lk(g_uiMx);
     switch (g_payDlg.stage) {
     case DlgStage::Channel: return "dlg:channel";
-    case DlgStage::Plan: return "dlg:plan";
     case DlgStage::Confirm: return "dlg:confirm";
     case DlgStage::Working: return "dlg:paying";
     case DlgStage::Ok: return "dlg:ok";
@@ -153,10 +161,12 @@ void payDlgOpen() {
     std::lock_guard<std::mutex> lk(g_uiMx);
     g_payDlg.stage = DlgStage::Channel;
     g_payDlg.channel = defaultChannelKind();
-    g_payDlg.plan = -1;
-    g_payDlg.strikes = 0;
+    g_payDlg.plan = (int)PayPlan::Year;
     g_payDlg.amount = 0;
     g_payDlg.credited = false;
+    g_payDlg.checkReq = false;
+    g_payDlg.cancelReq = false;
+    g_payDlg.lastCheckUnknown = false;
     g_payDlg.gen++;
 }
 
@@ -165,31 +175,79 @@ void payDlgPickChannel(int kind) {
     if (g_payDlg.stage == DlgStage::Channel) g_payDlg.channel = kind ? 1 : 0;
 }
 
-void payDlgPickPlan(int plan) {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Plan && (PayPlan)plan == PayPlan::Year &&
-        planAvailable(plan))
-        g_payDlg.plan = plan;
-}
-
 void payDlgAdvance() {
     std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Channel) {
-        g_payDlg.stage = DlgStage::Plan;
-        g_payDlg.plan = -1;
-    } else if (g_payDlg.stage == DlgStage::Plan && g_payDlg.plan >= 0) {
-        g_payDlg.stage = DlgStage::Confirm;
-    }
+    if (g_payDlg.stage == DlgStage::Channel) g_payDlg.stage = DlgStage::Confirm;
 }
 
 void payDlgGoBack() {
     std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Plan) {
-        g_payDlg.stage = DlgStage::Channel;
-        g_payDlg.plan = -1;
-    } else if (g_payDlg.stage == DlgStage::Confirm) {
-        g_payDlg.stage = DlgStage::Plan;
+    if (g_payDlg.stage == DlgStage::Confirm) g_payDlg.stage = DlgStage::Channel;
+}
+
+// 事件一步：处理按钮请求（check/cancel）或被动事件探测（pollEvent），
+// 分派结果。仅 worker 线程/测试驱动调用；网络检测在不阻塞渲染线程处执行
+//（生产=独立 worker；测试注入 api 快速无网络）。返回本次结果（None 页=Fail）
+TransferOutcome payDlgPumpOnce() {
+    ChannelApi api;
+    ChannelRequest req = {};
+    bool ck = false, cc = false;
+    {
+        std::lock_guard<std::mutex> lk(g_uiMx);
+        if (g_payDlg.stage != DlgStage::Working) return TransferOutcome::Fail;
+        ck = g_payDlg.checkReq;
+        cc = g_payDlg.cancelReq;
+        api = g_api;
+        req.kind = g_payDlg.channel;
+        req.plan = g_payDlg.plan;
+        req.amountCents = g_payDlg.amount;
     }
+    TransferOutcome oc = TransferOutcome::Pending;
+    if (ck) {
+        {
+            std::lock_guard<std::mutex> lk(g_uiMx);
+            g_payDlg.checkReq = false;
+        }
+        oc = api.check ? api.check(req) : TransferOutcome::Unknown;
+        {
+            std::lock_guard<std::mutex> lk(g_uiMx);
+            g_payDlg.lastCheckUnknown = (oc == TransferOutcome::Unknown);
+        }
+        dispatchOutcome(oc);
+    } else if (cc) {
+        {
+            std::lock_guard<std::mutex> lk(g_uiMx);
+            g_payDlg.cancelReq = false;
+        }
+        // #10811：取消按钮也先真实检测一次（点击不代表未付款）
+        oc = api.check ? api.check(req) : TransferOutcome::Unknown;
+        if (oc == TransferOutcome::Ok) {
+            dispatchOutcome(oc);  // 已到账 → 照常落账
+        } else {
+            if (api.stop) api.stop();
+            std::lock_guard<std::mutex> lk(g_uiMx);
+            if (g_payDlg.stage == DlgStage::Working) {
+                g_payDlg.stage = DlgStage::None;  // 未确认付款 → 直接关闭对话框
+                g_payDlg.gen++;
+            }
+        }
+    } else {
+        if (api.pollEvent) oc = api.pollEvent(req);  // 被动事件（paypal 回跳）
+        if (oc != TransferOutcome::Pending) dispatchOutcome(oc);
+    }
+    return oc;
+}
+
+void payDlgCheckClicked() {
+    std::lock_guard<std::mutex> lk(g_uiMx);
+    if (g_payDlg.stage != DlgStage::Working || !g_api.check) return;
+    g_payDlg.checkReq = true;  // 置请求，由 worker/测试 pump 消费
+}
+
+void payDlgCancelClicked() {
+    std::lock_guard<std::mutex> lk(g_uiMx);
+    if (g_payDlg.stage != DlgStage::Working || !g_api.check) return;
+    g_payDlg.cancelReq = true;
 }
 
 void payDlgStartTransfer() {
@@ -199,21 +257,51 @@ void payDlgStartTransfer() {
         if (g_payDlg.stage != DlgStage::Confirm) return;
         int p = g_payDlg.plan >= 0 ? g_payDlg.plan : 0;
         g_payDlg.stage = DlgStage::Working;
-        g_payDlg.strikes = 0;
         g_payDlg.amount = planAmountCents(p);
         g_payDlg.credited = false;
+        g_payDlg.checkReq = false;
+        g_payDlg.cancelReq = false;
+        g_payDlg.lastCheckUnknown = false;
         g_payDlg.gen++;
         gen = g_payDlg.gen;
     }
-#ifndef PAY_UI_CORE_ONLY
+#ifdef PAY_UI_CORE_ONLY
+    // 测试构建（手动驱动）：同步执行 start（注入 api 快速、无真实网络）
+    ChannelApi api;
+    ChannelRequest req = {};
+    {
+        std::lock_guard<std::mutex> lk(g_uiMx);
+        api = g_api;
+        req.kind = g_payDlg.channel;
+        req.plan = g_payDlg.plan;
+        req.amountCents = g_payDlg.amount;
+    }
+    if (api.start) dispatchOutcome(api.start(req));
+#else
     std::thread([gen] {
+        ChannelApi api;
+        ChannelRequest req = {};
+        {
+            std::lock_guard<std::mutex> lk(g_uiMx);
+            if (g_payDlg.stage != DlgStage::Working || g_payDlg.gen != gen) return;
+            api = g_api;
+            req.kind = g_payDlg.channel;
+            req.plan = g_payDlg.plan;
+            req.amountCents = g_payDlg.amount;
+        }
+        if (!api.start) return;
+        if (dispatchOutcome(api.start(req))) return;  // 即时故障 → Fail 页
+        // 事件驱动等待：无按钮/事件不做无脑重试（#10811）
         for (;;) {
+            payDlgPumpOnce();
+            bool alive;
             {
                 std::lock_guard<std::mutex> lk(g_uiMx);
-                if (g_payDlg.stage != DlgStage::Working || g_payDlg.gen != gen)
-                    return;
+                alive = (g_payDlg.stage == DlgStage::Working &&
+                         g_payDlg.gen == gen);
             }
-            payDlgPumpOnce();
+            if (!alive) return;
+            Sleep(200);
         }
     }).detach();
 #endif
@@ -224,40 +312,13 @@ bool payDlgBusy() {
     return g_payDlg.stage == DlgStage::Working;
 }
 
-TransferOutcome payDlgPumpOnce() {
-    ChannelRequest req;
-    req.kind = 0;
-    req.plan = 0;
-    req.amountCents = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_uiMx);
-        if (g_payDlg.stage != DlgStage::Working) return TransferOutcome::Fail;
-        req.kind = g_payDlg.channel;
-        req.plan = g_payDlg.plan;
-        req.amountCents = g_payDlg.amount;
-    }
-    TransferOutcome oc = activeTransport()(req);
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage != DlgStage::Working) return oc;
-    if (oc == TransferOutcome::Ok) {
-        g_payDlg.stage = applyPlanPayment(g_payDlg.plan) ? DlgStage::Ok
-                                                         : DlgStage::Fail;
-        return oc;
-    }
-    g_payDlg.strikes++;
-    if (g_payDlg.strikes >= kChannelFailStrikes) {
-        g_payDlg.credited = recordChannelFailure();
-        g_payDlg.stage = DlgStage::Fail;
-    }
-    return oc;
-}
-
 void payDlgClose() {
     {
         std::lock_guard<std::mutex> lk(g_uiMx);
         g_payDlg.stage = DlgStage::None;
         g_payDlg.gen++;
     }
+    if (g_api.stop) g_api.stop();  // 结束通道会话（释放回环监听）
     if (g_cancelHook) g_cancelHook();
 }
 
@@ -268,14 +329,35 @@ void openPayDialog() {
     payDlgOpen();
 }
 
+// 明文侧（keybind/debug-server）付费对话框动作分发：白名单转发到状态机，
+// 与关于页/角标点击同源（语义全在密文侧）
+void dialogAction(const char* act) {
+    if (!act) return;
+    std::string a = act;
+    if (a == "open") payDlgOpen();
+    else if (a == "pick_alipay") payDlgPickChannel(0);
+    else if (a == "pick_paypal") payDlgPickChannel(1);
+    else if (a == "next") payDlgAdvance();
+    else if (a == "back") payDlgGoBack();
+    else if (a == "confirm") payDlgStartTransfer();
+    else if (a == "check") payDlgCheckClicked();
+    else if (a == "cancel") payDlgCancelClicked();
+    else if (a == "close") payDlgClose();
+}
+
 #ifdef PAY_TESTS
 void setDefaultChannelForTest(int kind) { g_defaultChannelOverride = kind; }
 
-void setChannelTransportForTest(ChannelTransport fn) { g_transport = fn; }
+void setChannelApiForTest(const ChannelApi& api) { setChannelApi(api); }
 
 int payDlgStageForTest() {
     std::lock_guard<std::mutex> lk(g_uiMx);
     return (int)g_payDlg.stage;
+}
+
+bool payDlgLastCheckUnknownForTest() {
+    std::lock_guard<std::mutex> lk(g_uiMx);
+    return g_payDlg.lastCheckUnknown;
 }
 #endif
 
@@ -290,10 +372,6 @@ void registerPayEnv() {
         [] { return (long long)oweCents(); }, nullptr, "当前欠费(分)");
     Env::instance().registerInt("pay.paidCents",
         [] { return (long long)paidCents(); }, nullptr, "累计实付(分)");
-    Env::instance().registerInt("pay.rewardRemainDays",
-        [] { return (long long)rewardRemainDays(); }, nullptr, "奖励免除剩余天数");
-    Env::instance().registerBool("pay.starActive",
-        [] { return starActive(); }, nullptr, "项目已加星");
     Env::instance().registerBool("pay.badgeVisible",
         [] { return badgeVisible(); }, nullptr, "付费角标可见");
     Env::instance().registerBool("pay.channelOk",
@@ -319,7 +397,6 @@ void renderAboutPaySection() {
     ensureEnvRegistered();
     uint64_t days = daysUsed();
     uint64_t delDays = deletedDays();
-    uint64_t owe = oweCents();
     int y = 0, m = 0, d = 0;
     splitUsedDays(days, y, m, d);
 
@@ -332,24 +409,7 @@ void renderAboutPaySection() {
         ImGui::SameLine();
         ImGui::TextDisabled(_("pay.excluded_days"), (int)delDays);
     }
-    int ch = defaultChannelKind();
-    ImGui::Text(_("pay.year_price"),
-                moneyFor(ch, planAmountCents((int)PayPlan::Year)).c_str());
-    ImGui::Text(_("pay.owe_estimate"), moneyFor(ch, owe).c_str());
-
     if (ImGui::Button(_("pay.pay_now"), ImVec2(dpi(150.0f), 0))) payDlgOpen();
-    if (owe == 0) {
-        ImGui::TextDisabled("%s", _("pay.no_due"));
-    }
-    if (starActive())
-        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "%s",
-                           _("pay.star_active"));
-    uint64_t ru = rewardIssueUntilFt();
-    if (ru != 0)
-        ImGui::TextDisabled(_("pay.issue_reward_until"), ftToDateStr(ru).c_str());
-    uint64_t cu = chFailExemptUntilFt();
-    if (cu != 0)
-        ImGui::TextDisabled(_("pay.channel_exempt_until"), ftToDateStr(cu).c_str());
 }
 
 void renderBadgeOverlay(const ImDrawList* dlIn, float w, float h) {
@@ -390,14 +450,14 @@ void renderPayDialogWindow() {
     DlgStage st;
     int ch = 0;
     int plan = -1;
-    int strikes = 0;
+    bool lastUnknown = false;
     uint64_t amount = 0;
     {
         std::lock_guard<std::mutex> lk(g_uiMx);
         st = g_payDlg.stage;
         ch = g_payDlg.channel;
         plan = g_payDlg.plan;
-        strikes = g_payDlg.strikes;
+        lastUnknown = g_payDlg.lastCheckUnknown;
         amount = g_payDlg.amount;
     }
     if (st == DlgStage::None) return;
@@ -407,9 +467,13 @@ void renderPayDialogWindow() {
     if (ww > io.DisplaySize.x * 0.92f) ww = io.DisplaySize.x * 0.92f;
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(ww, 0), ImGuiCond_Appearing);
+    // 高度每帧自适应内容（切页/文案长度变化即时贴合），窗口永不出现滚动条；
+    // 极端超高内容以 92% 屏高封顶
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2(ww, 0.0f), ImVec2(ww, io.DisplaySize.y * 0.92f));
+    ImGui::SetNextWindowSize(ImVec2(ww, 0), ImGuiCond_Always);
     ImGuiWindowFlags fl = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
     bool busy = (st == DlgStage::Working);
     bool open = true;
     char title[96];
@@ -442,32 +506,6 @@ void renderPayDialogWindow() {
         if (ImGui::Button(_("pay.cancel"), ImVec2(bw, 0))) payDlgClose();
         ImGui::SameLine();
         if (ImGui::Button(_("pay.next"), ImVec2(bw, 0))) payDlgAdvance();
-    } else if (st == DlgStage::Plan) {
-        ImGui::TextColored(getAccentColor(), "%s", _("pay.plan_page"));
-        ImGui::Dummy(ImVec2(0, 4));
-        for (int p = 0; p < 4; p++) {
-            if (!planAvailable(p)) continue;
-            uint64_t amt = planAmountCents(p);
-            char buf[128];
-            snprintf(buf, sizeof(buf), _("pay.plan_year"),
-                     moneyFor(ch, amt).c_str());
-            bool picked = (plan == p);
-            if (picked) {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.26f, 0.59f, 0.98f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-            }
-            if (ImGui::Button(buf, ImVec2(-1, 0))) payDlgPickPlan(p);
-            if (picked) {
-                ImGui::PopStyleColor(2);
-            }
-        }
-        ImGui::Dummy(ImVec2(0, 8));
-        float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
-        if (ImGui::Button(_("pay.back"), ImVec2(bw, 0))) payDlgGoBack();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(plan < 0);
-        if (ImGui::Button(_("pay.next"), ImVec2(bw, 0))) payDlgAdvance();
-        ImGui::EndDisabled();
     } else if (st == DlgStage::Confirm) {
         uint64_t amt = planAmountCents(plan >= 0 ? plan : 0);
         ImGui::TextColored(getAccentColor(), "%s", _("pay.confirm_page"));
@@ -487,45 +525,54 @@ void renderPayDialogWindow() {
             payDlgStartTransfer();
     } else if (st == DlgStage::Working) {
         channel::LiveInfo li = channel::liveInfo();
-        double ph = fmod(ImGui::GetTime() * 0.6, 1.0);
-        ImGui::ProgressBar((float)ph, ImVec2(-1, 0));
-        ImGui::Text(_("pay.paying"), strikes + 1);
         if (li.kind == 0 && li.qrSide > 0) {
-                float avail = ww - ImGui::GetStyle().WindowPadding.x * 2.0f;
-                float disp = dpi(180.0f);
-                if (disp > avail) disp = avail;
-                float cell = disp / (float)li.qrSide;
-                ImVec2 p0 = ImGui::GetCursorScreenPos();
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->AddRectFilled(p0, ImVec2(p0.x + disp, p0.y + disp),
-                                  IM_COL32(255, 255, 255, 255));
-                for (int y = 0; y < li.qrSide; y++) {
-                    for (int x = 0; x < li.qrSide; x++) {
-                        if (!li.qrModules[(size_t)y * (size_t)li.qrSide + x])
-                            continue;
-                        dl->AddRectFilled(
-                            ImVec2(p0.x + (float)x * cell, p0.y + (float)y * cell),
-                            ImVec2(p0.x + (float)(x + 1) * cell + 0.5f,
-                                   p0.y + (float)(y + 1) * cell + 0.5f),
-                            IM_COL32(0, 0, 0, 255));
-                    }
+            float avail = ww - ImGui::GetStyle().WindowPadding.x * 2.0f;
+            float disp = dpi(180.0f);
+            if (disp > avail) disp = avail;
+            float cell = disp / (float)li.qrSide;
+            ImVec2 p0 = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p0, ImVec2(p0.x + disp, p0.y + disp),
+                              IM_COL32(255, 255, 255, 255));
+            for (int y = 0; y < li.qrSide; y++) {
+                for (int x = 0; x < li.qrSide; x++) {
+                    if (!li.qrModules[(size_t)y * (size_t)li.qrSide + x])
+                        continue;
+                    dl->AddRectFilled(
+                        ImVec2(p0.x + (float)x * cell, p0.y + (float)y * cell),
+                        ImVec2(p0.x + (float)(x + 1) * cell + 0.5f,
+                               p0.y + (float)(y + 1) * cell + 0.5f),
+                        IM_COL32(0, 0, 0, 255));
                 }
-                ImGui::Dummy(ImVec2(disp, disp));
-                ImGui::Text("%s", _("pay.qr_hint"));
-                ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
-            } else if (li.kind == 1 && !li.approveUrl.empty()) {
-                ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-                ImGui::Text("%s", _("pay.browser_hint"));
-                ImGui::PopTextWrapPos();
-                ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
+            }
+            ImGui::Dummy(ImVec2(disp, disp));
+            ImGui::Text("%s", _("pay.qr_hint"));
+        } else if (li.kind == 1 && !li.approveUrl.empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+            ImGui::Text("%s", _("pay.browser_hint"));
+            ImGui::PopTextWrapPos();
         }
+        // #10811：两按钮均触发一次真实检测；未点击不自动轮询/无脑重试
+        ImGui::Dummy(ImVec2(0, 8));
+        float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
+        if (ImGui::Button(_("pay.cancel_pay"), ImVec2(bw, 0))) payDlgCancelClicked();
+        ImGui::SameLine();
+        if (ImGui::Button(_("pay.check_paid"), ImVec2(bw, 0))) payDlgCheckClicked();
+        if (lastUnknown) ImGui::TextDisabled("%s", _("pay.check_pending"));
     } else if (st == DlgStage::Ok) {
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
                            _("pay.pay_ok"));
         uint64_t bonus = lastPayBonusDays();
-        if (bonus > 0)
-            ImGui::Text(_("pay.bonus_days"), (unsigned long long)bonus,
-                        lastPayBonusMult());
+        if (bonus > 0) {
+            // 捐赠奖励（内部倍率不提及）：>2年=永久停止计费 / ≤2年=暂停计费
+            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+            if (permFreeActive())
+                ImGui::Text("%s", _("pay.donation_perm"));
+            else
+                ImGui::Text(_("pay.donation_pause"),
+                            (unsigned long long)bonus);
+            ImGui::PopTextWrapPos();
+        }
         ImGui::Dummy(ImVec2(0, 8));
         if (ImGui::Button(_("pay.close"), ImVec2(-1, 0))) payDlgClose();
     } else if (st == DlgStage::Fail) {

@@ -20,6 +20,7 @@
 #include "debug_server.h"     // toggle_debug_server 动作
 #include "env.h"              // debugServerPort 记录
 #include "llm/llm_ui.h"       // toggle_llm_chat 动作(AI助手窗口)
+#include "pay/pay_stub.h"     // 付费对话框动作 open_pay_dialog/pay_*（密文侧分发）
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
 #endif
@@ -1210,6 +1211,12 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "open_extensions_settings") {
         // 打开设置「扩展」页(安装区+插件/扩展管理; 供键位绑定与自动化)
         openSettingsToTab(3);
+      } else if (action == "open_pay_dialog") {
+        pay::dialogAction("open");
+      } else if (action.rfind("pay_", 0) == 0) {
+        // pay_pick_alipay/pay_pick_paypal/pay_next/pay_back/pay_confirm/pay_check/
+        // pay_cancel/pay_close
+        pay::dialogAction(action.c_str() + 4);  // 白名单分发在密文侧
       } else if (action == "toggle_keybind_settings") {
         toggleKeybindSettings();
       } else if (action == "rotate_right") {

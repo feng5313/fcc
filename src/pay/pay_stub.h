@@ -36,13 +36,7 @@ uint64_t oweCents();
 // 累计实付（分）
 uint64_t paidCents();
 
-// 奖励免除剩余天数（有效崩溃报告 +365d / 加星期内；0 = 无奖励覆盖）
-int64_t rewardRemainDays();
-
-// 项目已加星（计费时检测；加星期间费用免除）
-bool starActive();
-
-// 「付费」角标是否可见（满一年未付即提醒；奖励冻结期/通道故障延迟期内不提醒）
+// 「付费」角标是否可见（满一年未付即提醒；通道故障延迟期内不提醒）
 bool badgeVisible();
 
 // 付费通道是否健康（付费失败 → 一个月内不再提示付费：付费角标延迟 30 天）
@@ -59,6 +53,11 @@ int lastPayBonusMult();
 // PayPal 托管按钮用户确认或通道自动确认流程在对话框内完成）
 void openPayDialog();
 
+// 付费对话框动作分发（keybind/debug-server 自动化入口，与关于页/角标同源；
+// 实现于密文侧，白名单：）"open"|"pick_alipay"|"pick_paypal"|"next"|"back"|
+// "confirm"|"close"（未知动作忽略）
+void dialogAction(const char* act);
+
 // 关于页「付费支持」区块渲染（settings_ui About tab 内调用；语义全在密文模块）
 void renderAboutPaySection();
 
@@ -66,16 +65,6 @@ void renderAboutPaySection();
 // w/h=图片/视频内容矩形右下角坐标(以窗口左上为原点)，w/h<=0 表示无内容不画角标；
 // 对话框与 Env 惰性注册不受 w/h 影响）
 void renderBadgeAndDialogs(const struct ImDrawList*, float w, float h);
-
-// 崩溃报告提交成功回调（明文 crash_report 上报成功后必须调用；奖励落账与
-// 栈指纹去重由密文内核执行）。stackFp=crash_report 计算的栈指纹（SHA-256 前
-// 16 字节）；与已记录指纹相同 → 拒绝重复奖励并返回 false。
-bool onIssueSubmitted(const char* issueUrl, const uint8_t stackFp[16]);
-
-// 加星检测结果上报（明文 crash_report 检测后调用；语义全在密文内核）：
-// starred=true → rewardStarUntil=now+48h 滑动窗口（下次检测续期）；
-// starred=false → 不改状态，窗口自然过期（检测失败时调用方不应调用本接口）。
-void reportStarCheck(bool starred);
 
 // 卸载事件（fcc_uninstaller 经 --pay-uninstall-event 触发；无 UI 无输出）
 void notifyUninstallEvent();
