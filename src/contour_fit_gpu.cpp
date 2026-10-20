@@ -933,10 +933,24 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
     // 窗口策略: 语义模式直接全图 — #10694小种子的bboxMax×0.7窗口会
     // 截断天空/水面等全幅色带(泄漏=1丢弃真实边界); 全图一次ensureWork
     // 后密集fit完全复用零重建, 比变尺寸窗口更不易触发驱动VA累积。
-    // 非语义: margin → ×2 → 全图3次泄漏重试
-    const int maxAttempt = semantic > 0 ? 1 : 3;
+    // 收缩: 结果恒⊆线框(M=U∩内部) → 窗口=线框bbox+羽化边距单次即可。
+    // 非语义外扩: margin → ×2 → 全图3次泄漏重试
+    const int maxAttempt = (semantic > 0 || mode == 0) ? 1 : 3;
     for (int attempt = 0; attempt < maxAttempt; attempt++) {
-        if (semantic > 0 || attempt == maxAttempt - 1) {
+        if (semantic > 0) {
+            wx0 = wy0 = 0;
+            ww = W;
+            wh = H;
+        } else if (mode == 0) {
+            // 收缩: 羽化模糊读半径=feather, 边距须覆盖之
+            float m = std::max(std::ceil(feather) + 8.0f, 16.0f);
+            wx0 = std::clamp((int)std::floor(bx0 - m), 0, W - 1);
+            wy0 = std::clamp((int)std::floor(by0 - m), 0, H - 1);
+            int wx1 = std::clamp((int)std::ceil(bx1 + m), wx0, W - 1);
+            int wy1 = std::clamp((int)std::ceil(by1 + m), wy0, H - 1);
+            ww = wx1 - wx0 + 1;
+            wh = wy1 - wy0 + 1;
+        } else if (attempt == maxAttempt - 1) {
             wx0 = wy0 = 0;
             ww = W;
             wh = H;
@@ -1630,7 +1644,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
         }
         prof.stage("mask");
 
-        // 泛洪: 外扩=窗口边界经~U可达; 收缩=线框多边形内部~U可达
+        // flag初始化: 外扩=窗口边~U泛洪种子(经flag_scan沿~U传播=外侧区);
+        // 收缩=线框多边形内部掩码(免传播, 边界提取直接取M=U∩内部的边缘)
         clearUavUint(s_w.uavFlag);
         s_cb = Cb{};
         s_cb.w = (uint32_t)ww;
@@ -1654,7 +1669,9 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
             ID3D11UnorderedAccessView *uavs[1] = {s_w.uavFlag};
             dispatchCs(s_cs.flagInit, srvs, 2, uavs, 1, gx, gy);
         }
-        {
+        if (mode == 1) {
+            // 外扩: 泛洪沿~U 4向轮转传播(收缩无需: 内部掩码不是泛洪区,
+            // 传播反而会越过线框漏到外侧 → 两模式同结果#10785)
             bool changed = true;
             int rounds = 0;
             while (changed && rounds < 512) {
@@ -1678,7 +1695,7 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
         }
         prof.stage("flood");
 
-        // 边界提取 (mode: 1=外扩邻接O / 0=收缩邻接I)
+        // 边界提取 (mode: 1=外扩邻接泛洪区 / 0=收缩M=U∩线框内部的边缘)
         clearUavUint(s_w.uavCounter);
         s_cb = Cb{};
         s_cb.w = (uint32_t)ww;
