@@ -19,11 +19,13 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
   1.2 本软件对全部用户（不分个人或商业）统一适用后付费原则（第二条）。
 
 第二条 后付费原则
-  2.1 本软件采用后付费原则：先使用，后付费。
-  2.2 自您开始使用之日起使用满一年，且对使用体验感到满意的，请为该使用年度支付费用。
+  2.1 本软件采用后付费原则：先使用，后付费。计费主体为指定电脑和账户。
+  2.2 自您开始使用之日起使用满一年，且对使用体验感到满意的，请为该使用年度支付费用，金额以付费界面为准。
   2.3 若您不满意，可不支付费用，但应当停止使用本软件并删除其全部拷贝。
-  2.4 支付费用代表您认可本软件过去一年使用体验；作者不因接受支付而承担任何后续义务。
+  2.4 支付费用代表您认可本软件的过往使用体验；作者不因接受支付而产生任何后续义务。
   2.5 使用本软件源码自行编译的产物，不能免除付费义务。
+  2.6 使用未满一年提前支付费用的，超过计费时间的部分视为无条件捐赠，不可退款。但捐赠者有机会享受随机倍率的免费时长。
+  2.7 操作系统重置、注册表变更、硬件更换等行为可能会导致计费重置，用户应知悉并承担相应后果。
 
 第三条 再分发限制
   3.1 您不得修改、删除或掩盖本软件中的版权声明与许可信息。
@@ -42,6 +44,7 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
   6.1 本协议由位于中华人民共和国大陆地区的作者发布并履行；未尽事宜适用中华人民共和国法律，履约地与争议解决地均为作者所在地。中华人民共和国大陆地区以人民币计价，其他地区以美元计价，币种表述差异或定价差异不构成条款差异。
   6.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；继续使用即视为接受修改后的协议。
   6.3 若本协议任何条款被具有实权的法律机构认定为无效，不影响其余条款的效力。
+  6.4 本协议分中文和英文版本，如果表述或理解不一致的，以中文版为准。
 
 ---------------------------------------------------------------------
 User Agreement (Binding Full Terms)
@@ -68,19 +71,29 @@ you shall immediately delete all copies thereof.
 
 2. Post-Payment Principle
    2.1 The Software adopts a post-payment principle: use first, pay
-       afterwards.
+       afterwards. The billing entity is the designated computer and
+       account.
    2.2 After one full year of use from the date you began using the
        Software, if you are satisfied with the user experience,
-       please pay a fee for that year of use.
+       please pay a fee for that year of use, with the amount as
+       shown on the payment interface.
    2.3 If you are not satisfied, you may choose not to pay the fee,
        but you shall stop using the Software and delete all copies
        thereof.
    2.4 Payment of the fee represents your recognition of the
-       Software's user experience over the past year; the Author
-       does not assume any subsequent obligation by accepting the
-       payment.
+       Software's past user experience; the Author does not assume
+       any subsequent obligation by accepting the payment.
    2.5 Artifacts compiled by yourself from the Software's source
        code cannot exempt you from the payment obligation.
+   2.6 If you pay the fee in advance before one full year of use,
+       the portion exceeding the billed time is deemed an
+       unconditional donation and is non-refundable. However, the
+       donor has the opportunity to enjoy a random multiplier of
+       free usage time.
+   2.7 Acts such as resetting the operating system, altering the
+       registry, or replacing hardware may cause the billing to be
+       reset. Users should be aware of this and bear the corresponding
+       consequences.
 
 3. Redistribution Restrictions
    3.1 You shall not alter, remove, or conceal the copyright notices
@@ -130,5 +143,8 @@ you shall immediately delete all copies thereof.
        versions; continued use shall be deemed acceptance of the
        amended Agreement.
    6.3 If any provision of this Agreement is held invalid by a legal
-       authority with substantive power, the validity of the
-       remaining provisions shall not be affected.
+        authority with substantive power, the validity of the
+        remaining provisions shall not be affected.
+   6.4 This Agreement is provided in Chinese and English versions.
+        In case of any inconsistency in wording or understanding,
+        the Chinese version shall prevail.

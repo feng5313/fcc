@@ -1,9 +1,9 @@
-# tests/updater — P5 自动更新单元测试（docs/pay.md §8 P5）
+# tests/updater — P5 自动更新单元测试
 
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay 同款方式）。
 `-DUPDATER_TESTS -DUPDATER_CORE_ONLY` 编入 updater 纯逻辑核心 + 注入钩子
 （http / 目录 / remind-auto 布尔），**不联网、不触碰真实 %LOCALAPPDATA% 与
-`HKCU\Software\fcc`**；工作目录全部位于 `build_pay_tests\upd_work\`。
+`HKCU\Software\FlowSeeSee`**；工作目录全部位于 `build_pay_tests\upd_work\`。
 
 ## 编译运行（MSVC 环境，仓库根目录执行）
 

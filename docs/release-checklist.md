@@ -1,6 +1,6 @@
 # fcc 发布检查单（release checklist）
 
-> 用途：每次 GitHub Release 发布前逐项核对。对应 docs/pay.md §8 P5-3 / §4.5 updater。
+> 用途：每次 GitHub Release 发布前逐项核对。updater 链路源码：`src/updater.cpp`。
 > 仓库：`feng5313/fcc`　产物：`fcc-setup-<M.m.b>-x64.exe`
 
 ---
@@ -74,13 +74,30 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
       `curl -H "Accept: application/vnd.github+json" -H "User-Agent: fcc/x"`
       `https://api.github.com/repos/feng5313/fcc/releases/latest`
       → `tag_name` / `body` / `assets[0].browser_download_url` 三字段齐备
-- [ ] 更新 docs/pay.md 实施实况（若有链路变更）
+- [ ] 若付费/更新链路有变更，同步更新本检查单对应小节
 
 ---
 
-## 7. 付费体系发布节（docs/pay.md §4.4 / §8 P9；2026-09-14 P9 核查）
+## 7. 付费体系发布节（2026-10-20 更新；付费方式：仅年度付费）
 
 > 适用于任何包含付费体系（src/pay/、tools/paycrypt、seal 流程）的发布。
+> 付费方式实况（2026-10-20，事务#2288）：**仅年付**，固定 36.00（CNY/USD 1:1）；
+> **通道无选择页、全自动决策（风主钦定）**：当且仅当 地址为中国大陆 且
+> 界面语言=简体中文 → 支付宝（人民币区 ¥36.00/年），其余一律 PayPal
+> （美元区 $36.00/年）——打开对话框即确认页；月付/结清/顶格
+> 方案、首月礼遇入口与奖励（崩溃奖励/加星免计费）机制已按风主令移除；提前付费
+> =捐赠（有机会获不计费使用时长，倍率纯内部）：跨度 >2 年→本机本账户永久停止
+> 计费，≤2 年→暂停计费 N 天后恢复；超过一年需多次付费（每次固定一年金额）。
+> 事件驱动模型（#10811）：Working 页两按钮「取消支付/我已完成支付」，任一点击
+> 触发一次真实检测；未点击不自动轮询/无脑重试；单次通道故障即豁免（30 天延迟
+> 提醒）。注册表键 = HKCU\Software\FlowSeeSee（计费/文件关联均挂此键，值名 pay）。
+> 通道实况（2026-10-20 更新）：PayPal = **托管按钮+PDT 验真唯一形态**（Orders API
+> client_id/secret 通道已按作者要求移除）：webscr 收款 + return=127.0.0.1 回跳捕获
+> tx + cmd=_notify-synch 官方验真四重校验 Completed/mc_gross=36.00/USD/invoice 后
+> 落账；hosted_button_id 与 pdt_identity_token 均内嵌默认值（作者 paypal.com 实际
+> 配置；token 仅交易查询权限泄露无害），`FCC_PAY_CREDS_FILE` JSON 可覆盖；token
+> 缺失时诚实 Fail 绝不落账。支付宝当面付 = precreate 出码 + 按钮触发单次
+> alipay.trade.query 验签落账（凭据仍待作者注入；故障单次即豁免）。
 
 ### 7.1 源码形态（入库态）
 
@@ -114,9 +131,12 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 54、`update.*` 18、`crash.*` 22、`star.*` 8、
-  `editor.fcp_newer_readonly`（P7）各 1
-- [ ] src 内 `_()` 引用的全部 key 六语齐备（核查工具 temp/p9_i18n_check.py）
+  `pay.*` 24、`update.*` 18、`crash.*` 24（star.* 与奖励键已随机制删除；
+  机制类提示文案不进 UI：#10820/#10822 已删 channel_fail_credit/
+  excluded_days/about_link，pay_failed 仅留"请稍后重试"用户指引；
+  通道选择页已删（#10824 自动决策）：channel_page/recommended/next/back 删除；
+  `editor.fcp_newer_readonly`（P7）各 1）
+- [ ] src 内 `_()` 引用的全部 key 六语齐备
 
 ### 7.4 版本一致性
 
@@ -133,14 +153,24 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ### 7.6 LICENSE 与文档
 
-- [ ] LICENSE：中文「人民币 36 元/年」「72 元」两年封顶、英文 USD 36/72、
-  1:1 币种、6.1 大陆主体/履约地；旧价（99/118/低至 5 元/月）零残留
-  （核查工具 temp/p9_license_check.py）
-- [ ] AGENTS.md / pay_stub.h / paycrypt --help / docs/pay.md §0 四处
-  AI 协作协议声明一致
+- [ ] LICENSE 中英文条款逐条严格一致（第二条 2.1~2.7：后付费/金额以付费界面
+  为准/提前付费捐赠+随机倍率免费时长（UI 不提倍率，LICENSE 保持泛化表述）；
+  6.4 中英不一致以中文为准）；金额与倍率语义与 `src/pay/pay_core.cpp`
+  实现一致（年费 3600 分、drawBonusMult 2~5=纯内部随机，捐赠跨度>2年=永久
+  停止计费/≤2年=暂停计费，UI 文案按风主 #10877 定稿）
+- [ ] AGENTS.md / pay_stub.h 文件头 / paycrypt --help 三处
+  AI 协作协议声明一致（docs/pay.md 已作废删除，2026-10-20）
+- [ ] PayPal 托管按钮核对：作者 paypal.com 按钮设置中金额与产品年费一致
+  （36 USD；若按钮端保存了固定金额则以按钮端为准，客户端 amount 参数
+  仅在按钮未保存金额时生效）
+- [ ] PayPal PDT 令牌核对：内嵌默认 `kPaypalPdtTokenDefault`（pay_channel.cpp）
+  与商家后台 Payment Data Transfer 页 Identity Token 一致（更换时同步常量并
+  重跑 T21b）；`FCC_PAY_CREDS_FILE` 的 `paypal.pdt_identity_token` 仅联调覆盖用；
+  检查按钮/账户未锁定 return URL（否则付款后无回跳 → 诚实 Timeout）
 
 ---
 
-> 维护：docs/pay.md §4.5（updater 设计）/ §8 P5（实施实况）/ §4.4（seal 流程）。
+> 维护：updater 链路设计见 `src/updater.cpp` 头注释与本文档；
+> seal 流程见 tests/pay/README.md。
 > 发布模板与 updater 解析规则必须同步修改（`src/updater.cpp` extractSha256 /
 > parseReleaseJson 与本文件 §2/§3）。

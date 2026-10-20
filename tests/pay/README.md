@@ -2,7 +2,7 @@
 
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标。P3 起（风主令 2026-09-13）
 付费源码**开发期明文直编 `src/pay/`**（上线 github 前才 seal 加密，开关
-`FCC_PAY_SEAL` 见 CMakeLists.txt 与 docs/pay.md §4.4.1）；`secrets/plaintext/`
+`FCC_PAY_SEAL` 见 CMakeLists.txt）；`secrets/plaintext/`
 保留为 seal 用明文主档（不入库）。
 `/DPAY_TESTS` 暴露 `setClockForTest` / `setPathsForTest` 等测试钩子（交付版不含；
 同时禁用 P2 运行期抽查线程，避免测试进程出现后台线程）。
@@ -11,8 +11,8 @@
 
 ```bat
 rem 需要 MSVC 环境（VS 开发人员命令提示符，或先 call vcvarsall.bat x64）
-rem pay_ui.cpp 以 -DPAY_UI_CORE_ONLY 编入（纯逻辑：金额格式化/礼遇文案
-rem 轮换/通道状态机/方案金额；ImGui/Env/i18n 渲染段被编译期裁掉）
+rem pay_ui.cpp 以 -DPAY_UI_CORE_ONLY 编入（纯逻辑：金额格式化/事件驱动通道
+rem 状态机/方案金额；ImGui/Env/i18n 渲染段被编译期裁掉）
 rem P4 起加入 pay_channel.cpp + net/net_http.cpp（网关注入/延迟/浏览器钩子
 rem 隔离网络；net_http 仅链接不实际调用）
 mkdir build_pay_tests 2>nul
@@ -21,7 +21,7 @@ cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /DPAY_TESTS /DPAY_UI_CORE_ONLY /D
    tests\pay\pay_tests.cpp src\pay\pay_core.cpp src\pay\pay_crypto.cpp src\pay\pay_ui.cpp ^
    src\pay\pay_channel.cpp src\net\net_http.cpp ^
    /Fe:build_pay_tests\pay_tests.exe /Fo:build_pay_tests\ ^
-   /link bcrypt.lib advapi32.lib winhttp.lib
+   /link bcrypt.lib advapi32.lib winhttp.lib ws2_32.lib
 
 build_pay_tests\pay_tests.exe
 ```
@@ -48,7 +48,7 @@ python build_pay_tests\qr_xcheck.py
 | `OFF`（默认，开发期） | `build.bat <cfg>` | fcc 直编 `src/pay/` 7 明文；`paycrypt genint --plain` 对明文算哈希生成 `pay_integrity.cpp`（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，不依赖 secrets/） |
 | `ON`（上线前 seal） | `cmake -DFCC_PAY_SEAL=ON ...` | decryptset 解密编译 + genint 密文哈希表（P2 原链路） |
 
-上线前 seal 步骤（docs/pay.md §4.4.1）：
+上线前 seal 步骤：
 ① `secrets/plaintext/` 与 `src/pay/` 明文同步 → `build_pay_tests\seal.bat`
 （encrypt×7 + verify×7，需 `secrets/pay_master.key`）
 ② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h`
@@ -57,7 +57,7 @@ python build_pay_tests\qr_xcheck.py
 
 - 产物全部落在 `build_pay_tests/`（已被 `.gitignore` 的 `build_*/` 覆盖）。
 - 测试使用独立注册表键 `HKCU\Software\fcc_pay_tests` 与 `build_pay_tests\r2_pay.dat` /
-  `r3_pay.dat`，**绝不触碰**真实 `HKCU\Software\fcc` 与 `%LOCALAPPDATA%\fcc\pay.dat`。
+  `r3_pay.dat`，**绝不触碰**真实 `HKCU\Software\FlowSeeSee` 与 `%LOCALAPPDATA%\fcc\pay.dat`。
 - 退出码 0=全过，1=有失败；末行打印 `pay tests: N passed, M failed`。
 
 ## P2 工具链（构建加密）
@@ -70,10 +70,10 @@ build_pay_tests\paycrypt.exe verify --in src\pay\pay_core.cpp.enc ^
 ```
 
 密钥落点：A=CMakeLists `_rs_cache_ca` / B=build.bat `PAY_SHARD_B` / C=paycrypt 内嵌 /
-D=pay_stub.h `kResCacheSalt4[8]` / E=`.enc` 头。全部在仓库内可复原（docs/pay.md §4.4.1
-诚实声明：提高门槛而非绝对防护）。**密钥明文只存 `secrets/`（不入库、不入日志）。**
+D=pay_stub.h `kResCacheSalt4[8]` / E=`.enc` 头。全部在仓库内可复原
+（诚实声明：提高门槛而非绝对防护）。**密钥明文只存 `secrets/`（不入库、不入日志）。**
 
-## 篡改演练（P2 验收，docs/pay.md §7「篡改演练」）
+## 篡改演练（P2 验收）
 
 预期三态：篡改版 = **无 UI、无 stdout、不退出、CPU<1%**（静默失效循环）；正常版不受影响。
 演练观测工具：`build_tamper_test\{findpid,pidpath,winenum,cpudelta}.py`（按确切路径定位进程/
@@ -137,22 +137,24 @@ del /q build_tamper_test\*.exe build_tamper_test\*.bak build_tamper_test\*.txt 2
 git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄漏
 ```
 
-## 覆盖矩阵（单测，对应 docs/pay.md §7）
+## 覆盖矩阵（单测）
 
 | 组 | 内容 |
 |----|------|
 | crypto vectors | SHA-256("abc")、HMAC-SHA256 RFC4231 TC2、HKDF RFC5869 TC1、AES-256-GCM 往返/篡改检测/错误密钥 |
 | hwid stability | 同机两次派生一致（不比对具体值） |
-| billing vectors | 0/1/29/30/31/182/365/366/730/1000 天 pCents/owe/封顶（7200 顶格、超 730 天不累计） |
-| payments | 月付(+30d)/年付(+365d)/结清(anchor=now)/顶格 72 重置(inst=anchor=now) + 持久化重启校验 |
+| billing vectors | 整年阶梯：364/365/729/730/1095 天边界（满 N 年 = N×3600，无上限；不满年 0） |
+| payments | 仅年付（固定 3600）：捐赠（账期<365 支付）→ 随机倍率（内部 2~5）跨度 ≤730 天=暂停计费、>730 天=本机本账户永久停止计费；满年正常 anchor+=365；多周期多次付费链 + 持久化重启校验 |
 | arbitration | R1 密文/MAC 破坏→R2 仲裁恢复同步；三副本全毁→首装新态 |
 | counter rollback | 写回旧 counter 副本→仲裁拒收并重同步 |
 | uninstall event | unl 写入后删除期 daysUsed 停止增长；重装恢复增长 |
 | clock rollback | 回拨后 days/owe 只增不减（lastRun 峰值） |
-| chFail | 欠费冲抵 90 天等值 + 提醒延迟 90 天 + 90 天冷却 |
-| reward freeze | D6：冻结不增长，期满恢复追缴（anchor 补冻结跨度） |
+| chFail | 395 天（13 个月）badge 门槛 + 提醒延迟 30 天 + 冷却 30 天（无费用冲抵） |
+| donation pause freeze | 暂停期内账期冻结（pauseFrom 基准）；期满豁免暂停跨度（anchor 补足）后恢复计费追缴；永久停止（permFree）不恢复 |
 | first-month gift | (31-N)/31（N=0 必中 / N=30 边界）、跨进程 ≥30s 间隔、N≥31 不 eligible |
 | qr encoder (P4) | RS 官方向量 KAT（qrcode 库锚定）；独立解码器往返 v1~v10 L/M（format BCH/双副本、去掩码、zigzag、多块去交织、RS 校验、byte 载荷还原）；finder/timing/dark 结构；容量上限拒绝 |
 | rsa/der (P4) | CNG 生成 RSA-2048→RSA3 导出→自建 PKCS#8→解析→自签自验；数据/签名篡改拒绝；DER 截断/错标三态；SPKI/PKCS#8 构造-解析往返 |
-| alipay channel (P4) | 注入网关三态矩阵：Ok（precreate+NOT_EXIST×2+TRADE_SUCCESS 验签）/Timeout（传输层连续 3 失败、轮询预算耗尽）/Fail（HTTP≠2xx、业务异常×3、验签失败、TRADE_CLOSED）；取消即停；订单号唯一；间隔/次数上限；pay_ui 集成落账+Timeout×3→chFail |
-| paypal channel (P4) | 注入网关三态矩阵：Ok（token→create→approve 轮询→capture）/Fail（token/create/capture HTTP≠2xx、VOIDED）/Timeout（预算耗尽、GET 连续失败）；浏览器钩子；mock env 端到端 |
+| alipay channel (P4) | 事件驱动拆分（start 出码/check 单次真实 query/pollEvent 恒 Pending）：注入网关矩阵——成功链（precreate→查无×2=Unknown→TRADE_SUCCESS 验签 Ok）/start 即终（HTTP≠2xx、传输超时、验签失败）/check 故障（传输超时、500、业务异常、TRADE_CLOSED）；查无交易=Unknown 留页不落账；stop 幂等；订单号唯一；pay_ui 集成=按钮检测落账+单次故障即刻豁免（chFail） |
+| paypal mock | FCC_PAY_MOCK_PAYPAL 端到端：start Pending（不开浏览器不监听回环）→ check=模拟即时回跳 → mock 网关 PDT 回显（tx=invoice→SUCCESS 36.00）落账；approveUrl 含 webscr、invoice 为 FCC 前缀 |
+| paypal hosted (PDT) | 事件驱动：无 pdt token start 诚实 Fail（setNoDefaultPdtForTest；零网关零浏览器）；webscr URL（return=127.0.0.1 回跳口+rm=1+invoice）；真实回环监听捕获 tx（测试 Winsock 直连注入 kick）→ pollEvent 即刻 cmd=_notify-synch 官方验真四重校验（Completed/mc_gross/mc_currency/invoice）；FAIL/金额不符/invoice 不符/HTTP 500→Fail；无事件 pollEvent 恒 Pending、按钮 check 诚实 Unknown 绝不凭空落账；stop 幂等；浏览器打开失败→Fail；creds JSON 覆盖按钮+token；零配置内嵌默认按钮+默认 PDT 令牌生效（defpdt） |
+| pay_ui state machine | 桩注入 ChannelApi 七场景：start 即时 Fail/Timeout→单次故障豁免；注入 Ok→立即落账；check 按钮（置标志→pump 消费）Unknown→留页提示；pollEvent 事件→即刻落账；取消按钮=检测一次未确认→api.stop+关闭；取消但已付（check Ok）→照常落账 |

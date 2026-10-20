@@ -79,7 +79,7 @@ const uint32_t kDownloadTimeoutMs = 60000; // 大文件下载每步接收超时
 const int kFirstCheckDelaySec = 3 * 60;    // 启动后 3 分钟首检
 const int kFirstCheckDelaySecMock = 5;     // mock：5 秒（便于 debug-server 观测）
 const DWORD kInstallerWaitMs = 10 * 60 * 1000;    // 安装器等待上限 10 分钟
-const wchar_t* kPayUpdRegKey = L"Software\\fcc\\pay_upd";  // docs/pay.md §5.1
+const wchar_t* kPayUpdRegKey = L"Software\\FlowSeeSee\\pay_upd";  // docs/pay.md §5.1
 
 // ============================================================================
 // 状态机（全部状态经互斥锁写入，UI/Env 读快照）

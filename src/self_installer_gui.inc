@@ -984,7 +984,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         runFccExe(dirW, L"--unassociate_file_types");
     }
 
-    // 6. 快捷方式 + 卸载注册表(不写 Software\fcc 热键注册表 —
+    // 6. 快捷方式 + 卸载注册表(不写 Software\FlowSeeSee 热键注册表 —
     //    热键默认配置由 fcc 首启自身处理)
     setProg(st, 0.85f, kStepShortcut, -1, _("正在创建快捷方式与卸载信息..."));
     {
