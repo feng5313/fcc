@@ -467,6 +467,7 @@ static DomeSnap s_snap = {};
 static double s_morphPhase = 0.0;
 static double s_morphLastT = -1.0;
 static double s_swapT = -1.0, s_cycleDur = 0.53;
+static float s_fadeDur = -1.0f;   // (#10813) 轮换fade: >0=追赶轮换短fade(光照快跟), <0=稳态周期EMA
 static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
@@ -1294,6 +1295,49 @@ void frame() {
                 s_snap.turbidity = p.turbidity;
                 s_snap.horizonV = st.horizonV;
             }
+            // (#2281 #10813) 光照漂移检测: 光照输入(sun/moon/dayF/turbidity/
+            // flash)只在快照周期轮换时进入dome, P4预算周期0.4s(低档0.8s)+
+            // 整周期crossfade → 手动拖tod/快速昼夜云光照最坏0.8~1.6s才跟上
+            // (风主实测"非常迟钝")。漂移超阈(基准=s_snap, 任何重冻结自动对齐)
+            // → 整周期原子重开全速追赶(show/prev不动, 块0重写write, 与参数
+            // 突变同路径, 完成轮换无接缝; 轮换走短fade=光照快跟, 云形advection
+            // 已对齐残差≈0)。稳态慢速漂移(autoCycle太阳~0.4°/s)约1s一次追赶
+            // =64块摊销与预算制同量级, 性能中性。
+            {
+                auto dot3 = [](const float* a, const float* b) {
+                    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                };
+                auto colDrift = [](const float* a, const float* b) {
+                    float d0 = std::fabs(a[0] - b[0]);
+                    float d1 = std::fabs(a[1] - b[1]);
+                    float d2 = std::fabs(a[2] - b[2]);
+                    return std::max(d0, std::max(d1, d2));
+                };
+                bool lightDrift =
+                    dot3(s_snap.sunDir, st.sunDir) < 0.99998f ||   // 太阳/月角>~0.36°
+                    dot3(s_snap.moonDir, st.moonDir) < 0.99998f ||
+                    colDrift(s_snap.sunColor, st.sunColor) > 0.02f ||
+                    colDrift(s_snap.moonColor, st.moonColor) > 0.02f ||
+                    std::fabs(s_snap.dayF - st.dayF) > 0.02f ||
+                    std::fabs(s_snap.moonI - st.moonI) > 0.02f ||
+                    std::fabs(s_snap.turbidity - p.turbidity) > 0.05f ||
+                    std::fabs(s_snap.horizonV - st.horizonV) > 0.02f ||
+                    st.flash > s_snap.flash + 1e-3f;    // 闪电只升沿(衰减期不重开)
+                if (lightDrift && s_snapInit) {
+                    s_domeFull = true;
+                    s_domeBlock = 0;
+                    s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
+                    memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
+                    memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
+                    s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
+                    memcpy(s_snap.sunColor, st.sunColor, sizeof(s_snap.sunColor));
+                    memcpy(s_snap.moonColor, st.moonColor, sizeof(s_snap.moonColor));
+                    s_snap.flash = st.flash; s_snap.flashX = st.flashX;
+                    s_snap.flashY = st.flashY;
+                    s_snap.turbidity = p.turbidity;
+                    s_snap.horizonV = st.horizonV;
+                }
+            }
             // #2100 autoCycle 稳态 8 块/帧: 周期 8 帧 0.13s, 太阳滞后 ≤2°;
             // 非循环稳态 4 块/帧不变 (默认观感/性能零变化)
             // (#2281 I7) 低档减半 (追赶 4/稳态 2): 快照周期 0.27→0.53s,
@@ -1327,6 +1371,10 @@ void frame() {
                 if (s_domeBlock >= 64) {
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
                     s_domeBlock = 0;
+                    // (#10813) 追赶而来的轮换(参数突变/光照漂移)=短fade:
+                    // 光照快速跟上; 稳态轮换=周期EMA fade(云形演化全周期
+                    // 线性混合平滑)。
+                    s_fadeDur = s_domeFull ? 0.12f : -1.0f;
                     s_domeFull = false;
                     if (s_domeShow >= 0) {
                         int freed = s_domePrev >= 0 ? s_domePrev : -1;
@@ -1588,8 +1636,11 @@ void frame() {
                                                             : s_dome[s_domeWrite].srv;
     ID3D11ShaderResourceView* cloudPrev = (s_domePrev >= 0) ? s_dome[s_domePrev].srv
                                                             : nullptr;
-    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
-        ? (float)std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0f;
+    // (#10813) fade时长: 追赶轮换(参数突变/光照漂移)=0.12s短fade(光照快跟,
+    // advection已对齐残差≈0); 稳态轮换=周期EMA(云形演化全周期线性混合)。
+    double cloudFade = s_fadeDur > 0.0f ? (double)s_fadeDur : s_cycleDur;
+    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && cloudFade > 1e-3)
+        ? (float)std::min(1.0, (now - s_swapT) / cloudFade) : 1.0f;
     cb.cloudWind2[0] = st.cloudWindX * 0.6f;   // 与 march 同值 (advection 补偿标度
     cb.cloudWind2[1] = st.cloudWindZ * 0.6f;   // 必须一致, 否则快照错位重影)
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
