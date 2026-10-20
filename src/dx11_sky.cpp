@@ -1323,7 +1323,12 @@ void frame() {
                     std::fabs(s_snap.turbidity - p.turbidity) > 0.05f ||
                     std::fabs(s_snap.horizonV - st.horizonV) > 0.02f ||
                     st.flash > s_snap.flash + 1e-3f;    // 闪电只升沿(衰减期不重开)
-                if (lightDrift && s_snapInit) {
+                // (#10813二轮) 追赶进行中(!s_domeFull为假)不重开: 快速
+                // autoCycle(太阳~15°/s)下每帧漂移超阈→若追赶中重开则dome
+                // 永不完成轮换=云光照冻结与天空脱节(风主实锤)。追赶完成
+                // 轮换时重冻结最新光照, 仍漂移则自然触发下一轮(滞后=一轮
+                // 追赶~0.13s, 等效旧I7 autoCycle稳态8块/帧语义)。
+                if (lightDrift && s_snapInit && !s_domeFull) {
                     s_domeFull = true;
                     s_domeBlock = 0;
                     s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
