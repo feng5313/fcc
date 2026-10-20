@@ -389,6 +389,103 @@ if(MSVC)
     set_target_properties(clipper2 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- LibRaw (RAW 数码底片解码, LGPL-2.1 OR CDDL-1.0, via submodule) ----
+# 上游官方仓库不带 CMake 支持(README.cmake: 用户贡献的 CMake 已移至独立仓库),
+# 故按 animated_gif/libwebm/clipper2 同策略直接编译其官方源集
+# (Makefile.am 的 lib_libraw_a_SOURCES 全集), 不修改其任何代码。
+# 缺省配置(不定义 USE_JPEG/USE_ZLIB/USE_LCMS2/USE_DNGSDK/USE_RAWSPEED)
+# 使用内建 JPEG 解码器, 零外部依赖; integration/* 两个 glue 编译为空桩。
+add_library(libraw STATIC
+    3rd/LibRaw/src/libraw_c_api.cpp
+    3rd/LibRaw/src/libraw_datastream.cpp
+    3rd/LibRaw/src/decoders/canon_600.cpp
+    3rd/LibRaw/src/decoders/crx.cpp
+    3rd/LibRaw/src/decoders/pana8.cpp
+    3rd/LibRaw/src/decoders/decoders_dcraw.cpp
+    3rd/LibRaw/src/decoders/sonycc.cpp
+    3rd/LibRaw/src/decoders/sony_arw6.cpp
+    3rd/LibRaw/src/decompressors/losslessjpeg.cpp
+    3rd/LibRaw/src/decoders/decoders_libraw_dcrdefs.cpp
+    3rd/LibRaw/src/decoders/olympus14.cpp
+    3rd/LibRaw/src/decoders/decoders_libraw.cpp
+    3rd/LibRaw/src/decoders/dng.cpp
+    3rd/LibRaw/src/decoders/fp_dng.cpp
+    3rd/LibRaw/src/decoders/fuji_compressed.cpp
+    3rd/LibRaw/src/decoders/generic.cpp
+    3rd/LibRaw/src/decoders/kodak_decoders.cpp
+    3rd/LibRaw/src/decoders/load_mfbacks.cpp
+    3rd/LibRaw/src/decoders/smal.cpp
+    3rd/LibRaw/src/decoders/unpack_thumb.cpp
+    3rd/LibRaw/src/decoders/unpack.cpp
+    3rd/LibRaw/src/demosaic/aahd_demosaic.cpp
+    3rd/LibRaw/src/demosaic/ahd_demosaic.cpp
+    3rd/LibRaw/src/demosaic/dcb_demosaic.cpp
+    3rd/LibRaw/src/demosaic/dht_demosaic.cpp
+    3rd/LibRaw/src/demosaic/misc_demosaic.cpp
+    3rd/LibRaw/src/demosaic/xtrans_demosaic.cpp
+    3rd/LibRaw/src/integration/dngsdk_glue.cpp
+    3rd/LibRaw/src/integration/rawspeed_glue.cpp
+    3rd/LibRaw/src/metadata/adobepano.cpp
+    3rd/LibRaw/src/metadata/canon.cpp
+    3rd/LibRaw/src/metadata/ciff.cpp
+    3rd/LibRaw/src/metadata/cr3_parser.cpp
+    3rd/LibRaw/src/metadata/epson.cpp
+    3rd/LibRaw/src/metadata/exif_gps.cpp
+    3rd/LibRaw/src/metadata/fuji.cpp
+    3rd/LibRaw/src/metadata/identify_tools.cpp
+    3rd/LibRaw/src/metadata/identify.cpp
+    3rd/LibRaw/src/metadata/kodak.cpp
+    3rd/LibRaw/src/metadata/leica.cpp
+    3rd/LibRaw/src/metadata/makernotes.cpp
+    3rd/LibRaw/src/metadata/mediumformat.cpp
+    3rd/LibRaw/src/metadata/minolta.cpp
+    3rd/LibRaw/src/metadata/misc_parsers.cpp
+    3rd/LibRaw/src/metadata/nikon.cpp
+    3rd/LibRaw/src/metadata/normalize_model.cpp
+    3rd/LibRaw/src/metadata/olympus.cpp
+    3rd/LibRaw/src/metadata/hasselblad_model.cpp
+    3rd/LibRaw/src/metadata/p1.cpp
+    3rd/LibRaw/src/metadata/pentax.cpp
+    3rd/LibRaw/src/metadata/samsung.cpp
+    3rd/LibRaw/src/metadata/sony.cpp
+    3rd/LibRaw/src/metadata/tiff.cpp
+    3rd/LibRaw/src/postprocessing/aspect_ratio.cpp
+    3rd/LibRaw/src/postprocessing/dcraw_process.cpp
+    3rd/LibRaw/src/postprocessing/mem_image.cpp
+    3rd/LibRaw/src/postprocessing/postprocessing_aux.cpp
+    3rd/LibRaw/src/postprocessing/postprocessing_utils_dcrdefs.cpp
+    3rd/LibRaw/src/postprocessing/postprocessing_utils.cpp
+    3rd/LibRaw/src/preprocessing/ext_preprocess.cpp
+    3rd/LibRaw/src/preprocessing/raw2image.cpp
+    3rd/LibRaw/src/preprocessing/subtract_black.cpp
+    3rd/LibRaw/src/tables/cameralist.cpp
+    3rd/LibRaw/src/tables/colorconst.cpp
+    3rd/LibRaw/src/tables/colordata.cpp
+    3rd/LibRaw/src/tables/wblists.cpp
+    3rd/LibRaw/src/utils/curves.cpp
+    3rd/LibRaw/src/utils/decoder_info.cpp
+    3rd/LibRaw/src/utils/init_close_utils.cpp
+    3rd/LibRaw/src/utils/open.cpp
+    3rd/LibRaw/src/utils/phaseone_processing.cpp
+    3rd/LibRaw/src/utils/read_utils.cpp
+    3rd/LibRaw/src/utils/thumb_utils.cpp
+    3rd/LibRaw/src/utils/utils_dcraw.cpp
+    3rd/LibRaw/src/utils/utils_libraw.cpp
+    3rd/LibRaw/src/write/apply_profile.cpp
+    3rd/LibRaw/src/write/file_write.cpp
+    3rd/LibRaw/src/write/tiff_writer.cpp
+    3rd/LibRaw/src/x3f/x3f_parse_process.cpp
+    3rd/LibRaw/src/x3f/x3f_utils_patched.cpp
+)
+target_include_directories(libraw PUBLIC 3rd/LibRaw)
+# libraw.h 在 MSVC 下自动定义 LIBRAW_WIN32_DLLDEFS(DllDef=dllimport/dllexport);
+# 静态链接须用其文档化开关 LIBRAW_NODLL(DllDef=空), PUBLIC 使消费方一致
+target_compile_definitions(libraw PUBLIC LIBRAW_NODLL)
+if(MSVC)
+    target_compile_options(libraw PRIVATE /utf-8 /W1)
+    set_target_properties(libraw PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- ufbx (FBX 解析, MIT/Public Domain, 单文件C库) ----
 # https://github.com/ufbx/ufbx — 二进制/ASCII FBX: 网格/蒙皮/骨骼/动画/内嵌纹理
 add_library(ufbx STATIC 3rd/ufbx/ufbx.c)
@@ -660,6 +757,8 @@ add_executable(fcc WIN32
     src/cpu_affinity.cpp
     src/cuda_device.cpp
     src/image_decoder.cpp
+    # RAW 数码底片解码(LibRaw 封装: CR3/NEF/ARW/DNG/RAF...)
+    src/raw_codec.cpp
     # #1624: avif编解码剥离插件 — 主体保留门面(facade转发)
     src/avif_codec.cpp
     # #1624: webm编解码剥离插件 — 主体保留门面(facade/player转发)
@@ -956,6 +1055,8 @@ target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 target_link_libraries(fcc PRIVATE clipper2)
 # AnimatedGIF: GIF 动画解码/播放
 target_link_libraries(fcc PRIVATE animated_gif)
+# LibRaw: RAW 数码底片解码(CR3/NEF/ARW/DNG/RAF..., LGPL-2.1, 静态链接未修改源码)
+target_link_libraries(fcc PRIVATE libraw)
 # ufbx: FBX 解析（网格/蒙皮/骨骼动画, #1773）
 target_link_libraries(fcc PRIVATE ufbx)
 # fastgltf: glb/glTF 解析（#1951）; 缺失时降级（gltf_model.cpp 编译 stub）

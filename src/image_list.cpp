@@ -98,7 +98,11 @@ static const char* imageExtensions[] = {
     ".cur", ".ani", ".xcur",
     ".ora", ".fcc",
     ".fbx", // FBX 3D 模型（内置软渲染播放器）
-    ".glb", ".gltf" // glb/glTF 3D 模型（fastgltf, 走 FBX 查看管线）
+    ".glb", ".gltf", // glb/glTF 3D 模型（fastgltf, 走 FBX 查看管线）
+    // RAW 数码底片（LibRaw; 与 file_association.cpp kImageExts / raw_codec.cpp 同步）
+    ".crw", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng",
+    ".raf", ".orf", ".rw2", ".raw", ".pef", ".ptx", ".kdc", ".dcr", ".mrw",
+    ".srw", ".x3f", ".erf", ".3fr", ".fff", ".iiq", ".rwl", ".mos"
 };
 
 static const char* videoExtensions[] = {

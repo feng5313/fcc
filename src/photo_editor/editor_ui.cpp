@@ -3787,7 +3787,7 @@ static void renderRightPanel(){
                 ofn.lpstrFile = szFile;
                 ofn.nMaxFile = 32768;
                 ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
-                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc\0所有文件\0*.*\0";
+                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos\0所有文件\0*.*\0";
                 ofn.nFilterIndex = 1;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
                 if (GetOpenFileNameW(&ofn)) {

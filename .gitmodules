@@ -31,3 +31,6 @@
 [submodule "3rd/mpv"]
 	path = 3rd/mpv
 	url = https://github.com/feng5313/fcc-3rd-mpv.git
+[submodule "3rd/LibRaw"]
+	path = 3rd/LibRaw
+	url = https://github.com/LibRaw/LibRaw.git
