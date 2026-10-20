@@ -296,11 +296,13 @@ static void cb_config_set_bool(const char* key, bool val) {
     if (strcmp(key, "musicCoverForceNone") == 0) {
         g_config.musicCoverForceNone = val; changed = true;
     } else if (strcmp(key, "airwaveEnabled") == 0) {
-        g_config.airwaveEnabled = val; changed = true;
+        setRuntimeAirwaveEnabled(val); // 含本图swActive覆盖路由(#10838)
+        changed = true;
     } else if (strcmp(key, "airwavePanelOpen") == 0) {
         g_config.airwavePanelOpen = val; changed = true; persist = false;
     } else if (strcmp(key, "airwaveSoundField") == 0) {
-        g_config.airwaveSoundField = val; changed = true;
+        setRuntimeSoundFieldEnabled(val); // 含本图覆盖路由(#10838, 修复声浪面板声场切图回滚)
+        changed = true;
     } else if (strcmp(key, "__plugin_fullscreen_ui") == 0) {
         g_viewer.pluginFullscreenUI = val; persist = false;
     }

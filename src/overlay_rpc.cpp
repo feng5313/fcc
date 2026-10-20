@@ -696,7 +696,10 @@ static json physicsParamsToJson(const PhysicsParams& p) {
     j["settings"] = {
         {"active", p.settingsActive}, {"shadow", p.shadow},
         {"bgmPath", p.bgmPath}, {"bgmVolume", p.bgmVolume},
-        {"hidden", p.hidden}, {"topmost", p.topmost}};
+        {"hidden", p.hidden}, {"topmost", p.topmost},
+        {"swActive", p.swActive}, {"swCloth", p.swCloth},
+        {"swSb", p.swSb}, {"swAirwave", p.swAirwave},
+        {"swSoundField", p.swSoundField}};
     return j;
 }
 
@@ -753,6 +756,9 @@ static int physicsApplyFields(PhysicsParams& p, const json& args) {
     b("settingsActive", p.settingsActive); b("shadow", p.shadow);
     s("bgmPath", p.bgmPath); i("bgmVolume", p.bgmVolume);
     b("hidden", p.hidden); b("topmost", p.topmost);
+    b("swActive", p.swActive); b("swCloth", p.swCloth);
+    b("swSb", p.swSb); b("swAirwave", p.swAirwave);
+    b("swSoundField", p.swSoundField);
     return n;
 }
 
@@ -768,7 +774,8 @@ bool rpcPhysics(const char* op, const json& args, json& out) {
                     j["override"] = physicsParamsToJson(it->second);
                     j["hasOverride"] = it->second.active ||
                                        it->second.airwaveActive ||
-                                       it->second.settingsActive;
+                                       it->second.settingsActive ||
+                                       it->second.swActive;
                 } else {
                     j["hasOverride"] = false;
                 }
@@ -812,7 +819,12 @@ bool rpcPhysics(const char* op, const json& args, json& out) {
                 if (args.contains("shadow") || args.contains("bgmPath") ||
                     args.contains("hidden") || args.contains("topmost"))
                     p.settingsActive = true;
+                // 效果开关字段 → 激活swActive覆盖 (#10838)
+                if (args.contains("swCloth") || args.contains("swSb") ||
+                    args.contains("swAirwave") || args.contains("swSoundField"))
+                    p.swActive = true;
                 p.applyToConfig(g_config);   // 应用到运行时(同物理参数窗口路径)
+                if (p.swActive) p.applySwitchesToConfig(g_config); // 效果开关
                 g_viewer.needsUpdate = true;
                 g_overlay.save(g_overlay.currentImage);   // 持久化
                 return json{{"ok", true},

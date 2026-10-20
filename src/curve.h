@@ -247,6 +247,15 @@ struct PhysicsParams {
   bool topmost = false;        // 本图显示时窗口顶置(持久化,
                                // settingsActive时覆盖全局alwaysOnTop)
 
+  // 本图效果开关覆盖 (#10838) — swActive时覆盖全局, 独立于settingsActive:
+  // 全图动感(clothEnabled)/局部物理(sbEnabled)/声浪(airwaveEnabled)/
+  // 声场(airwaveSoundField)。运行时写入g_config(有效值), 切图恢复全局。
+  bool swActive = false;       // true = 此图有效果开关覆盖
+  bool swCloth = true;         // 全图动感
+  bool swSb = true;            // 局部物理
+  bool swAirwave = true;       // 声浪
+  bool swSoundField = true;    // 声场
+
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
   float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
@@ -265,6 +274,9 @@ struct PhysicsParams {
   void applyPhysicsToConfig(struct FccConfig &cfg) const;
   /// 仅应用声浪字段到 FccConfig
   void applyAirwaveToConfig(struct FccConfig &cfg) const;
+  /// 仅应用效果开关字段(clothEnabled/sbEnabled/airwaveEnabled/
+  /// airwaveSoundField)到 FccConfig (#10838)
+  void applySwitchesToConfig(struct FccConfig &cfg) const;
   /// 用 src 的物理+微风字段覆盖本对象；本对象的声浪覆盖(airwaveActive及各
   /// 声浪字段)与设置覆盖(settingsActive/shadow/bgmPath/bgmVolume)保持不变。
   /// 用于"打开/重置物理参数窗口"时不破坏声浪面板/设置的 per-image 独立数据。
@@ -309,6 +321,18 @@ bool imageAlwaysOnTop();
 /// 以设定音量循环播放(独立XAudio2通道, 不显示音乐面板), 否则停止。
 /// 切图入口: showImage(媒体类型确定后)。音乐模式调用方不应触发播放。
 void applyImageBgmPlayback(const std::string &imgPath);
+
+// ============================================================================
+// 本图效果开关路由 (#10838): 全图动感/局部物理/声浪/声场
+// g_config 承载当前图运行时有效值(渲染/物理/声浪系统直读 g_config);
+// 本图有效果开关覆盖(swActive)时写 per-image 数据并持久化到 .fcc.json,
+// 否则写全局值本体(systemPhysics, fcc.json 持久化源)。调用点: 热键/
+// 右键菜单/设置窗口/声浪面板(经插件config API)等一切开关切换入口。
+// ============================================================================
+void setRuntimeClothEnabled(bool v);      // 全图动感(g_config.clothEnabled)
+void setRuntimeSbEnabled(bool v);         // 局部物理(g_config.sbEnabled)
+void setRuntimeAirwaveEnabled(bool v);    // 声浪(g_config.airwaveEnabled)
+void setRuntimeSoundFieldEnabled(bool v); // 声场(g_config.airwaveSoundField)
 
 // ============================================================================
 // OverlayState: 曲线框管理器 + 交互状态 + JSON持久化

@@ -221,6 +221,9 @@ void applySystemPhysicsToRuntime() {
     return;
   // 仅应用物理/微风字段, 不动声浪字段(声浪字段可能承载本图覆盖/自动idleMult)
   s_physicsDefaults.applyPhysicsToConfig(g_config);
+  // 效果开关(#10838): 本图swActive覆盖优先, 否则恢复全局值
+  if (!(pit != g_overlay.imagePhysics.end() && pit->second.swActive))
+    s_physicsDefaults.applySwitchesToConfig(g_config);
 }
 
 void updateGlobalPhysicsDefaults() {
@@ -229,7 +232,8 @@ void updateGlobalPhysicsDefaults() {
   auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
   bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
   bool hasImageAirwave = (pit != g_overlay.imagePhysics.end() && pit->second.airwaveActive);
-  if (!hasImagePhysics && !hasImageAirwave) {
+  bool hasImageSwitches = (pit != g_overlay.imagePhysics.end() && pit->second.swActive);
+  if (!hasImagePhysics && !hasImageAirwave && !hasImageSwitches) {
     // idleMult=0可能是由线框/水波/粒子等图片自动设置的(非用户选择, 非音乐
     // 模式默认也是0), 快照用临时副本, 不污染g_config (否则声浪面板会显示生效
     // 错误的全局值)
@@ -296,6 +300,66 @@ void applyImageBgmPlayback(const std::string &imgPath) {
   bgm::stop();
 }
 
+// 本图效果开关路由 (#10838): 统一入口 — 写 g_config 运行时值(立即生效,
+// 渲染/物理/声浪系统每帧直读 g_config), 本图有 swActive 覆盖时同步写
+// per-image 数据并持久化到 .fcc.json(切图回来保持), 否则写全局值本体
+// systemPhysics(fcc.json 持久化源, 防per-image值污染全局)。
+// 声场特殊: 无swActive但有声浪面板覆盖(airwaveActive)时写声浪参数组
+// (airwaveSoundField 本属该组, 修复声浪面板勾选后切图回滚)。
+static PhysicsParams *currentImageSwitchOverride() {
+  auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+  if (pit == g_overlay.imagePhysics.end())
+    return nullptr;
+  return &pit->second;
+}
+
+void setRuntimeClothEnabled(bool v) {
+  g_config.clothEnabled = v;
+  PhysicsParams *pp = currentImageSwitchOverride();
+  if (pp && pp->swActive) {
+    pp->swCloth = v;
+    g_overlay.save(g_overlay.currentImage);
+  } else {
+    systemPhysics().swCloth = v;
+  }
+}
+
+void setRuntimeSbEnabled(bool v) {
+  g_config.sbEnabled = v;
+  PhysicsParams *pp = currentImageSwitchOverride();
+  if (pp && pp->swActive) {
+    pp->swSb = v;
+    g_overlay.save(g_overlay.currentImage);
+  } else {
+    systemPhysics().swSb = v;
+  }
+}
+
+void setRuntimeAirwaveEnabled(bool v) {
+  g_config.airwaveEnabled = v;
+  PhysicsParams *pp = currentImageSwitchOverride();
+  if (pp && pp->swActive) {
+    pp->swAirwave = v;
+    g_overlay.save(g_overlay.currentImage);
+  } else {
+    systemPhysics().swAirwave = v;
+  }
+}
+
+void setRuntimeSoundFieldEnabled(bool v) {
+  g_config.airwaveSoundField = v;
+  PhysicsParams *pp = currentImageSwitchOverride();
+  if (!pp)
+    return; // 全局运行时值(airwaveSoundField不持久化到fcc.json)
+  if (pp->swActive) {
+    pp->swSoundField = v;
+    g_overlay.save(g_overlay.currentImage);
+  } else if (pp->airwaveActive) {
+    pp->airwaveSoundField = v;
+    g_overlay.save(g_overlay.currentImage);
+  }
+}
+
 void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbScale = cfg.sbScale;
   sbMass = cfg.sbMass;
@@ -340,6 +404,12 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   windDirection = cfg.windDirection;
   windWavelength = cfg.windWavelength;
   windFrequency = cfg.windFrequency;
+  // 效果开关 (#10838): 快照全局值(全局默认本体/切图恢复的来源)
+  swActive = false;
+  swCloth = cfg.clothEnabled;
+  swSb = cfg.sbEnabled;
+  swAirwave = cfg.airwaveEnabled;
+  swSoundField = cfg.airwaveSoundField;
 }
 
 void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
@@ -390,6 +460,14 @@ void PhysicsParams::applyAirwaveToConfig(FccConfig &cfg) const {
   cfg.airwaveSoundField = airwaveSoundField;
 }
 
+void PhysicsParams::applySwitchesToConfig(FccConfig &cfg) const {
+  // 效果开关 (#10838): 本图覆盖全局
+  cfg.clothEnabled = swCloth;
+  cfg.sbEnabled = swSb;
+  cfg.airwaveEnabled = swAirwave;
+  cfg.airwaveSoundField = swSoundField;
+}
+
 void PhysicsParams::applyToConfig(FccConfig &cfg) const {
   applyPhysicsToConfig(cfg);
   applyAirwaveToConfig(cfg);
@@ -410,6 +488,10 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
   int setBgmVol = bgmVolume;
   bool setHidden = hidden;
   bool setTopmost = topmost;
+  // 效果开关覆盖(#10838)同为独立数据, 保持不变
+  bool swAct = swActive;
+  bool swClothV = swCloth, swSbV = swSb, swAirwaveV = swAirwave,
+       swSoundFieldV = swSoundField;
   *this = src;
   airwaveActive = awActive;
   airwaveVolume = awVolume;
@@ -428,6 +510,11 @@ void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
   bgmVolume = setBgmVol;
   hidden = setHidden;
   topmost = setTopmost;
+  swActive = swAct;
+  swCloth = swClothV;
+  swSb = swSbV;
+  swAirwave = swAirwaveV;
+  swSoundField = swSoundFieldV;
 }
 
 std::string PhysicsParams::toJsonString() const {
@@ -474,13 +561,18 @@ std::string PhysicsParams::toJsonString() const {
   j["airwaveDirection"] = round6(airwaveDirection);
   j["airwaveAeroDirection"] = round6(airwaveAeroDirection);
   j["airwaveSoundField"] = airwaveSoundField;
-  // 设置(阴影/背景音乐) + 隐藏/顶置
+  // 设置(阴影/背景音乐) + 隐藏/顶置 + 效果开关(#10838)
   j["settingsActive"] = settingsActive;
   j["shadow"] = shadow;
   j["bgmPath"] = bgmPath;
   j["bgmVolume"] = bgmVolume;
   j["hidden"] = hidden;
   j["topmost"] = topmost;
+  j["swActive"] = swActive;
+  j["swCloth"] = swCloth;
+  j["swSb"] = swSb;
+  j["swAirwave"] = swAirwave;
+  j["swSoundField"] = swSoundField;
   return j.dump();
 }
 
@@ -542,13 +634,18 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   airwaveDirection = getF("airwaveDirection", airwaveDirection);
   airwaveAeroDirection = getF("airwaveAeroDirection", airwaveAeroDirection);
   airwaveSoundField = j.value("airwaveSoundField", airwaveSoundField);
-  // 设置(阴影/背景音乐) + 隐藏/顶置
+  // 设置(阴影/背景音乐) + 隐藏/顶置 + 效果开关(#10838)
   settingsActive = j.value("settingsActive", settingsActive);
   shadow = j.value("shadow", shadow);
   bgmPath = j.value("bgmPath", bgmPath);
   bgmVolume = j.value("bgmVolume", bgmVolume);
   hidden = j.value("hidden", hidden);
   topmost = j.value("topmost", topmost);
+  swActive = j.value("swActive", swActive);
+  swCloth = j.value("swCloth", swCloth);
+  swSb = j.value("swSb", swSb);
+  swAirwave = j.value("swAirwave", swAirwave);
+  swSoundField = j.value("swSoundField", swSoundField);
   return true;
 }
 
@@ -570,9 +667,10 @@ void OverlayState::setCurrentImage(const std::string &path) {
       auto prevPit = imagePhysics.find(currentImage);
       bool prevHasPhysics = (prevPit != imagePhysics.end() && prevPit->second.active);
       bool prevHasAirwave = (prevPit != imagePhysics.end() && prevPit->second.airwaveActive);
-      // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖时，
+      bool prevHasSwitches = (prevPit != imagePhysics.end() && prevPit->second.swActive);
+      // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖且无效果开关覆盖时，
       // g_config代表全局值→更新默认值快照
-      if (!prevHasPhysics && !prevHasAirwave) {
+      if (!prevHasPhysics && !prevHasAirwave && !prevHasSwitches) {
         // idleMult=0可能是由线框/水波/粒子等图片自动设置的(非用户选择, 非
         // 音乐模式默认也是0), 快照用临时副本, 不污染g_config
         bool prevHadCurves = hasSoftbodyCurves(currentCurves());
@@ -609,6 +707,12 @@ void OverlayState::setCurrentImage(const std::string &path) {
     } else {
       s_physicsDefaults.applyToConfig(g_config);
     }
+
+    // 效果开关 (#10838): 本图swActive覆盖全局, 否则恢复全局值
+    if (pit != imagePhysics.end() && pit->second.swActive)
+      pit->second.applySwitchesToConfig(g_config);
+    else
+      s_physicsDefaults.applySwitchesToConfig(g_config);
 
     // 全图气动(idleMult)自动默认逻辑:
     // 当前图片有柔体线框 或 水波特效 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0
@@ -1082,7 +1186,9 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.paramMass     = pj.value("paramMass", ps.paramMass);
     ps.pixelCollision = pj.value("pixelCollision", ps.pixelCollision);
     ps.breezeScale   = pj.value("breezeScale", ps.breezeScale);
-    ps.airwaveScale  = pj.value("airwaveScale", ps.airwaveScale);
+    // #10832 不兼容旧数据: 昆虫/飞鸟/鱼群旧默认声浪系数迁移到15000标准值
+    ps.airwaveScale  = particles::migrateAirwaveScale(
+        ps.selectedType, pj.value("airwaveScale", ps.airwaveScale));
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
@@ -1571,8 +1677,9 @@ static json buildImageJsonObj(
   }
 
   // 设置 (阴影/背景音乐, 独立于physics, 即使physics.active=false也可有)
-  // 含隐藏/顶置
-  if (pit != imagePhysics.end() && pit->second.settingsActive) {
+  // 含隐藏/顶置 + 效果开关(#10838: swActive单独存在也写本节)
+  if (pit != imagePhysics.end() &&
+      (pit->second.settingsActive || pit->second.swActive)) {
     const auto &ph = pit->second;
     json st;
     st["active"] = true;
@@ -1581,6 +1688,11 @@ static json buildImageJsonObj(
     st["bgmVolume"] = ph.bgmVolume;
     st["hidden"] = ph.hidden;
     st["topmost"] = ph.topmost;
+    st["swActive"] = ph.swActive;
+    st["swCloth"] = ph.swCloth;
+    st["swSb"] = ph.swSb;
+    st["swAirwave"] = ph.swAirwave;
+    st["swSoundField"] = ph.swSoundField;
     imgObj["settings"] = st;
   }
 
@@ -1858,6 +1970,12 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
       pp.bgmVolume = st.value("bgmVolume", 60);
       pp.hidden = st.value("hidden", false);
       pp.topmost = st.value("topmost", false);
+      // 效果开关 (#10838): 独立激活位, 值缺省时保持基线(全局默认)
+      pp.swActive = st.value("swActive", false);
+      pp.swCloth = st.value("swCloth", pp.swCloth);
+      pp.swSb = st.value("swSb", pp.swSb);
+      pp.swAirwave = st.value("swAirwave", pp.swAirwave);
+      pp.swSoundField = st.value("swSoundField", pp.swSoundField);
     }
   }
 
@@ -2063,8 +2181,8 @@ static std::string serializeSingleImage(
     obj["physics"] = p;
   }
   // 设置 (阴影/背景音乐, 独立settings节 — 即使physics.active=false也可有)
-  // 含隐藏/顶置
-  if (physics && physics->settingsActive) {
+  // 含隐藏/顶置 + 效果开关(#10838: swActive单独存在也写本节)
+  if (physics && (physics->settingsActive || physics->swActive)) {
     json st;
     st["active"] = true;
     st["shadow"] = physics->shadow;
@@ -2072,6 +2190,11 @@ static std::string serializeSingleImage(
     st["bgmVolume"] = physics->bgmVolume;
     st["hidden"] = physics->hidden;
     st["topmost"] = physics->topmost;
+    st["swActive"] = physics->swActive;
+    st["swCloth"] = physics->swCloth;
+    st["swSb"] = physics->swSb;
+    st["swAirwave"] = physics->swAirwave;
+    st["swSoundField"] = physics->swSoundField;
     obj["settings"] = st;
   }
   // 粒子设置: 保存所有slots到元数据 (除undo/redo外的完整数据)
@@ -2301,7 +2424,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
   }
 
   // 独立settings节 (阴影/背景音乐, 即使physics.active=false也可有)
-  // 含隐藏/顶置
+  // 含隐藏/顶置 + 效果开关(#10838)
   if (root.contains("settings") && outPhysics) {
     const auto &st = root["settings"];
     if (st.is_object()) {
@@ -2311,6 +2434,11 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->bgmVolume = st.value("bgmVolume", 60);
       outPhysics->hidden = st.value("hidden", false);
       outPhysics->topmost = st.value("topmost", false);
+      outPhysics->swActive = st.value("swActive", false);
+      outPhysics->swCloth = st.value("swCloth", outPhysics->swCloth);
+      outPhysics->swSb = st.value("swSb", outPhysics->swSb);
+      outPhysics->swAirwave = st.value("swAirwave", outPhysics->swAirwave);
+      outPhysics->swSoundField = st.value("swSoundField", outPhysics->swSoundField);
     }
   }
 
