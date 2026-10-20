@@ -17,9 +17,14 @@
 //     客户端直连官方网关，无自有服务器；网络仅经 net::（同步调用仅 worker 线程）。
 //   * PayPal 双形态（2026-10-20 实际接入，事务#2288）：
 //     - 托管按钮（Payments Standard，作者 paypal.com 注册，默认内嵌 hosted_button_id）：
-//       构造 webscr URL（amount/invoice）→ 打开浏览器付款 → 用户在对话框确认
-//       「我已完成付款」→ 按诚信原则（honor system，LICENSE 2.4）落账；无 API 凭据，
-//       客户端无法自动确认收款，这是托管按钮形态下的诚实工程取舍。
+//       构造 webscr URL（amount/invoice/return=127.0.0.1 回跳端口）→ 打开浏览器付款 →
+//       付款完成后 PayPal 重定向浏览器回本地端口携带 tx token → 客户端将 tx 提交
+//       PayPal 官方 PDT 接口（cmd=_notify-synch）验真，校验 payment_status=Completed、
+//       mc_gross 与金额一致、invoice 单号匹配后才落账。本地回跳参数一律不信，仅 tx
+//       经官方接口验真有效。需商家后台开启 Payment Data Transfer 并注入 identity
+//       token（FCC_PAY_CREDS_FILE）；缺失时通道诚实报 Fail，绝不落账。
+//       （若 PayPal 账户/按钮锁定 return 或拒绝 localhost 回跳，付款后无重定向 →
+//       轮询预算耗尽 → Timeout，同样绝不凭空落账）
 //     - Orders API v2（create/approve/capture 自动确认）：凭据（client_id/secret）
 //       齐全时启用（FCC_PAY_CREDS_FILE 注入，作者 P9-4 可选）；mock 环境亦走此路径。
 //   * 凭据：真实凭据由作者注入（FCC_PAY_CREDS_FILE JSON；seal 期可 paycrypt 嵌入）；
@@ -66,9 +71,6 @@ void install();
 // 请求取消当前轮询（对话框关闭触发；幂等，不影响后续新一轮支付）
 void requestCancel();
 
-// PayPal 托管按钮模式：用户在浏览器完成付款后由 UI 调用（诚信确认落账；幂等）
-void confirmHostedPayment();
-
 // ---- 凭据（真实凭据仅作者注入；测试值经 PAY_TESTS 钩子） ----
 struct AlipayCreds {
     std::string appId;
@@ -79,13 +81,14 @@ struct PaypalCreds {
     std::string clientId;       // Orders API 凭据（两者齐全才启用 Orders 流程）
     std::string clientSecret;
     std::string hostedButtonId; // Payments Standard 托管按钮（可覆盖内嵌默认值）
+    std::string pdtIdentityToken;  // PDT 验真令牌（托管按钮真实支付确认；缺失→通道 Fail）
 };
 
 // P9 预留：从嵌入密文装载真实凭据（当前版本无嵌入，恒 false，失败回落 dev 加载）
 bool loadEmbeddedCredentials();
 // dev/P9 联调：从 JSON 文件装载（env FCC_PAY_CREDS_FILE 亦触发）；
 // 格式 {"alipay":{"app_id","app_private_key_pem","alipay_public_key_pem"},
-//       "paypal":{"client_id","client_secret","hosted_button_id"}}；
+//       "paypal":{"client_id","client_secret","hosted_button_id","pdt_identity_token"}}；
 // 成功后进入真实网关模式（hosted_button_id 可覆盖内嵌默认托管按钮）
 bool loadCredentialsFromFile(const wchar_t* path);
 

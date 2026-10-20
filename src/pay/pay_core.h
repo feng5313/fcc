@@ -24,20 +24,16 @@ GiftResult tryFirstMonthGift();
 void notifyUninstallEvent();
 
 uint64_t deletedDays();
-uint64_t priceCentsNow();
 uint64_t rewardIssueUntilFt();
 uint64_t chFailExemptUntilFt();
-bool applyMonthlyPayment();
 bool applyYearlyPayment();
-bool applySettlePayment();
-bool applyTopUpPayment();
 bool recordChannelFailure();
 
 uint64_t lastPayBonusDays();
 int lastPayBonusMult();
 
-uint64_t priceCentsAt(uint64_t daysSinceAnchor);
-uint64_t oweForBillDays(uint64_t billDays, uint64_t daysSinceAnchor);
+// 应付（分）：满整年数 × 固定年费（单一计费模式，无上限）
+uint64_t oweForBillDays(uint64_t billDays);
 
 #ifdef PAY_TESTS
 void setClockForTest(uint64_t fileTime);

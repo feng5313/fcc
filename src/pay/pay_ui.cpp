@@ -56,7 +56,6 @@ void (*g_cancelHook)() = nullptr;
 int g_defaultChannelOverride = -1;
 int g_defaultChannelCached = -1;
 
-const uint64_t kOweCapCents = 7200;
 const uint64_t kYearPriceCents = 3600;
 const int kChannelFailStrikes = 3;
 
@@ -70,13 +69,7 @@ ChannelTransport activeTransport() {
 }
 
 bool applyPlanPayment(int plan) {
-    switch ((PayPlan)plan) {
-    case PayPlan::Month: return applyMonthlyPayment();
-    case PayPlan::Year: return applyYearlyPayment();
-    case PayPlan::Settle: return applySettlePayment();
-    case PayPlan::Top: return applyTopUpPayment();
-    default: return false;
-    }
+    return (PayPlan)plan == PayPlan::Year && applyYearlyPayment();
 }
 
 }
@@ -127,13 +120,7 @@ std::string ftToDateStr(uint64_t fileTime) {
 }
 
 uint64_t planAmountCents(int plan) {
-    switch ((PayPlan)plan) {
-    case PayPlan::Month: return priceCentsNow();
-    case PayPlan::Year: return kYearPriceCents;
-    case PayPlan::Settle: return oweCents();
-    case PayPlan::Top: return kOweCapCents;
-    default: return 0;
-    }
+    return (PayPlan)plan == PayPlan::Year ? kYearPriceCents : 0;  // 固定年费（单一模式）
 }
 
 bool planAvailable(int plan) {
@@ -180,7 +167,7 @@ void payDlgPickChannel(int kind) {
 
 void payDlgPickPlan(int plan) {
     std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Plan && plan >= 0 && plan <= 3 &&
+    if (g_payDlg.stage == DlgStage::Plan && (PayPlan)plan == PayPlan::Year &&
         planAvailable(plan))
         g_payDlg.plan = plan;
 }
@@ -350,12 +337,7 @@ void renderAboutPaySection() {
                 moneyFor(ch, planAmountCents((int)PayPlan::Year)).c_str());
     ImGui::Text(_("pay.owe_estimate"), moneyFor(ch, owe).c_str());
 
-    bool canPay = days >= 31;
-    ImGui::BeginDisabled(!canPay);
     if (ImGui::Button(_("pay.pay_now"), ImVec2(dpi(150.0f), 0))) payDlgOpen();
-    if (!canPay && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", _("pay.not_month_tooltip"));
-    ImGui::EndDisabled();
     if (owe == 0) {
         ImGui::TextDisabled("%s", _("pay.no_due"));
     }
@@ -368,8 +350,6 @@ void renderAboutPaySection() {
     uint64_t cu = chFailExemptUntilFt();
     if (cu != 0)
         ImGui::TextDisabled(_("pay.channel_exempt_until"), ftToDateStr(cu).c_str());
-    if (owe >= kOweCapCents)
-        ImGui::TextDisabled("%s", _("pay.cap_hint"));
 }
 
 void renderBadgeOverlay(const ImDrawList* dlIn, float w, float h) {
@@ -507,23 +487,10 @@ void renderPayDialogWindow() {
             payDlgStartTransfer();
     } else if (st == DlgStage::Working) {
         channel::LiveInfo li = channel::liveInfo();
-        if (li.kind == 1 && li.phase == 5 && li.active) {
-            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-            ImGui::Text("%s", _("pay.pp_hosted_hint"));
-            ImGui::PopTextWrapPos();
-            ImGui::TextDisabled(_("pay.confirm_amount"),
-                                moneyFor(ch, amount).c_str());
-            ImGui::Dummy(ImVec2(0, 8));
-            float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
-            if (ImGui::Button(_("pay.pp_paid_confirm"), ImVec2(bw, 0)))
-                channel::confirmHostedPayment();
-            ImGui::SameLine();
-            if (ImGui::Button(_("pay.cancel_pay"), ImVec2(bw, 0))) payDlgClose();
-        } else {
-            double ph = fmod(ImGui::GetTime() * 0.6, 1.0);
-            ImGui::ProgressBar((float)ph, ImVec2(-1, 0));
-            ImGui::Text(_("pay.paying"), strikes + 1);
-            if (li.kind == 0 && li.qrSide > 0) {
+        double ph = fmod(ImGui::GetTime() * 0.6, 1.0);
+        ImGui::ProgressBar((float)ph, ImVec2(-1, 0));
+        ImGui::Text(_("pay.paying"), strikes + 1);
+        if (li.kind == 0 && li.qrSide > 0) {
                 float avail = ww - ImGui::GetStyle().WindowPadding.x * 2.0f;
                 float disp = dpi(180.0f);
                 if (disp > avail) disp = avail;
@@ -551,7 +518,6 @@ void renderPayDialogWindow() {
                 ImGui::Text("%s", _("pay.browser_hint"));
                 ImGui::PopTextWrapPos();
                 ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
-            }
         }
     } else if (st == DlgStage::Ok) {
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",

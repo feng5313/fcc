@@ -85,7 +85,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 > 月付/结清/顶格方案与首月礼遇入口已按风主令移除。
 > 通道实况：PayPal = Payments Standard 托管按钮（内嵌默认 hosted_button_id，
 > `FCC_PAY_CREDS_FILE` JSON 的 `paypal.hosted_button_id` 可覆盖；浏览器付款 +
-> 用户「我已完成付款」诚信确认落账；client_id/secret 齐全时自动切换 Orders API
+> 用户点击「我已完成付款」落账；client_id/secret 齐全时自动切换 Orders API
 > 自动确认）；支付宝当面付 = 自动确认（凭据仍待作者注入，未注入时 3 次失败
 > → 通道故障豁免）。
 
@@ -121,7 +121,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 40、`update.*` 18、`crash.*` 22、`star.*` 8、
+  `pay.*` 37、`update.*` 18、`crash.*` 22、`star.*` 8、
   `editor.fcp_newer_readonly`（P7）各 1
 - [ ] src 内 `_()` 引用的全部 key 六语齐备
 
@@ -149,6 +149,10 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 - [ ] PayPal 托管按钮核对：作者 paypal.com 按钮设置中金额与产品年费一致
   （36 USD；若按钮端保存了固定金额则以按钮端为准，客户端 amount 参数
   仅在按钮未保存金额时生效）
+- [ ] PayPal PDT 凭据核对：商家后台开启 Payment Data Transfer 获得的
+  identity token 已注入 `FCC_PAY_CREDS_FILE` JSON
+  （`paypal.pdt_identity_token`；缺失时 hosted 通道诚实报 Fail 绝不落账）；
+  检查按钮/账户未锁定 return URL（否则付款后无回跳 → 诚实 Timeout）
 
 ---
 

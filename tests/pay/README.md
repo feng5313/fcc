@@ -21,7 +21,7 @@ cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /DPAY_TESTS /DPAY_UI_CORE_ONLY /D
    tests\pay\pay_tests.cpp src\pay\pay_core.cpp src\pay\pay_crypto.cpp src\pay\pay_ui.cpp ^
    src\pay\pay_channel.cpp src\net\net_http.cpp ^
    /Fe:build_pay_tests\pay_tests.exe /Fo:build_pay_tests\ ^
-   /link bcrypt.lib advapi32.lib winhttp.lib
+   /link bcrypt.lib advapi32.lib winhttp.lib ws2_32.lib
 
 build_pay_tests\pay_tests.exe
 ```
@@ -143,16 +143,17 @@ git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄
 |----|------|
 | crypto vectors | SHA-256("abc")、HMAC-SHA256 RFC4231 TC2、HKDF RFC5869 TC1、AES-256-GCM 往返/篡改检测/错误密钥 |
 | hwid stability | 同机两次派生一致（不比对具体值） |
-| billing vectors | 0/1/29/30/31/182/365/366/730/1000 天 pCents/owe/封顶（7200 顶格、超 730 天不累计） |
-| payments | 月付(+30d)/年付(+365d)/结清(anchor=now)/顶格 72 重置(inst=anchor=now) + 持久化重启校验 |
+| billing vectors | 整年阶梯：364/365/729/730/1095 天边界（满 N 年 = N×3600，无上限；不满年 0） |
+| payments | 仅年付（固定 3600；提前付费捐赠+随机倍率 2~10 anchor 推进；满年 anchor+=365；多周期多次付费链）+ 持久化重启校验 |
 | arbitration | R1 密文/MAC 破坏→R2 仲裁恢复同步；三副本全毁→首装新态 |
 | counter rollback | 写回旧 counter 副本→仲裁拒收并重同步 |
 | uninstall event | unl 写入后删除期 daysUsed 停止增长；重装恢复增长 |
 | clock rollback | 回拨后 days/owe 只增不减（lastRun 峰值） |
-| chFail | 欠费冲抵 90 天等值 + 提醒延迟 90 天 + 90 天冷却 |
+| chFail | 395 天（13 个月）badge 门槛 + 提醒延迟 30 天 + 冷却 30 天（无费用冲抵） |
 | reward freeze | D6：冻结不增长，期满恢复追缴（anchor 补冻结跨度） |
 | first-month gift | (31-N)/31（N=0 必中 / N=30 边界）、跨进程 ≥30s 间隔、N≥31 不 eligible |
 | qr encoder (P4) | RS 官方向量 KAT（qrcode 库锚定）；独立解码器往返 v1~v10 L/M（format BCH/双副本、去掩码、zigzag、多块去交织、RS 校验、byte 载荷还原）；finder/timing/dark 结构；容量上限拒绝 |
 | rsa/der (P4) | CNG 生成 RSA-2048→RSA3 导出→自建 PKCS#8→解析→自签自验；数据/签名篡改拒绝；DER 截断/错标三态；SPKI/PKCS#8 构造-解析往返 |
 | alipay channel (P4) | 注入网关三态矩阵：Ok（precreate+NOT_EXIST×2+TRADE_SUCCESS 验签）/Timeout（传输层连续 3 失败、轮询预算耗尽）/Fail（HTTP≠2xx、业务异常×3、验签失败、TRADE_CLOSED）；取消即停；订单号唯一；间隔/次数上限；pay_ui 集成落账+Timeout×3→chFail |
 | paypal channel (P4) | 注入网关三态矩阵：Ok（token→create→approve 轮询→capture）/Fail（token/create/capture HTTP≠2xx、VOIDED）/Timeout（预算耗尽、GET 连续失败）；浏览器钩子；mock env 端到端 |
+| paypal hosted (PDT) | 无 pdt token 诚实 Fail；webscr URL（return=127.0.0.1 回跳口+rm=1+invoice）；真实回环监听捕获 tx（测试 Winsock 直连注入）；cmd=_notify-synch 官方验真四重校验（Completed/mc_gross/mc_currency/invoice）；FAIL/金额不符/invoice 不符/HTTP 500→Fail；无回跳预算耗尽→Timeout；取消/浏览器失败→Fail；creds JSON 覆盖按钮+token；Orders 凭据优先 |

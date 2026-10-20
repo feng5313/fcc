@@ -819,7 +819,7 @@ static int cmdGenint(const ArgGet& ag) {
         "#include \"pay_ui.h\"\n"
         "extern \"C\" {\n"
         "extern const void* const g_rc_fps[] = {\n"
-        "    (const void*)&pay::priceCentsAt,\n"
+        "    (const void*)&pay::oweCents,\n"
         "    (const void*)&pay::oweForBillDays,\n"
         "    (const void*)&pay::daysUsed,\n"
         "    (const void*)&pay::init,\n"

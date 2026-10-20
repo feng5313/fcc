@@ -31,12 +31,10 @@ namespace {
 
 constexpr uint64_t kSec = 10000000ULL;
 constexpr uint64_t kDay = kSec * 86400;
-constexpr uint64_t kOweCap = 7200;
 constexpr uint64_t kYearPriceCents = 3600;
-constexpr uint64_t kBillDaysCap = 730;
+constexpr uint64_t kBadgeMinDays = 395;  // 计费未满 13 个月绝不提示付费（风主钦定）
 constexpr uint64_t kGiftCooldown = 30 * kSec;
 constexpr uint64_t kChFailDelay = 30 * kDay;
-constexpr uint64_t kBadgeMinDays = 395;
 constexpr uint64_t kRewardDays = 365 * kDay;
 constexpr uint64_t kStarWindow = 48ULL * 3600 * kSec;
 
@@ -390,7 +388,7 @@ uint64_t billDaysLocked(uint64_t now) {
 
 uint64_t oweLocked(uint64_t now) {
     uint64_t d = billDaysLocked(now);
-    return oweForBillDays(d, d);
+    return oweForBillDays(d);
 }
 
 uint64_t daysUsedLocked(uint64_t now) {
@@ -634,19 +632,10 @@ void rcStartup() {
 
 }
 
-uint64_t priceCentsAt(uint64_t u) {
-    uint64_t m = u < 365 ? u : 365;
-    return (200ULL * 365 + 100 * m + 182) / 365;
-}
 
-uint64_t oweForBillDays(uint64_t billDays, uint64_t daysSinceAnchor) {
-    if (billDays == 0) return 0;
-    if (billDays > kBillDaysCap) billDays = kBillDaysCap;
-    uint64_t months = (billDays + 29) / 30;
-    uint64_t mCap = billDays <= 365 ? 12 : 24;
-    if (months > mCap) months = mCap;
-    uint64_t owe = months * priceCentsAt(daysSinceAnchor);
-    return owe < kOweCap ? owe : kOweCap;
+// 单一计费模式：应付 = 满整年数 × 固定年费（无上限；账期轴月粒度仅供倍率/冻结机制）
+uint64_t oweForBillDays(uint64_t billDays) {
+    return (billDays / 365) * kYearPriceCents;
 }
 
 void init() {
@@ -713,6 +702,7 @@ bool badgeVisible() {
     if (!g_init) return false;
     uint64_t now = nowFt();
     foldLocked(now);
+    // 计费未满 13 个月（395 天）绝不提示；满 13 个月且有应付年度才提醒
     return daysUsedLocked(now) >= kBadgeMinDays && oweLocked(now) > 0 &&
            now >= g_st.chFail + kChFailDelay && g_st.frzFrom == 0;
 }
@@ -791,18 +781,6 @@ void notifyUninstallEvent() {
     persistLocked();
 }
 
-bool applyMonthlyPayment() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return false;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    uint64_t price = priceCentsAt(billDaysLocked(now));
-    g_st.paidCents += price;
-    g_st.anchor += 30 * kDay;
-    persistLocked();
-    return true;
-}
-
 bool applyYearlyPayment() {
     std::lock_guard<std::mutex> lk(g_mx);
     if (!g_init) return false;
@@ -824,34 +802,6 @@ bool applyYearlyPayment() {
     persistLocked();
     return true;
 }
-
-bool applySettlePayment() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return false;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    uint64_t owe = oweLocked(now);
-    if (owe == 0) return false;
-    g_st.paidCents += owe;
-    g_st.anchor = now;
-    g_st.frzFrom = 0;
-    persistLocked();
-    return true;
-}
-
-bool applyTopUpPayment() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return false;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    if (oweLocked(now) != kOweCap) return false;
-    g_st.paidCents += kOweCap;
-    g_st.inst = g_st.anchor = now;
-    g_st.frzFrom = 0;
-    persistLocked();
-    return true;
-}
-
 uint64_t lastPayBonusDays() {
     std::lock_guard<std::mutex> lk(g_mx);
     return g_lastBonusDays;
@@ -879,14 +829,6 @@ uint64_t deletedDays() {
     uint64_t now = nowFt();
     foldLocked(now);
     return g_st.delSec / 86400;
-}
-
-uint64_t priceCentsNow() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return 200;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    return priceCentsAt(billDaysLocked(now));
 }
 
 uint64_t rewardIssueUntilFt() {

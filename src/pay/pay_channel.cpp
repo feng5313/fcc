@@ -3,6 +3,7 @@
 #define NOMINMAX
 #endif
 #define _WIN32_WINNT 0x0A00
+#include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -25,6 +26,7 @@
 
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ws2_32.lib")
 
 namespace pay {
 namespace channel {
@@ -53,7 +55,89 @@ const char kPaypalBase[] = "https:" "/" "/api-m.paypal.com";
 const char kPaypalHostedBtnDefault[] = "WAGJNGGMCPWXY";
 const char kPaypalWebscr[] = "https:" "/" "/www.paypal.com/cgi-bin/webscr";
 
-std::atomic<bool> g_hostedConfirm{ false };
+// 本地回环监听器：捕获 PayPal 托管按钮付款完成后重定向回来的 tx token。
+// 本地收到的任何参数（st/amt/cc 等）一律不信，仅提取 tx 提交 PayPal PDT
+// 接口验真（cmd=_notify-synch 由服务器返回真实交易数据）。
+struct LoopbackListener {
+    SOCKET s = INVALID_SOCKET;
+    int port = 0;
+
+    bool start() {
+        WSADATA wd;
+        static bool wsaInit = false;
+        if (!wsaInit) {
+            if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) return false;
+            wsaInit = true;
+        }
+        s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return false;
+        sockaddr_in a = {};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = 0;
+        if (bind(s, (sockaddr*)&a, sizeof(a)) != 0 || listen(s, 1) != 0) {
+            stop();
+            return false;
+        }
+        sockaddr_in b = {};
+        int bl = sizeof(b);
+        if (getsockname(s, (sockaddr*)&b, &bl) != 0) {
+            stop();
+            return false;
+        }
+        port = ntohs(b.sin_port);
+        u_long nb = 1;
+        ioctlsocket(s, FIONBIO, &nb);
+        return true;
+    }
+
+    // waitMs 内探测连接；命中 → 读请求行 → 提取 tx= 查询参数 → 回 200 → true
+    bool pollTx(uint32_t waitMs, std::string& outTx) {
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(s, &rd);
+        timeval tv = { (long)(waitMs / 1000), (int)((waitMs % 1000) * 1000) };
+        int r = select(0, &rd, nullptr, nullptr, &tv);
+        if (r <= 0) return false;
+        SOCKET c = accept(s, nullptr, nullptr);
+        if (c == INVALID_SOCKET) return false;
+        DWORD tmo = 1000;
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof(tmo));
+        char buf[2048];
+        int n = recv(c, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) {
+            closesocket(c);
+            return false;
+        }
+        buf[n] = 0;
+        std::string tx;
+        const char* q = strstr(buf, "/pp-return?");
+        if (q) {
+            const char* p = strstr(q, "tx=");
+            if (p) {
+                p += 3;
+                while (*p && *p != '&' && *p != ' ' && *p != '\r' && *p != '\n')
+                    tx += *p++;
+            }
+        }
+        static const char resp[] =
+            "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+            "Connection: close\r\nContent-Length: 0\r\n\r\n";
+        send(c, resp, (int)strlen(resp), 0);
+        closesocket(c);
+        if (tx.empty()) return false;
+        outTx = tx;
+        return true;
+    }
+
+    void stop() {
+        if (s != INVALID_SOCKET) {
+            closesocket(s);
+            s = INVALID_SOCKET;
+        }
+    }
+    ~LoopbackListener() { stop(); }
+};
 
 bool envFlag(const char* name) {
     char buf[8] = {};
@@ -1007,18 +1091,89 @@ TransferOutcome alipayFlow(const ChannelRequest& req, uint32_t flowGen) {
     return TransferOutcome::Timeout;
 }
 
+// PDT 响应解析：SUCCESS 首行 + 逐行 key=value；提取字段并核对
+// payment_status=Completed / mc_gross=应付金额 / mc_currency=USD / invoice=本次单号
+bool pdtVerify(const std::string& resp, const std::string& invoiceNo,
+               uint64_t amountCents, std::string& failReason) {
+    size_t nl = resp.find_first_of("\r\n");
+    std::string head = nl == std::string::npos ? resp : resp.substr(0, nl);
+    if (head != "SUCCESS") {
+        failReason = "pdt-reject";
+        return false;
+    }
+    std::map<std::string, std::string> kv;
+    size_t pos = nl;
+    while (pos != std::string::npos && pos < resp.size()) {
+        size_t e = resp.find_first_of("\r\n", pos);
+        std::string line = resp.substr(pos == 0 ? 0 : pos,
+                                        e == std::string::npos ? std::string::npos : e - pos);
+        pos = e == std::string::npos ? std::string::npos : e + 1;
+        // 跳过开头的换行残段
+        size_t bs = line.find_first_not_of("\r\n");
+        if (bs == std::string::npos) continue;
+        line = line.substr(bs);
+        size_t eq = line.find('=');
+        if (eq != std::string::npos)
+            kv[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    auto it = kv.find("payment_status");
+    if (it == kv.end() || it->second != "Completed") {
+        failReason = "status";
+        return false;
+    }
+    char amt[32];
+    snprintf(amt, sizeof(amt), "%llu.%02llu",
+             (unsigned long long)(amountCents / 100),
+             (unsigned long long)(amountCents % 100));
+    it = kv.find("mc_gross");
+    if (it == kv.end() || it->second != amt) {
+        failReason = "amount";
+        return false;
+    }
+    it = kv.find("mc_currency");
+    if (it == kv.end() || it->second != "USD") {
+        failReason = "currency";
+        return false;
+    }
+    it = kv.find("invoice");
+    if (it == kv.end() || it->second != invoiceNo) {
+        failReason = "invoice";
+        return false;
+    }
+    return true;
+}
+
 TransferOutcome paypalHostedFlow(const ChannelRequest& req, uint32_t flowGen,
-                                 const std::string& buttonId) {
+                                 const std::string& buttonId,
+                                 const std::string& pdtToken) {
     LiveInfo live;
     live.active = true;
     live.kind = 1;
     live.phase = 3;
     live.amountCents = req.amountCents;
+    live.pollMax = g_pollMax;
     live.outTradeNo = genOutTradeNo();
+
+    // 无 PDT 验真令牌 → 通道未配置：诚实失败，绝不落账
+    if (pdtToken.empty()) {
+        live.active = false;
+        publishLive(live);
+        return TransferOutcome::Fail;
+    }
+
+    LoopbackListener lb;
+    if (!lb.start()) {
+        live.active = false;
+        publishLive(live);
+        return TransferOutcome::Fail;
+    }
+    char retUrl[96];
+    snprintf(retUrl, sizeof(retUrl), "http://127.0.0.1:%d/pp-return", lb.port);
     live.approveUrl = std::string(kPaypalWebscr) +
         "?cmd=_s-xclick&hosted_button_id=" + urlEncode(buttonId) +
         "&currency_code=USD&amount=" + urlEncode(centsToAmount(req.amountCents)) +
         "&invoice=" + urlEncode(live.outTradeNo) +
+        "&return=" + urlEncode(retUrl) + "&rm=1" +
         "&charset=utf-8&no_shipping=1";
     publishLive(live);
     if (!openBrowser(live.approveUrl)) {
@@ -1026,27 +1181,46 @@ TransferOutcome paypalHostedFlow(const ChannelRequest& req, uint32_t flowGen,
         publishLive(live);
         return TransferOutcome::Fail;
     }
-    g_hostedConfirm.store(false, std::memory_order_release);
-    live.phase = 5;
-    publishLive(live);
-    for (;;) {
+
+    // 轮询回跳（短 select 探测 + 间隔休眠；预算耗尽=Timeout）
+    std::string tx;
+    for (int i = 0; i < live.pollMax; i++) {
         if (cancelRaised(flowGen)) {
             live.active = false;
             publishLive(live);
             return TransferOutcome::Fail;
         }
-        doDelay(200);
-        if (cancelRaised(flowGen)) {
-            live.active = false;
-            publishLive(live);
-            return TransferOutcome::Fail;
-        }
-        if (g_hostedConfirm.load(std::memory_order_acquire)) {
-            live.active = false;
-            publishLive(live);
-            return TransferOutcome::Ok;
-        }
+        if (lb.pollTx(200, tx)) break;
+        doDelay(g_pollIntervalMs > 200 ? (uint32_t)g_pollIntervalMs - 200 : 0);
+        live.polls++;
+        publishLive(live);
     }
+    if (tx.empty()) {
+        live.active = false;
+        publishLive(live);
+        return TransferOutcome::Timeout;
+    }
+
+    // tx 提交 PayPal PDT 官方接口验真（不信任何本地回跳参数）
+    GatewayRequest gr;
+    gr.url = std::string(kPaypalWebscr);
+    gr.method = "POST";
+    gr.body = "cmd=_notify-synch&tx=" + urlEncode(tx) +
+              "&at=" + urlEncode(pdtToken);
+    gr.contentType = "application/x-www-form-urlencoded";
+    std::string resp;
+    int st = gwCall(gr, resp);
+    live.polls++;
+    if (st < 200 || st >= 300) {
+        live.active = false;
+        publishLive(live);
+        return TransferOutcome::Fail;
+    }
+    std::string why;
+    bool ok = pdtVerify(resp, live.outTradeNo, req.amountCents, why);
+    live.active = false;
+    publishLive(live);
+    return ok ? TransferOutcome::Ok : TransferOutcome::Fail;
 }
 
 TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
@@ -1057,7 +1231,7 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
         creds.clientSecret = "mock-client-secret";
     } else {
         bool useHosted = false;
-        std::string btn;
+        std::string btn, pdt;
         {
             std::lock_guard<std::mutex> lk(g_mx);
             if (g_ppSet) creds = g_pp;
@@ -1066,9 +1240,10 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
                 btn = !g_pp.hostedButtonId.empty()
                           ? g_pp.hostedButtonId
                           : std::string(kPaypalHostedBtnDefault);
+                pdt = creds.pdtIdentityToken;
             }
         }
-        if (useHosted) return paypalHostedFlow(req, flowGen, btn);
+        if (useHosted) return paypalHostedFlow(req, flowGen, btn, pdt);
     }
     LiveInfo live;
     live.active = true;
@@ -1671,8 +1846,6 @@ TransferOutcome channelTransport(const ChannelRequest& req) {
 
 void requestCancel() { g_cancelGen.fetch_add(1, std::memory_order_acq_rel); }
 
-void confirmHostedPayment() { g_hostedConfirm.store(true, std::memory_order_release); }
-
 void install() {
     setChannelTransport(&channelTransport);
     setChannelCancelHook(&requestCancel);
@@ -1731,11 +1904,14 @@ bool loadCredentialsFromFile(const wchar_t* path) {
                 g_pp.clientSecret = pp["client_secret"].get<std::string>();
             if (pp.contains("hosted_button_id") && pp["hosted_button_id"].is_string())
                 g_pp.hostedButtonId = pp["hosted_button_id"].get<std::string>();
+            if (pp.contains("pdt_identity_token") && pp["pdt_identity_token"].is_string())
+                g_pp.pdtIdentityToken = pp["pdt_identity_token"].get<std::string>();
             if (!g_pp.clientId.empty() && !g_pp.clientSecret.empty()) {
                 g_ppSet = true;
                 any = true;
             }
             if (!g_pp.hostedButtonId.empty()) any = true;
+            if (!g_pp.pdtIdentityToken.empty()) any = true;
         }
     }
     return any;
