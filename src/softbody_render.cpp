@@ -523,6 +523,13 @@ bool checkSoftBodyRebuild() {
     } else if (s_fxOffCleared) {
       s_fxOffCleared = false; // 恢复: 下次正常 rebuild
       s_lastImage.clear();    // 强制图片级 rebuild 恢复物理
+      // #2281 卡死根治: 仅清 s_lastImage 时 imgChanged=true 但同图
+      // textureId 未变 → 落入下方 s_pendingImgChange 无限推迟(等同张图
+      // 永等不到"新纹理")→布料永不重建→contentReady恒false→显示区hold
+      // 冻结+全特效管线(海洋/天空/粒子泵)停摆, 仅曲线/配置变化可解。
+      // 失效化 s_lastTextureId 使 textureChanged 同帧为真, 走完整rebuild
+      // 立即恢复(纹理本就是当前图, 无错图冲击风险)。
+      s_lastTextureId = 0;
     }
   }
 
