@@ -542,11 +542,14 @@ void frameUpdate(bool enabled) {
     // 参数派生 (fcc UI → 级联谱参数)
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
+    // #2293 风主令: 主波涌向 = 水流方向 flowDir (0°=+Z画面深处 90°=+X右,
+    // 与旧云风向 atan2(x,z) 同语义); 云风仅供谱能量 (JONSWAP 风速)。
+    // 谱端 |cos((θ-angle)/2)| 周期 2π → [0,2π) 值域直接可用
+    float ang = p.flowDir * 3.14159265f / 180.0f;
     float wl = sqrtf(st.cloudWindX * st.cloudWindX + st.cloudWindZ * st.cloudWindZ);
-    // 静风 (<0.5m/s): 方向未定义, atan2 在 0 附近 ±π 乱跳 → 固定向量
-    float ang = 0.0f;
-    if (wl > 0.5f) ang = atan2f(st.cloudWindX, st.cloudWindZ);
-    else wl = 6.0f;
+    // 静风 (<0.5m/s): 谱能量兜底 6m/s (波向恒由 flowDir 定义, 无旧零向量
+    // atan2 ±π 乱跳问题)
+    if (wl <= 0.5f) wl = 6.0f;
     wl = (std::min)(wl, 28.0f);
 
     static double s_lastT = -1.0;

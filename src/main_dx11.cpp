@@ -6287,20 +6287,17 @@ int main(int argc, char **argv) {
           if (effTurb > 2.0f) effTurb = 2.0f;
           rp.windTurb = effTurb;
           // 低档(2D水波替代3D海洋, #10722/#2281 I3a'): 无任何风源(面板风/
-          // 微风/声浪全0)时静态图片高度场平坦=水面死图, 注入云风向基础
-          // 微波(渲染层定向毛细波, ps_render 叠加折射扭曲)保证活水效果
+          // 微风/声浪全0)时静态图片高度场平坦=水面死图, 注入基础微波
+          // (渲染层定向毛细波, ps_render 叠加折射扭曲)保证活水效果;
+          // 方向=水流方向 (#2293 主波涌向与水流一致, 高/低档跨档同向)
           if (aq::mode() == (int)aq::Mode::Low && !hasWind &&
               weather::params().oceanEnabled &&
               fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-            const weather::State& ws = weather::state();
-            float wl = sqrtf(ws.cloudWindX * ws.cloudWindX +
-                             ws.cloudWindZ * ws.cloudWindZ);
-            if (wl > 1e-4f) {
-              rp.windDirX = ws.cloudWindX / wl;
-              rp.windDirY = ws.cloudWindZ / wl;
-              rp.windAmp = 0.45f;   // ≈面板风2.5m/s: 波光粼粼(0.78=5m/s强)
-              rp.windTurb = 0.5f;
-            }
+            float fdL = weather::params().flowDir * 3.14159265f / 180.0f;
+            rp.windDirX = sinf(fdL);
+            rp.windDirY = cosf(fdL);
+            rp.windAmp = 0.45f;   // ≈面板风2.5m/s: 波光粼粼(0.78=5m/s强)
+            rp.windTurb = 0.5f;
           }
         }
         // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
@@ -6368,25 +6365,19 @@ int main(int argc, char **argv) {
             // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;
             // #10287 海洋地平线锚改走粒子 b1 uOceanHorizon 独立槽)
             oa[7] = (std::max)(wp.waveHeight, 0.05f);
-            // #9964 浮叶随波漂移: 云风向(与FFT波传播/体积云漂移同源,
-            // dx11_ocean_fft L474同判定; 静风wl≤0.5方向未定义→零向量=零漂移)
-            // + 峰波相速 c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT L491同源)
+            // #9964 浮叶随波漂移: 主波涌向 #2293 = 水流方向 flowDir (与
+            // FFT 谱主向/dx11_ocean CB 同源) + 峰波相速
+            // c=√(g·λ/2π)·waveSpeed (λ=级联0峰波长, FFT 同源)
             // #10284 水流双模式: flowSpeed>0 → D=(流向单位, 流速, mode=1)
             //   (浮叶随流漂移全速 + 波面信息图真实波高贴面, 见 c2_life_ground)
             {
-                float wlW = sqrtf(wst.cloudWindX * wst.cloudWindX
-                                  + wst.cloudWindZ * wst.cloudWindZ);
-                if (wlW > 0.5f) {
-                    oa[8] = wst.cloudWindX / wlW;
-                    oa[9] = wst.cloudWindZ / wlW;
-                }
+                float fd = wp.flowDir * 3.14159265f / 180.0f;
+                oa[8] = sinf(fd);
+                oa[9] = cosf(fd);
                 float peakLen = (std::max)(wp.waveLength, 4.0f);
                 oa[10] = sqrtf(9.81f * peakLen / 6.2831853f) * wp.waveSpeed;
                 oa[11] = 0.0f;
                 if (wp.flowSpeed > 0.001f) {
-                    float fd = wp.flowDir * 3.14159265f / 180.0f;
-                    oa[8] = sinf(fd);
-                    oa[9] = cosf(fd);
                     oa[10] = wp.flowSpeed;
                     oa[11] = 1.0f;   // mode=水流
                 }

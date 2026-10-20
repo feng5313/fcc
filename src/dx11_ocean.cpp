@@ -712,15 +712,14 @@ void frame() {
     // 视高下限2m: <2 近场水面距离<波长 → 波场采样走样
     cb.camHeight = (std::max)(p.camHeight, weather::Params::kCamHeightMin);
     cb.exposure = p.exposure;
-    // 风: 云风向 (世界xz) → 波场主向
+    // #2293 风主令: 波场主向 = 水流方向 flowDir (0°=+Z画面深处 90°=+X右,
+    // 与 FFT 谱主向同源); 全屏 Gerstner 回退波列 windAng / 泡沫噪声平流 /
+    // 细节毛细波方向全部消费本向量, 单点改动全链生效。
+    // wl (云风) 仅供谱能量类系数, 下文 horizGain 封顶仍用
     float wl = sqrtf(st.cloudWindX * st.cloudWindX + st.cloudWindZ * st.cloudWindZ);
-    if (wl > 1e-4f) {
-        cb.windXZ[0] = st.cloudWindX / wl;
-        cb.windXZ[1] = st.cloudWindZ / wl;
-    } else {
-        cb.windXZ[0] = 0.0f;
-        cb.windXZ[1] = 1.0f;
-    }
+    float fdirW = p.flowDir * 3.14159265f / 180.0f;
+    cb.windXZ[0] = sinf(fdirW);
+    cb.windXZ[1] = cosf(fdirW);
     // #2218: 几何波高已按 Hs=4σ=waveHeight 精确标定 (fft dispScale 归一化,
     // 与风无关) — CB 波高锚点 (岸坡 cap/d0/泡沫/SSS/破碎带) 必须同值, 旧
     // 风增益 ×(0.55+wl/34) 是谱幅度随风漂移时代的补偿, 如今双重计入风
@@ -760,6 +759,7 @@ void frame() {
     cb.deepCol[2] = p.waterDeepB;
     cb.shoreSlope = (std::max)(p.shoreSlope, 0.02f);   // #10150 岸坡(下限防除0)
     // #2209 水流平流: 方向语义同云风 (0°=+Z画面深处, 90°=+X右);
+    // #2293 波场主向(上)与平流方向同 = flowDir → 波形不变形整体输运
     // #10288 涟漪HF平流=采样域偏移(r24.zw, CPU积分与注入端严格同源)
     {
         float fdir = p.flowDir * 3.14159265f / 180.0f;
