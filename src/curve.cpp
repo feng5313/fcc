@@ -1186,9 +1186,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.paramMass     = pj.value("paramMass", ps.paramMass);
     ps.pixelCollision = pj.value("pixelCollision", ps.pixelCollision);
     ps.breezeScale   = pj.value("breezeScale", ps.breezeScale);
-    // #10832 不兼容旧数据: 昆虫/飞鸟/鱼群旧默认声浪系数迁移到15000标准值
-    ps.airwaveScale  = particles::migrateAirwaveScale(
-        ps.selectedType, pj.value("airwaveScale", ps.airwaveScale));
+    ps.airwaveScale  = pj.value("airwaveScale", ps.airwaveScale);
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
