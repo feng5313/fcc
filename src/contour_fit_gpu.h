@@ -37,8 +37,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba,
                    int W, int H, const Params &p,
                    std::vector<ImVec2> &outBoundary, float *snapRatio = nullptr);
 
-// 安装期(--gen-shader-cache)预编译 11 个 CS(仅 DX11 构建, 定义于
-// FCC_USE_DX11 下)。返回成功编译数(全 11)。不需要 D3D 设备。
+// 安装期(--gen-shader-cache)预编译 12 个 CS(仅 DX11 构建, 定义于
+// FCC_USE_DX11 下)。返回成功编译数(全 12)。不需要 D3D 设备。
 #ifdef FCC_USE_DX11
 int precompileShaders();
 
@@ -52,12 +52,17 @@ int precompileShaders();
 /// 未就绪期间 fitContourGpu 返回 false(调用方操作失败重试, 主线程零阻塞)。
 void kickBgInit();
 
+/// #2272 会话期设备重建: 释放全部contour GPU资源+关闭专用设备并置未就绪
+/// (NVIDIA驱动在多次fit后VA累积→随机c0000005崩溃实测; 每8次fit后由窗口
+/// 调用一次, 下次fit自动kickBgInit后台重建, 期间窗口自动重试接管)。
+void resetGpu();
+
 /// contour 组热重载: 后台编译 11 CS blob(纯 D3DCompile, 专用设备未建时
 /// 返回 true 空 build=静默跳过 — 功能从未使用则无可重建对象, 下次
 /// kickBgInit 读新源码) + 主线程换装(全成功才替换, 失败保留旧)。
 /// cs[i] = 不透明 ID3DBlob*(本头被curve等广泛包含, 不引入DX头; 实现内还原)
 struct ContourBuild {
-    void* cs[11] = {};  // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
+    void* cs[12] = {};  // 顺序与实现内 kCsRels 一致; 空指针=该CS未产出
     void release();
 };
 bool tryBeginBgCompile();

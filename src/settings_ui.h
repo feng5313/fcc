@@ -139,6 +139,29 @@ int openAutoFitContourWindow(int curveIdx);
 void renderAutoFitContourWindow();
 bool isAutoFitContourWindowOpen();
 
+// (#2272 RPC) 调节窗口参数读写 — 与真人拖滑条同一路径(改参数→防抖→
+// 后台refit→主线程写回), 供 debug-server RPC 自动化测试/UI无障碍控制。
+struct AutoFitParamsOverride {
+    int has = 0;        // 位掩码: 1=tolerance 2=feather 4=precision 8=mode 16=semantic
+    float tolerance = 0, feather = 0, precision = 0;
+    int mode = 0, semantic = -1; // semantic: 0=关 1=按线框属性
+};
+struct AutoFitStateSnapshot {
+    bool valid = false;         // 窗口打开且快照有效
+    int curveIdx = -1;
+    float tolerance = 0, feather = 0, precision = 0;
+    int mode = 1, semantic = 0;
+    bool busy = false;          // 后台拟合在途
+    bool lastFitOk = false;
+    float snapRatio = 0;
+    int anchors = 0;            // 最近成功结果的控制点数
+};
+// setAutoFitParams: 窗口打开时覆盖给出字段并触发refit(等价滑块变动);
+// 窗口未开时返回0。
+int setAutoFitParams(const AutoFitParamsOverride &o);
+// getAutoFitState: 当前参数+最近拟合状态快照(窗口未开valid=false)。
+AutoFitStateSnapshot getAutoFitState();
+
 // External flag: set by input handler when right-click is detected
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;

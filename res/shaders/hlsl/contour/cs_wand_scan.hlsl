@@ -35,15 +35,16 @@ RWTexture2D<uint>      gLabel : register(u0);
 RWStructuredBuffer<uint> gCounter : register(u1); // [0]=本轮变化像素数
 
 // 与 CPU 端 yccDist2 同源: YCbCr(色度0.25²权重) + HSV多维加权惩罚
-// #2272 语义模式: 判据改为 语义分数≥放宽阈值(×0.8) + 生长限距(≤gSeedX,
-// 到标签种子距离) — 种子过滤用严格semThresh保证种子在类核心, 生长放宽让
-// 先验中等区可连通(区域生长经典扩展); 限距=linecraft式局部性: 阻断"经
-// 相连肤色/同色系远景"蔓延到线框邻域外(人脸→另一脸/手臂, 海→天)
+// #2272 语义模式: 判据=语义分数≥阈值×生长系数(gSeedY=模式: 扩展模式
+// ×0.70: 天空富余0.4+活/山坡雾碎片0.2-0.28死#10694, 收缩模式×0.90紧贴)。
+// 生长限距仅物体类(人脸): 区域类(天空/水面/树林/草地)小种子必须能
+// 扩展到完整区域
 bool matchSeed(uint x, uint y, uint lab) {
     if (gSemantic != 0) {
-        if (gScore[int2(x, y)] < gSemThresh * 0.8)
+        float growK = gSeedY == 1u ? 0.70 : 0.90;
+        if (gScore[int2(x, y)] < gSemThresh * growK)
             return false;
-        if (gSeedX > 0) {
+        if (gSeedX > 0 && gSemantic == 6) {
             uint4 sp = gSeedPos[lab - 1];
             int2 d = int2((int)x - (int)sp.x, (int)y - (int)sp.y);
             if (dot(d, d) > (float)gSeedX * (float)gSeedX)

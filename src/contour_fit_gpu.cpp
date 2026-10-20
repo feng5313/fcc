@@ -82,6 +82,7 @@ struct Shaders {
     ID3D11ComputeShader *semanticPrior = nullptr; // #2272 类别知识先验打分
     ID3D11ComputeShader *semantic = nullptr;      // #2272 数据×先验融合
     ID3D11ComputeShader *seedStats = nullptr;     // #2272 种子统计采集
+    ID3D11ComputeShader *harvest = nullptr;       // #2272 补充种子收割
 };
 static ID3D11Device *s_dev = nullptr;
 static ID3D11DeviceContext *s_ctx = nullptr;
@@ -90,14 +91,14 @@ static std::atomic<bool> s_gpuOk{false};   // #2228 跨线程读取(bg编译线�
 static std::mutex s_mutex;                 // fit全流程串行(含资源复用;
                                             // 声明前置: adoptShaders换装亦持锁)
 
-// #2228 11 CS 源文件表(编译/重建/预编译共用同一顺序)
-static const char* const kCsRels[11] = {
+// #2228 12 CS 源文件表(编译/重建/预编译共用同一顺序)
+static const char* const kCsRels[12] = {
     "hlsl/contour/cs_seed_init.hlsl",  "hlsl/contour/cs_wand_scan.hlsl",
     "hlsl/contour/cs_flag_init.hlsl",  "hlsl/contour/cs_flag_scan.hlsl",
     "hlsl/contour/cs_mask_float.hlsl", "hlsl/contour/cs_blur.hlsl",
     "hlsl/contour/cs_mask_build.hlsl", "hlsl/contour/cs_edge_extract.hlsl",
     "hlsl/contour/cs_semantic_prior.hlsl", "hlsl/contour/cs_semantic.hlsl",
-    "hlsl/contour/cs_seed_stats.hlsl",
+    "hlsl/contour/cs_seed_stats.hlsl", "hlsl/contour/cs_seed_harvest.hlsl",
 };
 
 // 后台线程: 建专用设备(硬件→WARP回退); 纯设备创建零编译
@@ -125,6 +126,7 @@ static bool ensureDeviceBg() {
 // ---- #2228 后台初始化/组重建派发闸 ----
 static std::atomic<bool> s_initInflight{false};   // kickBgInit 首次init
 static std::atomic<bool> s_grpInflight{false};    // contour组重建
+static void releaseWork();                        // #2272 resetGpu用(后置定义)
 
 }  // namespace(匿名) — 以下公共API定义于 contourGpu 命名空间(与头文件声明同域)
 
@@ -135,14 +137,14 @@ bool tryBeginBgCompile() {
 void endBgCompile() { s_grpInflight.store(false); }
 
 void ContourBuild::release() {
-    for (int i = 0; i < 11; i++)
+    for (int i = 0; i < 12; i++)
         if (cs[i]) { ((ID3DBlob*)cs[i])->Release(); cs[i] = nullptr; }
 }
 
-// 任意线程: 纯 D3DCompile 产 11 CS blob (源码经 getSourceCopy 锁内拷贝)
+// 任意线程: 纯 D3DCompile 产 12 CS blob (源码经 getSourceCopy 锁内拷贝)
 static bool compileCsBlobs(ContourBuild& b) {
     b.release();
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 12; i++) {
         std::string src;
         if (!shaderMgr::getSourceCopy(kCsRels[i], "contour", src)) {
             dbgPrint("[轮廓GPU] CS源码缺失: %s\n", kCsRels[i]);
@@ -190,15 +192,15 @@ void adoptShaders(ContourBuild& b) {
         return;
     }
     bool all = true;
-    for (int i = 0; i < 11; i++)
+    for (int i = 0; i < 12; i++)
         if (!b.cs[i]) { all = false; break; }
     if (!all) {
         b.release();
         dbgPrint("[轮廓GPU] 换装产物不完整, 保留旧CS\n");
         return;
     }
-    ID3D11ComputeShader* n[11] = {};
-    for (int i = 0; i < 11; i++) {
+    ID3D11ComputeShader* n[12] = {};
+    for (int i = 0; i < 12; i++) {
         ID3DBlob* bl = (ID3DBlob*)b.cs[i];
         if (FAILED(s_dev->CreateComputeShader(bl->GetBufferPointer(),
                                               bl->GetBufferSize(), nullptr,
@@ -209,7 +211,7 @@ void adoptShaders(ContourBuild& b) {
         }
     }
     if (!all) {
-        for (int i = 0; i < 11; i++)
+        for (int i = 0; i < 12; i++)
             if (n[i]) n[i]->Release();
         b.release();
         dbgPrint("[轮廓GPU] CS对象创建失败, 保留旧CS\n");
@@ -226,14 +228,16 @@ void adoptShaders(ContourBuild& b) {
     if (s_cs.semanticPrior) s_cs.semanticPrior->Release();
     if (s_cs.semantic) s_cs.semantic->Release();
     if (s_cs.seedStats) s_cs.seedStats->Release();
+    if (s_cs.harvest) s_cs.harvest->Release();
     s_cs.seed = n[0]; s_cs.wand = n[1]; s_cs.flagInit = n[2];
     s_cs.flagScan = n[3]; s_cs.maskFloat = n[4]; s_cs.blur = n[5];
     s_cs.maskBuild = n[6]; s_cs.edge = n[7];
     s_cs.semanticPrior = n[8]; s_cs.semantic = n[9]; s_cs.seedStats = n[10];
+    s_cs.harvest = n[11];
     b.release();
     bool first = !s_gpuOk.load();
     s_gpuOk.store(true);
-    dbgPrint("[轮廓GPU] %s (11 CS就绪)\n",
+    dbgPrint("[轮廓GPU] %s (12 CS就绪)\n",
              first ? "后台初始化完成" : "热重载: CS 重建成功");
 }
 
@@ -255,6 +259,31 @@ void kickBgInit() {
             s_initInflight.store(false);
         });
     }).detach();
+}
+
+// #2272 会话期设备重建(驱动VA累积根治): 释放全部资源+关闭专用设备并
+// 置未就绪 — 下次fitContourGpu自动kickBgInit后台重建(期间fit返回false,
+// 窗口自动重试机制接管)。语义: 调用后设备生命周期全新开始。
+void resetGpu() {
+    std::lock_guard<std::mutex> lk(s_mutex);
+    if (s_cs.seed) s_cs.seed->Release();
+    if (s_cs.wand) s_cs.wand->Release();
+    if (s_cs.flagInit) s_cs.flagInit->Release();
+    if (s_cs.flagScan) s_cs.flagScan->Release();
+    if (s_cs.maskFloat) s_cs.maskFloat->Release();
+    if (s_cs.blur) s_cs.blur->Release();
+    if (s_cs.maskBuild) s_cs.maskBuild->Release();
+    if (s_cs.edge) s_cs.edge->Release();
+    if (s_cs.semanticPrior) s_cs.semanticPrior->Release();
+    if (s_cs.semantic) s_cs.semantic->Release();
+    if (s_cs.seedStats) s_cs.seedStats->Release();
+    if (s_cs.harvest) s_cs.harvest->Release();
+    s_cs = Shaders{};
+    releaseWork();
+    if (s_ctx) { s_ctx->Release(); s_ctx = nullptr; }
+    if (s_dev) { s_dev->Release(); s_dev = nullptr; }
+    s_gpuOk.store(false);
+    dbgPrint("[轮廓GPU] 会话期resetGpu: 设备已重建初始化(下次fit自动重建)\n");
 }
 
 namespace {  // 匿名命名空间恢复(工作资源等内部实现)
@@ -281,6 +310,8 @@ struct Work {
     ID3D11Buffer *bufSeedStats = nullptr; // #2272 种子统计(先验+HSV)×16B
     ID3D11Buffer *stageSeedStats = nullptr; // 种子统计回读staging
     ID3D11Buffer *bufHist = nullptr;      // #2272 HSV边缘直方图 64×4B
+    ID3D11Buffer *bufHarvest = nullptr;   // #2272 收割候选 64×16B(格中心+
+    ID3D11Buffer *stageHarvest = nullptr; // 最高分px坐标+占比) 回读staging
     ID3D11Buffer *stageCounter = nullptr, *stageEdge = nullptr;
     ID3D11Buffer *bufPoly = nullptr; // 收缩I种子: 线框锚点环(常驻256)
     ID3D11ShaderResourceView *srvSeedPos = nullptr, *srvSeedCol = nullptr;
@@ -288,6 +319,7 @@ struct Work {
     ID3D11ShaderResourceView *srvHist = nullptr; // #2272 直方图SRV
     ID3D11UnorderedAccessView *uavCounter = nullptr, *uavEdge = nullptr;
     ID3D11UnorderedAccessView *uavSeedStats = nullptr; // #2272 统计写入
+    ID3D11UnorderedAccessView *uavHarvest = nullptr;   // #2272 收割写入
     int seedCap = 0;
     size_t edgeCap = 0;
 };
@@ -314,6 +346,7 @@ static void releaseWork() {
     rel(s_w.bufCounter); rel(s_w.bufEdge);
     rel(s_w.bufPoly);
     rel(s_w.bufSeedStats); rel(s_w.stageSeedStats); rel(s_w.bufHist);
+    rel(s_w.bufHarvest); rel(s_w.stageHarvest); rel(s_w.uavHarvest);
     rel(s_w.stageCounter); rel(s_w.stageEdge);
     s_w.W = s_w.H = 0;
     s_w.seedCap = 0;
@@ -418,10 +451,13 @@ static bool ensureWork(int W, int H, int seedN, bool semanticWork) {
         !makeSb(&s_w.bufCounter, 2, 4, false, nullptr, true, &s_w.uavCounter) ||
         !makeSb(&s_w.bufEdge, edgeCap, 4, false, nullptr, true, &s_w.uavEdge))
         return false;
-    if (semanticWork) { // #2272 语义模式: 种子统计缓冲 + HSV直方图
+    if (semanticWork) { // #2272 语义模式: 种子统计缓冲 + HSV直方图 + 收割
         if (!makeSb(&s_w.bufSeedStats, (size_t)seedN, 16, false, nullptr,
                     true, &s_w.uavSeedStats) ||
-            !makeSb(&s_w.bufHist, 64, 4, true, &s_w.srvHist, false, nullptr))
+            !makeSb(&s_w.bufHist, 64, 4, true, &s_w.srvHist, false,
+                    nullptr) ||
+            !makeSb(&s_w.bufHarvest, 64, 16, false, nullptr, true,
+                    &s_w.uavHarvest))
             return false;
     }
     { // 常量缓冲 (DYNAMIC×64B, 所有CS共用同一布局)
@@ -446,6 +482,9 @@ static bool ensureWork(int W, int H, int seedN, bool semanticWork) {
         if (semanticWork) { // #2272 种子统计回读staging (seedN×16B)
             bd.ByteWidth = (UINT)(seedN * 16);
             if (FAILED(s_dev->CreateBuffer(&bd, nullptr, &s_w.stageSeedStats)))
+                return false;
+            bd.ByteWidth = 64 * 16; // #2272 收割候选回读
+            if (FAILED(s_dev->CreateBuffer(&bd, nullptr, &s_w.stageHarvest)))
                 return false;
         }
     }
@@ -506,6 +545,148 @@ static bool readbackPrefix(ID3D11Buffer *src, ID3D11Buffer *stage, void *out,
     memcpy(out, mp.pData, bytes);
     s_ctx->Unmap(stage, 0);
     return true;
+}
+
+// #2272 诊断(s_prof): 回读R32F纹理, 打印8×5网格均值+全图分位 — 调
+// 分数断层(云/雾/渐变带为何断链)用, 生产路径不执行
+static void dumpScoreGrid(ID3D11Texture2D *tex, int W, int H, const char *tag,
+                          float thresh) {
+    D3D11_TEXTURE2D_DESC td;
+    tex->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D *stage = nullptr;
+    if (FAILED(s_dev->CreateTexture2D(&sd, nullptr, &stage)) || !stage)
+        return;
+    s_ctx->CopyResource(stage, tex);
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (FAILED(s_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &mp))) {
+        stage->Release();
+        return;
+    }
+    auto at = [&](int x, int y) {
+        x = std::clamp(x, 0, W - 1);
+        y = std::clamp(y, 0, H - 1);
+        const float *row =
+            (const float *)((const uint8_t *)mp.pData + (size_t)y * mp.RowPitch);
+        return row[x];
+    };
+    fprintf(stderr, "[fitgpu] %s grid8x5 (r=x0..7 c=y0..4):\n", tag);
+    for (int r = 0; r < 8; r++) {
+        fprintf(stderr, "[fitgpu]  ");
+        for (int c = 0; c < 5; c++) {
+            double sum = 0;
+            int n = 0;
+            int x0 = r * W / 8, x1 = (r + 1) * W / 8;
+            int y0 = c * H / 5, y1 = (c + 1) * H / 5;
+            for (int y = y0; y < y1; y += 16)
+                for (int x = x0; x < x1; x += 16) {
+                    sum += at(x, y);
+                    n++;
+                }
+            fprintf(stderr, " %.2f", n ? sum / n : 0.0);
+        }
+        fprintf(stderr, "\n");
+    }
+    // 阈值跨越分析: 按16px步进的分位
+    double below = 0, above = 0;
+    for (int y = 0; y < H; y += 16)
+        for (int x = 0; x < W; x += 16)
+            at(x, y) < thresh ? below++ : above++;
+    fprintf(stderr, "[fitgpu] %s thresh=%.3f: %.0f%% px below\n", tag, thresh,
+            100.0 * below / (below + above + 1e-9));
+    // 分数灰度图导出(诊断): score×255
+    if (W > 8 && tag[0] == 's') {
+        FILE *f = nullptr;
+        fopen_s(&f, "temp_score_dbg.pgm", "wb");
+        if (f) {
+            const int ow = 960, oh = std::max(1, (int)((int64_t)H * 960 / W));
+            fprintf(f, "P5\n%d %d\n255\n", ow, oh);
+            std::vector<uint8_t> row8((size_t)ow);
+            for (int y = 0; y < oh; y++) {
+                int sy = (int)((int64_t)y * H / oh);
+                for (int x = 0; x < ow; x++) {
+                    int sx = (int)((int64_t)x * W / ow);
+                    float v = at(sx, sy);
+                    row8[x] = (uint8_t)std::clamp((int)(v * 255.0f + 0.5f), 0, 255);
+                }
+                fwrite(row8.data(), 1, (size_t)ow, f);
+            }
+            fclose(f);
+            fprintf(stderr, "[fitgpu] score dbg -> temp_score_dbg.pgm\n");
+        }
+    }
+    s_ctx->Unmap(stage, 0);
+    stage->Release();
+}
+
+// #2272 诊断(s_prof): 回读R32_UINT标签纹理, 打印8×5格非零比例
+static void dumpLabelGrid(ID3D11Texture2D *tex, int W, int H) {
+    D3D11_TEXTURE2D_DESC td;
+    tex->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D *stage = nullptr;
+    if (FAILED(s_dev->CreateTexture2D(&sd, nullptr, &stage)) || !stage)
+        return;
+    s_ctx->CopyResource(stage, tex);
+    D3D11_MAPPED_SUBRESOURCE mp;
+    if (FAILED(s_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &mp))) {
+        stage->Release();
+        return;
+    }
+    fprintf(stderr, "[fitgpu] label grid8x5 (r=x0..7 c=y0..4, %% nonzero):\n");
+    for (int r = 0; r < 8; r++) {
+        fprintf(stderr, "[fitgpu]  ");
+        for (int c = 0; c < 5; c++) {
+            double nz = 0;
+            int n = 0;
+            int x0 = r * W / 8, x1 = (r + 1) * W / 8;
+            int y0 = c * H / 5, y1 = (c + 1) * H / 5;
+            for (int y = y0; y < y1; y += 16)
+                for (int x = x0; x < x1; x += 16) {
+                    int xx = std::clamp(x, 0, W - 1), yy = std::clamp(y, 0, H - 1);
+                    const uint32_t *row = (const uint32_t *)((const uint8_t *)mp.pData +
+                                                    (size_t)yy * mp.RowPitch);
+                    if (row[xx])
+                        nz++;
+                    n++;
+                }
+            fprintf(stderr, " %02.0f", 100.0 * nz / std::max(n, 1));
+        }
+        fprintf(stderr, "\n");
+    }
+    // label掩码PNG导出(诊断): 非零=白/零=黑, 降采样960宽
+    if (W > 8) {
+        FILE *f = nullptr;
+        fopen_s(&f, "temp_label_dbg.pgm", "wb");
+        if (f) {
+            const int ow = 960, oh = std::max(1, (int)((int64_t)H * 960 / W));
+            fprintf(f, "P5\n%d %d\n255\n", ow, oh);
+            std::vector<uint8_t> row8((size_t)ow);
+            for (int y = 0; y < oh; y++) {
+                int sy = (int)((int64_t)y * H / oh);
+                const uint32_t *srow =
+                    (const uint32_t *)((const uint8_t *)mp.pData +
+                                       (size_t)std::clamp(sy, 0, H - 1) * mp.RowPitch);
+                for (int x = 0; x < ow; x++) {
+                    int sx = (int)((int64_t)x * W / ow);
+                    row8[x] = srow[std::clamp(sx, 0, W - 1)] ? 255 : 0;
+                }
+                fwrite(row8.data(), 1, (size_t)ow, f);
+            }
+            fclose(f);
+            fprintf(stderr, "[fitgpu] label dbg -> temp_label_dbg.pgm\n");
+        }
+    }
+    s_ctx->Unmap(stage, 0);
+    stage->Release();
 }
 
 // ---- CPU几何/追踪工具 ----
@@ -630,11 +811,13 @@ static void mooreTrace(std::unordered_set<uint32_t> &S, uint32_t start,
     }
 }
 
-// 全部边界像素 → 最长闭环 (多点/破碎时取主环)
+// 全部边界像素 → 多环串接闭环 (#10694: 水面被桥/山脊分隔成多连通块,
+// 单主环会丢块 — 主环+同向显著子环(兄弟块)直线跳接成一条曲线;
+// 反向环=mask孔洞(天空中的岩石遮挡), 不串接)
 static bool longestLoop(const std::vector<uint32_t> &pts,
                         std::vector<ImVec2> &out) {
     std::unordered_set<uint32_t> S(pts.begin(), pts.end());
-    std::vector<uint32_t> best;
+    std::vector<std::vector<uint32_t>> loops;
     int components = 0;
     while (!S.empty() && components < 4096) {
         components++;
@@ -649,16 +832,42 @@ static bool longestLoop(const std::vector<uint32_t> &pts,
         mooreTrace(S, start, walk);
         for (uint32_t p : walk)
             S.erase(p);
-        if (walk.size() > best.size())
-            best = std::move(walk);
+        if (walk.size() >= 16)
+            loops.push_back(std::move(walk));
     }
-    if (best.size() < 16)
+    if (loops.empty())
         return false;
+    // 环有向面积(shoelace): 判绕向区分兄弟块(同主环)与孔洞(反向)
+    auto shoelace = [](const std::vector<uint32_t> &lp) {
+        double a = 0;
+        const int n = (int)lp.size();
+        for (int i = 0; i < n; i++) {
+            uint32_t p = lp[i], q = lp[(i + 1) % n];
+            a += (double)(p >> 16) * (double)(q & 0xFFFF) -
+                 (double)(q >> 16) * (double)(p & 0xFFFF);
+        }
+        return a;
+    };
+    std::sort(loops.begin(), loops.end(),
+              [](const std::vector<uint32_t> &a,
+                 const std::vector<uint32_t> &b) {
+                  return a.size() > b.size();
+              });
+    const double mainSign = shoelace(loops[0]) >= 0 ? 1.0 : -1.0;
+    const size_t mainSz = loops[0].size();
     out.clear();
-    out.reserve(best.size());
-    for (uint32_t p : best)
-        out.push_back(ImVec2((float)(p >> 16), (float)(p & 0xFFFF)));
-    return true;
+    for (auto &lp : loops) {
+        const bool isMain = &lp == &loops[0];
+        if (!isMain) {
+            if (lp.size() < mainSz / 6)
+                continue; // 噪声碎片
+            if (shoelace(lp) * mainSign < 0)
+                continue; // 孔洞环(遮挡), 不串接
+        }
+        for (uint32_t p : lp)
+            out.push_back(ImVec2((float)(p >> 16), (float)(p & 0xFFFF)));
+    }
+    return out.size() >= 16;
 }
 
 } // namespace
@@ -701,8 +910,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                              ? p.semantic
                              : 0;
     const float semThresh =
-        std::clamp(0.40f - std::max(p.tolerance, 0.0f) / 255.0f * 0.25f,
-                   0.16f, 0.40f);
+        std::clamp(0.40f - std::max(p.tolerance, 0.0f) / 255.0f * 0.30f,
+                   0.12f, 0.40f);
 
     // 线框bbox + 种子数(粒度反比: 0.1→128 0.5→128 1.0→64 3.0→21)
     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
@@ -721,17 +930,18 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
     bool leak = false;
     int wx0 = 0, wy0 = 0, ww = 0, wh = 0;
 
-    // 泄漏重试: margin → ×2 → 全图 (语义模式: 单attempt×2窗口 — 每fit
-    // 恰好1次GPU资源重建, 密集fit(参数拖动)下多attempt重建会在NVIDIA
-    // 驱动层累积VA致随机崩溃; 语义目标区常为触边大色带, 大窗口等效)
+    // 窗口策略: 语义模式直接全图 — #10694小种子的bboxMax×0.7窗口会
+    // 截断天空/水面等全幅色带(泄漏=1丢弃真实边界); 全图一次ensureWork
+    // 后密集fit完全复用零重建, 比变尺寸窗口更不易触发驱动VA累积。
+    // 非语义: margin → ×2 → 全图3次泄漏重试
     const int maxAttempt = semantic > 0 ? 1 : 3;
     for (int attempt = 0; attempt < maxAttempt; attempt++) {
-        if (attempt == maxAttempt - 1 && semantic == 0) {
+        if (semantic > 0 || attempt == maxAttempt - 1) {
             wx0 = wy0 = 0;
             ww = W;
             wh = H;
         } else {
-            float m = margin * (semantic > 0 ? 2.0f : (float)(1 << attempt));
+            float m = margin * (float)(1 << attempt);
             wx0 = std::clamp((int)std::floor(bx0 - m), 0, W - 1);
             wy0 = std::clamp((int)std::floor(by0 - m), 0, H - 1);
             int wx1 = std::clamp((int)std::ceil(bx1 + m), wx0, W - 1);
@@ -740,8 +950,8 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
             wh = wy1 - wy0 + 1;
         }
         const bool fullCover = (wx0 == 0 && wy0 == 0 && ww == W && wh == H);
-        // #2272 语义模式种子容量×2: 边线N点+内部网格N点(见下)
-        if (!ensureWork(ww, wh, semantic > 0 ? 2 * N : N, semantic > 0))
+        // #2272 语义模式种子容量×2: 边线N点+内部网格N点(见下) +40收割补充
+        if (!ensureWork(ww, wh, semantic > 0 ? 2 * N + 40 : N, semantic > 0))
             return false;
         // 图像上传 (源行距=原W×4, 裁剪框拷贝; 2D纹理盒back必须=1否则静默无效)
         {
@@ -798,8 +1008,11 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                 }
         }
         const int seedTotal = N + (int)interior.size();
-        std::vector<uint32_t> seedPos((size_t)seedTotal * 4, 0);
-        std::vector<float> seedCol((size_t)seedTotal * 8, 0.0f);
+        // 语义模式直接resize到buf满容量(2N+40): UpdateSubresource按
+        // 缓冲全尺寸读源数据, 向量必须与bufSeedPos等大否则读越界堆腐败
+        const int vecCap = semantic > 0 ? 2 * N + 40 : seedTotal;
+        std::vector<uint32_t> seedPos((size_t)vecCap * 4, 0);
+        std::vector<float> seedCol((size_t)vecCap * 8, 0.0f);
         for (int i = 0; i < seedTotal; i++) {
             const ImVec2 &s = i < N ? seeds[(size_t)i] : interior[(size_t)(i - N)];
             int sx = std::clamp((int)std::lround(s.x), 0, ww - 1);
@@ -934,6 +1147,16 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
             }
             const bool uniform =
                 prior2Sum < 1e-6; // 先验全零→等权(线框分布接管)
+            // 语义守卫: 先验全零=线框完全不在目标类区域(如草地线框落
+            // 在云上) — uniform直方图会使data全1判据失效, 任何彩像素
+            // 都能长, 必然产出垃圾结果 → 明确失败让用户调整线框
+            if (uniform && semantic > 0) {
+                if (s_prof)
+                    fprintf(stderr,
+                            "[fitgpu] sem: 种子先验全零(线框不在目标类"
+                            "区域) → 拒绝fit\n");
+                return false;
+            }
             double totalW = 0.0;
             for (uint32_t i = 0; i < nSeed; i++) {
                 float prior = std::clamp(stats[(size_t)i * 4 + 0], 0.0f, 1.0f);
@@ -948,6 +1171,27 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                 valH[bv] += w;
                 satH[bs] += w;
                 totalW += w;
+            }
+            // val软门下限: 种子亮度5%分位-0.25(留满门宽0.20防误杀分位
+            // 附近种子) — 数据驱动压同hue异亮度类(天空种子亮0.6+ → 岩石
+            // 0.15-0.35死; 树林暗种子分位低不误伤), 经cb的hueW槽传给
+            // cs_semantic(该pass不用hue权重)
+            float valFloor = 0.0f;
+            {
+                double cdf = 0;
+                for (int i = 0; i < 16; i++) {
+                    cdf += valH[i];
+                    if (cdf >= totalW * 0.05) {
+                        valFloor = std::max((i + 0.5f) / 16.0f - 0.25f, 0.0f);
+                        break;
+                    }
+                }
+                // #2272 人脸: 侧光下同一张脸明度跨度极大(亮侧0.7/阴影侧
+                // 0.3), 小亮种子建立的val门会把阴影侧整块脸颊截断(右脸
+                // 生长前沿死点堆积=轮廓缺半边脸) — 肤色hue/sat连续性才是
+                // 人脸的稳健判据, 人脸类禁用val门
+                if (semantic == 6)
+                    valFloor = 0.0f;
             }
             float hist[64] = {};
             if (totalW < 1e-3) {
@@ -980,13 +1224,31 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                 float imh = mh > 1e-9f ? 1.0f / mh : 1.0f;
                 float imv = mv > 1e-9f ? 1.0f / mv : 1.0f;
                 float ims = ms > 1e-9f ? 1.0f / ms : 1.0f;
-                // 归一化后0.12软下限: 离类色桶保底, 换季/光线变化不清零
+                // 归一化后0.35软下限(#10694小种子扩展): 种子色单一时直方图
+                // 锐峰, 目标区边缘的渐变色(阴天灰白/阴影/高光)必须留在支撑
+                // 内才能扩展到完整区域; 先验无关区仍被先验项挡住
                 for (int i = 0; i < 36; i++)
-                    hist[i] = std::max(hueH[i] * imh, 0.12f);
+                    hist[i] = std::max(hueH[i] * imh, 0.35f);
+                // 草地青绿桥(#10694): 晨光/逆光阴影草坡色相漂移至蓝青
+                // (150-195°), 与绿草(70-110°)同类不同色 — 峰值在绿带时
+                // 青绿带桶提底0.50(半票桥), 否则整片阴影草地断链
+                if (semantic == 8) {
+                    int hpk = 0;
+                    for (int i = 1; i < 36; i++)
+                        if (hueH[i] > hueH[hpk]) hpk = i;
+                    if (hpk >= 6 && hpk <= 13) { // 峰值60-135°绿带
+                        for (int i = 15; i <= 19; i++) // 150-195°青绿
+                            hist[i] = std::max(hist[i], 0.60f);
+                        // 黄橙桥(#10694): 阳光直射草坡色相漂移至黄橙
+                        // (30-65°) — 同光照跨度双向桥, 树双峰种子不触发
+                        for (int i = 3; i <= 6; i++)
+                            hist[i] = std::max(hist[i], 0.50f);
+                    }
+                }
                 for (int i = 0; i < 16; i++)
-                    hist[36 + i] = std::max(valH[i] * imv, 0.12f);
+                    hist[36 + i] = std::max(valH[i] * imv, 0.35f);
                 for (int i = 0; i < 8; i++)
-                    hist[52 + i] = std::max(satH[i] * ims, 0.12f);
+                    hist[52 + i] = std::max(satH[i] * ims, 0.35f);
             }
             s_ctx->UpdateSubresource(s_w.bufHist, 0, nullptr, hist, 0, 0);
             if (s_prof) {
@@ -1004,13 +1266,24 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                     int bh = std::clamp((int)(h / 10.0f), 0, 35);
                     int bv = std::clamp((int)(v * 16.0f), 0, 15);
                     int bs = std::clamp((int)(s * 8.0f), 0, 7);
-                    float data =
-                        s < 0.12f
-                            ? 0.5f * hist[36 + bv] + 0.5f * hist[52 + bs]
-                            : hist[bh] * (0.3f + 0.35f * hist[36 + bv] +
-                                          0.35f * hist[52 + bs]);
-                    float fs = std::clamp(data, 0.0f, 1.0f) *
-                               (0.6f + 0.4f * pr);
+                    float grayData =
+                        0.5f * hist[36 + bv] + 0.5f * hist[52 + bs];
+                    float colorData = hist[bh] * (0.3f + 0.35f * hist[36 + bv] +
+                                                  0.35f * hist[52 + bs]);
+                    float wC = std::clamp((s - 0.10f) / 0.35f, 0.0f, 1.0f);
+                    wC = wC * wC * (3.0f - 2.0f * wC);
+                    float data = s < 0.10f ? grayData
+                                           : grayData +
+                                                 (colorData - grayData) * wC;
+                    float vGate = std::clamp(
+                        (v - valFloor) / std::max(0.20f, 1e-3f), 0.0f, 1.0f);
+                    vGate = vGate * vGate * (3.0f - 2.0f * vGate);
+                    data *= 1.0f + (vGate - 1.0f) * wC;
+                    float prC = std::clamp(pr, 0.0f, 1.0f);
+                    float priorMod = (0.15f + 0.85f * prC) +
+                                     wC * ((0.6f + 0.4f * prC) -
+                                           (0.15f + 0.85f * prC));
+                    float fs = std::clamp(data, 0.0f, 1.0f) * priorMod;
                     fmin = std::min(fmin, fs);
                     fmax = std::max(fmax, fs);
                     fsum += fs;
@@ -1045,12 +1318,48 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
                     fprintf(stderr, "\n");
                 }
             }
-            // pass③: 融合 (数据^0.55 × 先验^0.45) — 读texPrior写texScore
+            // pass③: 融合 — 读texPrior写texScore
+            // (hueW槽复用传valFloor软门下限, semantic pass不用hue权重)
+            s_cb = Cb{};
+            s_cb.w = (uint32_t)ww;
+            s_cb.h = (uint32_t)wh;
+            s_cb.semantic = (uint32_t)semantic;
+            s_cb.hueW = valFloor;
+            if (!writeCb())
+                return false;
             ID3D11ShaderResourceView *srvsF[3] = {s_w.srvRgba, s_w.srvPrior,
                                                   s_w.srvHist};
             ID3D11UnorderedAccessView *uavsF[1] = {s_w.uavScore};
             dispatchCs(s_cs.semantic, srvsF, 3, uavsF, 1,
                        (UINT)((ww + 7) / 8), (UINT)((wh + 7) / 8));
+            // 分数1px轻平滑(复用羽化blur): 草地/水面纹理使分数在阈值
+            // 附近噪声波动→标签传播锯齿碎片边界→轮转轮数暴增(2s+);
+            // 平滑后边界干净轮数骤减, 1px软化对轮廓精度无损(RDP eps大)
+            {
+                const UINT gx = (UINT)((ww + 7) / 8), gy = (UINT)((wh + 7) / 8);
+                s_cb = Cb{};
+                s_cb.w = (uint32_t)ww;
+                s_cb.h = (uint32_t)wh;
+                s_cb.flag = 1u << 8; // r=1
+                s_cb.sigma2 = 2.0f;  // σ=1px
+                s_cb.dir = 0;
+                if (!writeCb())
+                    return false;
+                ID3D11ShaderResourceView *sB[1] = {s_w.srvScore};
+                ID3D11UnorderedAccessView *uB[1] = {s_w.uavFA};
+                dispatchCs(s_cs.blur, sB, 1, uB, 1, gx, gy);
+                s_cb.dir = 1;
+                if (!writeCb())
+                    return false;
+                ID3D11ShaderResourceView *sB2[1] = {s_w.srvFA};
+                ID3D11UnorderedAccessView *uB2[1] = {s_w.uavScore};
+                dispatchCs(s_cs.blur, sB2, 1, uB2, 1, gx, gy);
+            }
+            if (s_prof) { // 分数断层诊断: 实测云/雾/渐变带像素分数
+                dumpScoreGrid(s_w.texScore, (int)ww, (int)wh, "score",
+                              semThresh * 0.70f);
+                dumpScoreGrid(s_w.texPrior, (int)ww, (int)wh, "prior", 0.5f);
+            }
         }
 
         // 标签清零 + 种子写入
@@ -1078,37 +1387,186 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
             int rounds = 0;
             s_cb.semantic = (uint32_t)semantic;
             s_cb.semThresh = semThresh;
-            // 生长限距: 到标签种子直线距离≤bboxMax×0.3(下限64px) — 阻断
-            // 先验无法区分的同色系语义不同区域(肤色→另一张脸, 海→天)
-            s_cb.seedX = semantic > 0
-                             ? (uint32_t)std::max(bboxMax * 0.3f, 64.0f)
+            // 生长限距(#10694): 仅人脸类 — 防同肤色跨脸(双人自拍两张脸
+            // 间距≥脸宽1.5倍)。旧值bboxMax×4+256px下限会把单脸也锁死
+            // (小圆种子70px→64px限距, 脸宽520px大面积在外) → 种子×4+
+            // 640px下限(小种子下脸宽~700px全覆盖, 跨脸>850px仍阻断,
+            // 连通生长本身不能跨非肤色间隙, 640只约束harvest跳点);
+            // 区域类无限距
+            s_cb.seedX = semantic == 6
+                             ? (uint32_t)std::max(bboxMax * 4.0f, 640.0f)
                              : 0u;
+            s_cb.seedY = (uint32_t)mode;
+            // 轮询2轮一查: 每轮回读强制GPU同步阻碍流水线, 碎片化
+            // 边界轮转多时同步开销主导 — 延迟发现changed多跑一轮无害
             while (changed && rounds < 512) {
-                clearUavUint(s_w.uavCounter);
-                for (int dir = 0; dir < 4; dir++) {
-                    s_cb.dir = (uint32_t)dir;
-                    s_cb.flag = useHsv;
-                    s_cb.tol2 = tol2;
-                    s_cb.hueW = hueW;
-                    s_cb.satW = satW;
-                    s_cb.valW = valW;
-                    s_cb.hsvSum = std::max(hsvSum, 1e-9f);
-                    if (!writeCb())
-                        return false;
-                    ID3D11ShaderResourceView *srvs[4] = {s_w.srvRgba,
-                                                         s_w.srvSeedCol,
-                                                         s_w.srvScore,
-                                                         s_w.srvSeedPos};
-                    ID3D11UnorderedAccessView *uavs[2] = {s_w.uavLabel,
-                                                          s_w.uavCounter};
-                    UINT tg = (UINT)(((dir <= 1 ? wh : ww) + 63) / 64);
-                    dispatchCs(s_cs.wand, srvs, 4, uavs, 2, tg);
+                for (int rep = 0; rep < 2 && rounds < 512; rep++) {
+                    clearUavUint(s_w.uavCounter);
+                    for (int dir = 0; dir < 4; dir++) {
+                        s_cb.dir = (uint32_t)dir;
+                        s_cb.flag = useHsv;
+                        s_cb.tol2 = tol2;
+                        s_cb.hueW = hueW;
+                        s_cb.satW = satW;
+                        s_cb.valW = valW;
+                        s_cb.hsvSum = std::max(hsvSum, 1e-9f);
+                        if (!writeCb())
+                            return false;
+                        ID3D11ShaderResourceView *srvs[4] = {
+                            s_w.srvRgba, s_w.srvSeedCol, s_w.srvScore,
+                            s_w.srvSeedPos};
+                        ID3D11UnorderedAccessView *uavs[2] = {
+                            s_w.uavLabel, s_w.uavCounter};
+                        UINT tg =
+                            (UINT)(((dir <= 1 ? wh : ww) + 63) / 64);
+                        dispatchCs(s_cs.wand, srvs, 4, uavs, 2, tg);
+                    }
+                    rounds++;
                 }
                 uint32_t cnt[2];
                 if (!readbackPrefix(s_w.bufCounter, s_w.stageCounter, cnt, 8))
                     return false;
                 changed = cnt[0] != 0;
-                rounds++;
+            }
+            if (s_prof) {
+                fprintf(stderr, "[fitgpu] wand rounds=%d\n", rounds);
+                // label网格诊断: 每8×5格>0比例(生长范围实测)
+                dumpLabelGrid(s_w.texLabel, (int)ww, (int)wh);
+            }
+            // #2272 补充种子收割(#10694): 水面/天空等目标区常被桥墩/
+            // 山脊/云隙分隔成多个连通块, 单区域flood只覆盖种子所在块
+            // (w2河面左侧缺块根因) — 8×5网格扫描"未匹配且分数达阈值"
+            // 占比>25%的格, 收割格内最高分像素为补充种子并入重跑wand。
+            // 纯GPU判定+小回读, 扩展模式专属; 人脸类跳过(单连通目标,
+            // 跳点收割会跳到另一张同肤色脸)
+            if (mode == 1 && semantic > 0 && semantic != 6 && s_cs.harvest) {
+                clearUavUint(s_w.uavCounter);
+                s_cb = Cb{};
+                s_cb.w = (uint32_t)ww;
+                s_cb.h = (uint32_t)wh;
+                s_cb.dir = 8;                    // gGX=8
+                s_cb.flag = 5;                   // gGY=5
+                s_cb.tol2 = semThresh * 0.70f;   // gThresh=生长阈值
+                if (!writeCb())
+                    return false;
+                {
+                    ID3D11ShaderResourceView *srvs[3] = {
+                        s_w.srvScore, s_w.srvLabel, s_w.srvPrior};
+                    ID3D11UnorderedAccessView *uavs[2] = {s_w.uavHarvest,
+                                                          s_w.uavCounter};
+                    dispatchCs(s_cs.harvest, srvs, 3, uavs, 2, 40);
+                }
+                uint32_t hcnt[2] = {0, 0};
+                if (!readbackPrefix(s_w.bufCounter, s_w.stageCounter, hcnt, 8))
+                    return false;
+                if (s_prof)
+                    fprintf(stderr, "[fitgpu] harvest candidates=%u\n",
+                            hcnt[0]);
+                uint32_t nH = std::min(hcnt[0], 64u);
+                if (nH > 0) {
+                    std::vector<uint32_t> hv((size_t)nH * 4, 0);
+                    if (!readbackPrefix(s_w.bufHarvest, s_w.stageHarvest,
+                                        hv.data(), (size_t)nH * 16))
+                        return false;
+                    size_t added = 0;
+                    for (uint32_t k = 0; k < nH; k++) {
+                        uint32_t sx = hv[k * 4 + 2] >> 16;
+                        uint32_t sy = hv[k * 4 + 2] & 0xFFFF;
+                        if (sx >= (uint32_t)ww || sy >= (uint32_t)wh)
+                            continue;
+                        if (seedPos.size() < (size_t)(2 * N + 40) * 4) {
+                            seedPos.push_back(sx);
+                            seedPos.push_back(sy);
+                            seedPos.push_back(0);
+                            seedPos.push_back(0);
+                            const uint8_t *p2 = rgba +
+                                ((size_t)(sy + wy0) * W + (sx + wx0)) * 4;
+                            float r = (float)p2[0], g = (float)p2[1],
+                                  b = (float)p2[2];
+                            seedCol.push_back(0.299f * r + 0.587f * g +
+                                              0.114f * b);
+                            seedCol.push_back(-0.169f * r - 0.331f * g +
+                                              0.5f * b);
+                            seedCol.push_back(0.5f * r - 0.419f * g -
+                                              0.081f * b);
+                            seedCol.push_back(0.0f);
+                            float mx = std::max(r, std::max(g, b));
+                            float mn = std::min(r, std::min(g, b));
+                            float d = mx - mn;
+                            float hh = 0.0f;
+                            if (d > 1e-6f) {
+                                if (mx == r)
+                                    hh = 60.0f * std::fmod((g - b) / d, 6.0f);
+                                else if (mx == g)
+                                    hh = 60.0f * ((b - r) / d + 2.0f);
+                                else
+                                    hh = 60.0f * ((r - g) / d + 4.0f);
+                                if (hh < 0.0f)
+                                    hh += 360.0f;
+                            }
+                            seedCol.push_back(hh);
+                            seedCol.push_back(mx > 0.0f ? d / mx : 0.0f);
+                            seedCol.push_back(mx / 255.0f);
+                            seedCol.push_back(0.0f);
+                            added++;
+                        }
+                    }
+                    if (added > 0) {
+                        if (s_prof)
+                            fprintf(stderr,
+                                    "[fitgpu] harvest: +%zu 补充种子, 重播\n",
+                                    added);
+                        s_ctx->UpdateSubresource(s_w.bufSeedPos, 0, nullptr,
+                                                 seedPos.data(), 0, 0);
+                        s_ctx->UpdateSubresource(s_w.bufSeedCol, 0, nullptr,
+                                                 seedCol.data(), 0, 0);
+                        // 种子写入(标签保留, 补充种子各自扩散其连通块)
+                        s_cb = Cb{};
+                        s_cb.w = (uint32_t)ww;
+                        s_cb.h = (uint32_t)wh;
+                        s_cb.count = nSeed + (uint32_t)added;
+                        s_cb.semantic = (uint32_t)semantic;
+                        s_cb.semThresh = semThresh;
+                        if (!writeCb())
+                            return false;
+                        {
+                            ID3D11ShaderResourceView *srvs[2] = {
+                                s_w.srvSeedPos, s_w.srvScore};
+                            ID3D11UnorderedAccessView *uavs[1] = {
+                                s_w.uavLabel};
+                            dispatchCs(s_cs.seed, srvs, 2, uavs, 1,
+                                       (UINT)((nSeed + added + 63) / 64));
+                        }
+                        bool ch2 = true;
+                        int rounds2 = 0;
+                        s_cb.seedX = semantic == 6
+                                         ? (uint32_t)std::max(bboxMax * 4.0f, 640.0f)
+                                         : 0u;
+                        s_cb.seedY = (uint32_t)mode;
+                        while (ch2 && rounds2 < 512) {
+                            clearUavUint(s_w.uavCounter);
+                            for (int dir = 0; dir < 4; dir++) {
+                                s_cb.dir = (uint32_t)dir;
+                                if (!writeCb())
+                                    return false;
+                                ID3D11ShaderResourceView *srvs[4] = {
+                                    s_w.srvRgba, s_w.srvSeedCol, s_w.srvScore,
+                                    s_w.srvSeedPos};
+                                ID3D11UnorderedAccessView *uavs[2] = {
+                                    s_w.uavLabel, s_w.uavCounter};
+                                UINT tg =
+                                    (UINT)(((dir <= 1 ? wh : ww) + 63) / 64);
+                                dispatchCs(s_cs.wand, srvs, 4, uavs, 2, tg);
+                            }
+                            uint32_t cnt2[2];
+                            if (!readbackPrefix(s_w.bufCounter,
+                                                s_w.stageCounter, cnt2, 8))
+                                return false;
+                            ch2 = cnt2[0] != 0;
+                            rounds2++;
+                        }
+                    }
+                }
             }
         }
         prof.stage("wand");
@@ -1294,7 +1752,7 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
 }
 
 #ifdef FCC_USE_DX11
-// 安装期(--gen-shader-cache)预编译全部 11 个 CS(#2126/#2272): 轮廓功能首次
+// 安装期(--gen-shader-cache)预编译全部 12 个 CS(#2126/#2272): 轮廓功能首次
 // 使用才懒编译 → 首次照片编辑冷编译。仅 D3DCompile+磁盘缓存(内容寻址同键),
 // 不创建专用 D3D 设备。GL 参考后端无此函数(条件编译由宿主 gen 分支保证)。
 int precompileShaders() {
