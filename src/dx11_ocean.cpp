@@ -25,6 +25,7 @@
 #include "shader_manager.h"
 #include "softbody_render.h"   // getDeformFieldForPostFX (#2191 布料跟随)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
+#include "gpu_profiler.h"    // #2281 细分计时 (occap/ocfft/ocps)
 
 #include <atomic>
 #include <cmath>
@@ -204,6 +205,7 @@ float s_oceanHorizonCur = -1.0f;   // #10287 本帧海洋几何地平线 (浮叶
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
+ID3D11RasterizerState* s_rsScissor = nullptr;   // #2281 P6: 水域bbox scissor
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bs = nullptr;
 int s_shaderGen = -1;
@@ -319,7 +321,8 @@ bool captureScene() {
 void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
               ID3D11PixelShader* ps,
               ID3D11ShaderResourceView* const* srvs, int nSrv,
-              const void* cbData, size_t cbSize) {
+              const void* cbData, size_t cbSize,
+              int scX = -1, int scY = -1, int scW = -1, int scH = -1) {
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)vpW;
     vp.Height = (float)vpH;
@@ -328,7 +331,15 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     g_dx11.context->OMSetBlendState(s_bs, nullptr, 0xffffffff);
     g_dx11.context->OMSetDepthStencilState(s_dss, 0);
-    g_dx11.context->RSSetState(s_rs);
+    // #2281 P6: 传 scW>0 时启用水域bbox scissor (全屏quad只在mask bbox内
+    // 着色 — psUp 4K 全屏quad主要成本在 mask 外的丢弃像素)
+    if (scW > 0 && scH > 0 && s_rsScissor) {
+        D3D11_RECT rc = {scX, scY, scX + scW, scY + scH};
+        g_dx11.context->RSSetScissorRects(1, &rc);
+        g_dx11.context->RSSetState(s_rsScissor);
+    } else {
+        g_dx11.context->RSSetState(s_rs);
+    }
     g_dx11.context->IASetInputLayout(nullptr);
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->VSSetShader(s_vs, nullptr, 0);
@@ -546,6 +557,8 @@ void adoptShaders(ShaderBuild& b) {
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
         g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+        rd.ScissorEnable = TRUE;   // #2281 P6: 水域bbox裁剪 (psUp全屏quad→bbox)
+        g_dx11.device->CreateRasterizerState(&rd, &s_rsScissor);
     }
     if (!s_dss) {
         D3D11_DEPTH_STENCIL_DESC dd = {};
@@ -674,12 +687,14 @@ void frame() {
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
     if (!captureScene()) return;
+    gpuprof::mark("occap");   // #2281 细分: 场景捕获(4K拷)
 
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
 
     // ── #2100 FFT 波场更新 (compute 管线: 谱→调制→IFFT→拆包, 每帧1级联) ──
     dx11oceanfft::frameUpdate(true);
+    gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
     bool fftOn = dx11oceanfft::ready() && fftDisp && fftNorm;
@@ -947,8 +962,47 @@ void frame() {
     // screenSize)同步×0.5: pos.xy低RT坐标系下 pixelToImageUV/BSDF LOD/dither
     // 全链自洽; 归一化量(uv/iuv)与全分辨率纹理采样(scene/mask/hist按uv)不变。
     // 波面信息图(512²图片UV域)与SSR历史帧(全分辨率)不受影响。
+    // #2281 P5: 高档同款半分着色 — FFT波场(512)与SSR历史帧仍全分辨率,
+    // 仅BSDF/折射/SSR步进着色×0.25像素(水为有机柔体, 1080p着色+双线性
+    // 上采样视觉近无损, 同P3粒子半分论证), 换取高档800fps目标档位达标。
     const bool midLowRes =
-        s_psUp && aq::mode() == (int)aq::Mode::Mid && ensureLowRT();
+        s_psUp &&
+        (aq::mode() == (int)aq::Mode::Mid || aq::mode() == (int)aq::Mode::High) &&
+        ensureLowRT();
+    // #2281 P6: 水面mask bbox (图像UV) → 屏幕像素矩形 — psUp/ps 全屏quad
+    // 的 scissor (mask外像素纯丢弃, 4K下占quad像素40-70%)。
+    int sbX = -1, sbY = -1, sbW = -1, sbH = -1;
+    {
+        float uMin, vMin, uMax, vMax;
+        if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
+                                     uMax, vMax)) {
+            // 图像UV→屏幕像素 (与 shader pixelToImageUV 同源的逆变换)
+            auto uvPx = [&](float u, float v, float& ox, float& oy) {
+                float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
+                ox = xf.cx + x * xf.cosR - y * xf.sinR;
+                oy = xf.cy + x * xf.sinR + y * xf.cosR;
+            };
+            float px[4], py[4];
+            uvPx(uMin, vMin, px[0], py[0]);
+            uvPx(uMax, vMin, px[1], py[1]);
+            uvPx(uMin, vMax, px[2], py[2]);
+            uvPx(uMax, vMax, px[3], py[3]);
+            float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
+            for (int i = 1; i < 4; i++) {
+                minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
+                minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
+            }
+            // mask边缘半像素余量 (线性采样外扩1px) + clamp 到屏幕
+            minX -= 2.0f; minY -= 2.0f; maxX += 2.0f; maxY += 2.0f;
+            int cx0 = (std::max)(0, (int)floorf(minX));
+            int cy0 = (std::max)(0, (int)floorf(minY));
+            int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
+            int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
+            if (cx1 > cx0 && cy1 > cy0) {
+                sbX = cx0; sbY = cy0; sbW = cx1 - cx0; sbH = cy1 - cy0;
+            }
+        }
+    }
     if (midLowRes) {
         CBOcean cbLow = cb;
         cbLow.imageCenter[0] *= 0.5f;
@@ -957,7 +1011,10 @@ void frame() {
         cbLow.imageDisp[1] *= 0.5f;
         cbLow.screenSize[0] = (float)s_lowW;
         cbLow.screenSize[1] = (float)s_lowH;
-        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 12, &cbLow, sizeof(cbLow));
+        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 12, &cbLow, sizeof(cbLow),
+                 sbW > 0 ? sbX / 2 : -1, sbW > 0 ? sbY / 2 : -1,
+                 sbW > 0 ? (s_lowW - sbX / 2 < sbW / 2 ? s_lowW - sbX / 2 : sbW / 2) : -1,
+                 sbH > 0 ? (s_lowH - sbY / 2 < sbH / 2 ? s_lowH - sbY / 2 : sbH / 2) : -1);
         if (gridDraw) {
             dx11oceangrid::DrawCtx gc;
             gc.cbData = &cbLow; gc.cbSize = sizeof(cbLow);
@@ -978,9 +1035,10 @@ void frame() {
         upSrvs[11] = srvs[11];
         upSrvs[12] = s_lowSrv;
         drawQuad(rtv, g_dx11.width, g_dx11.height, s_psUp, upSrvs, 13,
-                 &cb, sizeof(cb));
+                 &cb, sizeof(cb), sbX, sbY, sbW, sbH);
     } else {
-        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 12, &cb, sizeof(cb));
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 12, &cb, sizeof(cb),
+                 sbX, sbY, sbW, sbH);
 
         // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
         // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend
@@ -1003,6 +1061,7 @@ void frame() {
 
     // ── #10284 波面信息图 (图片UV域任意2D点→真实波高/浮力方向/流速) ──
     // 复用本帧 CB/srvs 全链; 512² 开销微小; 失败静默 (消费端见 null 回退)
+    gpuprof::mark("ocps");    // #2281 细分: 海面PS+网格+上采样
     if (s_psSurface && s_surfRtv && s_surfSrv)
         drawQuad(s_surfRtv, kSurfMapRes, kSurfMapRes, s_psSurface, srvs, 12,
                  &cb, sizeof(cb));
@@ -1052,6 +1111,7 @@ void shutdown() {
     SAFE_RELEASE(s_samp);
     SAFE_RELEASE(s_sampMask);
     SAFE_RELEASE(s_rs);
+    SAFE_RELEASE(s_rsScissor);   // #2281 P6
     SAFE_RELEASE(s_dss);
     SAFE_RELEASE(s_bs);
     s_shaderGen = -1;
