@@ -1361,6 +1361,10 @@ void frame() {
                 blocksPerFrame = 8;
                 s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
             } else {
+                // (#10816b) 周期恢复0.4/0.8: 顿挫视觉本质=每周期"清晰→重影
+                // →清晰"呼吸, 频率=1/周期——收紧到0.25s反使呼吸4Hz更明显
+                // (风主实测更严重); 幅度∝morph速率×周期, 由smoothstep混合
+                // 曲线柔化(见合成端)。
                 const double cycleTarget =
                     (aq::mode() == (int)aq::Mode::Low) ? 0.8 : 0.4;
                 const double fps = (g_viewer.fps > 30.0 && g_viewer.fps < 4000.0)
@@ -1394,8 +1398,14 @@ void frame() {
                     s_prevT = s_showT;
                     s_showT = s_snap.t;
                     double nowSwp = platformGetTime();
-                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
-                        s_cycleDur = s_cycleDur * 0.5 + (nowSwp - s_swapT) * 0.5;
+                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3) {
+                        // (#10816) fade=精确轮换间隔(非EMA): 混合速率与快照
+                        // 节奏严格同步 → lerp 匀速推进=云演化速度恒定无顿挫
+                        // (EMA 0.5慢跟随与实际间隔错配 → α到1后停滞+轮换后
+                        // 快进 = 阶梯状顿挫根因); clamp防单帧异常。
+                        double iv = nowSwp - s_swapT;
+                        s_cycleDur = (iv > 0.05 && iv < 2.0) ? iv : s_cycleDur;
+                    }
                     s_swapT = nowSwp;
                     // 新周期快照: 冻结当前 time/太阳/风 (内容跨块一致性的根)
                     s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
@@ -1639,8 +1649,11 @@ void frame() {
     // fade=周期进度(设计原意,行444): 连续追赶循环下EMA收敛到轮换间隔
     // (~0.13s)=快照链连续混合, 云演化/光照平滑无跳变; 手动tod单跳后EMA
     // ≈0.28s光照快速过渡; 稳态=快照周期(云形演化全周期线性混合)。
-    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
-        ? (float)std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0f;
+    // (#10816b) smoothstep混合曲线: 线性lerp在α=0/1处混合速率突变=
+    // 重影呼吸边缘生硬("阶梯顿挫"感来源之一), 两端减速柔化过渡。
+    double cb01 = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
+        ? std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0;
+    cb.cloudBlend = (float)(cb01 * cb01 * (3.0 - 2.0 * cb01));
     cb.cloudWind2[0] = st.cloudWindX * 0.6f;   // 与 march 同值 (advection 补偿标度
     cb.cloudWind2[1] = st.cloudWindZ * 0.6f;   // 必须一致, 否则快照错位重影)
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
