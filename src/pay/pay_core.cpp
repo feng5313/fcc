@@ -32,9 +32,11 @@ namespace {
 constexpr uint64_t kSec = 10000000ULL;
 constexpr uint64_t kDay = kSec * 86400;
 constexpr uint64_t kOweCap = 7200;
+constexpr uint64_t kYearPriceCents = 3600;
 constexpr uint64_t kBillDaysCap = 730;
 constexpr uint64_t kGiftCooldown = 30 * kSec;
-constexpr uint64_t kChFailDelay = 90 * kDay;
+constexpr uint64_t kChFailDelay = 30 * kDay;
+constexpr uint64_t kBadgeMinDays = 395;
 constexpr uint64_t kRewardDays = 365 * kDay;
 constexpr uint64_t kStarWindow = 48ULL * 3600 * kSec;
 
@@ -97,6 +99,9 @@ bool g_pathsAreTest = false;
 bool g_clockSet = false;
 uint64_t g_clockNow = 0;
 int g_giftRand = -1;
+int g_bonusRand = -1;
+uint64_t g_lastBonusDays = 0;
+int g_lastBonusMult = 0;
 
 uint64_t nowFt() {
     if (g_clockSet) return g_clockNow;
@@ -412,6 +417,16 @@ int drawGiftRand() {
     return 0;
 }
 
+int drawBonusMult() {
+    if (g_bonusRand >= 0) return g_bonusRand;
+    for (int i = 0; i < 8; i++) {
+        uint8_t b = 0;
+        if (!paycrypto::randBytes(&b, 1)) break;
+        if (b < 252) return 2 + (int)(b % 9);
+    }
+    return 2;
+}
+
 #ifndef PAY_TESTS
 
 std::atomic<uint32_t> g_rcQ{ 0 };
@@ -698,7 +713,7 @@ bool badgeVisible() {
     if (!g_init) return false;
     uint64_t now = nowFt();
     foldLocked(now);
-    return daysUsedLocked(now) >= 365 && oweLocked(now) > 0 &&
+    return daysUsedLocked(now) >= kBadgeMinDays && oweLocked(now) > 0 &&
            now >= g_st.chFail + kChFailDelay && g_st.frzFrom == 0;
 }
 
@@ -793,9 +808,19 @@ bool applyYearlyPayment() {
     if (!g_init) return false;
     uint64_t now = nowFt();
     foldLocked(now);
-    uint64_t price = 12 * priceCentsAt(billDaysLocked(now));
-    g_st.paidCents += price;
-    g_st.anchor += 365 * kDay;
+    uint64_t billDays = billDaysLocked(now);
+    g_st.paidCents += kYearPriceCents;
+    if (billDays < 365) {
+        int r = drawBonusMult();
+        uint64_t freeDays = (365 - billDays) * (uint64_t)r;
+        g_st.anchor += (billDays + freeDays) * kDay;
+        g_lastBonusDays = freeDays;
+        g_lastBonusMult = r;
+    } else {
+        g_st.anchor += 365 * kDay;
+        g_lastBonusDays = 0;
+        g_lastBonusMult = 0;
+    }
     persistLocked();
     return true;
 }
@@ -827,13 +852,22 @@ bool applyTopUpPayment() {
     return true;
 }
 
+uint64_t lastPayBonusDays() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    return g_lastBonusDays;
+}
+
+int lastPayBonusMult() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    return g_lastBonusMult;
+}
+
 bool recordChannelFailure() {
     std::lock_guard<std::mutex> lk(g_mx);
     if (!g_init) return false;
     uint64_t now = nowFt();
     foldLocked(now);
     if (g_st.chFail != 0 && now < g_st.chFail + kChFailDelay) return false;
-    g_st.anchor += kChFailDelay;
     g_st.chFail = now;
     persistLocked();
     return true;
@@ -905,6 +939,11 @@ void setMasterKeyForTest(const uint8_t key[32]) {
 void setGiftRandomForTest(int r) {
     std::lock_guard<std::mutex> lk(g_mx);
     g_giftRand = r;
+}
+
+void setBonusRandomForTest(int r) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_bonusRand = r;
 }
 
 void resetForTest() {

@@ -1,7 +1,7 @@
 // =====================================================================================
 // pay_tests.cpp — 付费体系 P1 单元测试（独立 main，不引 gtest；不接入 CMake 主目标）
 // =====================================================================================
-// 覆盖（docs/pay.md §7 / 任务 SUB-B 清单）：
+// 覆盖：
 //   1. 密码学：SHA-256/HMAC-SHA256 官方向量、HKDF RFC 5869 官方向量、AES-GCM 往返+防篡改
 //   2. HWID 稳定性：同机两次派生一致
 //   3. 计费向量：0/1/29/30/31/182/365/366/730/1000 天 pCents/owe/封顶（两年不累计）
@@ -26,7 +26,7 @@
 #include <vector>
 
 // 付费源码位置：开发期明文直编 src/pay/（上线前才
-// seal 加密，FCC_PAY_SEAL 开关见 CMakeLists.txt / docs/pay.md §4.4.1）；
+// seal 加密，FCC_PAY_SEAL 开关见 CMakeLists.txt）；
 // secrets/plaintext/ 保留为 seal 用明文主档。测试直编 src/pay 明文
 // （-DPAY_TESTS 暴露钩子，交付版不含）。
 // pay_ui.cpp 以 -DPAY_UI_CORE_ONLY 编入（纯逻辑；ImGui/Env/i18n 段被裁掉）。
@@ -235,17 +235,17 @@ static void testBillingVectors() {
 }
 
 // =====================================================================================
-// T4 支付落账：月付/年付/结清/顶格（anchor/owe/inst/paid 状态断言）
+// T4 支付落账：月付/年付（提前付费随机倍率奖励 LICENSE 2.6）/结清/顶格
 // =====================================================================================
 static void testPaymentsLifecycle() {
-    banner("payments: monthly/yearly/settle/topup");
+    banner("payments: monthly/yearly-bonus/settle/topup");
 
     setup();
     pay::init();                                     // 首装 T0
     CHECK_EQ_U64(pay::daysUsed(), 0);
     CHECK_EQ_U64(pay::oweCents(), 0);
 
-    // 月付@day0：付 pCents(0)=200，anchor += 30d
+    // 月付@day0：付 pCents(0)=200，anchor += 30d（API 保留）
     CHECK(pay::applyMonthlyPayment());
     CHECK_EQ_U64(pay::paidCents(), 200);
     CHECK_EQ_U64(pay::oweCents(), 0);                // anchor=T0+30d 未到
@@ -255,37 +255,71 @@ static void testPaymentsLifecycle() {
     CHECK_EQ_U64(pay::daysUsed(), 182);
     CHECK_EQ_U64(pay::oweCents(), 1452);
 
-    // 年付@day182：付 12×pCents(152)=2904，anchor=T0+395d
+    // 年付@day182（提前付费，注入倍率 r=2）：付固定 3600；
+    // anchor += billDays(152) + (365-152)×2 = 578d → T0+30+578 = T0+608d
+    pay::setBonusRandomForTest(2);
     CHECK(pay::applyYearlyPayment());
-    CHECK_EQ_U64(pay::paidCents(), 200 + 2904);
-    CHECK_EQ_U64(pay::oweCents(), 0);                // 预付期内
+    CHECK_EQ_U64(pay::paidCents(), 200 + 3600);
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 426);      // 213×2
+    CHECK_EQ_U64(pay::lastPayBonusMult(), 2);
+    CHECK_EQ_U64(pay::oweCents(), 0);                // 赠送期内（608d）
 
-    // day495：billDays=100 → owe=4×pCents(100)=4×227=908
-    relaunch(dayFT(495));
-    CHECK_EQ_U64(pay::oweCents(), 908);
-
-    // 结清：付 908，anchor=now，owe=0
-    CHECK(pay::applySettlePayment());
-    CHECK_EQ_U64(pay::paidCents(), 200 + 2904 + 908);
+    // day500：仍在赠送期内，无欠费
+    relaunch(dayFT(500));
     CHECK_EQ_U64(pay::oweCents(), 0);
 
-    // day1295 (+800d)：billDays=800→730 封顶 → owe=7200 顶格；角标可见
-    relaunch(dayFT(1295));
+    // day609：billDays=609-608=1 → owe=1×pCents(1)=200；结清：付 200，anchor=now
+    relaunch(dayFT(609));
+    CHECK_EQ_U64(pay::oweCents(), 200);
+    CHECK(pay::applySettlePayment());
+    CHECK_EQ_U64(pay::paidCents(), 200 + 3600 + 200);
+    CHECK_EQ_U64(pay::oweCents(), 0);
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 426);      // 结清不改变上次赠送记录
+
+    // 年付@day30（r=10 上限）：free = (365-30)×10 = 3350d
+    setup();
+    pay::init();
+    relaunch(dayFT(30));
+    pay::setBonusRandomForTest(10);
+    CHECK(pay::applyYearlyPayment());
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 3350);
+    CHECK_EQ_U64(pay::lastPayBonusMult(), 10);
+    CHECK_EQ_U64(pay::paidCents(), 3600);
+    relaunch(dayFT(1000));
+    CHECK_EQ_U64(pay::oweCents(), 0);                // anchor=T0+3380d
+
+    // 年付@day400（满一年，无赠送）：anchor += 365 → T0+365d；
+    // 年费仅覆盖首个年度，day400 已超出 35 天继续计费：m(35)=2×pCents(35)=2×210=420
+    setup();
+    pay::init();
+    relaunch(dayFT(400));
+    CHECK(pay::applyYearlyPayment());
+    CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 0);
+    CHECK_EQ_U64(pay::lastPayBonusMult(), 0);
+    CHECK_EQ_U64(pay::oweCents(), 420);              // billDays=35 → 2 月计费
+    relaunch(dayFT(500));
+    CHECK_EQ_U64(pay::oweCents(), 1185);             // billDays=135 → 5×pCents(135)=5×237
+
+    // 顶格链：day931 → billDays=931 封顶 7200；付 7200 → inst=anchor=now 重置
+    setup();
+    pay::init();
+    relaunch(dayFT(931));
     CHECK_EQ_U64(pay::oweCents(), 7200);
     CHECK(pay::badgeVisible());
-
-    // 顶格：付 7200 → inst=anchor=now 重置，owe=0，paid 累计
     CHECK(pay::applyTopUpPayment());
-    CHECK_EQ_U64(pay::paidCents(), 200 + 2904 + 908 + 7200);
+    CHECK_EQ_U64(pay::paidCents(), 7200);
     CHECK_EQ_U64(pay::oweCents(), 0);
     CHECK_EQ_U64(pay::daysUsed(), 0);                // 计时重置
     CHECK(!pay::badgeVisible());
 
     // 重启后状态持久（三副本）
-    relaunch(dayFT(1296));
+    relaunch(dayFT(932));
     CHECK_EQ_U64(pay::daysUsed(), 1);
     CHECK_EQ_U64(pay::oweCents(), 200);              // 满 1 天即按 ceil 计 1 个月 × pCents(1)=200
-    CHECK_EQ_U64(pay::paidCents(), 200 + 2904 + 908 + 7200);
+    CHECK_EQ_U64(pay::paidCents(), 7200);
+
+    pay::setBonusRandomForTest(-1);                  // 恢复真实随机
 }
 
 // =====================================================================================
@@ -415,56 +449,61 @@ static void testClockRollback() {
 
     setup();
     pay::init();
-    relaunch(dayFT(365));
-    CHECK_EQ_U64(pay::daysUsed(), 365);
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 首年封顶 12×300=36.00
-    CHECK(pay::badgeVisible());
+    relaunch(dayFT(400));
+    CHECK_EQ_U64(pay::daysUsed(), 400);
+    CHECK_EQ_U64(pay::oweCents(), 4200);             // m=ceil(400/30)=14 × 300
+    CHECK(pay::badgeVisible());                      // 已满 13 个月
 
     // 时钟回拨到 day100：days/owe 不回退（lastRun 峰值）
     relaunch(dayFT(100));
-    CHECK_EQ_U64(pay::daysUsed(), 365);
-    CHECK_EQ_U64(pay::oweCents(), 3600);
+    CHECK_EQ_U64(pay::daysUsed(), 400);
+    CHECK_EQ_U64(pay::oweCents(), 4200);
     CHECK(pay::badgeVisible());
 
     // 时钟回拨到过去极远：同上
     relaunch(dayFT(1));
-    CHECK_EQ_U64(pay::daysUsed(), 365);
+    CHECK_EQ_U64(pay::daysUsed(), 400);
 }
 
 // =====================================================================================
-// T9 chFail 豁免：欠费冲抵 90 天等值 + 提醒延迟 90 天 + 冷却
+// T9 chFail：付费失败 → 一个月（30 天）内不再提示付费（badge 延迟）+ 冷却；无费用冲抵；
+//            badge 阈值 395 天（计费未满 13 个月绝不提示）
 // =====================================================================================
 static void testChannelFailExemption() {
-    banner("channel failure: 90d credit + 90d badge delay + cooldown");
+    banner("channel failure: 30d reminder delay + cooldown + 395d badge gate");
 
+    // 13 个月边界：394 天不提示，395 天起提示（m=ceil(394/30)=14 × 300 = 4200）
     setup();
     pay::init();
-    relaunch(dayFT(365));
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 首年封顶 12×300
+    relaunch(dayFT(394));
+    CHECK_EQ_U64(pay::oweCents(), 4200);
     CHECK(pay::channelOk());
-    CHECK(pay::badgeVisible());
+    CHECK(!pay::badgeVisible());                     // 未满 13 个月，绝不提示
+    relaunch(dayFT(395));
+    CHECK(pay::badgeVisible());                      // 满 13 个月
 
-    // 故障：anchor += 90d（冲抵 90 天等值），chFail=now
+    // 故障：仅记录 chFail（不冲抵费用），付费提醒延迟 30 天
     CHECK(pay::recordChannelFailure());
-    CHECK(!pay::channelOk());                        // 90 天内通道不健康
-    CHECK(!pay::badgeVisible());                     // 提醒延迟 90 天
-    // owe：billDays 365-90=275 → ceil(275/30)=10 × pCents(275)=275 → 2750
-    // （pCents(275)=round(200+27500/365)=round(275.34)=275）
-    CHECK_EQ_U64(pay::oweCents(), 2750);
+    CHECK(!pay::channelOk());                        // 30 天内通道不健康
+    CHECK(!pay::badgeVisible());                     // 提醒延迟 30 天
+    CHECK_EQ_U64(pay::oweCents(), 4200);             // 欠费不变（无冲抵）
+    CHECK_EQ_U64(pay::chFailExemptUntilFt(), dayFT(395 + 30));
 
-    // 90 天冷却内重复故障不记
+    // 30 天冷却内重复故障不记
+    relaunch(dayFT(410));
     CHECK(!pay::recordChannelFailure());
 
-    // day454（chFail+89d）：仍未到期
-    relaunch(dayFT(454));
+    // day424（chFail+29d）：仍未到期
+    relaunch(dayFT(424));
     CHECK(!pay::channelOk());
     CHECK(!pay::badgeVisible());
 
-    // day456（chFail+91d）：恢复；欠费继续追缴 billDays=366 → 13×300=3900
-    relaunch(dayFT(456));
+    // day426（chFail+31d）：恢复提醒；欠费继续追缴 m=ceil(426/30)=15 × 300 = 4500
+    relaunch(dayFT(426));
     CHECK(pay::channelOk());
-    CHECK_EQ_U64(pay::oweCents(), 3900);
+    CHECK_EQ_U64(pay::oweCents(), 4500);
     CHECK(pay::badgeVisible());
+    CHECK_EQ_U64(pay::chFailExemptUntilFt(), 0);     // 过期后不再显示
 }
 
 // =====================================================================================
@@ -595,53 +634,6 @@ static void testPayUiFormatting() {
 }
 
 // =====================================================================================
-// T14 pay_ui 首月礼遇文案轮换（≥7 条、1.2~2.5s 边界、索引单调）
-// =====================================================================================
-static void testPayUiGiftTexts() {
-    banner("pay_ui: gift text rotation");
-
-    CHECK(pay::giftTextCount() >= 7);
-    CHECK(pay::giftWaitSecs() == 30);
-
-    bool seen[16] = {};
-    for (int i = 0; i < pay::giftTextCount(); i++) {
-        const char* k = pay::giftTextKey(i);
-        CHECK(strncmp(k, "pay.wait_", 9) == 0);
-        for (int j = 0; j < i; j++)
-            CHECK(strcmp(k, pay::giftTextKey(j)) != 0);   // 互异
-        seen[i % 16] = true;
-    }
-    int distinct = 0;
-    for (int i = 0; i < 16; i++) distinct += seen[i] ? 1 : 0;
-    CHECK(distinct >= 7);
-
-    const uint64_t seeds[] = { 1, 42, 0xdeadbeefULL, 987654321ULL, 0 };
-    for (auto sd : seeds) {
-        double prev = 0.0;
-        for (int step = 1; step <= 24; step++) {
-            double b = pay::giftTextBoundary(step, sd);
-            double dur = b - prev;
-            CHECK(dur >= 1.199 && dur <= 2.501);          // 每换间隔 1.2~2.5s
-            prev = b;
-        }
-        CHECK_EQ_U64(pay::giftTextIndexAt(0.0, sd), 0);
-        double b1 = pay::giftTextBoundary(1, sd);
-        CHECK_EQ_U64(pay::giftTextIndexAt(b1 - 0.001, sd), 0);
-        CHECK_EQ_U64(pay::giftTextIndexAt(b1 + 0.001, sd), 1);
-        int last = 0, distinctIdx = 0;
-        for (double t = 0.0; t <= 30.0; t += 0.25) {
-            int idx = pay::giftTextIndexAt(t, sd);
-            CHECK(idx >= 0 && idx < pay::giftTextCount());
-            int delta = (idx - last + pay::giftTextCount()) % pay::giftTextCount();
-            CHECK(delta == 0 || delta == 1);               // 模 7 轮换只前进
-            if (delta != 0) distinctIdx++;
-            last = idx;
-        }
-        CHECK(distinctIdx >= 2);                           // 30s 内必然换文案
-    }
-}
-
-// =====================================================================================
 // T15 pay_ui 方案金额（月/年/结清/顶格 与 pay_core 定价一致）
 // =====================================================================================
 static void testPayUiPlans() {
@@ -650,24 +642,24 @@ static void testPayUiPlans() {
     setup();
     pay::init();
     relaunch(dayFT(0));
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Month), 200);   // 2.00
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 2400);   // 24.00
-    CHECK(pay::planAvailable((int)pay::PayPlan::Month));
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Month), 200);   // 2.00（API 保留）
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 3600);   // 固定年费 36.00
+    CHECK(!pay::planAvailable((int)pay::PayPlan::Month));                // 仅年付可选
     CHECK(pay::planAvailable((int)pay::PayPlan::Year));
-    CHECK(!pay::planAvailable((int)pay::PayPlan::Settle));               // 首日无欠费
+    CHECK(!pay::planAvailable((int)pay::PayPlan::Settle));
     CHECK(!pay::planAvailable((int)pay::PayPlan::Top));
 
     relaunch(dayFT(182));
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Month), 250);   // 2.50
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 3000);   // 30.00
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Settle), 1750); // 7×2.50
-    CHECK(pay::planAvailable((int)pay::PayPlan::Settle));
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 3600);   // 恒定
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Settle), 1750); // 7×2.50（API 保留）
+    CHECK(!pay::planAvailable((int)pay::PayPlan::Settle));               // 有欠费也不可选
     CHECK(!pay::planAvailable((int)pay::PayPlan::Top));
 
     relaunch(dayFT(730));
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Settle), 7200); // 两年封顶
-    CHECK(pay::planAvailable((int)pay::PayPlan::Top));
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Settle), 7200); // 两年封顶（API 保留）
+    CHECK(!pay::planAvailable((int)pay::PayPlan::Top));
     CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Top), 7200);
+    CHECK(pay::planAvailable((int)pay::PayPlan::Year));
 }
 
 // =====================================================================================
@@ -683,7 +675,9 @@ static void payDlgWalkToConfirm() {
     pay::payDlgPickChannel(0);
     pay::payDlgAdvance();
     CHECK(strcmp(pay::uiStateStr(), "dlg:plan") == 0);
-    pay::payDlgPickPlan((int)pay::PayPlan::Month);
+    pay::payDlgPickPlan((int)pay::PayPlan::Month);   // 已下线方案：拒选（停留 plan 页）
+    CHECK(pay::payDlgStageForTest() == 2);
+    pay::payDlgPickPlan((int)pay::PayPlan::Year);    // 仅年付可选
     pay::payDlgAdvance();
     CHECK(strcmp(pay::uiStateStr(), "dlg:confirm") == 0);
 }
@@ -716,8 +710,8 @@ static void testPayUiChannelMachine() {
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Fail);
     CHECK(!pay::payDlgBusy());                             // 3 击 → Fail 页
     CHECK(strcmp(pay::uiStateStr(), "dlg:fail") == 0);
-    CHECK(!pay::channelOk());                              // chFail 已入账 → 90 天豁免
-    CHECK(!pay::badgeVisible());                           // 提醒延迟 3 个月
+    CHECK(!pay::channelOk());                              // chFail 已入账 → 30 天提醒延迟
+    CHECK(!pay::badgeVisible());                           // 一个月内不再提示付费
     pay::payDlgClose();
     CHECK(strcmp(pay::uiStateStr(), "idle") == 0);
 
@@ -735,7 +729,7 @@ static void testPayUiChannelMachine() {
     CHECK(!pay::channelOk());
     pay::payDlgClose();
 
-    // ③ 成功（月付）→ 自动落账：paidCents += pCents(t)，dlg:ok
+    // ③ 成功（年付）→ 自动落账：paidCents += 3600（固定年费，与实付一致），dlg:ok
     setup();
     pay::init();
     relaunch(dayFT(182));
@@ -744,63 +738,12 @@ static void testPayUiChannelMachine() {
     pay::payDlgStartTransfer();
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 250);                   // 月付 2.50 @day182
+    CHECK_EQ_U64(pay::paidCents(), 3600);                   // 年付固定 36.00
     pay::payDlgClose();
 
     // 通道恢复默认（不泄漏到其他测试）
     pay::setChannelTransportForTest(nullptr);
     pay::setDefaultChannelForTest(-1);
-}
-
-// =====================================================================================
-// T17 pay_ui 首月礼遇对话框状态机（强制 30s → 确认 → (31-N)/31 → 三种结果）
-// =====================================================================================
-static void testPayUiGiftMachine() {
-    banner("pay_ui: gift dialog 30s flow");
-
-    // ① 30 秒强制等待（29.9s 仍等待，30s 整到确认页）
-    setup();
-    pay::init();
-    relaunch(dayFT(10));
-    pay::giftDlgOpen(12345, 100.0);
-    CHECK(pay::giftDialogActive());
-    CHECK(strcmp(pay::uiStateStr(), "gift:wait") == 0);
-    pay::giftDlgTick(100.0 + 29.9);
-    CHECK(strcmp(pay::uiStateStr(), "gift:wait") == 0);    // 无跳过
-    pay::giftDlgTick(100.0 + 30.0);
-    CHECK(strcmp(pay::uiStateStr(), "gift:confirm") == 0);
-
-    // N=10 → r<21 命中：r=20 → 计时重置
-    pay::setGiftRandomForTest(20);
-    pay::giftDlgConfirm();
-    CHECK(strcmp(pay::uiStateStr(), "gift:ok") == 0);
-    CHECK_EQ_U64(pay::daysUsed(), 0);
-    pay::giftDlgClose();
-    CHECK(strcmp(pay::uiStateStr(), "idle") == 0);
-
-    // ② 同时钟立刻再试（30s 内）→ gift:too_soon（跨进程间隔经 pay_core）
-    pay::giftDlgOpen(777, 200.0);
-    pay::giftDlgTick(200.0 + 30.0);
-    pay::giftDlgConfirm();
-    CHECK(strcmp(pay::uiStateStr(), "gift:too_soon") == 0);
-    pay::giftDlgClose();
-
-    // ③ N=30 → r=1 不中（1 >= 31-30）→ gift:miss（未满一月，无法付费），计时不重置
-    setup();
-    pay::init();
-    relaunch(dayFT(30));
-    pay::setGiftRandomForTest(1);
-    pay::giftDlgOpen(9, 300.0);
-    pay::giftDlgTick(330.0);
-    pay::giftDlgConfirm();
-    CHECK(strcmp(pay::uiStateStr(), "gift:miss") == 0);
-    CHECK_EQ_U64(pay::daysUsed(), 30);
-
-    // ④ 确认前取消：直接关闭，不消耗概率
-    pay::giftDlgOpen(9, 400.0);
-    pay::giftDlgTick(430.0);
-    pay::giftDlgClose();
-    CHECK(!pay::giftDialogActive());
 }
 
 // =====================================================================================
@@ -1392,7 +1335,7 @@ static void testAlipayChannelMatrix() {
         for (size_t j = i + 1; j < nos.size(); j++)
             CHECK(nos[i] != nos[j]);
 
-    // ⑫ pay_ui 集成：通道传输成功 → 自动落账（月付 2.50 @day182）
+    // ⑫ pay_ui 集成：通道传输成功 → 自动落账（年付固定 3600 @day182）
     setup();
     pay::init();
     relaunch(dayFT(182));
@@ -1402,7 +1345,7 @@ static void testAlipayChannelMatrix() {
     pay::payDlgStartTransfer();
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 250);
+    CHECK_EQ_U64(pay::paidCents(), 3600);
     pay::payDlgClose();
 
     // ⑬ 集成：Timeout×3 → chFail 豁免分支
@@ -1562,6 +1505,130 @@ static void testPaypalChannelMatrix() {
 }
 
 // =====================================================================================
+// T21b PayPal 托管按钮（hosted button）流程：URL 构造 / 用户确认 / 取消 / 打开失败 /
+// 凭据文件覆盖 hosted_button_id / Orders 凭据优先
+// =====================================================================================
+static std::vector<std::string> g_hostUrls;
+static bool g_hostOpenOk = true;
+
+static bool hostOpenUrl(const std::string& url) {
+    if (g_hostOpenOk) g_hostUrls.push_back(url);
+    return g_hostOpenOk;
+}
+
+static int g_hostDelays = 0;
+
+static void hostConfirmDelay(int) {
+    if (++g_hostDelays == 2) pay::channel::confirmHostedPayment();
+}
+
+static void hostCancelDelay(int) {
+    if (++g_hostDelays == 2) pay::channel::requestCancel();
+}
+
+static void testPaypalHostedFlow() {
+    banner("pay_channel paypal hosted: url + user confirm/cancel");
+
+    clearMockEnvs();
+    pay::channel::clearCredsForTest();
+    pay::channel::setGatewayForTest(&ppGateway);  // hosted 不应触发任何网关请求
+    pay::channel::setOpenUrlForTest(&hostOpenUrl);
+    pay::channel::setPollParamsForTest(1, 150);
+
+    pay::ChannelRequest req;
+    req.kind = 1;
+    req.plan = (int)pay::PayPlan::Year;
+    req.amountCents = 3600;
+
+    // ① 无凭据（非 mock）→ hosted：webscr URL 参数 + 用户确认 → Ok
+    g_hostUrls.clear();
+    g_hostDelays = 0;
+    g_hostOpenOk = true;
+    pay::channel::setDelayForTest(&hostConfirmDelay);
+    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+    CHECK(g_hostUrls.size() == 1);
+    {
+        const std::string& u = g_hostUrls[0];
+        CHECK(u.rfind(std::string("https:") + "/" + "/www.paypal.com/cgi-bin/webscr",
+                      0) == 0);
+        CHECK(u.find("cmd=_s-xclick") != std::string::npos);
+        CHECK(u.find("hosted_button_id=WAGJNGGMCPWXY") != std::string::npos);
+        CHECK(u.find("currency_code=USD") != std::string::npos);
+        CHECK(u.find("amount=36.00") != std::string::npos);
+        CHECK(u.find("invoice=FCC") != std::string::npos);
+        CHECK(u.find("no_shipping=1") != std::string::npos);
+        CHECK(u.find("charset=utf-8") != std::string::npos);
+    }
+    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest(), 0u);  // 零网关请求
+    {
+        pay::channel::LiveInfo li = pay::channel::liveInfo();
+        CHECK(li.kind == 1);
+        CHECK(!li.active);
+        CHECK(li.outTradeNo.rfind("FCC", 0) == 0);
+        CHECK(!li.approveUrl.empty());
+    }
+
+    // ② 用户取消（cancel 代次）→ Fail
+    g_hostUrls.clear();
+    g_hostDelays = 0;
+    pay::channel::setDelayForTest(&hostCancelDelay);
+    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+
+    // ③ 浏览器打开失败 → Fail（不进入等待）
+    g_hostUrls.clear();
+    g_hostOpenOk = false;
+    pay::channel::setDelayForTest(&noopDelay);
+    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Fail);
+    CHECK(g_hostUrls.empty());
+    g_hostOpenOk = true;
+
+    // ④ FCC_PAY_CREDS_FILE 形态的 JSON：hosted_button_id 覆盖内嵌默认
+    {
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        std::wstring path = std::wstring(tmp) + L"fcc_pay_creds_hosted_test.json";
+        FILE* f = _wfopen(path.c_str(), L"wb");
+        CHECK(f != nullptr);
+        if (f) {
+            fputs("{\"paypal\":{\"hosted_button_id\":\"XXTESTBTN01\"}}", f);
+            fclose(f);
+        }
+        CHECK(pay::channel::loadCredentialsFromFile(path.c_str()));
+        g_hostUrls.clear();
+        g_hostDelays = 0;
+        pay::channel::setDelayForTest(&hostConfirmDelay);
+        CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+        CHECK(g_hostUrls.size() == 1);
+        CHECK(g_hostUrls[0].find("hosted_button_id=XXTESTBTN01") !=
+              std::string::npos);
+        DeleteFileW(path.c_str());
+        pay::channel::clearCredsForTest();
+    }
+
+    // ⑤ Orders 凭据齐全 → 优先 Orders API（hosted 不生效）
+    g_pp.mode = "ok";
+    g_pp.openedUrls.clear();
+    g_pp.gets = 0;
+    pay::channel::PaypalCreds pc;
+    pc.clientId = "test-client-id";
+    pc.clientSecret = "test-client-secret";
+    pay::channel::setPaypalCredsForTest(pc);
+    g_hostUrls.clear();
+    pay::channel::setDelayForTest(&noopDelay);
+    CHECK(pay::channel::channelTransport(req) == pay::TransferOutcome::Ok);
+    CHECK(g_hostUrls.size() == 1);                    // Orders approve 经同一 openUrl 钩子
+    CHECK(g_hostUrls[0].find("checkoutnow?token=ORD1") != std::string::npos);
+    CHECK(g_hostUrls[0].find("webscr") == std::string::npos);  // 非 hosted URL
+    CHECK_EQ_U64(pay::channel::gatewayCallCountForTest(), 5u); // token+create+2 poll+capture
+
+    pay::channel::setGatewayForTest(nullptr);
+    pay::channel::setDelayForTest(nullptr);
+    pay::channel::setOpenUrlForTest(nullptr);
+    pay::channel::setPollParamsForTest(-1, -1);
+    pay::channel::clearCredsForTest();
+}
+
+// =====================================================================================
 // T22 mock env 注入点：FCC_PAY_MOCK_ALIPAY / FCC_PAY_MOCK_PAYPAL 端到端
 // =====================================================================================
 static void testMockEnvInjection() {
@@ -1612,7 +1679,7 @@ static void testMockEnvInjection() {
 
 
 // =====================================================================================
-// T23 崩溃奖励栈指纹去重（P6, docs/pay.md §4.6）
+// T23 崩溃奖励栈指纹去重（P6）
 // =====================================================================================
 static void testIssueFpDedup() {
     banner("issue reward: stack-fp dedup + window renew");
@@ -1663,7 +1730,7 @@ static void testIssueFpDedup() {
 }
 
 // =====================================================================================
-// T24 加星 48h 滑动窗口（P6, docs/pay.md §4.6）
+// T24 加星 48h 滑动窗口（P6）
 // =====================================================================================
 static void testStarWindow() {
     banner("star reward: 48h sliding window / natural expiry / offline grace");
@@ -1737,14 +1804,13 @@ int main() {
     testRewardFreeze();
     testFirstMonthGift();
     testPayUiFormatting();
-    testPayUiGiftTexts();
     testPayUiPlans();
     testPayUiChannelMachine();
-    testPayUiGiftMachine();
     testQrEncoder();
     testRsaDer();
     testAlipayChannelMatrix();
     testPaypalChannelMatrix();
+    testPaypalHostedFlow();
     testMockEnvInjection();
     testIssueFpDedup();
     testStarWindow();

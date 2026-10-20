@@ -1,4 +1,4 @@
-# tests/compat — P7 版本兼容单元测试（docs/pay.md §8 P7 / §4.7）
+# tests/compat — P7 版本兼容单元测试
 
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay、tests/updater、
 tests/crash 同款方式）。只读 `tests\compat\fixtures\`，工作产物全部位于

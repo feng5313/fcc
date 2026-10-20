@@ -1,4 +1,4 @@
-# tests/crash — P6 崩溃收集与奖励单元测试（docs/pay.md §8 P6）
+# tests/crash — P6 崩溃收集与奖励单元测试
 
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标（与 tests/pay、tests/updater
 同款方式）。`-DCRASH_TESTS -DCRASH_CORE_ONLY` 编入 crash_report 纯逻辑核心 +
@@ -48,7 +48,7 @@ build_pay_tests\crash_tests.exe
 
 - `crashFilter` 真实崩溃路径（SEH/filter 内落盘）：涉及真实进程崩溃，属集成层 —
   由演练覆盖（`FCC_CRASH_TEST=1` 人为除零 → 报告落盘 → 重启独立报告窗口 →
-  `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 奖励生效），见 docs/pay.md §8 P6。
+  `FCC_CRASH_MOCK_ISSUE=1` 假 201 自动提交 → 奖励生效），见 P6 实施记录。
 - UI 渲染段（`renderCrashReportWindow` / 关于页令牌+加星区块）/worker 线程节奏
   （5min/24h）：交付形态编译，人工/debug-server 截屏与 Env（crash.*/star.*）验证
   （P3/P5 同款验收）。

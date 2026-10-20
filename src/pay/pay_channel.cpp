@@ -50,6 +50,10 @@ LiveInfo g_live;
 
 const char kAlipayGateway[] = "https:" "/" "/openapi.alipay.com/gateway.do";
 const char kPaypalBase[] = "https:" "/" "/api-m.paypal.com";
+const char kPaypalHostedBtnDefault[] = "WAGJNGGMCPWXY";
+const char kPaypalWebscr[] = "https:" "/" "/www.paypal.com/cgi-bin/webscr";
+
+std::atomic<bool> g_hostedConfirm{ false };
 
 bool envFlag(const char* name) {
     char buf[8] = {};
@@ -1003,6 +1007,48 @@ TransferOutcome alipayFlow(const ChannelRequest& req, uint32_t flowGen) {
     return TransferOutcome::Timeout;
 }
 
+TransferOutcome paypalHostedFlow(const ChannelRequest& req, uint32_t flowGen,
+                                 const std::string& buttonId) {
+    LiveInfo live;
+    live.active = true;
+    live.kind = 1;
+    live.phase = 3;
+    live.amountCents = req.amountCents;
+    live.outTradeNo = genOutTradeNo();
+    live.approveUrl = std::string(kPaypalWebscr) +
+        "?cmd=_s-xclick&hosted_button_id=" + urlEncode(buttonId) +
+        "&currency_code=USD&amount=" + urlEncode(centsToAmount(req.amountCents)) +
+        "&invoice=" + urlEncode(live.outTradeNo) +
+        "&charset=utf-8&no_shipping=1";
+    publishLive(live);
+    if (!openBrowser(live.approveUrl)) {
+        live.active = false;
+        publishLive(live);
+        return TransferOutcome::Fail;
+    }
+    g_hostedConfirm.store(false, std::memory_order_release);
+    live.phase = 5;
+    publishLive(live);
+    for (;;) {
+        if (cancelRaised(flowGen)) {
+            live.active = false;
+            publishLive(live);
+            return TransferOutcome::Fail;
+        }
+        doDelay(200);
+        if (cancelRaised(flowGen)) {
+            live.active = false;
+            publishLive(live);
+            return TransferOutcome::Fail;
+        }
+        if (g_hostedConfirm.load(std::memory_order_acquire)) {
+            live.active = false;
+            publishLive(live);
+            return TransferOutcome::Ok;
+        }
+    }
+}
+
 TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
     bool mock = mockPaypalEnabled();
     PaypalCreds creds;
@@ -1010,8 +1056,19 @@ TransferOutcome paypalFlow(const ChannelRequest& req, uint32_t flowGen) {
         creds.clientId = "mock-client-id";
         creds.clientSecret = "mock-client-secret";
     } else {
-        std::lock_guard<std::mutex> lk(g_mx);
-        creds = g_ppSet ? g_pp : PaypalCreds();
+        bool useHosted = false;
+        std::string btn;
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            if (g_ppSet) creds = g_pp;
+            if (creds.clientId.empty() || creds.clientSecret.empty()) {
+                useHosted = true;
+                btn = !g_pp.hostedButtonId.empty()
+                          ? g_pp.hostedButtonId
+                          : std::string(kPaypalHostedBtnDefault);
+            }
+        }
+        if (useHosted) return paypalHostedFlow(req, flowGen, btn);
     }
     LiveInfo live;
     live.active = true;
@@ -1614,6 +1671,8 @@ TransferOutcome channelTransport(const ChannelRequest& req) {
 
 void requestCancel() { g_cancelGen.fetch_add(1, std::memory_order_acq_rel); }
 
+void confirmHostedPayment() { g_hostedConfirm.store(true, std::memory_order_release); }
+
 void install() {
     setChannelTransport(&channelTransport);
     setChannelCancelHook(&requestCancel);
@@ -1670,10 +1729,13 @@ bool loadCredentialsFromFile(const wchar_t* path) {
                 g_pp.clientId = pp["client_id"].get<std::string>();
             if (pp.contains("client_secret") && pp["client_secret"].is_string())
                 g_pp.clientSecret = pp["client_secret"].get<std::string>();
+            if (pp.contains("hosted_button_id") && pp["hosted_button_id"].is_string())
+                g_pp.hostedButtonId = pp["hosted_button_id"].get<std::string>();
             if (!g_pp.clientId.empty() && !g_pp.clientSecret.empty()) {
                 g_ppSet = true;
                 any = true;
             }
+            if (!g_pp.hostedButtonId.empty()) any = true;
         }
     }
     return any;

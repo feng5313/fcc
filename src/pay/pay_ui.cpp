@@ -38,7 +38,6 @@ namespace {
 std::mutex g_uiMx;
 
 enum class DlgStage : int { None = 0, Channel, Plan, Confirm, Working, Ok, Fail };
-enum class GiftStage : int { None = 0, Wait, Confirm, Ok, Miss, TooSoon, NotEligible };
 
 struct PayDlgData {
     DlgStage stage = DlgStage::None;
@@ -50,30 +49,16 @@ struct PayDlgData {
     uint32_t gen = 0;
 };
 
-struct GiftDlgData {
-    GiftStage stage = GiftStage::None;
-    double waitStart = 0.0;
-    uint64_t seed = 0;
-};
-
 PayDlgData g_payDlg;
-GiftDlgData g_giftDlg;
 
 ChannelTransport g_transport = nullptr;
 void (*g_cancelHook)() = nullptr;
 int g_defaultChannelOverride = -1;
 int g_defaultChannelCached = -1;
 
-const int kGiftWaitSecs = 30;
-const int kGiftTextN = 7;
 const uint64_t kOweCapCents = 7200;
+const uint64_t kYearPriceCents = 3600;
 const int kChannelFailStrikes = 3;
-
-const char* const kGiftTextKeys[kGiftTextN] = {
-    "pay.wait_billing", "pay.wait_connecting", "pay.wait_calculating",
-    "pay.wait_discount", "pay.wait_verifying", "pay.wait_syncing",
-    "pay.wait_clock"
-};
 
 TransferOutcome defaultTransport(const ChannelRequest&) {
     Sleep(700);
@@ -82,11 +67,6 @@ TransferOutcome defaultTransport(const ChannelRequest&) {
 
 ChannelTransport activeTransport() {
     return g_transport ? g_transport : defaultTransport;
-}
-
-uint32_t lcgNext(uint64_t& s) {
-    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
-    return (uint32_t)(s >> 33);
 }
 
 bool applyPlanPayment(int plan) {
@@ -146,38 +126,10 @@ std::string ftToDateStr(uint64_t fileTime) {
     return std::string(buf);
 }
 
-int giftTextCount() { return kGiftTextN; }
-
-const char* giftTextKey(int index) {
-    if (index < 0) index = 0;
-    index %= kGiftTextN;
-    return kGiftTextKeys[index];
-}
-
-int giftWaitSecs() { return kGiftWaitSecs; }
-
-double giftTextBoundary(int step, uint64_t seed) {
-    if (step <= 0) return 0.0;
-    uint64_t s = seed ? seed : 1;
-    double t = 0.0;
-    for (int i = 0; i < step; i++) {
-        uint32_t r = lcgNext(s);
-        t += 1.2 + ((double)r / 4294967296.0) * 1.3;
-    }
-    return t;
-}
-
-int giftTextIndexAt(double elapsed, uint64_t seed) {
-    if (elapsed <= 0.0) return 0;
-    int idx = 0;
-    while (idx < 1024 && giftTextBoundary(idx + 1, seed) <= elapsed) idx++;
-    return idx % kGiftTextN;
-}
-
 uint64_t planAmountCents(int plan) {
     switch ((PayPlan)plan) {
     case PayPlan::Month: return priceCentsNow();
-    case PayPlan::Year: return 12 * priceCentsNow();
+    case PayPlan::Year: return kYearPriceCents;
     case PayPlan::Settle: return oweCents();
     case PayPlan::Top: return kOweCapCents;
     default: return 0;
@@ -186,26 +138,13 @@ uint64_t planAmountCents(int plan) {
 
 bool planAvailable(int plan) {
     switch ((PayPlan)plan) {
-    case PayPlan::Month: return true;
     case PayPlan::Year: return true;
-    case PayPlan::Settle: return oweCents() > 0;
-    case PayPlan::Top: return oweCents() >= kOweCapCents;
     default: return false;
     }
 }
 
 const char* uiStateStr() {
     std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_giftDlg.stage != GiftStage::None) {
-        switch (g_giftDlg.stage) {
-        case GiftStage::Wait: return "gift:wait";
-        case GiftStage::Confirm: return "gift:confirm";
-        case GiftStage::Ok: return "gift:ok";
-        case GiftStage::Miss: return "gift:miss";
-        case GiftStage::TooSoon: return "gift:too_soon";
-        default: return "gift:not_eligible";
-        }
-    }
     switch (g_payDlg.stage) {
     case DlgStage::Channel: return "dlg:channel";
     case DlgStage::Plan: return "dlg:plan";
@@ -222,11 +161,6 @@ bool payDialogActive() {
     return g_payDlg.stage != DlgStage::None;
 }
 
-bool giftDialogActive() {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    return g_giftDlg.stage != GiftStage::None;
-}
-
 void payDlgOpen() {
     if (g_cancelHook) g_cancelHook();
     std::lock_guard<std::mutex> lk(g_uiMx);
@@ -237,7 +171,6 @@ void payDlgOpen() {
     g_payDlg.amount = 0;
     g_payDlg.credited = false;
     g_payDlg.gen++;
-    g_giftDlg.stage = GiftStage::None;
 }
 
 void payDlgPickChannel(int kind) {
@@ -247,7 +180,8 @@ void payDlgPickChannel(int kind) {
 
 void payDlgPickPlan(int plan) {
     std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Plan && plan >= 0 && plan <= 3)
+    if (g_payDlg.stage == DlgStage::Plan && plan >= 0 && plan <= 3 &&
+        planAvailable(plan))
         g_payDlg.plan = plan;
 }
 
@@ -340,52 +274,11 @@ void payDlgClose() {
     if (g_cancelHook) g_cancelHook();
 }
 
-void giftDlgOpen(uint64_t seed, double nowSec) {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    g_giftDlg.stage = GiftStage::Wait;
-    g_giftDlg.waitStart = nowSec;
-    g_giftDlg.seed = seed;
-    g_payDlg.stage = DlgStage::None;
-    g_payDlg.gen++;
-}
-
-void giftDlgTick(double nowSec) {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_giftDlg.stage != GiftStage::Wait) return;
-    if (nowSec - g_giftDlg.waitStart >= (double)kGiftWaitSecs)
-        g_giftDlg.stage = GiftStage::Confirm;
-}
-
-void giftDlgConfirm() {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_giftDlg.stage != GiftStage::Confirm) return;
-    switch (tryFirstMonthGift()) {
-    case GiftResult::Ok: g_giftDlg.stage = GiftStage::Ok; break;
-    case GiftResult::TooSoon: g_giftDlg.stage = GiftStage::TooSoon; break;
-    case GiftResult::NotEligible: g_giftDlg.stage = GiftStage::NotEligible; break;
-    default: g_giftDlg.stage = GiftStage::Miss; break;
-    }
-}
-
-void giftDlgClose() {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    g_giftDlg.stage = GiftStage::None;
-}
-
 void openPayDialog() {
 #ifndef PAY_UI_CORE_ONLY
     ensureEnvRegistered();
 #endif
     payDlgOpen();
-}
-
-void openFirstMonthGift() {
-#ifndef PAY_UI_CORE_ONLY
-    ensureEnvRegistered();
-    giftDlgOpen((uint64_t)GetTickCount64(), ImGui::GetTime());
-#else
-    giftDlgOpen(0, 0.0);
-#endif
 }
 
 #ifdef PAY_TESTS
@@ -396,11 +289,6 @@ void setChannelTransportForTest(ChannelTransport fn) { g_transport = fn; }
 int payDlgStageForTest() {
     std::lock_guard<std::mutex> lk(g_uiMx);
     return (int)g_payDlg.stage;
-}
-
-int giftDlgStageForTest() {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    return (int)g_giftDlg.stage;
 }
 #endif
 
@@ -444,7 +332,6 @@ void renderAboutPaySection() {
     ensureEnvRegistered();
     uint64_t days = daysUsed();
     uint64_t delDays = deletedDays();
-    uint64_t price = priceCentsNow();
     uint64_t owe = oweCents();
     int y = 0, m = 0, d = 0;
     splitUsedDays(days, y, m, d);
@@ -459,7 +346,8 @@ void renderAboutPaySection() {
         ImGui::TextDisabled(_("pay.excluded_days"), (int)delDays);
     }
     int ch = defaultChannelKind();
-    ImGui::Text(_("pay.unit_price"), moneyFor(ch, price).c_str());
+    ImGui::Text(_("pay.year_price"),
+                moneyFor(ch, planAmountCents((int)PayPlan::Year)).c_str());
     ImGui::Text(_("pay.owe_estimate"), moneyFor(ch, owe).c_str());
 
     bool canPay = days >= 31;
@@ -468,11 +356,6 @@ void renderAboutPaySection() {
     if (!canPay && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", _("pay.not_month_tooltip"));
     ImGui::EndDisabled();
-    if (days < 31) {
-        ImGui::SameLine();
-        if (ImGui::Button(_("pay.first_month_gift"), ImVec2(dpi(150.0f), 0)))
-            giftDlgOpen((uint64_t)GetTickCount64(), ImGui::GetTime());
-    }
     if (owe == 0) {
         ImGui::TextDisabled("%s", _("pay.no_due"));
     }
@@ -586,18 +469,8 @@ void renderPayDialogWindow() {
             if (!planAvailable(p)) continue;
             uint64_t amt = planAmountCents(p);
             char buf[128];
-            if (p == 0)
-                snprintf(buf, sizeof(buf), _("pay.plan_month"),
-                         moneyFor(ch, amt).c_str());
-            else if (p == 1)
-                snprintf(buf, sizeof(buf), _("pay.plan_year"),
-                         moneyFor(ch, amt).c_str());
-            else if (p == 2)
-                snprintf(buf, sizeof(buf), _("pay.plan_settle"),
-                         moneyFor(ch, amt).c_str());
-            else
-                snprintf(buf, sizeof(buf), _("pay.plan_top"),
-                         moneyFor(ch, amt).c_str());
+            snprintf(buf, sizeof(buf), _("pay.plan_year"),
+                     moneyFor(ch, amt).c_str());
             bool picked = (plan == p);
             if (picked) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.26f, 0.59f, 0.98f, 1.0f));
@@ -623,6 +496,9 @@ void renderPayDialogWindow() {
                     ch == 0 ? _("pay.channel_alipay") : _("pay.channel_paypal"));
         ImGui::Dummy(ImVec2(0, 2));
         ImGui::Text(_("pay.confirm_amount"), moneyFor(ch, amt).c_str());
+        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+        ImGui::TextDisabled("%s", _("pay.early_pay_hint"));
+        ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 8));
         float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
         if (ImGui::Button(_("pay.back"), ImVec2(bw, 0))) payDlgGoBack();
@@ -630,41 +506,60 @@ void renderPayDialogWindow() {
         if (ImGui::Button(_("pay.confirm_pay"), ImVec2(bw, 0)))
             payDlgStartTransfer();
     } else if (st == DlgStage::Working) {
-        double ph = fmod(ImGui::GetTime() * 0.6, 1.0);
-        ImGui::ProgressBar((float)ph, ImVec2(-1, 0));
-        ImGui::Text(_("pay.paying"), strikes + 1);
         channel::LiveInfo li = channel::liveInfo();
-        if (li.kind == 0 && li.qrSide > 0) {
-            float avail = ww - ImGui::GetStyle().WindowPadding.x * 2.0f;
-            float disp = dpi(180.0f);
-            if (disp > avail) disp = avail;
-            float cell = disp / (float)li.qrSide;
-            ImVec2 p0 = ImGui::GetCursorScreenPos();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(p0, ImVec2(p0.x + disp, p0.y + disp),
-                              IM_COL32(255, 255, 255, 255));
-            for (int y = 0; y < li.qrSide; y++) {
-                for (int x = 0; x < li.qrSide; x++) {
-                    if (!li.qrModules[(size_t)y * (size_t)li.qrSide + x]) continue;
-                    dl->AddRectFilled(
-                        ImVec2(p0.x + (float)x * cell, p0.y + (float)y * cell),
-                        ImVec2(p0.x + (float)(x + 1) * cell + 0.5f,
-                               p0.y + (float)(y + 1) * cell + 0.5f),
-                        IM_COL32(0, 0, 0, 255));
-                }
-            }
-            ImGui::Dummy(ImVec2(disp, disp));
-            ImGui::Text("%s", _("pay.qr_hint"));
-            ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
-        } else if (li.kind == 1 && !li.approveUrl.empty()) {
+        if (li.kind == 1 && li.phase == 5 && li.active) {
             ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-            ImGui::Text("%s", _("pay.browser_hint"));
+            ImGui::Text("%s", _("pay.pp_hosted_hint"));
             ImGui::PopTextWrapPos();
-            ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
+            ImGui::TextDisabled(_("pay.confirm_amount"),
+                                moneyFor(ch, amount).c_str());
+            ImGui::Dummy(ImVec2(0, 8));
+            float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
+            if (ImGui::Button(_("pay.pp_paid_confirm"), ImVec2(bw, 0)))
+                channel::confirmHostedPayment();
+            ImGui::SameLine();
+            if (ImGui::Button(_("pay.cancel_pay"), ImVec2(bw, 0))) payDlgClose();
+        } else {
+            double ph = fmod(ImGui::GetTime() * 0.6, 1.0);
+            ImGui::ProgressBar((float)ph, ImVec2(-1, 0));
+            ImGui::Text(_("pay.paying"), strikes + 1);
+            if (li.kind == 0 && li.qrSide > 0) {
+                float avail = ww - ImGui::GetStyle().WindowPadding.x * 2.0f;
+                float disp = dpi(180.0f);
+                if (disp > avail) disp = avail;
+                float cell = disp / (float)li.qrSide;
+                ImVec2 p0 = ImGui::GetCursorScreenPos();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(p0, ImVec2(p0.x + disp, p0.y + disp),
+                                  IM_COL32(255, 255, 255, 255));
+                for (int y = 0; y < li.qrSide; y++) {
+                    for (int x = 0; x < li.qrSide; x++) {
+                        if (!li.qrModules[(size_t)y * (size_t)li.qrSide + x])
+                            continue;
+                        dl->AddRectFilled(
+                            ImVec2(p0.x + (float)x * cell, p0.y + (float)y * cell),
+                            ImVec2(p0.x + (float)(x + 1) * cell + 0.5f,
+                                   p0.y + (float)(y + 1) * cell + 0.5f),
+                            IM_COL32(0, 0, 0, 255));
+                    }
+                }
+                ImGui::Dummy(ImVec2(disp, disp));
+                ImGui::Text("%s", _("pay.qr_hint"));
+                ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
+            } else if (li.kind == 1 && !li.approveUrl.empty()) {
+                ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+                ImGui::Text("%s", _("pay.browser_hint"));
+                ImGui::PopTextWrapPos();
+                ImGui::TextDisabled(_("pay.poll_status"), li.polls, li.pollMax);
+            }
         }
     } else if (st == DlgStage::Ok) {
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
                            _("pay.pay_ok"));
+        uint64_t bonus = lastPayBonusDays();
+        if (bonus > 0)
+            ImGui::Text(_("pay.bonus_days"), (unsigned long long)bonus,
+                        lastPayBonusMult());
         ImGui::Dummy(ImVec2(0, 8));
         if (ImGui::Button(_("pay.close"), ImVec2(-1, 0))) payDlgClose();
     } else if (st == DlgStage::Fail) {
@@ -683,72 +578,12 @@ void renderPayDialogWindow() {
     ImGui::End();
 }
 
-void renderGiftDialogWindow() {
-    GiftStage st;
-    double waitStart = 0.0;
-    uint64_t seed = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_uiMx);
-        st = g_giftDlg.stage;
-        waitStart = g_giftDlg.waitStart;
-        seed = g_giftDlg.seed;
-    }
-    if (st == GiftStage::None) return;
-
-    ImGuiIO& io = ImGui::GetIO();
-    float ww = dpi(400.0f);
-    if (ww > io.DisplaySize.x * 0.92f) ww = io.DisplaySize.x * 0.92f;
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(ww, 0), ImGuiCond_Appearing);
-    ImGuiWindowFlags fl = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings;
-    char title[96];
-    snprintf(title, sizeof(title), "%s###PayGiftWin", _("pay.gift_title"));
-    ImGui::Begin(title, nullptr, fl);
-
-    if (st == GiftStage::Wait) {
-        double now = ImGui::GetTime();
-        double elapsed = now - waitStart;
-        if (elapsed < 0.0) elapsed = 0.0;
-        if (elapsed > (double)kGiftWaitSecs) elapsed = (double)kGiftWaitSecs;
-        float frac = (float)(elapsed / (double)kGiftWaitSecs);
-        ImGui::ProgressBar(frac, ImVec2(-1, 0));
-        int idx = giftTextIndexAt(elapsed, seed);
-        ImGui::Text("%s", _(giftTextKey(idx)));
-        int remain = (int)((double)kGiftWaitSecs - elapsed) + 1;
-        if (remain < 0) remain = 0;
-        ImGui::TextDisabled(_("pay.gift_wait_remain"), remain);
-    } else if (st == GiftStage::Confirm) {
-        ImGui::Text("%s", _("pay.grant_confirm"));
-        ImGui::Dummy(ImVec2(0, 8));
-        float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
-        if (ImGui::Button(_("pay.confirm"), ImVec2(bw, 0))) giftDlgConfirm();
-        ImGui::SameLine();
-        if (ImGui::Button(_("pay.cancel"), ImVec2(bw, 0))) giftDlgClose();
-    } else {
-        const char* msg = _("pay.grant_fail_not_month");
-        ImVec4 col(0.9f, 0.4f, 0.4f, 1.0f);
-        if (st == GiftStage::Ok) {
-            msg = _("pay.grant_ok");
-            col = ImVec4(0.31f, 0.86f, 0.31f, 1.0f);
-        } else if (st == GiftStage::TooSoon) {
-            msg = _("pay.gift_too_soon");
-        }
-        ImGui::TextColored(col, "%s", msg);
-        ImGui::Dummy(ImVec2(0, 8));
-        if (ImGui::Button(_("pay.close"), ImVec2(-1, 0))) giftDlgClose();
-    }
-    ImGui::End();
-}
-
 void renderBadgeAndDialogs(const struct ImDrawList* dl, float w, float h) {
     ensureEnvRegistered();
-    giftDlgTick(ImGui::GetTime());
     renderBadgeOverlay(dl, w, h);
     renderPayDialogWindow();
-    renderGiftDialogWindow();
 }
+
 
 #else
 

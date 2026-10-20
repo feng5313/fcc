@@ -1,6 +1,6 @@
 # fcc 发布检查单（release checklist）
 
-> 用途：每次 GitHub Release 发布前逐项核对。对应 docs/pay.md §8 P5-3 / §4.5 updater。
+> 用途：每次 GitHub Release 发布前逐项核对。updater 链路源码：`src/updater.cpp`。
 > 仓库：`feng5313/fcc`　产物：`fcc-setup-<M.m.b>-x64.exe`
 
 ---
@@ -74,13 +74,20 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
       `curl -H "Accept: application/vnd.github+json" -H "User-Agent: fcc/x"`
       `https://api.github.com/repos/feng5313/fcc/releases/latest`
       → `tag_name` / `body` / `assets[0].browser_download_url` 三字段齐备
-- [ ] 更新 docs/pay.md 实施实况（若有链路变更）
+- [ ] 若付费/更新链路有变更，同步更新本检查单对应小节
 
 ---
 
-## 7. 付费体系发布节（docs/pay.md §4.4 / §8 P9；2026-09-14 P9 核查）
+## 7. 付费体系发布节（2026-10-20 更新；付费方式：仅年度付费）
 
 > 适用于任何包含付费体系（src/pay/、tools/paycrypt、seal 流程）的发布。
+> 付费方式实况（2026-10-20，事务#2288）：**仅年付**，固定 36.00（CNY/USD 1:1）；
+> 月付/结清/顶格方案与首月礼遇入口已按风主令移除。
+> 通道实况：PayPal = Payments Standard 托管按钮（内嵌默认 hosted_button_id，
+> `FCC_PAY_CREDS_FILE` JSON 的 `paypal.hosted_button_id` 可覆盖；浏览器付款 +
+> 用户「我已完成付款」诚信确认落账；client_id/secret 齐全时自动切换 Orders API
+> 自动确认）；支付宝当面付 = 自动确认（凭据仍待作者注入，未注入时 3 次失败
+> → 通道故障豁免）。
 
 ### 7.1 源码形态（入库态）
 
@@ -114,9 +121,9 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 54、`update.*` 18、`crash.*` 22、`star.*` 8、
+  `pay.*` 40、`update.*` 18、`crash.*` 22、`star.*` 8、
   `editor.fcp_newer_readonly`（P7）各 1
-- [ ] src 内 `_()` 引用的全部 key 六语齐备（核查工具 temp/p9_i18n_check.py）
+- [ ] src 内 `_()` 引用的全部 key 六语齐备
 
 ### 7.4 版本一致性
 
@@ -133,14 +140,19 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ### 7.6 LICENSE 与文档
 
-- [ ] LICENSE：中文「人民币 36 元/年」「72 元」两年封顶、英文 USD 36/72、
-  1:1 币种、6.1 大陆主体/履约地；旧价（99/118/低至 5 元/月）零残留
-  （核查工具 temp/p9_license_check.py）
-- [ ] AGENTS.md / pay_stub.h / paycrypt --help / docs/pay.md §0 四处
-  AI 协作协议声明一致
+- [ ] LICENSE 中英文条款逐条严格一致（第二条 2.1~2.7：后付费/金额以付费界面
+  为准/提前付费捐赠+随机 2~10 倍免费时长/系统重置与硬件更换可能计费重置；
+  6.4 中英不一致以中文为准）；金额与倍率语义与 `src/pay/pay_core.cpp`
+  实现一致（年费 3600 分、drawBonusMult 2~10）
+- [ ] AGENTS.md / pay_stub.h 文件头 / paycrypt --help 三处
+  AI 协作协议声明一致（docs/pay.md 已作废删除，2026-10-20）
+- [ ] PayPal 托管按钮核对：作者 paypal.com 按钮设置中金额与产品年费一致
+  （36 USD；若按钮端保存了固定金额则以按钮端为准，客户端 amount 参数
+  仅在按钮未保存金额时生效）
 
 ---
 
-> 维护：docs/pay.md §4.5（updater 设计）/ §8 P5（实施实况）/ §4.4（seal 流程）。
+> 维护：updater 链路设计见 `src/updater.cpp` 头注释与本文档；
+> seal 流程见 tests/pay/README.md。
 > 发布模板与 updater 解析规则必须同步修改（`src/updater.cpp` extractSha256 /
 > parseReleaseJson 与本文件 §2/§3）。

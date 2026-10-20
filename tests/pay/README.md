@@ -2,7 +2,7 @@
 
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标。P3 起（风主令 2026-09-13）
 付费源码**开发期明文直编 `src/pay/`**（上线 github 前才 seal 加密，开关
-`FCC_PAY_SEAL` 见 CMakeLists.txt 与 docs/pay.md §4.4.1）；`secrets/plaintext/`
+`FCC_PAY_SEAL` 见 CMakeLists.txt）；`secrets/plaintext/`
 保留为 seal 用明文主档（不入库）。
 `/DPAY_TESTS` 暴露 `setClockForTest` / `setPathsForTest` 等测试钩子（交付版不含；
 同时禁用 P2 运行期抽查线程，避免测试进程出现后台线程）。
@@ -48,7 +48,7 @@ python build_pay_tests\qr_xcheck.py
 | `OFF`（默认，开发期） | `build.bat <cfg>` | fcc 直编 `src/pay/` 7 明文；`paycrypt genint --plain` 对明文算哈希生成 `pay_integrity.cpp`（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，不依赖 secrets/） |
 | `ON`（上线前 seal） | `cmake -DFCC_PAY_SEAL=ON ...` | decryptset 解密编译 + genint 密文哈希表（P2 原链路） |
 
-上线前 seal 步骤（docs/pay.md §4.4.1）：
+上线前 seal 步骤：
 ① `secrets/plaintext/` 与 `src/pay/` 明文同步 → `build_pay_tests\seal.bat`
 （encrypt×7 + verify×7，需 `secrets/pay_master.key`）
 ② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h`
@@ -70,10 +70,10 @@ build_pay_tests\paycrypt.exe verify --in src\pay\pay_core.cpp.enc ^
 ```
 
 密钥落点：A=CMakeLists `_rs_cache_ca` / B=build.bat `PAY_SHARD_B` / C=paycrypt 内嵌 /
-D=pay_stub.h `kResCacheSalt4[8]` / E=`.enc` 头。全部在仓库内可复原（docs/pay.md §4.4.1
-诚实声明：提高门槛而非绝对防护）。**密钥明文只存 `secrets/`（不入库、不入日志）。**
+D=pay_stub.h `kResCacheSalt4[8]` / E=`.enc` 头。全部在仓库内可复原
+（诚实声明：提高门槛而非绝对防护）。**密钥明文只存 `secrets/`（不入库、不入日志）。**
 
-## 篡改演练（P2 验收，docs/pay.md §7「篡改演练」）
+## 篡改演练（P2 验收）
 
 预期三态：篡改版 = **无 UI、无 stdout、不退出、CPU<1%**（静默失效循环）；正常版不受影响。
 演练观测工具：`build_tamper_test\{findpid,pidpath,winenum,cpudelta}.py`（按确切路径定位进程/
@@ -137,7 +137,7 @@ del /q build_tamper_test\*.exe build_tamper_test\*.bak build_tamper_test\*.txt 2
 git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄漏
 ```
 
-## 覆盖矩阵（单测，对应 docs/pay.md §7）
+## 覆盖矩阵（单测）
 
 | 组 | 内容 |
 |----|------|

@@ -1,4 +1,4 @@
-# fcc Lua API 版本与废弃管理（P7 · docs/pay.md §4.7）
+# fcc Lua API 版本与废弃管理（P7）
 
 > 维护者须知：本文档与 `src/compat.h` 的 `kLuaApiVersion` 常量、
 > `tests/compat/compat_tests.cpp` T28 常量契约断言**三处同步维护**。
