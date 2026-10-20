@@ -2785,6 +2785,13 @@ int main(int argc, char **argv) {
   // (dx11FsOverlayEnsure/Present), 零CPU拉伸零UPLW
   static uint32_t s_fsParticleTex = 0;
   static int s_fsParticleTexW = 0, s_fsParticleTexH = 0;
+  // #2281 粒子层SRV adopt基线 — 任何销毁 s_particleTex/s_fishTex/
+  // s_fsParticleTex 的路径必须同步清零对应基线: 否则恢复渲染时RT的SRV
+  // 指针未变 → consume判定"已adopt"跳过重新adopt → 纹理恒0=粒子层永久
+  // 隐形(经"特效:无"档再回高档粒子不显示的根因; 也覆盖无发射器清理路径)
+  static ID3D11ShaderResourceView* s_mainSrvAdopted = nullptr;
+  static ID3D11ShaderResourceView* s_fishSrvAdopted = nullptr;
+  static ID3D11ShaderResourceView* s_fsSrvAdopted = nullptr;
   // DComp overlay创建失败(无DComp环境)→永久停用, 防每帧刷错误日志
   static bool s_fsOvlDead = false;
   // 0=idle 1=running 2=init_ready 3=failed
@@ -3037,9 +3044,6 @@ int main(int argc, char **argv) {
   // RT SRV生命周期归粒子系统(RT重建时指针变化); adopt条目=external登记
   // (destroy只摘登记不Release) — 指针未变时零开销, 变化时destroy旧+re-adopt。
   auto consumeParticleFrameDX = [&](const PwResult& r) {
-    static ID3D11ShaderResourceView* s_mainSrvAdopted = nullptr;
-    static ID3D11ShaderResourceView* s_fishSrvAdopted = nullptr;
-    static ID3D11ShaderResourceView* s_fsSrvAdopted = nullptr;
     static bool s_z6FirstConsume = false;
     if (!s_z6FirstConsume && r.rendered) {
       s_z6FirstConsume = true;
@@ -6741,15 +6745,18 @@ int main(int argc, char **argv) {
         s_particleTex = 0;
         s_particleTexW = 0;
         s_particleTexH = 0;
+        s_mainSrvAdopted = nullptr;   // #2281 清adopt基线,否则RT未重建时回档永不重adopt=粒子永久隐形
         if (s_fishTex) {                  // 水下层一并清理 (#9888)
           dx11DestroyTexture(s_fishTex);
           s_fishTex = 0;
           s_fishTexW = s_fishTexH = 0;
+          s_fishSrvAdopted = nullptr;     // #2281 同上
         }
         if (s_fsParticleTex) {                // FS纹理一并清理
           dx11DestroyTexture(s_fsParticleTex);
           s_fsParticleTex = 0;
           s_fsParticleTexW = s_fsParticleTexH = 0;
+          s_fsSrvAdopted = nullptr;           // #2281 同上
         }
         dx11FsOverlayClearPresent();          // 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();               // overlay隐藏
@@ -7168,6 +7175,7 @@ int main(int argc, char **argv) {
           dx11DestroyTexture(s_fsParticleTex);
           s_fsParticleTex = 0;
           s_fsParticleTexW = s_fsParticleTexH = 0;
+          s_fsSrvAdopted = nullptr;   // #2281 清adopt基线
         }
         dx11FsOverlayClearPresent(); // 隐藏前清空交换链(防重显闪旧帧)
         platformFsOverlayHide();
@@ -7177,10 +7185,12 @@ int main(int argc, char **argv) {
         dx11DestroyTexture(s_particleTex);   // external条目=只摘登记
         s_particleTex = 0;
         s_particleTexW = 0; s_particleTexH = 0;
+        s_mainSrvAdopted = nullptr;   // #2281 清adopt基线
         if (s_fishTex) {                  // 水下层一并清理 (#9888)
           dx11DestroyTexture(s_fishTex);
           s_fishTex = 0;
           s_fishTexW = s_fishTexH = 0;
+          s_fishSrvAdopted = nullptr;   // #2281 清adopt基线
         }
       }
 
