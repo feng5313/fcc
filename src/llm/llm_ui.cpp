@@ -48,11 +48,96 @@ char g_input[4096] = "";
 static std::vector<std::string>& hist() { return g_config.llmPromptHistory; }
 std::string g_inputBackup;        // 输入框文本帧末快照(历史列表Del恢复用)
 bool g_histOpen = false;         // 历史列表浮窗开
-int g_histSel = 0;              // 选中项索引
+int g_histSel = 0;              // 选中项索引(-1=无预选)
 bool g_inputClearReq = false;   // 发送后清空输入框(经callback执行)
 std::string g_inputReplace;     // 历史选中替换输入框内容(经callback执行)
 bool g_cursorFirstLine = true;  // 光标在首行(上键弹历史的前提; 多行编辑时光标
                                 // 在>1行则上键归光标移动, 不弹列表)
+bool g_cursorAtEnd = true;      // 光标在文本末尾(Del删历史项前提, 对齐webui)
+int g_progEditFrame = -1;       // 程序性清空/替换执行帧号(该帧豁免自动弹出)
+// ── 过滤视图(对齐peng webui历史列表): 输入文本分词过滤+高亮 ──
+std::vector<int> g_histFiltered;        // 过滤后hist()索引(最新在前)
+std::vector<std::string> g_filterTerms; // 过滤词(小写)
+bool g_filterOr = false;                // true=词间OR(|分组), false=AND(空格分词)
+
+// ASCII小写化(UTF-8多字节>127原样保留, 中文按原文精确匹配)
+static std::string asciiLower(const std::string& s) {
+    std::string r = s;
+    for (char& c : r)
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return r;
+}
+
+// 过滤词解析(对齐webui parseSearchTerms): 无'|'时空格分词全AND;
+// 含'|'时各组内词全部作为OR候选
+static void parseFilterTerms(const std::string& text) {
+    g_filterTerms.clear();
+    g_filterOr = text.find('|') != std::string::npos;
+    std::string cur;
+    auto push = [&] {
+        if (!cur.empty()) { g_filterTerms.push_back(asciiLower(cur)); cur.clear(); }
+    };
+    for (char c : text) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '|') push();
+        else cur += c;
+    }
+    push();
+}
+
+// 重算过滤视图: 大小写不敏感包含匹配; 无过滤词=全部(索引直通)
+static void refilterHistory() {
+    g_histFiltered.clear();
+    for (int i = 0; i < (int)hist().size(); i++) {
+        if (g_filterTerms.empty()) { g_histFiltered.push_back(i); continue; }
+        std::string lc = asciiLower(hist()[i]);
+        if (g_filterOr) {
+            for (const auto& t : g_filterTerms)
+                if (lc.find(t) != std::string::npos) {
+                    g_histFiltered.push_back(i); break;
+                }
+        } else {
+            bool all = true;
+            for (const auto& t : g_filterTerms)
+                if (lc.find(t) == std::string::npos) { all = false; break; }
+            if (all) g_histFiltered.push_back(i);
+        }
+    }
+}
+
+// 高亮渲染单行: 匹配词段黄色/其余默认(选中态提亮), 逐段AddText精确排布
+static void renderHistItemText(const ImVec2& pos, const std::string& s,
+                               bool sel) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImU32 colBase = ImGui::GetColorU32(sel ? ImGuiCol_Text : ImGuiCol_Text);
+    ImU32 colHit = ImGui::GetColorU32(ImGuiCol_PlotHistogramHovered);  // 高亮
+    if (sel) colHit = IM_COL32(255, 230, 120, 255);   // 选中项高亮亮黄
+    float x = pos.x;
+    float y = pos.y;
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t best = std::string::npos, bestLen = 0;
+        for (const auto& t : g_filterTerms) {
+            if (t.empty()) continue;
+            size_t p = asciiLower(s.substr(i)).find(t);   // 简洁优先(≤120字符/行)
+            if (p != std::string::npos && (best == std::string::npos || p < best)) {
+                best = p; bestLen = t.size();
+            }
+        }
+        if (best == std::string::npos) {
+            dl->AddText(ImVec2(x, y), colBase, s.c_str() + i);
+            break;
+        }
+        if (best > 0) {   // 匹配前普通段
+            std::string seg = s.substr(i, best);
+            dl->AddText(ImVec2(x, y), colBase, seg.c_str());
+            x += ImGui::CalcTextSize(seg.c_str(), nullptr, false).x;
+        }
+        std::string hit = s.substr(i + best, bestLen);   // 匹配段高亮
+        dl->AddText(ImVec2(x, y), colHit, hit.c_str());
+        x += ImGui::CalcTextSize(hit.c_str(), nullptr, false).x;
+        i += best + bestLen;
+    }
+}
 
 void pushHistory(const std::string& s) {
     std::string t = s;
@@ -73,15 +158,18 @@ int inputEditCallback(ImGuiInputTextCallbackData* d) {
     if (g_inputClearReq) {
         g_inputClearReq = false;
         if (d->BufTextLen > 0) d->DeleteChars(0, d->BufTextLen);
+        g_progEditFrame = ImGui::GetFrameCount();   // 程序修改帧: 豁免自动弹出
     } else if (!g_inputReplace.empty()) {
         std::string s;
         s.swap(g_inputReplace);
         if (d->BufTextLen > 0) d->DeleteChars(0, d->BufTextLen);
         if (!s.empty()) d->InsertChars(0, s.c_str());
+        g_progEditFrame = ImGui::GetFrameCount();   // 程序修改帧: 豁免自动弹出
     }
     g_cursorFirstLine = true;
     for (int i = 0; i < d->CursorPos && i < d->BufTextLen; i++)
         if (d->Buf[i] == '\n') { g_cursorFirstLine = false; break; }
+    g_cursorAtEnd = d->CursorPos >= d->BufTextLen;  // Del删历史项前提
     return 0;
 }
 
@@ -403,6 +491,7 @@ void renderChatWindow() {
     if (!ImGui::Begin(_("AI助手"), &open)) {
         g_open = open;
         g_winFocused = false;
+        g_histOpen = false;   // 窗口收起: 列表状态不残留到下次开窗
         ImGui::End();
         return;
     }
@@ -416,6 +505,7 @@ void renderChatWindow() {
         } else {
             setChatWindowOpen(false);
             g_winFocused = false;
+            g_histOpen = false;   // 关窗重置列表状态
             ImGui::End();
             return;
         }
@@ -620,30 +710,68 @@ void renderChatWindow() {
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
         !ImGui::IsKeyDown(ImGuiMod_Shift))
         send = true;
-    // ── 提示词历史键控: 上键(光标在首行)弹出 / 上下选择 / Tab替换 / Del删除 ──
-    if (ImGui::IsItemFocused() && !g_histOpen && !hist().empty() &&
-        ImGui::IsKeyPressed(ImGuiKey_UpArrow) && g_cursorFirstLine) {
+    // ── 提示词历史显示/隐藏(对齐peng webui机制) ──
+    // 行数(自动弹出限≤2行, 多行文本匹配无意义)
+    int inputLines = 1;
+    for (const char* p = g_input; *p; ++p)
+        if (*p == '\n') inputLines++;
+    bool inputEmpty = g_input[0] == '\0';
+    // 自动弹出: 用户键入(非程序替换帧)使文本变化+非空+≤2行 → 弹出且无预选
+    if (!g_histOpen && ImGui::IsItemFocused() && ImGui::IsItemEdited() &&
+        ImGui::GetFrameCount() != g_progEditFrame && !inputEmpty &&
+        inputLines <= 2 && !hist().empty()) {
         g_histOpen = true;
-        g_histSel = 0;
+        g_histSel = -1;   // 无预选: 上键→最新, 下键→最老
     }
-    if (g_histOpen && !hist().empty()) {
-        if (g_histSel >= (int)hist().size()) g_histSel = 0;
-        if (ImGui::IsKeyPressed(ImGuiKey_Tab)) {  // 选中项替换输入框
-            g_inputReplace = hist()[g_histSel];
+    // 自动关闭: 输入空/超2行(文本编辑态, 不再是查历史)
+    if (g_histOpen && (inputEmpty || inputLines > 2)) g_histOpen = false;
+    // 手动弹出: 上键+光标首行+≤2行(多行编辑上下键归光标移动)
+    if (ImGui::IsItemFocused() && !g_histOpen && !hist().empty() &&
+        inputLines <= 2 && ImGui::IsKeyPressed(ImGuiKey_UpArrow) &&
+        g_cursorFirstLine) {
+        g_histOpen = true;
+        g_histSel = 0;   // 直选最新
+    }
+    // 过滤重算(输入文本分词; 64条×120字符≈μs级, 每帧直算无缓存失效问题)
+    parseFilterTerms(std::string(g_input));
+    refilterHistory();
+    // 匹配为0: 关闭(有过滤词才可能; 无过滤词=历史空, 上方守卫已拦)
+    if (g_histOpen && g_histFiltered.empty()) g_histOpen = false;
+    // ── 历史键控: 循环导航/Tab替换/Del删除(对齐webui) ──
+    if (g_histOpen && !g_histFiltered.empty()) {
+        int N = (int)g_histFiltered.size();
+        if (g_histSel >= N) g_histSel = -1;   // 过滤集缩小: 回无预选
+        if (ImGui::IsKeyPressed(ImGuiKey_Tab)) {
+            if (g_histSel >= 0)   // 选中项替换输入框; 无选中=仅收起列表
+                g_inputReplace = hist()[g_histFiltered[g_histSel]];
             g_histOpen = false;
-            g_focusInput = true;   // Tab会移走输入框焦点, 替换后回焦输入框
-        } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && g_histSel > 0) {
-            g_histSel--;
-        } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) &&
-                   g_histSel < (int)hist().size() - 1) {
-            g_histSel++;
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
-            // 删除选中历史项并持久化。激活的输入框widget同帧也消费了Del
-            // (删除光标后字符), 用帧末快照经callback恢复抵消, 保输入文本不变
-            hist().erase(hist().begin() + g_histSel);
-            if (g_histSel >= (int)hist().size()) g_histSel = (int)hist().size() - 1;
-            if (hist().empty()) g_histOpen = false;
-            g_inputReplace = g_inputBackup;
+            g_focusInput = true;   // Tab会移走输入框焦点, 回焦输入框
+        } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+            // 循环: 无预选→最新(0); 0→最老(N-1); 其余-1
+            g_histSel = (g_histSel <= 0) ? ((g_histSel == -1) ? 0 : N - 1)
+                                         : g_histSel - 1;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+            // 循环: 无预选→最老(N-1); N-1→最新(0); 其余+1
+            g_histSel = (g_histSel == -1) ? N - 1 : (g_histSel + 1) % N;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Delete) && g_histSel >= 0 &&
+                   g_cursorAtEnd) {
+            // 删除选中历史项并持久化(仅光标在文本末尾, 对齐webui; 末尾处
+            // widget的Del本无字符可删, 快照恢复仅为选区等边缘case兜底)
+            hist().erase(hist().begin() + g_histFiltered[g_histSel]);
+            if (hist().empty()) {
+                g_histOpen = false;
+                g_histSel = -1;
+            } else {
+                refilterHistory();   // 重算过滤集(选中项已变索引)
+                if (g_histFiltered.empty()) {
+                    g_histOpen = false;
+                    g_histSel = -1;
+                } else {
+                    if (g_histSel >= (int)g_histFiltered.size())
+                        g_histSel = (int)g_histFiltered.size() - 1;
+                }
+            }
+            g_inputReplace = g_inputBackup;   // 兜底恢复(widget消费Del时)
             settingsSave();
         } else if (!inputActive) {
             g_histOpen = false;   // 输入框失焦(点击他处/Tab移焦)即关列表
@@ -697,14 +825,25 @@ void renderChatWindow() {
         }
     }
 
-    // ── 历史列表浮窗(输入框上方; 点击项=Tab同款替换; 失焦/Esc/Tab自动关) ──
-    if (g_histOpen && !hist().empty()) {
+    // ── 历史列表浮窗(输入框上方; 过滤视图+匹配高亮; 点击项=Tab同款替换) ──
+    if (g_histOpen && !g_histFiltered.empty()) {
+        const float fpY = ImGui::GetStyle().FramePadding.y;  // Selectable垂直内边距
+        const float lineH = ImGui::GetTextLineHeight();      // 纯文本行高
+        const float rowH = lineH + fpY * 2.0f;               // 单行Selectable高
         const float itemH = ImGui::GetTextLineHeightWithSpacing();
         const int kMaxRows = 8;
-        int rows = (int)hist().size() < kMaxRows ? (int)hist().size()
-                                                 : kMaxRows;
+        int N = (int)g_histFiltered.size();
+        int rows = N < kMaxRows ? N : kMaxRows;
+        float listH = rows * rowH + (rows - 1) * ImGui::GetStyle().ItemSpacing.y;
+        // footer: 匹配计数+操作提示(对齐webui的计数提示与Tab气泡意图)
+        char footer[128];
+        if (g_filterTerms.empty())
+            snprintf(footer, sizeof(footer), _("共%d条  Tab选用 Del删除 Esc关闭"), N);
+        else
+            snprintf(footer, sizeof(footer), _("匹配%d/%d条  Tab选用 Del删除 Esc关闭"),
+                     N, (int)hist().size());
         float W = inputRectMax.x - inputRectMin.x;
-        float H = rows * itemH + ImGui::GetStyle().WindowPadding.y * 2;
+        float H = listH + itemH + ImGui::GetStyle().WindowPadding.y * 2;
         ImVec2 pos(inputRectMin.x, inputRectMin.y - H - 4);
         if (pos.y < 8) pos.y = inputRectMax.y + 4;   // 上方放不下→输入框下方
         ImGui::SetNextWindowPos(pos);
@@ -723,23 +862,38 @@ void renderChatWindow() {
                              ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_NoFocusOnAppearing)) {
-            for (int i = 0; i < (int)hist().size(); i++) {
-                std::string label = hist()[i];
-                if (label.size() > 120) label = label.substr(0, 120) + "…";
-                for (char& c : label)  // 单行化显示(换行→空格)
-                    if (c == '\n' || c == '\r') c = ' ';
-                bool sel = (i == g_histSel);
-                ImGui::PushID(i);
-                if (ImGui::Selectable(label.c_str(), sel)) {  // 点击=替换
-                    g_inputReplace = hist()[i];
-                    g_histOpen = false;
-                    g_focusInput = true;   // 点击移走焦点, 替换后回焦输入框
+                             ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoScrollbar)) {
+            // 项区(固定高度子区, 滚轮滚动可见项外条目; NoScrollbar仅隐藏条)
+            if (ImGui::BeginChild("##hist_items", ImVec2(0, listH),
+                                  ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar)) {
+                for (int i = 0; i < N; i++) {
+                    std::string label = hist()[g_histFiltered[i]];
+                    if (label.size() > 120) label = label.substr(0, 120) + "…";
+                    for (char& c : label)  // 单行化显示(换行→空格)
+                        if (c == '\n' || c == '\r') c = ' ';
+                    bool sel = (i == g_histSel);
+                    ImGui::PushID(i);
+                    ImVec2 tp = ImGui::GetCursorScreenPos();  // 行左上角
+                    if (ImGui::Selectable("##h", sel, 0,
+                                          ImVec2(-FLT_MIN, rowH))) {  // 整行可点
+                        g_inputReplace = hist()[g_histFiltered[i]];
+                        g_histOpen = false;
+                        g_focusInput = true;   // 点击移走焦点, 替换后回焦输入框
+                    }
+                    ImGui::PopID();
+                    // overlay高亮文本(Selectable内标签位; 匹配词高亮黄)
+                    renderHistItemText(ImVec2(tp.x + ImGui::GetStyle().ItemSpacing.x,
+                                              tp.y + fpY),
+                                       label, sel);
+                    if (sel && !ImGui::IsItemVisible())
+                        ImGui::SetScrollHereY();   // 键盘选中项滚动可见
                 }
-                ImGui::PopID();
-                if (sel && !ImGui::IsItemVisible())
-                    ImGui::SetScrollHereY();   // 键盘选中项滚动可见
             }
+            ImGui::EndChild();
+            // footer(不可交互)
+            ImGui::TextDisabled("%s", footer);
         }
         ImGui::End();
         ImGui::PopStyleVar();
