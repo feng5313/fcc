@@ -1646,13 +1646,16 @@ void frame() {
                                                             : s_dome[s_domeWrite].srv;
     ID3D11ShaderResourceView* cloudPrev = (s_domePrev >= 0) ? s_dome[s_domePrev].srv
                                                             : nullptr;
-    // fade=周期进度(设计原意,行444): 连续追赶循环下EMA收敛到轮换间隔
-    // (~0.13s)=快照链连续混合, 云演化/光照平滑无跳变; 手动tod单跳后EMA
-    // ≈0.28s光照快速过渡; 稳态=快照周期(云形演化全周期线性混合)。
-    // (#10816b) smoothstep混合曲线: 线性lerp在α=0/1处混合速率突变=
-    // 重影呼吸边缘生硬("阶梯顿挫"感来源之一), 两端减速柔化过渡。
-    double cb01 = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
-        ? std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0;
+    // (#10816c) 混合进度=快照时间戳归一: α=ageShow/(ageShow+agePrev) —
+    // 与轮换节奏(光照追赶0.13s/稳态0.4s交替)数学恒同步。旧"fade=固定时长"
+    // 与实际间隔错配时 α 提前到 1 → 纯 show 停滞 → 轮换瞬间 α 重置 0 画面
+    // 跳回旧 prev 再 fade = 每周期一次巨大跳变(追赶→稳态切换后 fade 残留
+    // 0.13s vs 间隔 0.4s, 风主实锤); 时戳归一自动适配任意节奏无状态错配。
+    // smoothstep 保留(混合两端减速柔化)。
+    double ageS = std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
+    double ageP = std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
+    double cb01 = (s_domePrev >= 0 && ageS + ageP > 1e-4)
+        ? std::min(1.0, std::max(0.0, ageS / (ageS + ageP))) : 1.0;
     cb.cloudBlend = (float)(cb01 * cb01 * (3.0 - 2.0 * cb01));
     cb.cloudWind2[0] = st.cloudWindX * 0.6f;   // 与 march 同值 (advection 补偿标度
     cb.cloudWind2[1] = st.cloudWindZ * 0.6f;   // 必须一致, 否则快照错位重影)
