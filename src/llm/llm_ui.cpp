@@ -711,8 +711,16 @@ void renderChatWindow() {
         ImGui::SetNextWindowSize(ImVec2(W, H));
         ImGui::SetNextWindowBgAlpha(0.96f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+        // Tooltip标志=层1渲染(GetWindowDisplayLayer): 始终在所有普通窗口之上。
+        // 否则焦点重排(FocusWindow→BringWindowToDisplayFront把AI助手主窗口移到
+        // g.Windows末尾=渲染最上层)会把本弹窗压在主窗口输出区之下。
+        // PopupBg补偿: Tooltip窗口背景取PopupBg, 压回WindowBg保持原观感
+        ImGui::PushStyleColor(ImGuiCol_PopupBg,
+                              ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
         if (ImGui::Begin("##llm_history", nullptr,
-                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                         ImGuiWindowFlags_Tooltip |  // 层1置顶(见上注)
+                             ImGuiWindowFlags_NoTitleBar |
+                             ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoFocusOnAppearing)) {
@@ -735,6 +743,7 @@ void renderChatWindow() {
         }
         ImGui::End();
         ImGui::PopStyleVar();
+        ImGui::PopStyleColor();   // PopupBg→WindowBg补偿
     }
 
     // ── 最底: 状态栏单行(状态词高亮色 + 步/时长/工具/debug地址 + 工作目录 + 浏览) ──
