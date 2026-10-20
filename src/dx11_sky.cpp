@@ -467,7 +467,6 @@ static DomeSnap s_snap = {};
 static double s_morphPhase = 0.0;
 static double s_morphLastT = -1.0;
 static double s_swapT = -1.0, s_cycleDur = 0.53;
-static float s_fadeDur = -1.0f;   // (#10813) 轮换fade: >0=追赶轮换短fade(光照快跟), <0=稳态周期EMA
 static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
@@ -1376,10 +1375,6 @@ void frame() {
                 if (s_domeBlock >= 64) {
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
                     s_domeBlock = 0;
-                    // (#10813) 追赶而来的轮换(参数突变/光照漂移)=短fade:
-                    // 光照快速跟上; 稳态轮换=周期EMA fade(云形演化全周期
-                    // 线性混合平滑)。
-                    s_fadeDur = s_domeFull ? 0.12f : -1.0f;
                     s_domeFull = false;
                     if (s_domeShow >= 0) {
                         int freed = s_domePrev >= 0 ? s_domePrev : -1;
@@ -1641,11 +1636,11 @@ void frame() {
                                                             : s_dome[s_domeWrite].srv;
     ID3D11ShaderResourceView* cloudPrev = (s_domePrev >= 0) ? s_dome[s_domePrev].srv
                                                             : nullptr;
-    // (#10813) fade时长: 追赶轮换(参数突变/光照漂移)=0.12s短fade(光照快跟,
-    // advection已对齐残差≈0); 稳态轮换=周期EMA(云形演化全周期线性混合)。
-    double cloudFade = s_fadeDur > 0.0f ? (double)s_fadeDur : s_cycleDur;
-    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && cloudFade > 1e-3)
-        ? (float)std::min(1.0, (now - s_swapT) / cloudFade) : 1.0f;
+    // fade=周期进度(设计原意,行444): 连续追赶循环下EMA收敛到轮换间隔
+    // (~0.13s)=快照链连续混合, 云演化/光照平滑无跳变; 手动tod单跳后EMA
+    // ≈0.28s光照快速过渡; 稳态=快照周期(云形演化全周期线性混合)。
+    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
+        ? (float)std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0f;
     cb.cloudWind2[0] = st.cloudWindX * 0.6f;   // 与 march 同值 (advection 补偿标度
     cb.cloudWind2[1] = st.cloudWindZ * 0.6f;   // 必须一致, 否则快照错位重影)
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
