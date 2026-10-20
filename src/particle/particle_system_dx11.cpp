@@ -658,9 +658,9 @@ bool ParticleSystem::init(int maxParticles) {
     // buffer刚以initData=最新快照创建, 无需再上传(且init线程禁碰context
     // — uploadVariantParamsDX走updSub, 仅owner主线程可用); 直接清脏标。
     variantDirty_.exchange(false);
-    // ---- 渲染目标(RGBA8+D24+鱼MRT; 子任务E消费) — 半分辨率(#2281性能,
-    // 与render()处同规则: NDC基准不变的下采样渲染, 详见该处注释) ----
-    gpu_->ensureRenderTarget(std::max(screenW_ / 2, 1), std::max(screenH_ / 2, 1));
+    // ---- 渲染目标(RGBA8+D24+鱼MRT; 子任务E消费) — 全分辨率(#10813 风主令
+    // 恢复; P3半分已否决, 与render()处同规则, 详见该处注释) ----
+    gpu_->ensureRenderTarget(std::max(screenW_, 1), std::max(screenH_, 1));
     // ---- 程序集构建(#2217/#2228铁律: init线程只D3DCompile产blob,
     //      Create*Shader归主线程首帧ensureAdoptInitProgs换装 —
     //      Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径,
