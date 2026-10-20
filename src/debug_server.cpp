@@ -1495,25 +1495,24 @@ bool debugServerCapturePending() {
 
 void debugServerCaptureFrameTick() {
 #ifdef FCC_USE_DX11
-    // #2100 暂停呈现+同步回读: 旧版同步 Map 是 GPU 队列同步点 — Copy 排在
-    // 呈现线程 Present 的 flip 之后, 显存紧张/DWM 取帧慢 (实测 presFps=2 →
-    // 500ms/帧) 时 Map 阻塞渲染线程 500ms+ = 截图超时+画面停更("卡死")。
-    // Map(DO_NOT_WAIT)/QUERY_EVENT 轮询实测在此驱动+GPU争用下 Copy 4s+ 不
-    // 完成 (flip 等待级联)。根治: 暂停呈现线程 (无新 flip 入队) → 等其退
-    // 出 Present 调用 → Copy+同步 Map (GPU 队列无 flip 阻挡, 几十ms 级) →
-    // 恢复呈现。代价: 单次截图呈现暂停 ~50-600ms (呈现线程最坏在 Present
-    // 中等 DWM 一次取帧)。
+    // #2100/#2300 非阻塞回读: 本函数运行在主(渲染)线程帧循环 — 任何阻塞式
+    // GPU等待都会在GPU争用时卡死主线程(AI助手本机LLM推理共卡GPU时Copy+Map
+    // 实测可达数秒, 主线程>5s无心跳→watchdog判死弹窗"自动退出")。
+    // 方案: stage0建staging+提交Copy(立即返回) → 每帧Map(DO_NOT_WAIT)轮询,
+    // WAS_STILL_DRAWING=下帧再试, 2.5s预算内未完成=截图失败。主线程永不阻塞。
+    // (同步Map旧版假设"sceneTex自有资源Map即时完成"在GPU被外部负载饱和时不成立)
     static ID3D11Texture2D* s_staging = nullptr;
     static int s_stW = 0, s_stH = 0;
-    static int s_stage = 0;          // 0=待协调 1=等呈现空闲 2=回读完成
+    static int s_stage = 0;          // 0=待提交Copy 1=回读轮询中
     static double s_copySubmitT = 0.0;
+    static int s_subW = 0, s_subH = 0;      // stage1轮询中请求的提交参数
+    static bool s_subFull = false;
     DX11Ctx& dx = g_dx11;
     auto fail = [&] {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
         g_snap.done = true; g_snap.ok = false;
         g_snap.cv.notify_all();
         if (s_staging) { s_staging->Release(); s_staging = nullptr; s_stW = s_stH = 0; }
-        dx11PresentSetPaused(false);
         s_stage = 0;
     };
     if (!dx.swapChain || !dx.device || !dx.context) { fail(); return; }
@@ -1522,12 +1521,19 @@ void debugServerCaptureFrameTick() {
     bool fullFrame = false;
     {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
-        if (!g_snap.pending || g_snap.done) return;
+        if (!g_snap.pending || g_snap.done) {
+            // 请求方已超时取走/作废: 残留stage=1的轮询状态归零(staging保留复用)
+            s_stage = 0;
+            return;
+        }
         x = g_snap.x; y = g_snap.y; w = g_snap.w; h = g_snap.h;
         fullFrame = g_snap.fullFrame;
     }
-    dbgPrint("[snapDiag] tick stage=%d w=%d h=%d\n", s_stage, w, h);
     if (w <= 0 && h <= 0 && !fullFrame) { fail(); return; }
+    // 竞态防护: 旧请求超时作废与新请求同帧接力时(pending短暂false→true),
+    // stage1残留的旧Copy轮询参数与新请求不符 → 作废重提交(防staging尺寸错配)
+    if (s_stage == 1 && (w != s_subW || h != s_subH || fullFrame != s_subFull))
+        s_stage = 0;
     auto steadyNow = [] {
         return std::chrono::duration<double>(
                    std::chrono::steady_clock::now().time_since_epoch())
@@ -1535,19 +1541,10 @@ void debugServerCaptureFrameTick() {
     };
 
     if (s_stage == 0) {
+        // ── 提交阶段(每请求一次): 建staging+提交CopySubresourceRegion ──
+        // 数据源: fullFrame=backbuffer(含ImGui, 本tick在Present前, Copy排在本帧
+        // flip之前); 否则sceneTex(自有离屏场景RT, 无flip交互)。
         s_copySubmitT = steadyNow();
-        s_stage = 1;
-        // sceneTex 源无 flip 阻挡 — 同帧直接回读 (下方 stage==1 分支)
-    }
-    if (s_stage == 1) {
-        // #2100 数据源改 sceneTex (自有离屏场景RT): backbuffer 源的 Copy 排        // 在 GPU 队列中等待 DWM 取帧的 flip 之后 — DWM 被共卡 AI 任务饿死时
-        // Present/flip 阻塞可达数秒 (pause 呈现也救不了已入队的 flip),
-        // Copy+Map 跟着卡 = 三版方案全败根因。sceneTex 是我们完全拥有的
-        // 资源, 无 flip 交互, Map 即时完成。差异: 不含 ImGui UI (调试
-        // 场景截图无碍)。
-        // (#2219) fullFrame: 抓 backbuffer 全帧(含 ImGui)。本 tick 在主循环
-        // Present 之前调用, 此处提交的 Copy 排在本帧 flip 之前, Map 即时。
-        // 坐标=窗口客户区像素。
         if (fullFrame) {
             ID3D11Texture2D* bb = nullptr;
             HRESULT hrb = dx.swapChain->GetBuffer(
@@ -1583,38 +1580,62 @@ void debugServerCaptureFrameTick() {
                                               &box);
             bb->Release();
         } else {
-        if (!dx.sceneTex) { fail(); return; }
-        D3D11_TEXTURE2D_DESC d;
-        dx.sceneTex->GetDesc(&d);
-        const int W = (int)d.Width, H = (int)d.Height;
-        x = x < 0 ? 0 : (x >= W ? W - 1 : x);
-        y = y < 0 ? 0 : (y >= H ? H - 1 : y);
-        w = (w <= 0 || x + w > W) ? (W - x) : w;
-        h = (h <= 0 || y + h > H) ? (H - y) : h;
-        if (w <= 0 || h <= 0) { fail(); return; }
-        if (!s_staging || s_stW != w || s_stH != h) {
-            if (s_staging) { s_staging->Release(); s_staging = nullptr; }
-            D3D11_TEXTURE2D_DESC sd = d;
-            sd.Width = (UINT)w; sd.Height = (UINT)h;
-            sd.MipLevels = 1; sd.ArraySize = 1;
-            sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
-            sd.Usage = D3D11_USAGE_STAGING;
-            sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            sd.MiscFlags = 0;
-            if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &s_staging)) || !s_staging) {
-                fail(); return;
+            if (!dx.sceneTex) { fail(); return; }
+            D3D11_TEXTURE2D_DESC d;
+            dx.sceneTex->GetDesc(&d);
+            const int W = (int)d.Width, H = (int)d.Height;
+            x = x < 0 ? 0 : (x >= W ? W - 1 : x);
+            y = y < 0 ? 0 : (y >= H ? H - 1 : y);
+            w = (w <= 0 || x + w > W) ? (W - x) : w;
+            h = (h <= 0 || y + h > H) ? (H - y) : h;
+            if (w <= 0 || h <= 0) { fail(); return; }
+            if (!s_staging || s_stW != w || s_stH != h) {
+                if (s_staging) { s_staging->Release(); s_staging = nullptr; }
+                D3D11_TEXTURE2D_DESC sd = d;
+                sd.Width = (UINT)w; sd.Height = (UINT)h;
+                sd.MipLevels = 1; sd.ArraySize = 1;
+                sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+                sd.Usage = D3D11_USAGE_STAGING;
+                sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                sd.MiscFlags = 0;
+                if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &s_staging)) || !s_staging) {
+                    fail(); return;
+                }
+                s_stW = w; s_stH = h;
             }
-            s_stW = w; s_stH = h;
-        }
-        D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
-                       (UINT)(x + w), (UINT)(y + h), 1u };
-        dx.context->CopySubresourceRegion(s_staging, 0, 0, 0, 0,
-                                          dx.sceneTex, 0, &box);
+            D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
+                           (UINT)(x + w), (UINT)(y + h), 1u };
+            dx.context->CopySubresourceRegion(s_staging, 0, 0, 0, 0,
+                                              dx.sceneTex, 0, &box);
         }   // !fullFrame
+        dx.context->Flush();   // DO_NOT_WAIT前提: 确保Copy已提交GPU队列
+                               // (运行时批处理未Flush时Map可能永远WAS_STILL_DRAWING)
+        s_subW = w; s_subH = h; s_subFull = fullFrame;   // 轮询期参数快照
+        s_stage = 1;
+        dbgPrint("[snapDiag] copy submitted %dx%d full=%d\n", w, h,
+                 (int)fullFrame);
+        // 落到下方Map轮询(首帧即尝试, GPU闲时同帧完成)
+    }
+    if (s_stage == 1) {
+        // ── 回读轮询: DO_NOT_WAIT非阻塞Map, 未就绪下一帧再试 ──
         D3D11_MAPPED_SUBRESOURCE mp;
-        if (FAILED(dx.context->Map(s_staging, 0, D3D11_MAP_READ, 0, &mp))) {
+        HRESULT hr = dx.context->Map(s_staging, 0, D3D11_MAP_READ,
+                                     D3D11_MAP_FLAG_DO_NOT_WAIT, &mp);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            // GPU未完成Copy(共卡负载争用): 2.5s预算内下帧重试, 主线程不阻塞
+            if (steadyNow() - s_copySubmitT > 2.5) {
+                dbgPrint("[snapDiag] readback timeout %.0fms\n",
+                         (steadyNow() - s_copySubmitT) * 1000.0);
+                fail();
+            }
+            return;
+        }
+        if (FAILED(hr) || !mp.pData) {
+            dbgPrint("[snapDiag] Map failed hr=0x%08lx\n", (unsigned long)hr);
             fail(); return;
         }
+        dbgPrint("[snapDiag] readback ready %.1fms\n",
+                 (steadyNow() - s_copySubmitT) * 1000.0);
         // RGBA 紧凑转储(顶行优先)。后备缓冲=B8G8R8A8_UNORM: 内存字节序
         // [0]=B [1]=G [2]=R [3]=A → 重排为 RGBA。
         std::vector<uint8_t> rgba((size_t)w * h * 4);

@@ -1261,7 +1261,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         g_config.windEnabled = enabled; // 同步到config以持久化
         v.showToast(enabled ? _("微风开") : _("微风关"));
       } else if (action == "toggle_softbody") {
-        g_config.sbEnabled = !g_config.sbEnabled;
+        setRuntimeSbEnabled(!g_config.sbEnabled); // 含本图swActive覆盖路由(#10838)
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_particle_panel") {
@@ -1286,7 +1286,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 新增文件立即热重载(watcher线程≤150ms拾取, 绕过常规节流/静默窗)
         hotreload::requestForceScan();
       } else if (action == "toggle_cloth") {
-        g_config.clothEnabled = !g_config.clothEnabled;
+        setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")
                                           : _("全图布料: 关"));
         v.needsUpdate = true;
@@ -2114,6 +2114,17 @@ static void processKeyboard(double curTime) {
 
       // 捕获键长按repeat不触发keybind(边沿按下路径同样跳过)
       if (down && plugins().queryInputCaptured(glfwKey)) {
+        auto itR = s_repeatStates.find(glfwKey);
+        if (itR != s_repeatStates.end())
+          itR->second.wasDown = false;
+        continue;
+      }
+
+      // AI助手窗口持有键盘焦点 / 任意ImGui输入控件激活(重命名/搜索框等):
+      // repeatable导航操作(切图/缩放/微调...)不触发 — 方向键归输入框光标移动
+      // (边沿分发循环同款守卫; 缺守卫曾致AI输入框内按住方向键连续切图/缩放)
+      if (down && (llm::wantsKeyCapture() ||
+                   ImGui::GetIO().WantCaptureKeyboard)) {
         auto itR = s_repeatStates.find(glfwKey);
         if (itR != s_repeatStates.end())
           itR->second.wasDown = false;

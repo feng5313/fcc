@@ -855,20 +855,29 @@ static std::string encryptLlmApiKey(const std::string &plain) {
   return s;
 }
 static std::string decryptLlmApiKey(const std::string &s) {
-  if (s.rfind("dpapi:", 0) != 0) return s;   // 旧明文
-  static const signed char rev[256] = {
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-      62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,-1,
-      0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,
-      -1,-1,-1,-1,-1,-1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,
-      43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1};
+  if (s.rfind("dpapi:", 0) != 0)
+    return s; // 旧明文
+  // 反查表程序化构建(硬编码表曾错位: 'A'→-1、134+字符→0, 解密必败把
+  // "dpapi:..."原文当key发出 → 服务端401)
+  static signed char rev[256];
+  static bool revInit = [] {
+    memset(rev, -1, sizeof(rev));
+    int v = 0;
+    const char *b64t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123"
+                       "456789+/";
+    for (int i = 0; b64t[i]; i++)
+      rev[(unsigned char)b64t[i]] = (signed char)(v++);
+    return true;
+  }();
+  (void)revInit;
   std::vector<BYTE> blob;
   blob.reserve(s.size());
   for (size_t i = 6; i < s.size(); i++) {
-    if (s[i] == '=' || s[i] == '\n' || s[i] == '\r') continue;
+    if (s[i] == '=' || s[i] == '\n' || s[i] == '\r')
+      continue;
     int v = rev[(unsigned char)s[i]];
-    if (v < 0) return s;   // 损坏 → 原样返回
+    if (v < 0)
+      return std::string(); // 损坏 → 空串(绝不能把密文原文当key用)
     blob.push_back((BYTE)v);
   }
   // 6bit流 → 字节
@@ -887,7 +896,7 @@ static std::string decryptLlmApiKey(const std::string &s) {
   DATA_BLOB in{(DWORD)bytes.size(), (BYTE *)bytes.data()};
   DATA_BLOB out{};
   if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, 0, &out))
-    return s;
+    return std::string(); // 解密失败 → 空串(跨机器/损坏密文)
   std::string plain((const char *)out.pbData, out.cbData);
   LocalFree(out.pbData);
   return plain;
@@ -976,7 +985,9 @@ static json configToJson() {
   j["interaction"]["mouse_update_fps"] = g_config.mouseFps;
   // Physics - softbody
   // 注意: PhysicsParams管理的字段使用gp(全局默认值), 非PhysicsParams字段使用g_config
-  j["softbody"]["enabled"] = g_config.sbEnabled;
+  // 效果开关(sbEnabled/clothEnabled/airwaveEnabled)也是PhysicsParams管理字段
+  // (#10838: 本图swActive覆盖会写入g_config运行时值, 持久化必须用gp防污染)
+  j["softbody"]["enabled"] = gp.swSb;
   j["softbody"]["gravity"] = g_config.sbGravity;
   j["softbody"]["physics_fps"] = g_config.physicsFps;
   j["softbody"]["scale"] = gp.sbScale;
@@ -1001,7 +1012,7 @@ static json configToJson() {
   j["softbody"]["rmb_drag_strength"] = g_config.sbRmbDragStrength;
   j["softbody"]["rmb_hold_duration"] = g_config.rmbHoldDuration;
   // Physics - cloth
-  j["cloth"]["enabled"] = g_config.clothEnabled;
+  j["cloth"]["enabled"] = gp.swCloth;
   j["cloth"]["mesh_divisions"] = gp.sbClothMeshDivisions;
   j["cloth"]["mass"] = gp.sbClothMass;
   j["cloth"]["damping"] = gp.sbClothDamping;
@@ -1060,7 +1071,7 @@ static json configToJson() {
   j["ornament"]["sway_damp"] = g_config.ornSwayDamp;
   // AirWave (PhysicsParams管理的字段用gp, 开关/基础参数用g_config)
   j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
-  j["airwave"]["enabled"] = g_config.airwaveEnabled;
+  j["airwave"]["enabled"] = gp.swAirwave;
   j["airwave"]["base_force"] = g_config.airwaveBaseForce;
   j["airwave"]["volume"] = gp.airwaveVolume;
   j["airwave"]["duration"] = gp.airwaveDuration;
@@ -3306,19 +3317,19 @@ void renderContextMenu() {
     if (!isVid && !g_fastRenderMode) {
     ImGui::Separator();
     if (ImGui::BeginMenu(_("物理模拟"))) {
-      // 布料模拟
-      if (ImGui::MenuItem(_("布料开关"),
+      // 局部物理
+      if (ImGui::MenuItem(_("局部物理"),
                           g_config.sbEnabled ? _("ON") : nullptr)) {
-        g_config.sbEnabled = !g_config.sbEnabled;
+        setRuntimeSbEnabled(!g_config.sbEnabled); // 含本图覆盖路由(#10838)
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
-      // 全图布料
-      if (ImGui::MenuItem(_("全图布料开关"),
+      // 全图动感
+      if (ImGui::MenuItem(_("全图动感"),
                           g_config.clothEnabled ? _("ON") : nullptr)) {
-        g_config.clothEnabled = !g_config.clothEnabled;
+        setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")
                                           : _("全图布料: 关"));
         v.needsUpdate = true;
@@ -4460,7 +4471,14 @@ void renderSettingsWindow() {
             g_config.lyricsShadowR = d.lyricsShadowR;
             g_config.lyricsShadowG = d.lyricsShadowG;
             g_config.lyricsShadowB = d.lyricsShadowB;
-            g_config.airwaveEnabled = d.airwaveEnabled;
+            // 声浪开关经全局本体恢复(#10838): 本图swActive覆盖优先, 无覆盖
+            // 时同步运行时g_config(其余float参数保持现状直写g_config)
+            systemPhysics().swAirwave = d.airwaveEnabled;
+            {
+              auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+              if (!(pit != g_overlay.imagePhysics.end() && pit->second.swActive))
+                g_config.airwaveEnabled = d.airwaveEnabled;
+            }
             g_config.airwaveBaseForce = d.airwaveBaseForce;
             g_config.airwaveVolume = d.airwaveVolume;
             g_config.airwaveDuration = d.airwaveDuration;
@@ -4541,7 +4559,14 @@ void renderSettingsWindow() {
 
         // ---- 声浪系统 ----
         ImGui::Dummy(ImVec2(0, 4));
-        configCheckbox(_("声浪系统"), &g_config.airwaveEnabled);
+        {
+          // 设置窗口绑运行时有效值(g_config), 修改经路由写入正确数据源(#10838)
+          bool awOn = g_config.airwaveEnabled;
+          if (ImGui::Checkbox(_("声浪系统"), &awOn)) {
+            setRuntimeAirwaveEnabled(awOn);
+            s_configDirty = true;
+          }
+        }
         if (g_config.airwaveEnabled) {
           configSliderFloat(_("声浪基础力度"), &g_config.airwaveBaseForce, 0.0f, 0.2f, "%.3f");
           configSliderFloat(_("声浪力度系数"), &g_config.airwaveVolume, 0, 2, "%.2f");
@@ -4681,7 +4706,10 @@ void renderSettingsWindow() {
           // physicsFps由常规-FPS模式组的恢复默认##display重置, 布料重置不含
           // PhysicsParams管理的字段恢复到系统参数本体(systemPhysics), 非覆盖字段恢复g_config
           PhysicsParams &gp = systemPhysics();
-          g_config.sbEnabled = d.sbEnabled; g_config.sbGravity = d.sbGravity;
+          // sbEnabled不直接写g_config(#10838): 由下方applySystemPhysicsToRuntime
+          // 统一应用(本图swActive覆盖优先, 无覆盖时恢复默认到运行时)
+          g_config.sbGravity = d.sbGravity;
+          systemPhysics().swSb = d.sbEnabled; // 开关全局本体
           g_config.sbMinMass = d.sbMinMass; g_config.sbMeshDivisions = d.sbMeshDivisions;
           gp.sbMass = d.sbMass; gp.sbIterations = d.sbIterations;
           gp.sbDamping = d.sbDamping; gp.sbStiffness = d.sbStiffness;
@@ -4694,7 +4722,14 @@ void renderSettingsWindow() {
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
       }
-      configCheckbox(_("布料开关"), &g_config.sbEnabled);
+      {
+        // 设置窗口绑运行时有效值(g_config), 修改经路由写入正确数据源(#10838)
+        bool sbOn = g_config.sbEnabled;
+        if (ImGui::Checkbox(_("局部物理"), &sbOn)) {
+          setRuntimeSbEnabled(sbOn);
+          s_configDirty = true;
+        }
+      }
       configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f,
                         "%.1f");
 
@@ -4720,7 +4755,9 @@ void renderSettingsWindow() {
         if (ImGui::SmallButton(_("恢复默认##fullcloth"))) {
           FccConfig d{};
           PhysicsParams &gp = systemPhysics();
-          g_config.clothEnabled = d.clothEnabled;
+          // clothEnabled不直接写g_config(#10838): 由下方applySystemPhysicsToRuntime
+          // 统一应用(本图swActive覆盖优先, 无覆盖时恢复默认到运行时)
+          gp.swCloth = d.clothEnabled;
           gp.sbClothMeshDivisions = d.sbClothMeshDivisions;
           gp.sbClothMass = d.sbClothMass; gp.sbClothDamping = d.sbClothDamping;
           gp.sbClothStiffness = d.sbClothStiffness; gp.sbClothSpringK = d.sbClothSpringK;
@@ -4731,7 +4768,14 @@ void renderSettingsWindow() {
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
       }
-      configCheckbox(_("全图布料开关"), &g_config.clothEnabled);
+      {
+        // 设置窗口绑运行时有效值(g_config), 修改经路由写入正确数据源(#10838)
+        bool clothOn = g_config.clothEnabled;
+        if (ImGui::Checkbox(_("全图动感"), &clothOn)) {
+          setRuntimeClothEnabled(clothOn);
+          s_configDirty = true;
+        }
+      }
       sysSliderInt(_("全图布料网格"), &systemPhysics().sbClothMeshDivisions, 8,
                    120);
       sysSliderFloat(_("全图布料质量"), &systemPhysics().sbClothMass, 0.01f, 30.0f,
@@ -6220,6 +6264,14 @@ void renderPhysicsParamsWindow() {
     params.hidden = v.imageHidden;
     params.topmost = imageAlwaysOnTop();
   }
+  // 效果开关同基线原则 (#10838): 无swActive覆盖时以当前运行时有效值为初值
+  // (g_config承载有效值 — 本图airwaveActive声浪覆盖时airwaveSoundField已含)
+  if (!params.swActive) {
+    params.swCloth = g_config.clothEnabled;
+    params.swSb = g_config.sbEnabled;
+    params.swAirwave = g_config.airwaveEnabled;
+    params.swSoundField = g_config.airwaveSoundField;
+  }
 
   float initW = 520.0f;
   float initH = 400.0f; // 默认仅"设置"展开(其余折叠), 高度相应减小(可调)
@@ -6320,6 +6372,35 @@ void renderPhysicsParamsWindow() {
       params.settingsActive = true;
       g_overlay.save(imgPath);
       applyAlwaysOnTop(); // 立即生效(经 imageAlwaysOnTop 读本图覆盖)
+    }
+
+    // 效果开关 (阴影/隐藏/顶置下方一行, per-image覆盖全局 #10838):
+    // 全图动感/局部物理/声浪/声场 — 勾选即激活swActive覆盖并立即生效
+    // (写g_config运行时值, 各系统每帧直读), 切图保持本图值
+    if (ImGui::Checkbox(_("全图动感"), &params.swCloth)) {
+      params.swActive = true;
+      g_config.clothEnabled = params.swCloth;
+      g_overlay.save(imgPath);
+      v.needsUpdate = true; // 全图布料启停 → 重建渲染
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox(_("局部物理"), &params.swSb)) {
+      params.swActive = true;
+      g_config.sbEnabled = params.swSb;
+      g_overlay.save(imgPath);
+      v.needsUpdate = true; // 布料物理启停 → 重建渲染
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox(_("声浪"), &params.swAirwave)) {
+      params.swActive = true;
+      g_config.airwaveEnabled = params.swAirwave;
+      g_overlay.save(imgPath); // frameUpdateAirwave 每帧同步生效
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox(_("声场"), &params.swSoundField)) {
+      params.swActive = true;
+      g_config.airwaveSoundField = params.swSoundField;
+      g_overlay.save(imgPath); // frameUpdateAirwave 每帧同步生效
     }
 
     // 背景音乐: 路径输入框 + 浏览按钮
@@ -6512,6 +6593,7 @@ void renderPhysicsParamsWindow() {
     g_overlay.imagePhysics.erase(imgPath);
     // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
     getGlobalPhysicsDefaults().applyToConfig(g_config);
+    getGlobalPhysicsDefaults().applySwitchesToConfig(g_config); // 效果开关(#10838)
     g_overlay.save(imgPath);
     bgm::stop();    // 设置(含背景音乐)一并清除
     // 调光调色/滤镜/美颜一并清除: 丢弃未落盘编辑→重置默认→删除adjust字段

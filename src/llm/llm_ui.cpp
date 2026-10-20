@@ -42,6 +42,46 @@ namespace {
 bool g_open = false;
 char g_input[4096] = "";
 
+// ── 提示词历史(最新在前/去重/上限64): 上键弹列表/上下选择/Tab或点击替换 ──
+std::vector<std::string> g_history;
+bool g_histOpen = false;         // 历史列表浮窗开
+int g_histSel = 0;              // 选中项索引
+bool g_inputClearReq = false;   // 发送后清空输入框(经callback执行)
+std::string g_inputReplace;     // 历史选中替换输入框内容(经callback执行)
+bool g_cursorFirstLine = true;  // 光标在首行(上键弹历史的前提; 多行编辑时光标
+                                // 在>1行则上键归光标移动, 不弹列表)
+
+void pushHistory(const std::string& s) {
+    std::string t = s;
+    while (!t.empty() && (t.back() == '\n' || t.back() == '\r' ||
+                          t.back() == ' ' || t.back() == '\t'))
+        t.pop_back();   // 去尾空白(回车插入的\n)保证去重一致性
+    if (t.empty()) return;
+    g_history.erase(
+        std::remove(g_history.begin(), g_history.end(), t), g_history.end());
+    g_history.insert(g_history.begin(), std::move(t));
+    if (g_history.size() > 64) g_history.resize(64);
+}
+
+// InputText程序化编辑(ImGui官方途径): 激活态下外部直接改buf会被内部
+// TextA状态回写还原(ImGui 1.92 InputTextEx末尾strcmp守卫), 清空/替换
+// 必须经callback的DeleteChars/InsertChars同步内部状态。
+int inputEditCallback(ImGuiInputTextCallbackData* d) {
+    if (g_inputClearReq) {
+        g_inputClearReq = false;
+        if (d->BufTextLen > 0) d->DeleteChars(0, d->BufTextLen);
+    } else if (!g_inputReplace.empty()) {
+        std::string s;
+        s.swap(g_inputReplace);
+        if (d->BufTextLen > 0) d->DeleteChars(0, d->BufTextLen);
+        if (!s.empty()) d->InsertChars(0, s.c_str());
+    }
+    g_cursorFirstLine = true;
+    for (int i = 0; i < d->CursorPos && i < d->BufTextLen; i++)
+        if (d->Buf[i] == '\n') { g_cursorFirstLine = false; break; }
+    return 0;
+}
+
 // 配置编辑缓冲(首次开窗从 g_config 加载; 修改即应用)
 bool g_cfgLoaded = false;
 char g_cfgUrl[512] = "";
@@ -366,12 +406,16 @@ void renderChatWindow() {
 
     // 键盘焦点在本窗口(输入框/任意控件): 供input_handler全键拦截判定
     g_winFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    // Esc: 隐藏窗口(会话内容/输入保留, 不清session); 消费后不透传全局keybind
+    // Esc: 历史列表开时只关列表; 否则隐藏窗口(会话内容/输入保留, 不清session)
     if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        setChatWindowOpen(false);
-        g_winFocused = false;
-        ImGui::End();
-        return;
+        if (g_histOpen) {
+            g_histOpen = false;
+        } else {
+            setChatWindowOpen(false);
+            g_winFocused = false;
+            ImGui::End();
+            return;
+        }
     }
 
     json st = getStatus();
@@ -558,14 +602,51 @@ void renderChatWindow() {
     }
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     // 运行中仍可输入(预编辑下一句); Enter发送由!running守卫, 不会误发
+    // CallbackAlways: 程序化清空/替换(发送后清框/历史选中替换)在callback内
+    // 执行 — 激活态外部改buf会被ImGui内部TextA状态回写还原(发送后输入框
+    // 不清空bug根因)
     ImGui::InputTextMultiline("##llm_input", g_input, sizeof(g_input),
-                              ImVec2(-96, 72), ImGuiInputTextFlags_None);
+                              ImVec2(-96, 72), ImGuiInputTextFlags_CallbackAlways,
+                              inputEditCallback);
+    bool inputActive = ImGui::IsItemActive();
+    ImVec2 inputRectMin = ImGui::GetItemRectMin();
+    ImVec2 inputRectMax = ImGui::GetItemRectMax();
     // Enter发送(运行中亦可: startChat自动中止当前轮+接新指令) / Shift+Enter换行
     if (ImGui::IsItemFocused() &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter) ||
          ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) &&
         !ImGui::IsKeyDown(ImGuiMod_Shift))
         send = true;
+    // ── 提示词历史键控: 上键(光标在首行)弹出 / 上下选择 / Tab替换 ──
+    if (ImGui::IsItemFocused() && !g_histOpen && !g_history.empty() &&
+        ImGui::IsKeyPressed(ImGuiKey_UpArrow) && g_cursorFirstLine) {
+        g_histOpen = true;
+        g_histSel = 0;
+    }
+    if (g_histOpen && !g_history.empty()) {
+        if (g_histSel >= (int)g_history.size()) g_histSel = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_Tab)) {  // 选中项替换输入框
+            g_inputReplace = g_history[g_histSel];
+            g_histOpen = false;
+            g_focusInput = true;   // Tab会移走输入框焦点, 替换后回焦输入框
+        } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && g_histSel > 0) {
+            g_histSel--;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) &&
+                   g_histSel < (int)g_history.size() - 1) {
+            g_histSel++;
+        } else if (!inputActive) {
+            g_histOpen = false;   // 输入框失焦(点击他处/Tab移焦)即关列表
+        }
+    }
+    // 非激活态兜底: 直接改buf安全(激活态必须经callback, 见InputText注释)
+    if (g_inputClearReq && !inputActive) {
+        g_input[0] = '\0';
+        g_inputClearReq = false;
+    }
+    if (!g_inputReplace.empty() && !inputActive) {
+        snprintf(g_input, sizeof(g_input), "%s", g_inputReplace.c_str());
+        g_inputReplace.clear();
+    }
     g_inputFocused = ImGui::IsItemFocused();   // 透传守卫: 含running只读态
     if (g_input[0] == '\0') {   // 占位提示(输入框内左上, 灰色)
         ImVec2 rmin = ImGui::GetItemRectMin();
@@ -597,8 +678,50 @@ void renderChatWindow() {
         }
         if (hasText) {
             startChat(g_input);   // 运行中: 中止当前轮自动接新指令
-            g_input[0] = '\0';
+            pushHistory(g_input);   // 记入提示词历史(最新在前/去重)
+            g_inputClearReq = true; // 清空输入框(激活态经callback/否则兜底)
+            g_histOpen = false;
         }
+    }
+
+    // ── 历史列表浮窗(输入框上方; 点击项=Tab同款替换; 失焦/Esc/Tab自动关) ──
+    if (g_histOpen && !g_history.empty()) {
+        const float itemH = ImGui::GetTextLineHeightWithSpacing();
+        const int kMaxRows = 8;
+        int rows = (int)g_history.size() < kMaxRows ? (int)g_history.size()
+                                                    : kMaxRows;
+        float W = inputRectMax.x - inputRectMin.x;
+        float H = rows * itemH + ImGui::GetStyle().WindowPadding.y * 2;
+        ImVec2 pos(inputRectMin.x, inputRectMin.y - H - 4);
+        if (pos.y < 8) pos.y = inputRectMax.y + 4;   // 上方放不下→输入框下方
+        ImGui::SetNextWindowPos(pos);
+        ImGui::SetNextWindowSize(ImVec2(W, H));
+        ImGui::SetNextWindowBgAlpha(0.96f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+        if (ImGui::Begin("##llm_history", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing)) {
+            for (int i = 0; i < (int)g_history.size(); i++) {
+                std::string label = g_history[i];
+                if (label.size() > 120) label = label.substr(0, 120) + "…";
+                for (char& c : label)  // 单行化显示(换行→空格)
+                    if (c == '\n' || c == '\r') c = ' ';
+                bool sel = (i == g_histSel);
+                ImGui::PushID(i);
+                if (ImGui::Selectable(label.c_str(), sel)) {  // 点击=替换
+                    g_inputReplace = g_history[i];
+                    g_histOpen = false;
+                    g_focusInput = true;   // 点击移走焦点, 替换后回焦输入框
+                }
+                ImGui::PopID();
+                if (sel && !ImGui::IsItemVisible())
+                    ImGui::SetScrollHereY();   // 键盘选中项滚动可见
+            }
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
     }
 
     // ── 最底: 状态栏单行(状态词高亮色 + 步/时长/工具/debug地址 + 工作目录 + 浏览) ──
