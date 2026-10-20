@@ -1,9 +1,9 @@
 // ============================================================================
 // 自动匹配轮廓 — 环边界像素提取(append):
-//   U(mask≠0) 且 4邻域触及目标泛洪区域(gFlag, 仅存在于~U):
-//     外扩(mode=1): 目标=O(窗口边界经~U可达); U触及工作窗边也算边界
-//                   (泄漏语义由CPU端重试/拒绝裁定)
-//     收缩(mode=0): 目标=I(线框多边形内部~U泛洪可达 — 恒与原线框相关)
+//   外扩(mode=1): gFlag=窗口边经~U泛洪的外侧区; U触及gFlag=外缘;
+//                 U触及工作窗边也算边界(泄漏语义由CPU端重试/拒绝裁定)
+//   收缩(mode=0): gFlag=线框多边形内部掩码; 边界 = M=U∩内部 的边缘像素
+//                 (自身U∧内部, 4邻触及 ¬U∨¬内部∨出窗) — 结果恒⊆原线框#10785
 //   输出: gOut[i] = (x<<16)|y (原子的独占索引), gCounter[0]=总数,
 //         gCounter[1]=泄漏标志(U触及工作窗边)
 // ============================================================================
@@ -39,12 +39,27 @@ void main(uint3 tid : SV_DispatchThreadID) {
     bool onBorder = x == 0 || y == 0 || x == gW - 1 || y == gH - 1;
     if (onBorder)
         InterlockedOr(gCounter[1], 1); // 泄漏: U抵达工作窗边(CPU重试/拒绝)
-    bool touch = (x > 0 && gFlag[int2(x - 1, y)] != 0) ||
-                 (x < gW - 1 && gFlag[int2(x + 1, y)] != 0) ||
-                 (y > 0 && gFlag[int2(x, y - 1)] != 0) ||
-                 (y < gH - 1 && gFlag[int2(x, y + 1)] != 0);
-    if (gDir == 1 && onBorder)
-        touch = true; // 外扩: 工作窗边=泛洪区延续(终轮全图时=图像边缘)
+    bool touch;
+    if (gDir == 1) {
+        // 外扩: 触及外侧泛洪区; 工作窗边=泛洪区延续(终轮全图时=图像边缘)
+        touch = (x > 0 && gFlag[int2(x - 1, y)] != 0) ||
+                (x < gW - 1 && gFlag[int2(x + 1, y)] != 0) ||
+                (y > 0 && gFlag[int2(x, y - 1)] != 0) ||
+                (y < gH - 1 && gFlag[int2(x, y + 1)] != 0) || onBorder;
+    } else {
+        // 收缩: M=U∩线框内部 的边缘 — 自身须在线框内,
+        // 邻像素 ¬U 或 ¬线框内 或 出窗(=M外)
+        if (gFlag[int2(x, y)] == 0) return;
+        touch = onBorder ||
+                (x > 0 && (gMask[int2(x - 1, y)] == 0 ||
+                           gFlag[int2(x - 1, y)] == 0)) ||
+                (x < gW - 1 && (gMask[int2(x + 1, y)] == 0 ||
+                                gFlag[int2(x + 1, y)] == 0)) ||
+                (y > 0 && (gMask[int2(x, y - 1)] == 0 ||
+                           gFlag[int2(x, y - 1)] == 0)) ||
+                (y < gH - 1 && (gMask[int2(x, y + 1)] == 0 ||
+                                gFlag[int2(x, y + 1)] == 0));
+    }
     if (!touch) return;
     uint idx;
     InterlockedAdd(gCounter[0], 1, idx);

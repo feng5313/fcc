@@ -5059,6 +5059,7 @@ int main(int argc, char **argv) {
                        g_viewer.pendingFbxPath.c_str(),
                        g_viewer.currentSource.c_str());
               g_viewer.pendingFbxPath.clear();
+              g_viewer.fbxPlayer.unload();   // #2300 迟到场景一并释放(防面板残留)
           } else if (g_viewer.fbxPlayer.isLoaded()) {
               g_viewer.fbxPlayer.update(0); // 首帧渲染
               const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();

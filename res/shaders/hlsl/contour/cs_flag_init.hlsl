@@ -1,15 +1,15 @@
 // ============================================================================
-// 自动匹配轮廓 — 泛洪种子初始化:
+// 自动匹配轮廓 — 泛洪/掩码初始化:
 //   dir=0 (外扩O): 工作窗边界上的非U像素 → gFlag=1, 经 cs_flag_scan
 //     沿 ~U(mask==0) 传播 = 外侧可达区
-//   dir=1 (收缩I): 线框多边形内部(锚点环射线法)的非U像素 → gFlag=1,
-//     传播后 = 线框内部~U可达区 — 收缩边界恒与原线框相关
-//     (全图口袋判定会把远处塔尖/桥墩等误当目标, 收缩结果跑到线框外)
+//   dir=1 (收缩I): gFlag = 线框多边形内部掩码(pointInPoly, 含U像素);
+//     不需传播 — cs_edge_extract 直接取 M=U∩线框内部 的边界,
+//     结果恒⊆原线框 (泛洪法会越过线框漏到外侧 → 两模式同结果#10785)
 // ============================================================================
 cbuffer CB : register(b0) {
     uint  gW;
     uint  gH;
-    uint  gDir;     // 0=O边界种子 1=I线框内部种子
+    uint  gDir;     // 0=O边界种子 1=I线框内部掩码
     uint  gUseHsv;
     float gTol2;
     float gHueW;
@@ -48,11 +48,12 @@ bool pointInPoly(uint x, uint y) {
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= gW || tid.y >= gH) return;
-    if (gMask[int2(tid.xy)] != 0) return; // U内不可作为泛洪种子
     if (gDir == 0) {
+        if (gMask[int2(tid.xy)] != 0) return; // U内不可作为泛洪种子
         if (tid.x == 0 || tid.y == 0 || tid.x == gW - 1 || tid.y == gH - 1)
             gFlag[int2(tid.xy)] = 1;
     } else {
+        // 收缩: 内部掩码(含U像素, 供边界提取用, 不参与泛洪)
         if (pointInPoly(tid.x, tid.y))
             gFlag[int2(tid.xy)] = 1;
     }

@@ -233,7 +233,11 @@ struct FbxPlayer::Impl {
   std::atomic<bool> abortFlag{false};
   std::atomic<bool> done{false};
   std::atomic<bool> loadOk{false};
-  std::thread worker;
+  // #2300: 加载世代闩锁 — unload/abortLoad/新loadAsync均++loadGen, 在飞
+  // 工作线程发布/退出store前在pubMtx临界区内校验世代, 已换代则静默自弃
+  // (不发布scene、不碰loading/done等标志, 防clobber新job)。
+  std::atomic<uint64_t> loadGen{0};
+  std::mutex pubMtx;          // 串行化 scene发布 与 loadGen换代
   std::string pendingPath;
 
   std::unique_ptr<fbx::FbxSceneData> scene;
@@ -303,11 +307,16 @@ struct FbxPlayer::Impl {
   }
 
   void stopWorker() {
+    // #2300: 非阻塞中止 — pubMtx内++loadGen令在飞job发布自弃(ufbx解析段
+    // 无中止检查点, join式等待会卡UI数秒); abortFlag粘滞到下次loadAsync
+    // 复位, 供烘焙/网格转换等检查点段快速退出。
+    {
+      std::lock_guard<std::mutex> lk(pubMtx);
+      ++loadGen;
+    }
     abortFlag.store(true);
-    if (worker.joinable()) worker.join();
     loading.store(false);
     done.store(false);
-    abortFlag.store(false);
     pendingPath.clear();
   }
 
@@ -534,17 +543,23 @@ FbxPlayer::FbxPlayer() : m_impl(std::make_unique<Impl>()) {}
 FbxPlayer::~FbxPlayer() { unload(); }
 
 bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
-  if (m_impl->loading.load()) return false;
+  // #2300: 先unload顶掉在飞job(世代闩锁保证其晚到也不发布/不clobber),
+  // 不再因忙拒绝 — 主线程串行调用点(showImage/fbx_rpc)免去重试逻辑
   unload();
   auto scene = std::make_unique<fbx::FbxSceneData>();
   Impl* impl = m_impl.get();
+  uint64_t g0;
+  {
+    std::lock_guard<std::mutex> lk(impl->pubMtx);
+    g0 = ++impl->loadGen;     // 本job世代
+    impl->abortFlag.store(false);
+    impl->done.store(false);
+    impl->loadOk.store(false);
+    impl->loading.store(true);
+  }
   impl->pendingPath = pathUtf8;
-  impl->abortFlag.store(false);
-  impl->done.store(false);
-  impl->loadOk.store(false);
-  impl->loading.store(true);
   std::string path = pathUtf8;
-  std::thread([impl, path, p = std::move(scene)]() mutable {
+  std::thread([impl, path, p = std::move(scene), g0]() mutable {
     std::unique_ptr<fbx::FbxSceneData> sc = std::move(p);
     fbx::FbxTextureKeyParams tk = impl->texKeysCopy();
     int uvSet = 0;
@@ -556,12 +571,10 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
     // 色度键素材适配 — 参数由 lua/RPC 预先设置, 加载完成后应用
     // (off 时零成本直通)
     if (ok && tk.on) fbx::applyTextureKeys(*sc, tk);
-    if (impl->abortFlag.load()) {
-      impl->loading.store(false);
-      impl->done.store(true);
-      impl->loadOk.store(false);
-      return;
-    }
+    // #2300: 发布/退出store临界区 — 世代校验(abortFlag仅由stopWorker在
+    // ++loadGen之后置位, 世代不符即涵盖中止), 已换代则静默自弃
+    std::lock_guard<std::mutex> lk(impl->pubMtx);
+    if (impl->loadGen.load() != g0) return;
     impl->scene = std::move(sc); // 仅本线程与消费点互斥（done 发布前）
     impl->loadOk.store(ok);
     impl->loading.store(false);
@@ -610,7 +623,10 @@ void FbxPlayer::unload() {
   m_impl->curAnim = -1;
 }
 
-void FbxPlayer::abortLoad() { m_impl->stopWorker(); }
+// #2300: 空闲=同步释放场景(切图离开FBX即isLoaded()==false, 3D渲染调节
+// 面板/动画播放面板随观看模式切换或隐藏); 在飞=unload内stopWorker世代
+// 闩锁令其自弃(非阻塞) — 与GifPlayer::abortLoad语义对齐。
+void FbxPlayer::abortLoad() { unload(); }
 
 bool FbxPlayer::isLoading() const { return m_impl->loading.load(); }
 

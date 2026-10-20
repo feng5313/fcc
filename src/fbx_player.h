@@ -33,7 +33,8 @@ public:
   /// 同步加载（阻塞, 仅 selftest/CLI 场景）
   bool load(const std::string& pathUtf8);
   void unload();
-  /// #1550 非阻塞取消（置中止标志, 工作线程检查点自清理）
+  /// #2300 非阻塞取消: 在飞加载世代闩锁自弃; 空闲等价 unload() — 调用后
+  /// isLoaded()==false (切图离开FBX即释放, 面板随观看模式切换)
   void abortLoad();
   bool isLoading() const;
 
