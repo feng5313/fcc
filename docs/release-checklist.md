@@ -129,7 +129,9 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 31、`update.*` 18、`crash.*` 25（star.* 与奖励键已随机制删除；
+  `pay.*` 28、`update.*` 18、`crash.*` 24（star.* 与奖励键已随机制删除；
+  机制类提示文案不进 UI：#10820/#10822 已删 channel_fail_credit/
+  excluded_days/about_link，pay_failed 仅留"请稍后重试"用户指引；
   `editor.fcp_newer_readonly`（P7）各 1）
 - [ ] src 内 `_()` 引用的全部 key 六语齐备
 

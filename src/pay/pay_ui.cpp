@@ -26,7 +26,6 @@ void ensureEnvRegistered();
 #include "i18n.h"
 #include "imgui.h"
 #include "platform_win32.h"
-#include "settings_ui.h"
 #include "ui_theme.h"
 #endif
 
@@ -396,7 +395,6 @@ std::string moneyFor(int kind, uint64_t cents) {
 void renderAboutPaySection() {
     ensureEnvRegistered();
     uint64_t days = daysUsed();
-    uint64_t delDays = deletedDays();
     int y = 0, m = 0, d = 0;
     splitUsedDays(days, y, m, d);
 
@@ -405,10 +403,6 @@ void renderAboutPaySection() {
     ImGui::Dummy(ImVec2(0, 4));
     ImGui::TextColored(getAccentColor(), "%s", _("pay.title"));
     ImGui::Text(_("pay.used_for"), y, m, d);
-    if (delDays > 0) {
-        ImGui::SameLine();
-        ImGui::TextDisabled(_("pay.excluded_days"), (int)delDays);
-    }
     if (ImGui::Button(_("pay.pay_now"), ImVec2(dpi(150.0f), 0))) payDlgOpen();
 }
 
@@ -576,16 +570,12 @@ void renderPayDialogWindow() {
         ImGui::Dummy(ImVec2(0, 8));
         if (ImGui::Button(_("pay.close"), ImVec2(-1, 0))) payDlgClose();
     } else if (st == DlgStage::Fail) {
+        // #10820：仅用户语义——机制说明（豁免/提醒延迟等）一律不进 UI
         ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
         ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.2f, 1.0f), "%s",
-                           _("pay.channel_fail_credit"));
+                           _("pay.pay_failed"));
         ImGui::PopTextWrapPos();
-        ImGui::TextDisabled("%s", _("pay.pay_failed"));
         ImGui::Dummy(ImVec2(0, 8));
-        if (ImGui::Button(_("pay.about_link"), ImVec2(-1, 0))) {
-            payDlgClose();
-            openSettingsToAbout();
-        }
         if (ImGui::Button(_("pay.close"), ImVec2(-1, 0))) payDlgClose();
     }
     ImGui::End();
