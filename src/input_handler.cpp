@@ -3148,21 +3148,27 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 图像拖拽 — 全图布料模式下同样更新offsetX/offsetY
   // 全图布料物理变形由updateSoftBody中的速度力驱动（叠加在位移之上）
   if (v.isDragging) {
-    double dx = cursorPos.x - v.dragStartX;
-    double dy = cursorPos.y - v.dragStartY;
-    if (std::abs(dx) > g_config.dragThreshold ||
-        std::abs(dy) > g_config.dragThreshold) {
-      if (!v.hasDragged) {
-        // 首次拖动：如果在全屏/原始尺寸模式下，退出到"当前尺寸"
-        breakDisplayMode();
+    // #10830: 光标处于插件capture矩形内(如block-ai棋盘) → 本帧冻结图片
+    // 拖动(需求: 鼠标在游戏区域内禁用左键拖图) — 不更新offset/hasDragged;
+    // 棋盘外起手扫入棋盘的场景同样冻结, 出矩形后恢复跟随
+    if (!plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
+                                        (int)cursorPos.y)) {
+      double dx = cursorPos.x - v.dragStartX;
+      double dy = cursorPos.y - v.dragStartY;
+      if (std::abs(dx) > g_config.dragThreshold ||
+          std::abs(dy) > g_config.dragThreshold) {
+        if (!v.hasDragged) {
+          // 首次拖动：如果在全屏/原始尺寸模式下，退出到"当前尺寸"
+          breakDisplayMode();
+        }
+        v.hasDragged = true;
+        v.needsUpdate = true;
       }
-      v.hasDragged = true;
-      v.needsUpdate = true;
+      v.offsetX = v.dragOffX + (float)dx;
+      v.offsetY = v.dragOffY + (float)dy;
+      v.targetOffsetX = v.offsetX;
+      v.targetOffsetY = v.offsetY;
     }
-    v.offsetX = v.dragOffX + (float)dx;
-    v.offsetY = v.dragOffY + (float)dy;
-    v.targetOffsetX = v.offsetX;
-    v.targetOffsetY = v.offsetY;
   }
 
   // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---
@@ -3618,6 +3624,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
   static bool s_dragWholeCurve = false;
 
+  // #10830: LMB按下沿的插件capture消费判定(位置相关 — 带rect的capture
+  // 只在矩形内消费, 如block-ai棋盘矩形) → 按下点被消费=本轮按下归插件:
+  // 不启动图片拖拽/锚点/天际线等左键交互(棋盘内禁用拖图), 释放沿据此
+  // 豁免双击全屏。
+  static bool s_lmbPressCaptured = false;
+  if (lmbDown && !v.lmbWasDown) {
+    s_lmbPressCaptured = plugins().queryMouseCapturedAt(
+        0, (int)cursorPos.x, (int)cursorPos.y);
+  } else if (!lmbDown) {
+    s_lmbPressCaptured = false;
+  }
+
   // --- 天际线交互 (#2131): 鼠标到天际线屏幕线段的距离 ---
   auto skyLineDist = [&](float *segX1, float *segY1, float *segX2,
                          float *segY2) -> float {
@@ -3651,7 +3669,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                     (ImGui::GetActiveID() != 0);
 
     if (!onWidget) {
-      if (lmbDown && !v.lmbWasDown) {
+      if (lmbDown && !v.lmbWasDown && !s_lmbPressCaptured) {
         v.isDragging = true;
         v.hasDragged = false;
         v.mouseDownTime = curTime;
@@ -3702,7 +3720,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  if (lmbDown && !v.lmbWasDown) {
+  // #10830: 按下点被插件capture消费(棋盘矩形内) → 整个按下沿交互块跳过
+  // (粒子发射图标/锚点拖拽/天际线/图片平移/曲线绘制均不启动)
+  if (lmbDown && !v.lmbWasDown && !s_lmbPressCaptured) {
     // 粒子面板"固定发射位置"十字星图标 — 优先于图片拖拽/锚点拖拽
     // (图标可能被面板遮挡 → 粒子面板矩形内的点击交给ImGui控件)
     if (particlePanelOpen && particles::g_particleUI) {
@@ -3976,8 +3996,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
           // 双击：切换全屏
-          // 按下沿被插件独占capture消费 → 本次双击归插件(#2077), 跳过
-          if (!v.isMusic && !s_lmbDownConsumedFS) {
+          // 按下沿被插件独占capture消费 → 本次双击归插件(#2077), 跳过;
+          // #10830: 按下点/释放点在插件capture矩形内(棋盘, 位置相关消费)
+          // → 同样归插件跳过(含棋盘外起手扫入棋盘内释放的场景)
+          if (!v.isMusic && !s_lmbDownConsumedFS && !s_lmbPressCaptured &&
+              !plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
+                                              (int)cursorPos.y)) {
             toggleFullscreen(v);
           }
         }

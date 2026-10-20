@@ -133,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 39
+#define FCC_PLUGIN_API_VERSION 40
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -902,6 +902,16 @@ typedef struct FccHostApi {
     // reset: 场景/尺寸切换等时序断裂(插件应重置时序累积历史)
     // 传 nullptr 注销。
     void (*register_upscaler)(FccUpscaleFn upscale);
+
+    // ---- v40: 输入状态查询 (#10830, append-only) ----
+    // 键盘单键当前是否按下。glfwKey: GLFW键码(与 events 键事件/key_code()
+    // 同键空间)。权威源=宿主WndProc驱动状态(失焦清零, 注入键同步)。
+    // 任意线程可调(读取容忍一帧陈旧)。
+    bool (*key_down)(int glfwKey);
+    // 鼠标单键当前是否按下。button编码与 events 鼠标事件一致:
+    // 0=左 1=中 2=右。源=GetAsyncKeyState系统电平(与宿主拖拽判定同源)。
+    // 任意线程可调。
+    bool (*mouse_down)(int button);
 
 } FccHostApi;
 

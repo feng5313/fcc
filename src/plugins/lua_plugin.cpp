@@ -1617,6 +1617,11 @@ struct EvSub {
     bool mouseMove = false;
     bool wheel = false;
     uint32_t buttonBits = 0;        // bit0=L bit1=M bit2=R
+    // capture作用矩形(#10830): 屏幕像素矩形{x,y,w,h}; 仅rect内的鼠标
+    // down/move/wheel 事件匹配该订阅且被消费(棋盘矩形内禁用宿主拖图);
+    // up事件不按rect过滤(状态跟踪不丢失)。false=无矩形(全屏, 旧行为)。
+    bool hasRect = false;
+    float rectX = 0, rectY = 0, rectW = 0, rectH = 0;
     // tick 限频
     double minInterval = 0.0;
     double lastFire = 0.0;
@@ -1639,6 +1644,12 @@ static std::atomic<uint64_t> g_keyInterest[8];      // 键订阅位图
 static std::atomic<uint64_t> g_keyCaptureBits[8];   // 键捕获位图(消费keybind)
 static std::atomic<uint32_t> g_mouseCapButtons{0};  // 鼠标键捕获位图(消费)
 static std::atomic<uint32_t> g_wheelCap{0};         // 滚轮捕获(消费)
+// #10830: 上两个原子量仅统计**无rect**的capture订阅(全局消费); 带rect的
+// capture订阅消费判定需位置 → 快照(互斥锁保护, worker订阅变更时重建,
+// 主线程busInputCallback只读遍历 — 订阅变更罕见, 锁无竞争)。
+struct EvCapRect { uint32_t buttons; bool wheel; float x, y, w, h; };
+static std::mutex g_capRectMx;
+static std::vector<EvCapRect> g_capRects;
 static std::atomic<bool> g_anyKeySub{false};
 static std::atomic<bool> g_anyMouseSub{false};
 static std::atomic<bool> g_anyTickSub{false};
@@ -1712,8 +1723,11 @@ static void evRecomputeAtomics(double nowSec) {
     bool anyKey = false, anyMouse = false, anyTick = false;
     uint32_t mask = 0;
     double nextTimer = 0.0;
+    std::vector<EvCapRect> capRects;   // #10830: 带rect的capture订阅快照
     // interest=全部订阅并集(事件入队判定); capture=独占订阅并集
     // (消费宿主输入; 独占分发者由evExclusiveSubId逆序取最后注册的命中者)
+    // #10830: 无rect的capture→全局原子位图(旧路径); 带rect的→capRects快照
+    // (消费判定需事件位置)。
     for (auto& s : g_evSubs) {
         mask |= (1u << (int)s.type);
         switch (s.type) {
@@ -1728,8 +1742,13 @@ static void evRecomputeAtomics(double nowSec) {
         case EV_MOUSE_UP: case EV_WHEEL:
             anyMouse = true;
             if (s.capture) {
-                mouseCap |= s.buttonBits;
-                wheelCap = wheelCap || s.wheel;
+                if (s.hasRect) {
+                    capRects.push_back({s.buttonBits, s.wheel,
+                                        s.rectX, s.rectY, s.rectW, s.rectH});
+                } else {
+                    mouseCap |= s.buttonBits;
+                    wheelCap = wheelCap || s.wheel;
+                }
             }
             break;
         case EV_TICK: case EV_TIMER:
@@ -1755,6 +1774,10 @@ static void evRecomputeAtomics(double nowSec) {
     // capture订阅"分发正常但消费失效" → 宿主双击检测(切全屏)照常触发
     g_mouseCapButtons.store(mouseCap, std::memory_order_relaxed);
     g_wheelCap.store(wheelCap ? 1u : 0u, std::memory_order_relaxed);
+    {   // #10830: rect快照换入(写者=worker且唯一, 读者=主线程只读)
+        std::lock_guard<std::mutex> lk(g_capRectMx);
+        g_capRects = std::move(capRects);
+    }
     (void)nowSec;
 }
 
@@ -1762,6 +1785,29 @@ static double evNowSec() {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+// #10830: 鼠标键在屏幕(x,y)处按下/滚轮是否被capture订阅消费 —
+// 无rect的capture=全局原子位图(旧行为); 带rect的=事件位置命中矩形才消费。
+// 主线程busInputCallback调用, 只读遍历rect快照(互斥锁, 订阅变更罕见无竞争)。
+static bool evMouseCapConsumedAt(int button, int x, int y, bool wheel) {
+    if (!wheel) {
+        if ((g_mouseCapButtons.load(std::memory_order_relaxed)
+             >> (button & 31)) & 1u)
+            return true;
+    } else if (g_wheelCap.load(std::memory_order_relaxed) != 0) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lk(g_capRectMx);
+    for (auto& r : g_capRects) {
+        if (wheel ? !r.wheel
+                  : (((r.buttons >> (button & 31)) & 1u) == 0))
+            continue;
+        if ((float)x >= r.x && (float)x < r.x + r.w &&
+            (float)y >= r.y && (float)y < r.y + r.h)
+            return true;
+    }
+    return false;
 }
 
 // ---- 主线程输入回调(宿主input_register契约: 0=key_down 1=key_up
@@ -1792,16 +1838,20 @@ static bool busInputCallback(int event_type, int key, int x, int y,
         if (!g_anyMouseSub.load(std::memory_order_relaxed)) return false;
         evPush({event_type == 3 ? EV_MOUSE_DOWN : EV_MOUSE_UP,
                 key, x, y, modifiers, {}});
-        // capture订阅的鼠标键=消费(宿主鼠标交互不再触发)
-        return (g_mouseCapButtons.load(std::memory_order_relaxed)
-                >> (key & 31)) & 1u;
+        // capture订阅的鼠标键=消费(宿主鼠标交互不再触发);
+        // #10830: 带rect的capture仅事件位置在矩形内才消费(位置相关)
+        return evMouseCapConsumedAt(key, x, y, false);
     case 5:
         if (!g_anyMouseSub.load(std::memory_order_relaxed)) return false;
         evPush({EV_WHEEL, key, x, y, modifiers, {}});
-        return g_wheelCap.load(std::memory_order_relaxed) != 0;
+        return evMouseCapConsumedAt(0, x, y, true);
     case 100:
         // 捕获键查询(无副作用): 宿主keybind长按repeat循环用
         return testKeyBit(g_keyCaptureBits, key);
+    case 101:
+        // #10830: 鼠标键位置捕获查询(无副作用): key=button, (x,y)=屏幕坐标
+        // → 该位置的按下是否会被capture消费。宿主拖拽启动/冻结/双击豁免用。
+        return evMouseCapConsumedAt(key, x, y, false);
     case 7:   // 主exe粒子状态事件(broadcastInputEvent高类型号)
         busType = EV_PARTICLE; break;
     case 8:   // 物理冲量事件
@@ -1843,11 +1893,34 @@ static bool evSubMatchEvent(const EvSub& s, const BusEvent& e) {
     }
 }
 
+// #10830: rect订阅的分发位置过滤 — EV_MOUSE_UP不按rect过滤(按下者必收
+// 释放事件, 状态跟踪不丢失); move/down/wheel仅事件位置在矩形内分发;
+// 非鼠标事件(键盘/UI等)与无rect订阅不过滤。
+static bool evRectDeliver(const EvSub& s, const BusEvent& e) {
+    if (!s.hasRect) return true;
+    if (e.type == EV_MOUSE_UP) return true;
+    if (e.type != EV_MOUSE_MOVE && e.type != EV_MOUSE_DOWN &&
+        e.type != EV_WHEEL)
+        return true;
+    return (float)e.x >= s.rectX && (float)e.x < s.rectX + s.rectW &&
+           (float)e.y >= s.rectY && (float)e.y < s.rectY + s.rectH;
+}
+
+// #10830: rect订阅的独占声明权 — EV_MOUSE_UP不得独占(释放事件广播给全部
+// 命中订阅者, 其他订阅者的按下状态跟踪不受rect订阅影响);
+// down/move/wheel仅矩形内可独占。
+static bool evRectCanClaim(const EvSub& s, const BusEvent& e) {
+    if (!s.hasRect) return true;
+    if (e.type == EV_MOUSE_UP) return false;
+    return evRectDeliver(s, e);
+}
+
 // 独占处理权: 最后注册且命中过滤的capture订阅者id; -1=无独占(广播)
 // (后注册覆盖先注册; 非独占者不收事件也不消费宿主输入)
 static int evExclusiveSubId(const BusEvent& e) {
     for (auto it = g_evSubs.rbegin(); it != g_evSubs.rend(); ++it) {
-        if (it->capture && evSubMatchEvent(*it, e)) return it->id;
+        if (it->capture && evSubMatchEvent(*it, e) &&
+            evRectCanClaim(*it, e)) return it->id;
     }
     return -1;
 }
@@ -1909,7 +1982,8 @@ static void pumpEventBus(lua_State* L) {
         for (auto& s : g_evSubs) {
             if (nMatched >= 64) break;
             if (capSubId >= 0 && s.id != capSubId) continue;
-            if (evSubMatchEvent(s, e)) matched[nMatched++] = s.id;
+            if (evSubMatchEvent(s, e) && evRectDeliver(s, e))
+                matched[nMatched++] = s.id;
         }
         for (int mi = 0; mi < nMatched; mi++) {
             EvSub* s = evFindSub(matched[mi]);
@@ -2094,9 +2168,15 @@ static bool evResolveType(const char* t, LuaEvType& out) {
 //   opts: capture=true(独占处理权 — 最后注册的独占者独占该事件:
 //         其余订阅者不收事件, key/mouse/wheel同时消费宿主输入)
 //         key={keys={"up",...}} mouse={move=true, buttons={0,1,2}, wheel=true}
+//         rect={x,y,w,h}(#10830: capture作用矩形, 屏幕像素 — 仅rect内的
+//         鼠标down/move/wheel匹配且消费; up不按rect过滤防状态跟踪丢失)
 //         tick={hz=N}
 //         timer={interval=S, count=N}
 //         自定义={name=...}(on("custom",fn,{name="x"})等价on("x",fn))
+//   键盘全键状态变化: on("key",h)收全部键down+up → h(keyName,mods,isDown)
+//   鼠标全键状态变化: on("mouse",h,{buttons={0,1,2}})收全部键down+up →
+//         h("down"/"up",x,y,button,mods); 单键电平查询: fcc.key_down/key名
+//         或数字码, fcc.mouse_down(0=L,1=M,2=R)
 static int l_events_on(lua_State* L) {
     const char* t = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
@@ -2160,6 +2240,25 @@ static int l_events_on(lua_State* L) {
             s.buttonBits = 0x7;   // 缺省=全键
         }
         lua_pop(L, 1);
+        // #10830: capture作用矩形 rect={x,y,w,h}(屏幕像素) — 仅rect内的
+        // 鼠标down/move/wheel匹配该订阅且消费宿主输入(up不过滤防状态丢失)。
+        // 典型: 游戏棋盘矩形内禁用宿主左键拖图。缺省=无矩形(全屏, 旧行为)。
+        // 仅鼠标类订阅有效; w/h须>0, 非法值忽略(视为无矩形)。
+        lua_getfield(L, 3, "rect");
+        if (lua_istable(L, -1)) {
+            float rx = 0, ry = 0, rw = 0, rh = 0;
+            lua_getfield(L, -1, "x");  rx = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "y");  ry = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "w");  rw = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "h");  rh = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+            if (rw > 0 && rh > 0) {
+                s.hasRect = true;
+                s.rectX = rx; s.rectY = ry; s.rectW = rw; s.rectH = rh;
+            } else {
+                luaLog("[Lua] events.on: rect w/h须>0 (忽略rect)");
+            }
+        }
+        lua_pop(L, 1);
         // tick限频
         lua_getfield(L, 3, "hz");
         if (lua_isnumber(L, -1)) {
@@ -2212,6 +2311,37 @@ static int l_events_off(lua_State* L) {
             lua_pushboolean(L, 1);
             return 1;
         }
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+// set_rect(subId, x, y, w, h | nil) → bool (#10830)
+//   更新订阅的capture作用矩形(矩形随内容移动时免off/on重订阅 —
+//   如棋盘锚定图片, 图片平移/缩放后棋盘矩形跟随)。
+//   nil参=清除矩形(恢复全屏)。仅rect影响鼠标事件匹配/消费, 其余不变。
+static int l_events_set_rect(lua_State* L) {
+    int id = (int)luaL_checkinteger(L, 1);
+    bool has = !lua_isnil(L, 2);
+    float rx = 0, ry = 0, rw = 0, rh = 0;
+    if (has) {
+        rx = (float)luaL_checknumber(L, 2);
+        ry = (float)luaL_checknumber(L, 3);
+        rw = (float)luaL_checknumber(L, 4);
+        rh = (float)luaL_checknumber(L, 5);
+        if (rw <= 0 || rh <= 0) {
+            luaLog("[Lua] events.set_rect: w/h须>0");
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+    }
+    for (auto& s : g_evSubs) {
+        if (s.id != id) continue;
+        s.hasRect = has;
+        s.rectX = rx; s.rectY = ry; s.rectW = rw; s.rectH = rh;
+        evRecomputeAtomics(evNowSec());
+        lua_pushboolean(L, 1);
+        return 1;
     }
     lua_pushboolean(L, 0);
     return 1;
@@ -3111,6 +3241,36 @@ static int l_ui_mouse_down(lua_State* L) {
     lua_pushboolean(L, down ? 1 : 0);
     return 1;
 }
+// v40 #10830: 输入单键电平查询(轮询, 与events事件接口互补)。
+// key_down(名|码): 键盘 — 参数为键名字符串("a"/"left_shift"...同events
+// keys过滤/key_code键空间)或GLFW数字码; 权威源=宿主WndProc驱动状态
+// (失焦清零)。mouse_down(0|1|2): 鼠标 — 编码与events鼠标事件一致
+// (0=左 1=中 2=右), 源=GetAsyncKeyState(与宿主拖拽判定同源)。
+static int l_key_down(lua_State* L) {
+    int code = -1;
+    if (lua_isstring(L, 1)) {
+        code = keyNameToCode(lua_tostring(L, 1));
+        if (code < 0) {
+            lua_pushnil(L);   // 未知键名 → nil(区别于false=未按下)
+            return 1;
+        }
+    } else {
+        code = (int)luaL_checkinteger(L, 1);
+    }
+    bool down = false;
+    if (code >= 0 && code < 512 && g_host && g_host->key_down)
+        down = g_host->key_down(code);
+    lua_pushboolean(L, down ? 1 : 0);
+    return 1;
+}
+static int l_mouse_down(lua_State* L) {
+    int button = (int)luaL_optinteger(L, 1, 0);
+    bool down = false;
+    if (button >= 0 && button <= 2 && g_host && g_host->mouse_down)
+        down = g_host->mouse_down(button);
+    lua_pushboolean(L, down ? 1 : 0);
+    return 1;
+}
 static int l_get_language(lua_State* L) {
     if (g_host && g_host->get_language) {
         const char* r = g_host->get_language();
@@ -3653,6 +3813,9 @@ static const luaL_Reg fcc_funcs[] = {
     // 参数走 fcc.rpc 对应域)
     {"actions",l_actions},{"action",l_action},{"action_sync",l_action_sync},
     {"exit",l_exit},  // fcc.exit() 主动安全退出
+    // v40: 输入状态查询(#10830) — 单键电平轮询(与events事件互补)
+    {"key_down",l_key_down},      // fcc.key_down("a"|65) → bool
+    {"mouse_down",l_mouse_down},  // fcc.mouse_down(0) → bool (0=L,1=M,2=R)
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
@@ -3665,6 +3828,7 @@ static int luaopen_fcc(lua_State* L) {
         {"off_all", l_events_off_all},
         {"emit", l_events_emit},
         {"timer", l_events_timer},
+        {"set_rect", l_events_set_rect},   // #10830: 动态更新capture矩形
         {"debug_key", l_events_debug_key},
         {"key_code", l_events_key_code},
         {"key_name", l_events_key_name},

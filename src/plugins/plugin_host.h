@@ -230,6 +230,10 @@ public:
     // 捕获状态查询(eventType=100, 无副作用不分发): keybind长按repeat
     // 循环判定捕获键(消费宿主输入)
     bool queryInputCaptured(int key);
+    // 鼠标键位置捕获查询(eventType=101, 无副作用不分发): button在(x,y)处的
+    // 按下是否会被capture订阅消费(#10830 — 带rect的capture只在其矩形内消费,
+    // 宿主据此在棋盘矩形内禁用图片拖拽)。button: 0=左 1=中 2=右。
+    bool queryMouseCapturedAt(int button, int x, int y);
 
     // ---- UI draw callback broadcast ----
     void broadcastUIDraw();

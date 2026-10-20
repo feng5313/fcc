@@ -631,6 +631,22 @@ static void cb_input_inject_wheel(int delta) {
     });
 }
 
+// v40: 输入状态查询(#10830) — 键盘单键(GLFW键码)/鼠标单键(0=L,1=M,2=R,
+// 与events鼠标事件button编码一致)。键盘=input_events权威状态(WndProc驱动,
+// 失焦清零; 静态数组仅主线程写, 此处worker只读bool, 容忍一帧陈旧)。
+// 鼠标=GetAsyncKeyState系统电平, 与宿主拖拽判定(processMouse)同源。
+static bool cb_key_down(int glfwKey) {
+    int vk = inputGlfwToVk(glfwKey);
+    if (vk <= 0) return false;
+    return inputKeyDown(vk);
+}
+static bool cb_mouse_down(int button) {
+    int vk = button == 0 ? VK_LBUTTON : button == 1 ? VK_MBUTTON
+                        : button == 2 ? VK_RBUTTON : 0;
+    if (!vk) return false;
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
 // Logging
 static void cb_log(const char* fmt, ...) {
     va_list args;
@@ -3111,6 +3127,9 @@ void PluginHost::buildHostApi() {
     m_hostApi->watchdog_set_timeout = cb_watchdog_set_timeout;
     // v39: 上采样/抗锯齿器挂载(#2100 DLSS插件 — Present路径sceneTex→backbuffer)
     m_hostApi->register_upscaler = cb_register_upscaler;
+    // v40: 输入状态查询(#10830 — 键盘/鼠标单键电平)
+    m_hostApi->key_down = cb_key_down;
+    m_hostApi->mouse_down = cb_mouse_down;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;
@@ -3769,6 +3788,17 @@ bool PluginHost::broadcastInputEvent(int eventType, int key, int x, int y, int m
 bool PluginHost::queryInputCaptured(int key) {
     for (auto& cb : m_inputCallbacks) {
         if (cb.callback(100, key, 0, 0, 0, cb.userdata)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 事件类型101=鼠标键位置捕获查询(#10830): 只读返回button在(x,y)处按下
+// 是否会被capture订阅消费(带rect的capture只在矩形内消费), 不入队不分发
+bool PluginHost::queryMouseCapturedAt(int button, int x, int y) {
+    for (auto& cb : m_inputCallbacks) {
+        if (cb.callback(101, button, x, y, 0, cb.userdata)) {
             return true;
         }
     }
