@@ -628,10 +628,7 @@ static void testPayUiPlans() {
 // =====================================================================================
 static void payDlgWalkToConfirm() {
     pay::payDlgOpen();
-    CHECK(strcmp(pay::uiStateStr(), "dlg:channel") == 0);
-    pay::payDlgPickChannel(0);
-    pay::payDlgAdvance();
-    CHECK(strcmp(pay::uiStateStr(), "dlg:confirm") == 0);  // 仅年付 → 无方案页直达
+    CHECK(strcmp(pay::uiStateStr(), "dlg:confirm") == 0);  // 打开即确认页（通道自动决策，无选择页）
 }
 
 // 测试桩：脚本化事件驱动 ChannelApi（pay_ui 状态机手动驱动，无真实通道）

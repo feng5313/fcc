@@ -49,13 +49,12 @@ int lastPayBonusMult();
 
 // ---- 动作接口 ----
 
-// 打开付费对话框（关于页主动入口 / 角标点击入口；仅年度付费方案，
-// PayPal 托管按钮用户确认或通道自动确认流程在对话框内完成）
+// 打开付费对话框（关于页主动入口 / 角标点击入口；仅年度付费方案；通道由
+// 地理+语言自动决策：中国大陆且简体中文=支付宝人民币区，否则 PayPal 美元区）
 void openPayDialog();
 
 // 付费对话框动作分发（keybind/debug-server 自动化入口，与关于页/角标同源；
-// 实现于密文侧，白名单：）"open"|"pick_alipay"|"pick_paypal"|"next"|"back"|
-// "confirm"|"close"（未知动作忽略）
+// 实现于密文侧，白名单：）"open"|"confirm"|"check"|"cancel"|"close"（未知忽略）
 void dialogAction(const char* act);
 
 // 关于页「付费支持」区块渲染（settings_ui About tab 内调用；语义全在密文模块）

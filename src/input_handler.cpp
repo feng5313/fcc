@@ -1214,8 +1214,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "open_pay_dialog") {
         pay::dialogAction("open");
       } else if (action.rfind("pay_", 0) == 0) {
-        // pay_pick_alipay/pay_pick_paypal/pay_next/pay_back/pay_confirm/pay_check/
-        // pay_cancel/pay_close
+        // pay_confirm/pay_check/pay_cancel/pay_close（通道自动决策，无选择页）
         pay::dialogAction(action.c_str() + 4);  // 白名单分发在密文侧
       } else if (action == "toggle_keybind_settings") {
         toggleKeybindSettings();

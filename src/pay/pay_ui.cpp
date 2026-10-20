@@ -35,7 +35,7 @@ namespace {
 
 std::mutex g_uiMx;
 
-enum class DlgStage : int { None = 0, Channel, Confirm, Working, Ok, Fail };
+enum class DlgStage : int { None = 0, Confirm = 1, Working, Ok, Fail };
 
 struct PayDlgData {
     DlgStage stage = DlgStage::None;
@@ -54,7 +54,6 @@ PayDlgData g_payDlg;
 ChannelApi g_api;  // install() 注册的事件驱动通道 API
 void (*g_cancelHook)() = nullptr;
 int g_defaultChannelOverride = -1;
-int g_defaultChannelCached = -1;
 
 const uint64_t kYearPriceCents = 3600;
 
@@ -86,14 +85,26 @@ void setChannelApi(const ChannelApi& api) {
 
 void setChannelCancelHook(void (*fn)()) { g_cancelHook = fn; }
 
+// 界面语言=简体中文？（生产=界面语言设置 zh_CN；测试构建=系统 UI 语言近似）
+bool i18nCurrentLanguageCodeIsZhCn();  // 生产段后置定义
+static bool uiLangSimplifiedChinese() {
+#ifndef PAY_UI_CORE_ONLY
+    return i18nCurrentLanguageCodeIsZhCn();
+#else
+    LANGID lg = GetUserDefaultUILanguage();
+    return PRIMARYLANGID(lg) == LANG_CHINESE &&
+           (SUBLANGID(lg) == SUBLANG_CHINESE_SIMPLIFIED ||
+            SUBLANGID(lg) == SUBLANG_CHINESE_SINGAPORE);
+#endif
+}
+
+// 风主钦定（最高优先级）：当且仅当 地址为中国大陆 且 语言为简体中文
+// → 人民币区（支付宝）；其余一律美元区（PayPal）。不缓存（语言可运行期切换）
 int defaultChannelKind() {
     if (g_defaultChannelOverride >= 0) return g_defaultChannelOverride;
-    if (g_defaultChannelCached >= 0) return g_defaultChannelCached;
     wchar_t geo[16] = {};
-    int kind = 1;
-    if (GetUserDefaultGeoName(geo, 16) && wcscmp(geo, L"CN") == 0) kind = 0;
-    g_defaultChannelCached = kind;
-    return kind;
+    bool cnGeo = GetUserDefaultGeoName(geo, 16) && wcscmp(geo, L"CN") == 0;
+    return (cnGeo && uiLangSimplifiedChinese()) ? 0 : 1;
 }
 
 const char* currencySymbolFor(int kind) { return kind == 0 ? "\xc2\xa5" : "$"; }
@@ -141,7 +152,6 @@ bool planAvailable(int plan) {
 const char* uiStateStr() {
     std::lock_guard<std::mutex> lk(g_uiMx);
     switch (g_payDlg.stage) {
-    case DlgStage::Channel: return "dlg:channel";
     case DlgStage::Confirm: return "dlg:confirm";
     case DlgStage::Working: return "dlg:paying";
     case DlgStage::Ok: return "dlg:ok";
@@ -158,7 +168,7 @@ bool payDialogActive() {
 void payDlgOpen() {
     if (g_cancelHook) g_cancelHook();
     std::lock_guard<std::mutex> lk(g_uiMx);
-    g_payDlg.stage = DlgStage::Channel;
+    g_payDlg.stage = DlgStage::Confirm;   // 无通道选择页：开即确认页（自动决策）
     g_payDlg.channel = defaultChannelKind();
     g_payDlg.plan = (int)PayPlan::Year;
     g_payDlg.amount = 0;
@@ -167,21 +177,6 @@ void payDlgOpen() {
     g_payDlg.cancelReq = false;
     g_payDlg.lastCheckUnknown = false;
     g_payDlg.gen++;
-}
-
-void payDlgPickChannel(int kind) {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Channel) g_payDlg.channel = kind ? 1 : 0;
-}
-
-void payDlgAdvance() {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Channel) g_payDlg.stage = DlgStage::Confirm;
-}
-
-void payDlgGoBack() {
-    std::lock_guard<std::mutex> lk(g_uiMx);
-    if (g_payDlg.stage == DlgStage::Confirm) g_payDlg.stage = DlgStage::Channel;
 }
 
 // 事件一步：处理按钮请求（check/cancel）或被动事件探测（pollEvent），
@@ -334,10 +329,6 @@ void dialogAction(const char* act) {
     if (!act) return;
     std::string a = act;
     if (a == "open") payDlgOpen();
-    else if (a == "pick_alipay") payDlgPickChannel(0);
-    else if (a == "pick_paypal") payDlgPickChannel(1);
-    else if (a == "next") payDlgAdvance();
-    else if (a == "back") payDlgGoBack();
     else if (a == "confirm") payDlgStartTransfer();
     else if (a == "check") payDlgCheckClicked();
     else if (a == "cancel") payDlgCancelClicked();
@@ -361,6 +352,12 @@ bool payDlgLastCheckUnknownForTest() {
 #endif
 
 #ifndef PAY_UI_CORE_ONLY
+
+// 界面语言设置=简体中文（defaultChannelKind 人民币区判定用；
+// 非 static：供上方 defaultChannelKind 引用，外部链接一致）
+bool i18nCurrentLanguageCodeIsZhCn() {
+    return I18n::instance().currentLanguageCode() == "zh_CN";
+}
 
 namespace {
 
@@ -483,24 +480,8 @@ void renderPayDialogWindow() {
         return;
     }
 
-    if (st == DlgStage::Channel) {
-        int def = defaultChannelKind();
-        ImGui::TextColored(getAccentColor(), "%s", _("pay.channel_page"));
-        ImGui::Dummy(ImVec2(0, 4));
-        std::string alipay = _("pay.channel_alipay");
-        if (def == 0)
-            alipay += std::string(" (") + _("pay.recommended") + ")";
-        std::string paypal = _("pay.channel_paypal");
-        if (def == 1)
-            paypal += std::string(" (") + _("pay.recommended") + ")";
-        if (ImGui::RadioButton(alipay.c_str(), ch == 0)) payDlgPickChannel(0);
-        if (ImGui::RadioButton(paypal.c_str(), ch == 1)) payDlgPickChannel(1);
-        ImGui::Dummy(ImVec2(0, 8));
-        float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
-        if (ImGui::Button(_("pay.cancel"), ImVec2(bw, 0))) payDlgClose();
-        ImGui::SameLine();
-        if (ImGui::Button(_("pay.next"), ImVec2(bw, 0))) payDlgAdvance();
-    } else if (st == DlgStage::Confirm) {
+    if (st == DlgStage::Confirm) {
+        // 无通道选择页：通道由 地理位置CN+界面语言zh_CN（人民币区）自动决策
         uint64_t amt = planAmountCents(plan >= 0 ? plan : 0);
         ImGui::TextColored(getAccentColor(), "%s", _("pay.confirm_page"));
         ImGui::Dummy(ImVec2(0, 4));
@@ -513,7 +494,7 @@ void renderPayDialogWindow() {
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 8));
         float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
-        if (ImGui::Button(_("pay.back"), ImVec2(bw, 0))) payDlgGoBack();
+        if (ImGui::Button(_("pay.cancel"), ImVec2(bw, 0))) payDlgClose();
         ImGui::SameLine();
         if (ImGui::Button(_("pay.confirm_pay"), ImVec2(bw, 0)))
             payDlgStartTransfer();

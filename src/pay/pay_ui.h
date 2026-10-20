@@ -37,6 +37,8 @@ struct ChannelApi {
 void setChannelApi(const ChannelApi& api);
 void setChannelCancelHook(void (*fn)());
 
+// 通道自动决策（风主钦定）：地址为中国大陆 且 界面语言=简体中文 → 0=支付宝
+// （人民币区）；其余一律 1=PayPal（美元区）。无通道选择页
 int defaultChannelKind();
 const char* currencySymbolFor(int kind);
 std::string formatCents(uint64_t cents);
@@ -49,10 +51,7 @@ bool planAvailable(int plan);
 const char* uiStateStr();
 bool payDialogActive();
 
-void payDlgOpen();
-void payDlgPickChannel(int kind);
-void payDlgAdvance();
-void payDlgGoBack();
+void payDlgOpen();             // 打开即确认页（通道已自动决策）
 void payDlgStartTransfer();
 void payDlgCheckClicked();    // Working 页「我已完成支付」→ 真实检测一次
 void payDlgCancelClicked();   // Working 页「取消支付」→ 检测一次，未付则关闭
