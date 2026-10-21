@@ -2025,11 +2025,21 @@ void ParticleUI::updateAndRender(float dt) {
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
     // 统一按钮读取(替代 GetAsyncKeyState); valid=false时回退异步按键查询防非DX路径回归
+    // #10885: msmp.leftDown=图片域语义(物理按下+光标处顶层=本窗口+非UI面板hover) —
+    // UI面板上长按滑条/其它程序按住左键不再误触发驱散模式长按转吸引(夺食)
     bool lmbDown = env.mouseInside && (msmp.valid ? msmp.leftDown
                                                   : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
     // cooldown计时器(左键散开后10秒内不被吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
+    // #10885: 吸引/驱散极性切换时清残留 — 吸引模式的10s cooldown/长按计时
+    // 不应带进另一极性(否则驱散模式长按吸引被残留cooldown静默压制10秒)。
+    static float s_attractPrev = 0.0f;
+    if ((mouseAttract_ > 0.0f) != (s_attractPrev > 0.0f)) {
+      attractCooldown_ = 0.0f;
+      lmbHoldTime_ = 0.0f;
+    }
+    s_attractPrev = mouseAttract_;
 
     // 先检查cooldown状态
     bool inCooldown = (attractCooldown_ > 0.0f);
@@ -6483,6 +6493,8 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.mouseFlipH = flipMouse;
     env.mouseFlipAxisWorldX = (axisScreenX - (float)winW * 0.5f) * k;
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
+    // #10885: msmp.leftDown=图片域语义(物理按下+光标处顶层=本窗口+非UI面板hover),
+    // 与主系统同款 — UI面板/他窗遮挡处按住左键不触发FS粒子长按吸引
     bool lmbDown =
         env.mouseInside &&
         (msmp.valid ? msmp.leftDown
@@ -6490,6 +6502,13 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     bool inCooldown = fsMouse_.cooldown > 0.0f;
     if (inCooldown)
       fsMouse_.cooldown -= dt;
+    // #10885: 极性切换清残留(与主系统static同语义) — 吸引模式10s cooldown
+    // 不压制驱散模式长按, 驱散长按计时不带进吸引模式。
+    if ((mouseAttract_ > 0.0f) != (fsMouse_.lastAttract > 0.0f)) {
+      fsMouse_.cooldown = 0.0f;
+      fsMouse_.holdTime = 0.0f;
+    }
+    fsMouse_.lastAttract = mouseAttract_;
     if (mouseAttract_ > 0.0f) {
       if (lmbDown && !fsMouse_.lmbWasDown) {
         env.scatterImpulse = std::max(env.scatterImpulse, 0.5f);

@@ -750,6 +750,7 @@ private:
   struct MouseInteractState {
     float cooldown = 0.0f;
     float holdTime = 0.0f;
+    float lastAttract = 0.0f; // #10885: 上帧mouseAttract_值(极性切换清残留)
     bool lmbWasDown = false;
   };
   MouseInteractState fsMouse_;

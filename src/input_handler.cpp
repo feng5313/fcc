@@ -49,6 +49,7 @@
 #ifdef _WIN32
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
+#include "mouse_sampler.h" // setPointerDomain(trackCursor喂入光标命中域)
 #endif
 
 #ifndef FCC_USE_DX11
@@ -401,6 +402,35 @@ static bool anyPanelWindowOpen() {
   if (!GImGui) return false;
   for (ImGuiWindow *window : GImGui->Windows)
     if (isIndependentPanelWindow(window)) return true;
+  return false;
+}
+
+// (#10885) 光标是否位于任意 ImGui UI 面板/弹窗矩形上 — 粒子鼠标交互的
+// 「图片域左键」判定之一(与 anyPanelWindowOpen 的速退语义不同: 那里排除
+// vpanel/mpanel/PayBadge 等常驻面板, 这里必须包含它们 — 面板控件上按住
+// 左键调参数属于UI操作, 不应触发昆虫/鸟/鱼群驱散模式长按转吸引)。
+// 不能用 WantCaptureMouse: 全屏主窗口##fcc内的InvisibleButton会恒置位。
+static bool mouseOnAnyUiWindow(const POINT &p) {
+  if (!GImGui) return false;
+  for (ImGuiWindow *window : GImGui->Windows) {
+    if (!window || !window->Active || window->Hidden) continue;
+    if (window->Flags & ImGuiWindowFlags_ChildWindow)
+      continue; // 子区域: 所属父窗口矩形已覆盖
+    if (window->Flags & ImGuiWindowFlags_Tooltip)
+      continue; // hover瞬态提示, 不构成面板
+    const char *name = window->Name;
+    if (!name) continue;
+    if (strcmp(name, "##fcc") == 0)
+      continue; // 全屏主窗口 = 图片本体(交互对象本身)
+    if (strcmp(name, "###PayBadgeWin") == 0)
+      continue; // 右下角常驻徽章隐形热区(非交互面板)
+    if (strstr(name, "Raw GLFW events") != nullptr)
+      continue; // 后端调试日志窗口
+    // ImGui窗口Pos=屏幕坐标(与cursorPos同域, 同pluginWindowHovered范式)
+    if ((float)p.x >= window->Pos.x && (float)p.x <= window->Pos.x + window->Size.x &&
+        (float)p.y >= window->Pos.y && (float)p.y <= window->Pos.y + window->Size.y)
+      return true;
+  }
   return false;
 }
 
@@ -2579,6 +2609,13 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
     fccOnTop = true;
   s.mouseOnOurWindow =
       (inInteractive || s.onImg) && (fccOnTop || v.isDragging);
+
+  // (#10885) 喂入光标命中域 → mousesample 组合出「图片域左键」(leftDown):
+  // 粒子鼠标吸引/水波点击消费。须在 residentMode 早退之前(每帧必达)。
+  // 壁纸模式 fccOnTop 恒 true = 桌面即画布, 互动保持全局响应(壁纸特性);
+  // 非壁纸模式被其它程序窗口遮挡处按住左键(操作属他窗)不算图片交互。
+  // 窗口表滞后一帧(ImGui Active=上一渲染帧), 对0.3s长按判定无感知影响。
+  mousesample::setPointerDomain(fccOnTop, mouseOnAnyUiWindow(s.cursorPos));
 
   double newMouseX = (double)s.cursorPos.x;
   double newMouseY = (double)s.cursorPos.y;

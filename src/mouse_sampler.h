@@ -24,7 +24,15 @@ struct State {
     float smX = 0.f, smY = 0.f;
     // 最新原始屏幕坐标（未平滑）— 供需要即时响应的直接操作（如柔体拖拽）
     float rawX = 0.f, rawY = 0.f;
-    bool leftDown = false;   // 左键按下（统一读取，替代各处 GetAsyncKeyState(VK_LBUTTON)）
+    // 左键按下且「作用于本程序图片域」：物理按下 && 光标处顶层窗口=本窗口
+    // (壁纸模式豁免) && 光标不在 ImGui UI 面板/弹窗上。
+    // #10885: 昆虫/鸟/鱼群 mouseAttract<0 驱散模式长按0.3s转吸引(夺食) —
+    // 旧语义=全局物理按键, 用户在 UI 面板长按滑条/在其它程序按住左键拖拽
+    // (光标恰在图片显示域内)都会误触发"莫名吸引"。
+    bool leftDown = false;
+    // 左键物理按下（全局异步查询原语义，与窗口/焦点无关）— 仅确需全局状态的
+    // 调用方使用；图片域交互（粒子鼠标吸引/水波点击）一律读 leftDown。
+    bool leftDownRaw = false;
     bool valid = false;      // 是否已有有效采样（首帧保护；false时消费方回退原始缓存值）
     int tick = 0;            // 每次固定步推进 +1（消费方可据此判断本帧状态是否变化）
 };
@@ -38,5 +46,11 @@ void update(double curTime);
 
 /// 读取当前平滑状态（引用；主线程单线程访问，无需加锁）。
 const State& get();
+
+/// 输入层(trackCursor)每帧喂入光标命中域，供 update() 组合出图片域 leftDown：
+///   @param topIsClient  光标处顶层窗口==本程序主窗口（壁纸模式恒 true）
+///   @param overUiPanel  光标位于任意 ImGui 独立面板/弹窗矩形上
+/// 默认(true,false)=宽松旧语义；未喂入前不收紧（防非输入路径回归）。
+void setPointerDomain(bool topIsClient, bool overUiPanel);
 
 } // namespace mousesample

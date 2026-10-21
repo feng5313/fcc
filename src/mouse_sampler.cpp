@@ -22,6 +22,9 @@ namespace {
 State g_state;
 double g_lastTime = 0.0;  // 上次 update 时间戳（秒）；<=0 表示尚未初始化
 double g_accum = 0.0;     // 固定步长累加器（秒）
+// 光标命中域（trackCursor 每帧喂入；默认宽松=旧全局语义，防非输入路径回归）
+bool g_topIsClient = true;
+bool g_overUiPanel = false;
 
 // 平滑时间常数（秒）：与水波 dx11_ripples.cpp frame() 的 tau=0.018f 一致（以水波为基准）
 constexpr float kSmoothTau = 0.018f;
@@ -84,9 +87,15 @@ void init() {
 void update(double curTime) {
     // 统一按钮状态读取（替代水波/粒子各自 GetAsyncKeyState(VK_LBUTTON)）
 #ifdef _WIN32
-    g_state.leftDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+    g_state.leftDownRaw = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+    // 图片域语义(#10885): 物理按下 && 光标处顶层=本窗口 && 非UI面板hover —
+    // 排除「UI面板上长按滑条」「其它程序按住左键(光标在本窗口图片显示域)」
+    // 误触发驱散模式长按转吸引(夺食)。壁纸模式 trackCursor 喂 topIsClient=true
+    // = 桌面即画布的壁纸互动特性保持全局响应。
+    g_state.leftDown = g_state.leftDownRaw && g_topIsClient && !g_overUiPanel;
 #else
-    g_state.leftDown = false; // 非Windows平台无异步按键查询；消费方按需回退自身读取
+    g_state.leftDownRaw = false; // 非Windows平台无异步按键查询；消费方按需回退自身读取
+    g_state.leftDown = false;
 #endif
 
     const int fps = effectiveFps();   // ← 只用 mouseFps，与 physicsFps 无关
@@ -115,5 +124,10 @@ void update(double curTime) {
 }
 
 const State& get() { return g_state; }
+
+void setPointerDomain(bool topIsClient, bool overUiPanel) {
+    g_topIsClient = topIsClient;
+    g_overUiPanel = overUiPanel;
+}
 
 } // namespace mousesample
