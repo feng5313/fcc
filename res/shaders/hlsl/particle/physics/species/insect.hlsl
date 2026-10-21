@@ -157,6 +157,23 @@
                                      : maxSpeed * (0.45 + 0.55 * distFactor);
             velDes = seekDir * spdDes;
         }
+        // === 鼠标交互行为强化消费 (#10887参照鸟steer架构, b3产出语义) ===
+        // steer混合期望速度(满舵权重0.85)+对齐刚度增强×(1+5w) — b3直推已降
+        // 份额(25~30%)只做快速起反应, 主导权在行为层; 速度上限放宽见下方钳制块
+        // (原钳制把鼠标力中和=迟钝根源)。悬停物种steer期期望速度非0自然解冻
+        // yaw状态机(转向跟随), falloff→0自动回位原arrive巡逻逻辑。
+        if(fishSteerW > 0.001){
+            float3 sdir16 = normalize(float3(fishSteerDir2, fishSteerDirZ)
+                                      + float3(1e-5, 0.0, 0.0));
+            // steerOrbit编码: >2=吸引环绕(2+强度), 0=驱散/点击炸开背离
+            float orbEnc16 = fishSteerOrbit;
+            // 期望速度倍率: 吸引环绕0.8×(E2E实测校准——巡航满速在小轨道上
+            // 角速度过激甩出轨道, 温和速度+半径下限50px→ω≈5rad/s自然绕飞);
+            // 逃离惊飞1.5×(快于巡航, 鸟同构)
+            float spdMul16 = (orbEnc16 > 2.0) ? 0.8 : 1.5;
+            velDes = lerp(velDes, sdir16 * maxSpeed * spdMul16, fishSteerW * 0.85);
+            alignK = alignK * (1.0 + 5.0 * fishSteerW);
+        }
         accel += (velDes - vel) * alignK * massInv;
 
         // === 翅膀拍动升力 ===
@@ -210,7 +227,10 @@
         //   (scatter峰值0.5 → clamp(uMouse.w*2)=1 → maxSpeed×2), 随冲量衰减平滑回落
         {
             float scatterBoost = clamp(uMouse.w * 2.0, 0.0, 1.0);
-            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost);
+            // steer行为期放宽最高+0.6 (#10887鸟同构): 惊逃/快环绕快于巡航 —
+            // 原硬钳制把鼠标行为力中和=反应迟钝根源
+            float steerBoost = clamp(fishSteerW, 0.0, 1.0) * 0.6;
+            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost + steerBoost);
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
         }

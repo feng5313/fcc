@@ -292,12 +292,14 @@
         // attract<0驱散时半径×0.165 (驱散距离过大, 吸引分支不变);
         // 飞鸟(type5)驱散半径×0.33 (风主#2253: 加倍 — 鸟全速飞行活体,
         // 0.165≈148px半径远小于鸟机动域, 驱离"效果不明显"根源之一);
+        // 昆虫(type16)同构活体(#10887): 同×0.33 — 全速飞行+悬停物种
+        // 机动域大, 0.165圈(默认attract0.3时≈40px)小于昆虫活动域=迟钝根源之一;
         // 滑条|attract|→0时半径→0(公式天然满足)。
         // ×uMouseRadiusScale.x — FS全屏粒子世界=窗口(常远
         // 小于用户放大图片的AABB), 半径体感太小 → FS设2.0(主系统1.0不变)。
         float imgW = uBoundsMax.x - uBoundsMin.x;
         float influenceR = abs(attract) * imgW * 0.5
-                         * ((attract < 0.0) ? ((type == 5u) ? 0.33 : 0.165) : 1.0)
+                         * ((attract < 0.0) ? ((type == 5u || type == 16u) ? 0.33 : 0.165) : 1.0)
                          * uMouseRadiusScale.x;
         // 鱼驱离半径(#2040): |attract|线性映射1~20生物格(格=网格xy最大轴)
         if(type == 6u && attract < 0.0){
@@ -444,6 +446,27 @@
                     float tangentF5 = attract * 8000.0 * falloff * orbitSign5;
                     accel.xy += dir * radialF5 * 0.3
                               + tangent5 * tangentF5 * 0.3;
+                } else if(type == 16u){
+                    // === 昆虫吸引环绕 (#10887参照鸟架构): 行为学转向语义 ===
+                    // 期望行进向=切向主导+径向修正(远靠内近退外=稳定环绕轨道),
+                    // 由昆虫块steer混合承载; 直推降30%份额(快速建立环绕初速) —
+                    // 满额直推会被巡航上限钳制中和+arrive对齐回拉拔河=反应迟钝。
+                    // 轨道半径下限50px(实测E2E): attract满时lerp→16px小圈配巡航
+                    // 速度角速度>20rad/s跟踪滞后甩出, 下限保环绕稳定驻留。
+                    float orbitR16 = max(lerp(influenceR * 0.4, influenceR * 0.08, attract),
+                                         50.0 * max(screenScale, 0.3));
+                    float orbitSign16 = (frac(seed * 0.137) > 0.5) ? 1.0 : -1.0;
+                    float2 tangent16 = float2(-dir.y, dir.x) * orbitSign16;
+                    float radialErr16 = clamp((dist - orbitR16) / max(orbitR16, 1.0), -1.0, 1.0);
+                    float2 sd16 = tangent16 + dir * radialErr16 * 0.8;
+                    float sdL16 = max(length(sd16), 1e-4);
+                    fishSteerDir2 = sd16 / sdL16;
+                    fishSteerW = falloff;
+                    fishSteerOrbit = 2.0 + min(abs(attract), 1.0);  // 吸引域编码+强度遥测(昆虫块解码)
+                    accel.xy += dir * sign(dist - orbitR16)
+                              * min(abs(dist - orbitR16), 200.0) * 50.0 * attract * falloff * 0.3
+                              + tangent16 * (attract * 8000.0 * falloff * orbitSign16) * 0.3;
+                    accel.z += sin(time * 2.0 + seed * 0.1) * attract * 300.0 * falloff * 0.3;
                 } else {
 
                 // === 吸引(正值): 绕鼠标附近飞行, 不聚点 (昆虫保持直推) ===
@@ -481,6 +504,14 @@
                     fishSteerDir2 = -dir;
                     fishSteerDirZ = 0.0;
                     fishSteerW = smoothstep(0.02, 0.18, falloff);   // 宽门: 圈82%内满档(0.30门时70%)
+                    fishSteerOrbit = 0.0;
+                    accel.xy += dir * (attract * 15000.0 * falloff) * 0.25;
+                } else if(type == 16u){
+                    // === 昆虫驱散 (#10887参照鸟): 背离向steer主导 + 直推25% ===
+                    // 满额直推被巡航上限钳制中和=反应迟钝根源; steer主导权交
+                    // 昆虫块行为混合(满舵+刚度增强+上限放宽)。宽门=圈82%内满档。
+                    fishSteerDir2 = -dir;
+                    fishSteerW = smoothstep(0.02, 0.18, falloff);
                     fishSteerOrbit = 0.0;
                     accel.xy += dir * (attract * 15000.0 * falloff) * 0.25;
                 } else {
@@ -530,6 +561,15 @@
                 // 夺食/锚点拉拽(自然回游)。威胁逃离10s冷却(f4写
                 // extra2.x)保持不变。
                 }
+            } else if(type == 16u){
+                // 昆虫点击炸开(#10887参照鱼/鸟语义): 径向背离steer群体炸开,
+                // 直推降30%保留爆发初速 — steer主导由昆虫块行为混合承载。
+                fishSteerDir2 = -dir2;
+                fishSteerW = max(fishSteerW, smoothstep(0.10, 0.45, 0.9 * falloff2));
+                fishSteerOrbit = 0.0;
+                accel.xy -= dir2 * scatter * 24000.0 * falloff2 * 0.3;
+                float zScatter16 = frac(seed * 0.731) * 2.0 - 1.0;
+                accel.z += zScatter16 * scatter * 12000.0 * falloff2 * 0.3;
             } else {
                 accel.xy -= dir2 * scatter * 24000.0 * falloff2;
                 float zScatter = frac(seed * 0.731) * 2.0 - 1.0;
