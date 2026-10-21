@@ -20,7 +20,7 @@ cbuffer CB : register(b0) {
     float4 r6;   // xyz=moonColor, w=moonPhase(0新月..0.5满月..1)
     float4 r7;   // x=starIntensity, y=fogDensity, z=dayFactor, w=cloudOn
     float4 r8;  // xy=screenSize, z=cloudCoverage, w=遮挡层位掩码 bit0障碍|bit1树林|bit2草地
-    float4 r9;  // x=图片平均亮度(CPU读回), y=光照影响强度, z=闪电亮度, w=保留
+    float4 r9;  // x=图片平均亮度CB fallback(GPU直通优先#2316), y=光照影响强度, z=闪电亮度, w=保留
     float4 r10;  // 天球旋转矩阵行0 (#9656二轮)
     float4 r11;  // 行1
     float4 r12;  // 行2
@@ -91,6 +91,7 @@ StructuredBuffer<uint2> microCell : register(t9);     // #2100 桶索引 (start,
 StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表桶索引
 Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
 StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 主图 VS 同款)
+Texture2D<float4> meanRGTex : register(t13);   // (#2316) 1×1 R16G16F 均值归约(sum,cnt) 零回读直通
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -742,8 +743,11 @@ float3 sceneLight(float3 disp) {
     float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);
 
     // ── 亮度自适应: 以 0.45 为基准线性亮度, 亮图多压暗图少压
-    //    (CPU 16×16 读回 imgMeanLum, 4s 懒刷新自动适配换图) ──
-    float adapt = clamp(0.45 / max(imgMeanLum, 0.06), 0.55, 2.2);
+    //    (#2316 风主令#10899: GPU直通 1×1(sum,cnt) 归约零回读, cnt>8 有效时
+    //     sum/cnt clamp 0.02-1.0 — 逐式同旧 CPU 统计; 未就绪回退 CB 默认) ──
+    float2 mr = meanRGTex.Load(int3(0, 0, 0)).xy;
+    float meanLum = (mr.y > 8.0) ? clamp(mr.x / max(mr.y, 1.0), 0.02, 1.0) : imgMeanLum;
+    float adapt = clamp(0.45 / max(meanLum, 0.06), 0.55, 2.2);
     inten *= lerp(1.0, adapt, nightF * 0.85);
 
     // ── 风暴压暗 (与天空同族, 略浅保持画面可读) ──

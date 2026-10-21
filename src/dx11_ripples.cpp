@@ -219,7 +219,7 @@ ID3D11ShaderResourceView* s_heightSrv[2] = {};
 ID3D11Texture2D* s_heightStaging = nullptr;
 int s_write = 0, s_read = 1;
 int s_res = 256;
-int s_dropDiagLeft = 30; // 前 N 次落点做 GPU 峰值回读
+int s_dropDiagLeft = 0; // 前 N 次落点做 GPU 峰值回读 (#2316 风主令#10899: 调试回读默认关, 诊断时 env/调试开启)
 // #10288 涟漪HF平流累计偏移 (HF UV, [0,1)回卷): 内容不动, 消费端 -offset
 // 采样 / 注入端 +offset 回写 (半拉格朗日逐步重采样=沿流向累积低通扩散
 // → 环沿流向抹平"波纹残缺"根修)
@@ -1747,7 +1747,7 @@ void shutdown() {
     s_simAccum = 0.0;
     s_simLastTime = 0.0;
     s_subStepFrac = 0.0f;
-    s_dropDiagLeft = 30;
+    s_dropDiagLeft = 0;   // #2316: 诊断回读默认关 (#10899)
     s_softResetActive = false;
     s_renderSuppressed = false;
     // 风生微波状态复位
