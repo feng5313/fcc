@@ -292,8 +292,11 @@ void screenshotFB() {  // 请求入口(动作/按钮/rpc; 主线程)
 bool isScreenshotPending() { return s_pendingShot.load(); }
 
 // FS全屏粒子层 alpha 合成(#10886): dst(BGRA内存序, 非预乘) ← fs(RGBA内存序,
-// 预乘) over。通道序注意: fs[R,G,B,A] vs dst[B,G,R,A], R/B须交换。
-// 逐通道: out = fs + dst*(1-fsA); alpha: outA = fsA + dstA*(1-fsA)。
+// 预乘)。通道序注意: fs[R,G,B,A] vs dst[B,G,R,A], R/B须交换。
+// 直通色显示(风主#10886裁定): 半透明粒子按本色(RGB/a)显示, 黑边区与图片
+// 内容区统一处理 — 标准over会把预乘暗值混进亮背景, 粒子跨图片边界时
+// 亮→暗突变("进入图片区域变黑"); un-premultiply 消除突变, 色彩恒定。
+// a<32 量化噪声防放大保留预乘值。alpha: outA=max(fsA,dstA)。
 // 尺寸须一致(全FB域)。
 void blendFsOver(uint8_t* dstBgra, const uint8_t* fsPremul, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -306,11 +309,16 @@ void blendFsOver(uint8_t* dstBgra, const uint8_t* fsPremul, size_t n) {
             d[2] = fs[0];  // R ← fs.R
             d[3] = 255;
         } else if (a > 0) {
-            int ia = 255 - a;
-            d[0] = (uint8_t)((fs[2] * 255 + d[0] * ia + 127) / 255);
-            d[1] = (uint8_t)((fs[1] * 255 + d[1] * ia + 127) / 255);
-            d[2] = (uint8_t)((fs[0] * 255 + d[2] * ia + 127) / 255);
-            d[3] = (uint8_t)(a + (d[3] * ia + 127) / 255);
+            if (a >= 32) {
+                d[0] = (uint8_t)std::min(255, fs[2] * 255 / a);
+                d[1] = (uint8_t)std::min(255, fs[1] * 255 / a);
+                d[2] = (uint8_t)std::min(255, fs[0] * 255 / a);
+            } else {
+                d[0] = fs[2];
+                d[1] = fs[1];
+                d[2] = fs[0];
+            }
+            d[3] = (uint8_t)std::max(a, (int)d[3]);
         }
     }
 }
