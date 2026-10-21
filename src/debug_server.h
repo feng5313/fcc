@@ -58,6 +58,13 @@ nlohmann::json debugServerHelpJson();
 bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
                                  int* outH, std::string& errMsg);
 
+// ── 硬盘图片文件 → PNG base64(box降采样≤maxDim) — LLM多模态读图用 ──
+// 支持stb_image可解码格式(png/jpg/bmp/gif/webp/tga/pnm等), 统一转PNG
+// 解决下游API mime差异; 大图自动降分辨率省token。纯内存不落盘。
+bool debugServerImageFileToPngBase64(const std::wstring& path, int maxDim,
+                                     std::string& pngB64, int* outW, int* outH,
+                                     std::string& errMsg);
+
 // ── /screenshot — 渲染帧区域抓取 ───────────────────────────────────────────
 // 需求: 禁止外部截屏, 只能截取 fcc 自渲染内容(图片/面板/设置窗口) —
 // 全部合成于 DX11 交换链后备缓冲, 抓帧=读自己的渲染产物(非屏幕DC)。

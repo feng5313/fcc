@@ -25,6 +25,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <fstream>    // ImageFileToPngBase64读图片文件
+#include <iterator>   // istreambuf_iterator
 #include <map>
 #include <mutex>
 #include <thread>
@@ -1216,42 +1218,13 @@ bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
     }
     return true;
 }
-} // namespace
 
-// ── 公开导出: help JSON(app.help RPC 与 HTTP /help 共用; 匿名ns内实现) ──
-nlohmann::json debugServerHelpJson() { return buildHelpJson(); }
-
-// ── 公开导出: 截图PNG base64(降采样≤maxDim) — LLM多模态视觉用 ──
-// 抓取默认图片显示区(viewer.imgRect) → box降采样 → PNG → base64。
-// 纯内存处理不落盘; 返回false时errMsg填原因。
-bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
-                                 int* outH, std::string& errMsg) {
-    int x = 0, y = 0, w = 0, h = 0;
-    {
-        Env::JsonRef r;
-        if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
-            r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {
-            x = (int)r[0].get<double>();
-            y = (int)r[1].get<double>();
-            w = (int)r[2].get<double>();
-            h = (int)r[3].get<double>();
-        }
-    }
-    std::vector<uint8_t> img;
-    int ow = 0, oh = 0;
-    if (!debugServerCaptureFrame(x, y, w, h, false, &img, &ow, &oh)) {
-        errMsg = "capture failed (render not ready)";
-        return false;
-    }
-    // img=PNG字节 → 解码RGBA → 降采样 → 重编码PNG → base64
-    int iw = 0, ih = 0, ic = 0;
-    stbi_uc* rgba = stbi_load_from_memory(img.data(), (int)img.size(), &iw, &ih,
-                                          &ic, 4);
-    if (!rgba || iw <= 0 || ih <= 0) {
-        if (rgba) stbi_image_free(rgba);
-        errMsg = "png decode failed";
-        return false;
-    }
+// ── 公共链: RGBA缓冲 → box降采样(≤maxDim) → PNG → base64(RFC 4648) ──
+// 截图与硬盘图片文件两条路径共用(降采样省LLM token; 小图不放大)。
+// rgba由调用方持有(stbi内存), 本函数不改写; errMsg填失败原因。
+static bool rgbaToPngBase64(const stbi_uc* rgba, int iw, int ih, int maxDim,
+                            std::string& pngB64, int* outW, int* outH,
+                            std::string& errMsg) {
     std::vector<uint8_t> outRgba;
     int fw = iw, fh = ih;
     if (maxDim > 0 && (iw > maxDim || ih > maxDim)) {
@@ -1286,7 +1259,6 @@ bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
     } else {
         outRgba.assign(rgba, rgba + (size_t)iw * ih * 4);
     }
-    stbi_image_free(rgba);
     std::vector<uint8_t> png;
     if (!encodePngFromRgba(outRgba, fw, fh, &png)) {
         errMsg = "png encode failed";
@@ -1316,6 +1288,76 @@ bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
         pngB64 += TBL[(v >> 6) & 63];  pngB64 += "=";
     }
     return true;
+}
+} // namespace
+
+// ── 公开导出: help JSON(app.help RPC 与 HTTP /help 共用; 匿名ns内实现) ──
+nlohmann::json debugServerHelpJson() { return buildHelpJson(); }
+
+// ── 公开导出: 截图PNG base64(降采样≤maxDim) — LLM多模态视觉用 ──
+// 抓取默认图片显示区(viewer.imgRect) → box降采样 → PNG → base64。
+// 纯内存处理不落盘; 返回false时errMsg填原因。
+bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
+                                 int* outH, std::string& errMsg) {
+    int x = 0, y = 0, w = 0, h = 0;
+    {
+        Env::JsonRef r;
+        if (Env::instance().getJson("viewer.imgRect", r) && r.is_array() &&
+            r.size() >= 4 && r[0].is_number() && r[2].get<double>() > 1) {
+            x = (int)r[0].get<double>();
+            y = (int)r[1].get<double>();
+            w = (int)r[2].get<double>();
+            h = (int)r[3].get<double>();
+        }
+    }
+    std::vector<uint8_t> img;
+    int ow = 0, oh = 0;
+    if (!debugServerCaptureFrame(x, y, w, h, false, &img, &ow, &oh)) {
+        errMsg = "capture failed (render not ready)";
+        return false;
+    }
+    // img=PNG字节 → 解码RGBA → 公共链(降采样/编码/base64)
+    int iw = 0, ih = 0, ic = 0;
+    stbi_uc* rgba = stbi_load_from_memory(img.data(), (int)img.size(), &iw, &ih,
+                                          &ic, 4);
+    if (!rgba || iw <= 0 || ih <= 0) {
+        if (rgba) stbi_image_free(rgba);
+        errMsg = "png decode failed";
+        return false;
+    }
+    bool ok = rgbaToPngBase64(rgba, iw, ih, maxDim, pngB64, outW, outH,
+                              errMsg);
+    stbi_image_free(rgba);
+    return ok;
+}
+
+// ── 公开导出: 硬盘图片文件 → PNG base64(box降采样≤maxDim) — LLM读图用 ──
+bool debugServerImageFileToPngBase64(const std::wstring& path, int maxDim,
+                                     std::string& pngB64, int* outW, int* outH,
+                                     std::string& errMsg) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        errMsg = "cannot open file";
+        return false;
+    }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                               std::istreambuf_iterator<char>());
+    if (bytes.empty()) {
+        errMsg = "empty file";
+        return false;
+    }
+    int iw = 0, ih = 0, ic = 0;
+    stbi_uc* rgba = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &iw,
+                                          &ih, &ic, 4);
+    if (!rgba || iw <= 0 || ih <= 0) {
+        if (rgba) stbi_image_free(rgba);
+        errMsg = "image decode failed (unsupported/corrupt format)";
+        return false;
+    }
+    bool ok = rgbaToPngBase64(rgba, iw, ih, maxDim, pngB64, outW, outH,
+                              errMsg);
+    stbi_image_free(rgba);
+    return ok;
 }
 
 // ── debug-server API 的进程内等价实现(HTTP端点与 lua fcc.* 共用) ──

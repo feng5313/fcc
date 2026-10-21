@@ -5,8 +5,9 @@
 //   有 tool_calls → 执行工具 → role:tool 消息回填 → 循环(≤max_steps)；
 //   纯文本 → 终答(Done)。
 // 工具: fcc_rpc(软件全部RPC域) / screenshot(截图附下一条合成user消息) /
-//       lua(脚本执行) / read·write·grep(文件) / web_search(网页搜索) /
-//       cmd(命令执行; 后三组可配置开关)。
+//       lua(脚本执行) / read·write·grep(文件; read支持图片多模态输入,
+//       grep自动安装ripgrep加速) / web_search(网页搜索) / download(下载
+//       到临时目录) / cmd(命令执行; 后三组可配置开关)。
 //
 // 线程: 常驻 worker(条件变量驱动)。网络IO/工具执行均在 worker 线程;
 // mutex 只保护短临界区(历史追加/事件/流式文本)。主线程永不 join worker
@@ -154,15 +155,19 @@ const char* systemPrompt(bool vision) {
         int n = vision ? 4 : 3;
         if (g_config.llmToolFile) {
             s += std::to_string(n) +
-                 ". read(path,offset,limit)/write(path,content,append)/"
-                 "grep(pattern,path,max_results): 读写/正则搜索文件"
-                 "(相对路径基于工作目录; read返回行文本; write覆盖或追加; "
-                 "grep递归搜索)。\n";
+                 ". read(path,offset,limit,max_dim)/write(path,content,append)/"
+                 "grep(pattern,path,max_results): 读写/搜索文件(相对路径基于"
+                 "工作目录)。read读文本行; 读图片(png/jpg等)自动降分辨率附到"
+                 "消息供你看; grep递归搜索(自动ripgrep加速,首次后台安装)。\n";
             n++;
         }
         if (g_config.llmToolWeb) {
             s += std::to_string(n) +
                  ". web_search(query): 网页搜索,返回标题/链接/摘要。\n";
+            n++;
+            s += std::to_string(n) +
+                 ". download(url,dest): 下载文件/图片到临时目录(默认)或指定"
+                 "路径,返回保存路径; 图片用read查看。\n";
             n++;
         }
         if (g_config.llmToolCmd) {
@@ -243,11 +248,16 @@ json toolDefs(bool vision) {
                              {"description", "文件路径(相对=工作目录)"}};
             props["offset"] = {{"type", "integer"}, {"description", "起始行(1起,默认1)"}};
             props["limit"] = {{"type", "integer"}, {"description", "行数(默认500)"}};
+            props["max_dim"] = {{"type", "integer"},
+                                {"description",
+                                 "图片模式: 最长边像素(默认1024,自动降分辨率)"}};
             params["properties"] = std::move(props);
             params["required"] = json::array({"path"});
             json fn;
             fn["name"] = "read";
-            fn["description"] = "读文本文件(返回行文本; 二进制文件报错)";
+            fn["description"] =
+                "读文本文件(返回行文本)或查看图片(png/jpg/bmp/gif/webp/tga:"
+                "自动降分辨率附到消息, 需llm.vision)";
             fn["parameters"] = std::move(params);
             tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
         }
@@ -295,6 +305,26 @@ json toolDefs(bool vision) {
         fn["description"] = "网页搜索(DuckDuckGo),返回标题/链接/摘要列表";
         fn["parameters"] = std::move(params);
         tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        {
+            json params;
+            params["type"] = "object";
+            json props;
+            props["url"] = {{"type", "string"},
+                            {"description", "http/https下载地址"}};
+            props["dest"] = {{"type", "string"},
+                             {"description",
+                              "保存路径(可选; 空=临时目录%TEMP%\\fcc_ai, "
+                              "相对=工作目录)"}};
+            params["properties"] = std::move(props);
+            params["required"] = json::array({"url"});
+            json fn;
+            fn["name"] = "download";
+            fn["description"] =
+                "下载文件/图片到临时目录(默认)或指定路径, 返回保存路径"
+                "(上限200MB); 下载的图片用read查看";
+            fn["parameters"] = std::move(params);
+            tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        }
     }
     if (g_config.llmToolCmd) {
         json params;
@@ -470,9 +500,76 @@ bool looksBinary(const std::string& head) {
 }
 
 // read: 读文本文件(行范围; 二进制报错; 输出截断32KB)
+// 图片格式magic检测(PNG/JPEG/GIF/BMP/WEBP/TIFF; stb可解码的常见集)
+static bool isImageMagic(const std::string& head) {
+    auto has = [&](size_t off, const char* p, size_t n) {
+        return head.size() >= off + n && memcmp(head.data() + off, p, n) == 0;
+    };
+    if (has(0, "\x89PNG", 4)) return true;                    // PNG
+    if (has(0, "\xFF\xD8\xFF", 3)) return true;               // JPEG
+    if (has(0, "GIF8", 4)) return true;                       // GIF
+    if (has(0, "BM", 2)) return true;                         // BMP
+    if (has(0, "RIFF", 4) && has(8, "WEBP", 4)) return true;  // WEBP
+    if (has(0, "II*\x00", 4) || has(0, "MM\x00*", 4)) return true;  // TIFF
+    return false;
+}
+
 std::string toolRead(const json& args) {
     std::string path = resolveUnderWorkDir(args.value("path", ""));
     if (path.empty()) return json{{"error", "read: need path"}}.dump();
+    // ── 图片文件 → 多模态输入(自动降分辨率, 附到消息; 需llm.vision) ──
+    {
+        std::ifstream pf(path, std::ios::binary);
+        if (!pf) return json{{"error", "read: cannot open " + path}}.dump();
+        std::string head(16, '\0');
+        pf.read(head.data(), 16);
+        head.resize((size_t)pf.gcount());
+        if (isImageMagic(head)) {
+            if (!g_config.llmVision)
+                return json{{"error",
+                             "read: 图片查看需开启多模态(设置 llm.vision=true)"},
+                            {"path", path}}
+                    .dump();
+            std::error_code ec;
+            uintmax_t sz = std::filesystem::file_size(path, ec);
+            if (!ec && sz > 64ull * 1024 * 1024)
+                return json{{"error", "read: 图片超64MB拒绝读取"},
+                            {"path", path}}
+                    .dump();
+            int maxDim = 1024;
+            if (args.contains("max_dim") && args["max_dim"].is_number())
+                maxDim = args["max_dim"].get<int>();
+            if (maxDim < 256) maxDim = 256;
+            if (maxDim > 2048) maxDim = 2048;
+            // 宽字符路径(中文路径零乱码); box降采样≤maxDim → PNG → base64
+            std::string b64, err;
+            int w = 0, h = 0;
+            if (!debugServerImageFileToPngBase64(utf8ToW(path), maxDim, b64,
+                                                 &w, &h, err))
+                return json{{"error", "read: " + err}, {"path", path}}.dump();
+            pushEvent("status",
+                      "图片已读取 " + std::to_string(w) + "x" +
+                          std::to_string(h) + " 已附加",
+                      b64);
+            {
+                std::lock_guard<std::mutex> lk(g_s.mtx);
+                Msg m;
+                m.role = "user";
+                m.text = "[系统] 硬盘图片 " + path + " (" +
+                         std::to_string(w) + "x" + std::to_string(h) +
+                         ", 已降采样) 已附上。";
+                m.imageB64Png = std::move(b64);
+                g_s.history.push_back(std::move(m));
+            }
+            return json{{"ok", true},
+                        {"image_attached", true},
+                        {"path", path},
+                        {"w", w},
+                        {"h", h},
+                        {"note", "图片已附加,请查看"}}
+                .dump();
+        }
+    }
     int offset = args.value("offset", 1);
     int limit = args.value("limit", 500);
     if (offset < 1) offset = 1;
@@ -534,7 +631,196 @@ std::string toolWrite(const json& args) {
                 {"append", append}}.dump();
 }
 
-// grep: 递归正则搜索(跳过.git/build等与二进制; 限文件数/匹配数)
+// ── ripgrep: 自动异步下载安装 + 使用(grep提速) ──────────────────────────────
+// 安装位置优先 exeDir\tools\rg.exe(随软件), 失败回退 %TEMP%\fcc_ai\rg.exe。
+// 状态: 0=未尝试 1=下载安装中 2=成功 3=失败(本会话不再试)
+static std::atomic<int> g_rgState{0};
+
+static std::wstring exeDirW() {
+    wchar_t buf[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L".";
+    std::wstring p(buf, n);
+    size_t s = p.find_last_of(L"\\/");
+    return s == std::wstring::npos ? L"." : p.substr(0, s);
+}
+
+static std::wstring tempAiDirW() {   // %TEMP%\fcc_ai(下载/解压工作区)
+    wchar_t buf[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, buf);
+    std::wstring t = (n > 0 && n < MAX_PATH) ? std::wstring(buf, n) : L".";
+    return t + L"\\fcc_ai";
+}
+
+// rg.exe完整路径(存在才返回非空; 查找顺序: exeDir\tools → %TEMP%\fcc_ai)
+static std::wstring rgExePath() {
+    if (g_rgState.load() == 1) return {};   // 安装中不半用
+    std::error_code ec;
+    std::wstring p = exeDirW() + L"\\tools\\rg.exe";
+    if (std::filesystem::exists(p, ec)) return p;
+    p = tempAiDirW() + L"\\rg.exe";
+    if (std::filesystem::exists(p, ec)) return p;
+    return {};
+}
+
+// cmd.exe命令行参数转义(双引号包裹, 内部" → \")
+static std::wstring escapeCmdArg(const std::string& utf8) {
+    std::string e;
+    for (char c : utf8) {
+        if (c == '"') e += "\\\"";
+        else e += c;
+    }
+    return L"\"" + utf8ToW(e) + L"\"";
+}
+
+// 后台线程: 下载ripgrep官方zip → 系统tar解压 → 拷rg.exe到位
+static void installRipgrepThread() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::wstring dir = tempAiDirW();
+    fs::create_directories(dir, ec);
+    std::wstring zip = dir + L"\\rg.zip";
+    DeleteFileW(zip.c_str());
+    const char* url =
+        "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/"
+        "ripgrep-14.1.1-x86_64-pc-windows-msvc.zip";
+    std::atomic<bool> cancel{false};
+    if (!net::downloadToFile(url, zip, 180000, {}, &cancel)) {
+        dbgPrint("[llm] ripgrep下载失败\n");
+        g_rgState.store(3);
+        return;
+    }
+    // 解压(Win10 1803+自带tar支持zip): tar -xf rg.zip -C <dir>
+    std::wstring extDir = dir + L"\\rg_ext";
+    fs::remove_all(extDir, ec);
+    fs::create_directories(extDir, ec);
+    std::wstring tarCmd = L"tar.exe -xf \"" + zip + L"\" -C \"" + extDir + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmd(tarCmd.begin(), tarCmd.end());
+    cmd.push_back(L'\0');
+    BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (!ok) {
+        g_rgState.store(3);
+        return;
+    }
+    WaitForSingleObject(pi.hProcess, 60000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    // 拷贝rg.exe → exeDir\tools\(只读则回退temp)
+    std::wstring src = extDir +
+                       L"\\ripgrep-14.1.1-x86_64-pc-windows-msvc\\rg.exe";
+    if (!fs::exists(src, ec)) {
+        g_rgState.store(3);
+        return;
+    }
+    std::wstring dst = exeDirW() + L"\\tools";
+    fs::create_directories(dst, ec);
+    dst += L"\\rg.exe";
+    if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+        dst = dir + L"\\rg.exe";   // exe目录只读 → 回退temp
+        if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+            g_rgState.store(3);
+            return;
+        }
+    }
+    fs::remove_all(extDir, ec);
+    DeleteFileW(zip.c_str());
+    g_rgState.store(2);
+    dbgPrint("[llm] ripgrep安装完成: 已自动启用加速grep\n");
+}
+
+static void ensureRipgrepAsync() {
+    int expect = 0;
+    if (g_rgState.compare_exchange_strong(expect, 1))
+        std::thread(installRipgrepThread).detach();
+}
+
+// 调用rg搜索(--json事件流; Windows盘符路径无冒号歧义)。
+// 返回true=已产出结果JSON; false=rg不可用/出错(调用方回退内置实现)
+static bool runRipgrep(const std::string& pat, const std::string& start,
+                       int maxResults, std::string& outJson) {
+    std::wstring rg = rgExePath();
+    if (rg.empty()) return false;
+    std::wstring wcmd = L"\"" + rg + L"\" --json --no-messages -m " +
+                        std::to_wstring(maxResults) + L" -e " +
+                        escapeCmdArg(pat) + L" " + escapeCmdArg(start);
+    std::wstring wcwd = utf8ToW(workDir());
+    SECURITY_ATTRIBUTES sa{(DWORD)sizeof(sa), nullptr, TRUE};
+    HANDLE rPipe = nullptr, wPipe = nullptr;
+    if (!CreatePipe(&rPipe, &wPipe, &sa, 1024 * 1024)) return false;
+    SetHandleInformation(rPipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wPipe;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmd(wcmd.begin(), wcmd.end());
+    cmd.push_back(L'\0');
+    BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+                             CREATE_NO_WINDOW, nullptr,
+                             wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    CloseHandle(wPipe);
+    if (!ok) {
+        CloseHandle(rPipe);
+        return false;
+    }
+    ULONGLONG deadline = GetTickCount64() + 30000;   // 30s上限
+    bool timedOut = false;
+    while (true) {
+        DWORD wr = WaitForSingleObject(pi.hProcess, 200);
+        if (wr == WAIT_OBJECT_0) break;
+        if (g_s.cancel.load() || GetTickCount64() > deadline) {
+            TerminateProcess(pi.hProcess, 1);
+            timedOut = true;
+            break;
+        }
+    }
+    std::string out;
+    char buf[8192];
+    DWORD n = 0;
+    while (ReadFile(rPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        out.append(buf, n);
+        if (out.size() > 256 * 1024) break;
+    }
+    CloseHandle(rPipe);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (timedOut || code == 2) return false;   // 超时/rg错误(如非法regex)→回退
+    // 解析--json行流: {"type":"match","data":{"path":{"text":..},"line_number":..,"lines":{"text":..}}}
+    json matches = json::array();
+    size_t pos = 0;
+    while (matches.size() < (size_t)maxResults) {
+        size_t e = out.find('\n', pos);
+        if (e == std::string::npos) break;
+        std::string line = out.substr(pos, e - pos);
+        pos = e + 1;
+        if (line.empty() || line[0] != '{') continue;
+        json ev = json::parse(line, nullptr, false);
+        if (ev.is_discarded() || ev.value("type", "") != "match") continue;
+        const json& d = ev["data"];
+        if (!d.contains("path") || !d.contains("line_number")) continue;
+        std::string fpath = d["path"].value("text", "");
+        std::string text = d["lines"].value("text", "");
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+            text.pop_back();
+        if (text.size() > 400) text = text.substr(0, 400) + "…";
+        matches.push_back({{"file", fpath},
+                           {"line", d["line_number"].get<int>()},
+                           {"text", text}});
+    }
+    json r;
+    r["matches"] = std::move(matches);
+    r["engine"] = "ripgrep";
+    outJson = r.dump();
+    return true;
+}
+
+// grep: 递归正则搜索(ripgrep优先自动安装; 内置回退; 跳过.git/build与二进制)
 std::string toolGrep(const json& args) {
     std::string pat = args.value("pattern", "");
     if (pat.empty()) return json{{"error", "grep: need pattern"}}.dump();
@@ -550,6 +836,16 @@ std::string toolGrep(const json& args) {
     int maxResults = args.value("max_results", 50);
     if (maxResults < 1) maxResults = 1;
     if (maxResults > 200) maxResults = 200;
+    // ripgrep优先(快数十倍; 首次后台自动下载安装, 本次回退内置)
+    {
+        std::string rgJson;
+        if (runRipgrep(pat, start, maxResults, rgJson)) return rgJson;
+    }
+    bool installing = false;
+    if (rgExePath().empty() && g_rgState.load() == 0) {
+        ensureRipgrepAsync();
+        installing = true;
+    }
     namespace fs = std::filesystem;
     std::error_code ec;
     if (!fs::exists(start))
@@ -608,17 +904,21 @@ std::string toolGrep(const json& args) {
             if (g_s.cancel.load()) break;
         }
         int cnt = (int)matches.size();
-        return json{{"matches", std::move(matches)},
-                    {"count", cnt},
-                    {"files_scanned", files},
-                    {"truncated", truncated}}
-            .dump();
+        json r{{"matches", std::move(matches)},
+               {"count", cnt},
+               {"files_scanned", files},
+               {"truncated", truncated}};
+        if (installing)
+            r["note"] = "ripgrep后台下载安装中, 完成后自动启用加速";
+        return r.dump();
     }
     int cnt = (int)matches.size();
-    return json{{"matches", std::move(matches)},
-                {"count", cnt},
-                {"files_scanned", 1}}
-        .dump();
+    json r{{"matches", std::move(matches)},
+           {"count", cnt},
+           {"files_scanned", 1}};
+    if (installing)
+        r["note"] = "ripgrep后台下载安装中, 完成后自动启用加速";
+    return r.dump();
 }
 
 // web_search: DuckDuckGo html版(无需key) → title/url/snippet
@@ -805,6 +1105,79 @@ std::string toolWebSearch(const json& args) {
     return json{{"results", std::move(results)}}.dump();
 }
 
+// download: 下载文件(图片等资源)到临时目录(默认)或指定路径
+std::string toolDownload(const json& args) {
+    std::string url = args.value("url", "");
+    if (url.empty()) return json{{"error", "download: need url"}}.dump();
+    if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0)
+        return json{{"error", "download: url须为http/https"}}.dump();
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::wstring destW;
+    std::string destUtf8 = args.value("dest", "");
+    if (destUtf8.empty()) {
+        // 默认: %TEMP%\fcc_ai\<URL文件名>(去query; 非法字符替换; 空则时间戳名)
+        std::string name = url;
+        size_t q = name.find_first_of("?#");
+        if (q != std::string::npos) name = name.substr(0, q);
+        size_t s = name.find_last_of('/');
+        if (s != std::string::npos) name = name.substr(s + 1);
+        std::string clean;
+        for (char c : name)
+            clean += (c == '\\' || c == ':' || c == '*' || c == '?' ||
+                              c == '"' || c == '<' || c == '>' || c == '|')
+                         ? '_'
+                         : c;
+        if (clean.size() > 120) clean = clean.substr(clean.size() - 120);
+        if (clean.empty()) {
+            char ts[32];
+            time_t now = time(nullptr);
+            struct tm lt;
+            localtime_s(&lt, &now);
+            strftime(ts, sizeof(ts), "download_%H%M%S.bin", &lt);
+            clean = ts;
+        }
+        destW = tempAiDirW() + L"\\" + utf8ToW(clean);
+        destUtf8 = clean;
+    } else {
+        destUtf8 = resolveUnderWorkDir(destUtf8);   // 相对=工作目录
+        destW = utf8ToW(destUtf8);
+    }
+    fs::path parent = fs::path(destW).parent_path();
+    if (!parent.empty()) fs::create_directories(parent, ec);
+    // 200MB上限(分块回调检查; 够图片/模型清单等资源)
+    constexpr uint64_t kMaxBytes = 200ull * 1024 * 1024;
+    std::atomic<bool> cancel{false};
+    auto progress = [&](uint64_t got, uint64_t total) {
+        if (got > kMaxBytes || (total > 0 && total > kMaxBytes))
+            cancel.store(true);
+    };
+    ULONGLONG t0 = GetTickCount64();
+    if (!net::downloadToFile(url, destW, 300000, progress, &cancel)) {
+        if (cancel.load()) {
+            fs::remove(destW, ec);
+            return json{{"error", "download: 超200MB上限已中止"},
+                        {"url", url}}
+                .dump();
+        }
+        return json{{"error", "download: 失败(网络不可达/404/超时300s)"},
+                    {"url", url}}
+            .dump();
+    }
+    uintmax_t sz = fs::file_size(destW, ec);
+    double sec = (GetTickCount64() - t0) / 1000.0;
+    pushEvent("status",
+              "已下载 " + std::to_string((unsigned long long)sz) + "字节 → " +
+                  destUtf8);
+    return json{{"ok", true},
+                {"url", url},
+                {"path", destUtf8},
+                {"bytes", (unsigned long long)(ec ? 0 : sz)},
+                {"seconds", sec},
+                {"note", "图片可用read工具查看(自动降分辨率附加到消息)"}}
+        .dump();
+}
+
 // cmd: 执行shell命令(cwd=工作目录; 合并stderr; 超时/取消可终止)
 std::string toolCmd(const json& args) {
     std::string cmd = args.value("command", "");
@@ -911,6 +1284,11 @@ std::string execTool(const std::string& name, const std::string& argsStr) {
         if (!g_config.llmToolWeb)
             return json{{"error", "web_search disabled (config llm.tool_web=false)"}}.dump();
         return toolWebSearch(args);
+    }
+    if (name == "download") {
+        if (!g_config.llmToolWeb)
+            return json{{"error", "download disabled (config llm.tool_web=false)"}}.dump();
+        return toolDownload(args);
     }
     if (name == "cmd") {
         if (!g_config.llmToolCmd)
