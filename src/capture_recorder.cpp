@@ -28,6 +28,11 @@
 #include <thread>
 #include <vector>
 
+// FS全屏粒子层帧桥(main_dx11.cpp, #10886): 勾"全屏"时截屏/录屏连同全屏粒子
+void captureRequestFsFrame();  // 请求下一帧 FS pass staging 回读+发布
+bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX,
+                      int reqY, int reqW, int reqH);  // 最近帧(预乘RGBA, 顶行序)
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -280,9 +285,35 @@ static std::atomic<bool> s_pendingShot{false};
 void screenshotFB() {  // 请求入口(动作/按钮/rpc; 主线程)
     s_pendingShot.store(true);
     g_viewer.needsUpdate = true;  // 唤醒渲染帧(节流休眠时保证下一帧消费请求)
+    // #10886: 勾"全屏"时驱动下一帧 FS 层回读(present 前执行体取同帧快照)
+    if (g_config.captureFullscreen) captureRequestFsFrame();
 }
 
 bool isScreenshotPending() { return s_pendingShot.load(); }
+
+// FS全屏粒子层 alpha 合成(#10886): dst(BGRA内存序, 非预乘) ← fs(RGBA内存序,
+// 预乘) over。通道序注意: fs[R,G,B,A] vs dst[B,G,R,A], R/B须交换。
+// 逐通道: out = fs + dst*(1-fsA); alpha: outA = fsA + dstA*(1-fsA)。
+// 尺寸须一致(全FB域)。
+void blendFsOver(uint8_t* dstBgra, const uint8_t* fsPremul, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t* fs = fsPremul + i * 4;
+        uint8_t* d = dstBgra + i * 4;
+        int a = fs[3];
+        if (a >= 255) {
+            d[0] = fs[2];  // B ← fs.B
+            d[1] = fs[1];  // G ← fs.G
+            d[2] = fs[0];  // R ← fs.R
+            d[3] = 255;
+        } else if (a > 0) {
+            int ia = 255 - a;
+            d[0] = (uint8_t)((fs[2] * 255 + d[0] * ia + 127) / 255);
+            d[1] = (uint8_t)((fs[1] * 255 + d[1] * ia + 127) / 255);
+            d[2] = (uint8_t)((fs[0] * 255 + d[2] * ia + 127) / 255);
+            d[3] = (uint8_t)(a + (d[3] * ia + 127) / 255);
+        }
+    }
+}
 
 static void doScreenshot() {  // 执行体: Present 前完整帧时点(主线程)
     FileWriteGuard guard;
@@ -300,6 +331,15 @@ static void doScreenshot() {  // 执行体: Present 前完整帧时点(主线程
         dbgPrint("[capture] 截图: 回读失败/弃帧\n");
         toast(std::string(_("截屏失败")));
         return;
+    }
+    // #10886: 勾"全屏"时连同全屏粒子层(FS独立RT, 预乘RGBA) alpha 合成。
+    // FS帧由请求入口 captureRequestFsFrame 驱动本帧 FS pass 产出(同帧新鲜);
+    // 无FS帧(发射器未激活)则跳过。
+    if (g_config.captureFullscreen) {
+        std::vector<uint8_t> fs;
+        int fw = 0, fh = 0;
+        if (fccFsFrameLatest(fs, fw, fh, -1, -1, 0, 0) && fw == w && fh == h)
+            blendFsOver(s_buf.data(), fs.data(), (size_t)w * h);
     }
     // 裁剪图片区域(全屏=整个FB; 无图回退全屏 FB) → 交换只处理裁剪区
     const uint8_t* px = s_buf.data();
@@ -425,6 +465,8 @@ void startRecording() {
 void tickRecording() {
     // 待截图请求消费(与录屏帧采集同一 Present 前完整帧时点, #10881)
     if (s_pendingShot.exchange(false)) doScreenshot();
+    // #10886: 全屏录屏期间每帧驱动 FS 层回读(下一帧 FS pass 产出, 稳态新鲜)
+    if (s_recording && g_config.captureFullscreen) captureRequestFsFrame();
     if (!s_recording || !s_session || !s_api) return;
     const FccVideoEncApi* a = s_api;
     double now = platformGetTime();
@@ -438,6 +480,15 @@ void tickRecording() {
                            ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI(#10865)
                            : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
             if (got) {
+                // #10886: 全屏录屏连同全屏粒子层(FS独立RT) alpha 合成(全FB域,
+                // 裁剪前); 无FS帧(发射器未激活)跳过
+                if (g_config.captureFullscreen) {
+                    std::vector<uint8_t> fs;
+                    int fw = 0, fh = 0;
+                    if (fccFsFrameLatest(fs, fw, fh, -1, -1, 0, 0) && fw == w &&
+                        fh == h)
+                        blendFsOver(s_buf.data(), fs.data(), (size_t)w * h);
+                }
                 // 裁剪图片区域提交(风主指示: 录图片区域非全屏); 区域随缩放变化,
                 // 尺寸≠锁定值时插件回缩放到开始基准(#10869); 全屏=整个FB
                 const uint8_t* px = s_buf.data();

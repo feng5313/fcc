@@ -147,11 +147,16 @@ static struct FsFrameBridge {
     std::atomic<int> h{0};
 } g_fsFrameBridge;
 static std::atomic<bool> g_fsFrameWant{false};   // 快照请求(主循环消费后清)
+bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX,
+                      int reqY, int reqW, int reqH);  // 前向声明(#10886)
 static void fsFramePublish(uint8_t* px, int w, int h) {
     g_fsFrameBridge.px.store(px, std::memory_order_release);
     g_fsFrameBridge.w.store(w, std::memory_order_release);
     g_fsFrameBridge.h.store(h, std::memory_order_release);
-    g_fsFrameBridge.seq.fetch_add(1, std::memory_order_release);
+    // 版本号+2恒偶(标准seqlock惯例): 发布无持有期(fetch_add原子完成),
+    // 奇数中位保留给未来真持有期写法; 若+1则seq奇偶交替, 读侧(s2&1)
+    // 会把"刚发布完的奇数版本"误判为写中撕裂→隔帧失败(#10886闪烁根因)
+    g_fsFrameBridge.seq.fetch_add(2, std::memory_order_release);
 }
 bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
                                 int reqX, int reqY, int reqW, int reqH) {
@@ -163,6 +168,19 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
         if (g_fsFrameBridge.seq.load(std::memory_order_acquire) != seq0) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    return fccFsFrameLatest(out, w, h, reqX, reqY, reqW, reqH);
+}
+
+// #10886: capture 截屏/录屏请求下一帧 FS 层 staging 回读+发布
+// (本帧 FS pass 在主循环更早阶段已过, 置位服务下一帧)
+void captureRequestFsFrame() {
+    g_fsFrameWant.store(true, std::memory_order_release);
+}
+
+// seqlock 读侧拷贝最近可用 FS 层快照(预乘RGBA, 顶行序); 无帧=false。
+// 区域参数透传(reqX/Y<0=0, reqW/H<=0=右/下满幅)。
+bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX,
+                      int reqY, int reqW, int reqH) {
     for (int attempt = 0; attempt < 4; attempt++) {
         uint32_t s1 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
         uint8_t* px = g_fsFrameBridge.px.load(std::memory_order_acquire);
@@ -177,17 +195,21 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h,
         if (cw <= 0 || ch <= 0) return false;
         out.resize((size_t)cw * ch * 4);
         // 行直拷(附录A#4): DX staging回读行0=画面顶(顶行优先), 输出屏幕序
-        // 顶行优先 — 与/screenshot及PNG/BMP编码器(顶行优先输入)约定一致。
-        // 预乘RGBA原样保留
-        for (int r = 0; r < ch; r++)
-            memcpy(&out[(size_t)r * cw * 4],
-                   px + ((size_t)(y + r) * w + x) * 4,
-                   (size_t)cw * 4);
+        for (int r = 0; r < ch; r++) {
+            uint32_t s2 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
+            if (s1 != s2 || (s2 & 1)) break;  // 撕裂: 重试
+            memcpy(out.data() + (size_t)r * cw * 4,
+                   px + ((size_t)(y + r) * w + x) * 4, (size_t)cw * 4);
+        }
         uint32_t s2 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
-        if (s1 == s2 || attempt == 3) {  // 撕裂重试(末次容忍)
-            w = cw; h = ch;
+        if (s1 == s2 && !(s2 & 1)) {  // 完整拷贝
+            w = cw;
+            h = ch;
             return true;
         }
+        // 撕裂重试退避: 拷贝(33MB级)期间有新发布(跨线程快照路径) —
+        // 短歇避开发布高峰再重读; 主线程同帧读零撕裂不受影响
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
     }
     return false;
 }
