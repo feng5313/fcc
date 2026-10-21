@@ -962,13 +962,12 @@ void frame() {
     // screenSize)同步×0.5: pos.xy低RT坐标系下 pixelToImageUV/BSDF LOD/dither
     // 全链自洽; 归一化量(uv/iuv)与全分辨率纹理采样(scene/mask/hist按uv)不变。
     // 波面信息图(512²图片UV域)与SSR历史帧(全分辨率)不受影响。
-    // #2281 P5: 高档同款半分着色 — FFT波场(512)与SSR历史帧仍全分辨率,
-    // 仅BSDF/折射/SSR步进着色×0.25像素(水为有机柔体, 1080p着色+双线性
-    // 上采样视觉近无损, 同P3粒子半分论证), 换取高档800fps目标档位达标。
+    // #2281 P5 (风主#10874): 高档=全分辨率着色, 半分只作中档降级 — High 档位
+    // 语义=全开(原始值, adaptive_quality applyModeProfile), 上采样软细节损失不
+    // 可接受(同粒子RT恢复全分辨率 #10813 先例); FFT波场(512)/SSR历史帧本就全
+    // 分辨率。P6 bbox scissor 两路径均保留。
     const bool midLowRes =
-        s_psUp &&
-        (aq::mode() == (int)aq::Mode::Mid || aq::mode() == (int)aq::Mode::High) &&
-        ensureLowRT();
+        s_psUp && aq::mode() == (int)aq::Mode::Mid && ensureLowRT();
     // #2281 P6: 水面mask bbox (图像UV) → 屏幕像素矩形 — psUp/ps 全屏quad
     // 的 scissor (mask外像素纯丢弃, 4K下占quad像素40-70%)。
     int sbX = -1, sbY = -1, sbW = -1, sbH = -1;
