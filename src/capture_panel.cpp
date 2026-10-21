@@ -216,14 +216,33 @@ void textYellowShadow(const char* s) {
     ImGui::Dummy(ts);  // 占位(保持布局参与)
 }
 
-// 录制中指示器(需求#10865): 红色 1Hz 闪烁圆点 + MM:SS, 面板关闭也绘制
+// 录制中指示器(需求#10865/#10882): 红色 1Hz 闪烁圆点 + MM:SS, 面板关闭也绘制。
+// 显示在图片右上角内侧(无图回退屏幕右上角); 属 ImGui UI 层 — 勾"包含UI"时
+// 随截图/录屏入镜(#10881)。
 void renderIndicator() {
     const double e = recordingElapsedSec();
     bool lit = std::fmod(e, 1.0) < 0.5;  // 1Hz 亮/暗交替
     ImColor dot(220, 40, 40, lit ? 255 : 70);
-    const ImVec2 io = ImGui::GetIO().DisplaySize;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    const float cx = io.x - 140.0f, cy = 36.0f;
+    auto& v = g_viewer;
+    float cx, cy;
+    if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0) {
+        // 图片旋转包围盒右上角内侧(与 imageArea 同源公式)
+        float icx = v.screenW * 0.5f + v.offsetX;
+        float icy = v.screenH * 0.5f + v.offsetY;
+        float hw = v.baseW * v.scale * 0.5f;
+        float hh = v.baseH * v.scale * 0.5f;
+        if (v.isRotated90()) std::swap(hw, hh);
+        float rad = v.rotation * 3.14159265f / 180.0f;
+        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+        float bw = hw * c + hh * s, bh = hw * s + hh * c;
+        cx = icx + bw - 64.0f;  // 距图片右缘内缩
+        cy = icy - bh + 18.0f;  // 距图片顶缘内缩
+    } else {
+        const ImVec2 io = ImGui::GetIO().DisplaySize;
+        cx = io.x - 140.0f;
+        cy = 36.0f;
+    }
     dl->AddCircleFilled(ImVec2(cx, cy), 7.0f, dot);
     char mmss[16];
     snprintf(mmss, sizeof(mmss), "%02d:%02d", (int)(e / 60.0), (int)e % 60);
@@ -461,7 +480,7 @@ void renderPanel() {
         g_config.videoRecAudioBitrate = kBrVals[idx];
     }
 
-    // ── 操作按钮(统一走 dispatch 单入口; 右侧显示相应快捷键) ──
+    // ── 操作按钮(统一走 dispatch 单入口; 各占一行, 右侧显示相应快捷键) ──
     ImGui::Spacing();
     {
         auto actionBtn = [](const char* label, const char* action, bool enabled) {
@@ -469,15 +488,15 @@ void renderPanel() {
             if (ImGui::Button(label)) executeUIActionNow(action);
             ImGui::EndDisabled();
             std::string sc = keybinds().shortcutForAction(action);
-            ImGui::SameLine(0, 6);
-            if (!sc.empty()) ImGui::TextDisabled("%s", sc.c_str());
+            if (!sc.empty()) {
+                ImGui::SameLine(0, 8);
+                ImGui::TextDisabled("%s", sc.c_str());
+            }
         };
 #ifdef _WIN32
         actionBtn(_("全屏选区截屏"), "screenshot_fullscreen", true);
-        ImGui::SameLine(0, 12);
 #endif
         actionBtn(_("截取图片"), "screenshot", true);
-        ImGui::SameLine(0, 12);
         actionBtn(rec ? _("停止录屏") : _("录制视频"), "toggle_recording",
                   rec || plug);
     }

@@ -384,8 +384,8 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+L"},
       {BindInputType::Keyboard, GLFW_KEY_F11, BIND_MOD_NONE, "screenshot",
        "F11"},
-      {BindInputType::Keyboard, GLFW_KEY_F10, BIND_MOD_NONE, "toggle_recording",
-       "F10"},
+      {BindInputType::Keyboard, GLFW_KEY_F8, BIND_MOD_NONE, "toggle_recording",
+       "F8"},
       // start/stop_recording 无默认绑定(自动化/键鼠UI可绑; toggle 已覆盖人工场景)
       {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_CTRL | BIND_MOD_ALT,
        "screenshot_fullscreen", "Ctrl+Alt+X"},
@@ -437,9 +437,9 @@ void KeyBindSystem::initDefaults() {
       {BindInputType::Keyboard, GLFW_KEY_F1, BIND_MOD_NONE,
        "toggle_keybind_settings", "F1 (固定)"},
 
-      // Settings 默认键(可改绑): F9 腾给截屏录屏面板(#10879), settings 挪 F8
-      {BindInputType::Keyboard, GLFW_KEY_F8, BIND_MOD_NONE, "toggle_settings",
-       "F8"},
+      // Settings 默认键(可改绑): F10 (#10882: 录屏F8/设置F10互换, F9=截屏录屏面板)
+      {BindInputType::Keyboard, GLFW_KEY_F10, BIND_MOD_NONE, "toggle_settings",
+       "F10"},
 
       // Debug / AI
       {BindInputType::Keyboard, GLFW_KEY_F5, BIND_MOD_NONE,
@@ -588,27 +588,35 @@ void KeyBindSystem::loadFromJson(const std::string &jsonPath) {
         }
       }
 
-      // 一次性迁移: toggle_settings 旧默认F9 → 新默认F8 (#10879: F9腾给
-      // 截屏录屏面板)。仅当JSON中仍是旧默认(未自定义)时移除, 让新默认生效
+      // 一次性迁移(#10882): settings 旧默认F9/F8→新默认F10, recording 旧默认
+      // F10→新默认F8(互换)。仅当两项均仍是旧默认(未自定义)时整组迁移;
+      // 任一被自定义则视为用户有意修改, 保持用户配置不动
       {
         const KeyBinding *oldSettings = nullptr;
+        const KeyBinding *oldRec = nullptr;
         for (auto &b : merged) {
-          if (b.action == "toggle_settings" &&
-              b.inputType == BindInputType::Keyboard) {
-            oldSettings = &b;
-            break;
-          }
+          if (b.inputType != BindInputType::Keyboard) continue;
+          if (b.action == "toggle_settings" && !oldSettings) oldSettings = &b;
+          if (b.action == "toggle_recording" && !oldRec) oldRec = &b;
         }
-        if (oldSettings && oldSettings->key == GLFW_KEY_F9 &&
-            oldSettings->modifiers == BIND_MOD_NONE) {
+        bool settingsOldDefault =
+            oldSettings && oldSettings->modifiers == BIND_MOD_NONE &&
+            (oldSettings->key == GLFW_KEY_F9 || oldSettings->key == GLFW_KEY_F8);
+        bool recOldDefault =
+            oldRec && oldRec->modifiers == BIND_MOD_NONE &&
+            oldRec->key == GLFW_KEY_F10;
+        if (settingsOldDefault && recOldDefault) {
           merged.erase(std::remove_if(merged.begin(), merged.end(),
                                       [](const KeyBinding &b) {
-                                        return b.action == "toggle_settings";
+                                        return b.action == "toggle_settings" ||
+                                               b.action == "toggle_recording";
                                       }),
                        merged.end());
+          merged.push_back(KeyBinding{BindInputType::Keyboard, GLFW_KEY_F10,
+                                      BIND_MOD_NONE, "toggle_settings", "F10"});
           merged.push_back(KeyBinding{BindInputType::Keyboard, GLFW_KEY_F8,
-                                      BIND_MOD_NONE, "toggle_settings", "F8"});
-          dbgPrint("[键鼠] 已迁移旧默认键位: 设置F9→F8 (F9=截屏录屏面板)\n");
+                                      BIND_MOD_NONE, "toggle_recording", "F8"});
+          dbgPrint("[键鼠] 已迁移旧默认键位: 设置→F10, 录屏→F8 (F9=截屏录屏面板)\n");
         }
       }
 

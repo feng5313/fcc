@@ -31,9 +31,12 @@ bool hwAvailable(int codec);
 std::string hwEncoderName(int codec);   // 无硬件编码器返回空串
 
 // ── 截图: 非视频模式截取渲染 FB(视频模式由 dispatchUIAction 走原截帧) ──
+// 请求入口(仅置位+唤醒渲染); 实际回读延迟到 tickRecording 同一 Present 前
+// 完整帧时点执行(含UI回读契约, #10881)。isScreenshotPending 供 rpc 等待。
 void screenshotFB();
+bool isScreenshotPending();
 
-// ── 录屏状态机(菜单/F10/dispatchUIAction/远程 action 统一入口) ──
+// ── 录屏状态机(菜单/F8/dispatchUIAction/远程 action 统一入口) ──
 bool isRecording();
 bool isStopping();  // 后台收尾中(面板据此锁定配置)
 void startRecording();    // 已录制则忽略

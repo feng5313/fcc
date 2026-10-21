@@ -3694,10 +3694,8 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    if (ImGui::MenuItem(_("关于 风吹吹"), nullptr)) {
-      openSettingsToTab(4);
-      ImGui::CloseCurrentPopup();
-    }
+    // #10882: "关于 风吹吹"菜单项移除 — 入口改为点击信息栏"风吹吹 x.xx.xx"
+    // (input_handler.cpp g_infoBarAboutBtn → openSettingsToTab(4))
 
     ImGui::Separator();
     {

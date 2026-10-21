@@ -135,6 +135,7 @@ InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
 InfoBarClickRect g_infoBarFxBtn; // 特效级别开关
+InfoBarClickRect g_infoBarAboutBtn; // #10882: 应用名+版本号 → 设置「关于」页
 // 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换）
 InfoBarClickRect g_infoBarPrevBtn;
 InfoBarClickRect g_infoBarPlayBtn;
@@ -1771,6 +1772,27 @@ void renderFrame() {
 
         // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + info(白) + 滚轮模式 + 速退模式
         float curX = startX;
+        // #10882: appName+ver 可点击打开设置「关于」页(hover 半透明高亮底)
+        {
+            float appLineH;
+            ImGui::PushFont(nullptr, baseSize);
+            appLineH = ImGui::GetTextLineHeight();
+            ImGui::PopFont();
+            float abX2 = startX + appW + nameVerGap + verW;
+            float abY2 = 3.0f + appLineH;
+            bool aboutHov = (mousePos.x >= startX && mousePos.x <= abX2 &&
+                             mousePos.y >= 2.0f && mousePos.y <= abY2);
+            if (aboutHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(startX, 2.0f), ImVec2(abX2, abY2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            }
+            g_infoBarAboutBtn.x1 = startX;
+            g_infoBarAboutBtn.y1 = 2.0f;
+            g_infoBarAboutBtn.x2 = abX2;
+            g_infoBarAboutBtn.y2 = abY2;
+            g_infoBarAboutBtn.valid = true;
+        }
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, baseSize);
         // 粗体：绘制两次偏移1px
@@ -2250,6 +2272,7 @@ void renderFrame() {
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
         g_infoBarFxBtn.valid = false;
+        g_infoBarAboutBtn.valid = false;
         // 导航三按钮
         g_infoBarPrevBtn.valid = false;
         g_infoBarPlayBtn.valid = false;

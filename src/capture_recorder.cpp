@@ -263,7 +263,19 @@ std::string hwEncoderName(int codec) {
 
 // ── 截图: 非视频模式截取图片显示区域(env imgRect 同源, #2304 风主指示) ──
 // #10879: 只支持PNG; "包含UI"决定回读源; "全屏"=跳过图片区域裁剪
-void screenshotFB() {
+// #10881: 含UI回读须在 ImGui RenderDrawData 之后 Present 之前(完整帧时点,
+// dx11ReadbackUI 契约) — 动作入口仅置请求+唤醒渲染, 实际执行在 tickRecording
+// 同一帧时点(主循环 present 阶段), 与录屏帧采集同条件。
+static std::atomic<bool> s_pendingShot{false};
+
+void screenshotFB() {  // 请求入口(动作/按钮/rpc; 主线程)
+    s_pendingShot.store(true);
+    g_viewer.needsUpdate = true;  // 唤醒渲染帧(节流休眠时保证下一帧消费请求)
+}
+
+bool isScreenshotPending() { return s_pendingShot.load(); }
+
+static void doScreenshot() {  // 执行体: Present 前完整帧时点(主线程)
     FileWriteGuard guard;
     int w = g_dx11.width, h = g_dx11.height;
     if (w <= 0 || h <= 0) {
@@ -402,6 +414,8 @@ void startRecording() {
 }
 
 void tickRecording() {
+    // 待截图请求消费(与录屏帧采集同一 Present 前完整帧时点, #10881)
+    if (s_pendingShot.exchange(false)) doScreenshot();
     if (!s_recording || !s_session || !s_api) return;
     const FccVideoEncApi* a = s_api;
     double now = platformGetTime();

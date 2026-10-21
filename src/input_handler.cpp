@@ -2984,12 +2984,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
     bool onFx = checkClickRect(g_infoBarFxBtn); // 特效级别开关
+    bool onAbout = checkClickRect(g_infoBarAboutBtn); // #10882 关于入口
     // 导航三按钮（文件名左侧：左切换/播放暂停/右切换）
     bool onNavPrev = checkClickRect(g_infoBarPrevBtn);
     bool onNavPlay = checkClickRect(g_infoBarPlayBtn);
     bool onNavNext = checkClickRect(g_infoBarNextBtn);
 
     if (onWheelMode || onHide || onTopMost || onResident || onFps || onFx ||
+        onAbout ||
         onNavPrev || onNavPlay || onNavNext) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
@@ -2998,6 +3000,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       static bool s_pressedOnResident = false;
       static bool s_pressedOnFps = false;
       static bool s_pressedOnFx = false;
+      static bool s_pressedOnAbout = false;  // #10882 关于入口
       static bool s_pressedOnNavPrev = false; // 导航按钮
       static bool s_pressedOnNavPlay = false;
       static bool s_pressedOnNavNext = false;
@@ -3010,6 +3013,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnResident = onResident;
         s_pressedOnFps = onFps;
         s_pressedOnFx = onFx;
+        s_pressedOnAbout = onAbout;
         s_pressedOnNavPrev = onNavPrev;
         s_pressedOnNavPlay = onNavPlay;
         s_pressedOnNavNext = onNavNext;
@@ -3043,6 +3047,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             closeSettingsClassWindowsOnHide();
             v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
           }
+        }
+        if (s_pressedOnAbout && onAbout) {
+          // #10882: 点击信息栏"风吹吹 x.xx.xx"打开设置「关于」页
+          // (原右键菜单"关于 风吹吹"入口移除, 此为替代入口)
+          openSettingsToTab(4);
         }
         if (s_pressedOnTopMost && onTopMost) {
           // 顶置开关：切换并立即应用到窗口 + 持久化

@@ -71,10 +71,12 @@
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
 
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>   // app.original_image 文件探测
 #include <fstream>
+#include <thread>       // capture.screenshot 轮询等待
 #include <vector>
 #include "str_convert.h"  // fcc::utf8ToWide (中文路径)
 #include "stb_image.h"    // stbi_info_from_memory (原图头探测)
@@ -569,19 +571,25 @@ static bool rpcCapture(const char* op, const nlohmann::json& args,
         return true;
     }
     if (!strcmp(op, "screenshot")) {
-        // 立即截图(screenshot动作语义: 视频模式=截帧, 非视频=渲染FB, 仅PNG)
-        nlohmann::json r = fcc::mainThreadSync<nlohmann::json>([] {
-            nlohmann::json r;
-            r["ok"] = executeUIActionNow("screenshot");
-            r["path"] = capture::lastScreenshotPath();
-            return r;
-        }, nlohmann::json(), 5000);
-        if (r.is_null()) {
+        // 截图(screenshot动作语义: 视频模式=截帧, 非视频=渲染FB, 仅PNG)。
+        // 非视频路径为延迟执行(Present前帧时点, 含UI回读契约#10881) —
+        // 置请求后轮询等待完成(通常<30ms), 再取输出路径。
+        bool trig = fcc::mainThreadSync<bool>([] {
+            return executeUIActionNow("screenshot");
+        }, false, 2000);
+        if (!trig) {
             out["error"] = "capture.screenshot: main thread busy (timeout)";
             return true;
         }
-        out["ok"] = r.value("ok", false);
-        out["path"] = r.value("path", "");
+        for (int i = 0; i < 60 && capture::isScreenshotPending(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        nlohmann::json r = fcc::mainThreadSync<nlohmann::json>([] {
+            nlohmann::json r;
+            r["path"] = capture::lastScreenshotPath();
+            return r;
+        }, nlohmann::json(), 2000);
+        out["ok"] = true;
+        out["path"] = r.is_null() ? "" : r.value("path", "");
         return true;
     }
     if (!strcmp(op, "panel")) {
