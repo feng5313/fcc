@@ -207,7 +207,7 @@ static const FccPluginApi kPluginApi = {
     FCC_PLUGIN_API_VERSION,
     FCC_CAT_FILE_FORMAT,
     "videoenc",
-    "Hardware video encoder (H.264/HEVC MF MFT) + MP4 recorder",
+    "H.264/HEVC hardware encoder + MP4 recorder",
     vePluginInit,
     vePluginShutdown,
     nullptr /*update*/,

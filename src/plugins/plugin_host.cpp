@@ -3423,6 +3423,19 @@ void PluginHost::scanPlugins(const std::string& dir) {
         auto it = g_config.pluginSwitches.find(name);
         bool enabled = (it == g_config.pluginSwitches.end()) ? true : it->second;
 
+        // #10885: 内置插件永远启用(用户历史禁用配置不再生效)
+        if (enabled) {
+            static const char* const kBuiltinDlls[] = {
+                "fcc_mpv_plugin.dll", "fcc_webm_plugin.dll",
+                "fcc_lua_plugin.dll", "fcc_videoenc_plugin.dll"};
+            for (auto* b : kBuiltinDlls) {
+                if (_stricmp(name.c_str(), b) == 0) {
+                    enabled = true;
+                    break;
+                }
+            }
+        }
+
         // Backward compat: old mpv_enabled flag
         if (name.find("mpv") != std::string::npos && !g_config.mpvPluginEnabled)
             enabled = false;

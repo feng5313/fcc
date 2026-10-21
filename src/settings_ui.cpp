@@ -5103,9 +5103,12 @@ void renderSettingsWindow() {
           {"fcc_mpv_plugin.dll", "MPV 媒体插件"},
           {"fcc_webm_plugin.dll", "WebM/AV1 视频插件"},
           {"fcc_lua_plugin.dll", "Lua 脚本引擎"},
+          {"fcc_videoenc_plugin.dll", "视频编码/录屏插件"},
       };
+      constexpr int kBuiltinPluginN =
+          (int)(sizeof(kBuiltinPlugins) / sizeof(kBuiltinPlugins[0]));
       auto builtinOrder = [&](const std::string& dll) -> int {
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < kBuiltinPluginN; i++)
           if (_stricmp(dll.c_str(), kBuiltinPlugins[i].dll) == 0) return i;
         return -1;
       };
@@ -5276,12 +5279,19 @@ void renderSettingsWindow() {
           std::string cbLabel = label + "###plug_" + dllName;
 
           bool newEnabled = enabled;
+          // #10885: 内置插件永远启用 — 勾选框恒勾选且置灰不可去勾
+          const bool builtinLocked = bOrder >= 0;
+          if (builtinLocked) {
+            newEnabled = true;
+            ImGui::BeginDisabled();
+          }
           if (ImGui::Checkbox(cbLabel.c_str(), &newEnabled)) {
             g_config.pluginSwitches[dllName] = newEnabled;
             if (isMpv) g_config.mpvPluginEnabled = newEnabled;  // 兼容旧字段
             settingsSave();
             s_pluginSettingsChanged = true;
           }
+          if (builtinLocked) ImGui::EndDisabled();
           // ---- mpv 行: [下载 libmpv]按钮 在 状态左侧; 状态优先提示libmpv ----
           if (isMpv) {
             const int dl = s_mpvDl.load();
