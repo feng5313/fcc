@@ -5085,32 +5085,51 @@ int main(int argc, char **argv) {
               g_viewer.fbxPlayer.unload();   // #2300 迟到场景一并释放(防面板残留)
           } else if (g_viewer.fbxPlayer.isLoaded()) {
               g_viewer.fbxPlayer.update(0); // 首帧渲染
-              const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
               int fbW = g_viewer.fbxPlayer.getWidth();
               int fbH = g_viewer.fbxPlayer.getHeight();
-              if (rgba && fbW > 0 && fbH > 0) {
+              // #2319: GPU直通 — 池展示纹理(CopyResource目标)注册给播放器,
+              // 每帧共享块GPU拷贝入纹理; CPU回读路径(旧)保留为不可用时兜底
+              unsigned int tex = 0;
+              bool firstOk = false;
+              if (g_viewer.fbxPlayer.displayReady()) {
+                  if (fbW > 0 && fbH > 0) {
+                      tex = dx11CreateColorTexture(fbW, fbH);
+                      if (tex) {
+                          g_viewer.fbxPlayer.setDisplayTexture(tex);
+                          firstOk = g_viewer.fbxPlayer.consumeDisplayFrame();
+                      }
+                  }
+              } else {
+                  const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
+                  if (rgba && fbW > 0 && fbH > 0) {
+                      tex = dx11CreateTexture(rgba, fbW, fbH);
+                      firstOk = tex != 0;
+                  }
+              }
+              if (tex && firstOk) {
                   // 只销毁动画独占纹理
                   if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
                       dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
                   }
-                  unsigned int tex = dx11CreateTexture(rgba, fbW, fbH);
-                  int idx = g_viewer.images.currentIndex();
                   g_viewer.textureId = (ImTextureID)(intptr_t)tex;
                   g_viewer.textureIsAnimOwned = true;
                   g_viewer.currentTexW = fbW;
                   g_viewer.currentTexH = fbH;
+                  int idx = g_viewer.images.currentIndex();
                   g_viewer.images.setDimensions(idx, fbW, fbH);
                   g_viewer.calcBaseSize(fbW, fbH);
                   g_viewer.dimsLoaded = true;
                   g_viewer.imageDownsampled = false;
                   g_viewer.needsUpdate = true;
                   dbgPrint("[显示图片] FBX 模型加载完成: %dx%d 网格=%d 骨骼=%d "
-                           "三角形=%d 动画=%d(%.1fs)\n",
+                           "三角形=%d 动画=%d(%.1fs)%s\n",
                            fbW, fbH, g_viewer.fbxPlayer.meshCount(),
                            g_viewer.fbxPlayer.boneCount(),
                            g_viewer.fbxPlayer.triangleCount(),
                            g_viewer.fbxPlayer.animCount(),
-                           g_viewer.fbxPlayer.duration());
+                           g_viewer.fbxPlayer.duration(),
+                           g_viewer.fbxPlayer.displayReady()
+                               ? " GPU直通" : " CPU回读");
               } else {
                   dbgPrint("[显示图片] FBX 加载失败(无有效帧)\n");
                   g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
@@ -5134,6 +5153,13 @@ int main(int argc, char **argv) {
         s_lastFbxWall = nowFb;
         if (dtFb > 0 && dtFb < 1.0) {
           if (g_viewer.fbxPlayer.update(dtFb)) {
+              // #2319 GPU直通: worker共享块→Acquire/CopyResource/Release进展示
+              // 纹理(零CPU像素); false=取锁超时跳帧(显示保留旧画面)。CPU回退
+              // 路径(displayReady=false)保留原上传逻辑。
+              if (g_viewer.fbxPlayer.displayReady()) {
+                  if (g_viewer.fbxPlayer.consumeDisplayFrame())
+                      g_viewer.needsUpdate = true;
+              } else {
               const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
               int fbW = g_viewer.fbxPlayer.getWidth();
               int fbH = g_viewer.fbxPlayer.getHeight();
@@ -5141,6 +5167,7 @@ int main(int argc, char **argv) {
                   dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba,
                                     fbW, fbH);
                   g_viewer.needsUpdate = true;
+              }
               }
           }
         }
