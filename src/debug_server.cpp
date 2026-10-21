@@ -114,6 +114,35 @@ std::string urlDecode(const std::string& s) {
     return out;
 }
 
+// base64解码(RFC 4648; /original_image?max_dim= PNG直出用)
+static std::vector<uint8_t> b64DecodeLocal(const std::string& s) {
+    static short rev[256];
+    static bool init = [] {
+        memset(rev, -1, sizeof(rev));
+        const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                        "0123456789+/";
+        for (int i = 0; t[i]; i++) rev[(unsigned char)t[i]] = (short)i;
+        return true;
+    }();
+    (void)init;
+    std::vector<uint8_t> out;
+    out.reserve(s.size() / 4 * 3 + 3);
+    unsigned acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        if (c == '=' || c == '\n' || c == '\r') continue;
+        short v = rev[(unsigned char)c];
+        if (v < 0) continue;
+        acc = (acc << 6) | (unsigned)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back((uint8_t)((acc >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
 bool sendAll(SOCKET s, const char* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
@@ -248,7 +277,11 @@ nlohmann::json buildHelpJson() {
     ep("GET", "/screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
        "渲染帧区域抓取(只截fcc自渲染内容; 无坐标参数默认=图片显示区"
        "viewer.imgRect; 默认PNG, fmt=bmp=24bpp兼容; #2219 layer=all|imgui="
-       "抓backbuffer全帧含ImGui全部UI层, 坐标=客户区像素)");
+       "抓backbuffer全帧含ImGui全部UI层, 此时坐标=客户区像素)");
+    ep("GET", "/original_image[?info=1|max_dim=N]",
+       "#2299: 当前图片原图直出 — 无参=原图文件字节(浏览器可直看/下载); "
+       "info=1=JSON元数据{path,w,h,bytes}(头探测); max_dim=N=box降采样"
+       "PNG直出");
     ep("GET", "/fs_screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
        "全屏粒子(FS)层区域抓取(独立RT+DComp合成层, /screenshot 抓不到)");
     ep("GET|POST", "/ui_windows",
@@ -296,9 +329,9 @@ nlohmann::json buildHelpJson() {
                         {"desc", desc},
                         {"ops", std::move(ops)}});
     };
-    dom("app", "应用信息/重启/截图/安全退出/多语言/空白图片/API自发现",
-        {"info", "restart", "screenshot", "screenshot_file", "exit", "i18n",
-         "open_blank", "set_scale", "help"});
+    dom("app", "应用信息/重启/截图/原图/安全退出/多语言/空白图片/API自发现",
+        {"info", "restart", "screenshot", "screenshot_file", "original_image",
+         "exit", "i18n", "open_blank", "set_scale", "help"});
     dom("env", "Env字段读写(config.* 193字段全热改; viewer.*/app.* 只读)",
         {"get", "set", "list", "dump"});
     dom("ui",
@@ -413,6 +446,12 @@ nlohmann::json buildHelpJson() {
         "状态+事件日志 / stop=取消 / clear=清会话 / config{url?,model?,api_key?,"
         "vision?,reasoning?}=配置",
         {"chat", "status", "stop", "clear", "config"});
+    dom("cursor",
+        "#2299 十字定位光标(大模型精准定位; 坐标=图片像素左上原点, "
+        "同overlay/editor.draw): show{color?:[r,g,b,a],invert?,line_w?,"
+        "half_len?}显示+样式 / hide{} / set{x,y}移动 / move{dx,dy}相对移动 "
+        "/ get{}读位置(含img_w/img_h/scale)",
+        {"show", "hide", "set", "move", "get"});
     dom("net",
         "TCP/WebSocket网络(TCP+WS客户端/TCP服务端; 联机游戏/实时流底座): "
         "connect={host,port,proto=tcp|ws}或{url=ws://h[:p]/path,timeout_ms?}"
@@ -671,6 +710,106 @@ void handleClientImpl(SOCKET client) {
     // 设置窗口), 不碰屏幕DC。**无坐标参数时默认=图片显示区域(viewer.imgRect
     // 精确矩形, 含纸片)**; 带x/y/w/h截任意区域; 返回PNG(默认, image/png)或
     // ?fmt=bmp(24bpp兼容)。
+    // (#2299) GET /original_image: 当前图片原图直出(不落盘中转)
+    //   无参=原图字节直出(Content-Type按扩展名; 浏览器可直接看/下载)
+    //   ?info=1=JSON元数据{path,w,h,bytes}(stb头探测, 不解码全文)
+    //   ?max_dim=N=降采样PNG直出(走box降采样链)
+    if (isGet && path == "/original_image") {
+        std::string src = g_viewer.currentSource;
+        if (src.empty()) {
+            sendJson(client, 404, {{"error", "no image loaded"}});
+            return;
+        }
+        std::wstring wsrc = fcc::utf8ToWide(src);
+        std::error_code ec;
+        if (!std::filesystem::exists(wsrc, ec)) {
+            sendJson(client, 404,
+                     {{"error", "source file not found"}, {"path", src}});
+            return;
+        }
+        uintmax_t sz = std::filesystem::file_size(wsrc, ec);
+        // 头探测宽高(stbi_info不解码像素; 64KB缓冲覆盖JPEG EXIF后的SOF段)
+        int iw = 0, ih = 0, ic = 0;
+        {
+            std::ifstream f(wsrc, std::ios::binary);
+            std::vector<uint8_t> head(65536, 0);
+            f.read((char*)head.data(), head.size());
+            size_t got = (size_t)f.gcount();
+            if (got > 0) head.resize(got);
+            stbi_info_from_memory(head.data(), (int)head.size(), &iw, &ih, &ic);
+        }
+        if (queryParam("info") == "1") {
+            sendJson(client, 200,
+                     {{"path", src},
+                      {"w", iw},
+                      {"h", ih},
+                      {"bytes", (unsigned long long)(ec ? 0 : sz)}});
+            return;
+        }
+        std::string md = queryParam("max_dim");
+        if (!md.empty() && atoi(md.c_str()) > 0) {   // 降采样PNG直出
+            int maxDim = atoi(md.c_str());
+            if (maxDim < 16) maxDim = 16;
+            if (maxDim > 8192) maxDim = 8192;
+            std::string b64, err;
+            int w2 = 0, h2 = 0;
+            if (!debugServerImageFileToPngBase64(wsrc, maxDim, b64, &w2, &h2,
+                                                 err)) {
+                sendJson(client, 500, {{"error", "decode: " + err}});
+                return;
+            }
+            std::vector<uint8_t> png = b64DecodeLocal(b64);
+            char hdr[256];  // 容纳长扩展名/文件名, 防snprintf截断
+            int hn = snprintf(hdr, sizeof(hdr),
+                              "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+                              "X-Image-W: %d\r\nX-Image-H: %d\r\n"
+                              "Access-Control-Allow-Origin: *\r\n"
+                              "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                              w2, h2, png.size());
+            if (hn > 0) {
+                sendAll(client, hdr, (size_t)hn);
+                sendAll(client, (const char*)png.data(), png.size());
+            }
+            return;
+        }
+        // 原图字节直出
+        std::ifstream f(wsrc, std::ios::binary);
+        std::vector<char> bytes((size_t)(ec ? 0 : sz));
+        if (!ec && sz > 0) f.read(bytes.data(), bytes.size());
+        if (ec || bytes.empty() || f.bad()) {
+            sendJson(client, 500, {{"error", "read failed"}});
+            return;
+        }
+        std::string ext = src;
+        {
+            size_t dot = ext.find_last_of('.');
+            ext = dot == std::string::npos ? "" : ext.substr(dot + 1);
+            for (char& c : ext)
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        }
+        const char* mime = ext == "png"  ? "image/png"
+                           : ext == "jpg" || ext == "jpeg" ? "image/jpeg"
+                           : ext == "bmp"  ? "image/bmp"
+                           : ext == "gif"  ? "image/gif"
+                           : ext == "webp" ? "image/webp"
+                           : ext == "avif" ? "image/avif"
+                                           : "application/octet-stream";
+        char hdr[256];  // 实测header最长~216B, 192会snprintf截断致响应损坏(#2299)
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
+                          "X-Image-W: %d\r\nX-Image-H: %d\r\n"
+                          "Content-Disposition: inline; filename=\"original."
+                          "%s\"\r\n"
+                          "Access-Control-Allow-Origin: *\r\n"
+                          "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                          mime, iw, ih, ext.c_str(), bytes.size());
+        if (hn > 0) {
+            sendAll(client, hdr, (size_t)hn);
+            sendAll(client, bytes.data(), bytes.size());
+        }
+        return;
+    }
+
     // (#2219 风主令) ?layer=all|imgui: 抓 swapchain backbuffer 全帧
     // (**含 ImGui 全部UI层** — 默认 sceneTex 源不含 ImGui), 坐标=客户区像素。
     if (isGet && path == "/screenshot") {
@@ -1222,6 +1361,7 @@ bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
 // ── 公共链: RGBA缓冲 → box降采样(≤maxDim) → PNG → base64(RFC 4648) ──
 // 截图与硬盘图片文件两条路径共用(降采样省LLM token; 小图不放大)。
 // rgba由调用方持有(stbi内存), 本函数不改写; errMsg填失败原因。
+
 static bool rgbaToPngBase64(const stbi_uc* rgba, int iw, int ih, int maxDim,
                             std::string& pngB64, int* outW, int* outH,
                             std::string& errMsg) {
@@ -1294,11 +1434,18 @@ static bool rgbaToPngBase64(const stbi_uc* rgba, int iw, int ih, int maxDim,
 // ── 公开导出: help JSON(app.help RPC 与 HTTP /help 共用; 匿名ns内实现) ──
 nlohmann::json debugServerHelpJson() { return buildHelpJson(); }
 
+// ── 公开导出: RGBA → PNG内存编码(转发匿名ns encodePngFromRgba) ──
+bool debugServerEncodePngRgba(const std::vector<uint8_t>& rgba, int w, int h,
+                              std::vector<uint8_t>* out) {
+    return encodePngFromRgba(rgba, w, h, out);
+}
+
 // ── 公开导出: 截图PNG base64(降采样≤maxDim) — LLM多模态视觉用 ──
 // 抓取默认图片显示区(viewer.imgRect) → box降采样 → PNG → base64。
 // 纯内存处理不落盘; 返回false时errMsg填原因。
 bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
-                                 int* outH, std::string& errMsg) {
+                                 int* outH, std::string& errMsg,
+                                 bool includeUI) {
     int x = 0, y = 0, w = 0, h = 0;
     {
         Env::JsonRef r;
@@ -1312,7 +1459,8 @@ bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
     }
     std::vector<uint8_t> img;
     int ow = 0, oh = 0;
-    if (!debugServerCaptureFrame(x, y, w, h, false, &img, &ow, &oh)) {
+    if (!debugServerCaptureFrame(x, y, w, h, false, &img, &ow, &oh,
+                                 includeUI)) {   // true=backbuffer含ImGui层
         errMsg = "capture failed (render not ready)";
         return false;
     }

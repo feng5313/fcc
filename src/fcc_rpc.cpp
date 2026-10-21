@@ -65,13 +65,17 @@
 #include "dx11_ocean_fft.h" // ocean域 — FFT级联参数/位移法线图回读 (#2218)
 #include "dx11_ocean_grid.h" // ocean域 — 网格结构快照 (#2218)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
+#include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>   // app.original_image 文件探测
 #include <fstream>
 #include <vector>
+#include "str_convert.h"  // fcc::utf8ToWide (中文路径)
+#include "stb_image.h"    // stbi_info_from_memory (原图头探测)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -200,6 +204,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out); 
 bool rpcXgl(const char* op, const nlohmann::json& args, nlohmann::json& out);   // Lua自注册渲染/计算管线
 bool rpcLlm(const char* op, const nlohmann::json& args, nlohmann::json& out);   // 大模型域(llm/llm_agent.cpp)
 bool rpcNet(const char* op, const nlohmann::json& args, nlohmann::json& out);    // 网络域(net_rpc.cpp: TCP/WebSocket)
+bool rpcCursor(const char* op, const nlohmann::json& args, nlohmann::json& out); // 十字定位光标域(cursor_cross.cpp)
 } // namespace fccrpc
 
 // ---- shader 域 — Lua 运行时 Shader 注入/热更新 (全局通用, 非粒子专用) ----
@@ -288,6 +293,35 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["delay_s"] = 2;
         out["workdir"] = workDir;
         out["launch"] = launchCmd;
+        return true;
+    }
+    if (!strcmp(op, "original_image")) {
+        // (#2299) 当前图片原图元数据{path,w,h,bytes}(头探测不解码)。
+        // 大模型取原图路径给read工具查看; 原图字节走HTTP /original_image。
+        std::string src = g_viewer.currentSource;
+        if (src.empty()) { out["error"] = "no image loaded"; return true; }
+        std::error_code ec;
+        auto wsrc = fcc::utf8ToWide(src);
+        if (!std::filesystem::exists(wsrc, ec)) {
+            out["error"] = "source file not found";
+            out["path"] = src;
+            return true;
+        }
+        int iw = 0, ih = 0, ic = 0;
+        {
+            std::ifstream f(wsrc, std::ios::binary);
+            std::vector<uint8_t> head(65536, 0);  // 覆盖JPEG EXIF后的SOF段
+            f.read((char*)head.data(), head.size());
+            size_t got = (size_t)f.gcount();
+            if (got > 0) head.resize(got);
+            stbi_info_from_memory(head.data(), (int)head.size(), &iw, &ih, &ic);
+        }
+        uintmax_t sz = std::filesystem::file_size(wsrc, ec);
+        out["path"] = src;
+        out["w"] = iw;
+        out["h"] = ih;
+        out["bytes"] = (unsigned long long)(ec ? 0 : sz);
+        out["note"] = "原图可用read工具查看(自动降分辨率)";
         return true;
     }
     if (!strcmp(op, "screenshot_file")) {
@@ -1642,6 +1676,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "log") == 0) handled = rpcLog(op, args, out);
         else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
         else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
+        else if (strcmp(domain, "cursor") == 0) handled = fccrpc::rpcCursor(op, args, out);
         else if (strcmp(domain, "net") == 0) handled = fccrpc::rpcNet(op, args, out);
         else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
         else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);

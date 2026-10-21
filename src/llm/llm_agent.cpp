@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -39,6 +40,7 @@
 #include "../plugins/plugin_host.h"
 #include "../settings_ui.h"
 #include "../viewer.h"   // currentSource(工作目录默认=图片目录)
+#include "stb_image.h"   // screenshot_frames帧解码(拼网格)
 
 using nlohmann::json;
 
@@ -150,7 +152,10 @@ const char* systemPrompt(bool vision) {
         "   - 完整接口自发现: rpc(\"app\",\"help\")\n"
         "2. lua(code): 在软件内执行lua脚本(fcc.* API)。\n";
     if (vision)
-        s += "3. screenshot(max_dim): 截取当前软件界面查看效果(图片自动附到消息里)。\n";
+        s += "3. screenshot(max_dim): 截取当前软件界面查看效果(图片自动附到消息里); "
+             "screenshot_frames(count,interval_ms,max_dim,cols): 连续多帧拼网格"
+             "(观察运动/动画); cursor域(rpc): 十字定位光标 show/set/move/get,"
+             "用于精准定位坐标(线框/粒子发射/图片编辑目标点)。\n";
     {
         int n = vision ? 4 : 3;
         if (g_config.llmToolFile) {
@@ -219,12 +224,40 @@ json toolDefs(bool vision) {
         json props;
         props["max_dim"] = {{"type", "integer"},
                             {"description", "截图最长边像素,默认1024"}};
+        props["include_ui"] = {{"type", "boolean"},
+                               {"description",
+                                "true=含全部UI面板(AI助手窗口/设置等); "
+                                "默认false仅图片显示区"}};
         params["properties"] = std::move(props);
         json fn;
         fn["name"] = "screenshot";
         fn["description"] = "截取当前软件界面给模型查看(查看绘图效果/界面状态)";
         fn["parameters"] = std::move(params);
         tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        {
+            json params;
+            params["type"] = "object";
+            json props;
+            props["count"] = {{"type", "integer"},
+                              {"description", "帧数2-9,默认4"}};
+            props["interval_ms"] = {{"type", "integer"},
+                                    {"description", "帧间隔毫秒0-5000,默认250"}};
+            props["max_dim"] = {{"type", "integer"},
+                                {"description", "单帧最长边256-1024,默认512"}};
+            props["cols"] = {{"type", "integer"},
+                             {"description", "网格列数(默认自动近方格)"}};
+            props["include_ui"] = {{"type", "boolean"},
+                                   {"description",
+                                    "true=含全部UI面板; 默认false仅图片区"}};
+            params["properties"] = std::move(props);
+            json fn;
+            fn["name"] = "screenshot_frames";
+            fn["description"] =
+                "连续截多帧拼网格图附加到消息(左上→右下按时间序), 观察"
+                "运动/动画/连续变化(适合支持视频的大模型)";
+            fn["parameters"] = std::move(params);
+            tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+        }
     }
     {
         json params;
@@ -392,9 +425,10 @@ std::string toolScreenshot(const json& args) {
         maxDim = args["max_dim"].get<int>();
     if (maxDim < 256) maxDim = 256;
     if (maxDim > 2048) maxDim = 2048;
+    bool includeUI = args.value("include_ui", false);   // 含ImGui面板层
     std::string b64, err;
     int w = 0, h = 0;
-    if (!debugServerCapturePngBase64(maxDim, b64, &w, &h, err))
+    if (!debugServerCapturePngBase64(maxDim, b64, &w, &h, err, includeUI))
         return json{{"error", "screenshot failed: " + err}}.dump();
     // UI事件流缩略图(带图status条目; b64在事件环里限留最近4张)
     pushEvent("status", "多模态截图 " + std::to_string(w) + "x" +
@@ -410,6 +444,200 @@ std::string toolScreenshot(const json& args) {
     }
     return json{{"ok", true}, {"w", w}, {"h", h},
                 {"note", "截图已附加,请查看"}}.dump();
+}
+
+// ── screenshot_frames: 连续截多帧拼网格图 → 多模态"视频"输入 ───────────────
+// 适配支持视频/多图理解的大模型: 单图携带时间序列(左上→右下按帧序),
+// 模型可观察运动/动画/连续变化。全部视觉模型可用(网格即普通图片)。
+namespace {
+
+// base64解码(RFC 4648)
+std::vector<uint8_t> b64Decode(const std::string& s) {
+    static short rev[256];
+    static bool init = [] {
+        memset(rev, -1, sizeof(rev));
+        const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                        "0123456789+/";
+        for (int i = 0; t[i]; i++) rev[(unsigned char)t[i]] = (short)i;
+        return true;
+    }();
+    (void)init;
+    std::vector<uint8_t> out;
+    out.reserve(s.size() / 4 * 3 + 3);
+    unsigned acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        if (c == '=' || c == '\n' || c == '\r') continue;
+        short v = rev[(unsigned char)c];
+        if (v < 0) continue;
+        acc = (acc << 6) | (unsigned)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back((uint8_t)((acc >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+// base64编码(RFC 4648)
+std::string b64Encode(const std::vector<uint8_t>& d) {
+    static const char* TBL =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((d.size() + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 2 < d.size(); i += 3) {
+        uint32_t v = (uint32_t(d[i]) << 16) | (uint32_t(d[i + 1]) << 8) |
+                     d[i + 2];
+        out += TBL[(v >> 18) & 63];
+        out += TBL[(v >> 12) & 63];
+        out += TBL[(v >> 6) & 63];
+        out += TBL[v & 63];
+    }
+    if (i + 1 == d.size()) {
+        uint32_t v = uint32_t(d[i]) << 16;
+        out += TBL[(v >> 18) & 63];
+        out += TBL[(v >> 12) & 63];
+        out += "==";
+    } else if (i + 2 == d.size()) {
+        uint32_t v = (uint32_t(d[i]) << 16) | (uint32_t(d[i + 1]) << 8);
+        out += TBL[(v >> 18) & 63];
+        out += TBL[(v >> 12) & 63];
+        out += TBL[(v >> 6) & 63];
+        out += "=";
+    }
+    return out;
+}
+
+// box缩放RGBA(区块平均; 帧统一到格子尺寸用)
+void boxResizeRGBA(const std::vector<uint8_t>& src, int iw, int ih,
+                   std::vector<uint8_t>& dst, int ow, int oh) {
+    if (iw == ow && ih == oh) {
+        dst = src;
+        return;
+    }
+    dst.assign((size_t)ow * oh * 4, 0);
+    for (int dy = 0; dy < oh; dy++) {
+        int sy0 = (int)((int64_t)dy * ih / oh);
+        int sy1 = (int)((int64_t)(dy + 1) * ih / oh);
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int dx = 0; dx < ow; dx++) {
+            int sx0 = (int)((int64_t)dx * iw / ow);
+            int sx1 = (int)((int64_t)(dx + 1) * iw / ow);
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            uint64_t r = 0, g = 0, b = 0, n = 0;
+            for (int sy = sy0; sy < sy1 && sy < ih; sy++)
+                for (int sx = sx0; sx < sx1 && sx < iw; sx++) {
+                    const uint8_t* p = src.data() + ((size_t)sy * iw + sx) * 4;
+                    r += p[0]; g += p[1]; b += p[2]; n++;
+                }
+            uint8_t* d = dst.data() + ((size_t)dy * ow + dx) * 4;
+            if (n) {
+                d[0] = (uint8_t)(r / n);
+                d[1] = (uint8_t)(g / n);
+                d[2] = (uint8_t)(b / n);
+                d[3] = 255;
+            }
+        }
+    }
+}
+
+} // namespace
+
+std::string toolScreenshotFrames(const json& args) {
+    if (!g_config.llmVision)
+        return json{{"error",
+                     "screenshot_frames disabled (config llm.vision=false)"}}
+            .dump();
+    int count = args.value("count", 4);
+    if (count < 2) count = 2;
+    if (count > 9) count = 9;
+    int intervalMs = args.value("interval_ms", 250);
+    if (intervalMs < 0) intervalMs = 0;
+    if (intervalMs > 5000) intervalMs = 5000;
+    int maxDim = args.value("max_dim", 512);
+    if (maxDim < 256) maxDim = 256;
+    if (maxDim > 1024) maxDim = 1024;
+    int cols = args.value("cols", 0);
+    if (cols < 1 || cols > count)
+        cols = (int)std::ceil(std::sqrt((double)count));   // 自动近方格
+    bool includeUI = args.value("include_ui", false);   // 含ImGui面板层
+    if (count * intervalMs > 15000) intervalMs = 15000 / count;
+    // 逐帧采集(截图→解码RGBA→统一到首帧格子尺寸)
+    std::vector<std::vector<uint8_t>> frames;
+    int fw = 0, fh = 0;
+    for (int i = 0; i < count; i++) {
+        if (g_s.cancel.load())
+            return json{{"error", "cancelled"}}.dump();
+        if (i && intervalMs)
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(intervalMs));
+        std::string b64, err;
+        int w = 0, h = 0;
+        if (!debugServerCapturePngBase64(maxDim, b64, &w, &h, err,
+                                         includeUI))
+            return json{{"error", "screenshot_frames: " + err}}.dump();
+        std::vector<uint8_t> png = b64Decode(b64);
+        int iw = 0, ih = 0, ic = 0;
+        stbi_uc* px = stbi_load_from_memory(png.data(), (int)png.size(), &iw,
+                                            &ih, &ic, 4);
+        if (!px) continue;
+        if (i == 0) {
+            fw = iw;
+            fh = ih;
+        }
+        std::vector<uint8_t> rgba(px, px + (size_t)iw * ih * 4);
+        stbi_image_free(px);
+        if (iw != fw || ih != fh)
+            boxResizeRGBA(rgba, iw, ih, rgba, fw, fh);   // 统一格子
+        frames.push_back(std::move(rgba));
+    }
+    if (frames.empty() || fw <= 0 || fh <= 0)
+        return json{{"error", "screenshot_frames: no frame captured"}}.dump();
+    // 拼网格(左上→右下按时间序; 格间1px深灰线)
+    int n = (int)frames.size();
+    int rows = (n + cols - 1) / cols;
+    int gw = cols * fw + (cols - 1);
+    int gh = rows * fh + (rows - 1);
+    std::vector<uint8_t> grid((size_t)gw * gh * 4, 0);
+    for (size_t o = 0; o + 3 < grid.size(); o += 4) {
+        grid[o] = 40; grid[o + 1] = 40; grid[o + 2] = 44; grid[o + 3] = 255;
+    }
+    for (int i = 0; i < n; i++) {
+        int gx = (i % cols) * (fw + 1);
+        int gy = (i / cols) * (fh + 1);
+        for (int y = 0; y < fh; y++)
+            memcpy(grid.data() + ((size_t)(gy + y) * gw + gx) * 4,
+                   frames[i].data() + (size_t)y * fw * 4, (size_t)fw * 4);
+    }
+    std::vector<uint8_t> png;
+    if (!debugServerEncodePngRgba(grid, gw, gh, &png))
+        return json{{"error", "screenshot_frames: png encode failed"}}.dump();
+    std::string b64 = b64Encode(png);
+    pushEvent("status",
+              "多帧 " + std::to_string(n) + " 张(" + std::to_string(cols) +
+                  "x" + std::to_string(rows) + ") 已附加",
+              b64);
+    {
+        std::lock_guard<std::mutex> lk(g_s.mtx);
+        Msg m;
+        m.role = "user";
+        m.text = "[系统] 连续" + std::to_string(n) + "帧截图(间隔" +
+                 std::to_string(intervalMs) + "ms, " + std::to_string(cols) +
+                 "x" + std::to_string(rows) + "网格, 左上→右下按时间序)已附上。";
+        m.imageB64Png = std::move(b64);
+        g_s.history.push_back(std::move(m));
+    }
+    return json{{"ok", true},
+                {"frames", n},
+                {"cols", cols},
+                {"rows", rows},
+                {"w", gw},
+                {"h", gh},
+                {"interval_ms", intervalMs},
+                {"note", "多帧按时间序左上→右下, 适合观察运动/动画/连续变化"}}
+        .dump();
 }
 
 // lua: luaExec 异步入队 + poll 等待(30s; 异己任务结果转存 stash)
@@ -633,7 +861,8 @@ std::string toolWrite(const json& args) {
 
 // ── ripgrep: 自动异步下载安装 + 使用(grep提速) ──────────────────────────────
 // 安装位置优先 exeDir\tools\rg.exe(随软件), 失败回退 %TEMP%\fcc_ai\rg.exe。
-// 状态: 0=未尝试 1=下载安装中 2=成功 3=失败(本会话不再试)
+// 状态: 0=未尝试 1=下载安装中 2=本地点成功 3=失败(本会话不再试)
+//       4=系统PATH内已有rg(优先直接用, 不下载)
 static std::atomic<int> g_rgState{0};
 
 static std::wstring exeDirW() {
@@ -652,9 +881,11 @@ static std::wstring tempAiDirW() {   // %TEMP%\fcc_ai(下载/解压工作区)
     return t + L"\\fcc_ai";
 }
 
-// rg.exe完整路径(存在才返回非空; 查找顺序: exeDir\tools → %TEMP%\fcc_ai)
+// rg.exe完整路径(存在才返回非空; 查找顺序: PATH(裸名,状态4) → exeDir\tools
+// → %TEMP%\fcc_ai)。返回裸名"rg"时由CreateProcess按PATH解析。
 static std::wstring rgExePath() {
-    if (g_rgState.load() == 1) return {};   // 安装中不半用
+    if (g_rgState.load() == 4) return L"rg";   // PATH内已有, 直接用
+    if (g_rgState.load() == 1) return {};      // 安装中不半用
     std::error_code ec;
     std::wstring p = exeDirW() + L"\\tools\\rg.exe";
     if (std::filesystem::exists(p, ec)) return p;
@@ -673,8 +904,49 @@ static std::wstring escapeCmdArg(const std::string& utf8) {
     return L"\"" + utf8ToW(e) + L"\"";
 }
 
-// 后台线程: 下载ripgrep官方zip → 系统tar解压 → 拷rg.exe到位
+// 后台线程: 先探测PATH内rg(已装直接用不下载) → 否则下载官方zip →
+// 系统tar解压 → 拷rg.exe到位
 static void installRipgrepThread() {
+    // ① PATH探测(风主指示): `rg --version` 退出码0 = PATH内可用
+    {
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring probe = L"rg.exe --version";
+        std::vector<wchar_t> cmd(probe.begin(), probe.end());
+        cmd.push_back(L'\0');
+        SECURITY_ATTRIBUTES sa{(DWORD)sizeof(sa), nullptr, TRUE};
+        HANDLE rPipe = nullptr, wPipe = nullptr;
+        bool found = false;
+        if (CreatePipe(&rPipe, &wPipe, &sa, 4096)) {
+            SetHandleInformation(rPipe, HANDLE_FLAG_INHERIT, 0);
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdOutput = si.hStdError = wPipe;
+            if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+                               CREATE_NO_WINDOW, nullptr, nullptr, &si,
+                               &pi)) {
+                CloseHandle(wPipe);
+                char scrap[256];
+                DWORD got = 0;
+                while (ReadFile(rPipe, scrap, sizeof(scrap), &got, nullptr) &&
+                       got > 0) {}
+                DWORD code = 1;
+                GetExitCodeProcess(pi.hProcess, &code);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                found = (code == 0);
+            } else {
+                CloseHandle(wPipe);
+            }
+            CloseHandle(rPipe);
+        }
+        if (found) {
+            g_rgState.store(4);
+            dbgPrint("[llm] 检测到PATH内ripgrep, 直接启用(不下载)\n");
+            return;
+        }
+    }
+    // ② 下载官方zip → tar解压 → 拷贝
     namespace fs = std::filesystem;
     std::error_code ec;
     std::wstring dir = tempAiDirW();
@@ -1272,6 +1544,7 @@ std::string execTool(const std::string& name, const std::string& argsStr) {
         return out;
     }
     if (name == "screenshot") return toolScreenshot(args);
+    if (name == "screenshot_frames") return toolScreenshotFrames(args);
     if (name == "lua") return toolLua(args);
     if (name == "read" || name == "write" || name == "grep") {
         if (!g_config.llmToolFile)

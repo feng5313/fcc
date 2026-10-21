@@ -55,8 +55,11 @@ nlohmann::json debugServerHelpJson();
 // ── 截图PNG base64(降采样≤maxDim) — LLM多模态视觉用 ──
 // 抓取默认图片显示区(viewer.imgRect) → box降采样 → PNG → base64。
 // 纯内存处理不落盘; 返回false时errMsg填原因。
+// includeUI=true抓backbuffer全帧层(含ImGui全部UI面板; 坐标=客户区像素,
+// imgRect同为客户区系) — AI助手观察自身面板/多窗口布局用。
 bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
-                                 int* outH, std::string& errMsg);
+                                 int* outH, std::string& errMsg,
+                                 bool includeUI = false);
 
 // ── 硬盘图片文件 → PNG base64(box降采样≤maxDim) — LLM多模态读图用 ──
 // 支持stb_image可解码格式(png/jpg/bmp/gif/webp/tga/pnm等), 统一转PNG
@@ -64,6 +67,10 @@ bool debugServerCapturePngBase64(int maxDim, std::string& pngB64, int* outW,
 bool debugServerImageFileToPngBase64(const std::wstring& path, int maxDim,
                                      std::string& pngB64, int* outW, int* outH,
                                      std::string& errMsg);
+
+// ── RGBA缓冲 → PNG内存编码(stb_image_write RGB24) — 多帧拼图等复用 ──
+bool debugServerEncodePngRgba(const std::vector<uint8_t>& rgba, int w, int h,
+                              std::vector<uint8_t>* out);
 
 // ── /screenshot — 渲染帧区域抓取 ───────────────────────────────────────────
 // 需求: 禁止外部截屏, 只能截取 fcc 自渲染内容(图片/面板/设置窗口) —

@@ -722,6 +722,7 @@ add_executable(fcc WIN32
     src/media_rpc.cpp          # #1863: media/VR rpc域(立体模式/视角远程驱动, 自动化验证)
     src/video_rpc.cpp          # 视频播放控制rpc域(seek/暂停/音量/速度/info含SW降尺度诊断)
     src/net_rpc.cpp            # net rpc域(TCP/WebSocket客户端+TCP服务端: 联机/实时流底座)
+    src/cursor_cross.cpp       # #2299: 十字定位光标(cursor rpc域+渲染, 大模型精准定位)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
     src/airwave_panel.cpp

@@ -21,6 +21,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "settings_ui.h"
 #include "input_handler.h"     // consumeCloseImGuiPopupsRequest (#2220 Esc关闭链)
 #include "llm/llm_ui.h"       // AI助手窗口(L键)
+#include "cursor_cross.h"    // 十字定位光标渲染(#2299)
 #include "i18n.h"
 #include "ui_theme.h"
 #include "fcc_version.h"
@@ -2452,6 +2453,7 @@ void renderFrame() {
       renderCurvePhysicsWindow();
       renderAutoFitContourWindow(); // 自动匹配轮廓参数调节
       llm::renderChatWindow();      // AI助手交互窗口(L键开关)
+      cursor_cross::render();       // 十字定位光标(#2299, cursor域RPC控制)
       // 付费角标+付费/礼遇对话框（密文 pay_ui；w/h=图片内容矩形右下角，
       // 原点=窗口左上；无图片内容时传 0 → 不画角标，对话框照常）
       {
