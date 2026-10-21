@@ -6270,7 +6270,7 @@ int main(int argc, char **argv) {
           // 微风/声浪全0)时静态图片高度场平坦=水面死图, 注入基础微波
           // (渲染层定向毛细波, ps_render 叠加折射扭曲)保证活水效果;
           // 方向=水流方向 (#2293 主波涌向与水流一致, 高/低档跨档同向)
-          if (aq::mode() == (int)aq::Mode::Low && !hasWind &&
+          if (aq::effectiveMode() == (int)aq::Mode::Low && !hasWind &&
               weather::params().oceanEnabled &&
               fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
             float fdL = weather::params().flowDir * 3.14159265f / 180.0f;

@@ -95,10 +95,10 @@ ID3D11Buffer* s_cb = nullptr;
 // 倍率均为 2 的幂 → half 仍是 cell 整数倍 (回字形对齐前提成立)。
 static float targetMeshMul() {
     float m = 1.0f;
-    if (aq::mode() == (int)aq::Mode::Low) m = 2.0f;
-    else if (aq::mode() == (int)aq::Mode::Mid) m = 1.0f;
-    else if (aq::mode() == (int)aq::Mode::High ||
-             aq::mode() == (int)aq::Mode::Auto) m = 0.5f;
+    const int em = aq::effectiveMode();   // #2316: 等效档(Auto随AQ降级)
+    if (em == (int)aq::Mode::Low) m = 2.0f;
+    else if (em == (int)aq::Mode::Mid) m = 1.0f;
+    else if (em == (int)aq::Mode::High) m = 0.5f;
     if (g_dx11.width > 0 && g_dx11.width < 1280) m *= 2.0f;
     return m;
 }

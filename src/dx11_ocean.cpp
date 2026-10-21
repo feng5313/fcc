@@ -260,9 +260,10 @@ int s_histW = 0, s_histH = 0;
 // (#2281 I6 风主令#10743) 低/中档禁 SSR: 历史帧复制(4K 全屏
 // CopyResource)停更+反射退化 scene 近似采样(ps_ocean 既有 histOn=0
 // 回退路径, 视觉=静态图反射而非动态世界反射)。高/自动保留完整 SSR。
+// (#2316) effectiveMode: 自动降级到 Mid/Low 等效档时同样禁 SSR。
 static bool ssrEnabled() {
-    int m = aq::mode();
-    return m == (int)aq::Mode::High || m == (int)aq::Mode::Auto;
+    int m = aq::effectiveMode();
+    return m == (int)aq::Mode::High;
 }
 
 bool ensureShaders() {
@@ -677,7 +678,7 @@ bool shouldRun() {
     // 低档(#10722): 3D海洋(FFT波场+海面pass+水面粒子overlay注入)整体禁用,
     // 水面线框区域保留 ripples 的 2D 水波输出(本pass在ripples之后替换水面,
     // 不跑即不替换)。天空不受影响(sky shouldRun独立判断, 低档1/4分辨率RT)。
-    if (aq::mode() == (int)aq::Mode::Low) return false;
+    if (aq::effectiveMode() == (int)aq::Mode::Low) return false;
     return fxcurvemask::active(fxcurvemask::Slot::Ripple);
 }
 
@@ -815,8 +816,8 @@ void frame() {
     cb.flash = st.flashScene;          // #9632/#9656 全图打光(云内闪仅轻微)
     // 波列层数: 特效级别低/中 → 降层 (aq 联动)
     cb.waveLayers = 8.0f;
-    if (aq::mode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
-    else if (aq::mode() == (int)aq::Mode::Mid) cb.waveLayers = 7.0f;
+    if (aq::effectiveMode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
+    else if (aq::effectiveMode() == (int)aq::Mode::Mid) cb.waveLayers = 7.0f;
 
     // #9634 前景遮挡: 障碍线框(船桥/岸景) mask 绑 t3; 未启用时绑水面 mask
     // 占位 (obstacleOn=0, shader 不采样), 避免未绑定资源采样 UB
@@ -967,7 +968,7 @@ void frame() {
     // 可接受(同粒子RT恢复全分辨率 #10813 先例); FFT波场(512)/SSR历史帧本就全
     // 分辨率。P6 bbox scissor 两路径均保留。
     const bool midLowRes =
-        s_psUp && aq::mode() == (int)aq::Mode::Mid && ensureLowRT();
+        s_psUp && aq::effectiveMode() == (int)aq::Mode::Mid && ensureLowRT();
     // #2281 P6: 水面mask bbox (图像UV) → 屏幕像素矩形 — psUp/ps 全屏quad
     // 的 scissor (mask外像素纯丢弃, 4K下占quad像素40-70%)。
     int sbX = -1, sbY = -1, sbW = -1, sbH = -1;

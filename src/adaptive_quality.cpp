@@ -364,6 +364,18 @@ bool effectsDisabled() { return (Mode)s_mode == Mode::None; }
 // 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
 bool msaaOff() { return (Mode)s_mode == Mode::None; }
 int mode() { return s_mode; }
+
+int effectiveMode() {
+    if ((Mode)s_mode != Mode::Auto) return s_mode;
+    // Auto: 按降级级别映射等效渲染档 (跳变档 L2→Mid, L7→Low)
+    if (s_level >= 7) return (int)Mode::Low;
+    if (s_level >= 2) return (int)Mode::Mid;
+    return (int)Mode::High;
+}
+
+// 等效渲染跳变档: 降到 L2/L7 时天空云RT/海洋档位等渲染成本大幅变化
+// (effectiveMode 映射), 与链内微调档(纯阴影/粒子/水波)不同质。
+static bool isRenderJumpLevel(int lv) { return lv == 2 || lv == 7; }
 int currentLevel() {
     if ((Mode)s_mode == Mode::None) return kMaxLevel;
     return s_level;
@@ -488,19 +500,26 @@ void tick(double /*frameSec*/, double curTime) {
         // 降级有效性检测 — 上次降级已生效(超过1个EMA时间常数)且本次
         // EMA相对上次降级时改善<3% → 瓶颈在降级链之外(如4K DComp合成/核显
         // Present), 继续降级只损失画质不涨帧。连续2次无效→熔断+回退一级。
+        // (#2316) 等效渲染跳变档(L2→Mid/L7→Low渲染)除外: 天空云RT/海洋
+        // 档位成本大幅变化, EMA需更长时间收敛, 且改善通常远超3%。
         if (s_emaAtLastDegrade > 0.0 &&
             (curTime - s_lastDegradeT) > 1.0 &&
+            !isRenderJumpLevel(s_level) &&
             s_emaFrameMs > s_emaAtLastDegrade * 0.97) {
             s_ineffectiveDegrades++;
             if (s_ineffectiveDegrades >= 2) {
+                // (#2316) 回退不越过跳变档: L2/L7 回退会把天空/海洋渲染
+                // 成本跳回高档, 帧率立刻恶化 — 白损画质无收益, 保持当前档。
+                const bool rollback = s_level > 0 && !isRenderJumpLevel(s_level);
                 dbgPrint("[自适应画质] 降级无效(EMA %.2f→%.2fms 无改善, 瓶颈在降级链外), "
-                         "熔断降级并回退 L%d→L%d\n",
-                         s_emaAtLastDegrade, s_emaFrameMs, s_level, s_level - 1);
+                         "熔断降级%s L%d\n",
+                         s_emaAtLastDegrade, s_emaFrameMs,
+                         rollback ? "并回退一级" : "(跳变档保持)", s_level);
                 s_ineffectiveDegrades = 0;
                 s_degradeFuse = true; // 熔断: 不再自动降级(防L(n)↔L(n-1)震荡)
                 s_lastRecoverT = curTime;
                 s_lastDegradeT = curTime;
-                if (s_level > 0) {
+                if (rollback) {
                     applyLevel(s_level - 1, curTime);
                 }
                 return;

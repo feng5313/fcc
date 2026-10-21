@@ -67,7 +67,7 @@ constexpr int kBankMid = 1;  // 256 (#10737 中档)
 int s_curBank = kBankHi;
 
 int wantBank() {
-    return aq::mode() == (int)aq::Mode::Mid ? kBankMid : kBankHi;
+    return aq::effectiveMode() == (int)aq::Mode::Mid ? kBankMid : kBankHi;
 }
 
 void switchBank(int to) {

@@ -754,7 +754,7 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     (void)w; (void)h; (void)scalePct;
     // (#2281 I7) 低档 dome 1152→768: march 像素×0.44+显存×0.44,
     // 低档 25% 合成 RT 双线性下云颗粒感无可辨退化
-    const int kDome = (aq::mode() == (int)aq::Mode::Low) ? 768 : 1152;
+    const int kDome = (aq::effectiveMode() == (int)aq::Mode::Low) ? 768 : 1152;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -948,7 +948,10 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
 // (云低频体积半分无损, 双线性上采样); 全屏4K下100%分辨率72步march
 // =小窗口测试fps虚高/真机卡顿的根因, 半分=天空pass成本×0.25)
 void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps) {
-    switch (aq::mode()) {
+    // (#2316) effectiveMode: 自动模式按AQ降级级别映射等效档 — Auto降级
+    // 时云RT/步数跟随降档(原default分支75%RT+56步=比High还贵, 自动模式
+    // 帧率低也不降天空成本 = 特效自动帧率<20根因之一)
+    switch (aq::effectiveMode()) {
         // (#2281 I7) 低档 raymarch 减半 (24→12 步, 向光 3→2): 弱 iGPU
         // (UHD620)上 dome 快照 march 是 sky pass 44ms 主体, 减半后云形
         // 粗化在低档 25% 合成 RT 下不可辨
@@ -1362,7 +1365,7 @@ void frame() {
                 s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
             } else {
                 const double cycleTarget =
-                    (aq::mode() == (int)aq::Mode::Low) ? 0.8 : 0.4;
+                    (aq::effectiveMode() == (int)aq::Mode::Low) ? 0.8 : 0.4;
                 const double fps = (g_viewer.fps > 30.0 && g_viewer.fps < 4000.0)
                                        ? g_viewer.fps : 60.0;
                 s_blockBudget += (float)(64.0 / (cycleTarget * fps));
@@ -1655,7 +1658,7 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
-    cb.aqMode = (float)aq::mode();   // #2281 I5: 低档云采样降级分支
+    cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
     ID3D11ShaderResourceView* srvs[13] = { s_sceneSrv, cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
