@@ -117,7 +117,16 @@
                 }
             }
         }
-        float turnPeriod = 3.0 + frac(seed * 0.371) * 17.0;  // 3-20秒
+        // === 物种行为节奏(真实习性, #10887呆立修复) ===
+        // 旧统一3-20s(均值10s)+到点全停 → 悬停占比90%=呆立发呆。
+        // 巡逻物种(蜻蜓)真实行为=悬停1-2s+急速移位高频循环。
+        float turnPerA, turnPerB;
+        if(isv == 6){        turnPerA = 1.5; turnPerB = 2.5; }  // 蜻蜓: 1.5-4s巡逻冲刺
+        else if(isv == 7){   turnPerA = 2.0; turnPerB = 4.0; }  // 豆娘: 2-6s草丛安静
+        else if(isv == 4){   turnPerA = 2.0; turnPerB = 3.0; }  // 蜜蜂: 2-5s采蜜节奏
+        else if(isv == 5){   turnPerA = 3.0; turnPerB = 7.0; }  // 甲虫: 3-10s直线巡航
+        else {               turnPerA = 2.0; turnPerB = 5.0; }  // 蝶类: 2-7s花间巡飞
+        float turnPeriod = turnPerA + frac(seed * 0.371) * turnPerB;
         float cycleId = floor(time / turnPeriod + seed * 0.01);
         float ts1 = frac(sin(cycleId * 12.9898 + seed * 78.233) * 43758.5453);
         float ts2 = frac(sin(cycleId * 93.989 + seed * 15.781) * 16384.0);
@@ -132,14 +141,21 @@
         // 纯力seek+全域随机目标 = 欠阻尼到点过冲盘旋(ζ≈0.31绕目标打转=
         // 原地旋转; bird.hlsl块首注释已点名此方案缺陷)。
         // 期望速度比例控制: velDes=朝目标×maxSpeed×到达系数, 速度一阶
-        // 追踪velDes(τ=1/alignK) → 无过冲无盘旋, 到点速度平滑归0全停悬停
-        // (蜻蜓定点/蝶停花/蜂悬停采蜜均真实行为), 目标切换走惯性弧线转弯。
+        // 追踪velDes(τ=1/alignK) → 无过冲无盘旋。
+        // 到达策略物种分化(真实习性): 蜂/蜻蜓/豆娘到点全停悬停(定点采蜜/
+        // 巡逻悬停, 朝向冻结); 蝶/甲虫永续飞舞(45%底速绕花盘旋不停歇,
+        // 底速>trust门限50=盘旋朝向持续跟随)。
+        bool hoverStop = (isv == 4 || isv == 6 || isv == 7);
+        float arriveR = hoverStop ? 55.0 : 80.0;
         float3 toTarget = target - pos;
         float distToTarget = length(toTarget);
-        float distFactor = smoothstep(0.0, 100.0, distToTarget);  // 0=到点, 1=全力
+        float distFactor = smoothstep(0.0, arriveR, distToTarget);  // 0=到点, 1=全力
         float3 velDes = float3(0.0, 0.0, 0.0);
         if(distToTarget > 1.0){
-            velDes = (toTarget / distToTarget) * maxSpeed * distFactor;
+            float3 seekDir = toTarget / distToTarget;
+            float spdDes = hoverStop ? maxSpeed * distFactor
+                                     : maxSpeed * (0.45 + 0.55 * distFactor);
+            velDes = seekDir * spdDes;
         }
         accel += (velDes - vel) * alignK * massInv;
 
