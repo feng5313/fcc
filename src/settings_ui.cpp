@@ -18,6 +18,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
+#include "adaptive_quality.h" // aq::setMode/mode/fastRenderBypass(特效级别 #10893)
 #include "capture_recorder.h"  // #2304 截屏录屏: 菜单状态/动作
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
@@ -1121,7 +1122,6 @@ static json configToJson() {
       j["extensions"]["switches"][k] = v;
   // 用户添加的本地扩展目录(#9320)
   j["extensions"]["localDirs"] = g_config.localExtensionDirs;
-  j["video"]["frame_dir"] = g_config.videoFrameDir;
   // 截屏录屏(#2304/#10879: 仅PNG; include_ui对截屏录屏均生效; fullscreen=FB全屏)
   j["capture"]["save_dir"] = g_config.captureSaveDir;
   j["capture"]["fullscreen"] = g_config.captureFullscreen;
@@ -1599,8 +1599,7 @@ static void jsonToConfig(const json &j) {
            if (v.is_string() && !v.get<std::string>().empty())
                g_config.localExtensionDirs.push_back(
                    normLocalDir(v.get<std::string>()));
-   }
-    g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
+    }
     // 截屏录屏(#2304/#10879: 仅PNG, image_format废弃不读)
     g_config.captureSaveDir = get("capture", "save_dir", g_config.captureSaveDir);
     g_config.captureFullscreen =
@@ -4289,8 +4288,36 @@ void renderSettingsWindow() {
           g_config.themeAccentG = d.themeAccentG;
           g_config.themeAccentB = d.themeAccentB;
           g_config.themeAccentA = d.themeAccentA;
+          // 特效级别(#10893): 恢复默认(自动)并立即生效; 无GPU时特效被
+          // 更底层旁路, 不动状态(与滑动条禁用一致)
+          if (!aq::fastRenderBypass()) {
+            aq::setMode(d.fxQuality);
+            g_config.fxQuality = d.fxQuality;
+          }
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
+      }
+      // ---- 特效级别 (#10893): 显示类别第一项, 与信息栏特效开关同一状态 ----
+      // 无/低/中/高/自动, 拖动立即生效(直调aq::setMode, 同FPS模式下拉框);
+      // 无GPU(快速渲染模式)下特效被更底层旁路, 禁用滑动条;
+      // fxLabels不static缓存 — 语言切换后按新语言显示(与信息栏同规则);
+      // fmt为纯档名(无%字符), SliderInt直接原样显示。
+      {
+        const bool noGpuFx = aq::fastRenderBypass();
+        const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
+                                   _("特效:高"), _("特效:自动")};
+        int fx = g_config.fxQuality;
+        ImGui::BeginDisabled(noGpuFx);
+        if (uiSliderInt(_("特效级别"), &fx, 0, 4,
+                        fxLabels[(fx >= 0 && fx <= 4) ? fx : 4])) {
+          aq::setMode(fx);
+          g_config.fxQuality = fx;
+          settingsSave();
+          g_viewer.needsUpdate = true;
+        }
+        ImGui::EndDisabled();
+        if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip("%s", _("无GPU: 特效不可用"));
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
@@ -4542,8 +4569,6 @@ void renderSettingsWindow() {
             g_config.airwaveDirection = d.airwaveDirection;
             g_config.airwaveAeroDirection = d.airwaveAeroDirection;
             g_config.airwaveClothBoost = d.airwaveClothBoost;
-            // 视频截帧（合并到音乐视频）
-            g_config.videoFrameDir = d.videoFrameDir;
             s_configDirty = true; g_viewer.needsUpdate = true;
           }
         }
@@ -4633,51 +4658,6 @@ void renderSettingsWindow() {
           configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
 
-        // ---- 视频截帧（合并到音乐视频） ----
-        ImGui::Dummy(ImVec2(0, 4));
-        ImGui::TextDisabled(_("留空=用户图片目录"));
-        // static 缓冲区，仅在 config 值被外部修改时刷新，
-        // 避免 IME 组合状态因每帧重建缓冲区而丢失导致中文乱码
-        static char s_dirBuf[1536] = {};
-        static std::string s_lastDir;
-        if (s_lastDir != g_config.videoFrameDir) {
-          strncpy(s_dirBuf, g_config.videoFrameDir.c_str(), sizeof(s_dirBuf) - 1);
-          s_dirBuf[sizeof(s_dirBuf) - 1] = 0;
-          s_lastDir = g_config.videoFrameDir;
-        }
-        ImGui::PushItemWidth(contentW * 0.7f);
-        if (ImGui::InputTextWithHint("##frame_dir", _("视频截帧保存目录"),
-                                     s_dirBuf, sizeof(s_dirBuf))) {
-          g_config.videoFrameDir = s_dirBuf;
-          s_lastDir = s_dirBuf;
-          settingsSave();
-        }
-        ImGui::PopItemWidth();
-        ImGui::SameLine();
-        if (ImGui::SmallButton(_("浏览..."))) {
-#ifdef _WIN32
-          BROWSEINFOW bi = {};
-          bi.hwndOwner = nullptr;
-          bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-          bi.lpszTitle = L"Select video frame save folder";
-          LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
-          if (pidl) {
-            wchar_t pathW[MAX_PATH];
-            if (SHGetPathFromIDListW(pidl, pathW)) {
-              int len = WideCharToMultiByte(CP_UTF8, 0, pathW, -1, nullptr, 0,
-                                            nullptr, nullptr);
-              std::string s(len > 0 ? len - 1 : 0, '\0');
-              if (len > 1)
-                WideCharToMultiByte(CP_UTF8, 0, pathW, -1, s.data(), len,
-                                    nullptr, nullptr);
-              g_config.videoFrameDir = s;
-              s_lastDir = s;
-              settingsSave();
-            }
-            CoTaskMemFree(pidl);
-          }
-#endif
-        }
       }
 
       // ---- 交互与缩放 ----

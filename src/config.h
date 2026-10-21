@@ -365,11 +365,8 @@ struct FccConfig {
     std::vector<std::string> localExtensionDirs;
     std::vector<std::string> localPluginDirs;
 
-    // 视频截帧保存目录（空=用户图片目录）
-    std::string videoFrameDir;
-
     // ── 截屏录屏(#2304) ──
-    std::string captureSaveDir;         // 保存目录（空=用户图片目录）
+    std::string captureSaveDir;         // 保存目录（空=用户图片目录; 视频截帧同用此目录 #10893）
     bool captureFullscreen = false;     // 截屏录屏FB=全屏(true)或图片区域(false)
     double videoRecScale = 1.0;         // 视频缩放比例0.1~2: 开始时图片区域分辨率×此值=最终编码分辨率
     int videoRecResPreset = 0;          // #10884: 分辨率预设高度(0=按比例用缩放条; 2160/1440/1080/720/480=锁定高度,宽按比例)

@@ -100,8 +100,9 @@ static std::string getUserPicturesDir() {
 }
 
 static std::string getVideoFrameSaveDir() {
-  if (!g_config.videoFrameDir.empty() && fs::exists(g_config.videoFrameDir))
-    return g_config.videoFrameDir;
+  // #10893: 视频截帧统一使用截屏录屏保存目录(captureSaveDir, 空=用户图片目录)
+  if (!g_config.captureSaveDir.empty() && fs::exists(g_config.captureSaveDir))
+    return g_config.captureSaveDir;
   return getUserPicturesDir();
 }
 
@@ -3117,10 +3118,27 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             // 切入低/中/高固定档会进一步压垮渲染; 下调(→无)与转自动
             // (负载自适应降级, 自保护)放行; fps=0(尚无样本)不拦
             if (newFx >= 1 && newFx <= 3 && v.fps > 0.f && v.fps < 20.f) {
-              char fb[24];
-              snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
-              v.showToast(std::string(_("帧率过低，特效级别只能下调")) +
-                          " (" + fb + ")");
+              // #10893: 帧率过低不能只提示 — 实际下调一级(低→无/中→低);
+              // 已在"无"档无可再降, 提示特效已禁用
+              const int curFx = aq::mode(); // 阻断分支仅来自 无/低/中 三档
+              if (curFx >= 1) {
+                newFx = curFx - 1;
+                aq::setMode(newFx);
+                g_config.fxQuality = newFx;
+                settingsSave();
+                // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
+                // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
+                const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                           _("特效:中"), _("特效:高"),
+                                           _("特效:自动")};
+                v.showToast(fxLabels[newFx]);
+                v.needsUpdate = true;
+              } else {
+                char fb[24];
+                snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
+                v.showToast(std::string(_("帧率过低，特效已禁用")) +
+                            " (" + fb + ")");
+              }
               v.showInfoBar();
             } else {
               aq::setMode(newFx);
