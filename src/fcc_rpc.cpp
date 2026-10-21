@@ -540,6 +540,8 @@ static bool rpcCapture(const char* op, const nlohmann::json& args,
             r["pluginAvailable"] = capture::pluginAvailable();
             r["lastScreenshot"] = capture::lastScreenshotPath();
             r["saveDir"] = g_config.captureSaveDir;
+            r["resPreset"] = g_config.videoRecResPreset;  // 0=按比例, >0=锁定高度
+            r["videoScale"] = g_config.videoRecScale;
             return r;
         }, nlohmann::json(), 2000);
         if (st.is_null()) {

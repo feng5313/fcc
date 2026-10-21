@@ -223,9 +223,15 @@ void cropBGRA(const uint8_t* src, int srcW, int x, int y, int w, int h,
 // 过小分辨率(如小图区域×1=128x100)低于硬件编码器下限(NVENC H264≈145x49,
 // 实测SetOutputType 0xC00D6D76) → 等比抬升至安全下限(保比例)
 void presetOut(int& ow, int& oh) {
-    double sc = std::clamp(g_config.videoRecScale, 0.1, 2.0);
-    ow = (int)((double)s_lockedW * sc + 0.5) & ~1;
-    oh = (int)((double)s_lockedH * sc + 0.5) & ~1;
+    if (g_config.videoRecResPreset > 0) {
+        // #10884: 固定高度预设 — 宽按锁定基准宽高比推导(偶数对齐)
+        oh = g_config.videoRecResPreset;
+        ow = (int)((double)oh * s_lockedW / (double)s_lockedH + 0.5) & ~1;
+    } else {
+        double sc = std::clamp(g_config.videoRecScale, 0.1, 2.0);
+        ow = (int)((double)s_lockedW * sc + 0.5) & ~1;
+        oh = (int)((double)s_lockedH * sc + 0.5) & ~1;
+    }
     const int MINW = 160, MINH = 96;  // 常见硬编(NVENC/QSV/AMF)安全下限
     if (ow < MINW || oh < MINH) {
         double k = (std::max)((double)MINW / ow, (double)MINH / oh);
@@ -241,7 +247,10 @@ void toast(const std::string& s) { g_viewer.showToast(s); }
 // ── 面板状态(B3 用) ──
 bool pluginAvailable() { return api() != nullptr; }
 bool isPanelOpen() { return s_panelOpen; }
-void togglePanel() { s_panelOpen = !s_panelOpen; }
+void togglePanel() {
+    s_panelOpen = !s_panelOpen;
+    g_viewer.needsUpdate = true;  // 唤醒渲染帧(节流休眠时保证面板立即可见)
+}
 
 // 默认保存目录(面板hint/rpc; 主线程)
 std::string defaultSaveDir() { return picturesDir(); }

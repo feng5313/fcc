@@ -372,6 +372,7 @@ struct FccConfig {
     std::string captureSaveDir;         // 保存目录（空=用户图片目录）
     bool captureFullscreen = false;     // 截屏录屏FB=全屏(true)或图片区域(false)
     double videoRecScale = 1.0;         // 视频缩放比例0.1~2: 开始时图片区域分辨率×此值=最终编码分辨率
+    int videoRecResPreset = 0;          // #10884: 分辨率预设高度(0=按比例用缩放条; 2160/1440/1080/720/480=锁定高度,宽按比例)
     int videoRecFps = 30;               // 帧率1~60(滑动条)
     int videoRecQuality = 88;           // 1-100(码率由质量推导), 默认88
     int videoRecCodec = 0;              // 0=H.264 1=HEVC(均仅硬件编码器)

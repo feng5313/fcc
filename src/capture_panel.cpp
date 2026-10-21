@@ -246,8 +246,10 @@ void renderIndicator() {
     dl->AddCircleFilled(ImVec2(cx, cy), 7.0f, dot);
     char mmss[16];
     snprintf(mmss, sizeof(mmss), "%02d:%02d", (int)(e / 60.0), (int)e % 60);
-    dl->AddText(ImVec2(cx + 12.0f, cy - ImGui::GetTextLineHeight() * 0.5f),
-                ImColor(220, 40, 40, lit ? 255 : 140), mmss);
+    // #10883: 时间文字黑色阴影打底 + 恒亮不闪烁(仅红点保持 1Hz 闪烁)
+    ImVec2 tp(cx + 12.0f, cy - ImGui::GetTextLineHeight() * 0.5f);
+    dl->AddText(ImVec2(tp.x + 1.0f, tp.y + 1.0f), IM_COL32(0, 0, 0, 220), mmss);
+    dl->AddText(tp, IM_COL32(220, 40, 40, 255), mmss);
 }
 
 }  // namespace
@@ -450,9 +452,20 @@ void renderPanel() {
 
     // ── 视频(未录制可编辑; 录制中会话参数锁定) ──
     ImGui::Spacing();
-    // 视频缩放比例: 开始时图片区域分辨率×此值=最终编码分辨率(0.1~2)
-    sliderRowD(_("视频缩放比例"), &g_config.videoRecScale, 0.1, 2.0, 0.01, "%.2f",
-               editable);
+    // #10884: 分辨率预设 — 非"按比例"时锁定编码高度(宽按比例), 禁用缩放条
+    {
+        static const int kResVals[] = {0, 2160, 1440, 1080, 720, 480};
+        static const char* const kResKeys[] = {u8"按比例", u8"4K (2160p)",
+                                               u8"1440p", u8"1080p", u8"720p",
+                                               u8"480p"};
+        int idx = idxOf(g_config.videoRecResPreset, kResVals, 6, 0);
+        comboRow(_("视频分辨率"), &idx, kResKeys, 6, editable);
+        g_config.videoRecResPreset = kResVals[idx];  // 非法值回退规范化
+    }
+    // 视频缩放比例: 开始时图片区域分辨率×此值=最终编码分辨率(0.1~2);
+    // 分辨率预设生效时禁用
+    sliderRowD(_("视频缩放比例"), &g_config.videoRecScale, 0.1, 2.0, 0.01,
+               "%.2f", editable && g_config.videoRecResPreset == 0);
     sliderRowI(_("帧率"), &g_config.videoRecFps, 1, 60, 1, editable);
     sliderRowI(_("视频质量"), &g_config.videoRecQuality, 1, 100, 1, editable);
     static const char* const kCodecKeys[] = {u8"H.264", u8"HEVC"};

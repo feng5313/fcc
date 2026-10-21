@@ -1126,6 +1126,7 @@ static json configToJson() {
   j["capture"]["save_dir"] = g_config.captureSaveDir;
   j["capture"]["fullscreen"] = g_config.captureFullscreen;
   j["capture"]["video_scale"] = g_config.videoRecScale;
+  j["capture"]["res_preset"] = g_config.videoRecResPreset;
   j["capture"]["video_fps"] = g_config.videoRecFps;
   j["capture"]["video_quality"] = g_config.videoRecQuality;
   j["capture"]["video_codec"] = g_config.videoRecCodec;
@@ -1606,6 +1607,8 @@ static void jsonToConfig(const json &j) {
         get("capture", "fullscreen", g_config.captureFullscreen);
     g_config.videoRecScale =
         getRanged("capture", "video_scale", g_config.videoRecScale, 0.1, 2.0);
+    g_config.videoRecResPreset =
+        get("capture", "res_preset", g_config.videoRecResPreset);
     g_config.videoRecFps = get("capture", "video_fps", g_config.videoRecFps);
     g_config.videoRecQuality =
         get("capture", "video_quality", g_config.videoRecQuality);
