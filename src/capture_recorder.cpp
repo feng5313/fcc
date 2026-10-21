@@ -1,0 +1,500 @@
+// ============================================================================
+// capture_recorder.cpp — 截屏录屏宿主门面实现 (#2304)
+// 插件懒加载(仿 webm_facade) + 截图(渲染FB) + 录屏状态机(MP4/AAC 硬件编码)
+// ============================================================================
+#include "capture_recorder.h"
+
+#include "config.h"
+#include "dx11_context.h"  // g_dx11 + dx11ReadbackFresh/dx11ReadbackUI
+#include "file_write_guard.h"
+#include "i18n.h"
+#include "log.h"
+#include "platform_time.h"
+#include "plugins/fcc_videoenc_api.h"
+#include "self_installer.h"  // 安装程序版插件目录钩子
+#include "stb_image_write.h"
+#include "str_convert.h"  // fcc::utf8ToWide / wideToUtf8
+#include "viewer.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>  // imageArea: cosf/sinf/fabsf(旋转包围盒)
+#include <cstdio>
+#include <cstdlib>  // getenv(探针/调试环境变量)
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>  // CoInitializeEx(LEAN_AND_MEAN 排除 ole2)
+#include <shlobj.h>
+
+namespace fs = std::filesystem;
+
+namespace capture {
+namespace {
+
+// ── 插件门面 ──
+const FccVideoEncApi* s_api = nullptr;
+std::once_flag s_once;
+
+const FccVideoEncApi* api() {
+    std::call_once(s_once, [] {
+#ifdef _WIN32
+        wchar_t exeW[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exeW, MAX_PATH);
+        fs::path exeDir = fs::path(exeW).parent_path();
+        std::vector<fs::path> candidates = {
+            exeDir / "plugins" / "fcc_videoenc_plugin.dll",
+            exeDir / "fcc_videoenc_plugin.dll",
+        };
+        std::string hooked = selfinst::hookPluginsDir();
+        if (!hooked.empty())
+            candidates.insert(candidates.begin(),
+                              fs::path(fcc::utf8ToWide(hooked)) / L"plugins" /
+                                  L"fcc_videoenc_plugin.dll");
+        for (auto& p : candidates) {
+            if (!fs::exists(p)) continue;
+            HMODULE h = LoadLibraryW(p.wstring().c_str());
+            if (!h) continue;
+            auto getApi = (const FccVideoEncApi * (*)())GetProcAddress(
+                h, "fcc_videoenc_get_api");
+            if (!getApi) {
+                FreeLibrary(h);
+                continue;
+            }
+            const FccVideoEncApi* a = getApi();
+            if (!a || a->version != FCC_VIDEOENC_API_VERSION) {
+                dbgPrint("[capture] videoenc 插件 ABI 版本不符(v=%u 期望=%u)\n",
+                         a ? a->version : 0, FCC_VIDEOENC_API_VERSION);
+                FreeLibrary(h);
+                continue;
+            }
+            s_api = a;  // 常驻不 FreeLibrary(会话存活期模块须有效)
+            dbgPrint("[capture] videoenc 插件已加载: %s\n",
+                     p.string().c_str());
+            break;
+        }
+#endif
+    });
+    return s_api;
+}
+
+// ── 录制状态 ──
+void* s_session = nullptr;      // 插件会话句柄(单实例)
+bool s_recording = false;       // 录制中(tick 提交帧)
+bool s_stopping = false;        // 后台收尾进行中
+double s_t0 = 0;                // 开始时刻(platformGetTime, 秒)
+int s_fps = 30;                 // 本次会话帧率
+int s_maxDur = 30;              // 本次会话最大时长(秒)
+int s_gridN = 0;                // 帧率网格计数(第 N 帧的采集时刻 = t0 + N/fps)
+int s_lockedW = 0, s_lockedH = 0;  // 启动锁定分辨率(诊断/面板显示)
+std::vector<uint8_t> s_buf;     // 回读缓冲(BGRA 内存序, 按当前 FB 尺寸)
+std::vector<uint8_t> s_crop;    // 图片区域裁剪缓冲(截图/录屏提交源, #2304)
+std::string s_outPathUtf8;      // 输出路径(UTF-8)
+
+// 后台收尾结果(stop_session 阻塞, 见头文件线程契约)
+std::mutex s_resMtx;
+bool s_resReady = false;
+bool s_resOk = false;
+std::string s_resErr, s_resPath;
+bool s_autoStopToastPending = false;
+
+// ── 面板状态(B3 capture_panel.cpp 渲染) ──
+bool s_panelOpen = false;
+
+// ── 工具 ──
+std::string picturesDir() {
+    PWSTR path = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &path))) {
+        std::wstring ws(path);
+        CoTaskMemFree(path);
+        return fcc::wideToUtf8(ws);
+    }
+    const char* up = getenv("USERPROFILE");
+    return std::string(up ? up : ".") + "\\Pictures";
+}
+
+std::string saveDir() {
+    if (!g_config.captureSaveDir.empty() &&
+        fs::exists(fcc::utf8ToWide(g_config.captureSaveDir)))
+        return g_config.captureSaveDir;
+    return picturesDir();
+}
+
+std::string sanitizeStem(std::string s) {
+    for (char& c : s) {
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|')
+            c = '_';
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '.')) s.pop_back();
+    return s.empty() ? "capture" : s;
+}
+
+// 当前展示图文件名词干(仿 input_handler::saveVideoFrame)
+std::string currentStem() {
+    auto& v = g_viewer;
+    std::string src = v.images.source(v.images.currentIndex());
+    if (src.empty()) src = v.currentSource;
+    if (src.empty()) return "capture";
+    std::wstring w = fs::path(fcc::utf8ToWide(src)).stem().wstring();
+    return sanitizeStem(fcc::wideToUtf8(w));
+}
+
+std::string timeHMS() {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%02d-%02d-%02d", st.wHour, st.wMinute,
+             st.wSecond);
+    return buf;
+}
+
+// 目录+词干+时间.扩展名, 重名自动加序号(返回宽路径)
+fs::path uniquePath(const std::string& dir, const std::string& stem,
+                    const std::string& ext) {
+    fs::path wDir = fcc::utf8ToWide(dir);
+    std::error_code ec;
+    fs::create_directories(wDir, ec);
+    std::string name = sanitizeStem(stem) + "_" + timeHMS() + ext;
+    fs::path p = wDir / fcc::utf8ToWide(name);
+    int dup = 1;
+    while (fs::exists(p, ec)) {
+        name = sanitizeStem(stem) + "_" + timeHMS() + "_" + std::to_string(dup++) + ext;
+        p = wDir / fcc::utf8ToWide(name);
+    }
+    return p;
+}
+
+void stbiWriteCb(void* context, void* data, int size) {
+    fwrite(data, 1, size, (FILE*)context);
+}
+
+// DX11 回读是 BGRA 内存序; stb 按 RGBA 解释(comp=4) → 交换 B/R
+// (与 screenshot_tool.cpp::bgraToRgba 约定一致)
+void swapBGRAtoRGBA(uint8_t* d, size_t n) {
+    for (size_t i = 0; i < n; i++) std::swap(d[i * 4], d[i * 4 + 2]);
+}
+
+// 图片显示区域(屏幕像素, 左上原点) — env viewer.imgRect/platform_win32 命中区
+// 同源公式(旋转包围盒, clamp屏内); false=未加载图片。#2304: 截图/录屏抓此区域
+bool imageArea(int& x, int& y, int& w, int& h) {
+    auto& v = g_viewer;
+    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return false;
+    float cx = v.screenW * 0.5f + v.offsetX;
+    float cy = v.screenH * 0.5f + v.offsetY;
+    float hw = v.baseW * v.scale * 0.5f;
+    float hh = v.baseH * v.scale * 0.5f;
+    float rad = v.rotation * 3.14159265f / 180.0f;
+    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+    float bw = hw * c + hh * s, bh = hw * s + hh * c;
+    float x1 = cx - bw, y1 = cy - bh;
+    float fw2 = bw * 2.0f, fh2 = bh * 2.0f;
+    if (x1 < 0.0f) { fw2 += x1; x1 = 0.0f; }
+    if (y1 < 0.0f) { fh2 += y1; y1 = 0.0f; }
+    if (x1 + fw2 > v.screenW) fw2 = v.screenW - x1;
+    if (y1 + fh2 > v.screenH) fh2 = v.screenH - y1;
+    x = (int)(x1 + 0.5f);
+    y = (int)(y1 + 0.5f);
+    w = (int)(fw2 + 0.5f);
+    h = (int)(fh2 + 0.5f);
+    return w >= 2 && h >= 2;
+}
+
+// 从全屏回读缓冲(BGRA, top-left原点)裁剪区域 → dst
+void cropBGRA(const uint8_t* src, int srcW, int x, int y, int w, int h,
+              std::vector<uint8_t>& dst) {
+    dst.resize((size_t)w * h * 4);
+    for (int r = 0; r < h; r++)
+        memcpy(dst.data() + (size_t)r * w * 4,
+               src + ((size_t)(y + r) * srcW + x) * 4, (size_t)w * 4);
+}
+
+// 最终编码分辨率 = 启动锁定图片区域尺寸 × 缩放比例(0.1~2, 默认1; 风主指示)
+// srcW/H 保持=锁定原始尺寸(每帧回缩放基准 #10869), outW/H=缩放后编码画布(偶数)。
+// 过小分辨率(如小图区域×1=128x100)低于硬件编码器下限(NVENC H264≈145x49,
+// 实测SetOutputType 0xC00D6D76) → 等比抬升至安全下限(保比例)
+void presetOut(int& ow, int& oh) {
+    double sc = std::clamp(g_config.videoRecScale, 0.1, 2.0);
+    ow = (int)((double)s_lockedW * sc + 0.5) & ~1;
+    oh = (int)((double)s_lockedH * sc + 0.5) & ~1;
+    const int MINW = 160, MINH = 96;  // 常见硬编(NVENC/QSV/AMF)安全下限
+    if (ow < MINW || oh < MINH) {
+        double k = (std::max)((double)MINW / ow, (double)MINH / oh);
+        ow = (std::max)((int)((double)ow * k + 0.5) & ~1, MINW);
+        oh = (std::max)((int)((double)oh * k + 0.5) & ~1, MINH);
+    }
+}
+
+void toast(const std::string& s) { g_viewer.showToast(s); }
+
+}  // namespace
+
+// ── 面板状态(B3 用) ──
+bool pluginAvailable() { return api() != nullptr; }
+bool isPanelOpen() { return s_panelOpen; }
+void togglePanel() { s_panelOpen = !s_panelOpen; }
+
+bool hwAvailable(int codec) {
+    const FccVideoEncApi* a = api();
+    return a && a->hw_available(codec) == 1;
+}
+
+std::string hwEncoderName(int codec) {
+    const FccVideoEncApi* a = api();
+    if (!a) return "";
+    const char* n = a->hw_encoder_name(codec);
+    return n ? n : "";
+}
+
+// ── 截图: 非视频模式截取图片显示区域(env imgRect 同源, #2304 风主指示) ──
+void screenshotFB() {
+    FileWriteGuard guard;
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w <= 0 || h <= 0) {
+        dbgPrint("[capture] 截图: FB 尺寸无效 %dx%d\n", w, h);
+        toast(std::string(_("截屏失败")));
+        return;
+    }
+    s_buf.resize((size_t)w * h * 4);
+    if (!dx11ReadbackFresh(s_buf.data(), w, h)) {  // 不含 UI(渲染 FB)
+        dbgPrint("[capture] 截图: 回读失败/弃帧\n");
+        toast(std::string(_("截屏失败")));
+        return;
+    }
+    // 裁剪图片区域(无图=全屏 FB 回退) → 交换只处理裁剪区
+    const uint8_t* px = s_buf.data();
+    int cw = w, ch = h;
+    int ax, ay, aw, ah;
+    if (imageArea(ax, ay, aw, ah)) {
+        cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
+        px = s_crop.data();
+        cw = aw;
+        ch = ah;
+    }
+    swapBGRAtoRGBA(const_cast<uint8_t*>(px), (size_t)cw * ch);
+
+    bool jpeg = g_config.captureImageFormat == 1;
+    fs::path out = uniquePath(saveDir(), currentStem(), jpeg ? ".jpg" : ".png");
+    FILE* fp = _wfopen(out.wstring().c_str(), L"wb");  // 宽路径(中文目录)
+    if (!fp) {
+        dbgPrint("[capture] 截图: 无法创建 %s\n", out.string().c_str());
+        toast(std::string(_("截屏失败")));
+        return;
+    }
+    bool ok;
+    if (jpeg) {
+        int q = std::clamp(g_config.jpegQuality, 1, 100);
+        ok = stbi_write_jpg_to_func(stbiWriteCb, fp, cw, ch, 4, px, q) != 0;
+    } else {
+        ok = stbi_write_png_to_func(stbiWriteCb, fp, cw, ch, 4, px, cw * 4) != 0;
+    }
+    fclose(fp);
+    if (!ok) {
+        fs::remove(out);  // stb 失败可能留下半截文件
+        dbgPrint("[capture] 截图: 编码失败 %s\n", out.string().c_str());
+        toast(std::string(_("截屏失败")));
+        return;
+    }
+    dbgPrint("[capture] 截图已保存 %dx%d -> %s\n", cw, ch, out.string().c_str());
+    toast(std::string(_("截屏已保存")) + " -> " +
+          fcc::wideToUtf8(out.filename().wstring()));
+}
+
+// ── 录屏状态机 ──
+bool isRecording() { return s_recording; }
+bool isStopping() { return s_stopping; }
+
+double recordingElapsedSec() {
+    return s_recording ? platformGetTime() - s_t0 : 0.0;
+}
+
+long long recordingFrames() {
+    if (!s_api || !s_session) return 0;
+    long long n = (long long)s_api->session_stats(s_session, FCC_VSTAT_ENCODED);
+    return n < 0 ? 0 : n;
+}
+
+void startRecording() {
+    if (s_recording || s_stopping) return;
+    const FccVideoEncApi* a = api();
+    if (!a) {
+        dbgPrint("[capture] 录屏: 插件不可用\n");
+        toast(std::string(_("视频编码插件不可用")));
+        return;
+    }
+    int codec = (g_config.videoRecCodec == 1) ? FCC_VCODEC_HEVC : FCC_VCODEC_H264;
+    if (!a->hw_available(codec)) {  // 仅硬件编码, 无软件回退(#2304 需求)
+        dbgPrint("[capture] 录屏: 无硬件编码器(codec=%d)\n", codec);
+        toast(std::string(_("未检测到硬件编码器")));
+        return;
+    }
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w < 16 || h < 16) {
+        dbgPrint("[capture] 录屏: FB 尺寸无效 %dx%d\n", w, h);
+        toast(std::string(_("录屏保存失败")));
+        return;
+    }
+    // 锁定 = 开始时图片区域尺寸(此后缩放改变裁剪尺寸→插件缩放回此基准, #10869);
+    // 无图回退全屏 FB
+    int ax0, ay0, aw0, ah0;
+    if (imageArea(ax0, ay0, aw0, ah0)) { s_lockedW = aw0; s_lockedH = ah0; }
+    else { s_lockedW = w; s_lockedH = h; }
+    int ow = 0, oh = 0;
+    presetOut(ow, oh);
+
+    fs::path out = uniquePath(saveDir(), currentStem() + "_rec", ".mp4");
+    s_outPathUtf8 = fcc::wideToUtf8(out.wstring());  // 供日志/toast(窄字符)
+
+    FccVideoEncConfig cfg = {};
+    cfg.structSize = sizeof(cfg);
+    cfg.codec = codec;
+    cfg.srcW = s_lockedW;
+    cfg.srcH = s_lockedH;
+    cfg.outW = ow;
+    cfg.outH = oh;
+    s_fps = std::clamp(g_config.videoRecFps, 1, 240);
+    cfg.fps = s_fps;
+    cfg.quality = std::clamp(g_config.videoRecQuality, 1, 100);
+    cfg.bitrateKbps = 0;   // 由质量推导(插件内 bpp 对数映射)
+    cfg.gopFrames = 0;     // 2 秒 GOP
+    cfg.audioEnabled = g_config.videoRecAudio ? 1 : 0;
+    cfg.audioSampleRate = 0;  // 设备混音采样率(插件查询)
+    cfg.audioChannels = 2;
+    cfg.audioBitrateKbps = std::clamp(g_config.videoRecAudioBitrate, 32, 320);
+    if (s_outPathUtf8.size() >= sizeof(cfg.outputPath)) {
+        dbgPrint("[capture] 录屏: 路径过长(%zu)\n", s_outPathUtf8.size());
+        toast(std::string(_("保存路径过长")));
+        return;
+    }
+    strncpy(cfg.outputPath, s_outPathUtf8.c_str(), sizeof(cfg.outputPath) - 1);
+
+    s_buf.resize((size_t)w * h * 4);
+    s_session = a->session_create(&cfg);  // 主线程(已初始化 STA COM)
+    if (!s_session) {
+        const char* e = a->session_error(nullptr);
+        dbgPrint("[capture] 录屏: 会话创建失败 %s\n", e ? e : "?");
+        toast(std::string(_("录屏保存失败")));
+        return;
+    }
+    s_t0 = platformGetTime();
+    s_gridN = 0;
+    s_maxDur = std::clamp(g_config.videoRecMaxDuration, 5, 600);
+    s_recording = true;
+    dbgPrint("[capture] 录屏开始 锁定%dx%d→输出%dx%d@%d codec=%d ui=%d audio=%d max=%ds\n",
+             s_lockedW, s_lockedH, ow, oh, s_fps, codec,
+             g_config.videoRecIncludeUI ? 1 : 0, cfg.audioEnabled, s_maxDur);
+    toast(std::string(_("录屏已开始")));
+}
+
+void tickRecording() {
+    if (!s_recording || !s_session || !s_api) return;
+    const FccVideoEncApi* a = s_api;
+    double now = platformGetTime();
+
+    // 帧率网格(不用墙钟对齐抖动; 到点采集)
+    if (now >= s_t0 + (s_gridN + 1) / (double)s_fps || s_gridN == 0) {
+        int w = g_dx11.width, h = g_dx11.height;
+        if (w >= 16 && h >= 16) {
+            s_buf.resize((size_t)w * h * 4);
+            bool got = g_config.videoRecIncludeUI
+                           ? dx11ReadbackUI(s_buf.data(), w, h)   // 含UI(#10865)
+                           : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
+            if (got) {
+                // 裁剪图片区域提交(风主指示: 录图片区域非全屏); 区域随缩放变化,
+                // 尺寸≠锁定值时插件回缩放到开始基准(#10869)
+                const uint8_t* px = s_buf.data();
+                int cw = w, ch = h;
+                int ax, ay, aw, ah;
+                if (imageArea(ax, ay, aw, ah)) {
+                    cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
+                    px = s_crop.data();
+                    cw = aw;
+                    ch = ah;
+                }
+                a->submit_video_frame(s_session, px, cw, ch, now - s_t0);  // BGRA直投
+            }
+        }
+        s_gridN++;
+    }
+
+    // #10865: 最大时长自动停止(防忘记按结束)
+    if (now - s_t0 >= s_maxDur) {
+        s_autoStopToastPending = true;
+        toast(std::string(_("已达到最大录制时长")));
+        stopRecording();
+    }
+}
+
+void stopRecording() {
+    if (!s_recording && !s_session) return;
+    s_recording = false;  // 停止 tick 提交
+    const FccVideoEncApi* a = s_api;
+    void* handle = s_session;  // 句柄移交收尾线程(全局先置空防二次停止)
+    s_session = nullptr;
+    if (!a || !handle) return;
+
+    // stop_session 阻塞(排空+封装~秒级) → 后台线程, 完成后主线程 toast
+    s_stopping = true;
+    std::string pathUtf8 = s_outPathUtf8;
+    std::thread([a, handle, pathUtf8] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // MF 对象要求(实测)
+        bool ok = a->stop_session(handle) == 1;
+        const char* err = a->session_error(handle);
+        {
+            std::lock_guard<std::mutex> lk(s_resMtx);
+            s_resReady = true;
+            s_resOk = ok;
+            s_resErr = (ok || !err) ? "" : err;
+            s_resPath = pathUtf8;
+        }
+        a->session_destroy(handle);
+        CoUninitialize();
+    }).detach();
+}
+
+void tickPoll() {
+    std::lock_guard<std::mutex> lk(s_resMtx);
+    if (!s_resReady) return;
+    s_resReady = false;
+    s_stopping = false;
+    if (s_resOk) {
+        std::string name = fs::path(fcc::utf8ToWide(s_resPath)).filename().string();
+        dbgPrint("[capture] 录屏已保存 -> %s\n", s_resPath.c_str());
+        if (!s_autoStopToastPending) toast(std::string(_("录屏已保存")) + " -> " + name);
+        else toast(std::string(_("录屏已保存")) + " -> " + name + " (" +
+                   std::string(_("已达到最大录制时长")) + ")");
+    } else {
+        dbgPrint("[capture] 录屏失败: %s\n", s_resErr.c_str());
+        toast(std::string(_("录屏保存失败")) + ": " + s_resErr);
+    }
+    s_autoStopToastPending = false;
+}
+
+void toggleRecording() {
+    if (s_recording) stopRecording();
+    else startRecording();
+}
+
+void shutdownIfRecording() {
+    if (!s_recording && !s_session) return;
+    // 进程退出: 同步收尾(避免半截文件), 不再走后台线程
+    s_recording = false;
+    if (s_api && s_session) {
+        bool ok = s_api->stop_session(s_session) == 1;
+        dbgPrint("[capture] 退出收尾录制 ok=%d %s\n", ok ? 1 : 0,
+                 s_outPathUtf8.c_str());
+        s_api->session_destroy(s_session);
+        s_session = nullptr;
+    }
+    s_stopping = false;
+}
+
+}  // namespace capture

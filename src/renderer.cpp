@@ -75,6 +75,7 @@ using namespace fcc;
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
 #include "hot_reload_error.h"  // 热重载报错独立窗口渲染
 #include "busy_indicator.h"    // #2103: 后台忙碌提示(图片左下角黑边黄字)
+#include "capture_recorder.h"  // #2304: 截屏录屏面板每帧渲染+录制指示器
 // #9707/#9711: 看门狗卡死提示(左下角, 点击→crashrep崩溃报告窗) — watchdog_ui.cpp
 void renderWatchdogOverlay();
 
@@ -2486,6 +2487,9 @@ void renderFrame() {
     // 粒子控制面板随图隐藏（全屏粒子渲染在独立overlay不受影响）
     if (particles::g_particleUI && !v.imageHidden)
         particles::g_particleUI->renderUI();
+
+    // 截屏录屏设置面板(#2304, 每帧调用; 录制指示器独立于面板可见性)
+    capture::renderPanel();
 
     // 照片编辑器面板 (在renderFrame内渲染, 非全屏模式)
     // 混合撤销/重做: 帧行末观察粒子持久化数据变化 —

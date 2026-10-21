@@ -196,7 +196,10 @@ void KeyBindSystem::initDefaults() {
       {"toggle_particle_panel", "切换粒子效果面板", "显示", false},
       {"toggle_perf_panel", "切换性能面板", "显示", false},
       {"force_hot_reload", "强制扫描热重载(Shader/Lua/扩展)", "显示", false},
-      {"screenshot", "视频截帧保存到图片目录", "显示", false},
+      {"screenshot", "截屏(视频模式=截帧/非视频=渲染FB)", "显示", false},
+      {"toggle_capture_panel", "截屏录屏设置", "显示", false},
+      {"toggle_recording", "录屏", "显示", false},
+      {"screenshot_fullscreen", "全屏截屏", "显示", false},
       {"toggle_pause", "视频暂停/播放切换", "显示", false},
 
       // Mouse actions
@@ -215,7 +218,7 @@ void KeyBindSystem::initDefaults() {
       {"exit", "退出程序", "窗口", false},
 
       // Settings (FIXED — cannot be rebound)
-      {"toggle_settings", "打开/关闭设置界面", "设置", true},
+      {"toggle_settings", "打开/关闭设置界面", "设置", false},
       {"toggle_keybind_settings", "打开/关闭键鼠设置界面", "设置", true},
 
       // Extensions management (no default binding)
@@ -378,6 +381,10 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+L"},
       {BindInputType::Keyboard, GLFW_KEY_F11, BIND_MOD_NONE, "screenshot",
        "F11"},
+      {BindInputType::Keyboard, GLFW_KEY_F10, BIND_MOD_NONE, "toggle_recording",
+       "F10"},
+      {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_CTRL | BIND_MOD_ALT,
+       "screenshot_fullscreen", "Ctrl+Alt+X"},
       {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",
        "Space"},
 
@@ -421,10 +428,12 @@ void KeyBindSystem::initDefaults() {
        "D"},
 
       // Settings — FIXED
-      {BindInputType::Keyboard, GLFW_KEY_F10, BIND_MOD_NONE, "toggle_settings",
-       "F10 (固定)"},
       {BindInputType::Keyboard, GLFW_KEY_F1, BIND_MOD_NONE,
        "toggle_keybind_settings", "F1 (固定)"},
+
+      // Settings 默认键(可改绑): F10 腾给录屏(#2304)
+      {BindInputType::Keyboard, GLFW_KEY_F9, BIND_MOD_NONE, "toggle_settings",
+       "F9"},
 
       // Debug / AI
       {BindInputType::Keyboard, GLFW_KEY_F5, BIND_MOD_NONE,
@@ -1077,7 +1086,6 @@ void KeyBindSystem::renderTab() {
       "- %s", _("曲线拖拽时滚轮: "
                 "拖拽曲线过程中滚轮缩放曲线大小（上下文触发，不可修改）"));
   ImGui::TextWrapped("- %s", _("F1: 固定打开键鼠设置界面（不可修改）"));
-  ImGui::TextWrapped("- %s", _("F10: 固定打开设置界面（不可修改）"));
   ImGui::TextWrapped(
       "- %s", _("Esc: 同时绑定「关闭弹出窗口」和「退出程序」。"
                 "有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"));

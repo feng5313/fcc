@@ -59,4 +59,8 @@ bool registerScreenshotHotkeyFromConfig();
 /// 在主窗口 WndProc 中调用
 bool handleScreenshotHotkey(WPARAM wParam, LPARAM lParam);
 
+/// #2304: 最近一次经由 WM_HOTKEY 路径启动截屏子进程与否(250ms 窗口)。
+/// 全屏截屏键位动作(keybind)与注册热键双入口防重复拉起子进程
+bool screenshotHotkeyFiredRecently();
+
 #endif // _WIN32

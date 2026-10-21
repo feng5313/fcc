@@ -829,8 +829,11 @@ add_executable(fcc WIN32
     src/weather_system.cpp
     src/weather_panel.cpp
     src/system_audio_capture.cpp
-    src/i18n.cpp
-    src/settings_ui.cpp
+     src/i18n.cpp
+     src/settings_ui.cpp
+     # #2304: 截屏录屏 — 硬件编码插件懒加载门面(录屏状态机/截图)
+     src/capture_recorder.cpp
+     src/capture_panel.cpp
     # P7 版本兼容管理（docs/pay.md §4.7）：fcc.json/.fcc.json/FCP/Lua 版本迁移链
     # （明文白名单纯迁移框架，无金额语义；纯逻辑仅依赖 nlohmann/json）
     src/compat.cpp
@@ -1216,7 +1219,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
     # staging 复制; 默认时清理增量staging可能残留的旧 DLL(防进安装包)。
     set(FCC_DLSS_STAGING_CMD
         COMMAND ${CMAKE_COMMAND} -E rm -f "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll")
-    set(FCC_INSTALLER_TARGET_DEPS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin)
+    set(FCC_INSTALLER_TARGET_DEPS fcc fcc_cli FccThumb fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin fcc_videoenc_plugin)
     if(TARGET fcc_dlss_plugin)
         set(FCC_DLSS_STAGING_CMD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_dlss_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_dlss_plugin.dll")
@@ -1257,6 +1260,7 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/THIRD_PARTY_LICENSES.md" "${INSTALLER_STAGING_DIR}/THIRD_PARTY_LICENSES.md"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_videoenc_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_videoenc_plugin.dll"
         # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         # #2100/#2133: DLSS/DLAA 插件 — 默认(FCC_BUILD_DLSS_PLUGIN=OFF)

@@ -223,6 +223,11 @@ void dx11Readback(uint8_t* buffer, int w, int h);
 /// 置欠屏标志(见 dx11FastPresentOwed)。
 bool dx11ReadbackFresh(uint8_t* buffer, int w, int h);
 
+/// (#2304) 录制"含UI"回读 — 读 UI 实际落在哪个 RT 就读哪个(实 GPU=后备缓冲,
+/// WARP=sceneTex)。须在 ImGui RenderDrawData 之后、Present 之前调用;
+/// w/h 须等于源纹理尺寸(=当前 FB 尺寸)。返回 true=本帧已拷入。
+bool dx11ReadbackUI(uint8_t* buffer, int w, int h);
+
 /// (#2220) 快速渲染路径(WARP/UPLW)"欠屏"标志 — 有已变化内容被限频跳过
 /// 尚未真正上屏。主循环休眠判定必须包含它: 休眠则最终帧永不呈现=屏幕
 /// 冻结在旧位图(右键菜单点击关闭后仍显示, 鼠标点到"幽灵菜单"上落到图片

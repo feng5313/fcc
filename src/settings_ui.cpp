@@ -18,6 +18,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
+#include "capture_recorder.h"  // #2304 截屏录屏: 菜单状态/动作
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
 #endif
@@ -1121,6 +1122,17 @@ static json configToJson() {
   // 用户添加的本地扩展目录(#9320)
   j["extensions"]["localDirs"] = g_config.localExtensionDirs;
   j["video"]["frame_dir"] = g_config.videoFrameDir;
+  // 截屏录屏(#2304)
+  j["capture"]["save_dir"] = g_config.captureSaveDir;
+  j["capture"]["image_format"] = g_config.captureImageFormat;
+  j["capture"]["video_scale"] = g_config.videoRecScale;
+  j["capture"]["video_fps"] = g_config.videoRecFps;
+  j["capture"]["video_quality"] = g_config.videoRecQuality;
+  j["capture"]["video_codec"] = g_config.videoRecCodec;
+  j["capture"]["include_ui"] = g_config.videoRecIncludeUI;
+  j["capture"]["max_duration"] = g_config.videoRecMaxDuration;
+  j["capture"]["audio"] = g_config.videoRecAudio;
+  j["capture"]["audio_bitrate"] = g_config.videoRecAudioBitrate;
   // SR
   j["sr"]["enabled"] = g_config.srEnabled;
   j["sr"]["gpu_device"] = g_config.srGpuDevice;
@@ -1587,7 +1599,25 @@ static void jsonToConfig(const json &j) {
                g_config.localExtensionDirs.push_back(
                    normLocalDir(v.get<std::string>()));
    }
-  g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
+   g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
+   // 截屏录屏(#2304)
+   g_config.captureSaveDir = get("capture", "save_dir", g_config.captureSaveDir);
+   g_config.captureImageFormat =
+       get("capture", "image_format", g_config.captureImageFormat);
+    g_config.videoRecScale =
+        getRanged("capture", "video_scale", g_config.videoRecScale, 0.1, 2.0);
+   g_config.videoRecFps = get("capture", "video_fps", g_config.videoRecFps);
+   g_config.videoRecQuality =
+       get("capture", "video_quality", g_config.videoRecQuality);
+   g_config.videoRecCodec =
+       get("capture", "video_codec", g_config.videoRecCodec);
+   g_config.videoRecIncludeUI =
+       get("capture", "include_ui", g_config.videoRecIncludeUI);
+   g_config.videoRecMaxDuration =
+       get("capture", "max_duration", g_config.videoRecMaxDuration);
+   g_config.videoRecAudio = get("capture", "audio", g_config.videoRecAudio);
+   g_config.videoRecAudioBitrate =
+       get("capture", "audio_bitrate", g_config.videoRecAudioBitrate);
   // SR
   g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
   g_config.srGpuDevice = get("sr", "gpu_device", g_config.srGpuDevice);
@@ -2347,6 +2377,7 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   }
   // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
+  capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装MP4), TerminateProcess前最后机会
   try { settingsFlushPending(); } catch (...) {}
   if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
@@ -2369,6 +2400,7 @@ FccPreExitFn g_fccPreExitHook = nullptr;
     try { g_fccPreExitHook(); } catch (...) {}
     g_fccPreExitHook = nullptr;
   }
+  capture::shutdownIfRecording();  // #2304: 录制中退出同步收尾(同force路径)
   try { settingsFlushPending(); } catch (...) {}
   fflush(stdout);
   fflush(stderr);
@@ -3504,32 +3536,52 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    {
-      std::string sc = keybinds().shortcutForAction("screenshot");
-      if (sc.empty())
-        sc = "F11";
-      if ((v.isVideo || v.isAnimatedGif) &&
-          ImGui::MenuItem(_("视频截帧"), sc.c_str())) {
-        saveVideoFrame();
-        ImGui::CloseCurrentPopup();
+    // ---- 截屏录屏 二级菜单 (#2304) ----
+    // 「视频截帧」label 为插件菜单锚点(afterLabel=="视频截帧"), 不可改名
+    if (ImGui::BeginMenu(_("截屏录屏"))) {
+      {
+        std::string sc = keybinds().shortcutForAction("toggle_capture_panel");
+        if (ImGui::MenuItem(_("截屏录屏设置"), sc.empty() ? nullptr : sc.c_str())) {
+          queueUIAction("toggle_capture_panel");
+          ImGui::CloseCurrentPopup();
+        }
       }
-    }
-    // 屏幕截屏（全局热键触发）
-    {
-#ifdef _WIN32
-      std::string shotShortcut = getCurrentScreenshotHotkeyStr();
-#else
-      std::string shotShortcut = "Ctrl+Alt+X";
-#endif
-      if (ImGui::MenuItem(_("屏幕截屏"), shotShortcut.c_str())) {
-#ifdef _WIN32
-        extern void launchScreenshotTool();
-        launchScreenshotTool();
-#endif
-        ImGui::CloseCurrentPopup();
+      ImGui::Separator();
+      {
+        std::string sc = keybinds().shortcutForAction("screenshot");
+        if ((v.isVideo || v.isAnimatedGif) &&
+            ImGui::MenuItem(_("视频截帧"), sc.empty() ? nullptr : sc.c_str())) {
+          saveVideoFrame();
+          ImGui::CloseCurrentPopup();
+        }
+        if (!(v.isVideo || v.isAnimatedGif) &&
+            ImGui::MenuItem(_("截屏"), sc.empty() ? nullptr : sc.c_str())) {
+          queueUIAction("screenshot");  // 非视频模式: 截取渲染FB
+          ImGui::CloseCurrentPopup();
+        }
       }
+      {
+        std::string sc = keybinds().shortcutForAction("toggle_recording");
+        if (ImGui::MenuItem(capture::isRecording() ? _("结束录屏") : _("录屏"),
+                            sc.empty() ? nullptr : sc.c_str())) {
+          queueUIAction("toggle_recording");
+          ImGui::CloseCurrentPopup();
+        }
+      }
+#ifdef _WIN32
+      {
+        std::string shotShortcut = getCurrentScreenshotHotkeyStr();
+        if (ImGui::MenuItem(_("全屏截屏"), shotShortcut.c_str())) {
+          extern void launchScreenshotTool();
+          launchScreenshotTool();
+          ImGui::CloseCurrentPopup();
+        }
+      }
+#endif
+      ImGui::EndMenu();
     }
     // Plugin menu items placed after "视频截帧" (e.g. "设为封面")
+    // (锚点=上方二级菜单内「视频截帧」项; 插件项渲染于主菜单层)
     {
       auto& items = plugins().menuItems();
       for (auto &mi : items) {
@@ -3669,7 +3721,7 @@ void renderContextMenu() {
     {
       std::string sc = keybinds().shortcutForAction("toggle_settings");
       if (sc.empty())
-        sc = "F10";
+        sc = "F9";
       if (ImGui::MenuItem(_("设置"), sc.c_str())) {
         openSettings();
         ImGui::CloseCurrentPopup();

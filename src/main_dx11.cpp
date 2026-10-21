@@ -35,6 +35,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "platform_time.h"
 #include "preloader.h"
 #include "busy_indicator.h"   // #2103: 后台忙碌提示(图片左下角黑边黄字)
+#include "capture_recorder.h"  // #2304: 退出收尾录制/完整帧时点tick
 #include "render_backend.h"
 #include "renderer.h"
 #include "ui_theme.h"
@@ -7231,6 +7232,11 @@ int main(int argc, char **argv) {
       consumeShotRequest();
       // /screenshot 区域抓帧消费 — 同一完整帧时点(BMP直出)
       debugServerCaptureFrameTick();
+      // #2304: 录屏帧采集/收尾结果轮询 — 同一完整帧时点(仅渲染帧)
+      if (doRender) {
+        capture::tickRecording();
+        capture::tickPoll();
+      }
       // VSync: vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
       // (见下方帧率限制段), 不用 Present(1):
       //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;
@@ -7502,6 +7508,7 @@ int main(int argc, char **argv) {
   }
 
   // 兜底（正常路径已在 WM_CLOSE / WM_QUIT 里 ExitProcess）
+  capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装), 避免半截MP4
   watchdog::stop();      // #9707 停看门狗线程(join≤1s; 此后主线程不再beat也不误报)
   drainParticleInitThread("main兜底退出", 30.0);   // #2247 排空后force-exit
   hotreload::shutdown();   // 停watcher/GL后台线程(先于粒子GL worker销毁)

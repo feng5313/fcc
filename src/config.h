@@ -368,6 +368,17 @@ struct FccConfig {
     // 视频截帧保存目录（空=用户图片目录）
     std::string videoFrameDir;
 
+    // ── 截屏录屏(#2304) ──
+    std::string captureSaveDir;         // 保存目录（空=用户图片目录）
+    int captureImageFormat = 0;         // 0=PNG(无损) 1=JPEG(质量取 jpegQuality)
+    double videoRecScale = 1.0;         // 视频缩放比例0.1~2: 开始时图片区域分辨率×此值=最终编码分辨率
+    int videoRecFps = 30;               // 帧率(24/30/60)
+    int videoRecQuality = 89;           // 1-100(码率由质量推导), 默认89(#10876)
+    int videoRecCodec = 0;              // 0=H.264 1=HEVC(均仅硬件编码器)
+    bool videoRecIncludeUI = false;     // #10865: 录制含UI(默认否=只录渲染FB)
+    int videoRecMaxDuration = 30;       // #10865: 最大时长5-600秒(超时自动停止)
+    bool videoRecAudio = true;          // 录制音频(本进程loopback, 不可用回退系统)
+    int videoRecAudioBitrate = 192;     // AAC kbps(128/192/256/320)
     // 文件关联
     bool associateImages = false;  // 图片文件关联开关（即时生效）
     bool associateVideos = false;  // 视频文件关联开关（即时生效，需MPV插件）

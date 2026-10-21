@@ -9,6 +9,10 @@
 #include "hot_reload.h"      // requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
 #include "weather_system.h" // 天际线拖动 → weather 天际线参数 (#2131)
+#include "capture_recorder.h"  // #2304 截屏(FB)/录屏/面板
+#ifdef _WIN32
+#include "screenshot_tool.h"  // #2304 全屏截屏(原屏幕截屏)+热键去重(仅Win)
+#endif
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "image_list.h"
@@ -239,7 +243,6 @@ static bool g_keyWasDown[4608] =
     {}; // indexed by GLFW key code (max=0x1105=4357 for media keys)
 static bool g_escWasDownGlobal = false;
 static bool g_enterWasDownGlobal = false;
-static bool g_f10WasDownGlobal = false;
 
 // VK to GLFW key code mapping table (shared)
 struct VKMapEntry {
@@ -1203,6 +1206,18 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 视频截帧（仅视频/GIF有效，看图时无效）
         if (v.isVideo || v.isAnimatedGif)
           saveVideoFrame();
+        else
+          capture::screenshotFB();  // #2304: 非视频模式截取渲染FB(不含UI)
+      } else if (action == "toggle_capture_panel") {
+        capture::togglePanel();  // #2304 截屏录屏设置面板
+      } else if (action == "toggle_recording") {
+        capture::toggleRecording();  // #2304 录屏开始/结束(F10)
+      } else if (action == "screenshot_fullscreen") {
+        // #2304: 原「屏幕截屏」; 与截图工具自身热键双入口去重(250ms)
+#ifdef _WIN32
+        if (!screenshotHotkeyFiredRecently())
+          launchScreenshotTool();
+#endif
       } else if (action == "toggle_settings") {
         if (isSettingsOpen())
           closeSettings();
@@ -1893,11 +1908,16 @@ static void processKeyboard(double curTime) {
           break;
         }
         // 调试服务/AI助手开关: 工具类开关, 弹窗打开时仍可用(F5/L)
-        if (has("toggle_debug_server") || has("toggle_llm_chat")) {
+        // #2304: 录屏/截屏录屏面板同为工具类开关, 弹窗打开时仍可用(F10)
+        if (has("toggle_debug_server") || has("toggle_llm_chat") ||
+            has("toggle_recording") || has("toggle_capture_panel") ||
+            has("screenshot_fullscreen") || has("screenshot")) {
           bool dummyClosed = false;
           std::string dummyNav;
           for (const auto &a : acts) {
-            if (a == "toggle_debug_server" || a == "toggle_llm_chat")
+            if (a == "toggle_debug_server" || a == "toggle_llm_chat" ||
+                a == "toggle_recording" || a == "toggle_capture_panel" ||
+                a == "screenshot_fullscreen" || a == "screenshot")
               dispatchUIAction(a, v, glfwKey, dummyClosed,
                                dummyNav);
           }
@@ -1908,7 +1928,6 @@ static void processKeyboard(double curTime) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
     g_f1WasDownGlobal = f1Now;
-    g_f10WasDownGlobal = f10Now;
     return;
   }
 
@@ -1947,7 +1966,6 @@ static void processKeyboard(double curTime) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
     g_f1WasDownGlobal = f1Now;
-    g_f10WasDownGlobal = f10Now;
     for (int i = 0; i < g_vkToGlfwCount; i++)
       g_keyWasDown[g_vkToGlfw[i].glfw] = inputKeyDown(g_vkToGlfw[i].vk);
     return;
