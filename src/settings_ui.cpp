@@ -1122,14 +1122,14 @@ static json configToJson() {
   // 用户添加的本地扩展目录(#9320)
   j["extensions"]["localDirs"] = g_config.localExtensionDirs;
   j["video"]["frame_dir"] = g_config.videoFrameDir;
-  // 截屏录屏(#2304)
+  // 截屏录屏(#2304/#10879: 仅PNG; include_ui对截屏录屏均生效; fullscreen=FB全屏)
   j["capture"]["save_dir"] = g_config.captureSaveDir;
-  j["capture"]["image_format"] = g_config.captureImageFormat;
+  j["capture"]["fullscreen"] = g_config.captureFullscreen;
   j["capture"]["video_scale"] = g_config.videoRecScale;
   j["capture"]["video_fps"] = g_config.videoRecFps;
   j["capture"]["video_quality"] = g_config.videoRecQuality;
   j["capture"]["video_codec"] = g_config.videoRecCodec;
-  j["capture"]["include_ui"] = g_config.videoRecIncludeUI;
+  j["capture"]["include_ui"] = g_config.captureIncludeUI;
   j["capture"]["max_duration"] = g_config.videoRecMaxDuration;
   j["capture"]["audio"] = g_config.videoRecAudio;
   j["capture"]["audio_bitrate"] = g_config.videoRecAudioBitrate;
@@ -1599,25 +1599,25 @@ static void jsonToConfig(const json &j) {
                g_config.localExtensionDirs.push_back(
                    normLocalDir(v.get<std::string>()));
    }
-   g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
-   // 截屏录屏(#2304)
-   g_config.captureSaveDir = get("capture", "save_dir", g_config.captureSaveDir);
-   g_config.captureImageFormat =
-       get("capture", "image_format", g_config.captureImageFormat);
+    g_config.videoFrameDir = get("video", "frame_dir", g_config.videoFrameDir);
+    // 截屏录屏(#2304/#10879: 仅PNG, image_format废弃不读)
+    g_config.captureSaveDir = get("capture", "save_dir", g_config.captureSaveDir);
+    g_config.captureFullscreen =
+        get("capture", "fullscreen", g_config.captureFullscreen);
     g_config.videoRecScale =
         getRanged("capture", "video_scale", g_config.videoRecScale, 0.1, 2.0);
-   g_config.videoRecFps = get("capture", "video_fps", g_config.videoRecFps);
-   g_config.videoRecQuality =
-       get("capture", "video_quality", g_config.videoRecQuality);
-   g_config.videoRecCodec =
-       get("capture", "video_codec", g_config.videoRecCodec);
-   g_config.videoRecIncludeUI =
-       get("capture", "include_ui", g_config.videoRecIncludeUI);
-   g_config.videoRecMaxDuration =
-       get("capture", "max_duration", g_config.videoRecMaxDuration);
-   g_config.videoRecAudio = get("capture", "audio", g_config.videoRecAudio);
-   g_config.videoRecAudioBitrate =
-       get("capture", "audio_bitrate", g_config.videoRecAudioBitrate);
+    g_config.videoRecFps = get("capture", "video_fps", g_config.videoRecFps);
+    g_config.videoRecQuality =
+        get("capture", "video_quality", g_config.videoRecQuality);
+    g_config.videoRecCodec =
+        get("capture", "video_codec", g_config.videoRecCodec);
+    g_config.captureIncludeUI =
+        get("capture", "include_ui", g_config.captureIncludeUI);
+    g_config.videoRecMaxDuration =
+        get("capture", "max_duration", g_config.videoRecMaxDuration);
+    g_config.videoRecAudio = get("capture", "audio", g_config.videoRecAudio);
+    g_config.videoRecAudioBitrate =
+        get("capture", "audio_bitrate", g_config.videoRecAudioBitrate);
   // SR
   g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
   g_config.srGpuDevice = get("sr", "gpu_device", g_config.srGpuDevice);
@@ -3536,56 +3536,23 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    // ---- 截屏录屏 二级菜单 (#2304) ----
-    // 「视频截帧」label 为插件菜单锚点(afterLabel=="视频截帧"), 不可改名
-    if (ImGui::BeginMenu(_("截屏录屏"))) {
-      {
-        std::string sc = keybinds().shortcutForAction("toggle_capture_panel");
-        if (ImGui::MenuItem(_("截屏录屏设置"), sc.empty() ? nullptr : sc.c_str())) {
-          queueUIAction("toggle_capture_panel");
-          ImGui::CloseCurrentPopup();
-        }
+    // ---- 截屏录屏 一级菜单项 (#2304 → #10879: 二级菜单改一级, 弹设置面板) ----
+    // 「截屏录屏」label 为插件菜单锚点(afterLabel=="截屏录屏";
+    // 兼容旧锚点"视频截帧"存量插件), 不可改名
+    {
+      std::string sc = keybinds().shortcutForAction("toggle_capture_panel");
+      if (ImGui::MenuItem(_("截屏录屏"), sc.empty() ? nullptr : sc.c_str())) {
+        queueUIAction("toggle_capture_panel");
+        ImGui::CloseCurrentPopup();
       }
-      ImGui::Separator();
-      {
-        std::string sc = keybinds().shortcutForAction("screenshot");
-        if ((v.isVideo || v.isAnimatedGif) &&
-            ImGui::MenuItem(_("视频截帧"), sc.empty() ? nullptr : sc.c_str())) {
-          saveVideoFrame();
-          ImGui::CloseCurrentPopup();
-        }
-        if (!(v.isVideo || v.isAnimatedGif) &&
-            ImGui::MenuItem(_("截屏"), sc.empty() ? nullptr : sc.c_str())) {
-          queueUIAction("screenshot");  // 非视频模式: 截取渲染FB
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      {
-        std::string sc = keybinds().shortcutForAction("toggle_recording");
-        if (ImGui::MenuItem(capture::isRecording() ? _("结束录屏") : _("录屏"),
-                            sc.empty() ? nullptr : sc.c_str())) {
-          queueUIAction("toggle_recording");
-          ImGui::CloseCurrentPopup();
-        }
-      }
-#ifdef _WIN32
-      {
-        std::string shotShortcut = getCurrentScreenshotHotkeyStr();
-        if (ImGui::MenuItem(_("全屏截屏"), shotShortcut.c_str())) {
-          extern void launchScreenshotTool();
-          launchScreenshotTool();
-          ImGui::CloseCurrentPopup();
-        }
-      }
-#endif
-      ImGui::EndMenu();
     }
-    // Plugin menu items placed after "视频截帧" (e.g. "设为封面")
-    // (锚点=上方二级菜单内「视频截帧」项; 插件项渲染于主菜单层)
+    // Plugin menu items placed after "截屏录屏" (e.g. "设为封面")
+    // (锚点=上方「截屏录屏」项; 插件项渲染于主菜单层; 兼容旧锚点"视频截帧")
     {
       auto& items = plugins().menuItems();
       for (auto &mi : items) {
-        if (mi.afterLabel == "视频截帧" && (!mi.visible || mi.visible())) {
+        bool anchored = mi.afterLabel == "截屏录屏" || mi.afterLabel == "视频截帧";
+        if (anchored && (!mi.visible || mi.visible())) {
           // label 与键鼠 action description 一致时显示快捷键
           // (设为封面 → set_video_cover → Shift+F11, 可在键鼠设置改绑)
           std::string miSc = keybinds().shortcutForLabel(mi.label);

@@ -108,6 +108,7 @@ bool s_autoStopToastPending = false;
 
 // ── 面板状态(B3 capture_panel.cpp 渲染) ──
 bool s_panelOpen = false;
+std::string s_lastShotPathUtf8;  // 最近一次截图输出(rpc查询; 主线程读写)
 
 // ── 工具 ──
 std::string picturesDir() {
@@ -242,6 +243,12 @@ bool pluginAvailable() { return api() != nullptr; }
 bool isPanelOpen() { return s_panelOpen; }
 void togglePanel() { s_panelOpen = !s_panelOpen; }
 
+// 默认保存目录(面板hint/rpc; 主线程)
+std::string defaultSaveDir() { return picturesDir(); }
+// 最近一次截图输出路径(空=无; 主线程)
+std::string lastScreenshotPath() { return s_lastShotPathUtf8; }
+void noteLastShotPath(const std::string& utf8) { s_lastShotPathUtf8 = utf8; }
+
 bool hwAvailable(int codec) {
     const FccVideoEncApi* a = api();
     return a && a->hw_available(codec) == 1;
@@ -255,6 +262,7 @@ std::string hwEncoderName(int codec) {
 }
 
 // ── 截图: 非视频模式截取图片显示区域(env imgRect 同源, #2304 风主指示) ──
+// #10879: 只支持PNG; "包含UI"决定回读源; "全屏"=跳过图片区域裁剪
 void screenshotFB() {
     FileWriteGuard guard;
     int w = g_dx11.width, h = g_dx11.height;
@@ -264,16 +272,19 @@ void screenshotFB() {
         return;
     }
     s_buf.resize((size_t)w * h * 4);
-    if (!dx11ReadbackFresh(s_buf.data(), w, h)) {  // 不含 UI(渲染 FB)
+    bool got = g_config.captureIncludeUI
+                   ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI
+                   : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
+    if (!got) {
         dbgPrint("[capture] 截图: 回读失败/弃帧\n");
         toast(std::string(_("截屏失败")));
         return;
     }
-    // 裁剪图片区域(无图=全屏 FB 回退) → 交换只处理裁剪区
+    // 裁剪图片区域(全屏=整个FB; 无图回退全屏 FB) → 交换只处理裁剪区
     const uint8_t* px = s_buf.data();
     int cw = w, ch = h;
     int ax, ay, aw, ah;
-    if (imageArea(ax, ay, aw, ah)) {
+    if (!g_config.captureFullscreen && imageArea(ax, ay, aw, ah)) {
         cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
         px = s_crop.data();
         cw = aw;
@@ -281,21 +292,14 @@ void screenshotFB() {
     }
     swapBGRAtoRGBA(const_cast<uint8_t*>(px), (size_t)cw * ch);
 
-    bool jpeg = g_config.captureImageFormat == 1;
-    fs::path out = uniquePath(saveDir(), currentStem(), jpeg ? ".jpg" : ".png");
+    fs::path out = uniquePath(saveDir(), currentStem(), ".png");
     FILE* fp = _wfopen(out.wstring().c_str(), L"wb");  // 宽路径(中文目录)
     if (!fp) {
         dbgPrint("[capture] 截图: 无法创建 %s\n", out.string().c_str());
         toast(std::string(_("截屏失败")));
         return;
     }
-    bool ok;
-    if (jpeg) {
-        int q = std::clamp(g_config.jpegQuality, 1, 100);
-        ok = stbi_write_jpg_to_func(stbiWriteCb, fp, cw, ch, 4, px, q) != 0;
-    } else {
-        ok = stbi_write_png_to_func(stbiWriteCb, fp, cw, ch, 4, px, cw * 4) != 0;
-    }
+    bool ok = stbi_write_png_to_func(stbiWriteCb, fp, cw, ch, 4, px, cw * 4) != 0;
     fclose(fp);
     if (!ok) {
         fs::remove(out);  // stb 失败可能留下半截文件
@@ -303,6 +307,7 @@ void screenshotFB() {
         toast(std::string(_("截屏失败")));
         return;
     }
+    s_lastShotPathUtf8 = fcc::wideToUtf8(out.wstring());
     dbgPrint("[capture] 截图已保存 %dx%d -> %s\n", cw, ch, out.string().c_str());
     toast(std::string(_("截屏已保存")) + " -> " +
           fcc::wideToUtf8(out.filename().wstring()));
@@ -343,10 +348,12 @@ void startRecording() {
         return;
     }
     // 锁定 = 开始时图片区域尺寸(此后缩放改变裁剪尺寸→插件缩放回此基准, #10869);
-    // 无图回退全屏 FB
+    // 全屏=整个FB; 无图回退全屏 FB
     int ax0, ay0, aw0, ah0;
-    if (imageArea(ax0, ay0, aw0, ah0)) { s_lockedW = aw0; s_lockedH = ah0; }
-    else { s_lockedW = w; s_lockedH = h; }
+    if (!g_config.captureFullscreen && imageArea(ax0, ay0, aw0, ah0)) {
+        s_lockedW = aw0;
+        s_lockedH = ah0;
+    } else { s_lockedW = w; s_lockedH = h; }
     int ow = 0, oh = 0;
     presetOut(ow, oh);
 
@@ -390,7 +397,7 @@ void startRecording() {
     s_recording = true;
     dbgPrint("[capture] 录屏开始 锁定%dx%d→输出%dx%d@%d codec=%d ui=%d audio=%d max=%ds\n",
              s_lockedW, s_lockedH, ow, oh, s_fps, codec,
-             g_config.videoRecIncludeUI ? 1 : 0, cfg.audioEnabled, s_maxDur);
+             g_config.captureIncludeUI ? 1 : 0, cfg.audioEnabled, s_maxDur);
     toast(std::string(_("录屏已开始")));
 }
 
@@ -404,16 +411,16 @@ void tickRecording() {
         int w = g_dx11.width, h = g_dx11.height;
         if (w >= 16 && h >= 16) {
             s_buf.resize((size_t)w * h * 4);
-            bool got = g_config.videoRecIncludeUI
-                           ? dx11ReadbackUI(s_buf.data(), w, h)   // 含UI(#10865)
+            bool got = g_config.captureIncludeUI
+                           ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI(#10865)
                            : dx11ReadbackFresh(s_buf.data(), w, h);  // 仅渲染FB
             if (got) {
                 // 裁剪图片区域提交(风主指示: 录图片区域非全屏); 区域随缩放变化,
-                // 尺寸≠锁定值时插件回缩放到开始基准(#10869)
+                // 尺寸≠锁定值时插件回缩放到开始基准(#10869); 全屏=整个FB
                 const uint8_t* px = s_buf.data();
                 int cw = w, ch = h;
                 int ax, ay, aw, ah;
-                if (imageArea(ax, ay, aw, ah)) {
+                if (!g_config.captureFullscreen && imageArea(ax, ay, aw, ah)) {
                     cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
                     px = s_crop.data();
                     cw = aw;

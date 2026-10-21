@@ -1,6 +1,15 @@
 // ============================================================================
-// capture_panel.cpp — 截屏录屏设置面板 (#2304, 实现在 capture::renderPanel)
+// capture_panel.cpp — 截屏录屏设置面板 (#2304/#10879, 实现在 capture::renderPanel)
 //
+// 面板吸附/跟随机制与图片编辑模式工具面板同款(editor_ui.cpp):
+//   打开时默认吸附: 面板左缘紧贴图片右缘, 面板顶与图片顶对齐;
+//   屏幕空间不足时钳制在屏幕内(即落入图片内);
+//   拖拽面板按最近边缘对(SNAP_THRESHOLD)重新吸附(X/Y 各 4 向);
+//   吸附后跟随图片移动/缩放; 面板永不露出屏幕外。
+// 布局(#10879): 保存目录(空=灰显默认路径/路径不存在=淡红) → 包含UI|全屏 →
+//   视频参数(缩放/帧率/质量/编码/最大时长/音频) →
+//   全屏选区截屏|截取图片|录制视频(带快捷键; 录制中状态黄字黑影在按钮下方) →
+//   底部居中关闭。Esc关闭由 escCloseImGuiUI() 统一关闭链处理(#2220)。
 // 控件行=特效编辑面板同款: <微调按钮 控件 微调按钮> + 右侧标签(长按重复);
 // 每项修改经 settingsSave() 置脏持久化(capture 段)。
 // 录制中指示器独立于面板可见性绘制(#10865: 红色 1Hz 闪烁圆点 + MM:SS)。
@@ -9,17 +18,21 @@
 
 #include "config.h"
 #include "i18n.h"
+#include "input_handler.h"  // executeUIActionNow(按钮=dispatch单入口)
 #include "keybind_system.h"
 #include "settings_ui.h"  // settingsSave() 置脏持久化
 #include "str_convert.h"
 #include "ui_theme.h"  // uiPx 面板缩放
+#include "viewer.h"    // g_viewer(图片屏幕矩形)
 
 #include <imgui.h>
+#include <imgui_internal.h>  // GImGui->MovingWindow 面板拖拽检测
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -33,13 +46,25 @@
 namespace capture {
 namespace {
 
-bool s_firstShow = true;  // 面板再次打开时重新居中一次
+// ── 面板吸附状态机(参考 editor_ui.cpp; snap编码: 0=自由,1~4=边缘对) ──
+// snapX: 1=panelL→imgR, 2=panelR→imgL, 3=panelL→imgL, 4=panelR→imgR
+// snapY: 1=panelT→imgB, 2=panelB→imgT, 3=panelT→imgT, 4=panelB→imgB
+constexpr float SNAP_THRESHOLD = 20.0f;  // 与编辑器工具面板一致
+int s_snapX = 0, s_snapY = 0;
+int s_repositionFrames = 0;  // 打开后前N帧用实际尺寸精修对齐
+bool s_wasOpen = false;      // 打开上升沿(默认吸附初始化)
 
 // 选项值(非下标)→ 下拉框下标; 非法值回退 d(默认项)
 int idxOf(int value, const int* vals, int n, int d) {
     for (int i = 0; i < n; i++)
         if (vals[i] == value) return i;
     return d;
+}
+
+void checkRow(const char* label, bool* v, bool enabled) {
+    ImGui::BeginDisabled(!enabled);
+    if (ImGui::Checkbox(label, v)) settingsSave();
+    ImGui::EndDisabled();
 }
 
 // 目录浏览(IFileDialog FOS_PICKFOLDERS; 面板在主线程=已初始化 STA COM)
@@ -181,20 +206,14 @@ void sliderRowD(const char* label, double* v, double mn, double mx, double step,
     }
 }
 
-void checkRow(const char* label, bool* v, bool enabled) {
-    ImGui::BeginDisabled(!enabled);
-    if (ImGui::Checkbox(label, v)) settingsSave();
-    ImGui::EndDisabled();
-}
-
-// 快捷键显示行: 左标签 + 右对齐按键串(实际键位到键鼠设置 UI 修改)
-void shortcutRow(const char* label, const std::string& sc) {
-    ImGui::TextUnformatted(label);
-    const char* show = sc.empty() ? "-" : sc.c_str();
-    float w = ImGui::CalcTextSize(show).x;
-    float avail = ImGui::GetContentRegionAvail().x;  // 光标已在label行右侧
-    if (avail > w + 4.0f) ImGui::SameLine(ImGui::GetCursorPosX() + avail - w);
-    ImGui::TextDisabled("%s", show);
+// 黄色字体带黑色阴影的文字(#10881; 阴影=右下偏移1px黑字打底)
+void textYellowShadow(const char* s) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    dl->AddText(ImVec2(p.x + 1.0f, p.y + 1.0f), IM_COL32(0, 0, 0, 220), s);
+    dl->AddText(p, IM_COL32(255, 210, 0, 255), s);
+    ImVec2 ts = ImGui::CalcTextSize(s);
+    ImGui::Dummy(ts);  // 占位(保持布局参与)
 }
 
 // 录制中指示器(需求#10865): 红色 1Hz 闪烁圆点 + MM:SS, 面板关闭也绘制
@@ -217,30 +236,149 @@ void renderIndicator() {
 // 每帧调用(渲染循环内, 面板关了指示器照画)
 void renderPanel() {
     if (isRecording()) renderIndicator();
-    if (!isPanelOpen()) return;
+    if (!isPanelOpen()) {
+        s_wasOpen = false;
+        return;
+    }
 
-    if (s_firstShow) {
-        ImGui::SetNextWindowPos(
-            ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f - uiPx(170.0f),
-                   ImGui::GetIO().DisplaySize.y * 0.5f - uiPx(200.0f)),
-            ImGuiCond_Always);
-        s_firstShow = false;
+    // ── 吸附定位(参考图片编辑模式工具面板) ──
+    const float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+    const float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
+    auto clampPanelToScreen = [&](float& x, float& y, float w, float h) {
+        const float m = 8.0f;
+        float maxX = (std::max)(m, realSW - w - m);
+        float maxY = (std::max)(m, realSH - h - m);
+        if (x < m) x = m;
+        if (y < m) y = m;
+        if (x > maxX) x = maxX;
+        if (y > maxY) y = maxY;
+    };
+    // 当前图片屏幕矩形 (旋转90/270时宽高互换)
+    auto imageRect = [&](float& l, float& t, float& r, float& b) {
+        float cx = realSW * 0.5f + g_viewer.offsetX;
+        float cy = realSH * 0.5f + g_viewer.offsetY;
+        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+        if (g_viewer.isRotated90()) std::swap(halfW, halfH);
+        l = cx - halfW;
+        t = cy - halfH;
+        r = cx + halfW;
+        b = cy + halfH;
+    };
+
+    const bool justOpened = !s_wasOpen;
+    s_wasOpen = true;
+    if (justOpened) {
+        // 默认吸附位置: 面板左缘紧贴图片右缘, 顶部与图片顶对齐
+        float px = realSW * 0.5f + 50.0f, py = 8.0f;
+        if (g_viewer.dimsLoaded) {
+            float imgL, imgT, imgR, imgB;
+            imageRect(imgL, imgT, imgR, imgB);
+            px = imgR;
+            py = imgT;
+        }
+        clampPanelToScreen(px, py, uiPx(360.0f), uiPx(200.0f));
+        ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Always);
+        s_repositionFrames = 3;
+        s_snapX = 1;  // panelL→imgR
+        s_snapY = 3;  // panelT→imgT
     }
     ImGui::SetNextWindowSize(ImVec2(uiPx(360.0f), 0), ImGuiCond_FirstUseEver);
 
     bool open = true;
     if (!ImGui::Begin(_(u8"截屏录屏设置"), &open,
                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (!open) {
-            s_firstShow = true;
-            togglePanel();
-        }
+        if (!open) togglePanel();
         ImGui::End();
         return;
     }
     if (!open) {
-        s_firstShow = true;
         togglePanel();
+        ImGui::End();
+        return;
+    }
+
+    // 打开后前N帧: 用实际窗口尺寸精修对齐(AlwaysAutoResize 需数帧收敛)
+    if (s_repositionFrames > 0 && g_viewer.dimsLoaded) {
+        ImVec2 winSize = ImGui::GetWindowSize();
+        float imgL, imgT, imgR, imgB;
+        imageRect(imgL, imgT, imgR, imgB);
+        float px = imgR, py = imgT;
+        clampPanelToScreen(px, py, winSize.x, winSize.y);
+        ImGui::SetWindowPos(ImVec2(px, py));
+        s_repositionFrames--;
+    } else if (g_viewer.dimsLoaded) {
+        // ── 面板边缘吸附图片边缘 + 吸附后跟随图片移动/缩放 ──
+        ImVec2 curPos = ImGui::GetWindowPos();
+        ImVec2 curSize = ImGui::GetWindowSize();
+        float imgL, imgT, imgR, imgB;
+        imageRect(imgL, imgT, imgR, imgB);
+        float pL = curPos.x, pT = curPos.y;
+        float pR = curPos.x + curSize.x, pB = curPos.y + curSize.y;
+
+        bool isMovingThis = false;  // 用户正在拖拽本面板
+        {
+            ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+            if (win && GImGui->MovingWindow == win) isMovingThis = true;
+        }
+
+        auto targetXForSnap = [&](int snap) -> float {
+            switch (snap) {
+            case 1: return imgR;               // panelL→imgR
+            case 2: return imgL - curSize.x;   // panelR→imgL
+            case 3: return imgL;               // panelL→imgL
+            case 4: return imgR - curSize.x;   // panelR→imgR
+            default: return curPos.x;
+            }
+        };
+        auto targetYForSnap = [&](int snap) -> float {
+            switch (snap) {
+            case 1: return imgB;               // panelT→imgB
+            case 2: return imgT - curSize.y;   // panelB→imgT
+            case 3: return imgT;               // panelT→imgT
+            case 4: return imgB - curSize.y;   // panelB→imgB
+            default: return curPos.y;
+            }
+        };
+
+        if (isMovingThis) {
+            // 拖拽面板: 按最近边缘对重新吸附(X/Y 各 4 向)
+            float newX = curPos.x, newY = curPos.y;
+            int newSnapX = 0, newSnapY = 0;
+            float bestDX = SNAP_THRESHOLD + 1;
+            if (std::abs(pL - imgR) < bestDX) { bestDX = std::abs(pL - imgR); newX = imgR; newSnapX = 1; }
+            if (std::abs(pR - imgL) < bestDX) { bestDX = std::abs(pR - imgL); newX = imgL - curSize.x; newSnapX = 2; }
+            if (std::abs(pL - imgL) < bestDX) { bestDX = std::abs(pL - imgL); newX = imgL; newSnapX = 3; }
+            if (std::abs(pR - imgR) < bestDX) { bestDX = std::abs(pR - imgR); newX = imgR - curSize.x; newSnapX = 4; }
+            float bestDY = SNAP_THRESHOLD + 1;
+            if (std::abs(pT - imgB) < bestDY) { bestDY = std::abs(pT - imgB); newY = imgB; newSnapY = 1; }
+            if (std::abs(pB - imgT) < bestDY) { bestDY = std::abs(pB - imgT); newY = imgT - curSize.y; newSnapY = 2; }
+            if (std::abs(pT - imgT) < bestDY) { bestDY = std::abs(pT - imgT); newY = imgT; newSnapY = 3; }
+            if (std::abs(pB - imgB) < bestDY) { bestDY = std::abs(pB - imgB); newY = imgB - curSize.y; newSnapY = 4; }
+            s_snapX = newSnapX;
+            s_snapY = newSnapY;
+            if (newSnapX || newSnapY) {
+                clampPanelToScreen(newX, newY, curSize.x, curSize.y);
+                ImGui::SetWindowPos(ImVec2(newX, newY));
+            }
+        } else if (s_snapX || s_snapY) {
+            // 已吸附未被拖拽: 每帧跟随图片移动/缩放
+            float targetX = targetXForSnap(s_snapX);
+            float targetY = targetYForSnap(s_snapY);
+            clampPanelToScreen(targetX, targetY, curSize.x, curSize.y);
+            if (std::abs(curPos.x - targetX) > 0.5f ||
+                std::abs(curPos.y - targetY) > 0.5f)
+                ImGui::SetWindowPos(ImVec2(targetX, targetY));
+        }
+    }
+    // 最终钳制: 任何路径后面板都不得露出屏幕外
+    {
+        ImVec2 p = ImGui::GetWindowPos();
+        ImVec2 sz = ImGui::GetWindowSize();
+        float x = p.x, y = p.y;
+        clampPanelToScreen(x, y, sz.x, sz.y);
+        if (std::abs(x - p.x) > 0.5f || std::abs(y - p.y) > 0.5f)
+            ImGui::SetWindowPos(ImVec2(x, y));
     }
 
     const bool rec = isRecording();
@@ -261,10 +399,19 @@ void renderPanel() {
         s_dirBuf[sizeof(s_dirBuf) - 1] = 0;
         s_lastDir = g_config.captureSaveDir;
     }
-    if (ImGui::InputTextWithHint("##dir", _("保存目录"), s_dirBuf, sizeof(s_dirBuf))) {
-        g_config.captureSaveDir = s_dirBuf;
-        s_lastDir = s_dirBuf;
-        settingsSave();
+    // 空=灰色hint显示默认路径; 非空且目录不存在=淡红文字
+    {
+        bool bad = !g_config.captureSaveDir.empty() &&
+                   !std::filesystem::exists(fcc::utf8ToWide(g_config.captureSaveDir));
+        if (bad)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.45f, 0.45f, 1.0f));
+        if (ImGui::InputTextWithHint("##dir", defaultSaveDir().c_str(), s_dirBuf,
+                                     sizeof(s_dirBuf))) {
+            g_config.captureSaveDir = s_dirBuf;
+            s_lastDir = s_dirBuf;
+            settingsSave();
+        }
+        if (bad) ImGui::PopStyleColor();
     }
     ImGui::SameLine();
     if (ImGui::SmallButton(_("浏览..."))) {
@@ -275,31 +422,19 @@ void renderPanel() {
         }
     }
 
-    // ── 图片 ──
-    ImGui::Spacing();
-    if (ImGui::RadioButton(_("PNG(无损)"), g_config.captureImageFormat == 0)) {
-        g_config.captureImageFormat = 0;
-        settingsSave();
-    }
+    // ── 包含UI | 全屏(会话参数, 录制中锁定) ──
+    ImGui::BeginDisabled(lockCfg);
+    if (ImGui::Checkbox(_("包含UI"), &g_config.captureIncludeUI)) settingsSave();
     ImGui::SameLine();
-    if (ImGui::RadioButton(_("JPEG"), g_config.captureImageFormat == 1)) {
-        g_config.captureImageFormat = 1;
-        settingsSave();
-    }
-    sliderRowI(_("图片质量"), &g_config.jpegQuality, 1, 100, 1, true);
+    if (ImGui::Checkbox(_("全屏"), &g_config.captureFullscreen)) settingsSave();
+    ImGui::EndDisabled();
 
     // ── 视频(未录制可编辑; 录制中会话参数锁定) ──
     ImGui::Spacing();
     // 视频缩放比例: 开始时图片区域分辨率×此值=最终编码分辨率(0.1~2)
-    sliderRowD(_("视频缩放比例"), &g_config.videoRecScale, 0.1, 2.0, 0.05, "%.2f",
+    sliderRowD(_("视频缩放比例"), &g_config.videoRecScale, 0.1, 2.0, 0.01, "%.2f",
                editable);
-    static const int kFpsVals[] = {24, 30, 60};
-    static const char* const kFpsKeys[] = {u8"24", u8"30", u8"60"};
-    {
-        int idx = idxOf(g_config.videoRecFps, kFpsVals, 3, 1);
-        comboRow(_("帧率"), &idx, kFpsKeys, 3, editable);
-        g_config.videoRecFps = kFpsVals[idx];  // 非法值被下拉框回写规范化
-    }
+    sliderRowI(_("帧率"), &g_config.videoRecFps, 1, 60, 1, editable);
     sliderRowI(_("视频质量"), &g_config.videoRecQuality, 1, 100, 1, editable);
     static const char* const kCodecKeys[] = {u8"H.264", u8"HEVC"};
     comboRow(_("视频编码"), &g_config.videoRecCodec, kCodecKeys, 2, editable);
@@ -315,7 +450,6 @@ void renderPanel() {
                                _("未检测到硬件编码器"));
         }
     }
-    checkRow(_("录制UI"), &g_config.videoRecIncludeUI, true);
     sliderRowI(_("视频最大时长"), &g_config.videoRecMaxDuration, 5, 600, 5, true);
     checkRow(_("录制音频"), &g_config.videoRecAudio, editable);
     {
@@ -327,29 +461,45 @@ void renderPanel() {
         g_config.videoRecAudioBitrate = kBrVals[idx];
     }
 
-    // ── 快捷键(只读显示, 键鼠 UI 可修改) ──
+    // ── 操作按钮(统一走 dispatch 单入口; 右侧显示相应快捷键) ──
     ImGui::Spacing();
-    ImGui::TextUnformatted(_("快捷键"));
-    shortcutRow(_("截屏"), keybinds().shortcutForAction("screenshot"));
-    shortcutRow(_("录屏"), keybinds().shortcutForAction("toggle_recording"));
-    shortcutRow(_("全屏截屏"), keybinds().shortcutForAction("screenshot_fullscreen"));
-
-    // ── 录制操作(录制中: 状态显示在停止按钮右侧) ──
-    ImGui::Spacing();
+    {
+        auto actionBtn = [](const char* label, const char* action, bool enabled) {
+            ImGui::BeginDisabled(!enabled);
+            if (ImGui::Button(label)) executeUIActionNow(action);
+            ImGui::EndDisabled();
+            std::string sc = keybinds().shortcutForAction(action);
+            ImGui::SameLine(0, 6);
+            if (!sc.empty()) ImGui::TextDisabled("%s", sc.c_str());
+        };
+#ifdef _WIN32
+        actionBtn(_("全屏选区截屏"), "screenshot_fullscreen", true);
+        ImGui::SameLine(0, 12);
+#endif
+        actionBtn(_("截取图片"), "screenshot", true);
+        ImGui::SameLine(0, 12);
+        actionBtn(rec ? _("停止录屏") : _("录制视频"), "toggle_recording",
+                  rec || plug);
+    }
+    // 录制中状态: 黄色字体带黑色阴影, 显示在"录制视频"按钮下方(#10881)
     if (rec) {
-        ImGui::BeginDisabled(isStopping());
-        if (ImGui::Button(_("停止录屏"))) toggleRecording();
-        ImGui::EndDisabled();
         double e = recordingElapsedSec();
         char status[64];
         snprintf(status, sizeof(status), "%s %02d:%02d  %s %lld", _("录屏中"),
                  (int)(e / 60.0), (int)e % 60, _("已录帧"), recordingFrames());
-        ImGui::SameLine();
-        ImGui::TextUnformatted(status);
-    } else {
-        ImGui::BeginDisabled(!plug);
-        if (ImGui::Button(_("开始录屏"))) toggleRecording();
-        ImGui::EndDisabled();
+        textYellowShadow(status);
+    }
+
+    // ── 底部居中关闭 ──
+    ImGui::Spacing();
+    ImGui::Separator();
+    {
+        const char* label = _("关闭");
+        float bw = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+        float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > bw)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - bw) * 0.5f);
+        if (ImGui::Button(label)) togglePanel();
     }
 
     ImGui::PopItemWidth();

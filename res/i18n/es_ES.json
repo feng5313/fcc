@@ -1557,6 +1557,10 @@
     "pay.donation_pause": "Muchas gracias por su donación - Fengchuichui está profundamente alentado; la facturación se pausa por los próximos %llu días.",
     "pay.cancel_pay": "Cancelar pago",
     "pay.check_paid": "Ya he pagado",
-    "pay.check_pending": "No se puede confirmar el pago todavía - tras completarlo, pulse \"Ya he pagado\""
+    "pay.check_pending": "No se puede confirmar el pago todavía - tras completarlo, pulse \"Ya he pagado\"",
+    "包含UI": "Incluir IU",
+    "全屏选区截屏": "Captura a pantalla completa",
+    "截取图片": "Capturar imagen",
+    "录制视频": "Grabar vídeo"
   }
 }

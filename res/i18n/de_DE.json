@@ -1556,6 +1556,10 @@
     "pay.donation_pause": "Vielen Dank für Ihre Spende - Fengchuichui ist zutiefst ermutigt; die Abrechnung für die nächsten %llu Tage pausiert.",
     "pay.cancel_pay": "Zahlung abbrechen",
     "pay.check_paid": "Ich habe bezahlt",
-    "pay.check_pending": "Zahlung noch nicht bestätigbar - nach Abschluss auf \"Ich habe bezahlt\" klicken"
+    "pay.check_pending": "Zahlung noch nicht bestätigbar - nach Abschluss auf \"Ich habe bezahlt\" klicken",
+    "包含UI": "UI einbeziehen",
+    "全屏选区截屏": "Vollbild-Screenshot",
+    "截取图片": "Bild aufnehmen",
+    "录制视频": "Video aufnehmen"
   }
 }

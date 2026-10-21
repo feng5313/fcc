@@ -215,6 +215,7 @@ void saveVideoFrame() {
     fclose(fp);
     if (ok) {
       dbgPrint("[截帧] 已保存 %dx%d -> %s\n", fw, fh, outPath.c_str());
+      capture::noteLastShotPath(outPath);  // #10880: rpc/自动化路径查询
       v.showToast(std::string(_("视频截帧")) + " -> " + filename);
     } else {
       dbgPrint("[截帧] JPEG 编码失败 %dx%d\n", fw, fh);
@@ -446,6 +447,7 @@ bool escCloseImGuiUI() {
   }
   if (weather::isPanelVisible()) { weatherTogglePanel(); return true; }
   if (isPerfPanelVisible()) { setPerfPanelVisible(false); return true; }
+  if (capture::isPanelOpen()) { capture::togglePanel(); return true; }  // #10879
   // ③ 其余独立面板(AI助手/3D查看器/截屏工具/插件面板…): 无统一关闭入口,
   //    保持"打开期间Esc不退出"(与旧行为一致), 由各自交互关闭
   if (anyPanelWindowOpen()) return true;
@@ -1212,6 +1214,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         capture::togglePanel();  // #2304 截屏录屏设置面板
       } else if (action == "toggle_recording") {
         capture::toggleRecording();  // #2304 录屏开始/结束(F10)
+      } else if (action == "start_recording") {
+        capture::startRecording();   // #10880 分离动作(自动化/键鼠可绑)
+      } else if (action == "stop_recording") {
+        capture::stopRecording();    // #10880 分离动作(自动化/键鼠可绑)
       } else if (action == "screenshot_fullscreen") {
         // #2304: 原「屏幕截屏」; 与截图工具自身热键双入口去重(250ms)
 #ifdef _WIN32
@@ -1910,13 +1916,15 @@ static void processKeyboard(double curTime) {
         // 调试服务/AI助手开关: 工具类开关, 弹窗打开时仍可用(F5/L)
         // #2304: 录屏/截屏录屏面板同为工具类开关, 弹窗打开时仍可用(F10)
         if (has("toggle_debug_server") || has("toggle_llm_chat") ||
-            has("toggle_recording") || has("toggle_capture_panel") ||
+            has("toggle_recording") || has("start_recording") ||
+            has("stop_recording") || has("toggle_capture_panel") ||
             has("screenshot_fullscreen") || has("screenshot")) {
           bool dummyClosed = false;
           std::string dummyNav;
           for (const auto &a : acts) {
             if (a == "toggle_debug_server" || a == "toggle_llm_chat" ||
-                a == "toggle_recording" || a == "toggle_capture_panel" ||
+                a == "toggle_recording" || a == "start_recording" ||
+                a == "stop_recording" || a == "toggle_capture_panel" ||
                 a == "screenshot_fullscreen" || a == "screenshot")
               dispatchUIAction(a, v, glfwKey, dummyClosed,
                                dummyNav);

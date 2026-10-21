@@ -5,6 +5,7 @@
 //   app     — info / exit / screenshot / i18n
 //   env     — get / set / list / dump  (Env 单例桥)
 //   ui      — actions / trigger / trigger_sync (所有模式所有UI功能)
+//   capture — 截屏录屏(#10880): state/start/stop/toggle/screenshot/panel
 //   overlay — kinds / list / add / remove / clear / set_kind /
 //             set_inverted / set_points (属性线框, overlay_rpc.cpp)
 //   particle — particle_registry.cpp (emitters.add/remove/clear, select_type/
@@ -39,7 +40,8 @@
 #include "log.h"
 #include "dx11_context.h" // (#2281 C2) dx11ShaderCreateGateStats (perf.stats)
 #include "input_handler.h" // ui域 — isKnownUIAction/queueUIAction/
-                           // executeUIActionNow(所有模式所有UI功能调用)
+                            // executeUIActionNow(所有模式所有UI功能调用)
+#include "capture_recorder.h" // capture域 — 截屏录屏控制与状态(#10880)
 #include "main_dispatch.h" // mainThreadSync(ui.trigger_sync主线程执行)
 #include "keybind_system.h" // keybinds().actions() 动作清单
 #include "image_ops.h"      // app.open_blank — showImage
@@ -514,6 +516,109 @@ bool rpcEnv(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         return true;
     }
     out["error"] = std::string("env: unknown op '") + op + "'";
+    return true;
+}
+
+// ---- capture 域 (截屏录屏控制与状态, #10880: debug-server/lua 可编程调用) ----
+// 线程契约: capture 会话/面板操作须主线程(见 capture_recorder.h),
+// 全部 op 经 mainThreadSync 在主线程执行(动作亦可用 ui.trigger 触发同名
+// keybind action: screenshot / screenshot_fullscreen / toggle_recording /
+// start_recording / stop_recording / toggle_capture_panel)。
+static bool rpcCapture(const char* op, const nlohmann::json& args,
+                       nlohmann::json& out) {
+    if (!strcmp(op, "state")) {
+        // 状态查询(主线程拼装; s_lastShotPathUtf8 等仅主线程读写)
+        nlohmann::json st = fcc::mainThreadSync<nlohmann::json>([] {
+            nlohmann::json r;
+            r["recording"] = capture::isRecording();
+            r["stopping"] = capture::isStopping();
+            r["elapsedSec"] = capture::recordingElapsedSec();
+            r["frames"] = capture::recordingFrames();
+            r["panelOpen"] = capture::isPanelOpen();
+            r["pluginAvailable"] = capture::pluginAvailable();
+            r["lastScreenshot"] = capture::lastScreenshotPath();
+            r["saveDir"] = g_config.captureSaveDir;
+            return r;
+        }, nlohmann::json(), 2000);
+        if (st.is_null()) {
+            out["error"] = "capture.state: main thread busy (timeout)";
+            return true;
+        }
+        out["state"] = std::move(st);
+        return true;
+    }
+    if (!strcmp(op, "start") || !strcmp(op, "stop") || !strcmp(op, "toggle")) {
+        // 录屏控制; stop 为异步收尾(后台线程排空+封装, 完成后 toast)
+        // 值捕获(参见ui.trigger_sync注释; 同步等待下引用亦安全, 双保险)
+        std::string opStr = op;
+        nlohmann::json r = fcc::mainThreadSync<nlohmann::json>([opStr] {
+            if (opStr == "start") capture::startRecording();
+            else if (opStr == "stop") capture::stopRecording();
+            else capture::toggleRecording();
+            nlohmann::json r;
+            r["ok"] = true;
+            r["recording"] = capture::isRecording();
+            return r;
+        }, nlohmann::json(), 5000);
+        if (r.is_null()) {
+            out["error"] = "capture." + opStr + ": main thread busy (timeout)";
+            return true;
+        }
+        out["ok"] = true;
+        out["recording"] = r.value("recording", false);
+        return true;
+    }
+    if (!strcmp(op, "screenshot")) {
+        // 立即截图(screenshot动作语义: 视频模式=截帧, 非视频=渲染FB, 仅PNG)
+        nlohmann::json r = fcc::mainThreadSync<nlohmann::json>([] {
+            nlohmann::json r;
+            r["ok"] = executeUIActionNow("screenshot");
+            r["path"] = capture::lastScreenshotPath();
+            return r;
+        }, nlohmann::json(), 5000);
+        if (r.is_null()) {
+            out["error"] = "capture.screenshot: main thread busy (timeout)";
+            return true;
+        }
+        out["ok"] = r.value("ok", false);
+        out["path"] = r.value("path", "");
+        return true;
+    }
+    if (!strcmp(op, "panel")) {
+        // 设置面板开关: args {"open": bool}(缺省=切换)
+        // 值捕获(mainThreadSync异步执行, 引用捕获悬挂=崩溃, 参见ui.trigger_sync)
+        bool hasOpen = args.contains("open");
+        bool openVal = hasOpen ? args.value("open", true) : false;
+        nlohmann::json r = fcc::mainThreadSync<nlohmann::json>(
+            [hasOpen, openVal] {
+                bool open = hasOpen ? openVal : !capture::isPanelOpen();
+                if (open != capture::isPanelOpen()) capture::togglePanel();
+                nlohmann::json r;
+                r["ok"] = true;
+                r["panelOpen"] = capture::isPanelOpen();
+                return r;
+            }, nlohmann::json(), 2000);
+        if (r.is_null()) {
+            out["error"] = "capture.panel: main thread busy (timeout)";
+            return true;
+        }
+        out["ok"] = true;
+        out["panelOpen"] = r.value("panelOpen", false);
+        return true;
+    }
+    if (!strcmp(op, "help")) {
+        out["domain"] = "capture";
+        out["ops"] = {"state", "start", "stop", "toggle", "screenshot",
+                      "panel", "help"};
+        out["state_fields"] = {"recording", "stopping", "elapsedSec", "frames",
+                               "panelOpen", "pluginAvailable", "lastScreenshot",
+                               "saveDir"};
+        out["note"] = "actions also available via ui.trigger: screenshot, "
+                      "screenshot_fullscreen, toggle_recording, "
+                      "start_recording, stop_recording, toggle_capture_panel";
+        return true;
+    }
+    out["error"] = std::string("capture: unknown op '") + op + "'";
     return true;
 }
 
@@ -1659,6 +1764,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         if (!strcmp(domain, "app"))  handled = rpcApp(op, args, out);
         else if (!strcmp(domain, "env"))  handled = rpcEnv(op, args, out);
         else if (!strcmp(domain, "ui")) handled = rpcUi(op, args, out);
+        else if (strcmp(domain, "capture") == 0) handled = rpcCapture(op, args, out);
         else if (strcmp(domain, "particle") == 0) handled = fccrpc::rpcParticle(op, args, out);
         else if (strcmp(domain, "xgl") == 0) handled = fccrpc::rpcXgl(op, args, out);
         else if (strcmp(domain, "audio") == 0) handled = rpcAudio(op, args, out);

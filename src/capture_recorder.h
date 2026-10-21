@@ -6,7 +6,8 @@
 //          本模块抓取图片显示区域(env viewer.imgRect 同源, #2304 风主指示)。
 //   录屏 — 主循环 Present 前完整帧时点按配置帧率回读全屏并裁剪图片显示区域
 //          提交插件编码(MP4+AAC); 区域尺寸随缩放变化, 插件缩放回开始锁定
-//          基准(#10869)。"录制UI"勾选决定回读源(不含UI=sceneTex / 含UI=ImGui落地的RT)。
+//          基准(#10869)。"包含UI"勾选决定回读源(不含UI=sceneTex / 含UI=ImGui落地的RT),
+//          "全屏"勾选决定截屏录屏FB=全屏或图片区域(#10879)。
 //   面板 — 状态在本模块, 渲染实现在 capture_panel.cpp(B3)。
 //
 // 线程契约(#2304 B0 实测):
@@ -52,6 +53,11 @@ void tickPoll();
 bool isPanelOpen();
 void togglePanel();
 void renderPanel();       // 实现在 capture_panel.cpp; 每帧调用(指示器独立绘制)
+
+// ── 状态/路径查询(rpc/自动化; 均主线程调用) ──
+std::string defaultSaveDir();        // 默认保存目录(用户图片目录)
+std::string lastScreenshotPath();    // 最近一次截图输出路径(空=无)
+void noteLastShotPath(const std::string& utf8);  // 记录(视频截帧共用)
 
 // 退出时若仍在录制: 同步收尾(进程要走了, 不再走后台线程)
 void shutdownIfRecording();
