@@ -12,6 +12,7 @@
 #include "crash_report.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "self_installer.h"  // g_installerMode: 安装程序版不弹卡死窗(#10892)
 #include "str_convert.h"  // utf8ToWide: MessageBoxW 中文(MessageBoxA 按 ANSI 解释 UTF-8 必乱码)
 
 #include <dbghelp.h>
@@ -737,6 +738,12 @@ void handleStuck(BeatSlot& s, int slotIdx) {
         // 主线程卡死: 系统窗(强退/重启/等待), 独立线程执行, 看门狗继续扫描
         s.silenceUntil.store(GetTickCount64() + 30000,
                              std::memory_order_relaxed);
+        // #10892 安装程序版: 不弹卡死系统窗 — 报告已落盘, 用户可自行结束进程
+        if (selfinst::g_installerMode) {
+            LOGW("[watchdog] 安装程序版主线程卡死: 不弹系统窗(仅落盘)\n");
+            g_busy.store(false, std::memory_order_release);
+            return;
+        }
         // 上一弹窗未关闭时不叠加新窗(报告已落盘可查)
         if (g_popupActive.exchange(true, std::memory_order_acq_rel)) {
             LOGW("[watchdog] 主线程卡死: 系统弹窗已存在, 本次仅落盘不重复弹\n");

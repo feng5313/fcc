@@ -2983,7 +2983,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
-    bool onFx = checkClickRect(g_infoBarFxBtn); // 特效级别开关
+    // 特效级别开关 — 安装程序版 renderer 不发布热区(valid恒false),
+    // 点击不触发切换(#10892)
+    bool onFx = checkClickRect(g_infoBarFxBtn);
     bool onAbout = checkClickRect(g_infoBarAboutBtn); // #10882 关于入口
     // 导航三按钮（文件名左侧：左切换/播放暂停/右切换）
     bool onNavPrev = checkClickRect(g_infoBarPrevBtn);

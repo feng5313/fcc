@@ -51,6 +51,7 @@
 #include "imgui.h"
 #include "pay/pay_stub.h"
 #include "platform_win32.h"  // dpi()
+#include "self_installer.h"  // g_installerMode: 安装程序版不弹报告窗(#10892)
 #include "settings_ui.h"     // settingsSave()
 #include "ui_theme.h"        // getAccentColor()
 #include "viewer.h"          // showToast / displayQuadAABB
@@ -1931,7 +1932,10 @@ void startup() {
             std::lock_guard<std::mutex> lk(g_stMx);
             hasPending = g_pending.has;
         }
-        if (hasPending && !g_config.crashSilent) g_winOpen = true;
+        // #10892 安装程序版不弹崩溃报告窗 — 报告仍正常加载/符号化(仅静默)
+        if (hasPending && !g_config.crashSilent &&
+            !selfinst::g_installerMode)
+            g_winOpen = true;
         // 演练钩子②：FCC_CRASH_MOCK_ISSUE=1 → 3s 后自动提交待定报告（假 201）
         // (#2233 随符号化后台化迁移: hasPending 此刻才可靠)
         if (mockIssueEnabled() && hasPending) {
@@ -2004,11 +2008,16 @@ void testCrashMainTick() {
 
 // ---- 窗口状态 API（主线程调用）----
 
-void openCrashReportWindow() { g_winOpen = true; }
+void openCrashReportWindow() {
+    // #10892 安装程序版不弹崩溃报告窗
+    if (selfinst::g_installerMode) return;
+    g_winOpen = true;
+}
 // #9707/#9711: 看门狗卡死报告入口 — 重载 pending.flag(看门狗落盘的
 // wd_*.txt 崩溃兼容报告)并打开崩溃报告窗(符号化 callstack+提交流程全复用)。
 // 主线程调用(左下角提示点击路径)。
 void openStallReport() {
+    if (selfinst::g_installerMode) return;  // #10892 安装程序版不弹卡死报告窗
     loadPendingAndSymbolize();
     g_winOpen = true;
 }

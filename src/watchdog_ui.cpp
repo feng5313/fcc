@@ -11,6 +11,7 @@
 #include "viewer.h"
 #include "platform_win32.h"
 #include "log.h"
+#include "self_installer.h"  // g_installerMode: 安装程序版不弹卡死窗(#10892)
 
 #include <imgui.h>
 #include <string>
@@ -22,6 +23,8 @@ std::string g_wdSummary;   // 提示短句("线程名 卡死 N.Ns"); 空=无提�
 }  // namespace
 
 void renderWatchdogOverlay() {
+    // #10892 安装程序版: 不显示卡死提示badge(其点击会弹报告窗, 一并禁用)
+    if (selfinst::g_installerMode) return;
     if (watchdog::consumeStallEvent()) {
         g_wdSummary = watchdog::consumeStallHint();
         if (!g_wdSummary.empty())

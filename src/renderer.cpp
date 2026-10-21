@@ -19,6 +19,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "video_control_panel.h"
 #include "music_control_panel.h"
 #include "settings_ui.h"
+#include "self_installer.h"  // g_installerMode: 安装程序版特效文字不可点(#10892)
 #include "input_handler.h"     // consumeCloseImGuiPopupsRequest (#2220 Esc关闭链)
 #include "llm/llm_ui.h"       // AI助手窗口(L键)
 #include "cursor_cross.h"    // 十字定位光标渲染(#2299)
@@ -2005,10 +2006,13 @@ void renderFrame() {
         curX += infoW;
 
         // 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
+        // #10892 安装程序版: 纯展示 — 无hover高亮/tooltip/点击热区
         curX += kFxGap;
         {
+            const bool fxInteractive = !selfinst::g_installerMode;
             float fx1 = curX, fy1 = 4.0f, fx2 = curX + fxW, fy2 = 4.0f + centerFontH;
-            bool fxHov = (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
+            bool fxHov = fxInteractive &&
+                         (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
             // 档位基色: 无=灰 低=红 中=橙 高=绿 自动=青蓝
             ImU32 fxBasic;
             switch ((aq::Mode)fxMode) {
@@ -2042,10 +2046,13 @@ void renderFrame() {
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));
             ImGui::TextUnformatted(fxLabels[fxMode]);
             ImGui::PopStyleColor();
-            // 记录点击区域
-            g_infoBarFxBtn.x1 = fx1; g_infoBarFxBtn.y1 = fy1;
-            g_infoBarFxBtn.x2 = fx2; g_infoBarFxBtn.y2 = fy2;
-            g_infoBarFxBtn.valid = true;
+            // 记录点击区域(仅可交互版; 安装程序版保持 invalid,
+            // input_handler 的 onFx 恒 false → 点击不触发切换)
+            if (fxInteractive) {
+                g_infoBarFxBtn.x1 = fx1; g_infoBarFxBtn.y1 = fy1;
+                g_infoBarFxBtn.x2 = fx2; g_infoBarFxBtn.y2 = fy2;
+                g_infoBarFxBtn.valid = true;
+            }
         }
         curX += fxW + kFxGap;
 
