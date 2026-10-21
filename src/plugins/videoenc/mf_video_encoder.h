@@ -1,0 +1,167 @@
+// ============================================================================
+// mf_video_encoder.h — Media Foundation 硬件视频编码器 (H.264/HEVC)
+//
+// 仅硬件 MFT(MFT_ENUM_FLAG_HARDWARE|SORTANDFILTER): NVIDIA NVENC /
+// Intel QSV / AMD AMF。系统内存 NV12 输入(参考 avif_hw_mf.cpp 已验证的
+// "系统内存模式全链路正常"结论, 不注入 D3D 设备)。
+//
+// 异步 MFT 事件泵驱动: METransformNeedInput → 允许 ProcessInput,
+// METransformHaveOutput → ProcessOutput 取样本回调。同步 MFT 直投/轮询。
+// ============================================================================
+#pragma once
+#include <stdint.h>
+#include <stdio.h>
+#include <string>
+#include <utility>
+#include <wrl/client.h>
+
+// MF 类型必须在命名空间外真实 include(前向声明会产生命名空间级同名类型冲突)
+#include <windows.h>
+#include <mfapi.h>
+#include <mfobjects.h>
+#include <mftransform.h>
+#include <mfidl.h>
+#include <mferror.h>   // MF_E_NO_EVENTS_AVAILABLE / MF_E_TRANSFORM_NEED_MORE_INPUT
+
+namespace videoenc {
+
+class MfVideoEncoder {
+public:
+    // codec: 0=H.264 1=HEVC; w/h 须为偶数; fps 名义帧率
+    bool init(int codec, int w, int h, int fps, int bitrateKbps, int gopFrames,
+              std::string* err);
+    void close();
+
+    bool ok() const { return mft_ != nullptr; }
+    bool failed() const { return !err_.empty(); }
+    const std::string& error() const { return err_; }
+
+    // 异步 MFT: 是否已收到 NeedInput(可投帧); 同步 MFT 恒 true
+    bool canSubmit() const { return !async_ || inputReady_; }
+
+    // 紧凑 NV12 (stride=w): Y 平面 w*h + UV 交错 w*h/2
+    // ts100ns: 相对录制开始的 100ns 单位时间戳
+    bool submitNV12(const uint8_t* nv12, size_t len, int64_t ts100ns);
+
+    // 等待输入许可(异步 MFT 盲喂返回 MF_E_NOTACCEPTING — NVIDIA 实测),
+    // 期间持续泵事件; maxMs 上限。同步 MFT 恒 true。
+    // onSample: 等待期间到达的输出样本必须交付(不得丢弃, 否则丢帧)。
+    template <typename F>
+    bool waitInput(int maxMs, F&& onSample) {
+        if (!mft_) return false;
+        if (!async_) return true;  // 同步 MFT 随时可投
+        const ULONGLONG t0 = GetTickCount64();
+        for (;;) {
+            if (inputReady_) return true;
+            if (GetTickCount64() - t0 > (ULONGLONG)maxMs) {
+                err_ = "waitInput timeout";
+                return false;
+            }
+            // 事件驱动: NeedInput 由泵置位; 输出样本即时交付回调
+            if (!pump(std::forward<F>(onSample))) return false;
+            Sleep(2);
+        }
+    }
+
+    // 事件泵一拍: 处理待处理事件, 编码输出样本经 onSample 送出
+    // (IMFSample* 由泵负责 Release, 回调内只读)。
+    // onSample 返回 false 时中止并置错。返回 false = 会话错误。
+    template <typename F>
+    bool pump(F&& onSample) {
+        if (!mft_) return false;
+        if (!async_) return true;  // 同步 MFT 输出在 drain 里轮询
+        for (;;) {
+            MediaEventType type = {};
+            IMFMediaEvent* ev = nullptr;
+            HRESULT hr = events_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev);
+            if (hr == MF_E_NO_EVENTS_AVAILABLE) return true;
+            if (FAILED(hr) || !ev) {
+                setErrHr("GetEvent", hr);
+                return false;
+            }
+            ev->GetType(&type);
+            ev->Release();
+            if (type == METransformNeedInput) {
+                inputReady_ = true;
+                continue;
+            }
+            if (type == METransformHaveOutput) {
+                MFT_OUTPUT_DATA_BUFFER od = {};
+                od.dwStreamID = 0;
+                DWORD status = 0;
+                HRESULT hr2 = mft_->ProcessOutput(0, 1, &od, &status);
+                if (hr2 == MF_E_TRANSFORM_NEED_MORE_INPUT) continue;
+                if (FAILED(hr2)) {
+                    setErrHr("ProcessOutput", hr2);
+                    return false;
+                }
+                IMFSample* s = od.pSample;  // 异步 MFT 自分配样本
+                if (s) {
+                    bool keep = onSample(s);
+                    s->Release();
+                    if (!keep) return false;
+                }
+                continue;
+            }
+            if (type == METransformDrainComplete) {
+                drainDone_ = true;
+                continue;
+            }
+            // 其余事件(流标记等)忽略
+        }
+    }
+
+    // 排空: 发 CMD_DRAIN 后取出全部剩余输出(异步=泵至 DrainComplete,
+    // 同步=轮询 ProcessOutput)。onSample 同上。
+    template <typename F>
+    bool drain(F&& onSample) {
+        if (!mft_) return false;
+        mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+        drainDone_ = false;
+        const ULONGLONG t0 = GetTickCount64();
+        for (;;) {
+            if (async_) {
+                if (!pump(onSample)) return false;
+                if (drainDone_) return true;
+            } else {
+                MFT_OUTPUT_DATA_BUFFER od = {};
+                od.dwStreamID = 0;
+                DWORD status = 0;
+                HRESULT hr = mft_->ProcessOutput(0, 1, &od, &status);
+                if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
+                if (FAILED(hr)) {
+                    setErrHr("ProcessOutput(drain)", hr);
+                    return false;
+                }
+                IMFSample* s = od.pSample;
+                if (s) {
+                    bool keep = onSample(s);
+                    s->Release();
+                    if (!keep) return false;
+                }
+            }
+            if (GetTickCount64() - t0 > 5000) {  // 硬件卡死保护
+                err_ = "drain timeout";
+                return false;
+            }
+            Sleep(1);
+        }
+    }
+
+private:
+    void setErrHr(const char* what, HRESULT hr) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "%s: 0x%08lX", what, (unsigned long)hr);
+        err_ = buf;
+    }
+
+    Microsoft::WRL::ComPtr<IMFTransform> mft_;
+    Microsoft::WRL::ComPtr<IMFMediaEventGenerator> events_;
+    bool async_ = false;
+    bool inputReady_ = false;  // 异步 MFT 收到 NeedInput
+    bool drainDone_ = false;
+    int w_ = 0, h_ = 0;
+    std::string err_;
+};
+
+}  // namespace videoenc

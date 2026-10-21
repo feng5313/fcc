@@ -36,6 +36,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>  // #2304 截屏启动时间戳(双入口去重)
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -2505,7 +2506,22 @@ bool registerScreenshotHotkeyInRegistry() {
     return true;
 }
 
+// #2304: 最近一次启动截屏子进程时刻(秒, steady_clock; 两入口共用去重)
+namespace {
+std::atomic<double> g_lastLaunchSec{0.0};
+double steadySec() {
+    using namespace std::chrono;
+    return duration_cast<duration<double>>(steady_clock::now().time_since_epoch())
+        .count();
+}
+bool firedRecently() {
+    double last = g_lastLaunchSec.load(std::memory_order_relaxed);
+    return last > 0 && steadySec() - last < 0.250;
+}
+}  // namespace
+
 void launchScreenshotTool() {
+    g_lastLaunchSec = steadySec();  // 记录启动时刻(双入口去重)
     wchar_t exePath[MAX_PATH];
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     std::wstring cmd = std::wstring(exePath) + L" --screenshot";
@@ -2528,6 +2544,9 @@ bool handleScreenshotHotkey(WPARAM wParam, LPARAM lParam) {
     }
     return false;
 }
+
+// #2304: 键位动作路径查询(250ms内热键路径已启动过则动作侧静默)
+bool screenshotHotkeyFiredRecently() { return firedRecently(); }
 
 // ============================================================================
 // ============================================================================

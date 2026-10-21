@@ -1,0 +1,98 @@
+// ============================================================================
+// fcc_videoenc_api.h — 视频编码插件专属 C ABI (fcc_videoenc_plugin.dll)
+//
+// 主体通过 VideoencFacade(见 src/capture_recorder.cpp) 懒加载本 DLL,
+// GetProcAddress("fcc_videoenc_get_api") 取得 FccVideoEncApi 函数表。
+//
+// 职责: 硬件视频编码(H.264/HEVC, Media Foundation 硬件 MFT) + 进程音频
+// 采集(WASAPI process loopback) + AAC 编码 + MP4 封装(IMFSinkWriter)。
+// 视频只走硬件编码器(MFT_ENUM_FLAG_HARDWARE), 无软件回退。
+//
+// 生命周期:
+//   session_create()   — 启动音频采集线程, 打开输出文件(sink writer)
+//   submit_video_frame() × N — 宿主主线程按设定帧率提交 BGRA 帧
+//                        (内部队列拷贝, 满则丢最旧帧, 不阻塞)
+//   stop_session()     — 停止采集, 排空编码器, 封装收尾(阻塞至完成)
+//   session_destroy()  — 释放会话
+//
+// 线程: create/submit/stop/destroy 均由宿主主线程调用; 编码与音频采集
+// 在插件内部线程。submit 返回后 bgra 缓冲可立即复用(内部已完成拷贝)。
+// ============================================================================
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FCC_VIDEOENC_API_VERSION 1
+
+// 视频编码器选择
+#define FCC_VCODEC_H264 0
+#define FCC_VCODEC_HEVC 1
+
+// session_stats 查询项
+#define FCC_VSTAT_SUBMITTED 0  // 已提交视频帧数
+#define FCC_VSTAT_ENCODED 1    // 已编码视频帧数
+#define FCC_VSTAT_DROPPED 2    // 队列满丢弃帧数
+#define FCC_VSTAT_AUDIO_MS 3   // 已采集音频毫秒数
+
+struct FccVideoEncConfig {
+    uint32_t structSize;        // = sizeof(FccVideoEncConfig)
+    int32_t codec;              // FCC_VCODEC_H264 / FCC_VCODEC_HEVC
+    int32_t srcW, srcH;         // 启动锁定尺寸(提交的更大/更小尺寸会被回缩放至此)
+    int32_t outW, outH;         // 目标输出尺寸(偶数; 源按信箱式适配)
+    int32_t fps;                // 名义帧率(媒体类型用; 实际按提交时间戳)
+    int32_t quality;            // 1-100 (bitrateKbps=0 时按质量推码率)
+    int32_t bitrateKbps;        // 视频码率; 0=由 quality 推导
+    int32_t gopFrames;          // 0 = 2 秒 GOP
+    int32_t audioEnabled;       // 1 = 采集本进程音频并封装 AAC
+    int32_t audioSampleRate;    // 0 = 设备混音格式采样率(通常 48000)
+    int32_t audioChannels;      // 2
+    int32_t audioBitrateKbps;   // AAC 码率
+    char outputPath[520];       // UTF-8 编码 .mp4 输出路径
+};
+
+struct FccVideoEncApi {
+    int32_t version;
+
+    // 硬件编码器探测(不创建会话): 1=可用 0=不可用
+    int32_t (*hw_available)(int codec);
+    // 硬件编码器友好名称(静态缓冲, 如 "NVIDIA GeForce RTX H.264 Encoder
+    // MFT"); 不可用返回空串
+    const char* (*hw_encoder_name)(int codec);
+
+    // 创建录制会话(启动音频采集+打开文件)。失败返回 NULL,
+    // 错误串经 session_error 不可得(无句柄), 见 hw_available 预检。
+    void* (*session_create)(const struct FccVideoEncConfig* cfg);
+
+    // 提交一帧 BGRA(内存序 B,G,R,A, 紧凑 stride=w*4)。
+    // tsSec: 相对录制开始的秒数(首帧≈0)。返回 1=入队 0=失败(会话错误态)
+    int32_t (*submit_video_frame)(void* session, const uint8_t* bgra,
+                                  int32_t w, int32_t h, double tsSec);
+
+    // 停止并封装收尾(阻塞; 排空队列+编码器+音频)。1=成功 0=失败
+    int32_t (*stop_session)(void* session);
+
+    // 最近一次错误(静态缓冲, UTF-8); 无错误返回空串
+    const char* (*session_error)(void* session);
+
+    // 会话统计: 视频提交/编码/丢弃帧数, 音频毫秒数(-1=无效)
+    int64_t (*session_stats)(void* session, int32_t which);
+
+    // 释放会话(须先 stop_session; 未停止则内部强制停止)
+    void (*session_destroy)(void* session);
+};
+
+// 插件DLL侧: 定义带 __declspec(dllexport); 主体侧仅声明消费。
+#ifdef FCC_VIDEOENC_PLUGIN_BUILD
+#define FCC_VIDEOENC_EXPORT __declspec(dllexport)
+#else
+#define FCC_VIDEOENC_EXPORT
+#endif
+FCC_VIDEOENC_EXPORT const struct FccVideoEncApi* fcc_videoenc_get_api(void);
+
+#ifdef __cplusplus
+}
+#endif

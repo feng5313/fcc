@@ -2164,6 +2164,49 @@ bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
     return fresh;
 }
 
+// #2304: 录制"含UI"回读 — 读 UI 实际落在哪个 RT 就读哪个(实 GPU=后备缓冲,
+// WARP=sceneTex), 不假设平台分支。须在 ImGui RenderDrawData 之后、Present
+// 之前调用(主循环完整帧时点); w/h 须等于源纹理尺寸(=当前 FB 尺寸)。
+bool dx11ReadbackUI(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.context) return false;
+
+    ID3D11RenderTargetView* cur = nullptr;
+    g_dx11.context->OMGetRenderTargets(1, &cur, nullptr);
+    ID3D11Texture2D* src = nullptr;
+    if (cur) cur->GetResource((ID3D11Resource**)&src);
+    if (!src) {
+        if (cur) cur->Release();
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC sd = {};
+    src->GetDesc(&sd);
+    if ((int)sd.Width != w || (int)sd.Height != h) {
+        src->Release();
+        if (cur) cur->Release();
+        return false;  // 尺寸契约: 传源纹理实际尺寸
+    }
+
+    // staging 独立缓存(勿与 dx11ReadbackFresh 共用, 两者尺寸会互踢重建)
+    static ID3D11Texture2D* s_staging = nullptr;
+    static int s_stgW = 0, s_stgH = 0;
+    if (s_stgW != w || s_stgH != h) {
+        SAFE_RELEASE(s_staging);
+        s_staging = createStaging(w, h);
+        s_stgW = w; s_stgH = h;
+    }
+    bool ok = false;
+    if (s_staging) {
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        g_dx11.context->CopyResource(s_staging, src);
+        ok = readbackFromStaging(s_staging, buffer, w, h);
+        if (cur) g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
+    }
+    src->Release();
+    if (cur) cur->Release();
+    return ok;
+}
+
 // 从MSAA RT直接捕获背景, 不修改backbuffer (用于碰撞检测)
 // 使用缓存纹理避免每帧分配, 低频更新避免GPU stall
 void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
