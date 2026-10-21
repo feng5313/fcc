@@ -77,6 +77,11 @@ static const wchar_t* kThumbExts[] = {
     // 图像格式: Windows 无内建解码缩略图
     L".tga", L".pcx", L".ora", L".svg", L".cur", L".ani", L".xcur",
     L".avif", L".webp", L".fcc",
+    // RAW 数码底片（LibRaw; 与 image_list.cpp imageExtensions 同步）
+    L".crw", L".cr2", L".cr3", L".nef", L".nrw", L".arw", L".srf", L".sr2",
+    L".dng", L".raf", L".orf", L".rw2", L".raw", L".pef", L".ptx", L".kdc",
+    L".dcr", L".mrw", L".srw", L".x3f", L".erf", L".3fr", L".fff", L".iiq",
+    L".rwl", L".mos",
     // 视频（全集, 含系统原生类型）
     L".mp4", L".mkv", L".avi", L".mov", L".wmv", L".webm", L".m4v",
     L".mpg", L".mpeg", L".ts", L".m2ts", L".mts", L".vob", L".3gp",

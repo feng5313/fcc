@@ -51,8 +51,8 @@ PixelData decodeFile(const std::string& path);
 PixelData decodeFileDownsampled(const std::string& path, int maxDim);
 
 /// 从内存字节解码图像（线程安全，无 GL 调用）
-/// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器)
-/// 支持: FCP, WebP, JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, TIFF/HEIF/ICO(系统)
+/// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器) → RAW(LibRaw)
+/// 支持: FCP, WebP, JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, TIFF/HEIF/ICO(系统), RAW相机底片
 /// maxDim>0 时对结果做 box-filter 降采样（origW/origH 保留真实原始尺寸）
 PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim);
 

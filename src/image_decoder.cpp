@@ -9,6 +9,7 @@
 #include "fcp_format.h"
 #include "fcp_anim_player.h"  // fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
+#include "raw_codec.h"   // RAW 数码底片解码(LibRaw)
 #include "webm_facade.h"    // WebM(AV1) 首帧解码(插件门面)
 #include "fpk.h"
 
@@ -1073,7 +1074,7 @@ static PixelData applyMaxDim(PixelData pd, int maxDim) {
 
 // ============================================================================
 // decodeMemory — 从内存字节解码（无文件路径；音乐内嵌封面等场景）
-// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器)
+// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器) → RAW(LibRaw)
 // 与 decodeImageData(插件旧私有实现) 的层级顺序保持一致，行为完全对齐：
 // stb 覆盖 JPEG/PNG/BMP/GIF/PSD/TGA/HDR/PNM/PIC；libwebp 覆盖 WebP（不依赖
 // 系统编解码器）；WIC 兜底 TIFF/HEIF/ICO 等系统编解码器格式。
@@ -1166,6 +1167,15 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
     }
 #endif
 
+    // 5. RAW (LibRaw 按内容识别 — 前面格式均未命中时的兜底)
+    {
+        PixelData r = decodeRawFromMemory(data, size, maxDim);
+        if (r.pixels) {
+            dbgPrint("[解码] RAW(memory): %dx%d\n", r.w, r.h);
+            return applyMaxDim(std::move(r), maxDim);
+        }
+    }
+
     return result;
 }
 
@@ -1231,6 +1241,15 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
         if (r.pixels) {
             dbgPrint("[解码] AVIF: %dx%d (%s)\n", r.w, r.h, path.c_str());
+            return applyMaxDim(std::move(r), maxDim);
+        }
+    }
+    // RAW: LibRaw 数码底片解码（maxDim 传入启用 half_size 缩略图加速）
+    if (isRawExt(ext)) {
+        PixelData r = decodeRawFile(path, maxDim);
+        if (r.pixels) {
+            dbgPrint("[解码] RAW: %dx%d (原 %dx%d) (%s)\n", r.w, r.h,
+                     r.origW, r.origH, path.c_str());
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -1622,6 +1641,11 @@ PixelData decodeFile(const std::string& path) {
     if (ext == ".avif") {
         auto fdata_avif = readFileBytes(path);
         PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
+        if (r.pixels) return r;
+    }
+    // RAW: LibRaw 数码底片解码(CR3/NEF/ARW/DNG/RAF...)
+    if (isRawExt(ext)) {
+        PixelData r = decodeRawFile(path);
         if (r.pixels) return r;
     }
     // OpenRaster (.ora): 与decodeFileDownsampled相同的合成逻辑
