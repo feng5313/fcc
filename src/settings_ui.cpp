@@ -1125,7 +1125,7 @@ static json configToJson() {
   // 截屏录屏(#2304)
   j["capture"]["save_dir"] = g_config.captureSaveDir;
   j["capture"]["image_format"] = g_config.captureImageFormat;
-  j["capture"]["video_resolution"] = g_config.videoRecResolution;
+  j["capture"]["video_scale"] = g_config.videoRecScale;
   j["capture"]["video_fps"] = g_config.videoRecFps;
   j["capture"]["video_quality"] = g_config.videoRecQuality;
   j["capture"]["video_codec"] = g_config.videoRecCodec;
@@ -1604,8 +1604,8 @@ static void jsonToConfig(const json &j) {
    g_config.captureSaveDir = get("capture", "save_dir", g_config.captureSaveDir);
    g_config.captureImageFormat =
        get("capture", "image_format", g_config.captureImageFormat);
-   g_config.videoRecResolution =
-       get("capture", "video_resolution", g_config.videoRecResolution);
+    g_config.videoRecScale =
+        getRanged("capture", "video_scale", g_config.videoRecScale, 0.1, 2.0);
    g_config.videoRecFps = get("capture", "video_fps", g_config.videoRecFps);
    g_config.videoRecQuality =
        get("capture", "video_quality", g_config.videoRecQuality);

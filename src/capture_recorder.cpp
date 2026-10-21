@@ -217,16 +217,20 @@ void cropBGRA(const uint8_t* src, int srcW, int x, int y, int w, int h,
                src + ((size_t)(y + r) * srcW + x) * 4, (size_t)w * 4);
 }
 
-// 分辨率档位 → 目标画布(偶数; 插件按源比例信箱适配); 0=原始=启动锁定尺寸
+// 最终编码分辨率 = 启动锁定图片区域尺寸 × 缩放比例(0.1~2, 默认1; 风主指示)
+// srcW/H 保持=锁定原始尺寸(每帧回缩放基准 #10869), outW/H=缩放后编码画布(偶数)。
+// 过小分辨率(如小图区域×1=128x100)低于硬件编码器下限(NVENC H264≈145x49,
+// 实测SetOutputType 0xC00D6D76) → 等比抬升至安全下限(保比例)
 void presetOut(int& ow, int& oh) {
-    static const int ph[] = {0, 2160, 1440, 1080, 720, 480};
-    int p = std::clamp(g_config.videoRecResolution, 0, 5);
-    if (p == 0 || s_lockedH <= 0) { ow = s_lockedW; oh = s_lockedH; }
-    else {
-        oh = ph[p];
-        ow = (int)((double)oh * s_lockedW / s_lockedH);
+    double sc = std::clamp(g_config.videoRecScale, 0.1, 2.0);
+    ow = (int)((double)s_lockedW * sc + 0.5) & ~1;
+    oh = (int)((double)s_lockedH * sc + 0.5) & ~1;
+    const int MINW = 160, MINH = 96;  // 常见硬编(NVENC/QSV/AMF)安全下限
+    if (ow < MINW || oh < MINH) {
+        double k = (std::max)((double)MINW / ow, (double)MINH / oh);
+        ow = (std::max)((int)((double)ow * k + 0.5) & ~1, MINW);
+        oh = (std::max)((int)((double)oh * k + 0.5) & ~1, MINH);
     }
-    ow &= ~1; oh &= ~1;  // 编码器要求偶数
 }
 
 void toast(const std::string& s) { g_viewer.showToast(s); }

@@ -979,6 +979,7 @@
     "原始分辨率": "Original",
     "视频质量": "Video Quality",
     "视频编码": "Video Codec",
+    "视频缩放比例": "Video Scale",
     "录制UI": "Include UI",
     "视频最大时长": "Max Duration",
     "录制音频": "Record Audio",
