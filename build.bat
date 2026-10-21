@@ -77,7 +77,7 @@ rem so real git errors are not hidden. Repair path: reset --hard resyncs the
 rem empty index/worktree to HEAD, then a forced update checks out the SHA
 rem recorded in the superproject (fetching it when absent locally).
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 3rd/mpv
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 3rd/fastgltf 3rd/mpv 3rd/LibRaw
 set "SUBMODULE_RC=%errorlevel%"
 if not "%SUBMODULE_RC%"=="0" echo WARNING: git submodule update exited with %SUBMODULE_RC%, verifying and repairing worktrees...
 call :submodule_ensure 3rd\glfw include\GLFW\glfw3.h
@@ -101,6 +101,8 @@ if errorlevel 1 exit /b 1
 call :submodule_ensure 3rd\fastgltf src\fastgltf.cpp
 if errorlevel 1 exit /b 1
 call :submodule_ensure 3rd\mpv libmpv.dll.a
+if errorlevel 1 exit /b 1
+call :submodule_ensure 3rd\LibRaw src\libraw_c_api.cpp
 if errorlevel 1 exit /b 1
 
 rem === Clone libaom for libavif (ext/aom, needed by AVIF_CODEC_AOM=LOCAL) ===
