@@ -142,8 +142,13 @@
     totalDrift.y *= 0.2;
     // 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
     // (type5的统一飘移在飞行块内被抵消: 见飞行块 basicAccel 差分)
-    // 昆虫: Z飘移增强(更多前后景深飞舞感)
-    if(type==16u) totalDrift.z *= 1.4;
+    // 昆虫(#10887原地旋转/抖动根因): 通用漂移三层噪声(中频0.4Hz+高频jitter~2Hz)
+    // 在悬停期(期望速度0, hover阻尼7/s)无压制 — 稳态漂移26~128px/s(turbUI 0.2~1,
+    // 4K屏再×screenScale)穿越yaw状态机trust门限(50/90) → 朝向持续追踪游走=
+    // 原地旋转/抖动。活物自飞(同b4阻力豁免哲学): 仅保留低频阵风层×0.18
+    // (慢变环境感, 湍流1.0时稳态≤23px/s安全带), 中高频全砍 — 飞舞有机感由
+    // 昆虫块内专属低频wander(3-8s周期, 幅度悬停衰减)全权提供。
+    if(type==16u) totalDrift = gustDir * 0.18;
     // 火星萤火虫(sv5) — vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
     if(type==4u && svSp4==5u){ totalDrift *= 2.0; totalDrift.z *= 1.35; }
     accel += totalDrift * driftMag;

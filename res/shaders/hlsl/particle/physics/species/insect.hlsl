@@ -5,14 +5,15 @@
 // ============================================================================
 
     // === 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
-    // 要点: 目标驱动飞行! 目标随机且3-20秒变化! 绕圈转向不原地转圈!
+    // 要点: 目标驱动飞行! 目标随机且3-20秒变化! 期望速度式arrive无过冲
+    //   不绕圈打转不原地旋转(#10887)! 到点全停悬停(朝向冻结带)!
     //   蝶/蜂/甲虫头部45°朝上朝向飞行方向! 蜻蜓/豆娘身体与xz平面平行!
     //   每种昆虫符合其独特飞行特征! 不自转不随机翻转!
     //
     // 设计原理: 目标驱动为主(80%), 噪声微扰为辅(20%)
-    //   主力 = seek力(朝目标) → 绕圈转向(不会原地转圈, 因为有速度惯性)
-    //   辅力 = 微弱噪声(有机颤抖感, 不改变大方向)
-    //   物种差异 = 速度/转弯率/翅膀升力/悬停倾向
+    //   主力 = 期望速度arrive(velDes比例控制, 一阶收敛无过冲/无盘旋)
+    //   辅力 = 低频wander(有机蜿蜒感, 悬停时×0.25衰减入朝向冻结带)
+    //   物种差异 = 速度/对齐刚度/翅膀升力/悬停倾向
     //
     // CRITICAL: 积分步骤(vel+=accel*dt)已在上方执行, 此处飞行力需要二次积分
     //           (vel += flightAccel*dt; pos += flightAccel*dt²/2)
@@ -44,8 +45,8 @@
         // === 物种飞行特征参数 ===
         // maxSpeed: 最大飞行速度(px/s) — 蜻蜓/豆娘最快, 甲虫最慢
         float maxSpeed;
-        // seekForce: seek力度 — 决定转向快慢
-        float seekForce;
+        // alignK: 速度对齐刚度(/s) — 期望速度式arrive的转向敏捷度(鸟alignKB同构)
+        float alignK;
         // flapLift: 翅膀拍动升力 — 蝶类大(漂浮), 蜻蜓小(高速)
         float flapLiftCoef;
         // hover: 悬停倾向 — 蜻蜓/豆娘高(定点悬停), 其他低
@@ -54,31 +55,31 @@
         if(isv <= 3 || isv == 8 || isv == 9){
             // 蝶类(0-3,8,9): 慢速漂浮, 大幅拍翅升力, 螺旋蜿蜒
             maxSpeed = 120.0 + activity * 40.0;
-            seekForce = 250.0;
+            alignK = 2.0;
             flapLiftCoef = 70.0;
             hoverTend = 0.0;
         } else if(isv == 4){
             // 蜜蜂: 中速zigzag采蜜, 高频拍翅, 有方向性
             maxSpeed = 180.0 + activity * 50.0;
-            seekForce = 400.0;
+            alignK = 3.2;
             flapLiftCoef = 50.0;
             hoverTend = 0.1;
         } else if(isv == 5){
             // 甲虫: 笨重直线, 低速, 弱升力
             maxSpeed = 90.0 + activity * 30.0;
-            seekForce = 200.0;
+            alignK = 1.6;
             flapLiftCoef = 30.0;
             hoverTend = 0.0;
         } else {
             // 蜻蜓/豆娘(6,7): 高速悬停+突发冲刺
             maxSpeed = 300.0 + activity * 80.0;
-            seekForce = 500.0;
+            alignK = 4.0;
             flapLiftCoef = 35.0;
             hoverTend = 0.7;  // 强悬停倾向
         }
 
         // 飞行速度倍率 — per-emitter (emitParams.w=vfxF), 无归属回退 per-type uTypeBuoyancy[4].z
-        // 1=各物种原生速度; 0=悬停; 乘 maxSpeed/seekForce/zigzag (悬停导向已含hoverTend)
+        // 1=各物种原生速度; 0=悬停导向; 乘 maxSpeed/zigzag (对齐刚度不缩放, 悬停阻尼仍满刚度)
         float flyMul = 1.0;
         {
             int emIdFly = int(p.extra.y);
@@ -89,7 +90,8 @@
             flyMul = clamp(vfxF, 0.0, 3.0);
         }
         maxSpeed *= flyMul;
-        seekForce *= flyMul;
+        // alignK不随flyMul缩放 — 悬停导向(flyMul=0, maxSpeed=0→velDes=0)时
+        // 对齐=纯阻尼仍需满刚度, 否则悬停减速拖沓(鸟alignKB同构不乘flyMul)
 
         // === 目标驱动飞行 (核心!) ===
         // 目标用seed+floor(time/period)确定性生成, 3-20秒周期
@@ -126,15 +128,20 @@
             (ts3 - 0.5) * 1.7 * boundsExtent.z  // Z范围扩大(1.7倍): 更多前后景深飞舞
         );
 
-        // Seek: 朝目标方向施加力 (有速度惯性 → 自动绕圈转向, 不会原地转圈!)
+        // === Seek: 期望速度式arrive (鸟同构, #10887根因之二修复) ===
+        // 纯力seek+全域随机目标 = 欠阻尼到点过冲盘旋(ζ≈0.31绕目标打转=
+        // 原地旋转; bird.hlsl块首注释已点名此方案缺陷)。
+        // 期望速度比例控制: velDes=朝目标×maxSpeed×到达系数, 速度一阶
+        // 追踪velDes(τ=1/alignK) → 无过冲无盘旋, 到点速度平滑归0全停悬停
+        // (蜻蜓定点/蝶停花/蜂悬停采蜜均真实行为), 目标切换走惯性弧线转弯。
         float3 toTarget = target - pos;
         float distToTarget = length(toTarget);
+        float distFactor = smoothstep(0.0, 100.0, distToTarget);  // 0=到点, 1=全力
+        float3 velDes = float3(0.0, 0.0, 0.0);
         if(distToTarget > 1.0){
-            float3 seekDir = toTarget / distToTarget;
-            // 距离>100px全力, 近距离减弱(到达减速)
-            float distFactor = smoothstep(0.0, 100.0, distToTarget);
-            accel += seekDir * seekForce * distFactor * massInv;
+            velDes = (toTarget / distToTarget) * maxSpeed * distFactor;
         }
+        accel += (velDes - vel) * alignK * massInv;
 
         // === 翅膀拍动升力 ===
         // 蝶类(0-3,8,9): 高频sin产生浮动颠簸效果 (蝴蝶特有飞行姿态)
@@ -155,14 +162,18 @@
             accel -= vel * hoverTend * 2.0 * massInv;
         }
 
-        // === 有机微扰 (噪声, 占总体力的20%, 只增加自然感不改变大方向) ===
+        // === 有机微扰 (低频蜿蜒, 只增加自然感不改变大方向) ===
+        // 幅度悬停衰减(#10887): 到点(distFactor→0)时×0.25 → 悬停稳态游走
+        // <1px/s, 远低于yaw状态机trust门限50(朝向冻结带) — 叠加低频阵风
+        // (b3残留gustDir×0.18)后仍<10px/s, 朝向稳定无自旋;
+        // 飞行中(distFactor=1)全额保留蜿蜒有机感。
         float tF = time * (0.5 + seedA * 0.5);
         float3 np = float3(seed * 0.073, seed * 0.131, seed * 0.271);
         // 低频蜿蜒 (3-8秒周期, 幅度小)
         float wanderX = fbm3(np + float3(tF * 0.2, 0.0, 0.0)) - 0.5;
         float wanderY = fbm3(np + float3(0.0, tF * 0.2, 0.0)) - 0.5;
         float wanderZ = fbm3(np + float3(0.0, 0.0, tF * 0.2)) - 0.5;
-        float wanderStrength = 40.0 * activity * massInv;
+        float wanderStrength = 28.0 * activity * massInv * lerp(0.25, 1.0, distFactor);
         accel += float3(wanderX, wanderY * 0.7, wanderZ * 0.9) * wanderStrength;
 
         // 蜜蜂(isv==4)特有: 中频zigzag (采蜜飞行标志)
@@ -200,11 +211,9 @@
         }
 
         // === 朝向yaw状态机 — 防悬停自旋 ===
-        // 悬停时vel并非≈0而是0~40px/s低频游走
-        //   (wander微扰 vs hover拉回的稳态), 方向缓变旋转 → 朝向持续追踪游走 = 自旋。
-        // 方案:
-        //   trust = smoothstep(50,90,水平速度) — 悬停谱上限40px/s → trust≡0 → 朝向完全冻结;
-        //   真实巡航(>90px/s) → trust=1 全速追踪; 50~90 起飞/减速平滑过渡。
+        // 悬停稳态速度谱(#10887修复后): wander悬停衰减×0.25 + b3漂移仅低频
+        //   阵风×0.18 → 稳态<15px/s(4K湍流满档<40) → trust≡0 → 朝向完全冻结;
+        //   巡航(>90px/s) trust=1 全速追踪; 50~90 起飞/减速平滑过渡。
         //   方向先经EMA滤波(τ=0.12s)再最短弧追踪(12rad/s) → 急转无跳变(90°/s绕圈滞后<0.8rad)。
         // 存储: yawCur=持久化朝向(angVel.w); EMA分量复用昆虫恒0的槽位:
         //   emaC=pitchVel(angVel.x, 昆虫pitch恒0), emaS=rollVel(rotation.w, 昆虫rollVel恒0)。
