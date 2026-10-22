@@ -258,7 +258,7 @@ struct alignas(16) LuaSpawnParams {
     F4 uScreenRT;                 // +544
 };
 
-// cs_physics (1600B = 100 reg; 命名与GL uniform一一对应)
+// cs_physics (1632B = 102 reg; 命名与GL uniform一一对应)
 struct alignas(16) PhysicsParams {
     float uTypePixelCollision[64]; // +0   (hlsl float4[16]: [type]扁平)
     F4 uLuaKillTag[8];             // +256 (type,tag,mask,1+exGen/256)×8
@@ -295,8 +295,11 @@ struct alignas(16) PhysicsParams {
     int32_t uKillEmitters4[64];    // +832 (hlsl int4[16]) -1=空槽
     int32_t uTexBase4[64];         // +1088
     uint32_t uBehaviorAlias4[64];  // +1344
+    F4 uBirdGridA;                 // +1600 #2327 v10p 鸟群直接映射网格:
+    F4 uBirdGridB;                 // +1616 xyz=格数(nx,ny,nz) w=格步px
+                                   //      xyz=域原点min(世界px) w=缓冲区uint基址
 };
-static_assert(sizeof(PhysicsParams) == 1600, "PhysicsParams=100reg(反射实测)");
+static_assert(sizeof(PhysicsParams) == 1632, "PhysicsParams=102reg(+uBirdGrid#2327v10p)");
 
 // cs_emit (992B = 62 reg; 原std140 EmitUniform(uint×4+float)并入r0/r1开头)
 struct alignas(16) EmitParams {

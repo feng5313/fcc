@@ -24,6 +24,9 @@
             if(uBioGrid.x > 0.5){
                 bioReleaseOwner(idx + 1u, idx);
             }
+            // 鸟住户网格: 死亡必释放槽位(先于入freeList — 新生儿首帧读
+            // owner=0不会误认旧槽; owner=0未注册者安全no-op)
+            if(uint(p.typeColor.x)==5u) birdGridRelease(idx);
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
                 if(emId<64u){  // 与emitterAlive[64]同宽, 越界将泄漏配额

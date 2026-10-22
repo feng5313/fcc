@@ -497,17 +497,13 @@
                 // 取最近2只=人为造壳[壳面切向排斥+无径向回复=空心球壳]):
                 // 排斥缩到体长级(全域累计, 贴近才作用), 内聚加强(填实心)
                 float repRadB7 = max(size * 1.5, 16.0);
-                uint stB7 = birdStamp(time);
                 uint myCellB7;
                 if (birdCellOf(pos, myCellB7))
-                    birdGridRegister(myCellB7, stB7, uint(idx));
+                    birdGridRegister(myCellB7, uint(idx));
 
-                // ② 邻居扫描: 27格×8槽, 接受**任何非本帧stamp**的槽(v10f根治:
-                // 旧"只认上一桶"在30Hz桶×60fps下仅进位后第一帧有效, 其余帧
-                // prev桶已被本帧CAS覆盖清空→nNbr恒0→全员掉队吸锚=紧团振荡!)
-                // — 数据年龄1~3帧(位置陈旧13~40px, boids软力无碍), 永不为空;
-                // 本帧他线程新写入(stamp==cur)跳过=单dispatch零竞态。
-                // 读粒子池(q.pos/vel本帧上帧混合, boids软力无碍)。跨发射器。
+                // ② 邻居扫描: 27格×4槽住户(风主钦定: 格存粒子id+移动迁格,
+                // 容量4=密度硬约束; 单dispatch并发≤1帧噪声boids软力无碍)。
+                // 读粒子池(q.pos/vel本帧上帧混合)。跨发射器。
                 int3 ccB7 = int3(floor((pos - uBirdGridB.xyz)
                                        / max(uBirdGridA.w, 1.0)));
                 float3 sumVelB7 = float3(0.0, 0.0, 0.0);
@@ -523,9 +519,8 @@
                                 continue;                   // 域外邻格
                             [loop] for (uint s7 = 0u; s7 < BIRD_GRID_SLOTS; s7++){
                                 uint v7 = birdSlotLoad(cellN7, s7);
-                                if (v7 == 0u || birdSlotStamp(v7) == stB7)
-                                    continue;
-                                uint j7 = birdSlotPid(v7) - 1u;
+                                if (v7 == 0u) continue;      // 空槽
+                                uint j7 = v7 - 1u;           // 槽=粒子idx+1
                                 if (j7 == uint(idx)) continue;
                                 Particle q7 = particles[j7];
                                 if (q7.velLife.w <= 0.0) continue;

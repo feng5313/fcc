@@ -84,7 +84,7 @@ RWStructuredBuffer<float4> varParams : register(u5);
 // b1: 每shader松散uniform参数块 (原GLSL全部松散uniform并入; 收录本文件与
 // decl_env_water.glsl两处声明; 按16字节对齐手工布局, int数组4个/reg打包为int4)
 // 等价C++ struct(与HLSL逐字段一致, C++端particle_dx11_bindings.h收录):
-// struct alignas(16) CsPhysicsParams {            // 1600B = 100 reg
+// struct alignas(16) CsPhysicsParams {            // 1632B = 102 reg
 //     XMFLOAT4 uTypePixelCollision[16];  // +0    (原decl_env_water) 64类型像素碰撞
 //     XMFLOAT4 uLuaKillTag[8];           // +256  (原decl_core) Lua标签击杀8×vec4
 //     XMFLOAT4 uLuaMove[12];             // +384  (原decl_core) Lua标签批量变换4槽×3vec4
@@ -176,6 +176,12 @@ cbuffer PhysicsParams : register(b1) {
     int4 uTexBase4[16];           // GLSL: int uTexBase[64]
     // 行为域别名表(动态注册类型→内置行为管线; 默认identity)
     uint4 uBehaviorAlias4[16];    // GLSL: uint uBehaviorAlias[64]
+    // 鸟群直接映射网格(#2327 v10p, 风主钦定照鱼群架构去哈希):
+    // A: xyz=每轴格数(nx,ny,nz), w=格步px(各轴同)
+    // B: xyz=域原点min(世界px, 图片内容域min.xy+z深度带min), w=缓冲区uint基址
+    //    (=[bioCells 8MB][owner 池×32B]之后的追加区; 每格8槽×4B, stamp自管理)
+    float4 uBirdGridA;
+    float4 uBirdGridB;
 };
 // int数组索引helper (uXxx[i] → uXxx4[i>>2][i&3], 语义与GLSL逐元素一致)
 int  uKillEmitterAt(int i)    { return uKillEmitters4[i >> 2][i & 3]; }

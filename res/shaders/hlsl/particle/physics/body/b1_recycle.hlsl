@@ -19,6 +19,8 @@
             if(uBioGrid.x > 0.5){
                 bioReleaseOwner(idx + 1u, idx);
             }
+            // 鸟住户网格: 同上兜底释放(owner=0未注册者安全no-op)
+            if(uint(p.typeColor.x)==5u) birdGridRelease(idx);
             if(p.extra.z>0.5){
                 uint emId=uint(p.extra.y);
                 if(emId<64u){  // 与emitterAlive[64]同宽, 越界将泄漏配额

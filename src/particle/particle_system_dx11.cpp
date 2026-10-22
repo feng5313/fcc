@@ -532,8 +532,12 @@ bool ParticleSystem::init(int maxParticles) {
     // 布局与GL binding15单SSBO逐字节同构: bioCells区 cell[c] = u32[8]
     // (0..3=ids, 4..7=info), owner区 BIO_OWNER_BASE=262144*8。
     // 全零=全部槽位空+全部owner无 — 粒子出生后由物理CS首帧claim。
+    // v10p追加鸟群住户网格区(#2327 v11): [鱼cells][鱼owner][鸟cells][鸟owner]
+    // (鸟cells=262144格×4槽=4MB, 槽存粒子idx+1; 鸟owner=pool×2{cell,slot+1};
+    //  鸟cells基址=鱼owner区尾经uBirdGridB.w传shader, 鸟owner基址=+1048576)
     {
-        const size_t nU32 = (size_t)262144 * 8 + (size_t)maxParticles * 8;
+        const size_t nU32 = (size_t)262144 * 8 + (size_t)maxParticles * 8
+                          + (size_t)262144 * 4 + (size_t)maxParticles * 2;
         // 同上: CPU initData清零(线程安全), 不走context dispatch
         std::vector<uint32_t> zeroBio(nU32, 0);
         gpu_->bioGrid.buf = createStructBuf(4, nU32, zeroBio.data(), false, true);
@@ -1370,7 +1374,9 @@ void ParticleSystem::killAllParticles() {
 // killAll(全粒子即灭)与维度跳变(旧owner索引按旧布局编码=错格)共用。
 void ParticleSystem::clearBioGridLocked() {
     if (!gpu_ || !gpu_->bioGrid.buf) return;
-    const size_t nU32 = (size_t)262144 * 8 + (size_t)maxParticles_ * 8;
+    // v10p: 含尾部鸟群住户网格区(整缓冲清零=布局跳变后槽/户籍全净)
+    const size_t nU32 = (size_t)262144 * 8 + (size_t)maxParticles_ * 8
+                      + (size_t)262144 * 4 + (size_t)maxParticles_ * 2;
     dispatchZeroFillDX(gpu_->bioGrid.buf, (UINT)(nU32 * 4));
 }
 
@@ -1436,9 +1442,9 @@ void ParticleSystem::computeFishDomain() {
         }
     }
     fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
-    // #9361 维度 — 上限245760(#2327 v10): bioCells区尾[245760,262144)保留给
-    // 鸟群专用空间哈希网格(common/bird_grid.hlsl, 16384格×16槽), 鱼格数收缩
-    // ≤245760防重叠(aspect=1方图64³=262144恰好占满, shrink兜底自动让位)。
+    // #9361 维度 — 上限245760(#2327 v10历史遗留): 鸟群网格已迁独立追加区
+    // (common/bird_grid.hlsl, 262144格×4槽), 鱼格数维持收缩≤245760不变
+    // (改262144只触发维度跳变清零重建, 无收益)。
     const float wDom = std::max(mx[0] - mn[0], 1.0f);
     const float hDom = std::max(mx[1] - mn[1], 1.0f);
     const float aspect = wDom / hDom;
@@ -2723,6 +2729,30 @@ void ParticleSystem::update(float dt) {
     pp.uBioGridMax[2] = bioDomMax_[2];
     pp.uBioDim[0] = bioDim_[0]; pp.uBioDim[1] = bioDim_[1];
     pp.uBioDim[2] = bioDim_[2];
+    // 鸟群住户网格(#2327 v11, 风主钦定照鱼群架构去哈希):
+    // 域=图片内容域×z深度带, 格步24px, 每格4槽(容量=密度硬约束)+
+    // 鸟owner表pool×2; dim等比钳总格≤262144。基址=鱼owner区尾
+    // (2097152+池×8), float精确域2^24内(鸟owner尾≈13.6M@1M池)。
+    {
+        const float cellPx = 24.0f;
+        float bsW = std::max(imgContentRect_[2], 240.0f);
+        float bsH = std::max(imgContentRect_[3], 240.0f);
+        float bsZ = std::max(env_.boundMaxZ - env_.boundMinZ, 240.0f);
+        float nx = std::clamp(bsW / cellPx, 8.0f, 192.0f);
+        float ny = std::clamp(bsH / cellPx, 8.0f, 120.0f);
+        float nz = std::clamp(bsZ / cellPx, 6.0f, 64.0f);
+        double total = (double)nx * (double)ny * (double)nz;
+        if (total > 262144.0) {
+            const float s3 = std::pow((float)(262144.0 / total), 1.0f / 3.0f);
+            nx = std::max(nx * s3, 8.0f);
+            ny = std::max(ny * s3, 8.0f);
+            nz = std::max(nz * s3, 6.0f);
+        }
+        pp.uBirdGridA = {nx, ny, nz, cellPx};
+        pp.uBirdGridB = {imgContentRect_[0], imgContentRect_[1],
+                         std::min(env_.boundMinZ, -120.0f),
+                         (float)((size_t)262144 * 8 + (size_t)maxParticles_ * 8)};
+    }
     // 海洋3D对齐(#9888/#9964) + 视角全局回退
     pp.uOceanAlignA = {oceanAlignA_[0], oceanAlignA_[1], oceanAlignA_[2], oceanAlignA_[3]};
     pp.uOceanAlignB = {oceanAlignB_[0], oceanAlignB_[1], oceanAlignB_[2], oceanAlignB_[3]};
