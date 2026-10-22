@@ -62,9 +62,10 @@
         } else if(bsv==6){     // 雀群: 领飞梯队+密集波浪行进
             maxSpdB=11.0+activityB*3.0; seekFB=450.0; flapLiftB=60.0; glideB=0.05; flockB=1.0;
             turnMaxB=1.1; legPerB=3.0; altB=0.0; zUseB=0.45; bankGB=1.2;
-        } else if(bsv==7){     // 雁阵: 人字/一字编队迁徙巡航
-            maxSpdB=20.0+activityB*4.0; seekFB=380.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
-            turnMaxB=0.35; legPerB=10.0; altB=0.55; zUseB=0.25; bankGB=0.7;
+        } else if(bsv==7){     // 椋鸟: murmuration群飞鸟浪 — 中速巡游+高机动转向,
+            // 恒群(无落群孤鸟), 急转倾斜明显(bankG1.25)=鸟浪视觉, 几乎不停扇翅
+            maxSpdB=13.0+activityB*3.0; seekFB=650.0; flapLiftB=55.0; glideB=0.02; flockB=1.0;
+            turnMaxB=0.50; legPerB=4.0; altB=0.10; zUseB=0.35; bankGB=1.25;
         } else if(bsv==8){     // 海鸥: 沿岸往返滑翔+悬停(40-50km/h)
             maxSpdB=13.0+activityB*3.0; seekFB=300.0; flapLiftB=40.0; glideB=0.55; flockB=1.0;
             turnMaxB=0.8; legPerB=5.0; altB=0.2; zUseB=0.60; bankGB=1.0;
@@ -124,11 +125,12 @@
         float3 flockAnchor = float3(0.0, 0.0, 0.0);
         float3 anchorVelB = float3(0.0, 0.0, 0.0);   // 锚速(群分支赋值) — seek块移动编队控制用
         bool isFlock = (flockB > 0.5);
-        // === 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式默认川流横穿 ===
+        // === 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式默认川流横穿 ===
+        // (椋鸟7不横穿#2327 — murmuration整群域内盘旋涌动, 换向不频繁)
         // 方向一致(每鸟终身固定=出生批hash, extra.z承载), 出图销毁(d2前进出口),
         // 反向图外缘随机重生(cs_emit批方向翻转) → 往返川流不息; 用户显式
         // mode1/2/3/4时尊重用户设置不启用(mode3本身即横穿)。
-        bool isCrossB = (bsv==3 || bsv==4 || bsv==7 || bsv==9) && emitModeB==0;
+        bool isCrossB = (bsv==3 || bsv==4 || bsv==9) && emitModeB==0;
         if(isCrossB){
             // extra.w=出生批hash方向(±1; 0=非横穿兜底+1) — extra.z有配额语义禁用
             crossDirXB = (p.extra.w < 0.0) ? -1.0 : 1.0;
@@ -305,19 +307,26 @@
                                    cos(time * wS * 0.5 + flockSeed * 2.0) * boundsExtentB.y * 0.28 * (wS * 0.5),
                                    cos(thS) * RzS * wS
                                    + cos(time * wS * 0.4 + flockSeed * 4.1) * boundsExtentB.z * 0.12 * (wS * 0.4));
-            } else {
-                // 雁阵(bsv7): 人字/一字 — 锚点直线巡航 (周期折返) + 纵深慢摆
-                anchor = boundsCenterB + float3(sin(gT * 6.2832) * boundsExtentB.x * 0.60,
-                                                sin(gT * 12.0 + flockSeed) * boundsExtentB.y * 0.05,
-                                                sin(gT * 2.9 + flockSeed) * boundsExtentB.z * 0.45);
-                anchorVel = float3(cos(gT * 6.2832) * boundsExtentB.x * 0.60 * (6.2832 * 0.045),
-                                   cos(gT * 12.0 + flockSeed) * boundsExtentB.y * 0.05 * (12.0 * 0.045),
-                                   cos(gT * 2.9 + flockSeed) * boundsExtentB.z * 0.45 * (2.9 * 0.045));
+            } else if(bsv==7){
+                // 椋鸟(#2327): murmuration大群 — 慢角速度大回路椭圆(换向不频繁:
+                // w≈0.11-0.14rad/s一圈50s+, 转弯率≪鸽群0.29) + y慢起伏;
+                // 锚速≈0.5×巡航=群整体缓游, 涌动变化由槽位层形变提供(见槽位段)。
+                // 幅度留出群半径余量(RM≈42m×形变1.4): 锚幅+群缘不越活动域。
+                float wM = 0.11 + frac(flockSeed * 0.13) * 0.03;
+                float thM = time * wM + flockSeed * 2.3;
+                float RxM = boundsExtentB.x * 0.34;
+                float RzM = boundsExtentB.z * 0.40;
+                anchor = boundsCenterB + float3(cos(thM) * RxM,
+                                                sin(time * wM * 0.5 + flockSeed * 1.9) * boundsExtentB.y * 0.15,
+                                                sin(thM) * RzM);
+                anchorVel = float3(-sin(thM) * RxM * wM,
+                                   cos(time * wM * 0.5 + flockSeed * 1.9) * boundsExtentB.y * 0.15 * (wM * 0.5),
+                                   cos(thM) * RzM * wM);
             }
             flockAnchor = anchor;
             anchorVelB = anchorVel;    // 传出锚速: 成员速度匹配=整体随群飞行(不停留)
 
-            // 编队槽位: 雀/鸽群=领飞梯队; 雁阵/海鸥/火烈鸟有序阵型
+            // 编队槽位: 雀/鸽群=领飞梯队; 椋鸟=鸟浪球; 海鸥/火烈鸟有序阵型
             // slotIdx: 粒子seed派生的稳定成员编号 (0..~31)
             float memberF = frac(sin(seed * 0.7193) * 43758.5453);
             memberN = int(memberF * 31.0);
@@ -325,8 +334,8 @@
             float colF = glslMod(float(memberN), 7.0) - 3.0;    // -3..+3
             float sideS = (colF >= 0.0) ? 1.0 : -1.0;       // 左右翼
             float colA = abs(colF);                          // 距中轴
-            // 阵型基础间距 (px, 随体型)
-            spacing = ((bsv==7) ? 13.0 : (bsv==9) ? 11.0 : 8.0) * m2pxB;
+            // 阵型基础间距 (px, 随体型; 椋鸟鸟浪球用RM独立计算)
+            spacing = ((bsv==9) ? 11.0 : 8.0) * m2pxB;
 
             // === 领飞粒子(寿终轮换) + 成员分离力 ===
             // 领飞者: 时间片轮换(任期鸽15s/雀12s, 步进7与32互素遍历全员;
@@ -376,18 +385,58 @@
             // 航向由seek力自然对齐 (锚点运动方向数值微分已废弃)
             // 编队偏移 (世界系近似: 以锚点航向≈X为主, 简化为水平排布+深度)
             if(bsv==7){
-                // 雁阵: 人字 (V) — 后方逐级后退+左右展开; 30%概率一字
-                bool lineForm = (frac(flockSeed * 0.777) < 0.3);
-                if(lineForm){
-                    // 一字: 横排
-                    targetB = anchor + float3(colF * spacing * 1.1, 0.0, 0.0);
+                // 椋鸟(#2327): 鸟浪球槽位 — seed派生hash连续球壳分布(群边界
+                // 清晰, 支持任意群规模至5000) + 前区壳加密(4.7%成员置于行进
+                // 向fw≥0.44前壳: 该19%体积区额外装4.7%成员=密度+20%轮廓锋面)
+                // + 三半轴低频异相调制(整体清晰形不断自动随机变化) + 沿航向
+                // 浪涌波(涌动感) + 个体慢漂(有机感); 群半径随emitter活鸟数
+                // 缩放(300只基准, 体积∝数量)。
+                int emIdM7 = int(p.extra.y);
+                float nAliveM = 300.0;
+                if(emIdM7 >= 0 && emIdM7 < 64)
+                    nAliveM = max(float(counters[0].emitterAlive[emIdM7]), 8.0);
+                float RM = 42.0 * m2pxB * (0.55 + 0.45 * pow(nAliveM / 300.0, 1.0 / 3.0));
+                // 固定位置小圆盘: 群半径钳制在盘内
+                if(emitModeB == 4)
+                    RM = min(RM, 0.7 * max(boundsExtentB.x, boundsExtentB.y));
+                // 局部系: fwd=锚速向(群前缘), sd=水平侧, up=垂直
+                float3 fwdA7 = anchorVel / max(length(anchorVel), 1e-3);
+                float3 sdA7 = normalize(cross(float3(0.0, 1.0, 0.0), fwdA7) + float3(1e-4, 0.0, 0.0));
+                float3 upA7 = cross(fwdA7, sdA7);
+                // 成员hash槽位(seed派生稳定; 连续域=天然支持5000+无槽位耗尽)
+                float h1 = frac(sin(seed * 0.1913) * 43758.5453);
+                float h2 = frac(sin(seed * 0.3117) * 43758.5453);
+                float h3 = frac(sin(seed * 0.2711) * 43758.5453);
+                float h4 = frac(sin(seed * 0.4141) * 43758.5453);
+                float h5 = frac(sin(seed * 0.5387) * 43758.5453);
+                float3 dir7;
+                if(h4 < 0.047){
+                    // 前区壳成员: fw∈[0.44,1.0]边缘环带(前壳加密=+20%锋面轮廓)
+                    float fw7 = 0.44 + 0.56 * h1;
+                    float rr7 = sqrt(max(0.0, 1.0 - fw7 * fw7));
+                    float aa7 = h5 * 6.2832;
+                    dir7 = float3(cos(aa7) * rr7, sin(aa7) * rr7 * 0.85, fw7);
                 } else {
-                    // 人字: 斜向两翼 (colA越大越靠后; z纵深分级=3D人字)
-                    targetB = anchor + float3(sideS * colA * spacing * 0.9, 0.0,
-                                              (rowF * 0.5 + colA * 0.55) * spacing);
+                    // 全群成员: 单位球hash均匀; fwd分量微后偏0.06平衡前壳增密重心
+                    float ct7 = 1.0 - 2.0 * h1;
+                    float st7 = sqrt(max(0.0, 1.0 - ct7 * ct7));
+                    dir7 = float3(st7 * cos(h2 * 6.2832), ct7, st7 * sin(h2 * 6.2832));
+                    dir7.z -= 0.06;
                 }
-                // 微起伏 (雁群换班节奏感)
-                targetB.y += sin(time * 0.7 + memberN * 1.7) * 6.0;
+                // 径向壳层(r=h^0.3偏外): 外缘密度高=群边界清晰(壳内疏边缘实)
+                float3 s7 = normalize(dir7 + float3(1e-5, 0.0, 0.0)) * pow(h3, 0.30);
+                // 整体形时变: 三半轴低频异相调制(0.043-0.071rad/s=清晰形渐变)
+                float aS7 = 1.00 + 0.36 * sin(time * 0.053 + flockSeed * 1.3);
+                float aU7 = 1.00 + 0.32 * sin(time * 0.071 + flockSeed * 4.1);
+                float aF7 = 1.00 + 0.40 * sin(time * 0.043 + flockSeed * 2.7);
+                s7 = float3(s7.x * aS7, s7.y * aU7, s7.z * aF7);
+                // 世界系槽位
+                float3 slot7 = sdA7 * s7.x + upA7 * s7.y + fwdA7 * s7.z;
+                targetB = anchor + slot7 * RM;
+                // 浪涌: y慢波沿航向传播(前部先涌向后传) + 个体慢漂(有机感)
+                targetB.y += sin(time * 1.05 - s7.z * 2.2 + flockSeed * 3.0) * 9.0 * m2pxB;
+                float mAng7 = time * (0.30 + h5 * 0.22) + h4 * 6.2832;
+                targetB.xz += float2(cos(mAng7), sin(mAng7)) * 14.0 * m2pxB;
             } else if(bsv==9){
                 // 火烈鸟: 低空线阵 (横排紧密)
                 targetB = anchor + float3(colF * spacing, 0.0, rowF * spacing * 0.6);
@@ -538,22 +587,24 @@
         float3 velDesB = vel;              // 统一期望速度(默认=维持当前=零seek力)
         if(distB > 1.0 && maxSpdB > 1.0){
             if(isFlock){
-                // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项(比例1.6/s)。
+                // 群: 移动编队控制 — 期望速度=锚速+槽位恢复项。
                 // 成员速度匹配锚点=随群整体飞行, 无arrive减速→永不停留原地;
-                // 恢复项把脱槽成员拉回槽位; 限幅1.12×巡航(短暂超速追槽, 稳态≈锚速;
+                // 恢复项把脱槽成员拉回槽位; 限幅×巡航(短暂超速追槽, 稳态≈锚速;
                 // 椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
+                // 椋鸟(#2327): 恢复2.3/s+限幅1.35×=强边界(无落群孤鸟, 群缘清晰)。
                 // mode3: 链式跟随温和追赶 — velDes=锚速+槽位恢复×0.35
                 // (追赶温和±, 稳态误差→0即恒速; cap/末级1.12×吸收瞬态)。
                 bool m3FlockB = (emitModeB==3 || isCrossB);
+                float slotKB = (bsv==7) ? 2.3 : 1.6;
                 velDesB = m3FlockB ? anchorVelB + toTargetB * 0.35
-                          : anchorVelB + toTargetB * 1.6;
+                          : anchorVelB + toTargetB * slotKB;
                 if(m3FlockB){
                     // 横穿航向分量下限0.9×巡航 — 链式追赶的超前减速被钳住
                     // (全程无明显减速; 落后加速不受限, z/y自由)
                     float vx3 = crossDirXB * velDesB.x;
                     if(vx3 < maxSpdB * 0.9) velDesB.x = crossDirXB * maxSpdB * 0.9;
                 }
-                float capB = maxSpdB * 1.12;
+                float capB = maxSpdB * ((bsv==7) ? 1.35 : 1.12);
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
             } else {
@@ -582,8 +633,8 @@
         // === 扇翅升力 + 滑翔 ===
         // 扇翅节律: 每鸟相位独立; 滑翔窗(能量保存式): 周期性停扑
         float flapFreqB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.0
-                       : (bsv==3||bsv==7) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
-                       : (bsv==8) ? 1.6 : 3.0;   // 鹰1.0/海鸥1.6=风主#10592钦定
+                       : (bsv==3) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
+                       : (bsv==7) ? 9.0 : (bsv==8) ? 1.6 : 3.0;   // 椋鸟9=高频振翅(小型鸟)
         // 锁定变体: 用面板 vfxA (含 0=滑翔). 随机: 用上表, 不被类型默认6盖掉.
         {
             int emIdW = int(p.extra.y);

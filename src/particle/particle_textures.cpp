@@ -260,7 +260,7 @@ const VariantName g_birdNames[10] = {
     {u8"白鹤","Crane"},        // 4 单鸟: 长直翅优雅慢扑
     {u8"鸽群","DoveFlock"},    // 5 鸟群: 团状绕心盘旋
     {u8"雀群","SparrowFlock"}, // 6 鸟群: 密集同步波浪起伏
-    {u8"雁阵","GooseV"},       // 7 鸟群: 人字/一字编队
+    {u8"椋鸟","Starling"},      // 7 鸟群: murmuration群飞鸟浪(#2327原雁阵)
     {u8"海鸥","Seagulls"},     // 8 鸟群: 沿岸往返滑翔
     {u8"火烈鸟","Flamingos"}   // 9 鸟群: 低空线阵缓飞
 };
@@ -334,7 +334,8 @@ float getPetalSizeScale(int variantIndex) {
 }
 
 float getBirdSizeBase(int variantIndex) {
-    // 风主#10618钦定: 老鹰6, 大雁/白鹤/雁阵/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
+    // 风主#10618钦定: 老鹰6, 大雁/白鹤/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
+    // 椋鸟(#2327): 小型鸟(翼展~40cm<鸽65cm)取10, 介于雀8/鸽12
     static const float k[10] = {
         8.0f,  // 0 麻雀
         12.0f, // 1 燕子
@@ -343,7 +344,7 @@ float getBirdSizeBase(int variantIndex) {
         12.0f, // 4 白鹤
         12.0f, // 5 鸽子/鸽群
         8.0f,  // 6 雀群=麻雀
-        12.0f, // 7 雁阵
+        10.0f, // 7 椋鸟
         12.0f, // 8 海鸥
         12.0f  // 9 火烈鸟
     };
@@ -360,7 +361,7 @@ int getBirdParticleCount(int variantIndex) {
         3,  // 4 白鹤
         30, // 5 鸽群
         60, // 6 雀群
-        12, // 7 雁阵
+        300, // 7 椋鸟 (murmuration大群, 上限5000见particleCountCapOf)
         30, // 8 海鸥
         30  // 9 火烈鸟
     };
@@ -377,7 +378,7 @@ float getBirdFlapHz(int variantIndex) {
         2.0f, // 4 白鹤
         6.0f, // 5 鸽群
         8.0f, // 6 雀群
-        2.0f, // 7 雁阵
+        9.0f, // 7 椋鸟 (小型鸟高频振翅~9Hz)
         1.6f, // 8 海鸥
         3.0f  // 9 火烈鸟
     };
@@ -386,7 +387,9 @@ float getBirdFlapHz(int variantIndex) {
 }
 
 float getBirdEmitRate(int variantIndex) {
-    // 单鸟保持类型默认 5; 鸟群(鸽群/雀群/雁阵/海鸥/火烈鸟) 默认 20
+    // 椋鸟(#2327): murmuration集结默认50/秒(300只6秒满群)
+    if (variantIndex == 7) return 50.0f;
+    // 单鸟保持类型默认 5; 鸟群(鸽群/雀群/海鸥/火烈鸟) 默认 20
     if (variantIndex >= 5 && variantIndex <= 9) return 20.0f;
     return 5.0f;
 }

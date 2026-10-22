@@ -386,7 +386,7 @@
         else if(bsv==4){ birdBody=float3(0.90,0.90,0.88); }
         else if(bsv==5){ birdBody=float3(0.55,0.54,0.58); }  // 鸽: 灰蓝(照图)
         else if(bsv==6){ birdBody=float3(0.74,0.56,0.38); }
-        else if(bsv==7){ birdBody=float3(0.80,0.80,0.78); }  // 雁阵
+        else if(bsv==7){ birdBody=float3(0.16,0.21,0.16); }  // 椋鸟: 暗绿黑金属(照图)
         else if(bsv==8){ birdBody=float3(0.90,0.91,0.93); }
         else { birdBody=float3(0.90,0.52,0.52); }            // 火烈鸟: 粉加深(照图)
        float bodyA = vColor.a * endFade * atmosW;
@@ -410,7 +410,8 @@
          col *= (0.90 + 0.10 * smoothstep(0.0, 0.15, tv));
            if(bsv==1) col = lerp(col, float3(0.10,0.10,0.16), endDark*0.9);
            else if(bsv==4) col = lerp(col, float3(0.84,0.84,0.85), endDark*0.45); // 白鹤尾白(照图)
-           else if(bsv==3||bsv==7) col = float3(0.30,0.26,0.22);  // 雁: 深褐尾(照图)
+           else if(bsv==3) col = float3(0.30,0.26,0.22);   // 雁: 深褐尾(照图)
+           else if(bsv==7) col = float3(0.13,0.15,0.13);   // 椋鸟: 暗色尾(照图)
            else if(bsv==5) col = float3(0.42,0.42,0.46);          // 鸽: 深灰尾(照图)
            else col = lerp(col, col*0.45, endDark*0.7);
         } else {
@@ -427,11 +428,12 @@
            else if(bsv==8) col = float3(0.58,0.48,0.38);
            else            col = float3(0.25,0.22,0.18);
           } else if(utag >= 3.75){
-           // 喙: 白鹤浅褐(照图)
+           // 喙: 白鹤浅褐/椋鸟夏喙鲜黄(照图)
            if(bsv==4)      col = float3(0.60,0.45,0.25);
            else if(bsv==9) col = float3(0.20,0.12,0.10);
            else if(bsv==8) col = float3(0.65,0.55,0.25);
            else if(bsv==2) col = float3(0.20,0.15,0.10);
+           else if(bsv==7) col = float3(0.78,0.66,0.18);
            else            col = float3(0.25,0.18,0.10);
           } else if(utag >= 3.3){
            // 头: 白鹤头黑连黑颈, 额/眼周红斑(照图, v 0.40-0.54=喙侧前额)
@@ -462,7 +464,8 @@
          float belly = smoothstep(0.30, 0.90, bodyPos);
          if(bsv==4||bsv==8)   col = lerp(col, float3(0.90,0.90,0.88), belly*0.5);
          else if(bsv==0||bsv==6) col = lerp(col, float3(0.72,0.60,0.45), belly*0.4);
-         else if(bsv==3||bsv==7) col = lerp(col, float3(0.60,0.55,0.45), belly*0.4);
+          else if(bsv==3) col = lerp(col, float3(0.60,0.55,0.45), belly*0.4);
+          else if(bsv==7) col = lerp(col, float3(0.32,0.36,0.31), belly*0.4); // 椋鸟: 灰绿腹(照图)
          else if(bsv==9)      col = lerp(col, float3(0.98,0.72,0.75), belly*0.5);
          float furN = uPerlinNormalTex.Sample(s0, float2(bodyPos*6.0 + vSeed*0.7, vSeed*0.3)).r;
          col *= (0.85 + furN*0.25);

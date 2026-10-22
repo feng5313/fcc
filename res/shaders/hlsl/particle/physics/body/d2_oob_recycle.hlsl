@@ -32,12 +32,13 @@
         int emModeOob = 0;
         if(emIdOob >= 0 && emIdOob < uEmitterWindCount)
             emModeOob = int(emitters[emIdOob].extraParams.x + 0.5);
-        // 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式 — 同mode3
+        // 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式 — 同mode3
+        // (椋鸟7不横穿#2327 — 走通用屏幕bounds回收, 群槽位在活动域内)
         // 前进出口判据(方向=extra.w出生批方向; 图片半宽=uBounds世界域,
         // 出生盒几何反推在mode0全图盒下不适用); 入口侧不杀(鸟不回头)。
         int bsvOob5 = clamp(int(shapeParam + 0.5), 0, 9);
         bool crossOob5 = (emModeOob == 0 && (bsvOob5 == 3 || bsvOob5 == 4
-                                            || bsvOob5 == 7 || bsvOob5 == 9));
+                                            || bsvOob5 == 9));
         if(emModeOob==3 || crossOob5){
             float halfW3 = uCollision.w * 0.5;
             float dirXO = 1.0;

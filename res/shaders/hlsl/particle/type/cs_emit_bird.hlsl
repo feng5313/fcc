@@ -3,7 +3,9 @@ if(pt==5u){
     shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
     irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼)
     ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
-    // 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式默认川流横穿 —
+    // 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式默认川流横穿
+    // (椋鸟7不横穿#2327 — murmuration整群域内盘旋, 出生=发射盒内随机,
+    // CS侧2.3×恢复+1.35×巡航追赶入群=黄昏集结观感, 满群后无新生)
     // 批方向hash(批周期32~48s+发射器seed): 同批同向, 前进出口销毁,
     // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(60~260px
     // 随机), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
@@ -11,7 +13,7 @@ if(pt==5u){
     {
         int bsv5 = int(min(variant, 9u));
         int emitMode5 = int(e.extraParams.x + 0.5);
-        if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 7 || bsv5 == 9)){
+        if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 9)){
             float batchPer5 = 32.0 + frac(float(em) * 0.371) * 16.0;
             float batchNo5 = floor(uElapsedTime / batchPer5);
             float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
