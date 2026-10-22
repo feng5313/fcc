@@ -201,6 +201,10 @@ double dx11GetPresentedFps();
 /// 主循环渲染率 (#9656四改: 0.5s 窗口 EMA, 信息栏 FPS 数据源)
 double dx11GetLoopFps();
 
+/// (#2316令3) 距最近一次帧计数的秒数 — >1s=渲染循环静止, 此时
+/// presentedFps/loopFps 为残留值 (静止冻结 bug 的消费端判据)
+double dx11GetLastFrameAge();
+
 /// v39: 注册插件上采样/抗锯齿回调(#2100 DLSS插件) — Present 路径
 /// sceneTex→backbuffer 优先于内置直拷; nullptr=注销回内置。渲染线程调用。
 typedef bool (*FccUpscaleFn)(void* device, void* context,

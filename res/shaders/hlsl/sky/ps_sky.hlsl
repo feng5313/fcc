@@ -30,7 +30,7 @@ cbuffer CB : register(b0) {
     float4 r16;  // 行星3
     float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
     float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
-    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191)
+    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191), z=太阳盘cache就绪(#2316令2)
     float4 r20;  // x=live闪核振幅, yz=闪点图片UV, w=保留 (#10323 闪电同步)
 };
 #define imageCenter  r0.xy
@@ -74,6 +74,7 @@ cbuffer CB : register(b0) {
 #define agePrev      r18.y
 #define deformOn     r19.x
 #define deformDiv    r19.y
+#define sunCacheOk   r19.z   // (#2316令2) 太阳盘cache就绪位(中低档采样t14)
 #define aqMode       r19.w   // #2281 I5 aq档位 (1=低: 云采样双线性降级)
 #define flashCore    r20.x
 #define flashPos     r20.yz
@@ -92,6 +93,7 @@ StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表�
 Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
 StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 主图 VS 同款)
 Texture2D<float4> meanRGTex : register(t13);   // (#2316) 1×1 R16G16F 均值归约(sum,cnt) 零回读直通
+Texture2D sunCacheTex : register(t14);   // (#2316令2) 256²太阳盘cache(中低档:超采样+smoothstep软边)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -338,6 +340,10 @@ float3 starField(float3 rd, float intensity) {
         // (SIMT: quad 混合区两边都执行, 大片带外区域整 quad 真跳过)
         float band = 0.0;
         if (abs(db) <= 2.6) {
+        // (#2316令1方案②) 中低档 fbm 降频: 银河 5 处 skFbm3 的 octaves
+        // 各 -1 (带外早退+oct 减半 ≈ 深夜银河段成本 -40%; 带形/暗缝/枝杈
+        // 大造型由低频主导, 高频细节中低档语义内可减)
+        const int nq = (aqMode < 2.5) ? 1 : 0;
         // 带宽沿银经变化 — #9750 硬边界根修: 旧 lon*1.7 非 2π 周期, atan2 在
         // lon=±π 回绕 → wMod 0.842→1.292 跳变 54% → 带核 (∝σ²) 亮度翻倍 =
         // 实测银河右侧 1px 硬边 (fine_profile y=160: x=764 56 → x=766 38,
@@ -348,7 +354,7 @@ float3 starField(float3 rd, float intensity) {
         // = "两侧规整无薄雾"; 扰动幅度 0.085 ≈ 薄雾宽度的 1/3)
         // #9750: 输入 = 球面方向 rq (旧 lon*2.4 非 2π 周期 = lon=±π 处 fbm
         // 值跳变 = 硬边; rq 参数化天然周期连续且随天球旋转)
-        float fogW = skFbm3(rq * 6.2 + 5.3, 4, 2.3, 0.55) - 0.5;
+        float fogW = skFbm3(rq * 6.2 + 5.3, 4 - nq, 2.3, 0.55) - 0.5;
         float dbF = db + fogW * 0.15;
         // #9750 三改 + #9656十八轮: 覆盖再减半 (风主"覆盖范围过大,减半!") —
         // 薄雾宽 1.10→0.60×wMod, 主带核 9.0→32.0 (σ≈wMod/5.7, 带核宽减半)
@@ -363,8 +369,8 @@ float3 starField(float3 rd, float intensity) {
         // 屏幕上静止图案, 与随天球旋转的带体脱节; 且 lon 参数化的 fbm 在
         // lon=±π 处不连续 = 第二处硬边源。rq 球面函数天然周期且随天球转)
         float3 fq = rq * 5.5;
-        float neb = skFbm3(fq, 3, 2.6, 0.55) * 0.62
-                  + skFbm3(fq * 3.1 + 7.7, 2, 2.7, 0.55) * 0.38;
+        float neb = skFbm3(fq, 3 - nq, 2.6, 0.55) * 0.62
+                  + skFbm3(fq * 3.1 + 7.7, 2 - nq, 2.7, 0.55) * 0.38;
         neb = lerp(0.45, 1.45, saturate(neb * 1.7 - 0.18));
         // 尘埃暗缝: 银经大裂缝 (人马-船底) + 带内暗缝 (整次谐波, 2π周期)
         // (#2100下移: 暗缝锚随银心平移, 保持裂缝-核缘相对造型)
@@ -380,15 +386,15 @@ float3 starField(float3 rd, float intensity) {
         // (尘埃大裂缝斜切核缘 = galaxy.jpeg 经典造型)。枝状 = ridged fbm
         // (1-|2n-1| 多频叠 = 细长枝杈裂缝网络, 替代旧碎块状暗斑): 暗枝之间透出亮尘环
         float gc = exp(-db * db * 85.0) * exp(-pow(sin(lon + 0.8672), 2.0) * 1.8);
-        float dustA = skFbm3(rq * 15.0 + 21.7, 4, 2.4, 0.55);
-        float dustR = 1.0 - abs(2.0 * skFbm3(rq * 11.0 + 33.9, 4, 2.6, 0.55) - 1.0);
-        dustR *= 1.0 - abs(2.0 * skFbm3(rq * 23.0 + 51.2, 3, 2.7, 0.55) - 1.0) * 0.5;
+        float dustA = skFbm3(rq * 15.0 + 21.7, 4 - nq, 2.4, 0.55);
+        float dustR = 1.0 - abs(2.0 * skFbm3(rq * 11.0 + 33.9, 4 - nq, 2.6, 0.55) - 1.0);
+        dustR *= 1.0 - abs(2.0 * skFbm3(rq * 23.0 + 51.2, 3 - nq, 2.7, 0.55) - 1.0) * 0.5;
         float coreDark = 1.0 - gc * (0.24 + 0.74 * smoothstep(0.24, 0.80,
                                         dustR * 0.72 + dustA * 0.28));
         // 深紫 H-alpha 斑块 (#9656十八轮: 部分区域深紫, 参考 galaxy.jpeg
         // 紫块 (141,112,129)/255 玫紫 → 饱和核心深紫): 独立高频 fbm 门控,
         // 只在带内 rift 亮尘区散布
-        float purpF = smoothstep(0.60, 0.86, skFbm3(rq * 9.7 + 61.3, 3, 2.5, 0.55))
+        float purpF = smoothstep(0.60, 0.86, skFbm3(rq * 9.7 + 61.3, 3 - nq, 2.5, 0.55))
                     * saturate(rift * 1.2) * saturate(gc * 1.3 + core * 0.5);
         // 色分布: 带中冷蓝白 → 银心暖金 → 尘缘暗红紫
         float3 mwCol = lerp(lerp(float3(0.42, 0.52, 0.80), float3(0.98, 0.82, 0.55),
@@ -483,9 +489,14 @@ float3 starField(float3 rd, float intensity) {
             // #9888 (风主: 微星太多太亮): 密度×0.3 — 系数 0.85→0.255,
             // si=2.0 满密度 85%→25.5%
             float densG = saturate((intensity - 0.5) * 0.667);   // 0.5零点: 低强度也有星
+            // (#10929②二轮 风主令: ÷10过稀"不能几乎没有") 中低档微星
+            // 密度 ÷10→÷5 (0.0255→0.051, 满密度 2.55%→5.1%): 星座骨干星表
+            // (t6)与银河不受影响, 微星海让位 — UHD620 深夜微星桶查找是
+            // sky pass 主要剩余成本, 减量同时保住性能预算
+            float microK = (aqMode < 2.5) ? 0.051 : 0.255;
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
-                float rankGate = 1.0 - 0.255 * densG;
+                float rankGate = 1.0 - microK * densG;
                 float azC = atan2(rq.x, rq.z);
                 float elC = asin(clamp(rq.y, -1.0, 1.0));
                 float gx = (azC / 6.2831853 + 0.5) * 2048.0;
@@ -587,8 +598,42 @@ float3 starField(float3 rd, float intensity) {
 // 1-cos(1.35°)≈2.8e-4 → 峰值 0.056 比天空背景(0.3-0.5)还暗 = 太阳不可见。
 // disk 归一化 0..1 × HDR 强度 60 (tonemap 后纯白发光体, 边缘线性渐变保留)
 // ----------------------------------------------------------------------------
+// (#2316令2) 中低特效档 cache 采样路径 — 解析式边缘线性渐变带仅
+// ~1px@4K 且斜率 2%/px = 等效硬边走样 = xin"多边形锯齿"根因;
+// cache 256² duv∈[-1,1] (同 moonDisk 正交基参数化), CPU 4×4 超采样
+// + smoothstep 宽过渡带 (~8.5px@4K) + 显式 LOD mip 链三线性 = 天然 AA
+// (SampleLevel 按太阳几何尺寸精确选 mip, 无屏幕梯度指令 — 均匀分支下
+// ddx/ddy 未定义, fxc X4000 根源)。强度链与解析式一致 (trans·disk·60),
+// 档位切换无观感跳变
+// (#10929① 十字光晕): UHD620 上 R8 量化+锐 mip 的过渡带 banding 在
+// 特定角度观感呈放射状 — 过渡带 0.18→0.30 加宽 (量化步进摊薄) + mip
+// 下限 1 (最锐级放弃, 边缘带 ≥2 texel 恒模糊), 十字/banding 类伪影消除
+float3 sunDiskCached(float3 rd, float3 sd, float radius) {
+    float3 up = abs(sd.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
+    float3 bx = normalize(cross(up, sd));
+    float3 by = cross(sd, bx);
+    float sinR = sin(radians(radius));
+    float2 duv = float2(dot(rd, bx), dot(rd, by)) / sinR;
+    if (dot(duv, duv) > 1.69) return 0.0;   // r>1.3 域外早退 (软边1.3止)
+    float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0);
+    float mip = clamp(log2(128.0 / max(pxPerRad * sinR, 1.0)), 1.0, 8.0);
+    float disk = sunCacheTex.SampleLevel(samp, duv * 0.5 + 0.5, mip).r;
+    if (disk <= 0.0) return 0.0;
+    float3 trans = skSunTransmit(sd.y, turbidity);
+    return trans * disk * 60.0;
+}
+
 float3 sunDisk(float3 rd, float3 sd) {
     float radius = max(sunDiskSize, 0.05);
+    // 中低档且 cache 就绪 → 采样路径; High 档保留解析式 (画质不动);
+    // cache 未就绪(sunCacheOk=0)回退解析式 — 不因烘焙竞态缺太阳。
+    // ⚠️ 结构说明: "分支中调用+赋值"而非"分支中 return func()" — 后者
+    // 触发 fxc X4000 流分析误报 (函数名当未初始化变量), 前者零警告
+    float3 cRes = 0.0;
+    if (sunCacheOk > 0.5)
+        cRes = sunDiskCached(rd, sd, radius);
+    if (aqMode < 2.5 && sunCacheOk > 0.5)
+        return cRes;
     float cosR = cos(radians(radius));
     float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);
     if (disk <= 0.0) return 0.0;
@@ -865,7 +910,11 @@ float4 main(PS_IN i) : SV_Target {
                            -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
                             f3.y) / 6.0;
         float4 cl = 0.0;
-        if (aqMode < 1.5) {   // 非低档: 4×4 B-spline (原路径)
+        if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)。
+        // ⚠️ #2281 I5 原条件 aqMode<1.5 写反 — 低档走了 B-spline 16 采样,
+        // Mid/High 反走双线性 = 高档画质意外降级 5 天。修复 + 中低档
+        // (Low 512²/Mid 768² dome)统一双线性: dome 降分后 B-spline 增益
+        // 微弱, 采样 16→1 = 合成端上采样质量与档位联动
         [unroll] for (int yy = 0; yy < 4; yy++) {
             float4 row = 0.0;
             [unroll] for (int xx = 0; xx < 4; xx++)
@@ -874,8 +923,8 @@ float4 main(PS_IN i) : SV_Target {
             cl += ch[yy] * row;
         }
         } else {
-            // #2281 I5 低档: 双线性单采样 (dome 25%RT 本糊, B-spline 增益
-            // 微弱; 采样 16→1, mask 内天空像素主成本项)
+            // (#2316令1) 中低档: 双线性单采样 (dome 降分本糊, B-spline
+            // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
             cl = cloudTex.Sample(samp, cduv);
         }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
@@ -884,7 +933,7 @@ float4 main(PS_IN i) : SV_Target {
             float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
                        * dims - 0.5;
             float4 cp = 0.0;
-            if (aqMode < 1.5) {   // 非低档: 4×4 B-spline (原路径)
+            if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
             float2 fl2 = floor(puv);
             float2 g = puv - fl2;
             float2 g2 = g * g;
@@ -905,7 +954,7 @@ float4 main(PS_IN i) : SV_Target {
                 cp += ch2[yy2] * row2;
             }
             } else {
-                // #2281 I5 低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
+                // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
                          pBase - windV * agePrev)));
             }

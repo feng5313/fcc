@@ -1421,7 +1421,21 @@ void renderFrame() {
                 double efps = media::estimatedFps();
                 if (efps > 0) shownFps = (float)efps;
             }
-            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+            // (#2316令3) 双口径: presented(真实上屏)/submitted(渲染循环)。
+            // submitted 远超 presented = 提交超前消费 (积压/丢弃) — 双值
+            // 显示 "P/S" 让积压可见 (xin 实测 30/142=66%丢弃); 一致时
+            // (vsync 档常态 / 静止) 单值。媒体模式保持内容帧率 (上屏率
+            // 受内容节拍约束, 双值无信息量)
+            extern double dx11GetPresentedFps();
+            extern double dx11GetLoopFps();
+            double pf = dx11GetPresentedFps();
+            double lf = dx11GetLoopFps();
+            bool dual = pf > 0.5 && lf > 0.5 && pf < lf * 0.9 &&
+                        !(v.isVideo || v.isAnimatedGif);
+            if (dual)
+                snprintf(fpsStr, sizeof(fpsStr), "%.0f/%.0f FPS", pf, lf);
+            else
+                snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
         }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {

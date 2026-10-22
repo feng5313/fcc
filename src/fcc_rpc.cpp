@@ -1665,7 +1665,10 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
         nlohmann::json fps;
         fps["instant"] = p.fpsInstant;   // 1000/frameMs
         fps["smooth"] = p.fpsSmooth;     // g_viewer.fps平滑值
-        fps["last1s"] = p.fpsLast1s;     // 最近完成1s均值
+        // (#2316裁定) last1s换源loopFps: 保持"渲染帧率"直观语义 — 原主循环
+        // 迭代率口径在 pmode0 跳帧门控下与渲染脱钩 (453fps 纯迭代)。
+        // 双口径主判据=presented/loop, last1s 为渲染帧率直观读数
+        fps["last1s"] = dx11GetLoopFps();
         fps["avg"] = p.fpsAvg;           // 生命周期1s样本总均值
         fps["ema"] = p.fpsEma;
         fps["min"] = p.fpsMin;           // 稳定后峰值/谷值
@@ -1676,6 +1679,13 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
         for (int i = 0; i < p.fpsHistCount && i < kPerfFpsHistSize; i++)
             hist.push_back(p.fpsHist[i]);
         fps["hist1s"] = std::move(hist); // 最旧→最新, 1s一采样
+        // (#2316令3) 双口径: 上方 instant/last1s 等=渲染提交口径 (信息栏);
+        // presented=真实 Present 成功 0.5s 窗 (上屏节拍口径 — PM submitted
+        // vs presented 差值即积压/丢弃率), loop=主循环渲染率。
+        // lastFrameAge>1s=渲染循环静止, 此时各 fps 字段为残留冻结值
+        fps["presented"] = dx11GetPresentedFps();
+        fps["loop"] = dx11GetLoopFps();
+        fps["lastFrameAge"] = dx11GetLastFrameAge();
         out["fps"] = std::move(fps);
 
         out["frameMs"] = p.frame.frameMs;

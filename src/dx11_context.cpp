@@ -5,6 +5,7 @@
 
 #ifdef FCC_USE_DX11
 
+#include "adaptive_quality.h" // (#2316) effectsDisabled: 直渲快速路径判定
 #include "config.h"
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
@@ -52,6 +53,27 @@ static HANDLE& pkLatencyHandle();
 static IDXGISwapChain*& pkLatencySc();
 static bool& pkScWaitableFlag();
 bool pkLatencySlotFree();
+
+// (#2316 M档回退二分) 临时诊断开关 (定案后移除):
+// FCC_PMODE0=0 — 禁用 pmode0 槽位门控 (恢复 10.53 行为: 恒渲染恒提交)
+// FCC_LATENCY=N — 覆盖最大帧延迟 (默认 2, 设 3 恢复 10.53 管道深度)
+static bool pmode0GateEnabled() {
+    static int v = -1;
+    if (v < 0) {
+        v = 1;
+        if (const char* e = getenv("FCC_PMODE0")) if (*e) v = atoi(e) ? 1 : 0;
+    }
+    return v != 0;
+}
+static int latencyCap() {
+    static int v = -1;
+    if (v < 0) {
+        v = 2;
+        if (const char* e = getenv("FCC_LATENCY")) if (*e) v = atoi(e);
+        if (v < 1) v = 1; if (v > 3) v = 3;
+    }
+    return v;
+}
 
 // sceneTex 创建后清零色 (预乘全透明) — #9656: 未定义内容在 DComp
 // PREMULTIPLIED 呈现下呈不透明黑 ("启动黑屏几秒"根因)
@@ -818,21 +840,21 @@ bool dx11Init(HWND hwnd, int w, int h) {
         }
     }
 
-    // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
-    // FLIP_DISCARD交换链中，有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
-    // 延迟=3意味着CPU可提前提交3帧，Present仅在3帧都在途时才阻塞
-    // 内存开销: 4K下4×33MB=132MB (可接受)
+    // 设置最大帧延迟=2 (#2316令3): 有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
+    // #9656 时代 latency=3 (900fps 全速跑分优先, DWM 丢弃旧帧无妨);
+    // (#2316令3) 反转优先级: 呈现延迟 > 循环全速 — xin PM 实测默认档
+    // (fpsMode=1) submit 88fps vs presented 30fps = 66% 丢弃 + 24帧积压
+    // 172ms 拖动延迟。latency=2 (在途≤2帧) + 槽位门控 (dx11RenderDue)
+    // = 提交率对齐 DWM/GPU 消费率, 延迟 172ms→≤2×帧节拍 (~33ms@60Hz)
     IDXGIDevice1* dxgiDev1 = nullptr;
     if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1) {
-        // #2100 latency=3 (#9656 900+fps): 排队语义 Present + 浅队列(latency=1)
-        // 使 Present 等待上一帧 GPU 执行完 (实测 pres=2.6ms → 主循环 ~350fps
-        // 上限); latency=3 (BufferCount-1) 深队列 Present 快速返回, 主循环
-        // 全速 (900+fps), DWM 按 60Hz 合成最新帧 (FLIP_DISCARD 旧帧覆盖)
-        dxgiDev1->SetMaximumFrameLatency(3);
+        // #2100 排队语义 Present + 浅队列: Present 在 latency 帧都在途时
+        // 阻塞 (槽位门控下不会走到 — 预算内恒快速返回)
+        dxgiDev1->SetMaximumFrameLatency(latencyCap());   // (#2316诊断) env可覆盖
         UINT actualLatency = 0;
         dxgiDev1->GetMaximumFrameLatency(&actualLatency);
-        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=%u)\n",
-                 actualLatency, scd.BufferCount);
+        dbgPrint("[DX11] MaximumFrameLatency 设为%d, 实际=%u (BufferCount=%u)\n",
+                 latencyCap(), actualLatency, scd.BufferCount);
         dxgiDev1->Release();
     }
     // #9656 pmode2 帧节奏: IDXGISwapChain2 帧延迟可等待对象 — 渲染前
@@ -844,7 +866,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
         IDXGISwapChain2* sc2 = nullptr;
         if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
                 __uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2) {
-            sc2->SetMaximumFrameLatency(3);
+            sc2->SetMaximumFrameLatency(latencyCap());   // (#2316令3) 3→2: 在途≤2帧 (诊断env可覆盖)
             HANDLE h = sc2->GetFrameLatencyWaitableObject();
             // 句柄归交换链所有(不 CloseHandle); 交换链代次变化时 pkLatencyHandle 重取
             pkLatencyHandle() = h;
@@ -1002,7 +1024,7 @@ void dx11Resize(int w, int h) {
         IDXGISwapChain2* sc2 = nullptr;
         if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
                 __uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2) {
-            sc2->SetMaximumFrameLatency(3);
+            sc2->SetMaximumFrameLatency(latencyCap());   // (#2316令3) 3→2: 在途≤2帧 (诊断env可覆盖)
             pkLatencyHandle() = sc2->GetFrameLatencyWaitableObject();
             pkLatencySc() = g_dx11.swapChain;
             sc2->Release();
@@ -1199,11 +1221,46 @@ void dx11FsOverlayRelease() {
     s_fsOvlContentEmpty = true; // 无交换链=无残留
 }
 
+// ============================================================================
+// (#2316) 直渲后备缓冲快速路径
+// 特效级别=无 且无 upscaler 插件时: 本帧跳过离屏 sceneTex 中转,
+// 图片/hold/清屏直绘后备缓冲 — composite 的全屏 CopyResource(4K下
+// ~66MB/帧显存带宽) 免除, 弱 iGPU 上省 1.5~2.5ms GPU。
+// 安全性: 天空/海洋/水波/粒子/布料/摆动/挂饰等全部特效 pass 在
+// fx=无 时经 effectsDisabled() 旁路不渲染, 无内容画错目标风险;
+// 渲染顺序(图片→特效→UI)与原路径等价; alpha 清屏语义不变。
+// ============================================================================
+static bool s_directBB = false;   // 本帧直渲(dx11BeginFrame 更新)
+
+static bool dx11UseDirectBackbuf() {
+    if (g_fastRenderMode) return false;      // WARP: present 端回读 sceneTex
+    if (!aq::effectsDisabled()) return false; // 仅特效全禁
+    if (s_upscalerFn) return false;           // DLSS 插件链需 sceneTex 源
+    return g_dx11.swapChain != nullptr && g_dx11.rtv != nullptr;
+}
+
+// 本帧渲染目标视图: 直渲=backbuffer0(按指针缓存RTV), 否则 sceneTex
+static ID3D11RenderTargetView* dx11FrameRTV() {
+    if (!s_directBB) return g_dx11.rtv;
+    ID3D11Texture2D* buf = nullptr;
+    if (!g_dx11.swapChain ||
+        FAILED(g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_,
+                                           (void**)&buf)) || !buf)
+        return g_dx11.rtv;   // 失败安全回落
+    ID3D11RenderTargetView* rtv = getBackbufRtv(buf);
+    buf->Release();
+    return rtv ? rtv : g_dx11.rtv;
+}
+
 void dx11BeginFrame() {
     // 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();
     // #9656: MSAA 已移除 — 统一离屏 sceneTex 渲染 (合成直拷至 Present)
-    g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    // (#2316) 直渲后备缓冲快速路径: 特效全禁+无upscaler时本帧跳过
+    // sceneTex 中转 (composite 的全屏 CopyResource 免除)
+    s_directBB = dx11UseDirectBackbuf();
+    ID3D11RenderTargetView* rtv = dx11FrameRTV();
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
     vp.Height = (float)g_dx11.height;
@@ -1213,8 +1270,9 @@ void dx11BeginFrame() {
 
 void dx11Clear(float r, float g, float b, float a) {
     float color[4] = { r, g, b, a };
-    if (!g_dx11.rtv) return;
-    g_dx11.context->ClearRenderTargetView(g_dx11.rtv, color);
+    ID3D11RenderTargetView* rtv = dx11FrameRTV();
+    if (!rtv) return;
+    g_dx11.context->ClearRenderTargetView(rtv, color);
 }
 
 // ============================================================================
@@ -1309,7 +1367,8 @@ void dx11HoldFrameCapture() {
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
     // #9656: MSAA 移除 — 离屏 sceneTex 直接拷贝 (无 resolve)
-    if (g_dx11.sceneTex) {
+    // (#2316) 直渲路径: 本帧内容在后备缓冲, 从后备缓冲拷
+    if (g_dx11.sceneTex && !s_directBB) {
         g_dx11.context->CopyResource(s_holdTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
@@ -1322,14 +1381,16 @@ void dx11HoldFrameCapture() {
     }
     s_holdValid = true;
 
-    // 恢复当前帧 RT
-    g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    // 恢复当前帧 RT (#2316: 直渲时为后备缓冲视图)
+    ID3D11RenderTargetView* cur = dx11FrameRTV();
+    g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
 }
 
 void dx11HoldFrameBlit() {
     if (!dx11HoldFrameValid() || !g_dx11.context) return;
     if (!ensureHoldPipeline()) return;
-    g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    ID3D11RenderTargetView* cur = dx11FrameRTV();   // (#2316) 直渲适配
+    g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
     vp.Height = (float)g_dx11.height;
@@ -1555,7 +1616,8 @@ void dx11FlipFrameH(float mirrorUC) {
     dx11HoldFrameCapture();
     if (!dx11HoldFrameValid()) return;
     if (!ensureHoldPipeline() || !ensureFlipPipeline()) return;
-    mirroredBlitToRtv(g_dx11.rtv, mirrorUC);
+    ID3D11RenderTargetView* cur = dx11FrameRTV();   // (#2316) 直渲适配
+    mirroredBlitToRtv(cur, mirrorUC);
 }
 
 // FS粒子层(独立交换链)镜像 — 与主RT同轴, 鱼群等FS内容对齐镜像水面
@@ -1588,6 +1650,14 @@ void dx11CompositeScene() {
     if (g_fastRenderMode) {
         if (g_dx11.rtv)
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        return;
+    }
+    // (#2316) 直渲快速路径: 本帧内容已在后备缓冲(UI随后直绘),
+    // 跳过 sceneTex→backbuffer 全屏拷贝, 仅确保后备缓冲 RTV 绑定
+    if (s_directBB) {
+        ID3D11RenderTargetView* cur = dx11FrameRTV();
+        if (cur)
+            g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
         return;
     }
     if (!g_dx11.sceneTex || !g_dx11.swapChain) {
@@ -1645,6 +1715,10 @@ void dx11CompositeScene() {
 namespace {
     // presentedFps: 主线程统计 (0.5s 窗口)
     double s_presentedFps = 0.0;
+    // (#2316令3) 最近一次帧计数时刻 — 静止时 dx11Present 不被调用,
+    // presentedFps/loopFps 保持残留值 (rpc stats 冻结 bug 根源);
+    // getter 供 stats 暴露 lastFrameAge, 消费端 age>1s 即知是残留
+    double s_lastCountT = 0.0;
 }
 
 void dx11PresentSetPaused(bool paused) {
@@ -1727,14 +1801,41 @@ static int presentModeCached() {
     return m;
 }
 
-// 渲染门控 (pmode2): 延迟槽位探询为主, 退避门控为兜底 —
+// 渲染门控: 延迟槽位探询为主, 退避门控为兜底 —
 // ① 槽位路径(正常): IDXGISwapChain2 帧延迟可等待对象 Wait(0) 探询,
 //   GPU 帧退役即出槽(按退役率限速), 槽空+距上次成功 Present≥2ms 才渲染;
 //   Present 在槽空保证下永不阻塞主循环。
 // ② 兜底路径(无 SwapChain2/交换链重建窗口): Present 失败→退避×1.5 封顶
 //   12ms; EMA 门控曾实测自激死锁(EMA学的是被自身节流后的间隔→6fps), 弃用。
+// (#2316令3) pmode0 (vsync/180档) 防积压层: 主节拍=帧率限制段预睡不变,
+// 此处仅挡"提交超前 DWM/GPU 消费"的帧 — xin PM 实测 (fpsMode=1 默认档)
+// submit 88fps vs presented 30fps, 66% 丢弃 + 24帧积压 172ms 拖动延迟。
+// 槽位不空 → 跳过渲染 (主循环继续输入/消息泵; 上限语义由预睡层保留,
+// 下限对齐消费率)。dx11Present pmode0 分支消费同一 pkDueFlag 状态,
+// Wait(0) 探询消耗信号 — 全帧仅此处探询一次, Present 不重复消耗。
+// (#2316二分定案 13:10) 门控仅限特效全禁轻载: xin A矩阵实测 M档海天
+// 重载下门控跳帧错乱 GPU 节奏 (信号节拍与 vsync 边沿错拍叠加间隙) —
+// presented 13.9 vs 禁用 20.8fps(+50%); 重载档 GPU-bound, Present 在
+// latency=2 在途上限内阻塞天然节流 (msInPresent 35.7ms=退役等待) 无
+// 积压。轻载(直渲) GPU 秒帧, 无门控则提交超前 DWM 消费复现 88fps 丢
+// 帧+延迟 — 故 effectsDisabled 时保留门控。
 bool dx11RenderDue() {
-    if (presentModeCached() != 2) return true;
+    if (presentModeCached() != 2) {
+        // (#2316二分定案) 重载档(任一特效开): 门控禁用恒渲染 —
+        // pkDueFlag=true 同时放开 dx11Present pmode0 分支的提交门
+        if (!aq::effectsDisabled()) {
+            pkDueFlag() = true;
+            return true;
+        }
+        // (#2316诊断) FCC_PMODE0=0: 门控禁用, 恒渲染 (轻载路径)
+        if (!pmode0GateEnabled()) {
+            pkDueFlag() = true;
+            return true;
+        }
+        bool due = pkLatencySlotFree();
+        pkDueFlag() = due;
+        return due;
+    }
     double now = platformGetTime();
     // 退避按真实时间流逝递减 (主循环迭代率无关)
     if (pkLastTick() > 0.0) {
@@ -1765,6 +1866,7 @@ bool dx11PresentIdle() {
 // return 到不了末尾统计, 信息栏 FPS 恒 0; 提取为函数, 两条路径都调用。
 // presented=本帧真实上屏(swapchain: Present 成功; 快速路径: UPLW 执行)。
 static void dx11CountFrameFps(bool presented) {
+    s_lastCountT = platformGetTime();   // (#2316令3) 静止判定: 最近计数时刻
     // 真实呈现帧计数 (0.5s 窗口) — 呈现率诊断 (日志 presFps)
     {
         double nowT2 = platformGetTime();
@@ -1966,8 +2068,14 @@ void dx11Present(int syncInterval) {
                 }
             }
         } else {
-            g_dx11.swapChain->Present(syncInterval, 0);
-            presented = true;
+            // (#2316令3) pmode0 防积压: 渲染帧 (dx11RenderDue 本迭代=true
+            // 即 pkDueFlag) 才提交 — 未渲染帧跳过 Present (backbuffer 内容
+            // 保留待下帧, 重复提交同一帧=纯队列浪费); 槽位额度已由
+            // dx11RenderDue 的 Wait(0) 探询消耗, 此处不重复探询
+            if (pkDueFlag()) {
+                g_dx11.swapChain->Present(syncInterval, 0);
+                presented = true;
+            }
         }
     }
     // (#2220) 帧率统计已提取为 dx11CountFrameFps(两条呈现路径共用)
@@ -1980,6 +2088,13 @@ double dx11GetPresentedFps() {
 
 double dx11GetLoopFps() {
     return g_dx11.loopFps;
+}
+
+// (#2316令3) 距最近一次帧计数的秒数 — >1s = 渲染循环静止,
+// 此时 presentedFps/loopFps 为残留值 (静止冻结 bug 的消费端判据)
+double dx11GetLastFrameAge() {
+    if (s_lastCountT <= 0.0) return 1e9;
+    return platformGetTime() - s_lastCountT;
 }
 
 void dx11WaitForVBlank() {
@@ -2161,9 +2276,12 @@ bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
         fresh = readbackFromStaging(s_staging, buffer, w, h);
     }
     if (backBuf) backBuf->Release();
-    // 恢复离屏 RT 绑定
-    if (g_dx11.rtv)
-        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    // 恢复离屏 RT 绑定 (#2316: 直渲时为后备缓冲视图)
+    {
+        ID3D11RenderTargetView* cur = dx11FrameRTV();
+        if (cur)
+            g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
+    }
     return fresh;
 }
 
@@ -2258,9 +2376,12 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
     // 复制到staging并读取
     g_dx11.context->CopyResource(s_stagingTex, s_resolveTex);
     readbackFromStaging(s_stagingTex, buffer, w, h);
-    // 恢复离屏 RT 绑定
-    if (g_dx11.rtv)
-        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+    // 恢复离屏 RT 绑定 (#2316: 直渲时为后备缓冲视图)
+    {
+        ID3D11RenderTargetView* cur = dx11FrameRTV();
+        if (cur)
+            g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
+    }
 }
 
 // ============================================================================

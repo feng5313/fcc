@@ -21,9 +21,12 @@ struct ShaderBuild {
     ID3D11PixelShader* psClouds = nullptr;
     ID3D11PixelShader* psSky = nullptr;
     ID3D11PixelShader* psMean = nullptr;   // #2228 场景均值PS(内联源,可选:
-                                          // 失败保留旧, computeSceneMean跳过)
+                                           // 失败保留旧, computeSceneMean跳过)
     ID3D11PixelShader* psMeanAvg = nullptr;  // (#2316) 16×16→1×1均值GPU归约PS
-                                            // (ps_mean_avg.hlsl, 可选: 失败回退CB默认)
+                                             // (ps_mean_avg.hlsl, 可选: 失败回退CB默认)
+    ID3D11PixelShader* psSkyUp = nullptr;  // (#2316令1方案①) 低RT合成上采样
+                                           // blit PS(内联源,可选: 失败中低档
+                                           // 全分辨率路径不回归)
     void release();
 };
 /// 任意线程: 编 vs_full/ps_clouds/ps_sky (源码经 getSourceCopy 锁内拷贝);

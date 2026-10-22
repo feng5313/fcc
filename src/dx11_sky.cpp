@@ -121,7 +121,9 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float planet3[4];                            // r16
     float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
-    float deformOn, deformDiv, pad6, aqMode;   // r19 (#2191 布料变形场跟随;
+    float deformOn, deformDiv, sunCacheOk, aqMode;   // r19 (#2191 布料变形场跟随;
+                                                 // z=(#2316令2)太阳盘cache就绪位
+                                                 // (中低档采样t14, 0=未就绪回退解析式);
                                                 // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
     float flashCore, flashImgX, flashImgY, pad8; // r20 (#10323 live闪核/闪点图片UV)
 };
@@ -754,9 +756,14 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     // 量化 (实测 cloud_v9); 1152² → ×2.25 texel, march 预算仍摊在分块
     // 快照内 (8块/帧)
     (void)w; (void)h; (void)scalePct;
-    // (#2281 I7) 低档 dome 1152→768: march 像素×0.44+显存×0.44,
-    // 低档 25% 合成 RT 双线性下云颗粒感无可辨退化
-    const int kDome = (aq::effectiveMode() == (int)aq::Mode::Low) ? 768 : 1152;
+    // (#2281 I7) 低档 dome 降分辨率; (#2316 风主令1) 中档同步降 + 低档再降:
+    //   High 1152 (画质不动) / Mid 768 (march 像素+显存 ×0.44, 原与 High
+    //   同 1152 = 中档云精细度/成本与高档无差异的根因) / Low 512 (×0.44)。
+    //   dome texel 角分辨率直接决定云形精细度 — 风主"中低档云仍太精细"
+    //   的对症项; 合成端上采样采样质量联动见 ps_sky (中低档双线性)。
+    const int m = (int)aq::effectiveMode();
+    const int kDome = (m == (int)aq::Mode::Low) ? 512
+                    : (m == (int)aq::Mode::Mid) ? 768 : 1152;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -787,6 +794,97 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     return true;
+}
+
+
+// ── (#2316 风主令2) 太阳盘 cache 纹理 (中低特效档专用) ──
+// 根因: ps_sky 解析式 sunDisk 的边缘渐变带在盘半径 1.35°/4K≈47px 下
+// 仅 1px 且斜率 ~2%/px = 等效硬边, 单点采样走样 = xin 实测"多边形锯齿"。
+// 方案: 启动 CPU 烘焙 256² R8 cache — duv∈[-1,1] 参数化 (同 moonDisk),
+// 形状 = 解析式小角近似 (1-r²) · smoothstep(1±w) 宽过渡带 (w=0.30 →
+// 纹理 38px ≈ 4K 屏幕 14px 渐变带), 每 texel 4×4 超采样积分 + 全 mip
+// 链 (GenerateMips) → 双线性/三线性采样天然 AA。High 档保留解析式。
+// sunDiskSize 变化时重烘 (当前 1.35 常量, 防御性支持)。
+static ID3D11Texture2D* s_sunCacheTex = nullptr;
+static ID3D11ShaderResourceView* s_sunCacheSrv = nullptr;   // ps_sky t14
+static float s_sunCacheBaked = -1.0f;   // 已烘焙的 sunDiskSize (度)
+static std::atomic<bool> s_sunBakeInflight{false};
+
+// 后台线程: 数据生成 + 主线程投递上传 (#2217 铁律: Create* 归主线程;
+// 256²×4×4 子样本 ≈1M 次平滑求值 <1ms)
+static void bakeSunDiskData(float sizeDeg) {
+    const int N = 256, SS = 4;
+    const float kSoft = 0.30f;   // smoothstep 边缘过渡带宽 (r 域; #10929①
+                                 // 0.18→0.30 量化步进摊薄, UHD620 十字banding)
+    auto px = std::make_shared<std::vector<unsigned char>>(
+        std::vector<unsigned char>((size_t)N * N));
+    for (int y = 0; y < N; y++) {
+        for (int x = 0; x < N; x++) {
+            float acc = 0.0f;
+            for (int sy = 0; sy < SS; sy++) {
+                for (int sx = 0; sx < SS; sx++) {
+                    // texel 中心 + 子样本偏移 → duv ∈ [-1,1]
+                    float u = ((x + (sx + 0.5f) / SS + 0.5f) / N) * 2.0f - 1.0f;
+                    float v = ((y + (sy + 0.5f) / SS + 0.5f) / N) * 2.0f - 1.0f;
+                    float r2 = u * u + v * v;
+                    // 解析式小角近似: disk ≈ 1 - r² (cosA≈1-r²sin²R/2,
+                    // sin²R/(2(1-cosR))=(1+cosR)/2≈1) — 与 High 档解析式
+                    // 视觉分布一致, 档位切换无观感跳变
+                    float lin = 1.0f - r2;
+                    // smoothstep 宽过渡带 (替代解析式 1px 硬边)
+                    float r = sqrtf(r2);
+                    float t = (1.0f + kSoft - r) / (2.0f * kSoft);
+                    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+                    float soft = t * t * (3.0f - 2.0f * t);
+                    float d = (lin > 0.0f) ? lin * soft : 0.0f;
+                    if (d < 0.0f) d = 0.0f;
+                    if (d > 1.0f) d = 1.0f;
+                    acc += d;
+                }
+            }
+            (*px)[(size_t)y * N + x] =
+                (unsigned char)(acc / (SS * SS) * 255.0f + 0.5f);
+        }
+    }
+    fcc::mainThreadPost([px, sizeDeg, N] {
+        if (!g_dx11.device || !g_dx11.context) return;
+        SAFE_RELEASE(s_sunCacheSrv);
+        SAFE_RELEASE(s_sunCacheTex);
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = N;
+        td.Height = N;
+        td.MipLevels = 0;   // 0 = 完整 mip 链 (9 级, minification AA)
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        // GenerateMips 铁律: Bind 必须同时含 RT|SRV + Misc GENERATE_MIPS
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sunCacheTex)))
+            return;
+        // 初始数据走 UpdateSubresource(mip0) + GenerateMips (MipLevels=0
+        // 无法带初始数据数组)
+        g_dx11.context->UpdateSubresource(s_sunCacheTex, 0, nullptr,
+                                          px->data(), N, (UINT)px->size());
+        g_dx11.device->CreateShaderResourceView(s_sunCacheTex, nullptr,
+                                                &s_sunCacheSrv);
+        if (s_sunCacheSrv)
+            g_dx11.context->GenerateMips(s_sunCacheSrv);
+        s_sunCacheBaked = sizeDeg;
+        g_viewer.needsUpdate = true;   // 上传完成唤醒渲染帧
+    });
+}
+
+// 派发后台烘焙 (幂等闸); frame() 内 sunDiskSize 变化时重烘
+static void kickSunCacheBake(float sizeDeg) {
+    if (s_sunCacheSrv && fabsf(s_sunCacheBaked - sizeDeg) < 1e-4f) return;
+    bool idle = false;
+    if (!s_sunBakeInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([sizeDeg] {
+        bakeSunDiskData(sizeDeg);
+        s_sunBakeInflight.store(false);
+    }).detach();
 }
 
 // ── #9631 场景光照评分: 图片平均亮度 (#2316 风主令#10899: GPU直通零回读) ──
@@ -824,6 +922,78 @@ static void destroyMeanRT() {
     SAFE_RELEASE(s_meanRGSrv);    // (#2316) 1×1归约 SRV (ps_sky t13)
     SAFE_RELEASE(s_psMean);
     SAFE_RELEASE(s_psMeanAvg);    // (#2316) 与psMean对称: 销毁点统一释放
+}
+
+// ── (#2316令1方案①) 中低档天空合成降分辨率 RT + 上采样 blit ──
+// M档 skcomp≈18.5ms 的主成本=ps_sky 4K 全分辨率逐像素(解析大气+星空
+// fbm 固定成本, 与云采样档位无关)。天空低频内容 2K 渲染+双线性上采样
+// 画质损失可忽略 → 合成像素 ×0.25, 预期 skcomp 18.5→~5ms。High 档
+// 保持全分辨率路径 (画质不动)。
+static ID3D11Texture2D* s_skyLoTex = nullptr;
+static ID3D11RenderTargetView* s_skyLoRtv = nullptr;
+static ID3D11ShaderResourceView* s_skyLoSrv = nullptr;
+static ID3D11PixelShader* s_psSkyUp = nullptr;   // 内联 blit (热重载链)
+static int s_skyLoW = 0, s_skyLoH = 0;
+
+static const char* kPSSkyUp() {
+    return "Texture2D tex : register(t0); SamplerState samp : register(s0);\n"
+           "struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
+           "float4 main(PS_IN i) : SV_Target { return tex.Sample(samp, i.uv); }";
+}
+
+static void destroySkyLoRT() {
+    SAFE_RELEASE(s_skyLoRtv);
+    SAFE_RELEASE(s_skyLoTex);
+    SAFE_RELEASE(s_skyLoSrv);
+    s_skyLoW = s_skyLoH = 0;
+}
+
+// (#2316 M档回退二分) 临时诊断开关 (定案后移除):
+// FCC_SKYLO=0 — 禁用中低档半分合成 RT (走原全分辨率路径)
+static bool skyLoEnabled() {
+    static int v = -1;
+    if (v < 0) {
+        v = 1;
+        if (const char* e = getenv("FCC_SKYLO")) if (*e) v = atoi(e) ? 1 : 0;
+    }
+    return v != 0;
+}
+
+// 主线程 (frame 内懒建/档切换重建): 中低档建半分 RT, High 销毁
+static void ensureSkyLoRT(int w, int h) {
+    const int m = (int)aq::effectiveMode();
+    const bool wantLo = (m == (int)aq::Mode::Low || m == (int)aq::Mode::Mid)
+                        && skyLoEnabled();
+    if (!wantLo) {
+        if (s_skyLoTex) destroySkyLoRT();
+        return;
+    }
+    const int lw = w / 2, lh = h / 2;
+    if (s_skyLoTex && s_skyLoW == lw && s_skyLoH == lh) return;
+    destroySkyLoRT();
+    if (lw < 8 || lh < 8) return;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)lw;
+    td.Height = (UINT)lh;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;   // 与 sceneTex 同格式 (HDR)
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_skyLoTex))) return;
+    g_dx11.device->CreateRenderTargetView(s_skyLoTex, nullptr, &s_skyLoRtv);
+    g_dx11.device->CreateShaderResourceView(s_skyLoTex, nullptr, &s_skyLoSrv);
+    if (!s_skyLoRtv || !s_skyLoSrv) destroySkyLoRT();
+    else { s_skyLoW = lw; s_skyLoH = lh; }
+    // 创建即清零 — 首帧 blit 前合成未完成区不读显存垃圾
+    if (s_skyLoRtv) {
+        g_dx11.context->OMSetRenderTargets(1, &s_skyLoRtv, nullptr);
+        const float zero[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(s_skyLoRtv, zero);
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    }
 }
 
 // drawQuad 定义在本块之后 (前置声明; scissor默认-1=全屏)
@@ -937,12 +1107,12 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     // t10=starCell 桶索引 (#风主十一轮)
     ID3D11ShaderResourceView* sv6_10[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv6_10);
-    ID3D11ShaderResourceView* srv[14] = {};   // (#2316) t13=ps_sky均值归约直通槽
-    for (int i = 0; i < nSrv && i < 14; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 14, srv);
+    ID3D11ShaderResourceView* srv[15] = {};   // (#2316) t13=均值归约直通, t14=太阳盘cache(令2)
+    for (int i = 0; i < nSrv && i < 15; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 15, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[14] = {};
-    g_dx11.context->PSSetShaderResources(0, 14, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[15] = {};
+    g_dx11.context->PSSetShaderResources(0, 15, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv6_10);   // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
 }
@@ -962,7 +1132,11 @@ void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps)
         // 粗化在低档 25% 合成 RT 下不可辨
         case (int)aq::Mode::Low:  scalePct = 25; steps = 12; lightSteps = 2; break;
         // #2281 I4 (风主#10737): 中档天空1/4分辨率 (原50% → 25%)
-        case (int)aq::Mode::Mid:  scalePct = 25; steps = 40; lightSteps = 4; break;
+        // (#2316 风主令1) 中档步数复核: 40→24 (ps_clouds 内 ×3: 120→72
+        // 实际 march 步, 掠射覆盖 ~2.4km 中仰角足够; 120 步 = 中档与高档
+        // 216 步成本差仅 0.56, 72 步拉开低/中/高 36/72/216 阶梯), 向光
+        // 4→3 (中档语义内光影层次保留; Low 2 步已可辨立体感)
+        case (int)aq::Mode::Mid:  scalePct = 25; steps = 24; lightSteps = 3; break;
         case (int)aq::Mode::High: scalePct = 58; steps = 72; lightSteps = 6; break;
         // #2100 颗粒感 (风主01:24仍报): 50%RT 双线性上采样 2× = 2x2 texel
         // 块噪声主源 (B-spline 软化后渣感仍存); 75% 上采样 1.33× 颗粒物理
@@ -992,6 +1166,7 @@ void ShaderBuild::release() {
     if (psSky) psSky->Release();
     if (psMean) psMean->Release();
     if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
+    if (psSkyUp) psSkyUp->Release();       // (#2316令1方案①) skyLo blit
     *this = ShaderBuild{};
 }
 
@@ -1037,6 +1212,10 @@ bool compileShadersBg(ShaderBuild& b) {
         if (!mkPS(psMeanAvgSrc.c_str(), &b.psMeanAvg))
             dbgPrint("[sky] 均值归约 PS bg 编译失败 (保留旧/停用)\n");
     }
+    // (#2316令1方案①) 低RT合成上采样 blit PS(内联源, 可选): 失败时
+    // frame() 走全分辨率路径 (中低档不回归, 仅无降分收益)
+    if (!mkPS(kPSSkyUp(), &b.psSkyUp))
+        dbgPrint("[sky] skyLo blit PS bg 编译失败 (中低档全分辨率路径)\n");
     return true;
 }
 
@@ -1058,6 +1237,11 @@ void adoptShaders(ShaderBuild& b) {
         SAFE_RELEASE(s_psMeanAvg);
         s_psMeanAvg = b.psMeanAvg;
         b.psMeanAvg = nullptr;
+    }
+    if (b.psSkyUp) {   // (#2316令1方案①) skyLo blit PS(可选链)
+        SAFE_RELEASE(s_psSkyUp);
+        s_psSkyUp = b.psSkyUp;
+        b.psSkyUp = nullptr;
     }
     b = ShaderBuild{};
     s_shaderGen = (int)shaderMgr::version();
@@ -1177,6 +1361,7 @@ void warmUpForFirstFrame() {
     double t0 = platformGetTime();
     kickBgCompile();   // #10138 首编后台派发(主线程/本线程都不做秒级编译)
     bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次; 本函数在后台线程)
+    kickSunCacheBake(1.35f);   // (#2316令2) 太阳盘 cache 首烘 (后台, ms级)
     // #2271: ensureScene/ensureCloudRT 含设备 Create* 与 immediate context
     // 清RT调用 — 本函数在后台线程, 与主线程渲染/Present 并发=NVIDIA驱动
     // 崩溃路径(#2217/#2228铁律; crash 20261019_101218: 驱动挂起→
@@ -1445,7 +1630,17 @@ void frame() {
                 cb.cloudThick = p.cloudThickness;
                 cb.coverage = p.cloudCoverage;
                 cb.density = p.cloudDensity;
-                cb.detailAmp = p.cloudDetail;
+                // (#2316 风主令1) 中低档 detail 侵蚀幅度折减 — 风主反馈
+                // "中低档云仍太精细": detailAmp 直控 detail 采样侵蚀强度
+                // (ps_clouds remap 第二因子), 中档 ×0.75 / 低档 ×0.5 =
+                // 边缘消蚀更弱 → 云团更整块更平滑 (与 dome 降分辨率双管
+                // 齐下; High 档不折减 = 用户滑条语义原样)
+                {
+                    const int em = (int)aq::effectiveMode();
+                    cb.detailAmp = p.cloudDetail *
+                        ((em == (int)aq::Mode::Low) ? 0.5f
+                        : (em == (int)aq::Mode::Mid) ? 0.75f : 1.0f);
+                }
                 cb.steps = steps;
                 cb.windX = st.cloudWindX * 0.6f;   // #2100 ×10→×0.6 (#9656两轮: ×10=260m/s
                 cb.windZ = st.cloudWindZ * 0.6f;   // "演化"太快 → ×2=52 仍太快 → ×0.3
@@ -1526,6 +1721,9 @@ void frame() {
     cb.edgeFade = p.edgeFadeSky;          // 天空线框自己的边缘融合
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
     cb.sunDiskSize = 1.35f;
+    // (#2316令2) 太阳盘 cache 尺寸联动重烘 (当前常量 1.35 防御性支持:
+    // sunDiskSize 变化时后台重 bake <1ms + 主线程重建纹理)
+    kickSunCacheBake(cb.sunDiskSize);
     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
     cb.moonI = st.moonI;
     memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
@@ -1681,7 +1879,11 @@ void frame() {
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    ID3D11ShaderResourceView* srvs[14] = { s_sceneSrv, cloudShow, skySrv,
+    // (#2316令2) 太阳盘 cache 就绪位: 中低档且 SRV 就绪才让 ps_sky 采样
+    // t14 (未就绪回退解析式 — 档位语义不因烘焙竞态缺太阳)
+    cb.sunCacheOk = (aq::effectiveMode() != (int)aq::Mode::High &&
+                     s_sunCacheSrv) ? 1.0f : 0.0f;
+    ID3D11ShaderResourceView* srvs[15] = { s_sceneSrv, cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -1690,7 +1892,8 @@ void frame() {
                                            waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
                                                        : skySrv,   // t11 水面mask(#10112 天空优先级最低)
                                             deformSrv,
-                                            s_meanRGSrv };  // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
+                                            s_meanRGSrv,   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
+                                            s_sunCacheSrv };  // t14 太阳盘cache(#2316令2, High档/未就绪不采样)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     // (#2316 风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
     // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
@@ -1728,10 +1931,42 @@ void frame() {
             }
         }
     }
-    drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs,
-             (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
+    // (#2316令1方案①) 中低档合成降分辨率: ps_sky→半分RT→blit上采样
+    // 回主RT (High 档 s_skyLoRtv=nullptr 走原全分辨率路径, 画质不动)
+    ensureSkyLoRT(g_dx11.width, g_dx11.height);
+    const bool skyLo = (s_skyLoRtv && s_psSkyUp);
+    const float loK = skyLo ? 0.5f : 1.0f;
+    if (skyLo) {
+        // 像素单位 CB 字段换算到低 RT 坐标域 (SV_Position=RT 像素):
+        // imageCenter/imageDisp (pixelToImageUV 的旋转/缩放基准) 与
+        // screenSize (星点 σ 的 pxPerRad 域) 同步减半 — 星在 RT 像素域
+        // 渲染 σ0.55px, 上采样后 ≈1.1 屏幕px 微糊 (中低档语义内可接受)
+        cb.imageCenter[0] *= loK; cb.imageCenter[1] *= loK;
+        cb.imageDisp[0] *= loK; cb.imageDisp[1] *= loK;
+        cb.screenSize[0] *= loK; cb.screenSize[1] *= loK;
+    }
+    // scissor: bbox 是主 RT 像素 — 低 RT 绘制时除以缩放比 (上取整保覆盖)
+    int scX = skyScX, scY = skyScY, scW = skyScW, scH = skyScH;
+    if (skyLo && scX >= 0) {
+        scX = (int)floorf(skyScX * loK);
+        scY = (int)floorf(skyScY * loK);
+        scW = (int)ceilf(skyScW * loK) + 1;
+        scH = (int)ceilf(skyScH * loK) + 1;
+    }
+    drawQuad(skyLo ? s_skyLoRtv : rtv,
+             (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
+             s_psSky, srvs,
+             (s_starSrv || waterActive || deformSrv || s_meanRGSrv ||
+              s_sunCacheSrv) ? 15 : 8,
              s_cbSky, &cb,
-             sizeof(cb), skyScX, skyScY, skyScW, skyScH);
+             sizeof(cb), scX, scY, scW, scH);
+    if (skyLo) {
+        // 上采样 blit: skyLo → 主 RT (bbox 区域双线性; 全屏 quad + 原
+        // scissor — bbox 外不写, 保持图片区)
+        ID3D11ShaderResourceView* upSrvs[1] = { s_skyLoSrv };
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSkyUp, upSrvs, 1,
+                 nullptr, nullptr, 0, skyScX, skyScY, skyScW, skyScH);
+    }
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1746,6 +1981,10 @@ void shutdown() {
     destroyScene();
     destroyCloudRT();
     destroyMeanRT();
+    destroySkyLoRT();          // (#2316令1方案①) 低分合成 RT
+    SAFE_RELEASE(s_psSkyUp);   // blit PS (热重载链)
+    SAFE_RELEASE(s_sunCacheSrv);   // (#2316令2) 太阳盘 cache
+    SAFE_RELEASE(s_sunCacheTex);
     dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
     SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
     SAFE_RELEASE(s_starSrv);
