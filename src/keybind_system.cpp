@@ -223,6 +223,7 @@ void KeyBindSystem::initDefaults() {
       {"close_popup", "关闭弹出窗口（设置/物理参数/粒子/截屏录屏面板）", "窗口",
        false},
       {"exit", "退出程序", "窗口", false},
+      {"open_install_dir", "用系统文件管理器打开安装目录", "窗口", false},
 
       // Settings (FIXED — cannot be rebound)
       {"toggle_settings", "打开/关闭设置界面", "设置", false},
@@ -427,6 +428,9 @@ void KeyBindSystem::initDefaults() {
        "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_ESCAPE, BIND_MOD_NONE, "exit", "Esc"},
       {BindInputType::Keyboard, GLFW_KEY_Q, BIND_MOD_NONE, "exit", "Q"},
+      // 打开安装目录(与关于页按钮共用入口 openInstallDir)
+      {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_CTRL | BIND_MOD_SHIFT,
+       "open_install_dir", "Ctrl+Shift+O"},
 
       // 3D查看器
       {BindInputType::Keyboard, GLFW_KEY_W, BIND_MOD_NONE, "fbx_zoom_in", "W"},

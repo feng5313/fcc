@@ -67,6 +67,11 @@ void renderContextMenu();
 // Render settings window (call inside ImGui frame, after main window End)
 void renderSettingsWindow();
 
+// 用系统文件管理器(资源管理器)打开 exe 所在目录 — 关于页按钮与
+// 快捷键 open_install_dir(默认 Ctrl+Shift+O) 共用入口。
+// 返回 false=打开失败(已弹 toast)。
+bool openInstallDir();
+
 // Check if settings window is open
 bool isSettingsOpen();
 

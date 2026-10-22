@@ -3971,6 +3971,24 @@ static std::string localExeDir() {
            : std::string(".");
 }
 
+bool openInstallDir() {
+  wchar_t exePath[MAX_PATH * 4];
+  UINT pn = GetModuleFileNameW(nullptr, exePath, MAX_PATH * 4);
+  if (pn > 0 && pn < MAX_PATH * 4) {
+    std::wstring dir(exePath);
+    size_t pos = dir.find_last_of(L"\\/");
+    if (pos != std::wstring::npos) {
+      dir.resize(pos);
+      HINSTANCE h = ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr,
+                                  nullptr, SW_SHOWNORMAL);
+      if (reinterpret_cast<INT_PTR>(h) > 32)
+        return true;
+    }
+  }
+  g_viewer.showToast(_("打开安装目录失败"));
+  return false;
+}
+
 LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
   LocalPkgResult r;
   // 路径规范化: 组件重组折叠重复分隔符(lexically_normal不折叠) + 消点;
@@ -6159,23 +6177,9 @@ void renderSettingsWindow() {
         bool busy = (phase == 1 || phase == 2);
         ImGui::BeginDisabled(busy);
         // 打开安装目录: 系统文件浏览器(资源管理器)打开 exe 所在目录
-        if (ImGui::Button(_("打开安装目录"))) {
-          wchar_t exePath[MAX_PATH * 4];
-          UINT pn = GetModuleFileNameW(nullptr, exePath, MAX_PATH * 4);
-          bool opened = false;
-          if (pn > 0 && pn < MAX_PATH * 4) {
-            std::wstring dir(exePath);
-            size_t pos = dir.find_last_of(L"\\/");
-            if (pos != std::wstring::npos) {
-              dir.resize(pos);
-              HINSTANCE h = ShellExecuteW(nullptr, L"open", dir.c_str(),
-                                          nullptr, nullptr, SW_SHOWNORMAL);
-              opened = reinterpret_cast<INT_PTR>(h) > 32;
-            }
-          }
-          if (!opened)
-            g_viewer.showToast(_("打开安装目录失败"));
-        }
+        // (快捷键 open_install_dir / Ctrl+Shift+O 共用入口)
+        if (ImGui::Button(_("打开安装目录")))
+          openInstallDir();
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("%s", _("在系统文件管理器中打开程序所在目录"));
         ImGui::SameLine();
