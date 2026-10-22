@@ -1304,6 +1304,7 @@
     "打包完成": "Instalador creado",
     "打包失败": "Error al empaquetar el instalador",
     "打开安装目录失败": "No se pudo abrir la carpeta de instalación",
+    "用系统文件管理器打开安装目录": "Abrir la carpeta de instalación en el explorador de archivos del sistema",
     "安装程序": "Instalador",
     "所有文件": "Todos los archivos",
     "错误: exe 目录下未找到任何可打包文件\n": "Error: no se encontraron archivos empaquetables junto al exe\n",
