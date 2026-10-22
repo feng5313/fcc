@@ -1353,7 +1353,7 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     // 矩形线框标志
     if (c.isRect)
       cobj["isRect"] = true;
-    // 局部物体属性 (默认布料不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
+    // 线框属性 (默认静物不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
     cobj["objectKind"] = (int)c.objectKind;
     // 线框独立物理参数
     if (c.physics.active) {
@@ -1389,7 +1389,7 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
     // 旧档4角isRect → 每直角4控制点的贝塞尔结构(精确直角, 禁折线)
     if (curve.isRect && curve.anchors.size() == 4)
       curve.anchors = rectCornerBezierAnchors(curve.anchors);
-    // 局部物体属?
+    // 线框属性
     {
       int k = cj.value("objectKind", (int)kDefaultObjectKind);
       curve.objectKind = objectKindFromInt(k);

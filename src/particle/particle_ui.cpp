@@ -2659,7 +2659,7 @@ void ParticleUI::renderUI() {
   };
   // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改
   // (#10231 风主令: "雨""雪雹""水波"按钮删除 — 雨/雪/冰雹走天气面板
-  // 「天空」属性的天气粒子; 水波走「局部物体属性=水面」的水波(涟漪特效)参数区)
+  // 「天空」属性的天气粒子; 水波走「线框属性=水面」的水波(涟漪特效)参数区)
   static const int kTypeBtnOrder[] = {
       (int)ParticleType::Leaf,  (int)ParticleType::Petal,
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
@@ -6672,7 +6672,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
 
 // ── 水波参数读写 — 数据源=当前图imageRipple条目(#10321独立"ripple"节,
-// 「局部物体属性=水面」分区编辑入口; API签名与旧槽实现保持不变) ──
+// 「线框属性=水面」分区编辑入口; API签名与旧槽实现保持不变) ──
 void ParticleUI::rippleWindScale(float &breeze, float &airwave) const {
     ParticleSettings rs;
     if (!loadRippleSettings(rs)) {

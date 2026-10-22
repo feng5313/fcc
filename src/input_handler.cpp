@@ -368,7 +368,7 @@ static void inputEnsureVkMap() {
 // ============================================================================
 // fcc 独立面板窗口统一枚举 — 输入层豁免的根治机制
 // ============================================================================
-// fcc 的 UI 面板(设置/物理参数/局部物体/粒子特效编辑/天气/关联提示/
+// fcc 的 UI 面板(设置/物理参数/线框设置/粒子特效编辑/天气/关联提示/
 // 崩溃报告/热重载报错/AI助手/截屏工具/性能面板/3D查看器/插件面板/
 // 右键菜单与下拉框…)都是 ImGui 独立窗口。输入层不再逐面板维护豁免
 // 名单, 统一遍历 ImGui 窗口表判定: 新增面板零改动自动纳入速退豁免。
@@ -1354,7 +1354,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           v.needsUpdate = true;
         }
       } else if (action == "edit_curve_physics") {
-        // 鼠标在控制点上时开关局部物体参数窗口；已打开时再按可关闭
+        // 鼠标在控制点上时开关线框设置窗口；已打开时再按可关闭
         if (isCurvePhysicsOpen() &&
             (g_overlay.hoverCurveIdx < 0 || g_overlay.hoverAnchorIdx < 0)) {
           closeCurvePhysicsParams();
@@ -1938,7 +1938,7 @@ static void processKeyboard(double curTime) {
             closePhysicsParams();
           break;
         }
-        // 局部物体参数：窗口已开则关闭（不依赖控制点悬停）
+        // 线框设置：窗口已开则关闭（不依赖控制点悬停）
         if (has("edit_curve_physics")) {
           if (isCurvePhysicsOpen())
             closeCurvePhysicsParams();
@@ -2719,7 +2719,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
       isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
     v.isDragging = false;
-    // 局部物体参数窗开启时仍更新控制点悬停，以便手柄显示放大版本
+    // 线框设置窗开启时仍更新控制点悬停，以便手柄显示放大版本
     if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
         v.baseW > 0) {
       float mx = (float)cursorPos.x;
@@ -4185,7 +4185,7 @@ void toggleOverlayWithResident() {
     }
   }
   if (g_overlay.visible)
-    v.showToast(_("右键画线框"));
+    v.showToast(_("按住右键画线框"));
   v.needsUpdate = true;
 }
 
