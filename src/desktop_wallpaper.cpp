@@ -40,12 +40,17 @@
 #include "image_save.h"
 #include "stb_image.h"
 #include "stb_image_write.h"
+#include "curve.h"             // 线框数据判定 (#2334 系统壁纸模式)
+#include "weather_system.h"    // weather::params() (#2334 天气数据判定)
+#include "adaptive_quality.h"  // aq::effectsDisabled/fastRenderBypass (#2334)
 
 #include <algorithm>
 #include <cmath>
+#include <dwmapi.h>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace fs = std::filesystem;
 
@@ -78,6 +83,7 @@ static DesktopWallpaperFitMode s_currentMode = DesktopWallpaperFitMode::Fit;
 // UTF-8 helpers：由 str_convert.h 提供
 // ---------------------------------------------------------------------------
 #include "str_convert.h"
+#include "platform_time.h"
 using namespace fcc;
 
 static std::string exeDirUtf8() {
@@ -1119,6 +1125,154 @@ static void killOtherDesktopInstances() {
 }
 
 // ---------------------------------------------------------------------------
+// 应用窗口覆盖率检测 (#2334) — 桌面壁纸模式帧率分档/跳渲染
+//   EnumWindows 枚举顶层窗口网格光栅化主屏求覆盖面积；排除本进程窗口、
+//   Progman/WorkerW/SHELLDLL_DefView（桌面本体）与不可见/最小化/cloaked 窗口。
+//   仅窗口属性查询（无跨进程消息），轮询缓存≥1s 主线程安全。
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr int kCovGridW = 48;   // 网格 48×27（阈值50/75%，±2%精度足够）
+constexpr int kCovGridH = 27;
+constexpr double kCovPollSec = 1.0;
+
+struct CovCtx {
+  std::vector<uint8_t>* cells;
+  int sw, sh;
+  int counted;       // 本次计入的窗口数(诊断)
+  int skippedCp;     // 跳过: cloaked/ghost(诊断)
+};
+
+double g_covLastPoll = -1e9;
+double g_covRatio = 0.0;  // 覆盖率 0..1（缓存）
+double g_covOverride = -1.0;  // ≥0=注入模拟覆盖率(测试/调试, env desktop.coverageOverride)
+int g_covTier = 0;        // 分档粘滞状态 0=无 1=20fps 2=10fps
+int g_covFull = 0;        // 全遮蔽粘滞状态（跳渲染）
+
+BOOL CALLBACK covEnumProc(HWND hwnd, LPARAM lParam) {
+  auto* ctx = reinterpret_cast<CovCtx*>(lParam);
+  if (hwnd == g_hwnd) return TRUE;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == GetCurrentProcessId()) return TRUE;
+  if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+  DWORD cloaked = 0;
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked,
+                                      sizeof(cloaked))) &&
+      cloaked) {
+    ctx->skippedCp++;
+    return TRUE;  // DWM 隐藏（最小化/其他虚拟桌面）不遮挡
+  }
+  wchar_t cls[64] = {};
+  GetClassNameW(hwnd, cls, 64);
+  if (!_wcsicmp(cls, L"Progman") || !_wcsicmp(cls, L"WorkerW") ||
+      !_wcsicmp(cls, L"SHELLDLL_DefView"))
+    return TRUE;  // 桌面 shell 本体不算应用窗口
+  RECT rc{};
+  if (!GetWindowRect(hwnd, &rc)) return TRUE;
+  // 与主屏（壁纸窗口所在屏）求交 → 光栅化进网格
+  int x0 = std::max<long>(rc.left, 0), x1 = std::min<long>(rc.right, ctx->sw);
+  int y0 = std::max<long>(rc.top, 0), y1 = std::min<long>(rc.bottom, ctx->sh);
+  if (x0 >= x1 || y0 >= y1) return TRUE;
+  // 过滤幽灵窗口(PseudoConsoleWindow/Thumbnail/占位壳等零可见面积窗口):
+  // 可见屏幕面积不足 1 格(主屏 3840×2160 单格≈35K px)不计覆盖
+  const long long cellPx =
+      ((long long)ctx->sw / kCovGridW) * ((long long)ctx->sh / kCovGridH);
+  if (((long long)(x1 - x0) * (y1 - y0)) < std::max<long long>(cellPx, 4096)) {
+    ctx->skippedCp++;
+    return TRUE;
+  }
+  int c0 = (int)((int64_t)x0 * kCovGridW / ctx->sw);
+  int c1 = (int)std::ceil((double)x1 * kCovGridW / ctx->sw);
+  int r0 = (int)((int64_t)y0 * kCovGridH / ctx->sh);
+  int r1 = (int)std::ceil((double)y1 * kCovGridH / ctx->sh);
+  auto& cells = *ctx->cells;
+  for (int r = r0; r < r1 && r < kCovGridH; ++r)
+    for (int c = c0; c < c1 && c < kCovGridW; ++c)
+      cells[(size_t)r * kCovGridW + c] = 1;
+  ctx->counted++;
+  return TRUE;
+}
+
+double coveragePoll() {
+  double now = platformGetTime();
+  if (now - g_covLastPoll >= kCovPollSec) {
+    g_covLastPoll = now;
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int sh = GetSystemMetrics(SM_CYSCREEN);
+    if (sw > 0 && sh > 0) {
+      static std::vector<uint8_t> cells;
+      cells.assign((size_t)kCovGridW * kCovGridH, 0);
+      CovCtx ctx{&cells, sw, sh, 0, 0};
+      EnumWindows(covEnumProc, (LPARAM)&ctx);
+      int covered = 0;
+      for (uint8_t v : cells) covered += v;
+      g_covRatio = (double)covered / ((double)kCovGridW * kCovGridH);
+      if (s_active)
+        dbgPrint("[desktop] coverage=%.3f (%d/%d) counted=%d ghostCp=%d\n",
+                 g_covRatio, covered, kCovGridW * kCovGridH,
+                 ctx.counted, ctx.skippedCp);
+    }
+  }
+  if (g_covOverride >= 0.0)
+    return g_covOverride;  // 注入值驱动分档状态机(测试/调试)
+  return g_covRatio;
+}
+
+/// 当前静态图片是否有 天气/水面/树林/草地/挂饰/布料/粒子 数据 (#2334)
+bool staticImageHasFxData() {
+  const auto& wp = weather::params();
+  if (wp.skyEnabled || wp.oceanEnabled) return true;  // 动态天空/3D海洋
+  if (wp.precipKind != 0 || wp.lightning > 0.0f) return true;  // 天气粒子联动
+  if (hasWaterSurfaceCurves()) return true;   // 水面（水波mask）
+  if (hasForestSwayCurves() || hasGrassSwayCurves()) return true;  // 树林/草地
+  if (hasOrnamentCurves()) return true;       // 挂饰
+  if (hasSoftbodyCurves(g_overlay.currentCurves())) return true;  // 布料
+  if (hasActiveParticleEffect()) return true;  // 粒子
+  return false;
+}
+
+}  // namespace
+
+double desktopWallpaperGetCoverageOverride() { return g_covOverride; }
+void desktopWallpaperSetCoverageOverride(double v) {
+  g_covOverride = v < 0.0 ? -1.0 : (v > 1.0 ? 1.0 : v);
+}
+
+double desktopWallpaperCoverage() { return coveragePoll(); }  // 检测本身不限驻留(调试可观测)
+
+int desktopWallpaperFpsCap() {
+  if (!s_active) return 0;
+  double cov = coveragePoll();
+  // 升档立即（>50%→20fps, >75%→10fps）；降档带迟滞防抖（≤70/≤45）
+  int raw = (cov > 0.75) ? 2 : (cov > 0.50) ? 1 : 0;
+  if (raw > g_covTier) {
+    g_covTier = raw;
+    dbgPrint("[desktop] coverage tier up -> %d (cov=%.3f)\n", g_covTier, cov);
+  } else if (g_covTier == 2 && cov <= 0.70) {
+    g_covTier = (cov > 0.50) ? 1 : 0;
+    dbgPrint("[desktop] coverage tier down -> %d (cov=%.3f)\n", g_covTier, cov);
+  } else if (g_covTier == 1 && cov <= 0.45) {
+    g_covTier = 0;
+    dbgPrint("[desktop] coverage tier down -> 0 (cov=%.3f)\n", cov);
+  }
+  return g_covTier == 2 ? 10 : (g_covTier == 1 ? 20 : 0);
+}
+
+bool desktopWallpaperFullyCovered() {
+  if (!s_active) return false;
+  double cov = coveragePoll();
+  if (!g_covFull && cov >= 0.995) {
+    g_covFull = 1;  // 全遮蔽 → 跳过渲染（无可见输出）
+    dbgPrint("[desktop] fully covered -> skip render (cov=%.3f)\n", cov);
+  } else if (g_covFull && cov <= 0.985) {
+    g_covFull = 0;
+    dbgPrint("[desktop] coverage restored -> resume render (cov=%.3f)\n", cov);
+  }
+  return g_covFull != 0;
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
@@ -1153,6 +1307,26 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
     return false;
   }
 
+  // #2334 静态图无 天气/水面/树林/草地/挂饰/布料/粒子 数据，或特效级别=无 —
+  // 用系统壁纸模式设置（live 画面与静图无异，fcc 驻留纯烧算力）；
+  // 视频/GIF/音乐为动态内容仍走 fcc。本进程不进桌面模式，仅设壁纸+记账。
+  const bool fxLevelOff = aq::effectsDisabled() || aq::fastRenderBypass();
+  if (!isLiveMedia && (!staticImageHasFxData() || fxLevelOff)) {
+    savePreviousWallpaper();
+    if (!applySystemWallpaper(wallPath, mode)) {
+      v.showToast(_("设为桌面背景失败"));
+      return false;
+    }
+    killOtherDesktopInstances();  // 终止旧桌面驻留进程
+    g_config.desktopWallpaperLive = false;
+    persistConfig(true, mediaPath, (int)mode);  // 含 settingsSaveNow
+    setAutorun(false);  // 无驻留进程则无需登录自启（恢复按 live=false 跳过）
+    v.showToast(_("已设为 桌面背景"));
+    dbgPrint("[desktop] system wallpaper mode (noData=%d fxOff=%d) path=%s\n",
+             (int)!staticImageHasFxData(), (int)fxLevelOff, mediaPath.c_str());
+    return true;
+  }
+
   // 在替换系统壁纸之前保存原壁纸（已有有效备份则不会覆盖）
   savePreviousWallpaper();
 
@@ -1179,6 +1353,7 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
     if (isLiveMedia) media::setVolume(0);
   }
 
+  g_config.desktopWallpaperLive = true;  // live 驻留模式（有数据且特效非无）#2334
   persistConfig(true, mediaPath, (int)mode);
   setAutorun(true);
   desktopWallpaperApplyWindow();
@@ -1271,6 +1446,11 @@ bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg) {
   if (!cliFlag) return false;
   if (!g_config.desktopWallpaperEnabled && g_config.desktopWallpaperPath.empty()) {
     dbgPrint("[desktop] --desktop-wallpaper but nothing saved\n");
+    return false;
+  }
+  if (!g_config.desktopWallpaperLive) {
+    // #2334 系统壁纸模式（无数据静图）：壁纸已由系统显示，无需 fcc 驻留恢复
+    dbgPrint("[desktop] system wallpaper mode, skip live restore\n");
     return false;
   }
 

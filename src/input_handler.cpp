@@ -1371,6 +1371,16 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "delete_all_curves") {
         // 删除全部线框已移至右键菜单, 禁止按键触发
         return;   // 单动作粒度=函数返回
+#ifdef _WIN32
+      } else if (action == "desktop_wallpaper_clone") {
+        desktopWallpaperEnable(DesktopWallpaperFitMode::Clone);
+      } else if (action == "desktop_wallpaper_fit") {
+        desktopWallpaperEnable(DesktopWallpaperFitMode::Fit);
+      } else if (action == "desktop_wallpaper_stretch") {
+        desktopWallpaperEnable(DesktopWallpaperFitMode::Stretch);
+      } else if (action == "desktop_wallpaper_cancel") {
+        desktopWallpaperDisable();
+#endif
       } else if (action == "delete_ctrl_point") {
         // 删除悬停的控制点(锚点), 默认D键(键鼠设置可自定义)
         if (editor::isEditorActive()) {

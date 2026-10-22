@@ -182,6 +182,8 @@ bool hasGroundSurfaceCurves();
 bool hasSkySurfaceCurves();
 /// 是否存在可用于障碍 mask 的「布料/静物/人脸/挂饰」线框
 bool hasObstacleCurves();
+/// 是否存在「挂饰」线框 (ObjectKind::Ornament, GPU 摆动)
+bool hasOrnamentCurves();
 /// 是否存在可用于风吹摆动的「树林/草地」线框
 bool hasWindSwayCurves();
 /// 是否存在「树林」线框 (Forest mask prebake)
