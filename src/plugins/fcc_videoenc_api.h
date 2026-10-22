@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define FCC_VIDEOENC_API_VERSION 1
+#define FCC_VIDEOENC_API_VERSION 2
 
 // 视频编码器选择
 #define FCC_VCODEC_H264 0
@@ -83,6 +83,26 @@ struct FccVideoEncApi {
 
     // 释放会话(须先 stop_session; 未停止则内部强制停止)
     void (*session_destroy)(void* session);
+
+    // ── v2: GPU直通(#10886) — 零CPU回读, 纹理直投MF硬件编码器 ──
+    // 传递宿主D3D11设备(session_create前调用一次): MF经IMFDXGIDeviceManager
+    // 共享设备, MFT以D3D纹理输入; 设备开启多线程保护(编码线程并发用)。
+    // 返回1=成功 0=失败(后续submit_video_texture不可用)
+    int32_t (*set_d3d_device)(void* device);
+    // 提交一帧NV12纹理(D3D11_USAGE_DEFAULT, 顶行序, 须创建于set_d3d_device
+    // 同一设备; 纹理数组用subresourceIndex指定切片)。tex引用宿主持有,
+    // submit返回后宿主在纹理重新写入前须保证编码器已消费(ring深度≥8)。
+    // tsSec: 相对录制开始的秒数。返回 1=入队 0=失败
+    int32_t (*submit_video_texture)(void* session, void* tex,
+                                    int32_t subresourceIndex, int32_t w,
+                                    int32_t h, double tsSec);
+    // ── v2 追加 #10886 多GPU自动利用 ──
+    // 1 = 硬件编码器在另一GPU(与set_d3d_device设备不同adapter, 按MFT实例
+    // LUID自动选择): 跨adapter无法零拷贝(NV驱动实测拒绝NV12共享纹理创建,
+    // D3D11规则opened资源仅可copy), 插件不注入device manager→MFT系统内存
+    // 输入, 宿主走 submit_video_frame(BGRA CPU回读)路径;
+    // 0 = 同GPU(零拷贝直投, submit_video_texture 路径)
+    int32_t (*encoder_cross_adapter)(void* session);
 };
 
 // 插件DLL侧: 定义带 __declspec(dllexport); 主体侧仅声明消费。

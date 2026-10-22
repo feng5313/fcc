@@ -236,7 +236,7 @@ void renderIndicator() {
         float rad = v.rotation * 3.14159265f / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bw = hw * c + hh * s, bh = hw * s + hh * c;
-        cx = icx + bw - 64.0f;  // 距图片右缘内缩
+        cx = icx + bw - 144.0f;  // 距图片右缘内缩(#2311风主指示: 左移80px)
         cy = icy - bh + 18.0f;  // 距图片顶缘内缩
     } else {
         const ImVec2 io = ImGui::GetIO().DisplaySize;

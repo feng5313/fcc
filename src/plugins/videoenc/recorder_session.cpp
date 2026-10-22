@@ -8,6 +8,7 @@
 // MF/COM 约束: 宿主主线程是 STA, MFStartup/编码器/sink 创建放编码线程
 // (MTA); MF 对象皆 agile, 跨线程 WriteSample 安全。
 // ============================================================================
+#include "mf_video_encoder.h"   // 含 d3d11.h (#10886 GPU直通)
 #include "recorder_session.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -312,6 +313,10 @@ RecorderSession::~RecorderSession() {
     audio_.stop();
     enc_.close();
     sink_.close();
+    if (rdStaging_) {
+        rdStaging_->Release();
+        rdStaging_ = nullptr;
+    }
     if (mfHeld_) mfRelease();  // 最后释放(stop 已 finalize; MF 对象存活至此)
 }
 
@@ -338,13 +343,14 @@ void RecorderSession::encoderThread() {
         return;
     }
 
-    // 帧消费主循环
+    // 帧消费主循环(NV12直通帧与BGRA帧同队列)
     for (;;) {
         QueuedFrame f;
         {
             std::unique_lock<std::mutex> lk(qMtx_);
-            qCv_.wait(lk,
-                      [this] { return stopping_.load() || !queue_.empty(); });
+            qCv_.wait(lk, [this] {
+                return stopping_.load() || !queue_.empty();
+            });
             if (!queue_.empty()) {
                 f = std::move(queue_.front());
                 queue_.pop_front();
@@ -374,12 +380,103 @@ void RecorderSession::encoderThread() {
     CoUninitialize();  // MF 引用由会话析构释放(须晚于 finalize)
 }
 
-bool RecorderSession::encodeOne(const QueuedFrame& f) {
-    if (failed_.load() || enc_.failed()) {
+// (#2311) NV12 staging回读能力自检: RTV向NV12双平面清已知值(Y=62,
+// UV=103,239) → 整帧CopyResource到NV12 staging → Map(0)按规范偏移
+// (base+pitchY*H, 色度pitch=pitchY)读回验证。RTX 2080Ti实测: Map(1)平面
+// 独立映射E_INVALIDARG、plane→R8拷贝静默no-op, 但Map(0)覆盖整分配可
+// 偏移直读色度; 异常驱动上此假设可能不成立 → canary失败自动降级BGRA路径。
+bool RecorderSession::probeNv12Readback(ID3D11Device* dev) {
+    if (!dev) return false;
+    ID3D11DeviceContext* ctx = nullptr;
+    dev->GetImmediateContext(&ctx);
+    if (!ctx) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 64; td.Height = 64; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_NV12; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* def = nullptr;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &def)) || !def) {
+        ctx->Release();
+        return false;
+    }
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    rd.Format = DXGI_FORMAT_R8_UNORM;
+    ID3D11RenderTargetView* yRtv = nullptr;
+    bool ok = SUCCEEDED(dev->CreateRenderTargetView(def, &rd, &yRtv)) && yRtv;
+    ID3D11RenderTargetView* uvRtv = nullptr;
+    if (ok) {
+        rd.Format = DXGI_FORMAT_R8G8_UNORM;
+        ok = SUCCEEDED(dev->CreateRenderTargetView(def, &rd, &uvRtv)) && uvRtv;
+    }
+    if (ok) {
+        float cy[4] = {62.f / 255.f, 0, 0, 0};
+        float cuv[4] = {103.f / 255.f, 239.f / 255.f, 0, 0};
+        ctx->ClearRenderTargetView(yRtv, cy);
+        ctx->ClearRenderTargetView(uvRtv, cuv);
+        D3D11_TEXTURE2D_DESC sd = td;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.BindFlags = 0;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* st = nullptr;
+        if (SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &st)) && st) {
+            ctx->CopyResource(st, def);
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+                const uint8_t* base = (const uint8_t*)m.pData;
+                // 多点采样: 首行/中间行 Y 与对应色度
+                const uint8_t* cb = base + (size_t)m.RowPitch * 64;
+                ok = base[10 * m.RowPitch + 10] == 62 &&
+                     cb[5 * m.RowPitch + 10] == 103 &&
+                     cb[5 * m.RowPitch + 11] == 239 &&
+                     cb[0] == 103 && cb[1] == 239;
+                ctx->Unmap(st, 0);
+            } else {
+                ok = false;
+            }
+            st->Release();
+        } else {
+            ok = false;
+        }
+    }
+    if (yRtv) yRtv->Release();
+    if (uvRtv) uvRtv->Release();
+    def->Release();
+    ctx->Release();
+    dbgPrint("[videoenc] NV12回读canary %s\n", ok ? "通过" : "失败(BGRA降级)");
+    return ok;
+}
+
+// (#2311) 静态成员: 设备级NV12回读能力(setD3dDevice自检一次)
+bool RecorderSession::s_nv12ReadbackOk = false;
+bool RecorderSession::s_nv12ReadbackChecked = false;
+
+bool RecorderSession::encodeOne(const QueuedFrame& f) {    if (failed_.load() || enc_.failed()) {
         // 编码器内部错误(ProcessInput等)需提升到会话级, 否则诊断串丢失
         if (err_.empty() && !enc_.error().empty()) err_ = enc_.error();
         failed_ = true;
         return false;
+    }
+    auto sampleCb = [this](IMFSample* s2) { return onEncodedSample(s2); };
+    // (#2311) NV12直通帧: GPU合成已信箱缩放+BT.709编码, 直接投编码器
+    if (f.nv12) {
+        if (!enc_.waitInput(3000, sampleCb)) {
+            if (!enc_.error().empty()) err_ = enc_.error();
+            failed_ = true;
+            return false;
+        }
+        if (!enc_.submitNV12(f.px.data(), f.px.size(), f.ts100ns)) {
+            if (!enc_.error().empty()) err_ = enc_.error();
+            failed_ = true;
+            return false;
+        }
+        pendingTs_.push_back(f.ts100ns);
+        if (!enc_.pump(sampleCb)) {
+            if (!enc_.error().empty()) err_ = enc_.error();
+            failed_ = true;
+            return false;
+        }
+        return true;
     }
     const uint8_t* src = f.px.data();
     if ((f.w > 0 && f.w != srcW_) || (f.h > 0 && f.h != srcH_)) {
@@ -394,7 +491,7 @@ bool RecorderSession::encodeOne(const QueuedFrame& f) {
     }
     bgraToNv12(src, outW_, outH_, nv12_.data());
     // 事件驱动(对齐已验证实现): 等 NeedInput 许可 → 投帧 → 泵取输出
-    auto sampleCb = [this](IMFSample* s2) { return onEncodedSample(s2); };
+    // (sampleCb 已在函数头声明, NV12直通分支共用)
     if (!enc_.waitInput(3000, sampleCb)) {
         if (!enc_.error().empty()) err_ = enc_.error();
         failed_ = true;
@@ -476,6 +573,80 @@ bool RecorderSession::submitVideo(const uint8_t* bgra, int w, int h,
     submitted_++;
     qCv_.notify_one();
     return true;
+}
+
+// (#2311) 宿主D3D11设备传入 + NV12回读能力canary自检(首次)
+bool RecorderSession::setD3dDevice(void* device) {
+    MfVideoEncoder::s_d3dDevice = (ID3D11Device*)device;
+    if (device && !s_nv12ReadbackChecked) {
+        s_nv12ReadbackChecked = true;
+        s_nv12ReadbackOk = probeNv12Readback((ID3D11Device*)device);
+    }
+    return device != nullptr;
+}
+
+// (#2311修复) NV12纹理主线程staging回读→内存帧入队。
+// ⚠ 须主线程调用(宿主exe于tickRecording主线程同步调用): GPU操作与宿主
+// 渲染同线程串行无死锁(编码线程GPU操作会与渲染线程驱动级互锁, 禁止)。
+// 回读布局: Map(0)覆盖整分配, Y紧排行拷贝; 色度在 base+pitchY*H,
+// 色度pitch=pitchY(canary已验证), 拷贝为紧凑交错UV行。
+bool RecorderSession::submitVideoTexture(ID3D11Texture2D* tex, int subresource,
+                                         int w, int h, double tsSec) {
+    if (!tex || w <= 0 || h <= 0) return false;
+    if (stopping_.load() || failed_.load() || !initOk_.load()) return false;
+    if (!s_nv12ReadbackOk || !MfVideoEncoder::s_d3dDevice) return false;
+    ID3D11Device* dev = MfVideoEncoder::s_d3dDevice;
+    // staging按尺寸重建(w/h与纹理一致; 独立纹理subresource=0)
+    if (!rdStaging_ || rdW_ != w || rdH_ != h) {
+        if (rdStaging_) rdStaging_->Release();
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)w; td.Height = (UINT)h;
+        td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_NV12;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &rdStaging_))) {
+            rdStaging_ = nullptr;
+            return false;
+        }
+        rdW_ = w; rdH_ = h;
+    }
+    ID3D11DeviceContext* ctx = nullptr;
+    dev->GetImmediateContext(&ctx);
+    if (!ctx) return false;
+    ctx->CopyResource(rdStaging_, tex);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    bool ok = SUCCEEDED(ctx->Map(rdStaging_, 0, D3D11_MAP_READ, 0, &m));
+    if (ok) {
+        const uint8_t* base = (const uint8_t*)m.pData;
+        const uint8_t* chroma = base + (size_t)m.RowPitch * h;
+        QueuedFrame f;
+        f.px.resize((size_t)w * h * 3 / 2);
+        uint8_t* dstY = f.px.data();
+        uint8_t* dstUV = f.px.data() + (size_t)w * h;
+        for (int r = 0; r < h; r++)
+            memcpy(dstY + (size_t)r * w, base + (size_t)r * m.RowPitch, w);
+        for (int r = 0; r < h / 2; r++)
+            memcpy(dstUV + (size_t)r * w,
+                   chroma + (size_t)r * m.RowPitch, w);
+        ctx->Unmap(rdStaging_, 0);
+        f.w = f.h = 0;  // 已是输出尺寸, 跳过回缩放
+        f.nv12 = true;
+        f.ts100ns = (int64_t)(tsSec * 10000000.0);
+        {
+            std::lock_guard<std::mutex> lk(qMtx_);
+            if (queue_.size() >= kMaxQueue) {  // 编码慢于采集 → 丢最旧帧
+                queue_.pop_front();
+                dropped_++;
+            }
+            queue_.push_back(std::move(f));
+        }
+        qCv_.notify_one();
+        submitted_++;
+    }
+    ctx->Release();
+    return ok;
 }
 
 bool RecorderSession::stop() {

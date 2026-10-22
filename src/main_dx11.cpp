@@ -1876,13 +1876,14 @@ int main(int argc, char **argv) {
     }
     double ms = (platformGetTime() - t0) * 1000.0;
     // expect: 各组 precompileShaders() 清单条数(代码核实; #2203 修正陈旧公式 —
-    // sky 6→4, ocean→5): render 全量17(内置2+overlay/cursor 5+hold/flip 3(#2235)
-    // +照片编辑器7)/核心7; softbody 6; ripples 5(含#2235 ps_copy); sway 3(vs+ps+
-    // csSwaySolver); ornament 2; sky 4(含 ps_mean); ocean 5(含#2180 grid两笔+
+    // sky 6→4, ocean→5): render 全量19(内置2+overlay/cursor 5+hold/flip 3(#2235)
+    // +照片编辑器7+capture合成2(#10886))/核心7; softbody 6; ripples 5(含#2235
+    // ps_copy); sway 3(vs+ps+csSwaySolver); ornament 2; sky 4(含 ps_mean);
+    // ocean 5(含#2180 grid两笔+
     // 波面信息图); oceanfft 7; contour 11(#2272 +cs_semantic_prior/final +
     // cs_seed_stats 数据驱动语义)。核心集=core7+6+5+3+2=23。
     const int expect = genCore ? (7 + 6 + 5 + 3 + 2)
-                               : (17 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 11);
+                               : (19 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 11);
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
@@ -3138,6 +3139,8 @@ int main(int argc, char **argv) {
     // CreateSwapChainForComposition(PREMULTIPLIED) GPU呈现; 合成走DWM
     // GPU零CPU拉伸零回读。overlay整窗WS_EX_TRANSPARENT穿透, 鼠标交互走
     // GetCursorPos全局轮询不受影响。
+    void captureSetFsSrv(ID3D11ShaderResourceView*);   // #10886 GPU直通录屏
+    captureSetFsSrv((r.fsRendered && r.fsSrv) ? r.fsSrv : nullptr);
     if (!s_fsOvlDead && r.fsRendered && r.fsSrv && r.fsW > 0 && r.fsH > 0) {
       if (r.fsSrv != s_fsSrvAdopted) {
         if (s_fsParticleTex)
@@ -7566,4 +7569,281 @@ int main(int argc, char **argv) {
   llm::shutdown();     // AI助手agent worker取消+join(先于debug-server停止)
   debugServerStop();  // 关闭调试服务socket+线程(优雅退出)
   fccForceExitNow(0, 200);
+}
+
+// ── #10886 GPU直通录屏: 主帧+FS粒子层 GPU合成到NV12纹理(零CPU回读) ──
+// 供 capture_recorder tickRecording 采集帧调用(主线程, Present前):
+// 渲染两次(先Y后UV, 同PS经CB.pass切换)到NV12纹理ring下一格,
+// 返回纹理(已AddRef)+subresource索引, 宿主直投MF硬件编码器
+// (IMFDXGIBuffer, 纹理须创建于编码器共享的同一D3D device)。
+// 注: NVIDIA驱动不支持NV12纹理数组(ArraySize>1, 实测E_INVALIDARG),
+// 故ring用8个独立ArraySize=1纹理。
+static ID3D11ShaderResourceView* s_capFsSrv = nullptr;   // FS层RT最新SRV(FS pass渲染后更新)
+static ID3D11ShaderResourceView* s_capFsSrvStale = nullptr;  // 已被FS释放的旧指针待清
+void captureSetFsSrv(ID3D11ShaderResourceView* srv) {
+    s_capFsSrv = srv;   // FS pass每渲染帧调用(nullptr=FS未渲染)
+}
+struct CapNv12 {
+    ID3D11Texture2D* tex[8] = {0};        // 独立NV12纹理ring(BIND_RENDER_TARGET)
+    ID3D11RenderTargetView* yRtv[8] = {0};  // Y平面 view (R8)
+    ID3D11RenderTargetView* uvRtv[8] = {0}; // UV平面 view (R8G8)
+    int w = 0, h = 0, ring = 8, next = 0;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11Buffer* cb = nullptr;
+    ID3D11SamplerState* samp = nullptr;
+} s_capNv12;
+
+static void capNv12Release() {
+    for (int i = 0; i < 8; i++) {
+        if (s_capNv12.tex[i]) s_capNv12.tex[i]->Release();
+        if (s_capNv12.yRtv[i]) s_capNv12.yRtv[i]->Release();
+        if (s_capNv12.uvRtv[i]) s_capNv12.uvRtv[i]->Release();
+    }
+    if (s_capNv12.vs) s_capNv12.vs->Release();
+    if (s_capNv12.ps) s_capNv12.ps->Release();
+    if (s_capNv12.cb) s_capNv12.cb->Release();
+    if (s_capNv12.samp) s_capNv12.samp->Release();
+    s_capNv12 = {};
+}
+
+static bool capNv12Ensure(int w, int h) {
+    if (!g_dx11.device || !g_dx11.context || w <= 0 || h <= 0) return false;
+    if (s_capNv12.tex[0] && s_capNv12.w == w && s_capNv12.h == h && s_capNv12.ps)
+        return true;
+    capNv12Release();
+    // 独立NV12纹理×8(帧ring): RT绑定渲染, MF编码器经DXGIBuffer消费
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w; td.Height = (UINT)h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_NV12;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    bool ok = true;
+    for (int i = 0; i < 8 && ok; i++) {
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_capNv12.tex[i]))) {
+            dbgPrint("[capture][gpu] NV12纹理创建失败(需VIDEO_SUPPORT设备)\n");
+            ok = false;
+            break;
+        }
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rd.Texture2D.MipSlice = 0;
+        rd.Format = DXGI_FORMAT_R8_UNORM;
+        ok = SUCCEEDED(g_dx11.device->CreateRenderTargetView(
+                s_capNv12.tex[i], &rd, &s_capNv12.yRtv[i]));
+        if (ok) {
+            rd.Format = DXGI_FORMAT_R8G8_UNORM;
+            ok = SUCCEEDED(g_dx11.device->CreateRenderTargetView(
+                    s_capNv12.tex[i], &rd, &s_capNv12.uvRtv[i]));
+        }
+    }
+    if (!ok) {
+        capNv12Release();
+        return false;
+    }
+    // VS: shaderMgr文件(与PS同, gen暖机预编译→运行期磁盘缓存命中;
+    // 内联串运行期首编会被#2228闸拒绝)
+    std::string vsSrc;
+    if (!shaderMgr::getSourceCopy(
+            "hlsl/backend/capture_compose_vs.hlsl", "dx11-capture", vsSrc))
+        return false;
+    ID3DBlob* vb = nullptr;
+    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vb) || !vb) return false;
+    HRESULT hr = g_dx11.device->CreateVertexShader(
+        vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &s_capNv12.vs);
+    vb->Release();
+    if (FAILED(hr) || !s_capNv12.vs) { capNv12Release(); return false; }
+    // PS: shaderMgr热重载体系加载
+    std::string psSrc;
+    if (!shaderMgr::getSourceCopy(
+            "hlsl/backend/capture_compose_ps.hlsl", "dx11-capture", psSrc))
+        return false;
+    ID3DBlob* pb = nullptr;
+    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &pb) || !pb)
+        return false;
+    hr = g_dx11.device->CreatePixelShader(
+        pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &s_capNv12.ps);
+    pb->Release();
+    if (FAILED(hr) || !s_capNv12.ps) { capNv12Release(); return false; }
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = 32;   // float4×2 (srcRect, opts)
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_capNv12.cb))) {
+        capNv12Release(); return false;
+    }
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    g_dx11.device->CreateSamplerState(&sd, &s_capNv12.samp);
+    if (!s_capNv12.samp) { capNv12Release(); return false; }
+    s_capNv12.w = w; s_capNv12.h = h;
+    return true;
+}
+
+// GPU合成一帧到NV12 ring: 源矩形(sx,sy,sw,sh)=主FB内裁剪区(全屏=0,0,FB);
+// 信箱fit到ow×oh。输出纹理(已AddRef)+subresource索引; false=管线不可用。
+bool captureComposeNV12GPU(int ow, int oh, int sx, int sy, int sw, int sh,
+                           bool includeUI, void** outTex, int* outSubres) {
+    if (!capNv12Ensure(ow, oh)) return false;
+    // 源纹理: 含UI=当前backbuffer(渲染目标); 否则=sceneSrv(渲染FB)
+    ID3D11ShaderResourceView* mainSrv = g_dx11.sceneSrv;
+    ID3D11Texture2D* bbTex = nullptr;
+    if (includeUI) {
+        ID3D11RenderTargetView* curRtv = nullptr;
+        g_dx11.context->OMGetRenderTargets(1, &curRtv, nullptr);
+        if (curRtv) {
+            ID3D11Resource* res = nullptr;
+            curRtv->GetResource(&res);
+            curRtv->Release();
+            if (res) {
+                bbTex = (ID3D11Texture2D*)res;   // 引用由res持有
+                ID3D11ShaderResourceView* srv = nullptr;
+                if (SUCCEEDED(g_dx11.device->CreateShaderResourceView(
+                        res, nullptr, &srv)))
+                    mainSrv = srv;
+                else { bbTex->Release(); bbTex = nullptr; }
+            }
+        }
+    }
+    if (!mainSrv) { if (bbTex) bbTex->Release(); return false; }
+    // 信箱fit: 源矩形→输出(宽高比保持, 居中, 外=黑=NV12 Y=16/UV=128)
+    float su = 1.0f / (float)g_dx11.width;
+    float sv = 1.0f / (float)g_dx11.height;
+    float srcAr = (float)sw / (float)sh;
+    float outAr = (float)ow / (float)oh;
+    float fu0, fv0, fu1, fv1;   // 输出uv内源内容区(信箱内矩形)
+    if (srcAr > outAr) {        // 源更宽: 上下黑边
+        float vh = outAr / srcAr;
+        fu0 = 0; fu1 = 1; fv0 = (1 - vh) * 0.5f; fv1 = fv0 + vh;
+    } else {                    // 源更高: 左右黑边
+        float uw = srcAr / outAr;
+        fu0 = (1 - uw) * 0.5f; fu1 = fu0 + uw; fv0 = 0; fv1 = 1;
+    }
+    // 信箱边清屏: NV12黑电平(Y=16, UV=128)
+    int idx = s_capNv12.next;
+    s_capNv12.next = (s_capNv12.next + 1) % s_capNv12.ring;
+    float clrY[4] = {16.0f / 255.0f, 0, 0, 0};
+    float clrUV[4] = {128.0f / 255.0f, 128.0f / 255.0f, 0, 0};
+    // 常量: pass0=Y, pass1=UV; srcRect=内容区映射到源uv
+    // (#2311修复) v翻转: VS的全屏quad在输出顶行处uv.y=1, 而srcRect.y=源顶行
+    // — 交换v0/v1使输出顶行采样源顶行(否则视频上下颠倒; white居中对称图
+    // 曾掩盖此bug, 风主风景图实测暴露)。FS层与主帧同uv采样, 一并翻正。
+    struct { float srcRect[4]; float opts[4]; } cbData;
+    cbData.srcRect[0] = (sx + 0.5f) * su;
+    cbData.srcRect[1] = (sy + (float)sh - 0.5f) * sv;
+    cbData.srcRect[2] = (sx + (float)sw - 0.5f) * su;
+    cbData.srcRect[3] = (sy + 0.5f) * sv;
+    ID3D11ShaderResourceView* fsSrv = s_capFsSrv;
+    bool hasFs = fsSrv && g_config.captureFullscreen;
+    // 保存/恢复渲染状态
+    ID3D11RenderTargetView* prevRtv = nullptr;
+    ID3D11DepthStencilView* prevDsv = nullptr;
+    g_dx11.context->OMGetRenderTargets(1, &prevRtv, &prevDsv);
+    D3D11_VIEWPORT prevVp[D3D11_VIEWPORT_AND_SCISSORRECT_MAX_INDEX + 1];
+    UINT prevVpN = 0;
+    g_dx11.context->RSGetViewports(&prevVpN, prevVp);
+    ID3D11VertexShader* prevVs = nullptr;
+    ID3D11PixelShader* prevPs = nullptr;
+    g_dx11.context->VSGetShader(&prevVs, nullptr, 0);
+    g_dx11.context->PSGetShader(&prevPs, nullptr, 0);
+    ID3D11SamplerState* prevSamp = nullptr;
+    g_dx11.context->PSGetSamplers(0, 1, &prevSamp);
+    ID3D11Buffer* prevCb = nullptr;
+    g_dx11.context->PSGetConstantBuffers(0, 1, &prevCb);
+    ID3D11ShaderResourceView* prevSrv[2] = {0, 0};
+    g_dx11.context->PSGetShaderResources(0, 2, prevSrv);
+    ID3D11InputLayout* prevIl = nullptr;
+    g_dx11.context->IAGetInputLayout(&prevIl);
+    D3D11_PRIMITIVE_TOPOLOGY prevTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    g_dx11.context->IAGetPrimitiveTopology(&prevTopo);
+    // (#2311根因修复) 隔离混合/模板/裁剪状态: compose在应用帧中途执行,
+    // 残留的预乘混合状态会使色度平面被错混合(U'=u+128*(1-v)→U≈V≈191,
+    // 白图偏粉/天空紫的证据链), scissor残留会裁掉绘制区。
+    ID3D11BlendState* prevBlend = nullptr;
+    FLOAT prevBlendFactor[4] = {0, 0, 0, 0};
+    UINT prevSampleMask = 0xFFFFFFFF;
+    g_dx11.context->OMGetBlendState(&prevBlend, prevBlendFactor,
+                                    &prevSampleMask);
+    ID3D11DepthStencilState* prevDs = nullptr;
+    UINT prevStencilRef = 0;
+    g_dx11.context->OMGetDepthStencilState(&prevDs, &prevStencilRef);
+    UINT prevScissorN = 0;
+    D3D11_RECT prevScissor[D3D11_VIEWPORT_AND_SCISSORRECT_MAX_INDEX + 1];
+    g_dx11.context->RSGetScissorRects(&prevScissorN, prevScissor);
+    g_dx11.context->OMSetBlendState(nullptr, prevBlendFactor, 0xFFFFFFFF);
+    g_dx11.context->OMSetDepthStencilState(nullptr, 0);
+    g_dx11.context->RSSetScissorRects(0, nullptr);
+    // 绘制 pass: 0=Y(全分辨率), 1=UV(半分辨率)
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(
+        D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(s_capNv12.vs, nullptr, 0);
+    g_dx11.context->PSSetShader(s_capNv12.ps, nullptr, 0);
+    g_dx11.context->PSSetSamplers(0, 1, &s_capNv12.samp);
+    g_dx11.context->PSSetConstantBuffers(0, 1, &s_capNv12.cb);
+    ID3D11ShaderResourceView* srvs[2] = {mainSrv,
+                                         hasFs ? fsSrv : nullptr};
+    g_dx11.context->PSSetShaderResources(0, 2, srvs);
+    // 信箱黑边: 先清屏两平面
+    g_dx11.context->ClearRenderTargetView(s_capNv12.yRtv[idx], clrY);
+    g_dx11.context->ClearRenderTargetView(s_capNv12.uvRtv[idx], clrUV);
+    for (int pass = 0; pass < 2; pass++) {
+        // 信箱内容区=viewport矩形(Y全幅; UV减半) — quad覆盖viewport, 黑边已清屏
+        float vx = fu0 * (float)ow, vy = fv0 * (float)oh;
+        float vw = (fu1 - fu0) * (float)ow, vh = (fv1 - fv0) * (float)oh;
+        if (pass == 1) {
+            vx *= 0.5f; vy *= 0.5f; vw *= 0.5f; vh *= 0.5f;
+        }
+        g_dx11.context->OMSetRenderTargets(
+            1, pass == 0 ? &s_capNv12.yRtv[idx] : &s_capNv12.uvRtv[idx],
+            nullptr);
+        D3D11_VIEWPORT vp = {vx, vy, vw, vh, 0, 1};
+        g_dx11.context->RSSetViewports(1, &vp);
+        // pass切换
+        cbData.opts[0] = hasFs ? 1.0f : 0.0f;
+        cbData.opts[1] = (float)pass;
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (SUCCEEDED(g_dx11.context->Map(s_capNv12.cb, 0,
+                                          D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            memcpy(m.pData, &cbData, sizeof(cbData));
+            g_dx11.context->Unmap(s_capNv12.cb, 0);
+        }
+        g_dx11.context->Draw(4, 0);
+    }
+    // 恢复状态
+    g_dx11.context->OMSetRenderTargets(1, &prevRtv, prevDsv);
+    g_dx11.context->RSSetViewports(prevVpN, prevVp);
+    g_dx11.context->VSSetShader(prevVs, nullptr, 0);
+    g_dx11.context->PSSetShader(prevPs, nullptr, 0);
+    g_dx11.context->PSSetSamplers(0, 1, &prevSamp);
+    g_dx11.context->PSSetConstantBuffers(0, 1, &prevCb);
+    g_dx11.context->PSSetShaderResources(0, 2, prevSrv);
+    g_dx11.context->IASetInputLayout(prevIl);
+    g_dx11.context->IASetPrimitiveTopology(prevTopo);
+    g_dx11.context->OMSetBlendState(prevBlend, prevBlendFactor,
+                                    prevSampleMask);
+    g_dx11.context->OMSetDepthStencilState(prevDs, prevStencilRef);
+    g_dx11.context->RSSetScissorRects(prevScissorN, prevScissorN ? prevScissor
+                                                                 : nullptr);
+    for (auto& p : prevSrv) if (p) p->Release();
+    if (prevVs) prevVs->Release();
+    if (prevPs) prevPs->Release();
+    if (prevSamp) prevSamp->Release();
+    if (prevCb) prevCb->Release();
+    if (prevIl) prevIl->Release();
+    if (prevRtv) prevRtv->Release();
+    if (prevDsv) prevDsv->Release();
+    if (prevBlend) prevBlend->Release();
+    if (prevDs) prevDs->Release();
+    if (mainSrv != g_dx11.sceneSrv) mainSrv->Release();
+    if (bbTex) bbTex->Release();
+    s_capNv12.tex[idx]->AddRef();
+    *outTex = s_capNv12.tex[idx];
+    *outSubres = 0;   // 独立纹理恒为0
+    return true;
 }

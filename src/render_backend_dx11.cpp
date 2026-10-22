@@ -2247,6 +2247,10 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {render::kBlurPSSrc(), "ps_5_0"},
         {render::kBeautySmoothPSSrc(), "ps_5_0"},
         {render::kBeautyAdjustPSSrc(), "ps_5_0"},
+        // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
+        // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
+        {shaderMgr::getSource("hlsl/backend/capture_compose_vs.hlsl", "dx11-capture"), "vs_5_0"},
+        {shaderMgr::getSource("hlsl/backend/capture_compose_ps.hlsl", "dx11-capture"), "ps_5_0"},
     };
     // 核心条数: 内置2(precompileBuiltinShaders) + overlay3 + cursor2 = 7;
     // coreOnly 安装最小集只编到 cursorPS(第5项), hold/编辑器留给运行期。

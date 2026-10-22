@@ -1,9 +1,10 @@
 // ============================================================================
 // mf_video_encoder.h — Media Foundation 硬件视频编码器 (H.264/HEVC)
 //
-// 仅硬件 MFT(MFT_ENUM_FLAG_HARDWARE|SORTANDFILTER): NVIDIA NVENC /
-// Intel QSV / AMD AMF。系统内存 NV12 输入(参考 avif_hw_mf.cpp 已验证的
-// "系统内存模式全链路正常"结论, 不注入 D3D 设备)。
+// 仅硬件 MFT(MFT_ENUM_FLAG_HARDWARE): NVIDIA NVENC / Intel QSV / AMD AMF。
+// 系统内存 NV12 输入。⚠ 不注入 D3D device manager(SET_D3D_MANAGER):
+// 实测注入后 NVIDIA MFT 色度损坏(U==V), 故 GPU 帧走主线程 staging 回读
+// (recorder_session.submitVideoTexture) → 内存NV12 → submitNV12。
 //
 // 异步 MFT 事件泵驱动: METransformNeedInput → 允许 ProcessInput,
 // METransformHaveOutput → ProcessOutput 取样本回调。同步 MFT 直投/轮询。
@@ -22,6 +23,8 @@
 #include <mftransform.h>
 #include <mfidl.h>
 #include <mferror.h>   // MF_E_NO_EVENTS_AVAILABLE / MF_E_TRANSFORM_NEED_MORE_INPUT
+#include <d3d11.h>     // #10886 GPU直通(ID3D11Device/ID3D11Texture2D)
+#include <d3d10.h>     // ID3D10Multithread(设备多线程保护)
 
 namespace videoenc {
 
@@ -42,6 +45,18 @@ public:
     // 紧凑 NV12 (stride=w): Y 平面 w*h + UV 交错 w*h/2
     // ts100ns: 相对录制开始的 100ns 单位时间戳
     bool submitNV12(const uint8_t* nv12, size_t len, int64_t ts100ns);
+
+    // ── 宿主D3D设备(set_d3d_device传入; NV12纹理GPU回读用) ──
+    // ⚠ 永不注入 MFT_MESSAGE_SET_D3D_MANAGER: 实测(RTX2080Ti/NV MFT)
+    // 注入后色度平面损坏(U==V, 纹理/内存两输入皆损), 不注入则颜色正确。
+    // GPU帧经 submitVideoTexture 主线程staging回读为内存NV12后走 submitNV12。
+    static struct ID3D11Device* s_d3dDevice;
+
+    // ── #10886 多GPU自动利用 ──
+    // 选中MFT实例属另一GPU(与s_d3dDevice不同adapter)=true: 跨adapter无法零
+    // 拷贝(NV驱动实测拒绝NV12共享纹理创建), 不注入device manager→MFT系统
+    // 内存输入, 宿主走 submit_video_frame CPU回读路径
+    bool crossAdapter() const { return crossAdapter_; }
 
     // 等待输入许可(异步 MFT 盲喂返回 MF_E_NOTACCEPTING — NVIDIA 实测),
     // 期间持续泵事件; maxMs 上限。同步 MFT 恒 true。
@@ -154,6 +169,12 @@ private:
         snprintf(buf, sizeof(buf), "%s: 0x%08lX", what, (unsigned long)hr);
         err_ = buf;
     }
+
+    // #10886 多GPU: 选择块按activation属性LUID判定编码器归属adapter
+    bool crossAdapter_ = false;
+    int selLuidHi_ = 0;        // 选中MFT instance的adapter LUID(init记录)
+    unsigned selLuidLo_ = 0;
+    bool haveSelLuid_ = false;
 
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
     Microsoft::WRL::ComPtr<IMFMediaEventGenerator> events_;

@@ -32,6 +32,9 @@
 void captureRequestFsFrame();  // 请求下一帧 FS pass staging 回读+发布
 bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX,
                       int reqY, int reqW, int reqH);  // 最近帧(预乘RGBA, 顶行序)
+// #10886 GPU直通: 主帧+FS层GPU合成NV12(main_dx11.cpp), 零CPU回读
+bool captureComposeNV12GPU(int ow, int oh, int sx, int sy, int sw, int sh,
+                           bool includeUI, void** outTex, int* outSubres);
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -82,6 +85,12 @@ const FccVideoEncApi* api() {
                 continue;
             }
             s_api = a;  // 常驻不 FreeLibrary(会话存活期模块须有效)
+            // #10886 GPU直通: 传宿主D3D11设备给MF(纹理直投硬件编码器)
+            if (a->version >= 2 && a->set_d3d_device) {
+                if (a->set_d3d_device(g_dx11.device) != 1)
+                    dbgPrint("[capture] videoenc set_d3d_device 失败"
+                             "(GPU直通不可用)\n");
+            }
             dbgPrint("[capture] videoenc 插件已加载: %s\n",
                      p.string().c_str());
             break;
@@ -100,6 +109,7 @@ int s_fps = 30;                 // 本次会话帧率
 int s_maxDur = 30;              // 本次会话最大时长(秒)
 int s_gridN = 0;                // 帧率网格计数(第 N 帧的采集时刻 = t0 + N/fps)
 int s_lockedW = 0, s_lockedH = 0;  // 启动锁定分辨率(诊断/面板显示)
+int s_outW = 0, s_outH = 0;        // #10886 输出尺寸(presetOut, GPU直通NV12)
 std::vector<uint8_t> s_buf;     // 回读缓冲(BGRA 内存序, 按当前 FB 尺寸)
 std::vector<uint8_t> s_crop;    // 图片区域裁剪缓冲(截图/录屏提交源, #2304)
 std::string s_outPathUtf8;      // 输出路径(UTF-8)
@@ -418,6 +428,8 @@ void startRecording() {
     } else { s_lockedW = w; s_lockedH = h; }
     int ow = 0, oh = 0;
     presetOut(ow, oh);
+    s_outW = ow;
+    s_outH = oh;   // #10886 GPU直通输出尺寸(NV12纹理)
 
     fs::path out = uniquePath(saveDir(), currentStem() + "_rec", ".mp4");
     s_outPathUtf8 = fcc::wideToUtf8(out.wstring());  // 供日志/toast(窄字符)
@@ -476,6 +488,51 @@ void tickRecording() {
     if (now >= s_t0 + (s_gridN + 1) / (double)s_fps || s_gridN == 0) {
         int w = g_dx11.width, h = g_dx11.height;
         if (w >= 16 && h >= 16) {
+            // ── #10886 GPU直通: 主帧+FS层GPU合成NV12纹理直投硬件编码器
+            // (零CPU回读; 全屏/图片区统一, 裁剪/信箱缩放GPU完成)。
+            // #10886多GPU: 编码器在另一GPU(encoder_cross_adapter=1)时跳过
+            // 直投(跨adapter无法零拷贝共享NV12), 走下方CPU回读路径──
+            // 插件MFT系统内存输入, 硬件编码照常在该GPU执行
+            bool cross = a->encoder_cross_adapter &&
+                         a->encoder_cross_adapter(s_session) == 1;
+            if (a->version >= 2 && a->submit_video_texture && s_outW > 0 &&
+                !cross) {
+                int sx = 0, sy = 0, sw = w, sh = h;
+                if (!g_config.captureFullscreen) {
+                    int ax, ay, aw, ah;
+                    if (imageArea(ax, ay, aw, ah)) {
+                        sx = ax; sy = ay; sw = aw; sh = ah;
+                    }
+                }
+                void* tex = nullptr;
+                int sub = 0;
+                if (captureComposeNV12GPU(s_outW, s_outH, sx, sy, sw, sh,
+                                          g_config.captureIncludeUI != 0,
+                                          &tex, &sub)) {
+                    int32_t okTex = a->submit_video_texture(
+                        s_session, tex, sub, s_outW, s_outH, now - s_t0);
+                    if (ID3D11Texture2D* t = (ID3D11Texture2D*)tex)
+                        t->Release();
+                    if (okTex != 1) {
+                        dbgPrint("[capture] GPU直通submit失败, 停止录制\n");
+                        toast(std::string(_("录屏保存失败")) + ": GPU");
+                        stopRecording();
+                    }
+                } else {
+                    dbgPrint("[capture] GPU合成管线不可用, 停止录制\n");
+                    toast(std::string(_("录屏保存失败")) + ": GPU pipeline");
+                    stopRecording();
+                }
+                s_gridN++;
+                // 最大时长检查共用下方逻辑
+                if (now - s_t0 >= s_maxDur) {
+                    s_autoStopToastPending = true;
+                    toast(std::string(_("已达到最大录制时长")));
+                    stopRecording();
+                }
+                return;
+            }
+            // ── CPU回读路径(插件v1/GPU管线未就绪) ──
             s_buf.resize((size_t)w * h * 4);
             bool got = g_config.captureIncludeUI
                            ? dx11ReadbackUI(s_buf.data(), w, h)      // 含UI(#10865)

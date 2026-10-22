@@ -21,13 +21,54 @@
 #include <mferror.h>
 #include <icodecapi.h>
 #include <codecapi.h>
+#include <dxgi1_2.h>  // #10886多GPU: LUID匹配(IDXGIDevice/IDXGIAdapter1/
+                      // DXGI_ADAPTER_DESC1.AdapterLuid); 勿用<dxgi.h>=DX7古董头
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "dxgi.lib")
 
 #include "../../log.h"
 
 namespace videoenc {
+
+// ── #10886 多GPU辅助: adapter LUID判定(字段名AdapterLuid, SDK shared\dxgi.h
+// 权威定义; GetAdapter出参IDXGIAdapter*, QI IDXGIAdapter1取Desc1) ──
+static bool deviceAdapterLuid(IUnknown* dev, LUID* out) {
+    IDXGIDevice1* dxgiDev = nullptr;
+    if (FAILED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dxgiDev)) ||
+        !dxgiDev)
+        return false;
+    IDXGIAdapter* ad = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(dxgiDev->GetAdapter(&ad)) && ad) {
+        DXGI_ADAPTER_DESC d = {};
+        if (SUCCEEDED(ad->GetDesc(&d))) { *out = d.AdapterLuid; ok = true; }
+        ad->Release();
+    }
+    dxgiDev->Release();
+    return ok;
+}
+
+// MFT activation对象的所属adapter LUID(mfapi.h MFT_ENUM_ADAPTER_LUID blob;
+// 硬件枚举per-adapter实例携带; 无属性=不可判定)
+static bool activationLuid(IMFActivate* act, LUID* out) {
+    IMFAttributes* attrs = nullptr;
+    if (FAILED(act->QueryInterface(__uuidof(IMFAttributes), (void**)&attrs)) ||
+        !attrs)
+        return false;
+    UINT8 buf[16] = {};
+    UINT32 cb = 0;
+    HRESULT hr = attrs->GetBlob(MFT_ENUM_ADAPTER_LUID, buf, (UINT32)sizeof(buf), &cb);
+    attrs->Release();
+    if (FAILED(hr) || cb < sizeof(LUID)) return false;
+    *out = *(const LUID*)buf;
+    return true;
+}
+
+static bool luidEq(const LUID& a, const LUID& b) {
+    return a.HighPart == b.HighPart && a.LowPart == b.LowPart;
+}
 
 // codec 索引 → MF 输出子类型(用 SDK 权威 GUID; 手写表曾把 H264 写成
 // FCC('H263')/HEVC 写成非 FCC('HEVC'), 导致硬件枚举返回空)
@@ -71,7 +112,54 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
         if (acts) CoTaskMemFree(acts);
         return false;
     }
-    HRESULT hr = acts[0]->ActivateObject(IID_PPV_ARGS(&mft_));
+    // #10886多GPU + #2311: 编码器instance选择 — 优先**非**渲染adapter的
+    // 实例(把编码负载offload到空闲GPU, 风主#2311指示; 系统内存输入天然
+    // 跨adapter); 无其他GPU实例时用渲染adapter实例; 都无=[0]。
+    UINT32 pick = 0;
+    crossAdapter_ = false;
+    haveSelLuid_ = false;
+    dbgPrint("[videoenc][enc] 多GPU枚举: n=%u s_d3dDevice=%p\n", n,
+             (void*)s_d3dDevice);
+    if (s_d3dDevice && n > 1) {
+        LUID renderLuid = {};
+        if (deviceAdapterLuid(s_d3dDevice, &renderLuid)) {
+            dbgPrint("[videoenc][enc] 多GPU枚举: n=%u renderLuid=%08lX:%08lX\n",
+                     n, (unsigned long)renderLuid.HighPart,
+                     (unsigned long)renderLuid.LowPart);
+            for (UINT32 i = 0; i < n; i++) {
+                LUID al = {};
+                bool has = activationLuid(acts[i], &al);
+                dbgPrint("[videoenc][enc] instance[%u] luid=%s "
+                         "%08lX:%08lX\n",
+                         i, has ? "有" : "无", (unsigned long)al.HighPart,
+                         (unsigned long)al.LowPart);
+                if (has && !luidEq(al, renderLuid)) {
+                    pick = i;
+                    break;
+                }
+            }
+            if (pick != 0)
+                dbgPrint("[videoenc][enc] 多GPU: 编码offload到空闲GPU"
+                         " instance[%u/%u]\n",
+                         pick, n);
+        }
+    }
+    if (s_d3dDevice) {
+        LUID selL = {};
+        if (activationLuid(acts[pick], &selL)) {
+            selLuidHi_ = selL.HighPart;
+            selLuidLo_ = (unsigned)selL.LowPart;
+            haveSelLuid_ = true;
+            LUID renderLuid = {};
+            if (deviceAdapterLuid(s_d3dDevice, &renderLuid) &&
+                !luidEq(selL, renderLuid)) {
+                crossAdapter_ = true;
+                dbgPrint("[videoenc][enc] 多GPU自动利用: 编码器在另一GPU,"
+                         " 启用共享句柄路径\n");
+            }
+        }
+    }
+    HRESULT hr = acts[pick]->ActivateObject(IID_PPV_ARGS(&mft_));
     for (UINT32 i = 0; i < n; i++) acts[i]->Release();
     CoTaskMemFree(acts);
     if (FAILED(hr) || !mft_) return fail("ActivateObject", hr);
@@ -119,6 +207,25 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
             codecApi->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
             VariantClear(&v);
         }
+    }
+
+    // (#2311根因修复) 永不注入 MFT_MESSAGE_SET_D3D_MANAGER:
+    // 实测(RTX 2080Ti + NVIDIA H.264 MFT)注入后色度平面损坏(U==V,
+    // DXGISurfaceBuffer纹理输入与系统内存输入皆损, 信箱清屏值128也漂移为
+    // 191), 不注入则颜色精确正确(红图E2E铁证)。GPU合成帧改由宿主主线程
+    // staging回读NV12后走系统内存输入(编码器GPU硬件加速不受影响)。
+    // 多GPU: 系统内存输入天然跨adapter(编码器照常在其GPU执行)。
+    if (s_d3dDevice) {
+        // 主设备开多线程保护(主线程回读与渲染并发使用)
+        if (ID3D10Multithread* mt10 = nullptr;
+            SUCCEEDED(s_d3dDevice->QueryInterface(
+                __uuidof(ID3D10Multithread), (void**)&mt10)) && mt10) {
+            mt10->SetMultithreadProtected(TRUE);
+            mt10->Release();
+        }
+        if (crossAdapter_)
+            dbgPrint("[videoenc][enc] 多GPU: 编码器在另一GPU, "
+                     "系统内存输入(硬件编码照常在该GPU执行)\n");
     }
 
     // 类型协商: 先 Output(编码码流) 后 Input(NV12)
@@ -249,6 +356,11 @@ bool MfVideoEncoder::submitNV12(const uint8_t* nv12, size_t len,
     return true;
 }
 
+// (#2311修复) submitNV12Tex 已删除: SET_D3D_MANAGER 注入会使 NVIDIA MFT
+// 色度损坏(U==V, 纹理/内存输入皆损), 无 manager 则颜色正确。GPU 合成帧由
+// RecorderSession::submitVideoTexture 在主线程 staging 回读为内存 NV12 后
+// 走 submitNV12(系统内存输入, 编码器GPU照常硬件加速)。
+
 void MfVideoEncoder::close() {
     if (mft_) {
         mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -259,4 +371,7 @@ void MfVideoEncoder::close() {
 }
 
 }  // namespace videoenc
+
+// #10886 GPU直通: 静态D3D设备定义(宿主set_d3d_device写入)
+ID3D11Device* videoenc::MfVideoEncoder::s_d3dDevice = nullptr;
 

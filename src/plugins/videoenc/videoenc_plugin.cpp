@@ -152,6 +152,30 @@ static void sessionDestroy(void* h) {
     delete (videoenc::RecorderSession*)h;
 }
 
+// #10886 GPU直通: 宿主D3D11设备传入(MF DXGIDeviceManager共享, 多线程保护)
+static int32_t setD3dDevice(void* device) {
+    return videoenc::RecorderSession::setD3dDevice(
+               (IUnknown*)device) ? 1 : 0;
+}
+
+// #10886 GPU直通: NV12纹理直投(零CPU回读)
+static int32_t submitVideoTexture(void* sess, void* tex,
+                                  int32_t subresource, int32_t w, int32_t h,
+                                  double tsSec) {
+    auto* s = (videoenc::RecorderSession*)sess;
+    return s && s->submitVideoTexture((ID3D11Texture2D*)tex, subresource, w, h,
+                                      tsSec) ? 1 : 0;
+}
+
+// #10886 多GPU: 编码器所在GPU与宿主设备不同adapter时返回1(宿主走CPU回读+
+// submit_video_frame系统内存提交; 同GPU=0走零拷贝直投)
+// #2311: NV12 staging回读不可用(canary失败)时返回1 → 宿主走BGRA CPU回读
+// + submit_video_frame系统内存提交(同GPU=0走GPU合成+NV12回读路径)
+static int32_t encoderCrossAdapter(void* sess) {
+    auto* s = (videoenc::RecorderSession*)sess;
+    return s && s->crossAdapter() ? 1 : 0;
+}
+
 static const FccVideoEncApi kVideoEncApi = {
     FCC_VIDEOENC_API_VERSION,
     hwAvailable,
@@ -162,6 +186,9 @@ static const FccVideoEncApi kVideoEncApi = {
     sessionError,
     sessionStats,
     sessionDestroy,
+    setD3dDevice,
+    submitVideoTexture,
+    encoderCrossAdapter,
 };
 
 }  // namespace

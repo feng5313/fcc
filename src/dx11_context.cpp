@@ -620,7 +620,10 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     double t1 = platformGetTime();
     HRESULT hr = s_pD3D11CreateDevice(selAd,
         selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-        0, fls, 2, D3D11_SDK_VERSION,
+        // #10886 GPU直通录屏: VIDEO_SUPPORT解锁NV12纹理(合成RT+MF硬编输入),
+        // BGRA_SUPPORT保B8G8R8A8纹理采样; 对普通渲染零影响
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        fls, 2, D3D11_SDK_VERSION,
         &g_dx11.device, flOut, &g_dx11.context);
     double t2 = platformGetTime();
     if (lk) gpuInitLockRelease();
