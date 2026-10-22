@@ -1412,19 +1412,21 @@ void ParticleSystem::computeFishDomain() {
         }
     }
     fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
-    // #9361 维度
+    // #9361 维度 — 上限245760(#2327 v10): bioCells区尾[245760,262144)保留给
+    // 鸟群专用空间哈希网格(common/bird_grid.hlsl, 16384格×16槽), 鱼格数收缩
+    // ≤245760防重叠(aspect=1方图64³=262144恰好占满, shrink兜底自动让位)。
     const float wDom = std::max(mx[0] - mn[0], 1.0f);
     const float hDom = std::max(mx[1] - mn[1], 1.0f);
     const float aspect = wDom / hDom;
     const float amax = std::max(aspect, 1.0f / aspect);
-    float k = std::cbrt(262144.0f / amax);
+    float k = std::cbrt(245760.0f / amax);
     k = std::clamp(k, 24.0f, 64.0f);
     float nx = std::round(k * std::max(aspect, 1.0f));
     float ny = std::round(k * std::max(1.0f / aspect, 1.0f));
     float nz = std::min(nx, ny);
     double total = (double)nx * (double)ny * (double)nz;   // 取整溢出防御
-    if (total > 262144.0) {
-        const float shrink = (float)(262144.0 / total);
+    if (total > 245760.0) {
+        const float shrink = (float)(245760.0 / total);
         const float c3 = std::cbrt(shrink);
         nx = std::max(std::floor(nx * c3), 24.0f);
         ny = std::max(std::floor(ny * c3), 24.0f);

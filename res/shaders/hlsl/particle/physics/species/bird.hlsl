@@ -155,6 +155,11 @@
         float spacing = 8.0 * m2pxB;   // 编队间距≈8m(300米基准)
         float flockSeed = 0.0;
         bool chase7 = false;   // 椋鸟7掉队标志(群分支槽位段赋值) — seek块限幅用
+        // v10 boids成员期望速度(bsv7网格邻居段赋值, seek块速度匹配专路消费)
+        float3 boidsDirB7 = float3(1.0, 0.0, 0.0);
+        float  boidsSpdB7 = 0.0;
+        bool   boidsMemB7 = false;
+        float  headKbB7 = 2.6;   // v10b: 头鸟槽位恢复系数(默认=其他鸟群; 椋鸟段温和化)
 
         if(!isFlock){
             // === 单鸟: 前向航路点走廊 (避免原地转向) ===
@@ -458,71 +463,15 @@
             // 航向由seek力自然对齐 (锚点运动方向数值微分已废弃)
             // 编队偏移 (世界系近似: 以锚点航向≈X为主, 简化为水平排布+深度)
             if(bsv==7){
-                // 椋鸟(#2327v5): 解析鸟浪球槽位(风主#10931钦定弃用鱼式涌现邻域链
-                // — 链式跟随易成线状, 对椋鸟不合适) — hash连续球壳分布(群边界清晰,
-                // 支持任意群规模至5000) + 前区壳加密(4.7%成员置于行进向fw≥0.44前
-                // 壳=前缘密度+20%轮廓锋面) + 三半轴双频拍频强调制(周期24-88s,
-                // 压扁/拉长交替=整体清晰形不断自动随机变化, 破圆柱) + 方位2/3阶
-                // 瓣波(轮廓起皱非圆) + 沿航向相干行波(鸟浪涌动)。密度×4: RM基准
-                // 21m(rmM7)。掉队孤鸟: 槽距>1.8RM → ×3巡航直追槽位(#10931)。
-                float RM = rmM7;
-                // 局部系: fwd=锚速向(群前缘), sd=水平侧, up=垂直
+                // === 椋鸟 v10 murmuration: 真邻居交互(风主#10931/#10942/#10943) ===
+                // 撤废v7-v9解析槽位(每鸟hash固定"经纬度"绑椭球壳=固定3D模型
+                // 整体旋转感/零相邻传递) — 改鸟专用空间哈希网格(common/bird_grid)
+                // + boids拓扑邻居力: 对齐主导(速度匹配)+内聚弱+分离; 转向从头鸟
+                // 经邻居链式传播(emaDir低通=传播延迟) = 真鸟浪波; 群形由局部交互
+                // 涌现(压缩/拉丝/翻卷), 无刚性椭球。多发射器互为邻居=涌现一群。
+                // 邻居过滤仅"椋鸟7"(跨发射器); 头鸟(v9航线锚点引导)/掉队回收保留。
                 float3 fwdA7 = anchorVel / max(length(anchorVel), 1e-3);
-                float3 sdA7 = normalize(cross(float3(0.0, 1.0, 0.0), fwdA7) + float3(1e-4, 0.0, 0.0));
-                float3 upA7 = cross(fwdA7, sdA7);
-                // 成员hash槽位(seed派生稳定; 连续域=天然支持5000+无槽位耗尽)
-                float h1 = frac(sin(seed * 0.1913) * 43758.5453);
-                float h2 = frac(sin(seed * 0.3117) * 43758.5453);
-                float h3 = frac(sin(seed * 0.2711) * 43758.5453);
-                float h4 = frac(sin(seed * 0.4141) * 43758.5453);
-                float h5 = frac(sin(seed * 0.5387) * 43758.5453);
-                float3 dir7;
-                if(h4 < 0.047){
-                    // 前区壳成员: fw∈[0.44,1.0]边缘环带(前壳加密=+20%锋面轮廓)
-                    float fw7 = 0.44 + 0.56 * h1;
-                    float rr7 = sqrt(max(0.0, 1.0 - fw7 * fw7));
-                    float aa7 = h5 * 6.2832;
-                    dir7 = float3(cos(aa7) * rr7, sin(aa7) * rr7 * 0.85, fw7);
-                } else {
-                    // 全群成员: 单位球hash均匀; fwd分量微后偏0.06平衡前壳增密重心
-                    float ct7 = 1.0 - 2.0 * h1;
-                    float st7 = sqrt(max(0.0, 1.0 - ct7 * ct7));
-                    dir7 = float3(st7 * cos(h2 * 6.2832), ct7, st7 * sin(h2 * 6.2832));
-                    dir7.z -= 0.06;
-                }
-                // 径向壳层(r=h^0.3偏外): 外缘密度高=群边界清晰(壳内疏边缘实)
-                float3 u7 = normalize(dir7 + float3(1e-5, 0.0, 0.0));
-                // 方位低阶瓣波(2/3阶缓慢异相旋转): 轮廓起皱非圆=整体形随机变化
-                float az7 = atan2(u7.x, u7.z);
-                float lob7 = 0.20 * sin(az7 * 2.0 + time * 0.089 + flockSeed * 1.1)
-                           + 0.12 * sin(az7 * 3.0 - time * 0.057 + flockSeed * 2.9);
-                float r7 = pow(h3, 0.30) * max(1.0 + lob7, 0.35);
-                // 沿航向相干行波: 前部先涌起向后传播=murmuration涌动(全体一致行动)
-                r7 *= max(1.0 + 0.13 * cos(u7.z * 2.4 - time * 0.55 + flockSeed * 3.0), 0.3);
-                // 整体形(v8): 三半轴异相呼吸(周期8-40s, 幅度±40-45%) — 秒级
-                // 可见压扁/拉长交替(鸟浪瞬变形态#10931; 旧0.047-0.127rad/s太慢
-                // =30秒内看不出变化="永远球状")
-                float pA7 = flockSeed * 1.31 + 0.7;
-                float pB7 = flockSeed * 2.17 + 2.3;
-                float pC7 = flockSeed * 3.11 + 4.9;
-                float aS7 = 1.00 + 0.42 * sin(time * 0.31 + pA7) + 0.20 * sin(time * 0.17 + pB7);
-                float aU7 = 0.82 + 0.36 * sin(time * 0.24 + pC7) + 0.16 * sin(time * 0.13 + pA7);
-                float aF7 = 1.05 + 0.44 * sin(time * 0.27 + pB7) + 0.20 * sin(time * 0.16 + pC7);
-                float3 s7 = float3(u7.x * aS7, u7.y * aU7, u7.z * aF7) * r7;
-                // 世界系槽位
-                float3 slot7 = sdA7 * s7.x + upA7 * s7.y + fwdA7 * s7.z;
-                targetB = anchor + slot7 * RM;
-                // 群体相干起伏(沿航向慢波) + 微弱个体漂移(有机感, 幅度小不成蚊群)
-                targetB.y += sin(time * 0.55 - u7.z * 2.0 + flockSeed * 3.0) * 7.0 * m2pxB;
-                float mAng7 = time * (0.10 + h5 * 0.08) + h4 * 6.2832;
-                targetB.xz += float2(cos(mAng7), sin(mAng7)) * 5.0 * m2pxB;
-                // 掉队孤鸟(#10931): 距自己槽位>1.8RM=脱离群体(重生鸟/被甩出者)
-                chase7 = (length(targetB - pos) > RM * 1.8);
-                // 真头鸟(风主钦定#2327v7): 固定rank窗≈1.5只头鸟 — 单独决策飞行,
-                // 目标=锚点(群心)前方2RM=群前极点, 独立于成员槽位晶格; 目标钳制
-                // 在画面域内(图域半宽=ext×1.25, ×0.97裕量)=头鸟绝不出图/出屏;
-                // 头鸟死后rank窗内下只自然接任。成员槽位锚定共享锚点=整体跟着
-                // 头鸟(锚点)在图片左右来回飞(#10931)。
+                // 头鸟rank窗(≈1.5只): 航线锚点领航, 引导方向=波源
                 float nA7h = 300.0;
                 {
                     int emIdH7 = int(p.extra.y);
@@ -531,15 +480,175 @@
                 }
                 float hR7 = frac(sin(seed * 0.911) * 43758.5453);
                 bool isHead7 = (hR7 < 1.5 / nA7h);
+
+                // ① 网格注册(本桶stamp; 满16槽丢注册=下帧补, 软力无感)
+                // 分离半径(v10e自适应): ≈群半径42% — 300只45px/5000只97px
+                // (固定64>群尺度=全员在分离域内互相推挤=mill复发v10d教训);
+                // 格步≥sepD=27格邻域完整覆盖分离域
+                float sepDB7 = max(size * 3.0, rmM7 * 0.42);
+                float stepB7 = max(rmM7 * 0.30, sepDB7);
+                uint stB7 = birdStamp(time);
+                birdGridRegister(birdCellOf(pos, stepB7), stB7, uint(idx));
+
+                // ② 邻居扫描: 27格×16槽, 接受**任何非本帧stamp**的槽(v10f根治:
+                // 旧"只认上一桶"在30Hz桶×60fps下仅进位后第一帧有效, 其余帧
+                // prev桶已被本帧CAS覆盖清空→nNbr恒0→全员掉队吸锚=紧团振荡!)
+                // — 数据年龄1~3帧(位置陈旧13~40px, boids软力无碍), 永不为空;
+                // 本帧他线程新写入(stamp==cur)跳过=单dispatch零竞态。
+                // 读粒子池(q.pos/vel本帧上帧混合, boids软力无碍)。跨发射器。
+                int3 ccB7 = int3(floor(pos / stepB7));
+                float3 sumVelB7 = float3(0.0, 0.0, 0.0);
+                float3 sumPosB7 = float3(0.0, 0.0, 0.0);
+                int nNbrB7 = 0;
+                // 最近2只(拓扑分离 — 全累计在密团内矢量对称抵消=塌缩根源v10a)
+                float3 nSep1B7 = float3(0.0, 0.0, 0.0);
+                float3 nSep2B7 = float3(0.0, 0.0, 0.0);
+                float dd1B7 = 1.0e9, dd2B7 = 1.0e9;
+                bool scanDoneB7 = false;
+                [loop] for (int dz7 = -1; dz7 <= 1 && !scanDoneB7; dz7++){
+                    [loop] for (int dy7 = -1; dy7 <= 1 && !scanDoneB7; dy7++){
+                        [loop] for (int dx7 = -1; dx7 <= 1 && !scanDoneB7; dx7++){
+                            uint cellN7 = birdCellIdx3(ccB7 + int3(dx7, dy7, dz7));
+                            [loop] for (uint s7 = 0u; s7 < BIRD_GRID_SLOTS; s7++){
+                                uint v7 = birdSlotLoad(cellN7, s7);
+                                if (v7 == 0u || birdSlotStamp(v7) == stB7)
+                                    continue;
+                                uint j7 = birdSlotPid(v7) - 1u;
+                                if (j7 == uint(idx)) continue;
+                                Particle q7 = particles[j7];
+                                if (q7.velLife.w <= 0.0) continue;
+                                if (uint(q7.typeColor.x) != 5u) continue;
+                                if (abs(q7.typeColor.y - p.typeColor.y) > 0.5)
+                                    continue;               // 同种=椋鸟7
+                                float3 dq7 = q7.posSize.xyz - pos;
+                                float d2B7 = dot(dq7, dq7);
+                                if (d2B7 > 1.0e9) continue;
+                                sumVelB7 += q7.velLife.xyz;
+                                sumPosB7 += q7.posSize.xyz;
+                                nNbrB7++;
+                                float dB7 = sqrt(d2B7);
+                                if (dB7 < dd1B7){           // 最近2只竞争替换
+                                    dd2B7 = dd1B7; nSep2B7 = nSep1B7;
+                                    dd1B7 = dB7;  nSep1B7 = dq7;
+                                } else if (dB7 < dd2B7){
+                                    dd2B7 = dB7;  nSep2B7 = dq7;
+                                }
+                                if (nNbrB7 >= 24) { scanDoneB7 = true; break; }
+                            }
+                        }
+                    }
+                }
+
+                // ③ 行为合成
+                float cruiseB7 = maxSpdB * 0.62;            // ≈锚速130px/s(含flyMul)
                 if(isHead7){
-                    // 头鸟骑在前缘(1.1RM≤前壳包络) — 引领大群但不脱离
-                    // (#10931v8: 旧2RM+群心滞后=头鸟远远冲在大群前方成小团)
-                    float3 headT7 = anchor + fwdA7 * (RM * 1.1);
+                    // 头鸟: v9航线锚点前缘1.1RM(v8钦定骑前缘不脱离)。
+                    // v10b: 恢复项×0.6温和(旧×2.6大力=头鸟230px/s≫锚速130,
+                    // 群速失控冲出锚点域→全员chase 1.8×恶性加速)
+                    float3 headT7 = anchor + fwdA7 * (rmM7 * 1.1);
                     headT7 = clamp(headT7,
                                    boundsCenterB - boundsExtentB * 1.2125,
                                    boundsCenterB + boundsExtentB * 1.2125);
                     targetB = headT7;
-                    chase7 = false;   // 头鸟永不按掉队处理
+                    headKbB7 = 0.6;                        // 头鸟温和恢复系数
+                    chase7 = false;                          // 头鸟永不按掉队处理
+                } else if(nNbrB7 >= 3){
+                    // 成员: boids — 对齐主导(emaDir低通=转向波逐层传播)
+                    float3 avgVelB7 = sumVelB7 / float(nNbrB7);
+                    float3 avgPosB7 = sumPosB7 / float(nNbrB7);
+                    // emaDir: extra2.x/y/w(bird专用; extra2.z=pitchEMA勿动)
+                    float3 emaPrev7 = float3(p.extra2.x, p.extra2.y, p.extra2.w);
+                    float3 emaCur7 = lerp(emaPrev7, avgVelB7,
+                                          min(1.0, 8.0 * dt));
+                    float3 emaDir7 = emaCur7 / max(length(emaCur7), 1e-3);
+                    p.extra2.x = emaCur7.x;
+                    p.extra2.y = emaCur7.y;
+                    p.extra2.w = emaCur7.z;
+                    // 内聚群级低频呼吸: 密-疏/条-团形态涌现变化(弱内聚=对齐主导,
+                    // 内聚过强+分离抵消=v10a塌缩薄片根因之一)
+                    float kCohB7 = 0.12 + 0.06 * sin(time * 0.31 + flockSeed * 2.7)
+                                         + 0.04 * sin(time * 0.17 + flockSeed * 5.1);
+                    float3 cohDir7 = (avgPosB7 - pos)
+                                   / max(length(avgPosB7 - pos), 1.0);
+                    // 秩序度(v10c): |avgVel|/巡航 — 冷启动(随机方向紧凑簇出生/
+                    // 鼠标驱散后)乱团 avgVel≈0且方向随机 → 纯boids desDir乱指
+                    // =mill失衡; 乱时锚点方向主导(全群流入航线→头鸟引领→秩序
+                    // 自发建立), 有序时纯boids(对齐主导)
+                    float orderB7 = clamp(length(avgVelB7) / max(cruiseB7, 1.0),
+                                          0.0, 1.0);
+                    float3 anchorDirB7 = (anchor - pos)
+                                       / max(length(anchor - pos), 1.0);
+                    // 锚点引力(v10g/h根治爆散漂移): 底0.22常在(有序群集体惯性
+                    // 漂移无阻力=order→1时旧权重0→群匀速漂出域)+离群1.5RM起
+                    // 增强至4RM饱和2.5(旧1.0与emaDir对等合成仅45°折中=回卷
+                    // 太慢群滞留画外; 2.5强压倒对齐=快速回卷) — 散群强力回流,
+                    // 紧群纯boids
+                    float dAncB7 = length(anchor - pos);
+                    float wAncB7 = 0.22 + 2.3 * clamp((dAncB7 - rmM7 * 1.5)
+                                                      / (rmM7 * 2.5), 0.0, 1.0);
+                    wAncB7 = max(wAncB7, (1.0 - orderB7) * 0.8);
+                    float3 desDir7 = normalize(
+                          emaDir7 * orderB7
+                        + anchorDirB7 * wAncB7
+                        + cohDir7 * kCohB7
+                        + float3(1e-5, 0.0, 0.0));
+                    // 速度匹配: 邻居均速(群速自适应, 头鸟引领) — 乱时巡航速兜底
+                    float spdNB7 = lerp(cruiseB7,
+                        clamp(length(avgVelB7), cruiseB7 * 0.75, cruiseB7 * 1.25),
+                        orderB7);
+                    // 个体hash微扰(v10b: 0.045→0.13 = 同向飞行y/z速度差
+                    // 撑开群厚度, 破"y薄片自锁"; 仍远小于对齐主导不成蚊群)
+                    float wobA7 = time * (0.10 + frac(seed * 0.377) * 0.08)
+                                + seed * 6.2832;
+                    desDir7 = normalize(desDir7
+                        + float3(cos(wobA7), sin(wobA7 * 0.8), cos(wobA7 * 1.3))
+                          * 0.13);
+                    boidsDirB7 = desDir7;
+                    boidsSpdB7 = spdNB7;
+                    boidsMemB7 = true;
+                    targetB = pos + desDir7 * 400.0;        // 前向虚拟目标
+                    // 高度带锚定(v10j): 扇翅升力~141px/s²均值在boids无y锚定
+                    // (v9槽位法槽位y天然锚定)会持续上推=群贴顶滞留; y弹簧到
+                    // 锚点高度带±40px个体hash带(群y随航线带起伏)
+                    float yBand7 = anchor.y + (frac(seed * 0.617) - 0.5) * 80.0;
+                    accel.y += clamp(yBand7 - pos.y, -160.0, 160.0) * 0.9;
+                    // 画面软墙(v10i): 群出画防御 — 距画面边60px起线性回推
+                    // (dAnc引力是方向性软引导, 惯性大时回卷慢=群滞留画外
+                    // -2000px实测; 边墙直接力双保险)
+                    {
+                        float2 imgHalf7 = (uImgContent.z > 1.0)
+                            ? float2(uImgContent.z, uImgContent.w) * 0.5
+                            : float2(768.0, 416.0);
+                        float2 rel7 = pos.xy - boundsCenterB.xy;
+                        float2 over7 = abs(rel7) - (imgHalf7 - 60.0);
+                        if (over7.x > 0.0) accel.x -= sign(rel7.x) * over7.x * 2.2;
+                        if (over7.y > 0.0) accel.y -= sign(rel7.y) * over7.y * 2.2;
+                    }
+                    // 分离力: 最近2只(拓扑) 一次线性势 — kSep150(v10e: 旧550
+                    // ≫对齐力3.25×60≈195px/s²=分离主导团搅动mill; 对齐绝对
+                    // 主导=椋鸟murmuration全场强一致特性); 转向波前×1.4;
+                    // 总量钳160px/s²
+                    float3 velDirB7 = vel / max(length(vel), 1.0);
+                    float alignAmtB7 = abs(dot(emaDir7, velDirB7));
+                    float kSepB7 = 150.0 * ((alignAmtB7 < 0.85) ? 1.4 : 1.0);
+                    float3 sepAccB7 = float3(0.0, 0.0, 0.0);
+                    if (dd1B7 < sepDB7 && dd1B7 > 0.5)
+                        sepAccB7 -= nSep1B7 / dd1B7
+                                  * (1.0 - dd1B7 / sepDB7);
+                    if (dd2B7 < sepDB7 && dd2B7 > 0.5)
+                        sepAccB7 -= nSep2B7 / dd2B7
+                                  * (1.0 - dd2B7 / sepDB7);
+                    float sepLenB7 = length(sepAccB7);
+                    if (sepLenB7 > 160.0) sepAccB7 *= 160.0 / sepLenB7;
+                    accel += sepAccB7 * kSepB7;
+                    // 掉队远者仍拉锚点(v10b: 2.2RM→3.2RM — boids群分布比槽位
+                    // 法自然更大, 且锚点=航线点≠群心(群滞后), 判定过紧=全群
+                    // 被误判掉队→chase 1.8×恶性加速)
+                    chase7 = (length(pos - anchor) > rmM7 * 3.2);
+                } else {
+                    // 掉队(nNbr<3: 新生/被甩出): 直追群心锚点(v7回收语义)
+                    targetB = anchor;
+                    chase7 = true;
                 }
             } else if(bsv==9){
                 // 火烈鸟: 低空线阵 (横排紧密)
@@ -702,18 +811,27 @@
                 // mode3: 链式跟随温和追赶 — velDes=锚速+槽位恢复×0.35
                 // (追赶温和±, 稳态误差→0即恒速; cap/末级1.12×吸收瞬态)。
                 bool m3FlockB = (emitModeB==3 || isCrossB);
-                float slotKB = (bsv==7) ? 2.6 : 1.6;
-                velDesB = m3FlockB ? anchorVelB + toTargetB * 0.35
-                          : anchorVelB + toTargetB * slotKB;
+                float slotKB = (bsv==7) ? headKbB7 : 1.6;
+                if(boidsMemB7){
+                    // v10 boids成员: 期望速度=邻居匹配速度×emaDir(网格段合成)
+                    // — 不走锚速+槽位恢复(成员无槽位; 速度匹配=群速自适应)
+                    velDesB = boidsDirB7 * boidsSpdB7;
+                } else {
+                    velDesB = m3FlockB ? anchorVelB + toTargetB * 0.35
+                              : anchorVelB + toTargetB * slotKB;
+                }
                 if(m3FlockB){
                     // 横穿航向分量下限0.9×巡航 — 链式追赶的超前减速被钳住
                     // (全程无明显减速; 落后加速不受限, z/y自由)
                     float vx3 = crossDirXB * velDesB.x;
                     if(vx3 < maxSpdB * 0.9) velDesB.x = crossDirXB * maxSpdB * 0.9;
                 }
-                // 椋鸟掉队追槽限幅1.8×(#10931v8: 旧3×的过冲让鸟冲出群前方
-                // =小团出大群; 1.8×兼顾回收速度与贴群); 常规编队1.35×
-                float capB = maxSpdB * ((bsv==7) ? (chase7 ? 1.8 : 1.35) : 1.12);
+                // 椋鸟v10限幅: 掉队追锚1.8×; 头鸟1.15×(旧1.35×=270px/s≫成员
+                // 上限180px/s, 波前拉扯撕裂=v10a夹角77°来源之一); boids成员
+                // 1.35×(spdN≤0.9×巡航不被削, 涌动加速留裕量); 常规编队1.12×
+                float capB = maxSpdB * ((bsv==7)
+                            ? (chase7 ? 1.8 : (boidsMemB7 ? 1.35 : 1.15))
+                            : 1.12);
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
             } else {
@@ -767,13 +885,16 @@
             accel += velDir * 7.0 * m2pxB;
         }
 
-        // === 有机微扰 (20%噪声, 自然感) ===
+        // === 有机微扰 (20%噪声, 自然感) — 椋鸟7减弱×0.35(v10e: boids下
+        // 全强度fbm噪声26-77px/s²与分离力同量级=团搅动mill contributer;
+        // 槽位法时代有2.6×恢复刚度压制, boids对齐3.25×压不住) ===
         float tFB = time * (0.5 + seedA * 0.5);
         float3 npB = float3(seed * 0.073, seed * 0.131, seed * 0.271);
         float wanderXB = fbm3(npB + float3(tFB * 0.15, 0.0, 0.0)) - 0.5;
         float wanderYB = fbm3(npB + float3(0.0, tFB * 0.15, 0.0)) - 0.5;
         float wanderZB = fbm3(npB + float3(0.0, 0.0, tFB * 0.15)) - 0.5;
-        accel += float3(wanderXB * (emitModeB==3 ? 0.15 : 1.0), wanderYB * 0.6, wanderZB * 0.8) * 10.0 * activityB * m2pxB;
+        float wanderKB = (bsv == 7) ? 0.35 : 1.0;
+        accel += float3(wanderXB * (emitModeB==3 ? 0.15 : 1.0), wanderYB * 0.6, wanderZB * 0.8) * 10.0 * activityB * m2pxB * wanderKB;
 
         // 物种机动修饰:
         if(bsv==1 && emitModeB!=3){

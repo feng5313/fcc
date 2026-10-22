@@ -59,22 +59,31 @@ if(pt==5u){
                 if(abs(q8.typeColor.y - texIdx) > 0.5) continue;
                 rMx7 = max(rMx7, distance(q8.posSize.xyz, cen7));
             }
-            float3 sd7 = normalize(cross(float3(0.0, 1.0, 0.0), fwd7) + float3(1e-4, 0.0, 0.0));
+                float3 sd7 = normalize(cross(float3(0.0, 1.0, 0.0), fwd7) + float3(1e-4, 0.0, 0.0));
                 float3 up7 = cross(fwd7, sd7);
-                pos = cen7 - fwd7 * rMx7 * 0.9
-                    + sd7 * ((rnd() - 0.5) * rMx7 * 0.6)
-                    + up7 * ((rnd() - 0.5) * rMx7 * 0.6);
+                // v10b: 散布半径下限60px — 塌缩群(实际rMx≈40)出生散布也±36px,
+                // 破"群扁→出生扁→更扁"的y薄片自锁
+                float rSp7 = max(rMx7, 60.0);
+                pos = cen7 - fwd7 * rSp7 * 0.9
+                    + sd7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                    + up7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                    + float3(0.0, 0.0, (rnd() - 0.5) * 60.0);  // v10h z散布破深度塌扁
                 dir = fwd7;
                 sp = max(sp, fw7);
             } else {
                 // 无群可依(最初几只): 紧凑簇生在发射器中心(±40px) — 种子群立即
                 // 成形, 后续全部背缘增员=直接成群无散开期(#10931不聚群根因=最初
-                // 几只盒内随机相距数百px互追)
+                // 几只盒内随机相距数百px互追)。
+                // v10c: 初速统一水平向(发射器hash定±x, 全群同向; 旧随机±x
+                // =冷启动乱团/avgVel≈0/mill失衡) — 秩序快建立, 秩序度机制
+                // 接管后纯boids
                 pos = e.posShape.xyz + float3((rnd() - 0.5) * 80.0,
                                               (rnd() - 0.5) * 80.0,
-                                              (rnd() - 0.5) * 40.0);
-                dir = normalize(float3((rnd() > 0.5) ? 1.0 : -1.0,
-                                       (rnd() - 0.5) * 0.2, (rnd() - 0.5) * 0.3));
+                                              (rnd() - 0.5) * 60.0);
+                float dirX7 = (frac(sin(float(em) * 91.7) * 43758.5453)
+                               > 0.5) ? 1.0 : -1.0;
+                dir = normalize(float3(dirX7, (rnd() - 0.5) * 0.2,
+                                       (rnd() - 0.5) * 0.3));
             }
         }
     }

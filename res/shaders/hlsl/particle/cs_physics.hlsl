@@ -33,6 +33,8 @@
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"
     // 碰撞/水域mask/生物网格声明 + common库
 #include "hlsl/particle/physics/decl_env_water.hlsl"
+    // 鸟群专用空间哈希网格(#2327 v10, 复用bioBuf尾区)
+#include "hlsl/particle/common/bird_grid.hlsl"
     // 鱼域航点库(waterAt3等, 函数声明区)
 #include "hlsl/particle/physics/species/fish/f0_wp_lib.hlsl"
     // 3D噪声库 + 闪电路径点
