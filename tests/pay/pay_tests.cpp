@@ -1670,6 +1670,36 @@ static void testMockEnvInjection() {
 
 
 
+// =====================================================================================
+// T22 #2332 丙案：嵌入凭据装载（明文常量 + 密封主档私钥；真实密钥可用性）
+// =====================================================================================
+static void testEmbeddedCreds() {
+    banner("embedded creds (plan-C): load + real-key usability + cross-key separation");
+    using namespace pay::channel;
+    pay::channel::clearCredsForTest();
+    CHECK(pay::channel::loadEmbeddedCredentials());
+    // app_id 明文常量值断言（直读头常量；主档私钥经行为断言验证）
+    CHECK(strcmp(kCmAppIdEmb, "2021007111621297") == 0);
+    CHECK(strncmp(kCmPrivPem, "-----BEGIN PRIVATE KEY-----", 27) == 0);
+    CHECK(strncmp(kCmPubPemEmb, "-----BEGIN PUBLIC KEY-----", 26) == 0);
+    // 私钥可用（生产 CNG 路径）：签名成功且长度 256
+    std::string data = "embedded-creds-usability-check";
+    std::vector<uint8_t> sig;
+    CHECK(pay::channel::rsa::signSha256Pkcs1(kCmPrivPem,
+          (const uint8_t*)data.data(), data.size(), sig));
+    CHECK(sig.size() == 256);
+    // 公钥可解析（SPKI RSA-2048）
+    std::vector<uint8_t> derBytes;
+    CHECK(pay::channel::pemToDer(kCmPubPemEmb, "-----BEGIN PUBLIC KEY-----", derBytes));
+    pay::channel::der::RsaPublic rp;
+    CHECK(pay::channel::der::parseSpkiRsa(derBytes.data(), derBytes.size(), rp));
+    CHECK(rp.n.size() == 256 && rp.e.size() == 3);
+    // 两把钥匙互验 FAIL（应用私钥签名 vs 支付宝平台公钥）——防复制粘贴错位
+    CHECK(!pay::channel::rsa::verifySha256Pkcs1(kCmPubPemEmb,
+           (const uint8_t*)data.data(), data.size(), sig.data(), sig.size()));
+    pay::channel::clearCredsForTest();  // 复位全局状态
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -1702,6 +1732,7 @@ int main() {
     testAlipayChannelMatrix();
     testPaypalHostedFlow();
     testMockEnvInjection();
+    testEmbeddedCreds();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

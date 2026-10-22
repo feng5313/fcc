@@ -51,7 +51,8 @@ int g_pollMax = 150;
 
 LiveInfo g_live;
 
-const char kAlipayGateway[] = "https:" "/" "/openapi.alipay.com/gateway.do";
+// 支付宝新版网关要求 charset 显式放在 URL query（form 内 charset 不参与网关验签解码）
+const char kAlipayGateway[] = "https:" "/" "/openapi.alipay.com/gateway.do?charset=utf-8";
 const char kPaypalHostedBtnDefault[] = "WAGJNGGMCPWXY";
 const char kPaypalWebscr[] = "https:" "/" "/www.paypal.com/cgi-bin/webscr";
 // PDT 身份令牌（风主 paypal.com 开启 Payment Data Transfer 所得）。仅交易
@@ -727,8 +728,9 @@ bool alipaySignAndPost(const AlipayCreds& creds,
                        std::string& bodyOut, int& statusOut) {
     std::map<std::string, std::string> ps = params;
     std::string signBase;
+    // 支付宝新版网关实测：待验签串包含 sign_type=RSA2（仅排除 sign 与空值）
     for (const auto& kv : ps) {
-        if (kv.first == "sign" || kv.first == "sign_type" || kv.second.empty())
+        if (kv.first == "sign" || kv.second.empty())
             continue;
         if (!signBase.empty()) signBase += '&';
         signBase += kv.first + '=' + kv.second;
@@ -800,15 +802,16 @@ bool mockKeyPair(MockKeys& out) {
         if (!BCRYPT_SUCCESS(BCryptExportKey(hKey, nullptr, BCRYPT_RSAPUBLIC_BLOB,
                                             pub.data(), cbPub, &cbIgn, 0)))
             break;
+        // BCRYPT_RSAFULLPRIVATE_BLOB 布局（MS文档）：e,n,p,q,dp,dq,qi,d —— d 在最后
         BCRYPT_RSAKEY_BLOB* kb = (BCRYPT_RSAKEY_BLOB*)full.data();
         const uint8_t* e = full.data() + sizeof(BCRYPT_RSAKEY_BLOB);
         const uint8_t* n = e + kb->cbPublicExp;
-        const uint8_t* d = n + kb->cbModulus;
-        const uint8_t* p1 = d + kb->cbModulus;
+        const uint8_t* p1 = n + kb->cbModulus;
         const uint8_t* p2 = p1 + kb->cbPrime1;
         const uint8_t* e1 = p2 + kb->cbPrime2;
         const uint8_t* e2 = e1 + kb->cbPrime1;
         const uint8_t* cft = e2 + kb->cbPrime2;
+        const uint8_t* d = cft + kb->cbPrime1;
         std::vector<uint8_t> ev(e, e + kb->cbPublicExp);
         std::vector<uint8_t> nv(n, n + kb->cbModulus);
         std::vector<uint8_t> dv(d, d + kb->cbModulus);
@@ -1520,11 +1523,10 @@ bool signSha256Pkcs1(const std::string& pem, const uint8_t* data, size_t len,
     h->cbModulus = (ULONG)cbN;
     h->cbPrime1 = (ULONG)cbP;
     h->cbPrime2 = (ULONG)cbQ;
+    // BCRYPT_RSAFULLPRIVATE_BLOB 布局（MS文档）：e,n,p,q,dp,dq,qi,d —— d 在最后
     uint8_t* p = blob.data() + sizeof(BCRYPT_RSAKEY_BLOB);
     memcpy(p, k.e.data(), cbE); p += cbE;
     memcpy(p, k.n.data(), cbN); p += cbN;
-    std::vector<uint8_t> dBig = leftPad(k.d, cbN);
-    memcpy(p, dBig.data(), cbN); p += cbN;
     memcpy(p, k.p.data(), cbP); p += cbP;
     memcpy(p, k.q.data(), cbQ); p += cbQ;
     std::vector<uint8_t> dp = leftPad(k.dp, cbP);
@@ -1532,7 +1534,9 @@ bool signSha256Pkcs1(const std::string& pem, const uint8_t* data, size_t len,
     std::vector<uint8_t> qi = leftPad(k.qinv, cbP);
     memcpy(p, dp.data(), cbP); p += cbP;
     memcpy(p, dq.data(), cbQ); p += cbQ;
-    memcpy(p, qi.data(), cbP);
+    memcpy(p, qi.data(), cbP); p += cbP;
+    std::vector<uint8_t> dBig = leftPad(k.d, cbN);
+    memcpy(p, dBig.data(), cbN);
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_RSA_ALGORITHM,
                                                     nullptr, 0)))
@@ -1707,7 +1711,15 @@ void install() {
     }
 }
 
-bool loadEmbeddedCredentials() { return false; }
+bool loadEmbeddedCredentials() {
+    if (!kCmAppIdEmb[0] || !kCmPubPemEmb[0] || !kCmPrivPem[0]) return false;
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_ali.appId = kCmAppIdEmb;
+    g_ali.appPrivateKeyPkcs8Pem = kCmPrivPem;
+    g_ali.alipayPublicKeyPem = kCmPubPemEmb;
+    g_aliSet = true;
+    return true;
+}
 
 bool loadCredentialsFromFile(const wchar_t* path) {
     if (!path || !*path) return false;

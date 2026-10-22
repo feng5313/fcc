@@ -117,7 +117,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.2 上线前 seal 四步（公开 GitHub 前执行，命令走查 2026-09-14）
 
 - [ ] ① `secrets/plaintext/` 与 `src/pay/` 明文同步（逐字节）→
-  `build_pay_tests\seal.bat`（encrypt×8 + verify×8，需 `secrets/pay_master.key`）
+  `build_pay_tests\seal.bat`（encrypt×9 + verify×9，需 `secrets/pay_master.key`）
 - [ ] ② `src/pay/` 删明文，仅留 `*.enc` + `pay_stub.h` + `pay_channel.h`
 - [ ] ③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练
   （tests/pay/README.md：①改 .enc 1 字节→无 UI/无 stdout/不退出/CPU<1%

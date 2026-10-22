@@ -45,13 +45,13 @@ python build_pay_tests\qr_xcheck.py
 
 | 模式 | 触发 | 行为 |
 |------|------|------|
-| `OFF`（默认，开发期） | `build.bat <cfg>` | fcc 直编 `src/pay/` 7 明文；`paycrypt genint --plain` 对明文算哈希生成 `pay_integrity.cpp`（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，不依赖 secrets/） |
+| `OFF`（默认，开发期） | `build.bat <cfg>` | fcc 直编 `src/pay/` 9 明文；`paycrypt genint --plain` 对明文算哈希生成 `pay_integrity.cpp`（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，不依赖 secrets/） |
 | `ON`（上线前 seal） | `cmake -DFCC_PAY_SEAL=ON ...` | decryptset 解密编译 + genint 密文哈希表（P2 原链路） |
 
 上线前 seal 步骤：
 ① `secrets/plaintext/` 与 `src/pay/` 明文同步 → `build_pay_tests\seal.bat`
-（encrypt×7 + verify×7，需 `secrets/pay_master.key`）
-② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h`
+（encrypt×9 + verify×9，需 `secrets/pay_master.key`）
+② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h` + `pay_channel.h`
 ③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练（见下）
 ④ 提交 `.enc`。`build.bat` 的 `PAY_SHARD_B` 注入两模式均无害保留。
 
@@ -64,7 +64,7 @@ python build_pay_tests\qr_xcheck.py
 
 ```bat
 build_pay_tests\build_paycrypt.bat   :: cl 直编 tools/paycrypt.exe（host 工具）
-build_pay_tests\seal.bat             :: encrypt×7 + verify×7（需 secrets/pay_master.key）
+build_pay_tests\seal.bat             :: encrypt×9 + verify×9（需 secrets/pay_master.key）
 build_pay_tests\paycrypt.exe verify --in src\pay\pay_core.cpp.enc ^
     -a "<CMakeLists _rs_cache_ca 值>" -b "<build.bat PAY_SHARD_B 值>" --stub src\pay\pay_stub.h
 ```

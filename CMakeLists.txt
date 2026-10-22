@@ -647,12 +647,14 @@ if(WIN32)
                    "${PAY_DEC_DIR}/pay_state_fmt.h"
                    "${PAY_DEC_DIR}/pay_ui.cpp" "${PAY_DEC_DIR}/pay_ui.h"
                    "${PAY_DEC_DIR}/pay_channel.cpp"
+                   "${PAY_DEC_DIR}/pay_creds_master.cpp"
             COMMAND "$<TARGET_FILE:paycrypt>" decryptset --indir "${PAY_ENC_DIR}" --outdir "${PAY_DEC_DIR}" -a "${_rs_cache_ca}" -b "${PAY_SHARD_B}" --stub "${PAY_STUB_H}"
             DEPENDS "${PAY_ENC_DIR}/pay_core.cpp.enc" "${PAY_ENC_DIR}/pay_crypto.cpp.enc"
                     "${PAY_ENC_DIR}/pay_core.h.enc" "${PAY_ENC_DIR}/pay_crypto.h.enc"
                     "${PAY_ENC_DIR}/pay_state_fmt.h.enc"
                     "${PAY_ENC_DIR}/pay_ui.cpp.enc" "${PAY_ENC_DIR}/pay_ui.h.enc"
                     "${PAY_ENC_DIR}/pay_channel.cpp.enc"
+                    "${PAY_ENC_DIR}/pay_creds_master.cpp.enc"
                     tools/paycrypt.cpp "${PAY_STUB_H}" paycrypt
             COMMENT "ResCache sync (pay sources)"
             VERBATIM
@@ -677,7 +679,8 @@ if(WIN32)
         )
         set(PAY_FCC_SRC ${PAY_DEC_DIR}/pay_core.cpp ${PAY_DEC_DIR}/pay_crypto.cpp
                         ${PAY_DEC_DIR}/pay_ui.cpp
-                        ${PAY_DEC_DIR}/pay_channel.cpp)
+                        ${PAY_DEC_DIR}/pay_channel.cpp
+                        ${PAY_DEC_DIR}/pay_creds_master.cpp)
     else()
         add_custom_command(
             OUTPUT "${PAY_DEC_DIR}/pay_integrity.cpp"
@@ -687,7 +690,7 @@ if(WIN32)
             VERBATIM
         )
         set(PAY_FCC_SRC src/pay/pay_core.cpp src/pay/pay_crypto.cpp src/pay/pay_ui.cpp
-                        src/pay/pay_channel.cpp)
+                        src/pay/pay_channel.cpp src/pay/pay_creds_master.cpp)
     endif()
 endif()
 

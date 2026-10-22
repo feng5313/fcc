@@ -341,6 +341,8 @@ static const char* kDegradedCore =
 "void notifyUninstallEvent() {}\n"
 "uint64_t deletedDays() { return 0; }\n"
 "uint64_t priceCentsNow() { return 200; }\n"
+"uint64_t lastPayBonusDays() { return 0; }\n"
+"int lastPayBonusMult() { return 0; }\n"
 "uint64_t rewardIssueUntilFt() { return 0; }\n"
 "uint64_t chFailExemptUntilFt() { return 0; }\n"
 "}\n";
@@ -353,6 +355,7 @@ static const char* kDegradedUi =
 "void renderBadgeAndDialogs(const ImDrawList*, float, float) {}\n"
 "void openPayDialog() {}\n"
 "void openFirstMonthGift() {}\n"
+"void dialogAction(const char*) {}\n"
 "}\n";
 
 static const char* kDegradedChannel =
@@ -377,6 +380,13 @@ static const char* kDegradedCrypto =
 "}\n";
 
 static const char* kDegradedHdr = "#pragma once\n";
+
+// #2332 丙案：应用私钥嵌入主档降级形态（正常构建=真数据常量；降级供给空值符号，
+// 运行期 loadEmbeddedCredentials 装载空凭据→诚实无凭据 FAIL）
+static const char* kDegradedCreds =
+"namespace pay { namespace channel {\n"
+"extern const char kCmPrivPem[8] = { 0 };\n"
+"} }\n";
 
 // ---------------------------------------------------------------- enc 读写
 static bool parseEnc(const std::vector<uint8_t>& raw, uint8_t e[32], uint8_t iv[12],
@@ -616,6 +626,7 @@ static int cmdDecrypt(const ArgGet& ag) {
     // 校验失败 → 降级产物（构建可继续；运行期即静默失效形态）
     const char* body = !strcmp(kind, "core") ? kDegradedCore
                      : !strcmp(kind, "crypto") ? kDegradedCrypto
+                     : !strcmp(kind, "creds") ? kDegradedCreds
                      : kDegradedHdr;
     size_t n = strlen(body);
     fprintf(stderr, "paycrypt decrypt: INTEGRITY FAIL on %s -> degraded output (silent-fail form)\n", in);
@@ -630,8 +641,10 @@ static int cmdDecrypt(const ArgGet& ag) {
 // （防"只篡改一个文件、其余正常编译"的部分功能存活形态；构建保持绿色，
 //  产物即静默失效形态）。exit 恒 0，失败信息走 stderr。
 // P4 起清单 7→8：新增 pay_channel.cpp（pay_channel.h 为明文薄壳头，不入清单）。
-static const char* kPaySetNames[8] = { "pay_core.cpp", "pay_crypto.cpp", "pay_channel.cpp", "pay_core.h", "pay_crypto.h", "pay_state_fmt.h", "pay_ui.cpp", "pay_ui.h" };
-static const int kPaySetN = 8;
+// #2332 丙案：清单 8→9，新增 pay_creds_master.cpp（应用私钥嵌入主档；
+// genint hash 清单保持 8——新档保护=加密+整集降级，不参与哈希仲裁布局）。
+static const char* kPaySetNames[9] = { "pay_core.cpp", "pay_crypto.cpp", "pay_channel.cpp", "pay_core.h", "pay_crypto.h", "pay_state_fmt.h", "pay_ui.cpp", "pay_ui.h", "pay_creds_master.cpp" };
+static const int kPaySetN = 9;
 
 static int cmdDecryptSet(const ArgGet& ag) {
     const char* ind = ag.opt("--indir"); const char* outd = ag.opt("--outdir");
@@ -669,7 +682,8 @@ static int cmdDecryptSet(const ArgGet& ag) {
         const char* body = i == 0 ? kDegradedCore
                         : (i == 1 ? kDegradedCrypto
                         : (i == 2 ? kDegradedChannel
-                        : (i == 6 ? kDegradedUi : kDegradedHdr)));
+                        : (i == 6 ? kDegradedUi
+                        : (i == 8 ? kDegradedCreds : kDegradedHdr))));
         if (!writeAll(join(outDir, utf8ToW(kPaySetNames[i])), body, strlen(body))) {
             fprintf(stderr, "paycrypt: cannot write %s\n", kPaySetNames[i]);
             return 1;
@@ -856,7 +870,7 @@ static void printHelp() {
         "\n"
         "  paycrypt keygen  [--secrets <dir>]\n"
         "  paycrypt encrypt --in <plain> --out <enc> [--secrets <dir>] [--stub <h>] [-a <hex>] [-b <hex>]\n"
-        "  paycrypt decrypt --in <enc> --out <dec> --kind core|crypto|hdr -a <hexA> -b <hexB> --stub <h>\n"
+        "  paycrypt decrypt --in <enc> --out <dec> --kind core|crypto|hdr|creds -a <hexA> -b <hexB> --stub <h>\n"
         "  paycrypt verify  --in <enc> -a <hexA> -b <hexB> --stub <h>\n"
         "  paycrypt genint  --decd <dir> --encd <dir> --stub <h> -a <hexA> -b <hexB> --out <cpp>\n"
         "  paycrypt genint  --plain --decd <dir> --encd <dir> --out <cpp>   (FCC_PAY_SEAL=OFF dev mode)\n");

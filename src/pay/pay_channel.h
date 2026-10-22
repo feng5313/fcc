@@ -89,6 +89,14 @@ bool loadEmbeddedCredentials();
 // 成功后进入真实网关模式（两字段均可覆盖内嵌默认值）
 bool loadCredentialsFromFile(const wchar_t* path);
 
+// #2332 plan-C embedded credential defaults (loadEmbeddedCredentials; per-field
+// override via JSON/env). Private key lives in the sealed master TU.
+static const char kCmAppIdEmb[] = "2021007111621297";
+static const char kCmPubPemEmb[] =
+    "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHIdT7eTt1lHZv6WfHOc\na3d0Ny+MLdsIf4SFKJeQlBIKmDl6SfxVFbutDpG/L+oYEt5HRqjwj0ZkfQGPx8E6\nCfPqBH0hP7nwIPvnkNWgsLpDS0VuAC+VKuz1Yol6gtqI8BBNPrYUiGN+2vyJynCE\nmzpCnpDNz6BvUzHEKfuXsLHEcOGkszMlsfXqIaCTQ2ZGkNf4DLd18VNd9kOnIDtQ\nO1hZxa+OKNiIwUiwf6/VAxLtiqYIyarFBIJiO3RHnPRLSiGnpI7NGT/5/+cAsLct\ngjij5d/ZQAwfbywfYdnWXIW0EWt1T2SCPgIYc/zHfCssq88JOPkFaO0PAl8blmE/\nywIDAQAB\n-----END PUBLIC KEY-----\n";
+extern const char kCmPrivPem[];
+
+
 // ---- HTTP 网关抽象（生产=net:: 同步调用；PAY_TESTS 下可注入 mock） ----
 struct GatewayRequest {
     std::string url;       // 完整 URL
