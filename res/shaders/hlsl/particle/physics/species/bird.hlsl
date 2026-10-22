@@ -322,46 +322,76 @@
                                    cos(thS) * RzS * wS
                                    + cos(time * wS * 0.4 + flockSeed * 4.1) * boundsExtentB.z * 0.12 * (wS * 0.4));
             } else if(bsv==7){
-                // 椋鸟(#2327v3): 鸟浪整体推进 — 段内纯直线巡航, 没到画面边界不转向;
-                // 允许一半出图(#10928): 锚点(群心)越到画面边界=半群出图即整体反射
-                // 飞向另一边。画面平面(xy)三角波billiard: 每轴速率恒定→触壁瞬时
-                // 反射, 解析无状态, 直线段内速度精确; z=纵深慢漂(非画面边界,
-                // 不参与换向)。主航向X主导+巡游
-                // 0.32×巡航 → 主轴大换向≈20s一次(仅画面左右缘), 垂向换向稀有;
-                // ±1.5s中心差分: 触壁反射平滑成~3s急转轮(#10928: 触边2~3s内必
-                // 完成整体转向; 直线段内差分=精确解析速度, 转弯占空比低)。
+                // 椋鸟(#2327v9): 头鸟航线 — 主航道=画面平面(xy)三角波billiard
+                // (每轴速率恒定, 触画面边界瞬时反射=允许一半出图#10928, 换向
+                // 不频繁), 段状态机叠加: 62%直线巡航/18%大盘旋(整圈闭合R≈半屏)/
+                // 20%上下波浪(双周期正弦窗) — 风主钦定头鸟不能只单纯左右直飞。
+                // 航线纯解析无状态, 全群共享同一条航线(v7相位锁不破坏);
+                // 速度=±1.5s中心差分(触壁折点平滑成~3s急转轮#10928)。
                 float hhX7 = frac(sin(flockSeed * 0.113 + 1.7) * 43758.5453);
                 float hhY7 = frac(sin(flockSeed * 0.271 + 3.1) * 26211.31);
                 float hhP7 = frac(sin(flockSeed * 0.331 + 7.9) * 9271.33);
                 float sgX7 = (hhX7 < 0.5) ? -1.0 : 1.0;
                 float2 dM7 = normalize(float2(sgX7 * (0.88 + 0.12 * hhX7),
                                               (hhY7 - 0.5) * 0.30));
-                // 锚点速度/换向面必须群共享(v7根因修复): maxSpdB含逐鸟
-                // activityB(±30%)、rmM7含逐emitterAlive — 300只鸟各自锚点
-                // 相位渐行漂移=鸟群沿扫掠轴散开成带(v6"混作一团"根因)!
-                // 锚点只用群常量: 物种基准巡航13m/s(风主300米基准×3)。
-                float cru7 = 13.0 * m2pxB * 3.0;
-                float spdM7 = cru7 * 0.48;   // 群巡游速×1.5(#10931; 个体巡航更快=群内环流)
-                // 换向面=域边(≈画面边界)(#10928): 允许一半出图 — 锚点(群心)越到
-                // 画面边界=半群出图即整体反射飞向另一边; 触边即刻转向(不滞留)。
-                float2 limM7 = max(boundsExtentB.xy - 21.0 * m2pxB * 0.05, float2(40.0, 40.0));
+                // 锚点速度/换向面必须群共享(v7根因修复): 逐鸟activityB/逐
+                // emitterAlive会让300只鸟锚点相位渐行漂移=鸟群散带!
+                // 群共享飞行速度倍率(v8): uTypeBuoyancy[19]=首个鸟emitter的
+                // vfxF(C++回退槽) — 面板飞行速度滑条×3时群速同步×3(#10931:
+                // 旧版锚速不随滑条=群速不变个体蚊群化); 共享值=全群同相位。
+                float flyMul7 = uTypeBuoyancy[4].w;
+                flyMul7 = (flyMul7 > 0.05) ? clamp(flyMul7, 0.0, 3.0) : 1.0;
+                float cru7 = 13.0 * m2pxB * 3.0 * flyMul7;
+                float spdM7 = cru7 * 0.65;   // 群巡游速=鸽子同速~130px/s(#10931v8)
+                // 换向面=画面矩形(v9修正): uBounds物理域≫画面(v5"上缘裁切"即
+                // 群心飞出画面顶边的证据!) — 航线必须按画面半宽高(uImgContent)
+                // 定界, 扣群半径1.3×裕量=群心永远留在画面内(边缘鸟探出=允许
+                // 一半出图#10928); 触画面边即整体反射飞向另一边(不滞留)。
+                float rmBase7 = 21.0 * m2pxB;
+                float2 imgH7 = (uImgContent.z > 1.0) ? float2(uImgContent.z, uImgContent.w) * 0.5
+                                                     : float2(768.0, 416.0);
+                float2 limM7 = max(imgH7 - rmBase7 * 1.3, float2(40.0, 40.0));
                 float2 ratM7 = spdM7 * dM7 / (4.0 * max(limM7, float2(1.0, 1.0)));
                 float2 phsM7 = float2(hhP7, frac(hhP7 + 0.31));
-                // 三角波tri(u)=1-4|frac(u+0.25)-0.5|∈[-1,1], 斜率±4 → 轴速=4·lim·rat
-                float2 triA7 = 1.0 - 4.0 * abs(frac(ratM7 * time + phsM7 + 0.25) - 0.5);
-                float2 triF7 = 1.0 - 4.0 * abs(frac(ratM7 * (time + 1.5) + phsM7 + 0.25) - 0.5);
-                float2 triB7 = 1.0 - 4.0 * abs(frac(ratM7 * (time - 1.5) + phsM7 + 0.25) - 0.5);
-                float2 dvA7 = (triF7 - triB7) * limM7 / 3.0;   // ±1.5s差分锚速(xy)
                 float wz7 = 0.043 + hhY7 * 0.02;               // 纵深漂移角频率
-                float zp7 = time * wz7 + hhP7 * 6.2832;
-                // #10931: 群位置偏好=3D远处(+z)+高处(+y) → 对应画面上半部
-                // y带[0.28,0.72]×ext: 已含群半径余量(RM≈135px)防群球上缘被
-                // 画面顶边裁切(v5"线形"实为群球被顶边裁切只见底缘!)
-                anchor = float3(boundsCenterB.x + limM7.x * triA7.x,
-                                boundsCenterB.y + boundsExtentB.y * (0.50 + 0.22 * triA7.y),
-                                boundsCenterB.z + boundsExtentB.z * (0.42 + 0.40 * sin(zp7)));
-                anchorVel = float3(dvA7.x, dvA7.y * 0.22,
-                                   cos(zp7) * boundsExtentB.z * 0.40 * wz7);
+                float segPer7 = 22.0;                          // 航线段长(s)
+                float R97 = min(limM7.x, limM7.y) * 0.85;      // 大盘旋半径≈半屏直径的一半
+                float3 routeP7[3];
+                [loop] for (int q7 = 0; q7 < 3; q7++){
+                    float tt7 = (q7 == 0) ? time : ((q7 == 1) ? time + 1.5 : time - 1.5);
+                    // 主航道三角波(tri(u)=1-4|frac(u+0.25)-0.5|, 斜率±4)
+                    float2 triQ7 = 1.0 - 4.0 * abs(frac(ratM7 * tt7 + phsM7 + 0.25) - 0.5);
+                    // #10931: 群位置偏好=3D远处(+z)+高处(画面上半部: y带在lim内偏上)
+                    float3 pQ7 = float3(boundsCenterB.x + limM7.x * triQ7.x,
+                                        boundsCenterB.y + limM7.y * (0.55 + 0.20 * triQ7.y),
+                                        boundsCenterB.z + boundsExtentB.z * (0.42 + 0.40 * sin(tt7 * wz7 + hhP7 * 6.2832)));
+                    // 段状态机: hash<0.62直线/0.62-0.80大盘旋/>=0.80上下波浪
+                    float segQ7 = floor(tt7 / segPer7);
+                    float phSQ7 = frac(sin(segQ7 * 0.3713 + 5.3) * 43758.5453);
+                    if (phSQ7 >= 0.62){
+                        float segTQ7 = (tt7 - segQ7 * segPer7) / segPer7;
+                        // smoothstep包络C1连续, 偏移项首尾归零=衔接主航道
+                        float wSQ7 = smoothstep(0.06, 0.26, segTQ7)
+                                   * (1.0 - smoothstep(0.74, 0.94, segTQ7));
+                        float th0Q7 = frac(sin(segQ7 * 2.517 + 8.9) * 26211.31) * 6.2832;
+                        if (phSQ7 < 0.80){
+                            // 大盘旋: 整圈闭合 O'(u)=R*(cos(2πu+θ0)-cosθ0, sin(2πu+θ0)-sinθ0)
+                            float2 orbQ7 = R97 * (float2(cos(6.2832 * segTQ7 + th0Q7),
+                                                         sin(6.2832 * segTQ7 + th0Q7))
+                                                - float2(cos(th0Q7), sin(th0Q7)));
+                            pQ7.xy += wSQ7 * orbQ7;
+                        } else {
+                            // 上下波浪: 双周期正弦窗(sin4πu·sinπu)首尾归零, 幅度画面高1/4内
+                            pQ7.y += wSQ7 * limM7.y * 0.28 * sin(6.2832 * 2.0 * segTQ7)
+                                                 * sin(3.1416 * segTQ7);
+                        }
+                    }
+                    // 群心安全域钳制(画面内扣群半径裕量)=整群永不全部出画
+                    pQ7.xy = clamp(pQ7.xy, boundsCenterB.xy - limM7, boundsCenterB.xy + limM7);
+                    routeP7[q7] = pQ7;
+                }
+                anchor = routeP7[0];
+                anchorVel = (routeP7[1] - routeP7[2]) / 3.0;   // ±1.5s中心差分锚速
             }
             flockAnchor = anchor;
             anchorVelB = anchorVel;    // 传出锚速: 成员速度匹配=整体随群飞行(不停留)
@@ -464,19 +494,20 @@
                 float3 u7 = normalize(dir7 + float3(1e-5, 0.0, 0.0));
                 // 方位低阶瓣波(2/3阶缓慢异相旋转): 轮廓起皱非圆=整体形随机变化
                 float az7 = atan2(u7.x, u7.z);
-                float lob7 = 0.15 * sin(az7 * 2.0 + time * 0.089 + flockSeed * 1.1)
-                           + 0.09 * sin(az7 * 3.0 - time * 0.057 + flockSeed * 2.9);
+                float lob7 = 0.20 * sin(az7 * 2.0 + time * 0.089 + flockSeed * 1.1)
+                           + 0.12 * sin(az7 * 3.0 - time * 0.057 + flockSeed * 2.9);
                 float r7 = pow(h3, 0.30) * max(1.0 + lob7, 0.35);
                 // 沿航向相干行波: 前部先涌起向后传播=murmuration涌动(全体一致行动)
-                r7 *= max(1.0 + 0.11 * cos(u7.z * 2.4 - time * 0.55 + flockSeed * 3.0), 0.3);
-                // 整体形: 三半轴双频拍频(不可通约=永不重复; 拍周期24-88s→分钟内可见
-                // 压扁/拉长交替 — 破"永远圆柱")
+                r7 *= max(1.0 + 0.13 * cos(u7.z * 2.4 - time * 0.55 + flockSeed * 3.0), 0.3);
+                // 整体形(v8): 三半轴异相呼吸(周期8-40s, 幅度±40-45%) — 秒级
+                // 可见压扁/拉长交替(鸟浪瞬变形态#10931; 旧0.047-0.127rad/s太慢
+                // =30秒内看不出变化="永远球状")
                 float pA7 = flockSeed * 1.31 + 0.7;
                 float pB7 = flockSeed * 2.17 + 2.3;
                 float pC7 = flockSeed * 3.11 + 4.9;
-                float aS7 = 0.95 + 0.30 * sin(time * 0.113 + pA7) + 0.18 * sin(time * 0.061 + pB7);
-                float aU7 = 0.80 + 0.30 * sin(time * 0.091 + pC7) + 0.16 * sin(time * 0.047 + pA7);
-                float aF7 = 1.05 + 0.32 * sin(time * 0.127 + pB7) + 0.20 * sin(time * 0.071 + pC7);
+                float aS7 = 1.00 + 0.42 * sin(time * 0.31 + pA7) + 0.20 * sin(time * 0.17 + pB7);
+                float aU7 = 0.82 + 0.36 * sin(time * 0.24 + pC7) + 0.16 * sin(time * 0.13 + pA7);
+                float aF7 = 1.05 + 0.44 * sin(time * 0.27 + pB7) + 0.20 * sin(time * 0.16 + pC7);
                 float3 s7 = float3(u7.x * aS7, u7.y * aU7, u7.z * aF7) * r7;
                 // 世界系槽位
                 float3 slot7 = sdA7 * s7.x + upA7 * s7.y + fwdA7 * s7.z;
@@ -501,7 +532,9 @@
                 float hR7 = frac(sin(seed * 0.911) * 43758.5453);
                 bool isHead7 = (hR7 < 1.5 / nA7h);
                 if(isHead7){
-                    float3 headT7 = anchor + fwdA7 * (RM * 2.0);
+                    // 头鸟骑在前缘(1.1RM≤前壳包络) — 引领大群但不脱离
+                    // (#10931v8: 旧2RM+群心滞后=头鸟远远冲在大群前方成小团)
+                    float3 headT7 = anchor + fwdA7 * (RM * 1.1);
                     headT7 = clamp(headT7,
                                    boundsCenterB - boundsExtentB * 1.2125,
                                    boundsCenterB + boundsExtentB * 1.2125);
@@ -678,8 +711,9 @@
                     float vx3 = crossDirXB * velDesB.x;
                     if(vx3 < maxSpdB * 0.9) velDesB.x = crossDirXB * maxSpdB * 0.9;
                 }
-                // 椋鸟掉队孤鸟×3巡航追槽(#10931); 常规编队1.35×
-                float capB = maxSpdB * ((bsv==7) ? (chase7 ? 3.0 : 1.35) : 1.12);
+                // 椋鸟掉队追槽限幅1.8×(#10931v8: 旧3×的过冲让鸟冲出群前方
+                // =小团出大群; 1.8×兼顾回收速度与贴群); 常规编队1.35×
+                float capB = maxSpdB * ((bsv==7) ? (chase7 ? 1.8 : 1.35) : 1.12);
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
             } else {
@@ -715,9 +749,9 @@
             int emIdW = int(p.extra.y);
             if(emIdW >= 0 && emIdW < uEmitterWindCount){
                 if(emitters[emIdW].extraParams.z > 0.5){
-                    // 椋鸟7: 物种3Hz(面板鸟通用默认6Hz不适用#10931); 0=滑翔仍尊重
-                    float hzPW = emitters[emIdW].velParams.w;
-                    flapFreqB = (bsv==7) ? ((hzPW < 0.02) ? 0.0 : 3.0) : hzPW;
+                    // 尊重面板扇翅频率参数(v8: 椋鸟默认3Hz由C++ getBirdFlapHz
+                    // 参数默认值提供, shader不再写死; 0=滑翔自然尊重)
+                    flapFreqB = emitters[emIdW].velParams.w;
                 }
             }
         }

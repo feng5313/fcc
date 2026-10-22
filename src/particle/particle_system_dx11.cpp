@@ -2274,6 +2274,18 @@ void ParticleSystem::update(float dt) {
         if (i == (int)ParticleType::Bird) {
             envU.uTypeBuoyancy[i] =
                 std::clamp(typeVfx_[i][0], 0.0f, 30.0f);
+            // 飞行速度倍率 vfxF → uTypeBuoyancy[19] (=GL vec4[4].w; 鸟群共享
+            // 回退: 第一个鸟emitter的vfxF — CS锚点速度随面板滑条缩放#10931v8,
+            // 共享值保证多鸟全群同相位不漂移)
+            {
+                float f19b = 1.0f;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    f19b = std::clamp(em.vfxF, 0.0f, 3.0f);
+                    break;
+                }
+                envU.uTypeBuoyancy[19] = f19b;
+            }
         }
     }
     // 烟雾(升腾系): vfxC升腾速度→buoyancy[12], vfxB扩散速度→buoyancy[13]

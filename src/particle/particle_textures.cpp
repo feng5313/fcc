@@ -378,7 +378,7 @@ float getBirdFlapHz(int variantIndex) {
         2.0f, // 4 白鹤
         6.0f, // 5 鸽群
         8.0f, // 6 雀群
-        9.0f, // 7 椋鸟 (小型鸟高频振翅~9Hz)
+        3.0f, // 7 椋鸟 (#2327/#10931: murmuration缓慢滑翔感, 默认3Hz参数可调)
         1.6f, // 8 海鸥
         3.0f  // 9 火烈鸟
     };

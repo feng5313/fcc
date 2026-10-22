@@ -12,11 +12,10 @@
             {
                 int emIdB = (int)pdF(base+21);
                 if(emIdB >= 0 && emIdB < uEmitterWindCount){
-                    if(emitters[emIdB].extraParams.z > 0.5){
-                        // 椋鸟7: 物种3Hz(面板鸟通用默认6Hz不适用#10931); 0=滑翔仍尊重
-                        float hzPB = emitters[emIdB].velParams.w;
-                        flapHzB = (bsv==7) ? ((hzPB < 0.02) ? 0.0 : 3.0) : hzPB;
-                    }
+                if(emitters[emIdB].extraParams.z > 0.5){
+                    // 尊重面板扇翅频率参数(v8: 椋鸟默认3Hz由C++参数默认值提供)
+                    flapHzB = emitters[emIdB].velParams.w;
+                }
                 }
             }
             float wingFreqB = max(flapHzB, 0.0) * 6.2831853;
