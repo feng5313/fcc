@@ -482,10 +482,9 @@
                 bool isHead7 = (hR7 < 1.5 / nA7h);
 
                 // ① 网格注册(本桶stamp; 满16槽丢注册=下帧补, 软力无感)
-                // 分离半径(v10e自适应): ≈群半径42% — 300只45px/5000只97px
-                // (固定64>群尺度=全员在分离域内互相推挤=mill复发v10d教训);
-                // 格步≥sepD=27格邻域完整覆盖分离域
-                float sepDB7 = max(size * 3.0, rmM7 * 0.42);
+                // 分离半径(v10k): ≈群半径60% — 300只64px(群直径≈500px=画面
+                // 1/3鸟浪观感)/5000只138px; 格步≥sepD=27格邻域完整覆盖分离域
+                float sepDB7 = max(size * 3.0, rmM7 * 0.60);
                 float stepB7 = max(rmM7 * 0.30, sepDB7);
                 uint stB7 = birdStamp(time);
                 birdGridRegister(birdCellOf(pos, stepB7), stB7, uint(idx));
@@ -607,11 +606,11 @@
                     boidsSpdB7 = spdNB7;
                     boidsMemB7 = true;
                     targetB = pos + desDir7 * 400.0;        // 前向虚拟目标
-                    // 高度带锚定(v10j): 扇翅升力~141px/s²均值在boids无y锚定
-                    // (v9槽位法槽位y天然锚定)会持续上推=群贴顶滞留; y弹簧到
-                    // 锚点高度带±40px个体hash带(群y随航线带起伏)
-                    float yBand7 = anchor.y + (frac(seed * 0.617) - 0.5) * 80.0;
-                    accel.y += clamp(yBand7 - pos.y, -160.0, 160.0) * 0.9;
+                    // 高度带锚定(v10k弱化: 0.9刚度把y压成20px薄片回潮=挤团观感
+                    // — 0.35+带宽±70只抵升力漂移保留y呼吸厚度): 扇翅升力~141px/s²
+                    // 均值在boids无y锚定(v9槽位法槽位y天然锚定)会持续上推群贴顶
+                    float yBand7 = anchor.y + (frac(seed * 0.617) - 0.5) * 140.0;
+                    accel.y += clamp(yBand7 - pos.y, -100.0, 100.0) * 0.35;
                     // 画面软墙(v10i): 群出画防御 — 距画面边60px起线性回推
                     // (dAnc引力是方向性软引导, 惯性大时回卷慢=群滞留画外
                     // -2000px实测; 边墙直接力双保险)
