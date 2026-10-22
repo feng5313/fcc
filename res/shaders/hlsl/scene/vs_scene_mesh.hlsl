@@ -13,17 +13,18 @@
 // ---- 场景域绑定表 (gpu_scene_dx11.cpp 与本文件同步维护) ----
 //   t0 = VBuf    StructuredBuffer<float4>  2/顶点
 //   t1 = SkinBuf StructuredBuffer<float4>  2/顶点 [bidx][w]
-//   t2 = MatBuf  StructuredBuffer<float4x4> 蒙皮/槽矩阵表 (列主序内存,
-//        mul(M,v) 即 GLSL M*v)
+//   t2 = MatTex  Texture2D<float4> 4×N (RGBA32F) 蒙皮/槽矩阵表 — **#2316骨纹理**:
+//        每行1矩阵, 行r像素c=矩阵第c列(m[r*16+c*4..+3], 零重排直传);
+//        数据依赖索引的StructuredBuffer访问NVIDIA驱动行为未定义(读错行=
+//        蒙皮塌形, Intel宽容), 且本机fxc/D3DCompile旧版拒NonUniformResourceIndex
+//        (X3535); 纹理Load动态坐标=GPU原生寻址能力, SM4起全厂商标准保证
+//        (SM3.0时代bone texture行业标准方案)
 //   t3 = SubBuf  StructuredBuffer<int4>    (vertOff,vertCnt,matIdx,-)
-//   b0 = 帧常量 (uVP已含GL→D3D z∈[0,1]重映射, CPU侧单点处理)
-//   b1 = 子网格绘制常量 (与fs_scene_mesh.hlsl共用布局)
-// ============================================================================
-
-StructuredBuffer<float4>    vdata : register(t0);
-StructuredBuffer<float4>    sdata : register(t1);
-StructuredBuffer<float4x4>  mats  : register(t2);
-StructuredBuffer<int4>      subs  : register(t3);
+//   b0 = VertexIndexCB { int base }       (每submesh base=global-start)
+StructuredBuffer<float4> vdata : register(t0);
+StructuredBuffer<float4> sdata : register(t1);
+Texture2D<float4>        matTex : register(t2);
+StructuredBuffer<int4>   subs  : register(t3);
 
 // b0 帧常量 (等价C++ struct见gpu_scene_dx11.cpp SceneFrameCB, 布局逐字段一致)
 cbuffer SceneFrameCB : register(b0) {
@@ -56,6 +57,15 @@ struct VsOut {
     float4 pos    : SV_POSITION;
 };
 
+// 骨纹理取矩阵: 行=boneIdx, 像素c=矩阵第c列 (列主序, mul(M,v)即GLSL M*v)
+float4x4 loadMat(int boneIdx) {
+    return float4x4(
+        matTex.Load(int3(0, boneIdx, 0)),
+        matTex.Load(int3(1, boneIdx, 0)),
+        matTex.Load(int3(2, boneIdx, 0)),
+        matTex.Load(int3(3, boneIdx, 0)));
+}
+
 VsOut VSMain(uint vid : SV_VertexID) {
     VsOut o;
     int vi = uSubVertOff + (int)vid;
@@ -64,14 +74,14 @@ VsOut VSMain(uint vid : SV_VertexID) {
     float4 bw = sdata[vi * 2 + 1];
     float3 P  = d0.xyz;
     float3 Nn = d1.yzw;
-    // GPU蒙皮 (4骨骼展开 — 避免部分驱动动态循环索引mat4退化)
-    // mul(M, v): M按列主序内存解释 — GL: M*v (column-major)
+    // GPU蒙皮 (4骨骼展开; 骨纹理动态行取矩阵=标准寻址, 见绑定表t2注)
     float3 sp = float3(0.0, 0.0, 0.0);
     float3 sn = float3(0.0, 0.0, 0.0);
-    if (bw.x > 0.0) { float4x4 M = mats[(int)sdata[vi * 2 + 0].x]; sp += bw.x * mul(M, float4(P, 1.0)).xyz; sn += bw.x * mul(M, float4(Nn, 0.0)).xyz; }
-    if (bw.y > 0.0) { float4x4 M = mats[(int)sdata[vi * 2 + 0].y]; sp += bw.y * mul(M, float4(P, 1.0)).xyz; sn += bw.y * mul(M, float4(Nn, 0.0)).xyz; }
-    if (bw.z > 0.0) { float4x4 M = mats[(int)sdata[vi * 2 + 0].z]; sp += bw.z * mul(M, float4(P, 1.0)).xyz; sn += bw.z * mul(M, float4(Nn, 0.0)).xyz; }
-    if (bw.w > 0.0) { float4x4 M = mats[(int)sdata[vi * 2 + 0].w]; sp += bw.w * mul(M, float4(P, 1.0)).xyz; sn += bw.w * mul(M, float4(Nn, 0.0)).xyz; }
+    float4 bidx = sdata[vi * 2 + 0];
+    if (bw.x > 0.0) { float4x4 M = loadMat((int)bidx.x); sp += bw.x * mul(M, float4(P, 1.0)).xyz; sn += bw.x * mul(M, float4(Nn, 0.0)).xyz; }
+    if (bw.y > 0.0) { float4x4 M = loadMat((int)bidx.y); sp += bw.y * mul(M, float4(P, 1.0)).xyz; sn += bw.y * mul(M, float4(Nn, 0.0)).xyz; }
+    if (bw.z > 0.0) { float4x4 M = loadMat((int)bidx.z); sp += bw.z * mul(M, float4(P, 1.0)).xyz; sn += bw.z * mul(M, float4(Nn, 0.0)).xyz; }
+    if (bw.w > 0.0) { float4x4 M = loadMat((int)bidx.w); sp += bw.w * mul(M, float4(P, 1.0)).xyz; sn += bw.w * mul(M, float4(Nn, 0.0)).xyz; }
     o.vWorld = sp;
     o.vNrm = sn;
     o.vUV = float2(d0.w, d1.x);

@@ -351,7 +351,7 @@ struct SceneGpu::Impl {
   ID3D11ShaderResourceView* vertSrv = nullptr;
   ID3D11Buffer* skinBuf = nullptr;       // t1: 2×float4/顶点 [bidx][w]
   ID3D11ShaderResourceView* skinSrv = nullptr;
-  ID3D11Buffer* matBuf = nullptr;        // t2: float4x4/矩阵 (逐帧stream)
+  ID3D11Texture2D* matTex = nullptr;     // t2: 骨纹理4×N (每行1矩阵, #2316 NVIDIA动态索引标准通道)
   ID3D11ShaderResourceView* matSrv = nullptr;
   int matCapacity = 0;                   // 矩阵容量(不足重建; GL=orphan)
   int matSrvCount = 0;                   // SRV当前元素数(不变则复用免重建)
@@ -498,7 +498,7 @@ struct SceneGpu::Impl {
   void destroyDx() {
     SAFE_RELEASE(vertBuf); SAFE_RELEASE(vertSrv);
     SAFE_RELEASE(skinBuf); SAFE_RELEASE(skinSrv);
-    SAFE_RELEASE(matBuf); SAFE_RELEASE(matSrv);
+    SAFE_RELEASE(matTex); SAFE_RELEASE(matSrv);
     matCapacity = 0;
     matSrvCount = 0;
     SAFE_RELEASE(subBuf); SAFE_RELEASE(subSrv);
@@ -800,26 +800,45 @@ struct SceneGpu::Impl {
   // ---------------------------------------------------------------- 蒙皮表上传
   // GL orphan+subData逐帧 → DX容量复用+UpdateSubresource (SRV仅矩阵数变化时
   // 重建, 逐帧只拷贝数据)
+  // **#2316骨纹理**: 矩阵表改Texture2D(4×N RGBA32F) — 数据依赖索引的
+  // StructuredBuffer在NVIDIA驱动行为未定义(读错行=蒙皮塌形); 纹理Load动态
+  // 坐标=原生寻址, 全厂商标准(vs_scene_mesh.hlsl t2注)。每行16float=1矩阵
+  // (列主序m[r*16+c*4..+3]=行r像素c), table字节序零重排直传。
   void uploadMatrices(const float* table, int count) {
-    if (!matBuf || matCapacity < count) {
+    if (!matTex || matCapacity < count) {
       SAFE_RELEASE(matSrv);
       matSrvCount = 0;
-      SAFE_RELEASE(matBuf);
+      SAFE_RELEASE(matTex);
       int cap = std::max(count, std::max(matCapacity * 2, 1));
-      matBuf = makeStructBuffer((UINT)cap * 64, 64, nullptr);
-      if (!matBuf) {
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = 4;  // 4列/矩阵
+      td.Height = (UINT)cap;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      if (FAILED(dev()->CreateTexture2D(&td, nullptr, &matTex))) {
+        matTex = nullptr;
         matCapacity = 0;
         return;
       }
       matCapacity = cap;
     }
     if (matSrvCount != count) {
-      // SRV元素数随矩阵数变 (越界读由 NumElements 截断)
+      // SRV高度随矩阵数变 (越界行由纹理高度截断)
       SAFE_RELEASE(matSrv);
-      matSrv = makeStructSrv(matBuf, (UINT)count);
+      D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+      sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+      sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      sd.Texture2D.MostDetailedMip = 0;
+      sd.Texture2D.MipLevels = 1;
+      dev()->CreateShaderResourceView(matTex, &sd, &matSrv);
       matSrvCount = matSrv ? count : 0;
     }
-    ctx()->UpdateSubresource(matBuf, 0, nullptr, table, 0, 0);
+    D3D11_BOX box{0, 0, 0, 4, (UINT)count, 1};
+    ctx()->UpdateSubresource(matTex, 0, &box, table, 4 * 16, 0);
   }
 
   // ---------------------------------------------------------------- 构建
@@ -879,13 +898,32 @@ struct SceneGpu::Impl {
       float ident[16];
       fbxm::Mat4 I = fbxm::mat4Identity();
       memcpy(ident, I.m, sizeof(ident));
-      matBuf = makeStructBuffer(sizeof(ident), 64, ident);
-      matCapacity = matBuf ? 1 : 0;
-      matSrv = makeStructSrv(matBuf, 1);
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = 4;
+      td.Height = 1;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      D3D11_SUBRESOURCE_DATA init{};
+      init.pSysMem = ident;
+      init.SysMemPitch = 4 * 16;
+      if (FAILED(dev->CreateTexture2D(&td, &init, &matTex))) matTex = nullptr;
+      matCapacity = matTex ? 1 : 0;
+      if (matTex) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MostDetailedMip = 0;
+        sd.Texture2D.MipLevels = 1;
+        dev->CreateShaderResourceView(matTex, &sd, &matSrv);
+      }
       matSrvCount = matSrv ? 1 : 0;
     }
     if (!vertBuf || !vertSrv || !skinBuf || !skinSrv || !subBuf || !subSrv ||
-        !matBuf || !matSrv || !matParamBuf || !matParamSrv) {
+        !matTex || !matSrv || !matParamBuf || !matParamSrv) {
       dbgPrint("[gpu_scene] 场景缓冲创建失败\n");
       destroyDx();
       return false;

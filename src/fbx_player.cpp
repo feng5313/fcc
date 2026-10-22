@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -196,6 +197,70 @@ int buildSkinTable(const fbx::FbxSceneData& s, int clipIdx, double time,
                    std::vector<float>& table) {
   fbx::evaluatePose(s, clipIdx, time, worlds);
   fbx::computeSkinMatrices(s, worlds, vertXf);
+  // 诊断: FCC_SKIN_DUMP=<t> 首次命中该t(±1/60s)时dump骨骼蒙皮矩阵+bind对照
+  // FCC_SKIN_DUMP=SEQ 时dump前120帧的骨骼四元数+平移时间序列(穿模根因定位)
+  static const char* dumpEnv = std::getenv("FCC_SKIN_DUMP");
+  if (dumpEnv) {
+    static bool seqMode = strcmp(dumpEnv, "SEQ") == 0;
+    static double want = (dumpEnv && !seqMode) ? atof(dumpEnv) : -1.0;
+    static bool done = false;
+    static int seqFrames = 0;
+    if (seqMode) {
+      if (seqFrames < 125) {
+        const int fi = (int)(time * 30.0);
+        static int lastFi = -1;
+        if (fi != lastFi) {
+          lastFi = fi;
+          ++seqFrames;
+          dbgPrint("[skinSeq] f=%d t=%.4f", fi, time);
+          for (int i = 0; i < (int)s.nodes.size(); ++i) {
+            if (!s.nodes[i].isBone) continue;
+            const fbxm::Mat4& W = worlds[i];
+            // 旋转四元数(从矩阵提取yaw分量近似: m02/m22列) + 平移
+            dbgPrint(" %s[(%.3f,%.3f,%.3f)yaw=%.1f]",
+                     s.nodes[i].name.c_str(), W.m[12], W.m[13], W.m[14],
+                     std::atan2(W.m[8], W.m[10]) * 57.2957795);
+          }
+          dbgPrint("\n");
+        }
+      }
+    } else if (!done && want >= 0.0 && std::fabs(time - want) < 1.0 / 60.0) {
+      done = true;
+      const int N = (int)s.nodes.size();
+      dbgPrint("[skinDump] clip=%d time=%.4f nodes=%d\n", clipIdx, time, N);
+      for (int i = 0; i < N; ++i) {
+        if (!s.nodes[i].isBone) continue;
+        char nm[64] = "?";
+        for (int c = 0; c < 63 && c < (int)s.nodes[i].name.size(); ++c)
+          nm[c] = s.nodes[i].name[c];
+        nm[std::min<size_t>(s.nodes[i].name.size(), 63)] = 0;
+        const fbxm::Mat4& M = vertXf[i];
+        dbgPrint("[skinDump] bone[%d]%-12s skin16=", i, nm);
+        for (int r = 0; r < 16; ++r)
+          dbgPrint("%s%.6f", r ? "," : "", M.m[r]);
+        dbgPrint("\n");
+      }
+      // FCC_VERT_DUMP: CPU蒙皮前60顶点(首mesh, 三角化展开序)
+      static const char* vdEnv = std::getenv("FCC_VERT_DUMP");
+      if (vdEnv && !s.meshes.empty()) {
+        const fbx::FbxMesh& m = s.meshes[0];
+        const int nv = std::min<int>(60, (int)m.px.size());
+        dbgPrint("[vertDump] mesh0 %d verts (first %d)\n", (int)m.px.size(), nv);
+        for (int v = 0; v < nv; ++v) {
+          fbxm::Vec3 p{m.px[v], m.py[v], m.pz[v]};
+          fbxm::Vec3 acc{0, 0, 0};
+          for (int k = 0; k < 4; ++k) {
+            float w = m.boneW.empty() ? 0.0f : m.boneW[(size_t)v * 4 + k];
+            if (w <= 0.0f) continue;
+            int bi = m.boneIdx.empty() ? 0 : m.boneIdx[(size_t)v * 4 + k];
+            if (bi < 0 || bi >= (int)vertXf.size()) continue;
+            acc += fbxm::mat4TransformPoint(vertXf[bi], p) * w;
+          }
+          dbgPrint("[vertDump] v%d %.6f %.6f %.6f\n", v, acc.x, acc.y, acc.z);
+        }
+      }
+    }
+  }
   const int N = (int)s.nodes.size();
   const int M = (int)s.meshes.size();
   table.assign((size_t)(N + M) * 16, 0.0f);
@@ -393,6 +458,11 @@ struct FbxPlayer::Impl {
           skin.empty() || matrixCount <= 0 ? nullptr : skin.data(),
           matrixCount, camC, pbrC, cc, w, h, ss, &st);
       stats = st;
+      // 直渲=同步即时完成: 复位调用方在途标志(等价GL线程JobFlagGuard析构;
+      // 不复位则steady态update只投一帧后asyncJobPending恒真→动画永久停更,
+      // syncJobPending同理堵死拖拽/seek强制重渲)
+      if (mode == 0) syncJobPending.store(false);
+      else if (mode == 1) asyncJobPending.store(false);
       if (got) {
         delivered.store(true);
         if (ss < aaScale) aaRefreshPending.store(true); // #2055 R5语义保持
