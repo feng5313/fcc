@@ -14,13 +14,14 @@ if(pt==5u){
         int bsv5 = int(min(variant, 9u));
         int emitMode5 = int(e.extraParams.x + 0.5);
         if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 9)){
-            // (#2336 发射时机18~28s加快; 出生带60~260→40~120px缩小=快速成阵)
-            float batchPer5 = 18.0 + frac(float(em) * 0.371) * 10.0;
-            float batchNo5 = floor(uElapsedTime / batchPer5);
-            float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
-                                * 43758.5453) > 0.5) ? 1.0 : -1.0;
+            // (#2336) 迁徙=单向洪流: 方向全局恒定+1(风主钦定禁同屏双向交会
+            // —跨发射器反向也是"一会儿向左一会儿向右")
+            float dirX5 = 1.0;
             float boxHalfX5 = abs(e.sizeDir.x) * 0.5;
             pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 40.0 + rnd() * 80.0);
+            // #2336 3D纵深: 出生z带展宽±250px(发射盒z仅±30=薄板), 群体
+            // 多层前后展开=真3D空间飞行
+            pos.z = e.posShape.z + (rnd() - 0.5) * 500.0;
             // #2336 出生点=图片上半部(域=图片内容域uEmitImgBounds, 非物理域):
             // y带[中心+5%..中心+31%]全高(走廊底之上+顶部裕量); zw≤1=不可用盒采样
             if(uEmitImgBounds.w > 1.0){

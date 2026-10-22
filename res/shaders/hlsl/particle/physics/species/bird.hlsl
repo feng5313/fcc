@@ -159,6 +159,7 @@
         float3 boidsDirB7 = float3(1.0, 0.0, 0.0);
         float  boidsSpdB7 = 0.0;
         bool   boidsMemB7 = false;
+        float3 boidsSepB7 = float3(0.0, 0.0, 0.0);  // v10q: 分离稳态速度项
         float  headKbB7 = 2.6;   // v10b: 头鸟槽位恢复系数(默认=其他鸟群; 椋鸟段温和化)
 
         if(!isFlock){
@@ -485,35 +486,41 @@
                 // 格步固定细分(v10n根治5000挤团, 风主账目质问定向):
                 // 总容量16384格×16槽=26.2万粒子位(5000只仅1.9%)从不缺容量 —
                 // 真凶=旧格步sepD(106px@5000)把1536×832×400活动空间只切672
-                // 有效格, 挤团态中心几格22只/格爆16槽→注册失败鸟被误判掉队
-                // →吸锚更挤→更爆恶性循环。格步固定细分(存储分辨率与行为
-                // sepD解耦): 1536图→41px格≈38×21×10=8000有效格, 挤团核
-                // (300px球)≈120格→5000/120=42只/格仍爆→由③掉队双条件+
-                // 惯性直飞兜底(注册失败≠掉队), 分离把核撑开后格压力自解
-                float sepDB7 = max(size * 3.0, rmM7 * 0.60);
-                float stepB7 = max(40.0, m2pxB * 8.0);
+                // 有效格, 挤团态中心几格22只/格爆容量→注册失败鸟被误判掉队
+                // →吸锚更挤→更爆恶性循环。
+                // v10p(风主钦定照鱼群架构): 直接映射三维网格(零哈希零碰撞,
+                // 24px格×8槽, 262144格8MB追加区) — 域/dim/基址由uBirdGridA/B
+                // 传入(C++单源); 行为sepD与存储格步彻底解耦
+                // v10s(风主三连问定向: 真实murmuration没有"分离力"这个结构力
+                // — 强对齐本身防碰撞[全场同速=相对速度≈0], 密度由吸引/对齐
+                // 自然涌现实心云, 体长级排斥仅防穿模。旧sepD70px=体长7倍+只
+                // 取最近2只=人为造壳[壳面切向排斥+无径向回复=空心球壳]):
+                // 排斥缩到体长级(全域累计, 贴近才作用), 内聚加强(填实心)
+                float repRadB7 = max(size * 1.5, 16.0);
                 uint stB7 = birdStamp(time);
-                birdGridRegister(birdCellOf(pos, stepB7), stB7, uint(idx));
+                uint myCellB7;
+                if (birdCellOf(pos, myCellB7))
+                    birdGridRegister(myCellB7, stB7, uint(idx));
 
-                // ② 邻居扫描: 27格×16槽, 接受**任何非本帧stamp**的槽(v10f根治:
+                // ② 邻居扫描: 27格×8槽, 接受**任何非本帧stamp**的槽(v10f根治:
                 // 旧"只认上一桶"在30Hz桶×60fps下仅进位后第一帧有效, 其余帧
                 // prev桶已被本帧CAS覆盖清空→nNbr恒0→全员掉队吸锚=紧团振荡!)
                 // — 数据年龄1~3帧(位置陈旧13~40px, boids软力无碍), 永不为空;
                 // 本帧他线程新写入(stamp==cur)跳过=单dispatch零竞态。
                 // 读粒子池(q.pos/vel本帧上帧混合, boids软力无碍)。跨发射器。
-                int3 ccB7 = int3(floor(pos / stepB7));
+                int3 ccB7 = int3(floor((pos - uBirdGridB.xyz)
+                                       / max(uBirdGridA.w, 1.0)));
                 float3 sumVelB7 = float3(0.0, 0.0, 0.0);
                 float3 sumPosB7 = float3(0.0, 0.0, 0.0);
+                float3 repAccB7 = float3(0.0, 0.0, 0.0);   // 体长级排斥累计(全域)
                 int nNbrB7 = 0;
-                // 最近2只(拓扑分离 — 全累计在密团内矢量对称抵消=塌缩根源v10a)
-                float3 nSep1B7 = float3(0.0, 0.0, 0.0);
-                float3 nSep2B7 = float3(0.0, 0.0, 0.0);
-                float dd1B7 = 1.0e9, dd2B7 = 1.0e9;
                 bool scanDoneB7 = false;
                 [loop] for (int dz7 = -1; dz7 <= 1 && !scanDoneB7; dz7++){
                     [loop] for (int dy7 = -1; dy7 <= 1 && !scanDoneB7; dy7++){
                         [loop] for (int dx7 = -1; dx7 <= 1 && !scanDoneB7; dx7++){
-                            uint cellN7 = birdCellIdx3(ccB7 + int3(dx7, dy7, dz7));
+                            uint cellN7;
+                            if (!birdCellIdxN(ccB7 + int3(dx7, dy7, dz7), cellN7))
+                                continue;                   // 域外邻格
                             [loop] for (uint s7 = 0u; s7 < BIRD_GRID_SLOTS; s7++){
                                 uint v7 = birdSlotLoad(cellN7, s7);
                                 if (v7 == 0u || birdSlotStamp(v7) == stB7)
@@ -532,12 +539,8 @@
                                 sumPosB7 += q7.posSize.xyz;
                                 nNbrB7++;
                                 float dB7 = sqrt(d2B7);
-                                if (dB7 < dd1B7){           // 最近2只竞争替换
-                                    dd2B7 = dd1B7; nSep2B7 = nSep1B7;
-                                    dd1B7 = dB7;  nSep1B7 = dq7;
-                                } else if (dB7 < dd2B7){
-                                    dd2B7 = dB7;  nSep2B7 = dq7;
-                                }
+                                if (dB7 < repRadB7 && dB7 > 0.5)
+                                    repAccB7 -= dq7 / dB7 * (1.0 - dB7 / repRadB7);
                                 if (nNbrB7 >= 24) { scanDoneB7 = true; break; }
                             }
                         }
@@ -569,10 +572,9 @@
                     p.extra2.x = emaCur7.x;
                     p.extra2.y = emaCur7.y;
                     p.extra2.w = emaCur7.z;
-                    // 内聚群级低频呼吸: 密-疏/条-团形态涌现变化(弱内聚=对齐主导,
-                    // 内聚过强+分离抵消=v10a塌缩薄片根因之一)
-                    float kCohB7 = 0.12 + 0.06 * sin(time * 0.31 + flockSeed * 2.7)
-                                         + 0.04 * sin(time * 0.17 + flockSeed * 5.1);
+                    // 内聚群级呼吸(v10s加强0.10~0.40): 吸引填实心云(旧0.12弱
+                    // 内聚+sepD大半径排斥=空心球壳), 密-疏形态涌现
+                    float kCohB7 = 0.25 + 0.15 * sin(time * 0.31 + flockSeed * 2.7);
                     float3 cohDir7 = (avgPosB7 - pos)
                                    / max(length(avgPosB7 - pos), 1.0);
                     // 秩序度(v10c): |avgVel|/巡航 — 冷启动(随机方向紧凑簇出生/
@@ -629,23 +631,15 @@
                         if (over7.x > 0.0) accel.x -= sign(rel7.x) * over7.x * 2.2;
                         if (over7.y > 0.0) accel.y -= sign(rel7.y) * over7.y * 2.2;
                     }
-                    // 分离力: 最近2只(拓扑) 一次线性势 — kSep150(v10e: 旧550
-                    // ≫对齐力3.25×60≈195px/s²=分离主导团搅动mill; 对齐绝对
-                    // 主导=椋鸟murmuration全场强一致特性); 转向波前×1.4;
-                    // 总量钳160px/s²
+                    // 体长级排斥(v10s): 扫描段全域累计repAccB7, 贴近才作用
+                    // (防穿模); 稳态速度项经boidsSepB7进velDes不被对齐抹平
                     float3 velDirB7 = vel / max(length(vel), 1.0);
                     float alignAmtB7 = abs(dot(emaDir7, velDirB7));
-                    float kSepB7 = 150.0 * ((alignAmtB7 < 0.85) ? 1.4 : 1.0);
-                    float3 sepAccB7 = float3(0.0, 0.0, 0.0);
-                    if (dd1B7 < sepDB7 && dd1B7 > 0.5)
-                        sepAccB7 -= nSep1B7 / dd1B7
-                                  * (1.0 - dd1B7 / sepDB7);
-                    if (dd2B7 < sepDB7 && dd2B7 > 0.5)
-                        sepAccB7 -= nSep2B7 / dd2B7
-                                  * (1.0 - dd2B7 / sepDB7);
-                    float sepLenB7 = length(sepAccB7);
-                    if (sepLenB7 > 160.0) sepAccB7 *= 160.0 / sepLenB7;
-                    accel += sepAccB7 * kSepB7;
+                    float kRepB7 = 500.0 * ((alignAmtB7 < 0.85) ? 1.4 : 1.0);
+                    float repLenB7 = length(repAccB7);
+                    if (repLenB7 > 160.0) repAccB7 *= 160.0 / repLenB7;
+                    accel += repAccB7 * kRepB7;
+                    boidsSepB7 = repAccB7 * kRepB7;
                     // (v10n: 删除距离chase判定 — rmM7公式低估大群涌现半径
                     // (5000只涌现~600px vs rmM7 176→3.2RM=563全员误判chase
                     // 吸锚挤团); 回流由锚点引力wAnc(距离增强至2.5)承担)
@@ -723,8 +717,8 @@
         // 链式排布自然收敛成两翼人字(memberN定左右翼/层级); 队首(无前方者)
         // 恒速领航; 前方者出图→自动接上更前一只=无缝轮换。一字/人字变形
         // 仅收放z侧向(x槽位恒定=零速度影响)。出生/销毁都在图片外部。
-        // 横穿种(#10592): isCrossB同走本块(方向=extra.z, 批间相向各成链
-        // —ahead3按各自方向过滤, 交会不误接)。
+        // 横穿种(#10592/#2336): isCrossB同走本块(方向=extra.w; 单向迁徙洪流
+        // —方向=发射器hash恒定, ahead3按方向过滤)。
         bool crossSpin3 = false;   // 横穿盘旋段标志(seek块vx floor感知)
         if(emitModeB==3 || isCrossB){
             // === 横穿航段状态机(#2336风主钦定候鸟自然行为): 随机0~15°直线/
@@ -740,21 +734,25 @@
                 float segT3 = time + frac(smS * 0.7193) * segDur3;
                 float segI3 = floor(segT3 / segDur3);
                 float segP3 = frac(segT3 / segDur3);
-                float g1 = frac(sin(segI3 * 12.9898 + smS * 78.233) * 43758.5453);
                 float g2 = frac(sin(segI3 * 93.989 + smS * 15.781) * 16384.0);
                 float g3 = frac(sin(segI3 * 45.123 + smS * 31.717) * 8192.0);
-                crossSpin3 = (g3 < 0.12);                        // ~12%段=盘旋
+                crossSpin3 = (g3 < 0.18);                        // ~18%段=盘旋
                 spdF3 = 0.85 + g2 * 0.30;                        // 微变速0.85~1.15
-                float yC3 = (g1 - 0.5) * 2.0 * 700.0;            // ±13.1°随机仰俯
-                float zC3 = (g2 - 0.5) * 2.0 * 280.0;            // ±5.3°纵深散布
+                // 航向微调(快频小幅双正弦): 周期17~31s正负均匀=零净漂移(旧
+                // 低频140s周期=持续70s单向爬升全挤顶线; 段随机重掷=突变俯冲),
+                // y≤±130px≈2.4°, z纵深≤±280px, 转向率≤0.8°/s平滑
+                float yC3 = sin(time * 0.25 + smS * 6.1) * 80.0
+                          + sin(time * 0.40 + smS * 2.7) * 50.0;
+                float zC3 = sin(time * 0.20 + smS * 4.3) * 150.0
+                          + sin(time * 0.35 + smS * 8.9) * 130.0;
                 dirCr3 = normalize(float3(crossDirXB * 3000.0, yC3, zC3));
                 if(crossSpin3){
                     // 大范围盘旋(寻找休息点): 航向水平面整圈(净位移≈0=横穿途中
-                    // 侦察停留), y随圈双起伏, 盘旋减速0.6×
-                    float th3 = segP3 * 6.2832;
+                    // 侦察停留; 0.85圈欠整衔接下段), y随圈双起伏, 盘旋减速0.6×
+                    float th3 = segP3 * 5.34;
                     float bx3 = dirCr3.x, bz3 = dirCr3.z;
                     dirCr3 = normalize(float3(bx3 * cos(th3) - bz3 * sin(th3),
-                                              sin(th3 * 2.0) * 240.0,
+                                              sin(th3 * 2.0) * 150.0,
                                               bx3 * sin(th3) + bz3 * cos(th3)));
                     spdF3 *= 0.6;
                 }
@@ -852,7 +850,10 @@
                 if(boidsMemB7){
                     // v10 boids成员: 期望速度=邻居匹配速度×emaDir(网格段合成)
                     // — 不走锚速+槽位恢复(成员无槽位; 速度匹配=群速自适应)
-                    velDesB = boidsDirB7 * boidsSpdB7;
+                    // v10q: +分离稳态速度项(力/增益) — 分离推速不被对齐抹平,
+                    // 分离力真正产生净位移=群撑开(挤团锁死根治)
+                    velDesB = boidsDirB7 * boidsSpdB7
+                            + boidsSepB7 * (1.0 / max(alignKB, 0.5));
                 } else {
                     // #2336入群加速: x/z恢复1.0快速咬合槽位; y分量×0.3温和
                     // (全增益y逐级放大=链式爬升斜向上出图)
