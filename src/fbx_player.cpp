@@ -1,15 +1,18 @@
 // ============================================================================
 // fbx_player.cpp — FBX 模型查看播放器实现
 //
-// 渲染统一走通用GPU渲染架构 gpuscene (纯GPU铁律):
+// 渲染统一走通用GPU渲染架构 gpuscene (纯GPU铁律, 架构统一基准风主令#10922):
 //   consumeScene: FbxSceneData → BuildDesc(顶点8f流/GPU蒙皮权重/材质/子网格)
-//                 → GL线程 build + 首帧同步渲染(mode 0)
-//   每帧:         evaluatePose+computeSkinMatrices(CPU, N节点小开销) →
-//                 蒙皮矩阵表SSBO上传 → GPU骨骼蒙皮+PBR渲染 → PBO异步回读
-//   交付:         双缓冲帧 + delivered 原子标志 — steady态每update收集上一帧
-//                 (标准GPU双缓冲1帧延迟); 强制重渲(拖拽/seek/PBR变更)走
-//                 同步mode 0 保证交互即时反馈。
-// 无CPU回退 — GPU服务不可用时渲染不可用(元数据查询仍有效)。
+//                 → 主设备直渲模式(g_dx11可用): build/draw全主线程直调,
+//                   输出RT自持, SRV adopt进池直通合成 — 零CPU零Copy零fence
+//                 → 无主设备兜底: GL worker线程 build + 首帧同步渲染(mode 0)
+//   每帧:         evaluatePose+computeSkinTable(CPU, N节点小开销) →
+//                 主设备=renderMain内联直渲; worker=蒙皮表上传+GPU蒙皮+PBR
+//                 +PBO异步回读(双缓冲1帧延迟)
+//   交付:         主设备=adopt texId直采(本帧提交即计入); worker=双缓冲帧+
+//                 delivered原子标志 — steady态每update收集上一帧
+//                 强制重渲(拖拽/seek/PBR变更)走同步mode 0 保证交互即时反馈。
+// 无CPU软光栅 — GPU不可用时渲染不可用(元数据查询仍有效)。
 // ============================================================================
 #include "fbx_player.h"
 
@@ -31,11 +34,13 @@
 #include <windows.h> // Sleep（同步load轮询）
 #endif
 
-// #2319 GPU直通显示桥 — 主渲染设备(g_dx11)/纹理池查询(主线程安全:
-// immediate context归主线程; 池API extern声明同renderer.cpp模式)
+// #2319 架构统一(风主令#10922) — 主设备内联渲染+adopt直通 (g_dx11归主线程;
+// 池API extern声明同renderer.cpp模式)
 #ifdef FCC_USE_DX11
-#include "dx11_context.h" // g_dx11.device/context (OpenSharedResource/CopyResource)
-extern "C" void* dx11GetTextureSRV(uint32_t handle);
+#include "dx11_context.h" // g_dx11.device/context
+// adopt直通桥 (render_backend_dx11.cpp公共层 — external条目合成直采)
+extern "C" uint32_t dx11AdoptExternalSrv(void* srv, int w, int h);
+extern "C" void dx11DestroyTexture(uint32_t h);
 #endif
 
 // ----------------------------------------------------------------------------
@@ -119,8 +124,12 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
     const fbx::FbxTexture* tex =
         mat && mat->texture >= 0 && mat->texture < (int)s.textures.size()
             ? &s.textures[mat->texture] : nullptr;
-    // 半透明分类: 与CPU光栅同判据 (材质opacity<1 或 贴图含alpha语义)
-    bool trans = (mat && mat->baseColor[3] < 0.996f) || (tex && tex->hasAlpha);
+    // 半透明分类: 材质opacity<1 必透 (与CPU光栅同判据)。#2319: 贴图含alpha
+    // 但真半透明(0<a<250)占比<5% = 二值主导素材(全透区=cutoff discard已处理)
+    // → 归不透明批 — 否则低mip平均alpha整模型误入pass2软混合(over无深度写+
+    // 单批次内不排序=穿模+网格噪点)。大面积软渐变(毛发/鱼鳍)≥5%保留透批。
+    bool trans = (mat && mat->baseColor[3] < 0.996f) ||
+                 (tex && tex->softAlphaRatio >= 0.05f);
     SubRec r{off, (int)n, m.material, c, trans};
     (trans ? transparent : opaque).push_back(r);
     off += (int)n;
@@ -272,16 +281,18 @@ struct FbxPlayer::Impl {
   mutable std::mutex frameMtx;  // 保护 frameIdx (const查询方法亦锁)
   std::atomic<bool> delivered{false}; // 有新帧待主线程上传
   std::atomic<bool> fencePending{false};
-  // ---- #2319 GPU直通显示桥 (主设备侧; gpuscene worker ping-pong共享纹理) ----
-  // key协议(与gpu_scene_dx11逐字一致): 创建key=0; writer=Acquire(0)→写→
-  // Release(1); reader=Acquire(1)→CopyResource展示纹理→Release(0)。
-  // consumeScene建桥(worker建共享纹理→主设备Open×2); 失败sharedOk=false
-  // →旧CPU帧路径(frame双缓冲+dx11UpdateTexture)零变化。
-  void* hostSharedTex[2] = {nullptr, nullptr}; // ID3D11Texture2D*(OpenSharedResource; 仅主线程)
-  void* kmtBridge[2] = {nullptr, nullptr};     // worker回传共享句柄(PostWait lambda写, 主线程读; 成员中转防超时悬空栈引用)
-  std::atomic<int> publishedIdx{-1};   // worker发布块索引(-1=无新帧; GPU job store/主线程exchange消费)
-  unsigned displayTexId = 0;           // viewer注册的池展示纹理(归viewer销毁, 本处仅引用)
-  bool sharedOk = false;               // 共享桥激活(仅主线程读写)
+  // ---- #2319 GPU直通显示 (架构统一基准, 风主令#10922: 主设备内联渲染+
+  // adopt直通 — 与粒子系统同构)。主设备模式: SceneGpu(setMainDevice)在
+  // g_dx11上直渲(renderMain, GPU命令入主设备队列天然串行零同步)，自持
+  // mainOut RT的SRV经dx11AdoptExternalSrv登记进池 — viewer按texId直采合成,
+  // 零CPU像素零CopyResource零fence (跨设备共享数据级死刑: 4096²ptex必崩
+  // 驱动AV0xC0000409)。无主设备环境→sharedOk=false→旧CPU帧路径(frame双
+  // 缓冲+dx11UpdateTexture)行为零变化。adopt生命周期: texId归player,
+  // destroy只摘登记(池公共层语义), RT归SceneGpu owner。
+  bool gpuMainMode = false;              // gpu实例=主设备模式(仅主线程读写)
+  unsigned adoptedTexId = 0;             // mainOut SRV adopt池id(0=未adopt)
+  void* adoptedSrv = nullptr;            // 当前adopt的SRV指针(变化=re-adopt)
+  bool sharedOk = false;                 // 主设备直渲模式激活(仅主线程读写)
   std::atomic<bool> collectPosted{false}; // mode2收集job在途去重(防队列洪泛)
   // mode0强制重渲job在途去重 — job在途期间不再投递, 保持 firstFrame=true
   // 下轮用最新相机重投 → 队列至多1个强制帧, 防高频投递洪泛GL队列。
@@ -372,6 +383,22 @@ struct FbxPlayer::Impl {
   void postDraw(std::vector<float> skin, gpuscene::OrbitCamera camC,
                 gpuscene::PbrParams pbrC, uint32_t cc, int w, int h,
                 int mode, int ssParam = -1) {
+    // #2319 架构统一基准(风主令#10922): 主设备直渲 — 主线程直调GPU命令入
+    // 主设备队列(同设备同队列天然串行, 与粒子同构; 无worker投递无帧延迟)。
+    if (gpuMainMode && gpu) {
+      if (mode == 2) return; // 同步渲染无异步收集概念
+      int ss = ssParam > 0 ? ssParam : aaScale;
+      gpuscene::RenderStats st;
+      bool got = gpu->renderMain(
+          skin.empty() || matrixCount <= 0 ? nullptr : skin.data(),
+          matrixCount, camC, pbrC, cc, w, h, ss, &st);
+      stats = st;
+      if (got) {
+        delivered.store(true);
+        if (ss < aaScale) aaRefreshPending.store(true); // #2055 R5语义保持
+      }
+      return;
+    }
     Impl* self = this;
     uint64_t g = gen;
     int mc = matrixCount;
@@ -392,23 +419,6 @@ struct FbxPlayer::Impl {
         return;
       }
       gpuscene::RenderStats st;
-      if (self->sharedOk) {
-        // #2319 直通: renderCore→GPU下采样→共享块ReleaseSync(1)发布 — 零CPU
-        // 帧(无mode/双缓冲/fence概念; mode参数仅CPU路径有语义)。消费端持锁
-        // →跳帧(got=false不发布, 显示保留旧画面; guard清零后下轮重投)。
-        int idx = -1;
-        bool got = self->gpu->drawFrameShared(
-            skin.empty() || mc <= 0 ? nullptr : skin.data(), mc, camC, pbrC,
-            cc, w, h, ss, &st, &idx);
-        self->stats = st;
-        if (got) {
-          self->publishedIdx.store(idx);
-          self->delivered.store(true);
-          // #2055 R5语义保持: 交互帧降档1x后稳态补AA帧(动画场景mode1天然覆盖)
-          if (ss < self->aaScale) self->aaRefreshPending.store(true);
-        }
-        return;
-      }
       // deliverFrom = 待交付buffer(上次mode1渲染目标; AA档时收集帧下采样到它)
       int deliverFrom = self->pendBuf;
       int buf = self->nextBuf;      // 本次渲染目标buffer(mode2不渲染)
@@ -508,104 +518,97 @@ struct FbxPlayer::Impl {
     frame[0].assign((size_t)W * H, 0);
     frame[1].assign((size_t)W * H, 0);
 
-    // ---- GPU: build + 首帧同步渲染 (纯GPU, 无CPU回退) ----
+    // ---- GPU: build + 首帧同步渲染 (纯GPU, 无CPU软光栅回退) ----
     ++gen; // 使旧job全部自弃
     buildGpuDesc(*scene, gpuData);
     matrixCount = buildSkinTable(*scene, curAnim, time, worlds, vertXf,
                                  skinTable);
-    if (!gpuscene::ensureService()) {
-      dbgPrint("[fbx] GPU渲染服务不可用 — 无CPU回退, 渲染禁用 (元数据查询"
-               "仍有效): %s\n", pendingPath.c_str());
-      return; // gpu=null → getFrameRGBA空, 主循环走加载失败分支
-    }
+    // #2319 架构统一基准(风主令#10922): g_dx11主设备可用(含WARP — 同设备
+    // 无跨设备问题)→主设备直渲模式(build/draw全主线程直调, 无需worker);
+    // 无主设备→worker服务(离屏/RPC路径同源)。
+    gpuMainMode = false;
+    sharedOk = false;
+    adoptedTexId = 0;
+    adoptedSrv = nullptr;
+#ifdef FCC_USE_DX11
+    gpuMainMode = g_dx11.device != nullptr;
+    sharedOk = gpuMainMode;
+#endif
     uint64_t g = gen;
     Impl* self = this;
     gpuscene::BuildDesc* desc = &gpuData.desc;
     int mc = matrixCount;
-    bool ok = gpuscene::servicePostWait([self, g, desc, mc]() {
-      if (g != self->gen) return;
-      self->gpu = new gpuscene::SceneGpu();
-      if (!self->gpu->build(*desc)) {
-        delete self->gpu;
-        self->gpu = nullptr;
+    bool ok = false;
+    if (gpuMainMode) {
+#ifdef FCC_USE_DX11
+      // #2217铁律精确镜像(与粒子init线程产blob同构): shader编译在worker
+      // 线程(warmupShaders落盘cache, 规避主线程运行期编译拒绝#2228),
+      // 主线程仅Create*Shader/资源(cache命中纯文件读)。worker不可用→
+      // 回退worker路径(其build自带线程编译)。
+      if (gpuscene::ensureService() &&
+          gpuscene::servicePostWait([] { gpuscene::warmupShaders(); },
+                                    15000)) {
+        gpu = new gpuscene::SceneGpu();
+        gpu->setMainDevice(g_dx11.device, g_dx11.context);
+        ok = gpu->build(*desc);
+        if (!ok) {
+          delete gpu;
+          gpu = nullptr;
+        }
+      } else {
+        gpuMainMode = false;  // 预热失败(编译锁风暴/worker死) → worker路径
+        sharedOk = false;
       }
-    }, 8000);
-    if (!ok || !gpu) {
+#endif
+    } else {
+      if (!gpuscene::ensureService()) {
+        dbgPrint("[fbx] GPU渲染服务不可用 — 无CPU回退, 渲染禁用 (元数据查询"
+                 "仍有效): %s\n", pendingPath.c_str());
+        return; // gpu=null → getFrameRGBA空, 主循环走加载失败分支
+      }
+      ok = gpuscene::servicePostWait([self, g, desc, mc]() {
+        if (g != self->gen) return;
+        self->gpu = new gpuscene::SceneGpu();
+        if (!self->gpu->build(*desc)) {
+          delete self->gpu;
+          self->gpu = nullptr;
+        }
+      }, 8000);
       if (!ok) ++gen; // 超时: 作废迟到job (build失败已由gpu_scene内部日志)
+    }
+    if (!ok || !gpu) {
       gpu = nullptr;
       dbgPrint("[fbx] GPU场景构建失败: %s\n", pendingPath.c_str());
       return;
     }
-    // ---- #2319 共享直通桥建立 (worker建KEYED_MUTEX共享纹理 → 主设备Open) ----
-    // 任一环节失败 → sharedOk=false → 旧CPU帧回退路径(行为零变化)。
-    sharedOk = false;
-    publishedIdx.store(-1);
-    for (int i = 0; i < 2; i++) {
-      if (hostSharedTex[i]) {
-        ((ID3D11Texture2D*)hostSharedTex[i])->Release();
-        hostSharedTex[i] = nullptr;
-      }
-    }
-#ifdef FCC_USE_DX11
-    if (g_dx11.device) {
-      bool built = gpuscene::servicePostWait([this, w = W, h = H]() {
-        if (!gpu || !gpu->buildSharedOut(w, h)) return false;
-        kmtBridge[0] = gpu->sharedOutHandle(0);
-        kmtBridge[1] = gpu->sharedOutHandle(1);
-        return true;
-      }, 8000);
-      // kmtBridge 经 Impl 成员中转 (超时路径 lambda 仍会执行 — 栈引用会悬空)
-      if (built && kmtBridge[0] && kmtBridge[1]) {
-        for (int i = 0; i < 2; i++) {
-          ID3D11Texture2D* t = nullptr;
-          if (FAILED(g_dx11.device->OpenSharedResource(
-                  (HANDLE)kmtBridge[i], __uuidof(ID3D11Texture2D),
-                  (void**)&t)) ||
-              !t) {
-            dbgPrint("[fbx] 共享纹理Open失败 blk%d\n", i);
-            break;
-          }
-          hostSharedTex[i] = t;
-        }
-        sharedOk = hostSharedTex[0] && hostSharedTex[1];
-        if (!sharedOk) {
-          for (int i = 0; i < 2; i++) {
-            if (hostSharedTex[i]) {
-              ((ID3D11Texture2D*)hostSharedTex[i])->Release();
-              hostSharedTex[i] = nullptr;
-            }
-          }
-        }
-      }
-      kmtBridge[0] = kmtBridge[1] = nullptr;
-    }
-#endif
+    // #2319 主设备直渲模式判定已并入上方build段 (adopt桥=renderMain输出
+    // SRV经dx11AdoptExternalSrv登记 — 首次consumeDisplayFrame时建立)。
     if (!sharedOk)
-      dbgPrint("[fbx] 共享直通不可用 — 显示路径CPU回读兜底: %s\n",
+      dbgPrint("[fbx] 主设备不可用 — 显示路径CPU回读兜底: %s\n",
                pendingPath.c_str());
-    // 首帧同步渲染 (mode 0) — 阻塞至像素就绪(main_dx11 update(0)后立即取帧)
+    // 首帧渲染 — 主设备模式=主线程直调(GPU命令入主设备队列, adopt桥待首次
+    // consumeDisplayFrame建立); worker/CPU路径=同步mode 0 阻塞至像素就绪
     // 写入frame[0]; 主线程等待返回后自己置frameIdx=0 (无跨线程frameIdx读)
     std::vector<float> skin = skinTable;
-    ok = gpuscene::servicePostWait([self, g, skin = std::move(skin),
-                                    camC = cam, pbrC = pbr, cc = clearColor,
-                                    w = W, h = H, mc, ss = aaScale]() mutable {
-      if (g != self->gen || !self->gpu) return;
+    if (gpuMainMode) {
       gpuscene::RenderStats st;
-      bool got;
-      if (self->sharedOk) {
-        // #2319 直通首帧: 渲染→共享块Release(1)发布(job返回=CPU侧提交完成;
-        // GPU完成由消费侧AcquireSync(1)等待 — 主线程取texId后首次consume)
-        int idx = -1;
-        got = self->gpu->drawFrameShared(skin.data(), mc, camC, pbrC, cc, w, h,
-                                         ss, &st, &idx);
-        if (got) self->publishedIdx.store(idx);
-      } else {
-        got = self->drawAa(self->gpu, skin.data(), mc, camC, pbrC, cc, w, h,
-                           ss, self->frame[0].data(), 0, &st);
-      }
-      self->stats = st;
-      if (got) self->delivered.store(true);
-    }, 8000);
+      ok = gpu->renderMain(skin.data(), mc, cam, pbr, clearColor, W, H,
+                           aaScale, &st);
+      stats = st;
+      if (ok) delivered.store(true);
+    } else {
+      ok = gpuscene::servicePostWait(
+          [self, g, skin = std::move(skin), camC = cam, pbrC = pbr,
+           cc = clearColor, w = W, h = H, mc, ss = aaScale]() mutable {
+            if (g != self->gen || !self->gpu) return;
+            gpuscene::RenderStats st;
+            bool got = self->drawAa(self->gpu, skin.data(), mc, camC, pbrC, cc,
+                                    w, h, ss, self->frame[0].data(), 0, &st);
+            self->stats = st;
+            if (got) self->delivered.store(true);
+          },
+          8000);
+    }
     if (!ok) {
       ++gen; // 迟到的首帧job自弃(其delivered置位无害但帧内容未定 → 弃)
       delivered.store(false);
@@ -687,7 +690,17 @@ void FbxPlayer::unload() {
   if (m_impl->gpu) {
     gpuscene::SceneGpu* p = m_impl->gpu;
     m_impl->gpu = nullptr;
-    gpuscene::servicePost([p] { delete p; }); // FIFO: 在全部绘制job之后
+#ifdef FCC_USE_DX11
+    if (m_impl->gpuMainMode) {
+      // 主设备模式: 摘池adopt登记(external只摘登记) → 主线程直删实例
+      // (资源=主设备创建, 主线程释放 — #2217合规; viewer的texId引用随后失效)
+      if (m_impl->adoptedTexId) dx11DestroyTexture(m_impl->adoptedTexId);
+      m_impl->adoptedTexId = 0;
+      m_impl->adoptedSrv = nullptr;
+      delete p;
+    } else
+#endif
+      gpuscene::servicePost([p] { delete p; }); // FIFO: 在全部绘制job之后
   }
   m_impl->scene.reset();
   m_impl->loadedPath.clear();
@@ -712,18 +725,12 @@ void FbxPlayer::unload() {
   m_impl->time = 0;
   m_impl->firstFrame = true;
   m_impl->curAnim = -1;
-  // #2319: 释放主设备侧共享桥 (池展示纹理归viewer销毁 — displayTexId仅清
-  // 引用; worker侧SceneGpu释放由FIFO delete job处理, ++gen已自弃在飞job)
-  for (int i = 0; i < 2; i++) {
-    if (m_impl->hostSharedTex[i]) {
-      ((ID3D11Texture2D*)m_impl->hostSharedTex[i])->Release();
-      m_impl->hostSharedTex[i] = nullptr;
-    }
-  }
-  m_impl->kmtBridge[0] = m_impl->kmtBridge[1] = nullptr;
+  // #2319: 主设备直渲桥字段复位 (adopt池登记已随gpuMainMode分支在上方摘除;
+  // worker/CPU路径无桥概念 — RT/SRV归SceneGpu实例自持释放)
   m_impl->sharedOk = false;
-  m_impl->publishedIdx.store(-1);
-  m_impl->displayTexId = 0;
+  m_impl->gpuMainMode = false;
+  m_impl->adoptedTexId = 0;
+  m_impl->adoptedSrv = nullptr;
 }
 
 // #2300: 空闲=同步释放场景(切图离开FBX即isLoaded()==false, 3D渲染调节
@@ -987,53 +994,32 @@ void FbxPlayer::getCamTarget(float out[3]) const {
 
 double FbxPlayer::lastRenderMs() const { return m_impl->stats.lastMs; }
 
-// ---- #2319 GPU直通显示 (共享纹理ping-pong → CopyResource池展示纹理) ----
+// ---- #2319 GPU直通显示 (主设备直渲+adopt直通, 架构统一基准风主令#10922) ----
 bool FbxPlayer::displayReady() const {
   return m_impl->sharedOk && m_impl->scene != nullptr;
 }
 
-void FbxPlayer::setDisplayTexture(unsigned texId) {
-  m_impl->displayTexId = texId;
+// adopt进池的显示纹理id(归player注销; viewer消费)。首次consume后非0。
+unsigned FbxPlayer::displayTexId() const {
+  return m_impl->adoptedTexId;
 }
 
-// 主线程调用(update()返回true后): 消费worker发布的共享块 — KEYED_MUTEX
-// Acquire(1)等GPU侧Release(1)命令流完成 → CopyResource → Release(0)。
-// false=无新帧/取锁超时/池纹理失效 (保留旧画面, 下帧自然重试)。
+// ---- #2319 GPU直通显示 (主设备直渲+adopt直通, 架构统一基准) ----
+// 主线程调用(update()返回true后): 维护adopt登记 — mainOut SRV指针稳定(尺寸
+// 恒定→零开销); RT重建(新场景尺寸变化)时摘旧adopt+重登记(粒子同构语义)。
+// 返回本帧是否有新渲染内容(false=保留旧画面, 下帧自然重试)。
 bool FbxPlayer::consumeDisplayFrame() {
 #ifdef FCC_USE_DX11
   Impl& I = *m_impl;
-  if (!I.sharedOk || !I.displayTexId) return false;
-  int idx = I.publishedIdx.exchange(-1);
-  if (idx < 0 || idx > 1 || !I.hostSharedTex[idx]) return false;
-  ID3D11ShaderResourceView* srv =
-      (ID3D11ShaderResourceView*)dx11GetTextureSRV(I.displayTexId);
+  if (!I.sharedOk || !I.gpuMainMode || !I.gpu) return false;
+  void* srv = I.gpu->mainOutSrv();
   if (!srv) return false;
-  ID3D11Resource* res = nullptr;
-  srv->GetResource(&res); // DX11 API: ID3D11View::GetResource(ID3D11Resource**)
-  if (!res) return false;
-  ID3D11Texture2D* dst = nullptr;
-  if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dst)) ||
-      !dst) {
-    res->Release();
-    return false;
+  if (srv != I.adoptedSrv) {  // 首次建立 / RT重建 → (re-)adopt
+    if (I.adoptedTexId) dx11DestroyTexture(I.adoptedTexId);  // external=只摘登记
+    I.adoptedSrv = srv;
+    I.adoptedTexId = dx11AdoptExternalSrv(srv, I.W, I.H);
   }
-  res->Release(); // dst自带引用, 基类引用即放
-  auto* src = (ID3D11Texture2D*)I.hostSharedTex[idx];
-  IDXGIKeyedMutex* km = nullptr;
-  if (FAILED(src->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&km)) ||
-      !km) {
-    dst->Release();
-    return false;
-  }
-  bool ok = false;
-  if (SUCCEEDED(km->AcquireSync(1, 30))) { // reader键=1 (writer Release(1)后)
-    g_dx11.context->CopyResource(dst, src); // immediate context归主线程 ✓
-    km->ReleaseSync(0);                     // key回0 (writer可重新Acquire)
-    ok = true;
-  }
-  km->Release();
-  dst->Release();
-  return ok;
+  return I.adoptedTexId != 0;
 #else
   return false;
 #endif

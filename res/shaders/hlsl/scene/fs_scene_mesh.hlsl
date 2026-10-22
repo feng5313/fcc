@@ -78,17 +78,13 @@ float vnoise2(float2 p, float s){
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
-// ---- 光源方向重建 (与粒子fsLightDir同构: #8865 pitch向roll屏幕方位俯仰插值) ----
-// (90,90)→(0,1,0)天顶直射; pitch=0→Rz(roll)·L0零回归; (270,90)底光; 180逆光;
-// 全域无零向量。独立函数作用域: A/B 局部命名与 main() 切线基 B 隔离
-// (#8865内联进main致B同作用域重声明, FS编译失败=FBX查看黑屏根因)
+// ---- 光源方向 (方向光物理语义 #2319风主令: roll=水平方位角度 0=模型正面
+// +z(默认视点方位), pitch=相对水平面仰角 0=水平光 90=天顶; y-up; 全域无零
+// 向量)。历史#8865插值基公式无法表达正面+俯角60度且无存量调用方, 直改。----
 float3 sceneLightDir(){
     float rr = radians(uLight.x);
     float pr = radians(uLight.y);
-    float cr = cos(rr), sr = sin(rr);
-    float3 A = float3(cr * 0.3 - sr * 0.4, sr * 0.3 + cr * 0.4, 0.8);
-    float3 B = float3(-cr, sr, 0.0);
-    return normalize(cos(pr) * A + sin(pr) * B);
+    return float3(sin(rr) * cos(pr), sin(pr), cos(rr) * cos(pr));
 }
 
 void PSMain(PsIn i, out float4 oCol : SV_Target0){

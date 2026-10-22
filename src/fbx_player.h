@@ -95,18 +95,19 @@ public:
   /// 软渲染统计（调试/自测; GPU提交+回读耗时）
   double lastRenderMs() const;
 
-  // ---- #2319 GPU直通显示 (FBX查看器动画路径零CPU像素回读) ----
-  // 架构: gpuscene worker设备 KEYED_MUTEX 共享纹理 ping-pong → 本播放器
-  // (主线程)AcquireSync→CopyResource→ReleaseSync 拷进 viewer 展示纹理
-  // (池纹理, dx11CreateColorTexture建; fbx_player不持有所有权)。
-  // 共享链路任一环节不可用时回退旧CPU帧路径(getFrameRGBA+dx11UpdateTexture,
+  // ---- #2319 GPU直通显示 (架构统一基准: 主设备内联渲染+adopt直通, 风主令#10922) ----
+  // 架构: 主设备模式 — gpuscene(setMainDevice)在g_dx11上主线程直渲(renderMain),
+  // 自持RT的SRV经dx11AdoptExternalSrv登记进池(与粒子系统RT直通合成同构),
+  // viewer按texId直采合成 — 零CPU像素零CopyResource零fence。
+  // 主设备不可用(无DX11)→回退旧CPU帧路径(getFrameRGBA+dx11UpdateTexture,
   // 行为零变化), 两条路 update() 返回true语义一致(有新帧待上屏)。
-  /// GPU直通显示就绪(场景已加载且共享桥可用); false=CPU回退路径
+  /// 主设备直渲就绪(场景已加载且g_dx11设备可用); false=CPU回退路径
   bool displayReady() const;
-  /// viewer注册展示纹理(dx11CreateColorTexture池id; 0=注销)。归viewer销毁。
-  void setDisplayTexture(unsigned texId);
-  /// update()返回true后主线程调用: GPU帧已发布→拷进展示纹理。
-  /// true=本帧已拷入(需重绘); false=未就绪/已消费(保留旧画面, 下帧自然重试)。
+  /// adopt登记进池的显示纹理id(0=未建立)。归player注销(external只摘登记),
+  /// viewer持有并消费; 由consumeDisplayFrame()建立/重建(RT重建时re-adopt)。
+  unsigned displayTexId() const;
+  /// update()返回true后主线程调用: 维护adopt登记(指针稳定=零开销)。
+  /// true=本帧有新渲染内容(需重绘); false=未就绪(保留旧画面, 下帧自然重试)。
   bool consumeDisplayFrame();
 
   /// #1815: 网格快照(粒子特效用) — bind pose 合并网格 → 8分量顶点流

@@ -38,6 +38,10 @@ struct FbxTexture {
   // 通用 alpha 语义 — 场景后处理(fill/chroma)完成后扫描 mip0,
   // 存在 alpha<250 像素=true。供光栅化做半透明批次分类(深度排序)。
   bool hasAlpha = false;
+  // #2319: mip0 真半透明像素占比 (0<alpha<250, 0~1) — 扫描层纯数据事实,
+  // 判档归消费者(fbx_player viewer: 二值主导素材降不透明批防mip平均alpha
+  // 全模型误入软混合)。全透(alpha=0)像素不计"半透明"。
+  float softAlphaRatio = 0.f;
   // 解码来源短文件名（外部引用=所用路径的文件名部分; 嵌入式=filename）。
   // 供脚本侧按文件名匹配贴图资源（如 res/textures/BluegillT.bmp → "BluegillT.bmp"）
   std::string name;

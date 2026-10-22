@@ -4,18 +4,20 @@
 //
 // 粒子系统与 FBX 模型动画统一的纯GPU渲染管线:
 //   ┌─────────────────────────────────────────────────────────────┐
-//   │ 统一顶点布局: 8float/顶点 (x,y,z,u,v,nx,ny,nz) = 2×vec4 SSBO │
-//   │ 统一动画:     GPU蒙皮 — 骨骼矩阵SSBO逐帧上传, VS 4权重蒙皮     │
-//   │ 统一着色:     common/pbr_core.glsl 共享BRDF (与粒子FS同源)    │
-//   │ 统一输出:     GL FBO → PBO异步回读 → DX11上传合成             │
-//   │ 统一宿主:     专用GL线程 (WGL裸上下文, 零GLFW依赖零竞争)      │
+//   │ 统一顶点布局: 8float/顶点 (x,y,z,u,v,nx,ny,nz) = 2×float4 SSBO │
+//   │ 统一动画:     GPU蒙皮 — 骨骼矩阵缓冲逐帧上传, VS 4权重蒙皮     │
+//   │ 统一着色:     hlsl/common/pbr_core.hlsl 共享BRDF (与粒子FS同源) │
+//   │ 显示输出(基准): 主设备直渲 — RT自持+SRV adopt直通合成, 零CPU     │
+//   │               (风主令#10922 以粒子架构为基准)                  │
+//   │ 离屏输出:     worker设备+staging回读 (缩略图/RPC出像素)         │
 //   └─────────────────────────────────────────────────────────────┘
 // 禁止CPU软光栅 — 本模块是FBX查看器与粒子mesh管线的唯一GPU渲染通道。
 //
 // 线程模型:
-//   - ensureService/servicePost/servicePostWait: 任意线程
-//   - SceneGpu 全部方法: 仅GL线程 (经 servicePost 投递)
-//   - GL worker 懒启动: 首个消费者(FBX查看器/缩略图)触发; 粒子系统不依赖本服务
+//   - ensureService/servicePost/servicePostWait: 任意线程 (worker模式实例)
+//   - SceneGpu worker模式全部方法: 仅GL worker线程 (经 servicePost 投递)
+//   - SceneGpu 主设备模式(setMainDevice后): 仅主线程直调 (g_dx11 context
+//     归主, 与粒子系统同构; service懒启动 — 仅离屏/RPC消费者触发)
 // ============================================================================
 #include <cstdint>
 #include <functional>
@@ -39,8 +41,9 @@ struct OrbitCamera {
 // 对齐粒子系统鱼群/昆虫 fs_particle_mesh 的 pbrShadeMesh 出厂默认
 // ============================================================================
 struct PbrParams {
-  float lightRoll = 0.0f;      // 光源水平角(度)
-  float lightPitch = 0.0f;     // 光源俯仰角(度)
+  float lightRoll = 0.0f;      // 光源水平方位角(度; 0=模型正面+z — #2319方向光语义)
+  float lightPitch = 60.0f;    // 光源相对水平面仰角(度; 90=天顶; #2319风主令默认
+                               // =正面60度斜向下照亮模型正面; 其余字段=粒子管线出厂默认)
   float lightStr = 1.0f;       // 光照强度 0~2
   float envAmbient[3] = {0.15f, 0.15f, 0.15f}; // 全局环境光颜色(图片平均色)
   float envAmbientCoef = 1.0f;                 // 环境光系数 0~2
@@ -125,24 +128,22 @@ public:
                  uint32_t clearColorArgb, int outW, int outH,
                  uint32_t* outPixels, int mode, RenderStats* stats);
 
-  // ---- #2319: 显示直通输出 (零CPU回读 — FBX查看器动画路径专用) ----
-  // KEYED_MUTEX共享纹理ping-pong: worker设备渲染(ss倍RT)→GPU box下采样/
-  // CopyResource → AcquireSync(0)→写共享块→ReleaseSync(1)。
-  // 消费侧(主设备)OpenSharedResource后AcquireSync(1)→CopyResource到展示
-  // 纹理→ReleaseSync(0) — 消除显示路径GPU→CPU→GPU往返(缩略图/离屏渲染仍
-  // 走drawFrame staging回读, 低频一次性)。
-  // 初始化共享输出(2块ping-pong, 展示分辨率w×h; ss档切换无需重建 — ss只
-  // 影响内部hi-res RT)。幂等(先释放旧资源)。仅GL线程。
-  bool buildSharedOut(int w, int h);
-  // 渲染一帧直通共享块(无CPU像素): renderCore(w*ss,h*ss)→下采样/Copy→
-  // 共享块ReleaseSync(1)。消费端持锁时AcquireSync(0)超时→跳帧返回false
-  // (丢帧无害, 显示保留旧画面)。outIdx=本帧写入块索引(0/1)。
-  bool drawFrameShared(const float* skinTable, int matrixCount,
-                       const OrbitCamera& cam, const PbrParams& p,
-                       uint32_t clearColorArgb, int outW, int outH, int ss,
-                       RenderStats* stats, int* outIdx);
-  // 共享块i的KMT共享句柄(消费侧OpenSharedResource用); 0=未建。仅GL线程。
-  void* sharedOutHandle(int i) const;
+  // ---- #2319: 架构统一 — 主设备直渲模式 (与粒子系统同构, 风主令#10922) ----
+  // setMainDevice(绑定g_dx11设备/上下文, 创建时调用后本实例全部方法仅主线程);
+  // GPU命令入主设备队列(同设备同队列=天然串行零同步), SSAA下采样在内嵌
+  // shader上执行; 输出mainOut SRV经消费端adopt登记(dx11AdoptExternalSrv,
+  // external条目合成直采) — 零CPU像素、零CopyResource (RT自持归本实例,
+  // adopt条目仅摘登记)。
+  // 失败环境(无DX11主设备)→调用方回退worker设备+staging回读路径(本类默认)。
+  void setMainDevice(void* dev, void* ctx);
+  // 渲染一帧进mainOut(主线程直调; 尺寸=展示分辨率(幂等重建), ss=AA档)。
+  bool renderMain(const float* skinTable, int matrixCount,
+                  const OrbitCamera& cam, const PbrParams& p,
+                  uint32_t clearColorArgb, int outW, int outH, int ss,
+                  RenderStats* stats);
+  // mainOut SRV(ID3D11ShaderResourceView*, 本实例自持; 消费端adopt用);
+  // nullptr=未建。仅主线程。
+  void* mainOutSrv() const;
 
   // #2055: 丢弃挂起的异步回读(prevOut将失效/输出尺寸将变时调用, 防悬空写
   // 与越界; 代价=丢一帧)。仅GL线程调用。
@@ -166,5 +167,8 @@ void servicePost(std::function<void()> f);  // 异步投递GL任务(FIFO)
 // 投递并等待完成; 超时返回false(任务仍会稍后执行)
 bool servicePostWait(std::function<void()> f, int timeoutMs);
 void serviceShutdown();                     // 进程退出清理(可选)
+// #2217镜像: shader blob预热(worker线程编译scene+下采样shader落盘cache,
+// 规避主线程运行期编译拒绝; 幂等) — 主设备模式build前调用。
+void warmupShaders();
 
 } // namespace gpuscene

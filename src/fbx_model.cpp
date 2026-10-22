@@ -122,16 +122,22 @@ void buildMips(FbxTexture& tex);  // 前向声明(下方共享定义, 见 fbx_mo
 // 忠实按贴图数据渲染: 解码自带 alpha 通道(PNG/TGA/32bpp BMP/DDS 等)决定
 // 半透明。存在 alpha<250 像素=true → 光栅化半透明批次参与深度排序。
 // 色度键适配(applyTextureKeys)产生新 alpha 后亦复扫。
+// #2319: 同步统计真半透明占比 softAlphaRatio (0<a<250, 全透不计; 纯数据
+// 事实, 判档阈值归消费者)。
 void rescanAlphaSemantics(FbxTexture& tex) {
     tex.hasAlpha = false;
+    tex.softAlphaRatio = 0.f;
     if (tex.rgba.empty()) return;
     const size_t n = (size_t)tex.w * (size_t)tex.h;
+    size_t soft = 0;
     for (size_t i = 0; i < n; ++i) {
-        if (((tex.rgba[i] >> 24) & 0xFF) < 250) {
+        const unsigned a = (tex.rgba[i] >> 24) & 0xFF;
+        if (a < 250) {
             tex.hasAlpha = true;
-            break;
+            if (a > 0) ++soft;
         }
     }
+    tex.softAlphaRatio = n ? (float)soft / (float)n : 0.f;
 }
 
 // ----------------------------------------------------------------------------

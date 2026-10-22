@@ -5090,20 +5090,18 @@ int main(int argc, char **argv) {
               g_viewer.fbxPlayer.update(0); // 首帧渲染
               int fbW = g_viewer.fbxPlayer.getWidth();
               int fbH = g_viewer.fbxPlayer.getHeight();
-              // #2319: GPU直通 — 池展示纹理(CopyResource目标)注册给播放器,
-              // 每帧共享块GPU拷贝入纹理; CPU回读路径(旧)保留为不可用时兜底
+              // #2319 架构统一(风主令#10922): 主设备直渲 — player自持RT经
+              // adopt登记进池, viewer按texId直采合成(与粒子RT直通同构);
+              // CPU回读路径(旧)保留为无主设备环境兜底
               unsigned int tex = 0;
               bool firstOk = false;
               if (g_viewer.fbxPlayer.displayReady()) {
-                  if (fbW > 0 && fbH > 0) {
-                      tex = dx11CreateColorTexture(fbW, fbH);
-                      if (tex) {
-                          g_viewer.fbxPlayer.setDisplayTexture(tex);
-                          firstOk = g_viewer.fbxPlayer.consumeDisplayFrame();
-                      }
-                  }
+                  firstOk = g_viewer.fbxPlayer.consumeDisplayFrame();
+                  tex = (unsigned int)g_viewer.fbxPlayer.displayTexId();
               } else {
                   const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
+                  int fbW = g_viewer.fbxPlayer.getWidth();
+                  int fbH = g_viewer.fbxPlayer.getHeight();
                   if (rgba && fbW > 0 && fbH > 0) {
                       tex = dx11CreateTexture(rgba, fbW, fbH);
                       firstOk = tex != 0;
@@ -5156,12 +5154,17 @@ int main(int argc, char **argv) {
         s_lastFbxWall = nowFb;
         if (dtFb > 0 && dtFb < 1.0) {
           if (g_viewer.fbxPlayer.update(dtFb)) {
-              // #2319 GPU直通: worker共享块→Acquire/CopyResource/Release进展示
-              // 纹理(零CPU像素); false=取锁超时跳帧(显示保留旧画面)。CPU回退
-              // 路径(displayReady=false)保留原上传逻辑。
+              // #2319 架构统一(风主令#10922): 主设备直渲 — adopt登记维护在
+              // player内(指针稳定=零开销; RT重建re-adopt时texId变化在此跟进);
+              // CPU回退路径(displayReady=false)保留原上传逻辑。
               if (g_viewer.fbxPlayer.displayReady()) {
-                  if (g_viewer.fbxPlayer.consumeDisplayFrame())
+                  if (g_viewer.fbxPlayer.consumeDisplayFrame()) {
+                      unsigned int at =
+                          (unsigned int)g_viewer.fbxPlayer.displayTexId();
+                      if (at && at != (unsigned int)(intptr_t)g_viewer.textureId)
+                          g_viewer.textureId = (ImTextureID)(intptr_t)at;
                       g_viewer.needsUpdate = true;
+                  }
               } else {
               const uint8_t* rgba = g_viewer.fbxPlayer.getFrameRGBA();
               int fbW = g_viewer.fbxPlayer.getWidth();
