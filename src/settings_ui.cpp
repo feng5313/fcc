@@ -1080,7 +1080,7 @@ static json configToJson() {
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
   j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
   j["sway"]["recog_trunk_top_ratio"] = g_config.recogTrunkTopRatio;
-  // 挂饰摆动 (局部物体属性=挂饰 专属设置; 倍率作用于dx11_ornament类型基准)
+  // 挂饰摆动 (线框属性=挂饰 专属设置; 倍率作用于dx11_ornament类型基准)
   j["ornament"]["sway_amp"] = g_config.ornSwayAmp;
   j["ornament"]["sway_flex"] = g_config.ornSwayFlex;
   j["ornament"]["sway_damp"] = g_config.ornSwayDamp;
@@ -2832,12 +2832,12 @@ void renderContextMenu() {
                       s_menuCurveIdx < (int)g_overlay.currentCurves().size());
       bool hasClipboard = !g_overlay.clipboard.empty();
 
-      // 局部物理参数
+      // 线框设置
       {
         std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
         bool localSelected =
             isCurvePhysicsOpen() && curvePhysicsCurveIdx() == s_menuCtrlPtCurve;
-        if (ImGui::MenuItem(_("局部物理参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
+        if (ImGui::MenuItem(_("线框设置"), cpSc.empty() ? nullptr : cpSc.c_str(),
                             localSelected, s_menuCtrlPtCurve >= 0)) {
           toggleCurvePhysicsParams(s_menuCtrlPtCurve);
           ImGui::CloseCurrentPopup();
@@ -3025,7 +3025,7 @@ void renderContextMenu() {
         std::string sc = keybinds().shortcutForAction("toggle_overlay");
         if (sc.empty())
           sc = "B";
-        if (ImGui::MenuItem(_("退出物体编辑"), sc.c_str())) {
+        if (ImGui::MenuItem(_("退出线框编辑"), sc.c_str())) {
           toggleOverlayWithResident();
           ImGui::CloseCurrentPopup();
         }
@@ -3443,12 +3443,12 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    // 局部物体编辑(切换线框编辑模式)
+    // 线框编辑(切换线框编辑模式)
     {
       std::string sc = keybinds().shortcutForAction("toggle_overlay");
       if (sc.empty())
         sc = "B";
-      if (ImGui::MenuItem(g_overlay.visible ? _("退出物体编辑") : _("局部物体编辑"),
+      if (ImGui::MenuItem(g_overlay.visible ? _("退出线框编辑") : _("线框编辑"),
                           sc.c_str())) {
         toggleOverlayWithResident();
         ImGui::CloseCurrentPopup();
@@ -6869,7 +6869,7 @@ void renderCurvePhysicsWindow() {
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
   char title[128];
   snprintf(title, sizeof(title), "%s #%d###CurvePhysicsWin",
-           _("局部物体属性"), s_curvePhysicsCurveIdx + 1);
+           _("线框设置"), s_curvePhysicsCurveIdx + 1);
   bool open = s_curvePhysicsOpen;
   ImGui::Begin(title, &open, flags);
   s_curvePhysicsOpen = open;
@@ -6895,19 +6895,19 @@ void renderCurvePhysicsWindow() {
 
   ImGui::Separator();
 
-  // 物体属性（全局 ObjectKind；下拉以布料为首项；存储枚举值不变）
+  // 线框属性（全局 ObjectKind；下拉以静物为首项；存储枚举值不变）
   {
     auto& curve = curves[s_curvePhysicsCurveIdx];
     static const ObjectKind kKindOrder[] = {
-        ObjectKind::Cloth,
-        ObjectKind::Ground,
-        ObjectKind::Water,
-        ObjectKind::Sky,
         ObjectKind::Prop,
+        ObjectKind::Sky,
+        ObjectKind::Water,
+        ObjectKind::Grass,
+        ObjectKind::Forest,
+        ObjectKind::Ground,
+        ObjectKind::Cloth,
         ObjectKind::Ornament,
         ObjectKind::Face,
-        ObjectKind::Forest,
-        ObjectKind::Grass,
     };
     static_assert((int)(sizeof(kKindOrder) / sizeof(kKindOrder[0])) ==
                       (int)ObjectKind::Count,
@@ -6941,7 +6941,7 @@ void renderCurvePhysicsWindow() {
     // 恰好容纳所有物体属性项；左右微调按钮照 pComboInt 布局(< 下拉 >)。
     {
       float btnW = ImGui::GetFrameHeight() * 0.7f;
-      float lblW = ImGui::CalcTextSize(_("物体属性")).x + ImGui::GetStyle().ItemSpacing.x;
+      float lblW = ImGui::CalcTextSize(_("线框属性")).x + ImGui::GetStyle().ItemSpacing.x;
       ImGui::PushID("objkind");
       if (s_uiRepeatButton("<", {btnW, 0}) && sel > 0) {
         sel -= 1;
@@ -6953,7 +6953,7 @@ void renderCurvePhysicsWindow() {
                                          40.0f));
       if (ImGui::Combo("##c", &sel, kindNames, (int)ObjectKind::Count,
                        (int)ObjectKind::Count)) {
-        sel = std::clamp(sel, 0, (int)ObjectKind::Count - 1);  // 布料
+        sel = std::clamp(sel, 0, (int)ObjectKind::Count - 1);  // 0=静物
         curve.objectKind = kKindOrder[sel];
         s_cpDirty = true;
       }
@@ -6965,7 +6965,7 @@ void renderCurvePhysicsWindow() {
       }
       ImGui::PopID();
       ImGui::SameLine();
-      ImGui::TextUnformatted(_("物体属性"));
+      ImGui::TextUnformatted(_("线框属性"));
     }
   }
 

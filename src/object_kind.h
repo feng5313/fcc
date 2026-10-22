@@ -2,8 +2,8 @@
 // ============================================================================
 // object_kind.h — 全局物体属性枚举
 //
-// 线框「局部物体属性」、以及后续其它模块共用同一套代码。
-// JSON / 持久化存 int 值；默认 = Cloth（布料）。
+// 线框「线框属性」、以及后续其它模块共用同一套代码。
+// JSON / 持久化存 int 值；默认 = Prop（静物）。
 // ============================================================================
 
 #include "imgui.h"
@@ -17,8 +17,8 @@ enum class ObjectKind : int {
                 //        否则水波全图
   Sky = 2,      // 天空 — 有则云雾仅在天空 mask 内; 无则布料等生成障碍 mask
                 //        (mask 纯净不跨槽挖除, 与水面的遮挡关系渲染端判定)
-  Prop = 3,     // 静物 — 无天空时参与障碍 mask
-  Cloth = 4,    // 布料（默认）— 无天空时参与障碍 mask
+  Prop = 3,     // 静物（默认）— 无天空时参与障碍 mask
+  Cloth = 4,    // 布料 — 无天空时参与障碍 mask
   Ornament = 5, // 挂饰 — 无天空时参与障碍 mask
   Face = 6,     // 人脸 — 无天空时参与障碍 mask
   Forest = 7,   // 树林 — 深绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动)
@@ -26,21 +26,21 @@ enum class ObjectKind : int {
   Count = 9
 };
 
-inline constexpr ObjectKind kDefaultObjectKind = ObjectKind::Cloth;
+inline constexpr ObjectKind kDefaultObjectKind = ObjectKind::Prop;
 
 /// i18n key（唯一，避免与其它「布料」词条冲突）
 inline const char* objectKindKey(ObjectKind k) {
   switch (k) {
-  case ObjectKind::Ground:   return "物体属性-地面";
-  case ObjectKind::Water:    return "物体属性-水面";
-  case ObjectKind::Sky:      return "物体属性-天空";
-  case ObjectKind::Prop:     return "物体属性-静物";
-  case ObjectKind::Cloth:    return "物体属性-布料";
-  case ObjectKind::Ornament: return "物体属性-挂饰";
-  case ObjectKind::Face:     return "物体属性-人脸";
-  case ObjectKind::Forest:   return "物体属性-树林";
-  case ObjectKind::Grass:    return "物体属性-草地";
-  default:                  return "物体属性-布料";
+  case ObjectKind::Ground:   return "线框属性-地面";
+  case ObjectKind::Water:    return "线框属性-水面";
+  case ObjectKind::Sky:      return "线框属性-天空";
+  case ObjectKind::Prop:     return "线框属性-静物";
+  case ObjectKind::Cloth:    return "线框属性-布料";
+  case ObjectKind::Ornament: return "线框属性-挂饰";
+  case ObjectKind::Face:     return "线框属性-人脸";
+  case ObjectKind::Forest:   return "线框属性-树林";
+  case ObjectKind::Grass:    return "线框属性-草地";
+  default:                  return "线框属性-静物";
   }
 }
 

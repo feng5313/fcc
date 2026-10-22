@@ -85,7 +85,7 @@ struct FccConfig {
     int bezierControlPoints = 8;       // 每条曲线的控制点数量
     float bezierHandleRadius = 10.0f;  // 控制点抓取半径（屏幕像素）
 
-    // 右键绘制参数（局部物体编辑模式）
+    // 右键绘制参数（线框编辑模式）
     float sbRmbDrawMinDiameter = 8.0f;  // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
     float sbRmbDrawArcTimeMax = 5.0f;   // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
     float sbRmbDrawArcTurnbackDeg = 200.0f;  // 弧线掉头角度阈值(度):

@@ -60,14 +60,14 @@ struct BezierCurve {
   bool inverted = false;
   // 线框独立物理参数
   CurvePhysicsParams physics;
-  // 局部物体属性（全局 ObjectKind，默认布料）
+  // 线框属性（全局 ObjectKind，默认静物）
   ObjectKind objectKind = kDefaultObjectKind;
 
   bool empty() const { return anchors.empty(); }
   size_t size() const { return anchors.size(); }
 };
 
-/// 新建线框：显式默认物体属性=布料
+/// 新建线框：显式默认物体属性=静物
 inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
   BezierCurve c;
   c.anchors = std::move(anchors);

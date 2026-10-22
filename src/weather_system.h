@@ -211,7 +211,7 @@ void drawWeatherPanel();
 // 与 drawWeatherPanel 早退条件同源) — 输入层速退豁免/ESC关闭判定用
 bool isPanelVisible();
 
-// ── 可嵌入分区 (局部物体属性面板: 天空/水面 属性联动; weather_panel.cpp) ──
+// ── 可嵌入分区 (线框设置面板: 天空/水面 属性联动; weather_panel.cpp) ──
 namespace ui {
 void skySection();    // 动态天空+预设+时间+大气+体积云
 void waterSection();  // 海洋/水波 模式选择 + 海洋参数

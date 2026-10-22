@@ -87,7 +87,7 @@ static bool parseObjectKind(const json& args, ObjectKind& outKind) {
             for (const auto& p : table) {
                 if (s == p.name) { outKind = p.kind; return true; }
             }
-            // 回退: 接受 overlay.kinds 返回的展示名(如"物体属性-地面")
+            // 回退: 接受 overlay.kinds 返回的展示名(如"线框属性-地面")
             for (int k = 0; k < (int)ObjectKind::Count; k++) {
                 std::string cn = objectKindKey((ObjectKind)k);
                 for (auto& c : cn) c = (char)tolower((unsigned char)c);
@@ -96,7 +96,7 @@ static bool parseObjectKind(const json& args, ObjectKind& outKind) {
             return false;
         }
     }
-    outKind = kDefaultObjectKind;   // 缺省=布料(与手绘默认一致)
+    outKind = kDefaultObjectKind;   // 缺省=静物(与手绘默认一致)
     return true;
 }
 

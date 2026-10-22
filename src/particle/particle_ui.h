@@ -310,7 +310,7 @@ public:
   bool getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const;
   /// 水波slot的面板风 (per-slot): 风力×风向/湍流 → 风生微波
   bool getRippleSlotWind(float &windX, float &windY, float &turb) const;
-  /// 水波(涟漪特效)参数读写 — 局部物体属性「水面」分区编辑入口 (#10231):
+  /// 水波(涟漪特效)参数读写 — 线框属性「水面」分区编辑入口 (#10231):
   /// "水波"类型按钮已从特效编辑面板删除, 该分区为唯一用户调节入口。
   /// 取当前图水波slot设置副本 (无水波slot返回false)
   bool getRippleSlotSettings(ParticleSettings &out) const;
