@@ -73,18 +73,6 @@ bool dx11IsBasicRenderDriver();
 /// 同源判定, 两处永不漂移。
 IDXGIAdapter1* dx11FindRealHardwareAdapter();
 
-/// D3D11CreateDevice统一串行入口(进程内二次设备创建用: gpu_scene worker/
-/// 轮廓GPU等): GPU初始化串行锁(#2108)内执行, 与GL窗口/D3D主设备创建互斥 —
-/// NV驱动动态导入路径(NVDEV_Thunk)在多设备创建与大资源分配并发下非线程
-/// 安全(实测AV, pigeon.glb确定性复现); 超时则无锁直跑(同GL链"超时照跑"模式)。
-HRESULT dx11CreateDeviceSerialized(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType,
-                                   HMODULE software, UINT flags,
-                                   const D3D_FEATURE_LEVEL* pFeatureLevels, UINT featureLevels,
-                                   UINT sdkVersion, ID3D11Device** ppDevice,
-                                   D3D_FEATURE_LEVEL* pFeatureLevel,
-                                   ID3D11DeviceContext** ppImmediateContext,
-                                   DWORD lockTimeoutMs = 2000);
-
 /// (#2283 C1) 进程内是否存在 NVIDIA 硬件适配器(ven=0x10DE)。SR 引擎(onnxruntime)
 /// 默认锁 NVIDIA CUDA EP(配置 sr.gpu_device="RTX 2080 Ti"); 纯 Intel/AMD 机器无
 /// CUDA → onnxruntime 回退 DML/Intel 驱动路径实测随机崩溃(Intel UHD620 igc64.dll

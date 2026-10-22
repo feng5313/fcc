@@ -107,13 +107,13 @@ static bool ensureDeviceBg() {
         return true; // 已建(上次编译失败的失败重试路径): 复用防泄漏
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
     dbgPrint("[轮廓GPU] 创建设备(bg)...\n");
-    HRESULT hr = dx11CreateDeviceSerialized(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                            0, &fl, 1, D3D11_SDK_VERSION, &s_dev,
-                                            nullptr, &s_ctx);
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   0, &fl, 1, D3D11_SDK_VERSION, &s_dev,
+                                   nullptr, &s_ctx);
     if (FAILED(hr)) { // 无独显/驱动不可用 → WARP软件渲染(CS可用)
         dbgPrint("[轮廓GPU] 硬件设备失败0x%08lX, 转WARP\n", (unsigned long)hr);
-        hr = dx11CreateDeviceSerialized(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl,
-                                        1, D3D11_SDK_VERSION, &s_dev, nullptr, &s_ctx);
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl,
+                               1, D3D11_SDK_VERSION, &s_dev, nullptr, &s_ctx);
         if (FAILED(hr)) {
             dbgPrint("[轮廓GPU] 设备创建失败 0x%08lX\n", (unsigned long)hr);
             return false;

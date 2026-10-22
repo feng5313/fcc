@@ -512,26 +512,24 @@ public:
         return n - 1;
     }
 
-    // ---- ID3D11Device: 全部转发; 建对象(Create*资源+着色器)过门 ----
+    // ---- ID3D11Device: 全部转发; 建着色器对象 8 方法过门 ----
     // (#2281 leak-audit) Create* 累计计数(稳态非零=泄漏嫌疑)
-    // (#10961) 资源类也过门: NV驱动动态导入(NVDEV_Thunk)在多驱动线程并发
-    // 建对象下竞态AV(pigeon.glb确定性复现: 插件post/热重载bg编译/多设备)
     HRESULT STDMETHODCALLTYPE CreateBuffer(const D3D11_BUFFER_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Buffer** ppBuffer) override
-        { ++s_d3dCreates[0]; return gate([&]{ return m_real->CreateBuffer(pDesc, pInitialData, ppBuffer); }); }
+        { ++s_d3dCreates[0]; return m_real->CreateBuffer(pDesc, pInitialData, ppBuffer); }
     HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture1D** ppTexture1D) override
-        { ++s_d3dCreates[1]; return gate([&]{ return m_real->CreateTexture1D(pDesc, pInitialData, ppTexture1D); }); }
+        { ++s_d3dCreates[1]; return m_real->CreateTexture1D(pDesc, pInitialData, ppTexture1D); }
     HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture2D** ppTexture2D) override
-        { ++s_d3dCreates[2]; return gate([&]{ return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }); }
+        { ++s_d3dCreates[2]; return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }
     HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture3D** ppTexture3D) override
-        { ++s_d3dCreates[3]; return gate([&]{ return m_real->CreateTexture3D(pDesc, pInitialData, ppTexture3D); }); }
+        { ++s_d3dCreates[3]; return m_real->CreateTexture3D(pDesc, pInitialData, ppTexture3D); }
     HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource* pResource, const D3D11_SHADER_RESOURCE_VIEW_DESC* pDesc, ID3D11ShaderResourceView** ppSRView) override
-        { ++s_d3dCreates[4]; return gate([&]{ return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }); }
+        { ++s_d3dCreates[4]; return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }
     HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource* pResource, const D3D11_UNORDERED_ACCESS_VIEW_DESC* pDesc, ID3D11UnorderedAccessView** ppUAView) override
-        { ++s_d3dCreates[5]; return gate([&]{ return m_real->CreateUnorderedAccessView(pResource, pDesc, ppUAView); }); }
+        { ++s_d3dCreates[5]; return m_real->CreateUnorderedAccessView(pResource, pDesc, ppUAView); }
     HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource* pResource, const D3D11_RENDER_TARGET_VIEW_DESC* pDesc, ID3D11RenderTargetView** ppRTView) override
-        { ++s_d3dCreates[6]; return gate([&]{ return m_real->CreateRenderTargetView(pResource, pDesc, ppRTView); }); }
+        { ++s_d3dCreates[6]; return m_real->CreateRenderTargetView(pResource, pDesc, ppRTView); }
     HRESULT STDMETHODCALLTYPE CreateDepthStencilView(ID3D11Resource* pResource, const D3D11_DEPTH_STENCIL_VIEW_DESC* pDesc, ID3D11DepthStencilView** ppDepthStencilView) override
-        { ++s_d3dCreates[7]; return gate([&]{ return m_real->CreateDepthStencilView(pResource, pDesc, ppDepthStencilView); }); }
+        { ++s_d3dCreates[7]; return m_real->CreateDepthStencilView(pResource, pDesc, ppDepthStencilView); }
     HRESULT STDMETHODCALLTYPE CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC* pInputElementDescs, UINT NumElements, const void* pShaderBytecodeWithInputSignature, SIZE_T BytecodeLength, ID3D11InputLayout** ppInputLayout) override
         { ++s_d3dCreates[11]; return gate([&]{ return m_real->CreateInputLayout(pInputElementDescs, NumElements, pShaderBytecodeWithInputSignature, BytecodeLength, ppInputLayout); }); }
     HRESULT STDMETHODCALLTYPE CreateVertexShader(const void* pShaderBytecode, SIZE_T BytecodeLength, ID3D11ClassLinkage* pClassLinkage, ID3D11VertexShader** ppVertexShader) override
@@ -598,16 +596,12 @@ public:
         { return m_real->GetExceptionMode(); }
 
 private:
-    // 门: 串行+自适应间隔(上次创建>10ms=驱动JIT刚发生 → 等min(上次耗时,80ms)
-    // 再建, 供驱动内部编译线程排空; 缓存命中亚毫秒零间隔)。持锁Sleep=其他建
-    // 对象者同步排队, 正是错峰语义。(#10961) NVIDIA加机器级gpuInitLock段 —
-    // NV驱动服务线程在该锁上排队(#2108实测), 进程内mutex挡不住驱动侧并发
-    // (pigeon.glb AV实锤); 超时=自锁/占用场景无锁直跑(不死锁)。
+    // 门: NVIDIA/强GPU直通; 否则串行+自适应间隔(上次创建>10ms=驱动JIT刚
+    // 发生 → 等min(上次耗时,80ms)再建, 供驱动内部编译线程排空; 缓存命中
+    // 亚毫秒零间隔)。持锁Sleep=其他建对象者同步排队, 正是错峰语义。
     template <typename F>
     HRESULT gate(F&& fn) {
         if (!s_gateEnabled) return fn();
-        const bool drv = dx11HasNvidiaAdapter();
-        const bool lk2 = drv && gpuInitLockAcquire(500);
         std::lock_guard<std::mutex> lk(s_gateMtx);
         if (s_gateLastMs > kGateJitMs) {
             double gap = std::min(s_gateLastMs, kGateMaxGapMs);
@@ -620,7 +614,6 @@ private:
         HRESULT hr = fn();
         s_gateLastMs = (platformGetTime() - t0) * 1000.0;
         ++s_gateCount;
-        if (lk2) gpuInitLockRelease();
         return hr;
     }
 
@@ -631,11 +624,9 @@ private:
 
 ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw) {
     if (!raw) return raw;
-    // (#10961改) 全适配器恒启用: NVIDIA实测多驱动线程(插件NVAPI枚举/热重载
-    // bg编译/多设备)并发Create*对象→驱动内部NVDEV_Thunk竞态AV(pigeon.glb
-    // 确定性复现); mutex串行零间隔(JIT慢创建才拉开), 运行期draw不受影响
-    s_gateEnabled = true;
-    dbgPrint("[DX11] C2建着色器错峰门: 恒启用(全适配器串行)\n");
+    s_gateEnabled = !dx11HasNvidiaAdapter();   // 弱 iGPU 才启用
+    dbgPrint("[DX11] C2建着色器错峰门: %s\n",
+             s_gateEnabled ? "启用(无NVIDIA适配器)" : "关闭(NVIDIA直通)");
     return new FccPacedDevice(raw);   // 接管 raw 引用
 }
 
@@ -665,25 +656,6 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
         g_dx11.device = dx11InstallPacedShaderGate(g_dx11.device);
     if (lockWaitMs) *lockWaitMs = (t1 - t0) * 1000.0;
     if (devMs) *devMs = (t2 - t1) * 1000.0;
-    return hr;
-}
-
-// D3D11CreateDevice统一串行入口(声明见dx11_context.h): GPU初始化串行锁内执行,
-// 消除NV驱动动态导入路径(NVDEV_Thunk)多设备并发创建/大资源分配互踩AV。
-HRESULT dx11CreateDeviceSerialized(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType,
-                                   HMODULE software, UINT flags,
-                                   const D3D_FEATURE_LEVEL* pFeatureLevels, UINT featureLevels,
-                                   UINT sdkVersion, ID3D11Device** ppDevice,
-                                   D3D_FEATURE_LEVEL* pFeatureLevel,
-                                   ID3D11DeviceContext** ppImmediateContext,
-                                   DWORD lockTimeoutMs) {
-    loadDLLs();
-    if (!s_pD3D11CreateDevice) return E_FAIL;  // 调用方按既有失败路径处理
-    const bool lk = gpuInitLockAcquire(lockTimeoutMs);
-    HRESULT hr = s_pD3D11CreateDevice(adapter, driverType, software, flags,
-                                      pFeatureLevels, featureLevels, sdkVersion,
-                                      ppDevice, pFeatureLevel, ppImmediateContext);
-    if (lk) gpuInitLockRelease();
     return hr;
 }
 
