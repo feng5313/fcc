@@ -8,12 +8,15 @@
             // 扇翅频率: 随机用鸟种表; 锁定变体用面板 vfxA (0=滑翔)
             float flapHzB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.5
                           : (bsv==3) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
-                          : (bsv==7) ? 9.0 : (bsv==8) ? 3.6 : 3.0;   // 椋鸟9=高频振翅(#2327)
+                          : (bsv==7) ? 3.0 : (bsv==8) ? 3.6 : 3.0;   // 椋鸟3Hz(#10931钦定)
             {
                 int emIdB = (int)pdF(base+21);
                 if(emIdB >= 0 && emIdB < uEmitterWindCount){
-                    if(emitters[emIdB].extraParams.z > 0.5)
-                        flapHzB = emitters[emIdB].velParams.w;
+                    if(emitters[emIdB].extraParams.z > 0.5){
+                        // 椋鸟7: 物种3Hz(面板鸟通用默认6Hz不适用#10931); 0=滑翔仍尊重
+                        float hzPB = emitters[emIdB].velParams.w;
+                        flapHzB = (bsv==7) ? ((hzPB < 0.02) ? 0.0 : 3.0) : hzPB;
+                    }
                 }
             }
             float wingFreqB = max(flapHzB, 0.0) * 6.2831853;

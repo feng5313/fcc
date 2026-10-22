@@ -79,5 +79,5 @@ void CSMain(uint3 DTid : SV_DispatchThreadID,
     // --- 阶段9: 死亡路径/昆虫星尘/存活写回(epoch守卫) ---
 #include "hlsl/particle/physics/body/d3_death_writeback.hlsl"
 }
-// hotreload repro marker 1990 
-// hotreload repro marker 1990b
+// hotreload repro marker 1991 
+// hotreload repro marker 1991b

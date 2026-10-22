@@ -65,6 +65,16 @@
         // 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
         // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)
         if(emModeOob==4) oob = false;
+        // 椋鸟7(#2327v7/#10928): 鸟浪允许一半出图 — 通用图边回收会把扫掠
+        // 极端处前缘槽位(锚±607+前壳232≈±839>图边768)误杀=鸟浪前缘不断
+        // 消融+中心重生。放宽到1.25×图域(仅兜底真正失控鸟), 聚群由
+        // chase7×3巡航直追槽位保证。
+        if(emModeOob == 0 && bsvOob5 == 7){
+            float3 relO7 = (pos - (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5)
+                         / max(uBoundsMax.xyz - uBoundsMin.xyz, float3(1.0, 1.0, 1.0));
+            if(abs(relO7.x) < 0.625 && abs(relO7.y) < 0.625 && abs(relO7.z) < 0.625)
+                oob = false;
+        }
     }
     // 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
     // 鱼群固定位置(水下域)同理 — 圆盘/水域边界由游泳块钳制, 不按屏幕bounds误杀
