@@ -1303,6 +1303,7 @@
     "打包完成": "Installationspaket erstellt",
     "打包失败": "Erstellen des Installationspakets fehlgeschlagen",
     "打开安装目录失败": "Installationsordner konnte nicht geöffnet werden",
+    "用系统文件管理器打开安装目录": "Installationsordner im System-Dateimanager öffnen",
     "安装程序": "Installer",
     "所有文件": "Alle Dateien",
     "错误: exe 目录下未找到任何可打包文件\n": "Fehler: keine paketierbaren Dateien neben der exe gefunden\n",

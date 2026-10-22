@@ -1323,6 +1323,7 @@
     "打包完成": "Installer created",
     "打包失败": "Packaging failed",
     "打开安装目录失败": "Failed to open install folder",
+    "用系统文件管理器打开安装目录": "Open install folder in system file manager",
     "安装程序": "Installer",
     "所有文件": "All files",
     "错误: exe 目录下未找到任何可打包文件\n": "Error: no packable files found next to the exe\n",
