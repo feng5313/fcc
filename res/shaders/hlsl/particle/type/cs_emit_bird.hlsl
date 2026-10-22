@@ -21,11 +21,11 @@ if(pt==5u){
                                 * 43758.5453) > 0.5) ? 1.0 : -1.0;
             float boxHalfX5 = abs(e.sizeDir.x) * 0.5;
             pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 40.0 + rnd() * 80.0);
-            // #2336 出生点=物理域上半部: y在[中心+4%..顶部-6%]带内rnd重映射
-            // (世界y向上; uEmitImgBounds zw≤1=域信息不可用时保持原盒采样)
+            // #2336 出生点=图片上半部(域=图片内容域uEmitImgBounds, 非物理域):
+            // y带[中心+5%..中心+31%]全高(走廊底之上+顶部裕量); zw≤1=不可用盒采样
             if(uEmitImgBounds.w > 1.0){
-                float yLo5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.04;
-                float yHi5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.94;
+                float yLo5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.10;
+                float yHi5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.62;
                 pos.y = lerp(yLo5, yHi5, rnd());
             }
             dir = normalize(float3(dirX5, (rnd() - 0.5) * 0.18,

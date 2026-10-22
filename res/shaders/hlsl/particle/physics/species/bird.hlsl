@@ -481,11 +481,17 @@
                 float hR7 = frac(sin(seed * 0.911) * 43758.5453);
                 bool isHead7 = (hR7 < 1.5 / nA7h);
 
-                // ① 网格注册(本桶stamp; 满16槽丢注册=下帧补, 软力无感)
-                // 分离半径(v10k): ≈群半径60% — 300只64px(群直径≈500px=画面
-                // 1/3鸟浪观感)/5000只138px; 格步≥sepD=27格邻域完整覆盖分离域
+                // ① 网格注册(本桶stamp; 满16槽丢注册=下帧补)
+                // 格步固定细分(v10n根治5000挤团, 风主账目质问定向):
+                // 总容量16384格×16槽=26.2万粒子位(5000只仅1.9%)从不缺容量 —
+                // 真凶=旧格步sepD(106px@5000)把1536×832×400活动空间只切672
+                // 有效格, 挤团态中心几格22只/格爆16槽→注册失败鸟被误判掉队
+                // →吸锚更挤→更爆恶性循环。格步固定细分(存储分辨率与行为
+                // sepD解耦): 1536图→41px格≈38×21×10=8000有效格, 挤团核
+                // (300px球)≈120格→5000/120=42只/格仍爆→由③掉队双条件+
+                // 惯性直飞兜底(注册失败≠掉队), 分离把核撑开后格压力自解
                 float sepDB7 = max(size * 3.0, rmM7 * 0.60);
-                float stepB7 = max(rmM7 * 0.30, sepDB7);
+                float stepB7 = max(40.0, m2pxB * 8.0);
                 uint stB7 = birdStamp(time);
                 birdGridRegister(birdCellOf(pos, stepB7), stB7, uint(idx));
 
@@ -640,14 +646,23 @@
                     float sepLenB7 = length(sepAccB7);
                     if (sepLenB7 > 160.0) sepAccB7 *= 160.0 / sepLenB7;
                     accel += sepAccB7 * kSepB7;
-                    // 掉队远者仍拉锚点(v10b: 2.2RM→3.2RM — boids群分布比槽位
-                    // 法自然更大, 且锚点=航线点≠群心(群滞后), 判定过紧=全群
-                    // 被误判掉队→chase 1.8×恶性加速)
-                    chase7 = (length(pos - anchor) > rmM7 * 3.2);
-                } else {
-                    // 掉队(nNbr<3: 新生/被甩出): 直追群心锚点(v7回收语义)
+                    // (v10n: 删除距离chase判定 — rmM7公式低估大群涌现半径
+                    // (5000只涌现~600px vs rmM7 176→3.2RM=563全员误判chase
+                    // 吸锚挤团); 回流由锚点引力wAnc(距离增强至2.5)承担)
+                } else if(length(pos - anchor) > rmM7 * 2.5){
+                    // 真掉队(v10n双条件: 无邻居**且**离群心远) — 直追群心锚点
+                    // (旧单条件"nNbr<3即掉队"=挤团态核格满16槽注册失败的鸟
+                    // 被误判掉队→吸锚→更挤→更爆恶性循环=5000挤团根因)
                     targetB = anchor;
                     chase7 = true;
+                } else {
+                    // 满格丢注册/群缘稀疏(离群不远): 惯性直飞(cruise沿当前
+                    // 方向) — 不吸锚不打断群形, 下帧格有空槽自动恢复boids
+                    float3 vDir7 = vel / max(length(vel), 1.0);
+                    boidsDirB7 = vDir7;
+                    boidsSpdB7 = cruiseB7;
+                    boidsMemB7 = true;
+                    targetB = pos + vDir7 * 400.0;
                 }
             } else if(bsv==9){
                 // 火烈鸟: 低空线阵 (横排紧密)
@@ -710,7 +725,40 @@
         // 仅收放z侧向(x槽位恒定=零速度影响)。出生/销毁都在图片外部。
         // 横穿种(#10592): isCrossB同走本块(方向=extra.z, 批间相向各成链
         // —ahead3按各自方向过滤, 交会不误接)。
+        bool crossSpin3 = false;   // 横穿盘旋段标志(seek块vx floor感知)
         if(emitModeB==3 || isCrossB){
+            // === 横穿航段状态机(#2336风主钦定候鸟自然行为): 随机0~15°直线/
+            // 斜线为主+偶发微变速+偶发大范围盘旋(寻找休息点) ===
+            // 全队共享(flockSeed=em id): 队首/跟随者同源航向/速度=微转向/变速/
+            // 盘旋整队同步(真实迁徙雁阵); 白鹤solo用seed每鸟独立。仅isCrossB
+            // 启用; mode3(用户定向)保持恒向直线。
+            float3 dirCr3 = float3(crossDirXB, 0.0, 0.0);
+            float spdF3 = 1.0;
+            if(isCrossB){
+                float smS = (bsv == 4) ? seed : flockSeed;
+                float segDur3 = 7.0 + frac(smS * 0.371) * 7.0;   // 7~14s航段
+                float segT3 = time + frac(smS * 0.7193) * segDur3;
+                float segI3 = floor(segT3 / segDur3);
+                float segP3 = frac(segT3 / segDur3);
+                float g1 = frac(sin(segI3 * 12.9898 + smS * 78.233) * 43758.5453);
+                float g2 = frac(sin(segI3 * 93.989 + smS * 15.781) * 16384.0);
+                float g3 = frac(sin(segI3 * 45.123 + smS * 31.717) * 8192.0);
+                crossSpin3 = (g3 < 0.12);                        // ~12%段=盘旋
+                spdF3 = 0.85 + g2 * 0.30;                        // 微变速0.85~1.15
+                float yC3 = (g1 - 0.5) * 2.0 * 700.0;            // ±13.1°随机仰俯
+                float zC3 = (g2 - 0.5) * 2.0 * 280.0;            // ±5.3°纵深散布
+                dirCr3 = normalize(float3(crossDirXB * 3000.0, yC3, zC3));
+                if(crossSpin3){
+                    // 大范围盘旋(寻找休息点): 航向水平面整圈(净位移≈0=横穿途中
+                    // 侦察停留), y随圈双起伏, 盘旋减速0.6×
+                    float th3 = segP3 * 6.2832;
+                    float bx3 = dirCr3.x, bz3 = dirCr3.z;
+                    dirCr3 = normalize(float3(bx3 * cos(th3) - bz3 * sin(th3),
+                                              sin(th3 * 2.0) * 240.0,
+                                              bx3 * sin(th3) + bz3 * cos(th3)));
+                    spdF3 *= 0.6;
+                }
+            }
             if(isFlock){
                 float wobY3 = sin(time * 0.9 + seed * 6.2832) * 8.0 * pxS;   // 个体起伏
                 float3 nearPosB = float3(0.0, 0.0, 0.0);
@@ -758,33 +806,22 @@
                     // 跟随者: 槽位在前方最近者后方 (温和追赶, k=0.35)
                     targetB = nearPosB - float3(crossDirXB * backD3, 0.0, 0.0)
                             + float3(0.0, upD3, latD3);
-                    anchorVelB = float3(crossDirXB, 0.0, 0.0) * maxSpdB;
+                    // 锚速=全队共享航段航向/速度(状态机同源=微转向/变速/盘旋
+                    // 整队同步); mode3=恒向直线
+                    anchorVelB = dirCr3 * maxSpdB * spdF3;
                 } else {
-                    // 队首: 恒速领航 + 群级慢漂(z向, 全群同相=领航节奏)
+                    // 队首: 状态机航向领航(isCrossB); mode3保持恒向微漂直线
                     float wobZ3 = sin(time * 0.13 + flockSeed * 2.1) * 12.0 * pxS;
                     float3 dirW3 = normalize(float3(crossDirXB * 3000.0, wobY3, wobZ3));
-                    if(isCrossB){
-                        // 横穿种大盘旋(#10592/#2336风主钦定水平横穿为主): 摆幅
-                        // y±4.8°(250)+z±13.1°(700) → 合成峰值≈13.9°<15°上限,
-                        // 大S弧线放缓为近水平微波浪
-                        float swayY3 = sin(time * (0.13 + frac(flockSeed * 0.37) * 0.05)
-                                           + flockSeed * 2.3) * 250.0;
-                        float swayZ3 = sin(time * (0.10 + frac(flockSeed * 0.29) * 0.04)
-                                           + flockSeed * 1.7) * 700.0;
-                        dirW3 = normalize(float3(crossDirXB * 3000.0, swayY3, swayZ3));
-                    }
-                    anchorVelB = dirW3 * maxSpdB;
+                    if(isCrossB) dirW3 = dirCr3;
+                    anchorVelB = dirW3 * maxSpdB * spdF3;
                     targetB = pos + dirW3 * 400.0;
                 }
             } else {
-                // 单鸟: 恒速直线横穿 (arrive-seek远目标→恒速巡航)
+                // 单鸟: isCrossB=航段状态机(白鹤每鸟seed独立: 各自随机航向/
+                // 微变速/偶发盘旋); mode3保持恒向直线
                 if(isCrossB){
-                    // 白鹤慢弧横穿(#10592/#2336水平横穿为主): 摆幅限至合成峰值
-                    // ≈13.9°<15° (y±4.8°+z±13.1°)
-                    float swayS5 = sin(time * (0.11 + frac(seed * 0.31) * 0.06)
-                                       + seed * 6.2832) * 250.0;
-                    float swayZ5 = sin(time * 0.11 + seed * 3.1) * 700.0;    // 航向慢摆
-                    targetB = pos + normalize(float3(crossDirXB * 3000.0, swayS5, swayZ5)) * 400.0;
+                    targetB = pos + dirCr3 * 400.0;
                 } else {
                     targetB = pos + float3(crossDirXB * 3000.0, 0.0, 0.0);
                 }
@@ -817,14 +854,18 @@
                     // — 不走锚速+槽位恢复(成员无槽位; 速度匹配=群速自适应)
                     velDesB = boidsDirB7 * boidsSpdB7;
                 } else {
-                    velDesB = m3FlockB ? anchorVelB + toTargetB * 1.0
+                    // #2336入群加速: x/z恢复1.0快速咬合槽位; y分量×0.3温和
+                    // (全增益y逐级放大=链式爬升斜向上出图)
+                    velDesB = m3FlockB
+                              ? anchorVelB + float3(toTargetB.x, toTargetB.y * 0.3, toTargetB.z)
                               : anchorVelB + toTargetB * slotKB;
                 }
                 if(m3FlockB){
-                    // 横穿航向分量下限0.9×巡航 — 链式追赶的超前减速被钳住
-                    // (全程无明显减速; 落后加速不受限, z/y自由)
+                    // 横穿航向分量下限 — 直线段0.9×巡航(链式追赶不减速);
+                    // 盘旋段0.25×(航向整圈转动, 强拉x速度=拉直破坏盘旋)
                     float vx3 = crossDirXB * velDesB.x;
-                    if(vx3 < maxSpdB * 0.9) velDesB.x = crossDirXB * maxSpdB * 0.9;
+                    float vxF3 = crossSpin3 ? maxSpdB * 0.25 : maxSpdB * 0.9;
+                    if(vx3 < vxF3) velDesB.x = crossDirXB * vxF3;
                 }
                 // 椋鸟v10限幅: 掉队追锚1.8×; 头鸟1.15×(旧1.35×=270px/s≫成员
                 // 上限180px/s, 波前拉扯撕裂=v10a夹角77°来源之一); boids成员
@@ -919,8 +960,8 @@
             // 鼠标转向期上限放宽至1.6×(惊逃/环飞快于巡航 — 斥力被巡航
             // 上限钳制中和=驱离"反应迟钝"根源; 与steer强化块配套)
             float steerBoostB = clamp(fishSteerW * 1.2, 0.0, 0.6);
-            // mode3群末级钳1.12× — 链式追赶余量(温和, 稳态恒速)
-            float maxSpdEffB = maxSpdB * (((isFlock && emitModeB==3) ? 1.12 : 1.0)
+            // 链式横穿群末级钳1.45× — 与seek cap对齐(入群追赶余量, 稳态恒速)
+            float maxSpdEffB = maxSpdB * (((isFlock && (emitModeB==3 || isCrossB)) ? 1.45 : 1.0)
                                            + scatterBoostB + steerBoostB);
             float spd3B = length(vel);
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
@@ -930,6 +971,28 @@
             // 个体持续超锚速前冲-回拉振荡(=蚊群感) → 下限降到0.22×(仅防停滞)
             float vminB = maxSpdB * (isFlock ? ((bsv==7) ? 0.22 : 0.55) : 0.45);
             if(maxSpdB > 1.0 && spd3B < vminB && spd3B > 0.01) vel *= vminB / spd3B;
+        }
+
+        // === 横穿种y软墙(#2336水平横穿): 图片顶/底内缘禁升/禁降+硬钳 —
+        // 恒高度横穿, 永不从图片上/下边出图(y向出图破坏横穿语义)。
+        // 鼠标激活期(fishSteerW>0)让位 — 吸引/驱散需要全向速度, 软墙压
+        // vel.y会吞掉鼠标竖直交互=吸引无效; 松开后软墙接管归位。
+        // 图片域=uImgContent(居中世界系min.xy+size.zw), 非uBounds屏幕域(≫图片)。
+        if(isCrossB && uImgContent.w > 1.0 && fishSteerW < 0.001){
+            float imgCyC = uImgContent.y + uImgContent.w * 0.5;
+            float imgHhC = uImgContent.w * 0.5;
+            if(pos.y > imgCyC + imgHhC * 0.92){
+                vel.y = min(vel.y, 0.0);              // 顶带(顶下4%): 禁升
+                pos.y = min(pos.y, imgCyC + imgHhC * 0.99);
+            } else if(pos.y > imgCyC + imgHhC * 0.92 - 30.0 * pxS){
+                vel.y = min(vel.y, 0.0);              // 顶缓冲带: 禁升缓贴
+            }
+            // 走廊底=中心+4%全高(#2336上半部横穿带): ±13°航段俯冲累计漂移
+            // 被压回, 永不深入下半图
+            if(pos.y < imgCyC + imgHhC * 0.08){
+                vel.y = max(vel.y, 0.0);              // 底带: 禁降
+                pos.y = max(pos.y, imgCyC + imgHhC * 0.01);
+            }
         }
 
         // 顶部/底部: 钳在图片上/下 1/3 矩形内 (碰边折返, 不出带)

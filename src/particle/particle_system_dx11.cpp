@@ -2833,11 +2833,12 @@ void ParticleSystem::update(float dt) {
         ep.uWaterMaskUvLocal = maskUvLocal_ ? 1 : 0;
         ep.uPhysRange = csRange;
         ep.uDynTexBase = TEX_DYN_BASE;   // 动态域槽位起点(CPU单源)
-        {   // #2336 物理域中心xy/半宽高zw(世界px, 同env U界源) — cs_emit上半部出生
-            ep.uEmitImgBounds = {(env_.boundMinX + env_.boundMaxX) * 0.5f,
-                                 (env_.boundMinY + env_.boundMaxY) * 0.5f,
-                                 (env_.boundMaxX - env_.boundMinX) * 0.5f,
-                                 (env_.boundMaxY - env_.boundMinY) * 0.5f};
+        {   // #2336 图片内容域中心xy/半宽高zw(世界px, imgContentRect_单源) —
+            // cs_emit飞鸟上半部出生 (物理域≫图片, 用它会出生在图顶上空)
+            ep.uEmitImgBounds = {imgContentRect_[0] + imgContentRect_[2] * 0.5f,
+                                 imgContentRect_[1] + imgContentRect_[3] * 0.5f,
+                                 imgContentRect_[2] * 0.5f,
+                                 imgContentRect_[3] * 0.5f};
         }
         {
             int mw = (worldW_ > 0 && worldH_ > 0) ? worldW_ : screenW_;
