@@ -121,9 +121,28 @@ public:
   // mode: 0=同步(阻塞回读到outPixels, 首帧/缩略图用) 1=异步(渲染+回读入队,
   //       顺带收集上一帧: 命中返回true) 2=仅收集上一帧(不渲染; 静态模型兜底)
   bool drawFrame(const float* skinTable, int matrixCount,
-                 const OrbitCamera& cam, const PbrParams& pbr,
+                 const OrbitCamera& cam, const PbrParams& p,
                  uint32_t clearColorArgb, int outW, int outH,
                  uint32_t* outPixels, int mode, RenderStats* stats);
+
+  // ---- #2319: 显示直通输出 (零CPU回读 — FBX查看器动画路径专用) ----
+  // KEYED_MUTEX共享纹理ping-pong: worker设备渲染(ss倍RT)→GPU box下采样/
+  // CopyResource → AcquireSync(0)→写共享块→ReleaseSync(1)。
+  // 消费侧(主设备)OpenSharedResource后AcquireSync(1)→CopyResource到展示
+  // 纹理→ReleaseSync(0) — 消除显示路径GPU→CPU→GPU往返(缩略图/离屏渲染仍
+  // 走drawFrame staging回读, 低频一次性)。
+  // 初始化共享输出(2块ping-pong, 展示分辨率w×h; ss档切换无需重建 — ss只
+  // 影响内部hi-res RT)。幂等(先释放旧资源)。仅GL线程。
+  bool buildSharedOut(int w, int h);
+  // 渲染一帧直通共享块(无CPU像素): renderCore(w*ss,h*ss)→下采样/Copy→
+  // 共享块ReleaseSync(1)。消费端持锁时AcquireSync(0)超时→跳帧返回false
+  // (丢帧无害, 显示保留旧画面)。outIdx=本帧写入块索引(0/1)。
+  bool drawFrameShared(const float* skinTable, int matrixCount,
+                       const OrbitCamera& cam, const PbrParams& p,
+                       uint32_t clearColorArgb, int outW, int outH, int ss,
+                       RenderStats* stats, int* outIdx);
+  // 共享块i的KMT共享句柄(消费侧OpenSharedResource用); 0=未建。仅GL线程。
+  void* sharedOutHandle(int i) const;
 
   // #2055: 丢弃挂起的异步回读(prevOut将失效/输出尺寸将变时调用, 防悬空写
   // 与越界; 代价=丢一帧)。仅GL线程调用。

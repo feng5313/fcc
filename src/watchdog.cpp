@@ -45,6 +45,10 @@ static std::string g_stallHint;
 static std::atomic<bool> g_busy{false};
 // 主线程系统弹窗互斥: 上一弹窗未关闭时不叠加新窗
 static std::atomic<bool> g_popupActive{false};
+// #10504 主线程弹窗二次确认: 首次触发只记日志, 心跳未恢复的第二次触发才
+// 落盘+弹窗 — GPU 驱动对新 shader 首次调用的合法内核等待实测 5.0~9.1s,
+// 单次越过 5s 阈值属瞬态不该弹系统窗打扰用户(6份误报报告全是此形态)。
+static std::atomic<bool> g_mainConfirm{false};
 
 // ── main_dx11 注入的钩子 ────────────────────────────────────────────────
 static const char* (*g_currentFileHook)() = nullptr;
@@ -727,6 +731,21 @@ void handleStuck(BeatSlot& s, int slotIdx) {
         return;
     }
 
+    // #10504 主线程二次确认: NVIDIA 驱动对新 shader 首次调用的内核等待实测
+    // 5.0~9.1s(6份报告同签名) > 5s 阈值 — 首报只记日志+短静默(不落盘: 免得
+    // 下次启动弹崩溃报告窗); 期间心跳恢复=自愈; 停顿持续到第二次触发(累计
+    // ~10s+, 真死锁场景)才落盘+弹系统窗。
+    if (slotIdx == g_mainSlotIdx.load(std::memory_order_acquire) &&
+        !g_mainConfirm.exchange(true, std::memory_order_acq_rel)) {
+        LOGW("[watchdog] 主线程停顿%.1fs(首次, 待二次确认): %s\n",
+             stallMs / 1000.0, s.name);
+        s.reported.store(0, std::memory_order_relaxed);  // 允许第二次触发
+        s.silenceUntil.store(GetTickCount64() + 6000,
+                             std::memory_order_relaxed);
+        g_busy.store(false, std::memory_order_release);
+        return;
+    }
+
     std::string report = buildStallReport(s, stallMs, kind, hotIdx, st0, st1, st2);
     // exe 帧附 MAP 函数名+偏移(系统模块帧 MAP 不含其符号, 保持 mod+rva)
     saveReport(crashrep::symbolizeText(report, readMapHash()));
@@ -759,6 +778,7 @@ void handleStuck(BeatSlot& s, int slotIdx) {
             int choice = popupFatal(name.c_str(), stallSec,
                                     fileStr.empty() ? nullptr : fileStr.c_str());
             g_popupActive.store(false, std::memory_order_release);
+            g_mainConfirm.store(false, std::memory_order_release);  // #10504 弹窗关闭=episode结束复位
             if (choice == 1)
                 wdRequestForceExit();
             else if (choice == 2)
@@ -839,6 +859,10 @@ void watchdogMain() {
             uint64_t born = s.bornMs.load(std::memory_order_relaxed);
             // 生后宽限(首帧解码/rc首绑等已知冷启动): 10s 内 4× 预算
             uint64_t grace = (now - born < 10000) ? (uint64_t)to * 4 : to;
+            // #10504 二次确认复位: 主线程心跳健康=上一停顿事件已结束
+            if (i == g_mainSlotIdx.load(std::memory_order_acquire) &&
+                last <= now && now - last <= grace)
+                g_mainConfirm.store(false, std::memory_order_release);
             if (rep == 1) {
                 // 已报过: 心跳间隔回到宽限内则重武装; 重报受 silenceUntil 管控
                 if (last <= now && now - last <= grace)

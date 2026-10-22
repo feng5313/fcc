@@ -95,6 +95,20 @@ public:
   /// 软渲染统计（调试/自测; GPU提交+回读耗时）
   double lastRenderMs() const;
 
+  // ---- #2319 GPU直通显示 (FBX查看器动画路径零CPU像素回读) ----
+  // 架构: gpuscene worker设备 KEYED_MUTEX 共享纹理 ping-pong → 本播放器
+  // (主线程)AcquireSync→CopyResource→ReleaseSync 拷进 viewer 展示纹理
+  // (池纹理, dx11CreateColorTexture建; fbx_player不持有所有权)。
+  // 共享链路任一环节不可用时回退旧CPU帧路径(getFrameRGBA+dx11UpdateTexture,
+  // 行为零变化), 两条路 update() 返回true语义一致(有新帧待上屏)。
+  /// GPU直通显示就绪(场景已加载且共享桥可用); false=CPU回退路径
+  bool displayReady() const;
+  /// viewer注册展示纹理(dx11CreateColorTexture池id; 0=注销)。归viewer销毁。
+  void setDisplayTexture(unsigned texId);
+  /// update()返回true后主线程调用: GPU帧已发布→拷进展示纹理。
+  /// true=本帧已拷入(需重绘); false=未就绪/已消费(保留旧画面, 下帧自然重试)。
+  bool consumeDisplayFrame();
+
   /// #1815: 网格快照(粒子特效用) — bind pose 合并网格 → 8分量顶点流
   /// verts8: 每顶点(x,y,z,u,v,nx,ny,nz)平面数组; 顶点已归一化到[-0.5,0.5]域
   /// (世界包围球中心/半径), 法线保留local方向; maxTris=均匀抽样上限(0=全量)

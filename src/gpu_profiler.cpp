@@ -12,7 +12,8 @@ namespace gpuprof {
 
 namespace {
 
-constexpr int kMaxSlots = 12;      // mark 点上限 (slot0=帧首, label 从 1 起)
+constexpr int kMaxSlots = 13;      // mark 点上限 (slot0=帧首, label 从 1 起;
+                                   // #2316: 11 labels+skcomp=12 → 12满溢出致错位)
 constexpr int kRingN = 4;          // 回读延迟帧数 (GPU 滞后 >1 帧时 1 帧回读恒 S_FALSE)
 
 double wallNow() {
@@ -83,7 +84,8 @@ void readbackFrame(FrameQ& f) {
         if (!f.ts[i] ||
             s_ctx->GetData(f.ts[i], &t, sizeof(UINT64), 0) != S_OK)
             continue;
-        double dt = (double)(t - t0);
+        // (#2316) 有符号差: 乱序mark时uint64相减下溢→巨值, 原dt<0防御失效
+        double dt = (double)(__int64)(t - t0);
         if (dt < 0) dt = 0;
         s_sumMs[i] += dt / (double)dj.Frequency * 1000.0;
     }
@@ -137,6 +139,13 @@ void init(ID3D11Device* dev) {
     shutdown();
     s_dev = dev;
     if (dev) dev->GetImmediateContext(&s_ctx);
+    // (#2316) 标签静态预注册 (稳态执行顺序): 动态注册顺序=首现顺序,
+    // 运行期 pass 错峰激活会致 slot 表与执行顺序错位 → 段差分乱序(负钳0)
+    static const char* const kStaticLabels[] = {
+        "img3d", "skcomp", "sky", "ripple", "occap", "ocfft", "ocps",
+        "ocean", "swayorn", "part", "composite", "ui",
+    };
+    for (const char* l : kStaticLabels) labelIndex(l);
 }
 
 void shutdown() {

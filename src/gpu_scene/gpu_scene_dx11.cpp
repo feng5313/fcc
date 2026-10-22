@@ -6,17 +6,23 @@
 //           D3D11纹理(逐mip行翻转=GL同构: v=0=CPU底行; trilinear)
 //   draw:   VS骨骼蒙皮+投影 → FS共享PBR核心(hlsl/common/pbr_core.hlsl)
 //           → 离屏RT(RGBA8+D24) → staging回读(事件查询探询=PBO+fence等价)
-//           → CPU直通缓冲(零像素级CPU处理)
+//           → CPU直通缓冲(零像素级CPU处理) — 缩略图/离屏渲染(RPC出图)专用
+//   #2319:  显示直通 — FBX查看器动画路径走 KEYED_MUTEX 共享纹理 ping-pong
+//           (renderCore渲染→GPU box下采样/CopyResource→ReleaseSync(1)),
+//           主设备 Open 后 AcquireSync(1)→CopyResource→ReleaseSync(0),
+//           零CPU像素往返(消除GL同构翻译遗留的整帧staging回读)。
 //   宿主:   专用D3D11 worker线程 — 服务持有模块专用 ID3D11Device+
-//           immediate context (D3D11CreateDevice, HARDWARE→WARP兜底)。
+//           immediate context (D3D11CreateDevice, HARDWARE→WARP兜底;
+//           #2319: 优先跟随主渲染设备adapter — 跨设备共享纹理同卡硬约束,
+//           video_gpu_dx11同构)。
 //
 // 线程模型 (与GL版语义逐项同构 — gpu_scene.h接口零改动):
 //   SceneGpu全部GPU调用经servicePost/servicePostWait投递到本worker执行
 //   (调用方: 主线程fbx_player / 缩略图后台线程 / model_rpc RPC线程 — 均只
 //   投递不直触GPU)。D3D11 immediate context单线程不可并发, 主渲染
-//   g_dx11.context归主线程粒子/主循环使用 → 本服务自建专用设备与主设备
-//   完全隔离(先例: contour_fit_gpu.cpp模块专用设备), 输出为CPU像素
-//   (uint32回读), 无跨设备共享需求 — 即GL版"专用WGL上下文线程"的DX等价物。
+//   g_dx11.context归主线程粒子/主循环使用 → 本服务自建专用设备(先例:
+//   contour_fit_gpu.cpp模块专用设备), 输出经共享纹理直通主设备(#2319)或
+//   CPU像素回读(缩略图/RPC) — 即GL版"专用WGL上下文线程"的DX等价物。
 //   "归一到主线程执行"方案被否定: servicePostWait自主线程内联+跨线程任务
 //   需主循环泵钩子(外部文件改动)且postWait自RPC线程无执行者 → 死锁。
 //
@@ -30,6 +36,7 @@
 //   - GL NDC z∈[-1,1] → D3D [0,1]: CPU侧一次性 zFix 矩阵左乘VP
 //     (z'=0.5z+0.5w, 单点处理, shader零改动); GL FBO(y-up)回读行翻转 ≡
 //     DX(top-left)staging顶→底直读 — 最终CPU像素逐字节同构, 无V翻转
+//     (#2319: 共享直通同样零翻转 — DX RT行0=top与CPU帧上传行序天然一致)
 // ============================================================================
 #include "gpu_scene.h"
 
@@ -55,7 +62,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h> // SetThreadPriority (worker优先级)
-#include "dx11_context.h" // dx11CompileShader / dx11WaitD3dCreateDone / SAFE_RELEASE
+#include "dx11_context.h" // dx11CompileShader / dx11WaitD3dCreateDone / SAFE_RELEASE / g_dx11(#2319同卡对齐)
 #include <d3d11.h>
 
 namespace gpuscene {
@@ -100,26 +107,56 @@ struct Service {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     // 进程内D3D先于本设备创建(#9640同型: 消除驱动内互踢; 超时照跑)
     dx11WaitD3dCreateDone(10000);
-    // ---- 模块专用设备 (输出=CPU像素回读, 无跨设备共享) ----
+    // ---- 模块专用设备 (输出=共享纹理直通(#2319)/CPU像素回读) ----
+    // #2319: 优先用主渲染设备的adapter创建(同卡硬约束 — 跨卡
+    // OpenSharedResource失败/性能灾难; video_gpu_dx11 ensureVideoDevice同构,
+    // 主设备WARP时随之同WARP adapter)。取不到adapter时回退默认卡路径。
+    IDXGIAdapter* sharedAd = nullptr;
+    if (g_dx11.device) {
+      IDXGIDevice* dxgiDev = nullptr;
+      if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice),
+                                                  (void**)&dxgiDev)) &&
+          dxgiDev) {
+        dxgiDev->GetAdapter(&sharedAd);
+        dxgiDev->Release();
+      }
+    }
     bool ok = false;
+    const bool sameAdapter = sharedAd != nullptr; // 主设备adapter对齐成功
     do {
       D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0, got = D3D_FEATURE_LEVEL_11_0;
-      HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                     0, &want, 1, D3D11_SDK_VERSION, &dev,
-                                     &got, &ctx);
+      HRESULT hr = E_FAIL;
+      if (sharedAd) { // 指定adapter → 任意类型(含WARP/微软适配器)直接落该卡
+        hr = D3D11CreateDevice(sharedAd, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                               0, &want, 1, D3D11_SDK_VERSION, &dev,
+                               &got, &ctx);
+        if (FAILED(hr)) {
+          dbgPrint("[gpu_scene] 主设备adapter创建失败0x%08lX, 回退默认卡\n",
+                   (unsigned long)hr);
+          dev = nullptr;
+          ctx = nullptr;
+        }
+      }
+      if (FAILED(hr)) {
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                               0, &want, 1, D3D11_SDK_VERSION, &dev,
+                               &got, &ctx);
+      }
       if (FAILED(hr)) { // 无独显/驱动不可用 → WARP(功能可用, 速度受限)
         dbgPrint("[gpu_scene] 硬件D3D设备失败0x%08lX, 转WARP\n",
                  (unsigned long)hr);
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &want,
                                1, D3D11_SDK_VERSION, &dev, &got, &ctx);
       }
+      if (sharedAd) sharedAd->Release();
       if (FAILED(hr) || !dev || !ctx) {
         dev = nullptr;
         ctx = nullptr;
         break;
       }
       ok = true;
-      dbgPrint("[gpu_scene] DX11 worker就绪: FL=0x%X\n", (unsigned)got);
+      dbgPrint("[gpu_scene] DX11 worker就绪: FL=0x%X%s\n", (unsigned)got,
+               sameAdapter ? " (主设备同卡)" : "");
     } while (false);
 
     d3dReady.store(ok);
@@ -236,6 +273,43 @@ struct SceneDrawCB {
 static_assert(sizeof(SceneDrawCB) == 48, "b1布局须与HLSL一致");
 
 // ============================================================================
+// #2319 SSAA下采样shader (内嵌源 — dx11_sway/ocean等模块同惯例, 零res清单
+// 依赖)。与CPU downsampleBox逐项同构: 目标像素=源ss×ss块逐通道平均(ss≤4)。
+// VS=SV_VertexID全屏三角(uv=(0,0)(2,0)(0,2)→clip=(-1,1)(3,1)(-1,-3) CW);
+// PS=SV_Position目标像素坐标×ss精确Load(预乘alpha线性平均, 观感同构)。
+// ============================================================================
+static const char* kDsVsSrc() {
+  return R"HLSL(
+struct VSOut { float4 pos : SV_Position; };
+VSOut main(uint id : SV_VertexID) {
+  VSOut o;
+  float2 uv = float2((id << 1) & 2, id & 2);
+  o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  return o;
+}
+)HLSL";
+}
+
+static const char* kDsPsSrc() {
+  return R"HLSL(
+Texture2D<float4> srcTex : register(t0); // hi-res离屏RT
+cbuffer cb : register(b0) { float4 uParam; } // x=ss
+float4 main(float4 frag : SV_Position) : SV_Target {
+  const int ss = (int)uParam.x;
+  float4 acc = 0;
+  [loop] for (int y = 0; y < 4; ++y) {
+    if (y >= ss) break;
+    [loop] for (int x = 0; x < 4; ++x) {
+      if (x >= ss) break;
+      acc += srcTex.Load(int3((int)frag.x * ss + x, (int)frag.y * ss + y, 0));
+    }
+  }
+  return acc / (ss * ss);
+}
+)HLSL";
+}
+
+// ============================================================================
 // SceneGpu::Impl — GPU资源 + 渲染 (全部方法仅worker线程调用)
 // ============================================================================
 struct SceneGpu::Impl {
@@ -268,6 +342,27 @@ struct SceneGpu::Impl {
   bool prevPending = false;         // 有挂起的异步回读
   uint32_t* prevOut = nullptr;
   int prevW = 0, prevH = 0;
+  // ---- #2319 共享直通输出 (KEYED_MUTEX ping-pong; worker建, 主设备Open) ----
+  // key协议: 创建key=0; writer=AcquireSync(0)→写→ReleaseSync(1);
+  //         reader=AcquireSync(1)→CopyResource展示纹理→ReleaseSync(0)。
+  // ping-pong两块交替: writer渲染块i时reader可读块i^1 — 双方零常态阻塞。
+  struct SharedOutTex {
+    ID3D11Texture2D* tex = nullptr;       // MISC_SHARED_KEYED_MUTEX (worker设备)
+    IDXGIKeyedMutex* km = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr; // 下采样draw目标(ss>1)
+    HANDLE kmt = nullptr;                 // KMT共享句柄(消费侧OpenSharedResource)
+  };
+  SharedOutTex sharedOut[2];
+  int sharedNext = 0;             // 下次写入块索引(交替; 仅worker线程)
+  int sharedW = 0, sharedH = 0;
+  // ---- #2319 下采样pass (SSAA: hi-res RT → 展示分辨率GPU box平均) ----
+  // 内嵌源(零res清单依赖); 与CPU downsampleBox逐项同构(目标像素=源ss×ss块
+  // 平均, ss≤4)。prog失败自动降ss=1渲染(丢AA不冻结画面)。
+  ID3D11VertexShader* dsVs = nullptr;
+  ID3D11PixelShader* dsPs = nullptr;
+  ID3D11Buffer* dsCb = nullptr;   // float4(ss,0,0,0)
+  unsigned dsProgGen = 0;
+  ID3D11ShaderResourceView* colorSrv = nullptr; // 离屏RT采样视图(下采样源)
   // ---- 程序 ----
   ID3D11VertexShader* vs = nullptr;
   ID3D11PixelShader* ps = nullptr;
@@ -375,6 +470,18 @@ struct SceneGpu::Impl {
     SAFE_RELEASE(evQuery);
     prevPending = false;
     prevOut = nullptr;
+    // #2319 共享直通输出 (worker侧; 主设备侧opened引用独立, 不受影响)
+    for (auto& s : sharedOut) {
+      SAFE_RELEASE(s.km);
+      SAFE_RELEASE(s.rtv);
+      SAFE_RELEASE(s.tex);
+      s.kmt = nullptr;
+    }
+    sharedNext = 0;
+    sharedW = sharedH = 0;
+    SAFE_RELEASE(dsVs); SAFE_RELEASE(dsPs); SAFE_RELEASE(dsCb);
+    dsProgGen = 0;
+    SAFE_RELEASE(colorSrv);
     SAFE_RELEASE(vs);
     SAFE_RELEASE(ps);
     progGen = 0;
@@ -548,9 +655,11 @@ struct SceneGpu::Impl {
   }
 
   // ---------------------------------------------------------------- 离屏RT
+  // #2319: colorTex 加 BIND_SHADER_RESOURCE — 共享直通SSAA下采样pass的
+  // 采样源(staging回读路径的CopyResource不受bind flags影响)
   bool ensureRt(int w, int h) {
     if (rtv && rtW == w && rtH == h) return true;
-    SAFE_RELEASE(rtv); SAFE_RELEASE(colorTex);
+    SAFE_RELEASE(rtv); SAFE_RELEASE(colorTex); SAFE_RELEASE(colorSrv);
     SAFE_RELEASE(dsv); SAFE_RELEASE(depthTex);
     ID3D11Device* dev = svc().dev;
     if (!dev) return false;
@@ -562,9 +671,12 @@ struct SceneGpu::Impl {
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     dev->CreateTexture2D(&td, nullptr, &colorTex);
-    if (colorTex) dev->CreateRenderTargetView(colorTex, nullptr, &rtv);
+    if (colorTex) {
+      dev->CreateRenderTargetView(colorTex, nullptr, &rtv);
+      dev->CreateShaderResourceView(colorTex, nullptr, &colorSrv);
+    }
     D3D11_TEXTURE2D_DESC dd = td;
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
@@ -794,25 +906,18 @@ struct SceneGpu::Impl {
     return true;
   }
 
-  // ---------------------------------------------------------------- 绘制
-  // mode: 0=同步渲染+阻塞回读 1=异步渲染(先收集上一帧) 2=仅收集上一帧
-  bool drawFrame(const float* skinTable, int matrixCount,
-                 const OrbitCamera& cam, const PbrParams& p,
-                 uint32_t clearColorArgb, int outW, int outH,
-                 uint32_t* outPixels, int mode, RenderStats* stats) {
-    if (mode == 2) return collectPrevFrame(); // 静态模型兜底收集
-    ID3D11Device* dev = svc().dev;
+  // ------------------------------------------------------------- 渲染核心
+  // 相机→蒙皮上传→b0/b1→pass0/1/2 → 离屏RT(colorTex, w×h)。前置条件:
+  // buildProgram + ensureRt(w,h) + ensureStates 已满足; 尾部解绑RT
+  // (供下采样pass/CopyResource/staging回读安全使用)。false=蒙皮上传/常量
+  // 写失败(RT内容未定义, 调用方不得回读/发布)。
+  bool renderCore(const float* skinTable, int matrixCount,
+                  const OrbitCamera& cam, const PbrParams& p,
+                  uint32_t clearColorArgb, int w, int h) {
     ID3D11DeviceContext* ctx = svc().ctx;
-    if (!dev || !ctx) return false;
-    auto t0 = std::chrono::steady_clock::now();
-    bool gotFrame = collectPrevFrame(); // 异步路径顺带收集上一帧
-    if ((!vs || !ps) && !buildProgram()) return gotFrame;
-    if (!ensureRt(outW, outH)) return gotFrame;
-    if (!ensureStage(outW, outH)) return gotFrame;
-    if (!ensureStates()) return gotFrame;
 
     // ---- 相机 (与 fbxr::renderScene 同公式) ----
-    float aspect = (float)outW / (float)outH;
+    float aspect = (float)w / (float)h;
     float zNear = fbxm::clampf(cam.dist * 0.008f, 0.005f, 1e9f);
     float zFar = cam.dist + boundsRadius * 3.0f + 10.0f;
     fbxm::Vec3 eye = eyePos(cam);
@@ -831,7 +936,7 @@ struct SceneGpu::Impl {
 
     // ---- 蒙皮矩阵表上传 (逐帧小数据) ----
     if (skinTable && matrixCount > 0) uploadMatrices(skinTable, matrixCount);
-    if (!matSrv) return gotFrame; // 上传失败兜底
+    if (!matSrv) return false; // 上传失败兜底
 
     // ---- b0 帧常量 ----
     SceneFrameCB cb0{};
@@ -856,7 +961,7 @@ struct SceneGpu::Impl {
     cb0.pbr3[1] = (float)p.uvWrapU;
     cb0.pbr3[2] = (float)p.uvWrapV;
     cb0.pbr3[3] = 0.0f;
-    if (!writeCb(cbFrame, &cb0, sizeof(cb0))) return gotFrame;
+    if (!writeCb(cbFrame, &cb0, sizeof(cb0))) return false;
 
     // ---- 清屏 (预乘) + 管线状态 ----
     float ca = ((clearColorArgb >> 24) & 0xFF) / 255.0f;
@@ -868,8 +973,8 @@ struct SceneGpu::Impl {
     ctx->OMSetDepthStencilState(dsWrite, 0);
     ctx->RSSetState(rsCull);
     D3D11_VIEWPORT vpD3D{};
-    vpD3D.Width = (float)outW;
-    vpD3D.Height = (float)outH;
+    vpD3D.Width = (float)w;
+    vpD3D.Height = (float)h;
     vpD3D.MaxDepth = 1.0f;
     ctx->RSSetViewports(1, &vpD3D);
     ctx->OMSetRenderTargets(1, &rtv, dsv);
@@ -957,6 +1062,28 @@ struct SceneGpu::Impl {
     // 解绑RT (GL bindFramebuffer(0)对应; 亦避免CopyResource源仍绑RTV的使用
     // 危害告警; 设备专用无外扰)
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- 绘制
+  // mode: 0=同步渲染+阻塞回读 1=异步渲染(先收集上一帧) 2=仅收集上一帧
+  // (#2319: staging回读路径 — 缩略图/离屏渲染(RPC)专用; FBX查看器显示路径
+  // 走 drawFrameShared 共享纹理直通, 零CPU像素)
+  bool drawFrame(const float* skinTable, int matrixCount,
+                 const OrbitCamera& cam, const PbrParams& p,
+                 uint32_t clearColorArgb, int outW, int outH,
+                 uint32_t* outPixels, int mode, RenderStats* stats) {
+    if (mode == 2) return collectPrevFrame(); // 静态模型兜底收集
+    ID3D11DeviceContext* ctx = svc().ctx;
+    if (!svc().dev || !ctx) return false;
+    auto t0 = std::chrono::steady_clock::now();
+    bool gotFrame = collectPrevFrame(); // 异步路径顺带收集上一帧
+    if ((!vs || !ps) && !buildProgram()) return gotFrame;
+    if (!ensureRt(outW, outH)) return gotFrame;
+    if (!ensureStage(outW, outH)) return gotFrame;
+    if (!ensureStates()) return gotFrame;
+    if (!renderCore(skinTable, matrixCount, cam, p, clearColorArgb, outW, outH))
+      return gotFrame;
 
     // ---- 回读 (staging + 事件查询 = PBO+fence语义) ----
     ctx->CopyResource(stageTex, colorTex);
@@ -980,8 +1107,6 @@ struct SceneGpu::Impl {
       prevH = outH;
     }
 
-    // 解绑RT后回读完毕, 保守复位深度/混合状态供下一帧
-
     auto t1 = std::chrono::steady_clock::now();
     lastMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     if (stats) {
@@ -989,6 +1114,186 @@ struct SceneGpu::Impl {
       stats->drawnTriangles = drawnTris;
     }
     return gotFrame;
+  }
+
+  // ------------------------------------------------ #2319 下采样pass程序
+  // 懒建一次(内嵌源, 热重载代数感知); 失败保留旧程序(全失败由调用方降ss=1)
+  bool ensureDownsampleProg() {
+    ID3D11Device* dev = svc().dev;
+    if (!dev) return false;
+    unsigned gen = shaderMgr::version();
+    if (dsVs && dsPs && dsCb && gen == dsProgGen) return true;
+    ID3DBlob* vsB = nullptr;
+    ID3DBlob* psB = nullptr;
+    if (!dx11CompileShader(kDsVsSrc(), "main", "vs_5_0", &vsB) ||
+        !dx11CompileShader(kDsPsSrc(), "main", "ps_5_0", &psB)) {
+      dbgPrint("[gpu_scene] 下采样shader编译失败: %s\n", dx11LastShaderError());
+      SAFE_RELEASE(vsB);
+      SAFE_RELEASE(psB);
+      return dsVs && dsPs && dsCb;
+    }
+    ID3D11VertexShader* nvs = nullptr;
+    ID3D11PixelShader* nps = nullptr;
+    dev->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(),
+                            nullptr, &nvs);
+    dev->CreatePixelShader(psB->GetBufferPointer(), psB->GetBufferSize(),
+                           nullptr, &nps);
+    SAFE_RELEASE(vsB);
+    SAFE_RELEASE(psB);
+    if (!nvs || !nps) {
+      dbgPrint("[gpu_scene] 下采样shader创建失败\n");
+      SAFE_RELEASE(nvs);
+      SAFE_RELEASE(nps);
+      return dsVs && dsPs && dsCb;
+    }
+    SAFE_RELEASE(dsVs);
+    SAFE_RELEASE(dsPs);
+    dsVs = nvs;
+    dsPs = nps;
+    if (!dsCb) { // b0: float4(ss,0,0,0)
+      D3D11_BUFFER_DESC cd{};
+      cd.Usage = D3D11_USAGE_DYNAMIC;
+      cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      cd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      cd.ByteWidth = 16;
+      dev->CreateBuffer(&cd, nullptr, &dsCb);
+    }
+    dsProgGen = gen;
+    return dsVs && dsPs && dsCb;
+  }
+
+  // ------------------------------------------------ #2319 共享直通输出建立
+  // 2块KEYED_MUTEX共享纹理ping-pong(创建key=0)。幂等(尺寸变化先释放)。
+  bool buildSharedOut(int w, int h) {
+    if (sharedOut[0].tex && sharedW == w && sharedH == h) return true;
+    for (auto& s : sharedOut) {
+      SAFE_RELEASE(s.km);
+      SAFE_RELEASE(s.rtv);
+      SAFE_RELEASE(s.tex);
+      s.kmt = nullptr;
+    }
+    ID3D11Device* dev = svc().dev;
+    if (!dev || w <= 0 || h <= 0) return false;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    for (auto& s : sharedOut) {
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &s.tex)) || !s.tex) {
+        dbgPrint("[gpu_scene] 共享纹理创建失败 (%dx%d)\n", w, h);
+        break;
+      }
+      dev->CreateRenderTargetView(s.tex, nullptr, &s.rtv);
+      s.tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&s.km);
+      IDXGIResource* res = nullptr;
+      if (SUCCEEDED(s.tex->QueryInterface(__uuidof(IDXGIResource),
+                                          (void**)&res)) &&
+          res) {
+        res->GetSharedHandle(&s.kmt);
+        res->Release();
+      }
+      if (!s.km || !s.rtv || !s.kmt) {
+        dbgPrint("[gpu_scene] 共享纹理接口获取失败 (%dx%d)\n", w, h);
+        break;
+      }
+    }
+    if (!sharedOut[0].kmt || !sharedOut[1].kmt) { // 任一失败=整体放弃
+      for (auto& s : sharedOut) {
+        SAFE_RELEASE(s.km);
+        SAFE_RELEASE(s.rtv);
+        SAFE_RELEASE(s.tex);
+        s.kmt = nullptr;
+      }
+      sharedW = sharedH = 0;
+      return false;
+    }
+    sharedW = w;
+    sharedH = h;
+    sharedNext = 0;
+    return true;
+  }
+
+  // ------------------------------------------------ #2319 直通绘制(显示)
+  // renderCore(ss倍RT) → GPU box下采样(ss>1)/CopyResource → 共享块
+  // ReleaseSync(1)。零CPU像素 — FBX查看器动画路径。消费端持锁(主线程
+  // CopyResource窗口, 极短) → AcquireSync(0)超时跳帧(丢帧无害, 显示保留
+  // 上一共享块内容)。ss>1且下采样prog不可用 → 降ss=1(丢AA不冻结)。
+  bool drawFrameShared(const float* skinTable, int matrixCount,
+                       const OrbitCamera& cam, const PbrParams& p,
+                       uint32_t clearColorArgb, int outW, int outH, int ss,
+                       RenderStats* stats, int* outIdx) {
+    ID3D11Device* dev = svc().dev;
+    ID3D11DeviceContext* ctx = svc().ctx;
+    if (!dev || !ctx || !sharedOut[0].tex || sharedW != outW ||
+        sharedH != outH)
+      return false;
+    if (ss < 1) ss = 1;
+    if (ss > 1 && !ensureDownsampleProg()) ss = 1;
+    auto t0 = std::chrono::steady_clock::now();
+    // 先取锁再渲染: 跳帧时连渲染都省了(ping-pong下reader在另一块上,
+    // Acquire(0)常态立即成功 — 新建key=0, reader消费后Release(0)亦回0)
+    const int idx = sharedNext;
+    SharedOutTex& S = sharedOut[idx];
+    if (FAILED(S.km->AcquireSync(0, 8))) return false;
+    if ((!vs || !ps) && !buildProgram()) {
+      S.km->ReleaseSync(0);
+      return false;
+    }
+    if (!ensureRt(outW * ss, outH * ss)) {
+      S.km->ReleaseSync(0);
+      return false;
+    }
+    if (!ensureStates()) {
+      S.km->ReleaseSync(0);
+      return false;
+    }
+    if (!renderCore(skinTable, matrixCount, cam, p, clearColorArgb,
+                    outW * ss, outH * ss)) {
+      S.km->ReleaseSync(0); // 渲染失败: key回0(writer可重试, 块未发布)
+      return false;
+    }
+    if (ss > 1) {
+      // GPU box下采样: hi-res colorSrv → 共享块RTV (viewport=展示分辨率)
+      float cbv[4] = {(float)ss, 0, 0, 0};
+      writeCb(dsCb, cbv, sizeof(cbv));
+      ctx->RSSetState(rsNone);
+      D3D11_VIEWPORT vpD3D{};
+      vpD3D.Width = (float)outW;
+      vpD3D.Height = (float)outH;
+      vpD3D.MaxDepth = 1.0f;
+      ctx->RSSetViewports(1, &vpD3D);
+      ctx->OMSetRenderTargets(1, &S.rtv, nullptr);
+      ctx->OMSetBlendState(bsOff, nullptr, 0xFFFFFFFF);
+      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      ctx->VSSetShader(dsVs, nullptr, 0);
+      ctx->PSSetShader(dsPs, nullptr, 0);
+      ID3D11Buffer* cb1[1] = {dsCb};
+      ctx->PSSetConstantBuffers(0, 1, cb1);
+      ctx->PSSetShaderResources(0, 1, &colorSrv);
+      ctx->Draw(3, 0); // SV_VertexID全屏三角
+      ctx->OMSetRenderTargets(0, nullptr, nullptr);
+      ID3D11ShaderResourceView* nullSrv = nullptr;
+      ctx->PSSetShaderResources(0, 1, &nullSrv); // 防下帧写colorTex读挂
+    } else {
+      ctx->CopyResource(S.tex, colorTex);
+    }
+    S.km->ReleaseSync(1); // 插入命令流尾: 下采样/Copy完成才真正让渡reader
+    sharedNext = idx ^ 1;
+
+    auto t1 = std::chrono::steady_clock::now();
+    lastMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (stats) {
+      stats->lastMs = lastMs;
+      stats->drawnTriangles = drawnTris;
+    }
+    if (outIdx) *outIdx = idx;
+    return true;
   }
 };
 
@@ -1020,6 +1325,26 @@ bool SceneGpu::drawFrame(const float* skinTable, int matrixCount,
   if (!impl_) return false;
   return impl_->drawFrame(skinTable, matrixCount, cam, pbr, clearColorArgb,
                           outW, outH, outPixels, mode, stats);
+}
+
+// #2319: 共享直通输出 (仅worker线程调用 — 经servicePost投递)
+bool SceneGpu::buildSharedOut(int w, int h) {
+  if (!impl_) impl_ = new Impl();
+  return impl_->buildSharedOut(w, h);
+}
+
+bool SceneGpu::drawFrameShared(const float* skinTable, int matrixCount,
+                               const OrbitCamera& cam, const PbrParams& p,
+                               uint32_t clearColorArgb, int outW, int outH,
+                               int ss, RenderStats* stats, int* outIdx) {
+  if (!impl_) return false;
+  return impl_->drawFrameShared(skinTable, matrixCount, cam, p, clearColorArgb,
+                                outW, outH, ss, stats, outIdx);
+}
+
+void* SceneGpu::sharedOutHandle(int i) const {
+  if (!impl_ || i < 0 || i > 1) return nullptr;
+  return impl_->sharedOut[i].kmt;
 }
 
 void SceneGpu::invalidatePendingReadback() {

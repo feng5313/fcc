@@ -19,6 +19,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"
+#include "gpu_profiler.h"   // (#2316) mark: march/合成段计时细分
 #include "softbody_render.h"   // getDeformFieldForPostFX (#2191 布料跟随)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 
@@ -81,6 +82,7 @@ ImageXform makeImageXform() {
 const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "sky"); }
 const char* kPSClouds() { return shaderMgr::getSource("hlsl/sky/ps_clouds.hlsl", "sky"); }
 const char* kPSSky() { return shaderMgr::getSource("hlsl/sky/ps_sky.hlsl", "sky"); }
+const char* kPSMeanAvg() { return shaderMgr::getSource("hlsl/sky/ps_mean_avg.hlsl", "sky"); }   // (#2316) 零回读GPU归约
 const char* kCSBake() { return shaderMgr::getSource("hlsl/sky/cs_bake_cloud_noise.hlsl", "sky"); }
 
 // ── cbuffer 布局 (与 HLSL 严格一致) ──
@@ -787,19 +789,20 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     return true;
 }
 
-// ── #9631 场景光照评分: 图片平均亮度读回 ──────────────────────────────
-// 16×16 降采样 + staging 读回 (1KB, ~µs 级), 4s 懒刷新 — 自动适配换图;
-// 仅统计图片区域内 texel (旋转忽略, 统计用途), sRGB→线性亮度与 shader 一致
+// ── #9631 场景光照评分: 图片平均亮度 (#2316 风主令#10899: GPU直通零回读) ──
+// 16×16 降采样 (ps_mean 内联) → 1×1 (ps_mean_avg GPU 归约 sum/cnt), 4s 懒
+// 刷新 — 自动适配换图; 仅统计图片区域内 texel (旋转忽略, 统计用途),
+// sRGB→线性亮度与 ps_sky 消费端一致 (旧 staging Map 同步排空已消除)
 static ID3D11Texture2D* s_meanTex = nullptr;
 static ID3D11RenderTargetView* s_meanRtv = nullptr;
-static ID3D11Texture2D* s_meanStaging = nullptr;
+static ID3D11ShaderResourceView* s_meanSrv = nullptr;    // (#2316) ps_mean_avg 输入
+static ID3D11Texture2D* s_meanRG = nullptr;     // (#2316) 1×1 R16G16F (sum,cnt)
+static ID3D11RenderTargetView* s_meanRGRtv = nullptr;
+static ID3D11ShaderResourceView* s_meanRGSrv = nullptr;
 static ID3D11PixelShader* s_psMean = nullptr;
+static ID3D11PixelShader* s_psMeanAvg = nullptr;   // (#2316) 热重载链编译
 static double s_lastMeanT = -1e9;
-static float s_imgMeanLum = 0.35f;
-// 读回挂起: 已提交快照未Map。Map(READ)会同步排空GPU队列 — 首帧天空
-// raymarch+RT清零+scene copy积压数百ms全算进host帧 (#2269实测 fno=4
-// mesh=359ms 卡顿根因)。提交/读回分离后 Map 时 GPU 已消化一拍。
-static bool s_meanPending = false;
+static float s_imgMeanLum = 0.35f;   // CB fallback 默认 (GPU归约未就绪时)
 
 static const char* kPSMean() {
     return "Texture2D tex : register(t0); SamplerState samp : register(s0);\n"
@@ -813,47 +816,29 @@ static const char* kPSMean() {
 }
 
 static void destroyMeanRT() {
-    s_meanPending = false;   // staging 已释放, 悬挂读回必须作废
     SAFE_RELEASE(s_meanRtv);
     SAFE_RELEASE(s_meanTex);
-    SAFE_RELEASE(s_meanStaging);
+    SAFE_RELEASE(s_meanSrv);      // (#2316) GPU直通: ps_mean_avg 输入SRV
+    SAFE_RELEASE(s_meanRGRtv);    // (#2316) 1×1归约 RT
+    SAFE_RELEASE(s_meanRG);       // (#2316) 1×1归约纹理
+    SAFE_RELEASE(s_meanRGSrv);    // (#2316) 1×1归约 SRV (ps_sky t13)
     SAFE_RELEASE(s_psMean);
+    SAFE_RELEASE(s_psMeanAvg);    // (#2316) 与psMean对称: 销毁点统一释放
 }
 
-// drawQuad 定义在本块之后 (前置声明)
+// drawQuad 定义在本块之后 (前置声明; scissor默认-1=全屏)
 void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH, ID3D11PixelShader* ps,
               ID3D11ShaderResourceView* const* srvs, int nSrv,
-              ID3D11Buffer* cb, const void* cbData, size_t cbSize);
+              ID3D11Buffer* cb, const void* cbData, size_t cbSize,
+              int scX = -1, int scY = -1, int scW = -1, int scH = -1);
 void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH,
                  ID3D11PixelShader* ps,
                  ID3D11ShaderResourceView* const* srvs, int nSrv,
-                 ID3D11Buffer* cb, const void* cbData, size_t cbSize);
+                 ID3D11Buffer* cb, const void* cbData, size_t cbSize,
+                 int scX = -1, int scY = -1, int scW = -1, int scH = -1);
 
 static void computeSceneMean(double now) {
     if (!g_dx11.device || !g_dx11.context || !s_sceneSrv) return;
-    // 先消费上一拍提交的快照 (延迟一帧读回): 此时 GPU 已消化上次队列,
-    // Map 只等残差 — 平均亮度本就 4s 懒刷新, 一拍延迟零感知
-    if (s_meanPending && s_meanStaging) {
-        s_meanPending = false;
-        D3D11_MAPPED_SUBRESOURCE mr;
-        if (SUCCEEDED(g_dx11.context->Map(s_meanStaging, 0, D3D11_MAP_READ, 0, &mr))) {
-            double sum = 0.0; int cnt = 0;
-            const unsigned char* px = (const unsigned char*)mr.pData;
-            for (int y = 0; y < 16; y++) {
-                for (int x = 0; x < 16; x++) {
-                    const unsigned char* p = px + (size_t)y * mr.RowPitch + x * 4;
-                    if (!p[3]) continue;   // 图片区域外
-                    double r = pow(p[0] / 255.0, 2.2), g = pow(p[1] / 255.0, 2.2),
-                           b = pow(p[2] / 255.0, 2.2);
-                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    cnt++;
-                }
-            }
-            g_dx11.context->Unmap(s_meanStaging, 0);
-            if (cnt > 8)
-                s_imgMeanLum = (float)(sum / cnt < 0.02 ? 0.02 : (sum / cnt > 1.0 ? 1.0 : sum / cnt));
-        }
-    }
     if (s_lastMeanT > 0.0 && now - s_lastMeanT < 4.0) return;
     s_lastMeanT = now;
     if (!s_meanTex) {
@@ -862,22 +847,25 @@ static void computeSceneMean(double now) {
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;  // (#2316)
         if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_meanTex))) return;
         g_dx11.device->CreateRenderTargetView(s_meanTex, nullptr, &s_meanRtv);
-        D3D11_TEXTURE2D_DESC st = td;
-        st.BindFlags = 0;
-        st.Usage = D3D11_USAGE_STAGING;
-        st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        g_dx11.device->CreateTexture2D(&st, nullptr, &s_meanStaging);
+        g_dx11.device->CreateShaderResourceView(s_meanTex, nullptr, &s_meanSrv);
+        // (#2316) 1×1 R16G16F 归约输出 (sum,cnt) — 消费端 ps_sky.hlsl t13 Load
+        D3D11_TEXTURE2D_DESC rg = td;
+        rg.Width = 1; rg.Height = 1;
+        rg.Format = DXGI_FORMAT_R16G16_FLOAT;
+        if (FAILED(g_dx11.device->CreateTexture2D(&rg, nullptr, &s_meanRG))) return;
+        g_dx11.device->CreateRenderTargetView(s_meanRG, nullptr, &s_meanRGRtv);
+        g_dx11.device->CreateShaderResourceView(s_meanRG, nullptr, &s_meanRGSrv);
     }
     if (!s_psMean) {
         // #2228 主线程零编译: 缺PS→kick后台(并入sky bg编译链), 本次跳过
-        // (均值4s一次, 下一轮重算时已就绪; s_imgMeanLum保持旧值)
+        // (均值4s一次, 下一轮重算时已就绪; 消费端回退CB fallback默认)
         kickBgCompile();
         return;
     }
-    if (!s_meanRtv || !s_meanStaging) return;
+    if (!s_meanRtv || !s_meanSrv) return;
     // 复用 s_cbSky (16B: 图片中心/宽高 — 此刻 pass B 尚未填充)
     ImageXform xf = makeImageXform();
     if (xf.ok) {
@@ -885,23 +873,32 @@ static void computeSceneMean(double now) {
         ID3D11ShaderResourceView* srvs[1] = { s_sceneSrv };
         drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
     }
-    g_dx11.context->CopyResource(s_meanStaging, s_meanTex);
-    s_meanPending = true;   // 本帧只提交; 读回延迟到下次进入(GPU已消化)
+    // (#2316) pass2: 16×16 → 1×1 (sum,cnt) GPU归约 — 零回读 (旧 staging Map
+    // 同步排空已删)。xf 失败时输入=旧 16×16 内容 → 归约=旧均值, 行为一致
+    if (s_psMeanAvg && s_meanRGRtv) {
+        ID3D11ShaderResourceView* srvs2[1] = { s_meanSrv };
+        drawQuad(s_meanRGRtv, 1, 1, s_psMeanAvg, srvs2, 1, nullptr, nullptr, 0);
+    }
 }
 
 // 全屏 quad 绘制 (ripples drawQuadTo 同族; 本模块自持状态对象)
 void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
               ID3D11PixelShader* ps,
               ID3D11ShaderResourceView* const* srvs, int nSrv,
-              ID3D11Buffer* cb, const void* cbData, size_t cbSize) {
-    drawQuadSub(rtv, 0, 0, vpW, vpH, ps, srvs, nSrv, cb, cbData, cbSize);
+              ID3D11Buffer* cb, const void* cbData, size_t cbSize,
+              int scX, int scY, int scW, int scH) {
+    drawQuadSub(rtv, 0, 0, vpW, vpH, ps, srvs, nSrv, cb, cbData, cbSize,
+                scX, scY, scW, scH);
 }
 
 // #2100 dome 分块绘制: viewport 带偏移 (VS 全屏 quad 在 viewport 内)
+// (#2316) scX<0=无 scissor(全屏); 否则 RSSetScissorRects 限制执行域
+// (天空合成 bbox — mask 外像素纯丢弃, 4K 下天空通常仅占 30-60%)
 void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH,
                  ID3D11PixelShader* ps,
                  ID3D11ShaderResourceView* const* srvs, int nSrv,
-                 ID3D11Buffer* cb, const void* cbData, size_t cbSize) {
+                 ID3D11Buffer* cb, const void* cbData, size_t cbSize,
+                 int scX, int scY, int scW, int scH) {
     D3D11_VIEWPORT vp = {};
     vp.TopLeftX = (float)vpX;
     vp.TopLeftY = (float)vpY;
@@ -909,6 +906,14 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     vp.Height = (float)vpH;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+    if (scX >= 0 && scW > 0 && scH > 0) {
+        D3D11_RECT rc = { scX, scY, scX + scW, scY + scH };
+        g_dx11.context->RSSetScissorRects(1, &rc);
+    } else {
+        // 无 scissor = viewport 全域 (ScissorEnable 常开, 必须显式给矩形)
+        D3D11_RECT rc = { vpX, vpY, vpX + vpW, vpY + vpH };
+        g_dx11.context->RSSetScissorRects(1, &rc);
+    }
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     g_dx11.context->OMSetBlendState(s_bs, nullptr, 0xffffffff);
     g_dx11.context->OMSetDepthStencilState(s_dss, 0);
@@ -932,12 +937,12 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     // t10=starCell 桶索引 (#风主十一轮)
     ID3D11ShaderResourceView* sv6_10[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv6_10);
-    ID3D11ShaderResourceView* srv[13] = {};
-    for (int i = 0; i < nSrv && i < 13; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 13, srv);
+    ID3D11ShaderResourceView* srv[14] = {};   // (#2316) t13=ps_sky均值归约直通槽
+    for (int i = 0; i < nSrv && i < 14; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 14, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[13] = {};
-    g_dx11.context->PSSetShaderResources(0, 13, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[14] = {};
+    g_dx11.context->PSSetShaderResources(0, 14, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv6_10);   // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
 }
@@ -986,6 +991,7 @@ void ShaderBuild::release() {
     if (psClouds) psClouds->Release();
     if (psSky) psSky->Release();
     if (psMean) psMean->Release();
+    if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
     *this = ShaderBuild{};
 }
 
@@ -1024,6 +1030,13 @@ bool compileShadersBg(ShaderBuild& b) {
     // 译, 首次cache miss撞后台编译风暴ShBuild锁=卡帧; 并入bg链(失败保留旧)
     if (!mkPS(kPSMean(), &b.psMean))
         dbgPrint("[sky] 场景均值 PS bg 编译失败 (保留旧/停用)\n");
+    // (#2316) 均值GPU归约 PS(文件源, 可选): 16×16→1×1(sum,cnt) 零回读;
+    // 失败保留旧 — 消费端 ps_sky t13 空槽回退 CB 默认亮度
+    std::string psMeanAvgSrc;
+    if (shaderMgr::getSourceCopy("hlsl/sky/ps_mean_avg.hlsl", "sky", psMeanAvgSrc)) {
+        if (!mkPS(psMeanAvgSrc.c_str(), &b.psMeanAvg))
+            dbgPrint("[sky] 均值归约 PS bg 编译失败 (保留旧/停用)\n");
+    }
     return true;
 }
 
@@ -1040,6 +1053,11 @@ void adoptShaders(ShaderBuild& b) {
         SAFE_RELEASE(s_psMean);
         s_psMean = b.psMean;
         b.psMean = nullptr;
+    }
+    if (b.psMeanAvg) {   // (#2316) 均值GPU归约 PS(可选链)
+        SAFE_RELEASE(s_psMeanAvg);
+        s_psMeanAvg = b.psMeanAvg;
+        b.psMeanAvg = nullptr;
     }
     b = ShaderBuild{};
     s_shaderGen = (int)shaderMgr::version();
@@ -1079,6 +1097,7 @@ void adoptShaders(ShaderBuild& b) {
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
+        rd.ScissorEnable = TRUE;   // (#2316) 天空合成 bbox 裁剪 (drawQuadSub 显式设矩形)
         g_dx11.device->CreateRasterizerState(&rd, &s_rs);
     }
     if (!s_dss) {
@@ -1118,6 +1137,7 @@ int precompileShaders() {
         {kPSClouds(), "ps_5_0"},
         {kPSSky(), "ps_5_0"},
         {kPSMean(), "ps_5_0"},   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
+        {kPSMeanAvg(), "ps_5_0"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -1490,6 +1510,8 @@ void frame() {
         }
     }
 
+    // (#2316) GPU计时细分: 此前=march快照(dome块), 此后=合成pass
+    gpuprof::mark("skcomp");
     // ── pass B: 天空合成 (每帧, 廉价) ──
     computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新)
     CBSky cb = {};
@@ -1518,7 +1540,7 @@ void frame() {
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
     cb.cloudCoverage = p.cloudCoverage;   // 风暴整幕压暗因子输入
-    cb.imgMeanLum = s_imgMeanLum;         // #9631 亮度自适应 (CPU 读回)
+    cb.imgMeanLum = s_imgMeanLum;         // #9631 亮度自适应 CB fallback (#2316: GPU归约值优先)
     cb.lightInfluence = g_fastRenderMode ? 0.0f : p.lightInfluence;
     cb.flash = st.flashScene;             // #9632/#9656 全图打光=云外bolt分量
                                           // (云内闪仅0.15, 主打云层内部)
@@ -1659,7 +1681,7 @@ void frame() {
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    ID3D11ShaderResourceView* srvs[13] = { s_sceneSrv, cloudShow, skySrv,
+    ID3D11ShaderResourceView* srvs[14] = { s_sceneSrv, cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -1667,10 +1689,49 @@ void frame() {
                                            s_starCellSrv,
                                            waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
                                                        : skySrv,   // t11 水面mask(#10112 天空优先级最低)
-                                           deformSrv };  // t12 布料变形场 (#2191)
+                                            deformSrv,
+                                            s_meanRGSrv };  // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
+    // (#2316 风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
+    // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
+    // (4K 下天空通常占 30-60% 面积 → 合成 pass 成本等比降)。bbox 变换
+    // 与 ocean 同源 (fxcurvemask::getBoundsUV + ImageXform 逆变换),
+    // 外扩 8px 覆盖 edgeFade 渐变带与 mask 线性采样余量。
+    int skyScX = -1, skyScY = -1, skyScW = -1, skyScH = -1;
+    {
+        float uMin, vMin, uMax, vMax;
+        if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin,
+                                     uMax, vMax)) {
+            auto uvPx = [&](float u, float v, float& ox, float& oy) {
+                float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
+                ox = xf.cx + x * xf.cosR - y * xf.sinR;
+                oy = xf.cy + x * xf.sinR + y * xf.cosR;
+            };
+            float px[4], py[4];
+            uvPx(uMin, vMin, px[0], py[0]);
+            uvPx(uMax, vMin, px[1], py[1]);
+            uvPx(uMin, vMax, px[2], py[2]);
+            uvPx(uMax, vMax, px[3], py[3]);
+            float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
+            for (int i = 1; i < 4; i++) {
+                minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
+                minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
+            }
+            minX -= 8.0f; minY -= 8.0f; maxX += 8.0f; maxY += 8.0f;
+            int cx0 = (std::max)(0, (int)floorf(minX));
+            int cy0 = (std::max)(0, (int)floorf(minY));
+            int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
+            int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
+            if (cx1 > cx0 && cy1 > cy0) {
+                skyScX = cx0; skyScY = cy0;
+                skyScW = cx1 - cx0; skyScH = cy1 - cy0;
+            }
+        }
+    }
     drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSky, srvs,
-             (s_starSrv || waterActive || deformSrv) ? 13 : 7, s_cbSky, &cb, sizeof(cb));
+             (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
+             s_cbSky, &cb,
+             sizeof(cb), skyScX, skyScY, skyScW, skyScH);
 
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);

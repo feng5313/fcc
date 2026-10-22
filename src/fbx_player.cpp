@@ -31,6 +31,13 @@
 #include <windows.h> // Sleep（同步load轮询）
 #endif
 
+// #2319 GPU直通显示桥 — 主渲染设备(g_dx11)/纹理池查询(主线程安全:
+// immediate context归主线程; 池API extern声明同renderer.cpp模式)
+#ifdef FCC_USE_DX11
+#include "dx11_context.h" // g_dx11.device/context (OpenSharedResource/CopyResource)
+extern "C" void* dx11GetTextureSRV(uint32_t handle);
+#endif
+
 // ----------------------------------------------------------------------------
 // GPU场景装配 (查看器与缩略图共用 — 单一事实源)
 // ----------------------------------------------------------------------------
@@ -265,6 +272,16 @@ struct FbxPlayer::Impl {
   mutable std::mutex frameMtx;  // 保护 frameIdx (const查询方法亦锁)
   std::atomic<bool> delivered{false}; // 有新帧待主线程上传
   std::atomic<bool> fencePending{false};
+  // ---- #2319 GPU直通显示桥 (主设备侧; gpuscene worker ping-pong共享纹理) ----
+  // key协议(与gpu_scene_dx11逐字一致): 创建key=0; writer=Acquire(0)→写→
+  // Release(1); reader=Acquire(1)→CopyResource展示纹理→Release(0)。
+  // consumeScene建桥(worker建共享纹理→主设备Open×2); 失败sharedOk=false
+  // →旧CPU帧路径(frame双缓冲+dx11UpdateTexture)零变化。
+  void* hostSharedTex[2] = {nullptr, nullptr}; // ID3D11Texture2D*(OpenSharedResource; 仅主线程)
+  void* kmtBridge[2] = {nullptr, nullptr};     // worker回传共享句柄(PostWait lambda写, 主线程读; 成员中转防超时悬空栈引用)
+  std::atomic<int> publishedIdx{-1};   // worker发布块索引(-1=无新帧; GPU job store/主线程exchange消费)
+  unsigned displayTexId = 0;           // viewer注册的池展示纹理(归viewer销毁, 本处仅引用)
+  bool sharedOk = false;               // 共享桥激活(仅主线程读写)
   std::atomic<bool> collectPosted{false}; // mode2收集job在途去重(防队列洪泛)
   // mode0强制重渲job在途去重 — job在途期间不再投递, 保持 firstFrame=true
   // 下轮用最新相机重投 → 队列至多1个强制帧, 防高频投递洪泛GL队列。
@@ -375,6 +392,23 @@ struct FbxPlayer::Impl {
         return;
       }
       gpuscene::RenderStats st;
+      if (self->sharedOk) {
+        // #2319 直通: renderCore→GPU下采样→共享块ReleaseSync(1)发布 — 零CPU
+        // 帧(无mode/双缓冲/fence概念; mode参数仅CPU路径有语义)。消费端持锁
+        // →跳帧(got=false不发布, 显示保留旧画面; guard清零后下轮重投)。
+        int idx = -1;
+        bool got = self->gpu->drawFrameShared(
+            skin.empty() || mc <= 0 ? nullptr : skin.data(), mc, camC, pbrC,
+            cc, w, h, ss, &st, &idx);
+        self->stats = st;
+        if (got) {
+          self->publishedIdx.store(idx);
+          self->delivered.store(true);
+          // #2055 R5语义保持: 交互帧降档1x后稳态补AA帧(动画场景mode1天然覆盖)
+          if (ss < self->aaScale) self->aaRefreshPending.store(true);
+        }
+        return;
+      }
       // deliverFrom = 待交付buffer(上次mode1渲染目标; AA档时收集帧下采样到它)
       int deliverFrom = self->pendBuf;
       int buf = self->nextBuf;      // 本次渲染目标buffer(mode2不渲染)
@@ -502,6 +536,53 @@ struct FbxPlayer::Impl {
       dbgPrint("[fbx] GPU场景构建失败: %s\n", pendingPath.c_str());
       return;
     }
+    // ---- #2319 共享直通桥建立 (worker建KEYED_MUTEX共享纹理 → 主设备Open) ----
+    // 任一环节失败 → sharedOk=false → 旧CPU帧回退路径(行为零变化)。
+    sharedOk = false;
+    publishedIdx.store(-1);
+    for (int i = 0; i < 2; i++) {
+      if (hostSharedTex[i]) {
+        ((ID3D11Texture2D*)hostSharedTex[i])->Release();
+        hostSharedTex[i] = nullptr;
+      }
+    }
+#ifdef FCC_USE_DX11
+    if (g_dx11.device) {
+      bool built = gpuscene::servicePostWait([this, w = W, h = H]() {
+        if (!gpu || !gpu->buildSharedOut(w, h)) return false;
+        kmtBridge[0] = gpu->sharedOutHandle(0);
+        kmtBridge[1] = gpu->sharedOutHandle(1);
+        return true;
+      }, 8000);
+      // kmtBridge 经 Impl 成员中转 (超时路径 lambda 仍会执行 — 栈引用会悬空)
+      if (built && kmtBridge[0] && kmtBridge[1]) {
+        for (int i = 0; i < 2; i++) {
+          ID3D11Texture2D* t = nullptr;
+          if (FAILED(g_dx11.device->OpenSharedResource(
+                  (HANDLE)kmtBridge[i], __uuidof(ID3D11Texture2D),
+                  (void**)&t)) ||
+              !t) {
+            dbgPrint("[fbx] 共享纹理Open失败 blk%d\n", i);
+            break;
+          }
+          hostSharedTex[i] = t;
+        }
+        sharedOk = hostSharedTex[0] && hostSharedTex[1];
+        if (!sharedOk) {
+          for (int i = 0; i < 2; i++) {
+            if (hostSharedTex[i]) {
+              ((ID3D11Texture2D*)hostSharedTex[i])->Release();
+              hostSharedTex[i] = nullptr;
+            }
+          }
+        }
+      }
+      kmtBridge[0] = kmtBridge[1] = nullptr;
+    }
+#endif
+    if (!sharedOk)
+      dbgPrint("[fbx] 共享直通不可用 — 显示路径CPU回读兜底: %s\n",
+               pendingPath.c_str());
     // 首帧同步渲染 (mode 0) — 阻塞至像素就绪(main_dx11 update(0)后立即取帧)
     // 写入frame[0]; 主线程等待返回后自己置frameIdx=0 (无跨线程frameIdx读)
     std::vector<float> skin = skinTable;
@@ -510,8 +591,18 @@ struct FbxPlayer::Impl {
                                     w = W, h = H, mc, ss = aaScale]() mutable {
       if (g != self->gen || !self->gpu) return;
       gpuscene::RenderStats st;
-      bool got = self->drawAa(self->gpu, skin.data(), mc, camC, pbrC, cc,
-                              w, h, ss, self->frame[0].data(), 0, &st);
+      bool got;
+      if (self->sharedOk) {
+        // #2319 直通首帧: 渲染→共享块Release(1)发布(job返回=CPU侧提交完成;
+        // GPU完成由消费侧AcquireSync(1)等待 — 主线程取texId后首次consume)
+        int idx = -1;
+        got = self->gpu->drawFrameShared(skin.data(), mc, camC, pbrC, cc, w, h,
+                                         ss, &st, &idx);
+        if (got) self->publishedIdx.store(idx);
+      } else {
+        got = self->drawAa(self->gpu, skin.data(), mc, camC, pbrC, cc, w, h,
+                           ss, self->frame[0].data(), 0, &st);
+      }
       self->stats = st;
       if (got) self->delivered.store(true);
     }, 8000);
@@ -621,6 +712,18 @@ void FbxPlayer::unload() {
   m_impl->time = 0;
   m_impl->firstFrame = true;
   m_impl->curAnim = -1;
+  // #2319: 释放主设备侧共享桥 (池展示纹理归viewer销毁 — displayTexId仅清
+  // 引用; worker侧SceneGpu释放由FIFO delete job处理, ++gen已自弃在飞job)
+  for (int i = 0; i < 2; i++) {
+    if (m_impl->hostSharedTex[i]) {
+      ((ID3D11Texture2D*)m_impl->hostSharedTex[i])->Release();
+      m_impl->hostSharedTex[i] = nullptr;
+    }
+  }
+  m_impl->kmtBridge[0] = m_impl->kmtBridge[1] = nullptr;
+  m_impl->sharedOk = false;
+  m_impl->publishedIdx.store(-1);
+  m_impl->displayTexId = 0;
 }
 
 // #2300: 空闲=同步释放场景(切图离开FBX即isLoaded()==false, 3D渲染调节
@@ -883,6 +986,58 @@ void FbxPlayer::getCamTarget(float out[3]) const {
 }
 
 double FbxPlayer::lastRenderMs() const { return m_impl->stats.lastMs; }
+
+// ---- #2319 GPU直通显示 (共享纹理ping-pong → CopyResource池展示纹理) ----
+bool FbxPlayer::displayReady() const {
+  return m_impl->sharedOk && m_impl->scene != nullptr;
+}
+
+void FbxPlayer::setDisplayTexture(unsigned texId) {
+  m_impl->displayTexId = texId;
+}
+
+// 主线程调用(update()返回true后): 消费worker发布的共享块 — KEYED_MUTEX
+// Acquire(1)等GPU侧Release(1)命令流完成 → CopyResource → Release(0)。
+// false=无新帧/取锁超时/池纹理失效 (保留旧画面, 下帧自然重试)。
+bool FbxPlayer::consumeDisplayFrame() {
+#ifdef FCC_USE_DX11
+  Impl& I = *m_impl;
+  if (!I.sharedOk || !I.displayTexId) return false;
+  int idx = I.publishedIdx.exchange(-1);
+  if (idx < 0 || idx > 1 || !I.hostSharedTex[idx]) return false;
+  ID3D11ShaderResourceView* srv =
+      (ID3D11ShaderResourceView*)dx11GetTextureSRV(I.displayTexId);
+  if (!srv) return false;
+  ID3D11Resource* res = nullptr;
+  srv->GetResource(&res); // DX11 API: ID3D11View::GetResource(ID3D11Resource**)
+  if (!res) return false;
+  ID3D11Texture2D* dst = nullptr;
+  if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dst)) ||
+      !dst) {
+    res->Release();
+    return false;
+  }
+  res->Release(); // dst自带引用, 基类引用即放
+  auto* src = (ID3D11Texture2D*)I.hostSharedTex[idx];
+  IDXGIKeyedMutex* km = nullptr;
+  if (FAILED(src->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&km)) ||
+      !km) {
+    dst->Release();
+    return false;
+  }
+  bool ok = false;
+  if (SUCCEEDED(km->AcquireSync(1, 30))) { // reader键=1 (writer Release(1)后)
+    g_dx11.context->CopyResource(dst, src); // immediate context归主线程 ✓
+    km->ReleaseSync(0);                     // key回0 (writer可重新Acquire)
+    ok = true;
+  }
+  km->Release();
+  dst->Release();
+  return ok;
+#else
+  return false;
+#endif
+}
 
 // PBR 参数设置 — fbx 渲染 PS 与粒子系统鱼群/昆虫一致化
 void FbxPlayer::setPbrParams(const fbxr::RenderPbrParams& p) {

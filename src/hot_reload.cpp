@@ -66,9 +66,9 @@ double nowSec() {
 // ---- 看门狗协作窗口(#10504) ----
 // 周期起点悬置时长(冷缓存全族编译+跨实例ShBuild锁等待可超60s, 窗口内
 // 看门狗只延迟不漏检)与周期全部完成后的收敛尾窗(换装落地后的首绑帧:
-// 驱动对新shader的首次JIT仍属合法停顿)。
+// 驱动对新shader的首次JIT实测可等待5~9s — 6份误报报告同签名)。
 constexpr uint32_t kCycleWindowMs = 180000;
-constexpr uint32_t kCycleTailMs = 5000;
+constexpr uint32_t kCycleTailMs = 20000;
 
 // ---------------------------------------------------------------- 全局状态
 std::atomic<bool> s_run{false};
