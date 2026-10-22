@@ -1662,10 +1662,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (prevRtv[0]) prevRtv[0]->Release();
     if (prevRtv[1]) prevRtv[1]->Release();
     if (prevDsv) prevDsv->Release();
-    if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0)
-        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d)\n",
+    if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0 ||
+        (rIdx % 120) == 0)   // #2343诊断: 周期打实例数(查回读滞后)
+        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d)\n",
                  rIdx, s_rT2[1] - s_rT2[0], s_rT2[2] - s_rT2[1],
-                 s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_);
+                 s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_,
+                 lastFishAlive_, lastHailAlive_);
 }
 
 // ============================================================================

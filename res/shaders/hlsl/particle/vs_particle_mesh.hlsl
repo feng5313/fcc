@@ -737,6 +737,11 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     float3x3 mx=float3x3(1,0,0, 0,cp,-sp, 0,sp,cp);  // Rx(pitch) ≡GLSL
     float3x3 mz=float3x3(cr,-sr,0, sr,cr,0, 0,0,1);  // Rz(roll) ≡GLSL
     float3 rp; float3 rn; float3 rtan; float3 rbit; float3 rnr;
+    // 静态mesh域(behavior=17): 轨道相机姿态 — fx通道(extra2.xy)=(yaw,pitch),
+    // 3D模型查看器注入; view=Ry(yaw)·Rx(pitch) 双自由度(通用Rz·Rx链绕Z自旋
+    // 无法表示水平环绕, 见vs_bird_b heading块同构推导)。粒子roll/pitch槽
+    // 出生恒0且钉住无物理更新 — 姿态唯一事实源=fx。
+    bool meshDom17 = (uBehaviorAlias(min((uint)ti, 63u)) == 17u);
     if(flakeBB){
         // billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
         // 改屏幕平面内自旋(Rz) — CS积分的roll速率即flake飘落打转, 恒面向相机。
@@ -746,6 +751,17 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         rnr=rn;
         rtan=float3(caB,saB,0.0);
         rbit=float3(-saB,caB,0.0);
+    } else if(meshDom17){
+        float yaw17 = pdF(base+24);   // extra2.x = fx1 = 轨道 yaw(弧度)
+        float pit17 = pdF(base+25);   // extra2.y = fx2 = 轨道 pitch(弧度)
+        float cy17=cos(yaw17), sy17=sin(yaw17);
+        float cp17=cos(pit17), sp17=sin(pit17);
+        float3x3 mx17=float3x3(1,0,0, 0,cp17,-sp17, 0,sp17,cp17);  // Rx(pitch) ≡GLSL
+        float3x3 my17=float3x3(cy17,0,sy17, 0,1,0, -sy17,0,cy17);  // Ry(yaw) ≡GLSL
+        rp=mul(mul(mpos,mx17),my17); rn=mul(mul(mnor,mx17),my17);
+        rnr=mul(mul(mnorTrue,mx17),my17);
+        rtan = mul(mul(float3(1,0,0),mx17),my17);
+        rbit = mul(mul(float3(0,1,0),mx17),my17);
     } else {
         rp=mul(mul(mpos,mx),mz); rn=mul(mul(mnor,mx),mz); rnr=mul(mul(mnorTrue,mx),mz);  // GL: M*v (column-major)
         rtan = mul(mul(float3(1,0,0),mx),mz);  // GL: M*v (column-major)
@@ -1220,15 +1236,15 @@ vRim=pow(1.0-max(0.0,dot(rn,float3(0,0,1))),2.0);
  else if(type==9u)blinkFreq=3.5; // 轻闪, 禁止整段灭灯
  // Fire: 体积噪声自带闪烁, 禁止硬 blink 导致狂闪/验收抓黑帧
  else if(type==13u)blinkFreq=4.0;
- if(blinkFreq>0.5){
- float phase=frac(sin(seed*0.013)*43758.5453)*6.2831853;
- float bt=uTime*6.2831853;
- float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
-  vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
- }else{
-  vBlink=1.0;
-  }
-}   // ← 主body块结束(与VSMain开头的局部镜像块配对)
+  if(blinkFreq>0.5){
+  float phase=frac(sin(seed*0.013)*43758.5453)*6.2831853;
+  float bt=uTime*6.2831853;
+  float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
+   vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
+  }else{
+   vBlink=1.0;
+   }
+  }   // ← 主body块结束(与VSMain开头的局部镜像块配对)
 
     // 局部镜像 varying → 输出结构体 (早退return路径已单独写o字段)
     o.vUV=vUV; o.vColor=vColor; o.vTexIdx=vTexIdx; o.vLifeRatio=vLifeRatio;
