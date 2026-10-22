@@ -2920,6 +2920,25 @@ void ParticleSystem::update(float dt) {
         ep.uBioGridMax[2] = bioDomMax_[2];
         ep.uBioDim[0] = bioDim_[0]; ep.uBioDim[1] = bioDim_[1];
         ep.uBioDim[2] = bioDim_[2];
+        {   // #2327 v13 鸟格出生检查: dims/基址与physics uBirdGridA/B同源公式
+            // (uBirdGridB.w基址=262144*8+池*8; 域=图片内容域×z深度带, 格24px)
+            const float cellPxE = 24.0f;
+            float bsWe = std::max(imgContentRect_[2], 240.0f);
+            float bsHe = std::max(imgContentRect_[3], 240.0f);
+            float bsZe = std::max(env_.boundMaxZ - env_.boundMinZ, 240.0f);
+            float nxe = std::clamp(bsWe / cellPxE, 8.0f, 192.0f);
+            float nye = std::clamp(bsHe / cellPxE, 8.0f, 120.0f);
+            float nze = std::clamp(bsZe / cellPxE, 6.0f, 64.0f);
+            double totale = (double)nxe * (double)nye * (double)nze;
+            if (totale > 262144.0) {
+                const float s3e = std::pow((float)(262144.0 / totale), 1.0f / 3.0f);
+                nxe = std::max(nxe * s3e, 8.0f);
+                nye = std::max(nye * s3e, 8.0f);
+                nze = std::max(nze * s3e, 6.0f);
+            }
+            ep.uBirdGridEm = {nxe, nye, nze,
+                              (float)((size_t)262144 * 8 + (size_t)maxParticles_ * 8)};
+        }
         ep.uOceanAlignA = {oceanAlignA_[0], oceanAlignA_[1], oceanAlignA_[2], oceanAlignA_[3]};
         ep.uOceanAlignB = {oceanAlignB_[0], oceanAlignB_[1], oceanAlignB_[2], oceanAlignB_[3]};
         memcpy(ep.uTexBase, tt.texBase, sizeof(ep.uTexBase));

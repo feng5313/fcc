@@ -65,6 +65,9 @@ cbuffer EmitParams : register(b1)
                             //      (y向下系; 模0=未激活, CPU海洋+flow>0才填)
     float4 uEmitImgBounds;  // r66   #2336 图片内容域中心xy/半宽高zw(世界px,
                             //      imgContentRect_单源; zw≤1=不可用)
+    float4 uBirdGridEm;     // r67   #2327 v13 鸟格出生检查: xyz=格数(nx,ny,nz),
+                            //      w=鸟格区基址(uint偏移, 与physics
+                            //      uBirdGridB.w同源; bioBuf单UAV直读)
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {

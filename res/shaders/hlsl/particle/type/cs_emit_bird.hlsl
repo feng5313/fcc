@@ -93,6 +93,33 @@ if(pt==5u){
                 dir = normalize(float3(dirX7, (rnd() - 0.5) * 0.2,
                                        (rnd() - 0.5) * 0.3));
             }
+            // v13出生容量检查(鱼bioBirthBlocked同款): 出生格4槽满→拒绝出生
+            // (归还配额return下帧重试, freeList由帧首defrag自愈) — 杜绝出生
+            // 灌进满格=幽灵堆积/尾部球壳根源。域外不限制(网格只管域内)。
+            {
+                float3 orgB7 = float3(uEmitImgBounds.x - uEmitImgBounds.z,
+                                      uEmitImgBounds.y - uEmitImgBounds.w,
+                                      min(uBioGridMin.z, -120.0));
+                float3 relB7 = (pos - orgB7) / 24.0;
+                int3 cB7 = int3(floor(relB7));
+                int3 dB7 = int3(uBirdGridEm.xyz);
+                if(cB7.x >= 0 && cB7.y >= 0 && cB7.z >= 0
+                   && cB7.x < dB7.x && cB7.y < dB7.y && cB7.z < dB7.z){
+                    uint cellB7 = uint(cB7.x) + uint(dB7.x)
+                                * (uint(cB7.y) + uint(dB7.y) * uint(cB7.z));
+                    uint baseB7 = uint(uBirdGridEm.w) + cellB7 * 4u;
+                    uint occB7 = 0u;
+                    [unroll] for(uint sB7 = 0u; sB7 < 4u; sB7++)
+                        if(bioBuf[baseB7 + sB7] != 0u) occB7++;
+                    if(occB7 >= 4u){
+                        // 满格拒绝: 归还发射器配额, 本帧不出生
+                        if(emMax > 0u)
+                            InterlockedAdd(counters[0].emitterAlive[em],
+                                           0xFFFFFFFFu);
+                        return;
+                    }
+                }
+            }
         }
     }
     // 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:
