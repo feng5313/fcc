@@ -5477,7 +5477,12 @@ int main(int argc, char **argv) {
 
       double t3DStart = platformGetTime();
       // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
+      // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
+#ifdef _WIN32
+      const bool doRender = dx11RenderDue() && !desktopWallpaperFullyCovered();
+#else
       const bool doRender = dx11RenderDue();
+#endif
       if (doRender) gpuprof::frameBegin(g_dx11.context);
       if (doRender && contentReady && !g_viewer.imageHidden) {
 #ifdef _WIN32
@@ -7423,6 +7428,10 @@ int main(int argc, char **argv) {
         if (desktopWallpaperIsActive()) {
           if (fpsCap <= 0 || fpsCap >= 200 || fpsCap > 120)
             fpsCap = 120;
+          // #2334 窗口覆盖率分档: >50%→≤20fps, >75%→≤10fps (降档带迟滞)
+          int covCap = desktopWallpaperFpsCap();
+          if (covCap > 0 && (fpsCap <= 0 || fpsCap > covCap))
+            fpsCap = covCap;
         }
 #endif
         // vsync(Present(0)+预睡)时按刷新率帧步进 — 防双核占满:

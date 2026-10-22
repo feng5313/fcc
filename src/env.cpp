@@ -29,6 +29,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "desktop_wallpaper.h"  // 覆盖率检测 env 注册 (#2334)
 #endif
 
 // viewer.h: extern ViewerState g_viewer;
@@ -407,6 +408,22 @@ void Env::initBuiltins() {
                     [] { return (long long)aq::currentLevel(); }, nullptr,
                     "实际档位 0全开..12最低(只读)");
     }
+
+    // ---- desktop.* (#2334 桌面壁纸模式窗口覆盖率/帧率分档) ----
+#ifdef _WIN32
+    {
+        registerFloat("desktop.coverage",
+                      [] { return desktopWallpaperCoverage(); },
+                      [](double v) { desktopWallpaperSetCoverageOverride(v); },
+                      "应用窗口对主屏覆盖率 0..1(读=轮询缓存≥1s; 写=注入模拟值驱动状态机, -1=实测)");
+        registerInt("desktop.fpsCap",
+                    [] { return (long long)desktopWallpaperFpsCap(); }, nullptr,
+                    "覆盖率分档帧率上限 0/20/10(降档带迟滞, 只读)");
+        registerBool("desktop.fullyCovered",
+                     [] { return desktopWallpaperFullyCovered(); }, nullptr,
+                     "全遮蔽→跳过渲染(进≥99.5%/退≤98.5%迟滞, 只读)");
+    }
+#endif
 
     // ---- particle.* (粒子系统可能尚未初始化 → 访问器自带判空) ----
     // 声明见文件顶部 namespace particles(函数内不允许命名空间定义)

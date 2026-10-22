@@ -143,6 +143,15 @@ bool hasObstacleCurves() {
   return false;
 }
 
+bool hasOrnamentCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.objectKind == ObjectKind::Ornament && c.anchors.size() >= 3)
+      return true;
+  }
+  return false;
+}
+
 bool hasWindSwayCurves() {
   const auto& curves = g_overlay.currentCurves();
   for (const auto& c : curves) {

@@ -1180,6 +1180,7 @@ static json configToJson() {
   j["desktop_wallpaper"]["enabled"] = g_config.desktopWallpaperEnabled;
   j["desktop_wallpaper"]["path"] = g_config.desktopWallpaperPath;
   j["desktop_wallpaper"]["mode"] = g_config.desktopWallpaperMode;
+  j["desktop_wallpaper"]["live"] = g_config.desktopWallpaperLive; // false=纯系统壁纸模式 #2334
   j["desktop_wallpaper"]["scale"] = g_config.desktopWallpaperScale;
   j["desktop_wallpaper"]["offset_x"] = g_config.desktopWallpaperOffsetX;
   j["desktop_wallpaper"]["offset_y"] = g_config.desktopWallpaperOffsetY;
@@ -1724,6 +1725,8 @@ static void jsonToConfig(const json &j) {
       get("desktop_wallpaper", "path", g_config.desktopWallpaperPath);
   g_config.desktopWallpaperMode =
       get("desktop_wallpaper", "mode", g_config.desktopWallpaperMode);
+  g_config.desktopWallpaperLive =
+      get("desktop_wallpaper", "live", g_config.desktopWallpaperLive);
   g_config.desktopWallpaperScale =
       get("desktop_wallpaper", "scale", g_config.desktopWallpaperScale);
   g_config.desktopWallpaperOffsetX =

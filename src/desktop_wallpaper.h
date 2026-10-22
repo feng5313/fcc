@@ -59,4 +59,20 @@ bool desktopWallpaperConsumeExternalChange();
 /// 内部会忽略 fcc 自身触发的壁纸修改。
 void desktopWallpaperNotifySettingChange(unsigned int wParam);
 
+/// 应用窗口对桌面（主屏）的覆盖率 0..1 — EnumWindows 网格光栅化，
+/// 内部缓存轮询≥1s（#2334 桌面壁纸模式帧率分档）。
+double desktopWallpaperCoverage();
+
+/// 覆盖率分档帧率上限：>50%→20fps，>75%→10fps，0=不限（降档带迟滞）。
+/// 仅桌面壁纸模式激活时有意义。
+int desktopWallpaperFpsCap();
+
+/// 全被应用窗口覆盖→本帧跳过渲染（进≥99.5%/退≤98.5%迟滞，#2334）。
+bool desktopWallpaperFullyCovered();
+
+/// 注入模拟覆盖率驱动分档状态机（测试/调试，env desktop.coverageOverride）；
+/// <0=关闭注入恢复实测值。
+void desktopWallpaperSetCoverageOverride(double v);
+double desktopWallpaperGetCoverageOverride();
+
 #endif // _WIN32
