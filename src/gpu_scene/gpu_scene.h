@@ -1,23 +1,16 @@
 #pragma once
 // ============================================================================
-// gpu_scene.h — 通用GPU场景渲染架构
+// gpu_scene.h — GPU场景离屏渲染（缩略图/model.render RPC 出像素专用）
 //
-// 粒子系统与 FBX 模型动画统一的纯GPU渲染管线:
-//   ┌─────────────────────────────────────────────────────────────┐
-//   │ 统一顶点布局: 8float/顶点 (x,y,z,u,v,nx,ny,nz) = 2×float4 SSBO │
-//   │ 统一动画:     GPU蒙皮 — 骨骼矩阵缓冲逐帧上传, VS 4权重蒙皮     │
-//   │ 统一着色:     hlsl/common/pbr_core.hlsl 共享BRDF (与粒子FS同源) │
-//   │ 显示输出(基准): 主设备直渲 — RT自持+SRV adopt直通合成, 零CPU     │
-//   │               (风主令#10922 以粒子架构为基准)                  │
-//   │ 离屏输出:     worker设备+staging回读 (缩略图/RPC出像素)         │
-//   └─────────────────────────────────────────────────────────────┘
-// 禁止CPU软光栅 — 本模块是FBX查看器与粒子mesh管线的唯一GPU渲染通道。
+// #2343: 3D模型查看器显示已完全迁移粒子系统静态mesh域架构
+// (fbx_player.cpp: register_type+mesh注入+atlas贴图+钉住粒子+
+//  vs/fs_particle_mesh管线), 原查看器主设备直渲显示路径
+// (setMainDevice/renderMain/mainOut SRV adopt直通)已删除。
+// 本模块仅保留worker设备+staging回读的离屏出像素路径。
 //
 // 线程模型:
-//   - ensureService/servicePost/servicePostWait: 任意线程 (worker模式实例)
-//   - SceneGpu worker模式全部方法: 仅GL worker线程 (经 servicePost 投递)
-//   - SceneGpu 主设备模式(setMainDevice后): 仅主线程直调 (g_dx11 context
-//     归主, 与粒子系统同构; service懒启动 — 仅离屏/RPC消费者触发)
+//   - ensureService/servicePost/servicePostWait: 任意线程
+//   - SceneGpu 全部方法: 仅worker线程 (经 servicePost 投递)
 // ============================================================================
 #include <cstdint>
 #include <functional>
@@ -128,23 +121,6 @@ public:
                  uint32_t clearColorArgb, int outW, int outH,
                  uint32_t* outPixels, int mode, RenderStats* stats);
 
-  // ---- #2319: 架构统一 — 主设备直渲模式 (与粒子系统同构, 风主令#10922) ----
-  // setMainDevice(绑定g_dx11设备/上下文, 创建时调用后本实例全部方法仅主线程);
-  // GPU命令入主设备队列(同设备同队列=天然串行零同步), SSAA下采样在内嵌
-  // shader上执行; 输出mainOut SRV经消费端adopt登记(dx11AdoptExternalSrv,
-  // external条目合成直采) — 零CPU像素、零CopyResource (RT自持归本实例,
-  // adopt条目仅摘登记)。
-  // 失败环境(无DX11主设备)→调用方回退worker设备+staging回读路径(本类默认)。
-  void setMainDevice(void* dev, void* ctx);
-  // 渲染一帧进mainOut(主线程直调; 尺寸=展示分辨率(幂等重建), ss=AA档)。
-  bool renderMain(const float* skinTable, int matrixCount,
-                  const OrbitCamera& cam, const PbrParams& p,
-                  uint32_t clearColorArgb, int outW, int outH, int ss,
-                  RenderStats* stats);
-  // mainOut SRV(ID3D11ShaderResourceView*, 本实例自持; 消费端adopt用);
-  // nullptr=未建。仅主线程。
-  void* mainOutSrv() const;
-
   // #2055: 丢弃挂起的异步回读(prevOut将失效/输出尺寸将变时调用, 防悬空写
   // 与越界; 代价=丢一帧)。仅GL线程调用。
   void invalidatePendingReadback();
@@ -167,8 +143,5 @@ void servicePost(std::function<void()> f);  // 异步投递GL任务(FIFO)
 // 投递并等待完成; 超时返回false(任务仍会稍后执行)
 bool servicePostWait(std::function<void()> f, int timeoutMs);
 void serviceShutdown();                     // 进程退出清理(可选)
-// #2217镜像: shader blob预热(worker线程编译scene+下采样shader落盘cache,
-// 规避主线程运行期编译拒绝; 幂等) — 主设备模式build前调用。
-void warmupShaders();
 
 } // namespace gpuscene
