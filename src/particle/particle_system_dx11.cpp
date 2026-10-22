@@ -1436,19 +1436,21 @@ void ParticleSystem::computeFishDomain() {
         }
     }
     fishCamBack_ = fullFish ? mx[2] : 0.0f;   // 1:1平面推至收紧后域z最近端
-    // #9361 维度
+    // #9361 维度 — 上限245760(#2327 v10): bioCells区尾[245760,262144)保留给
+    // 鸟群专用空间哈希网格(common/bird_grid.hlsl, 16384格×16槽), 鱼格数收缩
+    // ≤245760防重叠(aspect=1方图64³=262144恰好占满, shrink兜底自动让位)。
     const float wDom = std::max(mx[0] - mn[0], 1.0f);
     const float hDom = std::max(mx[1] - mn[1], 1.0f);
     const float aspect = wDom / hDom;
     const float amax = std::max(aspect, 1.0f / aspect);
-    float k = std::cbrt(262144.0f / amax);
+    float k = std::cbrt(245760.0f / amax);
     k = std::clamp(k, 24.0f, 64.0f);
     float nx = std::round(k * std::max(aspect, 1.0f));
     float ny = std::round(k * std::max(1.0f / aspect, 1.0f));
     float nz = std::min(nx, ny);
     double total = (double)nx * (double)ny * (double)nz;   // 取整溢出防御
-    if (total > 262144.0) {
-        const float shrink = (float)(262144.0 / total);
+    if (total > 245760.0) {
+        const float shrink = (float)(245760.0 / total);
         const float c3 = std::cbrt(shrink);
         nx = std::max(std::floor(nx * c3), 24.0f);
         ny = std::max(std::floor(ny * c3), 24.0f);
@@ -2527,6 +2529,18 @@ void ParticleSystem::update(float dt) {
         if (i == (int)ParticleType::Bird) {
             envU.uTypeBuoyancy[i] =
                 std::clamp(typeVfx_[i][0], 0.0f, 30.0f);
+            // 飞行速度倍率 vfxF → uTypeBuoyancy[19] (=GL vec4[4].w; 鸟群共享
+            // 回退: 第一个鸟emitter的vfxF — CS锚点速度随面板滑条缩放#10931v8,
+            // 共享值保证多鸟全群同相位不漂移)
+            {
+                float f19b = 1.0f;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    f19b = std::clamp(em.vfxF, 0.0f, 3.0f);
+                    break;
+                }
+                envU.uTypeBuoyancy[19] = f19b;
+            }
         }
     }
     // 烟雾(升腾系): vfxC升腾速度→buoyancy[12], vfxB扩散速度→buoyancy[13]

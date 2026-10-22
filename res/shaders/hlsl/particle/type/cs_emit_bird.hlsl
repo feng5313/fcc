@@ -3,7 +3,9 @@ if(pt==5u){
     shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
     irv = 0.0;  // rotation.w复用为yaw方向EMA sin分量状态, 初始0 (同鱼)
     ipv = 0.0;  // angVel.x复用为yaw方向EMA cos分量, 初始0
-    // 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式默认川流横穿 —
+    // 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式默认川流横穿
+    // (椋鸟7不横穿#2327 — murmuration涌现鸟浪; 同群≥4只即从群背缘出生
+    // (#10927/#10931直接成群无孤鸟), 仅最初几只走发射盒; 满群后无常规新生)
     // 批方向hash(批周期32~48s+发射器seed): 同批同向, 前进出口销毁,
     // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(60~260px
     // 随机), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
@@ -11,7 +13,7 @@ if(pt==5u){
     {
         int bsv5 = int(min(variant, 9u));
         int emitMode5 = int(e.extraParams.x + 0.5);
-        if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 7 || bsv5 == 9)){
+        if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 9)){
             float batchPer5 = 32.0 + frac(float(em) * 0.371) * 16.0;
             float batchNo5 = floor(uElapsedTime / batchPer5);
             float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
@@ -22,6 +24,67 @@ if(pt==5u){
                                    (rnd() - 0.5) * 0.35));
             sp = max(sp, 40.0);
             birdCross5 = dirX5;
+        } else if(bsv5 == 7 && emitMode5 != 3){
+            // 椋鸟出生(#10927/#10931/#10933): 只要全球(跨发射器)已有≥4只椋鸟,
+            // 新鸟一律从鸟群背面边缘附近出生(扫描全部椋鸟活鸟→质心/群航向/
+            // 群半径→背缘散布+随群初速) — 直接成群无集结期无孤鸟; 仅最初几只
+            // (无群可依)紧凑簇生在发射器中心。
+            float3 cR7 = float3(0.0, 0.0, 0.0);
+            float3 vR7 = float3(0.0, 0.0, 0.0);
+            int nR7 = 0;
+            int spanR7 = uPhysRange;
+            if(spanR7 > 4096) spanR7 = 4096;
+            // 同种过滤: typeColor.y=全局图集槽位(texIdx, 椋鸟变体7→52+7=59),
+            // 非变体号! 硬编码7.0永不匹配=背缘出生失效(v7修复)
+            [loop] for(int k7 = 0; k7 < spanR7; k7++){
+                Particle q7 = particles[k7];
+                if(q7.velLife.w <= 0.0) continue;
+                if(uint(q7.typeColor.x) != 5u) continue;
+                if(abs(q7.typeColor.y - texIdx) > 0.5) continue;
+                cR7 += q7.posSize.xyz;
+                vR7 += q7.velLife.xyz;
+                nR7++;
+            }
+            if(nR7 >= 4){
+                float3 cen7 = cR7 / float(nR7);
+                float3 fwd7 = vR7 / float(nR7);
+                float fw7 = length(fwd7);
+                fwd7 = (fw7 > 1.0) ? fwd7 / fw7
+                     : normalize(float3(dir.x, 0.0, dir.z) + float3(1e-4, 0.0, 0.0));
+            float rMx7 = 0.0;
+            [loop] for(int k8 = 0; k8 < spanR7; k8++){
+                Particle q8 = particles[k8];
+                if(q8.velLife.w <= 0.0) continue;
+                if(uint(q8.typeColor.x) != 5u) continue;
+                if(abs(q8.typeColor.y - texIdx) > 0.5) continue;
+                rMx7 = max(rMx7, distance(q8.posSize.xyz, cen7));
+            }
+                float3 sd7 = normalize(cross(float3(0.0, 1.0, 0.0), fwd7) + float3(1e-4, 0.0, 0.0));
+                float3 up7 = cross(fwd7, sd7);
+                // v10b: 散布半径下限60px — 塌缩群(实际rMx≈40)出生散布也±36px,
+                // 破"群扁→出生扁→更扁"的y薄片自锁
+                float rSp7 = max(rMx7, 60.0);
+                pos = cen7 - fwd7 * rSp7 * 0.9
+                    + sd7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                    + up7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                    + float3(0.0, 0.0, (rnd() - 0.5) * 60.0);  // v10h z散布破深度塌扁
+                dir = fwd7;
+                sp = max(sp, fw7);
+            } else {
+                // 无群可依(最初几只): 紧凑簇生在发射器中心(±40px) — 种子群立即
+                // 成形, 后续全部背缘增员=直接成群无散开期(#10931不聚群根因=最初
+                // 几只盒内随机相距数百px互追)。
+                // v10c: 初速统一水平向(发射器hash定±x, 全群同向; 旧随机±x
+                // =冷启动乱团/avgVel≈0/mill失衡) — 秩序快建立, 秩序度机制
+                // 接管后纯boids
+                pos = e.posShape.xyz + float3((rnd() - 0.5) * 80.0,
+                                              (rnd() - 0.5) * 80.0,
+                                              (rnd() - 0.5) * 60.0);
+                float dirX7 = (frac(sin(float(em) * 91.7) * 43758.5453)
+                               > 0.5) ? 1.0 : -1.0;
+                dir = normalize(float3(dirX7, (rnd() - 0.5) * 0.2,
+                                       (rnd() - 0.5) * 0.3));
+            }
         }
     }
     // 出生头即对齐3D初速 — yaw公式与CS状态机/VS heading同源:

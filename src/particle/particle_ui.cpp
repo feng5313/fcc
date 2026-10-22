@@ -340,7 +340,7 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::Bird: {  // 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/雁阵/海鸥/火烈鸟)
+  case ParticleType::Bird: {  // 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/椋鸟/海鸥/火烈鸟)
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_birdNames[i].cn);
     variantCount = 10;
@@ -429,7 +429,11 @@ fillVariantNames(int typeIdx,
 // 类型最大粒子数上限 — 面板"最大粒子数"滑条/自选窗口数量滑条/
 // createCustomEmitter自选多emitter钳制三源一致(原renderUI内联表提取,
 // 零行为变化; 体积天气上限=性能防护, 注释见createCustomEmitter)
-static int particleCountCapOf(int typeIdx) {
+// variant: 变体索引(-1=随机/未知, 用类型级上限) — 椋鸟(鸟7, #2327)
+// murmuration大群上限5000(默认300, 其余鸟类型保持300)
+static int particleCountCapOf(int typeIdx, int variant = -1) {
+  if (typeIdx == (int)ParticleType::Bird && variant == 7)
+    return 5000;   // 椋鸟: 群飞鸟浪大群(默认300只, 上限5000)
   if (typeIdx == (int)ParticleType::Firework)
     return 120;
   if (typeIdx == (int)ParticleType::Rain)
@@ -444,6 +448,15 @@ static int particleCountCapOf(int typeIdx) {
   if (typeIdx == (int)ParticleType::Fire)
     return 5;
   return 300;
+}
+
+// 当前"最大粒子数"滑条上限的变体参数 — Bird锁定变体时传该变体
+// (椋鸟5000), 随机/其他类型传-1(类型级上限)。与发射率上限
+// (renderUI emitMax块)同判定口径。
+static int panelCountCapVariant(int typeIdx, int texIdx1based) {
+  if (typeIdx == (int)ParticleType::Bird && texIdx1based > 0)
+    return texIdx1based - 1;
+  return -1;
 }
 
 ParticleUI *g_particleUI = nullptr;
@@ -3137,6 +3150,10 @@ void ParticleUI::renderUI() {
       // 全部粒子发射率统一 0~30 (支持<1小数发射率, 如流星0.3/秒)
       // GPU emitAccumulator 浮点累积天然支持小数发射率 (0.3/s ≈ 每3.3秒1颗)
       float emitMin = 0.0f, emitMax = 30.0f;
+      // 椋鸟(#2327): 锁定椋鸟变体(paramTexIdx 1-based=8)时上限500
+      // — murmuration大群集结默认50/秒(300只6秒满群, 上限5000只)
+      if (selectedType_ == (int)ParticleType::Bird && paramTexIdx_ == 8)
+        emitMax = 500.0f;
       if (paramEmitRate_ > emitMax)
         paramEmitRate_ = emitMax;
       if (paramEmitRate_ < emitMin)
@@ -3154,8 +3171,10 @@ void ParticleUI::renderUI() {
       const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
       // UI上限与 createCustomEmitter 加载上限逐类型一致 —
       // 面板所见=持久化所存=重启所见 (体积天气上限=性能防护, 注释见 createCustomEmitter)
-      // 上限表在particleCountCapOf(与自选窗口/多emitter钳制同源)
-      int countMax = particleCountCapOf(selectedType_);
+      // 上限表在particleCountCapOf(与自选窗口/多emitter钳制同源);
+      // Bird锁定变体按变体放宽(椋鸟5000, #2327)
+      int countMax =
+          particleCountCapOf(selectedType_, panelCountCapVariant(selectedType_, paramTexIdx_));
       // 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
       const bool vpickActive = variantPickActiveNow();
       if (particleCount_ > countMax)
@@ -3819,7 +3838,6 @@ void ParticleUI::renderUI() {
         if (vpickTotal <= 0)
           vpick = false; // 防御(ActiveNow已保证非全0)
       }
-      const int vpickCap = particleCountCapOf(selectedType_);
       for (int id : emitterIds_) {
         EmitterConfig *emp = emById(id); // 路由
         if (!emp)
@@ -3834,8 +3852,12 @@ void ParticleUI::renderUI() {
             em.textureIndex < variantCountN_ &&
             variantCounts_[em.textureIndex] > 0) {
           // 自选emitter: 数量/发射率=该变体占比(与createCustomEmitter同式)
+          // 上限per-variant(Bird锁定变体放宽: 椋鸟5000, #2327)
           int qty = variantCounts_[em.textureIndex];
-          em.maxParticles = std::clamp(qty, 1, vpickCap);
+          const int vpickCap = particleCountCapOf(
+              selectedType_,
+              panelCountCapVariant(selectedType_, em.textureIndex + 1));
+          em.maxParticles = std::clamp(qty, 1, (std::max)(vpickCap, 1));
           em.emitRate = paramEmitRate_ * (float)qty / (float)vpickTotal;
         } else {
           em.emitRate = paramEmitRate_;
@@ -4596,7 +4618,6 @@ void ParticleUI::renderVariantPicker() {
   // 数据源: 与"分类"下拉框同款(内置+registry动态域, 每帧刷新支持lua扩展)
   const char *variantNames[kMaxVariantsPerType];
   int variantCount = fillVariantNames(selectedType_, variantNames);
-  int countMax = (std::max)(particleCountCapOf(selectedType_), 1);
   // 列表为空/单分类: 按钮本不该可见(防御直接关闭)
   if (variantCount <= 1) {
     variantPickOpen_ = false;
@@ -4675,7 +4696,10 @@ void ParticleUI::renderVariantPicker() {
   for (int i = 0; i < variantPickBufN_; i++) {
     snprintf(rowLabel, sizeof(rowLabel), "%s##vc%d",
              variantNames[i] ? variantNames[i] : "", i);
-    pSliderInt(rowLabel, &variantPickBuf_[i], 0, countMax, "%d");
+    // 行上限per-variant(Bird变体放宽: 椋鸟5000, #2327); 其余=类型上限
+    const int rowCap = particleCountCapOf(
+        selectedType_, panelCountCapVariant(selectedType_, i + 1));
+    pSliderInt(rowLabel, &variantPickBuf_[i], 0, rowCap, "%d");
   }
   if (scrolled) {
     ImGui::PopItemWidth();
@@ -5519,11 +5543,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     for (int i = 0; i < vcEff; i++)
       total += (std::max)(s.variantCounts[i], 0);
     if (total > 0) {
-      const int cap = particleCountCapOf(selType);
       for (int v = 0; v < vcEff; v++) {
         int qty = (std::max)(s.variantCounts[v], 0);
         if (qty <= 0)
           continue;
+        // 上限per-variant(Bird变体放宽: 椋鸟5000, #2327) — 与自选窗口
+        // 行滑条/面板push钳制同源
+        const int cap =
+            particleCountCapOf(selType, panelCountCapVariant(selType, v + 1));
         EmitterConfig ev = e; // 拷贝完整基础配置(pose/物理/vfx/类型硬钳定后)
         ev.textureIndex = v;
         ev.maxParticles = std::clamp(qty, 1, cap);

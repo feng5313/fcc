@@ -699,7 +699,7 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 //
 // 形状: 前/后缘围成的一整块实心翅 (禁止胶囊飞羽/次级飞羽挖洞 — 那会画成香肠指).
 // RGB: 物种羽色画在实心翅上. shader 走凤蝶 pbr, 直接用 tc.rgb.
-// 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群 7雁阵 8海鸥 9火烈鸟
+// 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群 7椋鸟 8海鸥 9火烈鸟
 // ============================================================================
 static float bwMixf(float a, float b, float t) { return a * (1.0f - t) + b * t; }
 static float bwSmooth(float a, float b, float x) {
@@ -743,9 +743,9 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
         { 30.f,0.55f,0.68f,  26.f,0.55f,0.50f,  22.f,0.58f,0.34f }, // 鹰 深棕(照图)
         { 40.f,0.10f,0.85f,  30.f,0.15f,0.25f,  28.f,0.20f,0.18f }, // 雁 白覆羽+黑飞羽(照图)
         { 40.f,0.05f,0.94f,  40.f,0.05f,0.22f, 220.f,0.06f,0.32f }, // 鹤 白+后缘黑(照图)
-        {210.f,0.12f,0.80f, 214.f,0.15f,0.66f, 218.f,0.18f,0.55f }, // 鸽 浅灰+黑bar(照图)
+        {210.f,0.12f,0.80f,  214.f,0.15f,0.66f, 218.f,0.18f,0.55f }, // 鸽 浅灰+黑bar(照图)
         { 32.f,0.58f,0.78f,  28.f,0.52f,0.55f,  24.f,0.45f,0.22f }, // 雀群
-        { 40.f,0.10f,0.85f,  30.f,0.15f,0.25f,  28.f,0.20f,0.18f }, // 雁阵
+        {150.f,0.32f,0.34f, 275.f,0.28f,0.26f,  25.f,0.18f,0.13f }, // 椋鸟 暗绿金属覆羽+紫次级+黑褐初级(照图)
         { 40.f,0.06f,0.93f, 200.f,0.10f,0.75f, 220.f,0.15f,0.30f }, // 海鸥 白+黑尖(照图)
         {348.f,0.46f,0.92f, 350.f,0.48f,0.84f, 265.f,0.10f,0.30f }, // 火烈鸟 粉+黑(照图)
     };
@@ -835,12 +835,24 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
                 float tipdk = bwSmooth(0.66f, 0.82f, u) * 0.30f;
                 r *= 1.0f - tipdk; g *= 1.0f - tipdk; b *= 1.0f - tipdk;
             }
-            if (variant == 3 || variant == 7) {
+            if (variant == 3) {
                 // 雁: 次级羽端浅边
                 float edge2 = bwSmooth(0.22f, 0.10f, v) * (1.0f - primU);
                 r = bwMixf(r, 0.88f, edge2 * 0.30f);
                 g = bwMixf(g, 0.86f, edge2 * 0.30f);
                 b = bwMixf(b, 0.80f, edge2 * 0.30f);
+            }
+            if (variant == 7) {
+                // 椋鸟(#2327): 冬羽白斑点(覆羽羽端点状, 照图) + 绿紫金属虹彩
+                // (结构色沿展向斜条流动, 光泽感)
+                float spot = bwSmooth(0.70f, 0.80f, n2) * covW;
+                r = bwMixf(r, 0.85f, spot * 0.55f);
+                g = bwMixf(g, 0.85f, spot * 0.55f);
+                b = bwMixf(b, 0.82f, spot * 0.55f);
+                float irid = 0.5f + 0.5f * sinf(u * 9.0f + v * 5.0f + n1 * 3.0f);
+                r = bwMixf(r, 0.10f, irid * 0.30f);
+                g = bwMixf(g, 0.34f, irid * 0.30f);
+                b = bwMixf(b, 0.24f, irid * 0.30f);
             }
             if (variant == 4) {
                 // 白鹤(照图): 白覆羽+后缘黑次级飞羽大区(v低=后缘, 黑区占翅面近半), 翼尖略淡

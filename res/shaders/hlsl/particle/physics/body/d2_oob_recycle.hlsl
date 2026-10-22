@@ -32,12 +32,13 @@
         int emModeOob = 0;
         if(emIdOob >= 0 && emIdOob < uEmitterWindCount)
             emModeOob = int(emitters[emIdOob].extraParams.x + 0.5);
-        // 横穿种(#10592): 大雁3/白鹤4/雁阵7/火烈鸟9 全图模式 — 同mode3
+        // 横穿种(#10592): 大雁3/白鹤4/火烈鸟9 全图模式 — 同mode3
+        // (椋鸟7不横穿#2327 — 走通用屏幕bounds回收, 群槽位在活动域内)
         // 前进出口判据(方向=extra.w出生批方向; 图片半宽=uBounds世界域,
         // 出生盒几何反推在mode0全图盒下不适用); 入口侧不杀(鸟不回头)。
         int bsvOob5 = clamp(int(shapeParam + 0.5), 0, 9);
         bool crossOob5 = (emModeOob == 0 && (bsvOob5 == 3 || bsvOob5 == 4
-                                            || bsvOob5 == 7 || bsvOob5 == 9));
+                                            || bsvOob5 == 9));
         if(emModeOob==3 || crossOob5){
             float halfW3 = uCollision.w * 0.5;
             float dirXO = 1.0;
@@ -64,6 +65,16 @@
         // 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
         // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)
         if(emModeOob==4) oob = false;
+        // 椋鸟7(#2327v7/#10928): 鸟浪允许一半出图 — 通用图边回收会把扫掠
+        // 极端处前缘槽位(锚±607+前壳232≈±839>图边768)误杀=鸟浪前缘不断
+        // 消融+中心重生。放宽到1.25×图域(仅兜底真正失控鸟), 聚群由
+        // chase7×3巡航直追槽位保证。
+        if(emModeOob == 0 && bsvOob5 == 7){
+            float3 relO7 = (pos - (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5)
+                         / max(uBoundsMax.xyz - uBoundsMin.xyz, float3(1.0, 1.0, 1.0));
+            if(abs(relO7.x) < 0.625 && abs(relO7.y) < 0.625 && abs(relO7.z) < 0.625)
+                oob = false;
+        }
     }
     // 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
     // 鱼群固定位置(水下域)同理 — 圆盘/水域边界由游泳块钳制, 不按屏幕bounds误杀

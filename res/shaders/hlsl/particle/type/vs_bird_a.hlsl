@@ -7,13 +7,15 @@
             float phaseB = frac(seed * 0.013) * 6.2832;
             // 扇翅频率: 随机用鸟种表; 锁定变体用面板 vfxA (0=滑翔)
             float flapHzB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.5
-                          : (bsv==3||bsv==7) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
-                          : (bsv==8) ? 3.6 : 3.0;
+                          : (bsv==3) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
+                          : (bsv==7) ? 3.0 : (bsv==8) ? 3.6 : 3.0;   // 椋鸟3Hz(#10931钦定)
             {
                 int emIdB = (int)pdF(base+21);
                 if(emIdB >= 0 && emIdB < uEmitterWindCount){
-                    if(emitters[emIdB].extraParams.z > 0.5)
-                        flapHzB = emitters[emIdB].velParams.w;
+                if(emitters[emIdB].extraParams.z > 0.5){
+                    // 尊重面板扇翅频率参数(v8: 椋鸟默认3Hz由C++参数默认值提供)
+                    flapHzB = emitters[emIdB].velParams.w;
+                }
                 }
             }
             float wingFreqB = max(flapHzB, 0.0) * 6.2831853;
@@ -37,7 +39,8 @@
                 if(bsv==2){ flapRangeB=0.55; flapMinB=-0.22; }       // 鹰: 小幅
                 else if(bsv==4){ flapRangeB=1.10; flapMinB=-0.35; }  // 鹤: 大幅慢拍
                 else if(bsv==1){ flapRangeB=1.30; flapMinB=-0.40; }  // 燕: 大幅快拍
-                else if(bsv==3||bsv==7){ flapRangeB=0.85; flapMinB=-0.30; } // 雁
+                else if(bsv==3){ flapRangeB=0.85; flapMinB=-0.30; }  // 雁
+                else if(bsv==7){ flapRangeB=0.95; flapMinB=-0.30; }  // 椋鸟: 小幅快拍(#2327)
                 else if(bsv==8){ flapRangeB=0.90; flapMinB=-0.28; }  // 海鸥
                 else { flapRangeB=1.00; flapMinB=-0.32; }            // 雀/鸽/火烈鸟
                 // === 柔性: 相位滞后+幅度增益沿翅展分布 ===

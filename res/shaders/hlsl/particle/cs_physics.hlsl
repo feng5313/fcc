@@ -33,6 +33,8 @@
 #include "hlsl/particle/physics/decl_fw_alloc.hlsl"
     // 碰撞/水域mask/生物网格声明 + common库
 #include "hlsl/particle/physics/decl_env_water.hlsl"
+    // 鸟群专用空间哈希网格(#2327 v10, 复用bioBuf尾区)
+#include "hlsl/particle/common/bird_grid.hlsl"
     // 鱼域航点库(waterAt3等, 函数声明区)
 #include "hlsl/particle/physics/species/fish/f0_wp_lib.hlsl"
     // 3D噪声库 + 闪电路径点
@@ -79,5 +81,5 @@ void CSMain(uint3 DTid : SV_DispatchThreadID,
     // --- 阶段9: 死亡路径/昆虫星尘/存活写回(epoch守卫) ---
 #include "hlsl/particle/physics/body/d3_death_writeback.hlsl"
 }
-// hotreload repro marker 1990 
-// hotreload repro marker 1990b
+// hotreload repro marker 1991 
+// hotreload repro marker 1991b
