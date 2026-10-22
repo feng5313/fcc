@@ -6,6 +6,13 @@
 Add a touch of wind to your cherished landscape photos and bring those vivid
 memories back to life.
 
+本质上，风吹吹（FCC）将游戏渲染技术用于看图、修图。因此，如果您有一张高性能的显卡，可以充分利用。如果没有，关闭特效当作一个简单快速的看图软件也不错。
+
+Essentially, Fan See See (FCC) applies game rendering technology to viewing and
+editing photos. So if you have a high-performance graphics card, you can make
+full use of it. If not, just turn off the effects and enjoy a simple, fast image
+viewer.
+
 ---
 
 ## 🛠️ 快速开始 / Quick Start
