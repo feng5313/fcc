@@ -129,9 +129,9 @@ struct Service {
       D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0, got = D3D_FEATURE_LEVEL_11_0;
       HRESULT hr = E_FAIL;
       if (sharedAd) { // 指定adapter → 任意类型(含WARP/微软适配器)直接落该卡
-        hr = D3D11CreateDevice(sharedAd, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                               0, &want, 1, D3D11_SDK_VERSION, &dev,
-                               &got, &ctx);
+        hr = dx11CreateDeviceSerialized(sharedAd, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                        0, &want, 1, D3D11_SDK_VERSION, &dev,
+                                        &got, &ctx);
         if (FAILED(hr)) {
           dbgPrint("[gpu_scene] 主设备adapter创建失败0x%08lX, 回退默认卡\n",
                    (unsigned long)hr);
@@ -140,15 +140,15 @@ struct Service {
         }
       }
       if (FAILED(hr)) {
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                               0, &want, 1, D3D11_SDK_VERSION, &dev,
-                               &got, &ctx);
+        hr = dx11CreateDeviceSerialized(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                        0, &want, 1, D3D11_SDK_VERSION, &dev,
+                                        &got, &ctx);
       }
       if (FAILED(hr)) { // 无独显/驱动不可用 → WARP(功能可用, 速度受限)
         dbgPrint("[gpu_scene] 硬件D3D设备失败0x%08lX, 转WARP\n",
                  (unsigned long)hr);
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &want,
-                               1, D3D11_SDK_VERSION, &dev, &got, &ctx);
+        hr = dx11CreateDeviceSerialized(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &want,
+                                        1, D3D11_SDK_VERSION, &dev, &got, &ctx);
       }
       if (sharedAd) sharedAd->Release();
       if (FAILED(hr) || !dev || !ctx) {
