@@ -418,6 +418,12 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(readScratch);
     SAFE_RELEASE(frameQuery);   // GPU积压探针(#2269)
     frameQueryPending = false;
+    for (int i = 0; i < 3; i++) {   // #2328 异步回读ring
+        SAFE_RELEASE(asyncRb[i].staging);
+        SAFE_RELEASE(asyncRb[i].query);
+        asyncRb[i].pending = false;
+    }
+    rbHead = 0;
     releaseRenderState();          // E域渲染资源(句柄/cb/状态对象/FXAA/ripple/diag)统一释放
     releaseMaskTextures();
     releaseRenderTarget();
@@ -618,6 +624,21 @@ bool ParticleSystem::init(int maxParticles) {
         D3D11_QUERY_DESC qd = {};
         qd.Query = D3D11_QUERY_EVENT;
         g_dx11.device->CreateQuery(&qd, &gpu_->frameQuery);
+    }
+    // 异步回读ring(#2328): 3槽×1472B — 快照包布局(见submitAsyncReadbacks):
+    // off0=counters[80..87](32B) off32=counters[0..87](352B)
+    // off384=aliveCounter(16B) off400=waterEvents头+64事件(1040B) → 1440B
+    {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_STAGING;
+        d.ByteWidth = 1472;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        for (int i = 0; i < 3; i++) {
+            g_dx11.device->CreateBuffer(&d, nullptr, &gpu_->asyncRb[i].staging);
+            g_dx11.device->CreateQuery(&qd, &gpu_->asyncRb[i].query);
+        }
     }
     // ---- cbuffer(b0=Env; b1=各CS Params, 结构见particle_dx11_bindings.h) ----
     gpu_->cbEnv = createCb(sizeof(dxb::EnvParams));
@@ -1333,6 +1354,9 @@ void ParticleSystem::killAllParticles() {
     // 全池清零后无任何活粒子 → 窗口下限同步归零, 恢复按需扩窗
     csRangeFloor_ = 0;
     fwMaxLiveSlot_ = 0; // 窗口安全下限同步归零 (counters[81]/[82]已被上方全量重置覆盖)
+    csRangeShrinkHold_ = 0;     // #2328 缩窗观测期归零(全灭=窗外确认无粒子)
+    renderInstShrinkHold_ = 0;
+    renderInstanceCount_ = 0;   // 窗口同步归零(compact扫描/实例下限)
     // 全灭(清空/切图/重开) → 烟花弹体会话上限同步回落
     s_fwMaxSize = 160.0f;
     // 渲染实例数同步归零 (否则下帧仍按旧值 draw 死槽)
@@ -1904,6 +1928,191 @@ void ParticleSystem::uploadEmitterData() {
 }
 
 // ============================================================================
+// #2328 异步回读ring — 快照包布局(与submitAsyncReadbacks/init容量互为镜像):
+//   off 0  = counters[80..87] (32B: maxLiveSlot[81]/liveCount[82]窗口治理)
+//   off 32 = counters[0..87]  (352B: emitterAlive粘滞/fwSfx事件/fwKindAlive)
+//   off 384= aliveCounter[0..3](16B: mesh/bb/hail/fish分类活数)
+//   off 400= waterEvents      (1040B: 头16B+64事件)
+// ============================================================================
+// 消费一个已完成槽: Map(即时,GPU已追平)+解包刷新CPU快照成员。
+void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
+    auto* ctx = g_dx11.context;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(slot.staging, 0, D3D11_MAP_READ, 0, &m))) {
+        slot.pending = false;
+        return;
+    }
+    const uint8_t* base = (const uint8_t*)m.pData;
+    const uint32_t* cnt = (const uint32_t*)(base + 32);   // counters[0..87]
+    // R1: 窗口安全下限+真活数 (快照帧defrag产出+该帧emit新分配atomicMax)
+    fwMaxLiveSlot_ = cnt[81];
+    stats_.activeParticles =
+        (cnt[82] <= (uint32_t)maxParticles_) ? (int)cnt[82] : 0;
+    // R3: 分类活数 — draw实例数/排序padded/compact窗口消费同源, 一致性天然
+    const uint32_t* alv = (const uint32_t*)(base + 384);
+    lastMeshAlive_ = (alv[0] <= (uint32_t)maxParticles_) ? (int)alv[0] : 0;
+    lastBbAlive_   = (alv[1] <= (uint32_t)maxParticles_) ? (int)alv[1] : 0;
+    lastHailAlive_ = (alv[2] <= (uint32_t)maxParticles_) ? (int)alv[2] : 0;
+    lastFishAlive_ = (alv[3] <= (uint32_t)maxParticles_) ? (int)alv[3] : 0;
+    // R2a: 类型粘滞掩码 (最近快照直接覆盖; 发射器在场位由cpuActiveTypeMask并)
+    stickyTypes_ = 0;
+    for (size_t ei = 0; ei < emitters_.size() && ei < 64; ++ei) {
+        uint32_t aliveCnt = cnt[2 + ei];
+        if (aliveCnt == 0) continue;
+        const auto& em = emitters_[ei];
+        if (em.type < 0) continue;
+        int ti = (int)em.type;
+        if (ti >= 0 && ti < kMaxParticleTypes) stickyTypes_ |= (1ull << ti);
+    }
+    if (stats_.activeParticles <= 0) {
+        stickyTypes_ = 0;
+    } else if (!(stickyTypes_ & (1ull << 13))) {
+        // 残弹音画同步: 壳/hold占位计数 = "烟花演出未结束"精确信号
+        uint32_t kindAlive = 0;
+        for (int k = 0; k < 10; ++k) kindAlive |= cnt[71 + k];
+        if (kindAlive) stickyTypes_ |= (1ull << 13);
+    }
+    // R2b: fwSfx事件消费 — needSfx按当前帧发射器状态判定(事件=快照时点,
+    // 延迟1~2帧≈16-33ms, 爆竹声听感无差); 残留事件清零由提交点紧随Copy发出
+    bool needSfx = (drawTypeMask_ & (1ull << 13)) != 0;
+    for (auto& em : emitters_) {
+        if (em.type == (int)ParticleType::Firework && em.emitRate > 0.0f) {
+            needSfx = true;
+            break;
+        }
+    }
+    if (needSfx) {
+        fireworkSfxEnsureAsync();   // 有烟花发射器即预热
+        unsigned mortar = cnt[66], lightB = cnt[67],
+                 heavyB = cnt[68], crackle = cnt[69];
+        if (mortar | lightB | heavyB | crackle) {
+            // 大slot: 取活跃烟花发射器最大音量+其位置(3D声源#2077)
+            float vol = 1.0f;
+            float fx = 0.f, fy = 0.f;
+            bool gotVol = false;
+            for (size_t ei = 0; ei < emitters_.size(); ++ei) {
+                const auto& em = emitters_[ei];
+                if (em.type != (int)ParticleType::Firework ||
+                    em.emitRate <= 0.0f)
+                    continue;
+                float v = em.sfxVolume;
+                if (v < 0.0f) v = 0.0f;
+                if (v > 1.0f) v = 1.0f;
+                if (!gotVol || v > vol) {
+                    vol = v; gotVol = true;
+                    fx = em.posX; fy = em.posY;
+                }
+            }
+            fireworkSfxSetMasterVolume(vol);
+            fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle, fx, fy);
+        }
+    }
+    // R4: 水面事件 → 水波落点队列 (延迟1~2帧, 涟漪视觉无感)
+    {
+        const uint32_t* weHdr = (const uint32_t*)(base + 400);
+        uint32_t nEv = weHdr[0];
+        if (nEv > 64) nEv = 64;
+        if (nEv > 0) {
+            const float* ev = (const float*)(base + 416);
+            std::lock_guard<std::mutex> lk(waterDropMtx_);
+            for (uint32_t e = 0; e < nEv; e++)
+                pendingWaterDrops_.push_back(
+                    {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3]});
+        }
+    }
+    ctx->Unmap(slot.staging, 0);
+    slot.pending = false;
+}
+
+// 帧首轮询: 已完成槽即时消费, 未完成零阻塞沿用旧快照
+void ParticleSystem::pollAsyncReadbacks() {
+    if (!gpu_ || !g_dx11.context) return;
+    for (int i = 0; i < 3; i++) {
+        auto& slot = gpu_->asyncRb[i];
+        if (!slot.pending) continue;
+        HRESULT hr = g_dx11.context->GetData(
+            slot.query, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr != S_OK) continue;
+        consumeAsyncRbSlot(slot);
+    }
+}
+
+// 帧末提交: 快照Copy×4 + fwSfx清零 + End标记 (全异步零阻塞)
+void ParticleSystem::submitAsyncReadbacks() {
+    if (!gpu_ || !g_dx11.context) return;
+    auto* ctx = g_dx11.context;
+    auto& slot = gpu_->asyncRb[gpu_->rbHead];
+    if (slot.pending) {
+        // 槽满: GPU积压≥3帧(罕见, 积压门控通常先早退) — 轮询腾槽;
+        // 未完成则放弃本帧提交(不清零fwSfx → 事件在GPU counter累积,
+        // 下次快照全量捕获零丢失; 其余数据沿用更旧快照)
+        HRESULT hr = ctx->GetData(slot.query, nullptr, 0,
+                                  D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr != S_OK) return;
+        consumeAsyncRbSlot(slot);
+    }
+    D3D11_BOX bx;
+    auto copyRange = [&](ID3D11Buffer* src, UINT srcOff, UINT dstOff,
+                         UINT bytes) {
+        bx.left = srcOff; bx.right = srcOff + bytes;
+        bx.top = 0; bx.bottom = 1; bx.front = 0; bx.back = 1;
+        ctx->CopySubresourceRegion(slot.staging, 0, dstOff, 0, 0, src, 0, &bx);
+    };
+    copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
+    copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
+    copyRange(gpu_->aliveCounter.buf, 0, 384, 16);   // 4分类活数
+    copyRange(gpu_->waterEvents.buf, 0, 400, 1040);  // 头16B+64事件
+    // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
+    {
+        uint32_t zeros4[4] = {0, 0, 0, 0};
+        updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
+               sizeof(zeros4));
+    }
+    ctx->End(slot.query);
+    slot.pending = true;
+    gpu_->rbHead = (gpu_->rbHead + 1) % 3;
+}
+
+// 空转早退判定: 全部满足才true (保守方向 — 任一不确定即跑全链)
+bool ParticleSystem::idleNoWork() {
+    if (stats_.activeParticles > 0) return false;      // 有活粒子
+    // 发射器在场且emitRate>0 → 本帧会有发射请求(必须跑uploadEmitterData/
+    // 全链 — ⚠不能用stats_.emitAccumulator判定: 它由被跳过的
+    // uploadEmitterData计算, 用它会死锁于"首帧0值永不清除", 与
+    // renderToPixels头注警告的同款首帧死锁同源)
+    for (const auto& em : emitters_) {
+        if (em.type >= 0 && em.emitRate > 0.0f) return false;
+    }
+    if (gpuBurstPending_ > 0) return false;            // GPU burst待发
+    if (trackActive_) return false;                    // 轨迹记录在录
+    if (pendingKillFire_) return false;                // kill脉冲在途
+    if (pendingKillType_ >= 0) return false;
+    {
+        std::lock_guard<std::mutex> lk(killTypeMtx_);
+        if (!pendingKillQueue_.empty()) return false;
+    }
+    for (int k : pendingKillEmitters_)
+        if (k >= 0) return false;
+    {
+        std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+        if (!luaSpawnPending_.empty()) return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(luaSetStateMtx_);
+        if (!luaSetStatePending_.empty()) return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(luaKillMtx_);
+        if (!luaKillPending_.empty()) return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(luaMoveMtx_);
+        if (!luaMovePending_.empty()) return false;
+    }
+    return true;
+}
+
+// ============================================================================
 // update() — GPU物理步进完整计算管线
 //   GL update()(2202-3262) + GL render()头部compact/排序块(5236-5425)的
 //   DX11移植: defrag→lua spawn/clear/setstate消费→physics→emit→
@@ -1931,6 +2140,10 @@ void ParticleSystem::update(float dt) {
     // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
     env_.deltaTime = dt;
     env_.time += dt;
+
+    // ---- #2328 异步回读消费: 已完成槽即时Map刷新CPU快照(零阻塞;
+    //      积压帧query未完成自然空过, 快照数据不冻结) ----
+    pollAsyncReadbacks();
 
     // ---- GPU积压门控(#2269) ----
     // 帧首轮询上帧帧首EVENT标记: 未完成=GPU仍在消化≥上帧提交的队列
@@ -1968,6 +2181,19 @@ void ParticleSystem::update(float dt) {
             dbgPrint("[particles] GPU积压解除: 暂停%d帧后恢复\n", gpuBacklogSkips_);
             gpuBacklogSkips_ = 0;
         }
+    }
+
+    // ---- #2328 空转早退: 0活粒子+0发射+无任何pending操作 ----
+    // 发射器在场但无粒子无发射(面板配置rate=0/演出间隙)时, defrag/physics/
+    // compact大窗口CS与快照回读全是纯浪费 — 全链跳过, 本帧成本≈0。
+    // render()照常(RT清屏+雨丝等程序化pass=真实渲染内容保留);
+    // 自愈: 发射恢复/批到达 → idleNoWork=false下帧自动回全链。
+    // 早退帧不submit快照(无新状态可拷), drawTypeMask_并入CPU可见激活类型
+    // (与GPU积压早退分支同款, 防陈旧掩码漏画/误画)。
+    if (idleNoWork()) {
+        drawTypeMask_ |= cpuActiveTypeMask();
+        drawTypeMask_ |= luaSpawnTypeMask_;
+        return;
     }
 
     // 雨落地复用type14/15 dens: 无独立水花/水波发射器时也要有默认VFX
@@ -2169,23 +2395,50 @@ void ParticleSystem::update(float dt) {
     // CS 处理范围: 活跃粒子按需扩窗(fwAllocChild环抢/候选限制在
     // [0, csRange)内 → 活粒子索引恒 < csRange; 详见GL版注释)
     int totalEmit = stats_.emitAccumulator;
-    int emCap = 0;
-    // 窗口上界也严格按maxParticles累加, 不随boost膨胀
+    // #2328 窗口活数化: 旧公式 max(emCap,alive)×2+512 (emCap=全发射器
+    // maxParticles之和)使0~百粒子场景也扫数千~数万槽(实测100粒子60ms/帧,
+    // GPU端defrag/physics/compact三大CS全按窗口跑)。新公式按活数+本帧
+    // 发射请求渐进扩窗 — 依据(安全性论证):
+    //  ① alive含全部子粒子(拖尾/水花/死亡尘/爆星), 每帧增量≤trailHz×dt
+    //    ×alive远小于窗口余量, 渐进扩窗恒领先需求;
+    //  ② 出生槽位>窗口时 cs_emit/cs_lua_spawn 经 atomicMax(maxLiveSlot)
+    //    自动扩窗下帧覆盖(lua路径既有语义, cs_lua_spawn.hlsl头注);
+    //  ③ 烟花爆星单帧需求=壳数×~300 超出渐进量 — 保留烟花容量×8爆发预置
+    //    (首帧爆~8×壳, 剩余跨帧续喷=池紧既有语义, fireworks.hlsl
+    //    "跨帧续喷直至爆星齐全"); 纯烟花场景预置≥旧公式, 无行为倒退。
+    //  ④ 缩窗需连续K帧观测确认(异步快照滞后≤2帧, 防陈旧快照缩窗切活
+    //    粒子); 升窗立即生效。
+    int fwBurstCap = 0;   // 烟花爆发预置容量
     for (const auto& em : emitters_) {
         if (em.type < 0) continue;
-        emCap += std::max(em.maxParticles, 0);
+        int bt = (int)em.type;
+        if (bt >= (int)ParticleType::Count)   // 动态类型按行为域查表
+            bt = ParticleRegistry::instance().behaviorOf(bt);
+        if (bt == (int)ParticleType::Firework)
+            fwBurstCap += std::max(em.maxParticles, 0);
     }
+    if (fwBurstCap > 0) fwBurstCap = std::min(fwBurstCap * 8, maxParticles_);
     int alive = std::max(stats_.activeParticles, 0);
-    // 窗口公式: computed(计数×2)只是量级估计; fwMaxLiveSlot_(defrag帧首收集的
-    // 最大活/待回收索引∪emit新分配索引)作硬下限(语义见GL版注释)
-    int csRange = std::max(emCap, alive) * 2 + 512;
+    // fwMaxLiveSlot_(defrag帧首收集的最大活/待回收索引∪emit新分配索引)
+    // 作硬下限(语义见GL版注释)
+    int csRange = std::max(alive * 2, totalEmit * 2) + 512 + fwBurstCap;
     if (csRange < 512) csRange = 512;
     {
         int mlFloor = (int)fwMaxLiveSlot_ + 64;
         if (csRange < mlFloor) csRange = mlFloor;
     }
     if (csRange > maxParticles_) csRange = maxParticles_;
-    csRangeFloor_ = csRange;
+    // 快升慢降: 缩窗需连续K帧确认(K=3+异步滞后2帧=5帧≈83ms)
+    if (csRange >= csRangeFloor_) {
+        csRangeFloor_ = csRange;
+        csRangeShrinkHold_ = 5;
+    } else if (csRangeShrinkHold_ > 0) {
+        csRangeShrinkHold_--;
+        csRange = csRangeFloor_;    // 观测期保持现窗
+    } else {
+        csRangeFloor_ = csRange;    // 确认缩窗
+        csRangeShrinkHold_ = 5;
+    }
 
     envU.uFrameParams = {dt, (float)csRange,   // CS只处理[0,csRange)范围的粒子
                          env_.viewDeltaX,      // 视图偏移增量X (图片拖动)
@@ -2643,98 +2896,19 @@ void ParticleSystem::update(float dt) {
         clearCsSrvs(dxb::kTAtlas, 16);
     }
 
-    // ---- 帧末回读窗口安全下限/真活数 ----
-    // [81]=maxLiveSlot, [82]=liveCount (defrag真活数, 替代 max-free 伪active)
-    // 供下帧 uploadEmitterData: floor=max(computed, maxLive+64) — 窗口永不切活粒子
+    // ---- #2328 帧末回读已异步化: 下方原R1(counters[81..82]窗口下限/真活数)
+    // + R2(counters全量352B统计/fwSfx事件)同步读(Copy+Map阻塞=每帧CPU↔GPU
+    // 同步点, M档实测把GPU管线延迟折叠为part=50ms)全部删除 —
+    // 改由帧末submitAsyncReadbacks()提交staging快照+EVENT标记,
+    // 下帧pollAsyncReadbacks()零阻塞消费(数据滞后1~2帧, 实例数/统计
+    // 滞后语义与"渲染实例数=上帧分类活数"既有设计同向)。
     tTag("post-emit");
-    {
-        uint32_t hb[2] = {0, 0};
-        readRangeDX(gpu_->readScratch, gpu_->counters.buf,
-                    81 * sizeof(uint32_t), hb, sizeof(hb));
-        fwMaxLiveSlot_ = hb[0];
-        stats_.activeParticles =
-            (hb[1] <= (uint32_t)maxParticles_) ? (int)hb[1] : 0;
-    }
 
-    // 活跃类型掩码: 有发射器的类型必画; 另用emitterAlive粘住仍在消亡的粒子类型
+    // 活跃类型掩码: 有发射器的类型必画; stickyTypes_(异步快照刷新的
+    // emitterAlive粘滞位)并住仍在消亡的粒子类型
     // (满池全类型实例化会把FPS拖到个位数, 故按掩码跳过无发射器/无存活类型)
     uint64_t typeMask = cpuActiveTypeMask();   // 发射器(emitRate>0) ∪ lua spawn批
-
-    // 读取活跃粒子计数 — 仅供UI统计/烟花音效
-    // (GL异步双缓冲读在D3D11的等价: 2Hz节流点同步读352B — Map阻塞
-    // 等价GL GetBufferSubData同步点; 数据比GL双缓冲更新鲜一拍, 统计用途
-    // 语义等价。烟花needSfx当帧事件计数恒同步读 — 与GL一致。)
-    {
-        static int s_counterReadAge = 0;
-        // #2276: 粘滞位=成员stickyTypes_ (per-instance) — 原函数级static被主/FS两实例共享污染
-        const int kReadEvery = 30;          // ~2Hz at 60Hz particle update
-        bool needSfx = (drawTypeMask_ & (1ull << 13)) != 0;
-        for (auto& em : emitters_) {
-            if (em.type == (int)ParticleType::Firework && em.emitRate > 0.0f) { needSfx = true; break; }
-        }
-        if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0 || needSfx) {
-            if (!needSfx) s_counterReadAge = 0;
-            else s_counterReadAge = std::min(s_counterReadAge, kReadEvery);
-            uint32_t cntSnap[88] = {};
-            readRangeDX(gpu_->readScratch, gpu_->counters.buf, 0, cntSnap,
-                        sizeof(cntSnap));
-            stickyTypes_ = 0;
-            for (size_t i = 0; i < emitters_.size() && i < 64; ++i) {
-                uint32_t aliveCnt = cntSnap[2 + i];
-                if (aliveCnt == 0) continue;
-                const auto& em = emitters_[i];
-                if (em.type < 0) continue;
-                int ti = (int)em.type;
-                if (ti >= 0 && ti < kMaxParticleTypes) stickyTypes_ |= (1ull << ti);
-            }
-            if (stats_.activeParticles <= 0) stickyTypes_ = 0;
-            // 残弹音画同步: 壳/hold占位计数(fwKindAlive[71..80])是
-            // "烟花演出未结束"精确信号(语义见GL版注释)
-            if (!(stickyTypes_ & (1ull << 13))) {
-                uint32_t kindAlive = 0;
-                for (int k = 0; k < 10; ++k) kindAlive |= cntSnap[71 + k];
-                if (kindAlive) stickyTypes_ |= (1ull << 13);
-            }
-            // fwSfx残留事件: 非播放窗口读到非零 → 丢弃+清零源counter[66..69]
-            // (语义见GL版注释: needSfx=true恒走同步分支, 与此互斥不吞合法事件)
-            if (!needSfx &&
-                (cntSnap[66] | cntSnap[67] | cntSnap[68] | cntSnap[69])) {
-                uint32_t zeros4[4] = {0, 0, 0, 0};
-                updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
-                       sizeof(zeros4));
-            }
-            // fwSfx事件消费(needSfx路径; 语义见GL版注释)
-            unsigned mortar = needSfx ? cntSnap[66] : 0,
-                     lightB = needSfx ? cntSnap[67] : 0,
-                     heavyB = needSfx ? cntSnap[68] : 0,
-                     crackle = needSfx ? cntSnap[69] : 0;
-            if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热
-            if (mortar | lightB | heavyB | crackle) {
-                // 大slot: 取活跃烟花发射器的最大音量+其位置(3D声源#2077)
-                float vol = 1.0f;
-                float fx = 0.f, fy = 0.f;
-                bool gotVol = false;
-                for (size_t ei = 0; ei < emitters_.size(); ++ei) {
-                    const auto& em = emitters_[ei];
-                    if (em.type != (int)ParticleType::Firework || em.emitRate <= 0.0f) continue;
-                    float v = em.sfxVolume;
-                    if (v < 0.0f) v = 0.0f;
-                    if (v > 1.0f) v = 1.0f;
-                    if (!gotVol || v > vol) {
-                        vol = v; gotVol = true;
-                        fx = em.posX; fy = em.posY;   // 最大音量者定位
-                    }
-                }
-                fireworkSfxSetMasterVolume(vol);
-                fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle, fx, fy);
-                uint32_t zeros4[4] = {0, 0, 0, 0};
-                updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
-                       sizeof(zeros4));
-            }
-            if (needSfx) s_counterReadAge = 0;
-        }
-        typeMask |= stickyTypes_;
-    }
+    typeMask |= stickyTypes_;
     // spawn_batch出生类型并入(无emitter的类型渲染掩码缺口)
     typeMask |= luaSpawnTypeMask_;
     drawTypeMask_ = typeMask ? typeMask : 0ull;
@@ -2748,21 +2922,25 @@ void ParticleSystem::update(float dt) {
     }
     // 渲染实例数 ≥ 本帧物理CS窗口 (csRangeFloor_): fwAllocChild分配限制在窗口内,
     // 活粒子索引恒 < csRange → 烟花/昆虫星尘不再触发满池1M实例化 (满池=2fps)
+    // #2328: emCap全量预置 → 活数+烟花爆发预置渐进(同csRange改造, 依据①~④)
     {
         int aliveR = std::max(stats_.activeParticles, 0);
-        // 基于发射器配置容量(emCap) + 少量余量, 避免GPU处理大量无效instance
-        int emCapR = 0;
-        for (const auto& em : emitters_) {
-            if (em.type < 0) continue;
-            emCapR += std::max(em.maxParticles, 0);
-        }
-        // 昆虫星尘/烟花爆星子粒子窗口由 csRangeFloor_ 保证覆盖
         int extra = 64;
-        int need = std::max(emCapR, aliveR) + extra;
+        int need = std::max(aliveR, totalEmit) + fwBurstCap / 8 + extra;
         if (need < 32) need = 32;
         if (need < csRangeFloor_) need = csRangeFloor_;
         if (need > maxParticles_) need = maxParticles_;
-        renderInstanceCount_ = need;
+        // 快升慢降(同csRange; compact扫描窗口缩错会切活粒子=渲染闪烁)
+        if (need >= renderInstanceCount_) {
+            renderInstanceCount_ = need;
+            renderInstShrinkHold_ = 5;
+        } else if (renderInstShrinkHold_ > 0) {
+            renderInstShrinkHold_--;
+            need = renderInstanceCount_;
+        } else {
+            renderInstanceCount_ = need;
+            renderInstShrinkHold_ = 5;
+        }
     }
 
     // ========================================================================
@@ -2798,40 +2976,13 @@ void ParticleSystem::update(float dt) {
             clearCsUavs(0, 8);
         }
 
-        // C) compact后同步回读本帧真实分类活数。
-        // 性能注: 本回读是每帧CPU↔GPU同步点(D3D11: CopySubresourceRegion
-        // →staging Map阻塞), 其余每帧同步点均已消除; GPU-bound稳态下等价于
-        // 帧节流 — 与GL render()的同步回读同语义(fence/staging+DO_NOT_WAIT
-        // 异步方案在无限帧率/auto-test场景CPU大幅超前GPU时Map永不到达
-        // →draw=0全黑, 已废弃 — 见tryConsumeCompactCounters)。
-        {
-            uint32_t curAlive[4] = {};
-            readRangeDX(gpu_->readScratch, gpu_->aliveCounter.buf, 0,
-                        curAlive, sizeof(curAlive));
-            lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
-            lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
-            lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
-            lastFishAlive_ = (curAlive[3] <= (uint32_t)maxParticles_) ? (int)curAlive[3] : 0;
-        }
-        // #9888 水面事件回读 (与compact计数同点=共享同一GPU排空等待, 零新增
-        // 同步点): 物理CS本帧append的触水事件(浮叶/雹/陨) → 队列 →
-        // 主线程drainWaterDrops→dx11ripples::injectDropAt注入DX水波场
-        if (gpu_->waterEvents.buf) {
-            uint32_t weHdr[4] = {};
-            readRangeDX(gpu_->readScratch, gpu_->waterEvents.buf, 0,
-                        weHdr, sizeof(weHdr));
-            uint32_t nEv = weHdr[0];
-            if (nEv > 64) nEv = 64;
-            if (nEv > 0) {
-                float ev[64 * 4];
-                readRangeDX(gpu_->readScratch, gpu_->waterEvents.buf, 16,
-                            ev, sizeof(ev));
-                std::lock_guard<std::mutex> lk(waterDropMtx_);
-                for (uint32_t e = 0; e < nEv; e++)
-                    pendingWaterDrops_.push_back(
-                        {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3]});
-            }
-        }
+        // C) #2328 compact计数回读已异步化 — 原Copy+Map每帧CPU↔GPU同步点
+        // 删除(M档实测同步等待≈50ms/帧)。last*Alive_由帧首pollAsyncReadbacks
+        // 从快照刷新(滞后1~2帧): draw实例数/排序padded/compact窗口消费同一
+        // 快照成员=天然同帧一致; 爆发帧实例数滞后1~2帧渐进显现(与原
+        // "渲染实例数=上一帧分类活数, 爆发帧1帧滞后"既有语义同向)。
+        // 水面事件(#9888)同点并入快照包(延迟1~2帧, 涟漪视觉无感, 事件
+        // 计数累积零丢失)。
         // 每60帧打印活数趋势 (env FCC_PARTDBG=1启用)
         static int s_partDbgAge = 0;
         static bool s_partDbgInit = false;
@@ -2960,6 +3111,9 @@ void ParticleSystem::update(float dt) {
         luaPipelines_.drainUploads();
         luaPipelines_.dispatchCS(env_.time);
     }
+    // ---- #2328 帧末提交异步回读快照(全链dispatch已入队, 快照=帧末终态;
+    //      Copy×4+fwSfx清零+End标记全异步零阻塞, 下帧起零阻塞消费) ----
+    submitAsyncReadbacks();
     ctx->CSSetShader(nullptr, nullptr, 0);
 }
 

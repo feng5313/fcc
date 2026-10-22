@@ -1267,6 +1267,20 @@ private:
         ID3D11Query* frameQuery = nullptr;
         bool frameQueryPending = false;         // 已End未轮询确认
 
+        // ---- 异步回读ring(#2328) — 消除update()内每帧CPU↔GPU同步点 ----
+        // 帧末提交快照Copy(counters尾部/counters全量/aliveCounter/waterEvents)
+        // +End标记; 下帧起轮询query完成才Map(零阻塞)。未完成=沿用旧快照
+        // (实例数/统计滞后1~2帧, 与"渲染实例数=上一帧分类活数"既有语义同向)。
+        // 事件类counter(fwSfx[66..69])的清零由提交点紧随Copy发出 —
+        // GPU按提交序执行保证快照捕获旧值后重置, 零丢失零重复。
+        struct AsyncRbSlot {
+            ID3D11Buffer* staging = nullptr;   // STAGING 1472B 快照包
+            ID3D11Query* query = nullptr;      // EVENT标记
+            bool pending = false;              // 已提交Copy+End未消费
+        };
+        AsyncRbSlot asyncRb[3];
+        int rbHead = 0;
+
         // ---- mask纹理 (setGround/Water/AtmosMask; flushMaskTextures上传) ----
         // 线性过滤+CLAMP(R8); waterField=RGBA32F点采样(t41)。
         // 对应 ParticleSystem 的 groundMaskTex_/waterMaskTex_/waterFieldTex_/
@@ -1367,6 +1381,24 @@ private:
 #endif
     GPUResources* gpu_ = nullptr;
 
+#ifdef FCC_USE_DX11
+    // === #2328 异步回读ring(3槽) — 消除update()内CPU↔GPU同步回读点 ===
+    // pollAsyncReadbacks(): 帧首轮询, query完成才Map消费快照
+    //   (counters[81..87]窗口下限/活数 + counters全量统计/fwSfx事件 +
+    //    aliveCounter分类活数 + waterEvents水波事件); 未完成零阻塞沿用旧快照。
+    // submitAsyncReadbacks(): 帧末提交快照Copy+End标记(紧随fwSfx清零,
+    //   提交序保证事件零丢失)。槽满未消费时先poll腾槽, 仍满则本帧放弃提交
+    //   (fwSfx不清零=事件在GPU counter累积, 下次快照全量捕获零丢失)。
+    void pollAsyncReadbacks();
+    void submitAsyncReadbacks();
+    // 消费一个已完成槽的快照(Map+解包, poll与submit腾槽共用)
+    void consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot);
+    // 空转早退判定: 0活粒子+0发射请求+无任何pending操作(lua批/kill脉冲/
+    // burst/轨迹) — true时update()跳过全部dispatch与回读(render照常,
+    // 雨丝等程序化pass仍画; 自愈: 发射恢复/批到达下帧自动回全链)。
+    bool idleNoWork();
+#endif
+
     int maxParticles_ = 0;
     // 烟花: killAll/切图后首帧禁止按大 dt 一次打光整份壳配额
     bool fwEmitSoftStart_ = false;
@@ -1376,6 +1408,10 @@ private:
     int csRangeFloor_ = 0;
    // defrag收集的窗口安全下限(最大活/待回收/新分配槽索引, 每帧post-emit回读)
    uint32_t fwMaxLiveSlot_ = 0;
+   // #2328 缩窗观测期(帧): 异步快照滞后≤2帧, 缩窗需连续K帧确认窗外无活
+   // 粒子(升窗立即生效)。killAll随csRangeFloor_一并归零。
+   int csRangeShrinkHold_ = 0;
+   int renderInstShrinkHold_ = 0;
    // GPU积压门控(#2269): 上帧EVENT标记未完成=GPU仍在消化积压队列,
    // 本帧update早退(零dispatch零回读); 索引表+计数保持一致快照对
    int  gpuBacklogSkips_ = 0;    // 连续早退帧数(诊断日志)
