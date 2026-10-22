@@ -30,7 +30,7 @@ cbuffer CB : register(b0) {
     float4 r16;  // 行星3
     float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
     float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
-    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191), z=太阳盘cache就绪(#2316令2)
+    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191), z=保留 (#2335 撤销cache), w=aq档位
     float4 r20;  // x=live闪核振幅, yz=闪点图片UV, w=保留 (#10323 闪电同步)
 };
 #define imageCenter  r0.xy
@@ -74,7 +74,7 @@ cbuffer CB : register(b0) {
 #define agePrev      r18.y
 #define deformOn     r19.x
 #define deformDiv    r19.y
-#define sunCacheOk   r19.z   // (#2316令2) 太阳盘cache就绪位(中低档采样t14)
+// r19.z: 保留 (#2335 太阳盘cache撤销, CB布局不变)
 #define aqMode       r19.w   // #2281 I5 aq档位 (1=低: 云采样双线性降级)
 #define flashCore    r20.x
 #define flashPos     r20.yz
@@ -93,7 +93,6 @@ StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表�
 Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
 StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 主图 VS 同款)
 Texture2D<float4> meanRGTex : register(t13);   // (#2316) 1×1 R16G16F 均值归约(sum,cnt) 零回读直通
-Texture2D sunCacheTex : register(t14);   // (#2316令2) 256²太阳盘cache(中低档:超采样+smoothstep软边)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -598,41 +597,41 @@ float3 starField(float3 rd, float intensity) {
 // 1-cos(1.35°)≈2.8e-4 → 峰值 0.056 比天空背景(0.3-0.5)还暗 = 太阳不可见。
 // disk 归一化 0..1 × HDR 强度 60 (tonemap 后纯白发光体, 边缘线性渐变保留)
 // ----------------------------------------------------------------------------
-// (#2316令2) 中低特效档 cache 采样路径 — 解析式边缘线性渐变带仅
-// ~1px@4K 且斜率 2%/px = 等效硬边走样 = xin"多边形锯齿"根因;
-// cache 256² duv∈[-1,1] (同 moonDisk 正交基参数化), CPU 4×4 超采样
-// + smoothstep 宽过渡带 (~8.5px@4K) + 显式 LOD mip 链三线性 = 天然 AA
-// (SampleLevel 按太阳几何尺寸精确选 mip, 无屏幕梯度指令 — 均匀分支下
-// ddx/ddy 未定义, fxc X4000 根源)。强度链与解析式一致 (trans·disk·60),
-// 档位切换无观感跳变
-// (#10929① 十字光晕): UHD620 上 R8 量化+锐 mip 的过渡带 banding 在
-// 特定角度观感呈放射状 — 过渡带 0.18→0.30 加宽 (量化步进摊薄) + mip
-// 下限 1 (最锐级放弃, 边缘带 ≥2 texel 恒模糊), 十字/banding 类伪影消除
-float3 sunDiskCached(float3 rd, float3 sd, float radius) {
+// (#2335根修) 中低档太阳盘 — 撤销cache纹理链路, 改逐像素解析评估: 十字光晕根因
+// = 笛卡尔mip网格采样的几何各向异性 (径向渐变等照度线退化为轴对齐多边形;
+// 量化无关 — 数值仿真对照 R8=23.2, 满精度浮点纹理=24.0, 逐像素解析=0.17/255;
+// #10929①加宽过渡带只治量化未根治). 形状=原烘焙函数 (lin·smoothstep, kSoft=0.30),
+// 过渡带 footprint 自适应 max(0.30, 1.5·footR): 常规尺寸与原烘焙一致(≈14px@4K),
+// 盘缩小时自动加宽保AA. 纯float逐像素 = 零网格各向异性, 零量化, 零采样成本.
+float sunDiskSoft(float3 rd, float3 sd, float radius) {
+    float sinR = sin(radians(radius));
     float3 up = abs(sd.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
     float3 bx = normalize(cross(up, sd));
     float3 by = cross(sd, bx);
-    float sinR = sin(radians(radius));
-    float2 duv = float2(dot(rd, bx), dot(rd, by)) / sinR;
-    if (dot(duv, duv) > 1.69) return 0.0;   // r>1.3 域外早退 (软边1.3止)
+    float2 duv = float2(dot(rd, bx), dot(rd, by)) / sinR;   // r=1↔盘半径(同原烘焙参数化)
+    float r2 = dot(duv, duv);
+    if (r2 > 1.0) return 0.0;                        // r>1 → lin=0 (同原烘焙分支语义)
     float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0);
-    float mip = clamp(log2(128.0 / max(pxPerRad * sinR, 1.0)), 1.0, 8.0);
-    float disk = sunCacheTex.SampleLevel(samp, duv * 0.5 + 0.5, mip).r;
-    if (disk <= 0.0) return 0.0;
+    float footR = 1.0 / max(pxPerRad * sinR, 1e-3);  // 像素足迹(盘半径单位)
+    float k = max(0.30, 1.5 * footR);
+    float lin = 1.0 - r2;
+    float t = saturate((1.0 + k - sqrt(r2)) / (2.0 * k));
+    float soft = t * t * (3.0 - 2.0 * t);
+    float d = lin * soft;
+    if (d <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    return trans * disk * 60.0;
+    return trans * d * 60.0;   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
 }
 
 float3 sunDisk(float3 rd, float3 sd) {
     float radius = max(sunDiskSize, 0.05);
-    // 中低档且 cache 就绪 → 采样路径; High 档保留解析式 (画质不动);
-    // cache 未就绪(sunCacheOk=0)回退解析式 — 不因烘焙竞态缺太阳。
+    // 中低档 (#2335): 逐像素解析 sunDiskSoft (十字根修); High 档保留原解析式 (画质不动)。
     // ⚠️ 结构说明: "分支中调用+赋值"而非"分支中 return func()" — 后者
     // 触发 fxc X4000 流分析误报 (函数名当未初始化变量), 前者零警告
     float3 cRes = 0.0;
-    if (sunCacheOk > 0.5)
-        cRes = sunDiskCached(rd, sd, radius);
-    if (aqMode < 2.5 && sunCacheOk > 0.5)
+    if (aqMode < 2.5)
+        cRes = sunDiskSoft(rd, sd, radius);
+    if (aqMode < 2.5)
         return cRes;
     float cosR = cos(radians(radius));
     float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);

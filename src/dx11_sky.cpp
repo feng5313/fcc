@@ -121,10 +121,9 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float planet3[4];                            // r16
     float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
-    float deformOn, deformDiv, sunCacheOk, aqMode;   // r19 (#2191 布料变形场跟随;
-                                                 // z=(#2316令2)太阳盘cache就绪位
-                                                 // (中低档采样t14, 0=未就绪回退解析式);
-                                                // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
+    float deformOn, deformDiv, r19zRes, aqMode;   // r19 (#2191 布料变形场跟随;
+                                                  // z=保留(#2335 太阳盘cache撤销);
+                                                 // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
     float flashCore, flashImgX, flashImgY, pad8; // r20 (#10323 live闪核/闪点图片UV)
 };
 
@@ -797,96 +796,6 @@ bool ensureCloudRT(int w, int h, int scalePct) {
 }
 
 
-// ── (#2316 风主令2) 太阳盘 cache 纹理 (中低特效档专用) ──
-// 根因: ps_sky 解析式 sunDisk 的边缘渐变带在盘半径 1.35°/4K≈47px 下
-// 仅 1px 且斜率 ~2%/px = 等效硬边, 单点采样走样 = xin 实测"多边形锯齿"。
-// 方案: 启动 CPU 烘焙 256² R8 cache — duv∈[-1,1] 参数化 (同 moonDisk),
-// 形状 = 解析式小角近似 (1-r²) · smoothstep(1±w) 宽过渡带 (w=0.30 →
-// 纹理 38px ≈ 4K 屏幕 14px 渐变带), 每 texel 4×4 超采样积分 + 全 mip
-// 链 (GenerateMips) → 双线性/三线性采样天然 AA。High 档保留解析式。
-// sunDiskSize 变化时重烘 (当前 1.35 常量, 防御性支持)。
-static ID3D11Texture2D* s_sunCacheTex = nullptr;
-static ID3D11ShaderResourceView* s_sunCacheSrv = nullptr;   // ps_sky t14
-static float s_sunCacheBaked = -1.0f;   // 已烘焙的 sunDiskSize (度)
-static std::atomic<bool> s_sunBakeInflight{false};
-
-// 后台线程: 数据生成 + 主线程投递上传 (#2217 铁律: Create* 归主线程;
-// 256²×4×4 子样本 ≈1M 次平滑求值 <1ms)
-static void bakeSunDiskData(float sizeDeg) {
-    const int N = 256, SS = 4;
-    const float kSoft = 0.30f;   // smoothstep 边缘过渡带宽 (r 域; #10929①
-                                 // 0.18→0.30 量化步进摊薄, UHD620 十字banding)
-    auto px = std::make_shared<std::vector<unsigned char>>(
-        std::vector<unsigned char>((size_t)N * N));
-    for (int y = 0; y < N; y++) {
-        for (int x = 0; x < N; x++) {
-            float acc = 0.0f;
-            for (int sy = 0; sy < SS; sy++) {
-                for (int sx = 0; sx < SS; sx++) {
-                    // texel 中心 + 子样本偏移 → duv ∈ [-1,1]
-                    float u = ((x + (sx + 0.5f) / SS + 0.5f) / N) * 2.0f - 1.0f;
-                    float v = ((y + (sy + 0.5f) / SS + 0.5f) / N) * 2.0f - 1.0f;
-                    float r2 = u * u + v * v;
-                    // 解析式小角近似: disk ≈ 1 - r² (cosA≈1-r²sin²R/2,
-                    // sin²R/(2(1-cosR))=(1+cosR)/2≈1) — 与 High 档解析式
-                    // 视觉分布一致, 档位切换无观感跳变
-                    float lin = 1.0f - r2;
-                    // smoothstep 宽过渡带 (替代解析式 1px 硬边)
-                    float r = sqrtf(r2);
-                    float t = (1.0f + kSoft - r) / (2.0f * kSoft);
-                    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-                    float soft = t * t * (3.0f - 2.0f * t);
-                    float d = (lin > 0.0f) ? lin * soft : 0.0f;
-                    if (d < 0.0f) d = 0.0f;
-                    if (d > 1.0f) d = 1.0f;
-                    acc += d;
-                }
-            }
-            (*px)[(size_t)y * N + x] =
-                (unsigned char)(acc / (SS * SS) * 255.0f + 0.5f);
-        }
-    }
-    fcc::mainThreadPost([px, sizeDeg, N] {
-        if (!g_dx11.device || !g_dx11.context) return;
-        SAFE_RELEASE(s_sunCacheSrv);
-        SAFE_RELEASE(s_sunCacheTex);
-        D3D11_TEXTURE2D_DESC td = {};
-        td.Width = N;
-        td.Height = N;
-        td.MipLevels = 0;   // 0 = 完整 mip 链 (9 级, minification AA)
-        td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT;
-        // GenerateMips 铁律: Bind 必须同时含 RT|SRV + Misc GENERATE_MIPS
-        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-        td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sunCacheTex)))
-            return;
-        // 初始数据走 UpdateSubresource(mip0) + GenerateMips (MipLevels=0
-        // 无法带初始数据数组)
-        g_dx11.context->UpdateSubresource(s_sunCacheTex, 0, nullptr,
-                                          px->data(), N, (UINT)px->size());
-        g_dx11.device->CreateShaderResourceView(s_sunCacheTex, nullptr,
-                                                &s_sunCacheSrv);
-        if (s_sunCacheSrv)
-            g_dx11.context->GenerateMips(s_sunCacheSrv);
-        s_sunCacheBaked = sizeDeg;
-        g_viewer.needsUpdate = true;   // 上传完成唤醒渲染帧
-    });
-}
-
-// 派发后台烘焙 (幂等闸); frame() 内 sunDiskSize 变化时重烘
-static void kickSunCacheBake(float sizeDeg) {
-    if (s_sunCacheSrv && fabsf(s_sunCacheBaked - sizeDeg) < 1e-4f) return;
-    bool idle = false;
-    if (!s_sunBakeInflight.compare_exchange_strong(idle, true)) return;
-    std::thread([sizeDeg] {
-        bakeSunDiskData(sizeDeg);
-        s_sunBakeInflight.store(false);
-    }).detach();
-}
-
 // ── #9631 场景光照评分: 图片平均亮度 (#2316 风主令#10899: GPU直通零回读) ──
 // 16×16 降采样 (ps_mean 内联) → 1×1 (ps_mean_avg GPU 归约 sum/cnt), 4s 懒
 // 刷新 — 自动适配换图; 仅统计图片区域内 texel (旋转忽略, 统计用途),
@@ -1361,7 +1270,7 @@ void warmUpForFirstFrame() {
     double t0 = platformGetTime();
     kickBgCompile();   // #10138 首编后台派发(主线程/本线程都不做秒级编译)
     bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次; 本函数在后台线程)
-    kickSunCacheBake(1.35f);   // (#2316令2) 太阳盘 cache 首烘 (后台, ms级)
+    // (#2335) sunCache盘烘焙撤销 — 中低档太阳盘改shader逐像素解析评估
     // #2271: ensureScene/ensureCloudRT 含设备 Create* 与 immediate context
     // 清RT调用 — 本函数在后台线程, 与主线程渲染/Present 并发=NVIDIA驱动
     // 崩溃路径(#2217/#2228铁律; crash 20261019_101218: 驱动挂起→
@@ -1720,10 +1629,7 @@ void frame() {
     cb.exposure = p.exposure;
     cb.edgeFade = p.edgeFadeSky;          // 天空线框自己的边缘融合
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
-    cb.sunDiskSize = 1.35f;
-    // (#2316令2) 太阳盘 cache 尺寸联动重烘 (当前常量 1.35 防御性支持:
-    // sunDiskSize 变化时后台重 bake <1ms + 主线程重建纹理)
-    kickSunCacheBake(cb.sunDiskSize);
+    cb.sunDiskSize = 1.35f;   // (#2335) 烘焙联动已撤销 — shader逐像素解析, 天然支持变尺寸
     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
     cb.moonI = st.moonI;
     memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
@@ -1879,11 +1785,8 @@ void frame() {
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    // (#2316令2) 太阳盘 cache 就绪位: 中低档且 SRV 就绪才让 ps_sky 采样
-    // t14 (未就绪回退解析式 — 档位语义不因烘焙竞态缺太阳)
-    cb.sunCacheOk = (aq::effectiveMode() != (int)aq::Mode::High &&
-                     s_sunCacheSrv) ? 1.0f : 0.0f;
-    ID3D11ShaderResourceView* srvs[15] = { s_sceneSrv, cloudShow, skySrv,
+    cb.r19zRes = 0.0f;   // (#2335) 保留位 — 太阳盘cache撤销, shader逐像素解析评估
+    ID3D11ShaderResourceView* srvs[14] = { s_sceneSrv, cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -1891,9 +1794,8 @@ void frame() {
                                            s_starCellSrv,
                                            waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
                                                        : skySrv,   // t11 水面mask(#10112 天空优先级最低)
-                                            deformSrv,
-                                            s_meanRGSrv,   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
-                                            s_sunCacheSrv };  // t14 太阳盘cache(#2316令2, High档/未就绪不采样)
+                                             deformSrv,
+                                             s_meanRGSrv };   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     // (#2316 风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
     // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
@@ -1956,8 +1858,7 @@ void frame() {
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
              s_psSky, srvs,
-             (s_starSrv || waterActive || deformSrv || s_meanRGSrv ||
-              s_sunCacheSrv) ? 15 : 8,
+              (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
              s_cbSky, &cb,
              sizeof(cb), scX, scY, scW, scH);
     if (skyLo) {
@@ -1983,8 +1884,6 @@ void shutdown() {
     destroyMeanRT();
     destroySkyLoRT();          // (#2316令1方案①) 低分合成 RT
     SAFE_RELEASE(s_psSkyUp);   // blit PS (热重载链)
-    SAFE_RELEASE(s_sunCacheSrv);   // (#2316令2) 太阳盘 cache
-    SAFE_RELEASE(s_sunCacheTex);
     dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
     SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
     SAFE_RELEASE(s_starSrv);
