@@ -1775,7 +1775,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 95; // v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
+static const uint32_t CACHE_VERSION = 96; // #2336: 白鹤翅黑覆盖-70%(黑区门槛0.62/0.42→0.26/0.06); v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

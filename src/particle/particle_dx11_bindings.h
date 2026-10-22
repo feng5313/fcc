@@ -336,8 +336,10 @@ struct alignas(16) EmitParams {
     F4 uFlowSpawn;                 // +992 #2210 水流源头出生: xy=源点(屏幕px,
                                    //      mask矩形逆流向边中点内缩0.9), zw=屏幕
                                    //      流向单位(模0=未激活; 海洋+flow>0才填)
+    F4 uEmitImgBounds;             // +1008 #2336 物理域中心xy/半宽高zw(世界px,
+                                   //      同cs_physics bounds源env_; zw≤1=不可用)
 };
-static_assert(sizeof(EmitParams) == 1008, "EmitParams=63reg(+uFlowSpawn)");
+static_assert(sizeof(EmitParams) == 1024, "EmitParams=64reg(+uEmitImgBounds#2336)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");

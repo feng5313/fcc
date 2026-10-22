@@ -741,8 +741,9 @@
                 float side3 = (colF3 >= 0.0) ? 1.0 : -1.0;
                 float sp3 = spacing * 1.1;
                 float backD3 = sp3 * (0.7 + colA3 * 0.32);       // 翼外逐级后退(两形同x)
-                // 一字/人字morphing: 仅z侧向收放(6~20s周期, 段末25%平滑过渡)
-                float formPer = 6.0 + frac(flockSeed * 0.617) * 14.0;
+                // 一字/人字morphing: 仅z侧向收放 (#2336周期6~20→3.5~12s加速,
+                // 段末25%平滑过渡)
+                float formPer = 3.5 + frac(flockSeed * 0.617) * 8.5;
                 float phM = frac(time / formPer + flockSeed);
                 float segM = floor(time / formPer + flockSeed);
                 bool lineNowM = frac(sin(segM * 91.7) * 43758.5453) < 0.5;
@@ -764,14 +765,13 @@
                     float wobZ3 = sin(time * 0.13 + flockSeed * 2.1) * 12.0 * pxS;
                     float3 dirW3 = normalize(float3(crossDirXB * 3000.0, wobY3, wobZ3));
                     if(isCrossB){
-                        // 横穿种大盘旋(#10592): y大幅慢摆(方向分量±0.15≈±8.5°,
-                        // 波长~45s) → 大S弧线盘旋横穿(半程y漂移≈图高1/4)
+                        // 横穿种大盘旋(#10592/#2336风主钦定水平横穿为主): 摆幅
+                        // y±4.8°(250)+z±13.1°(700) → 合成峰值≈13.9°<15°上限,
+                        // 大S弧线放缓为近水平微波浪
                         float swayY3 = sin(time * (0.13 + frac(flockSeed * 0.37) * 0.05)
-                                           + flockSeed * 2.3) * 450.0;
-                        // 大盘旋(风主#10592强化): 水平面航向慢摆±18°级(1000/3000)
-                        // =迁徙大S弧线盘旋; 旧z摆≈7px只有莫名小转弯
+                                           + flockSeed * 2.3) * 250.0;
                         float swayZ3 = sin(time * (0.10 + frac(flockSeed * 0.29) * 0.04)
-                                           + flockSeed * 1.7) * 1000.0;
+                                           + flockSeed * 1.7) * 700.0;
                         dirW3 = normalize(float3(crossDirXB * 3000.0, swayY3, swayZ3));
                     }
                     anchorVelB = dirW3 * maxSpdB;
@@ -780,10 +780,11 @@
             } else {
                 // 单鸟: 恒速直线横穿 (arrive-seek远目标→恒速巡航)
                 if(isCrossB){
-                    // 白鹤大盘旋横穿: 大幅慢摆弧线(优雅慢弧物种特征强化)
+                    // 白鹤慢弧横穿(#10592/#2336水平横穿为主): 摆幅限至合成峰值
+                    // ≈13.9°<15° (y±4.8°+z±13.1°)
                     float swayS5 = sin(time * (0.11 + frac(seed * 0.31) * 0.06)
-                                       + seed * 6.2832) * 450.0;
-                    float swayZ5 = sin(time * 0.11 + seed * 3.1) * 1000.0;   // 大盘旋航向摆
+                                       + seed * 6.2832) * 250.0;
+                    float swayZ5 = sin(time * 0.11 + seed * 3.1) * 700.0;    // 航向慢摆
                     targetB = pos + normalize(float3(crossDirXB * 3000.0, swayS5, swayZ5)) * 400.0;
                 } else {
                     targetB = pos + float3(crossDirXB * 3000.0, 0.0, 0.0);
@@ -808,8 +809,8 @@
                 // 椭圆锚速标定: 鸽|v|∈[0.6,1.35]×巡航均值0.9×, 雀[0.56,1.42]×均值1.0×)。
                 // 椋鸟(#2327): 恢复2.6/s+限幅1.35×=强边界(无落群孤鸟, 群缘清晰;
                 // 增益略升=群体一致咬合相干槽位, 抑制追槽抖动=去"蚊群"感)。
-                // mode3: 链式跟随温和追赶 — velDes=锚速+槽位恢复×0.35
-                // (追赶温和±, 稳态误差→0即恒速; cap/末级1.12×吸收瞬态)。
+                // mode3: 链式跟随 — velDes=锚速+槽位恢复 (#2336入群加速: 增益
+                // 0.35→1.0, m3/横穿群cap 1.12→1.45×; 常规群1.12×不变)。
                 bool m3FlockB = (emitModeB==3 || isCrossB);
                 float slotKB = (bsv==7) ? headKbB7 : 1.6;
                 if(boidsMemB7){
@@ -817,7 +818,7 @@
                     // — 不走锚速+槽位恢复(成员无槽位; 速度匹配=群速自适应)
                     velDesB = boidsDirB7 * boidsSpdB7;
                 } else {
-                    velDesB = m3FlockB ? anchorVelB + toTargetB * 0.35
+                    velDesB = m3FlockB ? anchorVelB + toTargetB * 1.0
                               : anchorVelB + toTargetB * slotKB;
                 }
                 if(m3FlockB){
@@ -829,9 +830,10 @@
                 // 椋鸟v10限幅: 掉队追锚1.8×; 头鸟1.15×(旧1.35×=270px/s≫成员
                 // 上限180px/s, 波前拉扯撕裂=v10a夹角77°来源之一); boids成员
                 // 1.35×(spdN≤0.9×巡航不被削, 涌动加速留裕量); 常规编队1.12×
+                // (#2336 m3/横穿群1.45×: 入群追赶增益1.0需速度裕量)
                 float capB = maxSpdB * ((bsv==7)
                             ? (chase7 ? 1.8 : (boidsMemB7 ? 1.35 : 1.15))
-                            : 1.12);
+                            : (m3FlockB ? 1.45 : 1.12));
                 float vdLenB = length(velDesB);
                 if(vdLenB > capB) velDesB *= capB / vdLenB;
             } else {

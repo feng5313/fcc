@@ -855,8 +855,9 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
                 b = bwMixf(b, 0.24f, irid * 0.30f);
             }
             if (variant == 4) {
-                // 白鹤(照图): 白覆羽+后缘黑次级飞羽大区(v低=后缘, 黑区占翅面近半), 翼尖略淡
-                float sec = bwSmooth(0.62f, 0.42f, v);
+                // 白鹤(照图): 白覆羽+后缘黑次级飞羽 — #2336黑覆盖-70%(门槛下移,
+                // 黑区缩到后缘窄带, 平均黑权重≈原30%), 翼尖略淡
+                float sec = bwSmooth(0.26f, 0.06f, v);
                 sec *= 0.85f + 0.15f * bwSmooth(0.85f, 0.55f, u);
                 r = bwMixf(r, 0.10f, sec);
                 g = bwMixf(g, 0.10f, sec);

@@ -7,21 +7,29 @@ if(pt==5u){
     // (椋鸟7不横穿#2327 — murmuration涌现鸟浪; 同群≥4只即从群背缘出生
     // (#10927/#10931直接成群无孤鸟), 仅最初几只走发射盒; 满群后无常规新生)
     // 批方向hash(批周期32~48s+发射器seed): 同批同向, 前进出口销毁,
-    // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(60~260px
-    // 随机), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
+    // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(40~120px随机,
+    // 物理域上半部#2336), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
     // 槽 — 鱼swimPhase/水花相位与鸟互斥, CS物理鸟块读extra.w定航向)
     {
         int bsv5 = int(min(variant, 9u));
         int emitMode5 = int(e.extraParams.x + 0.5);
         if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 9)){
-            float batchPer5 = 32.0 + frac(float(em) * 0.371) * 16.0;
+            // (#2336 发射时机18~28s加快; 出生带60~260→40~120px缩小=快速成阵)
+            float batchPer5 = 18.0 + frac(float(em) * 0.371) * 10.0;
             float batchNo5 = floor(uElapsedTime / batchPer5);
             float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
                                 * 43758.5453) > 0.5) ? 1.0 : -1.0;
             float boxHalfX5 = abs(e.sizeDir.x) * 0.5;
-            pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 60.0 + rnd() * 200.0);
+            pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 40.0 + rnd() * 80.0);
+            // #2336 出生点=物理域上半部: y在[中心+4%..顶部-6%]带内rnd重映射
+            // (世界y向上; uEmitImgBounds zw≤1=域信息不可用时保持原盒采样)
+            if(uEmitImgBounds.w > 1.0){
+                float yLo5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.04;
+                float yHi5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.94;
+                pos.y = lerp(yLo5, yHi5, rnd());
+            }
             dir = normalize(float3(dirX5, (rnd() - 0.5) * 0.18,
-                                   (rnd() - 0.5) * 0.35));
+                                   (rnd() - 0.5) * 0.25));
             sp = max(sp, 40.0);
             birdCross5 = dirX5;
         } else if(bsv5 == 7 && emitMode5 != 3){
