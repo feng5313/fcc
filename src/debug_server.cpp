@@ -1263,6 +1263,7 @@ void acceptLoop(int port) {
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #include <d3d11.h>
+#include "adaptive_quality.h"  // (#2329) effectsDisabled: 直渲快速路径判定(screenshot数据源)
 // 项目不链 uuid.lib — 本地 GUID(同 dx11_context.cpp)
 static const IID IID_ID3D11Texture2D_ = {
     0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c }};
@@ -1734,20 +1735,32 @@ void debugServerCaptureFrameTick() {
         // ── 提交阶段(每请求一次): 建staging+提交CopySubresourceRegion ──
         // 数据源: fullFrame=backbuffer(含ImGui, 本tick在Present前, Copy排在本帧
         // flip之前); 否则sceneTex(自有离屏场景RT, 无flip交互)。
+        // (#2329) 直渲快速路径修正: 特效全禁时主循环直画backbuffer跳过sceneTex
+        // 中转(dx11UseDirectBackbuf, 与aq::effectsDisabled()同源判定) — 此时
+        // sceneTex为旧帧/初始黑, default变体同样改用backbuffer(本帧完整内容,
+        // Present前时点含UI; imgRect裁剪像素域与sceneTex一致)。
         s_copySubmitT = steadyNow();
-        if (fullFrame) {
-            ID3D11Texture2D* bb = nullptr;
-            HRESULT hrb = dx.swapChain->GetBuffer(
-                0, IID_ID3D11Texture2D_, (void**)&bb);
-            if (FAILED(hrb) || !bb) { fail(); return; }
+        const bool useBackbuffer =
+            fullFrame || aq::effectsDisabled();  // #2329 直渲路径数据源适配
+        ID3D11Texture2D* srcTex = nullptr;
+        if (useBackbuffer) {
+            HRESULT hrb =
+                dx.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&srcTex);
+            if (FAILED(hrb) || !srcTex) { fail(); return; }
+        } else {
+            if (!dx.sceneTex) { fail(); return; }
+            srcTex = dx.sceneTex;
+            srcTex->AddRef();  // 统一生命周期(下方Release)
+        }
+        {
             D3D11_TEXTURE2D_DESC d;
-            bb->GetDesc(&d);
+            srcTex->GetDesc(&d);
             const int W = (int)d.Width, H = (int)d.Height;
             x = x < 0 ? 0 : (x >= W ? W - 1 : x);
             y = y < 0 ? 0 : (y >= H ? H - 1 : y);
             w = (w <= 0 || x + w > W) ? (W - x) : w;
             h = (h <= 0 || y + h > H) ? (H - y) : h;
-            if (w <= 0 || h <= 0) { bb->Release(); fail(); return; }
+            if (w <= 0 || h <= 0) { srcTex->Release(); fail(); return; }
             if (!s_staging || s_stW != w || s_stH != h) {
                 if (s_staging) { s_staging->Release(); s_staging = nullptr; }
                 D3D11_TEXTURE2D_DESC sd = d;
@@ -1759,36 +1772,7 @@ void debugServerCaptureFrameTick() {
                 sd.MiscFlags = 0;
                 if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &s_staging)) ||
                     !s_staging) {
-                    bb->Release();
-                    fail(); return;
-                }
-                s_stW = w; s_stH = h;
-            }
-            D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
-                           (UINT)(x + w), (UINT)(y + h), 1u };
-            dx.context->CopySubresourceRegion(s_staging, 0, 0, 0, 0, bb, 0,
-                                              &box);
-            bb->Release();
-        } else {
-            if (!dx.sceneTex) { fail(); return; }
-            D3D11_TEXTURE2D_DESC d;
-            dx.sceneTex->GetDesc(&d);
-            const int W = (int)d.Width, H = (int)d.Height;
-            x = x < 0 ? 0 : (x >= W ? W - 1 : x);
-            y = y < 0 ? 0 : (y >= H ? H - 1 : y);
-            w = (w <= 0 || x + w > W) ? (W - x) : w;
-            h = (h <= 0 || y + h > H) ? (H - y) : h;
-            if (w <= 0 || h <= 0) { fail(); return; }
-            if (!s_staging || s_stW != w || s_stH != h) {
-                if (s_staging) { s_staging->Release(); s_staging = nullptr; }
-                D3D11_TEXTURE2D_DESC sd = d;
-                sd.Width = (UINT)w; sd.Height = (UINT)h;
-                sd.MipLevels = 1; sd.ArraySize = 1;
-                sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
-                sd.Usage = D3D11_USAGE_STAGING;
-                sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                sd.MiscFlags = 0;
-                if (FAILED(dx.device->CreateTexture2D(&sd, nullptr, &s_staging)) || !s_staging) {
+                    srcTex->Release();
                     fail(); return;
                 }
                 s_stW = w; s_stH = h;
@@ -1796,14 +1780,15 @@ void debugServerCaptureFrameTick() {
             D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
                            (UINT)(x + w), (UINT)(y + h), 1u };
             dx.context->CopySubresourceRegion(s_staging, 0, 0, 0, 0,
-                                              dx.sceneTex, 0, &box);
-        }   // !fullFrame
+                                              srcTex, 0, &box);
+        }   // 数据源分支
+        srcTex->Release();
         dx.context->Flush();   // DO_NOT_WAIT前提: 确保Copy已提交GPU队列
                                // (运行时批处理未Flush时Map可能永远WAS_STILL_DRAWING)
         s_subW = w; s_subH = h; s_subFull = fullFrame;   // 轮询期参数快照
         s_stage = 1;
-        dbgPrint("[snapDiag] copy submitted %dx%d full=%d\n", w, h,
-                 (int)fullFrame);
+        dbgPrint("[snapDiag] copy submitted %dx%d full=%d src=%s\n", w, h,
+                 (int)fullFrame, useBackbuffer ? "backbuffer" : "sceneTex");
         // 落到下方Map轮询(首帧即尝试, GPU闲时同帧完成)
     }
     if (s_stage == 1) {
