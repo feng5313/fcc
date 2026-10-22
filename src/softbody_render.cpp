@@ -2584,24 +2584,18 @@ void drawPerfPanel() {
     static const char *modeNames[5] = {"none", "low", "mid", "high", "auto"};
     int m = aq::mode();
     const char *mn = (m >= 0 && m <= 4) ? modeNames[m] : "?";
-    float ema = aq::emaFrameMs();
     bool shadowOffNow = aq::shadowOff();
     ImGui::Text("Mode        %-5s level=%d/12  shadow=%s  particles=x/%d  "
                 "rippleCap=%d",
                 mn, ad.level, shadowOffNow ? "off" : "on", ad.particleLevel,
                 ad.rippleCap);
     if (m == (int)aq::Mode::Auto) {
-      ImGui::Text("EMA         %6.2f ms   target %.2f ms  %s", ema,
-                  ad.targetFrameMs,
-                  ema > ad.targetFrameMs * 1.08f
-                      ? "SLOW(degrade)"
-                      : (ema < ad.targetFrameMs * 0.85f ? "fast(recover)" : "ok"));
-      ImGui::Text("Degrade     fuse=%d ineffective=%d  lastDegradeEMA=%.2fms",
-                  (int)ad.degradeFuse, ad.ineffectiveDegrades,
-                  ad.emaAtLastDegrade);
-      if (ad.degradeFuse)
-        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f),
-                           "             (bottleneck outside degrade chain)");
+      // #2344: 1秒窗口平均帧率驱动; 来回调节固定后冻结决策
+      ImGui::Text("Auto        fx=%s  1s avg %5.1f fps  up>%.0f down<%.0f",
+                  modeNames[ad.autoFx], ad.windowFps, ad.upFps, ad.downFps);
+      ImGui::TextDisabled("            %s", ad.autoFixed
+                          ? "(oscillation fixed, decisions frozen)"
+                          : "(1s-window driven)");
     } else {
       ImGui::TextDisabled("             (fixed mode, auto decisions frozen)");
     }

@@ -391,7 +391,7 @@ void Env::initBuiltins() {
             [] { return (long long)aq::mode(); },
             [](long long v) {
                 int m = (int)v;
-                if (m < 0 || m > 4 || aq::fastRenderBypass()) return;
+                if (m < 0 || m > 4 || aq::fxSwitchLocked()) return;
                 // setMode→setSbDiv→meshHook 涉 D3D 网格重建 → 主线程路由
                 // (与信息栏切换 input_handler 同路径: setMode+persist)
                 fcc::mainThreadPost([m] {

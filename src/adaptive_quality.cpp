@@ -1,10 +1,13 @@
 // ============================================================================
-// adaptive_quality.cpp — 弱GPU自适应画质实现
+// adaptive_quality.cpp — 特效级别与自动调节实现
 //
-// 状态机: level 0..15 单调降级 / 迟滞恢复。
-// 帧时长EMA(α=1/30) vs 目标帧时长(60fps→16.67ms):
-//   EMA > 目标×1.08 持续 → 降一档(冷却2.5s)
-//   EMA < 目标×0.72 持续 → 升一档(冷却8s, 恢复后余量充足)
+// 自动模式状态机 (#2344):
+//   档位 = 无(0)/低(1)/中(2)/高(3), 对应固定档 profile 参数。
+//   1秒窗口平均帧率:
+//     > 120fps → 升一档   < 36fps → 降一档
+//   来回调节检测: 连续2次方向反转(降-升-降 / 升-降-升) = 在两档间振荡
+//   → 固定于振荡对中较低档位, 冻结自动决策(切换模式后重置)。
+//   节奏: 启动2s宽限; 每次调整后2s冷却(网格/粒子重建稳定期)。
 // ============================================================================
 #include "adaptive_quality.h"
 
@@ -18,6 +21,7 @@
 #include "particle/particle_ui.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
@@ -50,7 +54,7 @@ namespace aq {
 
 namespace {
 
-// ── 降级链定义 ──────────────────────────────────────────────────────────
+// ── 降级链定义(档位profile的内部实现粒度) ─────────────────────────────────
 // L1  阴影 off
 // L2..L4  粒子数 1/2, 1/4, 1/8 (每emitter最低3)
 // L5  水波 res ≤ 512
@@ -59,25 +63,38 @@ namespace {
 // L10..L12 柔体 div orig÷2/÷4/÷8 (最低32)
 constexpr int kMaxLevel = 12;
 
+// ── 自动调节规则参数 (#2344) ─────────────────────────────────────────────
+constexpr double kUpFps = 120.0;        // 1秒平均帧率高于此值 → 升一档
+constexpr double kDownFps = 36.0;       // 1秒平均帧率低于此值 → 降一档
+constexpr double kStartGraceSec = 2.0;  // 启动宽限(加载期帧率噪声)
+constexpr double kAdjCooldownSec = 2.0; // 调整后冷却(网格/粒子重建稳定期)
+
 // ── 状态 ────────────────────────────────────────────────────────────────
 bool s_inited = false;
 bool s_stress = false;
-double s_targetFrameMs = 1000.0 / 60.0; // 16.67ms
-double s_emaFrameMs = 0.0;
-double s_lastDegradeT = -1e9;
-double s_lastRecoverT = -1e9;
 int s_level = 0;
 int s_particleLevel = 0; // 0=全量 1=÷2 2=÷4 3=÷8
 MeshDivHook s_meshHook = nullptr;
 
-// 降级有效性追踪 — 记录每次降级前的EMA，若连续降级EMA无改善(瓶颈在降级链之外)
-// 则停止继续降级(避免视觉白白损失)，并把恢复门槛从绝对值改为相对比较。
-double s_emaAtLastDegrade = 0.0;   // 上次降级时刻的EMA
-int s_ineffectiveDegrades = 0;     // 连续无效降级计数(EMA改善<3%)
-bool s_degradeFuse = false;        // 降级熔断: 瓶颈在链外时停降, EMA显著改善才解除
-
 // 特效级别模式 (None/Low/Mid/High/Auto)
 int s_mode = (int)Mode::Auto;
+
+// ── 自动模式状态(主线程写; autoFx/autoFixed 供安装线程读 → atomic) ──
+std::atomic<int> s_autoFx{(int)Mode::High}; // 自动模式当前档位 0..3
+std::atomic<bool> s_autoFixed{false};       // 来回调节已固定, 冻结决策
+int s_autoBaseline = (int)Mode::High;       // 起步档(安装程序=低, 普通=高)
+// 来回调节检测: 滚动记录最近两次调节的方向/起点/时刻,
+// 最近三次方向严格交替(A,B,A)且时间连续(≤120s) = 在两档间弹跳。
+int s_lastAdjDir = 0;      // 上次调节方向 +1升/-1降/0无
+int s_lastAdjFrom = -1;    // 上次调节的起始档位
+double s_lastAdjT = 0.0;   // 上次调节时刻(冷却+交替时效判据)
+int s_prevDir2 = 0;        // 上上次调节方向(交替检测窗口)
+double s_prevDir2T = 0.0;  // 上上次调节时刻
+
+// ── 1秒窗口帧率统计 ──
+int s_winFrames = 0;
+double s_winElapsed = 0.0;
+double s_lastWinFps = 0.0; // 最近完成窗口的平均帧率(诊断)
 
 // 原始值记录(首次降级时抓取, 恢复精确还原)
 int s_origClothDiv = 0;
@@ -235,7 +252,7 @@ void setSbDiv(int div) {
     }
 }
 
-// ── 幂等应用档位 ────────────────────────────────────────────────────────
+// ── 幂等应用链档位 ──────────────────────────────────────────────────────
 // force=true: 直接设置目标档(固定档位切换用); false: 常规升降档
 // 阴影开关状态(s_shadowOff)唯一同步点: 自动tick升降档/固定档位切换/
 // 启动档位应用全部经由本函数 → 档位与阴影状态永不脱节。
@@ -283,16 +300,16 @@ void applyLevelEx(int lv, double now, bool force) {
              now);
 }
 
-void applyLevel(int lv, double now) { applyLevelEx(lv, now, false); }
-
-// 固定档位直接参数化 — 粒子倍率/水波cap/布料div/柔体div
-//   低  = 粒子×1/8(最低3) 水波256 布料16 柔体32 阴影off
-//   中  = 粒子×1/2(最低3) 水波512 布料÷2  柔体÷2  阴影off
-//   高  = 全开(原始值)
-void applyModeProfile() {
+// ── 档位 profile — 粒子倍率/水波cap/布料div/柔体div/阴影 ────────────────
+//   无  = 特效全禁(渲染旁路+清粒子)
+//   低  = 粒子×1/8(最低3) 水波256 布料16 柔体32 阴影off  (链L12)
+//   中  = 粒子×1/2(最低3) 水波512 布料÷2  柔体÷2  阴影off (链L2+覆盖)
+//   高  = 全开(原始值)                                    (链L0)
+void applyFxProfile(int fx) {
+    fx = std::clamp(fx, 0, 3);
     double t = platformTimeNow();
     auto *ui = particles::g_particleUI;
-    switch ((Mode)s_mode) {
+    switch ((Mode)fx) {
         case Mode::None:
             // 特效全禁: 粒子渲染/更新/水波/布料柔体由 effectsDisabled() 旁路
             if (s_level != 0) applyLevelEx(0, t, true);
@@ -317,15 +334,66 @@ void applyModeProfile() {
             applyLevelEx(0, t, true); // 全开=还原原始值(粒子×1)
             break;
         case Mode::Auto:
-            // 还原全开基线, 由 tick 重新评估(EMA已有数据, 冷却后开始调整)
-            applyLevelEx(0, t, true);
-            s_lastDegradeT = -1e9;
-            s_lastRecoverT = -1e9;
-            s_emaAtLastDegrade = 0.0;
-            s_ineffectiveDegrades = 0;
-            s_degradeFuse = false; // 切换模式重置熔断
-            break;
+            break; // 不可达(上方clamp到0..3)
     }
+}
+
+void applyModeProfile() {
+    if ((Mode)s_mode == Mode::Auto) applyFxProfile(s_autoFx.load());
+    else applyFxProfile(s_mode);
+}
+
+// 自动调节追踪器复位(进入自动模式/固定后调用)
+// keepFixed=true: 保留 s_autoFixed(固定落定时刻)
+void resetAutoTrackers(double now, bool keepFixed) {
+    s_winFrames = 0;
+    s_winElapsed = 0.0;
+    s_lastAdjDir = 0;
+    s_lastAdjFrom = -1;
+    s_lastAdjT = now;
+    s_prevDir2 = 0;
+    s_prevDir2T = 0.0;
+    if (!keepFixed) s_autoFixed.store(false);
+}
+
+const char* fxName(int fx) {
+    static const char* names[4] = {"无", "低", "中", "高"};
+    return (fx >= 0 && fx <= 3) ? names[fx] : "?";
+}
+
+// 自动模式档位调整(主线程)
+//   target=目标档位 dir=+1升/-1降 fps=触发窗口的平均帧率
+// 来回调节检测: 最近三次调节方向严格交替(降-升-降 / 升-降-升)且每次
+// 距今≤120s = 在两档间弹跳(边界档帧率跨阈值的单步振荡) → 固定于振荡对
+// 中较低档 min(上次起点, 当前档)。多步同向阶段(图片内容切换/性能缓变)
+// 天然不触发(连续同向打破交替); 缓变热节流(半周期≤120s)同样可检出。
+void adjustAuto(int target, int dir, double fps, double now) {
+    int cur = s_autoFx.load();
+    const bool recent1 =
+        s_lastAdjDir != 0 && (now - s_lastAdjT) <= 120.0;
+    const bool recent2 =
+        s_prevDir2 != 0 && (now - s_prevDir2T) <= 120.0;
+    if (recent1 && recent2 && s_prevDir2 != s_lastAdjDir &&
+        dir == s_prevDir2) {
+        int low = std::min(s_lastAdjFrom, cur); // 振荡对中的低档
+        dbgPrint("[自适应画质] 检测到来回调节, 固定档位: %s (1s平均 %.1ffps)\n",
+                 fxName(low), fps);
+        s_autoFx.store(low);
+        applyFxProfile(low);
+        s_autoFixed.store(true);
+        resetAutoTrackers(now, /*keepFixed=*/true);
+        return;
+    }
+    // 滚动记录: 上次 → 上上次, 本次 → 上次
+    s_prevDir2 = s_lastAdjDir;
+    s_prevDir2T = s_lastAdjT;
+    s_lastAdjDir = dir;
+    s_lastAdjFrom = cur;
+    s_lastAdjT = now;
+    s_autoFx.store(target);
+    applyFxProfile(target);
+    dbgPrint("[自适应画质] 自动调节 %s: %s→%s (1s平均 %.1ffps)\n",
+             dir > 0 ? "升档" : "降档", fxName(cur), fxName(target), fps);
 }
 
 } // namespace
@@ -335,52 +403,69 @@ void applyModeProfile() {
 // ============================================================================
 // (s_shadowOff 声明已上移至匿名namespace applyLevelEx 之前 — 档位唯一同步点)
 
-void init(double targetFps, bool stressTest) {
+void init(bool stressTest, bool installerMode) {
     s_stress = stressTest;
-    // 压测两阶段: 阶段1(5~20s)目标240fps(真机不可达)驱动全链降级;
-    // 阶段2(20s后)目标切回60fps验证逐档恢复(见 tick)
-    if (targetFps <= 1.0) targetFps = 60.0;
-    if (s_stress) targetFps = 240.0;
-    s_targetFrameMs = 1000.0 / targetFps;
+    // 安装程序: 低特效起步向上试探(安全基线); 普通运行: 高特效起步
+    s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;
+    s_autoFx.store(s_autoBaseline);
     s_inited = true;
-    s_emaFrameMs = s_targetFrameMs; // 从目标值起步, 避免启动期误判
-    dbgPrint("[自适应画质] 启用 目标=%.0ffps%s\n",
-             1000.0 / s_targetFrameMs, s_stress ? " (压测模式)" : "");
+    dbgPrint("[自适应画质] 启用 自动起步档=%s%s\n", fxName(s_autoBaseline),
+             s_stress ? " (压测模式)" : "");
     applyModeProfile(); // 持久化的模式立即生效
+    resetAutoTrackers(platformTimeNow(), false);
+}
+
+// 特效全禁判定: 固定档=无, 或自动模式降到无档
+static bool effectsDisabledCore() {
+    if ((Mode)s_mode == Mode::None) return true;
+    return (Mode)s_mode == Mode::Auto && s_autoFx.load() == 0;
 }
 
 bool shadowOff() {
     // 无档=特效全禁(含阴影); 其余按级别
-    if ((Mode)s_mode == Mode::None) return true;
+    if (effectsDisabledCore()) return true;
     return s_shadowOff;
 }
 int rippleResCap() {
-    if ((Mode)s_mode == Mode::None) return 64; // 最低(实际不跑: shouldRun已旁路)
+    if (effectsDisabledCore()) return 64; // 最低(实际不跑: shouldRun已旁路)
     return s_rippleCap;
 }
 bool active() { return s_level > 0; }
-bool effectsDisabled() { return (Mode)s_mode == Mode::None; }
+bool effectsDisabled() { return effectsDisabledCore(); }
 
 // 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
-bool msaaOff() { return (Mode)s_mode == Mode::None; }
+bool msaaOff() { return effectsDisabledCore(); }
 int mode() { return s_mode; }
+
+int autoFx() {
+    if ((Mode)s_mode != Mode::Auto) return s_mode;
+    return s_autoFx.load();
+}
+
+bool autoFixed() {
+    return (Mode)s_mode == Mode::Auto && s_autoFixed.load();
+}
+
+// 特效级别切换禁止: 安装程序写入的硬件性能不足标志 或 无GPU快速渲染模式
+bool fxSwitchLocked() {
+    if (g_config.fxHwInsufficient) return true;
+    return fastRenderBypass();
+}
 
 int effectiveMode() {
     if ((Mode)s_mode != Mode::Auto) return s_mode;
-    // Auto: 按降级级别映射等效渲染档 (跳变档 L2→Mid, L7→Low)
-    if (s_level >= 7) return (int)Mode::Low;
-    if (s_level >= 2) return (int)Mode::Mid;
-    return (int)Mode::High;
+    return s_autoFx.load();
 }
 
-// 等效渲染跳变档: 降到 L2/L7 时天空云RT/海洋档位等渲染成本大幅变化
-// (effectiveMode 映射), 与链内微调档(纯阴影/粒子/水波)不同质。
-static bool isRenderJumpLevel(int lv) { return lv == 2 || lv == 7; }
+// 链档位(tooltip 显示): 无=12 低=7(低档渲染区间) 中=2 高=0
 int currentLevel() {
-    if ((Mode)s_mode == Mode::None) return kMaxLevel;
+    if (effectsDisabledCore()) return kMaxLevel;
+    if ((Mode)s_mode == Mode::Auto) {
+        static const int map[4] = {kMaxLevel, 7, 2, 0};
+        return map[s_autoFx.load()];
+    }
     return s_level;
 }
-float emaFrameMs() { return (float)s_emaFrameMs; }
 
 // 无GPU(快速渲染模式)查询 — 信息栏特效开关按实际状态显示/禁切换。
 // g_fastRenderMode 声明于 dx11_context.h(整体在 FCC_USE_DX11 内), GL 构建恒 false。
@@ -396,11 +481,22 @@ void setMeshDivHook(MeshDivHook hook) { s_meshHook = hook; }
 void setMode(int m) {
     if (m < 0 || m > (int)Mode::Auto) m = (int)Mode::Auto;
     if (m == s_mode) return;
+    int prev = s_mode;
     s_mode = m;
     static const char* names[5] = {"无", "低", "中", "高", "自动"};
     dbgPrint("[aqDiag] setMode(%d %s) 入口 level=%d pLv=%d origN=%zu\n",
              m, names[m], s_level, s_particleLevel, s_origMaxParticles.size());
-    applyModeProfile();
+    if ((Mode)m == Mode::Auto) {
+        // 延续切换前的固定档起步(连续性, 避免弱机重复过载试探);
+        // 前值无效(如首启)回基线
+        int start = (prev >= 0 && prev <= 3) ? prev : s_autoBaseline;
+        s_autoFx.store(start);
+        applyModeProfile();
+        resetAutoTrackers(platformTimeNow(), false);
+        dbgPrint("[自适应画质] 自动模式起步档=%s\n", fxName(start));
+    } else {
+        applyModeProfile();
+    }
 }
 
 void tick(double /*frameSec*/, double curTime) {
@@ -425,133 +521,45 @@ void tick(double /*frameSec*/, double curTime) {
     double frameMs = (curTime - s_prevFrameStart) * 1000.0;
     s_prevFrameStart = curTime;
 
-    // 异常帧(窗口遮挡/系统休眠/断点): 丢弃不进EMA
+    // 异常帧(窗口遮挡/系统休眠/断点): 丢弃不进窗口
     if (frameMs <= 0.0 || frameMs > 200.0) return;
-
-    // 启动噪声治理 — 预加载器后台解码大图(DCT 6000x4000)会把主循环
-    // 单帧拖到 100~220ms, EMA(τ≈0.5s)需数秒消化, 导致稳态误判过早降级。
-    // 对 >3×目标 的帧降低权重(1/8), 尖峰仍可见但不再淹没稳态。
-    double alpha = 1.0 / 30.0;
-    if (frameMs > s_targetFrameMs * 3.0) alpha = 1.0 / 240.0;
-    s_emaFrameMs += alpha * (frameMs - s_emaFrameMs);
 
     // 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
     reapplyParticleLevelIfNeeded();
 
-    // ── 启动期快速降档通道 (#2233) ──
-    // EMA(τ≈0.5s)在低帧率下需30+帧爬升(5fps≈6s), 叠加下方5s启动门禁
-    // 与2.5s降档冷却 = 出图后GPU实时过载(4K全特效 sky+ocean 51ms/帧)
-    // 掉帧持续5~8s才充分降档 — "出图后卡顿几秒"的根因。
-    // 连续8帧>目标×1.6 视为实时过载(区别于解码尖峰: 后台解码大图是
-    // 单帧100~220ms尖峰非连续慢), 立即降一档, 冷却1s。异常帧(>200ms)
-    // 已被上方丢弃不进计数; EMA照常更新供稳态决策/面板显示。
-    {
-        static int s_overloadRun = 0;
-        const bool autoMode = (Mode)s_mode == Mode::Auto;
-        if (autoMode && frameMs > s_targetFrameMs * 1.6) {
-            if (++s_overloadRun >= 8 && s_level < kMaxLevel &&
-                !s_degradeFuse &&
-                (curTime - s_lastDegradeT) > 1.0) {
-                s_overloadRun = 0;
-                s_lastDegradeT = curTime;
-                s_lastRecoverT = curTime - 4.0;
-                s_emaAtLastDegrade = s_emaFrameMs;
-                s_ineffectiveDegrades = 0;
-                dbgPrint("[自适应画质] 启动快速降档: 连续过载(EMA %.1fms "
-                         "目标%.1fms) L%d→L%d\n",
-                         s_emaFrameMs, s_targetFrameMs, s_level, s_level + 1);
-                applyLevel(s_level + 1, curTime);
-            }
-        } else {
-            s_overloadRun = 0;
-        }
-    }
-    // 压测两阶段: 阶段1(前20s)目标240fps驱动全链降级;
-    //            阶段2(20s后)目标切回60fps → 帧率远超目标 → 验证逐档恢复
-    bool stressPhase1 = s_stress && curTime < 20.0;
+    // ── 1秒窗口平均帧率 ──
+    s_winFrames++;
+    s_winElapsed += frameMs / 1000.0;
+    if (s_winElapsed < 1.0) return;
+    double avgFps = (double)s_winFrames / s_winElapsed;
+    s_lastWinFps = avgFps;
+    s_winFrames = 0;
+    s_winElapsed = 0.0;
+
+    // 诊断: 每窗口打印一次(仅压测模式)
     if (s_stress)
-        s_targetFrameMs = stressPhase1 ? (1000.0 / 240.0) : (1000.0 / 60.0);
+        dbgPrint("[自适应画质] win fps=%.1f 档=%s fixed=%d\n",
+                 avgFps, fxName(s_autoFx.load()), (int)s_autoFixed.load());
 
-    bool tooSlow = s_emaFrameMs > s_targetFrameMs * 1.08;
-    // 恢复条件: EMA低于目标×0.85时升档 — 60Hz核显/4K合成下EMA稳态可达
-    // 15~17ms, ×0.72(=12ms)不可达会导致降档后永不恢复; 与降档阈值(×1.08)
-    // 之间保留迟滞带(升15%/降18%)防升降抖动。
-    bool fastEnough = s_emaFrameMs < s_targetFrameMs * 0.85;
-
-    // 启动5秒内不动作(加载/首图/异步初始化期帧时长噪声大)
-    if (curTime < 5.0) return;
-
-    // #7822: 固定档位(无/低/中/高)时冻结自动决策(EMA照常更新供hover显示)
+    // 决策仅自动模式且未固定(#7822: 固定档位冻结自动决策)
     if ((Mode)s_mode != Mode::Auto) return;
+    if (s_autoFixed.load()) return;
+    // 启动宽限(加载/首图期帧率噪声大) + 调整后冷却(重建稳定期)
+    if (curTime < kStartGraceSec) return;
+    if (curTime - s_lastAdjT < kAdjCooldownSec) return;
 
-    // 压测阶段1降级冷却缩短到1s(快速走完降级链)
-    double degradeCooldown = s_stress ? 1.0 : 2.5;
+    // 压测两阶段: 阶段1(前20s)强制降档驱动至无; 阶段2强制升档驱动至高
+    // — 验证档位profile全链(粒子缩放/清场补满/网格重建/渲染档)切换正确;
+    //   相位边界单次反转(降→升)不构成严格交替, 不会误触发来回调节固定
+    bool stressPhase1 = s_stress && curTime < 20.0;
+    bool wantUp = s_stress ? !stressPhase1 : (avgFps > kUpFps);
+    bool wantDown = s_stress ? stressPhase1 : (avgFps < kDownFps);
 
-    // 诊断: 每秒打印一次EMA (仅压测模式)
-    static double s_lastDiag = 0.0;
-    if (s_stress && curTime - s_lastDiag >= 1.0) {
-        s_lastDiag = curTime;
-        dbgPrint("[自适应画质] ema=%.2fms target=%.2fms tooSlow=%d L=%d\n",
-                 s_emaFrameMs, s_targetFrameMs, (int)tooSlow, s_level);
-    }
-
-    if (tooSlow && !s_degradeFuse && s_level < kMaxLevel &&
-        (curTime - s_lastDegradeT) > degradeCooldown) {
-        // 降级有效性检测 — 上次降级已生效(超过1个EMA时间常数)且本次
-        // EMA相对上次降级时改善<3% → 瓶颈在降级链之外(如4K DComp合成/核显
-        // Present), 继续降级只损失画质不涨帧。连续2次无效→熔断+回退一级。
-        // (#2316) 等效渲染跳变档(L2→Mid/L7→Low渲染)除外: 天空云RT/海洋
-        // 档位成本大幅变化, EMA需更长时间收敛, 且改善通常远超3%。
-        if (s_emaAtLastDegrade > 0.0 &&
-            (curTime - s_lastDegradeT) > 1.0 &&
-            !isRenderJumpLevel(s_level) &&
-            s_emaFrameMs > s_emaAtLastDegrade * 0.97) {
-            s_ineffectiveDegrades++;
-            if (s_ineffectiveDegrades >= 2) {
-                // (#2316) 回退不越过跳变档: L2/L7 回退会把天空/海洋渲染
-                // 成本跳回高档, 帧率立刻恶化 — 白损画质无收益, 保持当前档。
-                const bool rollback = s_level > 0 && !isRenderJumpLevel(s_level);
-                dbgPrint("[自适应画质] 降级无效(EMA %.2f→%.2fms 无改善, 瓶颈在降级链外), "
-                         "熔断降级%s L%d\n",
-                         s_emaAtLastDegrade, s_emaFrameMs,
-                         rollback ? "并回退一级" : "(跳变档保持)", s_level);
-                s_ineffectiveDegrades = 0;
-                s_degradeFuse = true; // 熔断: 不再自动降级(防L(n)↔L(n-1)震荡)
-                s_lastRecoverT = curTime;
-                s_lastDegradeT = curTime;
-                if (rollback) {
-                    applyLevel(s_level - 1, curTime);
-                }
-                return;
-            }
-        } else {
-            s_ineffectiveDegrades = 0; // 有效降级: 清零
-        }
-        s_lastDegradeT = curTime;
-        // 升档后必须重新过冷却才能再降(防升降抖动)
-        s_lastRecoverT = curTime - 4.0;
-        s_emaAtLastDegrade = s_emaFrameMs;
-        applyLevel(s_level + 1, curTime);
-    } else if ((!s_stress || !stressPhase1) && fastEnough && s_level > 0 &&
-               (curTime - s_lastRecoverT) > 8.0 &&
-               (curTime - s_lastDegradeT) > 4.0) {
-        s_lastRecoverT = curTime;
-        s_emaAtLastDegrade = 0.0; // 恢复后重置有效性基准
-        s_ineffectiveDegrades = 0;
-        // EMA回到快区间 → 场景已变(切图/GPU空闲), 解除熔断
-        if (s_degradeFuse && s_emaFrameMs < s_targetFrameMs * 0.80) {
-            s_degradeFuse = false;
-            dbgPrint("[自适应画质] EMA=%.2fms 显著改善, 解除降级熔断\n", s_emaFrameMs);
-        }
-        applyLevel(s_level - 1, curTime);
-    } else if (s_degradeFuse && tooSlow) {
-        // 熔断期间帧时长再次显著恶化(如新图物理重建/粒子启动) → 解除熔断允许再降
-        if (s_emaFrameMs > s_targetFrameMs * 1.5) {
-            s_degradeFuse = false;
-            s_ineffectiveDegrades = 0;
-            s_emaAtLastDegrade = 0.0;
-            dbgPrint("[自适应画质] EMA=%.2fms 显著恶化, 解除降级熔断\n", s_emaFrameMs);
-        }
+    int cur = s_autoFx.load();
+    if (wantDown && cur > 0) {
+        adjustAuto(cur - 1, -1, avgFps, curTime);
+    } else if (wantUp && cur < (int)Mode::High) {
+        adjustAuto(cur + 1, +1, avgFps, curTime);
     }
 }
 
@@ -559,14 +567,15 @@ void tick(double /*frameSec*/, double curTime) {
 int pendingSbMeshDiv() { return s_pendingSbMeshDiv; }
 void clearPendingSbMeshDiv() { s_pendingSbMeshDiv = 0; }
 
-// 诊断快照(性能面板) — 熔断/无效降级/EMA基准/目标帧时长
+// 诊断快照(性能面板)
 DiagState diagState() {
     DiagState d;
     d.level = s_level;
-    d.degradeFuse = s_degradeFuse;
-    d.ineffectiveDegrades = s_ineffectiveDegrades;
-    d.emaAtLastDegrade = s_emaAtLastDegrade;
-    d.targetFrameMs = s_targetFrameMs;
+    d.autoFx = ((Mode)s_mode == Mode::Auto) ? s_autoFx.load() : s_mode;
+    d.autoFixed = s_autoFixed.load();
+    d.windowFps = (float)s_lastWinFps;
+    d.upFps = (float)kUpFps;
+    d.downFps = (float)kDownFps;
     d.particleLevel = s_particleLevel;
     d.rippleCap = s_rippleCap;
     return d;

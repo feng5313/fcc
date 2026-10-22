@@ -42,6 +42,7 @@
 #include "dx11_context.h"
 #include "platform_win32.h"
 #include "settings_ui.h"    // renderFileAssociationSection (向导复用设置窗口关联UI)
+#include "adaptive_quality.h" // aq::mode/autoFx (#2344 安装默认特效级别检测)
 #include "file_association.h"
 #include "fcc_version.h"
 #include "stb_image.h"
