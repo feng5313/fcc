@@ -712,8 +712,8 @@
         // 链式排布自然收敛成两翼人字(memberN定左右翼/层级); 队首(无前方者)
         // 恒速领航; 前方者出图→自动接上更前一只=无缝轮换。一字/人字变形
         // 仅收放z侧向(x槽位恒定=零速度影响)。出生/销毁都在图片外部。
-        // 横穿种(#10592/#2336): isCrossB同走本块(方向=extra.w; 单向迁徙洪流
-        // —方向=发射器hash恒定, ahead3按方向过滤)。
+        // 横穿种(#10592): isCrossB同走本块(方向=extra.z, 批间相向各成链
+        // —ahead3按各自方向过滤, 交会不误接)。
         bool crossSpin3 = false;   // 横穿盘旋段标志(seek块vx floor感知)
         if(emitModeB==3 || isCrossB){
             // === 横穿航段状态机(#2336风主钦定候鸟自然行为): 随机0~15°直线/
@@ -729,25 +729,21 @@
                 float segT3 = time + frac(smS * 0.7193) * segDur3;
                 float segI3 = floor(segT3 / segDur3);
                 float segP3 = frac(segT3 / segDur3);
+                float g1 = frac(sin(segI3 * 12.9898 + smS * 78.233) * 43758.5453);
                 float g2 = frac(sin(segI3 * 93.989 + smS * 15.781) * 16384.0);
                 float g3 = frac(sin(segI3 * 45.123 + smS * 31.717) * 8192.0);
-                crossSpin3 = (g3 < 0.18);                        // ~18%段=盘旋
+                crossSpin3 = (g3 < 0.12);                        // ~12%段=盘旋
                 spdF3 = 0.85 + g2 * 0.30;                        // 微变速0.85~1.15
-                // 航向微调(快频小幅双正弦): 周期17~31s正负均匀=零净漂移(旧
-                // 低频140s周期=持续70s单向爬升全挤顶线; 段随机重掷=突变俯冲),
-                // y≤±130px≈2.4°, z纵深≤±280px, 转向率≤0.8°/s平滑
-                float yC3 = sin(time * 0.25 + smS * 6.1) * 80.0
-                          + sin(time * 0.40 + smS * 2.7) * 50.0;
-                float zC3 = sin(time * 0.20 + smS * 4.3) * 150.0
-                          + sin(time * 0.35 + smS * 8.9) * 130.0;
+                float yC3 = (g1 - 0.5) * 2.0 * 700.0;            // ±13.1°随机仰俯
+                float zC3 = (g2 - 0.5) * 2.0 * 280.0;            // ±5.3°纵深散布
                 dirCr3 = normalize(float3(crossDirXB * 3000.0, yC3, zC3));
                 if(crossSpin3){
                     // 大范围盘旋(寻找休息点): 航向水平面整圈(净位移≈0=横穿途中
-                    // 侦察停留; 0.85圈欠整衔接下段), y随圈双起伏, 盘旋减速0.6×
-                    float th3 = segP3 * 5.34;
+                    // 侦察停留), y随圈双起伏, 盘旋减速0.6×
+                    float th3 = segP3 * 6.2832;
                     float bx3 = dirCr3.x, bz3 = dirCr3.z;
                     dirCr3 = normalize(float3(bx3 * cos(th3) - bz3 * sin(th3),
-                                              sin(th3 * 2.0) * 150.0,
+                                              sin(th3 * 2.0) * 240.0,
                                               bx3 * sin(th3) + bz3 * cos(th3)));
                     spdF3 *= 0.6;
                 }
