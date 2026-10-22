@@ -20,8 +20,10 @@ struct ShaderBuild {
     ID3D11VertexShader* vs = nullptr;
     ID3D11PixelShader* psClouds = nullptr;
     ID3D11PixelShader* psSky = nullptr;
+    ID3D11PixelShader* psLight = nullptr;  // (#2341) 全屏场景光照PS(ps_light.hlsl,
+                                           // 可选: 失败保留旧, frame判空跳过=昼间语义)
     ID3D11PixelShader* psMean = nullptr;   // #2228 场景均值PS(内联源,可选:
-                                           // 失败保留旧, computeSceneMean跳过)
+                                            // 失败保留旧, computeSceneMean跳过)
     ID3D11PixelShader* psMeanAvg = nullptr;  // (#2316) 16×16→1×1均值GPU归约PS
                                              // (ps_mean_avg.hlsl, 可选: 失败回退CB默认)
     ID3D11PixelShader* psSkyUp = nullptr;  // (#2316令1方案①) 低RT合成上采样

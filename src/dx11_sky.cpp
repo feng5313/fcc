@@ -82,6 +82,7 @@ ImageXform makeImageXform() {
 const char* kVS() { return shaderMgr::getSource("hlsl/sky/vs_full.hlsl", "sky"); }
 const char* kPSClouds() { return shaderMgr::getSource("hlsl/sky/ps_clouds.hlsl", "sky"); }
 const char* kPSSky() { return shaderMgr::getSource("hlsl/sky/ps_sky.hlsl", "sky"); }
+const char* kPSLight() { return shaderMgr::getSource("hlsl/sky/ps_light.hlsl", "sky"); }   // (#2341) 全屏场景光照
 const char* kPSMeanAvg() { return shaderMgr::getSource("hlsl/sky/ps_mean_avg.hlsl", "sky"); }   // (#2316) 零回读GPU归约
 const char* kCSBake() { return shaderMgr::getSource("hlsl/sky/cs_bake_cloud_noise.hlsl", "sky"); }
 
@@ -130,6 +131,7 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psClouds = nullptr;
 ID3D11PixelShader* s_psSky = nullptr;
+ID3D11PixelShader* s_psLight = nullptr;   // (#2341) 全屏场景光照 (sceneLight 迁出 ps_sky)
 ID3D11Buffer* s_cbClouds = nullptr;
 ID3D11Buffer* s_cbSky = nullptr;
 ID3D11SamplerState* s_samp = nullptr;
@@ -434,8 +436,15 @@ void bakeCloudNoiseUpload(
 }
 
 // 场景快照 (合成 pass 基底)
+// (#2341) 双缓冲: src=图片渲染原样 (ps_light 源/均值统计); s_sceneTex=
+// 光照后版本 (ps_sky bbox 内直通/混合基底)。光照 pass 输出写主 RT 全屏
+// (含天空 bbox 外 — 旧版全屏 ps_sky 承担的全图光照重写职责), 读 src 与
+// 写主 RT 为不同纹理 = 合法。
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
+ID3D11RenderTargetView* s_sceneRtv = nullptr;
+ID3D11Texture2D* s_sceneSrcTex = nullptr;
+ID3D11ShaderResourceView* s_sceneSrcSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
 
 // ── #2100 体积云 dome: 768² 八面体半球全景 ×3 快照轮换 ──
@@ -695,7 +704,10 @@ bool ensureShaders() {
 
 void destroyScene() {
     SAFE_RELEASE(s_sceneSrv);
+    SAFE_RELEASE(s_sceneRtv);
     SAFE_RELEASE(s_sceneTex);
+    SAFE_RELEASE(s_sceneSrcSrv);
+    SAFE_RELEASE(s_sceneSrcTex);
     s_sceneW = s_sceneH = 0;
 }
 
@@ -714,8 +726,11 @@ bool ensureScene(int w, int h) {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneSrcTex))) return false;
     g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
-    return s_sceneSrv != nullptr;
+    g_dx11.device->CreateRenderTargetView(s_sceneTex, nullptr, &s_sceneRtv);
+    g_dx11.device->CreateShaderResourceView(s_sceneSrcTex, nullptr, &s_sceneSrcSrv);
+    return s_sceneSrv != nullptr && s_sceneRtv != nullptr && s_sceneSrcSrv != nullptr;
 }
 
 bool captureScene() {
@@ -725,13 +740,14 @@ bool captureScene() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
+    // (#2341) 拷到 src (原样基底; 光照 pass 读 src 写 s_sceneTex/主RT)
     if (g_dx11.sceneTex) {
-        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
+        g_dx11.context->CopyResource(s_sceneSrcTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
         if (!backBuf) return false;
-        g_dx11.context->CopyResource(s_sceneTex, backBuf);
+        g_dx11.context->CopyResource(s_sceneSrcTex, backBuf);
         backBuf->Release();
     }
     return true;
@@ -949,7 +965,7 @@ static void computeSceneMean(double now) {
     ImageXform xf = makeImageXform();
     if (xf.ok) {
         float cb[4] = { xf.cx, xf.cy, xf.dw, xf.dh };
-        ID3D11ShaderResourceView* srvs[1] = { s_sceneSrv };
+        ID3D11ShaderResourceView* srvs[1] = { s_sceneSrcSrv };   // (#2341) 原样 src (光照前, 语义同旧版)
         drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
     }
     // (#2316) pass2: 16×16 → 1×1 (sum,cnt) GPU归约 — 零回读 (旧 staging Map
@@ -1073,6 +1089,7 @@ void ShaderBuild::release() {
     if (vs) vs->Release();
     if (psClouds) psClouds->Release();
     if (psSky) psSky->Release();
+    if (psLight) psLight->Release();      // (#2341) 全屏场景光照 PS
     if (psMean) psMean->Release();
     if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
     if (psSkyUp) psSkyUp->Release();       // (#2316令1方案①) skyLo blit
@@ -1110,6 +1127,15 @@ bool compileShadersBg(ShaderBuild& b) {
     };
     if (!mkPS(psCloudsSrc.c_str(), &b.psClouds)) { b.release(); return false; }
     if (!mkPS(psSkySrc.c_str(), &b.psSky)) { b.release(); return false; }
+    // (#2341) 全屏场景光照 PS(文件源, 可选): 失败保留旧 — 光照回归
+    // ps_sky 时代的门控由 frame() 的 s_psLight 判空兜底 (无光照=昼间语义)
+    std::string psLightSrc;
+    if (shaderMgr::getSourceCopy("hlsl/sky/ps_light.hlsl", "sky", psLightSrc)) {
+        if (!mkPS(psLightSrc.c_str(), &b.psLight))
+            dbgPrint("[sky] 场景光照 PS bg 编译失败 (保留旧/停用)\n");
+    } else {
+        dbgPrint("[sky] 场景光照 PS 源缺失 (保留旧/停用)\n");
+    }
     // #2228 场景均值 PS(内联源, 可选): 旧路径在主线程 computeSceneMean 懒编
     // 译, 首次cache miss撞后台编译风暴ShBuild锁=卡帧; 并入bg链(失败保留旧)
     if (!mkPS(kPSMean(), &b.psMean))
@@ -1137,6 +1163,11 @@ void adoptShaders(ShaderBuild& b) {
     }
     SAFE_RELEASE(s_vs); SAFE_RELEASE(s_psClouds); SAFE_RELEASE(s_psSky);
     s_vs = b.vs; s_psClouds = b.psClouds; s_psSky = b.psSky;
+    if (b.psLight) {   // (#2341) 全屏场景光照 PS(可选链)
+        SAFE_RELEASE(s_psLight);
+        s_psLight = b.psLight;
+        b.psLight = nullptr;
+    }
     if (b.psMean) {   // #2228 场景均值 PS(可选链)
         SAFE_RELEASE(s_psMean);
         s_psMean = b.psMean;
@@ -1229,6 +1260,7 @@ int precompileShaders() {
         {kVS(), "vs_5_0"},
         {kPSClouds(), "ps_5_0"},
         {kPSSky(), "ps_5_0"},
+        {kPSLight(), "ps_5_0"},   // (#2341) 全屏场景光照
         {kPSMean(), "ps_5_0"},   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
         {kPSMeanAvg(), "ps_5_0"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
     };
@@ -1617,7 +1649,7 @@ void frame() {
     // (#2316) GPU计时细分: 此前=march快照(dome块), 此后=合成pass
     gpuprof::mark("skcomp");
     // ── pass B: 天空合成 (每帧, 廉价) ──
-    computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新)
+    computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新, 读原样 src)
     CBSky cb = {};
     cb.imageCenter[0] = xf.cx; cb.imageCenter[1] = xf.cy;
     cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
@@ -1797,6 +1829,39 @@ void frame() {
                                              deformSrv,
                                              s_meanRGSrv };   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
+    // (#2341) 全屏场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
+    // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
+    // scissor 边缘不连续 (夜间天际线以下暗带 + bbox 底边水平台阶 = 风主令
+    // #10974 "星空暗部溢出线框" 根因)。光照 pass 输出写主 RT 全屏 (承担旧版
+    // 全屏 ps_sky 的全图光照重写职责, 含天空 bbox 外), 读原样 src (不同纹理
+    // 合法); 随后主 RT → s_sceneTex 拷贝供 ps_sky bbox 内直通/混合。昼间
+    // (lightInfl≈0 恒等) 直接拷 src, 与旧版昼间行为等价。
+    {
+        const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
+        if (wantLight) {
+            ID3D11ShaderResourceView* lsrv[14] = {};
+            lsrv[0] = s_sceneSrcSrv;    // t0: 图片渲染原样
+            lsrv[13] = s_meanRGSrv;     // t13: 均值GPU归约 (亮度自适应)
+            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 14,
+                     s_cbSky, &cb, sizeof(cb));
+            // 主 RT (光照后) → s_sceneTex; 先解绑 OM (CopyResource 目标不得绑 RTV)
+            ID3D11RenderTargetView* nullRtv = nullptr;
+            g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+            if (g_dx11.sceneTex) {
+                g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
+            } else {
+                ID3D11Texture2D* backBuf = nullptr;
+                g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                            (void**)&backBuf);
+                if (backBuf) {
+                    g_dx11.context->CopyResource(s_sceneTex, backBuf);
+                    backBuf->Release();
+                }
+            }
+        } else {
+            g_dx11.context->CopyResource(s_sceneTex, s_sceneSrcTex);
+        }
+    }
     // (#2316 风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
     // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
     // (4K 下天空通常占 30-60% 面积 → 合成 pass 成本等比降)。bbox 变换
@@ -1896,6 +1961,7 @@ void shutdown() {
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psClouds);
     SAFE_RELEASE(s_psSky);
+    SAFE_RELEASE(s_psLight);   // (#2341) 全屏场景光照 PS (热重载链)
     SAFE_RELEASE(s_cbClouds);
     SAFE_RELEASE(s_cbSky);
     SAFE_RELEASE(s_samp);

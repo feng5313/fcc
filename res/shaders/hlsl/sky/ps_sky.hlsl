@@ -57,7 +57,6 @@ cbuffer CB : register(b0) {
 #define screenSize   r8.xy
 #define cloudCov     r8.z
 #define occlBits     r8.w
-#define imgMeanLum   r9.x
 #define lightInfl    r9.y
 #define flashI       r9.z
 #define cloudBlend   r9.w
@@ -92,7 +91,7 @@ StructuredBuffer<uint2> microCell : register(t9);     // #2100 桶索引 (start,
 StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表桶索引
 Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
 StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 主图 VS 同款)
-Texture2D<float4> meanRGTex : register(t13);   // (#2316) 1×1 R16G16F 均值归约(sum,cnt) 零回读直通
+// t13: (#2341) 均值归约纹理槽位保留绑定 (消费者已迁 ps_light)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -772,66 +771,11 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
 
 
 // ----------------------------------------------------------------------------
-// 场景光照评分 (#9631): 时间/天气导致的明暗/颜色影响全图(含非天空/水面
-// 区域)。 图片编辑式调光调色: HDR强度 + 亮度自适应(评估整图均值) +
-// 色相(暮暖/夜蓝) + 饱和度 + 对比度, 昼=恒等(照片原样, 零回归)。
-// gamma 往返保持照片反差特性, 不走 ACES。
+// (#2341) 场景光照评分 (#9631) 已迁出至独立全屏 pass ps_light.hlsl:
+// 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor = 光照在 scissor 边缘
+// 不连续 (夜间天际线以下暗带 + bbox 底边水平台阶)。现 frame() 在天空
+// 合成前对 scene RT 全屏施加光照, 本 shader 的 sceneTex 已含光照。
 // ----------------------------------------------------------------------------
-float3 sceneLight(float3 disp) {
-    if (lightInfl <= 0.001) return disp;
-    float nightF = 1.0 - dayF;
-    float duskF = exp(-abs(sunDir.y) * 5.5);
-    float stormF = smoothstep(0.55, 1.0, cloudCov);
-
-    // ── HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升) ──
-    float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);
-
-    // ── 亮度自适应: 以 0.45 为基准线性亮度, 亮图多压暗图少压
-    //    (#2316 风主令#10899: GPU直通 1×1(sum,cnt) 归约零回读, cnt>8 有效时
-    //     sum/cnt clamp 0.02-1.0 — 逐式同旧 CPU 统计; 未就绪回退 CB 默认) ──
-    float2 mr = meanRGTex.Load(int3(0, 0, 0)).xy;
-    float meanLum = (mr.y > 8.0) ? clamp(mr.x / max(mr.y, 1.0), 0.02, 1.0) : imgMeanLum;
-    float adapt = clamp(0.45 / max(meanLum, 0.06), 0.55, 2.2);
-    inten *= lerp(1.0, adapt, nightF * 0.85);
-
-    // ── 风暴压暗 (与天空同族, 略浅保持画面可读) ──
-    float storm = lerp(1.0, 0.52, stormF);
-
-    // ── 闪电瞬时打光 (#9632): 夜间效果最显著 ──
-    float flashTint = 0.0;
-    if (flashI > 0.001) {
-        inten += flashI * (2.6 + 1.6 * nightF);
-        flashTint = flashI * 0.35;
-    }
-
-    // ── 色相: 晨昏暖橙 / 夜间月光蓝 / 闪光冷白 ──
-    float3 warmTint  = lerp(float3(1, 1, 1), float3(1.08, 0.78, 0.55), duskF * 0.6);
-    float3 nightTint = lerp(float3(1, 1, 1), float3(0.62, 0.74, 1.12), nightF * 0.85);
-    float3 tint = warmTint * nightTint;
-    tint = lerp(tint, float3(0.85, 0.92, 1.12), flashTint);
-
-    // ── HDR 曝光 (线性域) ──
-    float3 lin = pow(saturate(disp), 2.2);
-    lin *= lerp(1.0, inten * tint * storm, lightInfl);
-    float3 g = pow(saturate(lin), 1.0 / 2.2);
-
-    // ── 调色 (gamma 域, 图片编辑式): 饱和度 + 对比度 ──
-    // 夜: 去饱和 0.74/柔对比 0.94 (月光下色彩衰减); 晨昏: 饱和 1.12/
-    // 对比 1.06 (金辉浓郁); 风暴: 去饱和 0.88 (灰调)
-    float sat = lerp(1.0, 0.74, nightF * 0.8)
-              * lerp(1.0, 1.12, duskF * 0.5)
-              * lerp(1.0, 0.88, stormF * 0.7);
-    float con = lerp(1.0, 0.94, nightF * 0.7)
-              * lerp(1.0, 1.06, duskF * 0.4);
-    if (abs(sat - 1.0) > 0.003) {
-        float lum = dot(g, float3(0.299, 0.587, 0.114));
-        g = lerp(float3(lum, lum, lum), g, sat);
-    }
-    if (abs(con - 1.0) > 0.003)
-        g = lerp(float3(0.5, 0.5, 0.5), g, con);
-
-    return lerp(disp, saturate(g), saturate(lightInfl));
-}
 
 float4 main(PS_IN i) : SV_Target {
     float4 scene = sceneTex.Sample(samp, i.uv);
@@ -854,8 +798,8 @@ float4 main(PS_IN i) : SV_Target {
     float skBlurR = lerp(1.5 / 1024.0, 0.014, ef);
     float m = skMaskBlur(maskTex, sampMask, iuv, skBlurR);
 
-    // 线框外 (及融合带的原图分量): 施加场景光照评分 (#9631)
-    float3 sceneG = sceneLight(scene.rgb);
+    // 线框外 (及融合带的原图分量): sceneTex 已含 ps_light 全屏光照 (#2341)
+    float3 sceneG = scene.rgb;
     if (m < 0.004) return float4(sceneG, scene.a);
 
     float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);

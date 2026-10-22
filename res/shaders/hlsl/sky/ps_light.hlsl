@@ -1,0 +1,101 @@
+
+// ============================================================================
+// ps_light.hlsl — 全屏场景光照 pass (#2341)
+// sceneLight (#9631 场景光照评分) 从 ps_sky 迁出为独立 pass:
+// 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
+// scissor 边缘不连续 — 夜间天际线以下暗带 + bbox 底边水平台阶
+// (风主令 #10974 "星空暗部溢出线框" 根因)。光照是场景渲染的组成部分,
+// 覆盖全屏 (含天空/水面线框外), 不受天空合成 scissor 裁剪; ps_sky 纯
+// 天空合成, scene 直通已光照内容。
+// t0 = g_dx11.sceneTex (图片渲染原样); 输出写天空模块 scene RT。
+// ============================================================================
+#include "hlsl/common/sky_common.hlsl"
+
+cbuffer CB : register(b0) {
+    float4 r0;   // xy=imageCenter, zw=imageDisp
+    float4 r1;   // xy=cosSin, z=horizonV, w=fovV
+    float4 r2;   // x=aspect, y=time, z=exposure, w=edgeFade
+    float4 r3;   // xyz=sunDir, w=sunDiskSize
+    float4 r4;   // xyz=moonDir, w=moonIntensity
+    float4 r5;   // xyz=sunColor, w=turbidity
+    float4 r6;   // xyz=moonColor, w=moonPhase
+    float4 r7;   // x=starIntensity, y=fogDensity, z=dayFactor, w=cloudOn
+    float4 r8;  // xy=screenSize, z=cloudCoverage, w=遮挡层位掩码
+    float4 r9;   // x=图片平均亮度CB fallback, y=光照影响强度, z=闪电亮度, w=保留
+    float4 r10;  float4 r11;  float4 r12;     // 天球旋转矩阵
+    float4 r13;  float4 r14;  float4 r15;  float4 r16;   // 行星0-3
+    float4 r17;  float4 r18;                   // 云风/快照年龄
+    float4 r19;  float4 r20;                   // 布料变形/闪核
+};
+#define sunDir       r3.xyz
+#define turbidity    r5.w
+#define moonI        r4.w
+#define cloudCov     r8.z
+#define imgMeanLum   r9.x
+#define lightInfl    r9.y
+#define flashI       r9.z
+#define dayF         r7.z
+
+Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
+Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
+SamplerState samp : register(s0);
+struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+// 场景光照评分 (#9631, 自 ps_sky 原样迁出): 时间/天气导致的明暗/颜色
+// 影响全图。gamma 往返保持照片反差特性, 不走 ACES。
+float3 sceneLight(float3 disp) {
+    if (lightInfl <= 0.001) return disp;
+    float nightF = 1.0 - dayF;
+    float duskF = exp(-abs(sunDir.y) * 5.5);
+    float stormF = smoothstep(0.55, 1.0, cloudCov);
+
+    // HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升)
+    float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);
+
+    // 亮度自适应 (#2316 GPU直通零回读): cnt>8 有效时 sum/cnt clamp
+    float2 mr = meanRGTex.Load(int3(0, 0, 0)).xy;
+    float meanLum = (mr.y > 8.0) ? clamp(mr.x / max(mr.y, 1.0), 0.02, 1.0) : imgMeanLum;
+    float adapt = clamp(0.45 / max(meanLum, 0.06), 0.55, 2.2);
+    inten *= lerp(1.0, adapt, nightF * 0.85);
+
+    // 风暴压暗 (与天空同族, 略浅保持画面可读)
+    float storm = lerp(1.0, 0.52, stormF);
+
+    // 闪电瞬时打光 (#9632): 夜间效果最显著
+    float flashTint = 0.0;
+    if (flashI > 0.001) {
+        inten += flashI * (2.6 + 1.6 * nightF);
+        flashTint = flashI * 0.35;
+    }
+
+    // 色相: 晨昏暖橙 / 夜间月光蓝 / 闪光冷白
+    float3 warmTint  = lerp(float3(1, 1, 1), float3(1.08, 0.78, 0.55), duskF * 0.6);
+    float3 nightTint = lerp(float3(1, 1, 1), float3(0.62, 0.74, 1.12), nightF * 0.85);
+    float3 tint = warmTint * nightTint;
+    tint = lerp(tint, float3(0.85, 0.92, 1.12), flashTint);
+
+    // HDR 曝光 (线性域)
+    float3 lin = pow(saturate(disp), 2.2);
+    lin *= lerp(1.0, inten * tint * storm, lightInfl);
+    float3 g = pow(saturate(lin), 1.0 / 2.2);
+
+    // 调色 (gamma 域, 图片编辑式): 饱和度 + 对比度
+    float sat = lerp(1.0, 0.74, nightF * 0.8)
+              * lerp(1.0, 1.12, duskF * 0.5)
+              * lerp(1.0, 0.88, stormF * 0.7);
+    float con = lerp(1.0, 0.94, nightF * 0.7)
+              * lerp(1.0, 1.06, duskF * 0.4);
+    if (abs(sat - 1.0) > 0.003) {
+        float lum = dot(g, float3(0.299, 0.587, 0.114));
+        g = lerp(float3(lum, lum, lum), g, sat);
+    }
+    if (abs(con - 1.0) > 0.003)
+        g = lerp(float3(0.5, 0.5, 0.5), g, con);
+
+    return lerp(disp, saturate(g), saturate(lightInfl));
+}
+
+float4 main(PS_IN i) : SV_Target {
+    float4 s = sceneTex.Sample(samp, i.uv);
+    return float4(sceneLight(s.rgb), s.a);
+}
