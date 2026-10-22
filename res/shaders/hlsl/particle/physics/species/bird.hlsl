@@ -728,18 +728,23 @@
             // 启用; mode3(用户定向)保持恒向直线。
             float3 dirCr3 = float3(crossDirXB, 0.0, 0.0);
             float spdF3 = 1.0;
+            float yAnchor3 = 0.0;         // 层高锚(带内hash层): 扇翅升力均值
+                                         // ~66px/s²净上推, 无锚则稳态持续上漂
+                                         // 全挤顶墙成线(#2336实测根因)
             if(isCrossB){
                 float smS = (bsv == 4) ? seed : flockSeed;
                 float segDur3 = 7.0 + frac(smS * 0.371) * 7.0;   // 7~14s航段
                 float segT3 = time + frac(smS * 0.7193) * segDur3;
                 float segI3 = floor(segT3 / segDur3);
                 float segP3 = frac(segT3 / segDur3);
-                float g2 = frac(sin(segI3 * 93.989 + smS * 15.781) * 16384.0);
                 float g3 = frac(sin(segI3 * 45.123 + smS * 31.717) * 8192.0);
                 crossSpin3 = (g3 < 0.18);                        // ~18%段=盘旋
-                spdF3 = 0.85 + g2 * 0.30;                        // 微变速0.85~1.15
-                // 航向微调(快频小幅双正弦): 周期17~31s正负均匀=零净漂移(旧
-                // 低频140s周期=持续70s单向爬升全挤顶线; 段随机重掷=突变俯冲),
+                // 层高锚=出生带内hash层(中心上14%~32%全高) — 队首/solo的y
+                // 目标引导, 跟随者由前方鸟槽位锚定; 扇翅升力被锚定seek平衡
+                float imgCyH = uImgContent.y + uImgContent.w * 0.5;
+                float imgHhH = uImgContent.w * 0.5;
+                yAnchor3 = imgCyH + imgHhH * (0.28 + 0.36 * frac(smS * 0.617));
+                // 航向微调(快频小幅双正弦): 周期17~31s正负均匀=零净漂移,
                 // y≤±130px≈2.4°, z纵深≤±280px, 转向率≤0.8°/s平滑
                 float yC3 = sin(time * 0.25 + smS * 6.1) * 80.0
                           + sin(time * 0.40 + smS * 2.7) * 50.0;
@@ -748,13 +753,13 @@
                 dirCr3 = normalize(float3(crossDirXB * 3000.0, yC3, zC3));
                 if(crossSpin3){
                     // 大范围盘旋(寻找休息点): 航向水平面整圈(净位移≈0=横穿途中
-                    // 侦察停留; 0.85圈欠整衔接下段), y随圈双起伏, 盘旋减速0.6×
+                    // 侦察停留; 0.85圈欠整衔接下段), y随圈轻起伏, 轻减速0.75×
                     float th3 = segP3 * 5.34;
                     float bx3 = dirCr3.x, bz3 = dirCr3.z;
                     dirCr3 = normalize(float3(bx3 * cos(th3) - bz3 * sin(th3),
                                               sin(th3 * 2.0) * 150.0,
                                               bx3 * sin(th3) + bz3 * cos(th3)));
-                    spdF3 *= 0.6;
+                    spdF3 = 0.75;
                 }
             }
             if(isFlock){
@@ -808,18 +813,21 @@
                     // 整队同步); mode3=恒向直线
                     anchorVelB = dirCr3 * maxSpdB * spdF3;
                 } else {
-                    // 队首: 状态机航向领航(isCrossB); mode3保持恒向微漂直线
+                    // 队首: 状态机航向领航(isCrossB, y融合层高锚对抗扇翅升力
+                    // 上漂); mode3保持恒向微漂直线
                     float wobZ3 = sin(time * 0.13 + flockSeed * 2.1) * 12.0 * pxS;
                     float3 dirW3 = normalize(float3(crossDirXB * 3000.0, wobY3, wobZ3));
                     if(isCrossB) dirW3 = dirCr3;
                     anchorVelB = dirW3 * maxSpdB * spdF3;
                     targetB = pos + dirW3 * 400.0;
+                    if(isCrossB) targetB.y += (yAnchor3 - pos.y) * 0.6;
                 }
             } else {
-                // 单鸟: isCrossB=航段状态机(白鹤每鸟seed独立: 各自随机航向/
-                // 微变速/偶发盘旋); mode3保持恒向直线
+                // 单鸟: isCrossB=航段状态机(白鹤每鸟seed独立: 层高锚+快频微调
+                // +偶发盘旋); mode3保持恒向直线
                 if(isCrossB){
-                    targetB = pos + dirCr3 * 400.0;
+                    targetB = pos + dirCr3 * 400.0
+                            + float3(0.0, (yAnchor3 - pos.y) * 0.6, 0.0);
                 } else {
                     targetB = pos + float3(crossDirXB * 3000.0, 0.0, 0.0);
                 }
@@ -858,7 +866,7 @@
                     // #2336入群加速: x/z恢复1.0快速咬合槽位; y分量×0.3温和
                     // (全增益y逐级放大=链式爬升斜向上出图)
                     velDesB = m3FlockB
-                              ? anchorVelB + float3(toTargetB.x, toTargetB.y * 0.3, toTargetB.z)
+                              ? anchorVelB + toTargetB
                               : anchorVelB + toTargetB * slotKB;
                 }
                 if(m3FlockB){
