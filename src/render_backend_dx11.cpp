@@ -285,6 +285,25 @@ public:
         g_dx11Textures[id] = e;
         return (TexHandle)id;
     }
+    TexHandle createEmptyTexture(int w, int h) override {
+        // 无初始数据创建（跳过全量清0+首次上传）：分块上传的目标纹理。
+        // Intel 核显驱动对带初始数据的 CreateTexture2D 做同步 staging 拷贝，
+        // 40MB 纹理实测阻塞主线程数百 ms；分块(每帧数MB)后单帧开销降到 ms 级。
+        if (w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h; e.dynamic = false;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) {

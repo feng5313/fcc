@@ -71,6 +71,11 @@ using namespace fcc;
 
 #include "platform_time.h"
 
+#include <mutex>
+#include <set>
+#include <thread>
+#include <vector>
+
 #include "pay/pay_stub.h" // 付费角标/对话框每帧挂载点（实现位于密文模块）
 #include "updater.h"      // 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
@@ -1182,6 +1187,228 @@ void updateViewerFrameLogic() {
 #endif
 }
 
+// ============================================================================
+// EXIF 后台读取（#2351 图片交互优先）
+// 旧实现在 renderFrame 渲染关键路径同步跑 WIC 全流程（CreateDecoder +
+// metadata 解析），每张新图首帧实测阻塞 100~160ms（弱 CPU + Defender
+// 扫描放大）→ 看图翻页节奏被砸断。改为：LRU miss 时投递后台线程读取，
+// 完成后经队列回主线程插 LRU 并 needsUpdate 刷新信息栏（首帧信息栏
+// 暂无 EXIF 段，~百 ms 后自动补上，视觉无损）。
+// ============================================================================
+namespace {
+struct ExifInfo {
+    std::string camera;   // Make + Model
+    std::string lens;     // LensModel
+    std::string fnum;     // 光圈 f/x.x
+    std::string exposure; // 快门速度
+    std::string iso;      // ISO
+    std::string focalLen; // 焦距 mm
+    std::string dateTime; // 拍摄时间（EXIF DateTimeOriginal）
+};
+struct ExifEntry {
+    fs::path::string_type pathNative;  // key: entry path native
+    ExifInfo info;
+    bool valid = false;
+    std::string leftInfo;              // 预格式化显示串
+};
+std::vector<ExifEntry> s_exifLru;      // front = 最近使用（仅主线程）
+
+std::mutex s_exifBgMu;
+std::set<fs::path::string_type> s_exifBgInFlight;
+std::vector<ExifEntry> s_exifBgDone;   // 后台完成队列（主线程消费）
+
+/// WIC EXIF 读取 + leftInfo 预格式化（在工作线程执行）。
+/// 读不到字段时 entry.valid=false（与旧同步实现语义一致）。
+ExifEntry exifReadBackground(const fs::path::string_type& nativePath) {
+    ExifEntry entry;
+    entry.pathNative = nativePath;
+#ifdef _WIN32
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IWICImagingFactory* factory = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr) && factory) {
+        std::wstring wpath = nativePath;
+        IWICBitmapDecoder* pDecoder = nullptr;
+        hr = factory->CreateDecoderFromFilename(wpath.c_str(), nullptr,
+              GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder);
+        if (SUCCEEDED(hr) && pDecoder) {
+            IWICBitmapFrameDecode* pFrame = nullptr;
+            if (SUCCEEDED(pDecoder->GetFrame(0, &pFrame)) && pFrame) {
+                IWICMetadataQueryReader* pReader = nullptr;
+                if (SUCCEEDED(pFrame->GetMetadataQueryReader(&pReader)) && pReader) {
+                    PROPVARIANT pv;
+                    // AI生成图(ComfyUI等)会把整份工作流JSON写进Make/Model
+                    // (如 workflow:{"id":... 7KB+), 当相机型号显示会刷屏 —
+                    // 合法相机/镜头字段是短的可打印字符串, 过滤JSON/超长/非打印
+                    auto readStr = [&](const wchar_t* query, std::string& out) {
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_LPSTR) {
+                            if (pv.pszVal) {
+                                std::string s = pv.pszVal;
+                                bool ok = s.size() <= 100; // 相机/镜头/时间字段不会超长
+                                if (ok && (s.find('{') != std::string::npos ||
+                                           s.rfind("workflow:", 0) == 0 ||
+                                           s.rfind("prompt:", 0) == 0))
+                                    ok = false;
+                                if (ok) {
+                                    for (unsigned char c : s) {
+                                        if (c < 0x20 || c == 0x7F) { ok = false; break; }
+                                    }
+                                }
+                                if (ok) out = s;
+                            }
+                        }
+                        PropVariantClear(&pv);
+                    };
+                    auto readUI16 = [&](const wchar_t* query, std::string& out) {
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_UI2) {
+                            char b[32]; snprintf(b, sizeof(b), "%u", pv.uiVal); out = b;
+                        }
+                        PropVariantClear(&pv);
+                    };
+                    auto readUI4 = [&](const wchar_t* query, std::string& out) {
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && (pv.vt == VT_UI4 || pv.vt == VT_UI2)) {
+                            unsigned val = (pv.vt == VT_UI4) ? pv.ulVal : pv.uiVal;
+                            char b[32]; snprintf(b, sizeof(b), "%u", val); out = b;
+                        }
+                        PropVariantClear(&pv);
+                    };
+                    char tmp2[64];
+                    auto readRational = [&](const wchar_t* query, std::string& out) {
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_UI8) {
+                            ULARGE_INTEGER uli; uli.QuadPart = pv.uhVal.QuadPart;
+                            unsigned num = uli.LowPart, den = uli.HighPart;
+                            if (den > 0) {
+                                if (num % den == 0)
+                                    snprintf(tmp2, sizeof(tmp2), "%.0f", (double)num / den);
+                                else
+                                    snprintf(tmp2, sizeof(tmp2), "%.1f", (double)num / den);
+                                out = tmp2;
+                            }
+                        }
+                        PropVariantClear(&pv);
+                    };
+
+                    std::string make, model;
+                    readStr(L"/app1/ifd/{ushort=271}", make);              // Make
+                    readStr(L"/app1/ifd/{ushort=272}", model);             // Model
+                    readStr(L"/app1/ifd/exif/{ushort=36867}", entry.info.dateTime); // DateTimeOriginal
+                    // LensModel: may be in EXIF or in IFD depending on camera
+                    readStr(L"/app1/ifd/exif/{ushort=42036}", entry.info.lens);
+                    if (entry.info.lens.empty())
+                        readStr(L"/app1/ifd/{ushort=42036}", entry.info.lens);
+
+                    // RATIONAL fields: WIC returns VT_UI8 (hi=dword=denominator, lo=dword=numerator)
+                    readRational(L"/app1/ifd/exif/{ushort=33437}", entry.info.fnum);      // FNumber
+                    readRational(L"/app1/ifd/exif/{ushort=37386}", entry.info.focalLen);  // FocalLength
+
+                    // ExposureTime is RATIONAL: format as "1/200" or "0.5" (与旧同步实现逐字一致)
+                    {
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(pReader->GetMetadataByName(L"/app1/ifd/exif/{ushort=33434}", &pv)) && pv.vt == VT_UI8) {
+                            ULARGE_INTEGER uli; uli.QuadPart = pv.uhVal.QuadPart;
+                            unsigned num = uli.LowPart, den = uli.HighPart;
+                            if (den > 0 && num > 0) {
+                                if (num == 1) {
+                                    snprintf(tmp2, sizeof(tmp2), "1/%d", den);
+                                } else if (den == 1) {
+                                    snprintf(tmp2, sizeof(tmp2), "%.1f", (double)num);
+                                } else {
+                                    // Try to express as 1/N (common for fast shutter)
+                                    double val = (double)num / den;
+                                    if (val < 1.0 && val > 0) {
+                                        int inv = (int)(1.0 / val + 0.5);
+                                        snprintf(tmp2, sizeof(tmp2), "1/%d", inv);
+                                    } else {
+                                        snprintf(tmp2, sizeof(tmp2), "%.1f", val);
+                                    }
+                                }
+                                entry.info.exposure = tmp2;
+                            }
+                        }
+                        PropVariantClear(&pv);
+                    }
+
+                    // ISOSpeedRatings: SHORT array, WIC returns VT_UI2
+                    readUI16(L"/app1/ifd/exif/{ushort=34855}", entry.info.iso);
+
+                    // 组合相机 = Make + Model
+                    if (!model.empty()) {
+                        entry.info.camera = make.empty() ? model : (make + " " + model);
+                    } else if (!make.empty()) {
+                        entry.info.camera = make;
+                    }
+                    pReader->Release();
+                    entry.valid = true;
+                }
+                pFrame->Release();
+            }
+            pDecoder->Release();
+        }
+        factory->Release();
+    }
+    if (SUCCEEDED(hrCo)) CoUninitialize();
+#endif
+    // 预格式化显示串（字段格式化与旧同步实现一致）
+    if (entry.valid) {
+        // 光圈格式
+        if (!entry.info.fnum.empty())
+            entry.info.fnum = "f/" + entry.info.fnum;
+        // 焦距单位
+        if (!entry.info.focalLen.empty())
+            entry.info.focalLen += "mm";
+        // 快门格式
+        if (!entry.info.exposure.empty())
+            entry.info.exposure += "s";
+
+        std::string& li = entry.leftInfo;
+        const char* sep = "  |  ";
+        if (!entry.info.camera.empty()) li += entry.info.camera;
+        std::string params;
+        auto appendP = [&](const std::string& x) {
+            if (x.empty()) return;
+            if (!params.empty()) params += " ";
+            params += x;
+        };
+        appendP(entry.info.fnum);
+        appendP(entry.info.exposure);
+        if (!entry.info.iso.empty()) appendP("ISO" + entry.info.iso);
+        appendP(entry.info.focalLen);
+        if (!params.empty()) {
+            if (!li.empty()) li += sep;
+            li += params;
+        }
+        if (!entry.info.lens.empty()) {
+            if (!li.empty()) li += sep;
+            li += entry.info.lens;
+        }
+        if (!entry.info.dateTime.empty()) {
+            if (!li.empty()) li += sep;
+            li += entry.info.dateTime;
+        }
+    }
+    return entry;
+}
+
+/// 投递后台 EXIF 读取（去重：在飞/已排队不重复）。仅主线程调用。
+void exifRequestBackground(const fs::path::string_type& nativePath) {
+    {
+        std::lock_guard<std::mutex> lk(s_exifBgMu);
+        if (s_exifBgInFlight.count(nativePath)) return;
+        s_exifBgInFlight.insert(nativePath);
+    }
+    std::thread([nativePath]() {
+        ExifEntry e = exifReadBackground(nativePath);
+        std::lock_guard<std::mutex> lk(s_exifBgMu);
+        s_exifBgDone.push_back(std::move(e));
+    }).detach();
+}
+}  // namespace
+
 bool shouldRebuildImGui(double now, double minIntervalSec) {
     static double s_lastBuild = -1e9;
     // 图片/Present 可不限帧；ImGui 建帧单独限速：
@@ -1197,6 +1424,19 @@ bool shouldRebuildImGui(double now, double minIntervalSec) {
     double mainHz = g_viewer.fps;
     if (mainHz >= 1.0 && mainHz < maxHz)
         maxHz = mainHz;
+    // (#2351 图片交互优先) 整体帧率<30 时 ImGui 建帧降到 15fps：
+    // 弱 GPU 上 UI 建帧(ImGui NewFrame/Render/提交)挤占图片渲染预算，
+    // 交互拖动/缩放优先保画面帧率；真实口径=呈现率（无样本回退主循环率）。
+    {
+        extern double dx11GetPresentedFps();
+        double presHz = 0.0;
+#ifdef FCC_USE_DX11
+        presHz = dx11GetPresentedFps();
+#endif
+        double realHz = (presHz > 0.5) ? presHz : mainHz;
+        if (realHz >= 1.0 && realHz < 30.0)
+            maxHz = (maxHz > 15.0) ? 15.0 : maxHz;
+    }
     if (maxHz < 1.0)
         maxHz = 1.0;
     const double interval = 1.0 / maxHz;
@@ -1468,34 +1708,33 @@ void renderFrame() {
 
         // ── EXIF 数据准备（绘制于下方"最左组"文件名右侧）──
         // 音乐模式/内嵌图片(无真实文件)跳过 EXIF 读取
-        // leftInfo = EXIF LRU 队首预格式化串(零每帧拼接)
+        // (#2351) WIC 读取已后台化（exifRequestBackground）：渲染路径零阻塞。
+        // LRU miss 时投递后台读取，本帧信息栏暂无 EXIF 段；完成队列每帧
+        // 消费，到货后插 LRU 并 needsUpdate 刷新信息栏（~百 ms，视觉无损）。
         static const std::string s_leftInfoEmpty;
         const std::string* leftInfoPtr = &s_leftInfoEmpty;
         bool isEmbeddedPath = v.currentSource.size() >= 10 && v.currentSource.substr(0, 10) == "embedded:/";
         if (!v.isMusic && !isEmbeddedPath)
         {
-            // ── WIC EXIF 读取（缓存：每文件只读一次）──
-            // EXIF 包含：相机型号、拍摄参数(光圈/快门/ISO/焦距)、GPS 坐标等
-            struct ExifInfo {
-                std::string camera;  // Make + Model
-                std::string lens;    // LensModel
-                std::string fnum;    // 光圈 f/x.x
-                std::string exposure; // 快门速度
-                std::string iso;     // ISO
-                std::string focalLen; // 焦距 mm
-                std::string dateTime; // 拍摄时间（EXIF DateTimeOriginal）
-            };
-
-            // ── EXIF 缓存: LRU(8项, native键) ──
-            // 快速前后切图(A↔B↔A)不每帧重读 WIC; native 比较零每帧转换;
-            // leftInfo 预格式化(未命中时构建一次)
-            struct ExifEntry {
-                fs::path::string_type pathNative;  // key: entry path native
-                ExifInfo info;
-                bool valid = false;
-                std::string leftInfo;              // 预格式化显示串
-            };
-            static std::vector<ExifEntry> s_exifLru;  // front = 最近使用
+            // 消费后台完成队列（仅主线程）
+            {
+                std::vector<ExifEntry> done;
+                {
+                    std::lock_guard<std::mutex> lk(s_exifBgMu);
+                    if (!s_exifBgDone.empty()) done.swap(s_exifBgDone);
+                }
+                for (auto& e : done) {
+                    // 防重复：先移除同 key 旧条目再插队首
+                    for (size_t i = 0; i < s_exifLru.size();) {
+                        if (s_exifLru[i].pathNative == e.pathNative)
+                            s_exifLru.erase(s_exifLru.begin() + (long)i);
+                        else ++i;
+                    }
+                    s_exifLru.insert(s_exifLru.begin(), std::move(e));
+                    v.needsUpdate = true;   // 信息栏刷新显示 EXIF
+                }
+                if (s_exifLru.size() > 8) s_exifLru.resize(8);
+            }
 
             const auto& filePath = v.images.entry(idx).path;
 
@@ -1505,209 +1744,19 @@ void renderFrame() {
                 if (s_exifLru[i].pathNative == filePath.native()) { lruHit = i; break; }
             }
             if (lruHit == SIZE_MAX) {
-                ExifEntry entry;
-                entry.pathNative = filePath.native();
-                // UTF-8 路径(仅读取时转换一次)
-                std::string pathStr;
-                #ifdef _WIN32
-                {
-                    std::wstring ws = filePath.wstring();
-                    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                    if (len > 0) { pathStr.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, pathStr.data(), len, nullptr, nullptr); }
-                }
-                #else
-                pathStr = filePath.string();
-                #endif
-
-            #ifdef _WIN32
-                // WIC EXIF 读取
-                IWICImagingFactory* factory = nullptr;
-                HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-                if (SUCCEEDED(hr) && factory) {
-                    // UTF-8 → UTF-16
-                    int wlen = MultiByteToWideChar(CP_UTF8, 0, pathStr.c_str(), -1, nullptr, 0);
-                    if (wlen > 0) {
-                        std::wstring wpath(wlen, 0);
-                        MultiByteToWideChar(CP_UTF8, 0, pathStr.c_str(), -1, wpath.data(), wlen);
-                        IWICBitmapDecoder* pDecoder = nullptr;
-                        hr = factory->CreateDecoderFromFilename(wpath.c_str(), nullptr,
-                              GENERIC_READ, WICDecodeMetadataCacheOnDemand, &pDecoder);
-                        if (SUCCEEDED(hr) && pDecoder) {
-                            IWICBitmapFrameDecode* pFrame = nullptr;
-                            if (SUCCEEDED(pDecoder->GetFrame(0, &pFrame)) && pFrame) {
-                                IWICMetadataQueryReader* pReader = nullptr;
-                                if (SUCCEEDED(pFrame->GetMetadataQueryReader(&pReader)) && pReader) {
-                                    PROPVARIANT pv;
-                                    // 读取各 EXIF 字段
-                                    // AI生成图(ComfyUI等)会把整份工作流JSON写进Make/Model
-                                    // (如 workflow:{"id":... 7KB+), 当相机型号显示会刷屏 —
-                                    // 合法相机/镜头字段是短的可打印字符串, 过滤JSON/超长/非打印
-                                    auto readStr = [&](const wchar_t* query, std::string& out) {
-                                        PropVariantInit(&pv);
-                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_LPSTR) {
-                                            if (pv.pszVal) {
-                                                std::string s = pv.pszVal;
-                                                bool ok = s.size() <= 100; // 相机/镜头/时间字段不会超长
-                                                if (ok && (s.find('{') != std::string::npos ||
-                                                           s.rfind("workflow:", 0) == 0 ||
-                                                           s.rfind("prompt:", 0) == 0))
-                                                    ok = false;
-                                                if (ok) {
-                                                    for (unsigned char c : s) {
-                                                        if (c < 0x20 || c == 0x7F) { ok = false; break; }
-                                                    }
-                                                }
-                                                if (ok) out = s;
-                                            }
-                                        }
-                                        PropVariantClear(&pv);
-                                    };
-                                    auto readUI16 = [&](const wchar_t* query, std::string& out) {
-                                        PropVariantInit(&pv);
-                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_UI2) {
-                                            char b[32]; snprintf(b, sizeof(b), "%u", pv.uiVal); out = b;
-                                        }
-                                        PropVariantClear(&pv);
-                                    };
-                                    auto readUI4 = [&](const wchar_t* query, std::string& out) {
-                                        PropVariantInit(&pv);
-                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && (pv.vt == VT_UI4 || pv.vt == VT_UI2)) {
-                                            unsigned v = (pv.vt == VT_UI4) ? pv.ulVal : pv.uiVal;
-                                            char b[32]; snprintf(b, sizeof(b), "%u", v); out = b;
-                                        }
-                                        PropVariantClear(&pv);
-                                    };
-                                    char tmp2[64];
-                                    auto readRational = [&](const wchar_t* query, std::string& out) {
-                                        PropVariantInit(&pv);
-                                        if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_UI8) {
-                                            ULARGE_INTEGER uli; uli.QuadPart = pv.uhVal.QuadPart;
-                                            unsigned num = uli.LowPart, den = uli.HighPart;
-                                            if (den > 0) {
-                                                if (num % den == 0)
-                                                    snprintf(tmp2, sizeof(tmp2), "%.0f", (double)num / den);
-                                                else
-                                                    snprintf(tmp2, sizeof(tmp2), "%.1f", (double)num / den);
-                                                out = tmp2;
-                                            }
-                                        }
-                                        PropVariantClear(&pv);
-                                    };
-
-                                    std::string make, model;
-                                    // WIC native query syntax: /app1/ifd/... (EXIF standard tag IDs)
-                                    readStr(L"/app1/ifd/{ushort=271}", make);              // Make
-                                    readStr(L"/app1/ifd/{ushort=272}", model);             // Model
-                                    readStr(L"/app1/ifd/exif/{ushort=36867}", entry.info.dateTime); // DateTimeOriginal
-                                    // LensModel: may be in EXIF or in IFD depending on camera
-                                    readStr(L"/app1/ifd/exif/{ushort=42036}", entry.info.lens);
-                                    if (entry.info.lens.empty())
-                                        readStr(L"/app1/ifd/{ushort=42036}", entry.info.lens);
-
-                                    // RATIONAL fields: WIC returns VT_UI8 (hi=dword=denominator, lo=dword=numerator)
-                                    readRational(L"/app1/ifd/exif/{ushort=33437}", entry.info.fnum);      // FNumber
-                                    readRational(L"/app1/ifd/exif/{ushort=37386}", entry.info.focalLen);  // FocalLength
-
-                                    // ExposureTime is RATIONAL: format as "1/200" or "0.5"
-                                    {
-                                        PropVariantInit(&pv);
-                                        if (SUCCEEDED(pReader->GetMetadataByName(L"/app1/ifd/exif/{ushort=33434}", &pv)) && pv.vt == VT_UI8) {
-                                            ULARGE_INTEGER uli; uli.QuadPart = pv.uhVal.QuadPart;
-                                            unsigned num = uli.LowPart, den = uli.HighPart;
-                                            if (den > 0 && num > 0) {
-                                                if (num == 1) {
-                                                    snprintf(tmp2, sizeof(tmp2), "1/%d", den);
-                                                } else if (den == 1) {
-                                                    snprintf(tmp2, sizeof(tmp2), "%.1f", (double)num);
-                                                } else {
-                                                    // Try to express as 1/N (common for fast shutter)
-                                                    double val = (double)num / den;
-                                                    if (val < 1.0 && val > 0) {
-                                                        int inv = (int)(1.0 / val + 0.5);
-                                                        snprintf(tmp2, sizeof(tmp2), "1/%d", inv);
-                                                    } else {
-                                                        snprintf(tmp2, sizeof(tmp2), "%.1f", val);
-                                                    }
-                                                }
-                                                entry.info.exposure = tmp2;
-                                            }
-                                        }
-                                        PropVariantClear(&pv);
-                                    }
-
-                                    // ISOSpeedRatings: SHORT array, WIC returns VT_UI2
-                                    readUI16(L"/app1/ifd/exif/{ushort=34855}", entry.info.iso);
-
-                                    // 组合相机 = Make + Model
-                                    if (!model.empty()) {
-                                        entry.info.camera = make.empty() ? model : (make + " " + model);
-                                    } else if (!make.empty()) {
-                                        entry.info.camera = make;
-                                    }
-                                    // 光圈格式
-                                    if (!entry.info.fnum.empty())
-                                        entry.info.fnum = "f/" + entry.info.fnum;
-                                    // 焦距单位
-                                    if (!entry.info.focalLen.empty())
-                                        entry.info.focalLen += "mm";
-                                    // 快门格式：WIC 返回 "1/200" 形式
-                                    if (!entry.info.exposure.empty())
-                                        entry.info.exposure += "s";
-
-                                    pReader->Release();
-                                    entry.valid = true;
-                                }
-                                pFrame->Release();
-                            }
-                            pDecoder->Release();
-                        }
-                    }
-                    factory->Release();
-                }
-            #endif
-                // 预格式化显示串(语义同原 strncat 版; 字段已过滤≤100B总量远小于
-                // 原512上限, 无截断差异)
-                if (entry.valid) {
-                    std::string& li = entry.leftInfo;
-                    const char* sep = "  |  ";
-                    if (!entry.info.camera.empty()) li += entry.info.camera;
-                    // 拍摄参数：光圈 快门 ISO 焦距
-                    std::string params;
-                    auto appendP = [&](const std::string& x) {
-                        if (x.empty()) return;
-                        if (!params.empty()) params += " ";
-                        params += x;
-                    };
-                    appendP(entry.info.fnum);
-                    appendP(entry.info.exposure);
-                    if (!entry.info.iso.empty()) appendP("ISO" + entry.info.iso);
-                    appendP(entry.info.focalLen);
-                    if (!params.empty()) {
-                        if (!li.empty()) li += sep;
-                        li += params;
-                    }
-                    // 镜头
-                    if (!entry.info.lens.empty()) {
-                        if (!li.empty()) li += sep;
-                        li += entry.info.lens;
-                    }
-                    // 拍摄时间
-                    if (!entry.info.dateTime.empty()) {
-                        if (!li.empty()) li += sep;
-                        li += entry.info.dateTime;
-                    }
-                }
-                s_exifLru.insert(s_exifLru.begin(), std::move(entry));
-                if (s_exifLru.size() > 8) s_exifLru.pop_back();
+                // miss：投递后台读取（在飞去重），本帧用空 leftInfo
+                exifRequestBackground(filePath.native());
             } else if (lruHit != 0) {
                 ExifEntry entry = std::move(s_exifLru[lruHit]);
                 s_exifLru.erase(s_exifLru.begin() + (long)lruHit);
                 s_exifLru.insert(s_exifLru.begin(), std::move(entry));
             }
-            leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
+            if (!s_exifLru.empty() &&
+                s_exifLru.front().pathNative == filePath.native())
+                leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
             // 绘制于下方"最左组"（文件名右侧）
         }
+
 
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
 

@@ -57,6 +57,24 @@ std::mutex g_texMutex3D;
 // 上一张图源（切换过渡期间保护不被驱逐）
 std::string g_prevSource;
 
+// ===== 大纹理延后上传状态（#2351 弱 GPU 主线程防卡顿）=====
+// 数据结构定义前置：invalidateTexture(下方)需要取消在飞 job；
+// 管线函数（startChunkedUpload/pollChunkedTextureUploads）在 uploadPixelData 附近。
+namespace {
+constexpr size_t kChunkedTexThreshold = 4 * 1024 * 1024;  // >4MB 走延后上传
+struct ChunkedTexJob {
+    std::string path;
+    unsigned int texId = 0;
+    int w = 0, h = 0;
+    int origW = 0, origH = 0;
+    bool downsampled = false;
+    std::shared_ptr<std::vector<uint8_t>> pixels;  // 与 pixelCache 共享引用
+    std::chrono::steady_clock::time_point tStart;
+};
+std::vector<ChunkedTexJob> s_chunkJobs;      // 仅主线程访问
+std::set<std::string> s_chunkPaths;
+}  // namespace
+
 // ============================================================================
 // 内存管理
 // ============================================================================
@@ -257,6 +275,18 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 
 void invalidateTexture(const std::string& path) {
     if (path.empty()) return;
+    // 取消在飞分块上传 job（否则完成后会把已销毁的死纹理 id 登记进缓存）
+    for (size_t i = 0; i < s_chunkJobs.size();) {
+        if (s_chunkJobs[i].path == path) {
+            if (render::g_backend)
+                render::g_backend->destroyTexture(
+                    (render::TexHandle)s_chunkJobs[i].texId);
+            s_chunkPaths.erase(s_chunkJobs[i].path);
+            s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
+            continue;
+        }
+        ++i;
+    }
     auto it = g_textureCache.find(path);
     if (it != g_textureCache.end()) {
         gpuDestroyTexture(it->second.id);
@@ -275,24 +305,141 @@ void invalidateTexture(const std::string& path) {
 // ============================================================================
 // 纹理上传辅助（仅主线程）
 // ============================================================================
+int uploadCapDim() {
+    int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
+    if (screenMax <= 0) screenMax = 1920;
+    int cap = screenMax * 2;   // 屏幕短边 2 倍, 覆盖放大场景
+    if (cap < 1024) cap = 1024;
+    if (cap > 4096) cap = 4096;
+    return cap;
+}
+
+// ===== 大纹理延后上传（#2351 弱 GPU 主线程防卡顿）=====
+// Intel 核显驱动对带初始数据的 CreateTexture2D / DEFAULT 纹理
+// UpdateSubresource 做同步 staging 拷贝，40MB 纹理实测阻塞主线程
+// 数百 ms（看 4K 图翻页卡死主因）。
+// 延后管线：创建 DYNAMIC 纹理（零拷贝）→ job 排队延到非交互帧 →
+// Map(WRITE_DISCARD) 全量写入（视频帧同款路径，40MB≈10ms 单帧）→
+// 登记缓存、由调用方统一切换上屏。上传期间旧纹理继续显示
+// （内容一致仅分辨率更高），画面零冻结。
+// （数据结构 ChunkedTexJob/s_chunkJobs 见文件前部前置定义）
+namespace {
+
+// 启动（或复用在飞的）延后上传。返回 uploading=true 的 GLTexture；
+// 后端不支持/创建失败返回 id=0（调用方回退同步上传）。
+GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
+                             int w, int h) {
+    for (const auto& j : s_chunkJobs) {
+        if (j.path == path) {  // 幂等：pending handler 每帧重查
+            return GLTexture{j.texId, j.w, j.h, j.origW, j.origH,
+                             j.downsampled, true, ++g_accessCounter};
+        }
+    }
+    if (!render::g_backend) return {};
+    // DYNAMIC 纹理 + Map(WRITE_DISCARD) 全量写入（视频帧同款路径）:
+    // Intel 核显驱动对 DEFAULT 纹理 UpdateSubresource 的内部 staging 拷贝
+    // 实测 ~90ms/8MB（分块照样卡）；DYNAMIC Map 直接写 GPU 可见内存，
+    // 视频路径实证 4K31MB 全量写 ~10ms 级。Map 本身在本帧完成（不分块），
+    // job 排队只是把这一帧延到非交互时机。
+    render::TexHandle th = render::g_backend->createStreamingTexture(w, h);
+    if (th == render::INVALID_TEX) return {};
+    ChunkedTexJob j;
+    j.path = path;
+    j.texId = (unsigned int)th;
+    j.w = w; j.h = h;
+    j.origW = (pd.origW > 0 ? pd.origW : pd.w);
+    j.origH = (pd.origH > 0 ? pd.origH : pd.h);
+    j.downsampled = pd.downsampled;
+    j.pixels = pd.pixels;
+    j.tStart = std::chrono::steady_clock::now();
+    s_chunkJobs.push_back(std::move(j));
+    s_chunkPaths.insert(path);
+    return GLTexture{(unsigned int)th, w, h,
+                     (pd.origW > 0 ? pd.origW : pd.w),
+                     (pd.origH > 0 ? pd.origH : pd.h),
+                     pd.downsampled, true, ++g_accessCounter};
+}
+}  // namespace
+
+void pollChunkedTextureUploads() {
+    if (s_chunkJobs.empty()) return;
+    if (!render::g_backend) {
+        s_chunkJobs.clear();
+        s_chunkPaths.clear();
+        return;
+    }
+    for (size_t i = 0; i < s_chunkJobs.size();) {
+        auto& j = s_chunkJobs[i];
+        // 观众已切走（既非当前图也非待上图谱）：丢弃半成品，省 GPU 带宽
+        if (j.path != g_viewer.currentSource &&
+            j.path != g_viewer.pendingImagePath) {
+            render::g_backend->destroyTexture((render::TexHandle)j.texId);
+            s_chunkPaths.erase(j.path);
+            s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
+            continue;
+        }
+        // 每帧完成 1 个 job：DYNAMIC Map(WRITE_DISCARD) 全量写入
+        // （40MB ≈ 10ms 级，单帧无感；调用方在交互期间暂停本函数）
+        render::g_backend->updateTextureData((render::TexHandle)j.texId,
+                                             j.pixels->data(), j.w, j.h);
+        // 完成：登记缓存（与 uploadPixelData 尾部一致）
+        GLTexture t{j.texId, j.w, j.h, j.origW, j.origH,
+                    j.downsampled, false, ++g_accessCounter};
+        {
+            std::lock_guard<std::mutex> lock(g_textureMutex);
+            g_textureCache[j.path] = t;
+            evictTextures(g_viewer.currentSource, g_prevSource);
+        }
+        if (render::g_backend) {
+            std::lock_guard<std::mutex> lk(g_texMutex3D);
+            render::CachedTex ct;
+            ct.handle = (render::TexHandle)t.id;
+            ct.w = t.w; ct.h = t.h;
+            g_texCache3D[j.path] = ct;
+        }
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - j.tStart)
+                        .count();
+        dbgPrint("[纹理上传] 延后Map完成: %s %dx%d (全程%.0fms 单帧Map)\n",
+                 j.path.c_str(), t.w, t.h, ms);
+        s_chunkPaths.erase(j.path);
+        s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
+        continue;
+    }
+}
+
+bool chunkedUploadInFlight(const std::string& path) {
+    return s_chunkPaths.count(path) > 0;
+}
+
 static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
     int upW = pd.w;
     int upH = pd.h;
     std::vector<uint8_t> downsampledBuf;
     const uint8_t* upPixels = pd.pixels->data();
 
-    // ====== 大图上传前智能降采样 ======
+    // ====== 尺寸已达标的大纹理 → 分块上传（主线程防卡顿 #2351）======
+    // hi-res 解码已按 uploadCapDim() 一次到位（见 enqueueHiResUpgrade），
+    // 正常路径不再触发下方主线程 CPU 降采样。
+    {
+        int uploadCap = uploadCapDim();
+#ifdef FCC_USE_DX11
+        if (upW <= uploadCap && upH <= uploadCap &&
+            (size_t)upW * upH * 4 > kChunkedTexThreshold && render::g_backend) {
+            GLTexture t = startChunkedUpload(path, pd, upW, upH);
+            if (t.id) return t;  // uploading=true；后端不支持则回退同步
+        }
+#endif
+    }
+
+    // ====== 大图上传前智能降采样（兜底：解码端超限时主线程降采样）======
     // 超大图(如 5436x7680, 167MB RGBA)直接 glTexSubImage2D/DX11 CreateTexture2D
     // 会卡主线程数百 ms~2 秒. 但屏幕分辨率有限(通常 ≤2560x1440), 超过屏幕 2 倍
     // 的纹理细节肉眼无法分辨, 纯属浪费 PCIe 带宽和 GPU 显存.
     // 策略: 若像素尺寸 > max(screenW, screenH) * 2, 在 CPU 端 box-filter 降采样
     // 到屏幕 2 倍再上传. origW/origH 保留原始尺寸 (mesh/UV 基于原始尺寸, 无视觉差异).
     {
-        int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
-        if (screenMax <= 0) screenMax = 1920;
-        int uploadCap = screenMax * 2;  // 屏幕短边 2 倍, 覆盖放大场景
-        if (uploadCap < 1024) uploadCap = 1024;
-        if (uploadCap > 4096) uploadCap = 4096;
+        int uploadCap = uploadCapDim();
 
         if (upW > uploadCap || upH > uploadCap) {
             double scale = std::min((double)uploadCap / upW, (double)uploadCap / upH);
@@ -344,6 +491,7 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
                      (pd.origW > 0 ? pd.origW : pd.w),
                      (pd.origH > 0 ? pd.origH : pd.h),
                      pd.downsampled || (upW != pd.w),
+                     false,
                      ++g_accessCounter};
     {
         std::lock_guard<std::mutex> lock(g_textureMutex);
@@ -383,7 +531,10 @@ GLTexture loadTextureFromCache(const std::string& path) {
         }
     }
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0};
-    return uploadPixelData(path, pd);
+    GLTexture t = uploadPixelData(path, pd);
+    // 分块上传中：对外视为未就绪（调用方下帧重查，完成帧 texCache 命中）
+    if (t.uploading) return {0, 0, 0};
+    return t;
 }
 
 // ============================================================================
@@ -412,7 +563,11 @@ GLTexture loadTexture(const std::string& path) {
         return {0, 0, 0, 0, 0, false, 0};
     }
     dbgPrint("[loadTexture] 像素缓存命中, 上传GPU: %s %dx%d\n", path.c_str(), pd.w, pd.h);
-    return uploadPixelData(path, pd);
+    GLTexture t = uploadPixelData(path, pd);
+    // 分块上传中：对外视为未就绪。pending handler/showImage 保持等待路径，
+    // 每帧重查（startChunkedUpload 幂等），完成帧 g_textureCache 命中返回完整纹理。
+    if (t.uploading) return {0, 0, 0, 0, 0, false, 0};
+    return t;
 }
 
 // ============================================================================
@@ -440,7 +595,11 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
         g_pixelCache[path] = pd;
     }
     // 上传到GPU
-    return uploadPixelData(path, pd);
+    GLTexture t = uploadPixelData(path, pd);
+    // 分块上传中：对外视为未就绪（调用方下帧重查；此函数的正常调用点
+    // 均为小图/内嵌图不触发分块，此处仅防御大图兜底路径）
+    if (t.uploading) return {0, 0, 0, 0, 0, false, 0};
+    return t;
 }
 
 // ============================================================================
@@ -532,10 +691,17 @@ void enqueueHiResUpgrade(const std::string& path) {
         g_hiResInFlight.insert(path);
     }
 
-    std::thread([path]() {
+    // 解码尺寸一次到位 = uploadCapDim()（与上传路径同口径）：
+    // 旧版按 g_maxTextureSize(16384) 解出全尺寸（5120x3200），
+    // 上传路径再在主线程 CPU box-filter 降采样到 4096（数百 ms 卡顿，
+    // #2351 xin 看 4K 图翻页卡死主因）。解码端直接产出上传尺寸后，
+    // 上传路径零二次降采样，且分块上传管线逐帧分摊驱动拷贝。
+    int cap = uploadCapDim();
+
+    std::thread([path, cap]() {
         // 后台升级前再次检查内存预算——如果系统空闲内存不足以容纳全分辨率版本，
         // 跳过本次升级（decodeFileDownsampled 内部也会按预算钳制 maxDim）。
-        PixelData pd = decodeFileDownsampled(path, g_maxTextureSize);
+        PixelData pd = decodeFileDownsampled(path, cap);
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
             // 覆盖像素缓存（之前是缩略图）
             {
@@ -545,8 +711,8 @@ void enqueueHiResUpgrade(const std::string& path) {
             // 标记待替换
             std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
             g_pendingHiResUpgrade.insert(path);
-            dbgPrint("[渐进加载] 全分辨率解码完成: %s %dx%d\n",
-                     path.c_str(), pd.w, pd.h);
+            dbgPrint("[渐进加载] 高清解码完成(一次到位 cap=%d): %s %dx%d\n",
+                     cap, path.c_str(), pd.w, pd.h);
         } else {
             dbgPrint("[渐进加载] 全分辨率解码失败: %s\n", path.c_str());
         }
@@ -556,9 +722,52 @@ void enqueueHiResUpgrade(const std::string& path) {
 }
 
 void pollHiResUpgrade() {
+    // ── 第 2 步：每帧检查分块上传是否已完成（texCache 有更大且完整的纹理）──
+    // 分块完成帧 pollChunkedTextureUploads 已登记 g_textureCache，此处发现后
+    // 执行 viewer 切换（旧逻辑的"同步上传+切换"拆成两段，切换帧零拷贝）。
+    if (!g_viewer.textureIsAnimOwned) {
+        bool upgraded = false;
+        GLTexture newTex;
+        {
+            std::lock_guard<std::mutex> lock(g_textureMutex);
+            auto it = g_textureCache.find(g_viewer.currentSource);
+            if (it != g_textureCache.end() && it->second.id != 0 &&
+                !it->second.uploading &&
+                (it->second.w > g_viewer.currentTexW ||
+                 it->second.h > g_viewer.currentTexH) &&
+                (g_viewer.textureId == 0 ||
+                 (unsigned int)(intptr_t)g_viewer.textureId != it->second.id)) {
+                newTex = it->second;
+                upgraded = true;
+            }
+        }
+        if (upgraded) {
+            // 旧预览纹理销毁（走 retire 延迟释放）
+            if (g_viewer.textureId) {
+                unsigned int oldId = (unsigned int)(intptr_t)g_viewer.textureId;
+                gpuDestroyTexture(oldId);
+            }
+            // 同步 viewer 状态
+            g_viewer.textureId = (ImTextureID)(intptr_t)newTex.id;
+            g_viewer.textureIsAnimOwned = false;
+            g_viewer.currentTexW = newTex.w;
+            g_viewer.currentTexH = newTex.h;
+            g_viewer.imageDownsampled = newTex.downsampled;
+            int idx = g_viewer.images.currentIndex();
+            g_viewer.images.setDimensions(idx, newTex.origW, newTex.origH);
+            // hi-res 升级 = 同一张图分辨率变化. mesh UV 归一化无需 rebuild.
+            noteTextureContentOnlySwap();
+            g_viewer.needsUpdate = true;
+            dbgPrint("[渐进加载] 纹理升级完成 (仅内容替换, 跳过rebuild+impulse): "
+                     "%s -> %dx%d\n",
+                     g_viewer.currentSource.c_str(), newTex.w, newTex.h);
+            return;
+        }
+    }
+
+    // ── 第 1 步：解码就绪项 → 启动（分块）上传 ──
     std::string readyPath;
     PixelData pd;
-    // 取出第一个就绪项（通常只有当前 viewer 在显示的那张）
     {
         std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
         if (g_pendingHiResUpgrade.empty()) return;
@@ -590,33 +799,28 @@ void pollHiResUpgrade() {
     // 若此时刻恰为动画纹理，销毁会令播放器纹理悬空 — 跳过）
     if (g_viewer.textureIsAnimOwned) return;
 
-    // 销毁旧预览纹理
-    if (g_viewer.textureId) {
-        unsigned int oldId = (unsigned int)(intptr_t)g_viewer.textureId;
-        gpuDestroyTexture(oldId);
-    }
-
-    // 上传全分辨率纹理（复用 uploadPixelData，更新 g_textureCache）
+    // 启动分块上传（大纹理）或同步上传（小纹理兜底）。
+    // 分块路径本帧立即返回（uploading 中不切画面），完成后由上方第 2 步切换；
+    // 旧纹理继续显示，内容一致仅更清晰，全程无冻结。
     GLTexture newTex = uploadPixelData(readyPath, pd);
-
-    // 同步 viewer 状态
-    g_viewer.textureId = (ImTextureID)(intptr_t)newTex.id;
-    g_viewer.textureIsAnimOwned = false;
-    g_viewer.currentTexW = newTex.w;
-    g_viewer.currentTexH = newTex.h;
-    g_viewer.imageDownsampled = newTex.downsampled;
-    // 更新原始尺寸（避免后续 fit-to-screen 计算用错尺寸）
-    int idx = g_viewer.images.currentIndex();
-    g_viewer.images.setDimensions(idx, newTex.origW, newTex.origH);
-
-    // ============================================================
-    // hi-res 升级 = 同一张图分辨率变化. mesh UV 是归一化的, 分辨率变化无需 rebuild.
-    // 统一标记为"仅内容替换":
-    //   - 同步 s_lastTextureId (允许直接渲染新纹理, 不 hold frame)
-    //   - 跳过 rebuild (mesh 不变)
-    //   - 跳过 applyImpulse (避免对同一张图二次冲击)
-    // ============================================================
-    noteTextureContentOnlySwap();
-    dbgPrint("[渐进加载] 纹理升级完成 (仅内容替换, 跳过rebuild+impulse): %s %dx%d -> %dx%d\n",
-             readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
+    if (newTex.uploading) return;  // 分块中：等待完成帧
+    // 小纹理同步路径：立即切换（与原实现一致）
+    if (newTex.id) {
+        if (g_viewer.textureId) {
+            unsigned int oldId = (unsigned int)(intptr_t)g_viewer.textureId;
+            gpuDestroyTexture(oldId);
+        }
+        g_viewer.textureId = (ImTextureID)(intptr_t)newTex.id;
+        g_viewer.textureIsAnimOwned = false;
+        g_viewer.currentTexW = newTex.w;
+        g_viewer.currentTexH = newTex.h;
+        g_viewer.imageDownsampled = newTex.downsampled;
+        int idx = g_viewer.images.currentIndex();
+        g_viewer.images.setDimensions(idx, newTex.origW, newTex.origH);
+        noteTextureContentOnlySwap();
+        g_viewer.needsUpdate = true;
+        dbgPrint("[渐进加载] 纹理升级完成 (仅内容替换, 跳过rebuild+impulse): "
+                 "%s %dx%d -> %dx%d\n",
+                 readyPath.c_str(), newTex.origW, newTex.origH, newTex.w, newTex.h);
+    }
 }

@@ -679,7 +679,21 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     }
     if (targetW < 1 || targetH < 1 || targetW > 65535 || targetH > 65535) {
         dbgPrint("[解码DCT] GetClosestSize 非法尺寸 %ux%u (%s)\n",
-                 targetW, targetH, path.c_str());
+                 (unsigned)targetW, (unsigned)targetH, path.c_str());
+        pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
+        return result;
+    }
+    // (#2351) codec 不支持 transform 缩放检测: GetClosestSize 对不支持 DCT 缩放的
+    // codec 原样返回原始尺寸。此时若继续 CopyPixels 会产出超 cap 的全量像素
+    // (实测 5120x3200 全量, 后台耗时 1s)，进入上传路径后在主线程触发 CPU
+    // box-filter 降采样 + 同步大纹理创建(数百 ms 卡顿)。明确失败回退
+    // decodeFileDownsampled(stb box-filter 在本线程正确降采样到 maxDim)。
+    if ((double)targetW > (double)origW * 0.99 &&
+        (double)targetH > (double)origH * 0.99 &&
+        ((int)origW > maxDim || (int)origH > maxDim)) {
+        dbgPrint("[解码DCT] codec不支持DCT缩放(原样返回 %ux%u, req %d), "
+                 "回退stb降采样 (%s)\n",
+                 (unsigned)targetW, (unsigned)targetH, maxDim, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }

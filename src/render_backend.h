@@ -99,6 +99,9 @@ public:
   // 创建可局部更新的纹理（DEFAULT usage, 支持updateTextureSubData的box更新）
   // 用于编辑器图层: 初始内容为全0
   virtual TexHandle createStagingTexture(int w, int h) = 0;
+  // 创建无初始数据的空纹理（内容未定义，仅作分块上传目标，
+  // 上传完成前不得采样上屏）。不可用时返回 INVALID_TEX（调用方回退同步上传）。
+  virtual TexHandle createEmptyTexture(int w, int h) { (void)w; (void)h; return INVALID_TEX; }
 
   // 创建简单四边形网格(4顶点6索引, stride=5: x,y,z,u,v)
   // 用于编辑器2D图层渲染, 避免使用512×512变形网格的巨大开销

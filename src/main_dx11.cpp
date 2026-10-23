@@ -4540,8 +4540,10 @@ int main(int argc, char **argv) {
         // loadTexture永远miss→pendingImagePath永挂→画面冻结旧图("再切一次
         // 才显示"). 超时2s后同步解码兜底: 成功→显示; 失败→标记loadFailed
         // (跳过后续预读)并清pending, 不再永久占住切图管线
+        // (#2351) 分块上传在飞=正常等待(不触发同步兜底, 防止误判失败)
         if (curTime - g_viewer.pendingImageStartTime > 2.0 &&
-            !quickDecodeInFlight(g_viewer.pendingImagePath)) {
+            !quickDecodeInFlight(g_viewer.pendingImagePath) &&
+            !chunkedUploadInFlight(g_viewer.pendingImagePath)) {
           dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
                    g_viewer.pendingImagePath.c_str());
           GLTexture tex2 = loadTextureSync(g_viewer.pendingImagePath, 0);
@@ -4651,6 +4653,12 @@ int main(int argc, char **argv) {
       // （不会触发布料物理 rebuild，已通过 suppressTextureRebuildFrames 抑制）
       {
         double _tHiResStart = platformGetTime();
+        // (#2351 图片交互优先) 拖动/缩放/旋转期间暂停分块上传推进：
+        // 每块 ~8MB 驱动拷贝会挤占交互帧预算；松手后自动恢复（数百 ms
+        // 内完成，期间旧纹理显示内容一致，无视觉损失）。
+        if (!g_viewer.isDragging && !g_viewer.zoomAnimating &&
+            !g_viewer.rotAnimating)
+          pollChunkedTextureUploads();
         pollHiResUpgrade();
         tPending += platformGetTime() - _tHiResStart;
       }

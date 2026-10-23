@@ -1198,8 +1198,14 @@ void showImage(int idx) {
             v.pendingImageStartTime = v.currentTime;
             v.images.entry(idx).loadFailed = false;
             v.placeholderTexId = 0;
-            enqueueQuickDecode(newSource, quickDim);
-            dbgPrint("[显示图片] 异步quick入队: %s (屏幕尺寸%d)\n", newSource.c_str(), quickDim);
+            // (#2351) 分块上传在飞：像素已在路上，挂 pending 等完成帧
+            // texCache 命中切图即可，禁止 quick 重复解码（会以低清覆盖
+            // pixelCache 里的高清像素 → 触发又一轮 hi-res 升级浪费）。
+            if (!chunkedUploadInFlight(newSource))
+                enqueueQuickDecode(newSource, quickDim);
+            else
+                dbgPrint("[显示图片] 分块上传在飞, 挂pending等完成: %s\n",
+                         newSource.c_str());
             return;
         }
     }

@@ -20,6 +20,8 @@ struct GLTexture {
     int w = 0, h = 0;
     int origW = 0, origH = 0;   // 原始图像尺寸（降采样前）
     bool downsampled = false;    // 纹理是否被降采样
+    bool uploading = false;      // 分块上传进行中（内容不完整，禁止上屏；
+                                 // pollChunkedTextureUploads 完成后登记缓存）
     size_t lastUsed = 0;
 };
 
@@ -104,3 +106,14 @@ void pollHiResUpgrade();
 /// quick 路径出图时记录时间戳（g_viewer.currentTime），
 /// 让 pollHiResUpgrade 据此判断 hi-res 升级是否紧随 quick
 void markQuickShowTime(double t);
+
+// ---- 大纹理分块上传（DX11 弱 GPU 主线程防卡顿 #2351）----
+/// 纹理上传尺寸上限：min(screenMax*2, 4096)，下限 1024。
+/// 解码端与上传端共用，保证解码一次到位、上传路径零二次降采样。
+int uploadCapDim();
+/// 主循环每帧调用：推进所有分块上传各 1 块（每块数 MB，单帧 ms 级）；
+/// 完成的纹理登记进 g_textureCache（此后 loadTexture 缓存命中返回完整纹理）。
+/// 交互期间（拖动/缩放/旋转）由调用方暂停推进，交互优先。
+void pollChunkedTextureUploads();
+/// 指定路径是否有分块上传在飞（pending handler 防重复入队用）
+bool chunkedUploadInFlight(const std::string& path);
