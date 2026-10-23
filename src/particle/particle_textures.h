@@ -183,8 +183,15 @@ public:
     const float* getAtlasUVs() const { return atlasUVData_.data(); }
     // 槽→图集页号表(与getAtlasUVs同索引; sampler2DArray层号)
     const int* getAtlasPages() const { return atlasPageData_.data(); }
-    int getAtlasCount() const { return (int)atlas_.entries.size(); }
-    int getAtlasPageCount() const { return atlas_.pageCount(); }
+    // #2347: 无锁读atlas_在relayout替换窗口=悬空 → 走atlasMtx_
+    int getAtlasCount() const {
+        std::lock_guard<std::recursive_mutex> lk(atlasMtx_);
+        return (int)atlas_.entries.size();
+    }
+    int getAtlasPageCount() const {
+        std::lock_guard<std::recursive_mutex> lk(atlasMtx_);
+        return atlas_.pageCount();
+    }
 
     // === 动态域槽尺寸声明(槽尺寸禁硬编码) ===
     // register_type(tex_slot_w/h)数据驱动: 声明动态槽段[base,base+count)尺寸。
@@ -244,6 +251,12 @@ public:
 
 private:
     ptex::TextureAtlas atlas_;          // 分页图集(pages[]统一尺寸)
+    // #2347 atlas_全量互斥 — 粒子init线程(main_dx11.cpp异步init的std::thread)
+    // loadAtlasCache fread期间, owner线程flushPendingUploads→relayout→
+    // computeLayout整体替换atlas_(旧pages释放) → fread写悬空pg → C0000005。
+    // 所有访问atlas_(entries/pages)的函数全程持锁; 锁序不变量:
+    // atlasMtx_外层→asyncMutex_内层, 禁止反向嵌套。
+    mutable std::recursive_mutex atlasMtx_;
     std::vector<float> atlasUVData_;
     std::vector<int> atlasPageData_;    // 槽→页号(与atlasUVData_同索引)
     uint32_t atlasTexture_ = 0;         // GL_TEXTURE_2D_ARRAY单纹理(层=页)

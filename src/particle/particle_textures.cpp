@@ -91,6 +91,7 @@ void ParticleTextureManager::releaseAtlasGPU_DX() {
 }
 
 void ParticleTextureManager::ensureAtlasGPU_DX() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (atlasTexD_ || !layoutReady_) return;
     if (!g_dx11.device) return;
     const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
@@ -732,6 +733,7 @@ static void initSlotDims() {
 // 双粒子系统(主+FS)各持副本, 布局重算后必须同步否则渲染采错槽。
 // 仅在layoutReady_后调用(computeLayout末尾); 系统未初始化时安全跳过。
 void ParticleTextureManager::pushAtlasTablesToSystems() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (!layoutReady_ || atlas_.entries.empty()) return;
     const int n = (int)atlas_.entries.size();
     const float* uvs = atlasUVData_.data();
@@ -747,6 +749,7 @@ void ParticleTextureManager::pushAtlasTablesToSystems() {
 }
 
 void ParticleTextureManager::computeLayout() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (layoutReady_) return;
     initSlotDims();
 
@@ -797,6 +800,7 @@ void ParticleTextureManager::computeLayout() {
 // GPU atlas纹理(2D_ARRAY)懒创建 — 仅owner线程调用
 // (flushPendingUploads/relayout; 需GL上下文)。已存在=幂等零操作。
 void ParticleTextureManager::ensureAtlasGPU() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (atlasTexture_) return;
     if (!layoutReady_) return;
     const int pageW = atlas_.pages.empty() ? 0 : atlas_.pages[0].width;
@@ -941,6 +945,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
 // uploadSlotToGPU — 将单个slot的像素上传到atlas纹理的对应位置
 // ============================================================================
 void ParticleTextureManager::uploadSlotToGPU(int slot, const ptex::Texture& tex) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (slot < 0 || slot >= (int)atlas_.entries.size()) return;
     const auto& e = atlas_.entries[slot];
     if (e.page < 0 || e.page >= atlas_.pageCount()) return;
@@ -1073,6 +1078,7 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
 // ensureSlotsSync — 同步生成(仅测试代码使用): 阻塞直到所有贴图生成+拷贝完成
 // ============================================================================
 void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (!layoutReady_) computeLayout();
     int end = std::min(baseSlot + count, TEX_SLOT_CAPACITY);
     for (int slot = std::max(0, baseSlot); slot < end; slot++) {
@@ -1102,6 +1108,7 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
 // flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
 void ParticleTextureManager::flushPendingUploads(int maxSlots) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     // -1. 槽尺寸声明变化 → owner线程全量重建布局+GPU纹理
     //     (declareDynSlotDims在rpc线程只排队; 此处GL上下文安全执行)
     if (relayoutPending_) relayout();
@@ -1262,6 +1269,7 @@ bool ParticleTextureManager::hasPendingAtlasUploads() const {
 }
 
 void ParticleTextureManager::generateAll() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     // 生成所有148张贴图: 10叶+12瓣+10蒲公英+10纸+10火星+10萤火虫+10雪+10雨+10冰+10闪电+10火+10蒸+10烟+10烟花 + 6静态
     ptex::Texture textures[TEX_COUNT];
     uint32_t baseSeed = 12345;
@@ -1404,6 +1412,7 @@ void ParticleTextureManager::generateAll() {
 }
 
 void ParticleTextureManager::uploadToGPU() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     // 2D_ARRAY全量上传(层=页)
     if (atlas_.pages.empty()) return;
     const int pageW = atlas_.pages[0].width;
@@ -1472,6 +1481,7 @@ void ParticleTextureManager::shutdown() {
 }
 
 const uint8_t* ParticleTextureManager::getSlotPixels(int slot, int& w, int& h, int& stride) const {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (slot < 0 || slot >= (int)atlas_.entries.size()) return nullptr;
     const auto& e = atlas_.entries[slot];
     if (e.page < 0 || e.page >= atlas_.pageCount()) return nullptr;
@@ -1485,6 +1495,7 @@ const uint8_t* ParticleTextureManager::getSlotPixels(int slot, int& w, int& h, i
 // ============================================================================
 bool ParticleTextureManager::setSlotPixelsAsync(int slot, const uint8_t* rgba,
                                                 int w, int h) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (!rgba || w <= 0 || h <= 0) return false;
     if (!layoutReady_) computeLayout();  // 无GL调用, 任意线程安全
     if (slot < 0 || slot >= TEX_SLOT_CAPACITY ||
@@ -1537,6 +1548,7 @@ bool ParticleTextureManager::slotUploaded(int slot) const {
 // 上传管线诊断快照 — rpc atlas_debug 消费(定位GPU上传断点)
 ParticleTextureManager::AtlasDebugInfo
 ParticleTextureManager::atlasDebugSnapshot() {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     AtlasDebugInfo d;
     d.layoutReady = layoutReady_;
     d.relayoutPending = relayoutPending_;
@@ -1620,6 +1632,7 @@ bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int 
 
 void ParticleTextureManager::relayout() {
     // ★仅owner线程调用(flushPendingUploads开头) — GPU重建路由
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     // 幂等守卫 —
     //   register_type同时声明段级(tex_slot_w/h)及逐槽(tex_slot_dims)尺寸时,
     //   段级声明先把6个256×512槽翻转成256×256、逐槽声明再翻转回来, 排队一次
@@ -1778,6 +1791,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 static const uint32_t CACHE_VERSION = 96; // #2336: 白鹤翅黑覆盖-70%(黑区门槛0.62/0.42→0.26/0.06); v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (!layoutReady_) computeLayout();
     // 落盘前拾取异步上传队列到CPU镜像 —
     // set_texture_fbx的像素在completedTextures_瞬时停留, 不拾取则动态槽落盘黑。
@@ -1842,6 +1856,9 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
 }
 
 bool ParticleTextureManager::loadAtlasCache(const char* path) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
+    // #2347: 全程持锁 — fread像素期间owner线程relayout/computeLayout整体
+    // 替换atlas_会释放pages → fread写悬空 → C0000005(YmmLoop)。
     // fopen/fread瞬态失败重试(文件可能完好 —
     // Defender/搜索索引器对新写大文件(53MB)的句柄竞争可致短暂打不开);
     // 重试1次(100ms间隔), 仍失败才走按需重生成(降级语义)。
@@ -1928,6 +1945,7 @@ bool saveAtlasCache(const char* path) {
 // worker线程可调)。验证各slot贴图内容(鱼皮肤是否正确落位)。
 // 多页时导出 path / path去掉扩展名+_pN.png
 bool ParticleTextureManager::exportAtlasPNG(const char* path) {
+    std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (!layoutReady_) computeLayout();
     if (atlas_.pages.empty() || !atlas_.pages[0].valid()) {
         dbgPrint("[ptex] exportAtlasPNG: atlas未就绪\n");
