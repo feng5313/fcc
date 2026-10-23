@@ -21,6 +21,7 @@
 #include "imgui_internal.h"   // GImGui/GetCurrentWindowRead (面板拖拽检测)
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"     // g_fastRenderMode
+#include "adaptive_quality.h"  // (#2361) fastRenderBypass: 用户授权档天气面板解锁
 #endif
 
 #include <algorithm>   // std::clamp/std::max
@@ -517,7 +518,8 @@ void registerWeatherKeybinds() {
     auto cb = [](const char* /*actionId*/, void* /*userdata*/) {
 #ifdef FCC_USE_DX11
         // 快速渲染模式(无GPU/VM)下天空/海洋不可用
-        if (g_fastRenderMode) {
+        // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁(粒子init门控同步豁免)
+        if (aq::fastRenderBypass()) {
             dbgPrint("[天气] 快速渲染模式: K键已禁用\n");
             return;
         }
@@ -562,7 +564,7 @@ void registerWeatherKeybinds() {
 bool isPanelVisible() {
     if (!g_config.weatherPanelOpen) return false;
 #ifdef FCC_USE_DX11
-    if (g_fastRenderMode) return false;
+    if (aq::fastRenderBypass()) return false;   // (#2361) 授权档解锁
 #endif
     if (g_viewer.isVideo || g_viewer.isAnimatedGif) return false;
     return true;
@@ -577,7 +579,7 @@ void drawWeatherPanel() {
     if (!g_config.weatherPanelOpen) return;
 
 #ifdef FCC_USE_DX11
-    if (g_fastRenderMode) return;
+    if (aq::fastRenderBypass()) return;   // (#2361) 授权档面板解锁
 #endif
     if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
 

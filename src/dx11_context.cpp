@@ -241,8 +241,10 @@ bool dx11IsBasicRenderDriver() {
 // 真硬件机(fastRenderMode=iGPU门控命中) → swapchain Present 纯GPU零回读。
 // 与 dx11IsBasicRenderDriver 的 VM 检测同源, 正解粘滞缓存独立。
 bool dx11IsWarpSoftwareAdapter() {
-    static int s_cached = -1;   // 1=是(粘滞); 0=未定(负解不锁)
-    if (s_cached == 1) return true;
+    static int s_cached = -1;   // 1=VM(粘滞); 0=真硬件(粘滞 — 适配器拓扑
+                                // 进程内不变, 负解也锁); -1=未定(仅dxgi.dll/
+                                // 工厂创建失败这类瞬态不锁, 下次重试)
+    if (s_cached >= 0) return s_cached == 1;
 
     bool isVM = false;
     typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
@@ -270,20 +272,23 @@ bool dx11IsWarpSoftwareAdapter() {
             }
             factory->Release();
         }
-    }
-    // (#2220v3) 加固: 适配器0未命中(枚举异常/瞬态)时全枚举兜底 — 进程内
-    // 不存在任何真实硬件适配器(全微软软件/0适配器/工厂失败)同样判 VM。
-    if (!isVM) {
-        IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
-        if (!real) {
-            isVM = true;
-            dbgPrint("[DX11] 无真实硬件适配器(全软件/枚举异常) → VM/软件渲染\n");
-        } else {
-            real->Release();
+        // (#2220v3) 加固: 适配器0未命中(枚举异常/瞬态)时全枚举兜底 — 进程内
+        // 不存在任何真实硬件适配器(全微软软件/0适配器) 同样判 VM。
+        if (!isVM) {
+            IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
+            if (!real) {
+                isVM = true;
+                dbgPrint("[DX11] 无真实硬件适配器(全软件/枚举异常) → VM/软件渲染\n");
+            } else {
+                real->Release();
+            }
         }
+        // 枚举链完成 = 拓扑事实确定 → 粘滞(含负解)。dx11Present 每帧调用
+        // 本函数(#2354呈现分叉): 负解不锁=真GPU机每帧 CreateDXGIFactory+
+        // 全枚举+日志行(b11b6fb47回归, xin实测60条/s日志洪水+hot path开销)。
+        s_cached = isVM ? 1 : 0;
     }
-    s_cached = isVM ? 1 : 0;   // 负解=未定(不锁), 正解粘滞
-    return s_cached != 0;
+    return isVM;
 }
 
 // ============================================================================
@@ -826,6 +831,10 @@ static void finalizeFastRenderModeEarly(D3D_FEATURE_LEVEL fl) {
 // WARP VM上粒子全量GPU init抢跑=killAll零填充风暴→WARP设备内部OOM→
 // DEVICE_REMOVED→安装器GUI冻结(win10帧17双会话铁证)。
 bool dx11FastRenderModeEffective() {
+    // (#2361) WARP上用户授权档豁免已实测否决: 104万粒子池init后设备楔死
+    // (frameNo推进但画面冻结=GUI完全卡死, 风主实测; #2354铁证同源: WARP
+    // 设备内部分配风暴) — 粒子系统在快速渲染机上恒禁用(能力硬限制),
+    // 布料/柔体(低档div16/32=数百顶点)等其他特效管线不受此门控影响。
     if (g_fastRenderMode) return true;
     if (!s_deviceCreated.load(std::memory_order_acquire)) return false;
     D3D_FEATURE_LEVEL fl = s_deviceFL.load(std::memory_order_relaxed);

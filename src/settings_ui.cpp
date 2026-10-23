@@ -1687,12 +1687,21 @@ static void jsonToConfig(const json &j) {
   // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
   g_config.fxHwInsufficient =
       get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
-  if (selfinst::g_installerMode) {
-      // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
-      // 实况全新检测: Auto起步+向导确认+安装收尾写目标目录) — 见settingsSave侧注释
-      g_config.fxQuality = 4;
-      g_config.fxHwInsufficient = false;
-  }
+   if (selfinst::g_installerMode) {
+       // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
+       // 实况全新起步+向导确认+安装收尾写目标目录) — 与正常fcc.exe同流程:
+       // NVIDIA直通机=Auto(全特效,行为零变化); 其余机器(VM/iGPU单卡)fx=无
+       // → 命中iGPU门控(dx11IsBasicRenderDriver正解分支,#2351)→HWND交换链
+       // +fastRenderMode+blt直呈, 与该类机器正常fcc.exe完全同构(xin真机实证
+       // 拖动流畅路径; DComp全特效在UHD620上=呈现队列延迟拖动卡顿)。
+       // 向导勾选"开启特效"=用户显式解锁提档(#2361)。见settingsSave侧注释
+#ifdef FCC_USE_DX11
+       g_config.fxQuality = dx11HasNvidiaAdapter() ? 4 : 0;
+#else
+       g_config.fxQuality = 0;
+#endif
+       g_config.fxHwInsufficient = false;
+   }
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
   g_config.settingsWindowHeight =
@@ -3397,9 +3406,10 @@ void renderContextMenu() {
     }
 
     // ---- 物理模拟 (视频模式下隐藏) ----
-    // 快速渲染模式(无GPU/VM)下物理模拟(布料/柔体/粒子)与特效编辑
+    // 快速渲染模式(无GPU/VM)旁路态下物理模拟(布料/柔体/粒子)与特效编辑
     // 均不初始化, 相关菜单与按键一并禁用
-    if (!isVid && !g_fastRenderMode) {
+    // (#2361) fastRenderBypass=仅旁路档; 用户授权档菜单解锁(功能真跑)
+    if (!isVid && !aq::fastRenderBypass()) {
     ImGui::Separator();
     if (ImGui::BeginMenu(_("物理模拟"))) {
       // 局部物理

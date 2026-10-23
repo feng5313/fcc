@@ -488,11 +488,12 @@ bool checkSoftBodyRebuild() {
 #ifdef FCC_USE_DX11
   // 快速渲染模式(无GPU/VM) — 禁用布料/柔体(软光栅跑不动物理管线)。
   // 例外: --always-clothes 显式要求布料(尊重用户命令行, 虽然会很卡)。
+  // (#2361) fastRenderBypass=仅旁路档; 用户授权档(低/中/高)跑完整管线(慢=代价)。
   // 清空活动状态+解绑deform buffer → updateSoftBody 主路径因 !active 早退,
   // renderer 用quad网格平面显示, 切图时无rebuild开销。
   {
     static bool s_fastCleared = false;
-    if (g_fastRenderMode && !s_alwaysClothes) {
+    if (aq::fastRenderBypass() && !s_alwaysClothes) {
       if (!s_fastCleared) {
         s_fastCleared = true;
         g_softbody.clear();
@@ -1538,8 +1539,9 @@ bool isFullClothDisplayReady() {
 
   // 布料关闭且非 always-clothes：允许平面图
   // 快速渲染模式下布料已禁用 → 允许平面图（否则门禁永远hold首帧）
+  // (#2361) fastRenderBypass=仅旁路档; 用户授权档布料真跑 → 门禁正常hold
 #ifdef FCC_USE_DX11
-  if (g_fastRenderMode)
+  if (aq::fastRenderBypass())
     return true;
 #endif
   // 特效级别=无 — 布料/柔体已旁路禁用, 允许平面图(同 fastRender)

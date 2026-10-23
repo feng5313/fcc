@@ -641,7 +641,7 @@ void resetAnimClock() {
 // ---------------------------------------------------------------------------
 #ifdef FCC_USE_DX11
 void syncWeatherParticles(float dt) {
-    if (g_fastRenderMode) return;
+    if (aq::fastRenderBypass()) return;   // (#2361) 授权档天气粒子真跑(慢=代价)
     // #10189 风主令: 特效级别=无 — 天气粒子/闪电全旁路 (粒子渲染/update
     // 已被 main_dx11 effectsDisabled 门控短路+killAll 清场, 此处 return
     // 同时停掉闪电 flash 产生源; 切回特效档自动恢复发射器同步)

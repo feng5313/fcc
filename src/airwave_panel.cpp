@@ -16,6 +16,7 @@
 #include "log.h"
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
+#include "adaptive_quality.h" // (#2361) fastRenderBypass: 用户授权档声浪解锁
 #endif
 
 #include <imgui.h>
@@ -35,7 +36,8 @@ void registerAirwaveKeybinds() {
     auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
 #ifdef FCC_USE_DX11
         // 快速渲染模式(无GPU/VM)下声浪物理不初始化, J键禁用
-        if (g_fastRenderMode) {
+        // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁
+        if (aq::fastRenderBypass()) {
             dbgPrint("[声浪] 快速渲染模式: J键已禁用\n");
             return;
         }
@@ -69,7 +71,7 @@ void drawAirwavePanel() {
 
 #ifdef FCC_USE_DX11
     // 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
-    if (g_fastRenderMode) return;
+    if (aq::fastRenderBypass()) return;   // (#2361) 授权档面板解锁
 #endif
 
     // 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制

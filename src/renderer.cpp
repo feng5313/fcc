@@ -965,15 +965,16 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 是WARP最大瓶颈), 且禁用阴影。quad无deform buffer绑定, 平面显示图片。
     // 特效全禁(fx_quality=0)时同样用quad — 布料/柔体已被effectsDisabled
     // 旁路禁用, 512²网格(26万顶点)的变形能力无意义, 纯浪费GPU顶点吞吐。
+    // (#2361) 用户授权档(低/中/高)=真跑布料/柔体 → 恢复512²网格与阴影管线。
     extern bool g_fastRenderMode;
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
-    if (g_fastRenderMode || aq::effectsDisabled() ||
+    if (aq::fastRenderBypass() || aq::effectsDisabled() ||
         v.isVideo || v.isAnimatedGif) {
         // 阴影与网格拓扑无关: 是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl),
         // quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
         // 不损quad化省顶点的收益 → 视频模式用与图片模式一致判据(shadowEnabled&&!aqOff)。
-        // 仅g_fastRenderMode(WARP软光栅)保持禁用: 软光栅逐像素exp()开销大。
-        if (g_fastRenderMode) shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
+        // (#2361) WARP软光栅逐像素exp()开销大 — 仅旁路态禁用, 授权档恢复。
+        if (aq::fastRenderBypass()) shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH,
                           shadowPx);
@@ -1008,7 +1009,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         if (s_fastQuad != render::INVALID_MESH) {
             render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f,
                                   shadowPadX, shadowPadY,
-                                  (imageShadowEnabled() && !aqShadowOff && !g_fastRenderMode)
+                                  (imageShadowEnabled() && !aqShadowOff && !aq::fastRenderBypass())
                                       ? g_config.shadowOpacity : 0.0f);
             return;
         }

@@ -183,11 +183,13 @@ struct InstallOpts {
     bool libmpv = true;    // 安装末尾联网下载 libmpv-2.dll(视频组件)
     // 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
     std::string customDir;
-    // #2344 默认特效级别:
+    // #2344/#2361 默认特效级别:
     //   -1 = 自动捕获(安装末尾取自动调节收敛后的当前档, 用户既有配置保留)
-    //    0 = 无(检测无特效且未勾选"开启特效": 走无GPU流程+写硬件性能不足锁)
-    //    1 = 低(勾选"开启特效"强制开启)
+    //    0 = 无(检测无特效: 默认档保持无, 走无GPU流程+写硬件性能不足锁)
+    //   fxUnlock (#2361): 勾选"开启特效"=解锁允许用户运行期自行切换档位(默认
+    //    档保持无, 不默认写低档); 切到非无档后aq统一口径真跑该档特效(慢=代价)。
     int fxQuality = -1;
+    bool fxUnlock = false;
     // 关联选择由 renderFileAssociationSection 即时写注册表,
     // 安装线程从注册表读取并刷新到安装后 exe, 不再单独收集 exts。
 };
@@ -620,12 +622,14 @@ static bool registerShellExt(const fs::path& dir, bool register_) {
 }
 
 // ============================================================================
-// (#2220) 无显卡/不支持DX11检测 — 该类机器安装时跳过 shader 缓存生成。
+// (#2220) 无显卡/不支持DX11检测 — 该类机器未强制开启特效时跳过 shader 缓存生成。
 // 适用对象: VM/BasicRender(ven=0x1414) 或 FL11 硬件设备建不起来
-// (仅DX10老GPU/驱动缺失/d3d11.dll不存在)。这类机器运行期强制特效级别=无
-// (g_fastRenderMode, 全部特效shader永不执行) → 预编译缓存毫无收益; 且VM上
-// gen 实测 6 分钟+(53 shader 编译 120s, epyc 同活仅 10s), 曾被用户视为
+// (仅DX10老GPU/驱动缺失/d3d11.dll不存在)。这类机器运行期特效默认无
+// (g_fastRenderMode基准旁路) → 预编译缓存无收益; 且VM上
+// gen 实测 6 分钟+(53 shader编译 120s, epyc 同活仅 10s), 曾被用户视为
 // "生成缓存界面卡死"(更叠加 WARP 楔死主线程 readback → UI Not Responding)。
+// (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(用户运行期
+// 切到非无档后由磁盘内容寻址缓存承接冷编译)。
 // ============================================================================
 // 探测结果进程内缓存(一次安装只判一次; -1=未探测 0=有GPU+DX11 1=无)
 #ifdef FCC_USE_DX11
@@ -714,9 +718,12 @@ static bool installFxNoneDetected() {
 //              收敛>0会把用户fx=0+锁true改写漂移成fx>0+false,弱机下次
 //              启动静默回落DComp=交互卡顿回潮)。硬件改善后需解锁:用户在
 //              向导显式勾选开启特效(overwrite=true)或运行期手动改档。
-// 硬件性能不足锁 = (最终生效 fx == 0): 安装后运行期禁用信息栏/设置窗口
-// 的特效级别切换(提示"硬件性能不足，特效不可用"); 硬件改善后重装自动解锁。
-static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite) {
+// 硬件性能不足锁 = (最终生效 fx == 0) 且未解锁(#2361): 安装后运行期禁用
+// 信息栏/设置窗口的特效级别切换(提示"硬件性能不足，特效不可用"); 硬件改善后
+// 重装自动解锁。向导勾选"开启特效"= unlock — 默认档保持无(0), 仅解锁允许
+// 用户运行期自行切换(风主钦定: 不是默认写低档)。
+static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
+                                  bool unlock = false) {
     try {
         fs::path p = dir / "fcc.json";
         nlohmann::json j = nlohmann::json::object();
@@ -747,7 +754,7 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite) {
         }
         if (!hadFx || overwrite) j["window"]["fx_quality"] = fx;
         const int effFx = j["window"].value("fx_quality", fx);
-        j["window"]["fx_hw_insufficient"] = (effFx == 0);
+        j["window"]["fx_hw_insufficient"] = (effFx == 0) && !unlock;
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         if (out) {
             out << j.dump(2) << "\n";
@@ -918,6 +925,8 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 开启): 运行期特效全禁, 特效shader永不执行 → 预编译缓存无收益; 且VM上
     // gen实测6分钟+(53 shader编译120s, epyc同活10s), 曾被用户视为"生成缓存
     // 界面卡死" → 跳过, 进度平滑带过(默认特效级别写入统一在安装末尾)。
+    // (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(风主钦定
+    // 不默认写低档); 用户运行期切到非无档后由磁盘内容寻址缓存承接冷编译。
     const bool fxNoneFlow = (o.fxQuality == 0);
     if (o.cache && (noGpuNoDx11() || fxNoneFlow)) {
         dbgPrint("[selfinst] 无特效(无显卡/不支持DX11 或 检测无特效) → 跳过shader缓存生成\n");
@@ -1156,7 +1165,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             }
         }
         if (fx < 0 || fx > 4) fx = 4;
-        writeDefaultFxQuality(dir, fx, overwrite);
+        writeDefaultFxQuality(dir, fx, overwrite, o.fxUnlock);
     }
 
     setProg(st, 1.0f, kStepDone);
@@ -1728,11 +1737,13 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             }
         }
 
-        // ---- #2344 硬件性能不足确认框(自动检测结果=无特效) ----
+        // ---- #2344/#2361 硬件性能不足确认框(自动检测结果=无特效) ----
         // 提示 + "开启特效"勾选框(默认不勾):
-        //   勾选   → 特效级别=低(强制开启, 正常生成着色器缓存)
-        //   不勾选 → 特效级别=无, 按无GPU流程安装(跳过缓存生成,
-        //            安装后禁用信息栏/设置窗口的特效级别调节)
+        //   勾选(#2361) → 默认档保持无+解锁: 允许用户运行期自行切换档位
+        //              (信息栏点击/设置滑条, 从无到低/中/高; 切到非无档后
+        //               真跑该档特效, 慢=代价; 风主钦定: 不是默认为低档)
+        //   不勾选 → 特效级别=无+硬件性能不足锁, 按无GPU流程安装(跳过缓存
+        //            生成, 安装后禁用信息栏/设置窗口的特效级别调节)
         {
             ImVec2 ctr = ImGui::GetMainViewport()->GetCenter();
             ImGui::SetNextWindowPos(ctr, ImGuiCond_Appearing,
@@ -1765,7 +1776,9 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                 }
                 ImGui::SameLine();
                 if (ImGui::Button(contLbl, ImVec2(wCont, btnH3))) {
-                    g_opts.fxQuality = g_fxForceEnable ? 1 : 0;
+                    // (#2361) 勾选=默认档保持无+解锁切换权; 不勾=无+硬件性能不足锁
+                    g_opts.fxQuality = 0;
+                    g_opts.fxUnlock = g_fxForceEnable;
                     ImGui::CloseCurrentPopup();
                     startWizardInstall();
                 }

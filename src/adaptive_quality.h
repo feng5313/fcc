@@ -22,6 +22,8 @@
 // 硬件性能不足锁定(安装程序检测, window.fx_hw_insufficient):
 //   特效级别=无且 fxHwInsufficient → 信息栏/设置窗口禁止切换
 //   (fastRenderBypass 同理), 提示"硬件性能不足，特效不可用"。
+//   (#2361) 向导勾选强制开启(fx>0+锁false)=用户显式授权 — 无GPU时不再
+//   旁路固定档(低/中/高), Auto/无维持基准旁路。
 //
 // 运行时旁路原则不变: 不写 g_config 持久化字段(不污染用户设置);
 // 唯一例外是 sbClothMeshDivisions/sbMeshDivisions 的运行时值
@@ -76,8 +78,9 @@ int autoFx();
 /// 自动模式是否已因来回调节固定档位(冻结)。
 bool autoFixed();
 
-/// 特效级别切换是否被禁止 — 无GPU(快速渲染模式)或安装程序写入的
-/// 硬件性能不足标志(g_config.fxHwInsufficient)。信息栏/设置/env 统一查询。
+/// 特效级别切换是否被禁止 — 安装程序写入的硬件性能不足标志
+/// (g_config.fxHwInsufficient, 向导未勾选"开启特效"的显式硬件锁)。
+/// (#2361) 勾选解锁后恒可切换(无→低/中/高/自动)。信息栏/设置/env 统一查询。
 bool fxSwitchLocked();
 
 /// 等效渲染档 — 渲染参数分档查询用 (#2316)。
@@ -98,10 +101,18 @@ bool effectsDisabled();
 /// dx11_context 渲染目标选择/resolve 处查询。
 bool msaaOff();
 
-/// 无GPU(快速渲染模式)下特效被更底层旁路 — 比用户所选级别更优先。
-/// 信息栏按实际状态显示"特效:无"并禁止级别切换(hover/点击提示)。
+/// 无GPU(快速渲染模式)下特效被更底层旁路 — Auto/无档时比用户所选级别更优先
+/// (信息栏按实际状态显示"特效:无"并禁止级别切换, hover/点击提示)。
+/// (#2361) 用户显式固定档(低/中/高, 安装向导强制开启)=授权软件光栅运行可
+/// 运行的shader特效 → false(显示/切换锁跟随真实档位; WARP性能保险丝quad/
+/// 软光栅阴影/布料物理/粒子init门控不受影响)。
 /// GL 构建恒 false(无快速渲染模式概念)。
 bool fastRenderBypass();
+
+/// (#2361) 用户显式固定档(低/中/高)=在快速渲染机上授权跑特效管线(安装向导
+/// 勾选"开启特效"解锁后用户自行切换的档位; 默认档无/Auto=未授权)。
+/// fastRenderBypass/tick/粒子init门控共用判据。
+bool userFxAuthorized();
 
 /// 自适应画质诊断快照（性能面板用）。
 struct DiagState {

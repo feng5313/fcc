@@ -446,10 +446,22 @@ bool autoFixed() {
     return (Mode)s_mode == Mode::Auto && s_autoFixed.load();
 }
 
-// 特效级别切换禁止: 安装程序写入的硬件性能不足标志 或 无GPU快速渲染模式
+// (#2361) 无GPU(VM/快速渲染模式)上用户显式固定档(低/中/高, 安装向导勾选
+// "强制开启"解锁后用户自行切换)=授权软件光栅运行可运行的shader特效;
+// Auto/无=维持基准旁路。fastRenderBypass/tick门/粒子init门控共用此判据。
+static bool fastFxAllowedCore() {
+    return s_mode >= (int)Mode::Low && s_mode <= (int)Mode::High;
+}
+
+// (#2361) 公开判据 — dx11粒子init门控等跨模块查询(见adaptive_quality.h)
+bool userFxAuthorized() { return fastFxAllowedCore(); }
+
+// 特效级别切换禁止: 安装程序写入的硬件性能不足标志(未勾选"开启特效"的
+// 显式硬件锁)。(#2361) 勾选解锁后用户可自行切换档位(无→低/中/高/自动,
+// 风主钦定: 强制开启=解锁切换权, 不是默认低档); VM快速渲染模式旁路态显示
+// "特效:无"由 fastRenderBypass 承担, 不再额外锁切换。
 bool fxSwitchLocked() {
-    if (g_config.fxHwInsufficient) return true;
-    return fastRenderBypass();
+    return g_config.fxHwInsufficient;
 }
 
 int effectiveMode() {
@@ -469,9 +481,11 @@ int currentLevel() {
 
 // 无GPU(快速渲染模式)查询 — 信息栏特效开关按实际状态显示/禁切换。
 // g_fastRenderMode 声明于 dx11_context.h(整体在 FCC_USE_DX11 内), GL 构建恒 false。
+// (#2361) 仅Auto/无档维持更底层旁路; 用户显式固定档(向导强制开启)=授权软件光栅
+// 运行可运行的shader特效(体验较差承诺), 信息栏显示/切换锁跟随真实档位。
 bool fastRenderBypass() {
 #ifdef FCC_USE_DX11
-    return ::g_fastRenderMode;
+    return ::g_fastRenderMode && !fastFxAllowedCore();
 #else
     return false;
 #endif
@@ -502,8 +516,10 @@ void setMode(int m) {
 void tick(double /*frameSec*/, double curTime) {
     if (!s_inited) return;
 #ifdef FCC_USE_DX11
-    // 无GPU环境: 物理已全禁用, 无可降级
-    if (::g_fastRenderMode) return;
+    // 无GPU环境(非用户显式授权档): 物理已全禁用, 无可降级
+    // (#2361) 向导强制开启的固定档(低/中/高)恢复tick(粒子延迟重应用等);
+    // Auto/无档维持基准旁路
+    if (::g_fastRenderMode && !fastFxAllowedCore()) return;
 #endif
 #ifdef _WIN32
     // 编辑器模式: 渲染管线完全不同(编辑器自己管网格), 不干预

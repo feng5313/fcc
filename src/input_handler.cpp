@@ -1134,16 +1134,21 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
                              int glfwKey,
                              bool &popupClosedThisKey,
                              std::string &deferredNav) {
-      // 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
+      // 快速渲染模式(无GPU/VM)旁路态下物理模拟与粒子系统未初始化,
       // 相关action统一禁用(菜单已同步隐藏)
+      // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁布料/柔体/线框编辑。
+      // 粒子面板例外: WARP粒子系统恒禁用(104万池init实测设备楔死=#2354铁证),
+      // kick门早退面板不出现, 此处同步拦截避免"点击无反应"。
 #ifdef FCC_USE_DX11
-      if (g_fastRenderMode &&
+      if (aq::fastRenderBypass() &&
           (action == "toggle_overlay" || action == "toggle_softbody" ||
            action == "toggle_cloth" || action == "toggle_wind" ||
-           action == "toggle_particle_panel" ||
            action == "edit_curve_physics" ||
            action == "open_image_physics")) {
         return;   // 单动作粒度=函数返回
+      }
+      if (g_fastRenderMode && action == "toggle_particle_panel") {
+        return;   // 快速渲染机粒子系统恒禁用(#2361实测卡死根因)
       }
 #endif
       // close_popup(#2220统一关闭链): 关闭打开的ImGui UI, 优先于exit处理
