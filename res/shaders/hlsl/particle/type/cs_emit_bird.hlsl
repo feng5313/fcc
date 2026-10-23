@@ -7,21 +7,29 @@ if(pt==5u){
     // (椋鸟7不横穿#2327 — murmuration涌现鸟浪; 同群≥4只即从群背缘出生
     // (#10927/#10931直接成群无孤鸟), 仅最初几只走发射盒; 满群后无常规新生)
     // 批方向hash(批周期32~48s+发射器seed): 同批同向, 前进出口销毁,
-    // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(60~260px
-    // 随机), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
+    // 新批反向图外缘随机重生(往返川流); 出生=起点侧盒外带(40~120px随机,
+    // 物理域上半部#2336), 初速朝图内水平主导; extra.w=方向±1(0=非横穿; 鸟域空闲
     // 槽 — 鱼swimPhase/水花相位与鸟互斥, CS物理鸟块读extra.w定航向)
     {
         int bsv5 = int(min(variant, 9u));
         int emitMode5 = int(e.extraParams.x + 0.5);
         if(emitMode5 == 0 && (bsv5 == 3 || bsv5 == 4 || bsv5 == 9)){
-            float batchPer5 = 32.0 + frac(float(em) * 0.371) * 16.0;
+            // (#2336 发射时机18~28s加快; 出生带60~260→40~120px缩小=快速成阵)
+            float batchPer5 = 18.0 + frac(float(em) * 0.371) * 10.0;
             float batchNo5 = floor(uElapsedTime / batchPer5);
             float dirX5 = (frac(sin(batchNo5 * 12.9898 + float(em) * 78.233)
                                 * 43758.5453) > 0.5) ? 1.0 : -1.0;
             float boxHalfX5 = abs(e.sizeDir.x) * 0.5;
-            pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 60.0 + rnd() * 200.0);
+            pos.x = e.posShape.x - dirX5 * (boxHalfX5 + 40.0 + rnd() * 80.0);
+            // #2336 出生点=图片上半部(域=图片内容域uEmitImgBounds, 非物理域):
+            // y带[中心+5%..中心+31%]全高(走廊底之上+顶部裕量); zw≤1=不可用盒采样
+            if(uEmitImgBounds.w > 1.0){
+                float yLo5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.10;
+                float yHi5 = uEmitImgBounds.y + uEmitImgBounds.w * 0.62;
+                pos.y = lerp(yLo5, yHi5, rnd());
+            }
             dir = normalize(float3(dirX5, (rnd() - 0.5) * 0.18,
-                                   (rnd() - 0.5) * 0.35));
+                                   (rnd() - 0.5) * 0.25));
             sp = max(sp, 40.0);
             birdCross5 = dirX5;
         } else if(bsv5 == 7 && emitMode5 != 3){
@@ -32,6 +40,10 @@ if(pt==5u){
             float3 cR7 = float3(0.0, 0.0, 0.0);
             float3 vR7 = float3(0.0, 0.0, 0.0);
             int nR7 = 0;
+            // 背面出生锚点采样(风主钦定: 紧贴群背面成群出生, 不突兀)
+            float3 ancP7[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            float3 ancV7[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            int nAn7 = 0;
             int spanR7 = uPhysRange;
             if(spanR7 > 4096) spanR7 = 4096;
             // 同种过滤: typeColor.y=全局图集槽位(texIdx, 椋鸟变体7→52+7=59),
@@ -44,6 +56,11 @@ if(pt==5u){
                 cR7 += q7.posSize.xyz;
                 vR7 += q7.velLife.xyz;
                 nR7++;
+                if(nAn7 < 4 && rnd() < 0.12){
+                    ancP7[nAn7] = q7.posSize.xyz;
+                    ancV7[nAn7] = q7.velLife.xyz;
+                    nAn7++;
+                }
             }
             if(nR7 >= 4){
                 float3 cen7 = cR7 / float(nR7);
@@ -64,12 +81,29 @@ if(pt==5u){
                 // v10b: 散布半径下限60px — 塌缩群(实际rMx≈40)出生散布也±36px,
                 // 破"群扁→出生扁→更扁"的y薄片自锁
                 float rSp7 = max(rMx7, 60.0);
-                pos = cen7 - fwd7 * rSp7 * 0.9
-                    + sd7 * ((rnd() - 0.5) * rSp7 * 0.6)
-                    + up7 * ((rnd() - 0.5) * rSp7 * 0.6)
-                    + float3(0.0, 0.0, (rnd() - 0.5) * 60.0);  // v10h z散布破深度塌扁
-                dir = fwd7;
-                sp = max(sp, fw7);
+                if(nAn7 > 0){
+                    // 背面锚点出生(风主钦定#10927重申): 采样板中取航向投影最靠后的
+                    // (背面最背), 紧贴其正后方→立即被邻居包围成群, 无空域突兀冒出
+                    int iA7 = 0;
+                    float bestA7 = 1e9f;
+                    [unroll] for(int j7a = 0; j7a < 4; j7a++){
+                        if(j7a >= nAn7) break;
+                        float dA7 = dot(ancP7[j7a] - cen7, fwd7);
+                        if(dA7 < bestA7){ bestA7 = dA7; iA7 = j7a; }
+                    }
+                    pos = ancP7[iA7] - fwd7 * (24.0 + rnd() * 56.0)
+                        + float3((rnd() - 0.5) * 44.0, (rnd() - 0.5) * 44.0,
+                                 (rnd() - 0.5) * 44.0);
+                    dir = fwd7;
+                    sp = max(sp, fw7);
+                } else {
+                    pos = cen7 - fwd7 * rSp7 * 0.9
+                        + sd7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                        + up7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                        + float3(0.0, 0.0, (rnd() - 0.5) * 60.0);  // v10h z散布破深度塌扁
+                    dir = fwd7;
+                    sp = max(sp, fw7);
+                }
             } else {
                 // 无群可依(最初几只): 紧凑簇生在发射器中心(±40px) — 种子群立即
                 // 成形, 后续全部背缘增员=直接成群无散开期(#10931不聚群根因=最初
@@ -84,6 +118,31 @@ if(pt==5u){
                                > 0.5) ? 1.0 : -1.0;
                 dir = normalize(float3(dirX7, (rnd() - 0.5) * 0.2,
                                        (rnd() - 0.5) * 0.3));
+            }
+            // v13出生容量检查(鱼bioBirthBlocked同款): 出生格4槽满→拒绝出生
+            // (归还配额return下帧重试, freeList由帧首defrag自愈) — 杜绝出生
+            // 灌进满格=幽灵堆积/尾部球壳根源。域外不限制(网格只管域内)。
+            {
+                float3 orgB7 = uBirdGridEmOrg.xyz;  // v17: 盒角/格步与physics同源(r68)
+                float3 relB7 = (pos - orgB7) / max(uBirdGridEmOrg.w, 1.0);
+                int3 cB7 = int3(floor(relB7));
+                int3 dB7 = int3(uBirdGridEm.xyz);
+                if(cB7.x >= 0 && cB7.y >= 0 && cB7.z >= 0
+                   && cB7.x < dB7.x && cB7.y < dB7.y && cB7.z < dB7.z){
+                    uint cellB7 = uint(cB7.x) + uint(dB7.x)
+                                * (uint(cB7.y) + uint(dB7.y) * uint(cB7.z));
+                    uint baseB7 = uint(uBirdGridEm.w) + cellB7 * 4u;
+                    uint occB7 = 0u;
+                    [unroll] for(uint sB7 = 0u; sB7 < 4u; sB7++)
+                        if(bioBuf[baseB7 + sB7] != 0u) occB7++;
+                    if(occB7 >= 4u){
+                        // 满格拒绝: 归还发射器配额, 本帧不出生
+                        if(emMax > 0u)
+                            InterlockedAdd(counters[0].emitterAlive[em],
+                                           0xFFFFFFFFu);
+                        return;
+                    }
+                }
             }
         }
     }

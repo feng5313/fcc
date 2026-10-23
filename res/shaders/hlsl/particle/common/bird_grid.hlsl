@@ -1,78 +1,111 @@
 // ============================================================================
-// hlsl/particle/common/bird_grid.hlsl — 鸟群专用空间哈希网格 (#2327 v10)
-// (风主#10942钦定: 不复用鱼BioGrid — 鱼域在水下, 鸟域在水上;
-//  #10943钦定: 鸟群按需定制数据结构, 每格多粒子)
+// hlsl/particle/common/bird_grid.hlsl — 鸟群 BioGrid 住户网格 (#2327 v11)
+// (风主钦定: ①不复用鱼BioGrid缓冲 — 鱼域在水下, 鸟域在水面(#10942);
+//  ②照鱼群架构直接三维网格, 去哈希零碰撞(#10988); ③每格容量4(#10995钦定);
+//  ④格子保存粒子id + 粒子移动更新自身格子坐标和格内id(本次v11落地))
 //
-// 存储: 复用 bioGrid 单缓冲(u7 bioBuf)的 bioCells 区尾空闲区
-//   [245760, 262144) 格 = 16384 哈希格 × 16 槽 × uint = 1MB —
-//   零新 UAV/零新 buffer(DX11 CS5.0 UAV u0..u7 已满, 追加不可能);
-//   C++ 侧鱼格数上限 262144→245760(维度shrink兜底)保证零重叠。
+// 架构(与鱼群 bio_grid.hlsl 同构轻量版):
+//   三维直接映射: cellIdx = cx + nx*(cy + ny*cz), 域=图片内容域×z深度带,
+//   格步24px(超262144格预算时按立方根放大保覆盖), 每格4槽, 容量硬约束。
+//   槽值=粒子idx+1(0=空槽)。
+//   布局(C++单源): [鱼cells 262144×8][鱼owner pool×8][鸟cells 262144×4]
+//   [鸟owner pool×2]; 鸟cells基址=uBirdGridB.w(=2097152+pool×8),
+//   鸟owner基址=鸟cells尾(+1048576)。
+//   birdOwner[idx] = {cell, slot+1} 两u32 — 每鸟户籍; 移动跨格claim新格
+//   空槽(CAS)/释放旧格自己的槽(鱼群同款迁移语义); 满格=拒迁留旧格
+//   (密度硬约束)。
 //
-// 槽位打包: uint = (stamp<<24) | (粒子idx+1)
-//   stamp = uint(floor(time*30))&255 — 30Hz桶, 同dispatch内全体线程一致。
-// 读旧写新零竞态(v10f语义): 查询接受**任何非本帧stamp**的槽(数据年龄
-// 1~3帧, boids软力无碍, 永不为空) — 旧"只认上一桶"在30Hz桶×60fps下仅
-// 进位后第一帧有效(其余帧prev桶已被本帧CAS覆盖清空=nNbr恒0全员掉队)。
-// 本帧新写入(stamp==cur)被查询天然跳过 → 单dispatch零竞态免双缓冲免清零。
-// 惰性CAS注册: 槽值==0或stamp≠当前帧即可占(读旧值精确CAS); 16槽全满=
-// 本帧丢注册(该鸟不被查询, 下帧重试 — 高密度瞬时丢弃, boids软力无感)。
-// 鸟群是柔性boids查询密集型负载: 无体积占用语义(鱼槽位claim满格拒绝/
-// 出生blocked语义一概不需要), 哈希碰撞=同格链(容忍, 邻域扫描照常)。
+// 住户语义(v10n"stamp轮转桶"废弃 — 只登记不删除=容量规则形同虚设):
+//   查询直接读邻居格4槽拿真实id。单dispatch内claim/release并发时序噪声
+//   ≈同格链容忍(boids软力, 1帧数据年龄无碍)。cs_physics鸟块每帧注册迁移;
+//   死亡/孤儿(b1_recycle/d3)调birdGridRelease释放槽位; killAll整块清零。
 //
-// ⚠ 使用者须先 include bio_grid.hlsl(bioBuf@u7 声明) — cs_physics.hlsl
-//   decl_env_water.hlsl 已引入, 本文件在其后 include。
+// ⚠ 使用者须先 include bio_grid.hlsl(bioBuf@u7 声明) 与 decl_core.hlsl
+//   (uBirdGridA/B 声明) — cs_physics.hlsl 两者均已先序引入。
 // ============================================================================
 #ifndef BIRD_GRID_HLSL_
 #define BIRD_GRID_HLSL_
 
-static const uint BIRD_GRID_CELLS  = 16384u;   // 2^14 (哈希掩码对齐)
-static const uint BIRD_GRID_SLOTS  = 16u;      // 每格槽位(高密度团支持)
-static const uint BIRD_GRID_CELL0  = 245760u;  // bioCells区尾鸟区起始格号
-static const uint BIRD_GRID_BASE   = BIRD_GRID_CELL0 * 8u;  // uint偏移基址
+static const uint BIRD_GRID_SLOTS = 4u;   // 每格槽位(风主钦定容量4=密度硬上限)
 
-// 30Hz时间桶stamp(time=uWindParams.z, 调用方传main局部time)
-uint birdStamp(float time){
-    return uint(floor(time * 30.0)) & 255u;
+// 世界pos → 直接映射格号(域外=false)
+bool birdCellOf(float3 p, out uint cellIdx){
+    float3 rel = (p - uBirdGridB.xyz) / max(uBirdGridA.w, 1.0);
+    int3 c = int3(floor(rel));
+    int3 dim = int3(uBirdGridA.xyz);
+    if (any(c < int3(0, 0, 0)) || any(c >= dim)) return false;
+    cellIdx = uint(c.x) + uint(dim.x) * (uint(c.y) + uint(dim.y) * uint(c.z));
+    return true;
 }
 
-// 槽打包/解包
-uint birdPackSlot(uint stamp, uint pid){ return (stamp << 24) | (pid + 1u); }
-uint birdSlotStamp(uint v){ return v >> 24; }
-uint birdSlotPid(uint v){ return v & 0x00FFFFFFu; }   // 粒子idx+1; 0非法
-
-// 空间哈希格号 — step=格步世界px(自适应群规模), 域不限(全域可飞)
-uint birdCellOf(float3 p, float step){
-    float3 c = floor(p / max(step, 1.0));
-    uint h = uint(c.x * 73856093.0) ^ uint(c.y * 19349663.0) ^ uint(c.z * 83492791.0);
-    h ^= h >> 13;
-    return (h & (BIRD_GRID_CELLS - 1u));
-}
-uint birdCellIdx3(int3 c){                            // 邻格格号(±1偏移直接算)
-    uint h = uint(c.x * 73856093) ^ uint(c.y * 19349663) ^ uint(c.z * 83492791);
-    h ^= h >> 13;
-    return (h & (BIRD_GRID_CELLS - 1u));
+// 邻格格号(±1偏移; 越界=false) — 直接映射零碰撞
+bool birdCellIdxN(int3 c, out uint cellIdx){
+    int3 dim = int3(uBirdGridA.xyz);
+    if (any(c < int3(0, 0, 0)) || any(c >= dim)) return false;
+    cellIdx = uint(c.x) + uint(dim.x) * (uint(c.y) + uint(dim.y) * uint(c.z));
+    return true;
 }
 
-// 槽读(原始uint)
-uint birdSlotLoad(uint cell, uint s){
-    return bioBuf[BIRD_GRID_BASE + cell * BIRD_GRID_SLOTS + s];
+// 槽基址(uBirdGridB.w=鸟格区起始uint偏移)
+uint birdCellBase(uint cell){ return uint(uBirdGridB.w) + cell * BIRD_GRID_SLOTS; }
+
+// 槽读(原始uint=粒子idx+1, 0空)
+uint birdSlotLoad(uint cell, uint s){ return bioBuf[birdCellBase(cell) + s]; }
+
+// 鸟owner表(基址=鸟格区尾262144×4槽): birdOwner[idx]={cell, slot+1}两u32
+uint birdOwnerBase(){ return uint(uBirdGridB.w) + 1048576u; }
+void birdOwnerSet(uint idx, uint cell, uint slot1){
+    uint ob = birdOwnerBase() + idx * 2u;
+    bioBuf[ob] = cell;
+    bioBuf[ob + 1u] = slot1;
 }
 
-// 注册(惰性CAS): stamp=当前桶, pid=粒子idx。成功true。
-// 空槽(0)或过期槽(stamp≠当前)精确CAS占位; 同槽竞争失败→下一槽。
-bool birdGridRegister(uint cell, uint stamp, uint pid){
-    uint packedMe = birdPackSlot(stamp, pid);
+// 注册/迁移: pid=粒子idx。同格幂等快路(自己id仍在本格槽)→claim空槽CAS→
+// 满格=false拒迁(户籍不动=留旧格密度硬约束)→更新户籍→释放旧格自己的槽
+// (CAS校验自己id; idx复用后幽灵槽自愈)。仅本粒子线程写自己户籍=无并发写。
+bool birdGridRegister(uint cell, uint pid){
+    uint idp = pid + 1u;
+    uint ob = birdOwnerBase() + pid * 2u;
+    uint oldCell = bioBuf[ob];
+    uint oldSlot1 = bioBuf[ob + 1u];
+    // 同格幂等快路: 户籍指向本格且槽值仍是自己id
+    if (oldCell == cell && oldSlot1 != 0u
+        && birdSlotLoad(cell, oldSlot1 - 1u) == idp)
+        return true;
+    // claim本格空槽(CAS全或无)
+    uint base = birdCellBase(cell);
+    uint newSlot = 0xFFFFFFFFu;
     [loop] for (uint s = 0u; s < BIRD_GRID_SLOTS; s++){
-        uint v = bioBuf[BIRD_GRID_BASE + cell * BIRD_GRID_SLOTS + s];
-        if (v == packedMe) return true;                 // 已注册(幂等)
-        if (v != 0u && birdSlotStamp(v) == stamp) continue;  // 本桶他人
         uint prev;
-        InterlockedCompareExchange(
-            bioBuf[BIRD_GRID_BASE + cell * BIRD_GRID_SLOTS + s],
-            v, packedMe, prev);
-        if (prev == v) return true;                     // CAS成功=占位
+        InterlockedCompareExchange(bioBuf[base + s], 0u, idp, prev);
+        if (prev == 0u){ newSlot = s; break; }
     }
-    return false;   // 16槽满/竞争激烈: 本帧丢弃注册(下帧重试)
+    if (newSlot == 0xFFFFFFFFu) return false;    // 满格拒迁(户籍不动)
+    birdOwnerSet(pid, cell, newSlot + 1u);
+    // 跨格迁移: 释放旧槽(CAS校验仍是自己id — 防误释放继任者)
+    if (oldSlot1 != 0u && oldCell != cell){
+        uint prevIgnored;
+        InterlockedCompareExchange(
+            bioBuf[birdCellBase(oldCell) + (oldSlot1 - 1u)],
+            idp, 0u, prevIgnored);
+    }
+    return true;
+}
+
+// 死亡/孤儿释放: 释放自己槽并清户籍(b1_recycle/d3死亡路径调用;
+// CAS只释放仍属自己的槽; 未注册者owner=0为安全no-op)
+void birdGridRelease(uint pid){
+    uint ob = birdOwnerBase() + pid * 2u;
+    uint oldCell = bioBuf[ob];
+    uint oldSlot1 = bioBuf[ob + 1u];
+    if (oldSlot1 != 0u){
+        uint prevIgnored;
+        InterlockedCompareExchange(
+            bioBuf[birdCellBase(oldCell) + (oldSlot1 - 1u)],
+            pid + 1u, 0u, prevIgnored);
+    }
+    bioBuf[ob] = 0u;
+    bioBuf[ob + 1u] = 0u;
 }
 
 #endif // BIRD_GRID_HLSL_

@@ -335,7 +335,7 @@ float getPetalSizeScale(int variantIndex) {
 
 float getBirdSizeBase(int variantIndex) {
     // 风主#10618钦定: 老鹰6, 大雁/白鹤/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
-    // 椋鸟(#2327): 小型鸟(翼展~40cm<鸽65cm)取10, 介于雀8/鸽12
+    // 椋鸟默认大小=5(风主#2327本轮钦定)
     static const float k[10] = {
         8.0f,  // 0 麻雀
         12.0f, // 1 燕子
@@ -344,7 +344,7 @@ float getBirdSizeBase(int variantIndex) {
         12.0f, // 4 白鹤
         12.0f, // 5 鸽子/鸽群
         8.0f,  // 6 雀群=麻雀
-        10.0f, // 7 椋鸟
+        5.0f,  // 7 椋鸟 (风主钦定默认)
         12.0f, // 8 海鸥
         12.0f  // 9 火烈鸟
     };
@@ -1775,7 +1775,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 95; // v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
+static const uint32_t CACHE_VERSION = 96; // #2336: 白鹤翅黑覆盖-70%(黑区门槛0.62/0.42→0.26/0.06); v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

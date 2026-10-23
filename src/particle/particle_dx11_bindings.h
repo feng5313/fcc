@@ -258,7 +258,7 @@ struct alignas(16) LuaSpawnParams {
     F4 uScreenRT;                 // +544
 };
 
-// cs_physics (1600B = 100 reg; 命名与GL uniform一一对应)
+// cs_physics (1632B = 102 reg; 命名与GL uniform一一对应)
 struct alignas(16) PhysicsParams {
     float uTypePixelCollision[64]; // +0   (hlsl float4[16]: [type]扁平)
     F4 uLuaKillTag[8];             // +256 (type,tag,mask,1+exGen/256)×8
@@ -295,8 +295,11 @@ struct alignas(16) PhysicsParams {
     int32_t uKillEmitters4[64];    // +832 (hlsl int4[16]) -1=空槽
     int32_t uTexBase4[64];         // +1088
     uint32_t uBehaviorAlias4[64];  // +1344
+    F4 uBirdGridA;                 // +1600 #2327 v10p 鸟群直接映射网格:
+    F4 uBirdGridB;                 // +1616 xyz=格数(nx,ny,nz) w=格步px
+                                   //      xyz=域原点min(世界px) w=缓冲区uint基址
 };
-static_assert(sizeof(PhysicsParams) == 1600, "PhysicsParams=100reg(反射实测)");
+static_assert(sizeof(PhysicsParams) == 1632, "PhysicsParams=102reg(+uBirdGrid#2327v10p)");
 
 // cs_emit (992B = 62 reg; 原std140 EmitUniform(uint×4+float)并入r0/r1开头)
 struct alignas(16) EmitParams {
@@ -336,8 +339,15 @@ struct alignas(16) EmitParams {
     F4 uFlowSpawn;                 // +992 #2210 水流源头出生: xy=源点(屏幕px,
                                    //      mask矩形逆流向边中点内缩0.9), zw=屏幕
                                    //      流向单位(模0=未激活; 海洋+flow>0才填)
+    F4 uEmitImgBounds;             // +1008 #2336 图片内容域中心xy/半宽高zw
+                                   //      (世界px, imgContentRect_单源; zw≤1=不可用)
+     F4 uBirdGridEm;                // +1024 #2327 v13 鸟格出生检查: xyz=格数
+                                    //      (nx,ny,nz), w=鸟格区基址(uint偏移,
+                                    //      与physics uBirdGridB.w同源)
+     F4 uBirdGridEmOrg;             // +1056 #2327 v17: xyz=盒下角(与physics
+                                    //      uBirdGridB.xyz同源), w=格步px
 };
-static_assert(sizeof(EmitParams) == 1008, "EmitParams=63reg(+uFlowSpawn)");
+static_assert(sizeof(EmitParams) == 1056, "EmitParams=66reg(+uBirdGridEmOrg#2327v17)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");

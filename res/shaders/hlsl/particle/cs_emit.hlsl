@@ -63,6 +63,13 @@ cbuffer EmitParams : register(b1)
     float4 uFlowSpawn;      // r65   #2210 水流源头出生: xy=源点(屏幕px, mask
                             //      矩形沿逆流向边中点内缩0.9), zw=屏幕流向单位
                             //      (y向下系; 模0=未激活, CPU海洋+flow>0才填)
+    float4 uEmitImgBounds;  // r66   #2336 图片内容域中心xy/半宽高zw(世界px,
+                            //      imgContentRect_单源; zw≤1=不可用)
+    float4 uBirdGridEm;     // r67   #2327 v13 鸟格出生检查: xyz=格数(nx,ny,nz),
+                            //      w=鸟格区基址(uint偏移, 与physics
+                            //      uBirdGridB.w同源; bioBuf单UAV直读)
+    float4 uBirdGridEmOrg;  // r68   #2327 v17: xyz=鸟格盒下角(与physics
+                            //      uBirdGridB.xyz同源), w=格步px(与uBirdGridA.w同源)
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {

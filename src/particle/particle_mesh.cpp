@@ -1370,14 +1370,16 @@ const BirdMorph kBirdMorph[10] = {
     // goose/gooseV: 脖子连头改细一半(neckThin/headThin/beakD ×0.5)
     {"goose",     1.50f, 2.60f, 0.36f, 0.02f, 0.90f, 0.45f, 1.15f, 0.60f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 1.00f, 1.00f, 1.15f},
     // crane/flamingo: 风主#10654 脖子/头部改细50% (neckThin/headThin ×0.5)
-    {"crane",     1.63f, 6.00f, 0.225f, 0.06f, 0.85f, 0.425f, 1.70f, 0.80f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 7.80f, 1.00f, 1.55f},
+    // #2336白鹤: 颈×1.2(6.00→7.20)/腿长×2(7.80→15.60)/腿细50%(footS→0.50)
+    {"crane",     1.63f, 7.20f, 0.225f, 0.06f, 0.85f, 0.425f, 1.70f, 0.80f, 1.00f, 1.00f, 0.55f, 0.90f, 0.05f, 15.60f, 0.50f, 1.55f},
     {"pigeon",    1.05f, 1.20f, 0.90f, 0.00f, 1.00f, 1.00f, 0.70f, 0.90f, 1.00f, 1.00f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
     {"sparrowF",  1.00f, 1.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0.80f, 1.00f, 1.00f, 1.00f, 1.25f, 1.10f, 0.10f, 0.60f, 1.00f, 0.42f},
     // starling(#2327 雁阵→椋鸟): 参数复制鸽子(pigeon行), 头/颈/身体粗细×0.7
     // (纤细30%: neckThin 0.90→0.63, headThin 1.00→0.70, girth 1.00→0.70)
     {"starling",  1.05f, 1.20f, 0.63f, 0.00f, 1.00f, 0.70f, 0.70f, 0.90f, 1.00f, 0.70f, 0.85f, 0.95f, 0.10f, 0.70f, 1.00f, 0.70f},
     {"seagull",   1.79f, 1.30f, 0.85f, 0.02f, 0.95f, 0.95f, 1.40f, 1.00f, 1.00f, 1.00f, 0.80f, 1.00f, 0.10f, 1.00f, 1.00f, 1.00f},
-    {"flamingo",  1.46f, 7.50f, 0.200f, 0.10f, 0.75f, 0.375f, 1.30f, 0.90f, 1.00f, 1.00f, 0.45f, 1.00f, 0.05f, 10.20f, 0.90f, 1.30f},
+    // #2336火烈鸟: 颈×1.5(7.50→11.25)/腿长×2(10.20→20.40)
+    {"flamingo",  1.46f, 11.25f, 0.200f, 0.10f, 0.75f, 0.375f, 1.30f, 0.90f, 1.00f, 1.00f, 0.45f, 1.00f, 0.05f, 20.40f, 0.90f, 1.30f},
 };
 
 float birdSs(float a, float b, float x) {          // smoothstep
@@ -1665,7 +1667,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 339; // #2327: 雁阵→椋鸟(kBirdMorph[7]=鸽子参数×0.7纤细/翼型=鸽行); 338: #10654: 火烈鸟/白鹤脖子头部改细50%(neckThin/headThin ×0.5); 337: 麻雀/雀群头颈恢复默认比例(headS/headThin 1.90→1.00)修脖子下突; 336: #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
+static const uint32_t MESH_CACHE_VERSION = 340; // #2336: 白鹤颈×1.2腿×2腿细50%/火烈鸟颈×1.5腿×2; #2327: 雁阵→椋鸟(kBirdMorph[7]=鸽子参数×0.7纤细/翼型=鸽行); 338: #10654: 火烈鸟/白鹤脖子头部改细50%(neckThin/headThin ×0.5); 337: 麻雀/雀群头颈恢复默认比例(headS/headThin 1.90→1.00)修脖子下突; 336: #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;

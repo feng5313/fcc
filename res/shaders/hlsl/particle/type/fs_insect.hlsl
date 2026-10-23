@@ -445,9 +445,13 @@
            else if(bsv==1) col = float3(0.10,0.10,0.16);
            else if(bsv==2) col = float3(0.44,0.38,0.30);
            else if(bsv==8) col = float3(0.88,0.89,0.90);
-          } else {
-          if(bsv==4) col = float3(0.15,0.15,0.16);
-          else if(bsv==1) col = float3(0.12,0.12,0.18);
+           } else {
+           if(bsv==4){
+            // #2336 黑覆盖-50%: 仅靠头半侧黑羽(真实丹顶鹤黑颈条带), 颈根侧还原白羽
+            float nb = smoothstep(0.14, 0.21, vUV.y);
+            col = lerp(float3(0.90,0.90,0.88), float3(0.15,0.15,0.16), nb);
+           }
+           else if(bsv==1) col = float3(0.12,0.12,0.18);
           else if(bsv==5){
            float irid = sin(vUV.y * 14.0 + vSeed * 6.28) * 0.5 + 0.5;
            col = lerp(float3(0.16,0.38,0.22), float3(0.38,0.16,0.38), irid);
