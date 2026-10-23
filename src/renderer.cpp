@@ -1652,21 +1652,20 @@ void renderFrame() {
         char fpsStr[64];
         // 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
         // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
-        // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落真实上屏率。
+        // 快速空转），对用户无意义。
         // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
         {
-            float shownFps = v.fps;
+            float shownFps;
             if ((v.isVideo || v.isAnimatedGif) && media::available()) {
                 double efps = media::estimatedFps();
-                if (efps > 0) shownFps = (float)efps;
+                shownFps = efps > 0 ? (float)efps : 0.0f;  // 媒体无估计=0(诚实)
             } else {
-                // (#2350令) 只显示真实上屏帧率 (Present 实际完成节奏):
-                // 主循环率在跳帧门控下可远超上屏率 (曾 30/142=66%丢弃),
-                // submitted/presented 双值已废 — 单一 presented 读数。
-                // 无呈现样本(静止/刚启动)回退 v.fps
+                // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
+                // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
+                // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
+                // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
                 extern double dx11GetPresentedFps();
-                double pf = dx11GetPresentedFps();
-                if (pf > 0.5) shownFps = (float)pf;
+                shownFps = (float)dx11GetPresentedFps();
             }
             snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
         }

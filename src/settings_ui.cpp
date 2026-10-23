@@ -1148,8 +1148,14 @@ static json configToJson() {
   // Window
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
-  j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
-  j["window"]["fx_hw_insufficient"] = g_config.fxHwInsufficient; // 硬件性能不足锁(#2344)
+  if (!selfinst::g_installerMode) {
+    // (#2354) 安装器会话(exeDir=%TEMP%\fcc_setup_run)不持久化运行期特效
+    // 档与弱机锁 — aq安装期收敛值会把%TEMP%遗留fcc.json冻成任意档(实测
+    // xin遗留fx=1), 下次安装继承→iGPU门控不命中→DComp全特效慢启动。
+    // 档位持久化唯一权威=安装收尾writeDefaultFxQuality(目标目录)。
+    j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
+    j["window"]["fx_hw_insufficient"] = g_config.fxHwInsufficient; // 硬件性能不足锁(#2344)
+  }
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -1681,6 +1687,12 @@ static void jsonToConfig(const json &j) {
   // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
   g_config.fxHwInsufficient =
       get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
+  if (selfinst::g_installerMode) {
+      // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
+      // 实况全新检测: Auto起步+向导确认+安装收尾写目标目录) — 见settingsSave侧注释
+      g_config.fxQuality = 4;
+      g_config.fxHwInsufficient = false;
+  }
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
   g_config.settingsWindowHeight =

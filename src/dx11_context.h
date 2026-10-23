@@ -68,6 +68,12 @@ extern bool g_fastRenderMode;
 /// 显示子系统会话瞬态(适配器0枚举异常)导致的误放行。
 bool dx11IsBasicRenderDriver();
 
+/// (#2354/#11095) 纯软件适配器判定(WARP/BasicRenderDriver/进程内无任何真实
+/// 硬件适配器) — 呈现分叉判据: true=快速路径保留 readback+UPLW(1.33.32级
+/// 流畅基准, WARP=CPU光栅器回读无惩罚); false=真硬件机(iGPU门控命中)的
+/// fastRenderMode 呈现走 swapchain Present 纯GPU零回读。正解粘滞缓存。
+bool dx11IsWarpSoftwareAdapter();
+
 /// (#2220v3) 枚举返回首个真实第三方硬件适配器(ven≠0x1414 微软/Hyper-V/
 /// Basic Render 等软件适配器全部排除)。DXGI 工厂创建失败/枚举 0 适配器/
 /// 全为微软软件适配器 → 返回 nullptr。返回的 IDXGIAdapter1* 引用归调用方
@@ -209,6 +215,18 @@ double dx11GetPresentedFps();
 /// 主循环渲染率 (#9656四改: 0.5s 窗口 EMA, 信息栏 FPS 数据源)
 double dx11GetLoopFps();
 
+/// (#2354/#11089) 交互拖动/缩放/旋转标记 — 拖动开始: flip队列降深
+/// SetMaximumFrameLatency(1) + 拖动首帧 Present 带 DXGI_PRESENT_RESTART
+/// 清积压(仅 flip 合成链), 显示端立即吃当前帧(图片贴合光标无追赶);
+/// 结束恢复 latencyCap()。UPLW 快速路径(纯VM)无队列, 内部忽略。
+/// 主循环每帧喂 g_viewer.isDragging||zoomAnimating||rotAnimating。
+void dx11SetInteractiveDrag(bool active);
+
+/// (#2354) 快速路径回读弃帧累计(readbackFromStaging 栅栏超时计数) —
+/// env dx11.readbackSkips 消费: 持续增长=GPU命令队列楔死(消息泵活着
+/// 画面冻结的铁证)。截图回读同样计入(合法回读域的诊断)。
+unsigned dx11GetReadbackSkips();
+
 /// (#2316令3) 距最近一次帧计数的秒数 — >1s=渲染循环静止, 此时
 /// presentedFps/loopFps 为残留值 (静止冻结 bug 的消费端判据)
 double dx11GetLastFrameAge();
@@ -234,6 +252,23 @@ void dx11Readback(uint8_t* buffer, int w, int h);
 /// false=GPU栅栏超时/失败弃帧(buffer保留上次成功内容) — 快速路径据此
 /// 置欠屏标志(见 dx11FastPresentOwed)。
 bool dx11ReadbackFresh(uint8_t* buffer, int w, int h);
+
+/// (#2354) 诊断: 最近一次回读 GetData 错误码(0=从未失败; 1=S_FALSE纯超时;
+/// DX错误码=设备级异常) — env dx11.lastGetDataHr 消费
+long dx11GetLastGetDataHr();
+
+/// (#2354) 快速渲染模式终判 — 设备已建+配置已载后任意时刻可安全调用
+/// (标志已置位或判据当下可算, 与dx11Init交换链分支同源)。kick门/粒子
+/// init二次校验用 — 消除标志置位(设备创建早期/dx11Init)与消费方的时序竞态。
+bool dx11FastRenderModeEffective();
+
+/// (#2354) 诊断: 设备移除原因实时查询(0=无设备; S_OK=活;
+/// 0x887A0005=DEVICE_REMOVED等) — env dx11.deviceRemovedReason 消费
+unsigned dx11DeviceRemovedReasonLive();
+
+/// (#2354) D3D11 debug层消息泵(--dx-debug 开启时有效; 主循环周期调用,
+/// 内部0.5s限频) — 元凶API消息转发 dbgPrint
+void dx11PumpDebugLayerLogs();
 
 /// (#2304) 录制"含UI"回读 — 读 UI 实际落在哪个 RT 就读哪个(实 GPU=后备缓冲,
 /// WARP=sceneTex)。须在 ImGui RenderDrawData 之后、Present 之前调用;

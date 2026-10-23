@@ -20,6 +20,9 @@
 #include <algorithm> // std::max/min (#2131 pmode2 自适应due间隔)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <dxgi1_3.h> // IDXGISwapChain2 帧延迟可等待对象 (#9656 pmode2)
+#include <d3d11_4.h> // ID3D11Multithread (#2354 主设备跨线程串行化保护)
+#include <psapi.h>   // (#2354) GetProcessMemoryInfo — 回读弃帧时打印进程/系统内存
+#pragma comment(lib, "psapi.lib")
 
 #include <mutex>     // s_lastErrMtx
 #include <atomic>
@@ -203,6 +206,44 @@ bool dx11IsBasicRenderDriver() {
                                // (gen_warmup等)求值会把默认档误锁, 只提交正解
     if (s_cached == 1) return true;
 
+    if (!dx11IsWarpSoftwareAdapter()) {
+        // (#2351 需求原文"图片交互优先级最高,任何渲染帧率不应影响交互流畅性")
+        // 特效级别=无 且无第三方硬件GPU(Intel/AMD iGPU单卡) → 与无显卡机同路
+        // (HWND交换链, 消息级响应)。DComp flip队列在弱GPU消费率低(#2316实测
+        // xin submit88 vs presented30 = 172ms+拖动延迟, 风主2fps体感)。
+        // (#2354/#11081加固) 判据扩为 fxQuality==0 || fxHwInsufficient —
+        // 防%TEMP%遗留配置/写回漂移让弱机静默回落 DComp(交互卡顿回潮)。
+        // 仅启动配置字段(本函数在配置加载前亦有调用, aq 运行态当时=Auto
+        // 起步永假; 字段与aq启动同步点 main_dx11 fx_quality→setMode)。
+        // (#2354/#11095) iGPU门控命中机的呈现走 swapchain Present 纯GPU
+        // 零回读(dx11Present 分叉); 仅纯软件适配器(VM/WARP)保留 UPLW。
+        if ((g_config.fxQuality == 0 || g_config.fxHwInsufficient) &&
+            !dx11HasNvidiaAdapter()) {
+            IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
+            if (real) {   // 有硬件卡且非微软软件栈 = iGPU单卡机 → HWND兼容模式
+                real->Release();
+                s_cached = 1;
+                dbgPrint("[DX11] iGPU单卡+特效无/弱机锁 → HWND兼容模式"
+                         "(Present直呈, #2351/#2354)\n");
+                return true;
+            }
+        }
+        s_cached = 0;
+        return false;
+    }
+    s_cached = 1;
+    return true;
+}
+
+// (#2354/#11095) 纯软件适配器判定(WARP/BasicRenderDriver/进程内无任何真实
+// 硬件适配器) — 呈现分叉判据: true=readback+UPLW(1.33.32级流畅基准, WARP=
+// CPU光栅器, 像素数据本来就在CPU侧, 回读无GPU回传惩罚, 风主钦定); false=
+// 真硬件机(fastRenderMode=iGPU门控命中) → swapchain Present 纯GPU零回读。
+// 与 dx11IsBasicRenderDriver 的 VM 检测同源, 正解粘滞缓存独立。
+bool dx11IsWarpSoftwareAdapter() {
+    static int s_cached = -1;   // 1=是(粘滞); 0=未定(负解不锁)
+    if (s_cached == 1) return true;
+
     bool isVM = false;
     typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
     HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
@@ -242,22 +283,6 @@ bool dx11IsBasicRenderDriver() {
         }
     }
     s_cached = isVM ? 1 : 0;   // 负解=未定(不锁), 正解粘滞
-    // (#2351 需求原文"图片交互优先级最高,任何渲染帧率不应影响交互流畅性")
-    // 特效级别=无 且无第三方硬件GPU(Intel/AMD iGPU单卡) → 与无显卡机同路
-    // (HWND交换链+UPLW直呈, 消息级响应)。DComp flip队列在弱GPU消费率低
-    // (#2316实测 xin submit88 vs presented30 = 172ms+拖动延迟, 风主2fps
-    // 体感), UPLW无队列累积; win10基准机流畅正因走此路。仅启动配置fx=无
-    // 时判定(窗口模式创建后不可变); fx开→正常DComp路径不受影响。判据用原始
-    // 配置字段 g_config.fxQuality(本函数在配置加载前亦有调用, aq 运行态当时
-    // =Auto起步High永假; 字段与aq启动同步点 main_dx11 fx_quality→setMode)。
-    if (!s_cached && g_config.fxQuality == 0 && !dx11HasNvidiaAdapter()) {
-        IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
-        if (real) {   // 有硬件卡且非微软软件栈 = iGPU单卡机 → HWND兼容模式
-            real->Release();
-            s_cached = 1;
-            dbgPrint("[DX11] iGPU单卡+特效无 → HWND兼容模式(UPLW直呈, #2351)\n");
-        }
-    }
     return s_cached != 0;
 }
 
@@ -676,6 +701,49 @@ ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw) {
 }
 
 
+// ============================================================================
+// (#2354) D3D11 debug层诊断 — --dx-debug 开关
+// 设备创建加 D3D11_CREATE_DEVICE_DEBUG + ID3D11InfoQueue 消息泵到 dbgPrint:
+// 无效调用/线程违例/设备移除元凶API直接现形(win10纯VM安装器GUI死亡判读)。
+// Graphics Tools 未装时带旗标创建失败 → 自动回退普通设备。
+// ============================================================================
+bool g_dxDebugLayer = false;   // main_dx11 argv 预扫描置位(--dx-debug)
+static ID3D11InfoQueue* s_d3dInfoQueue = nullptr;
+static bool s_dbgLayerActive = false;   // 实际挂上debug层(创建成功)
+
+// 消息泵(主循环经 dx11Present 每帧调用, 内部0.5s限频; 每泵≤64条防洪水)
+void dx11PumpDebugLayerLogs() {
+    if (!s_d3dInfoQueue) return;
+    static double s_lastPump = 0.0;
+    double now = platformGetTime();
+    if (s_lastPump > 0.0 && now - s_lastPump < 0.5) return;
+    s_lastPump = now;
+    UINT64 n = s_d3dInfoQueue->GetNumStoredMessagesAllowedByRetrievalFilter();
+    if (n > 64) n = 64;
+    for (UINT64 i = 0; i < n; i++) {
+        SIZE_T len = 0;
+        if (FAILED(s_d3dInfoQueue->GetMessageA(i, nullptr, &len)) || !len) break;
+        std::vector<char> buf(len);
+        D3D11_MESSAGE* m = (D3D11_MESSAGE*)buf.data();
+        if (FAILED(s_d3dInfoQueue->GetMessageA(i, m, &len)) || !m->pDescription)
+            break;
+        dbgPrint("[D3D11DBG] %s\n", m->pDescription);
+    }
+    s_d3dInfoQueue->ClearStoredMessages();
+}
+static void setupDebugInfoQueue(ID3D11Device* rawDev) {
+    if (!rawDev) return;
+    ID3D11InfoQueue* iq = nullptr;
+    if (SUCCEEDED(rawDev->QueryInterface(__uuidof(ID3D11InfoQueue),
+                                         (void**)&iq)) && iq) {
+        iq->SetMessageCountLimit((UINT64)-1);   // 不限存档量(泵会清)
+        if (s_d3dInfoQueue) s_d3dInfoQueue->Release();
+        s_d3dInfoQueue = iq;
+        s_dbgLayerActive = true;
+        dbgPrint("[DX11] debug层已激活: InfoQueue消息泵→dbgPrint\n");
+    }
+}
+
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
@@ -685,19 +753,47 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     double t0 = platformGetTime();
     const bool lk = gpuInitLockAcquire(8000);
     double t1 = platformGetTime();
-    HRESULT hr = s_pD3D11CreateDevice(selAd,
-        selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    // (#2354) --dx-debug: 加DEBUG层旗标(Graphics Tools未装会失败→回退重试)
+    UINT devFlags =
         // #10886 GPU直通录屏: VIDEO_SUPPORT解锁NV12纹理(合成RT+MF硬编输入),
         // BGRA_SUPPORT保B8G8R8A8纹理采样; 对普通渲染零影响
-        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        fls, 2, D3D11_SDK_VERSION,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    if (g_dxDebugLayer) devFlags |= D3D11_CREATE_DEVICE_DEBUG;
+    HRESULT hr = s_pD3D11CreateDevice(selAd,
+        selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        devFlags, fls, 2, D3D11_SDK_VERSION,
         &g_dx11.device, flOut, &g_dx11.context);
+    if (FAILED(hr) && (devFlags & D3D11_CREATE_DEVICE_DEBUG)) {
+        dbgPrint("[DX11] debug层设备创建失败 hr=0x%08X (Graphics Tools未装?), "
+                 "回退普通设备\n", (unsigned)hr);
+        devFlags &= ~D3D11_CREATE_DEVICE_DEBUG;
+        hr = s_pD3D11CreateDevice(selAd,
+            selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            devFlags, fls, 2, D3D11_SDK_VERSION,
+            &g_dx11.device, flOut, &g_dx11.context);
+    }
     double t2 = platformGetTime();
     if (lk) gpuInitLockRelease();
+    // (#2354) debug层InfoQueue接管(须在包装前用raw设备QI)
+    if (g_dxDebugLayer && SUCCEEDED(hr) && g_dx11.device)
+        setupDebugInfoQueue(g_dx11.device);
     // (#2281 C2) 设备成功创建后挂错峰门包装器(建着色器对象串行+自适应
     // 间隔, 仅弱 iGPU 生效) — 本函数是设备唯一创建口, 运行期/gen 两路共用,
     // 包装后全局 g_dx11.device 即包装器, 58 处 Create*Shader 全部自动过门。
     if (SUCCEEDED(hr) && g_dx11.device) {
+        // (#2354) 恢复运行时跨线程串行化保护(9acfe3b17曾以"worker已用专属
+        // 设备"为由摘除 — 但#2349并行shader编译线程/粒子异步init线程/
+        // hot-reload后台编译线程仍并发触碰主设备对象)。无保护并发触碰在
+        // WARP上=内部状态竞争→GPU命令队列永久楔死: win10实测(CreateUAV返回
+        // E_OUTOFMEMORY后)readback D3D11_QUERY_EVENT栅栏250ms超时持续32600+
+        // 帧, presFps=0, 消息泵活着=安装器GUI"卡死"根因。真GPU驱动容忍,
+        // 但D3D11规范跨线程用设备/立即上下文必须开启。锁开销µs级,安全第一。
+        ID3D11Multithread* mt = nullptr;
+        if (SUCCEEDED(g_dx11.device->QueryInterface(
+                __uuidof(ID3D11Multithread), (void**)&mt))) {
+            mt->SetMultithreadProtected(TRUE);
+            mt->Release();
+        }
         g_dx11.device = dx11InstallPacedShaderGate(g_dx11.device);
     }
     if (lockWaitMs) *lockWaitMs = (t1 - t0) * 1000.0;
@@ -707,6 +803,35 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
 
 // 设备创建工作体(调用线程执行; s_deviceCreating 已由入口置位):
 // 创建+计时+就绪标记+d3dCreateDone 信号。
+// (#2354) 快速渲染模式提前定案 — 消费方(粒子init线程)在 d3dCreateDone
+// 信号后即刻读 g_fastRenderMode 决定是否做全量粒子GPU初始化, 必须在信号
+// 时刻见到终值。旧置位点=dx11Init交换链段(实测晚于信号232ms+), WARP VM
+// 上粒子init在门控生效前抢跑: 128MB+52MB+16MB池+CS+热重载+killAll零填充
+// 风暴 → WARP设备内部分配失败(E_OUTOFMEMORY, 系统内存充足)→
+// DEVICE_REMOVED → readback恒败 → UPLW永不上屏 = 安装器GUI冻结
+// (win10两代包双会话帧17同时刻死亡铁证)。判据与dx11Init交换链分支完全
+// 同源(软件适配器||FL<11_0), 设备创建完成即可知。
+static void finalizeFastRenderModeEarly(D3D_FEATURE_LEVEL fl) {
+    if (dx11IsBasicRenderDriver() || fl < D3D_FEATURE_LEVEL_11_0) {
+        g_fastRenderMode = true;
+        dbgPrint("[DX11] 快速渲染模式: 阴影/布料/柔体/粒子已禁用, quad网格渲染\n");
+    }
+}
+
+// (#2354) 快速渲染模式终判 — 任意设备已建/配置已载时刻可安全调用:
+// 标志已置位(设备创建早期定案[VM判据配置无关]或dx11Init交换链段置位),
+// 或判据当下直接可算(与 dx11Init:946 同源: 软件适配器||FL<11_0; 负解
+// 不粘滞, 配置加载前后求值不误锁)。kickParticleInitAsync门/粒子init
+// 二次校验改用本判 — 消除"标志置位晚于kick(实测232ms)"的竞态窗口:
+// WARP VM上粒子全量GPU init抢跑=killAll零填充风暴→WARP设备内部OOM→
+// DEVICE_REMOVED→安装器GUI冻结(win10帧17双会话铁证)。
+bool dx11FastRenderModeEffective() {
+    if (g_fastRenderMode) return true;
+    if (!s_deviceCreated.load(std::memory_order_acquire)) return false;
+    D3D_FEATURE_LEVEL fl = s_deviceFL.load(std::memory_order_relaxed);
+    return dx11IsBasicRenderDriver() || fl < D3D_FEATURE_LEVEL_11_0;
+}
+
 static void createDeviceWorker() {
     // #2233五轮根修: 此处曾提 THREAD_PRIORITY_HIGHEST(59b17bf75) —
     // 五轮探针A/B铁证(FCC_DEVPROBE): 后台线程恒 1385~1428ms, main线程
@@ -738,6 +863,7 @@ static void createDeviceWorker() {
         dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
         s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
         s_deviceCreated.store(true, std::memory_order_release);
+        finalizeFastRenderModeEarly(obtainedFL);   // (#2354) 信号前定案
     } else {
         dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
     }
@@ -746,9 +872,11 @@ static void createDeviceWorker() {
 }
 
 void dx11CreateDeviceAsync() {
+    // (#2354自查) 以下两行守护曾在编辑事故中丢失: kick(3511)与后续3545两处
+    // Async各起一个worker=双设备创建+g_dx11.device被覆盖+跨设备资源使用
+    // → xin(Intel)安装器启动即AV崩溃(createStructUav)。守护与Sync入口同款。
     if (s_deviceCreated.load(std::memory_order_acquire)) return;
     if (s_deviceCreating.load(std::memory_order_acquire)) return;
-
     // 同步预加载DLL（~10ms）— 消除async线程内的串行延迟
     loadDLLs();
 
@@ -804,8 +932,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
             double lw = 0, dm = 0;
             D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
             hr = createDeviceLocked(selAd, &lw, &dm, &obtainedFL);
-            if (SUCCEEDED(hr))
+            if (SUCCEEDED(hr)) {
                 s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
+                finalizeFastRenderModeEarly(obtainedFL);   // (#2354) 信号前定案
+            }
             dbgPrint("[DX11] 同步fallback设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms)\n",
                      hr, dm, lw);
             if (selAd) selAd->Release();
@@ -843,8 +973,9 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // 降级为 CreateSwapChainForHwnd（DWM 重定向表面，兼容性最高，无逐像素alpha）
     // (#2220) 不支持DX11(设备特性级别<11_0, 如仅DX10老GPU)同样走 HWND 兼容:
     // FL<11_0 建不了 cs_5_0/ps_5_0 特效shader, 特效无法运行 → 与无显卡同
-    // 策略(快速渲染模式, 特效级别=无, 全UI经 fastRenderBypass 禁止切换),
-    // 呈现走 readback+UPLW(窗口恒带 WS_EX_LAYERED, createLayeredWindow)。
+    // 策略(快速渲染模式, 特效级别=无, 全UI经 fastRenderBypass 禁止切换)。
+    // (#2354/#11095) 呈现分叉: 纯VM(WARP)→readback+UPLW(窗口WS_EX_LAYERED);
+    // 真GPU(iGPU门控命中)→本交换链 Present 纯GPU直呈(见 dx11Present)。
     D3D_FEATURE_LEVEL devFL = s_deviceFL.load(std::memory_order_relaxed);
     g_dx11.hwndSwapChain = dx11IsBasicRenderDriver() ||
                            (devFL < D3D_FEATURE_LEVEL_11_0);
@@ -857,22 +988,28 @@ bool dx11Init(HWND hwnd, int w, int h) {
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // Win10+: 更好的VSync支持
     if (g_dx11.hwndSwapChain) {
         // HWND交换链: 不透明（无DComp合成，逐像素alpha不可用）
+        // (#2354/#11095) 真GPU机的fast模式呈现=本交换链 Present 纯GPU直呈
+        // → blt模型(DISCARD)+BufferCount=1: 分层窗口(WS_EX_LAYERED+SLWA)上
+        // blt经DWM重定向表面合成是Vista级最稳组合; flip模型在分层窗口上
+        // 呈现不受支持(内容不上屏)。纯VM(WARP)走UPLW不经此链, 配置无副作用。
         scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-        scd.BufferCount = 2;  // 保守配置，兼容性最高
+        scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;   // blt: 分层窗口兼容
+        scd.BufferCount = 1;  // blt模型固定1后备缓冲
         hr = g_dx11.dxgiFactory->CreateSwapChainForHwnd(
             (IUnknown*)g_dx11.device, hwnd, &scd, nullptr, nullptr, &g_dx11.swapChain);
         if (FAILED(hr)) {
             dbgPrint("[DX11] CreateSwapChainForHwnd 失败: 0x%08lX\n", hr);
             return false;
         }
-        dbgPrint("[DX11] %s: HWND交换链兼容模式 (%dx%d, 不透明)\n",
+        dbgPrint("[DX11] %s: HWND交换链兼容模式 (%dx%d, 不透明, blt直呈)\n",
                  devFL < D3D_FEATURE_LEVEL_11_0 ? "不支持DX11(FL<11_0)"
-                                                : "VM/BasicRenderDriver",
+                                                : "VM/iGPU门控",
                  w, h);
         // 软件渲染性能极低 → 快速渲染模式(禁用阴影/布料/柔体/粒子,
         // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
+        // (#2354) 定案已提前至设备创建完成处(finalizeFastRenderModeEarly,
+        // 消费方d3dCreateDone时序), 此处赋值=同判据幂等belt(打印去重)。
         g_fastRenderMode = true;
-        dbgPrint("[DX11] 快速渲染模式: 阴影/布料/柔体/粒子已禁用, quad网格渲染\n");
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -1711,9 +1848,10 @@ void dx11FsOverlayFlipH(float mirrorUC) {
 // #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (DLSS/直拷)。
 // UI(ImGui) 在本函数之后直绘后备缓冲 (UI 文本清晰不被处理)。
 // 完成后保持后备缓冲 RTV 绑定 (下一帧 dx11BeginFrame 重绑 sceneTex)。
-// WARP 快速模式: UI 保持画 sceneTex (present 端整体回读含 UI)。
+// (#2354) 仅纯VM(WARP)快速模式: UI 保持画 sceneTex (UPLW端整体回读含UI);
+// 真GPU fast(iGPU门控)与正常路径同走 sceneTex→backbuffer 拷贝+UI直绘BB。
 void dx11CompositeScene() {
-    if (g_fastRenderMode) {
+    if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
         if (g_dx11.rtv)
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         return;
@@ -1982,10 +2120,61 @@ static void dx11CountFrameFps(bool presented) {
 static std::atomic<bool> s_uplwOwed{false};
 bool dx11FastPresentOwed() { return s_uplwOwed.load(std::memory_order_relaxed); }
 
+// ============================================================================
+// (#2354/#11089) 交互拖动期呈现队列收缩 — DComp flip 队列(latency=2 + DWM
+// 合成)使显示端恒吃 2-3 帧前旧图: 位置每帧都及时传到 GPU(拖动=每渲染帧
+// GetCursorPos 绝对贴合, 见 input_handler), 但屏幕显示陈旧帧 = 图片逐帧
+// 追赶鼠标体感。拖动开始:
+//   ① 拖动首帧 Present 带 DXGI_PRESENT_RESTART 清空积压队列(仅 flip 模型
+//      合成链; blt(HWND直呈)无此语义自动跳过);
+//   ② SetMaximumFrameLatency(1) — 在途上限 1 帧(等待对象语义自动跟随),
+//      拖动结束恢复 latencyCap()。
+// UPLW 快速路径(纯VM)无 flip 队列, 内部直接忽略。
+// ============================================================================
+static bool s_dragActive = false;      // 当前拖动/缩放/旋转中
+static bool s_dragRestart = false;     // 拖动首帧 RESTART 待消费
+void dx11SetInteractiveDrag(bool active) {
+    if (active == s_dragActive) return;
+    s_dragActive = active;
+    if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) return;  // UPLW无队列
+    // 交换链延迟切换: waitable 合成链走 SwapChain2; 无句柄(hwnd blt/老驱动)
+    // 走设备级 IDXGIDevice1(SetMaximumFrameLatency 对 blt 同样生效)
+    UINT lat = active ? 1u : (UINT)latencyCap();
+    bool done = false;
+    IDXGISwapChain2* sc2 = nullptr;
+    if (g_dx11.swapChain &&
+        SUCCEEDED(g_dx11.swapChain->QueryInterface(
+            __uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2) {
+        done = SUCCEEDED(sc2->SetMaximumFrameLatency(lat));
+        sc2->Release();
+    }
+    if (!done) {
+        IDXGIDevice1* d1 = nullptr;
+        if (g_dx11.device &&
+            SUCCEEDED(g_dx11.device->QueryInterface(
+                __uuidof(IDXGIDevice1), (void**)&d1)) && d1) {
+            d1->SetMaximumFrameLatency(lat);
+            d1->Release();
+        }
+    }
+    // RESTART 仅 flip 模型有效; hwnd blt 直呈路径跳过(语义不存在, 传了
+    // 可能 INVALID_CALL 反而断呈现)
+    if (active && !g_dx11.hwndSwapChain) s_dragRestart = true;
+    dbgPrint("[DX11] 交互拖动%s: 呈现队列 latency=%u%s\n",
+             active ? "开始" : "结束", lat,
+             s_dragRestart ? " + 首帧RESTART清积压" : "");
+}
+
 void dx11Present(int syncInterval) {
-    // 快速渲染模式 — WARP 软渲染: sceneTex 回读 → UPLW (无 Present)
-    // (UI 已由 dx11CompositeScene 保持画在 sceneTex, 回读含 UI)
-    if (g_fastRenderMode) {
+    dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)
+    // (#2354/#11095) 呈现分叉 — 快速渲染模式两种机器:
+    // ① 纯VM(WARP/软件适配器): 保留 1.33.32 级 sceneTex 回读 → UPLW(无
+    //    Present)。WARP=CPU光栅器, 像素数据本来就在CPU侧, 回读无GPU回传
+    //    惩罚(风主钦定流畅基准)。UI 已由 dx11CompositeScene 保持画在
+    //    sceneTex, 回读含 UI。
+    // ② 真GPU(iGPU门控命中): 不回读, 落到下方通用 swapchain Present 纯GPU
+    //    直呈(零回读零拷贝) — 消灭弱iGPU上33MB/帧GPU回传=呈现率上限根因。
+    if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
@@ -2122,8 +2311,12 @@ void dx11Present(int syncInterval) {
                              (int)(pkLatencySc() == g_dx11.swapChain));
                     s_lastSlotPath = slotPath;
                 }
-                HRESULT hr = g_dx11.swapChain->Present(
-                    syncInterval, slotPath ? 0 : DXGI_PRESENT_DO_NOT_WAIT);
+                UINT pflags = slotPath ? 0u : (UINT)DXGI_PRESENT_DO_NOT_WAIT;
+                if (s_dragRestart) {   // (#2354) 拖动首帧: 清空积压队列
+                    pflags |= DXGI_PRESENT_RESTART;
+                    s_dragRestart = false;
+                }
+                HRESULT hr = g_dx11.swapChain->Present(syncInterval, pflags);
                 double _pMs = platformGetTime() - _p0;
                 if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
                     // 兜底路径(无句柄): 退避节流
@@ -2151,7 +2344,12 @@ void dx11Present(int syncInterval) {
             // 保留待下帧, 重复提交同一帧=纯队列浪费); 槽位额度已由
             // dx11RenderDue 的 Wait(0) 探询消耗, 此处不重复探询
             if (pkDueFlag()) {
-                g_dx11.swapChain->Present(syncInterval, 0);
+                UINT pflags = 0;
+                if (s_dragRestart) {   // (#2354) 拖动首帧: 清空积压队列
+                    pflags |= DXGI_PRESENT_RESTART;
+                    s_dragRestart = false;
+                }
+                g_dx11.swapChain->Present(syncInterval, pflags);
                 presented = true;
             }
         }
@@ -2262,13 +2460,43 @@ int dx11RefreshRateHz() {
 //     250ms 预算超时 = WARP 楔死 → 弃本帧回读(画面保持上一帧), 主循环
 //     照常泵消息, 对 WARP 任何状态主线程都不冻结。
 // 返回新鲜度: true=本次拷贝成功落盘 buffer; false=弃帧(buffer保留旧内容)
+// (#2354) 回读弃帧累计(原子) — readbackFromStaging 栅栏超时计数, env
+// dx11.readbackSkips 消费: 持续增长=GPU命令队列楔死(消息泵活着画面冻结)。
+static std::atomic<unsigned> s_readbackSkips{0};
+unsigned dx11GetReadbackSkips() {
+    return s_readbackSkips.load(std::memory_order_relaxed);
+}
+
+// (#2354) 最近一次回读 GetData 错误码(0=从未出错; 1=S_FALSE纯超时;
+// DX错误码=设备级异常) — env dx11.lastGetDataHr 消费
+static std::atomic<long> s_lastGetDataHr{0};
+long dx11GetLastGetDataHr() {
+    return s_lastGetDataHr.load(std::memory_order_relaxed);
+}
+
+// (#2354) 设备移除原因实时查询(0=无设备; S_OK=活; 0x887A0005=REMOVED等)
+// — env dx11.deviceRemovedReason 消费, 远程判读GUI死亡用
+unsigned dx11DeviceRemovedReasonLive() {
+    if (!g_dx11.device) return 0;
+    return (unsigned)g_dx11.device->GetDeviceRemovedReason();
+}
+
 static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
+    // (#2354) 进程级缓存按设备代数键控: 设备重建后旧query属死设备,
+    // 在新context上GetData=瞬间INVALID_CALL/DEVICE_REMOVED恒失败
     static ID3D11Query* s_fence = nullptr;   // 查询事件(尺寸无关, 进程级缓存)
+    static ID3D11Device* s_fenceDev = nullptr;
+    if (s_fence && s_fenceDev != g_dx11.device) {
+        s_fence->Release();
+        s_fence = nullptr;
+        dbgPrint("[DX11] readback fence属旧设备, 按设备代数重建\n");
+    }
     if (!s_fence) {
         D3D11_QUERY_DESC qd = {};
         qd.Query = D3D11_QUERY_EVENT;
         g_dx11.device->CreateQuery(&qd, &s_fence);
+        s_fenceDev = g_dx11.device;
     }
     bool gpuDone = false;
     if (s_fence) {
@@ -2278,8 +2506,14 @@ static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
         for (;;) {
             HRESULT gh = g_dx11.context->GetData(s_fence, nullptr, 0, 0);
             if (gh == S_OK) { gpuDone = true; break; }
-            if (gh != S_FALSE) break;   // 设备移除等异常 → 弃帧
-            if (GetTickCount64() - t0 >= 250) break;   // WARP楔死超时 → 弃帧
+            if (gh != S_FALSE) {   // 设备移除等异常 → 弃帧(记录实码)
+                s_lastGetDataHr.store((long)gh, std::memory_order_relaxed);
+                break;
+            }
+            if (GetTickCount64() - t0 >= 250) {   // WARP楔死超时 → 弃帧
+                s_lastGetDataHr.store((long)gh, std::memory_order_relaxed);
+                break;
+            }
             Sleep(1);
         }
     }
@@ -2287,9 +2521,30 @@ static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
         // 弃帧: 画面保持上一帧, 主循环继续(消息泵不失响应)
         static unsigned s_readSkip = 0;
         ++s_readSkip;
-        if (s_readSkip == 1 || (s_readSkip % 600) == 0)
-            dbgPrint("[DX11] readback GPU未完成超时 (已跳过%u帧 — "
-                     "WARP楔死/设备移除?)\n", s_readSkip);
+        s_readbackSkips.store(s_readSkip, std::memory_order_relaxed);  // (#2354) env诊断
+        if (s_readSkip == 1 || (s_readSkip % 600) == 0) {
+            // (#2354) 取证级日志: GetData实码+设备移除原因+内存水位 —
+            // 区分[设备移除/内核commit耗尽/纯WARP楔死]三态
+            HRESULT removed =
+                g_dx11.device ? g_dx11.device->GetDeviceRemovedReason() : E_FAIL;
+            PROCESS_MEMORY_COUNTERS pmc = {};
+            BOOL havePmc = GetProcessMemoryInfo(GetCurrentProcess(),
+                                                &pmc, sizeof(pmc));
+            MEMORYSTATUSEX ms = {};
+            ms.dwLength = sizeof(ms);
+            GlobalMemoryStatusEx(&ms);
+            dbgPrint("[DX11] readback弃帧 (已跳过%u帧) GetData hr=0x%08lX "
+                     "设备移除原因=0x%08lX ws=%luMB commit=%luMB "
+                     "availPageFile=%lluMB availPhys=%lluMB\n",
+                     s_readSkip,
+                     (unsigned long)s_lastGetDataHr.load(
+                         std::memory_order_relaxed),
+                     (unsigned long)removed,
+                     havePmc ? (unsigned long)(pmc.WorkingSetSize >> 20) : 0ul,
+                     havePmc ? (unsigned long)(pmc.PagefileUsage >> 20) : 0ul,
+                     (unsigned long long)(ms.ullAvailPageFile >> 20),
+                     (unsigned long long)(ms.ullAvailPhys >> 20));
+        }
         return false;
     }
     if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -2341,12 +2596,19 @@ bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
     // staging再Release, 在 WARP/Hyper-V 上引发内核分配churn(实测 working set
     // 1分钟 305→804MB + 内核态烧1核), 是无显卡VM渲染楔死的触发器。
     // (dx11CaptureBackground 同款缓存模式)
+    // (#2354) 同步按设备代数键控 — 设备重建后旧staging属死设备
     static ID3D11Texture2D* s_staging = nullptr;
     static int s_stgW = 0, s_stgH = 0;
+    static ID3D11Device* s_stgDev = nullptr;
+    if (s_staging && s_stgDev != g_dx11.device) {
+        SAFE_RELEASE(s_staging);
+        s_stgDev = nullptr;
+    }
     if (s_stgW != w || s_stgH != h) {
         SAFE_RELEASE(s_staging);
         s_staging = createStaging(w, h);
         s_stgW = w; s_stgH = h;
+        s_stgDev = g_dx11.device;
     }
     bool fresh = false;
     if (s_staging) {
@@ -2386,12 +2648,19 @@ bool dx11ReadbackUI(uint8_t* buffer, int w, int h) {
     }
 
     // staging 独立缓存(勿与 dx11ReadbackFresh 共用, 两者尺寸会互踢重建)
+    // (#2354) 同步按设备代数键控
     static ID3D11Texture2D* s_staging = nullptr;
     static int s_stgW = 0, s_stgH = 0;
+    static ID3D11Device* s_stgDev = nullptr;
+    if (s_staging && s_stgDev != g_dx11.device) {
+        SAFE_RELEASE(s_staging);
+        s_stgDev = nullptr;
+    }
     if (s_stgW != w || s_stgH != h) {
         SAFE_RELEASE(s_staging);
         s_staging = createStaging(w, h);
         s_stgW = w; s_stgH = h;
+        s_stgDev = g_dx11.device;
     }
     bool ok = false;
     if (s_staging) {
@@ -2411,11 +2680,17 @@ bool dx11ReadbackUI(uint8_t* buffer, int w, int h) {
 void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
     if (!buffer || !g_dx11.device) return;
 
-    // 缓存纹理 (尺寸变化时重建)
+    // 缓存纹理 (尺寸变化时重建; #2354 按设备代数键控)
     static ID3D11Texture2D* s_resolveTex = nullptr;
     static ID3D11Texture2D* s_stagingTex = nullptr;
     static int s_texW = 0, s_texH = 0;
+    static ID3D11Device* s_capDev = nullptr;
 
+    if ((s_resolveTex || s_stagingTex) && s_capDev != g_dx11.device) {
+        SAFE_RELEASE(s_resolveTex);
+        SAFE_RELEASE(s_stagingTex);
+        s_capDev = nullptr;
+    }
     if (s_texW != w || s_texH != h) {
         SAFE_RELEASE(s_resolveTex);
         SAFE_RELEASE(s_stagingTex);
@@ -2432,6 +2707,7 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
         rd.Usage = D3D11_USAGE_STAGING;
         rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         g_dx11.device->CreateTexture2D(&rd, nullptr, &s_stagingTex);
+        s_capDev = g_dx11.device;
     }
     if (!s_resolveTex || !s_stagingTex) return;
 

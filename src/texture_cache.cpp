@@ -115,6 +115,16 @@ void ensureUploadWorker() {
 }
 }  // namespace
 
+// (#2354) 诊断访问器(外部链接, env.cpp弱链接声明消费) — 上传卡死判读:
+// jobs>0 长期不降+workerStarted=1+"专属设备"日志无声 = worker 线程在
+// Intel 驱动层无应答(见 render_backend 门控注释)。
+int texUploadDiagActiveJobs() {
+    std::lock_guard<std::mutex> lk(s_chunkMu);
+    return (int)s_chunkJobs.size();
+}
+bool texUploadDiagGateClosed() { return s_uploadGate.load(); }
+bool texUploadDiagWorkerStarted() { return s_uploadWorkerStarted; }
+
 // ============================================================================
 // 内存管理
 // ============================================================================

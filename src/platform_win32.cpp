@@ -1097,10 +1097,18 @@ HWND createLayeredWindow(int width, int height) {
         WS_POPUP | WS_MINIMIZEBOX,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+    // (#2354/#11095) 呈现分叉:
+    //   纯VM(WARP)=UPLW拥有像素流, 不打SLWA(逐像素alpha);
+    //   真GPU fast(iGPU门控)=blt Present直呈到重定向表面 → SLWA(255)
+    //     不透明整窗可见+可命中(与DComp路径同款); 不打则分层窗口恒不可见。
+    if (g_hwnd && vmCompat && !dx11IsWarpSoftwareAdapter())
+        SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
     if (g_hwnd && !vmCompat)
         SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
-    if (vmCompat)
+    if (vmCompat && dx11IsWarpSoftwareAdapter())
         dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
+    else if (vmCompat)
+        dbgPrint("[fcc] iGPU门控fast模式: 窗口SLWA(255)不透明+blt Present直呈\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(
@@ -1303,11 +1311,28 @@ bool ensureFastUplwDC(int w, int h) {
     return g_uplwDC != nullptr;
 }
 
+// (#2354) UPLW 呈现失败计数(env: dx11.uplwFails) — 呈现链诊断:
+// 持续增长=窗口/DC/尺寸失效(此前静默return无任何痕迹, 远程无从判读)。
+static unsigned s_uplwFails = 0;
+unsigned platformUplwFailCount() { return s_uplwFails; }
+
 void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
-    if (!g_hwnd || !IsWindow(g_hwnd)) return;
+    if (!g_hwnd || !IsWindow(g_hwnd)) {
+        if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
+            dbgPrint("[UPLW] 失败(hwnd无效) 累计%u\n", s_uplwFails);
+        return;
+    }
     int w = g_dx11.width, h = g_dx11.height;
-    if (w <= 0 || h <= 0 || !bgra) return;
-    if (!ensureFastUplwDC(w, h)) return;
+    if (w <= 0 || h <= 0 || !bgra) {
+        if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
+            dbgPrint("[UPLW] 失败(尺寸/bgra无效 %dx%d) 累计%u\n", w, h, s_uplwFails);
+        return;
+    }
+    if (!ensureFastUplwDC(w, h)) {
+        if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
+            dbgPrint("[UPLW] 失败(DC创建失败 %dx%d) 累计%u\n", w, h, s_uplwFails);
+        return;
+    }
 
     // DIB 即预乘BGRA, 直接按行拷贝
     memcpy(g_uplwBits, bgra, (size_t)w * h * 4);
@@ -1327,7 +1352,9 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
             ShowWindow(g_hwnd, SW_SHOWNORMAL);
         }
     } else {
-        dbgPrint("UpdateLayeredWindow 失败: 错误 %lu\n", GetLastError());
+        ++s_uplwFails;
+        dbgPrint("UpdateLayeredWindow 失败: 错误 %lu (累计%u)\n",
+                 GetLastError(), s_uplwFails);
     }
 }
 #endif

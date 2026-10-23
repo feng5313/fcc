@@ -70,11 +70,18 @@ static ID3D11Device* ensureUploadDevice() {
     if (!ad) return nullptr;   // 主设备拿不到 adapter = 无 worker 路径(调用方回退)
     D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
     D3D_FEATURE_LEVEL fl;
+    // (#2354) 诊断: 入口+失败hr打印 — xin铁证此调用在Intel上永不返回,
+    // 静默nullptr无从判读"卡死vs失败vs未启动"
+    dbgPrint("[上传] worker专属设备创建中(首job)...\n");
     HRESULT hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         fls, 2, D3D11_SDK_VERSION, &g_uploadDev, &fl, &g_uploadCtx);
     ad->Release();
-    if (FAILED(hr) || !g_uploadDev) { g_uploadDev = nullptr; return nullptr; }
+    if (FAILED(hr) || !g_uploadDev) {
+        g_uploadDev = nullptr;
+        dbgPrint("[上传] worker专属设备创建失败 hr=0x%08X → 回退同步\n", (unsigned)hr);
+        return nullptr;
+    }
     dbgPrint("[上传] worker专属设备已建(私有DMA队列)\n");
     return g_uploadDev;
 }
@@ -351,6 +358,11 @@ public:
     // ---- (#2351) worker 线程上传实现（见 render_backend.h 声明处说明）----
     // (#2351) worker 专属设备的私有提交队列只对硬件 adapter 真并行; WARP/
     // 软件驱动多设备共享驱动线程池 = 死锁区, 必须回退同步上传路径。
+    // (#2354/xin铁证) Intel(0x8086) UM驱动同进程第二设备从 worker 线程创建
+    // =无应答(现场: 专属设备日志永不出声, 上传 job 卡死→每帧重查风暴);
+    // 历史 igc64.dll 崩溃链同源(注释原话"Intel 多设备在 driver 内可能互等")。
+    // 白名单只放已实证的驱动: NVIDIA(0x10DE, dev bench+直通机实证);
+    // Intel/微软软件栈/未知供应商一律回退同步上传(#2220 已证路径)。
     bool uploadSupportsWorkerThread() override {
         static int cached = -1;   // 0=回退同步 1=worker 路径
         if (cached >= 0) return cached == 1;
@@ -363,8 +375,7 @@ public:
             if (SUCCEEDED(dxgiDev->GetParent(__uuidof(IDXGIAdapter1),
                                              (void**)&ad)) && ad) {
                 DXGI_ADAPTER_DESC1 d = {};
-                // 项目dxgi头无DeviceType; #2220v3口径 VendorId==0x1414=微软软件栈
-                if (SUCCEEDED(ad->GetDesc1(&d)) && d.VendorId != 0x1414)
+                if (SUCCEEDED(ad->GetDesc1(&d)) && d.VendorId == 0x10DE)
                     cached = 1;
                 ad->Release();
             }

@@ -378,6 +378,12 @@ void envGetDx11Size(int* w, int* h) {
   if (h) *h = g_dx11.height;
 }
 
+// (#2354) Env.dx11.hwndSwapChain 访问器(同上稳定桥) — 呈现路径判读:
+// 1=HWND交换链(纯VM=UPLW / 真iGPU门控=blt Present直呈), 0=DComp合成链
+bool envGetDx11HwndSwapChain() {
+  return g_dx11.hwndSwapChain;
+}
+
 #ifdef _WIN32
 // ============================================================================
 // 高精度等待到绝对时刻 deadline（platformGetTime 时基）
@@ -2208,6 +2214,10 @@ int main(int argc, char **argv) {
       } else if (a.rfind("--debug-server=", 0) == 0) {
         s_dbgSrvPort = atoi(a.c_str() + 15);   // "--debug-server=" 恰 15 字符
         if (s_dbgSrvPort <= 0) s_dbgSrvPort = 8620;
+      } else if (a == "--dx-debug") {
+        // (#2354) D3D11 debug层诊断: 设备创建加DEBUG旗标+InfoQueue消息→dbgPrint
+        extern bool g_dxDebugLayer;
+        g_dxDebugLayer = true;
       } else if (a == "--lua" && i + 1 < argc) {
         s_luaCode = argv[++i] ? argv[i] : "";
       } else if (a == "--run" && i + 1 < argc) {
@@ -3209,7 +3219,11 @@ int main(int argc, char **argv) {
   auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
     // 快速渲染模式(无GPU/VM) — 粒子系统直接禁用(建了也跑不动)。
     // DX11水波依赖粒子系统, shouldRun 自动false。
-    if (g_fastRenderMode) {
+    // (#2354) 终判改 dx11FastRenderModeEffective: kick时(3511)早于
+    // dx11Init(3685)的标志置位点, 旧判据读 g_fastRenderMode 有232ms+
+    // 竞态窗口(WARP VM粒子init抢跑=设备移除根因); 新判据设备+配置已载
+    // 全可算, 无窗口。
+    if (dx11FastRenderModeEffective()) {
       glWindowPhaseMarkDone();  // #9640: 粒子禁用 — 无窗口创建, 放行预读
       return;
     }
@@ -3276,6 +3290,16 @@ int main(int argc, char **argv) {
       // #9640: 等D3D设备创建结束再init(粒子DX11实现消费g_dx11设备;
       // init内D3D资源创建与设备创建并发=驱动级竞态)。15s兜底。
       dx11WaitD3dCreateDone(15000);
+      // (#2354) 快速渲染模式二次门控(belt) — kick早于dx11Init时判据已在
+      // kick门终审(R-C); 此处兜底拦截一切残余时序(kick前设备未建等):
+      // 全量粒子GPU init(池+CS+热重载+killAll零填充)在WARP VM上=设备
+      // 移除根因, 与kick早退同款干净放弃。
+      if (dx11FastRenderModeEffective()) {
+        dbgPrint("[fcc] 快速渲染模式(设备定案): 粒子系统禁用\n");
+        glWindowPhaseMarkDone();   // 与kick门早退路径一致(此时尚未mark)
+        s_partAsync.store(3);      // pump回收状态; 重踢被kick门拦截
+        return;
+      }
       // #9621: 启动即视频 → 粒子init让路视频首帧+10s播放稳定期
       // (mpv缓冲建立+软解全速+AO起播; 视频是启动核心体验, 粒子渐进
       // 出现晚数秒无感)。退出: 首帧已上屏/12s兜底(rc或装载异常不饿死)。
@@ -3606,17 +3630,19 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  // (#2220) fast 模式(VM/软件渲染)延迟显示窗口: ULW 层窗口的显示与鼠标
+  // (#2220) fast 模式(纯VM/软件渲染)延迟显示窗口: ULW 层窗口的显示与鼠标
   // 命中都按已呈现位图的逐像素 alpha — ShowWindow 后首帧 UPLW 呈现完成
   // 前, 整窗全透明: 期间用户点击(双击图片打开=解码+回读+UPLW, 窗口期可
   // 达数秒)全部穿透到下层窗口(资源管理器/桌面) = "第一次点击无反应",
   // 且穿透点击会激活下层窗口盖到 fcc 之上(鼠标"卡死"感)。无参启动
   // (embedded 内嵌图首帧即就绪)与音乐/视频(持续呈现)无此暴露窗口。
+  // (#2354/#11095) 仅纯VM保留此语义; 真GPU fast(iGPU门控)=SLWA(255)不透明
+  // 窗口+blt Present直呈, 内容一到帧即上屏, 立即显示无穿透窗口期。
   // 正常 DComp 路径 SLWA(255) 整窗命中, 不受内容呈现时机影响, 照常显示。
-  // 首帧内容由 presentFastUplw 首次成功提交时 ShowWindow 兜底。
+  // 首帧内容由 presentFastUplw 首次成功提交时 ShowWindow 兜底(仅纯VM)。
   bool deferShow = false;
 #ifdef FCC_USE_DX11
-  deferShow = dx11IsBasicRenderDriver() && !desktopWallpaperIsActive();
+  deferShow = dx11IsWarpSoftwareAdapter() && !desktopWallpaperIsActive();
 #endif
   if (!deferShow)
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
@@ -5191,6 +5217,9 @@ int main(int argc, char **argv) {
       {
         bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||
                          g_viewer.isDragging;
+        // (#2354/#11089) 拖动/缩放/旋转期呈现队列收缩(latency=1+首帧
+        // RESTART清积压) — 显示端立即吃当前帧, 图片贴合光标无追赶
+        dx11SetInteractiveDrag(animating);
         bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                              g_overlay.isDraggingCurve ||
                              g_overlay.hoverCurveIdx >= 0;

@@ -832,8 +832,14 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
         ID3D11UnorderedAccessView* uav = nullptr;
         HRESULT uhr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
         if (FAILED(uhr) || !uav) {
-            dbgPrint("[zero-fill] UAV FAIL hr=0x%08X first=%u n=%u bytes=%u\n",
-                     (unsigned)uhr, done, n, byteLen);
+            // (#2354) 附设备移除原因 — 区分真OOM与设备已移除的衍生失败
+            dbgPrint("[zero-fill] UAV FAIL hr=0x%08X removed=0x%08X "
+                     "first=%u n=%u bytes=%u\n",
+                     (unsigned)uhr,
+                     g_dx11.device
+                         ? (unsigned)g_dx11.device->GetDeviceRemovedReason()
+                         : 0u,
+                     done, n, byteLen);
             break;
         }
         bindUav(0, uav);

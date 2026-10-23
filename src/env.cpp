@@ -48,6 +48,11 @@ int envParticleEmitterCount();
 int envParticleAtlasCount();
 } // namespace particles
 
+// (#2354) 安装器模式标志(定义在 self_installer.cpp)与主窗口句柄
+// (定义在 platform_win32.cpp) — 安装态诊断键用, 文件作用域声明。
+namespace selfinst { extern bool g_installerMode; }
+extern HWND g_hwnd;
+
 namespace {
 // app.uptime 基准: 首次访问 Env 时记录(≈进程启动)
 int64_t qpcFreq() {
@@ -227,6 +232,11 @@ void Env::initBuiltins() {
                   nullptr, "运行时长(秒, 首次访问起计)");
     registerInt("app.frameNo", [] { return (long long)g_frameNo; }, nullptr,
                 "主循环帧号");
+    // (#2354) 安装态/窗口诊断 — 远程判读"窗口是否存在且可见"
+    registerBool("app.installerMode", [] { return selfinst::g_installerMode; },
+                 nullptr, "安装器模式(1=fcc.exe安装会话, exeDir=%TEMP%\\fcc_setup_run)");
+    registerBool("win.visible", [] { return g_hwnd && IsWindowVisible(g_hwnd); },
+                 nullptr, "主窗口可见(0=deferShow未触发/UPLW从未成功/已隐藏)");
     registerInt("app.debugServerPort", [this]() { return (long long)debugServerPort; },
                 nullptr, "--debug-server 监听端口(0=未开启)");
     // P7 版本兼容：Lua 宿主 API 版本（脚本头 `-- fcc-api: >=N [<=M]` 校验基准）
@@ -383,6 +393,66 @@ void Env::initBuiltins() {
             envGetDx11Size(&w, &h);
             return (long long)h;
         }, nullptr, "DX11 后端高");
+        // (#2354) 呈现链状态 — 安装器/远程判读专用: loop 高 presented=0
+        // 即 GPU 队列楔死(消息泵活着画面冻结); fastRenderMode/hwndSwapChain
+        // 标当前呈现路径; readbackSkips/uplwFails 持续增长=回读栅栏超时/
+        // UPLW 失败在累计。弱链接访问器声明(定义在 dx11_context.cpp/
+        // platform_win32.cpp/main_dx11.cpp, 避免头依赖)。
+        extern double dx11GetPresentedFps();
+        extern double dx11GetLoopFps();
+        extern bool g_fastRenderMode;
+        extern bool envGetDx11HwndSwapChain();
+        extern unsigned dx11GetReadbackSkips();
+        extern bool dx11FastPresentOwed();
+        extern unsigned platformUplwFailCount();
+        registerFloat("dx11.presentedFps",
+                      [] { return dx11GetPresentedFps(); }, nullptr,
+                      "真实上屏帧率(0.5s窗; swapchain=Present成功节奏, 快速路径=UPLW执行率)");
+        registerFloat("dx11.loopFps",
+                      [] { return dx11GetLoopFps(); }, nullptr,
+                      "主循环渲染率(1s窗) — loop高而presentedFps=0=GPU队列楔死");
+        registerBool("dx11.fastRenderMode",
+                     [] { return g_fastRenderMode; }, nullptr,
+                     "快速渲染模式(1=特效全禁+HWND兼容链)");
+        registerBool("dx11.hwndSwapChain",
+                     [] { return envGetDx11HwndSwapChain(); }, nullptr,
+                     "HWND交换链(1=是; 纯VM=UPLW呈现, 真iGPU门控=blt Present直呈)");
+        registerInt("dx11.readbackSkips",
+                    [] { return (long long)dx11GetReadbackSkips(); }, nullptr,
+                    "回读栅栏超时弃帧累计(持续增长=GPU命令队列楔死)");
+        registerBool("dx11.uplwOwed",
+                     [] { return dx11FastPresentOwed(); }, nullptr,
+                     "UPLW欠屏标志(有已变化内容未上屏; 仅纯VM快速路径)");
+        registerInt("dx11.uplwFails",
+                     [] { return (long long)platformUplwFailCount(); }, nullptr,
+                     "UPLW呈现失败累计(hwnd/DC/尺寸失效/ULW调用失败)");
+        // (#2354) 设备级死亡判读 — lastGetDataHr: 1=S_FALSE纯超时, DX错误码=
+        // 设备移除类瞬败; deviceRemovedReason: 0=无设备, 0(S_OK)=活,
+        // 0x887A0005=DEVICE_REMOVED, 0x8007000E=OOM移除
+        extern long dx11GetLastGetDataHr();
+        extern unsigned dx11DeviceRemovedReasonLive();
+        registerInt("dx11.lastGetDataHr",
+                     [] { return dx11GetLastGetDataHr(); }, nullptr,
+                     "最近一次回读GetData错误码(1=S_FALSE纯超时; DX错误码=设备级异常)");
+        registerInt("dx11.deviceRemovedReason",
+                     [] { return (long long)dx11DeviceRemovedReasonLive(); },
+                     nullptr,
+                     "设备移除原因(S_OK=0活; 0x887A0005=已移除; 0x8007000E=OOM移除)");
+        // (#2354) worker上传管线判读 — jobs长期>0不降+workerStarted=1+
+        // "专属设备"日志无声 = worker线程在驱动层无应答(xin Intel铁证);
+        // 门控白名单外供应商(含Intel)恒0且不入列(同步直传)。
+        extern int texUploadDiagActiveJobs();
+        extern bool texUploadDiagGateClosed();
+        extern bool texUploadDiagWorkerStarted();
+        registerInt("dx11.uploadJobs",
+                    [] { return (long long)texUploadDiagActiveJobs(); }, nullptr,
+                    "worker上传在飞job数(长期不降=管线卡死; 门控回退机恒0)");
+        registerBool("dx11.uploadGateClosed",
+                     [] { return texUploadDiagGateClosed(); }, nullptr,
+                     "worker上传闸(交互期闭闸)");
+        registerBool("dx11.uploadWorkerStarted",
+                     [] { return texUploadDiagWorkerStarted(); }, nullptr,
+                     "worker线程已启动(=1但jobs不降=驱动层无应答)");
     }
 
     // ---- aq.* (特效级别 #2180: debug-server/Lua 实时切换) ----

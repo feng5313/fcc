@@ -706,9 +706,14 @@ static bool installFxNoneDetected() {
 // (window.fx_quality + window.fx_hw_insufficient; 用户既有配置原样保留;
 // 损坏/缺失则重建最小对象)。
 //   fx: 0=无 1=低 2=中 3=高 4=自动
-//   overwrite: true=无条件覆盖既有 fx_quality(无特效检测流程/静默兜底);
-//              false=保留用户既有选择(升级安装不覆盖), 但既往"硬件性能
-//              不足"锁(其值0为安装器写入非用户选择)存在时按本次结果刷新。
+//   overwrite: true=无条件覆盖既有 fx_quality(向导"硬件性能不足"确认框的
+//              显式用户选择/静默无GPU兜底);
+//              false=自动捕获(取安装全程aq收敛档), 绝不解除既有弱机锁 —
+//              既往 fx_hw_insufficient=true 或 fx_quality=0(=用户已存的
+//              特效无)存在时保持 fx=0+锁=true(#2354/#11081: aq在iGPU上
+//              收敛>0会把用户fx=0+锁true改写漂移成fx>0+false,弱机下次
+//              启动静默回落DComp=交互卡顿回潮)。硬件改善后需解锁:用户在
+//              向导显式勾选开启特效(overwrite=true)或运行期手动改档。
 // 硬件性能不足锁 = (最终生效 fx == 0): 安装后运行期禁用信息栏/设置窗口
 // 的特效级别切换(提示"硬件性能不足，特效不可用"); 硬件改善后重装自动解锁。
 static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite) {
@@ -732,8 +737,14 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite) {
         if (!j.contains("window") || !j["window"].is_object())
             j["window"] = nlohmann::json::object();
         const bool hadFx = j["window"].contains("fx_quality");
-        const bool staleHw = j["window"].value("fx_hw_insufficient", false);
-        if (!overwrite && staleHw) overwrite = true; // 旧锁刷新
+        const bool staleFxNone = hadFx && j["window"].value("fx_quality", fx) == 0;
+        const bool staleHw =
+            j["window"].value("fx_hw_insufficient", false) || staleFxNone;
+        if (!overwrite && staleHw) {
+            // 弱机锁保全: 自动捕获(aq收敛值)不得解锁/改档 — 钉死 fx=0
+            fx = 0;
+            overwrite = true;
+        }
         if (!hadFx || overwrite) j["window"]["fx_quality"] = fx;
         const int effFx = j["window"].value("fx_quality", fx);
         j["window"]["fx_hw_insufficient"] = (effFx == 0);
