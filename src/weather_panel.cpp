@@ -629,7 +629,7 @@ void drawWeatherPanel() {
     }
     ImGui::SetNextWindowSize(ImVec2(PANEL_W, PANEL_H), ImGuiCond_Appearing);
 
-    if (!ImGui::Begin("天气/天空/海洋设置##weather", &g_config.weatherPanelOpen,
+    if (!ImGui::Begin(_("天气/天空/海洋设置##weather"), &g_config.weatherPanelOpen,
                       ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
