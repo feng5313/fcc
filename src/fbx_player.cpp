@@ -116,6 +116,7 @@ struct FbxPlayer::Impl {
   // ---- 背景/显示 ----
   uint32_t bgTex = 0;           // 1x1 clearColor 纹理(归player注销)
   uint32_t clearColor = 0xFF000000u;
+  int aaScale = 1;              // #2055面板AA超采样倍率(1=关/2/4) — 通知粒子系统(Pass1a0S消费)
   int W = 1920, H = 1080;       // 黑底图逻辑尺寸(16:9)
   bool bgDirty = false;         // 背景纹理待重建(update返回true消费)
 
@@ -519,6 +520,9 @@ struct FbxPlayer::Impl {
     relayoutWait = false;
     needResend = false;
     lastRotStep = -1;
+    // #2343: 面板AA设置随载入同步(系统级单值 — 本player为唯一查看器)
+    if (particles::g_particleSystem)
+      particles::g_particleSystem->setViewerAaScale(aaScale);
     dbgPrint("[fbx] 场景就绪: meshes=%zu 材质组=%zu 三角形=%zu → 粒子注入排队\n",
              scene->meshes.size(), groups.size(), scene->totalTriangles);
   }
@@ -843,8 +847,19 @@ void FbxPlayer::setLightIntensity(float s) {
 float FbxPlayer::getLightIntensity() const {
   return m_impl->pbr.lightStr;
 }
-void FbxPlayer::setAaScale(int) {}    // 粒子管线无SSAA — API空转保留
-int FbxPlayer::getAaScale() const { return 1; }
+void FbxPlayer::setAaScale(int ss) {
+  Impl& I = *m_impl;
+  if (ss < 1) ss = 1;
+  if (ss > 4) ss = 4; // 1x/2x/4x (#9297风主: 加4x档; #2343粒子管线语义=静态mesh域超采样)
+  if (ss != I.aaScale) {
+    I.aaScale = ss;
+    // 渲染链路消费点(render Pass1a0S) — 主线程直调(owner模式同snapshotBatch);
+    // 几何不变, 下帧渲染自动按新倍率离屏重画
+    if (particles::g_particleSystem)
+      particles::g_particleSystem->setViewerAaScale(ss);
+  }
+}
+int FbxPlayer::getAaScale() const { return m_impl->aaScale; }
 
 // ---- 色度键 / UV集（加载线程消费 — 语义与旧版一致）----
 void FbxPlayer::setTextureKeys(const fbx::FbxTextureKeyParams& p) {

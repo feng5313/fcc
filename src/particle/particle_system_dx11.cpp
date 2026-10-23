@@ -3827,14 +3827,19 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         tasks.push_back(std::move(t));
     }
     // 阶段2: 编译(并行或串行) — 失败继续编其余(多落盘一个是一个)
+    bool ok;
     if (parallel) {
         dbgPrint("[particles] buildBaseProgramSet: %d 条并行编译%s\n",
                  (int)tasks.size(), coreOnly ? " (core-only)" : "");
-        return runPrecTasksParallel(tasks) == 0;
+        ok = runPrecTasksParallel(tasks) == 0;
+    } else {
+        ok = true;
+        for (const auto& t : tasks)
+            if (!precOne(t, "buildBaseProgramSet")) ok = false;
     }
-    bool ok = true;
-    for (const auto& t : tasks)
-        if (!precOne(t, "buildBaseProgramSet")) ok = false;
+    // #2343: 内嵌HLSL(fxaa三段+box)同批预热 — 运行期主线程cache-miss被
+    // #2228闸门拒绝(kick后台自愈兜底), 预热落盘后首跑磁盘HIT零等待
+    if (!precompileEmbeddedProgs()) ok = false;
     return ok;
 }
 

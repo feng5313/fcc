@@ -5080,6 +5080,31 @@ int main(int argc, char **argv) {
       // #2343 粒子系统架构重构: 模型显示=粒子系统静态mesh域注入
       // (register_type+mesh/贴图+钉住粒子), 查看器视图=黑底图(1x1)当图片,
       // 模型粒子层由粒子RT直通叠加 — 原gpuscene直渲/adopt管线已删除。
+      // #2343根修: 注入完成后的黑底纹理挂载(textureId唯一消费者) — 两处
+      // update()调用点必须消费返回值: 粒子路由已就绪时inject在update(0)内
+      // 联调完成并返回true, 丢弃该值=textureId永不挂载→display-gate死锁
+      // (fish1热缓存黑屏/卡死根因)。
+      auto mountFbxBg = []() {
+          unsigned bt = g_viewer.fbxPlayer.backgroundTexId();
+          if (!bt) return;
+          int fbW = g_viewer.fbxPlayer.getWidth();
+          int fbH = g_viewer.fbxPlayer.getHeight();
+          // 只销毁动画独占纹理(黑底纹理归player, 双销毁防护)
+          if (g_viewer.textureId && g_viewer.textureIsAnimOwned)
+              dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+          g_viewer.textureId = (ImTextureID)(intptr_t)bt;
+          g_viewer.textureIsAnimOwned = false;
+          g_viewer.currentTexW = fbW;
+          g_viewer.currentTexH = fbH;
+          int idx = g_viewer.images.currentIndex();
+          g_viewer.images.setDimensions(idx, fbW, fbH);
+          g_viewer.calcBaseSize(fbW, fbH);
+          g_viewer.dimsLoaded = true;
+          g_viewer.imageDownsampled = false;
+          g_viewer.needsUpdate = true;
+          // 布gate破环(与普通图showImage路径同构, 幂等)
+          prepareFirstFramePhysics();
+      };
       if (g_viewer.pendingFbxLoad && !g_viewer.fbxPlayer.isLoading()) {
           g_viewer.pendingFbxLoad = false;
           // 迟到结果防御 — 加载期间已切到别的文件，丢弃
@@ -5093,7 +5118,8 @@ int main(int argc, char **argv) {
               // 粒子系统kick — 无粒子配置的图不kick(init永不发生=模型无法
               // 注入); 查看器模型走粒子管线, 打开3D文件即激活粒子链。
               kickParticleInitAsync(false, false);
-              g_viewer.fbxPlayer.update(0);  // 场景消费+注入排队
+               g_viewer.fbxPlayer.update(0);  // 场景消费+注入排队; #2343根修: 返回值=注入已联调完成→立即挂载
+               if (g_viewer.fbxPlayer.backgroundTexId()) mountFbxBg();
               dbgPrint("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
                        "三角形=%d 动画=%d(暂不支持) → 粒子注入排队\n",
                        g_viewer.fbxPlayer.meshCount(),
@@ -5116,30 +5142,7 @@ int main(int argc, char **argv) {
         s_lastFbxWallFb = nowFb;
         if (dtFb > 0 && dtFb < 1.0) {
           if (g_viewer.fbxPlayer.update(dtFb)) {
-              unsigned bt = g_viewer.fbxPlayer.backgroundTexId();
-              if (bt) {
-                  int fbW = g_viewer.fbxPlayer.getWidth();
-                  int fbH = g_viewer.fbxPlayer.getHeight();
-                  // 只销毁动画独占纹理(黑底纹理归player, 双销毁防护)
-                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned)
-                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
-                  g_viewer.textureId = (ImTextureID)(intptr_t)bt;
-                  g_viewer.textureIsAnimOwned = false;
-                  g_viewer.currentTexW = fbW;
-                  g_viewer.currentTexH = fbH;
-                  int idx = g_viewer.images.currentIndex();
-                  g_viewer.images.setDimensions(idx, fbW, fbH);
-                  g_viewer.calcBaseSize(fbW, fbH);
-                  g_viewer.dimsLoaded = true;
-                  g_viewer.imageDownsampled = false;
-                  g_viewer.needsUpdate = true;
-                  // #2343: fbx路径启动时canPrepPhys=false(glb无纹理dims未
-                  // 载, main入口prepare跳过), 黑底挂载后布料gate仍锁
-                  // (gpuActive=0 → display-gate hold死锁=黑屏根因) — 与
-                  // 普通图showImage路径同构, 同步破环(等rebuild+收尾步进
-                  // 置gpuActive; 幂等, 切图重挂时rebuild已清零可再破)。
-                  prepareFirstFramePhysics();
-              }
+              mountFbxBg();
           }
         }
       }

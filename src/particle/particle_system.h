@@ -535,6 +535,14 @@ public:
     // FXAA后处理开关(3D渲染抗锯齿, 默认开启; FCC_FXAA=0可关)
     void setFxaaEnabled(bool on) { fxaaEnabled_.store(on); }
     bool fxaaEnabled() const { return fxaaEnabled_.load(); }
+    // #2343: 查看器面板AA — beh17静态mesh域超采样倍率(1=关/2/4;
+    // 旧gpuscene SSAA语义迁移, 主线程直调=owner模式同snapshotBatch)
+    void setViewerAaScale(int ss);
+    // #2343 内嵌HLSL(fxaa三段+box)程序族: kick后台编译完成的主线程换装
+    // (blob裸指针跨线程传递, post队列保证happens-before; 幂等)
+    void adoptEmbeddedProgs(void* vsB, void* fxB, void* cpB, void* bxB);
+    // F#2173 gen预热: 内嵌fxaa/box同批编译落盘(与运行期同键flags=0)
+    static bool precompileEmbeddedProgs();
     // 世界域查询 (world_info RPC — lua生态位布局动态适配)
     void getScreenSize(int& w, int& h) const { w = screenW_; h = screenH_; }
     void getWorldScreenSize(int& w, int& h) const {
@@ -1312,6 +1320,20 @@ private:
         void ensureRenderTarget(int w, int h);    // 幂等; 尺寸变化释放重建
         void releaseRenderTarget();
 
+        // ---- #2343: 查看器AA超采样离屏(仅beh17域按×N渲染+box下采样) ----
+        ID3D11Texture2D* ssTex = nullptr;         // RGBA8 RT|SRV (rtW*ss × rtH*ss)
+        ID3D11RenderTargetView* ssRtv = nullptr;
+        ID3D11ShaderResourceView* ssSrv = nullptr;
+        ID3D11Texture2D* ssDepthTex = nullptr;    // D24_UNORM_S8_UINT (与主RT深度同格式)
+        ID3D11DepthStencilView* ssDsv = nullptr;
+        ID3D11PixelShader* boxPS = nullptr;       // 内嵌HLSL box平均PS(惰性构建)
+        ID3D11VertexShader* boxVS = nullptr;      // 内嵌HLSL全屏大三角VS(标准DX语义)
+        ID3D11Buffer* cbBox = nullptr;            // BoxResolveParams(b1)
+        int ssW = 0, ssH = 0, ssScale = 0;
+        bool ssBroken = false;                    // 构建失败→本次运行禁用(不刷屏重试)
+        void ensureSupersampleRT(int w, int h, int ss);   // 幂等; render()消费
+        void releaseSupersampleRT();
+
         // ---- 子任务E挂载点: 外部纹理桥接 ----
         // setCollisionTexture(uint32_t)的GL句柄在DX域不可用; E/integration
         // 把场景碰撞/暗部纹理(dx11CaptureBackground产物)的SRV挂到这里,
@@ -1434,6 +1456,7 @@ private:
     // interop/PBO两条上屏路径通吃; 编译失败/尺寸过小自动跳过。
     // (DX11域FXAA由子任务E实现; 此处仅保留开关状态)
     std::atomic<bool> fxaaEnabled_{true};
+    std::atomic<int> viewerAaScale_{1};   // #2343: 查看器AA(1=关/2/4) — panel/RPC主线程直调, render()消费
 #ifndef FCC_USE_DX11
     unsigned int fxaaProg_ = 0, fxaaCopyProg_ = 0;   // FXAA滤波/拷回
     unsigned int fxaaTex_ = 0, fxaaFbo_ = 0;         // scratch(RGBA8)

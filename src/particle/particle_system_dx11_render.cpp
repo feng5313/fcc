@@ -32,12 +32,14 @@
 #include "shader_manager.h"      // shaderMgr::getSourceCopy(rel,"particles",out)
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
+#include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <chrono>
+#include <thread>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -261,6 +263,76 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
     return uTex.Sample(s0, vUV);
 }
 )";
+
+// #2343: 查看器面板AA(2x/4x) — beh17静态mesh域超采样离屏 → box平均回合成
+// (旧GL gpuscene "渲染ss倍后box下采样"语义迁移; 全屏VS复用kFxaaVS)
+static const char kBoxPS[] = R"(// N² tap box平均(整数倍率精确落在texel中心=纯box filter; uN=2/4)
+// 全屏VS复用kFxaaVS(GL直通语义vUV) → PS采样坐标同源翻转修正(与kFxaaPS/kFxaaCopyPS一致)
+Texture2D uTex : register(t0);
+SamplerState s1 : register(s1);   // point+clamp (bindings kSmpPointClamp)
+cbuffer BoxResolveParams : register(b1) { int uN; int _p0; float2 uSrcSize; };
+float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
+    vUV = float2(vUV.x, 1.0 - vUV.y);
+    float2 c = vUV * uSrcSize;                      // 目的像素中心在源纹理的连续px坐标
+    float h = (float(uN) - 1.0) * 0.5;
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    for (int y = 0; y < uN; y++) {
+        for (int x = 0; x < uN; x++) {
+            float2 tapPx = c + float2(float(x) - h, float(y) - h);
+            acc += uTex.SampleLevel(s1, tapPx / uSrcSize, 0);
+        }
+    }
+    return acc / float(uN * uN);
+}
+)";
+// box resolve cbuffer CPU镜像 (16B)
+struct BoxResolveCB { int uN; int p0; float uSrcSize[2]; };
+
+// #2343 内嵌程序族(fxaa三段+box)后台编译kick — #2228/#10138标准模式:
+// 主线程帧循环运行期cache-miss被编译闸门直接拒绝(须走后台), 同步编译在
+// render路径=编译失败+每帧重试刷屏双坑。后台线程纯D3DCompile产blob
+// (+磁盘缓存落盘), mainThreadPost回主线程Create*Shader换装(#2217铁律:
+// 设备对象创建与Present串行)。每进程kick一次(幂等防刷屏); 缓存命中时
+// 调用方同步路径立即生效, kick仅新键/清缓存场景自愈。
+static std::atomic<bool> s_embedProgInflight{false};
+static void kickBgCompileEmbeddedProgs() {
+    // inflight守卫(非单次): 档位切换RT重建/adopt意外失败后可再次自愈;
+    // 重复kick走磁盘缓存HIT=零编译成本, 调用方程序就位后自然不再kick
+    bool idle = false;
+    if (!s_embedProgInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([] {
+        ID3DBlob* vsB = nullptr;   // kFxaaVS全屏大三角(box resolve复用同源)
+        ID3DBlob* fxB = nullptr;   // kFxaaPS
+        ID3DBlob* cpB = nullptr;   // kFxaaCopyPS
+        ID3DBlob* bxB = nullptr;   // kBoxPS
+        int nOk = 0, nAll = 0;
+        auto tryC = [&](const char* src, const char* entry, const char* target,
+                        ID3DBlob** out) {
+            nAll++;
+            if (dx11CompileShaderEx(src, entry, target, 0, out) && *out) nOk++;
+            else *out = nullptr;
+        };
+        tryC(kFxaaVS, "VSMain", "vs_5_0", &vsB);
+        tryC(kFxaaPS, "PSMain", "ps_5_0", &fxB);
+        tryC(kFxaaCopyPS, "PSMain", "ps_5_0", &cpB);
+        tryC(kBoxPS, "PSMain", "ps_5_0", &bxB);
+        if (nOk < nAll)
+            dbgPrint("[particles] #2343 内嵌fxaa/box编译: %d/%d失败: %s\n",
+                     nAll - nOk, nAll, dx11LastShaderError());
+        fcc::mainThreadPost([vsB, fxB, cpB, bxB] {
+            if (particles::g_particleSystem) {
+                particles::g_particleSystem->adoptEmbeddedProgs(vsB, fxB, cpB, bxB);
+            } else {
+                if (vsB) vsB->Release();
+                if (fxB) fxB->Release();
+                if (cpB) cpB->Release();
+                if (bxB) bxB->Release();
+            }
+            s_embedProgInflight.store(false);   // adopt完成后才放行下次kick
+        });
+    }).detach();
+}
+
 // F4 赋值辅助(避免聚合初始化的版本差异)
 static dxb::F4 mkF4(float x, float y, float z, float w) {
     dxb::F4 v; v.x = x; v.y = y; v.z = z; v.w = w;
@@ -301,6 +373,7 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     SAFE_RELEASE(cbRain);
     SAFE_RELEASE(cbRippleDrop); SAFE_RELEASE(cbRippleUpdate);
     SAFE_RELEASE(cbRippleRender); SAFE_RELEASE(cbFxaa);
+    SAFE_RELEASE(cbBox);   // #2343: 查看器AA box resolve
     // 固定功能状态对象
     SAFE_RELEASE(rsCullNone);
     SAFE_RELEASE(bsOverPremult); SAFE_RELEASE(bsAdditive); SAFE_RELEASE(bsGlowAdd); SAFE_RELEASE(bsNone);
@@ -311,6 +384,9 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     SAFE_RELEASE(fxaaTex); SAFE_RELEASE(fxaaRtv); SAFE_RELEASE(fxaaSrv);
     fxaaW = fxaaH = 0;
     fxaaBroken = false;   // 对象已释放, 重试有意义
+    // #2343: 查看器AA超采样 — box程序族(尺寸无关)+RT族(尺寸绑定)
+    SAFE_RELEASE(boxVS); SAFE_RELEASE(boxPS); SAFE_RELEASE(cbBox);
+    releaseSupersampleRT();
     // 水波sim乒乓
     for (int i = 0; i < 2; i++) {
         SAFE_RELEASE(rippleTexD[i]);
@@ -357,6 +433,7 @@ void ParticleSystem::ensureRenderStateDX() {
     gpu_->cbRippleUpdate = createCb(sizeof(dxb::RippleUpdateParams));
     gpu_->cbRippleRender = createCb(sizeof(dxb::RippleRenderParams));
     gpu_->cbFxaa = createCb(sizeof(dxb::FxaaParams));
+    // #2343: cbBox归超采样域(ensureSupersampleRT创建/releaseSupersampleRT释放)
     // 光栅化: glDisable(GL_CULL_FACE) → CULL_NONE。
     // ⚠FrontCounterClockwise必须=TRUE: D3D11绕序判定在NDC(y向上)语义下进行,
     // 视口Y翻转(Yp=(1-Yndc)*H/2)不反转绕序语义 → vs_particle_mesh输出XY直通
@@ -1302,6 +1379,86 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const uint64_t mask = drawTypeMask_;  // 64类型位域
 
+        // ===== Pass 1a0S: #2343 查看器AA — 静态mesh域(行为域17)在场时opq族超采样 =====
+        // 语义对齐AA=关路径: 超采样RT内以opq pass同款uCurrentType=-3(alpha≥0.5
+        // 分流+清深+LEQUAL写深)绘制**全部depthMode类型**(仅beh17在场才激活),
+        // box resolve回主RT后常规opq pass整体跳过(防双绘); merged pass保持
+        // 原样 — VS -1模式对opqMesh天然剔除, 半透明部分仍走无深度over
+        // =AA关时语义零漂移(旧gpuscene #2055"渲染ss倍后box下采样"语义迁移)。
+        bool vSsActive = false;
+        {
+            int vSsN = 1, opqMax = 0;
+            bool hasBeh17 = false;
+            const int ssReq = viewerAaScale_.load(std::memory_order_relaxed);
+            if (ssReq > 1) {
+                auto& regSs = ParticleRegistry::instance();
+                for (int t = 0; t < kMaxParticleTypes; t++) {
+                    if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
+                    if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 ||
+                        t == 14 || t == 15) continue;
+                    if (regSs.behaviorOf(t) == 6) continue;
+                    if (!regSs.meshDepthModeOf(t)) continue;
+                    if (regSs.behaviorOf(t) == kBehaviorStaticMesh) hasBeh17 = true;
+                    int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                       : meshCounts_[t];
+                    if (dc > opqMax) opqMax = dc;
+                }
+                // D3D11纹理尺寸上限把关 — 超限回落常规通道(不超采样)
+                if (hasBeh17 && opqMax > 0) {
+                    if ((long long)gpu_->rtW * ssReq <= 16384LL &&
+                        (long long)gpu_->rtH * ssReq <= 16384LL)
+                        vSsN = ssReq;
+                }
+                if (vSsN > 1) {
+                    gpu_->ensureSupersampleRT(gpu_->rtW * vSsN, gpu_->rtH * vSsN, vSsN);
+                    if (!gpu_->ssBroken && gpu_->ssRtv && gpu_->ssDsv && gpu_->ssSrv &&
+                        gpu_->boxVS && gpu_->boxPS && gpu_->cbBox) {
+                        vSsActive = true;
+                        const int bw = gpu_->rtW * vSsN, bh = gpu_->rtH * vSsN;
+                        ID3D11RenderTargetView* ssRtvs[1] = {gpu_->ssRtv};
+                        ctx->OMSetRenderTargets(1, ssRtvs, gpu_->ssDsv);
+                        D3D11_VIEWPORT vpS = {0, 0, (FLOAT)bw, (FLOAT)bh, 0.0f, 1.0f};
+                        ctx->RSSetViewports(1, &vpS);
+                        float kc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        ctx->ClearRenderTargetView(gpu_->ssRtv, kc);
+                        ctx->ClearDepthStencilView(gpu_->ssDsv,
+                                D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+                        // opq同款: 预乘over + LEQUAL写深(材质组间像素级遮挡)
+                        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+                        ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
+                        mp.uCurrentType = -3;
+                        uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));   // uScreenSize=主RT尺寸(数据域) — 映射不变
+                        ctx->DrawInstanced(opqMax, lastMeshAlive_, 0, 0);
+                        // box resolve → 主RT(premult over; 离屏透明区dst直通)
+                        BoxResolveCB bcb = {};
+                        bcb.uN = vSsN;
+                        bcb.uSrcSize[0] = (float)bw; bcb.uSrcSize[1] = (float)bh;
+                        uploadCb(gpu_->cbBox, &bcb, sizeof(bcb));
+                        ctx->OMSetRenderTargets(1, &gpu_->rtv, nullptr);
+                        D3D11_VIEWPORT vpR = {0, 0, (FLOAT)gpu_->rtW, (FLOAT)gpu_->rtH, 0.0f, 1.0f};
+                        ctx->RSSetViewports(1, &vpR);
+                        ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+                        ctx->VSSetShader(gpu_->boxVS, nullptr, 0);
+                        ctx->PSSetShader(gpu_->boxPS, nullptr, 0);
+                        ctx->PSSetConstantBuffers(1, 1, &gpu_->cbBox);
+                        ID3D11ShaderResourceView* t0s = gpu_->ssSrv;
+                        ctx->PSSetShaderResources(0, 1, &t0s);
+                        ctx->Draw(3, 0);
+                        // 恢复主链路状态(mesh程序/cb/OM/viewport — 后续pass依赖)
+                        ID3D11ShaderResourceView* nullSrv = nullptr;
+                        ctx->PSSetShaderResources(0, 1, &nullSrv);
+                        uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                        ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
+                        ctx->RSSetViewports(1, &vp);
+                        ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0);
+                        ctx->VSSetShader(gpu_->meshVS, nullptr, 0);
+                        ctx->PSSetShader(gpu_->meshPS, nullptr, 0);
+                    }
+                }
+            }
+        }
+
         // 鱼群水波折射 (mode4固定位置) — 直采自有水波sim纹理 (零CPU上传)
         // 驱动模拟: 消费DX转发落点 + updateSim×1 (无水波emitter时零开销跳过)
         rippleStepSim();
@@ -1405,6 +1562,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 混合(材质透明度自动分流, 材质切换零同步)。放在合并pass前: 透明
         // 粒子(云雾/fx)后画恒浮于不透明块上, 层序语义与既有pass一致。
         {
+            // #2343: Pass1a0S超采样激活时opq族已整体画入离屏RT并box合成,
+            // 本pass整体跳过(防双绘); 未激活时(AA=关/程序未就位)原样直绘
+            if (vSsActive) {
+                mp.uCurrentType = -1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            } else {
             int opqDraw = 0;
             bool anyOpq = false;
             auto& regOpq = ParticleRegistry::instance();
@@ -1433,6 +1596,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             }
+            }
         }
         // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
         // 合并前: 每种type一个draw call (最多9个), 合并后: 1个 draw call
@@ -1453,6 +1617,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // 合并pass(无深度)再画一遍=远侧胸鳍/尾盖回身体上方(深度错乱) → 统一排除
                 if (regMerge.behaviorOf(t) == 6) continue;
                 if ((mask & (1ull << t)) == 0) continue;
+                // #2343: beh17半透明部分(alpha<0.5)仍走本pass(VS -1模式对
+                // opqMesh天然剔除, 与AA=关时语义一致零漂移)
                 int dc = meshCounts_[t];
                 if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
                  || t == (int)ParticleType::Fish || t == (int)ParticleType::SnowHail)
@@ -1700,8 +1866,10 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
         if (psB) psB->Release();
         if (csB) csB->Release();
         if (!ok || !gpu_->fxaaVS || !gpu_->fxaaPS || !gpu_->fxaaCopyPS) {
-            gpu_->fxaaBroken = true;
-            dbgPrint("[particles] FXAA program build FAILED — disabled\n");
+            // #2343: 失败不再fxaaBroken永久停用 — 主线程运行期cache-miss被
+            // #2228闸门拒绝属瞬态(磁盘HIT时上方同步路径已生效), kick后台
+            // 编译自愈(真HLSL错误=后台一次日志, 本帧起fxaa静默跳过)
+            kickBgCompileEmbeddedProgs();
             return;
         }
         static bool s_fxaaEnvInit = false;
@@ -1769,6 +1937,134 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
     ctx->PSSetShaderResources(0, 1, &gpu_->fxaaSrv);  // t0=scratch
     ctx->Draw(3, 0);
     // 混合/深度/viewport由render()收尾统一恢复(调用方OM还原)
+}
+
+// ============================================================================
+// #2343: 查看器面板AA — 静态mesh域超采样 (旧gpuscene #2055"渲染ss倍后box下采样"
+// 语义迁移)。setViewerAaScale主线程直调(面板/RPC)=owner模式同snapshotBatch;
+// render() Pass1a0S专属通道消费(离屏对+box程序本文件惰性构建)。
+// ============================================================================
+void ParticleSystem::setViewerAaScale(int ss) {
+    if (ss < 1) ss = 1;
+    if (ss > 4) ss = 4;   // 关/2x/4x (#9297风主档位保留)
+    viewerAaScale_.store(ss);
+}
+
+void ParticleSystem::GPUResources::releaseSupersampleRT() {
+    // #2343: 仅RT族(尺寸绑定资源); boxVS/boxPS/cbBox与尺寸无关,
+    // 由releaseRenderState显式释放(设备重建域) — 档位切换(2x→4x)只
+    // 重建RT不动程序, 避免kick单次守卫下程序被销毁后不可再生
+    SAFE_RELEASE(ssSrv);    SAFE_RELEASE(ssRtv);    SAFE_RELEASE(ssTex);
+    SAFE_RELEASE(ssDsv);    SAFE_RELEASE(ssDepthTex);
+    ssW = ssH = 0; ssScale = 0;
+    ssBroken = false;   // 对象已释放, 重试有意义(releaseRenderState设备重建路径)
+}
+
+// ============================================================================
+// #2343 内嵌程序族换装/预热 — kick(见上方匿名ns)的回调落地:
+// adopt=主线程blob→Create*Shader换装; precompile=F#2173 gen预热。
+// ============================================================================
+// kick回调主线程换装: blob→Create*Shader→gpu_; 已有对象跳过(幂等)。
+// boxVS/boxPS与fxaa程序同族同源码各自Create持有(release路径统一)。
+void ParticleSystem::adoptEmbeddedProgs(void* vsB, void* fxB, void* cpB, void* bxB) {
+    ID3DBlob* vs = (ID3DBlob*)vsB;
+    ID3DBlob* fx = (ID3DBlob*)fxB;
+    ID3DBlob* cp = (ID3DBlob*)cpB;
+    ID3DBlob* bx = (ID3DBlob*)bxB;
+    auto rel = [&]() {
+        if (vs) vs->Release();
+        if (fx) fx->Release();
+        if (cp) cp->Release();
+        if (bx) bx->Release();
+    };
+    if (!gpu_ || !g_dx11.device) { rel(); return; }
+    if (vs) {
+        if (!gpu_->fxaaVS)
+            g_dx11.device->CreateVertexShader(vs->GetBufferPointer(),
+                vs->GetBufferSize(), nullptr, &gpu_->fxaaVS);
+        if (!gpu_->boxVS)
+            g_dx11.device->CreateVertexShader(vs->GetBufferPointer(),
+                vs->GetBufferSize(), nullptr, &gpu_->boxVS);
+    }
+    if (fx && !gpu_->fxaaPS)
+        g_dx11.device->CreatePixelShader(fx->GetBufferPointer(),
+            fx->GetBufferSize(), nullptr, &gpu_->fxaaPS);
+    if (cp && !gpu_->fxaaCopyPS)
+        g_dx11.device->CreatePixelShader(cp->GetBufferPointer(),
+            cp->GetBufferSize(), nullptr, &gpu_->fxaaCopyPS);
+    if (bx && !gpu_->boxPS)
+        g_dx11.device->CreatePixelShader(bx->GetBufferPointer(),
+            bx->GetBufferSize(), nullptr, &gpu_->boxPS);
+    rel();
+}
+
+// F#2173 gen预热: 内嵌fxaa/box四段同批编译落盘(与运行期kick/惰性路径
+// 同源同entry同target同flags=0 → 同hash键, 首跑/新键磁盘HIT零闸门触碰)。
+bool ParticleSystem::precompileEmbeddedProgs() {
+    struct E { const char* src; const char* entry; const char* target; const char* rel; };
+    const E es[] = {
+        {kFxaaVS, "VSMain", "vs_5_0", "embed:fxaaVS"},
+        {kFxaaPS, "PSMain", "ps_5_0", "embed:fxaaPS"},
+        {kFxaaCopyPS, "PSMain", "ps_5_0", "embed:fxaaCopyPS"},
+        {kBoxPS, "PSMain", "ps_5_0", "embed:boxPS"},
+    };
+    bool ok = true;
+    for (const auto& e : es) {
+        ID3DBlob* b = nullptr;
+        if (dx11CompileShaderEx(e.src, e.entry, e.target, 0, &b) && b) {
+            b->Release();
+        } else {
+            ok = false;
+            dbgPrint("[particles] precompile: %s 失败: %s\n", e.rel,
+                     dx11LastShaderError());
+        }
+    }
+    return ok;
+}
+
+void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
+    if (ssBroken) return;   // 真错误一次停用(防每帧重试风暴); releaseRenderState重置后可重试
+    if (!g_dx11.device || w < 1 || h < 1) return;
+    if (ssTex && ssW == w && ssH == h && ssScale == ss &&
+        ssRtv && ssSrv && ssDsv) return;   // RT域就绪幂等(shader换装与否不影响)
+    releaseSupersampleRT();
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w; td.Height = (UINT)h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &ssTex)) || !ssTex) {
+        dbgPrint("[particles] #2343 supersample RT创建失败\n"); ssBroken = true; return;
+    }
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    rd.Format = td.Format;
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    g_dx11.device->CreateRenderTargetView(ssTex, &rd, &ssRtv);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(ssTex, &sd, &ssSrv);
+    D3D11_TEXTURE2D_DESC dd = td;
+    dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;   // 与主RT深度同格式
+    dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    if (FAILED(g_dx11.device->CreateTexture2D(&dd, nullptr, &ssDepthTex)) || !ssDepthTex) {
+        dbgPrint("[particles] #2343 supersample深度创建失败\n"); ssBroken = true; return;
+    }
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsd = {};
+    dsd.Format = dd.Format;
+    dsd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    g_dx11.device->CreateDepthStencilView(ssDepthTex, &dsd, &ssDsv);
+    ssW = w; ssH = h; ssScale = ss;   // RT域记账(下帧幂等快路径)
+    if (!cbBox) cbBox = createCb(sizeof(BoxResolveCB));
+    // box程序: 主线程运行期禁同步编译(#2228闸门cache-miss即拒) —
+    // kick后台编译产blob, mainThreadPost回主线程换装(见下方kick函数);
+    // 未就位期间本帧AA跳过(模型走常规通道), 换装后自动生效
+    if (!boxVS || !boxPS) { kickBgCompileEmbeddedProgs(); return; }
+    if (!cbBox || !ssRtv || !ssSrv || !ssDsv) { ssBroken = true; return; }
+    dbgPrint("[particles] #2343 supersample RT %dx%d (ss=%d) built\n", w, h, ss);
 }
 
 // ============================================================================
