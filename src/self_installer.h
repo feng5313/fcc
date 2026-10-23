@@ -1,19 +1,23 @@
 // ============================================================================
 // self_installer.h — fcc 自安装单文件支持
 // ============================================================================
-// 设计: fcc.exe 自身可作为安装程序 —— 把需安装的文件附加在 exe 尾部:
+// 设计: 发行的 fcc-setup-*.exe 是自解压外壳
+//   [installer_stub][ZIP: "e"=基础 fcc.exe(DEFLATE), "z"=内层尾部(STORED)]
+// 外壳解压到 %TEMP%\fcc_setup_run\fcc.exe 再启动。内层才进入安装程序逻辑:
 //
-//   [原始 fcc.exe 字节][payload: 文件数据连续存放][文件表][40字节 trailer]
+//   [原始 fcc.exe 字节][payload ZIP][文件表][40字节 trailer]
 //
+//   payload ZIP 单条目 "payload" = 各文件按表顺序拼接的原始字节(DEFLATE,
+//   压不小则 STORED)。启动时解压一次进内存, 之后与未压缩尾部同一布局。
 //   文件表项(变长): u32 nameLen | nameLen字节 UTF-8 名('/'目录分隔) |
-//                   u64 offset(相对 payload 起点) | u64 size
+//                   u64 offset(相对解压后 payload 起点) | u64 size
 //   trailer(40字节定长, Little-Endian):
 //     0..7   magic "FCCINST"
-//     8..11  format version (=1)
-//     12..19 u64 payloadSize
+//     8..11  format version (写出=2; 1=payload 为原始拼接, 仍可读)
+//     12..19 u64 payloadSize (v1=原始字节数, v2=磁盘上 payload ZIP 字节数)
 //     20..27 u64 tableSize(所有表项字节之和)
 //     28..31 u32 fileCount
-//     32..35 u32 crc32(payload+table)
+//     32..35 u32 crc32(磁盘上的 payload+table)
 //     36..39 u32 trailerSize(=40)
 //
 //   压缩条目(.lz): 名字以 ".lz" 结尾且 blob 以 "FCLZ" magic 开头的条目

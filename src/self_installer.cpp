@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>  // (#2220) 无显卡机器安装后写默认特效级别=无(合并fcc.json)
 
 #include "self_installer.h"
+#include "setup_zip.h"
 #include "str_convert.h"
 #include "log.h"
 #include "i18n.h"
@@ -74,8 +75,14 @@ namespace selfinst {
 // 常量
 // ============================================================================
 static const char kMagic[8] = {'F', 'C', 'C', 'I', 'N', 'S', 'T', '\0'};
-static const uint32_t kFormatVersion = 1;
+static const uint32_t kFormatVersionV1 = 1;  // payload = 文件原始拼接
+static const uint32_t kFormatVersion = 2;    // payload = ZIP 条目 "payload"
 static const uint32_t kTrailerSize = 40;
+
+extern "C" {
+extern const unsigned char kInstallerStubBytes[];
+extern const unsigned int kInstallerStubSize;
+}
 
 // ============================================================================
 // 尾部解析状态(进程生命周期单例, 惰性初始化)
@@ -220,6 +227,20 @@ static uint64_t entryDiskSize(const State& s, const Entry& e) {
     return raw;
 }
 
+// v2: 磁盘 payload 是 ZIP, 条目 "payload" 为文件原始拼接。
+static bool inflatePayloadZip(const uint8_t* zip, size_t n, std::vector<uint8_t>& logical) {
+    size_t zipStart = 0;
+    std::vector<SetupZipEnt> ents;
+    if (!setupZipLocate(zip, n, &zipStart) || zipStart != 0 ||
+        !setupZipList(zip, n, zipStart, ents))
+        return false;
+    const SetupZipEnt* hit = nullptr;
+    for (const auto& e : ents)
+        if (strcmp(e.name, "payload") == 0) hit = &e;
+    if (!hit) return false;
+    return setupZipExtract(zip, n, *hit, logical);
+}
+
 // 惰性检测 + 解析
 static const State& ensureDetected() {
     State& s = g_state;
@@ -241,7 +262,7 @@ static const State& ensureDetected() {
     uint32_t fileCount = rdU32(tr + 28);
     uint32_t crc = rdU32(tr + 32);
     uint32_t trSz = rdU32(tr + 36);
-    if (ver != kFormatVersion || trSz != kTrailerSize ||
+    if ((ver != kFormatVersionV1 && ver != kFormatVersion) || trSz != kTrailerSize ||
         payloadSize > fsz || tableSize > fsz ||
         payloadSize + tableSize + kTrailerSize > fsz) {
         s.baseExeSize = fsz;
@@ -250,7 +271,7 @@ static const State& ensureDetected() {
     }
     const uint8_t* table = exe.data() + fsz - kTrailerSize - tableSize;
     const uint8_t* payload = exe.data() + fsz - kTrailerSize - tableSize - payloadSize;
-    // CRC 校验(payload+table)
+    // CRC 校验(磁盘上的 payload+table)
     uint32_t crcGot = crc32Calc(payload, (size_t)(payloadSize + tableSize));
     if (crcGot != crc) {
         s.baseExeSize = fsz;
@@ -258,7 +279,19 @@ static const State& ensureDetected() {
                  crcGot, crc);
         return s;
     }
-    // 解析文件表
+    std::vector<uint8_t> logical;
+    const uint8_t* logicalPtr = payload;
+    uint64_t logicalSize = payloadSize;
+    if (ver == kFormatVersion) {
+        if (!inflatePayloadZip(payload, (size_t)payloadSize, logical)) {
+            s.baseExeSize = fsz;
+            dbgPrint("[selfinst] 尾部 ZIP 解压失败, 按已安装版处理\n");
+            return s;
+        }
+        logicalPtr = logical.data();
+        logicalSize = logical.size();
+    }
+    // 解析文件表(偏移相对解压后的 payload)
     std::vector<Entry> entries;
     const uint8_t* p = table;
     const uint8_t* end = table + tableSize;
@@ -272,7 +305,7 @@ static const State& ensureDetected() {
         p += nameLen;
         e.offset = rdU64(p); p += 8;
         e.size = rdU64(p); p += 8;
-        if (e.offset + e.size > payloadSize) { ok = false; break; }
+        if (e.offset + e.size > logicalSize) { ok = false; break; }
         entries.push_back(std::move(e));
     }
     if (!ok || p != end) {
@@ -282,13 +315,16 @@ static const State& ensureDetected() {
     }
     s.installerMode = true;
     s.baseExeSize = fsz - kTrailerSize - tableSize - payloadSize;
-    s.payloadSize = payloadSize;
+    s.payloadSize = logicalSize;
     s.entries = std::move(entries);
-    s.payload.assign(payload, payload + payloadSize);
-    dbgPrint("[selfinst] 安装程序版: 基础exe=%llu 字节, 尾部 %llu 字节 / %u 文件\n",
-             (unsigned long long)s.baseExeSize,
+    if (ver == kFormatVersion)
+        s.payload = std::move(logical);
+    else
+        s.payload.assign(logicalPtr, logicalPtr + logicalSize);
+    dbgPrint("[selfinst] 安装程序版 v%u: 基础exe=%llu 字节, 尾部磁盘 %llu / 解压 %llu 字节 / %u 文件\n",
+             ver, (unsigned long long)s.baseExeSize,
              (unsigned long long)(payloadSize + tableSize + kTrailerSize),
-             (uint32_t)s.entries.size());
+             (unsigned long long)logicalSize, (uint32_t)s.entries.size());
     return s;
 }
 
@@ -741,18 +777,91 @@ std::string makeInstaller(const std::string& targetPath,
                        "installer/AV scan/concurrent build: ") +
                targetPath + eb + "\n";
     }
-    // CRC32(payload||table) 一次性计算
-    std::vector<uint8_t> pt(payload);
-    pt.insert(pt.end(), table.begin(), table.end());
-    uint32_t crc = crc32Calc(pt.data(), pt.size());
+    // 逻辑 payload → ZIP 条目 "payload"。压不小则 setupZipWrite 自动 STORED。
+    SetupZipItem zitem;
+    zitem.name = "payload";
+    zitem.data = payload.data();
+    zitem.size = payload.size();
+    zitem.store = false;
+    std::vector<uint8_t> zipBytes;
+    if (payload.size() > 0xFFFFFFFFu || !setupZipWrite(&zitem, 1, zipBytes))
+        return packErr(cliCtx, "错误: 资源 ZIP 压缩失败\n",
+                       "ERROR: resource zip compression failed\n");
+    {
+        std::vector<uint8_t> back;
+        if (!inflatePayloadZip(zipBytes.data(), zipBytes.size(), back) || back != payload)
+            return packErr(cliCtx, "错误: 资源 ZIP 回读校验失败\n",
+                           "ERROR: resource zip round-trip check failed\n");
+    }
+    payload.clear();
+    payload.shrink_to_fit();
+    if (progress) progress(0.92f);
+
+    // CRC32(磁盘 payload ZIP || table)
+    std::vector<uint8_t> tail(zipBytes);
+    tail.insert(tail.end(), table.begin(), table.end());
+    uint32_t crc = crc32Calc(tail.data(), tail.size());
     uint8_t tr[kTrailerSize] = {};
     memcpy(tr, kMagic, 8);
     wrU32(tr + 8, kFormatVersion);
-    wrU64(tr + 12, (uint64_t)payload.size());
+    wrU64(tr + 12, (uint64_t)zipBytes.size());
     wrU64(tr + 20, (uint64_t)table.size());
     wrU32(tr + 28, (uint32_t)items.size());
     wrU32(tr + 32, crc);
     wrU32(tr + 36, kTrailerSize);
+    tail.insert(tail.end(), tr, tr + kTrailerSize);
+    zipBytes.clear();
+    zipBytes.shrink_to_fit();
+
+    // 外壳: stub + ZIP("e"=基础 exe DEFLATE, "z"=内层尾部 STORED)
+    if (kInstallerStubSize < 64)
+        return packErr(cliCtx, "错误: 安装包外壳缺失\n",
+                       "ERROR: installer stub missing\n");
+    SetupZipItem outer[2];
+    outer[0].name = "e";
+    outer[0].data = exe.data();
+    outer[0].size = exe.size();
+    outer[0].store = false;
+    outer[1].name = "z";
+    outer[1].data = tail.data();
+    outer[1].size = tail.size();
+    outer[1].store = true;
+    std::vector<uint8_t> outerZip;
+    if (exe.size() > 0xFFFFFFFFu || tail.size() > 0xFFFFFFFFu ||
+        !setupZipWrite(outer, 2, outerZip))
+        return packErr(cliCtx, "错误: 安装包外壳压缩失败\n",
+                       "ERROR: installer outer zip failed\n");
+    {
+        size_t zipStart = 0;
+        std::vector<SetupZipEnt> ents;
+        const SetupZipEnt *ee = nullptr, *ez = nullptr;
+        std::vector<uint8_t> gotE, gotZ;
+        if (!setupZipLocate(outerZip.data(), outerZip.size(), &zipStart) || zipStart != 0 ||
+            !setupZipList(outerZip.data(), outerZip.size(), zipStart, ents))
+            return packErr(cliCtx, "错误: 安装包外壳回读失败\n",
+                           "ERROR: installer outer zip read-back failed\n");
+        for (const auto& ent : ents) {
+            if (strcmp(ent.name, "e") == 0) ee = &ent;
+            if (strcmp(ent.name, "z") == 0) ez = &ent;
+        }
+        if (!ee || !ez ||
+            !setupZipExtract(outerZip.data(), outerZip.size(), *ee, gotE) ||
+            !setupZipExtract(outerZip.data(), outerZip.size(), *ez, gotZ) ||
+            gotE != exe || gotZ != tail)
+            return packErr(cliCtx, "错误: 安装包外壳回读校验失败\n",
+                           "ERROR: installer outer zip round-trip check failed\n");
+    }
+    std::vector<uint8_t> sfx;
+    sfx.reserve(kInstallerStubSize + outerZip.size());
+    sfx.insert(sfx.end(), kInstallerStubBytes, kInstallerStubBytes + kInstallerStubSize);
+    sfx.insert(sfx.end(), outerZip.begin(), outerZip.end());
+    outerZip.clear();
+    outerZip.shrink_to_fit();
+    exe.clear();
+    exe.shrink_to_fit();
+    tail.clear();
+    tail.shrink_to_fit();
+
     auto writeAll = [&](const void* p, size_t n) -> bool {
         const uint8_t* q = (const uint8_t*)p;
         while (n > 0) {
@@ -765,10 +874,7 @@ std::string makeInstaller(const std::string& targetPath,
         }
         return true;
     };
-    bool wok = writeAll(exe.data(), exe.size()) &&
-               writeAll(payload.data(), payload.size()) &&
-               writeAll(table.data(), table.size()) &&
-               writeAll(tr, kTrailerSize);
+    bool wok = writeAll(sfx.data(), sfx.size());
     if (!wok) {
         DWORD err = GetLastError();
         CloseHandle(hOut);
@@ -788,17 +894,12 @@ std::string makeInstaller(const std::string& targetPath,
         char buf[512];
         if (cliIsRealConsole()) {
             snprintf(buf, sizeof(buf),
-                     _("安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n"),
-                     targetPath.c_str(), (unsigned long long)exe.size(),
-                     (unsigned long long)(payload.size() + table.size() + kTrailerSize),
-                     items.size());
+                     _("安装程序已生成: %s\n安装包 %llu 字节 (%zu 个文件, ZIP)\n"),
+                     targetPath.c_str(), (unsigned long long)sfx.size(), items.size());
         } else {
             snprintf(buf, sizeof(buf),
-                     "Installer generated: %s\nBase exe %llu bytes + payload "
-                     "%llu bytes (%zu files)\n",
-                     targetPath.c_str(), (unsigned long long)exe.size(),
-                     (unsigned long long)(payload.size() + table.size() + kTrailerSize),
-                     items.size());
+                     "Installer generated: %s\nPackage %llu bytes (%zu files, zip)\n",
+                     targetPath.c_str(), (unsigned long long)sfx.size(), items.size());
         }
         cliPrint("%s", buf);
     }

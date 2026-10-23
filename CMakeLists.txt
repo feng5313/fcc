@@ -1057,6 +1057,38 @@ target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
+
+# 安装包外壳 + ZIP (miniz raw DEFLATE)。外壳 exe 收成字节数组链进 fcc,
+# makeInstaller 写出 [stub][ZIP]。miniz 的 zip 容器不用, 只编 deflate/inflate。
+if(WIN32)
+    set(_fcc_miniz_srcs
+        3rd/miniz/miniz.c
+        3rd/miniz/miniz_tdef.c
+        3rd/miniz/miniz_tinfl.c)
+    set_source_files_properties(${_fcc_miniz_srcs} PROPERTIES
+        COMPILE_DEFINITIONS "MINIZ_NO_ARCHIVE_APIS;MINIZ_NO_STDIO;MINIZ_NO_TIME;MINIZ_NO_ZLIB_COMPATIBLE_NAMES")
+    add_executable(installer_stub WIN32
+        src/installer_stub.cpp
+        src/setup_zip.cpp
+        ${_fcc_miniz_srcs})
+    target_include_directories(installer_stub PRIVATE src 3rd)
+    if(RC_FILE AND EXISTS "${RC_FILE}")
+        target_sources(installer_stub PRIVATE "${RC_FILE}")
+    endif()
+    set_property(TARGET installer_stub PROPERTY EXCLUDE_FROM_ALL TRUE)
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer_stub_bytes.cpp"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_stub_bytes.py"
+                "$<TARGET_FILE:installer_stub>"
+                "${CMAKE_CURRENT_BINARY_DIR}/installer_stub_bytes.cpp"
+        DEPENDS installer_stub "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_stub_bytes.py"
+        COMMENT "Embedding installer stub bytes"
+        VERBATIM)
+    target_sources(fcc PRIVATE
+        src/setup_zip.cpp
+        ${_fcc_miniz_srcs}
+        "${CMAKE_CURRENT_BINARY_DIR}/installer_stub_bytes.cpp")
+endif()
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 # Clipper2: 多边形布尔运算 (#1702 线框合并/去重)
 target_link_libraries(fcc PRIVATE clipper2)
@@ -1157,8 +1189,8 @@ include(src/plugins/plugin_cmake.cmake)
 # ============================================================================
 # 新方式(#1637): fcc.exe 本身即安装程序 — 先把全部需安装文件收集到
 # staging 目录(等价已安装布局), 再执行 staging\fcc.exe --installer 生成
-# 单文件 fcc-setup-{ver}-x64.exe(文件不压缩附加尾部+文件表)。见
-# src/self_installer.cpp。
+# 单文件 fcc-setup-{ver}-x64.exe: 外壳 + ZIP(基础 exe DEFLATE, 资源尾部再 ZIP)。
+# 见 src/self_installer.cpp / src/installer_stub.cpp。
 # 旧独立安装器(installer/fcc_installer.cpp, GDI+向导)已删除 — 功能由
 # fcc.exe 内置向导(src/self_installer_gui.inc)完全替代。
 # 卸载器(src/fcc_uninstaller.cpp, ~100KB)仍独立构建: staging\uninstall.exe
