@@ -1171,14 +1171,18 @@ include(src/plugins/plugin_cmake.cmake)
 # even though libwebp has zero dependency on installer mode. Packing now
 # happens only via: cmake --build . --target installer
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _iv "${FCC_VERSION}")
+# #2346: 不得用 if(NOT FCC_VERSION_MAJOR) 判失败 — major 为 "0" 时 (如 0.33.77)
+# CMake if() 把 "0" 当 FALSE, NOT 后为 TRUE, 错误回退 1.0.0 → fcc-setup-1.0.0。
+# 以正则匹配结果 _iv 判断。
+if(_iv)
     set(FCC_VERSION_MAJOR ${CMAKE_MATCH_1})
     set(FCC_VERSION_MINOR ${CMAKE_MATCH_2})
     set(FCC_VERSION_BUILD ${CMAKE_MATCH_3})
-    if(NOT FCC_VERSION_MAJOR)
-        set(FCC_VERSION_MAJOR 1)
-        set(FCC_VERSION_MINOR 0)
-        set(FCC_VERSION_BUILD 0)
-    endif()
+else()
+    set(FCC_VERSION_MAJOR 1)
+    set(FCC_VERSION_MINOR 0)
+    set(FCC_VERSION_BUILD 0)
+endif()
 
     set(INSTALLER_STAGING_DIR "${CMAKE_CURRENT_BINARY_DIR}/installer_staging")
     set(INSTALLER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
