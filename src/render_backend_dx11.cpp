@@ -384,12 +384,16 @@ public:
         return cached == 1;
     }
     void* workerUploadCreate(const uint8_t* rgba, int w, int h) override {
-        // worker 线程专属设备（无 runtime 锁=真并行）单次全量 CreateTexture2D
-        // (初始数据) — DMA 走 worker 设备私有提交队列, 不占主渲染队列
-        // (旧版 4MB DYNAMIC buffer 分带 Map→CSR: BindFlags=0 的 DYNAMIC
-        // buffer NVIDIA 驱动 E_INVALIDARG (#2354 epyc 实测 0x80070057),
-        // 大图 worker 路径从未跑通; 分带防"单次大 DMA 占主队列"的目的已
-        // 由专属设备私有队列满足, buffer 中转冗余, 全删)。
+        // worker 线程专属设备（无 runtime 锁=真并行）显式 UpdateSubresource
+        // 全量上传 + EVENT query 等待 DMA 完成后交权。
+        // (#2363) 禁用 CreateTexture2D(初始数据)：其 DMA 走驱动内部 residency
+        // 分页路径（非 ctx 命令队列，NVIDIA 实测 4MiB/页），KEYEDMUTEX fence
+        // 覆盖不到；ReleaseSync(0) 是 CPU 侧 key 交接不等 DMA → 主设备
+        // AcquireSync(0,0) 立即成功采样到部分分页，worker 剩余分页被 key
+        // 归属变化阻断 = 图片永久截断（epyc 实测：JPG 1000x1500 只显示前
+        // 1024 行=4.0MB，BMP 3451x2061 只显示 25.2/28.4MB，其余全黑）。
+        // 显式 UpdateSubresource 走 worker ctx 队列，EVENT query 可精确
+        // 追踪完成时机；等待在 worker 线程自旋（不占主线程）。
         if (!rgba || w <= 0 || h <= 0) return nullptr;
         ID3D11Device* dev = ensureUploadDevice();
         if (!dev) return nullptr;
@@ -399,30 +403,63 @@ public:
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        // KEYEDMUTEX: worker 建+DMA 后 ReleaseSync 交权, 主设备收养时 AcquireSync
-        // 一次长期持有(此后该纹理只归主设备访问) — 无锁共享(MISC_SHARED)会让
-        // Intel 驱动对跨设备资源每次访问强制同步串行(实测 150-235ms/帧)。
+        // KEYEDMUTEX: worker 建+DMA 确认完成后 ReleaseSync 交权, 主设备收养
+        // 时 AcquireSync 一次长期持有(此后该纹理只归主设备访问) — 无锁共享
+        // (MISC_SHARED)会让 Intel 驱动对跨设备资源每次访问强制同步串行
+        // (实测 150-235ms/帧)。
         td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-        D3D11_SUBRESOURCE_DATA init = {};
-        init.pSysMem = rgba;
-        init.SysMemPitch = rowPitch;
-        auto t0 = std::chrono::steady_clock::now();
         ID3D11Texture2D* tex = nullptr;
-        HRESULT hrTex = dev->CreateTexture2D(&td, &init, &tex);
+        HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
         if (FAILED(hrTex) || !tex) {
             dbgPrint("[上传worker] CreateTexture2D失败 hr=0x%08lX (%dx%d KEYEDMUTEX)\n",
                      (unsigned long)hrTex, w, h);
             return nullptr;
         }
-        // 交权给主设备（key=0；INFINITE 安全：本队列刚排空无死锁窗口）
-        {
-            IDXGIKeyedMutex* km = nullptr;
-            if (SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex),
-                                              (void**)&km)) && km) {
-                km->ReleaseSync(0);
-                km->Release();
-            }
+        // creator 写前持 key（KEYEDMUTEX 创建后 key=0 未被持有, 写前必须 Acquire）
+        IDXGIKeyedMutex* km = nullptr;
+        if (FAILED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&km)) || !km) {
+            tex->Release();
+            return nullptr;
         }
+        if (FAILED(km->AcquireSync(0, 0))) {
+            dbgPrint("[上传worker] creator AcquireSync失败 (%dx%d)\n", w, h);
+            km->Release();
+            tex->Release();
+            return nullptr;
+        }
+        auto t0 = std::chrono::steady_clock::now();
+        g_uploadCtx->UpdateSubresource(tex, 0, nullptr, rgba, rowPitch, 0);
+        g_uploadCtx->Flush();
+        // EVENT query 等 DMA 真正完成（GetData=S_OK 前 GPU 命令仍在飞行）。
+        // 10s 超时放弃 → 返回 nullptr → job state=4 → 主线程 state=6 分块
+        // 接力兜底（texture_cache 已有回退），防驱动挂死卡死 worker。
+        bool dmaOk = true;
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        ID3D11Query* q = nullptr;
+        if (SUCCEEDED(dev->CreateQuery(&qd, &q)) && q) {
+            g_uploadCtx->End(q);
+            g_uploadCtx->Flush();
+            while (g_uploadCtx->GetData(q, nullptr, 0, 0) == S_FALSE) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                if (std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count() > 10000.0) {
+                    dmaOk = false;
+                    break;
+                }
+            }
+            q->Release();
+        }
+        if (!dmaOk) {
+            dbgPrint("[上传worker] DMA等待超时10s %dx%d → 回退主线程分块\n", w, h);
+            km->ReleaseSync(0);
+            km->Release();
+            tex->Release();
+            return nullptr;
+        }
+        // 交权给主设备（key=0；此时 DMA 已确认完成，主设备 Acquire 到手即完整）
+        km->ReleaseSync(0);
+        km->Release();
         auto t1 = std::chrono::steady_clock::now();
         IDXGIResource* res = nullptr;
         HANDLE shared = nullptr;
@@ -436,7 +473,8 @@ public:
         tex->Release();   // worker 设备侧引用释放, 内存由共享管理器随主设备收养存活
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (ms > 20.0)
-            dbgPrint("[上传worker] 单次全量DMA %dx%d %.1fms (私有设备队列)\n", w, h, ms);
+            dbgPrint("[上传worker] 全量Update+DMA确认 %dx%d %.1fms (私有设备队列)\n",
+                     w, h, ms);
         return (void*)shared;
     }
     TexHandle adoptWorkerTexture(void* sharedHandle) override {
