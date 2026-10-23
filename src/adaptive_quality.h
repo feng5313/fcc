@@ -114,6 +114,11 @@ bool fastRenderBypass();
 /// fastRenderBypass/tick/粒子init门控共用判据。
 bool userFxAuthorized();
 
+/// (#2361) 粒子池容量(按当前档位): 低=131072(×1/8) 中=524288(×1/2)
+/// 高/自动=1048576(全量)。init时一次定死(禁动态扩容); WARP软光栅机上
+/// 全量池=设备楔死根因(104万池实测), 低档池是弱机安全基线。
+int particlePoolCap();
+
 /// 自适应画质诊断快照（性能面板用）。
 struct DiagState {
     int level = 0;          // 当前链档位 0..12

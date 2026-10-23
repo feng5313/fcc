@@ -456,6 +456,20 @@ static bool fastFxAllowedCore() {
 // (#2361) 公开判据 — dx11粒子init门控等跨模块查询(见adaptive_quality.h)
 bool userFxAuthorized() { return fastFxAllowedCore(); }
 
+// (#2361) 粒子池容量(按当前档位): 与粒子发射器缩放档同源(低×1/8 中×1/2)。
+// initParticleUI 建 g_particleSystem 时取值一次定死(禁动态扩容); 快速渲染
+// 机(WARP)全量104万池=GPU分配/更新风暴=设备楔死根因(实测画面冻结), 低档
+// 131072 池(≈16MB)是弱机安全基线。发射器配额缩放由 reapply 链在 init 后
+// 对齐(tick 幂等重应用)。
+int particlePoolCap() {
+    int m = ((Mode)s_mode == Mode::Auto) ? s_autoFx.load() : s_mode;
+    switch ((Mode)m) {
+        case Mode::Low:  return 131072;   // 1048576/8
+        case Mode::Mid:  return 524288;   // 1048576/2
+        default:         return 1048576;  // 高/自动=全量
+    }
+}
+
 // 特效级别切换禁止: 安装程序写入的硬件性能不足标志(未勾选"开启特效"的
 // 显式硬件锁)。(#2361) 勾选解锁后用户可自行切换档位(无→低/中/高/自动,
 // 风主钦定: 强制开启=解锁切换权, 不是默认低档); VM快速渲染模式旁路态显示

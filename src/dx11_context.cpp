@@ -831,11 +831,13 @@ static void finalizeFastRenderModeEarly(D3D_FEATURE_LEVEL fl) {
 // WARP VM上粒子全量GPU init抢跑=killAll零填充风暴→WARP设备内部OOM→
 // DEVICE_REMOVED→安装器GUI冻结(win10帧17双会话铁证)。
 bool dx11FastRenderModeEffective() {
-    // (#2361) WARP上用户授权档豁免已实测否决: 104万粒子池init后设备楔死
-    // (frameNo推进但画面冻结=GUI完全卡死, 风主实测; #2354铁证同源: WARP
-    // 设备内部分配风暴) — 粒子系统在快速渲染机上恒禁用(能力硬限制),
-    // 布料/柔体(低档div16/32=数百顶点)等其他特效管线不受此门控影响。
-    if (g_fastRenderMode) return true;
+    if (g_fastRenderMode) {
+        // (#2361) WARP(支持CS/PS 5_0)上用户授权档=粒子init放行: 池容量已按
+        // 档分缩(aq::particlePoolCap, 低档13万≈16MB — 全量104万池实测设备
+        // 楔死画面冻结); FL<11_0老GPU建不了特效shader恒旁路。
+        if (aq::userFxAuthorized() && dx11IsWarpSoftwareAdapter()) return false;
+        return true;
+    }
     if (!s_deviceCreated.load(std::memory_order_acquire)) return false;
     D3D_FEATURE_LEVEL fl = s_deviceFL.load(std::memory_order_relaxed);
     return dx11IsBasicRenderDriver() || fl < D3D_FEATURE_LEVEL_11_0;
