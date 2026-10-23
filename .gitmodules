@@ -1,6 +1,9 @@
 [submodule "3rd/glfw"]
 	path = 3rd/glfw
 	url = https://github.com/glfw/glfw.git
+[submodule "3rd/miniz"]
+	path = 3rd/miniz
+	url = https://github.com/richgel999/miniz.git
 [submodule "3rd/imgui"]
 	path = 3rd/imgui
 	url = https://github.com/ocornut/imgui.git
