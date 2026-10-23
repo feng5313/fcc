@@ -1716,19 +1716,25 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
         if (fread(&vc,4,1,fp)!=1 || fread(&ic,4,1,fp)!=1 || fread(&tx,4,1,fp)!=1) { fclose(fp); return false; }
         meshes[i].textureIndex = tx;
         if (vc > 0) {
+            // 上限校验防损坏文件巨分配 + 缓冲有效性防御(同atlas cache null写防御)
+            if (vc > (4 << 20)) { fclose(fp); return false; }
             meshes[i].vertices.resize(vc);
-            if (fread(meshes[i].vertices.data(), sizeof(MeshVertex), vc, fp) != (size_t)vc) { fclose(fp); return false; }
+            if (!meshes[i].vertices.data() ||
+                fread(meshes[i].vertices.data(), sizeof(MeshVertex), vc, fp) != (size_t)vc) { fclose(fp); return false; }
         }
         if (ic > 0) {
+            if (ic > (16 << 20)) { fclose(fp); return false; }
             meshes[i].indices.resize(ic);
-            if (fread(meshes[i].indices.data(), sizeof(uint32_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
+            if (!meshes[i].indices.data() ||
+                fread(meshes[i].indices.data(), sizeof(uint32_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
         }
         // 读回variantOffsets (非均匀变体mesh缺它=均匀步长错位)
         int nvo = 0;
         if (fread(&nvo, 4, 1, fp) != 1 || nvo < 0 || nvo > 64) { fclose(fp); return false; }
         if (nvo > 0) {
             meshes[i].variantOffsets.resize(nvo);
-            if (fread(meshes[i].variantOffsets.data(), 4, (size_t)nvo, fp) != (size_t)nvo) { fclose(fp); return false; }
+            if (!meshes[i].variantOffsets.data() ||
+                fread(meshes[i].variantOffsets.data(), 4, (size_t)nvo, fp) != (size_t)nvo) { fclose(fp); return false; }
         }
     }
     fclose(fp);
