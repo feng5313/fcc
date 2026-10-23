@@ -1442,7 +1442,14 @@ int main(int argc, char **argv) {
     bool skipDevEarly = false;
     for (int i = 1; i < argc; i++)
       if (!strcmp(argv[i], "--gen-shader-cache") ||
-          !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDevEarly = true; break; }
+          !strcmp(argv[i], "--gen-gl-shader-cache") ||
+          // #2343: 无头缩略图不建主设备 — 3D走gpu_scene worker专用设备,
+          // 图像走CPU解码, 视频走mpv独立管线(cb_get_dx11_device=null时
+          // mpv自行回退), 均不依赖g_dx11主设备。跳过后进程内只有worker
+          // 单D3D设备, 消除双设备+双驱动线程池(实测145线程/1.1GB)及
+          // NV驱动在双设备并发下贴图上传异常逃逸引发的整进程fastfail。
+          !strcmp(argv[i], "--gen-thumb") ||
+          !strncmp(argv[i], "--gen-thumb=", 12)) { skipDevEarly = true; break; }
     if (!skipDevEarly) dx11CreateDeviceSync();
   }
 #endif

@@ -449,6 +449,13 @@ void dx11WaitD3dCreateDone(DWORD timeoutMs) {
     ensureD3dDoneEvent();
     WaitForSingleObject(s_d3dCreateDone, timeoutMs);
 }
+
+// #2343: 主设备创建是否进行中 — 无头路径(--gen-thumb等)从未发起创建,
+// d3dCreateDone事件永不置位; 消费方(gpu_scene worker)据此跳过等待,
+// 仅在创建真正进行中才等(避免与主设备并发D3D创建互踢)。
+bool dx11DeviceCreatePending() {
+    return s_deviceCreating.load(std::memory_order_acquire);
+}
 // ============================================================================
 // (#2281 C2) 弱 iGPU 建着色器对象错峰门 — 见 dx11_context.h 声明处说明。
 // 设计: 包装 g_dx11.device 为转发器(设备唯一创建口=createDeviceLocked,

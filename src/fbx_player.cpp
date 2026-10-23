@@ -925,6 +925,10 @@ struct GpuSceneData {
   std::vector<float> verts8;  // 8N: x,y,z,u,v,nx,ny,nz (bind pose, mesh local)
   std::vector<float> skin8;   // 8N: bidx0..3, w0..3
   gpuscene::BuildDesc desc;
+  // #2343: 缩略图job的worker侧消费数据(超时引用计数保活用; renderFbxSceneOffline不用)
+  std::vector<float> table;                 // 蒙皮矩阵表(drawFrame入参)
+  std::vector<uint32_t> frame;              // 回读帧缓冲(drawFrame出参)
+  std::unique_ptr<gpuscene::SceneGpu> gpu;  // 渲染器(析构幂等destroy)
 };
 
 void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
@@ -1081,7 +1085,11 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   if (maxDim < 96) maxDim = 96;
   if (maxDim > 256) maxDim = 256;
 
-  fbx::FbxSceneData s;
+  // #2343: 场景与worker消费数据全部shared_ptr — servicePostWait超时后
+  // 主线程返回析构栈对象而worker可能仍在跑, desc持有指向s/data内部
+  // vector的裸指针(见buildGpuDesc), 引用计数保活消除悬空窗口(worker用完自析构)。
+  auto scene = std::make_shared<fbx::FbxSceneData>();
+  fbx::FbxSceneData& s = *scene;
   if (!fbx::loadFbxScene(pathUtf8, s, abortFlag)) return false;
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
   if (!gpuscene::ensureService()) {
@@ -1111,27 +1119,27 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   cam.pitch = 0.32f;
 
   const int clip = s.animations.empty() ? -1 : 0;
-  GpuSceneData data;
-  buildGpuDesc(s, data);
+  auto job = std::make_shared<GpuSceneData>();
   std::vector<fbxm::Mat4> worlds, vertXf;
   std::vector<float> table;
   int mc = buildSkinTable(s, clip, 0.0, worlds, vertXf, table);
-
-  std::vector<uint32_t> frame((size_t)W * H);
-  auto gpu = std::make_unique<gpuscene::SceneGpu>();
+  job->table = std::move(table);
+  job->frame.assign((size_t)W * H, 0);
+  job->gpu = std::make_unique<gpuscene::SceneGpu>();
+  buildGpuDesc(s, *job);
   gpuscene::PbrParams pbrDft;
-  bool ok = gpuscene::servicePostWait([&]() {
-    if (!gpu->build(data.desc)) { gpu->destroy(); return; }
+  bool ok = gpuscene::servicePostWait([job, scene, mc, cam, W, H, pbrDft]() {
+    if (!job->gpu->build(job->desc)) { job->gpu->destroy(); return; }
     gpuscene::RenderStats st;
-    gpu->drawFrame(table.data(), mc, cam, pbrDft, 0xFF000000u, W, H,
-                   frame.data(), 0, &st);
-    gpu->destroy();
+    job->gpu->drawFrame(job->table.data(), mc, cam, pbrDft, 0xFF000000u, W, H,
+                        job->frame.data(), 0, &st);
+    job->gpu->destroy();
   }, 8000);
   if (!ok) {
-    gpu.release();
     dbgPrint("[fbx缩略图] GPU渲染失败/超时: %s\n", pathUtf8.c_str());
     return false;
   }
+  const std::vector<uint32_t>& frame = job->frame;
 
   outRgba.resize((size_t)oW * oH * 4);
   if (ss == 1) {

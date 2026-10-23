@@ -161,6 +161,10 @@ void dx11WaitDevice();
 /// 进程内D3D先/GL后有序, 消除驱动内互踢)。超时照跑(如--gen-shader-cache无D3D)。
 void dx11WaitD3dCreateDone(DWORD timeoutMs);
 
+/// #2343: 主设备创建是否进行中 — 无头路径(--gen-thumb)从未发起创建,
+/// d3dCreateDone事件永不置位; 消费方据此跳过等待, 仅创建进行中才等。
+bool dx11DeviceCreatePending();
+
 /// 窗口尺寸变化时重建交换链缓冲
 void dx11Resize(int w, int h);
 

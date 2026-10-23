@@ -38,6 +38,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <future>
@@ -57,6 +59,69 @@
 #include <d3d11.h>
 
 namespace gpuscene {
+
+namespace {
+// #2343: SEH包裹的D3D调用 — 本机headless+WARP下大Texture2D创建/UDS会遭遇
+// 外来异常(NV驱动链上抛, C++ catch接不住首抛点); SEH在EH之前触发, 就地吞掉
+// 可防异常穿帧扩大损失。__try块内禁C++对象(C2713), 故拆薄函数。
+static HRESULT SafeCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td,
+                               ID3D11Texture2D** out) {
+  __try { return d->CreateTexture2D(td, nullptr, out); }
+  __except (EXCEPTION_EXECUTE_HANDLER) { return E_FAIL; }
+}
+static void SafeUpdateSub(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub,
+                          const void* src, UINT pitch) {
+  __try { c->UpdateSubresource(r, sub, nullptr, src, pitch, 0); }
+  __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static HRESULT SafeCreateSRV(ID3D11Device* d, ID3D11Resource* r,
+                             const D3D11_SHADER_RESOURCE_VIEW_DESC* sd,
+                             ID3D11ShaderResourceView** out) {
+  __try { return d->CreateShaderResourceView(r, sd, out); }
+  __except (EXCEPTION_EXECUTE_HANDLER) { return E_FAIL; }
+}
+
+// #2343: 异常消息安全提取 — NV驱动(nvwgf2umx)内部C++异常逃逸到本worker时,
+// 异常对象本身可能已悬空(vtable坏): what()虚调用即AV, catch块内二次异常
+// →EH嵌套违规→terminate→fastfail 0xC0000409(实测gen-thumb崩溃链)。
+// SEH __try/__except全程兜底: 虚调用+逐字节读串任何违例都吞掉返回false。
+static bool exceptionWhatSeh(const void* eobj, char* out, size_t cap) {
+  __try {
+    const std::exception* e = (const std::exception*)eobj;
+    const char* s = e->what();
+    if (!s) return false;
+    size_t n = 0;
+    while (n + 1 < cap) {
+      char c = s[n];  // 越界页由SEH兜底(悬空串无NUL)
+      if (!c) { out[n] = 0; return true; }
+      out[n++] = c;
+    }
+    out[cap - 1] = 0;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+} // namespace
+
+// #2343诊断: FCC_GS_TRACE=1时逐关键D3D调用写fcc_gs_trace.log(轻量独立
+// 文件IO, 定位驱动逃逸异常的首个触发调用; 平时零开销一次env查询)
+static void gsTrace(const char* fmt, ...) {
+  static const bool on = [] {
+    char v[8] = {};
+    GetEnvironmentVariableA("FCC_GS_TRACE", v, sizeof(v));
+    return v[0] == '1';
+  }();
+  if (!on) return;
+  static FILE* f = nullptr;
+  if (!f) fopen_s(&f, "fcc_gs_trace.log", "a");
+  if (!f) return;
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(f, fmt, ap);
+  va_end(ap);
+  fflush(f);
+}
 
 // ============================================================================
 // D3D11 worker 服务 (懒启动单例; 模块专用设备)
@@ -96,8 +161,10 @@ struct Service {
     // 每轮 Present)抢占 → 拖拽交互 mode0 job(渲染+回读等待)单程膨胀。
     // NORMAL 与主线程同级按时间片轮转, 单 job 回到 ~10ms 级。
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    // 进程内D3D先于本设备创建(#9640同型: 消除驱动内互踢; 超时照跑)
-    dx11WaitD3dCreateDone(10000);
+    // 进程内D3D先于本设备创建(#9640同型: 消除驱动内互踢)。#2343: 仅在
+    // 主设备创建真正进行中才等待 — 无头路径(--gen-thumb)从未发起创建,
+    // 事件永不置位, 傻等10s会吃掉start()的5s就绪窗口(服务不可用假失败)。
+    if (dx11DeviceCreatePending()) dx11WaitD3dCreateDone(10000);
     // ---- 模块专用设备 (输出=共享纹理直通(#2319)/CPU像素回读) ----
     // #2319: 优先用主渲染设备的adapter创建(同卡硬约束 — 跨卡
     // OpenSharedResource失败/性能灾难; video_gpu_dx11 ensureVideoDevice同构,
@@ -117,27 +184,36 @@ struct Service {
     do {
       D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0, got = D3D_FEATURE_LEVEL_11_0;
       HRESULT hr = E_FAIL;
-      if (sharedAd) { // 指定adapter → 任意类型(含WARP/微软适配器)直接落该卡
+      // #2343根修: 设备选择分流 — GUI(有主设备)=同adapter原语义(历史行为,
+      // 已验证稳定); headless(--gen-thumb)=WARP软件驱动(NV驱动nvwgf2umx在
+      // 本机headless硬件设备上对大Texture2D创建抛外来异常, 实测flags/数据
+      // 路径/debug layer组合均排不掉; WARP实测干净)。WARP兜底也在链中;
+      // flags统一对齐主设备(VIDEO_SUPPORT|BGRA_SUPPORT)。
+      const UINT devFlags = 0x8 | 0x20;  // VIDEO_SUPPORT|BGRA_SUPPORT
+      const bool headless = (sharedAd == nullptr);
+      if (headless) {
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, devFlags,
+                               &want, 1, D3D11_SDK_VERSION, &dev, &got, &ctx);
+      } else {
         hr = D3D11CreateDevice(sharedAd, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                               0, &want, 1, D3D11_SDK_VERSION, &dev,
+                               devFlags, &want, 1, D3D11_SDK_VERSION, &dev,
                                &got, &ctx);
-        if (FAILED(hr)) {
-          dbgPrint("[gpu_scene] 主设备adapter创建失败0x%08lX, 回退默认卡\n",
+        if (FAILED(hr) || !dev) {  // 同卡失败 → WARP兜底
+          dbgPrint("[gpu_scene] 主设备adapter创建失败0x%08lX, 转WARP\n",
                    (unsigned long)hr);
           dev = nullptr;
           ctx = nullptr;
+          hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                                 devFlags, &want, 1, D3D11_SDK_VERSION, &dev,
+                                 &got, &ctx);
         }
       }
-      if (FAILED(hr)) {
+      if (FAILED(hr) || !dev) {  // WARP也不可用 → 默认硬件卡最终兜底
+        dev = nullptr;
+        ctx = nullptr;
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                               0, &want, 1, D3D11_SDK_VERSION, &dev,
+                               devFlags, &want, 1, D3D11_SDK_VERSION, &dev,
                                &got, &ctx);
-      }
-      if (FAILED(hr)) { // 无独显/驱动不可用 → WARP(功能可用, 速度受限)
-        dbgPrint("[gpu_scene] 硬件D3D设备失败0x%08lX, 转WARP\n",
-                 (unsigned long)hr);
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &want,
-                               1, D3D11_SDK_VERSION, &dev, &got, &ctx);
       }
       if (sharedAd) sharedAd->Release();
       if (FAILED(hr) || !dev || !ctx) {
@@ -181,7 +257,11 @@ struct Service {
           j.fn();
           if (j.done) j.done->set_value(true);
         } catch (const std::exception& e) {
-          dbgPrint("[gpu_scene] job异常: %s\n", e.what());
+          // #2343: 驱动逃逸异常对象可能已坏(what()虚调用即AV) — SEH提取,
+          // 失败打固定文案, 绝不在catch内触发二次异常
+          char w[96];
+          const bool got = exceptionWhatSeh(&e, w, sizeof(w));
+          dbgPrint("[gpu_scene] job异常: %s\n", got && w[0] ? w : "(对象不可读)");
           if (j.done) j.done->set_value(false);
         } catch (...) {
           dbgPrint("[gpu_scene] job未知异常\n");
@@ -447,9 +527,17 @@ struct SceneGpu::Impl {
     bd.StructureByteStride = stride;
     D3D11_SUBRESOURCE_DATA init{};
     init.pSysMem = data;
+    // #2343: NV驱动异常逃逸隔离实验 — 数据经UDS上传(空创建+UpdateSubresource),
+    // 不走CreateBuffer的pSysMem初始化路径(与uploadTexture同法)
     ID3D11Buffer* buf = nullptr;
-    if (FAILED(dev()->CreateBuffer(&bd, data ? &init : nullptr, &buf)))
+    if (FAILED(dev()->CreateBuffer(&bd, data ? nullptr : &init, &buf)) || !buf) {
+      gsTrace("  makeStructBuffer CreateBuffer FAIL\n");
       return nullptr;
+    }
+    if (data) {
+      ctx()->UpdateSubresource(buf, 0, nullptr, data, byteWidth, 0);
+      gsTrace("    StructBuffer UDS ok\n");
+    }
     return buf;
   }
 
@@ -458,6 +546,7 @@ struct SceneGpu::Impl {
   // 采样内容与GL一致 (GL纹理v=0=底行, DX v=0=mip行0; 直传会垂直镜像)。
   // mip链trilinear
   ID3D11ShaderResourceView* uploadTexture(const BuildTexture& bt) {
+    try {  // #2343: 首抛点就手catch(直穿EH的fastfail在此层之下)
     if (!bt.rgba || bt.w <= 0 || bt.h <= 0 || bt.mipCount <= 0) return nullptr;
     // D3D11 MipLevels上限钳制 (GL可传多个1x1尾mip, DX拒绝越界)
     int maxMips = 1;
@@ -469,6 +558,11 @@ struct SceneGpu::Impl {
     // 各mip行翻转至连续scratch (mipOffsets为空=mip0单层, 偏移取0)
     std::vector<uint32_t> flipped;
     std::vector<D3D11_SUBRESOURCE_DATA> init(mipCount);
+    gsTrace("  upTex src ptr=%p mipCount=%d(clamped %d) offsets:", (void*)bt.rgba,
+            bt.mipCount, mipCount);
+    for (int m = 0; m < bt.mipCount && m < 16; ++m)
+      gsTrace(" [%d]=%d", m, bt.mipOffsets ? bt.mipOffsets[m] : -1);
+    gsTrace("\n");
     for (int m = 0; m < mipCount; ++m) {
       int mw = bt.w >> m; if (mw < 1) mw = 1;
       int mh = bt.h >> m; if (mh < 1) mh = 1;
@@ -483,6 +577,7 @@ struct SceneGpu::Impl {
       init[m].pSysMem = dst;
       init[m].SysMemPitch = (UINT)mw * 4;
       init[m].SysMemSlicePitch = 0;
+      gsTrace("  mip%d %dx%d src=%p dst=%p ok\n", m, mw, mh, (void*)src, (void*)dst);
     }
     D3D11_TEXTURE2D_DESC td{};
     td.Width = (UINT)bt.w;
@@ -494,17 +589,37 @@ struct SceneGpu::Impl {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     ID3D11Texture2D* tex = nullptr;
-    if (FAILED(dev()->CreateTexture2D(&td, init.data(), &tex)) || !tex)
+    // #2343根修: SEH包裹创建+UDS逐mip上传(见Safe*函数注释) — 本机WARP无
+    // layer下大纹理创建/UDS会遭遇外来异常, 就地吞掉=本贴图降级白底, job不碎
+    if (FAILED(SafeCreateTex2D(dev(), &td, &tex)) || !tex) {
+      gsTrace("  upTex %dx%d CreateTexture2D FAIL(SEH)\n", bt.w, bt.h);
       return nullptr;
+    }
+    {
+      ID3D11DeviceContext* dctx = ctx();
+      for (int m = 0; m < mipCount; ++m) {
+        SafeUpdateSub(dctx, tex, (UINT)m, init[m].pSysMem, init[m].SysMemPitch);
+        gsTrace("    UDS mip%d\n", m);
+      }
+      gsTrace("  upTex %dx%d mips=%d create+UDS ok\n", bt.w, bt.h, mipCount);
+    }
     D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = td.Format;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     sd.Texture2D.MostDetailedMip = 0;
     sd.Texture2D.MipLevels = (UINT)mipCount;
     ID3D11ShaderResourceView* srv = nullptr;
-    dev()->CreateShaderResourceView(tex, &sd, &srv);
+    if (FAILED(SafeCreateSRV(dev(), tex, &sd, &srv)) || !srv) {
+      gsTrace("  upTex CreateSRV FAIL(SEH)\n");
+      tex->Release();
+      return nullptr;
+    }
     tex->Release(); // SRV持有引用
     return srv;
+    } catch (...) {  // #2343: 首抛点就手接(见入口try注释), 防异常上抛穿驱动帧
+      gsTrace("  uploadTexture CATCH(...) fired\n");
+      return nullptr;
+    }
   }
 
   // ---------------------------------------------------------------- 状态对象
@@ -726,6 +841,8 @@ struct SceneGpu::Impl {
 
   // ---------------------------------------------------------------- 构建
   bool build(const BuildDesc& d) {
+    gsTrace("build start verts=%d submesh=%zu tex=%zu\n", d.vertexCount,
+            d.submeshes.size(), d.textures.size());
     destroyDx();
     ID3D11Device* dev = this->dev();
     if (!dev) return false;
@@ -813,7 +930,11 @@ struct SceneGpu::Impl {
     }
     // 贴图
     texSrvs.reserve(d.textures.size());
-    for (const auto& bt : d.textures) texSrvs.push_back(uploadTexture(bt));
+    for (const auto& bt : d.textures) {
+      gsTrace("upTex loop begin\n");
+      texSrvs.push_back(uploadTexture(bt));
+      gsTrace("upTex loop end\n");
+    }
     // 白色兜底纹理 (无贴图材质)
     {
       D3D11_TEXTURE2D_DESC td{};
@@ -844,6 +965,7 @@ struct SceneGpu::Impl {
     memcpy(boundsCenter, d.boundsCenter, sizeof(boundsCenter));
     boundsRadius = d.boundsRadius > 1e-6f ? d.boundsRadius : 1.0f;
     if (!buildProgram()) return false;
+    gsTrace("build done (program ok)\n");
     dbgPrint("[gpu_scene] build: %d顶点 %zu子网格(%d不透明) %zu贴图\n",
              d.vertexCount, d.submeshes.size(), opaqueCount,
              d.textures.size());
@@ -1042,11 +1164,13 @@ struct SceneGpu::Impl {
     ID3D11DeviceContext* ctx = svc().ctx;
     if (!svc().dev || !ctx) return false;
     auto t0 = std::chrono::steady_clock::now();
+    gsTrace("drawFrame begin %dx%d\n", outW, outH);
     bool gotFrame = collectPrevFrame(); // 异步路径顺带收集上一帧
     if ((!vs || !ps) && !buildProgram()) return gotFrame;
     if (!ensureRt(outW, outH)) return gotFrame;
     if (!ensureStage(outW, outH)) return gotFrame;
     if (!ensureStates()) return gotFrame;
+    gsTrace("drawFrame pre-ok, renderCore...\n");
     if (!renderCore(skinTable, matrixCount, cam, p, clearColorArgb, outW, outH))
       return gotFrame;
 
@@ -1054,12 +1178,15 @@ struct SceneGpu::Impl {
     ctx->CopyResource(stageTex, colorTex);
     if (mode == 0) {
       // 同步: 阻塞等GPU完成 → 拷贝 (首帧/缩略图); DX顶→底直拷(GL版翻转后同构)
+      gsTrace("drawFrame flush+map...\n");
       ctx->Flush();
       D3D11_MAPPED_SUBRESOURCE map{};
       if (SUCCEEDED(ctx->Map(stageTex, 0, D3D11_MAP_READ, 0, &map))) {
+        gsTrace("drawFrame map ok, copyRows...\n");
         if (outPixels)
           copyRows(outPixels, map.pData, (int)map.RowPitch, outW, outH);
         ctx->Unmap(stageTex, 0);
+        gsTrace("drawFrame unmap ok\n");
         gotFrame = outPixels != nullptr;
       }
     } else {
