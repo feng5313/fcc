@@ -341,11 +341,13 @@ struct alignas(16) EmitParams {
                                    //      流向单位(模0=未激活; 海洋+flow>0才填)
     F4 uEmitImgBounds;             // +1008 #2336 图片内容域中心xy/半宽高zw
                                    //      (世界px, imgContentRect_单源; zw≤1=不可用)
-    F4 uBirdGridEm;                // +1024 #2327 v13 鸟格出生检查: xyz=格数
-                                   //      (nx,ny,nz), w=鸟格区基址(uint偏移,
-                                   //      与physics uBirdGridB.w同源)
+     F4 uBirdGridEm;                // +1024 #2327 v13 鸟格出生检查: xyz=格数
+                                    //      (nx,ny,nz), w=鸟格区基址(uint偏移,
+                                    //      与physics uBirdGridB.w同源)
+     F4 uBirdGridEmOrg;             // +1056 #2327 v17: xyz=盒下角(与physics
+                                    //      uBirdGridB.xyz同源), w=格步px
 };
-static_assert(sizeof(EmitParams) == 1040, "EmitParams=65reg(+uBirdGridEm#2327)");
+static_assert(sizeof(EmitParams) == 1056, "EmitParams=66reg(+uBirdGridEmOrg#2327v17)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");

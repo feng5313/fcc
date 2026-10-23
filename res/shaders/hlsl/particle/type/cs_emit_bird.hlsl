@@ -40,6 +40,10 @@ if(pt==5u){
             float3 cR7 = float3(0.0, 0.0, 0.0);
             float3 vR7 = float3(0.0, 0.0, 0.0);
             int nR7 = 0;
+            // 背面出生锚点采样(风主钦定: 紧贴群背面成群出生, 不突兀)
+            float3 ancP7[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            float3 ancV7[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            int nAn7 = 0;
             int spanR7 = uPhysRange;
             if(spanR7 > 4096) spanR7 = 4096;
             // 同种过滤: typeColor.y=全局图集槽位(texIdx, 椋鸟变体7→52+7=59),
@@ -52,6 +56,11 @@ if(pt==5u){
                 cR7 += q7.posSize.xyz;
                 vR7 += q7.velLife.xyz;
                 nR7++;
+                if(nAn7 < 4 && rnd() < 0.12){
+                    ancP7[nAn7] = q7.posSize.xyz;
+                    ancV7[nAn7] = q7.velLife.xyz;
+                    nAn7++;
+                }
             }
             if(nR7 >= 4){
                 float3 cen7 = cR7 / float(nR7);
@@ -72,12 +81,29 @@ if(pt==5u){
                 // v10b: 散布半径下限60px — 塌缩群(实际rMx≈40)出生散布也±36px,
                 // 破"群扁→出生扁→更扁"的y薄片自锁
                 float rSp7 = max(rMx7, 60.0);
-                pos = cen7 - fwd7 * rSp7 * 0.9
-                    + sd7 * ((rnd() - 0.5) * rSp7 * 0.6)
-                    + up7 * ((rnd() - 0.5) * rSp7 * 0.6)
-                    + float3(0.0, 0.0, (rnd() - 0.5) * 60.0);  // v10h z散布破深度塌扁
-                dir = fwd7;
-                sp = max(sp, fw7);
+                if(nAn7 > 0){
+                    // 背面锚点出生(风主钦定#10927重申): 采样板中取航向投影最靠后的
+                    // (背面最背), 紧贴其正后方→立即被邻居包围成群, 无空域突兀冒出
+                    int iA7 = 0;
+                    float bestA7 = 1e9f;
+                    [unroll] for(int j7a = 0; j7a < 4; j7a++){
+                        if(j7a >= nAn7) break;
+                        float dA7 = dot(ancP7[j7a] - cen7, fwd7);
+                        if(dA7 < bestA7){ bestA7 = dA7; iA7 = j7a; }
+                    }
+                    pos = ancP7[iA7] - fwd7 * (24.0 + rnd() * 56.0)
+                        + float3((rnd() - 0.5) * 44.0, (rnd() - 0.5) * 44.0,
+                                 (rnd() - 0.5) * 44.0);
+                    dir = fwd7;
+                    sp = max(sp, fw7);
+                } else {
+                    pos = cen7 - fwd7 * rSp7 * 0.9
+                        + sd7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                        + up7 * ((rnd() - 0.5) * rSp7 * 0.6)
+                        + float3(0.0, 0.0, (rnd() - 0.5) * 60.0);  // v10h z散布破深度塌扁
+                    dir = fwd7;
+                    sp = max(sp, fw7);
+                }
             } else {
                 // 无群可依(最初几只): 紧凑簇生在发射器中心(±40px) — 种子群立即
                 // 成形, 后续全部背缘增员=直接成群无散开期(#10931不聚群根因=最初
@@ -97,10 +123,8 @@ if(pt==5u){
             // (归还配额return下帧重试, freeList由帧首defrag自愈) — 杜绝出生
             // 灌进满格=幽灵堆积/尾部球壳根源。域外不限制(网格只管域内)。
             {
-                float3 orgB7 = float3(uEmitImgBounds.x - uEmitImgBounds.z,
-                                      uEmitImgBounds.y - uEmitImgBounds.w,
-                                      min(uBioGridMin.z, -120.0));
-                float3 relB7 = (pos - orgB7) / 24.0;
+                float3 orgB7 = uBirdGridEmOrg.xyz;  // v17: 盒角/格步与physics同源(r68)
+                float3 relB7 = (pos - orgB7) / max(uBirdGridEmOrg.w, 1.0);
                 int3 cB7 = int3(floor(relB7));
                 int3 dB7 = int3(uBirdGridEm.xyz);
                 if(cB7.x >= 0 && cB7.y >= 0 && cB7.z >= 0

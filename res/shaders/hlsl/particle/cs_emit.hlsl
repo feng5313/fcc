@@ -68,6 +68,8 @@ cbuffer EmitParams : register(b1)
     float4 uBirdGridEm;     // r67   #2327 v13 鸟格出生检查: xyz=格数(nx,ny,nz),
                             //      w=鸟格区基址(uint偏移, 与physics
                             //      uBirdGridB.w同源; bioBuf单UAV直读)
+    float4 uBirdGridEmOrg;  // r68   #2327 v17: xyz=鸟格盒下角(与physics
+                            //      uBirdGridB.xyz同源), w=格步px(与uBirdGridA.w同源)
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {

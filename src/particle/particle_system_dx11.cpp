@@ -2735,21 +2735,27 @@ void ParticleSystem::update(float dt) {
     // (2097152+池×8), float精确域2^24内(鸟owner尾≈13.6M@1M池)。
     {
         const float cellPx = 24.0f;
-        float bsW = std::max(imgContentRect_[2], 240.0f);
-        float bsH = std::max(imgContentRect_[3], 240.0f);
+        // v17: 无图片内容域(FS第二系统从不收imgContentRect)→用env边界域回退,
+        // 否则鸟格退化最小盒(域未铺满=全屏聚点根因); origin=世界盒下角
+        const bool rectOK = imgContentRect_[2] > 1.0f && imgContentRect_[3] > 1.0f;
+        float bsW = std::max(rectOK ? imgContentRect_[2]
+                                    : (env_.boundMaxX - env_.boundMinX), 240.0f);
+        float bsH = std::max(rectOK ? imgContentRect_[3]
+                                    : (env_.boundMaxY - env_.boundMinY), 240.0f);
         float bsZ = std::max(env_.boundMaxZ - env_.boundMinZ, 240.0f);
         float nx = std::clamp(bsW / cellPx, 8.0f, 192.0f);
         float ny = std::clamp(bsH / cellPx, 8.0f, 120.0f);
         float nz = std::clamp(bsZ / cellPx, 6.0f, 64.0f);
         double total = (double)nx * (double)ny * (double)nz;
+        float stepPx = cellPx;
         if (total > 262144.0) {
-            const float s3 = std::pow((float)(262144.0 / total), 1.0f / 3.0f);
-            nx = std::max(nx * s3, 8.0f);
-            ny = std::max(ny * s3, 8.0f);
-            nz = std::max(nz * s3, 6.0f);
+            // v17: 超预算时格步放大保覆盖(旧版缩dims=域覆盖缩水, 边缘脱网)
+            stepPx = cellPx * std::pow(total / 262144.0, 1.0f / 3.0f);
+            nx = bsW / stepPx; ny = bsH / stepPx; nz = bsZ / stepPx;
         }
-        pp.uBirdGridA = {nx, ny, nz, cellPx};
-        pp.uBirdGridB = {imgContentRect_[0], imgContentRect_[1],
+        pp.uBirdGridA = {nx, ny, nz, stepPx};
+        pp.uBirdGridB = {rectOK ? imgContentRect_[0] : env_.boundMinX,
+                         rectOK ? imgContentRect_[1] : env_.boundMinY,
                          std::min(env_.boundMinZ, -120.0f),
                          (float)((size_t)262144 * 8 + (size_t)maxParticles_ * 8)};
     }
@@ -2921,23 +2927,32 @@ void ParticleSystem::update(float dt) {
         ep.uBioDim[0] = bioDim_[0]; ep.uBioDim[1] = bioDim_[1];
         ep.uBioDim[2] = bioDim_[2];
         {   // #2327 v13 鸟格出生检查: dims/基址与physics uBirdGridA/B同源公式
-            // (uBirdGridB.w基址=262144*8+池*8; 域=图片内容域×z深度带, 格24px)
+            // (uBirdGridB.w基址=262144*8+池*8; 域=图片内容域×z深度带, 格24px;
+            //  v17: 无rect→env回退+超预算格步放大 — 须与physics块严格同式)
             const float cellPxE = 24.0f;
-            float bsWe = std::max(imgContentRect_[2], 240.0f);
-            float bsHe = std::max(imgContentRect_[3], 240.0f);
+            const bool rectOKE = imgContentRect_[2] > 1.0f && imgContentRect_[3] > 1.0f;
+            float bsWe = std::max(rectOKE ? imgContentRect_[2]
+                                          : (env_.boundMaxX - env_.boundMinX), 240.0f);
+            float bsHe = std::max(rectOKE ? imgContentRect_[3]
+                                          : (env_.boundMaxY - env_.boundMinY), 240.0f);
             float bsZe = std::max(env_.boundMaxZ - env_.boundMinZ, 240.0f);
             float nxe = std::clamp(bsWe / cellPxE, 8.0f, 192.0f);
             float nye = std::clamp(bsHe / cellPxE, 8.0f, 120.0f);
             float nze = std::clamp(bsZe / cellPxE, 6.0f, 64.0f);
             double totale = (double)nxe * (double)nye * (double)nze;
+            float stepPxE = cellPxE;
             if (totale > 262144.0) {
-                const float s3e = std::pow((float)(262144.0 / totale), 1.0f / 3.0f);
-                nxe = std::max(nxe * s3e, 8.0f);
-                nye = std::max(nye * s3e, 8.0f);
-                nze = std::max(nze * s3e, 6.0f);
+                stepPxE = cellPxE * std::pow(totale / 262144.0, 1.0f / 3.0f);
+                nxe = bsWe / stepPxE; nye = bsHe / stepPxE; nze = bsZe / stepPxE;
             }
             ep.uBirdGridEm = {nxe, nye, nze,
                               (float)((size_t)262144 * 8 + (size_t)maxParticles_ * 8)};
+            ep.uBirdGridEmOrg = {rectOKE ? imgContentRect_[0] + imgContentRect_[2] * 0.5f - bsWe * 0.5f
+                                        : env_.boundMinX,
+                                 rectOKE ? imgContentRect_[1] + imgContentRect_[3] * 0.5f - bsHe * 0.5f
+                                        : env_.boundMinY,
+                                 std::min(env_.boundMinZ, -120.0f),
+                                 stepPxE};
         }
         ep.uOceanAlignA = {oceanAlignA_[0], oceanAlignA_[1], oceanAlignA_[2], oceanAlignA_[3]};
         ep.uOceanAlignB = {oceanAlignB_[0], oceanAlignB_[1], oceanAlignB_[2], oceanAlignB_[3]};

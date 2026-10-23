@@ -335,7 +335,7 @@ float getPetalSizeScale(int variantIndex) {
 
 float getBirdSizeBase(int variantIndex) {
     // 风主#10618钦定: 老鹰6, 大雁/白鹤/海鸥/火烈鸟12; 未点名的种(雀/燕/鸽)保持原值
-    // 椋鸟(#2327): 小型鸟(翼展~40cm<鸽65cm)取10, 介于雀8/鸽12
+    // 椋鸟默认大小=5(风主#2327本轮钦定)
     static const float k[10] = {
         8.0f,  // 0 麻雀
         12.0f, // 1 燕子
@@ -344,7 +344,7 @@ float getBirdSizeBase(int variantIndex) {
         12.0f, // 4 白鹤
         12.0f, // 5 鸽子/鸽群
         8.0f,  // 6 雀群=麻雀
-        10.0f, // 7 椋鸟
+        5.0f,  // 7 椋鸟 (风主钦定默认)
         12.0f, // 8 海鸥
         12.0f  // 9 火烈鸟
     };

@@ -65,15 +65,17 @@
         // 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
         // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)
         if(emModeOob==4) oob = false;
-        // 椋鸟7(#2327v7/#10928): 鸟浪允许一半出图 — 通用图边回收会把扫掠
-        // 极端处前缘槽位(锚±607+前壳232≈±839>图边768)误杀=鸟浪前缘不断
-        // 消融+中心重生。放宽到1.25×图域(仅兜底真正失控鸟), 聚群由
-        // chase7×3巡航直追槽位保证。
+        // 椋鸟7出图销毁(风主钦定#10928+本轮判词): 整鸟完全出图(中心越过图片
+        // 边缘+身半径)→life=0即时销毁(d3路径: 格槽释放/配额归还/freeList全不
+        // 变); 半出图允许游走(#10928), 通用屏幕bounds回收兜底。旧版只豁免
+        // 1.25×屏域无图边销毁=出图鸟永久滞留聚成超密团。
         if(emModeOob == 0 && bsvOob5 == 7){
-            float3 relO7 = (pos - (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5)
-                         / max(uBoundsMax.xyz - uBoundsMin.xyz, float3(1.0, 1.0, 1.0));
-            if(abs(relO7.x) < 0.625 && abs(relO7.y) < 0.625 && abs(relO7.z) < 0.625)
-                oob = false;
+            float2 imgH7d = (uImgContent.z > 1.0)
+                ? float2(uImgContent.z, uImgContent.w) * 0.5
+                : float2(768.0, 416.0);
+            float rB7d = abs(p.posSize.w);
+            if(abs(pos.x) > imgH7d.x + rB7d || abs(pos.y) > imgH7d.y + rB7d)
+                life = 0.0;
         }
     }
     // 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
