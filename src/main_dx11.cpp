@@ -4658,12 +4658,11 @@ int main(int argc, char **argv) {
       // （不会触发布料物理 rebuild，已通过 suppressTextureRebuildFrames 抑制）
       {
         double _tHiResStart = platformGetTime();
-        // (#2351 图片交互优先) 拖动/缩放/旋转期间暂停分块上传推进：
-        // 每块 ~8MB 驱动拷贝会挤占交互帧预算；松手后自动恢复（数百 ms
-        // 内完成，期间旧纹理显示内容一致，无视觉损失）。
-        if (!g_viewer.isDragging && !g_viewer.zoomAnimating &&
-            !g_viewer.rotAnimating)
-          pollChunkedTextureUploads();
+        // (#2351 图片交互优先) 拖动/缩放/旋转期间闭闸：Intel 驱动队列归渲染
+        // 独占，worker 的大纹理 DMA 排到松手后进行；消费/收养始终 µs 级每帧执行。
+        setUploadWorkerGate(g_viewer.isDragging || g_viewer.zoomAnimating ||
+                            g_viewer.rotAnimating);
+        pollChunkedTextureUploads();
         pollHiResUpgrade();
         tPending += platformGetTime() - _tHiResStart;
       }
@@ -5187,6 +5186,8 @@ int main(int argc, char **argv) {
       busy::tick();
 
       // 脏标志优化
+      bool frameContentChanged = false;  // (#2351) 主内容/交互变化帧→门控强制放行
+      bool dirtyWasSet = false;          // (#2351) 本帧脏快照(门控跳过时归还,防吞脏)
       {
         bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||
                          g_viewer.isDragging;
@@ -5234,6 +5235,10 @@ int main(int argc, char **argv) {
           std::this_thread::sleep_for(std::chrono::microseconds(500));
           continue;
         }
+        dirtyWasSet = g_viewer.needsUpdate;
+        frameContentChanged = dirtyWasSet || animating || overlayActive ||
+                              hasVisibleCurves || softBodyActive || videoPlaying ||
+                              pendingLoad;
         g_viewer.needsUpdate = false;
       }
 
@@ -5463,10 +5468,13 @@ int main(int argc, char **argv) {
       // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
       // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
 #ifdef _WIN32
-      const bool doRender = dx11RenderDue() && !desktopWallpaperFullyCovered();
+      const bool doRender = dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered();
 #else
-      const bool doRender = dx11RenderDue();
+      const bool doRender = dx11RenderDue(frameContentChanged);
 #endif
+      // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
+      if (dirtyWasSet && !doRender)
+        g_viewer.needsUpdate = true;
       if (doRender) gpuprof::frameBegin(g_dx11.context);
       if (doRender && contentReady && !g_viewer.imageHidden) {
 #ifdef _WIN32

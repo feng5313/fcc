@@ -20,7 +20,6 @@
 #include <algorithm> // std::max/min (#2131 pmode2 自适应due间隔)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <dxgi1_3.h> // IDXGISwapChain2 帧延迟可等待对象 (#9656 pmode2)
-#include <d3d11_4.h> // ID3D11Multithread (#2351 worker上传跨线程保护)
 
 #include <mutex>     // s_lastErrMtx
 #include <atomic>
@@ -662,14 +661,6 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     // 间隔, 仅弱 iGPU 生效) — 本函数是设备唯一创建口, 运行期/gen 两路共用,
     // 包装后全局 g_dx11.device 即包装器, 58 处 Create*Shader 全部自动过门。
     if (SUCCEEDED(hr) && g_dx11.device) {
-        // (#2351) 上传 worker 线程跨线程调用 Map/CreateResource — DX11
-        // runtime 串行化保护(创建线程设置一次, 全设备生效)。
-        ID3D11Multithread* mt = nullptr;
-        if (SUCCEEDED(g_dx11.device->QueryInterface(
-                __uuidof(ID3D11Multithread), (void**)&mt))) {
-            mt->SetMultithreadProtected(TRUE);
-            mt->Release();
-        }
         g_dx11.device = dx11InstallPacedShaderGate(g_dx11.device);
     }
     if (lockWaitMs) *lockWaitMs = (t1 - t0) * 1000.0;
@@ -1857,7 +1848,19 @@ static int presentModeCached() {
 // latency=2 在途上限内阻塞天然节流 (msInPresent 35.7ms=退役等待) 无
 // 积压。轻载(直渲) GPU 秒帧, 无门控则提交超前 DWM 消费复现 88fps 丢
 // 帧+延迟 — 故 effectsDisabled 时保留门控。
-bool dx11RenderDue() {
+bool dx11RenderDue(bool contentChanged) {
+    // (#2351 图片交互优先) 内容变化帧(拖动/缩放/旋转/脏)=强制放行, 最小
+    // 间隔8ms(≈125Hz上限防DWM积压)。DWM停止取帧(遮挡/软件合成信号饿死)时
+    // 普通门控恒false=绘制+Present全跳=画面定格死锁; 强制帧提交后信号
+    // 恢复即回归正常门控节奏。
+    if (contentChanged) {
+        static double s_lastForceT = 0.0;
+        double nowF = platformGetTime();
+        bool force = (nowF - s_lastForceT) >= 0.008;
+        if (force) s_lastForceT = nowF;
+        pkDueFlag() = force;
+        return force;
+    }
     if (presentModeCached() != 2) {
         // (#2316二分定案) 重载档(任一特效开): 门控禁用恒渲染 —
         // pkDueFlag=true 同时放开 dx11Present pmode0 分支的提交门

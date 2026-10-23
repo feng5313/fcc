@@ -103,19 +103,23 @@ public:
   // 上传完成前不得采样上屏）。不可用时返回 INVALID_TEX（调用方回退同步上传）。
   virtual TexHandle createEmptyTexture(int w, int h) { (void)w; (void)h; return INVALID_TEX; }
   // ---- (#2351) worker 线程上传（主线程零大拷贝）----
-  // Intel 实测：主线程 Map(WRITE_DISCARD) 写 16-40MB = 62-146ms/张（驱动
-  // 重分配+页 faults）。worker 线程跑 Create+Map+memcpy（CPU 写驱动内存，
-  // runtime multithread 保护），完成队列回主线程微秒级收养登记。
+  // Intel 实测：主线程/共享 runtime 锁路径 Map 写 16-40MB = 40-146ms/张。
+  // 终局架构=worker 专属设备（同 adapter、专属提交队列，与 mpv/gpu_scene
+  // worker 同构）：CPU memcpy+DMA copy 全在 worker 私有队列完成，主线程只
+  // 收养共享句柄（µs）。GL/无独立设备后端返回 false（调用方回退同步上传）。
   virtual bool uploadSupportsWorkerThread() { return false; }
-  // worker 线程执行：创建 GPU 可见纹理并写入像素，返回 D3D 对象裸指针
-  // （不透明，已 AddRef，所有权移交调用方）；失败返回 nullptr。
+  // worker 线程执行：建纹理+写入像素，返回跨设备共享句柄（不透明）；
+  // 失败返回 nullptr。
   virtual void* workerUploadCreate(const uint8_t* rgba, int w, int h) {
       (void)rgba; (void)w; (void)h; return nullptr;
   }
-  // 主线程执行：把 worker 产出的纹理对象收养进池（建 SRV+登记），返回句柄。
-  virtual TexHandle adoptWorkerTexture(void* d3dTex) {
-      (void)d3dTex; return INVALID_TEX;
+  // 主线程执行：收养共享句柄（OpenSharedResource+建 SRV+入池），返回句柄。
+  virtual TexHandle adoptWorkerTexture(void* sharedHandle) {
+      (void)sharedHandle; return INVALID_TEX;
   }
+  // 未收养的共享条目丢弃：D3D11 legacy shared handle 随设备生命周期，
+  // 无独立释放语义；留给后端实现（默认 no-op）。
+  virtual void releaseWorkerHandle(void* sharedHandle) { (void)sharedHandle; }
 
   // 创建简单四边形网格(4顶点6索引, stride=5: x,y,z,u,v)
   // 用于编辑器2D图层渲染, 避免使用512×512变形网格的巨大开销

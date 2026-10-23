@@ -15,6 +15,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <dxgi.h>      // IDXGIResource/GetSharedHandle (#2351 worker共享句柄)
 #include <d3d11.h>
 #include <d3d11_3.h>
 #include <d3d11_4.h>
@@ -28,6 +29,8 @@
 #include <thread>    // #2228 后台编译派发
 #include <string>
 #include <chrono>    // #2351 staging探针分段计时
+#include <algorithm> // std::min (#2351 分带上传)
+
 
 
 namespace render {
@@ -47,6 +50,34 @@ struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nul
                  bool external=false; };   // F#2173: external=外部SRV直挂条目(纹理/SRV归owner, 本池只登记)
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
 uint32_t g_nextTexId = 1;
+
+// (#2351) worker 上传专属设备（同 adapter、worker 线程专属使用=无跨线程；
+// 私有提交队列使 Map+DMA 不占主线程/runtime 锁 — mpv/gpu_scene worker 同构）。
+static ID3D11Device* g_uploadDev = nullptr;
+static ID3D11DeviceContext* g_uploadCtx = nullptr;
+
+// 懒建 worker 专属设备（仅 worker 线程调用；adapter 与主设备一致）
+static ID3D11Device* ensureUploadDevice() {
+    if (g_uploadDev) return g_uploadDev;
+    if (!g_dx11.device) return nullptr;
+    IDXGIDevice* dxgiDev = nullptr;
+    IDXGIAdapter* ad = nullptr;
+    if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice),
+                                                (void**)&dxgiDev)) && dxgiDev) {
+        dxgiDev->GetAdapter(&ad);
+        dxgiDev->Release();
+    }
+    if (!ad) return nullptr;   // 主设备拿不到 adapter = 无 worker 路径(调用方回退)
+    D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    D3D_FEATURE_LEVEL fl;
+    HRESULT hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        fls, 2, D3D11_SDK_VERSION, &g_uploadDev, &fl, &g_uploadCtx);
+    ad->Release();
+    if (FAILED(hr) || !g_uploadDev) { g_uploadDev = nullptr; return nullptr; }
+    dbgPrint("[上传] worker专属设备已建(私有DMA队列)\n");
+    return g_uploadDev;
+}
 
 // ── 延迟纹理销毁(帧内安全) ──
 // ImGui draw data 本帧录制后引用SRV裸指针; 在ImGui frame内(UI回调/插件render)
@@ -318,43 +349,130 @@ public:
         return (TexHandle)id;
     }
     // ---- (#2351) worker 线程上传实现（见 render_backend.h 声明处说明）----
-    bool uploadSupportsWorkerThread() override { return true; }
+    // (#2351) worker 专属设备的私有提交队列只对硬件 adapter 真并行; WARP/
+    // 软件驱动多设备共享驱动线程池 = 死锁区, 必须回退同步上传路径。
+    bool uploadSupportsWorkerThread() override {
+        static int cached = -1;   // 0=回退同步 1=worker 路径
+        if (cached >= 0) return cached == 1;
+        cached = 0;
+        IDXGIDevice* dxgiDev = nullptr;
+        IDXGIAdapter1* ad = nullptr;
+        ID3D11Device* dev = g_dx11.device;   // paced 包装器 QI 转发 real
+        if (dev && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice),
+                                                 (void**)&dxgiDev)) && dxgiDev) {
+            if (SUCCEEDED(dxgiDev->GetParent(__uuidof(IDXGIAdapter1),
+                                             (void**)&ad)) && ad) {
+                DXGI_ADAPTER_DESC1 d = {};
+                // 项目dxgi头无DeviceType; #2220v3口径 VendorId==0x1414=微软软件栈
+                if (SUCCEEDED(ad->GetDesc1(&d)) && d.VendorId != 0x1414)
+                    cached = 1;
+                ad->Release();
+            }
+            dxgiDev->Release();
+        }
+        return cached == 1;
+    }
     void* workerUploadCreate(const uint8_t* rgba, int w, int h) override {
-        // worker 线程执行(设备已 SetMultithreadProtected)。DYNAMIC=CPU可写
-        // GPU可见; 写完 AddRef 移交(调用方主线程收养)。
+        // worker 线程专属设备（无 runtime 锁=真并行）：复用一块 ≤4MB DYNAMIC
+        // buffer 分带循环 Map→CSR(box)。小批量=Intel WDDM 提交批小，主渲染
+        // 队列不再被单次大 DMA(40MB≈200ms)独占；CPU memcpy 全在 worker。
         if (!rgba || w <= 0 || h <= 0) return nullptr;
+        ID3D11Device* dev = ensureUploadDevice();
+        if (!dev) return nullptr;
+        const UINT rowPitch = (UINT)(w * 4);
+        // 每带行数: ≤4MB（256行×3840≈3.9MB；窄图自适应更多行）
+        int rowsPerBand = (int)((4u * 1024 * 1024) / rowPitch);
+        if (rowsPerBand < 1) rowsPerBand = 1;
+        if (rowsPerBand > h) rowsPerBand = h;
+        const UINT bufBytes = rowPitch * (UINT)rowsPerBand;
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = bufBytes;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        ID3D11Buffer* buf = nullptr;
+        if (FAILED(dev->CreateBuffer(&bd, nullptr, &buf)) || !buf) return nullptr;
         D3D11_TEXTURE2D_DESC td = {};
-        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        // KEYEDMUTEX: worker 建+DMA 后 ReleaseSync 交权, 主设备收养时 AcquireSync
+        // 一次长期持有(此后该纹理只归主设备访问) — 无锁共享(MISC_SHARED)会让
+        // Intel 驱动对跨设备资源每次访问强制同步串行(实测 150-235ms/帧)。
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
         ID3D11Texture2D* tex = nullptr;
-        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &tex)) || !tex)
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) {
+            buf->Release();
             return nullptr;
+        }
         auto t0 = std::chrono::steady_clock::now();
-        D3D11_MAPPED_SUBRESOURCE mp = {};
-        if (SUCCEEDED(g_dx11.context->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-            const uint8_t* src = rgba;
+        for (int y0 = 0; y0 < h; y0 += rowsPerBand) {
+            int band = std::min(rowsPerBand, h - y0);
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (FAILED(g_uploadCtx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp)))
+                break;
+            const uint8_t* src = rgba + (size_t)y0 * rowPitch;
             uint8_t* dst = (uint8_t*)mp.pData;
-            for (int row = 0; row < h; row++) {
-                memcpy(dst, src, (size_t)w * 4);
-                src += (size_t)w * 4;
+            for (int r = 0; r < band; r++) {
+                memcpy(dst, src, rowPitch);
+                src += rowPitch;
                 dst += mp.RowPitch;
             }
-            g_dx11.context->Unmap(tex, 0);
+            g_uploadCtx->Unmap(buf, 0);
+            D3D11_BOX box = {};
+            box.left = 0; box.top = (UINT)y0; box.front = 0;
+            box.right = (UINT)w; box.bottom = (UINT)(y0 + band); box.back = 1;
+            g_uploadCtx->CopySubresourceRegion(tex, 0, 0, (UINT)y0, 0, buf, 0, &box);
         }
-        double ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - t0).count();
-        if (ms > 5.0)
-            dbgPrint("[上传worker] Map %dx%d %.1fms\n", w, h, ms);
-        tex->AddRef();   // 所有权移交调用方
-        return (void*)tex;
+        // 交权给主设备（key=0；INFINITE 安全：本队列刚排空无死锁窗口）
+        {
+            IDXGIKeyedMutex* km = nullptr;
+            if (SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex),
+                                              (void**)&km)) && km) {
+                km->ReleaseSync(0);
+                km->Release();
+            }
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        buf->Release();
+        IDXGIResource* res = nullptr;
+        HANDLE shared = nullptr;
+        if (SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIResource), (void**)&res)) && res) {
+            res->GetSharedHandle(&shared);   // legacy 同进程共享句柄
+            res->Release();
+        }
+        tex->Release();   // worker 设备侧引用释放, 内存由共享管理器随主设备收养存活
+        double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (ms > 20.0)
+            dbgPrint("[上传worker] 分带Map+DMA %dx%d %.1fms (私有设备队列)\n", w, h, ms);
+        return (void*)shared;
     }
-    TexHandle adoptWorkerTexture(void* d3dTex) override {
-        // 主线程收养：登记进池(与 createStreamingTexture 同构, dynamic=true)。
-        if (!d3dTex) return INVALID_TEX;
+    TexHandle adoptWorkerTexture(void* sharedHandle) override {
+        // 主线程收养：OpenSharedResource+AcquireSync(拿回所有权, 此后纹理只归
+        // 主设备访问=无跨设备锁竞争)+建 SRV 入池（µs 级）。
+        if (!sharedHandle) return INVALID_TEX;
+        ID3D11Resource* res = nullptr;
+        if (FAILED(g_dx11.device->OpenSharedResource(
+                (HANDLE)sharedHandle, __uuidof(ID3D11Texture2D), (void**)&res)) || !res)
+            return INVALID_TEX;
+        {
+            IDXGIKeyedMutex* km = nullptr;
+            if (SUCCEEDED(res->QueryInterface(__uuidof(IDXGIKeyedMutex),
+                                              (void**)&km)) && km) {
+                // 试拿 key（worker 队列未排空则超时失败=下帧重试；绝不定长
+                // 等待——Intel 多设备在 driver 内可能互等）
+                HRESULT hrAcq = km->AcquireSync(0, 0);
+                if (FAILED(hrAcq)) {
+                    km->Release();
+                    res->Release();
+                    return INVALID_TEX;   // 未到手：调用方下帧重试
+                }
+                // 到手=长期持有(此后该纹理只归主设备访问), 只放 COM 引用
+                km->Release();
+            }
+        }
         DX11Tex e;
-        e.tex = (ID3D11Texture2D*)d3dTex;   // 接管 worker 移交的引用
+        e.tex = (ID3D11Texture2D*)res;   // 池持有引用
         D3D11_TEXTURE2D_DESC td = {};
         e.tex->GetDesc(&td);
         e.w = (int)td.Width; e.h = (int)td.Height;
@@ -365,10 +483,14 @@ public:
             e.tex->Release();
             return INVALID_TEX;
         }
-        e.dynamic = true;
+        e.dynamic = false;   // 主设备侧 DEFAULT, 只读采样(内容不再变更)
         uint32_t id = g_nextTexId++;
         g_dx11Textures[id] = e;
         return (TexHandle)id;
+    }
+    void releaseWorkerHandle(void* sharedHandle) override {
+        // legacy shared handle 随设备生命周期, 无独立释放语义。
+        (void)sharedHandle;
     }
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);

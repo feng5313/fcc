@@ -117,3 +117,6 @@ int uploadCapDim();
 void pollChunkedTextureUploads();
 /// 指定路径是否有分块上传在飞（pending handler 防重复入队用）
 bool chunkedUploadInFlight(const std::string& path);
+/// (#2351) 交互门控：交互期(拖动/缩放/旋转)闭闸=true，松手开=false；
+/// worker 线程据其让路给渲染（图片交互优先级最高）。
+void setUploadWorkerGate(bool closed);

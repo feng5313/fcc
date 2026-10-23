@@ -80,6 +80,10 @@ std::vector<std::shared_ptr<ChunkedTexJob>> s_chunkJobs;
 std::set<std::string> s_chunkPaths;         // 幂等查重（仅主线程）
 std::condition_variable s_chunkCv;
 bool s_uploadWorkerStarted = false;
+// (#2351 图片交互优先) worker 门控：主循环在交互期(拖动/缩放/旋转)不调用
+// poll；poll 被恢复调用的第一时间开门唤醒 worker。交互期间 Intel 驱动队列
+// 归渲染独占，大纹理 DMA 排到松手后进行（需求原文优先级）。
+std::atomic<bool> s_uploadGate{false};
 
 void uploadWorkerLoop() {
     for (;;) {
@@ -87,6 +91,7 @@ void uploadWorkerLoop() {
         {
             std::unique_lock<std::mutex> lk(s_chunkMu);
             s_chunkCv.wait(lk, []() {
+                if (s_uploadGate.load()) return false;   // 交互期闭闸让路
                 for (auto& j : s_chunkJobs) if (j->state == 0) return true;
                 return false;
             });
@@ -346,7 +351,8 @@ void invalidateTexture(const std::string& path) {
             if (j->state == 0 || j->state == 3) {
                 j->state = 2;   // pending/claimed → cancelled（worker 完成后释放）
             } else if (j->state == 1) {
-                if (j->doneTex) ((IUnknown*)j->doneTex)->Release();
+                if (j->doneTex && render::g_backend)
+                    render::g_backend->releaseWorkerHandle(j->doneTex);
                 j->state = 5;   // 已产出未收养 → 本处终结
             }
         }
@@ -420,6 +426,13 @@ GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
                      true, ++g_accessCounter};
 }
 
+// (#2351) 交互门控：主循环设置——交互(拖动/缩放/旋转)期间闭闸，松手即开
+// （唤醒 worker 补做 DMA）。渲染帧优先占用 Intel 驱动队列（需求原文优先级）。
+void setUploadWorkerGate(bool closed) {
+    bool was = s_uploadGate.exchange(closed);
+    if (was && !closed) s_chunkCv.notify_all();
+}
+
 void pollChunkedTextureUploads() {
     // 消费 worker 完成队列 → 主线程收养登记（µs）。观众已切走的未认领
     // job 标 cancelled（worker 跑完直接释放，省显存）。GL 等不支持 worker
@@ -441,7 +454,10 @@ void pollChunkedTextureUploads() {
     }
     for (auto& j : done) {
         render::TexHandle th = render::g_backend->adoptWorkerTexture(j->doneTex);
-        if (th == render::INVALID_TEX) continue;   // 收养失败：下帧重试
+        if (th == render::INVALID_TEX) {   // 收养失败：保留供下帧重试
+            dbgPrint("[收养] 失败: %s %dx%d\n", j->path.c_str(), j->w, j->h);
+            continue;
+        }
         // 观众已切走：直接释放（不登记）
         if (j->path != g_viewer.currentSource &&
             j->path != g_viewer.pendingImagePath) {
@@ -479,11 +495,9 @@ void pollChunkedTextureUploads() {
         for (size_t i = 0; i < s_chunkJobs.size();) {
             int st = s_chunkJobs[i]->state;
             if (st == 2 || st == 4 || st == 5) {
-                // cancelled 但 worker 已产出纹理 → 主线程释放（µs）
-                if (st == 2 && s_chunkJobs[i]->doneTex) {
-                    // D3D 指针释放须在 DX11 后端侧；未收养直接 Release
-                    ((IUnknown*)s_chunkJobs[i]->doneTex)->Release();
-                }
+                // cancelled 但 worker 已产出 → 后端释放共享条目
+                if (st == 2 && s_chunkJobs[i]->doneTex && render::g_backend)
+                    render::g_backend->releaseWorkerHandle(s_chunkJobs[i]->doneTex);
                 s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
             } else {
                 ++i;
