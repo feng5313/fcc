@@ -14,6 +14,14 @@
   **`fcc-setup-<M.m.b>-x64.exe`**（CMake 自动生成该名——asset 名不含 `v` 前缀，
   updater 按此规则匹配）
 - [ ] 安装包手工安装一遍：向导 → 装完启动 → 卸载器清单完整
+- [ ] 杀软（#2362）：Defender **云 ML 按哈希**误报（案例 Program:Win32/Contebrew.A!ml，
+      ThreatID 251873）——同一二进制某构建命中、重编译换哈希即脱钩（2026-10-24 实测
+      全家产物新哈希全干净）。发布新包后本机 `MpCmdRun -Scan -ScanType 3 -File <安装包>`
+      自测；若命中，用 https://www.microsoft.com/en-us/wdsi/filesubmission 提交误报
+      （仅对该哈希生效）。长期少发版可选购买签名证书（个人可用 Azure Trusted Signing，
+      Sign CLI 已装）；build.bat 已接签名钩子：`set FCC_TS_VAULT/FCC_TS_CERT`（Trusted
+      Signing，epyc 需代理）或 `set FCC_SIGN_PFX[+FCC_SIGN_PWD]`（signtool，TSA 可达），
+      配置后 install 末尾自动 SHA256+RFC3161 签名，未配置仅警告跳过
 
 ## 2. Release body 模板（`sha256:` 行必填）
 

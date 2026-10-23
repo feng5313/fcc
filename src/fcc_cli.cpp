@@ -1,4 +1,5 @@
 // fcc_cli.cpp - 命令行代理：将参数传递给 fcc.exe，通过管道捕获其 stdout/stderr 并输出到控制台
+// (#2362) AV-bait rebuild trigger line - comment only; changes PE hash.
 // 编译为 CONSOLE 子系统（与 fcc.exe 的 WIN32 子系统不同），以便在终端中显示输出。
 //
 // ⚠️ 注意：fcc_cli 只是代理，非必要不要修改！原则上应该直接修改 fcc.exe (main_dx11.cpp)。

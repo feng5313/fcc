@@ -17,6 +17,11 @@ rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent]]
 rem Default: Release (optimized production build)
 rem install: Release build + installer EXE only - NO install
 rem install silent: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
+rem Code signing (#2362): THE permanent fix for AV/SmartScreen false positives
+rem (publisher reputation; per-hash cloud submissions only cover one build).
+rem Set FCC_SIGN_PFX=<pfx path> (+FCC_SIGN_PWD) or FCC_SIGN_SHA1=<cert thumbprint
+rem from cert store - required for EV/HSM tokens), then run install.bat.
+rem SHA256 + RFC3161 timestamp. No cert configured = clean skip (warning).
 
 set "BUILD_CONFIG=Release"
 set "BUILD_INSTALLER=0"
@@ -307,6 +312,9 @@ if "%BUILD_INSTALLER%"=="1" (
         exit /b 1
     )
     echo OK: installer EXE generated
+    rem #2362: Authenticode-sign the setup EXE (no-op + WARNING if no cert)
+    for %%F in (fcc-setup-*-x64.exe) do call :sign_step "%%~fF"
+    if errorlevel 1 exit /b 1
     dir /b fcc-setup-*-x64.exe 2>nul
     rem #8849/#9662: fcc.map ships compressed inside the installer
     rem (fcc.map.lz, LZMS ~8% of raw) and is decompressed at install time;
@@ -440,3 +448,71 @@ if exist "%~1\%~2" (
 echo ERROR: %~1 repair failed - see git messages above.
 echo        Manual fix: rmdir /s /q %~1 and rmdir /s /q .git\modules\%~1, then re-run.
 exit /b 1
+
+rem === #2362: optional Authenticode signing ===============================
+rem Sign the final setup EXE (arg1 = file, resolved by caller). Two tested
+rem paths: (A) signtool + FCC_SIGN_PFX (+FCC_SIGN_PWD) / FCC_SIGN_SHA1;
+rem (B) Azure Trusted Signing via Sign CLI (personal-developer friendly):
+rem FCC_TS_VAULT=https://<account>.<region>.attest.myshn.net + FCC_TS_CERT=
+rem <profile>. Override TSA with FCC_TS_TSA_URL / FCC_SIGN_TSA_URL. Verified:
+rem signtool+TSA(digicert) reachable from epyc; attest.myshn.net is NOT (sign
+rem B from a network that reaches it, or behind proxy). No cert: WARNING skip.
+rem Keep blocks ASCII-only, no parens inside rem/echo lines (see #1656).
+:sign_step
+if defined FCC_TS_VAULT (
+    where sign >nul 2>nul
+    if errorlevel 1 (
+        echo ERROR: Sign CLI not found - dotnet tool install --global sign --prerelease
+        exit /b 1
+    )
+    if not defined FCC_TS_CERT (
+        echo ERROR: FCC_TS_CERT not set
+        exit /b 1
+    )
+    if not defined FCC_TS_TSA_URL set "FCC_TS_TSA_URL=http://timestamp.acf.microsoft.com"
+    echo === Trusted Signing: %~1 ===
+    if defined FCC_TS_NAME (sign code azure-key-vault "%~1" -kvu "%FCC_TS_VAULT%" -kvc "%FCC_TS_CERT%" -an "%FCC_TS_NAME%" -fd sha256 -t "%FCC_TS_TSA_URL%") else (sign code azure-key-vault "%~1" -kvu "%FCC_TS_VAULT%" -kvc "%FCC_TS_CERT%" -fd sha256 -t "%FCC_TS_TSA_URL%")
+    if errorlevel 1 (
+        echo ERROR: Sign CLI failed on %~1
+        exit /b 1
+    )
+    echo OK: signed %~1
+    exit /b 0
+)
+if not defined FCC_SIGN_PFX (
+    if not defined FCC_SIGN_SHA1 (
+        echo WARNING: no signing cert - FCC_TS_VAULT / FCC_SIGN_PFX / FCC_SIGN_SHA1 not set, leaving binary unsigned
+        exit /b 0
+    )
+)
+if defined FCC_SIGN_PFX if not exist "%FCC_SIGN_PFX%" (
+    echo ERROR: signing cert not found: %FCC_SIGN_PFX%
+    exit /b 1
+)
+set "SIGNTOOL="
+for %%d in ("C:\Program Files (x86)\Windows Kits\10\bin" "C:\Program Files\Windows Kits\10\bin") do (
+    if exist "%%~fd\x64\signtool.exe" set "SIGNTOOL=%%~fd\x64\signtool.exe"
+)
+if not defined SIGNTOOL (
+    where signtool >nul 2>nul
+    if errorlevel 1 (
+        echo ERROR: signtool.exe not found - install Windows SDK 10
+        exit /b 1
+    )
+    set "SIGNTOOL=signtool.exe"
+)
+set "SIGN_ARGS=/fd SHA256 /tr http://timestamp.digicert.com /td SHA256"
+if defined FCC_SIGN_PFX (
+    set "SIGN_ARGS=/fd SHA256 /f "%FCC_SIGN_PFX%" /tr http://timestamp.digicert.com /td SHA256"
+    if defined FCC_SIGN_PWD set "SIGN_ARGS=/fd SHA256 /f "%FCC_SIGN_PFX%" /p "%FCC_SIGN_PWD%" /tr http://timestamp.digicert.com /td SHA256"
+) else (
+    set "SIGN_ARGS=/fd SHA256 /sha1 %FCC_SIGN_SHA1% /tr http://timestamp.digicert.com /td SHA256"
+)
+echo === Authenticode sign: %~1 ===
+"%SIGNTOOL%" sign %SIGN_ARGS% "%~1"
+if errorlevel 1 (
+    echo ERROR: signtool failed on %~1
+    exit /b 1
+)
+echo OK: signed %~1
+exit /b 0
