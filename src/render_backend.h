@@ -102,6 +102,20 @@ public:
   // 创建无初始数据的空纹理（内容未定义，仅作分块上传目标，
   // 上传完成前不得采样上屏）。不可用时返回 INVALID_TEX（调用方回退同步上传）。
   virtual TexHandle createEmptyTexture(int w, int h) { (void)w; (void)h; return INVALID_TEX; }
+  // ---- (#2351) worker 线程上传（主线程零大拷贝）----
+  // Intel 实测：主线程 Map(WRITE_DISCARD) 写 16-40MB = 62-146ms/张（驱动
+  // 重分配+页 faults）。worker 线程跑 Create+Map+memcpy（CPU 写驱动内存，
+  // runtime multithread 保护），完成队列回主线程微秒级收养登记。
+  virtual bool uploadSupportsWorkerThread() { return false; }
+  // worker 线程执行：创建 GPU 可见纹理并写入像素，返回 D3D 对象裸指针
+  // （不透明，已 AddRef，所有权移交调用方）；失败返回 nullptr。
+  virtual void* workerUploadCreate(const uint8_t* rgba, int w, int h) {
+      (void)rgba; (void)w; (void)h; return nullptr;
+  }
+  // 主线程执行：把 worker 产出的纹理对象收养进池（建 SRV+登记），返回句柄。
+  virtual TexHandle adoptWorkerTexture(void* d3dTex) {
+      (void)d3dTex; return INVALID_TEX;
+  }
 
   // 创建简单四边形网格(4顶点6索引, stride=5: x,y,z,u,v)
   // 用于编辑器2D图层渲染, 避免使用512×512变形网格的巨大开销

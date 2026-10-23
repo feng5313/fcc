@@ -306,6 +306,59 @@ public:
         g_dx11Textures[id] = e;
         return (TexHandle)id;
     }
+    // ---- (#2351) worker 线程上传实现（见 render_backend.h 声明处说明）----
+    bool uploadSupportsWorkerThread() override { return true; }
+    void* workerUploadCreate(const uint8_t* rgba, int w, int h) override {
+        // worker 线程执行(设备已 SetMultithreadProtected)。DYNAMIC=CPU可写
+        // GPU可见; 写完 AddRef 移交(调用方主线程收养)。
+        if (!rgba || w <= 0 || h <= 0) return nullptr;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        ID3D11Texture2D* tex = nullptr;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &tex)) || !tex)
+            return nullptr;
+        auto t0 = std::chrono::steady_clock::now();
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            const uint8_t* src = rgba;
+            uint8_t* dst = (uint8_t*)mp.pData;
+            for (int row = 0; row < h; row++) {
+                memcpy(dst, src, (size_t)w * 4);
+                src += (size_t)w * 4;
+                dst += mp.RowPitch;
+            }
+            g_dx11.context->Unmap(tex, 0);
+        }
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count();
+        if (ms > 5.0)
+            dbgPrint("[上传worker] Map %dx%d %.1fms\n", w, h, ms);
+        tex->AddRef();   // 所有权移交调用方
+        return (void*)tex;
+    }
+    TexHandle adoptWorkerTexture(void* d3dTex) override {
+        // 主线程收养：登记进池(与 createStreamingTexture 同构, dynamic=true)。
+        if (!d3dTex) return INVALID_TEX;
+        DX11Tex e;
+        e.tex = (ID3D11Texture2D*)d3dTex;   // 接管 worker 移交的引用
+        D3D11_TEXTURE2D_DESC td = {};
+        e.tex->GetDesc(&td);
+        e.w = (int)td.Width; e.h = (int)td.Height;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format;
+        svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) {
+            e.tex->Release();
+            return INVALID_TEX;
+        }
+        e.dynamic = true;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) {

@@ -34,6 +34,8 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include <cmath>
 #include <set>
 #include <thread>
+#include <condition_variable>  // #2351 worker上传队列
+
 
 // ============================================================================
 // 像素缓存（解码的 RGBA，预加载器和主线程共享）
@@ -61,18 +63,51 @@ std::string g_prevSource;
 // 数据结构定义前置：invalidateTexture(下方)需要取消在飞 job；
 // 管线函数（startChunkedUpload/pollChunkedTextureUploads）在 uploadPixelData 附近。
 namespace {
-constexpr size_t kChunkedTexThreshold = 4 * 1024 * 1024;  // >4MB 走延后上传
+
+constexpr size_t kChunkedTexThreshold = 4 * 1024 * 1024;  // >4MB 走 worker 上传
 struct ChunkedTexJob {
     std::string path;
-    unsigned int texId = 0;
     int w = 0, h = 0;
     int origW = 0, origH = 0;
     bool downsampled = false;
-    std::shared_ptr<std::vector<uint8_t>> pixels;  // 与 pixelCache 共享引用
+    std::shared_ptr<std::vector<uint8_t>> pixels;  // 与 pixelCache 共享引用（只读）
     std::chrono::steady_clock::time_point tStart;
+    void* doneTex = nullptr;   // worker 产出 D3D 纹理裸指针（已 AddRef 移交）
+    int state = 0;             // 0=pending 1=done 2=cancelled(main) 3=claimed(worker)
 };
-std::vector<ChunkedTexJob> s_chunkJobs;      // 仅主线程访问
-std::set<std::string> s_chunkPaths;
+std::mutex s_chunkMu;                       // job 表/队列（worker+主线程）
+std::vector<std::shared_ptr<ChunkedTexJob>> s_chunkJobs;
+std::set<std::string> s_chunkPaths;         // 幂等查重（仅主线程）
+std::condition_variable s_chunkCv;
+bool s_uploadWorkerStarted = false;
+
+void uploadWorkerLoop() {
+    for (;;) {
+        std::shared_ptr<ChunkedTexJob> job;
+        {
+            std::unique_lock<std::mutex> lk(s_chunkMu);
+            s_chunkCv.wait(lk, []() {
+                for (auto& j : s_chunkJobs) if (j->state == 0) return true;
+                return false;
+            });
+            for (auto& j : s_chunkJobs)
+                if (j->state == 0) { job = j; j->state = 3; break; }
+        }
+        if (!job || !render::g_backend) continue;
+        // worker 线程执行大拷贝（runtime multithread 保护, 见 dx11_context）
+        void* t = render::g_backend->workerUploadCreate(
+            job->pixels->data(), job->w, job->h);
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        if (t) { job->doneTex = t; job->state = 1; }
+        else   { job->state = 4; }   // 失败：主线程 poll 回退处理
+    }
+}
+
+void ensureUploadWorker() {
+    if (s_uploadWorkerStarted) return;
+    s_uploadWorkerStarted = true;
+    std::thread(uploadWorkerLoop).detach();
+}
 }  // namespace
 
 // ============================================================================
@@ -293,17 +328,19 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 
 void invalidateTexture(const std::string& path) {
     if (path.empty()) return;
-    // 取消在飞分块上传 job（否则完成后会把已销毁的死纹理 id 登记进缓存）
-    for (size_t i = 0; i < s_chunkJobs.size();) {
-        if (s_chunkJobs[i].path == path) {
-            if (render::g_backend)
-                render::g_backend->destroyTexture(
-                    (render::TexHandle)s_chunkJobs[i].texId);
-            s_chunkPaths.erase(s_chunkJobs[i].path);
-            s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
-            continue;
+    // 取消在飞 worker 上传 job（poll 负责终结态清理）；已产出未收养的直接释放
+    {
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        for (auto& j : s_chunkJobs) {
+            if (j->path != path) continue;
+            if (j->state == 0 || j->state == 3) {
+                j->state = 2;   // pending/claimed → cancelled（worker 完成后释放）
+            } else if (j->state == 1) {
+                if (j->doneTex) ((IUnknown*)j->doneTex)->Release();
+                j->state = 5;   // 已产出未收养 → 本处终结
+            }
         }
-        ++i;
+        s_chunkPaths.erase(path);
     }
     auto it = g_textureCache.find(path);
     if (it != g_textureCache.end()) {
@@ -340,92 +377,108 @@ int uploadCapDim() {
 // Map(WRITE_DISCARD) 全量写入（视频帧同款路径，40MB≈10ms 单帧）→
 // 登记缓存、由调用方统一切换上屏。上传期间旧纹理继续显示
 // （内容一致仅分辨率更高），画面零冻结。
-// （数据结构 ChunkedTexJob/s_chunkJobs 见文件前部前置定义）
-namespace {
+// （数据结构 ChunkedTexJob/s_chunkJobs/worker 见文件前部前置定义）
 
-// 启动（或复用在飞的）延后上传。返回 uploading=true 的 GLTexture；
-// 后端不支持/创建失败返回 id=0（调用方回退同步上传）。
+// 启动（或复用在飞的）worker 上传。返回 uploading=true 的 GLTexture；
+// 后端不支持 worker 上传时返回 {}（调用方回退同步上传）。仅主线程调用。
 GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
                              int w, int h) {
     for (const auto& j : s_chunkJobs) {
-        if (j.path == path) {  // 幂等：pending handler 每帧重查
-            return GLTexture{j.texId, j.w, j.h, j.origW, j.origH,
-                             j.downsampled, true, ++g_accessCounter};
+        if (j->path == path) {  // 幂等：pending handler 每帧重查
+            return GLTexture{0, w, h, j->origW, j->origH, j->downsampled,
+                             true, ++g_accessCounter};
         }
     }
-    if (!render::g_backend) return {};
-    // DYNAMIC 纹理（GPU 可见内存）+ Map(WRITE_DISCARD) 全量写入 = 视频帧
-    // 同款路径（实测预算内 8-33ms）。job 排队把上传延到非交互帧；VRAM
-    // 字节预算（evictTextures）保证不越 dedicated 溢出——spill 才是
-    // Intel 驱动地狱化的根源（#2351 xin 实测，超预算时数百 ms~2s）。
-    render::TexHandle th = render::g_backend->createStreamingTexture(w, h);
-    if (th == render::INVALID_TEX) return {};
-    ChunkedTexJob j;
-    j.path = path;
-    j.texId = (unsigned int)th;
-    j.w = w; j.h = h;
-    j.origW = (pd.origW > 0 ? pd.origW : pd.w);
-    j.origH = (pd.origH > 0 ? pd.origH : pd.h);
-    j.downsampled = pd.downsampled;
-    j.pixels = pd.pixels;
-    j.tStart = std::chrono::steady_clock::now();
-    s_chunkJobs.push_back(std::move(j));
+    if (!render::g_backend || !render::g_backend->uploadSupportsWorkerThread())
+        return {};
+    ensureUploadWorker();
+    auto j = std::make_shared<ChunkedTexJob>();
+    j->path = path;
+    j->w = w; j->h = h;
+    j->origW = (pd.origW > 0 ? pd.origW : pd.w);
+    j->origH = (pd.origH > 0 ? pd.origH : pd.h);
+    j->downsampled = pd.downsampled;
+    j->pixels = pd.pixels;
+    j->tStart = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        s_chunkJobs.push_back(j);
+    }
     s_chunkPaths.insert(path);
-    return GLTexture{(unsigned int)th, w, h,
-                     (pd.origW > 0 ? pd.origW : pd.w),
-                     (pd.origH > 0 ? pd.origH : pd.h),
-                     pd.downsampled, true, ++g_accessCounter};
+    s_chunkCv.notify_all();
+    return GLTexture{0, w, h, j->origW, j->origH, j->downsampled,
+                     true, ++g_accessCounter};
 }
-}  // namespace
 
 void pollChunkedTextureUploads() {
-    if (s_chunkJobs.empty()) return;
-    if (!render::g_backend) {
-        s_chunkJobs.clear();
-        s_chunkPaths.clear();
-        return;
+    // 消费 worker 完成队列 → 主线程收养登记（µs）。观众已切走的未认领
+    // job 标 cancelled（worker 跑完直接释放，省显存）。GL 等不支持 worker
+    // 上传的后端不会有条目入列（startChunkedUpload 返回 {}），本函数空转。
+    std::vector<std::shared_ptr<ChunkedTexJob>> done;
+    const bool current = false; (void)current;
+    {
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        if (s_chunkJobs.empty()) return;
+        for (auto& j : s_chunkJobs) {
+            if (j->state == 0 &&
+                j->path != g_viewer.currentSource &&
+                j->path != g_viewer.pendingImagePath) {
+                j->state = 2;   // 取消未认领的半成品
+            }
+            if (j->state == 1) done.push_back(j);
+        }
+        for (auto& j : done) j->state = 5;   // 本帧已处理，移出认领
     }
-    auto tPoll0 = std::chrono::steady_clock::now();   // 本帧执行耗时(区分排队/执行)
-    for (size_t i = 0; i < s_chunkJobs.size();) {
-        auto& j = s_chunkJobs[i];
-        // 观众已切走（既非当前图也非待上图谱）：丢弃半成品，省 GPU 带宽
-        if (j.path != g_viewer.currentSource &&
-            j.path != g_viewer.pendingImagePath) {
-            render::g_backend->destroyTexture((render::TexHandle)j.texId);
-            s_chunkPaths.erase(j.path);
-            s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
+    for (auto& j : done) {
+        render::TexHandle th = render::g_backend->adoptWorkerTexture(j->doneTex);
+        if (th == render::INVALID_TEX) continue;   // 收养失败：下帧重试
+        // 观众已切走：直接释放（不登记）
+        if (j->path != g_viewer.currentSource &&
+            j->path != g_viewer.pendingImagePath) {
+            render::g_backend->destroyTexture(th);
+            std::lock_guard<std::mutex> lk(s_chunkMu);
+            s_chunkPaths.erase(j->path);
             continue;
         }
-        // 每帧至多完成 1 个实际上传（DYNAMIC Map 直写=视频同款路径；VRAM
-        // 预算内本底 ms 级）。丢弃处理不占预算。调用方在交互期间暂停本函数。
-        render::g_backend->updateTextureData((render::TexHandle)j.texId,
-                                             j.pixels->data(), j.w, j.h);
         // 完成：登记缓存（与 uploadPixelData 尾部一致）
-        GLTexture t{j.texId, j.w, j.h, j.origW, j.origH,
-                    j.downsampled, false, ++g_accessCounter};
+        GLTexture t{(unsigned int)th, j->w, j->h, j->origW, j->origH,
+                    j->downsampled, false, ++g_accessCounter};
         {
             std::lock_guard<std::mutex> lock(g_textureMutex);
-            g_textureCache[j.path] = t;
+            g_textureCache[j->path] = t;
             evictTextures(g_viewer.currentSource, g_prevSource);
         }
         if (render::g_backend) {
             std::lock_guard<std::mutex> lk(g_texMutex3D);
             render::CachedTex ct;
-            ct.handle = (render::TexHandle)t.id;
+            ct.handle = th;
             ct.w = t.w; ct.h = t.h;
-            g_texCache3D[j.path] = ct;
+            g_texCache3D[j->path] = ct;
         }
         double ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - j.tStart)
+                        std::chrono::steady_clock::now() - j->tStart)
                         .count();
-        double msExec = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - tPoll0)
-                        .count();
-        dbgPrint("[纹理上传] 延后完成: %s %dx%d (全程%.0fms 本帧执行%.1fms DYNAMIC直写)\n",
-                 j.path.c_str(), t.w, t.h, ms, msExec);
-        s_chunkPaths.erase(j.path);
-        s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
-        break;  // 本帧上传预算已用完（每帧至多 1 个实际上传）
+        dbgPrint("[纹理上传] 完成: %s %dx%d (全程%.0fms worker直写+主线程收养)\n",
+                 j->path.c_str(), t.w, t.h, ms);
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        s_chunkPaths.erase(j->path);
+    }
+    // 清理已终结的 job（done=5 / cancelled=2且worker未认领 / failed=4）
+    {
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        for (size_t i = 0; i < s_chunkJobs.size();) {
+            int st = s_chunkJobs[i]->state;
+            if (st == 2 || st == 4 || st == 5) {
+                // cancelled 但 worker 已产出纹理 → 主线程释放（µs）
+                if (st == 2 && s_chunkJobs[i]->doneTex) {
+                    // D3D 指针释放须在 DX11 后端侧；未收养直接 Release
+                    ((IUnknown*)s_chunkJobs[i]->doneTex)->Release();
+                }
+                s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
+            } else {
+                ++i;
+            }
+        }
     }
 }
 
@@ -448,7 +501,7 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         if (upW <= uploadCap && upH <= uploadCap &&
             (size_t)upW * upH * 4 > kChunkedTexThreshold && render::g_backend) {
             GLTexture t = startChunkedUpload(path, pd, upW, upH);
-            if (t.id) return t;  // uploading=true；后端不支持则回退同步
+            if (t.uploading) return t;  // 已入队worker；后端不支持则回退同步
         }
 #endif
     }

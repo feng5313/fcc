@@ -20,6 +20,8 @@
 #include <algorithm> // std::max/min (#2131 pmode2 自适应due间隔)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <dxgi1_3.h> // IDXGISwapChain2 帧延迟可等待对象 (#9656 pmode2)
+#include <d3d11_4.h> // ID3D11Multithread (#2351 worker上传跨线程保护)
+
 #include <mutex>     // s_lastErrMtx
 #include <atomic>
 #include <thread>
@@ -659,8 +661,17 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     // (#2281 C2) 设备成功创建后挂错峰门包装器(建着色器对象串行+自适应
     // 间隔, 仅弱 iGPU 生效) — 本函数是设备唯一创建口, 运行期/gen 两路共用,
     // 包装后全局 g_dx11.device 即包装器, 58 处 Create*Shader 全部自动过门。
-    if (SUCCEEDED(hr) && g_dx11.device)
+    if (SUCCEEDED(hr) && g_dx11.device) {
+        // (#2351) 上传 worker 线程跨线程调用 Map/CreateResource — DX11
+        // runtime 串行化保护(创建线程设置一次, 全设备生效)。
+        ID3D11Multithread* mt = nullptr;
+        if (SUCCEEDED(g_dx11.device->QueryInterface(
+                __uuidof(ID3D11Multithread), (void**)&mt))) {
+            mt->SetMultithreadProtected(TRUE);
+            mt->Release();
+        }
         g_dx11.device = dx11InstallPacedShaderGate(g_dx11.device);
+    }
     if (lockWaitMs) *lockWaitMs = (t1 - t0) * 1000.0;
     if (devMs) *devMs = (t2 - t1) * 1000.0;
     return hr;
