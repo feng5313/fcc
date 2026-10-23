@@ -1739,9 +1739,15 @@ void debugServerCaptureFrameTick() {
         // 中转(dx11UseDirectBackbuf, 与aq::effectsDisabled()同源判定) — 此时
         // sceneTex为旧帧/初始黑, default变体同样改用backbuffer(本帧完整内容,
         // Present前时点含UI; imgRect裁剪像素域与sceneTex一致)。
+        // (#2356) WARP例外: 快速渲染模式(g_fastRenderMode, BasicRenderDriver/
+        // FL<11_0触发)下 dx11UseDirectBackbuf() 恒false — 渲染/composite/UI全在
+        // sceneTex, dx11Present走回读+UPLW从不上屏 → backbuffer从不被写入(全零),
+        // 且该模式特效恒锁定"无"(effectsDisabled()==true) → 必误选backbuffer,
+        // 抓出全黑图。数据源强制回落sceneTex(含场景+UI, 与UPLW呈现内容一致)。
         s_copySubmitT = steadyNow();
         const bool useBackbuffer =
-            fullFrame || aq::effectsDisabled();  // #2329 直渲路径数据源适配
+            !g_fastRenderMode &&  // #2356 WARP: backbuffer无内容, 必用sceneTex
+            (fullFrame || aq::effectsDisabled());  // #2329 直渲路径数据源适配
         ID3D11Texture2D* srcTex = nullptr;
         if (useBackbuffer) {
             HRESULT hrb =
@@ -1906,30 +1912,35 @@ void debugServerCaptureFrameTick() {
         }
     }
     if (!hit) { uiWinFail("window not found (GET /ui_windows 列出全部)"); return; }
-    if (!dx.swapChain || !dx.device || !dx.context) {
+    if (!dx.device || !dx.context ||
+        (!dx.swapChain && !g_fastRenderMode)) {
         uiWinFail("d3d not ready"); return;
     }
+    // (#2356) 数据源: 正常路径=backbuffer(含ImGui层, 本tick在Present前的
+    // 完整帧时点); WARP快速渲染模式(g_fastRenderMode)下UI全画在sceneTex、
+    // dx11Present走回读+UPLW从不写backbuffer → 取sceneTex(与呈现内容一致)。
     ID3D11Texture2D* bb = nullptr;
-    if (FAILED(dx.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&bb)) ||
-        !bb) {
+    if (g_fastRenderMode) {
+        if (!dx.sceneTex) { uiWinFail("sceneTex not ready"); return; }
+        bb = dx.sceneTex;
+        bb->AddRef();   // 统一生命周期(下方Release)
+    } else if (FAILED(dx.swapChain->GetBuffer(0, IID_ID3D11Texture2D_,
+                                              (void**)&bb)) || !bb) {
         uiWinFail("GetBuffer failed"); return;
     }
     D3D11_TEXTURE2D_DESC d;
     bb->GetDesc(&d);
     const int W = (int)d.Width, H = (int)d.Height;
-    // 窗口矩形(ImGui 坐标=客户区像素) → 夹取到 backbuffer
+    // 窗口矩形(ImGui 坐标=客户区像素) → 夹取到源纹理
     int rx = (int)hit->Pos.x, ry = (int)hit->Pos.y;
     int rw = (int)hit->Size.x, rh = (int)hit->Size.y;
-    bb->Release();
     if (rx < 0) { rw += rx; rx = 0; }
     if (ry < 0) { rh += ry; ry = 0; }
     if (rw > W - rx) rw = W - rx;
     if (rh > H - ry) rh = H - ry;
-    if (rw <= 0 || rh <= 0) { uiWinFail("window off-screen"); return; }
-    bb = nullptr;
-    if (FAILED(dx.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&bb)) ||
-        !bb) {
-        uiWinFail("GetBuffer failed"); return;
+    if (rw <= 0 || rh <= 0) {
+        bb->Release();
+        uiWinFail("window off-screen"); return;
     }
     D3D11_TEXTURE2D_DESC sd = d;
     sd.Width = (UINT)rw; sd.Height = (UINT)rh;

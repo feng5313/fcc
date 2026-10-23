@@ -1,12 +1,15 @@
 
 // ============================================================================
-// ps_light.hlsl — 全屏场景光照 pass (#2341)
+// ps_light.hlsl — 场景光照 pass (#2341)
 // sceneLight (#9631 场景光照评分) 从 ps_sky 迁出为独立 pass:
 // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
 // scissor 边缘不连续 — 夜间天际线以下暗带 + bbox 底边水平台阶
 // (风主令 #10974 "星空暗部溢出线框" 根因)。光照是场景渲染的组成部分,
-// 覆盖全屏 (含天空/水面线框外), 不受天空合成 scissor 裁剪; ps_sky 纯
-// 天空合成, scene 直通已光照内容。
+// 图片内全域覆盖 (含天空/水面线框外), 不受天空合成 scissor 裁剪; ps_sky
+// 纯天空合成, scene 直通已光照内容。
+// #2364 风主令: 光照域 = 图片内部 (刚性 pixelToImageUV∈[0,1], 与 ps_sky
+// 天空合成门控同源) — 图片外阴影边距带/桌面背景是观看环境, 不受图片内
+// 世界昼夜光照影响 (旧全屏版误伤: 夜间阴影区同步压暗)。
 // t0 = g_dx11.sceneTex (图片渲染原样); 输出写天空模块 scene RT。
 // ============================================================================
 #include "hlsl/common/sky_common.hlsl"
@@ -35,11 +38,24 @@ cbuffer CB : register(b0) {
 #define lightInfl    r9.y
 #define flashI       r9.z
 #define dayF         r7.z
+#define imageCenter  r0.xy
+#define imageDisp    r0.zw
+#define cosSin       r1.xy
 
 Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
 Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+// 屏幕像素 → 图片 UV (与 ps_sky 同一 ImageXform 刚性矩形; 图片边界即
+// 光照域边界 — 软体 deform 与 ps_sky 门控同样作用于此判定之后)
+float2 pixelToImageUV(float2 px) {
+    float2 d = px - imageCenter;
+    float2 l = float2(cosSin.x * d.x + cosSin.y * d.y,
+                      -cosSin.y * d.x + cosSin.x * d.y);
+    return float2(l.x / max(imageDisp.x, 1e-3) + 0.5,
+                  l.y / max(imageDisp.y, 1e-3) + 0.5);
+}
 
 // 场景光照评分 (#9631, 自 ps_sky 原样迁出): 时间/天气导致的明暗/颜色
 // 影响全图。gamma 往返保持照片反差特性, 不走 ACES。
@@ -97,5 +113,10 @@ float3 sceneLight(float3 disp) {
 
 float4 main(PS_IN i) : SV_Target {
     float4 s = sceneTex.Sample(samp, i.uv);
+    // #2364 风主令: 光照域 = 图片内部 (iuv∈[0,1], 与 ps_sky 天空合成门控
+    // 同一刚性矩形)。图片 quad 外的阴影边距带/桌面背景属于观看环境, 不受
+    // 图片内世界昼夜光照影响; 全屏图片时 iuv 覆盖全屏, 行为与全屏版一致
+    float2 iuv = pixelToImageUV(i.pos.xy);
+    if (any(iuv < 0.0) || any(iuv > 1.0)) return s;
     return float4(sceneLight(s.rgb), s.a);
 }

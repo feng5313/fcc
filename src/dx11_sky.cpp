@@ -1855,13 +1855,16 @@ void frame() {
                                              deformSrv,
                                              s_meanRGSrv };   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
-    // (#2341) 全屏场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
+    // (#2341) 场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
     // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
     // scissor 边缘不连续 (夜间天际线以下暗带 + bbox 底边水平台阶 = 风主令
     // #10974 "星空暗部溢出线框" 根因)。光照 pass 输出写主 RT 全屏 (承担旧版
     // 全屏 ps_sky 的全图光照重写职责, 含天空 bbox 外), 读原样 src (不同纹理
     // 合法); 随后主 RT → s_sceneTex 拷贝供 ps_sky bbox 内直通/混合。昼间
     // (lightInfl≈0 恒等) 直接拷 src, 与旧版昼间行为等价。
+    // (#2364) 光照域收窄图片内 (shader 内 pixelToImageUV∈[0,1] 门控, 与
+    // ps_sky 天空合成同源) — 图片外阴影边距带/桌面背景不再被昼夜光照改变
+    // 亮度 (风主令: 天空光照应只影响图片内部)。
     {
         const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
         if (wantLight) {
