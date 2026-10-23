@@ -105,43 +105,58 @@ if(pt==5u){
                     sp = max(sp, fw7);
                 }
             } else {
-                // 无群可依(最初几只): 紧凑簇生在发射器中心(±40px) — 种子群立即
-                // 成形, 后续全部背缘增员=直接成群无散开期(#10931不聚群根因=最初
-                // 几只盒内随机相距数百px互追)。
-                // v10c: 初速统一水平向(发射器hash定±x, 全群同向; 旧随机±x
-                // =冷启动乱团/avgVel≈0/mill失衡) — 秩序快建立, 秩序度机制
-                // 接管后纯boids
-                pos = e.posShape.xyz + float3((rnd() - 0.5) * 80.0,
-                                              (rnd() - 0.5) * 80.0,
-                                              (rnd() - 0.5) * 60.0);
+                // 无群可依(最初几只): 种子簇生发射器中心 — v18d散布±160px:
+                // 旧±40px盒=27格×4槽≈百只上限, 且冷启动uPhysRange小→扫描窗
+                // 看不到≥4同类→困死种子分支="打开图片只发几十只, 开特效面板
+                // (csRange升档)才放量"根因(风主报bug)。宽散布=出生即有容量,
+                // 头鸟/对齐链自然收拢成群。
+                pos = e.posShape.xyz + float3((rnd() - 0.5) * 320.0,
+                                              (rnd() - 0.5) * 320.0,
+                                              (rnd() - 0.5) * 240.0);
                 float dirX7 = (frac(sin(float(em) * 91.7) * 43758.5453)
                                > 0.5) ? 1.0 : -1.0;
                 dir = normalize(float3(dirX7, (rnd() - 0.5) * 0.2,
                                        (rnd() - 0.5) * 0.3));
             }
-            // v13出生容量检查(鱼bioBirthBlocked同款): 出生格4槽满→拒绝出生
-            // (归还配额return下帧重试, freeList由帧首defrag自愈) — 杜绝出生
-            // 灌进满格=幽灵堆积/尾部球壳根源。域外不限制(网格只管域内)。
+            // v18g出生点逐环搜索(风主钦定: 26万格不能只试4个): 锚点格满→按
+            // 切比雪夫距离逐环外扩(r=0..6, 累计2197格≈±144px)直到occ<4;
+            // 群均值1.1/格时r≤1即命中, 密核最坏r=6也必中。格内随机落点。
             {
-                float3 orgB7 = uBirdGridEmOrg.xyz;  // v17: 盒角/格步与physics同源(r68)
-                float3 relB7 = (pos - orgB7) / max(uBirdGridEmOrg.w, 1.0);
-                int3 cB7 = int3(floor(relB7));
+                float3 orgB7 = uBirdGridEmOrg.xyz;
+                float stpB7 = max(uBirdGridEmOrg.w, 1.0);
                 int3 dB7 = int3(uBirdGridEm.xyz);
-                if(cB7.x >= 0 && cB7.y >= 0 && cB7.z >= 0
-                   && cB7.x < dB7.x && cB7.y < dB7.y && cB7.z < dB7.z){
-                    uint cellB7 = uint(cB7.x) + uint(dB7.x)
-                                * (uint(cB7.y) + uint(dB7.y) * uint(cB7.z));
-                    uint baseB7 = uint(uBirdGridEm.w) + cellB7 * 4u;
-                    uint occB7 = 0u;
-                    [unroll] for(uint sB7 = 0u; sB7 < 4u; sB7++)
-                        if(bioBuf[baseB7 + sB7] != 0u) occB7++;
-                    if(occB7 >= 4u){
-                        // 满格拒绝: 归还发射器配额, 本帧不出生
-                        if(emMax > 0u)
-                            InterlockedAdd(counters[0].emitterAlive[em],
-                                           0xFFFFFFFFu);
-                        return;
-                    }
+                int3 c0B7 = int3(floor((pos - orgB7) / stpB7));
+                bool bornOk7 = false;
+                [loop] for(int r7g = 0; r7g <= 6 && !bornOk7; r7g++){
+                    [loop] for(int dz7b = -r7g; dz7b <= r7g && !bornOk7; dz7b++){
+                    [loop] for(int dy7b = -r7g; dy7b <= r7g && !bornOk7; dy7b++){
+                    [loop] for(int dx7b = -r7g; dx7b <= r7g && !bornOk7; dx7b++){
+                        if(max(max(abs(dx7b), abs(dy7b)), abs(dz7b)) != r7g)
+                            continue;                          // 只扫当前环
+                        int3 cB7 = c0B7 + int3(dx7b, dy7b, dz7b);
+                        if(cB7.x < 0 || cB7.y < 0 || cB7.z < 0
+                           || cB7.x >= dB7.x || cB7.y >= dB7.y || cB7.z >= dB7.z)
+                            continue;
+                        uint cellB7 = uint(cB7.x) + uint(dB7.x)
+                                    * (uint(cB7.y) + uint(dB7.y) * uint(cB7.z));
+                        uint baseB7 = uint(uBirdGridEm.w) + cellB7 * 4u;
+                        uint occB7 = 0u;
+                        [unroll] for(uint sB7 = 0u; sB7 < 4u; sB7++)
+                            if(bioBuf[baseB7 + sB7] != 0u) occB7++;
+                        if(occB7 < 4u){
+                            pos = orgB7 + (float3(cB7)
+                                + float3(0.2 + 0.6 * rnd(), 0.2 + 0.6 * rnd(),
+                                         0.2 + 0.6 * rnd())) * stpB7;
+                            bornOk7 = true;
+                        }
+                    }}}
+                }
+                if(!bornOk7){
+                    // ±144px全满(极端密核): 归还配额本帧不出生
+                    if(emMax > 0u)
+                        InterlockedAdd(counters[0].emitterAlive[em],
+                                       0xFFFFFFFFu);
+                    return;
                 }
             }
         }

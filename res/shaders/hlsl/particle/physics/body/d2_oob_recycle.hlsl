@@ -67,12 +67,14 @@
         if(emModeOob==4) oob = false;
         // 椋鸟7出图销毁(风主钦定#10928+本轮判词): 整鸟完全出图(中心越过图片
         // 边缘+身半径)→life=0即时销毁(d3路径: 格槽释放/配额归还/freeList全不
-        // 变); 半出图允许游走(#10928), 通用屏幕bounds回收兜底。旧版只豁免
-        // 1.25×屏域无图边销毁=出图鸟永久滞留聚成超密团。
+        // 变); 半出图允许游走(#10928), 通用屏幕bounds回收兜底。
+        // v18h: FS实例uImgContent恒空 — 旧768x416回退盒=按图片尺寸隐形屠杀
+        // 全屏群(实测均衡~3300只震荡); FS回退=世界盒半宽(全屏语义=出屏才销毁)
         if(emModeOob == 0 && bsvOob5 == 7){
             float2 imgH7d = (uImgContent.z > 1.0)
                 ? float2(uImgContent.z, uImgContent.w) * 0.5
-                : float2(768.0, 416.0);
+                : float2(abs(uBoundsMax.x - uBoundsMin.x) * 0.5,
+                         abs(uBoundsMax.y - uBoundsMin.y) * 0.5);
             float rB7d = abs(p.posSize.w);
             if(abs(pos.x) > imgH7d.x + rB7d || abs(pos.y) > imgH7d.y + rB7d)
                 life = 0.0;

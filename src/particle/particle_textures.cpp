@@ -1910,9 +1910,17 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
         }
     }
 
-    // 读取像素数据(逐页)
+    // 读取像素数据(逐页) — 缓冲有效性防御(VA耗尽/分配失败时data()==null,
+    // fread直写null=YmmLoop AV崩溃#2327实测): 无效即弃cache走按需重生成
     for (auto& pg : atlas_.pages) {
-        if (fread(pg.data.data(), 1, (size_t)w * h * 4, fp) != (size_t)w * h * 4) {
+        const size_t need = (size_t)w * h * 4;
+        if (!pg.data.data() || pg.data.size() < need) {
+            dbgPrint("[ptex] atlas cache页缓冲无效(%zu/%zu), 弃用重生成\n",
+                     pg.data.size(), need);
+            fclose(fp);
+            return false;
+        }
+        if (fread(pg.data.data(), 1, need, fp) != need) {
             fclose(fp);
             return false;
         }

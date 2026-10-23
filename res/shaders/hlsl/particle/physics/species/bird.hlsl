@@ -368,9 +368,11 @@
                     float tt7 = (q7 == 0) ? time : ((q7 == 1) ? time + 1.5 : time - 1.5);
                     // 主航道三角波(tri(u)=1-4|frac(u+0.25)-0.5|, 斜率±4)
                     float2 triQ7 = 1.0 - 4.0 * abs(frac(ratM7 * tt7 + phsM7 + 0.25) - 0.5);
-                    // #10931: 群位置偏好=3D远处(+z)+高处(画面上半部: y带在lim内偏上)
+                    // v18i(风主#10915: 全图模式头鸟活动范围=整图, 禁卡顶部1/3):
+                    // y恢复全域三角波扫动(#10931"高处偏好"曾把y钉在[0.35,0.75]带);
+                    // 保留轻微上偏0.15 + 幅度0.85 → y∈[-0.70,1.00]全域巡游
                     float3 pQ7 = float3(boundsCenterB.x + limM7.x * triQ7.x,
-                                        boundsCenterB.y + limM7.y * (0.55 + 0.20 * triQ7.y),
+                                        boundsCenterB.y + limM7.y * (0.15 + 0.85 * triQ7.y),
                                         boundsCenterB.z + boundsExtentB.z * (0.42 + 0.40 * sin(tt7 * wz7 + hhP7 * 6.2832)));
                     // 段状态机: hash<0.62直线/0.62-0.80大盘旋/>=0.80上下波浪
                     float segQ7 = floor(tt7 / segPer7);
@@ -555,45 +557,56 @@
                 int nFwdB7 = 0;     // 头鸟方向(前方半空间)同类数(头鸟冲刺判据)
                 int n6NbrB7 = 0;    // 6邻面格(曼哈顿距离1)同类数(入群判据>=4)
                 int n6HeadB7 = 0;   // 6邻面格中的头鸟数(入群判据>=1)
+                // v18c: 面格优先扫描序(中心→6面→12棱→8角) + cap24早断 —
+                // 6邻面格恒在前7格=计数完整(入群判据精确), 成本回v12量级
+                // (v14的104全扫令物理CS×4.3 = GPU积压暂停dispatch=鸟群冻结根因)
+                static const int3 ord27[27] = {
+                    int3( 0, 0, 0),
+                    int3( 1, 0, 0), int3(-1, 0, 0), int3( 0, 1, 0),
+                    int3( 0,-1, 0), int3( 0, 0, 1), int3( 0, 0,-1),
+                    int3( 1, 1, 0), int3( 1,-1, 0), int3(-1, 1, 0),
+                    int3(-1,-1, 0), int3( 1, 0, 1), int3( 1, 0,-1),
+                    int3(-1, 0, 1), int3(-1, 0,-1), int3( 0, 1, 1),
+                    int3( 0, 1,-1), int3( 0,-1, 1), int3( 0,-1,-1),
+                    int3( 1, 1, 1), int3( 1, 1,-1), int3( 1,-1, 1),
+                    int3( 1,-1,-1), int3(-1, 1, 1), int3(-1, 1,-1),
+                    int3(-1,-1, 1), int3(-1,-1,-1)};
                 bool scanDoneB7 = false;
-                [loop] for (int dz7 = -1; dz7 <= 1 && !scanDoneB7; dz7++){
-                    [loop] for (int dy7 = -1; dy7 <= 1 && !scanDoneB7; dy7++){
-                        [loop] for (int dx7 = -1; dx7 <= 1 && !scanDoneB7; dx7++){
-                            uint cellN7;
-                            if (!birdCellIdxN(ccB7 + int3(dx7, dy7, dz7), cellN7))
-                                continue;                   // 域外邻格
-                            bool face6B7 = (abs(dx7) + abs(dy7) + abs(dz7) == 1);
-                            [loop] for (uint s7 = 0u; s7 < BIRD_GRID_SLOTS; s7++){
-                                uint v7 = birdSlotLoad(cellN7, s7);
-                                if (v7 == 0u) continue;      // 空槽
-                                uint j7 = v7 - 1u;           // 槽=粒子idx+1
-                                if (j7 == uint(idx)) continue;
-                                Particle q7 = particles[j7];
-                                if (q7.velLife.w <= 0.0) continue;
-                                if (uint(q7.typeColor.x) != 5u) continue;
-                                if (abs(q7.typeColor.y - p.typeColor.y) > 0.5)
-                                    continue;               // 同种=椋鸟7
-                                float3 dq7 = q7.posSize.xyz - pos;
-                                float d2B7 = dot(dq7, dq7);
-                                if (d2B7 > 1.0e9) continue;
-                                if (face6B7) {
-                                    n6NbrB7++;
-                                    if (frac(sin(q7.angVel.y * 0.911) * 43758.5453)
-                                        < 1.5 / nA7h)
-                                        n6HeadB7++;
-                                }
-                                sumVelB7 += q7.velLife.xyz;
-                                sumPosB7 += q7.posSize.xyz;
-                                nNbrB7++;
-                                if (dot(dq7, fwdA7) > 0.0) {
-                                    nFwdB7++;   // 在我前方(头鸟冲刺判据)
-                                }
-                                float dB7 = sqrt(d2B7);
-                                if (dB7 < repRadB7 && dB7 > 0.5)
-                                    repAccB7 -= dq7 / dB7 * (1.0 - dB7 / repRadB7);
-                                if (nNbrB7 >= 104) { scanDoneB7 = true; break; }
-                            }
+                [loop] for(int o27 = 0; o27 < 27 && !scanDoneB7; o27++){
+                    int3 off7 = ord27[o27];
+                    uint cellN7;
+                    if (!birdCellIdxN(ccB7 + off7, cellN7))
+                        continue;                   // 域外邻格
+                    bool face6B7 = (abs(off7.x) + abs(off7.y) + abs(off7.z) == 1);
+                    [loop] for (uint s7 = 0u; s7 < BIRD_GRID_SLOTS; s7++){
+                        uint v7 = birdSlotLoad(cellN7, s7);
+                        if (v7 == 0u) continue;      // 空槽
+                        uint j7 = v7 - 1u;           // 槽=粒子idx+1
+                        if (j7 == uint(idx)) continue;
+                        Particle q7 = particles[j7];
+                        if (q7.velLife.w <= 0.0) continue;
+                        if (uint(q7.typeColor.x) != 5u) continue;
+                        if (abs(q7.typeColor.y - p.typeColor.y) > 0.5)
+                            continue;               // 同种=椋鸟7
+                        float3 dq7 = q7.posSize.xyz - pos;
+                        float d2B7 = dot(dq7, dq7);
+                        if (d2B7 > 1.0e9) continue;
+                        if (face6B7) {
+                            n6NbrB7++;
+                            if (frac(sin(q7.angVel.y * 0.911) * 43758.5453)
+                                < 1.5 / nA7h)
+                                n6HeadB7++;
                         }
+                        sumVelB7 += q7.velLife.xyz;
+                        sumPosB7 += q7.posSize.xyz;
+                        nNbrB7++;
+                        if (dot(dq7, fwdA7) > 0.0) {
+                            nFwdB7++;   // 在我前方(头鸟冲刺判据)
+                        }
+                        float dB7 = sqrt(d2B7);
+                        if (dB7 < repRadB7 && dB7 > 0.5)
+                            repAccB7 -= dq7 / dB7 * (1.0 - dB7 / repRadB7);
+                        if (nNbrB7 >= 24) { scanDoneB7 = true; break; }
                     }
                 }
 
@@ -636,10 +649,14 @@
                     // 目标向邻域质心填内洞, 高于则外挤疏密; 硬上限由帧尾满格门控
                     // 裁决(禁进满格=流线换道)。速度不随密度变化(保拉格朗日持距)。
                     float3 alignDir14 = (emaL7 > 1.0) ? emaDir7 : fwdA7;
-                    float densK14 = clamp((40.0 - float(nNbrB7)) / 40.0, -1.0, 1.0);
-                    float3 cenD14 = (avgPosB7 - pos)
+                    // v18抗收缩: 目标24/27格(鸟浪体积~1300x800px尺度); 超密时
+                    // 外推增益2.5强抗"3x追头+对齐链"收缩合力(核心曾压到容量4/格
+                    // =130px小团), 缺员时1.2温和填洞
+                    float densK18 = clamp((24.0 - float(nNbrB7)) / 24.0, -1.0, 1.0);
+                    float3 cenD18 = (avgPosB7 - pos)
                                   / max(length(avgPosB7 - pos), 1e-3);
-                    boidsDirB7 = normalize(alignDir14 + cenD14 * (densK14 * 1.2));
+                    boidsDirB7 = normalize(alignDir14
+                                + cenD18 * (densK18 * ((densK18 < 0.0) ? 2.5 : 1.2)));
                     boidsSpdB7 = spdNB7;
                     boidsMemB7 = true;
                     targetB = pos + emaDir7 * 400.0;
@@ -648,16 +665,26 @@
                         float yBand7 = anchor.y + (frac(seed * 0.617) - 0.5) * 80.0;
                         accel.y += clamp(yBand7 - pos.y, -100.0, 100.0) * 0.35;
                     }
-                    // 画面软墙: 非全图才生效(风主钦定: 全图=不限活动范围, 出图鸟自然消亡)
+                    // 画面软墙: 非全图生效; mode5(全屏)墙=系统bounds=整屏
+                    // (旧uImgContent在FS空→768x416回退=活动范围只比图片大一点点的根因)
                     if(emitModeB != 0){
-                        float2 imgHalf7 = (uImgContent.z > 1.0)
-                            ? float2(uImgContent.z, uImgContent.w) * 0.5
-                            : float2(768.0, 416.0);
+                        float2 half7 = (emitModeB == 5)
+                            ? float2(boundsExtentB.x, boundsExtentB.y)
+                            : ((uImgContent.z > 1.0)
+                               ? float2(uImgContent.z, uImgContent.w) * 0.5
+                               : float2(768.0, 416.0));
                         float2 rel7 = pos.xy - boundsCenterB.xy;
-                        float2 over7 = abs(rel7) - (imgHalf7 - 60.0);
+                        float2 over7 = abs(rel7) - (half7 - 60.0);
                         if (over7.x > 0.0) accel.x -= sign(rel7.x) * over7.x * 2.2;
                         if (over7.y > 0.0) accel.y -= sign(rel7.y) * over7.y * 2.2;
                     }
+                    // z活动域=鸟格z带(v18d全模式): 出格域z=未登记互不可见=死区
+                    // 堆积根因(实测群沉到z-861超格域[-500,484]堆2400只); 软推回格内
+                    float zLo7 = uBirdGridB.z + 60.0;
+                    float zHi7 = uBirdGridB.z
+                               + (uBirdGridA.z - 1.0) * max(uBirdGridA.w, 1.0) - 60.0;
+                    if (pos.z < zLo7) accel.z += min(zLo7 - pos.z, 400.0) * 2.2;
+                    if (pos.z > zHi7) accel.z -= min(pos.z - zHi7, 400.0) * 2.2;
                     // 体长级排斥(v10s基线原值): 全域累计repAccB7, 贴近才作用
                     // (防穿模/抗反向穿透); 稳态速度项经boidsSepB7进velDes
                     float3 velDirB7 = vel / max(length(vel), 1.0);
@@ -1013,6 +1040,12 @@
             bool needRouteG7 = false;
             if(!inDomG7){
                 if(hasSlotG7) birdGridRelease(uint(idx));    // 整体出域: 释放槽位(自由态)
+                // v18e: 域外鸟硬钳回格域z带 — 域外=未登记互不可见(软墙/boids
+                // 均不生效), 曾沉到z-887堆成3362只球; 拉回格域即重登记入群
+                float zLoE7 = uBirdGridB.z + 60.0;
+                float zHiE7 = uBirdGridB.z
+                            + (uBirdGridA.z - 1.0) * max(uBirdGridA.w, 1.0) - 60.0;
+                pos.z = clamp(pos.z, zLoE7, zHiE7);
             } else if(!hasSlotG7){
                 needRouteG7 = !birdGridRegister(cellG7, uint(idx));  // 无户籍重claim自愈
             } else if(cellG7 != regCellG7){
@@ -1025,9 +1058,12 @@
                                          + float3(1e-4, 0.0, 0.0));
                     float3 uG7 = cross(hG7, rG7);
                     bool flowedG7 = false;
+                    // v18c: 梯子CAS限流(每鸟3帧1试) — 密核满格梯×8候选CAS
+                    // 争用风暴是物理CS超帧预算主因; 回退+6邻路由仍每帧执行
+                    bool ladderOnG7 = frac((time * 30.0 + float(idx)) / 3.0) < 0.34;
                     // a=tanδ: 0.3≈17°,0.6≈31°,1.0=45°(风主钦定),3.0≈72°,8≈83°,
                     // 100≈89°(垂直于原向)=找到为止, 杜绝冻结堆积(幽灵30+/格根源)
-                    [unroll] for(int ai7 = 0; ai7 < 8 && !flowedG7; ai7++){
+                    [unroll] for(int ai7 = 0; ai7 < 8 && !flowedG7 && ladderOnG7; ai7++){
                         float aG7 = (ai7 == 0) ? 0.3 : (ai7 == 1) ? 0.6
                                  : (ai7 == 2) ? 1.0 : (ai7 == 3) ? 1.4
                                  : (ai7 == 4) ? 2.0 : (ai7 == 5) ? 3.0
