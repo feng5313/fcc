@@ -1652,30 +1652,23 @@ void renderFrame() {
         char fpsStr[64];
         // 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
         // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
-        // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落主循环帧率。
-        // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 由 Present 阻塞
-        // 保证主循环率=真实呈现率, 单一数字即为诚实读数
+        // 快速空转），对用户无意义。尚无估计（未加载/纯音频）或图片模式回落真实上屏率。
+        // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
         {
             float shownFps = v.fps;
             if ((v.isVideo || v.isAnimatedGif) && media::available()) {
                 double efps = media::estimatedFps();
                 if (efps > 0) shownFps = (float)efps;
+            } else {
+                // (#2350令) 只显示真实上屏帧率 (Present 实际完成节奏):
+                // 主循环率在跳帧门控下可远超上屏率 (曾 30/142=66%丢弃),
+                // submitted/presented 双值已废 — 单一 presented 读数。
+                // 无呈现样本(静止/刚启动)回退 v.fps
+                extern double dx11GetPresentedFps();
+                double pf = dx11GetPresentedFps();
+                if (pf > 0.5) shownFps = (float)pf;
             }
-            // (#2316令3) 双口径: presented(真实上屏)/submitted(渲染循环)。
-            // submitted 远超 presented = 提交超前消费 (积压/丢弃) — 双值
-            // 显示 "P/S" 让积压可见 (xin 实测 30/142=66%丢弃); 一致时
-            // (vsync 档常态 / 静止) 单值。媒体模式保持内容帧率 (上屏率
-            // 受内容节拍约束, 双值无信息量)
-            extern double dx11GetPresentedFps();
-            extern double dx11GetLoopFps();
-            double pf = dx11GetPresentedFps();
-            double lf = dx11GetLoopFps();
-            bool dual = pf > 0.5 && lf > 0.5 && pf < lf * 0.9 &&
-                        !(v.isVideo || v.isAnimatedGif);
-            if (dual)
-                snprintf(fpsStr, sizeof(fpsStr), "%.0f/%.0f FPS", pf, lf);
-            else
-                snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
         }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {

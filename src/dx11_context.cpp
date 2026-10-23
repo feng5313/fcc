@@ -199,8 +199,9 @@ bool dx11HasNvidiaAdapter() {
 }
 
 bool dx11IsBasicRenderDriver() {
-    static int s_cached = -1;  // -1=未检测 0=否 1=是
-    if (s_cached >= 0) return s_cached != 0;
+    static int s_cached = -1;  // 1=是(粘滞); -1/0=未定 — 负解不缓存: 配置加载前
+                               // (gen_warmup等)求值会把默认档误锁, 只提交正解
+    if (s_cached == 1) return true;
 
     bool isVM = false;
     typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
@@ -240,8 +241,24 @@ bool dx11IsBasicRenderDriver() {
             real->Release();
         }
     }
-    s_cached = isVM ? 1 : 0;
-    return isVM;
+    s_cached = isVM ? 1 : 0;   // 负解=未定(不锁), 正解粘滞
+    // (#2351 需求原文"图片交互优先级最高,任何渲染帧率不应影响交互流畅性")
+    // 特效级别=无 且无第三方硬件GPU(Intel/AMD iGPU单卡) → 与无显卡机同路
+    // (HWND交换链+UPLW直呈, 消息级响应)。DComp flip队列在弱GPU消费率低
+    // (#2316实测 xin submit88 vs presented30 = 172ms+拖动延迟, 风主2fps
+    // 体感), UPLW无队列累积; win10基准机流畅正因走此路。仅启动配置fx=无
+    // 时判定(窗口模式创建后不可变); fx开→正常DComp路径不受影响。判据用原始
+    // 配置字段 g_config.fxQuality(本函数在配置加载前亦有调用, aq 运行态当时
+    // =Auto起步High永假; 字段与aq启动同步点 main_dx11 fx_quality→setMode)。
+    if (!s_cached && g_config.fxQuality == 0 && !dx11HasNvidiaAdapter()) {
+        IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
+        if (real) {   // 有硬件卡且非微软软件栈 = iGPU单卡机 → HWND兼容模式
+            real->Release();
+            s_cached = 1;
+            dbgPrint("[DX11] iGPU单卡+特效无 → HWND兼容模式(UPLW直呈, #2351)\n");
+        }
+    }
+    return s_cached != 0;
 }
 
 // ============================================================================
@@ -632,9 +649,29 @@ private:
 
 ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw) {
     if (!raw) return raw;
-    s_gateEnabled = !dx11HasNvidiaAdapter();   // 弱 iGPU 才启用
+    // (#2351) 软件adapter(WARP/BasicRender, win10基准机)无硬件JIT风暴, 错峰门
+    // 对其纯伤害: gate持锁Sleep把#2349并行编译管线串行化(每shader+80ms) =
+    // GUI安装向导分钟级才响应(风主实测"卡死"). 仅Intel/AMD实体弱GPU才错峰(#2281).
+    bool softwareAdapter = false;
+    {
+        IDXGIDevice* dxgiDev = nullptr;
+        IDXGIAdapter1* ad = nullptr;
+        if (SUCCEEDED(raw->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) &&
+            dxgiDev) {
+            if (SUCCEEDED(dxgiDev->GetParent(__uuidof(IDXGIAdapter1),
+                                             (void**)&ad)) && ad) {
+                DXGI_ADAPTER_DESC1 d = {};
+                if (SUCCEEDED(ad->GetDesc1(&d)))
+                    softwareAdapter = isMicrosoftSoftwareAdapter(d);
+                ad->Release();
+            }
+            dxgiDev->Release();
+        }
+    }
+    s_gateEnabled = !dx11HasNvidiaAdapter() && !softwareAdapter;
     dbgPrint("[DX11] C2建着色器错峰门: %s\n",
-             s_gateEnabled ? "启用(无NVIDIA适配器)" : "关闭(NVIDIA直通)");
+             s_gateEnabled ? "启用(无NVIDIA适配器)"
+                           : (softwareAdapter ? "关闭(软件适配器WARP)" : "关闭(NVIDIA直通)"));
     return new FccPacedDevice(raw);   // 接管 raw 引用
 }
 
