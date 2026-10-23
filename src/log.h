@@ -8,7 +8,9 @@
 /// 统一日志 — 单一文件 %TEMP%\fcc_log.txt（追加，跨会话保留）
 /// 开启条件: --debug/--log / debug-server 运行中(F5/L/--debug-server 均触发) /
 /// config.debug.log_always。非 debug 模式全部级别零格式化开销。
-/// 大小控制: 总量 512MB，超限压缩保留最新一半（启动+定期+写入量触发）。
+/// 大小控制: 主日志配额 400MB(超限压缩保留最新一半, 启动+定期+写入量触发);
+/// %TEMP% 内全部 fcc 日志(固定清单+fcc_*.log/txt通配兜底)总预算 500MB —
+/// logHousekeepingTick() 定期清理。
 void setDebugEnabled(bool enabled, const std::string& logDir = "");
 
 /// 查询当前调试日志是否启用（默认关闭）
@@ -19,6 +21,11 @@ std::string getLogDir();
 
 /// 日志文件完整路径（未启用时返回空）
 std::string logFilePath();
+
+/// 定期日志维护（主循环每帧调用, 内部 60s 节流; 与日志开关无关）:
+/// 统计 %TEMP% 内本程序全部已知日志文件总大小, 超 500MB 时先压缩主日志、
+/// 再按最旧优先截断其余日志, 回落到 400MB 水位（风主令#11045）。
+void logHousekeepingTick();
 
 // ============================================================================
 // 日志查询 API — debug-server /rpc/log/* 与 HTTP /log* 共用

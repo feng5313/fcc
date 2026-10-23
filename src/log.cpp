@@ -2,21 +2,26 @@
 // fcc — 统一日志实现
 // 单一文件 %TEMP%\fcc_log.txt（追加, 跨会话保留, BOM 头）
 // 行格式: "2026-10-02 08:15:33.123 [D/I/W] 文本"
-// 总量控制: 512MB — 启动时/定期/写入量触发检查, 超限压缩保留最新一半。
+// 大小控制(风主令#11045): 主日志配额 400MB — 启动时/定期/写入量触发检查,
+// 超限压缩保留最新一半(200MB); %TEMP% 内全部 fcc 日志总预算 500MB —
+// logHousekeepingTick() 定期(60s)聚合清理(压缩主日志+最旧优先截断其余)。
 // 内存环形缓冲(64k行)加速 tail; read/search 顺序扫描文件(调用前 flush)。
 // 线程: 任意线程可写(互斥); 查询API线程安全。
 // ============================================================================
 #include "log.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <cwchar>
 #include <deque>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -26,22 +31,40 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
-namespace fs = std::filesystem;
 #endif
 
 namespace {
 
-constexpr long long kMaxLogBytes = 512LL * 1024 * 1024;  // 总量上限 512MB
-constexpr long long kCompactKeepBytes = 256LL * 1024 * 1024; // 压缩保留最新 256MB
+constexpr long long kMaxLogBytes = 400LL * 1024 * 1024;  // 主日志配额 400MB
+constexpr long long kCompactKeepBytes = 200LL * 1024 * 1024; // 压缩保留最新 200MB
 constexpr size_t kRingMaxLines = 65536;                   // 环形缓冲行数上限
 constexpr size_t kRingMaxBytes = 16 * 1024 * 1024;        // 环形缓冲字节上限
 constexpr long long kCheckIntervalBytes = 32LL * 1024 * 1024; // 每写32MB检查一次
 constexpr double kCheckIntervalSec = 60.0;                // 每60s检查一次
+// %TEMP% 内全部 fcc 日志总预算 500MB(风主令#11045); 超限清理回落到 400MB
+// 水位(避免在预算边界反复触发)。
+constexpr long long kTotalLogBudgetBytes = 500LL * 1024 * 1024;
+constexpr long long kHousekeepTargetBytes = 400LL * 1024 * 1024;
+constexpr double kHousekeepIntervalSec = 60.0;
+// 本程序在 %TEMP% 产生的核心日志(固定名清单; housekeeping 另有 fcc_*.log/
+// fcc_*.txt 通配兜底 — 无 fcc_ 前缀的日志(如 fishsize_diag.txt)必须登记
+// 在此才会被计入总量预算)。
+const wchar_t* const kFccLogNamesW[] = {
+    L"fcc_log.txt",       // 主日志(本模块; --debug/--log/log_always)
+    L"fcc_plugin.log",    // mpv 插件(plugins/mpv_plugin_impl.cpp; --debug/--log)
+    L"fcc_crash.txt",     // VEH 崩溃记录(main_dx11.cpp; 仅崩溃时)
+    L"fcc_bake_diag.txt", // 天空烘焙诊断(dx11_sky.cpp; 仅日志开启时)
+    L"fccthumb_dbg.log",  // 缩略图Shell扩展诊断(shellext/fcc_thumb_ext.cpp;
+                          // 仅FCC_THUMB_LOG=1时, 256KB封顶。前缀fccthumb_
+                          // 不匹配通配, 须登记)
+};
+// 注: fcc_video_gpu.log / fishsize_diag.txt / fcc_devprobe.txt 等历史日志
+// 的写入者已删除; 遗留文件由 fcc_*.log/txt 通配兜底计入预算并清理。
 
 std::atomic<bool> g_debugEnabled{false};
-std::string g_logPath;   // %TEMP%\fcc_log.txt
-std::string g_logDir;    // %TEMP% (崩溃callstack同目录)
+std::string g_logPath;      // %TEMP%\fcc_log.txt (UTF-8, 展示/API用)
+std::string g_logDir;       // %TEMP% (UTF-8)
+std::wstring g_logPathW;    // 宽字符路径(文件IO用, 中文用户名可靠)
 bool g_logReady = false;
 
 std::mutex g_logMtx;     // 文件句柄+环形缓冲+计数
@@ -67,6 +90,26 @@ double nowSec() {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     return (double)(t.QuadPart - start.QuadPart) / (double)freq.QuadPart;
+}
+
+// %TEMP% 宽字符路径(带尾反斜杠; 失败返回空)
+std::wstring tempDirW() {
+    wchar_t buf[MAX_PATH + 1] = {};
+    DWORD len = GetTempPathW(MAX_PATH, buf);
+    if (len == 0 || len >= MAX_PATH) return std::wstring();
+    return std::wstring(buf, len);
+}
+
+// 宽字符 → UTF-8(展示/API路径; 失败返回空串)
+std::string wideToUtf8(const std::wstring& w) {
+    if (w.empty()) return std::string();
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(),
+                                nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::string out((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), out.data(), n,
+                        nullptr, nullptr);
+    return out;
 }
 
 // 会话启动时扫描既有文件行数(无文件=0)。快扫: 分块统计 '\n'。
@@ -105,10 +148,47 @@ void closeLogFileLocked() {
     g_logReady = false;
 }
 
+// 盘上压缩(无常开句柄场景): 保留最新 keepBytes(行边界对齐), 重写为
+// BOM+tail。返回是否实际重写(文件≤keepBytes 或失败返回 false)。
+// setDebugEnabled 启动预压缩与 logHousekeepingTick(日志未启用时)共用。
+bool compactFileKeepTailW(const std::wstring& path, long long keepBytes) {
+    FILE* fr = _wfopen(path.c_str(), L"rb");
+    if (!fr) return false;
+    _fseeki64(fr, 0, SEEK_END);
+    long long size = _ftelli64(fr);
+    if (size <= keepBytes) {
+        fclose(fr);
+        return false;
+    }
+    long long readFrom = size - keepBytes;
+    if (readFrom < 0) readFrom = 0;
+    _fseeki64(fr, readFrom, SEEK_SET);
+    std::string tail;
+    char buf[64 * 1024];
+    size_t n;
+    bool first = true;
+    while ((n = fread(buf, 1, sizeof(buf), fr)) > 0) {
+        tail.append(buf, n);
+        if (first) {
+            first = false;
+            // 对齐到行边界(丢弃首行残段)
+            size_t nl = tail.find('\n');
+            if (nl != std::string::npos) tail.erase(0, nl + 1);
+        }
+    }
+    fclose(fr);
+    FILE* fw = _wfopen(path.c_str(), L"wb");
+    if (!fw) return false;
+    fwrite("\xEF\xBB\xBF", 1, 3, fw);
+    fwrite(tail.data(), 1, tail.size(), fw);
+    fclose(fw);
+    return true;
+}
+
 // 压缩: 保留最新 kCompactKeepBytes(行边界对齐), 重写文件。
 // 调用方持有 g_logMtx。
 void compactLogFileLocked() {
-    if (!g_logFile || g_logPath.empty()) return;
+    if (!g_logFile || g_logPathW.empty()) return;
     // 当前大小
     _fseeki64(g_logFile, 0, SEEK_END);
     long long size = _ftelli64(g_logFile);
@@ -135,10 +215,7 @@ void compactLogFileLocked() {
     }
     // 重写(先关句柄)
     closeLogFileLocked();
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, wpath.data(), wlen);
+    const std::wstring& wpath = g_logPathW;
     FILE* f = _wfopen(wpath.c_str(), L"wb");
     if (!f) return;
     fwrite("\xEF\xBB\xBF", 1, 3, f);
@@ -194,18 +271,16 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
     }
     if (g_logReady) return;  // 已开启(幂等)
 
-    // 统一: 恒定 %TEMP%\fcc_log.txt, 忽略 logDir 参数(历史签名兼容)
+    // 统一: 恒定 %TEMP%\fcc_log.txt, 忽略 logDir 参数(历史签名兼容)。
+    // 宽字符取路径再转 UTF-8 — GetTempPathA+CP_UTF8 误把 ACP 字节当 UTF-8,
+    // 中文用户名 %TEMP% 下 _wfopen 解码失败导致日志文件根本建不出来。
     (void)logDir;
-    char tmp[512];
-    DWORD len = GetTempPathA(sizeof(tmp), tmp);
-    if (len == 0) return;
-    g_logDir = tmp;
-    g_logPath = (fs::path(g_logDir) / "fcc_log.txt").string();
-
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, wpath.data(), wlen);
+    std::wstring tmpW = tempDirW();
+    if (tmpW.empty()) return;
+    std::wstring wpath = tmpW + L"fcc_log.txt";
+    g_logDir = wideToUtf8(tmpW);
+    g_logPath = wideToUtf8(wpath);
+    g_logPathW = wpath;
 
     // 既有文件行数(供行号定位); 超限时先压缩
     long long existLines = countFileLines(wpath);
@@ -219,33 +294,9 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
         CloseHandle(hProbe);
     }
     if (existBytes > kMaxLogBytes) {
-        // 预压缩: 直接截断保留最新一半(独立处理, 未开常开句柄)
-        FILE* fr = _wfopen(wpath.c_str(), L"rb");
-        if (fr) {
-            std::string tail;
-            long long readFrom = existBytes - kCompactKeepBytes;
-            if (readFrom < 0) readFrom = 0;
-            _fseeki64(fr, readFrom, SEEK_SET);
-            char buf[64 * 1024];
-            size_t n;
-            bool first = true;
-            while ((n = fread(buf, 1, sizeof(buf), fr)) > 0) {
-                tail.append(buf, n);
-                if (first) {
-                    first = false;
-                    size_t nl = tail.find('\n');
-                    if (nl != std::string::npos) tail.erase(0, nl + 1);
-                }
-            }
-            fclose(fr);
-            FILE* fw = _wfopen(wpath.c_str(), L"wb");
-            if (fw) {
-                fwrite("\xEF\xBB\xBF", 1, 3, fw);
-                fwrite(tail.data(), 1, tail.size(), fw);
-                fclose(fw);
-                existLines = countFileLines(wpath);
-            }
-        }
+        // 预压缩: 保留最新一半(此时未开常开句柄)
+        if (compactFileKeepTailW(wpath, kCompactKeepBytes))
+            existLines = countFileLines(wpath);
     }
 
     // 常开追加句柄
@@ -398,13 +449,9 @@ std::vector<std::pair<long long, std::string>> logReadLines(long long fromLine, 
     std::vector<std::pair<long long, std::string>> out;
     if (fromLine < 1 || n <= 0) return out;
     std::lock_guard<std::mutex> lk(g_logMtx);
-    if (!g_logFile || g_logPath.empty()) return out;
+    if (!g_logFile || g_logPathW.empty()) return out;
     fflush(g_logFile);
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return out;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"rb");
+    FILE* f = _wfopen(g_logPathW.c_str(), L"rb");
     if (!f) return out;
     // 跳过BOM
     char bom[3];
@@ -466,13 +513,9 @@ std::vector<std::pair<long long, std::string>> logSearchLines(const std::string&
     std::vector<std::pair<long long, std::string>> out;
     if (limit <= 0) limit = 100;
     std::lock_guard<std::mutex> lk(g_logMtx);
-    if (!g_logFile || g_logPath.empty()) return out;
+    if (!g_logFile || g_logPathW.empty()) return out;
     fflush(g_logFile);
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return out;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"rb");
+    FILE* f = _wfopen(g_logPathW.c_str(), L"rb");
     if (!f) return out;
     char bom[3];
     if (fread(bom, 1, 3, f) != 3 || (unsigned char)bom[0] != 0xEF)
@@ -513,13 +556,9 @@ std::vector<std::pair<long long, std::string>> logSearchLines(const std::string&
 
 bool logClearAll() {
     std::lock_guard<std::mutex> lk(g_logMtx);
-    if (g_logPath.empty()) return false;
+    if (g_logPathW.empty()) return false;
     closeLogFileLocked();
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, g_logPath.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
+    FILE* f = _wfopen(g_logPathW.c_str(), L"wb");
     if (!f) return false;
     fwrite("\xEF\xBB\xBF", 1, 3, f);
     fclose(f);
@@ -531,8 +570,119 @@ bool logClearAll() {
     g_bytesSinceCheck = 0;
     // 日志仍启用则重开句柄
     if (g_debugEnabled.load()) {
-        g_logFile = _wfopen(wpath.c_str(), L"ab");
+        g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
         if (g_logFile) g_logReady = true;
     }
     return true;
+}
+
+// ── 定期日志维护(风主令#11045) ─────────────────────────────────────────────
+// %TEMP% 内本程序全部日志(固定名清单 + fcc_*.log/fcc_*.txt 通配兜底, 含历史
+// 版本遗留)总大小超 500MB 时:
+//   1) 主日志 > 200MB → 压缩保留最新一半(句柄开着走会话感知压缩);
+//   2) 仍超 400MB 水位 → 其余日志按最后写入时间从旧到新截断(BOM空文件);
+//   3) 极端兜底(理论上到不了): 全部截断后仍超 500MB 预算 → 清空主日志。
+// 其他进程/本进程的 append 句柄经 _SH_DENYNO 共享, 截断后 CRT "a" 模式
+// 每次写前强制 seek 到 EOF, 继续追加到新文件尾, 不需对方配合。
+// 主循环每帧调用(内部 60s 节流 + 并发防重入), 与日志开关无关。
+void logHousekeepingTick() {
+#ifdef _WIN32
+    static std::atomic<bool> s_busy{false};
+    bool idle = false;
+    if (!s_busy.compare_exchange_strong(idle, true)) return;
+    struct BusyGuard {
+        std::atomic<bool>& f;
+        ~BusyGuard() { f.store(false); }
+    } guard{s_busy};
+
+    static double s_last = -1e9;
+    double now = nowSec();
+    if (now - s_last < kHousekeepIntervalSec) return;
+    s_last = now;
+
+    std::wstring tmp = tempDirW();
+    if (tmp.empty()) return;
+
+    struct Ent {
+        std::wstring path;
+        long long size;
+        FILETIME ft;
+        bool isMain;   // fcc_log.txt — 只能经压缩路径缩小(保行号映射)
+    };
+    std::vector<Ent> ents;
+    long long total = 0;
+    auto addEnt = [&](const std::wstring& p) {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fad))
+            return;
+        if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return;
+        long long sz = ((long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        ents.push_back({p, sz, fad.ftLastWriteTime,
+                        wcscmp(p.c_str() + tmp.size(), L"fcc_log.txt") == 0});
+        total += sz;
+    };
+    for (const wchar_t* name : kFccLogNamesW) addEnt(tmp + name);
+    // 通配兜底: %TEMP% 根下本程序命名域的 fcc_*.log / fcc_*.txt(含历史
+    // 版本遗留与新模块未登记的日志)也计入预算; 不递归、不碰其它前缀。
+    {
+        WIN32_FIND_DATAW fd;
+        size_t n0 = ents.size();
+        for (const wchar_t* pat : {L"fcc_*.log", L"fcc_*.txt"}) {
+            HANDLE h = FindFirstFileW((tmp + pat).c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                std::wstring p = tmp + fd.cFileName;
+                bool dup = false;
+                for (size_t i = 0; i < ents.size() && !dup; i++)
+                    if (_wcsicmp(ents[i].path.c_str(), p.c_str()) == 0) dup = true;
+                if (!dup) addEnt(p);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        (void)n0;
+    }
+    if (total <= kTotalLogBudgetBytes) return;
+
+    // 1) 主日志压缩(会话感知优先)
+    for (auto& e : ents) {
+        if (!e.isMain || e.size <= kCompactKeepBytes) continue;
+        {
+            std::lock_guard<std::mutex> lk(g_logMtx);
+            if (g_logReady) {
+                compactLogFileLocked();
+            } else {
+                compactFileKeepTailW(e.path, kCompactKeepBytes);
+            }
+        }
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (GetFileAttributesExW(e.path.c_str(), GetFileExInfoStandard, &fad)) {
+            long long nsz =
+                ((long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+            total += nsz - e.size;
+            e.size = nsz;
+        }
+        break;  // 清单内主日志仅一份
+    }
+    if (total <= kHousekeepTargetBytes) return;
+
+    // 2) 其余日志最旧优先截断, 回落到水位
+    std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) {
+        if (a.ft.dwHighDateTime != b.ft.dwHighDateTime)
+            return a.ft.dwHighDateTime < b.ft.dwHighDateTime;
+        return a.ft.dwLowDateTime < b.ft.dwLowDateTime;
+    });
+    for (const auto& e : ents) {
+        if (total <= kHousekeepTargetBytes) break;
+        if (e.isMain || e.size <= 0) continue;
+        FILE* f = _wfopen(e.path.c_str(), L"wb");
+        if (!f) continue;
+        fwrite("\xEF\xBB\xBF", 1, 3, f);
+        fclose(f);
+        total -= e.size;
+    }
+
+    // 3) 极端兜底: 仍超总预算(主日志压缩失败等) → 清空主日志
+    if (total > kTotalLogBudgetBytes) logClearAll();
+#endif
 }

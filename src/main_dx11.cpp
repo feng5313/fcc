@@ -4273,6 +4273,9 @@ int main(int argc, char **argv) {
     watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
     // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
     crashrep::testCrashMainTick();
+    // %TEMP% 日志总量预算(500MB)定期清理(风主令#11045; 内部60s节流,
+    // 与日志开关无关 — 旧会话/插件日志也要清理)
+    logHousekeepingTick();
     if (exitSec > 0) {
       if (s_exitSecStart == 0) s_exitSecStart = frameStart;
       if (frameStart - s_exitSecStart >= (double)exitSec) {
@@ -6876,37 +6879,6 @@ int main(int argc, char **argv) {
             dbgPrint("[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
                      platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
                      sqrt(mvx*mvx + mvy*mvy + mvz*mvz), rad);
-          }
-        }
-        // 诊断(临时): 鱼透视尺寸跳变定位 — 每15帧回读全部鱼槽24f原始数据+
-        // uniform快照+emitter块, 追加写CWD/fishsize_diag.txt (离线Python重放VS尺寸
-        // 公式, 逐帧因子分解定位跳变源)。FCC_FISHSIZE=1门控, 2400帧后自动停止。
-        static int s_fszMode = -2;   // -2=env未读, 0=off, 1=on
-        if (s_fszMode == -2) {
-          s_fszMode = 0;
-          if (const char* e = getenv("FCC_FISHSIZE"))
-            if (*e) s_fszMode = (atoi(e) > 0) ? 1 : 0;
-        }
-        if (s_fszMode > 0 && s_fsFrame < 30000 && contentReady &&
-            s_particleInitDone && s_partFinishStage >= 4 &&
-            particles::g_particleSystem &&
-            (s_fsFrame % 30) == 0 && s_fsFrame > 0) {
-          std::vector<float> ds;
-          int nFish = particles::g_particleSystem->dumpFishDiagnostics(ds);
-          // FS第二系统(mode5扩展FS发射器)同dump — FS粒子诊断
-          std::vector<float> dsF;
-          int nFishF = 0;
-          if (particles::g_particleSystemFS) {
-            nFishF = particles::g_particleSystemFS->dumpFishDiagnostics(dsF);
-          }
-          FILE* df = fopen("fishsize_diag.txt", "a");
-          if (df) {
-            fprintf(df, "F %d %d", s_fsFrame, nFish);
-            for (float v : ds) fprintf(df, " %.6g", v);
-            fprintf(df, "\nFf %d %d", s_fsFrame, nFishF);
-            for (float v : dsF) fprintf(df, " %.6g", v);
-            fprintf(df, "\n");
-            fclose(df);
           }
         }
         s_fsFrame++;

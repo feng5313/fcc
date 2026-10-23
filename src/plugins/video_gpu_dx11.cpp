@@ -179,35 +179,8 @@ static PFN_glFenceSync pFenceSync = nullptr;
 static PFN_glClientWaitSync pClientWaitSync = nullptr;
 static PFN_glDeleteSync pDeleteSync = nullptr;
 
-static FILE* gpuLogFile() {
-    static FILE* f = nullptr;
-    static bool once = false;
-    if (!once) {
-        once = true;
-        char dir[MAX_PATH];
-        if (!GetTempPathA(MAX_PATH, dir)) return nullptr;
-        char path[MAX_PATH];
-        snprintf(path, sizeof(path), "%sfcc_video_gpu.log", dir);
-        // 追加模式（每进程重写会丢失跨运行证据）
-        // 新建/空文件先写 UTF-8 BOM — 中文 Windows 记事本等默认按
-        // ANSI(GBK) 解码无 BOM 的 UTF-8, 中文日志全乱码(报障现场无法阅读)。
-        WIN32_FILE_ATTRIBUTE_DATA fad;
-        bool fresh = !GetFileAttributesExA(path, GetFileExInfoStandard, &fad) ||
-                     (fad.nFileSizeHigh == 0 && fad.nFileSizeLow == 0);
-        f = fopen(path, "a");
-        if (f) {
-            if (fresh) fwrite("\xEF\xBB\xBF", 1, 3, f);
-            time_t tNow = time(nullptr);
-            struct tm lt;
-            localtime_s(&lt, &tNow);
-            fprintf(f, "\n======== fcc_video_gpu %04d-%02d-%02d %02d:%02d:%02d pid=%lu ========\n",
-                    lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
-                    lt.tm_hour, lt.tm_min, lt.tm_sec, GetCurrentProcessId());
-            fflush(f);
-        }
-    }
-    return f;
-}
+// 日志统一汇入主日志(dbgPrint/pluginLog → %TEMP%\fcc_log.txt, --debug/--log
+// 开启) — 不再生成独立 %TEMP%\fcc_video_gpu.log(风主令: 安装版不生成此文件)。
 
 static void gpuLog(const char* fmt, ...);
 
@@ -228,10 +201,6 @@ static void gpuLog(const char* fmt, ...) {
     va_end(ap);
     dbgPrint("%s", buf);
     pluginLog("%s", buf);
-    if (FILE* f = gpuLogFile()) {
-        fputs(buf, f);
-        fflush(f);
-    }
 }
 
 static void* loadGl(const char* name) {

@@ -179,8 +179,16 @@ static void bakeLog(const char* fmt, ...) {
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    FILE* f = fopen("temp/bake_diag.txt", "a");
-    if (f) { fprintf(f, "%s\n", buf); fclose(f); }
+    // 文件仅日志开启时写(%TEMP%\fcc_bake_diag.txt, 同 ripples 诊断模式) —
+    // 安装版默认不生成诊断文件; 开启时写系统临时目录, 不写CWD(风主令#11045)。
+    if (logDebugEnabled()) {
+        char tmpDir[MAX_PATH] = {};
+        GetTempPathA(MAX_PATH, tmpDir);
+        char logPath[MAX_PATH];
+        snprintf(logPath, sizeof(logPath), "%sfcc_bake_diag.txt", tmpDir);
+        FILE* f = fopen(logPath, "a");
+        if (f) { fprintf(f, "%s\n", buf); fclose(f); }
+    }
     dbgPrint("%s", buf);
 }
 // ── #2100 CPU 烘焙 (与 cs_bake 同源数学): 本机驱动 TEXTURE3D typed UAV

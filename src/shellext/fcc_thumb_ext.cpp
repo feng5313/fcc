@@ -387,8 +387,17 @@ static const wchar_t* inferExtFromMagic(const uint8_t* d, size_t n) {
 }
 
 // ---- 诊断日志（追加 %TEMP%\fccthumb_dbg.log, 封顶 256KB 防膨胀）----
-// explorer 内运行的现场证据（pwcsName 实值/缓存命中/派生结果）
+// explorer 内运行的现场证据（pwcsName 实值/缓存命中/派生结果）。
+// 默认不生成任何文件(风主令: 安装版不生成诊断日志) — 仅显式设置环境
+// 变量 FCC_THUMB_LOG=1 后重启 explorer 才写(诊断指引用), 封顶 256KB。
 static void thumbDbgLog(const char* fmt, ...) {
+    static int s_enabled = -1;   // -1=env未读, 0=off, 1=on
+    if (s_enabled < 0) {
+        s_enabled = 0;
+        const char* e = getenv("FCC_THUMB_LOG");
+        if (e && *e && *e != '0') s_enabled = 1;
+    }
+    if (!s_enabled) return;
     wchar_t dirW[MAX_PATH] = {};
     if (!GetTempPathW(MAX_PATH, dirW)) return;
     std::wstring p = std::wstring(dirW) + L"fccthumb_dbg.log";
