@@ -7095,13 +7095,9 @@ int main(int argc, char **argv) {
           particles::g_particleSystem->setImgContentRect(
               -(float)particleW * 0.5f, -(float)particleH * 0.5f,
               (float)particleW, (float)particleH);
-          // #2327 v17: FS第二系统同推送 — 鸟格域/出图销毁按实际图片边界对齐
-          // (此前FS收不到rect→鸟格退化最小盒=全屏聚点根因; 风主钦定架构闭环:
-          // 背面出生→容量管制→整鸟出图销毁→背面重生)
-          if (particles::g_particleSystemFS)
-            particles::g_particleSystemFS->setImgContentRect(
-                -(float)particleW * 0.5f, -(float)particleH * 0.5f,
-                (float)particleW, (float)particleH);
+          // #2327 v18d: FS第二系统**不**推图片rect — 全屏模式活动域=整屏
+          // (env回退=FS世界盒); 推rect会把FS鸟格/出图销毁钳到图片框=活动范围
+          // 只比图片大一点点的根因(风主钦定: 全屏=满屏)
         }
 
 
