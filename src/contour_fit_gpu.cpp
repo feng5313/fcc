@@ -141,24 +141,33 @@ void ContourBuild::release() {
         if (cs[i]) { ((ID3DBlob*)cs[i])->Release(); cs[i] = nullptr; }
 }
 
-// 任意线程: 纯 D3DCompile 产 12 CS blob (源码经 getSourceCopy 锁内拷贝)
+// 任意线程: 纯 D3DCompile 产 12 CS blob (源码经 getSourceCopy 锁内拷贝);
+// (#2349) 12条并行编译(原逐条串行)。
 static bool compileCsBlobs(ContourBuild& b) {
     b.release();
+    std::vector<Dx11ShTask> tasks;
+    std::vector<const char*> names;
+    tasks.reserve(12);
+    names.reserve(12);
     for (int i = 0; i < 12; i++) {
-        std::string src;
-        if (!shaderMgr::getSourceCopy(kCsRels[i], "contour", src)) {
+        Dx11ShTask t;
+        if (!shaderMgr::getSourceCopy(kCsRels[i], "contour", t.src)) {
             dbgPrint("[轮廓GPU] CS源码缺失: %s\n", kCsRels[i]);
-            b.release();
             return false;
         }
-        if (!dx11CompileShader(src.c_str(), "main", "cs_5_0",
-                               reinterpret_cast<ID3DBlob**>(&b.cs[i])) ||
-            !b.cs[i]) {
-            dbgPrint("[轮廓GPU] CS编译失败: %s\n", kCsRels[i]);
-            b.release();
-            return false;
-        }
+        t.entry = "main"; t.target = "cs_5_0"; t.flags = 0;
+        names.push_back(kCsRels[i]);
+        tasks.push_back(std::move(t));
     }
+    std::vector<ID3DBlob*> blobs;
+    if (!dx11CompileShadersParallel(tasks, blobs)) {
+        for (size_t i = 0; i < tasks.size(); i++)
+            if (!blobs[i]) dbgPrint("[轮廓GPU] CS编译失败: %s\n", names[i]);
+        for (auto* p : blobs) if (p) p->Release();
+        return false;
+    }
+    for (size_t i = 0; i < tasks.size(); i++)
+        b.cs[i] = blobs[i];
     return true;
 }
 

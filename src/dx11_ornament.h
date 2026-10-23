@@ -18,20 +18,23 @@
 
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
+#include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
 
 namespace dx11orn {
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
 // D3DCompile; 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
+// (#2349) blob 模式(同 ocean #2180): bg 纯 D3DCompile 产 blob, 零设备
+// Create* 调用(#2217/#2228铁律); Create* 归主线程 adoptShaders。
 struct ShaderBuild {
-    ID3D11VertexShader* vs = nullptr;   // ripples/vs_top_left (共享)
-    ID3D11PixelShader* ps = nullptr;    // ornament/ps_ornament
+    ID3DBlob* vs = nullptr;   // ripples/vs_top_left (共享)
+    ID3DBlob* ps = nullptr;   // ornament/ps_ornament
     void release();
 };
-/// 任意线程: 编全部挂饰 shader (源码经 getSourceCopy 锁内拷贝);
-/// 失败返回 false。
+/// 任意线程: 收集源码快照后**并行编译**产 blob(#2349); 失败返回 false。
 bool compileShadersBg(ShaderBuild& b);
-/// 主线程: 换装 (全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)。
+/// 主线程: 换装 (blob→Create*Shader, 全成功才替换+建 CB/sampler;
+/// 失败/不完整自清保留旧)。
 void adoptShaders(ShaderBuild& b);
 /// 后台编译原子闸。
 bool tryBeginBgCompile();

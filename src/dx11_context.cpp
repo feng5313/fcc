@@ -1470,7 +1470,8 @@ void Dx11HoldBuild::release() {
     *this = Dx11HoldBuild{};
 }
 
-// 任意线程: 纯 D3DCompile 产 blob (源码经 getSourceCopy 锁内拷贝)
+// 任意线程: 纯 D3DCompile 产 blob (源码经 getSourceCopy 锁内拷贝)。
+// (#2349) 3条并行编译(原逐条串行)。
 bool dx11HoldCompileBg(Dx11HoldBuild& b) {
     std::string vsSrc, psSrc, flipSrc;
     if (!shaderMgr::getSourceCopy("hlsl/backend/hold_vs.hlsl", "dx11-hold",
@@ -1482,16 +1483,28 @@ bool dx11HoldCompileBg(Dx11HoldBuild& b) {
         dbgPrint("[hold] 热重载bg: shader 源文件缺失\n");
         return false;
     }
+    Dx11ShTask tasks[3];
+    tasks[0].src = std::move(vsSrc);
+    tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
+    tasks[1].src = std::move(psSrc);
+    tasks[1].entry = "main"; tasks[1].target = "ps_5_0";
+    tasks[2].src = std::move(flipSrc);
+    tasks[2].entry = "main"; tasks[2].target = "vs_5_0";
+    std::vector<Dx11ShTask> tv(tasks, tasks + 3);
+    std::vector<ID3DBlob*> blobs;
+    dx11CompileShadersParallel(tv, blobs);
     b.release();
-    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &b.vsB) || !b.vsB)
-        return false;
-    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &b.psB) || !b.psB) {
-        b.release();
+    if (!blobs[0] || !blobs[1]) {
+        dbgPrint("[hold] 热重载bg: 主 shader 编译失败, 保留旧shader\n");
+        for (auto* p : blobs) if (p) p->Release();
         return false;
     }
+    b.vsB = blobs[0];
+    b.psB = blobs[1];
     // flip VS 可选: 失败只停用镜像blit, 不阻断 hold 主链
-    if (!dx11CompileShader(flipSrc.c_str(), "main", "vs_5_0", &b.flipB) ||
-        !b.flipB)
+    if (blobs[2])
+        b.flipB = blobs[2];
+    else
         dbgPrint("[hold] flip VS bg 编译失败 (镜像blit本周期停用)\n");
     return true;
 }
@@ -2612,16 +2625,12 @@ int dx11CompileProgressCount() {
     return s_shCompiledTotal.load(std::memory_order_relaxed);
 }
 
-// (#2260) gen 并行编译模式状态: 见 dx11_context.h dx11SetParallelCompile。
-static std::atomic<bool> s_parallelCompile{false};
+// (#2260→#2349) 驱动 JIT 挂起收取表: warm 模式(gen 暖机进程)下编译产出
+// blob 挂起登记, gen 段末 dx11FlushParallelJit 串行收取。#2217/#2228铁律:
+// 编译(D3DCompile纯CPU)可任意并发, 设备 Create*(驱动JIT)必须串行错峰。
 struct PendingJit { uint64_t h; std::string target; ID3DBlob* blob; };
 static std::mutex s_pendingJitMtx;
 static std::vector<PendingJit> s_pendingJit;
-
-void dx11SetParallelCompile(bool on) {
-    s_parallelCompile.store(on, std::memory_order_relaxed);
-}
-
 static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob);
 
 int dx11FlushParallelJit() {
@@ -2806,14 +2815,9 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
     return false;
 }
 
-// #2228 本线程瞬态锁忙标记(thread_local): dx11CompileShaderEx 内置位/
-// 清零, dx11CompileWasLockBusy() 供热重载中心区分"真错误"与"锁忙重试"。
-static thread_local bool t_compileLockBusy = false;
-bool dx11CompileWasLockBusy() { return t_compileLockBusy; }
-
-// (#2260) 原子落盘共用: 串行(ShBuild锁内)/并行(无锁)两路径同款。
-// tmp 带线程id唯一化 — 并行模式下多线程/跨进程写同 hash 目标时
-// tmp 不重名(MoveFileEx 原子替换, 同 hash=同内容, 后写者幂等生效)。
+// (#2260→#2349) 原子落盘共用: 编译+落盘全程无锁(#2349 ShBuild锁协议退役)。
+// tmp 带进程id+线程id唯一化 — 多线程/跨进程写同 hash 目标时 tmp 不重名
+// (MoveFileExW 原子替换, 同 hash=同内容, 后写者幂等生效)。
 static void writeBlobToDirs(uint64_t h, const char* target, ID3DBlob* blob,
                             bool loadedFromCache) {
     if (!blob || (loadedFromCache && s_shaderCacheWriteDir.empty())) return;
@@ -2831,16 +2835,17 @@ static void writeBlobToDirs(uint64_t h, const char* target, ID3DBlob* blob,
         // (#2247) 原子落盘: tmp+MoveFileExW替换 — 进程中途被杀/崩溃/
         // 断电不留半截.bin(加载端仅校验hash头, 半截文件=永久毒缓存)。
         // 替换失败(目标正被并发读者持有)删tmp保留旧版, 下次编译重写。
-        char tmpPath[MAX_PATH + 16];
-        snprintf(tmpPath, sizeof(tmpPath), "%s.%04x.tmp", cachePath,
+        char tmpPath[MAX_PATH + 24];
+        snprintf(tmpPath, sizeof(tmpPath), "%s.%04lx%04x.tmp", cachePath,
+                 (unsigned long)(GetCurrentProcessId() & 0xffff),
                  (unsigned)(GetCurrentThreadId() & 0xffff));
         if (fopen_s(&fp, tmpPath, "wb") == 0 && fp) {
             fwrite(&h, 8, 1, fp);
             fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize(), fp);
             fclose(fp);
-            wchar_t wSrc[MAX_PATH + 16], wDst[MAX_PATH];
+            wchar_t wSrc[MAX_PATH + 24], wDst[MAX_PATH];
             if (MultiByteToWideChar(CP_UTF8, 0, tmpPath, -1, wSrc,
-                                    MAX_PATH + 16) > 0 &&
+                                    MAX_PATH + 24) > 0 &&
                 MultiByteToWideChar(CP_UTF8, 0, cachePath, -1, wDst,
                                     MAX_PATH) > 0) {
                 if (!MoveFileExW(wSrc, wDst, MOVEFILE_REPLACE_EXISTING))
@@ -2883,7 +2888,6 @@ static void srcDumpRecord(const char* src, size_t srcLen, const char* entry,
 
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                          UINT flags, ID3DBlob** outBlob) {
-    t_compileLockBusy = false;   // #2228 每次编译入口清零(仅锁忙失败置位)
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
     if (!s_pD3DCompile || !outBlob) return false;
     // 源码/入口判空 — shaderMgr::getSource 对缺失文件(部署不全/shaders被删)
@@ -2912,14 +2916,14 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         for (const char* p = fb; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
     }
 
-    // (#2217) 同目录多实例编译互斥: 并发D3DCompile+驱动DXBC→ISA JIT+cache
-    // 落盘会打NV驱动机器级编译锁互踢(实测卡死)且cache文件交叉损坏。
-    // 协议: ①无锁快查磁盘cache(另一实例可能已编好同款落盘→直接用免锁;
-    // gen搬运模式除外——命中仍需落盘显式目录); ②拿目录锁(等锁泵消息有界
-    // 10s, 窗口不失响应); ③持锁double-check cache(等锁期间可能被落盘);
-    // ④仍miss才编译+落盘+暖机JIT(全程持锁); ⑤锁超时→false, 调用方保持
-    // 旧程序先跑("先使用老版本"), 下次调用自然重试(重试先查cache=若他方
-    // 已编好则免编译)。
+    // (#2349) 编译+落盘全程无锁: ①快查磁盘cache(另一实例/线程可能已编好
+    // 同款落盘→直接用; gen搬运模式除外——命中仍需落盘显式目录); ②miss则
+    // D3DCompile(纯CPU, d3dcompiler_47.dll 线程安全, #2260 gen 并行段长期
+    // 实证); ③原子落盘(tmp 进程+线程唯一+MoveFileExW 替换, 同hash=同内容
+    // 后写者幂等)。旧 #2217 ShBuild 目录锁协议退役: 它把运行期热重载多组
+    // 并行编译强制串行化, 且等锁10s超时=失败→dirty保留→冷却重派→重试
+    // 风暴(实测每15s一轮持续数小时); 驱动JIT并发风险(Create*互踢)由
+    // "Create* 归 owner 主线程 adopt"铁律单独覆盖, 与编译无锁化无关。
     bool loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
     srcDumpRecord(src, srcLen, entry, target, flags, h, loadedFromCache);
     if (loadedFromCache) {
@@ -2930,12 +2934,11 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             notifyCompileProgress();     // (#2219) 计数在 return 前
             return true;
         }
-        // gen搬运模式: 命中后仍落盘显式目录(下方写盘段), 走持锁路径
+        // gen搬运模式: 命中后仍落盘显式目录(下方写盘段)
     }
-    // (#2228) 主线程运行期禁同步编译: cache miss 时不等 ShBuild 锁
-    // (后台多组编译风暴串行持锁可达数十秒, 主线程每帧等锁10s+泵消息
-    // = UI卡死根因)。立即失败 — 调用方保留旧shader/kick后台重试;
-    // 缓存命中(上方)不受影响(纯文件读, 快且无锁)。
+    // (#2228) 主线程运行期禁同步编译: 后台编译风暴期间主线程同步编译=UI
+    // 卡死根因(cache miss 的 D3DCompile 数秒)。立即失败 — 调用方保留旧
+    // shader/kick后台重试; 缓存命中(上方)不受影响(纯文件读, 快)。
     // 启动期(帧循环未开, s_frameLoopLive=false)保持原同步编译行为。
     if (s_frameLoopLive.load() && fcc::onMainThread()) {
         dbgPrint("[DX11] 主线程运行期编译拒绝(须走后台kick): %s/%s\n",
@@ -2945,85 +2948,6 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             entry, target);
         return false;
     }
-    // (#2260) gen 并行编译模式: 编译+落盘无锁(D3DCompile 纯 CPU 并发安全,
-    // d3dcompiler_47.dll 线程安全; 落盘=独立 hash 文件+线程唯一 tmp+原子
-    // 替换)。驱动 JIT 不在此即时收取(挂起登记, flush 串行 — #2217 并发
-    // 建对象曾实测 NV 驱动锁互踢卡死)。ShBuild 锁协议完整保留给运行期。
-    if (s_parallelCompile.load(std::memory_order_relaxed)) {
-        if (!loadedFromCache) {
-            s_shMisses.fetch_add(1, std::memory_order_relaxed);
-            ID3DBlob* error = nullptr;
-            HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr,
-                                       nullptr, entry, target, flags, 0,
-                                       outBlob, &error);
-            if (FAILED(hr)) {
-                if (error) {
-                    setLastShaderError("%s/%s: %.*s", entry, target,
-                                       (int)error->GetBufferSize(),
-                                       (char*)error->GetBufferPointer());
-                    error->Release();
-                } else {
-                    setLastShaderError("%s/%s: D3DCompile hr=0x%08lX",
-                                       entry, target, (unsigned long)hr);
-                }
-                return false;
-            }
-            if (error) error->Release();
-        }
-        writeBlobToDirs(h, target, *outBlob, loadedFromCache);
-        if (s_warmMode.load(std::memory_order_relaxed))
-            collectPendingJit(h, target, *outBlob);
-        notifyCompileProgress();
-        return true;
-    }
-    // gen批处理模式(--gen-shader-cache显式目录)等锁放宽到120s: 一次性安装
-    // 期编译, 等待优于失败(10s内另一实例单条编译秒级释放, 120s覆盖整段
-    // 编译风暴让位); 运行期实例保持10s(锁忙false→调用方用旧程序先跑)。
-    // (#2247) 启动期主线程同步编译再放宽+重试: 同进程粒子init线程冷缓存
-    // 编译风暴串行持ShBuild锁可达分钟级(实测Intel UHD 620冷缓存
-    // initParticleSystem 70s+), 旧10s超时误判"另一实例编译中"→冷缓存无
-    // 旧版可回退→3D后端init失败整机退出。120s×5(600s,与安装期gen预算
-    // 同量级)重试; 等锁期间泵消息窗口不失响应。运行期非主线程保持10s
-    // (其锁忙降级路径已优雅: 保留dirty由热重载后台重试)。
-    const bool startupMainThreadSync = s_shaderCacheWriteDir.empty() &&
-                                       !s_frameLoopLive.load() &&
-                                       fcc::onMainThread();
-    const int lockAttempts = startupMainThreadSync ? 5 : 1;
-    struct ShBuildLockRel {
-        void operator()(void* p) const { if (p) fccDirMutexRelease(p); }
-    };
-    std::unique_ptr<void, ShBuildLockRel> shBuildLock;
-    for (int attempt = 0; attempt < lockAttempts && !shBuildLock; attempt++) {
-        shBuildLock.reset(fccDirMutexAcquire(
-            "ShBuild",
-            s_shaderCacheWriteDir.empty() ? (startupMainThreadSync ? 120000 : 10000)
-                                          : 120000));
-        if (!shBuildLock && attempt + 1 < lockAttempts)
-            dbgPrint("[DX11] Shader编译锁忙(本进程粒子init/同目录实例编译"
-                     "中?), 启动期重试 %d/%d: %s/%s\n",
-                     attempt + 1, lockAttempts, entry, target);
-    }
-    if (!shBuildLock) {
-        t_compileLockBusy = true;   // #2228 瞬态锁忙标记(调用方保留dirty重试)
-        dbgPrint("[DX11] Shader编译锁忙(同目录另一实例编译中?), 本次用旧版"
-                 "稍后重试: %s/%s\n", entry, target);
-        setLastShaderError("shader build lock busy: %s/%s (另一同目录实例编译中)",
-                           entry, target);
-        return false;
-    }
-    if (!loadedFromCache) {                    // double-check: 等锁期间被落盘?
-        loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
-        if (loadedFromCache) {
-            s_shHits.fetch_add(1, std::memory_order_relaxed);
-            if (s_shaderCacheWriteDir.empty()) {
-                std::lock_guard<std::mutex> lk(s_lastErrMtx);
-                s_lastShaderError.clear();
-                notifyCompileProgress();       // (#2219) 计数在 return 前
-                return true;
-            }
-        }
-    }
-
     if (!loadedFromCache) {
         s_shMisses.fetch_add(1, std::memory_order_relaxed);
         // 编译窗口看门狗预算: 主线程ensureShaders(自动重建组热重载下一帧)
@@ -3054,14 +2978,14 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // 写入磁盘:
     // - 显式 --gen-shader-cache 目录: 始终落盘（可从其它缓存搬运）
     // - 默认路径: 仅在 miss 后写入 TEMP / exe旁
-    // (#2260) 抽出共用: 串行(持ShBuild锁内)/并行(无锁, tmp线程唯一化)
-    // 两路径同款原子落盘。
+    // (#2260) 原子落盘: tmp 进程+线程唯一化 + MoveFileExW 替换。
     writeBlobToDirs(h, target, *outBlob, loadedFromCache);
 
-    // 安装期暖机(#2203): warm模式+设备就绪 → 建对象即驱动 DXBC→ISA JIT
-    // (磁盘缓存命中条目同样收取 — 首跑直载 DXBC 也要付这笔账)
+    // 安装期暖机(#2203): warm模式 → blob 挂起登记, gen 编译段末
+    // dx11FlushParallelJit 串行收取(#2217: 并发建对象曾实测 NV 驱动机器级
+    // 编译锁互踢卡死 — 磁盘缓存命中条目同样收取, 首跑直载 DXBC 也要付账)
     if (s_warmMode.load(std::memory_order_relaxed))
-        warmDriverJit(h, target, *outBlob);
+        collectPendingJit(h, target, *outBlob);
 
     notifyCompileProgress();   // (#2219) gen 进度: 编译出口计数(主路径)
     return true;
@@ -3071,6 +2995,45 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
 bool dx11CompileShader(const char* src, const char* entry, const char* target,
                        ID3DBlob** outBlob) {
     return dx11CompileShaderEx(src, entry, target, 0, outBlob);
+}
+
+// (#2349) 批量并行编译 — 热重载各组共用: 调用方串行收集源码快照(拼接/
+// 锁内拷贝), 编译段多线程分发(dx11CompileShaderEx 无锁, D3DCompile 纯CPU
+// 并发安全 #2260 实证)。组内串行曾是大组(render 19条/particles 19条/
+// contour 8条)热重载耗时主体; 组间并行由锁协议退役恢复(见
+// dx11CompileShaderEx)。线程数与 #2260 runPrecTasksParallel 同款:
+// min(hardware_concurrency-1, 8), 下限2, 上限条数。
+bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
+                                std::vector<ID3DBlob*>& blobs) {
+    blobs.assign(tasks.size(), nullptr);
+    if (tasks.empty()) return true;
+    if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
+    if (!s_pD3DCompile) return false;
+    std::atomic<size_t> next{0};
+    std::atomic<int> failed{0};
+    unsigned hw = std::thread::hardware_concurrency();
+    int nThreads = (int)std::min<size_t>(
+        tasks.size(),
+        std::max<unsigned>(2, std::min<unsigned>(8, hw ? hw - 1 : 3)));
+    auto worker = [&]() {
+        for (;;) {
+            size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= tasks.size()) return;
+            auto& t = tasks[i];
+            if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
+                                     &blobs[i]) ||
+                !blobs[i]) {
+                failed.fetch_add(1, std::memory_order_relaxed);
+                dbgPrint("[DX11] parallel compile failed: %s/%s: %s\n",
+                         t.entry, t.target, dx11LastShaderError());
+            }
+        }
+    };
+    std::vector<std::thread> ths;
+    for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
+    worker();   // 调用线程也参与
+    for (auto& t : ths) t.join();
+    return failed.load(std::memory_order_relaxed) == 0;
 }
 
 #endif // FCC_USE_DX11

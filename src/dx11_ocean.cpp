@@ -419,45 +419,52 @@ void ShaderBuild::release() {
 // 任意线程: 纯 D3DCompile 产 blob (#2180 崩溃根修推广 — bg 零设备调用:
 // 设备 Create* 与主线程 Present 并发在 NVIDIA 驱动有崩溃路径);
 // 源码经 getSourceCopy 锁内拷贝(并发热重载无指针悬挂)。失败保留旧shader。
+// (#2349) 4条并行编译(原逐条串行)。
 bool compileShadersBg(ShaderBuild& b) {
-    std::string vsSrc, psSrc;
+    std::string vsSrc, psSrc, surfSrc, upSrc;
     if (!shaderMgr::getSourceCopy("hlsl/sky/vs_full.hlsl", "ocean", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean.hlsl", "ocean", psSrc)) {
         dbgPrint("[ocean] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+    // 可选族: 源缺失/编译失败留空各自回退(浮叶贴波面停用/中档退全分辨率)
+    const bool hasSurf = shaderMgr::getSourceCopy(
+        "hlsl/ocean/ps_ocean_surface.hlsl", "ocean", surfSrc);
+    if (!hasSurf)
+        dbgPrint("[ocean] 波面信息图 PS 源缺失 (浮叶贴波面停用)\n");
+    const bool hasUp = shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_up.hlsl",
+                                                "ocean", upSrc);
+    if (!hasUp)
+        dbgPrint("[ocean] 上采样 PS 源缺失 (中档退全分辨率)\n");
+    std::vector<Dx11ShTask> tasks;
+    std::vector<ID3DBlob**> dst;
+    std::vector<const char*> names;
+    tasks.reserve(4); dst.reserve(4); names.reserve(4);
+    auto add = [&](const char* src, ID3DBlob** out, const char* name) {
+        Dx11ShTask t;
+        t.src = src; t.entry = "main";
+        t.target = (out == &b.vs) ? "vs_5_0" : "ps_5_0"; t.flags = 0;
+        dst.push_back(out); names.push_back(name);
+        tasks.push_back(std::move(t));
+    };
+    add(vsSrc.c_str(), &b.vs, "vs_full");
+    add(psSrc.c_str(), &b.ps, "ps_ocean");
+    if (hasSurf) add(surfSrc.c_str(), &b.psSurface, "ps_ocean_surface");
+    if (hasUp) add(upSrc.c_str(), &b.psUp, "ps_ocean_up");
+    std::vector<ID3DBlob*> blobs;
+    dx11CompileShadersParallel(tasks, blobs);
+    if (!blobs[0] || !blobs[1]) {
+        dbgPrint("[ocean] 热重载bg: 主 shader 编译失败, 保留旧shader\n");
+        for (auto* p : blobs) if (p) p->Release();
         return false;
-    ID3DBlob* psBlob = nullptr;
-    if (!dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &psBlob) || !psBlob) {
-        vsBlob->Release();
-        return false;
-    }
-    // #10284 波面信息图 PS (可选: 失败只缺 surface 图, 不阻断主链)
-    ID3DBlob* psSurfBlob = nullptr;
-    {
-        std::string surfSrc;
-        if (shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_surface.hlsl", "ocean",
-                                     surfSrc))
-            dx11CompileShader(surfSrc.c_str(), "main", "ps_5_0", &psSurfBlob);
-        if (!psSurfBlob)
-            dbgPrint("[ocean] 波面信息图 PS bg 编译失败 (浮叶贴波面停用)\n");
-    }
-    // #2281 I4 中档1/4分辨率上采样 PS (可选: 失败中档退全分辨率, 不阻断)
-    ID3DBlob* psUpBlob = nullptr;
-    {
-        std::string upSrc;
-        if (shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_up.hlsl", "ocean", upSrc))
-            dx11CompileShader(upSrc.c_str(), "main", "ps_5_0", &psUpBlob);
-        if (!psUpBlob)
-            dbgPrint("[ocean] 上采样 PS bg 编译失败 (中档退全分辨率)\n");
     }
     b.release();
-    b.vs = vsBlob;
-    b.ps = psBlob;
-    b.psSurface = psSurfBlob;
-    b.psUp = psUpBlob;
+    for (size_t i = 0; i < tasks.size(); i++) {
+        if (blobs[i])
+            *dst[i] = blobs[i];
+        else
+            dbgPrint("[ocean] %s bg 编译失败 (可选族回退)\n", names[i]);
+    }
     // #2180 网格 pass shader 同链编译 (blob 模式; grid 模块自持;
     // 失败不阻 ocean 主换装 — 网格懒回退全屏)
     if (!dx11oceangrid::compileGridBg())

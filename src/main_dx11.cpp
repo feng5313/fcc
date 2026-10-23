@@ -1845,11 +1845,10 @@ int main(int argc, char **argv) {
              genCore ? "core" : "full",
              outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
-    // (#2260) 并行编译模式: 组间并行(各域源文件集独立)+粒子域内部并行 —
-    // D3DCompile 纯CPU(d3dcompiler_47.dll线程安全), 落盘=独立hash文件+
-    // 线程唯一tmp+原子替换; 驱动JIT不即时收取(挂起登记, 段末串行flush —
-    // #2217并发建对象曾实测NV驱动锁互踢)。ShBuild锁协议完整保留给运行期。
-    dx11SetParallelCompile(true);
+    // (#2260→#2349) 并行编译: 组间并行(各域源文件集独立)+粒子域内部并行 —
+    // D3DCompile 纯CPU(d3dcompiler_47.dll线程安全)+落盘原子化后编译全程
+    // 无锁(#2349 ShBuild锁协议退役, 与运行期热重载同一路径); 驱动JIT不
+    // 即时收取(挂起登记, 段末 dx11FlushParallelJit 串行收取 #2217)。
     dx11SetCompileProgressHook(genCompileProgress);   // (#2219) HLSL组段
     s_genHlslPhase = 0;
     // 默认全量(安装期必须全量预热, 安装后首跑零编译); =core 裁剪惰性集
@@ -1882,15 +1881,15 @@ int main(int argc, char **argv) {
         }
     }
     double ms = (platformGetTime() - t0) * 1000.0;
-    // expect: 各组 precompileShaders() 清单条数(代码核实; #2203 修正陈旧公式 —
-    // sky 6→4, ocean→5): render 全量19(内置2+overlay/cursor 5+hold/flip 3(#2235)
-    // +照片编辑器7+capture合成2(#10886))/核心7; softbody 6; ripples 5(含#2235
-    // ps_copy); sway 3(vs+ps+csSwaySolver); ornament 2; sky 4(含 ps_mean);
-    // ocean 5(含#2180 grid两笔+
-    // 波面信息图); oceanfft 7; contour 11(#2272 +cs_semantic_prior/final +
-    // cs_seed_stats 数据驱动语义)。核心集=core7+6+5+3+2=23。
+    // expect: 各组 precompileShaders() 清单条数(代码核实; #2349 重校:
+    // #2341/#2316 加 sky ps_light/ps_mean_avg→6, #2281 oceanfft 双bank
+    // 7×2=14, ocean +surface/up→6, contour #2272 后12): render 全量19
+    // (内置2+overlay/cursor 5+hold/flip 3(#2235)+照片编辑器7+capture合成
+    // 2(#10886))/核心7; softbody 6; ripples 5(含#2235 ps_copy); sway
+    // 3(vs+ps+csSwaySolver); ornament 2; sky 6; ocean 6; oceanfft 14;
+    // contour 12。核心集=core7+6+5+3+2=23。
     const int expect = genCore ? (7 + 6 + 5 + 3 + 2)
-                               : (19 + 6 + 5 + 3 + 2 + 4 + 5 + 7 + 11);
+                               : (19 + 6 + 5 + 3 + 2 + 6 + 6 + 14 + 12);
     int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean +
               nFft + nContour;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
@@ -1908,9 +1907,8 @@ int main(int argc, char **argv) {
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
     int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true);
-    // 并行段结束: 关无锁模式(此后泵内组重建回归 ShBuild 锁协议) +
-    // 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁互踢风险)。
-    dx11SetParallelCompile(false);
+    // gen编译段结束: 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁
+    // 互踢风险)。
     int nPendingJit = dx11FlushParallelJit();
     if (nPendingJit > 0)
         cliPrint("Parallel compile done, driver JIT flushed: %d entries\n",

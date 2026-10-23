@@ -34,8 +34,10 @@ void dbgPrint(const char* fmt, ...);
 #ifdef FCC_USE_DX11
 // DX11域: D3D11类型 + 寄存器绑定契约(表2A/2B/2C/2D单一登记处,
 // 与res/shaders/hlsl/particle/*.hlsl头部注释互为镜像 — 详见该头文件)
+// dx11_context.h: Dx11ShTask(#2349 并行编译任务)等编译辅助接口
 #include <d3d11.h>
 #include "particle_dx11_bindings.h"
+#include "../dx11_context.h"
 #endif
 
 namespace particles {
@@ -1105,7 +1107,7 @@ public:
     /// 源码量大头) — 核心子集(gen =core 调试用): 场景无 FBX mesh 粒子,
     /// 运行期 wantMesh 时按需现编(后台线程+内容寻址缓存)。
     /// parallel=true gen编译段内部并行(#2260): 源码串行收集后多线程
-    /// D3DCompile(dx11SetParallelCompile 配套), 运行期调用方不传=串行。
+    /// D3DCompile(parallel=true走#2349并行helper), 运行期调用方不传=串行。
     static bool precompileInjectedSet(bool coreOnly = false,
                                       bool parallel = false);
 
@@ -1774,10 +1776,14 @@ private:
     void ensureRenderStateDX();
     // 渲染域VS/PS懒编译(kDom*=域选择; 失败熔断, adoptReloadProgs成功复位)
     void ensureRenderProgramsDX(int domain);
-    // 热重载: 渲染域VS/PS构建(buildReloadProgs的E域部分; 任意线程,
-    // D3DCompile+Create*Shader线程安全)。失败返回false(n由调用方清理)。
-    bool buildReloadRenderDomain(ReloadProgs& n, bool wantMesh, bool wantRain,
-                                 bool wantRipple);
+    // 热重载: 渲染域任务收集(buildReloadProgs的E域部分; 任意线程, 纯源码
+    // 快照收集零编译零Create* — #2349 编译统一由buildReloadProgs并行执行)。
+    // 源缺失返回false(编译产物由调用方清理)。
+    bool collectReloadRenderDomainTasks(ReloadProgs& n, bool wantMesh,
+                                        bool wantRain, bool wantRipple,
+                                        std::vector<Dx11ShTask>& tasks,
+                                        std::vector<ID3DBlob**>& dst,
+                                        std::vector<const char*>& names);
     // 诊断回读基建: 粒子池staging整拷/窗口拷+Map(GL GetBufferSubData同构)
     bool readParticlePoolDX(float* out, int nParticles) const;
     // 水波sim乒乓索引(DX; GL版在上方#ifndef块)
