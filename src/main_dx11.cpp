@@ -1616,7 +1616,7 @@ int main(int argc, char **argv) {
   }
 
   // ---- 自安装: --installer <target> 生成安装程序版 ----
-  // exe 尾部附加全部需安装文件(不压缩) + 文件表 + 标记; 生成后退出。
+  // exe 尾部 ZIP 压缩附加需安装文件 + 文件表 + 标记, 再套自解压外壳; 生成后退出。
   // 安装版/已安装版均可执行(安装版会先剥离旧尾部取基础 exe)。
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--installer") != 0) continue;

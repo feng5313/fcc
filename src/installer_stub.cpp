@@ -1,0 +1,202 @@
+// 安装包外壳: [本 exe][ZIP 条目 e=基础 fcc.exe, z=内层尾部]。
+// 解压到 %TEMP%\fcc_setup_run\fcc.exe 后原命令行启动。查看器逻辑在内层。
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#define MINIZ_NO_ARCHIVE_APIS
+#define MINIZ_NO_STDIO
+#define MINIZ_NO_TIME
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "miniz/miniz.h"
+
+#include "setup_zip.h"
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+static void fail(const wchar_t* msg) {
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD ft = (err && err != INVALID_HANDLE_VALUE) ? GetFileType(err) : FILE_TYPE_UNKNOWN;
+    bool canWrite = (ft == FILE_TYPE_CHAR || ft == FILE_TYPE_PIPE || ft == FILE_TYPE_DISK);
+    if (!canWrite && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        HANDLE con = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+        if (con && con != INVALID_HANDLE_VALUE) {
+            SetStdHandle(STD_ERROR_HANDLE, con);
+            err = con;
+            canWrite = true;
+        }
+    }
+    if (canWrite && err && err != INVALID_HANDLE_VALUE) {
+        int nb = WideCharToMultiByte(CP_UTF8, 0, msg, -1, nullptr, 0, nullptr, nullptr);
+        if (nb > 1) {
+            std::string u8((size_t)nb, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, msg, -1, &u8[0], nb, nullptr, nullptr);
+            DWORD w = 0;
+            DWORD mode = 0;
+            if (GetConsoleMode(err, &mode))
+                WriteConsoleW(err, msg, (DWORD)wcslen(msg), &w, nullptr);
+            else
+                WriteFile(err, u8.data(), (DWORD)strlen(u8.c_str()), &w, nullptr);
+            const char* nl = "\n";
+            if (!GetConsoleMode(err, &mode))
+                WriteFile(err, nl, 1, &w, nullptr);
+            else
+                WriteConsoleW(err, L"\n", 1, &w, nullptr);
+        }
+        return;
+    }
+    MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK);
+}
+
+static bool readSelf(std::vector<uint8_t>& out) {
+    wchar_t path[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH * 4);
+    if (n == 0 || n >= MAX_PATH * 4) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 512ll * 1024 * 1024) {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize((size_t)sz.QuadPart);
+    size_t got = 0;
+    while (got < out.size()) {
+        DWORD chunk = (DWORD)((out.size() - got) > 0x40000000u ? 0x40000000u : (out.size() - got));
+        DWORD rd = 0;
+        if (!ReadFile(h, out.data() + got, chunk, &rd, nullptr) || rd == 0) {
+            CloseHandle(h);
+            return false;
+        }
+        got += rd;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+static const SetupZipEnt* findEnt(const std::vector<SetupZipEnt>& ents, const char* name) {
+    for (const auto& e : ents)
+        if (strcmp(e.name, name) == 0) return &e;
+    return nullptr;
+}
+
+static bool fileCrc(const std::wstring& path, uint64_t expectSize, uint32_t expectCrc, bool* match) {
+    *match = false;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || (uint64_t)sz.QuadPart != expectSize) {
+        CloseHandle(h);
+        return true;
+    }
+    uint32_t crc = 0;
+    std::vector<uint8_t> buf(1 << 20);
+    uint64_t left = expectSize;
+    while (left) {
+        DWORD chunk = (DWORD)(left > buf.size() ? buf.size() : left);
+        DWORD rd = 0;
+        if (!ReadFile(h, buf.data(), chunk, &rd, nullptr) || rd != chunk) {
+            CloseHandle(h);
+            return false;
+        }
+        crc = (uint32_t)mz_crc32(crc, buf.data(), rd);
+        left -= rd;
+    }
+    CloseHandle(h);
+    *match = crc == expectCrc;
+    return true;
+}
+
+static bool writeAll(const std::wstring& path, const uint8_t* p, size_t n) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    size_t off = 0;
+    while (off < n) {
+        DWORD chunk = (DWORD)((n - off) > 0x40000000u ? 0x40000000u : (n - off));
+        DWORD wr = 0;
+        if (!WriteFile(h, p + off, chunk, &wr, nullptr) || wr != chunk) {
+            CloseHandle(h);
+            return false;
+        }
+        off += wr;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    std::vector<uint8_t> self;
+    if (!readSelf(self)) {
+        fail(L"无法读取安装程序");
+        return 1;
+    }
+    size_t zipStart = 0;
+    std::vector<SetupZipEnt> ents;
+    const SetupZipEnt *eExe = nullptr, *eTail = nullptr;
+    if (!setupZipLocate(self.data(), self.size(), &zipStart) ||
+        !setupZipList(self.data(), self.size(), zipStart, ents) ||
+        !(eExe = findEnt(ents, "e")) || !(eTail = findEnt(ents, "z"))) {
+        fail(L"安装包数据损坏");
+        return 1;
+    }
+    std::vector<uint8_t> image, tail;
+    if (!setupZipExtract(self.data(), self.size(), *eExe, image) ||
+        !setupZipExtract(self.data(), self.size(), *eTail, tail)) {
+        fail(L"安装包数据损坏");
+        return 1;
+    }
+    image.insert(image.end(), tail.begin(), tail.end());
+    tail.clear();
+    tail.shrink_to_fit();
+    uint32_t crc = setupCrc32(image.data(), image.size());
+
+    wchar_t tmp[MAX_PATH];
+    DWORD tn = GetTempPathW(MAX_PATH, tmp);
+    if (tn == 0 || tn >= MAX_PATH) {
+        fail(L"无法取得临时目录");
+        return 1;
+    }
+    std::wstring dir = std::wstring(tmp) + L"fcc_setup_run";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring dst = dir + L"\\fcc.exe";
+    std::wstring part = dir + L"\\fcc.exe.writing";
+
+    bool reuse = false;
+    if (!fileCrc(dst, image.size(), crc, &reuse)) {
+        fail(L"无法读取临时文件");
+        return 1;
+    }
+    if (!reuse) {
+        if (!writeAll(part, image.data(), image.size()) ||
+            !MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(part.c_str());
+            fail(L"无法写出临时文件, 请关闭正在运行的 fcc 后重试");
+            return 1;
+        }
+    }
+    image.clear();
+    image.shrink_to_fit();
+
+    std::wstring cmd = GetCommandLineW();
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(dst.c_str(), buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si,
+                        &pi)) {
+        fail(L"无法启动程序");
+        return 1;
+    }
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}

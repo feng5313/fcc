@@ -32,6 +32,7 @@ Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可�
 | [godot-volumetric-cloud-demo-v2](https://github.com/clayjohn/godot-volumetric-cloud-demo-v2) | `src/` (ported, not vendored) | MIT (Godot contributors; atmosphere shader © Fernando García Liñán) | Volumetric cloud reference: large/small-scale cloud-noise 3D textures regenerated on CPU in `src/dx11_sky.cpp` (#2100) |
 | [mpv / libmpv](https://mpv.io) | `3rd/mpv` (binary) | LGPL-2.1-or-later (GPL-2.0-or-later build options) | Video/audio playback engine. Distributed as a separate `libmpv-2.dll`, loaded at runtime by the mpv plugin (`plugins/fcc_mpv_plugin.dll`); the main application does not link against it. |
 | [stb](https://github.com/nothings/stb) | header-only, vendored in `src/` | MIT / Public Domain | `stb_image`, `stb_image_write`, etc. |
+| [miniz](https://github.com/richgel999/miniz) | `3rd/miniz` | MIT | Deflate for the installer payload ZIP and self-extracting stub |
 | [backward-cpp](https://github.com/bombela/backward-cpp) | `src/backward.hpp` | MIT | Stack traces |
 | [nanosvg](https://github.com/memononen/nanosvg) | header-only, vendored | zlib/libpng | SVG parsing |
 | [argparse](https://github.com/p-ranav/argparse) | header-only, vendored | MIT | CLI parsing |
