@@ -268,14 +268,24 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
         }
         if (procMem <= budget && g_textureCache.size() <= 500 && !overVram) break;
 
-        // 找到最旧的条目
+        // 找到最旧的条目；VRAM 超预算时优先踢"最大块"（快速回到预算内，
+        // 且驱逐次数=驱动 Release 调用次数最少=风暴最小，#2351）
         std::string oldestKey;
-        size_t oldestTime = SIZE_MAX;
-        for (auto& [k, t] : g_textureCache) {
-            if (k == protectCurrent || k == protectPrev) continue;
-            if (t.lastUsed < oldestTime) {
-                oldestTime = t.lastUsed;
-                oldestKey = k;
+        if (overVram) {
+            size_t best = 0;
+            for (auto& [k, t] : g_textureCache) {
+                if (k == protectCurrent || k == protectPrev) continue;
+                size_t b = (size_t)t.w * t.h * 4;
+                if (b > best) { best = b; oldestKey = k; }
+            }
+        } else {
+            size_t oldestTime = SIZE_MAX;
+            for (auto& [k, t] : g_textureCache) {
+                if (k == protectCurrent || k == protectPrev) continue;
+                if (t.lastUsed < oldestTime) {
+                    oldestTime = t.lastUsed;
+                    oldestKey = k;
+                }
             }
         }
         if (oldestKey.empty()) break;

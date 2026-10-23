@@ -57,9 +57,20 @@ uint32_t g_nextTexId = 1;
 static std::vector<DX11Tex> g_texRetireNow;   // 待释放(下一帧flush)
 static std::vector<DX11Tex> g_texRetirePrev;  // 上一代(本帧flush后清空)
 void dx11FlushRetiredTextures() {
-    // 两代轮换: 当前帧释放的是"上上帧"retire的对象 — 确保隔帧
-    for (auto& t : g_texRetirePrev) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
-    g_texRetirePrev.clear();
+    // 两代轮换: 当前帧释放的是"上上帧"retire的对象 — 确保隔帧。
+    // (#2351) 限频释放: Intel 核显大纹理 Release=驱动调用, 批量爆发累积成
+    // 100-200ms spike(VRAM预算驱逐风暴); 每帧至多4条, 积压摊到后续帧
+    // (被释放的纹理已退出画面, 晚几帧 Release 无视觉影响)。
+    constexpr int kMaxReleasesPerFlush = 4;
+    int n = std::min((int)g_texRetirePrev.size(), kMaxReleasesPerFlush);
+    for (int i = 0; i < n; i++) {
+        SAFE_RELEASE(g_texRetirePrev[i].srv);
+        SAFE_RELEASE(g_texRetirePrev[i].tex);
+    }
+    if (n < (int)g_texRetirePrev.size())
+        g_texRetirePrev.erase(g_texRetirePrev.begin(), g_texRetirePrev.begin() + n);
+    else
+        g_texRetirePrev.clear();
     g_texRetirePrev.swap(g_texRetireNow);
 }
 
