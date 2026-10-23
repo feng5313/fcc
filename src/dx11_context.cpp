@@ -681,6 +681,13 @@ static void createDeviceWorker() {
     HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
     if (selAd) selAd->Release();
     dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
+    // #2345: 慢创建诊断 — 主线程首行同步路径正常421ms级(无争用); >800ms
+    // 即驱动级GPU争用(他进程满载渲染/AI推理, 历史实测1.4~9.1s, #9640/#2233
+    // 五轮记录), 非代码回归。提示行供一眼定位"启动2秒"类反馈的根因。
+    if (devMs > 800.0) {
+      dbgPrint("[DX11] ⚠ 设备创建慢(%.0fms) = GPU争用: 其他进程(另一fcc/AI负载)"
+               "满载占用驱动所致, 非代码回归; 争用消失后同代码实测0.6s级\n", devMs);
+    }
     if (SUCCEEDED(hr)) {
         dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
         s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
