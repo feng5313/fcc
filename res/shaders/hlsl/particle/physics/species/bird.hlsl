@@ -368,9 +368,11 @@
                     float tt7 = (q7 == 0) ? time : ((q7 == 1) ? time + 1.5 : time - 1.5);
                     // 主航道三角波(tri(u)=1-4|frac(u+0.25)-0.5|, 斜率±4)
                     float2 triQ7 = 1.0 - 4.0 * abs(frac(ratM7 * tt7 + phsM7 + 0.25) - 0.5);
-                    // #10931: 群位置偏好=3D远处(+z)+高处(画面上半部: y带在lim内偏上)
+                    // v18i(风主#10915: 全图模式头鸟活动范围=整图, 禁卡顶部1/3):
+                    // y恢复全域三角波扫动(#10931"高处偏好"曾把y钉在[0.35,0.75]带);
+                    // 保留轻微上偏0.15 + 幅度0.85 → y∈[-0.70,1.00]全域巡游
                     float3 pQ7 = float3(boundsCenterB.x + limM7.x * triQ7.x,
-                                        boundsCenterB.y + limM7.y * (0.55 + 0.20 * triQ7.y),
+                                        boundsCenterB.y + limM7.y * (0.15 + 0.85 * triQ7.y),
                                         boundsCenterB.z + boundsExtentB.z * (0.42 + 0.40 * sin(tt7 * wz7 + hhP7 * 6.2832)));
                     // 段状态机: hash<0.62直线/0.62-0.80大盘旋/>=0.80上下波浪
                     float segQ7 = floor(tt7 / segPer7);

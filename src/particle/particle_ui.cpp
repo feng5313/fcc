@@ -5457,8 +5457,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     } else if (t == 5) {
       // 飞鸟: 飞行3D mesh粒子(同昆虫管线), 生命周期长, 尺寸中等
       // 兜底仅在未设置(<=0/-999)时给类型默认, 钳制范围与UI滑条一致
-      e.maxParticles = std::clamp(e.maxParticles, 1, 300);
-      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // 0~30支持小数
+      // — 上限必须走particleCountCapOf/emitMax同源表(椋鸟5000/500,
+      // 其余鸟300/30); 硬编码300/30曾把JSON配置5000/500压成300/30
+      // (风主#10915"不开面板数量不达标"根因)
+      int capT5 = particleCountCapOf(t, panelCountCapVariant(t, s.paramTexIdx));
+      float emitMaxT5 = (t == (int)ParticleType::Bird && s.paramTexIdx == 8)
+                            ? 500.0f : 30.0f;
+      e.maxParticles = std::clamp(e.maxParticles, 1, capT5);
+      e.emitRate = std::clamp(e.emitRate, 0.0f, emitMaxT5); // 0~30支持小数
       if (e.sizeOverride < 0.0f)
         e.sizeOverride = 18.0f; // 类型默认大小18
       e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
