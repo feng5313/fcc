@@ -384,24 +384,16 @@ public:
         return cached == 1;
     }
     void* workerUploadCreate(const uint8_t* rgba, int w, int h) override {
-        // worker 线程专属设备（无 runtime 锁=真并行）：复用一块 ≤4MB DYNAMIC
-        // buffer 分带循环 Map→CSR(box)。小批量=Intel WDDM 提交批小，主渲染
-        // 队列不再被单次大 DMA(40MB≈200ms)独占；CPU memcpy 全在 worker。
+        // worker 线程专属设备（无 runtime 锁=真并行）单次全量 CreateTexture2D
+        // (初始数据) — DMA 走 worker 设备私有提交队列, 不占主渲染队列
+        // (旧版 4MB DYNAMIC buffer 分带 Map→CSR: BindFlags=0 的 DYNAMIC
+        // buffer NVIDIA 驱动 E_INVALIDARG (#2354 epyc 实测 0x80070057),
+        // 大图 worker 路径从未跑通; 分带防"单次大 DMA 占主队列"的目的已
+        // 由专属设备私有队列满足, buffer 中转冗余, 全删)。
         if (!rgba || w <= 0 || h <= 0) return nullptr;
         ID3D11Device* dev = ensureUploadDevice();
         if (!dev) return nullptr;
         const UINT rowPitch = (UINT)(w * 4);
-        // 每带行数: ≤4MB（256行×3840≈3.9MB；窄图自适应更多行）
-        int rowsPerBand = (int)((4u * 1024 * 1024) / rowPitch);
-        if (rowsPerBand < 1) rowsPerBand = 1;
-        if (rowsPerBand > h) rowsPerBand = h;
-        const UINT bufBytes = rowPitch * (UINT)rowsPerBand;
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = bufBytes;
-        bd.Usage = D3D11_USAGE_DYNAMIC;
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        ID3D11Buffer* buf = nullptr;
-        if (FAILED(dev->CreateBuffer(&bd, nullptr, &buf)) || !buf) return nullptr;
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
@@ -411,29 +403,16 @@ public:
         // 一次长期持有(此后该纹理只归主设备访问) — 无锁共享(MISC_SHARED)会让
         // Intel 驱动对跨设备资源每次访问强制同步串行(实测 150-235ms/帧)。
         td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-        ID3D11Texture2D* tex = nullptr;
-        if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) {
-            buf->Release();
-            return nullptr;
-        }
+        D3D11_SUBRESOURCE_DATA init = {};
+        init.pSysMem = rgba;
+        init.SysMemPitch = rowPitch;
         auto t0 = std::chrono::steady_clock::now();
-        for (int y0 = 0; y0 < h; y0 += rowsPerBand) {
-            int band = std::min(rowsPerBand, h - y0);
-            D3D11_MAPPED_SUBRESOURCE mp = {};
-            if (FAILED(g_uploadCtx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp)))
-                break;
-            const uint8_t* src = rgba + (size_t)y0 * rowPitch;
-            uint8_t* dst = (uint8_t*)mp.pData;
-            for (int r = 0; r < band; r++) {
-                memcpy(dst, src, rowPitch);
-                src += rowPitch;
-                dst += mp.RowPitch;
-            }
-            g_uploadCtx->Unmap(buf, 0);
-            D3D11_BOX box = {};
-            box.left = 0; box.top = (UINT)y0; box.front = 0;
-            box.right = (UINT)w; box.bottom = (UINT)(y0 + band); box.back = 1;
-            g_uploadCtx->CopySubresourceRegion(tex, 0, 0, (UINT)y0, 0, buf, 0, &box);
+        ID3D11Texture2D* tex = nullptr;
+        HRESULT hrTex = dev->CreateTexture2D(&td, &init, &tex);
+        if (FAILED(hrTex) || !tex) {
+            dbgPrint("[上传worker] CreateTexture2D失败 hr=0x%08lX (%dx%d KEYEDMUTEX)\n",
+                     (unsigned long)hrTex, w, h);
+            return nullptr;
         }
         // 交权给主设备（key=0；INFINITE 安全：本队列刚排空无死锁窗口）
         {
@@ -445,17 +424,19 @@ public:
             }
         }
         auto t1 = std::chrono::steady_clock::now();
-        buf->Release();
         IDXGIResource* res = nullptr;
         HANDLE shared = nullptr;
         if (SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIResource), (void**)&res)) && res) {
-            res->GetSharedHandle(&shared);   // legacy 同进程共享句柄
+            if (FAILED(res->GetSharedHandle(&shared)) || !shared)
+                dbgPrint("[上传worker] GetSharedHandle失败 (%dx%d)\n", w, h);
             res->Release();
+        } else {
+            dbgPrint("[上传worker] QI IDXGIResource失败 (%dx%d)\n", w, h);
         }
         tex->Release();   // worker 设备侧引用释放, 内存由共享管理器随主设备收养存活
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (ms > 20.0)
-            dbgPrint("[上传worker] 分带Map+DMA %dx%d %.1fms (私有设备队列)\n", w, h, ms);
+            dbgPrint("[上传worker] 单次全量DMA %dx%d %.1fms (私有设备队列)\n", w, h, ms);
         return (void*)shared;
     }
     TexHandle adoptWorkerTexture(void* sharedHandle) override {

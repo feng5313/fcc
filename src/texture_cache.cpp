@@ -479,14 +479,28 @@ void pollChunkedTextureUploads() {
                 j->path != g_viewer.pendingImagePath) {
                 j->state = 2;   // 取消未认领的半成品
             }
+            if (j->state == 4) {
+                // (#2354) worker失败 — 落地112行注释宣称的"主线程poll回退
+                // 处理"(旧实现state=4被清理段静默删除=成果丢弃, 观众
+                // 永pending → loadTexture每帧重查入列 → 无限重传循环,
+                // NVIDIA机大图永不显示)。转state6主线程有界分块接力。
+                j->state = 6;
+                j->handle = 0;
+                j->nextRow = 0;
+                dbgPrint("[纹理上传] worker失败 → 回退主线程分块: %s %dx%d\n",
+                         j->path.c_str(), j->w, j->h);
+            }
             if (j->state == 1) done.push_back(j);
         }
         for (auto& j : done) j->state = 5;   // 本帧已处理，移出认领
     }
     for (auto& j : done) {
         render::TexHandle th = render::g_backend->adoptWorkerTexture(j->doneTex);
-        if (th == render::INVALID_TEX) {   // 收养失败：保留供下帧重试
-            dbgPrint("[收养] 失败: %s %dx%d\n", j->path.c_str(), j->w, j->h);
+        if (th == render::INVALID_TEX) {
+            // 收养失败: AcquireSync(0,0)零超时=worker DMA队列未排空(瞬态)。
+            // 放回 state=1 下帧重收养 — 旧实现留在 state=5 被清理段删除
+            // =已产出纹理丢弃+每帧重传死循环(#2354 NVIDIA大图挂死链)。
+            j->state = 1;
             continue;
         }
         // 观众已切走：直接释放（不登记）
