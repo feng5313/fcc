@@ -2938,7 +2938,8 @@ static void srcDumpRecord(const char* src, size_t srcLen, const char* entry,
 }
 
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
-                         UINT flags, ID3DBlob** outBlob) {
+                         UINT flags, ID3DBlob** outBlob,
+                         const Dx11ShMacro* macros, size_t nMacros) {
     if (!s_pD3DCompile && !dx11EnsureShaderCompiler()) return false;
     if (!s_pD3DCompile || !outBlob) return false;
     // 源码/入口判空 — shaderMgr::getSource 对缺失文件(部署不全/shaders被删)
@@ -2953,9 +2954,10 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     }
     *outBlob = nullptr;
 
-    // hash = FNV-1a(source + entry + target [+ flags文本])
+    // hash = FNV-1a(source + entry + target [+ flags文本] [+ 宏对])
     // flags≠0 时混入flags → 同源不同flag各自寻址(缓存互不串扰);
     // flags=0 保持原键(既有磁盘缓存命中保留, 零失效)。
+    // 宏同样混入(#2349: cs_physics物种裁剪 — 激活集变化=新键重编)。
     size_t srcLen = strlen(src);
     uint64_t h = 0xcbf29ce484222325ULL;
     for (size_t i = 0; i < srcLen; i++) { h ^= (uint8_t)src[i]; h *= 0x100000001b3ULL; }
@@ -2965,6 +2967,12 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         char fb[16];
         snprintf(fb, sizeof(fb), "|f%08x", flags);
         for (const char* p = fb; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    }
+    for (size_t i = 0; i < nMacros && macros; i++) {
+        for (const char* p = macros[i].name.c_str(); *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+        h ^= (uint8_t)'='; h *= 0x100000001b3ULL;
+        for (const char* p = macros[i].def.c_str(); *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+        h ^= (uint8_t)';'; h *= 0x100000001b3ULL;
     }
 
     // (#2349) 编译+落盘全程无锁: ①快查磁盘cache(另一实例/线程可能已编好
@@ -3006,9 +3014,27 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         // (wd_20261006_172747: ps_clouds 5141ms被watchdog误杀)。
         // selfBudget只对已注册心跳的调用线程生效(主线程), 后台编译线程no-op。
         watchdog::selfBudget(30000);
+        // (#2349) 单条耗时诊断: >200ms 打印(大shader冷编/系统负载定位;
+        // 源为拼接全源, srcLen 与耗时正相关性直接可见)
+        const double tc0 = platformGetTime();
+        // (#2349) 编译期宏 → D3D_SHADER_MACRO(栈上转换, 宏数有界)
+        D3D_SHADER_MACRO dm[9];
+        size_t nm = nMacros < 8 ? nMacros : 8;
+        for (size_t i = 0; i < nm; i++) {
+            dm[i].Name = macros[i].name.c_str();
+            dm[i].Definition = macros[i].def.c_str();
+        }
+        dm[nm].Name = nullptr;
+        dm[nm].Definition = nullptr;
         ID3DBlob* error = nullptr;
-        HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nullptr, nullptr,
-            entry, target, flags, 0, outBlob, &error);
+        HRESULT hr = s_pD3DCompile(src, strlen(src), nullptr, nm ? dm : nullptr,
+                                   nullptr, entry, target, flags, 0, outBlob,
+                                   &error);
+        const double tcMs = (platformGetTime() - tc0) * 1000.0;
+        if (tcMs > 200.0)
+            dbgPrint("[DX11] D3DCompile slow: %s/%s %.0f ms (src %zu KB%s)\n",
+                     entry, target, tcMs, srcLen / 1024,
+                     (flags & 0x4) ? " skipOpt" : "");
         if (FAILED(hr)) {
             if (error) {
                 dbgPrint("[DX11] 着色器编译失败(%s/%s): %.*s\n", entry, target,
@@ -3072,7 +3098,9 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
             if (i >= tasks.size()) return;
             auto& t = tasks[i];
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
-                                     &blobs[i]) ||
+                                     &blobs[i],
+                                     t.macros.empty() ? nullptr : &t.macros[0],
+                                     t.macros.size()) ||
                 !blobs[i]) {
                 failed.fetch_add(1, std::memory_order_relaxed);
                 dbgPrint("[DX11] parallel compile failed: %s/%s: %s\n",

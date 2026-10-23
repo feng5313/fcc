@@ -763,6 +763,17 @@ void setActiveTypeFiles(const std::set<std::string>& names) {
              (unsigned)names.size(), g_activeTypeGen);
 }
 
+bool activeTypeFilesEmpty() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    return g_activeTypeFiles.empty();
+}
+
+bool activeTypeFilesContains(const char* base) {
+    if (!base || !*base) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    return g_activeTypeFiles.count(base) > 0;
+}
+
 const char* getSource(const char* relPath, const char* group) {
     if (!relPath || !*relPath || !group || !*group) return nullptr;
     std::lock_guard<std::mutex> lk(g_mutex);

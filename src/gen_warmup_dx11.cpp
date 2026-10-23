@@ -45,6 +45,15 @@ std::mutex g_jobMtx;
 std::vector<std::function<void()>> g_jobs;
 bool g_deviceReady = false;   // setup 已建设备并打开暖机钩子
 
+// (#2349) gen 泵期组重建挂起 — 注入版 cs_physics 冷编同步阻塞泵循环
+// (实测全展开 107s/裁剪后数十秒), 且注入代数演进期(papers/fish/block-ai
+// 分批提交)每次重建都按当时注入态重编同一大 shader(base+injected+泵期
+// rebuild 共 3 次)。泵期只记账不编译; settle 后注入收敛, 统一重建一次
+// (最终注入态: 编译+JIT+落盘), 由 normal-slot/settle 泵的 pollHotReload
+// 触发记账, particleChain 末尾消费。
+bool g_rebuildSuspend = false;
+bool g_rebuildPending = false;
+
 // (#2235) 心跳线程 — 每 30s 向 stdout 打一行 GENHEARTBEAT。安装器对 gen
 // 子进程有"日志停滞即楔死"保险丝(超时终止), 但单条大 shader 的合法慢编译
 // (600KB 级粒子 cs 冷编数十秒, 高负载机器更久)期间本就没有任何 GENPROG
@@ -237,9 +246,16 @@ int particleChain() {
     // 注册 particles 组重建回调(main 流程的注册点在 gen 早退之后; 不注册则
     // 解除抑制后 pollHotReload 恒空转 = 注入版安装期从未编译 = 首跑冷编译) —
     // gen 线程 = owner, 回调直跑两系统 reloadPrograms(内容寻址, sig-skip 幂等)
+    // (#2349) 泵期挂起: 注入演进期的重建只记账, settle 后统一编最终态
     shaderMgr::registerGroup(
         "particles",
         [](void*) {
+            if (g_rebuildSuspend) {
+                if (!g_rebuildPending)   // 只在首拍记账(其后dirty保留致
+                    cliPrint("Rebuild suspended until settle (inject evolving)\n");
+                g_rebuildPending = true;
+                return;
+            }
             unsigned gen0 = shaderMgr::injectGen();
             if (particles::g_particleSystem)
                 particles::g_particleSystem->reloadPrograms();
@@ -250,8 +266,11 @@ int particleChain() {
         nullptr);
     // 注入版补编译 — 解除抑制 + 标 injectDirty, 下面收敛泵的 pollHotReload
     // 收组重建注入版(运行期热重载同款内容寻址键)
+    // (#2349) 重建挂起: 泵期只记账(防注入演进期多次同步冷编), settle 后
+    // 统一重建最终注入态
     shaderMgr::setInjectSuppressed(false);
     shaderMgr::forceInjectRebuild();
+    g_rebuildSuspend = true;
 
     // 静默收敛泵(≤200s): 收敛条件 = lua 启动脚本完成(fcc_lua_boot_done) +
     // worker 空闲(fcc_lua_busy) + 注入代数稳定 1s(#2260: 3s→1s, 代数前进/
@@ -368,6 +387,29 @@ int particleChain() {
         Sleep(25);
     }
     double tSettle = msSince(tSettle0);
+
+    // (#2349) 泵收敛后统一重建最终注入态 — 泵期挂起积攒的重建在此一次性
+    // 执行: 最终注入版编译(大 shader 冷编数十秒, 心跳线程保活)+adopt换装
+    // (驱动JIT)+磁盘缓存落盘。GENPROG 阶段行按已耗时爬升, 编译计数钩子
+    // 已注销(main 段末), 此处阶段进度即可视反馈。
+    double tInj0 = platformGetTime();
+    g_rebuildSuspend = false;
+    if (g_rebuildPending) {
+        g_rebuildPending = false;
+        genProgress(0.855, "inject_compile");   // >settle上限0.85, <save_cache 0.86
+        unsigned gen0 = shaderMgr::injectGen();
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->reloadPrograms();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->reloadPrograms();
+        shaderMgr::clearInjectDirtyIfUnchanged(gen0);
+        int nPend = dx11FlushParallelJit();   // 编译出口挂起的驱动JIT收取
+        if (nPend > 0)
+            cliPrint("Final inject rebuild: driver JIT flushed %d entries\n",
+                     nPend);
+        cliPrint("Inject rebuild (final state) done in %.0f ms\n",
+                 msSince(tInj0));
+    }
 
     // 落盘全部 cache(此时 atlas/mesh 已含 lua 登记数据) — 路径 = 运行期 init
     // 读取路径(.cache/), 首跑零生成。

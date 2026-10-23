@@ -1259,11 +1259,17 @@ static void fccRunPumpTick(double curTime) {
 // 返回: 0=成功 | 3=HLSL编译错误(构建/安装阻断)。
 // ============================================================================
 static int fccPrecompileParticleHlsl(bool coreOnly = false,
-                                     bool parallel = false) {
+                                     bool parallel = false,
+                                     bool injected = true) {
   int nInj = shaderMgr::loadInjectSnippets();
   bool okBase = particles::ParticleSystem::buildBaseProgramSet(coreOnly,
                                                                parallel);
-  bool okInj = particles::ParticleSystem::precompileInjectedSet(coreOnly,
+  // (#2349) injected=false: gen 预热跳过注入版 — 泵期注入代数演进
+  // (papers/fish/block-ai 分批提交)期间此处的注入态非最终态, 编了也会被
+  // particleChain settle 后的最终态重建覆盖(同源大 shader 白编 107s);
+  // 最终注入版由 genwarm::particleChain 收敛后统一编译一次。
+  bool okInj = !injected ||
+               particles::ParticleSystem::precompileInjectedSet(coreOnly,
                                                                 parallel);
   if (!okBase || !okInj) {
     cliPrint("Particle HLSL FAILED: base=%d injected=%d (snippets=%d)\n"
@@ -1271,7 +1277,8 @@ static int fccPrecompileParticleHlsl(bool coreOnly = false,
              (int)okBase, (int)okInj, nInj, dx11LastShaderError());
     return 3;
   }
-  cliPrint("Particle HLSL precompiled (base+injected, snippets=%d%s)\n", nInj,
+  cliPrint("Particle HLSL precompiled (base%s, snippets=%d%s)\n",
+           injected ? "+injected" : "-only", nInj,
            coreOnly ? ", core-only" : "");
   return 0;
 }
@@ -1906,7 +1913,8 @@ int main(int argc, char **argv) {
     s_genHlslTotalPart = genCore ? 34 : 38;
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
-    int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true);
+    int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true,
+                                           /*injected=*/false);   // (#2349)
     // gen编译段结束: 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁
     // 互踢风险)。
     int nPendingJit = dx11FlushParallelJit();
@@ -1966,7 +1974,8 @@ int main(int argc, char **argv) {
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, 38);
     dx11SetCompileProgressHook(genCompileProgress);
-    int partRv = fccPrecompileParticleHlsl();
+    int partRv = fccPrecompileParticleHlsl(false, true,
+                                           /*injected=*/false);   // (#2349)
     dx11SetCompileProgressHook(nullptr);
     int chainRv = genwarm::particleChain();
     genwarm::finish();

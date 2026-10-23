@@ -256,12 +256,50 @@ static void buildTypeTablesDX(TypeTables& t) {
 static bool psrcCopy(const char* relPath, std::string& out) {
     return shaderMgr::getSourceCopy(relPath, "particles", out);
 }
+
+// (#2349) cs_physics 物种物理启用态 — 发射器激活集 ∪ registry 动态注册
+// 行为域(5=bird/6=fish)。gen泵期(发射器未建)与首跑开图前后推导一致 →
+// 宏版hash/sig一致零重编。任意线程。
+static void csPhysSpeciesEnabled(bool& fish, bool& bird) {
+    fish = !shaderMgr::activeTypeFilesEmpty() &&
+           shaderMgr::activeTypeFilesContains("cs_emit_fish.hlsl");
+    bird = !shaderMgr::activeTypeFilesEmpty() &&
+           shaderMgr::activeTypeFilesContains("cs_emit_bird.hlsl");
+    if (!fish || !bird) {
+        auto& reg = ParticleRegistry::instance();
+        for (int t : reg.dynamicTypes()) {
+            if (t < (int)ParticleType::Count) continue;  // 内置段由激活集覆盖
+            int b = reg.behaviorOf(t);
+            if (b == 6) fish = true;
+            if (b == 5) bird = true;
+        }
+    }
+}
+
+// (#2349) cs_physics 物种物理宏裁剪 — fxc 对 CSMain 巨函数超线性(实测
+// 全展开 666KB 冷编 107s; 裁 fish+bird 两连续大段后 6.1s)。全 species
+// 物理(#include 展开)内联于单一 CSMain, fxc 寄存器分配/流图超线性放大;
+// 未激活 species 的 #if 跳过 = 该类型粒子不存在(与 type/ 发射模块激活集
+// 过滤同构), 宏参与缓存 hash(激活态变化=新键, 各版本独立寻址)。
+// fish/bird 为与 body 无变量交叉的连续大段(实测裁后可编译); 小 species
+// (insect/fire/fw/light)有交叉变量依赖(isVolWx 等), 不裁。
+static void csPhysSpeciesMacros(const char* rel, std::vector<Dx11ShMacro>& m) {
+    if (!rel || strcmp(rel, "hlsl/particle/cs_physics.hlsl") != 0) return;
+    bool fish, bird;
+    csPhysSpeciesEnabled(fish, bird);
+    if (!fish) m.push_back({"FCC_NO_FISH_PHYSICS", "1"});
+    if (!bird) m.push_back({"FCC_NO_BIRD_PHYSICS", "1"});
+}
 static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
     std::string src;
     if (!psrcCopy(relPath, src)) return false;
+    std::vector<Dx11ShMacro> macros;
+    csPhysSpeciesMacros(relPath, macros);   // (#2349) 宏参与hash, 此路径同键
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
-                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+                             dxb::compileFlagsFor(relPath), &blob,
+                             macros.empty() ? nullptr : &macros[0],
+                             macros.size()) || !blob)
         return false;
     HRESULT hr = g_dx11.device
         ? g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
@@ -3273,6 +3311,13 @@ static std::string progsSigForDX(bool mesh = false, bool rain = false,
     }
     if (!particleRenderDomainSig(mesh, rain, ripple, acc))
         return std::string();
+    // (#2349) species宏态混入sig — cs_physics 源不变但激活态变化(开/
+    // 关鱼缸/飞鸟图)时宏变 → 程序集须重编, 否则 sig-skip 沿用旧宏版
+    // (被裁物种的粒子物理缺失)。宏态与 dx11CompileShaderEx 缓存键同步。
+    bool fish, bird;
+    csPhysSpeciesEnabled(fish, bird);
+    acc += fish ? "|sF" : "|s-";
+    acc += bird ? "B" : "-";
     return acc;
 }
 
@@ -3353,6 +3398,7 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         }
         t.entry = "CSMain"; t.target = "cs_5_0";
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
+        csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
         dst.push_back(csDst[i].dst); names.push_back(kDxCsRel[i]);
         tasks.push_back(std::move(t));
     }
@@ -3699,17 +3745,23 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
 }
 
 // 发射器类型并集 → 激活type模块集。动态注册类型(id≥Count, registry
-// 分配, 行为域=注册时别名映射到内置域)行为域未知 → forceAll=true(调用方
-// setActiveTypeFiles空集=全包含, 保守正确性: 宁可全编不可错编)。
+// 分配)经 behaviorOf 解析到内置行为域(#2349: 原"未知即forceAll全编"对
+// behavior已知的动态类型(如鱼缸 behavior=6)是过度保守 — 动态类型粒子
+// 物理/渲染走行为域, 模块需求=行为域模块, 裁剪正确且宏版hash与
+// registry推导一致); behavior=-1(自身语义, 未映射内置域)仍 forceAll。
 ActiveTypeSet ParticleSystem::activeTypeFilesForEmitters() const {
     ActiveTypeSet out;
+    auto& reg = ParticleRegistry::instance();
     for (const auto& em : emitters_) {
-        if (em.type >= (int)ParticleType::Count || em.type < 0) {
+        int t = em.type;
+        if (t >= (int)ParticleType::Count)
+            t = reg.behaviorOf(t);   // 动态类型 → 行为域别名
+        if (t < 0 || t >= (int)ParticleType::Count) {
             out.forceAll = true;
             out.files.clear();
             break;
         }
-        typeFilesFor(em.type, out.files);
+        typeFilesFor(t, out.files);
     }
     return out;
 }
@@ -3833,6 +3885,7 @@ struct PrecTask {
     const char* target;
     UINT flags;
     const char* rel;
+    std::vector<Dx11ShMacro> macros;   // (#2349) cs_physics物种裁剪宏
 };
 
 // 并行执行编译任务(原子索引分发), 返回失败条数 — 复用 dx11_context
@@ -3851,7 +3904,9 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
             auto& t = tasks[i];
             ID3DBlob* blob = nullptr;
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
-                                     &blob) ||
+                                     &blob,
+                                     t.macros.empty() ? nullptr : &t.macros[0],
+                                     t.macros.size()) ||
                 !blob) {
                 failed.fetch_add(1, std::memory_order_relaxed);
                 dbgPrint("[particles] precompile: %s 失败: %s\n", t.rel,
@@ -3872,7 +3927,9 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
 static bool precOne(const PrecTask& t, const char* who) {
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
-                             &blob) ||
+                             &blob,
+                             t.macros.empty() ? nullptr : &t.macros[0],
+                             t.macros.size()) ||
         !blob) {
         dbgPrint("[particles] %s: %s 失败: %s\n", who, t.rel,
                  dx11LastShaderError());
@@ -3897,6 +3954,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         t.target = "cs_5_0";
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
+        csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
         tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {
@@ -3948,6 +4006,7 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
         t.target = "cs_5_0";
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
+        csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
         tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {

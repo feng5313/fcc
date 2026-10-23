@@ -34,8 +34,15 @@
     // 碰撞/水域mask/生物网格声明 + common库
 #include "hlsl/particle/physics/decl_env_water.hlsl"
     // 鸟群专用空间哈希网格(#2327 v10, 复用bioBuf尾区)
+    // (#2349) FCC_NO_BIRD/FISH_PHYSICS: species物理编译期裁剪 — 未激活
+    // 物种的物理段#if跳过(fxc对CSMain巨函数超线性, 666KB全量冷编107s,
+    // 裁fish+bird体内段后6.1s); 宏由C++按发射器激活集∪registry动态注册
+    // 推导, 参与磁盘缓存hash(各激活态独立寻址)。
+    // 注意: 只裁 CSMain 体内段(bird/f1-f5)与bird_grid专属库 — f0_wp_lib
+    // 是公共依赖(waterAt3被insect/d2/bio_grid引用, attractWpCell被b3
+    // 引用), 不可裁。
 #include "hlsl/particle/common/bird_grid.hlsl"
-    // 鱼域航点库(waterAt3等, 函数声明区)
+    // 鱼域航点库(waterAt3等, 函数声明区) — 公共依赖, 常驻
 #include "hlsl/particle/physics/species/fish/f0_wp_lib.hlsl"
     // 3D噪声库 + 闪电路径点
 #include "hlsl/particle/physics/noise_bolt.hlsl"
@@ -55,13 +62,17 @@ void CSMain(uint3 DTid : SV_DispatchThreadID,
     // --- 阶段4: 气动阻力/升力/统一积分/陨石拖尾辉光/视图与发射器跟随 ---
 #include "hlsl/particle/physics/body/b4_aero_integrate.hlsl"
     // --- 物种运动块: 飞鸟(t5) ---
+#ifndef FCC_NO_BIRD_PHYSICS
 #include "hlsl/particle/physics/species/bird.hlsl"
+#endif
     // --- 物种运动块: 鱼群(t6, 5段) ---
+#ifndef FCC_NO_FISH_PHYSICS
 #include "hlsl/particle/physics/species/fish/f1_params_scan.hlsl"
 #include "hlsl/particle/physics/species/fish/f2_waypoint_school.hlsl"
 #include "hlsl/particle/physics/species/fish/f3_water_forces.hlsl"
 #include "hlsl/particle/physics/species/fish/f4_seek_integrate.hlsl"
 #include "hlsl/particle/physics/species/fish/f5_tail_slots.hlsl"
+#endif
     // --- 物种运动块: 昆虫(t16) ---
 #include "hlsl/particle/physics/species/insect.hlsl"
     // --- 阶段5: 旋转气动力矩+旋转积分 (物种排除表) ---
