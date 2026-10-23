@@ -24,6 +24,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 规则: 每次编译 build+1，build 达到 99 时归 1 并 minor+1
 # (#2281: 2026-10-20 L1-revert 1.33.55)
 # ============================================================================
+# NOTE(#2366): message() 文案必须保持纯 ASCII！MSBuild ZERO_CHECK 管道转发
+# cmake re-run 输出时按 GBK(936) 解码 UTF-8 中文(乱码+吞换行)，该转码无法
+# 配置；ASCII 在任何代码页/管道组合下无损 — 延续 #1656 构建输出 ASCII-safe 路线。
+# ============================================================================
 set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 if(EXISTS "${FCC_VERSION_FILE}")
     file(READ "${FCC_VERSION_FILE}" _ver_raw)
@@ -40,14 +44,14 @@ if(EXISTS "${FCC_VERSION_FILE}")
         endif()
         set(FCC_VERSION "${_ver_major}.${_ver_minor}.${_ver_new_build}")
         file(WRITE "${FCC_VERSION_FILE}" "${FCC_VERSION}\n")
-        message(STATUS "版本号: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${FCC_VERSION}")
+        message(STATUS "Version: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${FCC_VERSION}")
     else()
         set(FCC_VERSION "1.3.31")
-        message(WARNING "无法从 VERSION 文件解析版本号，使用默认 ${FCC_VERSION}")
+        message(WARNING "Cannot parse VERSION file, using default ${FCC_VERSION}")
     endif()
 else()
     set(FCC_VERSION "1.3.31")
-    message(WARNING "VERSION 文件不存在，使用默认版本号 ${FCC_VERSION}")
+    message(WARNING "VERSION file missing, using default ${FCC_VERSION}")
 endif()
 
 # 生成版本信息源文件（仅此文件受版本变化影响，避免全量重编译）
@@ -77,7 +81,7 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
 # ---- 编译器检测 ----
 if(MSVC)
-    message(STATUS "编译器: MSVC ${MSVC_VERSION}")
+    message(STATUS "Compiler: MSVC ${MSVC_VERSION}")
     # MSVC 特有设置
     add_compile_options(/utf-8 /W1 /bigobj /Zc:__cplusplus /MP /EHa)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
@@ -109,7 +113,7 @@ if(MSVC)
     # stb_vorbis 同理 (#2077 audio域)
     set_source_files_properties(src/sfx_file.cpp PROPERTIES COMPILE_FLAGS "/GS-")
 else()
-    message(STATUS "编译器: MinGW/GCC")
+    message(STATUS "Compiler: MinGW/GCC")
     # Add debug symbols for backward crash reporting
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} -g -O2")
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O2")
@@ -204,7 +208,7 @@ if(FCC_AOM_PREBUILT)
     set(AOM_LIB "${AOM_PREBUILT_DIR}/aom.lib")
 
     if(NOT EXISTS "${AOM_SRC_DIR}/CMakeLists.txt")
-        message(FATAL_ERROR "libaom source not found at ${AOM_SRC_DIR} (build.bat 会自动 clone)")
+        message(FATAL_ERROR "libaom source not found at ${AOM_SRC_DIR} (build.bat clones it automatically)")
     endif()
 
     # libaom 预构建选项（与原 FetchContent 内嵌路径一致；值不得含分号）。
@@ -282,9 +286,9 @@ Cflags: -I\${includedir}
         message(STATUS "libaom: prebuilt lib (${AOM_LIB})")
     else()
         message(WARNING
-            "FCC_AOM_PREBUILT=ON 但 ${AOM_LIB} 不存在。\n"
-            "  请先运行一次 build.bat 完成 libaom 一次性预构建（~2-4 分钟）。\n"
-            "  本次 configure 将回退到 FetchContent 内嵌构建（慢，下次自动切换为预构建）。")
+            "FCC_AOM_PREBUILT=ON but ${AOM_LIB} does not exist.\n"
+            "  Run build.bat once to complete the one-time libaom prebuild (~2-4 min).\n"
+            "  This configure falls back to the FetchContent in-tree build (slow; switches to the prebuilt lib on the next build.bat run).")
     endif()
 endif()
 
@@ -516,9 +520,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/fastgltf/src/fastgltf.cpp"
         target_compile_options(fastgltf PRIVATE /utf-8 /W1)
         set_target_properties(fastgltf PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
     endif()
-    message(STATUS "fastgltf: glb/glTF 模型支持已启用")
+    message(STATUS "fastgltf: glb/glTF model support enabled")
 else()
-    message(WARNING "3rd/fastgltf 或 deps/simdjson 缺失 — glb/glTF 支持降级(运行 build.bat 自动获取)")
+    message(WARNING "3rd/fastgltf or deps/simdjson missing - glb/glTF support degraded (run build.bat to fetch automatically)")
 endif()
 
 # ---- libopus (#1567: WebM A_OPUS 音轨编码) ----
@@ -537,9 +541,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/opus/CMakeLists.txt")
         # OPUS_STATIC_RUNTIME=ON → MultiThreaded(/MT) 与主工程一致
         set_target_properties(opus PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
     endif()
-    message(STATUS "libopus: WebM A_OPUS 音轨编码已启用")
+    message(STATUS "libopus: WebM A_OPUS audio track encoding enabled")
 else()
-    message(WARNING "3rd/opus 不存在 — WebM 音轨编码降级(运行 build.bat 自动克隆 libopus)")
+    message(WARNING "3rd/opus missing - WebM audio track encoding degraded (run build.bat to clone libopus automatically)")
 endif()
 
 # ---- 渲染后端(DX11唯一, #10086 GL链清除) ----
@@ -557,7 +561,7 @@ set(IMGUI_BACKEND_INCLUDES
     ${IMGUI_DIR}
     ${IMGUI_DIR}/backends
 )
-message(STATUS "ImGui 后端: DX11 + Win32")
+message(STATUS "ImGui backend: DX11 + Win32")
 add_library(imgui STATIC ${IMGUI_BACKEND_SOURCES})
 target_include_directories(imgui PUBLIC ${IMGUI_BACKEND_INCLUDES})
 if(MSVC)
@@ -751,10 +755,10 @@ endif()
 if(FCC_GITHUB)
     list(APPEND FCC_COMPILE_DEFS GITHUB)
 endif()
-message(STATUS "FCC_GITHUB(GITHUB宏) = ${FCC_GITHUB}")
+message(STATUS "FCC_GITHUB(GITHUB macro) = ${FCC_GITHUB}")
 # #2163: gpu_scene DX11化 — 纯D3D11实现(专用设备worker线程)
 set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
-message(STATUS "fcc 渲染后端: DX11 + DirectComposition")
+message(STATUS "fcc render backend: DX11 + DirectComposition")
 
 add_executable(fcc WIN32
     src/cpu_affinity.cpp
@@ -1038,7 +1042,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_system_dx11.cpp
     src/particle/particle_system_dx11_render.cpp  # E(#2171): render/雨/水波/FXAA/诊断
 )
-message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
+message(STATUS "Particle system: enabled (pure GPU compute shader + procedural textures)")
 
 if(WIN32)
     target_sources(fcc PRIVATE src/platform_win32.cpp)
@@ -1125,7 +1129,7 @@ if(WIN32)
     endif()
 
     target_link_libraries(fcc PRIVATE d3d11 dxgi dcomp d3dcompiler ole32 oleaut32 shlwapi shell32)
-    message(STATUS "链接: d3d11 dxgi dcomp")
+    message(STATUS "Link libs: d3d11 dxgi dcomp")
 
     # DELAYLOAD: 延迟加载低频DLL — 首次调用时才加载,不阻塞启动
     # comdlg32.dll: 仅GetSaveFileNameW(用户保存图片时)
@@ -1377,6 +1381,6 @@ endif()
     # .rule 命令 → MSB8066), 故用 set_property 属性形式。
     set_property(TARGET installer PROPERTY EXCLUDE_FROM_ALL TRUE)
 
-    message(STATUS "Installer target: cmake --build . --target installer → ${INSTALLER_FILE_NAME}")
+    message(STATUS "Installer target: cmake --build . --target installer -> ${INSTALLER_FILE_NAME}")
 
 # 2281-P2 version bump reconfigure trigger 
