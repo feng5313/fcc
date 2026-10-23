@@ -40,6 +40,12 @@ void init();
 /// 调用方需自行触发粒子组重建。
 void setActiveTypeFiles(const std::set<std::string>& names);
 
+/// (#2349) 激活集查询 — species 物理宏裁剪(cs_physics 编译期宏)用:
+/// empty()=空集(全展开语义); contains(base)=模块文件名(如
+/// "cs_emit_fish.hlsl")在当前激活集。线程安全(内部锁)。
+bool activeTypeFilesEmpty();
+bool activeTypeFilesContains(const char* base);
+
 /// 获取 shader 源码。relPath 形如 "glsl/particle/cs_physics.glsl"
 /// (AAA架构: 顶层按 RHI 分层 glsl/|hlsl/, 二级按功能域, 相对
 /// res/shaders 且统一使用 '/')。group = 逻辑组名 (热重载粒度, 如

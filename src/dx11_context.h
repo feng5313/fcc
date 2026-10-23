@@ -293,8 +293,18 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
 ///   flags=0 与 dx11CompileShader 完全同键（既有磁盘缓存命中保留）;
 ///   flags≠0 (如 D3DCOMPILE_SKIP_OPTIMIZATION=0x4) 混入缓存hash —
 ///   同源不同flag产出不同DXBC, 缓存互不串扰。
+/// macros/nMacros (#2349): 编译期预定义宏(D3D_SHADER_MACRO), 参与缓存hash
+///   （同源不同宏各自寻址）; 空指针/0 = 无宏（历史键不变）。
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
-                         UINT flags, ID3DBlob** outBlob);
+                         UINT flags, ID3DBlob** outBlob,
+                         const struct Dx11ShMacro* macros = nullptr,
+                         size_t nMacros = 0);
+
+/// (#2349) 编译期宏条目 — 自持有字符串(任务列表生命周期安全)
+struct Dx11ShMacro {
+    std::string name;
+    std::string def;
+};
 
 /// 最近一次 dx11CompileShader 失败原因(线程安全; 成功清空) —
 /// 热重载中心toast报告具体编译错误用。空串=无错/未编译。
@@ -307,6 +317,7 @@ struct Dx11ShTask {
     const char* entry;
     const char* target;
     UINT flags = 0;
+    std::vector<Dx11ShMacro> macros;   // (#2349) 可选编译期宏(cs_physics物种裁剪)
 };
 
 /// (#2349) 批量并行编译: 原子索引分发, 线程数=min(hardware_concurrency-1,8)
