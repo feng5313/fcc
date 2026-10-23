@@ -359,14 +359,7 @@ float s_softResetDamp = 0.92f;      // 软重置期间使用的 damp 值
 
 // ── 渲染抑制 (海洋水体模式): 仅仿真, 渲染由 dx11ocean 接管 ──
 bool s_renderSuppressed = false;
-
-bool compilePS(const char* src, ID3D11PixelShader** out) {
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
-    HRESULT hr = g_dx11.device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
-    blob->Release();
-    return SUCCEEDED(hr) && *out;
-}
+// (#2349) compilePS已随bg Create*违规修复移除(全部编译走blob并行路径)
 
 void releaseShaders() {
     SAFE_RELEASE(s_psRender);
@@ -1007,8 +1000,10 @@ void ShaderBuild::release() {
     *this = ShaderBuild{};
 }
 
-// 任意线程: D3DCompile+设备Create(无线程标志=线程安全); 源码经
-// getSourceCopy 锁内拷贝。失败保留旧 shader (含 CB/sampler)。
+// 任意线程: 收集源码快照(getSourceCopy 锁内拷贝)后**并行编译**产blob
+// (#2349; 零设备Create*调用 — #2217/#2228铁律: Create*Shader与主线程
+// Present并发在NVIDIA驱动有崩溃路径, Create*归主线程adoptShaders)。
+// 失败保留旧 shader (含 CB/sampler)。
 bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, dropSrc, updSrc, renSrc, copySrc;
@@ -1020,24 +1015,35 @@ bool compileShadersBg(ShaderBuild& b) {
         dbgPrint("[ripples] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+    Dx11ShTask tasks[5];
+    tasks[0].src = std::move(vsSrc);
+    tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
+    tasks[1].src = std::move(dropSrc);
+    tasks[1].entry = "main"; tasks[1].target = "ps_5_0";
+    tasks[2].src = std::move(updSrc);
+    tasks[2].entry = "main"; tasks[2].target = "ps_5_0";
+    tasks[3].src = std::move(renSrc);
+    tasks[3].entry = "main"; tasks[3].target = "ps_5_0";
+    tasks[4].src = std::move(copySrc);
+    tasks[4].entry = "main"; tasks[4].target = "ps_5_0";
+    std::vector<Dx11ShTask> tv(tasks, tasks + 5);
+    std::vector<ID3DBlob*> blobs;
+    if (!dx11CompileShadersParallel(tv, blobs)) {
+        for (auto* p : blobs) if (p) p->Release();
+        dbgPrint("[ripples] 热重载bg: shader 编译失败, 保留旧shader\n");
         return false;
-    ID3D11VertexShader* vs = nullptr;
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                      vsBlob->GetBufferSize(), nullptr, &vs);
-    vsBlob->Release();
-    if (!vs) return false;
+    }
     b.release();
-    b.vs = vs;
-    if (!compilePS(dropSrc.c_str(), &b.psDrop)) { b.release(); return false; }
-    if (!compilePS(updSrc.c_str(), &b.psUpdate)) { b.release(); return false; }
-    if (!compilePS(renSrc.c_str(), &b.psRender)) { b.release(); return false; }
-    if (!compilePS(copySrc.c_str(), &b.psCopy)) { b.release(); return false; }
+    b.vs = blobs[0];
+    b.psDrop = blobs[1];
+    b.psUpdate = blobs[2];
+    b.psRender = blobs[3];
+    b.psCopy = blobs[4];
     return true;
 }
 
-// 主线程: 换装(全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)
+// 主线程: 换装(blob→Create*Shader+全成功才替换+建 CB/sampler;
+// 失败/不完整自清保留旧)。(#2349) Create*收归主线程(#2217/#2228铁律)。
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.vs || !b.psDrop || !b.psUpdate || !b.psRender ||
         !b.psCopy) {
@@ -1045,12 +1051,47 @@ void adoptShaders(ShaderBuild& b) {
         b.release();
         return;
     }
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* psDrop = nullptr;
+    ID3D11PixelShader* psUpdate = nullptr;
+    ID3D11PixelShader* psRender = nullptr;
+    ID3D11PixelShader* psCopy = nullptr;
+    bool ok =
+        SUCCEEDED(g_dx11.device->CreateVertexShader(
+            b.vs->GetBufferPointer(), b.vs->GetBufferSize(), nullptr, &vs)) &&
+        vs &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psDrop->GetBufferPointer(), b.psDrop->GetBufferSize(), nullptr,
+            &psDrop)) &&
+        psDrop &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psUpdate->GetBufferPointer(), b.psUpdate->GetBufferSize(),
+            nullptr, &psUpdate)) &&
+        psUpdate &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psRender->GetBufferPointer(), b.psRender->GetBufferSize(),
+            nullptr, &psRender)) &&
+        psRender &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psCopy->GetBufferPointer(), b.psCopy->GetBufferSize(), nullptr,
+            &psCopy)) &&
+        psCopy;
+    if (!ok) {
+        if (vs) vs->Release();
+        if (psDrop) psDrop->Release();
+        if (psUpdate) psUpdate->Release();
+        if (psRender) psRender->Release();
+        if (psCopy) psCopy->Release();
+        b.release();
+        dbgPrint("[ripples] 热重载: 主线程 Create 失败, 保留旧shader\n");
+        return;
+    }
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psRender); SAFE_RELEASE(s_psUpdate);
     SAFE_RELEASE(s_psDrop); SAFE_RELEASE(s_psCopy);
-    s_vs = b.vs; s_psDrop = b.psDrop; s_psUpdate = b.psUpdate;
-    s_psRender = b.psRender; s_psCopy = b.psCopy;
-    b = ShaderBuild{};
+    s_vs = vs; s_psDrop = psDrop; s_psUpdate = psUpdate;
+    s_psRender = psRender; s_psCopy = psCopy;
+    b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
     if (!s_cb) {

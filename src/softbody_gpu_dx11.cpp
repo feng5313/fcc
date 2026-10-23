@@ -245,6 +245,7 @@ void SbShaderBuild::release() {
 // 任意线程: **纯D3DCompile产blob**(零设备Create\*调用, #2217/#2228铁律:
 // Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径 — 旧注释
 // "无线程标志=安全"已被#2228实证推翻); 源码锁内拷贝防悬挂。
+// (#2349) 6条并行编译(原逐条串行; flags=0与既有磁盘缓存键逐位一致)。
 bool compileShadersGPUBg(SbShaderBuild &b) {
   struct Item { const char *rel; ID3DBlob **out; const char *name; };
   std::string s[6];
@@ -256,22 +257,31 @@ bool compileShadersGPUBg(SbShaderBuild &b) {
       {"hlsl/softbody/cs_bind_rigid_accum.hlsl", &b.bindRigidAccum, "BindRigidAccum"},
       {"hlsl/softbody/cs_bind_rigid_apply.hlsl", &b.bindRigidApply, "BindRigidApply"},
   };
-  for (int i = 0; i < 6; i++)
+  std::vector<Dx11ShTask> tasks;
+  std::vector<ID3DBlob **> dst;
+  std::vector<const char *> names;
+  tasks.reserve(6); dst.reserve(6); names.reserve(6);
+  for (int i = 0; i < 6; i++) {
     if (!shaderMgr::getSourceCopy(items[i].rel, "softbody", s[i])) {
       dbgPrint("[GPU布料] 热重载bg: CS 源文件缺失 %s\n", items[i].rel);
       b.release();
       return false;
     }
-  for (int i = 0; i < 6; i++) {
-    ID3DBlob *blob = nullptr;
-    if (!dx11CompileShader(s[i].c_str(), "main", "cs_5_0", &blob) || !blob) {
-      dbgPrint("[GPU布料] 热重载bg: CS编译失败 %s, 保留旧shader\n", items[i].name);
-      if (blob) blob->Release();
-      b.release();
-      return false;
-    }
-    *items[i].out = blob;
+    Dx11ShTask t;
+    t.src = s[i]; t.entry = "main"; t.target = "cs_5_0"; t.flags = 0;
+    dst.push_back(items[i].out); names.push_back(items[i].name);
+    tasks.push_back(std::move(t));
   }
+  std::vector<ID3DBlob *> blobs;
+  if (!dx11CompileShadersParallel(tasks, blobs)) {
+    for (size_t i = 0; i < tasks.size(); i++)
+      if (!blobs[i])
+        dbgPrint("[GPU布料] 热重载bg: CS编译失败 %s, 保留旧shader\n", names[i]);
+    for (auto *p : blobs) if (p) p->Release();
+    b.release();
+    return false;
+  }
+  for (size_t i = 0; i < tasks.size(); i++) *dst[i] = blobs[i];
   return true;
 }
 

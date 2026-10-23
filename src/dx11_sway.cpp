@@ -513,14 +513,8 @@ void runLineDetection() {
 
 // ============================================================================
 // DX11 资源创建 (ensureShaders)
+// (#2349) compilePS已随bg Create*违规修复移除(全部编译走blob并行路径)
 // ============================================================================
-bool compilePS(const char* src, ID3D11PixelShader** out) {
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
-    HRESULT hr = g_dx11.device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
-    blob->Release();
-    return SUCCEEDED(hr) && *out;
-}
 
 // ============================================================================
 // 弹簧积分器: 状态缓冲 (θ, vel, 0, 0)/实体 + csSwaySolver 每帧 dispatch
@@ -922,8 +916,10 @@ void ShaderBuild::release() {
     *this = ShaderBuild{};
 }
 
-// 任意线程: D3DCompile+设备Create(无线程标志=线程安全); 源码经
-// getSourceCopy 锁内拷贝。失败保留旧 shader。
+// 任意线程: 收集源码快照(getSourceCopy 锁内拷贝)后**并行编译**产blob
+// (#2349; 零设备Create*调用 — #2217/#2228铁律: Create*Shader与主线程
+// Present并发在NVIDIA驱动有崩溃路径, Create*归主线程adoptShaders)。
+// 失败保留旧 shader。
 bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, psSrc;
@@ -932,49 +928,62 @@ bool compileShadersBg(ShaderBuild& b) {
         dbgPrint("[sway] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
+    Dx11ShTask tasks[3];
+    tasks[0].src = std::move(vsSrc);
+    tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
+    tasks[1].src = psSrc;   // ps_sway PSMain
+    tasks[1].entry = "main"; tasks[1].target = "ps_5_0";
+    tasks[2].src = std::move(psSrc);   // 同源 csSwaySolver CS入口
+    tasks[2].entry = "csSwaySolver"; tasks[2].target = "cs_5_0";
+    std::vector<Dx11ShTask> tv(tasks, tasks + 3);
+    std::vector<ID3DBlob*> blobs;
+    if (!dx11CompileShadersParallel(tv, blobs)) {
+        for (auto* p : blobs) if (p) p->Release();
+        dbgPrint("[sway] 热重载bg: shader 编译失败, 保留旧shader\n");
         return false;
-    ID3D11VertexShader* vs = nullptr;
-    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                      vsBlob->GetBufferSize(), nullptr, &vs);
-    vsBlob->Release();
-    if (!vs) return false;
-    b.release();
-    b.vs = vs;
-    if (!compilePS(psSrc.c_str(), &b.ps)) { b.release(); return false; }
-    {
-        // 弹簧积分器: 同一 ps_sway.hlsl 的 csSwaySolver 入口
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShader(psSrc.c_str(), "csSwaySolver", "cs_5_0", &blob) ||
-            !blob) {
-            b.release();
-            return false;
-        }
-        HRESULT hr = g_dx11.device->CreateComputeShader(
-            blob->GetBufferPointer(), blob->GetBufferSize(), nullptr,
-            &b.solverCS);
-        blob->Release();
-        if (FAILED(hr) || !b.solverCS) {
-            b.release();
-            return false;
-        }
     }
+    b.release();
+    b.vs = blobs[0];
+    b.ps = blobs[1];
+    b.solverCS = blobs[2];
     return true;
 }
 
-// 主线程: 换装(全成功才替换+建CB/sampler; 失败/不完整自清保留旧)
+// 主线程: 换装(blob→Create*Shader+全成功才替换+建CB/sampler;
+// 失败/不完整自清保留旧)。(#2349) Create*收归主线程(#2217/#2228铁律)。
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.vs || !b.ps || !b.solverCS) {
         dbgPrint("[sway] 热重载: 换装产物不完整, 保留旧shader\n");
         b.release();
         return;
     }
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11ComputeShader* cs = nullptr;
+    bool ok =
+        SUCCEEDED(g_dx11.device->CreateVertexShader(
+            b.vs->GetBufferPointer(), b.vs->GetBufferSize(), nullptr, &vs)) &&
+        vs &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.ps->GetBufferPointer(), b.ps->GetBufferSize(), nullptr, &ps)) &&
+        ps &&
+        SUCCEEDED(g_dx11.device->CreateComputeShader(
+            b.solverCS->GetBufferPointer(), b.solverCS->GetBufferSize(),
+            nullptr, &cs)) &&
+        cs;
+    if (!ok) {
+        if (vs) vs->Release();
+        if (ps) ps->Release();
+        if (cs) cs->Release();
+        b.release();
+        dbgPrint("[sway] 热重载: 主线程 Create 失败, 保留旧shader\n");
+        return;
+    }
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psSway);
     SAFE_RELEASE(s_solverCS);
-    s_vs = b.vs; s_psSway = b.ps; s_solverCS = b.solverCS;
-    b = ShaderBuild{};
+    s_vs = vs; s_psSway = ps; s_solverCS = cs;
+    b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
     s_solverGen = (int)shaderMgr::version();
 

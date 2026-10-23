@@ -273,20 +273,10 @@ static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
 // 纯编译版(#2228铁律): 任意线程安全 — 只D3DCompile产blob写磁盘缓存,
 // 零设备Create*调用; blob→Create*Shader归owner线程adopt。热重载bg/init
 // 线程用; compileCSFrom仅保留给主线程懒加载兜底路径(update防御重建)。
-static bool compileBlobFrom(const char* relPath, const char* entry,
-                            const char* target, ID3DBlob** out) {
-    std::string src;
-    if (!psrcCopy(relPath, src)) return false;
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShaderEx(src.c_str(), entry, target,
-                             dxb::compileFlagsFor(relPath), &blob) || !blob)
-        return false;
-    *out = blob;
-    return true;
-}
+// (#2349) buildReloadProgs已改统一并行编译, 本函数无调用方, 移除。
 // 当前程序集内容签名(FNV-1a over 各CS源码+渲染域源, 固定顺序; 空串=源缺失) —
 // buildReloadProgs与init共用(GL progsSigFor的DX等价)
-// mesh/rain/ripple: 可选渲染域按系统状态选源(与buildReloadRenderDomain
+// mesh/rain/ripple: 可选渲染域按系统状态选源(与collectReloadRenderDomainTasks
 // 构建条件同源; 尾部拼particleRenderDomainSig, 定义于render文件)
 static std::string progsSigForDX(bool mesh, bool rain, bool ripple);   // 定义于热重载段(前置声明供init)
 // 内嵌zero-fill CS — glClearBufferSubData的D3D11等价(GPU端清零,
@@ -3345,20 +3335,46 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         {&n.defrag}, {&n.compact}, {&n.sort}, {&n.bbSort},
         {&n.fillSentinel}, {&n.physics},
     };
+    // (#2349) 阶段1: 串行收集(D域10 CS + E域渲染域) — 源码快照锁内拷贝,
+    // 拼接注入缓存读取均线程安全
+    std::vector<Dx11ShTask> tasks;
+    std::vector<ID3DBlob**> dst;
+    std::vector<const char*> names;
+    tasks.reserve(kDxCsCount + 9);
+    dst.reserve(kDxCsCount + 9);
+    names.reserve(kDxCsCount + 9);
     for (int i = 0; i < kDxCsCount; i++) {
-        if (!compileBlobFrom(kDxCsRel[i], "CSMain", "cs_5_0", csDst[i].dst) ||
-            !*csDst[i].dst) {
-            dbgPrint("[particles] buildReloadProgs: %s 编译失败: %s\n",
-                     kDxCsRel[i], dx11LastShaderError());
+        Dx11ShTask t;
+        if (!psrcCopy(kDxCsRel[i], t.src)) {
+            dbgPrint("[particles] buildReloadProgs: shader 源文件缺失: %s\n",
+                     kDxCsRel[i]);
             n.release();
             return false;
         }
+        t.entry = "CSMain"; t.target = "cs_5_0";
+        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
+        dst.push_back(csDst[i].dst); names.push_back(kDxCsRel[i]);
+        tasks.push_back(std::move(t));
     }
-    // E域渲染VS/PS(render/mesh/rain/ripple按want构建; 实现于render文件)
-    if (!buildReloadRenderDomain(n, wantMesh, wantRain, wantRipple)) {
+    if (!collectReloadRenderDomainTasks(n, wantMesh, wantRain, wantRipple,
+                                        tasks, dst, names)) {
         n.release();
         return false;
     }
+    // (#2349) 阶段2: 并行编译 — 原逐条串行(D域10+E域最多9, 大shader单条
+    // 可达数秒)是热重载耗时主体; D3DCompile纯CPU并发安全(#2260实证),
+    // 零设备Create*调用铁律不变
+    std::vector<ID3DBlob*> blobs;
+    if (!dx11CompileShadersParallel(tasks, blobs)) {
+        for (size_t i = 0; i < tasks.size(); i++)
+            if (!blobs[i])
+                dbgPrint("[particles] buildReloadProgs: %s 编译失败: %s\n",
+                         names[i], dx11LastShaderError());
+        for (auto* p : blobs) if (p) p->Release();
+        n.release();
+        return false;
+    }
+    for (size_t i = 0; i < tasks.size(); i++) *dst[i] = blobs[i];
     n.wantMesh = wantMesh;   // #2233 want快照: adopt校验按build时状态
     n.wantRain = wantRain;   // (消mesh加载期build/adopt竞争窗口假失败)
     n.wantRipple = wantRipple;
@@ -3432,7 +3448,7 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     if (n.wantRipple &&
         !(n.rippleDropVS && n.rippleUpdateVS && n.rippleRenderVS &&
           n.rippleDropPS && n.rippleUpdatePS && n.rippleRenderPS)) {
-        // 部分构建=真编译失败(buildReloadRenderDomain已拦截, 防御性兜底)
+        // 部分构建=真编译失败(收集/并行编译段已拦截, 防御性兜底)
         lastReloadOk_.store(false);
         setReloadError(dx11LastShaderError());
         dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
@@ -3819,8 +3835,8 @@ struct PrecTask {
     const char* rel;
 };
 
-// 并行执行编译任务(原子索引分发), 返回失败条数 — 调用方须已开
-// dx11SetParallelCompile(gen编译段)使 dx11CompileShaderEx 走无锁路径
+// 并行执行编译任务(原子索引分发), 返回失败条数 — 复用 dx11_context
+// 的 dx11CompileShadersParallel(#2349 编译无锁路径; gen 预热段调用)
 static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
     std::atomic<size_t> next{0};
     std::atomic<int> failed{0};

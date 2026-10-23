@@ -1678,74 +1678,72 @@ void Dx11RenderShaderBuild::release() {
 // 同 ocean #2180); 主管线(vs/ps)失败返回 false 保留旧; lazy族(overlay/
 // cursor/brush/adjust/blur/beauty)独立成败 — 族失败仅缺 blob, adopt 保留
 // 旧族继续渲染(源码经 getSourceCopy 锁内拷贝, 并发热重载无指针悬挂)。
+// (#2349) 全族14条并行编译(原逐条串行=热重载耗时主体之一)。
 bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     if (!g_dx11.device) return false;
+    // 阶段1: 串行收集源码快照 + 目标槽位/名映射(源缺失族不入表=保留旧)
+    struct Fam { const char* rel; const char* target; ID3DBlob** out; };
+    const Fam fams[] = {
+        {"hlsl/render/overlay_vs.hlsl",        "vs_5_0", &b.ovVsB},
+        {"hlsl/render/overlay_vs_flip.hlsl",   "vs_5_0", &b.ovVsFlipB},
+        {"hlsl/render/overlay_ps.hlsl",        "ps_5_0", &b.ovPsB},
+        {"hlsl/render/cursor_vs.hlsl",         "vs_5_0", &b.curVsB},
+        {"hlsl/render/cursor_ps.hlsl",         "ps_5_0", &b.curPsB},
+        {"hlsl/render/brush_vs.hlsl",          "vs_5_0", &b.brVsB},
+        {"hlsl/render/brush_ps.hlsl",          "ps_5_0", &b.brPsB},
+        {"hlsl/render/adjust_vs.hlsl",         "vs_5_0", &b.adjVsB},
+        {"hlsl/render/adjust_ps.hlsl",         "ps_5_0", &b.adjPsB},
+        {"hlsl/render/blur_ps.hlsl",           "ps_5_0", &b.blurB},
+        {"hlsl/render/beauty_smooth_ps.hlsl",  "ps_5_0", &b.beSmoothB},
+        {"hlsl/render/beauty_adjust_ps.hlsl",  "ps_5_0", &b.beAdjustB},
+    };
+    std::vector<Dx11ShTask> tasks;
+    std::vector<ID3DBlob**> dst;
+    std::vector<const char*> names;
+    tasks.reserve(2 + 12);
+    dst.reserve(2 + 12);
+    names.reserve(2 + 12);
     std::string vsSrc, psSrc;
     if (!shaderMgr::getSourceCopy("hlsl/render/vs.hlsl", "render", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/render/ps.hlsl", "render", psSrc)) {
         dbgPrint("[DX11] 热重载bg: image shader 源文件缺失\n");
         return false;
     }
-    ID3DBlob* vsBlob = nullptr;
-    ID3DBlob* psBlob = nullptr;
-    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob ||
-        !dx11CompileShader(psSrc.c_str(), "main", "ps_5_0", &psBlob) || !psBlob) {
+    Dx11ShTask t;
+    t.entry = "main"; t.target = "vs_5_0"; t.flags = 0;
+    t.src = std::move(vsSrc);
+    dst.push_back(&b.vsBlob); names.push_back("main-vs"); tasks.push_back(std::move(t));
+    t.src = std::move(psSrc);
+    t.target = "ps_5_0";
+    dst.push_back(&b.psBlob); names.push_back("main-ps"); tasks.push_back(std::move(t));
+    for (const auto& f : fams) {
+        Dx11ShTask ft;
+        if (!shaderMgr::getSourceCopy(f.rel, "render", ft.src)) {
+            dbgPrint("[DX11] 热重载bg: %s 源缺失(保留旧族)\n", f.rel);
+            continue;
+        }
+        ft.entry = "main"; ft.target = f.target; ft.flags = 0;
+        dst.push_back(f.out); names.push_back(f.rel);
+        tasks.push_back(std::move(ft));
+    }
+    // 阶段2: 并行编译(#2349)
+    std::vector<ID3DBlob*> blobs;
+    dx11CompileShadersParallel(tasks, blobs);
+    // 主管线(槽0/1)失败 → 全弃保留旧; lazy族失败留空该族(保留旧族)
+    if (!blobs[0] || !blobs[1]) {
         dbgPrint("[DX11] 热重载bg: image shader 编译失败, 保留旧shader\n");
-        if (vsBlob) vsBlob->Release();
-        if (psBlob) psBlob->Release();
+        for (auto* p : blobs) if (p) p->Release();
         return false;
     }
     b.release();
-    b.vsBlob = vsBlob;
-    b.psBlob = psBlob;
-    // lazy 族 helper: 单文件编译, 失败留空(该族保留旧)
-    auto fam = [](const char* rel, const char* target, ID3DBlob** out) {
-        *out = nullptr;
-        std::string src;
-        if (!shaderMgr::getSourceCopy(rel, "render", src)) return false;
-        ID3DBlob* blob = nullptr;
-        if (!dx11CompileShader(src.c_str(), "main", target, &blob) || !blob)
-            return false;
-        *out = blob;
-        return true;
-    };
-    // overlay (粒子overlay/视频/FS overlay — 每帧消费, 无IL)
-    if (!fam("hlsl/render/overlay_vs.hlsl", "vs_5_0", &b.ovVsB))
-        dbgPrint("[DX11] 热重载bg: overlay VS 失败(保留旧族)\n");
-    if (!fam("hlsl/render/overlay_vs_flip.hlsl", "vs_5_0", &b.ovVsFlipB))
-        dbgPrint("[DX11] 热重载bg: overlay flip VS 失败(保留旧族)\n");
-    if (!fam("hlsl/render/overlay_ps.hlsl", "ps_5_0", &b.ovPsB))
-        dbgPrint("[DX11] 热重载bg: overlay PS 失败(保留旧族)\n");
-    // cursor (照片编辑器反色光标)
-    if (!fam("hlsl/render/cursor_vs.hlsl", "vs_5_0", &b.curVsB))
-        dbgPrint("[DX11] 热重载bg: cursor VS 失败(保留旧族)\n");
-    if (!fam("hlsl/render/cursor_ps.hlsl", "ps_5_0", &b.curPsB))
-        dbgPrint("[DX11] 热重载bg: cursor PS 失败(保留旧族)\n");
-    // brush (画笔)
-    if (!fam("hlsl/render/brush_vs.hlsl", "vs_5_0", &b.brVsB))
-        dbgPrint("[DX11] 热重载bg: brush VS 失败(保留旧族)\n");
-    if (!fam("hlsl/render/brush_ps.hlsl", "ps_5_0", &b.brPsB))
-        dbgPrint("[DX11] 热重载bg: brush PS 失败(保留旧族)\n");
-    // adjust/blur (调光调色/模糊)
-    if (!fam("hlsl/render/adjust_vs.hlsl", "vs_5_0", &b.adjVsB))
-        dbgPrint("[DX11] 热重载bg: adjust VS 失败(保留旧族)\n");
-    if (!fam("hlsl/render/adjust_ps.hlsl", "ps_5_0", &b.adjPsB))
-        dbgPrint("[DX11] 热重载bg: adjust PS 失败(保留旧族)\n");
-    if (!fam("hlsl/render/blur_ps.hlsl", "ps_5_0", &b.blurB))
-        dbgPrint("[DX11] 热重载bg: blur PS 失败(保留旧)\n");
-    // beauty (美颜)
-    if (!fam("hlsl/render/beauty_smooth_ps.hlsl", "ps_5_0", &b.beSmoothB))
-        dbgPrint("[DX11] 热重载bg: beauty smooth PS 失败(保留旧)\n");
-    if (!fam("hlsl/render/beauty_adjust_ps.hlsl", "ps_5_0", &b.beAdjustB))
-        dbgPrint("[DX11] 热重载bg: beauty adjust PS 失败(保留旧)\n");
-    // #2228 lazy族瞬态锁忙(他实例持ShBuild目录锁): 失败族blob为空 → 保留
-    // dirty让watcher冷却后重派本组 — 否则该族改动静默丢失(主管线走缓存/
-    // 已成功不受影响, adopt照常换装其余族)。
-    if ((!b.ovVsB || !b.ovVsFlipB || !b.ovPsB || !b.curVsB || !b.curPsB ||
-         !b.brVsB || !b.brPsB || !b.adjVsB || !b.adjPsB || !b.blurB ||
-         !b.beSmoothB || !b.beAdjustB) &&
-        dx11CompileWasLockBusy())
-        shaderMgr::markGroupDirty("render");
+    b.vsBlob = blobs[0];
+    b.psBlob = blobs[1];
+    for (size_t i = 2; i < tasks.size(); i++) {
+        if (blobs[i])
+            *dst[i] = blobs[i];
+        else
+            dbgPrint("[DX11] 热重载bg: %s 编译失败(保留旧族)\n", names[i]);
+    }
     return true;
 }
 

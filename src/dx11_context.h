@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 #include <d3d11.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
@@ -257,11 +259,22 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
 /// 热重载中心toast报告具体编译错误用。空串=无错/未编译。
 const char* dx11LastShaderError();
 
-/// #2228 本线程最近一次 dx11CompileShader(Ex) 是否因跨实例 ShBuild 目录锁
-/// 忙而失败(瞬态, 他实例编译中; thread_local, 每次编译入口清零)。
-/// 热重载中心据此区分"真编译错误"与"锁忙" — 锁忙保留 dirty 冷却后重试,
-/// 不报失败toast(否则改动被静默丢弃)。
-bool dx11CompileWasLockBusy();
+/// (#2349) 并行编译任务条目 — 调用方串行收集源码快照(getSourceCopy 锁内
+/// 拷贝)后, 由 dx11CompileShadersParallel 并行 D3DCompile。
+struct Dx11ShTask {
+    std::string src;
+    const char* entry;
+    const char* target;
+    UINT flags = 0;
+};
+
+/// (#2349) 批量并行编译: 原子索引分发, 线程数=min(hardware_concurrency-1,8)
+/// (含调用线程)。blobs 出参尺寸==tasks 尺寸: 成功项为 blob(所有权归调用方,
+/// 用后 Release), 失败项 nullptr。返回是否全部成功(失败明细见
+/// dx11LastShaderError + dbgPrint)。任意线程; 纯 D3DCompile 产 blob,
+/// 零设备 Create* 调用(#2217/#2228铁律 — Create*归owner主线程adopt)。
+bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
+                                std::vector<ID3DBlob*>& blobs);
 
 /// dx11CompileShader 进程累计统计(F#2173: 接替glShaderCache hit/miss/error
 /// 计数, hotreload::status消费)。hits=磁盘缓存命中; misses=完整D3DCompile;
@@ -313,15 +326,16 @@ bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 /// 安装器/build.bat 据此增量重试(首跑不再冷编译全部扩展注入 shader)。
 int dx11VerifyCacheFiles();
 
-/// #2260 gen 并行编译模式 — true 期间 dx11CompileShaderEx 走无锁并行路径:
-/// D3DCompile 纯 CPU(d3dcompiler_47.dll 线程安全)+落盘(独立 hash 文件名,
-/// tmp 带线程id唯一化+MoveFileEx 原子替换)并发安全; 驱动 JIT(warm 模式)
-/// 不在此路径即时收取, 而是挂起登记(blob AddRef), 由编译段结束后的
-/// dx11FlushParallelJit() 串行收取(#2217: 并发建对象曾实测 NV 驱动机器级
-/// 编译锁互踢卡死)。仅 gen 进程编译段使用; 运行期恒 false = 零行为变化。
-void dx11SetParallelCompile(bool on);
-/// 收取并行段挂起的驱动 JIT(串行, 每条 Create*Shader+Release), 返回条数。
-/// 调用后清空挂起表; 未开并行模式时调用为 no-op。
+/// (#2260→#2349) 驱动 JIT 挂起收取 — warm 模式(gen 暖机进程)下编译产出的
+/// blob 由 collectPendingJit 挂起登记(blob AddRef), gen 编译段结束后调用本
+/// 函数**串行**收取(每条 Create*Shader+Release, #2217: 并发建对象曾实测 NV
+/// 驱动机器级编译锁互踢卡死)。返回收取条数; 调用后清空挂起表; 非 warm
+/// 模式为 no-op。
+/// (#2349) ShBuild 目录锁协议已整体退役: D3DCompile 纯CPU并发安全
+/// (d3dcompiler_47.dll 线程安全, #2260 gen 并行段长期实证) + 落盘=tmp线程/
+/// 进程唯一化+MoveFileEx 原子替换(同hash=同内容, 后写者幂等) — 旧锁在运行期
+/// 热重载多组并行时把一切编译强制串行化, 且等锁10s超时=失败→dirty保留→
+/// 冷却重派→重试风暴(实测每15s一轮持续数小时), 危害远大于收益。
 int dx11FlushParallelJit();
 
 /// 上一帧保持：切换图/视频/布料 rebuild 时禁止透明漏桌面

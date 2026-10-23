@@ -130,8 +130,11 @@ void endBgCompile() {
 }
 bool compileShadersBg(ShaderBuild& b) {
     auto* mid = new ShaderBuild();
+    // (#2349) 双bank并行(各7条并行编译; 原串行14条)
+    bool okMid = false;
+    std::thread thMid([&] { okMid = fccfft256::compileShadersBg(*mid); });
     bool okHi = fccfft512::compileShadersBg(b);
-    bool okMid = fccfft256::compileShadersBg(*mid);
+    thMid.join();
     if (!okHi || !okMid) {
         if (okHi) b.release();
         mid->release();

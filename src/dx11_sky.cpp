@@ -1096,10 +1096,24 @@ void ShaderBuild::release() {
     *this = ShaderBuild{};
 }
 
-// 任意线程: D3DCompile+设备Create(无线程标志=线程安全); 源码经
-// getSourceCopy 锁内拷贝。失败保留旧 shader。
+// 任意线程: 收集全族源码快照(getSourceCopy 锁内拷贝)后**并行编译**产
+// blob(#2349; 零设备Create*调用 — #2217/#2228铁律: Create*Shader与主线程
+// Present并发在NVIDIA驱动有崩溃路径, Create*归主线程adoptShaders)。
+// 主三件套(vs/ps_clouds/ps_sky)失败返回false保留旧; 可选族失败留空各自
+// 回退(光照停用/均值跳过/中低档全分辨率路径)。
 bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
+    std::vector<Dx11ShTask> tasks;
+    std::vector<ID3DBlob**> dst;
+    std::vector<const char*> names;
+    tasks.reserve(7); dst.reserve(7); names.reserve(7);
+    auto add = [&](const char* src, const char* target, ID3DBlob** out,
+                   const char* name) {
+        Dx11ShTask t;
+        t.src = src; t.entry = "main"; t.target = target; t.flags = 0;
+        dst.push_back(out); names.push_back(name);
+        tasks.push_back(std::move(t));
+    };
     std::string vsSrc, psCloudsSrc, psSkySrc;
     if (!shaderMgr::getSourceCopy("hlsl/sky/vs_full.hlsl", "sky", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/sky/ps_clouds.hlsl", "sky", psCloudsSrc) ||
@@ -1107,83 +1121,87 @@ bool compileShadersBg(ShaderBuild& b) {
         dbgPrint("[sky] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(vsSrc.c_str(), "main", "vs_5_0", &vsBlob) || !vsBlob)
-        return false;
-    ID3D11VertexShader* vs = nullptr;
-    HRESULT hr = g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                                    vsBlob->GetBufferSize(), nullptr, &vs);
-    vsBlob->Release();
-    if (FAILED(hr) || !vs) return false;
-    b.release();
-    b.vs = vs;
-    auto mkPS = [&](const char* src, ID3D11PixelShader** out) {
-        ID3DBlob* bl = nullptr;
-        if (!dx11CompileShader(src, "main", "ps_5_0", &bl) || !bl) return false;
-        hr = g_dx11.device->CreatePixelShader(bl->GetBufferPointer(),
-                                              bl->GetBufferSize(), nullptr, out);
-        bl->Release();
-        return SUCCEEDED(hr) && *out;
-    };
-    if (!mkPS(psCloudsSrc.c_str(), &b.psClouds)) { b.release(); return false; }
-    if (!mkPS(psSkySrc.c_str(), &b.psSky)) { b.release(); return false; }
-    // (#2341) 全屏场景光照 PS(文件源, 可选): 失败保留旧 — 光照回归
-    // ps_sky 时代的门控由 frame() 的 s_psLight 判空兜底 (无光照=昼间语义)
-    std::string psLightSrc;
-    if (shaderMgr::getSourceCopy("hlsl/sky/ps_light.hlsl", "sky", psLightSrc)) {
-        if (!mkPS(psLightSrc.c_str(), &b.psLight))
-            dbgPrint("[sky] 场景光照 PS bg 编译失败 (保留旧/停用)\n");
-    } else {
+    add(vsSrc.c_str(), "vs_5_0", &b.vs, "vs_full");
+    add(psCloudsSrc.c_str(), "ps_5_0", &b.psClouds, "ps_clouds");
+    add(psSkySrc.c_str(), "ps_5_0", &b.psSky, "ps_sky");
+    // 可选族: 文件源(ps_light #2341/ps_mean_avg #2316)+内联源(ps_mean
+    // #2228/ps_sky_up #2316令1) — 源缺失/编译失败留空各自回退
+    std::string psLightSrc, psMeanAvgSrc;
+    if (shaderMgr::getSourceCopy("hlsl/sky/ps_light.hlsl", "sky", psLightSrc))
+        add(psLightSrc.c_str(), "ps_5_0", &b.psLight, "ps_light");
+    else
         dbgPrint("[sky] 场景光照 PS 源缺失 (保留旧/停用)\n");
+    if (shaderMgr::getSourceCopy("hlsl/sky/ps_mean_avg.hlsl", "sky", psMeanAvgSrc))
+        add(psMeanAvgSrc.c_str(), "ps_5_0", &b.psMeanAvg, "ps_mean_avg");
+    add(kPSMean(), "ps_5_0", &b.psMean, "ps_mean(inline)");
+    add(kPSSkyUp(), "ps_5_0", &b.psSkyUp, "ps_skyup(inline)");
+    std::vector<ID3DBlob*> blobs;
+    dx11CompileShadersParallel(tasks, blobs);
+    if (!blobs[0] || !blobs[1] || !blobs[2]) {
+        dbgPrint("[sky] 热重载bg: 主 shader 编译失败, 保留旧shader\n");
+        for (auto* p : blobs) if (p) p->Release();
+        return false;
     }
-    // #2228 场景均值 PS(内联源, 可选): 旧路径在主线程 computeSceneMean 懒编
-    // 译, 首次cache miss撞后台编译风暴ShBuild锁=卡帧; 并入bg链(失败保留旧)
-    if (!mkPS(kPSMean(), &b.psMean))
-        dbgPrint("[sky] 场景均值 PS bg 编译失败 (保留旧/停用)\n");
-    // (#2316) 均值GPU归约 PS(文件源, 可选): 16×16→1×1(sum,cnt) 零回读;
-    // 失败保留旧 — 消费端 ps_sky t13 空槽回退 CB 默认亮度
-    std::string psMeanAvgSrc;
-    if (shaderMgr::getSourceCopy("hlsl/sky/ps_mean_avg.hlsl", "sky", psMeanAvgSrc)) {
-        if (!mkPS(psMeanAvgSrc.c_str(), &b.psMeanAvg))
-            dbgPrint("[sky] 均值归约 PS bg 编译失败 (保留旧/停用)\n");
+    b.release();
+    for (size_t i = 0; i < tasks.size(); i++) {
+        if (blobs[i])
+            *dst[i] = blobs[i];
+        else
+            dbgPrint("[sky] %s bg 编译失败 (保留旧/回退)\n", names[i]);
     }
-    // (#2316令1方案①) 低RT合成上采样 blit PS(内联源, 可选): 失败时
-    // frame() 走全分辨率路径 (中低档不回归, 仅无降分收益)
-    if (!mkPS(kPSSkyUp(), &b.psSkyUp))
-        dbgPrint("[sky] skyLo blit PS bg 编译失败 (中低档全分辨率路径)\n");
     return true;
 }
 
-// 主线程: 换装(全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)
+// 主线程: 换装 (blob→Create*Shader+全成功才替换+建 CB/sampler; 失败/
+// 不完整自清保留旧)。(#2349) Create* 全部收归主线程(#2217/#2228铁律,
+// 旧bg Create*与Present并发=NVIDIA驱动崩溃路径), 驱动JIT在此收取。
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.vs || !b.psClouds || !b.psSky) {
         dbgPrint("[sky] 热重载: 换装产物不完整, 保留旧shader\n");
         b.release();
         return;
     }
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* psClouds = nullptr;
+    ID3D11PixelShader* psSky = nullptr;
+    bool ok =
+        SUCCEEDED(g_dx11.device->CreateVertexShader(
+            b.vs->GetBufferPointer(), b.vs->GetBufferSize(), nullptr, &vs)) &&
+        vs &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psClouds->GetBufferPointer(), b.psClouds->GetBufferSize(),
+            nullptr, &psClouds)) &&
+        psClouds &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psSky->GetBufferPointer(), b.psSky->GetBufferSize(), nullptr,
+            &psSky)) &&
+        psSky;
+    if (!ok) {
+        if (vs) vs->Release();
+        if (psClouds) psClouds->Release();
+        if (psSky) psSky->Release();
+        b.release();
+        dbgPrint("[sky] 热重载: 主 shader Create 失败, 保留旧shader\n");
+        return;
+    }
     SAFE_RELEASE(s_vs); SAFE_RELEASE(s_psClouds); SAFE_RELEASE(s_psSky);
-    s_vs = b.vs; s_psClouds = b.psClouds; s_psSky = b.psSky;
-    if (b.psLight) {   // (#2341) 全屏场景光照 PS(可选链)
-        SAFE_RELEASE(s_psLight);
-        s_psLight = b.psLight;
-        b.psLight = nullptr;
-    }
-    if (b.psMean) {   // #2228 场景均值 PS(可选链)
-        SAFE_RELEASE(s_psMean);
-        s_psMean = b.psMean;
-        b.psMean = nullptr;
-    }
-    if (b.psMeanAvg) {   // (#2316) 均值GPU归约 PS(可选链)
-        SAFE_RELEASE(s_psMeanAvg);
-        s_psMeanAvg = b.psMeanAvg;
-        b.psMeanAvg = nullptr;
-    }
-    if (b.psSkyUp) {   // (#2316令1方案①) skyLo blit PS(可选链)
-        SAFE_RELEASE(s_psSkyUp);
-        s_psSkyUp = b.psSkyUp;
-        b.psSkyUp = nullptr;
-    }
-    b = ShaderBuild{};
+    s_vs = vs; s_psClouds = psClouds; s_psSky = psSky;
+    // 可选族: blob在则Create换装, Create失败/无blob保留旧(与旧语义一致)
+    auto adoptOpt = [&](ID3DBlob* bl, ID3D11PixelShader*& slot) {
+        if (!bl) return;
+        ID3D11PixelShader* p = nullptr;
+        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                bl->GetBufferPointer(), bl->GetBufferSize(), nullptr, &p)) &&
+            p) {
+            SAFE_RELEASE(slot);
+            slot = p;
+        }
+    };
+    adoptOpt(b.psLight, s_psLight);       // (#2341) 全屏场景光照 PS
+    adoptOpt(b.psMean, s_psMean);         // #2228 场景均值 PS
+    adoptOpt(b.psMeanAvg, s_psMeanAvg);   // (#2316) 均值GPU归约 PS
+    adoptOpt(b.psSkyUp, s_psSkyUp);       // (#2316令1方案①) skyLo blit PS
+    b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
     if (!s_cbClouds) {

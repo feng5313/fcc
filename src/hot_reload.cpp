@@ -387,7 +387,8 @@ void runBaseSnapshotJob() {
         return;
     }
     unsigned v0 = shaderMgr::version();
-    if (particles::ParticleSystem::buildBaseProgramSet()) {
+    // (#2349) base补编同样并行(原串行19条+锁等待=空闲窗口大编译)
+    if (particles::ParticleSystem::buildBaseProgramSet(false, /*parallel=*/true)) {
         if (shaderMgr::version() != v0) {
             // 编译期间有新派发(源码可能变了): 不推进快照防混合集, 稍后重试
             armBaseSnapshot(nowSec() + 5.0);
@@ -559,18 +560,8 @@ void dispatchFxGroup(unsigned long long seq, const char* group,
     runBg([seq, group, compile, adopt, end] {
         auto b = std::make_shared<Build>();
         bool ok = compile(*b);
-        // #2228 瞬态锁忙(同目录他实例持ShBuild编译中): 不算失败 — 保留
-        // dirty冷却后重试(watcher 10s节奏), 否则改动静默丢弃(下次保存才
-        // 生效); 旧实现报失败+清dirty一次过。
-        if (!ok && dx11CompileWasLockBusy()) {
-            dbgPrint("[hot-reload] %s组编译锁忙(同目录另一实例编译中), "
-                     "本轮放弃保留dirty, 冷却后重试\n", group);
-            cycleAbandon(seq);
-            shaderMgr::markGroupDirty(group);
-            b->release();
-            fcc::mainThreadPost([end] { end(); });   // 闸释放留主线程(与adopt同序)
-            return;
-        }
+        // (#2349) 锁忙重试分支已随 ShBuild 锁协议退役删除: 编译全程无锁,
+        // 失败=真实编译错误, 如实上报(cycleReport)。
         cycleReport(seq, group, ok, ok ? "" : dx11LastShaderError());
         // 完成计数必须随主线程换装落地: cycleDone 会收敛看门狗放宽窗口,
         // 后台线程立即计数=换装尚未执行窗口即被撤 → 主线程 Create*/首绑

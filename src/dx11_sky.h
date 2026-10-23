@@ -9,6 +9,8 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+#include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
+
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
 
@@ -16,25 +18,29 @@ namespace dx11sky {
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
 // D3DCompile; 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
+// (#2349) blob 模式(同 ocean #2180): bg 纯 D3DCompile 产 blob, 零设备
+// Create* 调用(#2217/#2228铁律 — 旧 bg Create* 与主线程 Present 并发
+// 在 NVIDIA 驱动有崩溃路径); Create* 归主线程 adoptShaders。
 struct ShaderBuild {
-    ID3D11VertexShader* vs = nullptr;
-    ID3D11PixelShader* psClouds = nullptr;
-    ID3D11PixelShader* psSky = nullptr;
-    ID3D11PixelShader* psLight = nullptr;  // (#2341) 全屏场景光照PS(ps_light.hlsl,
-                                           // 可选: 失败保留旧, frame判空跳过=昼间语义)
-    ID3D11PixelShader* psMean = nullptr;   // #2228 场景均值PS(内联源,可选:
-                                            // 失败保留旧, computeSceneMean跳过)
-    ID3D11PixelShader* psMeanAvg = nullptr;  // (#2316) 16×16→1×1均值GPU归约PS
-                                             // (ps_mean_avg.hlsl, 可选: 失败回退CB默认)
-    ID3D11PixelShader* psSkyUp = nullptr;  // (#2316令1方案①) 低RT合成上采样
-                                           // blit PS(内联源,可选: 失败中低档
-                                           // 全分辨率路径不回归)
+    ID3DBlob* vs = nullptr;
+    ID3DBlob* psClouds = nullptr;
+    ID3DBlob* psSky = nullptr;
+    ID3DBlob* psLight = nullptr;  // (#2341) 全屏场景光照PS(ps_light.hlsl,
+                                   // 可选: 失败保留旧, frame判空跳过=昼间语义)
+    ID3DBlob* psMean = nullptr;   // #2228 场景均值PS(内联源,可选:
+                                   // 失败保留旧, computeSceneMean跳过)
+    ID3DBlob* psMeanAvg = nullptr;  // (#2316) 16×16→1×1均值GPU归约PS
+                                     // (ps_mean_avg.hlsl, 可选: 失败回退CB默认)
+    ID3DBlob* psSkyUp = nullptr;  // (#2316令1方案①) 低RT合成上采样
+                                   // blit PS(内联源,可选: 失败中低档
+                                   // 全分辨率路径不回归)
     void release();
 };
-/// 任意线程: 编 vs_full/ps_clouds/ps_sky (源码经 getSourceCopy 锁内拷贝);
-/// 失败返回 false。
+/// 任意线程: 收集全族源码快照后**并行编译**产 blob(#2349; 源码经
+/// getSourceCopy 锁内拷贝); 主三件套(vs/ps_clouds/ps_sky)失败返回 false。
 bool compileShadersBg(ShaderBuild& b);
-/// 主线程: 换装 (全成功才替换+建 CB/sampler; 失败/不完整自清保留旧)。
+/// 主线程: 换装 (blob→Create*Shader+全成功才替换+建 CB/sampler;
+/// 失败/不完整自清保留旧)。
 void adoptShaders(ShaderBuild& b);
 /// 后台编译原子闸。
 bool tryBeginBgCompile();

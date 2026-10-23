@@ -119,37 +119,9 @@ void clearCsBindings() {
     g_dx11.context->CSSetShader(nullptr, nullptr, 0);
 }
 
-bool compileEntry(const char* passDefine, const char* entry,
-                  ID3D11ComputeShader** out) {
-    const char* src = shaderMgr::getSource("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft");
-    if (!src) return false;
-    // 宏注入在源码最前 (#version 无, 直接拼接)
-    char buf[64];
-    snprintf(buf, sizeof(buf), "#define %s\n#define MAP_SIZE %d\n", passDefine,
-             kMapSize);
-    std::string full = buf + std::string(src);
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShader(full.c_str(), entry, "cs_5_0", &blob) || !blob)
-        return false;
-    HRESULT hr = g_dx11.device->CreateComputeShader(
-        blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
-    blob->Release();
-    return SUCCEEDED(hr) && *out;
-}
-
-// 任意线程版: 源码锁内拷贝 + 纯 D3DCompile 产 blob (#2180: bg 零设备调用)
-bool compileEntryCopy(const std::string& src, const char* passDefine,
-                      const char* entry, ID3DBlob** out) {
-    char buf[64];
-    snprintf(buf, sizeof(buf), "#define %s\n#define MAP_SIZE %d\n", passDefine,
-             kMapSize);
-    std::string full = buf + src;
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShader(full.c_str(), entry, "cs_5_0", &blob) || !blob)
-        return false;
-    *out = blob;
-    return true;
-}
+// (#2349) compileEntry/compileEntryCopy 已随 7 条并行化改造移除
+// (precompileShaders 内联同构前缀循环; compileShadersBg 走
+// dx11CompileShadersParallel)。
 
 bool ensureShaders() {
     // #10138 查询化: 主线程不做 D3DCompile。有CS→继续跑波场(后台重建期间
@@ -866,6 +838,7 @@ void endBgCompile() { s_bgInflight.store(false); }
 // 任意线程: 纯 D3DCompile 产 blob (零设备调用, #2180 崩溃根修推广 —
 // 设备 Create* 与主线程 Present 并发在 NVIDIA 驱动有崩溃路径);
 // 源码 getSourceCopy 锁内拷贝。失败保留旧 CS。
+// (#2349) 7条并行编译(同源不同PASS前缀; 原逐条串行)。
 bool compileShadersBg(ShaderBuild& b) {
     std::string src;
     if (!shaderMgr::getSourceCopy("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft",
@@ -873,17 +846,38 @@ bool compileShadersBg(ShaderBuild& b) {
         dbgPrint("[oceanfft] 热重载bg: CS 源文件缺失\n");
         return false;
     }
-    if (!compileEntryCopy(src, "PASS_SPECTRUM", "main", &b.spectrum) ||
-        !compileEntryCopy(src, "PASS_MODULATE", "main", &b.modulate) ||
-        !compileEntryCopy(src, "PASS_BUTTERFLY", "main", &b.butterfly) ||
-        !compileEntryCopy(src, "PASS_FFT", "main", &b.fft) ||
-        !compileEntryCopy(src, "PASS_TRANSPOSE", "main", &b.transpose) ||
-        !compileEntryCopy(src, "PASS_UNPACK", "main", &b.unpack) ||
-        !compileEntryCopy(src, "PASS_EVOLVE", "main", &b.evolve)) {
+    auto prefixed = [&](const char* passDefine) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "#define %s\n#define MAP_SIZE %d\n",
+                 passDefine, kMapSize);
+        return buf + src;
+    };
+    struct Ent { const char* pass; ID3DBlob** out; };
+    Ent ents[] = {
+        {"PASS_SPECTRUM", &b.spectrum}, {"PASS_MODULATE", &b.modulate},
+        {"PASS_BUTTERFLY", &b.butterfly}, {"PASS_FFT", &b.fft},
+        {"PASS_TRANSPOSE", &b.transpose}, {"PASS_UNPACK", &b.unpack},
+        {"PASS_EVOLVE", &b.evolve},
+    };
+    std::vector<Dx11ShTask> tasks;
+    std::vector<ID3DBlob**> dst;
+    tasks.reserve(7);
+    dst.reserve(7);
+    for (auto& e : ents) {
+        Dx11ShTask t;
+        t.src = prefixed(e.pass);
+        t.entry = "main"; t.target = "cs_5_0"; t.flags = 0;
+        dst.push_back(e.out);
+        tasks.push_back(std::move(t));
+    }
+    std::vector<ID3DBlob*> blobs;
+    if (!dx11CompileShadersParallel(tasks, blobs)) {
+        for (auto* p : blobs) if (p) p->Release();
         b.release();
         dbgPrint("[oceanfft] 热重载bg: CS 编译失败, 保留旧shader\n");
         return false;
     }
+    for (size_t i = 0; i < tasks.size(); i++) *dst[i] = blobs[i];
     return true;
 }
 
@@ -955,8 +949,8 @@ void kickBgCompile() {
 }
 
 // 安装期(--gen-shader-cache)预编译全部 7 个 CS 变体(#2126): 运行期
-// ensureShaders 懒编译首跑冷编译 → 宏前缀串与 compileEntry 严格同构
-// (同 FNV 键命中)。仅 D3DCompile+落盘, 不创建设备/CS 对象。
+// compileShadersBg 冷编译 → 宏前缀串严格同构(同 FNV 键命中)。
+// 仅 D3DCompile+落盘, 不创建设备/CS 对象。
 int precompileShaders() {
     const char* src = shaderMgr::getSource("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft");
     if (!src) return 0;

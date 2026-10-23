@@ -2068,13 +2068,16 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
 }
 
 // ============================================================================
-// 热重载渲染域构建(buildReloadProgs的E域部分; 任意线程, **纯D3DCompile
-// 产blob零设备Create\***(#2217/#2228铁律 — Create*Shader与主线程Present
-// 并发在NVIDIA驱动有崩溃路径; blob→Create*归owner线程adopt))。
-// 失败返回false(n由调用方release清理)。
+// 热重载渲染域任务收集(buildReloadProgs的E域部分; 任意线程, **纯源码快照
+// 收集, 零编译零设备Create\***(#2217/#2228铁律 — Create*Shader与主线程
+// Present并发在NVIDIA驱动有崩溃路径; blob→Create*归owner线程adopt))。
+// (#2349) 编译统一由 buildReloadProgs 并行执行(原逐条串行=热重载耗时
+// 主体之一)。源缺失返回false。
 // ============================================================================
-bool ParticleSystem::buildReloadRenderDomain(ReloadProgs& n, bool wantMesh,
-                                             bool wantRain, bool wantRipple) {
+bool ParticleSystem::collectReloadRenderDomainTasks(
+    ReloadProgs& n, bool wantMesh, bool wantRain, bool wantRipple,
+    std::vector<Dx11ShTask>& tasks, std::vector<ID3DBlob**>& dst,
+    std::vector<const char*>& names) {
     struct Ent { const char* vsRel; const char* fsRel;
                  ID3DBlob** vs; ID3DBlob** ps; bool want; };
     Ent ents[] = {
@@ -2094,17 +2097,32 @@ bool ParticleSystem::buildReloadRenderDomain(ReloadProgs& n, bool wantMesh,
     };
     for (auto& e : ents) {
         if (!e.want) continue;
-        if (!compileVSBlobFrom(e.vsRel, e.vs) || !compilePSBlobFrom(e.fsRel, e.ps)) {
-            dbgPrint("[particles] buildReloadRenderDomain: %s 编译失败: %s\n",
-                     e.fsRel, dx11LastShaderError());
-            return false;   // 已建部分由调用方n.release()清理
+        Dx11ShTask t;
+        if (!psrcCopy(e.vsRel, t.src)) {
+            dbgPrint("[particles] collectReloadRenderDomainTasks: 源文件缺失: %s\n",
+                     e.vsRel);
+            return false;
         }
+        t.entry = "VSMain"; t.target = "vs_5_0";
+        t.flags = dxb::compileFlagsFor(e.vsRel);
+        dst.push_back(e.vs); names.push_back(e.vsRel);
+        tasks.push_back(std::move(t));
+        Dx11ShTask f;
+        if (!psrcCopy(e.fsRel, f.src)) {
+            dbgPrint("[particles] collectReloadRenderDomainTasks: 源文件缺失: %s\n",
+                     e.fsRel);
+            return false;
+        }
+        f.entry = "PSMain"; f.target = "ps_5_0";
+        f.flags = dxb::compileFlagsFor(e.fsRel);
+        dst.push_back(e.ps); names.push_back(e.fsRel);
+        tasks.push_back(std::move(f));
     }
     return true;
 }
 
 // E域渲染源码内容签名(FNV-1a over 各hlsl, ':'分隔, 追加到acc;
-// mesh/rain/ripple按want条件选源 — 与buildReloadRenderDomain构建条件同源)。
+// mesh/rain/ripple按want条件选源 — 与collectReloadRenderDomainTasks同源)。
 // 源缺失返回false。
 bool particleRenderDomainSig(bool mesh, bool rain, bool ripple, std::string& acc) {
     struct Ent { const char* rel; bool want; };
