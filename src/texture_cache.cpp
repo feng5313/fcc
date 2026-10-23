@@ -211,9 +211,27 @@ void destroyAnimOwnedTexture(unsigned int texId) {
 // ============================================================================
 void evictTextures(const std::string& protectCurrent, const std::string& protectPrev) {
     size_t budget = getMemoryBudget();
+    // (#2351) VRAM 字节预算 — Intel 核显 dedicated 仅 128MB, 缓存纹理超出
+    // 即 WDDM spill, 驱动 Map/创建调用地狱化(实测数百 ms~2s, 看图翻页卡顿
+    // 主因)。预算=dedicated*0.9(经 perf 快照 accessor ≥1s 限频采样);
+    // 独显大显存机器预算远超缓存用量=行为不变。
+    size_t vramBudget = 0;
+    {
+        PerfRpcSnapshot snap;
+        getPerfRpcSnapshot(snap);
+        if (snap.vramDedicated > 0)
+            vramBudget = (size_t)(snap.vramDedicated * 0.9);
+    }
     for (int safety = 0; safety < 1000; safety++) {
         size_t procMem = getProcessMemory();
-        if (procMem <= budget && g_textureCache.size() <= 500) break;
+        bool overVram = false;
+        if (vramBudget) {
+            size_t vramBytes = 0;
+            for (auto& [k, t] : g_textureCache)
+                vramBytes += (size_t)t.w * t.h * 4;
+            overVram = vramBytes > vramBudget;
+        }
+        if (procMem <= budget && g_textureCache.size() <= 500 && !overVram) break;
 
         // 找到最旧的条目
         std::string oldestKey;
@@ -336,11 +354,10 @@ GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
         }
     }
     if (!render::g_backend) return {};
-    // DYNAMIC 纹理 + Map(WRITE_DISCARD) 全量写入（视频帧同款路径）:
-    // Intel 核显驱动对 DEFAULT 纹理 UpdateSubresource 的内部 staging 拷贝
-    // 实测 ~90ms/8MB（分块照样卡）；DYNAMIC Map 直接写 GPU 可见内存，
-    // 视频路径实证 4K31MB 全量写 ~10ms 级。Map 本身在本帧完成（不分块），
-    // job 排队只是把这一帧延到非交互时机。
+    // DYNAMIC 纹理（GPU 可见内存）+ Map(WRITE_DISCARD) 全量写入 = 视频帧
+    // 同款路径（实测预算内 8-33ms）。job 排队把上传延到非交互帧；VRAM
+    // 字节预算（evictTextures）保证不越 dedicated 溢出——spill 才是
+    // Intel 驱动地狱化的根源（#2351 xin 实测，超预算时数百 ms~2s）。
     render::TexHandle th = render::g_backend->createStreamingTexture(w, h);
     if (th == render::INVALID_TEX) return {};
     ChunkedTexJob j;
@@ -368,6 +385,7 @@ void pollChunkedTextureUploads() {
         s_chunkPaths.clear();
         return;
     }
+    auto tPoll0 = std::chrono::steady_clock::now();   // 本帧执行耗时(区分排队/执行)
     for (size_t i = 0; i < s_chunkJobs.size();) {
         auto& j = s_chunkJobs[i];
         // 观众已切走（既非当前图也非待上图谱）：丢弃半成品，省 GPU 带宽
@@ -378,8 +396,8 @@ void pollChunkedTextureUploads() {
             s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
             continue;
         }
-        // 每帧完成 1 个 job：DYNAMIC Map(WRITE_DISCARD) 全量写入
-        // （40MB ≈ 10ms 级，单帧无感；调用方在交互期间暂停本函数）
+        // 每帧至多完成 1 个实际上传（DYNAMIC Map 直写=视频同款路径；VRAM
+        // 预算内本底 ms 级）。丢弃处理不占预算。调用方在交互期间暂停本函数。
         render::g_backend->updateTextureData((render::TexHandle)j.texId,
                                              j.pixels->data(), j.w, j.h);
         // 完成：登记缓存（与 uploadPixelData 尾部一致）
@@ -400,11 +418,14 @@ void pollChunkedTextureUploads() {
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - j.tStart)
                         .count();
-        dbgPrint("[纹理上传] 延后Map完成: %s %dx%d (全程%.0fms 单帧Map)\n",
-                 j.path.c_str(), t.w, t.h, ms);
+        double msExec = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tPoll0)
+                        .count();
+        dbgPrint("[纹理上传] 延后完成: %s %dx%d (全程%.0fms 本帧执行%.1fms DYNAMIC直写)\n",
+                 j.path.c_str(), t.w, t.h, ms, msExec);
         s_chunkPaths.erase(j.path);
         s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
-        continue;
+        break;  // 本帧上传预算已用完（每帧至多 1 个实际上传）
     }
 }
 

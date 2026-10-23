@@ -27,6 +27,8 @@
 #include <memory>    // std::make_shared
 #include <thread>    // #2228 后台编译派发
 #include <string>
+#include <chrono>    // #2351 staging探针分段计时
+
 
 namespace render {
 
@@ -331,6 +333,8 @@ public:
         auto& entry = it->second;
         // 动态纹理: Map(DISCARD)直接写入GPU可见内存，无staging buffer拷贝
         if (entry.dynamic && entry.w == w && entry.h == h) {
+            // (#2351) VRAM 预算外 spill 时本调用会地狱化(实测>10ms 打点)。
+            auto tMap0 = std::chrono::steady_clock::now();
             D3D11_MAPPED_SUBRESOURCE mp = {};
             if (SUCCEEDED(g_dx11.context->Map(entry.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
                 // mp.RowPitch可能与 w*4 不同（对齐），需逐行拷贝
@@ -343,6 +347,10 @@ public:
                 }
                 g_dx11.context->Unmap(entry.tex, 0);
             }
+            double msMap = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - tMap0).count();
+            if (msMap > 10.0)
+                dbgPrint("[上传探针] DYNAMIC Map %dx%d %.1fms\n", w, h, msMap);
             return;
         }
         // 静态纹理: 尺寸匹配时直接更新子资源
