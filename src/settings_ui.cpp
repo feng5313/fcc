@@ -1149,6 +1149,7 @@ static json configToJson() {
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
   j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
+  j["window"]["fx_hw_insufficient"] = g_config.fxHwInsufficient; // 硬件性能不足锁(#2344)
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -1677,6 +1678,9 @@ static void jsonToConfig(const json &j) {
       if (fq < 0 || fq > 4) fq = 4;
       g_config.fxQuality = fq;
   }
+  // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
+  g_config.fxHwInsufficient =
+      get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
   g_config.settingsWindowHeight =
@@ -4309,9 +4313,9 @@ void renderSettingsWindow() {
           g_config.themeAccentG = d.themeAccentG;
           g_config.themeAccentB = d.themeAccentB;
           g_config.themeAccentA = d.themeAccentA;
-          // 特效级别(#10893): 恢复默认(自动)并立即生效; 无GPU时特效被
-          // 更底层旁路, 不动状态(与滑动条禁用一致)
-          if (!aq::fastRenderBypass()) {
+          // 特效级别(#10893): 恢复默认(自动)并立即生效; 硬件性能不足锁/
+          // 无GPU时特效被更底层旁路, 不动状态(与滑动条禁用一致)
+          if (!aq::fxSwitchLocked()) {
             aq::setMode(d.fxQuality);
             g_config.fxQuality = d.fxQuality;
           }
@@ -4320,11 +4324,12 @@ void renderSettingsWindow() {
       }
       // ---- 特效级别 (#10893): 显示类别第一项, 与信息栏特效开关同一状态 ----
       // 无/低/中/高/自动, 拖动立即生效(直调aq::setMode, 同FPS模式下拉框);
-      // 无GPU(快速渲染模式)下特效被更底层旁路, 禁用滑动条;
+      // 硬件性能不足锁(#2344, 安装程序检测)或无GPU(快速渲染模式)下特效被
+      // 更底层旁路, 禁用滑动条;
       // fxLabels不static缓存 — 语言切换后按新语言显示(与信息栏同规则);
       // fmt为纯档名(无%字符), SliderInt直接原样显示。
       {
-        const bool noGpuFx = aq::fastRenderBypass();
+        const bool noGpuFx = aq::fxSwitchLocked();
         const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
                                    _("特效:高"), _("特效:自动")};
         int fx = g_config.fxQuality;
@@ -4338,7 +4343,7 @@ void renderSettingsWindow() {
         }
         ImGui::EndDisabled();
         if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s", _("无GPU: 特效不可用"));
+          ImGui::SetTooltip("%s", _("硬件性能不足，特效不可用"));
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，

@@ -183,6 +183,11 @@ struct InstallOpts {
     bool libmpv = true;    // 安装末尾联网下载 libmpv-2.dll(视频组件)
     // 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
     std::string customDir;
+    // #2344 默认特效级别:
+    //   -1 = 自动捕获(安装末尾取自动调节收敛后的当前档, 用户既有配置保留)
+    //    0 = 无(检测无特效且未勾选"开启特效": 走无GPU流程+写硬件性能不足锁)
+    //    1 = 低(勾选"开启特效"强制开启)
+    int fxQuality = -1;
     // 关联选择由 renderFileAssociationSection 即时写注册表,
     // 安装线程从注册表读取并刷新到安装后 exe, 不再单独收集 exts。
 };
@@ -683,11 +688,30 @@ static bool noGpuNoDx11() {
 static bool noGpuNoDx11() { return false; }
 #endif  // FCC_USE_DX11
 
-// (#2220) 无显卡机器安装后默认特效级别=无 — 幂等合并进 <dir>\fcc.json
-// (window.fx_quality=0; 用户既有配置原样保留; 损坏/缺失则重建最小对象)。
-// 运行期本就强制特效级别无且禁止切换(g_fastRenderMode), 落盘使其成为
-// 持久化默认, 设置/信息栏显示一致。
-static void writeDefaultFxQualityNone(const fs::path& dir) {
+// (#2344) 安装程序"自动检测结果为无特效"判定:
+//  ① 无显卡/不支持DX11(运行期特效恒无, g_fastRenderMode 旁路)
+//  ② 特效档=无(安装器目录既往判定/持久化配置)
+//  ③ 自动调节已降至无档(1秒平均帧率<36, 连"低"档都撑不住)
+// 命中 → 点击安装时先弹"硬件性能不足"确认框(开启特效勾选, 默认不勾)。
+static bool installFxNoneDetected() {
+    if (noGpuNoDx11()) return true;
+    int m = aq::mode();
+    if (m == (int)aq::Mode::None) return true;
+    if (m == (int)aq::Mode::Auto && aq::autoFx() == (int)aq::Mode::None)
+        return true;
+    return false;
+}
+
+// (#2220/#2344) 安装默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
+// (window.fx_quality + window.fx_hw_insufficient; 用户既有配置原样保留;
+// 损坏/缺失则重建最小对象)。
+//   fx: 0=无 1=低 2=中 3=高 4=自动
+//   overwrite: true=无条件覆盖既有 fx_quality(无特效检测流程/静默兜底);
+//              false=保留用户既有选择(升级安装不覆盖), 但既往"硬件性能
+//              不足"锁(其值0为安装器写入非用户选择)存在时按本次结果刷新。
+// 硬件性能不足锁 = (最终生效 fx == 0): 安装后运行期禁用信息栏/设置窗口
+// 的特效级别切换(提示"硬件性能不足，特效不可用"); 硬件改善后重装自动解锁。
+static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite) {
     try {
         fs::path p = dir / "fcc.json";
         nlohmann::json j = nlohmann::json::object();
@@ -703,11 +727,21 @@ static void writeDefaultFxQualityNone(const fs::path& dir) {
                 }
             }
         }
-        j["window"]["fx_quality"] = 0;
+        // "window"节点损坏(非对象)时重建为空对象 — value()/contains()对
+        // 非对象节点会抛异常, 保留其余顶层键
+        if (!j.contains("window") || !j["window"].is_object())
+            j["window"] = nlohmann::json::object();
+        const bool hadFx = j["window"].contains("fx_quality");
+        const bool staleHw = j["window"].value("fx_hw_insufficient", false);
+        if (!overwrite && staleHw) overwrite = true; // 旧锁刷新
+        if (!hadFx || overwrite) j["window"]["fx_quality"] = fx;
+        const int effFx = j["window"].value("fx_quality", fx);
+        j["window"]["fx_hw_insufficient"] = (effFx == 0);
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         if (out) {
             out << j.dump(2) << "\n";
-            dbgPrint("[selfinst] 默认特效级别=无已写入 %s\n",
+            dbgPrint("[selfinst] 默认特效级别=%d%s已写入 %s\n", effFx,
+                     effFx == 0 ? "(硬件性能不足) " : "",
                      fcc::pathToUtf8(p).c_str());
         }
     } catch (...) {
@@ -869,17 +903,17 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     }
 
     // 4. 预生成缓存
-    // (#2220) 无显卡/不支持DX11: 运行期强制特效级别=无, 特效shader永不
-    // 执行 → 预编译缓存无收益; 且VM上gen实测6分钟+(53 shader编译120s,
-    // epyc同活10s), 曾被用户视为"生成缓存界面卡死" → 跳过, 进度平滑带过,
-    // 同时落默认特效级别=无(运行期禁止切换, #10357修订需求)。
-    if (o.cache && noGpuNoDx11()) {
-        dbgPrint("[selfinst] 无显卡/不支持DX11 → 跳过shader缓存生成\n");
-        writeDefaultFxQualityNone(dir);
+    // (#2220/#2344) 无显卡/不支持DX11, 或 特效级别=无(检测无特效且未强制
+    // 开启): 运行期特效全禁, 特效shader永不执行 → 预编译缓存无收益; 且VM上
+    // gen实测6分钟+(53 shader编译120s, epyc同活10s), 曾被用户视为"生成缓存
+    // 界面卡死" → 跳过, 进度平滑带过(默认特效级别写入统一在安装末尾)。
+    const bool fxNoneFlow = (o.fxQuality == 0);
+    if (o.cache && (noGpuNoDx11() || fxNoneFlow)) {
+        dbgPrint("[selfinst] 无特效(无显卡/不支持DX11 或 检测无特效) → 跳过shader缓存生成\n");
         setProg(st, 0.74f, kStepCache, -1, nullptr,
-                _("无显卡环境无需预编译着色器，已自动跳过"));
+                _("硬件性能不足，已自动跳过着色器预编译"));
     }
-    if (o.cache && !noGpuNoDx11()) {
+    if (o.cache && !noGpuNoDx11() && !fxNoneFlow) {
         setProg(st, 0.45f, kStepCache, -1, nullptr,
                 _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
         // (#2235) 缓存步骤整体套安装级目录锁: 双安装并发时, 一方的
@@ -1093,6 +1127,27 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         }
     }
 
+    // 8. #2344 默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
+    //  - 检测流程值(点击安装时"硬件性能不足"确认框决定): 无条件覆盖
+    //    (勾选开启特效=低 / 未勾选=无+硬件性能不足锁)
+    //  - 自动捕获: 取安装全程自动调节收敛后的档位(安装程序从低特效起步
+    //    试探, 来回调节时已固定于低档); 用户既有 fx_quality 保留(升级安装
+    //    不覆盖用户选择), 既往硬件性能不足锁按本次结果刷新
+    {
+        int fx = o.fxQuality;
+        bool overwrite = (fx >= 0);
+        if (fx < 0) {
+            if (noGpuNoDx11()) {
+                fx = 0;          // /S 静默无UI兜底(旧#2220语义: 无显卡=无特效)
+                overwrite = true;
+            } else {
+                fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档
+            }
+        }
+        if (fx < 0 || fx > 4) fx = 4;
+        writeDefaultFxQuality(dir, fx, overwrite);
+    }
+
     setProg(st, 1.0f, kStepDone);
     {
         std::lock_guard<std::mutex> lk(st.mtx);
@@ -1116,6 +1171,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 static InstallOpts g_opts;
 static InstallState g_inst;
 static std::thread g_installTh;
+static bool g_fxForceEnable = false;  // #2344 "开启特效"勾选框(默认不勾)
 
 // (#10358) 视频/音乐关联选项的可用性 — 勾选"下载视频解码组件"(安装后有
 // libmpv)或安装目录已有 libmpv-2.dll。每 0.5s 一次磁盘检查(勾选即时生效)。
@@ -1161,6 +1217,27 @@ static void wizardCloseWizard() {
     // 只写安装目录文件, 不引用本UI状态, 进程退出时自然回收。
     if (g_installTh.joinable())
         g_installTh.detach();
+}
+
+// (#2344) 启动安装 — 选项页[安装]按钮 / 硬件性能不足确认框[继续安装]
+// 共用: 进入安装中页 + 重置状态 + 后台线程执行
+static void startWizardInstall() {
+    g_wizardPage = 2;
+    // 逐字段重置(operator= 为空实现)
+    {
+        std::lock_guard<std::mutex> lk(g_inst.mtx);
+        g_inst.progress = 0;
+        g_inst.step.clear();
+        g_inst.tStep0 = 0;
+        g_inst.stepFrac = -1;
+        g_inst.detail.clear();
+        g_inst.hint.clear();
+        g_inst.done = false;
+        g_inst.ok = false;
+        g_inst.error.clear();
+        g_inst.warn.clear();
+    }
+    g_installTh = std::thread(installThread, g_opts, &g_inst);
 }
 
 // 用户协议页文本(显示【完整 LICENSE 文件内容】而非内置概要,
@@ -1630,22 +1707,59 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         }
         ImGui::SameLine();
         if (ImGui::Button(L.btnInstall, ImVec2(wInstall, btnH))) {
-            g_wizardPage = 2;
-            // 逐字段重置(operator= 为空实现)
-            {
-                std::lock_guard<std::mutex> lk(g_inst.mtx);
-                g_inst.progress = 0;
-                g_inst.step.clear();
-                g_inst.tStep0 = 0;
-                g_inst.stepFrac = -1;
-                g_inst.detail.clear();
-                g_inst.hint.clear();
-                g_inst.done = false;
-                g_inst.ok = false;
-                g_inst.error.clear();
-                g_inst.warn.clear();
+            // #2344: 自动检测结果为无特效 → 先弹"硬件性能不足"确认框
+            if (installFxNoneDetected()) {
+                g_fxForceEnable = false;  // 勾选框默认不勾选
+                ImGui::OpenPopup("##fx_hw_insufficient");
+            } else {
+                g_opts.fxQuality = -1;  // 非无特效: 自动捕获(覆盖既往残留)
+                startWizardInstall();
             }
-            g_installTh = std::thread(installThread, g_opts, &g_inst);
+        }
+
+        // ---- #2344 硬件性能不足确认框(自动检测结果=无特效) ----
+        // 提示 + "开启特效"勾选框(默认不勾):
+        //   勾选   → 特效级别=低(强制开启, 正常生成着色器缓存)
+        //   不勾选 → 特效级别=无, 按无GPU流程安装(跳过缓存生成,
+        //            安装后禁用信息栏/设置窗口的特效级别调节)
+        {
+            ImVec2 ctr = ImGui::GetMainViewport()->GetCenter();
+            ImGui::SetNextWindowPos(ctr, ImGuiCond_Appearing,
+                                    ImVec2(0.5f, 0.5f));
+            if (ImGui::BeginPopupModal("##fx_hw_insufficient", nullptr,
+                                       ImGuiWindowFlags_NoMove)) {
+                ImGui::PushTextWrapPos(dpii(360));
+                ImGui::TextUnformatted(
+                    _("硬件性能不足，建议关闭特效。可强制开启，但体验会较差。"));
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                ImGui::Checkbox(_("开启特效"), &g_fxForceEnable);
+                ImGui::Spacing();
+                float btnH3 = ImGui::GetFrameHeight();
+                float wCancel2 =
+                    (std::max)(ImGui::CalcTextSize(L.btnCancel).x +
+                                   st.FramePadding.x * 2.0f,
+                               (float)dpii(110));
+                const char* contLbl = _("继续安装");
+                float wCont = (std::max)(
+                    ImGui::CalcTextSize(contLbl).x + st.FramePadding.x * 2.0f,
+                    (float)dpii(110));
+                float rowW2 = wCancel2 + wCont + st.ItemSpacing.x;
+                float availW2 = ImGui::GetContentRegionAvail().x;
+                if (rowW2 < availW2)
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                                         (availW2 - rowW2) * 0.5f);
+                if (ImGui::Button(L.btnCancel, ImVec2(wCancel2, btnH3))) {
+                    ImGui::CloseCurrentPopup();  // 留在选项页
+                }
+                ImGui::SameLine();
+                if (ImGui::Button(contLbl, ImVec2(wCont, btnH3))) {
+                    g_opts.fxQuality = g_fxForceEnable ? 1 : 0;
+                    ImGui::CloseCurrentPopup();
+                    startWizardInstall();
+                }
+                ImGui::EndPopup();
+            }
         }
     } else if (g_wizardPage == 2) {
         // ---- 安装中: spinner + 百分比 + 步骤 + 详情 + 已用/预计 + 提示

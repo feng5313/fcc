@@ -2044,16 +2044,24 @@ void renderFrame() {
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
                 // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突)
-                if (aq::fastRenderBypass()) {
-                    // 无GPU下特效全禁(快速渲染模式旁路) — 提示不可用,
+                if (aq::fxSwitchLocked()) {
+                    // 硬件性能不足(#2344)或无GPU下特效全禁 — 提示不可用,
                     // 不显示自动档位tooltip(避免误导"当前:高")
-                    ImGui::SetTooltip("%s", _("无GPU: 特效不可用"));
+                    ImGui::SetTooltip("%s", _("硬件性能不足，特效不可用"));
                 } else if ((aq::Mode)fxMode == aq::Mode::Auto) {
                     int lv = aq::currentLevel();
                     const char* tip = (lv == 0) ? _("当前:高")
                                      : (lv <= 4) ? _("当前:中")
                                      : (lv <= 11) ? _("当前:低") : _("当前:无");
-                    ImGui::SetTooltip("%s", tip);
+                    // 来回调节固定后追加"已固定"(#2344)
+                    if (aq::autoFixed()) {
+                        char tipFx[96];
+                        snprintf(tipFx, sizeof(tipFx), "%s (%s)", tip,
+                                 _("已固定"));
+                        ImGui::SetTooltip("%s", tipFx);
+                    } else {
+                        ImGui::SetTooltip("%s", tip);
+                    }
                 }
             }
             ImGui::PushStyleColor(ImGuiCol_Text, fxCol);

@@ -1,22 +1,31 @@
 #pragma once
 // ============================================================================
-// adaptive_quality.h — 弱GPU自适应画质
+// adaptive_quality.h — 特效级别与自动调节
 //
-// 有GPU但性能弱时, 根据帧率自动实时降级特效, 把帧率调回60+fps。
-// 降级优先级:
-//   1. 去除阴影
-//   2. 减少粒子数量(最低3)
-//   3. 降低水波分辨率(最低256)
-//   4. 减小布料网格密度(最低16)   [全图布料 sbClothMeshDivisions]
-//   5. 减小柔体网格密度(最低32)   [sbMeshDivisions → physDiv]
+// 特效级别(用户档位): 0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(默认)。
+// 固定档位直接应用对应参数 profile:
+//   低  = 粒子×1/8(最低3) 水波256 布料16 柔体32 阴影off (链L12)
+//   中  = 粒子×1/2 水波512 布料÷2 柔体÷2 阴影off      (链L2+覆盖)
+//   高  = 全开(原始值)                                  (链L0)
+//   无  = 特效全禁(渲染旁路)
 //
-// 设计原则:
-//   - 只做运行时旁路, 不写 g_config 持久化字段(不污染用户设置);
-//     唯一例外是 sbClothMeshDivisions/sbMeshDivisions 的运行时值
-//     (rebuild 快照机制依赖 config 值变化, 见 softbody_render.cpp),
-//     但帧率恢复后精确还原, 且不触发落盘。
-//   - 降级冷却 2.5s/档; 恢复冷却 8s/档(迟滞防抖动)。
-//   - g_fastRenderMode(无GPU)下整体跳过 — 物理已全禁用。
+// 自动模式调节规则 (#2344):
+//   - 1秒平均帧率 > 120 → 升一档; < 36 → 降一档 (档=无/低/中/高)。
+//   - 检测到来回调节(连续2次方向反转, 如 降-升-降) → 取低挡位固定,
+//     冻结自动调节(档位不再变, 切换模式后重置重新评估)。
+//   - 启动2s宽限(加载期帧率噪声); 每次调整后2s冷却(网格/粒子重建稳定期)。
+//   - 安装程序模式自动从"低"起步向上试探; 普通模式从"高"起步。
+//
+// 帧率口径: 帧起点差分(含vsync/maxFps睡眠), 与信息栏FPS一致;
+// >200ms异常帧(遮挡/休眠/断点)丢弃不进窗口。
+//
+// 硬件性能不足锁定(安装程序检测, window.fx_hw_insufficient):
+//   特效级别=无且 fxHwInsufficient → 信息栏/设置窗口禁止切换
+//   (fastRenderBypass 同理), 提示"硬件性能不足，特效不可用"。
+//
+// 运行时旁路原则不变: 不写 g_config 持久化字段(不污染用户设置);
+// 唯一例外是 sbClothMeshDivisions/sbMeshDivisions 的运行时值
+// (rebuild 快照机制依赖 config 值变化, 见 softbody_render.cpp)。
 // ============================================================================
 #include <string>
 
@@ -26,15 +35,15 @@ namespace aq {
 /// 0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
 enum class Mode { None = 0, Low = 1, Mid = 2, High = 3, Auto = 4 };
 
-/// 初始化。targetFps<=0 时用默认 60。
-/// stressTest=true: 目标帧率提高到240fps(任何真机都达不到)驱动全链降级测试。
-void init(double targetFps, bool stressTest);
+/// 初始化。installerMode=true: 自动模式起始档=低(安装程序安全起步);
+/// 否则=高。stressTest=true: 压测模式(阶段1强制降档至无, 阶段2强制升档至高)。
+void init(bool stressTest, bool installerMode);
 
-/// 每帧调用(主循环帧时序块)。frameSec=本帧总耗时(秒, 含vsync睡眠)。
-/// 内部做EMA平滑、窗口评估、升降档决策(幂等apply)。
+/// 每帧调用(主循环帧时序块)。curTime=本帧开始时刻(秒)。
+/// 内部做1秒窗口帧率统计、升降档决策(幂等apply)。
 void tick(double frameSec, double curTime);
 
-/// 当前是否应关闭阴影(降级链第1档)。渲染路径查询。
+/// 当前是否应关闭阴影。渲染路径查询。
 bool shadowOff();
 
 /// 水波分辨率上限(256=最低档, 0=不限制)。dx11_ripples 内部 clamp。
@@ -55,32 +64,39 @@ void clearPendingSbMeshDiv();
 /// 帧率恢复/禁用时是否需要强制物理 rebuild(供外部诊断, 调试用)
 bool active();
 
-/// 特效级别切换（信息栏开关）。立即生效, 非自动模式下冻结 tick 决策。
+/// 特效级别切换（信息栏开关/设置滑条）。立即生效, 非自动模式下冻结 tick 决策。
+/// 进入自动模式时延续当前固定档位起步(连续性), 追踪器重置。
 void setMode(int mode);
 int mode();
 
+/// 自动模式当前档位(0=无..3=高)。固定档位模式返回 mode() 本身。
+/// 线程安全(atomic): 安装线程在安装末尾读取作默认值。
+int autoFx();
+
+/// 自动模式是否已因来回调节固定档位(冻结)。
+bool autoFixed();
+
+/// 特效级别切换是否被禁止 — 无GPU(快速渲染模式)或安装程序写入的
+/// 硬件性能不足标志(g_config.fxHwInsufficient)。信息栏/设置/env 统一查询。
+bool fxSwitchLocked();
+
 /// 等效渲染档 — 渲染参数分档查询用 (#2316)。
-/// 自动模式按当前降级级别映射: L0-1=High, L2-6=Mid, L7-12=Low;
-/// 非自动模式返回 mode() 本身。
-/// 天空云RT/步数、海洋波列/SSR/着色分辨率等按档位分档的模块用它,
-/// 使自动模式降级时真正吃到低/中档渲染成本 (降级链只覆盖
-/// 阴影/粒子/水波/布料/柔体, 天空海洋渲染档位原本不随AQ变化)。
+/// 自动模式返回 autoFx() 当前档; 非自动模式返回 mode() 本身。
+/// 天空云RT/步数、海洋波列/SSR/着色分辨率等按档位分档的模块用它。
 int effectiveMode();
 
-/// 当前实际档位(0=全开..12=最低)。自动模式下随帧率动态变化,
-/// 固定档位=该档的 profile 级别。供 hover tooltip 显示。
+/// 当前实际链档位(0=全开..12=最低, 供 hover tooltip 显示)。
+/// 自动模式按档位映射: 无=12 低=7 中=2 高=0。
 int currentLevel();
 
-/// 特效全禁(模式=无)。粒子渲染/水波/布料柔体/阴影 各处查询旁路。
+/// 特效全禁(模式=无, 或自动模式降到无档)。粒子渲染/水波/布料柔体/阴影
+/// 各处查询旁路。
 bool effectsDisabled();
 
 /// 特效全禁时 MSAA 旁路(与阴影/网格旁路同理: 无特效的平面图片
 /// 不需要抗锯齿, 而 4K 下 MSAA4x ResolveSubresource 是显著 GPU 开销)。
 /// dx11_context 渲染目标选择/resolve 处查询。
 bool msaaOff();
-
-/// 自动模式下当前帧率评估(ms, EMA)。0=无数据。
-float emaFrameMs();
 
 /// 无GPU(快速渲染模式)下特效被更底层旁路 — 比用户所选级别更优先。
 /// 信息栏按实际状态显示"特效:无"并禁止级别切换(hover/点击提示)。
@@ -89,11 +105,12 @@ bool fastRenderBypass();
 
 /// 自适应画质诊断快照（性能面板用）。
 struct DiagState {
-    int level = 0;          // 当前档位 0..12
-    bool degradeFuse = false; // 降级熔断(瓶颈在降级链外)
-    int ineffectiveDegrades = 0; // 连续无效降级计数
-    double emaAtLastDegrade = 0.0; // 上次降级时EMA(ms)
-    double targetFrameMs = 0.0;   // 目标帧时长(ms)
+    int level = 0;          // 当前链档位 0..12
+    int autoFx = 3;         // 自动模式档位 0..3 (固定档模式=mode)
+    bool autoFixed = false; // 来回调节固定, 冻结自动决策
+    float windowFps = 0.f;  // 最近完成窗口的平均帧率(0=无数据)
+    float upFps = 120.f;    // 升档阈值
+    float downFps = 36.f;   // 降档阈值
     int particleLevel = 0;  // 粒子档 0=全量 1..3=÷2/÷4/÷8
     int rippleCap = 0;      // 水波分辨率上限(0=不限)
 };

@@ -2373,7 +2373,7 @@ int main(int argc, char **argv) {
       .help("严格全图布料: 排除视频/音乐/GIF; 布料未就绪禁止显示平面图");
   ap.add_argument("--aq-stress")
       .flag()
-      .help("#7817 自适应画质压测: 目标帧率提至240fps驱动全链降级验证");
+      .help("自适应画质压测: 阶段1(前20s)强制逐档降至无, 阶段2强制逐档升至高, 验证档位切换全链");
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
@@ -2438,8 +2438,8 @@ int main(int argc, char **argv) {
     dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
              "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
   }
-  // 弱GPU自适应画质 — 压测模式用不可达目标(240fps)驱动全链降级
-  aq::init(0.0, ap.get<bool>("--aq-stress"));
+  // 弱GPU自适应画质 — 安装程序模式自动档从"低"起步(安装默认值检测,#2344)
+  aq::init(ap.get<bool>("--aq-stress"), selfinst::g_installerMode);
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
