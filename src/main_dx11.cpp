@@ -5589,11 +5589,15 @@ int main(int argc, char **argv) {
 #else
       const bool doRender = dx11RenderDue(frameContentChanged);
 #endif
+      // (#2354风主22:53令) UPLW拖动冻结帧 — 拖动中 GPU 内容渲染整段跳过
+      // (sceneTex 冻结在拖动前最后帧=含特效画面), dx11Present UPLW 分支用
+      // 冻结帧 CPU 平移直呈(零回读零GPU)。物理/逻辑照跑。
+      const bool uplwDragFreeze = dx11UplwActive() && g_viewer.isDragging;
       // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
       if (dirtyWasSet && !doRender)
         g_viewer.needsUpdate = true;
       if (doRender) gpuprof::frameBegin(g_dx11.context);
-      if (doRender && contentReady && !g_viewer.imageHidden) {
+      if (doRender && contentReady && !g_viewer.imageHidden && !uplwDragFreeze) {
 #ifdef _WIN32
         if (desktopWallpaperIsActive())
           dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -5601,12 +5605,12 @@ int main(int argc, char **argv) {
 #endif
           dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
-      } else if (g_viewer.imageHidden) {
+      } else if (g_viewer.imageHidden && !uplwDragFreeze) {
         // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
         // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
         // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-      } else {
+      } else if (!uplwDragFreeze) {
         // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
         // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
         if (dx11HoldFrameValid()) {
@@ -6531,7 +6535,8 @@ int main(int argc, char **argv) {
         partOX = 0; partOY = 0;
         partOW = g_dx11.width; partOH = g_dx11.height;
       }
-      if (contentReady && s_particleTex && !g_viewer.imageHidden) {
+      if (contentReady && s_particleTex && !g_viewer.imageHidden &&
+          !uplwDragFreeze) {   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
         float map8[8] = {};
         ID3D11ShaderResourceView* msrv = nullptr;
         // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
@@ -7338,7 +7343,7 @@ int main(int argc, char **argv) {
       // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
       // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
       if (contentReady && !g_viewer.imageHidden && g_viewer.flipH &&
-          !editor::isEditorActive()) {
+          !editor::isEditorActive() && !uplwDragFreeze) {
         float sxScale = (g_viewer.screenW > 0.0f)
                             ? (float)g_dx11.width / g_viewer.screenW
                             : 1.0f;
@@ -7352,7 +7357,7 @@ int main(int argc, char **argv) {
 
 
       if (doRender && contentReady && !editor::isEditorActive() &&
-          !g_viewer.imageHidden) // 隐藏帧(全透明)不入hold
+          !g_viewer.imageHidden && !uplwDragFreeze) // 隐藏帧(全透明)不入hold
         dx11HoldFrameCapture();
 
       // ImGui 渲染（最上层, 画后备缓冲）
@@ -7362,7 +7367,9 @@ int main(int argc, char **argv) {
       // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
       // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
       // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
-      if (doRender) {
+      // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
+      // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
+      if (doRender && !uplwDragFreeze) {
         dx11CompositeScene();
         gpuprof::mark("composite");
         g_curStageStr = "imgui";
@@ -7400,7 +7407,7 @@ int main(int argc, char **argv) {
       int syncInterval = 0;
       // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
       // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-      if (doRender) dx11ocean::updateHistory();
+      if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
       // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
       // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
       // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
