@@ -2502,8 +2502,7 @@ void dx11Present(int syncInterval) {
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
         static int s_bufW = 0, s_bufH = 0;
-        static RECT s_frzUiRects[48];       // 冻结时刻UI交互矩形(信息栏等)
-        static int s_frzUiN = 0;
+        static RECT s_frzImgRect = {0, 0, 0, 0};  // 冻结时图片显示矩形(物理px)
         bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
         if (w > 0 && h > 0) {
             // (#2354风主00:28令修复) 冻结缓冲与 s_uplwBuf 同生命周期预分配:
@@ -2538,17 +2537,62 @@ void dx11Present(int syncInterval) {
                     if (!s_freezeValid) {
                         // 冻结源=s_uplwBuf(最近成功回读内容=拖动前最后帧)
                         memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
-                        // 记录冻结时刻的 UI 交互矩形(信息栏/触发条), 平移帧
-                        // 按位移清除 — UI 不跟随图片拖动
-                        extern int fccInteractiveRectsSnapshot(RECT*,
-                                                               int);
-                        s_frzUiN = fccInteractiveRectsSnapshot(
-                            s_frzUiRects, 48);
+                        // 图片显示矩形直接按渲染公式算(风主00:48令: 只平移
+                        // 图片区域): 中心=fbo/2+offset, 尺寸=base*scale, 旋转
+                        // 取外接, 含阴影边距 — 不依赖 s_interactiveRgn(其
+                        // 在部分路径为空 → v4.2 rects=0 → 平移帧全透明隐形
+                        // 风主实测实锤)。
+                        extern bool imageShadowEnabled();
+                        float shPx = 0.0f;
+                        if (imageShadowEnabled() && !aq::shadowOff())
+                            shPx = g_config.shadowBlur +
+                                   g_config.shadowSpread;
+                        float dW = (float)g_viewer.baseW * g_viewer.scale;
+                        float dH = (float)g_viewer.baseH * g_viewer.scale;
+                        float rad = (float)g_viewer.rotation *
+                                    3.14159265f / 180.0f;
+                        float rc = cosf(rad), rs = sinf(rad);
+                        float ex = (fabsf(rc) * dW + fabsf(rs) * dH) *
+                                       0.5f + shPx;
+                        float ey = (fabsf(rs) * dW + fabsf(rc) * dH) *
+                                       0.5f + shPx;
+                        double sc0 = (g_viewer.screenW > 0.0)
+                                         ? (double)w / g_viewer.screenW
+                                         : 1.0;
+                        float ccx = (float)((g_dx11.width * 0.5 +
+                                             g_viewer.offsetX) * sc0);
+                        float ccy = (float)((g_dx11.height * 0.5 +
+                                             g_viewer.offsetY) * sc0);
+                        int x1 = (int)floorf(ccx - ex),
+                            y1 = (int)floorf(ccy - ey);
+                        int x2 = (int)ceilf(ccx + ex),
+                            y2 = (int)ceilf(ccy + ey);
+                        if (x1 < 0) x1 = 0;
+                        if (y1 < 0) y1 = 0;
+                        if (x2 > w) x2 = w;
+                        if (y2 > h) y2 = h;
+                        s_frzImgRect.left = x1; s_frzImgRect.top = y1;
+                        s_frzImgRect.right = x2; s_frzImgRect.bottom = y2;
+                        // 冻结源擦除信息栏条带: 信息栏固定绘制在窗口顶部
+                        // y≈0..46(renderer.cpp y=4+字体), x 贴图片宽度 — 全屏
+                        // 图片时叠在图片顶部, 平移会带走(风主实测"拖动了信
+                        // 息栏"); 拖动中信息栏不显示(松手恢复), 擦除带=
+                        // y 0..46×图片x范围(图片与信息栏不重叠时擦的是
+                        // 空白透明, 零副作用)。
+                        int ibH = (int)(46.0f * (float)sc0 + 0.5f);
+                        if (ibH > 0 && x2 > x1) {
+                            if (ibH > h) ibH = h;
+                            const size_t rb0 = (size_t)w * 4;
+                            for (int yy = 0; yy < ibH; yy++)
+                                memset(s_dragFreeze + (size_t)yy * rb0 +
+                                           (size_t)x1 * 4,
+                                       0, (size_t)(x2 - x1) * 4);
+                        }
                         s_freezeOffX = g_viewer.offsetX;
                         s_freezeOffY = g_viewer.offsetY;
                         s_freezeValid = true;
-                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d, uiRects=%d)\n",
-                                 w, h, s_frzUiN);
+                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d imgRect=%d,%d"
+                                 "-%d,%d)\n", w, h, x1, y1, x2, y2);
                     }
                     // offsetX/Y 为 screenW 坐标系 → 物理像素换算
                     double sc = (g_viewer.screenW > 0.0)
@@ -2557,23 +2601,36 @@ void dx11Present(int syncInterval) {
                         (g_viewer.offsetX - s_freezeOffX) * sc);
                     int dy = (int)llround(
                         (g_viewer.offsetY - s_freezeOffY) * sc);
-                    uplwShiftBgra(s_uplwBuf, s_dragFreeze, w, h, dx, dy);
-                    // 清除平移后的 UI 矩形区域(快照内信息栏等, 位移跟随)
+                    // 平移帧 = 全透明底 + 仅图片矩形(含阴影, 信息栏带已从
+                    // 冻结源擦除)位移拷贝 — 信息栏不跟随, 图片区域完整
+                    memset(s_uplwBuf, 0, (size_t)w * h * 4);
                     const size_t rowB = (size_t)w * 4;
-                    for (int ri = 0; ri < s_frzUiN; ri++) {
-                        int x1 = s_frzUiRects[ri].left + dx,
-                            y1 = s_frzUiRects[ri].top + dy;
-                        int x2 = s_frzUiRects[ri].right + dx,
-                            y2 = s_frzUiRects[ri].bottom + dy;
-                        if (x1 < 0) x1 = 0;
-                        if (y1 < 0) y1 = 0;
-                        if (x2 > w) x2 = w;
-                        if (y2 > h) y2 = h;
-                        for (int yy = y1; yy < y2; yy++)
-                            memset(s_uplwBuf + (size_t)yy * rowB, 0,
-                                   (size_t)(x2 - x1) * 4);
+                    int sx1 = s_frzImgRect.left, sy1 = s_frzImgRect.top;
+                    int sx2 = s_frzImgRect.right, sy2 = s_frzImgRect.bottom;
+                    for (int sy = sy1; sy < sy2; sy++) {
+                        int dyp = sy + dy;
+                        if (dyp < 0 || dyp >= h) continue;
+                        int dxp = sx1 + dx, cnt = sx2 - sx1;
+                        if (dxp < 0) { cnt += dxp; dxp = 0; }
+                        if (dxp + cnt > w) cnt = w - dxp;
+                        if (cnt <= 0) continue;
+                        memcpy(s_uplwBuf + (size_t)dyp * rowB +
+                                   (size_t)dxp * 4,
+                               s_dragFreeze + (size_t)sy * rowB +
+                                   (size_t)sx1 * 4,
+                               (size_t)cnt * 4);
                     }
                     presentFastUplw(s_uplwBuf);
+                    // (#2354) 平移帧节奏诊断(每30帧): 拖动延迟爬升定位
+                    {
+                        static int s_pdCnt = 0;
+                        static double s_pdLast = 0.0;
+                        double _pd0 = platformGetTime();
+                        if (s_pdLast > 0.0 && (s_pdCnt++ % 30) == 0)
+                            dbgPrint("[UPLW-pan] fr%d dt=%.2fms\n",
+                                     s_pdCnt, (_pd0 - s_pdLast) * 1000.0);
+                        s_pdLast = _pd0;
+                    }
                     {   // (#2354) 拖动延迟测量链③呈现完成 — 仅拖动中打点:
                         // 松手后首帧(WARP慢渲染)会污染末值(实测954ms假象),
                         // 拖动中末值才是跟手性真实读数(1.88-2.29ms 实证)
