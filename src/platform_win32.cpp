@@ -1097,18 +1097,16 @@ HWND createLayeredWindow(int width, int height) {
         WS_POPUP | WS_MINIMIZEBOX,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
-    // (#2354/#11095) 呈现分叉:
+    // (#2354) 呈现分叉只按硬件:
     //   纯VM(WARP)=UPLW拥有像素流, 不打SLWA(逐像素alpha);
-    //   真GPU fast(iGPU门控)=blt Present直呈到重定向表面 → SLWA(255)
-    //     不透明整窗可见+可命中(与DComp路径同款); 不打则分层窗口恒不可见。
-    if (g_hwnd && vmCompat && !dx11IsWarpSoftwareAdapter())
-        SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
+    //   真GPU(含iGPU)恒 DComp 透明合成 — SLWA(255) 仅标记分层(WS_EX_TRANSPARENT
+    //   命中跳过载体), 不劫持 DComp 像素流, 桌面透出。
+    //   (旧"真GPU fast=SLWA(255)不透明blt直呈"iGPU门控分支已删: 整窗黑屏,
+    //   风主怒斥"带GPU的电脑不如无GPU虚拟机"。)
     if (g_hwnd && !vmCompat)
         SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
-    if (vmCompat && dx11IsWarpSoftwareAdapter())
+    if (vmCompat)
         dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
-    else if (vmCompat)
-        dbgPrint("[fcc] iGPU门控fast模式: 窗口SLWA(255)不透明+blt Present直呈\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(

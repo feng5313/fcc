@@ -1690,11 +1690,11 @@ static void jsonToConfig(const json &j) {
    if (selfinst::g_installerMode) {
        // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
        // 实况全新起步+向导确认+安装收尾写目标目录) — 与正常fcc.exe同流程:
-       // NVIDIA直通机=Auto(全特效,行为零变化); 其余机器(VM/iGPU单卡)fx=无
-       // → 命中iGPU门控(dx11IsBasicRenderDriver正解分支,#2351)→HWND交换链
-       // +fastRenderMode+blt直呈, 与该类机器正常fcc.exe完全同构(xin真机实证
-       // 拖动流畅路径; DComp全特效在UHD620上=呈现队列延迟拖动卡顿)。
-       // 向导勾选"开启特效"=用户显式解锁提档(#2361)。见settingsSave侧注释
+       // NVIDIA直通机=Auto(全特效,行为零变化); 其余机器(VM/iGPU)fx=无起步
+       // =轻负载保障交互流畅(呈现链与特效档位解耦: 真GPU恒DComp透明合成
+       // +完整特效引擎, 特效档位可由用户经向导解锁/运行时切换; DComp全特效
+       // Auto在UHD620上重负载=呈现队列延迟, fx=0轻负载本身即流畅)。
+       // 见settingsSave侧注释
 #ifdef FCC_USE_DX11
        g_config.fxQuality = dx11HasNvidiaAdapter() ? 4 : 0;
 #else

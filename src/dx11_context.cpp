@@ -202,37 +202,21 @@ bool dx11HasNvidiaAdapter() {
 }
 
 bool dx11IsBasicRenderDriver() {
+    // 纯硬件判定(纯VM/软件适配器) — (#2354风主令) iGPU门控分支已删:
+    // 真GPU机恒 DComp 透明呈现+完整特效引擎(与NVIDIA机同流程), 特效档位
+    // 由用户/aq自适应管理; 旧 fx==0→HWND+fastRenderMode 路径在真GPU上
+    // =SLWA(255)不透明整窗黑屏+特效禁用("带GPU的电脑不如无GPU虚拟机",
+    // 风主实测怒斥), fx=0的轻负载在 DComp 上本身即流畅(0.33.78安装版
+    // 同构实证)。
     static int s_cached = -1;  // 1=是(粘滞); -1/0=未定 — 负解不缓存: 配置加载前
                                // (gen_warmup等)求值会把默认档误锁, 只提交正解
     if (s_cached == 1) return true;
-
-    if (!dx11IsWarpSoftwareAdapter()) {
-        // (#2351 需求原文"图片交互优先级最高,任何渲染帧率不应影响交互流畅性")
-        // 特效级别=无 且无第三方硬件GPU(Intel/AMD iGPU单卡) → 与无显卡机同路
-        // (HWND交换链, 消息级响应)。DComp flip队列在弱GPU消费率低(#2316实测
-        // xin submit88 vs presented30 = 172ms+拖动延迟, 风主2fps体感)。
-        // (#2354/#11081加固) 判据扩为 fxQuality==0 || fxHwInsufficient —
-        // 防%TEMP%遗留配置/写回漂移让弱机静默回落 DComp(交互卡顿回潮)。
-        // 仅启动配置字段(本函数在配置加载前亦有调用, aq 运行态当时=Auto
-        // 起步永假; 字段与aq启动同步点 main_dx11 fx_quality→setMode)。
-        // (#2354/#11095) iGPU门控命中机的呈现走 swapchain Present 纯GPU
-        // 零回读(dx11Present 分叉); 仅纯软件适配器(VM/WARP)保留 UPLW。
-        if ((g_config.fxQuality == 0 || g_config.fxHwInsufficient) &&
-            !dx11HasNvidiaAdapter()) {
-            IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
-            if (real) {   // 有硬件卡且非微软软件栈 = iGPU单卡机 → HWND兼容模式
-                real->Release();
-                s_cached = 1;
-                dbgPrint("[DX11] iGPU单卡+特效无/弱机锁 → HWND兼容模式"
-                         "(Present直呈, #2351/#2354)\n");
-                return true;
-            }
-        }
-        s_cached = 0;
-        return false;
+    if (dx11IsWarpSoftwareAdapter()) {
+        s_cached = 1;
+        return true;
     }
-    s_cached = 1;
-    return true;
+    s_cached = 0;
+    return false;
 }
 
 // (#2354/#11095) 纯软件适配器判定(WARP/BasicRenderDriver/进程内无任何真实
@@ -985,8 +969,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // (#2220) 不支持DX11(设备特性级别<11_0, 如仅DX10老GPU)同样走 HWND 兼容:
     // FL<11_0 建不了 cs_5_0/ps_5_0 特效shader, 特效无法运行 → 与无显卡同
     // 策略(快速渲染模式, 特效级别=无, 全UI经 fastRenderBypass 禁止切换)。
-    // (#2354/#11095) 呈现分叉: 纯VM(WARP)→readback+UPLW(窗口WS_EX_LAYERED);
-    // 真GPU(iGPU门控命中)→本交换链 Present 纯GPU直呈(见 dx11Present)。
+    // (#2354风主令) 呈现分叉只按硬件: 纯VM(WARP)→readback+UPLW; 真GPU
+    // (含iGPU)恒 DComp 透明合成 — iGPU门控(fx==0→HWND)已删: 真GPU上
+    // HWND+SLWA(255)=整窗不透明黑屏+特效禁用(风主怒斥"带GPU的电脑不如
+    // 无GPU虚拟机"), fx=0 轻负载在 DComp 上本身即流畅。
     D3D_FEATURE_LEVEL devFL = s_deviceFL.load(std::memory_order_relaxed);
     g_dx11.hwndSwapChain = dx11IsBasicRenderDriver() ||
                            (devFL < D3D_FEATURE_LEVEL_11_0);
@@ -2178,13 +2164,14 @@ void dx11SetInteractiveDrag(bool active) {
 
 void dx11Present(int syncInterval) {
     dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)
-    // (#2354/#11095) 呈现分叉 — 快速渲染模式两种机器:
+    // (#2354风主令) 呈现分叉只按硬件:
     // ① 纯VM(WARP/软件适配器): 保留 1.33.32 级 sceneTex 回读 → UPLW(无
     //    Present)。WARP=CPU光栅器, 像素数据本来就在CPU侧, 回读无GPU回传
     //    惩罚(风主钦定流畅基准)。UI 已由 dx11CompositeScene 保持画在
     //    sceneTex, 回读含 UI。
-    // ② 真GPU(iGPU门控命中): 不回读, 落到下方通用 swapchain Present 纯GPU
-    //    直呈(零回读零拷贝) — 消灭弱iGPU上33MB/帧GPU回传=呈现率上限根因。
+    // ② 真GPU(含iGPU)恒走下方通用 swapchain Present(DComp透明合成):
+    //    零回读零拷贝+桌面透出+完整特效引擎 — iGPU门控(fx==0→HWND blt
+    //    +SLWA(255))已删(真GPU整窗黑屏+特效禁用, 风主怒斥)。
     if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;

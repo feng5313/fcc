@@ -3645,9 +3645,8 @@ int main(int argc, char **argv) {
   // 达数秒)全部穿透到下层窗口(资源管理器/桌面) = "第一次点击无反应",
   // 且穿透点击会激活下层窗口盖到 fcc 之上(鼠标"卡死"感)。无参启动
   // (embedded 内嵌图首帧即就绪)与音乐/视频(持续呈现)无此暴露窗口。
-  // (#2354/#11095) 仅纯VM保留此语义; 真GPU fast(iGPU门控)=SLWA(255)不透明
-  // 窗口+blt Present直呈, 内容一到帧即上屏, 立即显示无穿透窗口期。
-  // 正常 DComp 路径 SLWA(255) 整窗命中, 不受内容呈现时机影响, 照常显示。
+  // (#2354风主令) 仅纯VM(WARP)保留此语义; 真GPU(含iGPU)恒 DComp 透明
+  // 合成, SLWA(255) 整窗命中, 不受内容呈现时机影响, 照常显示。
   // 首帧内容由 presentFastUplw 首次成功提交时 ShowWindow 兜底(仅纯VM)。
   bool deferShow = false;
 #ifdef FCC_USE_DX11
