@@ -1450,14 +1450,30 @@ void updateSoftBody(float dt) {
           // VS读未写/越界buffer=垃圾顶点位移=图片裂2×2四块(win10 WARP实锤,
           // rebuild窗口翻转=四块↔正常闪烁)。不ready时解绑→VS用mesh平坦
           // 顶点(flatVBO已无条件上传)=安全平面显示, CS首写后自动恢复绑定。
+          // (#2354) FCC_DBG_SKIP bit32 诊断: 禁deform绑定 — xin Intel@4K 单
+          // overlay增量22-25ms(water/sky有/ground无), skip五段渲染全跳仍
+          // 17fps=瓶颈在五段之外的绑定消费链(VS每顶点读deform buffer, 512²
+          // 网格26万顶点); bit32解绑(VS退化flatVBO平坦顶点)fps是否恢复=决定
+          // 性对照。120帧重读env, 默认0零行为变化。
+          static unsigned s_noBindBits = 0;
+          static int s_nbFrame = -999999;
+          extern int g_frameNo;
+          if (g_frameNo - s_nbFrame >= 120) {
+            s_nbFrame = g_frameNo;
+            const char* nb = getenv("FCC_DBG_SKIP");
+            s_noBindBits = (nb && *nb) ? strtoul(nb, nullptr, 0) & 32u : 0u;
+          }
           int renderCount = s_meshDiv * s_meshDiv;
           void *srv = sbgpu::getRenderSRV();
-          if (render::g_backend && srv && sbgpu::renderBufferReady(renderCount)) {
+          if (s_noBindBits ||
+              !(render::g_backend && srv &&
+                sbgpu::renderBufferReady(renderCount))) {
+            if (render::g_backend)
+              render::g_backend->setDeformBuffer(nullptr, 0);
+            s_gpuActive = false;
+          } else {
             render::g_backend->setDeformBuffer(srv, renderCount);
             s_gpuActive = true;
-          } else {
-            render::g_backend->setDeformBuffer(nullptr, 0);
-            s_gpuActive = false;
           }
         }
       }
