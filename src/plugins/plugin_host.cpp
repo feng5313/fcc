@@ -3047,6 +3047,32 @@ namespace music_cover_meta {
     }
 }
 
+// ---- v41: i18n自定义语种注册 (#2400, append-only) ----
+// add_language/load_language_file: I18n互斥锁保护, 任意线程可调(与v14
+// add_translation同模型); list返回JSON静态thread_local缓冲(同cb_get_language);
+// set_language持久化属settings主线程域 → 经mainThreadSync执行。
+static void cb_add_language(const char* code, const char* name) {
+    if (!code || !code[0]) return;
+    I18n::instance().addLanguage(code, name ? name : "");
+}
+static bool cb_load_language_file_json(const char* path_utf8, const char* lang_code) {
+    if (!path_utf8 || !path_utf8[0]) return false;
+    return I18n::instance().loadLanguageFile(path_utf8, lang_code ? lang_code : "");
+}
+static const char* cb_list_languages_json() {
+    static thread_local std::string s_buf;
+    nlohmann::json j = nlohmann::json::array();
+    for (auto& p : I18n::instance().availableLanguages())
+        j.push_back({{"code", p.first}, {"name", p.second}});
+    s_buf = j.dump();
+    return s_buf.c_str();
+}
+static bool cb_set_language(const char* code) {
+    if (!code || !code[0]) return false;
+    std::string sc(code);
+    return fcc::mainThreadSync<bool>([sc] { return settingsSetLanguage(sc); }, false);
+}
+
 PluginHost& PluginHost::instance() {
     static PluginHost inst;
     return inst;
@@ -3132,6 +3158,11 @@ void PluginHost::buildHostApi() {
     // v40: 输入状态查询(#10830 — 键盘/鼠标单键电平)
     m_hostApi->key_down = cb_key_down;
     m_hostApi->mouse_down = cb_mouse_down;
+    // v41 — i18n自定义语种注册 (#2400, append-only)
+    m_hostApi->add_language = cb_add_language;
+    m_hostApi->load_language_file_json = cb_load_language_file_json;
+    m_hostApi->list_languages_json = cb_list_languages_json;
+    m_hostApi->set_language = cb_set_language;
     m_hostApi->input_register = cb_input_register;
     m_hostApi->input_inject_key = cb_input_inject_key;
     m_hostApi->input_inject_mouse = cb_input_inject_mouse;

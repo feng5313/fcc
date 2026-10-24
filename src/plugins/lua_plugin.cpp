@@ -3287,6 +3287,36 @@ static int l_add_translation(lua_State* L) {
     if (g_host && g_host->add_translation) g_host->add_translation(lang, key, val);
     return 0;
 }
+// v41 (#2400): 自定义语种注册 — code+显示名入可选列表(设置面板可选可切换)。
+static int l_add_language(lua_State* L) {
+    if (!g_host || g_host->version < 41 || !g_host->add_language) { lua_pushboolean(L, 0); return 1; }
+    g_host->add_language(luaL_checkstring(L, 1), luaL_optstring(L, 2, ""));
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// v41 (#2400): 从任意路径读取语言配置json合并 — fcc.load_language_file(path[,lang])。
+// json形态: 单语种{name,translations}(此时lang必需)/{languages:{code:{...}}}/dumpAll。
+static int l_load_language_file(lua_State* L) {
+    if (!g_host || g_host->version < 41 || !g_host->load_language_file_json) { lua_pushboolean(L, 0); return 1; }
+    bool ok = g_host->load_language_file_json(luaL_checkstring(L, 1), luaL_optstring(L, 2, ""));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+// v41 (#2400): 可选语种清单(含运行期注册) → {{code=,name=}...}; name空=显示code。
+static int l_languages(lua_State* L) {
+    if (!g_host || g_host->version < 41 || !g_host->list_languages_json) { lua_pushnil(L); return 1; }
+    const char* j = g_host->list_languages_json();
+    if (!j) { lua_pushnil(L); return 1; }
+    const char* p = j;
+    lua_push_json_value(L, p, p + strlen(j));
+    return 1;
+}
+// v41 (#2400): 切换当前语言到已注册code(与设置面板radio同语义: 应用+持久化)。
+static int l_set_language(lua_State* L) {
+    if (!g_host || g_host->version < 41 || !g_host->set_language) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->set_language(luaL_checkstring(L, 1)) ? 1 : 0);
+    return 1;
+}
 // v29: request lyrics rebuild for a music path (thread-safe enqueue;
 // host consumes on the main thread next frame). Returns true if accepted.
 static int l_rebuild_lyrics(lua_State* L) {
@@ -3795,6 +3825,11 @@ static const luaL_Reg fcc_funcs[] = {
     {"ui_key_ctrl",l_ui_key_ctrl},
     {"get_language",l_get_language},
     {"add_translation",l_add_translation},
+    // v41 (#2400): i18n自定义语种注册/任意路径加载/列表/切换
+    {"add_language",l_add_language},
+    {"load_language_file",l_load_language_file},
+    {"languages",l_languages},
+    {"set_language",l_set_language},
     {"remove_file_from_list",l_remove_file_from_list},
     {"add_file_to_list",l_add_file_to_list},
     // v29: lyrics rebuild request

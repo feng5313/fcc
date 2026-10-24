@@ -133,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 40
+#define FCC_PLUGIN_API_VERSION 41
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -912,6 +912,23 @@ typedef struct FccHostApi {
     // 0=左 1=中 2=右。源=GetAsyncKeyState系统电平(与宿主拖拽判定同源)。
     // 任意线程可调。
     bool (*mouse_down)(int button);
+
+    // ---- v41: i18n自定义语种注册 (#2400, append-only) ----
+    // 注册自定义语种(code+显示名)进可选列表(设置面板可见可选), 配合v14
+    // add_translation填译文。宿主i18n互斥锁保护, 任意线程可调。
+    void (*add_language)(const char* code, const char* name);
+    // 从任意路径读取语言配置json合并入运行期表(合并项=运行期注册级:
+    // 覆盖既有, 官方res/i18n懒加载不得覆盖)。json形态: 单语种
+    // {"name"?:..,"translations":{...}}(此时lang_code必需) /
+    // {"languages":{code:{name,translations}}} / dumpAll{code:{...}}。
+    // 合并≥1条返回true。任意线程可调。
+    bool (*load_language_file_json)(const char* path_utf8, const char* lang_code);
+    // 当前可选语种JSON: [{"code":..,"name":..(显示名,空=code)},...]。
+    // 静态缓冲—有效期至下次调用(同get_language规则)。
+    const char* (*list_languages_json)();
+    // 切换当前UI语言到已注册code(设置面板语言radio完全同语义:
+    // 应用+持久化fcc.json/language.json; 内部经主线程执行)。
+    bool (*set_language)(const char* code);
 
 } FccHostApi;
 

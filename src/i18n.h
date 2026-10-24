@@ -7,6 +7,7 @@
 #pragma once
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <cstdint>
 #include <mutex>   // setTranslation(lua worker运行期注册) vs tr(渲染线程)并发保护
@@ -25,9 +26,12 @@ enum class Language {
 // Translation entry: key → translated text
 struct LanguageData {
     std::string code;      // e.g. "zh_CN", "en_US"
-    std::string name;      // e.g. "中文", "English"
+    std::string name;      // e.g. "中文", "English" (空→UI显示code)
     std::unordered_map<std::string, std::string> translations;
     bool loaded = false;   // #2233 懒加载: json是否已读入(启动只注册条目)
+    bool official = false; // 内置官方语言(res/i18n/<code>.json); 非官方不读文件
+    // 运行期注册(lua/插件)的key: 懒加载merge不得覆盖(运行期>官方json)。
+    std::unordered_set<std::string> runtimeKeys;
 };
 
 class I18n {
@@ -47,8 +51,8 @@ public:
     std::string currentLanguageCode() const { return m_currentCode; }
     std::string currentLanguageName() const;
 
-    // Get list of available languages
-    const std::vector<std::pair<std::string, std::string>>& availableLanguages() const;
+    // Get list of available languages (加锁返回副本: 运行期注册线程可并发)
+    std::vector<std::pair<std::string, std::string>> availableLanguages() const;
 
     // Main translate function: returns translated string
     // If key not found in current language, falls back to key itself (which is Chinese)
@@ -56,10 +60,15 @@ public:
     // Wide version returning std::string
     std::string trs(const std::string& key) const;
 
-    // Add a custom language
+    // Add a custom language (运行期可调; list去重; 线程安全)
     void addLanguage(const std::string& code, const std::string& name);
     // Set translation for a key in a specific language
+    // (新code自动登记进可选列表, name空→UI显示code; 运行期注册优先于官方json懒加载)
     void setTranslation(const std::string& langCode, const std::string& key, const std::string& value);
+    // 从任意路径读取语言配置json并合并(值=运行期注册, 覆盖既有; 懒加载不得覆盖)。
+    // json格式兼容: {"name"?:..,"translations":{...}}单语种 / {"languages":{code:{...}}}
+    // / dumpAll输出{code:{name,translations}}。langCode指定归属(单语种json必需)。
+    bool loadLanguageFile(const std::string& path, const std::string& langCode);
 
     // 指定语言查询(不切换当前语言, 无副作用; 未注册回退key原文)
     std::string trIn(const std::string& langCode, const char* key) const;

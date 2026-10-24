@@ -1920,6 +1920,18 @@ void settingsInit(const std::string &exeDir) {
 
 std::string settingsJsonPath() { return s_jsonPath; }
 
+// (#2400) 语言切换+持久化单一权威入口 — 设置面板radio与插件/lua/RPC同源:
+// 应用(setLanguage) + fcc.json"language"(节流保存) + language.json落盘。
+bool settingsSetLanguage(const std::string &code) {
+  I18n::instance().setLanguage(code); // 未注册code静默忽略
+  if (I18n::instance().currentLanguageCode() != code)
+    return false;
+  s_userSettings["language"] = code;
+  settingsSave();
+  I18n::instance().save(s_langJsonPath);
+  return true;
+}
+
 // 根据 fpsMode 派生 vsync 和 maxFps
 void applyFpsMode(int mode) {
     g_config.fpsMode = mode;
@@ -4238,14 +4250,12 @@ void renderSettingsWindow() {
 
       // ---- 语言 ----
       ImGui::TextColored(getAccentColor(), _("语言"));
-      auto &langs = I18n::instance().availableLanguages();
+      auto langs = I18n::instance().availableLanguages(); // 加锁副本(运行期注册并发)
       for (auto &[code, name] : langs) {
         bool selected = (I18n::instance().currentLanguageCode() == code);
-        if (ImGui::RadioButton(name.c_str(), selected)) {
-          I18n::instance().setLanguage(code);
-          s_userSettings["language"] = code;
-          settingsSave();
-          I18n::instance().save(s_langJsonPath);
+        // 运行期注册(插件/lua)语种可无显示名 → 回退显示code
+        if (ImGui::RadioButton((name.empty() ? code : name).c_str(), selected)) {
+          settingsSetLanguage(code);
         }
         ImGui::SameLine();
       }

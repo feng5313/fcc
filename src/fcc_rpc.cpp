@@ -378,8 +378,45 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         return true;
     }
     if (!strcmp(op, "i18n")) {
-        // 翻译查询 {key, lang?} — 验证setTranslation端到端(trIn无副作用)
-        // lang省略=当前UI语言; 未注册键返回原文键
+        // #2400: action扩展(运行期注册/任意路径加载/列表/切换 — 插件/lua同源);
+        // 无action=旧查询语义{key,lang?}(验证setTranslation端到端, trIn无副作用)。
+        std::string action = args.value("action", "");
+        if (action == "list") {
+            out["languages"] = nlohmann::json::array();
+            for (auto &p : I18n::instance().availableLanguages())
+                out["languages"].push_back({{"code", p.first}, {"name", p.second}});
+            return true;
+        }
+        if (action == "add_language") {
+            std::string code = args.value("code", "");
+            if (code.empty()) { out["error"] = "i18n add_language: missing 'code'"; return true; }
+            I18n::instance().addLanguage(code, args.value("name", ""));
+            out["ok"] = true;
+            return true;
+        }
+        if (action == "add_translation") {
+            std::string lang = args.value("lang", "");
+            std::string key = args.value("key", "");
+            if (lang.empty() || key.empty()) { out["error"] = "i18n add_translation: missing 'lang'/'key'"; return true; }
+            I18n::instance().setTranslation(lang, key, args.value("value", ""));
+            out["ok"] = true;
+            return true;
+        }
+        if (action == "load_file") {
+            std::string path = args.value("path", "");
+            if (path.empty()) { out["error"] = "i18n load_file: missing 'path'"; return true; }
+            out["ok"] = I18n::instance().loadLanguageFile(path, args.value("lang", ""));
+            return true;
+        }
+        if (action == "set_language") {
+            std::string code = args.value("code", "");
+            if (code.empty()) { out["error"] = "i18n set_language: missing 'code'"; return true; }
+            // 持久化属settings主线程域 → 主线程执行(与设置面板radio同语义)
+            out["ok"] = fcc::mainThreadSync<bool>(
+                [code] { return settingsSetLanguage(code); }, false);
+            return true;
+        }
+        if (!action.empty()) { out["error"] = "i18n: unknown action '" + action + "'"; return true; }
         std::string key = args.value("key", "");
         std::string lang = args.value("lang", "");
         if (key.empty()) { out["error"] = "i18n: missing 'key'"; return true; }

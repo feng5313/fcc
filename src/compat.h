@@ -32,7 +32,7 @@ inline constexpr int kFcpFormatVersion = 1;
 // v2: fcc.events事件总线 / fcc.rpc_register扩展RPC域 /
 //             fcc.register_run+run(--run入口) / xgl自注册渲染管线 /
 //             audio域 / particle spawn_batch·kill_tagged·bio_grid_info
-inline constexpr int kLuaApiVersion = 2;
+inline constexpr int kLuaApiVersion = 3;
 
 // ---- 迁移步骤与链 ----------------------------------------------------------
 // 迁移函数铁律（docs/pay.md §4.7「迁移步骤编写规范」）：

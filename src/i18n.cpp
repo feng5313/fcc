@@ -175,17 +175,38 @@ void I18n::initDefaults() {
     LanguageData &ld = m_languages[olf.code];
     ld.code = olf.code;
     ld.name = olf.name;
+    ld.official = true; // 仅此标志的语言才从res/i18n懒加载
   }
+}
+
+// 登记语种进可选列表(调用者持m_rwMtx); 已存在则刷新显示名。
+static void registerAvailableLocked(
+    std::unordered_map<std::string, LanguageData> &langs,
+    std::vector<std::pair<std::string, std::string>> &list,
+    const std::string &code, const std::string &name) {
+  LanguageData &ld = langs[code];
+  if (ld.code.empty())
+    ld.code = code;
+  if (!name.empty())
+    ld.name = name;
+  for (auto &p : list) {
+    if (p.first == code) {
+      p.second = ld.name;
+      return;
+    }
+  }
+  list.push_back({code, ld.name});
 }
 
 // #2233 懒加载: 读入指定语言json(调用者须已持m_rwMtx)。
 // 失败时loaded也置true(避免每次查询重试IO), 该语言回退中文key。
+// 仅official语言读本目录; 运行期注册键(runtimeKeys)不被文件覆盖(运行期赢)。
 void I18n::ensureLangLoadedLocked(const std::string &code) const {
   auto it = m_languages.find(code);
   if (it == m_languages.end() || it->second.loaded) return;
   LanguageData &ld = it->second;
   ld.loaded = true;
-  if (m_i18nDir.empty()) return;
+  if (m_i18nDir.empty() || !ld.official) return;
   std::string path = m_i18nDir + "/" + code + ".json";
   try {
     json j;
@@ -213,8 +234,11 @@ void I18n::ensureLangLoadedLocked(const std::string &code) const {
       ld.name = j["name"].get<std::string>();
     if (j.contains("translations") && j["translations"].is_object()) {
       ld.translations.reserve(j["translations"].size());
-      for (auto &[key, val] : j["translations"].items())
+      for (auto &[key, val] : j["translations"].items()) {
+        if (ld.runtimeKeys.count(key))
+          continue; // 运行期注册(lua/插件/loadLanguageFile)优先于官方文件
         ld.translations[key] = val.get<std::string>();
+      }
     }
   } catch (const std::exception &e) {
     dbgPrint("[i18n] 加载 %s 失败: %s\n", path.c_str(), e.what());
@@ -277,6 +301,7 @@ void I18n::init() {
 }
 
 void I18n::load(const std::string &path) {
+  std::lock_guard<std::mutex> lk(m_rwMtx);
   m_jsonPath = path;
   // MSVC: fs::path(const std::string&) interprets as ACP, not UTF-8.
   // Use wide path for filesystem operations.
@@ -324,6 +349,8 @@ void I18n::load(const std::string &path) {
             langData["translations"].is_object()) {
           for (auto &[key, val] : langData["translations"].items()) {
             ld.translations[key] = val.get<std::string>();
+            // 用户自定义覆盖项: 登记后官方json懒加载不得覆盖(恢复#2233前语义)
+            ld.runtimeKeys.insert(key);
           }
         }
 
@@ -346,6 +373,7 @@ void I18n::load(const std::string &path) {
 }
 
 void I18n::save(const std::string &path) const {
+  std::lock_guard<std::mutex> lk(m_rwMtx); // 与运行期注册并发保护(遍历m_languages)
   try {
     json j;
     // NOTE: current_language is intentionally NOT written to language.json.
@@ -380,12 +408,11 @@ void I18n::save(const std::string &path) const {
 bool I18n::dumpAll(const std::string &path) const {
   try {
     json j = json::object();
-    // #2233 懒加载: dump需完整表 — 全部语言读入
-    {
-      std::lock_guard<std::mutex> lk(m_rwMtx);
-      for (const auto &olf : kOfficialLangs)
-        ensureLangLoadedLocked(olf.code);
-    }
+    // #2233 懒加载: dump需完整表 — 全部语言读入(运行期注册语种无文件, 仅官方)
+    // 全程持锁: 运行期注册(lua worker)可并发修改m_languages
+    std::lock_guard<std::mutex> lk(m_rwMtx);
+    for (const auto &olf : kOfficialLangs)
+      ensureLangLoadedLocked(olf.code);
     // 官方语言按固定顺序, 自定义语言随后
     for (const auto &olf : kOfficialLangs) {
       auto it = m_languages.find(olf.code);
@@ -455,6 +482,7 @@ void I18n::setLanguage(Language lang) {
 }
 
 std::string I18n::currentLanguageName() const {
+  std::lock_guard<std::mutex> lk(m_rwMtx); // 运行期注册线程可并发push_back
   for (auto &p : m_availableList) {
     if (p.first == m_currentCode)
       return p.second;
@@ -462,9 +490,10 @@ std::string I18n::currentLanguageName() const {
   return m_currentCode;
 }
 
-const std::vector<std::pair<std::string, std::string>> &
+std::vector<std::pair<std::string, std::string>>
 I18n::availableLanguages() const {
-  return m_availableList;
+  std::lock_guard<std::mutex> lk(m_rwMtx);
+  return m_availableList; // 副本(运行期注册线程可并发push_back)
 }
 
 const char *I18n::tr(const char *key) const {
@@ -494,16 +523,90 @@ std::string I18n::trs(const std::string &key) const {
 
 void I18n::addLanguage(const std::string &code, const std::string &name) {
   std::lock_guard<std::mutex> lk(m_rwMtx);
-  LanguageData &ld = m_languages[code];
-  ld.code = code;
-  ld.name = name;
-  m_availableList.push_back({code, name});
+  registerAvailableLocked(m_languages, m_availableList, code, name);
 }
 
 void I18n::setTranslation(const std::string &langCode, const std::string &key,
                           const std::string &value) {
   std::lock_guard<std::mutex> lk(m_rwMtx);
-  m_languages[langCode].translations[key] = value;
+  LanguageData &ld = m_languages[langCode];
+  if (ld.code.empty())
+    ld.code = langCode;
+  ld.translations[key] = value;
+  ld.runtimeKeys.insert(key);
+  // 新语种自动登记进可选列表(name空→UI显示code)
+  bool known = false;
+  for (auto &p : m_availableList)
+    if (p.first == langCode) {
+      known = true;
+      break;
+    }
+  if (!known)
+    registerAvailableLocked(m_languages, m_availableList, langCode, ld.name);
+}
+
+// 任意路径语言配置json → 合并入内存表(值=运行期注册级: 覆盖既有, 懒加载不得覆盖)。
+bool I18n::loadLanguageFile(const std::string &path,
+                            const std::string &langCode) {
+  json j;
+  try {
+    std::ifstream ifs = i18nOpenIn(path);
+    if (!ifs.is_open()) {
+      dbgPrint("[i18n] loadLanguageFile 打不开: %s\n", path.c_str());
+      return false;
+    }
+    ifs >> j;
+  } catch (const std::exception &e) {
+    dbgPrint("[i18n] loadLanguageFile 解析失败 %s: %s\n", path.c_str(),
+             e.what());
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(m_rwMtx);
+  int merged = 0;
+  auto mergeEntry = [&](const std::string &code, const json &e) {
+    if (!e.is_object())
+      return;
+    const json *tr = e.contains("translations") && e["translations"].is_object()
+                         ? &e["translations"] : nullptr;
+    LanguageData &ld = m_languages[code];
+    if (ld.code.empty())
+      ld.code = code;
+    if (e.contains("name") && e["name"].is_string() &&
+        !e["name"].get<std::string>().empty())
+      ld.name = e["name"].get<std::string>();
+    if (tr) {
+      for (auto &[key, val] : tr->items()) {
+        ld.translations[key] = val.get<std::string>();
+        ld.runtimeKeys.insert(key);
+        merged++;
+      }
+    }
+    if (tr || !ld.name.empty())
+      registerAvailableLocked(m_languages, m_availableList, code, ld.name);
+  };
+  if (j.contains("languages") && j["languages"].is_object()) {
+    for (auto &[code, e] : j["languages"].items())
+      if (langCode.empty() || code == langCode)
+        mergeEntry(code, e);
+    return merged > 0;
+  }
+  if (j.contains("translations")) { // 单语种形态
+    std::string code = langCode;
+    if (code.empty() && j.contains("code") && j["code"].is_string())
+      code = j["code"].get<std::string>();
+    if (code.empty()) {
+      dbgPrint("[i18n] loadLanguageFile 单语种json需指定langCode: %s\n",
+               path.c_str());
+      return false;
+    }
+    mergeEntry(code, j);
+    return merged > 0;
+  }
+  for (auto &[code, e] : j.items()) // dumpAll形态 {code:{name,translations}}
+    if (e.is_object() && e.contains("translations"))
+      if (langCode.empty() || code == langCode)
+        mergeEntry(code, e);
+  return merged > 0;
 }
 
 std::string I18n::trIn(const std::string &langCode, const char *key) const {

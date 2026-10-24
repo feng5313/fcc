@@ -30,6 +30,11 @@ void settingsSetReadOnly(bool readOnly);
 // 返回 true 表示本帧执行了写盘。
 bool settingsTick();
 
+// (#2400) 程序化语言切换 — 与设置面板语言radio完全同语义(I18n::setLanguage +
+// fcc.json"language"持久化 + language.json落盘)。code未注册返回false。
+// 仅主线程调用(跨线程经fcc::mainThreadSync路由)。
+bool settingsSetLanguage(const std::string& code);
+
 // Flush dirty config to disk (for instant exit before ExitProcess)
 void settingsFlushPending();
 
