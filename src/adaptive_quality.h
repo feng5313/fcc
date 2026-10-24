@@ -119,6 +119,16 @@ bool userFxAuthorized();
 /// 全量池=设备楔死根因(104万池实测), 低档池是弱机安全基线。
 int particlePoolCap();
 
+/// (#2361 Intel档位) 粒子RT渲染缩放(按链档): L0-1=1.0 L2-3=0.75 L4+=0.5。
+/// Intel核显4K实测: 粒子RT链(主RT+D24+鱼MRT+FXAA scratch)全分辨率+FXAA
+/// 三pass=与粒子数无关的固定管线成本, 档位间fps flat根因(19-21fps)。
+/// 缩RT=RT链+FXAA+粒子填充率全跟随(合成端DComp SRV直通按UV采样, 与RT
+/// 尺寸无关)。高档恒1.0(#10813风主令: 4K全分保粒子soft-alpha锐利,
+/// 降采样仅在用户授权档/自动降级时生效)。render()每帧查询, 尺寸变化
+/// 幂等重建。
+float particleRenderScale();
+
+
 /// 自适应画质诊断快照（性能面板用）。
 struct DiagState {
     int level = 0;          // 当前链档位 0..12

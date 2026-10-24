@@ -1768,8 +1768,9 @@ private:
 #ifdef FCC_USE_DX11
     // ===== DX11域渲染私有(子任务E; 实现见particle_system_dx11_render.cpp) =====
     // 全屏FS雨丝(DX: b1=FullscreenRainParams, t33/t34/t35/t39)
+    // (#2361) 返回true=本帧实际绘制(无发射器早退=false) — FXAA内容门控消费
     void ensureRainProgram();
-    void drawFullscreenRain(bool testMode);
+    bool drawFullscreenRain(bool testMode);
     // 水波sim族(DX: RG32F乒乓RTV+t48读SRV, PS draw非CS)
     void destroyRippleSim();
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);

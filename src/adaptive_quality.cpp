@@ -493,6 +493,20 @@ int currentLevel() {
     return s_level;
 }
 
+// (#2361 Intel档位) 粒子RT缩放按链档(currentLevel: 无=12 低=7 中=2 高=0,
+// Auto=自动决策档映射): L0-1=1.0 L2-3=0.75 L4+=0.5 — 固定档低/中档与
+// Auto降级共用链语义(中档=L2→75%, 低档=L12→50%, 高档=L0→100%);
+// 无档(effectsDisabled)渲染旁路, 返回1.0恒安全。VS cbuffer的uScreenSize
+// 保持逻辑屏幕尺寸(数据域NDC换算), FS cbuffer改传RT物理尺寸
+// (gl_FragCoord域) — 见 particle_system_dx11_render.cpp。
+float particleRenderScale() {
+    if (effectsDisabledCore()) return 1.0f;
+    int lv = currentLevel();
+    if (lv <= 1) return 1.0f;
+    if (lv <= 3) return 0.75f;
+    return 0.5f;
+}
+
 // 无GPU(快速渲染模式)查询 — 信息栏特效开关按实际状态显示/禁切换。
 // g_fastRenderMode 声明于 dx11_context.h(整体在 FCC_USE_DX11 内), GL 构建恒 false。
 // (#2361) 仅Auto/无档维持更底层旁路; 用户显式固定档(向导强制开启)=授权软件光栅
