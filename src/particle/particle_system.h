@@ -1438,7 +1438,13 @@ private:
    int renderInstShrinkHold_ = 0;
    // GPU积压门控(#2269): 上帧EVENT标记未完成=GPU仍在消化积压队列,
    // 本帧update早退(零dispatch零回读); 索引表+计数保持一致快照对
-   int  gpuBacklogSkips_ = 0;    // 连续早退帧数(诊断日志)
+    int  gpuBacklogSkips_ = 0;    // 连续早退帧数(诊断日志)
+    // (#2354) 探针pending轮询计数+容差窗口 — 真GPU+DWM深管道下EVENT查询
+    // 合法需2-8帧才完成, 旧"下帧首轮询未完成即积压"在Intel核显上恒门控
+    // (精灵粒子永不dispatch, xin实测连续600帧+铁证); pending超容差才算积压,
+    // 真冻结/启动风暴(#2269)pending数百帧量级, 保护语义不损。
+    int  probePending_ = 0;
+    static constexpr int kProbeTolerance = 12;
     // 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
     // 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)

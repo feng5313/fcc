@@ -2217,7 +2217,13 @@ void ParticleSystem::update(float dt) {
         if (gpu_->frameQueryPending) {
             HRESULT hr = ctx->GetData(gpu_->frameQuery, nullptr, 0,
                                       D3D11_ASYNC_GETDATA_DONOTFLUSH);
-            backlogged = (hr != S_OK);
+            // (#2354) 容差窗口: pending轮询超kProbeTolerance才算积压门控 —
+            // 真GPU+DWM深管道query合法2-8帧完成, 旧"下帧首轮询未完成即积压"
+            // 在Intel核显上恒门控=精灵粒子永不发射(xin实测连续600帧铁证);
+            // 真冻结/启动风暴(#2269本意)pending数百帧, 仍被拦, 保护语义不损
+            if (hr != S_OK) ++probePending_;
+            else probePending_ = 0;
+            backlogged = probePending_ > kProbeTolerance;
         }
         ctx->End(gpu_->frameQuery);       // 本帧标记(下帧首轮询)
         gpu_->frameQueryPending = true;
