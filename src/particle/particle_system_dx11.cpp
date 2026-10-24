@@ -842,6 +842,19 @@ void ParticleSystem::ensureZeroFillCS() {
 }
 void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
     if (!gpu_ || !buf || !g_dx11.context || byteLen < 4) return;
+    // (#2361四轮) WARP软件设备: GPU zero-fill链路致命(win10 VM实测铁证×3) —
+    // ①运行期kick后全链路成功(UAV OK+dispatch执行)→设备移除0x887A0005
+    //   呈现链冻结黑屏(2/2稳定复现) ②启动期热缓存UAV创建即E_OUTOFMEMORY
+    //   黑屏(09:31:54 removed=0但present死) ③07:39"52鱼成功"实为CS编译失败
+    //   侥幸跳过(垃圾池数据无害: freeList/counters由killAll的CPU updSub权威
+    //   重建, 未分配槽不参与模拟/渲染)。WARP=系统内存软件光栅, CPU清零
+    //   语义完全等价零设备风险: 低档池+bioGrid≈33.5MB一次性(killAll本为重
+    //   操作); 高档128MB≈数百ms可接受(卡顿代价换不死设备)。
+    if (dx11IsWarpSoftwareAdapter()) {
+        std::vector<unsigned char> zeros(byteLen, 0);
+        updSub(buf, 0, zeros.data(), byteLen);
+        return;
+    }
     // #10112残留根因: ensureZeroFillCS曾是孤儿函数(零调用点) → csZeroFill
     // 恒NULL → 本函数L751静默return → killAllParticles的粒子池/bioGrid
     // 清零从未执行 → 无限寿命粒子(萤火虫99996s/云雾烟雾1e5)kill后永生残留
