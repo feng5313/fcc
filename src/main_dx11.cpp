@@ -7376,7 +7376,15 @@ int main(int argc, char **argv) {
       // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
       // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
       if (doRender) dx11ocean::updateHistory();
-      dx11Present(syncInterval);
+      // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
+      // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
+      // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
+      // 与渲染帧(含 UI)交替 = 全部 ImGui UI 疯狂闪烁(fx=0 轻载槽位门控高频跳帧
+      // 必现; fx=1 特效档恒渲染不现 — 与实测吻合); hold 帧旧图片残影 alpha>0
+      // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
+      // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
+      // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
+      if (doRender) dx11Present(syncInterval);
       if (doRender) gpuprof::frameEnd();
       tPresent = platformGetTime() - _tPresStart;
 
