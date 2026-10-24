@@ -1468,10 +1468,12 @@ void updateSoftBody(float dt) {
           // (守卫的dispatch计数/容量/CS链全过=挡不住), 且渲染侧已quad回退
           // (dx11IsIntelGpu, 4顶点读buffer前4项=错位顶点), 绑定纯负收益。
           // FCC_INTEL_MESH=1逃生门(诊断/Arc强卡opt-in恢复完整mesh+deform路径)。
+          // (!isMusic) 音乐封面例外: deform=声浪可视化核心(封面波动=布料
+          // 顶点位移回写), 渲染侧同步保持mesh — 严禁功能倒退。
           extern bool dx11IsIntelGpu();
           int renderCount = s_meshDiv * s_meshDiv;
           void *srv = sbgpu::getRenderSRV();
-          if (s_noBindBits || dx11IsIntelGpu() ||
+          if (s_noBindBits || (dx11IsIntelGpu() && !g_viewer.isMusic) ||
               !(render::g_backend && srv &&
                 sbgpu::renderBufferReady(renderCount))) {
             if (render::g_backend)

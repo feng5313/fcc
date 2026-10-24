@@ -991,8 +991,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 仍四方格+拖动40ms延迟 — Intel驱动CS写入的deform buffer数据在VS读出
     // 端错乱(守卫的dispatch计数/容量全过=挡不住), 且512²mesh本身=GPU 40ms
     // 地板。显示正确优先, FCC_INTEL_MESH=1逃生门(诊断/Arc强卡opt-in)。
+    // (!isMusic) 音乐封面例外: 布料网格+deform=声浪可视化核心(物理/粒子
+    // 依赖网格拓扑, 上行注释"quad则物理/粒子全废") — 严禁功能倒退, 音乐
+    // 模式保持完整mesh+deform路径。
     if (aq::fastRenderBypass() || aq::effectsDisabled() || g_fastRenderMode ||
-        dx11IsIntelGpu() || s_qBits || v.isVideo || v.isAnimatedGif) {
+        (dx11IsIntelGpu() && !v.isMusic) || s_qBits || v.isVideo ||
+        v.isAnimatedGif) {
         // 阴影与网格拓扑无关: 是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl),
         // quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
         // 不损quad化省顶点的收益 → 视频模式用与图片模式一致判据(shadowEnabled&&!aqOff)。
