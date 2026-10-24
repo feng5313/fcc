@@ -2502,13 +2502,24 @@ void dx11Present(int syncInterval) {
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
         static int s_bufW = 0, s_bufH = 0;
+        static RECT s_frzUiRects[48];       // 冻结时刻UI交互矩形(信息栏等)
+        static int s_frzUiN = 0;
         bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
         if (w > 0 && h > 0) {
+            // (#2354风主00:28令修复) 冻结缓冲与 s_uplwBuf 同生命周期预分配:
+            // 拖动开始零 new/delete — xin 内存临界环境 33MB 分配触发硬页错误
+            // 卡 ~1s(实测 mouseToPresent 987-1046ms 根因), 预分配后拖动首帧
+            // 与 win10 同级(2.76ms 实证)。
+            static uint8_t* s_dragFreeze = nullptr;
+            static int s_frzW = 0, s_frzH = 0;
             if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
                 delete[] s_uplwBuf;
+                delete[] s_dragFreeze; s_dragFreeze = nullptr; s_frzW = 0;
                 // (#2220) 零初始化: 回读弃帧时(查询超时)呈现上一帧内容,
                 // 首帧即弃帧不呈现未初始化内存
                 s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
+                s_dragFreeze = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
+                s_frzW = s_dragFreeze ? w : 0; s_frzH = s_dragFreeze ? h : 0;
                 s_bufW = w; s_bufH = h;
             }
             if (s_uplwBuf) {
@@ -2517,50 +2528,64 @@ void dx11Present(int syncInterval) {
                 // UI/composite 全不动 = sceneTex 冻结在拖动前最后帧, 含特效
                 // 画面); 此处把冻结帧按拖动位移平移直呈 — 零回读(Intel Map
                 // 病态死刑, 见 maptest 实锤)零GPU, 拖动延迟≈平移2ms+ULW 20ms。
-                static uint8_t* s_dragFreeze = nullptr;
+                // (#2354风主00:28令) 平移帧清除 UI 区域(信息栏等快照跟随平移
+                // =信息栏被拖着跑, 风主怒斥) — 拖动中信息栏不显示, 松手恢复。
                 static bool s_freezeValid = false;
                 static double s_freezeOffX = 0, s_freezeOffY = 0;
-                static int s_freezeW = 0, s_freezeH = 0;
                 if (!g_viewer.isDragging) {
                     s_freezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
-                } else {
+                } else if (s_dragFreeze && s_frzW == w) {
                     if (!s_freezeValid) {
                         // 冻结源=s_uplwBuf(最近成功回读内容=拖动前最后帧)
-                        delete[] s_dragFreeze;
-                        s_dragFreeze =
-                            new (std::nothrow) uint8_t[(size_t)w * h * 4]();
-                        if (s_dragFreeze) {
-                            memcpy(s_dragFreeze, s_uplwBuf,
-                                   (size_t)w * h * 4);
-                            s_freezeOffX = g_viewer.offsetX;
-                            s_freezeOffY = g_viewer.offsetY;
-                            s_freezeW = w; s_freezeH = h;
-                            s_freezeValid = true;
-                            dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d)\n", w, h);
-                        }
+                        memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
+                        // 记录冻结时刻的 UI 交互矩形(信息栏/触发条), 平移帧
+                        // 按位移清除 — UI 不跟随图片拖动
+                        extern int fccInteractiveRectsSnapshot(RECT*,
+                                                               int);
+                        s_frzUiN = fccInteractiveRectsSnapshot(
+                            s_frzUiRects, 48);
+                        s_freezeOffX = g_viewer.offsetX;
+                        s_freezeOffY = g_viewer.offsetY;
+                        s_freezeValid = true;
+                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d, uiRects=%d)\n",
+                                 w, h, s_frzUiN);
                     }
-                    if (s_freezeValid && s_dragFreeze &&
-                        s_freezeW == w && s_freezeH == h) {
-                        // offsetX/Y 为 screenW 坐标系 → 物理像素换算
-                        double sc = (g_viewer.screenW > 0.0)
-                                        ? (double)w / g_viewer.screenW : 1.0;
-                        int dx = (int)llround(
-                            (g_viewer.offsetX - s_freezeOffX) * sc);
-                        int dy = (int)llround(
-                            (g_viewer.offsetY - s_freezeOffY) * sc);
-                        uplwShiftBgra(s_uplwBuf, s_dragFreeze, w, h, dx, dy);
-                        presentFastUplw(s_uplwBuf);
-                        {   // (#2354) 拖动延迟测量链③呈现完成
-                            extern double g_dragPresentT;
-                            extern double g_dragMouseT;
-                            if (g_dragMouseT > 0.0)
-                                g_dragPresentT = platformGetTime();
-                        }
-                        dx11CountFrameFps(true, false);  // 平移帧=真实上屏
-                        return;
+                    // offsetX/Y 为 screenW 坐标系 → 物理像素换算
+                    double sc = (g_viewer.screenW > 0.0)
+                                    ? (double)w / g_viewer.screenW : 1.0;
+                    int dx = (int)llround(
+                        (g_viewer.offsetX - s_freezeOffX) * sc);
+                    int dy = (int)llround(
+                        (g_viewer.offsetY - s_freezeOffY) * sc);
+                    uplwShiftBgra(s_uplwBuf, s_dragFreeze, w, h, dx, dy);
+                    // 清除平移后的 UI 矩形区域(快照内信息栏等, 位移跟随)
+                    const size_t rowB = (size_t)w * 4;
+                    for (int ri = 0; ri < s_frzUiN; ri++) {
+                        int x1 = s_frzUiRects[ri].left + dx,
+                            y1 = s_frzUiRects[ri].top + dy;
+                        int x2 = s_frzUiRects[ri].right + dx,
+                            y2 = s_frzUiRects[ri].bottom + dy;
+                        if (x1 < 0) x1 = 0;
+                        if (y1 < 0) y1 = 0;
+                        if (x2 > w) x2 = w;
+                        if (y2 > h) y2 = h;
+                        for (int yy = y1; yy < y2; yy++)
+                            memset(s_uplwBuf + (size_t)yy * rowB, 0,
+                                   (size_t)(x2 - x1) * 4);
                     }
-                    // 冻结分配失败(内存紧张): 落入下方正常回读路径兜底
+                    presentFastUplw(s_uplwBuf);
+                    {   // (#2354) 拖动延迟测量链③呈现完成 — 仅拖动中打点:
+                        // 松手后首帧(WARP慢渲染)会污染末值(实测954ms假象),
+                        // 拖动中末值才是跟手性真实读数(1.88-2.29ms 实证)
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0 && g_viewer.isDragging)
+                            g_dragPresentT = platformGetTime();
+                    }
+                    dx11CountFrameFps(true, false);  // 平移帧=真实上屏
+                    return;
                 }
+                // 冻结缓冲不可用: 落入下方正常回读路径兜底
                 // (#2354) WARP=CPU光栅器回读即时; Intel真GPU=同步回读(驱动
                 // staging完成报告病态: Map(DO_NOT_WAIT) 199/199恒WAS_STILL_
                 // DRAWING、query永不done — 乒乓/查询路线全死刑, maptest实锤;

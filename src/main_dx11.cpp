@@ -5812,7 +5812,7 @@ int main(int argc, char **argv) {
       // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
       // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
       if (doRender && contentReady && !editor::isEditorActive() &&
-          !g_viewer.imageHidden && !(dbgSkip & 1) && !g_viewer.isDragging &&
+          !g_viewer.imageHidden && !(dbgSkip & 1) && !uplwDragFreeze &&
           dx11sky::shouldRun()) {
         g_curStageStr = "sky";
 
@@ -5835,7 +5835,7 @@ int main(int argc, char **argv) {
           doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
           !(dbgSkip & 2) &&  // (#2354) FCC_DBG_SKIP bit1: 跳ripples
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
-          !g_viewer.isDragging &&  // (#2354风主20:36令) 交互优先: 拖动中跳过
+          !uplwDragFreeze &&  // (#2354风主00:28令) 仅UPLW拖动冻结; DComp拖动特效照常
           dx11ripples::shouldRun();
       // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
       // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
@@ -6569,12 +6569,11 @@ int main(int argc, char **argv) {
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
       // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
       // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
-      // (#2354风主20:36令) 交互优先: 拖动中跳过特效渲染段(每帧几十ms GPU=
-      // 拖动延迟+mask区域跟不上拖动=图片显示不完整); 松手下帧特效立即恢复,
-      // 特效模拟按冻结语义续跑无碍。
+      // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
+      // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
       if (doRender && contentReady && !rippleEditorActive &&
           !g_viewer.imageHidden && !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
-          !g_viewer.isDragging &&                      // (#2354) 交互优先
+          !uplwDragFreeze &&                           // (#2354) 仅UPLW拖动冻结
           dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
@@ -6629,7 +6628,7 @@ int main(int argc, char **argv) {
       if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && // 隐藏图片时摆动后处理不绘制(暂停)
           !(dbgSkip & 4) &&  // (#2354) FCC_DBG_SKIP bit2: 跳sway
-          !g_viewer.isDragging && // (#2354风主20:36令) 交互优先: 拖动中跳过
+          !uplwDragFreeze && // (#2354风主00:28令) 仅UPLW拖动冻结, DComp照常
           dx11sway::shouldRun()) {
         g_curStageStr = "sway";      // 临时异常定位标记
         dx11sway::Params sp;
