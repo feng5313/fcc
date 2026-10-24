@@ -1956,11 +1956,45 @@ bool saveParticleMeshCache(const char* path) {
 bool buildFbxVariants(const fbx::FbxSceneData& scene,
                       const FbxMeshBuildParams& p,
                       const std::vector<FbxMeshVarSpec>& specs,
-                      std::vector<FbxMeshVarResult>& out) {
+                      std::vector<FbxMeshVarResult>& out,
+                      FbxSkinBuild* skinOut) {
     out.clear();
     // 变体数上限=kMaxVariantsPerType(256, 数据驱动 — 动态类型
     // register_type容量内的多变体集合; rpc层已按registry容量预校验)
     if (specs.empty() || specs.size() > (size_t)kMaxVariantsPerType) return false;
+    const bool skinOn = p.skeletal && skinOut;
+    GpuSkinAsset skinAsset;
+    float skinRoot[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    fbxm::Mat4 skinRootM = fbxm::mat4Identity();
+    std::vector<fbxm::Mat4> vertXf, rigid;
+    int skinNodes = 0;
+    if (skinOn) {
+        if (!buildGpuSkinAsset(scene, skinAsset)) return false;
+        std::vector<fbxm::Mat4> worlds;
+        fbx::evaluatePose(scene, -1, 0.0, worlds);
+        fbx::computeSkinMatrices(scene, worlds, vertXf);
+        rigid.assign(scene.meshes.size(), fbxm::mat4Identity());
+        for (size_t mi = 0; mi < scene.meshes.size(); ++mi) {
+            const fbx::FbxMesh& m = scene.meshes[mi];
+            bool weighted = m.skinned && !m.boneIdx.empty();
+            if (weighted) continue;
+            if (m.node >= 0 && m.node < (int)vertXf.size())
+                rigid[mi] = fbxm::mat4Mul(vertXf[(size_t)m.node], m.geometryToWorld);
+            else
+                rigid[mi] = m.geometryToWorld;
+        }
+        float bxn = scene.boundsMin.x, byn = scene.boundsMin.y, bzn = scene.boundsMin.z;
+        float bxx = scene.boundsMax.x, byx = scene.boundsMax.y, bzx = scene.boundsMax.z;
+        bool boundsOk = (bxx > bxn + 1e-5f) || (byx > byn + 1e-5f) || (bzx > bzn + 1e-5f);
+        float span = boundsOk ? std::max(bxx - bxn, 1e-6f) : 1.f;
+        float sc = p.fitLength > 0 ? p.fitLength / span : 1.f;
+        float cx = boundsOk ? 0.5f * (bxn + bxx) : 0.f;
+        float cy = boundsOk ? 0.5f * (byn + byx) : 0.f;
+        float cz = boundsOk ? 0.5f * (bzn + bzx) : 0.f;
+        skinRootFromBounds(cx, cy, cz, sc, p.yawQuarters, p.flipY, skinRoot);
+        memcpy(skinRootM.m, skinRoot, sizeof(skinRoot));
+        skinNodes = (int)scene.nodes.size();
+    }
     // 绕Y轴 yawQ×90°: q=-1 → (x,y,z)→(-z,y,x) (det=+1, 法线同变换)
     const int q = ((p.yawQuarters % 4) + 4) % 4;   // 归一到 0..3
     const float ca = (q & 1) ? 0.0f : 1.0f;
@@ -2023,7 +2057,12 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
             return false;
         }
         // 展开顶点(geometryToWorld后; maxTris均匀抽样) + 全件bounds
-        struct Part { std::vector<float> p, n, uv; };
+        // skeletal: p/n 留在 mesh local, rp=根变换后的蒙皮位置(只用于部件包围盒)
+        struct Part {
+            std::vector<float> p, n, uv, rp;
+            std::vector<uint16_t> bi;
+            std::vector<float> bw;
+        };
         std::vector<Part> pv;
         float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
         float bxx = -1e30f, byx = -1e30f, bzz = -1e30f;
@@ -2037,17 +2076,61 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
             for (size_t t = 0; t < nTris; t += stride) {
                 for (int k = 0; k < 3; ++k) {
                     size_t i = t * 3 + k;
-                    fbxm::Vec3 pos = fbxm::mat4TransformPoint(
-                        m->geometryToWorld, {m->px[i], m->py[i], m->pz[i]});
-                    fbxm::Vec3 nn = fbxm::mat4TransformDir(
-                        m->geometryToWorld,
-                        {m->nx.empty() ? 0.f : m->nx[i],
-                         m->ny.empty() ? 0.f : m->ny[i],
-                         m->nz.empty() ? 1.f : m->nz[i]});
+                    fbxm::Vec3 pos;
+                    fbxm::Vec3 nn;
+                    if (skinOn) {
+                        float lx = m->px[i], ly = m->py[i], lz = m->pz[i];
+                        nn = {m->nx.empty() ? 0.f : m->nx[i],
+                              m->ny.empty() ? 0.f : m->ny[i],
+                              m->nz.empty() ? 1.f : m->nz[i]};
+                        int meshIndex = (int)(m - scene.meshes.data());
+                        bool weighted = m->skinned && !m->boneIdx.empty() &&
+                                        m->boneIdx.size() >= (i + 1) * 4 &&
+                                        m->boneW.size() >= (i + 1) * 4;
+                        uint16_t bi[4] = {};
+                        float bw[4] = {};
+                        float wsum = 0;
+                        if (weighted) {
+                            for (int b = 0; b < 4; ++b) {
+                                bi[b] = m->boneIdx[i * 4 + b];
+                                bw[b] = m->boneW[i * 4 + b];
+                                wsum += bw[b];
+                            }
+                        }
+                        fbxm::Vec3 lp{lx, ly, lz};
+                        if (!weighted || wsum < 1e-6f) {
+                            bi[0] = (uint16_t)(skinNodes + meshIndex);
+                            bi[1] = bi[2] = bi[3] = 0;
+                            bw[0] = 1.f; bw[1] = bw[2] = bw[3] = 0.f;
+                            pos = fbxm::mat4TransformPoint(rigid[(size_t)meshIndex], lp);
+                        } else {
+                            pos = {0, 0, 0};
+                            for (int b = 0; b < 4; ++b) {
+                                if (bw[b] <= 0.f || bi[b] >= vertXf.size()) continue;
+                                pos = pos + fbxm::mat4TransformPoint(vertXf[bi[b]], lp) * bw[b];
+                            }
+                        }
+                        fbxm::Vec3 rp = fbxm::mat4TransformPoint(skinRootM, pos);
+                        dst.p.push_back(lx); dst.p.push_back(ly); dst.p.push_back(lz);
+                        dst.rp.push_back(rp.x); dst.rp.push_back(rp.y); dst.rp.push_back(rp.z);
+                        for (int b = 0; b < 4; ++b) {
+                            dst.bi.push_back(bi[b]);
+                            dst.bw.push_back(bw[b]);
+                        }
+                        pos = rp;
+                    } else {
+                        pos = fbxm::mat4TransformPoint(
+                            m->geometryToWorld, {m->px[i], m->py[i], m->pz[i]});
+                        nn = fbxm::mat4TransformDir(
+                            m->geometryToWorld,
+                            {m->nx.empty() ? 0.f : m->nx[i],
+                             m->ny.empty() ? 0.f : m->ny[i],
+                             m->nz.empty() ? 1.f : m->nz[i]});
+                        dst.p.push_back(pos.x); dst.p.push_back(pos.y);
+                        dst.p.push_back(pos.z);
+                    }
                     float nl = std::sqrt(nn.x*nn.x + nn.y*nn.y + nn.z*nn.z);
                     if (nl > 1e-9f) { nn.x /= nl; nn.y /= nl; nn.z /= nl; }
-                    dst.p.push_back(pos.x); dst.p.push_back(pos.y);
-                    dst.p.push_back(pos.z);
                     dst.uv.push_back(m->u.empty() ? 0.f : m->u[i]);
                     dst.uv.push_back(m->v.empty() ? 0.f : m->v[i]);
                     dst.n.push_back(nn.x); dst.n.push_back(nn.y);
@@ -2082,6 +2165,13 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
             float uvMx[2] = {-1e30f, -1e30f};
             for (size_t i = 0; i < nv; ++i) {
                 float ox, oy, oz, nx, ny, nz;
+                float sx = 0, sy = 0, sz = 0, snx = 0, sny = 0, snz = 1;
+                if (skinOn) {
+                    ox = src.rp[i * 3]; oy = src.rp[i * 3 + 1]; oz = src.rp[i * 3 + 2];
+                    sx = src.p[i * 3]; sy = src.p[i * 3 + 1]; sz = src.p[i * 3 + 2];
+                    snx = src.n[i * 3]; sny = src.n[i * 3 + 1]; snz = src.n[i * 3 + 2];
+                    nx = snx; ny = sny; nz = snz;
+                } else {
                 rotP(src.p[i*3] - cx, src.p[i*3+1] - cy,
                      src.p[i*3+2] - cz, ox, oy, oz);
                 ox *= s; oy *= s; oz *= s;
@@ -2091,6 +2181,7 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                 if (p.flipY) {
                     oy = -oy;
                     ny = -ny;
+                }
                 }
                 // bounds用补偿前归一化域(与动画阈值语义一致)
                 float* vals[3] = {&ox, &oy, &oz};
@@ -2120,15 +2211,28 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                 // atlas槽FS注入(row0=图顶直传)用 row=(1-fract(v))×H 同公式。
                 uvmn[0] = std::min(uvmn[0], uu); uvMx[0] = std::max(uvMx[0], uu);
                 uvmn[1] = std::min(uvmn[1], vv); uvMx[1] = std::max(uvMx[1], vv);
-                // 体型morph预补偿(除法) + 法线*fs归一
+                // 体型morph预补偿(除法) + 法线*fs归一。skeletal 顶点留在
+                // mesh local, 根变换(含 yaw/flip/fit)在骨骼矩阵里。
                 MeshVertex mv;
-                mv.x = ox / fs[0]; mv.y = oy / fs[1]; mv.z = oz / fs[2];
+                if (skinOn) {
+                    mv.x = sx; mv.y = sy; mv.z = sz;
+                    mv.nx = snx; mv.ny = sny; mv.nz = snz;
+                } else {
+                    mv.x = ox / fs[0]; mv.y = oy / fs[1]; mv.z = oz / fs[2];
+                    float fx = nx * fs[0], fy = ny * fs[1], fz = nz * fs[2];
+                    float fl = std::sqrt(fx*fx + fy*fy + fz*fz);
+                    if (fl > 1e-9f) { fx /= fl; fy /= fl; fz /= fl; }
+                    mv.nx = fx; mv.ny = fy; mv.nz = fz;
+                }
                 mv.u = uu; mv.v = vv;
-                float fx = nx * fs[0], fy = ny * fs[1], fz = nz * fs[2];
-                float fl = std::sqrt(fx*fx + fy*fy + fz*fz);
-                if (fl > 1e-9f) { fx /= fl; fy /= fl; fz /= fl; }
-                mv.nx = fx; mv.ny = fy; mv.nz = fz;
                 vo.verts.push_back(mv);
+                if (skinOn && src.bi.size() >= (i + 1) * 4 &&
+                    src.bw.size() >= (i + 1) * 4) {
+                    for (int b = 0; b < 4; ++b) {
+                        vo.skinIdx.push_back(src.bi[i * 4 + b]);
+                        vo.skinW.push_back(src.bw[i * 4 + b]);
+                    }
+                }
             }
             partBb[pi] = {pmn[0], pmn[1], pmn[2], pmx[0], pmx[1], pmx[2]};
             // 部件分段清单(名+顶点区间+归一化域bounds) — 供注入端
@@ -2195,6 +2299,11 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
         }
         if (vo.verts.size() >= 1u << 20) return false;   // uint32域防御(单变体上限1M)
     }
+    if (skinOn) {
+        skinOut->valid = true;
+        skinOut->asset = std::move(skinAsset);
+        memcpy(skinOut->root, skinRoot, sizeof(skinRoot));
+    }
     return true;
 }
 
@@ -2211,6 +2320,8 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
     dst->vertices.clear();
     dst->indices.clear();
     dst->variantOffsets.clear();
+    dst->skinIdx.clear();
+    dst->skinW.clear();
     // 全变体同源 → uvRaw 由首个变体决定(上传端写meshInfo.w,
     // VS/FS据此跳过内置UV分区动画/皮肤路径)
     dst->uvRaw = builds.front().uvRaw;
@@ -2222,11 +2333,30 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
               [](const FbxMeshVarResult* a, const FbxMeshVarResult* b2) {
                   return a->variant < b2->variant;
               });
+    bool anySkin = false;
+    for (const FbxMeshVarResult* vo : seq) {
+        if (!vo->skinIdx.empty() && vo->skinIdx.size() == vo->verts.size() * 4 &&
+            vo->skinW.size() == vo->skinIdx.size())
+            anySkin = true;
+    }
     for (const FbxMeshVarResult* vo : seq) {
         dst->variantOffsets.push_back(off);
         for (size_t i = 0; i < vo->verts.size(); ++i) {
             dst->indices.push_back((uint32_t)(off + (uint32_t)i));  // type内全局索引
             dst->vertices.push_back(vo->verts[i]);
+            if (anySkin) {
+                if (vo->skinIdx.size() == vo->verts.size() * 4) {
+                    for (int b = 0; b < 4; ++b) {
+                        dst->skinIdx.push_back(vo->skinIdx[i * 4 + b]);
+                        dst->skinW.push_back(vo->skinW[i * 4 + b]);
+                    }
+                } else {
+                    for (int b = 0; b < 4; ++b) {
+                        dst->skinIdx.push_back(0);
+                        dst->skinW.push_back(0.f);
+                    }
+                }
+            }
         }
         off += (int)vo->verts.size();
     }

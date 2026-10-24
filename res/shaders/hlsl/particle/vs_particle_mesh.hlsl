@@ -11,6 +11,11 @@
 //   t11 StructuredBuffer<int>   meshVarOff   — 非均匀变体偏移表 (GL binding11)
 //   t13 StructuredBuffer<float4> varParams   — 动态变体参数 (GL binding13)
 //   t3  StructuredBuffer<EmitterGPU> emitters
+//   t19 StructuredBuffer<float4> skinVB — 蒙皮 2×float4/顶点 [idx][w]
+//   t38 Texture2D<float4> boneTex — RGBA32F, x=槽*4+列 y=类型行
+//   b3  cbuffer SkinMeshCB — int4 uSkinInfo[64] (x=启用 y=矩阵数 z=行)
+//   鱼群/鱼类扩展(行为域6, 鱼pass uCurrentType=-2)不读以上三项:
+//   游动是 VS 体轴行波(type/vs_fish_*), 输入必须是绑定空间顶点。
 //   t37 Texture2D uRippleHF — GL水波sim纹理 RG32F (采样 s0 linear+clamp)
 //   b1  cbuffer ParticleMeshVS — 松散 uniform 并入 (见下方 C++ struct)
 // GPU-driven: 无输入装配, SV_VertexID/SV_InstanceID 直读
@@ -52,11 +57,24 @@ StructuredBuffer<Pool128> particleData : register(t0);
 float pdF(int i) { return particleData.Load(i >> 5).f[(i >> 2) & 7][i & 3]; }
 StructuredBuffer<uint>   meshIdx      : register(t6);
 StructuredBuffer<float4> meshVerts    : register(t4);
+StructuredBuffer<float4> skinVB       : register(t19);
+Texture2D<float4>        boneTex      : register(t38);
 StructuredBuffer<int4>   meshInfo     : register(t5);
 StructuredBuffer<int>    meshVarOff   : register(t11);
 StructuredBuffer<float4> varParams    : register(t13);
 Texture2D                uRippleHF    : register(t37);
 SamplerState             s0           : register(s0);   // linear + clamp
+
+cbuffer SkinMeshCB : register(b3) {
+    int4 uSkinInfo[64]; // x=启用 y=矩阵数 z=行
+};
+float4x4 loadBone(int row, int bone) {
+    return float4x4(
+        boneTex.Load(int3(bone * 4 + 0, row, 0)),
+        boneTex.Load(int3(bone * 4 + 1, row, 0)),
+        boneTex.Load(int3(bone * 4 + 2, row, 0)),
+        boneTex.Load(int3(bone * 4 + 3, row, 0)));
+}
 
 // GLSL mod(a,b) → (a - b*floor(a/b)) (fmod 截断语义负数不同, 必须用左式 — 规范§4)
 float glMod(float a, float b){ return a - b * floor(a / b); }
@@ -381,6 +399,33 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             float4 d0=meshVerts[(sv+vi)*2];
             float4 d1=meshVerts[(sv+vi)*2+1];
             mpos=d0.xyz; muv=float2(d0.w,d1.x); mnor=d1.yzw; mnorTrue=mnor;
+            // 鱼pass(-2)是统一分支: 本 draw 全部顶点走 vs_fish_* 体轴动画,
+            // 不读骨骼缓冲。行为域6再挡动态鱼扩展被画进其他 pass 的情况。
+            [branch]
+            if (uCurrentType != -2) {
+                if (uBehaviorAlias(min((uint)ti, 63u)) != 6u && uSkinInfo[ti].x != 0) {
+                    float4 bidx = skinVB[(sv + vi) * 2];
+                    float4 bw = skinVB[(sv + vi) * 2 + 1];
+                    if (bw.x > 0.0 || bw.y > 0.0 || bw.z > 0.0 || bw.w > 0.0) {
+                        int brow = uSkinInfo[ti].z;
+                        int mc = uSkinInfo[ti].y;
+                        // loadBone 用列向量填 float4x4 行 → mul(v, M) 才是列主序 M*v
+                        float3 sp = 0;
+                        float3 sn = 0;
+                        float4 P = float4(mpos, 1.0);
+                        float4 Nn = float4(mnor, 0.0);
+                        if (bw.x > 0.0) { int bi = (int)bidx.x; if (bi >= 0 && bi < mc) { float4x4 M = loadBone(brow, bi); sp += bw.x * mul(P, M).xyz; sn += bw.x * mul(Nn, M).xyz; } }
+                        if (bw.y > 0.0) { int bi = (int)bidx.y; if (bi >= 0 && bi < mc) { float4x4 M = loadBone(brow, bi); sp += bw.y * mul(P, M).xyz; sn += bw.y * mul(Nn, M).xyz; } }
+                        if (bw.z > 0.0) { int bi = (int)bidx.z; if (bi >= 0 && bi < mc) { float4x4 M = loadBone(brow, bi); sp += bw.z * mul(P, M).xyz; sn += bw.z * mul(Nn, M).xyz; } }
+                        if (bw.w > 0.0) { int bi = (int)bidx.w; if (bi >= 0 && bi < mc) { float4x4 M = loadBone(brow, bi); sp += bw.w * mul(P, M).xyz; sn += bw.w * mul(Nn, M).xyz; } }
+                        float nl = length(sn);
+                        if (nl > 1e-9) sn /= nl;
+                        mpos = sp;
+                        mnor = sn;
+                        mnorTrue = sn;
+                    }
+                }
+            }
         }
         float3 pos=float3(pdF(base+0),pdF(base+1),pdF(base+2));
         // === 视角俯仰 (家族A旋转相机=旋转pos+mesh, 鱼/体积类只旋转mesh) ===
@@ -1109,7 +1154,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         float zfM = cameraDist * 2.0;
         float zNdcM = (zfM + znM) / (zfM - znM)
                     - (2.0 * zfM * znM) / ((zfM - znM) * viewZ);
-        o.pos = float4(screenPos / (uScreenSize * 0.5), zNdcM, 1.0);
+        // GL NDC z∈[-1,1]；D3D 裁剪 z∈[0,1]。负值被近平面裁掉=壳体正面消失、内腔露出。
+        float zDxM = zNdcM * 0.5 + 0.5;
+        o.pos = float4(screenPos / (uScreenSize * 0.5), zDxM, 1.0);
     } else {
     // === 体积粒子: raymarch投影 ===
     vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
@@ -1177,6 +1224,12 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  float litUse=lit;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=float4(hsl2rgb(glMod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
+}
+// 查看器纯色材质：extra2.w>0.5 时 extra2.z 是 RGB8。反照率走 vColor，vAtlasColor=2。
+if (type == 17u && pdF(base + 27) > 0.5) {
+    uint ip = (uint)(pdF(base + 26) + 0.5);
+    vColor.rgb = float3(float(ip & 255u), float((ip >> 8) & 255u), float((ip >> 16) & 255u)) / 255.0;
+    vAtlasColor = 2;
 }
 // 方向光照 — per-emitter lightParams (roll°,pitch°,strength)
 // 全类型按粒子归属emitter读取(vEmLight, main开头已填) — per-type表仅无归属回退

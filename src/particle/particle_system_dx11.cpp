@@ -261,10 +261,15 @@ static bool psrcCopy(const char* relPath, std::string& out) {
 // 行为域(5=bird/6=fish)。gen泵期(发射器未建)与首跑开图前后推导一致 →
 // 宏版hash/sig一致零重编。任意线程。
 static void csPhysSpeciesEnabled(bool& fish, bool& bird) {
-    fish = !shaderMgr::activeTypeFilesEmpty() &&
-           shaderMgr::activeTypeFilesContains("cs_emit_fish.hlsl");
-    bird = !shaderMgr::activeTypeFilesEmpty() &&
-           shaderMgr::activeTypeFilesContains("cs_emit_bird.hlsl");
+    // 空集=forceAll(动态类型)或启动期发射器未就绪, 语义是全包含。
+    // 当成“没有鱼”会裁掉物种物理: 鱼出生后只原地变大, 不游。
+    if (shaderMgr::activeTypeFilesEmpty()) {
+        fish = true;
+        bird = true;
+        return;
+    }
+    fish = shaderMgr::activeTypeFilesContains("cs_emit_fish.hlsl");
+    bird = shaderMgr::activeTypeFilesContains("cs_emit_bird.hlsl");
     if (!fish || !bird) {
         auto& reg = ParticleRegistry::instance();
         for (int t : reg.dynamicTypes()) {
@@ -432,6 +437,22 @@ void ParticleSystem::GPUResources::releaseAll() {
     meshVerts.release();
     meshInfo.release();
     meshVarOff.release();
+    for (int i = 0; i < kMaxParticleTypes; ++i) {
+        skinGpu[i].nodes.release();
+        skinGpu[i].meshes.release();
+        skinGpu[i].keys.release();
+    }
+    skinVB.release();
+    skinWorlds.release();
+    skinWorldCap = 0;
+    SAFE_RELEASE(boneUav);
+    SAFE_RELEASE(boneSrv);
+    SAFE_RELEASE(boneTex);
+    boneTexW = 0;
+    SAFE_RELEASE(cbSkinVS);
+    SAFE_RELEASE(cbSkinCS);
+    SAFE_RELEASE(csSkin);
+    csSkinTried = false;
     atlasPages.release();
     SAFE_RELEASE(cbEnv); SAFE_RELEASE(cbPhysics); SAFE_RELEASE(cbEmit);
     SAFE_RELEASE(cbDefrag); SAFE_RELEASE(cbLuaClear); SAFE_RELEASE(cbLuaSpawn);
@@ -791,6 +812,7 @@ void ParticleSystem::shutdown() {
     // GL水波sim销毁 → DX域: rippleSimReady_复位(E的sim状态机随之复位)
     rippleSimReady_ = false;
     initialized_ = false;
+    for (int i = 0; i < kMaxParticleTypes; ++i) skinClock_[i] = SkinClock{};
     emitters_.clear();
     emitterFreeList_.clear();
     ++emittersEpoch_;   // (#2281 I8) 集合整体重建代际(shutdown/reset)
@@ -980,7 +1002,28 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     // 展平所有mesh顶点到一个大缓冲
     // 每顶点 2个vec4 = [xyz, u] [v, nx, ny, nz]
     std::vector<float> flatData;
+    std::vector<float> skinFlat;
     int totalVerts = 0;
+    bool anySkin = false;
+    for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+        const auto& m = meshes[i];
+        if (!m.skinIdx.empty() && m.skinIdx.size() == m.vertices.size() * 4 &&
+            m.skinW.size() == m.skinIdx.size())
+            anySkin = true;
+    }
+    auto pushSkin = [&](const ParticleMesh& mesh, size_t idx) {
+        bool ok = anySkin && mesh.skinIdx.size() == mesh.vertices.size() * 4 &&
+                  mesh.skinW.size() == mesh.skinIdx.size() &&
+                  idx * 4 + 3 < mesh.skinIdx.size();
+        if (!ok) {
+            for (int k = 0; k < 8; ++k) skinFlat.push_back(0.f);
+            return;
+        }
+        for (int k = 0; k < 4; ++k)
+            skinFlat.push_back((float)mesh.skinIdx[idx * 4 + k]);
+        for (int k = 0; k < 4; ++k)
+            skinFlat.push_back(mesh.skinW[idx * 4 + k]);
+    };
 
     for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
         meshOffsets_[i] = totalVerts;
@@ -997,16 +1040,19 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                     flatData.push_back(v.u);
                     flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
                     flatData.push_back(v.nz);
+                    if (anySkin) pushSkin(mesh, idx);
                 }
             }
         } else {
             // 无索引, 直接按顶点顺序
             meshCounts_[i] = (int)mesh.vertices.size();
-            for (auto& v : mesh.vertices) {
+            for (size_t vi = 0; vi < mesh.vertices.size(); ++vi) {
+                auto& v = mesh.vertices[vi];
                 flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
                 flatData.push_back(v.u);
                 flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
                 flatData.push_back(v.nz);
+                if (anySkin) pushSkin(mesh, vi);
             }
         }
         totalVerts += meshCounts_[i];
@@ -1021,6 +1067,12 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         : createStructBuf(16, flatData.size() / 4, flatData.data(), true, false);
     if (gpu_->meshVerts.buf)
         gpu_->meshVerts.srv = createStructSrv(gpu_->meshVerts.buf, 16);
+    if (!anySkin || skinFlat.size() < 8) skinFlat.assign(8, 0.f);
+    gpu_->skinVB.release();
+    gpu_->skinVB.buf = createStructBuf(16, skinFlat.size() / 4, skinFlat.data(),
+                                       true, false);
+    if (gpu_->skinVB.buf)
+        gpu_->skinVB.srv = createStructSrv(gpu_->skinVB.buf, 16);
 
     // 创建/更新meshInfo缓冲(int4[64] — 动态类型) + 非均匀变体偏移表(t11)
     int info[kMaxParticleTypes * 4] = {};
@@ -1092,6 +1144,260 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
             dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n", i, meshOffsets_[i], meshCounts_[i]);
     }
     dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
+}
+
+void ParticleSystem::setGpuSkin(int type, const GpuSkinAsset* asset,
+                                const float* rootColMajor, bool autoPlay) {
+    if (!gpu_ || type < 0 || type >= kMaxParticleTypes) return;
+    // 鱼群/鱼类扩展的动画在 vs_fish_*。骨骼数据写进来会占掉绑定顶点。
+    if (ParticleRegistry::instance().behaviorOf(type) == 6)
+        asset = nullptr;
+    auto& slot = gpu_->skinGpu[type];
+    slot.nodes.release();
+    slot.meshes.release();
+    slot.keys.release();
+    skinClock_[type] = SkinClock{};
+    if (!asset || !asset->valid() || !g_dx11.device) return;
+    auto upload = [](ID3D11Buffer*& buf, ID3D11ShaderResourceView*& srv,
+                     size_t stride, size_t count, const void* data) {
+        buf = createStructBuf(stride, count, data, true, false);
+        if (buf) srv = createStructSrv(buf, (UINT)stride);
+        return buf && srv;
+    };
+    if (!upload(slot.nodes.buf, slot.nodes.srv, sizeof(SkinNodeGpu),
+                asset->nodes.size(), asset->nodes.data()))
+        return;
+    SkinMeshGpu dummyMesh{};
+    const void* meshPtr = asset->meshes.empty() ? (const void*)&dummyMesh
+                                                 : asset->meshes.data();
+    size_t meshN = asset->meshes.empty() ? 1 : asset->meshes.size();
+    if (!upload(slot.meshes.buf, slot.meshes.srv, sizeof(SkinMeshGpu), meshN, meshPtr)) {
+        slot.nodes.release();
+        return;
+    }
+    float z4[4] = {};
+    const void* keyPtr = asset->keys.size() >= 4 ? asset->keys.data() : (const void*)z4;
+    size_t keyN = asset->keys.size() >= 4 ? asset->keys.size() / 4 : 1;
+    if (!upload(slot.keys.buf, slot.keys.srv, 16, keyN, keyPtr)) {
+        slot.nodes.release();
+        slot.meshes.release();
+        return;
+    }
+    SkinClock& c = skinClock_[type];
+    c.active = true;
+    c.autoPlay = autoPlay;
+    c.loop = true;
+    c.nodeCount = asset->nodeCount;
+    c.meshCount = asset->meshCount;
+    c.matrixCount = asset->matrixCount;
+    c.clips.resize(asset->clips.size());
+    for (size_t i = 0; i < asset->clips.size(); ++i) {
+        c.clips[i].frame0 = asset->clips[i].frame0;
+        c.clips[i].frameCount = asset->clips[i].frameCount;
+        c.clips[i].duration = asset->clips[i].duration;
+        c.clips[i].fps = asset->clips[i].fps;
+    }
+    if (rootColMajor) memcpy(c.root, rootColMajor, sizeof(c.root));
+}
+
+void ParticleSystem::setGpuSkinTime(int type, int clip, float timeSec, bool loop) {
+    if (type < 0 || type >= kMaxParticleTypes) return;
+    SkinClock& c = skinClock_[type];
+    if (!c.active || c.clips.empty()) return;
+    if (clip < 0) clip = 0;
+    if (clip >= (int)c.clips.size()) clip = (int)c.clips.size() - 1;
+    c.clip = clip;
+    c.loop = loop;
+    float dur = c.clips[(size_t)c.clip].duration;
+    if (dur > 1e-6f) {
+        if (loop) {
+            timeSec = std::fmod(timeSec, dur);
+            if (timeSec < 0) timeSec += dur;
+        } else {
+            if (timeSec < 0) timeSec = 0;
+            if (timeSec > dur) timeSec = dur;
+        }
+    } else {
+        timeSec = 0;
+    }
+    c.time = timeSec;
+}
+
+void ParticleSystem::tickGpuSkin(float dt) {
+    for (int t = 0; t < kMaxParticleTypes; ++t) {
+        SkinClock& c = skinClock_[t];
+        if (!c.active || !c.autoPlay || c.clips.empty()) continue;
+        if (c.clip < 0 || c.clip >= (int)c.clips.size()) continue;
+        float dur = c.clips[(size_t)c.clip].duration;
+        if (dur <= 1e-6f) continue;
+        c.time += dt;
+        if (c.loop) {
+            c.time = std::fmod(c.time, dur);
+            if (c.time < 0) c.time += dur;
+        } else if (c.time > dur) {
+            c.time = dur;
+        } else if (c.time < 0) {
+            c.time = 0;
+        }
+    }
+}
+
+void ParticleSystem::dispatchGpuSkin() {
+    if (!gpu_ || !g_dx11.device || !g_dx11.context) return;
+    auto* ctx = g_dx11.context;
+    ID3D11ShaderResourceView* unbindSrv = nullptr;
+    ctx->VSSetShaderResources(dxb::kTMeshSkin, 1, &unbindSrv);
+    ctx->VSSetShaderResources(dxb::kTBonePalette, 1, &unbindSrv);
+
+    struct SkinPoseCB {
+        int32_t nodeCount, meshCount, frame0, frameCount;
+        float time, fps, duration, pad0;
+        int32_t row, doLoop, matrixCount, pad2;
+        float r0[4], r1[4], r2[4], r3[4];
+    };
+    static_assert(sizeof(SkinPoseCB) == 112, "SkinPoseCB");
+
+    auto ensureBone = [&](int matrixCount) {
+        int needW = std::max(4, matrixCount * 4);
+        if (gpu_->boneTex && gpu_->boneTexW >= needW && gpu_->boneSrv && gpu_->boneUav)
+            return true;
+        SAFE_RELEASE(gpu_->boneUav);
+        SAFE_RELEASE(gpu_->boneSrv);
+        SAFE_RELEASE(gpu_->boneTex);
+        gpu_->boneTexW = 0;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)needW;
+        td.Height = (UINT)kMaxParticleTypes;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &gpu_->boneTex)))
+            return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = td.Format;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = td.Format;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(gpu_->boneTex, &sd, &gpu_->boneSrv)) ||
+            FAILED(g_dx11.device->CreateUnorderedAccessView(gpu_->boneTex, &ud, &gpu_->boneUav))) {
+            SAFE_RELEASE(gpu_->boneUav);
+            SAFE_RELEASE(gpu_->boneSrv);
+            SAFE_RELEASE(gpu_->boneTex);
+            return false;
+        }
+        gpu_->boneTexW = needW;
+        float zero[4] = {};
+        ctx->ClearUnorderedAccessViewFloat(gpu_->boneUav, zero);
+        return true;
+    };
+    auto ensureWorlds = [&](int nodeCount) {
+        int need = std::max(4, nodeCount * 4);
+        if (gpu_->skinWorlds.uav && gpu_->skinWorldCap >= need) return true;
+        gpu_->skinWorlds.release();
+        gpu_->skinWorldCap = 0;
+        gpu_->skinWorlds.buf = createStructBuf(16, (size_t)need, nullptr, false, true);
+        if (!gpu_->skinWorlds.buf) return false;
+        gpu_->skinWorlds.uav = createStructUav(gpu_->skinWorlds.buf, 16);
+        if (!gpu_->skinWorlds.uav) {
+            gpu_->skinWorlds.release();
+            return false;
+        }
+        gpu_->skinWorldCap = need;
+        return true;
+    };
+
+    if (!gpu_->cbSkinVS) gpu_->cbSkinVS = createCb(sizeof(int32_t) * kMaxParticleTypes * 4);
+
+    int32_t info[kMaxParticleTypes * 4] = {};
+    int maxM = 1;
+    bool any = false;
+    for (int t = 0; t < kMaxParticleTypes; ++t) {
+        if (!skinClock_[t].active) continue;
+        // 行为域6是 VS 体轴动画, 不进骨骼调色板
+        if (ParticleRegistry::instance().behaviorOf(t) == 6) continue;
+        any = true;
+        if (skinClock_[t].matrixCount > maxM) maxM = skinClock_[t].matrixCount;
+    }
+    // 没有骨骼类型(纯鱼群/jpg)时不编译姿态CS、不建骨骼纹理、不绑 t19/t38。
+    // 鱼pass的 VS 只读 mesh 绑定顶点。b3 仍上传全零, 避免未绑定常量是垃圾值。
+    if (any) {
+        if (!gpu_->csSkin && !gpu_->csSkinTried) {
+            gpu_->csSkinTried = true;
+            if (!compileCSFrom("hlsl/particle/cs_skin_pose.hlsl", &gpu_->csSkin))
+                dbgPrint("[particles] cs_skin_pose 编译失败\n");
+        }
+        if (!gpu_->cbSkinCS) gpu_->cbSkinCS = createCb(sizeof(SkinPoseCB));
+        if (gpu_->csSkin && gpu_->cbSkinCS && ensureBone(maxM)) {
+            for (int t = 0; t < kMaxParticleTypes; ++t) {
+                SkinClock& c = skinClock_[t];
+                auto& slot = gpu_->skinGpu[t];
+                if (!c.active || c.clips.empty() || !slot.nodes.srv || !slot.meshes.srv ||
+                    !slot.keys.srv)
+                    continue;
+                if (ParticleRegistry::instance().behaviorOf(t) == 6) continue;
+                if (c.clip < 0 || c.clip >= (int)c.clips.size()) c.clip = 0;
+                if (!ensureWorlds(c.nodeCount)) continue;
+                const SkinClipClock& cl = c.clips[(size_t)c.clip];
+                SkinPoseCB cb{};
+                cb.nodeCount = c.nodeCount;
+                cb.meshCount = c.meshCount;
+                cb.frame0 = cl.frame0;
+                cb.frameCount = cl.frameCount;
+                cb.time = c.time;
+                cb.fps = cl.fps;
+                cb.duration = cl.duration;
+                cb.row = t;
+                cb.doLoop = c.loop ? 1 : 0;
+                cb.matrixCount = c.matrixCount;
+                memcpy(cb.r0, c.root + 0, 16);
+                memcpy(cb.r1, c.root + 4, 16);
+                memcpy(cb.r2, c.root + 8, 16);
+                memcpy(cb.r3, c.root + 12, 16);
+                uploadCb(gpu_->cbSkinCS, &cb, sizeof(cb));
+                ctx->CSSetShader(gpu_->csSkin, nullptr, 0);
+                ctx->CSSetConstantBuffers(0, 1, &gpu_->cbSkinCS);
+                ID3D11ShaderResourceView* srvs[3] = {slot.nodes.srv, slot.meshes.srv, slot.keys.srv};
+                ctx->CSSetShaderResources(0, 3, srvs);
+                ID3D11UnorderedAccessView* uavs[2] = {gpu_->boneUav, gpu_->skinWorlds.uav};
+                UINT counts[2] = {0, 0};
+                ctx->CSSetUnorderedAccessViews(0, 2, uavs, counts);
+                ctx->Dispatch(1, 1, 1);
+                info[t * 4 + 0] = 1;
+                info[t * 4 + 1] = c.matrixCount;
+                info[t * 4 + 2] = t;
+                info[t * 4 + 3] = 1;
+            }
+            ID3D11UnorderedAccessView* noUav[2] = {};
+            UINT counts[2] = {0, 0};
+            ctx->CSSetUnorderedAccessViews(0, 2, noUav, counts);
+            ID3D11ShaderResourceView* noSrv[3] = {};
+            ctx->CSSetShaderResources(0, 3, noSrv);
+            ID3D11Buffer* noCb = nullptr;
+            ctx->CSSetConstantBuffers(0, 1, &noCb);
+            ctx->CSSetShader(nullptr, nullptr, 0);
+        }
+    }
+    if (gpu_->cbSkinVS) {
+        uploadCb(gpu_->cbSkinVS, info, sizeof(info));
+        ctx->VSSetConstantBuffers(3, 1, &gpu_->cbSkinVS);
+    }
+    if (any) {
+        if (!gpu_->skinVB.srv) {
+            float z[8] = {};
+            gpu_->skinVB.buf = createStructBuf(16, 2, z, true, false);
+            if (gpu_->skinVB.buf)
+                gpu_->skinVB.srv = createStructSrv(gpu_->skinVB.buf, 16);
+        }
+        if (gpu_->skinVB.srv)
+            ctx->VSSetShaderResources(dxb::kTMeshSkin, 1, &gpu_->skinVB.srv);
+        if (gpu_->boneSrv)
+            ctx->VSSetShaderResources(dxb::kTBonePalette, 1, &gpu_->boneSrv);
+    }
 }
 
 // ============================================================================
@@ -2195,6 +2501,7 @@ void ParticleSystem::update(float dt) {
     // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
     env_.deltaTime = dt;
     env_.time += dt;
+    tickGpuSkin(dt);
 
     // ---- #2328 异步回读消费: 已完成槽即时Map刷新CPU快照(零阻塞;
     //      积压帧query未完成自然空过, 快照数据不冻结) ----
@@ -2356,7 +2663,10 @@ void ParticleSystem::update(float dt) {
             ctx->CSSetShader(nullptr, nullptr, 0);
         }
         const std::vector<float>& batch = entry.items;
-        if (!batch.empty() && gpu_->csLuaSpawn && gpu_->luaSpawnStage.buf) {
+        if (!batch.empty() && (!gpu_->csLuaSpawn || !gpu_->luaSpawnStage.buf)) {
+            std::lock_guard<std::mutex> lk(luaSpawnMtx_);
+            luaSpawnPending_.insert(luaSpawnPending_.begin(), std::move(entry));
+        } else if (!batch.empty() && gpu_->csLuaSpawn && gpu_->luaSpawnStage.buf) {
             int cnt = (int)(batch.size() / 20);
             if (cnt > 2048) cnt = 2048;
             uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};

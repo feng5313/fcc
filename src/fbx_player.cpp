@@ -12,7 +12,7 @@
 //                  渲染走 vs/fs_particle_mesh 粒子管线(与鱼/鸟/扩展模型
 //                  同一条链), 粒子RT直通叠加在黑底图上。
 //   背景:         1x1 clearColor 纹理当图片(viewer.textureId)。
-// 暂不支持骨骼动画 — bind pose 显示; 播放控制API空转保留RPC/面板兼容。
+// 骨骼动画在 GPU 上播放; 本文件只提交绑定空间顶点、权重和时钟。
 // 原gpuscene查看器渲染管线(主设备直渲/adopt/帧双缓冲/PBO回读)已删除;
 // 文件尾部保留缩略图/离屏渲染(worker路径, 与查看器显示解耦)。
 // ============================================================================
@@ -74,12 +74,13 @@ struct FbxPlayer::Impl {
   std::unique_ptr<fbx::FbxSceneData> scene;
   std::string loadedPath;
 
-  // ---- 播放状态（动画暂不支持 — 仅保留API状态量）----
+  // ---- 播放状态 ----
   double time = 0;
   bool paused = false;
   double speed = 1.0;
   bool loop = true;
   int curAnim = -1;
+  bool gpuSkin = false;
 
   // ---- 粒子注入 ----
   bool injected = false;        // 注入完成(粒子在场, 背景图就绪)
@@ -174,11 +175,21 @@ struct FbxPlayer::Impl {
   // dist仅作缩放比例基准: size = fitSize × fitDist/dist, fitDist≡1）
   // ------------------------------------------------------------------
   void fitCamera() {
-    // 归一化基准: 全部mesh世界bounds(已含蒙皮bind姿态) — 各轴取max跨度=1
+    // 有动画时用加载器的 bind 蒙皮 AABB。逐顶点乘 geometryToWorld
+    // 对带权重的 FBX 不是蒙皮位置。
     float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
     float bxx = -1e30f, byx = -1e30f, bzx = -1e30f;
     bool any = false;
-    for (const auto& m : scene->meshes) {
+    if (!scene->animations.empty()) {
+      bxn = scene->boundsMin.x; byn = scene->boundsMin.y; bzn = scene->boundsMin.z;
+      bxx = scene->boundsMax.x; byx = scene->boundsMax.y; bzx = scene->boundsMax.z;
+      float span = std::max({bxx - bxn, byx - byn, bzx - bzn, 0.f});
+      any = span > 1e-5f;
+    }
+    if (!any) {
+      bxn = 1e30f; byn = 1e30f; bzn = 1e30f;
+      bxx = -1e30f; byx = -1e30f; bzx = -1e30f;
+      for (const auto& m : scene->meshes) {
       if (m.vertexCount == 0 || m.px.empty()) continue;
       const size_t n = std::min<size_t>(m.vertexCount, m.px.size());
       const size_t stride = std::max<size_t>(n / 16384, 1);
@@ -190,6 +201,7 @@ struct FbxPlayer::Impl {
         bzn = std::min(bzn, p.z); bzx = std::max(bzx, p.z);
         any = true;
       }
+    }
     }
     if (!any) {  // 退化: 无几何
       normCenter = {0, 0, 0}; normScale = 1;
@@ -270,6 +282,19 @@ struct FbxPlayer::Impl {
       if (reg.defineVariant(type, texBase + (int)gi, vn, vn, vn, {}) < 0)
         return false;
     }
+    particles::publishGpuSkin(ptype, nullptr, nullptr, false);
+    gpuSkin = false;
+
+    particles::GpuSkinAsset skinAsset;
+    float skinRoot[16];
+    bool useSkin = false;
+    const int skinNodes = (int)scene->nodes.size();
+    if (!scene->animations.empty() &&
+        particles::buildGpuSkinAsset(*scene, skinAsset)) {
+      particles::skinRootFromBounds(normCenter.x, normCenter.y, normCenter.z,
+                                    normScale, 0, false, skinRoot);
+      useSkin = true;
+    }
 
     // 2) mesh构建: 材质组 → 全局归一化多变体顶点流(uvRaw — 原生UV透传)
     std::vector<particles::FbxMeshVarResult> builds;
@@ -291,30 +316,68 @@ struct FbxPlayer::Impl {
           for (size_t t = 0; t < nTris; ++t) {
             for (int k = 0; k < 3; ++k) {
               size_t i = t * 3 + k;
-              fbxm::Vec3 p = fbxm::mat4TransformPoint(
-                  m.geometryToWorld, {m.px[i], m.py[i], m.pz[i]});
-              fbxm::Vec3 nn = fbxm::mat4TransformDir(
-                  m.geometryToWorld,
-                  {m.nx.empty() ? 0.f : m.nx[i],
-                   m.ny.empty() ? 0.f : m.ny[i],
-                   m.nz.empty() ? 1.f : m.nz[i]});
-              float nl = std::sqrt(nn.x * nn.x + nn.y * nn.y + nn.z * nn.z);
-              if (nl > 1e-9f) { nn.x /= nl; nn.y /= nl; nn.z /= nl; }
+              float px, py, pz, nx, ny, nz;
+              uint16_t bi[4] = {};
+              float bw[4] = {};
+              if (useSkin) {
+                px = m.px[i]; py = m.py[i]; pz = m.pz[i];
+                nx = m.nx.empty() ? 0.f : m.nx[i];
+                ny = m.ny.empty() ? 0.f : m.ny[i];
+                nz = m.nz.empty() ? 1.f : m.nz[i];
+                bool weighted = m.skinned && !m.boneIdx.empty() &&
+                                m.boneIdx.size() >= (i + 1) * 4 &&
+                                m.boneW.size() >= (i + 1) * 4;
+                float wsum = 0;
+                if (weighted) {
+                  for (int b = 0; b < 4; ++b) {
+                    bi[b] = m.boneIdx[i * 4 + b];
+                    bw[b] = m.boneW[i * 4 + b];
+                    wsum += bw[b];
+                  }
+                }
+                if (!weighted || wsum < 1e-6f) {
+                  bi[0] = (uint16_t)(skinNodes + (int)mi);
+                  bi[1] = bi[2] = bi[3] = 0;
+                  bw[0] = 1.f; bw[1] = bw[2] = bw[3] = 0.f;
+                }
+              } else {
+                fbxm::Vec3 p = fbxm::mat4TransformPoint(
+                    m.geometryToWorld, {m.px[i], m.py[i], m.pz[i]});
+                fbxm::Vec3 nn = fbxm::mat4TransformDir(
+                    m.geometryToWorld,
+                    {m.nx.empty() ? 0.f : m.nx[i],
+                     m.ny.empty() ? 0.f : m.ny[i],
+                     m.nz.empty() ? 1.f : m.nz[i]});
+                px = (p.x - normCenter.x) * normScale;
+                py = (p.y - normCenter.y) * normScale;
+                pz = (p.z - normCenter.z) * normScale;
+                nx = nn.x; ny = nn.y; nz = nn.z;
+              }
+              float nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+              if (nl > 1e-9f) { nx /= nl; ny /= nl; nz /= nl; }
               // KHR_texture_transform: 采样前UV仿射(材质uvXf, 组内一致)
               float uu = m.u.empty() ? 0.f : m.u[i];
               float vv = m.v.empty() ? 0.f : m.v[i];
-              if (grp.hasUvXf) {
+              if (grp.tex < 0) {
+                // 纯色 1x1 槽。模型 UV 常为常量 (0,1)，落在纹素边界=采到槽外黑边。
+                uu = 0.5f;
+                vv = 0.5f;
+              } else if (grp.hasUvXf) {
                 float nu = grp.uvXf[0] * uu + grp.uvXf[1] * vv + grp.uvXf[2];
                 vv = grp.uvXf[3] * uu + grp.uvXf[4] * vv + grp.uvXf[5];
                 uu = nu;
               }
               particles::MeshVertex mv;
-              mv.x = (p.x - normCenter.x) * normScale;
-              mv.y = (p.y - normCenter.y) * normScale;
-              mv.z = (p.z - normCenter.z) * normScale;
+              mv.x = px; mv.y = py; mv.z = pz;
               mv.u = uu; mv.v = vv;
-              mv.nx = nn.x; mv.ny = nn.y; mv.nz = nn.z;
+              mv.nx = nx; mv.ny = ny; mv.nz = nz;
               vo.verts.push_back(mv);
+              if (useSkin) {
+                for (int b = 0; b < 4; ++b) {
+                  vo.skinIdx.push_back(bi[b]);
+                  vo.skinW.push_back(bw[b]);
+                }
+              }
             }
           }
         }
@@ -393,6 +456,12 @@ struct FbxPlayer::Impl {
     }
 
     // 6) 首批钉住粒子
+    if (useSkin) {
+      particles::publishGpuSkin(ptype, &skinAsset, skinRoot, false);
+      int clip = curAnim >= 0 ? curAnim : 0;
+      particles::publishGpuSkinTime(ptype, clip, (float)time, loop);
+      gpuSkin = true;
+    }
     resendParticles(true);
     injected = true;
     if (!bgTex) rebuildBgTex();
@@ -437,14 +506,24 @@ struct FbxPlayer::Impl {
     items.reserve(groups.size() * 20);
     for (size_t gi = 0; gi < groups.size(); ++gi) {
       float a = groups[gi].alpha;
+      // 纯色材质：extra2.z = RGB8 打包，extra2.w = 1。网格着色直接拿它当反照率。
+      float packed = 0.f, solid = 0.f;
+      if (groups[gi].tex < 0) {
+        const float* bc = groups[gi].baseColor;
+        uint32_t r8 = (uint32_t)(fbxm::clampf(bc[0], 0.f, 1.f) * 255.f + 0.5f);
+        uint32_t g8 = (uint32_t)(fbxm::clampf(bc[1], 0.f, 1.f) * 255.f + 0.5f);
+        uint32_t b8 = (uint32_t)(fbxm::clampf(bc[2], 0.f, 1.f) * 255.f + 0.5f);
+        packed = (float)(r8 | (g8 << 8) | (b8 << 16));
+        solid = 1.f;
+      }
       // 20f/项: pos(xyz,size) vel(0,0,0,life) misc(type,variant,emitter,tag)
-      //         flags(pin,hue,light,alpha) fx(yaw,pitch,0,0)
+      //         flags(pin,hue,light,alpha) fx(yaw,pitch,rgb,solid)
       float it[20] = {offX, offY, 0, size,
                       0, 0, 0, 1e9f,
                       (float)ptype, (float)gi, (float)emitId,
                       (float)kViewerTag,
                       1, -1, 1, a,
-                      cam.yaw, cam.pitch, 0, 0};
+                      cam.yaw, cam.pitch, packed, solid};
       items.insert(items.end(), it, it + 20);
     }
     std::vector<int> clear{ptype};
@@ -464,7 +543,9 @@ struct FbxPlayer::Impl {
   // ------------------------------------------------------------------
   void consumeScene() {
     time = 0;
-    curAnim = -1;   // 暂不支持骨骼动画 — bind pose
+    paused = false;
+    loop = true;
+    curAnim = scene->animations.empty() ? -1 : 0;
     // 材质内容签名分组: glb/gltf每prim独立材质条目(material值=prim序),
     // 按内容(贴图+baseColor位+uvXf位)去重合组 — 鸽子glb 10材质→10组
     groups.clear();
@@ -584,6 +665,9 @@ void FbxPlayer::unload() {
   I.stopWorker();
   // 杀查看器粒子（类型/槽段保留复用 — registerType同名容量自适应）
   I.killViewerParticles();
+  if (I.ptype >= 0)
+    particles::publishGpuSkin(I.ptype, nullptr, nullptr, false);
+  I.gpuSkin = false;
   I.scene.reset();
   I.loadedPath.clear();
   I.injected = false;
@@ -651,6 +735,24 @@ bool FbxPlayer::update(double dtSeconds) {
     }
     I.needResend = true;
   }
+  if (I.injected && I.gpuSkin && I.curAnim >= 0 && I.scene &&
+      I.curAnim < (int)I.scene->animations.size()) {
+    if (!I.paused) {
+      double dur = I.scene->animations[(size_t)I.curAnim].duration;
+      I.time += dtSeconds * I.speed;
+      if (dur > 1e-8) {
+        if (I.loop) {
+          I.time = std::fmod(I.time, dur);
+          if (I.time < 0) I.time += dur;
+        } else if (I.time > dur) {
+          I.time = dur;
+        } else if (I.time < 0) {
+          I.time = 0;
+        }
+      }
+    }
+    particles::publishGpuSkinTime(I.ptype, I.curAnim, (float)I.time, I.loop);
+  }
   // 姿态重发: 显式请求 或 自动旋转2°步进(30fps等效节流)
   int rotStep = (int)(I.cam.yaw / fbxm::radians(2.0f));
   if (I.injected &&
@@ -675,21 +777,59 @@ bool FbxPlayer::isAnimated() const {
 bool FbxPlayer::isLoaded() const { return m_impl->scene != nullptr; }
 void FbxPlayer::reset() { unload(); }
 
-// ---- 播放控制（动画暂不支持 — 空转保留RPC/面板兼容）----
+// ---- 播放控制 ----
 void FbxPlayer::setPaused(bool p) { m_impl->paused = p; }
 bool FbxPlayer::isPaused() const { return m_impl->paused; }
 void FbxPlayer::setSpeed(double s) {
   m_impl->speed = s < 0.25 ? 0.25 : (s > 4.0 ? 4.0 : s);
 }
 double FbxPlayer::getSpeed() const { return m_impl->speed; }
-void FbxPlayer::setLoop(bool on) { m_impl->loop = on; }
+void FbxPlayer::setLoop(bool on) {
+  m_impl->loop = on;
+  if (m_impl->gpuSkin && m_impl->curAnim >= 0)
+    particles::publishGpuSkinTime(m_impl->ptype, m_impl->curAnim,
+                                  (float)m_impl->time, on);
+}
 bool FbxPlayer::isLooped() const { return m_impl->loop; }
-double FbxPlayer::duration() const { return 0; }
-double FbxPlayer::position() const { return 0; }
-void FbxPlayer::seek(double) {}
-void FbxPlayer::stepFrame(int) {}
-int FbxPlayer::currentFrame() const { return 0; }
-int FbxPlayer::totalFrames() const { return 1; }
+double FbxPlayer::duration() const {
+  const Impl& I = *m_impl;
+  if (!I.scene || I.curAnim < 0 || I.curAnim >= (int)I.scene->animations.size())
+    return 0;
+  return I.scene->animations[(size_t)I.curAnim].duration;
+}
+double FbxPlayer::position() const { return m_impl->time; }
+void FbxPlayer::seek(double t) {
+  Impl& I = *m_impl;
+  if (t < 0) t = 0;
+  double dur = duration();
+  if (dur > 0 && t > dur) t = dur;
+  I.time = t;
+  if (I.gpuSkin && I.curAnim >= 0)
+    particles::publishGpuSkinTime(I.ptype, I.curAnim, (float)I.time, I.loop);
+}
+void FbxPlayer::stepFrame(int dir) {
+  if (dir == 0) return;
+  double t = position() + (double)dir / 30.0;
+  double dur = duration();
+  if (m_impl->loop && dur > 1e-8) {
+    t = std::fmod(t, dur);
+    if (t < 0) t += dur;
+  }
+  seek(t);
+}
+int FbxPlayer::currentFrame() const {
+  int tot = totalFrames();
+  int f = (int)(position() * 30.0);
+  if (f < 0) f = 0;
+  if (tot > 0 && f >= tot) f = tot - 1;
+  return f;
+}
+int FbxPlayer::totalFrames() const {
+  double d = duration();
+  if (d <= 0) return 1;
+  int n = (int)(d * 30.0 + 0.5);
+  return n > 0 ? n : 1;
+}
 
 // ---- 模型信息 ----
 int FbxPlayer::meshCount() const {
@@ -716,8 +856,21 @@ const char* FbxPlayer::animName(int i) const {
     return nullptr;
   return m_impl->scene->animations[i].name.c_str();
 }
-void FbxPlayer::selectAnim(int) {}
-int FbxPlayer::currentAnim() const { return -1; }
+void FbxPlayer::selectAnim(int i) {
+  Impl& I = *m_impl;
+  if (!I.scene || I.scene->animations.empty()) {
+    I.curAnim = -1;
+    return;
+  }
+  if (i < 0) i = 0;
+  if (i >= (int)I.scene->animations.size())
+    i = (int)I.scene->animations.size() - 1;
+  I.curAnim = i;
+  I.time = 0;
+  if (I.gpuSkin)
+    particles::publishGpuSkinTime(I.ptype, I.curAnim, 0.f, I.loop);
+}
+int FbxPlayer::currentAnim() const { return m_impl->curAnim; }
 
 // ---- 相机 ----
 void FbxPlayer::setAutoRotate(bool on) { m_impl->autoRotate = on; }
