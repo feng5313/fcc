@@ -733,6 +733,162 @@ static void setupDebugInfoQueue(ID3D11Device* rawDev) {
     }
 }
 
+// ============================================================================
+// (#2354/#2361) gpuDbg — GPU 段计时基建
+// D3D11 timestamp query 全异步: Begin/End 各入队一个 TIMESTAMP (End 即
+// 记录, 无需 Begin 方法), DISJOINT 每帧一窗供频率换算+时钟连续性校验;
+// 收割只轮询 DISJOINT (窗尾入队, 完成则窗内 timestamp 必已完成 — GPU
+// 顺序执行), 一次读全槽。ring4 吸收 GPU 深队列延迟 (Intel Present 阻塞
+// 85-94% 帧时间场景实测时间戳在 Present 前入队, 3 帧余量足够); 超时未
+// 收割 entry 直接重置复用 (query 重入队合法, 旧数据作废, 计数不洪水)。
+// 设备级错误 (GetData 失败/Disjoint=时钟跳变) entry 丢弃 — 诊断值不死等。
+// ============================================================================
+namespace {
+struct GpuDbgEntry {
+    ID3D11Query* dj = nullptr;             // 每帧 DISJOINT 频率窗
+    ID3D11Query* tb[GPU_DBG_SLOTS] = {};   // 段首 timestamp
+    ID3D11Query* te[GPU_DBG_SLOTS] = {};   // 段尾 timestamp
+    uint8_t st[GPU_DBG_SLOTS] = {};        // 0=空 1=begun 2=ended
+    bool djBegun = false;                  // 本帧窗已 Begin
+    bool closed = false;                   // 窗已 End (帧界), 待收割
+    bool collected = false;                // 已收割/已丢弃
+};
+GpuDbgEntry s_gpuDbgRing[GPU_DBG_RING];
+int s_gpuDbgWr = 0;                 // 当前写入 entry
+bool s_gpuDbgPool = false;          // query 池已建
+bool s_gpuDbgFailed = false;        // CreateQuery 失败 → 永久 no-op
+double s_gpuDbgMs[GPU_DBG_SLOTS] =
+    { -1, -1, -1, -1, -1, -1, -1, -1 };  // 最近收割值 (-1=无数据)
+unsigned s_gpuDbgDropped = 0;       // ring 满重置丢帧计数
+char s_gpuDbgNames[GPU_DBG_SLOTS][24] = {};
+bool s_gpuDbgNamed[GPU_DBG_SLOTS] = {};
+
+const char* kGpuDbgSlotDesc[GPU_DBG_SLOTS] = {
+    "particle_render", "fxaa", "sb_solver", "water_sim",
+    "sky_micro", "atmos_comp", "fs_rt_chain", "rt_clear_procedural",
+};
+
+void gpuDbgReleasePool() {
+    for (auto& e : s_gpuDbgRing) {
+        if (e.dj) { e.dj->Release(); e.dj = nullptr; }
+        for (int i = 0; i < GPU_DBG_SLOTS; i++) {
+            if (e.tb[i]) { e.tb[i]->Release(); e.tb[i] = nullptr; }
+            if (e.te[i]) { e.te[i]->Release(); e.te[i] = nullptr; }
+        }
+        memset(e.st, 0, sizeof e.st);
+        e.djBegun = e.closed = e.collected = false;
+    }
+    s_gpuDbgPool = s_gpuDbgFailed = false;
+    s_gpuDbgWr = 0;
+}
+}  // namespace
+
+void gpuDbgRegister(int slot, const char* name) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || !name) return;
+    if (s_gpuDbgNamed[slot]) return;   // 幂等
+    s_gpuDbgNamed[slot] = true;
+    strncpy(s_gpuDbgNames[slot], name, sizeof(s_gpuDbgNames[slot]) - 1);
+    dbgPrint("[gpuDbg] slot%d 注册: %s (槽表默认名: %s)\n",
+             slot, s_gpuDbgNames[slot], kGpuDbgSlotDesc[slot]);
+}
+
+void gpuDbgBegin(int slot) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || s_gpuDbgFailed ||
+        !g_dx11.context)
+        return;
+    if (!s_gpuDbgPool) {
+        // 惰性建池 (首次 Begin=主渲染线程, Create* 归 owner 铁律 #2217)
+        s_gpuDbgPool = true;
+        D3D11_QUERY_DESC ts = {};
+        ts.Query = D3D11_QUERY_TIMESTAMP;
+        D3D11_QUERY_DESC dj = {};
+        dj.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        for (auto& e : s_gpuDbgRing) {
+            if (FAILED(g_dx11.device->CreateQuery(&dj, &e.dj))) {
+                gpuDbgReleasePool();
+                s_gpuDbgFailed = true;
+                dbgPrint("[gpuDbg] CreateQuery(DISJOINT) 失败 → 基建禁用\n");
+                return;
+            }
+            for (int i = 0; i < GPU_DBG_SLOTS; i++) {
+                if (FAILED(g_dx11.device->CreateQuery(&ts, &e.tb[i])) ||
+                    FAILED(g_dx11.device->CreateQuery(&ts, &e.te[i]))) {
+                    gpuDbgReleasePool();
+                    s_gpuDbgFailed = true;
+                    dbgPrint("[gpuDbg] CreateQuery(TIMESTAMP) 失败 → 基建禁用\n");
+                    return;
+                }
+            }
+        }
+        dbgPrint("[gpuDbg] query 池就绪: %d槽×%d环 (%d query)\n",
+                 GPU_DBG_SLOTS, GPU_DBG_RING,
+                 GPU_DBG_RING * (1 + GPU_DBG_SLOTS * 2));
+    }
+    GpuDbgEntry& e = s_gpuDbgRing[s_gpuDbgWr];
+    if (!e.djBegun) {                      // 本帧首个段: 开 DISJOINT 窗
+        g_dx11.context->Begin(e.dj);
+        e.djBegun = true;
+    }
+    if (e.st[slot] == 0) {                 // 首对生效, 重复忽略
+        g_dx11.context->End(e.tb[slot]);
+        e.st[slot] = 1;
+    }
+}
+
+void gpuDbgEnd(int slot) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || s_gpuDbgFailed ||
+        !g_dx11.context)
+        return;
+    GpuDbgEntry& e = s_gpuDbgRing[s_gpuDbgWr];
+    if (e.st[slot] == 1) {
+        g_dx11.context->End(e.te[slot]);
+        e.st[slot] = 2;
+    }
+}
+
+void gpuDbgPoll() {
+    if (s_gpuDbgFailed || !s_gpuDbgPool || !g_dx11.context) return;
+    // A) 帧界: 关闭当前写入 entry 的 DISJOINT 窗, 推进 ring
+    GpuDbgEntry& wr = s_gpuDbgRing[s_gpuDbgWr];
+    if (wr.djBegun) {
+        g_dx11.context->End(wr.dj);
+        wr.closed = true;
+        s_gpuDbgWr = (s_gpuDbgWr + 1) % GPU_DBG_RING;
+        GpuDbgEntry& nx = s_gpuDbgRing[s_gpuDbgWr];
+        if (nx.djBegun && !nx.collected) {
+            // GPU 落后超 ring 深度: 该 entry 数据作废重置 (首次+每256次报告)
+            s_gpuDbgDropped++;
+            if (s_gpuDbgDropped == 1 || s_gpuDbgDropped % 256 == 0)
+                dbgPrint("[gpuDbg] ring 满 (GPU落后>%d帧), 累计丢弃%u entry\n",
+                         GPU_DBG_RING - 1, s_gpuDbgDropped);
+        }
+        nx.djBegun = nx.closed = nx.collected = false;
+        memset(nx.st, 0, sizeof nx.st);
+    }
+    // B) 收割: 最老 entry 起, 顺序保证 S_FALSE 即后面全未完成
+    for (int i = 1; i <= GPU_DBG_RING - 1; i++) {
+        GpuDbgEntry& e = s_gpuDbgRing[(s_gpuDbgWr + i) % GPU_DBG_RING];
+        if (!e.closed || e.collected) continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        HRESULT hr = g_dx11.context->GetData(e.dj, &dj, sizeof dj, 0);
+        if (hr == S_FALSE) return;                      // 下帧再试
+        e.collected = true;
+        if (FAILED(hr) || dj.Disjoint || !dj.Frequency) continue;  // 丢弃
+        for (int s = 0; s < GPU_DBG_SLOTS; s++) {
+            if (e.st[s] != 2) continue;
+            UINT64 b = 0, t = 0;
+            if (SUCCEEDED(g_dx11.context->GetData(e.tb[s], &b, sizeof b, 0)) &&
+                SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, 0)))
+                s_gpuDbgMs[s] = (double)(t - b) * 1000.0 / (double)dj.Frequency;
+        }
+    }
+}
+
+double gpuDbgMs(int slot) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || s_gpuDbgFailed) return -1.0;
+    return s_gpuDbgMs[slot];
+}
+
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
@@ -1260,6 +1416,7 @@ void dx11Resize(int w, int h) {
 
 void dx11Shutdown() {
     gpuprof::shutdown();
+    gpuDbgReleasePool();     // (#2354) gpuDbg query 池先于 device 释放
     invalidateBackbufRtvCache();  // (#2281 P2) 视图须先于 device 释放
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();

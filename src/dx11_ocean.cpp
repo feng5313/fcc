@@ -694,6 +694,8 @@ void frame() {
     if (!ensureShaders()) return;
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
+    gpuDbgRegister(kGpuDbgAtmosComp, "atmos_comp");
+    GPU_DBG_SCOPE(kGpuDbgAtmosComp);   // (#2354) 海洋帧全段: 捕获+FFT sim+海面PS+大气透视
     if (!captureScene()) return;
     gpuprof::mark("occap");   // #2281 细分: 场景捕获(4K拷)
 

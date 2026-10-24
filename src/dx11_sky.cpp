@@ -1674,6 +1674,8 @@ void frame() {
 
     // (#2316) GPU计时细分: 此前=march快照(dome块), 此后=合成pass
     gpuprof::mark("skcomp");
+    gpuDbgRegister(kGpuDbgSkyMicro, "sky_micro");
+    GPU_DBG_SCOPE(kGpuDbgSkyMicro);   // (#2354) 天空合成段: 光照pass+ps_sky微星+低RT上采样
     // ── pass B: 天空合成 (每帧, 廉价) ──
     computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新, 读原样 src)
     CBSky cb = {};

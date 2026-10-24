@@ -680,6 +680,8 @@ void stepPhysics(const GPUPhysicsParams &params) {
   if (!s_gpuReady || !g_gpuState.active)
     return;
   auto *ctx = g_dx11.context;
+  gpuDbgRegister(kGpuDbgSbSolver, "sb_solver");
+  GPU_DBG_SCOPE(kGpuDbgSbSolver);   // (#2354) GPU求解全段: Verlet+PBD迭代+绑定刚性投影+渲染输出
 
   // 上传参数
   struct CB {

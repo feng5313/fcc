@@ -4387,6 +4387,10 @@ int main(int argc, char **argv) {
     // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
     fcc::mainThreadPump();
 
+    // (#2354/#2361) gpuDbg 帧界+收割: 关上一帧 DISJOINT 窗, 收割最老
+    // 已完成 entry (非阻塞) — 必须在本帧任何 gpuDbgBegin 之前
+    gpuDbgPoll();
+
     // #2012变体补复活帧检查点(deadline到期restore, 零开销轮询) —
     // owner=主线程(DX域), 与粒子owner任务同泵次序消费; GL worker帧循环
     // 移植DX时此调用丢失(64c56ed88), 扩展变体注册晚于part1-apply时

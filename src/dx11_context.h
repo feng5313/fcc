@@ -270,6 +270,60 @@ unsigned dx11DeviceRemovedReasonLive();
 /// 内部0.5s限频) — 元凶API消息转发 dbgPrint
 void dx11PumpDebugLayerLogs();
 
+// ============================================================================
+// (#2354/#2361) gpuDbg — GPU 段计时基建 (D3D11 timestamp query, 全异步非阻塞)
+// 固定 8 槽 × ring4: 每帧首对 Begin/End 记 timestamp 对 (惰性开 DISJOINT
+// 频率窗, 每帧一窗); 主循环每帧 gpuDbgPoll 收割最老 ring entry (GetData
+// 非阻塞, S_FALSE=GPU未跑完下帧再试, 零阻塞零回读)。
+// 一帧内同槽重复对忽略 (首对生效) — 槽语义=该段一帧总耗时, 多 pass 段
+// 请在最外层包一对。无设备/CreateQuery失败 → 全 no-op (gpuDbgMs 恒 -1)。
+// 仅主渲染线程调用 Begin/End (与被测段同线程); Poll 仅主循环。
+// env 键 dx11.gpuMs.0~7 (ms, -1=无数据)。
+// ============================================================================
+#define GPU_DBG_SLOTS 8
+#define GPU_DBG_RING  4
+
+/// 槽表 (固定, env 键描述同源):
+enum GpuDbgSlot {
+    kGpuDbgParticleRender = 0,  // 粒子渲染 consume 段 (particle_*)
+    kGpuDbgFxaa           = 1,  // FXAA pass
+    kGpuDbgSbSolver       = 2,  // 柔体/布料 GPU 求解 (sbgpu::stepPhysics)
+    kGpuDbgWaterSim       = 3,  // 水面波纹模拟 (particle_* 内)
+    kGpuDbgSkyMicro       = 4,  // 天空合成 (光照 pass + ps_sky 微星 + 上采样)
+    kGpuDbgAtmosComp      = 5,  // 海洋帧全段 (sim dispatch + render + 大气透视)
+    kGpuDbgFsRtChain      = 6,  // (待定) 全屏粒子 RT 链
+    kGpuDbgRtClearProc    = 7,  // (备选) RT 程序化清屏
+};
+
+/// 注册槽用途名 (幂等; 首次打印一行日志 = 挂钩点活着自证)
+void gpuDbgRegister(int slot, const char* name);
+
+/// 段开始 — 在被测 GPU 命令段首调用 (主渲染线程)
+void gpuDbgBegin(int slot);
+
+/// 段结束 — 段尾调用; 与 Begin 之间入队的全部 GPU 命令计入耗时
+void gpuDbgEnd(int slot);
+
+/// 主循环每帧帧首调用: 关闭上一帧 DISJOINT 窗 + 收割最老已完成 entry
+/// (非阻塞; 设备级错误/时钟跳变 entry 丢弃不死等)
+void gpuDbgPoll();
+
+/// 最近收割值 (ms; -1 = 无数据/基建禁用)
+double gpuDbgMs(int slot);
+
+/// RAII 段守卫 (早退/异常路径不漏 End)
+#ifndef GPU_DBG_PPCAT
+#define GPU_DBG_PPCAT(a, b) GPU_DBG_PPCAT2(a, b)
+#define GPU_DBG_PPCAT2(a, b) a##b
+#endif
+struct GpuDbgScope {
+    int slot;
+    GpuDbgScope(int s) : slot(s) { gpuDbgBegin(slot); }
+    ~GpuDbgScope() { gpuDbgEnd(slot); }
+};
+#define GPU_DBG_SCOPE(slot) \
+    GpuDbgScope GPU_DBG_PPCAT(gpuDbgScope_, __LINE__)(slot)
+
 /// (#2304) 录制"含UI"回读 — 读 UI 实际落在哪个 RT 就读哪个(实 GPU=后备缓冲,
 /// WARP=sceneTex)。须在 ImGui RenderDrawData 之后、Present 之前调用;
 /// w/h 须等于源纹理尺寸(=当前 FB 尺寸)。返回 true=本帧已拷入。
