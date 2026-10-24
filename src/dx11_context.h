@@ -96,6 +96,19 @@ IDXGIAdapter1* dx11FindRealHardwareAdapter();
 /// shader 编译器 0xC0000005)。启动据此判定: 无 NVIDIA → 调用方强制禁 SR, 不进该路径。
 bool dx11HasNvidiaAdapter();
 
+/// (#2354) 进程内是否存在 Intel 硬件适配器(ven=0x8086, DXGI 枚举设备无关,
+/// 窗口创建前可用; 仿 dx11HasNvidiaAdapter 模式, 含混合GPU场景)。
+bool dx11HasIntelAdapter();
+
+/// (#2354风主20:40令) UPLW立即呈现路径判定 — WARP恒走(readback+UPLW,
+/// 1.33.32流畅基准); Intel真GPU可 FCC_INTEL_UPLW=1 opt-in实验: iGPU共享
+/// 内存readback近零成本 + UPLW无swapchain/DWM帧队列=拖动跟手(win10 WARP
+/// 15fps拖动流畅实测, vs xin DComp多帧管线延迟即使高fps也滞后鼠标)。
+/// Intel UPLW下特效保留(fastRenderMode不触发, 与WARP特效禁不同);
+/// FS全屏粒子DComp层此模式不可用(hwndSwapChain路径无DComp设备, 安全
+/// 降级)。窗口创建前可用(env+枚举判定)。结果进程内缓存。
+bool dx11UplwActive();
+
 /// (#2281 C2) 弱 iGPU 建着色器对象错峰门。Intel Gen11(UHD620) 驱动内部编译器
 /// (igc64.dll)对多线程近并发 Create*Shader 风暴随机 0xC0000005(同栈+0x7cdad0):
 /// DXBC 磁盘缓存随安装旅行, 机器级驱动 JIT 缓存不旅行, 弱机首用即 JIT —

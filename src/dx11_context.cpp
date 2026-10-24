@@ -201,6 +201,49 @@ bool dx11HasNvidiaAdapter() {
     return hasNvidia;
 }
 
+// (#2354) 进程内是否存在 Intel 硬件适配器(ven=0x8086) — 同上枚举模式。
+bool dx11HasIntelAdapter() {
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return false;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory)
+        return false;
+    bool hasIntel = false;
+    for (UINT i = 0; !hasIntel; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x8086)
+            hasIntel = true;
+        adapter->Release();
+    }
+    factory->Release();
+    return hasIntel;
+}
+
+// (#2354风主20:40令) UPLW立即呈现路径 — 见 dx11_context.h 头注。
+bool dx11UplwActive() {
+    if (dx11IsWarpSoftwareAdapter()) return true;
+    static int v = -1;
+    if (v < 0) {
+        v = 0;
+        if (dx11HasIntelAdapter()) {
+            const char* e = getenv("FCC_INTEL_UPLW");
+            if (e && *e == '1') {
+                v = 1;
+                dbgPrint("[DX11] Intel UPLW立即呈现实验路径启用 (FCC_INTEL_UPLW=1; "
+                         "拖动跟手优先, 特效保留, FS粒子层降级)\n");
+            }
+        }
+    }
+    return v != 0;
+}
+
 bool dx11IsBasicRenderDriver() {
     // 纯硬件判定(纯VM/软件适配器) — (#2354风主令) iGPU门控分支已删:
     // 真GPU机恒 DComp 透明呈现+完整特效引擎(与NVIDIA机同流程), 特效档位
@@ -1160,7 +1203,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // 无GPU虚拟机"), fx=0 轻负载在 DComp 上本身即流畅。
     D3D_FEATURE_LEVEL devFL = s_deviceFL.load(std::memory_order_relaxed);
     g_dx11.hwndSwapChain = dx11IsBasicRenderDriver() ||
-                           (devFL < D3D_FEATURE_LEVEL_11_0);
+                           (devFL < D3D_FEATURE_LEVEL_11_0) ||
+                           dx11UplwActive();  // (#2354) Intel UPLW: HWND链闲置
+                           // (UPLW拥有像素流) + 跳过DComp创建(见下方if)。
+                           // FS全屏粒子DComp层此模式不可用(安全降级)。
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = w; scd.Height = h;
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1191,7 +1237,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
         // (#2354) 定案已提前至设备创建完成处(finalizeFastRenderModeEarly,
         // 消费方d3dCreateDone时序), 此处赋值=同判据幂等belt(打印去重)。
-        g_fastRenderMode = true;
+        // (#2354) Intel UPLW例外: 特效引擎保留(仅呈现层切UPLW, fastRenderMode
+        // 不触发 — WARP是"软件渲染性能极低"才禁特效, iGPU共享内存回读无此问题)
+        if (!dx11UplwActive() || dx11IsWarpSoftwareAdapter())
+            g_fastRenderMode = true;
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -2039,6 +2088,14 @@ void dx11CompositeScene() {
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         return;
     }
+    // (#2354) Intel UPLW实验路径同款早退: UI 保持画 sceneTex (UPLW 端整体
+    // 回读含UI, 见下方"仅纯VM快速模式"注) — 免 sceneTex→backbuffer 拷贝
+    // (UPLW 模式 swapchain 闲置, 拷贝纯浪费)
+    if (dx11UplwActive()) {
+        if (g_dx11.rtv)
+            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        return;
+    }
     // (#2316) 直渲快速路径: 本帧内容已在后备缓冲(UI随后直绘),
     // 跳过 sceneTex→backbuffer 全屏拷贝, 仅确保后备缓冲 RTV 绑定
     if (s_directBB) {
@@ -2363,6 +2420,7 @@ void dx11SetInteractiveDrag(bool active) {
     if (active == s_dragActive) return;
     s_dragActive = active;
     if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) return;  // UPLW无队列
+    if (dx11UplwActive()) return;  // (#2354) Intel UPLW实验路径同款(UPLW无flip队列)
     // 交换链延迟切换: waitable 合成链走 SwapChain2; 无句柄(hwnd blt/老驱动)
     // 走设备级 IDXGIDevice1(SetMaximumFrameLatency 对 blt 同样生效)
     UINT lat = active ? 1u : (UINT)latencyCap();
@@ -2401,7 +2459,11 @@ void dx11Present(int syncInterval) {
     // ② 真GPU(含iGPU)恒走下方通用 swapchain Present(DComp透明合成):
     //    零回读零拷贝+桌面透出+完整特效引擎 — iGPU门控(fx==0→HWND blt
     //    +SLWA(255))已删(真GPU整窗黑屏+特效禁用, 风主怒斥)。
-    if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
+    // (#2354风主20:40令) ②例外: Intel核显可 FCC_INTEL_UPLW=1 opt-in 走①同款
+    // 立即呈现 — iGPU共享内存回读近零成本, UPLW无swapchain/DWM帧队列=拖动
+    // 跟手(win10 WARP 15fps拖动流畅实测 vs DComp多帧管线延迟即使高fps也滞后
+    // 鼠标); 特效引擎保留(fastRenderMode不触发)。
+    if (dx11UplwActive()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
