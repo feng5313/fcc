@@ -595,6 +595,10 @@ extern OverlayState g_overlay;
 // imageParticles读写互斥(见OverlayState::imageParticles注释)
 extern std::recursive_mutex g_imgPartMtx;
 
+// (#2345) sidecar .fcc.json 解析缓存失效: 跨TU写入方(photo_editor等)落盘后调用,
+// 保证 curve 侧下次读到最新数据(不依赖mtime精度)。curve.cpp内写入方已自动同步。
+void overlayInvalidateSidecarCache(const std::string &path);
+
 // ============================================================================
 // 坐标转换
 // ============================================================================

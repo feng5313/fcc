@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <memory>   // (#2345) sidecar解析缓存 shared_ptr
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
@@ -1309,6 +1310,112 @@ static std::ofstream openUtf8Ofstream(const std::string &path) {
 #include "str_convert.h"
 using namespace fcc;
 
+
+// ---- (#2345) sidecar .fcc.json 进程内解析缓存 ----
+// 同一图片的sidecar在启动路径上被解析3~4次(hasEdits/ts/loadFromJson/undo)，且
+// loadFromJson每次切图把.fcc_cache内所有JSON全量重解析。缓存key=规范化路径
+// (Windows小写)，失效=fpk::vfsStat(mtime,size)变化或写入方显式失效，命中=µs级。
+// shared_ptr<const json>交出 → LRU驱逐不影响持有者。
+static json loadJsonBytes(const std::vector<uint8_t> &bytes, bool migrate);
+
+namespace {
+struct SidecarEnt {
+  int64_t mtime = -1, size = -1;   // vfsStat校验键(不一致即失效重解析)
+  uint64_t bytes = 0;              // 源字节数(预算计量)
+  uint64_t tick = 0;               // LRU时钟
+  std::shared_ptr<const json> obj; // 解析+迁移后的结果
+};
+std::mutex g_sidecarMtx;
+std::unordered_map<std::string, SidecarEnt> g_sidecarCache;
+uint64_t g_sidecarTick = 0, g_sidecarBytes = 0;
+constexpr uint64_t kSidecarBudget = 24ull << 20;   // 源JSON字节预算(超按LRU驱逐)
+
+std::string sidecarKey(const std::string &path) {
+  std::string k = path;
+  for (auto &c : k) {
+    if (c == '\\') c = '/';
+#ifdef _WIN32
+    else if (c >= 'A' && c <= 'Z') c = (char)(c + 32);   // Windows路径大小写不敏感
+#endif
+  }
+  return k;
+}
+
+void sidecarEvictLocked() {
+  if (g_sidecarBytes <= kSidecarBudget || g_sidecarCache.size() < 2) return;
+  auto victim = g_sidecarCache.end();
+  uint64_t best = ~0ull;
+  for (auto it = g_sidecarCache.begin(); it != g_sidecarCache.end(); ++it)
+    if (it->second.tick < best) { best = it->second.tick; victim = it; }
+  if (victim != g_sidecarCache.end()) {
+    g_sidecarBytes -= victim->second.bytes;
+    g_sidecarCache.erase(victim);
+  }
+}
+
+// 读+解析单个sidecar(磁盘或vfs包内), 命中免解析. 失败返回nullptr(语义同旧"空对象")
+std::shared_ptr<const json> sidecarJsonAt(const std::string &path) {
+  if (path.empty()) return nullptr;
+  std::lock_guard<std::mutex> lk(g_sidecarMtx);
+  std::string key = sidecarKey(path);
+  int64_t mt = 0, sz = 0;
+  bool st = fpk::vfsStat(path, mt, sz);   // stat失败=无法校验→不缓存(仅解析)
+  auto it = g_sidecarCache.find(key);
+  if (it != g_sidecarCache.end()) {
+    if (st && it->second.mtime == mt && it->second.size == sz) {
+      it->second.tick = ++g_sidecarTick;
+      return it->second.obj;
+    }
+    g_sidecarBytes -= it->second.bytes;
+    g_sidecarCache.erase(it);
+  }
+  std::vector<uint8_t> bytes;
+  if (!fpk::vfsRead(path, bytes) || bytes.empty()) return nullptr;
+  SidecarEnt e;
+  e.obj = std::make_shared<const json>(loadJsonBytes(bytes, true));
+  if (st) {   // 可校验才驻留缓存
+    e.mtime = mt; e.size = sz; e.bytes = bytes.size(); e.tick = ++g_sidecarTick;
+    g_sidecarBytes += e.bytes;
+    auto res = e.obj;
+    g_sidecarCache.emplace(std::move(key), std::move(e));
+    sidecarEvictLocked();
+    return res;
+  }
+  return e.obj;
+}
+
+void sidecarInvalidate(const std::string &path) {
+  std::lock_guard<std::mutex> lk(g_sidecarMtx);
+  auto it = g_sidecarCache.find(sidecarKey(path));
+  if (it == g_sidecarCache.end()) return;
+  g_sidecarBytes -= it->second.bytes;
+  g_sidecarCache.erase(it);
+}
+
+// 写入方落盘后同步缓存(省一次读盘解析)
+void sidecarPut(const std::string &path, const json &obj) {
+  int64_t mt = 0, sz = 0;
+  if (path.empty() || !fpk::vfsStat(path, mt, sz)) return;
+  std::lock_guard<std::mutex> lk(g_sidecarMtx);
+  std::string key = sidecarKey(path);
+  auto it = g_sidecarCache.find(key);
+  if (it == g_sidecarCache.end()) {
+    SidecarEnt e;
+    e.mtime = mt; e.size = sz; e.bytes = sz; e.tick = ++g_sidecarTick;
+    e.obj = std::make_shared<const json>(obj);
+    g_sidecarBytes += e.bytes;
+    it = g_sidecarCache.emplace(std::move(key), std::move(e)).first;
+  } else {
+    it->second.mtime = mt; it->second.size = sz; it->second.tick = ++g_sidecarTick;
+    it->second.obj = std::make_shared<const json>(obj);
+  }
+  sidecarEvictLocked();
+}
+}   // namespace
+
+// curve.h 声明: photo_editor等跨TU写入方落盘后调用
+void overlayInvalidateSidecarCache(const std::string &path) { sidecarInvalidate(path); }
+
 // 设置文件隐藏属?(Windows)
 static void setFileHidden(const std::string &path) {
 #ifdef _WIN32
@@ -1332,23 +1439,24 @@ static int64_t getCurrentTimestamp() {
 // 从拆分文件读取指定图片的时间戳
 // 无时间戳视为老数?(ts=0)
 static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
-  json jroot = loadImageJsonObj(imagePath);
-  if (jroot.is_object() && jroot.contains("ts") && jroot["ts"].is_number())
-    return jroot["ts"].get<int64_t>();
-  return 0;
+  // (#2345) 走解析缓存(同一sidecar在一次启动内被解析3~4次)
+  auto jp = sidecarJsonAt(getFccCacheJsonPath(imagePath));
+  if (!jp || !jp->is_object() || !jp->contains("ts") || !(*jp)["ts"].is_number())
+    return 0;
+  return (*jp)["ts"].get<int64_t>();
 }
 
 // 拆分文件是否含该图的编辑线框/物理参数
 // save() 只写 json、不改图片文件 → 若 json 已有 curves/physics, 必须优先于
 // 可能过期的文件内嵌元数据 (否则水面 objectKind 等改动加载后丢失)。
 static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
-  json jroot = loadImageJsonObj(imagePath);
-  if (!jroot.is_object())
+  auto jp = sidecarJsonAt(getFccCacheJsonPath(imagePath));   // (#2345) 解析缓存
+  if (!jp || !jp->is_object())
     return false;
-  return jroot.contains("curves") || jroot.contains("physics") ||
-         jroot.contains("undo") || jroot.contains("redo") ||
-         jroot.contains("settings") || // 设置(阴影/背景音乐)也是用户编辑
-         jroot.contains("particles") || jroot.contains("particle");
+  return jp->contains("curves") || jp->contains("physics") ||
+         jp->contains("undo") || jp->contains("redo") ||
+         jp->contains("settings") || // 设置(阴影/背景音乐)也是用户编辑
+         jp->contains("particles") || jp->contains("particle");
 }
 
 // 序列化曲线数?
@@ -1760,14 +1868,13 @@ static json loadJsonBytes(const std::vector<uint8_t> &bytes, bool migrate) {
 }
 
 static json loadImageJsonObj(const std::string &imagePath) {
+  // (#2345) 走解析缓存(同文件一次启动内被多处重复解析); 语义不变(空=无数据)
   std::string cachePath = getFccCacheJsonPath(imagePath);
-  std::vector<uint8_t> bytes;
-  if (fpk::vfsRead(cachePath, bytes) && !bytes.empty())
-    return loadJsonBytes(bytes, true);
+  if (auto jp = sidecarJsonAt(cachePath); jp && !jp->empty()) return *jp;
   if (getFilename(imagePath) == "fcc.jpg") {
-    bytes.clear();
-    if (fpk::vfsRead("res/.fcc_cache/fcc.jpg.fcc.json", bytes) && !bytes.empty())
-      return loadJsonBytes(bytes, true);
+    // 出厂 fcc.jpg: vfs(res/ 或 fpk 内), stat不可校验的路径不驻留缓存
+    if (auto jp = sidecarJsonAt("res/.fcc_cache/fcc.jpg.fcc.json"); jp && !jp->empty())
+      return *jp;
   }
   return json::object();
 }
@@ -1798,6 +1905,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
 
   // 设置隐藏属?
   setFileHidden(cachePath);
+  sidecarPut(cachePath, imgObj);   // (#2345) 落盘后同步解析缓存(免下次读盘解析)
   dbgPrint("[Overlay] saveToJson: wrote %s\n", cachePath.c_str());
 }
 
@@ -2037,6 +2145,15 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
 void OverlayState::loadFromJson(const std::string &imagePath) {
   if (imagePath.empty())
     return;
+  // (#2345) sidecar分段打点: >8ms才打印(缓存命中即静默); 跨调用间隔含空档, 首行=启动路径
+  const auto tF0 = std::chrono::steady_clock::now();
+  auto fms = [&tF0](const char* what) {
+    static std::chrono::steady_clock::time_point last = tF0;
+    double d = std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - last).count();
+    last = std::chrono::steady_clock::now();
+    if (d > 8.0) dbgPrint("[启动细分] sidecar %s: +%.0fms\n", what, d);
+  };
   std::string dir = getDir(imagePath);
   std::string cacheDir = getFccCacheDir(imagePath);
   std::string curFname = getFilename(imagePath);
@@ -2044,11 +2161,12 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
   // 当前图走 vfs: 出厂 fcc.jpg 的 sidecar 在项目 res/ 或 fpk 内,
   // {exe}/res/.fcc_cache 磁盘目录通常不存在。
   bool loadedCur = false;
-  json curObj = loadImageJsonObj(imagePath);
-  if (curObj.is_object() && !curObj.empty()) {
-    parseImageJsonEntry(dir, imagePath, curFname, curObj);
+  auto curObj = sidecarJsonAt(getFccCacheJsonPath(imagePath));   // (#2345) 解析缓存
+  if (curObj && curObj->is_object() && !curObj->empty()) {
+    parseImageJsonEntry(dir, imagePath, curFname, *curObj);
     loadedCur = true;
   }
+  fms("loadFromJson:当前图(解析缓存)");   // (#2345) 打点
 
   std::error_code ec;
   fs::path cachePath = fs::u8path(cacheDir);
@@ -2056,6 +2174,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     return;
 
   static const std::string SUFFIX = ".fcc.json";
+  size_t nScanned = 0;
   for (auto &entry : fs::directory_iterator(cachePath, ec)) {
     if (ec) break;
     if (!entry.is_regular_file()) continue;
@@ -2067,15 +2186,14 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     if (loadedCur && origFname == curFname)
       continue;
 
-    std::ifstream jf = openUtf8Ifstream(pathToUtf8(entry.path()));
-    if (!jf) continue;
-    json imgObj;
-    try { jf >> imgObj; } catch (...) { continue; }
-    if (!imgObj.is_object()) continue;
-    compat::migrateImageMeta(imgObj);
-
-    parseImageJsonEntry(dir, imagePath, origFname, imgObj);
+    // (#2345) 解析缓存: 首次扫到才真解析, 之后每次切图=stat+查表(原每次全量重解析)
+    auto jp = sidecarJsonAt(pathToUtf8(entry.path()));
+    if (!jp || !jp->is_object()) continue;
+    parseImageJsonEntry(dir, imagePath, origFname, *jp);
+    ++nScanned;
   }
+  fms("loadFromJson:全目录扫描(其他图)");   // (#2345) 打点
+  if (nScanned) dbgPrint("[启动细分] sidecar 全目录扫描条目数=%zu\n", nScanned);
 }
 
 // 仅从 .fcc_cache 拆分文件加载当前图片?undo/redo
@@ -2085,12 +2203,12 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
   std::string fname = getFilename(imagePath);
 
   // 使用统一辅助函数读取单张图片?JSON 对象
-  json imgObj = loadImageJsonObj(imagePath);
-  if (!imgObj.is_object())
+  auto imgObj = sidecarJsonAt(getFccCacheJsonPath(imagePath));   // (#2345) 解析缓存
+  if (!imgObj || !imgObj->is_object())
     return;
 
-  if (imgObj.contains("undo") && imgObj["undo"].is_array()) {
-    const auto &undoArr = imgObj["undo"];
+  if (imgObj->contains("undo") && (*imgObj)["undo"].is_array()) {
+    const auto &undoArr = (*imgObj)["undo"];
     size_t start = undoArr.size() > MAX_PERSIST_UNDO
                        ? undoArr.size() - MAX_PERSIST_UNDO : 0;
     if (start > 0)
@@ -2099,8 +2217,8 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
     for (size_t i = start; i < undoArr.size(); ++i)
       undoStack.push_back(snapshotFromJson(undoArr[i]));
   }
-  if (imgObj.contains("redo") && imgObj["redo"].is_array()) {
-    const auto &redoArr = imgObj["redo"];
+  if (imgObj->contains("redo") && (*imgObj)["redo"].is_array()) {
+    const auto &redoArr = (*imgObj)["redo"];
     size_t start = redoArr.size() > MAX_PERSIST_UNDO
                        ? redoArr.size() - MAX_PERSIST_UNDO : 0;
     if (start > 0)
@@ -2546,6 +2664,15 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
 void OverlayState::load(const std::string &imagePath) {
   if (imagePath.empty())
     return;
+  // (#2345) sidecar分段打点: >8ms才打印(缓存命中即静默); 跨调用间隔含空档, 首行=启动路径
+  const auto tL0 = std::chrono::steady_clock::now();
+  auto lms = [&tL0](const char* what) {
+    static std::chrono::steady_clock::time_point last = tL0;
+    double d = std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - last).count();
+    last = std::chrono::steady_clock::now();
+    if (d > 8.0) dbgPrint("[启动细分] sidecar %s: +%.0fms\n", what, d);
+  };
   undoStack.clear();
   redoStack.clear();
 
@@ -2697,7 +2824,9 @@ void OverlayState::load(const std::string &imagePath) {
   //     可能过期的文件内嵌元数据 (与内嵌封面路径一致)。
   //     时间戳比较: 新版本通过 ts 判断哪个数据源更新 (无 ts 视为老数据 ts=0)。
   bool jsonHasEdits = fccJsonHasOverlayEdits(imagePath);
+  lms("sidecar#1 hasOverlayEdits(整份JSON解析)");   // (#2345) 打点
   int64_t jsonTs = jsonHasEdits ? getImageTimestampFromFccJson(imagePath) : 0;
+  lms("sidecar#2 getImageTimestamp(再解析同一文件)");   // (#2345) 打点
 
   // 先读取文件元数据 (一次读取 同时用于时间戳比较和数据解析)
   // .fcc文件读内嵌metadata.json(编辑器保存时自动嵌入的fcc.json数据)
@@ -2714,6 +2843,7 @@ void OverlayState::load(const std::string &imagePath) {
         meta = fcp::loadFcpMetadata(imagePath);   // ZIP轻量?零像素解?
     }
   }
+  lms("readMeta(图片内嵌元数据)");   // (#2345) 打点
 
   // 从元数据中提取时间戳
   int64_t metaTs = 0;
@@ -2724,12 +2854,14 @@ void OverlayState::load(const std::string &imagePath) {
         metaPeekRoot["ts"].is_number())
       metaTs = metaPeekRoot["ts"].get<int64_t>();
   }
+  lms("meta json::parse(时间戳比较)");   // (#2345) 打点
 
   // 时间戳比较: 拆分文件更新或相等 → 使用拆分文件 (保持向后兼容)
   if (jsonHasEdits && jsonTs >= metaTs) {
     dbgPrint("[元数据] '%s': 使用拆分文件(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
              getFilename(imagePath).c_str(), (long long)jsonTs, (long long)metaTs);
     loadFromJson(imagePath);
+    lms("loadFromJson(第3次解析+全目录扫描)");   // (#2345) 打点
     return;
   }
   if (!meta.empty()) {

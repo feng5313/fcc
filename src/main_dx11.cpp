@@ -1115,6 +1115,19 @@ static int runBuiltinSubcommand(int argc, char** argv) {
 static int s_appArgc = 0;
 static char** s_appArgv = nullptr;
 double g_fccBootT0 = 0;   // 启动计时基准(main入口置位, 诊断日志用)
+
+// (#2345) 启动关键路径打点 — 相对 bootT0 累计 + 自上次打点耗时(--debug)。
+// "[启动]分项"计时栏跨越多个子系统(插件段含窗口/字体/ImGui/hotreload),
+// 不看细分无法归因; 插件加载自 #2269 起已是异步, 本行号段实测归位。
+void bootMark(const char* what) {
+  static double s_last = -1;
+  if (!logDebugEnabled()) return;
+  double now = (platformGetTime() - g_fccBootT0) * 1000.0;
+  dbgPrint("[启动细分] %s: +%.0fms (累计%.0fms)\n", what,
+           s_last < 0 ? 0.0 : now - s_last, now);
+  s_last = now;
+}
+
 void getAppArgs(int* outArgc, char*** outArgv) {
   if (outArgc) *outArgc = s_appArgc;
   if (outArgv) *outArgv = s_appArgv;
@@ -2600,6 +2613,7 @@ int main(int argc, char **argv) {
   // 的LUA_INJECT无需DX11 — 函数表可最早发布。(#2260-R2)安装程序模式
   // 跳过插件(预览纯内置特效, 零lua注入, 消灭inject-only重建风暴) ----
   double tPluginStart = platformGetTime();
+  bootMark("插件段起点(load之前)");   // (#2345) 打点
   if (selfinst::g_installerMode) {
     dbgPrint("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
   } else {
@@ -2615,6 +2629,7 @@ int main(int argc, char **argv) {
     if (int nEd = mpvfetch::cleanDeletedExtensions())
       dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
     plugins().load(g_config.mpvPluginEnabled);
+    bootMark("plugins.load已返回(应为µs级异步)");   // (#2345)
   }
 
   // ---- P5 自动更新接线（docs/pay.md §4.5）：settingsInit 之后（读 update
@@ -2627,6 +2642,7 @@ int main(int argc, char **argv) {
   // 此后每 24h，有 token 才做）/ FCC_CRASH_TEST 与 FCC_CRASH_MOCK_ISSUE 演练钩子。
   // 全部网络在 worker 线程，无网/无 token 全静默。----
   crashrep::startup();
+  bootMark("upd::init+crashrep::startup完成");   // (#2345) 打点
 
 #ifdef _WIN32
   // ---- 单实例强制（在 settingsInit 之后） ----
@@ -2676,6 +2692,7 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
   // ---- 截屏全局热键注册（配置已加载） ----
   registerScreenshotHotkeyFromConfig();
+  bootMark("截屏热键注册完成");   // (#2345) 打点
 #endif
 
 #ifdef _WIN32
@@ -3546,6 +3563,7 @@ int main(int argc, char **argv) {
           ? std::string()
           : g_viewer.images.source(g_viewer.images.currentIndex()));
   s_sidecarReady.store(true);   // worker part1可读imageParticles/curves
+  bootMark("sidecar解析(setCurrentImage)完成");   // (#2345) 打点
 
   // === D3D11设备异步创建(幂等; 通常已在粒子worker线程启动前提前发起) ===
   // #9640新时序: D3D先行/GL worker等d3dCreateDone事件后取锁(进程内严格
@@ -3584,13 +3602,16 @@ int main(int argc, char **argv) {
   // AV1硬件检测后台预热 — MFTEnumEx加载显卡驱动~2s,
   // 同步挡在首帧解码路径上会拖慢fcp动画首显(2387ms→目标<500ms)
   avifc::hwDetectPrewarmAsync();
+  bootMark("avif hw预热kick(应异步)");   // (#2345) 打点
 
   // ---- 创建 Win32 窗口 ----
   double tWin32Start = platformGetTime();
 
   // D3D11设备已在main入口处异步创建，此处无需重复调用
   // 并行启动: 预加载器 + 后台解码首图（与窗口创建+DX11同时进行）
+  bootMark("插件段前半结束(进窗口段)");   // (#2345) 打点
   startPreloader();
+  bootMark("startPreloader完成");   // (#2345) 打点(此前段=单实例/热键/字体扫描启动等)
   // auto-test无图片时跳过首图解码 (空列表访问会崩溃)
   std::string firstImageSource =
       g_viewer.images.empty()
@@ -3696,6 +3717,7 @@ int main(int argc, char **argv) {
   saveDefaultUITheme();
   // 加载默认主字体（与截屏模式共用同一函数）
   loadDefaultFont();
+  bootMark("loadDefaultFont完成");   // (#2345) 打点(主字体图集构建, 后台扫描另算)
   // 启动后台异步扫描系统字体（供歌词等功能选用）
   startFontScan();
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x dpi=%.2f\n",
@@ -3712,6 +3734,7 @@ int main(int argc, char **argv) {
     fccForceExitNow(-1);
   }
   double tDx11End = platformGetTime();
+  bootMark("DX11初始化完成(交换链/DComp)");   // (#2345) 打点
 
   // 立即将交换链 buffer 初始化为全透明并 Present。
   // 原因：dcompDevice->Commit() 后 DWM 已开始合成交换链画面，
@@ -3947,6 +3970,7 @@ int main(int argc, char **argv) {
   hotreload::setParticlesLegacyFallback(
       [] { return fccParticlesHotReloadImpl(); });
   hotreload::init();
+  bootMark("hotreload::init完成(插件段终点)");   // (#2345) 打点
   // 声浪系统主体内置 — 注册J键(面板开关), 不依赖mpv插件
   airwave::registerAirwaveKeybinds();
   // 天气系统主体内置 — 注册K键(面板开关) + Env (debug-server/Lua weather.*)
