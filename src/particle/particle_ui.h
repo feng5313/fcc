@@ -710,6 +710,9 @@ private:
   }
 
 public:
+  // (#2361五轮) 鼠标交互链诊断JSON(rpc get_mouse_diag消费: mousesample统一源/
+  // scope矩形/有效吸引滑条 — 排查真实鼠标链断点, owner线程调用)
+  std::string mouseDiagJson() const;
   // 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
   // (rpc select_type / 面板类型按钮共用; 内部自动路由owner线程)
   void applyTypeDefaults(int typeIdx, bool force = false);

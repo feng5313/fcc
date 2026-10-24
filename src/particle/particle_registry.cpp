@@ -3409,6 +3409,17 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["active"] = md.frames > 0;
         return true;
     }
+    // (#2361五轮) 鼠标交互链实时诊断 — mousesample统一源/scope矩形/面板吸引滑条
+    if (!strcmp(op, "get_mouse_diag")) {
+        if (!g_particleUI) { out["error"] = "no particle UI"; return true; }
+        // mousesample主线程单线程访问 — rpcOnOwnerSync路由(与set_mouse_debug同款)
+        std::string diag = rpcOnOwnerSync<std::string>(
+            [] { return g_particleUI->mouseDiagJson(); }, std::string("{}"));
+        nlohmann::json d = nlohmann::json::parse(diag, nullptr, false);
+        if (d.is_discarded()) out["error"] = "diag parse fail";
+        else out["diag"] = d;
+        return true;
+    }
     // === #1964: 发射位置程序化切换 (通用API, E2E自动化) ===
     // set_emit_mode {mode 0~5}: 面板「发射位置」滑条的程序化等价 — 面板帧
     // 应用后走与用户拖滑条完全相同的切换处理链。需粒子面板打开(关闭时挂起
