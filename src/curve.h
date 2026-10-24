@@ -520,6 +520,9 @@ struct OverlayState {
   // 内部方法: .fcc_cache/<filename>.fcc.json 持久化
   void saveToJson(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);
+  // (#2345) 全目录扫描异步化: 主线程每帧泵, 应用后台线程解析好的sidecar条目
+  // (maps仍主线程独占=零竞态; 当前显示图数据在load()内同步, 其余图后到即落地)
+  void pumpSidecarAsync();
   // 仅从拆分文件 加载 undo/redo (用于元数据加载curves后补充undo/redo)
   void loadUndoRedoFromJson(const std::string &imagePath);
   // 解析单个图片的 JSON 对象 (供 loadFromJson 共用)
@@ -594,6 +597,10 @@ struct OverlayState {
 extern OverlayState g_overlay;
 // imageParticles读写互斥(见OverlayState::imageParticles注释)
 extern std::recursive_mutex g_imgPartMtx;
+
+// (#2345) sidecar .fcc.json 解析缓存失效: 跨TU写入方(photo_editor等)落盘后调用,
+// 保证 curve 侧下次读到最新数据(不依赖mtime精度)。curve.cpp内写入方已自动同步。
+void overlayInvalidateSidecarCache(const std::string &path);
 
 // ============================================================================
 // 坐标转换

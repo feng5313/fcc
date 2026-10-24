@@ -16,6 +16,9 @@ void setDebugEnabled(bool enabled, const std::string& logDir = "");
 /// 查询当前调试日志是否启用（默认关闭）
 bool logDebugEnabled();
 
+// (#2345) 启动关键路径细分打点(实现=main_dx11.cpp, 仅--debug打印; 任意线程可调)
+void bootMark(const char* what);
+
 /// 获取日志目录（供崩溃处理器写 callstack 文件用；与日志文件同目录）
 std::string getLogDir();
 

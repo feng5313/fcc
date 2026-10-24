@@ -1913,6 +1913,13 @@ unsigned countProcessThreads() {
 }
 
 void sampleProcessPerf(double now) {
+  // (#2345) 分段计时慢哨兵 — 本函数含PDH首开/全系统线程快照两个百ms级慢调用,
+  // 出图路径(evictTextures→perf快照)曾因此白付600ms; >50ms才打印。
+  const auto tS0 = std::chrono::steady_clock::now();
+  auto spMs = [](std::chrono::steady_clock::time_point a) {
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - a).count();
+  };
   ProcessPerfSnapshot snap = s_procPerf;
 
   FILETIME create{}, exitT{}, kernel{}, user{};
@@ -1954,7 +1961,9 @@ void sampleProcessPerf(double now) {
   DWORD handles = 0;
   if (GetProcessHandleCount(GetCurrentProcess(), &handles))
     snap.handleCount = handles;
+  auto tS1 = std::chrono::steady_clock::now();   // (#2345) CPU/内存/handle段结束
   snap.threadCount = countProcessThreads();
+  auto tS2 = std::chrono::steady_clock::now();    // (#2345) 系统线程快照段结束
 
 #ifdef FCC_USE_DX11
   if (g_dx11.dxgiDevice) {
@@ -1986,7 +1995,24 @@ void sampleProcessPerf(double now) {
   }
 #endif
 
+  auto tS3 = std::chrono::steady_clock::now();   // (#2345) DXGI显存查询段结束
+
   snap.gpuUtilPercent = sampleGpuUtilPercent();
+  auto tS4 = std::chrono::steady_clock::now();   // (#2345) PDH(首次open+add+collect)段结束
+  {
+    static int s_slowLogged = 0;   // 面板开启期间限频(防每0.5s采样刷屏)
+    double total = spMs(tS0);
+    if (total > 50.0 && s_slowLogged < 8) {
+      s_slowLogged++;
+      double m1 = std::chrono::duration<double, std::milli>(tS1 - tS0).count();
+      double m2 = std::chrono::duration<double, std::milli>(tS2 - tS1).count();
+      double m3 = std::chrono::duration<double, std::milli>(tS3 - tS2).count();
+      double m4 = std::chrono::duration<double, std::milli>(tS4 - tS3).count();
+      dbgPrint("[perf采样] sampleProcessPerf慢 总%.0fms CPU/内存/handle=%.0fms "
+               "系统线程快照=%.0fms DXGI显存查询=%.0fms PDH(GPUutil)=%.0fms\n",
+               total, m1, m2, m3, m4);
+    }
+  }
   snap.valid = true;
   s_procPerf = snap;
 }

@@ -515,6 +515,13 @@ bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y) {
 #include <atomic>
 #include "platform_win32.h"  // gpuInitLockAcquire/Release (GPU驱动初始化串行锁)
 
+// (#2345) 启动设备创建耗时记录 — main 首行的同步创建早于 logger 就绪，
+// dbgPrint 被 --debug 开关丢弃 = "启动2秒"类投诉无据可查(历史 #9640/#2233
+// 实测: 无争用421ms, 他进程满载时1.4~9.1s)。记录全局供 main 在 logger
+// 就绪后补打印，与后续启动分项计时拼出完整画像。
+double g_fccDevCreateMs = -1;     // D3D11CreateDevice 实测耗时(ms)
+double g_fccDevLockWaitMs = -1;   // GPU 初始化串行锁等待(ms)
+
 static std::atomic<bool> s_deviceCreating{false};
 static std::atomic<bool> s_deviceCreated{false};
 
@@ -793,6 +800,25 @@ static void setupDebugInfoQueue(ID3D11Device* rawDev) {
     }
 }
 
+// (#2345) 轻量 VRAM dedicated 查询 — DXGI adapter desc(µs级, 进程内缓存一次)。
+// 纹理缓存 VRAM 字节预算用。出图/驱逐等主线程路径禁止走 perf 快照取此值
+// (epyc 实测: 其现场采样 = PDH GPU Engine 计数器首开~350ms + 全系统线程快照
+// CreateToolhelp32 ~270ms，启动出图白付 600ms)。
+uint64_t dx11AdapterDedicatedVram() {
+    static uint64_t cached = 0;
+    if (cached) return cached;
+    if (!g_dx11.dxgiDevice) return 0;
+    IDXGIAdapter* adapter = nullptr;
+    if (FAILED(g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter),
+                                            (void**)&adapter)) || !adapter)
+        return 0;
+    DXGI_ADAPTER_DESC desc = {};
+    if (SUCCEEDED(adapter->GetDesc(&desc)) && desc.DedicatedVideoMemory > 0)
+        cached = (uint64_t)desc.DedicatedVideoMemory;   // 字节
+    adapter->Release();
+    return cached;
+}
+
 // ============================================================================
 // (#2354/#2361) gpuDbg — GPU 段计时基建
 // D3D11 timestamp query 全异步: Begin/End 各入队一个 TIMESTAMP (End 即
@@ -971,6 +997,12 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     const bool lk = gpuInitLockAcquire(8000);
     double t1 = platformGetTime();
     // (#2354) --dx-debug: 加DEBUG层旗标(Graphics Tools未装会失败→回退重试)
+    // (#2345) 实测(本机制, 各变量3轮): GPU串行锁等待0ms、去掉VIDEO_SUPPORT、
+    // feature level只留11_0、adapter传null — 设备创建均恒840~930ms, 即驱动层
+    // 固有成本(WDDM下机器驻留~50进程GPU资源, 历史空闲421ms/重载1.4~9.1s同
+    // 一曲线); 挪后台线程并行实测反而+130ms(#2233五轮"后台线程恒1400ms"再现)。
+    // 结论: 本路径(主线程首行同步)已是最快, 耗时归属由 g_fccDevCreateMs 打印
+    // 一眼定位, 不再徒劳调参。
     UINT devFlags =
         // #10886 GPU直通录屏: VIDEO_SUPPORT解锁NV12纹理(合成RT+MF硬编输入),
         // BGRA_SUPPORT保B8G8R8A8纹理采样; 对普通渲染零影响
@@ -1074,6 +1106,8 @@ static void createDeviceWorker() {
     D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
     if (selAd) selAd->Release();
+    g_fccDevCreateMs = devMs;         // (#2345) logger就绪前由此路径创建
+    g_fccDevLockWaitMs = lockWaitMs;
     dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
     // #2345: 慢创建诊断 — 主线程首行同步路径正常421ms级(无争用); >800ms
     // 即驱动级GPU争用(他进程满载渲染/AI推理, 历史实测1.4~9.1s, #9640/#2233
@@ -2484,6 +2518,14 @@ static void uplwShiftBgra(uint8_t* dst, const uint8_t* src,
 }
 
 void dx11Present(int syncInterval) {
+    // (#2345) 首帧呈现时刻 — 启动端到端唯一客观口径("N秒才出图"类反馈定位)
+    static bool s_bootPresentLogged = false;
+    if (!s_bootPresentLogged) {
+        s_bootPresentLogged = true;
+        extern double g_fccBootT0;
+        dbgPrint("[启动] 首次present: %.0fms (自main入口, 含设备创建%.0fms)\n",
+                 (platformGetTime() - g_fccBootT0) * 1000.0, g_fccDevCreateMs);
+    }
     dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)
     // (#2354风主令) 呈现分叉只按硬件:
     // ① 纯VM(WARP/软件适配器): 保留 1.33.32 级 sceneTex 回读 → UPLW(无

@@ -3868,6 +3868,7 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
     if (imgObj.empty()) {
         std::error_code rmEc;
         fs::remove(fs::u8path(cachePath), rmEc);
+        overlayInvalidateSidecarCache(cachePath);   // (#2345) curve侧解析缓存失效
         dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
         s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
         return true;
@@ -3882,6 +3883,7 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
     f << imgObj.dump(2);
     f.close();
     setFileHidden_ed(cachePath);
+    overlayInvalidateSidecarCache(cachePath);   // (#2345) curve侧解析缓存失效
     dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
     s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
     return true;

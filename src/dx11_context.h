@@ -109,6 +109,12 @@ bool dx11HasIntelAdapter();
 /// 降级)。窗口创建前可用(env+枚举判定)。结果进程内缓存。
 bool dx11UplwActive();
 
+/// (#2345) 实际承载设备适配器的专用显存字节数(DXGI adapter desc, µs级, 进程内
+/// 缓存)。供纹理缓存 VRAM 字节预算使用 — 出图/驱逐等主线程路径禁止改走 perf
+/// 快照取此值(其实现场采样=PDH GPU Engine 计数器首开~350ms+全系统线程快照
+/// ~270ms, epyc 实测铁证)。无设备/查询失败返回 0(=调用方不启用该预算)。
+uint64_t dx11AdapterDedicatedVram();
+
 /// (#2281 C2) 弱 iGPU 建着色器对象错峰门。Intel Gen11(UHD620) 驱动内部编译器
 /// (igc64.dll)对多线程近并发 Create*Shader 风暴随机 0xC0000005(同栈+0x7cdad0):
 /// DXBC 磁盘缓存随安装旅行, 机器级驱动 JIT 缓存不旅行, 弱机首用即 JIT —
