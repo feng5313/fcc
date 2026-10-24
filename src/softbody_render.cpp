@@ -1445,12 +1445,20 @@ void updateSoftBody(float dt) {
           if (render::g_backend)
             render::g_backend->setDeformBuffer(nullptr, 0);
         } else {
-          // 绑定GPU输出缓冲到VS — 零CPU回读
+          // (#2361四方格根治) 绑定守卫: stepPhysics在!s_gpuReady/!active时
+          // 静默早退(sbgpu 680行)或异步rebuild窗口期div失配 — 此时绑定=
+          // VS读未写/越界buffer=垃圾顶点位移=图片裂2×2四块(win10 WARP实锤,
+          // rebuild窗口翻转=四块↔正常闪烁)。不ready时解绑→VS用mesh平坦
+          // 顶点(flatVBO已无条件上传)=安全平面显示, CS首写后自动恢复绑定。
           int renderCount = s_meshDiv * s_meshDiv;
           void *srv = sbgpu::getRenderSRV();
-          if (render::g_backend)
+          if (render::g_backend && srv && sbgpu::renderBufferReady(renderCount)) {
             render::g_backend->setDeformBuffer(srv, renderCount);
-          s_gpuActive = true;
+            s_gpuActive = true;
+          } else {
+            render::g_backend->setDeformBuffer(nullptr, 0);
+            s_gpuActive = false;
+          }
         }
       }
     }

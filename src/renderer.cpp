@@ -968,7 +968,11 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // (#2361) 用户授权档(低/中/高)=真跑布料/柔体 → 恢复512²网格与阴影管线。
     extern bool g_fastRenderMode;
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
-    if (aq::fastRenderBypass() || aq::effectsDisabled() ||
+    // (#2361风主17:01四方格止血) WARP授权档回退quad: 有粒子特效时图片裂成
+    // 2×2四块(win10实锤截图, fx=0 quad正常/fx=1 mesh四块, 非确定复现=softbody
+    // GPU deform初始化时序竞态嫌疑)。quad无deform buffer绑定=显示正确优先;
+    // WARP软光栅上布料变形本就跑不动(16fps), mesh路径收益为负。真GPU不受影响。
+    if (aq::fastRenderBypass() || aq::effectsDisabled() || g_fastRenderMode ||
         v.isVideo || v.isAnimatedGif) {
         // 阴影与网格拓扑无关: 是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl),
         // quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,

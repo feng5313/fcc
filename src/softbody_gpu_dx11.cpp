@@ -103,6 +103,8 @@ static ID3D11Buffer *s_cbufPBD = nullptr;
 static int s_maxParticles = 0;
 static int s_maxConstraints = 0;
 static int s_bufRenderSize = 0;
+// (#2361四方格根治) Render CS真实dispatch计数 — 绑定守卫依据(见renderBufferReady)
+static unsigned s_renderDispatchCount = 0;
 static const int kMaxBindRegions = 64;
 
 // 原子标志: initGPU可能从后台线程和主线程同时调用
@@ -847,6 +849,11 @@ void stepPhysics(const GPUPhysicsParams &params) {
 
   int rCount = params.gridDiv * params.gridDiv;
   ctx->Dispatch((rCount + 63) / 64, 1, 1);
+  // (#2361四方格根治) Render输出已真实写入 — 绑定守卫消费此计数:
+  // stepPhysics在!s_gpuReady/!active时静默早退(680行), 绑定侧若不知情
+  // 照常setDeformBuffer→VS读未写buffer=垃圾顶点位移=图片裂2×2四块
+  // (win10 WARP实锤+rebuild窗口期active翻转=四块↔正常闪烁, 风主17:01)。
+  s_renderDispatchCount++;
 
   // 清理
   ID3D11ShaderResourceView *nullSRVs[] = {nullptr, nullptr, nullptr};
@@ -899,11 +906,20 @@ void shutdownGPU() {
 #undef REL
   s_gpuReady = false;
   s_maxParticles = s_maxConstraints = s_bufRenderSize = 0;
+  s_renderDispatchCount = 0;   // (#2361) shutdown后绑定守卫回到未写状态
   g_gpuState.active = false;
 }
 
 bool isAvailable() { return s_gpuReady; }
 void *getRenderSRV() { return (void *)s_srvRender; }
+
+// (#2361四方格根治) deform绑定守卫: CS链就绪+Render至少真实dispatch过一次
+// +buffer容量覆盖请求顶点数。false=绑定侧必须解绑(VS退化用mesh平坦顶点,
+// flatVBO已无条件上传) — 防VS读未写/越界buffer的垃圾顶点位移。
+bool renderBufferReady(int needCount) {
+  return s_gpuReady && s_renderDispatchCount > 0 && s_srvRender != nullptr &&
+         s_bufRenderSize >= needCount;
+}
 
 // ============================================================================
 // readbackPositions — GPU→CPU回读渲染位置
