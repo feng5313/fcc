@@ -3414,6 +3414,187 @@ static int l_rpc(lua_State* L) {
 }
 
 // ============================================================================
+// fcc.pay.* — 插件/扩展单独付费(经宿主 extpay RPC域; fcc 仅记录/查询本机
+// 付费状态, 支付与激活完全由插件作者自行管理)
+//   fcc.pay.info([id]) → {paid,trial_left,expired,trial_days,trial_start,...}
+//     id 缺省=调用者所在扩展包名(extensions/<pkg>/ 或 lua/<name>.lua 推导)
+//   fcc.pay.record([id,] data) → bool  验证用户付费凭证后记录已付费
+//   fcc.pay.open_dialog([id]) → bool   弹出付费入口对话框
+//   fcc.pay.declare({id=,paid=,price=,trial_days=,pay_url=,pay_desc=,name=})
+//     登记付费声明(本地扩展无仓库清单时自声明; 供列表/对话框展示)
+// ============================================================================
+// 调用者默认记账id: 脚本来源路径 → extensions/<pkg> | lua/<name>.lua
+static std::string payDefaultId(lua_State* L) {
+    std::string src = cbCallerSrc(L);
+    if (src.empty()) return "";
+    std::replace(src.begin(), src.end(), '\\', '/');
+    size_t p = src.find("extensions/");
+    if (p != std::string::npos) {
+        size_t a = p + strlen("extensions/");
+        size_t b = src.find('/', a);
+        if (b != std::string::npos && b > a) return src.substr(a, b - a);
+    }
+    p = src.find("lua/");
+    if (p != std::string::npos) {
+        size_t a = p + 4;
+        size_t b = src.find('/', a);
+        return (b == std::string::npos) ? src.substr(a) : src.substr(a, b - a);
+    }
+    return "";
+}
+
+static bool hostHasRpc() {
+    return g_host && g_host->version >= 30 && g_host->fcc_rpc;
+}
+
+static int l_pay_info(lua_State* L) {
+    if (!hostHasRpc()) { lua_pushnil(L); return 1; }
+    std::string id = lua_isstring(L, 1) ? lua_tostring(L, 1) : payDefaultId(L);
+    if (id.empty()) { lua_pushnil(L); return 1; }
+    std::string args = "{\"id\":";
+    json_encode_string(id.c_str(), id.size(), args);
+    args += "}";
+    const char* r = g_host->fcc_rpc("extpay", "query", args.c_str());
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    return 1;
+}
+
+static int l_pay_record(lua_State* L) {
+    std::string id;
+    int di = 1;
+    if (lua_isstring(L, 1) && !lua_isnoneornil(L, 2)) {
+        id = lua_tostring(L, 1);
+        di = 2;
+    } else {
+        id = payDefaultId(L);
+    }
+    std::string data = lua_isstring(L, di) ? lua_tostring(L, di) : "";
+    if (!hostHasRpc() || id.empty()) { lua_pushboolean(L, 0); return 1; }
+    std::string args = "{\"id\":";
+    json_encode_string(id.c_str(), id.size(), args);
+    args += ",\"data\":";
+    json_encode_string(data.c_str(), data.size(), args);
+    args += "}";
+    const char* r = g_host->fcc_rpc("extpay", "record", args.c_str());
+    bool ok = r && strstr(r, "\"ok\":true") != nullptr;
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+static int l_pay_open_dialog(lua_State* L) {
+    if (!hostHasRpc()) { lua_pushboolean(L, 0); return 1; }
+    std::string id = lua_isstring(L, 1) ? lua_tostring(L, 1) : payDefaultId(L);
+    if (id.empty()) { lua_pushboolean(L, 0); return 1; }
+    std::string args = "{\"id\":";
+    json_encode_string(id.c_str(), id.size(), args);
+    args += "}";
+    const char* r = g_host->fcc_rpc("extpay", "dialog", args.c_str());
+    lua_pushboolean(L, (r && strstr(r, "\"ok\":true")) ? 1 : 0);
+    return 1;
+}
+
+static int l_pay_declare(lua_State* L) {
+    if (!hostHasRpc() || !lua_istable(L, 1)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    std::string id, price, payUrl, payDesc, name;
+    bool paid = false;
+    int trialDays = 30;
+    auto sField = [&](const char* k, std::string& out) {
+        lua_getfield(L, 1, k);
+        if (lua_isstring(L, -1)) out = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    };
+    sField("id", id);
+    sField("price", price);
+    sField("pay_url", payUrl);
+    sField("pay_desc", payDesc);
+    sField("name", name);
+    lua_getfield(L, 1, "paid");
+    if (lua_isboolean(L, -1)) paid = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "trial_days");
+    if (lua_isnumber(L, -1)) trialDays = (int)lua_tointeger(L, -1);
+    lua_pop(L, 1);
+    if (id.empty()) id = payDefaultId(L);
+    if (id.empty()) { lua_pushboolean(L, 0); return 1; }
+    std::string args = std::string("{\"id\":");
+    json_encode_string(id.c_str(), id.size(), args);
+    args += ",\"paid\":";
+    args += paid ? "true" : "false";
+    args += ",\"trial_days\":";
+    args += std::to_string(trialDays);
+    args += ",\"price\":";
+    json_encode_string(price.c_str(), price.size(), args);
+    args += ",\"pay_url\":";
+    json_encode_string(payUrl.c_str(), payUrl.size(), args);
+    args += ",\"pay_desc\":";
+    json_encode_string(payDesc.c_str(), payDesc.size(), args);
+    args += ",\"name\":";
+    json_encode_string(name.c_str(), name.size(), args);
+    args += "}";
+    const char* r = g_host->fcc_rpc("extpay", "decl", args.c_str());
+    lua_pushboolean(L, (r && strstr(r, "\"ok\":true")) ? 1 : 0);
+    return 1;
+}
+
+// ============================================================================
+// fcc.compile(srcPath[, dstPath][, strip]) — 源码 → LuaJIT 字节码(发布工具)
+//   读 srcPath(luaL_loadbuffer, chunkname="@srcPath") → string.dump(f, strip)
+//   → dstPath 给定则落盘(二进制); 恒返回字节码字符串。
+//   失败: nil, 错误消息。strip 缺省 true(去调试信息; false 保留行号便于排错)。
+//   字节码与 fcc 内嵌 LuaJIT 完全同版本 — 发布者无需自备 luajit.exe。
+// ============================================================================
+static int l_compile(lua_State* L) {
+    const char* srcPath = luaL_checkstring(L, 1);
+    const char* dstPath = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
+    int strip = lua_isnoneornil(L, 3) ? 1 : lua_toboolean(L, 3);
+    FILE* f = _wfopen(utf8ToPath(srcPath).wstring().c_str(), L"rb");
+    if (!f) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", srcPath); return 2; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    std::string buf(sz > 0 ? (size_t)sz : 0, '\0');
+    size_t rd = sz > 0 ? fread(&buf[0], 1, (size_t)sz, f) : 0;
+    fclose(f);
+    buf.resize(rd);
+    // chunkname 带 '@'(文件语义; 与扩展加载一致)
+    std::string chunk = std::string("@") + srcPath;
+    if (luaL_loadbuffer(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
+        const char* e = lua_tostring(L, -1);
+        lua_pushnil(L);
+        lua_pushstring(L, e ? e : "load failed");
+        return 2;
+    }
+    // string.dump(f, strip) → 字节码 string(沙箱未禁用; C 侧直接调用)
+    lua_getglobal(L, "string");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 2);
+        lua_pushnil(L); lua_pushstring(L, "string table missing");
+        return 2;
+    }
+    lua_getfield(L, -1, "dump");
+    lua_remove(L, -2);          // string 表
+    lua_pushvalue(L, -2);       // 复制函数到顶(dump 调用栈: dump, f, strip)
+    lua_pushinteger(L, strip);
+    lua_call(L, 2, 1);          // → 字节码字符串
+    lua_remove(L, -2);          // 原函数
+    size_t blen = 0;
+    const char* bc = lua_tolstring(L, -1, &blen);
+    if (!bc) { lua_pushnil(L); lua_pushstring(L, "dump failed"); return 2; }
+    if (dstPath) {
+        FILE* o = _wfopen(utf8ToPath(dstPath).wstring().c_str(), L"wb");
+        if (!o) { lua_pop(L, 1); lua_pushnil(L); lua_pushfstring(L, "cannot write %s", dstPath); return 2; }
+        fwrite(bc, 1, blen, o);
+        fclose(o);
+    }
+    return 1;  // 字节码字符串留在栈顶
+}
+
+// ============================================================================
 // v34: 扩展自注册RPC域 + --run 游戏入口
 //   fcc.rpc_register(domain, handler)  — handler(op, argsTable) → resultTable
 //   fcc.register_run(name, fn) / fcc.run(name) — --run <name> 命令行入口
@@ -3816,11 +3997,25 @@ static const luaL_Reg fcc_funcs[] = {
     // v40: 输入状态查询(#10830) — 单键电平轮询(与events事件互补)
     {"key_down",l_key_down},      // fcc.key_down("a"|65) → bool
     {"mouse_down",l_mouse_down},  // fcc.mouse_down(0) → bool (0=L,1=M,2=R)
+    // 源码 → LuaJIT 字节码(发布工具; 字节码扩展无源码可运行)
+    {"compile",l_compile},
+    {NULL,NULL}
+};
+static const luaL_Reg payFuncs[] = {
+    // fcc.pay.* — 插件/扩展单独付费(extpay域桥; id缺省=调用者扩展包名)
+    {"info",l_pay_info},
+    {"record",l_pay_record},
+    {"open_dialog",l_pay_open_dialog},
+    {"declare",l_pay_declare},
     {NULL,NULL}
 };
 static int luaopen_fcc(lua_State* L) {
     lua_newtable(L);
     luaL_register(L, NULL, fcc_funcs);
+    // fcc.pay 子模块(插件/扩展单独付费)
+    lua_newtable(L);
+    luaL_register(L, NULL, payFuncs);
+    lua_setfield(L, -2, "pay");
     // fcc.events 子模块(事件总线)
     static const luaL_Reg evFuncs[] = {
         {"on", l_events_on},

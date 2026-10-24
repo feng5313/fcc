@@ -53,6 +53,7 @@
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
+#include "ext_pay.h"        // extpay域 — 插件/扩展单独付费(注册表记录/声明/对话框)
 #include "hot_reload.h"     // hotreload域 — 热重载/Shader编译状态查询(#2077)
 #include "settings_ui.h"    // market域 — addLocalPkgDir/removeLocalPkgDir/
                             // localPkgDirs(本地扩展目录管理; UI「添加本地
@@ -960,7 +961,14 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
                 arr.push_back({{"full_name", r.fullName},
                                {"stars", r.stars},
                                {"branch", r.branch},
-                               {"description", r.description}});
+                               {"description", r.description},
+                               // 付费声明(搜索后并发拉 raw 清单; 失败=免费显示)
+                               {"decl_fetched", r.declFetched},
+                               {"paid", r.paid},
+                               {"price", r.price},
+                               {"trial_days", r.trialDays},
+                               {"pay_url", r.payUrl},
+                               {"pay_id", r.payId}});
             }
             out["search"]["repos"] = std::move(arr);
         }
@@ -1009,6 +1017,114 @@ static bool rpcMarket(const char* op, const nlohmann::json& args,
     }
     (void)args;
     out["error"] = std::string("market: unknown op '") + op + "'";
+    return true;
+}
+
+// ---- extpay 域 — 插件/扩展单独付费(独立于主体付费通道; ext_pay) ----
+// 记录/查询 fcc 注册表付费信息 + 付费声明登记 + 付费对话框弹出。
+// 插件(Lua fcc.pay.*)与 C++ 插件(host->fcc_rpc)与 debug-server 同源。
+static bool rpcExtPay(const char* op, const nlohmann::json& args,
+                      nlohmann::json& out) {
+    auto jInfo = [&](const extpay::Info& in) {
+        nlohmann::json j;
+        j["has"] = in.has;
+        j["paid"] = in.paid;
+        j["trial_start"] = in.trialStartFt;
+        j["trial_days"] = in.trialDays;
+        j["paid_at"] = in.paidAtFt;
+        j["trial_left"] = extpay::trialLeftDays(in);
+        j["expired"] = extpay::trialExpired(in);
+        if (!in.data.empty()) j["data"] = in.data;
+        return j;
+    };
+    if (!strcmp(op, "help")) {
+        out["domain"] = "extpay";
+        out["ops"] = {"query", "record", "begin_trial", "dialog", "decl", "list"};
+        out["note"] = "插件/扩展单独付费(记录在 fcc 注册表; 支付由插件作者自管)";
+        return true;
+    }
+    if (!strcmp(op, "query")) {
+        std::string id = args.value("id", "");
+        if (id.empty()) {
+            out["error"] = "extpay.query: missing 'id'";
+            return true;
+        }
+        out = jInfo(extpay::query(id));
+        return true;
+    }
+    if (!strcmp(op, "record")) {
+        // 插件验证用户付费凭证后调用: 记录已付费(data=凭证串, 可空)
+        std::string id = args.value("id", "");
+        if (id.empty()) {
+            out["error"] = "extpay.record: missing 'id'";
+            return true;
+        }
+        std::string data = args.value("data", "");
+        out["ok"] = extpay::record(id, data);
+        out["info"] = jInfo(extpay::query(id));
+        return true;
+    }
+    if (!strcmp(op, "begin_trial")) {
+        // 开始试用(幂等; days<30 保底30 — 收费必须提供1个月试用)
+        std::string id = args.value("id", "");
+        if (id.empty()) {
+            out["error"] = "extpay.begin_trial: missing 'id'";
+            return true;
+        }
+        int days = args.value("days", 30);
+        out["ok"] = extpay::beginTrial(id, days);
+        out["info"] = jInfo(extpay::query(id));
+        return true;
+    }
+    if (!strcmp(op, "dialog")) {
+        std::string id = args.value("id", "");
+        if (id.empty()) {
+            out["error"] = "extpay.dialog: missing 'id'";
+            return true;
+        }
+        extpay::requestDialog(id);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "decl")) {
+        // 登记付费声明(内存表; 插件自声明/搜索拉取共用)
+        std::string id = args.value("id", "");
+        if (id.empty()) {
+            out["error"] = "extpay.decl: missing 'id'";
+            return true;
+        }
+        extpay::Decl d;
+        d.paid = args.value("paid", false);
+        d.price = args.value("price", "");
+        d.trialDays = args.value("trial_days", 30);
+        d.payUrl = args.value("pay_url", "");
+        d.payDesc = args.value("pay_desc", "");
+        d.name = args.value("name", "");
+        extpay::setDecl(id, d);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "list")) {
+        // 列出已声明 id 的付费状态(fcc 注册表逐条查询)
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto& id : extpay::declaredIds()) {
+            nlohmann::json it;
+            it["id"] = id;
+            extpay::Decl d;
+            if (extpay::getDecl(id, d)) {
+                it["decl"] = {{"paid", d.paid},
+                              {"price", d.price},
+                              {"trial_days", d.trialDays},
+                              {"pay_url", d.payUrl},
+                              {"name", d.name}};
+            }
+            it["info"] = jInfo(extpay::query(id));
+            arr.push_back(std::move(it));
+        }
+        out["items"] = std::move(arr);
+        return true;
+    }
+    out["error"] = std::string("extpay: unknown op '") + op + "'";
     return true;
 }
 
@@ -1799,6 +1915,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out);
         else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
         else if (strcmp(domain, "market") == 0) handled = rpcMarket(op, args, out);
+        else if (strcmp(domain, "extpay") == 0) handled = rpcExtPay(op, args, out);
         else if (strcmp(domain, "log") == 0) handled = rpcLog(op, args, out);
         else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
         else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);

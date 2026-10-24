@@ -77,6 +77,7 @@ using namespace fcc;
 #include <vector>
 
 #include "pay/pay_stub.h" // 付费角标/对话框每帧挂载点（实现位于密文模块）
+#include "ext_pay.h"      // 插件/扩展付费对话框每帧渲染（插件单独收费）
 #include "updater.h"      // 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
 #include "hot_reload_error.h"  // 热重载报错独立窗口渲染
@@ -2587,6 +2588,8 @@ void renderFrame() {
                                    payCx + payHw, payCy + payHh);
       }
     }
+    // 插件/扩展付费对话框(插件单独收费; 独立于主体通道; 任意模式照常弹出)
+    extpay::renderDialog();
 
     g_rfStage = "rf.tick";
     // 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
