@@ -50,6 +50,7 @@ struct DX11Ctx {
     IDCompositionVisual*    fsDcompVisual = nullptr;
     // 实际承载设备的 DXGI 适配器名(UTF-8, dx11Init 填充; 诊断/跨卡判定用)
     char                    deviceAdapterName[128] = {};
+    UINT                    deviceVendorId = 0;   // (#2354) DXGI_ADAPTER_DESC.VendorId (0x8086=Intel)
 };
 
 extern DX11Ctx g_dx11;
@@ -67,6 +68,14 @@ extern bool g_fastRenderMode;
 /// 第三方硬件适配器(枚举失败/仅微软软件适配器同样视为 VM) — 覆盖 VM
 /// 显示子系统会话瞬态(适配器0枚举异常)导致的误放行。
 bool dx11IsBasicRenderDriver();
+
+/// (#2354 风主18:50令) Intel全线GPU判定(ven=0x8086, 含Xe/Arc) — 授权档
+/// quad回退判据: xin UHD620实锤deform buffer数据错乱(ed84c68e7 renderBufferReady
+/// 守卫挡不住Intel路径 — CS dispatch计数>0+容量覆盖全过, VS读到的顶点数据
+/// 仍错乱, 图片裂2×2四块) + 512²mesh渲染40ms/帧=拖动延迟巨大。显示正确优先,
+/// 与WARP同策(quad无deform绑定=永不撕裂+拖动流畅)。FCC_INTEL_MESH=1逃生门
+/// (诊断/Arc用户opt-in强制mesh)。依赖设备创建后deviceVendorId, 创建前恒false。
+bool dx11IsIntelGpu();
 
 /// (#2354/#11095) 纯软件适配器判定(WARP/BasicRenderDriver/进程内无任何真实
 /// 硬件适配器) — 呈现分叉判据: true=快速路径保留 readback+UPLW(1.33.32级

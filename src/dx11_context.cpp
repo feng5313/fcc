@@ -320,6 +320,22 @@ bool dx11HasUserGpuPreference() {
 
 const char* dx11DeviceAdapterName() { return g_dx11.deviceAdapterName; }
 
+// (#2354 风主18:50令) Intel全线quad回退判据 — 见 dx11_context.h 头注。
+// 结果粘滞缓存; 设备创建前 deviceVendorId=0 恒 false(创建后 quad 条件才消费)。
+bool dx11IsIntelGpu() {
+    static int v = -1;
+    if (v < 0) {
+        v = 0;
+        if (g_dx11.deviceVendorId == 0x8086) {
+            v = 1;
+            // 逃生门: 诊断/Arc 强GPU用户 opt-in 恢复 mesh 布料变形路径
+            if (const char* e = getenv("FCC_INTEL_MESH"))
+                if (*e == '1') v = 0;
+        }
+    }
+    return v != 0;
+}
+
 const char* dx11CurrentGlRenderer() {
     typedef const char* (*PFN_glGetString_)(unsigned int);
     static PFN_glGetString_ p = nullptr;
@@ -1121,6 +1137,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
                                 g_dx11.deviceAdapterName,
                                 sizeof(g_dx11.deviceAdapterName) - 1,
                                 nullptr, nullptr);
+        g_dx11.deviceVendorId = adesc.VendorId;  // (#2354) 0x8086=Intel quad回退判据
         // 成员类型为 IDXGIFactory2*，必须查询 Factory2 接口（查询 Factory1
         // 会使指针指向 Factory1 vtable，后续虚调用越界）
         adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&g_dx11.dxgiFactory);

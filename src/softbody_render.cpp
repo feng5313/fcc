@@ -1463,9 +1463,15 @@ void updateSoftBody(float dt) {
             const char* nb = getenv("FCC_DBG_SKIP");
             s_noBindBits = (nb && *nb) ? strtoul(nb, nullptr, 0) & 32u : 0u;
           }
+          // (#2354风主18:50令) Intel全线永久解绑: xin UHD620安装版(ed84c68e7
+          // 守卫已含)仍四方格 — Intel驱动CS写入的buffer在VS读出端数据错乱
+          // (守卫的dispatch计数/容量/CS链全过=挡不住), 且渲染侧已quad回退
+          // (dx11IsIntelGpu, 4顶点读buffer前4项=错位顶点), 绑定纯负收益。
+          // FCC_INTEL_MESH=1逃生门(诊断/Arc强卡opt-in恢复完整mesh+deform路径)。
+          extern bool dx11IsIntelGpu();
           int renderCount = s_meshDiv * s_meshDiv;
           void *srv = sbgpu::getRenderSRV();
-          if (s_noBindBits ||
+          if (s_noBindBits || dx11IsIntelGpu() ||
               !(render::g_backend && srv &&
                 sbgpu::renderBufferReady(renderCount))) {
             if (render::g_backend)
