@@ -217,7 +217,24 @@ int setup(int argc, char** argv) {
 }
 
 int particleChain() {
-    if (!g_deviceReady) return 2;   // 无 GPU: 仅纯编译(现状行为)
+    if (!g_deviceReady) {
+        // (#2361) 无 GPU(WARP/VM): 暖机链/收敛泵跳过(#1708), 但注入版预编
+        // 必须补跑 — precompileInjectedSet 是纯 D3DCompile+磁盘缓存落盘
+        // (无 D3D 设备需求, 见 particle_system.h 声明), 旧版此处直接 return
+        // 使磁盘 snippet(paper 等)的注入版程序集从未预编 → 安装后首跑
+        // papers.lua 注入拼接新键全 miss 冷编译(风主 20:27 报 cs_paper_aero/
+        // fs_paper_color/vs_type_deform)。lua auto-scripts 已在 setup 阶段
+        // plugins().load 提交(先于设备检查), 磁盘 snippet 亦经 setup 的
+        // loadInjectSnippets 预应用 — 此时编译键与运行期注入提交同内容
+        // 幂等(buildReloadProgs 同键), 首跑全 HIT。收敛泵的 lua 晚来注入
+        // 演进(fish 子目录等运行期自定义注入)本就按需现编(~百ms级), 不受影响。
+        double t0 = platformGetTime();
+        genProgress(0.53, "pump_init_no_gpu");
+        cliPrint("No-GPU path: precompiling injected set (pure compile, no device)\n");
+        particles::ParticleSystem::precompileInjectedSet(false, true);
+        cliPrint("No-GPU injected set done (%.0f ms)\n", msSince(t0));
+        return 2;   // 无 GPU: JIT/暖机链仍跳过(现状行为)
+    }
     double t0 = platformGetTime();
     genProgress(0.53, "pump_init");   // (#2219) init 含驱动 JIT, 可达数十秒
 
