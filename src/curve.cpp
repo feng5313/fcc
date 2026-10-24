@@ -33,6 +33,8 @@
 #include <string>
 #include <thread>
 #include <unordered_set> // 顶点来源采样点集合
+#include <condition_variable>  // (#2345) sidecar后台解析线程
+#include <deque>               // (#2345) 解析任务/结果队列
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1330,6 +1332,18 @@ std::unordered_map<std::string, SidecarEnt> g_sidecarCache;
 uint64_t g_sidecarTick = 0, g_sidecarBytes = 0;
 constexpr uint64_t kSidecarBudget = 24ull << 20;   // 源JSON字节预算(超按LRU驱逐)
 
+// ---- (#2345) 全目录扫描异步化(原需求即异步) ----
+// 文件IO+解析在worker线程(解析缓存锁保护), 结果投递主线程应用 → maps仍主线程
+// 独占=零竞态。当前显示图自身数据保持同步(粒子worker part1依赖s_sidecarReady)。
+struct SidecarJob { std::string path, dir, imagePath, fname; };
+std::unordered_set<std::string> s_asnApplied;   // 已应用(仅主线程touch, 幂等记账)
+std::unordered_set<std::string> s_asnQueued;    // 已投递(仅主线程touch, 防重复投递)
+std::mutex s_asnMtx;
+std::condition_variable s_asnCv;
+std::deque<SidecarJob> s_asnJobs, s_asnDone;
+std::thread s_asnThread;
+bool s_asnRun = false;
+
 std::string sidecarKey(const std::string &path) {
   std::string k = path;
   for (auto &c : k) {
@@ -1390,6 +1404,9 @@ void sidecarInvalidate(const std::string &path) {
   if (it == g_sidecarCache.end()) return;
   g_sidecarBytes -= it->second.bytes;
   g_sidecarCache.erase(it);
+  // (#2345) 数据已变 → 记账清除, 下次load须重新应用(不能沿用旧maps)
+  s_asnApplied.erase(sidecarKey(path));
+  s_asnQueued.erase(sidecarKey(path));
 }
 
 // 写入方落盘后同步缓存(省一次读盘解析)
@@ -1410,8 +1427,70 @@ void sidecarPut(const std::string &path, const json &obj) {
     it->second.obj = std::make_shared<const json>(obj);
   }
   sidecarEvictLocked();
+  // (#2345) 数据已变 → 记账清除, 下次load须重新应用(不能沿用旧maps)
+  s_asnApplied.erase(key);
+  s_asnQueued.erase(key);
 }
+
+// (#2345) 只查缓存不读盘(命中=µs; miss返回nullptr → 调用方投递后台解析)
+std::shared_ptr<const json> sidecarCachedPeek(const std::string &path) {
+  std::lock_guard<std::mutex> lk(g_sidecarMtx);
+  auto it = g_sidecarCache.find(sidecarKey(path));
+  return it == g_sidecarCache.end() ? nullptr : it->second.obj;
+}
+
+// (#2345) 后台解析线程: 文件IO+parse(纯CPU/IO, 缓存锁保护), 结果入队由主线程应用
+void asnWorkerLoop() {
+  std::unique_lock<std::mutex> lk(s_asnMtx);
+  for (;;) {
+    s_asnCv.wait(lk, [] { return !s_asnJobs.empty() || !s_asnRun; });
+    if (!s_asnRun && s_asnJobs.empty()) return;
+    if (s_asnJobs.empty()) continue;
+    SidecarJob job = std::move(s_asnJobs.front());
+    s_asnJobs.pop_front();
+    lk.unlock();
+    sidecarJsonAt(job.path);   // 读盘+解析+入缓存(独立锁)
+    lk.lock();
+    s_asnDone.push_back(std::move(job));
+  }
+}
+
+void asnStartIfNeeded() {   // 仅主线程调用
+  if (s_asnThread.joinable()) return;
+  s_asnRun = true;
+  s_asnThread = std::thread(asnWorkerLoop);
+}
+
+// 进程退出收尾: 声明在块尾=最先析构(先join线程, 再销毁锁/容器)
+struct SidecarAsnShutdown {
+  ~SidecarAsnShutdown() {
+    {
+      std::lock_guard<std::mutex> lk(s_asnMtx);
+      s_asnRun = false;
+    }
+    s_asnCv.notify_all();
+    if (s_asnThread.joinable()) s_asnThread.join();
+  }
+};
+SidecarAsnShutdown s_asnShutdown;
 }   // namespace
+
+// (#2345) 主线程每帧泵: 应用后台解析完成的sidecar条目(maps仍仅主线程写=零竞态)
+void OverlayState::pumpSidecarAsync() {
+  std::deque<SidecarJob> todo;
+  {
+    std::lock_guard<std::mutex> lk(s_asnMtx);
+    todo.swap(s_asnDone);
+  }
+  if (todo.empty()) return;
+  for (auto &j : todo) {
+    auto jp = sidecarCachedPeek(j.path);
+    if (jp && jp->is_object() && !jp->empty())
+      parseImageJsonEntry(j.dir, j.imagePath, j.fname, *jp);
+    s_asnApplied.insert(sidecarKey(j.path));
+  }
+  dbgPrint("[启动细分] sidecar异步应用%d条\n", (int)todo.size());
+}
 
 // curve.h 声明: photo_editor等跨TU写入方落盘后调用
 void overlayInvalidateSidecarCache(const std::string &path) { sidecarInvalidate(path); }
@@ -2174,7 +2253,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     return;
 
   static const std::string SUFFIX = ".fcc.json";
-  size_t nScanned = 0;
+  size_t nScanned = 0, nQueued = 0;
   for (auto &entry : fs::directory_iterator(cachePath, ec)) {
     if (ec) break;
     if (!entry.is_regular_file()) continue;
@@ -2186,14 +2265,34 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     if (loadedCur && origFname == curFname)
       continue;
 
-    // (#2345) 解析缓存: 首次扫到才真解析, 之后每次切图=stat+查表(原每次全量重解析)
-    auto jp = sidecarJsonAt(pathToUtf8(entry.path()));
-    if (!jp || !jp->is_object()) continue;
+    // (#2345) 原需求=异步扫描: 未解析条目投递后台线程(IO+parse), 结果由主线程每帧
+    // pump应用; 已解析/已应用的走缓存(µs级)且幂等跳过重复应用
+    std::string pu = pathToUtf8(entry.path());
+    std::string pk = sidecarKey(pu);
+    if (s_asnApplied.count(pk)) continue;
+    auto jp = sidecarCachedPeek(pu);
+    if (!jp) {
+      if (!s_asnQueued.count(pk)) {
+        s_asnQueued.insert(pk);
+        asnStartIfNeeded();
+        {
+          std::lock_guard<std::mutex> lk(s_asnMtx);
+          s_asnJobs.push_back({pu, dir, imagePath, origFname});
+        }
+        s_asnCv.notify_all();
+        ++nQueued;
+      }
+      continue;   // 本轮不应用(数据后到, 主线程pump落地)
+    }
+    if (!jp->is_object() || jp->empty()) continue;
     parseImageJsonEntry(dir, imagePath, origFname, *jp);
+    s_asnApplied.insert(pk);
     ++nScanned;
   }
-  fms("loadFromJson:全目录扫描(其他图)");   // (#2345) 打点
-  if (nScanned) dbgPrint("[启动细分] sidecar 全目录扫描条目数=%zu\n", nScanned);
+  fms("loadFromJson:全目录扫描(缓存命中部分)");   // (#2345) 打点
+  if (nScanned || nQueued)
+    dbgPrint("[启动细分] sidecar 全目录扫描: 即时应用%zu条 后台投递%zu条\n",
+             nScanned, nQueued);
 }
 
 // 仅从 .fcc_cache 拆分文件加载当前图片?undo/redo

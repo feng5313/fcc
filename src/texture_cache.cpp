@@ -60,6 +60,13 @@ std::mutex g_texMutex3D;
 // 上一张图源（切换过渡期间保护不被驱逐）
 std::string g_prevSource;
 
+// (#2345) 上屏路径归因一次性打点（分槽，任意线程安全，仅--debug打印）
+void texBootMarkOnce(int slot, const char* what) {
+    static std::atomic<bool> done[8];
+    if (slot >= 0 && slot < 8 && logDebugEnabled() && !done[slot].exchange(true))
+        bootMark(what);
+}
+
 // ===== 大纹理延后上传状态（#2351 弱 GPU 主线程防卡顿）=====
 // 数据结构定义前置：invalidateTexture(下方)需要取消在飞 job；
 // 管线函数（startChunkedUpload/pollChunkedTextureUploads）在 uploadPixelData 附近。
@@ -724,6 +731,7 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         evictTextures(g_viewer.currentSource, g_prevSource);
     }
     evictPixelCache(g_viewer.currentSource, g_prevSource);
+    texBootMarkOnce(1, "首图:GPU纹理就绪");   // (#2345) 上屏路径归因
     auto tG2 = std::chrono::steady_clock::now();
     {
         double msDrv = std::chrono::duration<double, std::milli>(tG1 - tG0).count();
@@ -796,6 +804,7 @@ GLTexture loadTexture(const std::string& path) {
         return {0, 0, 0, 0, 0, false, 0};
     }
     dbgPrint("[loadTexture] 像素缓存命中, 上传GPU: %s %dx%d\n", path.c_str(), pd.w, pd.h);
+    texBootMarkOnce(0, "首图:像素就绪→上传");   // (#2345) 上屏路径归因
     GLTexture t = uploadPixelData(path, pd);
     // 分块上传中：对外视为未就绪。pending handler/showImage 保持等待路径，
     // 每帧重查（startChunkedUpload 幂等），完成帧 g_textureCache 命中返回完整纹理。

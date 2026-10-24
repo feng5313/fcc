@@ -2719,6 +2719,7 @@ int main(int argc, char **argv) {
   if (s_dbgSrvPort > 0) {
     Env::instance().debugServerPort = s_dbgSrvPort;
     int got = debugServerStart(s_dbgSrvPort);
+    bootMark("debug-server accept线程已kick");   // (#2345) 上屏路径归因
     if (got > 0) {
       Env::instance().debugServerPort = got;
       cliPrint("[fcc] debug-server: http://127.0.0.1:%d "
@@ -4431,6 +4432,7 @@ int main(int argc, char **argv) {
     // 完成; 配套lua renderDrawCallback try_lock_for防互等死锁, 详见
     // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
     fcc::mainThreadPump();
+    g_overlay.pumpSidecarAsync();   // (#2345) 后台解析的sidecar结果在主线程落地
 
     // (#2354/#2361) gpuDbg 帧界+收割: 关上一帧 DISJOINT 窗, 收割最老
     // 已完成 entry (非阻塞) — 必须在本帧任何 gpuDbgBegin 之前
@@ -7424,6 +7426,12 @@ int main(int argc, char **argv) {
       // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
       // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
       if (doRender) dx11Present(syncInterval);
+      // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
+      static bool s_firstContentMarked = false;
+      if (doRender && !s_firstContentMarked && g_viewer.textureId) {
+        s_firstContentMarked = true;
+        bootMark("首帧呈现含图片(视觉出图)");
+      }
       if (doRender) gpuprof::frameEnd();
       tPresent = platformGetTime() - _tPresStart;
 
