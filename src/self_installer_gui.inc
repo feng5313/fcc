@@ -334,6 +334,62 @@ static void killDllhostHolding(const std::wstring& dllPath) {
     CloseHandle(snap);
 }
 
+// (#2361) 清扫历史改名腾位残留(*.fccold / *.fccoldN — 旧件当时仍被
+// 映射删不掉而遗留)。尽力删, 失败(仍被占用)静默留待下轮。
+static void sweepFccold(const fs::path& dir) {
+    std::error_code ec;
+    for (auto& it : fs::directory_iterator(dir, ec)) {
+        std::error_code ec2;
+        if (!it.is_regular_file(ec2)) continue;
+        std::wstring name = it.path().filename().wstring();
+        size_t pos = name.rfind(L".fccold");
+        // 仅匹配尾部 ".fccold" / ".fccold<1位>"（防误删正名含该串的文件）
+        if (pos != std::wstring::npos &&
+            (pos == name.size() - 7 || pos == name.size() - 8))
+            DeleteFileW(it.path().wstring().c_str());
+    }
+}
+
+// (#2361) 被占用文件健壮落盘: 直接写 → (FccThumb.dll: 杀 dllhost) 重试
+// → 改名腾位。背景: FccThumb.dll 注册了旧式 IExtractImage 契约键, win10
+// 资源管理器部分视图会**进程内**加载它 → ofstream CREATE_ALWAYS 撞共享
+// 冲突, 杀 dllhost 对 explorer 持有无效(实测重试必败); 系统加载器打开
+// DLL 带 FILE_SHARE_DELETE → 改名可腾位: 旧件改名 .fccold(仍被映射无
+// 碍, 资源管理器下次激活自然装载新件), 新件写原名, 旧件即删(删不掉留
+// 待 sweepFccold)。write 落盘动作由调用方提供(重试间可重算内容)。
+static bool robustWrite(const fs::path& dst, bool isThumbDll,
+                        const std::function<bool(const fs::path&)>& write,
+                        DWORD* lastErr = nullptr) {
+    std::error_code ec;
+    if (write(dst)) return true;
+    if (isThumbDll && fs::exists(dst, ec))
+        killDllhostHolding(dst.wstring());   // dllhost COM 代理持有: 定向终止
+    for (int i = 0; i < 3; i++) {            // 进程终止/杀软扫描等瞬态占用
+        Sleep(300);
+        if (write(dst)) return true;
+        if (lastErr) *lastErr = GetLastError();
+    }
+    if (!fs::exists(dst, ec)) return false;  // 非占用问题(磁盘/目录), 改名无用
+    for (int n = 1; n <= 3; n++) {           // 改名腾位(对 explorer 持有有效)
+        std::wstring old = dst.wstring() + L".fccold";
+        if (n > 1) old += std::to_wstring(n);
+        if (!MoveFileExW(dst.wstring().c_str(), old.c_str(),
+                         MOVEFILE_REPLACE_EXISTING)) {
+            if (lastErr) *lastErr = GetLastError();
+            continue;                        // 旧 .fccold 也被占 → 换名再试
+        }
+        if (write(dst)) {
+            DeleteFileW(old.c_str());        // 多半已无人持有; 失败留下轮清扫
+            return true;
+        }
+        if (lastErr) *lastErr = GetLastError();
+        MoveFileExW(old.c_str(), dst.wstring().c_str(),
+                    MOVEFILE_REPLACE_EXISTING);   // 回滚保原名
+        return false;
+    }
+    return false;
+}
+
 // 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
 // (#2235) totalTimeoutMs: 总超时(重试轮次用短预算, 首次默认900s)
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
@@ -592,24 +648,31 @@ static std::string genStageDetail(const char* stage, int n, int m) {
 // 提取单个尾文件到目录
 // ".lz" 条目 = LZMS 压缩 blob(见 self_installer.cpp 头部注释), 解压后按
 // 去后缀真名落盘(如 fcc.map.lz → fcc.map)
+// (#2361) 落盘统一走 robustWrite: 被占用(FccThumb.dll 被 explorer/dllhost
+// 加载)时改名腾位兜底, 重试间 lz 重解压幂等。
 static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
-                       std::error_code& ec) {
+                       std::error_code& ec, DWORD* lastErr = nullptr) {
     fs::path dst = dir / fcc::utf8ToPath(entryDiskName(e.name));
     fs::create_directories(dst.parent_path(), ec);
     if (ec) return false;
-    std::ofstream f(dst, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    if (isLzEntryName(e.name)) {
-        std::vector<uint8_t> out;
-        if (!lzDecompressBlob(s.payload.data() + (size_t)e.offset,
-                              (size_t)e.size, out))
-            return false;
-        f.write((const char*)out.data(), (std::streamsize)out.size());
-    } else {
-        f.write((const char*)s.payload.data() + e.offset,
-                (std::streamsize)e.size);
-    }
-    return f.good();
+    auto write = [&](const fs::path& p) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        if (isLzEntryName(e.name)) {
+            std::vector<uint8_t> out;
+            if (!lzDecompressBlob(s.payload.data() + (size_t)e.offset,
+                                  (size_t)e.size, out))
+                return false;
+            f.write((const char*)out.data(), (std::streamsize)out.size());
+        } else {
+            f.write((const char*)s.payload.data() + e.offset,
+                    (std::streamsize)e.size);
+        }
+        return f.good();
+    };
+    bool thumb =
+        _wcsicmp(dst.filename().c_str(), L"FccThumb.dll") == 0;
+    return robustWrite(dst, thumb, write, lastErr);
 }
 
 // 注册/反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
@@ -793,6 +856,8 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 
     // 0. 定向杀旧实例(仅安装目录内 — 禁止乱杀其他目录的 fcc.exe)
     killOldInDir(dirW);
+    // (#2361) 清扫历史改名腾位残留(.fccold — 上次安装时被占用旧件)
+    sweepFccold(dir);
 
     // 1. 建目录
     std::error_code ec;
@@ -818,44 +883,34 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             st.error = _("错误: 基础 exe 大小非法");
             st.done = true; st.ok = false; return;
         }
-        std::ofstream f(dir / "fcc.exe", std::ios::binary | std::ios::trunc);
-        if (!f) {
+        // (#2361) 健壮落盘: killOldInDir 杀不掉的极端占用(句柄泄漏/杀软
+        // 扫描)由 robustWrite 重试+改名腾位兜底
+        auto writeExe = [&](const fs::path& p) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            if (!f) return false;
+            f.write((const char*)exe.data(), (std::streamsize)s.baseExeSize);
+            return f.good();
+        };
+        DWORD werr = 0;
+        if (!robustWrite(dir / "fcc.exe", false, writeExe, &werr)) {
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 无法写入 fcc.exe (目标可能被占用)");
-            st.done = true; st.ok = false; return;
-        }
-        f.write((const char*)exe.data(), (std::streamsize)s.baseExeSize);
-        if (!f.good()) {
-            std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 写入 fcc.exe 不完整");
+            char tail[40];
+            snprintf(tail, sizeof(tail), " (err=%lu)", werr);
+            st.error = std::string(_("错误: 无法写入 fcc.exe (目标可能被占用)")) + tail;
             st.done = true; st.ok = false; return;
         }
     }
     int idx = 0;
     for (const auto& e : s.entries) {
-        if (!extractOne(s, e, dir, ec)) {
-            // FccThumb.dll 可能正被 dllhost(缩略图 COM 代理)持有
-            // (安装时资源管理器刷新缩略图即触发) → 定向终止后重试一次,
-            // 仍失败才报错。
-            fs::path ep = dir / fcc::utf8ToPath(e.name);
-            if (_wcsicmp(ep.filename().c_str(), L"FccThumb.dll") == 0) {
-                killDllhostHolding(ep.wstring());
-                Sleep(200);
-                if (extractOne(s, e, dir, ec)) {
-                    ++idx;
-                    {
-                        char d[80];
-                        snprintf(d, sizeof(d), "%s %d/%d", _("已提取"),
-                                 idx, (int)s.entries.size());
-                        setProg(st, 0.02f + 0.33f * (float)idx / (float)s.entries.size(),
-                                kStepExtract,
-                                (float)idx / (float)s.entries.size(), d);
-                    }
-                    continue;
-                }
-            }
+        DWORD werr = 0;
+        if (!extractOne(s, e, dir, ec, &werr)) {
+            // (#2361) FccThumb.dll 被 explorer(进程内)/dllhost 持有的兜底
+            // 已内聚在 extractOne→robustWrite(杀 dllhost+重试+改名腾位);
+            // 到这里 = 全部手段失败, 附错误码便于诊断。
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 提取失败: ") + e.name;
+            char tail[40];
+            snprintf(tail, sizeof(tail), " (err=%lu)", werr);
+            st.error = _("错误: 提取失败: ") + e.name + tail;
             st.done = true; st.ok = false; return;
         }
         ++idx;
