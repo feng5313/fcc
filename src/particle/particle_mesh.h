@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "skin_gpu.h"
+
 namespace fbx {
 struct FbxSceneData;   // 前置声明(fbx来源构建; 实现见 particle_mesh.cpp)
 }
@@ -53,6 +55,10 @@ struct ParticleMesh {
     // 渲染端(VS/FS)据此跳过内置分区动画/皮肤路径, 由注入端自行消费原生UV
     // (采样槽位rect + 自绘动画)。上传端写入 meshInfo[type].w 供VS读取。
     bool uvRaw = false;
+
+    // 蒙皮流, 与 vertices 一一对应 (每顶点 4 索引 + 4 权重)。空=该 mesh 不蒙皮。
+    std::vector<uint16_t> skinIdx;
+    std::vector<float> skinW;
 
     bool valid() const { return !vertices.empty() && !indices.empty(); }
 };
@@ -151,6 +157,8 @@ struct FbxMeshVarResult {
                       float uvmin[2]; float uvmax[2]; };
     std::vector<PartSpan> parts;
     bool uvRaw = false;             // 本变体UV=来源原生UV(见 FbxMeshBuildParams::uvRaw)
+    std::vector<uint16_t> skinIdx;  // 每顶点 4 骨骼索引, 空=不蒙皮
+    std::vector<float> skinW;       // 每顶点 4 权重
 };
 struct FbxMeshBuildParams {
     int yawQuarters = 0;      // 绕Y轴 90°×k 旋转 (-1 = (x,y,z)→(-z,y,x): 头-X→-Z)
@@ -176,6 +184,7 @@ struct FbxMeshBuildParams {
     bool flipY = false;
     int maxTris = 0;          // 每部件三角形均匀抽样上限 (0=全量)
     bool wantAnim = false;    // 计算并输出动画阈值
+    bool skeletal = false;    // GPU 骨骼动画 (默认关, 鱼的程序化摆动不是这条路径)
     // 每fsv体型morph预补偿表(除法; VS端 mpos*=fs3 还原 — 抵消渲染管线对
     // 该type的内置体型缩放, 保持FBX原生体型)。空=不补偿。
     // 变体v取表项 min(v, 表长-1)。法线*fs后归一化。
@@ -189,7 +198,8 @@ struct FbxMeshBuildParams {
 bool buildFbxVariants(const fbx::FbxSceneData& scene,
                       const FbxMeshBuildParams& p,
                       const std::vector<FbxMeshVarSpec>& specs,
-                      std::vector<FbxMeshVarResult>& out);
+                      std::vector<FbxMeshVarResult>& out,
+                      FbxSkinBuild* skinOut = nullptr);
 // 将已构建变体序列替换写入type的mesh库 + setMeshData 重传主+FS系统。
 // 必须在 owner 路由上下文调用(GL操作)。
 bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds);

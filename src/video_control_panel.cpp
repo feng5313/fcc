@@ -1494,7 +1494,8 @@ void renderFbx3DPanel(){
 
     const float pad=10.0f;
     const float panelW=230.0f;
-    const float panelH=118.0f;
+    const int nAnim=fp.animCount();
+    const float panelH=118.0f + (nAnim>0 ? 56.0f : 0.0f);
     // #2055修正(风主): 锚定**图片显示区域**左上角(与视频面板同源AABB),
     // 非屏幕左上角 — 图片居中/缩放后面板始终贴图随动
     float aabbX, aabbY, aabbW, aabbH;
@@ -1571,6 +1572,30 @@ void renderFbx3DPanel(){
         if(on)ImGui::PopStyleColor(2);
     }
     ImGui::PopID();
+
+    if(nAnim>0){
+        ImGui::Spacing();
+        ImGui::TextUnformatted(_("动画"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        int cur=fp.currentAnim();
+        const char* nm=fp.animName(cur);
+        char preview[128];
+        if(nm&&nm[0]) snprintf(preview,sizeof preview,"%s",nm);
+        else snprintf(preview,sizeof preview,"动画 %d",cur);
+        if(ImGui::BeginCombo("##fbxanim",preview)){
+            for(int i=0;i<nAnim;i++){
+                const char* an=fp.animName(i);
+                char lab[160];
+                if(an&&an[0]) snprintf(lab,sizeof lab,"%s##a%d",an,i);
+                else snprintf(lab,sizeof lab,"动画 %d##a%d",i,i);
+                bool sel=(i==cur);
+                if(ImGui::Selectable(lab,sel)){fp.selectAnim(i);changed=true;}
+                if(sel) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+    }
 
     ImGui::End();
     ImGui::PopStyleColor(12);

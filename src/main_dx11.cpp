@@ -5231,11 +5231,12 @@ int main(int argc, char **argv) {
                g_viewer.fbxPlayer.update(0);  // 场景消费+注入排队; #2343根修: 返回值=注入已联调完成→立即挂载
                if (g_viewer.fbxPlayer.backgroundTexId()) mountFbxBg();
               dbgPrint("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
-                       "三角形=%d 动画=%d(暂不支持) → 粒子注入排队\n",
+                       "三角形=%d 动画=%d%s\n",
                        g_viewer.fbxPlayer.meshCount(),
                        g_viewer.fbxPlayer.boneCount(),
                        g_viewer.fbxPlayer.triangleCount(),
-                       g_viewer.fbxPlayer.animCount());
+                       g_viewer.fbxPlayer.animCount(),
+                       g_viewer.fbxPlayer.animCount() > 0 ? " GPU骨骼" : "");
           } else {
               dbgPrint("[显示图片] FBX 加载失败\n");
               g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
@@ -5304,6 +5305,9 @@ int main(int argc, char **argv) {
         bool pendingLoad = !g_viewer.pendingImagePath.empty();
         bool videoPlaying =
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+        bool fbxPlaying = g_viewer.fbxPlayer.isLoaded() &&
+                          g_viewer.fbxPlayer.isAnimated() &&
+                          !g_viewer.fbxPlayer.isPaused();
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
                         crashrep::isCrashReportWindowOpen() ||
@@ -5323,7 +5327,7 @@ int main(int argc, char **argv) {
                          anyPanelOrPopupOpen();
         if (!g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
-            !softBodyActive && !videoPlaying && !uiActive &&
+            !softBodyActive && !videoPlaying && !fbxPlaying && !uiActive &&
             !g_viewer.slideshowActive && // 幻灯片模式定时切图不可休眠
             !dx11FastPresentOwed() && // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
@@ -5336,6 +5340,7 @@ int main(int argc, char **argv) {
         dirtyWasSet = g_viewer.needsUpdate;
         frameContentChanged = dirtyWasSet || animating || overlayActive ||
                               hasVisibleCurves || softBodyActive || videoPlaying ||
+                              fbxPlaying ||
                               pendingLoad;
         g_viewer.needsUpdate = false;
       }

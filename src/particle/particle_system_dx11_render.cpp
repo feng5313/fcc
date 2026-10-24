@@ -1404,6 +1404,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->VSSetShaderResources(dxb::kTVarParams, 1, &gpu_->varParams.srv);
         ctx->VSSetShaderResources(dxb::kTEmitters, 1, &gpu_->emitters.srv);
         ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+        dispatchGpuSkin();
         // PS SRV: t32图集(桥接, 可null=GL绑0纹理同态) / t33场景 / t34 atmos /
         // t36 Perlin法线 / t14页号表
         {
@@ -1470,8 +1471,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                         ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
                         mp.uCurrentType = -3;
+                        mf.uPaperDepthPass = 2;
                         uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));   // uScreenSize=主RT尺寸(数据域) — 映射不变
+                        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         ctx->DrawInstanced(opqMax, lastMeshAlive_, 0, 0);
+                        mf.uPaperDepthPass = 0;
+                        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         // box resolve → 主RT(premult over; 离屏透明区dst直通)
                         BoxResolveCB bcb = {};
                         bcb.uN = vSsN;
@@ -1628,7 +1633,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             if (anyOpq) {
                 mp.uCurrentType = -3;
+                mf.uPaperDepthPass = 2;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->ClearDepthStencilView(gpu_->rtDsv,
                                            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
@@ -1637,7 +1644,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->DrawInstanced(opqDraw, lastMeshAlive_, 0, 0);
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 mp.uCurrentType = -1;
+                mf.uPaperDepthPass = 0;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
             }
             }
         }

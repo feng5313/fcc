@@ -1283,8 +1283,9 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
    // 防深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
    if(uPaperDepthPass==1 && a<0.5) discard;
    float3 col;
+   float3 albedo = (vAtlasColor==2) ? vColor.rgb : tc.rgb;
    if(vAtlasColor!=0){
-       col=tc.rgb;
+       col=albedo;
    }else{
       float texLum=dot(tc.rgb,float3(0.299,0.587,0.114));
       col=vColor.rgb*(0.3+texLum*0.7);
@@ -1294,7 +1295,7 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     // vRim掠射角因子与光照参数无关, vLight=0时vRim>0 → 边缘残亮;
     // rim受vLight门控(光照全关→全黑, 同鱼分支lightGate语义)
     float litGateG = smoothstep(0.0, 0.06, vLight);
-    if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim*litGateG)*1.15; }
+    if(vAtlasColor!=0){ col=albedo*(vLight+vRim*litGateG)*1.15; }
     else{ float tl=dot(tc.rgb,float3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=lerp(col,tc.rgb*vColor.rgb*2.0,0.3); }
     col*=uWeatherLight; // 叶/瓣/纸片受光×昼夜/天气光照 (#10077; vGlow发光豁免)
     if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
@@ -1302,6 +1303,10 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     // 否则会被光照赋值覆盖=注入无效
    // @LUA_INJECT:fs_paper_color
    // 透明discard在注入后: 注入可覆写a(粒子alpha全权, tc.a仅质感)
+   if(uPaperDepthPass==2){
+       // 贴图像素 alpha=0 仍带 RGB（毛片蒙版）。丢掉它们会在壳体上挖洞，内腔露出。
+       a=1.0;
+   }
    if(a<0.005)discard;
    fragSet(float4(col*a,a));
   }

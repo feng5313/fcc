@@ -39,6 +39,7 @@ void dbgPrint(const char* fmt, ...);
 #include "particle_dx11_bindings.h"
 #include "../dx11_context.h"
 #endif
+#include "skin_gpu.h"
 
 namespace particles {
 
@@ -770,6 +771,12 @@ public:
     void killEmitterParticles(const std::vector<int> &ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // GPU 骨骼: asset=null 清除该类型。root 为列主序 4x4, 空=单位阵。
+    // autoPlay 由 update 推进时间; 查看器传 false, 自行 setGpuSkinTime。
+    // 行为域6(鱼群/鱼类扩展)拒绝: 游动是 VS 体轴动画, 不写骨骼时钟。
+    void setGpuSkin(int type, const GpuSkinAsset* asset, const float* rootColMajor,
+                    bool autoPlay);
+    void setGpuSkinTime(int type, int clip, float timeSec, bool loop);
     // mesh数据链诊断 (mesh_info RPC) — C++侧元数据快照
     void debugMeshMeta(int type, int& off, int& cnt, int& varMax) const {
         if (type < 0 || type >= 64) { off = cnt = varMax = -1; return; }
@@ -1237,6 +1244,19 @@ private:
         Buf meshVerts;    // float4[] t4 (mesh顶点流)
         Buf meshInfo;     // int4[64] t5 (offset/count/变体模式/uvRaw)
         Buf meshVarOff;   // int[64*258] t11 (非均匀变体偏移表)
+        struct SkinGpu { Buf nodes, meshes, keys; };
+        SkinGpu skinGpu[kMaxParticleTypes];
+        Buf skinVB;                 // t19 全局蒙皮流 (2×float4/顶点)
+        Buf skinWorlds;             // CS 节点世界矩阵 UAV (4×float4/节点)
+        int skinWorldCap = 0;
+        ID3D11Texture2D* boneTex = nullptr;
+        ID3D11ShaderResourceView* boneSrv = nullptr;
+        ID3D11UnorderedAccessView* boneUav = nullptr;
+        int boneTexW = 0;
+        ID3D11Buffer* cbSkinVS = nullptr;
+        ID3D11Buffer* cbSkinCS = nullptr;
+        ID3D11ComputeShader* csSkin = nullptr;
+        bool csSkinTried = false;
         Buf atlasPages;   // int[512] t14 (槽→页号; render消费, 子任务E)
 
         // ---- 常量缓冲 (b0=Env; b1=各shader Params, 结构见 bindings 2C) ----
@@ -1717,6 +1737,21 @@ private:
     bool ripplePtrInside_ = false;
     bool ripplePtrDown_ = false;
     bool ripplePrevDown_ = false;
+
+    struct SkinClipClock {
+        int frame0 = 0, frameCount = 0;
+        float duration = 0, fps = 30;
+    };
+    struct SkinClock {
+        bool active = false, autoPlay = false, loop = true;
+        int clip = 0, nodeCount = 0, meshCount = 0, matrixCount = 0;
+        float time = 0;
+        float root[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        std::vector<SkinClipClock> clips;
+    };
+    SkinClock skinClock_[kMaxParticleTypes];
+    void tickGpuSkin(float dt);
+    void dispatchGpuSkin();
 
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
