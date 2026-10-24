@@ -127,7 +127,8 @@ extern bool g_installerMode;
 
 // 静默安装(供 /S 参数): 无 UI 同步执行全部安装步骤(默认全选项),
 // 返回 0=成功。仅在安装程序版有效(已安装版返回错误码)。
-int silentInstall();
+// fxUnlock(#2354风主令): /FX 参数=等效向导勾选"开启特效"(默认档无+解锁)。
+int silentInstall(bool fxUnlock = false);
 
 // 主界面右下角"安装"悬浮按钮 + 点击后的安装向导覆盖层
 // (renderer.cpp renderFrame 内每帧调用; 仅安装版绘制;

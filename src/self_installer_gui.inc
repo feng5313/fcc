@@ -1333,12 +1333,18 @@ static void startWizardInstall() {
 // 静默安装(/S 参数 — install.bat 静默装到 %LOCALAPPDATA%\fcc):
 // 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
 // 返回 0=成功, 1=非安装版, 2=安装失败。console 输出结果(静默场景可见)。
-int silentInstall() {
+int silentInstall(bool fxUnlock) {
     if (!isInstallerMode()) {
         cliPrint("%s", _("错误: /S 静默安装仅适用于安装程序版\n"));
         return 1;
     }
     InstallOpts opts;  // cache/assoc/desktop/hotkey 全默认开
+    // (#2354风主令) /FX = 向导"硬件性能不足"框勾选"开启特效"的命令行等效
+    // (与 GUI 1839-1840 完全同语义: 默认档保持无 + 解锁运行期切换权)
+    if (fxUnlock) {
+        opts.fxQuality = 0;
+        opts.fxUnlock = true;
+    }
     InstallState st;
     std::thread th(installThread, opts, &st);
     th.join();

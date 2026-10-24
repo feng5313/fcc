@@ -1709,10 +1709,16 @@ int main(int argc, char **argv) {
   // 处理点在下方 isCli AttachConsole 之后 — 保证静默安装的失败详情
   // (shader编译错误等)经cliPrint输出时console已挂接, build.bat 能看到原因。
   bool g_silentInstallRequested = false;
+  bool g_fxUnlockRequested = false;
   if (selfinst::g_installerMode) {
     for (int i = 1; i < argc; i++) {
       if (_stricmp(argv[i], "/S") == 0 || _stricmp(argv[i], "-S") == 0) {
         g_silentInstallRequested = true;
+      }
+      // (#2354风主令) /FX = 等效向导"硬件性能不足"框勾选"开启特效":
+      // 安装UI规则不变, 仅命令行注入同一选择(默认档无+解锁运行期切换权)
+      if (_stricmp(argv[i], "/FX") == 0 || _stricmp(argv[i], "-FX") == 0) {
+        g_fxUnlockRequested = true;
       }
     }
   }
@@ -1840,7 +1846,7 @@ int main(int argc, char **argv) {
   // ---- /S 静默安装实际执行点(isCli AttachConsole之后) —
   // silentInstall的cliPrint失败详情可正常打到build.bat控制台
   if (g_silentInstallRequested) {
-    fccForceExitNow(selfinst::silentInstall());
+    fccForceExitNow(selfinst::silentInstall(g_fxUnlockRequested));
   }
 #endif
   // 手动拦截 -h/--help
@@ -5589,10 +5595,15 @@ int main(int argc, char **argv) {
 #else
       const bool doRender = dx11RenderDue(frameContentChanged);
 #endif
-      // (#2354风主22:53令) UPLW拖动冻结帧 — 拖动中 GPU 内容渲染整段跳过
-      // (sceneTex 冻结在拖动前最后帧=含特效画面), dx11Present UPLW 分支用
-      // 冻结帧 CPU 平移直呈(零回读零GPU)。物理/逻辑照跑。
-      const bool uplwDragFreeze = dx11UplwActive() && g_viewer.isDragging;
+      // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
+      // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
+      // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
+      //   被拖死) — 松手后特效时基突进有跳变, 属软光栅极限(降档可缓)。
+      // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
+      //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
+      //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
+      const bool uplwDragFreeze = dx11UplwActive() && g_viewer.isDragging &&
+                                  dx11IsWarpSoftwareAdapter();
       // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
       if (dirtyWasSet && !doRender)
         g_viewer.needsUpdate = true;
@@ -5796,6 +5807,11 @@ int main(int argc, char **argv) {
         s_weatherLastT = wNow;
         if (wDt < 0.0f) wDt = 0.0f;
         if (wDt > 0.25f) wDt = 0.25f;
+        // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
+        // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
+        // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
+        // 松手从拖动前相位无缝继续 = 零跳变。Intel路径不受影响(渲染照跑)。
+        if (uplwDragFreeze) wDt = 0.0f;
         weather::frameUpdate(wDt);
         weather::syncWeatherParticles(wDt);   // 天气→雨/雪/冰雹/闪电发射器 (#9632)
         weather::autoSaveIfChanged(wNow);
