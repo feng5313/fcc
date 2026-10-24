@@ -17,6 +17,7 @@
 #include "pay_core.h"
 #include "pay_crypto.h"
 #include "pay_state_fmt.h"
+#include "fcc_version.h"   // FCC_VERSION_STR: 首数字=0 (0.x.x) → 限时免费态（风主钦定）
 
 extern "C" {
 extern const void* const g_rc_fps[];
@@ -38,6 +39,19 @@ constexpr uint64_t kChFailDelay = 30 * kDay;
 
 static_assert(payfmt::kPlainSize == 144, "payfmt plain size mismatch");
 static_assert(payfmt::kBlobSize == 212, "payfmt blob size mismatch");
+
+// 限时免费态（内置规则，不提示用户）：版本号首数字为 0（0.x.x）→ 不计费；
+// 期间成功支付（视为捐赠）→ 本机本账户永久停止计费（permFree）。
+bool versionZeroStr(const char* s) { return s && s[0] == '0' && s[1] == '.'; }
+#ifdef PAY_TESTS
+int g_ver0Override = -1;   // 测试注入：-1=按构建版本，0/1=强制
+#endif
+bool version0FreeLocked() {
+#ifdef PAY_TESTS
+    if (g_ver0Override >= 0) return g_ver0Override == 1;
+#endif
+    return versionZeroStr(FCC_VERSION_STR);
+}
 
 struct PayState {
     uint32_t ver = payfmt::kStateVersion;
@@ -388,6 +402,7 @@ uint64_t billDaysLocked(uint64_t now) {
 }
 
 uint64_t oweLocked(uint64_t now) {
+    if (version0FreeLocked()) return 0;   // 限时免费：应付恒 0（不提示）
     uint64_t d = billDaysLocked(now);
     return oweForBillDays(d);
 }
@@ -683,6 +698,7 @@ uint64_t paidCents() {
 bool badgeVisible() {
     std::lock_guard<std::mutex> lk(g_mx);
     if (!g_init) return false;
+    if (version0FreeLocked()) return false;   // 限时免费：不提示付费（内置规则）
     uint64_t now = nowFt();
     foldLocked(now);
     // 计费未满 13 个月（395 天）绝不提示；满 13 个月且有应付年度才提醒
@@ -738,6 +754,18 @@ bool applyYearlyPayment() {
     foldLocked(now);
     uint64_t billDays = billDaysLocked(now);
     g_st.paidCents += kYearPriceCents;
+    if (version0FreeLocked()) {
+        // 限时免费期：主动支付视为捐赠，成功落账 → 本机本账户永久停止计费
+        //（内置规则，不提示用户；实付照常累计）
+        g_st.permFree = 1;
+        g_st.pauseFrom = now;
+        g_st.pauseUntil = 0;
+        g_st.anchor = now;   // 免费期账期豁免：基准前移至冻结点 → 应付永久为 0
+        g_lastBonusDays = 0;
+        g_lastBonusMult = 0;
+        persistLocked();
+        return true;
+    }
     if (billDays < 365) {
         // 未满整年提前支付 = 捐赠：有机会获取不计费使用时长（内部随机倍率）；
         // 捐赠跨度 >2 年 → 本机本账户永久停止计费，否则暂停计费该天数
@@ -768,6 +796,12 @@ bool permFreeActive() {
     if (!g_init) return false;
     foldLocked(nowFt());
     return g_st.permFree != 0;
+}
+
+// 限时免费态（构建版本首数字=0）：UI 文案分支查询（不计费；主动付费视为捐赠）
+bool version0FreeActive() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    return version0FreeLocked();
 }
 
 uint64_t lastPayBonusDays() {
@@ -847,6 +881,10 @@ void setBonusRandomForTest(int r) {
     std::lock_guard<std::mutex> lk(g_mx);
     g_bonusRand = r;
 }
+
+// #2332 限时免费策略测试钩子（见匿名 namespace g_ver0Override）
+void setVersion0ForTest(int mode) { g_ver0Override = mode; }
+bool versionZeroStrTest(const char* s) { return versionZeroStr(s); }
 
 void resetForTest() {
     std::lock_guard<std::mutex> lk(g_mx);

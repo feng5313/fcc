@@ -25,7 +25,7 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
   2.4 支付费用代表您认可本软件的过往使用体验；作者不因接受支付而产生任何后续义务。
   2.5 使用本软件源码自行编译的产物，不能免除付费义务。
   2.6 使用未满一年提前支付费用的，超过计费时间的部分视为无条件捐赠，不可退款。但捐赠者有机会享受随机倍率的免费时长。
-  2.7 操作系统重置、注册表变更、硬件更换等行为可能会导致计费重置，用户应知悉并承担相应后果。
+  2.7 操作系统重置、注册表变更、硬件更换等行为可能会导致计费重置，或使免费时长失效，用户应知悉并承担相应后果。
 
 第三条 再分发限制
   3.1 您不得修改、删除或掩盖本软件中的版权声明与许可信息。
@@ -92,8 +92,8 @@ you shall immediately delete all copies thereof.
        free usage time.
    2.7 Acts such as resetting the operating system, altering the
        registry, or replacing hardware may cause the billing to be
-       reset. Users should be aware of this and bear the corresponding
-       consequences.
+       reset, or cause free usage time to lapse. Users should be
+       aware of this and bear the corresponding consequences.
 
 3. Redistribution Restrictions
    3.1 You shall not alter, remove, or conceal the copyright notices

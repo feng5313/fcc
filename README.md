@@ -53,3 +53,5 @@ install.bat
 ### 第三方组件许可 / Third-Party Licenses
 
 - [THIRD_PARTY_LICENSES.md](./3rd/THIRD_PARTY_LICENSES.md)。
+
+## ⚠️ 开发中，限时免费。 Under development — free for a limited time

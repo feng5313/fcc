@@ -490,7 +490,9 @@ void renderPayDialogWindow() {
         ImGui::Dummy(ImVec2(0, 2));
         ImGui::Text(_("pay.confirm_amount"), moneyFor(ch, amt).c_str());
         ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-        ImGui::TextDisabled("%s", _("pay.early_pay_hint"));
+        // 免费态（0.x）：本账户尚未计费，主动付费视为捐赠；其余为常规捐赠提示
+        ImGui::TextDisabled("%s", version0FreeActive() ? _("pay.donation_notice")
+                                                       : _("pay.early_pay_hint"));
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 8));
         float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
@@ -538,8 +540,9 @@ void renderPayDialogWindow() {
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s",
                            _("pay.pay_ok"));
         uint64_t bonus = lastPayBonusDays();
-        if (bonus > 0) {
-            // 捐赠奖励（内部倍率不提及）：>2年=永久停止计费 / ≤2年=暂停计费
+        if (permFreeActive() || bonus > 0) {
+            // 捐赠奖励（内部倍率不提及）：永久停止计费=既有 perm 提示（含免费期捐赠）
+            // /暂停计费按天数提示
             ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
             if (permFreeActive())
                 ImGui::Text("%s", _("pay.donation_perm"));

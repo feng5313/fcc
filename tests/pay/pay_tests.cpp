@@ -38,7 +38,7 @@
 #include "../../src/pay/pay_channel.h"
 #include "../../src/fcc_version.h"
 
-const char g_fcc_version[] = "0.0.0-paytests";
+const char g_fcc_version[] = "1.0.0-paytests";   // 非0首数字=正常计费态（#2332；T23 测免费态）
 const char g_fcc_build_type[] = "Test";
 
 // ---------------------------------------------------------------- 微型断言框架
@@ -1700,6 +1700,38 @@ static void testEmbeddedCreds() {
     pay::channel::clearCredsForTest();  // 复位全局状态
 }
 
+// =====================================================================================
+// T23 #2332 限时免费策略：版本首数字0不计费；免费期成功捐赠者永不计费（内置规则）
+// =====================================================================================
+static void testVersion0Policy() {
+    banner("version-0 free policy: no billing; successful donor => permanent free");
+    // 版本判定纯函数（首数字=major）
+    CHECK(pay::versionZeroStrTest("0.33.77"));
+    CHECK(pay::versionZeroStrTest("0.0.0-x"));
+    CHECK(!pay::versionZeroStrTest("1.2.13"));
+    CHECK(!pay::versionZeroStrTest("10.0.0"));
+    CHECK(!pay::versionZeroStrTest(nullptr));
+
+    setup();
+    pay::init();                                        // 首装 T0
+    pay::setVersion0ForTest(1);                         // 模拟 0.x 构建=免费态
+    relaunch(dayFT(800));                               // 账期 800d：正常模式应付 7200
+    CHECK_EQ_U64(pay::oweCents(), 0);                   // 免费期不计费
+    CHECK(!pay::badgeVisible());                        // 不提示（内置规则）
+    CHECK(pay::applyYearlyPayment());                   // 主动付费=捐赠成功落账
+    CHECK_EQ_U64(pay::paidCents(), 3600);               // 实付照常累计
+    CHECK(pay::permFreeActive());                       // 成功捐赠者 → 立即永久免计费
+    CHECK(pay::version0FreeActive());                   // 免费态（确认页捐赠提示分支）
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 0);           // 随机倍率提示不触发（界面无提示）
+    // 回到计费态（fixture 版本 1.0.0）：免费期捐赠者仍然永不计费 —— 核心内置规则
+    pay::setVersion0ForTest(-1);
+    relaunch(dayFT(900));
+    CHECK(pay::permFreeActive());                       // 成功页既有 perm 提示仍覆盖此分支
+    CHECK(!pay::version0FreeActive());
+    CHECK_EQ_U64(pay::oweCents(), 0);                   // 永久停止计费（冻结）
+    CHECK(!pay::badgeVisible());
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -1733,6 +1765,7 @@ int main() {
     testPaypalHostedFlow();
     testMockEnvInjection();
     testEmbeddedCreds();
+    testVersion0Policy();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();
