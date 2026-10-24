@@ -2478,7 +2478,13 @@ void dx11Present(int syncInterval) {
                 s_bufW = w; s_bufH = h;
             }
             if (s_uplwBuf) {
-                bool fresh = dx11ReadbackFresh(s_uplwBuf, w, h);
+                // (#2354) WARP=CPU光栅器回读即时(原同步路径零回归);
+                // Intel真GPU=乒乓回读(读上帧零等待, 见 dx11ReadbackPingpong
+                // 头注 — 同步Map在重负载33ms/帧全弃帧presFps=0画面冻结实锤)
+                extern bool dx11ReadbackPingpong(uint8_t*, int, int);
+                bool fresh = dx11IsWarpSoftwareAdapter()
+                                 ? dx11ReadbackFresh(s_uplwBuf, w, h)
+                                 : dx11ReadbackPingpong(s_uplwBuf, w, h);
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
                 // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
@@ -2554,6 +2560,13 @@ void dx11Present(int syncInterval) {
                 }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
+                    // (#2354) 拖动延迟测量链③呈现完成(UPLW路径)
+                    {
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0)
+                            g_dragPresentT = platformGetTime();
+                    }
                     if (s_uplwPrev) {
                         memcpy(s_uplwPrev, s_uplwBuf, (size_t)w * h * 4);
                         s_uplwOwed = false;  // 真实上屏 → 清欠屏
@@ -2623,6 +2636,13 @@ void dx11Present(int syncInterval) {
                     pkPresEma() += 0.25 * (_pMs - pkPresEma());
                     if (pkPresEma() < 0.0) pkPresEma() = 0.0;
                     presented = true;
+                    // (#2354) 拖动延迟测量链③呈现完成(swapchain路径)
+                    if (presented) {
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0)
+                            g_dragPresentT = platformGetTime();
+                    }
                     pkdiag::presentResult(_pMs, true, slotPath, S_OK);
                 } else {
                     pkdiag::presentResult(_pMs, false, slotPath, hr);
@@ -2869,6 +2889,84 @@ static ID3D11Texture2D* createStaging(int w, int h) {
 
 void dx11Readback(uint8_t* buffer, int w, int h) {  // 旧签名包装(新鲜度走 dx11ReadbackFresh)
     (void)dx11ReadbackFresh(buffer, w, h);
+}
+
+// (#2354) UPLW乒乓回读 — 真GPU重负载下 dx11ReadbackFresh 的同步 Map 要等
+// GPU队列排空(xin UHD620 4K特效场景 33ms/帧 → 全部超时弃帧 presFps=0,
+// 画面冻结在首帧, A/B实验实锤)。乒乓: 双staging+双query 轮换 — 每帧
+// ①GetData(query[rd]) 非阻塞查询"上帧拷贝"是否GPU完成, 完成才 Map(零
+// 等待保证), 未完成本帧跳过(下帧再读, 内容滞后+1帧) ②CopyResource 本帧
+// 到另一半(入队即返)+End(query[wr])。代价=UPLW内容恒滞后1帧(60fps 下
+// 16ms, 交互动效可接受) — 换取 Present 零阻塞(33ms 等待消失)与持续上屏。
+bool dx11ReadbackPingpong(uint8_t* buffer, int w, int h) {
+    if (!buffer || !g_dx11.context) return false;
+    ID3D11Texture2D* src = g_dx11.sceneTex;
+    ID3D11Texture2D* backBuf = nullptr;
+    if (!src) {
+        if (!g_dx11.swapChain) return false;
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        src = backBuf;
+        if (!src) return false;
+    }
+    static ID3D11Texture2D* s_stg[2] = {nullptr, nullptr};
+    static ID3D11Query* s_qry[2] = {nullptr, nullptr};
+    static int s_w = 0, s_h = 0;
+    static ID3D11Device* s_dev = nullptr;
+    static int s_lastWr = -1;          // 上次写入 slot(-1=首帧只写不读)
+    if (s_w != w || s_h != h || s_dev != g_dx11.device) {
+        for (int i = 0; i < 2; i++) {
+            SAFE_RELEASE(s_stg[i]);
+            if (s_qry[i]) { s_qry[i]->Release(); s_qry[i] = nullptr; }
+        }
+        s_lastWr = -1;
+        s_w = w; s_h = h; s_dev = g_dx11.device;
+    }
+    bool fresh = false;
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    do {
+        if (!s_stg[0]) s_stg[0] = createStaging(w, h);
+        if (!s_stg[1]) s_stg[1] = createStaging(w, h);
+        if (!s_stg[0] || !s_stg[1]) break;
+        int rd = s_lastWr;
+        if (rd >= 0 && s_qry[rd]) {
+            BOOL done = FALSE;
+            if (SUCCEEDED(g_dx11.context->GetData(s_qry[rd], &done,
+                                                  sizeof(done), 0)) && done) {
+                D3D11_MAPPED_SUBRESOURCE mp = {};
+                if (SUCCEEDED(g_dx11.context->Map(s_stg[rd], 0,
+                                                  D3D11_MAP_READ, 0, &mp)) &&
+                    mp.pData) {
+                    for (int y = 0; y < h; y++)
+                        memcpy(buffer + (size_t)y * w * 4,
+                               (uint8_t*)mp.pData + (size_t)y * mp.RowPitch,
+                               (size_t)w * 4);
+                    fresh = true;
+                    g_dx11.context->Unmap(s_stg[rd], 0);
+                }
+            }  // 未完成: 本帧跳过, 拷贝仍滞留待下帧读(滞后+1帧不丢内容)
+        }
+        // 本帧拷贝入队到另一半 + 完成事件
+        int wr = 1 - (rd >= 0 ? rd : 0);
+        g_dx11.context->CopyResource(s_stg[wr], src);
+        if (!s_qry[wr]) {
+            D3D11_QUERY_DESC qd = {};
+            qd.Query = D3D11_QUERY_EVENT;
+            g_dx11.device->CreateQuery(&qd, &s_qry[wr]);
+        }
+        if (s_qry[wr]) {
+            g_dx11.context->End(s_qry[wr]);
+            s_lastWr = wr;
+        }
+    } while (false);
+    if (backBuf) backBuf->Release();
+    // 恢复离屏 RT 绑定 (#2316: 直渲时为后备缓冲视图)
+    {
+        ID3D11RenderTargetView* cur = dx11FrameRTV();
+        if (cur)
+            g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
+    }
+    return fresh;
 }
 
 bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {

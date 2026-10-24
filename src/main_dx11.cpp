@@ -248,6 +248,14 @@ namespace fs = std::filesystem;
 ViewerState g_viewer;
 
 int g_frameNo = 0;   // 主循环帧号
+
+// (#2354) 拖动延迟测量链(风主#11225钦点): ①鼠标move(input_handler记) →
+// ②本帧渲染开始(下方记) → ③呈现完成(dx11Present记)。env读数:
+// drag.mouseToPresentMs=完整链(跟手性), drag.renderToPresentMs=渲染呈现段。
+// 拖动结束后保留末次值(诊断读数不闪没)。
+double g_dragMouseT = -1.0;
+double g_dragRenderT = -1.0;
+double g_dragPresentT = -1.0;
                      // 文件级定义(env.cpp app.frameNo 经extern访问)
 
 // ==== rpc截图(app.screenshot) — 任意线程请求, 主线程Present前消费 ====
@@ -5550,6 +5558,10 @@ int main(int argc, char **argv) {
       // 编辑器激活时仍走正常渲染管线 (图片+物理+ImGui)，编辑器面板在renderFrame内渲染
 
       bool displayOverridden = plugins().isDisplayOverridden();
+
+      // (#2354) 拖动延迟测量链②本帧渲染开始
+      if (g_viewer.isDragging)
+        g_dragRenderT = platformGetTime();
 
       // 媒体（视频/GIF/音乐）：先更新到纹理, 再判定是否可上屏
       bool skipVideoRender = displayOverridden;

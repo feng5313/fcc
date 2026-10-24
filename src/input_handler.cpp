@@ -3278,6 +3278,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.offsetY = v.dragOffY + (float)dy;
       v.targetOffsetX = v.offsetX;
       v.targetOffsetY = v.offsetY;
+      // (#2354) 拖动延迟测量链①鼠标move: 鼠标位置→图片offset更新瞬间
+      extern double g_dragMouseT;
+      g_dragMouseT = platformGetTime();
     }
   }
 
