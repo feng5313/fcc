@@ -329,6 +329,26 @@ static const char kCSZeroSrc[] =
     "[numthreads(256,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {\n"
     "    zbuf[id.x] = 0u;\n"
     "}\n";
+// (#2345) zero-fill CS后台编译kick — #2343 kickBgCompileEmbeddedProgs同构:
+// csZeroFill历史无预建点(init线程禁Create*Shader #2217铁律) → 运行期主线程
+// 冷缓存被#2228闸门拒 → blob从未落盘=磁盘永远冷。后台线程纯D3DCompile
+// 落盘(不建对象#2217; 不post换装 — 下次dispatch的ensureZeroFillCS磁盘
+// HIT自建)。inflight守卫(非单次): 失败后下次冷dispatch可再kick自愈。
+static std::atomic<bool> s_zeroFillBgInflight{false};
+static void kickBgZeroFillCS() {
+    bool idle = false;
+    if (!s_zeroFillBgInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([] {
+        ID3DBlob* b = nullptr;
+        if (dx11CompileShaderEx(kCSZeroSrc, "CSMain", "cs_5_0", 0, &b) && b) {
+            b->Release();   // 仅编译+落盘, 产物不持有
+        } else {
+            dbgPrint("[particles] zero-fill CS后台编译失败: %s\n",
+                     dx11LastShaderError());
+        }
+        s_zeroFillBgInflight.store(false);
+    }).detach();
+}
 } // namespace
 
 // ============================================================================
@@ -854,7 +874,10 @@ void ParticleSystem::ensureZeroFillCS() {
     if (gpu_->csZeroFill || !g_dx11.device) return;
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShader(kCSZeroSrc, "CSMain", "cs_5_0", &blob) || !blob) {
-        dbgPrint("[particles] zero-fill CS编译失败(不应发生)\n");
+        // (#2345) 运行期常见=冷缓存被#2228闸门拒(主线程禁同步编译),
+        // 非shader错误; 调用方(dispatchZeroFillDX)负责CPU回退+kick自愈。
+        dbgPrint("[particles] zero-fill CS同步建未成: %s\n",
+                 dx11LastShaderError());
         return;
     }
     g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
@@ -877,13 +900,21 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
         updSub(buf, 0, zeros.data(), byteLen);
         return;
     }
-    // #10112残留根因: ensureZeroFillCS曾是孤儿函数(零调用点) → csZeroFill
-    // 恒NULL → 本函数L751静默return → killAllParticles的粒子池/bioGrid
-    // 清零从未执行 → 无限寿命粒子(萤火虫99996s/云雾烟雾1e5)kill后永生残留
-    // +freeList重置后新粒子与旧粒子同槽互踩=旧残留/新不显示(风主#10108)。
-    // GL版glClearBufferSubData真清零故无此症状。此处幂等补编译(首次~ms级)。
+    // #10112残留根因修复(#2345): csZeroFill历史无预建点, 运行期冷缓存被
+    // #2228拒 → 旧代码此处静默return = killAll清零从未执行(旧粒子残留/
+    // 新旧同槽互踩)。现: 热缓存HIT即建(主线程Create*合规); 冷缓存回退
+    // CPU清零(#2361四轮实证语义等价)+kick后台落盘自愈(下次GPU路径恢复)。
     ensureZeroFillCS();
-    if (!gpu_->csZeroFill) return;
+    if (!gpu_->csZeroFill) {
+        static std::atomic<bool> s_zfCpuFallbackLogged{false};
+        if (!s_zfCpuFallbackLogged.exchange(true))
+            dbgPrint("[particles] zero-fill CS未就绪(冷缓存), 本轮CPU清零"
+                     "回退+后台编译自愈\n");
+        kickBgZeroFillCS();
+        std::vector<unsigned char> zeros(byteLen, 0);
+        updSub(buf, 0, zeros.data(), byteLen);
+        return;
+    }
     // 分段清零: Dispatch x维度上限65535(D3D11硬限制) — 主池128MB=131076组
     // 超限, 单发dispatch整体无效(release层静默丢弃; 实测恰为65535组的段
     // 也被丢, 留一半余量取32768组/段)。每段独立UAV视图(FirstElement=段
@@ -4320,6 +4351,18 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
     // #2343: 内嵌HLSL(fxaa三段+box)同批预热 — 运行期主线程cache-miss被
     // #2228闸门拒绝(kick后台自愈兜底), 预热落盘后首跑磁盘HIT零等待
     if (!precompileEmbeddedProgs()) ok = false;
+    // (#2345) 内嵌zero-fill CS同批预热 — 同模式(冷缓存killAll路径回退
+    // CPU清零虽有语义兜底, 预热落盘后首跑即HIT建CS走GPU零CPU带宽)
+    {
+        ID3DBlob* b = nullptr;
+        if (dx11CompileShaderEx(kCSZeroSrc, "CSMain", "cs_5_0", 0, &b) && b) {
+            b->Release();
+        } else {
+            ok = false;
+            dbgPrint("[particles] precompile: embed:zeroFillCS 失败: %s\n",
+                     dx11LastShaderError());
+        }
+    }
     return ok;
 }
 
