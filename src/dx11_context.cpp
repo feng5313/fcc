@@ -1916,6 +1916,19 @@ void dx11CompositeScene() {
 namespace {
     // presentedFps: 主线程统计 (0.5s 窗口)
     double s_presentedFps = 0.0;
+    // (#2354) swapchain 路径显示层钳制 — DWM/DComp 每 vsync 至多合成一帧,
+    // Present 调用完成率可超刷新率(FLIP_DISCARD 多余帧从未上屏, xin 实测
+    // 82>60Hz), 信息栏真实帧率 = min(窗口计数, 输出刷新率)。UPLW(win10)
+    // 不动 (doUplw=真实执行率, #10404 基线)。
+    double s_swapRefreshCap = 0.0;
+    // (#2354) 帧退役交叉校验 — 消费帧延迟 signal 即一次管线完成(健康区
+    // present≤刷新率时 signal=真实上屏), 与窗口计数对照验证模型。
+    unsigned long long s_retireSigN = 0;   // 累计(单调)
+    double s_retireFps = 0.0;              // 1s 窗口诊断
+    unsigned long long s_retireWinPrev = 0;
+    double s_retireWinT = 0.0;
+    // (#2354) #10652 门槛语义消费的是"主循环率口径"(loopFps), 不得被钳制污染
+    double s_loopFpsRaw = 0.0;   // dx11GetLoopFps() 返回值
     // (#2316令3) 最近一次帧计数时刻 — 静止时 dx11Present 不被调用,
     // presentedFps/loopFps 保持残留值 (rpc stats 冻结 bug 根源);
     // getter 供 stats 暴露 lastFrameAge, 消费端 age>1s 即知是残留
@@ -1950,7 +1963,21 @@ static bool& pkScWaitableFlag() { static bool v = false; return v; }
 bool pkLatencySlotFree() {
     HANDLE h = pkLatencyHandle();
     if (!h || pkLatencySc() != g_dx11.swapChain) return true;
-    return WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+    bool free = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+    if (free) {
+        // (#2354) signal=帧退役(pipeline 完成一次) — 交叉校验计数:
+        // 健康区(present≤刷新率)退役率=真实上屏率, 与窗口计数对照验证模型。
+        s_retireSigN++;
+        double nowR = platformGetTime();
+        if (s_retireWinT <= 0.0) s_retireWinT = nowR;
+        if (nowR - s_retireWinT >= 1.0) {
+            s_retireFps = (double)(s_retireSigN - s_retireWinPrev) /
+                          (nowR - s_retireWinT);
+            s_retireWinPrev = s_retireSigN;
+            s_retireWinT = nowR;
+        }
+    }
+    return free;
 }
 
 // ── #9656 pmode2 动态诊断 (3s 窗口): due/notDue/ok/fail/presMs/gap ──
@@ -1974,11 +2001,11 @@ namespace pkdiag {
         double now = platformGetTime();
         if (winT <= 0) winT = now;
         if (now - winT >= 3.0) {
-            dbgPrint("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms\n",
+            dbgPrint("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms retireFps=%.0f\n",
                      dueN + notDueN, dueN, dueN ? (gapSum * 1000.0 / dueN) : 0.0,
                      notDueN, okN, failN, hrStill, hrOther, slotN, dnwN,
                      (slotN + dnwN) ? presMsSum * 1000.0 / (slotN + dnwN) : 0.0,
-                     maxPresMs * 1000.0, pkBackoff() * 1000.0);
+                     maxPresMs * 1000.0, pkBackoff() * 1000.0, s_retireFps);
             dueN = notDueN = okN = failN = slotN = dnwN = hrStill = hrOther = 0;
             presMsSum = gapSum = maxPresMs = 0;
             winT = now;
@@ -2078,7 +2105,10 @@ bool dx11PresentIdle() {
 // (#2220) 帧率统计共用 — 快速渲染路径(WARP/UPLW)在 dx11Present 内提前
 // return 到不了末尾统计, 信息栏 FPS 恒 0; 提取为函数, 两条路径都调用。
 // presented=本帧真实上屏(swapchain: Present 成功; 快速路径: UPLW 执行)。
-static void dx11CountFrameFps(bool presented) {
+// swapchainPath=(#2354) true=DComp/交换链路径 — Present 返回即成功可超刷新率
+// (FLIP_DISCARD 多余帧从未上屏), 显示层钳制到 DWM 合成节奏上限=输出刷新率;
+// false=UPLW 快速路径 — doUplw 即真实执行率, 不钳制 (#10404 win10 基线)。
+static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
     s_lastCountT = platformGetTime();   // (#2316令3) 静止判定: 最近计数时刻
     // 真实呈现帧计数 (0.5s 窗口) — 呈现率诊断 (日志 presFps)
     {
@@ -2092,7 +2122,20 @@ static void dx11CountFrameFps(bool presented) {
             s_winT = nowT2;
             s_winN = 0;
         }
-        g_dx11.presentedFps = s_presentedFps;
+        // (#2354) 刷新率钳制(仅 swapchain 路径, 30s 复查应对显示模式切换)
+        static double s_capLastT = -1e9;
+        if (swapchainPath &&
+            (s_swapRefreshCap <= 0.0 || nowT2 - s_capLastT > 30.0)) {
+            int hz = dx11RefreshRateHz();
+            if (hz > 0) {
+                s_swapRefreshCap = (double)hz;
+                s_capLastT = nowT2;
+            }
+        }
+        double shown = s_presentedFps;
+        if (swapchainPath && s_swapRefreshCap > 0.0 && shown > s_swapRefreshCap)
+            shown = s_swapRefreshCap;
+        g_dx11.presentedFps = shown;
     }
     // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
     // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
@@ -2271,7 +2314,8 @@ void dx11Present(int syncInterval) {
             }
         }
         // (#2220) 快速路径也计帧率 — presented=本帧 UPLW 实际上屏
-        dx11CountFrameFps(doUplw);
+        // (#2354) swapchainPath=false: UPLW 真实执行率不钳制 (win10 基线)
+        dx11CountFrameFps(doUplw, false);
         return;
     }
 
@@ -2359,6 +2403,12 @@ void dx11Present(int syncInterval) {
 double dx11GetPresentedFps() {
     return g_dx11.presentedFps;
 }
+
+// (#2354) 观测三元组 — raw=钳制前窗口计数, retire=帧退役信号率,
+// cap=钳制上限(输出刷新率); env 键消费(交叉验证信息栏真实帧率诚实性)
+double dx11PresentedFpsRaw() { return s_presentedFps; }
+double dx11RetireFps() { return s_retireFps; }
+double dx11RefreshCapHz() { return s_swapRefreshCap; }
 
 double dx11GetLoopFps() {
     return g_dx11.loopFps;

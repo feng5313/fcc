@@ -398,21 +398,39 @@ bool envGetDx11HwndSwapChain() {
 //   3. 末段（剩余 < 0.3ms）QPC 自旋 + YieldProcessor（pause 指令降压）精补。
 // sleep 阶段线程真正休眠（节能），自旋只承担最后 <0.3ms。
 // ============================================================================
+// (#2354) 可等待定时器句柄（主线程独占）— 睡眠/恢复会取消等待型定时器
+// (Windows 文档: 待机期间到期的定时器恢复时不补发信号), 句柄失灵需可重建。
+static HANDLE& hpTimerHandle() {
+  static HANDLE h = []() -> HANDLE {
+    // Win10 1803+：HIGH_RESOLUTION 标志的定时器睡眠可达亚毫秒精度
+    HANDLE x = CreateWaitableTimerExW(nullptr, nullptr,
+                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!x) // 旧系统回退普通定时器（分块循环仍能收敛，只是粗些）
+      x = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    return x;
+  }();
+  return h;
+}
+static void hpTimerRebuild() {
+  HANDLE& h = hpTimerHandle();
+  if (h) {
+    CancelWaitableTimer(h);
+    CloseHandle(h);
+  }
+  h = CreateWaitableTimerExW(nullptr, nullptr,
+                             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                             TIMER_MODIFY_STATE | SYNCHRONIZE);
+  if (!h)
+    h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+}
+
 static void hpWaitUntil(double deadline) {
   double remain = deadline - platformGetTime();
   if (remain <= 0)
     return;
 
-  // 进程级单例高精度可等待定时器（主线程独占使用）
-  static HANDLE s_timer = []() -> HANDLE {
-    // Win10 1803+：HIGH_RESOLUTION 标志的定时器睡眠可达亚毫秒精度
-    HANDLE h = CreateWaitableTimerExW(nullptr, nullptr,
-                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
-    if (!h) // 旧系统回退普通定时器（分块循环仍能收敛，只是粗些）
-      h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
-    return h;
-  }();
+  HANDLE s_timer = hpTimerHandle();
 
   // 保险余量：吸收单次等待的超调。首块 0.6ms；高精度定时器下实际
   // 超调远小于此，循环会立即用自旋收尾；普通定时器下则逐块减半收敛。
@@ -433,11 +451,30 @@ static void hpWaitUntil(double deadline) {
       if (sleepSec > 0) {
         LARGE_INTEGER due;
         due.QuadPart = (LONGLONG)(sleepSec * -1e7); // 负值=相对时间, 100ns 单位
+        // (#2354) 等待必须有界 — 绝不 INFINITE: 睡眠/恢复取消定时器后句柄
+        // 永不再信号, INFINITE = 主线程永久冻结(xin 实测 35s+, minidump 铁证)。
+        // 超时上限 = 请求睡眠 + 150ms 宽容(20ms~1s); 正常信号远快于此不受影响。
+        DWORD waitMs = (DWORD)((sleepSec + 0.15) * 1000.0);
+        if (waitMs < 20) waitMs = 20;
+        if (waitMs > 1000) waitMs = 1000;
         if (SetWaitableTimer(s_timer, &due, 0, nullptr, nullptr, FALSE)) {
-          if (WaitForSingleObject(s_timer, INFINITE) == WAIT_OBJECT_0) {
+          DWORD wr = WaitForSingleObject(s_timer, waitMs);
+          if (wr == WAIT_OBJECT_0) {
             // 醒来后重新测量剩余（高精度定时器超调极小；普通定时器
             // 可能超调 guardMs 以上 → 下一轮 guardMs 减半再试）
+            continue;
           }
+          // 超时 = 定时器失灵(睡眠/恢复取消/驱动异常): 重建句柄, 若已睡过
+          // deadline(唤醒场景)立即返回交主循环恢复节奏, 否则重建后继续收敛。
+          static double s_lastAnomLog = -1e9;
+          if (platformGetTime() - s_lastAnomLog > 5.0) {
+            s_lastAnomLog = platformGetTime();
+            dbgPrint("[hpWait] 定时器等待超时(睡眠/恢复取消?) → 重建句柄\n");
+          }
+          hpTimerRebuild();
+          s_timer = hpTimerHandle();
+          if (deadline - platformGetTime() <= 0)
+            break;
         }
         // SetWaitableTimer/WaitFor 失败：放弃定时器路径，直接自旋
         if (remain > 0.3e-3) {
@@ -451,6 +488,9 @@ static void hpWaitUntil(double deadline) {
         }
         continue;
       }
+    } else {
+      hpTimerRebuild();
+      s_timer = hpTimerHandle();
     }
     // 无定时器/等待段不足余量：自旋收尾
     while (platformGetTime() < deadline)

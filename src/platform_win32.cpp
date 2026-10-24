@@ -486,6 +486,9 @@ int fccInteractiveRectsSnapshot(RECT* out, int maxRects) {
 static std::mutex s_rgnApplyMtx;
 static HRGN s_rgnPending = nullptr;
 static bool s_rgnApplying = false;
+// (#2354) SetWindowRgn DWM 同步等 GPU 的实际应用延迟 EMA(秒) — 侧线程记录,
+// 主线程拖动包络窗口据此自适应(xin 核显+特效尖峰 50-421ms, 固定 0.5s 不够)。
+static std::atomic<double> s_rgnApplyEma{0.0};
 
 static void hitRgnApplyLoop() {
     for (;;) {
@@ -500,11 +503,18 @@ static void hitRgnApplyLoop() {
         // 百ms级 → 拖动中应用区域滞后于已呈现图片(轨迹包络补偿的依据)。
         double t0 = platformGetTime();
         BOOL ok = g_hwnd ? SetWindowRgn(g_hwnd, rgn, FALSE) : FALSE;
+        double ms = (platformGetTime() - t0) * 1000.0;
+        // (#2354) 应用延迟 EMA(秒, α=1/4) — 供主线程包络窗口自适应;
+        // 过滤 <1ms 空闲提交噪声(wire-up 无 DWM 等待时微秒级)
+        if (ok && ms > 1.0) {
+            double e = s_rgnApplyEma.load(std::memory_order_relaxed);
+            s_rgnApplyEma.store(e + 0.25 * (ms * 1e-3 - e),
+                                std::memory_order_relaxed);
+        }
         if (!ok)
             DeleteObject(rgn);
         else {
             static double s_lastSlowLog = -1e9;
-            double ms = (platformGetTime() - t0) * 1000.0;
             if (ms > 50.0 && platformGetTime() - s_lastSlowLog > 1.0) {
                 s_lastSlowLog = platformGetTime();
                 dbgPrint("[Rgn] SetWindowRgn %.0fms (DWM同步等GPU, 拖动滞后来源)\n",
@@ -624,15 +634,24 @@ void updateWindowHitRegion() {
         // (#10573) 拖动区域滞后补偿: SetWindowRgn 由侧线程异步提交, 其 DWM
         // 同步等 GPU, 驱动积压时(Intel核显+特效)百ms级 → 应用区域落后本帧
         // 已呈现的图片位置, DComp 窗口区域同时裁剪渲染 → 拖动中图片边缘被
-        // 旧区域裁掉(显示不完整)。补偿: 记录软矩形近 kRgnTraceMs 轨迹, 窗口
+        // 旧区域裁掉(显示不完整)。补偿: 记录软矩形近 kRgnTraceWin 轨迹, 窗口
         // 期内有位移时 SetWindowRgn 目标并入轨迹包络(任意 ≤窗口期的应用延迟
         // 下图片完整), 静止超过窗口期自然回缩(EqualRgn 静止零开销)。
+        // (#2354) 窗口期自适应=clamp(应用延迟EMA×1.5+0.2, 0.5, 1.2)s — xin
+        // 实测尖峰421ms逼近固定0.5s(余量不足致周期露旧区); 拖动期(btnHeld)按
+        // 轨迹速度前伸预测(×1.8=提交往返+预测), 快拖时区域领先而非落后。
         // s_interactiveRgn 保持精确硬矩形; 空包络带由函数末尾
         // WS_EX_TRANSPARENT 穿透开关直达桌面, 交互语义不变。
         {
             struct TraceRect { double t; float x1, y1, x2, y2; };
             static std::vector<TraceRect> s_trace; // 仅主线程访问
-            constexpr double kRgnTraceWin = 0.5;   // 覆盖500ms应用延迟
+            // (#2354) 自适应包络窗口(秒): 延迟EMA实测反馈, 下限保历史行为
+            double kRgnTraceWin = 0.5;
+            {
+                double ema = s_rgnApplyEma.load(std::memory_order_relaxed);
+                double w = ema * 1.5 + 0.2;
+                if (w > kRgnTraceWin) kRgnTraceWin = (w > 1.2) ? 1.2 : w;
+            }
             double nowT = platformGetTime();
             TraceRect cur{nowT, (float)softX1, (float)softY1,
                           (float)softX2, (float)softY2};
@@ -642,9 +661,9 @@ void updateWindowHitRegion() {
                 s_trace.back().t = nowT;   // 静止: 刷新时间戳不增样本
             } else {
                 s_trace.push_back(cur);
-                if (s_trace.size() > 256)
+                if (s_trace.size() > 512)   // (#2354) 窗口加大后样本上限同步
                     s_trace.erase(s_trace.begin(),
-                                  s_trace.begin() + (s_trace.size() - 256));
+                                  s_trace.begin() + (s_trace.size() - 512));
             }
             while (s_trace.size() > 1 &&
                    nowT - s_trace.front().t > kRgnTraceWin)
@@ -662,7 +681,31 @@ void updateWindowHitRegion() {
                 ex2 = std::max(ex2, r.x2);
                 ey2 = std::max(ey2, r.y2);
             }
-            if (swept) {
+            // (#2354) 拖动期前伸预测: 最近一个不同轨迹样本的矩形中心速度 ×
+            // (窗口期×1.8) — 覆盖侧线程提交往返, 运动方向侧包络前伸(封顶半屏)
+            bool led = false;
+            if (btnHeld && swept) {
+                for (auto it = s_trace.rbegin(); it != s_trace.rend(); ++it) {
+                    if (it->x1 == cur.x1 && it->y1 == cur.y1 &&
+                        it->x2 == cur.x2 && it->y2 == cur.y2)
+                        continue;
+                    double dt = cur.t - it->t;
+                    if (dt <= 0.02) continue;  // 太近无速度意义, 找更早样本
+                    float vx = (((cur.x1 + cur.x2) - (it->x1 + it->x2)) * 0.5f) /
+                               (float)dt;
+                    float vy = (((cur.y1 + cur.y2) - (it->y1 + it->y2)) * 0.5f) /
+                               (float)dt;
+                    float leadSec = (float)kRgnTraceWin * 1.8f;
+                    float maxLead = std::max(g_viewer.screenW, g_viewer.screenH) * 0.5f;
+                    float dx = std::min(std::max(vx * leadSec, -maxLead), maxLead);
+                    float dy = std::min(std::max(vy * leadSec, -maxLead), maxLead);
+                    if (dx > 0) ex2 += dx; else ex1 += dx;
+                    if (dy > 0) ey2 += dy; else ey1 += dy;
+                    led = (dx != 0.0f || dy != 0.0f);
+                    break;
+                }
+            }
+            if (swept || led) {
                 envX1 = std::max(0, (int)ex1);
                 envY1 = std::max(0, (int)ey1);
                 envX2 = std::min((int)g_viewer.screenW, (int)ceilf(ex2));

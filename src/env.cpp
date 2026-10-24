@@ -407,7 +407,21 @@ void Env::initBuiltins() {
         extern unsigned platformUplwFailCount();
         registerFloat("dx11.presentedFps",
                       [] { return dx11GetPresentedFps(); }, nullptr,
-                      "真实上屏帧率(0.5s窗; swapchain=Present成功节奏, 快速路径=UPLW执行率)");
+                      "真实上屏帧率(0.5s窗; swapchain=min(计数,刷新率), 快速路径=UPLW执行率)");
+        // (#2354) 真实帧率交叉验证三元组: raw=钳制前Present完成计数,
+        // retire=帧延迟signal退役率(pipeline消费), cap=钳制上限Hz
+        extern double dx11PresentedFpsRaw();
+        extern double dx11RetireFps();
+        extern double dx11RefreshCapHz();
+        registerFloat("dx11.presentedFpsRaw",
+                      [] { return dx11PresentedFpsRaw(); }, nullptr,
+                      "钳制前呈现计数(0.5s窗, swapchain路径)");
+        registerFloat("dx11.retireFps",
+                      [] { return dx11RetireFps(); }, nullptr,
+                      "帧退役signal率(1s窗; 健康区present≤刷新率时=真实上屏率)");
+        registerFloat("dx11.refreshCapHz",
+                      [] { return dx11RefreshCapHz(); }, nullptr,
+                      "DWM合成节奏上限=输出刷新率(0=未解析)");
         registerFloat("dx11.loopFps",
                       [] { return dx11GetLoopFps(); }, nullptr,
                       "主循环渲染率(1s窗) — loop高而presentedFps=0=GPU队列楔死");
