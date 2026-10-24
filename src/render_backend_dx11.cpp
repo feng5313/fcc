@@ -286,10 +286,22 @@ public:
         td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA srd = {}; srd.pSysMem = rgba; srd.SysMemPitch = w * 4;
         DX11Tex e;
+        // (#2345) 分段计时 — 本路径应为ms级快路径(实测3840直写13~33ms本底);
+        // >100ms = 驱动被并发线程(粒子init/atlas上传/字体扫描)或他进程占满。
+        auto tC0 = std::chrono::steady_clock::now();
         if (FAILED(g_dx11.device->CreateTexture2D(&td, &srd, &e.tex))) return INVALID_TEX;
+        auto tC1 = std::chrono::steady_clock::now();
         D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
         svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
         if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        auto tC2 = std::chrono::steady_clock::now();
+        double msTot = std::chrono::duration<double, std::milli>(tC2 - tC0).count();
+        if (msTot > 100.0) {
+            double msTex = std::chrono::duration<double, std::milli>(tC1 - tC0).count();
+            double msSrv = std::chrono::duration<double, std::milli>(tC2 - tC1).count();
+            dbgPrint("[纹理上传] 主线程CreateTexture慢: %dx%d 总%.0fms "
+                     "(CreateTex2D=%.0fms SRV=%.0fms)\n", w, h, msTot, msTex, msSrv);
+        }
         e.w = w; e.h = h;
         uint32_t id = g_nextTexId++;
         g_dx11Textures[id] = e;

@@ -1704,6 +1704,16 @@ int main(int argc, char **argv) {
       dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
   }
 
+  // (#2345) 设备创建耗时补打印 — main 首行的同步创建早于 logger 就绪，那条
+  // dbgPrint 被 --debug 开关丢弃(历史实测无争用本底421ms, 他进程满载时
+  // 1.4~9.1s)，导致"启动2秒"类投诉无据可查。logger 就绪后补一行。
+  {
+    extern double g_fccDevCreateMs, g_fccDevLockWaitMs;
+    if (g_fccDevCreateMs >= 0)
+      dbgPrint("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms)\n",
+               g_fccDevCreateMs, g_fccDevLockWaitMs);
+  }
+
   // D3D11设备异步创建已在前方启动（srand之后），此处无需重复调用
 
 #if defined(NDEBUG) && defined(_DEBUG)

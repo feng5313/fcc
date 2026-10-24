@@ -16,6 +16,7 @@
 #include <chrono>
 
 #ifdef FCC_USE_DX11
+#include "dx11_context.h"   // (#2345) dx11AdapterDedicatedVram 轻量VRAM预算取数
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
 extern "C" void dx11DestroyTexture(uint32_t);
 #else
@@ -268,15 +269,31 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
     size_t budget = getMemoryBudget();
     // (#2351) VRAM 字节预算 — Intel 核显 dedicated 仅 128MB, 缓存纹理超出
     // 即 WDDM spill, 驱动 Map/创建调用地狱化(实测数百 ms~2s, 看图翻页卡顿
-    // 主因)。预算=dedicated*0.9(经 perf 快照 accessor ≥1s 限频采样);
-    // 独显大显存机器预算远超缓存用量=行为不变。
+    // 主因)。预算=dedicated*0.9; 独显大显存机器预算远超缓存用量=行为不变。
+    // (#2345根修) DX11 取数改轻量口径: DXGI adapter desc + 进程内缓存(µs级)。
+    // 出图/翻页主线程路径禁止走 perf 快照 — 其现场采样实测=PDH GPU Engine
+    // 计数器首开~350ms + 全系统线程快照 CreateToolhelp32~270ms = 启动白付600ms
+    // (8e9198b5c 引入 perf 快照 accessor 后的回退主因, epyc/2080Ti 铁证)。
     size_t vramBudget = 0;
+#ifdef FCC_USE_DX11
     {
+        static size_t cachedDed = 0;
+        if (!cachedDed) cachedDed = (size_t)dx11AdapterDedicatedVram();
+        if (cachedDed) vramBudget = (size_t)(cachedDed * 0.9);
+    }
+#else
+    {
+        auto tP0 = std::chrono::steady_clock::now();
         PerfRpcSnapshot snap;
         getPerfRpcSnapshot(snap);
+        double msPerf = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - tP0).count();
+        if (msPerf > 50.0)   // 慢调用哨兵(本路径应µs级: GL上perf多为缓存值)
+            dbgPrint("[纹理驱逐] perf快照现场采样%.0fms (PDH/线程快照)\n", msPerf);
         if (snap.vramDedicated > 0)
             vramBudget = (size_t)(snap.vramDedicated * 0.9);
     }
+#endif
     for (int safety = 0; safety < 1000; safety++) {
         size_t procMem = getProcessMemory();
         bool overVram = false;
@@ -690,7 +707,10 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         }
     }
 
+    // (#2345) 慢哨兵: 驱动创建/上传 vs 缓存登记+驱逐(>100ms才打印)
+    auto tG0 = std::chrono::steady_clock::now();
     unsigned int tex = gpuCreateTexture(upPixels, upW, upH);
+    auto tG1 = std::chrono::steady_clock::now();
 
     GLTexture result{tex, upW, upH,
                      (pd.origW > 0 ? pd.origW : pd.w),
@@ -704,6 +724,14 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         evictTextures(g_viewer.currentSource, g_prevSource);
     }
     evictPixelCache(g_viewer.currentSource, g_prevSource);
+    auto tG2 = std::chrono::steady_clock::now();
+    {
+        double msDrv = std::chrono::duration<double, std::milli>(tG1 - tG0).count();
+        double msEvict = std::chrono::duration<double, std::milli>(tG2 - tG1).count();
+        if (msDrv + msEvict > 100.0)
+            dbgPrint("[纹理上传] 同步段慢: %dx%d 驱动Create=%.0fms 登记+驱逐=%.0fms (%s)\n",
+                     upW, upH, msDrv, msEvict, path.c_str());
+    }
     // 同步 3D 后端纹理缓存
     if (render::g_backend) {
         std::lock_guard<std::mutex> lk(g_texMutex3D);
