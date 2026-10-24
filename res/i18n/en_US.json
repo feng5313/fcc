@@ -1680,7 +1680,6 @@
     "继续下载": "Keep Downloading",
     "仍然退出": "Exit Anyway",
     "帧率过低，特效已禁用": "FPS too low, effects already disabled",
-    "帧率过低，暂不提升特效级别": "FPS too low, not raising effects level",
     "crash.submitted": "Submitted! Thank you for your feedback.",
     "pay.donation_perm": "Thank you so much for your donation - Fengchuichui is deeply encouraged, and billing has stopped for this account on this machine.",
     "pay.donation_pause": "Thank you so much for your donation - Fengchuichui is deeply encouraged, and billing will be paused for the next %llu days.",

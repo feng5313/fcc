@@ -3166,22 +3166,32 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             v.showToast(_("硬件性能不足，特效不可用"));
             v.showInfoBar();
           } else {
-            // 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
-            int newFx = (aq::mode() + 1) % 5;
-            // #10652: 平均帧率<20(信息栏FPS同口径 v.fps)时禁止升档 —
-            // 切入更高固定档会进一步压垮渲染; fps=0(尚无样本)不拦
-            // (#2361根修) ①取消旧#10893"强制降一级" — 用户显式档位不被系统
-            // 偷降(实测死锁: VM粒子init冷编译暂态帧率12fps触发降档→特效全失
-            // →面板永不开; 用户觉得卡会自己降档) ②拦截范围收窄至重档升级
-            // (低→中/中→高); 无→低=授权起步档恒放行(暂态帧率不阻断用户
-            // 获得特效体验, win10实测铁证)。
-            if (newFx >= 2 && newFx <= 3 && v.fps > 0.f && v.fps < 20.f) {
-              char fb[24];
-              snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
-              v.showToast(std::string(_("帧率过低，暂不提升特效级别")) +
-                          " (" + fb + ")");
-              v.showInfoBar();
+            // (#2361五轮·风主钦定) 低帧率(fps<20, 信息栏FPS同口径; fps=0无样本
+            // 不算)时点击=反向循环 — "调低不调高": 降档真实执行(旧#10652实现
+            // 只拦升+提示, 而+1正向循环轮不到降档=fps<20下整链无响应=风主实测
+            // "完全不能调"根因); 正常帧率维持正向循环 无→低→中→高→自动→无。
+            // 旧#10893"强制降一级"死锁已废(用户显式档位不被系统偷降, 风主觉得
+            // 卡自己降 — 本钦定即其延续: 动作全由用户点击驱动)。
+            int newFx;
+            if (v.fps > 0.f && v.fps < 20.f) {
+              // 反向=降档阶梯全链只降不升(风主钦定): 高→中, 中→低, 低→无,
+              // 自动档(动态模式, 低帧率下点击意图=更低)直接到底=无;
+              // 无=固定阶梯最低无法更低→原地不动(仅刷新信息栏)。
+              int m = aq::mode();
+              if (m == 0) {
+                // 无法更低=原地+提示(#10652拦截本义保留: 提示只用于真·无法动作;
+                // 降档动作在下方分支真实执行)
+                char fb[24];
+                snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
+                v.showToast(std::string(_("帧率过低，特效已禁用")) + " (" + fb + ")");
+                v.showInfoBar();
+                return;
+              }
+              newFx = (m >= 2) ? m - 1 : 0;
             } else {
+              newFx = (aq::mode() + 1) % 5;
+            }
+            {
               aq::setMode(newFx);
               g_config.fxQuality = newFx;
               settingsSave();
