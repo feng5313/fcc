@@ -13,6 +13,7 @@
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
 #include "gpu_profiler.h"    // GPU timestamp query pass级剖析
 #include <cstdio>
+#include <cmath>     // llround (#2354 拖动冻结平移位移换算)
 #include <cstdarg>   // setLastShaderError va_list
 #include <cstdlib>   // getenv (FCC_PRESENT_MODE)
 #include <cstring>
@@ -199,6 +200,49 @@ bool dx11HasNvidiaAdapter() {
     }
     factory->Release();
     return hasNvidia;
+}
+
+// (#2354) 进程内是否存在 Intel 硬件适配器(ven=0x8086) — 同上枚举模式。
+bool dx11HasIntelAdapter() {
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return false;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory)
+        return false;
+    bool hasIntel = false;
+    for (UINT i = 0; !hasIntel; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x8086)
+            hasIntel = true;
+        adapter->Release();
+    }
+    factory->Release();
+    return hasIntel;
+}
+
+// (#2354风主20:40令) UPLW立即呈现路径 — 见 dx11_context.h 头注。
+bool dx11UplwActive() {
+    if (dx11IsWarpSoftwareAdapter()) return true;
+    static int v = -1;
+    if (v < 0) {
+        v = 0;
+        if (dx11HasIntelAdapter()) {
+            const char* e = getenv("FCC_INTEL_UPLW");
+            if (e && *e == '1') {
+                v = 1;
+                dbgPrint("[DX11] Intel UPLW立即呈现实验路径启用 (FCC_INTEL_UPLW=1; "
+                         "拖动跟手优先, 特效保留, FS粒子层降级)\n");
+            }
+        }
+    }
+    return v != 0;
 }
 
 bool dx11IsBasicRenderDriver() {
@@ -1194,7 +1238,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // 无GPU虚拟机"), fx=0 轻负载在 DComp 上本身即流畅。
     D3D_FEATURE_LEVEL devFL = s_deviceFL.load(std::memory_order_relaxed);
     g_dx11.hwndSwapChain = dx11IsBasicRenderDriver() ||
-                           (devFL < D3D_FEATURE_LEVEL_11_0);
+                           (devFL < D3D_FEATURE_LEVEL_11_0) ||
+                           dx11UplwActive();  // (#2354) Intel UPLW: HWND链闲置
+                           // (UPLW拥有像素流) + 跳过DComp创建(见下方if)。
+                           // FS全屏粒子DComp层此模式不可用(安全降级)。
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = w; scd.Height = h;
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1225,7 +1272,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
         // (#2354) 定案已提前至设备创建完成处(finalizeFastRenderModeEarly,
         // 消费方d3dCreateDone时序), 此处赋值=同判据幂等belt(打印去重)。
-        g_fastRenderMode = true;
+        // (#2354) Intel UPLW例外: 特效引擎保留(仅呈现层切UPLW, fastRenderMode
+        // 不触发 — WARP是"软件渲染性能极低"才禁特效, iGPU共享内存回读无此问题)
+        if (!dx11UplwActive() || dx11IsWarpSoftwareAdapter())
+            g_fastRenderMode = true;
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -2073,6 +2123,14 @@ void dx11CompositeScene() {
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         return;
     }
+    // (#2354) Intel UPLW实验路径同款早退: UI 保持画 sceneTex (UPLW 端整体
+    // 回读含UI, 见下方"仅纯VM快速模式"注) — 免 sceneTex→backbuffer 拷贝
+    // (UPLW 模式 swapchain 闲置, 拷贝纯浪费)
+    if (dx11UplwActive()) {
+        if (g_dx11.rtv)
+            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        return;
+    }
     // (#2316) 直渲快速路径: 本帧内容已在后备缓冲(UI随后直绘),
     // 跳过 sceneTex→backbuffer 全屏拷贝, 仅确保后备缓冲 RTV 绑定
     if (s_directBB) {
@@ -2397,6 +2455,7 @@ void dx11SetInteractiveDrag(bool active) {
     if (active == s_dragActive) return;
     s_dragActive = active;
     if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) return;  // UPLW无队列
+    if (dx11UplwActive()) return;  // (#2354) Intel UPLW实验路径同款(UPLW无flip队列)
     // 交换链延迟切换: waitable 合成链走 SwapChain2; 无句柄(hwnd blt/老驱动)
     // 走设备级 IDXGIDevice1(SetMaximumFrameLatency 对 blt 同样生效)
     UINT lat = active ? 1u : (UINT)latencyCap();
@@ -2425,6 +2484,39 @@ void dx11SetInteractiveDrag(bool active) {
              s_dragRestart ? " + 首帧RESTART清积压" : "");
 }
 
+// (#2354风主22:53令) UPLW拖动冻结帧平移 — dst = src 平移 (dx,dy)物理像素,
+// 移出区域=全透明(预乘0)。拖动中 GPU 渲染整段跳过(sceneTex 冻结=保留含
+// 特效的最后帧FB, 风主令"至少显示冻结的最后一帧FB"), CPU 平移冻结帧直呈:
+// 33MB行拷≈1-2ms + ULW≈20ms — 无GPU参与无呈现队列, Intel 回读病态(Map探针
+// 实锤 DO_NOT_WAIT ok=0/199、同步24-33ms)下唯一能跟手的拖动路径。
+static void uplwShiftBgra(uint8_t* dst, const uint8_t* src,
+                          int w, int h, int dx, int dy) {
+    if (!dst || !src || w <= 0 || h <= 0) return;
+    const size_t rowB = (size_t)w * 4;
+    if (dx <= -w || dx >= w || dy <= -h || dy >= h) { // 整帧移出 → 全透明
+        memset(dst, 0, rowB * (size_t)h);
+        return;
+    }
+    if (dy > 0)      memset(dst, 0, rowB * (size_t)dy);               // 顶部空行
+    else if (dy < 0) memset(dst + rowB * (size_t)(h + dy), 0,
+                            rowB * (size_t)(-dy));                     // 底部空行
+    int y0 = dy > 0 ? dy : 0, y1 = dy < 0 ? h + dy : h;                // dst有效行
+    size_t cxB = (size_t)(dx > 0 ? dx : -dx) * 4;   // 行内空列宽
+    for (int y = y0; y < y1; y++) {
+        uint8_t* d = dst + (size_t)y * rowB;
+        const uint8_t* s = src + (size_t)(y - dy) * rowB;
+        if (dx > 0) {
+            memset(d, 0, cxB);
+            memcpy(d + cxB, s, rowB - cxB);
+        } else if (dx < 0) {
+            memcpy(d, s + cxB, rowB - cxB);
+            memset(d + rowB - cxB, 0, cxB);
+        } else {
+            memcpy(d, s, rowB);
+        }
+    }
+}
+
 void dx11Present(int syncInterval) {
     // (#2345) 首帧呈现时刻 — 启动端到端唯一客观口径("N秒才出图"类反馈定位)
     static bool s_bootPresentLogged = false;
@@ -2443,21 +2535,160 @@ void dx11Present(int syncInterval) {
     // ② 真GPU(含iGPU)恒走下方通用 swapchain Present(DComp透明合成):
     //    零回读零拷贝+桌面透出+完整特效引擎 — iGPU门控(fx==0→HWND blt
     //    +SLWA(255))已删(真GPU整窗黑屏+特效禁用, 风主怒斥)。
-    if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
+    // (#2354风主20:40令) ②例外: Intel核显可 FCC_INTEL_UPLW=1 opt-in 走①同款
+    // 立即呈现 — iGPU共享内存回读近零成本, UPLW无swapchain/DWM帧队列=拖动
+    // 跟手(win10 WARP 15fps拖动流畅实测 vs DComp多帧管线延迟即使高fps也滞后
+    // 鼠标); 特效引擎保留(fastRenderMode不触发)。
+    if (dx11UplwActive()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
         static int s_bufW = 0, s_bufH = 0;
+        static RECT s_frzImgRect = {0, 0, 0, 0};  // 冻结时图片显示矩形(物理px)
         bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
         if (w > 0 && h > 0) {
+            // (#2354风主00:28令修复) 冻结缓冲与 s_uplwBuf 同生命周期预分配:
+            // 拖动开始零 new/delete — xin 内存临界环境 33MB 分配触发硬页错误
+            // 卡 ~1s(实测 mouseToPresent 987-1046ms 根因), 预分配后拖动首帧
+            // 与 win10 同级(2.76ms 实证)。
+            static uint8_t* s_dragFreeze = nullptr;
+            static int s_frzW = 0, s_frzH = 0;
             if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
                 delete[] s_uplwBuf;
+                delete[] s_dragFreeze; s_dragFreeze = nullptr; s_frzW = 0;
                 // (#2220) 零初始化: 回读弃帧时(查询超时)呈现上一帧内容,
                 // 首帧即弃帧不呈现未初始化内存
                 s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
+                s_dragFreeze = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
+                s_frzW = s_dragFreeze ? w : 0; s_frzH = s_dragFreeze ? h : 0;
                 s_bufW = w; s_bufH = h;
             }
             if (s_uplwBuf) {
+                // (#2354风主22:53令) 拖动=冻结帧CPU平移+UPLW立即呈现。
+                // GPU渲染整段跳过(main_dx11 uplwDragFreeze 门控: 图片/特效/
+                // UI/composite 全不动 = sceneTex 冻结在拖动前最后帧, 含特效
+                // 画面); 此处把冻结帧按拖动位移平移直呈 — 零回读(Intel Map
+                // 病态死刑, 见 maptest 实锤)零GPU, 拖动延迟≈平移2ms+ULW 20ms。
+                // (#2354风主00:28令) 平移帧清除 UI 区域(信息栏等快照跟随平移
+                // =信息栏被拖着跑, 风主怒斥) — 拖动中信息栏不显示, 松手恢复。
+                static bool s_freezeValid = false;
+                static double s_freezeOffX = 0, s_freezeOffY = 0;
+                if (!g_viewer.isDragging) {
+                    s_freezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
+                } else if (s_dragFreeze && s_frzW == w) {
+                    if (!s_freezeValid) {
+                        // 冻结源=s_uplwBuf(最近成功回读内容=拖动前最后帧)
+                        memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
+                        // 图片显示矩形直接按渲染公式算(风主00:48令: 只平移
+                        // 图片区域): 中心=fbo/2+offset, 尺寸=base*scale, 旋转
+                        // 取外接, 含阴影边距 — 不依赖 s_interactiveRgn(其
+                        // 在部分路径为空 → v4.2 rects=0 → 平移帧全透明隐形
+                        // 风主实测实锤)。
+                        extern bool imageShadowEnabled();
+                        float shPx = 0.0f;
+                        if (imageShadowEnabled() && !aq::shadowOff())
+                            shPx = g_config.shadowBlur +
+                                   g_config.shadowSpread;
+                        float dW = (float)g_viewer.baseW * g_viewer.scale;
+                        float dH = (float)g_viewer.baseH * g_viewer.scale;
+                        float rad = (float)g_viewer.rotation *
+                                    3.14159265f / 180.0f;
+                        float rc = cosf(rad), rs = sinf(rad);
+                        float ex = (fabsf(rc) * dW + fabsf(rs) * dH) *
+                                       0.5f + shPx;
+                        float ey = (fabsf(rs) * dW + fabsf(rc) * dH) *
+                                       0.5f + shPx;
+                        double sc0 = (g_viewer.screenW > 0.0)
+                                         ? (double)w / g_viewer.screenW
+                                         : 1.0;
+                        float ccx = (float)((g_dx11.width * 0.5 +
+                                             g_viewer.offsetX) * sc0);
+                        float ccy = (float)((g_dx11.height * 0.5 +
+                                             g_viewer.offsetY) * sc0);
+                        int x1 = (int)floorf(ccx - ex),
+                            y1 = (int)floorf(ccy - ey);
+                        int x2 = (int)ceilf(ccx + ex),
+                            y2 = (int)ceilf(ccy + ey);
+                        if (x1 < 0) x1 = 0;
+                        if (y1 < 0) y1 = 0;
+                        if (x2 > w) x2 = w;
+                        if (y2 > h) y2 = h;
+                        s_frzImgRect.left = x1; s_frzImgRect.top = y1;
+                        s_frzImgRect.right = x2; s_frzImgRect.bottom = y2;
+                        // 冻结源擦除信息栏条带: 信息栏固定绘制在窗口顶部
+                        // y≈0..46(renderer.cpp y=4+字体), x 贴图片宽度 — 全屏
+                        // 图片时叠在图片顶部, 平移会带走(风主实测"拖动了信
+                        // 息栏"); 拖动中信息栏不显示(松手恢复), 擦除带=
+                        // y 0..46×图片x范围(图片与信息栏不重叠时擦的是
+                        // 空白透明, 零副作用)。
+                        int ibH = (int)(46.0f * (float)sc0 + 0.5f);
+                        if (ibH > 0 && x2 > x1) {
+                            if (ibH > h) ibH = h;
+                            const size_t rb0 = (size_t)w * 4;
+                            for (int yy = 0; yy < ibH; yy++)
+                                memset(s_dragFreeze + (size_t)yy * rb0 +
+                                           (size_t)x1 * 4,
+                                       0, (size_t)(x2 - x1) * 4);
+                        }
+                        s_freezeOffX = g_viewer.offsetX;
+                        s_freezeOffY = g_viewer.offsetY;
+                        s_freezeValid = true;
+                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d imgRect=%d,%d"
+                                 "-%d,%d)\n", w, h, x1, y1, x2, y2);
+                    }
+                    // offsetX/Y 为 screenW 坐标系 → 物理像素换算
+                    double sc = (g_viewer.screenW > 0.0)
+                                    ? (double)w / g_viewer.screenW : 1.0;
+                    int dx = (int)llround(
+                        (g_viewer.offsetX - s_freezeOffX) * sc);
+                    int dy = (int)llround(
+                        (g_viewer.offsetY - s_freezeOffY) * sc);
+                    // 平移帧 = 全透明底 + 仅图片矩形(含阴影, 信息栏带已从
+                    // 冻结源擦除)位移拷贝 — 信息栏不跟随, 图片区域完整
+                    memset(s_uplwBuf, 0, (size_t)w * h * 4);
+                    const size_t rowB = (size_t)w * 4;
+                    int sx1 = s_frzImgRect.left, sy1 = s_frzImgRect.top;
+                    int sx2 = s_frzImgRect.right, sy2 = s_frzImgRect.bottom;
+                    for (int sy = sy1; sy < sy2; sy++) {
+                        int dyp = sy + dy;
+                        if (dyp < 0 || dyp >= h) continue;
+                        int dxp = sx1 + dx, cnt = sx2 - sx1;
+                        if (dxp < 0) { cnt += dxp; dxp = 0; }
+                        if (dxp + cnt > w) cnt = w - dxp;
+                        if (cnt <= 0) continue;
+                        memcpy(s_uplwBuf + (size_t)dyp * rowB +
+                                   (size_t)dxp * 4,
+                               s_dragFreeze + (size_t)sy * rowB +
+                                   (size_t)sx1 * 4,
+                               (size_t)cnt * 4);
+                    }
+                    presentFastUplw(s_uplwBuf);
+                    // (#2354) 平移帧节奏诊断(每30帧): 拖动延迟爬升定位
+                    {
+                        static int s_pdCnt = 0;
+                        static double s_pdLast = 0.0;
+                        double _pd0 = platformGetTime();
+                        if (s_pdLast > 0.0 && (s_pdCnt++ % 30) == 0)
+                            dbgPrint("[UPLW-pan] fr%d dt=%.2fms\n",
+                                     s_pdCnt, (_pd0 - s_pdLast) * 1000.0);
+                        s_pdLast = _pd0;
+                    }
+                    {   // (#2354) 拖动延迟测量链③呈现完成 — 仅拖动中打点:
+                        // 松手后首帧(WARP慢渲染)会污染末值(实测954ms假象),
+                        // 拖动中末值才是跟手性真实读数(1.88-2.29ms 实证)
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0 && g_viewer.isDragging)
+                            g_dragPresentT = platformGetTime();
+                    }
+                    dx11CountFrameFps(true, false);  // 平移帧=真实上屏
+                    return;
+                }
+                // 冻结缓冲不可用: 落入下方正常回读路径兜底
+                // (#2354) WARP=CPU光栅器回读即时; Intel真GPU=同步回读(驱动
+                // staging完成报告病态: Map(DO_NOT_WAIT) 199/199恒WAS_STILL_
+                // DRAWING、query永不done — 乒乓/查询路线全死刑, maptest实锤;
+                // 同步Map静止负载≈24ms, 动画档限频33ms下可承载30fps特效档)
                 bool fresh = dx11ReadbackFresh(s_uplwBuf, w, h);
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
@@ -2534,6 +2765,13 @@ void dx11Present(int syncInterval) {
                 }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
+                    // (#2354) 拖动延迟测量链③呈现完成(UPLW路径)
+                    {
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0)
+                            g_dragPresentT = platformGetTime();
+                    }
                     if (s_uplwPrev) {
                         memcpy(s_uplwPrev, s_uplwBuf, (size_t)w * h * 4);
                         s_uplwOwed = false;  // 真实上屏 → 清欠屏
@@ -2603,6 +2841,13 @@ void dx11Present(int syncInterval) {
                     pkPresEma() += 0.25 * (_pMs - pkPresEma());
                     if (pkPresEma() < 0.0) pkPresEma() = 0.0;
                     presented = true;
+                    // (#2354) 拖动延迟测量链③呈现完成(swapchain路径)
+                    if (presented) {
+                        extern double g_dragPresentT;
+                        extern double g_dragMouseT;
+                        if (g_dragMouseT > 0.0)
+                            g_dragPresentT = platformGetTime();
+                    }
                     pkdiag::presentResult(_pMs, true, slotPath, S_OK);
                 } else {
                     pkdiag::presentResult(_pMs, false, slotPath, hr);
@@ -2850,6 +3095,7 @@ static ID3D11Texture2D* createStaging(int w, int h) {
 void dx11Readback(uint8_t* buffer, int w, int h) {  // 旧签名包装(新鲜度走 dx11ReadbackFresh)
     (void)dx11ReadbackFresh(buffer, w, h);
 }
+
 
 bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
     if (!buffer || !g_dx11.context) return false;

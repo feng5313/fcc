@@ -551,6 +551,12 @@ void tick(double /*frameSec*/, double curTime) {
     // (#2361) 向导强制开启的固定档(低/中/高)恢复tick(粒子延迟重应用等);
     // Auto/无档维持基准旁路
     if (::g_fastRenderMode && !fastFxAllowedCore()) return;
+    // (#2354风主00:49令) UPLW 呈现路径(①Intel真GPU: staging回读病态 24-54ms
+    // 主导帧间隔; ②WARP: 软件光栅渲染本身慢) — avgFps 都不能反映可补救的
+    // 性能, 自动降档只会把用户硬件一路降到"无特效"(风主: win10特效高也
+    // 有15fps可接受/xin不是低性能硬件)。自动决策停用; 固定档/粒子重应用
+    // 等非决策逻辑照常, 用户手动档位不受影响。
+    if (dx11UplwActive()) return;
 #endif
 #ifdef _WIN32
     // 编辑器模式: 渲染管线完全不同(编辑器自己管网格), 不干预

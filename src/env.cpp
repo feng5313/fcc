@@ -420,6 +420,33 @@ void Env::initBuiltins() {
         registerFloat("dx11.retireFps",
                       [] { return dx11RetireFps(); }, nullptr,
                       "帧退役signal率(1s窗; 健康区present≤刷新率时=真实上屏率)");
+        // (#2354风主#11225钦点) 拖动延迟测量链读数 — ①鼠标move(input_handler)
+        // →②渲染开始(main_dx11)→③呈现完成(dx11Present)。
+        // mouseToPresent=完整链(跟手性金标准), renderToPresent=渲染呈现段。
+        // 拖动结束后保留末次值。
+        {
+            extern double g_dragMouseT;
+            extern double g_dragRenderT;
+            extern double g_dragPresentT;
+            registerFloat("drag.mouseToPresentMs",
+                          [] {
+                              extern double g_dragMouseT;
+                              extern double g_dragPresentT;
+                              if (g_dragMouseT <= 0.0 || g_dragPresentT < g_dragMouseT)
+                                  return 0.0;
+                              return (g_dragPresentT - g_dragMouseT) * 1000.0;
+                          }, nullptr,
+                          "拖动跟手延迟ms(鼠标move→呈现完成完整链, 末次值)");
+            registerFloat("drag.renderToPresentMs",
+                          [] {
+                              extern double g_dragRenderT;
+                              extern double g_dragPresentT;
+                              if (g_dragRenderT <= 0.0 || g_dragPresentT < g_dragRenderT)
+                                  return 0.0;
+                              return (g_dragPresentT - g_dragRenderT) * 1000.0;
+                          }, nullptr,
+                          "拖动呈现段延迟ms(渲染开始→呈现完成, 末次值)");
+        }
         registerFloat("dx11.refreshCapHz",
                       [] { return dx11RefreshCapHz(); }, nullptr,
                       "DWM合成节奏上限=输出刷新率(0=未解析)");

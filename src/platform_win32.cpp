@@ -1127,13 +1127,17 @@ HWND createLayeredWindow(int width, int height) {
     // 此时窗口必须有 DWM 重定向表面 → 创建时就不带 WS_EX_NOREDIRECTIONBITMAP
     DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
     bool vmCompat = dx11IsBasicRenderDriver();
+    // (#2354) Intel UPLW实验路径(FCC_INTEL_UPLW=1): 窗口同VM款式(WS_EX_LAYERED
+    // 无NOREDIRECTIONBITMAP, 不打SLWA) — UPLW逐像素alpha呈现, 拖动跟手。
+    extern bool dx11UplwActive();
+    const bool uplwWin = dx11UplwActive() && !vmCompat;
     // WS_EX_LAYERED 两种路径都需要:
     //   VM: UPLW 逐像素 alpha 呈现(弃 SetWindowRgn);
     //   正常 DComp: SLWA(255) 仅标记分层 — 不劫持 DComp 像素流, 但使
     //   WS_EX_TRANSPARENT 命中跳过生效(阴影带鼠标穿透开关的载体,
     //   updateWindowHitRegion 末尾按光标位置开关, fsOverlay 同款机制)
     vmCompatEx |= WS_EX_LAYERED;
-    if (!vmCompat) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
+    if (!vmCompat && !uplwWin) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
     g_hwnd = CreateWindowExW(
         vmCompatEx,
         L"fccWindow", L"fcc",
@@ -1146,10 +1150,12 @@ HWND createLayeredWindow(int width, int height) {
     //   命中跳过载体), 不劫持 DComp 像素流, 桌面透出。
     //   (旧"真GPU fast=SLWA(255)不透明blt直呈"iGPU门控分支已删: 整窗黑屏,
     //   风主怒斥"带GPU的电脑不如无GPU虚拟机"。)
-    if (g_hwnd && !vmCompat)
+    if (g_hwnd && !vmCompat && !uplwWin)
         SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
     if (vmCompat)
         dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
+    if (uplwWin)
+        dbgPrint("[fcc] Intel UPLW实验: 窗口WS_EX_LAYERED逐像素alpha呈现 (拖动跟手, 无SetWindowRgn)\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(

@@ -334,6 +334,62 @@ static void killDllhostHolding(const std::wstring& dllPath) {
     CloseHandle(snap);
 }
 
+// (#2361) 清扫历史改名腾位残留(*.fccold / *.fccoldN — 旧件当时仍被
+// 映射删不掉而遗留)。尽力删, 失败(仍被占用)静默留待下轮。
+static void sweepFccold(const fs::path& dir) {
+    std::error_code ec;
+    for (auto& it : fs::directory_iterator(dir, ec)) {
+        std::error_code ec2;
+        if (!it.is_regular_file(ec2)) continue;
+        std::wstring name = it.path().filename().wstring();
+        size_t pos = name.rfind(L".fccold");
+        // 仅匹配尾部 ".fccold" / ".fccold<1位>"（防误删正名含该串的文件）
+        if (pos != std::wstring::npos &&
+            (pos == name.size() - 7 || pos == name.size() - 8))
+            DeleteFileW(it.path().wstring().c_str());
+    }
+}
+
+// (#2361) 被占用文件健壮落盘: 直接写 → (FccThumb.dll: 杀 dllhost) 重试
+// → 改名腾位。背景: FccThumb.dll 注册了旧式 IExtractImage 契约键, win10
+// 资源管理器部分视图会**进程内**加载它 → ofstream CREATE_ALWAYS 撞共享
+// 冲突, 杀 dllhost 对 explorer 持有无效(实测重试必败); 系统加载器打开
+// DLL 带 FILE_SHARE_DELETE → 改名可腾位: 旧件改名 .fccold(仍被映射无
+// 碍, 资源管理器下次激活自然装载新件), 新件写原名, 旧件即删(删不掉留
+// 待 sweepFccold)。write 落盘动作由调用方提供(重试间可重算内容)。
+static bool robustWrite(const fs::path& dst, bool isThumbDll,
+                        const std::function<bool(const fs::path&)>& write,
+                        DWORD* lastErr = nullptr) {
+    std::error_code ec;
+    if (write(dst)) return true;
+    if (isThumbDll && fs::exists(dst, ec))
+        killDllhostHolding(dst.wstring());   // dllhost COM 代理持有: 定向终止
+    for (int i = 0; i < 3; i++) {            // 进程终止/杀软扫描等瞬态占用
+        Sleep(300);
+        if (write(dst)) return true;
+        if (lastErr) *lastErr = GetLastError();
+    }
+    if (!fs::exists(dst, ec)) return false;  // 非占用问题(磁盘/目录), 改名无用
+    for (int n = 1; n <= 3; n++) {           // 改名腾位(对 explorer 持有有效)
+        std::wstring old = dst.wstring() + L".fccold";
+        if (n > 1) old += std::to_wstring(n);
+        if (!MoveFileExW(dst.wstring().c_str(), old.c_str(),
+                         MOVEFILE_REPLACE_EXISTING)) {
+            if (lastErr) *lastErr = GetLastError();
+            continue;                        // 旧 .fccold 也被占 → 换名再试
+        }
+        if (write(dst)) {
+            DeleteFileW(old.c_str());        // 多半已无人持有; 失败留下轮清扫
+            return true;
+        }
+        if (lastErr) *lastErr = GetLastError();
+        MoveFileExW(old.c_str(), dst.wstring().c_str(),
+                    MOVEFILE_REPLACE_EXISTING);   // 回滚保原名
+        return false;
+    }
+    return false;
+}
+
 // 前向声明: runFccExe 转发到带日志落盘的实现(定义见下)
 // (#2235) totalTimeoutMs: 总超时(重试轮次用短预算, 首次默认900s)
 static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
@@ -592,24 +648,31 @@ static std::string genStageDetail(const char* stage, int n, int m) {
 // 提取单个尾文件到目录
 // ".lz" 条目 = LZMS 压缩 blob(见 self_installer.cpp 头部注释), 解压后按
 // 去后缀真名落盘(如 fcc.map.lz → fcc.map)
+// (#2361) 落盘统一走 robustWrite: 被占用(FccThumb.dll 被 explorer/dllhost
+// 加载)时改名腾位兜底, 重试间 lz 重解压幂等。
 static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
-                       std::error_code& ec) {
+                       std::error_code& ec, DWORD* lastErr = nullptr) {
     fs::path dst = dir / fcc::utf8ToPath(entryDiskName(e.name));
     fs::create_directories(dst.parent_path(), ec);
     if (ec) return false;
-    std::ofstream f(dst, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    if (isLzEntryName(e.name)) {
-        std::vector<uint8_t> out;
-        if (!lzDecompressBlob(s.payload.data() + (size_t)e.offset,
-                              (size_t)e.size, out))
-            return false;
-        f.write((const char*)out.data(), (std::streamsize)out.size());
-    } else {
-        f.write((const char*)s.payload.data() + e.offset,
-                (std::streamsize)e.size);
-    }
-    return f.good();
+    auto write = [&](const fs::path& p) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        if (isLzEntryName(e.name)) {
+            std::vector<uint8_t> out;
+            if (!lzDecompressBlob(s.payload.data() + (size_t)e.offset,
+                                  (size_t)e.size, out))
+                return false;
+            f.write((const char*)out.data(), (std::streamsize)out.size());
+        } else {
+            f.write((const char*)s.payload.data() + e.offset,
+                    (std::streamsize)e.size);
+        }
+        return f.good();
+    };
+    bool thumb =
+        _wcsicmp(dst.filename().c_str(), L"FccThumb.dll") == 0;
+    return robustWrite(dst, thumb, write, lastErr);
 }
 
 // 注册/反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
@@ -630,6 +693,9 @@ static bool registerShellExt(const fs::path& dir, bool register_) {
 // "生成缓存界面卡死"(更叠加 WARP 楔死主线程 readback → UI Not Responding)。
 // (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(用户运行期
 // 切到非无档后由磁盘内容寻址缓存承接冷编译)。
+// (#2361风主钦定19:57修订) 勾选"开启特效"(fxUnlock)时不再跳过 — 授权档
+// 特效真跑(softbody/粒子等), shader缓存收益真实; 运行期冷编译在WARP上
+// 更慢更卡, 安装时预编译(VM上6分钟+, 进度可见非卡死)体验更优。
 // ============================================================================
 // 探测结果进程内缓存(一次安装只判一次; -1=未探测 0=有GPU+DX11 1=无)
 #ifdef FCC_USE_DX11
@@ -790,6 +856,8 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 
     // 0. 定向杀旧实例(仅安装目录内 — 禁止乱杀其他目录的 fcc.exe)
     killOldInDir(dirW);
+    // (#2361) 清扫历史改名腾位残留(.fccold — 上次安装时被占用旧件)
+    sweepFccold(dir);
 
     // 1. 建目录
     std::error_code ec;
@@ -815,44 +883,34 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             st.error = _("错误: 基础 exe 大小非法");
             st.done = true; st.ok = false; return;
         }
-        std::ofstream f(dir / "fcc.exe", std::ios::binary | std::ios::trunc);
-        if (!f) {
+        // (#2361) 健壮落盘: killOldInDir 杀不掉的极端占用(句柄泄漏/杀软
+        // 扫描)由 robustWrite 重试+改名腾位兜底
+        auto writeExe = [&](const fs::path& p) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            if (!f) return false;
+            f.write((const char*)exe.data(), (std::streamsize)s.baseExeSize);
+            return f.good();
+        };
+        DWORD werr = 0;
+        if (!robustWrite(dir / "fcc.exe", false, writeExe, &werr)) {
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 无法写入 fcc.exe (目标可能被占用)");
-            st.done = true; st.ok = false; return;
-        }
-        f.write((const char*)exe.data(), (std::streamsize)s.baseExeSize);
-        if (!f.good()) {
-            std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 写入 fcc.exe 不完整");
+            char tail[40];
+            snprintf(tail, sizeof(tail), " (err=%lu)", werr);
+            st.error = std::string(_("错误: 无法写入 fcc.exe (目标可能被占用)")) + tail;
             st.done = true; st.ok = false; return;
         }
     }
     int idx = 0;
     for (const auto& e : s.entries) {
-        if (!extractOne(s, e, dir, ec)) {
-            // FccThumb.dll 可能正被 dllhost(缩略图 COM 代理)持有
-            // (安装时资源管理器刷新缩略图即触发) → 定向终止后重试一次,
-            // 仍失败才报错。
-            fs::path ep = dir / fcc::utf8ToPath(e.name);
-            if (_wcsicmp(ep.filename().c_str(), L"FccThumb.dll") == 0) {
-                killDllhostHolding(ep.wstring());
-                Sleep(200);
-                if (extractOne(s, e, dir, ec)) {
-                    ++idx;
-                    {
-                        char d[80];
-                        snprintf(d, sizeof(d), "%s %d/%d", _("已提取"),
-                                 idx, (int)s.entries.size());
-                        setProg(st, 0.02f + 0.33f * (float)idx / (float)s.entries.size(),
-                                kStepExtract,
-                                (float)idx / (float)s.entries.size(), d);
-                    }
-                    continue;
-                }
-            }
+        DWORD werr = 0;
+        if (!extractOne(s, e, dir, ec, &werr)) {
+            // (#2361) FccThumb.dll 被 explorer(进程内)/dllhost 持有的兜底
+            // 已内聚在 extractOne→robustWrite(杀 dllhost+重试+改名腾位);
+            // 到这里 = 全部手段失败, 附错误码便于诊断。
             std::lock_guard<std::mutex> lk(st.mtx);
-            st.error = _("错误: 提取失败: ") + e.name;
+            char tail[40];
+            snprintf(tail, sizeof(tail), " (err=%lu)", werr);
+            st.error = _("错误: 提取失败: ") + e.name + tail;
             st.done = true; st.ok = false; return;
         }
         ++idx;
@@ -925,15 +983,16 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 开启): 运行期特效全禁, 特效shader永不执行 → 预编译缓存无收益; 且VM上
     // gen实测6分钟+(53 shader编译120s, epyc同活10s), 曾被用户视为"生成缓存
     // 界面卡死" → 跳过, 进度平滑带过(默认特效级别写入统一在安装末尾)。
-    // (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(风主钦定
-    // 不默认写低档); 用户运行期切到非无档后由磁盘内容寻址缓存承接冷编译。
-    const bool fxNoneFlow = (o.fxQuality == 0);
-    if (o.cache && (noGpuNoDx11() || fxNoneFlow)) {
+    // (#2361风主钦定19:57) 勾选"开启特效"(fxUnlock)=用户显式授权特效档 →
+    // 不再跳过: 走正常流程生成shader缓存(授权档特效真跑, 运行期冷编译在
+    // WARP上更慢更卡, 安装时预编译体验更优)。
+    const bool fxNoneFlow = (o.fxQuality == 0) && !o.fxUnlock;
+    if (o.cache && !o.fxUnlock && (noGpuNoDx11() || fxNoneFlow)) {
         dbgPrint("[selfinst] 无特效(无显卡/不支持DX11 或 检测无特效) → 跳过shader缓存生成\n");
         setProg(st, 0.74f, kStepCache, -1, nullptr,
                 _("硬件性能不足，已自动跳过着色器预编译"));
     }
-    if (o.cache && !noGpuNoDx11() && !fxNoneFlow) {
+    if (o.cache && (o.fxUnlock || (!noGpuNoDx11() && !fxNoneFlow))) {
         setProg(st, 0.45f, kStepCache, -1, nullptr,
                 _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
         // (#2235) 缓存步骤整体套安装级目录锁: 双安装并发时, 一方的
@@ -1149,7 +1208,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 
     // 8. #2344 默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
     //  - 检测流程值(点击安装时"硬件性能不足"确认框决定): 无条件覆盖
-    //    (勾选开启特效=低 / 未勾选=无+硬件性能不足锁)
+    //    (勾选开启特效=无+解锁切换权 / 未勾选=无+硬件性能不足锁)
     //  - 自动捕获: 取安装全程自动调节收敛后的档位(安装程序从低特效起步
     //    试探, 来回调节时已固定于低档); 用户既有 fx_quality 保留(升级安装
     //    不覆盖用户选择), 既往硬件性能不足锁按本次结果刷新
@@ -1274,12 +1333,18 @@ static void startWizardInstall() {
 // 静默安装(/S 参数 — install.bat 静默装到 %LOCALAPPDATA%\fcc):
 // 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
 // 返回 0=成功, 1=非安装版, 2=安装失败。console 输出结果(静默场景可见)。
-int silentInstall() {
+int silentInstall(bool fxUnlock) {
     if (!isInstallerMode()) {
         cliPrint("%s", _("错误: /S 静默安装仅适用于安装程序版\n"));
         return 1;
     }
     InstallOpts opts;  // cache/assoc/desktop/hotkey 全默认开
+    // (#2354风主令) /FX = 向导"硬件性能不足"框勾选"开启特效"的命令行等效
+    // (与 GUI 1839-1840 完全同语义: 默认档保持无 + 解锁运行期切换权)
+    if (fxUnlock) {
+        opts.fxQuality = 0;
+        opts.fxUnlock = true;
+    }
     InstallState st;
     std::thread th(installThread, opts, &st);
     th.join();

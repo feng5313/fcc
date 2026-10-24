@@ -248,6 +248,14 @@ namespace fs = std::filesystem;
 ViewerState g_viewer;
 
 int g_frameNo = 0;   // 主循环帧号
+
+// (#2354) 拖动延迟测量链(风主#11225钦点): ①鼠标move(input_handler记) →
+// ②本帧渲染开始(下方记) → ③呈现完成(dx11Present记)。env读数:
+// drag.mouseToPresentMs=完整链(跟手性), drag.renderToPresentMs=渲染呈现段。
+// 拖动结束后保留末次值(诊断读数不闪没)。
+double g_dragMouseT = -1.0;
+double g_dragRenderT = -1.0;
+double g_dragPresentT = -1.0;
                      // 文件级定义(env.cpp app.frameNo 经extern访问)
 
 // ==== rpc截图(app.screenshot) — 任意线程请求, 主线程Present前消费 ====
@@ -1714,10 +1722,16 @@ int main(int argc, char **argv) {
   // 处理点在下方 isCli AttachConsole 之后 — 保证静默安装的失败详情
   // (shader编译错误等)经cliPrint输出时console已挂接, build.bat 能看到原因。
   bool g_silentInstallRequested = false;
+  bool g_fxUnlockRequested = false;
   if (selfinst::g_installerMode) {
     for (int i = 1; i < argc; i++) {
       if (_stricmp(argv[i], "/S") == 0 || _stricmp(argv[i], "-S") == 0) {
         g_silentInstallRequested = true;
+      }
+      // (#2354风主令) /FX = 等效向导"硬件性能不足"框勾选"开启特效":
+      // 安装UI规则不变, 仅命令行注入同一选择(默认档无+解锁运行期切换权)
+      if (_stricmp(argv[i], "/FX") == 0 || _stricmp(argv[i], "-FX") == 0) {
+        g_fxUnlockRequested = true;
       }
     }
   }
@@ -1855,7 +1869,7 @@ int main(int argc, char **argv) {
   // ---- /S 静默安装实际执行点(isCli AttachConsole之后) —
   // silentInstall的cliPrint失败详情可正常打到build.bat控制台
   if (g_silentInstallRequested) {
-    fccForceExitNow(selfinst::silentInstall());
+    fccForceExitNow(selfinst::silentInstall(g_fxUnlockRequested));
   }
 #endif
   // 手动拦截 -h/--help
@@ -5587,6 +5601,10 @@ int main(int argc, char **argv) {
 
       bool displayOverridden = plugins().isDisplayOverridden();
 
+      // (#2354) 拖动延迟测量链②本帧渲染开始
+      if (g_viewer.isDragging)
+        g_dragRenderT = platformGetTime();
+
       // 媒体（视频/GIF/音乐）：先更新到纹理, 再判定是否可上屏
       bool skipVideoRender = displayOverridden;
       if (!skipVideoRender && g_viewer.mediaInitialized &&
@@ -5613,11 +5631,20 @@ int main(int argc, char **argv) {
 #else
       const bool doRender = dx11RenderDue(frameContentChanged);
 #endif
+      // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
+      // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
+      // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
+      //   被拖死) — 松手后特效时基突进有跳变, 属软光栅极限(降档可缓)。
+      // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
+      //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
+      //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
+      const bool uplwDragFreeze = dx11UplwActive() && g_viewer.isDragging &&
+                                  dx11IsWarpSoftwareAdapter();
       // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
       if (dirtyWasSet && !doRender)
         g_viewer.needsUpdate = true;
       if (doRender) gpuprof::frameBegin(g_dx11.context);
-      if (doRender && contentReady && !g_viewer.imageHidden) {
+      if (doRender && contentReady && !g_viewer.imageHidden && !uplwDragFreeze) {
 #ifdef _WIN32
         if (desktopWallpaperIsActive())
           dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -5625,12 +5652,12 @@ int main(int argc, char **argv) {
 #endif
           dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
         renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
-      } else if (g_viewer.imageHidden) {
+      } else if (g_viewer.imageHidden && !uplwDragFreeze) {
         // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
         // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
         // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-      } else {
+      } else if (!uplwDragFreeze) {
         // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
         // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
         if (dx11HoldFrameValid()) {
@@ -5816,6 +5843,11 @@ int main(int argc, char **argv) {
         s_weatherLastT = wNow;
         if (wDt < 0.0f) wDt = 0.0f;
         if (wDt > 0.25f) wDt = 0.25f;
+        // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
+        // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
+        // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
+        // 松手从拖动前相位无缝继续 = 零跳变。Intel路径不受影响(渲染照跑)。
+        if (uplwDragFreeze) wDt = 0.0f;
         weather::frameUpdate(wDt);
         weather::syncWeatherParticles(wDt);   // 天气→雨/雪/冰雹/闪电发射器 (#9632)
         weather::autoSaveIfChanged(wNow);
@@ -5830,8 +5862,10 @@ int main(int argc, char **argv) {
 
       // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
       // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
+      // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
       if (doRender && contentReady && !editor::isEditorActive() &&
-          !g_viewer.imageHidden && !(dbgSkip & 1) && dx11sky::shouldRun()) {
+          !g_viewer.imageHidden && !(dbgSkip & 1) && !uplwDragFreeze &&
+          dx11sky::shouldRun()) {
         g_curStageStr = "sky";
 
         dx11sky::frame();
@@ -5853,6 +5887,7 @@ int main(int argc, char **argv) {
           doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
           !(dbgSkip & 2) &&  // (#2354) FCC_DBG_SKIP bit1: 跳ripples
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
+          !uplwDragFreeze &&  // (#2354风主00:28令) 仅UPLW拖动冻结; DComp拖动特效照常
           dx11ripples::shouldRun();
       // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
       // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
@@ -6552,7 +6587,8 @@ int main(int argc, char **argv) {
         partOX = 0; partOY = 0;
         partOW = g_dx11.width; partOH = g_dx11.height;
       }
-      if (contentReady && s_particleTex && !g_viewer.imageHidden) {
+      if (contentReady && s_particleTex && !g_viewer.imageHidden &&
+          !uplwDragFreeze) {   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
         float map8[8] = {};
         ID3D11ShaderResourceView* msrv = nullptr;
         // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
@@ -6585,8 +6621,11 @@ int main(int argc, char **argv) {
       // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
       // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
       // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
+      // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
+      // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
       if (doRender && contentReady && !rippleEditorActive &&
           !g_viewer.imageHidden && !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
+          !uplwDragFreeze &&                           // (#2354) 仅UPLW拖动冻结
           dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
@@ -6641,6 +6680,7 @@ int main(int argc, char **argv) {
       if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && // 隐藏图片时摆动后处理不绘制(暂停)
           !(dbgSkip & 4) &&  // (#2354) FCC_DBG_SKIP bit2: 跳sway
+          !uplwDragFreeze && // (#2354风主00:28令) 仅UPLW拖动冻结, DComp照常
           dx11sway::shouldRun()) {
         g_curStageStr = "sway";      // 临时异常定位标记
         dx11sway::Params sp;
@@ -7354,7 +7394,7 @@ int main(int argc, char **argv) {
       // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
       // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
       if (contentReady && !g_viewer.imageHidden && g_viewer.flipH &&
-          !editor::isEditorActive()) {
+          !editor::isEditorActive() && !uplwDragFreeze) {
         float sxScale = (g_viewer.screenW > 0.0f)
                             ? (float)g_dx11.width / g_viewer.screenW
                             : 1.0f;
@@ -7368,7 +7408,7 @@ int main(int argc, char **argv) {
 
 
       if (doRender && contentReady && !editor::isEditorActive() &&
-          !g_viewer.imageHidden) // 隐藏帧(全透明)不入hold
+          !g_viewer.imageHidden && !uplwDragFreeze) // 隐藏帧(全透明)不入hold
         dx11HoldFrameCapture();
 
       // ImGui 渲染（最上层, 画后备缓冲）
@@ -7378,7 +7418,9 @@ int main(int argc, char **argv) {
       // WARP 模式 composite 绑回 sceneTex RTV (UI 画 sceneTex 随回读)。
       // #9656 渲染门控: 跳帧时跳过 composite+UI(无新内容); ImGui 帧
       // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
-      if (doRender) {
+      // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
+      // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
+      if (doRender && !uplwDragFreeze) {
         dx11CompositeScene();
         gpuprof::mark("composite");
         g_curStageStr = "imgui";
@@ -7416,7 +7458,7 @@ int main(int argc, char **argv) {
       int syncInterval = 0;
       // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
       // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-      if (doRender) dx11ocean::updateHistory();
+      if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
       // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
       // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
       // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
