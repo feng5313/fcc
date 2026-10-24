@@ -13,7 +13,8 @@
 //   原gpuscene专用渲染管线(主设备直渲/adopt/帧双缓冲/PBO回读)已删除;
 //   缩略图/离屏渲染(renderFbxThumbnail/renderFbxSceneOffline)保留worker路径。
 //
-// 暂不支持骨骼动画 — 恒 bind pose 显示（播放控制API空转保留RPC兼容）。
+// 骨骼动画: GPU 插值 + 线性混合蒙皮 (顶点留在绑定空间)。
+// 播放控制驱动查看器时钟; 粒子模型经 skeletal 标志走同一条路径。
 // 模型查看: 轨道相机自动旋转 + orbitDrag拖拽 + WASD移动 + 黑底/光照调节。
 // ============================================================================
 #include <atomic>
@@ -50,18 +51,18 @@ public:
   /// 逻辑显示尺寸(黑底图 16:9; images.setDimensions 消费)
   int getWidth() const;
   int getHeight() const;
-  bool isAnimated() const;   // 场景含 ≥1 动画剪辑(当前恒 bind pose 不播放)
+  bool isAnimated() const;   // 场景含 ≥1 动画剪辑
   bool isLoaded() const;
   void reset();
 
-  // ---- 播放控制（骨骼动画暂不支持 — API 空转保留 RPC/面板兼容）----
+  // ---- 播放控制 (当前剪辑; 暂停时仍可 seek) ----
   void setPaused(bool p);
   bool isPaused() const;
   void setSpeed(double s);          // 0.25~4.0
   double getSpeed() const;
   void setLoop(bool on);
   bool isLooped() const;
-  double duration() const;          // 当前剪辑时长（秒; 恒0 — 不支持动画）
+  double duration() const;          // 当前剪辑时长(秒)
   double position() const;
   void seek(double tSeconds);
   void stepFrame(int dir);          // ±1/30s
@@ -75,7 +76,7 @@ public:
   int vertexCount() const;
   int animCount() const;
   const char* animName(int i) const;
-  void selectAnim(int i);           // 空转（不支持动画）
+  void selectAnim(int i);
   int currentAnim() const;
 
   // ---- 相机 ----

@@ -167,6 +167,11 @@ bool readbackParticles(float *outXYZW, int maxCount);
 /// 返回 void* 指针 (DX11为ID3D11ShaderResourceView*)
 void *getRenderSRV();
 
+/// (#2361四方格根治) deform绑定守卫: CS链就绪+Render至少真实dispatch过一次
+/// +buffer容量覆盖needCount顶点。false=绑定侧必须解绑deform(VS退化用mesh
+/// 平坦顶点) — 防VS读未写/越界buffer的垃圾顶点位移(图片裂块)。
+bool renderBufferReady(int needCount);
+
 /// 增量更新多个粒子的位置到GPU (poke/drag后调用)
 /// particles: 粒子数组(读取最新CPU值), indices: 受影响的粒子索引, count: 数量
 void updateParticlesGPU(const struct GPUParticleInit *particles,

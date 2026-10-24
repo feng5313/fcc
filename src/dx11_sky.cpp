@@ -1065,11 +1065,12 @@ void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps)
         // 粗化在低档 25% 合成 RT 下不可辨
         case (int)aq::Mode::Low:  scalePct = 25; steps = 12; lightSteps = 2; break;
         // #2281 I4 (风主#10737): 中档天空1/4分辨率 (原50% → 25%)
-        // (#2316 风主令1) 中档步数复核: 40→24 (ps_clouds 内 ×3: 120→72
-        // 实际 march 步, 掠射覆盖 ~2.4km 中仰角足够; 120 步 = 中档与高档
-        // 216 步成本差仅 0.56, 72 步拉开低/中/高 36/72/216 阶梯), 向光
-        // 4→3 (中档语义内光影层次保留; Low 2 步已可辨立体感)
-        case (int)aq::Mode::Mid:  scalePct = 25; steps = 24; lightSteps = 3; break;
+        // (#2316 风主令1) 中档步数复核: 40→24; (#2354) 24→12 (ps_clouds 内
+        // ×3: 72→36 实际 march 步 = 低档值): xin Intel@4K 实测 cloud 全关
+        // +4.4fps (weather差分12项唯一有效项) = dome 快照 march 是 sky 中档
+        // 成本主体; 25% 合成 RT 下 36 步云形粗化不可辨 (#2281 I7 低档同判据),
+        // 高档 216 步不动 (#10813 风主令)
+        case (int)aq::Mode::Mid:  scalePct = 25; steps = 12; lightSteps = 3; break;
         case (int)aq::Mode::High: scalePct = 58; steps = 72; lightSteps = 6; break;
         // #2100 颗粒感 (风主01:24仍报): 50%RT 双线性上采样 2× = 2x2 texel
         // 块噪声主源 (B-spline 软化后渣感仍存); 75% 上采样 1.33× 颗粒物理
@@ -1674,6 +1675,8 @@ void frame() {
 
     // (#2316) GPU计时细分: 此前=march快照(dome块), 此后=合成pass
     gpuprof::mark("skcomp");
+    gpuDbgRegister(kGpuDbgSkyMicro, "sky_micro");
+    GPU_DBG_SCOPE(kGpuDbgSkyMicro);   // (#2354) 天空合成段: 光照pass+ps_sky微星+低RT上采样
     // ── pass B: 天空合成 (每帧, 廉价) ──
     computeSceneMean(now);   // #9631 场景光照评分输入 (4s 懒刷新, 读原样 src)
     CBSky cb = {};
@@ -1742,7 +1745,9 @@ void frame() {
         // 银河位置恒定不变 (累积器方案每天偏移 108° 不满足); 夜间随 tod
         // 慢转 ×0.3, 正午(星空不可见) wrapDiff ±12h 边界跳变 108° = 等效
         // "白天重置回锚定", 观感零影响。手动拨杆: 连续函数无重定位瞬跳。
-        float dtod = p.timeOfDay - 23.5f;
+        // (#2367) 取 State::timeOfDay 生效时刻: autoCycle 推进的是运行钟而非
+        // params().timeOfDay(用户手设), 此处须与太阳/月亮派生同源同钟
+        float dtod = st.timeOfDay - 23.5f;
         if (dtod > 12.0f) dtod -= 24.0f;
         if (dtod < -12.0f) dtod += 24.0f;
         const float theta = -2.0f * 3.14159265f

@@ -398,21 +398,39 @@ bool envGetDx11HwndSwapChain() {
 //   3. 末段（剩余 < 0.3ms）QPC 自旋 + YieldProcessor（pause 指令降压）精补。
 // sleep 阶段线程真正休眠（节能），自旋只承担最后 <0.3ms。
 // ============================================================================
+// (#2354) 可等待定时器句柄（主线程独占）— 睡眠/恢复会取消等待型定时器
+// (Windows 文档: 待机期间到期的定时器恢复时不补发信号), 句柄失灵需可重建。
+static HANDLE& hpTimerHandle() {
+  static HANDLE h = []() -> HANDLE {
+    // Win10 1803+：HIGH_RESOLUTION 标志的定时器睡眠可达亚毫秒精度
+    HANDLE x = CreateWaitableTimerExW(nullptr, nullptr,
+                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!x) // 旧系统回退普通定时器（分块循环仍能收敛，只是粗些）
+      x = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    return x;
+  }();
+  return h;
+}
+static void hpTimerRebuild() {
+  HANDLE& h = hpTimerHandle();
+  if (h) {
+    CancelWaitableTimer(h);
+    CloseHandle(h);
+  }
+  h = CreateWaitableTimerExW(nullptr, nullptr,
+                             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                             TIMER_MODIFY_STATE | SYNCHRONIZE);
+  if (!h)
+    h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+}
+
 static void hpWaitUntil(double deadline) {
   double remain = deadline - platformGetTime();
   if (remain <= 0)
     return;
 
-  // 进程级单例高精度可等待定时器（主线程独占使用）
-  static HANDLE s_timer = []() -> HANDLE {
-    // Win10 1803+：HIGH_RESOLUTION 标志的定时器睡眠可达亚毫秒精度
-    HANDLE h = CreateWaitableTimerExW(nullptr, nullptr,
-                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
-    if (!h) // 旧系统回退普通定时器（分块循环仍能收敛，只是粗些）
-      h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
-    return h;
-  }();
+  HANDLE s_timer = hpTimerHandle();
 
   // 保险余量：吸收单次等待的超调。首块 0.6ms；高精度定时器下实际
   // 超调远小于此，循环会立即用自旋收尾；普通定时器下则逐块减半收敛。
@@ -433,11 +451,30 @@ static void hpWaitUntil(double deadline) {
       if (sleepSec > 0) {
         LARGE_INTEGER due;
         due.QuadPart = (LONGLONG)(sleepSec * -1e7); // 负值=相对时间, 100ns 单位
+        // (#2354) 等待必须有界 — 绝不 INFINITE: 睡眠/恢复取消定时器后句柄
+        // 永不再信号, INFINITE = 主线程永久冻结(xin 实测 35s+, minidump 铁证)。
+        // 超时上限 = 请求睡眠 + 150ms 宽容(20ms~1s); 正常信号远快于此不受影响。
+        DWORD waitMs = (DWORD)((sleepSec + 0.15) * 1000.0);
+        if (waitMs < 20) waitMs = 20;
+        if (waitMs > 1000) waitMs = 1000;
         if (SetWaitableTimer(s_timer, &due, 0, nullptr, nullptr, FALSE)) {
-          if (WaitForSingleObject(s_timer, INFINITE) == WAIT_OBJECT_0) {
+          DWORD wr = WaitForSingleObject(s_timer, waitMs);
+          if (wr == WAIT_OBJECT_0) {
             // 醒来后重新测量剩余（高精度定时器超调极小；普通定时器
             // 可能超调 guardMs 以上 → 下一轮 guardMs 减半再试）
+            continue;
           }
+          // 超时 = 定时器失灵(睡眠/恢复取消/驱动异常): 重建句柄, 若已睡过
+          // deadline(唤醒场景)立即返回交主循环恢复节奏, 否则重建后继续收敛。
+          static double s_lastAnomLog = -1e9;
+          if (platformGetTime() - s_lastAnomLog > 5.0) {
+            s_lastAnomLog = platformGetTime();
+            dbgPrint("[hpWait] 定时器等待超时(睡眠/恢复取消?) → 重建句柄\n");
+          }
+          hpTimerRebuild();
+          s_timer = hpTimerHandle();
+          if (deadline - platformGetTime() <= 0)
+            break;
         }
         // SetWaitableTimer/WaitFor 失败：放弃定时器路径，直接自旋
         if (remain > 0.3e-3) {
@@ -451,6 +488,9 @@ static void hpWaitUntil(double deadline) {
         }
         continue;
       }
+    } else {
+      hpTimerRebuild();
+      s_timer = hpTimerHandle();
     }
     // 无定时器/等待段不足余量：自旋收尾
     while (platformGetTime() < deadline)
@@ -3003,13 +3043,13 @@ int main(int argc, char **argv) {
       // #10287 海洋几何地平线 (与渲染水面同源; 非海洋帧 -1=回退解析天际线)
       particles::g_particleSystem->setOceanHorizon(
           s_oceanSplit ? dx11ocean::oceanHorizonV() : -1.0f);
-      // #10077 昼夜/天气光照: 主+FS 双粒子系统受光通道相乘
-      // (天空线框存在时 weather 派生, 无=恒等 — 见 weather frameUpdate)
+      // #10077 昼夜/天气光照: 粒子受光通道相乘 (天空线框存在时 weather 派生,
+      // 无=恒等 — 见 weather frameUpdate)
+      // (#2367) 仅主粒子系统受光: 全屏发射(mode5→g_particleSystemFS)是
+      // DComp 独立叠加层, 不在场景光照世界内 — 天空昼夜/天气光照不得压暗其
+      // 粒子亮度 (FS 实例 weatherLight 恒为默认恒等 1,1,1)
       particles::g_particleSystem->setWeatherLight(
           s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
-      if (particles::g_particleSystemFS)
-        particles::g_particleSystemFS->setWeatherLight(
-            s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
     }
 
     // 水波折射桥 — (1)一次性注册DX落点转发钩子(内部mutex线程
@@ -4344,6 +4384,17 @@ int main(int argc, char **argv) {
     double frameStart = platformGetTime();
     g_frameNo++;   // 主循环帧号(文件级定义见上方)
     watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
+    // (#2354) FCC_DBG_SKIP 调试跳段位掩码(仅诊断, 默认0=零行为变化; 120帧
+    // 重读): 1=跳sky帧 2=跳ripples 4=跳sway 8=跳softbody step 16=跳ocean帧
+    // — Intel单overlay地板22ms代码级二分定位用(三GPU对照实锤驱动特有)
+    static unsigned s_dbgSkipBits = 0;
+    static int s_dbgSkipFrame = -999999;
+    if (g_frameNo - s_dbgSkipFrame >= 120) {
+      s_dbgSkipFrame = g_frameNo;
+      const char* e = getenv("FCC_DBG_SKIP");
+      s_dbgSkipBits = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
+    }
+    const unsigned dbgSkip = s_dbgSkipBits;
     // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
     crashrep::testCrashMainTick();
     // %TEMP% 日志总量预算(500MB)定期清理(风主令#11045; 内部60s节流,
@@ -4380,6 +4431,10 @@ int main(int argc, char **argv) {
     // 完成; 配套lua renderDrawCallback try_lock_for防互等死锁, 详见
     // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
     fcc::mainThreadPump();
+
+    // (#2354/#2361) gpuDbg 帧界+收割: 关上一帧 DISJOINT 窗, 收割最老
+    // 已完成 entry (非阻塞) — 必须在本帧任何 gpuDbgBegin 之前
+    gpuDbgPoll();
 
     // #2012变体补复活帧检查点(deadline到期restore, 零开销轮询) —
     // owner=主线程(DX域), 与粒子owner任务同泵次序消费; GL worker帧循环
@@ -5210,11 +5265,12 @@ int main(int argc, char **argv) {
                g_viewer.fbxPlayer.update(0);  // 场景消费+注入排队; #2343根修: 返回值=注入已联调完成→立即挂载
                if (g_viewer.fbxPlayer.backgroundTexId()) mountFbxBg();
               dbgPrint("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
-                       "三角形=%d 动画=%d(暂不支持) → 粒子注入排队\n",
+                       "三角形=%d 动画=%d%s\n",
                        g_viewer.fbxPlayer.meshCount(),
                        g_viewer.fbxPlayer.boneCount(),
                        g_viewer.fbxPlayer.triangleCount(),
-                       g_viewer.fbxPlayer.animCount());
+                       g_viewer.fbxPlayer.animCount(),
+                       g_viewer.fbxPlayer.animCount() > 0 ? " GPU骨骼" : "");
           } else {
               dbgPrint("[显示图片] FBX 加载失败\n");
               g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
@@ -5283,6 +5339,9 @@ int main(int argc, char **argv) {
         bool pendingLoad = !g_viewer.pendingImagePath.empty();
         bool videoPlaying =
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+        bool fbxPlaying = g_viewer.fbxPlayer.isLoaded() &&
+                          g_viewer.fbxPlayer.isAnimated() &&
+                          !g_viewer.fbxPlayer.isPaused();
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
                         crashrep::isCrashReportWindowOpen() ||
@@ -5302,7 +5361,7 @@ int main(int argc, char **argv) {
                          anyPanelOrPopupOpen();
         if (!g_viewer.needsUpdate && !animating && !overlayActive &&
             !hasVisibleCurves && !needsRefresh && !pendingLoad && !swayAnimating &&
-            !softBodyActive && !videoPlaying && !uiActive &&
+            !softBodyActive && !videoPlaying && !fbxPlaying && !uiActive &&
             !g_viewer.slideshowActive && // 幻灯片模式定时切图不可休眠
             !dx11FastPresentOwed() && // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
             g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
@@ -5315,6 +5374,7 @@ int main(int argc, char **argv) {
         dirtyWasSet = g_viewer.needsUpdate;
         frameContentChanged = dirtyWasSet || animating || overlayActive ||
                               hasVisibleCurves || softBodyActive || videoPlaying ||
+                              fbxPlaying ||
                               pendingLoad;
         g_viewer.needsUpdate = false;
       }
@@ -5494,8 +5554,10 @@ int main(int argc, char **argv) {
           int maxPhysicsSteps = imageTransitioning ? 0 : s_physStepsThisFrame;
           while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
-            if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
-              updateSoftBody((float)physicsFixedDt);
+            if (!(dbgSkip & 8)) {  // (#2354) FCC_DBG_SKIP bit3: 跳softbody step
+              if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
+                updateSoftBody((float)physicsFixedDt);
+              }
             }
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
@@ -5767,7 +5829,7 @@ int main(int argc, char **argv) {
       // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
       // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
       if (doRender && contentReady && !editor::isEditorActive() &&
-          !g_viewer.imageHidden && dx11sky::shouldRun()) {
+          !g_viewer.imageHidden && !(dbgSkip & 1) && dx11sky::shouldRun()) {
         g_curStageStr = "sky";
 
         dx11sky::frame();
@@ -5787,6 +5849,7 @@ int main(int argc, char **argv) {
       s_ripplePrevEditorActive = rippleEditorActive;
       const bool rippleRun =
           doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
+          !(dbgSkip & 2) &&  // (#2354) FCC_DBG_SKIP bit1: 跳ripples
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
           dx11ripples::shouldRun();
       // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
@@ -6521,7 +6584,8 @@ int main(int argc, char **argv) {
       // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
       // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
       if (doRender && contentReady && !rippleEditorActive &&
-          !g_viewer.imageHidden && dx11ocean::shouldRun()) {
+          !g_viewer.imageHidden && !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
+          dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
         // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
@@ -6574,6 +6638,7 @@ int main(int argc, char **argv) {
       //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
       if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && // 隐藏图片时摆动后处理不绘制(暂停)
+          !(dbgSkip & 4) &&  // (#2354) FCC_DBG_SKIP bit2: 跳sway
           dx11sway::shouldRun()) {
         g_curStageStr = "sway";      // 临时异常定位标记
         dx11sway::Params sp;
@@ -7350,7 +7415,15 @@ int main(int argc, char **argv) {
       // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
       // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
       if (doRender) dx11ocean::updateHistory();
-      dx11Present(syncInterval);
+      // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
+      // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
+      // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
+      // 与渲染帧(含 UI)交替 = 全部 ImGui UI 疯狂闪烁(fx=0 轻载槽位门控高频跳帧
+      // 必现; fx=1 特效档恒渲染不现 — 与实测吻合); hold 帧旧图片残影 alpha>0
+      // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
+      // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
+      // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
+      if (doRender) dx11Present(syncInterval);
       if (doRender) gpuprof::frameEnd();
       tPresent = platformGetTime() - _tPresStart;
 

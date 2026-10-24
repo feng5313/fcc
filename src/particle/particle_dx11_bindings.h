@@ -59,6 +59,7 @@ enum SrvSlot {
     kTWaterEvents  = 16,  // StructuredBuffer<WaterEventsBuf> (UAV u6; t16槽现无消费方)
     kTLuaSpawn     = 17,  // StructuredBuffer<float4> (UAV u3; t17槽现无消费方)
     kTLuaSetState  = 18,  // StructuredBuffer<float4> (UAV u1; t18槽现无消费方)
+    kTMeshSkin     = 19,  // StructuredBuffer<float4> 蒙皮 2×float4/顶点 [idx][w]
     // ---- 纹理: t = 32 + 原GL纹理单元 ----
     kTexFirst      = 32,
     kTAtlas        = 32,  // Texture2DArray 图集 (GL u0, render/E)
@@ -67,7 +68,7 @@ enum SrvSlot {
     kTGroundMask   = 35,  // Texture2D 雨uGroundMask (GL u3, render/E)
     kTCollisionTex = 36,  // Texture2D uCollisionTex (GL u4, physics CS像素碰撞/暗部)
     kTRippleHF     = 37,  // Texture2D uRippleHF (GL u5, mesh VS波高, render/E)
-    kTReserved38   = 38,
+    kTBonePalette  = 38,  // Texture2D RGBA32F 骨骼矩阵 (x=槽*4+列, y=类型行)
     kTWaterMask    = 39,  // Texture2D uWaterMaskTex (t39; physics/emit/render,
                           //   消费方各自声明 — water_mask.hlsl为纯函数库零资源,
                           //   A/B协调定稿, 父事务#2159转达)

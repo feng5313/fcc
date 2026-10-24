@@ -21,6 +21,7 @@
 #include "particle/particle_ui.h"  // g_particleUI(particle.uiVisible)
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
 #include "adaptive_quality.h"      // aq::mode/effectsDisabled (#2180 特效级别env)
+#include <cstdio>   // (#2354) snprintf (gpuMs键名)
 #include <set>
 #include <vector>
 
@@ -407,7 +408,21 @@ void Env::initBuiltins() {
         extern unsigned platformUplwFailCount();
         registerFloat("dx11.presentedFps",
                       [] { return dx11GetPresentedFps(); }, nullptr,
-                      "真实上屏帧率(0.5s窗; swapchain=Present成功节奏, 快速路径=UPLW执行率)");
+                      "真实上屏帧率(0.5s窗; swapchain=min(计数,刷新率), 快速路径=UPLW执行率)");
+        // (#2354) 真实帧率交叉验证三元组: raw=钳制前Present完成计数,
+        // retire=帧延迟signal退役率(pipeline消费), cap=钳制上限Hz
+        extern double dx11PresentedFpsRaw();
+        extern double dx11RetireFps();
+        extern double dx11RefreshCapHz();
+        registerFloat("dx11.presentedFpsRaw",
+                      [] { return dx11PresentedFpsRaw(); }, nullptr,
+                      "钳制前呈现计数(0.5s窗, swapchain路径)");
+        registerFloat("dx11.retireFps",
+                      [] { return dx11RetireFps(); }, nullptr,
+                      "帧退役signal率(1s窗; 健康区present≤刷新率时=真实上屏率)");
+        registerFloat("dx11.refreshCapHz",
+                      [] { return dx11RefreshCapHz(); }, nullptr,
+                      "DWM合成节奏上限=输出刷新率(0=未解析)");
         registerFloat("dx11.loopFps",
                       [] { return dx11GetLoopFps(); }, nullptr,
                       "主循环渲染率(1s窗) — loop高而presentedFps=0=GPU队列楔死");
@@ -453,6 +468,27 @@ void Env::initBuiltins() {
         registerBool("dx11.uploadWorkerStarted",
                      [] { return texUploadDiagWorkerStarted(); }, nullptr,
                      "worker线程已启动(=1但jobs不降=驱动层无应答)");
+        // (#2354/#2361) gpuDbg GPU段计时 (timestamp query 异步非阻塞; 槽表
+        // 固定; -1=无数据/禁用; 逐帧瞬时值, 3s均值结构看 [GPU Prof] 日志/
+        // perf rpc — 两系统职责正交: gpuDbg=段对嵌套自由, gpuprof=主链流水线)
+        extern double gpuDbgMs(int);
+        const char* kGpuDbgDesc[8] = {
+            "GPU段ms: particle_render 粒子渲染consume段(render.cpp, 嵌套含fxaa; 纯粒子=减gpuMs.1)",
+            "GPU段ms: fxaa FXAA pass(render.cpp applyFxaaPass)",
+            "GPU段ms: sb_solver 柔体GPU求解(Verlet+PBD+绑定投影+渲染输出)",
+            "GPU段ms: water_sim 水面波纹模拟(render.cpp rippleStepSim)",
+            "GPU段ms: sky_micro 天空合成(光照+ps_sky微星+上采样, =gpuprof skcomp域)",
+            "GPU段ms: atmos_comp 海洋帧全段(捕获+FFT sim+海面PS+大气透视)",
+            "GPU段ms: fs_rt_chain (待定)全屏粒子RT链",
+            "GPU段ms: rt_clear_procedural (备选)RT程序化清屏",
+        };
+        for (int i = 0; i < 8; i++) {
+            char key[32];
+            snprintf(key, sizeof key, "dx11.gpuMs.%d", i);
+            int idx = i;
+            registerFloat(key, [idx] { return gpuDbgMs(idx); }, nullptr,
+                          kGpuDbgDesc[idx]);
+        }
     }
 
     // ---- aq.* (特效级别 #2180: debug-server/Lua 实时切换) ----

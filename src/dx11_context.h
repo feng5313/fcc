@@ -50,6 +50,7 @@ struct DX11Ctx {
     IDCompositionVisual*    fsDcompVisual = nullptr;
     // 实际承载设备的 DXGI 适配器名(UTF-8, dx11Init 填充; 诊断/跨卡判定用)
     char                    deviceAdapterName[128] = {};
+    UINT                    deviceVendorId = 0;   // (#2354) DXGI_ADAPTER_DESC.VendorId (0x8086=Intel)
 };
 
 extern DX11Ctx g_dx11;
@@ -67,6 +68,14 @@ extern bool g_fastRenderMode;
 /// 第三方硬件适配器(枚举失败/仅微软软件适配器同样视为 VM) — 覆盖 VM
 /// 显示子系统会话瞬态(适配器0枚举异常)导致的误放行。
 bool dx11IsBasicRenderDriver();
+
+/// (#2354 风主18:50令) Intel全线GPU判定(ven=0x8086, 含Xe/Arc) — 授权档
+/// quad回退判据: xin UHD620实锤deform buffer数据错乱(ed84c68e7 renderBufferReady
+/// 守卫挡不住Intel路径 — CS dispatch计数>0+容量覆盖全过, VS读到的顶点数据
+/// 仍错乱, 图片裂2×2四块) + 512²mesh渲染40ms/帧=拖动延迟巨大。显示正确优先,
+/// 与WARP同策(quad无deform绑定=永不撕裂+拖动流畅)。FCC_INTEL_MESH=1逃生门
+/// (诊断/Arc用户opt-in强制mesh)。依赖设备创建后deviceVendorId, 创建前恒false。
+bool dx11IsIntelGpu();
 
 /// (#2354/#11095) 纯软件适配器判定(WARP/BasicRenderDriver/进程内无任何真实
 /// 硬件适配器) — 呈现分叉判据: true=快速路径保留 readback+UPLW(1.33.32级
@@ -275,6 +284,60 @@ unsigned dx11DeviceRemovedReasonLive();
 /// (#2354) D3D11 debug层消息泵(--dx-debug 开启时有效; 主循环周期调用,
 /// 内部0.5s限频) — 元凶API消息转发 dbgPrint
 void dx11PumpDebugLayerLogs();
+
+// ============================================================================
+// (#2354/#2361) gpuDbg — GPU 段计时基建 (D3D11 timestamp query, 全异步非阻塞)
+// 固定 8 槽 × ring4: 每帧首对 Begin/End 记 timestamp 对 (惰性开 DISJOINT
+// 频率窗, 每帧一窗); 主循环每帧 gpuDbgPoll 收割最老 ring entry (GetData
+// 非阻塞, S_FALSE=GPU未跑完下帧再试, 零阻塞零回读)。
+// 一帧内同槽重复对忽略 (首对生效) — 槽语义=该段一帧总耗时, 多 pass 段
+// 请在最外层包一对。无设备/CreateQuery失败 → 全 no-op (gpuDbgMs 恒 -1)。
+// 仅主渲染线程调用 Begin/End (与被测段同线程); Poll 仅主循环。
+// env 键 dx11.gpuMs.0~7 (ms, -1=无数据)。
+// ============================================================================
+#define GPU_DBG_SLOTS 8
+#define GPU_DBG_RING  4
+
+/// 槽表 (固定, env 键描述同源):
+enum GpuDbgSlot {
+    kGpuDbgParticleRender = 0,  // 粒子渲染 consume 段 (particle_*)
+    kGpuDbgFxaa           = 1,  // FXAA pass
+    kGpuDbgSbSolver       = 2,  // 柔体/布料 GPU 求解 (sbgpu::stepPhysics)
+    kGpuDbgWaterSim       = 3,  // 水面波纹模拟 (particle_* 内)
+    kGpuDbgSkyMicro       = 4,  // 天空合成 (光照 pass + ps_sky 微星 + 上采样)
+    kGpuDbgAtmosComp      = 5,  // 海洋帧全段 (sim dispatch + render + 大气透视)
+    kGpuDbgFsRtChain      = 6,  // (待定) 全屏粒子 RT 链
+    kGpuDbgRtClearProc    = 7,  // (备选) RT 程序化清屏
+};
+
+/// 注册槽用途名 (幂等; 首次打印一行日志 = 挂钩点活着自证)
+void gpuDbgRegister(int slot, const char* name);
+
+/// 段开始 — 在被测 GPU 命令段首调用 (主渲染线程)
+void gpuDbgBegin(int slot);
+
+/// 段结束 — 段尾调用; 与 Begin 之间入队的全部 GPU 命令计入耗时
+void gpuDbgEnd(int slot);
+
+/// 主循环每帧帧首调用: 关闭上一帧 DISJOINT 窗 + 收割最老已完成 entry
+/// (非阻塞; 设备级错误/时钟跳变 entry 丢弃不死等)
+void gpuDbgPoll();
+
+/// 最近收割值 (ms; -1 = 无数据/基建禁用)
+double gpuDbgMs(int slot);
+
+/// RAII 段守卫 (早退/异常路径不漏 End)
+#ifndef GPU_DBG_PPCAT
+#define GPU_DBG_PPCAT(a, b) GPU_DBG_PPCAT2(a, b)
+#define GPU_DBG_PPCAT2(a, b) a##b
+#endif
+struct GpuDbgScope {
+    int slot;
+    GpuDbgScope(int s) : slot(s) { gpuDbgBegin(slot); }
+    ~GpuDbgScope() { gpuDbgEnd(slot); }
+};
+#define GPU_DBG_SCOPE(slot) \
+    GpuDbgScope GPU_DBG_PPCAT(gpuDbgScope_, __LINE__)(slot)
 
 /// (#2304) 录制"含UI"回读 — 读 UI 实际落在哪个 RT 就读哪个(实 GPU=后备缓冲,
 /// WARP=sceneTex)。须在 ImGui RenderDrawData 之后、Present 之前调用;

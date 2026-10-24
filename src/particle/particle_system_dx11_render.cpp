@@ -33,6 +33,7 @@
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
+#include "../adaptive_quality.h" // (#2361) aq::particleRenderScale(粒子RT档位缩放)
 
 #include <cstdio>
 #include <cstdlib>
@@ -580,7 +581,9 @@ void ParticleSystem::ensureRainProgram() {
 // 全屏程序化雨丝 [GL drawFullscreenRain 4619-4787 逐行对应]
 // Pass 0(零mesh, 含配套水花); b1=FullscreenRainParams; t33/t34/t35/t39
 // ============================================================================
-void ParticleSystem::drawFullscreenRain(bool testMode) {
+// (#2361) 返回true=本帧实际绘制(FXAA内容门控消费); uScreenSize=RT物理
+// 尺寸(gl_FragCoord域 — fs全程像素域计算雨丝形状, RT按档缩放时必须跟随)
+bool ParticleSystem::drawFullscreenRain(bool testMode) {
     // #2276: 无活跃雨发射器且非验收testMode → 本pass无权威参数可画, 直接早退
     // (掩码位7仍可能来自sticky粒子消亡窗口/lua spawn — queryRainDrawParams零发射器给0强度)
     if (!testMode) {
@@ -591,10 +594,10 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
                 break;
             }
         }
-        if (!hasRainEmitter) return;
+        if (!hasRainEmitter) return false;
     }
     ensureRainProgram();
-    if (!gpu_ || !gpu_->rainVS || !gpu_->rainPS || !g_dx11.context) return;
+    if (!gpu_ || !gpu_->rainVS || !gpu_->rainPS || !g_dx11.context) return false;
     auto* ctx = g_dx11.context;
     float inten = 0.0f, fallPx = 500.0f, opac = 1.0f, wF = 0.25f, dens = 0.85f, streak = 0.7f, splash = 0.65f;
     queryRainDrawParams(inten, fallPx, opac, wF, dens, streak, splash);
@@ -604,8 +607,8 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
         dens = 0.85f;
     }
     dxb::FullscreenRainParams rp = {};   // 全零初值(未用彩虹槽=0, 与GL myUniform1fv全4上传同构)
-    rp.uScreenSize[0] = (float)screenW_;
-    rp.uScreenSize[1] = (float)screenH_;
+    rp.uScreenSize[0] = (float)gpu_->rtW;
+    rp.uScreenSize[1] = (float)gpu_->rtH;
     rp.uTime = env_.time;
     rp.uIntensity = inten;
     // 全屏雨风 = 首个雨emitter的per-emitter面板风 (无则0 —
@@ -703,19 +706,24 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     rp.uHasScene = (collisionTexture_ && hasSceneBg_) ? 1 : 0;
     // 地面 mask → 落地水花/水波落点
     rp.uUseGroundMask = (groundMaskActive_ && groundMaskTex_) ? 1 : 0;
-    rp.uImgCenter[0] = groundMaskCenterX_; rp.uImgCenter[1] = groundMaskCenterY_;
-    rp.uImgDisp[0] = groundMaskDispW_; rp.uImgDisp[1] = groundMaskDispH_;
+    // (#2361) mask中心/半径=逻辑屏幕像素域, fs_fullscreen_rain内与RT域
+    // gl_FragCoord直接加减(fragToImageUv L82/imageUvToScreenUv L103/
+    // screenGlUvToImageUv L126) → ×RT缩放比换算; 角度(cs)不变;
+    // maskUvLocal分支全程UV域无感
+    const float maskRtS = (float)gpu_->rtW / (float)std::max(screenW_, 1);
+    rp.uImgCenter[0] = groundMaskCenterX_ * maskRtS; rp.uImgCenter[1] = groundMaskCenterY_ * maskRtS;
+    rp.uImgDisp[0] = groundMaskDispW_ * maskRtS; rp.uImgDisp[1] = groundMaskDispH_ * maskRtS;
     rp.uImgCosSin[0] = groundMaskCosR_; rp.uImgCosSin[1] = groundMaskSinR_;
     // 水面mask → 假水花避让 (DX真水波区域)
     rp.uUseWaterMask = (waterMaskActive_ && waterMaskTex_) ? 1 : 0;
-    rp.uWaterCenter[0] = waterMaskCenterX_; rp.uWaterCenter[1] = waterMaskCenterY_;
-    rp.uWaterDisp[0] = waterMaskDispW_; rp.uWaterDisp[1] = waterMaskDispH_;
+    rp.uWaterCenter[0] = waterMaskCenterX_ * maskRtS; rp.uWaterCenter[1] = waterMaskCenterY_ * maskRtS;
+    rp.uWaterDisp[0] = waterMaskDispW_ * maskRtS; rp.uWaterDisp[1] = waterMaskDispH_ * maskRtS;
     rp.uWaterCosSin[0] = waterMaskCosR_; rp.uWaterCosSin[1] = waterMaskSinR_;
     // atmos mask(bindAtmosMaskUniforms→cbuffer字段; bindMaskUvUniforms同源)
     rp.uAtmosMode = atmosMaskMode_;
     rp.uMaskUvLocal = maskUvLocal_ ? 1 : 0;
-    rp.uAtmosCenter[0] = atmosMaskCenterX_; rp.uAtmosCenter[1] = atmosMaskCenterY_;
-    rp.uAtmosDisp[0] = atmosMaskDispW_; rp.uAtmosDisp[1] = atmosMaskDispH_;
+    rp.uAtmosCenter[0] = atmosMaskCenterX_ * maskRtS; rp.uAtmosCenter[1] = atmosMaskCenterY_ * maskRtS;
+    rp.uAtmosDisp[0] = atmosMaskDispW_ * maskRtS; rp.uAtmosDisp[1] = atmosMaskDispH_ * maskRtS;
     rp.uAtmosCosSin[0] = atmosMaskCosR_; rp.uAtmosCosSin[1] = atmosMaskSinR_;
     // mask纹理须在本上下文上传后再绑定(GL 4751 flushMaskTextures同位置)
     flushMaskTextures();
@@ -741,6 +749,7 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->Draw(3, 0);
+    return true;
 }
 
 // ============================================================================
@@ -948,6 +957,10 @@ void ParticleSystem::rippleUpdateSim() {
 //   - 消费DX转发落点队列 → 多点drop (线段插值, 连续线状) + 每帧 updateSim×1
 //   - testOn (testFlags 0x100 / testMode): 验收注入固定3 drops+12 update
 void ParticleSystem::rippleStepSim() {
+    // (#2354/#2361) GPU段计时slot3: 水面波纹模拟全段(drop消费+updateSim)
+    static bool s_gpuDbgReg3 = (gpuDbgRegister(kGpuDbgWaterSim, "water_sim"), true);
+    (void)s_gpuDbgReg3;
+    GPU_DBG_SCOPE(kGpuDbgWaterSim);
     // 首帧跳过水面sim初始化(3程序编译+FBO ~50ms移出关键路径) —
     // part2的ensureRippleSim再启; queryRippleActive也免(避免早探)
     if (rippleSimDeferred_) return;
@@ -1137,6 +1150,12 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     (void)textureAtlas;   // DX域: 图集SRV经setAtlasSrvDX桥接挂载
     if (!initialized_ || !gpu_ || !g_dx11.context) return;
+    // (#2354/#2361) GPU段计时slot0: 整个render() consume段(雨+mesh+bb+lua,
+    // 嵌套含slot1 FXAA — 纯粒子段口径=slot0-slot1)
+    static bool s_gpuDbgReg0 =
+        (gpuDbgRegister(kGpuDbgParticleRender, "particle_render"), true);
+    (void)s_gpuDbgReg0;
+    GPU_DBG_SCOPE(kGpuDbgParticleRender);
     auto* ctx = g_dx11.context;
     // render()首3帧分段计时(head/mesh/bb) — 简化版保留GL探针(head含状态+雨)
     static int s_rN2 = 0;
@@ -1155,7 +1174,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // #10813 风主令: 粒子RT恢复全分辨率 — #2281 P3 的无条件半分(RT减半+
     // 合成双线性上采样)在4K下粒子明显模糊(soft-alpha边缘"感知低"判断被
     // 风主实测否决)。合成端SRV按UV采样与RT尺寸无关, 全分直通零改动。
-    gpu_->ensureRenderTarget(std::max(screenW_, 1), std::max(screenH_, 1));
+    // (#2361 Intel档位) 按档授权缩放(aq::particleRenderScale): 高档恒全分
+    // (#10813语义保持), 低/中档/Auto降级=用户授权质量换帧率 — Intel核显4K
+    // 实测RT链+FXAA全分=档位间fps flat根因。VS cb保持逻辑屏幕尺寸(数据域
+    // NDC换算不变), FS cb传RT物理尺寸(gl_FragCoord域, 全分时两者相等零回归)。
+    const float rtScale = aq::particleRenderScale();
+    gpu_->ensureRenderTarget(std::max((int)(screenW_ * rtScale), 1),
+                             std::max((int)(screenH_ * rtScale), 1));
     if (!gpu_->rtv || !gpu_->rtDsv) return;
 
     // 保存调用方OM/viewport(GL render不切FBO, DX切自持RT须还)
@@ -1197,8 +1222,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     updSub(gpu_->atlasPages.buf, 0, atlasPages_, 512 * sizeof(int));
 
     // ===== Pass 0: 全屏程序化雨丝(零mesh, 含配套水花/水波) =====
+    // (#2361) rtContent: FXAA内容门控 — 空转帧(雨未画+0活粒子)RT全透明,
+    // FXAA三pass纯浪费(4K实测空转-20fps构成之一), 跳过
+    bool rtContent = false;
     if ((drawTypeMask_ & (1ull << 7)) != 0)
-        drawFullscreenRain(false);
+        rtContent = drawFullscreenRain(false);
 
     // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
     // 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback
@@ -1305,7 +1333,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             mf.uUseNormalMap = nme ? 1 : 0;
             mf.uNormalStrength = nS;
         }
-        mf.uImgRect = mkF4(imgRectFbo_[0], imgRectFbo_[1], imgRectFbo_[2], imgRectFbo_[3]);
+        // (#2361) uImgRect: imgRectFbo_=逻辑屏幕域(CPU指针判定/雨落点消费),
+        // mesh FS uImgRect=RT gl_FragCoord域(fs_particle_mesh L976) → ×RT缩放比
+        {
+            const float imgToRt =
+                (float)gpu_->rtW / (float)std::max(screenW_, 1);
+            mf.uImgRect = mkF4(imgRectFbo_[0] * imgToRt, imgRectFbo_[1] * imgToRt,
+                               imgRectFbo_[2] * imgToRt, imgRectFbo_[3] * imgToRt);
+        }
         // 方向光照 (棉花白云后处理用)
         mf.uLightDir[0] = lightDirRoll_;
         mf.uLightDir[1] = lightDirPitch_;
@@ -1329,13 +1364,21 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             mf.uLtGlow[0] = gr; mf.uLtGlow[1] = gg; mf.uLtGlow[2] = gb;
         }
-        mf.uScreenSize[0] = (float)screenW_;
-        mf.uScreenSize[1] = (float)screenH_;
+        // (#2361) mesh FS uScreenSize=RT物理尺寸(gl_FragCoord域: fragToImageUv/
+        // 折射UV/y翻转, fs_particle_mesh头注"xy=RT尺寸"本语义) — RT按档缩放时
+        // 与VS(数据域逻辑屏幕尺寸)分离
+        mf.uScreenSize[0] = (float)gpu_->rtW;
+        mf.uScreenSize[1] = (float)gpu_->rtH;
         mf.uTime = env_.time;
-        mf.uAtmosCenter[0] = atmosMaskCenterX_;
-        mf.uAtmosCenter[1] = atmosMaskCenterY_;
-        mf.uAtmosDisp[0] = atmosMaskDispW_;
-        mf.uAtmosDisp[1] = atmosMaskDispH_;
+        // (#2361) atmos中心/半径=逻辑屏幕像素域, fs_particle_mesh的
+        // fragToImageUv非local分支与RT域gl_FragCoord直接加减 → ×RT缩放比
+        {
+            const float atRtS = (float)gpu_->rtW / (float)std::max(screenW_, 1);
+            mf.uAtmosCenter[0] = atmosMaskCenterX_ * atRtS;
+            mf.uAtmosCenter[1] = atmosMaskCenterY_ * atRtS;
+            mf.uAtmosDisp[0] = atmosMaskDispW_ * atRtS;
+            mf.uAtmosDisp[1] = atmosMaskDispH_ * atRtS;
+        }
         mf.uAtmosCosSin[0] = atmosMaskCosR_;
         mf.uAtmosCosSin[1] = atmosMaskSinR_;
         mf.uAtmosMode = atmosMaskMode_;
@@ -1361,6 +1404,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->VSSetShaderResources(dxb::kTVarParams, 1, &gpu_->varParams.srv);
         ctx->VSSetShaderResources(dxb::kTEmitters, 1, &gpu_->emitters.srv);
         ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+        dispatchGpuSkin();
         // PS SRV: t32图集(桥接, 可null=GL绑0纹理同态) / t33场景 / t34 atmos /
         // t36 Perlin法线 / t14页号表
         {
@@ -1427,8 +1471,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                         ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
                         mp.uCurrentType = -3;
+                        mf.uPaperDepthPass = 2;
                         uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));   // uScreenSize=主RT尺寸(数据域) — 映射不变
+                        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         ctx->DrawInstanced(opqMax, lastMeshAlive_, 0, 0);
+                        mf.uPaperDepthPass = 0;
+                        uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         // box resolve → 主RT(premult over; 离屏透明区dst直通)
                         BoxResolveCB bcb = {};
                         bcb.uN = vSsN;
@@ -1585,7 +1633,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             if (anyOpq) {
                 mp.uCurrentType = -3;
+                mf.uPaperDepthPass = 2;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->ClearDepthStencilView(gpu_->rtDsv,
                                            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
@@ -1594,7 +1644,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->DrawInstanced(opqDraw, lastMeshAlive_, 0, 0);
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 mp.uCurrentType = -1;
+                mf.uPaperDepthPass = 0;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
             }
             }
         }
@@ -1741,15 +1793,22 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             bf.uLtGlow[0] = gr; bf.uLtGlow[1] = gg; bf.uLtGlow[2] = gb;
         }
-        bf.uScreenSize[0] = (float)screenW_;
-        bf.uScreenSize[1] = (float)screenH_;
+        // (#2361) bb FS uScreenSize=RT物理尺寸(fragToImageUv/y翻转消费
+        // gl_FragCoord, fs_particle.hlsl) — 与VS(逻辑屏幕域NDC换算)分离
+        bf.uScreenSize[0] = (float)gpu_->rtW;
+        bf.uScreenSize[1] = (float)gpu_->rtH;
         bf.uTime = env_.time;
         bf.uEnvWind[0] = extWindX;
         bf.uEnvWind[1] = extWindY;
-        bf.uAtmosCenter[0] = atmosMaskCenterX_;
-        bf.uAtmosCenter[1] = atmosMaskCenterY_;
-        bf.uAtmosDisp[0] = atmosMaskDispW_;
-        bf.uAtmosDisp[1] = atmosMaskDispH_;
+        // (#2361) atmos中心/半径×RT缩放比(同mesh FS — fs_particle的
+        // fragToImageUv非local分支RT域gl_FragCoord直接加减)
+        {
+            const float atRtS = (float)gpu_->rtW / (float)std::max(screenW_, 1);
+            bf.uAtmosCenter[0] = atmosMaskCenterX_ * atRtS;
+            bf.uAtmosCenter[1] = atmosMaskCenterY_ * atRtS;
+            bf.uAtmosDisp[0] = atmosMaskDispW_ * atRtS;
+            bf.uAtmosDisp[1] = atmosMaskDispH_ * atRtS;
+        }
         bf.uAtmosCosSin[0] = atmosMaskCosR_;
         bf.uAtmosCosSin[1] = atmosMaskSinR_;
         bf.uAtmosMode = atmosMaskMode_;
@@ -1816,7 +1875,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         luaPipelines_.renderVSFS(0, screenW_, screenH_, env_.time);
     // FXAA后处理(3D渲染抗锯齿, 默认开启) — 全部pass完成后对粒子RT
     // 颜色附件定向边滤波(mesh硬边/方块棱线锯齿), RT内乒乓+拷回
-    if (fxaaEnabled_.load(std::memory_order_relaxed))
+    // (#2361) 内容门控: 空转帧(雨未画+mesh/bb零活+无lua管线)RT全透明,
+    // FXAA三pass纯浪费(4K空转-20fps构成之一) — 跳过
+    const bool meshDrawn = (meshTotalVerts_ > 0) && (lastMeshAlive_ > 0);
+    const bool bbDrawn = needBillboard && (lastBbAlive_ > 0);
+    if (fxaaEnabled_.load(std::memory_order_relaxed) &&
+        (rtContent || meshDrawn || bbDrawn || !luaPipelines_.empty()))
         applyFxaaPass(gpu_->rtW, gpu_->rtH);
     rMark2(3);
     // 解绑渲染域SRV(防下帧CS UAV同资源hazard — update的CS dispatch绑
@@ -1843,6 +1907,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 // interop路径已死(GL版自识别FBO), DX域恒为自持RT内乒乓。
 // ============================================================================
 void ParticleSystem::applyFxaaPass(int w, int h) {
+    // (#2354/#2361) GPU段计时slot1: FXAA三pass(RT→scratch→RT)
+    static bool s_gpuDbgReg1 = (gpuDbgRegister(kGpuDbgFxaa, "fxaa"), true);
+    (void)s_gpuDbgReg1;
+    GPU_DBG_SCOPE(kGpuDbgFxaa);
     if (!gpu_ || gpu_->fxaaBroken || !g_dx11.device || !g_dx11.context) return;
     if (w < 128 || h < 128) return;
     auto* ctx = g_dx11.context;

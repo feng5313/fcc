@@ -967,9 +967,36 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 旁路禁用, 512²网格(26万顶点)的变形能力无意义, 纯浪费GPU顶点吞吐。
     // (#2361) 用户授权档(低/中/高)=真跑布料/柔体 → 恢复512²网格与阴影管线。
     extern bool g_fastRenderMode;
+    extern bool dx11IsIntelGpu();  // (#2354风主18:50令) 定义在dx11_context.cpp
+    // (#2354) FCC_DBG_SKIP bit64 诊断: 强制quad — 22ms地板最后定位实验:
+    // xin Intel@4K 海天 skip五段+deform禁后主循环282fps但presFps=11(retire
+    // 25=GPU仍有~40ms), 剩余嫌疑=renderImage3D的512²mesh渲染图片本身
+    // (特效开→恒renderImage3D路径); bit64强制quad(4顶点)看fps是否恢复=
+    // mesh成本实锤→Intel授权档mesh降级/quad回退修复方向依据。120帧重读
+    // env, 默认0零行为变化。
+    static unsigned s_qBits = 0;
+    static int s_qFrame = -999999;
+    extern int g_frameNo;
+    if (g_frameNo - s_qFrame >= 120) {
+        s_qFrame = g_frameNo;
+        const char* qb = getenv("FCC_DBG_SKIP");
+        s_qBits = (qb && *qb) ? strtoul(qb, nullptr, 0) & 64u : 0u;
+    }
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
-    if (aq::fastRenderBypass() || aq::effectsDisabled() ||
-        v.isVideo || v.isAnimatedGif) {
+    // (#2361风主17:01四方格止血) WARP授权档回退quad: 有粒子特效时图片裂成
+    // 2×2四块(win10实锤截图, fx=0 quad正常/fx=1 mesh四块, 非确定复现=softbody
+    // GPU deform初始化时序竞态嫌疑)。quad无deform buffer绑定=显示正确优先;
+    // WARP软光栅上布料变形本就跑不动(16fps), mesh路径收益为负。真GPU不受影响。
+    // (#2354风主18:50令) Intel全线同策: xin UHD620安装版(ed84c68e7守卫已含)
+    // 仍四方格+拖动40ms延迟 — Intel驱动CS写入的deform buffer数据在VS读出
+    // 端错乱(守卫的dispatch计数/容量全过=挡不住), 且512²mesh本身=GPU 40ms
+    // 地板。显示正确优先, FCC_INTEL_MESH=1逃生门(诊断/Arc强卡opt-in)。
+    // (!isMusic) 音乐封面例外: 布料网格+deform=声浪可视化核心(物理/粒子
+    // 依赖网格拓扑, 上行注释"quad则物理/粒子全废") — 严禁功能倒退, 音乐
+    // 模式保持完整mesh+deform路径。
+    if (aq::fastRenderBypass() || aq::effectsDisabled() || g_fastRenderMode ||
+        (dx11IsIntelGpu() && !v.isMusic) || s_qBits || v.isVideo ||
+        v.isAnimatedGif) {
         // 阴影与网格拓扑无关: 是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl),
         // quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
         // 不损quad化省顶点的收益 → 视频模式用与图片模式一致判据(shadowEnabled&&!aqOff)。

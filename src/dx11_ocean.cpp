@@ -219,8 +219,12 @@ ID3D11ShaderResourceView* s_lowSrv = nullptr;
 int s_lowW = 0, s_lowH = 0;
 
 bool ensureLowRT() {
-    int w = (std::max)(1, (g_dx11.width + 1) / 2);
-    int h = (std::max)(1, (g_dx11.height + 1) / 2);
+    // (#2354) 中档海面低RT 1/2→1/4: xin Intel UHD620@4K实测 ocean 增量75ms
+    // 瓶颈=ps_ocean worley采样链像素量主导; 1/4(540p)像素×0.25 且 4K上采样
+    // =精确8×整数倍(不撞DWM非整数倍慢路径); 海面低频内容(波/反射)中档
+    // 语义可接受(同sky中档1/4分先例 #2281 I4)
+    int w = (std::max)(1, (g_dx11.width + 3) / 4);
+    int h = (std::max)(1, (g_dx11.height + 3) / 4);
     if (s_lowTex && s_lowW == w && s_lowH == h) return true;
     SAFE_RELEASE(s_lowSrv);
     SAFE_RELEASE(s_lowRtv);
@@ -694,6 +698,8 @@ void frame() {
     if (!ensureShaders()) return;
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
+    gpuDbgRegister(kGpuDbgAtmosComp, "atmos_comp");
+    GPU_DBG_SCOPE(kGpuDbgAtmosComp);   // (#2354) 海洋帧全段: 捕获+FFT sim+海面PS+大气透视
     if (!captureScene()) return;
     gpuprof::mark("occap");   // #2281 细分: 场景捕获(4K拷)
 
@@ -822,9 +828,12 @@ void frame() {
     cb.cloudCover = p.cloudCoverage;   // 云遮挡: 衰减直射耀斑/月光
     cb.flash = st.flashScene;          // #9632/#9656 全图打光(云内闪仅轻微)
     // 波列层数: 特效级别低/中 → 降层 (aq 联动)
+    // (#2354) 中档 7→5: worley 采样链随层数线性, xin Intel@4K ocean 增量
+    // 75ms 中海面 PS 主体; 低档整个 ocean 禁用(#10722), 中档 5 层是
+    // 帧率达标优先的档位语义 (波列细节损失在 1/4 分 RT 下不可辨)
     cb.waveLayers = 8.0f;
     if (aq::effectiveMode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
-    else if (aq::effectiveMode() == (int)aq::Mode::Mid) cb.waveLayers = 7.0f;
+    else if (aq::effectiveMode() == (int)aq::Mode::Mid) cb.waveLayers = 5.0f;
 
     // #9634 前景遮挡: 障碍线框(船桥/岸景) mask 绑 t3; 未启用时绑水面 mask
     // 占位 (obstacleOn=0, shader 不采样), 避免未绑定资源采样 UB

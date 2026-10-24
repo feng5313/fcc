@@ -1028,6 +1028,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_textures.cpp
     src/particle/particle_ui.cpp
     src/particle/particle_mesh.cpp
+    src/particle/skin_gpu.cpp
     src/particle/particle_collision.cpp
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp

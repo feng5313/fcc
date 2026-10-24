@@ -2000,6 +2000,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             dst->vertices.clear();
             dst->indices.clear();
             dst->variantOffsets.clear();
+            dst->skinIdx.clear();
+            dst->skinW.clear();
             int vbase = 0;   // 顶点基: 变体局部索引→type内全局顶点索引
             int ibase = 0;   // 展开索引流基: variantOffsets单位(与内置mesh/渲染表同构)
             for (const auto& m : parsed) {
@@ -2031,6 +2033,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (g_particleSystemFS)
                 g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
                                                 g_particleMeshes->getMeshCount());
+            publishGpuSkin(type, nullptr, nullptr, false);
         });
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
@@ -2143,6 +2146,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bp.flipY = args.value("flipY", false);
         bp.maxTris = args.value("max_tris", 0);
         bp.wantAnim = args.contains("anim") ? args["anim"].get<bool>() : true;
+        bp.skeletal = args.value("skeletal", false);
+        FbxSkinBuild skin;
         if (args.contains("fsScale") && args["fsScale"].is_array()) {
             for (const auto& fs : args["fsScale"]) {
                 if (!fs.is_array() || fs.size() < 3) continue;
@@ -2181,7 +2186,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 4) 磁盘缓存指纹(fbx文件身份; fsScale非空=逐变体morph, 禁用)
         uint64_t fSize = 0;
         int64_t fMtime = 0;
-        bool cacheOn = bp.fsScale.empty() &&
+        bool cacheOn = bp.fsScale.empty() && !bp.skeletal &&
                        m2pFileIdentity(path, fSize, fMtime);
         int base = particleTypeTexBase(type);
 
@@ -2294,7 +2299,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             }
             if (!specs.empty()) {
                 std::vector<FbxMeshVarResult> builds;
-                if (!buildFbxVariants(*scene, bp, specs, builds)) {
+                if (!buildFbxVariants(*scene, bp, specs, builds,
+                                      bp.skeletal ? &skin : nullptr)) {
                     out["error"] =
                         "model_to_particle: mesh build failed (bad variant/"
                         "parts/size)";
@@ -2445,8 +2451,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             std::vector<FbxMeshVarResult> results;
             results.reserve(served.size());
             for (auto& s : served) results.push_back(s.res);
-            rpcOnOwnerAsync([type, results] {
+            rpcOnOwnerAsync([type, results, skin] {
                 commitFbxVariants(type, results);
+                if (skin.valid)
+                    publishGpuSkin(type, &skin.asset, skin.root, true);
+                else
+                    publishGpuSkin(type, nullptr, nullptr, false);
             });
         }
         out["mesh"] = {{"ok", true}};
@@ -2534,6 +2544,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bp.flipY = args.value("flipY", false);
         bp.maxTris = args.value("max_tris", 0);
         bp.wantAnim = args.value("anim", false);
+        bp.skeletal = args.value("skeletal", false);
+        FbxSkinBuild skin;
         // 每fsv体型morph预补偿表 [[x,y,z]×10] (可选; VS端mpos*=fs3还原)
         if (args.contains("fsScale") && args["fsScale"].is_array()) {
             for (const auto& fs : args["fsScale"]) {
@@ -2562,14 +2574,19 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             specs.push_back(std::move(s));
         }
         std::vector<FbxMeshVarResult> builds;
-        if (!buildFbxVariants(*scene, bp, specs, builds)) {
+        if (!buildFbxVariants(*scene, bp, specs, builds,
+                              bp.skeletal ? &skin : nullptr)) {
             out["error"] =
                 "set_mesh_fbx: build failed (bad variant/parts/size)";
             return true;
         }
         // owner线程: 写库 + 重传主+FS系统(builds值拷贝进lambda)
-        rpcOnOwnerAsync([type, builds] {
+        rpcOnOwnerAsync([type, builds, skin] {
             commitFbxVariants(type, builds);
+            if (skin.valid)
+                publishGpuSkin(type, &skin.asset, skin.root, true);
+            else
+                publishGpuSkin(type, nullptr, nullptr, false);
         });
         out["ok"] = true;
         json vj = json::array();
@@ -2622,6 +2639,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (g_particleSystemFS)
                 g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
                                                 g_particleMeshes->getMeshCount());
+            publishGpuSkin(type, nullptr, nullptr, false);
         });
         out["ok"] = true;
         out["type"] = type;
@@ -3407,6 +3425,17 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["scatter"] = md.scatter;
         out["frames"] = md.frames;
         out["active"] = md.frames > 0;
+        return true;
+    }
+    // (#2361五轮) 鼠标交互链实时诊断 — mousesample统一源/scope矩形/面板吸引滑条
+    if (!strcmp(op, "get_mouse_diag")) {
+        if (!g_particleUI) { out["error"] = "no particle UI"; return true; }
+        // mousesample主线程单线程访问 — rpcOnOwnerSync路由(与set_mouse_debug同款)
+        std::string diag = rpcOnOwnerSync<std::string>(
+            [] { return g_particleUI->mouseDiagJson(); }, std::string("{}"));
+        nlohmann::json d = nlohmann::json::parse(diag, nullptr, false);
+        if (d.is_discarded()) out["error"] = "diag parse fail";
+        else out["diag"] = d;
         return true;
     }
     // === #1964: 发射位置程序化切换 (通用API, E2E自动化) ===

@@ -1613,6 +1613,25 @@ void ParticleUI::getScopeRect(float &left, float &top, float &right,
   bottom = cy + dispH * 0.5f;
 }
 
+// (#2361五轮) 鼠标交互链诊断 — mousesample统一源/scope矩形/面板吸引滑条(rpc消费)
+std::string ParticleUI::mouseDiagJson() const {
+  const auto& msmp = mousesample::get();
+  float l = 0, t = 0, r = 0, b = 0;
+  getScopeRect(l, t, r, b);
+  char buf[320];
+  snprintf(buf, sizeof buf,
+           "{\"msValid\":%s,\"smX\":%.1f,\"smY\":%.1f,\"tick\":%d,"
+           "\"leftDown\":%s,\"scope\":[%.0f,%.0f,%.0f,%.0f],\"inside\":%s,"
+           "\"attractSlider\":%.3f}",
+           msmp.valid ? "true" : "false", msmp.smX, msmp.smY, msmp.tick,
+           msmp.leftDown ? "true" : "false", l, t, r, b,
+           (msmp.smX >= l && msmp.smX <= r && msmp.smY >= t && msmp.smY <= b)
+               ? "true"
+               : "false",
+           mouseAttract_);
+  return std::string(buf);
+}
+
 // === 固定发射位置十字星图标 (多slot) ===
 bool ParticleUI::isEmitIconVisible() const {
   // 显示条件: 粒子面板打开 && 图片已加载 (具体每个slot是否画由emitIconScreenPos判定)

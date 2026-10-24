@@ -39,6 +39,7 @@ void dbgPrint(const char* fmt, ...);
 #include "particle_dx11_bindings.h"
 #include "../dx11_context.h"
 #endif
+#include "skin_gpu.h"
 
 namespace particles {
 
@@ -770,6 +771,12 @@ public:
     void killEmitterParticles(const std::vector<int> &ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // GPU 骨骼: asset=null 清除该类型。root 为列主序 4x4, 空=单位阵。
+    // autoPlay 由 update 推进时间; 查看器传 false, 自行 setGpuSkinTime。
+    // 行为域6(鱼群/鱼类扩展)拒绝: 游动是 VS 体轴动画, 不写骨骼时钟。
+    void setGpuSkin(int type, const GpuSkinAsset* asset, const float* rootColMajor,
+                    bool autoPlay);
+    void setGpuSkinTime(int type, int clip, float timeSec, bool loop);
     // mesh数据链诊断 (mesh_info RPC) — C++侧元数据快照
     void debugMeshMeta(int type, int& off, int& cnt, int& varMax) const {
         if (type < 0 || type >= 64) { off = cnt = varMax = -1; return; }
@@ -1237,6 +1244,19 @@ private:
         Buf meshVerts;    // float4[] t4 (mesh顶点流)
         Buf meshInfo;     // int4[64] t5 (offset/count/变体模式/uvRaw)
         Buf meshVarOff;   // int[64*258] t11 (非均匀变体偏移表)
+        struct SkinGpu { Buf nodes, meshes, keys; };
+        SkinGpu skinGpu[kMaxParticleTypes];
+        Buf skinVB;                 // t19 全局蒙皮流 (2×float4/顶点)
+        Buf skinWorlds;             // CS 节点世界矩阵 UAV (4×float4/节点)
+        int skinWorldCap = 0;
+        ID3D11Texture2D* boneTex = nullptr;
+        ID3D11ShaderResourceView* boneSrv = nullptr;
+        ID3D11UnorderedAccessView* boneUav = nullptr;
+        int boneTexW = 0;
+        ID3D11Buffer* cbSkinVS = nullptr;
+        ID3D11Buffer* cbSkinCS = nullptr;
+        ID3D11ComputeShader* csSkin = nullptr;
+        bool csSkinTried = false;
         Buf atlasPages;   // int[512] t14 (槽→页号; render消费, 子任务E)
 
         // ---- 常量缓冲 (b0=Env; b1=各shader Params, 结构见 bindings 2C) ----
@@ -1438,7 +1458,13 @@ private:
    int renderInstShrinkHold_ = 0;
    // GPU积压门控(#2269): 上帧EVENT标记未完成=GPU仍在消化积压队列,
    // 本帧update早退(零dispatch零回读); 索引表+计数保持一致快照对
-   int  gpuBacklogSkips_ = 0;    // 连续早退帧数(诊断日志)
+    int  gpuBacklogSkips_ = 0;    // 连续早退帧数(诊断日志)
+    // (#2354) 探针pending轮询计数+容差窗口 — 真GPU+DWM深管道下EVENT查询
+    // 合法需2-8帧才完成, 旧"下帧首轮询未完成即积压"在Intel核显上恒门控
+    // (精灵粒子永不dispatch, xin实测连续600帧+铁证); pending超容差才算积压,
+    // 真冻结/启动风暴(#2269)pending数百帧量级, 保护语义不损。
+    int  probePending_ = 0;
+    static constexpr int kProbeTolerance = 12;
     // 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
     // 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
@@ -1712,6 +1738,21 @@ private:
     bool ripplePtrDown_ = false;
     bool ripplePrevDown_ = false;
 
+    struct SkinClipClock {
+        int frame0 = 0, frameCount = 0;
+        float duration = 0, fps = 30;
+    };
+    struct SkinClock {
+        bool active = false, autoPlay = false, loop = true;
+        int clip = 0, nodeCount = 0, meshCount = 0, matrixCount = 0;
+        float time = 0;
+        float root[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        std::vector<SkinClipClock> clips;
+    };
+    SkinClock skinClock_[kMaxParticleTypes];
+    void tickGpuSkin(float dt);
+    void dispatchGpuSkin();
+
     int meshTotalVerts_=0, meshOffsets_[64]={}, meshCounts_[64]={};
     int statsReadbackCounter_ = 0; // 统计信息回读帧计数器
     int renderInstanceCount_ = 1;  // render()实例数: 基于活跃粒子数+安全余量
@@ -1762,8 +1803,9 @@ private:
 #ifdef FCC_USE_DX11
     // ===== DX11域渲染私有(子任务E; 实现见particle_system_dx11_render.cpp) =====
     // 全屏FS雨丝(DX: b1=FullscreenRainParams, t33/t34/t35/t39)
+    // (#2361) 返回true=本帧实际绘制(无发射器早退=false) — FXAA内容门控消费
     void ensureRainProgram();
-    void drawFullscreenRain(bool testMode);
+    bool drawFullscreenRain(bool testMode);
     // 水波sim族(DX: RG32F乒乓RTV+t48读SRV, PS draw非CS)
     void destroyRippleSim();
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);

@@ -320,6 +320,22 @@ bool dx11HasUserGpuPreference() {
 
 const char* dx11DeviceAdapterName() { return g_dx11.deviceAdapterName; }
 
+// (#2354 风主18:50令) Intel全线quad回退判据 — 见 dx11_context.h 头注。
+// 结果粘滞缓存; 设备创建前 deviceVendorId=0 恒 false(创建后 quad 条件才消费)。
+bool dx11IsIntelGpu() {
+    static int v = -1;
+    if (v < 0) {
+        v = 0;
+        if (g_dx11.deviceVendorId == 0x8086) {
+            v = 1;
+            // 逃生门: 诊断/Arc 强GPU用户 opt-in 恢复 mesh 布料变形路径
+            if (const char* e = getenv("FCC_INTEL_MESH"))
+                if (*e == '1') v = 0;
+        }
+    }
+    return v != 0;
+}
+
 const char* dx11CurrentGlRenderer() {
     typedef const char* (*PFN_glGetString_)(unsigned int);
     static PFN_glGetString_ p = nullptr;
@@ -759,6 +775,174 @@ uint64_t dx11AdapterDedicatedVram() {
     return cached;
 }
 
+// ============================================================================
+// (#2354/#2361) gpuDbg — GPU 段计时基建
+// D3D11 timestamp query 全异步: Begin/End 各入队一个 TIMESTAMP (End 即
+// 记录, 无需 Begin 方法), DISJOINT 每帧一窗供频率换算+时钟连续性校验;
+// 收割只轮询 DISJOINT (窗尾入队, 完成则窗内 timestamp 必已完成 — GPU
+// 顺序执行), 一次读全槽。ring4 吸收 GPU 深队列延迟 (Intel Present 阻塞
+// 85-94% 帧时间场景实测时间戳在 Present 前入队, 3 帧余量足够); 超时未
+// 收割 entry 直接重置复用 (query 重入队合法, 旧数据作废, 计数不洪水)。
+// 设备级错误 (GetData 失败/Disjoint=时钟跳变) entry 丢弃 — 诊断值不死等。
+// ============================================================================
+namespace {
+struct GpuDbgEntry {
+    ID3D11Query* dj = nullptr;             // 每帧 DISJOINT 频率窗
+    ID3D11Query* tb[GPU_DBG_SLOTS] = {};   // 段首 timestamp
+    ID3D11Query* te[GPU_DBG_SLOTS] = {};   // 段尾 timestamp
+    uint8_t st[GPU_DBG_SLOTS] = {};        // 0=空 1=begun 2=ended
+    bool djBegun = false;                  // 本帧窗已 Begin
+    bool closed = false;                   // 窗已 End (帧界), 待收割
+    bool collected = false;                // 已收割/已丢弃
+};
+GpuDbgEntry s_gpuDbgRing[GPU_DBG_RING];
+int s_gpuDbgWr = 0;                 // 当前写入 entry
+bool s_gpuDbgPool = false;          // query 池已建
+bool s_gpuDbgFailed = false;        // CreateQuery 失败 → 永久 no-op
+double s_gpuDbgMs[GPU_DBG_SLOTS] =
+    { -1, -1, -1, -1, -1, -1, -1, -1 };  // 最近收割值 (-1=无数据)
+unsigned s_gpuDbgDropped = 0;       // ring 满重置丢帧计数
+char s_gpuDbgNames[GPU_DBG_SLOTS][24] = {};
+bool s_gpuDbgNamed[GPU_DBG_SLOTS] = {};
+
+const char* kGpuDbgSlotDesc[GPU_DBG_SLOTS] = {
+    "particle_render", "fxaa", "sb_solver", "water_sim",
+    "sky_micro", "atmos_comp", "fs_rt_chain", "rt_clear_procedural",
+};
+
+void gpuDbgReleasePool() {
+    for (auto& e : s_gpuDbgRing) {
+        if (e.dj) { e.dj->Release(); e.dj = nullptr; }
+        for (int i = 0; i < GPU_DBG_SLOTS; i++) {
+            if (e.tb[i]) { e.tb[i]->Release(); e.tb[i] = nullptr; }
+            if (e.te[i]) { e.te[i]->Release(); e.te[i] = nullptr; }
+        }
+        memset(e.st, 0, sizeof e.st);
+        e.djBegun = e.closed = e.collected = false;
+    }
+    s_gpuDbgPool = s_gpuDbgFailed = false;
+    s_gpuDbgWr = 0;
+}
+}  // namespace
+
+void gpuDbgRegister(int slot, const char* name) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || !name) return;
+    if (s_gpuDbgNamed[slot]) return;   // 幂等
+    s_gpuDbgNamed[slot] = true;
+    strncpy(s_gpuDbgNames[slot], name, sizeof(s_gpuDbgNames[slot]) - 1);
+    dbgPrint("[gpuDbg] slot%d 注册: %s (槽表默认名: %s)\n",
+             slot, s_gpuDbgNames[slot], kGpuDbgSlotDesc[slot]);
+}
+
+void gpuDbgBegin(int slot) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || s_gpuDbgFailed ||
+        !g_dx11.context)
+        return;
+    if (!s_gpuDbgPool) {
+        // 惰性建池 (首次 Begin=主渲染线程, Create* 归 owner 铁律 #2217)
+        s_gpuDbgPool = true;
+        D3D11_QUERY_DESC ts = {};
+        ts.Query = D3D11_QUERY_TIMESTAMP;
+        D3D11_QUERY_DESC dj = {};
+        dj.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        for (auto& e : s_gpuDbgRing) {
+            if (FAILED(g_dx11.device->CreateQuery(&dj, &e.dj))) {
+                gpuDbgReleasePool();
+                s_gpuDbgFailed = true;
+                dbgPrint("[gpuDbg] CreateQuery(DISJOINT) 失败 → 基建禁用\n");
+                return;
+            }
+            for (int i = 0; i < GPU_DBG_SLOTS; i++) {
+                if (FAILED(g_dx11.device->CreateQuery(&ts, &e.tb[i])) ||
+                    FAILED(g_dx11.device->CreateQuery(&ts, &e.te[i]))) {
+                    gpuDbgReleasePool();
+                    s_gpuDbgFailed = true;
+                    dbgPrint("[gpuDbg] CreateQuery(TIMESTAMP) 失败 → 基建禁用\n");
+                    return;
+                }
+            }
+        }
+        dbgPrint("[gpuDbg] query 池就绪: %d槽×%d环 (%d query)\n",
+                 GPU_DBG_SLOTS, GPU_DBG_RING,
+                 GPU_DBG_RING * (1 + GPU_DBG_SLOTS * 2));
+    }
+    GpuDbgEntry& e = s_gpuDbgRing[s_gpuDbgWr];
+    if (!e.djBegun) {                      // 本帧首个段: 开 DISJOINT 窗
+        g_dx11.context->Begin(e.dj);
+        e.djBegun = true;
+    }
+    if (e.st[slot] == 0) {                 // 首对生效, 重复忽略
+        g_dx11.context->End(e.tb[slot]);
+        e.st[slot] = 1;
+    }
+}
+
+void gpuDbgEnd(int slot) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || s_gpuDbgFailed ||
+        !g_dx11.context)
+        return;
+    GpuDbgEntry& e = s_gpuDbgRing[s_gpuDbgWr];
+    if (e.st[slot] == 1) {
+        g_dx11.context->End(e.te[slot]);
+        e.st[slot] = 2;
+    }
+}
+
+void gpuDbgPoll() {
+    if (s_gpuDbgFailed || !s_gpuDbgPool || !g_dx11.context) return;
+    // A) 帧界: 关闭当前写入 entry 的 DISJOINT 窗, 推进 ring
+    GpuDbgEntry& wr = s_gpuDbgRing[s_gpuDbgWr];
+    if (wr.djBegun) {
+        g_dx11.context->End(wr.dj);
+        wr.closed = true;
+        s_gpuDbgWr = (s_gpuDbgWr + 1) % GPU_DBG_RING;
+        GpuDbgEntry& nx = s_gpuDbgRing[s_gpuDbgWr];
+        if (nx.djBegun && !nx.collected) {
+            // GPU 落后超 ring 深度: 该 entry 数据作废重置 (首次+每256次报告)
+            s_gpuDbgDropped++;
+            if (s_gpuDbgDropped == 1 || s_gpuDbgDropped % 256 == 0)
+                dbgPrint("[gpuDbg] ring 满 (GPU落后>%d帧), 累计丢弃%u entry\n",
+                         GPU_DBG_RING - 1, s_gpuDbgDropped);
+        }
+        nx.djBegun = nx.closed = nx.collected = false;
+        memset(nx.st, 0, sizeof nx.st);
+    }
+    // B) 收割: 最老 entry 起, 顺序保证 S_FALSE 即后面全未完成
+    for (int i = 1; i <= GPU_DBG_RING - 1; i++) {
+        GpuDbgEntry& e = s_gpuDbgRing[(s_gpuDbgWr + i) % GPU_DBG_RING];
+        if (!e.closed || e.collected) continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        HRESULT hr = g_dx11.context->GetData(e.dj, &dj, sizeof dj, 0);
+        if (hr == S_FALSE) return;                      // 下帧再试
+        e.collected = true;
+        if (FAILED(hr) || dj.Disjoint || !dj.Frequency) continue;  // 丢弃
+        for (int s = 0; s < GPU_DBG_SLOTS; s++) {
+            if (e.st[s] != 2) continue;
+            UINT64 b = 0, t = 0;
+            if (SUCCEEDED(g_dx11.context->GetData(e.tb[s], &b, sizeof b, 0)) &&
+                SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, 0))) {
+                double ms = (double)(t - b) * 1000.0 / (double)dj.Frequency;
+                s_gpuDbgMs[s] = ms;
+                // (#2354) Intel 驱动怪癖诊断: 首次收割打印 raw ticks (t-b=0
+                // 或换算异常时定位驱动 timestamp 语义)
+                static bool s_rawDumped = false;
+                if (!s_rawDumped && s == 0) {
+                    s_rawDumped = true;
+                    dbgPrint("[gpuDbg] raw诊断 slot0: dt=%llu ticks "
+                             "freq=%llu Hz ms=%.3f\n",
+                             (unsigned long long)(t - b),
+                             (unsigned long long)dj.Frequency, ms);
+                }
+            }
+        }
+    }
+}
+
+double gpuDbgMs(int slot) {
+    if (slot < 0 || slot >= GPU_DBG_SLOTS || s_gpuDbgFailed) return -1.0;
+    return s_gpuDbgMs[slot];
+}
+
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
@@ -987,6 +1171,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
                                 g_dx11.deviceAdapterName,
                                 sizeof(g_dx11.deviceAdapterName) - 1,
                                 nullptr, nullptr);
+        g_dx11.deviceVendorId = adesc.VendorId;  // (#2354) 0x8086=Intel quad回退判据
         // 成员类型为 IDXGIFactory2*，必须查询 Factory2 接口（查询 Factory1
         // 会使指针指向 Factory1 vtable，后续虚调用越界）
         adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&g_dx11.dxgiFactory);
@@ -1294,6 +1479,7 @@ void dx11Resize(int w, int h) {
 
 void dx11Shutdown() {
     gpuprof::shutdown();
+    gpuDbgReleasePool();     // (#2354) gpuDbg query 池先于 device 释放
     invalidateBackbufRtvCache();  // (#2281 P2) 视图须先于 device 释放
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
@@ -1950,6 +2136,19 @@ void dx11CompositeScene() {
 namespace {
     // presentedFps: 主线程统计 (0.5s 窗口)
     double s_presentedFps = 0.0;
+    // (#2354) swapchain 路径显示层钳制 — DWM/DComp 每 vsync 至多合成一帧,
+    // Present 调用完成率可超刷新率(FLIP_DISCARD 多余帧从未上屏, xin 实测
+    // 82>60Hz), 信息栏真实帧率 = min(窗口计数, 输出刷新率)。UPLW(win10)
+    // 不动 (doUplw=真实执行率, #10404 基线)。
+    double s_swapRefreshCap = 0.0;
+    // (#2354) 帧退役交叉校验 — 消费帧延迟 signal 即一次管线完成(健康区
+    // present≤刷新率时 signal=真实上屏), 与窗口计数对照验证模型。
+    unsigned long long s_retireSigN = 0;   // 累计(单调)
+    double s_retireFps = 0.0;              // 1s 窗口诊断
+    unsigned long long s_retireWinPrev = 0;
+    double s_retireWinT = 0.0;
+    // (#2354) #10652 门槛语义消费的是"主循环率口径"(loopFps), 不得被钳制污染
+    double s_loopFpsRaw = 0.0;   // dx11GetLoopFps() 返回值
     // (#2316令3) 最近一次帧计数时刻 — 静止时 dx11Present 不被调用,
     // presentedFps/loopFps 保持残留值 (rpc stats 冻结 bug 根源);
     // getter 供 stats 暴露 lastFrameAge, 消费端 age>1s 即知是残留
@@ -1984,7 +2183,21 @@ static bool& pkScWaitableFlag() { static bool v = false; return v; }
 bool pkLatencySlotFree() {
     HANDLE h = pkLatencyHandle();
     if (!h || pkLatencySc() != g_dx11.swapChain) return true;
-    return WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+    bool free = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+    if (free) {
+        // (#2354) signal=帧退役(pipeline 完成一次) — 交叉校验计数:
+        // 健康区(present≤刷新率)退役率=真实上屏率, 与窗口计数对照验证模型。
+        s_retireSigN++;
+        double nowR = platformGetTime();
+        if (s_retireWinT <= 0.0) s_retireWinT = nowR;
+        if (nowR - s_retireWinT >= 1.0) {
+            s_retireFps = (double)(s_retireSigN - s_retireWinPrev) /
+                          (nowR - s_retireWinT);
+            s_retireWinPrev = s_retireSigN;
+            s_retireWinT = nowR;
+        }
+    }
+    return free;
 }
 
 // ── #9656 pmode2 动态诊断 (3s 窗口): due/notDue/ok/fail/presMs/gap ──
@@ -2008,11 +2221,11 @@ namespace pkdiag {
         double now = platformGetTime();
         if (winT <= 0) winT = now;
         if (now - winT >= 3.0) {
-            dbgPrint("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms\n",
+            dbgPrint("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms retireFps=%.0f\n",
                      dueN + notDueN, dueN, dueN ? (gapSum * 1000.0 / dueN) : 0.0,
                      notDueN, okN, failN, hrStill, hrOther, slotN, dnwN,
                      (slotN + dnwN) ? presMsSum * 1000.0 / (slotN + dnwN) : 0.0,
-                     maxPresMs * 1000.0, pkBackoff() * 1000.0);
+                     maxPresMs * 1000.0, pkBackoff() * 1000.0, s_retireFps);
             dueN = notDueN = okN = failN = slotN = dnwN = hrStill = hrOther = 0;
             presMsSum = gapSum = maxPresMs = 0;
             winT = now;
@@ -2112,7 +2325,10 @@ bool dx11PresentIdle() {
 // (#2220) 帧率统计共用 — 快速渲染路径(WARP/UPLW)在 dx11Present 内提前
 // return 到不了末尾统计, 信息栏 FPS 恒 0; 提取为函数, 两条路径都调用。
 // presented=本帧真实上屏(swapchain: Present 成功; 快速路径: UPLW 执行)。
-static void dx11CountFrameFps(bool presented) {
+// swapchainPath=(#2354) true=DComp/交换链路径 — Present 返回即成功可超刷新率
+// (FLIP_DISCARD 多余帧从未上屏), 显示层钳制到 DWM 合成节奏上限=输出刷新率;
+// false=UPLW 快速路径 — doUplw 即真实执行率, 不钳制 (#10404 win10 基线)。
+static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
     s_lastCountT = platformGetTime();   // (#2316令3) 静止判定: 最近计数时刻
     // 真实呈现帧计数 (0.5s 窗口) — 呈现率诊断 (日志 presFps)
     {
@@ -2126,7 +2342,20 @@ static void dx11CountFrameFps(bool presented) {
             s_winT = nowT2;
             s_winN = 0;
         }
-        g_dx11.presentedFps = s_presentedFps;
+        // (#2354) 刷新率钳制(仅 swapchain 路径, 30s 复查应对显示模式切换)
+        static double s_capLastT = -1e9;
+        if (swapchainPath &&
+            (s_swapRefreshCap <= 0.0 || nowT2 - s_capLastT > 30.0)) {
+            int hz = dx11RefreshRateHz();
+            if (hz > 0) {
+                s_swapRefreshCap = (double)hz;
+                s_capLastT = nowT2;
+            }
+        }
+        double shown = s_presentedFps;
+        if (swapchainPath && s_swapRefreshCap > 0.0 && shown > s_swapRefreshCap)
+            shown = s_swapRefreshCap;
+        g_dx11.presentedFps = shown;
     }
     // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
     // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
@@ -2313,7 +2542,8 @@ void dx11Present(int syncInterval) {
             }
         }
         // (#2220) 快速路径也计帧率 — presented=本帧 UPLW 实际上屏
-        dx11CountFrameFps(doUplw);
+        // (#2354) swapchainPath=false: UPLW 真实执行率不钳制 (win10 基线)
+        dx11CountFrameFps(doUplw, false);
         return;
     }
 
@@ -2401,6 +2631,12 @@ void dx11Present(int syncInterval) {
 double dx11GetPresentedFps() {
     return g_dx11.presentedFps;
 }
+
+// (#2354) 观测三元组 — raw=钳制前窗口计数, retire=帧退役信号率,
+// cap=钳制上限(输出刷新率); env 键消费(交叉验证信息栏真实帧率诚实性)
+double dx11PresentedFpsRaw() { return s_presentedFps; }
+double dx11RetireFps() { return s_retireFps; }
+double dx11RefreshCapHz() { return s_swapRefreshCap; }
 
 double dx11GetLoopFps() {
     return g_dx11.loopFps;

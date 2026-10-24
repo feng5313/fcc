@@ -1445,12 +1445,44 @@ void updateSoftBody(float dt) {
           if (render::g_backend)
             render::g_backend->setDeformBuffer(nullptr, 0);
         } else {
-          // 绑定GPU输出缓冲到VS — 零CPU回读
+          // (#2361四方格根治) 绑定守卫: stepPhysics在!s_gpuReady/!active时
+          // 静默早退(sbgpu 680行)或异步rebuild窗口期div失配 — 此时绑定=
+          // VS读未写/越界buffer=垃圾顶点位移=图片裂2×2四块(win10 WARP实锤,
+          // rebuild窗口翻转=四块↔正常闪烁)。不ready时解绑→VS用mesh平坦
+          // 顶点(flatVBO已无条件上传)=安全平面显示, CS首写后自动恢复绑定。
+          // (#2354) FCC_DBG_SKIP bit32 诊断: 禁deform绑定 — xin Intel@4K 单
+          // overlay增量22-25ms(water/sky有/ground无), skip五段渲染全跳仍
+          // 17fps=瓶颈在五段之外的绑定消费链(VS每顶点读deform buffer, 512²
+          // 网格26万顶点); bit32解绑(VS退化flatVBO平坦顶点)fps是否恢复=决定
+          // 性对照。120帧重读env, 默认0零行为变化。
+          static unsigned s_noBindBits = 0;
+          static int s_nbFrame = -999999;
+          extern int g_frameNo;
+          if (g_frameNo - s_nbFrame >= 120) {
+            s_nbFrame = g_frameNo;
+            const char* nb = getenv("FCC_DBG_SKIP");
+            s_noBindBits = (nb && *nb) ? strtoul(nb, nullptr, 0) & 32u : 0u;
+          }
+          // (#2354风主18:50令) Intel全线永久解绑: xin UHD620安装版(ed84c68e7
+          // 守卫已含)仍四方格 — Intel驱动CS写入的buffer在VS读出端数据错乱
+          // (守卫的dispatch计数/容量/CS链全过=挡不住), 且渲染侧已quad回退
+          // (dx11IsIntelGpu, 4顶点读buffer前4项=错位顶点), 绑定纯负收益。
+          // FCC_INTEL_MESH=1逃生门(诊断/Arc强卡opt-in恢复完整mesh+deform路径)。
+          // (!isMusic) 音乐封面例外: deform=声浪可视化核心(封面波动=布料
+          // 顶点位移回写), 渲染侧同步保持mesh — 严禁功能倒退。
+          extern bool dx11IsIntelGpu();
           int renderCount = s_meshDiv * s_meshDiv;
           void *srv = sbgpu::getRenderSRV();
-          if (render::g_backend)
+          if (s_noBindBits || (dx11IsIntelGpu() && !g_viewer.isMusic) ||
+              !(render::g_backend && srv &&
+                sbgpu::renderBufferReady(renderCount))) {
+            if (render::g_backend)
+              render::g_backend->setDeformBuffer(nullptr, 0);
+            s_gpuActive = false;
+          } else {
             render::g_backend->setDeformBuffer(srv, renderCount);
-          s_gpuActive = true;
+            s_gpuActive = true;
+          }
         }
       }
     }
