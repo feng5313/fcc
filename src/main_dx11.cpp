@@ -4350,6 +4350,17 @@ int main(int argc, char **argv) {
     double frameStart = platformGetTime();
     g_frameNo++;   // 主循环帧号(文件级定义见上方)
     watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
+    // (#2354) FCC_DBG_SKIP 调试跳段位掩码(仅诊断, 默认0=零行为变化; 120帧
+    // 重读): 1=跳sky帧 2=跳ripples 4=跳sway 8=跳softbody step 16=跳ocean帧
+    // — Intel单overlay地板22ms代码级二分定位用(三GPU对照实锤驱动特有)
+    static unsigned s_dbgSkipBits = 0;
+    static int s_dbgSkipFrame = -999999;
+    if (g_frameNo - s_dbgSkipFrame >= 120) {
+      s_dbgSkipFrame = g_frameNo;
+      const char* e = getenv("FCC_DBG_SKIP");
+      s_dbgSkipBits = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
+    }
+    const unsigned dbgSkip = s_dbgSkipBits;
     // --test-crash: 主循环触发点（每帧计数, 180帧≈3秒后强制崩溃）
     crashrep::testCrashMainTick();
     // %TEMP% 日志总量预算(500MB)定期清理(风主令#11045; 内部60s节流,
@@ -5504,8 +5515,10 @@ int main(int argc, char **argv) {
           int maxPhysicsSteps = imageTransitioning ? 0 : s_physStepsThisFrame;
           while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
             plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
-            if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
-              updateSoftBody((float)physicsFixedDt);
+            if (!(dbgSkip & 8)) {  // (#2354) FCC_DBG_SKIP bit3: 跳softbody step
+              if (!plugins().customPhysicsStep(curTime, (float)physicsFixedDt)) {
+                updateSoftBody((float)physicsFixedDt);
+              }
             }
             plugins().physicsPostUpdate(curTime, (float)physicsFixedDt);
             s_physicsAccumulator -= physicsFixedDt;
@@ -5777,7 +5790,7 @@ int main(int argc, char **argv) {
       // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
       // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
       if (doRender && contentReady && !editor::isEditorActive() &&
-          !g_viewer.imageHidden && dx11sky::shouldRun()) {
+          !g_viewer.imageHidden && !(dbgSkip & 1) && dx11sky::shouldRun()) {
         g_curStageStr = "sky";
 
         dx11sky::frame();
@@ -5797,6 +5810,7 @@ int main(int argc, char **argv) {
       s_ripplePrevEditorActive = rippleEditorActive;
       const bool rippleRun =
           doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
+          !(dbgSkip & 2) &&  // (#2354) FCC_DBG_SKIP bit1: 跳ripples
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
           dx11ripples::shouldRun();
       // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
@@ -6531,7 +6545,8 @@ int main(int argc, char **argv) {
       // Gerstner 多向波 + 交互波(鼠标/雨/声浪) + 平面反射(含天空) + 折射/泡沫
       // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
       if (doRender && contentReady && !rippleEditorActive &&
-          !g_viewer.imageHidden && dx11ocean::shouldRun()) {
+          !g_viewer.imageHidden && !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
+          dx11ocean::shouldRun()) {
         g_curStageStr = "ocean";
         dx11ocean::frame();
         // 海洋帧后水面mask内直绘粒子层 (#9656五轮 → #9888 3D判定重构):
@@ -6584,6 +6599,7 @@ int main(int argc, char **argv) {
       //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
       if (doRender && contentReady && !editor::isEditorActive() &&
           !g_viewer.imageHidden && // 隐藏图片时摆动后处理不绘制(暂停)
+          !(dbgSkip & 4) &&  // (#2354) FCC_DBG_SKIP bit2: 跳sway
           dx11sway::shouldRun()) {
         g_curStageStr = "sway";      // 临时异常定位标记
         dx11sway::Params sp;
