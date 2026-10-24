@@ -6316,8 +6316,10 @@ void renderSettingsWindow() {
       // 语义全在密文模块)。「反馈与贡献」区块（token 管理 + 加星支持）已按
       // 作者要求移除（2026-10-20）；token 配置入口在崩溃报告窗口内嵌区。
       // 崩溃报告 UI 在独立窗口。非 GitHub 版不编译 → 关于页无此区块。
+      // 安装程序版不显示（风主令: 安装向导场景无付费语义）。
 #ifdef GITHUB
-      pay::renderAboutPaySection();
+      if (!selfinst::g_installerMode)
+        pay::renderAboutPaySection();
 #endif
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
