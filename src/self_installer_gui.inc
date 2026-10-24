@@ -630,6 +630,9 @@ static bool registerShellExt(const fs::path& dir, bool register_) {
 // "生成缓存界面卡死"(更叠加 WARP 楔死主线程 readback → UI Not Responding)。
 // (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(用户运行期
 // 切到非无档后由磁盘内容寻址缓存承接冷编译)。
+// (#2361风主钦定19:57修订) 勾选"开启特效"(fxUnlock)时不再跳过 — 授权档
+// 特效真跑(softbody/粒子等), shader缓存收益真实; 运行期冷编译在WARP上
+// 更慢更卡, 安装时预编译(VM上6分钟+, 进度可见非卡死)体验更优。
 // ============================================================================
 // 探测结果进程内缓存(一次安装只判一次; -1=未探测 0=有GPU+DX11 1=无)
 #ifdef FCC_USE_DX11
@@ -925,15 +928,16 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 开启): 运行期特效全禁, 特效shader永不执行 → 预编译缓存无收益; 且VM上
     // gen实测6分钟+(53 shader编译120s, epyc同活10s), 曾被用户视为"生成缓存
     // 界面卡死" → 跳过, 进度平滑带过(默认特效级别写入统一在安装末尾)。
-    // (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(风主钦定
-    // 不默认写低档); 用户运行期切到非无档后由磁盘内容寻址缓存承接冷编译。
-    const bool fxNoneFlow = (o.fxQuality == 0);
-    if (o.cache && (noGpuNoDx11() || fxNoneFlow)) {
+    // (#2361风主钦定19:57) 勾选"开启特效"(fxUnlock)=用户显式授权特效档 →
+    // 不再跳过: 走正常流程生成shader缓存(授权档特效真跑, 运行期冷编译在
+    // WARP上更慢更卡, 安装时预编译体验更优)。
+    const bool fxNoneFlow = (o.fxQuality == 0) && !o.fxUnlock;
+    if (o.cache && !o.fxUnlock && (noGpuNoDx11() || fxNoneFlow)) {
         dbgPrint("[selfinst] 无特效(无显卡/不支持DX11 或 检测无特效) → 跳过shader缓存生成\n");
         setProg(st, 0.74f, kStepCache, -1, nullptr,
                 _("硬件性能不足，已自动跳过着色器预编译"));
     }
-    if (o.cache && !noGpuNoDx11() && !fxNoneFlow) {
+    if (o.cache && (o.fxUnlock || (!noGpuNoDx11() && !fxNoneFlow))) {
         setProg(st, 0.45f, kStepCache, -1, nullptr,
                 _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
         // (#2235) 缓存步骤整体套安装级目录锁: 双安装并发时, 一方的
@@ -1149,7 +1153,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 
     // 8. #2344 默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
     //  - 检测流程值(点击安装时"硬件性能不足"确认框决定): 无条件覆盖
-    //    (勾选开启特效=低 / 未勾选=无+硬件性能不足锁)
+    //    (勾选开启特效=无+解锁切换权 / 未勾选=无+硬件性能不足锁)
     //  - 自动捕获: 取安装全程自动调节收敛后的档位(安装程序从低特效起步
     //    试探, 来回调节时已固定于低档); 用户既有 fx_quality 保留(升级安装
     //    不覆盖用户选择), 既往硬件性能不足锁按本次结果刷新
