@@ -1564,6 +1564,7 @@
     "继续下载": "Download fortsetzen",
     "仍然退出": "Trotzdem beenden",
     "帧率过低，特效已禁用": "FPS zu niedrig, Effekte bereits deaktiviert",
+    "帧率过低，暂不提升特效级别": "FPS zu niedrig, Effektstufe wird nicht erhöht",
     "crash.submitted": "Eingereicht! Vielen Dank für Ihr Feedback.",
     "pay.donation_perm": "Vielen Dank für Ihre Spende - Fengchuichui ist zutiefst ermutigt; die Abrechnung für dieses Konto auf diesem Rechner wurde eingestellt.",
     "pay.donation_pause": "Vielen Dank für Ihre Spende - Fengchuichui ist zutiefst ermutigt; die Abrechnung für die nächsten %llu Tage pausiert.",

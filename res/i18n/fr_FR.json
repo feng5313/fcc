@@ -1565,6 +1565,7 @@
     "继续下载": "Continuer le téléchargement",
     "仍然退出": "Quitter quand même",
     "帧率过低，特效已禁用": "FPS trop bas, effets déjà désactivés",
+    "帧率过低，暂不提升特效级别": "FPS trop bas, niveau d'effets non relevé",
     "crash.submitted": "Soumis ! Merci pour votre retour.",
     "pay.donation_perm": "Merci beaucoup pour votre don - Fengchuichui est profondément encouragé ; la facturation de ce compte sur cette machine est arrêtée.",
     "pay.donation_pause": "Merci beaucoup pour votre don - Fengchuichui est profondément encouragé ; la facturation est suspendue pour les %llu prochains jours.",

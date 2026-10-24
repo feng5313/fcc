@@ -3169,30 +3169,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             // 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
             int newFx = (aq::mode() + 1) % 5;
             // #10652: 平均帧率<20(信息栏FPS同口径 v.fps)时禁止升档 —
-            // 切入低/中/高固定档会进一步压垮渲染; 下调(→无)与转自动
-            // (负载自适应降级, 自保护)放行; fps=0(尚无样本)不拦
-            if (newFx >= 1 && newFx <= 3 && v.fps > 0.f && v.fps < 20.f) {
-              // #10893: 帧率过低不能只提示 — 实际下调一级(低→无/中→低);
-              // 已在"无"档无可再降, 提示特效已禁用
-              const int curFx = aq::mode(); // 阻断分支仅来自 无/低/中 三档
-              if (curFx >= 1) {
-                newFx = curFx - 1;
-                aq::setMode(newFx);
-                g_config.fxQuality = newFx;
-                settingsSave();
-                // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
-                // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
-                const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                           _("特效:中"), _("特效:高"),
-                                           _("特效:自动")};
-                v.showToast(fxLabels[newFx]);
-                v.needsUpdate = true;
-              } else {
-                char fb[24];
-                snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
-                v.showToast(std::string(_("帧率过低，特效已禁用")) +
-                            " (" + fb + ")");
-              }
+            // 切入更高固定档会进一步压垮渲染; fps=0(尚无样本)不拦
+            // (#2361根修) ①取消旧#10893"强制降一级" — 用户显式档位不被系统
+            // 偷降(实测死锁: VM粒子init冷编译暂态帧率12fps触发降档→特效全失
+            // →面板永不开; 用户觉得卡会自己降档) ②拦截范围收窄至重档升级
+            // (低→中/中→高); 无→低=授权起步档恒放行(暂态帧率不阻断用户
+            // 获得特效体验, win10实测铁证)。
+            if (newFx >= 2 && newFx <= 3 && v.fps > 0.f && v.fps < 20.f) {
+              char fb[24];
+              snprintf(fb, sizeof fb, "%.0f FPS", v.fps);
+              v.showToast(std::string(_("帧率过低，暂不提升特效级别")) +
+                          " (" + fb + ")");
               v.showInfoBar();
             } else {
               aq::setMode(newFx);
