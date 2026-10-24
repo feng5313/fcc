@@ -494,16 +494,19 @@ int currentLevel() {
 }
 
 // (#2361 Intel档位) 粒子RT缩放按链档(currentLevel: 无=12 低=7 中=2 高=0,
-// Auto=自动决策档映射): L0-1=1.0 L2-3=0.75 L4+=0.5 — 固定档低/中档与
-// Auto降级共用链语义(中档=L2→75%, 低档=L12→50%, 高档=L0→100%);
-// 无档(effectsDisabled)渲染旁路, 返回1.0恒安全。VS cbuffer的uScreenSize
-// 保持逻辑屏幕尺寸(数据域NDC换算), FS cbuffer改传RT物理尺寸
-// (gl_FragCoord域) — 见 particle_system_dx11_render.cpp。
+// Auto=自动决策档映射): L0-1=1.0 L2+=0.5 — 固定档低/中档与Auto降级共用链
+// 语义(高档=L0→100%, 中/低档→50%); 无档(effectsDisabled)渲染旁路, 返回
+// 1.0恒安全。VS cbuffer的uScreenSize保持逻辑屏幕尺寸(数据域NDC换算),
+// FS cbuffer改传RT物理尺寸(gl_FragCoord域) — 见 particle_system_dx11_render.cpp。
+// (#2354实测修正) 原 L2-3=0.75 在 xin Intel UHD620@4K 灾难: RT75%
+// (2880×1620)→6.8fps < RT100%→60fps < RT50%(1920×1080)→40.9fps 非单调
+// (sprites 620活体三档梯度铁证) — 4K下75%上采样=1.333×非整数倍DWM合成
+// 慢路径, 50%=精确2×快速路径, 100%=1×无缩放; 映射收敛到已实测的
+// {1.0, 0.5} 两点(NVIDIA/WARP无此病态, 全分与半分行为均不变)。
 float particleRenderScale() {
     if (effectsDisabledCore()) return 1.0f;
     int lv = currentLevel();
     if (lv <= 1) return 1.0f;
-    if (lv <= 3) return 0.75f;
     return 0.5f;
 }
 
