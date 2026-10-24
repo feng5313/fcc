@@ -29,7 +29,9 @@ struct Params {
     bool oceanEnabled = false;     // 3D 海洋水面 (替代水波折射渲染)
 
     // ── 时间 / 昼夜 ──
-    float timeOfDay = 8.0f;        // 时刻 0~24 (6 日出 / 12 正午 / 18 日落)
+    float timeOfDay = 8.0f;        // 用户手设基准时刻 0~24 (6 日出 / 12 正午 / 18 日落);
+                                    // 仅用户操作(面板滑条/env/预设)写入并持久化 —
+                                    // autoCycle 推进的是运行钟(State::timeOfDay), 永不回写此处
     bool  autoCycle = false;       // 自动昼夜循环
     // #9736 循环速度: 每秒现实时间对应图片天空特效的分钟数 (分/秒)。
     // 值越大循环越快; 范围 0~120 (最大: 现实 1 秒 = 特效 2 小时);
@@ -130,6 +132,8 @@ struct State {
     float moonColor[3] = {0.62f, 0.72f, 1.0f};
     float moonI = 0.0f;              // 月光强度 (月相照度)
     float dayF = 1.0f;               // 昼夜因子 0夜~1昼
+    float timeOfDay = 8.0f;          // 生效时刻 0~24: autoCycle=运行钟推进值,
+                                     // 否则=params().timeOfDay(用户手设); 渲染/面板显示统一取此值
     float horizonV = 0.6f;           // 解析后的地平线图片v
     float timeSec = 0.0f;            // 动画钟 (秒, 启用起累计)
     float cloudWindX = 0.0f;         // 云风世界向量 (m/s)
@@ -152,6 +156,10 @@ Params& params();
 void clampWaveCoupling();
 // 每帧派生状态
 const State& state();
+
+// 用户手设时刻唯一写入口: 写 params().timeOfDay(持久化基线) + 同步运行钟
+// (autoCycle 开启时天空立即跳到新时刻继续循环; 面板滑条/env/lua 均走此口)
+void setTimeOfDay(float t);
 
 // 主循环每帧调用 (渲染帧内, dt 秒): 时间推进 + 状态派生
 void frameUpdate(float dt);
@@ -188,9 +196,9 @@ void persistCustomPresets();                      // 预设变更后落盘 fcc.j
 void* paramsToJsonBridge(const Params& p);        // 返回 json* (调用方 delete)
 bool paramsFromJsonBridge(void* j, Params& out);  // j = json*
 // 直接字符串桥 (避免头文件泄漏 json 依赖): "k":v,... 平面 JSON
-// forCompare=true 排除运行期演化字段(timeOfDay, autoCycle每帧推进) —
-// 供"参数变化检测"用: 演化值漂移不构成用户配置变化, 不触发落盘
-std::string paramsToJsonString(const Params& p, bool forCompare = false);
+// (timeOfDay 恒为用户手设基线 — autoCycle 运行钟不回写 params, 落盘零漂移;
+//  比较口径=全字段: 拨动时刻滑条即触发正常落盘, 无循环漂移误触发)
+std::string paramsToJsonString(const Params& p);
 bool paramsFromJsonString(const std::string& s, Params& out);
 
 // Env 注册 (weather.* — debug-server/Lua 实时控制)

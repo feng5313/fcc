@@ -1744,7 +1744,9 @@ void frame() {
         // 银河位置恒定不变 (累积器方案每天偏移 108° 不满足); 夜间随 tod
         // 慢转 ×0.3, 正午(星空不可见) wrapDiff ±12h 边界跳变 108° = 等效
         // "白天重置回锚定", 观感零影响。手动拨杆: 连续函数无重定位瞬跳。
-        float dtod = p.timeOfDay - 23.5f;
+        // (#2367) 取 State::timeOfDay 生效时刻: autoCycle 推进的是运行钟而非
+        // params().timeOfDay(用户手设), 此处须与太阳/月亮派生同源同钟
+        float dtod = st.timeOfDay - 23.5f;
         if (dtod > 12.0f) dtod -= 24.0f;
         if (dtod < -12.0f) dtod += 24.0f;
         const float theta = -2.0f * 3.14159265f

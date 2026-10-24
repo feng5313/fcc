@@ -50,6 +50,9 @@ namespace {
 
 Params g_params;
 State g_state;
+float g_cycleT = -1.0f;            // autoCycle 运行钟(小时): ≥0 有效, -1=待播种。
+                                   // 循环只推进本钟(派生进 State::timeOfDay),
+                                   // 永不写 params.timeOfDay — 用户手设/落盘恒不被循环改动
 double g_lastSaveCheck = 0.0;
 std::string g_lastSavedJson;   // 与磁盘一致的最后序列化串 (变更检测)
 bool g_liveApply = false;      // #2133 实时天气接管: weather.lua 应用期间
@@ -83,6 +86,14 @@ void yawElevToDir(float yawDeg, float elevDeg, float out[3]) {
 
 Params& params() { return g_params; }
 const State& state() { return g_state; }
+
+// 用户手设时刻唯一写入口: 持久化基线 + 运行钟同步 (autoCycle 立即从新时刻继续)
+void setTimeOfDay(float t) {
+    if (t < 0.0f) t = 0.0f;
+    if (t >= 24.0f) t -= 24.0f * floorf(t / 24.0f);
+    g_params.timeOfDay = t;
+    g_cycleT = t;   // autoCycle 关闭时帧循环会复位本钟, 无副作用
+}
 
 // ---------------------------------------------------------------------------
 // 字段级相等 (bool + float 分列比较, 避开 padding)
@@ -123,13 +134,13 @@ bool Params::operator==(const Params& o) const {
 
 // ---------------------------------------------------------------------------
 // 序列化 — 平面 JSON 字符串 (全字段写出; 读取端缺省容忍)
+// timeOfDay=用户手设基线(autoCycle 运行钟不回写), 落盘零漂移
 // ---------------------------------------------------------------------------
-std::string paramsToJsonString(const Params& p, bool forCompare) {
+std::string paramsToJsonString(const Params& p) {
     nlohmann::json j;
     j["skyEnabled"] = p.skyEnabled;
     j["oceanEnabled"] = p.oceanEnabled;
-    if (!forCompare)
-        j["timeOfDay"] = p.timeOfDay;   // 比较模式排除: autoCycle每帧推进, 演化≠配置变化
+    j["timeOfDay"] = p.timeOfDay;
     j["autoCycle"] = p.autoCycle;
     j["cycleSpeed"] = p.cycleSpeed;   // 分/秒
     j["sunAzimuth"] = p.sunAzimuth;
@@ -248,6 +259,11 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.precipIntensity = getF("precipIntensity", out.precipIntensity);
         out.lightning = getF("lightning", out.lightning);
         out.snowAmount = getF("snowAmount", out.snowAmount);
+        // 时刻规范化到 [0,24): 旧档漂移快照/手编 JSON 可能越界或非有限值
+        if (std::isfinite(out.timeOfDay))
+            out.timeOfDay -= 24.0f * floorf(out.timeOfDay / 24.0f);
+        else
+            out.timeOfDay = 8.0f;
         return true;
     } catch (...) {
         return false;
@@ -406,6 +422,7 @@ void applySkyPreset(int idx) {
     Params tmp;
     if (!paramsFromJsonString(g_skyPresets[idx].paramsJson, tmp)) return;
     copySkyFields(g_params, tmp);   // 只覆盖天空域
+    g_cycleT = -1.0f;               // 预设时刻成为新基线: 运行钟重新播种
     dbgPrint("[weather] 应用天空预设 '%s'\n", g_skyPresets[idx].name.c_str());
 }
 
@@ -418,6 +435,7 @@ void deleteSkyPreset(int idx) {
 void restoreSkyDefaults() {
     Params d;
     copySkyFields(g_params, d);
+    g_cycleT = -1.0f;   // 恢复默认后运行钟从默认时刻(8h)重新播种
 }
 
 void saveOceanPreset(const char* name) {
@@ -473,16 +491,22 @@ void frameUpdate(float dt) {
 
     // 自动昼夜循环 (#9736: cycleSpeed=每现实秒对应的特效分钟数, 分/秒;
     // 0=1:1实时(1现实秒=1特效秒), 值越大循环越快)
+    // 运行钟与用户手设分离: 推进 g_cycleT (派生→State::timeOfDay 供渲染/面板),
+    // 不写 p.timeOfDay — 循环不修改用户设置, 自动时刻不落盘;
+    // 播种=手设基线(开启循环/切图/应用预设时), 关闭循环即回到手设时刻
     if (p.autoCycle) {
+        if (g_cycleT < 0.0f) g_cycleT = p.timeOfDay;   // 待播种 → 从手设起循环
         if (p.cycleSpeed > 0.01f)
-            p.timeOfDay += dt * p.cycleSpeed / 60.0f;   // speed分/秒 → /60=小时
+            g_cycleT += dt * p.cycleSpeed / 60.0f;     // speed分/秒 → /60=小时
         else
-            p.timeOfDay += dt / 3600.0f;                // 实时: 1秒=1秒
-        if (p.timeOfDay >= 24.0f) p.timeOfDay -= 24.0f;
-        if (p.timeOfDay < 0.0f) p.timeOfDay += 24.0f;
+            g_cycleT += dt / 3600.0f;                  // 实时: 1秒=1秒
+        if (g_cycleT >= 24.0f) g_cycleT -= 24.0f;
+        if (g_cycleT < 0.0f) g_cycleT += 24.0f;
+    } else {
+        g_cycleT = -1.0f;                              // 关闭: 钟失效, 生效=手设
     }
 
-    float t = p.timeOfDay;
+    float t = g_state.timeOfDay = p.autoCycle ? g_cycleT : p.timeOfDay;
 
     // 太阳: 6h 升 (-90°) → 12h 正午 (0°) → 18h 落 (+90°); 夜间继续绕行。
     // sunAzimuth = 视线中心方位角 (180=默认正南): 整条轨迹方位偏移 (#8)
@@ -618,9 +642,9 @@ void loadForImage(const std::string& imagePath) {
         g_params = Params();   // 无记录 → 默认 (开关=false)
     }
     clampWaveCoupling();   // #10189 波陡约束
-    // 基准用比较口径(排除演化字段): 与 autoSaveIfChanged 同口径,
-    // 否则加载时记录的含timeOfDay基准使首次比较即"变化"误触发保存
-    g_lastSavedJson = paramsToJsonString(g_params, true);
+    g_cycleT = -1.0f;      // 运行钟失效: autoCycle 从本图手设时刻重新播种
+                           // (跨图相位不延续, 与动画钟复位同语义)
+    g_lastSavedJson = paramsToJsonString(g_params);
 }
 
 void resetAnimClock() {
@@ -957,11 +981,10 @@ void autoSaveIfChanged(double now) {
     if (g_liveApply) return;
     if (g_lastSaveCheck > 0.0 && now - g_lastSaveCheck < 0.5) return;
     g_lastSaveCheck = now;
-    // 比较口径排除运行期演化字段(timeOfDay随autoCycle每帧推进) —
-    // 否则字符串恒不等, 每0.5s全量重写sidecar(~300KB JSON序列化+写盘,
-    // #2281实测每秒2次持续IO)。落盘内容为全量(含当时timeOfDay快照,
-    // 用户改参数时接受当前状态为新基线, 重启从该时刻继续演化)。
-    std::string curCmp = paramsToJsonString(g_params, true);
+    // 全字段比较: timeOfDay 恒为用户手设(autoCycle 运行钟不回写 params),
+    // 拨动时刻滑条=用户配置变化正常落盘; 循环漂移不再触发持续重写
+    // (旧排除口径的副作用: 手拨时刻永不落盘, 落盘的都是循环漂移快照)
+    std::string curCmp = paramsToJsonString(g_params);
     if (curCmp == g_lastSavedJson) return;
     g_lastSavedJson = curCmp;
     std::string img = weatherCurrentImage();
@@ -988,12 +1011,16 @@ void registerEnv() {
                      "海洋mesh线框叠加显示(#2180 网格几何调试)");
     env.registerFloat("weather.timeOfDay",
                       [] { return params().timeOfDay; },
-                      [](double v) { params().timeOfDay = (float)v; },
-                      "时刻 0~24 (6日出/12正午/18日落)");
+                      [](double v) { setTimeOfDay((float)v); },
+                      "时刻 0~24 (6日出/12正午/18日落); 用户手设基线(autoCycle不改动), "
+                      "运行中生效时刻见 weather.timeOfDayNow");
+    env.registerFloat("weather.timeOfDayNow",
+                      [] { return state().timeOfDay; }, nullptr,
+                      "生效时刻(只读): autoCycle=运行钟当前值, 否则=手设基线");
     env.registerBool("weather.autoCycle",
                      [] { return params().autoCycle; },
                      [](bool v) { params().autoCycle = v; },
-                     "自动昼夜循环");
+                     "自动昼夜循环(推进运行钟, 不改动手设时刻/不落盘)");
     env.registerFloat("weather.cycleSpeed",
                       [] { return params().cycleSpeed; },
                       [](double v) { params().cycleSpeed = (float)v; },

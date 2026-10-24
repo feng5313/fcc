@@ -214,7 +214,14 @@ void skySection() {
 
     // ── 时间 / 昼夜 ──
     sectionTitle(_("时间与昼夜"));
-    sliderF(_("时刻 (0-24时)"), &p.timeOfDay, 0.0f, 24.0f, "%.1f");
+    // 时刻滑条绑"生效时刻": autoCycle=运行钟(滑条随循环移动), 否则=手设基线;
+    // 拨动走 setTimeOfDay — 同步手设基线(持久化)+运行钟(立即从新时刻继续);
+    // 循环自身只推进运行钟, 不改手设 → 重开图片恒从手设时刻起播 (#2367)
+    {
+        float t = p.autoCycle ? st.timeOfDay : p.timeOfDay;
+        if (sliderF(_("时刻 (0-24时)"), &t, 0.0f, 24.0f, "%.1f"))
+            setTimeOfDay(t);
+    }
     bool ac = p.autoCycle;
     if (ImGui::Checkbox(_("自动昼夜循环"), &ac)) p.autoCycle = ac;
     if (p.autoCycle)

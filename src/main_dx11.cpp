@@ -3016,13 +3016,13 @@ int main(int argc, char **argv) {
       // #10287 海洋几何地平线 (与渲染水面同源; 非海洋帧 -1=回退解析天际线)
       particles::g_particleSystem->setOceanHorizon(
           s_oceanSplit ? dx11ocean::oceanHorizonV() : -1.0f);
-      // #10077 昼夜/天气光照: 主+FS 双粒子系统受光通道相乘
-      // (天空线框存在时 weather 派生, 无=恒等 — 见 weather frameUpdate)
+      // #10077 昼夜/天气光照: 粒子受光通道相乘 (天空线框存在时 weather 派生,
+      // 无=恒等 — 见 weather frameUpdate)
+      // (#2367) 仅主粒子系统受光: 全屏发射(mode5→g_particleSystemFS)是
+      // DComp 独立叠加层, 不在场景光照世界内 — 天空昼夜/天气光照不得压暗其
+      // 粒子亮度 (FS 实例 weatherLight 恒为默认恒等 1,1,1)
       particles::g_particleSystem->setWeatherLight(
           s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
-      if (particles::g_particleSystemFS)
-        particles::g_particleSystemFS->setWeatherLight(
-            s_weatherLight[0], s_weatherLight[1], s_weatherLight[2]);
     }
 
     // 水波折射桥 — (1)一次性注册DX落点转发钩子(内部mutex线程
