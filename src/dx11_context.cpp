@@ -878,8 +878,20 @@ void gpuDbgPoll() {
             if (e.st[s] != 2) continue;
             UINT64 b = 0, t = 0;
             if (SUCCEEDED(g_dx11.context->GetData(e.tb[s], &b, sizeof b, 0)) &&
-                SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, 0)))
-                s_gpuDbgMs[s] = (double)(t - b) * 1000.0 / (double)dj.Frequency;
+                SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, 0))) {
+                double ms = (double)(t - b) * 1000.0 / (double)dj.Frequency;
+                s_gpuDbgMs[s] = ms;
+                // (#2354) Intel 驱动怪癖诊断: 首次收割打印 raw ticks (t-b=0
+                // 或换算异常时定位驱动 timestamp 语义)
+                static bool s_rawDumped = false;
+                if (!s_rawDumped && s == 0) {
+                    s_rawDumped = true;
+                    dbgPrint("[gpuDbg] raw诊断 slot0: dt=%llu ticks "
+                             "freq=%llu Hz ms=%.3f\n",
+                             (unsigned long long)(t - b),
+                             (unsigned long long)dj.Frequency, ms);
+                }
+            }
         }
     }
 }
