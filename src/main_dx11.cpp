@@ -4348,6 +4348,12 @@ int main(int argc, char **argv) {
     // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
     fcc::mainThreadPump();
 
+    // #2012变体补复活帧检查点(deadline到期restore, 零开销轮询) —
+    // owner=主线程(DX域), 与粒子owner任务同泵次序消费; GL worker帧循环
+    // 移植DX时此调用丢失(64c56ed88), 扩展变体注册晚于part1-apply时
+    // variantDomainCount=0早退无发射器且永不重建(#2365)
+    particles::varRevivePollStep();
+
     // 资源热重载: 检测/编译/换装全在hotreload中心(watcher
     // 线程pollEvents去抖冷却→后台编译→fcc::mainThreadPost主线程换装);
     // 主循环不调用pollHotReload(同步路径会与中心双重重建)。
