@@ -17,6 +17,9 @@ rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent]]
 rem Default: Release (optimized production build)
 rem install: Release build + installer EXE only - NO install
 rem install silent: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
+rem #2332 pay seal auto-detect: if src\pay\pay_core.cpp.enc exists the build
+rem automatically uses the decrypt/seal path (approved by author 2026-10-25), so
+rem a plain "install.bat" on the sealed public repo produces the sealed build.
 rem Code signing (#2362): THE permanent fix for AV/SmartScreen false positives
 rem (publisher reputation; per-hash cloud submissions only cover one build).
 rem Set FCC_SIGN_PFX=<pfx path> (+FCC_SIGN_PWD) or FCC_SIGN_SHA1=<cert thumbprint
@@ -225,6 +228,14 @@ rem cmake -DFCC_BUILD_DLSS_PLUGIN=ON in the build dir manually).
 set "DLSS_FLAG="
 if "%FCC_DLSS%"=="1" set "DLSS_FLAG=-DFCC_BUILD_DLSS_PLUGIN=ON"
 
+rem === #2332 pay seal auto-detect (approved by author 2026-10-25) ===
+rem Sealed public repo (pay_core.cpp.enc present) -> enable decrypt path;
+rem plaintext dev state -> default OFF. Lives here so install.bat (which just
+rem calls "build.bat install silent") inherits it automatically.
+set "SEAL_FLAG="
+if exist "src\pay\pay_core.cpp.enc" set "SEAL_FLAG=-DFCC_PAY_SEAL=ON"
+echo === Pay seal auto-detect: SEAL_FLAG=[%SEAL_FLAG%] (sealed = .enc present) ===
+
 rem === CMake configure -- only on first run or when config changes ===
 rem VS generator incremental build (ZERO_CHECK) auto-detects CMakeLists/cache changes and reruns configure
 rem No need to full configure every build -- avoids re-running libwebp SIMD flag tests
@@ -247,6 +258,15 @@ if exist CMakeCache.txt (
     findstr /c:"CMAKE_BUILD_TYPE:STRING=%BUILD_CONFIG%" CMakeCache.txt >nul 2>&1
     if errorlevel 1 set "NEED_CONFIGURE=1"
 )
+rem #2332 seal-mode drift: cached FCC_PAY_SEAL must match auto-detection
+if exist CMakeCache.txt if defined SEAL_FLAG (
+    findstr /c:"FCC_PAY_SEAL:BOOL=ON" CMakeCache.txt >nul 2>&1
+    if errorlevel 1 set "NEED_CONFIGURE=1"
+)
+if exist CMakeCache.txt if not defined SEAL_FLAG (
+    findstr /c:"FCC_PAY_SEAL:BOOL=OFF" CMakeCache.txt >nul 2>&1
+    if errorlevel 1 set "NEED_CONFIGURE=1"
+)
 
 if "%NEED_CONFIGURE%"=="1" (
     echo === CMake configure - MSVC / DX11 - %BUILD_CONFIG% ===
@@ -261,9 +281,9 @@ if "%NEED_CONFIGURE%"=="1" (
     rem target is always defined (see CMakeLists.txt) and is packed via a
     rem dedicated "cmake --build . --target installer" step below.
     if defined FCC_VS_GENERATOR (
-        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%" %DLSS_FLAG%
+        cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%" %DLSS_FLAG% %SEAL_FLAG%
     ) else (
-        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%" %DLSS_FLAG%
+        cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% "-DPAY_SHARD_B=%PAY_SHARD_B%" %DLSS_FLAG% %SEAL_FLAG%
     )
     if errorlevel 1 (
         echo CMAKE CONFIGURE FAILED
