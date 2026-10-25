@@ -594,6 +594,14 @@ struct OverlayState {
   }
 };
 
+// --- 系统剪贴板互通 (跨fcc进程线框复制/粘贴) ---
+// 序列化线框(含全部属性: anchors/isRect/inverted/objectKind/physics)写系统剪贴板
+bool curvesWriteSystemClipboard(const std::vector<BezierCurve> &curves);
+// 系统剪贴板是否存在线框格式 (菜单可用性判断)
+bool curvesInSystemClipboard();
+// 系统剪贴板有本进程写入后被外部更新的线框 → 导入替换out; 返回true=已导入
+bool curvesImportFromSystemClipboard(std::vector<BezierCurve> &out);
+
 extern OverlayState g_overlay;
 // imageParticles读写互斥(见OverlayState::imageParticles注释)
 extern std::recursive_mutex g_imgPartMtx;

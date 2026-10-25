@@ -2719,7 +2719,8 @@ void renderContextMenu() {
           v.needsUpdate = true; ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
-        bool hasClipboard = !g_overlay.clipboard.empty();
+        // 内部剪贴板 或 系统剪贴板线框格式(跨fcc进程复制)
+        bool hasClipboard = !g_overlay.clipboard.empty() || curvesInSystemClipboard();
         std::string scCopy = keybinds().shortcutForAction("copy_curve");
         std::string scCut = keybinds().shortcutForAction("cut_curve");
         std::string scPaste = keybinds().shortcutForAction("paste_curve");
@@ -2887,7 +2888,8 @@ void renderContextMenu() {
     if (s_menuOnCtrlPt && g_overlay.visible) {
       bool onCurve = (s_menuCurveIdx >= 0 &&
                       s_menuCurveIdx < (int)g_overlay.currentCurves().size());
-      bool hasClipboard = !g_overlay.clipboard.empty();
+      // 内部剪贴板 或 系统剪贴板线框格式(跨fcc进程复制)
+      bool hasClipboard = !g_overlay.clipboard.empty() || curvesInSystemClipboard();
 
       // 线框设置
       {

@@ -798,6 +798,7 @@ add_executable(fcc WIN32
     src/input_events.cpp
     src/mouse_sampler.cpp
     src/curve.cpp
+    src/clipboard_util.cpp   # 系统剪贴板统一工具(跨fcc进程线框/图像复制粘贴)
     src/contour_fit_gpu.cpp # 自动匹配轮廓 纯GPU管线(D3D11 Compute; GL后端桩)
     src/softbody.cpp
     src/softbody_render.cpp
