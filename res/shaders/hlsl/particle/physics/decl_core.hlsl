@@ -114,7 +114,9 @@ RWStructuredBuffer<float4> varParams : register(u5);
 //     XMINT4   uKillEmitters4[16];       // +832  GLSL int uKillEmitters[64] (4/reg)
 //     XMINT4   uTexBase4[16];            // +1088 GLSL int uTexBase[64]
 //     XMUINT4  uBehaviorAlias4[16];      // +1344 GLSL uint uBehaviorAlias[64]
-// };                                    // total 1600B = 100 reg
+// };                                    // (+uBirdGridA/B #2327 → 1632B=102reg
+//                                        //  +uTypeDensity4[16] #2412 → 1888B=118reg
+//                                        //  反射布局权威见 particle_dx11_bindings.h)
 // ============================================================================
 cbuffer PhysicsParams : register(b1) {
     // --- 原 decl_env_water.glsl 段 ---
@@ -182,11 +184,17 @@ cbuffer PhysicsParams : register(b1) {
     //    (=[bioCells 8MB][owner 池×32B]之后的追加区; 每格8槽×4B, stamp自管理)
     float4 uBirdGridA;
     float4 uBirdGridB;
+    // #2412 3D物体浮力: per-type密度(g/cm³相对水; 水中物体 ρ<1上浮/=1悬浮/
+    // >1下沉; 0=禁用浮力走原路径)。按**原始类型id**(p.typeColor.x)寻址 —
+    // 动态注册类型(register_type{density=})自有密度, 不随行为域alias合并。
+    // 内置类型恒0(叶族走c2薄片浮力专门分支, 其余类型行为不变)。
+    float4 uTypeDensity4[16];    // float[64] 扁平: uTypeDensityAt(i)
 };
 // int数组索引helper (uXxx[i] → uXxx4[i>>2][i&3], 语义与GLSL逐元素一致)
 int  uKillEmitterAt(int i)    { return uKillEmitters4[i >> 2][i & 3]; }
 int  uTexBaseAt(int i)        { return uTexBase4[i >> 2][i & 3]; }
 uint uBehaviorAliasAt(uint i) { return uBehaviorAlias4[i >> 2][i & 3]; }
+float uTypeDensityAt(uint i)  { return uTypeDensity4[i >> 2][i & 3]; }
 // GLSL mod为floor语义(HLSL fmod是截断语义, 负数结果不同) — 规范§4: a-b*floor(a/b)
 // (main()体内各片段的 mod(...) 统一经此翻译)
 float glslMod(float a, float b){ return a - b * floor(a / b); }

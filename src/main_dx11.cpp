@@ -6525,7 +6525,7 @@ int main(int argc, char **argv) {
         if (s_oceanSplit) {
           const weather::Params& wp = weather::params();
           const weather::State& wst = weather::state();
-          const float fovV = 62.0f * 3.14159265f / 180.0f;   // ocean CB 同源
+          const float fovV = wp.fovVRad();   // #2412 相机视角滑条(ocean CB 同源)
           float uMin, vMin, uMax, vMax;
           float vC = 0.75f;   // mask不可用兜底: 水域典型中带
           if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,

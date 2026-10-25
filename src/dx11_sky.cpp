@@ -1591,7 +1591,7 @@ void frame() {
                 CBClouds cb = {};
                 // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
                 cb.horizonV = s_snap.horizonV;
-                cb.fovV = 62.0f * 3.14159265f / 180.0f;
+                cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源)
                 cb.aspect = 1.5f;
                 cb.time = (float)s_snap.t;
                 cb.cloudBase = p.cloudAltitude;
@@ -1622,7 +1622,7 @@ void frame() {
                 // 闪点: 快照时的图片UV → dome oct uv (CPU 换算)
                 {
                     float iu = s_snap.flashX, iv = s_snap.flashY;
-                    float fv = 62.0f * 3.14159265f / 180.0f;
+                    float fv = p.fovVRad();   // #2412 相机视角(同CB)
                     float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
                     float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
                     float yaw = (iu - 0.5f) * fovH;
@@ -1684,7 +1684,7 @@ void frame() {
     cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
     cb.cosSin[0] = xf.cosR; cb.cosSin[1] = xf.sinR;
     cb.horizonV = st.horizonV;
-    cb.fovV = 62.0f * 3.14159265f / 180.0f;
+    cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源, 旧62°硬编码)
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
     cb.time = st.timeSec;
     cb.exposure = p.exposure;

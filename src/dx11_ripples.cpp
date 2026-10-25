@@ -700,7 +700,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // 60% 点击落点(#9656 "点击大概率无效"根因) + 划水线段断续(十二轮前
     // jump阈值/锁存修复无效的真因 — 它们修在错误层面)
     if (weather::params().oceanEnabled) {
-        const float fovV = 62.0f * 3.14159265f / 180.0f;  // = dx11_ocean 常量
+        const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
         float hzv = weather::state().horizonV;
         if (hzv < 0.0f) hzv = 0.0f;
         if (hzv > 0.92f) hzv = 0.92f;
@@ -1335,7 +1335,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 典型值(L0=26m, hzv≈0.35, res1024)≈5.4 — 子步通行费远低于 1:1 档。
     if (weather::params().oceanEnabled &&
         fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-        const float fovV = 62.0f * 3.14159265f / 180.0f;  // = dx11_ocean.cpp 常量
+        const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
         float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
         float fovH = 2.0f * atanf(tanf(fovV * 0.5f) * (std::max)(asp, 1e-4f));
         float hzv = weather::state().horizonV;

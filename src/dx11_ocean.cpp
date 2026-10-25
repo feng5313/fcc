@@ -731,7 +731,7 @@ void frame() {
     cb.imageDisp[0] = xf.dw; cb.imageDisp[1] = xf.dh;
     cb.cosSin[0] = xf.cosR; cb.cosSin[1] = xf.sinR;
     cb.horizonV = st.horizonV;
-    cb.fovV = 62.0f * 3.14159265f / 180.0f;
+    cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源, 旧62°硬编码)
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
     cb.time = st.timeSec;
     // 视高下限2m: <2 近场水面距离<波长 → 波场采样走样

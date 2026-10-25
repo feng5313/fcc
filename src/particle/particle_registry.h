@@ -69,6 +69,10 @@ struct TypeDefaults {
     TypeParams params;
     float mass = 1.0f;
     float vfx[6] = {0.7f, 0.6f, 0.5f, 0.6f, 0.0f, 0.0f};  // a..f
+    // #2412 水中密度(g/cm³ 相对水; 0=禁用浮力): >0时该类型3D物体与海洋
+    // 水面交互 — ρ<1上浮(木0.6)/=1悬浮/>1下沉(石2.7); 经 b1 uTypeDensity
+    // 上传GPU, c2块体浮力块消费(register_type {density=0.6} 提交)
+    float density = 0.0f;
 };
 
 // 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
@@ -221,6 +225,11 @@ public:
     bool setMeshDepthMode(int type, int mode);
     // 类型mesh深度模式查询(内置/未注册=0)
     int meshDepthModeOf(int type) const;
+    // #2412 水中密度(g/cm³相对水; 0=禁用) — register_type{density=}提交;
+    // 变化时递增版本驱动 b1 uTypeDensity 缓存失效。域[0.05, 20]。
+    bool setDensity(int type, float rho);
+    // 密度查询(内置/未注册=0=禁用浮力)
+    float densityOf(int type) const;
     // 面板可见性(#2108): true=特效编辑面板不显示类型按钮(扩展内部类型);
     // 仅动态类型有效; 查询内置/未注册=false(可见)。功能零影响, 仅UI过滤。
     bool setTypeHidden(int type, bool hidden);

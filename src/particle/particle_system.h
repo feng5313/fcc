@@ -1555,6 +1555,10 @@ private:
     int lastBbAlive_ = 0;
     int lastHailAlive_ = 0;
     int lastFishAlive_ = 0; // 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
+    // (#2354诊断) GPU计数器快照 (consumeAsyncRbSlot刷新; emitDiag日志消费)
+    int lastGpuFreeCount_ = 0;    // freeList余量
+    int lastGpuAliveCount_ = 0;   // 真活数
+    int lastGpuEmAlive0_ = 0;     // 发射器0活数
 
     // 碰撞系统
     uint32_t collisionTexture_ = 0;

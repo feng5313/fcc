@@ -454,6 +454,9 @@ void waterSection() {
     // 视高域 2~60m (默认10)
     sliderF(_("相机视高 (米)"), &p.camHeight, weather::Params::kCamHeightMin,
             60.0f, "%.1f");
+    // #2412 风主令: 相机垂直视角(FOV) — 海洋/天空/水波/粒子对齐全链同源
+    // (窄角=长焦远处海面压缩, 宽角=广角近场开阔; 默认62=历史标定零回归)
+    sliderF(_("相机视角 (度)"), &p.camFov, 30.0f, 100.0f, "%.0f");
     // 水色: 色相单旋钮驱动 浅/深水色 (湖绿→深海蓝全谱可达)
     {
         auto rgb2hue = [](float r, float g, float b) {

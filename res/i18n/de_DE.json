@@ -2,6 +2,7 @@
   "code": "de_DE",
   "name": "Deutsch",
   "translations": {
+    "相机视角 (度)": "Kamerablickfeld (°)",
     "已保存": "Gespeichert",
     "输入文字": "Text eingeben",
     "预设": "Voreinstellung",

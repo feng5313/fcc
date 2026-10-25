@@ -75,3 +75,6 @@ float oceanMinHtM(uint t) {
 // 群游/捕食躲避)。uBioGrid.x=0时全部路径旁路(零回归); 域=env bounds轴向均分。
 // (uBioGrid/uBioGridMin/uBioGridMax/uBioDim已并入b1(decl_core.hlsl))
 #include "hlsl/common/bio_grid.hlsl"
+// #2412 真实浮力物理库 (波面状态/波面垂直速度/薄片垂荡/块体排水;
+// 消费方=c2_life_ground 叶族漂浮与3D物体浮沉)
+#include "hlsl/common/buoyancy.hlsl"

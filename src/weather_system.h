@@ -77,6 +77,16 @@ struct Params {
     // 相机视高域 [2,60]m: <2 近场水面距离<波长 → 波场采样走样(图底乱模)
     static constexpr float kCamHeightMin = 2.0f;
     float camHeight = 10.0f;       // 相机离水面高 (米)
+    // #2412 风主令: 相机垂直视角(FOV, 度) — 海洋/天空/水波/粒子对齐链
+    // 全链同源(此前62°硬编码); 窄角=长焦望远镜(远处海面压缩), 宽角=广角
+    // (近场水面开阔)。域[30,100], 默认62=历史渲染标定值(零回归)。
+    static constexpr float kCamFovDefault = 62.0f;
+    float camFov = kCamFovDefault; // 相机垂直视场角 (度)
+    // fovV 弧度单一来源: 消费方=dx11_ocean CB/dx11_sky CB(×3)/
+    // dx11_ripples(×2)/main_dx11 粒子对齐链 (替换全部 62° 硬编码)
+    float fovVRad() const {
+        return camFov * 3.14159265f / 180.0f;
+    }
     bool oceanWireframe = false;   // #2180 风主令: 海洋mesh线框叠加显示 (网格几何调试)
     float waterShallowR = 0.20f;   // 浅水色
     float waterShallowG = 0.42f;

@@ -298,9 +298,12 @@ struct alignas(16) PhysicsParams {
     uint32_t uBehaviorAlias4[64];  // +1344
     F4 uBirdGridA;                 // +1600 #2327 v10p 鸟群直接映射网格:
     F4 uBirdGridB;                 // +1616 xyz=格数(nx,ny,nz) w=格步px
-                                   //      xyz=域原点min(世界px) w=缓冲区uint基址
+                                    //      xyz=域原点min(世界px) w=缓冲区uint基址
+    float uTypeDensity[64];        // +1632 #2412 3D物体浮力: per-type密度
+                                    //      (g/cm³相对水; 0=禁用浮力。hlsl
+                                    //      uTypeDensity4[16] 扁平, 按原始类型id)
 };
-static_assert(sizeof(PhysicsParams) == 1632, "PhysicsParams=102reg(+uBirdGrid#2327v10p)");
+static_assert(sizeof(PhysicsParams) == 1888, "PhysicsParams=118reg(+density#2412)");
 
 // cs_emit (992B = 62 reg; 原std140 EmitUniform(uint×4+float)并入r0/r1开头)
 struct alignas(16) EmitParams {
@@ -484,8 +487,10 @@ struct alignas(16) ParticleMeshVSParams {
     int32_t uBehaviorAliasArr[64]; // +4816 (hlsl uint4[16]; 字节同int4)
     int32_t uTypeDepthModeArr[64]; // +5072 (hlsl int4[16]) registry深度模式
     int32_t uTypeVariantCountArr[64]; // +5328 (hlsl int4[16])
+    float uTypeDensityArr[64];     // +5584 #2412 per-type水中密度(0=禁用;
+                                   //      浮力物体vUnder实际位置判定; hlsl float4[16])
 };
-static_assert(sizeof(ParticleMeshVSParams) == 5584, "ParticleMeshVS=349reg(反射实测)");
+static_assert(sizeof(ParticleMeshVSParams) == 5840, "ParticleMeshVS=365reg(+density#2412)");
 
 // fs_particle_mesh b2 (12816B = 801 reg)
 struct alignas(16) ParticleMeshFSParams {

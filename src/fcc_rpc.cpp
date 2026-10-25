@@ -1492,6 +1492,9 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
             {"flowZ", cosf(p.flowDir * 3.14159265f / 180.0f) * p.flowSpeed},
             {"flowOffX", foX},   // #2218 r23.zw 积分偏移 (诊断同源)
             {"flowOffZ", foZ},
+            {"camHeight", (std::max)(p.camHeight,
+                                     weather::Params::kCamHeightMin)},
+            {"camFovDeg", p.camFov}, {"fovVRad", p.fovVRad()},   // #2412
         };
         return true;
     }
@@ -1561,7 +1564,8 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                 {"timeSec", st.timeSec}, {"flowX", flowX}, {"flowZ", flowZ},
                 {"flowOffX", flowOffX}, {"flowOffZ", flowOffZ},
                 {"camHeight", (std::max)(p.camHeight,
-                                         weather::Params::kCamHeightMin)}};
+                                         weather::Params::kCamHeightMin)},
+                {"camFovDeg", p.camFov}, {"fovVRad", p.fovVRad()}};
             // ── GPU 纹理回读 ──
             nlohmann::json jfiles = nlohmann::json::array();
             std::vector<float> dispF, normF;

@@ -505,6 +505,24 @@ int ParticleRegistry::meshDepthModeOf(int type) const {
     return it == types_.end() ? 0 : it->second.meshDepthMode;
 }
 
+// #2412 水中密度(g/cm³相对水; 0=禁用浮力) — 3D物体与海洋水面交互
+bool ParticleRegistry::setDensity(int type, float rho) {
+    if (rho != 0.0f && (rho < 0.05f || rho > 20.0f)) return false;
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    if (it->second.defaults.density == rho) return true;
+    it->second.defaults.density = rho;
+    version_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+float ParticleRegistry::densityOf(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? 0.0f : it->second.defaults.density;
+}
+
 // 面板可见性(#2108): 扩展内部类型不出现在特效编辑面板按钮区
 bool ParticleRegistry::setTypeHidden(int type, bool hidden) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -1094,6 +1112,15 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         if (args.contains("size") && args["size"].is_number()) {
             float szBase = args["size"].get<float>();
             out["size"] = reg.setDefaultSizeBase(type, szBase);
+        }
+        // #2412: 可选 density — 水中密度(g/cm³相对水, 0=禁用): 声明后该类型
+        // 3D物体与海洋水面真实浮力交互(ρ<1上浮/=1悬浮/>1下沉, 水中阻力+随流)
+        if (args.contains("density") && args["density"].is_number()) {
+            float rho = args["density"].get<float>();
+            if (reg.setDensity(type, rho))
+                out["density"] = rho;
+            else
+                out["density_error"] = "domain [0.05,20] or 0";
         }
         // #1873(风主14:16): 可选 emit_mode — 类别默认发射位置(鱼缸=5全屏;
         // applyTypeDefaults应用于动态类型, 0~5与面板发射位置滑条同语义)

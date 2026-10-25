@@ -322,6 +322,7 @@ struct TypeTables {
     int texBase[kMaxParticleTypes];
     unsigned int behaviorAlias[kMaxParticleTypes];
     int variantCount[kMaxParticleTypes];
+    float density[kMaxParticleTypes];   // #2412 水中密度(0=禁用浮力; b1上传)
 };
 static void buildTypeTablesDX(TypeTables& t) {
     static uint32_t s_ver = 0xFFFFFFFFu;
@@ -334,6 +335,7 @@ static void buildTypeTablesDX(TypeTables& t) {
             s_cache.texBase[i] = particleTypeTexBase(i);
             s_cache.behaviorAlias[i] = (unsigned int)reg.behaviorOf(i);
             s_cache.variantCount[i] = reg.variantDomainCount(i);
+            s_cache.density[i] = reg.densityOf(i);   // #2412
         }
     }
     t = s_cache;
@@ -3153,6 +3155,8 @@ void ParticleSystem::update(float dt) {
     dxb::PhysicsParams pp = {};
     TypeTables tt;
     buildTypeTablesDX(tt);
+    // #2412 3D物体浮力: per-type水中密度上传(原始类型id寻址, 0=禁用)
+    memcpy(pp.uTypeDensity, tt.density, sizeof(pp.uTypeDensity));
     pp.uMaxParticlesPhys = maxParticles_;   // fwAllocChild边界
     pp.uOceanHorizon = oceanHorizon_;       // #10287 浮叶贴面锚(-1=回退B.x)
     pp.uEmitterWindCount = emitterWindCount_;

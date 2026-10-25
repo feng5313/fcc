@@ -112,8 +112,9 @@ bool Params::operator==(const Params& o) const {
            cloudEvolve == o.cloudEvolve &&
            waveHeight == o.waveHeight && waveLength == o.waveLength &&
            waveChoppy == o.waveChoppy && waveDetail == o.waveDetail &&
-            waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
-            oceanWireframe == o.oceanWireframe &&
+             waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
+             camFov == o.camFov &&
+             oceanWireframe == o.oceanWireframe &&
            waterShallowR == o.waterShallowR && waterShallowG == o.waterShallowG &&
            waterShallowB == o.waterShallowB && waterDeepR == o.waterDeepR &&
            waterDeepG == o.waterDeepG && waterDeepB == o.waterDeepB &&
@@ -169,6 +170,7 @@ std::string paramsToJsonString(const Params& p) {
     j["waveDetail"] = p.waveDetail;
     j["waveSpeed"] = p.waveSpeed;
     j["camHeight"] = p.camHeight;
+    j["camFov"] = p.camFov;          // #2412 相机垂直视角(度)
     j["oceanWireframe"] = p.oceanWireframe;
     j["waterShallowR"] = p.waterShallowR;
     j["waterShallowG"] = p.waterShallowG;
@@ -234,6 +236,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.waveDetail = getF("waveDetail", out.waveDetail);
         out.waveSpeed = getF("waveSpeed", out.waveSpeed);
         out.camHeight = getF("camHeight", out.camHeight);
+        out.camFov = getF("camFov", out.camFov);   // #2412 相机垂直视角(度)
         out.oceanWireframe = getB("oceanWireframe", out.oceanWireframe);
         out.waterShallowR = getF("waterShallowR", out.waterShallowR);
         out.waterShallowG = getF("waterShallowG", out.waterShallowG);
@@ -327,6 +330,7 @@ void copyOceanFields(Params& dst, const Params& src) {
     dst.waveDetail = src.waveDetail;
     dst.waveSpeed = src.waveSpeed;
     dst.camHeight = src.camHeight;
+    dst.camFov = src.camFov;        // #2412 相机垂直视角
     dst.waterShallowR = src.waterShallowR;
     dst.waterShallowG = src.waterShallowG;
     dst.waterShallowB = src.waterShallowB;
@@ -1175,6 +1179,11 @@ void registerEnv() {
                       [] { return params().camHeight; },
                       [](double v) { params().camHeight = (float)v; },
                        "相机视高 m (域2~60, 默认10)");
+    env.registerFloat("weather.camFov",
+                      [] { return params().camFov; },
+                      [](double v) { params().camFov = (float)(v < 30.0 ? 30.0
+                                                   : (v > 100.0 ? 100.0 : v)); },
+                       "相机垂直视角(FOV)度 域30~100, 默认62 (#2412)");
     env.registerFloat("weather.clarity",
                       [] { return params().clarity; },
                       [](double v) { params().clarity = (float)v; },

@@ -112,13 +112,16 @@ cbuffer ParticleMeshVS : register(b1) {
     uint4  uBehaviorAliasArr[16];       // uBehaviorAlias[64]: 行为域别名表(动态注册类型映射, 默认=identity)
     int4   uTypeDepthModeArr[16];       // uTypeDepthMode[64]: 类型mesh深度模式(registry set_mesh_depth_mode)
     int4   uTypeVariantCountArr[16];    // uTypeVariantCount[64]: 类型变体域总数(own-domain判定用; 与cs_emit同源)
+    float4 uTypeDensityArr[16];         // uTypeDensity[64] #2412: per-type水中密度(0=禁用浮力;
+                                        // 按实际屏幕位置判定水下折射层; 按原始类型id)
 };
 // GLSL uniform 数组按 4/reg 打包(规范2C) — 同名访问函数保持语义
 int   uTexBase(int i)        { return uTexBaseArr[(i) >> 2][(i) & 3]; }
 uint  uBehaviorAlias(uint i) { return uBehaviorAliasArr[(i) >> 2][(i) & 3]; }
 int   uTypeDepthMode(uint i) { return uTypeDepthModeArr[(i) >> 2][(i) & 3]; }
-int   uTypeVariantCount(int i){ return uTypeVariantCountArr[(i) >> 2][(i) & 3]; }
+int   uTypeVariantCount(uint i){ return uTypeVariantCountArr[(i) >> 2][(i) & 3]; }
 float uTypeWindFactor(uint i){ return uTypeWindFactorArr[(i) >> 2][(i) & 3]; }
+float uTypeDensity(uint i)   { return uTypeDensityArr[(i) >> 2][(i) & 3]; }
 
 // 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
@@ -1079,9 +1082,26 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // ── 海洋3D水下判定 v2 (#9888 坐标对齐): 粒子在对齐海洋世界的3D
         //    高度坐标 y (按特性约束的运动空间, oceanTypeHeight) vs 波面
         //    (y=0±waveH 软过渡) — 鱼群恒水下折射层, 空中实体恒水上直绘层。
+        //    #2412 浮力物体(register_type{density}>0)按**实际屏幕位置** vs
+        //    该深度水线判定(cs oceanSurfPx 同式) — 沉浮穿越水面时折射层
+        //    连续过渡(半浸没带=波高张角软过渡); 其他类型保持固定高度域。
         if (uOceanAlignA.x > 0.5) {
             float yW = oceanTypeHeight(type, uBehaviorAlias(min((uint)ti, 63u)));
             vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
+            float densV = uTypeDensity(min((uint)ti, 63u));
+            if (densV > 0.0 && uBehaviorAlias(min((uint)ti, 63u)) != 6u) {
+                // 粒子中心俯仰角 vs 水线俯仰角(该深度; asin 同 cs 链)
+                float2 iuvV = pos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
+                float pitchP = (uOceanAlignB.x - iuvV.y) * uOceanAlignB.y;
+                float cPxV = max(uOceanAlignA.w, 1.0);
+                float dMV = max(uOceanAlignA.z
+                                * max(cPxV - pos.z, cPxV * 0.08), 1e-3);
+                float pitchC = asin(clamp(-uOceanAlignA.y / dMV,
+                                          -0.9995, 0.9995));
+                // 软过渡带宽=波高在该距离的张角(2H/d, 小角近似)
+                float angB = max(uOceanAlignB.w * 2.0 / dMV, 0.004);
+                vUnder = 1.0 - smoothstep(-angB, angB, pitchP - pitchC);
+            }
         } else {
             vUnder = 0.0;
         }

@@ -127,6 +127,15 @@
         // 负质量 = 浮力上升 (重力反向)
         if (baseMass < 0.0) gravity = -gravity;
     }
+    // === #2412 3D浮力物体(register_type{density})真实刚体物理 ===
+    // 静态mesh域(id≥17)参数表clamp到16=昆虫(零重力/massInv5/极低阻力)
+    // = 钉住展台语义; 声明密度的物体是待落水刚体 — 恢复标准重力与
+    // 标准惯性(质量语义由密度×体积承载), 水中行为由c2块体浮力块接管。
+    if(type >= 17u && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0){
+        gravity = 980.0;
+        massInv = 1.0;
+        turbFactor = 0.5;
+    }
     // mass=0.1→massInv≈10会把
     // 通用气动公式(湍流飘移driftMag/升力liftMag/翻滚扭矩)全部×10放大 —
     // driftMag≈gravity×1.2×turb×10≈13000px/s² > 重力13倍 → 雪花被湍流抛着走落不下来。

@@ -118,12 +118,13 @@ static bool psrcCopy(const char* relPath, std::string& out) {
     return shaderMgr::getSourceCopy(relPath, "particles", out);
 }
 // ---- per-type uniform公共表(uTexBase/uBehaviorAlias/uTypeVariantCount/
-//      uTypeDepthMode; GL uploadTypeUniforms的render域部分 — 版本缓存失效) ----
+//      uTypeDepthMode/uTypeDensity; GL uploadTypeUniforms的render域部分 — 版本缓存失效) ----
 struct TypeTablesE {
     int texBase[kMaxParticleTypes];
     unsigned int behaviorAlias[kMaxParticleTypes];
     int variantCount[kMaxParticleTypes];
     int depthMode[kMaxParticleTypes];
+    float density[kMaxParticleTypes];   // #2412 水中密度(0=禁用浮力)
 };
 static void fillTypeTablesE(TypeTablesE& t) {
     static uint32_t s_ver = 0xFFFFFFFFu;
@@ -137,6 +138,7 @@ static void fillTypeTablesE(TypeTablesE& t) {
             s_cache.behaviorAlias[i] = (unsigned int)reg.behaviorOf(i);
             s_cache.variantCount[i] = reg.variantDomainCount(i);
             s_cache.depthMode[i] = reg.meshDepthModeOf(i);
+            s_cache.density[i] = reg.densityOf(i);   // #2412
         }
     }
     t = s_cache;
@@ -1302,7 +1304,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             memcpy(mp.uTypeWindFactorArr, wfTable, sizeof(wfTable));
         }
-        // per-type公共表(uTexBase/uBehaviorAlias/uTypeVariantCount/uTypeDepthMode)
+        // per-type公共表(uTexBase/uBehaviorAlias/uTypeVariantCount/uTypeDepthMode
+        // /uTypeDensity #2412浮力物体vUnder分层判定)
         {
             TypeTablesE tt;
             fillTypeTablesE(tt);
@@ -1310,6 +1313,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             memcpy(mp.uBehaviorAliasArr, tt.behaviorAlias, sizeof(mp.uBehaviorAliasArr));
             memcpy(mp.uTypeDepthModeArr, tt.depthMode, sizeof(mp.uTypeDepthModeArr));
             memcpy(mp.uTypeVariantCountArr, tt.variantCount, sizeof(mp.uTypeVariantCountArr));
+            memcpy(mp.uTypeDensityArr, tt.density, sizeof(mp.uTypeDensityArr));
             memcpy(mf.uTexBaseArr, tt.texBase, sizeof(mf.uTexBaseArr));
         }
         // FS侧
