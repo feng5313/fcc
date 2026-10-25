@@ -1621,6 +1621,21 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                             (std::streamsize)(sizeof(float) * N * N * 4));
                     if (f) jfiles.push_back(path);
                 }
+                // #2409 调试: 谱纹理落盘 (cur=modulate 实际采样 / tgt=目标)
+                if (c == 0 && wantRaw) {
+                    for (int wch = 0; wch < 2; ++wch) {
+                        std::vector<float> spec;
+                        if (dx11oceanfft::readbackSpectrumF32(wch, spec)) {
+                            char spath[MAX_PATH];
+                            snprintf(spath, sizeof(spath), "%s\\ocean_spec_%s_c0.f32",
+                                     dir.c_str(), wch == 1 ? "tgt" : "cur");
+                            std::ofstream sf(spath, std::ios::binary);
+                            sf.write((const char*)spec.data(),
+                                     (std::streamsize)(sizeof(float) * spec.size()));
+                            if (sf) jfiles.push_back(spath);
+                        }
+                    }
+                }
             }
             // ── CPU 复刻 vs_ocean_grid.hlsl 顶点链, 按环顶点密度采样诊断 ──
             // ⚠️ 与 vs_ocean_grid.hlsl 同步维护 (岸坡项缺距离场不建模)

@@ -179,6 +179,11 @@ bool readbackFields(std::vector<float>& disp, std::vector<float>& norm) {
     return s_curBank == kBankMid ? fccfft256::readbackFields(disp, norm)
                                  : fccfft512::readbackFields(disp, norm);
 }
+bool readbackSpectrumF32(int which, std::vector<float>& out) {
+    return s_curBank == kBankMid
+               ? fccfft256::readbackSpectrumF32(which, out)
+               : fccfft512::readbackSpectrumF32(which, out);
+}
 bool readbackDispMips(int mip0, int mip1, std::vector<float>& out,
                       int& mapSize) {
     return s_curBank == kBankMid

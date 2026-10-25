@@ -84,6 +84,10 @@ void cascadeDebug(int i, CascadeDebug& out);
 /// 未就绪/回读失败返回 false)。字段语义同 t7/t8 注释。
 bool readbackFields(std::vector<float>& disp, std::vector<float>& norm);
 
+/// #2409 调试: 谱纹理回读 (级联0 slice0, float[N*N*4] R32G32B32A32 直拷)。
+/// which: 0=cur[read侧] (modulate 实际采样), 1=tgt (spectrum 目标谱)。
+bool readbackSpectrumF32(int which, std::vector<float>& out);
+
 /// #2218 主线程: 位移图 mip 范围回读 (burst 逐帧快照)。输出布局
 /// float[级联c][mip m][y][x][RGBA] (c 外层, m 从 mip0 计); mapSize=mip0 尺寸。
 /// 未就绪/失败返回 false。

@@ -5,7 +5,9 @@
 // 一个文件 7 个 entry, 编译期以 PASS_* 宏选择 (dx11_ocean_fft.cpp 注入):
 //   PASS_SPECTRUM   JONSWAP+TMA 谱 + Hasselmann 方向扩展 → h0(k) 目标谱
 //   PASS_EVOLVE     当前谱指数趋近目标谱 (参数过渡平滑, 波面连续变形)
-//   PASS_MODULATE   h(k,t)=h0·e^{iωt}+conj(h0(-k))·e^{-iωt} + 4 谱打包
+//   PASS_MODULATE   h(k,t)=h0·e^{-iωt}+conj(h0(-k))·e^{+iωt} + 4 谱打包
+//                   (#2409: 时间因子取负=波峰沿+kv 传播=谱主向/水流方向;
+//                   写入转置 gid.yx=输出图频率恒等映射 u↔世界x)
 //   PASS_BUTTERFLY  Stockham 蝴蝶因子表 (初始化一次)
 //   PASS_FFT        行 IFFT (groupshared ping-pong)
 //   PASS_TRANSPOSE  32² tile 转置 (bank conflict free)
@@ -237,22 +239,35 @@ void main(uint3 gid : SV_DispatchThreadID) {
     // texel fetch (等价 imageLoad): R32G32B32A32 不可过滤格式;
     // HLSL Texture2DArray.Load 必须 int4=(x,y,slice,mip), int3 不编译!
     float4 h0 = specT.Load(int4(int2(gid.xy), (int)cascade, 0));
+    // #2409 行波方向根修: 时间因子取负。旧 e^{+iωt} 配 IFFT 正核 e^{+ikx}
+    // → cos(kv·X+ωt) 波峰沿 -kv 传播 = 主波涌向与谱主向(#2293=水流方向
+    // flowDir)相反; 取负后 cos(kv·X-ωt) 波峰沿 +kv = 谱主向 = 水流方向。
     float ph = sqrt(G_ACC * k * tanhSat(k * depth)) * time;
-    float2 modE = expc(ph);
+    float2 modE = expc(-ph);
     float2 h = cmul(h0.xy, modE) + cmul(h0.zw, conjc(modE));
     float2 hi = float2(-h.y, h.x);               // j·h
-    float2 hx = hi * ku.y;
+    // #2409 x/z 分量回正 (Tessendorf 标准, 与下方写入转置配套):
+    // D_x=-i(kx/k)h̃ / D_z=-i(kz/k)h̃ / ∂h/∂x=+ikx·h̃ / ∂h/∂z=+ikz·h̃ /
+    // J 项 ∂D_x/∂x=+(kx²/k)h̃ 等 — 旧 hx=+i·ky·h̃ 系 x/z 互换错位, 波峰
+    // 水平堆积朝向/法线梯度方向/Jacobian 折叠位置全部错轴。
+    float2 hx = -hi * ku.x;
     float2 hy = h;
-    float2 hz = hi * ku.x;
-    float2 dhydx = hi * kv.y;
-    float2 dhydz = hi * kv.x;
-    float2 dhxdx = -h * (kv.y * ku.y);
-    float2 dhzdz = -h * (kv.x * ku.x);
-    float2 dhzdx = -h * (kv.y * ku.x);
-    fftBuf[FFTIDX(gid.x, gid.y, 0, 0, cascade, N).x] = float2(    hx.x -     hy.y,     hx.y +     hy.x);
-    fftBuf[FFTIDX(gid.x, gid.y, 1, 0, cascade, N).x] = float2(    hz.x - dhydx.y,     hz.y + dhydx.x);
-    fftBuf[FFTIDX(gid.x, gid.y, 2, 0, cascade, N).x] = float2(dhydz.x - dhxdx.y, dhydz.y + dhxdx.x);
-    fftBuf[FFTIDX(gid.x, gid.y, 3, 0, cascade, N).x] = float2(dhzdz.x - dhzdx.y, dhzdz.y + dhzdx.x);
+    float2 hz = -hi * ku.y;
+    float2 dhydx = hi * kv.x;
+    float2 dhydz = hi * kv.y;
+    float2 dhxdx = h * (kv.x * ku.x);
+    float2 dhzdz = h * (kv.y * ku.y);
+    float2 dhzdx = h * (kv.x * ku.y);
+    // #2409 写入位置转置 (gidW=gid.yx): 本 FFT 管线 (行IFFT→转置→列IFFT
+    // →UNPACK 行列直写 dispU[u][v]=f2[v][u]) 对写入位置 p 的谱分量输出图
+    // 频率 = T·kv(p)。谱/色散/方向权重全部定义在 kv(gid) 域, 须使其落在
+    // 输出图频率 kv(gid) (恒等: u↔世界x, v↔世界z, 与 VS/PS uv=xz·scale
+    // 采样配套) → 写入位置 p = T·gid。Hermitian 对 (±gid 共轭) 经线性
+    // 转置映射保持, 实场不破。
+    fftBuf[FFTIDX(gid.y, gid.x, 0, 0, cascade, N).x] = float2(    hx.x -     hy.y,     hx.y +     hy.x);
+    fftBuf[FFTIDX(gid.y, gid.x, 1, 0, cascade, N).x] = float2(    hz.x - dhydx.y,     hz.y + dhydx.x);
+    fftBuf[FFTIDX(gid.y, gid.x, 2, 0, cascade, N).x] = float2(dhydz.x - dhxdx.y, dhydz.y + dhxdx.x);
+    fftBuf[FFTIDX(gid.y, gid.x, 3, 0, cascade, N).x] = float2(dhzdz.x - dhzdx.y, dhzdz.y + dhzdx.x);
 }
 
 #elif defined(PASS_FFT)

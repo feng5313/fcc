@@ -53,7 +53,6 @@ ID3D11UnorderedAccessView* s_specUav[2] = {nullptr, nullptr};
 ID3D11Texture2D* s_specTgtTex = nullptr;
 ID3D11ShaderResourceView* s_specTgtSrv = nullptr;
 ID3D11UnorderedAccessView* s_specTgtUav = nullptr;
-int s_specRead = 0;          // 当前读侧 (modulate 采样)
 
 ID3D11Buffer* s_butterflyBuf = nullptr;
 ID3D11ShaderResourceView* s_butterflySrv = nullptr;
@@ -90,6 +89,11 @@ struct Cascade {
     bool dirty = true;           // 谱需重算
     int evolveLeft = 0;          // 谱演化剩余步 (参数过渡平滑)
     bool specInit = false;       // 该层 cur 已初始化 (首谱直拷)
+    // #2409 per-cascade ping-pong 读侧: 旧全局 s_specRead 被两级联各自
+    // evolve 翻转 (c0:0→1, c1:1→0), 帧末恒回0 → c0 每帧恒读 tex[0]
+    // (specInit 直拷的启动谱) 恒写 tex[1] → lerp 链每帧从同一旧起点重混
+    // 25%, 永不收敛 (调 flowDir 只有 25% 微弱混入 = 风主实测"无变化")
+    int specRead = 0;            // 本级联 cur 读侧 (modulate 采样)
 };
 Cascade s_c[kCascades];
 const I2 kSeeds[kCascades] = { {0, 0}, {1237, 3719} };
@@ -288,7 +292,6 @@ bool ensureResources() {
             releaseResources();
             return false;   // 下一帧从头干净重试
         }
-        s_specRead = 0;
     }
     return true;
 }
@@ -323,7 +326,9 @@ void updateCascade(int c, float dtStep) {
         g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
         clearCsBindings();
         s_c[c].dirty = false;
-        s_c[c].evolveLeft = kEvolveSteps;
+        // 演化中不重置步数: 连续 lerp 追赶新目标, 参数快速变化时波面更平滑
+        if (s_c[c].evolveLeft <= 0)
+            s_c[c].evolveLeft = kEvolveSteps;
         // 层首谱: cur 直拷 target (未初始化显存垃圾 lerp 会进 FFT)。
         // CopySubresourceRegion 只拷本 cascade 层 (mip0, slice=c)
         if (!C.specInit) {
@@ -335,14 +340,16 @@ void updateCascade(int c, float dtStep) {
                                                   (UINT)c, nullptr);
             s_c[c].evolveLeft = 0;
             s_c[c].specInit = true;
+            s_c[c].specRead = 0;   // 两份同谱, 读侧归零
         }
     }
     // ①b 谱平滑演化: cur ← lerp(cur, target) 指数趋近。
     // seed 固定 → 相位结构不变, 波面连续变形; 替代旧版 time 重置的整幅跳变
     if (C.evolveLeft > 0) {
-        int w = 1 - s_specRead;
+        // #2409 per-cascade 翻转 (修复: 全局翻转被另一级联抵消 → 链断裂)
+        int w = 1 - C.specRead;
         g_dx11.context->CSSetShader(s_evolve.cs, nullptr, 0);
-        ID3D11ShaderResourceView* srvs[2] = { s_specSrv[s_specRead],
+        ID3D11ShaderResourceView* srvs[2] = { s_specSrv[C.specRead],
                                               s_specTgtSrv };
         g_dx11.context->CSSetShaderResources(0, 2, srvs);
         ID3D11UnorderedAccessView* uav = s_specUav[w];
@@ -352,13 +359,13 @@ void updateCascade(int c, float dtStep) {
         setCB(&cb);
         g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
         clearCsBindings();
-        s_specRead = w;
-        --s_c[c].evolveLeft;
+        C.specRead = w;
+        --C.evolveLeft;
     }
     // ② 时间调制 → fftBuffer 前半
     {
         g_dx11.context->CSSetShader(s_modulate.cs, nullptr, 0);
-        ID3D11ShaderResourceView* srv = s_specSrv[s_specRead];
+        ID3D11ShaderResourceView* srv = s_specSrv[C.specRead];  // #2409 per-cascade
         g_dx11.context->CSSetShaderResources(0, 1, &srv);
         ID3D11UnorderedAccessView* uav = s_fftUav;
         g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -742,6 +749,44 @@ bool readbackFields(std::vector<float>& disp, std::vector<float>& norm) {
     return readbackTexArray(s_normTex, kCascades, norm);
 }
 
+// #2409 谱纹理回读 (R32G32B32A32, float32 直拷)。
+// which: 0=cur[s_c[0].specRead] (级联0 modulate 实际采样), 1=tgt。
+// 输出 float[N*N*4] (slice 0 层)。
+bool readbackSpectrumF32(int which, std::vector<float>& out) {
+    ID3D11Texture2D* tex =
+        (which == 1) ? s_specTgtTex : s_specTex[s_c[0].specRead];
+    if (!tex || !g_dx11.device || !g_dx11.context) return false;
+    D3D11_TEXTURE2D_DESC td;
+    tex->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    sd.ArraySize = 1;
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging)) ||
+        !staging)
+        return false;
+    // 只拷 slice 0 (级联0 主波)
+    D3D11_BOX box = {0, 0, 0, td.Width, td.Height, 1};
+    g_dx11.context->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, 0, &box);
+    const int N = (int)td.Width;
+    out.resize((size_t)N * N * 4);
+    bool ok = false;
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+        const size_t rowF = (size_t)N * 4;
+        for (int y = 0; y < N; ++y)
+            memcpy(&out[(size_t)y * rowF], (const char*)m.pData + (size_t)y * m.RowPitch,
+                   rowF * sizeof(float));
+        g_dx11.context->Unmap(staging, 0);
+        ok = true;
+    }
+    staging->Release();
+    return ok;
+}
+
 // #2218 burst: 位移图 mip 范围回读 — staging 整资源拷贝后逐 (mip,slice) Map
 bool readbackDispMips(int mip0, int mip1, std::vector<float>& out,
                       int& mapSize) {
@@ -815,10 +860,10 @@ void shutdown() {
     SAFE_RELEASE(s_foamUav); SAFE_RELEASE(s_foamBuf);
     s_butterflyDone = false;
     s_unpackedOnce = false;
-    s_specRead = 0;
     for (auto& c : s_c) {
         c.acc = 0; c.dirty = true; c.time = 120.0f;
         c.evolveLeft = 0; c.specInit = false;
+        c.specRead = 0;
     }
 }
 
