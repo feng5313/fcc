@@ -3143,7 +3143,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.showInfoBar();
         }
         if (s_pressedOnFps && onFps) {
-          // FPS 模式循环切换: 0=vsync → 1=limit180 → 2=unlimited → 0
+          // FPS 模式循环切换: 0=垂直同步 → 1=自定义FPS上限 → 2=无限制 → 0
           int newMode = (g_config.fpsMode + 1) % 3;
           applyFpsMode(newMode);
           settingsSave();
@@ -3151,7 +3151,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           const char* modeName = nullptr;
           switch (newMode) {
             case 0: modeName = _("垂直同步"); break;
-            case 1: modeName = _("帧率上限180"); break;
+            case 1: modeName = _("自定义FPS上限"); break;
             case 2: modeName = _("无限制"); break;
           }
           if (modeName) v.showToast(std::string(_("FPS模式")) + ": " + modeName);
@@ -3166,14 +3166,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             v.showToast(_("硬件性能不足，特效不可用"));
             v.showInfoBar();
           } else {
-            // (#2361五轮·风主钦定) 低帧率(fps<20, 信息栏FPS同口径; fps=0无样本
+            // (#2361五轮·风主钦定) 低帧率(fps<30, 信息栏FPS同口径; fps=0无样本
             // 不算)时点击=反向循环 — "调低不调高": 降档真实执行(旧#10652实现
-            // 只拦升+提示, 而+1正向循环轮不到降档=fps<20下整链无响应=风主实测
+            // 只拦升+提示, 而+1正向循环轮不到降档=fps<30下整链无响应=风主实测
             // "完全不能调"根因); 正常帧率维持正向循环 无→低→中→高→自动→无。
+            // (#2354风主09:28令) 阈值20→30: 旧20下 20~30fps区间(如4K低档26fps)
+            // 走正向升档=违反"帧率<30调低不调高"; 且降档后fps回升过20时末击
+            // 变升档="在低/中打转永远到不了无"=风主实测"几乎无法切换到无特效"。
             // 旧#10893"强制降一级"死锁已废(用户显式档位不被系统偷降, 风主觉得
             // 卡自己降 — 本钦定即其延续: 动作全由用户点击驱动)。
             int newFx;
-            if (v.fps > 0.f && v.fps < 20.f) {
+            if (v.fps > 0.f && v.fps < 30.f) {
               // 反向=降档阶梯全链只降不升(风主钦定): 高→中, 中→低, 低→无。
               // (#2361风主钦定续) 无→低=底线授权放行: 安装时开启了特效(解锁)的
               // 机器, 无论帧率如何都允许切换到至少低档 — 低帧率下用户显式要

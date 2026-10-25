@@ -115,6 +115,16 @@ bool dx11HasIntelAdapter();
 /// 降级)。窗口创建前可用(env+枚举判定)。结果进程内缓存。
 bool dx11UplwActive();
 
+/// (#2354) 慢GPU迟滞锁存判定 — 全部自适应降档消费者(skyLo合成分率/march
+/// 采样/各节流/粒子30Hz)统一使用。禁止裸比较 presentedFps∈(0.1,45): pFps
+/// 跨阈值抖动时消费者每帧翻转 = 分辨率/帧率档反复跳变(分辨率低+疯狂闪烁,
+/// epyc 4K 实测 skyDiag slow 翻转铁证)。规则: 启动宽限 12s(启动风暴 pFps
+/// 瞬时 17 不误判); EMA(τ=2s)平滑; <30 持续 4s 锁存(风主钦定 fps<30 才
+/// 调低); ≥50 持续 15s 且锁存满 60s 才解除(宽迟滞防降档↔升档自激振荡);
+/// 手动档位切换调 dx11SlowGpuAdaptReset() 重置重评估。主线程调用。
+bool dx11SlowGpuAdapt();
+void dx11SlowGpuAdaptReset();
+
 /// (#2281 C2) 弱 iGPU 建着色器对象错峰门。Intel Gen11(UHD620) 驱动内部编译器
 /// (igc64.dll)对多线程近并发 Create*Shader 风暴随机 0xC0000005(同栈+0x7cdad0):
 /// DXBC 磁盘缓存随安装旅行, 机器级驱动 JIT 缓存不旅行, 弱机首用即 JIT —
@@ -221,14 +231,14 @@ void dx11Clear(float r, float g, float b, float a);
 /// 直绘后备缓冲; WARP 模式绑回 sceneTex RTV。
 void dx11CompositeScene();
 
-/// 呈现：Present (合成已在 dx11CompositeScene 完成; fpsMode=2 按刷新率节流)
+/// 呈现：Present (合成已在 dx11CompositeScene 完成; 无限制档按 EMA 间隔节流)
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
 void dx11Present(int syncInterval = 0);
 
-/// #9656 渲染门控 (FCC_PRESENT_MODE=2): false=本帧跳过全部 GPU pass
-/// (主循环只跑输入/逻辑/消息泵) — EMA呈现间隔自适应, 主循环全速。
-/// (#2351) contentChanged=true=本帧有内容变化(交互/脏): 强制放行(最小
-/// 间隔8ms) — 图片交互优先需求: DWM信号饿死时普通门控永闭不可互锁死锁。
+/// 渲染门控: 垂直同步档=槽位探询(锁刷新率)/重载恒渲染; 自定义FPS上限档=
+/// 恒渲染(节奏=主循环预睡); 无限制档=EMA间隔+退避(#2404)。contentChanged=
+/// true=本帧有内容变化(交互/脏): 强制放行(最小间隔对齐FPS模式节奏),
+/// 防 DWM 信号饿死互锁。
 bool dx11RenderDue(bool contentChanged = false);
 
 /// #2100 呈现暂停 (截图回读协调): paused=true 时呈现线程不再进入 Present —

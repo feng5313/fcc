@@ -1001,7 +1001,7 @@
     "已粘贴剪贴板图像": "Imagen portapapeles pegada",
     "已设为 桌面背景": "Establecido como fondo de escritorio",
     "帧": "Fotograma",
-    "帧率上限180": "Límite FPS 180",
+    "自定义FPS上限": "Límite FPS personalizado",
     "平移": "Pan",
     "平移(H)": "Pan (H)",
     "开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图": "ON: Borrar afecta todas capas (incl. original)\nOFF: Solo capa pincel, original sin cambios",

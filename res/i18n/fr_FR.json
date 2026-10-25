@@ -1002,7 +1002,7 @@
     "已粘贴剪贴板图像": "Image presse-papiers collée",
     "已设为 桌面背景": "Défini comme fond d'écran",
     "帧": "Image",
-    "帧率上限180": "Limite FPS 180",
+    "自定义FPS上限": "Limite FPS personnalisée",
     "平移": "Déplacer",
     "平移(H)": "Déplacer (H)",
     "开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图": "ON: Efface tous calques (incl. original)\nOFF: Seulement calque pinceau, sans modification original",

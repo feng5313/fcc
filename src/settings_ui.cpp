@@ -1149,6 +1149,7 @@ static json configToJson() {
   // Window
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
+  j["window"]["custom_fps_cap"] = g_config.customFpsCap;
   if (!selfinst::g_installerMode) {
     // (#2354) 安装器会话(exeDir=%TEMP%\fcc_setup_run)不持久化运行期特效
     // 档与弱机锁 — aq安装期收敛值会把%TEMP%遗留fcc.json冻成任意档(实测
@@ -1660,22 +1661,37 @@ static void jsonToConfig(const json &j) {
            g_config.fpsMode = s_userSettings["window"]["fps_mode"].get<int>();
            hasFpsMode = true;
        }
-      // 向后兼容：旧版没有 fps_mode 但有 vsync/max_fps
-      if (!hasFpsMode) {
-          bool oldVsync = get("window", "vsync", g_config.vsync);
-          int oldMaxFps = get("window", "max_fps", g_config.maxFps);
-          // 旧版 show_fps=false → fpsMode=默认（不改，保留默认值）
-          // 推断 fpsMode
-          if (oldVsync) {
-              g_config.fpsMode = 0; // vsync
-          } else if (oldMaxFps >= 200) {
-              g_config.fpsMode = 2; // unlimited
-          } else {
-              g_config.fpsMode = 1; // limit (保留旧 maxFps 值)
-          }
-      }
-      // 根据 fpsMode 派生 vsync 和 maxFps
-      applyFpsMode(g_config.fpsMode);
+       // 向后兼容：旧版没有 fps_mode 但有 vsync/max_fps
+       if (!hasFpsMode) {
+           bool oldVsync = get("window", "vsync", g_config.vsync);
+           int oldMaxFps = get("window", "max_fps", g_config.maxFps);
+           // 旧版 show_fps=false → fpsMode=默认（不改，保留默认值）
+           // 推断 fpsMode
+           if (oldVsync) {
+               g_config.fpsMode = 0; // vsync
+           } else if (oldMaxFps >= 200) {
+               g_config.fpsMode = 2; // unlimited (旧哨兵200)
+           } else {
+               g_config.fpsMode = 1; // limit (旧 maxFps 迁移为自定义上限)
+               g_config.customFpsCap = std::clamp(oldMaxFps, 10, 300);
+           }
+       }
+       // custom_fps_cap: j 优先(env_set 单键 patch), 回落已加载快照, 再默认120
+       {
+           bool hasCap = false;
+           if (j.contains("window") && j["window"].contains("custom_fps_cap")) {
+               int c = j["window"]["custom_fps_cap"].get<int>();
+               g_config.customFpsCap = std::clamp(c, 10, 300);
+               hasCap = true;
+           }
+           if (!hasCap && s_userSettings.contains("window") &&
+               s_userSettings["window"].contains("custom_fps_cap")) {
+               int c = s_userSettings["window"]["custom_fps_cap"].get<int>();
+               g_config.customFpsCap = std::clamp(c, 10, 300);
+           }
+       }
+       // 根据 fpsMode 派生 vsync 和 maxFps
+       applyFpsMode(g_config.fpsMode);
   }
   g_config.cursorHideDelay =
       get("window", "cursor_hide_delay", g_config.cursorHideDelay);
@@ -1933,22 +1949,22 @@ bool settingsSetLanguage(const std::string &code) {
   return true;
 }
 
-// 根据 fpsMode 派生 vsync 和 maxFps
+// 根据 fpsMode 派生 vsync 和 maxFps（maxFps>=1000 = 不限哨兵）
 void applyFpsMode(int mode) {
     g_config.fpsMode = mode;
     switch (mode) {
         case 0:  // 垂直同步
             g_config.vsync = true;
-            g_config.maxFps = 200;  // vsync 主导，maxFps 不额外限制
+            g_config.maxFps = 1000;  // vsync 主导，maxFps 不额外限制
             break;
-        case 1:  // 帧率上限180
+        case 1:  // 自定义FPS上限
             g_config.vsync = false;
-            g_config.maxFps = 180;
+            g_config.maxFps = g_config.customFpsCap;
             break;
         case 2:  // 无限制
         default:
             g_config.vsync = false;
-            g_config.maxFps = 200;  // 200 = 不限
+            g_config.maxFps = 1000;  // 1000 = 不限哨兵
             break;
     }
 }
@@ -4478,10 +4494,19 @@ void renderSettingsWindow() {
       }
       configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       {
-        std::vector<const char*> fpsModeNames = {_("垂直同步"), _("帧率上限180"), _("无限制")};
+        std::vector<const char*> fpsModeNames = {_("垂直同步"), _("自定义FPS上限"), _("无限制")};
         int fpsModeVal = g_config.fpsMode;
         if (uiComboVec(_("FPS模式"), &fpsModeVal, fpsModeNames)) {
           applyFpsMode(fpsModeVal);
+          s_configDirty = true;
+        }
+      }
+      // 自定义FPS上限滑条（仅自定义FPS上限档显示；带左右微调按钮，即时生效）
+      if (g_config.fpsMode == 1) {
+        int cap = g_config.customFpsCap;
+        if (uiSliderInt(_("自定义FPS上限"), &cap, 10, 300)) {
+          g_config.customFpsCap = cap;
+          g_config.maxFps = cap;   // fpsMode=1: maxFps=customFpsCap
           s_configDirty = true;
         }
       }

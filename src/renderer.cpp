@@ -2158,7 +2158,7 @@ void renderFrame() {
                 case 0: // 垂直同步 → 绿色
                     fpsBaseCol = IM_COL32(80, 220, 80, (int)(255 * alpha));
                     break;
-                case 1: // 帧率上限180 → 蓝色
+                case 1: // 自定义FPS上限 → 蓝色
                     fpsBaseCol = IM_COL32(80, 160, 255, (int)(255 * alpha));
                     break;
                 case 2: // 无限制 → 橙色

@@ -1549,7 +1549,7 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
   // 请求 1ms 系统定时器分辨率。
-  // 帧率上限(fpsMode=1, 180fps)依赖 sleep_for 粗等待 + QPC 自旋精补；
+  // 帧率上限(fpsMode=1, customFpsCap)依赖 sleep_for 粗等待 + QPC 自旋精补；
   // 不提高定时器分辨率时 sleep 粒度默认 15.6ms（即便其他进程请求过 1ms，
   // 也仅是全局共享值），粗等待阶段会过长 → 自旋阶段不足/失衡。
   // timeBeginPeriod 与 timeEndPeriod 必须配对；进程终止时系统自动回收，
@@ -7114,6 +7114,31 @@ int main(int argc, char **argv) {
           particleGate &&
           !aq::effectsDisabled() &&
           !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+        // (#2354诊断) 粒子主门控每秒一采样 — 定位断链条件
+        {
+            static int s_gateDiag = 0;
+            if (++s_gateDiag >= 180) {
+                s_gateDiag = 0;
+                dbgPrint("[gateDiag] content=%d init=%d stage=%d ui=%d gate=%d fxDis=%d video=%d doR=%d mainEm=%d fsEm=%d actEm=%d emitterN=%d\n",
+                         (int)contentReady, (int)s_particleInitDone,
+                         (int)s_partFinishStage,
+                         particles::g_particleUI ? 1 : 0, (int)particleGate,
+                         (int)aq::effectsDisabled(),
+                         (int)g_viewer.isVideo, (int)doRender,
+                         particles::g_particleUI
+                             ? (int)particles::g_particleUI->hasMainEmitters()
+                             : -1,
+                         particles::g_particleUI
+                             ? (int)particles::g_particleUI->hasFsEmitters()
+                             : -1,
+                         particles::g_particleSystem
+                             ? (int)particles::g_particleSystem->hasActiveEmitters()
+                             : -1,
+                         particles::g_particleSystem
+                             ? particles::g_particleSystem->getEmitterCount()
+                             : -1);
+            }
+        }
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
@@ -7221,16 +7246,28 @@ int main(int argc, char **argv) {
             // ==0: 无任何活跃发射(空窗) → 保留2秒滞回防slot开关抖动重建
             s_lowFreqDownsample = false;
           }
-          onlyCloudFog = s_lowFreqDownsample;
-          if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
-            // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
-            // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
-            // 仅云/雾场景启用; 雨雪/火花等需像素清晰度, 不降采样
-            particleW = (particleW + 3) / 4;
-            particleH = (particleH + 3) / 4;
-          }
-        }
-
+           onlyCloudFog = s_lowFreqDownsample;
+           bool cloudRtQuartered = false;
+           if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
+             // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
+             // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
+             // 仅云/雾场景启用; 雨雪/火花等需像素清晰度, 不降采样
+             particleW = (particleW + 3) / 4;
+             particleH = (particleH + 3) / 4;
+             cloudRtQuartered = true;
+           }
+           // (#2354正式) 慢GPU自适应粒子RT半分: dx11SlowGpuAdapt迟滞锁存
+           // (EMA<30持续4s才锁存; 好GPU永不触发, 全分辨率零回归)时RT
+           // 边长减半(像素÷4) — UHD620 4K实测: 全分粒子链≈6fps(像素
+           // 瓶颈), 半分≈37fps(fcc_win2实测); 软粒子2×上采样视觉可接受。
+           // 与onlyCloudFog÷4互斥 — 两者叠加=1/16像素(240×136)是
+           // "粒子低分辨率狗屎"的根因, 禁止; 云雾纯场景已÷4不再重复降。
+           if (!cloudRtQuartered && dx11SlowGpuAdapt() &&
+               particleW >= 200 && particleH >= 200) {
+             particleW = (particleW + 1) / 2;
+             particleH = (particleH + 1) / 2;
+           }
+         }
         // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
         // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
         // 零重建#9501)。
@@ -7257,7 +7294,12 @@ int main(int argc, char **argv) {
         if (s_particleStamp <= 0) s_particleStamp = curTime;
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
-        const double kParticleInterval = 1.0 / 60.0;
+        // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅慢GPU
+        // 迟滞锁存(dx11SlowGpuAdapt, <30持续4s)时 30Hz(慢核显60Hz粒子链
+        // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
+        // 动效减半(风主否决)。
+        const double kParticleInterval =
+            dx11SlowGpuAdapt() ? (1.0 / 30.0) : (1.0 / 60.0);
         // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
         // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
         // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
@@ -7488,6 +7530,47 @@ int main(int argc, char **argv) {
         // 弱GPU自适应画质 — 每帧评估(EMA+冷却, 内部幂等)
         aq::tick(s_prevFrameTotal, frameEnd);
 
+        // (#2354) 设备TDR死亡自愈 — 每秒检测GetDeviceRemovedReason;
+        // 死设备Present假成功(画面冻结/presentedFps假60), 唯一可靠恢复=
+        // 重建全部GPU资源 → 自重启进程(桌面壁纸应用标准做法)。
+        // 防风暴: 60s窗口内>3次放弃重启保持运行(由用户/看门狗处理)。
+        {
+          static double s_devChkT = 0;
+          if (frameEnd - s_devChkT > 1.0) {
+            s_devChkT = frameEnd;
+            if (g_dx11.device) {
+              HRESULT rrg = g_dx11.device->GetDeviceRemovedReason();
+              if (FAILED(rrg)) {
+                static int s_rsN = 0;
+                static double s_rsT0 = 0;
+                if (frameEnd - s_rsT0 > 60.0) { s_rsN = 0; s_rsT0 = frameEnd; }
+                dbgPrint("[deviceGuard] 设备移除 hr=0x%08lX — %s\n", (unsigned long)rrg,
+                         (s_rsN >= 3) ? "重启风暴保护, 保持运行" : "自动重启进程");
+                if (s_rsN < 3) {
+                  s_rsN++;
+                  const wchar_t* cl = GetCommandLineW();
+                  if (cl && *cl) {
+                    wchar_t clBuf[2048];
+                    size_t clLen = wcslen(cl);
+                    if (clLen >= 2047) clLen = 2046;
+                    memcpy(clBuf, cl, clLen * sizeof(wchar_t));
+                    clBuf[clLen] = 0;
+                    STARTUPINFOW si = {};
+                    si.cb = sizeof(si);
+                    PROCESS_INFORMATION pi = {};
+                    if (CreateProcessW(nullptr, clBuf, nullptr, nullptr, FALSE,
+                                        0, nullptr, nullptr, &si, &pi)) {
+                      CloseHandle(pi.hProcess);
+                      CloseHandle(pi.hThread);
+                      fccForceExitNow(0);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
         FramePerfTimings perf = {};
         perf.frameMs = (float)frameMs;
         // Split observer cost out of UI so "UI" reflects app chrome, not the meter.
@@ -7577,9 +7660,9 @@ int main(int argc, char **argv) {
       // 帧率限制 (第二层): maxFps始终生效, 与VSync叠加
       // 桌面背景进程硬上限 120fps
       // vsync=true + maxFps=60: Present(1)锁定到刷新率, sleep进一步限制到60fps
-      // vsync=true + maxFps=200: 仅Present(1), 不额外sleep
+      // vsync=true + maxFps=1000(哨兵不限): 仅Present(1), 不额外sleep
       // vsync=false + maxFps=60: 仅sleep限制
-      // vsync=false + maxFps=200: 无限制
+      // vsync=false + maxFps=1000(哨兵不限): 无限制
       // 视频/动图再以内容自身fps为上限(取更严者); 音乐/图片无额外上限按fpsMode
       {
         int fpsCap = g_config.maxFps;
@@ -7590,7 +7673,7 @@ int main(int argc, char **argv) {
         // swScale 自适应降分辨率兜底。音乐封面走布料/粒子本就不锁。
 #ifdef _WIN32
         if (desktopWallpaperIsActive()) {
-          if (fpsCap <= 0 || fpsCap >= 200 || fpsCap > 120)
+          if (fpsCap <= 0 || fpsCap >= 1000 || fpsCap > 120)
             fpsCap = 120;
           // #2334 窗口覆盖率分档: >50%→≤20fps, >75%→≤10fps (降档带迟滞)
           int covCap = desktopWallpaperFpsCap();
@@ -7604,7 +7687,7 @@ int main(int argc, char **argv) {
         // 方案: vsync 时预睡到 [本帧开始 + 刷新率周期 - 2ms 余量] —
         //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
         //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
-        //   maxFps<200 时取更严的 maxFps 限制(如 vsync+60=锁60)。
+        //   maxFps<1000 时取更严的 maxFps 限制(如 vsync+60=锁60)。
         // 刷新率查询条件含媒体模式 — 媒体内容更新率 ≤ 视频帧率 ≤ 刷新率,
         // 任何超出刷新率的主循环重绘都是纯浪费(DWM 只按刷新率合成), 且 4K 下
         // Present(0) 本身 ~3.7ms GPU 时间, 无限制重绘会把 GPU 灌满(4090D
@@ -7613,8 +7696,8 @@ int main(int argc, char **argv) {
         // 帧率治理分治 — ①视频/动图: 主循环刷新率上限=内容自身fps
         // (内容帧到达率=内容fps, 超出的循环只是重复Present同一帧; 见下方封顶),
         // 内容fps未知回落刷新率封顶兜底。②音乐/图片等其他模式: 不设任何
-        // 额外帧率上限, 完全按 fpsMode 用户设置(vsync=锁刷新率绿/上限180蓝/无限
-        // 全速橙)。媒体封顶作用域仅视频/动图 — 封顶动机(Present GPU饱和→
+        // 额外帧率上限, 完全按 fpsMode 用户设置(vsync=锁刷新率绿/自定义FPS上限蓝/
+        // 无限全速橙)。媒体封顶作用域仅视频/动图 — 封顶动机(Present GPU饱和→
         // mpv fence超时)全部与mpv视频相关, 音乐封面=静态图+布料/粒子不经mpv,
         // 恒锁刷新率会覆盖fpsMode属误伤。
         const bool mediaMode = !desktopWallpaperIsActive() &&
@@ -7638,13 +7721,13 @@ int main(int argc, char **argv) {
           if (vsyncFrameTime > 0.0 && g_config.vsync) {
             // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
             // 余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
-            // maxFps<200 时再取更严的 maxFps 限制(60=锁60)
+            // maxFps<1000 时再取更严的 maxFps 限制(60=锁60)
             targetFrameTime = vsyncFrameTime * 0.98;
-            if (fpsCap > 0 && fpsCap < 200) {
+            if (fpsCap > 0 && fpsCap < 1000) {
               double capT = 1.0 / (double)fpsCap;
               if (capT > targetFrameTime) targetFrameTime = capT;
             }
-          } else if (fpsCap > 0 && fpsCap < 200) {
+          } else if (fpsCap > 0 && fpsCap < 1000) {
             targetFrameTime = 1.0 / (double)fpsCap;
           }
           // 视频/动图主循环上限=内容自身fps。内容帧到达率=内容fps,
@@ -7698,7 +7781,7 @@ int main(int argc, char **argv) {
           if (targetFrameTime > 0.0)
             hpWaitUntil(frameStart + targetFrameTime);
           else if (mediaMode) {
-            // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=200)时
+            // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=1000哨兵)时
             // 主循环全速空转(5000+fps)——视频帧由 mpv 解码节奏发布（如
             // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。
             // Sleep(1) 把空转迭代率压到 ~1000fps（交互延迟 +1ms 无感，空转

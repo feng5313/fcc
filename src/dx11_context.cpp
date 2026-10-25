@@ -245,6 +245,68 @@ bool dx11UplwActive() {
     return v != 0;
 }
 
+// (#2354) 慢GPU迟滞锁存 — 见 dx11SlowGpuAdapt 声明处注释。
+// 旧版 7 处消费者裸比较 presentedFps∈(0.1,45): pFps 跨 45 抖动(重载自激
+// 振荡/启动瞬时低谷 17fps)时每帧翻转 → skyLo 1/4↔1/2 分率、march sp
+// 25↔100、节流 10↔60Hz 反复跳变 = 分辨率低+疯狂闪烁(epyc 4K 实测)。
+static double s_sgaStartT = -1.0;
+static double s_sgaLastQT = -1.0;
+static double s_sgaEma = 60.0;
+static double s_sgaBelowAt = -1.0, s_sgaAboveAt = -1.0, s_sgaLatchedAt = -1.0;
+static bool s_sgaLatched = false;
+
+void dx11SlowGpuAdaptReset() {
+    // 手动档位切换: 重置回未锁存重新评估(EMA 重播种 60)
+    s_sgaLatched = false;
+    s_sgaBelowAt = s_sgaAboveAt = s_sgaLatchedAt = -1.0;
+    s_sgaEma = 60.0;
+    s_sgaLastQT = -1.0;
+}
+
+bool dx11SlowGpuAdapt() {
+    const double now = platformGetTime();
+    if (s_sgaStartT < 0.0) s_sgaStartT = now;
+    if (now - s_sgaStartT < 12.0) {   // 启动宽限: 编译/上传风暴不判慢
+        s_sgaEma = 60.0;
+        s_sgaLastQT = now;
+        return false;
+    }
+    const double fps = g_dx11.presentedFps;
+    if (fps > 0.5) {   // 有效呈现采样(静止残留 0 不采)
+        const double dt = s_sgaLastQT > 0.0 ? fmin(now - s_sgaLastQT, 1.0) : 0.016;
+        s_sgaEma += (fps - s_sgaEma) * (1.0 - exp(-dt / 2.0));   // EMA τ=2s
+    }
+    s_sgaLastQT = now;
+    if (s_sgaLatched) {
+        if (s_sgaEma >= 55.0) {   // 55: 半分RT恰提速到50~55档的iGPU不与其全分
+                                  // <30 锁存阈值形成20s周期翻转(分辨率阶跃闪烁)
+            if (s_sgaAboveAt < 0.0) s_sgaAboveAt = now;
+            if (now - s_sgaAboveAt >= 15.0 && now - s_sgaLatchedAt >= 60.0) {
+                s_sgaLatched = false;
+                s_sgaBelowAt = s_sgaAboveAt = -1.0;
+                dbgPrint("[slowGpu] 解除慢GPU锁存(EMA=%.1f, 恢复全分辨率/帧率)\n",
+                         s_sgaEma);
+            }
+        } else {
+            s_sgaAboveAt = -1.0;
+        }
+    } else {
+        if (s_sgaEma < 30.0) {
+            if (s_sgaBelowAt < 0.0) s_sgaBelowAt = now;
+            if (now - s_sgaBelowAt >= 4.0) {
+                s_sgaLatched = true;
+                s_sgaLatchedAt = now;
+                s_sgaAboveAt = -1.0;
+                dbgPrint("[slowGpu] 锁存慢GPU模式(EMA=%.1f 持续4s, "
+                         "降档合成/march/节流)\n", s_sgaEma);
+            }
+        } else {
+            s_sgaBelowAt = -1.0;
+        }
+    }
+    return s_sgaLatched;
+}
+
 bool dx11IsBasicRenderDriver() {
     // 纯硬件判定(纯VM/软件适配器) — (#2354风主令) iGPU门控分支已删:
     // 真GPU机恒 DComp 透明呈现+完整特效引擎(与NVIDIA机同流程), 特效档位
@@ -2194,10 +2256,7 @@ void dx11CompositeScene() {
 namespace {
     // presentedFps: 主线程统计 (0.5s 窗口)
     double s_presentedFps = 0.0;
-    // (#2354) swapchain 路径显示层钳制 — DWM/DComp 每 vsync 至多合成一帧,
-    // Present 调用完成率可超刷新率(FLIP_DISCARD 多余帧从未上屏, xin 实测
-    // 82>60Hz), 信息栏真实帧率 = min(窗口计数, 输出刷新率)。UPLW(win10)
-    // 不动 (doUplw=真实执行率, #10404 基线)。
+    // 输出刷新率观测缓存 — 诊断 env 键消费; 不再作显示钳制上限(#2404)
     double s_swapRefreshCap = 0.0;
     // (#2354) 帧退役交叉校验 — 消费帧延迟 signal 即一次管线完成(健康区
     // present≤刷新率时 signal=真实上屏), 与窗口计数对照验证模型。
@@ -2265,8 +2324,28 @@ namespace pkdiag {
     long long hrStill = 0, hrOther = 0; // 失败 hr 分类: WAS_STILL_DRAWING / 其它
     double presMsSum = 0, gapSum = 0, maxPresMs = 0;
     double winT = 0;
+    // (#2354诊断) pmode0 对称统计 — 05:25 xin 实测 presentedFps>0 但 pmode2
+    // 诊断零输出, 路径归属只能靠本统计分辨(主循环分段+due率+Present耗时)。
+    long long p0DueN = 0, p0OkN = 0;    // pmode0: RenderDue放行/Present成功
+    double p0PresMsSum = 0;
+    double p0WinT = 0;
     void tick(bool due, double gap) {
         if (due) { dueN++; gapSum += gap; } else notDueN++;
+    }
+    void tickP0(bool due) { p0DueN += due ? 1 : 0; }
+    void p0Result(double ms) {
+        p0OkN++;
+        p0PresMsSum += ms;
+        double now = platformGetTime();
+        if (p0WinT <= 0) p0WinT = now;
+        if (now - p0WinT >= 3.0) {
+            dbgPrint("[P0Diag] due=%lld ok=%lld presAvg=%.2fms (3s窗, pmode0路径)\n",
+                     p0DueN, p0OkN,
+                     p0OkN ? p0PresMsSum * 1000.0 / p0OkN : 0.0);
+            p0DueN = p0OkN = 0;
+            p0PresMsSum = 0;
+            p0WinT = now;
+        }
     }
     void presentResult(double ms, bool ok, bool slot, HRESULT hrFail) {
         presMsSum += ms; if (ms > maxPresMs) maxPresMs = ms;
@@ -2292,70 +2371,103 @@ namespace pkdiag {
 }
 
 static int presentModeCached() {
-    static int m = -1;
-    if (m < 0) {
-        m = 0;
-        // ⚠️ 显式大括号: 旧版 dangling-else (else 绑定内层 if(*e) 而非
-        // if(getenv)) 使 env 未设置时 m 恒为 0 — 渲染门控(fpsMode=2)从未
-        // 激活, Present(0,0) 排队阻塞 ~2ms/帧 → 主循环仅 ~430fps (#9656)
-        if (const char* e = getenv("FCC_PRESENT_MODE")) {
-            if (*e) m = atoi(e);
-        } else {
-            m = (g_config.fpsMode == 2) ? 2 : 0;  // 无限制模式默认渲染门控
-        }
+    // Present 路径: 0=垂直同步/自定义FPS上限档, 2=无限制档。
+    // 动态跟随 fpsMode — 运行时切换 FPS 模式立即生效;
+    // env FCC_PRESENT_MODE 设置时锁定为该值(诊断覆盖)。(#2404)
+    static int envLock = -2;        // -2=env未读, -1=env未设置, >=0=锁定值
+    if (envLock == -2) {
+        const char* envVal = getenv("FCC_PRESENT_MODE");
+        envLock = (envVal && *envVal) ? atoi(envVal) : -1;
+    }
+    int m = (envLock >= 0) ? envLock
+                           : ((g_config.fpsMode == 2) ? 2 : 0);
+    static int lastReported = -99;   // pmode 变化时打印一次(路径诊断)
+    if (m != lastReported) {
+        dbgPrint("[P9] presentMode=%d (env=%s fpsMode=%d)\n", m,
+                 envLock >= 0 ? "locked" : "unset", g_config.fpsMode);
+        lastReported = m;
     }
     return m;
 }
 
-// 渲染门控: 延迟槽位探询为主, 退避门控为兜底 —
-// ① 槽位路径(正常): IDXGISwapChain2 帧延迟可等待对象 Wait(0) 探询,
-//   GPU 帧退役即出槽(按退役率限速), 槽空+距上次成功 Present≥2ms 才渲染;
-//   Present 在槽空保证下永不阻塞主循环。
-// ② 兜底路径(无 SwapChain2/交换链重建窗口): Present 失败→退避×1.5 封顶
-//   12ms; EMA 门控曾实测自激死锁(EMA学的是被自身节流后的间隔→6fps), 弃用。
-// (#2316令3) pmode0 (vsync/180档) 防积压层: 主节拍=帧率限制段预睡不变,
-// 此处仅挡"提交超前 DWM/GPU 消费"的帧 — xin PM 实测 (fpsMode=1 默认档)
-// submit 88fps vs presented 30fps, 66% 丢弃 + 24帧积压 172ms 拖动延迟。
-// 槽位不空 → 跳过渲染 (主循环继续输入/消息泵; 上限语义由预睡层保留,
-// 下限对齐消费率)。dx11Present pmode0 分支消费同一 pkDueFlag 状态,
-// Wait(0) 探询消耗信号 — 全帧仅此处探询一次, Present 不重复消耗。
-// (#2316二分定案 13:10) 门控仅限特效全禁轻载: xin A矩阵实测 M档海天
-// 重载下门控跳帧错乱 GPU 节奏 (信号节拍与 vsync 边沿错拍叠加间隙) —
-// presented 13.9 vs 禁用 20.8fps(+50%); 重载档 GPU-bound, Present 在
-// latency=2 在途上限内阻塞天然节流 (msInPresent 35.7ms=退役等待) 无
-// 积压。轻载(直渲) GPU 秒帧, 无门控则提交超前 DWM 消费复现 88fps 丢
-// 帧+延迟 — 故 effectsDisabled 时保留门控。
+// 渲染门控:
+// ① 垂直同步档(fpsMode=0, pmode0): 锁刷新率 — 重载恒渲染, 轻载槽位
+//   探询防提交超前积压(#2316)。
+// ② 自定义FPS上限档(fpsMode=1, pmode0): 恒渲染, 帧节奏由主循环
+//   1/customFpsCap 预睡控制(#2404)。
+// ③ 无限制档(fpsMode=2, pmode2): EMA 自适应间隔+退避, 不等槽位(槽位
+//   节奏=DWM 消费率, 等它=锁死刷新率); Present(0) 排队阻塞反压自平衡
+//   GPU 吞吐(#2131/#2404)。
+// 防积压: Present 排队反压 + EMA 间隔 + 拖动期 RESTART/latency(1)(#2354)。
+// 静止省电由主循环休眠段负责(静止时本函数不被调用)。
 bool dx11RenderDue(bool contentChanged) {
-    // (#2351 图片交互优先) 内容变化帧(拖动/缩放/旋转/脏)=强制放行, 最小
-    // 间隔8ms(≈125Hz上限防DWM积压)。DWM停止取帧(遮挡/软件合成信号饿死)时
-    // 普通门控恒false=绘制+Present全跳=画面定格死锁; 强制帧提交后信号
-    // 恢复即回归正常门控节奏。
     if (contentChanged) {
         static double s_lastForceT = 0.0;
         double nowF = platformGetTime();
-        bool force = (nowF - s_lastForceT) >= 0.008;
+        // 内容变化帧强制放行 — 间隔对齐 FPS 模式:
+        //   垂直同步档 8ms(防DWM积压) / 自定义FPS上限档 0(节拍唯一权威=
+        //   主循环 1/customFpsCap 预睡, 此处再加同周期门控会相位互拍跳帧)
+        //   / 无限制档 2ms(全速迭代需间隔节流)
+        // DWM 停止取帧时普通门控恒 false=画面定格死锁, 强制提交保活
+        double gapMin = 0.008;
+        if (!g_config.vsync) {
+            if (presentModeCached() == 2)
+                gapMin = 0.002;
+            else
+                gapMin = 0.0;
+        }
+        bool force = (nowF - s_lastForceT) >= gapMin;
         if (force) s_lastForceT = nowF;
         pkDueFlag() = force;
         return force;
     }
-    if (presentModeCached() != 2) {
-        // (#2316二分定案) 重载档(任一特效开): 门控禁用恒渲染 —
-        // pkDueFlag=true 同时放开 dx11Present pmode0 分支的提交门
+    const int pmode = presentModeCached();
+    if (!g_config.vsync) {
+        if (pmode == 2) {
+            // 无限制档: due 间隔 = max(2ms, Present耗时EMA×1.15+1ms),
+            // Present 阻塞耗时学进 EMA → 间隔抬高 → 提交率对齐 GPU 能力
+            double now = platformGetTime();
+            if (pkLastTick() > 0.0) {
+                double dt = now - pkLastTick();
+                if (pkBackoff() > 0.0) {
+                    pkBackoff() -= dt;
+                    if (pkBackoff() < 0.0) pkBackoff() = 0.0;
+                }
+            }
+            pkLastTick() = now;
+            double gapMin = 0.002;
+            if (pkPresEma() > 0.003)
+                gapMin = std::max(gapMin, std::min(pkPresEma() * 1.15 + 0.001, 0.5));
+            bool due = (now - pkLastOk()) >= gapMin && pkBackoff() <= 0.0;
+            pkDueFlag() = due;
+            pkdiag::tick(due, now - pkLastOk());
+            return due;
+        }
+        // 自定义FPS上限档: 恒渲染, 节奏由主循环 1/customFpsCap 预睡控制
+        pkDueFlag() = true;
+        pkdiag::tickP0(true);
+        return true;
+    }
+    if (pmode != 2) {
+        // 垂直同步档: 重载(任一特效开)恒渲染
         if (!aq::effectsDisabled()) {
             pkDueFlag() = true;
+            pkdiag::tickP0(true);
             return true;
         }
-        // (#2316诊断) FCC_PMODE0=0: 门控禁用, 恒渲染 (轻载路径)
+        // FCC_PMODE0=0: 门控禁用, 恒渲染
         if (!pmode0GateEnabled()) {
             pkDueFlag() = true;
+            pkdiag::tickP0(true);
             return true;
         }
         bool due = pkLatencySlotFree();
         pkDueFlag() = due;
+        pkdiag::tickP0(due);
         return due;
     }
+    // 垂直同步 + env 强制 pmode2: 完整门控(间隔+退避+槽位)
     double now = platformGetTime();
-    // 退避按真实时间流逝递减 (主循环迭代率无关)
     if (pkLastTick() > 0.0) {
         double dt = now - pkLastTick();
         if (pkBackoff() > 0.0) {
@@ -2364,8 +2476,6 @@ bool dx11RenderDue(bool contentChanged) {
         }
     }
     pkLastTick() = now;
-    // #2131: due 间隔 = max(2ms, Present耗时EMA×1.15+1ms) — GPU 慢时
-    // 与吞吐对齐 (Present 不再阻塞主循环), GPU 快时 EMA≈0 恒为原 2ms。
     double gapMin = 0.002;
     if (pkPresEma() > 0.003)
         gapMin = std::max(gapMin, std::min(pkPresEma() * 1.15 + 0.001, 0.5));
@@ -2400,7 +2510,8 @@ static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
             s_winT = nowT2;
             s_winN = 0;
         }
-        // (#2354) 刷新率钳制(仅 swapchain 路径, 30s 复查应对显示模式切换)
+        // 输出刷新率观测缓存(诊断 env 键 dx11RefreshCapHz 消费),
+        // 30s 复查应对显示模式切换
         static double s_capLastT = -1e9;
         if (swapchainPath &&
             (s_swapRefreshCap <= 0.0 || nowT2 - s_capLastT > 30.0)) {
@@ -2410,10 +2521,9 @@ static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
                 s_capLastT = nowT2;
             }
         }
-        double shown = s_presentedFps;
-        if (swapchainPath && s_swapRefreshCap > 0.0 && shown > s_swapRefreshCap)
-            shown = s_swapRefreshCap;
-        g_dx11.presentedFps = shown;
+        // presentedFps = Present 成功节奏(每帧完整GPU渲染), 不钳制(#2404):
+        // 垂直同步≈刷新率 / 自定义FPS上限≈customFpsCap / 无限制=真实提交率
+        g_dx11.presentedFps = s_presentedFps;
     }
     // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
     // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
@@ -2785,20 +2895,11 @@ void dx11Present(int syncInterval) {
         return;
     }
 
-    // #2100 排队语义根治呈现率: 旧 Present(0,DO_NOT_WAIT) 在主循环高频
-    // 渲染下 GPU 命令队列恒有未完成 backbuffer 绘制 — DO_NOT_WAIT "队列
-    // #2100 排队语义根治呈现率: 旧 Present(0,DO_NOT_WAIT) 在主循环高频
-    // 渲染下 GPU 命令队列恒有未完成 backbuffer 绘制 — DO_NOT_WAIT "队列
-    // 非空即拒绝提交" → 帧几乎永远不上屏 (实测 mode2 信息栏 1200fps 而
-    // 实际观感 <1fps; mode1 呈现 2fps)。Present(0) 排队语义把 flip 插入
-    // GPU 队列尾 — 帧保证提交, DWM 按合成节奏取帧。
-    // #9656 pmode2 (900+fps): dx11RenderDue 帧延迟槽位探询(SwapChain2
-    // waitable object) + 2ms 成功间隔门控 — 槽空才渲染, Present 永不阻塞;
-    // 未到期帧跳过全部 GPU pass, 主循环只跑输入/逻辑/消息泵(跳帧迭代节流
-    // 900fps)。DO_NOT_WAIT 失败仅剩兜底路径(无 SwapChain2)会持续出现:
-    // 失败→退避×1.5 封顶12ms; 槽位路径偶发失败(信号竞争)自愈不退避。
-    static int s_pmode = -1;
-    if (s_pmode < 0) s_pmode = presentModeCached();
+    // Present(0) 排队语义: flip 插入 GPU 队列尾, 帧保证提交, DWM 按合成
+    // 节奏取帧; 队列满时阻塞 = GPU/DWM 反压。(#2100)
+    // pmode2(无限制档): EMA 间隔门控(#2131/#2404) — Present 阻塞耗时学进
+    // EMA 抬高间隔, 提交率对齐 GPU 吞吐; GPU 快时 EMA≈0 恒 2ms(~500fps)。
+    const int s_pmode = presentModeCached();  // 动态跟随 fpsMode
     bool presented = false;
     if (g_dx11.swapChain) {
         if (s_pmode == 2) {
@@ -2806,10 +2907,9 @@ void dx11Present(int syncInterval) {
             // 未渲染帧直接跳过(backbuffer 无新内容, Present 无意义)
             if (pkDueFlag()) {
                 double _p0 = platformGetTime();
-                // 槽位路径: 普通 Present(0,0) — 槽已空保证快速入队返回, 绝不
-                // 阻塞(实测 DO_NOT_WAIT 语义="GPU命令队列全空才提交", 争用时
-                // 与槽位状态无关恒失败且失败本身阻塞1.5-2ms, fail=1062/3s);
-                // 兜底路径: DO_NOT_WAIT 快速失败→退避节流
+                // 槽位路径: Present(0,0) 排队语义 — flip 队列满时阻塞
+                // =GPU/DWM 反压(耗时进EMA自平衡间隔);
+                // 兜底路径(无句柄): DO_NOT_WAIT 快速失败→退避节流
                 bool slotPath = pkLatencyHandle() &&
                                 pkLatencySc() == g_dx11.swapChain;
                 static bool s_lastSlotPath = true;
@@ -2854,17 +2954,18 @@ void dx11Present(int syncInterval) {
                 }
             }
         } else {
-            // (#2316令3) pmode0 防积压: 渲染帧 (dx11RenderDue 本迭代=true
-            // 即 pkDueFlag) 才提交 — 未渲染帧跳过 Present (backbuffer 内容
-            // 保留待下帧, 重复提交同一帧=纯队列浪费); 槽位额度已由
-            // dx11RenderDue 的 Wait(0) 探询消耗, 此处不重复探询
+            // pmode0(垂直同步/自定义FPS上限档): 渲染帧(dx11RenderDue 放行即
+            // pkDueFlag)才 Present — 未渲染帧跳过(重复提交同一帧=纯队列
+            // 浪费); 垂直同步档的槽位额度已由 dx11RenderDue 探询消耗
             if (pkDueFlag()) {
                 UINT pflags = 0;
                 if (s_dragRestart) {   // (#2354) 拖动首帧: 清空积压队列
                     pflags |= DXGI_PRESENT_RESTART;
                     s_dragRestart = false;
                 }
+                double _p0 = platformGetTime();
                 g_dx11.swapChain->Present(syncInterval, pflags);
+                pkdiag::p0Result(platformGetTime() - _p0);
                 presented = true;
             }
         }
@@ -2877,8 +2978,8 @@ double dx11GetPresentedFps() {
     return g_dx11.presentedFps;
 }
 
-// (#2354) 观测三元组 — raw=钳制前窗口计数, retire=帧退役信号率,
-// cap=钳制上限(输出刷新率); env 键消费(交叉验证信息栏真实帧率诚实性)
+// 观测三元组(#2354) — raw=窗口计数(=presentedFps本体), retire=帧退役
+// 信号率, cap=输出刷新率; env 键消费(帧率口径交叉诊断)
 double dx11PresentedFpsRaw() { return s_presentedFps; }
 double dx11RetireFps() { return s_retireFps; }
 double dx11RefreshCapHz() { return s_swapRefreshCap; }
@@ -2955,7 +3056,9 @@ int dx11RefreshRateHz() {
                         for (const auto& m : modes) {
                             if (m.Width == w && m.Height == h && (int)m.RefreshRate.Numerator > best &&
                                 m.RefreshRate.Denominator > 0) {
-                                best = (int)(m.RefreshRate.Numerator / m.RefreshRate.Denominator);
+                                // 四舍五入: 整数除法截断会把 59.94Hz→59
+                                best = (int)((double)m.RefreshRate.Numerator /
+                                             m.RefreshRate.Denominator + 0.5);
                             }
                         }
                         hz = best;
