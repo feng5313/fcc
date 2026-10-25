@@ -1469,8 +1469,29 @@ std::string factoryImagePath() {
         std::string dev = joinPath(g_resDir, "fcc.jpg");
         if (diskExists(dev, false)) return dev;
     }
-    // 3. 安装版: 虚拟路径, 图片/sidecar 读取走 vfs(fpk), 用户编辑写
-    //    {exe}/res/.fcc_cache (磁盘优先于包)
+    // 3. 安装版(#11317风主令): 出厂图本地化到 %TEMP%\fcc_installer\res\
+    //    (vfs 读取 fpk 包内原图幂等提取一次) — 用户编辑出厂图特效的
+    //    sidecar 只写临时目录, 不再写 {exe}/res/.fcc_cache 污染
+    //    exe 所在(多为下载/桌面)目录。
+    if (selfinst::g_installerMode) {
+        std::string troot = selfinst::installerTempRoot();
+        if (!troot.empty()) {
+            std::string local = joinPath(troot, "res/fcc.jpg");
+            if (diskExists(local, false)) return local;
+            std::vector<uint8_t> bytes;
+            if (vfsRead("res/fcc.jpg", bytes) && !bytes.empty()) {
+                std::error_code ec;
+                fs::path lp = fcc::utf8ToPath(local);
+                fs::create_directories(lp.parent_path(), ec);
+                std::ofstream f(lp, std::ios::binary | std::ios::trunc);
+                if (f) {
+                    f.write((const char*)bytes.data(),
+                            (std::streamsize)bytes.size());
+                    if (f.good()) return local;
+                }
+            }
+        }
+    }
     return beside;
 }
 

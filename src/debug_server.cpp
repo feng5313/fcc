@@ -320,6 +320,10 @@ nlohmann::json buildHelpJson() {
     ep("GET", "/log/search?q=xx&limit=100&from_end=1",
        "日志搜索: 大小写不敏感子串, from_end=1取最新limit条");
     ep("POST", "/log/clear", "清空日志文件+内存缓冲");
+    ep("POST", "/input (body={type,x,y|button|wx,wy})",
+       "#2410 合成ImGui输入(mouse_move/mouse_down/mouse_up/mouse_wheel)"
+       " — 主线程直投io事件(绕过Win32消息链, 不动真实鼠标键盘; "
+       "自动化UI交互测试; 事件下一帧生效)");
     h["endpoints"] = std::move(eps);
 
     // ---- RPC 域(/rpc/<domain>/<op> 与 lua fcc.rpc 共用) ----
@@ -667,6 +671,52 @@ void handleClientImpl(SOCKET client) {
         h["hwndAtPoint"] = r.at;
         h["hwndSelf"] = (uintptr_t)g_hwnd;
         sendJson(client, 200, h);
+        return;
+    }
+    // ── (#2410) 合成 ImGui 输入 — 远程自动化测试 UI 交互 ──
+    // POST /input body={"type":"mouse_move","x":2377,"y":1356}
+    //              {"type":"mouse_down"|"mouse_up","button":0}
+    //              {"type":"mouse_wheel","wx":0,"wy":0}
+    // 直接投递 ImGui io 事件(主线程执行, 事件下一帧 NewFrame 生效):
+    // 绕过 Win32 消息链 — 伪造 WM_MOUSEMOVE 会被 TrackMouseEvent 的
+    // WM_MOUSELEAVE(真实光标不在窗口)立即清除, 消息注入不可用。
+    // 不动真实鼠标/键盘(不打扰机主)。
+    if (isPost && path == "/input") {
+        nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+        if (j.is_discarded() || !j.contains("type") ||
+            !j["type"].is_string()) {
+            sendJson(client, 400, {{"error", "expected {type:mouse_move|"
+                                              "mouse_down|mouse_up|"
+                                              "mouse_wheel, x,y|button|wx,wy}"}});
+            return;
+        }
+        std::string type = j["type"].get<std::string>();
+        float x = j.value("x", 0.0f), y = j.value("y", 0.0f);
+        int button = j.value("button", 0);
+        float wx = j.value("wx", 0.0f), wy = j.value("wy", 0.0f);
+        struct InR { bool ok; std::string err; };
+        auto r = fcc::mainThreadSync<InR>(
+            [type, x, y, button, wx, wy]() {
+                ImGuiIO& io = ImGui::GetIO();
+                if (type == "mouse_move") {
+                    io.AddMousePosEvent(x, y);
+                } else if (type == "mouse_down") {
+                    io.AddMouseButtonEvent(button, true);
+                } else if (type == "mouse_up") {
+                    io.AddMouseButtonEvent(button, false);
+                } else if (type == "mouse_wheel") {
+                    io.AddMouseWheelEvent(wx, wy);
+                } else {
+                    return InR{false, "unknown type: " + type};
+                }
+                return InR{true, ""};
+            },
+            InR{false, "main thread timeout"}, 5000);
+        if (!r.ok) {
+            sendJson(client, 400, {{"ok", false}, {"error", r.err}});
+            return;
+        }
+        sendJson(client, 200, {{"ok", true}, {"type", type}});
         return;
     }
     // ---- /log* — 统一日志查询(HTTP便捷端点, 与 rpc log域同实现) ----
@@ -1229,7 +1279,7 @@ void acceptLoop(int port) {
     s_port.store(port);
     s_running.store(true);
     dbgPrint("[debug-server] HTTP 调试服务已启动: http://127.0.0.1:%d "
-             "(endpoints: /health /env /lua /rpc /actions /action /screenshot)\n",
+             "(endpoints: /health /env /lua /rpc /actions /action /screenshot /input)\n",
              port);
 
     while (s_running.load()) {

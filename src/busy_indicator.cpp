@@ -11,6 +11,8 @@
 
 #ifdef _WIN32
 #include "plugins/plugin_host.h"  // plugins(): 插件扫描/mpv/lua/缩略图状态
+#include "share_program.h"        // shareprog::fxGenerating (#11319 分享特效生成)
+#include "self_installer.h"       // g_installerMode/g_shareMusic (#11324)
 #endif
 #ifdef FCC_USE_DX11
 #include "hot_reload.h"           // hotreload::status().inFlight（编译着色器）
@@ -64,7 +66,10 @@ std::string sampleExtras() {
 
 #ifdef _WIN32
     // B. 插件加载（启动扫描未结束 / mpv 异步加载中）
-    if (!plugins().pluginsScanned() || plugins().mpvLoading())
+    // (#11319/#11324) 安装/分享程序版图片模式有意跳过插件加载(非加载中)
+    // — 恒不就绪不等于在加载, 不得永久显示"正在加载插件"
+    if ((!plugins().pluginsScanned() || plugins().mpvLoading()) &&
+        !(selfinst::g_installerMode && !selfinst::g_shareMusic))
         return "正在加载插件...";
 
     // C. 扩展加载（lua worker 在飞任务）
@@ -113,6 +118,13 @@ static std::string computeText() {
         snprintf(buf, sizeof(buf), _("正在编译着色器... %s"), label.c_str());
         return buf;
     }
+
+#ifdef _WIN32
+    // (#11319) 分享程序特效生成在飞(冷缓存粒子init/布料warmup 编译) —
+    // 第1类(不可关): 让接收方明确"正在生成特效"而非卡死。
+    if (shareprog::fxGenerating())
+        return _("正在生成特效...");
+#endif
 
     // 第2类：受设置开关控制（默认关闭 → 不采样、不显示）
     if (!g_config.busyIndicatorExtras)

@@ -14,6 +14,8 @@
 // ============================================================================
 
 bool g_installerMode = false;
+bool g_shareMode = false;    // #2410 分享程序(尾部 share/ 媒体重定向启动)
+bool g_shareMusic = false;   // #2410 分享内容为音乐(加载 mpv 插件)
 
 // ============================================================================
 // 本地化(中文键经 I18n _() 翻译 — 任意语言即时跟随)
@@ -101,9 +103,9 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh);
 
 void installOverlayButton() {
     if (!g_installerMode) { g_entryValid = false; return; }
-    // 仅无参数启动(内嵌 fcc.jpg 演示图)时显示"安装"入口 —
-    // 安装版打开用户文件时是正常看图场景, 不应显示安装按钮。
-    if (!g_viewer.embeddedDisplay) { g_entryValid = false; return; }
+    static bool s_shareEntryHidden = false;  // 进程生命周期(不落盘)
+    if (g_shareMode && s_shareEntryHidden) { g_entryValid = false; return; }
+    if (!g_viewer.embeddedDisplay && !g_shareMode) { g_entryValid = false; return; }
     const GuiL10n& L = guiL10n();
     ImGuiIO& io = ImGui::GetIO();
     float cw = io.DisplaySize.x, chh = io.DisplaySize.y;
@@ -112,7 +114,7 @@ void installOverlayButton() {
     // ── 图片右下角"安装"文字入口(歌词式 DrawList 直绘) ──
     // 规格: 默认字体, 16像素, 白色, hover 变黄色。点击进入安装向导。
     ImFont* font = ImGui::GetFont();
-    if (!font) { g_entryValid = false; return; }  // 字体未就绪(防御)
+    if (!font) { g_entryValid = false; return; }
     float fontSize = dpi(16.0f);                  // 16像素(默认字体)
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     float padX = fontSize * 0.35f, padY = fontSize * 0.25f;
@@ -126,10 +128,21 @@ void installOverlayButton() {
     float anchorY2 = (imgW > 0 && imgH > 0) ? (imgY + imgH) : chh;
     // 文字尺寸
     ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, L.install);
-    float needW = ts.x + padX * 2.0f + margin;
+    // ── #2410 分享程序: "安装"右侧"X"(隐藏入口, 同字号同阴影风格) ──
+    // 点击 X → 本次运行隐藏"安装"与"X"(干净显示媒体, 不持久化)。
+    const char* xText = "X";
+    ImVec2 xs = g_shareMode
+                    ? font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, xText)
+                    : ImVec2(0, 0);
+    float gap = fontSize * 0.55f;  // "安装"与 X 的视觉间隙
+    // (#11329) "安装"+X 作为整体组合贴图片右下角内侧:
+    // 组合右缘(=X 右侧)对齐图片右缘-margin, 整体不因追加 X 而左偏。
+    float comboW = ts.x + padX * 2.0f;
+    if (g_shareMode) comboW += gap + xs.x + padX * 2.0f;
+    float needW = comboW + margin;
     float needH = ts.y + padY * 2.0f + margin;
     // 图片太小放不下时回退屏幕右下角
-    float bx2, by2;
+    float bx2, by2;   // bx2 = 组合右缘
     if (imgW >= needW && imgH >= needH) {
         bx2 = anchorX2 - margin;
         by2 = anchorY2 - margin;
@@ -137,18 +150,28 @@ void installOverlayButton() {
         bx2 = cw - dpii(28);
         by2 = chh - dpii(28);
     }
-    float bx1 = bx2 - ts.x - padX * 2.0f;
+    // 从右往左布局: X 贴组合右缘, "安装"位于 X 左侧(gap 分隔)
+    float xBx1 = 0, xBx2 = 0;
+    if (g_shareMode) {
+        xBx2 = bx2;
+        xBx1 = xBx2 - xs.x - padX * 2.0f;
+    }
+    float bx1 = bx2 - comboW;  // "安装"命中矩形左缘
     float by1 = by2 - ts.y - padY * 2.0f;
     float tx = bx1 + padX;
     float ty = by1 + padY;
 
-    // hover 检测(屏幕坐标矩形; 供点击判定)
-    bool hov = io.MousePos.x >= bx1 && io.MousePos.x < bx2 &&
-               io.MousePos.y >= by1 && io.MousePos.y < by2;
+    // hover 检测(屏幕坐标矩形; 供点击判定) — 安装/X 各自精确判定
+    bool hovX = g_shareMode &&
+                io.MousePos.x >= xBx1 && io.MousePos.x < xBx2 &&
+                io.MousePos.y >= by1 && io.MousePos.y < by2;
+    bool hovInstall = io.MousePos.x >= bx1 &&
+                      io.MousePos.x < (g_shareMode ? xBx1 : bx2) &&
+                      io.MousePos.y >= by1 && io.MousePos.y < by2 && !hovX;
 
     // 文字: 白色(hover 变黄色) + 黑色阴影(歌词方式保证任何背景可见)
-    ImU32 textCol = hov ? IM_COL32(255, 220, 0, 255)     // hover 黄色
-                        : IM_COL32(255, 255, 255, 255);  // 白色
+    ImU32 textCol = hovInstall ? IM_COL32(255, 220, 0, 255)     // hover 黄色
+                               : IM_COL32(255, 255, 255, 255);  // 白色
     ImU32 shadowCol = IM_COL32(0, 0, 0, 220);
     for (int dx = -1; dx <= 1; dx++) {
         for (int dy = -1; dy <= 1; dy++) {
@@ -158,14 +181,31 @@ void installOverlayButton() {
         }
     }
     dl->AddText(font, fontSize, ImVec2(tx, ty), textCol, L.install);
+    if (g_shareMode) {
+        ImU32 xCol = hovX ? IM_COL32(255, 220, 0, 255)
+                          : IM_COL32(255, 255, 255, 255);
+        ImVec2 xt(xBx1 + padX, ty);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                if (dx == 0 && dy == 0) continue;
+                dl->AddText(font, fontSize,
+                            ImVec2(xt.x + (float)dx, xt.y + (float)dy),
+                            shadowCol, xText);
+            }
+        }
+        dl->AddText(font, fontSize, xt, xCol, xText);
+    }
 
     // 点击进入安装向导(左键): 每次都从用户协议页开始(
     // 取消后再次点击必须重新弹用户协议, 不因已同意过而跳页)
-    if (hov && io.MouseClicked[0]) {
+    if (hovInstall && io.MouseClicked[0]) {
         g_wizardActive = true;
         g_wizardPage = 0;
         ++g_wizSerial;
     }
+    // #2410 点击 X → 隐藏"安装"+"X"(仅本次运行, s_shareEntryHidden 不落盘)
+    if (hovX && io.MouseClicked[0])
+        s_shareEntryHidden = true;
 
     // 记录矩形供命中区域/点击检测(歌词 g_lyricsDisplay* 同模式)
     g_entryX1 = bx1; g_entryY1 = by1; g_entryX2 = bx2; g_entryY2 = by2;
@@ -772,6 +812,58 @@ static bool installFxNoneDetected() {
     return false;
 }
 
+// (#2354风主05:02令) 安装时GPU检测持久化 — 枚举DXGI首个真硬件适配器写入
+// fcc.json "gpu" 节(vendor_id/name/dedicated_vram/is_software/detected_at)。
+// 检测µs级(纯DXGI枚举, 动态加载零链接依赖); 运行期适配器判定保持进程内
+// static缓存(设备创建需先于配置加载, 不依赖json), 此持久化供诊断与未来
+// GPU分档逻辑零枚举直读。
+static void writeGpuInfoTo(nlohmann::json &j) {
+    try {
+        if (j.contains("gpu") && j["gpu"].is_object() &&
+            j["gpu"].value("vendor_id", 0) != 0)
+            return;   // 既有GPU信息保留(适配器拓扑装机不变, 幂等)
+        typedef HRESULT(WINAPI * PFN_CreateDXGIFactory1)(REFIID, void **);
+        HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+        if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+        PFN_CreateDXGIFactory1 pCreate =
+            dxgi ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi,
+                                                          "CreateDXGIFactory1")
+                 : nullptr;
+        if (!pCreate) return;
+        IDXGIFactory1 *factory = nullptr;
+        if (FAILED(pCreate(__uuidof(IDXGIFactory1), (void **)&factory)) ||
+            !factory)
+            return;
+        for (UINT i = 0;; i++) {
+            IDXGIAdapter1 *ad = nullptr;
+            if (FAILED(factory->EnumAdapters1(i, &ad)) || !ad) break;
+            DXGI_ADAPTER_DESC1 d = {};
+            bool software =
+                SUCCEEDED(ad->GetDesc1(&d)) &&
+                (d.VendorId == 0x1414 ||
+                 wcsstr(d.Description, L"Basic Render Driver") != nullptr ||
+                 wcsstr(d.Description, L"Hyper-V") != nullptr);
+            if (!software && SUCCEEDED(ad->GetDesc1(&d))) {
+                char name[128] = {};
+                WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name,
+                                    (int)sizeof(name), nullptr, nullptr);
+                j["gpu"] = {{"vendor_id", d.VendorId},
+                            {"name", name},
+                            {"dedicated_vram",
+                             (unsigned long long)d.DedicatedVideoMemory},
+                            {"is_software", false},
+                            {"detected_at",
+                             (unsigned long long)time(nullptr)}};
+            }
+            ad->Release();
+            if (j.contains("gpu")) break;   // 首个真硬件适配器即主GPU
+        }
+        factory->Release();
+    } catch (...) {
+        dbgPrint("[selfinst] GPU信息检测失败(忽略)\n");
+    }
+}
+
 // (#2220/#2344) 安装默认特效级别持久化 — 幂等合并进 <dir>\fcc.json
 // (window.fx_quality + window.fx_hw_insufficient; 用户既有配置原样保留;
 // 损坏/缺失则重建最小对象)。
@@ -821,6 +913,7 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
         if (!hadFx || overwrite) j["window"]["fx_quality"] = fx;
         const int effFx = j["window"].value("fx_quality", fx);
         j["window"]["fx_hw_insufficient"] = (effFx == 0) && !unlock;
+        writeGpuInfoTo(j);   // (#2354) GPU信息持久化(风主05:02令)
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         if (out) {
             out << j.dump(2) << "\n";
@@ -901,7 +994,12 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         }
     }
     int idx = 0;
+    // #2410: share/* 分享挂载数据不属于安装闭包 — 不提取到安装目录
+    int installEntryCount = 0;
+    for (const auto& e : s.entries)
+        if (!isShareEntryName(e.name)) installEntryCount++;
     for (const auto& e : s.entries) {
+        if (isShareEntryName(e.name)) continue;  // #2410 分享数据不安装
         DWORD werr = 0;
         if (!extractOne(s, e, dir, ec, &werr)) {
             // (#2361) FccThumb.dll 被 explorer(进程内)/dllhost 持有的兜底
@@ -917,10 +1015,10 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         {
             char d[80];
             snprintf(d, sizeof(d), "%s %d/%d", _("已提取"),
-                     idx, (int)s.entries.size());
-            setProg(st, 0.05f + 0.60f * (float)idx / (float)s.entries.size(),
+                     idx, installEntryCount);
+            setProg(st, 0.05f + 0.60f * (float)idx / (float)installEntryCount,
                     kStepExtract,
-                    (float)idx / (float)s.entries.size(), d);
+                    (float)idx / (float)installEntryCount, d);
         }
     }
 
@@ -928,15 +1026,19 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 100% 同步), 无清单时回退内置 kInstallFiles(内置清单易与实际
     // 文件集漂移 — 漏删残留或误删新装文件)。
     // .lz 条目按解压后真名记录(卸载器删的是落盘文件)。
+    // #2410: share/* 分享数据不落盘, 不入卸载清单。
     {
         std::ofstream mf(dir / "uninstall_manifest.txt",
                          std::ios::binary | std::ios::trunc);
-        for (const auto& e : s.entries) mf << entryDiskName(e.name) << "\n";
+        for (const auto& e : s.entries)
+            if (!isShareEntryName(e.name))
+                mf << entryDiskName(e.name) << "\n";
     }
     // 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
     // 隔离等一切外部干扰)。缺失时明确失败, 不静默"安装完成"。
     // (.lz 条目比对解压后原始大小)
     for (const auto& e : s.entries) {
+        if (isShareEntryName(e.name)) continue;  // #2410 分享数据未落盘
         std::error_code ec2;
         fs::path p = dir / fcc::utf8ToPath(entryDiskName(e.name));
         if (!fs::exists(p, ec2) ||

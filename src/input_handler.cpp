@@ -10,6 +10,7 @@
 #include "curve.h"
 #include "weather_system.h" // 天际线拖动 → weather 天际线参数 (#2131)
 #include "capture_recorder.h"  // #2304 截屏(FB)/录屏/面板
+#include "share_program.h"    // #2410 制作分享程序(Alt+S/远程action)
 #ifdef _WIN32
 #include "screenshot_tool.h"  // #2304 全屏截屏(原屏幕截屏)+热键去重(仅Win)
 #endif
@@ -1245,6 +1246,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           capture::screenshotFB();  // #2304: 非视频模式截取渲染FB(不含UI)
       } else if (action == "toggle_capture_panel") {
         capture::togglePanel();  // #2304 截屏录屏设置面板
+      } else if (action == "make_share_program") {
+        // #2410 制作分享程序(默认Alt+S, 可改绑/远程action):
+        // 视频/3D模型查看模式等不可分享场景静默忽略(不响应)
+        if (shareprog::menuAvailable()) shareprog::makeAsync();
       } else if (action == "toggle_recording") {
         capture::toggleRecording();  // #2304 录屏开始/结束(F10)
       } else if (action == "start_recording") {
@@ -1320,6 +1325,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         v.showToast(enabled ? _("微风开") : _("微风关"));
       } else if (action == "toggle_softbody") {
         setRuntimeSbEnabled(!g_config.sbEnabled); // 含本图swActive覆盖路由(#10838)
+        // (#11319) 安装/分享程序版: 用户开启布料 → 延迟预热兜底(sidecar
+        // 判定无布料时未预热, 幂等无操作)
+        if (g_config.sbEnabled) warmupSoftBodyIfDeferred();
         v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_particle_panel") {
@@ -1345,6 +1353,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         hotreload::requestForceScan();
       } else if (action == "toggle_cloth") {
         setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
+        // (#11319) 安装/分享程序版: 用户开启全图布料 → 延迟预热兜底
+        if (g_config.clothEnabled) warmupSoftBodyIfDeferred();
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")
                                           : _("全图布料: 关"));
         v.needsUpdate = true;

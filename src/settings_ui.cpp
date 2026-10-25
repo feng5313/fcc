@@ -83,6 +83,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "desktop_wallpaper.h"
 #include "platform_win32.h"
 #include "self_installer.h"  // 安装版隐藏"Windows桌面背景"菜单(未安装运行)
+#include "share_program.h"   // #2410 制作分享程序(右键菜单/进度结果tick)
 // 自动匹配轮廓 — 像素缓存/解码
 #include "texture_cache.h"   // g_pixelCache
 #include "image_decoder.h"   // decodeFileDownsampled / PixelData
@@ -1877,6 +1878,17 @@ void settingsInit(const std::string &exeDir) {
   s_jsonPath = exeDir + "\\fcc.json";
   s_langJsonPath = exeDir + "\\language.json";
 
+  // (#11317风主令) 安装/分享程序版非安装阶段禁止在临时目录外写文件:
+  // 配置持久化目录重定向 %TEMP%\fcc_installer\(安装版 exe 多在下载/
+  // 桌面目录, 原地写 fcc.json 会污染); 读取回退见下方"已安装配置继承"。
+  if (selfinst::g_installerMode) {
+    std::string troot = selfinst::installerTempRoot();
+    if (!troot.empty()) {
+      s_jsonPath = troot + "\\fcc.json";
+      s_langJsonPath = troot + "\\language.json";
+    }
+  }
+
   // 向后兼容：fcc.json 不存在时，尝试从旧版 icc.json 迁移
   if (!std::filesystem::exists(s_jsonPath)) {
     std::string legacyPath = exeDir + "\\icc.json";
@@ -1894,6 +1906,22 @@ void settingsInit(const std::string &exeDir) {
       std::ifstream ifs(s_jsonPath);
       ifs >> s_userSettings;
     } catch (...) {
+    }
+  } else if (selfinst::g_installerMode) {
+    // 已安装配置继承(仅内存, 不复制文件): 接收方装过 fcc 时分享/安装
+    // 程序继承其语言等配置; 写盘仍只落 %TEMP% 副本。
+    wchar_t la[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0) {
+      std::error_code ec;
+      std::filesystem::path inst =
+          std::filesystem::path(la) / L"fcc" / L"fcc.json";
+      if (std::filesystem::exists(inst, ec)) {
+        try {
+          std::ifstream ifs(inst);
+          ifs >> s_userSettings;
+        } catch (...) {
+        }
+      }
     }
   }
 
@@ -2192,6 +2220,7 @@ static void startRepackFlow() {
 // 返回 true 表示本帧执行了写盘（供性能观测）。
 bool settingsTick() {
   repackDrainToast();  // 重新打包结果 toast(每帧消费, 无节流)
+  shareprog::tick();   // #2410 分享程序制作进度/结果 + libmpv 下载/重启
   if (!s_configDirty)
     return false;
   double now = platformGetTime();
@@ -3622,6 +3651,17 @@ void renderContextMenu() {
             ImGui::CloseCurrentPopup();
           }
         }
+      }
+    }
+    // ---- 制作分享程序 (#2410): 当前图片/音乐+特效数据挂载到安装程序尾部
+    // 「截屏录屏」项目下方; 视频/3D模型查看模式与出厂演示图不可分享
+    // (menuAvailable 判定 → 菜单隐藏, 快捷键 Alt+S 同判定不响应)
+    if (shareprog::menuAvailable()) {
+      std::string sc = keybinds().shortcutForAction("make_share_program");
+      if (sc.empty()) sc = "Alt+S";
+      if (ImGui::MenuItem(_("制作分享程序"), sc.c_str())) {
+        shareprog::makeAsync();
+        ImGui::CloseCurrentPopup();
       }
     }
 

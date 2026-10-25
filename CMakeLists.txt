@@ -841,6 +841,8 @@ add_executable(fcc WIN32
      # #2304: 截屏录屏 — 硬件编码插件懒加载门面(录屏状态机/截图)
      src/capture_recorder.cpp
      src/capture_panel.cpp
+     # #2410: 制作/运行分享程序(安装程序尾部 share/ 挂载媒体+特效)
+     src/share_program.cpp
     # P7 版本兼容管理（docs/pay.md §4.7）：fcc.json/.fcc.json/FCP/Lua 版本迁移链
     # （明文白名单纯迁移框架，无金额语义；纯逻辑仅依赖 nlohmann/json）
     src/compat.cpp

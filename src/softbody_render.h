@@ -12,6 +12,11 @@ struct ViewerState;
 /// 初始化布料渲染（获取网格信息，初始化deformer）
 void initSoftBodyRender();
 
+/// (#11319) 安装/分享程序版: initSoftBodyRender 延迟预热后再启动 —
+/// 由 sidecar 解析后确认内容含布料特效(或用户运行期开启)时调用;
+/// 幂等(已启动/开发版路径无操作)。开发/已安装版不受影响(启动即预热)。
+void warmupSoftBodyIfDeferred();
+
 /// GPU物理引擎是否就绪（异步初始化完成）
 bool isSoftBodyGPUReady();
 

@@ -395,7 +395,9 @@ static std::string packErr(bool cliCtx, const char* cn, const char* en) {
 
 std::string makeInstaller(const std::string& targetPath,
                           const std::function<void(float)>& progress,
-                          bool cliCtx) {
+                          bool cliCtx,
+                          const std::vector<std::pair<std::string,
+                              std::vector<uint8_t>>>* extraFiles) {
     const State& s = ensureDetected();
 
     // 1. 基础 exe = 自身(已安装版=全文件; 安装版=剥离旧尾)
@@ -426,8 +428,23 @@ std::string makeInstaller(const std::string& targetPath,
                        "ERROR: cannot determine exe path\n");
     fs::path exeDir = fs::path(wexe).parent_path();
     // 2a. 自身尾部文件(安装版): 全部纳入, 尾部优先(与磁盘同名时去重保留尾部)
-    for (const auto& e : s.entries)
+    //     — share/* 分享挂载旧数据剔除不透传(#2410: 分享数据以本次制作为准,
+    //       重新打包安装程序产出干净安装包)
+    for (const auto& e : s.entries) {
+        if (isShareEntryName(e.name)) continue;
         items.push_back({e.name, true, fs::path(), e.offset, e.size});
+    }
+    // 2z. 追加注入条目(#2410 制作分享程序): 内存字节(share/manifest.json、
+    //     share/<媒体>、share/media.fcc.json、share/<bgm>、share/<cover>)
+    if (extraFiles) {
+        for (const auto& [name, bytes] : *extraFiles) {
+            if (name.empty() || bytes.empty()) continue;
+            PackItem it;
+            it.name = name;
+            it.memData = bytes;
+            items.push_back(std::move(it));
+        }
+    }
     // 2b. 磁盘 exe 目录(仅非安装程序版 — 见上)
     if (!s.installerMode) {
         std::vector<std::pair<std::string, fs::path>> disk;
@@ -1033,6 +1050,18 @@ static bool selfHasInstallerTrailer() {
     BOOL ok = ReadFile(h, tr, kTrailerSize, &rd, nullptr);
     CloseHandle(h);
     return ok && rd == kTrailerSize && memcmp(tr, kMagic, 8) == 0;
+}
+
+bool hasInstallerTrailerLight() { return selfHasInstallerTrailer(); }
+
+std::string installerTempRoot() {
+    wchar_t wt[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, wt);
+    if (n == 0 || n >= MAX_PATH) return "";
+    std::error_code ec;
+    fs::path root = fs::path(wt) / L"fcc_installer";
+    fs::create_directories(root, ec);
+    return fcc::pathToUtf8(root);
 }
 
 bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit) {

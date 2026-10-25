@@ -55,6 +55,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "fcp_format.h"
 #include "screenshot_tool.h"
 #include "self_installer.h"  // 自安装单文件(--installer/安装GUI)
+#include "share_program.h"  // #2410: 分享程序(挂载媒体启动重定向/制作)
 #include "cache_paths.h"
 #include "gen_warmup.h"      // #2203 安装期全量暖机链(gen CLI 入口调用)
 #include "updater.h"         // 自动更新(--update-orchestrate stage 编排 + init)
@@ -1716,6 +1717,16 @@ int main(int argc, char **argv) {
   // (renderer.cpp renderFrame 内绘制, 点击进入独立安装向导窗口)。
   // 插件/shader/lua 由尾部文件表提取加载(单 exe 全功能运行)。
   selfinst::g_installerMode = selfinst::isInstallerMode();
+#ifdef _WIN32
+  // (#11317风主令) 安装/分享程序版非安装阶段仅在临时目录写文件:
+  // shader 缓存写目录固定 %TEMP%\fcc_installer\.cache\shader_cache
+  // (读取目录链仍含已安装预热缓存 — 读写分离, dx11 collectSearchDirs)。
+  if (selfinst::g_installerMode) {
+    std::string troot = selfinst::installerTempRoot();
+    if (!troot.empty())
+      dx11SetShaderCacheWriteDir((troot + "\\.cache\\shader_cache").c_str());
+  }
+#endif
 
   // ---- 自安装: /S 静默安装(兼容旧安装器参数, install.bat 用) ----
   // 安装程序版: 无 UI 同步安装到 %LOCALAPPDATA%\fcc(默认全选项), 退出码=结果。
@@ -1752,6 +1763,23 @@ int main(int argc, char **argv) {
       fs::path exeDirPath(exePathW);
       exeDirPath = exeDirPath.parent_path();
       fs::path jsonPath = exeDirPath / "fcc.json";
+      // (#11317) 安装/分享程序版: exe 旁无配置(不写非临时目录) —
+      // 回退 %TEMP%\fcc_installer(演示会话) 与已安装 %LOCALAPPDATA%\fcc
+      std::error_code fecc;
+      if (!std::filesystem::exists(jsonPath, fecc) &&
+          selfinst::g_installerMode) {
+        std::string troot = selfinst::installerTempRoot();
+        fs::path tmpJson = troot.empty()
+                               ? fs::path()
+                               : utf8ToPath(troot) / "fcc.json";
+        if (!tmpJson.empty() && std::filesystem::exists(tmpJson, fecc)) {
+          jsonPath = tmpJson;
+        } else {
+          wchar_t la[MAX_PATH] = {};
+          if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0)
+            jsonPath = fs::path(la) / L"fcc" / L"fcc.json";
+        }
+      }
       try {
         if (std::filesystem::exists(jsonPath)) {
           std::ifstream ifs(jsonPath);
@@ -2539,8 +2567,20 @@ int main(int argc, char **argv) {
     dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
              "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
   }
-  // 弱GPU自适应画质 — 安装程序模式自动档从"低"起步(安装默认值检测,#2344)
-  aq::init(ap.get<bool>("--aq-stress"), selfinst::g_installerMode);
+  // ---- #2410 分享程序: 安装版无参数启动且尾部含 share/ 挂载数据 →
+  // 提取到 %TEMP% 并重定向启动媒体(图片/音乐+特效照常加载)。
+  // 须在 aq::init/插件加载门卫之前(g_shareMode/g_shareMusic 就绪)。----
+  if (pathArg.empty() && selfinst::g_installerMode) {
+    std::string shareMedia = shareprog::startupDetect();
+    if (!shareMedia.empty()) {
+      pathArg = shareMedia;
+      dbgPrint("[share] 分享程序启动, 媒体重定向: %s\n", pathArg.c_str());
+    }
+  }
+  // 弱GPU自适应画质 — 安装程序模式自动档从"低"起步(安装默认值检测,#2344);
+  // 分享程序模式有明确演示意图, 同普通版高档试探(弱机由aq自动降级)
+  aq::init(ap.get<bool>("--aq-stress"),
+           selfinst::g_installerMode && !selfinst::g_shareMode);
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
@@ -2668,10 +2708,24 @@ int main(int argc, char **argv) {
   // 跳过插件(预览纯内置特效, 零lua注入, 消灭inject-only重建风暴) ----
   double tPluginStart = platformGetTime();
   bootMark("插件段起点(load之前)");   // (#2345) 打点
-  if (selfinst::g_installerMode) {
+  // #2410: 分享内容为音乐(g_shareMusic)时需 mpv 插件播放 — 正常加载
+  if (selfinst::g_installerMode && !selfinst::g_shareMusic) {
     dbgPrint("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
   } else {
     plugins().setCommandLine(argc, argv);
+    // #2410 音乐分享: %TEMP%\fcc_self\plugins(安装版插件提取目录)内
+    // libmpv-2.dll.new 占位换名(下载时被占场景; 须在插件 DLL 加载前)
+    if (selfinst::g_shareMusic) {
+      wchar_t wt[MAX_PATH];
+      DWORD tn = GetTempPathW(MAX_PATH, wt);
+      if (tn > 0 && tn < MAX_PATH) {
+        std::string dirUtf8 = fcc::pathToUtf8(
+            std::filesystem::path(wt) / L"fcc_self" / L"plugins");
+        if (int nSw = mpvfetch::applyPendingSwaps(dirUtf8))
+          dbgPrint("[share] applied %d pending swap(s) in fcc_self\\plugins\n",
+                   nSw);
+      }
+    }
     // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
     // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
     if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
@@ -3361,6 +3415,12 @@ int main(int argc, char **argv) {
       struct PartThreadAliveGuard {
         ~PartThreadAliveGuard() { s_partThreadAlive.store(false); }
       } partThreadAliveGuard;
+      // (#11319) 分享程序: 粒子特效生成(冷缓存 D3DCompile)期间 busy
+      // 提示"正在生成特效..." — RAII 覆盖全部 return 路径
+      if (selfinst::g_shareMode) shareprog::fxGenBegin();
+      struct FxGenGuard {
+        ~FxGenGuard() { shareprog::fxGenEnd(); }
+      } fxGenGuard;
       // #2108: 启动关键链提权 — init(shader D3DCompile+程序构建)在编译
       // 风暴(多python/cl满载)下按默认继承优先级可能被调度饿死。
       // 风主#9621b: 启动即视频时降为NORMAL — 视频模式不需要粒子特效,
@@ -3619,6 +3679,36 @@ int main(int argc, char **argv) {
           : g_viewer.images.source(g_viewer.images.currentIndex()));
   s_sidecarReady.store(true);   // worker part1可读imageParticles/curves
   bootMark("sidecar解析(setCurrentImage)完成");   // (#2345) 打点
+
+  // (#11319风主令) 安装/分享程序版: 布料 shader 按需生成 — sidecar 解析
+  // 后确认当前内容含布料特效才预热编译(全图布料默认开=几乎恒需; 用户
+  // 全局/本图关闭布料则跳过), 与出图并行不卡启动; 其余 shader 域本就
+  // 运行期按需编译(用哪个编哪个)。
+#ifdef _WIN32
+  if (selfinst::g_installerMode) {
+    bool needCloth = false;
+    {
+      std::string curKey = g_overlay.currentImage;
+      for (char& c : curKey)
+        if (c == '\\') c = '/';
+      auto pit = g_overlay.imagePhysics.find(curKey);
+      if (pit != g_overlay.imagePhysics.end() && pit->second.swActive &&
+          (pit->second.swCloth || pit->second.swSb))
+        needCloth = true;   // 本图效果开关: 全图布料/柔体激活
+      if (!needCloth && g_config.sbEnabled) {
+        auto cit = g_overlay.imageCurves.find(curKey);
+        bool hasCurves = cit != g_overlay.imageCurves.end() &&
+                         !cit->second.empty();
+        needCloth = g_config.clothEnabled || hasCurves;  // 全图布料/曲线柔体
+      }
+    }
+    if (needCloth) {
+      warmupSoftBodyIfDeferred();
+    } else {
+      dbgPrint("[布料渲染] 安装/分享程序版: 内容无布料特效, 跳过布料shader生成\n");
+    }
+  }
+#endif
 
   // === D3D11设备异步创建(幂等; 通常已在粒子worker线程启动前提前发起) ===
   // #9640新时序: D3D先行/GL worker等d3dCreateDone事件后取锁(进程内严格
