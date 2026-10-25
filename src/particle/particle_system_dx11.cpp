@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <thread>      // (#2260) runPrecTasksParallel 并行预编译
 #include <atomic>
+#include <map>       // (#2354) range UAV缓存 — 真GPU驱动partial CPU box写静默丢弃
 
 namespace particles {
 
@@ -105,16 +106,92 @@ static void uploadCb(ID3D11Buffer* cb, const void* data, size_t bytes) {
         g_dx11.context->Unmap(cb, 0);
     }
 }
-// DEFAULT堆buffer局部写入(GL glBufferSubData等价; 隐式同步由D3D11保证)
+// DEFAULT堆buffer CPU写入(GL glBufferSubData等价)。全量(off0&&bytes==ByteWidth)=
+// UpdateSubresource(box=NULL); 部分更新=真GPU驱动实测CPU box整条蒸发(探针三卡一致,
+// waterEvents帧首清零从不落地=事件洪水根因) → 走STAGING(同stride布局)读回+CPU补丁+
+// CopyResource整块写回(两方向均实测落地; WARP全CPU侧平凡故win10无症)。
+struct UpdStageSlot { UINT stride; size_t bytes; ID3D11Buffer* buf; };
+static UpdStageSlot g_updStage[8] = {};   // 按(stride,bytes)惰性创建
+static ID3D11Buffer* getUpdStage(UINT stride, size_t bytes) {
+    if (!g_dx11.device || !stride) return nullptr;
+    for (auto& x : g_updStage) if (x.buf && x.stride == stride && x.bytes == bytes)
+        return x.buf;
+    ID3D11Buffer* slotBuf = nullptr;
+    UpdStageSlot* s = nullptr;
+    for (auto& x : g_updStage) if (!x.buf) { s = &x; break; }
+    if (!s) return nullptr;
+    D3D11_BUFFER_DESC d = {};
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+    d.ByteWidth = (UINT)bytes;
+    d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    d.StructureByteStride = stride;
+    if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &slotBuf))) return nullptr;
+    s->stride = stride; s->bytes = bytes; s->buf = slotBuf;
+    return slotBuf;
+}
+// range UAV缓存 + GPU侧清零: ClearUAV(实测真GPU唯一可靠的partial写原语) —
+// 结构化buffer纯清零站点优先走这里; view按(stride,firstElem,numElem)惰性建。
+struct RangeUavKey { ID3D11Buffer* buf; UINT stride, firstElem, numElem; bool operator<(const RangeUavKey& o) const {
+    if (buf != o.buf) return buf < o.buf;
+    if (stride != o.stride) return stride < o.stride;
+    if (firstElem != o.firstElem) return firstElem < o.firstElem;
+    return numElem < o.numElem; } };
+static std::map<RangeUavKey, ID3D11UnorderedAccessView*> g_rangeUavCache;
+static void clearUavRangeDX(ID3D11Buffer* buf, UINT stride, UINT firstElem, UINT numElem) {
+    if (!buf || !g_dx11.context || !g_dx11.device || stride == 0) return;
+    RangeUavKey k{ buf, stride, firstElem, numElem };
+    auto it = g_rangeUavCache.find(k);
+    ID3D11UnorderedAccessView* uav = nullptr;
+    if (it != g_rangeUavCache.end()) {
+        uav = it->second;
+    } else {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
+        d.Format = DXGI_FORMAT_UNKNOWN; d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        d.Buffer.FirstElement = firstElem; d.Buffer.NumElements = numElem;
+        if (FAILED(g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav))) {
+            dbgPrint("[particles] clearUavRangeDX: range UAV创建失败\n");
+            return;
+        }
+        g_rangeUavCache[k] = uav;
+    }
+    static const UINT zeros[4] = {0, 0, 0, 0};
+    if (uav) g_dx11.context->ClearUnorderedAccessViewUint(uav, zeros);
+}
+static void releaseUpdStages() {   // shutdown时释放(主线程)
+    for (auto& x : g_updStage) if (x.buf) { x.buf->Release(); x.buf = nullptr; }
+    for (auto& kv : g_rangeUavCache) if (kv.second) kv.second->Release();
+    g_rangeUavCache.clear();
+}
 static void updSub(ID3D11Buffer* buf, UINT offBytes, const void* data, size_t bytes) {
     if (!buf || !g_dx11.context || bytes == 0) return;
-    D3D11_BOX box;
-    box.left = offBytes; box.right = offBytes + (UINT)bytes;
-    box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
-    g_dx11.context->UpdateSubresource(buf, 0, &box, data, (UINT)bytes, 0);
+    D3D11_BUFFER_DESC bd;
+    buf->GetDesc(&bd);
+    if (offBytes == 0 && bytes == bd.ByteWidth) {
+        g_dx11.context->UpdateSubresource(buf, 0, nullptr, data, (UINT)bytes, 0);
+        return;
+    }
+    UINT stride = bd.StructureByteStride;
+    ID3D11Buffer* stage = stride ? getUpdStage(stride, bd.ByteWidth) : nullptr;
+    if (!stage) {   // 非结构化/无staging: 只能box直写(实测真GPU会丢, 调用方应避免)
+        D3D11_BOX box;
+        box.left = offBytes; box.right = offBytes + (UINT)bytes;
+        box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+        g_dx11.context->UpdateSubresource(buf, 0, &box, data, (UINT)bytes, 0);
+        return;
+    }
+    // RMW: GPU→staging读回(生产验证方向) → CPU补丁 → staging→GPU整块写回(v6-D实测落地)
+    g_dx11.context->CopyResource(stage, buf);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(stage, 0, D3D11_MAP_WRITE, 0, &m))) return;
+    memcpy((char*)m.pData + offBytes, data, bytes);
+    g_dx11.context->Unmap(stage, 0);
+    g_dx11.context->CopyResource(buf, stage);
 }
-// staging读回: CopySubresourceRegion→Map(阻塞) — GL GetBufferSubData同步点等价
-// (bytes ≤ readScratch容量2KB; owner线程串行使用)
+// staging读回: CopySubresourceRegion→Map — GL GetBufferSubData同步点等价。
+// (#2354防冻结) 有界等待: Map(READ|DO_NOT_WAIT)自旋≤2s — 队列楔死(驱动级
+// 冻结, xin/epyc实测主循环永久卡死无日志)时放弃本次读回(返回false),
+// 主线程永不阻塞; 正常GPU队列拷贝毫秒级完成零行为变化。
 static bool readRangeDX(ID3D11Buffer* scratch, ID3D11Buffer* src,
                         UINT srcOff, void* out, size_t bytes) {
     if (!scratch || !src || !g_dx11.context || bytes == 0) return false;
@@ -123,7 +200,18 @@ static bool readRangeDX(ID3D11Buffer* scratch, ID3D11Buffer* src,
     box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
     g_dx11.context->CopySubresourceRegion(scratch, 0, 0, 0, 0, src, 0, &box);
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(g_dx11.context->Map(scratch, 0, D3D11_MAP_READ, 0, &m))) return false;
+    HRESULT hr;
+    int spins = 0;
+    while ((hr = g_dx11.context->Map(scratch, 0,
+                D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))
+               == DXGI_ERROR_WAS_STILL_DRAWING) {
+        if (++spins > 2000) {   // ~2s 上界: 楔死队列放弃, 防主线程冻结
+            dbgPrint("[readback] staging回读2s未就绪, 放弃(队列积压/楔死)\n");
+            return false;
+        }
+        Sleep(1);
+    }
+    if (FAILED(hr)) return false;
     memcpy(out, m.pData, bytes);
     g_dx11.context->Unmap(scratch, 0);
     return true;
@@ -820,6 +908,7 @@ void ParticleSystem::shutdown() {
         adopt_ = AdoptState{};
     }
     if (!initialized_) return;
+    releaseUpdStages();   // (#2354) RMW staging + range UAV缓存释放(主线程)
     if (gpu_) {
         gpu_->releaseAll();
         delete gpu_;
@@ -2142,6 +2231,16 @@ void ParticleSystem::uploadEmitterData() {
         if (doBurst && !dead && !maskWaitBirth && !fullscreenWater && !isFirework)
             emitThisFrame = std::max(emitThisFrame, effMaxP);
         g.emitParams[0] = (float)emitThisFrame;
+        // (#2354诊断) 发射参数链每秒一采样
+        {
+            static int s_emDiag = 0;
+            if (++s_emDiag >= 180) {
+                s_emDiag = 0;
+                dbgPrint("[emDiag] em=%d type=%d rate=%.1f dt=%.4f boost=%.2f emitThis=%d emMax=%d dead=%d\n",
+                         ei, em.type, em.emitRate, emitDt, typeBoost, emitThisFrame,
+                         effMaxP, (int)dead);
+            }
+        }
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
         // emitParams.w 复用 — 昆虫=飞行速度倍率vfxF; 火焰=喷射方向vfxE
@@ -2299,21 +2398,26 @@ void ParticleSystem::uploadEmitterData() {
     stats_.emitAccumulator = (int)totalEmit;
 
     // 上传发射器数据 (上限64个, 与预分配缓冲区匹配; 稳定槽位记录数=槽位数)
+    // 真GPU铁律(探针实测): partial box写静默丢弃 → 恒整buffer写(全槽数组, box=NULL)
     int emitCount = (int)gpuEmitters.size();
     if (emitCount > 64) emitCount = 64;
     emitterWindCount_ = emitCount; // physics CS per-emitter 风场有效上界
-    updSub(gpu_->emitters.buf, 0, gpuEmitters.data(),
-           (size_t)emitCount * sizeof(EmitterGPUData));
+    {
+        static EmitterGPUData fullEmit[dxb::kMaxEmittersGpu] = {};
+        if (emitCount > 0)
+            memcpy(fullEmit, gpuEmitters.data(),
+                   (size_t)emitCount * sizeof(EmitterGPUData));
+        updSub(gpu_->emitters.buf, 0, fullEmit,
+               (size_t)dxb::kMaxEmittersGpu * sizeof(EmitterGPUData));
+    }
 
     // 稳定槽位: 槽复用 → 残留emitterAlive计数清零(计数布局[2+id]与
     // cs_physics一致)。在本帧任何dispatch前写, 无竞态。
+    // 真GPU铁律: 单元素box写静默丢弃 → GPU侧range ClearUAV
     if (!pendingAliveReset_.empty() && gpu_->counters.buf) {
         for (int id : pendingAliveReset_) {
-            if (id >= 0 && id < 64) {
-                const uint32_t zero = 0;
-                updSub(gpu_->counters.buf,
-                       (2 + id) * sizeof(uint32_t), &zero, sizeof(zero));
-            }
+            if (id >= 0 && id < 64)
+                clearUavRangeDX(gpu_->counters.buf, 4, (UINT)(2 + id), 1);
         }
         pendingAliveReset_.clear();
     }
@@ -2336,6 +2440,10 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
     }
     const uint8_t* base = (const uint8_t*)m.pData;
     const uint32_t* cnt = (const uint32_t*)(base + 32);   // counters[0..87]
+    // (#2354诊断) freeList余量/真活数/发射器0活数
+    lastGpuFreeCount_ = (int)cnt[0];
+    lastGpuAliveCount_ = (int)cnt[1];
+    lastGpuEmAlive0_ = (int)cnt[2];
     // R1: 窗口安全下限+真活数 (快照帧defrag产出+该帧emit新分配atomicMax)
     fwMaxLiveSlot_ = cnt[81];
     stats_.activeParticles =
@@ -2440,7 +2548,9 @@ void ParticleSystem::submitAsyncReadbacks() {
         // 下次快照全量捕获零丢失; 其余数据沿用更旧快照)
         HRESULT hr = ctx->GetData(slot.query, nullptr, 0,
                                   D3D11_ASYNC_GETDATA_DONOTFLUSH);
-        if (hr != S_OK) return;
+        if (hr != S_OK) {
+            return;
+        }
         consumeAsyncRbSlot(slot);
     }
     D3D11_BOX bx;
@@ -2455,11 +2565,8 @@ void ParticleSystem::submitAsyncReadbacks() {
     copyRange(gpu_->aliveCounter.buf, 0, 384, 16);   // 4分类活数
     copyRange(gpu_->waterEvents.buf, 0, 400, 1040);  // 头16B+64事件
     // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
-    {
-        uint32_t zeros4[4] = {0, 0, 0, 0};
-        updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
-               sizeof(zeros4));
-    }
+    // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)
+    clearUavRangeDX(gpu_->counters.buf, 4, 66, 4);
     ctx->End(slot.query);
     slot.pending = true;
     gpu_->rbHead = (gpu_->rbHead + 1) % 3;
@@ -2562,6 +2669,20 @@ void ParticleSystem::update(float dt) {
             if (hr != S_OK) ++probePending_;
             else probePending_ = 0;
             backlogged = probePending_ > kProbeTolerance;
+            // (#2354) GPU活着判据: presentedFps>5=帧真实上屏 — DComp管线
+            // EVENT query可滞后数千帧而GPU正常出帧(xin UHD620实锤lag 5400帧
+            // 与51fps真上屏并存)。上屏活着=队列流动=dispatch零死锁风险,
+            // 积压判定解除(门控本意只防GPU真死锁冻结主线程, #2269)。
+            if (backlogged && g_dx11.presentedFps > 5.0) {
+                probePending_ = 0;
+                backlogged = false;
+            }
+            // (#2354诊断) probe采样: hr错误码/连续pending数(定位query挂死类型)
+            if (probePending_ == 13 || probePending_ == 60 ||
+                (probePending_ > 0 && probePending_ % 600 == 0))
+                dbgPrint("[probeDiag] hr=0x%08lX pending=%d tol=%d presFps=%.1f\n",
+                         (unsigned long)hr, probePending_, kProbeTolerance,
+                         g_dx11.presentedFps);
         }
         ctx->End(gpu_->frameQuery);       // 本帧标记(下帧首轮询)
         gpu_->frameQueryPending = true;
@@ -2638,10 +2759,10 @@ void ParticleSystem::update(float dt) {
     // (语义见GL版注释: liveCount替代伪active, maxLiveSlot作窗口回落硬下限)
     tTag("pre-defrag");
     if (gpu_->csDefrag && csRangeFloor_ > 0) {
-        uint32_t zeros2[2] = {0, 0};
-        updSub(gpu_->counters.buf, 0, zeros2, 4);                       // freeCount
-        updSub(gpu_->counters.buf, 81 * sizeof(uint32_t), zeros2,
-               sizeof(zeros2));                                         // maxLiveSlot/liveCount
+        // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内
+        // 先于defrag dispatch, 与原CPU写同序同语义)
+        clearUavRangeDX(gpu_->counters.buf, 4, 0, 1);    // freeCount
+        clearUavRangeDX(gpu_->counters.buf, 4, 81, 2);   // maxLiveSlot/liveCount
         dxb::DefragParams dp = {};
         dp.uDefragRange = csRangeFloor_;
         // 预算: 真活数×3+2048 (下限4096, 上限窗口) — 分配聚集低索引 → 窗口可回落;
@@ -2700,9 +2821,14 @@ void ParticleSystem::update(float dt) {
         } else if (!batch.empty() && gpu_->csLuaSpawn && gpu_->luaSpawnStage.buf) {
             int cnt = (int)(batch.size() / 20);
             if (cnt > 2048) cnt = 2048;
+            // 真GPU铁律: partial box写静默丢弃 → hdr+batch合并整buffer单写
+            // (CS按count门控读取, 尾部陈旧数据无害)
+            static std::vector<uint8_t> spawnStageFull(16 + 2048 * 80, 0);
             uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};
-            updSub(gpu_->luaSpawnStage.buf, 0, hdr, 16);
-            updSub(gpu_->luaSpawnStage.buf, 16, batch.data(), (size_t)cnt * 80);
+            memcpy(spawnStageFull.data(), hdr, 16);
+            memcpy(spawnStageFull.data() + 16, batch.data(), (size_t)cnt * 80);
+            updSub(gpu_->luaSpawnStage.buf, 0, spawnStageFull.data(),
+                   spawnStageFull.size());
 
             dxb::LuaSpawnParams lp = {};
             lp.uMaxParticles = maxParticles_;
@@ -2744,10 +2870,14 @@ void ParticleSystem::update(float dt) {
             int cnt = (int)(batch.size() / 12);
             if (cnt > 2048) cnt = 2048;
             if (cnt > 0) {
+                // 真GPU铁律: partial box写静默丢弃 → hdr+batch合并整buffer单写
+                static std::vector<uint8_t> setStateFull(16 + 2048 * 48, 0);
                 uint32_t hdr[4] = {(uint32_t)cnt, 0, 0, 0};
-                updSub(gpu_->luaSetStateStage.buf, 0, hdr, 16);
-                updSub(gpu_->luaSetStateStage.buf, 16, batch.data(),
+                memcpy(setStateFull.data(), hdr, 16);
+                memcpy(setStateFull.data() + 16, batch.data(),
                        (size_t)cnt * 48);
+                updSub(gpu_->luaSetStateStage.buf, 0, setStateFull.data(),
+                       setStateFull.size());
                 TypeTables tt;
                 buildTypeTablesDX(tt);
                 dxb::LuaSetStateParams sp = {};
@@ -2823,7 +2953,10 @@ void ParticleSystem::update(float dt) {
     int alive = std::max(stats_.activeParticles, 0);
     // fwMaxLiveSlot_(defrag帧首收集的最大活/待回收索引∪emit新分配索引)
     // 作硬下限(语义见GL版注释)
-    int csRange = std::max(alive * 2, totalEmit * 2) + 512 + fwBurstCap;
+    // (#2354) 窗口精简: ×2余量(为发射增长预留)在配额满员稳态纯浪费 —
+    // alive+totalEmit+256精确覆盖(发射后活数上界=alive+totalEmit), 物理
+    // 扫描量减半; maxLiveSlot安全下限(mlFloor)兜底窗外活槽不变量。
+    int csRange = std::max(alive + totalEmit + 256, 512) + fwBurstCap;
     if (csRange < 512) csRange = 512;
     {
         int mlFloor = (int)fwMaxLiveSlot_ + 64;
@@ -3018,11 +3151,9 @@ void ParticleSystem::update(float dt) {
     pp.uKillType = pendingKillType_;
     // killType(烟花)参数变更即时重发 — 残留fwSfx事件在dispatch前清零丢弃
     // (命令序: 清零→physics杀粒子, 无合法事件丢失; 详见GL版注释)
-    if (pendingKillType_ == (int)ParticleType::Firework && gpu_->counters.buf) {
-        uint32_t zeros4[4] = {0, 0, 0, 0};
-        updSub(gpu_->counters.buf, 66 * sizeof(uint32_t), zeros4,
-               sizeof(zeros4));
-    }
+    // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)
+    if (pendingKillType_ == (int)ParticleType::Firework && gpu_->counters.buf)
+        clearUavRangeDX(gpu_->counters.buf, 4, 66, 4);
     // 仅在phys dispatch实际执行时消费(physDeferred帧保留到实际dispatch消费)
     if (!physDeferred_) {
         if (pendingKillRepeat_ > 1) {
@@ -3200,15 +3331,14 @@ void ParticleSystem::update(float dt) {
     uploadCb(gpu_->cbPhysics, &pp, sizeof(pp));
 
     // 生物网格计数器[83..86]帧首清零(供本帧统计)
-    if (anyFishBio && gpu_->bioGrid.buf) {
-        uint32_t bioZeros[4] = {0, 0, 0, 0};   // [83-85]计数+[86]slotsPeak
-        updSub(gpu_->counters.buf, 83 * sizeof(uint32_t), bioZeros,
-               sizeof(bioZeros));
-    }
-    // #9888 水面事件: 帧首清零count(物理CS原子append, 本帧末回读)
-    if (gpu_->waterEvents.buf) {
-        const uint32_t weZero[4] = {};
-        updSub(gpu_->waterEvents.buf, 0, weZero, sizeof(weZero));
+    // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV
+    if (anyFishBio && gpu_->bioGrid.buf)
+        clearUavRangeDX(gpu_->counters.buf, 4, 83, 4);
+    // #9888 水面事件: 帧首清零count(物理CS原子append, 本帧末回读) —
+    // GPU侧ClearUAV整buffer(count+全部事件槽; CPU部分box实测真GPU驱动上蒸发)
+    if (gpu_->waterEvents.uav) {
+        const UINT weZero[4] = {0, 0, 0, 0};
+        ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
     }
 
     ctx->CSSetShader(gpu_->csPhysics, nullptr, 0);
@@ -3373,6 +3503,17 @@ void ParticleSystem::update(float dt) {
         ctx->Dispatch(emitGroups, 1, 1);
         clearCsUavs(0, 8);
         clearCsSrvs(dxb::kTAtlas, 16);
+        // (#2354诊断) emit dispatch后GPU侧状态每秒一采样
+        {
+            static int s_emitDiag = 0;
+            if (++s_emitDiag >= 180) {
+                s_emitDiag = 0;
+                dbgPrint("[emitDiag] totalEmit=%d groups=%d csEmit=%d gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d\n",
+                         totalEmit, emitGroups, gpu_->csEmit ? 1 : 0,
+                         lastGpuFreeCount_, lastGpuAliveCount_, lastGpuEmAlive0_,
+                         csRange, stats_.activeParticles);
+            }
+        }
     }
 
     // ---- #2328 帧末回读已异步化: 下方原R1(counters[81..82]窗口下限/真活数)
