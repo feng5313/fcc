@@ -2403,7 +2403,10 @@ void ParticleSystem::uploadEmitterData() {
     if (emitCount > 64) emitCount = 64;
     emitterWindCount_ = emitCount; // physics CS per-emitter 风场有效上界
     {
+        // (#2354) static残留防御: emitters_槽收缩后fullEmit尾部残留旧发射器
+        // 数据=幽灵发射源, 每帧整块清零再填(64×~100B, 可忽略)
         static EmitterGPUData fullEmit[dxb::kMaxEmittersGpu] = {};
+        memset(fullEmit, 0, sizeof(fullEmit));
         if (emitCount > 0)
             memcpy(fullEmit, gpuEmitters.data(),
                    (size_t)emitCount * sizeof(EmitterGPUData));
@@ -2953,10 +2956,23 @@ void ParticleSystem::update(float dt) {
     int alive = std::max(stats_.activeParticles, 0);
     // fwMaxLiveSlot_(defrag帧首收集的最大活/待回收索引∪emit新分配索引)
     // 作硬下限(语义见GL版注释)
-    // (#2354) 窗口精简: ×2余量(为发射增长预留)在配额满员稳态纯浪费 —
-    // alive+totalEmit+256精确覆盖(发射后活数上界=alive+totalEmit), 物理
-    // 扫描量减半; maxLiveSlot安全下限(mlFloor)兜底窗外活槽不变量。
-    int csRange = std::max(alive + totalEmit + 256, 512) + fwBurstCap;
+    // (#2354闪烁根修) 恢复×2余量公式: alive来自异步快照, 设计滞后2-3帧,
+    // 但GPU队列积压时(EVENT query pending数百帧, xin实测600=容差打满)快照
+    // 滞后达数百帧 — 精确上界(alive+totalEmit+256)在该场景把增长期活粒子
+    // 切出窗外(物理不更新+渲染不画=消失又闪现)。×2+512余量自#2328起
+    // 覆盖发射增长期, 久经考验; 物理扫描量微增(≤2×)换窗口不变量不破。
+    int csRange = std::max(alive * 2, totalEmit * 2) + 512 + fwBurstCap;
+    // (#2354闪烁根修②) CPU侧确定性上界: 活粒子数≤活跃发射器容量和 —
+    // 这是CPU每帧实值(零滞后), 彻底消除窗口对滞后GPU快照的依赖: 积压
+    // 数百帧时按陈旧alive算的窗口无论×几都可能不足(burst增长期), 容量
+    // 下界在数学上恒覆盖全部可能活粒子。封顶maxParticles_防容量虚高。
+    {
+        int emCap = 0;
+        for (const auto& em : emitters_)
+            if (em.type >= 0) emCap += std::max(em.maxParticles, 1);
+        emCap = std::min(emCap, maxParticles_);
+        if (csRange < emCap) csRange = emCap;
+    }
     if (csRange < 512) csRange = 512;
     {
         int mlFloor = (int)fwMaxLiveSlot_ + 64;
@@ -2964,12 +2980,14 @@ void ParticleSystem::update(float dt) {
     }
     if (csRange > maxParticles_) csRange = maxParticles_;
     // 快升慢降: 缩窗需连续K帧确认(K=3+异步滞后2帧=5帧≈83ms)
+    // (#2354) GPU积压期(probePending_>8=快照滞后超设计值数倍)禁缩窗:
+    // 积压期stats活数是数百帧前的陈旧值, 按它缩窗必切窗外活粒子(闪烁)
     if (csRange >= csRangeFloor_) {
         csRangeFloor_ = csRange;
         csRangeShrinkHold_ = 5;
-    } else if (csRangeShrinkHold_ > 0) {
-        csRangeShrinkHold_--;
-        csRange = csRangeFloor_;    // 观测期保持现窗
+    } else if (csRangeShrinkHold_ > 0 || probePending_ > 8) {
+        if (csRangeShrinkHold_ > 0) csRangeShrinkHold_--;
+        csRange = csRangeFloor_;    // 观测期/积压期保持现窗(快照不可信)
     } else {
         csRangeFloor_ = csRange;    // 确认缩窗
         csRangeShrinkHold_ = 5;
