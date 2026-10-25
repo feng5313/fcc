@@ -682,7 +682,7 @@ void draw(const DrawCtx& ctx) {
     g_dx11.context->RSSetViewports(1, &vp);
     g_dx11.context->RSSetState(s_rsGrid);
 
-    ID3D11RenderTargetView* rtv = g_dx11.rtv;   // 调用方已绑, 重设含 DSV
+    ID3D11RenderTargetView* rtv = ctx.rtv ? ctx.rtv : g_dx11.rtv;   // #2406 目标RT
     if (s_noDepth) {   // #2180 二分诊断: 隔离 D24S8 深度
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     } else {

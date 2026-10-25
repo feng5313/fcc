@@ -14,6 +14,7 @@
 
 struct ID3D11ShaderResourceView;
 struct ID3D11SamplerState;
+struct ID3D11RenderTargetView;   // #2406 DrawCtx.rtv
 
 namespace dx11oceangrid {
 
@@ -42,6 +43,8 @@ struct DrawCtx {
     ID3D11SamplerState* sampClamp = nullptr;        // s0/s1 (CLAMP, 同 dx11_ocean)
     ID3D11SamplerState* sampWrap = nullptr;         // PS s2 WRAP+LINEAR (泡沫/fbm场)
     int w = 0, h = 0;
+    ID3D11RenderTargetView* rtv = nullptr;  // #2406 目标RT (null=主RT; 中档低RT传低RTV,
+                                            // DSV按w/h建 — 必须与实际绘制目标匹配)
     bool wireframe = false;  // #2180 风主令: 实体pass后追加青色mesh线框叠加pass
 };
 

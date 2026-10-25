@@ -223,6 +223,8 @@ bool ensureLowRT() {
     // 瓶颈=ps_ocean worley采样链像素量主导; 1/4(540p)像素×0.25 且 4K上采样
     // =精确8×整数倍(不撞DWM非整数倍慢路径); 海面低频内容(波/反射)中档
     // 语义可接受(同sky中档1/4分先例 #2281 I4)
+    // #2406: 档位倍率只准改这里 — CB像素量/scissor换算一律按实际尺寸比值
+    // (lowRTScale)派生, 写死0.5=只在1/2档自洽(中档全透明回归根因)
     int w = (std::max)(1, (g_dx11.width + 3) / 4);
     int h = (std::max)(1, (g_dx11.height + 3) / 4);
     if (s_lowTex && s_lowW == w && s_lowH == h) return true;
@@ -245,6 +247,15 @@ bool ensureLowRT() {
     g_dx11.device->CreateRenderTargetView(s_lowTex, nullptr, &s_lowRtv);
     g_dx11.device->CreateShaderResourceView(s_lowTex, nullptr, &s_lowSrv);
     return s_lowRtv != nullptr && s_lowSrv != nullptr;
+}
+
+// #2406: 低RT像素↔主RT像素比例 — CB像素量/scissor 的唯一换算源 (每轴独立;
+// ps_ocean_up 按归一化UV采样, CB像素量必须与本RT尺寸自洽)
+void lowRTScale(float& sx, float& sy) {
+    sx = (g_dx11.width > 0 && s_lowW > 0) ? (float)s_lowW / (float)g_dx11.width
+                                          : 1.0f;
+    sy = (g_dx11.height > 0 && s_lowH > 0) ? (float)s_lowH / (float)g_dx11.height
+                                           : 1.0f;
 }
 
 ID3D11Texture2D* s_sceneTex = nullptr;
@@ -987,7 +998,8 @@ void frame() {
         s_psUp && aq::effectiveMode() == (int)aq::Mode::Mid && ensureLowRT();
     // #2281 P6: 水面mask bbox (图像UV) → 屏幕像素矩形 — psUp/ps 全屏quad
     // 的 scissor (mask外像素纯丢弃, 4K下占quad像素40-70%)。
-    int sbX = -1, sbY = -1, sbW = -1, sbH = -1;
+    int sbX = -1, sbY = -1, sbW = -1, sbH = -1;   // 主RT像素 bbox (scissor用)
+    int lbX = -1, lbY = -1, lbW = -1, lbH = -1;   // #2406 低RT像素 bbox (中档scissor)
     {
         float uMin, vMin, uMax, vMax;
         if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
@@ -1017,20 +1029,41 @@ void frame() {
             if (cx1 > cx0 && cy1 > cy0) {
                 sbX = cx0; sbY = cy0; sbW = cx1 - cx0; sbH = cy1 - cy0;
             }
+            // #2406: 低RT矩形=本bbox按实际比例换算, 余量≥1低RT texel
+            // (ps_ocean_up 线性采样邻域须落在被着色区内, 否则采到未写入texel)
+            if (midLowRes) {
+                float lsx, lsy;
+                lowRTScale(lsx, lsy);
+                float rx0 = ((std::min)(px[0], (std::min)(px[1], (std::min)(px[2], px[3]))));
+                float rx1 = ((std::max)(px[0], (std::max)(px[1], (std::max)(px[2], px[3]))));
+                float ry0 = ((std::min)(py[0], (std::min)(py[1], (std::min)(py[2], py[3]))));
+                float ry1 = ((std::max)(py[0], (std::max)(py[1], (std::max)(py[2], py[3]))));
+                float lx0 = rx0 * lsx - 1.0f, lx1 = rx1 * lsx + 1.0f;
+                float ly0 = ry0 * lsy - 1.0f, ly1 = ry1 * lsy + 1.0f;
+                int ax0 = (std::max)(0, (int)floorf(lx0));
+                int ay0 = (std::max)(0, (int)floorf(ly0));
+                int ax1 = (std::min)(s_lowW, (int)ceilf(lx1));
+                int ay1 = (std::min)(s_lowH, (int)ceilf(ly1));
+                if (ax1 > ax0 && ay1 > ay0) {
+                    lbX = ax0; lbY = ay0; lbW = ax1 - ax0; lbH = ay1 - ay0;
+                }
+            }
         }
     }
     if (midLowRes) {
+        // #2406: CB像素量按低RT↔主RT实际比例换算 (1/4档≠写死的×0.5, 根因)
+        float lsx, lsy;
+        lowRTScale(lsx, lsy);
         CBOcean cbLow = cb;
-        cbLow.imageCenter[0] *= 0.5f;
-        cbLow.imageCenter[1] *= 0.5f;
-        cbLow.imageDisp[0] *= 0.5f;
-        cbLow.imageDisp[1] *= 0.5f;
+        cbLow.imageCenter[0] *= lsx;
+        cbLow.imageCenter[1] *= lsy;
+        cbLow.imageDisp[0] *= lsx;
+        cbLow.imageDisp[1] *= lsy;
         cbLow.screenSize[0] = (float)s_lowW;
         cbLow.screenSize[1] = (float)s_lowH;
         drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 12, &cbLow, sizeof(cbLow),
-                 sbW > 0 ? sbX / 2 : -1, sbW > 0 ? sbY / 2 : -1,
-                 sbW > 0 ? (s_lowW - sbX / 2 < sbW / 2 ? s_lowW - sbX / 2 : sbW / 2) : -1,
-                 sbH > 0 ? (s_lowH - sbY / 2 < sbH / 2 ? s_lowH - sbY / 2 : sbH / 2) : -1);
+                 lbW > 0 ? lbX : -1, lbW > 0 ? lbY : -1,
+                 lbW > 0 ? lbW : -1, lbH > 0 ? lbH : -1);
         if (gridDraw) {
             dx11oceangrid::DrawCtx gc;
             gc.cbData = &cbLow; gc.cbSize = sizeof(cbLow);
@@ -1041,6 +1074,7 @@ void frame() {
             gc.shoreSrv = srvs[10]; gc.deformSrv = srvs[11];
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = s_lowW; gc.h = s_lowH;   // 低RT (draw用当前绑定=低RTV)
+            gc.rtv = s_lowRtv;              // #2406 目标RT=低RT (DSV随gc.w/h匹配)
             gc.wireframe = p.oceanWireframe;
             dx11oceangrid::draw(gc);
         }
