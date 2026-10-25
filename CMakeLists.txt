@@ -853,6 +853,8 @@ add_executable(fcc WIN32
     src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp
     src/color_popup.cpp
+    # 插件/扩展单独付费(独立于src/pay主体通道; 注册表记录+声明表+付费对话框)
+    src/ext_pay.cpp
     # #1954: --gen-thumb 无头缩略图生成（资源管理器 Shell 扩展后端）
     src/thumb_gen_cli.cpp
 )

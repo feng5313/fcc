@@ -34,6 +34,7 @@
 #include "str_convert.h"
 #include "crash_report.h"  // ghAuthToken(GitHub PAT, 已配置时提升匿名限流)
 #include "hot_reload.h"    // unloadExtensionPackage(删除后运行期清场; #2059)
+#include "ext_pay.h"       // 付费声明解析/登记(仓库根 fcc_market.json)
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -141,6 +142,47 @@ bool startsWithAnyPrefix(const std::string& name) {
     for (auto* p : kPrefixes)
         if (startsWithCI(name, p)) return true;
     return false;
+}
+
+// ---- raw.githubusercontent 拉文件(付费清单; CDN 不占 API 限额) ----
+// 候选: [raw直连, gh-proxy镜像] × [默认代理, 绕代理(仅配置了代理时)];
+// 全失败返回空串。
+std::string fetchRawFile(const std::string& fullName, const std::string& branch,
+                         const std::string& path) {
+    if (fullName.empty() || branch.empty() || path.empty()) return "";
+    std::string urlDirect = "https://raw.githubusercontent.com/" + fullName +
+                            "/" + branch + "/" + path;
+    std::string urlMirror = "https://gh-proxy.com/" + urlDirect;
+    const char* urls[] = {urlDirect.c_str(), urlMirror.c_str()};
+    const bool hasProxy = net::systemProxyConfigured();
+    for (int round = 0; round < 2; round++) {
+        bool noProxy = hasProxy && round == 1;
+        if (round == 1 && !hasProxy) break;
+        for (auto* u : urls) {
+            net::HttpResult r = net::get(u, {}, 10000, nullptr, noProxy);
+            if (r.ok() && !r.body.empty()) return r.body;
+        }
+    }
+    return "";
+}
+
+// 付费声明拉取并并入搜索结果(失败=按免费显示; paid 时登记声明表,
+// 付费对话框/列表入口共用内存兜底)
+void fetchDeclOne(Repo& r) {
+    r.declFetched = true;
+    std::string body = fetchRawFile(r.fullName, r.branch, "fcc_market.json");
+    if (body.empty()) return;
+    extpay::Decl d;
+    if (!extpay::parseDecl(body, d)) return;
+    r.paid = d.paid;
+    r.price = d.price;
+    r.trialDays = d.trialDays;
+    r.payUrl = d.payUrl;
+    r.payId = d.id;
+    if (d.paid) {
+        std::string id = d.id.empty() ? r.name : d.id;
+        extpay::setDecl(id, d);
+    }
 }
 
 // ---- URL/字符串 → "owner/repo" ----
@@ -637,6 +679,18 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
         fs::path dstDir = base / "plugins";
         int nDll = 0, nNew = 0;
         std::vector<fs::path> written;  // 已落盘文件(取消时回滚清理)
+        // 付费清单(仓库根 fcc_market.json) → 每个插件dll一份
+        // plugins/<dll去扩展名>.market.json(列表/付费对话框读取源)
+        std::string declJson;
+        for (auto& it : items) {
+            if (it.rel != "fcc_market.json") continue;
+            std::vector<uint8_t> d =
+                zipExtractFile(zipBuf.data(), zipBuf.size(), *it.e);
+            declJson.assign(d.begin(), d.end());
+            break;
+        }
+        extpay::Decl declParsed;
+        bool declOk = !declJson.empty() && extpay::parseDecl(declJson, declParsed);
         for (auto& it : items) {
             if (cancel && cancel->load(std::memory_order_relaxed)) {
                 for (auto& w : written) fs::remove(w, std::error_code{});
@@ -661,6 +715,21 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                 pendingOut = true;
             }
             manifest.push_back("plugins/" + fn);  // 记最终名(.new重启换名)
+            // 付费清单跟随落盘(收费项登记声明表, 记账id=dll主名)
+            if (declOk) {
+                std::string stem = fn;
+                if (stem.size() > 4 &&
+                    _stricmp(stem.c_str() + stem.size() - 4, ".dll") == 0)
+                    stem.resize(stem.size() - 4);
+                std::vector<uint8_t> dj(declJson.begin(), declJson.end());
+                if (writeFileResilient(dstDir / fcc::utf8ToPath(stem +
+                                                                 ".market.json"),
+                                       dj, false) == 0)
+                    manifest.push_back("plugins/" + stem + ".market.json");
+                extpay::Decl d2 = declParsed;
+                d2.id = stem;
+                extpay::setDecl(stem, d2);
+            }
         }
         if (nDll == 0) return "仓库中未找到 DLL(插件需含 *.dll)";
         msgOut = pendingOut
@@ -761,6 +830,26 @@ void searchWorker() {
                                  return a.fullName == b.fullName;
                              }),
                  merged.end());
+    // 付费声明: 逐仓库并发拉取 raw 清单(6并发; 单仓库失败不影响其余)
+    {
+        std::atomic<size_t> idx{0};
+        auto declWorker = [&]() {
+            for (;;) {
+                size_t i = idx.fetch_add(1, std::memory_order_relaxed);
+                if (i >= merged.size()) break;
+                try {
+                    fetchDeclOne(merged[i]);
+                } catch (...) {
+                    merged[i].declFetched = true;
+                }
+            }
+        };
+        int nth = (int)std::min<size_t>(6, std::max<size_t>(1, merged.size()));
+        std::vector<std::thread> ths;
+        ths.reserve((size_t)nth);
+        for (int i = 0; i < nth; i++) ths.emplace_back(declWorker);
+        for (auto& t : ths) t.join();
+    }
     std::lock_guard<std::mutex> lk(g_searchMx);
     if (anyOk) {
         g_searchRepos = std::move(merged);

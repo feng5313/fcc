@@ -71,6 +71,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include <nlohmann/json.hpp>
 #include "fpk.h"             // 扩展页: vfsListDir枚举扩展包(磁盘+fpk内置)
 #include "plugin_market.h"   // 扩展页: GitHub 搜索/下载安装/更新检测
+#include "ext_pay.h"         // 扩展页: 插件/扩展付费声明与付费入口
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -5412,6 +5413,60 @@ void renderSettingsWindow() {
           ImGui::SameLine();
           ImGui::TextDisabled("%s%s", bOrder >= 0 ? _("[内置] ") : "",
                               dllName.c_str());
+          // 付费入口(插件单独收费): plugins/<dll主名>.market.json 声明 →
+          // 状态徽章 + [付费]按钮(同扩展; 内置插件不参与)
+          if (bOrder < 0) {
+            static std::map<std::string, std::pair<double, bool>> s_plgPayCache;
+            static std::map<std::string, extpay::Decl> s_plgPayData;
+            std::string stem = dllName;
+            if (stem.size() > 4 &&
+                _stricmp(stem.c_str() + stem.size() - 4, ".dll") == 0)
+              stem.resize(stem.size() - 4);
+            bool paidFlag = false;
+            extpay::Decl d;
+            auto cit = s_plgPayCache.find(dllName);
+            if (cit != s_plgPayCache.end() &&
+                ImGui::GetTime() - cit->second.first < 5.0) {
+              paidFlag = cit->second.second;
+              if (paidFlag) d = s_plgPayData[dllName];
+            } else {
+              bool has = extpay::getDecl(stem, d);
+              if (!has &&
+                  extpay::loadDeclFile("plugins/" + stem + ".market.json"))
+                has = extpay::getDecl(stem, d);
+              paidFlag = has && d.paid;
+              s_plgPayData[dllName] = d;
+              s_plgPayCache[dllName] = {ImGui::GetTime(), paidFlag};
+            }
+            if (paidFlag) {
+              std::string payId = d.id.empty() ? stem : d.id;
+              extpay::Info pi = extpay::query(payId);
+              if (!pi.has)
+                extpay::beginTrial(payId, std::max(30, d.trialDays));
+              else
+                pi = extpay::query(payId);
+              ImGui::SameLine();
+              if (pi.paid) {
+                ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1), "%s",
+                                   _("已付费"));
+              } else if (extpay::trialExpired(pi)) {
+                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1), "%s",
+                                   _("试用已过期"));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(
+                        (std::string(_("付费")) + "##payplug_" + dllName)
+                            .c_str()))
+                  extpay::requestDialog(payId);
+              } else {
+                ImGui::Text(_("试用剩余%d天"), extpay::trialLeftDays(pi));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(
+                        (std::string(_("付费")) + "##payplug_" + dllName)
+                            .c_str()))
+                  extpay::requestDialog(payId);
+              }
+            }
+          }
           // 非内置: 本地目录→[取消](移除注册, 本地文件不动); 普通安装→[删除]
           if (bOrder < 0) {
             ImGui::SameLine();
@@ -5586,6 +5641,10 @@ void renderSettingsWindow() {
         // 命中的包行尾亮[更新]
         market::checkUpdatesAsync();
         auto updPkgs = market::updatesSnap();
+        // 付费声明缓存(pkg → [时刻, 是否收费] + 声明数据): 5s 刷新,
+        // 免去每帧读磁盘清单; 数据源=内存声明表(搜索/安装登记) → 磁盘清单
+        static std::map<std::string, std::pair<double, bool>> s_extPayCache;
+        static std::map<std::string, extpay::Decl> s_extPayData;
         for (auto& row : pkgs) {
           const std::string& pkg = row.name;
           bool builtin = row.builtin;
@@ -5668,6 +5727,55 @@ void renderSettingsWindow() {
                 "%s%s",
                 builtin ? _("[内置] ") : (row.fromLocal ? _("[本地] ") : ""),
                 rel.c_str());
+          }
+          // 付费入口(插件/扩展单独收费): 包内 fcc_market.json 声明 →
+          // 状态徽章(试用剩余N天/试用已过期/已付费) + [付费]按钮(弹出
+          // 付费对话框)。无记录收费项惰性开始试用(保底30天 — 手动安装
+          // 的收费扩展也必须可试用1个月)。内置(fpk)包不参与。
+          if (!builtin && !row.isBuiltinLua) {
+            std::string declRel = row.fromLocal
+                ? (row.dir + "\\fcc_market.json")
+                : ("extensions/" + pkg + "/fcc_market.json");
+            bool paidFlag = false;
+            extpay::Decl d;
+            auto cit = s_extPayCache.find(pkg);
+            if (cit != s_extPayCache.end() &&
+                ImGui::GetTime() - cit->second.first < 5.0) {
+              paidFlag = cit->second.second;
+              if (paidFlag) d = s_extPayData[pkg];
+            } else {
+              bool has = extpay::getDecl(pkg, d);
+              if (!has && extpay::loadDeclFile(declRel)) has = extpay::getDecl(pkg, d);
+              paidFlag = has && d.paid;
+              s_extPayData[pkg] = d;
+              s_extPayCache[pkg] = {ImGui::GetTime(), paidFlag};
+            }
+            if (paidFlag) {
+              std::string payId = d.id.empty() ? pkg : d.id;
+              extpay::Info pi = extpay::query(payId);
+              if (!pi.has)
+                extpay::beginTrial(payId, std::max(30, d.trialDays));
+              else
+                pi = extpay::query(payId);
+              ImGui::SameLine();
+              if (pi.paid) {
+                ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1), "%s",
+                                   _("已付费"));
+              } else if (extpay::trialExpired(pi)) {
+                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1), "%s",
+                                   _("试用已过期"));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(
+                        (std::string(_("付费")) + "##pay_" + pkg).c_str()))
+                  extpay::requestDialog(payId);
+              } else {
+                ImGui::Text(_("试用剩余%d天"), extpay::trialLeftDays(pi));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(
+                        (std::string(_("付费")) + "##pay_" + pkg).c_str()))
+                  extpay::requestDialog(payId);
+              }
+            }
           }
           // 有新版本: 行尾亮[更新](点击=重新下载安装, g_updPkgs 只有
           // 市场安装的包 — 本地目录/内置无标记不会命中)
@@ -5871,15 +5979,30 @@ void renderSettingsWindow() {
             if (ImGui::BeginChild("##mktList", ImVec2(-1, listH), true)) {
               for (auto* pr : visible) {
                 const market::Repo& r = *pr;
+                // 付费声明(搜索时拉取; 记账id=清单id或仓库名): 未付费收费项
+                // → [试用]按钮+价格标签; 已付费/免费 → [下载](风主令)
+                const std::string payId =
+                    r.payId.empty() ? r.name : r.payId;
+                extpay::Info payInfo;
+                if (r.paid) payInfo = extpay::query(payId);
+                const bool trialBtn = r.paid && !payInfo.paid;
+                const char* dlLabel = trialBtn ? _("试用") : _("下载");
                 ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.3f, 1), "\u2605%d",
                                    r.stars);
                 ImGui::SameLine();
-                // 名称+描述(右侧预留 详情/下载 按钮宽度, 描述自动换行)
+                // 名称+描述(右侧预留 价格标签/详情/下载 按钮宽度, 描述自动换行)
+                float priceW = 0.0f;
+                std::string priceTag;
+                if (r.paid && !r.price.empty()) {
+                  priceTag = std::string(_("付费")) + " " + r.price;
+                  priceW = ImGui::CalcTextSize(priceTag.c_str()).x +
+                           ImGui::GetStyle().ItemSpacing.x;
+                }
                 float btnsW =
                     ImGui::CalcTextSize(_("详情")).x +
-                    ImGui::CalcTextSize(_("下载")).x +
+                    ImGui::CalcTextSize(dlLabel).x +
                     ImGui::GetStyle().FramePadding.x * 4.0f +
-                    ImGui::GetStyle().ItemSpacing.x * 3.0f;
+                    ImGui::GetStyle().ItemSpacing.x * 3.0f + priceW;
                 std::string line = r.fullName;
                 if (!r.description.empty()) line += " — " + r.description;
                 // fcc-extension-* 染蓝区分插件(黄白)
@@ -5892,16 +6015,23 @@ void renderSettingsWindow() {
                                        btnsW);
                 ImGui::TextColored(nameCol, "%s", line.c_str());
                 ImGui::PopTextWrapPos();
-                // 右对齐 [详情][下载]: 锚点须预留两按钮全宽, 否则[下载]被裁剪
+                // 右对齐 [价格][详情][下载/试用]: 锚点须预留全宽, 否则被裁剪
                 {
                   float detBtnW = ImGui::CalcTextSize(_("详情")).x +
                                   ImGui::GetStyle().FramePadding.x * 2.0f;
-                  float dlBtnW = ImGui::CalcTextSize(_("下载")).x +
+                  float dlBtnW = ImGui::CalcTextSize(dlLabel).x +
                                  ImGui::GetStyle().FramePadding.x * 2.0f;
                   ImGui::SameLine();
                   ImGui::SetCursorPosX(
                       ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
-                      detBtnW - ImGui::GetStyle().ItemSpacing.x - dlBtnW);
+                      detBtnW - dlBtnW -
+                      ImGui::GetStyle().ItemSpacing.x * 2.0f - priceW);
+                }
+                // 价格标签(收费项): 橙色"付费 ¥xx"
+                if (!priceTag.empty()) {
+                  ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1), "%s",
+                                     priceTag.c_str());
+                  ImGui::SameLine();
                 }
                 // 详情 = 浏览器打开项目主页(GitHub API 限流无关, 稳定)
                 if (ImGui::SmallButton(
@@ -5914,20 +6044,30 @@ void renderSettingsWindow() {
                                 fcc::utf8ToWide(url).c_str(), nullptr,
                                 nullptr, SW_SHOWNORMAL);
                 }
-                // 下载(#9355): 点击即入列表(伪行/任务行); 单任务串行,
-                // 进行中禁用防无效点击
+                // 下载/试用(#9355): 点击即入列表(伪行/任务行); 单任务串行,
+                // 进行中禁用防无效点击。收费未付费 → [试用](记录试用期起点,
+                // 保底30天)后下载; 已付费/免费 → [下载]
                 ImGui::SameLine();
                 ImGui::BeginDisabled(dlActive);
                 if (ImGui::SmallButton(
-                        (std::string(_("下载")) + "##dl_" + r.fullName)
+                        (std::string(dlLabel) + "##dl_" + r.fullName)
                             .c_str())) {
                   // 搜索结果自带默认分支 → 跳过元信息API查询(慢网络省数分钟)
+                  if (trialBtn)
+                    extpay::beginTrial(payId, std::max(30, r.trialDays));
                   market::downloadAsync(r.fullName, r.branch);
                 }
                 ImGui::EndDisabled();
               }
             }
             ImGui::EndChild();
+            // 风险提示(风主令): 搜索结果列表下方(仅有结果时显示)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.6f, 0.6f, 0.6f, 1));
+            ImGui::TextWrapped(
+                "%s",
+                _("第三方 插件/扩展 的行为不受本软件完全控制，下载前需充分"
+                  "了解风险并承担下载使用的一切后果。"));
+            ImGui::PopStyleColor();
           }
         }
 
@@ -6186,8 +6326,10 @@ void renderSettingsWindow() {
       // 语义全在密文模块)。「反馈与贡献」区块（token 管理 + 加星支持）已按
       // 作者要求移除（2026-10-20）；token 配置入口在崩溃报告窗口内嵌区。
       // 崩溃报告 UI 在独立窗口。非 GitHub 版不编译 → 关于页无此区块。
+      // 安装程序版不显示（风主令: 安装向导场景无付费语义）。
 #ifdef GITHUB
-      pay::renderAboutPaySection();
+      if (!selfinst::g_installerMode)
+        pay::renderAboutPaySection();
 #endif
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，

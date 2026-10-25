@@ -40,6 +40,13 @@ struct Repo {
     std::string branch;      // default_branch("main"/"master"/...)
     std::string htmlUrl;     // 浏览器页
     std::string updatedAt;   // ISO 日期
+    // ---- 付费声明(搜索后并发拉取仓库根 fcc_market.json; 失败=免费显示) ----
+    bool declFetched = false;    // 已尝试拉取清单
+    bool paid = false;           // 收费
+    std::string price;           // 价格展示串("¥12")
+    int trialDays = 30;          // 声明试用期天数(保底30在 extpay 侧执行)
+    std::string payUrl;          // 付费页面(作者收款页)
+    std::string payId;           // 清单自定义记账id(空=name)
 };
 
 enum class SearchSt { Idle, Searching, Done, Failed };
