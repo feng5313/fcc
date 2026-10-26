@@ -1,6 +1,9 @@
 # 风吹吹（FCC） 风景，须有风！
 # Fan See See (FCC) — A landscape needs wind!
 
+> **开发中，限时免费。** 当前版本不向用户计费。
+> **Under development, free for a limited time.** Current versions do not bill users.
+
 在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。
 
 Add a touch of wind to your cherished landscape photos and bring those vivid

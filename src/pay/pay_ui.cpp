@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "pay_core.h"
 #include "pay_channel.h"
@@ -68,6 +69,11 @@ bool dispatchOutcome(TransferOutcome oc) {
     if (oc == TransferOutcome::Ok) {
         g_payDlg.stage = applyPlanPayment(g_payDlg.plan) ? DlgStage::Ok
                                                          : DlgStage::Fail;
+        // #11336 主动流程落账成功 → 同步更新订单账本（无登记则静默忽略）
+        if (g_payDlg.stage == DlgStage::Ok) {
+            const std::string no = channel::liveInfo().outTradeNo;
+            if (!no.empty()) orderMarkSettled(no.c_str());
+        }
     } else if (oc == TransferOutcome::Fail || oc == TransferOutcome::Timeout) {
         g_payDlg.credited = recordChannelFailure();  // 单次真实故障 → 豁免（不再×3）
         g_payDlg.stage = DlgStage::Fail;
@@ -389,6 +395,37 @@ std::string moneyFor(int kind, uint64_t cents) {
     return std::string(currencySymbolFor(kind)) + formatCents(cents);
 }
 
+// #11336 关于页状态行：付费状态（每笔成功支付一行，明细=金额·通道·日期）+
+// 计费状态（常显：永久停止/暂停剩余天数/限时免费不计费/正常计费，对齐 LICENSE 术语）
+// #11343 风主令：本函数每帧在渲染线程调用，只读内存快照，账本注册表 I/O 全在后台
+void renderPayStatusLines() {
+    std::vector<OrderRec> all;
+    ledgerSnapshot(all);
+    for (const auto& r : all) {
+        if (r.status != 1) continue;
+        std::string detail = moneyFor(r.channel, r.amountCents);
+        detail += " \xc2\xb7 ";
+        detail += r.channel == 0 ? _("pay.channel_alipay") : _("pay.channel_paypal");
+        detail += " \xc2\xb7 ";
+        detail += ftToDateStr(r.createdFt);
+        ImGui::Text(_("pay.status_paid"), detail.c_str());
+    }
+    const char* bs;
+    switch (billingStatusRank()) {
+        case 0: bs = _("pay.billing_perm"); break;
+        case 1: {
+            static char buf[96];
+            snprintf(buf, sizeof(buf), _("pay.billing_paused"),
+                     (unsigned long long)pauseDaysRemaining());
+            bs = buf;
+            break;
+        }
+        case 2: bs = _("pay.billing_free"); break;
+        default: bs = _("pay.billing_normal"); break;
+    }
+    ImGui::Text(_("pay.status_billing"), bs);
+}
+
 void renderAboutPaySection() {
     ensureEnvRegistered();
     uint64_t days = daysUsed();
@@ -400,6 +437,7 @@ void renderAboutPaySection() {
     ImGui::Dummy(ImVec2(0, 4));
     ImGui::TextColored(getAccentColor(), "%s", _("pay.title"));
     ImGui::Text(_("pay.used_for"), y, m, d);
+    renderPayStatusLines();
     if (ImGui::Button(_("pay.pay_now"), ImVec2(dpi(150.0f), 0))) payDlgOpen();
 }
 
@@ -508,6 +546,10 @@ void renderPayDialogWindow() {
             if (disp > avail) disp = avail;
             float cell = disp / (float)li.qrSide;
             ImVec2 p0 = ImGui::GetCursorScreenPos();
+            float cw = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+            float ox = (cw - disp) * 0.5f;  // #11336 风主令：二维码居中显示
+            if (ox < 0.f) ox = 0.f;
+            p0.x += ox;
             ImDrawList* dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(p0, ImVec2(p0.x + disp, p0.y + disp),
                               IM_COL32(255, 255, 255, 255));
@@ -522,7 +564,7 @@ void renderPayDialogWindow() {
                         IM_COL32(0, 0, 0, 255));
                 }
             }
-            ImGui::Dummy(ImVec2(disp, disp));
+            ImGui::Dummy(ImVec2(disp + ox * 2.0f, disp));
             ImGui::Text("%s", _("pay.qr_hint"));
         } else if (li.kind == 1 && !li.approveUrl.empty()) {
             ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);

@@ -624,6 +624,19 @@ if(WIN32)
     endif()
     target_link_libraries(paycrypt PRIVATE bcrypt)
 
+    # #2413(风主令): Release 运行期自校验封印工具 — 在 PE 图像段末尾追加
+    # MD5 封印块(seal, POST_BUILD 调用, 非 Release 配置参数门控跳过) /
+    # 校验(check)。运行期校验代码见 src/self_seal.h, 链路:
+    # fcc/fcc_cli/installer_stub/卸载器 封印 → stub 字节嵌入 fcc.exe →
+    # makeInstaller 按基础 exe 大小透传 → 安装程序/分享程序携有效封印。
+    add_executable(selfseal tools/selfseal.cpp)
+    if(MSVC)
+        set_target_properties(selfseal PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(selfseal PRIVATE /utf-8 /W3)
+    endif()
+    target_include_directories(selfseal PRIVATE src)
+    target_link_libraries(selfseal PRIVATE bcrypt)
+
     set(PAY_DEC_DIR "${CMAKE_CURRENT_BINARY_DIR}/pay")
     file(MAKE_DIRECTORY "${PAY_DEC_DIR}")
     set(PAY_STUB_H "${CMAKE_CURRENT_SOURCE_DIR}/src/pay/pay_stub.h")
@@ -841,6 +854,8 @@ add_executable(fcc WIN32
      # #2304: 截屏录屏 — 硬件编码插件懒加载门面(录屏状态机/截图)
      src/capture_recorder.cpp
      src/capture_panel.cpp
+     # #2410: 制作/运行分享程序(安装程序尾部 share/ 挂载媒体+特效)
+     src/share_program.cpp
     # P7 版本兼容管理（docs/pay.md §4.7）：fcc.json/.fcc.json/FCP/Lua 版本迁移链
     # （明文白名单纯迁移框架，无金额语义；纯逻辑仅依赖 nlohmann/json）
     src/compat.cpp
@@ -1091,6 +1106,14 @@ if(WIN32)
         DEPENDS installer_stub "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_stub_bytes.py"
         COMMENT "Embedding installer stub bytes"
         VERBATIM)
+    # #2413(风主令): stub 先封印再嵌入 — 目标级依赖保证 POST_BUILD 封印
+    # 先于 gen_stub_bytes 执行; 运行期 stub 自校验(安装/分享程序外壳)。
+    add_dependencies(installer_stub selfseal)
+    target_compile_definitions(installer_stub PRIVATE $<$<CONFIG:Release>:FCC_SELF_SEAL=1>)
+    add_custom_command(TARGET installer_stub POST_BUILD
+        COMMAND "$<TARGET_FILE:selfseal>" seal "$<TARGET_FILE:installer_stub>" $<CONFIG>
+        COMMENT "Self-sealing installer_stub.exe (MD5, $<CONFIG>)"
+        VERBATIM)
     target_sources(fcc PRIVATE
         src/setup_zip.cpp
         ${_fcc_miniz_srcs}
@@ -1148,6 +1171,17 @@ if(WIN32)
     endif()
 endif()
 
+# #2413(风主令): Release 运行期自校验 — fcc.exe 链接后封印(MD5 代码段)。
+# stub(installer_stub) 先于本目标封印并嵌入(gen_stub_bytes 目标级依赖
+# 保证 POST_BUILD 先跑); FCC_SELF_SEAL 仅 Release 定义 → Debug/RelWithDebInfo
+# 不封印不校验。
+add_dependencies(fcc selfseal)
+target_compile_definitions(fcc PRIVATE $<$<CONFIG:Release>:FCC_SELF_SEAL=1>)
+add_custom_command(TARGET fcc POST_BUILD
+    COMMAND "$<TARGET_FILE:selfseal>" seal "$<TARGET_FILE:fcc>" $<CONFIG>
+    COMMENT "Self-sealing fcc.exe (MD5, $<CONFIG>)"
+    VERBATIM)
+
 # ============================================================================
 # fcc_cli: 命令行代理（CONSOLE 子系统）
 #   与 fcc.exe 同目录，将命令行参数传递给 fcc.exe，
@@ -1165,6 +1199,14 @@ if(MSVC)
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:EXPORTS>"
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:LINES>")
 endif()
+
+# #2413(风主令): fcc_cli.exe 链接后封印 + Release 运行期自校验
+add_dependencies(fcc_cli selfseal)
+target_compile_definitions(fcc_cli PRIVATE $<$<CONFIG:Release>:FCC_SELF_SEAL=1>)
+add_custom_command(TARGET fcc_cli POST_BUILD
+    COMMAND "$<TARGET_FILE:selfseal>" seal "$<TARGET_FILE:fcc_cli>" $<CONFIG>
+    COMMENT "Self-sealing fcc_cli.exe (MD5, $<CONFIG>)"
+    VERBATIM)
 
 # ============================================================================
 # FccThumb.dll: Windows 资源管理器缩略图 Shell 扩展 (#1954)
@@ -1353,14 +1395,18 @@ endif()
             -DFCC_RC=${CMAKE_RC_COMPILER}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/src/gen_icon_rc.cmake
         COMMAND "${CMAKE_C_COMPILER}"
-            /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
+            /nologo /O2 /MT /W3 /utf-8 /EHsc /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
+            /DFCC_SELF_SEAL
+            /I"${CMAKE_CURRENT_SOURCE_DIR}/src"
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_uninstaller.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_uninst_icon.res"
             /link /out:"${INSTALLER_STAGING_DIR}/uninstall.exe"
             /SUBSYSTEM:WINDOWS
             user32.lib shell32.lib ole32.lib advapi32.lib
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_uninstaller.cpp"
+        # #2413(风主令): 卸载器仅随安装包(Release 产物)构建 — 恒封印+自校验
+        COMMAND "$<TARGET_FILE:selfseal>" seal "${INSTALLER_STAGING_DIR}/uninstall.exe" Release
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_uninstaller.cpp" selfseal
         COMMENT "Building uninstaller EXE"
         VERBATIM
     )

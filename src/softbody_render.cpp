@@ -27,6 +27,8 @@
 #include "main_dispatch.h"   // fcc::mainThreadPost (#2217: initGPU设备Create*归主线程)
 // 快速渲染模式标志 (dx11_context.cpp)
 extern bool g_fastRenderMode;
+#include "self_installer.h"  // g_installerMode (#11319 安装/分享版延迟布料预热)
+#include "share_program.h"   // fxGenBegin/End (#11319 busy"正在生成特效")
 #endif
 
 #include "platform_time.h"
@@ -234,16 +236,41 @@ bool isForceCPUSoftBody() {
 #endif
 }
 
+// GPU 预热线程体(启动预热与延迟 warmup 共用): precompile(纯D3DCompile
+// 写磁盘缓存) + initGPU 投递主线程。分享模式包裹 fxGen busy 提示(#11319)。
+static void softbodyGpuWarmupThread() {
+  if (selfinst::g_shareMode) shareprog::fxGenBegin();
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+  sbgpu::precompileShaders();   // 纯D3DCompile写磁盘缓存(任意线程安全)
+  fcc::mainThreadPost([]() {
+    if (sbgpu::initGPU()) {
+      s_useGPU.store(true, std::memory_order_release);
+      dbgPrint("[布料渲染] GPU Compute Shader 模式 (主线程初始化完成)\n");
+    } else {
+      dbgPrint("[布料渲染] GPU初始化失败\n");
+    }
+  });
+  if (selfinst::g_shareMode) shareprog::fxGenEnd();
+}
+
 void initSoftBodyRender() {
   if (s_initialized)
     return;
-  s_initialized = true;
   // srand已在main()入口通过高精度时间种子初始化，此处不再重复
 #ifdef FCC_USE_DX11
   if (s_forceCPU) {
+    s_initialized = true;
     dbgPrint("[布料渲染] CPU模式 (--cpu 强制)\n");
     return;
   }
+  // (#11319风主令) 安装/分享程序版: 不无脑预热布料 shader — 延迟到
+  // sidecar 解析确认内容含布料特效再生成(warmupSoftBodyIfDeferred,
+  // 与出图并行不卡启动); 开发/已安装版保持启动即后台预热。
+  if (selfinst::g_installerMode) {
+    dbgPrint("[布料渲染] 安装/分享程序版: 布料预热延迟(内容含布料特效时生成)\n");
+    return;   // 不置 s_initialized — warmup 时再启动
+  }
+  s_initialized = true;
   // 异步初始化GPU：后台线程只做纯D3DCompile预热磁盘缓存(#2217/#2228
   // 铁律: Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径,
   // 实锤nvwgf2umx驱动线程C0000005 — 旧版后台initGPU在init线程
@@ -256,20 +283,20 @@ void initSoftBodyRender() {
   // 历史~30ms恶化到必超时500ms的根因; ②本函数已提前到main入口tStart后
   // 调用(与D3D设备创建1.4s窗口并行, precompileShaders纯D3DCompile无
   // 设备/无shaderMgr依赖), 启动等待循环泵mainThreadPump执行initGPU。
-  std::thread([]() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    sbgpu::precompileShaders();   // 纯D3DCompile写磁盘缓存(任意线程安全)
-    fcc::mainThreadPost([]() {
-      if (sbgpu::initGPU()) {
-        s_useGPU.store(true, std::memory_order_release);
-        dbgPrint("[布料渲染] GPU Compute Shader 模式 (主线程初始化完成)\n");
-      } else {
-        dbgPrint("[布料渲染] GPU初始化失败\n");
-      }
-    });
-  }).detach();
+  std::thread(softbodyGpuWarmupThread).detach();
 #else
+  s_initialized = true;
   dbgPrint("[布料渲染] CPU模式 (非DX11)\n");
+#endif
+}
+
+void warmupSoftBodyIfDeferred() {
+#ifdef FCC_USE_DX11
+  if (s_initialized || s_forceCPU || !selfinst::g_installerMode)
+    return;   // 已启动 / CPU 模式 / 开发版(initSoftBodyRender 已预热)
+  s_initialized = true;
+  dbgPrint("[布料渲染] 延迟预热启动 (内容含布料特效)\n");
+  std::thread(softbodyGpuWarmupThread).detach();
 #endif
 }
 
@@ -1049,8 +1076,9 @@ void updateSoftBody(float dt) {
     double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       float magnitude = (g_config.windForceMin +
-                        (g_config.windForceMax - g_config.windForceMin) *
-                            ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
+                         (g_config.windForceMax - g_config.windForceMin) *
+                             ((float)rand() / (float)RAND_MAX)) *
+                        g_config.forceFactor * g_config.windStrength;
       float dirX, dirY;
       if (g_config.windDirection < 0.0f) {
         // -1=随机
@@ -1686,8 +1714,9 @@ float getBreezeEmitMult() {
   float fy = s_breezeForceY;
   float mag = sqrtf(fx * fx + fy * fy);
   if (mag < 1e-8f) return 1.0f;
-  // 峰值 = 配置力度最大 × forceFactor (包络=1 时)
-  float peak = g_config.windForceMax * g_config.forceFactor;
+  // 峰值 = 配置力度最大 × forceFactor × windStrength (包络=1 时)
+  float peak = g_config.windForceMax * g_config.forceFactor *
+               g_config.windStrength;
   if (peak < 1e-8f) return 1.0f;
   float t = mag / peak;
   if (t < 0.0f) t = 0.0f;

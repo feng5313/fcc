@@ -202,6 +202,7 @@ void KeyBindSystem::initDefaults() {
       {"force_hot_reload", "强制扫描热重载(Shader/Lua/扩展)", "显示", false},
       {"screenshot", "截屏(视频模式=截帧/非视频=渲染FB)", "显示", false},
       {"toggle_capture_panel", "截屏录屏设置面板", "显示", false},
+      {"make_share_program", "制作分享程序", "显示", false},
       {"toggle_recording", "录屏(开始/结束切换)", "显示", false},
       {"start_recording", "开始录屏", "显示", false},
       {"stop_recording", "停止录屏", "显示", false},
@@ -448,6 +449,10 @@ void KeyBindSystem::initDefaults() {
       // Settings 默认键(可改绑): F10 (#10882: 录屏F8/设置F10互换, F9=截屏录屏面板)
       {BindInputType::Keyboard, GLFW_KEY_F10, BIND_MOD_NONE, "toggle_settings",
        "F10"},
+
+      // #2410 制作分享程序(默认 Alt+S, 可在键鼠设置改绑)
+      {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_ALT, "make_share_program",
+       "Alt+S"},
 
       // Debug / AI
       {BindInputType::Keyboard, GLFW_KEY_F5, BIND_MOD_NONE,

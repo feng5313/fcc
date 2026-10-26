@@ -684,7 +684,8 @@ static json physicsParamsToJson(const PhysicsParams& p) {
         {"intervalMin", p.windIntervalMin}, {"intervalMax", p.windIntervalMax},
         {"forceMin", p.windForceMin}, {"forceMax", p.windForceMax},
         {"duration", p.windDuration}, {"direction", p.windDirection},
-        {"wavelength", p.windWavelength}, {"frequency", p.windFrequency}};
+        {"wavelength", p.windWavelength}, {"frequency", p.windFrequency},
+        {"strength", p.windStrength}};
     j["airwave"] = {
         {"active", p.airwaveActive}, {"volume", p.airwaveVolume},
         {"duration", p.airwaveDuration}, {"wavelength", p.airwaveWavelength},
@@ -746,6 +747,7 @@ static int physicsApplyFields(PhysicsParams& p, const json& args) {
     f("windForceMin", p.windForceMin); f("windForceMax", p.windForceMax);
     f("windDuration", p.windDuration); f("windDirection", p.windDirection);
     f("windWavelength", p.windWavelength); f("windFrequency", p.windFrequency);
+    f("windStrength", p.windStrength);
     b("airwaveActive", p.airwaveActive); f("airwaveVolume", p.airwaveVolume);
     f("airwaveDuration", p.airwaveDuration); f("airwaveWavelength", p.airwaveWavelength);
     f("airwaveFrequency", p.airwaveFrequency); f("airwaveBeatMult", p.airwaveBeatMult);

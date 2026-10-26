@@ -61,6 +61,20 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out);
 // 基础 exe 大小(= 原始 fcc.exe 字节数; 已安装版=文件大小)
 uint64_t baseExeSize();
 
+// 轻量安装版判定(#11317): 仅读自身末尾 40 字节 magic, 不加载 payload —
+// 崩溃处理器等内存敏感场景用; 正常路径用 isInstallerMode()。
+bool hasInstallerTrailerLight();
+
+// #2413: 尾部是否无效(末尾 FCCINST magic 命中但格式/CRC/ZIP/文件表任一
+// 校验失败)。Release 自校验(FCC_SELF_SEAL)据此判篡改拒绝运行; 其余构建
+// 沿用旧行为(降级为已安装版)。幂等(触发尾部解析)。
+bool tailInvalid();
+
+// (#11317风主令) 安装程序版运行期(非安装阶段)唯一可写根:
+// %TEMP%\fcc_installer (配置/崩溃产物/shader缓存/出厂图本地化)。
+// 幂等建目录; 失败返回空串(调用方回退原行为)。
+std::string installerTempRoot();
+
 // 尾部文件表是否含指定文件(如 "plugins/fcc_mpv_plugin.dll");
 // 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
 bool hasTailFile(const std::string& name);
@@ -69,9 +83,18 @@ bool hasTailFile(const std::string& name);
 // 找不到返回 false。供 fpk 解析/读取附加的 .fpk。
 bool fileBlob(const std::string& name, const uint8_t** data, uint64_t* size);
 
+// 条目名是否属于分享挂载数据(#2410): 前缀 "share/"(manifest/媒体/侧车/
+// bgm/封面)。分享程序 = 安装程序闭包 + share/* 条目; 安装(向导/静默)时
+// share/* 不提取不落盘, 重打包(makeInstaller)时旧 share/* 剔除不透传。
+inline bool isShareEntryName(const std::string& n) {
+    return n.size() > 6 && n.compare(0, 6, "share/") == 0;
+}
+
 // ── 安装程序生成: --installer <target> ────────────────────────────────────
 
 // 以"exe 目录"为安装源目录收集文件并生成安装程序到 target。
+// extraFiles(可选, #2410 制作分享程序): 追加注入尾部的内存条目
+// (名字约定 "share/*" — 见 isShareEntryName; makeWorker 组装)。
 // 收集策略:
 //   - 安装程序版自身(尾部已有文件表): 仅取尾部(其exe目录多为目的盘/下载
 //     目录, 全量收集会误打包无关文件; 尾部即当初打包的完整闭包)
@@ -95,7 +118,9 @@ bool fileBlob(const std::string& name, const uint8_t** data, uint64_t* size);
 // 返回空串=成功; 否则 UTF-8 错误消息。
 std::string makeInstaller(const std::string& targetPath,
                           const std::function<void(float)>& progress = {},
-                          bool cliCtx = false);
+                          bool cliCtx = false,
+                          const std::vector<std::pair<std::string,
+                              std::vector<uint8_t>>>* extraFiles = nullptr);
 
 // ── 运行期加载钩子(安装版全功能运行) ──────────────────────────────────────
 
@@ -124,6 +149,13 @@ bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit);
 
 // 安装程序版运行标志(main 启动时设置; 主界面据此叠加"安装"按钮)
 extern bool g_installerMode;
+
+// 分享程序运行标志(#2410, main 启动时由 shareprog::startupDetect 设置):
+// 安装程序版尾部含 share/ 挂载媒体 → 启动重定向到提取的图片/音乐,
+// 主界面右下角"安装"入口照常显示(附加"X"可隐藏)。
+extern bool g_shareMode;
+// 分享内容为音乐(需加载 mpv 插件; libmpv 缺失时本次先按演示图启动下载)
+extern bool g_shareMusic;
 
 // 静默安装(供 /S 参数): 无 UI 同步执行全部安装步骤(默认全选项),
 // 返回 0=成功。仅在安装程序版有效(已安装版返回错误码)。

@@ -416,6 +416,7 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   windDirection = cfg.windDirection;
   windWavelength = cfg.windWavelength;
   windFrequency = cfg.windFrequency;
+  windStrength = cfg.windStrength;
   // 效果开关 (#10838): 快照全局值(全局默认本体/切图恢复的来源)
   swActive = false;
   swCloth = cfg.clothEnabled;
@@ -456,6 +457,7 @@ void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
   cfg.windDirection = windDirection;
   cfg.windWavelength = windWavelength;
   cfg.windFrequency = windFrequency;
+  cfg.windStrength = windStrength;
 }
 
 void PhysicsParams::applyAirwaveToConfig(FccConfig &cfg) const {
@@ -561,6 +563,7 @@ std::string PhysicsParams::toJsonString() const {
   j["windDirection"] = round6(windDirection);
   j["windWavelength"] = round6(windWavelength);
   j["windFrequency"] = round6(windFrequency);
+  j["windStrength"] = round6(windStrength);
   // 声浪
   j["airwaveActive"] = airwaveActive;
   j["airwaveVolume"] = round6(airwaveVolume);
@@ -634,6 +637,7 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   windDirection = getF("windDirection", windDirection);
   windWavelength = getF("windWavelength", windWavelength);
   windFrequency = getF("windFrequency", windFrequency);
+  windStrength = getF("windStrength", windStrength);
   // 声浪
   airwaveActive = j.contains("airwaveActive") ? j["airwaveActive"].get<bool>() : false;
   airwaveVolume = getF("airwaveVolume", airwaveVolume);
@@ -1839,6 +1843,7 @@ static json buildImageJsonObj(
     p["windDirection"] = round6(ph.windDirection);
     p["windWavelength"] = round6(ph.windWavelength);
     p["windFrequency"] = round6(ph.windFrequency);
+    p["windStrength"] = round6(ph.windStrength);
     p["airwaveActive"] = ph.airwaveActive;
     p["airwaveVolume"] = round6(ph.airwaveVolume);
     p["airwaveDuration"] = round6(ph.airwaveDuration);
@@ -2105,6 +2110,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
         pp.windDirection = getF("windDirection", pp.windDirection);
         pp.windWavelength = getF("windWavelength", pp.windWavelength);
         pp.windFrequency = getF("windFrequency", pp.windFrequency);
+        pp.windStrength = getF("windStrength", pp.windStrength);
         pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
         pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
         pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
@@ -2376,6 +2382,7 @@ static std::string serializeSingleImage(
     p["windDirection"] = round6(physics->windDirection);
     p["windWavelength"] = round6(physics->windWavelength);
     p["windFrequency"] = round6(physics->windFrequency);
+    p["windStrength"] = round6(physics->windStrength);
     // 声浪 (元数据中也保存声浪参数)
     p["airwaveActive"] = physics->airwaveActive;
     p["airwaveVolume"] = round6(physics->airwaveVolume);
@@ -2611,6 +2618,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->windDirection = getF("windDirection", outPhysics->windDirection);
       outPhysics->windWavelength = getF("windWavelength", outPhysics->windWavelength);
       outPhysics->windFrequency = getF("windFrequency", outPhysics->windFrequency);
+      outPhysics->windStrength = getF("windStrength", outPhysics->windStrength);
       // 声浪 (元数据中的声浪参数)
       outPhysics->airwaveActive = p.contains("airwaveActive") ? p["airwaveActive"].get<bool>() : false;
       outPhysics->airwaveVolume = getF("airwaveVolume", outPhysics->airwaveVolume);

@@ -354,7 +354,6 @@ static const char* kDegradedUi =
 "void renderAboutPaySection() {}\n"
 "void renderBadgeAndDialogs(const ImDrawList*, float, float) {}\n"
 "void openPayDialog() {}\n"
-"void openFirstMonthGift() {}\n"
 "void dialogAction(const char*) {}\n"
 "}\n";
 

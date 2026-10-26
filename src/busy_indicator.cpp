@@ -11,6 +11,8 @@
 
 #ifdef _WIN32
 #include "plugins/plugin_host.h"  // plugins(): 插件扫描/mpv/lua/缩略图状态
+#include "share_program.h"        // shareprog::fxGenerating (#11319 分享特效生成)
+#include "self_installer.h"       // g_installerMode/g_shareMusic (#11324)
 #endif
 #ifdef FCC_USE_DX11
 #include "hot_reload.h"           // hotreload::status().inFlight（编译着色器）
@@ -64,7 +66,10 @@ std::string sampleExtras() {
 
 #ifdef _WIN32
     // B. 插件加载（启动扫描未结束 / mpv 异步加载中）
-    if (!plugins().pluginsScanned() || plugins().mpvLoading())
+    // (#11319/#11324) 安装/分享程序版图片模式有意跳过插件加载(非加载中)
+    // — 恒不就绪不等于在加载, 不得永久显示"正在加载插件"
+    if ((!plugins().pluginsScanned() || plugins().mpvLoading()) &&
+        !(selfinst::g_installerMode && !selfinst::g_shareMusic))
         return "正在加载插件...";
 
     // C. 扩展加载（lua worker 在飞任务）
@@ -113,6 +118,17 @@ static std::string computeText() {
         snprintf(buf, sizeof(buf), _("正在编译着色器... %s"), label.c_str());
         return buf;
     }
+
+#ifdef _WIN32
+    // (#11319) 分享程序特效生成在飞(冷缓存粒子init/布料warmup 编译) —
+    // 第1类(不可关): 让接收方明确"正在生成特效"而非卡死。
+    if (shareprog::fxGenerating())
+        return _("正在生成特效...");
+    // (#11330风主令) 分享制作/音乐组件下载状态行(进度/结果) — 替代toast,
+    // 与busy同位左下角持续显示(结果类限时自动消失)。
+    if (std::string ss = shareprog::statusText(); !ss.empty())
+        return ss;
+#endif
 
     // 第2类：受设置开关控制（默认关闭 → 不采样、不显示）
     if (!g_config.busyIndicatorExtras)
@@ -167,15 +183,16 @@ void draw() {
         return;
 
     const auto& v = g_viewer;
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    // (#风主令) BackgroundDrawList: 低于所有 ImGui 窗口/弹出面板(不遮挡),
+    // 与"安装/X"入口同层(图片为 D3D 底层渲染, 仍在图片之上)。
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
-    // 字号与内边距（参照付费角标样式 pay_ui.cpp renderBadgeOverlay）
+    // 字号(参照付费角标样式 pay_ui.cpp renderBadgeOverlay)
     const float fontPx = 16.0f;
-    const float pad = 8.0f;
     ImGui::PushFont(nullptr, fontPx);
     ImVec2 ts = ImGui::CalcTextSize(s_text.c_str());
-    float boxW = ts.x + pad * 2.0f;
-    float boxH = ts.y + pad * 2.0f;
+    float boxW = ts.x;
+    float boxH = ts.y;
 
     // 锚点：图片内容矩形左下角；无图片内容时贴屏幕左下角
     float ax, ay;   // 图片左下角坐标（badge 底边对齐、左边对齐）
@@ -205,11 +222,18 @@ void draw() {
     if (x + boxW > v.screenW - 4.0f) x = v.screenW - 4.0f - boxW;
     if (y + boxH > v.screenH - 4.0f) y = v.screenH - 4.0f - boxH;
 
-    // 黑底圆角 + 黄字
-    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + boxW, y + boxH),
-                      IM_COL32(0, 0, 0, 200), 4.0f);
-    dl->AddText(ImVec2(x + pad, y + pad), IM_COL32(255, 215, 0, 255),
-                s_text.c_str());
+    // (#风主令) 去黑色背景矩形 — 改"安装"文字同款黑边描边(8向阴影,
+    // 任何背景可见且无色块), 黄字保持状态提示辨识度。
+    ImVec2 tp(x, y);
+    ImU32 shadowCol = IM_COL32(0, 0, 0, 220);
+    for (int dx = -1; dx <= 1; dx++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            if (dx == 0 && dy == 0) continue;
+            dl->AddText(ImVec2(tp.x + (float)dx, tp.y + (float)dy),
+                        shadowCol, s_text.c_str());
+        }
+    }
+    dl->AddText(tp, IM_COL32(255, 215, 0, 255), s_text.c_str());
     ImGui::PopFont();
 }
 

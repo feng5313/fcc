@@ -34,7 +34,6 @@ constexpr uint64_t kSec = 10000000ULL;
 constexpr uint64_t kDay = kSec * 86400;
 constexpr uint64_t kYearPriceCents = 3600;
 constexpr uint64_t kBadgeMinDays = 395;  // 计费未满 13 个月绝不提示付费（风主钦定）
-constexpr uint64_t kGiftCooldown = 30 * kSec;
 constexpr uint64_t kChFailDelay = 30 * kDay;
 
 static_assert(payfmt::kPlainSize == 144, "payfmt plain size mismatch");
@@ -63,24 +62,24 @@ struct PayState {
     uint64_t paidCents = 0;
     uint64_t oweCents = 0;
     uint64_t counter = 0;
-    uint64_t exemptLastTry = 0;
+    uint64_t spareLastTry = 0;    // 遗留占位槽（原礼遇计时），保持原偏移不动布局
     uint64_t chFail = 0;
     uint64_t permFree = 0;      // 捐赠>2年：本机本账户永久停止计费
     uint64_t pauseFrom = 0;     // 暂停计费起点（计费冻结基准）
     uint64_t pauseUntil = 0;    // 暂停结束时刻（permFree=0 时使用）
     uint64_t updLastCheck = 0;
     uint64_t lastRun = 0;
-    uint32_t exemptGrants = 0;
+    uint32_t spareGrants = 0;     // 遗留占位槽（原奖励计数）
 
     bool operator==(const PayState& o) const {
         return ver == o.ver && !memcmp(hw, o.hw, sizeof(hw)) &&
                inst == o.inst && anchor == o.anchor && unl == o.unl &&
                delSec == o.delSec && paidCents == o.paidCents && oweCents == o.oweCents &&
-               counter == o.counter && exemptLastTry == o.exemptLastTry &&
+               counter == o.counter && spareLastTry == o.spareLastTry &&
                chFail == o.chFail && permFree == o.permFree &&
                pauseFrom == o.pauseFrom && pauseUntil == o.pauseUntil &&
                updLastCheck == o.updLastCheck && lastRun == o.lastRun &&
-               exemptGrants == o.exemptGrants;
+               spareGrants == o.spareGrants;
     }
 };
 
@@ -98,6 +97,7 @@ static const uint8_t rcs_k1[16] = {
 uint8_t g_masterKey[payfmt::kMasterKeyLen] = {};
 uint8_t g_stateKey[32] = {};
 uint8_t g_resKey[32] = {};
+uint8_t g_acctKey[32] = {};   // #11350 账户名绑定摘要密钥
 bool g_keyReady = false;
 uint8_t g_hw[payfmt::kHwidLen] = {};
 bool g_hwReady = false;
@@ -107,7 +107,6 @@ bool g_pathsAreTest = false;
 
 bool g_clockSet = false;
 uint64_t g_clockNow = 0;
-int g_giftRand = -1;
 int g_bonusRand = -1;
 uint64_t g_lastBonusDays = 0;
 int g_lastBonusMult = 0;
@@ -152,6 +151,9 @@ void ensureKeyDerived() {
     paycrypto::hkdfSha256(g_masterKey, sizeof(g_masterKey),
                           (const uint8_t*)payfmt::kHkdfSalt, sizeof(payfmt::kHkdfSalt) - 1,
                           (const uint8_t*)"res", 3, g_resKey, sizeof(g_resKey));
+    paycrypto::hkdfSha256(g_masterKey, sizeof(g_masterKey),
+                          (const uint8_t*)payfmt::kHkdfSalt, sizeof(payfmt::kHkdfSalt) - 1,
+                          (const uint8_t*)"acct", 4, g_acctKey, sizeof(g_acctKey));
     g_keyReady = true;
 }
 
@@ -191,14 +193,14 @@ std::vector<uint8_t> encodeBlob(const PayState& st) {
     wr(p + o::paidCents, st.paidCents);
     wr(p + o::oweCents, st.oweCents);
     wr(p + o::counter, st.counter);
-    wr(p + o::exemptLastTry, st.exemptLastTry);
+    wr(p + o::spareLastTry, st.spareLastTry);
     wr(p + o::chFail, st.chFail);
     wr(p + o::permFree, st.permFree);
     wr(p + o::pauseFrom, st.pauseFrom);
     wr(p + o::pauseUntil, st.pauseUntil);
     wr(p + o::updLastCheck, st.updLastCheck);
     wr(p + o::lastRun, st.lastRun);
-    wr32(p + o::exemptGrants, st.exemptGrants);
+    wr32(p + o::spareGrants, st.spareGrants);
 
     uint8_t iv[payfmt::kIvLen] = {};
     if (!paycrypto::randBytes(iv, sizeof(iv))) return {};
@@ -249,14 +251,14 @@ bool decodeBlob(const uint8_t* buf, size_t len, PayState& out) {
     rd(p + o::paidCents, out.paidCents);
     rd(p + o::oweCents, out.oweCents);
     rd(p + o::counter, out.counter);
-    rd(p + o::exemptLastTry, out.exemptLastTry);
+    rd(p + o::spareLastTry, out.spareLastTry);
     rd(p + o::chFail, out.chFail);
     rd(p + o::permFree, out.permFree);
     rd(p + o::pauseFrom, out.pauseFrom);
     rd(p + o::pauseUntil, out.pauseUntil);
     rd(p + o::updLastCheck, out.updLastCheck);
     rd(p + o::lastRun, out.lastRun);
-    rd32(p + o::exemptGrants, out.exemptGrants);
+    rd32(p + o::spareGrants, out.spareGrants);
     return memcmp(out.hw, ensureHw(), payfmt::kHwidLen) == 0;
 }
 
@@ -419,16 +421,6 @@ bool persistLocked() {
     if (g_st.lastRun < now) g_st.lastRun = now;
     g_st.oweCents = oweLocked(now);
     return writeRawAllLocked(encodeBlob(g_st));
-}
-
-int drawGiftRand() {
-    if (g_giftRand >= 0) return g_giftRand;
-    for (int i = 0; i < 8; i++) {
-        uint8_t b = 0;
-        if (!paycrypto::randBytes(&b, 1)) break;
-        if (b < 248) return (int)(b % 31);
-    }
-    return 0;
 }
 
 int drawBonusMult() {
@@ -714,27 +706,6 @@ bool channelOk() {
     return now >= g_st.chFail + kChFailDelay;
 }
 
-GiftResult tryFirstMonthGift() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (!g_init) return GiftResult::NotEligible;
-    uint64_t now = nowFt();
-    foldLocked(now);
-    if (g_st.exemptLastTry != 0 && now < g_st.exemptLastTry + kGiftCooldown)
-        return GiftResult::TooSoon;
-    g_st.exemptLastTry = now;
-    uint64_t n = elapsedDays(g_st.inst, std::max(now, g_st.lastRun));
-    if (n >= 31) { persistLocked(); return GiftResult::NotEligible; }
-    int r = drawGiftRand();
-    if (r < (int)(31 - n)) {
-        g_st.inst = g_st.anchor = now;
-        g_st.exemptGrants++;
-        persistLocked();
-        return GiftResult::Ok;
-    }
-    persistLocked();
-    return GiftResult::Miss;
-}
-
 void notifyUninstallEvent() {
     std::lock_guard<std::mutex> lk(g_mx);
     ensureKeyDerived();
@@ -798,6 +769,27 @@ bool permFreeActive() {
     return g_st.permFree != 0;
 }
 
+uint64_t pauseDaysRemaining() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return 0;
+    foldLocked(nowFt());
+    if (g_st.permFree != 0) return 0;
+    uint64_t now = nowFt();
+    return (g_st.pauseUntil != 0 && now < g_st.pauseUntil) ? (g_st.pauseUntil - now) / kDay : 0;
+}
+
+// 计费状态显示优先级（关于页状态行单一真源，T25 单测守卫）
+int billingStatusRank() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return 3;
+    uint64_t now = nowFt();
+    foldLocked(now);
+    if (g_st.permFree != 0) return 0;                            // 永久停止计费
+    if (g_st.pauseUntil != 0 && now < g_st.pauseUntil) return 1; // 暂停计费（剩余天数）
+    if (version0FreeLocked()) return 2;                          // 限时免费：不计费
+    return 3;                                                    // 正常计费
+}
+
 // 限时免费态（构建版本首数字=0）：UI 文案分支查询（不计费；主动付费视为捐赠）
 bool version0FreeActive() {
     std::lock_guard<std::mutex> lk(g_mx);
@@ -822,6 +814,321 @@ bool recordChannelFailure() {
     if (g_st.chFail != 0 && now < g_st.chFail + kChFailDelay) return false;
     g_st.chFail = now;
     persistLocked();
+    return true;
+}
+
+// ==== 订单账本（#11336：意外关闭后已完成支付的重启补检测）====
+// 每订单一子键 g_regKey\po_<orderNo>，默认值 REG_BINARY=固定 154B POR2 记录
+// （AES-GCM+自HMAC，独立派生密钥）；明文头部绑定本机硬件ID+账户名（#11350 风主令，
+// 防注册表信息转移到别的电脑/账户利用，旧 POR1 不兼容）。pending 订单启动后回查一次
+// （支付宝单查 / PayPal Transaction Search 检索）：确认到账→落账置 settled；
+// 查无/关闭/终态未付→detached；故障或索引延迟→保持 pending 下次再查。
+
+namespace orderfmt {
+// #11350 风主令：记录绑定本机硬件ID+账户名（防注册表信息转移到别的电脑/账户利用）；
+// 布局不向后兼容（开发期，旧 POR1 记录一律不认）
+constexpr char     kRecMagic[4] = { 'P', 'O', 'R', '2' };
+constexpr size_t   kBindHwidLen = 16;
+constexpr size_t   kBindAcctLen = 8;
+constexpr size_t   kRecPlain =
+    4 + kBindHwidLen + kBindAcctLen + 1 + 1 + 8 + 8 + 40;
+constexpr size_t   kRecBlob = payfmt::kHdrLen + kRecPlain + payfmt::kTagLen;
+constexpr uint32_t kRecVer = 2;
+inline constexpr wchar_t kPrefix[4] = { L'p', L'o', L'_', 0 };
+
+// 明文内字段偏移（#11350 绑定区在前，参与密文与 HMAC）
+inline constexpr size_t bHwid  = 4;
+inline constexpr size_t bAcct  = bHwid + kBindHwidLen;
+inline constexpr size_t bChan  = bAcct + kBindAcctLen;
+inline constexpr size_t bStat  = bChan + 1;
+inline constexpr size_t bAmt   = bStat + 1;
+inline constexpr size_t bFt    = bAmt + 8;
+inline constexpr size_t bNo    = bFt + 8;
+}
+
+// 注册表键名为 UTF-16；订单号 ASCII/UTF-8 需显式转宽字符
+std::wstring orderA2W(const char* s) {
+    if (!s || !*s) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (n <= 0) return std::wstring();
+    std::wstring w((size_t)n - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, &w[0], n);
+    return w;
+}
+
+uint8_t g_orderKey[32] = {};
+bool g_orderKeyReady = false;
+
+// #11343 风主令：账本内容常驻内存，注册表 I/O 只在后台/工作线程发生，
+// 渲染线程只读快照（g_mx 保护）；写账本成功后就地增量更新缓存
+std::vector<OrderRec> g_ledgerCache;
+bool g_ledgerCacheValid = false;
+
+void cacheUpsertLocked(const OrderRec& rec) {
+    if (!g_ledgerCacheValid) return;  // 未刷新过：不猜全量，等后台刷新
+    for (auto& c : g_ledgerCache)
+        if (strcmp(c.orderNo, rec.orderNo) == 0) { c = rec; return; }
+    g_ledgerCache.push_back(rec);
+}
+
+void ensureOrderKeyLocked() {
+    if (g_orderKeyReady) return;
+    ensureKeyDerived();
+    paycrypto::hkdfSha256(g_masterKey, sizeof(g_masterKey),
+                          (const uint8_t*)payfmt::kHkdfSalt, sizeof(payfmt::kHkdfSalt) - 1,
+                          (const uint8_t*)"ord", 3, g_orderKey, sizeof(g_orderKey));
+    g_orderKeyReady = true;
+}
+
+// ---- #11350 风主令：订单记录绑定本机硬件ID+账户名，防止注册表信息转移到别的电脑利用 ----
+#ifdef PAY_TESTS
+uint8_t g_hwOvr[16] = {};
+bool g_hwOvrOn = false;
+std::string g_acctOvr;   // 测试注入账户名（UTF-8，与真机同样先小写归一）
+#endif
+
+// 调用方持锁。账户名小写归一（大小写改名不算换账户）后做密钥化摘要，不可逆
+std::string accountNameUtf8Locked() {
+#ifdef PAY_TESTS
+    if (!g_acctOvr.empty()) return g_acctOvr;
+#endif
+    wchar_t buf[256] = {};
+    DWORD cch = (DWORD)(sizeof(buf) / sizeof(buf[0]));
+    if (!GetUserNameW(buf, &cch) || !cch) return std::string();
+    std::wstring w(buf, cch);
+    for (auto& c : w) c = (wchar_t)towlower(c);
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0,
+                                nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::vector<char> out((size_t)n);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), out.data(), n,
+                        nullptr, nullptr);
+    return std::string(out.data(), (size_t)n);
+}
+
+// 调用方持锁：绑定区 = 本机硬件指纹(16) + 账户名摘要前 8
+void orderBindingLocked(uint8_t hw[16], uint8_t acct[8]) {
+    ensureKeyDerived();
+    memcpy(hw, ensureHw(), 16);
+#ifdef PAY_TESTS
+    if (g_hwOvrOn) memcpy(hw, g_hwOvr, 16);
+#endif
+    std::string name = accountNameUtf8Locked();
+    uint8_t mac[32];
+    paycrypto::hmacSha256(g_acctKey, sizeof(g_acctKey),
+                          (const uint8_t*)name.data(), name.size(), mac);
+    memcpy(acct, mac, 8);
+}
+
+bool bindingOkLocked(const uint8_t* p) {
+    uint8_t hw[16], acct[8];
+    orderBindingLocked(hw, acct);
+    return memcmp(p + orderfmt::bHwid, hw, orderfmt::kBindHwidLen) == 0 &&
+           memcmp(p + orderfmt::bAcct, acct, orderfmt::kBindAcctLen) == 0;
+}
+
+bool encodeOrderLocked(const OrderRec& rec, std::vector<uint8_t>& blob) {
+    ensureOrderKeyLocked();
+    uint8_t p[orderfmt::kRecPlain] = {};
+    memcpy(p, orderfmt::kRecMagic, 4);
+    orderBindingLocked(p + orderfmt::bHwid, p + orderfmt::bAcct);
+    p[orderfmt::bChan] = (uint8_t)rec.channel;
+    p[orderfmt::bStat] = (uint8_t)rec.status;
+    wr(p + orderfmt::bAmt, rec.amountCents);
+    wr(p + orderfmt::bFt, rec.createdFt);
+    memcpy(p + orderfmt::bNo, rec.orderNo, 40);
+    uint8_t iv[payfmt::kIvLen] = {};
+    if (!paycrypto::randBytes(iv, sizeof(iv))) return false;
+    blob.assign(orderfmt::kRecBlob, 0);
+    uint8_t* aad = blob.data() + payfmt::kMacLen;
+    memcpy(aad, payfmt::kMagic, 4);
+    wr32(aad + 4, orderfmt::kRecVer);
+    memcpy(aad + 8, iv, payfmt::kIvLen);
+    uint8_t* ct = blob.data() + payfmt::kHdrLen;
+    uint8_t* tag = ct + orderfmt::kRecPlain;
+    if (!paycrypto::aesGcm(g_orderKey, iv, aad, 20, p, orderfmt::kRecPlain, ct, tag, true))
+        return false;
+    paycrypto::hmacSha256(g_orderKey, sizeof(g_orderKey),
+                          blob.data() + payfmt::kMacLen, orderfmt::kRecBlob - payfmt::kMacLen,
+                          blob.data());
+    return true;
+}
+
+bool decodeOrderLocked(const uint8_t* buf, size_t len, OrderRec& out) {
+    if (len != orderfmt::kRecBlob) return false;
+    ensureOrderKeyLocked();
+    uint8_t mac[32];
+    paycrypto::hmacSha256(g_orderKey, sizeof(g_orderKey),
+                          buf + payfmt::kMacLen, orderfmt::kRecBlob - payfmt::kMacLen, mac);
+    if (memcmp(buf, mac, 32) != 0) return false;
+    const uint8_t* aad = buf + payfmt::kMacLen;
+    if (memcmp(aad, payfmt::kMagic, 4) != 0) return false;
+    uint32_t ver = 0;
+    rd32(aad + 4, ver);
+    if (ver != orderfmt::kRecVer) return false;
+    const uint8_t* iv = aad + 8;
+    const uint8_t* ct = buf + payfmt::kHdrLen;
+    const uint8_t* tag = ct + orderfmt::kRecPlain;
+    uint8_t p[orderfmt::kRecPlain];
+    uint8_t tagCopy[16];
+    memcpy(tagCopy, tag, 16);
+    if (!paycrypto::aesGcm(g_orderKey, iv, aad, 20, ct, orderfmt::kRecPlain, p, tagCopy, false))
+        return false;
+    if (memcmp(p, orderfmt::kRecMagic, 4) != 0) return false;   // 旧版记录（无绑定）不认
+    if (!bindingOkLocked(p)) return false;                      // #11350 他机/他账户记录不作数
+    out.channel = p[orderfmt::bChan];
+    out.status = p[orderfmt::bStat];
+    rd(p + orderfmt::bAmt, out.amountCents);
+    rd(p + orderfmt::bFt, out.createdFt);
+    memcpy(out.orderNo, p + orderfmt::bNo, 40);
+    out.orderNo[39] = '\0';
+    return true;
+}
+
+std::wstring orderKeyPathLocked(const char* orderNo) {
+    return g_regKey + L"\\" + std::wstring(orderfmt::kPrefix) + orderA2W(orderNo);
+}
+
+bool saveOrderLocked(const OrderRec& rec) {
+    ensurePaths();
+    std::vector<uint8_t> blob;
+    if (!encodeOrderLocked(rec, blob)) return false;
+    std::wstring kp = orderKeyPathLocked(rec.orderNo);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kp.c_str(), 0, nullptr, 0, KEY_WRITE,
+                        nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return false;
+    LONG rc = RegSetValueExW(k, L"", 0, REG_BINARY, blob.data(), (DWORD)blob.size());
+    RegCloseKey(k);
+    return rc == ERROR_SUCCESS;
+}
+
+bool loadOrderLocked(const char* orderNo, OrderRec& out) {
+    ensurePaths();
+    std::wstring kp = orderKeyPathLocked(orderNo);
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kp.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return false;
+    DWORD type = 0, cb = 0;
+    LONG rc = RegQueryValueExW(k, L"", nullptr, &type, nullptr, &cb);
+    std::vector<uint8_t> raw;
+    if (rc == ERROR_SUCCESS && type == REG_BINARY && cb == orderfmt::kRecBlob) {
+        raw.resize(cb);
+        rc = RegQueryValueExW(k, L"", nullptr, nullptr, raw.data(), &cb);
+    }
+    RegCloseKey(k);
+    if (rc != ERROR_SUCCESS || raw.size() != orderfmt::kRecBlob) return false;
+    return decodeOrderLocked(raw.data(), raw.size(), out) &&
+           strcmp(out.orderNo, orderNo) == 0;
+}
+
+bool orderRegister(const char* orderNo, int channel, uint64_t cents) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init || !orderNo || !orderNo[0] || strlen(orderNo) >= 40) return false;
+    OrderRec rec;
+    memcpy(rec.orderNo, orderNo, strlen(orderNo));
+    rec.channel = channel;
+    rec.status = 0;
+    rec.amountCents = cents;
+    rec.createdFt = nowFt();
+    if (!saveOrderLocked(rec)) return false;
+    cacheUpsertLocked(rec);
+    return true;
+}
+
+bool orderMarkSettled(const char* orderNo) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return false;
+    OrderRec rec;
+    if (!loadOrderLocked(orderNo, rec) || rec.status != 0) return false;
+    rec.status = 1;
+    if (!saveOrderLocked(rec)) return false;
+    cacheUpsertLocked(rec);
+    return true;
+}
+
+bool orderMarkDetached(const char* orderNo) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return false;
+    OrderRec rec;
+    if (!loadOrderLocked(orderNo, rec) || rec.status != 0) return false;
+    rec.status = 2;
+    if (!saveOrderLocked(rec)) return false;
+    cacheUpsertLocked(rec);
+    return true;
+}
+
+bool listOrdersLocked(std::vector<OrderRec>& out) {
+    out.clear();
+    ensurePaths();
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, g_regKey.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return false;
+    wchar_t name[128];
+    for (DWORD idx = 0;; idx++) {
+        DWORD cch = 128;
+        if (RegEnumKeyExW(k, idx, name, &cch, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+            break;
+        std::wstring wname(name, cch);
+        if (wname.size() > 3 && wname.compare(0, 3, std::wstring(orderfmt::kPrefix)) == 0) {
+            OrderRec rec;
+            std::string no(wname.begin() + 3, wname.end());
+            if (loadOrderLocked(no.c_str(), rec))
+                out.push_back(rec);
+        }
+    }
+    RegCloseKey(k);
+    return true;
+}
+
+// 注册表 I/O（枚举+逐条解密）：只可在后台/工作线程调用，渲染线程用 ledgerSnapshot
+size_t orderListPending(std::vector<OrderRec>& out) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return 0;
+    std::vector<OrderRec> all;
+    listOrdersLocked(all);
+    out.clear();
+    for (const auto& r : all)
+        if (r.status == 0) out.push_back(r);
+    return out.size();
+}
+
+size_t orderListAll(std::vector<OrderRec>& out) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return 0;
+    listOrdersLocked(out);
+    return out.size();
+}
+
+// #11343 风主令：账本刷新（唯一允许扫注册表的入口）——后台线程调用
+void ledgerRefresh() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return;
+    listOrdersLocked(g_ledgerCache);
+    g_ledgerCacheValid = true;
+}
+
+// #11343 风主令：渲染线程只读内存快照（零注册表 I/O，每帧调用安全）
+size_t ledgerSnapshot(std::vector<OrderRec>& out) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    out = g_ledgerCache;
+    return out.size();
+}
+
+bool orderSettleFromRestart(const char* orderNo) {
+    if (!orderNo || !orderNo[0]) return false;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        OrderRec rec;
+        if (!g_init || !loadOrderLocked(orderNo, rec) || rec.status != 0) return false;
+    }
+    if (!applyYearlyPayment()) return false;
+    std::lock_guard<std::mutex> lk(g_mx);
+    OrderRec rec;
+    if (!loadOrderLocked(orderNo, rec) || rec.status != 0) return false;
+    rec.status = 1;
+    if (!saveOrderLocked(rec)) return false;
+    cacheUpsertLocked(rec);
     return true;
 }
 
@@ -869,12 +1176,10 @@ void setMasterKeyForTest(const uint8_t key[32]) {
     paycrypto::hkdfSha256(g_masterKey, sizeof(g_masterKey),
                           (const uint8_t*)payfmt::kHkdfSalt, sizeof(payfmt::kHkdfSalt) - 1,
                           (const uint8_t*)"res", 3, g_resKey, sizeof(g_resKey));
+    paycrypto::hkdfSha256(g_masterKey, sizeof(g_masterKey),
+                          (const uint8_t*)payfmt::kHkdfSalt, sizeof(payfmt::kHkdfSalt) - 1,
+                          (const uint8_t*)"acct", 4, g_acctKey, sizeof(g_acctKey));
     g_keyReady = true;
-}
-
-void setGiftRandomForTest(int r) {
-    std::lock_guard<std::mutex> lk(g_mx);
-    g_giftRand = r;
 }
 
 void setBonusRandomForTest(int r) {
@@ -886,11 +1191,27 @@ void setBonusRandomForTest(int r) {
 void setVersion0ForTest(int mode) { g_ver0Override = mode; }
 bool versionZeroStrTest(const char* s) { return versionZeroStr(s); }
 
+// #11350 绑定测试钩子：注入"他机"硬件ID / "他账户"名（nullptr/空=恢复本机本账户）
+void setHwidForTest(const uint8_t hw[16]) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_hwOvrOn = hw != nullptr;
+    if (hw) memcpy(g_hwOvr, hw, orderfmt::kBindHwidLen);
+}
+
+void setAccountNameForTest(const char* utf8Lower) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_acctOvr = utf8Lower ? utf8Lower : "";
+}
+
 void resetForTest() {
     std::lock_guard<std::mutex> lk(g_mx);
     g_init = false;
     g_st = PayState();
     g_lastWriteOk = false;
+    g_hwOvrOn = false;
+    g_acctOvr.clear();
+    g_ledgerCache.clear();      // 缓存随测试路径一起重置
+    g_ledgerCacheValid = false;
     if (g_pathsAreTest) {
         if (!g_regKey.empty()) RegDeleteTreeW(HKEY_CURRENT_USER, g_regKey.c_str());
         if (!g_r2.empty()) DeleteFileW(g_r2.c_str());

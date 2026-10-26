@@ -151,10 +151,10 @@ git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄
 | clock rollback | 回拨后 days/owe 只增不减（lastRun 峰值） |
 | chFail | 395 天（13 个月）badge 门槛 + 提醒延迟 30 天 + 冷却 30 天（无费用冲抵） |
 | donation pause freeze | 暂停期内账期冻结（pauseFrom 基准）；期满豁免暂停跨度（anchor 补足）后恢复计费追缴；永久停止（permFree）不恢复 |
-| first-month gift | (31-N)/31（N=0 必中 / N=30 边界）、跨进程 ≥30s 间隔、N≥31 不 eligible |
 | qr encoder (P4) | RS 官方向量 KAT（qrcode 库锚定）；独立解码器往返 v1~v10 L/M（format BCH/双副本、去掩码、zigzag、多块去交织、RS 校验、byte 载荷还原）；finder/timing/dark 结构；容量上限拒绝 |
 | rsa/der (P4) | CNG 生成 RSA-2048→RSA3 导出→自建 PKCS#8→解析→自签自验；数据/签名篡改拒绝；DER 截断/错标三态；SPKI/PKCS#8 构造-解析往返 |
 | alipay channel (P4) | 事件驱动拆分（start 出码/check 单次真实 query/pollEvent 恒 Pending）：注入网关矩阵——成功链（precreate→查无×2=Unknown→TRADE_SUCCESS 验签 Ok）/start 即终（HTTP≠2xx、传输超时、验签失败）/check 故障（传输超时、500、业务异常、TRADE_CLOSED）；查无交易=Unknown 留页不落账；stop 幂等；订单号唯一；pay_ui 集成=按钮检测落账+单次故障即刻豁免（chFail） |
 | paypal mock | FCC_PAY_MOCK_PAYPAL 端到端：start Pending（不开浏览器不监听回环）→ check=模拟即时回跳 → mock 网关 PDT 回显（tx=invoice→SUCCESS 36.00）落账；approveUrl 含 webscr、invoice 为 FCC 前缀 |
 | paypal hosted (PDT) | 事件驱动：无 pdt token start 诚实 Fail（setNoDefaultPdtForTest；零网关零浏览器）；webscr URL（return=127.0.0.1 回跳口+rm=1+invoice）；真实回环监听捕获 tx（测试 Winsock 直连注入 kick）→ pollEvent 即刻 cmd=_notify-synch 官方验真四重校验（Completed/mc_gross/mc_currency/invoice）；FAIL/金额不符/invoice 不符/HTTP 500→Fail；无事件 pollEvent 恒 Pending、按钮 check 诚实 Unknown 绝不凭空落账；stop 幂等；浏览器打开失败→Fail；creds JSON 覆盖按钮+token；零配置内嵌默认按钮+默认 PDT 令牌生效（defpdt） |
 | pay_ui state machine | 桩注入 ChannelApi 七场景：start 即时 Fail/Timeout→单次故障豁免；注入 Ok→立即落账；check 按钮（置标志→pump 消费）Unknown→留页提示；pollEvent 事件→即刻落账；取消按钮=检测一次未确认→api.stop+关闭；取消但已付（check Ok）→照常落账 |
+| order ledger (#11336/#11343/#11348/#11350) | 通道 start 登记持久化 → 启动补检测 settle/detach/keep（含幂等、故障保持 pending）；UI 主动落账后补检测跳过；**PayPal 重启补账**：Transaction Search 按 invoice 回查——Processed+金额币种相符才落账，Denied/Returned/Voided→失联，Pending/查无/OAuth 故障→保持 pending 下次再查，无 REST app 凭据→诚实跳过零调用；**线程纪律（风主令#11343）**：账本注册表 I/O 只在后台/工作线程（启动延迟线程 ledgerRefresh→redetect），渲染线程只读内存快照 ledgerSnapshot（变更增量 upsert 即时可见）；**绑定（风主令#11350）**：记录绑本机硬件ID+账户名摘要（POR2，不兼容旧记录），他机/他账户记录一律读不出 |

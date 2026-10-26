@@ -123,6 +123,15 @@ void resolveDirsReal() {
             for (wchar_t c : e.substr(p + 1))
                 if (c < 128) g_exeBaseName += (char)tolower((int)c);
             g_crashDirW = g_exeDirW + L"\\crash";
+            // (#11317风主令) 安装/分享程序版(exe 多在下载/桌面目录):
+            // 崩溃产物仅写临时目录, 不污染 exe 所在目录。
+            // 用轻量尾部探测(读40字节, 不加载payload — 崩溃场景内存敏感)。
+            if (selfinst::hasInstallerTrailerLight()) {
+                wchar_t wt[MAX_PATH] = {};
+                DWORD tn = GetTempPathW(MAX_PATH, wt);
+                if (tn > 0 && tn < MAX_PATH)
+                    g_crashDirW = std::wstring(wt, tn) + L"fcc_installer\\crash";
+            }
         }
     }
     // token 凭据仍按用户全局目录（与实例安装位置无关）

@@ -36,14 +36,14 @@ inline constexpr size_t delSec      = 44;
 inline constexpr size_t paidCents   = 52;
 inline constexpr size_t oweCents    = 60;
 inline constexpr size_t counter     = 68;
-inline constexpr size_t exemptLastTry = 76;
+inline constexpr size_t spareLastTry = 76;    // 遗留占位槽（原礼遇计时，机制已按风主令移除）
 inline constexpr size_t chFail      = 84;
 inline constexpr size_t permFree    = 92;   // 捐赠>2年：本机本账户永久停止计费
 inline constexpr size_t pauseFrom   = 100;  // 暂停计费起点（计费冻结基准）
 inline constexpr size_t pauseUntil  = 108;  // 暂停结束（期满豁免跨度；permFree=0）
 inline constexpr size_t updLastCheck = 116;
 inline constexpr size_t lastRun     = 124;
-inline constexpr size_t exemptGrants = 132;
+inline constexpr size_t spareGrants = 132;    // 遗留占位槽（原奖励计数），布局不变
 inline constexpr size_t reserved    = 136;
 static_assert(reserved + 8 == kPlainSize, "payfmt layout mismatch");
 }

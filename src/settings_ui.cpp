@@ -83,6 +83,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "desktop_wallpaper.h"
 #include "platform_win32.h"
 #include "self_installer.h"  // 安装版隐藏"Windows桌面背景"菜单(未安装运行)
+#include "share_program.h"   // #2410 制作分享程序(右键菜单/进度结果tick)
 // 自动匹配轮廓 — 像素缓存/解码
 #include "texture_cache.h"   // g_pixelCache
 #include "image_decoder.h"   // decodeFileDownsampled / PixelData
@@ -1052,6 +1053,7 @@ static json configToJson() {
   j["wind"]["direction"] = gp.windDirection;
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
+  j["wind"]["strength"] = gp.windStrength;
   // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI)
   //   v3: 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
   //   grass_bend_amp 12.0); v2及更旧json值作废, config.h 新默认生效
@@ -1468,6 +1470,7 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
+  g_config.windStrength = get("wind", "strength", g_config.windStrength);
   // 树林/草地随风摆动 — sway 版本迁移:
   //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
   //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)
@@ -1877,6 +1880,17 @@ void settingsInit(const std::string &exeDir) {
   s_jsonPath = exeDir + "\\fcc.json";
   s_langJsonPath = exeDir + "\\language.json";
 
+  // (#11317风主令) 安装/分享程序版非安装阶段禁止在临时目录外写文件:
+  // 配置持久化目录重定向 %TEMP%\fcc_installer\(安装版 exe 多在下载/
+  // 桌面目录, 原地写 fcc.json 会污染); 读取回退见下方"已安装配置继承"。
+  if (selfinst::g_installerMode) {
+    std::string troot = selfinst::installerTempRoot();
+    if (!troot.empty()) {
+      s_jsonPath = troot + "\\fcc.json";
+      s_langJsonPath = troot + "\\language.json";
+    }
+  }
+
   // 向后兼容：fcc.json 不存在时，尝试从旧版 icc.json 迁移
   if (!std::filesystem::exists(s_jsonPath)) {
     std::string legacyPath = exeDir + "\\icc.json";
@@ -1894,6 +1908,22 @@ void settingsInit(const std::string &exeDir) {
       std::ifstream ifs(s_jsonPath);
       ifs >> s_userSettings;
     } catch (...) {
+    }
+  } else if (selfinst::g_installerMode) {
+    // 已安装配置继承(仅内存, 不复制文件): 接收方装过 fcc 时分享/安装
+    // 程序继承其语言等配置; 写盘仍只落 %TEMP% 副本。
+    wchar_t la[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) > 0) {
+      std::error_code ec;
+      std::filesystem::path inst =
+          std::filesystem::path(la) / L"fcc" / L"fcc.json";
+      if (std::filesystem::exists(inst, ec)) {
+        try {
+          std::ifstream ifs(inst);
+          ifs >> s_userSettings;
+        } catch (...) {
+        }
+      }
     }
   }
 
@@ -2192,6 +2222,7 @@ static void startRepackFlow() {
 // 返回 true 表示本帧执行了写盘（供性能观测）。
 bool settingsTick() {
   repackDrainToast();  // 重新打包结果 toast(每帧消费, 无节流)
+  shareprog::tick();   // #2410 分享程序制作进度/结果 + libmpv 下载/重启
   if (!s_configDirty)
     return false;
   double now = platformGetTime();
@@ -2590,6 +2621,9 @@ bool saveCurrentToFileMetadata() {
 void renderContextMenu() {
   auto &v = g_viewer;
   bool isVid = v.isVideo || v.isAnimatedGif;
+  // (#11330风主令) 安装/分享程序版: 只读展示分享内容 — 打开/导航/编辑/
+  // 截屏录屏/文件操作/设置等菜单项禁用变灰(分享体验与安装向导不受扰)。
+  const bool menuLocked = selfinst::g_installerMode;
 
   // 右键菜单样式：更大内边距+紧凑间距，参考专业看图软件
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
@@ -2598,9 +2632,9 @@ void renderContextMenu() {
     s_contextMenuOpen = true;
 
     // ---- "打开..." 菜单项：所有模式右键菜单顶部 ----
-    auto openFileMenuItem = []() {
+    auto openFileMenuItem = [menuLocked]() {
 #ifdef _WIN32
-      if (ImGui::MenuItem(_("打开..."), nullptr)) {
+      if (ImGui::MenuItem(_("打开..."), nullptr, false, !menuLocked)) {
         std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
         std::thread([initDir]() {
           CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2645,7 +2679,7 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
 #else
-      if (ImGui::MenuItem(_("打开..."), nullptr)) {
+      if (ImGui::MenuItem(_("打开..."), nullptr, false, !menuLocked)) {
         ImGui::CloseCurrentPopup();
       }
 #endif
@@ -3114,7 +3148,7 @@ void renderContextMenu() {
       if (g_viewer.isMusic) {
         std::string sc = keybinds().shortcutForAction("music_next_cover");
         if (sc.empty()) sc = "Ctrl+Shift+→";
-        if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
+        if (ImGui::MenuItem(_("下一张"), sc.c_str(), false, !menuLocked)) {
           navigateMusicCover(1);
           ImGui::CloseCurrentPopup();
         }
@@ -3122,7 +3156,7 @@ void renderContextMenu() {
         std::string sc = keybinds().shortcutForAction("next_image");
         if (sc.empty())
           sc = "→";
-        if (ImGui::MenuItem(_("下一张"), sc.c_str())) {
+        if (ImGui::MenuItem(_("下一张"), sc.c_str(), false, !menuLocked)) {
           showImageSkipSmall(1);
           ImGui::CloseCurrentPopup();
         }
@@ -3132,7 +3166,7 @@ void renderContextMenu() {
       if (g_viewer.isMusic) {
         std::string sc = keybinds().shortcutForAction("music_prev_cover");
         if (sc.empty()) sc = "Ctrl+Shift+←";
-        if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
+        if (ImGui::MenuItem(_("上一张"), sc.c_str(), false, !menuLocked)) {
           navigateMusicCover(-1);
           ImGui::CloseCurrentPopup();
         }
@@ -3140,7 +3174,7 @@ void renderContextMenu() {
         std::string sc = keybinds().shortcutForAction("prev_image");
         if (sc.empty())
           sc = "←";
-        if (ImGui::MenuItem(_("上一张"), sc.c_str())) {
+        if (ImGui::MenuItem(_("上一张"), sc.c_str(), false, !menuLocked)) {
           showImageSkipSmall(-1);
           ImGui::CloseCurrentPopup();
         }
@@ -3507,7 +3541,7 @@ void renderContextMenu() {
       if (sc.empty())
         sc = "B";
       if (ImGui::MenuItem(g_overlay.visible ? _("退出线框编辑") : _("线框编辑"),
-                          sc.c_str())) {
+                           sc.c_str(), false, !menuLocked)) {
         toggleOverlayWithResident();
         ImGui::CloseCurrentPopup();
       }
@@ -3520,7 +3554,7 @@ void renderContextMenu() {
       bool particleOpen =
           particles::g_particleUI && particles::g_particleUI->isPanelOpen();
       if (ImGui::MenuItem(particleOpen ? _("退出特效编辑") : _("特效编辑"),
-                          sc.c_str())) {
+                           sc.c_str(), false, !menuLocked)) {
         if (particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
         } else {
@@ -3601,7 +3635,8 @@ void renderContextMenu() {
     // 兼容旧锚点"视频截帧"存量插件), 不可改名
     {
       std::string sc = keybinds().shortcutForAction("toggle_capture_panel");
-      if (ImGui::MenuItem(_("截屏录屏"), sc.empty() ? nullptr : sc.c_str())) {
+      if (ImGui::MenuItem(_("截屏录屏"), sc.empty() ? nullptr : sc.c_str(),
+                           false, !menuLocked)) {
         queueUIAction("toggle_capture_panel");
         ImGui::CloseCurrentPopup();
       }
@@ -3616,12 +3651,25 @@ void renderContextMenu() {
           // label 与键鼠 action description 一致时显示快捷键
           // (设为封面 → set_video_cover → Shift+F11, 可在键鼠设置改绑)
           std::string miSc = keybinds().shortcutForLabel(mi.label);
+          // (#11330) 安装/分享程序版: 插件项(切换预览条/设为封面等)同禁用
           if (ImGui::MenuItem(_(mi.label.c_str()),
-                              miSc.empty() ? nullptr : miSc.c_str())) {
+                              miSc.empty() ? nullptr : miSc.c_str(), false,
+                              !menuLocked)) {
             mi.callback();
             ImGui::CloseCurrentPopup();
           }
         }
+      }
+    }
+    // ---- 制作分享程序 (#2410): 当前图片/音乐+特效数据挂载到安装程序尾部
+    // 「截屏录屏」项目下方; 视频/3D模型查看模式与出厂演示图不可分享
+    // (menuAvailable 判定 → 菜单隐藏, 快捷键 Alt+S 同判定不响应)
+    if (shareprog::menuAvailable()) {
+      std::string sc = keybinds().shortcutForAction("make_share_program");
+      if (sc.empty()) sc = "Alt+S";
+      if (ImGui::MenuItem(_("制作分享程序"), sc.c_str())) {
+        shareprog::makeAsync();
+        ImGui::CloseCurrentPopup();
       }
     }
 
@@ -3668,7 +3716,7 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("copy_curve");
       if (sc.empty())
         sc = "Ctrl+C";
-      if (ImGui::MenuItem(_("复制文件"), sc.c_str())) {
+      if (ImGui::MenuItem(_("复制文件"), sc.c_str(), false, !menuLocked)) {
         std::string path = v.images.source(v.images.currentIndex());
         if (!path.empty() && copyFileToClipboard(path))
           v.showToast(_("已复制"));
@@ -3679,9 +3727,11 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("delete_file");
       if (sc.empty())
         sc = "Del";
-      // 编辑模式下暂停移入回收站功能; 内置图片不可删除
+      // 编辑模式下暂停移入回收站功能; 内置图片不可删除; (#11330)安装/
+      // 分享程序版禁用(接收方不可删除分享媒体源)
       if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false,
-                          !editor::isEditorActive() && !g_viewer.embeddedDisplay)) {
+                           !editor::isEditorActive() &&
+                               !g_viewer.embeddedDisplay && !menuLocked)) {
         requestDeleteCurrentFile();
         ImGui::CloseCurrentPopup();
       }
@@ -3706,7 +3756,8 @@ void renderContextMenu() {
           if (mi.label.find('/') != std::string::npos) continue;
           if (mi.visible && !mi.visible()) continue;
           std::string sc = keybinds().shortcutForLabel(mi.label);
-          if (ImGui::MenuItem(_(mi.label.c_str()), sc.empty() ? nullptr : sc.c_str())) {
+          if (ImGui::MenuItem(_(mi.label.c_str()), sc.empty() ? nullptr : sc.c_str(),
+                              false, !menuLocked)) {   // (#11330) 安装/分享版禁用
             mi.callback();
             ImGui::CloseCurrentPopup();
           }
@@ -3732,7 +3783,8 @@ void renderContextMenu() {
             for (auto *mi : subs[head]) {
               std::string tail = mi->label.substr(mi->label.find('/') + 1);
               std::string sc = keybinds().shortcutForLabel(mi->label);
-              if (ImGui::MenuItem(_(tail.c_str()), sc.empty() ? nullptr : sc.c_str())) {
+              if (ImGui::MenuItem(_(tail.c_str()), sc.empty() ? nullptr : sc.c_str(),
+                                  false, !menuLocked)) {   // (#11330) 安装/分享版禁用
                 mi->callback();
                 ImGui::CloseCurrentPopup();
               }
@@ -3749,6 +3801,7 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("toggle_settings");
       if (sc.empty())
         sc = "F9";
+      // (#风主令) 安装/分享程序版"设置"保持可用(接收方可调语言/显示等)
       if (ImGui::MenuItem(_("设置"), sc.c_str())) {
         openSettings();
         ImGui::CloseCurrentPopup();
@@ -4917,6 +4970,7 @@ void renderSettingsWindow() {
           gp.windIntervalMin = d.windIntervalMin; gp.windIntervalMax = d.windIntervalMax;
           gp.windForceMin = d.windForceMin; gp.windForceMax = d.windForceMax;
           gp.windDuration = d.windDuration; gp.windDirection = d.windDirection;
+          gp.windStrength = d.windStrength;
           gp.windWavelength = d.windWavelength; gp.windFrequency = d.windFrequency;
           applySystemPhysicsToRuntime();
           s_configDirty = true; g_viewer.needsUpdate = true;
@@ -4938,9 +4992,11 @@ void renderSettingsWindow() {
                      "%.3f");
       sysSliderFloat(_("力度最大"), &systemPhysics().windForceMax, 0.0f, 1.0f,
                      "%.3f");
+      sysSliderFloat(_("风力"), &systemPhysics().windStrength, 0.0f, 3.0f,
+                     "×%.2f");
       sysSliderFloat(_("持续时间(秒)"), &systemPhysics().windDuration, 0.1f, 3.0f,
                      "%.1f");
-      sysSliderFloat(_("方向"), &systemPhysics().windDirection, -1.0f,
+      sysSliderFloat(_("风向"), &systemPhysics().windDirection, -1.0f,
                      360.0f, "%.1f°");
       sysSliderFloat(_("波纹波长"), &systemPhysics().windWavelength, 0.0f, 10.0f,
                      "%.3f");
@@ -6741,8 +6797,14 @@ void renderPhysicsParamsWindow() {
   if (uiSliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
                    "%.3f"))
     s_ppDirty = true;
+  if (uiSliderFloat(_("风力"), &params.windStrength, 0.0f, 3.0f,
+                   "×%.2f"))
+    s_ppDirty = true;
   if (uiSliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
                    "%.1f"))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("风向"), &params.windDirection, -1.0f, 360.0f,
+                   "%.1f°"))
     s_ppDirty = true;
   if (uiSliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
                    "%.3f"))

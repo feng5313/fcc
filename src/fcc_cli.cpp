@@ -17,6 +17,10 @@
 #include <stdlib.h>
 #include <string>
 
+#ifdef FCC_SELF_SEAL
+#include "self_seal.h"  // #2413(风主令): Release 运行期自校验
+#endif
+
 // ============================================================================
 // i18n: 基于系统 UI 语言选择 fcc_cli 自身消息的语言
 // ============================================================================
@@ -126,6 +130,20 @@ int main(int argc, char* argv[]) {
     (void)argc; (void)argv; // 使用 GetCommandLineW() 获取完整命令行
 
     InitLocale();
+
+#ifdef FCC_SELF_SEAL
+    // #2413(风主令): Release 运行期自校验 — 自身 PE 代码段 MD5 封印比对
+    {
+        const char* why = nullptr;
+        if (!selfseal::verifySelfPath(nullptr, &why)) {
+            fwprintf(stderr, L"%s (%hs)\n",
+                     s_isZh ? L"错误: 代理程序校验失败, 文件已损坏或被篡改, 请重新下载"
+                            : L"Error: integrity check failed, proxy corrupted or tampered",
+                     why ? why : "?");
+            return 1;
+        }
+    }
+#endif
 
     // ---- 1. 定位 fcc.exe（与本 exe 同目录）----
     wchar_t exePath[MAX_PATH];

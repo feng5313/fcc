@@ -267,6 +267,7 @@ struct PhysicsParams {
   float windDirection = 240.0f;  // 微风方向: 0~360°(0=上,90=右,顺时针); -1=随机
   float windWavelength = 0.4f;    // 微风波纹波长(米)
   float windFrequency = 0.8f;     // 微风波纹频率(Hz)
+  float windStrength = 1.0f;      // 微风风力倍率0~3: 总风力档位(×力度min/max随机域)
 
   /// 从 FccConfig 快照当前值
   void snapshotFromConfig(const struct FccConfig &cfg);

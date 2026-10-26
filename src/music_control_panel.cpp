@@ -508,6 +508,16 @@ static void skipMusic(int direction) {
     }
     int n = (int)musicIdx.size();
     int nextPos = ((pos + direction) % n + n) % n;
+    // (#2410) 单首列表跳曲: showImage 同图幂等跳过(不重载媒体, 无音乐
+    // 重播分支) → 直接 seek(0)+续播当前曲。覆盖列表循环 eof 自动跳与
+    // 用户点"下一首"(下一首=自己=从头播)。
+    if (nextPos == pos && media::available()) {
+        dbgPrint("[音乐面板] skipMusic: 单首列表, 重播当前曲\n");
+        media::seek(0);
+        media::setPaused(false);
+        v.needsUpdate = true;
+        return;
+    }
     dbgPrint("[音乐面板] skipMusic: 从 pos=%d 跳到 pos=%d (idx=%d) path=%s\n",
              pos, nextPos, musicIdx[nextPos], v.images.source(musicIdx[nextPos]).c_str());
     showImage(musicIdx[nextPos]);
