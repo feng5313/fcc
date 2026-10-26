@@ -44,20 +44,6 @@ float4 buoySurfState(float2 iuv, float pxPerM) {
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 
-// 波面垂直速度 (px/s): 行波 ∂h/∂t = -c·(∂h/∂x·dirX + ∂h/∂z·dirZ);
-// 坡度由法线重建 slope=(-n.x/n.y, -n.z/n.y); c=uOceanAlignD.z (相速/流速m/s)
-// n.y=√(1-x²-z²) (波面朝上恒正)。px 域: v_px = v_m · pxPerM。
-float buoyWaveVelY(float2 n_xz, float pxPerM) {
-    float nY = sqrt(max(1.0 - dot(n_xz, n_xz), 1e-6));
-    // 坡度钳±1.2 (tan50°): 近岸截断/远场量化法线可病态, 防速度爆炸
-    float2 slope = clamp(float2(-n_xz.x / nY, -n_xz.y / nY), -1.2, 1.2);
-    float cM = max(uOceanAlignD.z, 0.0);
-    // 传播方向=流向 (D.xy 单位向量); 坡度在传播方向上的投影
-    float dHdt_m = -cM * dot(slope, normalize(max(uOceanAlignD.xy,
-                                                  float2(0.0, 1.0))));
-    return dHdt_m * pxPerM;
-}
-
 // ── 薄片浮力垂荡 (叶/瓣/蒲/纸; 弹簧-阻尼线性化) ──
 // pos.y 已含本帧 b4 积分; 本函数产出本帧 y 加速度 (调用方积分覆盖漂浮态):
 //   a = ω²·(waterY - objY) - 2ζω·(vY - vWaveY)   [饱和 ±kBuoyMaxA]

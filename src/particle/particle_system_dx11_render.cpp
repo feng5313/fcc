@@ -1515,9 +1515,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 驱动模拟: 消费DX转发落点 + updateSim×1 (无水波emitter时零开销跳过)
         rippleStepSim();
         {
-            const bool rAct = rippleSimReady_ && queryRippleActive();
-            ID3D11ShaderResourceView* srv37 = rAct ? gpu_->rippleSrv[rippleRead_] : nullptr;
-            ctx->VSSetShaderResources(dxb::kTRippleHF, 1, &srv37);
+        const bool rAct = rippleSimReady_ && queryRippleActive();
+        ID3D11ShaderResourceView* srv37 = rAct ? gpu_->rippleSrv[rippleRead_] : nullptr;
+        ctx->VSSetShaderResources(dxb::kTRippleHF, 1, &srv37);
+        // #11328 波面信息图(VS): 浮力物体波峰遮挡判定 (FFT结果直读)
+        ID3D11ShaderResourceView* srvOcM = gpu_->extOceanSurfSrv;
+        ctx->VSSetShaderResources(dxb::kTVsOceanSurf, 1, &srvOcM);
             // ⚠父事务裁定#3: GL program级绑定VS/PS共享 — fs_particle_mesh.hlsl
             //   亦声明t37 uRippleHF(鱼折射), PS侧须同绑(GL单绑双消费等价)
             ctx->PSSetShaderResources(dxb::kTRippleHF, 1, &srv37);
@@ -1835,6 +1838,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->VSSetShaderResources(dxb::kTParticles, 1, &gpu_->particleSrvFloat);
         ctx->VSSetShaderResources(dxb::kTBbIdx, 1, &gpu_->bbIdx.srv);
         ctx->VSSetShaderResources(dxb::kTEmitters, 1, &gpu_->emitters.srv);
+        // #11328 波面信息图(VS)+采样器: 漂浮叶族波峰遮挡 (FFT结果直读)
+        ID3D11ShaderResourceView* srvOcBb = gpu_->extOceanSurfSrv;
+        ctx->VSSetShaderResources(dxb::kTVsOceanSurf, 1, &srvOcBb);
+        ctx->VSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
         // PS SRV: t32图集 / t34 atmos / t14页号表
         {
             ID3D11ShaderResourceView* srv34 =

@@ -78,7 +78,9 @@ enum SrvSlot {
                            //   A/B协调定稿=规范表2A条目"t41=uWaterFieldTex"采纳,
                            //   非主规则32+GL单元的t40)
     kTRippleHFPhy  = 42,  // Texture2D uRippleHFPhy (GL u9, physics CS波高采样;
-                          //   t42顺延登记, 待B(#2161) hlsl落地核对回填)
+                           //   t42顺延登记, 待B(#2161) hlsl落地核对回填)
+    kTVsOceanSurf  = 44,  // Texture2D uOceanSurfV (VS侧波面信息图 — #11328
+                           //   漂浮叶/浮力物体波峰遮挡; vs_particle/vs_particle_mesh)
 };
 
 // ----------------------------------------------------------------------------

@@ -31,6 +31,9 @@ StructuredBuffer<Pool128> particleData : register(t0);
 // float流访问器: 全局float下标i → 粒子(i>>5)第((i>>2)&7)个float4的(i&3)分量
 float pdF(int i) { return particleData.Load(i >> 5).f[(i >> 2) & 7][i & 3]; }
 StructuredBuffer<uint>  bbIdx        : register(t8);
+// #11328 波面信息图(VS采样): 漂浮叶族波峰遮挡判定 (dx11ocean FFT结果图)
+Texture2D<float4> uOceanSurfV : register(t44);
+SamplerState sVs0 : register(s0);   // linear+clamp (VS SampleLevel用)
 
 // GLSL mod(a,b) → (a - b*floor(a/b)) (fmod 截断语义负数不同, 必须用左式 — 规范§4)
 float glMod(float a, float b){ return a - b * floor(a / b); }
@@ -443,6 +446,30 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     if (uOceanAlignA.x > 0.5) {
         float yW = oceanTypeHeightBB(type);
         o.vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
+        // ── #11328 波峰遮挡: 漂浮叶族(extra2.x>0.5)按实际屏幕位置 vs
+        //    视线路径最高波峰(该列向地平线3点采样FFT波面图取max) —
+        //    叶在波谷且视线穿过前方更高波峰 → vUnder→1 折射层(被浪遮挡);
+        //    波峰叶直绘。深度遮挡关系=海洋FFT结果直读, 无自建计算。
+        if (type <= 3u && pdF(base+24) > 0.5) {
+            float2 iuvL = pos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
+            float pitchP = (uOceanAlignB.x - iuvL.y) * uOceanAlignB.y;
+            float cPxL = max(uOceanAlignA.w, 1.0);
+            float dML = max(uOceanAlignA.z
+                            * max(cPxL - pos.z, cPxL * 0.08), 1e-3);
+            float pitchC = asin(clamp(-uOceanAlignA.y / dML,
+                                      -0.9995, 0.9995));
+            float hM = 0.0;
+            [unroll] for(int kL = 0; kL < 3; kL++){
+                float vL = lerp(iuvL.y, uOceanAlignB.x, 0.35 * kL);
+                float4 sL2 = uOceanSurfV.SampleLevel(sVs0,
+                               clamp(float2(iuvL.x, vL), 0.001, 0.999), 0.0);
+                if(sL2.w >= 0.0) hM = max(hM, sL2.r);
+            }
+            float angWave = asin(clamp(hM / dML, -0.5, 0.5));
+            float angB = max(uOceanAlignB.w * 2.0 / dML, 0.004);
+            o.vUnder = 1.0 - smoothstep(-angB, angB,
+                                        pitchP - pitchC - angWave);
+        }
     } else {
         o.vUnder = 0.0;
     }

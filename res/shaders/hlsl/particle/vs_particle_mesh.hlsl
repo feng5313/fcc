@@ -63,6 +63,7 @@ StructuredBuffer<int4>   meshInfo     : register(t5);
 StructuredBuffer<int>    meshVarOff   : register(t11);
 StructuredBuffer<float4> varParams    : register(t13);
 Texture2D                uRippleHF    : register(t37);
+Texture2D<float4>        uOceanSurfV  : register(t44); // #11328 波面信息图(遮挡判定)
 SamplerState             s0           : register(s0);   // linear + clamp
 
 cbuffer SkinMeshCB : register(b3) {
@@ -1098,9 +1099,20 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                                 * max(cPxV - pos.z, cPxV * 0.08), 1e-3);
                 float pitchC = asin(clamp(-uOceanAlignA.y / dMV,
                                           -0.9995, 0.9995));
+                // #11328 波峰遮挡: 视线路径3点采样FFT波面图取max波高 —
+                // 物在波谷被前方波峰遮挡→折射层; 波峰/水面物直绘
+                float hM = 0.0;
+                [unroll] for(int kV = 0; kV < 3; kV++){
+                    float vV = lerp(iuvV.y, uOceanAlignB.x, 0.35 * kV);
+                    float4 sV2 = uOceanSurfV.SampleLevel(s0,
+                                   clamp(float2(iuvV.x, vV), 0.001, 0.999), 0.0);
+                    if(sV2.w >= 0.0) hM = max(hM, sV2.r);
+                }
+                float angWave = asin(clamp(hM / dMV, -0.5, 0.5));
                 // 软过渡带宽=波高在该距离的张角(2H/d, 小角近似)
                 float angB = max(uOceanAlignB.w * 2.0 / dMV, 0.004);
-                vUnder = 1.0 - smoothstep(-angB, angB, pitchP - pitchC);
+                vUnder = 1.0 - smoothstep(-angB, angB,
+                                          pitchP - pitchC - angWave);
             }
         } else {
             vUnder = 0.0;

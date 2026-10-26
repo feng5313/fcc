@@ -81,6 +81,7 @@
     float zScr  = pos.z;       // 渲染视深px
     float vCe = 1.0, vSe = 0.0;   // Rx(Δ)因子
     float vCeC = 1.0;             // |ce|≥0.15侧视钳(逆映射病态防护, fishPlaneY同款)
+    float wAtC = 1.0;             // #11328 水域mask值(搁浅/大浪瞬态豁免; 1=mask内默认)
     if(uOceanAlignA.x > 0.5 && type != 6u){
         bool meshFam = (type <= 3u || type == 5u || type == 8u || type == 16u);
         bool bbFam   = (type == 4u || type == 9u || type == 10u || type == 13u);
@@ -102,6 +103,7 @@
             vCeC = (abs(vCe) < 0.15) ? (vCe >= 0.0 ? 0.15 : -0.15) : vCe;
         }
         float wAt = waterAt3Scr(posScr);      // 海洋模式图外=岸(屏幕域)
+        wAtC = wAt;   // #11328 mask值传递(搁浅/瞬态豁免区分真岸/浪谷)
         if(wAt > 0.5){
             float3 spC = oceanSurfPx(posScr, zScr);   // 水线@渲染视深
             if(spC.x > groundY){              // 水线在屏底上方才成为地板
@@ -141,11 +143,14 @@
             vel = float3(0.0, 0.0, 0.0);
         }
     } else if(type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5
-              && !overWater && pos.y > floorY){
+              && !overWater && pos.y > floorY && wAtC < 0.5){
         // === #9951/#9954 搁浅: 曾漂浮的叶/瓣/蒲/纸漂出水mask(斜边/岸线) ===
         // #11328 风主令: 边缘不卡住不堆积 — 冻结y+水平阻尼+**快速淡出销毁**
         // (1~1.6s VS deathScale平滑缩没; 旧版钉静水线躺岸到租约尽=堆积,
         // 且mask翻转时钉线丢bob=跳跃)。
+        // #11328 大浪迟滞: 仅mask真失效(wAtC<0.5=真出水域)才搁浅 —
+        // 远场水线瞬跌屏底=浪谷瞬态(overWater假翻转), 误搁浅=边缘叶
+        // 帧间几百px乒乓跳跃根因; 浪谷叶走162行进水带继续漂浮。
         vel.y = 0.0;
         vel.x *= max(0.0, 1.0 - 2.5 * dt);
         vel.z = 0.0;
@@ -332,23 +337,23 @@
                         // 图内mask外: 不改bob(回退解析), 搁浅链接管
                     }
                 }
-                // #10287 跳变根治: bob 时间平滑 — 波面图512²远场行量化 +
-                // mask边缘有效性帧间翻转 → bob 离散台阶; extra2.z 存上帧
-                // 平滑值 (浮叶族未占用槽)。
-                // #11328 严格跟随: 图模式40/s(25ms滞后, 连续场量化小);
-                // 解析回退25/s(量化台阶防护)。
+                // #10287 跳变根治 + #11328 抖动根治: bob 时间低通滤波。
+                // 波面图R含FFT细节级联(1~3m波长)+flowOff平流(波场以流速
+                // 移动) → 叶下波峰以~2.5Hz穿过, 近处pxPerM大时幅度被放大
+                // 到±100~300px = 弹簧忠实追踪高频目标=胡乱抖动(薄片对
+                // 毛细波物理不响应)。图模式6/s低通(时间常数167ms): 滤除
+                // >1.5Hz细波纹理, 保留<0.5Hz主波起伏跟随(风主令: 严格跟随
+                // 波浪起伏和移动); 兼滤mask边缘图↔解析源切换跳变(±500px)。
+                // 解析回退25/s(平滑正弦无高频, 旧观感)。
                 p.extra2.z += (bob - p.extra2.z)
-                            * min(1.0, (surfMapOk ? 40.0 : 25.0) * dt);
+                            * min(1.0, (surfMapOk ? 6.0 : 25.0) * dt);
                 bob = p.extra2.z;
-                // === #2412 真实浮力: 波面垂直速度 (浮体目标速度源) ===
-                // 行波精确式 ∂h/∂t = -c·∂h/∂s: 波面图有效由法线重建坡度
-                // (buoyWaveVelY, 两模式同源); 解析回退对 bob 解析求导;
-                // HF涟漪场不可导忽略(小量)。px/s。
+                // === #2412 波面垂直速度 (弹簧阻尼参考速度源) ===
+                // #11328 风主令: 不自建FFT计算流程 — 图模式bob已低通,
+                // 弹簧阻尼用静水衰减(vWaveY=0)即可稳定追踪; 解析回退
+                // (无图mask外)保留解析求导。
                 float vWaveY = 0.0;
-                if(surfMapOk){
-                    vWaveY = clamp(buoyWaveVelY(float2(buoyNX, buoyNZ), pxPerM),
-                                   -400.0 * screenScale, 400.0 * screenScale);
-                } else {
+                if(!surfMapOk){
                     float dbob = (cos(time * 1.15 + pos.x * 0.011 + seed * 6.28) * 0.62 * 1.15
                                 + cos(time * 1.90 + pos.x * 0.006 - seed * 4.19) * 0.38 * 1.90)
                                * ampPx;
@@ -503,7 +508,9 @@
                 // 相对水速: 流速(流向屏幕x px/s + 深度z px/s; 随波模式=波速
                 // ×0.5同叶族driftMul语义; 深度分量÷A.z m/px — 与叶族vel.z同
                 // 式**不乘pxPerM**, 多乘=量纲爆炸漂出水面域) + 波面垂直速度
-                float vWY = (bs.w > 0.5) ? buoyWaveVelY(nB, pxPerM_B) : 0.0;
+                // #11328 风主令: 不自建FFT计算流程 — vFlow垂直分量0
+                // (浮力/扶正/阻力已完整, 波面起伏由waterYB直接驱动)
+                float vWY = 0.0;
                 float cFl = max(uOceanAlignD.z, 0.0)
                           * ((uOceanAlignD.w > 0.5) ? 1.0 : 0.5);
                 // #11328 远场漂移衰减: z分量用全局A.z换算恒定px/s, 远场RT深度
@@ -518,6 +525,12 @@
                                           float3(nB.x, nUpY, nB.y));
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
+                    // #11328 准静态扶正: 球冠浮力细节力可被气动阻力/波致
+                    // drag锁在全浸位(木块卡水下=风主实测沉底根因) — 浸没比
+                    // 偏差直接驱动垂直速度保证终态: 过浸(sFrac>ρ)持续上浮
+                    // 到半浸平衡, 浸没不足(重物)持续下沉到底; 与瞬时浮力
+                    // 方向一致不打架。
+                    vel.y += (bf.w - min(buoyRhoT, 1.0)) * 600.0 * dt;
                     // 首次入水: 涟漪事件(半径∝物体, 强度∝冲击速度)
                     if(p.extra2.x < 0.5){
                         p.extra2.x = 1.0;
@@ -565,6 +578,14 @@
                 if(vel.y < 0.0) vel.y = -vel.y * 0.3 + 40.0 * screenScale;
             }
         } else {
+        // #11328 大浪瞬态豁免: 漂浮叶mask内(wAtC>0.5)水线瞬跌屏底(浪谷
+        // 瞬态) — 不得钉地面(下一浪峰水线回升恢复漂浮); y冻结+水平漂移
+        // 继续, 长期出视野兜底淡出。真出mask(wAtC<0.5)走上方搁浅链。
+        if(type <= 3u && p.extra2.x > 0.5 && uOceanAlignA.x > 0.5
+           && wAtC > 0.5){
+            vel.y = 0.0;
+            life = min(life, 3.5);
+        } else {
         pos.y = groundY;
         if(type==3u) {
             // === 纸片柔着陆 ===
@@ -602,6 +623,7 @@
                 vel = float3(0.0, 0.0, 0.0);
             }
             life -= dt * 2.5;
+        }
         }
     }
     }
