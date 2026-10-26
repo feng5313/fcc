@@ -1960,7 +1960,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
                 ctx->IASetInputLayout(nullptr);   // 清mesh残留layout(无缓冲绑定+layout=退化draw)
                 float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
-                                0.0f, 0.0f, 0.0f,
+                                sparkVfxD_,   // uB: 面板亮度(CPU数据通道, shader线性映射)
+                                0.0f, 0.0f,
                                 gpu_->sceneRect[0], gpu_->sceneRect[1],
                                 gpu_->sceneRect[2], gpu_->sceneRect[3]};
                 uploadCb(gpu_->cbLight, lcb, sizeof(lcb));

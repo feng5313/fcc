@@ -276,12 +276,21 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         }
         // 光心跟随全图布料晃动(#2191同源deformWarpUV): 光照quad顶点整体
         // 位移 — 光照"贴"在图片内容上随布料扭动(否则独立圆圈脱节)
+        // pos.xy=屏幕像素域(中心原点,y向上) — 先转RT归一域(角点原点,
+        // y向下0=顶); uDeformImgRect=RT域图片内容矩形(y已翻转到顶基准)
         if(uDeformParams.x > 0.5 && uDeformImgRect.z > 0.001){
-            float2 rN = pos.xy / uScreenSize;                  // RT域归一
-            float2 iuvR = (rN - uDeformImgRect.xy) / uDeformImgRect.zw;  // 图片UV
-            float2 uW = iuvR - deformUVOffsetLs(iuvR, (int)uDeformParams.y);
-            float2 dRt = (iuvR - uW) * uDeformImgRect.zw;      // δ回RT归一
-            pos.xy -= dRt * uScreenSize;                       // 位移quad
+            float2 rN = float2(pos.x / uScreenSize.x + 0.5,
+                               0.5 - pos.y / uScreenSize.y);
+            float2 iuvR = (rN - uDeformImgRect.xy) / uDeformImgRect.zw;
+            // 光心在图片内容矩形内才跟随(布料场仅图内有效, 出图无位移)
+            if(all(iuvR >= 0.0) && all(iuvR <= 1.0)){
+                // display=u+dUV(u): 光心贴布料内容位移方向为正
+                // (deformUVOffsetLs返回图片UV域位移, ps_sky#2191同源)
+                float2 dUV = deformUVOffsetLs(iuvR, (int)uDeformParams.y);
+                float2 dRt = dUV * uDeformImgRect.zw;   // δ回RT归一域
+                pos.x += dRt.x * uScreenSize.x;
+                pos.y -= dRt.y * uScreenSize.y;          // RT y向下→pos y向上
+            }
         }
     }
     // 星尘粒子(texIdx=42+extra3.x标志): 随z变化大小 (近=9px, 远=5px)

@@ -882,7 +882,7 @@ void ParticleUI::setPanelVariant(int texIdx) {
       emitPosX_ = 0.5f;
       emitPosY_ = 0.5f;
       emitRadius_ = 0.1f;
-      paramSize_ = 80.0f;   // 点光光照半径基准
+      paramSize_ = std::clamp(emitRadius_ * (std::max)(scopeW_, scopeH_) * 0.5f, 4.0f, 4096.0f);   // 点光光照半径=发射半径像素(半径滑条联动同式)
       vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
     }
     if (ssv == 8) {
@@ -2677,7 +2677,7 @@ void ParticleUI::renderUI() {
         emitPosX_ = 0.5f;
         emitPosY_ = 0.5f;
         emitRadius_ = 0.1f;
-        paramSize_ = 80.0f;   // 点光光照半径基准
+        paramSize_ = std::clamp(emitRadius_ * (std::max)(scopeW_, scopeH_) * 0.5f, 4.0f, 4096.0f);   // 点光光照半径=发射半径像素(半径滑条联动同式)
         vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
       }
       if (ssv == 8) {
@@ -2949,7 +2949,7 @@ void ParticleUI::renderUI() {
             emitPosX_ = 0.5f;
             emitPosY_ = 0.5f;
             emitRadius_ = 0.1f;
-            paramSize_ = 80.0f;   // 点光光照半径基准
+            paramSize_ = std::clamp(emitRadius_ * (std::max)(scopeW_, scopeH_) * 0.5f, 4.0f, 4096.0f);   // 点光光照半径=发射半径像素(半径滑条联动同式)
             vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
           }
           if (ssv == 8) {
@@ -3041,9 +3041,10 @@ void ParticleUI::renderUI() {
                      spt == ParticleType::SnowHail ||
                      spt == ParticleType::Insect)
             szMax = 30.0f;
-          // 流光·光影(sv0锁定): 点光光照半径需要大画布 — 上限放宽到400
+          // 流光·光影(sv0锁定): 点光光照半径需要大画布 — 上限放宽覆盖
+          // 4K全屏对角(半径=2×paramSize, 半径滑条联动同域)
           if (spt == ParticleType::Spark && paramTexIdx_ == 1)
-            szMax = 400.0f;
+            szMax = 4096.0f;
           if (paramSize_ > szMax)
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
@@ -3140,7 +3141,7 @@ void ParticleUI::renderUI() {
             if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
               // 光影(sv0): 半径滑条=光照范围 — paramSize_联动(VS实时读
               // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
-              paramSize_ = std::clamp(er * 0.5f, 4.0f, 200.0f);
+              paramSize_ = std::clamp(er * 0.5f, 4.0f, 4096.0f);
               em.sizeOverride = paramSize_;
             } else if (selectedType_ == (int)ParticleType::Rain) {
               // 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
@@ -4614,6 +4615,18 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   // 不可见, 几乎不可能是用户意图) — 归一到变体级默认亮度
   if (selectedType_ == (int)ParticleType::Spark && vfxD_ == 0.0f)
     vfxD_ = (paramTexIdx_ == 1) ? 0.5f : getDefaultVfxD(ParticleType::Spark);
+  // 光影(sv0)发光强度vfxA迁移: 旧语义为亮片发光默认0.7,
+  // 新语义为屏幕光照核半径系数默认0 — 恰为旧默认值时归0
+  if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1 &&
+      vfxA_ == 0.7f)
+    vfxA_ = 0.0f;
+  // 光影(sv0)大小语义迁移: 旧档paramSize=旧粒子大小语义(小值,
+  // 光斑=2×小值=小亮片); 新语义=光照半径=发射半径er像素 — 按当前er重算
+  if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
+    float erMig = std::clamp(emitRadius_, 0.0f, 1.0f) *
+                  (std::max)(scopeW_, scopeH_);
+    paramSize_ = std::clamp(erMig * 0.5f, 4.0f, 4096.0f);
+  }
   glowR_ = s.glowR;
   glowG_ = s.glowG;
   glowB_ = s.glowB;

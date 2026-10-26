@@ -39,9 +39,9 @@ float4 PSMain(PsoIn i) : SV_Target0 {
     float d = length(pc) * 2.0;
     float w = 1.0 - smoothstep(0.0, 1.0, d);
     w *= w;
-    // 能量=径向形状×k×分摊标度×|亮度| (vGlow=sN: 固定位置N粒子重叠分摊/
-    // 分散独立光源 — VS按出生模式定)
-    float eL = w * i.vColor.a * lifeAlpha * i.vBlink * i.vGlow * abs(bL);
+    // 能量=径向形状×k×分摊标度(纯空间分布; 亮度强度全权归resolve端
+    // uB直入 — 风主裁定: 亮度线性映射, 1.0=满)
+    float eL = w * i.vColor.a * lifeAlpha * i.vGlow;
     if (eL < 0.004) discard;
     if (bL >= 0.0) {
         // 光色: 默认=淡黄; 自定义色=vColor.rgb(VS hue路径已算)
