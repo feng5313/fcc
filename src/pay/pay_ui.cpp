@@ -397,9 +397,10 @@ std::string moneyFor(int kind, uint64_t cents) {
 
 // #11336 关于页状态行：付费状态（每笔成功支付一行，明细=金额·通道·日期）+
 // 计费状态（常显：永久停止/暂停剩余天数/限时免费不计费/正常计费，对齐 LICENSE 术语）
+// #11343 风主令：本函数每帧在渲染线程调用，只读内存快照，账本注册表 I/O 全在后台
 void renderPayStatusLines() {
     std::vector<OrderRec> all;
-    orderListAll(all);
+    ledgerSnapshot(all);
     for (const auto& r : all) {
         if (r.status != 1) continue;
         std::string detail = moneyFor(r.channel, r.amountCents);

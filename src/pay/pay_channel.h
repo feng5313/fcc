@@ -70,8 +70,10 @@ void install();
 // 请求取消当前轮询（对话框关闭触发；幂等，不影响后续新一轮支付）
 void requestCancel();
 
-// #11336 启动补检测：对已登记且状态未更新的订单（仅支付宝可服务端单查）
-// 走真实网关单查一次并更新账本/落账；须由 worker 线程调用（测试直接调用）
+// #11336 启动补检测：对已登记且状态未更新的订单走真实网关回查一次并更新账本/落账。
+// 支付宝=alipay.trade.query 服务端单查；PayPal=Transaction Search API 按 invoice
+// 回查（#11348 风主令，需 REST app client_id/secret，缺凭据则跳过保持 pending）。
+// 账本绑定本机硬件ID+账户名（#11350），他机记录不参与。须由 worker 线程调用（测试直接调用）
 void redetectPendingOrders();
 
 // ---- 凭据（真实凭据仅作者注入；测试值经 PAY_TESTS 钩子） ----
@@ -83,13 +85,17 @@ struct AlipayCreds {
 struct PaypalCreds {
     std::string hostedButtonId;    // Payments Standard 托管按钮（可覆盖内嵌默认值）
     std::string pdtIdentityToken;  // PDT 验真令牌（可覆盖内嵌默认值；测试可禁用默认）
+    // #11348 重启补账专用：REST app client-id/secret（Transaction Search API 回查
+    // invoice 单号）。PDT 是推送式，跨重启无 tx，只能靠服务端检索；缺失则诚实跳过。
+    std::string clientId;
+    std::string clientSecret;
 };
 
 // P9 预留：从嵌入密文装载真实凭据（当前版本无嵌入，恒 false，失败回落 dev 加载）
 bool loadEmbeddedCredentials();
 // dev/P9 联调：从 JSON 文件装载（env FCC_PAY_CREDS_FILE 亦触发）；
 // 格式 {"alipay":{"app_id","app_private_key_pem","alipay_public_key_pem"},
-//       "paypal":{"hosted_button_id","pdt_identity_token"}}；
+//       "paypal":{"hosted_button_id","pdt_identity_token","client_id","client_secret"}}；
 // 成功后进入真实网关模式（两字段均可覆盖内嵌默认值）
 bool loadCredentialsFromFile(const wchar_t* path);
 

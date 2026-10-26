@@ -921,6 +921,13 @@ AlipayCreds aliCredsSnapshot(bool mock) {
     return g_aliSet ? g_ali : AlipayCreds();
 }
 
+// #11348 风主令：PayPal REST app 凭据快照（Transaction Search 回查用；未配置返回空）
+PaypalCreds ppCredsSnapshot(bool mock) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (mock && !g_ppSet) return PaypalCreds();
+    return g_ppSet ? g_pp : PaypalCreds();
+}
+
 TransferOutcome alipayStart(const ChannelRequest& req) {
     AlipayCreds creds = aliCredsSnapshot(g_sess.mock);
     LiveInfo live;
@@ -1758,17 +1765,109 @@ int alipayQueryOnceForOrder(const std::string& no, const AlipayCreds& creds) {
     return 0;  // WAIT_BUYER_PAY 等 = 尚未支付：保持 pending
 }
 
-// 对账本中状态未更新的订单补检测一次。PayPal 托管+PDT 无按 invoice 服务端
-// 查询能力（tx 在客户端意外退出时已丢失），该通道订单保持原状不动账本。
+// FILETIME → Transaction Search 时间参数（UTC yyyy-MM-ddTHH:mm:ssZ）
+std::string ftToIsoUtc(uint64_t ft) {
+    FILETIME ftm{};
+    ftm.dwLowDateTime = (DWORD)(ft & 0xFFFFFFFFull);
+    ftm.dwHighDateTime = (DWORD)(ft >> 32);
+    SYSTEMTIME st{};
+    if (!FileTimeToSystemTime(&ftm, &st)) return std::string();
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%04u-%02u-%02dT%02u:%02u:%02uZ",
+             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return buf;
+}
+
+uint64_t nowFileTime() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    return ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+// #11348 风主令：PayPal 重启补账。PDT 是推送式（意外退出后 tx 丢失），跨重启只能
+// 用官方 Transaction Search API 按 invoice 单号回查（REST app client_id/secret，
+// OAuth2 client_credentials）。返回 1=到账(Processed+金额币种相符)→落账；
+// 2=终态未付(Denied/Returned/Voided/Cancelled)→置失联；0=无法确认（无凭据/故障/
+// 检索索引延迟/Pending）→保持 pending 下次启动再查，绝不凭空落账。
+int paypalSearchOnceForOrder(const std::string& no, const PaypalCreds& creds,
+                             uint64_t cents, uint64_t createdFt) {
+    if (creds.clientId.empty() || creds.clientSecret.empty()) return 0;
+    std::string body;
+    GatewayRequest tok;
+    tok.url = "https://api-m.paypal.com/v1/oauth2/token";
+    tok.method = "POST";
+    tok.body = "grant_type=client_credentials";
+    tok.contentType = "application/x-www-form-urlencoded";
+    std::string basic = creds.clientId + ":" + creds.clientSecret;
+    tok.authHeader = "Basic " + b64Encode((const uint8_t*)basic.data(), basic.size());
+    int st = gwCall(tok, body);
+    if (st < 200 || st >= 300) return 0;
+    nlohmann::json jt = nlohmann::json::parse(body, nullptr, false);
+    if (jt.is_discarded() || !jt.contains("access_token") ||
+        !jt["access_token"].is_string())
+        return 0;
+    const uint64_t kDayFt = 86400ull * 10000000ull;
+    uint64_t nowFt = nowFileTime();
+    std::string isoStart = ftToIsoUtc(createdFt ? createdFt - kDayFt : nowFt - 90 * kDayFt);
+    std::string isoEnd = ftToIsoUtc(nowFt + kDayFt);   // 右边界放宽，防时钟/索引边界抖动
+    if (isoStart.empty() || isoEnd.empty()) return 0;
+    GatewayRequest sq;
+    sq.method = "GET";
+    sq.authHeader = "Bearer " + jt["access_token"].get<std::string>();
+    sq.url = "https://api-m.paypal.com/v1/reporting/transactions?start_date=" +
+             urlEncode(isoStart) + "&end_date=" + urlEncode(isoEnd) +
+             "&invoice_number=" + urlEncode(no);
+    st = gwCall(sq, body);
+    if (st < 200 || st >= 300) return 0;
+    nlohmann::json js = nlohmann::json::parse(body, nullptr, false);
+    if (js.is_discarded() || !js.contains("transaction_details") ||
+        !js["transaction_details"].is_array())
+        return 0;
+    std::string wantAmt = centsToAmount(cents);   // 美元区固定年付 "36.00"
+    for (const auto& it : js["transaction_details"]) {
+        if (!it.is_object()) continue;
+        if (it.contains("invoice_number") && it["invoice_number"].is_string() &&
+            it["invoice_number"].get<std::string>() != no)
+            continue;                             // 服务端已按 invoice 过滤，双保险
+        std::string status = it.contains("status") && it["status"].is_string()
+                                 ? it["status"].get<std::string>() : std::string();
+        for (auto& c : status)
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        bool amtOk = false;
+        if (it.contains("gross_amount") && it["gross_amount"].is_object()) {
+            const auto& ga = it["gross_amount"];
+            amtOk = ga.contains("value") && ga["value"].is_string() &&
+                    ga["value"].get<std::string>() == wantAmt &&
+                    ga.contains("currency_code") && ga["currency_code"].is_string() &&
+                    ga["currency_code"].get<std::string>() == "USD";
+        }
+        if (amtOk && status == "processed") return 1;
+        if (status == "denied" || status == "returned" || status == "voided" ||
+            status == "cancelled" || status == "reversed")
+            return 2;
+    }
+    return 0;
+}
+
+// 对账本中状态未更新的订单补检测一次（#11336/#11348）：支付宝走 alipay.trade.query
+// 服务端单查；PayPal 走 Transaction Search 按 invoice 回查。账本条目已绑定本机
+// 硬件ID+账户名（#11350），别机/别账户的记录根本列不出来。
 void redetectPendingOrders() {
     std::vector<pay::OrderRec> pending;
     if (pay::orderListPending(pending) == 0) return;
     for (const auto& rec : pending) {
         std::string no(rec.orderNo);
-        if (no.empty() || rec.channel != 0) continue;
-        AlipayCreds creds = aliCredsSnapshot(mockAlipayEnabled());
-        if (creds.appId.empty() || creds.appPrivateKeyPkcs8Pem.empty()) continue;
-        int r = alipayQueryOnceForOrder(no, creds);
+        if (no.empty()) continue;
+        int r = 0;
+        if (rec.channel == 0) {
+            AlipayCreds creds = aliCredsSnapshot(mockAlipayEnabled());
+            if (creds.appId.empty() || creds.appPrivateKeyPkcs8Pem.empty()) continue;
+            r = alipayQueryOnceForOrder(no, creds);
+        } else {
+            PaypalCreds pp = ppCredsSnapshot(mockPaypalEnabled());
+            if (pp.clientId.empty() || pp.clientSecret.empty()) continue;   // 无凭据保持原状
+            r = paypalSearchOnceForOrder(no, pp, rec.amountCents, rec.createdFt);
+        }
         if (r == 1) pay::orderSettleFromRestart(no.c_str());
         else if (r == 2) pay::orderMarkDetached(no.c_str());
     }
@@ -1786,15 +1885,12 @@ void install() {
         loadCredentialsFromFile(w);
     }
 #ifndef PAY_TESTS
-    {
-        std::vector<pay::OrderRec> pending;
-        if (pay::orderListPending(pending) > 0) {
-            std::thread([] {
-                Sleep(5000);  // 等启动稳定（网络/凭据就绪）后再补检测
-                redetectPendingOrders();
-            }).detach();
-        }
-    }
+    // #11343 风主令：账本枚举/解密与网关补检测全在后台线程，启动关键路径零注册表 I/O
+    std::thread([] {
+        Sleep(5000);  // 等出图/网络/凭据就绪后再刷新账本缓存并补检测
+        pay::ledgerRefresh();
+        redetectPendingOrders();
+    }).detach();
 #endif
 }
 
@@ -1849,7 +1945,12 @@ bool loadCredentialsFromFile(const wchar_t* path) {
                 g_pp.hostedButtonId = pp["hosted_button_id"].get<std::string>();
             if (pp.contains("pdt_identity_token") && pp["pdt_identity_token"].is_string())
                 g_pp.pdtIdentityToken = pp["pdt_identity_token"].get<std::string>();
-            if (!g_pp.hostedButtonId.empty() || !g_pp.pdtIdentityToken.empty()) {
+            if (pp.contains("client_id") && pp["client_id"].is_string())
+                g_pp.clientId = pp["client_id"].get<std::string>();
+            if (pp.contains("client_secret") && pp["client_secret"].is_string())
+                g_pp.clientSecret = pp["client_secret"].get<std::string>();
+            if (!g_pp.hostedButtonId.empty() || !g_pp.pdtIdentityToken.empty() ||
+                !g_pp.clientId.empty()) {
                 g_ppSet = true;
                 any = true;
             }

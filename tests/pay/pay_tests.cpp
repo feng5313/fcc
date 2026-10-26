@@ -1828,7 +1828,145 @@ static void testOrderLedgerRedetect() {
         CHECK(!all.empty() && all[0].status == 1);
     }
 
+    // ⑧ #11343 风主令：渲染线程只读内存快照；刷新走后台入口，账本变更即时可见
+    {
+        std::vector<pay::OrderRec> snap;
+        pay::ledgerRefresh();                                   // 唯一允许扫注册表的刷新入口
+        CHECK_EQ_U64((uint64_t)pay::ledgerSnapshot(snap), 1u);
+        CHECK(!snap.empty() && strcmp(snap[0].orderNo, "FCC20261026000004abcdef01") == 0);
+        CHECK(!snap.empty() && snap[0].status == 1);
+    }
+    {
+        CHECK(pay::orderRegister("FCC20261026000005a5a5a5a5", 0, 3600));
+        std::vector<pay::OrderRec> snap;
+        pay::ledgerSnapshot(snap);
+        CHECK_EQ_U64((uint64_t)snap.size(), 2u);                // 新登记即时进快照（免重扫）
+        bool found = false;
+        for (const auto& r : snap)
+            if (strcmp(r.orderNo, "FCC20261026000005a5a5a5a5") == 0 && r.status == 0) found = true;
+        CHECK(found);
+        CHECK(pay::orderMarkDetached("FCC20261026000005a5a5a5a5"));
+        snap.clear();
+        pay::ledgerSnapshot(snap);
+        found = false;
+        for (const auto& r : snap)
+            if (strcmp(r.orderNo, "FCC20261026000005a5a5a5a5") == 0 && r.status == 2) found = true;
+        CHECK(found);                                           // 状态变更即时反映到快照
+    }
+
+    // ⑨ #11350 风主令：绑定本机硬件ID+账户名——注册表信息转移到别处不作数
+    {
+        setup();
+        pay::init();
+        CHECK(pay::orderRegister("FCC20261026000006b1nd1ng1", 0, 3600));   // 本机本账户写入
+        std::vector<pay::OrderRec> v;
+        CHECK_EQ_U64((uint64_t)pay::orderListAll(v), 1u);
+
+        uint8_t foreign[16] = {};                              // 模拟"别的电脑"硬件指纹
+        for (int i = 0; i < 16; i++) foreign[i] = (uint8_t)(0xA0 + i);
+        pay::setHwidForTest(foreign);
+        v.clear();
+        CHECK_EQ_U64((uint64_t)pay::orderListAll(v), 0u);      // 他机记录读不出
+        pay::ledgerRefresh();
+        CHECK_EQ_U64(pay::ledgerSnapshot(v), 0u);              // 快照同样不认
+
+        pay::setHwidForTest(nullptr);
+        pay::setAccountNameForTest("otheruser");               // 模拟"别的账户"
+        v.clear();
+        CHECK_EQ_U64((uint64_t)pay::orderListAll(v), 0u);
+
+        pay::setAccountNameForTest("");                        // 恢复本机本账户 → 又能认出
+        v.clear();
+        CHECK_EQ_U64((uint64_t)pay::orderListAll(v), 1u);
+    }
+
     pay::channel::setGatewayForTest(nullptr);
+}
+
+// =====================================================================================
+// T24 #11348 风主令：PayPal 重启补账（Transaction Search API 按 invoice 单号回查）
+// =====================================================================================
+static std::string g_ppsMode;   // ok/amount/pending/denied/empty/oauthFail
+
+static std::string ppsInvoiceFromUrl(const std::string& url) {
+    size_t p = url.find("invoice_number=");
+    if (p == std::string::npos) return std::string();
+    size_t e = url.find('&', p);
+    return url.substr(p + 15, e == std::string::npos ? std::string::npos : e - (p + 15));
+}
+
+static int ppsGateway(const pay::channel::GatewayRequest& gr, std::string& body) {
+    if (gr.url.find("/v1/oauth2/token") != std::string::npos) {
+        if (g_ppsMode == "oauthFail") return 500;
+        body = "{\"access_token\":\"TESTTOKEN\",\"token_type\":\"Bearer\"}";
+        return 200;
+    }
+    if (gr.url.find("/v1/reporting/transactions") != std::string::npos) {
+        if (g_ppsMode == "empty") { body = "{\"transaction_details\":[]}"; return 200; }
+        const std::string inv = ppsInvoiceFromUrl(gr.url);
+        const char* status = g_ppsMode == "pending" ? "Pending"
+                           : g_ppsMode == "denied"  ? "Denied" : "Processed";
+        const char* value  = g_ppsMode == "amount" ? "35.00" : "36.00";
+        body = std::string("{\"transaction_details\":[{\"invoice_number\":\"") + inv +
+               "\",\"status\":\"" + status + "\",\"gross_amount\":{\"currency_code\":\"USD\",\"value\":\"" +
+               value + "\"}}]}";
+        return 200;
+    }
+    return 404;
+}
+
+static int ppLedgerStatus(const char* no) {   // -1=账本里读不出这条
+    std::vector<pay::OrderRec> v;
+    pay::orderListAll(v);
+    for (const auto& r : v)
+        if (strcmp(r.orderNo, no) == 0) return r.status;
+    return -1;
+}
+
+static void testPaypalRedetectSearch() {
+    banner("paypal redetect (#11348): transaction search by invoice -> settle/keep/detach");
+    const char* kNo = "FCC20261026000099ppsrch01";
+    pay::channel::PaypalCreds pc;
+    pc.clientId = "TESTCLIENTID";
+    pc.clientSecret = "TESTSECRET";
+    pay::channel::setPaypalCredsForTest(pc);
+    pay::channel::setGatewayForTest(&ppsGateway);
+
+    struct Case { const char* mode; int wantStatus; uint64_t wantPaid; };
+    const Case cases[] = {
+        { "ok",        1, 3600 },   // Processed + 金额币种相符 → 落账
+        { "amount",    0, 0    },   // 金额不符 → 不落账，保持 pending
+        { "pending",   0, 0    },   // Pending → 保持 pending
+        { "denied",    2, 0    },   // 终态未付 → 置失联
+        { "empty",     0, 0    },   // 检索无结果（索引延迟）→ 保持 pending
+        { "oauthFail", 0, 0    },   // OAuth 故障 → 保持 pending，绝不凭空落账
+    };
+    unsigned day = 11;
+    for (const auto& c : cases) {
+        setup();
+        pay::init();
+        CHECK(pay::orderRegister(kNo, 1, 3600));
+        g_ppsMode = c.mode;
+        relaunch(dayFT(day++));
+        pay::channel::redetectPendingOrders();
+        CHECK_EQ_U64((uint64_t)ppLedgerStatus(kNo), (uint64_t)c.wantStatus);
+        CHECK_EQ_U64(pay::paidCents(), c.wantPaid);
+    }
+
+    // 无 REST app 凭据 → 诚实跳过（零网关调用），保持 pending
+    setup();
+    pay::init();
+    pay::channel::clearCredsForTest();
+    CHECK(pay::orderRegister(kNo, 1, 3600));
+    g_ppsMode = "ok";
+    pay::channel::setGatewayForTest(&ppsGateway);   // 重置调用计数
+    relaunch(dayFT(day++));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64((uint64_t)pay::channel::gatewayCallCountForTest(), 0u);
+    CHECK_EQ_U64((uint64_t)ppLedgerStatus(kNo), 0u);
+
+    pay::channel::setGatewayForTest(nullptr);
+    pay::channel::clearCredsForTest();
 }
 
 int main() {
@@ -1866,6 +2004,7 @@ int main() {
     testVersion0Policy();
     testBillingStatusRank();
     testOrderLedgerRedetect();
+    testPaypalRedetectSearch();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

@@ -20,6 +20,11 @@ bool orderMarkDetached(const char* orderNo);
 size_t orderListPending(std::vector<OrderRec>& out);
 size_t orderListAll(std::vector<OrderRec>& out);
 bool orderSettleFromRestart(const char* orderNo);
+
+// #11343 风主令：账本注册表 I/O 只在后台/工作线程做；渲染线程只读内存快照
+void ledgerRefresh();
+size_t ledgerSnapshot(std::vector<OrderRec>& out);
+
 uint64_t pauseDaysRemaining();
 
 // 计费状态显示优先级：0=永久停止 1=暂停剩余 2=限时免费不计费 3=正常计费
@@ -61,6 +66,8 @@ void setPathsForTest(const wchar_t* regKeyPath, const wchar_t* regValueName,
 void setMasterKeyForTest(const uint8_t key[32]);
 void setBonusRandomForTest(int r);
 void setVersion0ForTest(int mode);          // #2332: -1=按构建版本, 0/1=强制免费态
+void setHwidForTest(const uint8_t hw[16]);  // #11350: 注入"他机"硬件ID（nullptr=恢复本机）
+void setAccountNameForTest(const char* utf8Lower);  // #11350: 注入"他账户"名（空=恢复本账户）
 bool versionZeroStrTest(const char* s);     // #2332: 首数字0判定纯函数
 void resetForTest();
 void reinitForTest();
