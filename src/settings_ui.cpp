@@ -4986,6 +4986,10 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
+      sysSliderFloat(_("风力"), &systemPhysics().windStrength, 0.0f, 3.0f,
+                     "%.2f");
+      sysSliderFloat(_("风向"), &systemPhysics().windDirection, 0.0f,
+                     360.0f, "%.1f°");
       sysSliderFloat(_("间隔最小(秒)"), &systemPhysics().windIntervalMin, 0.0f,
                      60.0f, "%.1f");
       sysSliderFloat(_("间隔最大(秒)"), &systemPhysics().windIntervalMax, 0.0f,
@@ -4994,12 +4998,8 @@ void renderSettingsWindow() {
                      "%.3f");
       sysSliderFloat(_("力度最大"), &systemPhysics().windForceMax, 0.0f, 1.0f,
                      "%.3f");
-      sysSliderFloat(_("风力"), &systemPhysics().windStrength, 0.0f, 3.0f,
-                     "×%.2f");
       sysSliderFloat(_("持续时间(秒)"), &systemPhysics().windDuration, 0.1f, 3.0f,
                      "%.1f");
-      sysSliderFloat(_("风向"), &systemPhysics().windDirection, -1.0f,
-                     360.0f, "%.1f°");
       sysSliderFloat(_("波纹波长"), &systemPhysics().windWavelength, 0.0f, 10.0f,
                      "%.3f");
       sysSliderFloat(_("波纹频率"), &systemPhysics().windFrequency, 0.0f, 3.0f,
@@ -6787,6 +6787,12 @@ void renderPhysicsParamsWindow() {
 
   // ---- 微风 (布料上方/设置下方; 默认折叠) ----
   if (ImGui::CollapsingHeader(_("微风"))) {
+  if (uiSliderFloat(_("风力"), &params.windStrength, 0.0f, 3.0f,
+                   "%.2f"))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("风向"), &params.windDirection, 0.0f, 360.0f,
+                   "%.1f°"))
+    s_ppDirty = true;
   if (uiSliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
                    60.0f, "%.1f"))
     s_ppDirty = true;
@@ -6799,14 +6805,8 @@ void renderPhysicsParamsWindow() {
   if (uiSliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
                    "%.3f"))
     s_ppDirty = true;
-  if (uiSliderFloat(_("风力"), &params.windStrength, 0.0f, 3.0f,
-                   "×%.2f"))
-    s_ppDirty = true;
   if (uiSliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
                    "%.1f"))
-    s_ppDirty = true;
-  if (uiSliderFloat(_("风向"), &params.windDirection, -1.0f, 360.0f,
-                   "%.1f°"))
     s_ppDirty = true;
   if (uiSliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
                    "%.3f"))
