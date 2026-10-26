@@ -2156,7 +2156,9 @@ static void startRepackFlow() {
         // ---- 另存为对话框(系统窗口指定安装程序输出路径) ----
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH * 4] = L"";
-        wcscpy_s(szFile, L"fcc_setup.exe");  // 默认文件名
+        // 默认文件名与发行产物命名规则一致: fcc-setup-<版本>-x64.exe
+        std::wstring defName = L"fcc-setup-" + fcc::utf8ToWide(FCC_VERSION_STR) + L"-x64.exe";
+        wcscpy_s(szFile, defName.c_str());
         wchar_t deskW[MAX_PATH];
         std::wstring initDir;
         if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY,
