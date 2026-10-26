@@ -34,11 +34,11 @@ struct PsoIn {
 float4 PSMain(PsoIn i) : SV_Target0 {
     float bL = clamp(uTypeVfx[4].w, -1.0, 1.0);
     float lifeAlpha = smoothstep(0.0, 0.1, i.vLifeRatio);
-    // 解析径向衰减: quad归一距离d[0中心,1边缘], 平方=聚焦光感
+    // 径向衰减: quad归一距离d[0光源点,1=半径边界(整个billboard=照明区)]
+    // pow(1-d,1.3)近线性缓衰减 — 中心最强边缘归零, 全区域有效照亮
     float2 pc = i.vUV - 0.5;
     float d = length(pc) * 2.0;
-    float w = 1.0 - smoothstep(0.0, 1.0, d);
-    w *= w;
+    float w = pow(1.0 - d, 1.3);
     // 能量=径向形状×k×分摊标度(纯空间分布; 亮度强度全权归resolve端
     // uB直入 — 风主裁定: 亮度线性映射, 1.0=满)
     float eL = w * i.vColor.a * lifeAlpha * i.vGlow;
