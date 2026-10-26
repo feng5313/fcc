@@ -465,8 +465,10 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
                                clamp(float2(iuvL.x, vL), 0.001, 0.999), 0.0);
                 if(sL2.w >= 0.0) hM = max(hM, sL2.r);
             }
-            float angWave = asin(clamp(hM / dML, -0.5, 0.5));
-            float angB = max(uOceanAlignB.w * 2.0 / dML, 0.004);
+            // #11328 遮挡增强: 波峰张角×1.25权重 + 过渡带收窄(2H/d→0.8H/d)
+            // — 旧带宽下巨浪叶vUnder≈0.5仅半透明变淡, 不是"被浪遮住"
+            float angWave = asin(clamp(hM * 1.25 / dML, -0.5, 0.5));
+            float angB = max(uOceanAlignB.w * 0.8 / dML, 0.004);
             o.vUnder = 1.0 - smoothstep(-angB, angB,
                                         pitchP - pitchC - angWave);
         }

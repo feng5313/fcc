@@ -1108,9 +1108,11 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                                    clamp(float2(iuvV.x, vV), 0.001, 0.999), 0.0);
                     if(sV2.w >= 0.0) hM = max(hM, sV2.r);
                 }
-                float angWave = asin(clamp(hM / dMV, -0.5, 0.5));
-                // 软过渡带宽=波高在该距离的张角(2H/d, 小角近似)
-                float angB = max(uOceanAlignB.w * 2.0 / dMV, 0.004);
+                // #11328 遮挡增强: 波峰张角×1.25 + 过渡带0.8H/d(半透明
+                // 变淡不算遮挡, 波峰后物应基本没入折射)
+                float angWave = asin(clamp(hM * 1.25 / dMV, -0.5, 0.5));
+                // 软过渡带宽=波高在该距离的张角(0.8H/d)
+                float angB = max(uOceanAlignB.w * 0.8 / dMV, 0.004);
                 vUnder = 1.0 - smoothstep(-angB, angB,
                                           pitchP - pitchC - angWave);
             }

@@ -390,8 +390,14 @@
                 float driftMul = (uOceanAlignD.w > 0.5) ? 1.0 : 0.5;
                 float flowVX = uOceanAlignD.x * uOceanAlignD.z * driftMul * pxPerM
                              + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
+                // #2412/#11328 水流跟随方向链(鱼系#2210同源裁定):
+                // flowDir 0°=+Z画面深处(weather_system.h) → D.y=cos正
+                // → 波峰沿世界+z=图顶移动(ps xzS=xz-flowOff) → 鱼系
+                // flowPx3.y=+D.y(鱼y正=图顶/远处) — 而RT深度z大=近
+                // (c2: z*=A.w-dMT/A.z, 图底近处dMT小z大) → 图顶=z减小
+                // → 叶flowVZ取负(向远处=图顶随流, 与鱼/波峰三方同向)
                 float flowVZ = -uOceanAlignD.y * uOceanAlignD.z * driftMul
-                             / max(uOceanAlignA.z, 1e-6);
+                              / max(uOceanAlignA.z, 1e-6);
                 vel.x += (flowVX - vel.x) * min(1.0, 4.0 * dt);
                 vel.z += (flowVZ - vel.z) * min(1.0, 4.0 * dt);
                 // #9971 近岸停驻(随波模式): 水线随z向近漂移持续下沉, 穿出RT底时
@@ -527,6 +533,8 @@
                 // px的物理米距巨大=漂移速度失真(物被推出水域); 局部pxPerM<3
                 // (远场)线性衰减到0 — 近场全速随流, 远场温和驻留
                 float driftFar = saturate((pxPerM_B - 1.0) * 0.5);
+                // #11328 顺流方向同叶族裁定: RT深度z大=近, 世界+z=图顶=远
+                // → z分量取负(与鱼系flowPx3.y=+D.y·图顶=远处同向)
                 float3 vFlow = float3(uOceanAlignD.x * cFl * pxPerM_B, vWY,
                                       -uOceanAlignD.y * cFl * driftFar
                                       / max(uOceanAlignA.z, 1e-6));
