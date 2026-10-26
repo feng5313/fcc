@@ -219,14 +219,13 @@ ID3D11ShaderResourceView* s_lowSrv = nullptr;
 int s_lowW = 0, s_lowH = 0;
 
 bool ensureLowRT() {
-    // (#2354) 中档海面低RT 1/2→1/4: xin Intel UHD620@4K实测 ocean 增量75ms
-    // 瓶颈=ps_ocean worley采样链像素量主导; 1/4(540p)像素×0.25 且 4K上采样
-    // =精确8×整数倍(不撞DWM非整数倍慢路径); 海面低频内容(波/反射)中档
-    // 语义可接受(同sky中档1/4分先例 #2281 I4)
+    // #10737 风主令: 中档海洋长宽各半=面积1/4 (4K=1080p)。
+    // (#2354 曾为 xin Intel UHD620@4K 砍到每轴1/4(540p), 8×上采样画质糊烂
+    // 且帧率基本无收益(瓶颈不在着色像素量) — #2417 风主令恢复每轴1/2。
     // #2406: 档位倍率只准改这里 — CB像素量/scissor换算一律按实际尺寸比值
-    // (lowRTScale)派生, 写死0.5=只在1/2档自洽(中档全透明回归根因)
-    int w = (std::max)(1, (g_dx11.width + 3) / 4);
-    int h = (std::max)(1, (g_dx11.height + 3) / 4);
+    // (lowRTScale)派生, 任意倍率自洽。
+    int w = (std::max)(1, (g_dx11.width + 1) / 2);
+    int h = (std::max)(1, (g_dx11.height + 1) / 2);
     if (s_lowTex && s_lowW == w && s_lowH == h) return true;
     SAFE_RELEASE(s_lowSrv);
     SAFE_RELEASE(s_lowRtv);
@@ -838,13 +837,12 @@ void frame() {
     cb.fogDensity = p.fogDensity;
     cb.cloudCover = p.cloudCoverage;   // 云遮挡: 衰减直射耀斑/月光
     cb.flash = st.flashScene;          // #9632/#9656 全图打光(云内闪仅轻微)
-    // 波列层数: 特效级别低/中 → 降层 (aq 联动)
-    // (#2354) 中档 7→5: worley 采样链随层数线性, xin Intel@4K ocean 增量
-    // 75ms 中海面 PS 主体; 低档整个 ocean 禁用(#10722), 中档 5 层是
-    // 帧率达标优先的档位语义 (波列细节损失在 1/4 分 RT 下不可辨)
+    // 波列层数: 特效级别联动。中档=7层(#10737 面积1/4语义下细节可辨,
+    // #2354 曾砍5层依附于被否决的1/4RT, #2417 恢复); 低档整个 ocean 禁用
+    // (#10722), 覆盖值仅为防御性兜底。
     cb.waveLayers = 8.0f;
     if (aq::effectiveMode() == (int)aq::Mode::Low) cb.waveLayers = 5.0f;
-    else if (aq::effectiveMode() == (int)aq::Mode::Mid) cb.waveLayers = 5.0f;
+    else if (aq::effectiveMode() == (int)aq::Mode::Mid) cb.waveLayers = 7.0f;
 
     // #9634 前景遮挡: 障碍线框(船桥/岸景) mask 绑 t3; 未启用时绑水面 mask
     // 占位 (obstacleOn=0, shader 不采样), 避免未绑定资源采样 UB
