@@ -6806,7 +6806,7 @@ int main(int argc, char **argv) {
                                       g_config.windForceMax);
                 s_bzAmpTgt = (lo + (hi - lo) *
                                        ((float)rand() / (float)RAND_MAX)) *
-                             g_config.forceFactor;
+                             g_config.forceFactor * g_config.windStrength;
                 if (g_config.windDirection < 0.0f) {
                   float ang = (float)rand() / (float)RAND_MAX *
                               6.2831853f;
@@ -6924,7 +6924,8 @@ int main(int argc, char **argv) {
               float fy = getSoftBodyWindForceY();
               float fMag = sqrtf(fx * fx + fy * fy);
               if (fMag > 1e-9f) {
-                float bMax = g_config.windForceMax * g_config.forceFactor;
+                float bMax = g_config.windForceMax * g_config.forceFactor *
+                             g_config.windStrength;
                 float fNorm = (bMax > 1e-9f)
                                   ? (std::min)(fMag / bMax, 1.0f)
                                   : 1.0f;

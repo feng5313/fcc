@@ -1076,8 +1076,9 @@ void updateSoftBody(float dt) {
     double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       float magnitude = (g_config.windForceMin +
-                        (g_config.windForceMax - g_config.windForceMin) *
-                            ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
+                         (g_config.windForceMax - g_config.windForceMin) *
+                             ((float)rand() / (float)RAND_MAX)) *
+                        g_config.forceFactor * g_config.windStrength;
       float dirX, dirY;
       if (g_config.windDirection < 0.0f) {
         // -1=随机
@@ -1713,8 +1714,9 @@ float getBreezeEmitMult() {
   float fy = s_breezeForceY;
   float mag = sqrtf(fx * fx + fy * fy);
   if (mag < 1e-8f) return 1.0f;
-  // 峰值 = 配置力度最大 × forceFactor (包络=1 时)
-  float peak = g_config.windForceMax * g_config.forceFactor;
+  // 峰值 = 配置力度最大 × forceFactor × windStrength (包络=1 时)
+  float peak = g_config.windForceMax * g_config.forceFactor *
+               g_config.windStrength;
   if (peak < 1e-8f) return 1.0f;
   float t = mag / peak;
   if (t < 0.0f) t = 0.0f;
