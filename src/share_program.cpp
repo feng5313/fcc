@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include "self_installer.h"       // 尾部文件表/makeInstaller/g_shareMode
+#include "fcc_version.h"          // FCC_VERSION_STR (分享程序默认名含版本号)
 #include "str_convert.h"          // utf8ToWide/wideToUtf8/utf8ToPath
 #include "i18n.h"
 #include "log.h"
@@ -395,9 +396,11 @@ static void makeWorker(ShareInputs in) {
     size_t dot = fname.find_last_of('.');
     std::string stem =
         (dot == std::string::npos || dot == 0) ? fname : fname.substr(0, dot);
-    // (#风主令) 分享程序默认名 = FCC_ + 媒体主名 + .exe
+    // (#风主令) 分享程序默认名 = FCC_ + 版本号 + _ + 媒体主名 + .exe
+    // (接收方一眼识别分享程序基于的 fcc 版本)
     wchar_t szFile[MAX_PATH * 4] = L"";
-    std::wstring defName = fcc::utf8ToWide("FCC_" + stem + ".exe");
+    std::wstring defName = fcc::utf8ToWide(
+        std::string("FCC_") + FCC_VERSION_STR + "_" + stem + ".exe");
     wcscpy_s(szFile, defName.c_str());
     wchar_t deskW[MAX_PATH];
     std::wstring initDir;

@@ -183,15 +183,16 @@ void draw() {
         return;
 
     const auto& v = g_viewer;
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    // (#风主令) BackgroundDrawList: 低于所有 ImGui 窗口/弹出面板(不遮挡),
+    // 与"安装/X"入口同层(图片为 D3D 底层渲染, 仍在图片之上)。
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
-    // 字号与内边距（参照付费角标样式 pay_ui.cpp renderBadgeOverlay）
+    // 字号(参照付费角标样式 pay_ui.cpp renderBadgeOverlay)
     const float fontPx = 16.0f;
-    const float pad = 8.0f;
     ImGui::PushFont(nullptr, fontPx);
     ImVec2 ts = ImGui::CalcTextSize(s_text.c_str());
-    float boxW = ts.x + pad * 2.0f;
-    float boxH = ts.y + pad * 2.0f;
+    float boxW = ts.x;
+    float boxH = ts.y;
 
     // 锚点：图片内容矩形左下角；无图片内容时贴屏幕左下角
     float ax, ay;   // 图片左下角坐标（badge 底边对齐、左边对齐）
@@ -221,11 +222,18 @@ void draw() {
     if (x + boxW > v.screenW - 4.0f) x = v.screenW - 4.0f - boxW;
     if (y + boxH > v.screenH - 4.0f) y = v.screenH - 4.0f - boxH;
 
-    // 黑底圆角 + 黄字
-    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + boxW, y + boxH),
-                      IM_COL32(0, 0, 0, 200), 4.0f);
-    dl->AddText(ImVec2(x + pad, y + pad), IM_COL32(255, 215, 0, 255),
-                s_text.c_str());
+    // (#风主令) 去黑色背景矩形 — 改"安装"文字同款黑边描边(8向阴影,
+    // 任何背景可见且无色块), 黄字保持状态提示辨识度。
+    ImVec2 tp(x, y);
+    ImU32 shadowCol = IM_COL32(0, 0, 0, 220);
+    for (int dx = -1; dx <= 1; dx++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            if (dx == 0 && dy == 0) continue;
+            dl->AddText(ImVec2(tp.x + (float)dx, tp.y + (float)dy),
+                        shadowCol, s_text.c_str());
+        }
+    }
+    dl->AddText(tp, IM_COL32(255, 215, 0, 255), s_text.c_str());
     ImGui::PopFont();
 }
 

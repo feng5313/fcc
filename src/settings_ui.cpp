@@ -1053,6 +1053,7 @@ static json configToJson() {
   j["wind"]["direction"] = gp.windDirection;
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
+  j["wind"]["strength"] = gp.windStrength;
   // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI)
   //   v3: 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
   //   grass_bend_amp 12.0); v2及更旧json值作废, config.h 新默认生效
@@ -1469,6 +1470,7 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
+  g_config.windStrength = get("wind", "strength", g_config.windStrength);
   // 树林/草地随风摆动 — sway 版本迁移:
   //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
   //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)
@@ -3799,7 +3801,8 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("toggle_settings");
       if (sc.empty())
         sc = "F9";
-      if (ImGui::MenuItem(_("设置"), sc.c_str(), false, !menuLocked)) {
+      // (#风主令) 安装/分享程序版"设置"保持可用(接收方可调语言/显示等)
+      if (ImGui::MenuItem(_("设置"), sc.c_str())) {
         openSettings();
         ImGui::CloseCurrentPopup();
       }
@@ -4967,6 +4970,7 @@ void renderSettingsWindow() {
           gp.windIntervalMin = d.windIntervalMin; gp.windIntervalMax = d.windIntervalMax;
           gp.windForceMin = d.windForceMin; gp.windForceMax = d.windForceMax;
           gp.windDuration = d.windDuration; gp.windDirection = d.windDirection;
+          gp.windStrength = d.windStrength;
           gp.windWavelength = d.windWavelength; gp.windFrequency = d.windFrequency;
           applySystemPhysicsToRuntime();
           s_configDirty = true; g_viewer.needsUpdate = true;
@@ -4988,9 +4992,11 @@ void renderSettingsWindow() {
                      "%.3f");
       sysSliderFloat(_("力度最大"), &systemPhysics().windForceMax, 0.0f, 1.0f,
                      "%.3f");
+      sysSliderFloat(_("风力"), &systemPhysics().windStrength, 0.0f, 3.0f,
+                     "×%.2f");
       sysSliderFloat(_("持续时间(秒)"), &systemPhysics().windDuration, 0.1f, 3.0f,
                      "%.1f");
-      sysSliderFloat(_("方向"), &systemPhysics().windDirection, -1.0f,
+      sysSliderFloat(_("风向"), &systemPhysics().windDirection, -1.0f,
                      360.0f, "%.1f°");
       sysSliderFloat(_("波纹波长"), &systemPhysics().windWavelength, 0.0f, 10.0f,
                      "%.3f");
@@ -6791,8 +6797,14 @@ void renderPhysicsParamsWindow() {
   if (uiSliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
                    "%.3f"))
     s_ppDirty = true;
+  if (uiSliderFloat(_("风力"), &params.windStrength, 0.0f, 3.0f,
+                   "×%.2f"))
+    s_ppDirty = true;
   if (uiSliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
                    "%.1f"))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("风向"), &params.windDirection, -1.0f, 360.0f,
+                   "%.1f°"))
     s_ppDirty = true;
   if (uiSliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
                    "%.3f"))

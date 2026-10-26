@@ -161,8 +161,15 @@ void installOverlayButton() {
     float tx = bx1 + padX;
     float ty = by1 + padY;
 
-    // hover 检测(屏幕坐标矩形; 供点击判定) — 安装/X 各自精确判定
-    bool hovX = g_shareMode &&
+    // hover 检测(屏幕坐标矩形; 供点击判定) — 安装/X 各自精确判定。
+    // (#风主令) X 渐进披露: 默认只显示"安装", 鼠标移入组合区(安装/间隙/X
+    // 占位整体)才显示 X — 干净展示媒体; 判定取组合整体矩形, 保证鼠标从
+    // "安装"移向 X 途中(间隙)不消失、X 可稳定点击。
+    bool hovCombo = g_shareMode &&
+                    io.MousePos.x >= bx1 && io.MousePos.x < bx2 &&
+                    io.MousePos.y >= by1 && io.MousePos.y < by2;
+    bool showX = hovCombo;
+    bool hovX = showX &&
                 io.MousePos.x >= xBx1 && io.MousePos.x < xBx2 &&
                 io.MousePos.y >= by1 && io.MousePos.y < by2;
     bool hovInstall = io.MousePos.x >= bx1 &&
@@ -181,7 +188,8 @@ void installOverlayButton() {
         }
     }
     dl->AddText(font, fontSize, ImVec2(tx, ty), textCol, L.install);
-    if (g_shareMode) {
+    // (#风主令) X 仅在鼠标移入组合区时绘制(showX 渐进披露)
+    if (showX) {
         ImU32 xCol = hovX ? IM_COL32(255, 220, 0, 255)
                           : IM_COL32(255, 255, 255, 255);
         ImVec2 xt(xBx1 + padX, ty);
