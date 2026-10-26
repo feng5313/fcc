@@ -1462,12 +1462,26 @@ std::string factoryImagePath() {
     std::string beside = joinPath(d, "res/fcc.jpg");
     // 1. {exe}/res/fcc.jpg 磁盘存在(旁置 res) → 直接用
     if (diskExists(beside, false)) return beside;
-    // 2. 开发树 res/(向上探测命中) → 返回真实路径: 出厂图 sidecar
+    // 2. 开发树 res/(g_resDir) → 返回真实路径: 出厂图 sidecar
     //    读写直击开发目录, 杜绝 {exe}/res/.fcc_cache 调试残留遮蔽
     //    res/ 下最新出厂参数
     if (!g_resDir.empty()) {
         std::string dev = joinPath(g_resDir, "fcc.jpg");
         if (diskExists(dev, false)) return dev;
+    }
+    // 2b. (#2345) 向上探测开发树(要求 fcc.jpg 实存): g_resDir 可被旁置
+    //     半残 res(仅 shaders/i18n — tryResDir 宽松判定也算命中)截断在
+    //     {exe}/res, 其下无出厂图 → 旧代码落到末尾返回不存在的 beside
+    //     = 无参数启动解码失败不显示默认图(风主22:10报)。
+    {
+        std::string up = d;
+        for (int i = 0; i < 6; i++) {
+            size_t p = up.find_last_of('/');
+            if (p == std::string::npos || p == 0) break;
+            up = up.substr(0, p);
+            std::string cand = joinPath(up, "res/fcc.jpg");
+            if (diskExists(cand, false)) return cand;
+        }
     }
     // 3. 安装版(#11317风主令): 出厂图本地化到 %TEMP%\fcc_installer\res\
     //    (vfs 读取 fpk 包内原图幂等提取一次) — 用户编辑出厂图特效的
