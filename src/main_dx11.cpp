@@ -6711,23 +6711,15 @@ int main(int argc, char **argv) {
         partOX = 0; partOY = 0;
         partOW = g_dx11.width; partOH = g_dx11.height;
       }
-       if (contentReady && s_particleTex && !g_viewer.imageHidden &&
-           !uplwDragFreeze) {   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
-         // 流光点光照乘法resolve的scene源快照(#2416): overlay合成前
-         // sceneTex=纯场景(无粒子无光照 — 防逐帧光照反馈累积), 下一帧
-         // 粒子pass resolve消费(16ms滞后同overlay语义); rect=overlay
-         // 矩形归一(粒子RT UV→sceneUV映射)
-         if (particles::g_particleSystem && g_dx11.width > 0 && g_dx11.height > 0)
-           particles::g_particleSystem->snapshotSceneForLightDX(
-               (float)partOX / g_dx11.width, (float)partOY / g_dx11.height,
-               (float)partOW / g_dx11.width, (float)partOH / g_dx11.height);
-         float map8[8] = {};
-         ID3D11ShaderResourceView* msrv = nullptr;
-         // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
-         // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
-         dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                    true, true, msrv, msrv ? map8 : nullptr);
-       }
+      if (contentReady && s_particleTex && !g_viewer.imageHidden &&
+          !uplwDragFreeze) {   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+        float map8[8] = {};
+        ID3D11ShaderResourceView* msrv = nullptr;
+        // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
+        // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
+        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
+                                   true, true, msrv, msrv ? map8 : nullptr);
+      }
       if (doRender) gpuprof::mark("ripple");
 
       // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —

@@ -883,7 +883,6 @@ void ParticleUI::setPanelVariant(int texIdx) {
       emitPosY_ = 0.5f;
       emitRadius_ = 0.1f;
       paramSize_ = 80.0f;   // 点光光照半径基准
-      vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
     }
     if (ssv == 8) {
       paramMass_ = 3.0f;
@@ -2678,7 +2677,6 @@ void ParticleUI::renderUI() {
         emitPosY_ = 0.5f;
         emitRadius_ = 0.1f;
         paramSize_ = 80.0f;   // 点光光照半径基准
-        vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
       }
       if (ssv == 8) {
         paramMass_ = 3.0f;         // 陨石正质量下坠 (绝不为负!)
@@ -2950,7 +2948,6 @@ void ParticleUI::renderUI() {
             emitPosY_ = 0.5f;
             emitRadius_ = 0.1f;
             paramSize_ = 80.0f;   // 点光光照半径基准
-            vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
           }
           if (ssv == 8) {
             paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
@@ -3137,12 +3134,7 @@ void ParticleUI::renderUI() {
             // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
             float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
                        (std::max)(scopeW_, scopeH_);
-            if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
-              // 光影(sv0): 半径滑条=光照范围 — paramSize_联动(VS实时读
-              // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
-              paramSize_ = std::clamp(er * 0.5f, 4.0f, 200.0f);
-              em.sizeOverride = paramSize_;
-            } else if (selectedType_ == (int)ParticleType::Rain) {
+            if (selectedType_ == (int)ParticleType::Rain) {
               // 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
               em.shape = EmitterShape::DiskXY;
               em.sizeX = er;
@@ -4605,10 +4597,8 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   vfxF_ = s.vfxF;
   // 流光(Spark)速度系数语义升级迁移: 旧档vfxF=0.0(从未设置的旧默认,
   // 旧UI无此滑条恒存0)按新语义会变"静止" — 归一到原生速度1.0;
-  // 用户主动设置的小值(0.001~0.1静止带)不受影响;
-  // 光影(sv0)默认静止(0)是本义不迁移
-  if (selectedType_ == (int)ParticleType::Spark && vfxF_ <= 0.0f &&
-      paramTexIdx_ != 1)
+  // 用户主动设置的小值(0.001~0.1静止带)不受影响
+  if (selectedType_ == (int)ParticleType::Spark && vfxF_ <= 0.0f)
     vfxF_ = getDefaultVfxF(ParticleType::Spark);
   // 流光亮度迁移: 旧档vfxD=0.0(旧UI无此滑条恒存0; 0=发光变体全灭
   // 不可见, 几乎不可能是用户意图) — 归一到变体级默认亮度

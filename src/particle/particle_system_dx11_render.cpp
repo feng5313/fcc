@@ -34,7 +34,6 @@
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../adaptive_quality.h" // (#2361) aq::particleRenderScale(粒子RT档位缩放)
-#include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
 
 #include <cstdio>
 #include <cstdlib>
@@ -1795,24 +1794,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         bv.uFireWindFactor = fireWindFactorFromEmitters(emitters_);
         bv.uSkipMeshTypes = meshTotalVerts_ > 0 ? 1 : 0;
         bv.uEmitterWindCount = emitterWindCount_;
-        // 布料形变场(#2191跟随): 光影点光光心warp — 全图布料激活帧
-        // deformSrv有效(uDeformParams.x=1); imgRectFbo_=RT域图片内容矩形
-        {
-            int deformDivRt = 0;
-            ID3D11ShaderResourceView* deformSrv =
-                (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDivRt);
-            bv.uDeformParams.x =
-                (deformSrv && deformDivRt >= 2) ? 1.0f : 0.0f;
-            bv.uDeformParams.y = (float)deformDivRt;
-            // imgRectFbo_: left,bottom,w,h (gl_FragCoord域, bottom基准) —
-            // DX RT顶行在前 → y翻转: top=1-(bottom+h)
-            bv.uDeformImgRect.x = imgRectFbo_[0];
-            bv.uDeformImgRect.y = 1.0f - (imgRectFbo_[1] + imgRectFbo_[3]);
-            bv.uDeformImgRect.z = imgRectFbo_[2];
-            bv.uDeformImgRect.w = imgRectFbo_[3];
-            ID3D11ShaderResourceView* dSrvs[1] = {deformSrv};
-            ctx->VSSetShaderResources(45, 1, dSrvs);   // t45(布料场, null安全)
-        }
         // FS参数
         memcpy(bf.uTypeVfx, typeVfx_, sizeof(bf.uTypeVfx));
         memcpy(bf.uTypeLight, typeLight_, sizeof(bf.uTypeLight));
@@ -1952,30 +1933,23 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
                 ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
-                // 2c-2: resolve回粒子RT (vs/fs_light_resolve全屏大三角) —
-                // 乘法光照合成(项目滤镜HDR同源: scene×增益, 纹理保留非雾化);
-                // scene源=上一帧场景快照(snapshotSceneForLightDX在场景渲染端
-                // 粒子overlay合成后拷贝, 16ms滞后与overlay合成滞后同语义)
-                if (gpu_->sceneCopySrv) {
+                // 2c-2: resolve回主RT (vs/fs_light_resolve全屏大三角, premult over)
                 ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
                 ctx->IASetInputLayout(nullptr);   // 清mesh残留layout(无缓冲绑定+layout=退化draw)
-                float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
-                                0.0f, 0.0f, 0.0f,
-                                gpu_->sceneRect[0], gpu_->sceneRect[1],
-                                gpu_->sceneRect[2], gpu_->sceneRect[3]};
+                float lcb[4] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
+                                0.0f, 0.0f, 0.0f};
                 uploadCb(gpu_->cbLight, lcb, sizeof(lcb));
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 ctx->VSSetShader(gpu_->lightResolveVS, nullptr, 0);
                 ctx->PSSetShader(gpu_->lightPS, nullptr, 0);
                 ctx->PSSetConstantBuffers(1, 1, &gpu_->cbLight);
-                ID3D11ShaderResourceView* lSrvs[2] = {gpu_->lightSrv,
-                                                      gpu_->sceneCopySrv};
-                ctx->PSSetShaderResources(0, 2, lSrvs);
+                ID3D11ShaderResourceView* lSrv = gpu_->lightSrv;
+                ctx->PSSetShaderResources(0, 1, &lSrv);
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ctx->Draw(3, 0);
-                ID3D11ShaderResourceView* nullSrv2[2] = {nullptr, nullptr};
-                ctx->PSSetShaderResources(0, 2, nullSrv2);
+                ID3D11ShaderResourceView* nullSrv2 = nullptr;
+                ctx->PSSetShaderResources(0, 1, &nullSrv2);
                 // 恢复bb pass链路状态(2b additive继续)
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->VSSetShader(gpu_->renderVS, nullptr, 0);
@@ -1984,7 +1958,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->PSSetConstantBuffers(2, 1, &gpu_->cbBbFS);
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                }
             }
         }
 
@@ -2275,7 +2248,6 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
 // ============================================================================
 void ParticleSystem::GPUResources::releaseLightRT() {
     SAFE_RELEASE(lightSrv); SAFE_RELEASE(lightRtv); SAFE_RELEASE(lightTex);
-    SAFE_RELEASE(sceneCopySrv); SAFE_RELEASE(sceneCopyTex);
     lightW = lightH = 0;
     lightBroken = false;   // 对象已释放, 重试有意义(releaseRenderState设备重建路径)
 }
@@ -2306,58 +2278,8 @@ void ParticleSystem::GPUResources::ensureLightRT(int w, int h) {
     sd.Texture2D.MipLevels = 1;
     g_dx11.device->CreateShaderResourceView(lightTex, &sd, &lightSrv);
     lightW = w; lightH = h;
-    if (!cbLight) cbLight = createCb(32);   // LightResolveParams(uMode+pad + sceneRect xy zw)
+    if (!cbLight) cbLight = createCb(16);   // LightResolveParams(float uMode+pad)
     if (!cbLight || !lightRtv || !lightSrv) { lightBroken = true; return; }
-}
-
-void ParticleSystem::snapshotSceneForLightDX(float rx, float ry,
-                                             float rw, float rh) {
-    if (gpu_) gpu_->snapshotSceneForLightDX(rx, ry, rw, rh);
-}
-
-void ParticleSystem::GPUResources::snapshotSceneForLightDX(float rx, float ry,
-                                                           float rw, float rh) {
-    // 场景渲染端(粒子overlay合成后)调用: 快照当前绑定的场景RT —
-    // 下一帧粒子pass resolve乘法光照的scene源(16ms滞后与粒子overlay
-    // 合成滞后同语义, 静态场景无感)
-    sceneRect[0] = rx; sceneRect[1] = ry; sceneRect[2] = rw; sceneRect[3] = rh;
-    if (lightBroken || !g_dx11.context) return;
-    ID3D11RenderTargetView* rtv0 = nullptr;
-    g_dx11.context->OMGetRenderTargets(1, &rtv0, nullptr);
-    if (!rtv0) return;
-    ID3D11Resource* res = nullptr;
-    rtv0->GetResource(&res);
-    rtv0->Release();
-    if (!res) return;
-    bool need = !sceneCopyTex || !sceneCopySrv;
-    if (!need) {
-        D3D11_TEXTURE2D_DESC cd = {}, sd2 = {};
-        sceneCopyTex->GetDesc(&cd);
-        ((ID3D11Texture2D*)res)->GetDesc(&sd2);
-        need = cd.Width != sd2.Width || cd.Height != sd2.Height
-               || cd.Format != sd2.Format;
-    }
-    if (need) {
-        SAFE_RELEASE(sceneCopySrv);
-        SAFE_RELEASE(sceneCopyTex);
-        D3D11_TEXTURE2D_DESC td2 = {};
-        ((ID3D11Texture2D*)res)->GetDesc(&td2);
-        td2.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        td2.MiscFlags = 0; td2.CPUAccessFlags = 0;
-        td2.Usage = D3D11_USAGE_DEFAULT;
-        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td2, nullptr, &sceneCopyTex))
-            && sceneCopyTex) {
-            D3D11_SHADER_RESOURCE_VIEW_DESC scd = {};
-            scd.Format = td2.Format;
-            scd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-            scd.Texture2D.MipLevels = 1;
-            g_dx11.device->CreateShaderResourceView(sceneCopyTex, &scd,
-                                                    &sceneCopySrv);
-        }
-    }
-    if (sceneCopyTex && sceneCopySrv)
-        g_dx11.context->CopyResource(sceneCopyTex, res);
-    res->Release();
 }
 
 // ============================================================================
