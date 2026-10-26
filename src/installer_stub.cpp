@@ -11,6 +11,10 @@
 
 #include "setup_zip.h"
 
+#ifdef FCC_SELF_SEAL
+#include "self_seal.h"  // #2413(风主令): Release 运行期自校验
+#endif
+
 #include <cstring>
 #include <string>
 #include <vector>
@@ -135,6 +139,19 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         fail(L"无法读取安装程序");
         return 1;
     }
+#ifdef FCC_SELF_SEAL
+    // #2413(风主令): 安装/分享程序外壳自校验 — 校验 stub 自身 PE 代码段
+    // MD5 封印(只哈希 stub 段, 恒定 ≤1ms); 解压出的 fcc.exe 启动时再校验
+    // 自身封印 + 尾部 CRC(内层链)。兼容 Authenticode 前签/后签(#2362)。
+    {
+        const char* why = nullptr;
+        if (!selfseal::verifySelfBuf(self.data(), self.size(), &why)) {
+            fail(L"安装程序校验失败: 文件已损坏或被篡改, 请重新下载\n"
+                 L"Integrity check failed: installer corrupted or tampered");
+            return 1;
+        }
+    }
+#endif
     size_t zipStart = 0;
     std::vector<SetupZipEnt> ents;
     const SetupZipEnt *eExe = nullptr, *eTail = nullptr;

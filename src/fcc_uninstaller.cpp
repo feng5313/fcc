@@ -16,6 +16,10 @@
 #include <tlhelp32.h>
 #include <string>
 #include <vector>
+
+#ifdef FCC_SELF_SEAL
+#include "self_seal.h"  // #2413(风主令): Release 运行期自校验
+#endif
 #ifndef FCC_APP_VERSION
 #define FCC_APP_VERSION L"1.0.0"
 #endif
@@ -497,6 +501,19 @@ static bool DoUninstall(){
 
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#ifdef FCC_SELF_SEAL
+    // #2413(风主令): Release 运行期自校验 — 自身 PE 代码段 MD5 封印比对
+    {
+        const char* why = nullptr;
+        if (!selfseal::verifySelfPath(nullptr, &why)) {
+            MessageBoxW(0,
+                L"文件校验失败: 卸载程序已损坏或被篡改, 请重新安装后再卸载\n"
+                L"Integrity check failed: uninstaller corrupted or tampered",
+                L"fcc", MB_ICONERROR | MB_OK);
+            return 1;
+        }
+    }
+#endif
     // --thumb-ext-unregister "<dll>" — 提升副本模式(DoUninstall 内
     // 以 runas 启动自身, UAC 显示"风吹吹卸载程序"而非 regsvr32)。
     // 已提升, 直接调 regsvr32 /u(继承令牌, 无二次 UAC), 退出码=结果。

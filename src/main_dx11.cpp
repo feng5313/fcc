@@ -55,6 +55,9 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "fcp_format.h"
 #include "screenshot_tool.h"
 #include "self_installer.h"  // 自安装单文件(--installer/安装GUI)
+#ifdef FCC_SELF_SEAL
+#include "self_seal.h"  // #2413(风主令): Release 运行期 MD5 自校验
+#endif
 #include "share_program.h"  // #2410: 分享程序(挂载媒体启动重定向/制作)
 #include "cache_paths.h"
 #include "gen_warmup.h"      // #2203 安装期全量暖机链(gen CLI 入口调用)
@@ -1506,6 +1509,37 @@ static void drainParticleInitThread(const char* why, double maxSec) {
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+#ifdef FCC_SELF_SEAL
+  // #2413(风主令): Release 运行期自校验 — 基础 exe 代码段 MD5 封印比对
+  // (构建期 selfseal 工具追加) + 安装/分享尾部 CRC 严格化(尾部 magic 命中
+  // 但校验失败=篡改)。先于一切初始化执行; 仅哈希基础 exe(尾部数据由
+  // trailer CRC 覆盖) → 分享程序带大尾部仍恒定 ≤30ms。
+  {
+    const char *why = nullptr;
+    double sealMs = 0.0;
+    const bool sealOk = selfseal::verifySelfPath(nullptr, &why, &sealMs);
+    const bool tailOk = !selfinst::tailInvalid();
+    if (!sealOk || !tailOk) {
+      const char *reason =
+          !sealOk ? (why ? why : "seal verify failed") : "installer tail corrupt";
+      wchar_t msg[512];
+      _snwprintf_s(msg, 512, _TRUNCATE,
+                   L"程序文件校验失败: 文件已损坏或被篡改, 请从官方渠道重新"
+                   L"下载安装。\nIntegrity check failed (%hs): file corrupted "
+                   L"or tampered.\nPlease re-download from the official source.",
+                   reason);
+      if (AttachConsole(ATTACH_PARENT_PROCESS)) {  // CLI 场景尽力输出
+        HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD w = 0;
+        if (err && err != INVALID_HANDLE_VALUE)
+          WriteConsoleW(err, msg, (DWORD)wcslen(msg), &w, nullptr);
+      }
+      MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK);
+      ExitProcess(1);
+    }
+    dbgPrint("[selfseal] 自校验通过 %.1fms\n", sealMs);
+  }
+#endif
   // #2233五轮根修: D3D设备创建在 main 第一行同步执行 — 探针A/B铁证:
   // 此位(一切初始化前) 421~447ms, tStart后(+installFilter/pay::init/
   // cpuaff) 1400ms, 后台线程 1400ms(线程/时机身份根因, HIGHEST/VEH/UEF/

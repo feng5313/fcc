@@ -65,6 +65,11 @@ uint64_t baseExeSize();
 // 崩溃处理器等内存敏感场景用; 正常路径用 isInstallerMode()。
 bool hasInstallerTrailerLight();
 
+// #2413: 尾部是否无效(末尾 FCCINST magic 命中但格式/CRC/ZIP/文件表任一
+// 校验失败)。Release 自校验(FCC_SELF_SEAL)据此判篡改拒绝运行; 其余构建
+// 沿用旧行为(降级为已安装版)。幂等(触发尾部解析)。
+bool tailInvalid();
+
 // (#11317风主令) 安装程序版运行期(非安装阶段)唯一可写根:
 // %TEMP%\fcc_installer (配置/崩溃产物/shader缓存/出厂图本地化)。
 // 幂等建目录; 失败返回空串(调用方回退原行为)。

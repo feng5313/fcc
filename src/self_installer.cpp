@@ -91,6 +91,7 @@ struct State {
     std::mutex mtx;
     bool initDone = false;
     bool installerMode = false;
+    bool tailBroken = false;           // #2413: magic 命中但尾部校验失败
     uint64_t baseExeSize = 0;          // 原始 fcc.exe 大小(无尾部)
     uint64_t payloadSize = 0;
     std::vector<Entry> entries;
@@ -265,6 +266,7 @@ static const State& ensureDetected() {
     if ((ver != kFormatVersionV1 && ver != kFormatVersion) || trSz != kTrailerSize ||
         payloadSize > fsz || tableSize > fsz ||
         payloadSize + tableSize + kTrailerSize > fsz) {
+        s.tailBroken = true;  // #2413
         s.baseExeSize = fsz;
         dbgPrint("[selfinst] 尾部标记存在但格式非法, 按已安装版处理\n");
         return s;
@@ -274,6 +276,7 @@ static const State& ensureDetected() {
     // CRC 校验(磁盘上的 payload+table)
     uint32_t crcGot = crc32Calc(payload, (size_t)(payloadSize + tableSize));
     if (crcGot != crc) {
+        s.tailBroken = true;  // #2413
         s.baseExeSize = fsz;
         dbgPrint("[selfinst] 尾部 CRC 校验失败(%08x != %08x), 按已安装版处理\n",
                  crcGot, crc);
@@ -284,6 +287,7 @@ static const State& ensureDetected() {
     uint64_t logicalSize = payloadSize;
     if (ver == kFormatVersion) {
         if (!inflatePayloadZip(payload, (size_t)payloadSize, logical)) {
+            s.tailBroken = true;  // #2413
             s.baseExeSize = fsz;
             dbgPrint("[selfinst] 尾部 ZIP 解压失败, 按已安装版处理\n");
             return s;
@@ -309,6 +313,7 @@ static const State& ensureDetected() {
         entries.push_back(std::move(e));
     }
     if (!ok || p != end) {
+        s.tailBroken = true;  // #2413
         s.baseExeSize = fsz;
         dbgPrint("[selfinst] 文件表解析失败, 按已安装版处理\n");
         return s;
@@ -331,6 +336,11 @@ static const State& ensureDetected() {
 bool isInstallerMode() { return ensureDetected().installerMode; }
 const std::vector<Entry>& files() { return ensureDetected().entries; }
 uint64_t baseExeSize() { return ensureDetected().baseExeSize; }
+
+bool tailInvalid() {  // #2413
+    ensureDetected();
+    return g_state.tailBroken;
+}
 
 bool hasTailFile(const std::string& name) {
     if (!isInstallerMode()) return false;
