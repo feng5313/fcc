@@ -7,7 +7,7 @@
 //   - Compute Shader并行物理模拟 (Verlet/Euler积分)
 //   - 真实感风场: GPU Perlin噪声 + 湍流扩散
 //   - 碰撞检测: 地面反弹 + 边界裁剪
-//   - 14+种粒子类型: 落叶/花瓣/蒲公英/纸片/火星/萤火虫/
+//   - 14+种粒子类型: 落叶/花瓣/蒲公英/纸片/流光/萤火虫/
 //                     雪花/雨/冰雹/闪电/火焰/蒸汽/烟雾/烟花
 //   - 程序化贴图: 所有粒子使用程序化生成的纹理
 //
@@ -94,8 +94,8 @@ enum class ParticleType : uint32_t {
     Petal       = 1,   // 花瓣 (轻柔飘落)
     Dandelion   = 2,   // 蒲公英种子 (极轻+随风飘)
     Paper       = 3,   // 纸片 (翻滚+阻力)
-    Spark       = 4,   // 火星 (上升+重力+衰减)
-    Bird        = 5,   // 飞鸟 (3D模型+活动翅膀+鸟群编队; 萤火虫并入火星发光模型)
+    Spark       = 4,   // 流光 (上升+重力+衰减; 点光照亮/变暗像素; 原名流光)
+    Bird        = 5,   // 飞鸟 (3D模型+活动翅膀+鸟群编队; 萤火虫并入流光发光模型)
     Fish        = 6,   // 鱼群 (5单鱼+5鱼群物种; 槽位值6=GPU type编码/存档/
                         // behavior行为域, 固定不可改)
     Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
@@ -126,7 +126,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Petal:     return "花瓣";
         case ParticleType::Dandelion: return "蒲公英";
         case ParticleType::Paper:     return "纸片";
-        case ParticleType::Spark:     return "火星";
+        case ParticleType::Spark:     return "流光";
         case ParticleType::Bird:      return "飞鸟";
         case ParticleType::Fish:      return "鱼群";
         case ParticleType::Rain:      return "雨";
@@ -158,12 +158,14 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.30f; b=0.50f; c=0.30f; break; // 水面远近(0~1)/折射幅度/涟漪强度 (衰减见 vfxD)
     case ParticleType::Insect:    a=6.0f;  b=0.0f;  c=-0.30f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引 (风主#10596: 默认驱离加强-0.2→-0.3, 与鸟同值)
-    case ParticleType::Spark:     a=0.0f;  b=0.60f; c=0.50f; break; // 火星: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
+    case ParticleType::Spark:     a=0.0f;  b=0.60f; c=0.50f; break; // 流光: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }
 
-/// 四级特效默认值（水波:衰减; 火焰:分离度; 鱼群:编队紧凑度; 雪雹:自发光强度）
+/// 四级特效默认值（水波:衰减; 火焰:分离度; 鱼群:编队紧凑度; 雪雹:自发光强度;
+///                 流光: 亮度 -1~1, 正值照亮/负值变暗, 1.0全白/-1.0全黑, 0.5默认。
+///                 哨兵边界: ≥0.5=已初始化(fillDefaultTypeVfx), 默认值必须≥0.5）
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -172,6 +174,7 @@ inline float getDefaultVfxD(ParticleType t) {
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
     case ParticleType::Fish:   return 1.00f; // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
     case ParticleType::SnowHail:   return 0.60f; // 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6默认)
+    case ParticleType::Spark:  return 0.90f; // 流光: 亮度 (sv1-9发光变体默认0.9; sv0光影变体切换默认0.5)
     default:                   return 0.60f;
     }
 }
@@ -192,7 +195,8 @@ inline float getDefaultVfxE(ParticleType t) {
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; 雪雹: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; 雪雹: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定;
+///                 流光: 速度系数 0~5, 1=原生速度, <0.1=静止）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -201,6 +205,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Bird:   return 1.0f; // 飞行速度倍率 1=各鸟种原生速度
     case ParticleType::Fish:   return 1.0f; // 鱼群: 游速倍率 1=原生
     case ParticleType::SnowHail:   return 1.0f; // 雪雹: 翻滚倍率(恒1.0)
+    case ParticleType::Spark:  return 1.0f; // 流光: 速度系数 1=原生
     default:                   return 0.0f;
     }
 }
@@ -1190,6 +1195,8 @@ private:
     // 每类型特效参数 (由发射器上传, 渲染/物理着色器读取)
     // [kMaxParticleTypes] — 含动态注册类型; 上传索引=行为域(别名查表)
     float typeVfx_[kMaxParticleTypes][4] = {};
+    // 流光(Spark)当前亮度vfxD聚合(存活发射器最新值, resolve uMode正负判定)
+    float sparkVfxD_ = 0.5f;
     // per-type 光照参数 (由发射器上传, 渲染着色器读取)
     // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
     float typeLight_[kMaxParticleTypes][4] = {};
@@ -1359,6 +1366,19 @@ private:
         void ensureSupersampleRT(int w, int h, int ss);   // 幂等; render()消费
         void releaseSupersampleRT();
 
+        // ---- 流光点光能量RT(两遍法deferred: pass 2c additive累积→resolve合成) ----
+        ID3D11Texture2D* lightTex = nullptr;      // RGBA8 RT|SRV (rtW×rtH)
+        ID3D11RenderTargetView* lightRtv = nullptr;
+        ID3D11ShaderResourceView* lightSrv = nullptr;
+        ID3D11PixelShader* lightPS = nullptr;     // fs_light_resolve.hlsl(懒编译+gen预热)
+        ID3D11PixelShader* lightSpotPS = nullptr; // fs_light_spot.hlsl(光影粒子PS完全独立实现)
+        ID3D11VertexShader* lightResolveVS = nullptr; // vs_light_resolve.hlsl(全屏三角; 独立于boxVS防null draw)
+        ID3D11Buffer* cbLight = nullptr;          // LightResolveParams(b1)
+        int lightW = 0, lightH = 0;
+        bool lightBroken = false;                 // 构建失败→本次运行禁用
+        void ensureLightRT(int w, int h);         // 幂等; render()消费
+        void releaseLightRT();
+
         // ---- 子任务E挂载点: 外部纹理桥接 ----
         // setCollisionTexture(uint32_t)的GL句柄在DX域不可用; E/integration
         // 把场景碰撞/暗部纹理(dx11CaptureBackground产物)的SRV挂到这里,
@@ -1395,6 +1415,7 @@ private:
         ID3D11BlendState* bsOverPremult = nullptr;        // (ONE, INV_SRC_ALPHA)×MRT2
         ID3D11BlendState* bsAdditive = nullptr;           // (SRC_ALPHA, ONE)
         ID3D11BlendState* bsGlowAdd = nullptr;            // RGB=(SRC_ALPHA,ONE)加色, A=(ZERO,ONE)不增 — 发光光晕只加亮不遮背景
+        ID3D11BlendState* bsEnergyAdd = nullptr;          // (ONE,ONE)/(ONE,ONE) — 流光点光能量RT线性累加(rgb+a)
         ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND)
         ID3D11DepthStencilState* dsTestLequalNoWrite = nullptr; // 测试LEQUAL+不写
         ID3D11DepthStencilState* dsTestLequalWrite = nullptr;   // 测试LEQUAL+写
@@ -1551,7 +1572,7 @@ private:
     // 上一帧 compact 的分类活粒子数 (帧首从 counterSSBO 回读, 紧随 update 的回读同步点):
     // 本帧各 pass instanced draw 的实例数 — 与烟花等无关的分类计数:
     //   mesh pass: 叶/瓣/雪壳外的mesh类+冰雹+烟/雾/昆虫 (烟花爆发不影响)
-    //   bb pass: 火星/萤火虫/雪花/闪电/火焰/烟花
+    //   bb pass: 流光/萤火虫/雪花/闪电/火焰/烟花
     //   hail pass: 冰雹写深度 (同时计入mesh, 单独计数避免mesh pass写深时多画)
     // GPU负载与 indirect draw 完全相同(零死槽), 爆发帧1帧滞后(下帧补上)
     int lastMeshAlive_ = 0;

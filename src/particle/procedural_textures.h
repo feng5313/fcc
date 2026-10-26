@@ -239,12 +239,12 @@ Texture generateCrack(const CrackParams& p);
 // 参数化变体生成器 — 每种类型10种完全不同的形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed);
-Texture generateEmberTexture(uint32_t seed);   // 炽热火星(陨石拖尾/溅射专用slot165)
+Texture generateEmberTexture(uint32_t seed);   // 炽热余烬(陨石拖尾/溅射专用slot165)
 Texture generateSnowflakeVariant(int variant, uint32_t seed);
 Texture generateRainVariant(int variant, uint32_t seed);
 Texture generateDandelionVariant(int variant, uint32_t seed);
 // 烟雾为纯体积升腾渲染, 无2D贴图(无generateSmokeVariant)
-// 萤火虫并入火星发光模型(无generateFireflyVariant)
+// 萤火虫并入流光发光模型(无generateFireflyVariant)
 Texture generateBirdWingVariant(int variant, uint32_t seed); // 飞鸟翅膀×10种
 Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);

@@ -79,7 +79,7 @@ float oceanTypeHeightBB(uint type) {
     if (type == 14u || type == 15u) return 0.8;   // 水花/涟漪环
     if (type == 9u) return 8.0;                    // 闪电
     if (type == 13u) return 10.0;                  // 烟花
-    return 3.0;                                    // 雨/雪/火星/火等: 低空
+    return 3.0;                                    // 雨/雪/流光/火等: 低空
 }
 
 // VS 输出 (与 fs_particle.hlsl 的 PsoIn 逐字段一致; flat→nointerpolation)
@@ -102,7 +102,7 @@ struct PsoOut {
 };
 
 float3 typeClassicRGB(uint type){
-    if(type==4u) return float3(1.00, 0.28, 0.04); // 火星橙红 (hue18,s0.95,l0.62)
+    if(type==4u) return float3(1.00, 0.28, 0.04); // 流光橙红 (hue18,s0.95,l0.62)
     if(type==5u) return float3(0.55, 0.42, 0.30); // 飞鸟暖棕 (hue30,s0.40,l0.60; 随机模型时由贴图主导)
     if(type==6u) return float3(0.96, 0.97, 0.98); // 雪白
     if(type==7u) return float3(0.90, 0.92, 0.94); // 近无色水
@@ -172,26 +172,60 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     if(type<=3u || type==5u || type==6u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vBillRs=1.0;return o;
     }
-    // additive 仅火星/烟花; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
+    // 流光点光/阴影域(t4, 非昆虫星尘): uSkipMeshTypes==4专属pass。
+    // 光影(sv0,texIdx42)=点光照亮; 负亮度(emitShift.z=vfxD<0)时全部流光
+    // 变体进阴影域(乘法遮暗); 其余变体正亮度保持additive发光(亮度调制强度)。
+    // 星尘(texIdx42+extra3.x标志)与炽热余烬(165)不属此域, 仍走additive。
+    // 能量标度sN: 同位置N粒子over叠加会瞬时饱和(E=1-Π(1-e))把场景项
+    // 压零=死色圆盘; 分摊e×1.25/max(N,1.25)使中心E≈|b|(光通量守恒,
+    // 单粒子域N≤1.25时全能量) — 山树纹理在中等亮度下保留。
+    bool sparkDom = (type==4u && texIdxF>=42.0 && texIdxF<=51.0
+                     && pdF(base+28) <= 0.5);
+    float sN = 1.0;
+    bool lightSpot = false;
+    if(sparkDom){
+        int emIdL=(int)pdF(base+21);
+        float vfxDL = 0.5;  // 无归属emitter回退默认亮度
+        float nEm = 1.25;
+        float epm = 0.0;    // 出生位置模式
+        if(emIdL>=0 && emIdL<uEmitterWindCount){
+            vfxDL = emitters[emIdL].emitShift.z;
+            nEm = emitters[emIdL].velParams.x;
+            epm = emitters[emIdL].emitShift.w;
+        }
+        lightSpot = (vfxDL < 0.0) || (texIdxF == 42.0);
+        // 能量标度: 固定位置模式(4)=N粒子同位重叠, 分摊e×1.6/N使中心
+        // E≈1.2|b|(光通量守恒, 不分摊则瞬时饱和=死色圆盘); 其余模式(全图
+        // /随机/顶部…)=粒子分散, 每粒子=独立光源全能量(分摊会把分散的
+        // 光影摊成不可见 — 随机变体只见亮片不见光照的根因)
+        sN = (epm > 3.5) ? (1.6 / max(nEm, 1.25)) : 1.0;
+    }
+    if(uSkipMeshTypes==4){
+        if(!lightSpot){
+            o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
+        }
+    } else {
+    // additive 仅流光(星尘/余烬)/烟花; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
     // 昆虫(type=16)/飞鸟(type=5)走mesh路径, 不渲染billboard (含Pass 2b additive)
-    if(uSkipMeshTypes==2 && !(type==4u||type==13u)){
-        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vBillRs=1.0;return o;
+    if(uSkipMeshTypes==2 && (!(type==4u||type==13u) || lightSpot)){
+        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
     }
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==6u||type==13u||type==16u)){
-        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vBillRs=1.0;return o;
+        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
     }
     // 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 72顶点): 只画type10;
-    // 其他pass (mode 0/1/2, FAN 4顶点) 禁画火焰 — 弧线弯曲在4顶点间线性插值会折角
+    // 其他pass (mode 0/1/2/4, FAN 4顶点) 禁画火焰 — 弧线弯曲在4顶点间线性插值会折角
     if(uSkipMeshTypes==3 && type!=10u){
-        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vBillRs=1.0;return o;
+        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
     }
     if(uSkipMeshTypes!=3 && type==10u){ // [对照2] mode3禁用时mode1仍画火焰
-        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vBillRs=1.0;return o;
+        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;return o;
+    }
     }
     // 火焰(10)/闪电(9)的hue/lit/alpha实时读emitter表(与vs_particle_mesh
     // 同源, uploadEmitterData每帧上传) — 出生快照仅作无归属emitter
     // 回退; 取消勾选自定义色(colorHue=-1)时存量粒子同帧回本色/默认透明。
-    // 火星(4)/烟花(13)禁用: 子粒子派生色(cs_physics流星尾迹/陨石碎片按父hue
+    // 流光(4)/烟花(13)禁用: 子粒子派生色(cs_physics流星尾迹/陨石碎片按父hue
     // 派生, 烟花每发烘焙色+crackle)语义, 实时覆盖会破坏; 且寿命短自然恢复。
     if(type==9u||type==10u){
         int emIdC=(int)pdF(base+21);
@@ -205,14 +239,14 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
-    // 火星视觉放大2.0x — 真实炭火火星=小而醒目的自发光体; 旧8px基准在
+    // 流光视觉放大2.0x — 真实炭火余烬=小而醒目的自发光体; 旧8px基准在
     // screenScale<1(小图RT)时quad仅~5px, 白热核+光晕不足1-2px=暗淡小点
     // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
     // 星尘(42)随后覆写rs不受影响; 流星(50)头部在2.0x上再×1.15更醒目
     if(type==4u) rs *= 2.0;
     // 星尘粒子(texIdx=42+extra3.x标志): 随z变化大小 (近=9px, 远=5px)
-    // extra3.x标志区分: 火星sv0光点也用slot42 — 无标志走正常火星渲染
-    // (#2240: 旧无条件特判把火星光点也压成2.5~4.5px微点=不可见)
+    // extra3.x标志区分: 流光sv0光影也用slot42 — 无标志走正常流光渲染
+    // (#2240: 旧无条件特判把流光光影也压成2.5~4.5px微点=不可见)
     o.vDust = 0.0;
     if(type==4u && (int)texIdxF==42 && pdF(base+28) > 0.5){
         float zNorm = clamp(pos.z * 0.001 + 0.5, 0.0, 1.0);
@@ -442,7 +476,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // 逐位一致(附录A裁定#11; 原样照搬*2-1会使z<0被近平面裁掉)
     o.pos=float4(ndc.x,ndc.y,depthNDC,1.0);
     // ── 海洋3D水下判定 v2 (#9888 坐标对齐): billboard类型高度域 vs 波面
-    //    (雨/雪/火星恒水上直绘, 入水由涟漪/水花表现; 水花贴波面上方)
+    //    (雨/雪/流光恒水上直绘, 入水由涟漪/水花表现; 水花贴波面上方)
     if (uOceanAlignA.x > 0.5) {
         float yW = oceanTypeHeightBB(type);
         o.vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
@@ -559,13 +593,16 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     o.vGlow=0.0;
     if(type==4u||type==5u)o.vGlow=1.0;else if(type==9u)o.vGlow=0.0;
     else if(type==10u)o.vGlow=0.0;else if(type==13u)o.vGlow=1.0;
+    // 点光/阴影域粒子复用vGlow传能量标度sN(FS点光分支读; additive
+    // 域流光不进pass 2c, vGlow语义不受影响)
+    if(lightSpot) o.vGlow = sN;
     float blinkFreq = 0.0;
     if(type==4u){
-        // 风主钦定(#2240三轮): 火星全部分类(含流星/ember)统一受面板「闪烁频率」控制
+        // 风主钦定(#2240三轮): 流光全部分类(含流星/ember)统一受面板「闪烁频率」控制
         // — 无任何变体豁免; 唯一例外=昆虫星尘借道粒子(其发射器属昆虫, 参数=翅膀频率)
         int emIdB=(int)pdF(base+21);
         if(o.vDust > 0.5){
-            blinkFreq = 3.0;   // 星尘子粒子: 保持原3Hz(非火星面板, 观感已验收)
+            blinkFreq = 3.0;   // 星尘子粒子: 保持原3Hz(非流光面板, 观感已验收)
         } else if(emIdB>=0 && emIdB<uEmitterWindCount){
             blinkFreq = clamp(emitters[emIdB].velParams.w, 0.0, 20.0);  // 面板闪烁频率(Hz)
         }
@@ -575,7 +612,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // Fire: 体积噪声自带闪烁, 不再用硬闪
     else if(type==13u) blinkFreq=4.0;
     if(type==4u && o.vDust < 0.5 && blinkFreq > 0.05){
-        // 火星闪烁机制 = 烟花「闪烁半球」主粒子 (physics/species/fireworks.hlsl
+        // 流光闪烁机制 = 烟花「闪烁半球」主粒子 (physics/species/fireworks.hlsl
         // seedT==1: 每tick按粒子种子重掷随机, 明/灭两态硬切换, 非平滑正弦);
         // tick率=面板频率Hz(0=恒亮), 灭相留余烬微光保光带连续
         float hsTw = frac(sin((seed + floor(uTime * blinkFreq)) * 0.019) * 43758.5453);
@@ -589,7 +626,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         float phase = frac(sin(seed * 0.013) * 43758.5453) * 6.2831853;
         float t = uTime * 6.2831853;
         float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
-        // 火星(4)闪烁基线0.60 — 真实炭火火星围绕亮基准小幅波动
+        // 流光(4)闪烁基线0.60 — 真实炭火余烬围绕亮基准小幅波动
         // (旧基线0.3忽暗到30%如信号灯, 平均亮度也被砍~17%)
         // 标量if/else非三元 — 本文件历史上三元多次触发fxc优化器内部bug
         float bBase = 0.30;

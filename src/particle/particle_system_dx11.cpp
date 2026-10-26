@@ -56,14 +56,14 @@ namespace {
 // 公共CPU辅助 (与GL版逐行同源 — 基本与GL无关, 直接搬)
 // ============================================================================
 bool isWindEmitBoostType(ParticleType t) {
-    // 落叶/花瓣/纸片/火星的boost豁免统一在uploadEmitterData的
+    // 落叶/花瓣/纸片/流光的boost豁免统一在uploadEmitterData的
     // emitFidelity 处理(与云雾/烟雾/流星同类), 此处保留判定供其余类型使用
     return t == ParticleType::Leaf || t == ParticleType::Petal
         || t == ParticleType::Dandelion || t == ParticleType::Paper
         || t == ParticleType::Spark;
 }
 // 「最大粒子数」是硬上限 — 所有类型(含落叶/花瓣/蒲公英/纸片/
-// 火星五大加速类)活粒子数恒 ≤ em.maxParticles, 任何情况不得膨胀。
+// 流光五大加速类)活粒子数恒 ≤ em.maxParticles, 任何情况不得膨胀。
 // boost只加速发射率(补员速度, 发射率<1严格不加速/流星不加速),
 // 数量上限严格=参数值。
 float particleEmitBoost() {
@@ -2040,8 +2040,11 @@ void ParticleSystem::fillDefaultTypeVfx() {
         float a, b, c;
         getDefaultVfx((ParticleType)i, a, b, c);
         typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-        typeVfx_[i][3] = (i == (int)ParticleType::Lightning)
-            ? getDefaultVfxD(ParticleType::Lightning)   // 闪电: w=递归深度
+        // w槽: 闪电/雪雹/流光=vfxD(递归深度/自发光/亮度), 其余=sizeBase
+        typeVfx_[i][3] = (i == (int)ParticleType::Lightning ||
+                          i == (int)ParticleType::SnowHail ||
+                          i == (int)ParticleType::Spark)
+            ? getDefaultVfxD((ParticleType)i)
             : getDefaultParams((ParticleType)i).sizeBase;
     }
 }
@@ -2173,7 +2176,7 @@ void ParticleSystem::uploadEmitterData() {
         if (em.sizeVariance >= 0) tp.sizeVariance = em.sizeVariance; // 按物种体长派生的方差
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
-        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/云雾/烟雾/火星不加速
+        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/云雾/烟雾/流光不加速
         const bool emitFidelity =
             em.type == (int)ParticleType::Leaf || em.type == (int)ParticleType::Petal ||
             em.type == (int)ParticleType::Paper || em.type == (int)ParticleType::CloudMist ||
@@ -2332,13 +2335,18 @@ void ParticleSystem::uploadEmitterData() {
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
             typeVfx_[ti][3] = tp.sizeBase;
-            // 闪电: w=递归深度; 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度
+            // 闪电: w=递归深度; 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度;
+            // 流光: w=亮度vfxD(-1~1, FS点光分支读uTypeVfx[4].w)
             if (ti == (int)ParticleType::Lightning)
                 typeVfx_[ti][3] = em.vfxD;
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
             if (ti == (int)ParticleType::SnowHail)
                 typeVfx_[ti][3] = em.vfxD;
+            if (ti == (int)ParticleType::Spark)
+                typeVfx_[ti][3] = em.vfxD;
+            if (ti == (int)ParticleType::Spark)
+                sparkVfxD_ = em.vfxD;   // resolve uMode正负判定(存活发射器最新值)
             // per-type 光照/各向异性/法线+风/像素碰撞/星尘(见GL版注释)
             typeLight_[ti][0] = em.lightDirRoll;
             typeLight_[ti][1] = em.lightDirPitch;
@@ -2407,10 +2415,14 @@ void ParticleSystem::uploadEmitterData() {
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
         // 鱼群: emitShift.z 复用 = 水波透视(已停用恒0);
+        // 流光: emitShift.z 复用 = 亮度vfxD(VS点光/阴影域分流判定读);
+        //        w 复用 = 出生位置模式(固定位置=同位重叠能量分摊, 分散=独立光源)
         // w=雪雹终端坠速px/s (#10251: 天气米制绝对坠速; 0=滑条famK路径)
-        g.emitShift[2] = 0.0f;
+        g.emitShift[2] = (em.type == (int)ParticleType::Spark) ? em.vfxD : 0.0f;
         g.emitShift[3] = (em.type == (int)ParticleType::SnowHail)
-                             ? std::max(em.fallSpeedPx, 0.0f) : 0.0f;
+                             ? std::max(em.fallSpeedPx, 0.0f)
+                         : (em.type == (int)ParticleType::Spark)
+                             ? (float)em.emitPositionMode : 0.0f;
         // per-emitter 视角+水面鱼标志(水面鱼判定通用化到鱼行为域, 见GL版注释)
         const bool fishWaterType =
             (em.type == (int)ParticleType::Fish ||
@@ -4283,7 +4295,7 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
     switch (t) {
     case 2:  out.insert("vs_type2.hlsl"); break;        // 蒲公英(mesh形变)
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
-    case 4:  // Spark 火星(萤火虫/流星变体)
+    case 4:  // Spark 流光(萤火虫/流星变体)
         out.insert("cs_emit_spark.hlsl"); break;
     case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块; emit: 编队)
         out.insert("fs_insect.hlsl"); out.insert("cs_emit_bird.hlsl");
@@ -4452,6 +4464,9 @@ static const DxRsEnt kDxRsRel[] = {
     {"hlsl/particle/fs_ripple_drop.hlsl",      "PSMain", "ps_5_0"},
     {"hlsl/particle/fs_ripple_update.hlsl",    "PSMain", "ps_5_0"},
     {"hlsl/particle/fs_ripple_render.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/fs_light_resolve.hlsl",    "PSMain", "ps_5_0"},   // 流光点光resolve(#2416)
+    {"hlsl/particle/vs_light_resolve.hlsl",    "VSMain", "vs_5_0"},   // 流光点光resolve全屏三角(#2416)
+    {"hlsl/particle/fs_light_spot.hlsl",       "PSMain", "ps_5_0"},   // 光影点光粒子PS独立实现(#2416)
 };
 // coreOnly 最小集过滤: mesh 渲染对跳过(预览无 FBX 粒子; 运行期 wantMesh
 // 现编, 内容寻址缓存兜底)

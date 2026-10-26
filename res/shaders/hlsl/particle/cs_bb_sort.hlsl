@@ -50,7 +50,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     float ka = (ai == 0xffffffffu) ? 1e30 : bbDepth(ai);
     float kl = (al == 0xffffffffu) ? 1e30 : bbDepth(al);
     // z-fighting治理: ①深度键16px band量化 — 湍流z微漂使重叠billboard
-    // (火星/闪电/烟花)层序高频切换闪烁, 量化后同band层序稳定、真实跨带仍正确;
+    // (流光/闪电/烟花)层序高频切换闪烁, 量化后同band层序稳定、真实跨带仍正确;
     // ②同band按槽位id决胜(全序) → bitonic输出确定, 帧间层序恒定。
     const float BAND = 16.0;
     float qa = floor(ka / BAND);

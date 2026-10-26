@@ -267,8 +267,8 @@ const VariantName g_birdNames[10] = {
 };
 
 const VariantName g_sparkNames[10] = {
-    // 火星10种发光模型; case5=萤火虫(贴图+漂浮行为)
-    {u8"光点","GlowDot"},       // 0 火星球形光点
+    // 流光(原火星)10种发光模型; case5=萤火虫(贴图+漂浮行为)
+    {u8"光影","PointLight"},    // 0 光影(点光照亮/变暗像素; 原光点GlowDot, 淡黄)
     {u8"星芒","Star4"},        // 1 四角星形
     {u8"十字光","Cross"},      // 2 十字光芒
     {u8"螺旋屑","Spiral"},     // 3 螺旋碎屑
@@ -277,7 +277,7 @@ const VariantName g_sparkNames[10] = {
     {u8"熔滴","MeltDrop"},     // 6 拉长熔滴
     {u8"电弧","Arc"},          // 7 蓝色锯齿电弧
     {u8"流星","Meteor"},       // 8 带尾迹流星
-    {u8"光斑","GlowSpot"}      // 9 柔光晕斑(萤火虫光晕+橙红, 行为同光点)
+    {u8"光斑","GlowSpot"}      // 9 柔光晕斑(萤火虫光晕+橙红, 行为同光影)
 };
 
 
@@ -646,7 +646,7 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     // 纸片: 128x128
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
-    // 火星: 10种发光模型 (萤火虫=case0球光点)
+    // 流光: 10种发光模型 (萤火虫=case0球光点)
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {128, 128};
     // 飞鸟翅膀: 10种 (atlas 单槽 ≤128)
     for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {128, 128};
@@ -666,7 +666,7 @@ static void initSlotDims() {
     // for SMOKE: 0x0 → 从atlas移除
     // 烟花: 64x64
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
-    // 炽热火星: 128x128 (陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
+    // 炽热余烬(165): 128x128 (陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
     s_slotDims[TEX_EMBER] = {128, 128};
     // 鱼眼贴图槽位 (方平面片+alpha-test圆眼); 统一128x128
     // (与generateFishEye内部sz严格一致)
@@ -877,12 +877,12 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         pa.hue=paperData[i].hue; pa.saturation=paperData[i].sat; pa.lightness=paperData[i].lit; pa.fiberDensity=paperData[i].fiber;
         out = ptex::generatePaper(pa); return;
     }
-    // === 火星: 只用1个纹理 ===
+    // === 流光: 只用1个纹理 ===
     if (slot >= TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) {
         out = ptex::generateSparkVariant(slot - TEX_SPARK_BASE, baseSeed);
         return;
     }
-    // === 炽热火星(陨石拖尾/落地爆炸溅射专用) ===
+    // === 炽热余烬165(陨石拖尾/落地爆炸溅射专用) ===
     if (slot == TEX_EMBER) { out = ptex::generateEmberTexture(baseSeed); return; }
     // === 飞鸟: 10种翅膀贴图 ===
     if (slot >= TEX_FLY_BASE && slot < TEX_FLY_BASE + TEX_FLY_COUNT) {
@@ -1270,7 +1270,7 @@ bool ParticleTextureManager::hasPendingAtlasUploads() const {
 
 void ParticleTextureManager::generateAll() {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
-    // 生成所有148张贴图: 10叶+12瓣+10蒲公英+10纸+10火星+10萤火虫+10雪+10雨+10冰+10闪电+10火+10蒸+10烟+10烟花 + 6静态
+    // 生成所有148张贴图: 10叶+12瓣+10蒲公英+10纸+10流光+10萤火虫+10雪+10雨+10冰+10闪电+10火+10蒸+10烟+10烟花 + 6静态
     ptex::Texture textures[TEX_COUNT];
     uint32_t baseSeed = 12345;
 
@@ -1332,7 +1332,7 @@ void ParticleTextureManager::generateAll() {
       // 9: 紫色包装纸
       pa.seed=10;pa.hue=280;pa.saturation=0.2f;pa.lightness=0.60f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
     }
-    // === 火星: 只用1个纹理 ===
+    // === 流光: 只用1个纹理 ===
     for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: spark done\n"); fflush(stderr);
     // === 飞鸟: 10种翅膀贴图 ===
@@ -1788,7 +1788,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 96; // #2336: 白鹤翅黑覆盖-70%(黑区门槛0.62/0.42→0.26/0.06); v95: 白鹤黑飞羽区加宽加深+lum地板0.10(#10558)
+static const uint32_t CACHE_VERSION = 97; // 流光光影(sv0)贴图重制淡黄点光(白核+淡黄晕, #2416); v96: 白鹤翅黑覆盖-70%(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347

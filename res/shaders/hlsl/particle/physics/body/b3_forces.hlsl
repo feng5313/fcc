@@ -149,7 +149,7 @@
     // (慢变环境感, 湍流1.0时稳态≤23px/s安全带), 中高频全砍 — 飞舞有机感由
     // 昆虫块内专属低频wander(3-8s周期, 幅度悬停衰减)全权提供。
     if(type==16u) totalDrift = gustDir * 0.18;
-    // 火星萤火虫(sv5) — vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
+    // 流光萤火虫(sv5) — vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
     if(type==4u && svSp4==5u){ totalDrift *= 2.0; totalDrift.z *= 1.35; }
     accel += totalDrift * driftMag;
 

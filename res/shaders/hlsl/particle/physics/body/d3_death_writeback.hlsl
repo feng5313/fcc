@@ -89,8 +89,8 @@
                     dust.angVel = float4(0.0, seed + ds * 100.0, 0.0, 0.0);
                     dust.typeColor = float4(4.0, 42.0, dHue, 0.50); // type=4 Spark, texIdx=42, hue完全=昆虫
                     dust.extra = float4(0.9, 0.0, 0.0, 0.0);
-                    // extra3.x=星尘标志(vs/fs判别): slot42被火星sv0光点共用,
-                    // 无标志的42=火星光点正常渲染(尺寸/颜色), 有标志=星尘小点
+                    // extra3.x=星尘标志(vs/fs判别): slot42被流光sv0光影共用,
+                    // 无标志的42=流光光影正常渲染(尺寸/颜色), 有标志=星尘小点
                     dust.extra2 = float4(0.0, 0.0, 0.0, 0.0); dust.extra3 = float4(1.0, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
                 }

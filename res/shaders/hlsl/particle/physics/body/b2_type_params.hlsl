@@ -96,8 +96,8 @@
     // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
     uint tIdx = min(type, 16u);
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
-    // 火星(type4)变体分化 — 质量/重力/阻力 per-variant:
-    //   v5萤火虫: mass0漂浮; v6熔滴/v8流星: 正重力下坠; 其余: 火星默认浮力上升
+    // 流光(type4)变体分化 — 质量/重力/阻力 per-variant:
+    //   v5萤火虫: mass0漂浮; v6熔滴/v8流星: 正重力下坠; 其余: 流光默认浮力上升
     // 流星(sv8)质量3.0 — 致密陨石必须正质量下坠, 绝不允许负质量上升!
     uint svSp4 = (type==4u) ? uint(clamp(p.typeColor.y - 42.0, 0.0, 9.0)) : 0u;
     if(type==4u){
@@ -112,6 +112,18 @@
     if(type==4u && svSp4==8u){
         gravity *= 0.16;
         windFactor = 0.0;
+    }
+    // 流光速度系数 vfxF(面板0~5, 默认1, <0.1=静止) — per-emitter
+    // (emitParams.w; 与昆虫/鸟/鱼同槽), 无归属(越界)回退原生1.0。
+    // b4积分/C1旋转按此缩放: 0=完全静止(位置+姿态冻结, 视图跟随/平移不受影响)
+    float sparkSpdMul = 1.0;
+    if(type==4u){
+        int emIdS4 = int(p.extra.y);
+        float fS4 = 1.0;
+        if(emIdS4 >= 0 && emIdS4 < uEmitterWindCount)
+            fS4 = emitters[emIdS4].emitParams.w;
+        fS4 = clamp(fS4, 0.0, 5.0);
+        sparkSpdMul = (fS4 < 0.1) ? 0.0 : fS4;
     }
     // t8不按hv强制质量分化 — 完全信任CPU uTypeMass
     // (面板质量滑条per-slot传递: flake默认0.1/变体切换冰雹3/陨石10, 用户可调;
@@ -187,7 +199,7 @@
     bool boltMeshFamP = (type==8u && hvPhys >= 4u);   // 冰雹(hv4/5)+陨石(hv6-9)保留坠落物理
     // 特写静态展台 — viewParams.w=closeupStatic(特写API专用, 生产恒0):
     // 坠落对齐/重力全关, 岩体原地展示形态+双层辉光融合本体,
-    // 火星拖尾以零速门放行(火花迸溅绕体)
+    // 流光拖尾以零速门放行(火花迸溅绕体)
     int emIdSt = int(p.extra.y);
     bool boltStatic = (type==8u && hvPhys>=4u && emIdSt>=0 && emIdSt<uEmitterWindCount
                        && emitters[emIdSt].viewParams.w > 0.5);

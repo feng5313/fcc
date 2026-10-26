@@ -32,7 +32,7 @@
     if(type!=16u && type!=5u && type!=6u)
         accel -= velDir * dragK * speed * speed;
 
-    // 火星电弧(sv7) — 高频颤抖 (电弧沿路径抖动)
+    // 流光电弧(sv7) — 高频颤抖 (电弧沿路径抖动)
     if(type==4u && svSp4==7u){
         float jagT = time * 34.0 + seed * 0.71;
         accel.xy += float2(perlin3D(float3(seed*0.31, jagT, 3.7)),
@@ -62,7 +62,9 @@
     // === 积分 ===
     // 烟花走 fireworks-master 物理 (下方专用块), 跳过统一积分
     if(type!=13u){
-        vel += accel*dt;
+        // 流光速度系数(b2): 统一时间缩放 — 初速/加速度/位移整体×系数;
+        // 0=静止(vel/pos全冻结, 风力/浮力/湍流暂停作用)
+        vel += accel*dt*sparkSpdMul;
         // 云雾(11)/烟雾(12)风场/湍流/微风/声浪全部正常作用(统一积分);
         //      失控漂移的治理在下方type块: vel.x有界clamp(平流封顶), 而非禁风力。
         // 平流封顶=「风驱动动态上限」— 固定上限下, 风加速度极大
@@ -125,7 +127,7 @@
         }
         posPreSwim = pos;
         velStep = vel;
-        pos += vel*dt;
+        pos += vel*dt*sparkSpdMul;
 
         // 4种陨石拖尾/发光互不相同: per-variant 拖尾风格 —
         //   6陨铁=稀疏迸溅金属火花(40Hz 大角度散射 短命白黄)

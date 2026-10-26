@@ -347,7 +347,7 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::Spark: { // 火星: 10种发光模型(萤火虫并入)
+  case ParticleType::Spark: { // 流光: 10种发光模型(萤火虫并入; 原名火星)
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_sparkNames[i].cn);
     variantCount = 10;
@@ -839,9 +839,9 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
 // (纸片等无变体专属默认逻辑的类型与滑条onChange完全同效; 昆虫/鸟/鱼等
 //  有变体默认参数的类型, 滑条路径的额外分支在renderUI UI线程侧, 此处不
 //  复刻 — 调试用途以纸片类为准)
-// 火星变体默认闪烁频率(Hz, vfxA): 0=恒亮 — 变体切换/恢复默认/
+// 火星→流光变体默认闪烁频率(Hz, vfxA): 0=恒亮 — 变体切换/恢复默认/
 // RPC select_variant三路径共用; 与vs_particle.hlsl blink消费端对应
-// sv: 0光点 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6熔滴 7电弧 8流星 9光斑
+// sv: 0光影 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6熔滴 7电弧 8流星 9光斑
 static float sparkBlinkDefault(int sv) {
   if (sv == 1 || sv == 2 || sv == 4 || sv == 7)
     return 12.0f;  // 星芒/十字光/六角星/电弧: 锐利形态闪烁醒目(风主#10539定12Hz)
@@ -866,11 +866,24 @@ void ParticleUI::setPanelVariant(int texIdx) {
     if (szDef >= 0.0f)
       paramSize_ = szDef;
   }
-  // 火星: 内置变体级默认 — 闪烁频率 + 流星sv8专属物理参数
+  // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
   if (selectedType_ == (int)ParticleType::Spark && texIdx > 0) {
     int ssv = texIdx - 1;
     vfxA_ = sparkBlinkDefault(ssv);
+    vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+    if (ssv == 0) {
+      // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
+      // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
+      paramLife_ = 30.0f;   // 顶格30=无限寿命(cs_emit通用29.9→1e5)
+      paramEmitRate_ = 10.0f;
+      particleCount_ = 1;
+      emitPositionMode_ = 4;
+      emitPosX_ = 0.5f;
+      emitPosY_ = 0.5f;
+      emitRadius_ = 0.1f;
+      paramSize_ = 80.0f;   // 点光光照半径基准
+    }
     if (ssv == 8) {
       paramMass_ = 3.0f;
       paramLife_ = 1.8f;
@@ -1118,7 +1131,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, domCnt(typeIdx, 10));
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, domCnt(typeIdx, 10)); // 火星开放10种模型
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, domCnt(typeIdx, 10)); // 流光开放10种模型
       break;
     case ParticleType::Bird:
       g_particleTextures->ensureSlots(TEX_FLY_BASE, domCnt(typeIdx, TEX_FLY_COUNT));
@@ -1370,10 +1383,10 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   case ParticleType::Spark:
     particleCount_ = 300; // 默认最大粒子数 300
     paramEmitRate_ = 10.0f;
-    paramLife_ = 3.0f; // 火星默认寿命3秒
-    emitPositionMode_ = 0; // 火星默认全图发射 (流星sv8覆盖块另有顶部专属默认)
+    paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0变体切换时覆盖为30无限)
+    emitPositionMode_ = 0; // 流光默认全图发射 (光影sv0固定位置/流星sv8顶部另有专属默认)
     vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角/电弧变体默认12, 萤火虫1.2)
-    // 火星开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
+    // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
     paramHue_ = -1.0f;  // 随机模型用贴图色
@@ -1449,7 +1462,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   if (typeIdx != (int)ParticleType::Leaf &&
       typeIdx != (int)ParticleType::Petal &&
       typeIdx != (int)ParticleType::Insect &&
-      typeIdx != (int)ParticleType::Spark &&  // 火星多模型贴图色(hue=-1哨兵)
+      typeIdx != (int)ParticleType::Spark &&  // 流光多模型贴图色(hue=-1哨兵)
       typeIdx != (int)ParticleType::Bird)     // 飞鸟多模型贴图色
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -2303,7 +2316,7 @@ void ParticleUI::renderUI() {
 
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
-        _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
+        _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"流光"),
         _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
         _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
@@ -2566,7 +2579,7 @@ void ParticleUI::renderUI() {
   if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
     const char *typeNames2[] = {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"蒲公英"), _(u8"纸片"),
-        _(u8"火星"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
+        _(u8"流光"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
         _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
         _(u8"昆虫")}; // 16 (含第17项昆虫, 防选中时OOB读)
@@ -2602,7 +2615,7 @@ void ParticleUI::renderUI() {
     auto restoreDefaults = [this, keepType, keepTex]() {
     applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
     paramTexIdx_ = keepTex; // 禁止改回「随机」(重置后恢复, 防异步竞态)
-    // 关闭自定义颜色开关, 恢复模型默认颜色 (火星已是多模型, 无例外)
+    // 关闭自定义颜色开关, 恢复模型默认颜色 (流光已是多模型, 无例外)
     useCustomColor_ = false;
     // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
     if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
@@ -2647,11 +2660,24 @@ void ParticleUI::renderUI() {
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
-    // 火星: 变体级闪烁频率默认 + 真实流星(sv8)恢复默认同样回到真实流星参数
-    // (与变体切换路径一致)
+    // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)恢复默认
+    // 同样回到真实流星参数 (与变体切换路径一致)
     if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
       int ssv = paramTexIdx_ - 1;
       vfxA_ = sparkBlinkDefault(ssv);
+      vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+      if (ssv == 0) {
+        // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
+        // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
+        paramLife_ = 30.0f;   // 顶格30=无限寿命
+        paramEmitRate_ = 10.0f;
+        particleCount_ = 1;
+        emitPositionMode_ = 4;
+        emitPosX_ = 0.5f;
+        emitPosY_ = 0.5f;
+        emitRadius_ = 0.1f;
+        paramSize_ = 80.0f;   // 点光光照半径基准
+      }
       if (ssv == 8) {
         paramMass_ = 3.0f;         // 陨石正质量下坠 (绝不为负!)
         paramLife_ = 1.8f;
@@ -2674,7 +2700,7 @@ void ParticleUI::renderUI() {
       restoreDefaults();
   }
   const char *typeNames[] = {
-      _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
+      _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"流光"),
       _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
       _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波
@@ -2840,7 +2866,7 @@ void ParticleUI::renderUI() {
             paramMass_ = 3.0f;
           }
         }
-        // 关闭自定义颜色 (火星已是多模型)
+        // 关闭自定义颜色 (流光已是多模型)
         useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
         if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
@@ -2904,12 +2930,25 @@ void ParticleUI::renderUI() {
           int fsv = paramTexIdx_ - 1;
           if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
         }
-        // 火星: 变体级闪烁频率默认 + 真实流星(sv8)默认参数 — 流星不是负质量上升的火星!
-        // 正质量陨石下坠 + 顶部划落 + 高速短命 + 零风感零湍流(弹道直线)
-        // (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
+        // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
+        // — 流星不是负质量上升的流光! 正质量陨石下坠 + 顶部划落 + 高速短命 +
+        // 零风感零湍流(弹道直线) (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
         if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
           int ssv = paramTexIdx_ - 1;
           vfxA_ = sparkBlinkDefault(ssv);
+          vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+          if (ssv == 0) {
+            // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
+            // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
+            paramLife_ = 30.0f;   // 顶格30=无限寿命
+            paramEmitRate_ = 10.0f;
+            particleCount_ = 1;
+            emitPositionMode_ = 4;
+            emitPosX_ = 0.5f;
+            emitPosY_ = 0.5f;
+            emitRadius_ = 0.1f;
+            paramSize_ = 80.0f;   // 点光光照半径基准
+          }
           if (ssv == 8) {
             paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
             paramLife_ = 1.8f;         // 短暂划过即烧蚀殆尽
@@ -2999,6 +3038,9 @@ void ParticleUI::renderUI() {
                      spt == ParticleType::SnowHail ||
                      spt == ParticleType::Insect)
             szMax = 30.0f;
+          // 流光·光影(sv0锁定): 点光光照半径需要大画布 — 上限放宽到400
+          if (spt == ParticleType::Spark && paramTexIdx_ == 1)
+            szMax = 400.0f;
           if (paramSize_ > szMax)
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
@@ -3381,11 +3423,30 @@ void ParticleUI::renderUI() {
           vfxB_ = std::clamp(vfxB_, 10.0f, 300.0f);
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else if (pt == ParticleType::Spark) {
-          // 火星: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
+          // 流光: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
           // 0=恒亮. 渲染期参数(vs每帧读emitter表), 拖动实时生效不清粒子
           pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
                        0.0f, 20.0f, "%.3f");
           vfxA_ = std::clamp(vfxA_, 0.0f, 20.0f);
+          // vfxD=亮度 — 全部流光变体点光照亮/变暗像素区域:
+          // 正值照亮(趋向光色/白), 负值变暗; 1.0全白, -1.0全黑, 0=中性无效果
+          // (实时渲染参数: FS每帧读uTypeVfx[4], 拖动即时生效不清粒子)
+          pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
+                       -1.0f, 1.0f, "%.3f");
+          if (pSliderWasHovered())
+            ImGui::SetTooltip("%s",
+                              _(u8"点光亮度: 正值照亮负值变暗像素区域, "
+                                u8"1.0全白, -1.0全黑, 0无效果"));
+          vfxD_ = std::clamp(vfxD_, -1.0f, 1.0f);
+          // vfxF=速度系数 — 全部流光变体运动速度倍率: 1=原生, <0.1静止
+          // (实时参数: CS物理每帧读emitParams.w缩放积分, 拖动即时生效不清粒子)
+          pSliderFloat(TI(u8"速度系数", "##sparkspeed").c_str(), &vfxF_,
+                       0.0f, 5.0f, "%.3f");
+          if (pSliderWasHovered())
+            ImGui::SetTooltip("%s",
+                              _(u8"运动速度倍率: 1=原生速度, 0.5=半速, 5=五倍速; "
+                                u8"小于0.1时粒子静止"));
+          vfxF_ = std::clamp(vfxF_, 0.0f, 5.0f);
         } else {
           const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
           // Fish槽位=鱼群专属 —
@@ -4534,6 +4595,15 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   vfxD_ = s.vfxD;
   vfxE_ = s.vfxE; // 直接读角度0~360°, 不兼容旧时钟档
   vfxF_ = s.vfxF;
+  // 流光(Spark)速度系数语义升级迁移: 旧档vfxF=0.0(从未设置的旧默认,
+  // 旧UI无此滑条恒存0)按新语义会变"静止" — 归一到原生速度1.0;
+  // 用户主动设置的小值(0.001~0.1静止带)不受影响
+  if (selectedType_ == (int)ParticleType::Spark && vfxF_ <= 0.0f)
+    vfxF_ = getDefaultVfxF(ParticleType::Spark);
+  // 流光亮度迁移: 旧档vfxD=0.0(旧UI无此滑条恒存0; 0=发光变体全灭
+  // 不可见, 几乎不可能是用户意图) — 归一到变体级默认亮度
+  if (selectedType_ == (int)ParticleType::Spark && vfxD_ == 0.0f)
+    vfxD_ = (paramTexIdx_ == 1) ? 0.5f : getDefaultVfxD(ParticleType::Spark);
   glowR_ = s.glowR;
   glowG_ = s.glowG;
   glowB_ = s.glowB;
@@ -4772,7 +4842,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   const bool volInside =
       (t == (int)ParticleType::Fire || t == (int)ParticleType::CloudMist ||
        t == (int)ParticleType::Smoke);
-  // 火星流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
+  // 流光流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
   // "图外生成再落入"的富余 — 顶部/底部/逆风侧发射域必须锚在图片内侧
   // (与火/蒸汽/烟雾同策略), 否则流星在图外烧尽=完全不显示
   const bool meteorInside =
@@ -5244,7 +5314,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // 火星开放10种模型
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // 流光开放10种模型
       break;
     case ParticleType::Bird:
       g_particleTextures->ensureSlots(TEX_FLY_BASE, TEX_FLY_COUNT);

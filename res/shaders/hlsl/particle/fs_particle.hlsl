@@ -130,10 +130,10 @@ float4 sampleAtlas(float2 uv){
         float4 a=uAtlasUVs[vTexIdx];
         uv=lerp(a.xy,a.zw,uv);
         float3 auv=float3(uv, (float)uAtlasPages[vTexIdx]);
-        // 火星(type4)强制mip0 — 小quad下自动mip平均稀释发光核心:
+        // 流光(type4)强制mip0 — 小quad下自动mip平均稀释发光核心:
         // 128px slot→16px quad (LOD≈3) 白核α1.0被4x4盒平均稀释到<0.4,
         // heatCore/additive能量同塌 = 自发光体暗淡根因;
-        // mip0高频星芒在小quad自然采样丢失, 残留核心=亮度完整光点(火星即点状发光体)
+        // mip0高频星芒在小quad自然采样丢失, 残留核心=亮度完整光点(流光即点状发光体)
         if(vType==4u) return uTextureAtlas.SampleLevel(s0, auv, 0.0);
         return uTextureAtlas.Sample(s0, auv);
     }
@@ -285,15 +285,17 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
         a *= lerp(1.0, tw, clamp(sparkle / 1.5, 0.0, 1.0) * 0.55);
     }
     if(a<0.005) discard;
+    // 流光·点光/阴影粒子不达本PS — pass 2c-1用独立fs_light_spot.hlsl
+    // (风主令: 光影PS完全独立实现, 不套用其他变体路径; VS mode4分流)
     float3 col;
     if(vGlow>0.0){
-        // 火星/萤火虫/烟花: 随机模型必须用贴图色, 禁止 vColor 染色成青蓝
+        // 流光/萤火虫/烟花: 随机模型必须用贴图色, 禁止 vColor 染色成青蓝
         // 流星(sv8)例外: VS已按粒子种子从合理色板随机取色(vColor),
         //   贴图仅提供alpha形状 — 用vColor实现流星颜色随机+年龄动态
         bool meteorSv8 = (vType==4u && vTexIdx==50);
-        // #2240三轮(风主钦定): 火星闪烁增益 = VS按烟花「闪烁半球」随机明灭机制给的
-        // 全范围值(无闪烁=1.0) — 火星全部分类含流星/ember一律生效;
-        // 昆虫星尘借道粒子保留原 0.88/0.12 微闪(已验收观感, 不吃火星面板)
+        // #2240三轮(风主钦定): 流光闪烁增益 = VS按烟花「闪烁半球」随机明灭机制给的
+        // 全范围值(无闪烁=1.0) — 流光全部分类含流星/ember一律生效;
+        // 昆虫星尘借道粒子保留原 0.88/0.12 微闪(已验收观感, 不吃流光面板)
         float blinkGain = 1.0;
         float blinkMicro = 1.0;
         if(vDust > 0.5) blinkMicro = 0.88 + vBlink * 0.12;
@@ -303,10 +305,10 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
         float3 mcol;
         if(meteorSv8) mcol = vColor.rgb; else mcol = tc.rgb;
         if(vAtlasColor != 0){
-            // 真实炭火火星: 程序化色温梯度主体(白热核→饱和主色晕) + 贴图形状余晖
+            // 真实炭火余烬: 程序化色温梯度主体(白热核→饱和主色晕) + 贴图形状余晖
             // (additive LDR下色温梯度是唯一能同时保"亮"与"饱和"的路径:
             //  贴图色×统一增益会R/G同爆→黄白; 分通道色温让外围G/B<1显饱和橙红)
-            col = mcol * blinkMicro;                // 贴图原色底(暗部/臂余晖) — 星尘微闪, 火星走blinkGain
+            col = mcol * blinkMicro;                // 贴图原色底(暗部/臂余晖) — 星尘微闪, 流光走blinkGain
             if(!meteorSv8){
                 // 流星跳过程序化核/晕: 速度拉伸quad上头部锚定核(圆心v≈0.94,
                 // 半径0.06~0.16)上缘超出quad边界被硬切=方头; 流星自有VS色温
@@ -334,7 +336,7 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
             col = tintCol();
             if(vTexIdx == 42 && vDust > 0.5){
                 // 星尘粒子(仅星尘标志): 颜色完全=昆虫自定义色, 不冲白不掺白
-                // (火星sv0光点同槽42但无标志, 走下方else正常火星自定义色渲染)
+                // (流光sv0光影同槽42但无标志, 走下方else正常流光自定义色渲染)
                 col = tintCol();
                 col *= blinkMicro;
                 col += tintCol() * vGlow * 0.90;
@@ -346,7 +348,7 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
                 col = lerp(col, tintCol() * dot(tc.rgb, float3(0.50,0.50,0.50)) * 2.3, 0.65);
                 col += col * vGlow * 0.55;
             } else {
-                // 核心按密度向白热偏移 (真实火星核心近白; 旧0.30冲白不足显灰暗)
+                // 核心按密度向白热偏移 (真实流光核心近白; 旧0.30冲白不足显灰暗)
                 float coreWhite = clamp(tc.a * 0.50, 0.0, 0.50);
                 col = lerp(col, float3(1.0,1.0,1.0), coreWhite);
                 col *= blinkMicro;
@@ -372,10 +374,18 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
             // 核心不透明锚定 — 流星豁免(保持昨天形态)
             if(!meteorSv8) a = clamp(max(a, heatU * vColor.a * lifeAlpha), 0.0, 1.0);
         }
+        // 流光亮度滑条(vfxD): 正值=发光强度调制(sv1-9发光变体的"照亮";
+        // 标定基准(风主#2416): 0.66=原有效果(×1.0), 默认0.9=×1.36稍亮,
+        // 上限1.0=×1.52; clamp 1.5防多层叠加过曝泛白。负值粒子已在VS
+        // 分流进点光pass阴影域, 不达此处; 星尘dust=昆虫借道粒子不吃流光
+        // 面板, 保持blinkMicro原观感)
+        float brightMul = 1.0;
+        if(vType == 4u && vDust <= 0.5)
+            brightMul = clamp(uTypeVfx[4].w / 0.66, 0.0, 1.5);
         // additive SRC_ALPHA,ONE: 直通色×形状alpha; 贴图边必须已归零
-        // (火星/流星尾迹/萤火虫=自发光体, 不乘昼夜/天气光照 — #10077 风主裁决)
-        // #2240三轮(风主钦定): 火星闪烁增益作用于整体输出(色+形状alpha), 全部分类含流星/ember
-        fragSet(float4(col * blinkGain * atmosW, a * blinkGain));
+        // (流光/流星尾迹/萤火虫=自发光体, 不乘昼夜/天气光照 — #10077 风主裁决)
+        // #2240三轮(风主钦定): 流光闪烁增益作用于整体输出(色+形状alpha), 全部分类含流星/ember
+        fragSet(float4(col * blinkGain * atmosW * brightMul, a * blinkGain * brightMul));
         return;
     } else {
         if(vAtlasColor != 0){

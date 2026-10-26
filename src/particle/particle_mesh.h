@@ -8,7 +8,7 @@
 //   - 蒲公英: 球体+辐射线
 //   - 纸片: 微弯四边形
 //   - 雪花: 双面 billboard 贴图面片 (程序化雪晶贴图, 非 mesh)
-//   - 火星/萤火虫: 小球+光晕
+//   - 流光/萤火虫: 小球+光晕
 //   - 雨滴: 泪滴形
 //   - 冰雹: 不规则球体
 //
@@ -91,7 +91,7 @@ ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);
 ParticleMesh generateSnowflakeMesh(int branches = 6, int depth = 3,
                                     float radius = 0.5f, int seed = 1);
 
-// 火星/光点模型: 小球
+// 流光/光影模型: 小球
 ParticleMesh generateSparkMesh(float radius = 0.3f, int subdiv = 8);
 
 // 雨滴模型: 泪滴形
