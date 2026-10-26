@@ -31,6 +31,25 @@ StructuredBuffer<Pool128> particleData : register(t0);
 // float流访问器: 全局float下标i → 粒子(i>>5)第((i>>2)&7)个float4的(i&3)分量
 float pdF(int i) { return particleData.Load(i >> 5).f[(i >> 2) & 7][i & 3]; }
 StructuredBuffer<uint>  bbIdx        : register(t8);
+// 全图布料形变场(#2191跟随): 光影点光光心跟随布料晃动(deformOn=0不访问, null安全)
+StructuredBuffer<float4> uDeformField : register(t45);
+// deformUVOffset内联版(common/deform_warp.hlsl同源 — 粒子域base-only编译
+// 管线不走include展开, 故内联): 网格4顶点双线性位移场(图片UV空间)
+float2 deformUVOffsetLs(float2 uv, int div) {
+    float g = (float)(div - 1);
+    float2 f = saturate(uv) * g;
+    float2 fl = floor(f);
+    float2 fr = f - fl;
+    int2 i0 = (int2)clamp(fl, float2(0, 0), float2(g - 1.0, g - 1.0));
+    int2 i1 = min(i0 + int2(1, 1), (int2)(g - 1.0));
+    float2 r0 = (float2(i0) / g) * 2.0 - 1.0;
+    float2 r1 = (float2(i1) / g) * 2.0 - 1.0;
+    float2 d00 = (uDeformField[i0.y * div + i0.x].xy - r0) * 0.5;
+    float2 d10 = (uDeformField[i0.y * div + i1.x].xy - float2(r1.x, r0.y)) * 0.5;
+    float2 d01 = (uDeformField[i1.y * div + i0.x].xy - float2(r0.x, r1.y)) * 0.5;
+    float2 d11 = (uDeformField[i1.y * div + i1.x].xy - r1) * 0.5;
+    return lerp(lerp(d00, d10, fr.x), lerp(d01, d11, fr.x), fr.y);
+}
 // #11328 波面信息图(VS采样): 漂浮叶族波峰遮挡判定 (dx11ocean FFT结果图)
 Texture2D<float4> uOceanSurfV : register(t44);
 SamplerState sVs0 : register(s0);   // linear+clamp (VS SampleLevel用)
@@ -63,6 +82,8 @@ cbuffer ParticleBBVS : register(b1) {
     float  uFireWindFactor;  // 火焰风感度 0~1 (乘歪斜幅度)
     int    uSkipMeshTypes;
     int    uEmitterWindCount;
+    float4 uDeformParams;   // x=deformOn(全图布料形变场), y=deformDiv (#2191跟随)
+    float4 uDeformImgRect;  // RT域图片内容矩形归一(x,y,w,h) — 光心warp域换算
 };
 
 // per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
@@ -244,6 +265,25 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
     // 星尘(42)随后覆写rs不受影响; 流星(50)头部在2.0x上再×1.15更醒目
     if(type==4u) rs *= 2.0;
+    // 光影(sv0点光)光照半径实时跟随emitter「大小」(sizeOverride=
+    // lifeParams.z): 无限寿命粒子永不重生, 出生size快照会让面板/
+    // 半径滑条调光照范围失效 — 实时读emitter表(火焰hue/lit同款套路)
+    if(lightSpot){
+        int emIdR=(int)pdF(base+21);
+        if(emIdR>=0 && emIdR<uEmitterWindCount){
+            float szRt = emitters[emIdR].lifeParams.z;
+            if(szRt > 0.5) rs = max(szRt, 2.0) * depthF * screenScale * 2.0;
+        }
+        // 光心跟随全图布料晃动(#2191同源deformWarpUV): 光照quad顶点整体
+        // 位移 — 光照"贴"在图片内容上随布料扭动(否则独立圆圈脱节)
+        if(uDeformParams.x > 0.5 && uDeformImgRect.z > 0.001){
+            float2 rN = pos.xy / uScreenSize;                  // RT域归一
+            float2 iuvR = (rN - uDeformImgRect.xy) / uDeformImgRect.zw;  // 图片UV
+            float2 uW = iuvR - deformUVOffsetLs(iuvR, (int)uDeformParams.y);
+            float2 dRt = (iuvR - uW) * uDeformImgRect.zw;      // δ回RT归一
+            pos.xy -= dRt * uScreenSize;                       // 位移quad
+        }
+    }
     // 星尘粒子(texIdx=42+extra3.x标志): 随z变化大小 (近=9px, 远=5px)
     // extra3.x标志区分: 流光sv0光影也用slot42 — 无标志走正常流光渲染
     // (#2240: 旧无条件特判把流光光影也压成2.5~4.5px微点=不可见)

@@ -601,6 +601,10 @@ public:
     bool queryRenderTargetDX(ID3D11ShaderResourceView** outMain,
                              ID3D11ShaderResourceView** outFish,
                              int* w, int* h);
+    // 流光点光resolve的scene源快照(#2416): 场景渲染端粒子overlay合成后
+    // 调用 — 快照当前场景RT, 下一帧粒子pass乘法光照resolve消费。
+    // rx/ry/rw/rh=overlay矩形在窗口的归一化坐标(sceneRect, UV映射用)
+    void snapshotSceneForLightDX(float rx, float ry, float rw, float rh);
 #endif
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
     // sceneUVMode: 0=全屏UV(验收棋盘), 1=图片UV(ImageArea 原图折射)
@@ -1370,6 +1374,9 @@ private:
         ID3D11Texture2D* lightTex = nullptr;      // RGBA8 RT|SRV (rtW×rtH)
         ID3D11RenderTargetView* lightRtv = nullptr;
         ID3D11ShaderResourceView* lightSrv = nullptr;
+        ID3D11Texture2D* sceneCopyTex = nullptr;  // 主场景RT快照(resolve乘法合成读场景)
+        ID3D11ShaderResourceView* sceneCopySrv = nullptr;
+        float sceneRect[4] = {0.f, 0.f, 1.f, 1.f}; // 快照内overlay矩形(归一): 粒子RT UV→sceneUV映射
         ID3D11PixelShader* lightPS = nullptr;     // fs_light_resolve.hlsl(懒编译+gen预热)
         ID3D11PixelShader* lightSpotPS = nullptr; // fs_light_spot.hlsl(光影粒子PS完全独立实现)
         ID3D11VertexShader* lightResolveVS = nullptr; // vs_light_resolve.hlsl(全屏三角; 独立于boxVS防null draw)
@@ -1378,6 +1385,7 @@ private:
         bool lightBroken = false;                 // 构建失败→本次运行禁用
         void ensureLightRT(int w, int h);         // 幂等; render()消费
         void releaseLightRT();
+        void snapshotSceneForLightDX(float rx, float ry, float rw, float rh); // 场景渲染端调用: 快照场景RT(下一帧resolve消费)
 
         // ---- 子任务E挂载点: 外部纹理桥接 ----
         // setCollisionTexture(uint32_t)的GL句柄在DX域不可用; E/integration
