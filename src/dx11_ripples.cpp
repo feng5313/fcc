@@ -152,6 +152,8 @@ static const char* kPSUpdate() { return shaderMgr::getSource("hlsl/ripples/ps_up
 static const char* kPSRender() { return shaderMgr::getSource("hlsl/ripples/ps_render.hlsl", "ripples"); }
 // 扭曲结果缓存 blit 纯拷贝 — 源码见 res/shaders/hlsl/ripples/ps_copy.hlsl
 static const char* kPSCopy() { return shaderMgr::getSource("hlsl/ripples/ps_copy.hlsl", "ripples"); }
+// 风生微波斜率场烘焙 (#2419) — 源码见 res/shaders/hlsl/ripples/ps_wind.hlsl
+static const char* kPSWind() { return shaderMgr::getSource("hlsl/ripples/ps_wind.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
@@ -205,6 +207,7 @@ ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
 ID3D11PixelShader* s_psUpdate = nullptr;
 ID3D11PixelShader* s_psRender = nullptr;
+ID3D11PixelShader* s_psWind = nullptr;   // #2419 风微波烘焙 pass
 ID3D11Buffer* s_cb = nullptr;
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
@@ -305,6 +308,19 @@ ID3D11PixelShader* s_psCopy = nullptr;   // ripples/ps_copy.hlsl 纯拷贝
 int s_dispW = 0, s_dispH = 0;
 bool s_dispValid = false;
 
+// ── 风生微波烘焙纹理 (#2419) ──────────────────────────────────────────
+// 风微波(28~343 周期/UV)无法进高度场(Nyquist 256~512), 旧版在 ps_render 每
+// 屏幕像素程序化 (~72 hash + 8 sin) = 全屏 ALU 大头; 场在像素/帧间高度连续
+// → 烘焙到 RG16F (图片UV域 1:1), 渲染层 1-tap 采样。1024² 对最高波数
+// Nyquist 安全; 30Hz 重烘 (波相 spd≤6.5rad/s → 步进 0.22rad 平滑)。
+// ALU: 全屏px×120Hz → 1024²×30Hz (1080p 降~8×, 4K ~30×; 低档活水必然
+// 开风微波, 弱机收益最大)。
+constexpr int kWindBakeRes = 1024;
+ID3D11Texture2D* s_windTex = nullptr;
+ID3D11RenderTargetView* s_windRtv = nullptr;
+ID3D11ShaderResourceView* s_windSrv = nullptr;
+double s_windBakeLastT = -1.0;   // 上次烘焙时刻 (30Hz 节流)
+
 float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
@@ -366,6 +382,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_psUpdate);
     SAFE_RELEASE(s_psDrop);
     SAFE_RELEASE(s_psCopy);   // 缓存 blit 纯拷贝
+    SAFE_RELEASE(s_psWind);   // #2419 风微波烘焙
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_sampMask);
@@ -387,6 +404,8 @@ int precompileShadersImpl() {
         // (#2235) ps_copy=跳帧扭曲缓存blit — ensureShaders五件套之一,
         // gen漏编则水波节流首帧现场编译(首跑冷编残留项, 同键补齐)
         {kPSCopy(), "ps_5_0"},
+        // (#2419) ps_wind=风微波烘焙 — 六件套之一
+        {kPSWind(), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -403,7 +422,8 @@ bool ensureShaders() {
     // #10138 热重载查询化: 主线程不做 D3DCompile(冷编译/报错重试曾是UI
     // 卡死根因)。有可用shader→继续渲染(后台重建期间旧版继续出图);
     // 无→派发后台首编, 完成前跳过水波pass。
-    if (s_vs && s_psRender && s_psDrop && s_psUpdate && s_psCopy && s_inited)
+    if (s_vs && s_psRender && s_psDrop && s_psUpdate && s_psCopy && s_psWind &&
+        s_inited)
         return true;
     kickBgCompile();
     return false;
@@ -562,14 +582,57 @@ static bool ensureDispTex(int w, int h) {
     return true;
 }
 
-// 执行帧尾部: 抓取扭曲后的 RT 画面 (applyRender 之后、粒子 overlay 之前)
+// ============================================================================
+// 风生微波烘焙 (#2419) — 程序化波列 → RG16F 纹理, ps_render 1-tap 采样。
+// 重烘 30Hz: 行波相速 ≤6.5rad/s(步进 0.22rad 平滑), 湍流演化 ≤0.18/s,
+// 风向低通 τ=0.45s — 全部演化时间常数 >> 33ms, 30Hz 快照无双线性可感跳变。
+// 无风(windAmp≈0, CPU 端已归零)跳过: ps_render 以 windAmp 早退不采样,
+// 纹理残留旧值无影响。烘焙与渲染共用 s_cb (CBRender 布局)。
+// ============================================================================
 void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11PixelShader* ps,
                 ID3D11ShaderResourceView* srv0,
                 ID3D11ShaderResourceView* srv1,
                 ID3D11ShaderResourceView* srv2,
+                ID3D11ShaderResourceView* srv3,
                 const void* cbData, size_t cbSize,
-                ID3D11SamplerState* samp0Override = nullptr);   // blitDispFrame 前向引用
+                ID3D11SamplerState* samp0Override = nullptr);
+static void destroyWindTex() {
+    SAFE_RELEASE(s_windRtv);
+    SAFE_RELEASE(s_windSrv);
+    SAFE_RELEASE(s_windTex);
+}
+static bool ensureWindTex() {
+    if (s_windTex && s_windRtv && s_windSrv) return true;
+    destroyWindTex();
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = td.Height = (UINT)kWindBakeRes;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_windTex))) return false;
+    g_dx11.device->CreateRenderTargetView(s_windTex, nullptr, &s_windRtv);
+    g_dx11.device->CreateShaderResourceView(s_windTex, nullptr, &s_windSrv);
+    float clear[4] = {0, 0, 0, 0};
+    if (s_windRtv) g_dx11.context->ClearRenderTargetView(s_windRtv, clear);
+    return s_windRtv && s_windSrv;
+}
+// 烘焙 pass (applyRender 内、ps_render 之前调用; cb=已填好的 CBRender)
+static void bakeWind(const CBRender& cb) {
+    if (cb.windAmp <= 1e-5f) return;   // 无风: 渲染端 windAmp 早退不采样
+    double now = platformGetTime();
+    if (s_windBakeLastT >= 0.0 && (now - s_windBakeLastT) < (1.0 / 30.0))
+        return;                        // 30Hz 重烘节流
+    s_windBakeLastT = now;
+    if (!ensureWindTex() || !s_psWind) return;
+    drawQuadTo(s_windRtv, kWindBakeRes, kWindBakeRes, s_psWind,
+               nullptr, nullptr, nullptr, nullptr, &cb, sizeof(cb));
+}
+
+// 执行帧尾部: 抓取扭曲后的 RT 画面 (applyRender 之后、粒子 overlay 之前)
 static void captureDisp() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return;
@@ -627,6 +690,7 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11ShaderResourceView* srv0,
                 ID3D11ShaderResourceView* srv1,
                 ID3D11ShaderResourceView* srv2,
+                ID3D11ShaderResourceView* srv3,
                 const void* cbData, size_t cbSize,
                 ID3D11SamplerState* samp0Override) {
     D3D11_VIEWPORT vp = {};
@@ -655,12 +719,13 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     }
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
-    ID3D11ShaderResourceView* srvs[3] = { srv0, srv1, srv2 };
-    g_dx11.context->PSSetShaderResources(0, 3, srvs);
+    // #2419: 4 SRV 槽 — t0=场景 t1=高度场 t2=mask t3=风微波烘焙纹理
+    ID3D11ShaderResourceView* srvs[4] = { srv0, srv1, srv2, srv3 };
+    g_dx11.context->PSSetShaderResources(0, 4, srvs);
     g_dx11.context->Draw(4, 0);
 
-    ID3D11ShaderResourceView* nullSrv[3] = {};
-    g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[4] = {};
+    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
 }
 
 // 线段落点 — 鼠标轨迹「棍子划水」连续线状波源 (点到线段 SDF 负高斯)
@@ -765,7 +830,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             radiusPx, strength);
     }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
-               s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
+               s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
 
     // GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
@@ -819,7 +884,7 @@ void updateSim(float damp, float heightDamp = -1.0f) {
     // #10288 海洋模式: 传播 stencil 用环绕采样 (与消费域 WRAP 统一, 见
     // s_sampWrap 注释); 非海洋保持 CLAMP 边界反射 (原版 2D 语义)
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
-               s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb),
+               s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
                weather::params().oceanEnabled ? s_sampWrap : nullptr);
     std::swap(s_write, s_read);
 }
@@ -948,9 +1013,13 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
     }
 
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
+    // #2419 风微波烘焙: 先烘(30Hz节流/无风跳过,共用本cb)再渲染 —
+    // 渲染层 windRippleOffset 程序化(72hash/屏幕px)已改 windTex 1-tap 采样
+    bakeWind(cb);
     drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
                s_sceneSrv, s_heightSrv[s_read],
                maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
+               s_windSrv,
                &cb, sizeof(cb));
 
     // ── GL折射参数缓存 (main_dx11粒子帧经getWindParams拉取→GL) ──
@@ -997,6 +1066,7 @@ void ShaderBuild::release() {
     if (psUpdate) psUpdate->Release();
     if (psRender) psRender->Release();
     if (psCopy) psCopy->Release();
+    if (psWind) psWind->Release();
     *this = ShaderBuild{};
 }
 
@@ -1006,16 +1076,17 @@ void ShaderBuild::release() {
 // 失败保留旧 shader (含 CB/sampler)。
 bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
-    std::string vsSrc, dropSrc, updSrc, renSrc, copySrc;
+    std::string vsSrc, dropSrc, updSrc, renSrc, copySrc, windSrc;
     if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop.hlsl", "ripples", dropSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_update.hlsl", "ripples", updSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_render.hlsl", "ripples", renSrc) ||
-        !shaderMgr::getSourceCopy("hlsl/ripples/ps_copy.hlsl", "ripples", copySrc)) {
+        !shaderMgr::getSourceCopy("hlsl/ripples/ps_copy.hlsl", "ripples", copySrc) ||
+        !shaderMgr::getSourceCopy("hlsl/ripples/ps_wind.hlsl", "ripples", windSrc)) {
         dbgPrint("[ripples] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    Dx11ShTask tasks[5];
+    Dx11ShTask tasks[6];
     tasks[0].src = std::move(vsSrc);
     tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
     tasks[1].src = std::move(dropSrc);
@@ -1026,7 +1097,9 @@ bool compileShadersBg(ShaderBuild& b) {
     tasks[3].entry = "main"; tasks[3].target = "ps_5_0";
     tasks[4].src = std::move(copySrc);
     tasks[4].entry = "main"; tasks[4].target = "ps_5_0";
-    std::vector<Dx11ShTask> tv(tasks, tasks + 5);
+    tasks[5].src = std::move(windSrc);
+    tasks[5].entry = "main"; tasks[5].target = "ps_5_0";
+    std::vector<Dx11ShTask> tv(tasks, tasks + 6);
     std::vector<ID3DBlob*> blobs;
     if (!dx11CompileShadersParallel(tv, blobs)) {
         for (auto* p : blobs) if (p) p->Release();
@@ -1039,6 +1112,7 @@ bool compileShadersBg(ShaderBuild& b) {
     b.psUpdate = blobs[2];
     b.psRender = blobs[3];
     b.psCopy = blobs[4];
+    b.psWind = blobs[5];
     return true;
 }
 
@@ -1046,7 +1120,7 @@ bool compileShadersBg(ShaderBuild& b) {
 // 失败/不完整自清保留旧)。(#2349) Create*收归主线程(#2217/#2228铁律)。
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.vs || !b.psDrop || !b.psUpdate || !b.psRender ||
-        !b.psCopy) {
+        !b.psCopy || !b.psWind) {
         dbgPrint("[ripples] 热重载: 换装产物不完整, 保留旧shader\n");
         b.release();
         return;
@@ -1056,6 +1130,7 @@ void adoptShaders(ShaderBuild& b) {
     ID3D11PixelShader* psUpdate = nullptr;
     ID3D11PixelShader* psRender = nullptr;
     ID3D11PixelShader* psCopy = nullptr;
+    ID3D11PixelShader* psWind = nullptr;
     bool ok =
         SUCCEEDED(g_dx11.device->CreateVertexShader(
             b.vs->GetBufferPointer(), b.vs->GetBufferSize(), nullptr, &vs)) &&
@@ -1075,13 +1150,18 @@ void adoptShaders(ShaderBuild& b) {
         SUCCEEDED(g_dx11.device->CreatePixelShader(
             b.psCopy->GetBufferPointer(), b.psCopy->GetBufferSize(), nullptr,
             &psCopy)) &&
-        psCopy;
+        psCopy &&
+        SUCCEEDED(g_dx11.device->CreatePixelShader(
+            b.psWind->GetBufferPointer(), b.psWind->GetBufferSize(), nullptr,
+            &psWind)) &&
+        psWind;
     if (!ok) {
         if (vs) vs->Release();
         if (psDrop) psDrop->Release();
         if (psUpdate) psUpdate->Release();
         if (psRender) psRender->Release();
         if (psCopy) psCopy->Release();
+        if (psWind) psWind->Release();
         b.release();
         dbgPrint("[ripples] 热重载: 主线程 Create 失败, 保留旧shader\n");
         return;
@@ -1089,8 +1169,9 @@ void adoptShaders(ShaderBuild& b) {
     SAFE_RELEASE(s_vs);
     SAFE_RELEASE(s_psRender); SAFE_RELEASE(s_psUpdate);
     SAFE_RELEASE(s_psDrop); SAFE_RELEASE(s_psCopy);
+    SAFE_RELEASE(s_psWind);
     s_vs = vs; s_psDrop = psDrop; s_psUpdate = psUpdate;
-    s_psRender = psRender; s_psCopy = psCopy;
+    s_psRender = psRender; s_psCopy = psCopy; s_psWind = psWind;
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
@@ -1217,6 +1298,9 @@ void warmUpForFirstFrame() {
     // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
     if (g_dx11.width > 0 && g_dx11.height > 0)
         ensureScene(g_dx11.width, g_dx11.height);
+
+    // #2419 风微波烘焙纹理预建 (4MB 一次性, 防风起首帧建纹理卡顿)
+    ensureWindTex();
 
     dbgPrint("[ripples] warmUp: %.1fms res=%d rad=%.1f scene=%dx%d L=%.0f\n",
              (platformGetTime() - t0) * 1000.0, res, radiusPx,
@@ -1779,6 +1863,7 @@ bool renderSuppressed() {
 void shutdown() {
     destroyHeight();
     destroyScene();
+    destroyWindTex();   // #2419 风微波烘焙纹理
     releaseShaders();
     s_shaderGen = -1;
     s_prevX = s_prevY = -1;
@@ -1791,6 +1876,7 @@ void shutdown() {
     s_dropDiagLeft = 0;   // #2316: 诊断回读默认关 (#10899)
     s_softResetActive = false;
     s_renderSuppressed = false;
+    s_windBakeLastT = -1.0;   // #2419 烘焙节流钟复位
     // 风生微波状态复位
     s_windLastTime = 0.0;
     s_windPhase = 0.0f;

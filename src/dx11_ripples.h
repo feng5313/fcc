@@ -26,6 +26,7 @@ struct ShaderBuild {
     ID3DBlob* psUpdate = nullptr;
     ID3DBlob* psRender = nullptr;
     ID3DBlob* psCopy = nullptr;
+    ID3DBlob* psWind = nullptr;   // #2419 风微波烘焙 pass
     void release();
 };
 /// 任意线程: 收集源码快照后**并行编译**产 blob(#2349; 源码经 getSourceCopy

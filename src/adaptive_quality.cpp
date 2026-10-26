@@ -57,8 +57,10 @@ namespace {
 // ── 降级链定义(档位profile的内部实现粒度) ─────────────────────────────────
 // L1  阴影 off
 // L2..L4  粒子数 1/2, 1/4, 1/8 (每emitter最低3)
-// L5  水波 res ≤ 512
-// L6  水波 res ≤ 256
+// L5  水波 res ≤ 1024
+// L6  水波 res ≤ 512  (#2419: 高度场仿真是便宜资源 — 512²仿真+注入≤4GB/s,
+//      弱核显占比<10%; 旧256致交互波环2texel钳位+法线过平滑=视觉模糊根因,
+//      档位真正的开销大头 ps_render 风微波 ALU 已由烘焙纹理化根治)
 // L7..L9  布料 div orig÷2/÷4/÷8 (最低16)
 // L10..L12 柔体 div orig÷2/÷4/÷8 (最低32)
 constexpr int kMaxLevel = 12;
@@ -231,7 +233,8 @@ void reapplyParticleLevelIfNeeded() {
 }
 
 // ── 水波分辨率档位 ──────────────────────────────────────────────────────
-// rippleResCap(): 0=不限制; 512; 256 (dx11_ripples 内部启发式默认可到1024)
+// rippleResCap(): 0=不限制; 1024; 512 (#2419 重标定: 高度场仿真带宽便宜,
+// 真瓶颈在渲染层风微波 ALU — 已烘焙纹理化; res 下限抬到 512 保交互波质量)
 int s_rippleCap = 0;
 
 // ── 网格密度档位 ────────────────────────────────────────────────────────
@@ -269,10 +272,11 @@ void applyLevelEx(int lv, double now, bool force) {
     int pl = 0;
     if (lv >= 2) pl = std::min(lv - 1, 3); // L2→1(÷2) L3→2(÷4) L4→3(÷8)
 
-    // 水波: L5→512 L6→256
+    // 水波: L5→1024 L6→512 (#2419 重标定: 高度场res不再是档位开销来源,
+    // 真瓶颈=ps_render风微波每像素ALU已烘焙纹理化; res过低反而伤害交互波质量)
     int rc = 0;
-    if (lv >= 6) rc = 256;
-    else if (lv == 5) rc = 512;
+    if (lv >= 6) rc = 512;
+    else if (lv == 5) rc = 1024;
 
     // 布料: L7-9 ÷2/÷4/÷8 (最低16); 恢复到 L<7 时还原原始值
     if (lv >= 7) {
@@ -302,8 +306,8 @@ void applyLevelEx(int lv, double now, bool force) {
 
 // ── 档位 profile — 粒子倍率/水波cap/布料div/柔体div/阴影 ────────────────
 //   无  = 特效全禁(渲染旁路+清粒子)
-//   低  = 粒子×1/8(最低3) 水波256 布料16 柔体32 阴影off  (链L12)
-//   中  = 粒子×1/2(最低3) 水波512 布料÷2  柔体÷2  阴影off (链L2+覆盖)
+//   低  = 粒子×1/8(最低3) 水波512 布料16 柔体32 阴影off  (链L12)
+//   中  = 粒子×1/2 水波1024 布料÷2 柔体÷2 阴影off      (链L2+覆盖)
 //   高  = 全开(原始值)                                    (链L0)
 void applyFxProfile(int fx) {
     fx = std::clamp(fx, 0, 3);
@@ -317,17 +321,17 @@ void applyFxProfile(int fx) {
             if (ui) ui->requestKillAll();
             break;
         case Mode::Low:
-            applyLevelEx(12, t, true); // 阴影off 粒子×1/8 水波256 布料16 柔体32
+            applyLevelEx(12, t, true); // 阴影off 粒子×1/8 水波512 布料16 柔体32
             break;
         case Mode::Mid:
-            // L2 = 阴影off+粒子×1/2; 再单独覆盖水波512/布料÷2/柔体÷2
+            // L2 = 阴影off+粒子×1/2; 再单独覆盖水波1024/布料÷2/柔体÷2
             applyLevelEx(2, t, true);
             if (s_origClothDiv == 0) s_origClothDiv = g_config.sbClothMeshDivisions;
             if (s_origSbDiv == 0) s_origSbDiv = g_config.sbMeshDivisions;
             setClothDiv(s_origClothDiv >> 1);
             setSbDiv(s_origSbDiv >> 1);
-            s_rippleCap = 512;
-            dbgPrint("[自适应画质] 特效:中 (阴影=off 粒子=×1/2 水波cap=512 布料div=%d 柔体div=%d)\n",
+            s_rippleCap = 1024;
+            dbgPrint("[自适应画质] 特效:中 (阴影=off 粒子=×1/2 水波cap=1024 布料div=%d 柔体div=%d)\n",
                      g_config.sbClothMeshDivisions, g_config.sbMeshDivisions);
             break;
         case Mode::High:

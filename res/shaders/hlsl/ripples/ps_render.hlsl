@@ -29,6 +29,7 @@ cbuffer CB : register(b0) {
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
 Texture2D maskTex : register(t2);
+Texture2D windTex : register(t3);   // #2419 风微波烘焙 RG16F (图片UV域 1:1)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -60,96 +61,11 @@ float2 imageUVToScreenUV(float2 iuv) {
         cosSin.y * local.x + cosSin.x * local.y);
     return sp / max(screenSize, float2(1, 1));
 }
-
 // ============================================================================
-// 风生微波 (wind-induced capillary waves)
-// 环境参数 风力/风向/湍流 + 微风/声浪 叠加 → 水面定向毛细波 (渲染层叠加).
-// 高度场(交互/雨滴/声场冲击)保持不变; 微波因波长远小于高度场分辨率(256~1024
-// texel vs 波长 ~1/80 UV), 在渲染像素级直接合成 — 与 PS4 生成的毛细波方案一致.
+// 风生微波 (#2419): 原本每像素程序化 (~72 hash + 8 sin, 全屏 ALU 大头) →
+// 迁移至 ps_wind.hlsl 烘焙 RG16F 纹理 (1024², 30Hz 重烘, 图片UV域 1:1),
+// 本 pass 仅 1-tap 采样 — 视觉逐行等价 (湍流/域扭曲/双波列/鱼鳞纹全保留)。
 // ============================================================================
-
-// value noise (hash lattice + smoothstep 插值) — 3 octave fbm 调幅用
-float wHash(float2 p) {
-    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
-}
-float wNoise(float2 p) {
-    float2 i = floor(p), f = frac(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = wHash(i);
-    float b = wHash(i + float2(1, 0));
-    float c = wHash(i + float2(0, 1));
-    float d = wHash(i + float2(1, 1));
-    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-float wFbm(float2 p) {
-    float v = 0.0, a = 0.5;
-    for (int i = 0; i < 3; i++) {
-        v += a * wNoise(p);
-        p = p * 2.03 + float2(11.7, 27.3);
-        a *= 0.5;
-    }
-    return v; // ~[0, 0.875], 均值~0.44
-}
-
-// 行波相位: 沿风向坐标×波数 - 时间项 (波数越低/速度越高 → 波峰推进越快)
-float dPhase(float k, float2 dir, float2 uv, float t, float spd) {
-    return dot(uv, dir) * k * 6.2831853 - t * spd;
-}
-
-// 风微波法线偏移 (图片UV空间): 沿风向行波 2 octave + 湍流 fbm 调幅
-// 返回值直接叠加到折射 offset (幅值 ~windAmp, 含湍流空间不均匀)
-// 波长/相速随风速增大 — 低风细密微波, 大风(20+)=巨浪(长波长+快推进)
-// domain warp + 双方向波列 — 波峰线弯曲干涉, 消除正交风向的平直亮条纹
-float2 windRippleOffset(float2 iuv) {
-    if (windAmp <= 1e-5) return float2(0, 0);
-    // 风速→波长: amp 0→0.9 映射 波数 110→28 周期 (低风毛细波, 大风涌浪)
-    float ampN = saturate(windAmp / 0.9);           // 归一化风力 0~1
-    float k1 = lerp(110.0, 28.0, ampN);             // 主波长数 (1/k UV)
-    float k2 = k1 * 2.2;                            // 细波层
-    // 湍流调制: 低频 fbm 随风漂移+自身演化 → 波面强弱区域不均匀 (风浪的阵风带)
-    float2 tUv = iuv * 2.6 + windDir * windPhase * 0.35;
-    float turb = wFbm(tUv + float2(0, turbPhase * 0.18));
-    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb; // 均值≈1, 湍流大→起伏大
-    mod1 = max(mod1, 0.15);                                    // 不反相 (不出现逆风波)
-    // 阵风 (声浪): 幅度增强 + 相位加速由 CPU 端 windPhase 步进加速实现 → 波浪移动更明显
-    float amp = windAmp * mod1 * (1.0 + gustAmp * 0.5);
-    float ph = windPhase;
-    // 相速度随风速增大: 低风缓移, 大风急推 (涌浪感)
-    float spd1 = lerp(2.0, 6.5, ampN);
-    // domain warp: 相位场低频噪声扰动 → 波峰线弯曲 (~0.8 主波长:
-    // 足够打破平直栅纹, 又保持行波推进方向感)
-    float2 wq = iuv * 3.5;
-    float2 warp = float2(wFbm(wq + float2(0.0, turbPhase * 0.11)),
-                         wFbm(wq + float2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
-    float2 wuv = iuv + warp * (0.8 / k1);
-    // 双方向波列 (主向 + 偏转18°): 干涉使等相位线交叉弯曲 (海面真实风浪多向叠加)
-    const float ca = 0.9515, sa = 0.3048; // cos/sin(17.5°)
-    float2 dirB = float2(windDir.x * ca - windDir.y * sa,
-                         windDir.x * sa + windDir.y * ca);
-    float w1  = sin(dPhase(k1, windDir, wuv, ph, spd1));                       // 主波列
-    float w1b = sin(dPhase(k1 * 1.15, dirB, wuv, ph, spd1 * 0.85) + 1.7);      // 偏转波列
-    float w2  = sin(dPhase(k2, windDir, wuv, ph, spd1 * 1.6) + wNoise(iuv * 9.0) * 2.7); // 细波(相位抖动)
-    // 鱼鳞纹: 高频交叉短峰波列 (±35°), 风力>3 (ampN>0.45) 逐渐显现,
-    // 层层叠叠的细碎波鳞 — 大风海面短峰波(short-crested)特征
-    float chop = saturate((ampN - 0.45) / 0.55);   // 0~1, 风3级起, 风满时1
-    float w5 = 0.0;
-    if (chop > 0.01) {
-        const float c35 = 0.8192, s35 = 0.5736;    // cos/sin(35°)
-        float2 dirC = float2(windDir.x * c35 - windDir.y * s35,
-                             windDir.x * s35 + windDir.y * c35);   // +35°
-        float2 dirD = float2(windDir.x * c35 + windDir.y * s35,
-                             -windDir.x * s35 + windDir.y * c35);  // -35°
-        float w3 = sin(dPhase(k1 * 3.6, dirC, wuv, ph, spd1 * 1.45) + 2.3
-                       + wNoise(iuv * 13.0) * 1.9);
-        float w4 = sin(dPhase(k1 * 4.7, dirD, wuv, ph, spd1 * 1.7) + 4.1
-                       + wNoise(iuv * 17.0 + 7.7) * 1.9);
-        w5 = (w3 + w4) * 0.5 * chop;               // 交叉波鳞 (相位抖动去规则纹)
-    }
-    float slope = (0.62 * w1 + 0.38 * w1b + 0.55 * w2 + 0.75 * w5) * 0.62 * amp;
-    // 斜率方向 = 风向 (波面沿风向倾斜); 交叉扰动: 细微垂直分量增加自然感
-    float2 cross = float2(-windDir.y, windDir.x) * (w2 + w5) * 0.15 * amp;
-    return windDir * slope + cross;
-}
 
 float4 main(PS_IN i) : SV_Target {
     float4 plain = sceneTex.Sample(samp, i.uv);
@@ -211,7 +127,10 @@ float4 main(PS_IN i) : SV_Target {
     // 风生微波: 叠加环境风(风力/风向/湍流)+微风/声浪的定向毛细波
     // 折射用全额 offset; 高光只取打折的微波分量 (全额会在波峰带
     // 形成大面积同向斜率 → 过亮条纹; 折射柔和扭曲是主要视觉, 高光宜克制)
-    float2 windOff = windRippleOffset(iuv);
+    // #2419: 程序化(72hash/px)已烘焙化 — 1-tap 采样 RG16F (windAmp=0 时
+    // CPU 端已归零, uniform 分支直接跳过采样)
+    float2 windOff = (windAmp > 1e-5) ? windTex.Sample(samp, iuv).xy
+                                      : float2(0.0, 0.0);
     offset += windOff;
     // 高光: 受光照方向/强度/环境光系数/全图亮度综合影响
     // 基准标定: lightStr=1, ambientCoef=1, ambientLum=0.5 → specScale=1.0 (当前效果)
