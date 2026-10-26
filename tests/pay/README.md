@@ -151,7 +151,6 @@ git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄
 | clock rollback | 回拨后 days/owe 只增不减（lastRun 峰值） |
 | chFail | 395 天（13 个月）badge 门槛 + 提醒延迟 30 天 + 冷却 30 天（无费用冲抵） |
 | donation pause freeze | 暂停期内账期冻结（pauseFrom 基准）；期满豁免暂停跨度（anchor 补足）后恢复计费追缴；永久停止（permFree）不恢复 |
-| first-month gift | (31-N)/31（N=0 必中 / N=30 边界）、跨进程 ≥30s 间隔、N≥31 不 eligible |
 | qr encoder (P4) | RS 官方向量 KAT（qrcode 库锚定）；独立解码器往返 v1~v10 L/M（format BCH/双副本、去掩码、zigzag、多块去交织、RS 校验、byte 载荷还原）；finder/timing/dark 结构；容量上限拒绝 |
 | rsa/der (P4) | CNG 生成 RSA-2048→RSA3 导出→自建 PKCS#8→解析→自签自验；数据/签名篡改拒绝；DER 截断/错标三态；SPKI/PKCS#8 构造-解析往返 |
 | alipay channel (P4) | 事件驱动拆分（start 出码/check 单次真实 query/pollEvent 恒 Pending）：注入网关矩阵——成功链（precreate→查无×2=Unknown→TRADE_SUCCESS 验签 Ok）/start 即终（HTTP≠2xx、传输超时、验签失败）/check 故障（传输超时、500、业务异常、TRADE_CLOSED）；查无交易=Unknown 留页不落账；stop 幂等；订单号唯一；pay_ui 集成=按钮检测落账+单次故障即刻豁免（chFail） |

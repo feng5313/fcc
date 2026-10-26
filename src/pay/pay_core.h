@@ -1,8 +1,29 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
+#include <vector>
 
 namespace pay {
+
+struct OrderRec {
+    char orderNo[40] = {};
+    int channel = 0;
+    uint64_t amountCents = 0;
+    uint64_t createdFt = 0;
+    int status = 0;
+};
+
+bool orderRegister(const char* orderNo, int channel, uint64_t cents);
+bool orderMarkSettled(const char* orderNo);
+bool orderMarkDetached(const char* orderNo);
+size_t orderListPending(std::vector<OrderRec>& out);
+size_t orderListAll(std::vector<OrderRec>& out);
+bool orderSettleFromRestart(const char* orderNo);
+uint64_t pauseDaysRemaining();
+
+// 计费状态显示优先级：0=永久停止 1=暂停剩余 2=限时免费不计费 3=正常计费
+int billingStatusRank();
 
 void init();
 
@@ -13,9 +34,6 @@ bool     badgeVisible();
 bool     channelOk();
 
 void openPayDialog();
-
-enum class GiftResult { Ok, Miss, TooSoon, NotEligible };
-GiftResult tryFirstMonthGift();
 
 void notifyUninstallEvent();
 
@@ -41,7 +59,6 @@ void setClockForTest(uint64_t fileTime);
 void setPathsForTest(const wchar_t* regKeyPath, const wchar_t* regValueName,
                      const wchar_t* r2Path, const wchar_t* r3Path);
 void setMasterKeyForTest(const uint8_t key[32]);
-void setGiftRandomForTest(int r);
 void setBonusRandomForTest(int r);
 void setVersion0ForTest(int mode);          // #2332: -1=按构建版本, 0/1=强制免费态
 bool versionZeroStrTest(const char* s);     // #2332: 首数字0判定纯函数

@@ -16,12 +16,14 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "pay_channel.h"
 #include "pay_crypto.h"
+#include "pay_core.h"
 #include "net/net_http.h"
 
 #pragma comment(lib, "bcrypt.lib")
@@ -1211,6 +1213,8 @@ TransferOutcome paypalPollEvent(const ChannelRequest& req) {
 }
 
 // ---- 事件驱动 API（#10811：Working 页未点按钮不自动轮询）----
+TransferOutcome finishStart(const ChannelRequest& req);
+
 TransferOutcome startChannel(const ChannelRequest& req) {
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -1232,7 +1236,24 @@ TransferOutcome startChannel(const ChannelRequest& req) {
                 g_sess.pp.pdtIdentityToken = kPaypalPdtTokenDefault;
         }
     }
-    return req.kind == 0 ? alipayStart(req) : paypalStart(req);
+    return finishStart(req);
+}
+
+// start 成功后登记订单（#11336：Pending=已就绪进入付费流程，此刻起订单可能
+// 在服务端达成而客户端意外退出）；Fail 不登记
+TransferOutcome finishStart(const ChannelRequest& req) {
+    TransferOutcome oc = req.kind == 0 ? alipayStart(req) : paypalStart(req);
+    if (oc == TransferOutcome::Pending) {
+        std::string no;
+        uint64_t cents = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            no = g_sess.outTradeNo;
+            cents = g_sess.amountCents;
+        }
+        if (!no.empty()) pay::orderRegister(no.c_str(), req.kind, cents);
+    }
+    return oc;
 }
 
 TransferOutcome checkChannel(const ChannelRequest& req) {
@@ -1698,6 +1719,61 @@ LiveInfo liveInfo() {
 
 void requestCancel() { g_cancelGen.fetch_add(1, std::memory_order_acq_rel); }
 
+// ---- #11336 启动补检测 ----
+// 支付宝订单服务端单查：返回 1=确认收款（TRADE_SUCCESS/FINISHED 且验签过）
+// 2=查无交易/已关闭（对账本置 detached）0=无法确认（保持 pending 下次再查）
+int alipayQueryOnceForOrder(const std::string& no, const AlipayCreds& creds) {
+    std::map<std::string, std::string> q;
+    q["app_id"] = creds.appId;
+    q["method"] = "alipay.trade.query";
+    q["format"] = "JSON";
+    q["charset"] = "utf-8";
+    q["sign_type"] = "RSA2";
+    q["timestamp"] = nowTimestamp();
+    q["version"] = "1.0";
+    q["biz_content"] = "{\"out_trade_no\":\"" + no + "\"}";
+    std::string qbody;
+    int qs = 0;
+    if (!alipaySignAndPost(creds, q, qbody, qs)) return 0;
+    if (qs == 0 || qs < 200 || qs >= 300) return 0;
+    nlohmann::json jq = nlohmann::json::parse(qbody, nullptr, false);
+    if (jq.is_discarded() || !jq.contains("alipay_trade_query_response")) return 0;
+    const auto& resp = jq["alipay_trade_query_response"];
+    std::string code = resp.contains("code") ? resp["code"].get<std::string>() : "";
+    std::string ts = resp.contains("trade_status") ? resp["trade_status"].get<std::string>() : "";
+    if (code == "10000" && (ts == "TRADE_SUCCESS" || ts == "TRADE_FINISHED")) {
+        std::string part;
+        std::vector<uint8_t> sigBytes;
+        if (!extractSignedPart(qbody, "alipay_trade_query_response", part) ||
+            !jq.contains("sign"))
+            return 0;
+        std::string sigStr = jq["sign"].get<std::string>();
+        if (!b64Decode(sigStr, sigBytes)) return 0;
+        if (!rsa::verifySha256Pkcs1(creds.alipayPublicKeyPem,
+                (const uint8_t*)part.data(), part.size(), sigBytes.data(), sigBytes.size()))
+            return 0;  // 验签不过：响应字段一律不可信
+        return 1;
+    }
+    if (code == "40004" || (code == "10000" && ts == "TRADE_CLOSED")) return 2;
+    return 0;  // WAIT_BUYER_PAY 等 = 尚未支付：保持 pending
+}
+
+// 对账本中状态未更新的订单补检测一次。PayPal 托管+PDT 无按 invoice 服务端
+// 查询能力（tx 在客户端意外退出时已丢失），该通道订单保持原状不动账本。
+void redetectPendingOrders() {
+    std::vector<pay::OrderRec> pending;
+    if (pay::orderListPending(pending) == 0) return;
+    for (const auto& rec : pending) {
+        std::string no(rec.orderNo);
+        if (no.empty() || rec.channel != 0) continue;
+        AlipayCreds creds = aliCredsSnapshot(mockAlipayEnabled());
+        if (creds.appId.empty() || creds.appPrivateKeyPkcs8Pem.empty()) continue;
+        int r = alipayQueryOnceForOrder(no, creds);
+        if (r == 1) pay::orderSettleFromRestart(no.c_str());
+        else if (r == 2) pay::orderMarkDetached(no.c_str());
+    }
+}
+
 void install() {
     setChannelApi(channelApi());
     setChannelCancelHook(&requestCancel);
@@ -1709,6 +1785,17 @@ void install() {
         MultiByteToWideChar(CP_UTF8, 0, buf, -1, w, MAX_PATH);
         loadCredentialsFromFile(w);
     }
+#ifndef PAY_TESTS
+    {
+        std::vector<pay::OrderRec> pending;
+        if (pay::orderListPending(pending) > 0) {
+            std::thread([] {
+                Sleep(5000);  // 等启动稳定（网络/凭据就绪）后再补检测
+                redetectPendingOrders();
+            }).detach();
+        }
+    }
+#endif
 }
 
 bool loadEmbeddedCredentials() {

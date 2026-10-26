@@ -10,7 +10,6 @@
 //   6. 删除事件：unl 写入后 daysUsed 停止增长（时钟注入）
 //   7. 时钟回拨防护：days 只增不减；chFail 豁免（冲抵 90 天等值+提醒延迟）
 //   8. 奖励冻结（D6）：冻结不增长，期满恢复追缴
-//   9. 首月礼遇：(31-N)/31 概率、跨进程 ≥30s 间隔、资格判定
 //
 // 编译运行：见 tests/pay/README.md（cl 命令行，产物 build_pay_tests/）。
 // 测试使用独立注册表键与 build_pay_tests/ 下文件，绝不触碰真实 Software\FlowSeeSee。
@@ -116,7 +115,6 @@ static void setup() {
     pay::setPathsForTest(kTestRegKey, kTestRegVal,
                          g_r2Path.c_str(), g_r3Path.c_str());
     pay::setMasterKeyForTest(kTestKey);
-    pay::setGiftRandomForTest(-1);
     pay::setClockForTest(kBase);
     pay::resetForTest();      // 删除测试键/文件 + 清内存态
     pay::setClockForTest(kBase);
@@ -509,52 +507,6 @@ static void testChannelFailExemption() {
     CHECK_EQ_U64(pay::oweCents(), 3600);
     CHECK(pay::badgeVisible());
     CHECK_EQ_U64(pay::chFailExemptUntilFt(), 0);     // 过期后不再显示
-}
-
-// =====================================================================================
-// T11 首月礼遇：(31-N)/31 概率 + 跨进程 ≥30s 间隔 + 资格
-// =====================================================================================
-static void testFirstMonthGift() {
-    banner("first-month gift: (31-N)/31 + 30s cross-process interval");
-
-    // 场景1：N=0 必中（r=30 仍 < 31）
-    setup();
-    pay::init();
-    relaunch(dayFT(0));
-    pay::setGiftRandomForTest(30);
-    CHECK(pay::tryFirstMonthGift() == pay::GiftResult::Ok);   // 计时重置
-    relaunch(dayFT(0));
-    CHECK_EQ_U64(pay::daysUsed(), 0);
-
-    // 30s 内再试 → TooSoon（跨进程持久化间隔）
-    pay::setGiftRandomForTest(0);
-    CHECK(pay::tryFirstMonthGift() == pay::GiftResult::TooSoon);
-
-    // +31s 后可再试（N=0 必中）
-    relaunch(secFT(dayFT(0), 31));
-    CHECK(pay::tryFirstMonthGift() == pay::GiftResult::Ok);
-
-    // 场景2：N=30 → 1/31 概率：r=1 不中（Miss），r=0 中
-    setup();
-    pay::init();
-    relaunch(dayFT(30));
-    pay::setGiftRandomForTest(1);
-    CHECK(pay::tryFirstMonthGift() == pay::GiftResult::Miss);
-    relaunch(dayFT(30));
-    CHECK_EQ_U64(pay::daysUsed(), 30);               // 未重置
-    // 30s 冷却后再试：r=0 < 31-30=1 → 命中
-    relaunch(secFT(dayFT(30), 31));
-    pay::setGiftRandomForTest(0);
-    CHECK(pay::tryFirstMonthGift() == pay::GiftResult::Ok);
-    relaunch(dayFT(30));
-    CHECK_EQ_U64(pay::daysUsed(), 0);                // 重置生效
-
-    // 场景3：N≥31 → 不再 eligible
-    setup();
-    pay::init();
-    relaunch(dayFT(65));
-    pay::setGiftRandomForTest(0);
-    CHECK(pay::tryFirstMonthGift() == pay::GiftResult::NotEligible);
 }
 
 // =====================================================================================
@@ -1732,6 +1684,153 @@ static void testVersion0Policy() {
     CHECK(!pay::badgeVisible());
 }
 
+// =====================================================================================
+// T25 #11336 计费状态显示优先级：永久停止 > 暂停剩余 > 限时免费不计费 > 正常计费
+// =====================================================================================
+static void testBillingStatusRank() {
+    banner("billing status rank priority: perm > pause > version0-free > normal");
+
+    // ① 计费态（fixture 版本 1.0.0）、无捐赠 → 正常计费
+    setup();
+    pay::init();
+    relaunch(dayFT(0));
+    CHECK_EQ_U64((uint64_t)pay::billingStatusRank(), 3u);
+
+    // ② 限时免费态（0.x 构建）→ 不计费优先于"正常计费"
+    pay::setVersion0ForTest(1);
+    CHECK_EQ_U64((uint64_t)pay::billingStatusRank(), 2u);
+
+    // ③ 免费期捐赠落账 → 立即永久停止计费（最高优先级）
+    CHECK(pay::applyYearlyPayment());
+    CHECK(pay::permFreeActive());
+    CHECK_EQ_U64((uint64_t)pay::billingStatusRank(), 0u);
+
+    // ④ 计费态捐赠（倍率 2 → 跨度 (365-0)*2=730，未超 730）→ 暂停计费
+    setup();
+    pay::setVersion0ForTest(-1);   // 回计费态（覆盖钩子不被 resetForTest 清除）
+    pay::init();
+    relaunch(dayFT(0));
+    pay::setBonusRandomForTest(2);
+    CHECK(pay::applyYearlyPayment());
+    CHECK_EQ_U64(pay::pauseDaysRemaining(), 730u);
+    CHECK_EQ_U64((uint64_t)pay::billingStatusRank(), 1u);
+
+    pay::setBonusRandomForTest(-1);
+    pay::setVersion0ForTest(-1);
+}
+
+// =====================================================================================
+// T24 #11336 订单账本：持久化 + 启动补检测（支付宝服务端单查）+ 幂等/不确认保持
+// =====================================================================================
+static void testOrderLedgerRedetect() {
+    banner("order ledger: persistence + startup redetect settle/detach/keep + idempotence");
+
+    CHECK(pay::channel::mockKeyPairForTest(g_ali.privPem, g_ali.pubPem));
+    pay::channel::AlipayCreds ac;
+    ac.appId = "2026111122223333";
+    ac.appPrivateKeyPkcs8Pem = g_ali.privPem;
+    ac.alipayPublicKeyPem = g_ali.pubPem;
+    pay::channel::setAlipayCredsForTest(ac);
+    pay::channel::setGatewayForTest(&aliGateway);
+    clearMockEnvs();
+
+    setup();
+    pay::init();
+
+    // ① 通道 start 成功 → pending 订单登记并持久化（mock precreate）
+    pay::ChannelRequest req;
+    req.kind = 0;
+    req.plan = (int)pay::PayPlan::Year;
+    req.amountCents = 3600;
+    pay::ChannelApi api = pay::channel::channelApi();
+    g_ali.mode = "ok";
+    CHECK(api.start(req) == pay::TransferOutcome::Pending);
+    std::string no1 = pay::channel::liveInfo().outTradeNo;
+    CHECK(!no1.empty());
+    {
+        std::vector<pay::OrderRec> pend;
+        CHECK_EQ_U64((uint64_t)pay::orderListPending(pend), 1u);
+        CHECK(pend[0].channel == 0);
+        CHECK_EQ_U64(pend[0].amountCents, 3600u);
+    }
+
+    // ② 模拟重启后启动补检测：网关确认收款 → 落账 + settled
+    relaunch(dayFT(5));
+    g_ali.mode = "now";
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64(pay::paidCents(), 3600u);
+    {
+        std::vector<pay::OrderRec> all;
+        pay::orderListAll(all);
+        CHECK_EQ_U64((uint64_t)all.size(), 1u);
+        CHECK(!all.empty() && all[0].status == 1);
+    }
+
+    // ③ 幂等：再次补检测不重复落账
+    relaunch(dayFT(6));
+    g_ali.mode = "now";
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64(pay::paidCents(), 3600u);
+
+    // ④ 查无交易 → detached，不落账
+    setup();
+    pay::init();
+    CHECK(pay::orderRegister("FCC20261026000001deadbeef", 0, 3600));
+    g_ali.mode = "exhaust";
+    relaunch(dayFT(7));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64(pay::paidCents(), 0u);
+    {
+        std::vector<pay::OrderRec> all;
+        pay::orderListAll(all);
+        CHECK_EQ_U64((uint64_t)all.size(), 1u);
+        CHECK(!all.empty() && all[0].status == 2);
+    }
+
+    // ⑤ 传输故障 → 保持 pending（不落账不误免）
+    setup();
+    pay::init();
+    CHECK(pay::orderRegister("FCC20261026000002feedface", 0, 3600));
+    g_ali.mode = "queryNetErr";
+    relaunch(dayFT(8));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64(pay::paidCents(), 0u);
+    {
+        std::vector<pay::OrderRec> pend;
+        CHECK_EQ_U64((uint64_t)pay::orderListPending(pend), 1u);
+    }
+
+    // ⑥ PayPal 订单（重启无 tx，无服务端查询能力）→ 保持原状
+    setup();
+    pay::init();
+    CHECK(pay::orderRegister("FCC20261026000003cafebabe", 1, 3600));
+    relaunch(dayFT(9));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64(pay::paidCents(), 0u);
+    {
+        std::vector<pay::OrderRec> pend;
+        CHECK_EQ_U64((uint64_t)pay::orderListPending(pend), 1u);
+    }
+
+    // ⑦ UI 主动流程已落账（markSettled）→ 启动补检测跳过
+    setup();
+    pay::init();
+    CHECK(pay::orderRegister("FCC20261026000004abcdef01", 0, 3600));
+    CHECK(pay::orderMarkSettled("FCC20261026000004abcdef01"));   // UI 已落账路径的账本标记
+    relaunch(dayFT(10));
+    g_ali.mode = "now";
+    pay::channel::redetectPendingOrders();                        // settled 跳过，不触网关
+    CHECK_EQ_U64(pay::paidCents(), 0u);                           // 未落账（主动路径自己完成）
+    {
+        std::vector<pay::OrderRec> all;
+        pay::orderListAll(all);
+        CHECK_EQ_U64((uint64_t)all.size(), 1u);
+        CHECK(!all.empty() && all[0].status == 1);
+    }
+
+    pay::channel::setGatewayForTest(nullptr);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -1755,7 +1854,6 @@ int main() {
     testUninstallEvent();
     testClockRollback();
     testChannelFailExemption();
-    testFirstMonthGift();
     testPayUiFormatting();
     testPayUiPlans();
     testPayUiChannelMachine();
@@ -1766,6 +1864,8 @@ int main() {
     testMockEnvInjection();
     testEmbeddedCreds();
     testVersion0Policy();
+    testBillingStatusRank();
+    testOrderLedgerRedetect();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

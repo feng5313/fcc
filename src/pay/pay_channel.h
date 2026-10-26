@@ -70,6 +70,10 @@ void install();
 // 请求取消当前轮询（对话框关闭触发；幂等，不影响后续新一轮支付）
 void requestCancel();
 
+// #11336 启动补检测：对已登记且状态未更新的订单（仅支付宝可服务端单查）
+// 走真实网关单查一次并更新账本/落账；须由 worker 线程调用（测试直接调用）
+void redetectPendingOrders();
+
 // ---- 凭据（真实凭据仅作者注入；测试值经 PAY_TESTS 钩子） ----
 struct AlipayCreds {
     std::string appId;
