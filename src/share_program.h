@@ -36,9 +36,14 @@ bool menuAvailable();
 // 条目) → 结果经 tick() toast。进行中重复调用被忽略。
 void makeAsync();
 
-// 每帧消费(主线程, settingsTick 内调用): 制作进度/结果 toast、音乐组件
-// (libmpv)下载进度 toast、下载完成后自动重启分享程序。
+// 每帧消费(主线程, settingsTick 内调用): 制作进度/结果状态行、音乐组件
+// (libmpv)下载进度、下载完成后自动重启分享程序。
 void tick();
+
+// (#11330风主令) 左下角状态行文本(busy_indicator 第1类消费, 替代toast):
+// 制作进度("正在制作分享程序... N%")/结果("分享程序已生成: ..."等)、
+// libmpv 下载进度。结果类文本限时自动消失; 返回空串=当前无状态。
+std::string statusText();
 
 // (#11319) 分享特效生成在飞计数(粒子init/布料warmup 冷缓存编译期):
 // busy_indicator 第1类"正在生成特效..."数据源。Begin/End 配对(跨线程)。

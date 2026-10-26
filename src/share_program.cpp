@@ -16,6 +16,7 @@
 #pragma comment(lib, "comdlg32.lib")
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -43,6 +44,30 @@ using nlohmann::json;
 extern HWND g_hwnd;  // platform_win32.cpp 定义(主窗口; 对话框 owner)
 
 namespace shareprog {
+
+// ============================================================================
+// (#11330) 左下角状态行 — busy_indicator 第1类消费(替代 toast)
+// ============================================================================
+static std::mutex s_statusMtx;
+static std::string s_statusText;
+static double s_statusExpire = 0;   // steady 秒; 0=持续(进度类)
+static double steadyNowSec() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+static void setStatusLine(const std::string& s, double durSec) {
+    std::lock_guard<std::mutex> lk(s_statusMtx);
+    s_statusText = s;
+    s_statusExpire = durSec > 0 ? steadyNowSec() + durSec : 0;
+}
+std::string statusText() {
+    std::lock_guard<std::mutex> lk(s_statusMtx);
+    if (s_statusText.empty()) return {};
+    if (s_statusExpire > 0 && steadyNowSec() >= s_statusExpire)
+        s_statusText.clear();
+    return s_statusText;
+}
 
 // ============================================================================
 // 基础设施
@@ -227,6 +252,29 @@ static std::string extractShareData(const json& man, const std::string& manRaw,
         return {};
     }
 
+    // (#11331) 封面特效 sidecar: share/cover/{fname} → .fcc_cache/{fname}
+    // (fname 含 '#' 如 "song.mp3#Cover 1.fcc.json" — overlay key 同名落盘;
+    //  幂等: 已存在跳过, 用户在分享程序里的本机编辑跨次运行保留;
+    //  防路径穿越: 仅接受纯文件名)
+    if (man.contains("covers") && man["covers"].is_array()) {
+        for (const auto& c : man["covers"]) {
+            if (!c.is_string()) continue;
+            std::string fn = c.get<std::string>();
+            if (fn.empty() || fn.find('/') != std::string::npos ||
+                fn.find('\\') != std::string::npos)
+                continue;
+            fs::path dst = dir / L".fcc_cache" / fcc::utf8ToPath(fn);
+            std::error_code dec;
+            if (fs::exists(dst, dec)) continue;
+            const uint8_t* p = nullptr;
+            uint64_t n = 0;
+            if (selfinst::fileBlob("share/cover/" + fn, &p, &n)) {
+                fccEnsureHiddenDir(dir / L".fcc_cache");
+                writeBytesFile(dst, p, (size_t)n);
+            }
+        }
+    }
+
     // sidecar 落盘(存在跳过 — 用户在分享程序里的本机编辑跨次运行保留)
     if (!metaRaw.empty()) {
         std::string out = metaRaw;
@@ -382,6 +430,7 @@ static void makeWorker(ShareInputs in) {
     if (!picked) {
         std::lock_guard<std::mutex> lk(g_make.mtx);
         g_make.phase = 0;  // 用户取消 → 空闲
+        setStatusLine({}, 0);   // (#11330) 清进度状态行
         return;
     }
     }  // else(对话框) 结束
@@ -465,6 +514,47 @@ static void makeWorker(ShareInputs in) {
             dbgPrint("[share] 本机 libmpv 未找到, 接收方将按需下载\n");
         }
     }
+    // (#11331风主令) 音乐封面特效 sidecar 全打包: 音乐模式特效按 overlay
+    // key 独立落盘 {dir}/.fcc_cache/{fname}.fcc.json — 内嵌封面(音乐名#标签,
+    // 多封面逐个)、目录封面(封面文件名)、默认图(#fcc.jpg)。条目名
+    // share/cover/{fname}, manifest["covers"] 记录清单(运行端按单提取)。
+    std::vector<std::string> coverFns;
+    if (in.type == "music") {
+        size_t pos = in.mediaPath.find_last_of("\\/");
+        std::string mdir = (pos == std::string::npos)
+                               ? std::string() : in.mediaPath.substr(0, pos);
+        std::string mname = fileNameOf(in.mediaPath);
+        std::string coverName = in.coverPath.empty()
+                                    ? std::string()
+                                    : fileNameOf(in.coverPath);
+        fs::path cacheDir = fcc::utf8ToPath(mdir) / L".fcc_cache";
+        std::error_code ec;
+        if (fs::exists(cacheDir, ec)) {
+            for (fs::directory_iterator it(cacheDir, ec), end;
+                 it != end && !ec; it.increment(ec)) {
+                if (!it->is_regular_file(ec)) continue;
+                std::string fn = fcc::pathToUtf8(it->path().filename());
+                const std::string suffix = ".fcc.json";
+                if (fn.size() <= suffix.size() ||
+                    fn.compare(fn.size() - suffix.size(), suffix.size(),
+                               suffix) != 0)
+                    continue;
+                std::string stem = fn.substr(0, fn.size() - suffix.size());
+                bool want = stem.rfind(mname + "#", 0) == 0 ||   // 内嵌封面标签
+                            stem == "#fcc.jpg" ||                // 默认图
+                            (!coverName.empty() && stem == coverName);
+                if (!want) continue;
+                std::vector<uint8_t> bytes;
+                if (!readAllBytes(fcc::pathToUtf8(it->path()), bytes)) continue;
+                dbgPrint("[share] 打包封面特效: %s (%zuB)\n",
+                         fn.c_str(), bytes.size());
+                extra.emplace_back("share/cover/" + fn, std::move(bytes));
+                coverFns.push_back(fn);
+            }
+        }
+        if (coverFns.empty())
+            dbgPrint("[share] 无封面特效 sidecar(封面特效未配置或空)\n");
+    }
     if (!in.mediaJson.empty()) {
         addEntry("media.fcc.json",
                  std::vector<uint8_t>(in.mediaJson.begin(), in.mediaJson.end()));
@@ -476,6 +566,7 @@ static void makeWorker(ShareInputs in) {
         man["media"] = fileNameOf(in.mediaPath);
         if (haveBgm) man["bgm"] = fileNameOf(in.bgmPath);
         if (haveCover) man["cover"] = fileNameOf(in.coverPath);
+        if (!coverFns.empty()) man["covers"] = coverFns;   // (#11331)
         std::string s = man.dump();
         addEntry("manifest.json", std::vector<uint8_t>(s.begin(), s.end()));
     }
@@ -539,7 +630,7 @@ void makeAsync() {
     } else {
         in.coverPath = media::musicCoverSourcePath();  // 空串=非目录封面
     }
-    g_viewer.showToast(_("正在制作分享程序..."), 4.0);
+    setStatusLine(_("正在制作分享程序..."), 0);   // (#11330) 状态行替代toast
     std::thread([in]() mutable { makeWorker(std::move(in)); }).detach();
 }
 
@@ -573,24 +664,24 @@ static void relaunchSelf() {
 void tick() {
     auto& v = g_viewer;
     double now = v.currentTime;
-    // ---- 制作分享程序: 进度/结果 ----
+    // ---- 制作分享程序: 进度/结果 (#11330 状态行替代 toast) ----
     {
         std::lock_guard<std::mutex> lk(g_make.mtx);
         if (g_make.phase == 2 && now - g_make.lastToast > 0.8) {
             char buf[96];
             snprintf(buf, sizeof(buf), _("正在制作分享程序... %d%%"),
                      (int)(g_make.progress * 100.0f));
-            v.showToast(buf, 2.5);
+            setStatusLine(buf, 0);   // 持续显示直至结果/取消
             g_make.lastToast = now;
         }
         if (g_make.fresh) {
             g_make.fresh = false;
             if (g_make.phase == 3)
-                v.showToast(std::string(_("分享程序已生成")) + ": " +
-                                g_make.target, 6.0);
+                setStatusLine(std::string(_("分享程序已生成")) + ": " +
+                                  g_make.target, 6.0);
             else if (g_make.phase == 4)
-                v.showToast(std::string(_("制作分享程序失败")) + ": " +
-                                g_make.error, 6.0);
+                setStatusLine(std::string(_("制作分享程序失败")) + ": " +
+                                  g_make.error, 6.0);
         }
     }
     // ---- 分享程序运行: libmpv 下载进度/完成重启 ----
@@ -600,15 +691,15 @@ void tick() {
             char buf[96];
             snprintf(buf, sizeof(buf), _("音乐组件准备中... %d%%"),
                      (int)(g_fetch.progress * 100.0f));
-            v.showToast(buf, 2.5);
+            setStatusLine(buf, 0);
             g_fetch.lastToast = now;
         } else if (g_fetch.phase == 2 && !g_fetch.relaunching) {
             g_fetch.relaunching = true;
-            v.showToast(_("音乐组件已就绪，正在打开分享内容..."), 3.0);
+            setStatusLine(_("音乐组件已就绪，正在打开分享内容..."), 3.0);
             relaunchSelf();
         } else if (g_fetch.phase == 3 && g_fetch.lastToast == 0) {
             g_fetch.lastToast = now;  // 只提示一次
-            v.showToast(_("音乐组件下载失败，无法播放音乐"), 6.0);
+            setStatusLine(_("音乐组件下载失败，无法播放音乐"), 6.0);
         }
     }
 }
@@ -622,6 +713,7 @@ std::string startupDetect() { return ""; }
 bool menuAvailable() { return false; }
 void makeAsync() {}
 void tick() {}
+std::string statusText() { return ""; }
 void fxGenBegin() {}
 void fxGenEnd() {}
 bool fxGenerating() { return false; }

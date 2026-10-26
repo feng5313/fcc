@@ -124,6 +124,10 @@ static std::string computeText() {
     // 第1类(不可关): 让接收方明确"正在生成特效"而非卡死。
     if (shareprog::fxGenerating())
         return _("正在生成特效...");
+    // (#11330风主令) 分享制作/音乐组件下载状态行(进度/结果) — 替代toast,
+    // 与busy同位左下角持续显示(结果类限时自动消失)。
+    if (std::string ss = shareprog::statusText(); !ss.empty())
+        return ss;
 #endif
 
     // 第2类：受设置开关控制（默认关闭 → 不采样、不显示）
