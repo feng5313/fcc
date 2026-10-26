@@ -419,6 +419,15 @@ static const char kCSZeroSrc[] =
     "[numthreads(256,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {\n"
     "    zbuf[id.x] = 0u;\n"
     "}\n";
+// (#2345) 128B槽版 — 粒子池(stride128结构化缓冲)专用: UAV的
+// FirstElement/NumElements单位=128B块序号, uint版对其按uint单位分段
+// =越界E_INVALIDARG尾段漏清+前段驱动宽容语义错乱。每线程清一个槽。
+static const char kCSZero128Src[] =
+    "struct ZSlot { uint4 v[8]; };   // 128B = 粒子槽\n"
+    "RWStructuredBuffer<ZSlot> zbuf : register(u0);\n"
+    "[numthreads(256,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {\n"
+    "    zbuf[id.x] = (ZSlot)0;\n"
+    "}\n";
 // (#2345) zero-fill CS后台编译kick — #2343 kickBgCompileEmbeddedProgs同构:
 // csZeroFill历史无预建点(init线程禁Create*Shader #2217铁律) → 运行期主线程
 // 冷缓存被#2228闸门拒 → blob从未落盘=磁盘永远冷。后台线程纯D3DCompile
@@ -430,12 +439,18 @@ static void kickBgZeroFillCS() {
     if (!s_zeroFillBgInflight.compare_exchange_strong(idle, true)) return;
     std::thread([] {
         ID3DBlob* b = nullptr;
+        bool ok = true;
         if (dx11CompileShaderEx(kCSZeroSrc, "CSMain", "cs_5_0", 0, &b) && b) {
             b->Release();   // 仅编译+落盘, 产物不持有
-        } else {
+        } else ok = false;
+        b = nullptr;
+        if (dx11CompileShaderEx(kCSZero128Src, "CSMain", "cs_5_0", 0, &b) &&
+            b) {
+            b->Release();
+        } else ok = false;
+        if (!ok)
             dbgPrint("[particles] zero-fill CS后台编译失败: %s\n",
                      dx11LastShaderError());
-        }
         s_zeroFillBgInflight.store(false);
     }).detach();
 }
@@ -573,6 +588,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(csLuaSetState); SAFE_RELEASE(csCompact);
     SAFE_RELEASE(csMeshSort); SAFE_RELEASE(csBbSort);
     SAFE_RELEASE(csFillSentinel); SAFE_RELEASE(csZeroFill);
+    SAFE_RELEASE(csZeroFill128);
     for (int i = 0; i < dxb::kSamplerCount; i++) SAFE_RELEASE(samplers[i]);
     SAFE_RELEASE(readScratch);
     SAFE_RELEASE(frameQuery);   // GPU积压探针(#2269)
@@ -962,19 +978,34 @@ bool ParticleSystem::queryRenderTargetDX(ID3D11ShaderResourceView** outMain,
 // zero-fill CS(glClearBufferSubData等价) — GPU端清零零CPU带宽
 // ============================================================================
 void ParticleSystem::ensureZeroFillCS() {
-    if (gpu_->csZeroFill || !g_dx11.device) return;
-    ID3DBlob* blob = nullptr;
-    if (!dx11CompileShader(kCSZeroSrc, "CSMain", "cs_5_0", &blob) || !blob) {
-        // (#2345) 运行期常见=冷缓存被#2228闸门拒(主线程禁同步编译),
-        // 非shader错误; 调用方(dispatchZeroFillDX)负责CPU回退+kick自愈。
-        dbgPrint("[particles] zero-fill CS同步建未成: %s\n",
-                 dx11LastShaderError());
-        return;
+    if (!g_dx11.device || !gpu_) return;
+    if (gpu_->csZeroFill && gpu_->csZeroFill128) return;
+    // (#2345) 运行期常见=冷缓存被#2228闸门拒(主线程禁同步编译),
+    // 非shader错误; 调用方(dispatchZeroFillDX)负责CPU回退+kick自愈。
+    // ⚠禁static: 数组持有&gpu_->csZeroFill, 而粒子系统会shutdown→init
+    // 重建(档位切换1048575↔131072实测两代), static捕获首代指针=悬垂写
+    // (第二代CS永远null=每轮"CS未就绪"死循环, #2345 diag实测)。
+    const struct { const char* src; ID3D11ComputeShader** dst;
+                   const char* tag; } kZf[] = {
+        { kCSZeroSrc, &gpu_->csZeroFill, "uint(stride4)" },
+        { kCSZero128Src, &gpu_->csZeroFill128, "ZSlot(stride128)" },
+    };
+    for (const auto& e : kZf) {
+        if (*e.dst) continue;
+        ID3DBlob* blob = nullptr;
+        if (!dx11CompileShader(e.src, "CSMain", "cs_5_0", &blob) || !blob) {
+            dbgPrint("[particles] zero-fill CS(%s)同步建未成: %s\n", e.tag,
+                     dx11LastShaderError());
+            continue;
+        }
+        HRESULT chr = g_dx11.device->CreateComputeShader(
+            blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, e.dst);
+        if (FAILED(chr) || !*e.dst)   // (#2345诊断) 缓存DXBC无效/设备态
+            dbgPrint("[particles] zero-fill CS(%s) Create失败 hr=0x%08X "
+                     "blobSize=%zu\n",
+                     e.tag, (unsigned)chr, blob->GetBufferSize());
+        blob->Release();
     }
-    g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
-                                       blob->GetBufferSize(), nullptr,
-                                       &gpu_->csZeroFill);
-    blob->Release();
 }
 void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
     if (!gpu_ || !buf || !g_dx11.context || byteLen < 4) return;
@@ -996,32 +1027,54 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
     // 新旧同槽互踩)。现: 热缓存HIT即建(主线程Create*合规); 冷缓存回退
     // CPU清零(#2361四轮实证语义等价)+kick后台落盘自愈(下次GPU路径恢复)。
     ensureZeroFillCS();
-    if (!gpu_->csZeroFill) {
+    if (!gpu_->csZeroFill || !gpu_->csZeroFill128) {
         static std::atomic<bool> s_zfCpuFallbackLogged{false};
         if (!s_zfCpuFallbackLogged.exchange(true))
-            dbgPrint("[particles] zero-fill CS未就绪(冷缓存), 本轮CPU清零"
-                     "回退+后台编译自愈\n");
+            dbgPrint("[particles] zero-fill CS未就绪(uint=%d slot128=%d),"
+                     " 本轮CPU清零回退+后台编译自愈\n",
+                     gpu_->csZeroFill ? 1 : 0,
+                     gpu_->csZeroFill128 ? 1 : 0);
         kickBgZeroFillCS();
         std::vector<unsigned char> zeros(byteLen, 0);
         updSub(buf, 0, zeros.data(), byteLen);
         return;
     }
-    // 分段清零: Dispatch x维度上限65535(D3D11硬限制) — 主池128MB=131076组
-    // 超限, 单发dispatch整体无效(release层静默丢弃; 实测恰为65535组的段
-    // 也被丢, 留一半余量取32768组/段)。每段独立UAV视图(FirstElement=段
-    // 起点, RWStructuredBuffer在视图内从0重编号); 尾组越界写被NumElements
-    // 边界丢弃(安全)。
-    const UINT totalUint = byteLen / 4;
-    const UINT kMaxGroups = 32768u;                 // Dispatch x上限65535的一半
-    const UINT uintPerSeg = kMaxGroups * 256u;      // 每段元素数(32MB)
-    g_dx11.context->CSSetShader(gpu_->csZeroFill, nullptr, 0);
+    // (#2345) UAV元素单位=资源StructureByteStride — 粒子池stride128的
+    // FirstElement/NumElements是128B块序号(旧代码按uint单位分段: 尾段
+    // 越界E_INVALIDARG=尾32MB漏清, 前段超元素总数为驱动宽容假象语义
+    // 错乱); bioGrid stride4单位恰好=uint与旧逻辑同。CS按stride选用。
+    D3D11_BUFFER_DESC bd = {};
+    buf->GetDesc(&bd);
+    const UINT stride = bd.StructureByteStride;
+    if ((stride != 4 && stride != 128) || bd.ByteWidth < byteLen) {
+        // 防御: 未预期stride/长度不符 → CPU清零保语义
+        static std::atomic<bool> s_zfStrideWarned{false};
+        if (!s_zfStrideWarned.exchange(true))
+            dbgPrint("[zero-fill] 未预期缓冲 stride=%u bw=%u len=%u,"
+                     " CPU清零回退\n",
+                     stride, bd.ByteWidth, byteLen);
+        std::vector<unsigned char> zeros(byteLen, 0);
+        updSub(buf, 0, zeros.data(), byteLen);
+        return;
+    }
+    // 分段清零: Dispatch x维度上限65535(D3D11硬限制) — 留一半余量取
+    // 32768组/段(实测恰为65535组的段也被丢)。每段独立UAV视图
+    // (FirstElement=段起点**元素序号**, RWStructuredBuffer在视图内从0
+    // 重编号); 尾组越界写被NumElements边界丢弃(安全)。
+    ID3D11ComputeShader* cs = (stride == 4) ? gpu_->csZeroFill
+                                            : gpu_->csZeroFill128;
+    const UINT totalElems = byteLen / stride;        // 元素单位(uint或128B块)
+    const UINT kMaxGroups = 32768u;                  // Dispatch x上限65535的一半
+    const UINT elemsPerSeg = kMaxGroups * 256u;      // 每段元素数
+    g_dx11.context->CSSetShader(cs, nullptr, 0);
     UINT done = 0;
-    while (done < totalUint) {
-        UINT n = (totalUint - done < uintPerSeg) ? (totalUint - done) : uintPerSeg;
+    while (done < totalElems) {
+        UINT n = (totalElems - done < elemsPerSeg) ? (totalElems - done)
+                                                   : elemsPerSeg;
         D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
         d.Format = DXGI_FORMAT_UNKNOWN;
         d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        d.Buffer.FirstElement = done;               // 段起点(视图内相对0)
+        d.Buffer.FirstElement = done;               // 段起点(元素单位)
         d.Buffer.NumElements = n;
         d.Buffer.Flags = 0;
         ID3D11UnorderedAccessView* uav = nullptr;
@@ -1029,12 +1082,12 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
         if (FAILED(uhr) || !uav) {
             // (#2354) 附设备移除原因 — 区分真OOM与设备已移除的衍生失败
             dbgPrint("[zero-fill] UAV FAIL hr=0x%08X removed=0x%08X "
-                     "first=%u n=%u bytes=%u\n",
-                     (unsigned)uhr,
-                     g_dx11.device
-                         ? (unsigned)g_dx11.device->GetDeviceRemovedReason()
-                         : 0u,
-                     done, n, byteLen);
+                     "first=%u n=%u stride=%u bytes=%u\n",
+                      (unsigned)uhr,
+                      g_dx11.device
+                          ? (unsigned)g_dx11.device->GetDeviceRemovedReason()
+                          : 0u,
+                      done, n, stride, byteLen);
             break;
         }
         bindUav(0, uav);
@@ -4515,15 +4568,21 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
     // #2228闸门拒绝(kick后台自愈兜底), 预热落盘后首跑磁盘HIT零等待
     if (!precompileEmbeddedProgs()) ok = false;
     // (#2345) 内嵌zero-fill CS同批预热 — 同模式(冷缓存killAll路径回退
-    // CPU清零虽有语义兜底, 预热落盘后首跑即HIT建CS走GPU零CPU带宽)
+    // CPU清零虽有语义兜底, 预热落盘后首跑即HIT建CS走GPU零CPU带宽);
+    // uint版(stride4/bioGrid) + ZSlot版(stride128/粒子池) 两个键
     {
-        ID3DBlob* b = nullptr;
-        if (dx11CompileShaderEx(kCSZeroSrc, "CSMain", "cs_5_0", 0, &b) && b) {
-            b->Release();
-        } else {
-            ok = false;
-            dbgPrint("[particles] precompile: embed:zeroFillCS 失败: %s\n",
-                     dx11LastShaderError());
+        const char* const kZfSrcs[] = { kCSZeroSrc, kCSZero128Src };
+        const char* const kZfTags[] = { "embed:zeroFillCS", "embed:zeroFillCS128" };
+        for (int i = 0; i < 2; i++) {
+            ID3DBlob* b = nullptr;
+            if (dx11CompileShaderEx(kZfSrcs[i], "CSMain", "cs_5_0", 0, &b) &&
+                b) {
+                b->Release();
+            } else {
+                ok = false;
+                dbgPrint("[particles] precompile: %s 失败: %s\n", kZfTags[i],
+                         dx11LastShaderError());
+            }
         }
     }
     return ok;

@@ -1283,6 +1283,9 @@ private:
         ID3D11ComputeShader* csBbSort = nullptr;
         ID3D11ComputeShader* csFillSentinel = nullptr;
         ID3D11ComputeShader* csZeroFill = nullptr; // 内嵌清零CS(glClearBufferSubData等价)
+        // (#2345) 128B槽版 — 粒子池stride128结构化UAV的元素单位=块序号,
+        // uint版对其FirstElement/NumElements单位错位(越界E_INVALIDARG)
+        ID3D11ComputeShader* csZeroFill128 = nullptr;
 
         // ---- 采样器 (表2D: s0..s3 静态4态) ----
         ID3D11SamplerState* samplers[dxb::kSamplerCount] = {};
