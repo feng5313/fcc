@@ -30,11 +30,13 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
     vUV = float2(vUV.x, 1.0 - vUV.y);
     float4 e = uLight.SampleLevel(s1, vUV, 0.0);
     if(e.a < 0.004) discard;   // 背景区早退(能量RT清0) — 场景原样保留
-    float3 scene = uScene.SampleLevel(s1, vUV, 0.0).rgb;  // 当帧场景快照
+    float4 sc = uScene.SampleLevel(s1, vUV, 0.0);  // 当帧场景快照(rgb+alpha)
     // 空间分布s=能量归一: e.a=w·k·sN(中心w=1, sN=1.28固定位置分摊), ×(1/1.28)
     // 使中心s=k — 径向s∝w单调无饱和平台; 强度=亮度uB线性直入
     float b = clamp(uB, -1.0, 1.0);
     float s = saturate(e.a * 0.78);
+    // absolute直写必须保持场景alpha(DComp PREMULTIPLIED桌面合成语义:
+    // alpha=0透桌面 — 旧blend alpha因子(ZERO,ONE)不回写dst的同义等价)
     if(b >= 0.0){
         // 强度映射×3: b=0.5中心→增益≈1.5x满量
         float cov = s * b * 3.0;
@@ -45,13 +47,14 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
         float3 wlC = max(uWeatherLight, 0.06);
         float3 comp = pow(1.0 / wlC, saturate(cov).xxx);
         // 点光照亮=原图×(1+光色·cov): 乘性染色黑像素保持黑
-        float3 lit = scene * comp * (1.0 + lcN * cov);
-        // 高亮度端向光色推进(暗背景显色主力; b=1中心几乎全白/自定义色)
+        float3 lit = sc.rgb * comp * (1.0 + lcN * cov);
+        // 高亮度端向光色推进(暗背景显色主力; b=1中心几乎全白/自定义色);
+        // ×sc.a: 预乘约束 — 透明区(rgb=0)不加光, 光照渐隐于窗口透明边缘
         float od = saturate((b - 0.33) * 1.5);
-        return float4(lit + lcN * s * od, 0.0);
+        return float4(lit + lcN * s * od * sc.a, sc.a);
     }
     // 变暗: scene×(1-covN)乘法遮暗(b=-1中心全黑对称端点)
     float covN = s * (-b) * 3.0;
     if(covN < 0.004) discard;
-    return float4(scene * (1.0 - min(covN, 1.0)), 0.0);
+    return float4(sc.rgb * (1.0 - min(covN, 1.0)), sc.a);
 }
