@@ -56,14 +56,14 @@ namespace {
 // 公共CPU辅助 (与GL版逐行同源 — 基本与GL无关, 直接搬)
 // ============================================================================
 bool isWindEmitBoostType(ParticleType t) {
-    // 落叶/花瓣/纸片/火星的boost豁免统一在uploadEmitterData的
+    // 落叶/花瓣/纸片/流光的boost豁免统一在uploadEmitterData的
     // emitFidelity 处理(与云雾/烟雾/流星同类), 此处保留判定供其余类型使用
     return t == ParticleType::Leaf || t == ParticleType::Petal
         || t == ParticleType::Dandelion || t == ParticleType::Paper
         || t == ParticleType::Spark;
 }
 // 「最大粒子数」是硬上限 — 所有类型(含落叶/花瓣/蒲公英/纸片/
-// 火星五大加速类)活粒子数恒 ≤ em.maxParticles, 任何情况不得膨胀。
+// 流光五大加速类)活粒子数恒 ≤ em.maxParticles, 任何情况不得膨胀。
 // boost只加速发射率(补员速度, 发射率<1严格不加速/流星不加速),
 // 数量上限严格=参数值。
 float particleEmitBoost() {
@@ -407,11 +407,10 @@ static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
 // 零设备Create*调用; blob→Create*Shader归owner线程adopt。热重载bg/init
 // 线程用; compileCSFrom仅保留给主线程懒加载兜底路径(update防御重建)。
 // (#2349) buildReloadProgs已改统一并行编译, 本函数无调用方, 移除。
-// 当前程序集内容签名(FNV-1a over 各CS源码+渲染域源, 固定顺序; 空串=源缺失) —
-// buildReloadProgs与init共用(GL progsSigFor的DX等价)
-// mesh/rain/ripple: 可选渲染域按系统状态选源(与collectReloadRenderDomainTasks
-// 构建条件同源; 尾部拼particleRenderDomainSig, 定义于render文件)
-static std::string progsSigForDX(bool mesh, bool rain, bool ripple);   // 定义于热重载段(前置声明供init)
+// 当前程序集内容签名(#2421数据驱动: FNV-1a over 组内已使用各hlsl源码,
+// groupSourcePaths字典序; 空串=源缺失) — buildReloadProgs与init共用
+// (GL progsSigFor的DX等价; mesh/rain/ripple/light渲染域懒编译登记即纳入)。
+static std::string progsSigForDX();   // 定义于热重载段(前置声明供init)
 // 内嵌zero-fill CS — glClearBufferSubData的D3D11等价(GPU端清零,
 // 128MB粒子池/40MB bioGrid零CPU带宽; 编译一次owner线程缓存)
 static const char kCSZeroSrc[] =
@@ -892,7 +891,7 @@ bool ParticleSystem::init(int maxParticles) {
     initialized_ = true;
     stats_.maxParticles = maxParticles;
     // pending blob就绪标记(release序): 主线程ensureAdoptInitProgs首帧
-    // 消费换装(blob→Create*Shader×23+swap, 毫秒级一次性); 换装前CS未
+    // 消费换装(blob→Create*Shader×N+swap, 毫秒级一次性); 换装前CS未
     // 就绪, 粒子帧由ensure门控跳过。progsSig_基准由adopt成功推进
     // (旧init直设基准段删除)。
     pendingInitReady_.store(true, std::memory_order_release);
@@ -919,9 +918,7 @@ void ParticleSystem::shutdown() {
     // #2233: adopt分帧半成品清理(此刻adopt_必inactive — pending未就绪时
     // 主线程无从begin; 就绪后init线程不再shutdown; 析构时主线程已停)
     if (adopt_.active) {
-        for (auto* p : adopt_.cs) if (p) p->Release();
-        for (auto* p : adopt_.vs) if (p) p->Release();
-        for (auto* p : adopt_.ps) if (p) p->Release();
+        for (auto* p : adopt_.created) if (p) p->Release();
         adopt_.n.release();
         adopt_ = AdoptState{};
     }
@@ -2040,8 +2037,11 @@ void ParticleSystem::fillDefaultTypeVfx() {
         float a, b, c;
         getDefaultVfx((ParticleType)i, a, b, c);
         typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-        typeVfx_[i][3] = (i == (int)ParticleType::Lightning)
-            ? getDefaultVfxD(ParticleType::Lightning)   // 闪电: w=递归深度
+        // w槽: 闪电/雪雹/流光=vfxD(递归深度/自发光/亮度), 其余=sizeBase
+        typeVfx_[i][3] = (i == (int)ParticleType::Lightning ||
+                          i == (int)ParticleType::SnowHail ||
+                          i == (int)ParticleType::Spark)
+            ? getDefaultVfxD((ParticleType)i)
             : getDefaultParams((ParticleType)i).sizeBase;
     }
 }
@@ -2173,7 +2173,7 @@ void ParticleSystem::uploadEmitterData() {
         if (em.sizeVariance >= 0) tp.sizeVariance = em.sizeVariance; // 按物种体长派生的方差
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
-        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/云雾/烟雾/火星不加速
+        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/云雾/烟雾/流光不加速
         const bool emitFidelity =
             em.type == (int)ParticleType::Leaf || em.type == (int)ParticleType::Petal ||
             em.type == (int)ParticleType::Paper || em.type == (int)ParticleType::CloudMist ||
@@ -2332,13 +2332,18 @@ void ParticleSystem::uploadEmitterData() {
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
             typeVfx_[ti][3] = tp.sizeBase;
-            // 闪电: w=递归深度; 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度
+            // 闪电: w=递归深度; 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度;
+            // 流光: w=亮度vfxD(-1~1, FS点光分支读uTypeVfx[4].w)
             if (ti == (int)ParticleType::Lightning)
                 typeVfx_[ti][3] = em.vfxD;
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
             if (ti == (int)ParticleType::SnowHail)
                 typeVfx_[ti][3] = em.vfxD;
+            if (ti == (int)ParticleType::Spark)
+                typeVfx_[ti][3] = em.vfxD;
+            if (ti == (int)ParticleType::Spark)
+                sparkVfxD_ = em.vfxD;   // resolve uMode正负判定(存活发射器最新值)
             // per-type 光照/各向异性/法线+风/像素碰撞/星尘(见GL版注释)
             typeLight_[ti][0] = em.lightDirRoll;
             typeLight_[ti][1] = em.lightDirPitch;
@@ -2407,10 +2412,14 @@ void ParticleSystem::uploadEmitterData() {
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
         // 鱼群: emitShift.z 复用 = 水波透视(已停用恒0);
+        // 流光: emitShift.z 复用 = 亮度vfxD(VS点光/阴影域分流判定读);
+        //        w 复用 = 出生位置模式(固定位置=同位重叠能量分摊, 分散=独立光源)
         // w=雪雹终端坠速px/s (#10251: 天气米制绝对坠速; 0=滑条famK路径)
-        g.emitShift[2] = 0.0f;
+        g.emitShift[2] = (em.type == (int)ParticleType::Spark) ? em.vfxD : 0.0f;
         g.emitShift[3] = (em.type == (int)ParticleType::SnowHail)
-                             ? std::max(em.fallSpeedPx, 0.0f) : 0.0f;
+                             ? std::max(em.fallSpeedPx, 0.0f)
+                         : (em.type == (int)ParticleType::Spark)
+                             ? (float)em.emitPositionMode : 0.0f;
         // per-emitter 视角+水面鱼标志(水面鱼判定通用化到鱼行为域, 见GL版注释)
         const bool fishWaterType =
             (em.type == (int)ParticleType::Fish ||
@@ -3838,30 +3847,20 @@ void ParticleSystem::warmupComputePhysOnly() {
 //  并发在NVIDIA驱动有崩溃路径, "设备无线程标志=安全"已被#2228实证推翻)
 // ============================================================================
 void ParticleSystem::ReloadProgs::release() {
-    // D域10个CS blob
-    SAFE_RELEASE(physics);
-    SAFE_RELEASE(emit);
-    SAFE_RELEASE(defrag);
-    SAFE_RELEASE(compact);
-    SAFE_RELEASE(sort);
-    SAFE_RELEASE(bbSort);
-    SAFE_RELEASE(luaSpawn);
-    SAFE_RELEASE(luaClear);
-    SAFE_RELEASE(luaSetState);
-    SAFE_RELEASE(fillSentinel);
-    // E域渲染blob(D域恒null; E接力后有效)
-    SAFE_RELEASE(renderVS);   SAFE_RELEASE(renderPS);
-    SAFE_RELEASE(meshVS);     SAFE_RELEASE(meshPS);
-    SAFE_RELEASE(rainVS);     SAFE_RELEASE(rainPS);
-    SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
-    SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
-    SAFE_RELEASE(rippleRenderVS); SAFE_RELEASE(rippleRenderPS);
+    for (auto& it : items)
+        if (it.blob) {
+            it.blob->Release();
+            it.blob = nullptr;
+        }
+    items.clear();
     sig.clear();
 }
 
 namespace {
-// D域10个CS的hlsl路径(init的csList同序; progsSigForDX/buildReloadProgs/
-// buildBaseProgramSet三处共用 — 增删需与init csList同步)
+// 核心CS清单(10个) — buildReloadProgs种子登记(#2421)与离线gen预热
+// (buildBaseProgramSet/precompileInjectedSet: 离线场景无运行期getSource
+// 登记, 预热须显式清单)共用。运行期跟踪为数据驱动(groupSourcePaths,
+// 渲染域mesh/rain/ripple/light懒编译登记即纳入)。
 const char* const kDxCsRel[] = {
     "hlsl/particle/cs_emit.hlsl",
     "hlsl/particle/cs_lua_spawn.hlsl",
@@ -3876,26 +3875,79 @@ const char* const kDxCsRel[] = {
 };
 constexpr int kDxCsCount = (int)(sizeof(kDxCsRel) / sizeof(kDxCsRel[0]));
 
-// 当前程序集内容签名 — FNV-1a over 10个CS源码(固定序) + 渲染域源
-// (particleRenderDomainSig按mesh/rain/ripple选源), ':'分隔;
-// 任一源缺失返回空串(调用方不跳过)。GL progsSigFor的DX等价
-// (glShaderCache::keyFor → FNV-1a内容寻址, 与dx11CompileShader磁盘缓存
-// 同哲学)。任意线程(源码经getSourceCopy锁内拷贝)。
-static std::string progsSigForDX(bool mesh = false, bool rain = false,
-                                 bool ripple = false) {
+// init必建核心源(10 CS + render对) — 数据驱动跟踪的种子集: buildReloadProgs
+// 首跑时 g_entries 可能尚空(getSource未发生), 显式登记(幂等; 已加载entry
+// 零读盘)。其余渲染域(mesh/rain/ripple/light)由懒编译getSourceCopy自动
+// 登记 — 使用即跟踪(#2421)。缺文件=部署错误, 返回false令init失败暴露。
+bool seedCoreParticleSources() {
+    static const char* const kRenderPair[] = {
+        "hlsl/particle/vs_particle.hlsl",
+        "hlsl/particle/fs_particle.hlsl",
+    };
+    std::string s;
+    for (const char* rel : kDxCsRel)
+        if (!psrcCopy(rel, s)) {
+            dbgPrint("[particles] buildReloadProgs: 核心源缺失: %s\n", rel);
+            return false;
+        }
+    for (const char* rel : kRenderPair)
+        if (!psrcCopy(rel, s)) {
+            dbgPrint("[particles] buildReloadProgs: 核心源缺失: %s\n", rel);
+            return false;
+        }
+    return true;
+}
+
+// 粒子组源文件编译形态推导(#2421数据驱动) — 组内已使用文件
+// (groupSourcePaths)按文件名前缀分类; type/=#include片段(变化经宿主
+// 展开内容反映)、inject/=Lua注入snippet载体, 不独立编译。未匹配前缀
+// (未来新增形态)警告跳过 — 命中cs_/vs_/fs_命名规约即自动纳入热重载
+// (sig与编译任务同源同覆盖)。
+static bool particleShKind(const std::string& rel,
+                           ParticleSystem::ReloadProgs::ShKind& kind) {
+    if (rel.rfind("hlsl/particle/type/", 0) == 0 ||
+        rel.rfind("hlsl/particle/inject/", 0) == 0)
+        return false;
+    size_t sl = rel.find_last_of('/');
+    std::string base = (sl == std::string::npos) ? rel : rel.substr(sl + 1);
+    if (base.rfind("cs_", 0) == 0) {
+        kind = ParticleSystem::ReloadProgs::kCs;
+        return true;
+    }
+    if (base.rfind("vs_", 0) == 0) {
+        kind = ParticleSystem::ReloadProgs::kVs;
+        return true;
+    }
+    if (base.rfind("fs_", 0) == 0) {
+        kind = ParticleSystem::ReloadProgs::kPs;
+        return true;
+    }
+    LOGW("[particles] 热重载: 未识别shader形态跳过(需cs_/vs_/fs_前缀): %s",
+         rel.c_str());
+    return false;
+}
+
+// 当前程序集内容签名(#2421数据驱动) — FNV-1a over 组内已使用各hlsl源码
+// (字典序, ':'分隔); 任一源缺失返回空串(调用方不跳过)。GL progsSigFor的
+// DX等价(glShaderCache::keyFor → FNV-1a内容寻址, 与dx11CompileShader磁盘
+// 缓存同哲学)。#include依赖(common/type模块)经宿主展开内容反映;
+// (#2349) species宏态尾部混入 — cs_physics 源不变但激活态变化(开/关鱼缸/
+// 飞鸟图)时宏变 → 程序集须重编, 宏态与 dx11CompileShaderEx 缓存键同步。
+// 任意线程(源码经getSourceCopy锁内拷贝)。
+static std::string progsSigForDX() {
+    if (!seedCoreParticleSources())   // 核心源缺失=部署错误, 空串令调用方失败
+        return std::string();
     std::string acc, s;
     char h[24];
-    for (int i = 0; i < kDxCsCount; i++) {
-        if (!psrcCopy(kDxCsRel[i], s)) return std::string();
+    for (auto& rel : shaderMgr::groupSourcePaths("particles")) {
+        ParticleSystem::ReloadProgs::ShKind kind;
+        if (!particleShKind(rel, kind)) continue;
+        if (!psrcCopy(rel.c_str(), s)) return std::string();
         snprintf(h, sizeof(h), "%016llx:",
                  (unsigned long long)fnv1a(s.data(), s.size()));
         acc += h;
     }
-    if (!particleRenderDomainSig(mesh, rain, ripple, acc))
-        return std::string();
-    // (#2349) species宏态混入sig — cs_physics 源不变但激活态变化(开/
-    // 关鱼缸/飞鸟图)时宏变 → 程序集须重编, 否则 sig-skip 沿用旧宏版
-    // (被裁物种的粒子物理缺失)。宏态与 dx11CompileShaderEx 缓存键同步。
+    if (acc.empty()) return std::string();
     bool fish, bird;
     csPhysSpeciesEnabled(fish, bird);
     acc += fish ? "|sF" : "|s-";
@@ -3931,18 +3983,16 @@ void createMaskTex2DDX(ID3D11Texture2D*& tex, ID3D11ShaderResourceView*& srv,
 }
 } // namespace
 
-// 编译全部程序(D域10 CS + E域渲染VS/PS) — 任意线程(后台热重载线程/
-// init线程): **纯D3DCompile产blob, 零设备Create\*调用**(#2217/#2228铁律)。
-// 失败返回false, n内产物自清; 成功所有权转移给adopt(owner线程Create*+换装)。
+// 编译全部程序 — 任意线程(后台热重载线程/init线程): **纯D3DCompile产
+// blob, 零设备Create\*调用**(#2217/#2228铁律)。失败返回false, n内产物
+// 自清; 成功所有权转移给adopt(owner线程Create*+换装)。
+// #2421数据驱动: 程序集=粒子组内已使用文件集(groupSourcePaths, sig与
+// 编译任务同源同覆盖 — 杜绝"文件变了sig不含→恒跳过"的热重载盲区)。
 bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
     // 内容签名先行比对 — 与已采纳集一致(源码未变)时跳过全部构建
-    // (10×D3DCompile), 启动期init泵/stage泵/热重载派发等冗余触发
-    // 收敛为亚毫秒no-op; handles全null+sig=skip标记。
-    // want标志=与GL版同构(已持有句柄或有mesh数据/rain已建/sim已就绪)。
-    const bool wantMesh = (gpu_ && gpu_->meshVS) || meshTotalVerts_ > 0;
-    const bool wantRain = gpu_ && gpu_->rainVS;
-    const bool wantRipple = rippleSimReady_;
-    std::string sig = progsSigForDX(wantMesh, wantRain, wantRipple);
+    // (内容寻址磁盘缓存HIT亚毫秒), 启动期init泵/stage泵/热重载派发等
+    // 冗余触发收敛为no-op; items空+sig=skip标记。
+    std::string sig = progsSigForDX();
     if (sig.empty()) {
         dbgPrint("[particles] buildReloadProgs: shader 源文件缺失\n");
         n.release();
@@ -3956,56 +4006,45 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
             return true;
         }
     }
-    struct CsDst { ID3DBlob** dst; };
-    CsDst csDst[kDxCsCount] = {
-        {&n.emit}, {&n.luaSpawn}, {&n.luaClear}, {&n.luaSetState},
-        {&n.defrag}, {&n.compact}, {&n.sort}, {&n.bbSort},
-        {&n.fillSentinel}, {&n.physics},
-    };
-    // (#2349) 阶段1: 串行收集(D域10 CS + E域渲染域) — 源码快照锁内拷贝,
-    // 拼接注入缓存读取均线程安全
+    // (#2349) 阶段1: 串行收集(源码快照锁内拷贝, 注入拼接缓存读取线程
+    // 安全) — entry/target按文件前缀推导, flags/物种宏按文件名。
+    // 阶段2: 并行编译(D3DCompile纯CPU并发安全, 零设备Create*铁律不变)。
     std::vector<Dx11ShTask> tasks;
-    std::vector<ID3DBlob**> dst;
-    std::vector<const char*> names;
-    tasks.reserve(kDxCsCount + 9);
-    dst.reserve(kDxCsCount + 9);
-    names.reserve(kDxCsCount + 9);
-    for (int i = 0; i < kDxCsCount; i++) {
+    std::vector<std::string> rels;
+    std::vector<ReloadProgs::ShKind> kinds;
+    for (auto& rel : shaderMgr::groupSourcePaths("particles")) {
+        ReloadProgs::ShKind kind;
+        if (!particleShKind(rel, kind)) continue;
         Dx11ShTask t;
-        if (!psrcCopy(kDxCsRel[i], t.src)) {
+        if (!psrcCopy(rel.c_str(), t.src)) {
             dbgPrint("[particles] buildReloadProgs: shader 源文件缺失: %s\n",
-                     kDxCsRel[i]);
+                     rel.c_str());
             n.release();
             return false;
         }
-        t.entry = "CSMain"; t.target = "cs_5_0";
-        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
-        csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
-        dst.push_back(csDst[i].dst); names.push_back(kDxCsRel[i]);
+        switch (kind) {
+        case ReloadProgs::kCs: t.entry = "CSMain"; t.target = "cs_5_0"; break;
+        case ReloadProgs::kVs: t.entry = "VSMain"; t.target = "vs_5_0"; break;
+        case ReloadProgs::kPs: t.entry = "PSMain"; t.target = "ps_5_0"; break;
+        }
+        t.flags = dxb::compileFlagsFor(rel.c_str());
+        csPhysSpeciesMacros(rel.c_str(), t.macros);   // (#2349, 按名内判)
+        rels.push_back(rel);
+        kinds.push_back(kind);
         tasks.push_back(std::move(t));
     }
-    if (!collectReloadRenderDomainTasks(n, wantMesh, wantRain, wantRipple,
-                                        tasks, dst, names)) {
-        n.release();
-        return false;
-    }
-    // (#2349) 阶段2: 并行编译 — 原逐条串行(D域10+E域最多9, 大shader单条
-    // 可达数秒)是热重载耗时主体; D3DCompile纯CPU并发安全(#2260实证),
-    // 零设备Create*调用铁律不变
     std::vector<ID3DBlob*> blobs;
     if (!dx11CompileShadersParallel(tasks, blobs)) {
         for (size_t i = 0; i < tasks.size(); i++)
             if (!blobs[i])
                 dbgPrint("[particles] buildReloadProgs: %s 编译失败: %s\n",
-                         names[i], dx11LastShaderError());
+                         rels[i].c_str(), dx11LastShaderError());
         for (auto* p : blobs) if (p) p->Release();
         n.release();
         return false;
     }
-    for (size_t i = 0; i < tasks.size(); i++) *dst[i] = blobs[i];
-    n.wantMesh = wantMesh;   // #2233 want快照: adopt校验按build时状态
-    n.wantRain = wantRain;   // (消mesh加载期build/adopt竞争窗口假失败)
-    n.wantRipple = wantRipple;
+    for (size_t i = 0; i < tasks.size(); i++)
+        n.items.push_back(ReloadProgs::Item{rels[i], kinds[i], blobs[i]});
     n.sig = std::move(sig);
     return true;
 }
@@ -4016,18 +4055,10 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
 // 并发在NVIDIA驱动有崩溃路径)。
 void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     // 防御: 系统已回收/设备未建(Create*需要设备; sig-skip路径无需设备
-    // —先走skip判定再挡, 保持"内容未变确认"在无设备场景仍可用)
-    // buildReloadProgs"内容未变"跳过产物(handles全null)且签名与当前
-    // 已采纳集一致 — 无对象可换装, 直接确认(内容即生效版本); 其余全null
-    // 产物(编译失败占位/防御性空集)仍走下方失败分支。
-    if (!n.sig.empty() && !n.physics && !n.emit && !n.defrag && !n.compact &&
-        !n.sort && !n.bbSort && !n.fillSentinel && !n.luaSpawn &&
-        !n.luaClear && !n.luaSetState &&
-        !n.renderVS && !n.renderPS && !n.meshVS && !n.meshPS &&
-        !n.rainVS && !n.rainPS &&
-        !n.rippleDropVS && !n.rippleDropPS &&
-        !n.rippleUpdateVS && !n.rippleUpdatePS &&
-        !n.rippleRenderVS && !n.rippleRenderPS) {
+    // —先走skip判定再挡, 保持"内容未变确认"在无设备场景仍可用)。
+    // buildReloadProgs"内容未变"跳过产物(items空)且签名与当前已采纳集
+    // 一致 — 无对象可换装, 直接确认(内容即生效版本)。
+    if (!n.sig.empty() && n.items.empty()) {
         std::lock_guard<std::mutex> lk(progsSigMtx_);
         if (n.sig == progsSig_) {
             lastReloadOk_.store(true);   // 编译状态回报(lua注入验证)
@@ -4035,54 +4066,25 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
             return;
         }
     }
-    // D域10个CS任一无效 → 失败保留旧。DX域每系统独立CreateComputeShader
-    // 独占COM对象(引用计数制), 无GL glShaderCache MEM去重的跨系统共享
-    // → 释放即真释放, 无holdsProgram互查需求。
-    if (!n.physics || !n.emit || !n.defrag || !n.compact || !n.sort ||
-        !n.bbSort || !n.fillSentinel || !n.luaSpawn || !n.luaClear ||
-        !n.luaSetState) {
-        lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
-        setReloadError(dx11LastShaderError());
-        dbgPrint("[particles] 热重载: 新 CS 编译失败, 保留旧 shader\n");
-        n.release();
-        return;
-    }
-    // E域渲染VS/PS校验: render对恒必建; mesh/rain/ripple按**build时快照**
-    // (#2233: 旧实时重读系统状态在build(bg线程)与adopt(owner线程)两时点
-    // 间状态前进时[fishtank模型加载/ensureRippleSim]把"未构建"误判"编译
-    // 失败" → keepDirty重试风暴, 双实例ShBuild锁竞争下22s编译黑洞)。
-    // 快照外的新状态(want变化)由下轮sig变化(progsSigForDX含want)重编。
-    if (!n.renderVS || !n.renderPS) {
+    // build失败空产物(sig/items双空): 无可换装内容 — 失败上报保留旧
+    // (hot_reload编译失败分支投递空ReloadProgs走到这里; 勿走adoptBegin
+    // 空转 — 那会打出误导性"重建成功(0个程序)")。
+    if (n.sig.empty() && n.items.empty()) {
         lastReloadOk_.store(false);
         setReloadError(dx11LastShaderError());
-        dbgPrint("[particles] 热重载: render program 编译失败, 保留旧 shader\n");
-        n.release();
         return;
     }
-    if (n.wantMesh && (!n.meshVS || !n.meshPS)) {
-        lastReloadOk_.store(false);
-        setReloadError(dx11LastShaderError());
-        dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
-        n.release();
-        return;
+    // 程序集完整性: 并行编译失败已在build拦截(整体false), 此处防御性
+    // 兜底(任一blob空=异常, 整体放弃保留旧)。
+    for (auto& it : n.items) {
+        if (!it.blob) {
+            lastReloadOk_.store(false);
+            setReloadError(dx11LastShaderError());
+            dbgPrint("[particles] 热重载: 程序集不完整, 保留旧 shader\n");
+            n.release();
+            return;
+        }
     }
-    if (n.wantRain && (!n.rainVS || !n.rainPS)) {
-        lastReloadOk_.store(false);
-        setReloadError(dx11LastShaderError());
-        dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
-        n.release();
-        return;
-    }
-    if (n.wantRipple &&
-        !(n.rippleDropVS && n.rippleUpdateVS && n.rippleRenderVS &&
-          n.rippleDropPS && n.rippleUpdatePS && n.rippleRenderPS)) {
-        // 部分构建=真编译失败(收集/并行编译段已拦截, 防御性兜底)
-        lastReloadOk_.store(false);
-        setReloadError(dx11LastShaderError());
-        dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
-        n.release();
-        return;
-    } // else: 未构建(want=false快照) → 保留旧, 静默跳过
     // Phase1前置防御: 系统已回收/设备未建 → 静默放弃(产物自清; 极端
     // 场景, watcher下轮重派自愈)
     if (!gpu_ || !g_dx11.device) {
@@ -4092,7 +4094,7 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     // 全部校验通过 → 两阶段采纳(#2217/#2228铁律: blob→Create*Shader只在
     // 本owner线程执行): Phase1全部Create(任一失败=设备异常, 整体放弃保留
     // 旧); Phase2纯指针换装(全成功才动gpu_, 保持旧版全有或全无语义)。
-    // #2233 分帧: 22×Create*(NVIDIA驱动~11ms/个)启动期一次性挤单帧实测
+    // #2233 分帧: N×Create*(NVIDIA驱动~11ms/个)启动期一次性挤单帧实测
     // 240ms(出图后卡顿主源) — Phase1经adoptBegin/adoptStep状态机可分步;
     // Create推进由调用方驱动: 同步路径reloadPrograms一次跑完(gen暖机
     // 线程, watchdog完成计数依赖job尾部语义), 异步路径ensureAdoptReload
@@ -4100,49 +4102,27 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
     adoptBegin(std::move(n));
 }
 
-// ---- #2233 adopt分帧状态机(均在owner线程) ----
+// ---- #2233 adopt分帧状态机(均在owner线程; #2421数据驱动items向量) ----
 
-// Create步序blob访问(0..9=cs, 10..15=vs, 16..21=ps)
-static ID3DBlob* adoptBlobAt(ParticleSystem::ReloadProgs& n, int i) {
-    switch (i) {
-    case 0: return n.emit;         case 1: return n.luaSpawn;
-    case 2: return n.luaClear;     case 3: return n.luaSetState;
-    case 4: return n.defrag;       case 5: return n.compact;
-    case 6: return n.sort;         case 7: return n.bbSort;
-    case 8: return n.fillSentinel; case 9: return n.physics;
-    case 10: return n.renderVS;    case 11: return n.meshVS;
-    case 12: return n.rainVS;      case 13: return n.rippleDropVS;
-    case 14: return n.rippleUpdateVS; case 15: return n.rippleRenderVS;
-    case 16: return n.renderPS;    case 17: return n.meshPS;
-    case 18: return n.rainPS;      case 19: return n.rippleDropPS;
-    case 20: return n.rippleUpdatePS; case 21: return n.rippleRenderPS;
-    default: return nullptr;
-    }
-}
-
-static constexpr int kAdoptCreateCount = 22;      // 10 CS + 6 VS + 6 PS
-static constexpr int kAdoptCreatePerFrame = 3;    // #2233 启动init路径每帧Create限额(~33ms, ~8帧完成)
+static constexpr int kAdoptCreatePerFrame = 3;    // #2233 启动init路径每帧Create限额(~33ms)
 
 // 校验通过的产物入列(上轮未完成半成品丢弃自清) — 所有权转移(源归零)
 void ParticleSystem::adoptBegin(ReloadProgs&& n) {
     if (adopt_.active) {
-        for (auto* p : adopt_.cs) if (p) p->Release();
-        for (auto* p : adopt_.vs) if (p) p->Release();
-        for (auto* p : adopt_.ps) if (p) p->Release();
+        for (auto* p : adopt_.created) if (p) p->Release();
         adopt_.n.release();
         adopt_ = AdoptState{};
     }
     adopt_.n = n;                 // 裸指针聚合浅拷贝 + 源归零 = 所有权转移
     n = ReloadProgs{};
+    adopt_.created.assign(adopt_.n.items.size(), nullptr);
     adopt_.done = 0;
     adopt_.active = true;
 }
 
 // Create失败/中途回收: 半成品自清, 保留旧shader + 错误上报
 void ParticleSystem::adoptAbortCreate() {
-    for (auto* p : adopt_.cs) if (p) p->Release();
-    for (auto* p : adopt_.vs) if (p) p->Release();
-    for (auto* p : adopt_.ps) if (p) p->Release();
+    for (auto* p : adopt_.created) if (p) p->Release();
     adopt_.n.release();
     adopt_ = AdoptState{};
     lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
@@ -4150,88 +4130,120 @@ void ParticleSystem::adoptAbortCreate() {
     dbgPrint("[particles] 热重载: blob→Create*Shader失败(设备移除?), 保留旧 shader\n");
 }
 
-// 推进≤budget个Create(未构建blob=want false快照, 零成本跳过)。
-// 返回true=22步全部完成且Phase2换装已执行(或本就无active);
-// false=进行中/失败放弃(内部已上报, 调用方本帧跳过粒子dispatch)。
+// 推进≤budget个Create。返回true=全部完成且Phase2换装已执行(或本就无
+// active); false=进行中/失败放弃(内部已上报, 调用方本帧跳过粒子dispatch)。
 bool ParticleSystem::adoptStep(int budget) {
     if (!adopt_.active) return true;
     if (!gpu_ || !g_dx11.device) {   // 中途回收(极端) — 半成品自清
         adoptAbortCreate();
         return false;
     }
-    while (adopt_.done < kAdoptCreateCount && budget-- > 0) {
+    const int total = (int)adopt_.n.items.size();
+    while (adopt_.done < total && budget-- > 0) {
         const int d = adopt_.done++;
-        ID3DBlob* b = adoptBlobAt(adopt_.n, d);
-        if (!b) continue;   // 未构建(want=false) = 跳过非失败
+        ID3DBlob* b = adopt_.n.items[d].blob;
+        if (!b) continue;   // 防御(adoptReloadProgs已校验非空)
         HRESULT hr;
-        if (d < 10)
+        if (adopt_.n.items[d].kind == ReloadProgs::kCs)
             hr = g_dx11.device->CreateComputeShader(
                 b->GetBufferPointer(), b->GetBufferSize(), nullptr,
-                &adopt_.cs[d]);
-        else if (d < 16)
+                (ID3D11ComputeShader**)&adopt_.created[d]);
+        else if (adopt_.n.items[d].kind == ReloadProgs::kVs)
             hr = g_dx11.device->CreateVertexShader(
                 b->GetBufferPointer(), b->GetBufferSize(), nullptr,
-                &adopt_.vs[d - 10]);
+                (ID3D11VertexShader**)&adopt_.created[d]);
         else
             hr = g_dx11.device->CreatePixelShader(
                 b->GetBufferPointer(), b->GetBufferSize(), nullptr,
-                &adopt_.ps[d - 16]);
+                (ID3D11PixelShader**)&adopt_.created[d]);
         if (FAILED(hr)) {
             adoptAbortCreate();
             return false;
         }
     }
-    if (adopt_.done < kAdoptCreateCount) return false;
+    if (adopt_.done < total) return false;
     adoptFinishPhase2();
     return true;
 }
 
-// Phase2: 换装(所有权: adopt_→gpu_; blob由n.release()统一释放)
+// Phase2: 换装(所有权: adopt_→gpu_; blob由n.release()统一释放)。
+// 换装槽位映射 — relPath→gpu_程序字段(渲染端具名绑定点; 唯一清单,
+// 新增shader在此挂一行, 遗漏=产物释放+LOGW警告不静默)。
+// vs_fullscreen_rain被rain+ripple×3共用: 单Create产物AddRef共享多槽
+// (各槽独立SAFE_RELEASE, COM引用计数制安全)。
 void ParticleSystem::adoptFinishPhase2() {
-    auto swapCs = [&](ID3D11ComputeShader*& cur, ID3D11ComputeShader* nu) {
-        if (nu == cur) return;   // 同对象: 已生效(防御; sig门控下不会发生)
-        if (cur) cur->Release();
-        cur = nu;
-    };
-    swapCs(gpu_->csEmit,        adopt_.cs[0]);
-    swapCs(gpu_->csLuaSpawn,    adopt_.cs[1]);
-    swapCs(gpu_->csLuaClear,    adopt_.cs[2]);
-    swapCs(gpu_->csLuaSetState, adopt_.cs[3]);
-    swapCs(gpu_->csDefrag,      adopt_.cs[4]);
-    swapCs(gpu_->csCompact,     adopt_.cs[5]);
-    swapCs(gpu_->csMeshSort,    adopt_.cs[6]);
-    swapCs(gpu_->csBbSort,      adopt_.cs[7]);
-    swapCs(gpu_->csFillSentinel, adopt_.cs[8]);
-    swapCs(gpu_->csPhysics,     adopt_.cs[9]);
-    // E域渲染VS/PS换装(6对; ripple按竞争窗口条件采纳, 未采纳产物释放)
-    auto swapVsPs = [&](ID3D11VertexShader*& curV, ID3D11VertexShader* nuV,
-                        ID3D11PixelShader*& curP, ID3D11PixelShader* nuP) {
-        if (curV) curV->Release();
-        if (curP) curP->Release();
-        curV = nuV;
-        curP = nuP;
-    };
-    swapVsPs(gpu_->renderVS, adopt_.vs[0], gpu_->renderPS, adopt_.ps[0]);
-    if (adopt_.vs[1] || adopt_.ps[1])
-        swapVsPs(gpu_->meshVS, adopt_.vs[1], gpu_->meshPS, adopt_.ps[1]);
-    if (adopt_.vs[2] || adopt_.ps[2])
-        swapVsPs(gpu_->rainVS, adopt_.vs[2], gpu_->rainPS, adopt_.ps[2]);
-    // ripple sim program 采纳 — sim就绪且三个都构建了才换装
-    // (未构建=wantRipple竞争窗口, 保留旧; 见上方竞争窗口注释)
-    if (rippleSimReady_ && adopt_.vs[3] && adopt_.vs[4] && adopt_.vs[5]) {
-        swapVsPs(gpu_->rippleDropVS, adopt_.vs[3], gpu_->rippleDropPS, adopt_.ps[3]);
-        swapVsPs(gpu_->rippleUpdateVS, adopt_.vs[4], gpu_->rippleUpdatePS, adopt_.ps[4]);
-        swapVsPs(gpu_->rippleRenderVS, adopt_.vs[5], gpu_->rippleRenderPS, adopt_.ps[5]);
-    } else {
-        // 系统未启用 ripple 但编了: 释放防泄漏
-        if (adopt_.vs[3]) adopt_.vs[3]->Release();
-        if (adopt_.ps[3]) adopt_.ps[3]->Release();
-        if (adopt_.vs[4]) adopt_.vs[4]->Release();
-        if (adopt_.ps[4]) adopt_.ps[4]->Release();
-        if (adopt_.vs[5]) adopt_.vs[5]->Release();
-        if (adopt_.ps[5]) adopt_.ps[5]->Release();
+    int unbound = 0;
+    for (size_t i = 0; i < adopt_.n.items.size(); i++) {
+        const std::string& rel = adopt_.n.items[i].rel;
+        ID3D11DeviceChild* o = adopt_.created[i];
+        if (!o) continue;
+        bool bound = true;
+        if (adopt_.n.items[i].kind == ReloadProgs::kCs) {
+            ID3D11ComputeShader* s = (ID3D11ComputeShader*)o;
+            auto sw = [&](ID3D11ComputeShader*& cur) {
+                if (cur) cur->Release();
+                cur = s;
+            };
+            if (rel == "hlsl/particle/cs_emit.hlsl") sw(gpu_->csEmit);
+            else if (rel == "hlsl/particle/cs_lua_spawn.hlsl") sw(gpu_->csLuaSpawn);
+            else if (rel == "hlsl/particle/cs_lua_clear.hlsl") sw(gpu_->csLuaClear);
+            else if (rel == "hlsl/particle/cs_lua_setstate.hlsl") sw(gpu_->csLuaSetState);
+            else if (rel == "hlsl/particle/cs_defrag.hlsl") sw(gpu_->csDefrag);
+            else if (rel == "hlsl/particle/cs_compact.hlsl") sw(gpu_->csCompact);
+            else if (rel == "hlsl/particle/cs_mesh_sort.hlsl") sw(gpu_->csMeshSort);
+            else if (rel == "hlsl/particle/cs_bb_sort.hlsl") sw(gpu_->csBbSort);
+            else if (rel == "hlsl/particle/cs_fill_sentinel.hlsl") sw(gpu_->csFillSentinel);
+            else if (rel == "hlsl/particle/cs_physics.hlsl") sw(gpu_->csPhysics);
+            else bound = false;
+        } else if (adopt_.n.items[i].kind == ReloadProgs::kVs) {
+            ID3D11VertexShader* s = (ID3D11VertexShader*)o;
+            auto sw = [&](ID3D11VertexShader*& cur) {
+                if (cur) cur->Release();
+                cur = s;
+            };
+            if (rel == "hlsl/particle/vs_particle.hlsl") sw(gpu_->renderVS);
+            else if (rel == "hlsl/particle/vs_particle_mesh.hlsl") sw(gpu_->meshVS);
+            else if (rel == "hlsl/particle/vs_light_resolve.hlsl") sw(gpu_->lightResolveVS);
+            else if (rel == "hlsl/particle/vs_fullscreen_rain.hlsl") {
+                // rain+ripple×3共用源: 产物AddRef共享四槽
+                sw(gpu_->rainVS);
+                ID3D11VertexShader** slots[3] = {
+                    &gpu_->rippleDropVS, &gpu_->rippleUpdateVS,
+                    &gpu_->rippleRenderVS};
+                for (auto** slot : slots) {
+                    s->AddRef();
+                    if (*slot) (*slot)->Release();
+                    *slot = s;
+                }
+            }
+            else bound = false;
+        } else {
+            ID3D11PixelShader* s = (ID3D11PixelShader*)o;
+            auto sw = [&](ID3D11PixelShader*& cur) {
+                if (cur) cur->Release();
+                cur = s;
+            };
+            if (rel == "hlsl/particle/fs_particle.hlsl") sw(gpu_->renderPS);
+            else if (rel == "hlsl/particle/fs_particle_mesh.hlsl") sw(gpu_->meshPS);
+            else if (rel == "hlsl/particle/fs_fullscreen_rain.hlsl") sw(gpu_->rainPS);
+            else if (rel == "hlsl/particle/fs_ripple_drop.hlsl") sw(gpu_->rippleDropPS);
+            else if (rel == "hlsl/particle/fs_ripple_update.hlsl") sw(gpu_->rippleUpdatePS);
+            else if (rel == "hlsl/particle/fs_ripple_render.hlsl") sw(gpu_->rippleRenderPS);
+            else if (rel == "hlsl/particle/fs_light_resolve.hlsl") sw(gpu_->lightPS);
+            else if (rel == "hlsl/particle/fs_light_spot.hlsl") sw(gpu_->lightSpotPS);
+            else bound = false;
+        }
+        if (!bound) {
+            o->Release();
+            adopt_.created[i] = nullptr;
+            unbound++;
+            LOGW("[particles] 热重载: %s 已编译但无换装槽位(渲染端未绑定), "
+                 "产物丢弃\n",
+                 rel.c_str());
+        }
     }
     std::string sigAdopt = std::move(adopt_.n.sig);   // 采纳签名(先取, 下方重置)
+    const int nProg = (int)adopt_.n.items.size();
     adopt_.n.release();   // blob已全部Create消费, 统一释放+防调用方重复Release
     adopt_ = AdoptState{};
     renderProgFailCnt_ = 0;   // 渲染域编译成功复位懒编译熔断
@@ -4243,7 +4255,8 @@ void ParticleSystem::adoptFinishPhase2() {
     }
     // 注意: 此处不推进 last-good快照 — 与GL版同因(adopt构建的是注入版
     // 变体, 快照唯一推进点=init成功的base编译不变式)。
-    dbgPrint("[particles] 热重载: 全部 CS+渲染程序 重建成功\n");
+    dbgPrint("[particles] 热重载: 全部 CS+渲染程序 重建成功 (%d个程序, 未绑定%d)\n",
+             nProg, unbound);
 }
 
 // 热重载入口(同步版) — 用新源码重建全部CS(SSBO/UAV/纹理等全部D3D资源保留)。
@@ -4283,7 +4296,7 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
     switch (t) {
     case 2:  out.insert("vs_type2.hlsl"); break;        // 蒲公英(mesh形变)
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
-    case 4:  // Spark 火星(萤火虫/流星变体)
+    case 4:  // Spark 流光(萤火虫/流星变体)
         out.insert("cs_emit_spark.hlsl"); break;
     case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块; emit: 编队)
         out.insert("fs_insect.hlsl"); out.insert("cs_emit_bird.hlsl");
@@ -4452,6 +4465,9 @@ static const DxRsEnt kDxRsRel[] = {
     {"hlsl/particle/fs_ripple_drop.hlsl",      "PSMain", "ps_5_0"},
     {"hlsl/particle/fs_ripple_update.hlsl",    "PSMain", "ps_5_0"},
     {"hlsl/particle/fs_ripple_render.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/fs_light_resolve.hlsl",    "PSMain", "ps_5_0"},   // 流光点光resolve(#2416)
+    {"hlsl/particle/vs_light_resolve.hlsl",    "VSMain", "vs_5_0"},   // 流光点光resolve全屏三角(#2416)
+    {"hlsl/particle/fs_light_spot.hlsl",       "PSMain", "ps_5_0"},   // 光影点光粒子PS独立实现(#2416)
 };
 // coreOnly 最小集过滤: mesh 渲染对跳过(预览无 FBX 粒子; 运行期 wantMesh
 // 现编, 内容寻址缓存兜底)

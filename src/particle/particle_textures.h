@@ -33,7 +33,7 @@ static constexpr int TEX_PETAL_COUNT = 12;
 static constexpr int TEX_DAND_BASE   = 22;
 // 纸片变体 (32-41): 10种
 static constexpr int TEX_PAPER_BASE  = 32;
-// 火星变体 (42-51): 10种
+// 流光变体 (42-51): 10种
 static constexpr int TEX_SPARK_BASE  = 42;
 // 飞鸟翅膀变体 (52-61): 10种
 // 0雀 1燕 2鹰 3雁 4鹤 5鸽群 6雀群 7雁群 8海鸥 9火烈鸟
@@ -77,7 +77,7 @@ static constexpr int TEX_WORLEY_FLOW = 158;
 static constexpr int TEX_WING_PNG_BASE = 159;
 static constexpr int TEX_WING_PNG_COUNT = 6;
 
-// 炽热火星 (165): 陨石拖尾/落地爆炸溅射专用 — 白热实心亮核+橙红主环+暗红边
+// 炽热余烬 (165): 陨石拖尾/落地爆炸溅射专用 — 白热实心亮核+橙红主环+暗红边
 // (slot51光斑白核σ0.045在≤10px quad内仅≈1px, 中环α0.28-0.53 additive后R<140不可见;
 //  诊断: alive4=20-81颗spawn正常但orange仅1/47; slot51被小精灵isv9复用不可改)
 static constexpr int TEX_EMBER = 165;

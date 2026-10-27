@@ -436,8 +436,15 @@ struct alignas(16) ParticleBBVSParams {
     float uFireWindFactor;      // +1108
     int32_t uSkipMeshTypes;     // +1112 0/1=quad族, 2=additive族, 3=火焰细分
     int32_t uEmitterWindCount;  // +1116
+    F4 uDeformParams;           // +1120 x=deformOn(布料形变场), y=deformDiv
+    F4 uDeformImgRect;          // +1134 RT域图片内容矩形归一(x,y,w,h) — 光心warp域换算
+    F4 uLightDomain;            // +1152 全屏光照域: xy=全屏尺寸px, zw=图片域→屏幕域
+                                //        仿射平移px(#2422: offX=图片中心-屏幕中心,
+                                //        offY=屏幕中心行-图片中心行/NDC-y翻转)
+    F4 uLightScale;             // +1168 xy=图片域→屏幕域缩放(AABB/RT), zw保留
+                                //        (#2422 光照圈贴图片: 拖动/缩放跟随)
 };
-static_assert(sizeof(ParticleBBVSParams) == 1120, "ParticleBBVS=70reg(反射实测)");
+static_assert(sizeof(ParticleBBVSParams) == 1184, "ParticleBBVS=74reg(uLightScale #2422)");
 
 // fs_particle b2 (12624B = 789 reg)
 struct alignas(16) ParticleBBFSParams {

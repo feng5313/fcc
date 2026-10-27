@@ -417,7 +417,13 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     else if(sh==3){float a=rnd()*6.2832,r=sqrt(rnd());pos+=float3(cos(a)*r*sz.x,0.0,sin(a)*r*sz.z);}
     else if(sh==5){float a=rnd()*e.dirCone.w,az=rnd()*6.2832,r=tan(a)*sz.y;pos+=float3(cos(az)*r,0.0,sin(az)*r);}
     // DiskXY — XY平面圆盘(均匀面积采样 r=sqrt(u)*R): 固定位置+半径的出生点
-    else if(sh==6){float a=rnd()*6.2832,r=sqrt(rnd());pos+=float3(cos(a)*r*sz.x,sin(a)*r*sz.y,0.0);}
+    // 流光例外(#2416风主令): 光影=精确点光源, 固定位置必须零偏移在x,y
+    // 坐标(禁止随机位置; 半径区域由粒子quad光照半径承载, 非出生散布)
+    else if(sh==6){
+        float a=rnd()*6.2832,r=sqrt(rnd());
+        if(uint(e.typeParams.x)==4u) r=0.0;
+        pos+=float3(cos(a)*r*sz.x,sin(a)*r*sz.y,0.0);
+    }
     float3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+float3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
@@ -548,7 +554,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     }
     float3 vel=dir*sp;
     // 寿命禁止随机,严格=参数 — 除雨(7)/水波(14,15)/闪电(9)/
-    // 烟花(13)/火星(4)五大类外, lifeParams.y方差不再消费(随机寿命不守参数值,
+    // 烟花(13)/流光(4)五大类外, lifeParams.y方差不再消费(随机寿命不守参数值,
     // 且跨29.9无限寿命边界造成同批粒子生死混合)
     uint pt=uint(e.typeParams.x);
     // 动态类型: 行为域重映射(查表) — 全部 pt==6u 分支(尺寸钳/出生模式/
@@ -663,7 +669,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         float shE = abs(e.sizeDir.y);
         pos.y = shE * 0.5 + 14.0 + rnd() * shE * 0.25;
     }
-    // 非反推路径: 落叶(0)/花瓣(1)/纸片(3)/火星(4) 出生z分层错开防重叠
+    // 非反推路径: 落叶(0)/花瓣(1)/纸片(3)/流光(4) 出生z分层错开防重叠
     // (帧内黄金比例序列铺满带宽, 帧间相位随机; 特写展台跳过保构图确定性)
     if((pt==0u||pt==1u||pt==3u||pt==4u) && !leafRT){
         bool zCloseup = (em >= 0 && em < int(uEmitterCount) && emitters[em].viewParams.w > 0.5);
@@ -688,7 +694,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // texIdx先计算(需要用于形状参数)
     // 每种类型的实际变体数 (与纹理生成一致)
-    // Leaf 10种, Petal 12种, Rain 1种, 火星10种, 飞鸟10种, 其余10种
+    // Leaf 10种, Petal 12种, Rain 1种, 流光10种, 飞鸟10种, 其余10种
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
                    : (pt==7u) ? 1.0 : 10.0;
     // 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
@@ -865,7 +871,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     }
     // 类型大case (#10646 拆分至 type/ 模块, 按激活集过滤编译):
     // 各模块=独立if(pt==Nu){...}(case互斥+break语义, 等价原switch分支)
-    #include "type/cs_emit_spark.hlsl"   // 火星 (pt4): 10变体/萤火虫/流星
+    #include "type/cs_emit_spark.hlsl"   // 流光 (pt4): 10变体/萤火虫/流星
     #include "type/cs_emit_bird.hlsl"    // 飞鸟 (pt5): 3D飞行/横穿川流/编队
     #include "type/cs_emit_fish.hlsl"    // 鱼群 (pt6): yaw锚角/EMA初值
     #include "type/cs_emit_snow.hlsl"    // 雪雹 (pt8): 家族坠速/陨石弹道
@@ -908,8 +914,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         // 鱼缸: fbx鱼按物种编码size(13~58), 可见全长=psize×sizeMul×0.43×sS
         // (sizeMul=fsv钳档5.26~6.38); 上限300容纳大鱼种
         // 大小滑条下限0全类型 (0=不可见合法值)
-        else if(pt==6u) psize = clamp(psize, 0.0, 300.0);
-        else psize = clamp(psize, 0.0, 36.0);
+         else if(pt==6u) psize = clamp(psize, 0.0, 300.0);
+         // 流光: 光影(sv0)=点光, 光照半径需要大画布 — 上限400(UI滑条同源);
+         // 其余变体保持36(发光点形态)
+         else if(pt==4u) psize = (variant==0u) ? clamp(psize, 0.0, 400.0)
+                                               : clamp(psize, 0.0, 36.0);
+         else psize = clamp(psize, 0.0, 36.0);
         // 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
         // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);
         // 寿命0.3~30全范围有效(无1.8硬钳)
@@ -975,7 +985,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // ≈27.7h, 不因寿命到期销毁; 出图(oob出界回收)/
     // killType等显式清除不受影响。置于所有类型钳制之后(先钳后判, 冰雹陨石2.8s/
     // 闪电0.9s等短寿命钳制不被顶格值覆盖); 与鸟case5/火焰isVolType既有1e5幂等。
-    // 寿命>29.9对**全部类型**无限寿命处理(含火星/雨/烟花/水花/水波随机寿命路径)。
+    // 寿命>29.9对**全部类型**无限寿命处理(含流光/雨/烟花/水花/水波随机寿命路径)。
     if(life >= 29.9){
         life = 100000.0;
         initLife = life;
@@ -1075,8 +1085,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         uint vk=min(variant,9u);
         InterlockedAdd(counters[0].fwKindAlive[vk],1u);
     }
-    // fireworks-master mortarEffect: 升空音 + 少量地面火星 (禁 80 颗抽干 freeList)
-    // 盘龙升天无普通升空/迫击炮火星
+    // fireworks-master mortarEffect: 升空音 + 少量地面火花 (禁 80 颗抽干 freeList)
+    // 盘龙升天无普通升空/迫击炮火花
     if(pt==13u && abs(iyv - 5.0) > 0.5){
         InterlockedAdd(counters[0].fwSfx[0], 1u);
         int nM = 12 + int(rnd()*12.0);

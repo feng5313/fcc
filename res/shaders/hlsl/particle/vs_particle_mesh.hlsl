@@ -146,7 +146,7 @@ float oceanTypeHeight(uint type, uint beh) {
     if (type == 3u) return 2.5;                                // 纸片
     if (type == 16u) return 1.5;                               // 昆虫
     if (type == 8u) return 3.0;                                // 雪雹
-    if (type == 4u) return 3.0;                                // 火星
+    if (type == 4u) return 3.0;                                // 流光
     if (type == 9u) return 8.0;                                // 闪电
     if (type == 10u) return 2.0;                               // 火焰
     if (type == 13u) return 10.0;                              // 烟花

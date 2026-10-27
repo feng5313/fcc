@@ -468,8 +468,8 @@ void dispatchParticles(unsigned long long seq) {
                         sys->adoptReloadProgs(z);
                     });
                 } else {
-                    if (n->physics)
-                        anyRealProg = true;   // 真实编译(sig-skip全handle=0)
+                    if (!n->items.empty())
+                        anyRealProg = true;   // 真实编译(sig-skip全items空)
                     particles::particleRunOnOwner([sys, n] {
                         sys->adoptReloadProgs(*n);
                     });

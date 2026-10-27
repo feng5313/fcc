@@ -114,7 +114,7 @@
                     bd.extra2 = float4(0.0, 0.0, 0.0, 0.0); bd.extra3 = float4(0.0, 0.0, 0.0, 0.0); // 扩展槽清零
                     particles[ti] = bd;
                 }
-                // 盘龙升空 crackle (定制效果): 落在路径后方的密集火星。
+                // 盘龙升空 crackle (定制效果): 落在路径后方的密集火花。
                 // 60% 白色 + 40% 彩色 (跟主体色), 统一 phase=2.5 (盘龙定制 crackle)
                 // 跟普通末期 crackle (phase=2.6) 分开, 避免语义混淆。
                 int nTrail = 14 + int(clamp(trailMul, 0.2, 1.5) * 12.0);

@@ -1,5 +1,5 @@
 // ============================================================================
-// [cs_physics·body/c1_torque_rotate.hlsl] 旋转气动力矩(叶/花瓣/蒲公英/纸片/雪雹/火星自旋)+旋转积分(物种排除表)+流星尾向对齐与烧蚀减速
+// [cs_physics·body/c1_torque_rotate.hlsl] 旋转气动力矩(叶/花瓣/蒲公英/纸片/雪雹/流光自旋)+旋转积分(物种排除表)+流星尾向对齐与烧蚀减速
 // (DX11译自 glsl/particle/physics/body/c1_torque_rotate.glsl)
 // 管线位置: main()体
 // ============================================================================
@@ -88,7 +88,7 @@
         aeroTorqueRoll = perlin3D(float3(seed*0.2, time*0.33, pos.x*0.01)) * spinBase * spinMul;
         aeroTorqueYaw = sin(time * (0.9 + frac(seed*0.037)*0.5) + seed*15.0) * 8.0 * spinMul;
     }
-    // 火星发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
+    // 流光发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
     // 不同变体不同转速与方向 (萤火虫5/熔滴6/电弧7/流星8/光斑9不转: 有体态/轨迹语义)
     if(type==4u && svSp4 >= 1u && svSp4 <= 4u){
         float spinDir = (frac(seed * 0.317) > 0.5) ? 1.0 : -1.0;
@@ -102,7 +102,9 @@
     //   yawVel*=yawDamp 每帧衰减φ 5-12%(向上飞φ=90°数帧内被拽回0°=侧面飞),
     //   roll+=yawVel*dt*0.3 把φ泄漏进banking, pitch/roll扭矩污染姿态。
     //   鸟的roll(banking)/pitch(恒0)/φ全部由type5块自管 — 与昆虫/鱼群并列排除。
-    if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u && type!=5u){
+    // 流光速度系数=0(静止, b2)时旋转姿态一并冻结 — "<0.1为静止"全语义
+    if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u && type!=5u
+       && !(type==4u && sparkSpdMul <= 0.0)){
     // 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼0.82(防翻滚瞬衰)
     float pitchDamp = (isFlat || flakeFlat) ? lerp(0.86, 0.94, seedB)
                     : ((type==8u) ? 0.82 : 0.5);
@@ -118,7 +120,7 @@
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
     roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
     }
-    // 火星流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
+    // 流光流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
     // 速度向上飘 → 尾迹朝下; 重力下坠 → 尾迹朝上 (流星划落视觉)
     if(type==4u && svSp4==8u){
         float spdM = length(vel.xy);

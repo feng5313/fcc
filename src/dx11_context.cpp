@@ -3993,6 +3993,12 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
     int nThreads = (int)std::min<size_t>(
         tasks.size(),
         std::max<unsigned>(2, std::min<unsigned>(8, hw ? hw - 1 : 3)));
+    // 失败错误本地快照(#2421): 全局 s_lastShaderError 会被并行成功线程
+    // 的缓存命中清空(3893) — 失败诊断被竞态吞掉(实测"编译失败: "空错误,
+    // toast"(无错误详情)")。首个失败详情join后统一写回, 不动errors计数
+    // (失败已在 dx11CompileShaderEx 内+1)。
+    std::mutex failMtx;
+    std::string firstFailErr;
     auto worker = [&]() {
         for (;;) {
             size_t i = next.fetch_add(1, std::memory_order_relaxed);
@@ -4004,8 +4010,12 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
                                      t.macros.size()) ||
                 !blobs[i]) {
                 failed.fetch_add(1, std::memory_order_relaxed);
+                const char* e = dx11LastShaderError();
+                std::string err = (e && *e) ? e : "(编译失败, 详情丢失)";
                 dbgPrint("[DX11] parallel compile failed: %s/%s: %s\n",
-                         t.entry, t.target, dx11LastShaderError());
+                         t.entry, t.target, err.c_str());
+                std::lock_guard<std::mutex> lk(failMtx);
+                if (firstFailErr.empty()) firstFailErr = std::move(err);
             }
         }
     };
@@ -4013,6 +4023,10 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
     for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
     worker();   // 调用线程也参与
     for (auto& t : ths) t.join();
+    if (failed.load(std::memory_order_relaxed) != 0) {
+        std::lock_guard<std::mutex> lk(s_lastErrMtx);
+        s_lastShaderError = firstFailErr;   // 写回首个失败详情(计数不重复)
+    }
     return failed.load(std::memory_order_relaxed) == 0;
 }
 

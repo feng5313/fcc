@@ -6711,15 +6711,20 @@ int main(int argc, char **argv) {
         partOX = 0; partOY = 0;
         partOW = g_dx11.width; partOH = g_dx11.height;
       }
-      if (contentReady && s_particleTex && !g_viewer.imageHidden &&
-          !uplwDragFreeze) {   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
-        float map8[8] = {};
-        ID3D11ShaderResourceView* msrv = nullptr;
-        // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
-        // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
-        dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
-                                   true, true, msrv, msrv ? map8 : nullptr);
-      }
+       if (contentReady && s_particleTex && !g_viewer.imageHidden &&
+            !uplwDragFreeze) {   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+          float map8[8] = {};
+          ID3D11ShaderResourceView* msrv = nullptr;
+          // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
+          // 顶行数据语义采样(与GL底行数据的flipY=false互为镜像)
+          dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
+                                     true, true, msrv, msrv ? map8 : nullptr);
+          // #2420 流光点光resolve: 能量RT(全屏)乘法blend直合成到当前
+          // 场景RT — 光照不受ImageArea粒子RT/overlay矩形裁剪, 无scene
+          // 快照依赖(当帧dst); 函数内部自判Spark链路在场
+          if (particles::g_particleSystem)
+            particles::g_particleSystem->resolveLightToSceneDX();
+        }
       if (doRender) gpuprof::mark("ripple");
 
       // 海洋折射底部注入粒子overlay (#9657/#9660: 不用后台缓冲重捕获 —
@@ -7330,7 +7335,7 @@ int main(int argc, char **argv) {
           // 内容域矩形延后到云雾降采样之后按最终FBO尺寸推送(见下方imgAreaRT)
           imgAreaRT = true;
         }
-        // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
+         // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
         // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
         // 云雾 fragment 开销 ∝ RT像素数, 800→400 省 4×, 视觉近无损(云絮是低频柔和的)
         // t15水波粒子与云雾同为低频体积内容(低频环纹+软折射, 无高频细节),
@@ -7356,7 +7361,7 @@ int main(int argc, char **argv) {
           // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
           // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
           // 滞回仅适用于"低频缺席且无任何高频内容"的空窗 —
-          // 高频类型(烟花/雨/火星等)在场时必须立即恢复全分辨率RT, 否则从
+          // 高频类型(烟花/雨/流光等)在场时必须立即恢复全分辨率RT, 否则从
           // 云雾/水波切到烟花后前2秒烟花以1/4分辨率渲染再4x拉伸(前几秒烟花
           // 分辨率非常低)。高频在场→立即关, RT重建一次性成本可接受。
           static bool s_lowFreqDownsample = false;
@@ -7392,8 +7397,25 @@ int main(int argc, char **argv) {
              particleW = (particleW + 1) / 2;
              particleH = (particleH + 1) / 2;
            }
-         }
-        // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
+          }
+         // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC 全屏重映射 —
+         // 图片域(粒子RT=图片AABB)→屏幕域完整仿射: 平移(图片中心-屏幕中心)
+         // +缩放(AABB_px/RT_px — RT量化/cap/云雾降采样后拉伸还原), 光照圈
+         // 贴图片内容: 拖动/缩放图片光照圈精确跟随(与overlay本体同域)。
+         // ⚠ #2422符号勘误: 屏幕px=(pos·k)+图片中心px → offX=图片中心-屏幕
+         // 中心(旧=屏幕中心-图片中心, 图片右移光照圈左移=x轴反向根因;
+         // y因NDC-y向上翻转offY取屏中-图中恰好正确 — 上下原本就跟随)。
+         // 必须在 RT 最终尺寸确定后(cap/量化/云雾降采样全部生效)推送。
+         // 全屏scope: s_overlay=窗口整幅且粒子RT=同尺寸 → off=(0,0) k=(1,1)。
+         if (particles::g_particleSystem && g_dx11.width > 0 &&
+             g_dx11.height > 0)
+           particles::g_particleSystem->setLightDomain(
+               g_dx11.width, g_dx11.height,
+               (s_overlayX + s_overlayW * 0.5f) - g_dx11.width * 0.5f,
+               g_dx11.height * 0.5f - (s_overlayY + s_overlayH * 0.5f),
+               s_overlayW / (float)(std::max)(1, particleW),
+               s_overlayH / (float)(std::max)(1, particleH));
+         // 推送内容域矩形(居中世界系, =本帧最终FBO=CS世界域) — b1p钉住粒子
         // 锚点绝对定位基准(setImgContentRect)+world_info暴露(方块出生后固定
         // 零重建#9501)。
         // ⚠不变式: imgContentRect≡实际FBO(cap/量化/云雾降采样全部生效后的

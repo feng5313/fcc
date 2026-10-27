@@ -18,7 +18,7 @@ static Texture makeTex(int w, int h) {
 }
 
 // ============================================================================
-// 火星贴图变体 — 10种不同形态
+// 流光贴图变体 — 10种不同形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed) {
     const int sz = 128; // 128×128
@@ -31,18 +31,17 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
         for (int x = 0; x < sz; x++) {
             float dx = x - cx, dy = y - cy;
             float r = sqrtf(dx*dx + dy*dy);
-            // 火星默认橙红 (hue18 s0.95 l0.62); 电弧(7)/萤火虫(5)各自覆盖
+            // 流光默认橙红 (hue18 s0.95 l0.62); 光影(0)淡黄/电弧(7)/萤火虫(5)各自覆盖
             // (255,78,18) 深饱和橙红 — additive白热渗透下G过高显黄, 贴近真实炭火
             float alpha = 0, R = 255, G = 78, B = 18;
 
             switch (variant) {
-                case 0: { // 球形光点 (亮度饱和度拉满: 白热核+饱和橙红晕)
-                    // 白热核(r<5s全白) → 橙红饱和晕(hue~16 s1.0) 双层, alpha核心1.0
+                case 0: { // 光影: 球形点光 (淡黄光晕+暖白核, 半径衰减=光照落点)
                     float coreA = clamp01(1.0f - r / (5.0f * s));
                     float haloA = powf(clamp01(1.0f - r / (30.0f * s)), 1.3f);
                     alpha = std::max(coreA, haloA * 0.92f);
-                    if (coreA > 0.01f) { R = 255; G = 255; B = 245; }   // 白热核
-                    else               { R = 255; G = 74;  B = 14; }    // 饱和橙红晕(深橙消黄化)
+                    if (coreA > 0.01f) { R = 255; G = 251; B = 233; }   // 暖白核
+                    else               { R = 255; G = 240; B = 180; }   // 淡黄光晕(默认色hue48)
                     break;
                 }
                 case 1: // 星形(4角)
@@ -154,7 +153,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     }
                     break;
                 }
-                case 9: { // 光斑 (萤火虫光晕算法+橙红, 行为同光点)
+                case 9: { // 光斑 (萤火虫光晕算法+橙红, 行为同光影)
                     // 萤火虫billboard光晕复刻, 颜色改饱和橙红 (255,95,28)
                     const float fR = 255.0f, fG = 95.0f, fB = 28.0f;
                     const float coreR = 0.045f, glowR = 0.22f, inten = 1.0f;
@@ -203,7 +202,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
-// generateEmberTexture — 炽热火星 (陨石拖尾/落地爆炸溅射专用 slot165)
+// generateEmberTexture — 炽热余烬 (陨石拖尾/落地爆炸溅射专用 slot165)
 // 三层发光体: 白热实心亮核(σ0.16×1.6) + 橙红主环(σ0.38×0.95) + 暗红外晕(σ0.50×0.32)
 // slot51光斑白核σ0.045在小quad(≤10px)内仅≈1px且中环α0.28-0.53, additive后R<140
 // 不可见(诊断: alive4=20-81颗orange仅1/47) → ember保证r<0.3内α≥0.6
@@ -692,7 +691,7 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 // ============================================================================
 
 // ============================================================================
-// 飞鸟翅膀贴图 — 10种 (萤火虫并入火星发光模型)
+// 飞鸟翅膀贴图 — 10种 (萤火虫并入流光发光模型)
 // 贴图布局 (128×128): 单侧完全展开翅膀 (与昆虫翅膀同构, 左右翅共享, VS按 x<0 镜像)
 //   u (x轴→): 0=翅根(肩) → 1=翼尖
 //   v (y轴↑): 0=后缘(trailing) → 1=前缘(leading)

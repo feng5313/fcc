@@ -34,6 +34,7 @@
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../adaptive_quality.h" // (#2361) aq::particleRenderScale(粒子RT档位缩放)
+#include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
 
 #include <cstdio>
 #include <cstdlib>
@@ -54,12 +55,6 @@ namespace {
 // ============================================================================
 constexpr int PARTICLE_FLOATS = kParticleSlotFloats;  // 32f/粒子
 
-// FNV-1a 内容签名(与 dx11CompileShader 磁盘缓存内容寻址同哲学)
-static uint64_t fnv1aLocal(const char* s, size_t n) {
-    uint64_t h = 1469598103934665603ull;
-    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 1099511628211ull; }
-    return h;
-}
 // cbuffer上传(DYNAMIC+MAP_DISCARD)
 static void uploadCb(ID3D11Buffer* cb, const void* data, size_t bytes) {
     if (!cb || !g_dx11.context) return;
@@ -390,6 +385,10 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     // #2343: 查看器AA超采样 — box程序族(尺寸无关)+RT族(尺寸绑定)
     SAFE_RELEASE(boxVS); SAFE_RELEASE(boxPS); SAFE_RELEASE(cbBox);
     releaseSupersampleRT();
+    // 流光点光能量RT族(尺寸绑定)+resolve程序族(尺寸无关)
+    SAFE_RELEASE(lightPS); SAFE_RELEASE(lightSpotPS);
+    SAFE_RELEASE(lightResolveVS); SAFE_RELEASE(cbLight);
+    releaseLightRT();
     // 水波sim乒乓
     for (int i = 0; i < 2; i++) {
         SAFE_RELEASE(rippleTexD[i]);
@@ -469,7 +468,7 @@ void ParticleSystem::ensureRenderStateDX() {
             bd.RenderTarget[i].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         }
         g_dx11.device->CreateBlendState(&bd, &gpu_->bsOverPremult);
-        // GL(SRC_ALPHA, ONE) additive(火星/烟花发光) — RGB与A同式
+        // GL(SRC_ALPHA, ONE) additive(流光/烟花发光) — RGB与A同式
         D3D11_BLEND_DESC ba = bd;
         for (int i = 0; i < 2; i++) {
             ba.RenderTarget[i].SrcBlend = D3D11_BLEND_SRC_ALPHA;
@@ -489,6 +488,19 @@ void ParticleSystem::ensureRenderStateDX() {
             bg2.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;
         }
         g_dx11.device->CreateBlendState(&bg2, &gpu_->bsGlowAdd);
+        // 流光点光能量RT累加: RGB与A均(ONE,ONE)线性直加 — FS输出已是
+        // 最终增量(光色·e, e), 8bit饱和在1.0自然截断(能量域deferred)
+        D3D11_BLEND_DESC be = bd;
+        for (int i = 0; i < 2; i++) {
+            be.RenderTarget[i].SrcBlend = D3D11_BLEND_ONE;
+            be.RenderTarget[i].DestBlend = D3D11_BLEND_ONE;
+            be.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_ONE;
+            be.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;
+        }
+        g_dx11.device->CreateBlendState(&be, &gpu_->bsEnergyAdd);
+        // #2420 点光resolve改ping-pong absolute(bsNone直写): 旧乘法blend
+        // (bsLightMul/Sub/Add) src写unorm RT被clamp≤1上限×2, 夜景(暗化
+        // ~10%)照不亮且comp顶饱和min(g,1)=(1,1,1)光色全灭 — 已废弃
         // glDisable(GL_BLEND)
         D3D11_BLEND_DESC bn = {};
         bn.IndependentBlendEnable = FALSE;
@@ -515,7 +527,8 @@ void ParticleSystem::ensureRenderStateDX() {
     if (!gpu_->cbBbVS || !gpu_->cbBbFS || !gpu_->cbMeshVS || !gpu_->cbMeshFS ||
         !gpu_->cbRain || !gpu_->cbRippleDrop || !gpu_->cbRippleUpdate ||
         !gpu_->cbRippleRender || !gpu_->cbFxaa || !gpu_->rsCullNone ||
-        !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsGlowAdd || !gpu_->bsNone ||
+        !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsGlowAdd ||
+        !gpu_->bsEnergyAdd || !gpu_->bsNone ||
         !gpu_->dsTestLequalNoWrite || !gpu_->dsTestLequalWrite ||
         !gpu_->dsTestOffNoWrite || !gpu_->dsTestOffWrite) {
         dbgPrint("[particles] render state: 创建失败(cb/状态对象不完整)\n");
@@ -547,7 +560,7 @@ void ParticleSystem::ensureRenderProgramsDX(int domain) {
     // → 区间[domain-1, domain); kDomAll(0)编译全表[0,3)。
     // (修复前from=domain越界: kDomRain读pairs[3]未初始化栈内存→*p.vs空指针崩溃
     //  (E2E run27雨emitters.add即崩0xC0000005实锤); kDomRender误编mesh对/
-    //  kDomMesh误编rain对 → renderVS冷启动永不编译=bb族(火/闪电/烟花/火星)不可见)
+    //  kDomMesh误编rain对 → renderVS冷启动永不编译=bb族(火/闪电/烟花/流光)不可见)
     const int from = (domain == kDomAll) ? 0 : domain - 1;
     const int to = (domain == kDomAll) ? 3 : domain;
     for (int i = from; i < to; i++) {
@@ -1746,10 +1759,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     const uint64_t bbMask = (1ull << 4) | (1ull << 9) | (1ull << 10) | (1ull << 13);
     // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
     // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
-    // 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存火星/雪花等)
+    // 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存流光/雪花等)
     // 雪雹(t8)的飞行拖尾/落地爆炸子粒子是type4(由cs_physics动态
     // fwAllocChild spawn) — 纯陨石场景drawTypeMask只有bit8, 不开bb pass →
-    // 拖尾/爆炸火星永不渲染!
+    // 拖尾/爆炸流光永不渲染!
     const bool needBoltFx = (drawTypeMask_ & (1ull << 8)) != 0;
     const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1ull << 16)) != 0 || needBoltFx;
     // renderProgram懒加载(首用即载, 非启动关键路径)
@@ -1779,6 +1792,38 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         bv.uFireWindFactor = fireWindFactorFromEmitters(emitters_);
         bv.uSkipMeshTypes = meshTotalVerts_ > 0 ? 1 : 0;
         bv.uEmitterWindCount = emitterWindCount_;
+        // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC按此域换算
+        // (光照全屏后处理语义, 勿被ImageArea粒子RT/overlay矩形裁剪)
+        // off=图片域→屏幕域仿射平移 + k=缩放(RT量化拉伸还原): 光照圈贴图片
+        bv.uLightDomain.x = (float)lightFullW_;
+        bv.uLightDomain.y = (float)lightFullH_;
+        bv.uLightDomain.z = lightOffX_;
+        bv.uLightDomain.w = lightOffY_;
+        bv.uLightScale.x = lightScaleX_;
+        bv.uLightScale.y = lightScaleY_;
+        // 布料形变场(#2191跟随): 光影点光光心warp — 全图布料激活帧
+        // deformSrv有效(uDeformParams.x=1); imgRectFbo_=RT域图片内容矩形
+        {
+            int deformDivRt = 0;
+            ID3D11ShaderResourceView* deformSrv =
+                (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDivRt);
+            bv.uDeformParams.x =
+                (deformSrv && deformDivRt >= 2) ? 1.0f : 0.0f;
+            bv.uDeformParams.y = (float)deformDivRt;
+            // imgRectFbo_: left,bottom,w,h 逻辑屏幕像素域(bottom基准) —
+            // vs 消费端 rN=pos/uScreenSize+0.5 为归一[0,1]域, 必须同域换算:
+            // 除以屏幕尺寸归一化(y翻转到顶基准)。旧代码直传像素值 →
+            // iuvR≈(0,1) 恒采样图片左下角自由顶点的布料位移(摆幅最大) =
+            // 光照圈抖动剧烈且与光心处布料不对齐的根因(#2422)
+            const float swF = (float)(screenW_ > 0 ? screenW_ : 1);
+            const float shF = (float)(screenH_ > 0 ? screenH_ : 1);
+            bv.uDeformImgRect.x = imgRectFbo_[0] / swF;
+            bv.uDeformImgRect.y = 1.0f - (imgRectFbo_[1] + imgRectFbo_[3]) / shF;
+            bv.uDeformImgRect.z = imgRectFbo_[2] / swF;
+            bv.uDeformImgRect.w = imgRectFbo_[3] / shF;
+            ID3D11ShaderResourceView* dSrvs[1] = {deformSrv};
+            ctx->VSSetShaderResources(45, 1, dSrvs);   // t45(布料场, null安全)
+        }
         // FS参数
         memcpy(bf.uTypeVfx, typeVfx_, sizeof(bf.uTypeVfx));
         memcpy(bf.uTypeLight, typeLight_, sizeof(bf.uTypeLight));
@@ -1865,6 +1910,78 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->DrawInstanced(1 * 48 * 6, lastBbAlive_, 0, 0);
         bv.uSkipMeshTypes = 1;
         uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+
+        // Pass 2c-1: 流光·点光/阴影能量累积(#2416/#2420) —
+        // 能量RT=全屏尺寸(光照是全屏后处理语义, 勿被ImageArea粒子RT/
+        // overlay矩形裁剪 — 天空线框scope上扩时光照圈跨界即被裁);
+        // FS输出(光色·e, e), e=tc.a·k·sN 分摊能量(光通量守恒);
+        // VS lightSpot分支按uLightDomain把quad映射到全屏NDC。
+        // 2c-2(resolve乘法合成)移至resolveLightToSceneDX — 主循环
+        // overlay合成后直乘sceneTex当帧场景(无快照依赖)。
+        // 放2b(additive)前: 能量链路与billboard渲染同帧完成
+        if (drawTypeMask_ & (1ull << 4)) {   // Spark粒子在场才走能量链路
+            gpu_->ensureLightRT(lightFullW_, lightFullH_);
+            // resolve程序族懒编译(gen预热磁盘HIT后主线程Create合法; miss被
+            // #2228闸门拒=下帧重试, 不置broken)
+            if (!gpu_->lightBroken) {
+                if (!gpu_->lightResolveVS &&
+                    !compileVSFrom("hlsl/particle/vs_light_resolve.hlsl",
+                                   &gpu_->lightResolveVS)) {
+                    dbgPrint("[particles] 流光点光resolve VS构建失败: %s\n",
+                             dx11LastShaderError());
+                    gpu_->lightResolveVS = nullptr;
+                }
+                if (!gpu_->lightPS &&
+                    !compilePSFrom("hlsl/particle/fs_light_resolve.hlsl",
+                                   &gpu_->lightPS)) {
+                    dbgPrint("[particles] 流光点光resolve PS构建失败: %s\n",
+                             dx11LastShaderError());
+                    gpu_->lightPS = nullptr;
+                }
+                // 光影粒子PS完全独立实现(风主令: 不套用其他变体路径)
+                if (!gpu_->lightSpotPS &&
+                    !compilePSFrom("hlsl/particle/fs_light_spot.hlsl",
+                                   &gpu_->lightSpotPS)) {
+                    dbgPrint("[particles] 光影点光粒子PS构建失败: %s\n",
+                             dx11LastShaderError());
+                    gpu_->lightSpotPS = nullptr;
+                }
+            }
+            if (gpu_->lightRtv && gpu_->lightResolveVS && gpu_->lightPS &&
+                gpu_->lightSpotPS && gpu_->lightSrv && gpu_->cbLight) {
+                ID3D11RenderTargetView* lRtv = gpu_->lightRtv;
+                ctx->OMSetRenderTargets(1, &lRtv, nullptr);
+                // viewport切全屏能量RT域(quad NDC按uLightDomain换算)
+                D3D11_VIEWPORT vpL = {0, 0, (FLOAT)lightFullW_,
+                                      (FLOAT)lightFullH_, 0.0f, 1.0f};
+                ctx->RSSetViewports(1, &vpL);
+                float lc0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                ctx->ClearRenderTargetView(gpu_->lightRtv, lc0);
+                ctx->OMSetBlendState(gpu_->bsEnergyAdd, nullptr, 0xFFFFFFFF);
+                ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+                bv.uSkipMeshTypes = 4;
+                uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
+                // 光影粒子PS独立实现(fs_light_spot — 风主令: 不套用变体
+                // 路径); VS仍共用renderVS(mode4剔除+sN能量标度)
+                ctx->PSSetShader(gpu_->lightSpotPS, nullptr, 0);
+                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
+                ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
+                // 恢复粒子RT域+bb pass链路状态(2b additive继续)
+                ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
+                D3D11_VIEWPORT vpP = {0, 0, (FLOAT)gpu_->rtW,
+                                      (FLOAT)gpu_->rtH, 0.0f, 1.0f};
+                ctx->RSSetViewports(1, &vpP);
+                ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+                ctx->VSSetShader(gpu_->renderVS, nullptr, 0);
+                ctx->PSSetShader(gpu_->renderPS, nullptr, 0);
+                ctx->VSSetConstantBuffers(1, 1, &gpu_->cbBbVS);
+                ctx->PSSetConstantBuffers(2, 1, &gpu_->cbBbFS);
+                ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0);
+                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            }
+        }
+
 
         // Pass 2b: 发光 billboard additive
         bv.uSkipMeshTypes = 2;
@@ -2147,86 +2264,201 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
 }
 
 // ============================================================================
-// 热重载渲染域任务收集(buildReloadProgs的E域部分; 任意线程, **纯源码快照
-// 收集, 零编译零设备Create\***(#2217/#2228铁律 — Create*Shader与主线程
-// Present并发在NVIDIA驱动有崩溃路径; blob→Create*归owner线程adopt))。
-// (#2349) 编译统一由 buildReloadProgs 并行执行(原逐条串行=热重载耗时
-// 主体之一)。源缺失返回false。
+// 流光点光能量RT(#2416两遍法deferred) — RT族与ssRT同模式(无深度面);
+// lightPS=文件编译(gen预热磁盘HIT后主线程Create合法, #2228闸门语义)
 // ============================================================================
-bool ParticleSystem::collectReloadRenderDomainTasks(
-    ReloadProgs& n, bool wantMesh, bool wantRain, bool wantRipple,
-    std::vector<Dx11ShTask>& tasks, std::vector<ID3DBlob**>& dst,
-    std::vector<const char*>& names) {
-    struct Ent { const char* vsRel; const char* fsRel;
-                 ID3DBlob** vs; ID3DBlob** ps; bool want; };
-    Ent ents[] = {
-        {"hlsl/particle/vs_particle.hlsl", "hlsl/particle/fs_particle.hlsl",
-         &n.renderVS, &n.renderPS, true},
-        {"hlsl/particle/vs_particle_mesh.hlsl", "hlsl/particle/fs_particle_mesh.hlsl",
-         &n.meshVS, &n.meshPS, wantMesh},
-        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_fullscreen_rain.hlsl",
-         &n.rainVS, &n.rainPS, wantRain},
-        // 水波sim三对(VS复用全屏雨大三角, GL kVS_FullscreenRain同源)
-        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_ripple_drop.hlsl",
-         &n.rippleDropVS, &n.rippleDropPS, wantRipple},
-        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_ripple_update.hlsl",
-         &n.rippleUpdateVS, &n.rippleUpdatePS, wantRipple},
-        {"hlsl/particle/vs_fullscreen_rain.hlsl", "hlsl/particle/fs_ripple_render.hlsl",
-         &n.rippleRenderVS, &n.rippleRenderPS, wantRipple},
-    };
-    for (auto& e : ents) {
-        if (!e.want) continue;
-        Dx11ShTask t;
-        if (!psrcCopy(e.vsRel, t.src)) {
-            dbgPrint("[particles] collectReloadRenderDomainTasks: 源文件缺失: %s\n",
-                     e.vsRel);
-            return false;
-        }
-        t.entry = "VSMain"; t.target = "vs_5_0";
-        t.flags = dxb::compileFlagsFor(e.vsRel);
-        dst.push_back(e.vs); names.push_back(e.vsRel);
-        tasks.push_back(std::move(t));
-        Dx11ShTask f;
-        if (!psrcCopy(e.fsRel, f.src)) {
-            dbgPrint("[particles] collectReloadRenderDomainTasks: 源文件缺失: %s\n",
-                     e.fsRel);
-            return false;
-        }
-        f.entry = "PSMain"; f.target = "ps_5_0";
-        f.flags = dxb::compileFlagsFor(e.fsRel);
-        dst.push_back(e.ps); names.push_back(e.fsRel);
-        tasks.push_back(std::move(f));
-    }
-    return true;
+void ParticleSystem::GPUResources::releaseLightRT() {
+    SAFE_RELEASE(lightSrv); SAFE_RELEASE(lightRtv); SAFE_RELEASE(lightTex);
+    lightW = lightH = 0;
+    lightBroken = false;   // 对象已释放, 重试有意义(releaseRenderState设备重建路径)
+    // #2420 ping-pong场景快照族(与能量RT族同生命周期; resolve内按sceneTex
+    // desc惰性重建, 此处统一回收)
+    SAFE_RELEASE(lightSceneSrv); SAFE_RELEASE(lightSceneTex);
+    lightSceneW = lightSceneH = 0;
 }
 
-// E域渲染源码内容签名(FNV-1a over 各hlsl, ':'分隔, 追加到acc;
-// mesh/rain/ripple按want条件选源 — 与collectReloadRenderDomainTasks同源)。
-// 源缺失返回false。
-bool particleRenderDomainSig(bool mesh, bool rain, bool ripple, std::string& acc) {
-    struct Ent { const char* rel; bool want; };
-    Ent ents[] = {
-        {"hlsl/particle/vs_particle.hlsl", true},
-        {"hlsl/particle/fs_particle.hlsl", true},
-        {"hlsl/particle/vs_particle_mesh.hlsl", mesh},
-        {"hlsl/particle/fs_particle_mesh.hlsl", mesh},
-        {"hlsl/particle/vs_fullscreen_rain.hlsl", rain || ripple},
-        {"hlsl/particle/fs_fullscreen_rain.hlsl", rain},
-        {"hlsl/particle/fs_ripple_drop.hlsl", ripple},
-        {"hlsl/particle/fs_ripple_update.hlsl", ripple},
-        {"hlsl/particle/fs_ripple_render.hlsl", ripple},
-    };
-    char h[24];
-    for (auto& e : ents) {
-        if (!e.want) continue;
-        std::string s;
-        if (!psrcCopy(e.rel, s)) return false;
-        snprintf(h, sizeof(h), "%016llx:",
-                 (unsigned long long)fnv1aLocal(s.data(), s.size()));
-        acc += h;
+void ParticleSystem::GPUResources::ensureLightRT(int w, int h) {
+    if (lightBroken) return;
+    if (!g_dx11.device || w < 1 || h < 1) return;
+    if (lightTex && lightW == w && lightH == h && lightRtv && lightSrv)
+        return;   // RT域就绪幂等
+    releaseLightRT();
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w; td.Height = (UINT)h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &lightTex)) || !lightTex) {
+        dbgPrint("[particles] 流光点光能量RT创建失败\n"); lightBroken = true; return;
     }
-    return true;
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    rd.Format = td.Format;
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    g_dx11.device->CreateRenderTargetView(lightTex, &rd, &lightRtv);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(lightTex, &sd, &lightSrv);
+    lightW = w; lightH = h;
+    // 32B: uMode+uB+weatherLight(#2420 resolve乘法blend因子, 无sceneRect)
+    if (!cbLight) cbLight = createCb(32);
+    if (!cbLight || !lightRtv || !lightSrv) { lightBroken = true; return; }
 }
+
+// #2420 主循环粒子overlay合成后调用: 点光resolve ping-pong合成到场景RT —
+// CopyResource场景→快照RT, PS读快照(t1)+能量RT(t0)以bsNone无blend直写
+// 场景RT(absolute): 夜晚场景被天空暗化至~10%, 旧乘法blend src≤1上限×2
+// 照不亮且comp顶饱和(1,1,1)光色全灭(夜自定义色失效根因); 采样场景原值
+// 除回wl=完全恢复原图×光色, 昼夜统一(白天wl≈1退化同旧式)。
+// 保存/恢复全部管线状态, 不污染主循环渲染状态。
+void ParticleSystem::resolveLightToSceneDX() {
+    if (!initialized_ || !gpu_ || gpu_->lightBroken || !g_dx11.context)
+        return;
+    if ((drawTypeMask_ & (1ull << 4)) == 0)
+        return;   // 无流光点光链路(能量RT未画)
+    if (!gpu_->lightResolveVS || !gpu_->lightPS || !gpu_->lightSrv ||
+        !gpu_->cbLight || !gpu_->bsNone)
+        return;
+    auto* ctx = g_dx11.context;
+    // 当前绑定RT(=场景RT, overlay合成后的最终目标)
+    ID3D11RenderTargetView* dstRtv = nullptr;
+    ID3D11DepthStencilView* dstDsv = nullptr;
+    ctx->OMGetRenderTargets(1, &dstRtv, &dstDsv);
+    if (!dstRtv) return;
+    // 场景RT底层纹理(desc动态适配: sceneTex=B8G8R8A8无MSAA, #9656;
+    // backbuffer直渲回退路径亦兼容) → CopyResource快照
+    ID3D11Resource* dstRes = nullptr;
+    dstRtv->GetResource(&dstRes);
+    ID3D11Texture2D* sceneTex = static_cast<ID3D11Texture2D*>(dstRes);
+    D3D11_TEXTURE2D_DESC sd = {};
+    sceneTex->GetDesc(&sd);
+    // 能量RT域(uLightDomain)=g_dx11.width/height — 与场景RT同尺寸1:1,
+    // 不一致则UV归一域错位(防御: 跳过并打印, 正常不会发生)
+    if ((int)sd.Width != lightFullW_ || (int)sd.Height != lightFullH_) {
+        dbgPrint("[particles] #2420 resolve: 场景RT %ux%u != 光域 %dx%d, 跳过\n",
+                 sd.Width, sd.Height, lightFullW_, lightFullH_);
+        sceneTex->Release();
+        dstRtv->Release();
+        if (dstDsv) dstDsv->Release();
+        return;
+    }
+    // ping-pong快照RT: 与场景RT同尺寸/格式(CopyResource要求), 只需SRV;
+    // 尺寸或格式变化(窗口resize/模式切换)时重建
+    if (!gpu_->lightSceneTex || !gpu_->lightSceneSrv ||
+        gpu_->lightSceneW != (int)sd.Width ||
+        gpu_->lightSceneH != (int)sd.Height) {
+        SAFE_RELEASE(gpu_->lightSceneSrv);
+        SAFE_RELEASE(gpu_->lightSceneTex);
+        D3D11_TEXTURE2D_DESC ts = sd;
+        ts.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ts.CPUAccessFlags = 0;
+        ts.MiscFlags = 0;
+        if (FAILED(g_dx11.device->CreateTexture2D(&ts, nullptr,
+                                                  &gpu_->lightSceneTex)) ||
+            !gpu_->lightSceneTex) {
+            gpu_->lightSceneW = gpu_->lightSceneH = 0;
+            sceneTex->Release();
+            dstRtv->Release();
+            if (dstDsv) dstDsv->Release();
+            return;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC ss = {};
+        ss.Format = sd.Format;
+        ss.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        ss.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(
+                gpu_->lightSceneTex, &ss, &gpu_->lightSceneSrv)) ||
+            !gpu_->lightSceneSrv) {
+            SAFE_RELEASE(gpu_->lightSceneTex);
+            gpu_->lightSceneW = gpu_->lightSceneH = 0;
+            sceneTex->Release();
+            dstRtv->Release();
+            if (dstDsv) dstDsv->Release();
+            return;
+        }
+        gpu_->lightSceneW = (int)sd.Width;
+        gpu_->lightSceneH = (int)sd.Height;
+    }
+    ctx->CopyResource(gpu_->lightSceneTex, sceneTex);   // 当帧场景快照
+    sceneTex->Release();
+    // 保存管线状态
+    ID3D11VertexShader* pvVS = nullptr;
+    ID3D11PixelShader* pvPS = nullptr;
+    ctx->VSGetShader(&pvVS, nullptr, nullptr);
+    ctx->PSGetShader(&pvPS, nullptr, nullptr);
+    ID3D11BlendState* pvBS = nullptr;
+    UINT pvBSMask = 0xFFFFFFFF;
+    ctx->OMGetBlendState(&pvBS, nullptr, &pvBSMask);
+    ID3D11DepthStencilState* pvDS = nullptr;
+    UINT pvDSRef = 0;
+    ctx->OMGetDepthStencilState(&pvDS, &pvDSRef);
+    UINT pvVpN = 1;
+    D3D11_VIEWPORT pvVp = {};
+    ctx->RSGetViewports(&pvVpN, &pvVp);
+    // 保存RS+scissor(主循环调用点rs=天空pass残留的bbox scissor — 全屏三角
+    // 被裁到天际线以上=提亮区呈扇形拱; 切rsCullNone无scissor全屏执行)
+    ID3D11RasterizerState* pvRS = nullptr;
+    ctx->RSGetState(&pvRS);
+    D3D11_RECT pvSc[16] = {};
+    UINT pvScN = 16;
+    ctx->RSGetScissorRects(&pvScN, pvSc);
+    ctx->RSSetState(gpu_->rsCullNone);
+    ctx->RSSetScissorRects(0, nullptr);
+    // 保存PS samplers(主循环调用点未绑粒子sampler族, s1未绑=采样恒0=光照全灭)
+    ID3D11SamplerState* pvSam[dxb::kSamplerCount] = {};
+    ctx->PSGetSamplers(0, dxb::kSamplerCount, pvSam);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+    // cbLight: uMode(按亮度符号)+uB+天气光照色(恢复抵消天空暗化)
+    float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
+                    sparkVfxD_, 0.0f /*uPass弃用*/, 0.0f,
+                    weatherLightR_, weatherLightG_, weatherLightB_, 0.0f};
+    uploadCb(gpu_->cbLight, lcb, sizeof(lcb));
+    D3D11_VIEWPORT vp = {0, 0, (FLOAT)lightFullW_, (FLOAT)lightFullH_,
+                         0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+    ctx->VSSetShader(gpu_->lightResolveVS, nullptr, 0);
+    ctx->PSSetShader(gpu_->lightPS, nullptr, 0);
+    ctx->PSSetConstantBuffers(1, 1, &gpu_->cbLight);
+    // t0=能量RT(分布+光色) t1=场景快照(PS直读恢复+染色absolute写出)
+    ID3D11ShaderResourceView* lSrvs[2] = {gpu_->lightSrv, gpu_->lightSceneSrv};
+    ctx->PSSetShaderResources(0, 2, lSrvs);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // 单draw: PS内完成 恢复×光色×(1+光色·cov)+光色加成(正亮度)/遮暗(负亮度)
+    ctx->Draw(3, 0);
+    // 恢复主循环管线状态
+    ID3D11ShaderResourceView* nullSrv[2] = {nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 2, nullSrv);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, pvSam);
+    for (int i = 0; i < dxb::kSamplerCount; i++)
+        if (pvSam[i]) pvSam[i]->Release();
+    if (pvRS) { ctx->RSSetState(pvRS); pvRS->Release(); }
+    if (pvScN > 0 && pvScN < 16)
+        ctx->RSSetScissorRects(pvScN, pvSc);
+    ctx->OMSetRenderTargets(1, &dstRtv, dstDsv);
+    if (pvVpN > 0) ctx->RSSetViewports(pvVpN, &pvVp);
+    if (pvBS) { ctx->OMSetBlendState(pvBS, nullptr, pvBSMask); pvBS->Release(); }
+    if (pvDS) { ctx->OMSetDepthStencilState(pvDS, pvDSRef); pvDS->Release(); }
+    if (pvVS) { ctx->VSSetShader(pvVS, nullptr, 0); pvVS->Release(); }
+    if (pvPS) { ctx->PSSetShader(pvPS, nullptr, 0); pvPS->Release(); }
+    dstRtv->Release();
+    if (dstDsv) dstDsv->Release();
+}
+
+
+
+// ============================================================================
+// (#2421) 渲染域热重载任务收集/签名已删除 — 数据驱动重构:
+// buildReloadProgs 直接遍历 shaderMgr::groupSourcePaths("particles")
+// (getSource登记即跟踪, 使用即纳入), 按文件名前缀推导 entry/target。
+// 原 particleRenderDomainSig/collectReloadRenderDomainTasks 硬编码清单
+// 漏掉光照三件套(vs/fs_light_resolve, fs_light_spot) = 热重载盲区根因。
+// ============================================================================
 
 // ============================================================================
 // GPU缓冲回读诊断 [GL 1027-1043 逐行对应; 仅owner线程(上下文)可调]
