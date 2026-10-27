@@ -16,6 +16,10 @@
 #include "log.h"
 #include "config.h"      // shadowBlur/shadowSpread — WARP期间窗口Rgn边距
 #include "stb_image.h"
+#include "input_events.h"   // inputVkToGlfw — WARP期键盘VK→glfw键码(查键位表)
+#include "input_handler.h"  // inputEnsureVkMap — VK映射表注册(查表前必须调)
+#include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
+#include <mutex>
 
 namespace warpboot {
 
@@ -63,6 +67,16 @@ struct State {
     // 泵每迭代 pumpDelayedPresent() 重试(否则WARP图永不上屏=大图等NV 2s)
     bool    awaitPresent = false;
     HWND    awaitHwnd = nullptr;
+    // ---- (#2345) WARP期键盘(沿用用户键位表) + 期内换图 ----
+    void (*onExitCb)(void*) = nullptr;      // exit动作回调(main_dx11注册)
+    void (*onNavCb)(void*, int) = nullptr;  // 换图动作回调(dir=±1)
+    void*   keyNavCtx = nullptr;
+    int     screenW = 0, screenH = 0;       // firstFit基准计算入参(switchImage重算用)
+    // 像素代次: switchImage解码竞态防护(旧解码结果晚到直接丢弃)
+    std::atomic<uint64_t> imgSeq{0};
+    // 阶段1线程(写)/switchImage线程(写)/泵线程(读)对像素+基准几何的互斥。
+    // 用户几何(userOff/Scale/Rot/geomDirty)仍泵线程独占(回调在泵内执行)。
+    std::mutex pxMutex;
 };
 static State s;
 
@@ -90,23 +104,27 @@ static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
 
 // src(RGBA top-down) → dst(fbW×fbH 预乘BGRA top-down) 任意目标矩形版:
 // 图片双线性缩放到 [x0,y0,x0+dispW,y0+dispH)(自动裁剪到屏内), 矩形外不写
-// (调用方负责清底)。rowB/rowE=目标矩形内相对行范围(并行条带用, 默认全部)。
+// (调用方负责清底)。rowB/rowE=裁剪后绘制范围内的相对行号(并行条带用, 默认全部)。
 // WARP期交互重合成与首帧居中合成共用。
 static void compositeAt(const stbi_uc* src, int iw, int ih,
                          uint8_t* dst, size_t dstStride,
                          int fbW, int fbH, int x0, int y0, int dispW, int dispH,
                          int rowB = 0, int rowE = 0x7FFFFFFF) {
     if (dispW < 1 || dispH < 1) return;
-    if (x0 < 0) { dispW += x0; x0 = 0; }
-    if (y0 < 0) { dispH += y0; y0 = 0; }
-    if (x0 + dispW > fbW)  dispW = fbW - x0;
-    if (y0 + dispH > fbH)  dispH = fbH - y0;
-    if (dispW < 1 || dispH < 1) return;
-    if (rowB < 0) rowB = 0;
-    if (rowE > dispH) rowE = dispH;
+    // 采样步距必须基于原始矩形: 图越屏只缩小绘制范围, 像素映射不变
+    // (若用裁剪后尺寸算步距, 出屏时图会被压缩变形)
     const float sx = (float)iw / dispW, sy = (float)ih / dispH;
+    // 原始矩形与屏求交 = 实际绘制列/行范围
+    const int X0 = x0 < 0 ? 0 : x0, Y0 = y0 < 0 ? 0 : y0;
+    const int X1 = (x0 + dispW > fbW) ? fbW : x0 + dispW;
+    const int Y1 = (y0 + dispH > fbH) ? fbH : y0 + dispH;
+    if (X1 <= X0 || Y1 <= Y0) return;
+    const int drawW = X1 - X0, drawH = Y1 - Y0;
+    if (rowB < 0) rowB = 0;
+    if (rowE > drawH) rowE = drawH;
     for (int y = rowB; y < rowE; y++) {
-        float fy = (y + 0.5f) * sy - 0.5f;
+        // 屏幕行(Y0+y) → 原始矩形内相对行(Y0+y-y0) → 源行
+        float fy = (float)(Y0 + y - y0 + 0.5f) * sy - 0.5f;
         int y1 = (int)fy;
         float ty = fy - y1;
         if (y1 < 0) { y1 = 0; ty = 0; }
@@ -114,9 +132,9 @@ static void compositeAt(const stbi_uc* src, int iw, int ih,
         int y2 = y1 + 1; if (y2 > ih - 1) y2 = ih - 1;
         const stbi_uc* s0 = src + (size_t)y1 * iw * 4;
         const stbi_uc* s1 = src + (size_t)y2 * iw * 4;
-        uint8_t* d = dst + (size_t)(y0 + y) * dstStride + (size_t)x0 * 4;
-        for (int x = 0; x < dispW; x++) {
-            float fx = (x + 0.5f) * sx - 0.5f;
+        uint8_t* d = dst + (size_t)(Y0 + y) * dstStride + (size_t)X0 * 4;
+        for (int x = 0; x < drawW; x++) {
+            float fx = (float)(X0 + x - x0 + 0.5f) * sx - 0.5f;
             int x1 = (int)fx;
             float tx = fx - x1;
             if (x1 < 0) { x1 = 0; tx = 0; }
@@ -230,7 +248,10 @@ void releaseAll() {
     if (s.warpSc)  { s.warpSc->Release();  s.warpSc = nullptr; }
     if (s.warpCtx) { s.warpCtx->Release(); s.warpCtx = nullptr; }
     if (s.warpDev) { s.warpDev->Release(); s.warpDev = nullptr; }
-    if (s.imgPixels) { stbi_image_free(s.imgPixels); s.imgPixels = nullptr; }
+    {   // switchImage线程可能同时交换像素 — 锁内释放并清空
+        std::lock_guard<std::mutex> lk(s.pxMutex);
+        if (s.imgPixels) { stbi_image_free(s.imgPixels); s.imgPixels = nullptr; }
+    }
 }
 
 }  // namespace
@@ -252,6 +273,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 if (!kicked) warpbootKickMainDevice();
             }
         } kickGuard;
+
+        s.screenW = screenW; s.screenH = screenH;   // switchImage重算基准用
 
         // ---- 1. 解码首图(stb, 4通道; jpg alpha=255) ----
         int iw = 0, ih = 0, ic = 0;
@@ -353,9 +376,16 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 compositeFirstFit(px, iw, ih, (uint8_t*)mp.pData, mp.RowPitch,
                                   fbW, fbH, dispW, dispH);
                 s.warpCtx->Unmap(s.composed, 0);
-                s.imgW = iw; s.imgH = ih;       // Rgn计算缓存
-                s.fitW = fbW; s.fitH = fbH;
-                s.baseDispW = dispW; s.baseDispH = dispH;  // 交互基准几何
+                // 像素+基准几何pxMutex内写完才ready发布(switchImage线程/
+                // 泵线程此后才能观察到 — happens-before成立)
+                {
+                    std::lock_guard<std::mutex> lk(s.pxMutex);
+                    s.imgPixels = px;              // 保留供交互重合成
+                    s.imgW = iw; s.imgH = ih;      // Rgn计算缓存
+                    s.fitW = fbW; s.fitH = fbH;
+                    s.baseDispW = dispW; s.baseDispH = dispH;
+                }
+                px = nullptr;    // 所有权移交State(下方不再释放)
                 s.ready = true;
                 dbgPrint("[warpboot] 阶段1就绪: %dx%d → %.0fx%.0f居中, fb=%dx%d\n",
                          iw, ih, dispW, dispH, fbW, fbH);
@@ -367,10 +397,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         } else {
             s.dead = true;
         }
-        // (#2345交互) 就绪则像素保留供WARP期拖动/缩放重合成(ready.store
-        // release → presentWithHwnd acquire → pumpFrame读, happens-before ✓)
-        if (s.ready.load()) s.imgPixels = px;
-        else                stbi_image_free(px);
+        // (#2345交互) 成功像素已移交State; 失败路径释放
+        if (px) stbi_image_free(px);
 
         // ---- 5. WARP设备已建好 → kick NV主设备创建(此后与NV创建并发的是
         //      WARP设备"使用"(Map/Copy/Present), 非创建, 运行时安全) ----
@@ -513,6 +541,8 @@ int warpbootLastImageSize(int* w, int* h) {
 
 bool everPresented() { return s.presented; }
 
+bool rootSwitched() { return s.rootSwitched; }
+
 /// (#2345大图) 泵迭代重试挂起的阶段2 — 阶段1就绪后立即上屏
 void pumpDelayedPresent() {
     if (!s.awaitPresent || s.tornDown || s.presented) {
@@ -563,33 +593,95 @@ bool pumpMessage(const MSG* msg) {
         if (s.dragging) {
             float x = (float)(short)LOWORD(msg->lParam);
             float y = (float)(short)HIWORD(msg->lParam);
-            s.userOffX += x - s.dragLastX;
-            s.userOffY += y - s.dragLastY;
-            s.dragLastX = x; s.dragLastY = y;
-            s.geomDirty = true;
+            {   // userOff/geomDirty与switchImage线程换图清零互斥
+                std::lock_guard<std::mutex> lk(s.pxMutex);
+                s.userOffX += x - s.dragLastX;
+                s.userOffY += y - s.dragLastY;
+                s.dragLastX = x; s.dragLastY = y;
+                s.geomDirty = true;
+            }
         }
         break;
     case WM_MOUSEWHEEL: {
         // 中心缩放步进×1.1^(Δ/120)(主路径锚点缩放/平滑动画由NV接管帧补齐)。
         // 消费(不dispatch): 滞留到主循环会被ImGui二次缩放(双倍)
         float d = (float)(short)HIWORD(msg->wParam);
-        s.userScale *= powf(1.1f, d / 120.0f);
-        if (s.userScale < 0.02f)  s.userScale = 0.02f;
-        if (s.userScale > 30.0f)  s.userScale = 30.0f;
-        s.geomDirty = true;
+        {
+            std::lock_guard<std::mutex> lk(s.pxMutex);
+            s.userScale *= powf(1.1f, d / 120.0f);
+            if (s.userScale < 0.02f)  s.userScale = 0.02f;
+            if (s.userScale > 30.0f)  s.userScale = 30.0f;
+            s.geomDirty = true;
+        }
         expandRgnFullscreenOnce();
         return true;
     }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
-        // (#2345) 旋转 — 主路径同款 Ctrl+←/→ ±90°(input_handler L513/523)。
-        // Ctrl自持跟踪: PostMessage注入的键消息不更新GetKeyState键表。
+        // (#2345) WARP期键盘 — 沿用用户键位表(keybinds, 与主路径同一张表,
+        // 用户自定义键位直接生效, 不另搞一套)。VK→glfw键码→查表→WARP期
+        // 等价执行。消费(不dispatch): 滞留到主循环会被键绑定二次处理跳变。
         int vk = (int)msg->wParam;
         if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
-            s.ctrlHeld = true;
-        } else if (s.ctrlHeld && (vk == VK_LEFT || vk == VK_RIGHT)) {
-            s.userRot += (vk == VK_RIGHT) ? 90.0f : -90.0f;
-            s.geomDirty = true;
+            s.ctrlHeld = true;   // PostMessage注入的键消息不更新GetKeyState键表
+            break;
+        }
+        int glfwKey = inputVkToGlfw(vk);
+        if (glfwKey < 0) {
+            // VK映射表可能未注册(主循环processKeyboard才注册, 泵期先于它)
+            // — 注册后重查(#2345按键无反应根因)
+            inputEnsureVkMap();
+            glfwKey = inputVkToGlfw(vk);
+        }
+        if (glfwKey > 0) {
+            int mods = BIND_MOD_NONE;   // 实时采样(主路径getCurrentMods同语义)
+            if (GetKeyState(VK_CONTROL) & 0x8000) mods |= BIND_MOD_CTRL;
+            if (GetKeyState(VK_SHIFT) & 0x8000)   mods |= BIND_MOD_SHIFT;
+            if (GetKeyState(VK_MENU) & 0x8000)    mods |= BIND_MOD_ALT;
+            for (const std::string& act :
+                 keybinds().findActions(BindInputType::Keyboard, glfwKey, mods)) {
+                if (act == "exit") {
+                    if (s.onExitCb) s.onExitCb(s.keyNavCtx);
+                    return true;   // 主路径exit同语义(main_dx11闭包)
+                }
+                if (act == "next_image" || act == "prev_image") {
+                    if (s.onNavCb) s.onNavCb(s.keyNavCtx, act == "next_image" ? 1 : -1);
+                    return true;
+                }
+                if (act == "zoom_in" || act == "zoom_out") {
+                    // 主路径同款步进(input_handler: g_config.keyboardZoomFactor)
+                    float step = g_config.keyboardZoomFactor;
+                    if (step < 1.0001f) step = 1.2f;
+                    {
+                        std::lock_guard<std::mutex> lk(s.pxMutex);
+                        s.userScale *= (act == "zoom_in") ? step : 1.0f / step;
+                        if (s.userScale < 0.02f)  s.userScale = 0.02f;
+                        if (s.userScale > 30.0f)  s.userScale = 30.0f;
+                        s.geomDirty = true;
+                    }
+                    expandRgnFullscreenOnce();
+                    return true;
+                }
+                if (act == "rotate_right" || act == "rotate_left") {
+                    {
+                        std::lock_guard<std::mutex> lk(s.pxMutex);
+                        s.userRot += (act == "rotate_right") ? 90.0f : -90.0f;
+                        s.geomDirty = true;
+                    }
+                    expandRgnFullscreenOnce();
+                    return true;
+                }
+                // 其余动作(close_popup等UI类)WARP期无意义 — 不消费不执行
+            }
+        }
+        // 旋转硬编码组合键 — 主路径同款 Ctrl+←/→ ±90°(input_handler
+        // L512-531, 不在键位表内), 用户改绑rotate_*键位上面查表已覆盖
+        if (s.ctrlHeld && (vk == VK_LEFT || vk == VK_RIGHT)) {
+            {
+                std::lock_guard<std::mutex> lk(s.pxMutex);
+                s.userRot += (vk == VK_RIGHT) ? 90.0f : -90.0f;
+                s.geomDirty = true;
+            }
             expandRgnFullscreenOnce();
             dbgPrint("[warpboot] 交互旋转→%.0f°\n", s.userRot);
             return true;   // 消费: 主循环键绑定二次rotateBy90=动画从0重转跳变
@@ -610,7 +702,12 @@ bool pumpMessage(const MSG* msg) {
 }
 
 void pumpFrame() {
-    if (!s.presented || s.tornDown || !s.geomDirty) return;
+    if (!s.presented || s.tornDown) return;
+    // pxMutex全程持有(含geomDirty检查+合成+Present): 期间switchImage线程
+    // 不可交换/释放像素(否则8条带线程合成中use-after-free), geomDirty/
+    // 用户几何读写与switch线程换图清零互斥。
+    std::lock_guard<std::mutex> lk(s.pxMutex);
+    if (!s.geomDirty) return;
     s.geomDirty = false;
     if (!s.imgPixels || !s.composed || !s.warpSc || !s.warpCtx ||
         s.baseDispW <= 0 || s.baseDispH <= 0) return;
@@ -645,9 +742,11 @@ void pumpFrame() {
                 memset(base + (size_t)yb * stride, 0,
                        stride * (size_t)(ye - yb));       // 条带清底
                 if (fabsf(rotRad) < 0.01f) {
-                    // 条带全局行[yb,ye) → 目标矩形相对行[yb-iy0, ye-iy0)
+                    // 行范围=目标矩形相对行; 基准用clamp后的y0(与
+                    // compositeAt内部一致, 否则图越屏时条带错位=变形)
+                    int y0c = iy0 < 0 ? 0 : iy0;
                     compositeAt(px, iw, ih, base, stride, fbW, fbH,
-                                ix0, iy0, dw, dh, yb - iy0, ye - iy0);
+                                ix0, iy0, dw, dh, yb - y0c, ye - y0c);
                 } else {
                     compositeRotatedAt(px, iw, ih, base, stride, fbW, fbH,
                                        cx, cy, dispW, dispH, rotRad, yb, ye);
@@ -683,14 +782,18 @@ bool consumeInteraction(float* outOffX, float* outOffY, float* outScale,
     if (outRotDeg) *outRotDeg = 0;
     if (!s.presented || s.tornDown || s.injected) return false;
     s.injected = true;
-    if (s.userOffX == 0 && s.userOffY == 0 &&
-        fabsf(s.userScale - 1.0f) < 1e-4f &&
-        fabsf(s.userRot) < 1e-4f)
+    float ox, oy, sc, rot;
+    {   // 与switchImage线程换图清零互斥
+        std::lock_guard<std::mutex> lk(s.pxMutex);
+        ox = s.userOffX; oy = s.userOffY;
+        sc = s.userScale; rot = s.userRot;
+    }
+    if (ox == 0 && oy == 0 && fabsf(sc - 1.0f) < 1e-4f && fabsf(rot) < 1e-4f)
         return false;   // 无交互, viewer首帧几何=WARP图零差异
-    if (outOffX) *outOffX = s.userOffX;
-    if (outOffY) *outOffY = s.userOffY;
-    if (outScale) *outScale = s.userScale;
-    if (outRotDeg) *outRotDeg = s.userRot;
+    if (outOffX) *outOffX = ox;
+    if (outOffY) *outOffY = oy;
+    if (outScale) *outScale = sc;
+    if (outRotDeg) *outRotDeg = rot;
     return true;
 }
 
@@ -710,6 +813,79 @@ bool interactionSnapshot(float* outOffX, float* outOffY,
     if (outScale) *outScale = s.snapScale;
     if (outRotDeg) *outRotDeg = s.snapRot;
     return true;
+}
+
+void setKeyNavCallbacks(void (*onExit)(void*), void (*onNav)(void*, int dir),
+                        void* ctx) {
+    s.onExitCb = onExit;
+    s.onNavCb = onNav;
+    s.keyNavCtx = ctx;
+}
+
+// (#2345) WARP期内换图 — 后台解码新路径→pxMutex内交换像素+重算firstFit
+// 基准+用户几何清零(主路径换图语义: showImage重新calcBaseSize+偏移归零)
+// →geomDirty, 泵pumpFrame重合成上屏。onNav回调方(main_dx11)已同步
+// g_viewer.images.setCurrentIndex, 接管时L4287 showImage(currentIndex())
+// 加载同一张=接管一致。
+void switchImage(const char* pathUtf8) {
+    if (!pathUtf8 || !*pathUtf8) return;
+    if (!s.presented || s.tornDown) return;   // WARP图呈现期才有意义
+    std::string path(pathUtf8);
+    // 代次抢占: 快速连按next/prev时只留最后一次的解码结果
+    uint64_t mySeq = s.imgSeq.fetch_add(1) + 1;
+    std::thread([path, mySeq]() {
+        // ---- 解码(阶段1同款: UTF-8→宽字符→stb 4通道) ----
+        int iw = 0, ih = 0, ic = 0;
+        stbi_uc* px = nullptr;
+        {
+            int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+            if (n > 0) {
+                std::wstring wpath(n - 1, L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), n);
+                FILE* fp = _wfopen(wpath.c_str(), L"rb");
+                if (fp) {
+                    px = stbi_load_from_file(fp, &iw, &ih, &ic, 4);
+                    fclose(fp);
+                }
+            }
+        }
+        if (!px || iw <= 0 || ih <= 0) {
+            if (px) stbi_image_free(px);
+            dbgPrint("[warpboot] WARP期换图解码失败: %s\n", path.c_str());
+            return;   // 失败保持当前图
+        }
+        // 大图挂起场景: 阶段1(首图解码)未就绪时等待 — switch交换依赖
+        // composed纹理/基准几何已建立
+        while (!s.ready.load() && !s.dead.load() && !s.tornDown)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (!s.ready.load() || s.tornDown ||
+            mySeq != s.imgSeq.load()) {   // 被更新的switch抢占/已拆卸
+            stbi_image_free(px);
+            return;
+        }
+        float dispW = 0, dispH = 0;
+        firstFitDisplaySize(iw, ih, s.screenW, s.screenH, &dispW, &dispH);
+        if (dispW > (float)s.fitW) dispW = (float)s.fitW;   // 兜底钳制
+        if (dispH > (float)s.fitH) dispH = (float)s.fitH;
+        {
+            std::lock_guard<std::mutex> lk(s.pxMutex);
+            if (s.tornDown || mySeq != s.imgSeq.load()) {   // double-check
+                stbi_image_free(px);
+                return;
+            }
+            stbi_uc* old = s.imgPixels;
+            s.imgPixels = px;
+            s.imgW = iw; s.imgH = ih;
+            s.baseDispW = dispW; s.baseDispH = dispH;   // 新基准
+            s.userOffX = 0; s.userOffY = 0;             // 换图几何清零
+            s.userScale = 1.0f;
+            s.userRot = 0;
+            s.geomDirty = true;   // 泵pumpFrame重合成上屏
+            if (old) stbi_image_free(old);
+        }
+        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f (%s)\n",
+                 iw, ih, dispW, dispH, path.c_str());
+    }).detach();
 }
 
 }  // namespace warpboot

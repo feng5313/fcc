@@ -1244,6 +1244,11 @@ void dx11WaitDevice() {
     // 无法操作。PeekMessage维持窗口响应(可关闭/可交互); WM_QUIT跳过dispatch
     // (主流程消息循环稍后自取)。
     while (s_deviceCreating.load(std::memory_order_acquire)) {
+        static bool s_pumpLogged = false;   // #2345诊断: 泵实际在跑的证据
+        if (!s_pumpLogged) {
+            s_pumpLogged = true;
+            dbgPrint("[warpboot诊断] dx11WaitDevice泵开始跑(WARP期消息可处理)\n");
+        }
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) break;
@@ -1258,6 +1263,9 @@ void dx11WaitDevice() {
         }
         if (warpboot::holdsPresentation()) warpboot::pumpFrame();
         warpboot::pumpDelayedPresent();   // (#2345大图) 阶段1就绪即补上屏
+        // (#2345) 图片列表增量扫描即刻应用(扫描线程逐文件推送): WARP期
+        // 换图键立刻有真实邻居, 不等主循环起来。主线程执行与主循环poll同线程串行。
+        g_viewer.images.pollAsyncSort();
         Sleep(8);
     }
 }

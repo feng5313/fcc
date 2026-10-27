@@ -22,6 +22,10 @@ void processWin32Input(double curTime, Win32InputBreakdown *out = nullptr);
 extern bool g_noExit;  // --no-exit: 不自动退出
 extern int g_debugExitSec; // --exit-sec N>0: 调试/自动测试模式(旁路驻留门, 允许后台键盘注入)
 
+/// 确保VK→GLFW键码映射表已注册(幂等, 首次调用注册)。WARP先行期键盘
+/// 查键位表(inputVkToGlfw)前必须调用 — 否则表空恒-1(#2345按键无反应根因)。
+void inputEnsureVkMap();
+
 /// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 void saveVideoFrame();
 
