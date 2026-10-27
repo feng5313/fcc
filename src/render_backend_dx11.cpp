@@ -2475,49 +2475,54 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
 
 int dx11PrecompileRenderShaders(bool coreOnly) {
     int ok = render::precompileBuiltinShaders();
-    struct Item { const char* src; const char* target; };
+    // (#2424) 组内并行: 串行收集任务→并行编译(文件源标签=rel 路径,
+    // 内嵌源标签=embed 合成名)。键(源/entry/target)与旧串行版逐位一致。
+    struct Item { const char* src; const char* target; const char* label; };
     const Item items[] = {
-        {kOverlayVS(), "vs_5_0"},
-        {kOverlayVSFlip(), "vs_5_0"},
-        {kOverlayPS(), "ps_5_0"},
-        {render::kCursorVSSrc(), "vs_5_0"},
-        {render::kCursorPSSrc(), "ps_5_0"},
+        {kOverlayVS(), "vs_5_0", "embed:render/overlay_vs"},
+        {kOverlayVSFlip(), "vs_5_0", "embed:render/overlay_vs_flip"},
+        {kOverlayPS(), "ps_5_0", "embed:render/overlay_ps"},
+        {render::kCursorVSSrc(), "vs_5_0", "embed:render/cursor_vs"},
+        {render::kCursorPSSrc(), "ps_5_0", "embed:render/cursor_ps"},
         // (#2235) hold/镜像blit管线(hlsl/backend/, 运行期 dx11HoldCompileBg
         // 惰性后台编译) — 不预编则镜像开启/hold首帧现场编译(实测首跑4个
         // 冷编残留项之一); 与运行期同文件同entry, FNV键一致命中。
-        {shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold"), "vs_5_0"},
-        {shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold"), "ps_5_0"},
-        {shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold"), "vs_5_0"},
+        {shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold"), "vs_5_0", "hlsl/backend/hold_vs.hlsl"},
+        {shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold"), "ps_5_0", "hlsl/backend/hold_ps.hlsl"},
+        {shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold"), "vs_5_0", "hlsl/backend/hold_vs_flip.hlsl"},
         // 照片编辑器懒编译集(#2126: 首次编辑才编译 → 安装期预编):
         // 笔刷/调光调色/模糊/美颜 — 与 dx11CompileRenderShadersBg 后台
         // 编译链等
         // 运行期路径同源同 entry, FNV 键一致命中。
         // (getter 定义在 namespace render 内, 本函数在其外 → 需限定)
-        {render::kBrushVSSrc(), "vs_5_0"},
-        {render::kBrushPSSrc(), "ps_5_0"},
-        {render::kAdjustVSSrc(), "vs_5_0"},
-        {render::kAdjustPSSrc(), "ps_5_0"},
-        {render::kBlurPSSrc(), "ps_5_0"},
-        {render::kBeautySmoothPSSrc(), "ps_5_0"},
-        {render::kBeautyAdjustPSSrc(), "ps_5_0"},
+        {render::kBrushVSSrc(), "vs_5_0", "embed:render/brush_vs"},
+        {render::kBrushPSSrc(), "ps_5_0", "embed:render/brush_ps"},
+        {render::kAdjustVSSrc(), "vs_5_0", "embed:render/adjust_vs"},
+        {render::kAdjustPSSrc(), "ps_5_0", "embed:render/adjust_ps"},
+        {render::kBlurPSSrc(), "ps_5_0", "embed:render/blur_ps"},
+        {render::kBeautySmoothPSSrc(), "ps_5_0", "embed:render/beauty_smooth_ps"},
+        {render::kBeautyAdjustPSSrc(), "ps_5_0", "embed:render/beauty_adjust_ps"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
-        {shaderMgr::getSource("hlsl/backend/capture_compose_vs.hlsl", "dx11-capture"), "vs_5_0"},
-        {shaderMgr::getSource("hlsl/backend/capture_compose_ps.hlsl", "dx11-capture"), "ps_5_0"},
+        {shaderMgr::getSource("hlsl/backend/capture_compose_vs.hlsl", "dx11-capture"), "vs_5_0", "hlsl/backend/capture_compose_vs.hlsl"},
+        {shaderMgr::getSource("hlsl/backend/capture_compose_ps.hlsl", "dx11-capture"), "ps_5_0", "hlsl/backend/capture_compose_ps.hlsl"},
     };
     // 核心条数: 内置2(precompileBuiltinShaders) + overlay3 + cursor2 = 7;
     // coreOnly 安装最小集只编到 cursorPS(第5项), hold/编辑器留给运行期。
     const int kCoreItems = 5;
     const int n = coreOnly ? kCoreItems : (int)(sizeof(items) / sizeof(items[0]));
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(n);
     for (int i = 0; i < n; i++) {
         const auto& it = items[i];
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        t.src = it.src;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.label;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return ok + dx11PrecompileTasksParallel(tasks);
 }
 
 #endif // FCC_USE_DX11

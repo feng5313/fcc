@@ -1781,18 +1781,21 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
 // 安装期(--gen-shader-cache)预编译全部 12 个 CS(#2126/#2272): 轮廓功能首次
 // 使用才懒编译 → 首次照片编辑冷编译。仅 D3DCompile+磁盘缓存(内容寻址同键),
 // 不创建专用 D3D 设备。GL 参考后端无此函数(条件编译由宿主 gen 分支保证)。
+// (#2424) 组内并行: 12 条任务收集→并行编译(标签=源文件 rel 路径)。
 int precompileShaders() {
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(12);
     for (const char* rel : kCsRels) {
         const char* src = shaderMgr::getSource(rel, "contour");
         if (!src) continue;
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(src, "main", "cs_5_0", &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        t.src = src;
+        t.entry = "main";
+        t.target = "cs_5_0";
+        t.label = rel;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 #endif
 

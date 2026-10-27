@@ -824,20 +824,24 @@ bool captureScene() {
 }
 
 int precompileShadersImpl() {
-    struct Item { const char* src; const char* target; };
+    // (#2424) 组内并行: 串行收集任务→并行编译(标签=文件rel/embed合成名)
+    struct Item { const char* src; const char* target; const char* label; };
     const Item items[] = {
-        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0"},
-        {kPSOrn(), "ps_5_0"},
+        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "hlsl/ripples/vs_top_left.hlsl"},
+        {kPSOrn(), "ps_5_0", "embed:ornament/ps_orn"},
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(sizeof(items) / sizeof(items[0]));
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (it.src && dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        if (!it.src) continue;
+        Dx11ShTask t;
+        t.src = it.src;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.label;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 bool hasOrnamentCurves() {

@@ -1282,24 +1282,27 @@ void kickBgCompile() {
 }
 
 int precompileShaders() {
-    struct Item { const char* src; const char* target; };
+    // (#2424) 组内并行: 串行收集任务→并行编译(标签=embed 合成名)
+    struct Item { const char* src; const char* target; const char* label; };
     const Item items[] = {
-        {kVS(), "vs_5_0"},
-        {kPSClouds(), "ps_5_0"},
-        {kPSSky(), "ps_5_0"},
-        {kPSLight(), "ps_5_0"},   // (#2341) 全屏场景光照
-        {kPSMean(), "ps_5_0"},   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
-        {kPSMeanAvg(), "ps_5_0"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
+        {kVS(), "vs_5_0", "embed:sky/vs"},
+        {kPSClouds(), "ps_5_0", "embed:sky/ps_clouds"},
+        {kPSSky(), "ps_5_0", "embed:sky/ps_sky"},
+        {kPSLight(), "ps_5_0", "embed:sky/ps_light"},   // (#2341) 全屏场景光照
+        {kPSMean(), "ps_5_0", "embed:sky/ps_mean"},   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
+        {kPSMeanAvg(), "ps_5_0", "embed:sky/ps_mean_avg"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(sizeof(items) / sizeof(items[0]));
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        t.src = it.src;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.label;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 // 后台预热进行中标志 (#2131): bake CPU烘焙+RT创建实测~1.2s, 由启动线程

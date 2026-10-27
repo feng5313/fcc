@@ -996,6 +996,7 @@ void kickBgCompile() {
 // 安装期(--gen-shader-cache)预编译全部 7 个 CS 变体(#2126): 运行期
 // compileShadersBg 冷编译 → 宏前缀串严格同构(同 FNV 键命中)。
 // 仅 D3DCompile+落盘, 不创建设备/CS 对象。
+// (#2424) 组内并行: 7 条宏变体任务收集→并行编译(标签=源文件#PASS@bank)。
 int precompileShaders() {
     const char* src = shaderMgr::getSource("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft");
     if (!src) return 0;
@@ -1003,19 +1004,26 @@ int precompileShaders() {
         "PASS_SPECTRUM", "PASS_MODULATE", "PASS_BUTTERFLY", "PASS_FFT",
         "PASS_TRANSPOSE", "PASS_UNPACK", "PASS_EVOLVE",
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    std::vector<std::string> labelStore;   // (#2424) 标签随任务列表存活
+    tasks.reserve(7);
+    labelStore.reserve(7);
     for (const char* p : passes) {
         char def[64];
         snprintf(def, sizeof(def), "#define %s\n#define MAP_SIZE %d\n", p,
                  kMapSize);
-        std::string full = def + std::string(src);
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(full.c_str(), "main", "cs_5_0", &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        t.src = def + std::string(src);
+        t.entry = "main";
+        t.target = "cs_5_0";
+        char lb[96];
+        snprintf(lb, sizeof(lb), "hlsl/ocean/cs_ocean_fft.hlsl#%s@%d", p,
+                 kMapSize);
+        labelStore.push_back(lb);
+        t.label = labelStore.back().c_str();
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 // ── #2281 I4c 双bank级联状态同步 (切档波形相位连续) ──

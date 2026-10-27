@@ -239,6 +239,7 @@ bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX,
 #include <iostream>
 #include <string>
 #include <nlohmann/json.hpp>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <condition_variable>  // 粒子GL线程帧邮箱
@@ -1354,15 +1355,20 @@ static int fccPrecompileParticleHlsl(bool coreOnly = false,
   return 0;
 }
 
-// (#2219) gen 编译进度: dx11CompileShaderEx 出口钩子 → GENPROG 行(安装器
-// 轮询解析)。phase 0=HLSL组(0.06..0.42) 1=粒子域(0.42..0.52)。
-// 回调 n 为进程累计 — 按段基线换算段内计数; 编译段结束注销(泵期走阶段进度)。
+// (#2219/#2424) gen 编译通知: ①计数进度→GENPROG 行(安装器轮询解析映射
+// 进度) ②文件级耗时→GENFILE 行(安装器记录耗时+UI 显示正在处理的文件)。
+// phase 0=HLSL组(0.06..0.42) 1=粒子域(0.42..0.52)。回调 n 为进程累计 —
+// 按段基线换算段内计数; 泵期额外计数被 genProgress 单调保护丢弃(无害),
+// GENFILE 持续上报(注入版 settle 重建也文件可见)。
 // 段内总数随集模式变化: 全量(默认)=53/38, 核心子集(=core)=23/34。
 static int s_genHlslPhase = 0;
 static int s_genHlslBase = 0;
 static int s_genHlslTotalHlsl = 53;   // 9组段(最小集23: core7+soft6+rip5+sway3+orn2)
 static int s_genHlslTotalPart = 38;   // 粒子段(最小集34: 无mesh对×2版本)
-static void genCompileProgress(int n) {
+// (#2424) GENFILE 行输出互斥 — 并行编译线程同时完成时防 cliPrint 交错
+static std::mutex s_genFileMx;
+static void genCompileNotify(int n, const char* label, const char* entry,
+                             const char* target, double ms, bool hit) {
   const bool ph = s_genHlslPhase != 0;
   const double base = ph ? 0.42 : 0.06;
   const double span = ph ? 0.10 : 0.36;
@@ -1372,6 +1378,15 @@ static void genCompileProgress(int n) {
   if (seg > total) seg = total;
   genwarm::genProgress(base + span * (double)seg / (double)total,
                        ph ? "particle_hlsl" : "hlsl", seg, total);
+  // (#2424) label 优先(源文件 rel / embed 合成标签), 空=entry 合成
+  {
+    std::lock_guard<std::mutex> lk(s_genFileMx);
+    const char* id = (label && label[0])
+                         ? label
+                         : ((entry && entry[0]) ? entry : "unknown");
+    cliPrint("GENFILE %s %s %.1f %s\n", id, target ? target : "",
+             ms > 0.0 ? ms : 0.0, hit ? "HIT" : "MISS");
+  }
 }
 
 
@@ -1997,39 +2012,28 @@ int main(int argc, char **argv) {
              genCore ? "core" : "full",
              outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
-    // (#2260→#2349) 并行编译: 组间并行(各域源文件集独立)+粒子域内部并行 —
-    // D3DCompile 纯CPU(d3dcompiler_47.dll线程安全)+落盘原子化后编译全程
-    // 无锁(#2349 ShBuild锁协议退役, 与运行期热重载同一路径); 驱动JIT不
-    // 即时收取(挂起登记, 段末 dx11FlushParallelJit 串行收取 #2217)。
-    dx11SetCompileProgressHook(genCompileProgress);   // (#2219) HLSL组段
+    // (#2424) 组内并行化: 各组 precompileShaders 内部经
+    // dx11PrecompileTasksParallel 并行(单池≤min(hw-1,8)线程满载)。旧版
+    // "9组各1线程、组内串行循环"的组间并行已无收益且线程超订(9×池),
+    // 改为顺序派发 — 每组串行收集+并行编译, 冷编译临界路径从"最慢组
+    // 串行总时长"降为"单条最慢编译"。
+    dx11SetCompileNotifyHook(genCompileNotify);   // (#2219/#2424) 编译段+泵期全程
     s_genHlslPhase = 0;
     // 默认全量(安装期必须全量预热, 安装后首跑零编译); =core 裁剪惰性集
     // (sky/ocean/oceanfft/contour — 仅调试用)。
     int nRender = 0, nSoft = 0, nRipple = 0, nSway = 0, nOrn = 0;
     int nSky = 0, nOcean = 0, nFft = 0, nContour = 0;
     {
-        std::thread thSoft([&] { nSoft = sbgpu::precompileShaders(); });
-        std::thread thRipple([&] { nRipple = dx11ripples::precompileShaders(); });
-        std::thread thSway([&] { nSway = dx11sway::precompileShaders(); });
-        std::thread thOrn([&] { nOrn = dx11orn::precompileShaders(); });
-        std::thread thSky, thOcean, thFft, thContour;
+        nRender = dx11PrecompileRenderShaders(genCore);
+        nSoft = sbgpu::precompileShaders();
+        nRipple = dx11ripples::precompileShaders();
+        nSway = dx11sway::precompileShaders();
+        nOrn = dx11orn::precompileShaders();
         if (!genCore) {
-            thSky = std::thread([&] { nSky = dx11sky::precompileShaders(); });
-            thOcean = std::thread([&] { nOcean = dx11ocean::precompileShaders(); });
-            thFft = std::thread([&] { nFft = dx11oceanfft::precompileShaders(); });
-            thContour =
-                std::thread([&] { nContour = contourGpu::precompileShaders(); });
-        }
-        nRender = dx11PrecompileRenderShaders(genCore);   // 主线程做render组
-        thSoft.join();
-        thRipple.join();
-        thSway.join();
-        thOrn.join();
-        if (!genCore) {
-            thSky.join();
-            thOcean.join();
-            thFft.join();
-            thContour.join();
+            nSky = dx11sky::precompileShaders();
+            nOcean = dx11ocean::precompileShaders();
+            nFft = dx11oceanfft::precompileShaders();
+            nContour = contourGpu::precompileShaders();
         }
     }
     double ms = (platformGetTime() - t0) * 1000.0;
@@ -2059,14 +2063,14 @@ int main(int argc, char **argv) {
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
     int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true,
-                                           /*injected=*/false);   // (#2349)
+                                            /*injected=*/false);   // (#2349)
     // gen编译段结束: 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁
-    // 互踢风险)。
+    // 互踢风险)。编译通知钩子保持注册 — 泵期注入重建的 GENFILE 照常上报
+    // (计数型 GENPROG 被 genProgress 单调保护丢弃, 无害)。
     int nPendingJit = dx11FlushParallelJit();
     if (nPendingJit > 0)
         cliPrint("Parallel compile done, driver JIT flushed: %d entries\n",
                  nPendingJit);
-    dx11SetCompileProgressHook(nullptr);   // (#2219) 编译段结束 — 泵期走阶段进度
     // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
     // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
     int chainRv = genwarm::particleChain();
@@ -2118,10 +2122,9 @@ int main(int argc, char **argv) {
     s_genHlslPhase = 1;   // (#2219) 本开关=仅粒子域段
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, 38);
-    dx11SetCompileProgressHook(genCompileProgress);
+    dx11SetCompileNotifyHook(genCompileNotify);
     int partRv = fccPrecompileParticleHlsl(false, true,
-                                           /*injected=*/false);   // (#2349)
-    dx11SetCompileProgressHook(nullptr);
+                                            /*injected=*/false);   // (#2349)
     int chainRv = genwarm::particleChain();
     genwarm::finish();
     // (#2235) 同 --gen-shader-cache: 自校验+不完备不打done+退出码4(增量重试语义)

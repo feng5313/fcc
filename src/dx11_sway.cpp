@@ -880,21 +880,25 @@ bool captureScene(int cpX, int cpY, int cpW, int cpH) {
 }
 
 int precompileShadersImpl() {
-    struct Item { const char* src; const char* target; const char* entry; };
+    // (#2424) 组内并行: 串行收集任务→并行编译(标签=文件rel/embed合成名)
+    struct Item { const char* src; const char* target; const char* entry; const char* label; };
     const Item items[] = {
-        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "main"},
-        {kPSSway(), "ps_5_0", "main"},
-        {kPSSway(), "cs_5_0", "csSwaySolver"},   // 弹簧积分器预热
+        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "main", "hlsl/ripples/vs_top_left.hlsl"},
+        {kPSSway(), "ps_5_0", "main", "embed:sway/ps_sway"},
+        {kPSSway(), "cs_5_0", "csSwaySolver", "embed:sway/cs_sway_solver"},   // 弹簧积分器预热
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(sizeof(items) / sizeof(items[0]));
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (it.src && dx11CompileShader(it.src, it.entry, it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        if (!it.src) continue;
+        Dx11ShTask t;
+        t.src = it.src;
+        t.entry = it.entry;
+        t.target = it.target;
+        t.label = it.label;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 } // namespace

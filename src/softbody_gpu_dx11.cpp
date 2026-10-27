@@ -338,18 +338,25 @@ bool initGPU() {
 }
 
 int precompileShaders() {
-  // 只走 dx11CompileShader 写磁盘缓存，不 CreateComputeShader（安装/编译期可用）
+  // (#2424) 组内并行: 串行收集任务→并行编译。标签=embed 合成名
+  // (GENFILE 文件级上报)。只写磁盘缓存, 不 CreateComputeShader(安装/编译期可用)
   static const char* kSrcs[] = {kCS_Verlet(), kCS_PBD(), kCS_Render(), kCS_RenderBilinear(),
                                 kCS_BindRigidAccum(), kCS_BindRigidApply()};
-  int ok = 0;
-  for (const char* src : kSrcs) {
-    ID3DBlob* blob = nullptr;
-    if (dx11CompileShader(src, "main", "cs_5_0", &blob) && blob) {
-      ++ok;
-      blob->Release();
-    }
+  static const char* kLabels[] = {
+      "embed:softbody/cs_verlet", "embed:softbody/cs_pbd",
+      "embed:softbody/cs_render", "embed:softbody/cs_render_bilinear",
+      "embed:softbody/cs_bind_rigid_accum", "embed:softbody/cs_bind_rigid_apply"};
+  std::vector<Dx11ShTask> tasks;
+  tasks.reserve(6);
+  for (int i = 0; i < 6; i++) {
+    Dx11ShTask t;
+    t.src = kSrcs[i];
+    t.entry = "main";
+    t.target = "cs_5_0";
+    t.label = kLabels[i];
+    tasks.push_back(std::move(t));
   }
-  return ok;
+  return dx11PrecompileTasksParallel(tasks);
 }
 
 // ============================================================================

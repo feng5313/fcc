@@ -3453,6 +3453,12 @@ static void collectSearchDirs(std::vector<std::string>& dirs) {
         addUnique(s_shaderCacheWriteDir);
     std::string bundled;
     if (getBundledCacheDir(bundled)) addUnique(bundled);
+    // (#2424) 额外搜索目录(环境变量 FCC_SHADER_CACHE_EXTRA_SEARCH, 一次性
+    // getenv): 安装器把安装程序 GUI 会话(特效运行)的临时缓存目录传给 gen
+    // 子进程 — 会话期间已编条目直接 HIT, 消除"会话编一遍、gen 再编一遍"
+    // 的重复编译。未设置=零行为变化。
+    static const char* s_extra = getenv("FCC_SHADER_CACHE_EXTRA_SEARCH");
+    if (s_extra && s_extra[0]) addUnique(s_extra);
 }
 
 static void collectWriteDirs(std::vector<std::string>& dirs) {
@@ -3561,17 +3567,27 @@ const char* dx11WarmSlowList() {
     return s_warmSlowList.c_str();
 }
 
-// (#2219) gen 安装期编译进度钩子: 仅 --gen-shader-cache 子进程注册,
+// (#2219/#2424) gen 安装期编译通知钩子: 仅 --gen-shader-cache 子进程注册,
 // 运行期恒 nullptr = 零开销零行为变化(原子读+分支)。
 static std::atomic<int> s_shCompiledTotal{0};
-static std::atomic<void (*)(int)> s_compileProgressCb{nullptr};
-static void notifyCompileProgress() {
-    void (*cb)(int) = s_compileProgressCb.load(std::memory_order_relaxed);
+static std::atomic<void (*)(int, const char*, const char*, const char*, double,
+                            bool)>
+    s_compileNotifyCb{nullptr};
+// (#2424) 线程编译标签 — 批量编译方(组循环/并行helper任务)设置, 随通知
+// 上报供安装 UI 显示正在处理的 shader 文件; thread_local 并行编译互不串扰。
+static thread_local const char* t_shLabel = nullptr;
+void dx11SetCompileLabel(const char* label) { t_shLabel = label; }
+static void notifyCompileProgress(const char* entry, const char* target,
+                                  double ms, bool hit) {
+    void (*cb)(int, const char*, const char*, const char*, double, bool) =
+        s_compileNotifyCb.load(std::memory_order_relaxed);
     if (!cb) return;
-    cb(s_shCompiledTotal.fetch_add(1, std::memory_order_relaxed) + 1);
+    int n = s_shCompiledTotal.fetch_add(1, std::memory_order_relaxed) + 1;
+    cb(n, t_shLabel, entry, target, ms, hit);
 }
-void dx11SetCompileProgressHook(void (*cb)(int totalCompiled)) {
-    s_compileProgressCb.store(cb, std::memory_order_relaxed);
+void dx11SetCompileNotifyHook(void (*cb)(int, const char*, const char*,
+                                         const char*, double, bool)) {
+    s_compileNotifyCb.store(cb, std::memory_order_relaxed);
 }
 int dx11CompileProgressCount() {
     return s_shCompiledTotal.load(std::memory_order_relaxed);
@@ -3884,6 +3900,8 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // 并行编译强制串行化, 且等锁10s超时=失败→dirty保留→冷却重派→重试
     // 风暴(实测每15s一轮持续数小时); 驱动JIT并发风险(Create*互踢)由
     // "Create* 归 owner 主线程 adopt"铁律单独覆盖, 与编译无锁化无关。
+    // (#2424) 本条耗时全程计时(磁盘装载+编译+落盘), GENFILE 上报用
+    const double tAll0 = platformGetTime();
     bool loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
     srcDumpRecord(src, srcLen, entry, target, flags, h, loadedFromCache);
     if (loadedFromCache) {
@@ -3891,7 +3909,9 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         if (s_shaderCacheWriteDir.empty()) {   // 非gen: 命中即用
             std::lock_guard<std::mutex> lk(s_lastErrMtx);
             s_lastShaderError.clear();   // 成功(缓存命中)清空
-            notifyCompileProgress();     // (#2219) 计数在 return 前
+            notifyCompileProgress(entry, target,
+                                  (platformGetTime() - tAll0) * 1000.0,
+                                  true);   // (#2219) 计数在 return 前
             return true;
         }
         // gen搬运模式: 命中后仍落盘显式目录(下方写盘段)
@@ -3965,7 +3985,8 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     if (s_warmMode.load(std::memory_order_relaxed))
         collectPendingJit(h, target, *outBlob);
 
-    notifyCompileProgress();   // (#2219) gen 进度: 编译出口计数(主路径)
+    notifyCompileProgress(entry, target, (platformGetTime() - tAll0) * 1000.0,
+                          loadedFromCache);   // (#2219) gen 进度: 编译出口计数(主路径)
     return true;
 }
 
@@ -4004,6 +4025,7 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
             size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= tasks.size()) return;
             auto& t = tasks[i];
+            dx11SetCompileLabel(t.label);   // (#2424) 任务标签→GENFILE 上报
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                                      &blobs[i],
                                      t.macros.empty() ? nullptr : &t.macros[0],
@@ -4023,11 +4045,38 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
     for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
     worker();   // 调用线程也参与
     for (auto& t : ths) t.join();
+    dx11SetCompileLabel(nullptr);   // 清标签(线程复用防串扰)
     if (failed.load(std::memory_order_relaxed) != 0) {
         std::lock_guard<std::mutex> lk(s_lastErrMtx);
         s_lastShaderError = firstFailErr;   // 写回首个失败详情(计数不重复)
     }
     return failed.load(std::memory_order_relaxed) == 0;
+}
+
+// (#2424) 组预编译并行辅助 — 各 precompileShaders 组内串行循环的统一并行
+// 替代: 串行构建任务(含源码快照/label)后并行编译+释放 blob, 返回成功条数。
+// 组内并行后, gen 主流程的 9 组可顺序派发(单池≤min(hw-1,8)线程满载,
+// 无组间线程超订), 临界路径=单条最慢编译而非最慢组串行总时长。
+int dx11PrecompileTasksParallel(std::vector<Dx11ShTask>& tasks) {
+    // 空源/空入口条目过滤(与旧组循环 `if (!src) continue` 同语义)
+    std::vector<Dx11ShTask> live;
+    live.reserve(tasks.size());
+    for (auto& t : tasks) {
+        if (t.src.empty() || !t.entry || !t.entry[0] || !t.target ||
+            !t.target[0])
+            continue;
+        live.push_back(std::move(t));
+    }
+    std::vector<ID3DBlob*> blobs;
+    dx11CompileShadersParallel(live, blobs);
+    int ok = 0;
+    for (size_t i = 0; i < blobs.size(); i++) {
+        if (blobs[i]) {
+            ++ok;
+            blobs[i]->Release();
+        }
+    }
+    return ok;
 }
 
 #endif // FCC_USE_DX11

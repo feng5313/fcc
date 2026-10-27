@@ -395,27 +395,30 @@ void releaseShaders() {
 }
 
 int precompileShadersImpl() {
-    struct Item { const char* src; const char* target; };
+    // (#2424) 组内并行: 串行收集任务→并行编译(标签=embed 合成名)
+    struct Item { const char* src; const char* target; const char* label; };
     const Item items[] = {
-        {kVSTopLeft(), "vs_5_0"},
-        {kPSDrop(), "ps_5_0"},
-        {kPSUpdate(), "ps_5_0"},
-        {kPSRender(), "ps_5_0"},
+        {kVSTopLeft(), "vs_5_0", "embed:ripples/vs_top_left"},
+        {kPSDrop(), "ps_5_0", "embed:ripples/ps_drop"},
+        {kPSUpdate(), "ps_5_0", "embed:ripples/ps_update"},
+        {kPSRender(), "ps_5_0", "embed:ripples/ps_render"},
         // (#2235) ps_copy=跳帧扭曲缓存blit — ensureShaders五件套之一,
         // gen漏编则水波节流首帧现场编译(首跑冷编残留项, 同键补齐)
-        {kPSCopy(), "ps_5_0"},
+        {kPSCopy(), "ps_5_0", "embed:ripples/ps_copy"},
         // (#2419) ps_wind=风微波烘焙 — 六件套之一
-        {kPSWind(), "ps_5_0"},
+        {kPSWind(), "ps_5_0", "embed:ripples/ps_wind"},
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(sizeof(items) / sizeof(items[0]));
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        t.src = it.src;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.label;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 bool ensureShaders() {

@@ -15,10 +15,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>   // 安装器shader预编译失败摘要读文件(std::ostringstream)
@@ -440,8 +442,16 @@ std::string makeInstaller(const std::string& targetPath,
     // 2a. 自身尾部文件(安装版): 全部纳入, 尾部优先(与磁盘同名时去重保留尾部)
     //     — share/* 分享挂载旧数据剔除不透传(#2410: 分享数据以本次制作为准,
     //       重新打包安装程序产出干净安装包)
+    //     — install_timing.bin(#2424) 单独择优(见 2t), 不在此直接透传
+    PackItem tailTiming;
+    bool hasTailTiming = false;
     for (const auto& e : s.entries) {
         if (isShareEntryName(e.name)) continue;
+        if (e.name == "install_timing.bin") {
+            tailTiming = {e.name, true, fs::path(), e.offset, e.size};
+            hasTailTiming = true;
+            continue;
+        }
         items.push_back({e.name, true, fs::path(), e.offset, e.size});
     }
     // 2z. 追加注入条目(#2410 制作分享程序): 内存字节(share/manifest.json、
@@ -711,6 +721,57 @@ std::string makeInstaller(const std::string& targetPath,
             items.push_back({name, false, path, 0, 0});
         }
     }
+
+    // 2t. (#2424/#11420) 耗时记录条目 install_timing.bin 择优注入:
+    //     已安装布局: 上方 sweep 已自动收集 exe 目录副本(用户机最可靠,
+    //       同名去重规则保留磁盘版 — 分享程序/重打包即"再次打包之")
+    //     开发树/安装程序版: 从 %TEMP%\fcc_installer\install_timing.bin
+    //       注入(构建机实测); 尾部旧条目时间戳更新则透传旧条目
+    {
+        // 二进制头时间戳(offset16, u64 LE); 非法返回 0
+        auto timingStampMs = [](const uint8_t* b, size_t n) -> uint64_t {
+            if (n < 25 || memcmp(b, kInstTimingMagic, 8) != 0) return 0;
+            uint64_t v = 0;
+            for (int i = 0; i < 8; i++) v |= (uint64_t)b[16 + i] << (8 * i);
+            return v;
+        };
+        std::vector<uint8_t> localBin;
+        uint64_t localStamp = 0;
+        wchar_t wtT[MAX_PATH];
+        DWORD tnT = GetTempPathW(MAX_PATH, wtT);
+        if (tnT > 0 && tnT < MAX_PATH) {
+            std::ifstream tf(fs::path(wtT) / L"fcc_installer" /
+                                 L"install_timing.bin",
+                             std::ios::binary);
+            if (tf) {
+                tf.seekg(0, std::ios::end);
+                auto sz = tf.tellg();
+                if (sz >= 25 && sz < (std::streamoff)(1 << 20)) {
+                    tf.seekg(0);
+                    localBin.resize((size_t)sz);
+                    tf.read((char*)localBin.data(), (std::streamsize)sz);
+                    localStamp = timingStampMs(localBin.data(), localBin.size());
+                    if (!localStamp) localBin.clear();
+                }
+            }
+        }
+        uint64_t tailStamp = 0;
+        if (hasTailTiming && tailTiming.tailSize >= 25 &&
+            tailTiming.tailOffset + 25 <= s.payload.size())
+            tailStamp = timingStampMs(
+                s.payload.data() + (size_t)tailTiming.tailOffset, 25);
+        if (localStamp > tailStamp) {
+            PackItem it;
+            it.name = "install_timing.bin";
+            it.memData = std::move(localBin);
+            items.push_back(std::move(it));
+            dbgPrint("[selfinst] 打包耗时记录: 注入本机最新记录 (%llu)\n",
+                     (unsigned long long)localStamp);
+        } else if (hasTailTiming) {
+            items.push_back(std::move(tailTiming));   // 尾部旧条目透传
+        }
+    }
+
     // 排序+去重(同名: 尾部条目排在磁盘前 → unique 保留尾部版本)
     std::stable_sort(items.begin(), items.end(),
                      [](const PackItem& a, const PackItem& b) {

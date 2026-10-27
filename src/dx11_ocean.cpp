@@ -616,28 +616,32 @@ void kickBgCompile() {
 
 
 int precompileShaders() {
-    struct Item { const char* src; const char* target; };
+    // (#2424) 组内并行: 串行收集任务→并行编译(文件源标签=rel 路径,
+    // 内嵌源标签=embed 合成名)
+    struct Item { const char* src; const char* target; const char* label; };
     const Item items[] = {
-        {kVS(), "vs_5_0"},
-        {kPSOcean(), "ps_5_0"},
+        {kVS(), "vs_5_0", "embed:ocean/vs"},
+        {kPSOcean(), "ps_5_0", "embed:ocean/ps_ocean"},
         // #2180 网格几何 pass (风主钦定方案B) — grid 模块运行期热重载链编译,
         // 安装期同批预编磁盘缓存 (同键命中)
-        {shaderMgr::getSource("hlsl/ocean/vs_ocean_grid.hlsl", "ocean"), "vs_5_0"},
-        {shaderMgr::getSource("hlsl/ocean/ps_ocean_grid.hlsl", "ocean"), "ps_5_0"},
+        {shaderMgr::getSource("hlsl/ocean/vs_ocean_grid.hlsl", "ocean"), "vs_5_0", "hlsl/ocean/vs_ocean_grid.hlsl"},
+        {shaderMgr::getSource("hlsl/ocean/ps_ocean_grid.hlsl", "ocean"), "ps_5_0", "hlsl/ocean/ps_ocean_grid.hlsl"},
         // #10284 波面信息图
-        {kPSOceanSurface(), "ps_5_0"},
+        {kPSOceanSurface(), "ps_5_0", "embed:ocean/ps_ocean_surface"},
         // #2281 I4 中档1/4分辨率上采样
-        {kPSOceanUp(), "ps_5_0"},
+        {kPSOceanUp(), "ps_5_0", "embed:ocean/ps_ocean_up"},
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(sizeof(items) / sizeof(items[0]));
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        t.src = it.src;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.label;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 void warmUpForFirstFrame() {
