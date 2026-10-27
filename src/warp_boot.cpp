@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <atomic>
+#include <vector>
 
 #include "log.h"
 #include "config.h"      // shadowBlur/shadowSpread — WARP期间窗口Rgn边距
@@ -89,18 +90,22 @@ static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
 
 // src(RGBA top-down) → dst(fbW×fbH 预乘BGRA top-down) 任意目标矩形版:
 // 图片双线性缩放到 [x0,y0,x0+dispW,y0+dispH)(自动裁剪到屏内), 矩形外不写
-// (调用方负责清底)。WARP期交互重合成与首帧居中合成共用。
+// (调用方负责清底)。rowB/rowE=目标矩形内相对行范围(并行条带用, 默认全部)。
+// WARP期交互重合成与首帧居中合成共用。
 static void compositeAt(const stbi_uc* src, int iw, int ih,
                          uint8_t* dst, size_t dstStride,
-                         int fbW, int fbH, int x0, int y0, int dispW, int dispH) {
+                         int fbW, int fbH, int x0, int y0, int dispW, int dispH,
+                         int rowB = 0, int rowE = 0x7FFFFFFF) {
     if (dispW < 1 || dispH < 1) return;
     if (x0 < 0) { dispW += x0; x0 = 0; }
     if (y0 < 0) { dispH += y0; y0 = 0; }
     if (x0 + dispW > fbW)  dispW = fbW - x0;
     if (y0 + dispH > fbH)  dispH = fbH - y0;
     if (dispW < 1 || dispH < 1) return;
+    if (rowB < 0) rowB = 0;
+    if (rowE > dispH) rowE = dispH;
     const float sx = (float)iw / dispW, sy = (float)ih / dispH;
-    for (int y = 0; y < dispH; y++) {
+    for (int y = rowB; y < rowE; y++) {
         float fy = (y + 0.5f) * sy - 0.5f;
         int y1 = (int)fy;
         float ty = fy - y1;
@@ -150,11 +155,14 @@ static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
 // 旋转合成(WARP期交互): 图片缩放到(dispW×dispH)绕中心(cx,cy)旋转rotRad,
 // 目标矩形=旋转外接AABB(viewer渲染同款 bbHalf=|c|·hw+|s|·hh), 逐目标像素
 // 逆旋转映射回源图双线性采样; AABB外不写(调用方清底)。
+// gRowB/gRowE=屏幕全局行范围(并行条带用, 默认全部)。
 static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
                                uint8_t* dst, size_t dstStride,
                                int fbW, int fbH,
                                float cx, float cy,
-                               float dispW, float dispH, float rotRad) {
+                               float dispW, float dispH, float rotRad,
+                               int gRowB = -0x7FFFFFFF,
+                               int gRowE = 0x7FFFFFFF) {
     if (dispW < 1 || dispH < 1) return;
     float hw = dispW * 0.5f, hh = dispH * 0.5f;
     float c = cosf(rotRad), s = sinf(rotRad);
@@ -165,6 +173,8 @@ static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
     if (X0 < 0) X0 = 0;  if (Y0 < 0) Y0 = 0;
     if (X1 > fbW) X1 = fbW;
     if (Y1 > fbH) Y1 = fbH;
+    if (gRowB > Y0) Y0 = gRowB;
+    if (gRowE < Y1) Y1 = gRowE;
     if (X1 <= X0 || Y1 <= Y0) return;
     // 逆旋转矩阵 R(-rot): [c s; -s c] (y-down顺时针正与viewer渲染一致)
     const float kx = iw / dispW, ky = ih / dispH;
@@ -612,16 +622,47 @@ void pumpFrame() {
     D3D11_MAPPED_SUBRESOURCE mr = {};
     if (FAILED(s.warpCtx->Map(s.composed, 0, D3D11_MAP_WRITE, 0, &mr)))
         return;
-    memset(mr.pData, 0, mr.RowPitch * (size_t)s.fitH);   // 清底(旧图擦除)
-    if (fabsf(s.userRot) < 0.01f) {
+    // (#2345闪烁) 并行条带: 4K大图单线程清底+合成80-150ms → 交互跟随
+    // ~10fps阶梯跳变(用户感知闪烁)。8条带并行(EPYC) → ~10ms/帧 60fps跟手。
+    {
+        const int kThreads = 8;
+        auto tComp0 = std::chrono::steady_clock::now();   // #2345耗时验证
+        int rows = (s.fitH + kThreads - 1) / kThreads;
         int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
-        int x0 = (int)(cx - dispW * 0.5f), y0 = (int)(cy - dispH * 0.5f);
-        compositeAt(s.imgPixels, s.imgW, s.imgH, (uint8_t*)mr.pData, mr.RowPitch,
-                    s.fitW, s.fitH, x0, y0, dw, dh);
-    } else {
-        compositeRotatedAt(s.imgPixels, s.imgW, s.imgH, (uint8_t*)mr.pData,
-                           mr.RowPitch, s.fitW, s.fitH, cx, cy, dispW, dispH,
-                           s.userRot * 3.14159265f / 180.0f);
+        int ix0 = (int)(cx - dispW * 0.5f), iy0 = (int)(cy - dispH * 0.5f);
+        float rotRad = s.userRot * 3.14159265f / 180.0f;
+        stbi_uc* px = s.imgPixels;
+        int iw = s.imgW, ih = s.imgH, fbW = s.fitW, fbH = s.fitH;
+        size_t stride = mr.RowPitch;
+        uint8_t* base = (uint8_t*)mr.pData;
+        std::vector<std::thread> pool;
+        pool.reserve(kThreads);
+        for (int t = 0; t < kThreads; t++) {
+            int yb = t * rows, ye = yb + rows;
+            if (yb >= fbH) break;
+            if (ye > fbH) ye = fbH;
+            pool.emplace_back([=]() {
+                memset(base + (size_t)yb * stride, 0,
+                       stride * (size_t)(ye - yb));       // 条带清底
+                if (fabsf(rotRad) < 0.01f) {
+                    // 条带全局行[yb,ye) → 目标矩形相对行[yb-iy0, ye-iy0)
+                    compositeAt(px, iw, ih, base, stride, fbW, fbH,
+                                ix0, iy0, dw, dh, yb - iy0, ye - iy0);
+                } else {
+                    compositeRotatedAt(px, iw, ih, base, stride, fbW, fbH,
+                                       cx, cy, dispW, dispH, rotRad, yb, ye);
+                }
+            });
+        }
+        for (auto& th : pool) th.join();
+        static int s_compLogN = 0;   // #2345临时: 并行合成耗时验证
+        if (s_compLogN < 5) {
+            s_compLogN++;
+            double ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - tComp0).count();
+            dbgPrint("[warpboot] 并行重合成%d线程 %.1fms (%dx%d)\n",
+                     (int)pool.size(), ms, s.fitW, s.fitH);
+        }
     }
     s.warpCtx->Unmap(s.composed, 0);
     ID3D11Texture2D* bb = nullptr;
