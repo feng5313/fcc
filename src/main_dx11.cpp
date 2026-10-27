@@ -6528,27 +6528,16 @@ int main(int argc, char **argv) {
           float ab = particles::g_particleSystem->envAmbientB();
           rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
         }
-        // 风生微波: 环境风(风力/风向/湍流) + 微风 + 声浪 合成 → 定向毛细波
-        // 通道量级各异: 面板风 0~30 m/s; 微风 ~0.1N; 声浪 ~1e-4N
+        // 风生微波: 微风 + 声浪 合成 → 定向毛细波
+        // (粒子面板风已废除 — 水波风统一全局; 湍流起底=全局湍流(微风面板))
+        // 通道量级各异: 微风 ~0.1N; 声浪 ~1e-4N
         // (softbody/airwave 各自衰减包络), 分别归一后矢量叠加, 微波幅值 tanh 饱和
         {
           float wx = 0.0f, wy = 0.0f;   // 合成风矢量 (图片UV空间: +u=右, +v=下)
-          float effTurb = 0.0f;         // 合成湍流 (面板湍流 + 微风/声浪贡献)
+          float effTurb = g_config.windTurbulence; // 全局湍流 + 微风/声浪贡献
           bool hasWind = false;
-          // 1) 面板环境风 (优先水波slot自身的per-slot风)
-          if (particles::g_particleUI &&
-              particles::g_particleUI->getRippleSlotWind(wx, wy, effTurb)) {
-            // slot风世界 +Y=上; 图片UV +v=下 → Y 取反
-            wy = -wy;
-            hasWind = (wx != 0.0f || wy != 0.0f);
-          }
-          if (!hasWind) {
-            // 无水波slot时不回退全局env_ (面板风per-slot,
-            // env_.windBase恒0 — 粒子面板没有全局参数)
-            effTurb = 0.0f;
-          }
-          // 2) 微风 (breeze): 量级 ~0.1N → ×10 归一后 tanh; 按 微风系数 影响强度
-          // 3) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
+          // 1) 微风 (breeze): 量级 ~0.1N → ×10 归一后 tanh; 按 微风系数 影响强度
+          // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
           //    同时作为阵风 gustAmp → 波浪移动加速+幅度增强
           {
             float bx = getBreezeForceX(), by = getBreezeForceY();

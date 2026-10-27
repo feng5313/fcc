@@ -2122,7 +2122,7 @@ void ParticleSystem::uploadEmitterData() {
         float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=vfxF(昆虫飞行速度倍率/火焰喷射方向角)
         float extraParams[4];  // x=rotSpeed(飞鸟=emitPositionMode), y=windFactor, z=锁变体, w=typeBase
         float dirCone[4];      // xyz=dir, w=coneAngleRad
-        float windEnv[4];      // per-emitter 风: x=windBaseX, y=windBaseY, z=windTurbulence, w=复用槽
+        float windEnv[4];      // per-emitter 风: x=extWindX, y=extWindY(外部注入), z=全局湍流, w=复用槽
         float lightParams[4];  // per-emitter 光照: x=roll, y=pitch, z=strength, w=ambientCoef
         float anisoParams[4];  // per-emitter 各向异性: x=R, y=G, z=B, w=strength
         float normalWind[4];   // per-emitter 法线+风: x=normalMapOn, y=normalStrength, z=breeze, w=airwave
@@ -2376,10 +2376,11 @@ void ParticleSystem::uploadEmitterData() {
         // coneAngle始终上传 — shape控制发射位置分布, coneAngle控制速度方向扩散
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
 
-        // per-emitter 风场(NaN哨兵=未设置→0; 语义见GL版注释)
-        g.windEnv[0] = std::isnan(em.windBaseX) ? 0.0f : em.windBaseX;
-        g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
-        g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
+        // windEnv槽: xy=外部注入风(天气云风/RPC; 普通粒子恒0 — 粒子面板风
+        // 已废除, 受风统一=全局微风/声浪通道), z=全局湍流(微风面板参数)
+        g.windEnv[0] = em.extWindX;
+        g.windEnv[1] = em.extWindY;
+        g.windEnv[2] = env_.globalTurb;
         // windEnv.w 按类型复用(鱼群=编队1.0 / 雪雹=翻滚1.0 / 叶族=出生模式 /
         // 其他=星尘开关; 详见GL版注释)
         if (em.type == (int)ParticleType::Fish)
@@ -2976,9 +2977,12 @@ void ParticleSystem::update(float dt) {
     if (!gpu_->csPhysics) return;
 
     dxb::EnvParams envU = {};
-    // 全局面板风消灭 — uWindBase恒0 (越界/无归属粒子回退=无风;
-    // 正常粒子走per-emitter emitters[em].windEnv)
-    envU.uWindBase = {0, 0, 0, 0};
+    // 全局风消灭旧面板风 — uWindBase恒0 (越界/无归属粒子回退=无风),
+    // w=全局湍流(越界粒子湍流噪声同全局);
+    // 正常粒子走per-emitter emitters[em].windEnv(外部注入+全局湍流)
+    envU.uWindBase = {0, 0, 0, env_.globalTurb};
+    // 全局风: xy=等效向量(形态学消费: 纸折态等), z=全局湍流
+    envU.uGlobalWind = {env_.globalWindX, env_.globalWindY, env_.globalTurb, 0};
     envU.uWindParams = {env_.windScale, env_.windTimeScale, env_.time,
                         env_.viewScale};   // 图片缩放比 → CS 绕pivot变换粒子
     envU.uViewScale2 = {env_.viewScaleY, 0, 0, 0};   // RT高比例独立跟随
@@ -3564,6 +3568,8 @@ void ParticleSystem::update(float dt) {
         }
         ep.uOceanAlignA = {oceanAlignA_[0], oceanAlignA_[1], oceanAlignA_[2], oceanAlignA_[3]};
         ep.uOceanAlignB = {oceanAlignB_[0], oceanAlignB_[1], oceanAlignB_[2], oceanAlignB_[3]};
+        // 全局风(叶族出生漂移/逆风侧图外出生方向源; 粒子面板风已废除)
+        ep.uGlobalWind = {env_.globalWindX, env_.globalWindY, env_.globalTurb, 0};
         memcpy(ep.uTexBase, tt.texBase, sizeof(ep.uTexBase));
         memcpy(ep.uBehaviorAlias, tt.behaviorAlias, sizeof(ep.uBehaviorAlias));
         memcpy(ep.uTypeVariantCount, tt.variantCount, sizeof(ep.uTypeVariantCount));

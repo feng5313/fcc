@@ -27,12 +27,10 @@ if(type==3u && fvidx==0){
     float p2N = pow(max(0.0, sin(uTime * 0.23 * fqN + phN * 2.1)), 6.0) * 0.85;
     float p3N = pow(max(0.0, sin(uTime * 0.71 * fqN + phN * 3.3)), 7.0) * 0.7;
     float pulseN = max(p1N, max(p2N, p3N));
-    // 发射器面板风增强(VS直读emitters SSBO): 大风→折态驻留加深
+    // 风强度归一(粒子面板风废除 → 全局风等效向量: 微风+声浪换算0~16)
     float wStrN = 0.0;
     // 宿主t0=Pool128结构化SRV(stride128) → 池读取一律pdF访问器
-    int emIdN = (int)pdF(base + 21);
-    if(emIdN >= 0 && emIdN < uEmitterWindCount)
-        wStrN = clamp(length(emitters[emIdN].windEnv.xy) / 14.0, 0.0, 1.0);
+    wStrN = clamp(length(uGlobalWind) / 14.0, 0.0, 1.0);
     // ★v10解锁展开(风主#8501"只会折叠不会展开"根因): 旧driveN含动压加法项
     //   (+0.45*|pVel|/700) = 折态→快坠→动压恒≥0.3 → drive永不回落 → 永不展开
     //   的正反馈锁死! v10: driveN=pulse+基线+面板风(风驱动折起, 无坠速锁死);

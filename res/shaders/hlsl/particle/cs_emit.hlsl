@@ -70,6 +70,9 @@ cbuffer EmitParams : register(b1)
                             //      uBirdGridB.w同源; bioBuf单UAV直读)
     float4 uBirdGridEmOrg;  // r68   #2327 v17: xyz=鸟格盒下角(与physics
                             //      uBirdGridB.xyz同源), w=格步px(与uBirdGridA.w同源)
+    float4 uGlobalWind;     // r66   全局风(粒子面板风废除): xy=等效向量
+                            //      (微风+声浪换算; 叶族出生漂移/逆风侧图外
+                            //      出生方向源), z=全局湍流
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {
@@ -610,7 +613,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
                 // 0=全图 1=顶部 2=底部 3=逆风侧 5=全屏(FS系统)
                 float dragKL = 0.1 * lerp(0.3, 0.7, rnd());   // 翻转姿态采样
                 float vTermL = sqrt(980.0 / dragKL);         // 终端坠速px/s
-                float2 wAccL = e.windEnv.xy * (100.0 * max(e.extraParams.y, 0.0));
+                // 全局风等效向量(面板风废除): 出生漂移速度=风加速度积分
+                float2 wAccL = uGlobalWind.xy * (100.0 * max(e.extraParams.y, 0.0));
                 float2 vDriftL = sign(wAccL) * sqrt(abs(wAccL) / dragKL);
                 uint modeL = uint(max(e.windEnv.w, 0.0) + 0.5);
                 if(modeL == 4u) continue;   // 固定位置: 用户构图意图, 不反推
@@ -633,7 +637,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
                     // 逆风侧: 出生=风的来向侧图外(视野外), 漂移入图命中目标;
                     // 出生深度封顶寿命内可达距离(防半路死图外), 风弱退化图内
                     float wxL = (abs(vDriftL.x) > 0.5) ? sign(vDriftL.x)
-                              : (abs(e.windEnv.x) > 1e-4) ? sign(e.windEnv.x) : 0.0;
+                              : (abs(uGlobalWind.x) > 1e-4) ? sign(uGlobalWind.x) : 0.0;
                     float outW = uFishMaskRect.z + 30.0
                                + rnd() * uFishMaskRect.z * 0.55;   // 图外带
                     float tLife = max(e.lifeParams.x * 0.8, 0.5);   // 寿命约束

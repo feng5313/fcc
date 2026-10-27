@@ -688,6 +688,43 @@ void ParticleUI::rebuildAllEmitters() {
   }
 }
 
+// ── 全局风状态 (微风+声浪合成; 粒子面板风废除后的统一风源) ──
+// 风向角缓存(度): 风停保持上次值 — 发射域逆风扩展/鱼洄游方向需要稳定方向
+static float s_globalWindDirDeg = 0.0f;
+
+// 合成全局风等效向量写入env + 更新风向角缓存 (主系统/FS系统每帧调用;
+// scale: FS系统=RT缩放k(风力=加速度与位置同域), 主系统=1)
+// 等效换算对齐 sway树摆/水波风生微波: 微风~0.1N→tanh(×10)×6,
+// 声浪~1e-4N→tanh(×2.5)×10 (满档≈6/10, 与旧面板风0~30同数量级)
+static void updateGlobalWindEnv(Environment &env, float scale) {
+  // 微风力 (breeze包络通道) + 声浪力 (direct+cloth)
+  float bx = getBreezeForceX(), by = getBreezeForceY();
+  float ax = getDirectWindForceX() + getClothWindForceX();
+  float ay = getDirectWindForceY() + getClothWindForceY();
+  float bMag = sqrtf(bx * bx + by * by);
+  float aMag = sqrtf(ax * ax + ay * ay);
+  float bN = (bMag > 1e-7f) ? tanhf(bMag * 10.0f) : 0.0f;
+  float aN = (aMag > 1e-7f) ? tanhf(aMag * 2.5f) : 0.0f;
+  float wxB = (bMag > 1e-7f) ? bx / bMag * bN * 6.0f : 0.0f;
+  float wyB = (bMag > 1e-7f) ? by / bMag * bN * 6.0f : 0.0f;
+  float wxA = (aMag > 1e-7f) ? ax / aMag * aN * 10.0f : 0.0f;
+  float wyA = (aMag > 1e-7f) ? ay / aMag * aN * 10.0f : 0.0f;
+  // 物理空间(+Y=下) → 粒子世界(+Y=上): Y翻转
+  env.globalWindX = (wxB + wxA) * scale;
+  env.globalWindY = -(wyB + wyA) * scale;
+  env.globalTurb = g_config.windTurbulence;
+  env.globalWindDirDeg = s_globalWindDirDeg;
+  // 风向角(0=上顺时针, 向量=(sinθ,cosθ)): 足够风才更新(风停保持; 与scale无关)
+  float wx = wxB + wxA, wy = -(wyB + wyA);
+  if (sqrtf(wx * wx + wy * wy) > 0.05f) {
+    float deg = atan2f(wx, wy) * (180.0f / 3.14159265f);
+    if (deg < 0.0f)
+      deg += 360.0f;
+    s_globalWindDirDeg = deg;
+    env.globalWindDirDeg = deg;
+  }
+}
+
 void ParticleUI::setupEnvironment() {
   if (!g_particleSystem)
     return;   // 半初始化窗口防御(applySettingsList已守卫,双保险)
@@ -710,10 +747,8 @@ void ParticleUI::setupEnvironment() {
   env.boundMaxY = screenH_ * 0.5f + margY;
   env.boundMinZ = -500;
   env.boundMaxZ = 500;
-  // 粒子面板无全局参数! 面板风力/湍流只写per-emitter(applyEmitterPose),
-  // 禁止写入全局env_.windBase/windTurbulence (会串到其他slot/全屏雨/DX水波)
-  env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
-  env.windTurbulence = 0.0f;
+  // 粒子面板风已废除 — 粒子受风=微风/声浪通道+windEnv(外部注入+全局湍流,
+  // 上传层组装); 噪声尺度恒定
   env.windScale = 0.1f;
   env.windTimeScale = 0.3f;
 
@@ -903,7 +938,6 @@ void ParticleUI::setPanelVariant(int texIdx) {
       particleCount_ = 50;
       emitPositionMode_ = 1;   // 顶部进入大气层
       paramWindFactor_ = 0.0f;
-      turbulence_ = 0.0f;
     }
   }
   pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
@@ -955,9 +989,6 @@ const DeclFieldMap *ParticleUI::declFieldTable(int &nOut) {
       // 仅面板侧字段(emitter无成员, defaults/fs声明写入时静默忽略emitter侧)
       {"mouseAttract", "mouse_attract", &ParticleUI::mouseAttract_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
       {"bounce", "bounce", &ParticleUI::paramBounce_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
-      {"windDirection", "wind_direction", &ParticleUI::windDirection_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
-      {"windStrength", "wind_strength", &ParticleUI::windStrength_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
-      {"turbulence", "turbulence", &ParticleUI::turbulence_, nullptr, nullptr, nullptr, nullptr, nullptr, false},
   };
   nOut = (int)(sizeof(tbl) / sizeof(tbl[0]));
   return tbl;
@@ -1200,9 +1231,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   }
 
   // === 全量重置: 禁止上一类型参数串味 ===
-  windStrength_ = 3.0f;   // 风力默认3
-  windDirection_ = 300.0f; // 风向默认300°(=10点左上), 0~360°顺时针(12点=上)
-  turbulence_ = 1.0f;
+  // (粒子面板风已废除: 受风=全局微风/声浪+全局湍流)
   paramGravity_ = 9.8f;
   paramWindFactor_ = tp.windFactor;
   paramSize_ = tp.sizeBase;
@@ -1377,7 +1406,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     particleCount_ = 14;
     paramEmitRate_ = 10.0f;
     paramSize_ = 300.0f;
-    windDirection_ = 270.0f; // 云雾默认风向270°(=正左), 覆盖全局300°默认
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -1386,8 +1414,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     particleCount_ = 4;
     paramEmitRate_ = 3.0f;
     emitPositionMode_ = 0; // 全图
-    windStrength_ = 0.0f;
-    turbulence_ = 0.0f;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -1407,8 +1433,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     particleCount_ = 5;
     paramEmitRate_ = 3.0f;
     emitPositionMode_ = 0; // 全图
-    windStrength_ = 0.15f;
-    turbulence_ = 0.25f;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -1419,9 +1443,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     emitPosX_ = 0.50f;
     emitPosY_ = 0.78f; // 固定位置
     paramAlpha_ = 0.97f;
-    windStrength_ = 0.0f;  // 风主#10670: 火焰默认风力0
-    turbulence_ = 0.1f;    // 风主#10670: 火焰默认湍流0.1
-    // paramWindFactor_ 已由 getDefaultParams = 0.2
+    // paramWindFactor_ 已由 getDefaultParams = 0.2 (风主#10670: 火焰风力响应弱)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -1433,8 +1455,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     emitPositionMode_ = 4;   // 固定位置 (v58: 烟雾默认固定位置升腾)
     emitPosX_ = 0.50f;
     emitPosY_ = 0.80f;       // 底部中间偏上 (出烟口)
-    windStrength_ = 0.0f;    // 风主#10670: 烟雾默认风力0
-    turbulence_ = 0.1f;      // 风主#10670: 烟雾默认湍流0.1
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -1926,13 +1946,11 @@ void ParticleUI::updateAndRender(float dt) {
 #endif
 
   Environment &env = g_particleSystem->getEnvironment();
-  // 面板风力/湍流只写per-emitter(每帧syncAllEmitterTransforms→applyEmitterPose),
-  // 全局env_.windBase/windTurbulence恒0 — 粒子面板没有全局参数
+  // 粒子面板风已废除 — 微风/声浪/全局风在下方外部风写入块统一处理
   g_particleSystem->setViewAngle(viewAngle_);
 
   // === 视图增量: ImageArea FBO=图片AABB → 平移由 DX 叠加矩形承担, 世界内仅缩放
-  // === 注意: 面板风+微风+声浪必须在 syncAllEmitterTransforms 之后、update
-  // 之前写入, 否则每帧sync重写windBase会把外部风力抹掉。
+  // === 注意: 微风/声浪/全局风必须在 syncAllEmitterTransforms 之后、update 之前写入
   env.viewScale = 1.0f;
   env.viewScaleY = 1.0f;
   env.viewPivotX = 0.0f;
@@ -2030,8 +2048,11 @@ void ParticleUI::updateAndRender(float dt) {
   }
 
   // === 外部风(微风/声浪)写入 (必须在 sync 之后、update 之前) ===
-  // 面板风力/风向/湍流已per-emitter化(applyEmitterPose→emitter.windBase),
-  // 全局env_.windBase恒0 — 修改当前slot风力不再影响其他slot粒子/全屏雨/水波
+  // 粒子面板风已废除 — 粒子受风统一:
+  //   物理受力 = 微风通道(uBreezeWind×breezeScale) + 声浪通道
+  //   (uAirwaveWind×airwaveScale) + 外部注入风(windEnv.xy, 天气云风/RPC);
+  //   湍流 = 全局湍流(windEnv.z, 微风面板参数);
+  //   形态学(纸折态/叶族出生/火焰倾斜) = 全局风等效向量(globalWind*)
   // 微风/声浪分离存储, GPU CS端由uTypeWindScale[type]分别乘breezeScale/airwaveScale
   // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
   {
@@ -2045,6 +2066,8 @@ void ParticleUI::updateAndRender(float dt) {
     env.breezeWindY = -by;
     env.airwaveWindX = ax;
     env.airwaveWindY = -ay;
+    // 全局风等效向量+全局湍流+风向角缓存
+    updateGlobalWindEnv(env, 1.0f);
   }
 
   // 昆虫鼠标交互: 正确的屏幕→世界坐标逆变换
@@ -2706,7 +2729,6 @@ void ParticleUI::renderUI() {
         particleCount_ = 50;       // 流星默认50 (非流星模型300)
         emitPositionMode_ = 1;     // 顶部划落
         paramWindFactor_ = 0.0f;
-        turbulence_ = 0.0f;
       }
     }
     // 全量同步面板参数到 emitter
@@ -2977,8 +2999,7 @@ void ParticleUI::renderUI() {
             paramEmitRate_ = 0.3f;     // 流星默认0.3颗/秒 (罕见天象)
             particleCount_ = 50;       // 流星默认50 (非流星模型300)
             emitPositionMode_ = 1;     // 顶部进入大气层
-            paramWindFactor_ = 0.0f;   // 平流层不受风
-            turbulence_ = 0.0f;        // 弹道直线, 无湍流漂移
+            paramWindFactor_ = 0.0f;   // 平流层不受风 (弹道直线, 湍流漂移shader端已压制)
           }
         }
         pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
@@ -4054,38 +4075,12 @@ void ParticleUI::renderUI() {
   }
 
   // v52: 环境参数折叠类别位于面板底部 (默认折叠)
-  // 内含: 风力/风向/湍流 + 方向光照4参数 + 微风/声浪系数 + 像素碰撞
+  // 内含: 方向光照4参数 + 微风/声浪系数 + 像素碰撞
   // (视角滑条在主面板「发射位置」上方, 水波时禁用)
-  // 风力/风向/湍流对水波生效 (渲染层风生微波) — 水波时不再禁用
+  // (风力/风向/湍流滑条已废除 — 粒子受风统一为全局微风/声浪风力风向+全局湍流,
+  //  微风面板调节; 水波风生微波同步改用全局风)
   ImGui::Separator();
   if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
-  pSliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
-               30.0f, "%.3f");
-  {
-    // 风向=浮点角度滑条 0~360°, 从12/0点(上)起顺时针连续:
-    // 0≡360=上, 90=右, 180=下, 270=左; 任意小数角度合法, 12≡0都向上
-    if (windDirection_ < 0.0f)
-      windDirection_ = 0.0f;
-    if (windDirection_ > 360.0f)
-      windDirection_ = 360.0f;
-    // hint按象限基准显示 (非分段取值, 仅文本提示)
-    const char *dirHint =
-        windDirection_ < 0.5f   ? u8"↑"
-        : windDirection_ < 89.5f ? u8"↗"
-        : windDirection_ < 90.5f ? u8"→"
-        : windDirection_ < 179.5f ? u8"↘"
-        : windDirection_ < 180.5f ? u8"↓"
-        : windDirection_ < 269.5f ? u8"↙"
-        : windDirection_ < 270.5f ? u8"←"
-        : windDirection_ < 359.5f ? u8"↖"
-                                  : u8"↑";
-    char dirText[48];
-    snprintf(dirText, sizeof(dirText), "%.1f° %s", windDirection_, dirHint);
-    pSliderFloatText(TI(u8"风向", "##dir").c_str(),
-                     &windDirection_, 0.0f, 360.0f, dirText);
-  }
-  pSliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
-               "%.3f");
 
   // 视角(俯→仰)滑条在主面板「发射位置」上方
   // v40/v52: 方向光照 — per-emitter 参数, 随当前slot设置/写入, 并入环境参数类别
@@ -4437,10 +4432,7 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.preset =
               (int)PresetEffect::CustomPresetBase + (int)presets.size();
           cp.settings.particleCount = p.value("count", 80);
-          cp.settings.windStrength = p.value("windStrength", 3.0f);   // 默认3
-          // 直接读角度0~360°(0=上,顺时针), 不兼容旧时钟档
-          cp.settings.windDirection = p.value("windDirection", 300.0f);
-          cp.settings.turbulence = p.value("turbulence", 1.0f);
+          // (旧档windStrength/windDirection/turbulence字段已废除, 读取忽略)
           cp.settings.scope = p.value("scope", 1);
           cp.settings.selectedType = p.value("selectedType", 0);
           // 动态类型按名解析(注册序无关; 不可解析保留
@@ -4507,9 +4499,6 @@ ParticleSettings ParticleUI::getSettings() const {
   ParticleSettings s{};
   s.preset = currentPreset_;
   s.particleCount = particleCount_;
-  s.windStrength = windStrength_;
-  s.windDirection = windDirection_;
-  s.turbulence = turbulence_;
   s.scope = (int)scope_;
   // 单粒子类型详细参数
   s.selectedType = selectedType_;
@@ -4582,9 +4571,6 @@ ParticleSettings ParticleUI::getSettings() const {
 
 void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   particleCount_ = s.particleCount;
-  windStrength_ = s.windStrength;
-  windDirection_ = s.windDirection;
-  turbulence_ = s.turbulence;
   scope_ = (Scope)s.scope;
   // 旧独立水花 → 全图水波
   selectedType_ = (s.selectedType == (int)ParticleType::Splash)
@@ -4897,37 +4883,28 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   e.emitPositionMode = s.emitPositionMode;
   // viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(否则RPC emitters.update
   // 的视角写入会被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
-  // createCustomEmitter/emitters.update。本函数每帧只刷位姿pos/size+风力。
+  // createCustomEmitter/emitters.update。本函数每帧只刷位姿pos/size。
+  // 全局风向角(度, 0=上顺时针, 向量=(sinθ,cosθ)) — 微风/声浪实时合成方向
+  // (updateGlobalWindEnv每帧更新, 风停保持上次值=方向稳定)
+  const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
+  const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
-  // 无随机风向 → 所有方向(0≡12=上)都参与逆风扩展。
   // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
   float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
   float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
   if (!volInside && !meteorInside) { // 流星发射域恒锚图片内, 禁图外扩展
     float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
     if (wf > 0.01f) {
-      float windRad = s.windDirection * 3.14159265f / 180.0f;
-      float wdx = sinf(windRad), wdy = cosf(windRad);
       // wf 范围 0~15, 归一化到 0~1, 扩展系数 0.30×(wf/15)
       float f = 0.30f * (wf / 15.0f);
       // shift = -windDir * dim * f * 0.5: 向逆风方向偏移半个扩展量
-      upShiftX = -wdx * sw * f * 0.5f;
-      upShiftY = -wdy * sh * f * 0.5f;
+      upShiftX = -wdxG * sw * f * 0.5f;
+      upShiftY = -wdyG * sh * f * 0.5f;
       // size += |windDir| * dim * f: 总尺寸增加扩展量
-      upSizeX = fabsf(wdx) * sw * f;
-      upSizeY = fabsf(wdy) * sh * f;
+      upSizeX = fabsf(wdxG) * sw * f;
+      upSizeY = fabsf(wdyG) * sh * f;
     }
-  }
-  // per-emitter 面板风: slot各自的风力×风向/湍流写入emitter
-  // (每帧由 syncAllEmitterTransforms→本函数刷新, 面板实时修改立即生效)
-  // 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 向量=(sinθ,cosθ):
-  // 0/360=上, 90=右, 180=下, 270=左 (12≡0都是向上)
-  {
-    float windRad = s.windDirection * 3.14159265f / 180.0f;
-    e.windBaseX = sinf(windRad) * s.windStrength;
-    e.windBaseY = cosf(windRad) * s.windStrength;
-    e.windTurbulence = s.turbulence;
   }
   switch (s.emitPositionMode) {
   case 0: // 全图 — X/Y 双向逆风扩展
@@ -4999,9 +4976,8 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     if (isBird) {
       // 飞鸟逆风侧: 从水平逆风边进入, 横向穿越图片 (不掉头, 出图销毁)
       // 飞行方向取风向的水平分量; 接近垂直风时默认向右
-      // θ=0~360°(0=上,90=右); 水平分量=sinθ
-      float windRad = s.windDirection * 3.14159265f / 180.0f;
-      float wdx = sinf(windRad);
+      // θ=0~360°(0=上,90=右); 水平分量=sinθ (全局风向)
+      float wdx = wdxG;
       float flyX = (fabsf(wdx) > 0.2f) ? ((wdx > 0.0f) ? 1.0f : -1.0f) : 1.0f;
       e.dirX = flyX;
       e.dirY = 0.0f;
@@ -5021,14 +4997,11 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       break;
     }
     if (isFish) {
-      // 鱼群逆风侧 — 逆着水波风向穿过水面mask (非水平横穿
-      // 图片)。风向来源=水波slot的windDirection(无水波slot回退本slot滑条)。
+      // 鱼群逆风侧 — 逆着风向穿过水面mask (非水平横穿图片)。
+      // 风向来源=全局风向(微风/声浪合成)。
       // dirCone.xy=逆风2D单位向量 → cs_emit出生初速 + cs_physics恒向目标/wrap
       // 全沿此方向; 出生盒=图外逆风侧条带(垂直于行进向覆盖全图投影)。
-      float effWind = (rippleWindDirDeg_ >= 0.0f) ? rippleWindDirDeg_
-                                                  : s.windDirection;
-      float windRad3 = effWind * 3.14159265f / 180.0f;
-      float wdx3 = sinf(windRad3), wdy3 = cosf(windRad3);
+      float wdx3 = wdxG, wdy3 = wdyG;
       float lenW3 = sqrtf(wdx3 * wdx3 + wdy3 * wdy3);
       float axX = (lenW3 > 1e-4f) ? -wdx3 / lenW3 : 1.0f;   // 逆风单位向量
       float axY = (lenW3 > 1e-4f) ? -wdy3 / lenW3 : 0.0f;
@@ -5044,9 +5017,8 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeZ = 200;
       break;
     }
-    // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
-    float windRad = s.windDirection * 3.14159265f / 180.0f;
-    float wdx = sinf(windRad), wdy = cosf(windRad);
+    // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ) — 全局风向
+    float wdx = wdxG, wdy = wdyG;
     if (volInside || meteorInside) {
       // 内侧逆风带, 避免 ImageArea 外不可见
       // 流星同此 + dirX记录进场水平方向(向顺风侧) —
@@ -5145,16 +5117,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.sizeZ = 200;
     break;
   }
-  // 鱼群dirCone携带「自身风向」单位向量 — 洄游群(variant9,
+  // 鱼群dirCone携带「顺风」单位向量 — 洄游群(variant9,
   // paramTexIdx=10)任意模式 / 其他鱼变体非mode3时覆盖。洄游群行进方向源=
-  // windEnv.xy(风力×风向), 风力=0时xy=(0,0)方向丢失 → GPU回退dirCone=自身风向
-  // (mode4默认dirCone=(0,-1)=洄游朝下)。mode3非洄游群保持逆水波风向向量
-  // (applyEmitterPose case3写入, 逆风侧穿越语义不变)。
-  // 本函数每帧经syncAllEmitterTransforms刷新 → 风向滑条实时生效。
+  // GPU回退dirCone=全局风向(windEnv.xy=外部注入风,普通粒子恒0)。
+  // mode3非洄游群保持逆风向向量(applyEmitterPose case3写入, 逆风侧穿越语义不变)。
+  // 本函数每帧经syncAllEmitterTransforms刷新 → 全局风向实时生效。
   if (isFish && (s.emitPositionMode != 3 || s.paramTexIdx == 10)) {
-    float windRadOw = s.windDirection * 3.14159265f / 180.0f;
-    e.dirX = sinf(windRadOw);
-    e.dirY = cosf(windRadOw);
+    e.dirX = wdxG;
+    e.dirY = wdyG;
     e.dirZ = 0.0f;
   }
 }
@@ -5168,8 +5138,7 @@ void ParticleUI::syncAllEmitterTransforms() {
   // 新粒子会在图外生成并被边界立刻回收 → 短寿命的第2+配置表现为"停发"
   if (!g_particleSystem)
     return;
-  // 只刷新 scope 供 applyEmitterPose 使用。禁止调用 setupEnvironment():
-  // 它会重写 windBase, 抹掉 updateAndRender 叠加的微风/声浪。
+  // 只刷新 scope 供 applyEmitterPose 使用。
   // 读imageParticles且跑在粒子GL线程(updateAndRender) → 互斥
   std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   scopeW_ = (float)screenW_;
@@ -5186,12 +5155,6 @@ void ParticleUI::syncAllEmitterTransforms() {
     list = &lastAppliedSettings_;
 
   if (list) {
-    // 读当前图水波条目风向 — 鱼群逆风侧发射方向来源
-    // (#10321: 水波参数移imageRipple独立节, 不再扫粒子列表)
-    rippleWindDirDeg_ = -1.0f;
-    ParticleSettings rrs;
-    if (loadRippleSettings(rrs))
-      rippleWindDirDeg_ = rrs.windDirection;
     for (int si = 0; si < (int)list->size(); si++) {
       if (si >= (int)slotEmitterGroups_.size())
         continue;
@@ -5251,25 +5214,20 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
        ParticleRegistry::instance().behaviorOf(t) == (int)ParticleType::Fish);
   e.emitPositionMode = s.emitPositionMode; // =5
   // viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
-  // per-emitter 面板风(与applyEmitterPose同款); 风力=加速度×k同域
-  {
-    float windRad = s.windDirection * 3.14159265f / 180.0f;
-    e.windBaseX = sinf(windRad) * s.windStrength * k;
-    e.windBaseY = cosf(windRad) * s.windStrength * k;
-    e.windTurbulence = s.turbulence;
-  }
+  // (粒子面板风已废除: 受风=全局微风/声浪+全局湍流, 上传层组装windEnv)
+  // 全局风向角(0=上顺时针, 向量=(sinθ,cosθ); 微风/声浪合成, 风停保持)
+  const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
+  const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
   // 逆风扩展 (mode0同款公式, 域=整屏): 风生粒子从屏外逆风侧生成再吹入
   float upShiftX = 0.0f, upShiftY = 0.0f, upSizeX = 0.0f, upSizeY = 0.0f;
   {
     float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
     if (wf > 0.01f) {
-      float windRad = s.windDirection * 3.14159265f / 180.0f;
-      float wdx = sinf(windRad), wdy = cosf(windRad);
       float f = 0.30f * (wf / 15.0f);
-      upShiftX = -wdx * sw * f * 0.5f;
-      upShiftY = -wdy * sh * f * 0.5f;
-      upSizeX = fabsf(wdx) * sw * f;
-      upSizeY = fabsf(wdy) * sh * f;
+      upShiftX = -wdxG * sw * f * 0.5f;
+      upShiftY = -wdyG * sh * f * 0.5f;
+      upSizeX = fabsf(wdxG) * sw * f;
+      upSizeY = fabsf(wdyG) * sh * f;
     }
   }
   // 全屏发射盒: 整屏满幅×k (鱼群CS域钳按发射盒→全域游动; 盒恰好=视口+逆风缘)
@@ -5279,11 +5237,10 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   e.sizeX = (sw + upSizeX) * k;
   e.sizeY = (sh + upSizeY) * k;
   e.sizeZ = 200;
-  // 同applyEmitterPose: 鱼群dirCone=自身风向单位向量(洄游群fsv9行进方向源)
+  // 同applyEmitterPose: 鱼群dirCone=顺风单位向量(洄游群fsv9行进方向源)
   if (isFish) {
-    float windRadOw = s.windDirection * 3.14159265f / 180.0f;
-    e.dirX = sinf(windRadOw);
-    e.dirY = cosf(windRadOw);
+    e.dirX = wdxG;
+    e.dirY = wdyG;
     e.dirZ = 0.0f;
   }
 }
@@ -5863,16 +5820,13 @@ static int s_rippleEmId = -1;
 //   Ripple TypeParams(风0/size95/life1.15/speed0) mass=0; vfx(0.30,0.50,0.30)
 //   vfxD=0.6 vfxE=0.8 vfxF=0.6; 经典色(200,0.20,0.52); aniso关(天蓝,0.4)
 //   normalMap关; 其余字段取 ParticleSettings NSDMI 默认(与applyTypeDefaults
-//   全量重置后的值一致: 风3/向300°/湍流1/视角0.5/光照roll90·pitch0)。
+//   全量重置后的值一致: 视角0.5/光照roll90·pitch0)。
 static ParticleSettings defaultRippleSettings() {
   ParticleSettings s{};
   constexpr ParticleType T = ParticleType::Ripple;
   const TypeParams tp = getDefaultParams(T);
   s.preset = -1;
   s.particleCount = 1;
-  s.windStrength = 3.0f;
-  s.windDirection = 300.0f;
-  s.turbulence = 1.0f;
   s.scope = 1; // ImageArea
   s.selectedType = (int)T;
   s.paramWindFactor = tp.windFactor;
@@ -6626,13 +6580,9 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.viewPivotY = 0.0f;
     env.viewDeltaX = 0.0f;
     env.viewDeltaY = 0.0f;
-    env.windBaseX = 0.0f;
-    env.windBaseY = 0.0f;
-    env.windBaseZ = 0.0f;
-    env.windTurbulence = 0.0f;
     env.windScale = 0.1f;
     env.windTimeScale = 0.3f;
-    // 外部风(微风/声浪)同源 (面板风已per-emitter, 全局env风恒0)
+    // 外部风(微风/声浪)同源 (粒子面板风已废除, windEnv=外部注入+全局湍流)
     // 风力=加速度(px/s²) → 与位置同域×k, 保证轨迹视觉速度不随降采样翻倍
     float bx = getBreezeForceX() * k, by = getBreezeForceY() * k;
     float ax = (getDirectWindForceX() + getClothWindForceX()) * k;
@@ -6641,6 +6591,8 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.breezeWindY = -by;
     env.airwaveWindX = ax;
     env.airwaveWindY = -ay;
+    // 全局风等效向量+全局湍流(×k同域) — FS发射域/洄游方向与主系统同源
+    updateGlobalWindEnv(env, k);
 
     // 鼠标交互 (与updateAndRender同逻辑, 状态独立fsMouse_防双实例互串):
     // 世界=RT域原点屏心 → 屏幕坐标减屏心后×k (Y翻转向正);
@@ -6838,19 +6790,7 @@ bool ParticleUI::getRippleSlotLight(float &roll, float &pitch, float &str, float
     return true;
 }
 
-// 水波条目的风 (供DX水波渲染风生微波)
-// 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
-bool ParticleUI::getRippleSlotWind(float &windX, float &windY, float &turb) const {
-    ParticleSettings rs;
-    if (!loadRippleSettings(rs))
-        return false;
-    // θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
-    float windRad = rs.windDirection * 3.14159265f / 180.0f;
-    windX = sinf(windRad) * rs.windStrength;
-    windY = cosf(windRad) * rs.windStrength;
-    turb = rs.turbulence;
-    return true;
-}
+// (水波面板风已废除 — 风生微波统一=全局微风/声浪合成, 见main_dx11水波块)
 
 bool ParticleUI::getRippleSlotSettings(ParticleSettings &out) const {
     return loadRippleSettings(out);
@@ -6866,8 +6806,8 @@ void ParticleUI::applyRippleSlotSettings(const ParticleSettings &s) {
     // 可能尚未ensure — 滑条编辑即生效落参数, 并落盘"ripple"节)
     g_overlay.imageRipple[path] = s;
     // 特效参数(vfxA~F)=渲染真值, 同步到系统内全部水波emitter
-    // (与renderUI anyVfxChanged块同源); 风力/风向/光照/微风声浪渲染侧
-    // 每帧从条目读取(getRippleSlotWind/Light), emitter侧同步保持状态一致
+    // (与renderUI anyVfxChanged块同源); 光照/微风声浪渲染侧
+    // 每帧从条目读取(getRippleSlotLight), emitter侧同步保持状态一致
     if (g_particleSystem) {
         for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
             EmitterConfig &em = g_particleSystem->getEmitter(i);

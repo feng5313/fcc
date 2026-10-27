@@ -418,6 +418,7 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   windWavelength = cfg.windWavelength;
   windFrequency = cfg.windFrequency;
   windStrength = cfg.windStrength;
+  windTurbulence = cfg.windTurbulence;
   // 效果开关 (#10838): 快照全局值(全局默认本体/切图恢复的来源)
   swActive = false;
   swCloth = cfg.clothEnabled;
@@ -459,6 +460,7 @@ void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
   cfg.windWavelength = windWavelength;
   cfg.windFrequency = windFrequency;
   cfg.windStrength = windStrength;
+  cfg.windTurbulence = windTurbulence;
 }
 
 void PhysicsParams::applyAirwaveToConfig(FccConfig &cfg) const {
@@ -565,6 +567,7 @@ std::string PhysicsParams::toJsonString() const {
   j["windWavelength"] = round6(windWavelength);
   j["windFrequency"] = round6(windFrequency);
   j["windStrength"] = round6(windStrength);
+  j["windTurbulence"] = round6(windTurbulence);
   // 声浪
   j["airwaveActive"] = airwaveActive;
   j["airwaveVolume"] = round6(airwaveVolume);
@@ -639,6 +642,7 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   windWavelength = getF("windWavelength", windWavelength);
   windFrequency = getF("windFrequency", windFrequency);
   windStrength = getF("windStrength", windStrength);
+  windTurbulence = getF("windTurbulence", windTurbulence);
   // 声浪
   airwaveActive = j.contains("airwaveActive") ? j["airwaveActive"].get<bool>() : false;
   airwaveVolume = getF("airwaveVolume", airwaveVolume);
@@ -1168,10 +1172,8 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     // active开关已删除(#10227): slot数据存在即激活; 旧档"active"字段忽略
     ps.preset        = pj.value("preset", ps.preset);
     ps.particleCount = pj.value("count", ps.particleCount);
-    ps.windStrength  = pj.value("windStrength", ps.windStrength);
-    // 方向直接读角度0~360°(0=上, 顺时针)
-    ps.windDirection = pj.value("windDirection", ps.windDirection);
-    ps.turbulence    = pj.value("turbulence", ps.turbulence);
+    // 旧档windStrength/windDirection/turbulence字段已废除(粒子面板风统一
+    // 全局微风/声浪), 读取忽略
     ps.scope         = pj.value("scope", ps.scope);
     ps.selectedType  = pj.value("selectedType", ps.selectedType);
     {
@@ -1697,9 +1699,6 @@ static json particleSettingsToJson(const particles::ParticleSettings &ps) {
     json p;
     p["preset"] = ps.preset;
     p["count"] = ps.particleCount;
-    p["windStrength"] = round6(ps.windStrength);
-    p["windDirection"] = round6(ps.windDirection);
-    p["turbulence"] = round6(ps.turbulence);
     p["scope"] = ps.scope;
     p["selectedType"] = ps.selectedType;
     // 动态类型追加名字持久化 — 数字id与会话注册序耦合,
@@ -1925,6 +1924,7 @@ static json buildImageJsonObj(
     p["windWavelength"] = round6(ph.windWavelength);
     p["windFrequency"] = round6(ph.windFrequency);
     p["windStrength"] = round6(ph.windStrength);
+    p["windTurbulence"] = round6(ph.windTurbulence);
     p["airwaveActive"] = ph.airwaveActive;
     p["airwaveVolume"] = round6(ph.airwaveVolume);
     p["airwaveDuration"] = round6(ph.airwaveDuration);
@@ -2192,6 +2192,7 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
         pp.windWavelength = getF("windWavelength", pp.windWavelength);
         pp.windFrequency = getF("windFrequency", pp.windFrequency);
         pp.windStrength = getF("windStrength", pp.windStrength);
+        pp.windTurbulence = getF("windTurbulence", pp.windTurbulence);
         pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
         pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
         pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
@@ -2464,6 +2465,7 @@ static std::string serializeSingleImage(
     p["windWavelength"] = round6(physics->windWavelength);
     p["windFrequency"] = round6(physics->windFrequency);
     p["windStrength"] = round6(physics->windStrength);
+    p["windTurbulence"] = round6(physics->windTurbulence);
     // 声浪 (元数据中也保存声浪参数)
     p["airwaveActive"] = physics->airwaveActive;
     p["airwaveVolume"] = round6(physics->airwaveVolume);
@@ -2517,9 +2519,6 @@ static std::string serializeSingleImage(
       json p;
       p["preset"] = ps.preset;
       p["count"] = ps.particleCount;
-      p["windStrength"] = round6(ps.windStrength);
-      p["windDirection"] = round6(ps.windDirection);
-      p["turbulence"] = round6(ps.turbulence);
       p["scope"] = ps.scope;
       p["selectedType"] = ps.selectedType;
       // 动态类型名字持久化(同particlesListToJson)
@@ -2570,9 +2569,6 @@ static std::string serializeSingleImage(
     json p;
     p["preset"] = particle->preset;
     p["count"] = particle->particleCount;
-    p["windStrength"] = round6(particle->windStrength);
-    p["windDirection"] = round6(particle->windDirection);
-    p["turbulence"] = round6(particle->turbulence);
     p["scope"] = particle->scope;
     p["selectedType"] = particle->selectedType;
     // 动态类型名字持久化(同particlesListToJson)
@@ -2700,6 +2696,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->windWavelength = getF("windWavelength", outPhysics->windWavelength);
       outPhysics->windFrequency = getF("windFrequency", outPhysics->windFrequency);
       outPhysics->windStrength = getF("windStrength", outPhysics->windStrength);
+      outPhysics->windTurbulence = getF("windTurbulence", outPhysics->windTurbulence);
       // 声浪 (元数据中的声浪参数)
       outPhysics->airwaveActive = p.contains("airwaveActive") ? p["airwaveActive"].get<bool>() : false;
       outPhysics->airwaveVolume = getF("airwaveVolume", outPhysics->airwaveVolume);

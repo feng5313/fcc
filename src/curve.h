@@ -268,6 +268,7 @@ struct PhysicsParams {
   float windWavelength = 0.4f;    // 微风波纹波长(米)
   float windFrequency = 0.8f;     // 微风波纹频率(Hz)
   float windStrength = 1.0f;      // 微风风力倍率0~3: 总风力档位(×力度min/max随机域)
+  float windTurbulence = 0.2f;    // 全局湍流强度0~2 (粒子风场噪声调制的全局参数)
 
   /// 从 FccConfig 快照当前值
   void snapshotFromConfig(const struct FccConfig &cfg);
@@ -377,7 +378,7 @@ struct OverlayState {
   // 粒子列表, 参照天气系统模式 — 独立"ripple" JSON节持久化, 不再以槽位
   // 驻留imageParticles; 旧档particles数组内水波槽由loadFromJson迁移剥离)。
   // 主线程写(ensure/水面分区滑条/切图load), 粒子GL线程读
-  // (getRippleSlotWind鱼群风向) → g_imgPartMtx保护(同imageParticles)。
+  // (鱼群风向源) → g_imgPartMtx保护(同imageParticles)。
   std::unordered_map<std::string, particles::ParticleSettings> imageRipple;
 
   // 当前图片路径

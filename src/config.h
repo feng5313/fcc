@@ -241,6 +241,8 @@ struct FccConfig {
     float windFrequency = 0.8f;   // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
     float windStrength = 1.0f;    // 微风风力倍率0~3: 总风力档位, 乘在力度min/max
                                   // 随机域上 (参考天空云风力; 默认1=原行为)
+    float windTurbulence = 0.2f;  // 全局湍流强度0~2: 微风面板滑条, 粒子风场
+                                  // 噪声调制的统一全局参数 (默认0.2)
 
     // 树林/草地随风摆动 — 识别=形态学几何, 摆动=树草共用弹簧
     // 位移∝windAmp 全程线性(稳态不触cap), cap 仅作阵风/惯性瞬态安全钳。

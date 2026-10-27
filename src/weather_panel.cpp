@@ -361,8 +361,9 @@ void skySection() {
 // ============================================================================
 // 水波(涟漪特效)参数区 (#10231): 数据源=当前图水波粒子slot
 // (水面线框存在时主循环自动补槽; 特效编辑面板"水波"按钮已删, 此处为
-// 唯一调节入口)。特效参数(vfx)实时同步水波emitter; 环境参数(风/光照/
-// 微风声浪)渲染层每帧从slot读取(getRippleSlotWind/Light)。
+// 唯一调节入口)。特效参数(vfx)实时同步水波emitter; 环境参数(光照/
+// 微风声浪)渲染层每帧从slot读取(getRippleSlotLight)。
+// (水波风力/风向/湍流已废除 — 风生微波统一=全局微风/声浪+全局湍流)
 // ============================================================================
 static void rippleFxSection() {
     if (!particles::g_particleUI)
@@ -386,10 +387,6 @@ static void rippleFxSection() {
     ch |= sliderF(_("波纹速度"), &rs.vfxF, 0.0f, 2.0f);
     ImGui::Separator();
     sectionTitle(_("环境参数"));
-    // 风生微波: 风力×风向/湍流 (getRippleSlotWind → 风生毛细波)
-    ch |= sliderF(_("风力"), &rs.windStrength, 0.0f, 30.0f);
-    ch |= sliderF(_("风向"), &rs.windDirection, 0.0f, 360.0f, "%.0f");
-    ch |= sliderF(_("湍流"), &rs.turbulence, 0.0f, 2.0f);
     // 方向光照 (getRippleSlotLight → 水波高光)
     ch |= sliderF(_("光照水平角度"), &rs.lightDirRoll, 0.0f, 360.0f, "%.0f°");
     ch |= sliderF(_("光照俯仰角度"), &rs.lightDirPitch, 0.0f, 360.0f, "%.0f°");

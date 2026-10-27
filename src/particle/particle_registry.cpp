@@ -883,22 +883,20 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
         if (m) {
             for (const auto& kv : m->defDefaults)
                 applyDefDefaultCfg(cfg, kv.first, kv.second);
-            // 风场默认(#8865): 方向°+强度→per-emitter风向量, 与面板
-            // applyEmitterPose同式(rad=dir·π/180, base=(sin,cos)·强度;
-            // 0°=↑顺时针); 单键给出时另一键取面板公共默认(方向300°/强度0)。
-            // 湍流独立标量直传。cross-key合成放循环后(applyDefDefaultCfg单键)
+            // 风场默认(#8865): 粒子面板风已废除 — 声明默认风转为外部注入风
+            // (extWind, 与天气云风同通道; RPC/扩展自建发射器程序化设风),
+            // 方向°+强度→风向量(rad=dir·π/180, ext=(sin,cos)·强度; 0°=↑顺时针);
+            // 单键给出时另一键取默认(方向300°/强度0)。
+            // turbulence声明键已失效(湍流统一全局, 微风面板)。
             auto itD = m->defDefaults.find("wind_direction");
             auto itS = m->defDefaults.find("wind_strength");
             if (itD != m->defDefaults.end() || itS != m->defDefaults.end()) {
                 float dir = itD != m->defDefaults.end() ? itD->second : 300.0f;
                 float str = itS != m->defDefaults.end() ? itS->second : 0.0f;
                 float rad = dir * 3.14159265f / 180.0f;
-                cfg.windBaseX = sinf(rad) * str;
-                cfg.windBaseY = cosf(rad) * str;
+                cfg.extWindX = sinf(rad) * str;
+                cfg.extWindY = cosf(rad) * str;
             }
-            auto itT = m->defDefaults.find("turbulence");
-            if (itT != m->defDefaults.end())
-                cfg.windTurbulence = itT->second;
         }
     }
     // json 覆盖(常见字段; 未提供保持默认)
@@ -3548,11 +3546,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             // mode5点发射)需改mode3盒发射+方向场; 之前缺字段致patch空转。
             rdI("emitPositionMode", e.emitPositionMode);
             rdF("dirX", e.dirX); rdF("dirY", e.dirY); rdF("dirZ", e.dirZ);
-            // per-emitter风场直通道(#8865"所有参数可API修改"精神; 面板slot组
-            // 发射器会被applyEmitterPose每帧覆写, 本字段服务RPC/扩展自建
-            // 发射器——emitters.add无windBaseX/Y json键, 建后update补风)
-            rdF("windBaseX", e.windBaseX); rdF("windBaseY", e.windBaseY);
-            rdF("windTurbulence", e.windTurbulence);
+            // 外部注入风直通道(#8865"所有参数可API修改"精神; 面板slot组
+            // 发射器不再持有用户风参数, 本字段服务RPC/扩展自建/天气等外部
+            // 系统——emitters.add无extWindX/Y json键, 建后update补风)
+            rdF("extWindX", e.extWindX); rdF("extWindY", e.extWindY);
             // #8774v38b(风主"自定义颜色原生支持"): 自定义颜色字段通道补齐 —
             // emitters.add已有colorHue(L663)而update缺失=脚本/扩展无法对
             // 已存在发射器实时改色相(拖滑条之外的API缺口)。语义与add/面板

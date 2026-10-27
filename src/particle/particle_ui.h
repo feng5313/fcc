@@ -59,12 +59,8 @@ struct ParticleSettings {
   int preset =
       -1; // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
   int particleCount = 80;
-  float windStrength = 3.0f;   // 风力默认3
-  // 风向=浮点角度0~360°, 从12/0点(上)起顺时针连续:
-  // 0≡360=12点上, 90=3点右, 180=6点下, 270=9点左; 任意小数角度合法
-  // 向量=(sin θ, cos θ)。默认300°=旧10点(左上)
-  float windDirection = 300.0f;
-  float turbulence = 1.0f;
+  // 粒子面板风已废除: 受风统一=全局微风/声浪(uBreezeWind/uAirwaveWind×
+  // breezeScale/airwaveScale系数) + 全局湍流(微风面板参数)
   int scope = 1; // 固定为ImageArea
 
   // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
@@ -149,9 +145,7 @@ struct ParticleSettings {
 inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
   return a.preset == b.preset &&
          a.particleCount == b.particleCount &&
-         a.windStrength == b.windStrength &&
-         a.windDirection == b.windDirection &&
-         a.turbulence == b.turbulence && a.scope == b.scope &&
+         a.scope == b.scope &&
          a.selectedType == b.selectedType &&
          a.selectedTypeName == b.selectedTypeName &&
          a.paramTexIdx == b.paramTexIdx &&
@@ -308,8 +302,6 @@ public:
   /// 水波渲染参数: 从水波slot的ParticleSettings读取光照/环境系数
   /// 找到该图片第一个水波类型slot, 返回其设置; 没有则返回false
   bool getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const;
-  /// 水波slot的面板风 (per-slot): 风力×风向/湍流 → 风生微波
-  bool getRippleSlotWind(float &windX, float &windY, float &turb) const;
   /// 水波(涟漪特效)参数读写 — 线框属性「水面」分区编辑入口 (#10231):
   /// "水波"类型按钮已从特效编辑面板删除, 该分区为唯一用户调节入口。
   /// 取当前图水波slot设置副本 (无水波slot返回false)
@@ -320,8 +312,6 @@ public:
   /// 恢复水波slot特效/环境参数为默认值 — 「水面」分区水波模式
   /// "恢复默认"按钮 (#10236); slot缺失时先自动补齐再写默认
   void restoreRippleSlotDefaults();
-  /// 风向时钟值 (0≡12=上, 3=右, 6=下, 9=左; 无随机风向)
-  float rippleWindDir() const { return windDirection_; }
   /// 光照参数 (水波高光使用)
   float getLightRoll() const { return lightDirRoll_; }
   float getLightPitch() const { return lightDirPitch_; }
@@ -449,10 +439,6 @@ public:
                               bool bgra = false);
   void setPixelCollisionEnabled(bool en) { pixelCollision_ = en; }
   bool isPixelCollisionEnabled() const { return pixelCollision_; }
-  void setWind(float direction, float strength) {
-    windDirection_ = direction;
-    windStrength_ = strength;
-  }
 
   // DX11模式: 在GL上下文中渲染粒子到FBO并读回像素
   // 调用前需已 glfwMakeContextCurrent 到GL窗口
@@ -493,12 +479,7 @@ private:
   int currentPreset_ = -1; // -1=None, 0-8=builtin, 100+=custom preset index
   int screenW_ = 1920, screenH_ = 1080;
 
-  // UI参数
-  float windStrength_ = 3.0f; // 风力默认3
-  // 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 0≡360=上, 90=右,
-  // 180=下, 270=左 (开发阶段不兼容旧时钟0~12存储)
-  float windDirection_ = 300.0f; // 默认300°=旧10点(左上)
-  float turbulence_ = 1.0f;
+  // UI参数 (粒子面板风已废除: 受风=全局微风/声浪+全局湍流)
   int particleCount_ = 80;
   bool showUI_ = false;
   bool pixelCollision_ = false;
@@ -539,9 +520,6 @@ private:
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
   float emitRadius_ = 0.0f; // 固定位置发射半径 0~1 (0=点发射)
-  // 水波slot的风向(度) — 鱼群逆风侧发射沿此逆风穿越;
-  // syncAllEmitterTransforms每帧扫描刷新; -1=当前图无水波slot(回退本slot风向)
-  float rippleWindDirDeg_ = -1.0f;
   float vfxA_ = 0.7f;
   float vfxB_ = 0.6f;
   float vfxC_ = 0.5f;

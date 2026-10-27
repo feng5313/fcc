@@ -473,14 +473,11 @@ struct EmitterConfig {
     // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
     float breezeScale = 0.0f;   // 微风系数 (0=不受微风影响)
     float airwaveScale = 0.0f;  // 声浪系数 (0=不受声浪影响)
-    // per-emitter 面板风场: 每个 emitter 独立的风力/湍流
-    // (风力滑条×风向→世界向量; 湍流强度0~N)。
-    // NAN=未设置(上传GPU时→0)。禁止数值哨兵(-1):
-    // 9点风向X=-30/6点风向Y=-30是合法负风, ">=0才有效"判断会把向左/向下风
-    // 当"未设置"清零 → 9点风变无风只剩升腾
-    float windBaseX = std::numeric_limits<float>::quiet_NaN();
-    float windBaseY = std::numeric_limits<float>::quiet_NaN();
-    float windTurbulence = std::numeric_limits<float>::quiet_NaN();
+    // 外部系统运行时注入风 (天气云风/插件RPC; 0=无 — 粒子面板风已废除,
+    // 粒子受风统一=全局微风/声浪通道(uBreezeWind/uAirwaveWind×系数) +
+    // 本注入槽; 上传GPU时写入 windEnv.xy)
+    float extWindX = 0.0f;
+    float extWindY = 0.0f;
     // 像素碰撞 (per-emitter: 控制该emitter粒子是否与背景像素边界碰撞)
     bool pixelCollision = false;
     // 星尘开关 (per-emitter: 昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
@@ -500,20 +497,25 @@ struct EmitterConfig {
 // 全局环境参数
 // ============================================================================
 struct Environment {
-    // 风场参数 (GPU Perlin噪声)
-    float windBaseX = 0.5f;  // 基础风速 (m/s)
-    float windBaseY = 0.0f;
-    float windBaseZ = 0.0f;
-    float windTurbulence = 0.5f;  // 湍流强度 (0~1)
+    // 风场参数 (GPU Perlin噪声; 旧windBase/windTurbulence已废除 —
+    // 粒子面板风废除后基础风速恒0, 湍流走globalTurb)
     float windScale = 0.1f;       // 噪声空间尺度
     float windTimeScale = 0.3f;   // 时间变化速度
 
-    // 微风叠加风力 (与面板风力分离, GPU端按per-type breezeScale放大)
+    // 微风叠加风力 (GPU端按per-type breezeScale放大)
     float breezeWindX = 0.0f;  // 微风力X (已含坐标系翻转)
-    float breezeWindY = 0.0f;  // 微风力Y
+    float breezeWindY = 0.0f;
     // 声浪叠加风力 (directWind + clothWind, GPU端按per-type airwaveScale放大)
     float airwaveWindX = 0.0f;  // 声浪力X (已含坐标系翻转)
     float airwaveWindY = 0.0f;  // 声浪力Y
+
+    // 全局风 (微风+声浪合成; 粒子面板风废除后所有形态学消费的统一风源)
+    // 等效换算对齐 sway/水波: 微风~0.1N→tanh(×10)×6, 声浪~1e-4N→tanh(×2.5)×10
+    float globalWindX = 0.0f;   // 全局风等效向量X (粒子世界系 X右Y上; FS系统×k)
+    float globalWindY = 0.0f;
+    float globalTurb = 0.0f;    // 全局湍流 (微风面板0~2, 默认0.2; 上传windEnv.z)
+    float globalWindDirDeg = 0.0f; // 全局风向角0~360°(0=上顺时针,向量=(sinθ,cosθ));
+                                   // 风停保持上次值(发射域/鱼洄游方向源)
 
     // 碰撞平面 (地面)
     float groundY = -200.0f;    // 地面Y坐标

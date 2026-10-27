@@ -626,22 +626,9 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     rp.uScreenSize[1] = (float)gpu_->rtH;
     rp.uTime = env_.time;
     rp.uIntensity = inten;
-    // 全屏雨风 = 首个雨emitter的per-emitter面板风 (无则0 —
-    // 禁止回退全局env_, 粒子面板没有全局参数)
-    {
-        float rwx = 0.0f, rwy = 0.0f;
-        for (const auto& e : emitters_) {
-            if (e.type != (int)ParticleType::Rain || e.emitRate <= 0.0f) continue;
-            // NaN哨兵 — 负风(9点/6点方向)是合法值, 仅NaN视为无效
-            if (!std::isnan(e.windBaseX) || !std::isnan(e.windBaseY)) {
-                rwx = e.windBaseX;
-                rwy = e.windBaseY;
-            }
-            break;
-        }
-        rp.uWind[0] = rwx;
-        rp.uWind[1] = rwy;
-    }
+    // 全屏雨风 = 全局风(微风/声浪合成, 粒子面板风已废除)
+    rp.uWind[0] = env_.globalWindX;
+    rp.uWind[1] = env_.globalWindY;
     rp.uWindFactor = wF;
     rp.uFallSpeed = fallPx;
     rp.uOpacity = opac;
@@ -1327,6 +1314,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             memcpy(mp.uTypeDepthModeArr, tt.depthMode, sizeof(mp.uTypeDepthModeArr));
             memcpy(mp.uTypeVariantCountArr, tt.variantCount, sizeof(mp.uTypeVariantCountArr));
             memcpy(mp.uTypeDensityArr, tt.density, sizeof(mp.uTypeDensityArr));
+            // 全局风等效向量(纸折态风驱动注入体vs_type_deform消费;
+            // 粒子面板风已废除, 纸折叠受风=全局微风/声浪)
+            mp.uGlobalWind[0] = env_.globalWindX;
+            mp.uGlobalWind[1] = env_.globalWindY;
             memcpy(mf.uTexBaseArr, tt.texBase, sizeof(mf.uTexBaseArr));
         }
         // FS侧
