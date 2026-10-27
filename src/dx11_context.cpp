@@ -227,20 +227,25 @@ bool dx11HasIntelAdapter() {
     return hasIntel;
 }
 
-// (#2354风主20:40令) UPLW立即呈现路径 — 见 dx11_context.h 头注。
+// (#2354风主20:40令建插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径 —
+// 见 dx11_context.h 头注。禁 DComp/present 呈现队列, 最新帧优先直呈。
 bool dx11UplwActive() {
     if (dx11IsWarpSoftwareAdapter()) return true;
     static int v = -1;
     if (v < 0) {
-        v = 0;
-        if (dx11HasIntelAdapter()) {
-            const char* e = getenv("FCC_INTEL_UPLW");
-            if (e && *e == '1') {
-                v = 1;
-                dbgPrint("[DX11] Intel UPLW立即呈现实验路径启用 (FCC_INTEL_UPLW=1; "
-                         "拖动跟手优先, 特效保留, FS粒子层降级)\n");
-            }
-        }
+        const char* e = getenv("FCC_INTEL_UPLW");
+        // (#2428风主令) Intel 真GPU默认走 UPLW 立即呈现 (拖动跟手优先,
+        // 特效保留, FS粒子层降级); NVIDIA 机直通零变化仍 DComp (#2283
+        // 哲学); env=0 诊断逃生门=强制回DComp
+        v = (dx11HasIntelAdapter() && !dx11HasNvidiaAdapter() &&
+             !(e && *e == '0'))
+                ? 1
+                : 0;
+        if ((e && *e == '1') && v)
+            dbgPrint("[DX11] Intel UPLW立即呈现已为默认路径 (FCC_INTEL_UPLW=1 冗余)\n");
+        else if (v)
+            dbgPrint("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
+                     "FCC_INTEL_UPLW=0 可回退DComp)\n");
     }
     return v != 0;
 }
@@ -2645,10 +2650,10 @@ void dx11Present(int syncInterval) {
     // ② 真GPU(含iGPU)恒走下方通用 swapchain Present(DComp透明合成):
     //    零回读零拷贝+桌面透出+完整特效引擎 — iGPU门控(fx==0→HWND blt
     //    +SLWA(255))已删(真GPU整窗黑屏+特效禁用, 风主怒斥)。
-    // (#2354风主20:40令) ②例外: Intel核显可 FCC_INTEL_UPLW=1 opt-in 走①同款
-    // 立即呈现 — iGPU共享内存回读近零成本, UPLW无swapchain/DWM帧队列=拖动
-    // 跟手(win10 WARP 15fps拖动流畅实测 vs DComp多帧管线延迟即使高fps也滞后
-    // 鼠标); 特效引擎保留(fastRenderMode不触发)。
+    // (#2354插线; #2428风主令默认化) ②例外: Intel核显(无NVIDIA)默认走①同款
+    // 立即呈现(FCC_INTEL_UPLW=0可回退) — iGPU共享内存回读近零成本, UPLW无
+    // swapchain/DWM帧队列=拖动跟手(禁DComp/present呈现队列, 只使用最新帧);
+    // 特效引擎保留(fastRenderMode不触发)。
     if (dx11UplwActive()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;
