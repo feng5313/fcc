@@ -375,7 +375,7 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     // 固定功能状态对象
     SAFE_RELEASE(rsCullNone);
     SAFE_RELEASE(bsOverPremult); SAFE_RELEASE(bsAdditive); SAFE_RELEASE(bsGlowAdd); SAFE_RELEASE(bsNone);
-    SAFE_RELEASE(bsLightMul); SAFE_RELEASE(bsLightSub);
+    SAFE_RELEASE(bsLightMul); SAFE_RELEASE(bsLightSub); SAFE_RELEASE(bsLightAdd);
     SAFE_RELEASE(dsTestLequalNoWrite); SAFE_RELEASE(dsTestLequalWrite);
     SAFE_RELEASE(dsTestOffNoWrite); SAFE_RELEASE(dsTestOffWrite);
     // FXAA
@@ -516,6 +516,16 @@ void ParticleSystem::ensureRenderStateDX() {
         for (int i = 0; i < 2; i++)
             bls.RenderTarget[i].BlendOp = D3D11_BLEND_OP_REV_SUBTRACT;
         g_dx11.device->CreateBlendState(&bls, &gpu_->bsLightSub);
+        // #2420 点光向光色推进(加法): (ONE,ONE)直加 — 高亮度端(b>0.33)中心
+        // 向白/自定义色推进; alpha=(ZERO,ONE)不回写
+        D3D11_BLEND_DESC bla = bd;
+        for (int i = 0; i < 2; i++) {
+            bla.RenderTarget[i].SrcBlend = D3D11_BLEND_ONE;
+            bla.RenderTarget[i].DestBlend = D3D11_BLEND_ONE;
+            bla.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_ZERO;
+            bla.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;
+        }
+        g_dx11.device->CreateBlendState(&bla, &gpu_->bsLightAdd);
         // glDisable(GL_BLEND)
         D3D11_BLEND_DESC bn = {};
         bn.IndependentBlendEnable = FALSE;
@@ -544,7 +554,7 @@ void ParticleSystem::ensureRenderStateDX() {
         !gpu_->cbRippleRender || !gpu_->cbFxaa || !gpu_->rsCullNone ||
         !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsGlowAdd ||
         !gpu_->bsEnergyAdd || !gpu_->bsLightMul || !gpu_->bsLightSub ||
-        !gpu_->bsNone ||
+        !gpu_->bsLightAdd || !gpu_->bsNone ||
         !gpu_->dsTestLequalNoWrite || !gpu_->dsTestLequalWrite ||
         !gpu_->dsTestOffNoWrite || !gpu_->dsTestOffWrite) {
         dbgPrint("[particles] render state: 创建失败(cb/状态对象不完整)\n");
@@ -2359,7 +2369,7 @@ void ParticleSystem::resolveLightToSceneDX() {
     ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
     // cbLight: uMode(按亮度符号)+uB+天气光照色(补偿抵消天空暗化)
     float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
-                    sparkVfxD_, 0.0f, 0.0f,
+                    sparkVfxD_, 0.0f /*uPass*/, 0.0f,
                     weatherLightR_, weatherLightG_, weatherLightB_, 0.0f};
     uploadCb(gpu_->cbLight, lcb, sizeof(lcb));
     D3D11_VIEWPORT vp = {0, 0, (FLOAT)lightFullW_, (FLOAT)lightFullH_,
@@ -2376,7 +2386,16 @@ void ParticleSystem::resolveLightToSceneDX() {
     ctx->PSSetShaderResources(0, 1, lSrvs);
     ctx->IASetInputLayout(nullptr);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // draw1: 乘法照亮(正亮度)/遮暗(负亮度), uPass=0
     ctx->Draw(3, 0);
+    // draw2(仅正亮度): 加法向光色(自定义色)推进 — b>0.33起效, b=1.0中心
+    // dst×2+光色≈几乎全白/自定义色(风主裁定端点语义)
+    if (sparkVfxD_ >= 0.0f) {
+        lcb[2] = 1.0f;   // uPass=1
+        uploadCb(gpu_->cbLight, lcb, sizeof(lcb));
+        ctx->OMSetBlendState(gpu_->bsLightAdd, nullptr, 0xFFFFFFFF);
+        ctx->Draw(3, 0);
+    }
     // 恢复主循环管线状态
     ID3D11ShaderResourceView* nullSrv[1] = {nullptr};
     ctx->PSSetShaderResources(0, 1, nullSrv);

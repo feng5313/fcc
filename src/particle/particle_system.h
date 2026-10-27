@@ -1416,6 +1416,7 @@ private:
         ID3D11BlendState* bsEnergyAdd = nullptr;          // (ONE,ONE)/(ONE,ONE) — 流光点光能量RT线性累加(rgb+a)
         ID3D11BlendState* bsLightMul = nullptr;           // #2420 点光照亮: (DEST_COLOR,ONE)ADD → dst×(1+src)
         ID3D11BlendState* bsLightSub = nullptr;           // #2420 点光遮暗: (DEST_COLOR,ONE)REV_SUB → dst×(1-src)
+        ID3D11BlendState* bsLightAdd = nullptr;           // #2420 点光向光色推进: (ONE,ONE)加法, b=1中心几乎全白/自定义色
         ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND)
         ID3D11DepthStencilState* dsTestLequalNoWrite = nullptr; // 测试LEQUAL+不写
         ID3D11DepthStencilState* dsTestLequalWrite = nullptr;   // 测试LEQUAL+写

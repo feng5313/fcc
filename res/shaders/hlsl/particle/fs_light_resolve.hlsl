@@ -18,7 +18,8 @@ SamplerState s1 : register(s1);   // point+clamp (RT同尺寸1:1无损)
 cbuffer LightResolveParams : register(b1) {
     float uMode;      // 0=正照亮 1=负变暗(C++按vfxD<0填, 与blend选择同源)
     float uB;         // 面板亮度vfxD(-1~1) — 线性映射直入
-    float2 _p0;
+    float uPass;      // #2420 双pass拆分: 0=首乘min(g,1) 1=余量clamp(g-1,0,1)
+    float _p0;
     float3 uWeatherLight;  // 天空/天气光照色(场景已乘) — 光照区按cov除回抵消
     float _p1;
 };
@@ -31,23 +32,30 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
     float b = clamp(uB, -1.0, 1.0);
     float s = saturate(e.a * 0.78);
     if(b >= 0.0){
-        // 强度映射×3: b满端点=强光(1.0→中心增益≈3x), 不放大则≤1+k不明显
+        // 强度映射×3: b=0.5中心→乘法增益≈2x
         float cov = s * b * 3.0;
         if(cov < 0.004) discard;
-        float3 lcN = e.rgb / max(e.a, 1e-4);   // 光色(能量归一, 淡黄默认)
-        // 天空光照抵消: 场景已含weatherLight暗化, 按cov幂除回 —
-        // 中心(cov→1)完全恢复原色(不被天空变暗), 边缘无补偿平滑衔接;
-        // 下限0.35防深夜全补偿过曝
+        float3 lcN = e.rgb / max(e.a, 1e-4);   // 光色(能量归一)
+        if(uPass > 0.5){
+            // draw2 加法(bsLightAdd): 亮度>0.33起向光色(自定义色)推进 —
+            // b=1.0中心 dst×2+光色≈几乎全白/自定义色(风主裁定端点语义),
+            // 边缘s→0平滑归零无白圈
+            float od = saturate((b - 0.33) * 1.5);
+            float addK = s * od;
+            if(addK < 0.004) discard;
+            return float4(lcN * addK, 0.0);
+        }
+        // draw1 乘法(bsLightMul): 天空光照抵消(按cov幂除回,中心完全恢复
+        // 原色不被天空变暗; 下限0.35防深夜过曝) — src=总增益因子-1:
+        // out=scene×comp×(1+光色·cov) 乘法照亮(原色提亮黑像素保持黑)
         float3 wlC = max(uWeatherLight, 0.35);
         float3 comp = pow(1.0 / wlC, cov.xxx);
-        // blend(bsLightMul: out=dst+dst×src) → src=总增益因子-1:
-        // out=scene×comp×(1+光色·cov) 乘法照亮
         float3 g = comp * (1.0 + lcN * cov) - 1.0;
-        return float4(max(g, 0.0), 0.0);
+        return float4(min(g, 1.0), 0.0);
     }
     // 变暗 bsLightSub(REV_SUBTRACT: out=dst-src·dst): src=covN
-    // → out=scene×(1-covN) 乘法遮暗(-1.0端点全黑)
+    // → out=scene×(1-covN) 乘法遮暗(b=-1中心全黑对称端点, 单pass)
     float covN = s * (-b) * 3.0;
     if(covN < 0.004) discard;
-    return float4(covN.xxx, 0.0);
+    return float4(min(covN.xxx, 1.0), 0.0);
 }

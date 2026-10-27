@@ -278,6 +278,12 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
             // 勿乘screenScale: er=emitRadius×scope已是绝对世界像素,
             // 乘它会把半径缩到RT高/1080倍(范围偏小根因)
             if(szRt > 0.5) rs = max(szRt * 4.0, 8.0) * depthF;
+            // 光色/透明度实时跟随emitter(火焰hue/lit同款): 无限寿命粒子
+            // 永不重生, 出生色快照会让面板改自定义色不实时生效
+            float4 tpC = emitters[emIdR].typeParams;
+            if(tpC.z >= 0.0){ hue = tpC.z; lit = tpC.w; }
+            else hue = -1.0;
+            alpha = emitters[emIdR].sizeDir.w;
         }
         // 光心跟随全图布料晃动(#2191同源deformWarpUV): 光照quad顶点整体
         // 位移 — 光照"贴"在图片内容上随布料扭动(否则独立圆圈脱节)
