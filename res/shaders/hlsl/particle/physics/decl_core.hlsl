@@ -35,6 +35,7 @@ RWStructuredBuffer<uint>     slotEpoch : register(u4);
 //     XMFLOAT4 uViewScale2;             // +768
 //     XMFLOAT4 uImgContent;             // +784
 //     XMFLOAT4 uScreenRT;               // +800
+//     XMFLOAT4 uGlobalWind;             // +816 (粒子面板风废除: xy等效向量 z全局湍流)
 // };
 // ============================================================================
 cbuffer Env : register(b0) {
@@ -66,9 +67,14 @@ cbuffer Env : register(b0) {
     float4 uScreenRT;   // xy=RT宽高(px) — b1p尺寸锚消费(size=锚×h×1080/
                          // rtH; imgRect≡RT域 ⇒ ≡锚×1080出生定死, 屏上∝图片高,
                          // 消除VS screenScale与格距解耦漂移)。std140尾部追加。
+    float4 uGlobalWind; // 全局风(粒子面板风废除): xy=等效向量(微风+声浪换算,
+                         // X右Y上; 纸折态等形态学消费), z=全局湍流0~2(微风面板)
 };
-// per-emitter 面板风场 (风力×风向/湍流随emitter独立)
-// 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase (CPU恒0: 无归属=无风)
+// per-emitter 风 (粒子面板风已废除)
+// windEnv.xy=外部系统注入风(天气云风/RPC; 普通粒子恒0), .z=全局湍流,
+// .w=复用槽(星尘/旋转vfxF/叶族出生模式)
+// 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase
+// (CPU恒0=无风, w=全局湍流)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B):
 // windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);

@@ -771,16 +771,14 @@ void syncWeatherParticles(float dt) {
         }
     };
     auto applyWind = [&](particles::EmitterConfig& c, bool calm) {
-        if (calm) {   // 闪电: 面板默认风0湍流0
-            c.windBaseX = 0.0f; c.windBaseY = 0.0f; c.windTurbulence = 0.0f;
+        if (calm) {   // 闪电: 无云风
+            c.extWindX = 0.0f; c.extWindY = 0.0f;
         } else {
             // 云风0°=朝画面深处(Z+, 视觉向上) — 粒子屏幕Y向下, cos取负对齐
             // (#9656二轮: 修复粒子风向与云风向视觉效果相反)
-            c.windBaseX = sinf(windRad) * windStr;
-            c.windBaseY = -cosf(windRad) * windStr;
-            // #9656五轮: 湍流 1.0 太强 (雪乱舞/雹上升观感来源), 降 0.3~0.6
-            // (I 在 lambda 之后声明, 此处直接钳制取值)
-            c.windTurbulence = 0.3f + 0.3f * clampf(p.precipIntensity, 0.05f, 1.0f);
+            c.extWindX = sinf(windRad) * windStr;
+            c.extWindY = -cosf(windRad) * windStr;
+            // 湍流不再per-emitter — 统一全局湍流(微风面板, 上传层组装windEnv.z)
         }
     };
 

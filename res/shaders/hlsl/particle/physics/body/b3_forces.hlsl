@@ -17,9 +17,10 @@
     // buoyancy已废弃 — 统一用负质量实现上升
 
     // --- 2. 风场(3D Perlin) ---
-    // per-emitter 风场: 粒子 extra.y = 发射器索引 → emitters[em].windEnv
-    // 每个emitter独立的面板风力×风向(xyz前两分量)与湍流强度(z);
-    // 无归属(emId越界)时回退 uWindBase (CPU恒0: 无归属=无风, 无全局面板风)
+    // 外部注入风场: 粒子 extra.y = 发射器索引 → emitters[em].windEnv
+    // windEnv.xy=外部系统注入风(天气云风/RPC; 普通粒子恒0 — 粒子面板风已废除,
+    // 普通粒子受风走下方微风/声浪通道), z=全局湍流(微风面板参数);
+    // 无归属(emId越界)时回退 uWindBase (CPU恒0: 无归属=无风, w=全局湍流)
     float3 emWindBase = uWindBase.xyz;
     float emWindTurb = uWindBase.w;
     {

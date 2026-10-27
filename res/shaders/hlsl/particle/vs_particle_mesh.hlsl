@@ -115,6 +115,9 @@ cbuffer ParticleMeshVS : register(b1) {
     int4   uTypeVariantCountArr[16];    // uTypeVariantCount[64]: 类型变体域总数(own-domain判定用; 与cs_emit同源)
     float4 uTypeDensityArr[16];         // uTypeDensity[64] #2412: per-type水中密度(0=禁用浮力;
                                         // 按实际屏幕位置判定水下折射层; 按原始类型id)
+    float2 uGlobalWind;                 // 全局风等效向量(微风+声浪换算; 粒子面板风废除后
+                                        // 纸折态/云雾平流方向统一风源)
+    float2 _pGW;
 };
 // GLSL uniform 数组按 4/reg 打包(规范2C) — 同名访问函数保持语义
 int   uTexBase(int i)        { return uTexBaseArr[(i) >> 2][(i) & 3]; }
@@ -675,12 +678,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                        clamp(length(uEnvWindExt) * 10.0, 0.0, 1.0);
             float aN = clamp(aScale / 30000.0, 0.0, 1.0) *
                        clamp(length(uEnvWindExt) * 2.5, 0.0, 1.0);
-            // 面板风drive倍率与物理CS一致 — 烟雾×5, 云雾×2
+            // 注入风drive倍率与物理CS一致 — 烟雾×5, 云雾×2
             // (低风更快达到可见平流; 封顶clamp 0~1保持上限不变)
             float mulLoc = (type==12u) ? 5.0 : 2.0;
             float drv = clamp(length(emWind2) * wfLoc * mulLoc / 12.0, 0.0, 1.0);
             vWindDrv = max(drv, max(bN, aN));
-            float2 wSum = emWind2 + uEnvWindExt; // 面板风 + 外部风(微风+声浪)
+            // 注入风 + 外部风 + 全局风等效向量(面板风废除后云雾平流方向统一源)
+            float2 wSum = emWind2 + uEnvWindExt + uGlobalWind;
             vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : float2(0.0,0.0);
         }
         // 鱼群水下暗度 — 水面鱼(发射器锚点在水面范围)在水波下方渲染,

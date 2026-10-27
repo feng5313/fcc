@@ -30,10 +30,8 @@ if(pv3==0u){
     float q1C = pow(max(0.0, sin(time * 0.45 * fqC + phC)), 8.0);
     float q2C = pow(max(0.0, sin(time * 0.23 * fqC + phC * 2.1)), 6.0) * 0.85;
     float q3C = pow(max(0.0, sin(time * 0.71 * fqC + phC * 3.3)), 7.0) * 0.7;
-    float wStrC = 0.0;
-    int emIdC = (int)p.extra.y;
-    if(emIdC >= 0 && emIdC < uEmitterWindCount)
-        wStrC = clamp(length(emitters[emIdC].windEnv.xy) / 14.0, 0.0, 1.0);
+    // 风强度归一(粒子面板风废除 → 全局风等效向量; 与VS vs_type_deform同源)
+    float wStrC = clamp(length(uGlobalWind.xy) / 14.0, 0.0, 1.0);
     float driveC = clamp(max(q1C, max(q2C, q3C)) + 0.12 + 0.55 * wStrC, 0.0, 1.0);
     float foldC = smoothstep(0.35, 0.80, driveC);
     // ── v12个体随机化(风主#8502"下落行为太统一缺少翻滚随机性"):

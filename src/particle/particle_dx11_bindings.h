@@ -220,8 +220,10 @@ struct alignas(16) EnvParams {
     F4 uViewScale2;          // +768 x=viewScaleY(RT高比例)
     F4 uImgContent;          // +784 图片内容矩形(居中世界系min.xy+size.zw)
     F4 uScreenRT;            // +800 (RT宽, RT高, 0, 0)
+    F4 uGlobalWind;          // +816 全局风(粒子面板风废除): xy=等效向量
+                             //      (微风+声浪换算, X右Y上), z=全局湍流0~2
 };
-static_assert(sizeof(EnvParams) == 816, "Env=51×float4(std140同构, 反射实测816B)");
+static_assert(sizeof(EnvParams) == 832, "Env=52×float4(+uGlobalWind 尾部追加)");
 
 // ----------------------------------------------------------------------------
 // b1 — 每 shader 松散 uniform 参数块 (规范§2C; 布局=反射实测)
@@ -350,10 +352,13 @@ struct alignas(16) EmitParams {
      F4 uBirdGridEm;                // +1024 #2327 v13 鸟格出生检查: xyz=格数
                                     //      (nx,ny,nz), w=鸟格区基址(uint偏移,
                                     //      与physics uBirdGridB.w同源)
-     F4 uBirdGridEmOrg;             // +1056 #2327 v17: xyz=盒下角(与physics
-                                    //      uBirdGridB.xyz同源), w=格步px
+     F4 uBirdGridEmOrg;             // +1040 #2327 v17: xyz=盒下角(与physics
+                                     //      uBirdGridB.xyz同源), w=格步px
+     F4 uGlobalWind;                // +1056 全局风(粒子面板风废除): xy=等效向量
+                                     //      (微风+声浪换算), z=全局湍流
+                                     //      (叶族出生漂移/鱼洄游回退源)
 };
-static_assert(sizeof(EmitParams) == 1056, "EmitParams=66reg(+uBirdGridEmOrg#2327v17)");
+static_assert(sizeof(EmitParams) == 1072, "EmitParams=67reg(+uGlobalWind)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");
@@ -498,8 +503,11 @@ struct alignas(16) ParticleMeshVSParams {
     int32_t uTypeVariantCountArr[64]; // +5328 (hlsl int4[16])
     float uTypeDensityArr[64];     // +5584 #2412 per-type水中密度(0=禁用;
                                    //      浮力物体vUnder实际位置判定; hlsl float4[16])
+    float uGlobalWind[2];          // +5840 全局风等效向量xy(微风+声浪换算;
+                                   //      纸折态风驱动注入体消费)
+    float _pGW[2];                 // +5848 对齐垫片
 };
-static_assert(sizeof(ParticleMeshVSParams) == 5840, "ParticleMeshVS=365reg(+density#2412)");
+static_assert(sizeof(ParticleMeshVSParams) == 5856, "ParticleMeshVS=366reg(+uGlobalWind)");
 
 // fs_particle_mesh b2 (12816B = 801 reg)
 struct alignas(16) ParticleMeshFSParams {

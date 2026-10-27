@@ -1054,6 +1054,7 @@ static json configToJson() {
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
   j["wind"]["strength"] = gp.windStrength;
+  j["wind"]["turbulence"] = gp.windTurbulence;
   // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI)
   //   v3: 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
   //   grass_bend_amp 12.0); v2及更旧json值作废, config.h 新默认生效
@@ -1471,6 +1472,8 @@ static void jsonToConfig(const json &j) {
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
   g_config.windStrength = get("wind", "strength", g_config.windStrength);
+  g_config.windTurbulence =
+      get("wind", "turbulence", g_config.windTurbulence);
   // 树林/草地随风摆动 — sway 版本迁移:
   //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
   //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)
@@ -2029,8 +2032,8 @@ static void settingsCollectPresetsAndKeybinds() {
         p["name"] = cp.name;
         const auto& s = cp.settings;
         p["preset"] = s.preset; p["count"] = s.particleCount;
-        p["windStrength"] = s.windStrength; p["windDirection"] = s.windDirection;
-        p["turbulence"] = s.turbulence; p["scope"] = s.scope;
+        // (粒子面板风已废除, windStrength等字段不再持久化)
+        p["scope"] = s.scope;
         p["selectedType"] = s.selectedType;
         // 动态类型名字持久化(同curve.cpp particlesListToJson)
         if (s.selectedType >= (int)particles::ParticleType::Count) {
@@ -4975,6 +4978,7 @@ void renderSettingsWindow() {
           gp.windForceMin = d.windForceMin; gp.windForceMax = d.windForceMax;
           gp.windDuration = d.windDuration; gp.windDirection = d.windDirection;
           gp.windStrength = d.windStrength;
+          gp.windTurbulence = d.windTurbulence;
           gp.windWavelength = d.windWavelength; gp.windFrequency = d.windFrequency;
           applySystemPhysicsToRuntime();
           s_configDirty = true; g_viewer.needsUpdate = true;
@@ -4992,6 +4996,8 @@ void renderSettingsWindow() {
                      "%.2f");
       sysSliderFloat(_("风向"), &systemPhysics().windDirection, 0.0f,
                      360.0f, "%.1f°");
+      sysSliderFloat(_("湍流"), &systemPhysics().windTurbulence, 0.0f, 2.0f,
+                     "%.2f");
       sysSliderFloat(_("间隔最小(秒)"), &systemPhysics().windIntervalMin, 0.0f,
                      60.0f, "%.1f");
       sysSliderFloat(_("间隔最大(秒)"), &systemPhysics().windIntervalMax, 0.0f,
@@ -6794,6 +6800,8 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (uiSliderFloat(_("风向"), &params.windDirection, 0.0f, 360.0f,
                    "%.1f°"))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("湍流"), &params.windTurbulence, 0.0f, 2.0f, "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
                    60.0f, "%.1f"))
