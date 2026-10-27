@@ -42,6 +42,22 @@ struct State {
     bool handedOff = false;
     bool rootSwitched = false;          // (#2345) NV visual已接管root
     bool tornDown  = false;
+    // ---- WARP先行期轻量交互(pumpMessage/pumpFrame维护, 主线程=泵线程) ----
+    stbi_uc* imgPixels = nullptr;       // 解码RGBA保留(交互重合成; teardown释放)
+    HWND    hwnd = nullptr;             // presentWithHwnd窗口(Rgn/交互用)
+    float   baseDispW = 0, baseDispH = 0; // firstFit基准显示尺寸(无交互几何)
+    float   userOffX = 0, userOffY = 0;   // 用户拖动累计(客户区px)
+    float   userScale = 1.0f;             // 用户缩放累计(乘性)
+    float   userRot = 0;                  // 用户旋转累计(度, 顺时针正)
+    bool    dragging = false;
+    float   dragLastX = 0, dragLastY = 0;
+    bool    geomDirty = false;          // 几何变化待重合成
+    bool    rgnFull = false;            // 拖动/缩放已放开Rgn为整屏(一次性)
+    bool    injected = false;           // 交互已交出(consume幂等)
+    bool    ctrlHeld = false;           // 自持Ctrl跟踪(注入消息不更新键表)
+    // 渲染前对齐快照(注入后viewer几何绝对值; 拦截启动段意外重置)
+    bool    hasSnap = false;
+    float   snapOffX = 0, snapOffY = 0, snapScale = 1, snapRot = 0;
 };
 static State s;
 
@@ -67,22 +83,20 @@ static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
     *outH = (float)natH * ratio;
 }
 
-// src(RGBA top-down) → dst(fbW×fbH 预乘BGRA top-down):
-// 图片双线性缩放到 (dispW×dispH) 居中矩形, 矩形外 alpha=0(全透明)。
-static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
-                              uint8_t* dst, size_t dstStride,
-                              int fbW, int fbH, float dispW, float dispH) {
-    memset(dst, 0, dstStride * (size_t)fbH);
-    int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
-    if (dw < 1 || dh < 1) return;
-    int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x0 + dw > fbW)  dw = fbW - x0;
-    if (y0 + dh > fbH)  dh = fbH - y0;
-    if (dw < 1 || dh < 1) return;
-    const float sx = (float)iw / dw, sy = (float)ih / dh;
-    for (int y = 0; y < dh; y++) {
+// src(RGBA top-down) → dst(fbW×fbH 预乘BGRA top-down) 任意目标矩形版:
+// 图片双线性缩放到 [x0,y0,x0+dispW,y0+dispH)(自动裁剪到屏内), 矩形外不写
+// (调用方负责清底)。WARP期交互重合成与首帧居中合成共用。
+static void compositeAt(const stbi_uc* src, int iw, int ih,
+                         uint8_t* dst, size_t dstStride,
+                         int fbW, int fbH, int x0, int y0, int dispW, int dispH) {
+    if (dispW < 1 || dispH < 1) return;
+    if (x0 < 0) { dispW += x0; x0 = 0; }
+    if (y0 < 0) { dispH += y0; y0 = 0; }
+    if (x0 + dispW > fbW)  dispW = fbW - x0;
+    if (y0 + dispH > fbH)  dispH = fbH - y0;
+    if (dispW < 1 || dispH < 1) return;
+    const float sx = (float)iw / dispW, sy = (float)ih / dispH;
+    for (int y = 0; y < dispH; y++) {
         float fy = (y + 0.5f) * sy - 0.5f;
         int y1 = (int)fy;
         float ty = fy - y1;
@@ -92,7 +106,7 @@ static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
         const stbi_uc* s0 = src + (size_t)y1 * iw * 4;
         const stbi_uc* s1 = src + (size_t)y2 * iw * 4;
         uint8_t* d = dst + (size_t)(y0 + y) * dstStride + (size_t)x0 * 4;
-        for (int x = 0; x < dw; x++) {
+        for (int x = 0; x < dispW; x++) {
             float fx = (x + 0.5f) * sx - 0.5f;
             int x1 = (int)fx;
             float tx = fx - x1;
@@ -118,6 +132,80 @@ static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
     }
 }
 
+// 首帧居中合成: 全帧清底(alpha=0)+图片缩放居中矩形。firstFit几何。
+static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
+                              uint8_t* dst, size_t dstStride,
+                              int fbW, int fbH, float dispW, float dispH) {
+    memset(dst, 0, dstStride * (size_t)fbH);
+    int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
+    if (dw < 1 || dh < 1) return;
+    int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
+    compositeAt(src, iw, ih, dst, dstStride, fbW, fbH, x0, y0, dw, dh);
+}
+
+// 旋转合成(WARP期交互): 图片缩放到(dispW×dispH)绕中心(cx,cy)旋转rotRad,
+// 目标矩形=旋转外接AABB(viewer渲染同款 bbHalf=|c|·hw+|s|·hh), 逐目标像素
+// 逆旋转映射回源图双线性采样; AABB外不写(调用方清底)。
+static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
+                               uint8_t* dst, size_t dstStride,
+                               int fbW, int fbH,
+                               float cx, float cy,
+                               float dispW, float dispH, float rotRad) {
+    if (dispW < 1 || dispH < 1) return;
+    float hw = dispW * 0.5f, hh = dispH * 0.5f;
+    float c = cosf(rotRad), s = sinf(rotRad);
+    float bbhw = fabsf(c) * hw + fabsf(s) * hh;
+    float bbhh = fabsf(s) * hw + fabsf(c) * hh;
+    int X0 = (int)(cx - bbhw), Y0 = (int)(cy - bbhh);
+    int X1 = (int)(cx + bbhw) + 1, Y1 = (int)(cy + bbhh) + 1;
+    if (X0 < 0) X0 = 0;  if (Y0 < 0) Y0 = 0;
+    if (X1 > fbW) X1 = fbW;
+    if (Y1 > fbH) Y1 = fbH;
+    if (X1 <= X0 || Y1 <= Y0) return;
+    // 逆旋转矩阵 R(-rot): [c s; -s c] (y-down顺时针正与viewer渲染一致)
+    const float kx = iw / dispW, ky = ih / dispH;
+    for (int y = Y0; y < Y1; y++) {
+        uint8_t* d = dst + (size_t)y * dstStride;
+        float py = y + 0.5f - cy;
+        for (int x = X0; x < X1; x++) {
+            float px = x + 0.5f - cx;
+            float u = px * c + py * s + hw;    // 源局部坐标[0,dispW]
+            float v = -px * s + py * c + hh;   // [0,dispH]
+            float fx = u * kx - 0.5f;          // 源像素坐标
+            float fy = v * ky - 0.5f;
+            uint8_t* px4 = d + (size_t)x * 4;
+            if (fx < -1.0f || fy < -1.0f || fx > iw || fy > ih) {
+                px4[0] = px4[1] = px4[2] = px4[3] = 0;   // AABB角落: 透明
+                continue;
+            }
+            int x1 = (int)fx, y1 = (int)fy;
+            float tx = fx - x1, ty = fy - y1;
+            if (x1 < 0) { x1 = 0; tx = 0; }
+            if (y1 < 0) { y1 = 0; ty = 0; }
+            if (x1 > iw - 1) x1 = iw - 1;
+            if (y1 > ih - 1) y1 = ih - 1;
+            int x2 = x1 + 1; if (x2 > iw - 1) x2 = iw - 1;
+            int y2 = y1 + 1; if (y2 > ih - 1) y2 = ih - 1;
+            const stbi_uc* s0 = src + (size_t)y1 * iw * 4;
+            const stbi_uc* s1 = src + (size_t)y2 * iw * 4;
+            uint8_t rgba[4];
+            for (int ch = 0; ch < 4; ch++) {
+                float top = s0[x1 * 4 + ch] * (1 - tx) + s0[x2 * 4 + ch] * tx;
+                float bot = s1[x1 * 4 + ch] * (1 - tx) + s1[x2 * 4 + ch] * tx;
+                float val = top * (1 - ty) + bot * ty;
+                if (val < 0) val = 0;
+                if (val > 255) val = 255;
+                rgba[ch] = (uint8_t)(val + 0.5f);
+            }
+            uint8_t a = rgba[3];
+            px4[0] = (uint8_t)((int)rgba[2] * a / 255);
+            px4[1] = (uint8_t)((int)rgba[1] * a / 255);
+            px4[2] = (uint8_t)((int)rgba[0] * a / 255);
+            px4[3] = a;
+        }
+    }
+}
+
 void releaseAll() {
     if (s.visual)  { s.visual->Release();  s.visual = nullptr; }
     if (!s.handedOff) {
@@ -128,6 +216,7 @@ void releaseAll() {
     if (s.warpSc)  { s.warpSc->Release();  s.warpSc = nullptr; }
     if (s.warpCtx) { s.warpCtx->Release(); s.warpCtx = nullptr; }
     if (s.warpDev) { s.warpDev->Release(); s.warpDev = nullptr; }
+    if (s.imgPixels) { stbi_image_free(s.imgPixels); s.imgPixels = nullptr; }
 }
 
 }  // namespace
@@ -252,6 +341,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 s.warpCtx->Unmap(s.composed, 0);
                 s.imgW = iw; s.imgH = ih;       // Rgn计算缓存
                 s.fitW = fbW; s.fitH = fbH;
+                s.baseDispW = dispW; s.baseDispH = dispH;  // 交互基准几何
                 s.ready = true;
                 dbgPrint("[warpboot] 阶段1就绪: %dx%d → %.0fx%.0f居中, fb=%dx%d\n",
                          iw, ih, dispW, dispH, fbW, fbH);
@@ -263,7 +353,10 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         } else {
             s.dead = true;
         }
-        stbi_image_free(px);
+        // (#2345交互) 就绪则像素保留供WARP期拖动/缩放重合成(ready.store
+        // release → presentWithHwnd acquire → pumpFrame读, happens-before ✓)
+        if (s.ready.load()) s.imgPixels = px;
+        else                stbi_image_free(px);
 
         // ---- 5. WARP设备已建好 → kick NV主设备创建(此后与NV创建并发的是
         //      WARP设备"使用"(Map/Copy/Present), 非创建, 运行时安全) ----
@@ -274,6 +367,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
 
 bool presentWithHwnd(HWND hwnd) {
     if (!hwnd || !s.ready.load() || s.tornDown || s.presented) return false;
+    s.hwnd = hwnd;   // (#2345交互) WARP期Rgn放开/交互用
 
     HMODULE dcompDll = GetModuleHandleW(L"dcomp.dll");
     if (!dcompDll) dcompDll = LoadLibraryW(L"dcomp.dll");
@@ -396,5 +490,161 @@ int warpbootLastImageSize(int* w, int* h) {
 }
 
 bool everPresented() { return s.presented; }
+
+// ---------------------------------------------------------------------------
+// (#2345) WARP先行期轻量交互 — 全部主线程(dx11WaitDevice泵)调用。
+// ---------------------------------------------------------------------------
+
+// 拖动/缩放开端一次性放开窗口Rgn为整屏: 图形不再被首图Rgn裁剪(拖出原
+// 区域被裁=残图), 侧线程调SetWindowRgn(DWM同步~70ms不卡泵); NV接管后主链
+// updateWindowHitRegion按注入几何恢复精确Rgn。
+static void expandRgnFullscreenOnce() {
+    if (s.rgnFull || !s.hwnd) return;
+    s.rgnFull = true;
+    HWND hwnd = s.hwnd;
+    int w = s.fitW, h = s.fitH;
+    std::thread([hwnd, w, h]() {
+        HRGN rgn = CreateRectRgn(0, 0, w, h);
+        if (rgn) SetWindowRgn(hwnd, rgn, FALSE);   // 系统持有
+    }).detach();
+    dbgPrint("[warpboot] 交互开始: Rgn放开整屏(拖动/缩放不被裁剪)\n");
+}
+
+bool pumpMessage(const MSG* msg) {
+    if (!s.presented || s.tornDown || !msg) return false;
+    switch (msg->message) {
+    case WM_LBUTTONDOWN:
+        if (!s.dragging) {
+            s.dragging = true;
+            s.dragLastX = (float)(short)LOWORD(msg->lParam);
+            s.dragLastY = (float)(short)HIWORD(msg->lParam);
+            expandRgnFullscreenOnce();
+        }
+        break;
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+        s.dragging = false;
+        break;
+    case WM_MOUSEMOVE:
+        if (s.dragging) {
+            float x = (float)(short)LOWORD(msg->lParam);
+            float y = (float)(short)HIWORD(msg->lParam);
+            s.userOffX += x - s.dragLastX;
+            s.userOffY += y - s.dragLastY;
+            s.dragLastX = x; s.dragLastY = y;
+            s.geomDirty = true;
+        }
+        break;
+    case WM_MOUSEWHEEL: {
+        // 中心缩放步进×1.1^(Δ/120)(主路径锚点缩放/平滑动画由NV接管帧补齐)。
+        // 消费(不dispatch): 滞留到主循环会被ImGui二次缩放(双倍)
+        float d = (float)(short)HIWORD(msg->wParam);
+        s.userScale *= powf(1.1f, d / 120.0f);
+        if (s.userScale < 0.02f)  s.userScale = 0.02f;
+        if (s.userScale > 30.0f)  s.userScale = 30.0f;
+        s.geomDirty = true;
+        expandRgnFullscreenOnce();
+        return true;
+    }
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN: {
+        // (#2345) 旋转 — 主路径同款 Ctrl+←/→ ±90°(input_handler L513/523)。
+        // Ctrl自持跟踪: PostMessage注入的键消息不更新GetKeyState键表。
+        int vk = (int)msg->wParam;
+        if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
+            s.ctrlHeld = true;
+        } else if (s.ctrlHeld && (vk == VK_LEFT || vk == VK_RIGHT)) {
+            s.userRot += (vk == VK_RIGHT) ? 90.0f : -90.0f;
+            s.geomDirty = true;
+            expandRgnFullscreenOnce();
+            dbgPrint("[warpboot] 交互旋转→%.0f°\n", s.userRot);
+            return true;   // 消费: 主循环键绑定二次rotateBy90=动画从0重转跳变
+        }
+        break;
+    }
+    case WM_KEYUP:
+    case WM_SYSKEYUP: {
+        int vk = (int)msg->wParam;
+        if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL)
+            s.ctrlHeld = false;
+        break;
+    }
+    default:
+        break;
+    }
+    return false;
+}
+
+void pumpFrame() {
+    if (!s.presented || s.tornDown || !s.geomDirty) return;
+    s.geomDirty = false;
+    if (!s.imgPixels || !s.composed || !s.warpSc || !s.warpCtx ||
+        s.baseDispW <= 0 || s.baseDispH <= 0) return;
+    // 目标矩形 = viewer渲染同款几何: 中心(屏中+用户偏移), 尺寸(基准×用户缩放)
+    float dispW = s.baseDispW * s.userScale;
+    float dispH = s.baseDispH * s.userScale;
+    float cx = s.fitW * 0.5f + s.userOffX;
+    float cy = s.fitH * 0.5f + s.userOffY;
+    D3D11_MAPPED_SUBRESOURCE mr = {};
+    if (FAILED(s.warpCtx->Map(s.composed, 0, D3D11_MAP_WRITE, 0, &mr)))
+        return;
+    memset(mr.pData, 0, mr.RowPitch * (size_t)s.fitH);   // 清底(旧图擦除)
+    if (fabsf(s.userRot) < 0.01f) {
+        int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
+        int x0 = (int)(cx - dispW * 0.5f), y0 = (int)(cy - dispH * 0.5f);
+        compositeAt(s.imgPixels, s.imgW, s.imgH, (uint8_t*)mr.pData, mr.RowPitch,
+                    s.fitW, s.fitH, x0, y0, dw, dh);
+    } else {
+        compositeRotatedAt(s.imgPixels, s.imgW, s.imgH, (uint8_t*)mr.pData,
+                           mr.RowPitch, s.fitW, s.fitH, cx, cy, dispW, dispH,
+                           s.userRot * 3.14159265f / 180.0f);
+    }
+    s.warpCtx->Unmap(s.composed, 0);
+    ID3D11Texture2D* bb = nullptr;
+    if (SUCCEEDED(s.warpSc->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                      (void**)&bb)) && bb) {
+        s.warpCtx->CopyResource(bb, s.composed);
+        bb->Release();
+    }
+    if (SUCCEEDED(s.warpSc->Present(0, 0)) && s.ddev)
+        s.ddev->Commit();   // handedOff后ddev归dx11Init, Commit接口线程安全
+}
+
+bool consumeInteraction(float* outOffX, float* outOffY, float* outScale,
+                        float* outRotDeg) {
+    if (outOffX) *outOffX = 0;
+    if (outOffY) *outOffY = 0;
+    if (outScale) *outScale = 1.0f;
+    if (outRotDeg) *outRotDeg = 0;
+    if (!s.presented || s.tornDown || s.injected) return false;
+    s.injected = true;
+    if (s.userOffX == 0 && s.userOffY == 0 &&
+        fabsf(s.userScale - 1.0f) < 1e-4f &&
+        fabsf(s.userRot) < 1e-4f)
+        return false;   // 无交互, viewer首帧几何=WARP图零差异
+    if (outOffX) *outOffX = s.userOffX;
+    if (outOffY) *outOffY = s.userOffY;
+    if (outScale) *outScale = s.userScale;
+    if (outRotDeg) *outRotDeg = s.userRot;
+    return true;
+}
+
+void setInteractionSnapshot(float offX, float offY, float scale, float rotDeg) {
+    s.snapOffX = offX; s.snapOffY = offY;
+    s.snapScale = scale; s.snapRot = rotDeg;
+    s.hasSnap = true;
+}
+
+bool interactionAlignWindow() { return s.presented && !s.tornDown; }
+
+bool interactionSnapshot(float* outOffX, float* outOffY,
+                         float* outScale, float* outRotDeg) {
+    if (!s.hasSnap) return false;
+    if (outOffX) *outOffX = s.snapOffX;
+    if (outOffY) *outOffY = s.snapOffY;
+    if (outScale) *outScale = s.snapScale;
+    if (outRotDeg) *outRotDeg = s.snapRot;
+    return true;
+}
 
 }  // namespace warpboot

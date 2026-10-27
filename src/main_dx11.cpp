@@ -4901,6 +4901,27 @@ int main(int argc, char **argv) {
           g_viewer.currentSource = g_viewer.images.source(idx);
           g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
           g_viewer.calcBaseSize(tex.origW, tex.origH);
+          // (#2345) WARP先行期用户拖动/缩放/旋转注入 — 本帧渲染即含用户
+          // 几何, 与屏幕WARP最终视觉一致(NV接管root切换零跳变); 幂等仅首次
+          {
+            float ox = 0, oy = 0, sc = 1, rot = 0;
+            if (warpboot::consumeInteraction(&ox, &oy, &sc, &rot)) {
+              g_viewer.offsetX += ox;
+              g_viewer.offsetY += oy;
+              g_viewer.targetOffsetX = g_viewer.offsetX;
+              g_viewer.targetOffsetY = g_viewer.offsetY;
+              g_viewer.scale *= sc;
+              if (fabsf(rot) > 1e-4f) {
+                g_viewer.rotation =
+                    ((int)roundf(g_viewer.rotation + rot) % 360 + 360) % 360;
+                g_viewer.rotAnimTarget = g_viewer.rotation;  // 立即到位无动画
+                g_viewer.rotAnimating = false;
+              }
+              g_viewer.needsUpdate = true;  // MVP/几何缓存失效
+              dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
+                       "scale×%.2f rot=%.0f°\n", ox, oy, sc, rot);
+            }
+          }
           g_viewer.dimsLoaded = true;
           // 静态纹理接管 — 旧动画独占纹理销毁(防泄漏/防旧帧残留),
           // 新纹理归 textureCache 所有, anim-owned 标志清除

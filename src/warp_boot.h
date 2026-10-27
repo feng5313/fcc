@@ -48,4 +48,36 @@ void teardown();
 /// 先行首图是否成功呈现过(诊断/日志用)
 bool everPresented();
 
+// ============================================================================
+// (#2345) WARP先行期轻量交互 — 呈现后到NV接管前(~1s, 设备创建窗口)用户
+// 可拖动/滚轮缩放/旋转先行图(否则"形同卡死")。由 dx11WaitDevice 的消息泵驱动:
+//   pumpMessage: 泵内旁听鼠标/键盘消息更新本模块几何状态(拖动偏移/缩放/旋转
+//                累计)并标脏; 返回true=已消费(旋转组合键/滚轮), 泵不再dispatch
+//                — 否则这些消息滞留队列, 主循环起来后键绑定/ImGui二次处理
+//                (rotateBy90动画从0重转/滚轮双缩放)=接管后跳变。
+//                拖动MOVE/UP照常dispatch: 注入后用户仍按住时ImGui无缝接力拖。
+//   pumpFrame:   泵迭代尾, 几何脏则CPU重合成+Present先行图跟随移动/缩放/旋转。
+// 拖动/缩放启动时窗口Rgn一次性放开为整屏(图不被旧Rgn裁剪; NV接管后主链
+// updateWindowHitRegion恢复精确Rgn)。
+//   consumeInteraction: 首帧渲染前把用户交互(offset/scale/rot)交出注入viewer
+//                — 本帧渲染即含用户几何, 与屏幕WARP最终视觉一致零跳变。
+// ============================================================================
+bool pumpMessage(const MSG* msg);
+void pumpFrame();
+bool consumeInteraction(float* outOffX, float* outOffY, float* outScale,
+                        float* outRotDeg);
+
+/// (#2345) 注入完成后回填"期望几何"快照(注入后viewer的offset/scale/rot
+/// 绝对值) — 供渲染前对齐拦截启动段对viewer几何的意外重置(如showImage
+/// 幂等分支), 保证首帧MVP=用户交互最终视觉。
+void setInteractionSnapshot(float offX, float offY, float scale, float rotDeg);
+
+/// 对齐窗口是否开放(WARP资源存活期=呈现后到teardown, 接管后3帧) —
+/// renderer图片MVP构造前每帧查询并对齐。
+bool interactionAlignWindow();
+
+/// 取期望几何快照(hasSnap=false时返回false, 无需对齐)
+bool interactionSnapshot(float* outOffX, float* outOffY,
+                         float* outScale, float* outRotDeg);
+
 }  // namespace warpboot

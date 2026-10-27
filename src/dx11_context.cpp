@@ -1247,9 +1247,16 @@ void dx11WaitDevice() {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) break;
+            // (#2345) WARP先行图活跃期: 旁听鼠标/键盘更新交互几何; 返回true=
+            // 已消费(旋转键/滚轮)不再dispatch — 滞留主循环会被键绑定/ImGui
+            // 二次处理(rotateBy90动画从0重转/双缩放)=接管后跳变
+            if (warpboot::holdsPresentation() &&
+                warpboot::pumpMessage(&msg))
+                continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (warpboot::holdsPresentation()) warpboot::pumpFrame();
         Sleep(8);
     }
 }
