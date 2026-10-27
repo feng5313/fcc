@@ -199,18 +199,23 @@ void dx11CreateDeviceAsync();
 /// #2233五轮: main线程同步创建D3D11设备（启动最前置点专用）— 实测
 /// main线程421~447ms vs 后台线程恒1400ms（线程身份根因，探针A/B铁证）。
 /// 调用点须无窗口（无消息泵需求）；async已在跑时泵消息等待收敛。
+/// (#2345) 后台线程实测已无惩罚(536ms≈529ms, 旧结论系旧驱动) — 默认
+/// 走 Async, Sync 仅作 FCC_DEVCREATE_MODE=sync 诊断逃生门。
 void dx11CreateDeviceSync();
 
 /// 等待异步设备创建完成（内部已检查状态; 等待期间泵消息维持窗口响应）
 void dx11WaitDevice();
 
+/// #2343: 主设备创建是否进行中 — 无头路径(--gen-thumb)从未发起创建,
+/// d3dCreateDone事件永不置位; 消费方据此跳过等待, 仅创建进行中才等。
+bool dx11DeviceCreatePending();
+
 /// #9640: 等D3D设备创建结束事件(成败均set; 粒子worker GL链调用, 保证
 /// 进程内D3D先/GL后有序, 消除驱动内互踢)。超时照跑(如--gen-shader-cache无D3D)。
 void dx11WaitD3dCreateDone(DWORD timeoutMs);
 
-/// #2343: 主设备创建是否进行中 — 无头路径(--gen-thumb)从未发起创建,
-/// d3dCreateDone事件永不置位; 消费方据此跳过等待, 仅创建进行中才等。
-bool dx11DeviceCreatePending();
+/// (#2345) 主D3D设备是否已就绪 — WARP首图先行据此判断NV设备状态
+bool dx11DeviceCreated();
 
 /// 窗口尺寸变化时重建交换链缓冲
 void dx11Resize(int w, int h);
@@ -411,6 +416,11 @@ struct Dx11ShTask {
     const char* target;
     UINT flags = 0;
     std::vector<Dx11ShMacro> macros;   // (#2349) 可选编译期宏(cs_physics物种裁剪)
+    /// (#2424) 编译身份标签(源文件相对路径或 embed:组/名 合成标签) —
+    /// 并行 helper 每任务前设置线程标签, GENFILE 文件级上报用; 空=回落
+    /// entry/target。std::string 自持 — 赋值侧 range-for 临时串/
+    /// push_back 增长的 labelStore 均不可悬垂(#2424 R2 实证)。
+    std::string label;
 };
 
 /// (#2349) 批量并行编译: 原子索引分发, 线程数=min(hardware_concurrency-1,8)
@@ -420,6 +430,12 @@ struct Dx11ShTask {
 /// 零设备 Create* 调用(#2217/#2228铁律 — Create*归owner主线程adopt)。
 bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
                                 std::vector<ID3DBlob*>& blobs);
+
+/// (#2424) 组预编译并行辅助 — 旧各 precompileShaders 组内串行循环改为:
+/// 串行收集任务(label=源文件相对路径/embed标签)后本函数并行编译并释放
+/// blob, 返回成功条数(与旧串行计数语义一致)。仅 D3DCompile+磁盘缓存,
+/// 零设备调用 — gen/运行期预热同款铁律。
+int dx11PrecompileTasksParallel(std::vector<Dx11ShTask>& tasks);
 
 /// dx11CompileShader 进程累计统计(F#2173: 接替glShaderCache hit/miss/error
 /// 计数, hotreload::status消费)。hits=磁盘缓存命中; misses=完整D3DCompile;
@@ -437,11 +453,23 @@ void dx11SetCompileWarmMode(bool on);
 void dx11WarmStats(int* created, int* slow, double* ms);
 const char* dx11WarmSlowList();
 
-/// (#2219) gen 安装期编译进度钩子: dx11CompileShaderEx 每完成一条(成功,
-/// 含磁盘缓存命中)调用 cb(进程累计完成条数)。仅 --gen-shader-cache 子进程
-/// 注册(安装器轮询 GENPROG 行映射进度); 运行期恒 nullptr = 零行为变化。
-void dx11SetCompileProgressHook(void (*cb)(int totalCompiled));
-/// (#2219) 当前编译进度累计值(dx11SetCompileProgressHook 回调的 n 同源) —
+/// (#2219/#2424) gen 安装期编译通知钩子: dx11CompileShaderEx 每完成一条
+/// (成功, 含磁盘缓存命中)调用 cb(total=进程累计完成条数, label=线程标签
+/// (#2424, 空=回落 entry/target), entry/target=编译入口/目标, ms=本条耗时
+/// (含磁盘装载+编译+落盘), hit=磁盘缓存命中)。仅 --gen-shader-cache 子进程
+/// 注册(安装器轮询 GENPROG/GENFILE 行映射进度+记录耗时); 运行期恒
+/// nullptr = 零行为变化。
+void dx11SetCompileNotifyHook(void (*cb)(int totalCompiled,
+                                         const char* label, const char* entry,
+                                         const char* target, double ms,
+                                         bool hit));
+/// (#2424) 线程编译标签 — 直调 dx11CompileShader(Ex) 的批量编译方
+/// (各 precompileShaders 组循环)在每条编译前设置当前源文件相对路径或
+/// embed 合成标签, 钩子侧随 GENFILE 上报(安装 UI 显示正在处理的文件);
+/// dx11CompileShadersParallel 自动按 task.label 设置。RAII 语义由调用方
+/// 循环内逐条覆盖, 线程结束即失效。传 nullptr 清除。
+void dx11SetCompileLabel(const char* label);
+/// (#2219) 当前编译进度累计值(dx11SetCompileNotifyHook 回调的 n 同源) —
 /// gen 分支在编译段切换时读基线, 回调侧换算段内计数。
 int dx11CompileProgressCount();
 

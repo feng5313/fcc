@@ -880,21 +880,34 @@ bool captureScene(int cpX, int cpY, int cpW, int cpH) {
 }
 
 int precompileShadersImpl() {
-    struct Item { const char* src; const char* target; const char* entry; };
-    const Item items[] = {
-        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "main"},
-        {kPSSway(), "ps_5_0", "main"},
-        {kPSSway(), "cs_5_0", "csSwaySolver"},   // 弹簧积分器预热
+    // (#2424) 组内并行: 串行收集任务(getSourceCopy 锁内拷贝 — getSource
+    // 裸指针跨调用可被并发热重载悬挂)→并行编译。标签=rel 路径。
+    struct Item { const char* rel; const char* target; const char* entry;
+                  const char* group; };
+    static const Item items[] = {
+        {"hlsl/ripples/vs_top_left.hlsl", "vs_5_0", "main", "ripples"},
+        {"hlsl/sway/ps_sway.hlsl", "ps_5_0", "main", "sway"},
+        {"hlsl/sway/ps_sway.hlsl", "cs_5_0", "csSwaySolver", "sway"},   // 弹簧积分器预热
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    std::vector<std::string> labelStore;   // 同源双入口(cs 变体)标签保活
+    tasks.reserve(3);
+    labelStore.reserve(3);
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (it.src && dx11CompileShader(it.src, it.entry, it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
+        Dx11ShTask t;
+        if (!shaderMgr::getSourceCopy(it.rel, it.group, t.src)) continue;
+        t.entry = it.entry;
+        t.target = it.target;
+        if (it.entry && strcmp(it.entry, "main") != 0) {
+            // 同源变体: rel#entry 区分(ps_sway 的 csSwaySolver 入口)
+            labelStore.push_back(std::string(it.rel) + "#" + it.entry);
+            t.label = labelStore.back().c_str();
+        } else {
+            t.label = it.rel;
         }
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 } // namespace

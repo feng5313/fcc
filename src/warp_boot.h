@@ -1,0 +1,83 @@
+#pragma once
+// ============================================================================
+// (#2345) WARP 首图先行呈现
+// 真GPU(如NVIDIA)机上 D3D11CreateDevice 驱动 per-process 初始化恒 ~530ms
+// (GPU锁等待0, flags/FL/adapter参数无关 — 驱动固有成本, #2233/#2345实测),
+// 是0.5s出图目标的绝对瓶颈。本模块两阶段先行呈现:
+//   1. prepareAsyncKick: 后台线程 解码首图→建WARP设备+合成交换链→CPU合成
+//      (firstFit几何+预乘BGRA)→**随后才kick NV设备创建**(进程内并发D3D设备
+//      创建实测互相阻塞~1s, 必须WARP先建好NV后发起 — 串行发起, 与主链并行)。
+//   2. presentWithHwnd: 主线程窗口创建后调用 — DComp target+visual+Present+
+//      Commit 上屏(用户~0.2s看到图)。
+//   NV设备就绪后 dx11Init 复用本模块的 DComp 设备+target(visual内容原子
+//   切换到NV交换链=无缝), 随后 teardown 拆卸WARP资源。
+//
+// 呈现几何与 viewer 首帧 firstFit(calcBaseSize) 一致: 原尺寸100%(可入屏)/
+// 全屏适应 缩放居中, 矩形外全透明(alpha=0)。阴影/特效由NV接管帧补齐。
+// ============================================================================
+#include <windows.h>
+
+namespace warpboot {
+
+/// 阶段1(后台): 解码+WARP设备/交换链+CPU合成; 完成后内部kick NV设备创建
+/// (dx11CreateDeviceAsync — WARP设备必须先建好, 见头注)。幂等(仅首次生效)。
+/// gen离线模式/无路径/嵌入模式由调用方把关不调用。
+void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
+                      int screenW, int screenH);
+
+/// 阶段2(主线程, 窗口创建后): WARP首图上屏(DComp)。
+/// 成功=true: 持有窗口DComp target供dx11Init接管。合成未就绪/失败=false。
+bool presentWithHwnd(HWND hwnd);
+
+/// 是否持有(呈现中)先行状态 — dx11Init的DComp段优先接管。
+bool holdsPresentation();
+
+/// 移交 DComp 设备+target 所有权给 dx11Init(移出后本模块不再释放它们;
+/// visual/交换链/WARP设备仍由本模块持有, teardown 释放)。
+void handoffComposition(void** outDcompDevice, void** outDcompTarget);
+
+/// (#2345无缝接管) NV首帧present完成后调用 — DComp root原子切换到NV
+/// visual(同DWM合成周期, WARP图被同几何NV帧直接替换=零闪烁), 随后
+/// teardown WARP资源。幂等; 非先行状态零开销。
+void switchRootAndTeardown(void* nvVisual);
+
+/// 拆卸先行呈现资源(visual先被dx11Init的SetRoot原子换下;
+/// WARP交换链/设备随后释放)。幂等。
+void teardown();
+
+/// 先行首图是否成功呈现过(诊断/日志用)
+bool everPresented();
+
+// ============================================================================
+// (#2345) WARP先行期轻量交互 — 呈现后到NV接管前(~1s, 设备创建窗口)用户
+// 可拖动/滚轮缩放/旋转先行图(否则"形同卡死")。由 dx11WaitDevice 的消息泵驱动:
+//   pumpMessage: 泵内旁听鼠标/键盘消息更新本模块几何状态(拖动偏移/缩放/旋转
+//                累计)并标脏; 返回true=已消费(旋转组合键/滚轮), 泵不再dispatch
+//                — 否则这些消息滞留队列, 主循环起来后键绑定/ImGui二次处理
+//                (rotateBy90动画从0重转/滚轮双缩放)=接管后跳变。
+//                拖动MOVE/UP照常dispatch: 注入后用户仍按住时ImGui无缝接力拖。
+//   pumpFrame:   泵迭代尾, 几何脏则CPU重合成+Present先行图跟随移动/缩放/旋转。
+// 拖动/缩放启动时窗口Rgn一次性放开为整屏(图不被旧Rgn裁剪; NV接管后主链
+// updateWindowHitRegion恢复精确Rgn)。
+//   consumeInteraction: 首帧渲染前把用户交互(offset/scale/rot)交出注入viewer
+//                — 本帧渲染即含用户几何, 与屏幕WARP最终视觉一致零跳变。
+// ============================================================================
+bool pumpMessage(const MSG* msg);
+void pumpFrame();
+bool consumeInteraction(float* outOffX, float* outOffY, float* outScale,
+                        float* outRotDeg);
+
+/// (#2345) 注入完成后回填"期望几何"快照(注入后viewer的offset/scale/rot
+/// 绝对值) — 供渲染前对齐拦截启动段对viewer几何的意外重置(如showImage
+/// 幂等分支), 保证首帧MVP=用户交互最终视觉。
+void setInteractionSnapshot(float offX, float offY, float scale, float rotDeg);
+
+/// 对齐窗口是否开放(WARP资源存活期=呈现后到teardown, 接管后3帧) —
+/// renderer图片MVP构造前每帧查询并对齐。
+bool interactionAlignWindow();
+
+/// 取期望几何快照(hasSnap=false时返回false, 无需对齐)
+bool interactionSnapshot(float* outOffX, float* outOffY,
+                         float* outScale, float* outRotDeg);
+
+}  // namespace warpboot

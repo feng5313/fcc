@@ -4035,6 +4035,7 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         }
         t.flags = dxb::compileFlagsFor(rel.c_str());
         csPhysSpeciesMacros(rel.c_str(), t.macros);   // (#2349, 按名内判)
+        t.label = rel.c_str();   // (#2424) 源文件标签(GENFILE 上报)
         rels.push_back(rel);
         kinds.push_back(kind);
         tasks.push_back(std::move(t));
@@ -4494,6 +4495,7 @@ struct PrecTask {
 
 // 并行执行编译任务(原子索引分发), 返回失败条数 — 复用 dx11_context
 // 的 dx11CompileShadersParallel(#2349 编译无锁路径; gen 预热段调用)
+// (#2424) PrecTask.rel → Dx11ShTask.label(GENFILE 文件级上报)
 static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
     std::atomic<size_t> next{0};
     std::atomic<int> failed{0};
@@ -4506,6 +4508,7 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
             size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= tasks.size()) return;
             auto& t = tasks[i];
+            dx11SetCompileLabel(t.rel);   // (#2424) 当前编译源文件标签
             ID3DBlob* blob = nullptr;
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                                      &blob,
@@ -4524,11 +4527,13 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
     for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
     worker();   // 当前线程也参与
     for (auto& t : ths) t.join();
+    dx11SetCompileLabel(nullptr);   // (#2424) 清标签防线程复用串扰
     return failed.load(std::memory_order_relaxed);
 }
 
 // 单条编译(串行路径共用)
 static bool precOne(const PrecTask& t, const char* who) {
+    dx11SetCompileLabel(t.rel);   // (#2424) 当前编译源文件标签
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                              &blob,
@@ -4596,6 +4601,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         const char* const kZfSrcs[] = { kCSZeroSrc, kCSZero128Src };
         const char* const kZfTags[] = { "embed:zeroFillCS", "embed:zeroFillCS128" };
         for (int i = 0; i < 2; i++) {
+            dx11SetCompileLabel(kZfTags[i]);   // (#2424) 内嵌源合成标签
             ID3DBlob* b = nullptr;
             if (dx11CompileShaderEx(kZfSrcs[i], "CSMain", "cs_5_0", 0, &b) &&
                 b) {
@@ -4606,6 +4612,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
                          dx11LastShaderError());
             }
         }
+        dx11SetCompileLabel(nullptr);
     }
     return ok;
 }

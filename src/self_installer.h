@@ -90,6 +90,11 @@ inline bool isShareEntryName(const std::string& n) {
     return n.size() > 6 && n.compare(0, 6, "share/") == 0;
 }
 
+// (#2424) 安装耗时记录二进制 magic "FCITMG01" — <安装目录>\install_timing.bin
+// 与安装包尾部同名条目共用; gui.inc 记录器与 makeInstaller 打包校验共用。
+inline constexpr char kInstTimingMagic[8] = {'F', 'C', 'I', 'T', 'M', 'G',
+                                             '0', '1'};
+
 // ── 安装程序生成: --installer <target> ────────────────────────────────────
 
 // 以"exe 目录"为安装源目录收集文件并生成安装程序到 target。

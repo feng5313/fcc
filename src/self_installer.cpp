@@ -15,10 +15,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>   // 安装器shader预编译失败摘要读文件(std::ostringstream)
@@ -440,8 +442,16 @@ std::string makeInstaller(const std::string& targetPath,
     // 2a. 自身尾部文件(安装版): 全部纳入, 尾部优先(与磁盘同名时去重保留尾部)
     //     — share/* 分享挂载旧数据剔除不透传(#2410: 分享数据以本次制作为准,
     //       重新打包安装程序产出干净安装包)
+    //     — install_timing.bin(#2424) 单独择优(见 2t), 不在此直接透传
+    PackItem tailTiming;
+    bool hasTailTiming = false;
     for (const auto& e : s.entries) {
         if (isShareEntryName(e.name)) continue;
+        if (e.name == "install_timing.bin") {
+            tailTiming = {e.name, true, fs::path(), e.offset, e.size};
+            hasTailTiming = true;
+            continue;
+        }
         items.push_back({e.name, true, fs::path(), e.offset, e.size});
     }
     // 2z. 追加注入条目(#2410 制作分享程序): 内存字节(share/manifest.json、
@@ -616,16 +626,27 @@ std::string makeInstaller(const std::string& targetPath,
                 }
             }
             // 项目 res/ → fpk/res.fpk (排除 ora/png/脚本等源文件, 含 .fcc_cache)
+            // (#2424) 打包源必须**完整项目 res**: projectResDir 可能指向
+            // exe 旁残缺快照(历史部署残留, 仅部分子目录 — 曾打出 169 文件
+            // 残缺包: 缺 i18n/sounds/textures/fcc.jpg/新shader → 安装期
+            // base=0 编译失败)。以 fcc.jpg+i18n 实存为完整特征, 不完整时
+            // 向上探测完整 res; 找不到直接报错 — 宁不出包不出残缺包。
             {
+                auto resComplete = [](const std::string& d) {
+                    if (d.empty()) return false;
+                    std::error_code ec;
+                    return fs::exists(fcc::utf8ToPath(d + "/fcc.jpg"), ec) &&
+                           fs::exists(fcc::utf8ToPath(d + "/i18n"), ec) &&
+                           fs::is_directory(fcc::utf8ToPath(d + "/i18n"), ec);
+                };
                 std::string resSrc = fpk::projectResDir();
-                if (resSrc.empty()) {
-                    std::error_code fec;
+                if (!resComplete(resSrc)) {
                     fs::path q = exeDir;
                     for (int up = 0; up < 6; up++) {
+                        std::error_code ec;
                         fs::path cand = q / "res";
-                        if (fs::exists(cand / "shaders", fec) ||
-                            fs::exists(cand / "fcc.jpg", fec) ||
-                            fs::exists(cand / "i18n", fec)) {
+                        if (fs::exists(cand / "fcc.jpg", ec) &&
+                            fs::is_directory(cand / "i18n", ec)) {
                             resSrc = fcc::pathToUtf8(cand);
                             break;
                         }
@@ -634,11 +655,13 @@ std::string makeInstaller(const std::string& targetPath,
                         q = parent;
                     }
                 }
-                if (resSrc.empty())
+                if (!resComplete(resSrc))
                     return packErr(cliCtx,
-                                   "错误: 未找到 res 目录, 无法打包 res.fpk\n",
-                                   "ERROR: res directory not found, cannot "
-                                   "pack res.fpk\n");
+                                   "错误: 未找到完整 res 目录(fcc.jpg+i18n), "
+                                   "拒绝打包残缺 res.fpk\n",
+                                   "ERROR: complete res directory (fcc.jpg+"
+                                   "i18n) not found, refusing to pack "
+                                   "incomplete res.fpk\n");
                 fs::path fpkOut = exeDir / "fpk" / "res.fpk";
                 fs::create_directories(fpkOut.parent_path(), ec);
                 if (!fpk::packResFpk(resSrc, fcc::pathToUtf8(fpkOut)))
@@ -711,6 +734,57 @@ std::string makeInstaller(const std::string& targetPath,
             items.push_back({name, false, path, 0, 0});
         }
     }
+
+    // 2t. (#2424/#11420) 耗时记录条目 install_timing.bin 择优注入:
+    //     已安装布局: 上方 sweep 已自动收集 exe 目录副本(用户机最可靠,
+    //       同名去重规则保留磁盘版 — 分享程序/重打包即"再次打包之")
+    //     开发树/安装程序版: 从 %TEMP%\fcc_installer\install_timing.bin
+    //       注入(构建机实测); 尾部旧条目时间戳更新则透传旧条目
+    {
+        // 二进制头时间戳(offset16, u64 LE); 非法返回 0
+        auto timingStampMs = [](const uint8_t* b, size_t n) -> uint64_t {
+            if (n < 25 || memcmp(b, kInstTimingMagic, 8) != 0) return 0;
+            uint64_t v = 0;
+            for (int i = 0; i < 8; i++) v |= (uint64_t)b[16 + i] << (8 * i);
+            return v;
+        };
+        std::vector<uint8_t> localBin;
+        uint64_t localStamp = 0;
+        wchar_t wtT[MAX_PATH];
+        DWORD tnT = GetTempPathW(MAX_PATH, wtT);
+        if (tnT > 0 && tnT < MAX_PATH) {
+            std::ifstream tf(fs::path(wtT) / L"fcc_installer" /
+                                 L"install_timing.bin",
+                             std::ios::binary);
+            if (tf) {
+                tf.seekg(0, std::ios::end);
+                auto sz = tf.tellg();
+                if (sz >= 25 && sz < (std::streamoff)(1 << 20)) {
+                    tf.seekg(0);
+                    localBin.resize((size_t)sz);
+                    tf.read((char*)localBin.data(), (std::streamsize)sz);
+                    localStamp = timingStampMs(localBin.data(), localBin.size());
+                    if (!localStamp) localBin.clear();
+                }
+            }
+        }
+        uint64_t tailStamp = 0;
+        if (hasTailTiming && tailTiming.tailSize >= 25 &&
+            tailTiming.tailOffset + 25 <= s.payload.size())
+            tailStamp = timingStampMs(
+                s.payload.data() + (size_t)tailTiming.tailOffset, 25);
+        if (localStamp > tailStamp) {
+            PackItem it;
+            it.name = "install_timing.bin";
+            it.memData = std::move(localBin);
+            items.push_back(std::move(it));
+            dbgPrint("[selfinst] 打包耗时记录: 注入本机最新记录 (%llu)\n",
+                     (unsigned long long)localStamp);
+        } else if (hasTailTiming) {
+            items.push_back(std::move(tailTiming));   // 尾部旧条目透传
+        }
+    }
+
     // 排序+去重(同名: 尾部条目排在磁盘前 → unique 保留尾部版本)
     std::stable_sort(items.begin(), items.end(),
                      [](const PackItem& a, const PackItem& b) {

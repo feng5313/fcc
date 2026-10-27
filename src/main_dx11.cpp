@@ -72,6 +72,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 
 #ifdef _WIN32
 #include "dx11_context.h"
+#include "warp_boot.h"      // (#2345) WARP首图先行呈现
 #include "dx11_ripples.h"
 #include "dx11_sky.h"
 #include "dx11_ocean.h"
@@ -239,6 +240,7 @@ bool fccFsFrameLatest(std::vector<uint8_t>& out, int& w, int& h, int reqX,
 #include <iostream>
 #include <string>
 #include <nlohmann/json.hpp>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <condition_variable>  // 粒子GL线程帧邮箱
@@ -1354,15 +1356,20 @@ static int fccPrecompileParticleHlsl(bool coreOnly = false,
   return 0;
 }
 
-// (#2219) gen 编译进度: dx11CompileShaderEx 出口钩子 → GENPROG 行(安装器
-// 轮询解析)。phase 0=HLSL组(0.06..0.42) 1=粒子域(0.42..0.52)。
-// 回调 n 为进程累计 — 按段基线换算段内计数; 编译段结束注销(泵期走阶段进度)。
+// (#2219/#2424) gen 编译通知: ①计数进度→GENPROG 行(安装器轮询解析映射
+// 进度) ②文件级耗时→GENFILE 行(安装器记录耗时+UI 显示正在处理的文件)。
+// phase 0=HLSL组(0.06..0.42) 1=粒子域(0.42..0.52)。回调 n 为进程累计 —
+// 按段基线换算段内计数; 泵期额外计数被 genProgress 单调保护丢弃(无害),
+// GENFILE 持续上报(注入版 settle 重建也文件可见)。
 // 段内总数随集模式变化: 全量(默认)=53/38, 核心子集(=core)=23/34。
 static int s_genHlslPhase = 0;
 static int s_genHlslBase = 0;
 static int s_genHlslTotalHlsl = 53;   // 9组段(最小集23: core7+soft6+rip5+sway3+orn2)
 static int s_genHlslTotalPart = 38;   // 粒子段(最小集34: 无mesh对×2版本)
-static void genCompileProgress(int n) {
+// (#2424) GENFILE 行输出互斥 — 并行编译线程同时完成时防 cliPrint 交错
+static std::mutex s_genFileMx;
+static void genCompileNotify(int n, const char* label, const char* entry,
+                             const char* target, double ms, bool hit) {
   const bool ph = s_genHlslPhase != 0;
   const double base = ph ? 0.42 : 0.06;
   const double span = ph ? 0.10 : 0.36;
@@ -1372,6 +1379,15 @@ static void genCompileProgress(int n) {
   if (seg > total) seg = total;
   genwarm::genProgress(base + span * (double)seg / (double)total,
                        ph ? "particle_hlsl" : "hlsl", seg, total);
+  // (#2424) label 优先(源文件 rel / embed 合成标签), 空=entry 合成
+  {
+    std::lock_guard<std::mutex> lk(s_genFileMx);
+    const char* id = (label && label[0])
+                         ? label
+                         : ((entry && entry[0]) ? entry : "unknown");
+    cliPrint("GENFILE %s %s %.1f %s\n", id, target ? target : "",
+             ms > 0.0 ? ms : 0.0, hit ? "HIT" : "MISS");
+  }
 }
 
 
@@ -1559,7 +1575,36 @@ int main(int argc, char **argv) {
           // NV驱动在双设备并发下贴图上传异常逃逸引发的整进程fastfail。
           !strcmp(argv[i], "--gen-thumb") ||
           !strncmp(argv[i], "--gen-thumb=", 12)) { skipDevEarly = true; break; }
-    if (!skipDevEarly) dx11CreateDeviceSync();
+    if (!skipDevEarly) {
+      // (#2345) WARP首图先行·阶段1(后台): 解码+建WARP设备+CPU合成(~50ms,
+      // 与主链并行), 完成后由其kick NV设备创建(并发D3D创建互阻塞须串行
+      // 发起)。图片路径=首个非--开头的静态图片参数; 无图/嵌入/gen场景不
+      // 发起(NV kick归3463/3780兜底)。FCC_DEVCREATE_MODE=sync 诊断逃生门
+      // 走旧main线程同步路径。
+      const char* devMode = getenv("FCC_DEVCREATE_MODE");
+      const char* warpImg = nullptr;
+      // (#2345) VM/BasicRenderDriver(win10无GPU虚拟机等)不走WARP先行:
+      // 其主设备本就是WARP(创建~10-20ms, 先行无收益)且先行会引入
+      // 双WARP设备的串行创建时序 — 直接后台创建主设备即可。
+      const bool vmMachine = dx11IsBasicRenderDriver();
+      static const char* kImgExt[] = {".jpg", ".jpeg", ".png", ".bmp", ".webp"};
+      if (!vmMachine)
+        for (int i = 1; i < argc && !warpImg; i++) {
+          if (argv[i][0] == '-') continue;
+          const char* dot = strrchr(argv[i], '.');
+          if (!dot) continue;
+          for (auto e : kImgExt)
+            if (!_stricmp(dot, e)) { warpImg = argv[i]; break; }
+        }
+      if (devMode && !strcmp(devMode, "sync")) {
+        dx11CreateDeviceSync();     // 诊断逃生门: 旧行为
+      } else if (warpImg) {
+        int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        warpboot::prepareAsyncKick(warpImg, sw, sh, sw, sh);
+      } else {
+        dx11CreateDeviceAsync();    // VM/无图场景直接kick(3463/3780幂等兜底)
+      }
+    }
   }
 #endif
   // 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
@@ -1837,10 +1882,10 @@ int main(int argc, char **argv) {
   // dbgPrint 被 --debug 开关丢弃(历史实测无争用本底421ms, 他进程满载时
   // 1.4~9.1s)，导致"启动2秒"类投诉无据可查。logger 就绪后补一行。
   {
-    extern double g_fccDevCreateMs, g_fccDevLockWaitMs;
+    extern double g_fccDevCreateMs, g_fccDevLockWaitMs, g_fccDevPickMs;
     if (g_fccDevCreateMs >= 0)
-      dbgPrint("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms)\n",
-               g_fccDevCreateMs, g_fccDevLockWaitMs);
+      dbgPrint("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms, 枚举%.0fms)\n",
+               g_fccDevCreateMs, g_fccDevLockWaitMs, g_fccDevPickMs);
   }
 
   // D3D11设备异步创建已在前方启动（srand之后），此处无需重复调用
@@ -1997,39 +2042,28 @@ int main(int argc, char **argv) {
              genCore ? "core" : "full",
              outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
-    // (#2260→#2349) 并行编译: 组间并行(各域源文件集独立)+粒子域内部并行 —
-    // D3DCompile 纯CPU(d3dcompiler_47.dll线程安全)+落盘原子化后编译全程
-    // 无锁(#2349 ShBuild锁协议退役, 与运行期热重载同一路径); 驱动JIT不
-    // 即时收取(挂起登记, 段末 dx11FlushParallelJit 串行收取 #2217)。
-    dx11SetCompileProgressHook(genCompileProgress);   // (#2219) HLSL组段
+    // (#2424) 组内并行化: 各组 precompileShaders 内部经
+    // dx11PrecompileTasksParallel 并行(单池≤min(hw-1,8)线程满载)。旧版
+    // "9组各1线程、组内串行循环"的组间并行已无收益且线程超订(9×池),
+    // 改为顺序派发 — 每组串行收集+并行编译, 冷编译临界路径从"最慢组
+    // 串行总时长"降为"单条最慢编译"。
+    dx11SetCompileNotifyHook(genCompileNotify);   // (#2219/#2424) 编译段+泵期全程
     s_genHlslPhase = 0;
     // 默认全量(安装期必须全量预热, 安装后首跑零编译); =core 裁剪惰性集
     // (sky/ocean/oceanfft/contour — 仅调试用)。
     int nRender = 0, nSoft = 0, nRipple = 0, nSway = 0, nOrn = 0;
     int nSky = 0, nOcean = 0, nFft = 0, nContour = 0;
     {
-        std::thread thSoft([&] { nSoft = sbgpu::precompileShaders(); });
-        std::thread thRipple([&] { nRipple = dx11ripples::precompileShaders(); });
-        std::thread thSway([&] { nSway = dx11sway::precompileShaders(); });
-        std::thread thOrn([&] { nOrn = dx11orn::precompileShaders(); });
-        std::thread thSky, thOcean, thFft, thContour;
+        nRender = dx11PrecompileRenderShaders(genCore);
+        nSoft = sbgpu::precompileShaders();
+        nRipple = dx11ripples::precompileShaders();
+        nSway = dx11sway::precompileShaders();
+        nOrn = dx11orn::precompileShaders();
         if (!genCore) {
-            thSky = std::thread([&] { nSky = dx11sky::precompileShaders(); });
-            thOcean = std::thread([&] { nOcean = dx11ocean::precompileShaders(); });
-            thFft = std::thread([&] { nFft = dx11oceanfft::precompileShaders(); });
-            thContour =
-                std::thread([&] { nContour = contourGpu::precompileShaders(); });
-        }
-        nRender = dx11PrecompileRenderShaders(genCore);   // 主线程做render组
-        thSoft.join();
-        thRipple.join();
-        thSway.join();
-        thOrn.join();
-        if (!genCore) {
-            thSky.join();
-            thOcean.join();
-            thFft.join();
-            thContour.join();
+            nSky = dx11sky::precompileShaders();
+            nOcean = dx11ocean::precompileShaders();
+            nFft = dx11oceanfft::precompileShaders();
+            nContour = contourGpu::precompileShaders();
         }
     }
     double ms = (platformGetTime() - t0) * 1000.0;
@@ -2059,14 +2093,14 @@ int main(int argc, char **argv) {
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
     int partRv = fccPrecompileParticleHlsl(genCore, /*parallel=*/true,
-                                           /*injected=*/false);   // (#2349)
+                                            /*injected=*/false);   // (#2349)
     // gen编译段结束: 串行收取挂起的驱动 JIT(#2217: 并发建对象有NV驱动锁
-    // 互踢风险)。
+    // 互踢风险)。编译通知钩子保持注册 — 泵期注入重建的 GENFILE 照常上报
+    // (计数型 GENPROG 被 genProgress 单调保护丢弃, 无害)。
     int nPendingJit = dx11FlushParallelJit();
     if (nPendingJit > 0)
         cliPrint("Parallel compile done, driver JIT flushed: %d entries\n",
                  nPendingJit);
-    dx11SetCompileProgressHook(nullptr);   // (#2219) 编译段结束 — 泵期走阶段进度
     // #2203 粒子域暖机链: 设备上 init(建 GPU 对象=驱动 JIT) + lua 注入收敛泵 +
     // atlas/perlin/mesh 落盘 + LKG 快照推进; 无设备(warmRv=2)=容错跳过。
     int chainRv = genwarm::particleChain();
@@ -2118,10 +2152,9 @@ int main(int argc, char **argv) {
     s_genHlslPhase = 1;   // (#2219) 本开关=仅粒子域段
     s_genHlslBase = dx11CompileProgressCount();   // 段内计数基线
     genwarm::genProgress(0.42, "particle_hlsl", 0, 38);
-    dx11SetCompileProgressHook(genCompileProgress);
+    dx11SetCompileNotifyHook(genCompileNotify);
     int partRv = fccPrecompileParticleHlsl(false, true,
-                                           /*injected=*/false);   // (#2349)
-    dx11SetCompileProgressHook(nullptr);
+                                            /*injected=*/false);   // (#2349)
     int chainRv = genwarm::particleChain();
     genwarm::finish();
     // (#2235) 同 --gen-shader-cache: 自校验+不完备不打done+退出码4(增量重试语义)
@@ -2668,8 +2701,11 @@ int main(int argc, char **argv) {
       if (!strcmp(argv[i], "--gen-shader-cache") ||
           !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDeviceEarly = true; break; }
     }
-    if (!skipDeviceEarly)
-      dx11CreateDeviceSync();   // #2233五轮: 幂等兜底(首行已建则跳过)
+    if (!skipDeviceEarly) {
+      // (#2345) 设备创建发起权已移交: 图片输入=warpboot阶段1线程(WARP建好
+      // 后kick, 并发D3D创建互阻塞须串行); 无图/嵌入=3463/3780的Async兜底。
+      // 此处禁止任何Sync等待(等待会把后台并行变回串行阻塞)。
+    }
     // #2233 物理GPU链预热·最前置 — precompileShaders 纯D3DCompile(内容
     // 寻址磁盘缓存), 无设备/无shaderMgr依赖 → 与 D3D 设备创建(驱动级
     // 200~1400ms窗口)完全并行, 热缓存下~30ms完成; initGPU 经
@@ -3865,6 +3901,21 @@ int main(int argc, char **argv) {
   if (!deferShow)
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
+  // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
+  // 阶段1(main首行后台)已就绪则DComp上屏(~5ms) — 用户~0.2s看到图;
+  // NV就绪后dx11Init无缝接管(复用DComp设备+target, visual内容原子切换)。
+#ifdef FCC_USE_DX11
+  if (!deferShow && !firstIsVideo && !firstIsMusic && !firstImageSource.empty() &&
+      !g_viewer.embeddedDisplay && !desktopWallpaperIsActive() &&
+      !dx11DeviceCreated() && !dx11IsBasicRenderDriver() && !dx11UplwActive()) {
+    double tWarpBoot = platformGetTime();
+    bool warpOk = warpboot::presentWithHwnd(g_hwnd);
+    dbgPrint("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
+             warpOk ? "成功" : "未就绪/跳过", (platformGetTime() - tWarpBoot) * 1000);
+    if (warpOk) bootMark("WARP首图先行上屏");   // (#2345) 打点
+  }
+#endif
+
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
   // WS_EX_TOPMOST 降级为 NOTOPMOST）
   applyAlwaysOnTop();
@@ -4850,6 +4901,27 @@ int main(int argc, char **argv) {
           g_viewer.currentSource = g_viewer.images.source(idx);
           g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
           g_viewer.calcBaseSize(tex.origW, tex.origH);
+          // (#2345) WARP先行期用户拖动/缩放/旋转注入 — 本帧渲染即含用户
+          // 几何, 与屏幕WARP最终视觉一致(NV接管root切换零跳变); 幂等仅首次
+          {
+            float ox = 0, oy = 0, sc = 1, rot = 0;
+            if (warpboot::consumeInteraction(&ox, &oy, &sc, &rot)) {
+              g_viewer.offsetX += ox;
+              g_viewer.offsetY += oy;
+              g_viewer.targetOffsetX = g_viewer.offsetX;
+              g_viewer.targetOffsetY = g_viewer.offsetY;
+              g_viewer.scale *= sc;
+              if (fabsf(rot) > 1e-4f) {
+                g_viewer.rotation =
+                    ((int)roundf(g_viewer.rotation + rot) % 360 + 360) % 360;
+                g_viewer.rotAnimTarget = g_viewer.rotation;  // 立即到位无动画
+                g_viewer.rotAnimating = false;
+              }
+              g_viewer.needsUpdate = true;  // MVP/几何缓存失效
+              dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
+                       "scale×%.2f rot=%.0f°\n", ox, oy, sc, rot);
+            }
+          }
           g_viewer.dimsLoaded = true;
           // 静态纹理接管 — 旧动画独占纹理销毁(防泄漏/防旧帧残留),
           // 新纹理归 textureCache 所有, anim-owned 标志清除
@@ -7651,7 +7723,19 @@ int main(int argc, char **argv) {
       if (doRender && !s_firstContentMarked && g_viewer.textureId) {
         s_firstContentMarked = true;
         bootMark("首帧呈现含图片(视觉出图)");
+        // (#2345无缝接管) 首个**含图**NV帧已present(内容与WARP先行图
+        // 同主体同几何) → 原子切换DComp root到NV visual = WARP图被NV图
+        // 直接替换零闪烁。此前帧(textureId未就绪)绝不切换(空帧=图消失闪)。
+        if (warpboot::holdsPresentation() && g_dx11.dcompVisual)
+          warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
       }
+      // (#2345) WARP资源重叠保留3帧(~50ms, DWM vsync合成周期安全期)
+      // 后拆卸 — 立即销毁会抽走DWM可能仍引用的WARP buffer=闪空帧。
+      static int s_warpTeardown = -1;
+      if (s_warpTeardown < 0 && warpboot::everPresented() && s_firstContentMarked)
+        s_warpTeardown = 3;
+      if (s_warpTeardown > 0 && --s_warpTeardown == 0)
+        warpboot::teardown();
       if (doRender) gpuprof::frameEnd();
       tPresent = platformGetTime() - _tPresStart;
 

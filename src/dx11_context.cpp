@@ -12,6 +12,7 @@
 #include "cache_paths.h"
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
 #include "gpu_profiler.h"    // GPU timestamp query pass级剖析
+#include "warp_boot.h"       // (#2345) WARP首图先行呈现接管/拆卸
 #include <cstdio>
 #include <cmath>     // llround (#2354 拖动冻结平移位移换算)
 #include <cstdarg>   // setLastShaderError va_list
@@ -588,6 +589,7 @@ bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y) {
 // 就绪后补打印，与后续启动分项计时拼出完整画像。
 double g_fccDevCreateMs = -1;     // D3D11CreateDevice 实测耗时(ms)
 double g_fccDevLockWaitMs = -1;   // GPU 初始化串行锁等待(ms)
+double g_fccDevPickMs = -1;       // (#2345) 适配器枚举/选择耗时(ms), 细分诊断
 
 static std::atomic<bool> s_deviceCreating{false};
 static std::atomic<bool> s_deviceCreated{false};
@@ -621,6 +623,11 @@ void dx11WaitD3dCreateDone(DWORD timeoutMs) {
 // 仅在创建真正进行中才等(避免与主设备并发D3D创建互踢)。
 bool dx11DeviceCreatePending() {
     return s_deviceCreating.load(std::memory_order_acquire);
+}
+
+// (#2345) 主D3D设备是否已就绪 — WARP首图先行据此判断NV设备状态
+bool dx11DeviceCreated() {
+    return s_deviceCreated.load(std::memory_order_acquire);
 }
 // ============================================================================
 // (#2281 C2) 弱 iGPU 建着色器对象错峰门 — 见 dx11_context.h 声明处说明。
@@ -1159,8 +1166,8 @@ static void createDeviceWorker() {
     // 五轮探针A/B铁证(FCC_DEVPROBE): 后台线程恒 1385~1428ms, main线程
     // 恒 421~447ms(×3.2), HIGHEST/Normal/VEH/UEF/IO优先级/进程负载逐项
     // 排除后唯一稳定复现变量=线程身份(当年"负载下317ms"为环境侥幸)。
-    // 启动改走 main 线程同步(dx11CreateDeviceSync); 本工作体仍供
-    // async 运行期补建点复用(有窗口场景不能同步阻塞)。
+    // (#2345复测) 后台线程实测 536ms ≈ main线程 529ms — 旧结论已随驱动
+    // 更新失效, 启动默认走 async(warpboot先行链路), Sync 仅诊断逃生门。
     if (!s_pD3D11CreateDevice) {
         dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
         s_deviceCreating.store(false, std::memory_order_release);
@@ -1168,7 +1175,9 @@ static void createDeviceWorker() {
         return;
     }
 
+    double tPick0 = platformGetTime();
     IDXGIAdapter1* selAd = pickDisplayAdapter();
+    g_fccDevPickMs = (platformGetTime() - tPick0) * 1000.0;
     double lockWaitMs = 0, devMs = 0;
     D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
@@ -1209,6 +1218,12 @@ void dx11CreateDeviceAsync() {
     std::thread([]() { createDeviceWorker(); }).detach();
 }
 
+// (#2345) 主设备创建唯一供warpboot的kick入口 — WARP先行设备建好后调用
+// (进程内并发D3D设备创建互相阻塞, 必须WARP先建好NV后发起)。
+namespace warpboot {
+void warpbootKickMainDevice() { dx11CreateDeviceAsync(); }
+}
+
 // #2233五轮: 启动main线程同步创建 — 实测421~447ms/次 vs 后台线程恒
 // 1400ms(线程身份根因, 见createDeviceWorker注释)。调用点须为无窗口期
 // (main最前置, 无消息泵需求); 已在创建中(async先发)则泵消息等待收敛。
@@ -1232,9 +1247,16 @@ void dx11WaitDevice() {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) break;
+            // (#2345) WARP先行图活跃期: 旁听鼠标/键盘更新交互几何; 返回true=
+            // 已消费(旋转键/滚轮)不再dispatch — 滞留主循环会被键绑定/ImGui
+            // 二次处理(rotateBy90动画从0重转/双缩放)=接管后跳变
+            if (warpboot::holdsPresentation() &&
+                warpboot::pumpMessage(&msg))
+                continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (warpboot::holdsPresentation()) warpboot::pumpFrame();
         Sleep(8);
     }
 }
@@ -1412,11 +1434,27 @@ bool dx11Init(HWND hwnd, int w, int h) {
     double tDComp = tSwapChain;
     if (!g_dx11.hwndSwapChain) {
     if (s_pDCompositionCreateDevice) {
-        hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
-        if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
+        // (#2345) WARP先行接管: 复用warpboot持有的DComp设备+target(独立于
+        // D3D设备创建), NV visual SetRoot 原子替换 WARP visual = 呈现无缝;
+        // 不持有(常规启动/WARP先行未触发)则走原路径。
+        bool warpHandoff = false;
+        if (warpboot::holdsPresentation()) {
+            void* hDev = nullptr, * hTarget = nullptr;
+            warpboot::handoffComposition(&hDev, &hTarget);
+            if (hDev && hTarget) {
+                g_dx11.dcompDevice = (IDCompositionDevice*)hDev;
+                g_dx11.dcompTarget = (IDCompositionTarget*)hTarget;
+                warpHandoff = true;
+                dbgPrint("[DX11] DComp接管: 复用WARP先行设备+target(无缝切换)\n");
+            }
+        }
+        if (!warpHandoff) {
+            hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
+            if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
 
-        hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
-        if (FAILED(hr)) { dbgPrint("[DX11] CreateTargetForHwnd 失败\n"); return false; }
+            hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
+            if (FAILED(hr)) { dbgPrint("[DX11] CreateTargetForHwnd 失败\n"); return false; }
+        }
 
         hr = g_dx11.dcompDevice->CreateVisual(&g_dx11.dcompVisual);
         if (FAILED(hr)) { dbgPrint("[DX11] CreateVisual 失败\n"); return false; }
@@ -1424,11 +1462,16 @@ bool dx11Init(HWND hwnd, int w, int h) {
         hr = g_dx11.dcompVisual->SetContent((IUnknown*)g_dx11.swapChain);
         if (FAILED(hr)) { dbgPrint("[DX11] SetContent 失败\n"); return false; }
 
-        hr = g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual);
-        if (FAILED(hr)) { dbgPrint("[DX11] SetRoot 失败\n"); return false; }
+        if (!warpHandoff) {
+            hr = g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual);
+            if (FAILED(hr)) { dbgPrint("[DX11] SetRoot 失败\n"); return false; }
 
-        hr = g_dx11.dcompDevice->Commit();
-        if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
+            hr = g_dx11.dcompDevice->Commit();
+            if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
+        }
+        // (#2345无缝接管) warpHandoff: 此处不SetRoot/不Commit — NV交换链
+        // 尚未present(空内容), 立即换root=WARP图闪空帧。保持WARP visual
+        // 显示, NV首帧present完成后(dx11Present末尾)原子切换并teardown。
     } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
     tDComp = platformGetTime();
     }
@@ -3458,6 +3501,12 @@ static void collectSearchDirs(std::vector<std::string>& dirs) {
         addUnique(s_shaderCacheWriteDir);
     std::string bundled;
     if (getBundledCacheDir(bundled)) addUnique(bundled);
+    // (#2424) 额外搜索目录(环境变量 FCC_SHADER_CACHE_EXTRA_SEARCH, 一次性
+    // getenv): 安装器把安装程序 GUI 会话(特效运行)的临时缓存目录传给 gen
+    // 子进程 — 会话期间已编条目直接 HIT, 消除"会话编一遍、gen 再编一遍"
+    // 的重复编译。未设置=零行为变化。
+    static const char* s_extra = getenv("FCC_SHADER_CACHE_EXTRA_SEARCH");
+    if (s_extra && s_extra[0]) addUnique(s_extra);
 }
 
 static void collectWriteDirs(std::vector<std::string>& dirs) {
@@ -3566,17 +3615,27 @@ const char* dx11WarmSlowList() {
     return s_warmSlowList.c_str();
 }
 
-// (#2219) gen 安装期编译进度钩子: 仅 --gen-shader-cache 子进程注册,
+// (#2219/#2424) gen 安装期编译通知钩子: 仅 --gen-shader-cache 子进程注册,
 // 运行期恒 nullptr = 零开销零行为变化(原子读+分支)。
 static std::atomic<int> s_shCompiledTotal{0};
-static std::atomic<void (*)(int)> s_compileProgressCb{nullptr};
-static void notifyCompileProgress() {
-    void (*cb)(int) = s_compileProgressCb.load(std::memory_order_relaxed);
+static std::atomic<void (*)(int, const char*, const char*, const char*, double,
+                            bool)>
+    s_compileNotifyCb{nullptr};
+// (#2424) 线程编译标签 — 批量编译方(组循环/并行helper任务)设置, 随通知
+// 上报供安装 UI 显示正在处理的 shader 文件; thread_local 并行编译互不串扰。
+static thread_local const char* t_shLabel = nullptr;
+void dx11SetCompileLabel(const char* label) { t_shLabel = label; }
+static void notifyCompileProgress(const char* entry, const char* target,
+                                  double ms, bool hit) {
+    void (*cb)(int, const char*, const char*, const char*, double, bool) =
+        s_compileNotifyCb.load(std::memory_order_relaxed);
     if (!cb) return;
-    cb(s_shCompiledTotal.fetch_add(1, std::memory_order_relaxed) + 1);
+    int n = s_shCompiledTotal.fetch_add(1, std::memory_order_relaxed) + 1;
+    cb(n, t_shLabel, entry, target, ms, hit);
 }
-void dx11SetCompileProgressHook(void (*cb)(int totalCompiled)) {
-    s_compileProgressCb.store(cb, std::memory_order_relaxed);
+void dx11SetCompileNotifyHook(void (*cb)(int, const char*, const char*,
+                                         const char*, double, bool)) {
+    s_compileNotifyCb.store(cb, std::memory_order_relaxed);
 }
 int dx11CompileProgressCount() {
     return s_shCompiledTotal.load(std::memory_order_relaxed);
@@ -3889,6 +3948,8 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // 并行编译强制串行化, 且等锁10s超时=失败→dirty保留→冷却重派→重试
     // 风暴(实测每15s一轮持续数小时); 驱动JIT并发风险(Create*互踢)由
     // "Create* 归 owner 主线程 adopt"铁律单独覆盖, 与编译无锁化无关。
+    // (#2424) 本条耗时全程计时(磁盘装载+编译+落盘), GENFILE 上报用
+    const double tAll0 = platformGetTime();
     bool loadedFromCache = loadShaderBlobFromDiskCache(h, target, outBlob);
     srcDumpRecord(src, srcLen, entry, target, flags, h, loadedFromCache);
     if (loadedFromCache) {
@@ -3896,7 +3957,9 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         if (s_shaderCacheWriteDir.empty()) {   // 非gen: 命中即用
             std::lock_guard<std::mutex> lk(s_lastErrMtx);
             s_lastShaderError.clear();   // 成功(缓存命中)清空
-            notifyCompileProgress();     // (#2219) 计数在 return 前
+            notifyCompileProgress(entry, target,
+                                  (platformGetTime() - tAll0) * 1000.0,
+                                  true);   // (#2219) 计数在 return 前
             return true;
         }
         // gen搬运模式: 命中后仍落盘显式目录(下方写盘段)
@@ -3970,7 +4033,8 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     if (s_warmMode.load(std::memory_order_relaxed))
         collectPendingJit(h, target, *outBlob);
 
-    notifyCompileProgress();   // (#2219) gen 进度: 编译出口计数(主路径)
+    notifyCompileProgress(entry, target, (platformGetTime() - tAll0) * 1000.0,
+                          loadedFromCache);   // (#2219) gen 进度: 编译出口计数(主路径)
     return true;
 }
 
@@ -4009,6 +4073,7 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
             size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= tasks.size()) return;
             auto& t = tasks[i];
+            dx11SetCompileLabel(t.label.c_str());   // (#2424) 任务标签→GENFILE 上报(label自持)
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                                      &blobs[i],
                                      t.macros.empty() ? nullptr : &t.macros[0],
@@ -4028,11 +4093,38 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
     for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
     worker();   // 调用线程也参与
     for (auto& t : ths) t.join();
+    dx11SetCompileLabel(nullptr);   // 清标签(线程复用防串扰)
     if (failed.load(std::memory_order_relaxed) != 0) {
         std::lock_guard<std::mutex> lk(s_lastErrMtx);
         s_lastShaderError = firstFailErr;   // 写回首个失败详情(计数不重复)
     }
     return failed.load(std::memory_order_relaxed) == 0;
+}
+
+// (#2424) 组预编译并行辅助 — 各 precompileShaders 组内串行循环的统一并行
+// 替代: 串行构建任务(含源码快照/label)后并行编译+释放 blob, 返回成功条数。
+// 组内并行后, gen 主流程的 9 组可顺序派发(单池≤min(hw-1,8)线程满载,
+// 无组间线程超订), 临界路径=单条最慢编译而非最慢组串行总时长。
+int dx11PrecompileTasksParallel(std::vector<Dx11ShTask>& tasks) {
+    // 空源/空入口条目过滤(与旧组循环 `if (!src) continue` 同语义)
+    std::vector<Dx11ShTask> live;
+    live.reserve(tasks.size());
+    for (auto& t : tasks) {
+        if (t.src.empty() || !t.entry || !t.entry[0] || !t.target ||
+            !t.target[0])
+            continue;
+        live.push_back(std::move(t));
+    }
+    std::vector<ID3DBlob*> blobs;
+    dx11CompileShadersParallel(live, blobs);
+    int ok = 0;
+    for (size_t i = 0; i < blobs.size(); i++) {
+        if (blobs[i]) {
+            ++ok;
+            blobs[i]->Release();
+        }
+    }
+    return ok;
 }
 
 #endif // FCC_USE_DX11

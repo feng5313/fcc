@@ -328,6 +328,16 @@ static void normalizeSlashes(std::string& s) {
 
 // 定位 shader 根目录。优先级: 安装程序版尾部提取目录 →
 // exe\shaders (安装/POST_BUILD) → exe\..\..\res\shaders (dev) → res\shaders (cwd)
+// (#2424) 完整优先两轮: 向上探测的 <ancestor>/res/shaders 可能命中残缺
+// res 快照(历史部署残留, 仅部分子目录的旧 shaders) → dev 读到旧源。
+// 第一轮要求 <ancestor>/res 完整(fcc.jpg 实存), 全无再宽松回落。
+static bool statFile(const std::string& utf8Path, uint64_t& mtime,
+                     int64_t& size);
+static bool resShadersComplete(const std::string& ancestor) {
+    uint64_t mt;
+    int64_t sz;
+    return statFile(ancestor + "/res/fcc.jpg", mt, sz);
+}
 static std::string locateRoot() {
     // 安装程序版 — 从 exe 尾部文件表提取 shaders/** 到临时目录
     {
@@ -344,7 +354,8 @@ static std::string locateRoot() {
         // VS 两级布局 build/Release 下会错位 — 项目res永不命中, 开发树
         // 一直读exe旁陈旧shaders副本), 安装版(各级无项目res)自然回退
         // exe/shaders。
-        {
+        for (int pass = 0; pass < 2; pass++) {
+            bool strict = (pass == 0);
             std::string dir = exe;
             for (int up = 0; up < 4 && !dir.empty(); up++) {
                 size_t p = dir.find_last_of('/');
@@ -352,7 +363,9 @@ static std::string locateRoot() {
                 dir = dir.substr(0, p); // 向上一级
                 if (dir.empty()) break;
                 std::string cand = dir + "/res/shaders";
-                if (dirExists(cand)) return cand;
+                if (strict ? (dirExists(cand) && resShadersComplete(dir))
+                           : dirExists(cand))
+                    return cand;
             }
         }
         std::string cRes = exe + "/res/shaders";

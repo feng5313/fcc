@@ -26,6 +26,7 @@
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #include "dx11_ripples.h"
+#include "warp_boot.h"    // (#2345) WARP先行期交互注入(consumeInteraction)
 #else
 #include "imgui_impl_opengl3_loader.h"
 #endif
@@ -1146,6 +1147,35 @@ void showImage(int idx) {
             v.images.entry(idx).loadFailed = false;
             v.calcBaseSize(tex.origW, tex.origH);
             v.dimsLoaded = true;
+#ifdef FCC_USE_DX11
+            // (#2345) WARP先行期用户拖动/缩放/旋转注入(启动首图路径) —
+            // 首帧渲染即含用户几何, 与屏幕WARP最终视觉一致(NV接管零跳变);
+            // consumeInteraction幂等, pendingImage路径(main_dx11)同款兜底
+            {
+                float ox = 0, oy = 0, sc = 1, rot = 0;
+                if (warpboot::consumeInteraction(&ox, &oy, &sc, &rot)) {
+                    v.offsetX += ox;
+                    v.offsetY += oy;
+                    v.targetOffsetX = v.offsetX;
+                    v.targetOffsetY = v.offsetY;
+                    v.scale *= sc;
+                    if (fabsf(rot) > 1e-4f) {
+                        v.rotation =
+                            ((int)roundf(v.rotation + rot) % 360 + 360) % 360;
+                        v.rotAnimTarget = v.rotation;   // 立即到位无动画
+                        v.rotAnimating = false;
+                        // 同主路径持久化(L517-518语义): showImage同图幂等
+                        // 分支(L540)/重开该图时恢复用户旋转而非重置0
+                        v.imageRotations[v.images.source(idx)] = (int)v.rotation;
+                    }
+                    v.needsUpdate = true;   // MVP/几何缓存失效(对齐rotateBy90)
+                    warpboot::setInteractionSnapshot(v.offsetX, v.offsetY,
+                                                     v.scale, v.rotation);
+                    dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
+                             "scale×%.2f rot=%.0f°\n", ox, oy, sc, rot);
+                }
+            }
+#endif
             // 静态纹理接管 — 旧动画独占纹理销毁(离开动画场景已在统一块处理,
             // 此处为到达此路径的防御), 新纹理归 textureCache
             if (v.textureId && v.textureIsAnimOwned) {
