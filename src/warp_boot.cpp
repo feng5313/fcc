@@ -13,6 +13,7 @@
 #include <atomic>
 
 #include "log.h"
+#include "config.h"      // shadowBlur/shadowSpread — WARP期间窗口Rgn边距
 #include "stb_image.h"
 
 namespace warpboot {
@@ -35,8 +36,11 @@ struct State {
     std::atomic<bool> started{false};   // prepareAsyncKick 已发起
     std::atomic<bool> ready{false};     // 阶段1完成(合成就绪)
     std::atomic<bool> dead{false};      // 阶段1失败(不再尝试)
+    int imgW = 0, imgH = 0;             // 阶段1缓存: 首图原始尺寸(Rgn计算)
+    int fitW = 0, fitH = 0;             // 呈现目标尺寸(fbW/fbH)
     bool presented = false;
     bool handedOff = false;
+    bool rootSwitched = false;          // (#2345) NV visual已接管root
     bool tornDown  = false;
 };
 static State s;
@@ -246,6 +250,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 compositeFirstFit(px, iw, ih, (uint8_t*)mp.pData, mp.RowPitch,
                                   fbW, fbH, dispW, dispH);
                 s.warpCtx->Unmap(s.composed, 0);
+                s.imgW = iw; s.imgH = ih;       // Rgn计算缓存
+                s.fitW = fbW; s.fitH = fbH;
                 s.ready = true;
                 dbgPrint("[warpboot] 阶段1就绪: %dx%d → %.0fx%.0f居中, fb=%dx%d\n",
                          iw, ih, dispW, dispH, fbW, fbH);
@@ -304,6 +310,40 @@ bool presentWithHwnd(HWND hwnd) {
     }
     s.presented = true;
     dbgPrint("[warpboot] 首图先行呈现上屏\n");
+
+    // (#2345风主令) WARP期间窗口立即裁剪到图片+阴影边距矩形 — 否则全屏
+    // 窗口整窗不透明命中(SLWA 255), 点击图片外桌面区域全被拦截=桌面形同
+    // 卡死; Rgn=图片+阴影边距与最终updateWindowHitRegion形态一致(NV接管
+    // 后被其正常替换), 期间鼠标穿透/命中行为正确可交互。
+    {
+        // firstFit几何同款重算(compositeFirstFit的矩形)
+        extern int warpbootLastImageSize(int* w, int* h);   // 见下: 阶段1缓存
+        int iw2 = 0, ih2 = 0;
+        float dispW = 0, dispH = 0;
+        if (warpbootLastImageSize(&iw2, &ih2)) {
+            firstFitDisplaySize(iw2, ih2, s.fitW, s.fitH, &dispW, &dispH);
+            if (dispW > (float)s.fitW) dispW = (float)s.fitW;
+            if (dispH > (float)s.fitH) dispH = (float)s.fitH;
+            int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
+            if (dw > 0 && dh > 0) {
+                float shPx = (float)(g_config.shadowBlur + g_config.shadowSpread);
+                int x0 = (s.fitW - dw) / 2, y0 = (s.fitH - dh) / 2;
+                int pad = (int)(shPx + 0.5f);
+                RECT rc = {x0 - pad, y0 - pad, x0 + dw + pad, y0 + dh + pad};
+                if (rc.left < 0) rc.left = 0;
+                if (rc.top < 0) rc.top = 0;
+                if (rc.right > s.fitW) rc.right = s.fitW;
+                if (rc.bottom > s.fitH) rc.bottom = s.fitH;
+                HRGN rgn = CreateRectRgn(rc.left, rc.top, rc.right, rc.bottom);
+                if (rgn) {
+                    SetWindowRgn(hwnd, rgn, FALSE);   // 系统持有rgn
+                    dbgPrint("[warpboot] 窗口Rgn=图片+阴影边距(%ld,%ld %ldx%ld)"
+                             " — WARP期间穿透/命中正确\n",
+                             rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+                }
+            }
+        }
+    }
     return true;
 
 fail:
@@ -322,10 +362,37 @@ void handoffComposition(void** outDcompDevice, void** outDcompTarget) {
     s.handedOff = true;
 }
 
+void switchRootAndTeardown(void* nvVisual) {
+    if (!s.presented || s.tornDown || s.rootSwitched) return;
+    s.rootSwitched = true;
+    IDCompositionVisual* nv = (IDCompositionVisual*)nvVisual;
+    if (!nv || !s.target || !s.ddev) { teardown(); return; }
+    // 原子切换: root换NV visual+Commit — 与NV首帧present同一DWM合成
+    // 周期生效, WARP图被同几何NV帧直接替换(零闪烁/零空帧)
+    HRESULT hr = s.target->SetRoot(nv);
+    if (SUCCEEDED(hr)) hr = s.ddev->Commit();
+    // (#2345风主令) WARP资源**不立即拆卸** — SetRoot/Commit后DWM仍可能
+    // 引用WARP交换链buffer一个合成周期, 立即销毁=抽走DWM正在用的buffer
+    // =闪空帧。staging(CPU侧, DWM不引用)可释放; sc/dev保留供重叠期,
+    // 由调用方稳定运行数帧后调 teardown() 真正拆卸。
+    if (s.composed) { s.composed->Release(); s.composed = nullptr; }
+    dbgPrint("[warpboot] 无缝接管: root已切NV visual %s (WARP资源重叠保留, "
+             "稍后teardown)\n", SUCCEEDED(hr) ? "OK" : "失败(维持WARP图)");
+}
+
 void teardown() {
     if (s.tornDown) return;
     s.tornDown = true;
     releaseAll();   // handedOff 时 ddev/target 跳过
+    dbgPrint("[warpboot] 重叠期结束: WARP资源拆卸(root切换3帧后, DWM已稳定"
+             "引用NV帧)\n");
+}
+
+/// 阶段1缓存的首图原始尺寸(presentWithHwnd的Rgn计算用); 未就绪返回0
+int warpbootLastImageSize(int* w, int* h) {
+    if (w) *w = s.imgW;
+    if (h) *h = s.imgH;
+    return (s.imgW > 0 && s.imgH > 0) ? 1 : 0;
 }
 
 bool everPresented() { return s.presented; }

@@ -7702,7 +7702,19 @@ int main(int argc, char **argv) {
       if (doRender && !s_firstContentMarked && g_viewer.textureId) {
         s_firstContentMarked = true;
         bootMark("首帧呈现含图片(视觉出图)");
+        // (#2345无缝接管) 首个**含图**NV帧已present(内容与WARP先行图
+        // 同主体同几何) → 原子切换DComp root到NV visual = WARP图被NV图
+        // 直接替换零闪烁。此前帧(textureId未就绪)绝不切换(空帧=图消失闪)。
+        if (warpboot::holdsPresentation() && g_dx11.dcompVisual)
+          warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
       }
+      // (#2345) WARP资源重叠保留3帧(~50ms, DWM vsync合成周期安全期)
+      // 后拆卸 — 立即销毁会抽走DWM可能仍引用的WARP buffer=闪空帧。
+      static int s_warpTeardown = -1;
+      if (s_warpTeardown < 0 && warpboot::everPresented() && s_firstContentMarked)
+        s_warpTeardown = 3;
+      if (s_warpTeardown > 0 && --s_warpTeardown == 0)
+        warpboot::teardown();
       if (doRender) gpuprof::frameEnd();
       tPresent = platformGetTime() - _tPresStart;
 

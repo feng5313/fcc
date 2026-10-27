@@ -36,6 +36,11 @@ bool holdsPresentation();
 /// visual/交换链/WARP设备仍由本模块持有, teardown 释放)。
 void handoffComposition(void** outDcompDevice, void** outDcompTarget);
 
+/// (#2345无缝接管) NV首帧present完成后调用 — DComp root原子切换到NV
+/// visual(同DWM合成周期, WARP图被同几何NV帧直接替换=零闪烁), 随后
+/// teardown WARP资源。幂等; 非先行状态零开销。
+void switchRootAndTeardown(void* nvVisual);
+
 /// 拆卸先行呈现资源(visual先被dx11Init的SetRoot原子换下;
 /// WARP交换链/设备随后释放)。幂等。
 void teardown();

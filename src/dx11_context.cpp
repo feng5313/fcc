@@ -1455,15 +1455,16 @@ bool dx11Init(HWND hwnd, int w, int h) {
         hr = g_dx11.dcompVisual->SetContent((IUnknown*)g_dx11.swapChain);
         if (FAILED(hr)) { dbgPrint("[DX11] SetContent 失败\n"); return false; }
 
-        hr = g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual);
-        if (FAILED(hr)) { dbgPrint("[DX11] SetRoot 失败\n"); return false; }
+        if (!warpHandoff) {
+            hr = g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual);
+            if (FAILED(hr)) { dbgPrint("[DX11] SetRoot 失败\n"); return false; }
 
-        hr = g_dx11.dcompDevice->Commit();
-        if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
-
-        // (#2345) NV visual已提交上屏 → WARP先行资源(visual引用/交换链/设备)
-        // 安全拆卸; 未先行时teardown幂等零开销。
-        warpboot::teardown();
+            hr = g_dx11.dcompDevice->Commit();
+            if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
+        }
+        // (#2345无缝接管) warpHandoff: 此处不SetRoot/不Commit — NV交换链
+        // 尚未present(空内容), 立即换root=WARP图闪空帧。保持WARP visual
+        // 显示, NV首帧present完成后(dx11Present末尾)原子切换并teardown。
     } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
     tDComp = platformGetTime();
     }
