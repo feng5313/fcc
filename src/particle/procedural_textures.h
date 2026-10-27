@@ -243,6 +243,9 @@ Texture generateEmberTexture(uint32_t seed);   // 炽热余烬(陨石拖尾/溅�
 Texture generateSnowflakeVariant(int variant, uint32_t seed);
 Texture generateRainVariant(int variant, uint32_t seed);
 Texture generateDandelionVariant(int variant, uint32_t seed);
+// 泡泡薄膜基础纹理 (#2432 slot167): 近白基底+皂液浓度不均微扰+微瑕疵(虹彩FS程序化,
+// 纹理做alpha/厚度调制; RGB供薄膜基色, A=厚度扰动0.5±0.5)
+Texture generateBubbleTexture(uint32_t seed);
 // 烟雾为纯体积升腾渲染, 无2D贴图(无generateSmokeVariant)
 // 萤火虫并入流光发光模型(无generateFireflyVariant)
 Texture generateBirdWingVariant(int variant, uint32_t seed); // 飞鸟翅膀×10种

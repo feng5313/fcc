@@ -1276,6 +1276,8 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
  float2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
   #include "type/fs_fish.hlsl"    // 鱼群实体 mesh (type6): 锦鲤分区UV/绯盘墨斑/PBR/水下 (含volDensity雪花体积段)
    #include "type/fs_snow.hlsl"   // 雪雹实体 mesh (type8): 雪flake/冰雹/陨石
+  #include "type/fs_type2_family.hlsl"  // 气球家族 (#2432): type2 v6-8 材质分支
+  #include "type/fs_type17_bubble.hlsl" // 泡泡 (#2432): type17 薄膜干涉虹彩
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){float4 aa=uAtlasUVs[vTexIdx];uv=lerp(aa.xy,aa.zw,uv);}
   float4 tc=uTextureAtlas.Sample(s0, float3(uv, (vTexIdx>=0&&vTexIdx<uAtlasCount)?(float)uAtlasPages[vTexIdx]:0.0));
   float a=tc.a*vColor.a*endFade*atmosW;

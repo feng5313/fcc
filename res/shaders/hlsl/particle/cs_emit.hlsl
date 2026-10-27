@@ -699,8 +699,10 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // texIdx先计算(需要用于形状参数)
     // 每种类型的实际变体数 (与纹理生成一致)
     // Leaf 10种, Petal 12种, Rain 1种, 流光10种, 飞鸟10种, 其余10种
+    // #2432: type2=蒲公英家族9变体(槽22-30, 槽31已废弃); type17=泡泡单变体(167)
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
-                   : (pt==7u) ? 1.0 : 10.0;
+                   : (pt==2u) ? 9.0
+                   : (pt==7u) ? 1.0 : (pt==17u) ? 1.0 : 10.0;
     // 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
     // Lua注册的新变体可被随机发射选中
     // 按原始类型id取域(动态类型=注册变体数)

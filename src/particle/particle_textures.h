@@ -29,8 +29,11 @@ static constexpr int TEX_LEAF_COUNT  = 10;
 // 花瓣变体 (10-21): 12种
 static constexpr int TEX_PETAL_BASE  = 10;
 static constexpr int TEX_PETAL_COUNT = 12;
-// 蒲公英变体 (22-31): 10种
+// 蒲公英家族变体 (22-30): 9种 (#2432 — 3蒲公英+3羽毛+3气球; 槽31弃用)
+// 22-24: 蒲公英=原generateDandelionVariant延用, 取原配置1(半球)/2(盘形)/3(扇形), 全带种子
+// 25-27: 轻羽毛笔刷截面纹理; 28-30: 气球灰度高光贴图(FS按hue上色)
 static constexpr int TEX_DAND_BASE   = 22;
+static constexpr int TEX_DAND_COUNT  = 9;
 // 纸片变体 (32-41): 10种
 static constexpr int TEX_PAPER_BASE  = 32;
 // 流光变体 (42-51): 10种
@@ -84,7 +87,10 @@ static constexpr int TEX_EMBER = 165;
 // 鱼眼贴图 (166): 方平面片+alpha-test圆形眼睛(琥珀虹膜+黑瞳+高光)
 static constexpr int TEX_FISH_EYE = 166;
 
-static constexpr int TEX_COUNT   = 167;
+// 泡泡薄膜 (#2432): 微瑕疵/皂液浓度基础纹理(虹彩主色FS程序化, 纹理做alpha/厚度微扰)
+static constexpr int TEX_BUBBLE = 167;
+
+static constexpr int TEX_COUNT   = 168;
 
 // ============================================================================
 // 动态变体槽位 — 把固定槽数扩成可动态添加的容量
@@ -97,7 +103,9 @@ static constexpr int TEX_DYN_BASE      = TEX_COUNT;   // 167
 // 其余有域类型10。variant<内置数=类型专属内置槽(如梅花20/腊梅21);
 // 越过内置数=Lua动态变体位, 落共享动态域(锚定variant-10)。
 static inline int builtinAtlasVariants(int base) {
-    return (base == TEX_PETAL_BASE) ? TEX_PETAL_COUNT : 10;
+    if (base == TEX_PETAL_BASE) return TEX_PETAL_COUNT;
+    if (base == TEX_DAND_BASE) return TEX_DAND_COUNT;   // #2432蒲公英家族9变体
+    return 10;
 }
 // 变体号→atlas槽映射 — 变体<内置数=类型域base+v(专属槽: 花瓣12,
 // 其余10), 变体≥内置数=动态域TEX_DYN_BASE+v-10(128x128预排槽)。
@@ -129,6 +137,8 @@ extern const VariantName g_fireworkNames[10];
 extern const VariantName g_insectNames[10];
 extern const VariantName g_birdNames[10];
 extern const VariantName g_sparkNames[10];
+// 蒲公英家族9变体 (#2432): 3蒲公英(全带种子)+3轻羽毛+3形状气球
+extern const VariantName g_dandelionNames[9];
 
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11

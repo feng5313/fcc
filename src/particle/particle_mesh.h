@@ -82,7 +82,21 @@ ParticleMesh generatePetalMesh(int subdivX = 10, int subdivY = 8,
 
 // 蒲公英种子: superset mesh (core+stem+seed+120 filaments)
 // VS根据texIdx变体(0-9)选择性和变形渲染8+种形态
+// #2432: 蒲公英家族变体表v0-2直接复用本mesh(3段复制), VS选形态半球/盘形/扇形
 ParticleMesh generateDandelionMesh(int seed = 1);
+
+// ============================================================================
+// 蒲公英家族 (#2432): 9变体合并变体表 (3蒲公英复用superset+3轻羽毛+3形状气球)
+// meshes[2] 变体表模式(variantOffsets), VS fvidx=texIdx-22 直接寻址
+// ============================================================================
+// 轻羽毛: kind 0=绒羽(down柔软辐射绒丝) 1=小羽(小廓羽羽片+绒毛基) 2=尖翎羽(窄长尖羽片)
+// UV编码与蒲公英笔刷截面纹理一致(绒丝quad u=0基→1梢, 羽轴u=0.5)
+ParticleMesh generateFeatherMesh(int kind, int seed = 1);
+// 形状气球: kind 0=普通(乳胶泪滴旋转体) 1=心形(枕形充气) 2=星形(圆角五角星枕形)
+// 全部圆润无棱角(旋转体/平滑厚度场); UV: u∈[0,1]体表, v∈[0,1]环绕; 颜色由FS hue随机
+ParticleMesh generateBalloonMesh(int kind, int seed = 1);
+// 泡泡 (独立PS #2432): UV球, 平滑法线供薄膜虹彩FS着色
+ParticleMesh generateBubbleMesh(int seed = 1);
 
 // 纸片模型: 微弯四边形
 ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);

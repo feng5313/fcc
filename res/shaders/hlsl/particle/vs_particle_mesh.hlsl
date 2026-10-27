@@ -642,6 +642,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         float impactStr = shapeParam;
         float2 impactDir = float2(pdF(base+12), pdF(base+15)); // pitchVel, yawVel 复用为撞击方向
         float volExtX = 1.0; // 保存云雾ext.x供VS size补偿
+        #include "type/vs_type17.hlsl"   // 泡泡(#2432): 风力椭球变形(需pVel, 在注入钩子前)
         // ===== Lua 注入钩子 — 通用 per-type 顶点形变入口 =====
         // 本体只放标记行: shader.set_inject("vs_type_deform", code) 注册的 HLSL
         // (Lua运行时提交) 整行替换此标记 → 重编译 → 每帧GPU执行。作用域可见:

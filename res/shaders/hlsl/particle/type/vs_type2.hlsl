@@ -1,24 +1,27 @@
         if(type==2u){
-            // === 蒲公英: 8+种形态, 根据texIdx变体变形 ===
-            // 变体= texIdx - TEX_DAND_BASE(22), 取值0~9
-            int variant = clamp((int)texIdxF - 22, 0, 9);
+            // === 蒲公英家族 (#2432): v0-2蒲公英延用原superset逻辑(选3形态),
+            //     v3-5轻羽毛 v6-8气球 = mesh即最终形状(VS passthrough, 运动靠物理) ===
+            // 变体 = texIdx - TEX_DAND_BASE(22), 取值0~8
+            int variant = clamp((int)texIdxF - 22, 0, 8);
 
-            // 变体配置:
-            // 0: 球形中等绒毛+柄  1: 半球长绒毛+柄  2: 盘形稀疏长绒毛+柄
-            // 3: 伞形稀疏+种子     4: 球形稀疏      5: 团状杂乱
-            // 6: 密绒毛            7: 宽伞无种子    8: 中伞无种子  9: 窄伞无种子
-            static const int showStemArr[10] = {1,1,1,0,0,0,0,0,0,0};
-            static const int showSeedArr[10] = {0,0,0,1,0,0,0,0,0,0};
-            static const int modeArr[10]     = {0,1,2,3,0,0,0,3,3,3};
-            static const float fanAngArr[10] = {3.14,3.14,3.14,1.2,3.14,3.14,3.14,1.4,0.9,0.5};
-            static const float skipArr[10]   = {0.0,0.0,0.3,0.3,0.4,0.0,0.0,0.3,0.3,0.3};
-            static const float lenArr[10]    = {0.8,1.0,1.0,0.9,1.0,0.7,0.6,0.9,0.9,0.9};
-            static const float bendArr[10]   = {0.05,0.08,0.03,0.03,0.04,0.2,0.08,0.04,0.03,0.03};
+            // v0-2 蒲公英(延用原绘制/原纹理配置1/2/3):
+            //   0: 半球绒球+柄+种子  1: 盘形+柄+种子  2: 扇形+种子(原配置无柄)
+            // v3-5 羽毛(绒羽/小羽/尖翎羽)  v6-8 气球(普通/心形/星形) = mode -1
+            // mode: 0全球 1半球 2盘形 3扇形 -1=passthrough(不变形不裁剪)
+            static const int showStemArr[9] = {1,1,0, 0,0,0, 0,0,0};
+            static const int showSeedArr[9] = {1,1,1, 0,0,0, 0,0,0};  // #11462全带种子
+            static const int modeArr[9]     = {1,2,3, -1,-1,-1, -1,-1,-1};
+            static const float fanAngArr[9] = {3.14,3.14,1.2, 0,0,0, 0,0,0};
+            static const float skipArr[9]   = {0.0,0.3,0.3, 0,0,0, 0,0,0};
+            static const float lenArr[9]    = {1.0,1.0,0.9, 1,1,1, 1,1,1};
+            static const float bendArr[9]   = {0.08,0.03,0.03, 0,0,0, 0,0,0};
 
             bool vis = true;
             float utag = muv.x;
 
-            if(utag <= 1.0){
+            if(modeArr[variant] < 0){
+                // 羽毛/气球: passthrough — mesh顶点即最终形状, UV直采样纹理
+            } else if(utag <= 1.0){
                 // === 绒毛顶点 (u=0基部 ~ u=1末端) ===
                 float3 ndir = normalize(mnor);
                 int mode = modeArr[variant];
@@ -39,7 +42,6 @@
 
                 if(vis){
                     // 长度缩放: 沿径向方向缩放, 保持绒毛宽度不变
-                    // 分解mpos为径向分量和切向分量(宽度)
                     float3 radial = ndir * dot(mpos, ndir);  // 径向(沿绒毛长度方向)
                     float3 tangent = mpos - radial;           // 切向(绒毛宽度方向)
                     mpos = radial * lenArr[variant] + tangent;

@@ -1042,6 +1042,8 @@ target_sources(fcc PRIVATE
     src/particle/procedural_textures3.cpp
     src/particle/procedural_textures4.cpp
     src/particle/procedural_textures5.cpp
+    src/particle/procedural_meshes2.cpp
+    src/particle/procedural_meshes3.cpp
     src/particle/particle_system.cpp
     src/particle/particle_textures.cpp
     src/particle/particle_ui.cpp

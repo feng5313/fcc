@@ -255,8 +255,28 @@ ParticleMesh generateDandelionMesh(int seed) {
     return m;
 }
 
+// 蒲公英家族9变体合并 (initFromScratch/restoreBuiltin共用, #2432)
+// v0-2 蒲公英=延用原superset generateDandelionMesh(#11462, VS按variant选形态
+//          半球/盘形/扇形, 三段复制供变体表独立寻址)
+// v3-5 羽毛 v6-8 气球; variantOffsets变体表模式
+static void buildDandelionFamily(ParticleMesh& fam) {
+    fam = ParticleMesh{};
+    for (int v = 0; v < 9; v++) {
+        ParticleMesh vm;
+        if (v < 3)      vm = generateDandelionMesh(7 + v);   // 原superset延用
+        else if (v < 6) vm = generateFeatherMesh(v - 3, 31 + v);
+        else            vm = generateBalloonMesh(v - 6, 71 + v);
+        fam.variantOffsets.push_back((int)fam.indices.size());
+        uint32_t offset = (uint32_t)fam.vertices.size();
+        for (auto& vtx : vm.vertices) fam.vertices.push_back(vtx);
+        for (auto idx : vm.indices) fam.indices.push_back((uint32_t)idx + offset);
+    }
+    fam.variantOffsets.push_back((int)fam.indices.size());  // 末项=展开总数
+    fam.textureIndex = 5;
+}
+
 // ============================================================================
-// 纸片模型: �?��四边�?
+// 纸片模型: 微弯四边形
 // ============================================================================
 ParticleMesh generatePaperMesh(float bend, int seed) {
     // Paper mesh: a unit quad, shape variation done in VS via shapeParam/texIdx
@@ -1773,10 +1793,16 @@ bool ParticleMeshLibrary::initFromScratch() {
     // 容量=kMaxParticleTypes(64) — 动态注册类型(register_type id≥Count)
     // 的 set_mesh/set_mesh_fbx 需要自有mesh槽位
     meshes.resize(kMaxParticleTypes);
-    // �?�?�? 实体 mesh; 天气/体积: 仅体�?��围盒代理 (raymarch, 非实�?
+    // (原注释: 实体mesh/体积包围盒代理)
     meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);
     meshes[1]  = generatePetalMesh(24, 20, 0.55f);
-    meshes[2]  = generateDandelionMesh(7);
+    // Dandelion(2)=蒲公英家族 (#2432): 9变体独立mesh合并变体表 —
+    //   v0-2 蒲公英(半球绒球/盘形/扇形, 全带种子) v3-5 轻羽毛(绒羽/小羽/尖翎羽)
+    //   v6-8 形状气球(普通/心形/星形); 泡泡独立类型(17)
+    // 变体纹理槽 TEX_DAND_BASE(22)+v; VS fvidx=texIdx-22→meshVarOff寻址
+    buildDandelionFamily(meshes[2]);
+    dbgPrint("[pmesh] dandelion family merged verts=%d idx=%d\n",
+             (int)meshes[2].vertices.size(), (int)meshes[2].indices.size());
     meshes[3]  = generatePaperMesh(0.15f);
     // Bird(5): 10种独立mesh合并 (与昆�?���? VS�?texIdx-52 偏移)
     {
@@ -1858,6 +1884,13 @@ bool ParticleMeshLibrary::initFromScratch() {
         insect.textureIndex = 0;
         insect.variantOffsets.push_back((int)insect.indices.size());  // R10f: 末项=展开总数
     }
+    // Bubble(17)=泡泡 (#2432 独立PS): UV球单变体 — 薄膜虹彩FS/VS风力变形
+    {
+        ParticleMesh& bub = meshes[17];
+        bub = generateBubbleMesh(13);
+        bub.variantOffsets.push_back(0);                                // 单chunk起始
+        bub.variantOffsets.push_back((int)bub.indices.size());          // 末项=总数
+    }
     return true;
 }
 
@@ -1876,7 +1909,7 @@ bool ParticleMeshLibrary::restoreBuiltin(int type) {
     switch (type) {
         case 0: meshes[0] = generateLeafMesh(24, 20, 0.45f, 1.0f); return true;
         case 1: meshes[1] = generatePetalMesh(24, 20, 0.55f); return true;
-        case 2: meshes[2] = generateDandelionMesh(7); return true;
+        case 2: buildDandelionFamily(meshes[2]); return true;  // 蒲公英家族9变体(#2432)
         case 3: meshes[3] = generatePaperMesh(0.15f); return true;
         case 5: {   // Bird: 10变体合并(与initFromScratch同构)
             ParticleMesh& bird = meshes[5];
@@ -1934,6 +1967,13 @@ bool ParticleMeshLibrary::restoreBuiltin(int type) {
             }
             insect.textureIndex = 0;
             insect.variantOffsets.push_back((int)insect.indices.size());
+            return true;
+        }
+        case 17: {  // 泡泡(#2432): UV球单chunk
+            ParticleMesh& bub = meshes[17];
+            bub = generateBubbleMesh(13);
+            bub.variantOffsets.push_back(0);
+            bub.variantOffsets.push_back((int)bub.indices.size());
             return true;
         }
         default: return false;   // 4/13/14/15 无实体mesh

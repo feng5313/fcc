@@ -381,6 +381,17 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
+  case ParticleType::Dandelion: {  // 蒲公英家族9变体 (#2432)
+    for (int i = 0; i < 9; i++)
+      variantNames[i] = _(g_dandelionNames[i].cn);
+    variantCount = 9;
+    break;
+  }
+  case ParticleType::Bubble: {  // 泡泡 (#2432 独立PS): 单变体
+    variantNames[0] = _(u8"肥皂泡");
+    variantCount = 1;
+    break;
+  }
   default: {
     // 动态类型不兜底10个通用名 — 变体域=registry实注册数(与
     // variantDomainCount/createCustomEmitter同口径, 下方registry段追加);
@@ -1167,7 +1178,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
       g_particleTextures->ensureSlots(TEX_PETAL_BASE, domCnt(typeIdx, TEX_PETAL_COUNT));
       break;
     case ParticleType::Dandelion:
-      g_particleTextures->ensureSlots(TEX_DAND_BASE, domCnt(typeIdx, 10));
+      g_particleTextures->ensureSlots(TEX_DAND_BASE, domCnt(typeIdx, TEX_DAND_COUNT));
       break;
     case ParticleType::Paper:
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, domCnt(typeIdx, 10));
@@ -2362,7 +2373,8 @@ void ParticleUI::renderUI() {
         _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
         _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
-        _(u8"昆虫")  // 16
+        _(u8"昆虫"),  // 16
+        _(u8"泡泡")   // 17 (#2432)
     };
     // 模型分类名称查询 — 指定变体(texIdx>0)时返回该类型的模型分类名
     // (花瓣12种, 其余带名表类型10种; 无名表类型返回nullptr → 回退类型名)
@@ -2385,6 +2397,7 @@ void ParticleUI::renderUI() {
       case ParticleType::Insect: tbl = g_insectNames; cnt = 10; break;
       case ParticleType::Bird: tbl = g_birdNames; cnt = 10; break;
       case ParticleType::Spark: tbl = g_sparkNames; cnt = 10; break;
+      case ParticleType::Dandelion: tbl = g_dandelionNames; cnt = 9; break;  // #2432家族
       default: return nullptr;
       }
       if (!tbl || vi >= cnt)
@@ -2624,7 +2637,8 @@ void ParticleUI::renderUI() {
         _(u8"流光"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
         _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
-        _(u8"昆虫")}; // 16 (含第17项昆虫, 防选中时OOB读)
+        _(u8"昆虫"),  // 16 (含第17项昆虫, 防选中时OOB读)
+        _(u8"泡泡")}; // 17 (#2432)
     // 动态注册类型名(registry); 未注册动态id回退"自定义"
     std::string dynName;
     const char *tName =
@@ -2746,7 +2760,8 @@ void ParticleUI::renderUI() {
       _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
       _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波
-      _(u8"昆虫")  // 16
+      _(u8"昆虫"),  // 16
+      _(u8"泡泡")   // 17 泡泡 (#2432 独立PS)
   };
   // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改
   // (#10231 风主令: "雨""雪雹""水波"按钮删除 — 雨/雪/冰雹走天气面板
@@ -2758,7 +2773,7 @@ void ParticleUI::renderUI() {
       (int)ParticleType::Fish,   (int)ParticleType::Lightning,
       (int)ParticleType::Fire,   (int)ParticleType::CloudMist,
       (int)ParticleType::Smoke,  (int)ParticleType::Firework,
-      (int)ParticleType::Spark
+      (int)ParticleType::Spark,  (int)ParticleType::Bubble
   };
   int typeBtnCol = 0;
   auto drawTypeBtn = [&](int tid, const char* tname) {
@@ -5304,7 +5319,10 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_PETAL_BASE, TEX_PETAL_COUNT);
       break;
     case ParticleType::Dandelion:
-      g_particleTextures->ensureSlots(TEX_DAND_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_DAND_BASE, TEX_DAND_COUNT);
+      break;
+    case ParticleType::Bubble:
+      g_particleTextures->ensureSlots(TEX_BUBBLE, 1);
       break;
     case ParticleType::Paper:
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);

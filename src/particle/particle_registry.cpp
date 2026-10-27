@@ -60,6 +60,7 @@ static int typeTexBase(int type) {
         case 12: return 122; // Smoke  TEX_SMOKE_BASE
         case 13: return 132; // Firework TEX_FW_BASE
         case 16: return 148; // Insect TEX_INSECT_BASE
+        case 17: return 167; // Bubble 泡泡薄膜 TEX_BUBBLE (#2432)
         default: return -1;  // 无变体贴图域(Ripple 等; 动态注册类型查types_表, 见下)
     }
 }
@@ -590,7 +591,9 @@ int ParticleRegistry::variantDomainCount(int type) const {
     switch (type) {
         case 0: builtin = 10; break;  // Leaf
         case 1: builtin = 12; break;  // Petal
+        case 2: builtin = 9;  break;  // 蒲公英家族9变体 (#2432)
         case 7: builtin = 1;  break;  // Rain
+        case 17: builtin = 1; break;  // 泡泡单变体 (#2432)
         default:
             builtin = (particleTypeTexBase(type) >= 0) ? 10 : 1;
             break;

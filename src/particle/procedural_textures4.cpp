@@ -17,6 +17,17 @@ static Texture makeTex(int w, int h) {
     return t;
 }
 
+static inline float smoothstep01(float t) {
+    t = clamp01(t);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// #2432 蒲公英家族纹理生成器前向声明
+static Texture generateDandelionLegacyVariant(int variant, uint32_t seed);
+static Texture generateFeatherTextureLocal(int kind, uint32_t seed);
+static Texture generateBalloonTextureLocal(int kind, uint32_t seed);
+// generateBubbleTexture 声明见 procedural_textures.h (跨TU, 非static)
+
 // ============================================================================
 // 流光贴图变体 — 10种不同形态
 // ============================================================================
@@ -538,6 +549,116 @@ struct DandelionCfg {
 };
 
 Texture generateDandelionVariant(int variant, uint32_t seed) {
+    // #2432 蒲公英家族9变体分派: 0-2蒲公英=原绘制逻辑延用(映射原配置1半球/2盘形/
+    // 3扇形, 全带种子), 3-5羽毛笔刷截面, 6-8气球灰度高光(FS按hue上色)
+    if (variant <= 2) {
+        static const int mapToLegacy[3] = {1, 2, 3};
+        return generateDandelionLegacyVariant(mapToLegacy[variant], seed);
+    }
+    if (variant <= 5) return generateFeatherTextureLocal(variant - 3, seed);
+    if (variant <= 8) return generateBalloonTextureLocal(variant - 6, seed);
+    return generateDandelionLegacyVariant(variant % 10, seed);
+}
+
+// ----------------------------------------------------------------------------
+// 羽毛纹理 v3-5 — 笔刷截面(延用蒲公英绒毛纹理语义: 横向基→梢渐变+纵向边缘柔)
+// v3 绒羽: 极柔(高斯慢衰减, 整体低alpha); v4 小羽: 笔刷+斜向羽枝微槽;
+// v5 尖翎羽: 细密羽枝槽+金色梢部渐变(参考图金上白下)
+// ----------------------------------------------------------------------------
+static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
+    int sz = 128;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D pn(seed + 101);
+    // 笔刷截面参数: [kind]{alphaScale, edgeSoft, stripeAmt, stripeFreq, goldTip}
+    static const float prm[3][5] = {
+        {0.62f, 0.34f, 0.00f, 0.0f, 0.0f},   // 绒羽: 柔焦笔刷
+        {0.80f, 0.22f, 0.16f, 26.0f, 0.0f},  // 小羽: 羽枝微槽
+        {0.88f, 0.16f, 0.22f, 38.0f, 0.55f}, // 尖翎: 细密槽+金梢
+    };
+    const float* p = prm[kind];
+    for (int y = 0; y < sz; y++) {
+        float v = (float)y / sz;
+        // 纵向: 中央亮密, 边缘柔 (高斯)
+        float vy = 1.0f - fabsf(v - 0.5f) * 2.0f;
+        float vFall = smoothstep01((vy - (1.0f - p[1])) / p[1]);
+        for (int x = 0; x < sz; x++) {
+            float u = (float)x / sz;
+            // 横向: 基部(x=0)浓 → 梢部(x=1)淡
+            float uFall = powf(1.0f - u, 1.0f + p[0] * 1.4f);
+            float a = clamp01(uFall * (0.35f + 0.65f * vFall));
+            // 羽枝微槽(斜向, 沿y相位错开)
+            if (p[3] > 0) {
+                float stripe = sinf((u * p[3] + v * p[3] * 0.35f) * 6.2832f) * 0.5f + 0.5f;
+                a *= 1.0f - p[2] * (1.0f - stripe);
+            }
+            a *= 0.85f + pn.noise(x * 0.09f, y * 0.09f) * 0.30f;
+            a = clamp01(a);
+            // 色: 白→(尖翎)梢部暖金
+            float gold = p[4] * clamp01(u * 1.6f - 0.3f);
+            uint8_t* q = &t.data[(y * sz + x) * 4];
+            q[0] = (uint8_t)(245 * a);
+            q[1] = (uint8_t)((248 - gold * 40) * a);
+            q[2] = (uint8_t)((240 - gold * 110) * a);
+            q[3] = (uint8_t)(250 * a);
+        }
+    }
+    return t;
+}
+
+// ----------------------------------------------------------------------------
+// 气球纹理 v6-8 — 灰度面(白色基, FS按vSeed hue随机/自定义色乘色)
+// 顶部高光带+中部基色+底部暗角; v6普通:柔和乳胶 v7心形:柔光 v8星形:铝箔镜面强高光
+// ----------------------------------------------------------------------------
+static Texture generateBalloonTextureLocal(int kind, uint32_t seed) {
+    int sz = 128;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D pn(seed + 211);
+    const float grain = (kind == 2) ? 0.10f : 0.045f;   // 铝箔颗粒更强
+    const float spec = (kind == 2) ? 1.0f : 0.55f;       // 高光强度
+    for (int y = 0; y < sz; y++) {
+        float v = (float)y / sz;
+        for (int x = 0; x < sz; x++) {
+            float u = (float)x / sz;
+            // 顶部高光带(上部1/4, 左上偏移) + 中部基色 + 底部暗角
+            float topGlow = expf(-powf((v - 0.16f) / 0.14f, 2.0f) * 2.0f) * spec;
+            float lGlow = expf(-(powf((u - 0.30f) / 0.22f, 2.0f) + powf((v - 0.22f) / 0.20f, 2.0f))) * spec * 0.5f;
+            float corner = -0.10f * smoothstep01((v - 0.72f) / 0.28f);
+            float base = 0.92f + pn.noise(x * 0.11f, y * 0.11f) * grain
+                       + pn.noise(x * 0.37f + 9, y * 0.37f) * grain * 0.5f;
+            float lum = clamp01(base + topGlow * 0.10f + lGlow * 0.08f + corner);
+            uint8_t* q = &t.data[(y * sz + x) * 4];
+            uint8_t c = (uint8_t)(lum * 255.0f);
+            q[0] = c; q[1] = c; q[2] = c; q[3] = 255;   // 不透明乳胶
+        }
+    }
+    return t;
+}
+
+// ----------------------------------------------------------------------------
+// 泡泡薄膜纹理 (TEX_BUBBLE=167) — 近白基底+皂液厚度噪声; A=厚度调制(0.5±0.35)
+// 虹彩主色FS程序化, 本纹理做alpha/厚度微扰
+// ----------------------------------------------------------------------------
+Texture generateBubbleTexture(uint32_t seed) {
+    int sz = 128;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D pn(seed + 307);
+    for (int y = 0; y < sz; y++) {
+        float v = (float)y / sz;
+        for (int x = 0; x < sz; x++) {
+            float u = (float)x / sz;
+            float n1 = pn.noise(u * 5.0f, v * 5.0f);          // 皂液浓度大尺度
+            float n2 = pn.noise(u * 17.0f + 3, v * 17.0f) ;   // 微瑕疵
+            float thick = clamp01(0.5f + n1 * 0.32f + n2 * 0.12f);
+            uint8_t* q = &t.data[(y * sz + x) * 4];
+            q[0] = 250; q[1] = 252; q[2] = 250;
+            q[3] = (uint8_t)(thick * 255.0f);
+        }
+    }
+    return t;
+}
+
+// 原蒲公英绘制逻辑(10变体配置, #2432延用 — 仅1/2/3被家族映射使用)
+static Texture generateDandelionLegacyVariant(int variant, uint32_t seed) {
     int sz=128; // 128×128
     Texture t=makeTex(sz,sz);
     PerlinNoise2D perlin(seed+variant*23);
@@ -548,10 +669,10 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
     static const DandelionCfg cfgs[10] = {
         // 0: 球形中等长度绒毛, 带柄
         {"SphereMed+Stem",  120,0.38f, 6.0f, 0.10f, false, false, 3.14f, true,  false, 0},
-        // 1: 半球长绒毛, 带柄
-        {"HemiLong+Stem",   100,0.46f, 5.6f, 0.15f, true,  false, 3.14f, true,  false, 0},
-        // 2: 盘形稀疏长绒毛, 带柄
-        {"DiscSparse+Stem", 65, 0.44f, 6.4f, 0.06f, true,  false, 3.14f, true,  false, 0},
+        // 1: 半球长绒毛, 带柄 (+种子 #11462全带种子)
+        {"HemiLong+Stem",   100,0.46f, 5.6f, 0.15f, true,  false, 3.14f, true,  true,  0.13f},
+        // 2: 盘形稀疏长绒毛, 带柄 (+种子 #11462)
+        {"DiscSparse+Stem", 65, 0.44f, 6.4f, 0.06f, true,  false, 3.14f, true,  true,  0.12f},
         // 3: 扇形稀疏长绒毛, 中心卵形种子
         {"FanSparse+Seed",  70, 0.42f, 6.0f, 0.05f, true,  true,  1.2f,  false, true,  0.14f},
         // 4: 球形稀疏长绒毛

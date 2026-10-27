@@ -110,6 +110,7 @@ enum class ParticleType : uint32_t {
     Splash = 14,     // 旧独立水花 — 加载时重映射为 Ripple
     Ripple = 15,     // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
     Insect = 16,     // 昆虫 (3D模型+活动翅膀+鼠标交互)
+    Bubble = 17,     // 泡泡 (独立PS: 透明肥皂泡薄膜虹彩+风力椭球变形)
     // 动态类型注册 — 新粒子类别经 registry
     // register_type API 运行时注册(id≥Count起动态分配, 贴图槽段/变体数/
     // 行为域别名/默认参数全部数据驱动, 零硬编码; 上限=kMaxParticleTypes
@@ -118,7 +119,7 @@ enum class ParticleType : uint32_t {
 };
 
 // 系统容量常量(架构参数, 非业务限制; shader uniform定长约束)
-static constexpr int kMaxParticleTypes = 64;     // 类型槽容量(内置17+动态47)
+static constexpr int kMaxParticleTypes = 64;     // 类型槽容量(内置18+动态46)
 static constexpr int kMaxVariantsPerType = 256;  // 每类型变体表容量(mesh变体寻址域)
 
 // 获取类型名称
@@ -158,6 +159,8 @@ inline const char* typeName(ParticleType t) {
         return "水波";
     case ParticleType::Insect:
         return "昆虫";
+    case ParticleType::Bubble:
+        return "泡泡";
     default:
         return "未知";
     }
@@ -230,6 +233,11 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
         b = 0.60f;
         c = 0.50f;
         break;  // 流光: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
+    case ParticleType::Bubble:
+        a = 0.80f;
+        b = 0.70f;
+        c = 0.75f;
+        break;  // 泡泡: a=虹彩强度/亮度, b=薄膜透明度, c=风力变形灵敏度
     default:
         a = 0.70f;
         b = 0.60f;

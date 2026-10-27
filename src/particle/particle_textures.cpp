@@ -239,6 +239,19 @@ const VariantName g_fireworkNames[10] = {
     {u8"黄闪半球","YellowHemi"}      // 9 seed1
 };
 
+// 蒲公英家族9变体 (#2432): 3蒲公英(全带种子)+3轻羽毛+3形状气球 — 真实名称
+const VariantName g_dandelionNames[9] = {
+    {u8"药用蒲公英","Dandelion"},     // 0 半球绒球 — 常见蒲公英(Taraxacum officinale)
+    {u8"华蒲公英","DandelionDisc"},   // 1 盘形 — 华北蒲公英(T. platycarpum)盘状冠
+    {u8"蒲公英绒球","DandelionFan"},  // 2 扇形 — 单侧扇面飘散姿态
+    {u8"鹅绒羽","EiderDown"},         // 3 绒羽 — 白凤头鸭绒羽绒(最轻)
+    {u8"小廓羽","ContourFeather"},    // 4 小羽毛 — 小型廓羽(羽片+基部绒)
+    {u8"尖翎羽","PinionFeather"},     // 5 尖羽毛 — 翼尖飞羽(长尖轮廓)
+    {u8"普通气球","RoundBalloon"},    // 6 乳胶泪滴气球(随机色)
+    {u8"心形气球","HeartBalloon"},    // 7 心形充气气球(随机色)
+    {u8"星形气球","StarBalloon"}      // 8 金色铝箔五角星气球
+};
+
 const VariantName g_insectNames[10] = {
     {u8"闪蝶","Morpho"},        // 0 大闪蝶 — 金属蓝
     {u8"凤蝶","Swallowtail"},   // 1 凤蝶 — 黑底黄纹+尾突
@@ -642,8 +655,8 @@ static void initSlotDims() {
     // 树叶/花瓣: 128x128
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
     for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
-    // 蒲公英: 128x128
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
+    // 蒲公英家族: 128x128 (#2432 — 9变体, 槽31弃用)
+    for (int i = 0; i < TEX_DAND_COUNT; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     // 纸片: 128x128
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
     // 流光: 10种发光模型 (萤火虫=case0球光点)
@@ -671,6 +684,8 @@ static void initSlotDims() {
     // 鱼眼贴图槽位 (方平面片+alpha-test圆眼); 统一128x128
     // (与generateFishEye内部sz严格一致)
     s_slotDims[TEX_FISH_EYE] = {128, 128};
+    // 泡泡薄膜 (#2432): 128x128 (槽167, TEX_COUNT→168)
+    s_slotDims[TEX_BUBBLE] = {128, 128};
     // 静态效果: 128x128 (所有纹理≤128)
     s_slotDims[TEX_LASER] = {128, 128};
     s_slotDims[TEX_INK] = {128, 128};
@@ -860,11 +875,12 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         fillPetalParams(slot - TEX_PETAL_BASE, pp);
         out = ptex::generatePetal(pp); return;
     }
-    // 蒲公英: 128x128
-    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) {
+    // 蒲公英: 128x128 (#2432 家族9变体分派, 见generateDandelionVariant)
+    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + TEX_DAND_COUNT) {
         out = ptex::generateDandelionVariant(slot - TEX_DAND_BASE, baseSeed);
         return;
     }
+    if (slot == TEX_DAND_BASE + TEX_DAND_COUNT) { return; }  // 槽31弃用(0x0不入atlas)
     // === 10种纸片 (33-42) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
         ptex::PaperParams pa; pa.width=128; pa.height=128; pa.seed=slot-TEX_PAPER_BASE+1;
@@ -897,6 +913,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     if (slot == TEX_FISH_EYE) { out = ptex::generateFishEye(baseSeed); return; }
+    // === 泡泡薄膜 (#2432) ===
+    if (slot == TEX_BUBBLE) { out = ptex::generateBubbleTexture(baseSeed); return; }
     // === 10种雨滴 (73-82) ===
     // === 雨滴: 只用1个纹理 ===
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
@@ -1305,8 +1323,8 @@ void ParticleTextureManager::generateAll() {
     }
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
     dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
-    // === 10种蒲公英 (TEX_DAND_BASE=22..31) ===
-    for(int i=0;i<10;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
+    // === 蒲公英家族9变体 (TEX_DAND_BASE=22..30, #2432分派) ===
+    for(int i=0;i<TEX_DAND_COUNT;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
     // === 10种纸片 (TEX_PAPER_BASE=32..41) ===
     // 一半光滑纯色(报纸/杂志/色纸), 一半有纤维/做旧效果
@@ -1344,6 +1362,9 @@ void ParticleTextureManager::generateAll() {
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);
     dbgPrint("[ptex] generateAll: fish eye done\n"); fflush(stderr);
+    // === 泡泡薄膜 (#2432) ===
+    textures[TEX_BUBBLE]=ptex::generateBubbleTexture(baseSeed);
+    dbgPrint("[ptex] generateAll: bubble film done\n"); fflush(stderr);
     // === 雨滴: 只用1个纹理 ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
