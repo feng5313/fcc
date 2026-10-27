@@ -58,6 +58,10 @@ struct State {
     // 渲染前对齐快照(注入后viewer几何绝对值; 拦截启动段意外重置)
     bool    hasSnap = false;
     float   snapOffX = 0, snapOffY = 0, snapScale = 1, snapRot = 0;
+    // 大图阶段1(解码~300ms+)晚于窗口创建 → 阶段2首次调用未就绪时挂起,
+    // 泵每迭代 pumpDelayedPresent() 重试(否则WARP图永不上屏=大图等NV 2s)
+    bool    awaitPresent = false;
+    HWND    awaitHwnd = nullptr;
 };
 static State s;
 
@@ -366,7 +370,15 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
 }
 
 bool presentWithHwnd(HWND hwnd) {
-    if (!hwnd || !s.ready.load() || s.tornDown || s.presented) return false;
+    if (!hwnd || s.tornDown || s.presented) return false;
+    // (#2345大图) 阶段1未就绪(大图解码中) — 挂起等泵重试, 不放弃
+    // (放弃=WARP图永不上屏, 用户干等NV接管~2s)
+    if (!s.ready.load()) {
+        s.awaitHwnd = hwnd;
+        s.awaitPresent = true;
+        dbgPrint("[warpboot] 阶段1未就绪, 挂起重试(大图解码中)\n");
+        return false;
+    }
     s.hwnd = hwnd;   // (#2345交互) WARP期Rgn放开/交互用
 
     HMODULE dcompDll = GetModuleHandleW(L"dcomp.dll");
@@ -490,6 +502,18 @@ int warpbootLastImageSize(int* w, int* h) {
 }
 
 bool everPresented() { return s.presented; }
+
+/// (#2345大图) 泵迭代重试挂起的阶段2 — 阶段1就绪后立即上屏
+void pumpDelayedPresent() {
+    if (!s.awaitPresent || s.tornDown || s.presented) {
+        s.awaitPresent = false;
+        return;
+    }
+    if (!s.ready.load()) return;   // 仍在解码
+    s.awaitPresent = false;
+    if (presentWithHwnd(s.awaitHwnd))
+        dbgPrint("[warpboot] 挂起阶段2补呈现成功(大图)\n");
+}
 
 // ---------------------------------------------------------------------------
 // (#2345) WARP先行期轻量交互 — 全部主线程(dx11WaitDevice泵)调用。

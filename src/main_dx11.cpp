@@ -3911,7 +3911,8 @@ int main(int argc, char **argv) {
     double tWarpBoot = platformGetTime();
     bool warpOk = warpboot::presentWithHwnd(g_hwnd);
     dbgPrint("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
-             warpOk ? "成功" : "未就绪/跳过", (platformGetTime() - tWarpBoot) * 1000);
+             warpOk ? "成功" : "挂起(大图解码中,泵将重试补屏)",
+             (platformGetTime() - tWarpBoot) * 1000);
     if (warpOk) bootMark("WARP首图先行上屏");   // (#2345) 打点
   }
 #endif

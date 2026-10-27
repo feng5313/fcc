@@ -1257,6 +1257,7 @@ void dx11WaitDevice() {
             DispatchMessageW(&msg);
         }
         if (warpboot::holdsPresentation()) warpboot::pumpFrame();
+        warpboot::pumpDelayedPresent();   // (#2345大图) 阶段1就绪即补上屏
         Sleep(8);
     }
 }
