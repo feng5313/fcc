@@ -1244,11 +1244,6 @@ void dx11WaitDevice() {
     // 无法操作。PeekMessage维持窗口响应(可关闭/可交互); WM_QUIT跳过dispatch
     // (主流程消息循环稍后自取)。
     while (s_deviceCreating.load(std::memory_order_acquire)) {
-        static bool s_pumpLogged = false;   // #2345诊断: 泵实际在跑的证据
-        if (!s_pumpLogged) {
-            s_pumpLogged = true;
-            dbgPrint("[warpboot诊断] dx11WaitDevice泵开始跑(WARP期消息可处理)\n");
-        }
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) break;

@@ -19,6 +19,7 @@
 #include "input_events.h"   // inputVkToGlfw — WARP期键盘VK→glfw键码(查键位表)
 #include "input_handler.h"  // inputEnsureVkMap — VK映射表注册(查表前必须调)
 #include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
+#include "image_decoder.h"  // decodeViaWIC — stbi失败时的解码兜底(损坏jpeg)
 #include <mutex>
 
 namespace warpboot {
@@ -49,6 +50,8 @@ struct State {
     bool tornDown  = false;
     // ---- WARP先行期轻量交互(pumpMessage/pumpFrame维护, 主线程=泵线程) ----
     stbi_uc* imgPixels = nullptr;       // 解码RGBA保留(交互重合成; teardown释放)
+    bool imgPixelsIsStb = true;         // 来源: stbi(stbi_image_free) / WIC(holder持有)
+    std::shared_ptr<std::vector<uint8_t>> imgPixelsWic;  // WIC来源生命周期持有
     HWND    hwnd = nullptr;             // presentWithHwnd窗口(Rgn/交互用)
     float   baseDispW = 0, baseDispH = 0; // firstFit基准显示尺寸(无交互几何)
     float   userOffX = 0, userOffY = 0;   // 用户拖动累计(客户区px)
@@ -238,6 +241,15 @@ static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
     }
 }
 
+// 释放当前像素(来源感知: stbi=stbi_image_free, WIC=holder引用清零)。
+// 调用方持有pxMutex(teardown/换图交换)。
+static void freeImgPixelsLocked() {
+    if (!s.imgPixels) return;
+    if (s.imgPixelsIsStb) stbi_image_free(s.imgPixels);
+    s.imgPixelsWic.reset();   // WIC来源: imgPixels指向vector内部, 随持有者失效
+    s.imgPixels = nullptr;
+}
+
 void releaseAll() {
     if (s.visual)  { s.visual->Release();  s.visual = nullptr; }
     if (!s.handedOff) {
@@ -250,7 +262,7 @@ void releaseAll() {
     if (s.warpDev) { s.warpDev->Release(); s.warpDev = nullptr; }
     {   // switchImage线程可能同时交换像素 — 锁内释放并清空
         std::lock_guard<std::mutex> lk(s.pxMutex);
-        if (s.imgPixels) { stbi_image_free(s.imgPixels); s.imgPixels = nullptr; }
+        freeImgPixelsLocked();
     }
 }
 
@@ -276,7 +288,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
 
         s.screenW = screenW; s.screenH = screenH;   // switchImage重算基准用
 
-        // ---- 1. 解码首图(stb, 4通道; jpg alpha=255) ----
+        // ---- 1. 解码首图(stb, 4通道; jpg alpha=255; 失败→WIC兜底:
+        //      损坏jpeg等stbi解不了的由主路径同款WIC解码) ----
         int iw = 0, ih = 0, ic = 0;
         std::wstring wpath;
         {
@@ -285,24 +298,47 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             wpath.resize(n - 1);
             MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), n);
         }
-        FILE* fp = _wfopen(wpath.c_str(), L"rb");
-        if (!fp) { s.dead = true; return; }
-        stbi_uc* px = stbi_load_from_file(fp, &iw, &ih, &ic, 4);
-        fclose(fp);
-        if (!px || iw <= 0 || ih <= 0) {
-            dbgPrint("[warpboot] 首图解码失败: %s\n", path.c_str());
-            if (px) stbi_image_free(px);
-            s.dead = true;
-            return;
+        stbi_uc* px = nullptr;
+        bool pxIsStb = true;
+        std::shared_ptr<std::vector<uint8_t>> wicHold;
+        {
+            FILE* fp = _wfopen(wpath.c_str(), L"rb");
+            if (fp) {
+                px = stbi_load_from_file(fp, &iw, &ih, &ic, 4);
+                fclose(fp);
+            }
+            if (!px || iw <= 0 || ih <= 0) {
+                if (px) stbi_image_free(px);
+                px = nullptr;
+                PixelData pd = decodeViaWIC(path);
+                if (pd.pixels && pd.w > 0 && pd.h > 0) {
+                    wicHold = pd.pixels;
+                    px = pd.pixels->data();
+                    iw = pd.w; ih = pd.h;
+                    pxIsStb = false;
+                }
+            }
+            if (!px || iw <= 0 || ih <= 0) {
+                dbgPrint("[warpboot] 首图解码失败: %s\n", path.c_str());
+                if (pxIsStb && px) stbi_image_free(px);
+                s.dead = true;
+                return;
+            }
         }
+        auto freePx = [&]() {
+            if (!px) return;
+            if (pxIsStb) stbi_image_free(px);
+            wicHold.reset();   // WIC来源随持有者失效
+            px = nullptr;
+        };
 
         // ---- 2. WARP 设备(创建~10-20ms, 无驱动初始化成本) ----
         HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
         if (!d3d11) d3d11 = LoadLibraryW(L"d3d11.dll");
-        if (!d3d11) { stbi_image_free(px); s.dead = true; return; }
+        if (!d3d11) { freePx(); s.dead = true; return; }
         auto pfnDev = (PFN_D3D11CreateDevice_)GetProcAddress(
             d3d11, "D3D11CreateDevice");
-        if (!pfnDev) { stbi_image_free(px); s.dead = true; return; }
+        if (!pfnDev) { freePx(); s.dead = true; return; }
 
         HRESULT hr = E_FAIL;
         {
@@ -313,7 +349,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         if (FAILED(hr) || !s.warpDev || !s.warpCtx) {
             dbgPrint("[warpboot] WARP设备创建失败: 0x%08lX\n", hr);
             s.warpDev = nullptr; s.warpCtx = nullptr;
-            stbi_image_free(px);
+            freePx();
             s.dead = true;
             return;
         }
@@ -381,6 +417,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 {
                     std::lock_guard<std::mutex> lk(s.pxMutex);
                     s.imgPixels = px;              // 保留供交互重合成
+                    s.imgPixelsIsStb = pxIsStb;    // 来源标志(释放语义)
+                    s.imgPixelsWic = wicHold;      // WIC来源持有
                     s.imgW = iw; s.imgH = ih;      // Rgn计算缓存
                     s.fitW = fbW; s.fitH = fbH;
                     s.baseDispW = dispW; s.baseDispH = dispH;
@@ -397,8 +435,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         } else {
             s.dead = true;
         }
-        // (#2345交互) 成功像素已移交State; 失败路径释放
-        if (px) stbi_image_free(px);
+        // (#2345交互) 成功像素已移交State; 失败路径释放(来源感知)
+        freePx();
 
         // ---- 5. WARP设备已建好 → kick NV主设备创建(此后与NV创建并发的是
         //      WARP设备"使用"(Map/Copy/Present), 非创建, 运行时安全) ----
@@ -834,9 +872,11 @@ void switchImage(const char* pathUtf8) {
     // 代次抢占: 快速连按next/prev时只留最后一次的解码结果
     uint64_t mySeq = s.imgSeq.fetch_add(1) + 1;
     std::thread([path, mySeq]() {
-        // ---- 解码(阶段1同款: UTF-8→宽字符→stb 4通道) ----
+        // ---- 解码(阶段1同款: stb 4通道; 失败→WIC兜底, 损坏jpeg等) ----
         int iw = 0, ih = 0, ic = 0;
         stbi_uc* px = nullptr;
+        bool pxIsStb = true;
+        std::shared_ptr<std::vector<uint8_t>> wicHold;
         {
             int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
             if (n > 0) {
@@ -848,9 +888,25 @@ void switchImage(const char* pathUtf8) {
                     fclose(fp);
                 }
             }
+            if (!px || iw <= 0 || ih <= 0) {
+                if (px) stbi_image_free(px);
+                px = nullptr;
+                PixelData pd = decodeViaWIC(path);   // 主路径同款解码器
+                if (pd.pixels && pd.w > 0 && pd.h > 0) {
+                    wicHold = pd.pixels;
+                    px = pd.pixels->data();
+                    iw = pd.w; ih = pd.h;
+                    pxIsStb = false;
+                }
+            }
         }
+        auto freePx = [&]() {
+            if (!px) return;
+            if (pxIsStb) stbi_image_free(px);
+            wicHold.reset();
+            px = nullptr;
+        };
         if (!px || iw <= 0 || ih <= 0) {
-            if (px) stbi_image_free(px);
             dbgPrint("[warpboot] WARP期换图解码失败: %s\n", path.c_str());
             return;   // 失败保持当前图
         }
@@ -860,7 +916,7 @@ void switchImage(const char* pathUtf8) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         if (!s.ready.load() || s.tornDown ||
             mySeq != s.imgSeq.load()) {   // 被更新的switch抢占/已拆卸
-            stbi_image_free(px);
+            freePx();
             return;
         }
         float dispW = 0, dispH = 0;
@@ -870,21 +926,24 @@ void switchImage(const char* pathUtf8) {
         {
             std::lock_guard<std::mutex> lk(s.pxMutex);
             if (s.tornDown || mySeq != s.imgSeq.load()) {   // double-check
-                stbi_image_free(px);
+                freePx();
                 return;
             }
-            stbi_uc* old = s.imgPixels;
+            freeImgPixelsLocked();      // 释放旧像素(来源感知)
             s.imgPixels = px;
+            s.imgPixelsIsStb = pxIsStb;
+            s.imgPixelsWic = wicHold;
             s.imgW = iw; s.imgH = ih;
             s.baseDispW = dispW; s.baseDispH = dispH;   // 新基准
             s.userOffX = 0; s.userOffY = 0;             // 换图几何清零
             s.userScale = 1.0f;
             s.userRot = 0;
             s.geomDirty = true;   // 泵pumpFrame重合成上屏
-            if (old) stbi_image_free(old);
+            px = nullptr;         // 所有权移交State
         }
-        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f (%s)\n",
-                 iw, ih, dispW, dispH, path.c_str());
+        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f (%s)%s\n",
+                 iw, ih, dispW, dispH, path.c_str(),
+                 pxIsStb ? "" : " [WIC]");
     }).detach();
 }
 
