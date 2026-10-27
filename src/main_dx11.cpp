@@ -72,6 +72,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 
 #ifdef _WIN32
 #include "dx11_context.h"
+#include "warp_boot.h"      // (#2345) WARP首图先行呈现
 #include "dx11_ripples.h"
 #include "dx11_sky.h"
 #include "dx11_ocean.h"
@@ -1574,7 +1575,36 @@ int main(int argc, char **argv) {
           // NV驱动在双设备并发下贴图上传异常逃逸引发的整进程fastfail。
           !strcmp(argv[i], "--gen-thumb") ||
           !strncmp(argv[i], "--gen-thumb=", 12)) { skipDevEarly = true; break; }
-    if (!skipDevEarly) dx11CreateDeviceSync();
+    if (!skipDevEarly) {
+      // (#2345) WARP首图先行·阶段1(后台): 解码+建WARP设备+CPU合成(~50ms,
+      // 与主链并行), 完成后由其kick NV设备创建(并发D3D创建互阻塞须串行
+      // 发起)。图片路径=首个非--开头的静态图片参数; 无图/嵌入/gen场景不
+      // 发起(NV kick归3463/3780兜底)。FCC_DEVCREATE_MODE=sync 诊断逃生门
+      // 走旧main线程同步路径。
+      const char* devMode = getenv("FCC_DEVCREATE_MODE");
+      const char* warpImg = nullptr;
+      // (#2345) VM/BasicRenderDriver(win10无GPU虚拟机等)不走WARP先行:
+      // 其主设备本就是WARP(创建~10-20ms, 先行无收益)且先行会引入
+      // 双WARP设备的串行创建时序 — 直接后台创建主设备即可。
+      const bool vmMachine = dx11IsBasicRenderDriver();
+      static const char* kImgExt[] = {".jpg", ".jpeg", ".png", ".bmp", ".webp"};
+      if (!vmMachine)
+        for (int i = 1; i < argc && !warpImg; i++) {
+          if (argv[i][0] == '-') continue;
+          const char* dot = strrchr(argv[i], '.');
+          if (!dot) continue;
+          for (auto e : kImgExt)
+            if (!_stricmp(dot, e)) { warpImg = argv[i]; break; }
+        }
+      if (devMode && !strcmp(devMode, "sync")) {
+        dx11CreateDeviceSync();     // 诊断逃生门: 旧行为
+      } else if (warpImg) {
+        int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        warpboot::prepareAsyncKick(warpImg, sw, sh, sw, sh);
+      } else {
+        dx11CreateDeviceAsync();    // VM/无图场景直接kick(3463/3780幂等兜底)
+      }
+    }
   }
 #endif
   // 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
@@ -1852,10 +1882,10 @@ int main(int argc, char **argv) {
   // dbgPrint 被 --debug 开关丢弃(历史实测无争用本底421ms, 他进程满载时
   // 1.4~9.1s)，导致"启动2秒"类投诉无据可查。logger 就绪后补一行。
   {
-    extern double g_fccDevCreateMs, g_fccDevLockWaitMs;
+    extern double g_fccDevCreateMs, g_fccDevLockWaitMs, g_fccDevPickMs;
     if (g_fccDevCreateMs >= 0)
-      dbgPrint("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms)\n",
-               g_fccDevCreateMs, g_fccDevLockWaitMs);
+      dbgPrint("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms, 枚举%.0fms)\n",
+               g_fccDevCreateMs, g_fccDevLockWaitMs, g_fccDevPickMs);
   }
 
   // D3D11设备异步创建已在前方启动（srand之后），此处无需重复调用
@@ -2671,8 +2701,11 @@ int main(int argc, char **argv) {
       if (!strcmp(argv[i], "--gen-shader-cache") ||
           !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDeviceEarly = true; break; }
     }
-    if (!skipDeviceEarly)
-      dx11CreateDeviceSync();   // #2233五轮: 幂等兜底(首行已建则跳过)
+    if (!skipDeviceEarly) {
+      // (#2345) 设备创建发起权已移交: 图片输入=warpboot阶段1线程(WARP建好
+      // 后kick, 并发D3D创建互阻塞须串行); 无图/嵌入=3463/3780的Async兜底。
+      // 此处禁止任何Sync等待(等待会把后台并行变回串行阻塞)。
+    }
     // #2233 物理GPU链预热·最前置 — precompileShaders 纯D3DCompile(内容
     // 寻址磁盘缓存), 无设备/无shaderMgr依赖 → 与 D3D 设备创建(驱动级
     // 200~1400ms窗口)完全并行, 热缓存下~30ms完成; initGPU 经
@@ -3867,6 +3900,21 @@ int main(int argc, char **argv) {
 #endif
   if (!deferShow)
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
+
+  // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
+  // 阶段1(main首行后台)已就绪则DComp上屏(~5ms) — 用户~0.2s看到图;
+  // NV就绪后dx11Init无缝接管(复用DComp设备+target, visual内容原子切换)。
+#ifdef FCC_USE_DX11
+  if (!deferShow && !firstIsVideo && !firstIsMusic && !firstImageSource.empty() &&
+      !g_viewer.embeddedDisplay && !desktopWallpaperIsActive() &&
+      !dx11DeviceCreated() && !dx11IsBasicRenderDriver() && !dx11UplwActive()) {
+    double tWarpBoot = platformGetTime();
+    bool warpOk = warpboot::presentWithHwnd(g_hwnd);
+    dbgPrint("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
+             warpOk ? "成功" : "未就绪/跳过", (platformGetTime() - tWarpBoot) * 1000);
+    if (warpOk) bootMark("WARP首图先行上屏");   // (#2345) 打点
+  }
+#endif
 
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
   // WS_EX_TOPMOST 降级为 NOTOPMOST）

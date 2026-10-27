@@ -12,6 +12,7 @@
 #include "cache_paths.h"
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
 #include "gpu_profiler.h"    // GPU timestamp query pass级剖析
+#include "warp_boot.h"       // (#2345) WARP首图先行呈现接管/拆卸
 #include <cstdio>
 #include <cmath>     // llround (#2354 拖动冻结平移位移换算)
 #include <cstdarg>   // setLastShaderError va_list
@@ -588,6 +589,7 @@ bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y) {
 // 就绪后补打印，与后续启动分项计时拼出完整画像。
 double g_fccDevCreateMs = -1;     // D3D11CreateDevice 实测耗时(ms)
 double g_fccDevLockWaitMs = -1;   // GPU 初始化串行锁等待(ms)
+double g_fccDevPickMs = -1;       // (#2345) 适配器枚举/选择耗时(ms), 细分诊断
 
 static std::atomic<bool> s_deviceCreating{false};
 static std::atomic<bool> s_deviceCreated{false};
@@ -621,6 +623,11 @@ void dx11WaitD3dCreateDone(DWORD timeoutMs) {
 // 仅在创建真正进行中才等(避免与主设备并发D3D创建互踢)。
 bool dx11DeviceCreatePending() {
     return s_deviceCreating.load(std::memory_order_acquire);
+}
+
+// (#2345) 主D3D设备是否已就绪 — WARP首图先行据此判断NV设备状态
+bool dx11DeviceCreated() {
+    return s_deviceCreated.load(std::memory_order_acquire);
 }
 // ============================================================================
 // (#2281 C2) 弱 iGPU 建着色器对象错峰门 — 见 dx11_context.h 声明处说明。
@@ -1159,8 +1166,8 @@ static void createDeviceWorker() {
     // 五轮探针A/B铁证(FCC_DEVPROBE): 后台线程恒 1385~1428ms, main线程
     // 恒 421~447ms(×3.2), HIGHEST/Normal/VEH/UEF/IO优先级/进程负载逐项
     // 排除后唯一稳定复现变量=线程身份(当年"负载下317ms"为环境侥幸)。
-    // 启动改走 main 线程同步(dx11CreateDeviceSync); 本工作体仍供
-    // async 运行期补建点复用(有窗口场景不能同步阻塞)。
+    // (#2345复测) 后台线程实测 536ms ≈ main线程 529ms — 旧结论已随驱动
+    // 更新失效, 启动默认走 async(warpboot先行链路), Sync 仅诊断逃生门。
     if (!s_pD3D11CreateDevice) {
         dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
         s_deviceCreating.store(false, std::memory_order_release);
@@ -1168,7 +1175,9 @@ static void createDeviceWorker() {
         return;
     }
 
+    double tPick0 = platformGetTime();
     IDXGIAdapter1* selAd = pickDisplayAdapter();
+    g_fccDevPickMs = (platformGetTime() - tPick0) * 1000.0;
     double lockWaitMs = 0, devMs = 0;
     D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = createDeviceLocked(selAd, &lockWaitMs, &devMs, &obtainedFL);
@@ -1207,6 +1216,12 @@ void dx11CreateDeviceAsync() {
     s_deviceCreating.store(true, std::memory_order_release);
 
     std::thread([]() { createDeviceWorker(); }).detach();
+}
+
+// (#2345) 主设备创建唯一供warpboot的kick入口 — WARP先行设备建好后调用
+// (进程内并发D3D设备创建互相阻塞, 必须WARP先建好NV后发起)。
+namespace warpboot {
+void warpbootKickMainDevice() { dx11CreateDeviceAsync(); }
 }
 
 // #2233五轮: 启动main线程同步创建 — 实测421~447ms/次 vs 后台线程恒
@@ -1412,11 +1427,27 @@ bool dx11Init(HWND hwnd, int w, int h) {
     double tDComp = tSwapChain;
     if (!g_dx11.hwndSwapChain) {
     if (s_pDCompositionCreateDevice) {
-        hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
-        if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
+        // (#2345) WARP先行接管: 复用warpboot持有的DComp设备+target(独立于
+        // D3D设备创建), NV visual SetRoot 原子替换 WARP visual = 呈现无缝;
+        // 不持有(常规启动/WARP先行未触发)则走原路径。
+        bool warpHandoff = false;
+        if (warpboot::holdsPresentation()) {
+            void* hDev = nullptr, * hTarget = nullptr;
+            warpboot::handoffComposition(&hDev, &hTarget);
+            if (hDev && hTarget) {
+                g_dx11.dcompDevice = (IDCompositionDevice*)hDev;
+                g_dx11.dcompTarget = (IDCompositionTarget*)hTarget;
+                warpHandoff = true;
+                dbgPrint("[DX11] DComp接管: 复用WARP先行设备+target(无缝切换)\n");
+            }
+        }
+        if (!warpHandoff) {
+            hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
+            if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
 
-        hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
-        if (FAILED(hr)) { dbgPrint("[DX11] CreateTargetForHwnd 失败\n"); return false; }
+            hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
+            if (FAILED(hr)) { dbgPrint("[DX11] CreateTargetForHwnd 失败\n"); return false; }
+        }
 
         hr = g_dx11.dcompDevice->CreateVisual(&g_dx11.dcompVisual);
         if (FAILED(hr)) { dbgPrint("[DX11] CreateVisual 失败\n"); return false; }
@@ -1429,6 +1460,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
         hr = g_dx11.dcompDevice->Commit();
         if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
+
+        // (#2345) NV visual已提交上屏 → WARP先行资源(visual引用/交换链/设备)
+        // 安全拆卸; 未先行时teardown幂等零开销。
+        warpboot::teardown();
     } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
     tDComp = platformGetTime();
     }

@@ -199,18 +199,23 @@ void dx11CreateDeviceAsync();
 /// #2233五轮: main线程同步创建D3D11设备（启动最前置点专用）— 实测
 /// main线程421~447ms vs 后台线程恒1400ms（线程身份根因，探针A/B铁证）。
 /// 调用点须无窗口（无消息泵需求）；async已在跑时泵消息等待收敛。
+/// (#2345) 后台线程实测已无惩罚(536ms≈529ms, 旧结论系旧驱动) — 默认
+/// 走 Async, Sync 仅作 FCC_DEVCREATE_MODE=sync 诊断逃生门。
 void dx11CreateDeviceSync();
 
 /// 等待异步设备创建完成（内部已检查状态; 等待期间泵消息维持窗口响应）
 void dx11WaitDevice();
 
+/// #2343: 主设备创建是否进行中 — 无头路径(--gen-thumb)从未发起创建,
+/// d3dCreateDone事件永不置位; 消费方据此跳过等待, 仅创建进行中才等。
+bool dx11DeviceCreatePending();
+
 /// #9640: 等D3D设备创建结束事件(成败均set; 粒子worker GL链调用, 保证
 /// 进程内D3D先/GL后有序, 消除驱动内互踢)。超时照跑(如--gen-shader-cache无D3D)。
 void dx11WaitD3dCreateDone(DWORD timeoutMs);
 
-/// #2343: 主设备创建是否进行中 — 无头路径(--gen-thumb)从未发起创建,
-/// d3dCreateDone事件永不置位; 消费方据此跳过等待, 仅创建进行中才等。
-bool dx11DeviceCreatePending();
+/// (#2345) 主D3D设备是否已就绪 — WARP首图先行据此判断NV设备状态
+bool dx11DeviceCreated();
 
 /// 窗口尺寸变化时重建交换链缓冲
 void dx11Resize(int w, int h);
