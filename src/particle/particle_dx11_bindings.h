@@ -438,8 +438,10 @@ struct alignas(16) ParticleBBVSParams {
     int32_t uEmitterWindCount;  // +1116
     F4 uDeformParams;           // +1120 x=deformOn(布料形变场), y=deformDiv
     F4 uDeformImgRect;          // +1134 RT域图片内容矩形归一(x,y,w,h) — 光心warp域换算
+    F4 uLightDomain;            // +1152 全屏光照域: xy=全屏尺寸px, zw=粒子域中心→
+                                //        全屏中心偏移px(能量RT全屏, 光照quad NDC重映射)
 };
-static_assert(sizeof(ParticleBBVSParams) == 1152, "ParticleBBVS=72reg(uDeformParams/Rect #2191跟随)");
+static_assert(sizeof(ParticleBBVSParams) == 1168, "ParticleBBVS=73reg(uLightDomain #2420)");
 
 // fs_particle b2 (12624B = 789 reg)
 struct alignas(16) ParticleBBFSParams {

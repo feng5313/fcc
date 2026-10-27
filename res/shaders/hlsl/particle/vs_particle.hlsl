@@ -84,6 +84,8 @@ cbuffer ParticleBBVS : register(b1) {
     int    uEmitterWindCount;
     float4 uDeformParams;   // x=deformOn(全图布料形变场), y=deformDiv (#2191跟随)
     float4 uDeformImgRect;  // RT域图片内容矩形归一(x,y,w,h) — 光心warp域换算
+    float4 uLightDomain;    // 全屏光照域: xy=全屏尺寸px, zw=粒子域中心→全屏中心
+                            // 偏移px(#2420 能量RT全屏, 光照quad NDC重映射)
 };
 
 // per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
@@ -272,7 +274,10 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         int emIdR=(int)pdF(base+21);
         if(emIdR>=0 && emIdR<uEmitterWindCount){
             float szRt = emitters[emIdR].lifeParams.z;
-            if(szRt > 0.5) rs = max(szRt, 2.0) * depthF * screenScale * 2.0;
+            // 光照quad半径=0.5×rs=2×szRt=发射半径er(世界px, pos域与RT 1:1) —
+            // 勿乘screenScale: er=emitRadius×scope已是绝对世界像素,
+            // 乘它会把半径缩到RT高/1080倍(范围偏小根因)
+            if(szRt > 0.5) rs = max(szRt * 4.0, 8.0) * depthF;
         }
         // 光心跟随全图布料晃动(#2191同源deformWarpUV): 光照quad顶点整体
         // 位移 — 光照"贴"在图片内容上随布料扭动(否则独立圆圈脱节)
@@ -524,6 +529,13 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // D3D: NDC z∈[0,1]直映射窗口深度 → o.pos.z=depthNDC 即与GL窗口深度
     // 逐位一致(附录A裁定#11; 原样照搬*2-1会使z<0被近平面裁掉)
     o.pos=float4(ndc.x,ndc.y,depthNDC,1.0);
+    // 点光/阴影域(#2420): 能量RT=全屏(光照是全屏后处理语义, 勿被ImageArea
+    // 粒子RT/overlay矩形裁剪 — 天空线框scope上扩时光照圈跨界即被裁=分界线
+    // 根因)。世界px+域中心偏移→全屏NDC(uLightDomain.xy=全屏尺寸, .zw=偏移)
+    if(lightSpot){
+        float2 ndcL=(pos.xy+po+uLightDomain.zw)/(uLightDomain.xy*0.5);
+        o.pos=float4(ndcL.x,ndcL.y,depthNDC,1.0);
+    }
     // ── 海洋3D水下判定 v2 (#9888 坐标对齐): billboard类型高度域 vs 波面
     //    (雨/雪/流光恒水上直绘, 入水由涟漪/水花表现; 水花贴波面上方)
     if (uOceanAlignA.x > 0.5) {

@@ -540,6 +540,15 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+    // #2420 全屏光照域: 能量RT=全屏尺寸, 粒子域中心→全屏中心偏移px
+    // (光照是全屏后处理, 勿被ImageArea粒子RT/overlay矩形裁剪)
+    void setLightDomain(int fw, int fh, float offX, float offY) {
+        lightFullW_ = fw; lightFullH_ = fh;
+        lightOffX_ = offX; lightOffY_ = offY;
+    }
+    // #2420 主循环overlay合成后调用: 点光resolve直乘sceneTex(当帧场景,
+    // 乘法blend无快照依赖); 内部按sparkVfxD_符号选照亮/遮暗blend
+    void resolveLightToSceneDX();
     // FXAA后处理开关(3D渲染抗锯齿, 默认开启; FCC_FXAA=0可关)
     void setFxaaEnabled(bool on) { fxaaEnabled_.store(on); }
     bool fxaaEnabled() const { return fxaaEnabled_.load(); }
@@ -601,10 +610,6 @@ public:
     bool queryRenderTargetDX(ID3D11ShaderResourceView** outMain,
                              ID3D11ShaderResourceView** outFish,
                              int* w, int* h);
-    // 流光点光resolve的scene源快照(#2416): 场景渲染端粒子overlay合成后
-    // 调用 — 快照当前场景RT, 下一帧粒子pass乘法光照resolve消费。
-    // rx/ry/rw/rh=overlay矩形在窗口的归一化坐标(sceneRect, UV映射用)
-    void snapshotSceneForLightDX(float rx, float ry, float rw, float rh);
 #endif
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
     // sceneUVMode: 0=全屏UV(验收棋盘), 1=图片UV(ImageArea 原图折射)
@@ -1031,42 +1036,27 @@ public:
     /// DX11版程序集: **blob形态**(D3DCompile产物; #2228铁律: 后台线程零
     /// 设备Create* — Create*Shader与主线程Present并发在NVIDIA驱动有崩溃
     /// 路径, 故buildReloadProgs(bg线程)只产blob, adoptReloadProgs(owner
-    /// 线程)才做blob→Create*Shader+换装)。D域10个CS blob + render/mesh/
-    /// rain/ripple渲染域VS/PS blob — 子任务E(particle_system_dx11_render.cpp)
-    /// 挂载点, D域恒null(D版adopt不校验渲染域; E接力后按需填充)。
+    /// 线程)才做blob→Create*Shader+换装)。
+    /// #2421数据驱动: 程序集=粒子组内**已使用**的shader文件集
+    /// (shaderMgr::groupSourcePaths — getSource登记即纳入跟踪), 取代
+    /// 硬编码清单(漏新增shader=热重载盲区, 光照三件套
+    /// vs/fs_light_resolve、fs_light_spot改后恒"内容未变"跳过的根因)。
+    /// init必建核心集(10 CS+render对)由seedCore显式登记, 其余渲染域
+    /// (mesh/rain/ripple/light)懒编译时自动登记 — 使用即跟踪。
     struct ReloadProgs {
-        ID3DBlob* physics = nullptr;
-        ID3DBlob* emit = nullptr;
-        ID3DBlob* defrag = nullptr;
-        ID3DBlob* compact = nullptr;
-        ID3DBlob* sort = nullptr;        // cs_mesh_sort
-        ID3DBlob* bbSort = nullptr;      // cs_bb_sort
-        ID3DBlob* luaSpawn = nullptr;    // Lua精确出生CS
-        ID3DBlob* luaClear = nullptr;    // Lua快照清场CS
-        ID3DBlob* luaSetState = nullptr; // Lua活粒子属性批更新CS
-        ID3DBlob* fillSentinel = nullptr;
-        // ---- 子任务E挂载点: 渲染域(VS/PS) blob ----
-        ID3DBlob* renderVS = nullptr;  ID3DBlob* renderPS = nullptr;
-        ID3DBlob* meshVS = nullptr;    ID3DBlob* meshPS = nullptr;
-        ID3DBlob* rainVS = nullptr;    ID3DBlob* rainPS = nullptr;
-        ID3DBlob* rippleDropVS = nullptr;  ID3DBlob* rippleDropPS = nullptr;
-        ID3DBlob* rippleUpdateVS = nullptr; ID3DBlob* rippleUpdatePS = nullptr;
-        ID3DBlob* rippleRenderVS = nullptr; ID3DBlob* rippleRenderPS = nullptr;
+        enum ShKind : uint8_t { kCs, kVs, kPs };
+        struct Item {
+            std::string rel;              // shader根相对路径(正斜杠, 字典序)
+            ShKind kind = kCs;
+            ID3DBlob* blob = nullptr;     // D3DCompile产物(所有权本结构)
+        };
+        std::vector<Item> items;          // 全部程序blob(组内已使用文件集)
         /// 释放全部对象并归零(失败/放弃路径; 所有权未转移产物自清)
         void release();
-        /// 程序集内容签名(FNV-1a over 各hlsl源码, 与 dx11CompileShader
-        /// 磁盘缓存内容寻址同哲学)。非空且与 progsSig_ 一致 + 全 handle
-        /// =null ⇒ buildReloadProgs 判定"内容未变"的跳过产物。
+        /// 程序集内容签名(FNV-1a over 组内各hlsl源码, 与 dx11CompileShader
+        /// 磁盘缓存内容寻址同哲学)。非空且与 progsSig_ 一致 + items空
+        /// ⇒ buildReloadProgs 判定"内容未变"的跳过产物。
         std::string sig;
-        /// #2233 build时系统状态快照: adopt校验用(消假失败) — build(bg线程)
-        /// 与adopt(owner线程)两时点间 mesh数据/rain/ripple就绪态可能前进
-        /// (fishtank模型加载/ensureRippleSim), 实时重读会把"未构建"误判为
-        /// "编译失败" → hot-reload keepDirty重试风暴(1.2s×N, 双实例锁竞争
-        /// 下22s编译黑洞)。校验一律按build时快照, 快照外的状态变化由下轮
-        /// sig变化(progsSigForDX含want)自然触发重编。
-        bool wantMesh = false;
-        bool wantRain = false;
-        bool wantRipple = false;
     };
 #else
     struct ReloadProgs {
@@ -1157,6 +1147,9 @@ private:
 
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
+    // #2420 全屏光照域(能量RT全屏尺寸+粒子域中心→全屏中心偏移px)
+    int lightFullW_ = 1920, lightFullH_ = 1080;
+    float lightOffX_ = 0.0f, lightOffY_ = 0.0f;
     // 世界屏幕尺寸(显示空间, 粒子世界坐标域) — 与RT尺寸分离:
     // Z6c渲染路径把screenW_覆写成RT尺寸(图片AABB量化≈1024×704), 但uCollision
     // /mask采样等是世界空间语义 → pxS速度缩放/半对角wrap全被缩小3.8×(4K下
@@ -1370,13 +1363,11 @@ private:
         void ensureSupersampleRT(int w, int h, int ss);   // 幂等; render()消费
         void releaseSupersampleRT();
 
-        // ---- 流光点光能量RT(两遍法deferred: pass 2c additive累积→resolve合成) ----
-        ID3D11Texture2D* lightTex = nullptr;      // RGBA8 RT|SRV (rtW×rtH)
+        // ---- 流光点光能量RT(#2420: 全屏尺寸, 两遍法deferred:
+        //      pass 2c能量累积→主循环resolve乘法blend合成场景RT) ----
+        ID3D11Texture2D* lightTex = nullptr;      // RGBA8 RT|SRV (lightFullW×H)
         ID3D11RenderTargetView* lightRtv = nullptr;
         ID3D11ShaderResourceView* lightSrv = nullptr;
-        ID3D11Texture2D* sceneCopyTex = nullptr;  // 主场景RT快照(resolve乘法合成读场景)
-        ID3D11ShaderResourceView* sceneCopySrv = nullptr;
-        float sceneRect[4] = {0.f, 0.f, 1.f, 1.f}; // 快照内overlay矩形(归一): 粒子RT UV→sceneUV映射
         ID3D11PixelShader* lightPS = nullptr;     // fs_light_resolve.hlsl(懒编译+gen预热)
         ID3D11PixelShader* lightSpotPS = nullptr; // fs_light_spot.hlsl(光影粒子PS完全独立实现)
         ID3D11VertexShader* lightResolveVS = nullptr; // vs_light_resolve.hlsl(全屏三角; 独立于boxVS防null draw)
@@ -1385,7 +1376,6 @@ private:
         bool lightBroken = false;                 // 构建失败→本次运行禁用
         void ensureLightRT(int w, int h);         // 幂等; render()消费
         void releaseLightRT();
-        void snapshotSceneForLightDX(float rx, float ry, float rw, float rh); // 场景渲染端调用: 快照场景RT(下一帧resolve消费)
 
         // ---- 子任务E挂载点: 外部纹理桥接 ----
         // setCollisionTexture(uint32_t)的GL句柄在DX域不可用; E/integration
@@ -1424,6 +1414,8 @@ private:
         ID3D11BlendState* bsAdditive = nullptr;           // (SRC_ALPHA, ONE)
         ID3D11BlendState* bsGlowAdd = nullptr;            // RGB=(SRC_ALPHA,ONE)加色, A=(ZERO,ONE)不增 — 发光光晕只加亮不遮背景
         ID3D11BlendState* bsEnergyAdd = nullptr;          // (ONE,ONE)/(ONE,ONE) — 流光点光能量RT线性累加(rgb+a)
+        ID3D11BlendState* bsLightMul = nullptr;           // #2420 点光照亮: (DEST_COLOR,ONE)ADD → dst×(1+src)
+        ID3D11BlendState* bsLightSub = nullptr;           // #2420 点光遮暗: (DEST_COLOR,ONE)REV_SUB → dst×(1-src)
         ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND)
         ID3D11DepthStencilState* dsTestLequalNoWrite = nullptr; // 测试LEQUAL+不写
         ID3D11DepthStencilState* dsTestLequalWrite = nullptr;   // 测试LEQUAL+写
@@ -1712,18 +1704,16 @@ private:
     ReloadProgs pendingReload_;
     std::mutex reloadMtx_;
     std::atomic<bool> pendingReloadReady_{false};
-    // #2233 adopt分帧状态机: Phase1的22×Create*Shader在NVIDIA驱动实测
+    // #2233 adopt分帧状态机: Phase1的N×Create*Shader在NVIDIA驱动实测
     // ~11ms/个, 启动期一次性挤单帧=240ms(出图后卡顿主源之一)。拆成每帧
     // 限额推进(ensureAdoptInitProgs启动init路径); 全部完成才Phase2指针
     // 换装(全有或全无语义不变)。热重载路径(adoptReloadProgs)同步跑完
     // (watchdog完成计数依赖换装job尾部语义, #7b063496f)。
     // owner线程独占(ensureAdoptInitProgs/adoptReloadProgs均在主线程)。
     struct AdoptState {
-        ReloadProgs n;                       // blob所有权(校验已通过)
-        ID3D11ComputeShader* cs[10] = {};    // 同mkCs序: emit..physics
-        ID3D11VertexShader* vs[6] = {};      // 0=render 1=mesh 2=rain 3..5=ripple
-        ID3D11PixelShader* ps[6] = {};
-        int done = 0;                        // 已推进Create步(0..22)
+        ReloadProgs n;                            // blob所有权(校验已通过)
+        std::vector<ID3D11DeviceChild*> created;  // 与n.items对齐的Create产物
+        int done = 0;                             // 已推进Create步
         bool active = false;
     } adopt_;
     void adoptBegin(ReloadProgs&& n);        // 校验后产物入列(丢弃旧半成品)
@@ -1854,14 +1844,6 @@ private:
     void ensureRenderStateDX();
     // 渲染域VS/PS懒编译(kDom*=域选择; 失败熔断, adoptReloadProgs成功复位)
     void ensureRenderProgramsDX(int domain);
-    // 热重载: 渲染域任务收集(buildReloadProgs的E域部分; 任意线程, 纯源码
-    // 快照收集零编译零Create* — #2349 编译统一由buildReloadProgs并行执行)。
-    // 源缺失返回false(编译产物由调用方清理)。
-    bool collectReloadRenderDomainTasks(ReloadProgs& n, bool wantMesh,
-                                        bool wantRain, bool wantRipple,
-                                        std::vector<Dx11ShTask>& tasks,
-                                        std::vector<ID3DBlob**>& dst,
-                                        std::vector<const char*>& names);
     // 诊断回读基建: 粒子池staging整拷/窗口拷+Map(GL GetBufferSubData同构)
     bool readParticlePoolDX(float* out, int nParticles) const;
     // 水波sim乒乓索引(DX; GL版在上方#ifndef块)
@@ -1876,14 +1858,6 @@ private:
     void queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,
                                float& radiusPx) const;
 };
-
-#ifdef FCC_USE_DX11
-// E域渲染源码内容签名拼装(FNV-1a over 各hlsl, ':'分隔, 追加到acc;
-// mesh/rain/ripple按want条件选源 — 与buildReloadProgs构建条件同源)。
-// 供 particle_system_dx11.cpp 的 progsSigForDX 调用;
-// 定义于 particle_system_dx11_render.cpp。源缺失返回false。
-bool particleRenderDomainSig(bool mesh, bool rain, bool ripple, std::string& acc);
-#endif
 
 // 全局粒子系统实例
 extern ParticleSystem* g_particleSystem;

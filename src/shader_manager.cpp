@@ -999,6 +999,19 @@ std::string rootDir() {
     return g_root;
 }
 
+// 组内已加载源文件清单 — 数据驱动热重载(#2421): 使用即登记(getSource/
+// getSourceCopy), 登记即跟踪。g_entries为map → 返回序=字典序(确定性,
+// 签名/任务序稳定)。
+std::vector<std::string> groupSourcePaths(const char* group) {
+    std::vector<std::string> out;
+    if (!group || !*group) return out;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    for (auto& kv : g_entries)
+        if (kv.second.loaded && kv.second.groups.count(group))
+            out.push_back(kv.first);
+    return out;
+}
+
 // relPath列表标脏 — 匹配entry本体或include依赖
 // (依赖文件通常非entry本体, 单匹配entry会漏掉"改common头文件"场景)。
 int markPathsDirty(const std::vector<std::string>& relPaths) {

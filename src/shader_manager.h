@@ -169,6 +169,12 @@ std::string rootDir();
 /// 返回标记的entry数。
 int markPathsDirty(const std::vector<std::string>& relPaths);
 
+/// 组内已加载源文件清单(relPath, map键序=字典序) — 数据驱动热重载
+/// (#2421): "当前被使用的shader决定跟踪范围"(getSource/getSourceCopy
+/// 登记即纳入, #include依赖经宿主展开内容反映)。仅含成功读盘的entry。
+/// 线程安全。取代各子系统硬编码重建清单(漏新增shader=热重载盲区)。
+std::vector<std::string> groupSourcePaths(const char* group);
+
 /// 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
 /// (去扩展名=hook名) 逐个 setLuaInject(内容原样字节, 不做任何变换)。
 /// 供 --gen-shader-cache / --gen-gl-shader-cache 预热: 运行时 papers.lua

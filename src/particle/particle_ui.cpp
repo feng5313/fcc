@@ -850,6 +850,16 @@ static float sparkBlinkDefault(int sv) {
   return 0.0f;     // 其余+流星: 恒亮
 }
 
+// 流光·光影(sv0)点光光照半径派生 — 单一来源公式:
+// 发射半径(归一0~1)×scope长宽较大者=er px, paramSize_/em.sizeOverride存
+// 半径半值(4~4096), VS端光照半径px=2×值=er(vs_particle实时读emitter表)。
+// 半径滑条/滚轮/重建/变体切换/加载迁移全部经由此函数 — 派生量随半径
+// 数据同步, 不绑定任何UI事件路径
+static float sparkLightHalfRadius(float emitRadius, float scopeW, float scopeH) {
+  float er = std::clamp(emitRadius, 0.0f, 1.0f) * (std::max)(scopeW, scopeH);
+  return std::clamp(er * 0.5f, 4.0f, 4096.0f);
+}
+
 void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
   if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // 上限kMaxVariantsPerType(256)
@@ -882,7 +892,7 @@ void ParticleUI::setPanelVariant(int texIdx) {
       emitPosX_ = 0.5f;
       emitPosY_ = 0.5f;
       emitRadius_ = 0.1f;
-      paramSize_ = std::clamp(emitRadius_ * (std::max)(scopeW_, scopeH_) * 0.5f, 4.0f, 4096.0f);   // 点光光照半径=发射半径像素(半径滑条联动同式)
+      paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
       vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
     }
     if (ssv == 8) {
@@ -1835,6 +1845,11 @@ void ParticleUI::emitIconScroll(int dir) {
   emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? 0.03f : -0.03f), 0.0f,
                            1.0f);
   emitIconScrollActive_ = true;
+  // 流光·光影(sv0): 半径=光照范围 — paramSize_/sizeOverride为半径派生量
+  // (滑条/重建/加载同式), VS每帧实时读emitter表 → 光照范围当帧跟随
+  bool sv0 = selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1;
+  if (sv0)
+    paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
   if (!emitterIds_.empty() && g_particleSystem) {
     float er = emitRadius_ * (std::max)(scopeW_, scopeH_);
     for (int id : emitterIds_) {
@@ -1842,7 +1857,10 @@ void ParticleUI::emitIconScroll(int dir) {
       if (!emp)
         continue;
       EmitterConfig &em = *emp;
-      if (er > 0.5f) {
+      if (sv0) {
+        // 光照半径px=2×sizeOverride=er; 出生恒精确点(shape/sizeX不动)
+        em.sizeOverride = paramSize_;
+      } else if (er > 0.5f) {
         em.shape = EmitterShape::DiskXY;
         em.sizeX = er;
         em.sizeY = er;
@@ -2677,7 +2695,7 @@ void ParticleUI::renderUI() {
         emitPosX_ = 0.5f;
         emitPosY_ = 0.5f;
         emitRadius_ = 0.1f;
-        paramSize_ = std::clamp(emitRadius_ * (std::max)(scopeW_, scopeH_) * 0.5f, 4.0f, 4096.0f);   // 点光光照半径=发射半径像素(半径滑条联动同式)
+        paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
         vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
       }
       if (ssv == 8) {
@@ -2949,7 +2967,7 @@ void ParticleUI::renderUI() {
             emitPosX_ = 0.5f;
             emitPosY_ = 0.5f;
             emitRadius_ = 0.1f;
-            paramSize_ = std::clamp(emitRadius_ * (std::max)(scopeW_, scopeH_) * 0.5f, 4.0f, 4096.0f);   // 点光光照半径=发射半径像素(半径滑条联动同式)
+            paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);   // 点光光照半径=发射半径px(派生单一来源)
             vfxF_ = 0.0f;         // 点光默认静止(#2416风主令: 速度系数默认0)
           }
           if (ssv == 8) {
@@ -3141,7 +3159,7 @@ void ParticleUI::renderUI() {
             if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
               // 光影(sv0): 半径滑条=光照范围 — paramSize_联动(VS实时读
               // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
-              paramSize_ = std::clamp(er * 0.5f, 4.0f, 4096.0f);
+              paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
               em.sizeOverride = paramSize_;
             } else if (selectedType_ == (int)ParticleType::Rain) {
               // 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
@@ -4623,9 +4641,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   // 光影(sv0)大小语义迁移: 旧档paramSize=旧粒子大小语义(小值,
   // 光斑=2×小值=小亮片); 新语义=光照半径=发射半径er像素 — 按当前er重算
   if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
-    float erMig = std::clamp(emitRadius_, 0.0f, 1.0f) *
-                  (std::max)(scopeW_, scopeH_);
-    paramSize_ = std::clamp(erMig * 0.5f, 4.0f, 4096.0f);
+    paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
   }
   glowR_ = s.glowR;
   glowG_ = s.glowG;
@@ -5615,7 +5631,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // 保持下方专属分支放宽到800 — 不可并入此if否则吃掉鱼群上限)
       e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4)
-        e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 30.0f);
+        // 流光·光影(sv0)大小=光照半径半值 — 滑条域4~4096(面板szMax同源),
+        // 勿钳30压制光照范围(半径滑条/滚轮可写大值, 重建路径须同域)
+        e.sizeOverride =
+            (t == 4 && s.paramTexIdx == 1)
+                ? std::clamp(e.sizeOverride, 0.0f, 4096.0f)
+                : std::clamp(e.sizeOverride, 0.0f, 30.0f);
       // 鱼群(t6): 七种鱼跨小杂鱼~鲸鱼大型化(鲨340px/鲸380px), 上限与UI滑条一致放宽到800
       // 大小最小值0全类型生效 — 0=合法值(不可见), 未设置(<0)→类型默认
       else if (t == 6)
