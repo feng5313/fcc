@@ -412,8 +412,9 @@ struct Dx11ShTask {
     std::vector<Dx11ShMacro> macros;   // (#2349) 可选编译期宏(cs_physics物种裁剪)
     /// (#2424) 编译身份标签(源文件相对路径或 embed:组/名 合成标签) —
     /// 并行 helper 每任务前设置线程标签, GENFILE 文件级上报用; 空=回落
-    /// entry/target。指针须在编译期间存活(任务列表生命周期内)。
-    const char* label = nullptr;
+    /// entry/target。std::string 自持 — 赋值侧 range-for 临时串/
+    /// push_back 增长的 labelStore 均不可悬垂(#2424 R2 实证)。
+    std::string label;
 };
 
 /// (#2349) 批量并行编译: 原子索引分发, 线程数=min(hardware_concurrency-1,8)

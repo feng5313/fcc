@@ -626,16 +626,27 @@ std::string makeInstaller(const std::string& targetPath,
                 }
             }
             // 项目 res/ → fpk/res.fpk (排除 ora/png/脚本等源文件, 含 .fcc_cache)
+            // (#2424) 打包源必须**完整项目 res**: projectResDir 可能指向
+            // exe 旁残缺快照(历史部署残留, 仅部分子目录 — 曾打出 169 文件
+            // 残缺包: 缺 i18n/sounds/textures/fcc.jpg/新shader → 安装期
+            // base=0 编译失败)。以 fcc.jpg+i18n 实存为完整特征, 不完整时
+            // 向上探测完整 res; 找不到直接报错 — 宁不出包不出残缺包。
             {
+                auto resComplete = [](const std::string& d) {
+                    if (d.empty()) return false;
+                    std::error_code ec;
+                    return fs::exists(fcc::utf8ToPath(d + "/fcc.jpg"), ec) &&
+                           fs::exists(fcc::utf8ToPath(d + "/i18n"), ec) &&
+                           fs::is_directory(fcc::utf8ToPath(d + "/i18n"), ec);
+                };
                 std::string resSrc = fpk::projectResDir();
-                if (resSrc.empty()) {
-                    std::error_code fec;
+                if (!resComplete(resSrc)) {
                     fs::path q = exeDir;
                     for (int up = 0; up < 6; up++) {
+                        std::error_code ec;
                         fs::path cand = q / "res";
-                        if (fs::exists(cand / "shaders", fec) ||
-                            fs::exists(cand / "fcc.jpg", fec) ||
-                            fs::exists(cand / "i18n", fec)) {
+                        if (fs::exists(cand / "fcc.jpg", ec) &&
+                            fs::is_directory(cand / "i18n", ec)) {
                             resSrc = fcc::pathToUtf8(cand);
                             break;
                         }
@@ -644,11 +655,13 @@ std::string makeInstaller(const std::string& targetPath,
                         q = parent;
                     }
                 }
-                if (resSrc.empty())
+                if (!resComplete(resSrc))
                     return packErr(cliCtx,
-                                   "错误: 未找到 res 目录, 无法打包 res.fpk\n",
-                                   "ERROR: res directory not found, cannot "
-                                   "pack res.fpk\n");
+                                   "错误: 未找到完整 res 目录(fcc.jpg+i18n), "
+                                   "拒绝打包残缺 res.fpk\n",
+                                   "ERROR: complete res directory (fcc.jpg+"
+                                   "i18n) not found, refusing to pack "
+                                   "incomplete res.fpk\n");
                 fs::path fpkOut = exeDir / "fpk" / "res.fpk";
                 fs::create_directories(fpkOut.parent_path(), ec);
                 if (!fpk::packResFpk(resSrc, fcc::pathToUtf8(fpkOut)))

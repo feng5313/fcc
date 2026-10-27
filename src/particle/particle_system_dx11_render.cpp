@@ -2197,6 +2197,7 @@ bool ParticleSystem::precompileEmbeddedProgs() {
     };
     bool ok = true;
     for (const auto& e : es) {
+        dx11SetCompileLabel(e.rel);   // (#2424) 内嵌源合成标签(GENFILE 上报)
         ID3DBlob* b = nullptr;
         if (dx11CompileShaderEx(e.src, e.entry, e.target, 0, &b) && b) {
             b->Release();
@@ -2206,6 +2207,7 @@ bool ParticleSystem::precompileEmbeddedProgs() {
                      dx11LastShaderError());
         }
     }
+    dx11SetCompileLabel(nullptr);
     return ok;
 }
 

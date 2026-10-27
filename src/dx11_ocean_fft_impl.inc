@@ -996,10 +996,12 @@ void kickBgCompile() {
 // 安装期(--gen-shader-cache)预编译全部 7 个 CS 变体(#2126): 运行期
 // compileShadersBg 冷编译 → 宏前缀串严格同构(同 FNV 键命中)。
 // 仅 D3DCompile+落盘, 不创建设备/CS 对象。
-// (#2424) 组内并行: 7 条宏变体任务收集→并行编译(标签=源文件#PASS@bank)。
+// (#2424) 组内并行: 7 条宏变体任务(getSourceCopy 锁内拷贝)→并行编译
+// (标签=源文件#PASS@bank)。
 int precompileShaders() {
-    const char* src = shaderMgr::getSource("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft");
-    if (!src) return 0;
+    std::string src;
+    if (!shaderMgr::getSourceCopy("hlsl/ocean/cs_ocean_fft.hlsl", "oceanfft", src))
+        return 0;
     static const char* const passes[] = {
         "PASS_SPECTRUM", "PASS_MODULATE", "PASS_BUTTERFLY", "PASS_FFT",
         "PASS_TRANSPOSE", "PASS_UNPACK", "PASS_EVOLVE",
@@ -1013,7 +1015,7 @@ int precompileShaders() {
         snprintf(def, sizeof(def), "#define %s\n#define MAP_SIZE %d\n", p,
                  kMapSize);
         Dx11ShTask t;
-        t.src = def + std::string(src);
+        t.src = def + src;
         t.entry = "main";
         t.target = "cs_5_0";
         char lb[96];

@@ -761,22 +761,39 @@ bool tryResDir(const std::string& res) {
            diskExists(joinPath(res, "i18n"), true);
 }
 
+// (#2424) 完整 res 特征: 出厂壁纸实存(项目 res 根必有; 残缺快照/裁剪
+// 部署只有部分子目录) — 打包源与资源定位的强判定。
+bool completeResDir(const std::string& res) {
+    return diskExists(joinPath(res, "fcc.jpg"), false);
+}
+
 void discoverResDir() {
     g_resDir.clear();
-    std::string beside = joinPath(g_exeDir, "res");
-    if (tryResDir(beside)) {
-        g_resDir = beside;
-        return;
-    }
-    std::string d = g_exeDir;
-    for (int i = 0; i < 6; i++) {
-        size_t p = d.find_last_of('/');
-        if (p == std::string::npos || p == 0) break;
-        d = d.substr(0, p);
-        std::string cand = joinPath(d, "res");
-        if (tryResDir(cand)) {
-            g_resDir = cand;
+    // (#2424) 完整优先两轮: exe 旁 res 可能是残缺快照(历史部署/调试
+    // 残留, 仅部分子目录 — 会遮蔽向上的完整项目 res, makeInstaller 打出
+    // 残缺 res.fpk → 安装缺 shader/i18n)。先以 fcc.jpg 实存严格探测
+    // (exe 旁+向上各级), 全无再回落宽松三条件(兼容仅部署 shaders 的
+    // 裁剪布局)。
+    for (int pass = 0; pass < 2; pass++) {
+        bool strict = (pass == 0);
+        auto match = [&](const std::string& cand) {
+            return strict ? completeResDir(cand) : tryResDir(cand);
+        };
+        std::string beside = joinPath(g_exeDir, "res");
+        if (match(beside)) {
+            g_resDir = beside;
             return;
+        }
+        std::string d = g_exeDir;
+        for (int i = 0; i < 6; i++) {
+            size_t p = d.find_last_of('/');
+            if (p == std::string::npos || p == 0) break;
+            d = d.substr(0, p);
+            std::string cand = joinPath(d, "res");
+            if (match(cand)) {
+                g_resDir = cand;
+                return;
+            }
         }
     }
 }
@@ -1570,6 +1587,21 @@ bool packResFpk(const std::string& resDir, const std::string& outFpk) {
     size_t slash = outFpk.find_last_of("/\\");
     if (slash != std::string::npos) ensureDir(outFpk.substr(0, slash));
     if (!writeStoredZip(files, outFpk)) return false;
+    // (#2424) 完整性校验: 残缺源(仅部分子目录的 res 快照)打出残缺包 =
+    // 安装期 shader 编译失败/i18n 缺文案级事故。锚点三件: 出厂壁纸 +
+    // i18n 目录 + 粒子 shader 目录(运行闭包硬需求), 缺任一拒绝产出。
+    auto hasEntry = [&](const char* prefix) {
+        for (auto& f : files)
+            if (f.first.compare(0, strlen(prefix), prefix) == 0) return true;
+        return false;
+    };
+    if (!hasEntry("res/fcc.jpg") || !hasEntry("res/i18n/") ||
+        !hasEntry("res/shaders/hlsl/particle/")) {
+        dbgPrint("[fpk] ERROR 打包完整性校验失败 %s (%zu 文件, 缺 fcc.jpg/"
+                 "i18n/particle 锚点)\n",
+                 outFpk.c_str(), files.size());
+        return false;
+    }
     dbgPrint("[fpk] 已打包 %s (%zu 文件)\n", outFpk.c_str(), files.size());
     return !files.empty();
 }

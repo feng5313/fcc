@@ -824,21 +824,20 @@ bool captureScene() {
 }
 
 int precompileShadersImpl() {
-    // (#2424) 组内并行: 串行收集任务→并行编译(标签=文件rel/embed合成名)
-    struct Item { const char* src; const char* target; const char* label; };
-    const Item items[] = {
-        {shaderMgr::getSource("hlsl/ripples/vs_top_left.hlsl", "ripples"), "vs_5_0", "hlsl/ripples/vs_top_left.hlsl"},
-        {kPSOrn(), "ps_5_0", "embed:ornament/ps_orn"},
+    // (#2424) 组内并行: 串行收集任务(getSourceCopy 锁内拷贝)→并行编译。
+    struct Item { const char* rel; const char* target; const char* group; };
+    static const Item items[] = {
+        {"hlsl/ripples/vs_top_left.hlsl", "vs_5_0", "ripples"},
+        {"hlsl/ornament/ps_ornament.hlsl", "ps_5_0", "ornament"},
     };
     std::vector<Dx11ShTask> tasks;
-    tasks.reserve(sizeof(items) / sizeof(items[0]));
+    tasks.reserve(2);
     for (const auto& it : items) {
-        if (!it.src) continue;
         Dx11ShTask t;
-        t.src = it.src;
+        if (!shaderMgr::getSourceCopy(it.rel, it.group, t.src)) continue;
         t.entry = "main";
         t.target = it.target;
-        t.label = it.label;
+        t.label = it.rel;
         tasks.push_back(std::move(t));
     }
     return dx11PrecompileTasksParallel(tasks);

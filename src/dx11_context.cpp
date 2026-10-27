@@ -4025,7 +4025,7 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
             size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= tasks.size()) return;
             auto& t = tasks[i];
-            dx11SetCompileLabel(t.label);   // (#2424) 任务标签→GENFILE 上报
+            dx11SetCompileLabel(t.label.c_str());   // (#2424) 任务标签→GENFILE 上报(label自持)
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                                      &blobs[i],
                                      t.macros.empty() ? nullptr : &t.macros[0],
