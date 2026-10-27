@@ -1127,7 +1127,7 @@ HWND createLayeredWindow(int width, int height) {
     // 此时窗口必须有 DWM 重定向表面 → 创建时就不带 WS_EX_NOREDIRECTIONBITMAP
     DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
     bool vmCompat = dx11IsBasicRenderDriver();
-    // (#2354) Intel UPLW实验路径(FCC_INTEL_UPLW=1): 窗口同VM款式(WS_EX_LAYERED
+    // (#2354插线; #2428默认化) Intel UPLW默认路径: 窗口同VM款式(WS_EX_LAYERED
     // 无NOREDIRECTIONBITMAP, 不打SLWA) — UPLW逐像素alpha呈现, 拖动跟手。
     extern bool dx11UplwActive();
     const bool uplwWin = dx11UplwActive() && !vmCompat;
@@ -1155,7 +1155,7 @@ HWND createLayeredWindow(int width, int height) {
     if (vmCompat)
         dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
     if (uplwWin)
-        dbgPrint("[fcc] Intel UPLW实验: 窗口WS_EX_LAYERED逐像素alpha呈现 (拖动跟手, 无SetWindowRgn)\n");
+        dbgPrint("[fcc] Intel UPLW默认路径: 窗口WS_EX_LAYERED逐像素alpha呈现 (拖动跟手, 无SetWindowRgn)\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(

@@ -2405,6 +2405,19 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
 
+    // (#2426) 自持RS: ScissorEnable=FALSE — 天空pass(s_rs常开scissor+bbox矩形)等
+    // 残留状态会裁剪本合成draw到bbox内, 粒子全图合成须全域可见(参照m_brushRSNoScissor)
+    static ID3D11RasterizerState* s_overlayRS = nullptr;
+    if (!s_overlayRS) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = FALSE;
+        rd.ScissorEnable = FALSE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_overlayRS);
+    }
+    if (s_overlayRS) g_dx11.context->RSSetState(s_overlayRS);
+
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->IASetInputLayout(nullptr);
     g_dx11.context->VSSetShader(vs, nullptr, 0);

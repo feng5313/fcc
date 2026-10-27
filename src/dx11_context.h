@@ -106,13 +106,14 @@ uint64_t dx11AdapterDedicatedVram();
 /// 窗口创建前可用; 仿 dx11HasNvidiaAdapter 模式, 含混合GPU场景)。
 bool dx11HasIntelAdapter();
 
-/// (#2354风主20:40令) UPLW立即呈现路径判定 — WARP恒走(readback+UPLW,
-/// 1.33.32流畅基准); Intel真GPU可 FCC_INTEL_UPLW=1 opt-in实验: iGPU共享
-/// 内存readback近零成本 + UPLW无swapchain/DWM帧队列=拖动跟手(win10 WARP
-/// 15fps拖动流畅实测, vs xin DComp多帧管线延迟即使高fps也滞后鼠标)。
-/// Intel UPLW下特效保留(fastRenderMode不触发, 与WARP特效禁不同);
-/// FS全屏粒子DComp层此模式不可用(hwndSwapChain路径无DComp设备, 安全
-/// 降级)。窗口创建前可用(env+枚举判定)。结果进程内缓存。
+/// (#2354风主20:40令插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径判定 —
+/// WARP恒走(readback+UPLW, 1.33.32流畅基准); Intel真GPU默认启用(无NVIDIA时):
+/// iGPU共享内存readback近零成本 + UPLW无swapchain/DWM帧队列=拖动跟手
+/// (win10 WARP 15fps拖动流畅实测, vs xin DComp多帧管线延迟即使高fps也滞后
+/// 鼠标; 风主令: 禁DComp/present呈现队列, 只使用最新帧)。env FCC_INTEL_UPLW=0
+/// 诊断逃生门回退DComp。Intel UPLW下特效保留(fastRenderMode不触发, 与WARP
+/// 特效禁不同); FS全屏粒子DComp层此模式不可用(安全降级)。窗口创建前可用
+/// (env+枚举判定, NVIDIA机直通零变化)。结果进程内缓存。
 bool dx11UplwActive();
 
 /// (#2354) 慢GPU迟滞锁存判定 — 全部自适应降档消费者(skyLo合成分率/march
