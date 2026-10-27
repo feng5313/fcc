@@ -4,7 +4,11 @@
 //            (rgb=光色·e, a=e; e=w·k·sN 分摊能量, 光通量守恒)
 // 本shader(Pass 2c-2, 主循环overlay合成后): C++先CopyResource场景→
 //   快照RT(t1), PS读快照+能量RT(t0), bsNone无blend直写场景RT(absolute):
-//   out = scene × pow(1/wl, min(cov,1)) × (1+光色·cov) + 光色·s·od
+//   out = scene × pow(1/wl, cov/2.2) × (1+光色·cov) + 光色·s·od
+// (#2422) 恢复指数cov/2.2: ps_light压暗=gamma往返 disp·wl^(1/2.2), 精确逆
+//   =wl^(-cov/2.2)随光强渐变 — cov=1中心完全恢复原图(旧指数cov过冲
+//   wl^(1-1/2.2)≈3.8x夜=夜晚远亮于白天; 恒定1/2.2则cov→0圈边缘不收敛
+//   =亮度台阶分界线; cov/2.2双修: 中心精确+边缘平滑衔接压暗场景)。
 // 夜晚场景被天空暗化至原图~10%(partLight≈0.087/0.104/0.157) — 旧乘法
 //   blend out=dst+src·dst 的src写unorm RT被clamp≤1, 单次上限×2照不亮;
 //   且comp顶饱和min(g,1)=(1,1,1)三通道裁平, 光色因子被淹没=夜色失效
@@ -42,10 +46,13 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
         float cov = s * b * 3.0;
         if(cov < 0.004) discard;
         float3 lcN = e.rgb / max(e.a, 1e-4);   // 光色(能量归一)
-        // 天空暗化除回: wl下限0.06防0除; 恢复指数clamp1 — cov=1处完全
-        // 恢复原图(夜≈×10), cov>1不再过冲(噪声放大无意义, 亮度由tint承载)
+        // 天空暗化除回: wl下限0.06防0除; 恢复指数=cov/2.2 — ps_light压暗走
+        // gamma往返 g=disp·wl^(1/2.2), 精确逆=wl^(-1/2.2), 且撤销比例随光强
+        // cov渐变: cov=1(中心)完全恢复原图×光色, cov→0(圈边缘)comp→1平滑
+        // 衔接压暗场景(#2422: 旧pow(1/wl,cov)指数过2.2x=夜晚中心过冲3.8x;
+        // 恒定1/2.2指数则cov→0处不收敛=圈边缘亮度台阶分界线。cov/2.2双修)
         float3 wlC = max(uWeatherLight, 0.06);
-        float3 comp = pow(1.0 / wlC, saturate(cov).xxx);
+        float3 comp = pow(1.0 / wlC, (saturate(cov) / 2.2).xxx);
         // 点光照亮=原图×(1+光色·cov): 乘性染色黑像素保持黑
         float3 lit = sc.rgb * comp * (1.0 + lcN * cov);
         // 高亮度端向光色推进(暗背景显色主力; b=1中心几乎全白/自定义色);

@@ -84,8 +84,11 @@ cbuffer ParticleBBVS : register(b1) {
     int    uEmitterWindCount;
     float4 uDeformParams;   // x=deformOn(全图布料形变场), y=deformDiv (#2191跟随)
     float4 uDeformImgRect;  // RT域图片内容矩形归一(x,y,w,h) — 光心warp域换算
-    float4 uLightDomain;    // 全屏光照域: xy=全屏尺寸px, zw=粒子域中心→全屏中心
-                            // 偏移px(#2420 能量RT全屏, 光照quad NDC重映射)
+    float4 uLightDomain;    // 全屏光照域: xy=全屏尺寸px, zw=图片域→屏幕域仿射
+                            // 平移px(#2422: offX=图片中心-屏幕中心, offY=屏幕
+                            // 中心行-图片中心行/NDC-y翻转) (#2420 能量RT全屏)
+    float4 uLightScale;     // xy=图片域→屏幕域缩放(图片AABB/粒子RT — RT量化/
+                            // 降采样拉伸还原), 光照圈贴图片: 拖动/缩放跟随(#2422)
 };
 
 // per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
@@ -288,20 +291,26 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         // 光心跟随全图布料晃动(#2191同源deformWarpUV): 光照quad顶点整体
         // 位移 — 光照"贴"在图片内容上随布料扭动(否则独立圆圈脱节)
         // pos.xy=屏幕像素域(中心原点,y向上) — 先转RT归一域(角点原点,
-        // y向下0=顶); uDeformImgRect=RT域图片内容矩形(y已翻转到顶基准)
+        // y向下0=顶); uDeformImgRect=图片内容矩形归一(y顶基准; #2422修复:
+        // 旧直传像素值与rN归一域错乱→iuvR≈(0,1)恒采样左下角自由顶点布料
+        // 位移=光照圈抖动剧烈且与布料不对齐)
         if(uDeformParams.x > 0.5 && uDeformImgRect.z > 0.001){
             float2 rN = float2(pos.x / uScreenSize.x + 0.5,
                                0.5 - pos.y / uScreenSize.y);
             float2 iuvR = (rN - uDeformImgRect.xy) / uDeformImgRect.zw;
-            // 光心在图片内容矩形内才跟随(布料场仅图内有效, 出图无位移)
-            if(all(iuvR >= 0.0) && all(iuvR <= 1.0)){
-                // display=u+dUV(u): 光心贴布料内容位移方向为正
-                // (deformUVOffsetLs返回图片UV域位移, ps_sky#2191同源)
-                float2 dUV = deformUVOffsetLs(iuvR, (int)uDeformParams.y);
-                float2 dRt = dUV * uDeformImgRect.zw;   // δ回RT归一域
-                pos.x += dRt.x * uScreenSize.x;
-                pos.y -= dRt.y * uScreenSize.y;          // RT y向下→pos y向上
-            }
+            // 粒子pos=刚性位置 → iuvR=光心贴附UV精确值(无需不动点迭代;
+            // ps_sky像素含布料位移才需迭代反查 — 两用途差异)
+            // display=u+dUV(u): 光心贴布料内容位移方向为正
+            // (deformUVOffsetLs返回图片UV域位移, ps_sky#2191同源)
+            float2 dUV = deformUVOffsetLs(iuvR, (int)uDeformParams.y);
+            // 出图边缘淡出: 布料场仅图内有效, deformUVOffsetLs内部saturate
+            // 钳边延续边界位移; 图外0.25UV带线性衰减到0 — 光心跨界平滑
+            // (旧硬门控iuvR∈[0,1]边界处跳0↔边界大位移=可见抖动)
+            float2 cc = abs(iuvR - 0.5);
+            dUV *= saturate((0.75 - max(cc.x, cc.y)) * 8.0);
+            float2 dRt = dUV * uDeformImgRect.zw;   // δ回RT归一域
+            pos.x += dRt.x * uScreenSize.x;
+            pos.y -= dRt.y * uScreenSize.y;          // RT y向下→pos y向上
         }
     }
     // 星尘粒子(texIdx=42+extra3.x标志): 随z变化大小 (近=9px, 远=5px)
@@ -537,9 +546,11 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     o.pos=float4(ndc.x,ndc.y,depthNDC,1.0);
     // 点光/阴影域(#2420): 能量RT=全屏(光照是全屏后处理语义, 勿被ImageArea
     // 粒子RT/overlay矩形裁剪 — 天空线框scope上扩时光照圈跨界即被裁=分界线
-    // 根因)。世界px+域中心偏移→全屏NDC(uLightDomain.xy=全屏尺寸, .zw=偏移)
+    // 根因)。图片域px×k(图片AABB/粒子RT)+平移→全屏NDC(#2422: 光照圈贴图片
+    // 内容, 拖动/缩放跟随 — 与overlay本体合成同域; pos已含布料deform位移)
     if(lightSpot){
-        float2 ndcL=(pos.xy+po+uLightDomain.zw)/(uLightDomain.xy*0.5);
+        float2 pl=(pos.xy+po)*uLightScale.xy+uLightDomain.zw;
+        float2 ndcL=pl/(uLightDomain.xy*0.5);
         o.pos=float4(ndcL.x,ndcL.y,depthNDC,1.0);
     }
     // ── 海洋3D水下判定 v2 (#9888 坐标对齐): billboard类型高度域 vs 波面

@@ -1792,12 +1792,15 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         bv.uFireWindFactor = fireWindFactorFromEmitters(emitters_);
         bv.uSkipMeshTypes = meshTotalVerts_ > 0 ? 1 : 0;
         bv.uEmitterWindCount = emitterWindCount_;
-        // #2420 全屏光照域: 能量RT=全屏, 光照quad NDC按此域换算
+        // #2420/#2422 全屏光照域: 能量RT=全屏, 光照quad NDC按此域换算
         // (光照全屏后处理语义, 勿被ImageArea粒子RT/overlay矩形裁剪)
+        // off=图片域→屏幕域仿射平移 + k=缩放(RT量化拉伸还原): 光照圈贴图片
         bv.uLightDomain.x = (float)lightFullW_;
         bv.uLightDomain.y = (float)lightFullH_;
         bv.uLightDomain.z = lightOffX_;
         bv.uLightDomain.w = lightOffY_;
+        bv.uLightScale.x = lightScaleX_;
+        bv.uLightScale.y = lightScaleY_;
         // 布料形变场(#2191跟随): 光影点光光心warp — 全图布料激活帧
         // deformSrv有效(uDeformParams.x=1); imgRectFbo_=RT域图片内容矩形
         {
@@ -1807,12 +1810,17 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             bv.uDeformParams.x =
                 (deformSrv && deformDivRt >= 2) ? 1.0f : 0.0f;
             bv.uDeformParams.y = (float)deformDivRt;
-            // imgRectFbo_: left,bottom,w,h (gl_FragCoord域, bottom基准) —
-            // DX RT顶行在前 → y翻转: top=1-(bottom+h)
-            bv.uDeformImgRect.x = imgRectFbo_[0];
-            bv.uDeformImgRect.y = 1.0f - (imgRectFbo_[1] + imgRectFbo_[3]);
-            bv.uDeformImgRect.z = imgRectFbo_[2];
-            bv.uDeformImgRect.w = imgRectFbo_[3];
+            // imgRectFbo_: left,bottom,w,h 逻辑屏幕像素域(bottom基准) —
+            // vs 消费端 rN=pos/uScreenSize+0.5 为归一[0,1]域, 必须同域换算:
+            // 除以屏幕尺寸归一化(y翻转到顶基准)。旧代码直传像素值 →
+            // iuvR≈(0,1) 恒采样图片左下角自由顶点的布料位移(摆幅最大) =
+            // 光照圈抖动剧烈且与光心处布料不对齐的根因(#2422)
+            const float swF = (float)(screenW_ > 0 ? screenW_ : 1);
+            const float shF = (float)(screenH_ > 0 ? screenH_ : 1);
+            bv.uDeformImgRect.x = imgRectFbo_[0] / swF;
+            bv.uDeformImgRect.y = 1.0f - (imgRectFbo_[1] + imgRectFbo_[3]) / shF;
+            bv.uDeformImgRect.z = imgRectFbo_[2] / swF;
+            bv.uDeformImgRect.w = imgRectFbo_[3] / shF;
             ID3D11ShaderResourceView* dSrvs[1] = {deformSrv};
             ctx->VSSetShaderResources(45, 1, dSrvs);   // t45(布料场, null安全)
         }

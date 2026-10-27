@@ -540,11 +540,15 @@ public:
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
-    // #2420 全屏光照域: 能量RT=全屏尺寸, 粒子域中心→全屏中心偏移px
-    // (光照是全屏后处理, 勿被ImageArea粒子RT/overlay矩形裁剪)
-    void setLightDomain(int fw, int fh, float offX, float offY) {
+    // #2420/#2422 全屏光照域: 能量RT=全屏尺寸; off=图片域→屏幕域仿射平移
+    // (offX=图片中心px-屏幕中心px, offY=屏幕中心行-图片中心行 — NDC-y向上
+    // 翻转); k=缩放(图片AABB_px/粒子RT_px, RT量化/降采样拉伸还原) — 光照
+    // quad贴图片内容, 拖动/缩放跟随(全屏后处理语义, 勿被粒子RT/overlay裁剪)
+    void setLightDomain(int fw, int fh, float offX, float offY,
+                        float scaleX = 1.0f, float scaleY = 1.0f) {
         lightFullW_ = fw; lightFullH_ = fh;
         lightOffX_ = offX; lightOffY_ = offY;
+        lightScaleX_ = scaleX; lightScaleY_ = scaleY;
     }
     // #2420 主循环overlay合成后调用: 点光resolve直乘sceneTex(当帧场景,
     // 乘法blend无快照依赖); 内部按sparkVfxD_符号选照亮/遮暗blend
@@ -1150,6 +1154,7 @@ private:
     // #2420 全屏光照域(能量RT全屏尺寸+粒子域中心→全屏中心偏移px)
     int lightFullW_ = 1920, lightFullH_ = 1080;
     float lightOffX_ = 0.0f, lightOffY_ = 0.0f;
+    float lightScaleX_ = 1.0f, lightScaleY_ = 1.0f; // #2422 图片域→屏幕域缩放
     // 世界屏幕尺寸(显示空间, 粒子世界坐标域) — 与RT尺寸分离:
     // Z6c渲染路径把screenW_覆写成RT尺寸(图片AABB量化≈1024×704), 但uCollision
     // /mask采样等是世界空间语义 → pxS速度缩放/半对角wrap全被缩小3.8×(4K下
