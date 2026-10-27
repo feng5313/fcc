@@ -294,8 +294,21 @@ void ImageList::startAsyncScanAndSort(fs::path dir) {
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code fec;
             if (it->is_regular_file(fec) && !fec && ImageList::isImageFile(it->path())
-                && !isInternalFccFile(it->path()))
+                && !isInternalFccFile(it->path())) {
                 files.push_back(it->path());
+                // (#2345风主令) 每扫描到一个文件立即同步列表(枚举序快照,
+                // 全目录扫完后排序的最终快照覆盖): 启动WARP期换图立刻有
+                // 真实邻居(此前等全目录扫描+排序完才Applied, 大目录~1s窗口
+                // 内换图换回自己="无反应")。pollAsyncSort按key幂等合并+按
+                // 当前路径对齐索引, 主线程poll应用(dx11WaitDevice泵/主循环)。
+                if (gen == state->gen.load(std::memory_order_acquire)) {
+                    std::lock_guard<std::mutex> lk(state->mu);
+                    if (gen == state->gen.load(std::memory_order_relaxed)) {
+                        state->pending = files;   // 全量快照(含刚发现的文件)
+                        state->ready.store(true, std::memory_order_release);
+                    }
+                }
+            }
         }
         sortLikeFileExplorer(dir, files);
         dbgPrint("[ImageList] Async scan done (%zu files)\n", files.size());

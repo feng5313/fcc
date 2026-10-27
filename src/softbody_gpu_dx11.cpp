@@ -338,18 +338,25 @@ bool initGPU() {
 }
 
 int precompileShaders() {
-  // 只走 dx11CompileShader 写磁盘缓存，不 CreateComputeShader（安装/编译期可用）
-  static const char* kSrcs[] = {kCS_Verlet(), kCS_PBD(), kCS_Render(), kCS_RenderBilinear(),
-                                kCS_BindRigidAccum(), kCS_BindRigidApply()};
-  int ok = 0;
-  for (const char* src : kSrcs) {
-    ID3DBlob* blob = nullptr;
-    if (dx11CompileShader(src, "main", "cs_5_0", &blob) && blob) {
-      ++ok;
-      blob->Release();
-    }
+  // (#2424) 组内并行: 串行收集任务(getSourceCopy 锁内拷贝 — getSource 裸
+  // 指针跨调用可被并发热重载悬挂)→并行编译。只写磁盘缓存, 不
+  // CreateComputeShader(安装/编译期可用)。标签=rel 路径。
+  static const char* const kRels[] = {
+      "hlsl/softbody/cs_verlet.hlsl", "hlsl/softbody/cs_pbd.hlsl",
+      "hlsl/softbody/cs_render.hlsl", "hlsl/softbody/cs_render_bilinear.hlsl",
+      "hlsl/softbody/cs_bind_rigid_accum.hlsl",
+      "hlsl/softbody/cs_bind_rigid_apply.hlsl"};
+  std::vector<Dx11ShTask> tasks;
+  tasks.reserve(6);
+  for (const char* rel : kRels) {
+    Dx11ShTask t;
+    if (!shaderMgr::getSourceCopy(rel, "softbody", t.src)) continue;
+    t.entry = "main";
+    t.target = "cs_5_0";
+    t.label = rel;
+    tasks.push_back(std::move(t));
   }
-  return ok;
+  return dx11PrecompileTasksParallel(tasks);
 }
 
 // ============================================================================

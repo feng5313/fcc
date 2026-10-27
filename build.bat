@@ -389,17 +389,20 @@ exit /b 0
 rem #1939/#2203: install-phase cache prewarm for the install dir - full pass:
 rem DXBC bins + driver JIT on a windowless device + lua inject convergence +
 rem atlas/mesh/perlin data caches.
-rem The installer EXE itself already runs --gen-shader-cache during /S install
-rem (installThread step 3); this second pass is the fallback/verifier when that
-rem run was interrupted (timeout/crash) - warm driver caches make it fast.
-rem FCC_GEN_NOGL was REMOVED (#2126): its machine-wide GLCache eviction
-rem rationale is obsolete since #2108 gave each exe dir its own
-rem .cache\glcache (4GB); skipping GL here left injected variants cold on
-rem machines where the in-installer gen timed out.
-rem Failure is tolerated per #1708 - runtime compiles on demand. Exit code 3
-rem GLSL errors are already gated FATAL by the build-tree gen.
+rem #2424: CONDITIONAL - the installer /S gen now (a) retries incrementally
+rem up to 3x with done-line completeness verification (#2235) and (b) keeps
+rem the content-addressed shader cache across upgrades, so a second pass
+rem after a SUCCESSFUL installer gen is pure duplicate work. The installer
+rem writes %TEMP%\fcc_installer\last_gen_ok (1=complete); only interrupted
+rem installs (stamp 0/missing) take this fallback pass.
 if not exist "%LOCALAPPDATA%\fcc\fcc.exe" goto :install_prewarm_done
-echo === Install-phase cache prewarm ===
+set "GEN_OK="
+if exist "%TEMP%\fcc_installer\last_gen_ok" set /p GEN_OK=<"%TEMP%\fcc_installer\last_gen_ok"
+if "%GEN_OK%"=="1" (
+    echo OK: installer gen completed cache - skipping duplicate prewarm pass
+    goto :install_prewarm_done
+)
+echo === Install-phase cache prewarm (installer gen incomplete - fallback) ===
 rem #2210: 安装器/S收尾期(installThread步骤3自身也跑gen)与本处gen并发
 rem 的shader_cache单实例锁竞态会非零退出=虚假WARNING; 锁窗口=安装器
 rem 收尾数秒, 递增等待重试(1s+3s+6s)覆盖; 用户正在运行安装版fcc.exe时

@@ -616,28 +616,33 @@ void kickBgCompile() {
 
 
 int precompileShaders() {
-    struct Item { const char* src; const char* target; };
-    const Item items[] = {
-        {kVS(), "vs_5_0"},
-        {kPSOcean(), "ps_5_0"},
+    // (#2424) 组内并行: 串行收集任务→并行编译。源码经 getSourceCopy 锁内
+    // 拷贝(getSource 裸指针跨调用可被并发热重载悬挂)。vs_full 属 sky 文件
+    // 但按 ocean 组登记(与运行期 getter 同组)。标签=rel 路径。
+    struct Item { const char* rel; const char* target; const char* group; };
+    static const Item items[] = {
+        {"hlsl/sky/vs_full.hlsl", "vs_5_0", "ocean"},
+        {"hlsl/ocean/ps_ocean.hlsl", "ps_5_0", "ocean"},
         // #2180 网格几何 pass (风主钦定方案B) — grid 模块运行期热重载链编译,
         // 安装期同批预编磁盘缓存 (同键命中)
-        {shaderMgr::getSource("hlsl/ocean/vs_ocean_grid.hlsl", "ocean"), "vs_5_0"},
-        {shaderMgr::getSource("hlsl/ocean/ps_ocean_grid.hlsl", "ocean"), "ps_5_0"},
+        {"hlsl/ocean/vs_ocean_grid.hlsl", "vs_5_0", "ocean"},
+        {"hlsl/ocean/ps_ocean_grid.hlsl", "ps_5_0", "ocean"},
         // #10284 波面信息图
-        {kPSOceanSurface(), "ps_5_0"},
+        {"hlsl/ocean/ps_ocean_surface.hlsl", "ps_5_0", "ocean"},
         // #2281 I4 中档1/4分辨率上采样
-        {kPSOceanUp(), "ps_5_0"},
+        {"hlsl/ocean/ps_ocean_up.hlsl", "ps_5_0", "ocean"},
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(6);
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        if (!shaderMgr::getSourceCopy(it.rel, it.group, t.src)) continue;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.rel;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 void warmUpForFirstFrame() {

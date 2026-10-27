@@ -20,6 +20,9 @@ namespace editor { bool isEditorActive(); }
 #include "desktop_wallpaper.h"
 #include "music_control_panel.h"
 #include "video_control_panel.h"
+#ifdef FCC_USE_DX11
+#include "warp_boot.h"   // (#2345) WARP先行期Rgn保持(大图挂pending防裁条闪烁)
+#endif
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -568,6 +571,15 @@ void updateMousePassthrough(bool mouseOnImage) {
 //   不含阴影带), 同时驱动函数末尾的阴影带鼠标穿透开关(WS_EX_TRANSPARENT)。
 void updateWindowHitRegion() {
     if (!g_hwnd) return;
+
+#ifdef FCC_USE_DX11
+    // (#2345大图闪烁) WARP先行图活跃且主图几何未就绪(dimsLoaded=false,
+    // 大图分块上传挂pending期)时不改Rgn — 否则此时图片区域跳过, Rgn=仅
+    // 顶部触发条8px, WARP全屏图瞬间被窗口裁成横条(闪)→纹理就绪恢复全屏
+    // (再闪)。保持WARP设置的图片Rgn直到主图几何就绪。
+    if (!g_viewer.dimsLoaded && warpboot::holdsPresentation())
+        return;
+#endif
 
     // 鼠标手势进行中(任一键按住): 阴影带保持交互语义(曲线点拖拽/绘制可跨带),
     // 并冻结穿透开关 — 见函数末尾"阴影带鼠标穿透开关"
@@ -1127,7 +1139,7 @@ HWND createLayeredWindow(int width, int height) {
     // 此时窗口必须有 DWM 重定向表面 → 创建时就不带 WS_EX_NOREDIRECTIONBITMAP
     DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
     bool vmCompat = dx11IsBasicRenderDriver();
-    // (#2354) Intel UPLW实验路径(FCC_INTEL_UPLW=1): 窗口同VM款式(WS_EX_LAYERED
+    // (#2354插线; #2428默认化) Intel UPLW默认路径: 窗口同VM款式(WS_EX_LAYERED
     // 无NOREDIRECTIONBITMAP, 不打SLWA) — UPLW逐像素alpha呈现, 拖动跟手。
     extern bool dx11UplwActive();
     const bool uplwWin = dx11UplwActive() && !vmCompat;
@@ -1155,7 +1167,7 @@ HWND createLayeredWindow(int width, int height) {
     if (vmCompat)
         dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
     if (uplwWin)
-        dbgPrint("[fcc] Intel UPLW实验: 窗口WS_EX_LAYERED逐像素alpha呈现 (拖动跟手, 无SetWindowRgn)\n");
+        dbgPrint("[fcc] Intel UPLW默认路径: 窗口WS_EX_LAYERED逐像素alpha呈现 (拖动跟手, 无SetWindowRgn)\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(

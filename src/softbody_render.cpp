@@ -766,6 +766,18 @@ bool checkSoftBodyRebuild() {
 
     bool impulseTrigger = imgChanged || textureChanged || curveJustAdded;
 
+    // (#2345风主令) 启动首图不触发全图布料晃动 — 快速出图机制(WARP先行)
+    // 下图已静态呈现于屏, 接管瞬间初始冲量晃动=视觉突兀不平滑;
+    // 用户主动切图/纹理替换仍保留晃动特性。
+    static bool s_bootFirstRebuild = true;
+    if (s_bootFirstRebuild) {
+        s_bootFirstRebuild = false;
+        if (impulseTrigger) {
+            impulseTrigger = false;
+            dbgPrint("[物理rebuild] 启动首图: 跳过初始冲量(快速出图平滑衔接)\n");
+        }
+    }
+
     // 音乐模式默认不施加初始冲量，除非该封面有专有物理参数覆盖
     if (g_viewer.isMusic && impulseTrigger) {
       auto it = g_overlay.imagePhysics.find(g_overlay.currentImage);

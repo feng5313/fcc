@@ -1282,24 +1282,36 @@ void kickBgCompile() {
 }
 
 int precompileShaders() {
-    struct Item { const char* src; const char* target; };
-    const Item items[] = {
-        {kVS(), "vs_5_0"},
-        {kPSClouds(), "ps_5_0"},
-        {kPSSky(), "ps_5_0"},
-        {kPSLight(), "ps_5_0"},   // (#2341) 全屏场景光照
-        {kPSMean(), "ps_5_0"},   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
-        {kPSMeanAvg(), "ps_5_0"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
+    // (#2424) 组内并行: 串行收集任务→并行编译。文件源经 getSourceCopy 锁内
+    // 拷贝(getSource 裸指针跨调用可被并发热重载悬挂); kPSMean 为真内嵌
+    // 字面量(静态存储)可直接用。标签=rel 路径。
+    struct Item { const char* rel; const char* target; };
+    static const Item items[] = {
+        {"hlsl/sky/vs_full.hlsl", "vs_5_0"},
+        {"hlsl/sky/ps_clouds.hlsl", "ps_5_0"},
+        {"hlsl/sky/ps_sky.hlsl", "ps_5_0"},
+        {"hlsl/sky/ps_light.hlsl", "ps_5_0"},   // (#2341) 全屏场景光照
+        {"hlsl/sky/ps_mean_avg.hlsl", "ps_5_0"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
     };
-    int ok = 0;
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(6);
     for (const auto& it : items) {
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        if (!shaderMgr::getSourceCopy(it.rel, "sky", t.src)) continue;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.rel;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    {   // ps_mean 为内嵌字面量(静态存储, 无悬垂风险)
+        Dx11ShTask t;
+        t.src = kPSMean();   // 场景均值下采样(#2126: 运行期懒编译→安装期预编)
+        t.entry = "main";
+        t.target = "ps_5_0";
+        t.label = "embed:sky/ps_mean";
+        tasks.push_back(std::move(t));
+    }
+    return dx11PrecompileTasksParallel(tasks);
 }
 
 // 后台预热进行中标志 (#2131): bake CPU烘焙+RT创建实测~1.2s, 由启动线程

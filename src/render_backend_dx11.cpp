@@ -2035,15 +2035,19 @@ void dx11KickRenderShadersBg() {
 }
 
 int precompileBuiltinShaders() {
-    struct Item { const char* src; const char* target; };
-    const Item items[] = {
-        {kVS(), "vs_5_0"},
-        {kPS(), "ps_5_0"},
+    // (#2424) getSourceCopy 锁内拷贝 — getSource 裸指针跨调用可被并发
+    // 热重载悬挂(gen 期 lua worker 同活)。
+    struct Item { const char* rel; const char* target; };
+    static const Item items[] = {
+        {"hlsl/render/vs.hlsl", "vs_5_0"},
+        {"hlsl/render/ps.hlsl", "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
+        std::string src;
+        if (!shaderMgr::getSourceCopy(it.rel, "render", src)) continue;
         ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
+        if (dx11CompileShader(src.c_str(), "main", it.target, &blob) && blob) {
             ++ok;
             blob->Release();
         }
@@ -2401,6 +2405,19 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
 
+    // (#2426) 自持RS: ScissorEnable=FALSE — 天空pass(s_rs常开scissor+bbox矩形)等
+    // 残留状态会裁剪本合成draw到bbox内, 粒子全图合成须全域可见(参照m_brushRSNoScissor)
+    static ID3D11RasterizerState* s_overlayRS = nullptr;
+    if (!s_overlayRS) {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = FALSE;
+        rd.ScissorEnable = FALSE;
+        g_dx11.device->CreateRasterizerState(&rd, &s_overlayRS);
+    }
+    if (s_overlayRS) g_dx11.context->RSSetState(s_overlayRS);
+
     g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_dx11.context->IASetInputLayout(nullptr);
     g_dx11.context->VSSetShader(vs, nullptr, 0);
@@ -2475,49 +2492,54 @@ void dx11DrawFullscreen(uint32_t texId, bool alphaBlend) {
 
 int dx11PrecompileRenderShaders(bool coreOnly) {
     int ok = render::precompileBuiltinShaders();
-    struct Item { const char* src; const char* target; };
-    const Item items[] = {
-        {kOverlayVS(), "vs_5_0"},
-        {kOverlayVSFlip(), "vs_5_0"},
-        {kOverlayPS(), "ps_5_0"},
-        {render::kCursorVSSrc(), "vs_5_0"},
-        {render::kCursorPSSrc(), "ps_5_0"},
+    // (#2424) 组内并行: 串行收集任务(getSourceCopy 锁内拷贝 — getSource
+    // 裸指针跨调用可被并发热重载悬挂)→并行编译。键(源/entry/target)与旧
+    // 串行版逐位一致。标签=rel 路径。
+    struct Item { const char* rel; const char* target; const char* group; };
+    static const Item items[] = {
+        {"hlsl/render/overlay_vs.hlsl", "vs_5_0", "render"},
+        {"hlsl/render/overlay_vs_flip.hlsl", "vs_5_0", "render"},
+        {"hlsl/render/overlay_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/cursor_vs.hlsl", "vs_5_0", "render"},
+        {"hlsl/render/cursor_ps.hlsl", "ps_5_0", "render"},
         // (#2235) hold/镜像blit管线(hlsl/backend/, 运行期 dx11HoldCompileBg
         // 惰性后台编译) — 不预编则镜像开启/hold首帧现场编译(实测首跑4个
         // 冷编残留项之一); 与运行期同文件同entry, FNV键一致命中。
-        {shaderMgr::getSource("hlsl/backend/hold_vs.hlsl", "dx11-hold"), "vs_5_0"},
-        {shaderMgr::getSource("hlsl/backend/hold_ps.hlsl", "dx11-hold"), "ps_5_0"},
-        {shaderMgr::getSource("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold"), "vs_5_0"},
+        {"hlsl/backend/hold_vs.hlsl", "vs_5_0", "dx11-hold"},
+        {"hlsl/backend/hold_ps.hlsl", "ps_5_0", "dx11-hold"},
+        {"hlsl/backend/hold_vs_flip.hlsl", "vs_5_0", "dx11-hold"},
         // 照片编辑器懒编译集(#2126: 首次编辑才编译 → 安装期预编):
         // 笔刷/调光调色/模糊/美颜 — 与 dx11CompileRenderShadersBg 后台
         // 编译链等
         // 运行期路径同源同 entry, FNV 键一致命中。
-        // (getter 定义在 namespace render 内, 本函数在其外 → 需限定)
-        {render::kBrushVSSrc(), "vs_5_0"},
-        {render::kBrushPSSrc(), "ps_5_0"},
-        {render::kAdjustVSSrc(), "vs_5_0"},
-        {render::kAdjustPSSrc(), "ps_5_0"},
-        {render::kBlurPSSrc(), "ps_5_0"},
-        {render::kBeautySmoothPSSrc(), "ps_5_0"},
-        {render::kBeautyAdjustPSSrc(), "ps_5_0"},
+        {"hlsl/render/brush_vs.hlsl", "vs_5_0", "render"},
+        {"hlsl/render/brush_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/adjust_vs.hlsl", "vs_5_0", "render"},
+        {"hlsl/render/adjust_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/blur_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/beauty_smooth_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/beauty_adjust_ps.hlsl", "ps_5_0", "render"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
-        {shaderMgr::getSource("hlsl/backend/capture_compose_vs.hlsl", "dx11-capture"), "vs_5_0"},
-        {shaderMgr::getSource("hlsl/backend/capture_compose_ps.hlsl", "dx11-capture"), "ps_5_0"},
+        {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},
+        {"hlsl/backend/capture_compose_ps.hlsl", "ps_5_0", "dx11-capture"},
     };
     // 核心条数: 内置2(precompileBuiltinShaders) + overlay3 + cursor2 = 7;
     // coreOnly 安装最小集只编到 cursorPS(第5项), hold/编辑器留给运行期。
     const int kCoreItems = 5;
     const int n = coreOnly ? kCoreItems : (int)(sizeof(items) / sizeof(items[0]));
+    std::vector<Dx11ShTask> tasks;
+    tasks.reserve(n);
     for (int i = 0; i < n; i++) {
         const auto& it = items[i];
-        ID3DBlob* blob = nullptr;
-        if (dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
-            ++ok;
-            blob->Release();
-        }
+        Dx11ShTask t;
+        if (!shaderMgr::getSourceCopy(it.rel, it.group, t.src)) continue;
+        t.entry = "main";
+        t.target = it.target;
+        t.label = it.rel;
+        tasks.push_back(std::move(t));
     }
-    return ok;
+    return ok + dx11PrecompileTasksParallel(tasks);
 }
 
 #endif // FCC_USE_DX11

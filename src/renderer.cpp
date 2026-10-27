@@ -42,6 +42,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
+#include "warp_boot.h"   // (#2345) WARP先行期交互渲染前对齐
 extern "C" uint32_t dx11CreateColorTexture(int w, int h);
 extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d);
 #endif
@@ -954,6 +955,29 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                          ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     // 默认关闭 VR 重投影(视频分支按需开启; 防切图后旧参数残留)
     render::g_backend->setVrViewParams(0, 0, 0, 1.0f, 1.5707964f, 1.0f, 0.0f);
+#ifdef FCC_USE_DX11
+    // (#2345) WARP先行期交互对齐 — 首帧渲染前把viewer几何对齐到注入
+    // 快照(拦截启动段对viewer几何的意外重置, 如showImage同图幂等分支),
+    // 保证首帧MVP=用户交互最终视觉(与屏幕WARP图零跳变)。窗口期=WARP
+    // 资源存活(接管后3帧teardown); 差异<0.5不写(用户接管后主动操作不受扰)。
+    {
+        float ox = 0, oy = 0, sc = 1, rot = 0;
+        if (warpboot::interactionAlignWindow() &&
+            warpboot::interactionSnapshot(&ox, &oy, &sc, &rot)) {
+            bool fixed = false;
+            if (fabsf(v.rotation - rot) > 0.5f) {
+                dbgPrint("[warpboot] 渲染前对齐: rotation %.0f→%.0f "
+                         "(拦截启动段重置)\n", v.rotation, rot);
+                v.rotation = rot; v.rotAnimTarget = rot;
+                v.rotAnimating = false; fixed = true;
+            }
+            if (fabsf(v.offsetX - ox) > 0.5f) { v.offsetX = ox; v.targetOffsetX = ox; fixed = true; }
+            if (fabsf(v.offsetY - oy) > 0.5f) { v.offsetY = oy; v.targetOffsetY = oy; fixed = true; }
+            if (fabsf(v.scale - sc) > 0.005f)  { v.scale = sc; v.targetScale = sc; v.zoomAnimating = false; fixed = true; }
+            if (fixed) v.needsUpdate = true;
+        }
+    }
+#endif
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);

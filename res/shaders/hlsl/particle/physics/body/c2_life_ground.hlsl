@@ -491,8 +491,10 @@
                     mp.extra2 = float4(0.0, 0.0, 0.0, 0.0); mp.extra3 = float4(0.0, 0.0, 0.0, 0.0);
                     particles[ciH] = mp;
                 }
-            } else if(type == 4u || type == 14u){
-                // 流光落水熄灭 / 水花子粒子回落入水 (#9888 空中实体恒水上)
+            } else if(type == 14u){
+                // 水花子粒子回落入水(回归水体); #2426 流光(type4)入水不熄灭
+                // (#11422 风主令: 无"流光入水熄灭"设计 — 走链尾穿透水体,
+                // 负质量浮起/正质量沉底, 水下正常渲染可见)
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 15u) {
@@ -591,9 +593,15 @@
                     vel.z *= max(0.0, 1.0 - 4.0 * dt);
                 }
             } else {
-                // 鸟/虫/火/云/烟(地板含离水margin): 顶回水面之上 + 上反弹
-                pos.y = floorY;
-                if(vel.y < 0.0) vel.y = -vel.y * 0.3 + 40.0 * screenScale;
+                // #2426 (#11422 风主令: 无"鸟/虫顶回水上"设计): 鸟/虫/火/
+                // 云/烟入水穿透水体下沉(水下正常渲染可见), 水中重力/浮力
+                // 由b4质量块驱动, 水下地板=屏底groundY落底停驻+水中阻尼
+                if(pos.y < groundY){
+                    pos.y = groundY;
+                    if(vel.y < 0.0) vel.y = 0.0;
+                    vel.x *= max(0.0, 1.0 - 4.0 * dt);
+                    vel.z *= max(0.0, 1.0 - 4.0 * dt);
+                }
             }
         } else {
         pos.y = groundY;

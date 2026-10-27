@@ -29,6 +29,7 @@
 #include <string>
 #include <thread>
 #include <algorithm>
+#include <vector>
 #include <d3dcompiler.h>
 
 namespace fccfft512 {
