@@ -1374,6 +1374,11 @@ private:
         ID3D11Buffer* cbLight = nullptr;          // LightResolveParams(b1)
         int lightW = 0, lightH = 0;
         bool lightBroken = false;                 // 构建失败→本次运行禁用
+        // #2420 ping-pong: resolve前CopyResource场景→快照, PS采样直写场景RT
+        // (旧乘法blend src≤1上限×2照不亮夜景+comp饱和灭光色 — absolute根治)
+        ID3D11Texture2D* lightSceneTex = nullptr;    // 场景快照(同sceneTex desc)
+        ID3D11ShaderResourceView* lightSceneSrv = nullptr;
+        int lightSceneW = 0, lightSceneH = 0;
         void ensureLightRT(int w, int h);         // 幂等; render()消费
         void releaseLightRT();
 
@@ -1414,10 +1419,7 @@ private:
         ID3D11BlendState* bsAdditive = nullptr;           // (SRC_ALPHA, ONE)
         ID3D11BlendState* bsGlowAdd = nullptr;            // RGB=(SRC_ALPHA,ONE)加色, A=(ZERO,ONE)不增 — 发光光晕只加亮不遮背景
         ID3D11BlendState* bsEnergyAdd = nullptr;          // (ONE,ONE)/(ONE,ONE) — 流光点光能量RT线性累加(rgb+a)
-        ID3D11BlendState* bsLightMul = nullptr;           // #2420 点光照亮: (DEST_COLOR,ONE)ADD → dst×(1+src)
-        ID3D11BlendState* bsLightSub = nullptr;           // #2420 点光遮暗: (DEST_COLOR,ONE)REV_SUB → dst×(1-src)
-        ID3D11BlendState* bsLightAdd = nullptr;           // #2420 点光向光色推进: (ONE,ONE)加法, b=1中心几乎全白/自定义色
-        ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND)
+        ID3D11BlendState* bsNone = nullptr;               // glDisable(GL_BLEND); #2420点光resolve直写
         ID3D11DepthStencilState* dsTestLequalNoWrite = nullptr; // 测试LEQUAL+不写
         ID3D11DepthStencilState* dsTestLequalWrite = nullptr;   // 测试LEQUAL+写
         ID3D11DepthStencilState* dsTestOffNoWrite = nullptr;    // 不测不写
