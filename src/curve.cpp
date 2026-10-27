@@ -1,4 +1,5 @@
 #include "curve.h"
+#include "clipboard_util.h" // 系统剪贴板互通(跨fcc进程线框复制/粘贴)
 #include "contour_fit_gpu.h" // 自动匹配轮廓 纯GPU管线(N点并发魔术棒)
 #include "clipper2/clipper.h" // 多边形布尔运算(线框合并/去重)
 #include "config.h"
@@ -1088,9 +1089,14 @@ void OverlayState::copyCurves() {
   } else {
     clipboard = currentCurves();
   }
+  // 同步写系统剪贴板(自定义JSON格式, 支持跨fcc进程粘贴)
+  if (!clipboard.empty())
+    curvesWriteSystemClipboard(clipboard);
 }
 
 bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
+  // 跨进程同步: 其他fcc进程复制后(系统剪贴板被外部更新) → 导入最新线框
+  curvesImportFromSystemClipboard(clipboard);
   if (clipboard.empty())
     return false;
 
@@ -1117,7 +1123,8 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
     nc.anchors.reserve(c.anchors.size());
     for (const auto &a : c.anchors)
       nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
-    nc.isRect = c.isRect; // 复制矩形线框标志
+    nc.isRect = c.isRect;   // 复制矩形线框标志
+    nc.inverted = c.inverted; // 复制反相线框标志
     nc.physics = c.physics; // 复制线框独立物理参数
     nc.objectKind = c.objectKind;
     currentCurves().push_back(std::move(nc));
@@ -1553,6 +1560,9 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     // 矩形线框标志
     if (c.isRect)
       cobj["isRect"] = true;
+    // 反相线框标志(非默认才写, 保持旧档简洁)
+    if (c.inverted)
+      cobj["inverted"] = true;
     // 线框属性 (默认静物不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
     cobj["objectKind"] = (int)c.objectKind;
     // 线框独立物理参数
@@ -1589,6 +1599,8 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
     // 旧档4角isRect → 每直角4控制点的贝塞尔结构(精确直角, 禁折线)
     if (curve.isRect && curve.anchors.size() == 4)
       curve.anchors = rectCornerBezierAnchors(curve.anchors);
+    // 反相线框标志
+    curve.inverted = cj.value("inverted", false);
     // 线框属性
     {
       int k = cj.value("objectKind", (int)kDefaultObjectKind);
@@ -1609,6 +1621,75 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
       curves.push_back(std::move(curve));
   }
   return curves;
+}
+
+// ============================================================================
+// 系统剪贴板互通 (跨fcc进程线框复制/粘贴)
+// ============================================================================
+
+// 与单图线框上限一致(overlay add防御上限)
+static constexpr size_t kClipMaxCurves = 4096;
+
+bool curvesWriteSystemClipboard(const std::vector<BezierCurve> &curves) {
+  if (curves.empty())
+    return false;
+  // 载荷: 包装对象(格式标识+版本+curves数组, 兼容直接粘贴裸数组)
+  json j = {{"fcc", "wireframes"},
+            {"ver", 1},
+            {"curves", curvesToJsonObj(curves)}};
+  std::string s = j.dump();
+  return cliputil::writeCustomFormat(cliputil::kFmtWireframes, s.data(),
+                                     s.size());
+}
+
+bool curvesInSystemClipboard() {
+  return cliputil::hasCustomFormat(cliputil::kFmtWireframes);
+}
+
+bool curvesImportFromSystemClipboard(std::vector<BezierCurve> &out) {
+  // 本进程写入后无外部更新 → 内部剪贴板已是最新, 无需导入
+  if (!cliputil::changedSinceOurWrite())
+    return false;
+  if (!cliputil::hasCustomFormat(cliputil::kFmtWireframes))
+    return false;
+  std::vector<uint8_t> data;
+  if (!cliputil::readCustomFormat(cliputil::kFmtWireframes, data))
+    return false;
+  std::string text(data.begin(), data.end());
+  json j = json::parse(text, nullptr, false);
+  if (j.is_discarded())
+    return false;
+  const json *arr = &j;
+  if (j.is_object()) {
+    if (!j.contains("curves") || !j["curves"].is_array())
+      return false;
+    arr = &j["curves"];
+  } else if (!j.is_array()) {
+    return false;
+  }
+  if (arr->size() > kClipMaxCurves)
+    return false;
+  std::vector<BezierCurve> curves = curvesFromJsonObj(*arr);
+  // 剪贴板数据健壮性: 丢弃空曲线/锚点<3/非有限坐标
+  std::vector<BezierCurve> valid;
+  valid.reserve(curves.size());
+  for (auto &c : curves) {
+    if (c.anchors.size() < 3)
+      continue;
+    bool fin = true;
+    for (const auto &a : c.anchors)
+      if (!std::isfinite(a.x) || !std::isfinite(a.y)) {
+        fin = false;
+        break;
+      }
+    if (!fin)
+      continue;
+    valid.push_back(std::move(c));
+  }
+  if (valid.empty())
+    return false;
+  out = std::move(valid);
+  return true;
 }
 
 // 粒子设置单条序列化 (particlesListToJson列表项与"ripple"独立节共用)

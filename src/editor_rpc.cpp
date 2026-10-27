@@ -21,6 +21,8 @@
 //   gradient   — {x0,y0,x1,y1,c1?,c2?,type?,layer?} 渐变
 //   text       — {x,y,text,size?,font?,color?,layer?} 文字
 //   select     — {mode:rect|ellipse|lasso|magic|all|none|invert,...} 选区
+//   copy/cut   — 选区像素→剪贴板(内部+系统, PNG透明无损+画布偏移, 跨fcc进程)
+//   paste      — 剪贴板→粘贴(选区位置/新图层; 系统剪贴板更新则先导入)
 //   layer.list/add/remove/set/activate/duplicate/merge_down/merge_visible/move
 //   adjust     — {字段:值} 调光调色(GPU实时+持久化.fcc.json)
 //   filter     — {name,layer?...,参数} CPU滤镜(尊重选区)
@@ -1019,6 +1021,59 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             },
             json());
         if (r.is_null()) { out["error"] = "select: main thread busy"; return true; }
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- copy/cut/paste: 选区像素剪贴板(内部+系统, 跨fcc进程) ----
+    if (!strcmp(op, "copy") || !strcmp(op, "cut")) {
+        bool isCut = (op[0] == 'c' && op[1] == 'u' && op[2] == 't');
+        json r = mainThreadSync<json>(
+            [isCut] {
+                if (!editor::isEditorActive())
+                    return json{{"error", std::string(isCut ? "cut" : "copy") +
+                                             ": editor not active"}};
+                if (!editor::editorCtx().selection.hasSelection())
+                    return json{{"error", std::string(isCut ? "cut" : "copy") +
+                                             ": no selection"}};
+                bool ok = isCut ? editor::editorCutSelection()
+                                : editor::editorCopySelection();
+                if (ok && isCut)
+                    editor::pushHistorySnapshot();
+                if (!ok)
+                    return json{{"error", std::string(isCut ? "cut" : "copy") +
+                                             ": selection empty or copy failed"}};
+                return json{{"ok", true}, {"has_clip", true}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        out["ok"] = true;
+        return true;
+    }
+    if (!strcmp(op, "paste")) {
+        // 缺省行为: 有选区→粘贴到选区偏移(pasteSelection), 无选区→新图层
+        json r = mainThreadSync<json>(
+            [] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "paste: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                // editorPasteSelection: 系统剪贴板较新则先导入(跨进程)
+                if (!editor::editorPasteSelection())
+                    return json{{"error", "paste: clipboard empty"}};
+                // pasteSelection经addLayer插入并激活新层 → activeLayer即粘贴层
+                const auto* l = ctx.activeLayer();
+                if (!l)
+                    return json{{"error", "paste: layer missing"}};
+                return json{{"ok", true},
+                            {"layer", l->name},
+                            {"w", l->w},
+                            {"h", l->h},
+                            {"offsetX", (int)l->offsetX},
+                            {"offsetY", (int)l->offsetY}};
+            },
+            json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;

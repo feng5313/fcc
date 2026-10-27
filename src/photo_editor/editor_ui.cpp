@@ -30,7 +30,7 @@
 #include "../avif_codec.h" // AV1扩展检测(hwAv1ExtMissing)
 #include "../log.h"        // dbgPrint
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
-#include "stb_image.h"
+#include "../clipboard_util.h" // 系统剪贴板(跨fcc进程图像复制/粘贴)
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -4229,18 +4229,46 @@ static void renderRightPanel(){
 }
 
 // ============================================================================
+// 系统剪贴板互通 (跨fcc进程复制/粘贴) — 统一走 clipboard_util
+// 图像: PNG+CF_DIBV5+CF_DIB 三格式写 / PNG→DIBV5→DIB 读(透明通道无损);
+// 新鲜度: 序列号跟踪, 其他进程/应用复制(系统剪贴板更新)后粘贴最新数据
+// ============================================================================
+// 系统剪贴板图像较本进程上次写入新 → 导入s_clip(画布偏移取FCC meta);
+// 返回true=已导入(调用方粘贴最新数据)
+static bool importSystemImageIntoClip(){
+    if(!cliputil::changedSinceOurWrite())return false;
+    if(!cliputil::hasImage())return false;
+    std::vector<uint8_t> rgba;int w=0,h=0,ox=0,oy=0;
+    if(!cliputil::readImage(rgba,w,h,&ox,&oy)||w<=0||h<=0)return false;
+    s_clip.pixels=std::move(rgba);s_clip.w=w;s_clip.h=h;
+    s_clip.offsetX=ox;s_clip.offsetY=oy;
+    return true;
+}
+
+// ============================================================================
 // 选区像素操作包装函数 (供右键菜单调用)
 // ============================================================================
 bool editorCopySelection(){
     auto&ctx=editorCtx();
-    return copySelection(ctx,s_clip);
+    if(!copySelection(ctx,s_clip))return false;
+    // 同步写系统剪贴板(PNG+DIB三格式+画布偏移meta, 跨fcc进程透明无损)
+    if(s_clip.w>0&&s_clip.h>0&&!s_clip.pixels.empty())
+        cliputil::writeImage(s_clip.pixels.data(),s_clip.w,s_clip.h,
+                             s_clip.offsetX,s_clip.offsetY);
+    return true;
 }
 bool editorCutSelection(){
     auto&ctx=editorCtx();
-    return cutSelection(ctx,s_clip);
+    if(!cutSelection(ctx,s_clip))return false;
+    if(s_clip.w>0&&s_clip.h>0&&!s_clip.pixels.empty())
+        cliputil::writeImage(s_clip.pixels.data(),s_clip.w,s_clip.h,
+                             s_clip.offsetX,s_clip.offsetY);
+    return true;
 }
 bool editorPasteSelection(){
     auto&ctx=editorCtx();
+    // 跨进程: 系统剪贴板有更新的图像 → 先导入s_clip(粘贴最新数据)
+    importSystemImageIntoClip();
     if(s_clip.w<=0)return false;
     pasteSelection(ctx,s_clip);
     return true;
@@ -4272,7 +4300,8 @@ void editorDeleteSelection(){
     s_autoMergeDirty=true;
 }
 bool editorHasClipboardData(){
-    return s_clip.w>0;
+    // 内部剪贴板 或 系统剪贴板图像(跨进程/其他应用复制)
+    return s_clip.w>0||cliputil::hasImage();
 }
 
 // ============================================================================
@@ -4876,7 +4905,11 @@ static void handleCanvasInteraction(){
             ++ctx.selection.version; // GPU选区纹理需要更新
         }
         
-        if(curCount==0&&curveLayers.empty()){
+        // 曲线全部清空的过渡帧(上帧还有曲线): 清除曲线派生选区一次。
+        // 常驻每帧清除会误删像素选区(魔术棒/Ctrl+右键矩形/rpc select —
+        // 无曲线时选区与曲线无关, 选区复制/剪切依赖其存活);
+        // 可见性切换/曲线删除路径由上方s_curveMaskDirty重建块即时更新选区。
+        if(curCount==0&&curveLayers.empty()&&s_lastTotalCurves>0){
             if(ctx.selection.hasSelection())ctx.selection.clear();
         }
         s_lastTotalCurves=visCurveTotal;
@@ -5355,148 +5388,6 @@ void drawEditorCursorGPU(){
 // 在renderLeftPanel内调用，使用当前ImGui上下文
 
 // ============================================================================
-// 系统剪贴板: 支持透明通道的复制/粘贴
-// 使用CF_DIBV5 (32位BGRA, 支持alpha通道)
-// ============================================================================
-#ifdef _WIN32
-static void copyToSystemClipboard(const uint8_t* rgba, int w, int h) {
-    if (!OpenClipboard(nullptr)) return;
-    EmptyClipboard();
-    
-    // 使用CF_DIB (32位BGRA, biCompression=BI_RGB)
-    // 32位DIB中第4字节为alpha, 大多数应用支持
-    size_t pixelDataSize = (size_t)w * h * 4;
-    size_t headerSize = sizeof(BITMAPINFOHEADER);
-    size_t totalSize = headerSize + pixelDataSize;
-    
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, totalSize);
-    if (!hMem) { CloseClipboard(); return; }
-    
-    uint8_t* pMem = (uint8_t*)GlobalLock(hMem);
-    if (!pMem) { GlobalFree(hMem); CloseClipboard(); return; }
-    
-    BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)pMem;
-    bih->biSize = sizeof(BITMAPINFOHEADER);
-    bih->biWidth = w;
-    bih->biHeight = -h; // 自上而下
-    bih->biPlanes = 1;
-    bih->biBitCount = 32;
-    bih->biCompression = BI_RGB;
-    bih->biSizeImage = (DWORD)pixelDataSize;
-    bih->biXPelsPerMeter = 2835; // 72 DPI
-    bih->biYPelsPerMeter = 2835;
-    bih->biClrUsed = 0;
-    bih->biClrImportant = 0;
-    
-    // RGBA → BGRA (Windows DIB格式)
-    uint8_t* pPixels = pMem + headerSize;
-    for (int i = 0; i < w * h; i++) {
-        pPixels[i*4+0] = rgba[i*4+2]; // B
-        pPixels[i*4+1] = rgba[i*4+1]; // G
-        pPixels[i*4+2] = rgba[i*4+0]; // R
-        pPixels[i*4+3] = rgba[i*4+3]; // A
-    }
-    
-    GlobalUnlock(hMem);
-    SetClipboardData(CF_DIB, hMem);
-    CloseClipboard();
-    // hMem所有权转移给系统, 不需GlobalFree
-}
-
-// 从系统剪贴板读取图像(返回RGBA像素, 支持alpha)
-static bool decodePngFromMemory(const uint8_t* data, size_t dataSize,
-                                 std::vector<uint8_t>& outRgba, int& outW, int& outH) {
-    int w = 0, h = 0, comp = 0;
-    stbi_uc* pPixels = stbi_load_from_memory(data, (int)dataSize, &w, &h, &comp, 4);
-    if (!pPixels || w <= 0 || h <= 0) { if (pPixels) stbi_image_free(pPixels); return false; }
-    outRgba.assign(pPixels, pPixels + (size_t)w * h * 4);
-    stbi_image_free(pPixels);
-    outW = w;
-    outH = h;
-    return true;
-}
-
-static bool pasteFromSystemClipboard(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
-    if (!OpenClipboard(nullptr)) return false;
-
-    // 优先尝试读取PNG格式(大多数现代应用通过PNG格式支持透明通道)
-    // 很多截图工具/浏览器只写PNG不写32位DIB
-    UINT pngFormat = RegisterClipboardFormatA("PNG");
-    if (pngFormat && IsClipboardFormatAvailable(pngFormat)) {
-        HANDLE hPng = GetClipboardData(pngFormat);
-        if (hPng) {
-            uint8_t* pPng = (uint8_t*)GlobalLock(hPng);
-            SIZE_T pngSize = GlobalSize(hPng);
-            if (pPng && pngSize > 0) {
-                bool ok = decodePngFromMemory(pPng, pngSize, outRgba, outW, outH);
-                GlobalUnlock(hPng);
-                CloseClipboard();
-                if (ok) return true;
-            } else {
-                if (pPng) GlobalUnlock(hPng);
-            }
-        }
-    }
-
-    // 回退到CF_DIB
-    HANDLE hData = GetClipboardData(CF_DIB);
-    if (!hData) { CloseClipboard(); return false; }
-    
-    uint8_t* pMem = (uint8_t*)GlobalLock(hData);
-    if (!pMem) { CloseClipboard(); return false; }
-    
-    bool result = false;
-    BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)pMem;
-    
-    if (bih->biBitCount == 32) {
-        int w = bih->biWidth;
-        int h = (bih->biHeight < 0) ? -bih->biHeight : bih->biHeight;
-        bool topDown = (bih->biHeight < 0);
-        const uint8_t* src = pMem + sizeof(BITMAPINFOHEADER);
-        
-        outRgba.resize((size_t)w * h * 4);
-        for (int y = 0; y < h; y++) {
-            int srcY = topDown ? y : (h - 1 - y);
-            for (int x = 0; x < w; x++) {
-                const uint8_t* s = src + ((size_t)srcY * w + x) * 4;
-                uint8_t* d = outRgba.data() + ((size_t)y * w + x) * 4;
-                d[0] = s[2]; // R
-                d[1] = s[1]; // G
-                d[2] = s[0]; // B
-                d[3] = s[3]; // A
-            }
-        }
-        outW = w;
-        outH = h;
-        result = true;
-    } else if (bih->biBitCount == 24) {
-        int w = bih->biWidth;
-        int h = (bih->biHeight < 0) ? -bih->biHeight : bih->biHeight;
-        bool topDown = (bih->biHeight < 0);
-        int rowBytes = ((w * 3 + 3) / 4) * 4; // 4字节对齐
-        const uint8_t* src = pMem + sizeof(BITMAPINFOHEADER);
-        
-        outRgba.resize((size_t)w * h * 4);
-        for (int y = 0; y < h; y++) {
-            int srcY = topDown ? y : (h - 1 - y);
-            for (int x = 0; x < w; x++) {
-                const uint8_t* s = src + (size_t)srcY * rowBytes + x * 3;
-                uint8_t* d = outRgba.data() + ((size_t)y * w + x) * 4;
-                d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255;
-            }
-        }
-        outW = w;
-        outH = h;
-        result = true;
-    }
-    
-    GlobalUnlock(hData);
-    CloseClipboard();
-    return result;
-}
-#endif // _WIN32
-
-// ============================================================================
 // 键盘快捷键 — 工具切换/退出由keybind系统(input_handler)处理
 // 控制点操作(D删点/A加点)也通过keybind系统查询绑定 → 支持键鼠设置UI自定义
 // 这里只处理需要访问编辑器私有状态的内部操作(Ctrl+Z/Y/A/C/X/V, 清除选区)
@@ -5589,34 +5480,26 @@ static void handleKeys(){
         // Ctrl+D清除选区也由keybind系统统一分发(editor_deselect →
         // editorClearSelection), 支持键鼠设置UI自定义
         // Ctrl+C/X/V: 有选区时操作选区, 无选区时操作曲线
+        // 选区路径走editorCopy/Cut/PasteSelection wrapper(统一写/导系统剪贴板)
         if(ImGui::IsKeyPressed(ImGuiKey_C)){
             if(ctx.selection.hasSelection()) {
-                copySelection(ctx,s_clip);
-#ifdef _WIN32
-                // 同时复制到系统剪贴板(带透明通道)
-                if(s_clip.w>0&&s_clip.h>0&&!s_clip.pixels.empty()){
-                    copyToSystemClipboard(s_clip.pixels.data(),s_clip.w,s_clip.h);
-                }
-#endif
+                editorCopySelection();
             }
             else if(g_overlay.visible){g_overlay.copyCurves();g_viewer.showToast(_("已复制曲线"));}
         }
         if(ImGui::IsKeyPressed(ImGuiKey_X)){
-            if(ctx.selection.hasSelection()){if(cutSelection(ctx,s_clip)){
-#ifdef _WIN32
-                if(s_clip.w>0&&s_clip.h>0&&!s_clip.pixels.empty()){
-                    copyToSystemClipboard(s_clip.pixels.data(),s_clip.w,s_clip.h);
-                }
-#endif
+            if(ctx.selection.hasSelection()){if(editorCutSelection()){
                 pushHistorySnapshot();
             }}
             else if(g_overlay.visible){g_overlay.cutCurves();g_viewer.showToast(_("已剪切曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
         }
         if(ImGui::IsKeyPressed(ImGuiKey_V)){
             bool pastedInternal=false;
+            // 跨进程: 系统剪贴板图像较本进程上次写入新 → 先导入s_clip
+            importSystemImageIntoClip();
             if(s_clip.w>0&&ctx.selection.hasSelection()) {pasteSelection(ctx,s_clip);pastedInternal=true;}
-            else if(g_overlay.visible&&!g_overlay.clipboard.empty()){
-                // 粘贴曲线到鼠标位置
+            else if(g_overlay.visible&&(!g_overlay.clipboard.empty()||curvesInSystemClipboard())){
+                // 粘贴曲线到鼠标位置(pasteCurves内部完成跨进程线框导入)
                 auto&v=g_viewer;
                 float dispW=v.baseW*v.scale,dispH=v.baseH*v.scale;
                 float cx2=v.screenW*0.5f+v.offsetX,cy2=v.screenH*0.5f+v.offsetY;
@@ -5628,15 +5511,15 @@ static void handleKeys(){
                 if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
                 pastedInternal=true;
             }
-#ifdef _WIN32
             if(!pastedInternal){
-                // 尝试从系统剪贴板粘贴图像(支持透明通道)
+                // 无选区/无线框: 系统剪贴板图像粘贴为新图层(透明无损+画布偏移meta)
                 std::vector<uint8_t> clipRgba;
-                int clipW=0,clipH=0;
-                if(pasteFromSystemClipboard(clipRgba,clipW,clipH)&&clipW>0&&clipH>0){
+                int clipW=0,clipH=0,ox=0,oy=0;
+                if(cliputil::readImage(clipRgba,clipW,clipH,&ox,&oy)&&clipW>0&&clipH>0){
                     auto&ctx2=editorCtx();
                     auto* l=ctx2.addLayer(_("粘贴(剪贴板)"),clipW,clipH);
                     std::memcpy(l->pixels.data(),clipRgba.data(),clipRgba.size());
+                    l->offsetX=ox;l->offsetY=oy;
                     l->texDirty=true;
                     // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
                     ctx2.currentTool=Tool::Move;
@@ -5645,7 +5528,6 @@ static void handleKeys(){
                     g_viewer.showToast(_("已粘贴剪贴板图像"));
                 }
             }
-#endif
         }
         if(ImGui::IsKeyPressed(ImGuiKey_I)&&io.KeyShift)invertSelection(ctx.selection);
     }

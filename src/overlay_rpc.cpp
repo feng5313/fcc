@@ -14,6 +14,10 @@
 //                  否则 points≥3 → makeBezierCurve(闭合曲线锚点环)
 //   remove       — {idx}                    删除指定线框
 //   clear        — {}                        清空当前图片全部线框
+//   copy         — {idx?}                    复制线框到剪贴板并写系统剪贴板
+//                  (idx=单条, 缺省=全部; 跨fcc进程粘贴含全部属性参数)
+//   paste        — {cx?, cy?}                粘贴剪贴板线框(中心偏移到cx,cy,
+//                  归一化坐标缺省0.5,0.5; 系统剪贴板有更新的线框则先导入)
 //   set_kind     — {idx, kind}               修改物体属性(地面/水面/天空...)
 //   set_inverted — {idx, inverted}           反相(挖孔)开关
 //   set_points   — {idx, points}             重设锚点集
@@ -331,6 +335,54 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             false);
         if (!ok) { out["ok"] = true; out["note"] = "already empty / main busy"; return true; }
         out["ok"] = true;
+        return true;
+    }
+    // ---- copy: 复制线框到剪贴板(内部+系统, 跨fcc进程) ----
+    if (!strcmp(op, "copy")) {
+        int idx = args.value("idx", -1);   // idx>=0单条; 缺省=全部
+        // 返回 {copied, sys} — copied=内部剪贴板条数, sys=系统剪贴板写入成功
+        json r = mainThreadSync<json>(
+            [idx] {
+                auto& curves = g_overlay.currentCurves();
+                if (curves.empty()) return json();
+                if (idx >= 0) {
+                    if (idx >= (int)curves.size()) return json();
+                    g_overlay.clipboard.clear();
+                    g_overlay.clipboard.push_back(curves[idx]);
+                } else {
+                    g_overlay.clipboard = curves;
+                }
+                bool sys = curvesWriteSystemClipboard(g_overlay.clipboard);
+                return json{{"copied", (int)g_overlay.clipboard.size()},
+                            {"sys", sys}};
+            },
+            json());
+        if (r.is_null()) {
+            out["error"] = "copy: no curves or invalid idx or main thread busy";
+            return true;
+        }
+        out["ok"] = true;
+        out["copied"] = r.value("copied", 0);
+        out["system_clipboard"] = r.value("sys", false);
+        return true;
+    }
+    // ---- paste: 粘贴剪贴板线框(中心偏移到cx,cy归一化坐标) ----
+    if (!strcmp(op, "paste")) {
+        float cx = args.value("cx", 0.5f);
+        float cy = args.value("cy", 0.5f);
+        bool ok = mainThreadSync<bool>(
+            [cx, cy] {
+                // pasteCurves内部: 系统剪贴板有外部更新线框则先导入(跨进程)
+                if (!g_overlay.pasteCurves(ImVec2(cx, cy))) return false;
+                g_viewer.needsUpdate = true;
+                noteCurvesExternallyModified();
+                return true;
+            },
+            false);
+        if (!ok) { out["error"] = "paste: clipboard empty or main thread busy"; return true; }
+        out["ok"] = true;
+        out["count"] = mainThreadSync<int>(
+            [] { return (int)g_overlay.clipboard.size(); }, -1);
         return true;
     }
     if (!strcmp(op, "set_kind")) {
