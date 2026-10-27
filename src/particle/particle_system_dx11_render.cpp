@@ -2344,6 +2344,19 @@ void ParticleSystem::resolveLightToSceneDX() {
     UINT pvVpN = 1;
     D3D11_VIEWPORT pvVp = {};
     ctx->RSGetViewports(&pvVpN, &pvVp);
+    // 保存RS+scissor(主循环调用点rs=天空pass残留的bbox scissor — 全屏三角
+    // 被裁到天际线以上=提亮区呈扇形拱; 切rsCullNone无scissor全屏执行)
+    ID3D11RasterizerState* pvRS = nullptr;
+    ctx->RSGetState(&pvRS);
+    D3D11_RECT pvSc[16] = {};
+    UINT pvScN = 16;
+    ctx->RSGetScissorRects(&pvScN, pvSc);
+    ctx->RSSetState(gpu_->rsCullNone);
+    ctx->RSSetScissorRects(0, nullptr);
+    // 保存PS samplers(主循环调用点未绑粒子sampler族, s1未绑=采样恒0=光照全灭)
+    ID3D11SamplerState* pvSam[dxb::kSamplerCount] = {};
+    ctx->PSGetSamplers(0, dxb::kSamplerCount, pvSam);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
     // cbLight: uMode(按亮度符号)+uB+天气光照色(补偿抵消天空暗化)
     float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
                     sparkVfxD_, 0.0f, 0.0f,
@@ -2367,6 +2380,12 @@ void ParticleSystem::resolveLightToSceneDX() {
     // 恢复主循环管线状态
     ID3D11ShaderResourceView* nullSrv[1] = {nullptr};
     ctx->PSSetShaderResources(0, 1, nullSrv);
+    ctx->PSSetSamplers(0, dxb::kSamplerCount, pvSam);
+    for (int i = 0; i < dxb::kSamplerCount; i++)
+        if (pvSam[i]) pvSam[i]->Release();
+    if (pvRS) { ctx->RSSetState(pvRS); pvRS->Release(); }
+    if (pvScN > 0 && pvScN < 16)
+        ctx->RSSetScissorRects(pvScN, pvSc);
     ctx->OMSetRenderTargets(1, &dstRtv, dstDsv);
     if (pvVpN > 0) ctx->RSSetViewports(pvVpN, &pvVp);
     if (pvBS) { ctx->OMSetBlendState(pvBS, nullptr, pvBSMask); pvBS->Release(); }
