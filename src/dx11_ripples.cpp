@@ -1316,8 +1316,14 @@ bool shouldRun() {
     if (weather::params().oceanEnabled &&
         fxcurvemask::active(fxcurvemask::Slot::Ripple))
         return true;
+    // (#2425) 粒子系统不可用(快速渲染模式 VM 禁用粒子 init, 见
+    // kickParticleInitAsync)时: 水面 mask 激活即跑 — 2D 水波是轻量后处理
+    // (高度场+扭曲 pass), 不依赖粒子系统; 参数由调用方用 Params 默认值。
+    // 正常机器上 mask 激活 ⇒ ensureWaterRippleParticle 恒自动建 Ripple
+    // emitter, 行为与原 emitter 扫描路径等价 (#10446: 无 mask 不跑)。
+    if (!particles::g_particleUI || !particles::g_particleSystem)
+        return fxcurvemask::active(fxcurvemask::Slot::Ripple);
     // 多 slot: 扫描全部emitter判定 (水面自动补的水波可能在其它槽)
-    if (!particles::g_particleUI || !particles::g_particleSystem) return false;
     bool hasWeather = false;
     for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
         const auto& e = particles::g_particleSystem->getEmitter(i);

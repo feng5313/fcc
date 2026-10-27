@@ -807,12 +807,15 @@ static bool noGpuNoDx11() { return false; }
 #endif  // FCC_USE_DX11
 
 // (#2344) 安装程序"自动检测结果为无特效"判定:
-//  ① 无显卡/不支持DX11(运行期特效恒无, g_fastRenderMode 旁路)
-//  ② 特效档=无(安装器目录既往判定/持久化配置)
-//  ③ 自动调节已降至无档(1秒平均帧率<36, 连"低"档都撑不住)
-// 命中 → 点击安装时先弹"硬件性能不足"确认框(开启特效勾选, 默认不勾)。
+//  自动调节已降至无档(1秒平均帧率<36, 连"低"档都撑不住)
+//  → 点击安装时先弹"硬件性能不足"确认框(开启特效勾选, 默认不勾)。
+// (#2425) 旧条件①noGpuNoDx11(VM/老卡)与②mode==None(安装器 fx 起步档,
+//  旧版非NVIDIA一刀切起步无)已移除: ①是机器实况而非安装期性能信号
+//  (VM 低档 2D 水波/天空轻特效完全可跑, 风主钦定 win10 特效也可接受;
+//  重特效由运行期快速渲染模式旁路), ②是本程序自己设的起步值(自证循
+//  环=非NVIDIA 机器必弹框默认关特效+写锁的"毫无效果"根因)。仅保留
+//  ③实测降档 — 安装器 aq 起步低档, autoFx==0 只能由 tick 真实降档产生。
 static bool installFxNoneDetected() {
-    if (noGpuNoDx11()) return true;
     int m = aq::mode();
     if (m == (int)aq::Mode::None) return true;
     if (m == (int)aq::Mode::Auto && aq::autoFx() == (int)aq::Mode::None)
@@ -1327,7 +1330,9 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
         bool overwrite = (fx >= 0);
         if (fx < 0) {
             if (noGpuNoDx11()) {
-                fx = 0;          // /S 静默无UI兜底(旧#2220语义: 无显卡=无特效)
+                fx = 1;          // (#2425) /S 静默无UI兜底: 低档(2D水波/天空
+                                 // 轻特效可跑; 旧#2220"无显卡=无特效"一刀切
+                                 // =VM"毫无效果"根因之一; 重特效运行期旁路)
                 overwrite = true;
             } else {
                 fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档

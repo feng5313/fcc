@@ -1707,24 +1707,35 @@ static void jsonToConfig(const json &j) {
       if (fq < 0 || fq > 4) fq = 4;
       g_config.fxQuality = fq;
   }
-  // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
-  g_config.fxHwInsufficient =
-      get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
-   if (selfinst::g_installerMode) {
-       // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
-       // 实况全新起步+向导确认+安装收尾写目标目录) — 与正常fcc.exe同流程:
-       // NVIDIA直通机=Auto(全特效,行为零变化); 其余机器(VM/iGPU)fx=无起步
-       // =轻负载保障交互流畅(呈现链与特效档位解耦: 真GPU恒DComp透明合成
-       // +完整特效引擎, 特效档位可由用户经向导解锁/运行时切换; DComp全特效
-       // Auto在UHD620上重负载=呈现队列延迟, fx=0轻负载本身即流畅)。
-       // 见settingsSave侧注释
-#ifdef FCC_USE_DX11
-       g_config.fxQuality = dx11HasNvidiaAdapter() ? 4 : 0;
-#else
-       g_config.fxQuality = 0;
-#endif
+   // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
+   g_config.fxHwInsufficient =
+       get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
+   // (#2425) 旧版"非NVIDIA一刀切"误锁自愈 — 锁=true 只由旧安装器默认
+   // 路径产生(用户运行期主动切"特效:无"不写锁, 见 settingsSave/信息栏
+   // 切换路径), 新版已移除该一刀切; 存量锁全部为旧误锁: 解锁+无档恢复
+   // 低档(2D水波/天空轻特效可跑; FL<11 老卡运行期快速渲染模式仍旁路,
+   // 无实质伤害)。不落盘 — 用户下次保存设置时自然持久化, 每次启动幂等。
+   if (!selfinst::g_installerMode && g_config.fxHwInsufficient) {
        g_config.fxHwInsufficient = false;
+       if (g_config.fxQuality == 0) g_config.fxQuality = 1;
    }
+    if (selfinst::g_installerMode) {
+        // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
+        // 实况全新起步+向导确认+安装收尾写目标目录)。
+        // (#2425) 起步档统一 Auto: 旧版"非NVIDIA→fx=无起步"一刀切误锁
+        // Intel/AMD/VM 全部机器("水面线框 2D水波 无显示"根因) — 安装器
+        // aq 本就从低档试探向上收敛(installerMode 起步Low), 收敛值由
+        // 安装收尾 writeDefaultFxQuality 落盘: 真卡=实测档, VM=低档
+        // (2D水波/天空轻特效可跑, 重特效快速渲染模式旁路), NVIDIA 行为
+        // 零变化。真性能不足(tick 实测降档到无)仍走向导确认框。
+        // 见settingsSave侧注释
+#ifdef FCC_USE_DX11
+        g_config.fxQuality = 4;
+#else
+        g_config.fxQuality = 0;
+#endif
+        g_config.fxHwInsufficient = false;
+    }
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
   g_config.settingsWindowHeight =

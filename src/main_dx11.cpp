@@ -6007,8 +6007,14 @@ int main(int argc, char **argv) {
         plugins().consumeSoundFieldImpacts(); // 编辑期间持续排空(丢弃), 防退出爆发
       }
       s_ripplePrevEditorActive = rippleEditorActive;
+      // (#2425) 粒子系统被快速渲染模式禁用(VM/无GPU, kick 早退两指针恒
+      // null)时水波照跑: 2D 水波是轻量后处理不依赖粒子(shouldRun 同判据);
+      // 粒子系统存在时仍等分帧收尾完成(半初始化状态不消费)。
+      const bool particlesReadyOrDisabled =
+          particlesReadyFlag() ||
+          (!particles::g_particleUI && !particles::g_particleSystem);
       const bool rippleRun =
-          doRender && contentReady && particlesReadyFlag() && !rippleEditorActive &&
+          doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
           !(dbgSkip & 2) &&  // (#2354) FCC_DBG_SKIP bit1: 跳ripples
           !g_viewer.imageHidden && // 隐藏图片时水波后处理不绘制(暂停)
           !uplwDragFreeze &&  // (#2354风主00:28令) 仅UPLW拖动冻结; DComp拖动特效照常
@@ -6113,11 +6119,17 @@ int main(int argc, char **argv) {
         // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
         // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
         // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)
+        // (#2425) 粒子系统禁用(VM)的 2D 模式: 水面 mask 激活即鼠标交互
+        // 可用 (hasRippleEmitter/oceanRipple 在无粒子系统下均恒 false,
+        // 不补此分支则高度场无任何落点源 = 水波依旧"毫无效果")
         bool inside = false;
         bool down = false;
         const bool oceanRipple = weather::params().oceanEnabled &&
                                  fxcurvemask::active(fxcurvemask::Slot::Ripple);
-        if (hasRippleEmitter || oceanRipple) {
+        const bool maskRippleNoParticles =
+            !hasRippleEmitter && !oceanRipple &&
+            fxcurvemask::active(fxcurvemask::Slot::Ripple);
+        if (hasRippleEmitter || oceanRipple || maskRippleNoParticles) {
             inside = (mx >= 0.0f && my >= 0.0f &&
                       mx < (float)g_dx11.width && my < (float)g_dx11.height);
             if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
