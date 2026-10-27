@@ -1257,6 +1257,10 @@ void dx11WaitDevice() {
             DispatchMessageW(&msg);
         }
         if (warpboot::holdsPresentation()) warpboot::pumpFrame();
+        warpboot::pumpDelayedPresent();   // (#2345大图) 阶段1就绪即补上屏
+        // (#2345) 图片列表增量扫描即刻应用(扫描线程逐文件推送): WARP期
+        // 换图键立刻有真实邻居, 不等主循环起来。主线程执行与主循环poll同线程串行。
+        g_viewer.images.pollAsyncSort();
         Sleep(8);
     }
 }

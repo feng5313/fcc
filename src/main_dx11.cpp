@@ -1523,6 +1523,17 @@ static void drainParticleInitThread(const char* why, double maxSec) {
              platformGetTime() - t0);
 }
 
+// (#2345) WARP先行可显示的静态图扩展(stbi可解集合) — 首图判断与
+// WARP期换图(跳过视频/音乐/动画等WARP无法解码的条目)共用。
+static bool isWarpStaticImagePath(const char* utf8Path) {
+  const char* dot = strrchr(utf8Path, '.');
+  if (!dot) return false;
+  static const char* kExt[] = {".jpg", ".jpeg", ".png", ".bmp", ".webp"};
+  for (auto e : kExt)
+    if (!_stricmp(dot, e)) return true;
+  return false;
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 #ifdef FCC_SELF_SEAL
@@ -1587,14 +1598,14 @@ int main(int argc, char **argv) {
       // 其主设备本就是WARP(创建~10-20ms, 先行无收益)且先行会引入
       // 双WARP设备的串行创建时序 — 直接后台创建主设备即可。
       const bool vmMachine = dx11IsBasicRenderDriver();
-      static const char* kImgExt[] = {".jpg", ".jpeg", ".png", ".bmp", ".webp"};
+      // (#2345) WARP先行可显示的静态图(stbi可解) — 与文件级
+      // kWarpStaticImgExt同源, 首图判断与WARP期换图共用
       if (!vmMachine)
         for (int i = 1; i < argc && !warpImg; i++) {
           if (argv[i][0] == '-') continue;
           const char* dot = strrchr(argv[i], '.');
           if (!dot) continue;
-          for (auto e : kImgExt)
-            if (!_stricmp(dot, e)) { warpImg = argv[i]; break; }
+          if (isWarpStaticImagePath(argv[i])) warpImg = argv[i];
         }
       if (devMode && !strcmp(devMode, "sync")) {
         dx11CreateDeviceSync();     // 诊断逃生门: 旧行为
@@ -3908,10 +3919,49 @@ int main(int argc, char **argv) {
   if (!deferShow && !firstIsVideo && !firstIsMusic && !firstImageSource.empty() &&
       !g_viewer.embeddedDisplay && !desktopWallpaperIsActive() &&
       !dx11DeviceCreated() && !dx11IsBasicRenderDriver() && !dx11UplwActive()) {
+    // (#2345) WARP期键盘动作回调(键位查表在warp_boot泵内, 沿用用户
+    // keybinds设定): exit=主路径exit同款(requestAppExitConfirm→shouldExit,
+    // 主循环起来后正常退出链); 换图=主路径showImageSkipSmall同款环形邻居
+    // — setCurrentIndex同步(接管时下方showImage(currentIndex())加载同一
+    // 张=接管一致) + WARP屏立即后台解码换图。
+    warpboot::setKeyNavCallbacks(
+        [](void*) {
+          // WARP期主循环未起, shouldExit=true要等接管+主循环才检查
+          // (实测延迟~0.7s, 用户连按以为无反应) — 直接立即退出; 启动期
+          // 无待落盘状态, 下载确认语义与主路径一致
+          if (!g_noExit && requestAppExitConfirm()) fccForceExitNow(0);
+        },
+        [](void*, int dir) {
+          if (g_viewer.images.empty()) return;
+          int n = (int)g_viewer.images.size();
+          // (#2345) WARP boot仅能解码静态图(stbi): 沿方向找最近的静态图
+          // 邻居(跳过视频/音乐/动画等), 否则目录混合媒体时换到mp4解码
+          // 失败保持当前图=用户观感"无反应"。
+          int cur = g_viewer.images.currentIndex();
+          int nextIdx = -1;
+          for (int k = 0; k < n; k++) {
+            cur = ((cur + dir) % n + n) % n;
+            if (isWarpStaticImagePath(g_viewer.images.source(cur).c_str())) {
+              nextIdx = cur;
+              break;
+            }
+          }
+          if (nextIdx < 0) return;   // 目录无静态图
+          g_viewer.images.setCurrentIndex(nextIdx);
+          std::string nextPath = g_viewer.images.source(nextIdx);
+          // 换图目标同时入预加载队列: 接管时showImage(nextIdx)像素缓存命中
+          // 同步上传(否则缓存miss走pending异步, NV首帧渲染旧纹理=接管闪
+          // 一帧旧图)。预加载器8线程窗口创建前已启动, 解码~50ms << NV设备
+          // 创建~1.1s, 接管时必命中。
+          enqueuePreload(nextPath);
+          warpboot::switchImage(nextPath.c_str());
+        },
+        nullptr);
     double tWarpBoot = platformGetTime();
     bool warpOk = warpboot::presentWithHwnd(g_hwnd);
     dbgPrint("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
-             warpOk ? "成功" : "未就绪/跳过", (platformGetTime() - tWarpBoot) * 1000);
+             warpOk ? "成功" : "挂起(大图解码中,泵将重试补屏)",
+             (platformGetTime() - tWarpBoot) * 1000);
     if (warpOk) bootMark("WARP首图先行上屏");   // (#2345) 打点
   }
 #endif
@@ -7723,17 +7773,30 @@ int main(int argc, char **argv) {
       if (doRender && !s_firstContentMarked && g_viewer.textureId) {
         s_firstContentMarked = true;
         bootMark("首帧呈现含图片(视觉出图)");
-        // (#2345无缝接管) 首个**含图**NV帧已present(内容与WARP先行图
-        // 同主体同几何) → 原子切换DComp root到NV visual = WARP图被NV图
-        // 直接替换零闪烁。此前帧(textureId未就绪)绝不切换(空帧=图消失闪)。
-        if (warpboot::holdsPresentation() && g_dx11.dcompVisual)
-          warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
       }
-      // (#2345) WARP资源重叠保留3帧(~50ms, DWM vsync合成周期安全期)
-      // 后拆卸 — 立即销毁会抽走DWM可能仍引用的WARP buffer=闪空帧。
+      // (#2345无缝接管) 首个含图NV帧present后**再等N帧**才切DComp root:
+      // 帧k的present返回≠已到swapchain前台(FLIP管线异步) — 立即SetRoot+
+      // Commit, DWM可能取到gate期透明帧k-1 = 露桌面一帧(实测闪烁根因)。
+      // 延后N帧(FCC_WARP_OVERLAP_FRAMES, 默认3)让含图帧稳定占前台。
+      static int s_warpSwitchN = -1;
+      if (s_firstContentMarked && s_warpSwitchN < 0)
+        s_warpSwitchN = ([] {
+          const char* e = getenv("FCC_WARP_OVERLAP_FRAMES");
+          return e ? atoi(e) : 3;
+        })() + 1;
+      if (s_warpSwitchN > 0 && doRender) {
+        s_warpSwitchN--;
+        if (s_warpSwitchN == 0 && warpboot::holdsPresentation() &&
+            g_dx11.dcompVisual) {
+          warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
+          dbgPrint("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
+        }
+      }
+      // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
+      // 否则visual被释放而DComp root仍指向它=画面冻结卡死。
       static int s_warpTeardown = -1;
-      if (s_warpTeardown < 0 && warpboot::everPresented() && s_firstContentMarked)
-        s_warpTeardown = 3;
+      if (s_warpTeardown < 0 && warpboot::rootSwitched())
+        s_warpTeardown = 4;
       if (s_warpTeardown > 0 && --s_warpTeardown == 0)
         warpboot::teardown();
       if (doRender) gpuprof::frameEnd();

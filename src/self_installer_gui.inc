@@ -431,6 +431,7 @@ struct TimingWeights {
     double phaseMs[PH_COUNT] = {};
     std::map<std::string, double> extractMs;   // 文件 rel → ms
     std::map<std::string, double> stageMs;     // gen stage → ms
+    int shMiss = 0, shHit = 0;   // (#2424) kind3 形态: MISS=冷编译型/HIT=缓存型
 };
 
 // 二进制 → 权重。格式(LE): 0..7 magic | u32 entryCount | u32 totalMs |
@@ -464,8 +465,12 @@ static bool parseTimingBin(const uint8_t* p, size_t n, TimingWeights& w) {
             w.extractMs[name] += (double)ms;
         } else if (kind == 2) {
             w.stageMs[name] += (double)ms;
+        } else if (kind == 3) {
+            // (#2424) 形态统计: aux=1 缓存HIT。冷编译型(MISS主体)的 stage
+            // 耗时分布才对首装有校直价值; 缓存型(HIT极速)分布失真。
+            if (aux) w.shHit++;
+            else w.shMiss++;
         }
-        // kind 3(shader) 仅诊断记录, 不进权重(计数进度已足)
     }
     double total = 0;
     for (int k = 0; k < PH_COUNT; k++) total += w.phaseMs[k];
@@ -593,6 +598,15 @@ struct GenFracWarp {
     double total = 0;
     explicit GenFracWarp(const TimingWeights* w) {
         if (!w || w->stageMs.empty()) return;
+        // (#2424) 形态门槛: 仅冷编译型实测(以 MISS 为主体)可校直 —
+        // 缓存型(HIT极速)的 stage 分布对首装失真: 早期 frac 直接映射到
+        // 段末(实测"编译着色器一开始就跳99%"的根因之一)。
+        if (w->shMiss < 10) {
+            dbgPrint("[selfinst] timing 为缓存型(HIT=%d MISS=%d), "
+                     "GenFracWarp 禁用(恒等映射)\n",
+                     w->shHit, w->shMiss);
+            return;
+        }
         // 子进程阶段边界 frac — 与 gen_warmup_dx11.cpp genProgress 调用点
         // / main_dx11.cpp genCompileNotify 段区间同步维护
         static const struct { const char* stage; double frac; } kB[] = {
@@ -605,13 +619,22 @@ struct GenFracWarp {
             {"save_cache", 0.86},     {"snapshot", 0.95},
             {"done", 1.0},
         };
-        double cum = 0;
-        anchors.push_back({0.0, 0.0});
+        // 先收集 (frac, ms), 每段生效耗时下限 = 原始总耗时 1.5% —
+        // 防单段 0 占比使相邻锚点重合(其内 frac 全部瞬移到段末)。
+        std::vector<std::pair<double, double>> segs;
+        double rawSum = 0;
         for (auto& s : kB) {
             auto it = w->stageMs.find(s.stage);
             if (it == w->stageMs.end()) continue;
-            cum += it->second;
-            anchors.push_back({s.frac, cum});
+            segs.push_back({s.frac, it->second});
+            rawSum += it->second;
+        }
+        double floorMs = rawSum * 0.015;
+        double cum = 0;
+        anchors.push_back({0.0, 0.0});
+        for (auto& sg : segs) {
+            cum += (sg.second > floorMs ? sg.second : floorMs);
+            anchors.push_back({sg.first, cum});
         }
         if (anchors.size() < 2 || cum <= 0) {
             anchors.clear();
@@ -918,6 +941,22 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         // (#2424) GENPROG 阶段转移计时 + GENFILE 去重键 + 编译段当前文件
         std::string lastStage, lastFileKey, lastGenFile;
         double lastStageT0 = nowSec();
+        // (#2424) GENPROG 最近一次有效负载(GENFILE 即时上报时复用) +
+        // 本机形态统计(HIT/MISS — 全 HIT=缓存型, warp 无意义且失真)
+        double lastFrac = -1.0;
+        int lastN = -1, lastM = -1;
+        int nHit = 0, nMiss = 0;
+        bool warpOff = false;
+        // (#2424) detail 组装: stage 文案(计数) + 正在处理的文件相对路径
+        // (lastGenFile 非空即附 — 编译段/泵期注入重建段均有 GENFILE 流)
+        auto genDet = [&]() {
+            std::string d = genStageDetail(lastStage.c_str(), lastN, lastM);
+            if (!lastGenFile.empty()) {
+                if (!d.empty()) d += " · ";
+                d += lastGenFile;
+            }
+            return d;
+        };
         while (waitedMs < kGenTimeoutMs) {
             DWORD w = WaitForSingleObject(pi.hProcess, 250);
             if (w == WAIT_OBJECT_0) break;
@@ -956,7 +995,9 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             readOff += rd;
             buf[rd] = '\0';
             // (#2424) GENFILE: 最后一条完整行 → 逐 shader 耗时记录(文件级,
-            // 去重键防 8KB 窗口重扫重复入账) + 编译段详情显示当前文件
+            // 去重键防 8KB 窗口重扫重复入账) + 编译段详情显示当前文件。
+            // key 变化 → **立即**上报 detail(不等下一条 GENPROG — 泵期注入
+            // 重建段 GENPROG 稀疏时文件名不再停更; 进度值沿用最近 frac)。
             {
                 const char* gf = nullptr;
                 for (const char* p = buf + (rd >= 8 ? rd - 8 : 0); p >= buf;
@@ -978,9 +1019,30 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                         if (lastFileKey != key) {
                             lastFileKey = key;
                             lastGenFile = fid;
+                            bool hit = strcmp(fhit, "HIT") == 0;
+                            if (hit) ++nHit; else ++nMiss;
                             if (timing)
-                                timing->shader(fid, fms,
-                                               strcmp(fhit, "HIT") == 0);
+                                timing->shader(fid, fms, hit);
+                            // (#2424) 本机形态降级: 样本充足仍零 MISS =
+                            // 缓存已就绪(升级安装/会话复用) — 编译秒级完成,
+                            // warp(编译型实测)分布完全失真 → 停用校直
+                            if (!warpOff && nHit + nMiss >= 16 && nMiss == 0) {
+                                warpOff = true;
+                                dbgPrint("[selfinst] gen 全 HIT(%d 条), "
+                                         "warp 停用(缓存型安装)\n",
+                                         nHit);
+                            }
+                            if (watch && lastFrac >= 0.0) {
+                                double wf = (!warpOff && warp)
+                                                ? warp->warp(lastFrac)
+                                                : lastFrac;
+                                float p2 = watchFrom +
+                                           (watchTo - watchFrom) * (float)wf;
+                                std::string det = genDet();
+                                setProg(*watch, p2, nullptr, -1,
+                                        det.empty() ? nullptr
+                                                    : det.c_str());
+                            }
                         }
                     }
                 }
@@ -1010,14 +1072,13 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                 lastStage = stage;
                 lastStageT0 = nowS;
             }
+            lastFrac = frac;
+            lastN = n;
+            lastM = m;
             // (#2424) 子 frac 按实测阶段耗时校直 → 段内进度与真实耗时对齐
-            double wf = warp ? warp->warp(frac) : frac;
+            double wf = (!warpOff && warp) ? warp->warp(frac) : frac;
             float p2 = watchFrom + (watchTo - watchFrom) * (float)wf;
-            std::string det = genStageDetail(stage, n, m);
-            if (!lastGenFile.empty() &&
-                (!strcmp(stage, "hlsl") || !strcmp(stage, "particle_hlsl") ||
-                 !strcmp(stage, "inject_compile")))
-                det += " · " + lastGenFile;   // 编译段显示正在处理的文件
+            std::string det = genDet();
             setProg(*watch, p2, nullptr, (float)wf,
                     det.empty() ? nullptr : det.c_str());
         }
@@ -1030,8 +1091,10 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             dbgPrint("[selfinst] gen cache child stalled (no log output "
                      "120s), terminated\n");
             // step=nullptr 保持当前步骤(缓存生成), 仅更新提示文案
+            // (#2424) 停滞兜底进度=段末(旧硬编码 0.74 是固定区间时代
+            // 残留 — 权重化区间下会回跳, 且已被 setProg 单调保护吸收)
             if (watch)
-                setProg(*watch, 0.74f, nullptr, -1, nullptr,
+                setProg(*watch, watchTo, nullptr, -1, nullptr,
                         _("着色器预编译停滞，已跳过（首次运行时自动编译）"));
         } else if (waitedMs >= kGenTimeoutMs) {
             TerminateProcess(pi.hProcess, 2);
@@ -1096,7 +1159,11 @@ static void setProg(InstallState& st, float p, const char* step,
         st.detail.clear();
         st.hint.clear();
     }
-    st.progress = p;
+    // (#2424) 进度全局单调不回退 — gen 不完备增量重试(第二次子进程
+    // GENPROG 从 0.005 重新爬)、停滞分支值等一切来源的回跳全部吸收;
+    // 重开安装(2066 行)在锁内直接清零不走本函数。frac/detail/hint 仍
+    // 照常更新(信息通道不受单调限制)。
+    if (p > st.progress) st.progress = p;
     if (frac >= 0) st.stepFrac = frac;
     if (detail) st.detail = detail;
     if (hint) st.hint = hint;
@@ -1760,7 +1827,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                          "%s\n", attempt, grc,
                          attempt < 3 ? ", retrying (incremental)" : "");
                 if (attempt < 3)
-                    setProg(st, plan.b[PH_CACHE], kStepCache, -1, nullptr,
+                    setProg(st, plan.b[PH_CACHE], kStepCache, 0.0f, nullptr,
                             _("着色器预编译未完成，正在重试（增量续编）…"));
             }
         }

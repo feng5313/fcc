@@ -48,6 +48,14 @@ void teardown();
 /// 先行首图是否成功呈现过(诊断/日志用)
 bool everPresented();
 
+/// (#2345) root是否已切换到NV visual — teardown必须等此为true后才可
+/// 开始倒计时(否则WARP visual被释放而DComp root仍指向它=画面冻结)。
+bool rootSwitched();
+
+/// (#2345大图) 阶段1(大图解码~300ms+)晚于窗口创建时, 阶段2挂起 —
+/// dx11WaitDevice泵每迭代调用本函数重试补上屏(否则大图WARP永不上屏)。
+void pumpDelayedPresent();
+
 // ============================================================================
 // (#2345) WARP先行期轻量交互 — 呈现后到NV接管前(~1s, 设备创建窗口)用户
 // 可拖动/滚轮缩放/旋转先行图(否则"形同卡死")。由 dx11WaitDevice 的消息泵驱动:
@@ -79,5 +87,14 @@ bool interactionAlignWindow();
 /// 取期望几何快照(hasSnap=false时返回false, 无需对齐)
 bool interactionSnapshot(float* outOffX, float* outOffY,
                          float* outScale, float* outRotDeg);
+
+/// (#2345) WARP期键盘动作回调 — Esc退出/无修饰←→换图(pumpMessage消费
+/// 后调用; main_dx11注册, 闭包经ctx访问viewer列表)。传nullptr清除。
+void setKeyNavCallbacks(void (*onExit)(void*), void (*onNav)(void*, int dir),
+                        void* ctx);
+
+/// (#2345) WARP期内换图 — 后台解码新图→线程安全替换像素→几何重置
+/// (firstFit新基准, 用户偏移/缩放/旋转清零, 对齐主路径换图语义)。
+void switchImage(const char* pathUtf8);
 
 }  // namespace warpboot

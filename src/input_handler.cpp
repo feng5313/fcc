@@ -357,7 +357,7 @@ static int getCurrentMods() {
   return mods;
 }
 
-static void inputEnsureVkMap() {
+void inputEnsureVkMap() {
   static bool once = false;
   if (once)
     return;
