@@ -1688,7 +1688,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 358; // #2439R16b: 羽枝横向伸展80→62度(宽大羽片,旧26-48近顺轴=窄)+加密per56+条带加宽; 357: R16十字交叉双层条带(填缝+防旋转塌缩); 356: R15包络重塑; 355: R14羽丝延伸; 354: v3绒球ry0.66; 353: 删核心椭球; 352: R12缩核; 351: R10核心椭球(吞丝); 350: R9丝端回钩; 349: R8螺旋卷曲+枝5处; 348: R7 Fibonacci+根部集中+喷泉弧线+径向条带; 347: R6 CR平滑; 346: R5无缝stripPathN; 344: R4独立hash; 343: R3椭球端点+羽片22:00; 342: R2丝×2杂乱×2; 341: R1重制; 340: 白鹤颈; 339: 椋鸟; 338: 火鹤头颈细; 337: 雀头颈; 336: 鹰减半; 335: 腿根重定位
+static const uint32_t MESH_CACHE_VERSION = 361; // #2439R18(风主04:13令): 尖头逐字恢复1点钟R13b验收版(羽枝角58→32+骤起→线性收尖+len基数0.045+asym0.86+sweep24+缺刻全原样), 保留R16交叉双层条带填缝+per56加密+hwV加宽+R14起点下探0.30, 仅中段0.26-0.50小平台补缺; R15-R17b教训: 擅改尖头=圆头/V缝狗屎全部回退; 358: R16交叉条带; 357: R16条带; 355: R14延伸; 354: v3绒球; 353: 删核心椭球; 350: R9回钩; 349: R8螺旋; 348: R7 Fibonacci; 343: R3羽片22:00; 341: R1重制
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
