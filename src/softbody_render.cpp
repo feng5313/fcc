@@ -162,27 +162,27 @@ bool s_windConfigLoaded = false;  // 首次从config加载标记
 double s_windNextTime = 0.0;      // 下次微风触发时间(秒)
 double s_windStartTime = 0.0;     // 当前微风开始时间(秒)
 double s_windEndTime = 0.0;       // 当前微风结束时间(秒)
-float s_windForceX = 0;           // 微风目标力X(牛顿)
-float s_windForceY = 0;           // 微风目标力Y(牛顿)
+float s_windForceX = 0;           // 微风目标力X(牛顿, 世界X=右)
+float s_windForceZ = 0;           // 微风目标力Z(牛顿, 世界Z=画面深处 #11549)
 bool s_windActive = false;        // 当前微风是否正在施加
 // 柔体最终合成风力全局镜像 (微风+直接风, 已含sin包络; 供挂饰GPU摆动统一取力)
 float g_sbFinalWindX = 0.0f;
 float g_sbFinalWindY = 0.0f;
 // 微风enveloped力 (供粒子系统叠加使用)
 float s_breezeForceX = 0;        // 当前enveloped微风力X (含sin(π·t)包络)
-float s_breezeForceY = 0;        // 当前enveloped微风力Y
+float s_breezeForceZ = 0;        // 当前enveloped微风力Z (#11549 3D风向)
 
 // 直接风力覆盖 (插件声浪系统): 优先于微风随机触发
 bool s_directWindActive = false;  // 是否启用直接风力
 float s_directWindForceX = 0;     // 直接风力X(牛顿)
-float s_directWindForceY = 0;     // 直接风力Y(牛顿)
+float s_directWindForceZ = 0;     // 直接风力Z(牛顿, 画面深处 #11550)
 float s_directWindWavelength = 0; // 直接风力波纹波长 (0=使用微风默认)
 float s_directWindFrequency = 0;  // 直接风力波纹频率 (0=使用微风默认)
 
 // 布料专用风力 (插件声浪系统气动方向): 仅作用于布料粒子
 bool s_clothWindActive = false;
 float s_clothWindForceX = 0;
-float s_clothWindForceY = 0;
+float s_clothWindForceZ = 0;
 
 // 布料强制覆盖 (插件声浪系统): 即使 clothEnabled=false 也启用全图布料
 bool s_clothOverride = false;
@@ -1052,7 +1052,7 @@ void updateSoftBody(float dt) {
   // 微风 + 声浪可同时作用 (声浪开启时不掐死微风,
   // 粒子 getBreezeForce 保持输出)
   s_windActive = false;
-  float breezeOnlyX = 0, breezeOnlyY = 0;
+  float breezeOnlyX = 0, breezeOnlyZ = 0;
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
@@ -1091,20 +1091,21 @@ void updateSoftBody(float dt) {
                          (g_config.windForceMax - g_config.windForceMin) *
                              ((float)rand() / (float)RAND_MAX)) *
                         g_config.forceFactor * g_config.windStrength;
-      float dirX, dirY;
+      float dirX, dirZ;
       if (g_config.windDirection < 0.0f) {
         // -1=随机
         float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
         dirX = sinf(angle);
-        dirY = cosf(angle);
+        dirZ = cosf(angle);
       } else {
-        // 0~360°(0=上,90=右,顺时针); 物理空间Y翻转
+        // #11549风主令: 微风风向=3D空间风向 (与天空云风向同语义) —
+        // 0°=+Z北(画面深处), 90°=+X东(右), 顺时针; 水平风无垂直分量
         float angle = g_config.windDirection * 3.14159265f / 180.0f;
         dirX = sinf(angle);
-        dirY = -cosf(angle);
+        dirZ = cosf(angle);
       }
       s_windForceX = dirX * magnitude;
-      s_windForceY = dirY * magnitude;
+      s_windForceZ = dirZ * magnitude;
       s_windStartTime = curTimeWind;
       s_windEndTime = curTimeWind + g_config.windDuration;
       s_windNextTime = s_windEndTime + g_config.windIntervalMin +
@@ -1117,7 +1118,7 @@ void updateSoftBody(float dt) {
       t = std::clamp(t, 0.0f, 1.0f);
       float envelope = sinf(3.14159265f * t);
       breezeOnlyX = s_windForceX * envelope;
-      breezeOnlyY = s_windForceY * envelope;
+      breezeOnlyZ = s_windForceZ * envelope;
       s_windActive = true;
     }
   }
@@ -1125,16 +1126,15 @@ void updateSoftBody(float dt) {
   if (s_directWindActive && g_softbody.active) {
     s_windActive = true;
     windScaleX = s_directWindForceX;
-    windScaleY = s_directWindForceY;
+    // #11549 3D水平风无垂直分量 — 布料屏平面仅受X侧推(Z深度分量布料不可表达)
   }
   windScaleX += breezeOnlyX;
-  windScaleY += breezeOnlyY;
   // 导出最终合成风力 (挂饰GPU摆动与柔体统一用同一份输出)
   g_sbFinalWindX = s_windActive ? windScaleX : 0.0f;
   g_sbFinalWindY = s_windActive ? windScaleY : 0.0f;
 
   s_breezeForceX = breezeOnlyX;
-  s_breezeForceY = breezeOnlyY;
+  s_breezeForceZ = breezeOnlyZ;
 
   // 微风探针(--debug 日志): 每秒输出运行时开关vs设置开关 + 风力状态
   // (验证 physics_set_wind 等外部写入 g_config.windEnabled 后运行时同步)
@@ -1143,9 +1143,9 @@ void updateSoftBody(float dt) {
     double nowT = platformGetTime();
     if (nowT - s_lastWindProbe >= 1.0) {
       s_lastWindProbe = nowT;
-      dbgPrint("[微风#1691] runtime=%d cfg=%d active=%d fx=%.6f fy=%.6f\n",
+      dbgPrint("[微风#1691] runtime=%d cfg=%d active=%d fx=%.6f fz=%.6f\n",
                (int)s_windRuntimeEnabled, (int)g_config.windEnabled,
-               (int)s_windActive, s_breezeForceX, s_breezeForceY);
+               (int)s_windActive, s_breezeForceX, s_breezeForceZ);
     }
   }
 
@@ -1445,7 +1445,7 @@ void updateSoftBody(float dt) {
       params.windAffectsCloth = s_directWindActive ? 1.0f : 0.0f;
       // 布料专用风力 (气动方向, 仅作用于布料粒子)
       params.windClothForceX = s_clothWindForceX;
-      params.windClothForceY = s_clothWindForceY;
+      params.windClothForceY = 0.0f;   // #11549 3D水平风无垂直分量(布料屏平面)
       params.windClothActive = s_clothWindActive ? 1.0f : 0.0f;
 
       // clothEnabled=false 且无曲线: 不执行物理, 不绑定deform buffer →
@@ -1566,11 +1566,12 @@ bool isWindEnabled() { return s_windRuntimeEnabled; }
 // ============================================================================
 // 直接风力覆盖 (插件声浪系统)
 // ============================================================================
-void setDirectWind(bool active, float forceX, float forceY,
+void setDirectWind(bool active, float forceX, float forceZ,
                    float wavelength, float frequency) {
+  // #11550: 第二参数=世界Z分量(画面深处, 与云风向同语义3D); 无垂直分量
   s_directWindActive = active;
   s_directWindForceX = forceX;
-  s_directWindForceY = forceY;
+  s_directWindForceZ = forceZ;
   s_directWindWavelength = wavelength;
   s_directWindFrequency = frequency;
 }
@@ -1684,10 +1685,11 @@ void *getDeformFieldForPostFX(int &div) {
 #endif
 }
 
-void setClothWind(bool active, float forceX, float forceY) {
+void setClothWind(bool active, float forceX, float forceZ) {
+  // #11550: 第二参数=世界Z分量(画面深处, 3D风向语义)
   s_clothWindActive = active;
   s_clothWindForceX = forceX;
-  s_clothWindForceY = forceY;
+  s_clothWindForceZ = forceZ;
 }
 
 void resetClothDragTracking() {
@@ -1698,18 +1700,21 @@ void resetClothDragTracking() {
   s_smoothVelY = 0;
 }
 
-// 声浪力值getter (测试诊断用)
+// 声浪力值getter (测试诊断用); Y=垂直分量恒0 (#11549/#11550 3D水平风)
 bool isDirectWindActive() { return s_directWindActive; }
 float getDirectWindForceX() { return s_directWindForceX; }
-float getDirectWindForceY() { return s_directWindForceY; }
+float getDirectWindForceY() { return 0.0f; }
+float getDirectWindForceZ() { return s_directWindForceZ; }
 bool isClothWindActive() { return s_clothWindActive; }
 float getClothWindForceX() { return s_clothWindForceX; }
-float getClothWindForceY() { return s_clothWindForceY; }
+float getClothWindForceY() { return 0.0f; }
+float getClothWindForceZ() { return s_clothWindForceZ; }
 
-// 微风enveloped力值getter (供粒子系统叠加使用)
-bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceY != 0.0f); }
+// 微风enveloped力值getter (供粒子系统叠加使用); Y=垂直分量恒0 (3D水平风)
+bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceZ != 0.0f); }
 float getBreezeForceX() { return s_breezeForceX; }
-float getBreezeForceY() { return s_breezeForceY; }
+float getBreezeForceY() { return 0.0f; }
+float getBreezeForceZ() { return s_breezeForceZ; }
 
 // 图片平滑拖动速度 (挂饰GPU摆动惯性源, 与柔体 imageVel 同源)
 float getSoftBodyImageVelX() { return s_smoothVelX; }
@@ -1723,8 +1728,8 @@ float getSoftBodyWindForceY() { return g_sbFinalWindY; }
 
 float getBreezeEmitMult() {
   float fx = s_breezeForceX;
-  float fy = s_breezeForceY;
-  float mag = sqrtf(fx * fx + fy * fy);
+  float fz = s_breezeForceZ;
+  float mag = sqrtf(fx * fx + fz * fz);
   if (mag < 1e-8f) return 1.0f;
   // 峰值 = 配置力度最大 × forceFactor × windStrength (包络=1 时)
   float peak = g_config.windForceMax * g_config.forceFactor *
@@ -2729,12 +2734,12 @@ void drawPerfPanel() {
   ImGui::Text("Steps        cpu=%llu (%.1f/s)  gpu=%llu (%.1f/s)",
               (unsigned long long)sb.cpuSteps, s_cpuStepsPerSec,
               (unsigned long long)sb.gpuSteps, s_gpuStepsPerSec);
-  ImGui::Text("Wind breeze  %+8.4f %+8.4f  %s", getBreezeForceX(),
-              getBreezeForceY(), isBreezeActive() ? "on " : "off");
-  ImGui::Text("Wind airwave %+8.4f %+8.4f  %s", getDirectWindForceX(),
-              getDirectWindForceY(), isDirectWindActive() ? "on " : "off");
-  ImGui::Text("Wind cloth   %+8.4f %+8.4f  %s", getClothWindForceX(),
-              getClothWindForceY(), isClothWindActive() ? "on " : "off");
+  ImGui::Text("Wind breeze  x%+8.4f z%+8.4f  %s", getBreezeForceX(),
+              getBreezeForceZ(), isBreezeActive() ? "on " : "off");
+  ImGui::Text("Wind airwave x%+8.4f z%+8.4f  %s", getDirectWindForceX(),
+              getDirectWindForceZ(), isDirectWindActive() ? "on " : "off");
+  ImGui::Text("Wind cloth   x%+8.4f z%+8.4f  %s", getClothWindForceX(),
+              getClothWindForceZ(), isClothWindActive() ? "on " : "off");
   if (sb.forceCPU) {
     ImGui::Text("CPU workers  %u  pool %.1fx", getCpuSoftBodyWorkerCount(),
                 getCpuPoolSelfTestSpeedup());
@@ -2768,7 +2773,7 @@ void drawPerfPanel() {
                   st.activeParticles, st.maxParticles, emN, st.emitAccumulator);
       ImGui::Text("Env extwind  %+8.4f %+8.4f  gturb=%6.3f  gwind=(%.1f,%.1f)@%.0f°  view=%5.2f  scene=%d",
                   env.breezeWindX + env.airwaveWindX,
-                  env.breezeWindY + env.airwaveWindY, env.globalTurb,
+                  env.breezeWindZ + env.airwaveWindZ, env.globalTurb,
                   env.globalWindX, env.globalWindY, env.globalWindDirDeg,
                   ps.getViewAngle(), (int)ps.hasSceneBg());
       // 粒子面板风已废除 — emitter风=外部注入extWind(天气/RPC); 湍流=全局

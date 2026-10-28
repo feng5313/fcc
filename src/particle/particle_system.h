@@ -502,19 +502,22 @@ struct Environment {
     float windScale = 0.1f;       // 噪声空间尺度
     float windTimeScale = 0.3f;   // 时间变化速度
 
-    // 微风叠加风力 (GPU端按per-type breezeScale放大)
-    float breezeWindX = 0.0f;  // 微风力X (已含坐标系翻转)
-    float breezeWindY = 0.0f;
-    // 声浪叠加风力 (directWind + clothWind, GPU端按per-type airwaveScale放大)
-    float airwaveWindX = 0.0f;  // 声浪力X (已含坐标系翻转)
-    float airwaveWindY = 0.0f;  // 声浪力Y
+    // 微风叠加风力 (GPU端按per-type breezeScale放大) — 3D水平风(#11549):
+    // X=右, Z=画面深处; 与旧Y字段(世界+Y=上)全角度数值恒等, 2D消费者投影(X,-Z)
+    float breezeWindX = 0.0f;
+    float breezeWindZ = 0.0f;
+    // 声浪叠加风力 (directWind + clothWind, GPU端按per-type airwaveScale放大) — 同上3D语义
+    float airwaveWindX = 0.0f;
+    float airwaveWindZ = 0.0f;
 
     // 全局风 (微风+声浪合成; 粒子面板风废除后所有形态学消费的统一风源)
     // 等效换算对齐 sway/水波: 微风~0.1N→tanh(×10)×6, 声浪~1e-4N→tanh(×2.5)×10
+    // globalWindY=北(+Z深处)分量的2D投影(向上): 北风→形态学向上/波向上
     float globalWindX = 0.0f;   // 全局风等效向量X (粒子世界系 X右Y上; FS系统×k)
     float globalWindY = 0.0f;
     float globalTurb = 0.0f;    // 全局湍流 (微风面板0~2, 默认0.2; 上传windEnv.z)
-    float globalWindDirDeg = 0.0f; // 全局风向角0~360°(0=上顺时针,向量=(sinθ,cosθ));
+    float globalWindDirDeg = 0.0f; // 全局风向角0~360°(#11549 3D语义: 0=北+Z深处,
+                                   // 90=东右, 顺时针, 与云风向同义); 2D消费投影(sinθ,cosθ)=右/上
                                    // 风停保持上次值(发射域/鱼洄游方向源)
 
     // 碰撞平面 (地面)

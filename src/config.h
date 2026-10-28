@@ -236,7 +236,8 @@ struct FccConfig {
     float windForceMax = 0.1f;     // 微风随机力最大值(牛顿)
     float windDuration = 0.3f;     // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
     float windDirection =
-        -1.0f;  // 微风方向: 角度0~360°(0=上,90=右,顺时针,与粒子面板同语义); -1=随机
+        -1.0f;  // 微风方向: 3D空间风向(与天空云风向同语义#11549) —
+                // 0=北(+Z画面深处), 90=东(右), 顺时针; -1=随机
     float windWavelength = 0.4f;  // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
     float windFrequency = 0.8f;   // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
     float windStrength = 1.0f;    // 微风风力倍率0~3: 总风力档位, 乘在力度min/max
@@ -295,8 +296,8 @@ struct FccConfig {
     float airwaveBassMult = 100.0f;   // 重低音爆发力度倍率
     float airwaveIdleMult = 1.0f;     // 全图气动: 音乐模式默认1; 图片模式自动设置
                                       // (有线框/水波/粒子→0, 无特效→音乐1/非音乐0), 用户可面板改
-    float airwaveDirection = 330.0f;  // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机
-    float airwaveAeroDirection = 300.0f;  // 气动方向(全图气动): 0~360°; -1=随机
+    float airwaveDirection = 330.0f;  // 力度方向(事件力度): 3D空间风向(同云风向语义#11550) — 0=北(+Z画面深处), 90=东(右), 顺时针; -1=随机
+    float airwaveAeroDirection = 300.0f;  // 气动方向(全图气动): 3D空间风向同上语义; -1=随机
     float airwaveClothBoost = 10.0f;  // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
     bool airwaveSoundField = true;    // 声场模式开关(默认开): 事件驱动的空间声场冲击
     // 注: 声浪分析统一使用系统音频模式(WASAPI Loopback捕获), 捕获窗口固定50ms,

@@ -2597,9 +2597,10 @@ static float cb_physics_max_displacement() {
     extern SoftBodyDeformer g_softbody;
     return g_softbody.maxDisplacement();
 }
-static void cb_physics_set_direct_wind(bool active, float forceX, float forceY,
+// 第二参数=世界Z分量(画面深处, 3D风向语义#11550; 旧2D Y分量已废除恒0)
+static void cb_physics_set_direct_wind(bool active, float forceX, float forceZ,
                                         float wavelength, float frequency) {
-    setDirectWind(active, forceX, forceY, wavelength, frequency);
+    setDirectWind(active, forceX, forceZ, wavelength, frequency);
 }
 static void cb_physics_set_cloth_override(bool override_enabled) {
     setClothOverride(override_enabled);
@@ -2607,8 +2608,9 @@ static void cb_physics_set_cloth_override(bool override_enabled) {
 static void cb_physics_set_cloth_force_disable(bool disabled) {
     setClothForceDisable(disabled);
 }
-static void cb_physics_set_cloth_wind(bool active, float forceX, float forceY) {
-    setClothWind(active, forceX, forceY);
+// 第二参数=世界Z分量(画面深处, 3D风向语义#11550)
+static void cb_physics_set_cloth_wind(bool active, float forceX, float forceZ) {
+    setClothWind(active, forceX, forceZ);
 }
 static void cb_set_bass_burst_drive(float intensity01, float remainSec) {
     PluginHost::instance().setBassBurstDrive(intensity01, remainSec);

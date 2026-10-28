@@ -3176,9 +3176,10 @@ void ParticleSystem::update(float dt) {
         std::clamp(typeVfx_[10][0], 0.0f, 1.5f);
 
     // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大
-    envU.uBreezeWind = {env_.breezeWindX, env_.breezeWindY, 0, 0};
-    // 声浪风力: directWind + clothWind
-    envU.uAirwaveWind = {env_.airwaveWindX, env_.airwaveWindY, 0, 0};
+    // 3D水平风(#11549): (X=右, 0, Z=画面深处), Y槽恒0=无垂直风
+    envU.uBreezeWind = {env_.breezeWindX, 0.0f, env_.breezeWindZ, 0};
+    // 声浪风力: directWind + clothWind (同上3D语义, Z=深处)
+    envU.uAirwaveWind = {env_.airwaveWindX, 0.0f, env_.airwaveWindZ, 0};
     // per-type 风力系数: [type*2]=breeze, [type*2+1]=airwave (GL 2types/vec4同字节)
     for (int i = 0; i < 17; i++) {
         envU.uTypeWindScale[i * 2]     = typeNormalWind_[i][2]; // breezeScale

@@ -50,8 +50,8 @@ cbuffer Env : register(b0) {
     float4 uTypePhysics[17]; // x=gravity y=bounce z=windFactor w=turbFactor
     float4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     float4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
-    float4 uBreezeWind; // 微风风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
-    float4 uAirwaveWind; // 声浪风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
+    float4 uBreezeWind; // 微风风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫)
+    float4 uAirwaveWind; // 声浪风力 xyz (x=右, z=画面深处; 3D水平风#11549; 雨/云雾免疫)
     float4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     float4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
     float4 uMouseRadiusScale; // x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
