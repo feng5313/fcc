@@ -1,15 +1,17 @@
         if(type==2u && fvidx==9){
-            // === 肥皂泡 (#2439并入轻飘物家族v9): 风力/速度驱动椭球变形 + 表面行波 ===
+            // === 肥皂泡 (#2439并入轻飘物家族v9): 风力/速度驱动变形 + 表面行波 ===
             // vfxC=风力变形灵敏度(面板); vfxA虹彩强度/vfxB透明度由PS消费
+            // #2481: 速度门槛250px/s — 缓降(~70)/湍流飘摆(<250)表面张力恒球体, 仅强风/高速气流拉伸(受风变形)。
+
             float sens = clamp(uTypeVfx[2].z, 0.0, 1.0);
             float2 wTot = uGlobalWind.xy + uEnvWindExt.xy;
             float wLen = length(wTot);
             float wStr = clamp(wLen / 60.0, 0.0, 1.0);
             float vSpd = length(pVel);
-            float vStr = clamp(vSpd / 300.0, 0.0, 1.0);
+            float vStr = clamp((vSpd - 250.0) / 450.0, 0.0, 1.0);
             float def = clamp(max(wStr, vStr * 0.8) * sens * 1.33, 0.0, 1.0);
             // 变形方向: 高速飞行时速度方向优先, 否则风向
-            float2 ddef = (vSpd > 100.0 && length(pVel.xy) > 1e-5) ? normalize(pVel.xy)
+            float2 ddef = (vSpd > 250.0 && length(pVel.xy) > 1e-5) ? normalize(pVel.xy)
                     : ((wLen > 1e-5) ? normalize(wTot) : float2(1.0, 0.0));
             float2 perp = float2(-ddef.y, ddef.x);
             float sA = 1.0 + 0.38 * def, sB = 1.0 - 0.20 * def;
