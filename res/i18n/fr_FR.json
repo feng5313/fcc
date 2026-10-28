@@ -1617,7 +1617,6 @@
     "解析失败": "Échec de l'analyse",
     "导入完成 — 预设按钮已加入列表": "Import terminé — bouton de préréglage ajouté à la liste",
     "预设名": "Nom du préréglage",
-    "模型 (选择一个或多个, 加入该类型的变体)": "Modèles (sélectionnez un ou plusieurs ; ajoutés comme variantes)",
     "骨骼动画": "Animation squelettique",
     "无动画": "Sans animation",
     "默认动画=首个clip(导入自动播放); 无动画=静态bind pose": "Animation par défaut = premier clip (lecture auto à l'import) ; Aucune animation = pose de repos statique",
@@ -1630,6 +1629,8 @@
     "clip": "clip",
     "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Couleur par defaut si desactive. Ignore pour modeles aleatoires (sauf types importes)",
     "骨骼动画 (可多选)": "Animation squelettique (multi-selection)",
-    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Selection multiple de clips; le premier selectionne = lecture auto a l'import; aucun = pose statique"
+    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Selection multiple de clips; le premier selectionne = lecture auto a l'import; aucun = pose statique",
+    "合并###impmerge": "Fusionner",
+    "合并=所选模型拼为一个mesh导入(跨材质自动图集)\n骨骼动画合并后不可用, 将以静态导入": "Fusionner = combiner les modèles sélectionnés en un seul mesh\n(atlas automatique inter-matériaux). Animation squelettique\nindisponible en mode fusionné ; import statique."
   }
 }

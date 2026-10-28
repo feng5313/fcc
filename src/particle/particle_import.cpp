@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../hot_reload.h"
+#include "../log.h"               // dbgPrint (直调注册失败诊断)
 #include "../fbx_scene_cache.h"   // fbxSceneCacheLoad(与fbx.mesh_groups共用缓存)
 #include "../i18n.h"              // _(key) 六语言词条 (#11502)
 #include "../viewer.h"            // g_viewer.showToast (导入完成toast, 风主令15:27)
@@ -110,7 +111,8 @@ struct ImportState {
     bool hasSkin = false;                 // 场景含蒙皮/骨骼(动画选择器门槛)
     // 骨骼动画多选掩码(bit i=clip i; 0=无动画; 最低置位=自动播放clip)
     uint64_t animSelMask = 0;
-    char typeName[96] = {};               // 预设名(=lua注册名sanitizeIdent后)
+    bool mergeMesh = false;                // #2432风主令: 合并所选模型为单mesh导入
+    char typeName[96] = {};               // 预设名(=注册名sanitizeIdent后)
 };
 ImportState s_wiz;
 
@@ -312,143 +314,195 @@ static void dialogThread() {
     s_wiz.dialogRunning = false;
 }
 
-// ── lua注册脚本生成 (fitLength=鱼群基准自动, max_tris=0, skeletal按选择) ──
-static std::string buildLuaScript() {
-    std::string ident = sanitizeIdent(s_wiz.typeName);
-    std::string dir = fs::u8path(s_wiz.pathUtf8).parent_path().u8string();
-    bool skeletal = s_wiz.animSelMask != 0;   // 0=无动画(静态bind pose); 非零=骨骼(最低位clip自动播)
-    std::string items;
-    int nSel = 0;
-    for (const auto &mo : s_wiz.models) {
-        if (!mo.sel) continue;
-        char buf[512];
-        std::string nm = luaSafe(mo.name);
-        const char *nl = (nSel % 2 == 1) ? "\n" : "";
-        snprintf(buf, sizeof(buf), "    { model = %d, name = [[%s]] },%s",
-                 mo.idx, nm.c_str(), nl);
-        items += buf;
-        nSel++;
-    }
-    char head[8192];   // 模板+items(≤16项)全长~3KB — 旧2048实测截断致lua语法错(#2432风主#11500)
-    int hlen = snprintf(head, sizeof(head),
-        "-- ============================================================================\n"
-        "-- particle-import-%s.lua — 导入3D模型粒子类型 (特效面板\"导入\"自动生成)\n"
-        "-- 模型: %s\n"
-        "-- 本脚本是该类型的唯一注册源: 启动自动加载; 编辑保存后自动热重载\n"
-        "-- (改 density/fitLength 等参数即刻生效并重建模型)。预设列表按钮按名\n"
-        "-- (NAME)绑定本类型 — hidden=true 不进类型按钮区。\n"
-        "-- ============================================================================\n"
-        "local NAME = [[%s]]\n"
-        "local PATH = [[%s]]\n"
-        "local TEXDIR = [[%s]]\n"
-        "local CFG = {\n"
-        "  density = %.3f,      -- 水中密度g/cm³(0=禁用; <1上浮 =1悬浮 >1下沉)\n"
-        "  size = %.1f,         -- 默认粒子大小\n"
-        "  life = %.1f,         -- 寿命秒(30顶格=无限常驻)\n"
-        "  fitLength = %.3f,    -- 鱼群内嵌统一缩放基准(#11494, 导入自动)\n"
-        "  maxTris = %d,        -- 面数上限(0=全量不限制)\n"
-        "  skeletal = %s,       -- 骨骼动画(true=默认clip自动播; false=静态)\n"
-        "  yawQuarters = 0,     -- 朝向(0-3 ×90°)\n"
-        "  items = {\n%s\n  },\n"
-        "}\n"
-        "local TAG = [[import:%s]]\n"
-        "\n"
-        "local function applyOnce()\n"
-        "  local r = fcc.rpc(\"particle\", \"register_type\", {\n"
-        "    name = NAME, behavior = 18,   -- 18=静态mesh域(通用3D模型渲染)\n"
-        "    variants = #CFG.items, density = CFG.density, size = CFG.size,\n"
-        "    hidden = true,     -- 预设列表入口(#11494); 不进类型按钮区\n"
-        "    panel = { { param = \"vfxA\", label = [[%s]], min = 0.05, max = 20.0,\n"
-        "      fmt = \"%%.2f g/cm³\", default = CFG.density,\n"
-        "      tip = [[水中密度(浮力交互): <1上浮 =1悬浮 >1下沉; 拖动即时生效]] } },\n"
-        "    defaults = {\n"
-        "      life = CFG.life,   -- 寿命(30顶格=无限常驻; 否则n秒消亡)\n"
-        "      speed = 0,         -- 初速0(重力/受风保持自然默认: 掉落+漂移)\n"
-        "    },\n"
-        "    count = 30, light_roll = 90, light_pitch = 15, _caller = TAG })\n"
-        "  if type(r) ~= \"table\" or not r.ok then\n"
-        "    print(\"[\" .. TAG .. \"] register_type: \" .. tostring(r and r.error))\n"
-        "    return false end\n"
-        "  local ty = r.type\n"
-        "  for i, it in ipairs(CFG.items) do\n"
-        "    fcc.rpc(\"particle\", \"register_variant\", {\n"
-        "      type = ty,   -- slot缺省=段内自动顺序分配(动态类型绝对槽位免猜)\n"
-        "      id = \"%s_\" .. i, cn = it.name, en = it.name })\n"
-        "  end\n"
-        "  local items = {}\n"
-        "  for i, it in ipairs(CFG.items) do\n"
-        "    items[#items + 1] = { model = it.model, variant = i - 1 } end\n"
-        "  local m = fcc.rpc(\"particle\", \"model_to_particle\", {\n"
-        "    path = PATH, type = ty, items = items,\n"
-        "    fitLength = CFG.fitLength, max_tris = CFG.maxTris,\n"
-        "    skeletal = CFG.skeletal,\n"
-        "    yawQuarters = CFG.yawQuarters, tex_dirs = { TEXDIR } })\n"
-        "  if type(m) ~= \"table\" or not m.ok then\n"
-        "    print(\"[\" .. TAG .. \"] model_to_particle: \" .. tostring(m and m.error))\n"
-        "    return false end\n"
-        "  _G[TAG .. \".TYPE\"] = ty\n"
-        "  print(\"[\" .. TAG .. \"] 注册完成 type=\" .. ty .. \" 变体\" .. #items)\n"
-        "  return true\n"
-        "end\n"
-        "\n"
-        "-- 幂等重试(register_type同名幂等; 粒子/GL未就绪自动重试)\n"
-        "local KEY = \"__IMP_%s\"\n"
-        "local gen = (_G[KEY] or 0) + 1\n"
-        "_G[KEY] = gen\n"
-        "local applied = false\n"
-        "local function tryApply()\n"
-        "  local ok, r = pcall(applyOnce)\n"
-        "  applied = ok and r == true\n"
-        "end\n"
-        "tryApply()\n"
-        "if not applied then\n"
-        "  local n = 0\n"
-        "  fcc.on_update(function()\n"
-        "    if _G[KEY] ~= gen or applied then return end\n"
-        "    n = n + 1\n"
-        "    if n > 600 then return end\n"
-        "    tryApply()\n"
-        "    if applied then print(\"[\" .. TAG .. \"] 延迟就绪: 注册完成\")\n"
-        "    elseif n == 600 then print(\"[\" .. TAG .. \"] 重试达上限放弃\") end\n"
-        "  end)\n"
-        "end\n",
-        ident.c_str(), luaSafe(s_wiz.pathUtf8).c_str(), luaSafe(s_wiz.typeName).c_str(),
-        luaSafe(s_wiz.pathUtf8).c_str(), luaSafe(dir).c_str(),
-        kDefDensity, kDefSize, kDefLife,
-        kFishBaselineFitLength, 0, skeletal ? "true" : "false",
-        items.c_str(), ident.c_str(), kDensityLabel,
-        ident.c_str(), ident.c_str());
-    if (hlen < 0 || hlen >= (int)sizeof(head)) return "";   // 截断防御(超长键名/路径)
-    std::string body = head;
-    body +=
-        "\n"
-        "-- ============================================================================\n"
-        "-- ★ 行为/交互脚本区 — 自由编辑, 保存后自动热重载生效\n"
-        "-- 类型id: local ty = _G[[import:" + ident + ".TYPE]] (注册完成后有效)\n"
-        "-- 能力速查:\n"
-        "--   fcc.rpc('particle','emitters.add',{type=ty,rate=10,max=100})  新建发射器\n"
-        "--   fcc.rpc('particle','emitters.update',{id=N,emitRate=20,...})  调整发射器\n"
-        "--   fcc.rpc('particle','spawn_batch',{items={x,y,z,size,vx,vy,vz,\n"
-        "--       life,type,variant,emitter,tag,pin,hue,light,0,fx1..fx4}})   定点出生\n"
-        "--   fcc.rpc('particle','dump_particles',{type=ty})                 读取粒子流\n"
-        "--   fcc.rpc('particle','kill_type',{type=ty})                      清场\n"
-        "--   fcc.rpc('particle','set_params',{type=ty,variant=v,...})       变体参数\n"
-        "--   fcc.rpc('particle','model_to_particle',{...})                  重建模型\n"
-        "--   fcc.on_update(function(t) ... end)                             每帧回调\n"
-        "-- 示例1: 周期性在画面中下部喷发3颗(取消注释启用)\n"
-        "-- local acc = 0\n"
-        "-- fcc.on_update(function(t)\n"
-        "--   local ty = _G[[import:" + ident + ".TYPE]]\n"
-        "--   if not ty then return end\n"
-        "--   acc = acc + t\n"
-        "--   if acc > 3 then acc = 0\n"
-        "--     fcc.rpc('particle','spawn_batch',{items={\n"
-        "--       0,-200,0, 60, 0,20,0, 15, ty, 0, -1,0, 0,-1,0.5,0, 0,0,0,0 }})\n"
-        "--   end\n"
-        "-- end)\n"
-        "-- ============================================================================\n";
-    return body;
+// ── #2432风主令16:04: 导入=C++直调注册管线(不生成lua); lua指定归面板 ──
+// 持久化: exe旁particle-imports.json (启动重放; 旧lua导入记录不受影响)
+struct ImportRecord {
+    std::string ident;         // 注册名(sanitizeIdent)
+    std::string presetName;    // 预设显示名
+    std::string path;          // 模型文件路径
+    float density = kDefDensity;
+    bool merge = false;                      // 合并为单mesh(跨组图集)
+    std::vector<std::pair<int, std::string>> items;  // (model序号, 变体显示名)
+    uint64_t animMask = 0;                   // 骨骼动画多选(合并时强制0)
+    // 运行时字段(不持久化): 启动重放单次启动/预设按钮已建
+    bool started = false;
+    bool presetAdded = false;
+};
+std::vector<ImportRecord> s_imports;
+std::mutex s_importsMtx;                     // JSON读写+向导线程
+
+static fs::path importsJsonPath() {
+    return fs::u8path(impExeDirUtf8()) / "particle-imports.json";
 }
+
+// 读盘填充s_imports(静默: 无文件=空表); 返回是否有条目
+static bool loadImportsJson() {
+    std::error_code ec;
+    fs::path p = importsJsonPath();
+    if (!fs::exists(p, ec)) return false;
+    FILE *fp = _wfopen(p.wstring().c_str(), L"rb");
+    if (!fp) return false;
+    std::string content;
+    {
+        char buf[4096];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) content.append(buf, n);
+    }
+    fclose(fp);
+    try {
+        auto j = nlohmann::json::parse(content);
+        for (auto &e : j.value("imports", nlohmann::json::array())) {
+            ImportRecord r;
+            r.ident = e.value("ident", "");
+            r.presetName = e.value("preset", "");
+            r.path = e.value("path", "");
+            r.density = e.value("density", kDefDensity);
+            r.merge = e.value("merge", false);
+            r.animMask = e.value("animMask", 0ull);
+            for (auto &it : e.value("items", nlohmann::json::array()))
+                r.items.push_back({it.value("model", -1),
+                                   it.value("name", "")});
+            if (!r.ident.empty() && !r.path.empty() && !r.items.empty())
+                s_imports.push_back(std::move(r));
+        }
+    } catch (...) { return !s_imports.empty(); }
+    return !s_imports.empty();
+}
+
+static void saveImportsJson() {
+    nlohmann::json j = {{"imports", nlohmann::json::array()}};
+    for (const auto &r : s_imports) {
+        nlohmann::json e = {
+            {"ident", r.ident},   {"preset", r.presetName},
+            {"path", r.path},     {"density", r.density},
+            {"merge", r.merge},   {"animMask", r.animMask},
+            {"items", nlohmann::json::array()}};
+        for (const auto &it : r.items)
+            e["items"].push_back({{"model", it.first}, {"name", it.second}});
+        j["imports"].push_back(std::move(e));
+    }
+    std::string s = j.dump(2);
+    FILE *fp = _wfopen(importsJsonPath().wstring().c_str(), L"wb");
+    if (!fp) return;
+    fwrite(s.data(), 1, s.size(), fp);
+    fclose(fp);
+}
+
+// C++直调注册三连(与旧lua applyOnce同序列; rpcParticle并发安全+owner
+// 路由内置)。not ready类错误=可重试, 硬错误=放弃。线程: 后台工作线程。
+static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
+    err.clear();
+    nlohmann::json out;
+    nlohmann::json rt = {
+        {"name", rec.ident},
+        {"behavior", 18},   // 18=静态mesh域(通用3D模型渲染)
+        {"variants", (int)(rec.merge ? 1 : rec.items.size())},
+        {"density", rec.density},
+        {"size", kDefSize},
+        {"hidden", true},   // 预设列表入口; 不进类型按钮区
+        {"panel", nlohmann::json::array({nlohmann::json{
+            {"param", "vfxA"}, {"label", kDensityLabel},
+            {"min", 0.05}, {"max", 20.0},
+            {"fmt", "%.2f g/cm³"}, {"default", rec.density},
+            {"tip", "水中密度(浮力交互): <1上浮 =1悬浮 >1下沉; 拖动即时生效"}}})},
+        {"defaults", nlohmann::json{{"life", kDefLife}, {"speed", 0}}},
+        {"count", 30}, {"light_roll", 90}, {"light_pitch", 15},
+        {"_caller", "importjson:" + rec.ident}};
+    fccrpc::rpcParticle("register_type", rt, out);
+    if (!out.value("ok", false)) {
+        err = out.value("error", std::string("register_type failed"));
+        return false;
+    }
+    int ty = out.value("type", -1);
+    for (size_t i = 0; i < rec.items.size(); ++i) {
+        nlohmann::json rv = {{"type", ty},
+                             {"id", rec.ident + "_" + std::to_string(i + 1)},
+                             {"cn", rec.items[i].second},
+                             {"en", rec.items[i].second}};
+        fccrpc::rpcParticle("register_variant", rv, out);
+        if (!out.value("ok", false)) {
+            err = out.value("error", std::string("register_variant failed"));
+            return false;
+        }
+    }
+    std::string dir = fs::u8path(rec.path).parent_path().u8string();
+    nlohmann::json mtp = {
+        {"path", rec.path}, {"type", ty},
+        {"fitLength", kFishBaselineFitLength}, {"max_tris", 0},
+        {"skeletal", rec.animMask != 0},   // 合并强制静态(调用方保证mask=0)
+        {"yawQuarters", 0},
+        {"tex_dirs", nlohmann::json::array({dir})},
+        {"items", nlohmann::json::array()}};
+    if (rec.merge) {
+        mtp["merge"] = true;
+        mtp["items"].push_back({{"model", rec.items[0].first}, {"variant", 0}});
+        for (size_t i = 1; i < rec.items.size(); ++i)
+            mtp["items"].push_back({{"model", rec.items[i].first},
+                                    {"variant", (int)i}});
+    } else {
+        for (size_t i = 0; i < rec.items.size(); ++i)
+            mtp["items"].push_back({{"model", rec.items[i].first},
+                                    {"variant", (int)i}});
+    }
+    fccrpc::rpcParticle("model_to_particle", mtp, out);
+    if (!out.value("ok", false)) {
+        err = out.value("error", std::string("model_to_particle failed"));
+        return false;
+    }
+    return true;
+}
+
+// 幂等重试环(粒子/owner未就绪=按旧lua语义0.5s重试, 上限60s)
+static void importRetryLoop(ImportRecord rec) {
+    std::string err;
+    for (int i = 0; i < 120; ++i) {
+        if (runImportRegistration(rec, err)) return;   // 成功
+        bool retryable = err.find("not ready") != std::string::npos ||
+                         err.find("retry") != std::string::npos ||
+                         err.find("relayout") != std::string::npos;
+        if (!retryable) break;
+        Sleep(500);
+    }
+    dbgPrint("[particle_import] 直调注册失败 %s: %s\n",
+             rec.ident.c_str(), err.c_str());
+}
+
+// 启动重放+预设按钮派生(向导渲染每帧驱动; 面板关闭也要跑)
+static void tickImports() {
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        std::lock_guard<std::mutex> lk(s_importsMtx);
+        loadImportsJson();   // 无文件=空表(静默)
+    }
+    bool dirty = false;
+    {
+        std::lock_guard<std::mutex> lk(s_importsMtx);
+        for (auto &r : s_imports) {
+            if (!r.started) {   // 启动重放单次launch(后台幂等重试环)
+                r.started = true;
+                ImportRecord copy = r;
+                std::thread(importRetryLoop, copy).detach();
+                continue;
+            }
+            if (r.presetAdded) continue;
+            int ty = ParticleRegistry::instance().typeByName(r.ident);
+            if (ty < 0) continue;             // 后台重试窗口内
+            r.presetAdded = true;
+            if (!g_particleUI) continue;
+            ParticleSettings s{};             // 与旧lua流程同构(面板可调, 预设携带)
+            s.selectedType = ty;
+            s.selectedTypeName = r.ident;
+            s.paramSize = kDefSize;
+            s.paramLife = kDefLife;
+            s.vfxA = r.density;
+            if (g_particleUI->addImportedPreset(r.presetName.c_str(), s) >= 0)
+                dirty = true;
+        }
+    }
+    if (dirty) settingsSave();
+}
+
 
 // ── 密度活接持久化防抖: pending静默>1.2s → 重写CFG density行 + 装载 ──
 static void flushDensityPending() {
@@ -469,6 +523,14 @@ static void flushDensityPending() {
         }
     }
     if (path.empty()) return;
+    // #2432直调导入类型: key="json:<ident>" → 更新JSON条目(setDensity已即时生效)
+    if (path.compare(0, 5, "json:") == 0) {
+        std::string idn = path.substr(5);
+        std::lock_guard<std::mutex> lk(s_importsMtx);
+        for (auto &r : s_imports)
+            if (r.ident == idn) { r.density = rho; saveImportsJson(); break; }
+        return;
+    }
     std::error_code ec;
     FILE *fp = _wfopen(fs::u8path(path).wstring().c_str(), L"rb");
     if (!fp) return;
@@ -529,23 +591,41 @@ static fs::path importLuaPathForTypeName(const std::string &typeName) {
 
 }  // namespace
 
+// 每帧tick入口(renderUI顶部调用, 面板早退前) — 密度防抖持久化 +
+// 预设派生(旧lua/直调两体系) + 直调导入启动重放
+void importFrameTick() {
+    flushDensityPending();
+    tickPendingPreset();
+    tickImports();
+}
+
 void importDensityChanged(const std::string &typeName, float density) {
     // 即时活接: registry setDensity (物理uTypeDensityArr版本驱动缓存刷新)
     auto &reg = ParticleRegistry::instance();
     int ty = reg.typeByName(typeName);
     if (ty >= 0)
         reg.setDensity(ty, density);
-    // 持久化: 按约定路径找生成脚本 → pending防抖重写CFG+热重载
-    fs::path p = importLuaPathForTypeName(typeName);
-    if (!p.empty()) {
+    // 持久化分流: 直调导入类型(JSON条目s_imports匹配)优先; 旧lua源按约定
+    // 路径找生成脚本 → pending防抖重写CFG+热重载 (#2432风主令16:04)
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lk(s_importsMtx);
+        std::string idn = sanitizeIdent(typeName);
+        for (const auto &r : s_imports)
+            if (r.ident == idn) { key = "json:" + r.ident; break; }
+    }
+    if (key.empty()) {
+        fs::path p = importLuaPathForTypeName(typeName);
+        if (!p.empty()) key = p.u8string();
+    }
+    if (!key.empty()) {
         std::lock_guard<std::mutex> lk(s_densMtx);
-        s_densPending[p.u8string()] = {density, (double)clock() / CLOCKS_PER_SEC};
+        s_densPending[key] = {density, (double)clock() / CLOCKS_PER_SEC};
     }
 }
 
-// ── 向导弹窗渲染(特效编辑面板每帧调用) ──
+// ── 向导弹窗渲染(特效编辑面板每帧调用; tick归importFrameTick) ──
 void drawImportWizard() {
-    tickPendingPreset();   // 每帧驱动(注册就绪→预设列表按钮)
     if (!s_wiz.open.load()) return;
     if (!ImGui::IsPopupOpen("###importwiz")) ImGui::OpenPopup("###importwiz");
     int ph = s_wiz.phase.load();
@@ -579,14 +659,22 @@ void drawImportWizard() {
         ImGui::TextDisabled("%s", s_wiz.pathUtf8.c_str());
         ImGui::Separator();
 
-        ImGui::TextUnformatted(TR("模型 (选择一个或多个, 加入该类型的变体)"));
-        ImGui::SameLine();
         // 全选/反选 (风主令 15:24)
         if (ImGui::Button(TR("全选###impall")))
             for (auto &m : s_wiz.models) m.sel = true;
         ImGui::SameLine();
         if (ImGui::Button(TR("反选###impinv")))
             for (auto &m : s_wiz.models) m.sel = !m.sel;
+        ImGui::SameLine();
+        // #2432风主令16:04: 合并勾选 — 所选模型合并为一个mesh导入(图集+UV
+        // 重映射); 勾选时骨骼动画禁用(多骨架蒙皮无法合并, 强制静态)
+        int selNow = 0;
+        for (auto &m : s_wiz.models) if (m.sel) selNow++;
+        ImGui::BeginDisabled(selNow < 2);
+        ImGui::Checkbox(TR("合并###impmerge"), &s_wiz.mergeMesh);
+        ImGui::EndDisabled();
+        if (s_wiz.mergeMesh && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", TR("合并=所选模型拼为一个mesh导入(跨材质自动图集)\n骨骼动画合并后不可用, 将以静态导入"));
         float listH = ImGui::GetContentRegionAvail().y - 210.0f;   // 预留动画列表+按钮行
         if (listH < 240.0f) listH = 240.0f;
         ImGui::BeginChild("###impmodels", ImVec2(0, listH), ImGuiChildFlags_Borders);
@@ -617,6 +705,8 @@ void drawImportWizard() {
 
         ImGui::Separator();
         // ── 骨骼动画多选列表 (#11494+风主令15:24): 全选/反选按钮; 最低置位clip=自动播放 ──
+        // #2432: 合并模式下禁用(多骨架蒙皮无法合并→强制静态)
+        if (s_wiz.mergeMesh) ImGui::BeginDisabled();
         if (!s_wiz.clips.empty()) {
             size_t nClip = std::min<size_t>(s_wiz.clips.size(), 64);
             const uint64_t allMask = (nClip >= 64) ? ~0ull : ((1ull << nClip) - 1);
@@ -648,42 +738,43 @@ void drawImportWizard() {
         } else {
             ImGui::TextDisabled("%s", TR("骨骼动画: 无 (场景无动画clip)"));
         }
+        if (s_wiz.mergeMesh) ImGui::EndDisabled();
 
         ImGui::Separator();
         bool canImport = selCount > 0 && s_wiz.typeName[0] != '\0';
         if (!canImport) ImGui::BeginDisabled();
         if (ImGui::Button((std::string(TR("导入")) + "###impgo").c_str(),
                           ImVec2(120, 0))) {
-            fs::path dir = luaScriptDir();
-            std::string ident = sanitizeIdent(s_wiz.typeName);
-            if (dir.empty()) {
-                s_wiz.err = "lua script dir not found";
-                s_wiz.phase = 3;
-            } else {
-                fs::path scriptPath = dir / ("particle-import-" + ident + ".lua");
-                std::string code = buildLuaScript();
-                FILE *fp = _wfopen(scriptPath.wstring().c_str(), L"wb");
-                if (fp) {
-                    fwrite(code.data(), 1, code.size(), fp);
-                    fclose(fp);
-                    // 即时装载(注册管线在lua worker执行, 幂等重试); 预设轮询创建
-                    hotreload::loadLuaScript("import", scriptPath.u8string());
-                    s_pending = PendingPreset{};
-                    s_pending.active = true;
-                    s_pending.ident = ident;
-                    s_pending.presetName = std::string(s_wiz.typeName);
-                    // 风主令15:27: 导入完成直接关向导+toast提示(不留提示窗)
-                    g_viewer.showToast(std::string(TR("导入完成 — 预设按钮已加入列表")) +
-                                           ": " + s_pending.presetName,
-                                       3.5, kToastColReloadOk);
-                    s_wiz.open = false;
-                    s_wiz.phase = 0;
-                    ImGui::CloseCurrentPopup();
-                } else {
-                    s_wiz.err = "write failed: " + scriptPath.u8string();
-                    s_wiz.phase = 3;
-                }
+            // #2432风主令16:04: C++直调注册管线(不生成lua) — JSON持久化+
+            // 后台线程幂等重试(粒子/owner就绪窗口); 预设按钮tick派生
+            ImportRecord rec;
+            rec.ident = sanitizeIdent(s_wiz.typeName);
+            rec.presetName = std::string(s_wiz.typeName);
+            rec.path = s_wiz.pathUtf8;
+            rec.density = kDefDensity;
+            rec.merge = s_wiz.mergeMesh && selCount > 1;
+            for (auto &m : s_wiz.models)
+                if (m.sel) rec.items.push_back({m.idx, m.name});
+            rec.animMask = rec.merge ? 0 : s_wiz.animSelMask;  // 合并=静态
+            {
+                std::lock_guard<std::mutex> lk(s_importsMtx);
+                bool rep = false;
+                for (auto &r : s_imports)
+                    if (r.ident == rec.ident) { r.items = rec.items;
+                        r.path = rec.path; r.presetName = rec.presetName;
+                        r.merge = rec.merge; r.animMask = rec.animMask;
+                        rep = true; break; }
+                if (!rep) s_imports.push_back(rec);
+                saveImportsJson();
             }
+            std::thread(importRetryLoop, rec).detach();
+            // 风主令15:27: 导入完成直接关向导+toast提示(不留提示窗)
+            g_viewer.showToast(std::string(TR("导入完成 — 预设按钮已加入列表")) +
+                                   ": " + rec.presetName,
+                               3.5, kToastColReloadOk);
+            s_wiz.open = false;
+            s_wiz.phase = 0;
+            ImGui::CloseCurrentPopup();
         }
         if (!canImport) ImGui::EndDisabled();
         ImGui::SameLine();

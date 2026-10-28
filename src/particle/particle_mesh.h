@@ -160,6 +160,14 @@ struct FbxMeshVarSpec {
     // 材质无贴图(纯baseColorFactor纯色)时该组顶点UV取0.5(1x1纯色槽中心)。
     static const int kAnyMat = -2;
     int matIdx = kAnyMat;
+    // #2432(风主令): 合并导入 — 多组并集聚合为一个mesh(单变体)。
+    // mergeGroups非空时优先于 texture/matIdx/meshIdx: 每项=贴图名或
+    // kSolidKeyPrefix纯色键(与model_to_particle groups口径一致)。
+    // uvRects与mergeGroups同序: 每组UV重映射子矩形(x,y,w,h归一化图集域;
+    // 组内UV先fract再乘加)。纯色组顶点UV恒0.5 → 重映射后=纯色块中心,
+    // 合成图集给纯色组分配实心色块即自动正确。空uvRects=不重映射。
+    std::vector<std::string> mergeGroups;
+    std::vector<std::array<float, 4>> uvRects;
 };
 struct FbxMeshVarResult {
     int variant = -1;

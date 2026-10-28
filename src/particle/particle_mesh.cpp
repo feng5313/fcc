@@ -2067,12 +2067,55 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
         }
         // 定位部件集: 按材质贴图名聚合 或 按材质索引聚合(纯色组) 或 指定单部件
         std::vector<const fbx::FbxMesh*> parts;
+        // #2432合并: 每part归属组索引/纯色标志(与parts并行; 非merge时-1/统一)
+        std::vector<int> partGroup;
+        std::vector<char> partSolid;
         // uvTile解码需该变体贴图原生尺寸(瓦片/tex比值逐贴图不同)
         int texW = 0, texH = 0;
         // 纯色材质组(材质无贴图) → 顶点UV取1x1纯色槽中心0.5: 模型常为常量UV,
         // 落在纹素边界会采到邻居槽黑边(查看器fbx_player同源做法)。
         bool solidUv = false;
-        if (!spec.texture.empty()) {
+        // #2432纯色键前缀(与registry kSolidKeyPrefix同值; 本地定义避免反向include)
+        static const char kSolidPre[] = "@mat:";
+        if (!spec.mergeGroups.empty()) {
+            // 合并导入: 多组并集(贴图名/@mat:N)聚合为单mesh; UV按uvRects
+            // 重映射进图集子矩形(solidUv部件的0.5→rect中心自动正确)。
+            if (spec.mergeGroups.size() != spec.uvRects.size() &&
+                !spec.uvRects.empty())
+                return false;
+            for (const auto& m : scene.meshes) {
+                if (m.vertexCount < 3) continue;
+                int ti = (m.material >= 0 &&
+                          m.material < (int)scene.materials.size())
+                             ? scene.materials[m.material].texture : -1;
+                std::string tn = (ti >= 0 && ti < (int)scene.textures.size())
+                                     ? scene.textures[ti].name
+                                     : std::string();
+                if (!tn.empty()) {
+                    for (size_t gi = 0; gi < spec.mergeGroups.size(); ++gi)
+                        if (spec.mergeGroups[gi] == tn) {
+                            parts.push_back(&m);
+                            partGroup.push_back((int)gi);
+                            partSolid.push_back(0);
+                            break;
+                        }
+                } else {
+                    for (size_t gi = 0; gi < spec.mergeGroups.size(); ++gi) {
+                        const std::string& g = spec.mergeGroups[gi];
+                        if (g.compare(0, sizeof(kSolidPre) - 1, kSolidPre) != 0)
+                            continue;
+                        int mi = atoi(g.c_str() + sizeof(kSolidPre) - 1);
+                        if (mi == m.material) {
+                            parts.push_back(&m);
+                            partGroup.push_back((int)gi);
+                            partSolid.push_back(1);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (parts.empty()) return false;
+        } else if (!spec.texture.empty()) {
             for (const auto& m : scene.meshes) {
                 int ti = (m.material >= 0 && m.material < (int)scene.materials.size())
                              ? scene.materials[m.material].texture : -1;
@@ -2247,7 +2290,10 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                     pmx[c] = std::max(pmx[c], *vals[c]);
                 }
                 float uu = src.uv[i*2], vv = src.uv[i*2+1];
-                if (solidUv) {
+                const bool solidPt = partSolid.empty()
+                                         ? solidUv
+                                         : partSolid[pi] != 0;
+                if (solidPt) {
                     uu = 0.5f;   // 纯色1x1槽中心(查看器同源)
                     vv = 0.5f;
                 } else if (!p.uvRaw) {
@@ -2264,6 +2310,13 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                         vv -= std::floor(vv);
                     }
                     uu += p.uvBodyU;
+                }
+                // #2432合并: UV重映射进图集子矩形(fract折回 — 合并图集下
+                // tile域语义自然退化为[0,1]域; 纯色0.5→子块中心)
+                if (!spec.uvRects.empty()) {
+                    const auto& r = spec.uvRects[partGroup[pi]];
+                    uu = r[0] + (uu - std::floor(uu)) * r[2];
+                    vv = r[1] + (vv - std::floor(vv)) * r[3];
                 }
                 // uvRaw: UV完全原样保留(fbx原始tile域值, 如v∈[1,1.5])。
                 // 唯一事实源=fbx数据; 采样语义由各渲染端按自己的贴图上传方式

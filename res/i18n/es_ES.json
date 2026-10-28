@@ -1617,7 +1617,6 @@
     "解析失败": "Error de análisis",
     "导入完成 — 预设按钮已加入列表": "Importación completada: el botón de preset se añadió a la lista",
     "预设名": "Nombre del preset",
-    "模型 (选择一个或多个, 加入该类型的变体)": "Modelos (seleccione uno o varios; se añaden como variantes del tipo)",
     "骨骼动画": "Animación esquelética",
     "无动画": "Sin animacion",
     "默认动画=首个clip(导入自动播放); 无动画=静态bind pose": "Animación predeterminada = primer clip (reproducción automática); Sin animación = pose bind estática",
@@ -1630,6 +1629,8 @@
     "clip": "clip",
     "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Color predeterminado al desactivar. Ignorado en modelos aleatorios (excepto tipos importados)",
     "骨骼动画 (可多选)": "Animacion osea (multiseleccion)",
-    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Seleccion multiple de clips; el primero seleccionado = reproduccion automatica al importar; ninguno = pose estatica"
+    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Seleccion multiple de clips; el primero seleccionado = reproduccion automatica al importar; ninguno = pose estatica",
+    "合并###impmerge": "Fusionar",
+    "合并=所选模型拼为一个mesh导入(跨材质自动图集)\n骨骼动画合并后不可用, 将以静态导入": "Fusionar = combinar los modelos seleccionados en una malla\n(atlas automático entre materiales). La animación esquelética\nno está disponible al fusionar; importado como estático."
   }
 }

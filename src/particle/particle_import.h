@@ -29,6 +29,10 @@ void openImportFileDialog();
 // 导入向导弹窗渲染 — 特效编辑面板每帧调用(无活动导入时零开销)
 void drawImportWizard();
 
+// 导入体系每帧tick — 启动重放直调导入(particle-imports.json) + 预设按钮
+// 派生 + 密度防抖持久化。renderUI早退前调用(面板关闭时启动重放也必须跑)。
+void importFrameTick();
+
 // 面板密度滑条改动活接 (#2432需求2): 即时 ParticleRegistry::setDensity +
 // 按约定路径 lua/particle-import-<sanitizeIdent(typeName)>.lua 回写CFG行,
 // 防抖热重载持久化。由 particle_ui regPanel 渲染循环在滑条变化时调用。
