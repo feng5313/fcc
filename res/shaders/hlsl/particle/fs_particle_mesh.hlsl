@@ -1297,7 +1297,13 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     // vRim掠射角因子与光照参数无关, vLight=0时vRim>0 → 边缘残亮;
     // rim受vLight门控(光照全关→全黑, 同鱼分支lightGate语义)
     float litGateG = smoothstep(0.0, 0.06, vLight);
-    if(vAtlasColor!=0){ col=albedo*(vLight+vRim*litGateG)*1.15; }
+    // #2432风主令: 各向异性/法线贴图启用时升级PBR着色(鱼/昆虫同源pbrShadeMesh,
+    // 导入模型与叶瓣mesh通用); 未启用时保持原简单光照路径零变化
+    if(vEmNormal.x > 0.5 || vEmAniso.w > 0.001){
+        col = pbrShadeMesh(albedo, uv, vSeed, 30.0, 1.0, 0.55, 0.02, 1.0)
+              * uWeatherLight;
+    }
+    else if(vAtlasColor!=0){ col=albedo*(vLight+vRim*litGateG)*1.15; }
     else{ float tl=dot(tc.rgb,float3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=lerp(col,tc.rgb*vColor.rgb*2.0,0.3); }
     col*=uWeatherLight; // 叶/瓣/纸片受光×昼夜/天气光照 (#10077; vGlow发光豁免)
     if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}

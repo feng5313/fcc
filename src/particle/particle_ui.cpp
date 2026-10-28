@@ -14,6 +14,7 @@
 #include "insect_config.h" // InsectConfigManager
 #include "log.h"
 #include "particle_collision.h"
+#include "particle_import.h"      // #2432需求2: 导入向导(按钮+弹窗)
 #include "particle_mesh.h"
 #include "particle_registry.h"    // lua注册变体名/动态域(面板联动)
 #include "platform_time.h"       // platformGetTime (R3d分段插桩)
@@ -1612,6 +1613,19 @@ int ParticleUI::saveCustomPreset(const char *name) {
   return cp.settings.preset;
 }
 
+// #2432需求2: 导入向导专用 — 按显式settings追加预设(非面板捕获)。
+// renderUI(owner线程)经importTick调用; settings.selectedTypeName按名绑定
+// 动态类型, settingsSave()持久化(settings_ui序列化链L2038)。返回presetId。
+int ParticleUI::addImportedPreset(const char *name, const ParticleSettings &s) {
+  CustomPreset cp;
+  cp.name = (name && *name) ? name : _(u8"导入模型");
+  cp.settings = s;
+  cp.settings.preset =
+      (int)PresetEffect::CustomPresetBase + (int)customPresets_.size();
+  customPresets_.push_back(cp);
+  return cp.settings.preset;
+}
+
 void ParticleUI::renamePreset(int presetId, const std::string &newName) {
   if (presetId >= (int)PresetEffect::CustomPresetBase) {
     int idx = presetId - (int)PresetEffect::CustomPresetBase;
@@ -2472,6 +2486,10 @@ void ParticleUI::renderUI() {
         rebuildCurrentSlotEmitter(); // 有数据即激活 (#10227)
         g_overlay.save(g_overlay.currentImage);
       }
+      ImGui::SameLine();
+      // #2432需求2: 导入外部fbx/glb模型为新粒子类型(向导→动态注册)
+      if (ImGui::Button(TI(u8"导入", "##importfirst").c_str()))
+        particles::openImportFileDialog();
     } else {
       // 下拉选择框 — 只显示粒子名, 去掉"配置 n: "前缀
       char slotLabel[256];
@@ -2568,8 +2586,15 @@ void ParticleUI::renderUI() {
         }
         g_overlay.save(g_overlay.currentImage);
       }
+      ImGui::SameLine();
+      // #2432需求2: 导入外部fbx/glb模型为新粒子类型(向导→动态注册)
+      if (ImGui::Button(TI(u8"导入", "##importslot").c_str()))
+        particles::openImportFileDialog();
     }
   }
+
+  // #2432需求2: 导入向导弹窗(文件解析/参数确认/脚本生成装载)
+  particles::drawImportWizard();
 
   ImGui::Separator();
   // 自定义预设按钮 (带改名和删除按钮)
@@ -3632,12 +3657,24 @@ void ParticleUI::renderUI() {
               }
               if (!val) continue;
               const char* fmt = pp.fmt.empty() ? "%.3f" : pp.fmt.c_str();
-              if (pSliderFloat(TI(pp.label.c_str(), id).c_str(), val,
-                               pp.minV, pp.maxV, fmt))
+              bool slidChanged = pSliderFloat(TI(pp.label.c_str(), id).c_str(),
+                                              val, pp.minV, pp.maxV, fmt);
+              if (slidChanged)
                 anyVfxChanged = true;
               if (pSliderWasHovered() && !pp.tip.empty())
                 ImGui::SetTooltip("%s", _(pp.tip.c_str()));
               *val = std::clamp(*val, pp.minV, pp.maxV);
+              // #2432需求2(#11494): 导入类型密度滑条活接 — label约定匹配
+              // (生成脚本panel声明同源): 即时ParticleRegistry::setDensity
+              // (物理uTypeDensityArr版本驱动缓存刷新) + 回写脚本CFG防抖热重载。
+              if (slidChanged &&
+                  selectedType_ >= (int)ParticleType::Count &&
+                  isImportDensityLabel(pp.label)) {
+                const auto *tm =
+                    ParticleRegistry::instance().getTypeMeta(selectedType_);
+                if (tm)
+                  importDensityChanged(tm->name, *val);
+              }
               // 动态类型
               // vfxC滑条拖动时同步mouseAttract_(与内置鱼群同语义) —
               // 否则mouseAttract_停留声明默认值, 用户拉正滑条
@@ -3791,15 +3828,21 @@ void ParticleUI::renderUI() {
     // v45: 自定义颜色 — 随机模型禁用开关, 不显示多余文字
     ImGui::Separator();
     const bool randomModel = (paramTexIdx_ == 0);
+    // #2432风主令: 动态注册类型(导入3D模型)随机模式也允许自定义颜色 —
+    // 整组变体统一染色(mesh FS 贴图乘vColor; 纯色材质组=本色不受影响)
+    const bool dynImportType =
+        selectedType_ >= (int)ParticleType::Count && selectedType_ < kMaxParticleTypes &&
+        ParticleRegistry::instance().getTypeMeta(selectedType_) != nullptr;
     // 昆虫: INI中color_enabled=true的变体强制启用自定义颜色
     bool forceInsectColor = false;
     if (!randomModel && (ParticleType)selectedType_ == ParticleType::Insect) {
       forceInsectColor = InsectConfigManager::instance().get(paramTexIdx_ - 1).colorEnabled;
     }
-    bool colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
+    bool colorEnabled = (useCustomColor_ || forceInsectColor) &&
+                        (!randomModel || dynImportType);
     ImGui::BeginDisabled(isRipple);
-    // v45: 随机模型时禁用颜色开关
-    if (randomModel)
+    // v45: 随机模型时禁用颜色开关(导入模型类型除外)
+    if (randomModel && !dynImportType)
       ImGui::BeginDisabled();
     if (ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(),
                         &useCustomColor_)) {
@@ -3811,12 +3854,13 @@ void ParticleUI::renderUI() {
         paramAlpha_ = defaultAlphaOf(selectedType_, paramTexIdx_);
       // 开关当帧重算 — 推送块/色块UI即时反映新状态(否则取消勾选帧
       // 仍按旧值写用户色/alpha, 勾选帧仍写-1哨兵, 各滞后一帧)
-      colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
+      colorEnabled = (useCustomColor_ || forceInsectColor) &&
+                     (!randomModel || dynImportType);
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s",
-                        _(u8"关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"));
-    if (randomModel)
+                        _(u8"关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)"));
+    if (randomModel && !dynImportType)
       ImGui::EndDisabled();
     // v45: 颜色选择器仅在启用时显示 (无多余文字标签)
     if (colorEnabled) {
@@ -5405,7 +5449,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       }
     }
   }
-  if (!insectForceColor && (e.textureIndex < 0 || !s.useCustomColor)) {
+  // #2432风主令: 动态注册类型(导入模型)随机模式也允许整组自定义染色
+  // (mesh FS 贴图乘vColor; 纯色材质组=本色不受影响)
+  const bool dynImportType2 =
+      selType >= (int)ParticleType::Count && selType < kMaxParticleTypes &&
+      ParticleRegistry::instance().getTypeMeta(selType) != nullptr;
+  if (!insectForceColor && !dynImportType2 &&
+      (e.textureIndex < 0 || !s.useCustomColor)) {
     e.colorHue = -1.0f;
     e.colorSaturation = -1.0f;
     e.colorLightness = -1.0f;

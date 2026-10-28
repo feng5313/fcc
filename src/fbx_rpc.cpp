@@ -132,38 +132,9 @@ bool rpcFbx(const char* op, const json& args, json& out) {
         fbxSceneCachePut(path, scene);
         json models = json::array();
         int mi = -1;
-        for (size_t i = 0; i < scene->meshes.size(); ++i) {
-            const auto& m = scene->meshes[i];
-            std::string tn;
-            if (m.material >= 0 &&
-                m.material < (int)scene->materials.size()) {
-                int ti = scene->materials[m.material].texture;
-                if (ti >= 0 && ti < (int)scene->textures.size())
-                    tn = scene->textures[ti].name;
-            }
-            if (tn.empty()) continue;
-            if (models.empty() ||
-                models.back()["tex"] != tn) {
-                json g;
-                g["model"] = ++mi;
-                g["tex"] = tn;
-                for (const auto& t : scene->textures)
-                    if (t.name == tn) { g["w"] = t.w; g["h"] = t.h; break; }
-                g["name"] = (m.node >= 0 && m.node < (int)scene->nodes.size())
-                                ? scene->nodes[m.node].name
-                                : std::string();
-                g["nparts"] = 0;
-                g["nverts"] = 0;
-                g["tris"] = 0;
-                g["bounds"] = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
-                models.push_back(std::move(g));
-            }
-            json& g = models.back();
-            g["nparts"] = g["nparts"].get<int>() + 1;
-            g["nverts"] = g["nverts"].get<int>() + (int)m.vertexCount;
-            g["tris"] = g["tris"].get<int>() + (int)(m.vertexCount / 3);
-            auto& b = g["bounds"];
-            if (!m.px.empty())
+        auto addBounds = [](json& g, const fbx::FbxMesh& m) {
+            if (!m.px.empty()) {
+                auto& b = g["bounds"];
                 for (size_t vi = 0; vi + 2 < m.px.size(); vi += 3) {
                     fbxm::Vec3 p = fbxm::mat4TransformPoint(
                         m.geometryToWorld, {m.px[vi], m.py[vi], m.pz[vi]});
@@ -174,6 +145,75 @@ bool rpcFbx(const char* op, const json& args, json& out) {
                     b[4] = std::max(b[4].get<float>(), p.y);
                     b[5] = std::max(b[5].get<float>(), p.z);
                 }
+            }
+        };
+        auto newGroup = [&](const std::string& tn, int matIdx,
+                            const fbx::FbxMesh& m) -> json& {
+            json g;
+            g["model"] = ++mi;
+            g["tex"] = tn;
+            g["mat"] = matIdx;                        // 材质索引(纯色组寻址)
+            g["solid"] = (matIdx >= 0 && tn.empty()); // 纯色材质组(无贴图)
+            if (matIdx >= 0 && tn.empty()) {
+                const auto& mt = scene->materials[matIdx];
+                g["base_color"] = {mt.baseColor[0], mt.baseColor[1],
+                                   mt.baseColor[2], mt.baseColor[3]};
+            }
+            for (const auto& t : scene->textures)
+                if (!tn.empty() && t.name == tn) { g["w"] = t.w; g["h"] = t.h; break; }
+            if (!g.contains("w")) { g["w"] = 0; g["h"] = 0; }
+            g["name"] = (m.node >= 0 && m.node < (int)scene->nodes.size())
+                            ? scene->nodes[m.node].name
+                            : std::string();
+            g["nparts"] = 0;
+            g["nverts"] = 0;
+            g["tris"] = 0;
+            g["bounds"] = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+            models.push_back(std::move(g));
+            return models.back();
+        };
+        // 1) 贴图组(mesh序, 连续同名聚合 — 序号语义向后兼容)
+        for (size_t i = 0; i < scene->meshes.size(); ++i) {
+            const auto& m = scene->meshes[i];
+            std::string tn;
+            if (m.material >= 0 &&
+                m.material < (int)scene->materials.size()) {
+                int ti = scene->materials[m.material].texture;
+                if (ti >= 0 && ti < (int)scene->textures.size())
+                    tn = scene->textures[ti].name;
+            }
+            if (tn.empty()) continue;
+            if (models.empty() || models.back()["tex"] != tn)
+                newGroup(tn, m.material, m);
+            json& g = models.back();
+            g["nparts"] = g["nparts"].get<int>() + 1;
+            g["nverts"] = g["nverts"].get<int>() + (int)m.vertexCount;
+            g["tris"] = g["tris"].get<int>() + (int)(m.vertexCount / 3);
+            addBounds(g, m);
+        }
+        // 2) 纯色材质组(材质无贴图, 仅baseColorFactor)追加在后(#2432风主#11500);
+        //    与m2p groups同口径, model序号一致。无材质mesh不入组。
+        {
+            std::map<int, size_t> solidIdx;   // 材质索引 → models下标
+            for (size_t i = 0; i < scene->meshes.size(); ++i) {
+                const auto& m = scene->meshes[i];
+                if (m.material < 0 ||
+                    m.material >= (int)scene->materials.size()) continue;
+                int ti = scene->materials[m.material].texture;
+                if (ti >= 0 && ti < (int)scene->textures.size() &&
+                    !scene->textures[ti].name.empty()) continue;  // 已入贴图组
+                if (m.vertexCount < 3) continue;
+                auto si = solidIdx.find(m.material);
+                if (si == solidIdx.end()) {
+                    json& g = newGroup(std::string(), m.material, m);
+                    si = solidIdx.emplace(m.material, models.size() - 1).first;
+                }
+                json& g = models[si->second];
+                g["nparts"] = g["nparts"].get<int>() + 1;
+                g["nverts"] = g["nverts"].get<int>() + (int)m.vertexCount;
+                g["tris"] = g["tris"].get<int>() + (int)(m.vertexCount / 3);
+                addBounds(g, m);
+            }
         }
         out["ok"] = true;
         out["models"] = std::move(models);

@@ -2392,7 +2392,12 @@ void ParticleSystem::uploadEmitterData() {
             if ((int)ParticleType::Leaf <= bevL &&
                 bevL <= (int)ParticleType::Paper)
                 g.windEnv[3] = (float)em.emitPositionMode; // 叶族出生区域模式转发
-            else
+            else if (bevL >= (int)ParticleType::Count) {
+                // #2432 动态域(18+, 导入模型): w=per-emitter质量(面板"质量"
+                // 滑条) — 星尘开关对这些域无意义, 槽位安全复用; b2按域18块消费
+                g.windEnv[3] = (em.massOverride > -999.0f) ? em.massOverride
+                                                           : 1.0f;
+            } else
                 g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // w=星尘开关
         }
 

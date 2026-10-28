@@ -2065,10 +2065,13 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
             }
             continue;
         }
-        // 定位部件集: 按材质贴图名聚合 或 指定单部件
+        // 定位部件集: 按材质贴图名聚合 或 按材质索引聚合(纯色组) 或 指定单部件
         std::vector<const fbx::FbxMesh*> parts;
         // uvTile解码需该变体贴图原生尺寸(瓦片/tex比值逐贴图不同)
         int texW = 0, texH = 0;
+        // 纯色材质组(材质无贴图) → 顶点UV取1x1纯色槽中心0.5: 模型常为常量UV,
+        // 落在纹素边界会采到邻居槽黑边(查看器fbx_player同源做法)。
+        bool solidUv = false;
         if (!spec.texture.empty()) {
             for (const auto& m : scene.meshes) {
                 int ti = (m.material >= 0 && m.material < (int)scene.materials.size())
@@ -2082,6 +2085,20 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                     }
                 }
             }
+            if (parts.empty()) return false;
+        } else if (spec.matIdx >= -1) {
+            // 材质聚合组(含无材质mesh组matIdx=-1, 反照率默认灰由调用方供应)
+            int ti = -1;
+            if (spec.matIdx >= 0 && spec.matIdx < (int)scene.materials.size())
+                ti = scene.materials[spec.matIdx].texture;
+            if (ti >= 0 && ti < (int)scene.textures.size()) {
+                texW = scene.textures[ti].w;
+                texH = scene.textures[ti].h;
+            } else {
+                solidUv = true;
+            }
+            for (const auto& m : scene.meshes)
+                if (m.material == spec.matIdx && m.vertexCount >= 3) parts.push_back(&m);
             if (parts.empty()) return false;
         } else if (spec.meshIdx >= 0 &&
                    spec.meshIdx < (int)scene.meshes.size()) {
@@ -2230,7 +2247,10 @@ bool buildFbxVariants(const fbx::FbxSceneData& scene,
                     pmx[c] = std::max(pmx[c], *vals[c]);
                 }
                 float uu = src.uv[i*2], vv = src.uv[i*2+1];
-                if (!p.uvRaw) {
+                if (solidUv) {
+                    uu = 0.5f;   // 纯色1x1槽中心(查看器同源)
+                    vv = 0.5f;
+                } else if (!p.uvRaw) {
                     // 非uvRaw(内置鱼群皮肤图等"v=0=图顶"瓦片约定素材):
                     // 显式uvTile声明按 fract(uv×tile/tex) 解码;
                     // 否则uvWrap按整图fract。

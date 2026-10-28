@@ -2222,6 +2222,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         struct Served {
             int variant = 0;
             int model = -1;
+            int matIdx = -1;              // >=0 = 无贴图材质组(纯色, 贴图步骤生成1x1)
             std::string texOverride;
             std::string texName;
             bool meshHit = false;
@@ -2286,20 +2287,37 @@ bool rpcParticle(const char* op, const json& args, json& out) {
 
         // 7) miss项: groups解析texName + buildFbxVariants + 写mesh缓存
         if (scene) {
-            // 模型枚举: 按材质贴图名分组(与fbx.model_list同构)
-            std::vector<std::pair<std::string, int>> groups;
+            // 模型枚举: 按材质贴图名分组(与fbx.model_list同构) — **贴图组在前**
+            // (序号语义向后兼容, 鱼群lua的model序号不变); 无贴图材质(纯
+            // baseColorFactor纯色)按材质聚合**追加在后**(合成键kSolidKeyPrefix,
+            // 查看器fbx_player同源: 1x1 baseColor槽)。
+            struct Grp { std::string key; int meshIdx; int matIdx; };
+            std::vector<Grp> groups;
             for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
                 const auto& m = scene->meshes[mi];
-                std::string tn;
-                if (m.material >= 0 &&
-                    m.material < (int)scene->materials.size()) {
-                    int ti = scene->materials[m.material].texture;
-                    if (ti >= 0 && ti < (int)scene->textures.size())
-                        tn = scene->textures[ti].name;
-                }
-                if (tn.empty()) continue;
-                if (groups.empty() || groups.back().first != tn)
-                    groups.push_back({tn, (int)mi});
+                if (m.material < 0 ||
+                    m.material >= (int)scene->materials.size()) continue;
+                int ti = scene->materials[m.material].texture;
+                if (ti < 0 || ti >= (int)scene->textures.size() ||
+                    scene->textures[ti].name.empty()) continue;
+                const std::string& tn = scene->textures[ti].name;
+                if (groups.empty() || groups.back().key != tn)
+                    groups.push_back({tn, (int)mi, -2});
+            }
+            std::map<int, size_t> solidMap;      // 材质索引 → groups下标
+            for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+                const auto& m = scene->meshes[mi];
+                if (m.material < 0 ||
+                    m.material >= (int)scene->materials.size()) continue;
+                int ti = scene->materials[m.material].texture;
+                if (ti >= 0 && ti < (int)scene->textures.size() &&
+                    !scene->textures[ti].name.empty()) continue;   // 已入贴图组
+                if (m.vertexCount < 3) continue;
+                if (solidMap.count(m.material)) continue;
+                char kb[32];
+                snprintf(kb, sizeof kb, "%s%d", kSolidKeyPrefix, m.material);
+                groups.push_back({kb, (int)mi, m.material});
+                solidMap.emplace(m.material, groups.size() - 1);
             }
             std::vector<FbxMeshVarSpec> specs;
             std::vector<size_t> specItem;       // spec→served下标
@@ -2314,14 +2332,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                             std::to_string((int)groups.size() - 1) + ")";
                         return true;
                     }
-                    s.texName = groups[s.model].first;
+                    s.texName = groups[s.model].key;
+                    s.matIdx = groups[s.model].matIdx;   // -2=贴图组; >=0=纯色材质组
                 } else {
                     s.texName = s.texOverride;
                 }
                 FbxMeshVarSpec sp;
                 sp.variant = s.variant;
                 sp.meshIdx = -1;
-                sp.texture = s.texName;
+                sp.texture = (s.matIdx >= 0) ? "" : s.texName;
+                sp.matIdx = s.matIdx;   // >=0按材质聚合(纯色组); kAnyMat按贴图名
                 specs.push_back(std::move(sp));
                 specItem.push_back(i);
             }
@@ -2366,6 +2386,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::string hardErr;
         for (size_t i = 0; i < served.size(); ++i) {
             Served& s = served[i];
+            // 缓存命中项未经groups解析 → 从合成键还原纯色材质索引(#2432)
+            if (s.matIdx < 0) {
+                const std::string pre(kSolidKeyPrefix);
+                if (s.texName.size() > pre.size() &&
+                    s.texName.compare(0, pre.size(), pre) == 0)
+                    s.matIdx = atoi(s.texName.c_str() + pre.size());
+            }
             json o3 = json::object();
             o3["variant"] = s.variant;
             if (s.texName.empty()) {
@@ -2385,28 +2412,46 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                                      td);
                 if (!hit) {
                     if (!ensureScene()) return true;
-                    // 主干回退解析(#1939): m2p缓存bake的贴图名扩展名可能与
-                    // 现目录实际文件不同(png→jpg改名), 主干一致即同一贴图
-                    const fbx::FbxTexture* tex =
-                        resolveSceneTexture(*scene, s.texName);
-                    if (!tex || tex->w <= 0 || tex->h <= 0 ||
-                        tex->rgba.empty()) {
-                        o3["error"] = "model_to_particle: texture not found: " +
-                                      s.texName;
-                        if (hardErr.empty())
-                            hardErr = "model_to_particle: texture not found: " +
-                                      s.texName;
-                        texOk = false;
-                        texCacheByName[s.texName] = M2pTexData{};
-                        texOuts.push_back(std::move(o3));
-                        continue;
+                    const fbx::FbxMaterial* fm =
+                        (s.matIdx >= 0 && s.matIdx < (int)scene->materials.size())
+                            ? &scene->materials[s.matIdx] : nullptr;
+                    if (fm) {
+                        // 纯色材质组 → 1x1 baseColor(查看器fbx_player同源量化;
+                        // atlas格式UNORM直存 → 材质因子语义不变形)
+                        auto q8 = [](float v) {
+                            float c = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+                            return (uint32_t)(c * 255.f + 0.5f);
+                        };
+                        td.name = s.texName;
+                        td.w = td.h = 1;
+                        td.rgba.push_back(q8(fm->baseColor[0]) |
+                                          (q8(fm->baseColor[1]) << 8) |
+                                          (q8(fm->baseColor[2]) << 16) |
+                                          (q8(fm->baseColor[3]) << 24));
+                    } else {
+                        // 主干回退解析(#1939): m2p缓存bake的贴图名扩展名可能与
+                        // 现目录实际文件不同(png→jpg改名), 主干一致即同一贴图
+                        const fbx::FbxTexture* tex =
+                            resolveSceneTexture(*scene, s.texName);
+                        if (!tex || tex->w <= 0 || tex->h <= 0 ||
+                            tex->rgba.empty()) {
+                            o3["error"] = "model_to_particle: texture not found: " +
+                                          s.texName;
+                            if (hardErr.empty())
+                                hardErr = "model_to_particle: texture not found: " +
+                                          s.texName;
+                            texOk = false;
+                            texCacheByName[s.texName] = M2pTexData{};
+                            texOuts.push_back(std::move(o3));
+                            continue;
+                        }
+                        td.name = tex->name;
+                        td.w = tex->w;
+                        td.h = tex->h;
+                        td.rgba.assign(tex->rgba.begin(),
+                                       tex->rgba.begin() +
+                                           (size_t)tex->w * (size_t)tex->h);
                     }
-                    td.name = tex->name;
-                    td.w = tex->w;
-                    td.h = tex->h;
-                    td.rgba.assign(tex->rgba.begin(),
-                                   tex->rgba.begin() +
-                                       (size_t)tex->w * (size_t)tex->h);
                     if (cacheOn)
                         m2pSaveTex(m2pTexFp(path, fSize, fMtime, s.texName,
                                             texDirs, keysSig, dilate), td);

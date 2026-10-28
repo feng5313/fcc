@@ -106,6 +106,18 @@
     uint tIdx = min(type, 16u);
     if(type==17u) tIdx = 17u;   // #2434 泡泡: uTypeMass扁平[20]槽17合法(CPU default mass -0.25可读)
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
+    // #2432 导入模型域(18): 标准重力+per-emitter质量(面板"质量"滑条 —
+    // CPU uploadEmitterData windEnv.w=massOverride; >0下落 <0上升 0漂浮,
+    // 与内置类型质量语义完全一致; 无归属回退默认1.0)
+    if(type==18u){
+        gravity = 980.0;
+        turbFactor = 1.0;
+        int emId18 = int(p.extra.y);
+        if(emId18 >= 0 && emId18 < uEmitterWindCount)
+            baseMass = emitters[emId18].windEnv.w;
+        else
+            baseMass = 1.0;
+    }
     // 流光(type4)变体分化 — 质量/重力/阻力 per-variant:
     //   v5萤火虫: mass0漂浮; v6熔滴/v8流星: 正重力下坠; 其余: 流光默认浮力上升
     // 流星(sv8)质量3.0 — 致密陨石必须正质量下坠, 绝不允许负质量上升!

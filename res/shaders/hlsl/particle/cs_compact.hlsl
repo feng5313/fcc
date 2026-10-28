@@ -41,10 +41,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // t6鱼群走mesh pass (vs_particle.glsl已把t6从billboard剔除, 留bb会两头落空→鱼不可见)
     // 动态类型: 按行为域查表分类 — 动态注册类型(register_type
     // behavior=X)自动进入X的pass列表(mesh/billboard/hail/fish), 零硬编码
-    // 17=静态mesh域(自注册模型): 合并mesh pass, 无家族形变/无视角旋转
+    // ⚠17/18=域id与particle_system.h强耦合: 17=泡泡(内置, mesh quad),
+    // 18=静态mesh域(kBehaviorStaticMesh=ParticleType::Count; Bubble加入后
+    // Count 17→18, 此处旧17即静态域残留 — 内置再增类须同步+1!)
     uint ta = min(t, 63u);
     uint tDom = uBehaviorAlias[ta >> 2][ta & 3];
-    if (tDom==0u||tDom==1u||tDom==2u||tDom==3u||tDom==5u||tDom==6u||tDom==8u||tDom==11u||tDom==12u||tDom==16u||tDom==17u) {
+    if (tDom==0u||tDom==1u||tDom==2u||tDom==3u||tDom==5u||tDom==6u||tDom==8u||tDom==11u||tDom==12u||tDom==16u||tDom==17u||tDom==18u) {
         uint slot;
         InterlockedAdd(aliveCounter[0].meshAlive, 1u, slot);
         meshIdx[slot] = idx;

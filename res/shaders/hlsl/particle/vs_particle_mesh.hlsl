@@ -478,9 +478,10 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             }
             // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
             camPitchAng=(t<0.5)?lerp(1.5708,0.0,t*2.0):lerp(0.0,-1.5708,(t-0.5)*2.0);
-            // 17=静态mesh域(register_type behavior=Count): 恒平视θ=0 —
-            // pos锚定屏幕平面+mesh/法线零旋转, 家族A环绕相机/视角滑条无效
-            if(thDomVa == 17u) camPitchAng = 0.0;
+            // 17=泡泡(内置mesh quad); 18=静态mesh域(kBehaviorStaticMesh
+            // =ParticleType::Count, Bubble加入后自17漂移至18 ⚠内置增类须同步):
+            // 恒平视θ=0 — pos锚定屏幕平面+mesh/法线零旋转, 家族A环绕相机/视角滑条无效
+            if(thDomVa == 17u || thDomVa == 18u) camPitchAng = 0.0;
             float ca=cos(camPitchAng), sa=sin(camPitchAng);
             // === 鱼=真3D环绕相机(刚体一致) ===
             // 鱼世界系=水面xy+z水深(内置鱼群锚90°系) — 全鱼(含动态
@@ -791,11 +792,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     float3x3 mx=float3x3(1,0,0, 0,cp,-sp, 0,sp,cp);  // Rx(pitch) ≡GLSL
     float3x3 mz=float3x3(cr,-sr,0, sr,cr,0, 0,0,1);  // Rz(roll) ≡GLSL
     float3 rp; float3 rn; float3 rtan; float3 rbit; float3 rnr;
-    // 静态mesh域(behavior=17): 轨道相机姿态 — fx通道(extra2.xy)=(yaw,pitch),
-    // 3D模型查看器注入; view=Ry(yaw)·Rx(pitch) 双自由度(通用Rz·Rx链绕Z自旋
-    // 无法表示水平环绕, 见vs_bird_b heading块同构推导)。粒子roll/pitch槽
-    // 出生恒0且钉住无物理更新 — 姿态唯一事实源=fx。
-    bool meshDom17 = (uBehaviorAlias(min((uint)ti, 63u)) == 17u);
+    // 静态mesh域(behavior=17泡泡/18自注册模型): 轨道相机姿态 — fx通道
+    // (extra2.xy)=(yaw,pitch), 3D模型查看器注入; view=Ry(yaw)·Rx(pitch)
+    // 双自由度(通用Rz·Rx链绕Z自旋无法表示水平环绕, 见vs_bird_b heading块
+    // 同构推导)。粒子roll/pitch槽出生恒0且钉住无物理更新 — 姿态唯一事实源=fx。
+    // (18=kBehaviorStaticMesh=ParticleType::Count, Bubble加入后自17漂移 ⚠耦合)
+    uint bDomMP = uBehaviorAlias(min((uint)ti, 63u));
+    bool meshDom17 = (bDomMP == 17u || bDomMP == 18u);
     if(flakeBB){
         // billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
         // 改屏幕平面内自旋(Rz) — CS积分的roll速率即flake飘落打转, 恒面向相机。
@@ -870,12 +873,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     //   俯视(+90°): +Y(背/翅法线)→+Z(朝相机) → 看到背部; 仰视(-90°)看到腹部
     // 正确性: rp/rn/rtan/rbit全部用同一旋转矩阵, 保持空间一致性
     // flake billboard 跳过camPitch — quad恒面向相机(俯/仰视角下仍正对镜头)
-    // mesh视图角: 默认=camPitchAng; 静态mesh域(17)=0正对屏幕 —
+    // mesh视图角: 默认=camPitchAng; 静态mesh域(17泡泡/18自注册模型)=0正对屏幕 —
     // 正交投影(persp=1)语义=mesh投影位置/尺寸严格等于世界坐标:
     // 旋转mesh会使投影尺寸≠size(立方体转24°垂直投影2.63×size>2×size
     // =相邻方块重叠), 破坏"钉平面"契约。面间明暗由FS光照/注入承担
     float meshViewAng = camPitchAng;
-    if(uBehaviorAlias(min((uint)ti, 63u)) == 17u) meshViewAng = 0.0;
+    if(uBehaviorAlias(min((uint)ti, 63u)) == 17u
+       || uBehaviorAlias(min((uint)ti, 63u)) == 18u) meshViewAng = 0.0;
     if(!flakeBB){
         float cca=cos(meshViewAng), csa=sin(meshViewAng);
         // 位置
@@ -1079,8 +1083,10 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         vLocalPos = viewPos;
         // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
         float persp = focalLen / viewZ;
-        // 静态mesh域(17): 正交投影 — 位置/尺寸严格等于世界坐标(钉平面语义)
-        if(uBehaviorAlias(min((uint)ti, 63u)) == 17u){
+        // 静态mesh域(17泡泡/18自注册模型): 正交投影 — 位置/尺寸严格等于
+        // 世界坐标(钉平面语义)
+        if(uBehaviorAlias(min((uint)ti, 63u)) == 17u
+           || uBehaviorAlias(min((uint)ti, 63u)) == 18u){
             persp = 1.0;
             vNearFade = 1.0;
         }

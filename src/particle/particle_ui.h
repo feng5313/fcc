@@ -266,6 +266,9 @@ public:
   // === 自定义预设管理 ===
   // 保存当前参数为自定义预设, 返回分配的presetId (100+index)
   int saveCustomPreset(const char *name);
+  // 导入向导专用 (#2432需求2/#11494): 按显式settings追加预设(非面板捕获),
+  // settings.selectedTypeName按名绑定动态类型; 返回presetId(100+index)
+  int addImportedPreset(const char *name, const ParticleSettings &s);
   // 重命名预设 (presetId: 内置0-8, 自定义100+index)
   void renamePreset(int presetId, const std::string &newName);
   // 删除预设 (presetId: 内置0-8重置为默认名, 自定义100+index从列表移除)

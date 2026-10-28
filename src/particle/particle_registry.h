@@ -277,6 +277,11 @@ private:
 // 与 particle_textures.h TEX_* 常量严格一致 — VS/CS uTexBase[17] 单源
 int particleTypeTexBase(int type);
 
+// 纯色材质组(材质无贴图, 仅baseColorFactor)的合成键前缀 — model_list/m2p/导入
+// 向导共用同一分组寻址(#2432): 键=<前缀><材质索引>, 反照率=1x1 baseColor槽
+// (查看器fbx_player同源语义)。真实贴图名不会以此开头。
+inline constexpr const char* kSolidKeyPrefix = "@mat:";
+
 } // namespace particles
 
 // rpc 域入口(定义在 particle_registry.cpp; 由 fcc_rpc.cpp 调用)

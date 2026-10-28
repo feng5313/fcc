@@ -703,13 +703,16 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
                    : (pt==2u) ? 9.0
                    : (pt==7u) ? 1.0 : (pt==17u) ? 1.0 : 10.0;
-    // 动态注册变体扩域 — uTypeVariantCount=registry注册数(≥内置),
-    // Lua注册的新变体可被随机发射选中
-    // 按原始类型id取域(动态类型=注册变体数)
+    // 动态注册变体域 — uTypeVariantCount=registry注册数(variantDomainCount:
+    // 内置≥硬编码默认, 动态=实注册数), Lua注册的新变体可被随机发射选中
+    // 按原始类型id取域。#2432: 动态类型(id≥内置18=ParticleType::Count)
+    // 域=实注册数取替硬编码默认10 — 上方默认会随机到未分配槽位(垃圾贴图
+    // =emitter出生粒子不可见); 内置类型仍为扩域只增不减(默认域语义不变)
     {
         int dvcIdx = min(int(ptOrig), 63);
         int dvc = uTypeVariantCount[dvcIdx >> 2][dvcIdx & 3];
-        if (dvc > int(numVariants)) numVariants = float(dvc);
+        if (ptOrig >= 18u) numVariants = max(float(dvc), 1.0);
+        else if (dvc > int(numVariants)) numVariants = float(dvc);
     }
     // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
     // 不再在shader中硬编码, 避免删/增粒子类型时遗漏

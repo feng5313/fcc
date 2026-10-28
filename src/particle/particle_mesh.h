@@ -155,6 +155,11 @@ struct FbxMeshVarSpec {
     bool placeholder = false;     // true=3顶点占位(渲染不采样的群槽)
     int meshIdx = -1;             // 指定单部件; -1=按texture名聚合
     std::string texture;          // 材质贴图名(短文件名, 同 fbx mesh_groups)
+    // 按材质索引聚合(查看器fbx_player材质组同源语义): >=-1生效(-1=无材质mesh组,
+    // 反照率取默认灰), kAnyMat=-2=不用。优先级 texture > matIdx > meshIdx。
+    // 材质无贴图(纯baseColorFactor纯色)时该组顶点UV取0.5(1x1纯色槽中心)。
+    static const int kAnyMat = -2;
+    int matIdx = kAnyMat;
 };
 struct FbxMeshVarResult {
     int variant = -1;
