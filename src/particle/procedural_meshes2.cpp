@@ -153,27 +153,34 @@ static void vaneBarb(ParticleMesh& m, float ax, float ay, float side, float len,
 }
 
 // ----------------------------------------------------------------------------
-// 3D波浪绒丝 — 从附着点沿(A与轴夹角, az绕轴方位角)出发的摆动细丝
-// droop=梢部下弯量, wave=三维不规则摆幅(蓬松感), v0/vSpan=UV高度域
+// 椭球端点绒丝(#2439R3 风主: 绒区呈椭球/绒球状而非片状) — 绒丝从轴anchor
+// 伸向椭球表面随机点(均匀球面采样→全向3D蓬松), 路径perlin波动=杂乱,
+// jit=长度/波动抖动(0.5~1.2), 梢部回缩=长短不一
 // ----------------------------------------------------------------------------
-static void filamentBarb(ParticleMesh& m, const float anchor[3],
-                         float A, float az, float len, const float hw[4],
-                         float droop, float wave, ptex::PerlinNoise2D& pn, float poff,
-                         float v0, float vSpan) {
+static void filamentEllipsoid(ParticleMesh& m, const float anchor[3],
+                              float cx, float cy, float cz,
+                              float rx, float ry, float rz,
+                              const float hw[4], float jit,
+                              ptex::PerlinNoise2D& pn, float poff,
+                              float v0, float vSpan) {
+    float n1 = pn.noise(poff, 1.7f);                // [-1,1] 均匀球面采样
+    float n2 = pn.noise(poff + 3.9f, 5.1f);
+    float th = acosf(clampf01(n1));
+    float ph = n2 * PI;
+    float dx = sinf(th) * cosf(ph), dy = cosf(th), dz = sinf(th) * sinf(ph);
+    float tx = cx + rx * dx, ty = cy + ry * dy, tz = cz + rz * dz;
     float pts[4][3];
-    float x = anchor[0], y = anchor[1], z = anchor[2];
-    float step = len / 3.0f;
     for (int i = 0; i < 4; i++) {
         float s = (float)i / 3.0f;
-        float Ai = A + droop * s * s;               // 梢部与轴夹角增大=下弯
-        float dx = sinf(Ai) * cosf(az), dy = cosf(Ai) * (1.0f - s * 0.30f),
-              dz = sinf(Ai) * sinf(az);
-        // 波浪: 横向perlin + z向sway(3D蓬松关键)
-        pts[i][0] = x + pn.noise(poff, s * 2.9f) * wave * s;
-        pts[i][1] = y;
-        pts[i][2] = z + pn.noise(poff + 5.3f, s * 2.9f) * wave * s;
-        if (i < 3) { x += dx * step; y += dy * step; z += dz * step; }
+        float wx = pn.noise(poff + 11.3f, s * 2.9f) * 0.10f * s * jit;
+        float wz = pn.noise(poff + 17.9f, s * 2.9f) * 0.10f * s * jit;
+        pts[i][0] = anchor[0] + (tx - anchor[0]) * s + wx;
+        pts[i][1] = anchor[1] + (ty - anchor[1]) * s;
+        pts[i][2] = anchor[2] + (tz - anchor[2]) * s + wz;
     }
+    float retract = 0.72f + 0.26f * clampf01(jit);  // 长短不一
+    for (int k = 0; k < 3; k++)
+        pts[3][k] = anchor[k] + (pts[3][k] - anchor[k]) * retract;
     stripPath4(m, pts, hw, 0.02f, v0, 1.0f, v0 + vSpan);
 }
 
@@ -199,28 +206,25 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
     float centerY = 0.5f;
 
     if (kind == 0) {
-        // ---- 绒羽: 细弯丝状轴 + 全周分布波浪绒丝(参考图: 上2/3蓬松团) ----
+        // ---- 绒羽(#2439R3 风主: 椭球状非片状): 绒丝伸向椭球表面随机点
+        //      (全向3D蓬松), 细短轴贯穿; 长丝/杂乱保持R2 ----
         const int AXN = 12;
         std::vector<std::array<float,3>> path(AXN);
         for (int i = 0; i < AXN; i++) {
             float t = (float)i / (AXN - 1);
-            path[i] = { 0.11f*t*t + 0.03f*sinf(t*2.2f), t * 0.95f, 0.045f*sinf(3.1f*t + 1.0f) };
+            path[i] = { 0.06f*t*t + 0.03f*sinf(t*2.2f), t * 0.74f, 0.03f*sinf(3.1f*t + 1.0f) };
         }
-        const int NF = 76;
-        const float hwF[4] = { 0.011f, 0.010f, 0.007f, 0.003f };
+        const int NF = 84;
+        const float hwF[4] = { 0.009f, 0.008f, 0.006f, 0.0025f };
         for (int i = 0; i < NF; i++) {
-            float t = 0.16f + 0.82f * (float)(i + 0.5f) / NF;   // 下部稀疏裸露=参考图
-            float tt = clampf01((t - 0.16f) / 0.82f);
-            float env = powf(sinf(PI * tt), 0.85f);             // 蓬松椭圆包络
-            float len = (0.10f + 0.34f * env) * (0.72f + 0.42f * rnd(i));
-            float A = (52.0f + 40.0f * sinf(PI * tt)) * PI / 180.0f + (rnd(i + 3.1f) - 0.5f) * 0.28f;
-            float spread = lerpf_(-1.35f, 1.35f, rnd(i * 0.713f + 0.37f));
-            float az = (i & 1) ? spread : (PI - spread);        // 左右两翼+绕轴散布
+            float t = 0.05f + 0.90f * (float)(i + 0.5f) / NF;
             float anchor[3]; pathAt(path, t, anchor);
-            filamentBarb(m, anchor, A, az, len, hwF, 0.55f, 0.16f, pn, i * 0.53f,
-                         t / 0.95f, len * 0.42f);
+            filamentEllipsoid(m, anchor, 0.02f, 0.38f, 0.0f,
+                              0.55f, 0.62f, 0.55f,
+                              hwF, 0.55f + 0.55f * rnd(i),
+                              pn, i * 0.53f, t / 0.74f, 0.30f);
         }
-        rachisTube(m, path, 0.013f, 0.005f, 1.0f);               // 最后=细丝状轴压绒丝根
+        rachisTube(m, path, 0.010f, 0.004f, 1.0f);               // 细短轴(藏绒团)
         centerY = 0.48f;
 
     } else if (kind == 1) {
@@ -251,21 +255,17 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
                          hwV, pn, jj * 1.1f, h, len * 0.55f);
             }
         }
-        // 基部离散绒丝(参考图: 根部绒羽分离)
-        const int ND = 11;
-        const float hwF[4] = { 0.011f, 0.010f, 0.007f, 0.003f };
+        // 根部绒球(#2439R3 风主: 鹅绒级长且杂乱且呈绒球状) — 绒丝伸向根部
+        // 小椭球表面(全向3D蓬松); 上半羽片(vaneBarb)保持22:00原样
+        const int ND = 18;
+        const float hwF[4] = { 0.010f, 0.009f, 0.006f, 0.0025f };
         for (int i = 0; i < ND; i++) {
-            float t = lerpf_(0.03f, 0.29f, (float)(i + 0.5f) / ND);
-            float len = 0.10f + 0.11f * (1.0f - t / 0.32f);
-            float A = (62.0f + 66.0f * t) * PI / 180.0f;
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
-                float anchor[3]; pathAt(path, t, anchor);
-                float az = sgn > 0 ? lerpf_(-0.9f, 0.9f, rnd(i * 1.31f + 0.11f))
-                                   : PI - lerpf_(-0.9f, 0.9f, rnd(i * 1.31f + 0.53f));
-                filamentBarb(m, anchor, A, az, len * (0.75f + 0.4f * rnd(i + 8.9f)),
-                             hwF, 0.5f, 0.13f, pn, 30.0f + i + (sgn > 0 ? 0.f : 12.f),
-                             t / 1.02f, len * 0.5f);
-            }
+            float t = lerpf_(0.02f, 0.30f, (float)(i + 0.5f) / ND);
+            float anchor[3]; pathAt(path, t, anchor);
+            filamentEllipsoid(m, anchor, 0.0f, 0.17f, 0.0f,
+                              0.42f, 0.40f, 0.42f,
+                              hwF, 0.55f + 0.55f * rnd(i + 8.9f),
+                              pn, 30.0f + i, t / 1.02f, 0.30f);
         }
         rachisTube(m, path, 0.034f, 0.012f, 0.7f);               // 粗轴贯穿(参考图)
         centerY = 0.52f;
@@ -298,28 +298,42 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
                          hwV, pn, jj * 1.1f, h, len * 0.5f);
             }
         }
-        // 白色绒底(参考图下半部蓬松白绒)
-        const int ND = 12;
-        const float hwF[4] = { 0.012f, 0.011f, 0.008f, 0.003f };
+        // 白色绒球底(#2439R3 风主: 鹅绒级长且杂乱且呈绒球状, 上半羽片原样)
+        const int ND = 18;
+        const float hwF[4] = { 0.010f, 0.009f, 0.006f, 0.0025f };
         for (int i = 0; i < ND; i++) {
-            float t = lerpf_(0.03f, 0.41f, (float)(i + 0.5f) / ND);
-            float len = 0.16f * (1.0f - t / 0.52f) + 0.05f;
-            float A = (60.0f + 62.0f * t) * PI / 180.0f;
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
-                float anchor[3]; pathAt(path, t, anchor);
-                float az = sgn > 0 ? lerpf_(-1.0f, 1.0f, rnd(i * 0.919f + 0.23f))
-                                   : PI - lerpf_(-1.0f, 1.0f, rnd(i * 0.919f + 0.61f));
-                filamentBarb(m, anchor, A, az, len * (0.75f + 0.4f * rnd(i + 4.3f)),
-                             hwF, 0.55f, 0.14f, pn, 44.0f + i + (sgn > 0 ? 0.f : 13.f),
-                             t / 1.05f, len * 0.5f);
-            }
+            float t = lerpf_(0.02f, 0.42f, (float)(i + 0.5f) / ND);
+            float anchor[3]; pathAt(path, t, anchor);
+            filamentEllipsoid(m, anchor, 0.0f, 0.24f, 0.0f,
+                              0.46f, 0.44f, 0.46f,
+                              hwF, 0.55f + 0.55f * rnd(i + 4.3f),
+                              pn, 44.0f + i, t / 1.05f, 0.30f);
         }
         rachisTube(m, path, 0.026f, 0.006f, 0.7f);
         centerY = 0.53f;
     }
 
-    // 质心居中(绕中部翻滚, 与蒲公英一致) — 仅平移顶点, UV不动
-    for (auto& v : m.vertices) v.y -= centerY;
+    (void)centerY;
+    // bbox居中+特征归一(#2439R2: 长绒丝/长根绒后解析质心失效 → bbox接管;
+    // 高度>1.35(其他变体域)时等比缩回, 羽丝相对比例保留=视觉蓬松不缩水)
+    {
+        float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f };
+        for (const auto& v : m.vertices) {
+            float p[3] = { v.x, v.y, v.z };
+            for (int k = 0; k < 3; k++) {
+                if (p[k] < mn[k]) mn[k] = p[k];
+                if (p[k] > mx[k]) mx[k] = p[k];
+            }
+        }
+        float cy = (mn[1] + mx[1]) * 0.5f;
+        float spanY = mx[1] - mn[1];
+        float norm = (spanY > 1.35f) ? 1.35f / spanY : 1.0f;
+        for (auto& v : m.vertices) {
+            v.y = (v.y - cy) * norm;
+            v.x *= norm;
+            v.z *= norm;
+        }
+    }
 
     m.textureIndex = 5;
     return m;

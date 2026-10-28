@@ -750,10 +750,11 @@ static bool renderParticleModel(const json& args, int outW, int outH,
         // 单粒子固定点发射器: 世界原点(画面中心), 锁定变体, type默认参数
         particles::EmitterConfig cfg;
         cfg.type = type;
-        // #2434修复: EmitterConfig.textureIndex=图集绝对槽 — 入参variant(0..N)须
-        // 换算base+variant(此前直传variant=误采样树叶槽0-8的错误纹理!)
-        int tbSlot = particles::particleTypeTexBase(type);
-        cfg.textureIndex = (tbSlot >= 0) ? (tbSlot + variant) : variant;
+        // #2439R2修复: EmitterConfig.textureIndex语义=相对变体索引0-15(锁定),
+        // uploadEmitterData内换算绝对槽=tp.textureIndex+此值(#2432遗留bug: 传
+        // 绝对槽25被再加22=47流光槽→fvidx钳9=泡泡mesh+FS泡泡分支=单模型渲染
+        // 恒肥皂泡的根因; 与rpc emitters.add "textureIndex"字段同语义)
+        cfg.textureIndex = variant;
         cfg.emitPositionMode = 4;              // 固定位置
         cfg.posX = 0; cfg.posY = 0; cfg.posZ = 0;
         cfg.sizeX = 0; cfg.sizeY = 0; cfg.sizeZ = 0;

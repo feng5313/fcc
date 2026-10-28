@@ -4,16 +4,17 @@
     float2 uvF = vUV;
     { float4 aaF=uAtlasUVs[vTexIdx]; uvF=lerp(aaF.xy,aaF.zw,uvF); }
     float4 tcF=uTextureAtlas.Sample(s0, float3(uvF, (float)uAtlasPages[vTexIdx]));
-    // 基色: 贴图主导(绒羽暖白/小羽近白/尖翎金棕渐变); 自定义色轻染保渐变结构
+    // 基色: 贴图主导(绒羽暖白/小羽近白/尖翎金棕渐变); 默认随机hue仅轻染15%
+    // (#2439R3: R2的50%随机hue染把羽片染成杂色, 纹理渐变结构被冲掉)
     float3 baseF = tcF.rgb;
-    if(vAtlasColor==0) baseF = lerp(baseF, baseF*vColor.rgb*1.55, 0.5);
+    if(vAtlasColor==0) baseF = lerp(baseF, baseF*vColor.rgb*1.55, 0.15);
     // 双面柔光: 羽枝条带法线随杯形弧度自然倾斜 → 真实明暗渐变; 羽枝间半透叠加
     float3 Nf = normalize(vNormalVS);
     if(!gl_FrontFacing) Nf = -Nf;
     float3 Lf = fsLightDir();
     float ndlF = max(dot(Nf,Lf),0.0);
     float rimF = pow(1.0-max(dot(Nf,float3(0,0,1)),0.0),2.0);
-    float3 colF = baseF*(0.46+0.54*ndlF+0.12*rimF)*uWeatherLight;
+    float3 colF = baseF*(0.46+0.54*ndlF+0.12*rimF)*uWeatherLight;  // R3恢复22:00值(风主令: 羽片上半原样)
     float aF = tcF.a * vColor.a * endFade * atmosW;
     if(uPaperDepthPass==1 && aF<0.5) discard;
     fragSet(float4(colF*aF, aF));

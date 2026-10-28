@@ -591,15 +591,19 @@ static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
         float rowN = 1.0f + pn2.noise(0.37f, v * 46.0f) * 0.055f;
         for (int x = 0; x < sz; x++) {
             float u = (x + 0.5f) / sz;
-            // 沿枝alpha: 实心=平台+梢部流苏; 柔丝=幂衰减+纤维噪声
+            // 沿枝alpha: 实心=平台+梢部流苏; 柔丝=长丝平台化(#2439R2 去暗梢:
+            // u<0.62全程亮, 梢部缓降留0.38 — 长绒丝不发灰黑)
             float solidF = (u < p[2]) ? 1.0f : 1.0f - smoothstep01((u - p[2]) / (1.0f - p[2])) * 0.70f;
-            float softF  = powf(1.0f - u * 0.78f, 1.3f) * (1.0f - 0.28f * smoothstep01((u - 0.55f) / 0.45f));
+            float softF  = (u < 0.62f) ? 1.0f
+                        : 1.0f - smoothstep01((u - 0.62f) / 0.38f) * 0.62f;
             float fall   = featherLerp(solidF, softF, downMask);
-            float aBase  = featherLerp(0.97f, 0.70f, downMask);
+            float aBase  = featherLerp(0.97f, 0.92f, downMask);  // 绒行提亮(0.70→0.92纯白)
             float a = clamp01(fall * aBase + pn.noise(x * 0.11f, y * 0.17f) * (0.16f * downMask + 0.05f) * fall);
-            // 色(非预乘): 暖白基 → 根部更暖; (尖翎)高度金棕渐变
+            // 色(非预乘): 暖白基 → 根部微暖; (尖翎)高度金棕渐变
             float gold = clamp01((v - p[1]) / 0.24f) * (1.0f - downMask);
-            float warmth = clamp01(1.0f - v) * 0.5f + downMask * 0.4f;      // 根部暖色深度
+            // R3(风主令): 羽片行(downMask=0)暖色恢复22:00深度0.5; 绒行去暗尖保持0.24
+            float warmth = clamp01(1.0f - v) * 0.5f * (1.0f - downMask)
+                         + downMask * 0.24f;
             float r = featherLerp(250.0f, 226.0f, gold) - warmth * 9.0f;
             float g = featherLerp(248.0f, 167.0f, gold) - warmth * 13.0f;
             float b = featherLerp(242.0f, 84.0f, gold)  - warmth * 21.0f;

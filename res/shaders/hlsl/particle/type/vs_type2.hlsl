@@ -22,9 +22,12 @@
 
             if(modeArr[variant] < 0){
                 // 羽毛/气球: passthrough — mesh顶点即最终形状, UV直采样纹理
-                // #2434: per-variant显示缩放(细结构按18px显示尺寸放大补偿:
-                // 羽毛×1.6看清羽轴羽枝, 气球×1.15饱满)
-                float scF = (variant>=3 && variant<=5) ? 1.6f : (variant==9 ? 1.0f : 1.15f);
+                // #2434: per-variant显示缩放(细结构按18px显示尺寸放大补偿);
+                // #2439R3(风主令23:00): v4/v5羽片上半恢复22:00尺寸×1.6;
+                // v3绒羽mesh域加大(bbox归一1.35)→1.25补偿
+                float scF = (variant==3) ? 1.25f
+                         : (variant<=5) ? 1.60f
+                         : (variant==9) ? 1.0f : 1.15f;
                 mpos *= scF;
             } else if(utag <= 1.0){
                 // === 绒毛顶点 (u=0基部 ~ u=1末端) ===

@@ -1807,7 +1807,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 98; // #2439: 羽毛纹理重制(u=沿羽枝/v=高度配套新mesh); v97: 流光光影(sv0)贴图重制淡黄点光(白核+淡黄晕, #2416); v96: 白鹤翅黑覆盖-70%(#10558)
+static const uint32_t CACHE_VERSION = 99; // #2439R2(风主#11515): 羽毛绒丝去暗梢提亮(平台alpha+纯白); v98: #2439: 羽毛纹理重制(u=沿羽枝/v=高度配套新mesh); v97: 流光光影(sv0)贴图重制淡黄点光(白核+淡黄晕, #2416); v96: 白鹤翅黑覆盖-70%(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
