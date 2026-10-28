@@ -349,9 +349,12 @@ float3 interactionRipple(float2 iuv) {
              - rippleTex.Sample(sampW, hf - float2(0, dt_)).r;
     float h0 = rippleTex.Sample(sampW, hf).r;
     float2 g = float2(hP, hQ) / (2.0 * dt_);
+    // HF texel 空间物理各向同性 (imageToHf 把短轴按 aspect 压缩 → 两轴每 texel
+    // 折合显示像素相等) → 各向同性等步长的中心差分梯度已是物理坡度, 直供世界
+    // 法线, 不得再做单轴换算 (旧代码误套 ps_render 的 offset 反变换且方向相反:
+    // 竖图÷asp/横图×asp → 单轴过放大 1/asp(竖)/asp(横), 方图无感; 弱内容即撞
+    // clamp±1.5 = 非方图底部搅乱的方向性来源)。
     g = clamp(g, float2(-1.5, -1.5), float2(1.5, 1.5));
-    if (asp < 1.0) g.x /= max(asp, 1e-4);
-    else           g.y *= asp;
     return float3(g * rippleStr * 0.55, h0);
 }
 

@@ -474,14 +474,47 @@ void VideoPlayer::createRenderContextInThread() {
     // 完成后由挂起补发机制发出, 帧随新文件到来。
     const int mode = m_rcModeReq.load(std::memory_order_acquire);
     if (mode == 0) return;   // 未决 — renderThreadFunc入口已挡, 双保险
-    const bool wantGl = (mode == 2);
+    bool wantGl = (mode == 2);
     auto t0 = std::chrono::steady_clock::now();
     auto ms = [t0]() {
         return std::chrono::duration<double, std::milli>(
-                   std::chrono::steady_clock::now() - t0).count();
+                    std::chrono::steady_clock::now() - t0).count();
     };
 
+    // (#2431) 锁前设备探测(启动媒体先行预热): 宿主NV设备未就绪时 SW rc
+    // 先行 — 必须在 VideoGlInitLock 之前判定: 锁被宿主设备创建线程持有
+    // (dx11_context createDeviceLocked 入 FccGpuInitLock), 锁内探测将把
+    // rc 创建串行到设备就绪后, 先行预热"解码与设备创建并行"的价值尽失。
+    // SW rc 纯CPU免锁即时建 → 挂起补发立即 loadfile → 软解/auto-copy硬解
+    // 与设备创建真并行。非粘滞: m_rcGlAttainable 不置 false(下方GL路径才
+    // 置), 设备就绪后的下次 loadFile 重裁定(want=2 && !m_rcIsGl → lazy
+    // 重建)自然升级GL rc; 跨卡机届时 lite probe 判跨卡粘滞SW(正确终态)。
+    // SW 分支固定 profile 1(SW完整: auto-copy硬解+sw-fast)。
+    bool swWarmupDowngrade = false;   // 仅"设备未就绪先行降级"才触发预热软解
+#ifdef _WIN32
+    if (wantGl && !m_gpu && m_useDx11 && !getenv("FCC_FORCE_SWRENDER") &&
+        !getenv("FCC_FORCE_SWDEC")) {
+        void* probeDev = nullptr;
+        fccPluginGetDx11Device(&probeDev, nullptr);
+        if (!probeDev) {
+            wantGl = false;
+            swWarmupDowngrade = true;
+            videoGpuLog("[视频] #2431 宿主设备未就绪: SW rc先行(非粘滞, 免锁等待), "
+                        "设备就绪后下次加载升级GL\n");
+        }
+    }
+#endif
+
     // 类型变更: 旧rc先释放(须先卸载文件+GL rc的ctx current)
+    // (#2431) 目标类型==当前类型: 无需重建 — 仅清 lazy 标志放行挂起补发
+    // (设备未就绪期先行 SW rc + loadFile 裁定段置位的 GL 升级请求相遇时,
+    // 防止"销毁重建同类型"空转循环; 真正的升级由设备就绪后下次 loadFile
+    // 触发的类型不一致重建完成)
+    if (m_mpvGl &&
+        wantGl == m_rcIsGl.load(std::memory_order_acquire)) {
+        m_rcCreateInRenderThread.store(false, std::memory_order_release);
+        return;
+    }
     if (m_mpvGl) {
         const bool oldIsGl = m_rcIsGl.load(std::memory_order_acquire);
         if (oldIsGl) {
@@ -504,6 +537,18 @@ void VideoPlayer::createRenderContextInThread() {
     if (!wantGl) {
         // ── SW rc: 纯CPU, 无锁无风暴无GL ──
         applyMpvOptionsForRc(1);
+        // (#2431) 视频预热软解: 仅"宿主设备未就绪先行降级SW rc"时 hwdec=no
+        // — 免 mpv 内部 D3D 设备创建与宿主设备创建在NV驱动上串行; 首帧
+        // 发布或设备就绪后渲染线程切回 auto-copy。跨卡机设备就绪的正常
+        // SW rc 裁定(mode==2, 无降级)不设 — auto-copy 硬解直接可用, 否则
+        // 4K frame0 软解(~400-900ms)成为出图瓶颈(实测present后白等670ms)。
+        // mode==1(纯音频/强制SW)不涉及视频解码, 走原配置。
+        if (swWarmupDowngrade && mode == 2 && !getenv("FCC_FORCE_SWDEC")) {
+            mpv_set_property_string(m_mpv, "hwdec", "no");
+            m_warmupHwdecPending.store(true, std::memory_order_release);
+            videoGpuLog("[视频] #2431 预热软解(hwdec=no): 免mpv内部D3D设备与"
+                        "宿主创建串行, 首帧上屏后切回auto-copy\n");
+        }
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
             {MPV_RENDER_PARAM_INVALID, nullptr}
@@ -741,6 +786,24 @@ void VideoPlayer::renderThreadFunc() {
             continue;
         }
 
+        // (#2431) rc 类型重建请求消费 — rc 已存在时也必须处理: loadFile 裁定段
+        // (want=2 且当前 SW rc)置位 m_rcCreateInRenderThread 后, 若本线程仅在
+        // !m_mpvGl 时进 rc 段, 该请求永久滞留 → 挂起的 loadFile 无人补发(死锁,
+        // 实测先行预热 SW rc + 补发裁定段置位触发)。类型一致时 createRender-
+        // ContextInThread 入口短路清标志(零开销), 类型不一致则销毁重建(含 stop
+        // 卸载当前文件 — 挂起补发机制随后重发 loadfile)。
+        if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
+            if (m_rcModeReq.load(std::memory_order_acquire) == 0) {
+                Sleep(5);   // 未决(理论上不可达: 置位方恒先存 modeReq)
+                continue;
+            }
+            fccWatchdogSetTimeout(wdSlot, 95000);
+            createRenderContextInThread();
+            fccWatchdogSetTimeout(wdSlot, 500);
+            Sleep(1);
+            continue;
+        }
+
         // ── GPU interop 升/降级请求 — 在本线程执行 ──
         // GL 上下文与 mpv 都由渲染线程独占; 主线程只置原子请求零 GL 操作。
         // （主线程同步执行 upgradeNv/downgrade 含 D3D 设备创建+OpenDevice,
@@ -789,6 +852,39 @@ void VideoPlayer::renderThreadFunc() {
             m_pendingPause, m_pendingSeek, m_duration, m_position, m_speed,
             m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
             m_loop);
+
+        // (#2431) 预热软解切回: 宿主D3D设备就绪后即把 hwdec 切回 auto-copy
+        // — mpv 内部 D3D 设备此时为进程内第二+设备(创建快), 解码器重init
+        // 全程在后台。两种触发: ①首帧已发布(画面已上屏, 锁存帧续显至硬解
+        // 帧接管) ②预热暂停态(frame 0 软解慢如4K HEVC时, 首帧恰被 hwdec=no
+        // 卡住 — 设备就绪立即切回, d3d11va 快解 frame 0, 免软解瓶颈传导到
+        // 出图, 实测 ek 轮 present 后白等 ~670ms 根因)。
+        if (m_warmupHwdecPending.load(std::memory_order_acquire) && m_mpv) {
+            void* probeDev = nullptr;
+            fccPluginGetDx11Device(&probeDev, nullptr);
+            // 设备就绪即切回 — 不得依赖 m_paused: FILE_LOADED 的强制取消暂停
+            // 会把预热文件的 m_paused 翻 false(实测sk1轮切回永不触发, 软解
+            // frame0 跑满880ms直达出图)。
+            if (probeDev) {
+                m_warmupHwdecPending.store(false, std::memory_order_release);
+                mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+                mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+                // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
+                // 并以 auto-copy(d3d11va) 重解 frame 0 — 否则已在途的软解
+                // frame0(4K HEVC 实测400-900ms)继续跑, 切回形同虚设。已发布
+                // 则不打扰(锁存帧续显, 解码器后台自然重init)。
+                if (m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+                    m_fileLoaded) {
+                    const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
+                    mpv_command(m_mpv, seek0);
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy+seek0"
+                                "(d3d11va重解frame0, 冲洗软解瓶颈)\n");
+                } else {
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
+                                "(解码器后台重init, 锁存帧续显)\n");
+                }
+            }
+        }
 
         // 诊断: 渲染线程心跳(每~5s), 打印各闸门状态与UPDATE_FRAME命中统计,
         // 定位「发布率日志从未出现」时线程究竟停在哪个 continue 分支
@@ -983,13 +1079,22 @@ void VideoPlayer::renderThreadFunc() {
         if (w <= 0 || h <= 0) {
             // 播放槽：等主线程给出目标尺寸（音乐关轨时保持 0，勿 busy-spin）
             // 预读槽：主线程不会调 renderToSW，用片源尺寸自渲染以锁存 firstFrameReady
-            if (!m_standby || !m_videoEnabled) {
+            // (#2431) 启动预热期播放槽同自渲染预锁存：主线程首轮 acquire 前
+            // (m_asyncRenderW==0, DX11/showImage 未到) 以片源尺寸(边长封顶1920)
+            // 自渲染 frame 0 入 SW 三缓冲 — promote 后首轮 acquireNewSWFrame
+            // 立即命中锁存帧上屏, 首帧出图≈max(设备就绪,装载) + 上传ε; 原逻辑
+            // 此处 Sleep 等主线程尺寸, 预热期 UPDATE_FRAME(frame 0) 白白过期,
+            // 首帧视觉延到 promote 后才首渲+发布(实测尾部 440~900ms)。主线程
+            // 一旦提供过尺寸(m_asyncRenderW>0)即回归原精确尺寸等待语义。
+            const bool mainProvided =
+                m_asyncRenderW.load(std::memory_order_relaxed) > 0;
+            if ((!m_standby && mainProvided) || !m_videoEnabled) {
                 Sleep(1);
                 continue;
             }
             w = m_frameW;
             h = m_frameH;
-            // 预读槽限制边长，避免双实例各持一份 5K 纹理
+            // 自渲染(预读槽/预热期播放槽)限制边长，避免双实例各持一份 5K 纹理
             const int maxEdge = 1920;
             if (w > maxEdge || h > maxEdge) {
                 const float s = (float)maxEdge / (float)((w > h) ? w : h);
@@ -2627,7 +2732,17 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
     // m_paused 记录目标状态（供 isPaused 判断）；主程序切换视频时恒传
     // startPaused=false（自动播放），per-文件暂停记忆机制已移除。
-    m_paused = startPaused; m_pendingSeek = startTime; m_pendingPause = startPaused;
+    // (#2431) 挂起补发(hotReload)与外部 setPaused 竞态: 受理~补发窗口内
+    // tryPromote 可能已 setPaused(false) 起播(清 pendingPause, 见 setPaused
+    // 防冻注释), 补发不得用受理时的旧暂停意图覆盖 — 序列号判定外部介入,
+    // 介入时尊重外部最新意图(m_paused 已由 setPaused 同步更新)。
+    {
+        const bool extPause = hotReload &&
+            m_pauseReqSeq.load(std::memory_order_acquire) != m_pendingLoadPauseSeq;
+        m_pendingPause = extPause ? m_paused : startPaused;
+        m_paused = m_pendingPause;
+        m_pendingSeek = startTime;
+    }
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;
     m_pendingVolume.store(-1, std::memory_order_relaxed);
@@ -2651,7 +2766,11 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         // 后续视频加载直接SW rc(连lite-GL都不建, 省创建耗时)
         if (want == 2 && g_glCrossCard.load(std::memory_order_acquire))
             want = 1;
-        if (m_mpvGl && want == 2 &&
+        // (#2431) 挂起补发(hotReload)不请求类型重建 — rc 刚为本加载建好
+        // (先行预热场景设备未就绪时为 SW rc), 重建请求会使补发再次挂起
+        // (渲染线程消费重建 → flush 再补发的多一轮往返), 先行装载直发。
+        // 真正的 GL 升级留给设备就绪后的下次非补发 loadFile。
+        if (!hotReload && m_mpvGl && want == 2 &&
             !m_rcIsGl.load(std::memory_order_acquire))
             m_rcCreateInRenderThread.store(true, std::memory_order_release);
         m_rcModeReq.store(want, std::memory_order_release);
@@ -2669,6 +2788,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         m_pendingLoadStart = startTime;
         m_pendingLoadPaused = startPaused;
         m_hasPendingLoad = true;
+        // (#2431) 快照外部暂停意图序列号 — 补发时对比检测受理~补发窗口内
+        // 的外部 setPaused 介入(先行预热+tryPromote起播竞态)
+        m_pendingLoadPauseSeq = m_pauseReqSeq.load(std::memory_order_acquire);
         // #9668: 受理即预写 currentPath(渲染线程此后可见最终路径) — 补发热
         // 重载时无需再写(消除跨线程 string 竞态); 预读侧 prefetchDoSync 的
         // active->currentPath()==path 判断也据此提前跳过重复预读。
@@ -3704,6 +3826,9 @@ void VideoPlayer::togglePause() { setPaused(!m_paused); }
 
 void VideoPlayer::setPaused(bool paused) {
     m_paused = paused;
+    // (#2431) 外部暂停意图递增 — 补发(hotReload) loadFile 据此检测
+    // 受理~补发窗口内的外部介入(见 loadFile 段注释)
+    m_pauseReqSeq.fetch_add(1, std::memory_order_release);
     // MIDI 模式: 通过播放线程控制暂停/恢复
     if (m_isMidi) {
         if (paused) {
@@ -4128,9 +4253,12 @@ class ThumbExtractor {
         mpv_set_option_string(m_mpv, "msg-level", "all=no");
         mpv_set_option_string(m_mpv, "hwdec", "no");  // SW decode — avoids DXVA contention with player
         mpv_set_option_string(m_mpv, "cache", "yes");
-        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "0");
-        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "1MiB");
-        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "0");
+        // 预算需覆盖 seek 落点附近整个 GOP — 原 1MiB/readahead0/back0 只够短 GOP
+        // 小文件; 长 GOP 高码率(如 46Mbps HEVC, GOP≈2-12MB)在 phase2 seek 内
+        // 无法喂饱解码器 → 渲染缓冲保持空白 → 黑首帧视频永远无缩略图(#2438)
+        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "0.5");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "8MiB");
+        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "4MiB");
         mpv_set_option_string(m_mpv, "vd-lavc-threads", "3");
         mpv_set_option_string(m_mpv, "vid", "1");
         mpv_set_option_string(m_mpv, "screenshot-format", "rgba");
@@ -4201,7 +4329,13 @@ public:
         while (std::chrono::steady_clock::now() < deadline) {
             uint64_t flags = mpv_render_context_update(m_ctx);
             if (flags & MPV_RENDER_UPDATE_FRAME) {
-                mpv_render_context_render(m_ctx, drp);
+                // 渲染返回值必须检查 — 失败时缓冲保持全零(黑), 不能谎报成功
+                int rr = mpv_render_context_render(m_ctx, drp);
+                if (rr < 0) {
+                    pluginLog("[thumbx] render ret=%d (retry)\n", rr);
+                    mpv_wait_event(m_mpv, 0.01);
+                    continue;
+                }
                 mpv_render_context_report_swap(m_ctx);
                 return true;
             }
@@ -4209,6 +4343,51 @@ public:
             if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
         }
         return false;
+    }
+
+    // seek+轮询非黑帧: seekArgs=mpv seek 命令(keyframes 落点=最近关键帧 /
+    // exact 强制解码推进到目标帧). 拿到非黑帧返回 true (#2438)
+    bool seekSample(const char** seekArgs, double seekTarget, int tw, int th,
+                    std::vector<uint8_t>& outRgba, int scale) {
+        mpv_command(m_mpv, seekArgs);
+
+        // Wait for seek (预算按 tScale 分档)
+        bool seekOk = false;
+        {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(1500 * scale);
+            while (std::chrono::steady_clock::now() < deadline) {
+                mpv_render_context_update(m_ctx);
+                double tp = -1.0;
+                if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
+                    fabs(tp - seekTarget) < 2.0) {
+                    seekOk = true;
+                    break;
+                }
+                mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
+                if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+            }
+        }
+        pluginLog("[thumbx] seek %.3f mode=%s ok=%d\n", seekTarget, seekArgs[2], (int)seekOk);
+
+        // 预算内轮询新帧直到拿到非黑帧
+        bool r = false, blank = true;
+        {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(1500 * scale);
+            for (;;) {
+                long long remain = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       deadline - std::chrono::steady_clock::now()).count();
+                if (remain <= 0) break;
+                int slice = (int)std::min<long long>(remain, 300);
+                if (!renderFrame(tw, th, outRgba, slice)) break;  // 不再有新帧
+                r = true;
+                blank = isMostlyBlank(outRgba);
+                if (!blank) break;
+            }
+        }
+        pluginLog("[thumbx] phase2 mode=%s render=%d blank=%d\n", seekArgs[2], (int)r, (int)blank);
+        return r && !blank;
     }
 
     bool extract(const std::string& path, int maxDim,
@@ -4221,6 +4400,24 @@ public:
         if (!init()) {
             pluginLog("[thumbx] init失败 (mpv_create/initialize/render_ctx)\n");
             return false;
+        }
+
+        // 超时预算按文件大小分档 — 大文件 seek 后需要回灌数据+前向解码整段 GOP;
+        // 小文件保持原快响应预算 (filmstrip 延迟不变) (#2438)
+        int tScale = 1;
+        {
+            wchar_t wp[1024];
+            if (MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wp,
+                                    (int)(sizeof(wp) / sizeof(wp[0]))) > 1) {
+                WIN32_FILE_ATTRIBUTE_DATA fa = {};
+                if (GetFileAttributesExW(wp, GetFileExInfoStandard, &fa)) {
+                    unsigned long long mb =
+                        ((((unsigned long long)fa.nFileSizeHigh) << 32) |
+                         fa.nFileSizeLow) >> 20;
+                    if (mb >= 512) tScale = 4;
+                    else if (mb >= 128) tScale = 2;
+                }
+            }
         }
 
         // Load file (always reload — different path each time)
@@ -4237,7 +4434,7 @@ public:
         bool fileLoaded = false;
         {
             const auto deadline = std::chrono::steady_clock::now() +
-                                  std::chrono::milliseconds(1500);
+                                  std::chrono::milliseconds(1500 * tScale);
             while (std::chrono::steady_clock::now() < deadline) {
                 mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
                 if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
@@ -4285,7 +4482,7 @@ public:
             return true;
         }
 
-        // Phase 2: First frame black/white → seek to middle keyframe
+        // Phase 2: First frame black/white → seek to middle.
         // If seekTime explicitly specified, use it; otherwise middle of video
         double seekTarget;
         if (seekTime >= 0.0) seekTarget = seekTime;
@@ -4294,33 +4491,16 @@ public:
 
         char seekStr[32];
         snprintf(seekStr, sizeof(seekStr), "%.3f", seekTarget);
-        const char* seekArgs[] = {"seek", seekStr, "absolute+keyframes", nullptr};
-        mpv_command(m_mpv, seekArgs);
 
-        // Wait for seek (1.5s timeout — keyframes seek is faster than exact)
-        bool seekOk = false;
-        {
-            const auto deadline = std::chrono::steady_clock::now() +
-                                  std::chrono::milliseconds(1500);
-            while (std::chrono::steady_clock::now() < deadline) {
-                mpv_render_context_update(m_ctx);
-                double tp = -1.0;
-                if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
-                    fabs(tp - seekTarget) < 2.0) {
-                    seekOk = true;
-                    break;
-                }
-                mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
-                if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
-            }
+        // 双模式采样 (#2438) — keyframes 落点=最近关键帧(其本身即内容帧时最快);
+        // 若拿到的是黑/旧帧(长 GOP, 目标非关键帧), 再用 exact 强制解码推进到目标帧
+        const char* seekArgsKF[] = {"seek", seekStr, "absolute+keyframes", nullptr};
+        if (seekSample(seekArgsKF, seekTarget, tw, th, outRgba, tScale)) {
+            outW = tw; outH = th;
+            return true;
         }
-        pluginLog("[thumbx] seek %.3f ok=%d\n", seekTarget, (int)seekOk);
-
-        // Render the seeked frame (1.5s timeout)
-        bool p2r = renderFrame(tw, th, outRgba, 1500);
-        bool p2blank = p2r ? isMostlyBlank(outRgba) : false;
-        pluginLog("[thumbx] phase2 render=%d blank=%d\n", (int)p2r, (int)p2blank);
-        if (p2r && !p2blank) {
+        const char* seekArgsEX[] = {"seek", seekStr, "absolute+exact", nullptr};
+        if (seekSample(seekArgsEX, seekTarget, tw, th, outRgba, tScale)) {
             outW = tw; outH = th;
             return true;
         }

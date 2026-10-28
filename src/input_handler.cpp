@@ -3046,6 +3046,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onHide = checkClickRect(g_infoBarHideBtn); // 隐藏开关
     bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
+    bool onMultiInst = checkClickRect(g_infoBarMultiInstBtn); // 多实例开关
     bool onFps = checkClickRect(g_infoBarFpsBtn);
     // 特效级别开关 — 安装程序版 renderer 不发布热区(valid恒false),
     // 点击不触发切换(#10892)
@@ -3057,6 +3058,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onNavNext = checkClickRect(g_infoBarNextBtn);
 
     if (onWheelMode || onHide || onTopMost || onResident || onFps || onFx ||
+        onMultiInst ||
         onAbout ||
         onNavPrev || onNavPlay || onNavNext) {
       static bool s_lmbPressedOnText = false;
@@ -3064,6 +3066,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       static bool s_pressedOnHide = false;   // 隐藏开关
       static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
+      static bool s_pressedOnMultiInst = false; // 多实例开关
       static bool s_pressedOnFps = false;
       static bool s_pressedOnFx = false;
       static bool s_pressedOnAbout = false;  // #10882 关于入口
@@ -3077,6 +3080,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnHide = onHide;
         s_pressedOnTopMost = onTopMost;
         s_pressedOnResident = onResident;
+        s_pressedOnMultiInst = onMultiInst;
         s_pressedOnFps = onFps;
         s_pressedOnFx = onFx;
         s_pressedOnAbout = onAbout;
@@ -3152,6 +3156,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           }
           v.showInfoBar();
         }
+        if (s_pressedOnMultiInst && onMultiInst) {
+          // 多实例开关 = 设置窗口"允许多开"(allow_multi_instance) — 点击立即生效：
+          // 开 → 本实例即刻转驻留(速退关)，与新实例驻留启动互不击杀（并存）；
+          // 关 → 严格单实例，即刻清除其他同路径实例(壁纸/截屏/插件忙碌受保护)
+          g_config.allowMultiInstance = !g_config.allowMultiInstance;
+          settingsSave();
+          applyMultiInstanceMode(g_config.allowMultiInstance);
+          v.showToast(g_config.allowMultiInstance ? _("多实例: 开")
+                                                  : _("多实例: 关"));
+          v.showInfoBar();
+          v.needsUpdate = true;
+        }
         if (s_pressedOnFps && onFps) {
           // FPS 模式循环切换: 0=垂直同步 → 1=自定义FPS上限 → 2=无限制 → 0
           int newMode = (g_config.fpsMode + 1) % 3;
@@ -3169,33 +3185,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.needsUpdate = true;
         }
         if (s_pressedOnFx && onFx) {
-          // 硬件性能不足(#2344)或无GPU(快速渲染模式)下特效被更底层旁路,
-          // 级别切换无实际效果且与信息栏"特效:无"显示矛盾 — 提示后不切换
-          // (不污染配置)
+          // 硬件性能不足锁(安装程序写入)下特效未安装 — 提示后不切换
           if (aq::fxSwitchLocked()) {
-            v.showToast(_("硬件性能不足，特效不可用"));
+            v.showToast(_("特效未安装"));
             v.showInfoBar();
           } else {
-            // (#2361五轮·风主钦定) 低帧率(fps<30, 信息栏FPS同口径; fps=0无样本
-            // 不算)时点击=反向循环 — "调低不调高": 降档真实执行(旧#10652实现
-            // 只拦升+提示, 而+1正向循环轮不到降档=fps<30下整链无响应=风主实测
-            // "完全不能调"根因); 正常帧率维持正向循环 无→低→中→高→自动→无。
-            // (#2354风主09:28令) 阈值20→30: 旧20下 20~30fps区间(如4K低档26fps)
-            // 走正向升档=违反"帧率<30调低不调高"; 且降档后fps回升过20时末击
-            // 变升档="在低/中打转永远到不了无"=风主实测"几乎无法切换到无特效"。
-            // 旧#10893"强制降一级"死锁已废(用户显式档位不被系统偷降, 风主觉得
-            // 卡自己降 — 本钦定即其延续: 动作全由用户点击驱动)。
-            int newFx;
+            // 正向循环 无→低→中→高→自动→无; fps<30(信息栏FPS同口径, fps=0无样本
+            // 不算)时跳过更高级别(中/高/自动), 低档不跳过 — 只在 无↔低 之间切换
+            int newFx = (aq::mode() + 1) % 5;
             if (v.fps > 0.f && v.fps < 30.f) {
-              // 反向=降档阶梯全链只降不升(风主钦定): 高→中, 中→低, 低→无。
-              // (#2361风主钦定续) 无→低=底线授权放行: 安装时开启了特效(解锁)的
-              // 机器, 无论帧率如何都允许切换到至少低档 — 低帧率下用户显式要
-              // 特效=自担卡顿, 软件不替用户做主; 旧版此处"原地+提示"使无档
-              // 机器在低帧率下永远进不了特效档(风主 19:22 怒报)。
-              int m = aq::mode();
-              newFx = (m == 0) ? 1 : (m >= 2 ? m - 1 : 0);
-            } else {
-              newFx = (aq::mode() + 1) % 5;
+              while (newFx > 1) newFx = (newFx + 1) % 5;
             }
             {
               aq::setMode(newFx);
@@ -3243,6 +3242,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnHide = false;
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
+        s_pressedOnMultiInst = false;
         s_pressedOnFps = false;
         s_pressedOnFx = false;
         s_pressedOnNavPrev = false;
@@ -3256,6 +3256,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
+        s_pressedOnMultiInst = false; // 多实例开关
         s_pressedOnFx = false;
         s_pressedOnNavPrev = false;
         s_pressedOnNavPlay = false;
@@ -4185,6 +4186,22 @@ void applyResidentMode(bool enabled) {
 #ifdef _WIN32
   setResidentMode(enabled);
 #endif
+}
+
+// "允许多开"立即生效公共实现（信息栏开关/设置窗口复选框共用）：
+// 开=即刻转驻留(速退关)，与新实例驻留启动互不击杀；关=严格单实例，
+// 立即终止其他同路径实例（壁纸/截屏/插件忙碌受保护）。调用方写config+保存
+void applyMultiInstanceMode(bool on) {
+  if (on) {
+    // 与新实例启动语义一致（多开→驻留启动，互不击杀）：本实例即刻驻留
+    if (!g_viewer.residentMode) applyResidentMode(true);
+  } else {
+#ifdef _WIN32
+    // 严格单实例（保留新的关闭老的）：立即终止其他同路径实例；
+    // 壁纸/截屏/插件忙碌实例仍受保护不受影响（本进程pid在函数内排除）
+    killExistingInstance(true);
+#endif
+  }
 }
 
 void toggleOverlayWithResident() {

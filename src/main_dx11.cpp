@@ -1534,6 +1534,11 @@ static bool isWarpStaticImagePath(const char* utf8Path) {
   return false;
 }
 
+// (#2431) 媒体先行守恒点 — early-kick线程(argv扫描后)与原判定点
+// (壁纸/嵌入/设备已建守卫评估)握手: 判定点写 allow 并 SetEvent 放行。
+static HANDLE g_bootWarmupGate = nullptr;
+static bool g_bootWarmupAllow = false;
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 #ifdef FCC_SELF_SEAL
@@ -1586,6 +1591,28 @@ int main(int argc, char **argv) {
           // NV驱动在双设备并发下贴图上传异常逃逸引发的整进程fastfail。
           !strcmp(argv[i], "--gen-thumb") ||
           !strncmp(argv[i], "--gen-thumb=", 12)) { skipDevEarly = true; break; }
+    // (#2431) 媒体先行early-kick — argv扫描后立刻起线程(不等主线程后续
+    // 启动段; 消除主线程启动波动传导: 实测插件段302ms轮先行晚175ms→出图
+    // 1235ms)。线程内部自等插件就绪+守恒点放行; 守卫(壁纸/嵌入/设备已建)
+    // 在原判定点评估后经事件放行/拒绝。
+    if (!skipDevEarly) {
+      const char* warmPath = nullptr;
+      bool warmMusic = false;
+      for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') continue;
+        warmPath = argv[i];
+        if (ImageList::isVideoFile(argv[i]) || ImageList::isMusicFile(argv[i]))
+          warmMusic = true;   // 音乐或视频首文件
+        break;  // 首个文件参数即启动媒体
+      }
+      if (warmPath && warmMusic) {
+        g_bootWarmupGate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        bootMediaWarmupSetGate(g_bootWarmupGate, &g_bootWarmupAllow);
+        std::string wp(warmPath);
+        std::thread(bootMediaWarmup, wp, -1.0).detach();
+        bootMark("#2431 媒体先行early-kick");
+      }
+    }
     if (!skipDevEarly) {
       // (#2345) WARP首图先行·阶段1(后台): 解码+建WARP设备+CPU合成(~50ms,
       // 与主链并行), 完成后由其kick NV设备创建(并发D3D创建互阻塞须串行
@@ -3852,6 +3879,17 @@ int main(int argc, char **argv) {
   if (!firstIsVideo && !firstIsMusic && !firstImageSource.empty()) {
     enqueuePreload(firstImageSource);
   }
+  // (#2431) 启动媒体先行 — 首文件是**音乐或视频**时early-kick线程(argv扫描后
+  // 已起, 此处仅守卫评估): 预热与NV设备创建/rc创建并行(音乐实测首帧尾部
+  // 440-900ms→60-90ms; 视频实测全程出图1767→~694ms)。守卫通过→放行装载;
+  // 拒绝(壁纸/嵌入/设备已建)→线程经守恒点静默退出。
+  if ((firstIsMusic || firstIsVideo) && !firstImageSource.empty() &&
+      !desktopWallpaperIsActive() && !g_viewer.embeddedDisplay &&
+      !dx11DeviceCreated()) {
+    g_bootWarmupAllow = true;
+    bootMark("媒体先行守卫通过(#2431音乐/视频)");
+  }
+  if (g_bootWarmupGate) SetEvent(g_bootWarmupGate);  // 无early-kick=空操作
 
   const int iconPx = dpii(32);
   HICON hIcon =
@@ -6415,11 +6453,12 @@ int main(int argc, char **argv) {
             // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
           }
         }
-        // 微风触发水波: 微风系数控制触发频率 (效果减半)
+        // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
         {
           static double s_breezeDropAccum = 0.0;
           static double s_breezeDropLastT = 0.0;
-          if (hasRippleEmitter && rippleBreeze > 0.0f &&
+          if (aq::effectiveMode() != (int)aq::Mode::Low &&
+              hasRippleEmitter && rippleBreeze > 0.0f &&
               (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
                fxcurvemask::active(fxcurvemask::Slot::Ground))) {
             double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT) : (1.0 / 60.0);
@@ -6720,18 +6759,13 @@ int main(int argc, char **argv) {
           }
           if (effTurb > 2.0f) effTurb = 2.0f;
           rp.windTurb = effTurb;
-          // 低档(2D水波替代3D海洋, #10722/#2281 I3a'): 无任何风源(面板风/
-          // 微风/声浪全0)时静态图片高度场平坦=水面死图, 注入基础微波
-          // (渲染层定向毛细波, ps_render 叠加折射扭曲)保证活水效果;
-          // 方向=水流方向 (#2293 主波涌向与水流一致, 高/低档跨档同向)
-          if (aq::effectiveMode() == (int)aq::Mode::Low && !hasWind &&
-              weather::params().oceanEnabled &&
-              fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-            float fdL = weather::params().flowDir * 3.14159265f / 180.0f;
-            rp.windDirX = sinf(fdL);
-            rp.windDirY = cosf(fdL);
-            rp.windAmp = 0.45f;   // ≈面板风2.5m/s: 波光粼粼(0.78=5m/s强)
-            rp.windTurb = 0.5f;
+          // 低特效: 风微波参数全清零 (微波层不渲染不烘焙)
+          if (aq::effectiveMode() == (int)aq::Mode::Low) {
+            rp.windDirX = 0.0f;
+            rp.windDirY = 0.0f;
+            rp.windAmp = 0.0f;
+            rp.windTurb = 0.0f;
+            rp.gustAmp = 0.0f;
           }
         }
         // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),

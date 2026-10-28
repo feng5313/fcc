@@ -4463,7 +4463,7 @@ void renderSettingsWindow() {
         }
         ImGui::EndDisabled();
         if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s", _("硬件性能不足，特效不可用"));
+          ImGui::SetTooltip("%s", _("特效未安装"));
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
@@ -4533,8 +4533,17 @@ void renderSettingsWindow() {
       }
       configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
       // 允许多开 — 开启时新实例以驻留(速退关)模式启动不终止已有
-      // 实例；速退模式只允许单实例(速退启动照常替换旧实例)
-      configCheckbox(_("允许多开"), &g_config.allowMultiInstance);
+      // 实例；速退模式只允许单实例(速退启动照常替换旧速退实例)。
+      // 勾选立即生效(与信息栏"多实例"开关同路径): 开→本实例转驻留;
+      // 关→严格单实例即刻清除其他实例(壁纸/截屏/插件忙碌受保护)
+      {
+        bool multi = g_config.allowMultiInstance;
+        if (ImGui::Checkbox(_("允许多开"), &multi)) {
+          g_config.allowMultiInstance = multi;
+          applyMultiInstanceMode(multi);
+          s_configDirty = true;
+        }
+      }
       {
         // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
         // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，

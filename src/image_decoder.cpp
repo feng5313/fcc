@@ -123,15 +123,32 @@ PixelData decodeSVG(const std::string& path) {
 // ============================================================================
 #ifdef _WIN32
 static bool ensureDecoderCOM() {
-    static bool s_ok = []() {
+    // COM初始化是per-thread语义。旧实现static-once只在首个调用线程
+    // CoInitializeEx — 若该线程是短命worker(纹理缓存/截图/lua spawn等),
+    // 线程退出隐式CoUninitialize, 当其为最后一个MTA引用时拆掉整个MTA →
+    // windowscodecs.dll 卸载 → 共享factory悬空 → 其余解码线程下一次COM
+    // 调用(CreateStream vtable+0x70)踩野指针 c0000005 (风主 w2.jpg 目录
+    // 预加载崩溃实锤; sfx_file.cpp:347 / main_dx11.cpp:2795 XAudio2 同类
+    // 事故同根因)。修复: thread_local — 每个解码线程自行加入MTA(引用
+    // 计数制, 线程退出隐式CoUninitialize即正确配对)。
+    static thread_local int s_comState = 0;   // 0=未初始化 1=MTA 2=STA(可用)
+    if (s_comState == 0) {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        return (hr == S_OK || hr == S_FALSE);
-    }();
-    return s_ok;
+        if (SUCCEEDED(hr))
+            s_comState = 1;                    // S_OK/S_FALSE 均持有MTA引用
+        else if (hr == RPC_E_CHANGED_MODE)
+            s_comState = 2;                    // 本线程已是STA: 工厂agile可用
+    }
+    return s_comState != 0;
 }
 
 static IWICImagingFactory* getDecoderWICFactory() {
-    static IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
+    // thread_local 工厂: 每线程独立CoCreateInstance, 生存期严格随本线程
+    // (退出隐式CoUninitialize配对) — 无跨线程COM生存期耦合。共享static
+    // 工厂会被首个短命线程引发的MTA拆除悬空 (见ensureDecoderCOM注释)。
+    // 不显式Release: thread_local析构与线程退出隐式CoUninitialize顺序
+    // 不定, Release晚于卸载有二次AV风险; 每线程一个工厂对象成本可忽略。
+    static thread_local IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
         if (!ensureDecoderCOM()) return nullptr;
         IWICImagingFactory* factory = nullptr;
         HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,

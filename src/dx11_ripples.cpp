@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <vector>
 #include <algorithm>
+#include <climits>
 #include <d3dcompiler.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -116,6 +117,44 @@ ImageXform makeImageXform() {
     m.sinR = sinf(rad);
     m.ok = true;
     return m;
+}
+
+// 低特效水波影响区 (屏幕像素矩形): 水面/地面 mask bbox → 4角旋转保守
+// 包围 ∩ 屏幕。false = 无 mask/无效 (调用方全屏回退)。
+static bool lowFxRegion(int out[4]) {
+    const fxcurvemask::Slot slot =
+        fxcurvemask::active(fxcurvemask::Slot::Ripple)
+            ? fxcurvemask::Slot::Ripple
+            : fxcurvemask::Slot::Ground;
+    float uMin, vMin, uMax, vMax;
+    if (!fxcurvemask::active(slot) ||
+        !fxcurvemask::getBoundsUV(slot, uMin, vMin, uMax, vMax))
+        return false;
+    ImageXform xf = makeImageXform();
+    if (!xf.ok) return false;
+    float sx0 = 1e30f, sy0 = 1e30f, sx1 = -1e30f, sy1 = -1e30f;
+    const float corners[4][2] = {
+        {uMin, vMin}, {uMax, vMin}, {uMin, vMax}, {uMax, vMax}};
+    for (int c = 0; c < 4; c++) {
+        float lx = (corners[c][0] - 0.5f) * xf.dw;
+        float ly = (corners[c][1] - 0.5f) * xf.dh;
+        float px = xf.cx + xf.cosR * lx - xf.sinR * ly;
+        float py = xf.cy + xf.sinR * lx + xf.cosR * ly;
+        sx0 = (std::min)(sx0, px);
+        sy0 = (std::min)(sy0, py);
+        sx1 = (std::max)(sx1, px);
+        sy1 = (std::max)(sy1, py);
+    }
+    int bx = (std::max)(0, (int)floorf(sx0));
+    int by = (std::max)(0, (int)floorf(sy0));
+    int ex = (std::min)((int)g_dx11.width, (int)ceilf(sx1));
+    int ey = (std::min)((int)g_dx11.height, (int)ceilf(sy1));
+    if (ex - bx < 1 || ey - by < 1) return false;
+    out[0] = bx;
+    out[1] = by;
+    out[2] = ex;
+    out[3] = ey;
+    return true;
 }
 
 bool screenToImageUV(const ImageXform& m, float px, float py, float& u, float& v) {
@@ -240,6 +279,9 @@ float s_advAccum[2] = {0.0f, 0.0f};
 //   updateSim 传播速度 ≈1 texel/步, 屏幕视觉波速 = texel/步 × L/res。
 //   换档时若不补偿, 波纹视觉速度随档位突变 (升档变慢/降档变快)。
 //   speedComp = res/heuristicRes: 与 cap 降档的 cap/heuristicRes 同一数学。
+// s_lowMode 定义在低特效全局块; pickRes 需提前判定低档全分辨率路径
+extern bool s_lowMode;
+
 int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
     speedComp = 1.0f;
     int heuristicRes;
@@ -256,8 +298,9 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
     }
     int res;
     int cap = aq::rippleResCap();
-    if (cap > 0) {
-        // 弱GPU/低中档: cap 语义不变 (res≤cap 的离散档)
+    // 弱GPU/低中档: cap 语义不变 (res≤cap 的离散档); 低特效按风主令走
+    // 全分辨率 (1:1 档, 配合 psUpdate/psDrop 波区 scissor 控制成本)
+    if (cap > 0 && !s_lowMode) {
         res = (std::min)(heuristicRes, cap);
     } else {
         // 特效级别=高: 1:1 显示像素对齐 (量化64)
@@ -293,6 +336,11 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
 // 1:1 档(~L)比 1024 多 2×+ 子步通行费 — 封顶后典型对齐速度 ~5.4 子步
 // (1:1 档要 ~11), 带宽省 4×+。非海洋路径不受影响 (字节等效)。
 int oceanResCap(int res) {
+    // #2429续5 风主令(#11463): 低特效 2D 水波必须全分辨率 — 1024 封顶在
+    // 1080p/4K 下高度场 texel 明显粗于显示像素, 波环放大插值 = "模糊得像狗屎"。
+    // 低档成本由波数≤32 + 波区 scissor(union) + 子步上限3 控制, 与固传带宽无关,
+    // 故豁免封顶; 中高档保持 1024 (海洋波速对齐档位设计)。
+    if (s_lowMode) return res;
     if (weather::params().oceanEnabled && res > 1024) return 1024;
     return res;
 }
@@ -346,6 +394,47 @@ static constexpr double kSimDt = 1.0 / kSimHz;
 static constexpr float kMoveStrength = 0.14f;  // hover=点击同强度 (风主九轮再指示;
                                                // 白带已由雨沫门槛0.16根治, 波谷不触发白沫)
 static constexpr float kClickStrength = 0.14f;
+
+// ── #2429 低特效: 波源节流 + 闲置旁路 + 区域化仿真 ──
+struct LowWave {                     // 活跃波圆 (高度场域空间)
+    double t;                        // 注入时刻
+    float hu, hv, r0;                // 域中心 / 初始σ(texel); hu<0=注入帧待填
+    bool interact;                   // 交互波(move/click) — 准入优先级标记
+};
+bool s_lowMode = false;          // 本帧 aq 低档
+double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
+double s_lowLastMoveT = 0.0;     // 上次 move 注入 (4Hz 基准)
+LowWave s_lowPool[32];           // 3s 窗口活跃波环形池
+int s_lowPoolHead = 0, s_lowPoolN = 0;
+bool s_lowIdle = false;          // 闲置旁路中
+bool s_lowHadInject = false;     // 启动以来有过注入
+static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz)
+static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命
+static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
+static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
+// #2429续3 风主令: 环境波(雨/雹/声场)配额 — 池32中留4个鼠标波余量
+static constexpr int kLowEnvQuota = 28;
+// #2429续5 风主令(#间歇性): FIFO+满拒把入池聚簇 — 同批注入→同批到期→
+// 批量腾位补新 = 3s 呼吸振荡 (实测 ok=3↔28, 视觉上雨雹波一阵有一阵没有)。
+// 破解: 配额满时按 p=池吞吐上限/到达速率 概率准入(驱逐最老环境波补位),
+// Poisson 化到达使驱逐/补入均匀; 到达速率 EMA α=0.05 (~池周期收敛)
+static double s_envArrRate = -1.0, s_envArrLast = 0.0;
+static uint32_t s_envRng = 0x9E3779B9u;   // LCG (确定性序列即可, 均匀性够)
+// 环形池删除最老环境波 (保持 FIFO 顺序: [head..idx] 后移一格, head 前进)
+static void lowEvictOldestEnv() {
+    for (int i = 0; i < s_lowPoolN; i++) {
+        int idx = (s_lowPoolHead + i) % 32;
+        if (s_lowPool[idx].interact) continue;
+        for (int j = i; j > 0; j--) {
+            int d = (s_lowPoolHead + j) % 32, src = (s_lowPoolHead + j - 1) % 32;
+            s_lowPool[d] = s_lowPool[src];
+        }
+        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+        s_lowPoolN--;
+        return;
+    }
+}
+
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
@@ -536,7 +625,7 @@ bool ensureScene(int w, int h) {
     return s_sceneSrv != nullptr;
 }
 
-bool captureScene() {
+bool captureScene(const int* box = nullptr) {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
     if (!ensureScene(w, h)) return false;
@@ -544,14 +633,30 @@ bool captureScene() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
+    D3D11_BOX reg = {};
+    if (box) {
+        reg.left = (UINT)box[0];
+        reg.top = (UINT)box[1];
+        reg.right = (UINT)box[2];
+        reg.bottom = (UINT)box[3];
+        reg.back = 1;
+    }
     // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
     if (g_dx11.sceneTex) {
-        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
+        if (box)
+            g_dx11.context->CopySubresourceRegion(
+                s_sceneTex, 0, reg.left, reg.top, 0, g_dx11.sceneTex, 0, &reg);
+        else
+            g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
         if (!backBuf) return false;
-        g_dx11.context->CopyResource(s_sceneTex, backBuf);
+        if (box)
+            g_dx11.context->CopySubresourceRegion(
+                s_sceneTex, 0, reg.left, reg.top, 0, backBuf, 0, &reg);
+        else
+            g_dx11.context->CopyResource(s_sceneTex, backBuf);
         backBuf->Release();
     }
     return true;
@@ -601,7 +706,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11ShaderResourceView* srv2,
                 ID3D11ShaderResourceView* srv3,
                 const void* cbData, size_t cbSize,
-                ID3D11SamplerState* samp0Override = nullptr);
+                ID3D11SamplerState* samp0Override = nullptr,
+                const D3D11_RECT* scissor = nullptr);
 static void destroyWindTex() {
     SAFE_RELEASE(s_windRtv);
     SAFE_RELEASE(s_windSrv);
@@ -638,7 +744,7 @@ static void bakeWind(const CBRender& cb) {
 }
 
 // 执行帧尾部: 抓取扭曲后的 RT 画面 (applyRender 之后、粒子 overlay 之前)
-static void captureDisp() {
+static void captureDisp(const int* box = nullptr) {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return;
     if (!ensureDispTex(w, h)) return;
@@ -646,14 +752,30 @@ static void captureDisp() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
+    D3D11_BOX reg = {};
+    if (box) {
+        reg.left = (UINT)box[0];
+        reg.top = (UINT)box[1];
+        reg.right = (UINT)box[2];
+        reg.bottom = (UINT)box[3];
+        reg.back = 1;
+    }
     // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
     if (g_dx11.sceneTex) {
-        g_dx11.context->CopyResource(s_dispTex, g_dx11.sceneTex);
+        if (box)
+            g_dx11.context->CopySubresourceRegion(
+                s_dispTex, 0, reg.left, reg.top, 0, g_dx11.sceneTex, 0, &reg);
+        else
+            g_dx11.context->CopyResource(s_dispTex, g_dx11.sceneTex);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf)) || !backBuf)
             return;
-        g_dx11.context->CopyResource(s_dispTex, backBuf);
+        if (box)
+            g_dx11.context->CopySubresourceRegion(
+                s_dispTex, 0, reg.left, reg.top, 0, backBuf, 0, &reg);
+        else
+            g_dx11.context->CopyResource(s_dispTex, backBuf);
         backBuf->Release();
     }
     s_dispValid = true;
@@ -666,11 +788,31 @@ static void blitDispFrame() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1 || w != s_dispW || h != s_dispH) return;
 
+    // 低特效: 只铺回水波影响区 (mask bbox); mask 外无波纹 = 区域外本帧
+    // 干净画面即正确。高帧率下全屏 blit 是低特效水波的成本大头
+    int reg[4];
+    bool useRegion = s_lowMode && lowFxRegion(reg);
+    D3D11_BOX box = {};
+    if (useRegion) {
+        box.left = (UINT)reg[0];
+        box.top = (UINT)reg[1];
+        box.right = (UINT)reg[2];
+        box.bottom = (UINT)reg[3];
+        box.back = 1;
+        if (box.right <= box.left || box.bottom <= box.top ||
+            (box.right - box.left >= (UINT)w && box.bottom - box.top >= (UINT)h))
+            useRegion = false;
+    }
+
     // #9656: MSAA 已移除 — 离屏 sceneTex 拷贝回写 (解绑RT后 Copy, 重绑)
     if (g_dx11.sceneTex) {
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-        g_dx11.context->CopyResource(g_dx11.sceneTex, s_dispTex);
+        if (useRegion)
+            g_dx11.context->CopySubresourceRegion(
+                g_dx11.sceneTex, 0, box.left, box.top, 0, s_dispTex, 0, &box);
+        else
+            g_dx11.context->CopyResource(g_dx11.sceneTex, s_dispTex);
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
     } else {
         // backbuffer 直渲回退 (无 sceneTex)
@@ -679,7 +821,11 @@ static void blitDispFrame() {
             return;
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-        g_dx11.context->CopyResource(backBuf, s_dispTex);
+        if (useRegion)
+            g_dx11.context->CopySubresourceRegion(
+                backBuf, 0, box.left, box.top, 0, s_dispTex, 0, &box);
+        else
+            g_dx11.context->CopyResource(backBuf, s_dispTex);
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         backBuf->Release();
     }
@@ -697,12 +843,15 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
                 ID3D11ShaderResourceView* srv2,
                 ID3D11ShaderResourceView* srv3,
                 const void* cbData, size_t cbSize,
-                ID3D11SamplerState* samp0Override) {
+                ID3D11SamplerState* samp0Override,
+                const D3D11_RECT* scissor) {
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)vpW;
     vp.Height = (float)vpH;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+    D3D11_RECT fullSc = {0, 0, vpW, vpH};
+    g_dx11.context->RSSetScissorRects(1, scissor ? scissor : &fullSc);
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
     g_dx11.context->OMSetDepthStencilState(s_dss, 0);
@@ -738,11 +887,72 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                        float dw, float dh, float radiusPx, float strength,
                        const char* kind, bool skipPerspFade) {
+    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
+                        kind[2] == 's' && kind[3] == 's');
     if (dw < 1.0f || dh < 1.0f) return;
     if (iu0 < 0.0f || iu0 > 1.0f || iv0 < 0.0f || iv0 > 1.0f) return;
     if (iu1 < 0.0f || iu1 > 1.0f || iv1 < 0.0f || iv1 > 1.0f) return;
-    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
-                        kind[2] == 's' && kind[3] == 's');
+    // 低特效波源节流: move 4Hz; 环境(雨/雹/声场)不设频率节流 —
+    // 波池32上限×3s寿命自然限流(稳态≈10/s, 公平丢弃不聚簇);
+    // 额外10Hz节流会把冰雹波密度砍到14%(72/s→10/s, #10268密度×3风主令)
+    int slotL = -1;
+    if (s_lowMode) {
+        const double nowL = platformGetTime();
+        // 交互波(move/click): 用户操作优先 — 满池时挤掉最老环境波
+        // (#2429续3 风主令: 冰雹10.5/s×3s=31.5曾占满池, 鼠标波全丢;
+        //  环境波配额28, 池32恒留4个鼠标波余量)
+        const bool isInteract = kind && (kind[0] == 'm' || kind[0] == 'c');
+        if (kind && kind[0] == 'm' && kind[1] == 'o') {          // "move"
+            if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
+            s_lowLastMoveT = nowL;
+        }
+        while (s_lowPoolN > 0 &&
+               nowL - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
+            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+            s_lowPoolN--;
+        }
+        if (!isInteract) {
+            // 到达速率估计: 环境请求全统计 (EMA), 满配额时的随机准入用
+            if (s_envArrLast > 0.0 && nowL > s_envArrLast) {
+                double inst = 1.0 / (nowL - s_envArrLast);
+                if (inst < 2000.0)
+                    s_envArrRate = (s_envArrRate < 0.0) ? inst
+                                                        : s_envArrRate * 0.95 + inst * 0.05;
+            }
+            s_envArrLast = nowL;
+            int envIn = 0;
+            for (int i = 0; i < s_lowPoolN; i++)
+                if (!s_lowPool[(s_lowPoolHead + i) % 32].interact) envIn++;
+            if (envIn >= kLowEnvQuota) {   // 配额满: 随机准入破锁相 (#2429续5)
+                const double target = (double)kLowEnvQuota / kLowPoolWindow;  // ≈9.3/s
+                double pAcc = (s_envArrRate > target && s_envArrRate > 0.0)
+                                  ? target / s_envArrRate : 1.0;
+                if (pAcc > 1.0) pAcc = 1.0;
+                s_envRng = s_envRng * 1664525u + 1013904223u;
+                double r = (double)((s_envRng >> 8) & 0xFFFFFFu) / 16777216.0;
+                if (r >= pAcc) return;   // 抽样拒绝 → 到达被均匀稀释, 不再批进批出
+                lowEvictOldestEnv();   // 准入腾位: 驱逐最老环境波 (4余量给鼠标)
+            }
+        } else if (s_lowPoolN >= 32) {
+            // 交互波: 满池(仅当环境28+交互4)挤掉最老 — head 即最老
+            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+            s_lowPoolN--;
+        }
+        slotL = (s_lowPoolHead + s_lowPoolN) % 32;
+        s_lowPool[slotL].t = nowL;
+        s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
+        s_lowPool[slotL].interact = isInteract;
+        s_lowPoolN++;
+        s_lowLastInjectT = nowL;
+        s_lowHadInject = true;
+        // #2429续3: 低档环境波(雨/雹/声场)半径×1.8+强度×2.0 — 1:1全分辨率
+        // 下原尺度波环过细过淡 ("十分细小"; 3s衰减后更弱); 交互波不动
+        // (已是雹的4.4×大)。×2线性区安全(0.13→0.26≪1, 非斑马纹非线性boost)
+        if (quiet) {
+            radiusPx *= 1.8f;
+            strength *= 2.0f;
+        }
+    }
     const float iu = 0.5f * (iu0 + iu1);
     const float iv = 0.5f * (iv0 + iv1);
 
@@ -822,6 +1032,37 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     cb.radiusY = radiusUV;
     cb.strength = strength;
 
+    // #2429 低特效波圆登记 (域中心/σ texel) — psUpdate scissor 依据;
+    // 线段波 r0=σ+半弦长 (圆覆盖两端); 跨缝(segEnd 出界)只按 dropUV 圆
+    if (slotL >= 0) {
+        s_lowPool[slotL].hu = cb.dropUV[0];
+        s_lowPool[slotL].hv = cb.dropUV[1];
+        float r0 = radiusUV * (float)s_res;
+        if (cb.segEnd[0] >= 0.0f && cb.segEnd[0] < 1.0f &&
+            cb.segEnd[1] >= 0.0f && cb.segEnd[1] < 1.0f) {
+            const float sdx = (cb.segEnd[0] - cb.dropUV[0]) * (float)s_res;
+            const float sdy = (cb.segEnd[1] - cb.dropUV[1]) * (float)s_res;
+            const float halfSeg = 0.5f * sqrtf(sdx * sdx + sdy * sdy);
+            if (halfSeg > r0) r0 = halfSeg;
+        }
+        s_lowPool[slotL].r0 = (std::max)(r0, 2.0f);
+    }
+    // psDrop 区域化: stamp 覆盖 bbox (低特效且不出界时; 否则全幅原语义)
+    D3D11_RECT scDrop = {};
+    const D3D11_RECT* scpDrop = nullptr;
+    if (slotL >= 0) {
+        const float marg = radiusUV * (float)s_res + 2.0f;
+        const float ax = cb.dropUV[0] * (float)s_res, ay = cb.dropUV[1] * (float)s_res;
+        const float bx = cb.segEnd[0] * (float)s_res, by = cb.segEnd[1] * (float)s_res;
+        const float rx0 = (std::min)(ax, bx) - marg, rx1 = (std::max)(ax, bx) + marg + 1.f;
+        const float ry0 = (std::min)(ay, by) - marg, ry1 = (std::max)(ay, by) + marg + 1.f;
+        if (rx0 >= 0.f && ry0 >= 0.f && rx1 <= (float)s_res && ry1 <= (float)s_res) {
+            scDrop.left = (LONG)rx0; scDrop.top = (LONG)ry0;
+            scDrop.right = (LONG)rx1; scDrop.bottom = (LONG)ry1;
+            scpDrop = &scDrop;
+        }
+    }
+
     if (!quiet) {
         diagLog(
             "DROP %s iuv=(%.4f,%.4f)->(%.4f,%.4f) "
@@ -835,7 +1076,8 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             radiusPx, strength);
     }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
-               s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb));
+               s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
+               nullptr, scpDrop);
     std::swap(s_write, s_read);
 
     // GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
@@ -868,7 +1110,48 @@ float dampToHeightDamp(float damp) {
     return 0.9760f + (0.9680f - 0.9760f) * t;
 }
 
-void updateSim(float damp, float heightDamp = -1.0f) {
+// 低特效仿真区 (高度场 texel 空间矩形): 活跃波圆 union + stencil margin。
+// 波前半径 = 注入σ + waveSpeed×年龄 (texel/步×60步/s 线性)。false = 无活跃波。
+// 跨域缝/越界的波 → 保守全屏矩形 (回卷使局部 bbox 不成立)。
+static bool lowWaveUnion(D3D11_RECT* out) {
+    const double nowW = platformGetTime();
+    while (s_lowPoolN > 0 && nowW - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
+        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+        s_lowPoolN--;
+    }
+    if (s_lowPoolN <= 0) return false;
+    const float resf = (float)s_res;
+    int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
+    bool cross = false;
+    for (int i = 0; i < s_lowPoolN; i++) {
+        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 32];
+        if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
+        double age = nowW - w.t;
+        if (age < 0.0) age = 0.0;
+        const float r = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + 4.0f;
+        const float cx = w.hu * resf, cy = w.hv * resf;
+        const int ax0 = (int)(cx - r), ay0 = (int)(cy - r);
+        const int ax1 = (int)(cx + r) + 1, ay1 = (int)(cy + r) + 1;
+        if (ax0 < 0 || ay0 < 0 || ax1 > (int)s_res || ay1 > (int)s_res) {
+            cross = true;
+            break;
+        }
+        if (ax0 < x0) x0 = ax0;
+        if (ay0 < y0) y0 = ay0;
+        if (ax1 > x1) x1 = ax1;
+        if (ay1 > y1) y1 = ay1;
+    }
+    if (cross || x0 > x1 || y0 > y1) {
+        out->left = 0; out->top = 0; out->right = (int)s_res; out->bottom = (int)s_res;
+        return true;
+    }
+    out->left = x0; out->top = y0; out->right = x1; out->bottom = y1;
+    return true;
+}
+
+// scissor: 低特效区域化仿真矩形 (只更新波区, stencil 邻域由 union 边距覆盖);
+// nullptr = 全幅 (非低特效原语义)
+void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
     float speedScale = (std::min)(s_waveSpeed, 1.0f);
@@ -890,12 +1173,12 @@ void updateSim(float damp, float heightDamp = -1.0f) {
     // s_sampWrap 注释); 非海洋保持 CLAMP 边界反射 (原版 2D 语义)
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
-               weather::params().oceanEnabled ? s_sampWrap : nullptr);
+               weather::params().oceanEnabled ? s_sampWrap : nullptr, scissor);
     std::swap(s_write, s_read);
 }
 
 void applyRender(float perturbance, float perspective, const ImageXform& xf,
-                 const Params& p) {
+                 const Params& p, const D3D11_RECT* scissor = nullptr) {
     CBRender cb = {};
     float d = 1.0f / (float)s_res;
     cb.delta[0] = d;
@@ -1025,7 +1308,7 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                s_sceneSrv, s_heightSrv[s_read],
                maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
                s_windSrv,
-               &cb, sizeof(cb));
+               &cb, sizeof(cb), nullptr, scissor);
 
     // ── GL折射参数缓存 (main_dx11粒子帧经getWindParams拉取→GL) ──
     // 高度场不再回读: 鱼群折射直采GL自有水波sim (落点经转发钩子同源注入)
@@ -1218,6 +1501,7 @@ void adoptShaders(ShaderBuild& b) {
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
+        rd.ScissorEnable = TRUE;   // 低特效区域渲染 (drawQuadTo 恒设 scissor rect)
         g_dx11.device->CreateRasterizerState(&rd, &s_rs);
     }
     if (!s_dss) {
@@ -1255,6 +1539,10 @@ void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     double t0 = platformGetTime();
     kickBgCompile();   // #10138 首编后台派发(主线程不再同步编译)
+
+    // #2429续5: 预热即按当前档位判定低特效 — pickRes/oceanResCap 的分辨率
+    // 分支依赖 s_lowMode, 预热与 frame 必须同档, 否则首帧换档重建纹理卡顿
+    s_lowMode = (aq::effectiveMode() == (int)aq::Mode::Low);
 
     // 必须与 frame() 同一套分辨率启发式, 否则首帧会从 256 升到 512/1024 重建纹理 → 出图后巨卡
     // UI 默认 vfxA≈0.30 → dropRadius≈8.6px; 若按 20px 预热会严重低估 res
@@ -1356,6 +1644,9 @@ bool shouldRun() {
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
 
+    // 低特效模式判定 (每帧刷新)
+    s_lowMode = (aq::effectiveMode() == (int)aq::Mode::Low);
+
     // 水波帧处理频率节流 — captureScene(全屏CopyResource)+applyRender
     // (全屏扭曲PS pass) 与渲染帧率 1:1, 无限帧率下(1000-4000fps)每秒上千次
     // 全屏 pass 是帧率瓶颈 (全屏1:1档实测仅~1000fps, 窗口档4000+)。
@@ -1393,11 +1684,45 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_lbPrev = buttonDown;
     static double s_frameLastT = -1.0;
     const double tNow = platformGetTime();
-    if (s_frameLastT >= 0.0 && (tNow - s_frameLastT) < 1.0 / (double)s_maxHz) {
+    // 低特效执行帧 30Hz (模拟仍 60Hz 步进)
+    const double execMinDt = s_lowMode
+        ? (std::max)(1.0 / (double)s_maxHz, 1.0 / kLowExecHz)
+        : 1.0 / (double)s_maxHz;
+    if (s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
         blitDispFrame();   // 铺回上次扭曲画面, 消除闪烁
         return;
     }
     s_frameLastT = tNow;
+
+    // 低特效闲置旁路: 最后注入超过 3.5s 且无待处理波源 → 清场并跳过全部
+    // GPU 工作; 唤醒条件 = 待处理落点 / 点击锁存 / 鼠标位移 >4px
+    {
+        static float s_lowBypMx = -1e9f, s_lowBypMy = -1e9f;
+        const bool wake = !s_pendingDrops.empty() || s_clickLatch ||
+                          (std::fabs(mouseX - s_lowBypMx) +
+                           std::fabs(mouseY - s_lowBypMy)) > 4.0f;
+        s_lowBypMx = mouseX;
+        s_lowBypMy = mouseY;
+        const double idleFor =
+            s_lowHadInject ? (tNow - s_lowLastInjectT) : 1e9;
+        // #2429续2: 波池非空=有波在寿命期内显示中, 物理上不允许清场
+        // (冰雹4.2/s÷30Hz消费≈87%执行帧队列瞬时空→wake失效, 曾导致
+        // 衰减中的波被抹零="经常完全没有")
+        if (s_lowMode && !wake && idleFor > kLowIdleAfterSec && s_lowPoolN == 0) {
+            if (!s_lowIdle) {
+                dbgPrint("[ripples#2429] 闲置旁路: 波源静默>%.1fs, 清场\n",
+                         kLowIdleAfterSec);
+                clearHeightField();
+                s_lowIdle = true;
+            }
+            return;
+        }
+        if (s_lowMode && s_lowIdle) {
+            s_lowIdle = false;
+            s_simLastTime = tNow;   // 重置模拟钟防 catch-up 跳变
+            dbgPrint("[ripples#2429] 唤醒: 恢复管线\n");
+        }
+    }
 
     if (!ensureShaders()) return;
 
@@ -1412,7 +1737,25 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float speedComp = 1.0f;
     int res = oceanResCap(pickRes(L, radiusPx, speedComp, p.resolution));
     if (!ensureHeight((std::max)(64, res))) return;
-    if (!s_renderSuppressed && !captureScene()) return;
+
+    // 低特效: 波区 (mask bbox) — capture/渲染/缓存三 pass 区域化
+    int lowReg[4];
+    const bool lowRegOk = s_lowMode && lowFxRegion(lowReg);
+    const int* capBox = nullptr;
+    D3D11_RECT lowSc;
+    const D3D11_RECT* scPtr = nullptr;
+    int capBoxArr[4];
+    if (lowRegOk) {
+        lowSc = {lowReg[0], lowReg[1], lowReg[2], lowReg[3]};
+        scPtr = &lowSc;
+        // 捕获外扩 halo: 折射采样越出波区时的 sceneTex 余量
+        capBoxArr[0] = (std::max)(0, lowReg[0] - 16);
+        capBoxArr[1] = (std::max)(0, lowReg[1] - 16);
+        capBoxArr[2] = (std::min)((int)g_dx11.width, lowReg[2] + 16);
+        capBoxArr[3] = (std::min)((int)g_dx11.height, lowReg[3] + 16);
+        capBox = capBoxArr;
+    }
+    if (!s_renderSuppressed && !captureScene(capBox)) return;
 
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
@@ -1453,7 +1796,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (rel > 3.0f) rel = 3.0f;
             float wsAlign = c0 * (float)s_res / (60.0f * Su) * rel;
             if (wsAlign < 0.05f) wsAlign = 0.05f;
-            if (wsAlign > 12.0f) wsAlign = 12.0f;  // 子步上限封顶 (极端参数)
+            // #2429续2: 低特效子步上限 12→3 — 1:1全分辨率档满池波union≈全屏,
+            // psUpdate 12子步×60Hz 会到老版50%+; cap3 波前3s扩~540px 观感足解
+            const float wsCap = s_lowMode ? 3.0f : 12.0f;
+            if (wsAlign > wsCap) wsAlign = wsCap;
             s_waveSpeed = wsAlign;
             static float s_dbgWs = -1.0f;
             if (std::fabs(wsAlign - s_dbgWs) > 0.25f) {
@@ -1499,6 +1845,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 1.0f) damp = 1.0f;
+    // #2429 风主令#11451: 低特效水波 3 秒衰减到 0 — 顶档 damp(=hd 0.9760,
+    // 60Hz×3s→1.3% 视觉零) 强制生效, 不受滑块影响 (低档滑条只调强度/半径)。
+    // 波池寿命 kLowPoolWindow 同 3s, 池内波与仿真衰减严格同步。
+    if (s_lowMode) damp = 1.0f;
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
     // 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
     // 静止/亚像素抖动不空转 GPU; 任何可感知移动立即整段触发 → 连续无缝
@@ -1544,8 +1894,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (d.maskSlot >= 0) {
                 auto slot = (fxcurvemask::Slot)d.maskSlot;
                 if (fxcurvemask::active(slot) &&
-                    !fxcurvemask::containsUV(slot, d.u, d.v))
+                    !fxcurvemask::containsUV(slot, d.u, d.v)) {
+                    // #2429续2: mask 外落点标记已处理 (否则永久滞留队列,
+                    // 每执行帧空转复查 + 队列永非空干扰闲置判定)
+                    d.triggerTime = -1.0;
                     continue;
+                }
             }
             dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass", d.skipPerspFade);
             d.triggerTime = -1.0; // 标记已处理
@@ -1649,6 +2003,15 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     int steps = 0;
     const int kMaxSteps = 3;
+    // #2429 低特效: 仿真区 = 活跃波圆 union (psUpdate scissor, 免全水面计算);
+    // 无活跃波 → 跳过 GPU pass (场域全零); 非低特效 = 全幅原语义
+    D3D11_RECT lowUpdR = {};
+    const D3D11_RECT* lowUpdP = nullptr;
+    bool lowSimSkip = false;
+    if (s_lowMode) {
+        if (lowWaveUnion(&lowUpdR)) lowUpdP = &lowUpdR;
+        else lowSimSkip = true;
+    }
     // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
     // 子步上限: 每子步是整张 RTV pass; res≤1024 档 4→12 (#9745十四轮b:
     // 海洋模式 HF 封顶 1024 后波速对齐典型需 ~5.4 子步, 极端参数封顶 12;
@@ -1656,10 +2019,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 1:1 像素对齐档(res>1024)保持 8: 非海洋滑条语义不变 (RG32F 每子步
     // 整张 RTV pass, 8×3=24 pass/帧, 且纹理带宽已减半)。
     const int kMaxSubSteps = s_res > 1024 ? 8 : 12;
+    if (!lowSimSkip) {
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
-            updateSim(damp, -1.0f);
+            updateSim(damp, -1.0f, lowUpdP);
         } else {
             // waveSpeed > 1: delta 已钳为 1 texel (CFL 安全), 用子步加速
             // 分数累加器保证非整数 waveSpeed (如 1.5) 时间平均精确
@@ -1673,7 +2037,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             // 高度耗散同样按子步数补偿 (subHd^n = hd)
             float subHd = std::pow(dampToHeightDamp(damp), 1.0f / (float)subSteps);
             for (int i = 0; i < subSteps; i++)
-                updateSim(subDamp, subHd);
+                updateSim(subDamp, subHd, lowUpdP);
         }
         // #10288 平流=采样域偏移: 累计偏移随模拟钟推进 (HF UV, [0,1)回卷);
         // 消费端(ps_ocean/vs_grid/ps_render)以 -s_advAccum 采样, 注入端
@@ -1686,15 +2050,17 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         steps++;
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
+    }
 
     // 海洋水体模式: 渲染抑制 — 只仿真(落点/传播), 水面像素由 dx11ocean
     // 接管渲染; 场景捕获/扭曲pass/跳帧缓存全部停用 (RT 保持 image+sky 原样)。
     if (!s_renderSuppressed) {
-        applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf, p);
+        applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective,
+                    xf, p, scPtr);
 
         // 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
         // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
-        captureDisp();
+        captureDisp(capBox);
     }
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1741,7 +2107,7 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
             break;
         }
         if (!ok) continue;
-        if (weather::params().oceanEnabled) {
+        if (weather::params().oceanEnabled && !s_lowMode) {
             s_oceanSkip++;
             if (s_oceanSkip % 5u < 3u) continue;   // 保留 40% 落点
         }
@@ -1850,6 +2216,10 @@ void clearHeightField() {
     s_pendingDrops.clear();
     s_softResetActive = false;
     s_dispValid = false;   // 波场已清零, 缓存扭曲画面随之失效
+    // #2429续2: 波池同步清空 (场已清零, 池内波已不存在; 否则空池占用期
+    // 新波被拒 + idleFor 虚增 → 间歇性无波)
+    s_lowPoolHead = s_lowPoolN = 0;
+    s_lowHadInject = false;
 }
 
 ID3D11ShaderResourceView* heightFieldSrv() {
@@ -1887,6 +2257,13 @@ void shutdown() {
     s_dropDiagLeft = 0;   // #2316: 诊断回读默认关 (#10899)
     s_softResetActive = false;
     s_renderSuppressed = false;
+    // 低特效状态复位
+    s_lowMode = false;
+    s_lowLastInjectT = 0.0;
+    s_lowLastMoveT = 0.0;
+    s_lowPoolHead = s_lowPoolN = 0;
+    s_lowIdle = false;
+    s_lowHadInject = false;
     s_windBakeLastT = -1.0;   // #2419 烘焙节流钟复位
     // 风生微波状态复位
     s_windLastTime = 0.0;

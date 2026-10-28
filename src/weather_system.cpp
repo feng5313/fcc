@@ -29,6 +29,7 @@ extern ViewerState g_viewer;
 #include "fx_curve_mask.h"   // 地平线自动解析 (天空/水面 mask bounds)
 #include "curve.h"           // hasSkySurfaceCurves — 天空特效开关派生 (#9750)
 #include "particle/particle_system.h"   // 天气→粒子联动 (#9632)
+#include "softbody_render.h"            // 微风/声浪原始力getter (#2441)
 #include "dx11_context.h"               // g_fastRenderMode
 #include "adaptive_quality.h"           // effectsDisabled(): 特效级别=无 #10189
 #include <random>
@@ -663,7 +664,8 @@ void resetAnimClock() {
 //   - 雪: 雪flake变体(textureIndex 0-3 域, 锁定0) / 顶部带 / 慢速飘落
 //   - 冰雹: 实心雹变体4 / 顶部带 / 1600px/s 快坠
 //   - 闪电: 全图模式 / 寿命0.48s / vfxB=100 抖动 / vfxD=7 递归 / 风=0
-//   - 风: 云风向/速 → per-emitter windBase (与面板同式 sin/cos, 0°=上)
+//   - 风: 雨/雪/雹跟随全局风(微风/声浪)直接通道 — 雪雹=类型权威系数,
+//     雨=全屏雨帘倾斜(globalWind); extWind云风注入废除 (#2441)
 // 雨与冰雹由 main_dx11 既有注入路径驱动水波高度场 (海洋与经典水波同源);
 // 雪flake不注水波 (物理正确)。 仅管理本模块自建发射器, 不碰用户发射器。
 // ---------------------------------------------------------------------------
@@ -713,16 +715,38 @@ void syncWeatherParticles(float dt) {
     const float sh = (float)g_viewer.screenH;
     if (sw < 8.0f || sh < 8.0f) return;
 
-    // 云风 → 粒子风 (#9656: 与云风速/风向一致 — 线性同源不再clamp档位;
-    // 60m/s≈旧满档3, 1000m/s=50(#9888上限, 飓风级粒子横扫))
-    const float windRad = p.cloudWindDir * 3.14159265f / 180.0f;
-    const float windStr = p.cloudWind * 0.05f;
-    // 风漂移余量 (#9656五轮: 实测cloudWind=14/dir250°下雪雹出生后被横扫
-    // 出画面(posX达-5718, 一屏仅剩零星) — 顶部发射带向上风侧外扩漂移行程,
-    // 雪从顶部落入并横穿画面; rate×bandMul维持画面内密度不变)
-    const float windXN = sinf(windRad) * windStr;             // [-1..1]+
-    const float driftW = fabsf(windXN) * sw * 1.5f;           // 漂移行程(图宽比)
+    // 全局风(微风/声浪) → 降水风 (#2441风主令: 雨/雪/冰雹方向不再跟随
+    // 云风向, 改为跟随全局风力风向(微风/声浪主导); 云风仅驱动云体平流)。
+    // 雪雹: 标准微风/声浪直接通道消费者 — breezeScale/airwaveScale=类型
+    //   权威默认(20000/15000, 与面板雪雹发射器同源同响应);
+    // 雨: 权威默认0/0 — 全屏程序化雨帘自带风向倾斜(uWind=globalWind;
+    //   getDefaultBreeze权威注释: billboard雨滴受风反而破坏雨丝形态);
+    // extWind外部注入(旧云风通道)废除 — 粒子受风仅剩微风/声浪通道。
+    // 发射带几何用有效横向风力(各力×各自系数, 与GPU b3_forces同式;
+    // 域≈旧windStr: 默认微风1e-4×20000≈2, 强风饱和更大);
+    // 一阶平滑(τ=0.25s): 声浪瞬态不闪发射速率/带宽, 保留包络
+    const int wTypeI = (p.precipKind == 1) ? (int)particles::ParticleType::Rain
+                                           : (int)particles::ParticleType::SnowHail;
+    const float wBz = particles::getDefaultBreeze((particles::ParticleType)wTypeI);
+    const float wAz = particles::getDefaultAirwave((particles::ParticleType)wTypeI);
+    const float rawBx = getBreezeForceX();   // 物理空间X=粒子世界X=右(Y翻转不涉X)
+    const float rawAx = getDirectWindForceX() + getClothWindForceX();
+    static float s_wx = 0.0f;                // 平滑有效横向风(含per-type系数)
+    {
+        const float effX = rawBx * wBz + rawAx * wAz;
+        const float wa = 1.0f - expf(-dt / 0.25f);
+        s_wx += (effX - s_wx) * wa;
+    }
+    // 风漂移余量: 物理推导 d_max=½·accel·L² (accel=effX×100px/s², 雪/雹
+    // 寿命GPU钳5.5s → d_max≈0.4·effX·屏宽); 顶部发射带向上风侧外扩该行程,
+    // 出生粒子全寿命内漂入画面 (旧1.5系数为云风力域标定, 新力域下过宽13×
+    // — 粒子死在屏外带内+发射率虚高); rate×bandMul维持画面内密度不变
+    const float driftW = fabsf(s_wx) * sw * 0.4f;              // 漂移行程(图宽比)
     const float bandMul = 1.0f + driftW / (sw > 1.0f ? sw : 1.0f);
+    // 发射带上风侧偏移 ±driftW/2: 带=[-driftW,+sw/2](右风) — 上风边缘粒子
+    // 全寿命恰漂抵画面, 下风边缘=画面右缘 (旧式 -windXN×driftW/2 在风力>1时
+    // 二次爆炸 — cloudWind=250默认档band偏移达110屏外, 同域缺陷顺带修复)
+    const float bandOffX = (s_wx < 0.0f ? 1.0f : -1.0f) * driftW * 0.5f;
 
     static int s_precipId = -1;
     static int s_precipKind = -1;
@@ -745,9 +769,16 @@ void syncWeatherParticles(float dt) {
         c.speedOverride = tp.speedBase;
         c.gravityOverride = tp.gravity;
         c.windFactorOverride = tp.windFactor;
-        // #10150风主令: 天气粒子(雨/雪/雹)微风/声浪系数=0 — 降水不受微风云浪驱动
-        c.breezeScale = 0.0f;
-        c.airwaveScale = 0.0f;
+        // 全局风(微风/声浪)直接通道系数 (#2441): 降水=类型权威默认
+        // (雪雹20000/15000标准消费者; 雨0/0 — 全屏雨帘自带倾斜);
+        // 闪电=0 (瞬时闪道不受风)
+        if (topBand) {
+            c.breezeScale = particles::getDefaultBreeze(t);
+            c.airwaveScale = particles::getDefaultAirwave(t);
+        } else {
+            c.breezeScale = 0.0f;
+            c.airwaveScale = 0.0f;
+        }
         c.viewAngle = particles::getDefaultViewAngle(t);
         c.shape = particles::EmitterShape::Box;
         c.dirX = 0.0f; c.dirY = -1.0f; c.dirZ = 0.0f;
@@ -755,8 +786,8 @@ void syncWeatherParticles(float dt) {
         c.textureIndex = -1;
         if (topBand) {
             // createCustomEmitter mode1 (雨/雪/雹): 图外顶带出生落入画面
-            // #9656五轮: 带向上风侧偏移+外扩 (雪雹被云风横扫出画面根治)
-            c.posX = -windXN * driftW * 0.5f;   // 上风侧偏移 (风把粒子吹进画面)
+            // #9656五轮: 带向上风侧偏移+外扩 (雪雹被风横扫出画面根治)
+            c.posX = bandOffX;                     // 上风侧偏移 (风把粒子吹进画面)
             c.posY = sh * 0.5f + sh * 0.15f;
             c.posZ = 0.0f;
             c.sizeX = sw + driftW;
@@ -768,17 +799,6 @@ void syncWeatherParticles(float dt) {
             c.sizeX = sw * 0.8f;
             c.sizeY = sh * 0.8f;
             c.sizeZ = 200.0f;
-        }
-    };
-    auto applyWind = [&](particles::EmitterConfig& c, bool calm) {
-        if (calm) {   // 闪电: 无云风
-            c.extWindX = 0.0f; c.extWindY = 0.0f;
-        } else {
-            // 云风0°=朝画面深处(Z+, 视觉向上) — 粒子屏幕Y向下, cos取负对齐
-            // (#9656二轮: 修复粒子风向与云风向视觉效果相反)
-            c.extWindX = sinf(windRad) * windStr;
-            c.extWindY = -cosf(windRad) * windStr;
-            // 湍流不再per-emitter — 统一全局湍流(微风面板, 上传层组装windEnv.z)
         }
     };
 
@@ -804,9 +824,9 @@ void syncWeatherParticles(float dt) {
                 pType = (int)particles::ParticleType::Rain;
                 rate = 16.0f + 144.0f * t;                // 密度同比例 16~160
                 maxp = 32 + (int)(288.0f * t + 0.5f);     // 32~320
-                alpha = 0.3f + 0.7f * t;                  // 不透明度 0.3~1.0
+                alpha = 0.15f + 0.35f * t;                // 不透明度 0.15~0.5 (#2441风主令: 减半)
                 vfxA = 0.05f + 0.45f * t;                 // 密度 0.05~0.5
-                vfxB = 0.2f + 0.4f * t;                   // 雨丝粗细 0.2~0.6
+                vfxB = 0.1f + 0.2f * t;                   // 雨丝粗细 0.1~0.3 (#2441风主令: 减半)
                 vfxC = 0.2f + 1.3f * t;                   // 水花 0.2~1.5
             }
             break;
@@ -818,23 +838,28 @@ void syncWeatherParticles(float dt) {
             pType = (int)particles::ParticleType::SnowHail;
             // 密度补偿: 稳态屏内数N=rate×穿越时长, 速度提升×(v/旧112px/s)补
             // #10265风主令: 发射率×0.3 (过密)
-            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul * 0.3f;
+            // #2441风主令: 发射率×5 (0.3→1.5), maxp×5 (3000→15000)
+            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul * 1.5f;
             // 寿命几何推导: 出生(≈1.5×水矩形半高)→图底全程,
             // ×0.85覆盖风扰/摇摆路径变长
             snowLife = (sh * 1.225f) / (fallVpx * 0.85f) + 1.0f;
-            maxp = (int)(3000.0f * bandMul + 0.5f);
-            tex = 0; size = (2.0f + 8.0f * I) * 0.3f;  // ×0.3(#10265风主令:粒子过大)
+            maxp = (int)(15000.0f * bandMul + 0.5f);
+            tex = 0; size = (2.0f + 8.0f * I) * 0.4f;  // ×0.4(#2441风主令: ×1.33)
             break;
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
             // #10251风主令: 真实冰雹坠速 — 雹径1~3cm终端速度9~18m/s,
             // 8(小雹弱降)~15(大雹砸落) m/s 随强度; 换算基准=图高10米
+            // #2441风主令: 下落速度减半 → 4~7.5m/s (寿命/密度补偿经
+            // fallVpx 单源自动适配; 4K端1620px/s<2000钳, 失真顺带消除)
             // #10251风主令: 过密 → maxp/发射率基数减半(1800→900, 24+336I→12+168I)
-            fallVpx = (8.0f + 7.0f * I) * sh / kSceneMeters;
+            // #2441风主令: 发射率×3 (0.3→0.9), maxp×3 (900→2700)
+            // #2441风主令(再×3): 发射率×3 (0.9→2.7), maxp×3 (2700→8100)
+            fallVpx = (4.0f + 3.5f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul * 0.3f;  // ×(v/旧600)补密度 ×0.3(#10265过密)
+            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul * 2.7f;  // ×(v/旧600)补密度
             fallLife = (sh * 1.225f) / fallVpx + 0.6f;   // 出生带→图底+余量
-            maxp = (int)(900.0f * bandMul + 0.5f);
-            tex = 4; size = (3.0f + 9.0f * I) * 0.3f;  // ×0.3(#10265风主令:粒子过大)
+            maxp = (int)(8100.0f * bandMul + 0.5f);
+            tex = 4; size = (3.0f + 9.0f * I) * 0.4f;  // ×0.4(#2441风主令: ×1.33)
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
     }
@@ -872,6 +897,12 @@ void syncWeatherParticles(float dt) {
             c.emitRate = rate;
             c.maxParticles = maxp;
             c.textureIndex = tex;
+            // #2441风主令: 冰雹质量减半 — 基准=面板冰雹权威质量3(particle_ui
+            // switchVariant变体切换语义) → 天气雹1.5 (massInv 0.67/drag 0.02:
+            // 比面板雹更随风摆, 仍保留雹的坠砸层次)。旧mkBase族默认0.1=
+            // flake轻档, type8气动钳制下无雹感。GPU uTypeMass[8] per-type,
+            // 雪(0.1)/雹(1.5)不同时发射无互串
+            if (p.precipKind == 4) c.massOverride = 1.5f;
             c.colorAlpha = alpha;
             c.vfxA = vfxA;
             // #9985: 雨丝粗细(vfxB)/水花(vfxC)随强度联动 (仅雨; 雪雹保持
@@ -889,11 +920,10 @@ void syncWeatherParticles(float dt) {
             // (#10150旧10s硬编码高分屏行程不足; GPU侧hv4-5钳5.5s内)
             if (snowLife > 0.0f) c.lifeOverride = snowLife;
             if (fallLife > 0.0f) c.lifeOverride = fallLife;
-            // #9656五轮: 天气降水温和风耦合 — 方向与云风线性同源(风向不变),
-            // 幅度0.35 (type默认0.8在cloudWind≥14时横扫出屏); 极端风40m/s仍
-            // 达原0.66水平=暴风雪观感保留。
+            // #9656五轮: 天气降水温和风耦合0.35 (type默认0.8横扫出屏) —
+            // #2441后风受力走微风/声浪直接通道(不乘windFactor),
+            // 此值仅调制湍流噪声幅度(雪飘摆)
             c.windFactorOverride = 0.35f;
-            applyWind(c, false);
             if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
                 // 七轮: 旧槽归属我方(type8/rain同族) → 就地改写+定向清场
                 // (面板参数变更同语义), 不走 remove→add 复用路径 —
@@ -929,7 +959,12 @@ void syncWeatherParticles(float dt) {
                 c.fallSpeedPx = fallVpx;
                 if (fallLife > 0.0f) c.lifeOverride = fallLife;
             }
-            applyWind(c, false);
+            // 发射带几何实时跟踪 (#2441: 全局风方向/风力动态变化 — 创建时
+            // 冻结的偏移/带宽不再适用; posY/sizeY 顺带随窗口尺寸即时适配)
+            c.posX = bandOffX;
+            c.posY = sh * 0.5f + sh * 0.15f;
+            c.sizeX = sw + driftW;
+            c.sizeY = sh * 0.15f;
         }
     }
 
@@ -962,7 +997,6 @@ void syncWeatherParticles(float dt) {
             c.sizeY = sh * 0.16f;
             c.emitRate = lRate;
             c.maxParticles = 6;
-            applyWind(c, true);
             s_lightId = ps->addEmitter(c);
         } else {
             particles::EmitterConfig& c = ps->getEmitter(s_lightId);

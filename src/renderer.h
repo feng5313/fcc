@@ -51,6 +51,7 @@ extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮�
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
 extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
 extern InfoBarClickRect g_infoBarFxBtn;          // 特效级别文字（FPS左侧）
+extern InfoBarClickRect g_infoBarMultiInstBtn;   // 多实例开关（速退模式右侧）
 extern InfoBarClickRect g_infoBarAboutBtn;       // #10882: 应用名+版本号 → 关于页
 /// 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换，样式参照音乐控制面板）
 /// 播放/暂停按钮：媒体模式=播放暂停；图片模式=幻灯片开关

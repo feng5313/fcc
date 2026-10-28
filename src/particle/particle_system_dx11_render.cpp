@@ -626,9 +626,16 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     rp.uScreenSize[1] = (float)gpu_->rtH;
     rp.uTime = env_.time;
     rp.uIntensity = inten;
-    // 全屏雨风 = 全局风(微风/声浪合成, 粒子面板风已废除)
-    rp.uWind[0] = env_.globalWindX;
-    rp.uWind[1] = env_.globalWindY;
+    // 全屏雨风 = 全局风等效向量(微风+声浪×标准消费者系数, 与雪雹billboard
+    // 受力同源同域) — 雨/雪/雹倾斜方向与量级全链一致 (#2441)。
+    // (旧=globalWind tanh合成域: 默认微风下 lean<0.2° 不可见 — 面板风废除
+    //  后"雨帘自带倾斜"前提失效, 雨恒直落)
+    {
+        const float kB = particles::getDefaultBreeze(particles::ParticleType::SnowHail);
+        const float kA = particles::getDefaultAirwave(particles::ParticleType::SnowHail);
+        rp.uWind[0] = env_.breezeWindX * kB + env_.airwaveWindX * kA;
+        rp.uWind[1] = env_.breezeWindY * kB + env_.airwaveWindY * kA;
+    }
     rp.uWindFactor = wF;
     rp.uFallSpeed = fallPx;
     rp.uOpacity = opac;
