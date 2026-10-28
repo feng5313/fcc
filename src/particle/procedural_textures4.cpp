@@ -607,7 +607,9 @@ static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
 
 // ----------------------------------------------------------------------------
 // 气球纹理 v6-8 — 灰度面(白色基, FS按vSeed hue随机/自定义色乘色)
-// 顶部高光带+中部基色+底部暗角; v6普通:柔和乳胶 v7心形:柔光 v8星形:铝箔镜面强高光
+// ⚠气球mesh UV: u=纬度(顶0→底1), v=经度环绕 — 面内光影必须按此轴布局
+// (#2434修复: 原画在y轴的高光带映射到经度=竖向环绕拉丝)
+// 顶部高光带(上1/4沿纬度)+左上高光斑+底部暗角; v6乳胶 v7柔光 v8铝箔强高光
 // ----------------------------------------------------------------------------
 static Texture generateBalloonTextureLocal(int kind, uint32_t seed) {
     int sz = 128;
@@ -616,13 +618,13 @@ static Texture generateBalloonTextureLocal(int kind, uint32_t seed) {
     const float grain = (kind == 2) ? 0.10f : 0.045f;   // 铝箔颗粒更强
     const float spec = (kind == 2) ? 1.0f : 0.55f;       // 高光强度
     for (int y = 0; y < sz; y++) {
-        float v = (float)y / sz;
+        float v = (float)y / sz;   // mesh经度轴
         for (int x = 0; x < sz; x++) {
-            float u = (float)x / sz;
-            // 顶部高光带(上部1/4, 左上偏移) + 中部基色 + 底部暗角
-            float topGlow = expf(-powf((v - 0.16f) / 0.14f, 2.0f) * 2.0f) * spec;
-            float lGlow = expf(-(powf((u - 0.30f) / 0.22f, 2.0f) + powf((v - 0.22f) / 0.20f, 2.0f))) * spec * 0.5f;
-            float corner = -0.10f * smoothstep01((v - 0.72f) / 0.28f);
+            float u = (float)x / sz;  // mesh纬度轴(顶→底)
+            // 顶部高光带(上1/4, 沿纬度) + 左上高光斑 + 底部暗角
+            float topGlow = expf(-powf((u - 0.16f) / 0.14f, 2.0f) * 2.0f) * spec;
+            float lGlow = expf(-(powf((v - 0.30f) / 0.22f, 2.0f) + powf((u - 0.22f) / 0.20f, 2.0f))) * spec * 0.5f;
+            float corner = -0.10f * smoothstep01((u - 0.72f) / 0.28f);
             float base = 0.92f + pn.noise(x * 0.11f, y * 0.11f) * grain
                        + pn.noise(x * 0.37f + 9, y * 0.37f) * grain * 0.5f;
             float lum = clamp01(base + topGlow * 0.10f + lGlow * 0.08f + corner);

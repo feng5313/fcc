@@ -56,7 +56,11 @@
 #include "particle/particle_textures.h"
 #include "particle/particle_registry.h"   // particleTypeTexBase
 #include "particle/particle_ui.h"         // owner线程路由
+#include "particle/particle_system.h"     // FS粒子系统/EmitterConfig (#2434)
+#include "debug_server.h"                 // debugServerFsFrameSnapshot (#2434)
 #include "log.h"
+#include <thread>
+#include <chrono>
 
 namespace fccrpc {
 
@@ -669,7 +673,17 @@ static bool bandSlot(int type, int variant, int band, float u, float& uOut,
 }
 
 // ============================================================================
-// 粒子模型渲染(desc装配+绘制) — 与fbx同一gpuscene管线
+// 粒子模型渲染 — FS真实粒子管线单粒子渲染 (#2434 渲染方式修复)
+//
+// 旧实现(gpuscene PBR独立管线)不执行粒子系统真实VS/CS/FS着色器 —
+// vs_particle_mesh变体变形/fs_type2_family材质/fs_type17_bubble薄膜虹彩/
+// 纹理页采样/风力VS变形全不生效 → 渲染与游戏内完全不符(实测: 羽毛全黑/
+// 气球灰白/泡泡脏球)。
+// 新实现: 通过FS全屏粒子系统(独立世界, 与主系统同一套真实渲染管线)真实
+// 发射单粒子 → 渲染worker产出FS帧 → seqlock快照回读 → alpha包围盒自动
+// 取景 → 盒采样缩放到请求尺寸(透明底)。
+// sizeMul(可选, 默认1): 粒子大小倍率 — 细节观察可放大(形状不变),
+// 默认1=真实游戏内尺寸(大小验证必须用1)。
 // ============================================================================
 static bool renderParticleModel(const json& args, int outW, int outH,
                                 uint32_t clearColor,
@@ -678,11 +692,10 @@ static bool renderParticleModel(const json& args, int outW, int outH,
                                 std::vector<uint32_t>& outPixels,
                                 gpuscene::OrbitCamera& camUsed,
                                 std::string& err) {
+    (void)clearColor; (void)cam; (void)camAuto; (void)pbr; (void)camUsed;
     outPixels.clear();
     int type = (int)jInt(args, "type", -1);
     int variant = (int)jInt(args, "variant", 0);
-    // 上限数据驱动 — 动态注册类型(register_type, id≥Count)合法,
-    // 变体域=registry容量(内置16/动态register_type容量)
     if (type < 0 || type >= particles::kMaxParticleTypes) {
         err = "render: invalid particle type (0..kMaxParticleTypes-1)";
         return false;
@@ -696,181 +709,170 @@ static bool renderParticleModel(const json& args, int outW, int outH,
         err = "render: particle owner route not active yet (retry)";
         return false;
     }
-    // 需要的slot集合(按band枚举可能值)
-    std::vector<int> slots;
-    {
-        for (int band = 0; band < 4; ++band) {
-            float uo; int slot;
-            if (bandSlot(type, variant, band, (float)band + 0.5f, uo, slot))
-                slots.push_back(slot);
-        }
-    }
-    ParticleModelOut pm;
-    bool got = onOwnerSync<bool>(
-        [&] { return acquireParticleOnOwner(type, variant, slots, pm); }, false);
-    if (!got) {
-        err = "render: particle mesh not available (type has no mesh / not ready)";
-        return false;
-    }
-    if (!gpuscene::ensureService()) {
-        err = "render: GPU scene service unavailable";
+    float sizeMul = (float)jDbl(args, "sizeMul", 1.0);
+    if (!(sizeMul > 0.0f) || sizeMul > 20.0f) sizeMul = 1.0f;
+
+    // ---- ① owner线程: FS系统就绪 + 状态隔离校验 ----
+    int chk = onOwnerSync<int>([&]() -> int {
+        if (!particles::g_particleSystemFS &&
+            !particles::initParticleSystemFS())
+            return -1;
+        auto* fs = particles::g_particleSystemFS;
+        if (!fs || !fs->isReady()) return -1;
+        // 状态隔离: 外部活跃发射器会抢发射/污染取景 → 拒绝; 存量粒子(场景资产,
+        // 如水波sim)靠②a基线差分排除
+        if (fs->hasActiveEmitters())
+            return -2;
+        return 0;
+    }, -1);
+    if (chk == -1) { err = "render: FS particle system not ready"; return false; }
+    if (chk == -2) {
+        err = "render: FS particle system busy (active emitters) — "
+              "clear FS emitters first";
         return false;
     }
 
-    // band分组顶点(不同band→不同材质/贴图; 三角形不跨band — 生成器保证)
-    struct BandRec {
-        std::vector<float> verts;
-        int slot = -3;          // -3=未定 -2=已定待填 -1=无贴图 >=0=slot
+    // ---- ②a 加发射器前基线快照(场景已有粒子进基线, 差分只留我的粒子) ----
+    std::vector<uint8_t> base;
+    int bw = 0, bh = 0;
+    bool hasBase = debugServerFsFrameSnapshot(base, bw, bh, 0, 0, 0, 0);
+
+    // ---- ②b owner线程: 纹理槽位预生成 + 单粒子发射器 ----
+    int emId = onOwnerSync<int>([&]() -> int {
+        auto* fs = particles::g_particleSystemFS;
+        if (!fs || !fs->isReady()) return -1;
+        // 纹理槽位预生成(与emitters.add同链; owner线程内同步)
+        int base = particles::particleTypeTexBase(type);
+        if (base >= 0 && particles::g_particleTextures)
+            particles::g_particleTextures->ensureSlots(
+                base, particles::ParticleRegistry::instance()
+                          .variantDomainCount(type));
+        // 单粒子固定点发射器: 世界原点(画面中心), 锁定变体, type默认参数
+        particles::EmitterConfig cfg;
+        cfg.type = type;
+        // #2434修复: EmitterConfig.textureIndex=图集绝对槽 — 入参variant(0..N)须
+        // 换算base+variant(此前直传variant=误采样树叶槽0-8的错误纹理!)
+        int tbSlot = particles::particleTypeTexBase(type);
+        cfg.textureIndex = (tbSlot >= 0) ? (tbSlot + variant) : variant;
+        cfg.emitPositionMode = 4;              // 固定位置
+        cfg.posX = 0; cfg.posY = 0; cfg.posZ = 0;
+        cfg.sizeX = 0; cfg.sizeY = 0; cfg.sizeZ = 0;
+        cfg.emitRate = 30.0f;
+        cfg.maxParticles = 1;
+        particles::TypeParams tp = particles::getDefaultParams(
+            (particles::ParticleType)type);
+        cfg.sizeOverride = tp.sizeBase * sizeMul;
+        cfg.lifeOverride = tp.lifeBase;
+        cfg.speedOverride = tp.speedBase;
+        return fs->addEmitter(cfg);
+    }, -1);
+    if (emId < 0) { err = "render: FS addEmitter failed"; return false; }
+    auto cleanup = [&]() {
+        // #2434修复: 必须kill先于remove — FS kill队列由CS kernel逐帧消费,
+        // 先removeEmitter会让FS kernel停摆 → kill请求滞留队列 → 残留粒子
+        // 阻塞后续所有渲染(busy)
+        onOwnerSync<int>([&]() -> int {
+            auto* fs = particles::g_particleSystemFS;
+            if (fs) fs->killTypeParticles(type);
+            return 0;
+        }, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));  // kill+死亡写回完整跑完(kernel运行期)再remove
+        onOwnerSync<int>([&]() -> int {
+            auto* fs = particles::g_particleSystemFS;
+            if (fs) fs->removeEmitter(emId);
+            return 0;
+        }, 0);
     };
-    std::map<int, BandRec> bands;   // band → rec
-    float bxn = 1e30f, byn = 1e30f, bzn = 1e30f;
-    float bxx = -1e30f, byx = -1e30f, bzx = -1e30f;
-    const size_t nT = pm.verts8.size() / 8 / 3;
-    for (size_t t = 0; t < nT; ++t) {
-        const float* tri = &pm.verts8[t * 24];
-        int band = (int)std::floor(tri[3]);          // 首顶点u的band
-        if (band < 0) band = 0;
-        BandRec& rec = bands[band];
-        for (int k = 0; k < 3; ++k) {
-            const float* v = tri + k * 8;
-            float uo = v[3];
-            int slot = -1;
-            bool has = bandSlot(type, variant, band, v[3], uo, slot);
-            if (!has) slot = -1;
-            if (rec.slot == -3) rec.slot = slot;      // 本band首顶点定slot
-            else if (rec.slot != slot) rec.slot = -2; // 混杂(理论不发生)→白
-            rec.verts.insert(rec.verts.end(),
-                             {v[0], v[1], v[2], uo, v[4], v[5], v[6], v[7]});
-            bxn = std::min(bxn, v[0]); bxx = std::max(bxx, v[0]);
-            byn = std::min(byn, v[1]); byx = std::max(byx, v[1]);
-            bzn = std::min(bzn, v[2]); bzx = std::max(bzx, v[2]);
-        }
-    }
 
-    if (bands.empty()) {
-        err = "render: empty particle mesh";
+    // ---- ③ 等单粒子出生(≤2s) + 稳定数帧(FS pass激活+物理小步进) ----
+    bool born = false;
+    for (int i = 0; i < 100; ++i) {
+        if (particles::g_particleSystemFS &&
+            particles::g_particleSystemFS->getStats().activeParticles > 0) {
+            born = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!born) {
+        cleanup();
+        err = "render: particle did not spawn within 2s";
+        return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    // ---- ④ FS帧快照回读(seqlock桥; 置want→渲染worker下帧staging回读) ----
+    std::vector<uint8_t> rgba;
+    int fw = 0, fh = 0;
+    if (!debugServerFsFrameSnapshot(rgba, fw, fh, 0, 0, 0, 0)) {
+        cleanup();
+        err = "render: FS frame snapshot unavailable";
         return false;
     }
 
-    // BuildDesc装配
-    gpuscene::BuildDesc desc;
-    std::vector<float> allVerts;
-    std::vector<gpuscene::BuildTexture> texs;
-    std::map<int, int> slotToTexIdx;                  // slot → 纹理表索引
-    for (auto& [band, rec] : bands) {
-        if (rec.slot >= 0 && pm.slotTex.count(rec.slot)) {
-            if (!slotToTexIdx.count(rec.slot)) {
-                auto& dim = pm.slotDim[rec.slot];
-                gpuscene::BuildTexture bt;
-                bt.w = dim.first;
-                bt.h = dim.second;
-                bt.rgba = reinterpret_cast<const uint32_t*>(
-                    pm.slotTex[rec.slot].data());
-                bt.mipOffsets = nullptr;
-                bt.mipCount = 1;
-                slotToTexIdx[rec.slot] = (int)texs.size();
-                texs.push_back(bt);
+    // ---- ⑤ owner线程清理(发射器+本type粒子) ----
+    cleanup();
+
+    // ---- ⑥ alpha包围盒自动取景(预乘A通道) ----
+    // #2434: 有基线时按alpha正差分取景(新增粒子=正增量, 排除场景资产粒子);
+    // 无基线回退全帧
+    int minx = fw, miny = fh, maxx = -1, maxy = -1;
+    bool diffMode = hasBase && bw == fw && bh == fh;
+    for (int y = 0; y < fh; ++y) {
+        const uint8_t* row = rgba.data() + (size_t)y * fw * 4;
+        const uint8_t* brow = diffMode ? base.data() + (size_t)y * fw * 4 : nullptr;
+        for (int x = 0; x < fw; ++x) {
+            int a = row[x * 4 + 3];
+            if (diffMode) a -= brow[x * 4 + 3];
+            if (a > 8) {
+                if (x < minx) minx = x;
+                if (x > maxx) maxx = x;
+                if (y < miny) miny = y;
+                if (y > maxy) maxy = y;
             }
-        } else {
-            rec.slot = -1;   // 像素不可用→白色
         }
     }
-    struct SubRec { size_t off, cnt; int tex; fbxm::Vec3 c; bool trans; };
-    std::vector<SubRec> opaque, transparent;
-    size_t off = 0;
-    for (auto& [band, rec] : bands) {
-        // 透明判定: 贴图含alpha<250像素扫描(与fbx buildGpuDesc tex->hasAlpha
-        // 同判据); 无贴图=不透明
-        bool trans = false;
-        if (rec.slot >= 0 && pm.slotTex.count(rec.slot)) {
-            auto& buf = pm.slotTex[rec.slot];
-            for (size_t i = 3; i < buf.size(); i += 4)
-                if (buf[i] < 250) { trans = true; break; }
-        }
-        double cx = 0, cy = 0, cz = 0;
-        for (size_t i = 0; i < rec.verts.size() / 8; ++i) {
-            cx += rec.verts[i * 8]; cy += rec.verts[i * 8 + 1];
-            cz += rec.verts[i * 8 + 2];
-        }
-        size_t nv = rec.verts.size() / 8;
-        SubRec sr{off, nv,
-                  rec.slot >= 0 ? slotToTexIdx[rec.slot] : -1,
-                  nv ? fbxm::Vec3{(float)(cx / nv), (float)(cy / nv),
-                                 (float)(cz / nv)}
-                     : fbxm::Vec3{},
-                  trans};
-        (trans ? transparent : opaque).push_back(sr);
-        allVerts.insert(allVerts.end(), rec.verts.begin(), rec.verts.end());
-        off += nv;
+    if (maxx < minx) {
+        err = "render: particle rendered empty (alpha bbox empty)";
+        return false;
     }
-    desc.verts8 = allVerts.data();
-    desc.vertexCount = (int)(allVerts.size() / 8);
-    desc.skin8 = nullptr;      // 全部slot0权重(1,0,0,0)=identity蒙皮
-    // 材质表: 每个不同texIdx一个白色材质
-    std::vector<gpuscene::BuildMaterial> mats;
-    auto matFor = [&](int tex) -> int {
-        for (size_t i = 0; i < mats.size(); ++i)
-            if (mats[i].texture == tex) return (int)i;
-        gpuscene::BuildMaterial bm;
-        bm.baseColor[0] = bm.baseColor[1] = bm.baseColor[2] = 1.0f;
-        bm.baseColor[3] = 1.0f;
-        bm.roughness = 0.75f;
-        bm.texture = tex;
-        mats.push_back(bm);
-        return (int)mats.size() - 1;
-    };
-    desc.opaqueCount = (int)opaque.size();
-    for (bool transPass : {false, true}) {
-        for (const auto& sr : transPass ? transparent : opaque) {
-            gpuscene::BuildSubMesh b;
-            b.vertexOffset = (int)sr.off;
-            b.vertexCount = (int)sr.cnt;
-            b.material = matFor(sr.tex);
-            b.centroid[0] = sr.c.x; b.centroid[1] = sr.c.y;
-            b.centroid[2] = sr.c.z;
-            b.transparent = sr.trans;
-            desc.submeshes.push_back(b);
-        }
-    }
-    desc.materials = mats;
-    desc.textures = texs;
-    // 包围(几何AABB)
-    fbxm::Vec3 c{0.5f * (bxn + bxx), 0.5f * (byn + byx), 0.5f * (bzn + bzx)};
-    float rad = 0.5f * std::sqrt((bxx - bxn) * (bxx - bxn) +
-                                 (byx - byn) * (byx - byn) +
-                                 (bzx - bzn) * (bzx - bzn));
-    desc.boundsCenter[0] = c.x; desc.boundsCenter[1] = c.y;
-    desc.boundsCenter[2] = c.z;
-    desc.boundsRadius = std::max(rad, 0.01f);
+    int padX = std::max((maxx - minx) * 12 / 100, 6);
+    int padY = std::max((maxy - miny) * 12 / 100, 6);
+    int cx0 = std::max(0, minx - padX), cy0 = std::max(0, miny - padY);
+    int cx1 = std::min(fw - 1, maxx + padX), cy1 = std::min(fh - 1, maxy + padY);
+    int cw = cx1 - cx0 + 1, ch = cy1 - cy0 + 1;
 
-    // 相机(自动取景: 宽高双拟合+1.18余量, 与查看器同参)
-    camUsed = cam;
-    if (camAuto) {
-        camUsed.target[0] = c.x; camUsed.target[1] = c.y;
-        camUsed.target[2] = c.z;
-        const float halfH = 0.5f * std::max(byx - byn, 0.02f);
-        const float halfW = 0.5f * std::max(std::max(bxx - bxn, bzx - bzn), 0.02f);
-        const float aspect = (float)outW / (float)outH;
-        const float tanY = std::tan(camUsed.fovY * 0.5f);
-        const float tanX = tanY * aspect;
-        camUsed.dist = std::max(halfH / tanY, halfW / tanX) * 1.18f;
-    }
-
-    // 绘制(GL线程; SceneGpu建/毁均在GL线程内)
+    // ---- ⑦ 盒采样缩放到 outW×outH (透明底, 保持宽高比居中) ----
+    float scale = std::min((float)outW / (float)cw, (float)outH / (float)ch);
+    int dw = std::max(1, (int)((float)cw * scale + 0.5f));
+    int dh = std::max(1, (int)((float)ch * scale + 0.5f));
+    int offX = (outW - dw) / 2, offY = (outH - dh) / 2;
     outPixels.assign((size_t)outW * outH, 0);
-    float identity[16];
-    fbxm::Mat4 I = fbxm::mat4Identity();
-    memcpy(identity, I.m, sizeof(identity));
-    auto gpu = std::make_unique<gpuscene::SceneGpu>();
-    gpuscene::RenderStats st;
-    bool ok = gpuscene::servicePostWait([&]() {
-        if (!gpu->build(desc)) { gpu->destroy(); return; }
-        gpu->drawFrame(identity, 1, camUsed, pbr, clearColor, outW, outH,
-                       outPixels.data(), 0, &st);
-        gpu->destroy();
-    }, 15000);
-    if (!ok) err = "render: GPU draw failed/timeout";
-    return ok;
+    for (int dy = 0; dy < dh; ++dy) {
+        int sy0 = cy0 + (int)((float)dy / scale);
+        int sy1 = cy0 + std::max((int)((float)(dy + 1) / scale), sy0 - cy0 + 1);
+        if (sy1 > cy1 + 1) sy1 = cy1 + 1;
+        for (int dx = 0; dx < dw; ++dx) {
+            int sx0 = cx0 + (int)((float)dx / scale);
+            int sx1 = cx0 + std::max((int)((float)(dx + 1) / scale), sx0 - cx0 + 1);
+            if (sx1 > cx1 + 1) sx1 = cx1 + 1;
+            unsigned r = 0, g = 0, b = 0, a = 0, n = 0;
+            for (int sy = sy0; sy < sy1; ++sy) {
+                const uint8_t* row = rgba.data() + (size_t)sy * fw * 4;
+                for (int sx = sx0; sx < sx1; ++sx) {
+                    r += row[sx * 4]; g += row[sx * 4 + 1];
+                    b += row[sx * 4 + 2]; a += row[sx * 4 + 3];
+                    ++n;
+                }
+            }
+            if (!n) continue;
+            uint32_t* dst =
+                &outPixels[(size_t)(offY + dy) * outW + offX + dx];
+            *dst = (uint32_t)(r / n) | ((uint32_t)(g / n) << 8) |
+                   ((uint32_t)(b / n) << 16) | ((uint32_t)(a / n) << 24);
+        }
+    }
+    return true;
 }
 
 } // anonymous namespace
@@ -937,7 +939,9 @@ bool modelRenderRgba(const nlohmann::json& args, std::vector<uint8_t>& outRgba,
 
     outW = w;
     outH = h;
-    outAlpha = ((clear >> 24) & 0xFF) != 255;
+    // particle=FS真实管线渲染, 固定透明底(薄膜粒子如泡泡大面积半透明,
+    // 黑底RGB24会丢alpha看不清; 透明PNG忠实表达粒子合成观感)
+    outAlpha = (src == "particle") ? true : ((clear >> 24) & 0xFF) != 255;
     outRgba.resize(px.size() * 4);
     if (!px.empty()) memcpy(outRgba.data(), px.data(), outRgba.size());
     return true;

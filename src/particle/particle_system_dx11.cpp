@@ -3089,12 +3089,18 @@ void ParticleSystem::update(float dt) {
         if (em.type < 0) continue;
         int ti = (int)em.type;
         if (ti < 0 || ti >= (int)ParticleType::Count) continue;
+        // #2434: override数组仅17槽(0-16), type17(Bubble)越界 → 跳过记录,
+        // GPU端b2专用块硬编码其物理参数(uTypeMass扁平[20]的type17槽仍直写)
+        if (ti >= 17) continue;
         if (em.windFactorOverride >= 0) { overrideWind[ti] = em.windFactorOverride; hasWindOverride[ti] = true; }
         if (em.massOverride > -999.0f)  { overrideMass[ti] = em.massOverride;       hasMassOverride[ti] = true; }
     }
     for (int i = 0; i < (int)ParticleType::Count; i++) {
         {
             TypeParams tp = getDefaultParams((ParticleType)i);
+            // #2434: uTypePhysics GPU布局仅17槽(+128起), i=17写入会踩uTypeMass[0]
+            // (落叶质量被泡泡gravity踩成980) — physics表写入封顶i<17
+            if (i < 17) {
             envU.uTypePhysics[i].x = tp.gravity * 100.0f;   // 9.8 m/s² → 980 px/s²
             envU.uTypePhysics[i].y = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
             envU.uTypePhysics[i].z = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
@@ -3121,9 +3127,12 @@ void ParticleSystem::update(float dt) {
                 }
                 envU.uTypePhysics[i].w = fallSpd;
             }
-            // (type5=飞鸟, 飞行由专用CS块驱动; 无萤火虫vfxA传参)
             envU.uTypeMass[i] =
                 hasMassOverride[i] ? overrideMass[i] : getDefaultMass((ParticleType)i);
+            } else {
+            // type17(Bubble): physics走GPU b2硬编码; mass表扁平[20]槽17合法直写
+            envU.uTypeMass[i] = getDefaultMass((ParticleType)i);
+            }
         }
         envU.uTypeBuoyancy[i] = 0.0f;
         // 昆虫(16): 复用废弃的 buoyancy 槽位传递 vfxA (翅膀频率) 到 CS 物理
@@ -4301,7 +4310,11 @@ void ParticleSystem::reloadPrograms() {
 // vs_particle_mesh.hlsl的 "type/vs_*.hlsl")。
 static void typeFilesFor(int t, std::set<std::string>& out) {
     switch (t) {
-    case 2:  out.insert("vs_type2.hlsl"); break;        // 蒲公英(mesh形变)
+    case 2:  out.insert("vs_type2.hlsl");           // 蒲公英(mesh形变)
+             out.insert("fs_type2_family.hlsl"); break;  // 气球家族FS材质(#2434补注册 — 漏注册被type模块过滤=气球永远走默认路径灰白)
+    case 17: // Bubble 泡泡 (#2432模块 #2434补注册 — case缺失=VS风变形+FS薄膜虹彩全被过滤)
+             out.insert("vs_type17.hlsl");
+             out.insert("fs_type17_bubble.hlsl"); break;
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
     case 4:  // Spark 流光(萤火虫/流星变体)
         out.insert("cs_emit_spark.hlsl"); break;

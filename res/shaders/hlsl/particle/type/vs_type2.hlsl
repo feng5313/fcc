@@ -21,6 +21,10 @@
 
             if(modeArr[variant] < 0){
                 // 羽毛/气球: passthrough — mesh顶点即最终形状, UV直采样纹理
+                // #2434: per-variant显示缩放(细结构按18px显示尺寸放大补偿:
+                // 羽毛×1.6看清羽轴羽枝, 气球×1.15饱满)
+                float scF = (variant>=3 && variant<=5) ? 1.6f : 1.15f;
+                mpos *= scF;
             } else if(utag <= 1.0){
                 // === 绒毛顶点 (u=0基部 ~ u=1末端) ===
                 float3 ndir = normalize(mnor);

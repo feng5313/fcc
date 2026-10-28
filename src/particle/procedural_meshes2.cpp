@@ -107,7 +107,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             ax[i] = 0.10f * t * t + 0.02f * sinf(t * PI);
             ay[i] = t * L;
         }
-        featherRachis(m, ax, ay, 0.012f, 0.007f);
+        // #2434: 宽度×~2.5 — 18px显示尺寸下原宽度亚像素不可见(羽枝≈0.14px)
+        featherRachis(m, ax, ay, 0.034f, 0.020f);
         const int per = 26;
         for (int i = 0; i < per; i++) {
             float t = (float)(i + 0.5f) / per;
@@ -116,14 +117,14 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float ang = (58.0f + 26.0f * t) * PI / 180.0f;
             int ai = i * (AXN - 1) / per;
             float idx = (float)i / per * 10.0f;
-            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.0075f, 0.55f, pn, idx);
-            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.0075f, 0.55f, pn, idx + 5.5f);
+            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.020f, 0.55f, pn, idx);
+            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.020f, 0.55f, pn, idx + 5.5f);
         }
         // 梢部散絮
         for (int k = 0; k < 6; k++) {
             float ang = (70.0f + 14.0f * k / 6.0f) * PI / 180.0f;
             featherBarb(m, ax[AXN - 1], ay[AXN - 1], k % 2 ? 1.f : -1.f,
-                        0.10f + 0.05f * (k % 3), ang, 0.0055f, 0.7f, pn, 20.0f + k);
+                        0.10f + 0.05f * (k % 3), ang, 0.014f, 0.7f, pn, 20.0f + k);
         }
     } else if (kind == 1) {
         // ---- 小羽: 粗短羽轴, 上55%密排羽片, 下45%离散绒丝 ----
@@ -135,7 +136,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             ax[i] = 0.045f * t * t;
             ay[i] = t * L;
         }
-        featherRachis(m, ax, ay, 0.017f, 0.009f);
+        // #2434: 加宽至18px可见量级
+        featherRachis(m, ax, ay, 0.048f, 0.026f);
         const int topN = 15;
         for (int i = 0; i < topN; i++) {
             float t = 0.42f + 0.56f * (float)i / (topN - 1);
@@ -143,8 +145,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float env = sinf(PI * clampf01((t - 0.42f) / 0.56f));
             float len = 0.10f + 0.20f * env;
             float ang = (32.0f + 18.0f * (t - 0.42f)) * PI / 180.0f;
-            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.014f, 0.16f, pn, (float)i);
-            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.014f, 0.16f, pn, (float)i + 7.7f);
+            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.032f, 0.16f, pn, (float)i);
+            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.032f, 0.16f, pn, (float)i + 7.7f);
         }
         const int botN = 9;
         for (int i = 0; i < botN; i++) {
@@ -152,8 +154,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             int ai = (int)(t * (AXN - 1));
             float len = 0.09f + 0.13f * (1.0f - t);
             float ang = (56.0f + 20.0f * t) * PI / 180.0f;
-            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.008f, 0.5f, pn, 30.0f + i);
-            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.008f, 0.5f, pn, 35.0f + i);
+            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.020f, 0.5f, pn, 30.0f + i);
+            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.020f, 0.5f, pn, 35.0f + i);
         }
     } else {
         // ---- 尖翎羽: 长直羽轴, 窄长尖轮廓羽片(宽度包络), 底部绒毛 ----
@@ -165,7 +167,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             ax[i] = 0.02f * t * t;
             ay[i] = t * L;
         }
-        featherRachis(m, ax, ay, 0.015f, 0.005f);
+        // #2434: 加宽至18px可见量级
+        featherRachis(m, ax, ay, 0.042f, 0.014f);
         const int vN = 20;
         for (int i = 0; i < vN; i++) {
             float t = 0.16f + 0.82f * (float)i / (vN - 1);
@@ -174,15 +177,15 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float env = powf(sinf(PI * powf(ph, 0.78f)), 0.9f);   // 尖翎包络: 偏上最大
             float len = 0.055f + 0.26f * env;
             float ang = (26.0f + 14.0f * ph) * PI / 180.0f;
-            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.013f, 0.12f, pn, (float)i * 1.1f);
-            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.013f, 0.12f, pn, (float)i * 1.1f + 9.9f);
+            featherBarb(m, ax[ai], ay[ai], +1, len, ang, 0.030f, 0.12f, pn, (float)i * 1.1f);
+            featherBarb(m, ax[ai], ay[ai], -1, len, ang, 0.030f, 0.12f, pn, (float)i * 1.1f + 9.9f);
         }
         for (int i = 0; i < 7; i++) {
             float t = 0.02f + 0.13f * (float)i / 6.0f;
             int ai = (int)(t * (AXN - 1));
             float ang = (60.0f + 16.0f * t) * PI / 180.0f;
             featherBarb(m, ax[ai], ay[ai], i % 2 ? 1.f : -1.f, 0.08f + 0.04f * (i % 3),
-                        ang, 0.007f, 0.55f, pn, 44.0f + i);
+                        ang, 0.018f, 0.55f, pn, 44.0f + i);
         }
     }
     m.textureIndex = 5;

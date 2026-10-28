@@ -240,10 +240,11 @@ const VariantName g_fireworkNames[10] = {
 };
 
 // 蒲公英家族9变体 (#2432): 3蒲公英(全带种子)+3轻羽毛+3形状气球 — 真实名称
+// #2434风主裁决: 前3个用原版形态名"半球/盘形/扇形", 不许乱起名
 const VariantName g_dandelionNames[9] = {
-    {u8"药用蒲公英","Dandelion"},     // 0 半球绒球 — 常见蒲公英(Taraxacum officinale)
-    {u8"华蒲公英","DandelionDisc"},   // 1 盘形 — 华北蒲公英(T. platycarpum)盘状冠
-    {u8"蒲公英绒球","DandelionFan"},  // 2 扇形 — 单侧扇面飘散姿态
+    {u8"半球","DandelionHemi"},       // 0 半球绒球+柄+种子(原配置1)
+    {u8"盘形","DandelionDisc"},       // 1 盘形稀疏+柄+种子(原配置2)
+    {u8"扇形","DandelionFan"},        // 2 扇形+种子(原配置3)
     {u8"鹅绒羽","EiderDown"},         // 3 绒羽 — 白凤头鸭绒羽绒(最轻)
     {u8"小廓羽","ContourFeather"},    // 4 小羽毛 — 小型廓羽(羽片+基部绒)
     {u8"尖翎羽","PinionFeather"},     // 5 尖羽毛 — 翼尖飞羽(长尖轮廓)

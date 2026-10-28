@@ -45,6 +45,15 @@
         }
     }
     float turbFactor = tp.w;
+    // #2434 Bubble(type17) — 压缩表封顶16=昆虫槽(gravity0/风0.35/湍2.0),
+    // 须显式覆写: 标准重力980 + 负质量(b2末flat[17]=-0.25反向)=浮力上升;
+    // 高风感/湍流随风飘摆。有emitter归属时面板override(上方块)优先
+    if(type==17u){
+        gravity = 980.0;
+        int emId17 = int(p.extra.y);
+        if(emId17 < 0 || emId17 >= uEmitterWindCount) windFactor = 1.2;
+        turbFactor = 2.5;
+    }
     // 烟花: UI「大小」→爆星寿命系数 (turb 槽复用); 禁用统一物理
     float fwStarLifeScale = 1.0;
     if(type==13u){
@@ -95,6 +104,7 @@
     // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / AIR_CONST)
     // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
     uint tIdx = min(type, 16u);
+    if(type==17u) tIdx = 17u;   // #2434 泡泡: uTypeMass扁平[20]槽17合法(CPU default mass -0.25可读)
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
     // 流光(type4)变体分化 — 质量/重力/阻力 per-variant:
     //   v5萤火虫: mass0漂浮; v6熔滴/v8流星: 正重力下坠; 其余: 流光默认浮力上升
@@ -104,6 +114,14 @@
         if(svSp4 == 5u)       baseMass = 0.0;   // 萤火虫: 漂浮
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
         else if(svSp4 == 8u)  baseMass = 3.0;   // 流星: 致密陨石 正质量下坠
+    }
+    // #2434 蒲公英家族(type2)per-variant物理(跟随svSp4先例, typeColor.y=图集槽22-30):
+    // v0-2蒲公英 mass0漂浮✓(默认); v3-5羽毛 正质量缓降(massInv大→气动响应强=随风乱舞);
+    // v6-8气球 负质量浮力上升(轻微=慢速优雅上升)
+    if(type==2u){
+        uint var2 = uint(clamp(p.typeColor.y - 22.0, 0.0, 8.0));
+        if(var2 >= 3u && var2 <= 5u)  baseMass = 0.08f;   // feather
+        else if(var2 >= 6u)           baseMass = -0.18f;  // balloon
     }
     // 真实流星(sv8): 弹道物理 —
     //  - 重力×0.16: 高速划落时重力弯曲可忽略, 轨迹近似直线 (真实流星以
