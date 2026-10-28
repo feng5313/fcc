@@ -1623,7 +1623,22 @@ int ParticleUI::saveCustomPreset(const char *name) {
 // #2432需求2: 导入向导专用 — 按显式settings追加预设(非面板捕获)。
 // renderUI(owner线程)经importTick调用; settings.selectedTypeName按名绑定
 // 动态类型, settingsSave()持久化(settings_ui序列化链L2038)。返回presetId。
+// #2477: 查重 — 导入预设与导入记录按 selectedTypeName(=ident)一一对应;
+// tickImports每次启动重放都会调用本函数, 已存在则同步记录派生参数
+// (type/size/life/vfxA)并返回已有presetId, 禁止重复追加(旧版无条件
+// push_back, 每次启动多一个并持久化到fcc.json, 越积越多)。
+// 保留name与槽位编号: 用户可能已重命名预设按钮。
 int ParticleUI::addImportedPreset(const char *name, const ParticleSettings &s) {
+  const std::string &ident = s.selectedTypeName;
+  if (!ident.empty()) {
+    for (auto &cp : customPresets_) {
+      if (cp.settings.selectedTypeName != ident) continue;
+      int keepId = cp.settings.preset;
+      cp.settings = s;
+      cp.settings.preset = keepId;
+      return keepId;
+    }
+  }
   CustomPreset cp;
   cp.name = (name && *name) ? name : _(u8"导入模型");
   cp.settings = s;
@@ -4555,6 +4570,27 @@ bool initParticleUI(int screenW, int screenH) {
               std::clamp(p.value("emitRadius", 0.0f), 0.0f, 1.0f);
           presets.push_back(cp);
         }
+        // #2477: 导入预设存量去重 — 导入特征(动态类型绑定且
+        // name==selectedTypeName)的预设与导入记录一一对应; 旧版
+        // addImportedPreset追加无查重, 启动重放逐次累积的重复项已
+        // 持久化在配置里, 按selectedTypeName保留首个并重排编号
+        std::vector<std::string> seenIdents;
+        std::vector<CustomPreset> uniq;
+        uniq.reserve(presets.size());
+        for (auto &cp : presets) {
+          const std::string &idn = cp.settings.selectedTypeName;
+          if (!idn.empty() && cp.name == idn) {
+            bool dup = false;
+            for (const auto &seen : seenIdents)
+              if (seen == idn) { dup = true; break; }
+            if (dup) continue;
+            seenIdents.push_back(idn);
+          }
+          cp.settings.preset =
+              (int)PresetEffect::CustomPresetBase + (int)uniq.size();
+          uniq.push_back(std::move(cp));
+        }
+        presets.swap(uniq);
         g_particleUI->setCustomPresets(presets);
       }
     } catch (...) {
