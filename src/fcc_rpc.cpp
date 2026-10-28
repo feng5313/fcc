@@ -40,6 +40,7 @@
 #include "log.h"
 #include "dx11_context.h" // (#2281 C2) dx11ShaderCreateGateStats (perf.stats)
 #include "input_handler.h" // ui域 — isKnownUIAction/queueUIAction/
+#include "ui_automation.h" // ui域 — 通用UI自动化(query/input, #2432)
                             // executeUIActionNow(所有模式所有UI功能调用)
 #include "capture_recorder.h" // capture域 — 截屏录屏控制与状态(#10880)
 #include "main_dispatch.h" // mainThreadSync(ui.trigger_sync主线程执行)
@@ -806,6 +807,12 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["appended"] = appended;
         return true;
     }
+    // ==== 通用 ImGui UI 自动化 (uia — 零硬编码任何面板/控件) ====
+    // query=窗口树快照(名称/rect/flags/hover/focus); input=io事件队列注入
+    // (click/dblclick/move/drag/wheel/key/text/wait 顺序脚本)。程序内事件
+    // 不碰OS键鼠 — 与trigger(键鼠绑定动作)互补: 面板内任意控件可编程操作。
+    if (!strcmp(op, "query") || !strcmp(op, "input"))
+        return uia::rpc(op, args, out);
     out["error"] = std::string("ui: unknown op '") + op + "'";
     return true;
 }

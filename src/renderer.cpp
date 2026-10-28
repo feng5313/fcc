@@ -25,6 +25,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "cursor_cross.h"    // 十字定位光标渲染(#2299)
 #include "i18n.h"
 #include "ui_theme.h"
+#include "ui_automation.h"  // 通用UI自动化: io事件注入pump+窗口快照(#2432)
 #include "fcc_version.h"
 #include "image_decoder.h"
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
@@ -1526,7 +1527,9 @@ void renderFrame() {
     // MouseDown=true: 后续点击没有按下沿("第一次点击无反应"), 持续抑制
     // 图片交互("卡死"感)。物理键态与窗口消息路由无关, 每帧用它校正残留
     // (物理已释放而消息态仍按下 → 补发释放事件)。
-    {
+    // uia注入期间跳过: 脚本自己管理按键生命周期, 防物理校正补发release
+    // 打断注入的按住/拖动。
+    if (!uia::injectingMouse()) {
         bool physL = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         bool physR = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         bool physM = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
@@ -1535,6 +1538,7 @@ void renderFrame() {
         if (io.MouseDown[2] && !physM) io.AddMouseButtonEvent(2, false);
     }
 #endif
+    uia::pumpEvents();   // 通用UI自动化: 到期注入事件发射(官方io事件队列)
     ImGui::NewFrame();
     g_rfStage = "rf.theme";
 
@@ -2754,6 +2758,7 @@ void renderFrame() {
     // 弹出字号PushFont
     ImGui::PopFont();
 
+    uia::snapshotWindows();   // 通用UI自动化: 窗口树快照(ui.query数据源)
     ImGui::Render();
     g_rfStage = "";
 }

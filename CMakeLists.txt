@@ -1053,6 +1053,8 @@ target_sources(fcc PRIVATE
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp
     src/particle/particle_registry.cpp  # #1815: 动态变体注册表+particle rpc域
+    src/particle/particle_import.cpp  # #2432: 特效面板导入向导(fbx/glb→动态粒子类型)
+    src/ui_automation.cpp  # 通用ImGui UI自动化(debug-server ui.query/input)
     src/particle/m2p_cache.cpp  # #1873(风主#8774): model_to_particle磁盘缓存
     src/particle/lua_pipeline.cpp  # #2077: Lua自注册渲染/计算管线(xgl域)
     src/sfx_file.cpp  # #2077: 通用文件音频播放(WAV/OGG/MID→XAudio2+midiOut, audio域)
