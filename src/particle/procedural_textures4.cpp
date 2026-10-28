@@ -563,6 +563,7 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 }
 
 static inline float featherLerp(float a, float b, float t) { return a + (b - a) * t; }
+static inline float featherHash(float n) { float s = sinf(n) * 43758.5453f; return s - floorf(s); }
 
 // ----------------------------------------------------------------------------
 // 羽毛纹理 v3-5 重制 (#2439) — 与 generateFeatherMesh 新UV语义配套:
@@ -610,11 +611,39 @@ static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
             // 羽片梢缘微深(参考图: 羽枝汇合处色深); 金尖更深
             float edgeD = (1.0f - downMask) * smoothstep01((u - 0.78f) / 0.22f) * 0.10f;
             r *= rowN * (1.0f - edgeD); g *= rowN * (1.0f - edgeD * 1.3f); b *= rowN * (1.0f - edgeD * 1.7f);
-            uint8_t* q = &t.data[(y * sz + x) * 4];
-            q[0] = (uint8_t)(clamp01(r / 255.0f) * 255.0f);
-            q[1] = (uint8_t)(clamp01(g / 255.0f) * 255.0f);
-            q[2] = (uint8_t)(clamp01(b / 255.0f) * 255.0f);
-            q[3] = (uint8_t)(clamp01(a) * 250.0f);
+            // R11横向绒毛带(#2439 参照蒲公英密实机制): 丝条带横向采样v∈[0.08,0.29]
+            // (v=0.08中轴实心带→0.29毛尖) — u向梳状毛每毛长/宽随机, 毛尖渐细;
+            // 一根条带渲染成一撮横向绒毛(真实羽毛一根羽枝长一排barbules的结构),
+            // 210撮毛×数十根毛=密实绒球。羽片行(v>0.30)不受影响(22:00原样)
+            if (v < 0.295f) {
+                float ax = v - 0.08f;                       // 距丝轴(0=轴, 正=向毛尖)
+                float aHair = 0.0f;
+                if (ax >= 0.0f) {
+                    float up = u * sz, vp = ax * sz;        // 像素空间
+                    float gw = 2.4f;                        // 毛距(px, 沿丝长; R13: 1.35=亚像素毛糊成马赛克, 2.4=毛宽0.7-1.3px清晰)
+                    float seg = floorf(up / gw);
+                    float fs = up / gw - seg;               // 毛内u相位[0,1)
+                    float hairW = 0.30f + 0.25f * featherHash(seg * 3.17f + 1.0f);
+                    float len = (0.060f + 0.125f * featherHash(seg * 5.93f + 2.0f)) * sz;
+                    float inH = 1.0f - smoothstep01((fabsf(fs - 0.5f) - hairW * 0.5f) / (hairW * 0.6f + 1e-4f));
+                    float tipF = 1.0f - smoothstep01((vp - len * 0.40f) / (len * 0.60f + 1e-4f));
+                    aHair = inH * tipF;
+                }
+                float axisA = (ax > -0.001f && ax < 0.028f) ? 0.96f : 0.0f;  // 中轴实心带
+                float aM = fmaxf(axisA, aHair * 0.92f);
+                float rw = 253.0f + pn.noise(u * 23.0f, v * 23.0f) * 3.0f;
+                uint8_t* qm = &t.data[(y * sz + x) * 4];
+                qm[0] = (uint8_t)(clamp01(rw / 255.0f) * 255.0f);
+                qm[1] = (uint8_t)(clamp01((rw - 2.0f) / 255.0f) * 255.0f);
+                qm[2] = (uint8_t)(clamp01((rw - 7.0f) / 255.0f) * 255.0f);
+                qm[3] = (uint8_t)(clamp01(aM) * 252.0f);
+            } else {
+                uint8_t* q = &t.data[(y * sz + x) * 4];
+                q[0] = (uint8_t)(clamp01(r / 255.0f) * 255.0f);
+                q[1] = (uint8_t)(clamp01(g / 255.0f) * 255.0f);
+                q[2] = (uint8_t)(clamp01(b / 255.0f) * 255.0f);
+                q[3] = (uint8_t)(clamp01(a) * 250.0f);
+            }
         }
     }
     return t;

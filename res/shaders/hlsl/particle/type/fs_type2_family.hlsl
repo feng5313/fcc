@@ -14,7 +14,11 @@
     float3 Lf = fsLightDir();
     float ndlF = max(dot(Nf,Lf),0.0);
     float rimF = pow(1.0-max(dot(Nf,float3(0,0,1)),0.0),2.0);
-    float3 colF = baseF*(0.46+0.54*ndlF+0.12*rimF)*uWeatherLight;  // R3恢复22:00值(风主令: 羽片上半原样)
+    // R13(#2439风主参考图): 绒行(v<0.30=绒羽全行/根绒毛带)亮白如鹅绒
+    // (真实绒毛各向散射无强方向阴影); 羽片行保持0.46(22:00原样)
+    float litBase = (vUV.y < 0.30) ? 0.88f : 0.46f;
+    float litSpan = (vUV.y < 0.30) ? 0.12f : 0.54f;
+    float3 colF = baseF*(litBase+litSpan*ndlF+0.12*rimF)*uWeatherLight;  // 羽片行=22:00值
     float aF = tcF.a * vColor.a * endFade * atmosW;
     if(uPaperDepthPass==1 && aF<0.5) discard;
     fragSet(float4(colF*aF, aF));

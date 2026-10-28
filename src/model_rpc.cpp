@@ -733,6 +733,24 @@ static bool renderParticleModel(const json& args, int outW, int outH,
     }
 
     // ---- ②a 加发射器前基线快照(场景已有粒子进基线, 差分只留我的粒子) ----
+    // #2439R13修复: 残留粒子有物理运动(羽毛飘落) — 基线快照与渲染帧两时刻
+    // 位置不同 → 差分失效 → 画面出现上一轮残留变体的"幽灵粒子"(实测v3渲染
+    // 画面混入v5金羽)。发射前强制kill全部type粒子+循环等待清空(超时2s)
+    {
+        onOwnerSync<int>([&]() -> int {
+            if (auto* fs = particles::g_particleSystemFS)
+                fs->killTypeParticles(type);
+            return 0;
+        }, 0);
+        for (int i = 0; i < 100; ++i) {
+            int alive = onOwnerSync<int>([&]() -> int {
+                auto* fs = particles::g_particleSystemFS;
+                return (fs && fs->isReady()) ? fs->getStats().activeParticles : 0;
+            }, 1);
+            if (alive <= 0) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
     std::vector<uint8_t> base;
     int bw = 0, bh = 0;
     bool hasBase = debugServerFsFrameSnapshot(base, bw, bh, 0, 0, 0, 0);
