@@ -911,7 +911,7 @@
     "安装失败": "Échec de l'installation",
     "安装选项###SelfInstWizard": "Options d'installation###SelfInstWizard",
     "保持宽高比": "Conserver le ratio",
-    "全选": "Tout sélectionner",
+    "全选": "Tout selectionner",
     "删除mask": "Supprimer le masque",
     "删除全部线框": "Supprimer tous les cadres",
     "删除图层": "Supprimer calque",
@@ -1619,7 +1619,7 @@
     "预设名": "Nom du préréglage",
     "模型 (选择一个或多个, 加入该类型的变体)": "Modèles (sélectionnez un ou plusieurs ; ajoutés comme variantes)",
     "骨骼动画": "Animation squelettique",
-    "无动画": "Aucune animation",
+    "无动画": "Sans animation",
     "默认动画=首个clip(导入自动播放); 无动画=静态bind pose": "Animation par défaut = premier clip (lecture auto à l'import) ; Aucune animation = pose de repos statique",
     "骨骼动画: 无 (场景无动画clip)": "Animation squelettique : aucune (la scène n'a aucun clip)",
     "面": "faces",
@@ -1628,6 +1628,8 @@
     "导入": "Importer",
     "密度(g/cm³)": "Densité (g/cm³)",
     "clip": "clip",
-    "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Couleur par defaut si desactive. Ignore pour modeles aleatoires (sauf types importes)"
+    "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Couleur par defaut si desactive. Ignore pour modeles aleatoires (sauf types importes)",
+    "骨骼动画 (可多选)": "Animation squelettique (multi-selection)",
+    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Selection multiple de clips; le premier selectionne = lecture auto a l'import; aucun = pose statique"
   }
 }

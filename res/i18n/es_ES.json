@@ -1619,7 +1619,7 @@
     "预设名": "Nombre del preset",
     "模型 (选择一个或多个, 加入该类型的变体)": "Modelos (seleccione uno o varios; se añaden como variantes del tipo)",
     "骨骼动画": "Animación esquelética",
-    "无动画": "Sin animación",
+    "无动画": "Sin animacion",
     "默认动画=首个clip(导入自动播放); 无动画=静态bind pose": "Animación predeterminada = primer clip (reproducción automática); Sin animación = pose bind estática",
     "骨骼动画: 无 (场景无动画clip)": "Animación esquelética: ninguna (la escena no tiene clips)",
     "面": "caras",
@@ -1628,6 +1628,8 @@
     "导入": "Importar",
     "密度(g/cm³)": "Densidad (g/cm³)",
     "clip": "clip",
-    "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Color predeterminado al desactivar. Ignorado en modelos aleatorios (excepto tipos importados)"
+    "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Color predeterminado al desactivar. Ignorado en modelos aleatorios (excepto tipos importados)",
+    "骨骼动画 (可多选)": "Animacion osea (multiseleccion)",
+    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Seleccion multiple de clips; el primero seleccionado = reproduccion automatica al importar; ninguno = pose estatica"
   }
 }

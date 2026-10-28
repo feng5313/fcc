@@ -1734,7 +1734,7 @@
     "预设名": "Preset name",
     "模型 (选择一个或多个, 加入该类型的变体)": "Models (select one or more; added as variants of this type)",
     "骨骼动画": "Skeletal animation",
-    "无动画": "No animation",
+    "无动画": "No Animation",
     "默认动画=首个clip(导入自动播放); 无动画=静态bind pose": "Default animation = first clip (auto-plays on import); No animation = static bind pose",
     "骨骼动画: 无 (场景无动画clip)": "Skeletal animation: none (scene has no clips)",
     "面": "tris",
@@ -1743,6 +1743,8 @@
     "导入": "Import",
     "密度(g/cm³)": "Density (g/cm³)",
     "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Use default color when off. Ignored for random models (except imported model types)",
-    "clip": "clip"
+    "clip": "clip",
+    "骨骼动画 (可多选)": "Skeletal Animation (multi-select)",
+    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Multi-select animation clips; first selected = autoplay on import; none = static bind pose"
   }
 }

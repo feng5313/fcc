@@ -28,6 +28,7 @@
 #include "../hot_reload.h"
 #include "../fbx_scene_cache.h"   // fbxSceneCacheLoad(与fbx.mesh_groups共用缓存)
 #include "../i18n.h"              // _(key) 六语言词条 (#11502)
+#include "../viewer.h"            // g_viewer.showToast (导入完成toast, 风主令15:27)
 #include "imgui.h"
 #include "particle_registry.h"    // typeByName/setDensity + kSolidKeyPrefix + g_particleUI
 #include "particle_ui.h"
@@ -104,11 +105,11 @@ struct ImportState {
     std::atomic<int> phase{0};            // 0=idle 1=parsing 2=ready 3=error 4=done
     std::string pathUtf8;                 // 选中的模型文件
     std::string err;
-    std::string doneMsg;
     std::vector<ImportModel> models;      // 解析结果(texture分组, 同model_list)
     std::vector<ImportClip> clips;        // 动画clip清单(骨骼动画选择器数据源)
     bool hasSkin = false;                 // 场景含蒙皮/骨骼(动画选择器门槛)
-    int animSel = 0;                      // 0=无动画 1=默认(首个clip) (>=2具体clip)
+    // 骨骼动画多选掩码(bit i=clip i; 0=无动画; 最低置位=自动播放clip)
+    uint64_t animSelMask = 0;
     char typeName[96] = {};               // 预设名(=lua注册名sanitizeIdent后)
 };
 ImportState s_wiz;
@@ -255,7 +256,7 @@ static void parseThread(std::string path) {
         c.frames = a.frameCount;
         s_wiz.clips.push_back(std::move(c));
     }
-    if (s_wiz.clips.empty()) s_wiz.animSel = 0;   // 无clip可选→锁定无动画
+    if (s_wiz.clips.empty()) s_wiz.animSelMask = 0;   // 无clip可选→锁定无动画
     if (s_wiz.models.empty()) {
         s_wiz.err = "no textured models (model_list domain)";
         s_wiz.phase = 3;
@@ -315,7 +316,7 @@ static void dialogThread() {
 static std::string buildLuaScript() {
     std::string ident = sanitizeIdent(s_wiz.typeName);
     std::string dir = fs::u8path(s_wiz.pathUtf8).parent_path().u8string();
-    bool skeletal = s_wiz.animSel >= 1;   // 0=无动画(静态bind pose); >=1骨骼动画
+    bool skeletal = s_wiz.animSelMask != 0;   // 0=无动画(静态bind pose); 非零=骨骼(最低位clip自动播)
     std::string items;
     int nSel = 0;
     for (const auto &mo : s_wiz.models) {
@@ -570,18 +571,6 @@ void drawImportWizard() {
             s_wiz.phase = 0;
             ImGui::CloseCurrentPopup();
         }
-    } else if (ph == 4) {
-        ImGui::TextColored(ImVec4(0.4f, 1, 0.5f, 1), "%s",
-                           TR("导入完成 — 预设按钮已加入列表"));
-        ImGui::TextWrapped("%s", s_wiz.doneMsg.c_str());
-        static float s_doneT = 0.0f;
-        s_doneT += ImGui::GetIO().DeltaTime;
-        if (s_doneT > 2.5f) {
-            s_doneT = 0.0f;
-            s_wiz.open = false;
-            s_wiz.phase = 0;
-            ImGui::CloseCurrentPopup();
-        }
     } else if (ph == 2) {
         ImGui::TextUnformatted(TR("预设名"));
         ImGui::SameLine();
@@ -591,7 +580,14 @@ void drawImportWizard() {
         ImGui::Separator();
 
         ImGui::TextUnformatted(TR("模型 (选择一个或多个, 加入该类型的变体)"));
-        float listH = ImGui::GetContentRegionAvail().y - 170.0f;   // 预留动画行+按钮行
+        ImGui::SameLine();
+        // 全选/反选 (风主令 15:24)
+        if (ImGui::Button(TR("全选###impall")))
+            for (auto &m : s_wiz.models) m.sel = true;
+        ImGui::SameLine();
+        if (ImGui::Button(TR("反选###impinv")))
+            for (auto &m : s_wiz.models) m.sel = !m.sel;
+        float listH = ImGui::GetContentRegionAvail().y - 210.0f;   // 预留动画列表+按钮行
         if (listH < 240.0f) listH = 240.0f;
         ImGui::BeginChild("###impmodels", ImVec2(0, listH), ImGuiChildFlags_Borders);
         int selCount = 0;
@@ -620,24 +616,35 @@ void drawImportWizard() {
         ImGui::EndChild();
 
         ImGui::Separator();
-        // ── 骨骼动画选择 (#11494): 无 / 默认(首个clip); 场景含clip时可用 ──
+        // ── 骨骼动画多选列表 (#11494+风主令15:24): 全选/反选按钮; 最低置位clip=自动播放 ──
         if (!s_wiz.clips.empty()) {
-            ImGui::TextUnformatted(TR("骨骼动画"));
+            size_t nClip = std::min<size_t>(s_wiz.clips.size(), 64);
+            const uint64_t allMask = (nClip >= 64) ? ~0ull : ((1ull << nClip) - 1);
+            ImGui::TextUnformatted(TR("骨骼动画 (可多选)"));
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(240);
-            const char *animItems[33];
-            animItems[0] = TR("无动画");
-            for (size_t i = 0; i < s_wiz.clips.size() && i < 31; i++) {
-                static char names[31][96];
-                snprintf(names[i], sizeof(names[i]), "%s #%d (%.1fs)",
-                         s_wiz.clips[i].name.empty() ? TR("clip") : s_wiz.clips[i].name.c_str(),
-                         (int)i, s_wiz.clips[i].duration);
-                animItems[i + 1] = names[i];
+            if (ImGui::Button(TR("全选###imanall"))) s_wiz.animSelMask = allMask;
+            ImGui::SameLine();
+            if (ImGui::Button(TR("反选###imaninv"))) s_wiz.animSelMask ^= allMask;
+            ImGui::SameLine();
+            if (ImGui::Button(TR("无动画###imannone"))) s_wiz.animSelMask = 0;
+            ImGui::PushID("imanlist");
+            int rows = (int)std::min<size_t>(nClip, 6);
+            if (ImGui::BeginListBox("##lb", ImVec2(0, rows * ImGui::GetTextLineHeightWithSpacing() + 8))) {
+                for (size_t i = 0; i < nClip; i++) {
+                    char lbl[128];
+                    snprintf(lbl, sizeof(lbl), "%s #%d (%.1fs)",
+                             s_wiz.clips[i].name.empty() ? TR("clip")
+                                                         : s_wiz.clips[i].name.c_str(),
+                             (int)i, s_wiz.clips[i].duration);
+                    bool on = (s_wiz.animSelMask >> i) & 1;
+                    if (ImGui::Selectable(lbl, on))
+                        s_wiz.animSelMask ^= (1ull << i);
+                }
+                ImGui::EndListBox();
             }
-            int cnt = (int)std::min<size_t>(s_wiz.clips.size(), 31) + 1;
-            ImGui::Combo("###impanim", &s_wiz.animSel, animItems, cnt);
+            ImGui::PopID();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", TR("默认动画=首个clip(导入自动播放); 无动画=静态bind pose"));
+                ImGui::SetTooltip("%s", TR("多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose"));
         } else {
             ImGui::TextDisabled("%s", TR("骨骼动画: 无 (场景无动画clip)"));
         }
@@ -665,8 +672,13 @@ void drawImportWizard() {
                     s_pending.active = true;
                     s_pending.ident = ident;
                     s_pending.presetName = std::string(s_wiz.typeName);
-                    s_wiz.doneMsg = scriptPath.u8string();
-                    s_wiz.phase = 4;
+                    // 风主令15:27: 导入完成直接关向导+toast提示(不留提示窗)
+                    g_viewer.showToast(std::string(TR("导入完成 — 预设按钮已加入列表")) +
+                                           ": " + s_pending.presetName,
+                                       3.5, kToastColReloadOk);
+                    s_wiz.open = false;
+                    s_wiz.phase = 0;
+                    ImGui::CloseCurrentPopup();
                 } else {
                     s_wiz.err = "write failed: " + scriptPath.u8string();
                     s_wiz.phase = 3;

@@ -2208,15 +2208,23 @@ void ParticleSystem::uploadEmitterData() {
             getParticleClassicColor((ParticleType)em.type, defHue, defSat, defLit);
         }
         // textureIndex<0(随机) 或 colorHue<0(关闭自定义颜色) → 使用贴图自带颜色
-        if (em.textureIndex < 0 || em.colorHue < 0.0f) {
-            g.typeParams[2] = -1.0f;
-            g.typeParams[3] = 1.0f;
-        } else {
-            float hue = em.colorHue >= 0 ? em.colorHue : defHue;
-            float sat = em.colorSaturation >= 0 ? em.colorSaturation : defSat;
-            // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
-            g.typeParams[2] = floorf(hue) + std::min(std::max(sat, 0.0f), 0.99f);
-            g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
+        // #2432风主令: 动态导入类型随机模式允许整组染色(与面板colorEnabled/
+        // applyCustomParamsToEmitters同口径豁免 — 对照昆虫凤蝶"改色相"路径)
+        {
+            const bool dynImpHue =
+                em.type >= (int)ParticleType::Count &&
+                em.type < kMaxParticleTypes &&
+                ParticleRegistry::instance().getTypeMeta(em.type) != nullptr;
+            if ((em.textureIndex < 0 && !dynImpHue) || em.colorHue < 0.0f) {
+                g.typeParams[2] = -1.0f;
+                g.typeParams[3] = 1.0f;
+            } else {
+                float hue = em.colorHue >= 0 ? em.colorHue : defHue;
+                float sat = em.colorSaturation >= 0 ? em.colorSaturation : defSat;
+                // 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
+                g.typeParams[2] = floorf(hue) + std::min(std::max(sat, 0.0f), 0.99f);
+                g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
+            }
         }
 
         g.lifeParams[0] = tp.lifeBase;

@@ -909,7 +909,7 @@
     "安装失败": "Installation fehlgeschlagen",
     "安装选项###SelfInstWizard": "Installationsoptionen###SelfInstWizard",
     "保持宽高比": "Seitenverhältnis beibehalten",
-    "全选": "Alle auswählen",
+    "全选": "Alle auswaehlen",
     "删除mask": "Maske löschen",
     "删除全部线框": "Alle Drahtgitter löschen",
     "删除图层": "Ebene löschen",
@@ -923,7 +923,7 @@
     "原图位置": "Originalposition",
     "反相": "Invertieren",
     "反相（Shift）": "Invertieren (Shift)",
-    "反选": "Invertieren",
+    "反选": "Auswahl umkehren",
     "取消 (ESC)": "Abbrechen (ESC)",
     "取色": "Farbe aufnehmen",
     "取色器": "Pipette",
@@ -1627,6 +1627,8 @@
     "导入": "Importieren",
     "密度(g/cm³)": "Dichte (g/cm³)",
     "clip": "Clip",
-    "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Aus: Standardfarbe. Bei Zufallsmodellen ignoriert (ausser importierte Modelltypen)"
+    "关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)": "Aus: Standardfarbe. Bei Zufallsmodellen ignoriert (ausser importierte Modelltypen)",
+    "骨骼动画 (可多选)": "Skelettanimation (Mehrfachauswahl)",
+    "多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose": "Animationsclips mehrfach waehlen; erster ausgewaehlter = Autoplay beim Import; keiner = statische Bindpose"
   }
 }
