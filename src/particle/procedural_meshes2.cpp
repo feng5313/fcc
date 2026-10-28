@@ -445,32 +445,25 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
         centerY = 0.52f;
 
     } else {
-        // ---- 尖翎羽: 细长轴+突出长尖 + 饱满羽片 + 白色绒底(参考图金上白下) ----
-        // R22: 轴1.60(羽枝只到t=0.88=y0.92, 裸轴尖突出0.68=显著长尖, 旧1.30
-        // 被羽片追平y1.28=突出0.02不可见=秃头)
+        // ---- 尖翎羽: 细长轴 + 尖锐包络致密羽片(金棕渐变纹理) + 白色绒底 ----
+        // R23(风主05:23令): 尖头部分完全恢复昨晚22点R1验收版 —
+        // 轴1.05/羽枝起点0.42/骤起→线性收窄/len基数0.235/角度58°→32°
         const int AXN = 14;
         std::vector<std::array<float,3>> path(AXN);
         for (int i = 0; i < AXN; i++) {
             float t = (float)i / (AXN - 1);
-            path[i] = { 0.02f*t*t, t * 1.60f, -0.04f*sinf(PI*t) };
+            path[i] = { 0.02f*t*t, t * 1.05f, -0.04f*sinf(PI*t) };
         }
         const int per = 56;
         const float hwV[4] = { 0.014f, 0.013f, 0.011f, 0.005f };
         for (int i = 0; i < per; i++) {
-            // 羽枝包络: 骤起到峰值→平台满长(到e=0.75,羽丝完整)→渐短到0.25
-            // (尖段保留短羽丝束); 羽枝区间[0.30,0.88], e按此归一
-            float t = lerpf_(0.30f, 0.88f, (float)(i + 0.5f) / per);
-            float e = clampf01((t - 0.30f) / 0.58f);
-            float env;
-            if (e < 0.26f)      env = smoothT(0.0f, 0.26f, e);
-            else if (e < 0.75f) env = 1.0f;
-            else                env = 1.0f - 0.75f * smoothT(0.75f, 1.0f, e);
-            float len = (0.045f + 0.36f * env);
+            // 尖锐包络(R1): 下部(绒界处)骤起→峰(约30%)→线性收尖
+            float t = lerpf_(0.42f, 1.0f, (float)(i + 0.5f) / per);
+            float e = clampf01((t - 0.42f) / 0.58f);
+            float env = (e < 0.26f) ? smoothT(0.0f, 0.26f, e) : (1.0f - e);
+            float len = (0.045f + 0.235f * env);
             if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻
-            // 羽枝角: 中下段58°→36°渐变, 尖段(e>0.6)收到8°贴轴并拢
-            float phiDeg = (e < 0.60f) ? lerpf_(58.0f, 36.0f, e / 0.60f)
-                                       : lerpf_(36.0f, 8.0f, (e - 0.60f) / 0.40f);
-            float phi0 = phiDeg * PI / 180.0f;
+            float phi0 = lerpf_(58.0f, 32.0f, e) * PI / 180.0f;
             float h = t / 1.05f;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float anchor[3]; pathAt(path, t, anchor);
