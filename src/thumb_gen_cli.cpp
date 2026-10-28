@@ -254,6 +254,9 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     } else if (ImageList::isVideoFile(srcPathFs) ||
                ImageList::isMusicFile(srcPathFs)) {
         // ---- 视频/音乐: 需 mpv 插件 → 完整缩略图管线(含磁盘缓存) ----
+        // 存命令行供插件 DLL has_arg 查询(--log/--debug 日志开关; CLI 自行
+        // 解析未走主路径 setCommandLine, 否则插件日志永远静默 #2438)
+        plugins().setCommandLine(argc, argv);
         plugins().load(true);
         if (!plugins().waitForMPV(8000))
             dbgPrint("[gen-thumb] mpv not ready, media thumb may fail\n");

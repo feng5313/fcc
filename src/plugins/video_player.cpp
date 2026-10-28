@@ -4253,9 +4253,12 @@ class ThumbExtractor {
         mpv_set_option_string(m_mpv, "msg-level", "all=no");
         mpv_set_option_string(m_mpv, "hwdec", "no");  // SW decode — avoids DXVA contention with player
         mpv_set_option_string(m_mpv, "cache", "yes");
-        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "0");
-        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "1MiB");
-        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "0");
+        // 预算需覆盖 seek 落点附近整个 GOP — 原 1MiB/readahead0/back0 只够短 GOP
+        // 小文件; 长 GOP 高码率(如 46Mbps HEVC, GOP≈2-12MB)在 phase2 seek 内
+        // 无法喂饱解码器 → 渲染缓冲保持空白 → 黑首帧视频永远无缩略图(#2438)
+        mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "0.5");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "8MiB");
+        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "4MiB");
         mpv_set_option_string(m_mpv, "vd-lavc-threads", "3");
         mpv_set_option_string(m_mpv, "vid", "1");
         mpv_set_option_string(m_mpv, "screenshot-format", "rgba");
@@ -4326,7 +4329,13 @@ public:
         while (std::chrono::steady_clock::now() < deadline) {
             uint64_t flags = mpv_render_context_update(m_ctx);
             if (flags & MPV_RENDER_UPDATE_FRAME) {
-                mpv_render_context_render(m_ctx, drp);
+                // 渲染返回值必须检查 — 失败时缓冲保持全零(黑), 不能谎报成功
+                int rr = mpv_render_context_render(m_ctx, drp);
+                if (rr < 0) {
+                    pluginLog("[thumbx] render ret=%d (retry)\n", rr);
+                    mpv_wait_event(m_mpv, 0.01);
+                    continue;
+                }
                 mpv_render_context_report_swap(m_ctx);
                 return true;
             }
@@ -4334,6 +4343,51 @@ public:
             if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
         }
         return false;
+    }
+
+    // seek+轮询非黑帧: seekArgs=mpv seek 命令(keyframes 落点=最近关键帧 /
+    // exact 强制解码推进到目标帧). 拿到非黑帧返回 true (#2438)
+    bool seekSample(const char** seekArgs, double seekTarget, int tw, int th,
+                    std::vector<uint8_t>& outRgba, int scale) {
+        mpv_command(m_mpv, seekArgs);
+
+        // Wait for seek (预算按 tScale 分档)
+        bool seekOk = false;
+        {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(1500 * scale);
+            while (std::chrono::steady_clock::now() < deadline) {
+                mpv_render_context_update(m_ctx);
+                double tp = -1.0;
+                if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
+                    fabs(tp - seekTarget) < 2.0) {
+                    seekOk = true;
+                    break;
+                }
+                mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
+                if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+            }
+        }
+        pluginLog("[thumbx] seek %.3f mode=%s ok=%d\n", seekTarget, seekArgs[2], (int)seekOk);
+
+        // 预算内轮询新帧直到拿到非黑帧
+        bool r = false, blank = true;
+        {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(1500 * scale);
+            for (;;) {
+                long long remain = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       deadline - std::chrono::steady_clock::now()).count();
+                if (remain <= 0) break;
+                int slice = (int)std::min<long long>(remain, 300);
+                if (!renderFrame(tw, th, outRgba, slice)) break;  // 不再有新帧
+                r = true;
+                blank = isMostlyBlank(outRgba);
+                if (!blank) break;
+            }
+        }
+        pluginLog("[thumbx] phase2 mode=%s render=%d blank=%d\n", seekArgs[2], (int)r, (int)blank);
+        return r && !blank;
     }
 
     bool extract(const std::string& path, int maxDim,
@@ -4346,6 +4400,24 @@ public:
         if (!init()) {
             pluginLog("[thumbx] init失败 (mpv_create/initialize/render_ctx)\n");
             return false;
+        }
+
+        // 超时预算按文件大小分档 — 大文件 seek 后需要回灌数据+前向解码整段 GOP;
+        // 小文件保持原快响应预算 (filmstrip 延迟不变) (#2438)
+        int tScale = 1;
+        {
+            wchar_t wp[1024];
+            if (MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wp,
+                                    (int)(sizeof(wp) / sizeof(wp[0]))) > 1) {
+                WIN32_FILE_ATTRIBUTE_DATA fa = {};
+                if (GetFileAttributesExW(wp, GetFileExInfoStandard, &fa)) {
+                    unsigned long long mb =
+                        ((((unsigned long long)fa.nFileSizeHigh) << 32) |
+                         fa.nFileSizeLow) >> 20;
+                    if (mb >= 512) tScale = 4;
+                    else if (mb >= 128) tScale = 2;
+                }
+            }
         }
 
         // Load file (always reload — different path each time)
@@ -4362,7 +4434,7 @@ public:
         bool fileLoaded = false;
         {
             const auto deadline = std::chrono::steady_clock::now() +
-                                  std::chrono::milliseconds(1500);
+                                  std::chrono::milliseconds(1500 * tScale);
             while (std::chrono::steady_clock::now() < deadline) {
                 mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
                 if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
@@ -4410,7 +4482,7 @@ public:
             return true;
         }
 
-        // Phase 2: First frame black/white → seek to middle keyframe
+        // Phase 2: First frame black/white → seek to middle.
         // If seekTime explicitly specified, use it; otherwise middle of video
         double seekTarget;
         if (seekTime >= 0.0) seekTarget = seekTime;
@@ -4419,33 +4491,16 @@ public:
 
         char seekStr[32];
         snprintf(seekStr, sizeof(seekStr), "%.3f", seekTarget);
-        const char* seekArgs[] = {"seek", seekStr, "absolute+keyframes", nullptr};
-        mpv_command(m_mpv, seekArgs);
 
-        // Wait for seek (1.5s timeout — keyframes seek is faster than exact)
-        bool seekOk = false;
-        {
-            const auto deadline = std::chrono::steady_clock::now() +
-                                  std::chrono::milliseconds(1500);
-            while (std::chrono::steady_clock::now() < deadline) {
-                mpv_render_context_update(m_ctx);
-                double tp = -1.0;
-                if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tp) >= 0 &&
-                    fabs(tp - seekTarget) < 2.0) {
-                    seekOk = true;
-                    break;
-                }
-                mpv_event* ev = mpv_wait_event(m_mpv, 0.02);
-                if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
-            }
+        // 双模式采样 (#2438) — keyframes 落点=最近关键帧(其本身即内容帧时最快);
+        // 若拿到的是黑/旧帧(长 GOP, 目标非关键帧), 再用 exact 强制解码推进到目标帧
+        const char* seekArgsKF[] = {"seek", seekStr, "absolute+keyframes", nullptr};
+        if (seekSample(seekArgsKF, seekTarget, tw, th, outRgba, tScale)) {
+            outW = tw; outH = th;
+            return true;
         }
-        pluginLog("[thumbx] seek %.3f ok=%d\n", seekTarget, (int)seekOk);
-
-        // Render the seeked frame (1.5s timeout)
-        bool p2r = renderFrame(tw, th, outRgba, 1500);
-        bool p2blank = p2r ? isMostlyBlank(outRgba) : false;
-        pluginLog("[thumbx] phase2 render=%d blank=%d\n", (int)p2r, (int)p2blank);
-        if (p2r && !p2blank) {
+        const char* seekArgsEX[] = {"seek", seekStr, "absolute+exact", nullptr};
+        if (seekSample(seekArgsEX, seekTarget, tw, th, outRgba, tScale)) {
             outW = tw; outH = th;
             return true;
         }
