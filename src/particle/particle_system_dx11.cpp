@@ -5163,6 +5163,10 @@ bool ParticleSystem::hasExternalWindConsumers() const {
         // 火焰(type10)在外部风路径被豁免(仅VS歪斜), 不算消费者
         if (em.type == (int)ParticleType::Fire) continue;
         if (em.breezeScale > 0.0f || em.airwaveScale > 0.0f) return true;
+        // 活跃雨发射器: 全屏程序化雨帘消费 globalWind(fs_fullscreen_rain
+        // uWind) — 纯雨场景微风/声浪源保持激活, 否则雨帘风向倾斜恒直落
+        // (#2441)
+        if (em.type == (int)ParticleType::Rain && em.emitRate > 0.0f) return true;
     }
     return false;
 }
