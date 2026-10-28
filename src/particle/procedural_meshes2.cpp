@@ -433,13 +433,15 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float t = (float)i / (AXN - 1);
             path[i] = { 0.02f*t*t, t * 1.05f, -0.04f*sinf(PI*t) };
         }
-        const int per = 36;
+        const int per = 40;
         const float hwV[4] = { 0.013f, 0.012f, 0.010f, 0.004f };
         for (int i = 0; i < per; i++) {
-            float t = lerpf_(0.42f, 1.0f, (float)(i + 0.5f) / per);
-            float e = clampf01((t - 0.42f) / 0.58f);
-            // 尖锐包络: 下部(绒界处)骤起→峰(约30%)→线性收尖
-            float env = (e < 0.26f) ? smoothT(0.0f, 0.26f, e) : (1.0f - e);
+            // R14(风主#2439/03:18): 羽丝延伸到根部绒毛处 — 起点下探0.42→0.30
+            // (y0.31深入绒球壳顶0.59内), 底部羽丝从绒毛中渐长长出=无断层
+            float t = lerpf_(0.30f, 1.0f, (float)(i + 0.5f) / per);
+            float e = clampf01((t - 0.30f) / 0.70f);
+            // 尖锐包络: 下部(绒毛中)丝从0渐长→峰(约30%)→线性收尖
+            float env = (e < 0.30f) ? smoothT(0.0f, 0.30f, e) : (1.0f - e);
             float len = (0.045f + 0.235f * env);
             if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻
             float phi0 = lerpf_(58.0f, 32.0f, e) * PI / 180.0f;

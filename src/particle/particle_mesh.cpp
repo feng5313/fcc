@@ -1688,7 +1688,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 354; // #2439R13b: v3绒球ry0.66竖椭圆(参考图鹅绒轮廓); 353: 删核心椭球(面片球=塑料感/吞丝,密实=绒丝交叠+毛带+FS提亮); 352: R12缩核; 351: R10核心椭球(吞丝); 350: R9丝端回钩; 349: R8螺旋卷曲+枝5处; 348: R7 Fibonacci+根部集中+喷泉弧线+径向条带; 347: R6 CR平滑; 346: R5无缝stripPathN; 344: R4独立hash; 343: R3椭球端点+羽片22:00; 342: R2丝×2杂乱×2; 341: R1重制; 340: 白鹤颈; 339: 椋鸟; 338: 火鹤头颈细; 337: 雀头颈; 336: 鹰减半; 335: 腿根重定位
+static const uint32_t MESH_CACHE_VERSION = 355; // #2439R14(风主03:18): v5尖翎羽丝延伸到根部绒毛处(羽片起点0.42→0.30深入绒球+底部渐长无断层,per36→40); 354: v3绒球ry0.66竖椭圆; 353: 删核心椭球(面片球=塑料感/吞丝,密实=绒丝交叠+毛带+FS提亮); 352: R12缩核; 351: R10核心椭球(吞丝); 350: R9丝端回钩; 349: R8螺旋卷曲+枝5处; 348: R7 Fibonacci+根部集中+喷泉弧线+径向条带; 347: R6 CR平滑; 346: R5无缝stripPathN; 344: R4独立hash; 343: R3椭球端点+羽片22:00; 342: R2丝×2杂乱×2; 341: R1重制; 340: 白鹤颈; 339: 椋鸟; 338: 火鹤头颈细; 337: 雀头颈; 336: 鹰减半; 335: 腿根重定位
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
