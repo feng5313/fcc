@@ -42,6 +42,12 @@ void toggleOverlayWithResident();
 /// 切换速退模式（含音乐模式保护：音乐模式下不允许关闭）
 void toggleResidentMode();
 
+/// 设置"允许多开"(config.allowMultiInstance)并立即生效：
+/// 开=本实例即刻转驻留(速退关)，与新实例驻留启动互不击杀（并存）；
+/// 关=严格单实例，立即终止其他同路径实例（壁纸/截屏/插件忙碌受保护）。
+/// 与 main_dx11 启动单实例检查语义一致。调用方负责写 config+保存。
+void applyMultiInstanceMode(bool on);
+
 // ============================================================================
 // 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
 // 键盘路径与编程路径(debug-server /lua /rpc ui域、fcc.action)共用同一分发链

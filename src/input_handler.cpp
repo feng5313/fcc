@@ -3046,6 +3046,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onHide = checkClickRect(g_infoBarHideBtn); // 隐藏开关
     bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
+    bool onMultiInst = checkClickRect(g_infoBarMultiInstBtn); // 多实例开关
     bool onFps = checkClickRect(g_infoBarFpsBtn);
     // 特效级别开关 — 安装程序版 renderer 不发布热区(valid恒false),
     // 点击不触发切换(#10892)
@@ -3057,6 +3058,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onNavNext = checkClickRect(g_infoBarNextBtn);
 
     if (onWheelMode || onHide || onTopMost || onResident || onFps || onFx ||
+        onMultiInst ||
         onAbout ||
         onNavPrev || onNavPlay || onNavNext) {
       static bool s_lmbPressedOnText = false;
@@ -3064,6 +3066,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       static bool s_pressedOnHide = false;   // 隐藏开关
       static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
+      static bool s_pressedOnMultiInst = false; // 多实例开关
       static bool s_pressedOnFps = false;
       static bool s_pressedOnFx = false;
       static bool s_pressedOnAbout = false;  // #10882 关于入口
@@ -3077,6 +3080,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnHide = onHide;
         s_pressedOnTopMost = onTopMost;
         s_pressedOnResident = onResident;
+        s_pressedOnMultiInst = onMultiInst;
         s_pressedOnFps = onFps;
         s_pressedOnFx = onFx;
         s_pressedOnAbout = onAbout;
@@ -3151,6 +3155,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             v.needsUpdate = true;
           }
           v.showInfoBar();
+        }
+        if (s_pressedOnMultiInst && onMultiInst) {
+          // 多实例开关 = 设置窗口"允许多开"(allow_multi_instance) — 点击立即生效：
+          // 开 → 本实例即刻转驻留(速退关)，与新实例驻留启动互不击杀（并存）；
+          // 关 → 严格单实例，即刻清除其他同路径实例(壁纸/截屏/插件忙碌受保护)
+          g_config.allowMultiInstance = !g_config.allowMultiInstance;
+          settingsSave();
+          applyMultiInstanceMode(g_config.allowMultiInstance);
+          v.showToast(g_config.allowMultiInstance ? _("多实例: 开")
+                                                  : _("多实例: 关"));
+          v.showInfoBar();
+          v.needsUpdate = true;
         }
         if (s_pressedOnFps && onFps) {
           // FPS 模式循环切换: 0=垂直同步 → 1=自定义FPS上限 → 2=无限制 → 0
@@ -3243,6 +3259,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnHide = false;
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
+        s_pressedOnMultiInst = false;
         s_pressedOnFps = false;
         s_pressedOnFx = false;
         s_pressedOnNavPrev = false;
@@ -3256,6 +3273,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
+        s_pressedOnMultiInst = false; // 多实例开关
         s_pressedOnFx = false;
         s_pressedOnNavPrev = false;
         s_pressedOnNavPlay = false;
@@ -4185,6 +4203,22 @@ void applyResidentMode(bool enabled) {
 #ifdef _WIN32
   setResidentMode(enabled);
 #endif
+}
+
+// "允许多开"立即生效公共实现（信息栏开关/设置窗口复选框共用）：
+// 开=即刻转驻留(速退关)，与新实例驻留启动互不击杀；关=严格单实例，
+// 立即终止其他同路径实例（壁纸/截屏/插件忙碌受保护）。调用方写config+保存
+void applyMultiInstanceMode(bool on) {
+  if (on) {
+    // 与新实例启动语义一致（多开→驻留启动，互不击杀）：本实例即刻驻留
+    if (!g_viewer.residentMode) applyResidentMode(true);
+  } else {
+#ifdef _WIN32
+    // 严格单实例（保留新的关闭老的）：立即终止其他同路径实例；
+    // 壁纸/截屏/插件忙碌实例仍受保护不受影响（本进程pid在函数内排除）
+    killExistingInstance(true);
+#endif
+  }
 }
 
 void toggleOverlayWithResident() {

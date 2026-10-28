@@ -143,6 +143,7 @@ InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
 InfoBarClickRect g_infoBarFxBtn; // 特效级别开关
+InfoBarClickRect g_infoBarMultiInstBtn; // 多实例开关（设置"允许多开"）
 InfoBarClickRect g_infoBarAboutBtn; // #10882: 应用名+版本号 → 设置「关于」页
 // 信息栏文件名左侧导航三按钮（左切换/播放暂停/右切换）
 InfoBarClickRect g_infoBarPrevBtn;
@@ -1820,7 +1821,8 @@ void renderFrame() {
         // 计入自身热区=相邻热区零间隙, 连点时鼠标抖动1px即跨按钮 — 误触
         // "隐藏"开关致图片消失; 且组内文字宽度动态变化(FPS位数/suffix/档位
         // 名)使按钮位置漂移, 放大误触概率)
-        char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128];
+        char wheelHint[128], hideHint[128], topmostHint[128], residentHint[128],
+             multiInstHint[128];
         snprintf(wheelHint, sizeof(wheelHint), "%s",
                  _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
         // 隐藏开关文字（可点击切换，顶置左侧；当前运行隐藏态）
@@ -1833,6 +1835,9 @@ void renderFrame() {
         // 速退模式文字（可点击切换）
         snprintf(residentHint, sizeof(residentHint), "%s",
                  _(v.residentMode ? "速退模式: 关" : "速退模式：鼠标离图即退出"));
+        // 多实例开关文字（可点击切换设置窗口"允许多开"）
+        snprintf(multiInstHint, sizeof(multiInstHint), "%s",
+                 _(g_config.allowMultiInstance ? "多实例: 开" : "多实例: 关"));
 
         // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + topmostHint + residentHint
         float baseSize = ImGui::GetStyle().FontSizeBase;
@@ -1850,6 +1855,7 @@ void renderFrame() {
         float hideW = ImGui::CalcTextSize(hideHint).x; // 隐藏开关
         float topmostW = ImGui::CalcTextSize(topmostHint).x;
         float residentW = ImGui::CalcTextSize(residentHint).x;
+        float multiInstW = ImGui::CalcTextSize(multiInstHint).x;
         // 特效级别开关(FPS左侧, 左右各20px间隔)
         // 禁止static缓存_()结果 — static数组仅首次执行时初始化,
         // 之后语言切换/翻译异步加载完成都不再更新(信息栏特效档位恒显启动时语言);
@@ -1862,7 +1868,7 @@ void renderFrame() {
         if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
         float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
         constexpr float kFxGap = 20.0f; // 左右间隔(像素)
-        constexpr float kSwGap = 14.0f; // #2281 开关组(fps..速退)热区间真实间隙
+        constexpr float kSwGap = 14.0f; // #2281 开关组(fps..多实例)热区间真实间隙
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
@@ -1872,7 +1878,7 @@ void renderFrame() {
         constexpr float kNavBtnGap = 2.0f;
         constexpr float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
         constexpr float kNavInfoGap = 10.0f;
-        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + kSwGap * 4;
+        float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -2320,6 +2326,39 @@ void renderFrame() {
             g_infoBarResidentBtn.valid = true;
         }
 
+        curX += residentW + kSwGap;
+
+        // 多实例开关部分（可点击切换设置窗口"允许多开"；开=橙色，关=白色）
+        // 单实例检查只在启动时执行 → 本开关只写配置并持久化，对之后
+        // 新启动的实例生效（当前实例行为不变）
+        {
+            const bool miInteractive = !selfinst::g_installerMode;
+            float mi1 = curX, my1 = 4.0f, mi2 = curX + multiInstW,
+                  my2 = 4.0f + centerFontH;
+            bool miHov = miInteractive && (mousePos.x >= mi1 && mousePos.x <= mi2 &&
+                                           mousePos.y >= my1 && mousePos.y <= my2);
+            ImU32 miCol = miHov
+                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+                : (g_config.allowMultiInstance
+                       ? IM_COL32(255, 165, 30, (int)(255 * alpha))
+                       : IM_COL32(255, 255, 255, (int)(255 * alpha)));
+            if (miHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(mi1, my1), ImVec2(mi2, my2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, miCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(multiInstHint);
+            ImGui::PopStyleColor();
+            // 安装程序版不发布热区(同特效项)，点击不触发切换
+            if (miInteractive) {
+                g_infoBarMultiInstBtn.x1 = mi1; g_infoBarMultiInstBtn.y1 = my1;
+                g_infoBarMultiInstBtn.x2 = mi2; g_infoBarMultiInstBtn.y2 = my2;
+                g_infoBarMultiInstBtn.valid = true;
+            }
+        }
+
         ImGui::PopFont(); // 0.93f
 
         // 右上角"最小化"按钮（—）：紧邻关闭按钮左侧
@@ -2395,6 +2434,7 @@ void renderFrame() {
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
         g_infoBarFxBtn.valid = false;
+        g_infoBarMultiInstBtn.valid = false;
         g_infoBarAboutBtn.valid = false;
         // 导航三按钮
         g_infoBarPrevBtn.valid = false;

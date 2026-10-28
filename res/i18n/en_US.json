@@ -129,6 +129,8 @@
     "顶置: 关": "Topmost: Off",
     "隐藏: 开": "Hidden: On",
     "隐藏: 关": "Hidden: Off",
+    "多实例: 开": "Multi-Instance: On",
+    "多实例: 关": "Multi-Instance: Off",
     "隐藏/显示图片": "Hide/show image",
     "顶置": "Topmost",
     "幻灯片: 开": "Slideshow: On",
