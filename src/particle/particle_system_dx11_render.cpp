@@ -633,8 +633,9 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     {
         const float kB = particles::getDefaultBreeze(particles::ParticleType::SnowHail);
         const float kA = particles::getDefaultAirwave(particles::ParticleType::SnowHail);
+        // 3D风(#11549): Z=北(深处)分量投影=旧Y字段(世界+Y=上)全角度数值恒等, 直传
         rp.uWind[0] = env_.breezeWindX * kB + env_.airwaveWindX * kA;
-        rp.uWind[1] = env_.breezeWindY * kB + env_.airwaveWindY * kA;
+        rp.uWind[1] = env_.breezeWindZ * kB + env_.airwaveWindZ * kA;
     }
     rp.uWindFactor = wF;
     rp.uFallSpeed = fallPx;
@@ -1780,12 +1781,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 面板风已per-emitter(VS读emitters[em].windEnv); uEnvWind仅传
         // 外部风(越界兜底=纯外部风)。env_.windBase恒0 — 粒子面板没有全局参数
         const float extWindX = env_.breezeWindX + env_.airwaveWindX;
-        const float extWindY = env_.breezeWindY + env_.airwaveWindY;
+        // 3D风(#11549): Z=北(深处)投影=旧Y字段数值恒等, 直传
+        const float extWindZ = env_.breezeWindZ + env_.airwaveWindZ;
         bv.uEnvWind[0] = extWindX;
-        bv.uEnvWind[1] = extWindY;
+        bv.uEnvWind[1] = extWindZ;
         // per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
         bv.uEnvWindExt[0] = extWindX;   // GL 5893/5896: 两处同值
-        bv.uEnvWindExt[1] = extWindY;
+        bv.uEnvWindExt[1] = extWindZ;
         bv.uViewAngle = viewAngle_;
         bv.uFireWindFactor = fireWindFactorFromEmitters(emitters_);
         bv.uSkipMeshTypes = meshTotalVerts_ > 0 ? 1 : 0;
@@ -1849,7 +1851,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         bf.uScreenSize[1] = (float)gpu_->rtH;
         bf.uTime = env_.time;
         bf.uEnvWind[0] = extWindX;
-        bf.uEnvWind[1] = extWindY;
+        bf.uEnvWind[1] = extWindZ;
         // (#2361) atmos中心/半径×RT缩放比(同mesh FS — fs_particle的
         // fragToImageUv非local分支RT域gl_FragCoord直接加减)
         {

@@ -150,10 +150,11 @@ void setWindEnabled(bool enabled);
 bool isWindEnabled();
 
 /// 设置直接风力覆盖 (插件声浪系统调用)
-/// 当 active=true 时, 跳过微风随机触发逻辑, 直接使用 forceX/forceY 作为风力
+/// 当 active=true 时, 跳过微风随机触发逻辑, 直接使用 forceX/forceZ 作为风力
+/// (#11549/#11550 3D风向: forceX=世界X(右), forceZ=世界Z(画面深处); 无垂直分量)
 /// 当 active=false 时, 恢复微风正常逻辑
 /// wavelength/frequency: 声浪波纹参数 (<=0 表示使用微风默认值)
-void setDirectWind(bool active, float forceX, float forceY,
+void setDirectWind(bool active, float forceX, float forceZ,
                    float wavelength = 0, float frequency = 0);
 
 /// Force-enable full-image cloth (plugin airwave system)
@@ -182,7 +183,7 @@ void *getDeformFieldForPostFX(int &div);
 
 /// 设置布料专用风力 (插件声浪系统气动方向)
 /// 独立于direct_wind，仅作用于全图布料粒子，不影响曲线柔体
-void setClothWind(bool active, float forceX, float forceY);
+void setClothWind(bool active, float forceX, float forceZ);
 
 /// 封面切换后重置拖拽速度追踪状态。
 void resetClothDragTracking();
@@ -190,15 +191,18 @@ void resetClothDragTracking();
 /// 获取声浪directWind状态 (测试诊断用)
 bool isDirectWindActive();
 float getDirectWindForceX();
-float getDirectWindForceY();
+float getDirectWindForceY();   // 恒0 (#11549 3D水平风无垂直分量)
+float getDirectWindForceZ();   // 世界Z分量(画面深处)
 bool isClothWindActive();
 float getClothWindForceX();
-float getClothWindForceY();
+float getClothWindForceY();    // 恒0 (同上)
+float getClothWindForceZ();
 
 /// 获取微风当前enveloped力 (供粒子系统叠加使用)
 bool isBreezeActive();
 float getBreezeForceX();
-float getBreezeForceY();
+float getBreezeForceY();   // 恒0 (#11549 3D水平风无垂直分量)
+float getBreezeForceZ();   // 世界Z分量(画面深处)
 /// 微风力度 → 粒子数量/发射率倍率 (1=无风, 峰值力度 → 16)
 float getBreezeEmitMult();
 

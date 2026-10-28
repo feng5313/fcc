@@ -6711,9 +6711,11 @@ int main(int argc, char **argv) {
           // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
           //    同时作为阵风 gustAmp → 波浪移动加速+幅度增强
           {
-            float bx = getBreezeForceX(), by = getBreezeForceY();
+            // 3D水平风(#11549): X=右, Z=北(画面深处); 2D投影 UV=(X,-Z): 北风→波向上
+            // (数值上与旧2D风向0=上/90=右全角度行为恒等)
+            float bx = getBreezeForceX(), bz = getBreezeForceZ();
             float ax = getDirectWindForceX() + getClothWindForceX();
-            float ay = getDirectWindForceY() + getClothWindForceY();
+            float az = getDirectWindForceZ() + getClothWindForceZ();
             // 微风/声浪系数 (0=不受影响): rippleWindScale 已取水波 slot 值
             // 量级换算: breezeScale/80000, airwaveScale/30000 → 0~1 档位
             float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
@@ -6721,25 +6723,24 @@ int main(int argc, char **argv) {
             float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
             if (awScale > 1.0f) awScale = 1.0f;
             if (brScale > 1e-4f) {
-              // 微风力 (~0.1N) → 顺风分量
-              // 注: getBreezeForce 为物理空间 (+Y=下), 与图片UV (+v=下) 同向, 不翻转
-              float bMag = sqrtf(bx * bx + by * by);
+              // 微风力 (~0.1N) → 顺风分量 (Z=北 → UV v=-Z 即向上)
+              float bMag = sqrtf(bx * bx + bz * bz);
               float bNorm = tanhf(bMag * 10.0f) * brScale; // 0~1 饱和
               if (bMag > 1e-7f) {
                 wx += (bx / bMag) * bNorm * 8.0f; // 微风满档 ≈ 面板风 8m/s
-                wy += (by / bMag) * bNorm * 8.0f;
+                wy += (-bz / bMag) * bNorm * 8.0f;
                 hasWind = true;
               }
               // 微风脉动本身含湍流性 (随机方向+包络) → 增加区域不均匀
               effTurb = (std::max)(effTurb, 0.35f * bNorm);
             }
             if (awScale > 1e-4f) {
-              // 声浪力: 物理空间 (+Y=下), 不翻转
-              float aMag = sqrtf(ax * ax + ay * ay);
+              // 声浪力 (Z=北 → UV v=-Z 即向上)
+              float aMag = sqrtf(ax * ax + az * az);
               float aNorm = tanhf(aMag * 2.5f) * awScale; // 0~1 饱和
               if (aMag > 1e-7f) {
                 wx += (ax / aMag) * aNorm * 10.0f; // 声浪满档 ≈ 面板风 10m/s
-                wy += (ay / aMag) * aNorm * 10.0f;
+                wy += (-az / aMag) * aNorm * 10.0f;
                 hasWind = true;
               }
               // 声浪阵风: 更明显的波浪移动 (gust 加速相位 + 增幅)
@@ -6952,15 +6953,6 @@ int main(int argc, char **argv) {
       const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
                           !g_viewer.imageHidden && // 隐藏图片时挂饰不绘制
                           dx11orn::shouldRun();
-      // TEMP诊断(节流5次): ornRun各条件值
-      {
-        static int s_dbgOrnGate = 0;
-        if (s_dbgOrnGate++ < 5)
-          dbgPrint("[挂饰#1697] ornRun判定: contentReady=%d partStage=%d "
-                   "editor=%d ornRun=%d\n",
-                   (int)contentReady, s_partFinishStage,
-                   (int)editor::isEditorActive(), (int)ornRun);
-      }
       // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
       //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
       //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
@@ -6984,7 +6976,9 @@ int main(int argc, char **argv) {
             //   衰减 3s 停; sway 每帧跑, 自带发生器不断供)。摆动不应用微风
             //   "持续时间/间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机
             //   游走 + 1s 平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由
-            //   内部旋转低通; windEnabled=false → 目标归 0 平滑停风
+            // 内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
+            // 方向公式(sinθ,-cosθ)=3D风向(#11549: 0=北+Z深处)的2D投影UV=(X,-Z),
+            // 数值与旧2D语义全角度恒等 — 北风→树冠向上(深处)倾
             static float s_bzAmpSm = 0.0f;
             static float s_bzAmpTgt = 0.0f;
             static float s_bzDx = 0.94f, s_bzDy = -0.34f;
@@ -7025,8 +7019,9 @@ int main(int argc, char **argv) {
             float by = s_bzDy * s_bzAmpSm;
             float bMagInst = s_bzAmpSm;            // 已平滑, 无需再低通
             // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
+            //    3D风(#11549): Z=北(深处) → 2D投影 UV v=-Z (数值与旧Y全角度恒等)
             float ax = getDirectWindForceX() + getClothWindForceX();
-            float ay = getDirectWindForceY() + getClothWindForceY();
+            float az = getDirectWindForceZ() + getClothWindForceZ();
             // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor —
             //   若 bMax=windForceMax*forceFactor 分子分母同随档位缩放,
             //   bNorm 恒满档, 档位信息全丢; 固定量程后 bNorm=用户档位
@@ -7043,11 +7038,11 @@ int main(int argc, char **argv) {
               hasWind = true;
             }
             effTurb = (std::max)(effTurb, 0.35f * bNorm);
-            float aMag = sqrtf(ax * ax + ay * ay);
+            float aMag = sqrtf(ax * ax + az * az);
             float aNorm = tanhf(aMag * 2.5f);
             if (aMag > 1e-7f) {
               wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
-              wy += (ay / aMag) * aNorm * 10.0f;
+              wy += (-az / aMag) * aNorm * 10.0f;  // Z=北 → v=-Z 向上
               hasWind = true;
             }
             gustNorm = aNorm;                      // 声浪→阵风增强
@@ -7133,9 +7128,10 @@ int main(int argc, char **argv) {
               }
             }
             // 2) 声浪阵风口径 (cloth通道不进主风 — 已含在柔体合成力内; 仅作阵风)
+            //    3D风(#11549): 幅值=√(X²+Z²), 方向不用于2D挂饰
             float ax = getClothWindForceX();
-            float ay = getClothWindForceY();
-            float aMag = sqrtf(ax * ax + ay * ay);
+            float az = getClothWindForceZ();
+            float aMag = sqrtf(ax * ax + az * az);
             float aNorm = tanhf(aMag * 2.5f);
             gustNorm = (std::max)(aNorm,
                                   isSoftBodyWindActive()
@@ -7977,12 +7973,12 @@ int main(int argc, char **argv) {
                    (unsigned long long)sb.cpuSteps, (unsigned long long)sb.gpuSteps,
                    (int)sb.active, (int)sb.hybridMode, sb.physDiv, sb.particleCount,
                    (int)sb.clothForceDisable, (int)sb.gpuActive,
-                   getBreezeForceX(), getBreezeForceY(),
-                   getDirectWindForceX(), getDirectWindForceY(),
-                   getClothWindForceX(), getClothWindForceY());
-          s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
-          s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
-          s_sumMesh = s_sumPart = s_sumImGui = 0;
+                    getBreezeForceX(), getBreezeForceZ(),
+                    getDirectWindForceX(), getDirectWindForceZ(),
+                    getClothWindForceX(), getClothWindForceZ());
+           s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
+           s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
+           s_sumMesh = s_sumPart = s_sumImGui = 0;
           s_sumN = 0;
         }
       }

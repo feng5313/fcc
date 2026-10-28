@@ -446,19 +446,19 @@ void AirWaveSystem::applyForces(float dt) {
     float totalForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
     // ---- 力度方向 (曲线柔体通道) ----
-    // 0~360°(0=上,90=右,顺时针); -1=随机
+    // 3D空间风向(与天空云风向同语义#11550): 0~360°(0=北+Z深处,90=右,顺时针); -1=随机
     m_dirTimer -= dt;
     if (m_dirTimer <= 0) {
         m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
         if (m_direction < 0.0f) {
             float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_dirX = sinf(angle);
-            m_dirY = cosf(angle);
+            m_dirZ = cosf(angle);
         } else {
             float angle = m_direction * 3.14159265f / 180.0f;
             angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
             m_dirX = sinf(angle);
-            m_dirY = -cosf(angle);
+            m_dirZ = cosf(angle);
         }
     }
 
@@ -469,31 +469,31 @@ void AirWaveSystem::applyForces(float dt) {
         if (m_aeroDirection < 0.0f) {
             float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_aeroDirX = sinf(angle);
-            m_aeroDirY = cosf(angle);
+            m_aeroDirZ = cosf(angle);
         } else {
             float angle = m_aeroDirection * 3.14159265f / 180.0f;
             angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
             m_aeroDirX = sinf(angle);
-            m_aeroDirY = -cosf(angle);
+            m_aeroDirZ = cosf(angle);
         }
     }
 
     // ---- 通道1: 曲线柔体力 (力度方向) ----
     m_forceTargetX = m_dirX * totalForce;
-    m_forceTargetY = m_dirY * totalForce;
+    m_forceTargetZ = m_dirZ * totalForce;
 
     float decayRate = 1.0f / m_duration;
     float attackRate = 20.0f;
     float rateX = (std::abs(m_forceTargetX) > std::abs(m_forceDecayX)) ? attackRate : decayRate;
-    float rateY = (std::abs(m_forceTargetY) > std::abs(m_forceDecayY)) ? attackRate : decayRate;
+    float rateZ = (std::abs(m_forceTargetZ) > std::abs(m_forceDecayZ)) ? attackRate : decayRate;
     float alphaX = 1.0f - expf(-rateX * dt);
-    float alphaY = 1.0f - expf(-rateY * dt);
+    float alphaZ = 1.0f - expf(-rateZ * dt);
     m_forceDecayX += (m_forceTargetX - m_forceDecayX) * alphaX;
-    m_forceDecayY += (m_forceTargetY - m_forceDecayY) * alphaY;
+    m_forceDecayZ += (m_forceTargetZ - m_forceDecayZ) * alphaZ;
 
-    float finalMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayY * m_forceDecayY);
+    float finalMag = std::sqrt(m_forceDecayX * m_forceDecayX + m_forceDecayZ * m_forceDecayZ);
     if (m_enabled && finalMag > 1e-7f) {
-        setDirectWind(true, m_forceDecayX, m_forceDecayY,
+        setDirectWind(true, m_forceDecayX, m_forceDecayZ,
                       m_wavelength, m_frequency);
     } else {
         setDirectWind(false, 0, 0, 0, 0);
@@ -504,19 +504,19 @@ void AirWaveSystem::applyForces(float dt) {
     // GPU shader中布料粒子额外乘以clothBoost(airwaveClothBoost×idleMult)放大
     float clothForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
     m_clothForceTargetX = m_aeroDirX * clothForce;
-    m_clothForceTargetY = m_aeroDirY * clothForce;
+    m_clothForceTargetZ = m_aeroDirZ * clothForce;
 
     float crateX = (std::abs(m_clothForceTargetX) > std::abs(m_clothForceDecayX)) ? attackRate : decayRate;
-    float crateY = (std::abs(m_clothForceTargetY) > std::abs(m_clothForceDecayY)) ? attackRate : decayRate;
+    float crateZ = (std::abs(m_clothForceTargetZ) > std::abs(m_clothForceDecayZ)) ? attackRate : decayRate;
     float calphaX = 1.0f - expf(-crateX * dt);
-    float calphaY = 1.0f - expf(-crateY * dt);
+    float calphaZ = 1.0f - expf(-crateZ * dt);
     m_clothForceDecayX += (m_clothForceTargetX - m_clothForceDecayX) * calphaX;
-    m_clothForceDecayY += (m_clothForceTargetY - m_clothForceDecayY) * calphaY;
+    m_clothForceDecayZ += (m_clothForceTargetZ - m_clothForceDecayZ) * calphaZ;
 
     float clothMag = std::sqrt(m_clothForceDecayX * m_clothForceDecayX +
-                               m_clothForceDecayY * m_clothForceDecayY);
+                               m_clothForceDecayZ * m_clothForceDecayZ);
     if (m_enabled && clothMag > 1e-7f) {
-        setClothWind(true, m_clothForceDecayX, m_clothForceDecayY);
+        setClothWind(true, m_clothForceDecayX, m_clothForceDecayZ);
     } else {
         setClothWind(false, 0, 0);
     }
@@ -597,9 +597,9 @@ void AirWaveSystem::setEnabled(bool enabled) {
     m_enabled = enabled;
     if (!enabled) {
         m_forceDecayX = 0;
-        m_forceDecayY = 0;
+        m_forceDecayZ = 0;
         m_clothForceDecayX = 0;
-        m_clothForceDecayY = 0;
+        m_clothForceDecayZ = 0;
     }
 }
 

@@ -116,7 +116,7 @@ public:
     const float* getIntensityHistory() const { return m_intensityHist; }
     int getHistoryCount() const { return HISTORY_LEN; }
     int getHistoryOffset() const { return m_histOffset; }
-    float getCurrentForceMag() const { return std::abs(m_forceDecayX) + std::abs(m_forceDecayY); }
+    float getCurrentForceMag() const { return std::abs(m_forceDecayX) + std::abs(m_forceDecayZ); }
 
     // GPU 是否可用 (系统音频纯CPU分析, 恒 false; 保留接口供UI兼容)
     bool isGPUAvailable() const { return false; }
@@ -155,17 +155,17 @@ private:
     float m_bassPrev = 0;
     float m_totalPrev = 0;
 
-    // 力度衰减状态 (曲线柔体: 力度方向)
+    // 力度衰减状态 (曲线柔体: 力度方向) — Z=世界深处分量(3D水平风)
     float m_forceDecayX = 0;
-    float m_forceDecayY = 0;
+    float m_forceDecayZ = 0;
     float m_forceTargetX = 0;
-    float m_forceTargetY = 0;
+    float m_forceTargetZ = 0;
 
-    // 力度衰减状态 (全图布料: 气动方向)
+    // 力度衰减状态 (全图布料: 气动方向) — Z=世界深处分量
     float m_clothForceDecayX = 0;
-    float m_clothForceDecayY = 0;
+    float m_clothForceDecayZ = 0;
     float m_clothForceTargetX = 0;
-    float m_clothForceTargetY = 0;
+    float m_clothForceTargetZ = 0;
 
     // 配置 — 默认值必须与 config.h FccConfig 严格一致:
     // g_airwave 构造后未同步前仅生存一帧, 但保持一致可杜绝任何
@@ -178,17 +178,20 @@ private:
     float m_duration = 0.16f;     // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
     float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
-    float m_direction = 330.0f;    // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机
-    float m_aeroDirection = 300.0f; // 气动方向(全图气动): 0~360°; -1=随机
+    // 力度方向(事件力度): 3D空间风向(与天空云风向同语义#11550) —
+    //   0~360°(0=北+Z画面深处,90=东右,顺时针); -1=随机
+    float m_direction = 330.0f;
+    // 气动方向(全图气动): 3D空间风向同上语义; -1=随机
+    float m_aeroDirection = 300.0f;
 
-    // 方向 (固定或随机化) — 力度方向
+    // 方向单位向量 (固定或随机化) — 力度方向 (X=右, Z=深处)
     float m_dirX = -1.0f;  // 默认9点=向左
-    float m_dirY = 0.0f;
+    float m_dirZ = 0.0f;
     float m_dirTimer = 0;
 
-    // 方向 (固定或随机化) — 气动方向
+    // 方向单位向量 (固定或随机化) — 气动方向
     float m_aeroDirX = -1.0f;
-    float m_aeroDirY = 0.0f;
+    float m_aeroDirZ = 0.0f;
     float m_aeroDirTimer = 0;
 
     // 实时监控历史数据 (环形缓冲区)

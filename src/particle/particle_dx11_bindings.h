@@ -212,8 +212,8 @@ struct alignas(16) EnvParams {
     F4 uTypePhysics[17];     // +128 per type: gravity, bounce, windFactor, turbFactor
     float uTypeMass[20];     // +400 uTypeMass[type] 扁平(=GL vec4[5]同字节)
     float uTypeBuoyancy[20]; // +480 同上(昆虫vfxA/飞鸟vfxA/烟雾升腾等复用槽)
-    F4 uBreezeWind;          // +560 (breezeX, breezeY, 0, 0)
-    F4 uAirwaveWind;         // +576
+    F4 uBreezeWind;          // +560 (breezeX, 0, breezeZ深处, 0) 3D水平风#11549
+    F4 uAirwaveWind;         // +576 (airwaveX, 0, airwaveZ深处, 0)
     float uTypeWindScale[36];// +592 [type*2]=breezeScale, [type*2+1]=airwaveScale
     F4 uMouse;               // +736 (mouseX, mouseY, 吸引激活度, 散开冲量)
     F4 uMouseRadiusScale;    // +752 x=半径倍率

@@ -705,29 +705,30 @@ static float s_globalWindDirDeg = 0.0f;
 // 等效换算对齐 sway树摆/水波风生微波: 微风~0.1N→tanh(×10)×6,
 // 声浪~1e-4N→tanh(×2.5)×10 (满档≈6/10, 与旧面板风0~30同数量级)
 static void updateGlobalWindEnv(Environment &env, float scale) {
-  // 微风力 (breeze包络通道) + 声浪力 (direct+cloth)
-  float bx = getBreezeForceX(), by = getBreezeForceY();
+  // 微风力 (breeze包络通道) + 声浪力 (direct+cloth) — 3D水平风(#11549/#11550):
+  // X=右, Z=北(画面深处); 无垂直分量
+  float bx = getBreezeForceX(), bz = getBreezeForceZ();
   float ax = getDirectWindForceX() + getClothWindForceX();
-  float ay = getDirectWindForceY() + getClothWindForceY();
-  float bMag = sqrtf(bx * bx + by * by);
-  float aMag = sqrtf(ax * ax + ay * ay);
+  float az = getDirectWindForceZ() + getClothWindForceZ();
+  float bMag = sqrtf(bx * bx + bz * bz);
+  float aMag = sqrtf(ax * ax + az * az);
   float bN = (bMag > 1e-7f) ? tanhf(bMag * 10.0f) : 0.0f;
   float aN = (aMag > 1e-7f) ? tanhf(aMag * 2.5f) : 0.0f;
   float wxB = (bMag > 1e-7f) ? bx / bMag * bN * 6.0f : 0.0f;
-  float wyB = (bMag > 1e-7f) ? by / bMag * bN * 6.0f : 0.0f;
+  float wzB = (bMag > 1e-7f) ? bz / bMag * bN * 6.0f : 0.0f;
   float wxA = (aMag > 1e-7f) ? ax / aMag * aN * 10.0f : 0.0f;
-  float wyA = (aMag > 1e-7f) ? ay / aMag * aN * 10.0f : 0.0f;
-  // 物理空间(+Y=下) → 粒子世界(+Y=上): Y翻转
+  float wzA = (aMag > 1e-7f) ? az / aMag * aN * 10.0f : 0.0f;
+  // 2D形态学投影 (X右, 北深处→上): globalWindY = -Z (数值与旧物理Y翻转一致)
   env.globalWindX = (wxB + wxA) * scale;
-  env.globalWindY = -(wyB + wyA) * scale;
+  env.globalWindY = -(wzB + wzA) * scale;
   // #2475风主令: 微风整体关闭时湍流一并失效 — 湍流滑条属于微风面板组,
   // 开关必须门控全组(风力/风向经breeze力归零已一致, 湍流此前漏网独立生效)
   env.globalTurb = g_config.windEnabled ? g_config.windTurbulence : 0.0f;
   env.globalWindDirDeg = s_globalWindDirDeg;
-  // 风向角(0=上顺时针, 向量=(sinθ,cosθ)): 足够风才更新(风停保持; 与scale无关)
-  float wx = wxB + wxA, wy = -(wyB + wyA);
-  if (sqrtf(wx * wx + wy * wy) > 0.05f) {
-    float deg = atan2f(wx, wy) * (180.0f / 3.14159265f);
+  // 风向角(#11549 3D语义: 0=北+Z深处,90=东右,顺时针): 足够风才更新(风停保持; 与scale无关)
+  float wx = wxB + wxA, wz = wzB + wzA;
+  if (sqrtf(wx * wx + wz * wz) > 0.05f) {
+    float deg = atan2f(wx, wz) * (180.0f / 3.14159265f);
     if (deg < 0.0f)
       deg += 360.0f;
     s_globalWindDirDeg = deg;
@@ -2102,18 +2103,18 @@ void ParticleUI::updateAndRender(float dt) {
   //   湍流 = 全局湍流(windEnv.z, 微风面板参数);
   //   形态学(纸折态/叶族出生/火焰倾斜) = 全局风等效向量(globalWind*)
   // 微风/声浪分离存储, GPU CS端由uTypeWindScale[type]分别乘breezeScale/airwaveScale
-  // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
+  // 3D水平风(#11549/#11550): X=右, Z=画面深处(直传, 无翻转)
   {
     // 微风力 (breeze通道)
     float bx = getBreezeForceX();
-    float by = getBreezeForceY();
+    float bz = getBreezeForceZ();
     // 声浪力 (directWind曲线通道 + clothWind布料通道)
     float ax = getDirectWindForceX() + getClothWindForceX();
-    float ay = getDirectWindForceY() + getClothWindForceY();
+    float az = getDirectWindForceZ() + getClothWindForceZ();
     env.breezeWindX = bx;
-    env.breezeWindY = -by;
+    env.breezeWindZ = bz;
     env.airwaveWindX = ax;
-    env.airwaveWindY = -ay;
+    env.airwaveWindZ = az;
     // 全局风等效向量+全局湍流+风向角缓存
     updateGlobalWindEnv(env, 1.0f);
   }
@@ -4989,12 +4990,13 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // viewAngle不再每帧从面板同步 — 粒子运行禁依赖UI(否则RPC emitters.update
   // 的视角写入会被每帧覆写清洗)。参数走事件驱动: panelChanged推送/创建路径
   // createCustomEmitter/emitters.update。本函数每帧只刷位姿pos/size。
-  // 全局风向角(度, 0=上顺时针, 向量=(sinθ,cosθ)) — 微风/声浪实时合成方向
-  // (updateGlobalWindEnv每帧更新, 风停保持上次值=方向稳定)
-  const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
-  const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
-  // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
-  // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
+   // 全局风向角(度, #11549 3D语义: 0=北+Z深处,90=东右,顺时针) — 微风/声浪实时合成方向
+   // (updateGlobalWindEnv每帧更新, 风停保持上次值=方向稳定);
+   // 2D消费投影向量=(sinθ,cosθ)=(右,上), 北风投影向上
+   const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
+   const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
+   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
+   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
   // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
   float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
   float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
@@ -5320,8 +5322,9 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   e.emitPositionMode = s.emitPositionMode; // =5
   // viewAngle事件驱动(同applyEmitterPose) — FS侧禁每帧UI覆写
   // (粒子面板风已废除: 受风=全局微风/声浪+全局湍流, 上传层组装windEnv)
-  // 全局风向角(0=上顺时针, 向量=(sinθ,cosθ); 微风/声浪合成, 风停保持)
-  const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
+   // 全局风向角(#11549 3D语义: 0=北+Z深处,90=东右,顺时针; 微风/声浪合成, 风停保持;
+   // 2D消费投影向量=(sinθ,cosθ)=(右,上))
+   const float windRadG = s_globalWindDirDeg * 3.14159265f / 180.0f;
   const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
   // 逆风扩展 (mode0同款公式, 域=整屏): 风生粒子从屏外逆风侧生成再吹入
   float upShiftX = 0.0f, upShiftY = 0.0f, upSizeX = 0.0f, upSizeY = 0.0f;
@@ -6695,13 +6698,14 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.windTimeScale = 0.3f;
     // 外部风(微风/声浪)同源 (粒子面板风已废除, windEnv=外部注入+全局湍流)
     // 风力=加速度(px/s²) → 与位置同域×k, 保证轨迹视觉速度不随降采样翻倍
-    float bx = getBreezeForceX() * k, by = getBreezeForceY() * k;
+    // 3D水平风(#11549): X=右, Z=画面深处(直传)
+    float bx = getBreezeForceX() * k, bz = getBreezeForceZ() * k;
     float ax = (getDirectWindForceX() + getClothWindForceX()) * k;
-    float ay = (getDirectWindForceY() + getClothWindForceY()) * k;
+    float az = (getDirectWindForceZ() + getClothWindForceZ()) * k;
     env.breezeWindX = bx;
-    env.breezeWindY = -by;
+    env.breezeWindZ = bz;
     env.airwaveWindX = ax;
-    env.airwaveWindY = -ay;
+    env.airwaveWindZ = az;
     // 全局风等效向量+全局湍流(×k同域) — FS发射域/洄游方向与主系统同源
     updateGlobalWindEnv(env, k);
 
