@@ -1,7 +1,7 @@
-        if(type==17u){
-            // === 泡泡独立PS (#2432): 风力/速度驱动椭球变形 + 表面行波 ===
+        if(type==2u && fvidx==9){
+            // === 肥皂泡 (#2439并入轻飘物家族v9): 风力/速度驱动椭球变形 + 表面行波 ===
             // vfxC=风力变形灵敏度(面板); vfxA虹彩强度/vfxB透明度由PS消费
-            float sens = clamp(uTypeVfx[17].z, 0.0, 1.0);
+            float sens = clamp(uTypeVfx[2].z, 0.0, 1.0);
             float2 wTot = uGlobalWind.xy + uEnvWindExt.xy;
             float wLen = length(wTot);
             float wStr = clamp(wLen / 60.0, 0.0, 1.0);

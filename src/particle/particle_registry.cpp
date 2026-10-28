@@ -591,9 +591,8 @@ int ParticleRegistry::variantDomainCount(int type) const {
     switch (type) {
         case 0: builtin = 10; break;  // Leaf
         case 1: builtin = 12; break;  // Petal
-        case 2: builtin = 9;  break;  // 蒲公英家族9变体 (#2432)
+        case 2: builtin = 10; break;  // 轻飘物家族10变体 (#2432+#2439肥皂泡v9); type17独立类别已删除
         case 7: builtin = 1;  break;  // Rain
-        case 17: builtin = 1; break;  // 泡泡单变体 (#2432)
         default:
             builtin = (particleTypeTexBase(type) >= 0) ? 10 : 1;
             break;

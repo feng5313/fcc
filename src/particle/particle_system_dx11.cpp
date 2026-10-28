@@ -4323,11 +4323,10 @@ void ParticleSystem::reloadPrograms() {
 // vs_particle_mesh.hlsl的 "type/vs_*.hlsl")。
 static void typeFilesFor(int t, std::set<std::string>& out) {
     switch (t) {
-    case 2:  out.insert("vs_type2.hlsl");           // 蒲公英(mesh形变)
-             out.insert("fs_type2_family.hlsl"); break;  // 气球家族FS材质(#2434补注册 — 漏注册被type模块过滤=气球永远走默认路径灰白)
-    case 17: // Bubble 泡泡 (#2432模块 #2434补注册 — case缺失=VS风变形+FS薄膜虹彩全被过滤)
-             out.insert("vs_type17.hlsl");
-             out.insert("fs_type17_bubble.hlsl"); break;
+    case 2:  out.insert("vs_type2.hlsl");           // 轻飘物家族(mesh形变)
+             out.insert("fs_type2_family.hlsl");     // 气球家族FS材质(#2434补注册 — 漏注册被type模块过滤=气球永远走默认路径灰白)
+             out.insert("vs_type17.hlsl");           // 泡泡VS风变形(#2439并入家族v9; case缺失=VS风变形+FS薄膜虹彩全被过滤)
+             out.insert("fs_type17_bubble.hlsl"); break;  // 泡泡FS薄膜虹彩(#2439并入家族v9)
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
     case 4:  // Spark 流光(萤火虫/流星变体)
         out.insert("cs_emit_spark.hlsl"); break;

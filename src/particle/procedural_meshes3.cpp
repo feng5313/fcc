@@ -8,8 +8,8 @@
 // UV部位编码: u∈[0,1) 气球体表(u=纬度参数~0顶1底, v=经度环绕);
 //             u=1.5 结/嘴; u=2.5 绳(细quad, VS摆动)
 //
-// 泡泡 (独立PS, meshes[17]): UV球 36x28 平滑法线 — 薄膜虹彩FS程序化着色,
-// VS风力椭球变形。textureIndex=TEX_BUBBLE槽(微瑕疵薄膜纹理)。
+// 泡泡 (轻飘物家族v9 #2432/#2439): UV球 36x28 平滑法线 — 薄膜虹彩FS程序化着色,
+// VS风力椭球变形。纹理经generateDandelionVariant(9)图集槽31(微瑕疵薄膜纹理)。
 // ============================================================================
 #include "particle_mesh.h"
 #include "noise_engine.h"
@@ -216,7 +216,7 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
 }
 
 // ----------------------------------------------------------------------------
-// generateBubbleMesh — 泡泡 UV球 (独立PS, meshes[17])
+// generateBubbleMesh — 泡泡 UV球 (轻飘物家族v9 #2439; 原独立类别已删)
 // 36x28段平滑法线球, 半径1; 薄膜虹彩FS程序化, VS风力椭球变形
 // ----------------------------------------------------------------------------
 ParticleMesh generateBubbleMesh(int seed) {
@@ -241,7 +241,7 @@ ParticleMesh generateBubbleMesh(int seed) {
         pushTri(m.indices, a, a + (SEG + 1), a + 1);
         pushTri(m.indices, a + 1, a + (SEG + 1), a + (SEG + 1) + 1);
     }
-    m.textureIndex = TEX_BUBBLE;
+    m.textureIndex = TEX_DAND_BASE;   // 轻飘物家族v9(#2439泡泡并入; 渲染槽由cs_emit按22+variant寻址)
     return m;
 }
 

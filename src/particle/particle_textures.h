@@ -29,11 +29,11 @@ static constexpr int TEX_LEAF_COUNT  = 10;
 // 花瓣变体 (10-21): 12种
 static constexpr int TEX_PETAL_BASE  = 10;
 static constexpr int TEX_PETAL_COUNT = 12;
-// 蒲公英家族变体 (22-30): 9种 (#2432 — 3蒲公英+3羽毛+3气球; 槽31弃用)
+// 蒲公英家族变体 (22-31): 10种 (#2432 — 3蒲公英+3羽毛+3气球 + #2439肥皂泡)
 // 22-24: 蒲公英=原generateDandelionVariant延用, 取原配置1(半球)/2(盘形)/3(扇形), 全带种子
-// 25-27: 轻羽毛笔刷截面纹理; 28-30: 气球灰度高光贴图(FS按hue上色)
+// 25-27: 轻羽毛笔刷截面纹理; 28-30: 气球灰度高光(FS按hue上色); 31: 肥皂泡薄膜(#2439)
 static constexpr int TEX_DAND_BASE   = 22;
-static constexpr int TEX_DAND_COUNT  = 9;
+static constexpr int TEX_DAND_COUNT  = 10;
 // 纸片变体 (32-41): 10种
 static constexpr int TEX_PAPER_BASE  = 32;
 // 流光变体 (42-51): 10种
@@ -137,8 +137,8 @@ extern const VariantName g_fireworkNames[10];
 extern const VariantName g_insectNames[10];
 extern const VariantName g_birdNames[10];
 extern const VariantName g_sparkNames[10];
-// 蒲公英家族9变体 (#2432): 3蒲公英(全带种子)+3轻羽毛+3形状气球
-extern const VariantName g_dandelionNames[9];
+// 轻飘物家族10变体 (#2432): 3蒲公英(全带种子)+3轻羽毛+3形状气球 + (#2439)肥皂泡
+extern const VariantName g_dandelionNames[10];
 
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11

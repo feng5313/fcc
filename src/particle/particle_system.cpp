@@ -300,19 +300,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 2.0f; // 飞舞湍流
             p.textureIndex = TEX_INSECT_BASE;
             break;
-        case ParticleType::Bubble:
-            // 肥皂泡 — 轻于空气缓慢上升, 风感度极高(薄膜空心体)
-            p.windFactor = 1.2f;
-            p.sizeBase = 16.0f;
-            p.sizeVariance = 8.0f;
-            p.lifeBase = 18.0f;
-            p.lifeVariance = 8.0f;
-            p.speedBase = 8.0f;
-            p.speedVariance = 4.0f;
-            p.rotationSpeed = 0.3f;   // 缓慢翻滚
-            p.turbulenceFactor = 2.5f; // 湍流飘摆
-            p.textureIndex = TEX_BUBBLE;
-            break;
+        // Bubble独立类别已删除(#2439): 肥皂泡经轻飘物家族v9渲染; 默认取Dandelion组
         default:
             break;
     }
@@ -349,7 +337,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅
         case ParticleType::Ripple:    return 0.0f;   // 贴地涟漪
         case ParticleType::Insect:    return 0.0f;   // 漂浮飞舞 (同萤火虫)
-        case ParticleType::Bubble:    return -0.25f; // 泡泡轻于空气缓慢上升
+    // Bubble: (#2439)独立类别删除 — GPU b2家族块per-variant驱动浮力上升
         default:                      return 1.0f;
     }
 }

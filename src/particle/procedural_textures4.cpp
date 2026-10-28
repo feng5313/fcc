@@ -550,56 +550,67 @@ struct DandelionCfg {
 
 Texture generateDandelionVariant(int variant, uint32_t seed) {
     // #2432 蒲公英家族9变体分派: 0-2蒲公英=原绘制逻辑延用(映射原配置1半球/2盘形/
-    // 3扇形, 全带种子), 3-5羽毛笔刷截面, 6-8气球灰度高光(FS按hue上色)
+    // 3扇形, 全带种子), 3-5羽毛笔刷截面, 6-8气球灰度高光(FS按hue上色);
+    // #2439: 9=肥皂泡薄膜(原泡泡类别并入, 家族改称"轻飘物")
     if (variant <= 2) {
         static const int mapToLegacy[3] = {1, 2, 3};
         return generateDandelionLegacyVariant(mapToLegacy[variant], seed);
     }
     if (variant <= 5) return generateFeatherTextureLocal(variant - 3, seed);
     if (variant <= 8) return generateBalloonTextureLocal(variant - 6, seed);
+    if (variant == 9) return generateBubbleTexture(seed);
     return generateDandelionLegacyVariant(variant % 10, seed);
 }
 
+static inline float featherLerp(float a, float b, float t) { return a + (b - a) * t; }
+
 // ----------------------------------------------------------------------------
-// 羽毛纹理 v3-5 — 笔刷截面(延用蒲公英绒毛纹理语义: 横向基→梢渐变+纵向边缘柔)
-// v3 绒羽: 极柔(高斯慢衰减, 整体低alpha); v4 小羽: 笔刷+斜向羽枝微槽;
-// v5 尖翎羽: 细密羽枝槽+金色梢部渐变(参考图金上白下)
+// 羽毛纹理 v3-5 重制 (#2439) — 与 generateFeatherMesh 新UV语义配套:
+//   u = 沿羽枝方向(0=羽轴附着浓密 → 1=羽枝梢), v = 羽毛高度(0=根绒区 → 1=梢)
+// 每行(v)按羽区取质感: 绒区行=柔笔刷(低alpha+纤维噪声); 羽片行=实心(仅梢部
+// 流苏衰减)→密排羽枝重叠成致密羽片; 行间细噪声=相邻羽枝色差(平行羽枝带)。
+// 色(非预乘, FS羽毛分支直采): v3绒羽暖白; v4小羽近白; v5尖翎 v>0.56金棕渐变
 // ----------------------------------------------------------------------------
 static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
     int sz = 128;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D pn(seed + 101);
-    // 笔刷截面参数: [kind]{alphaScale, edgeSoft, stripeAmt, stripeFreq, goldTip}
-    static const float prm[3][5] = {
-        {0.62f, 0.34f, 0.00f, 0.0f, 0.0f},   // 绒羽: 柔焦笔刷
-        {0.80f, 0.22f, 0.16f, 26.0f, 0.0f},  // 小羽: 羽枝微槽
-        {0.88f, 0.16f, 0.22f, 38.0f, 0.55f}, // 尖翎: 细密槽+金梢
+    PerlinNoise2D pn2(seed + 211);
+    // [kind]{绒区分界v(>此=实心羽片行), 金渐变起点(99=无金), 梢部流苏起点u}
+    static const float prm[3][3] = {
+        {1.02f, 99.0f, 0.55f},   // 绒羽: 全行柔丝
+        {0.32f, 99.0f, 0.72f},   // 小羽: 下32%绒底, 上实心
+        {0.42f, 0.56f, 0.74f},   // 尖翎: 下42%白绒底, 上实心+金棕尖
     };
     const float* p = prm[kind];
     for (int y = 0; y < sz; y++) {
-        float v = (float)y / sz;
-        // 纵向: 中央亮密, 边缘柔 (高斯)
-        float vy = 1.0f - fabsf(v - 0.5f) * 2.0f;
-        float vFall = smoothstep01((vy - (1.0f - p[1])) / p[1]);
+        float v = (y + 0.5f) / sz;
+        // 绒区遮罩: 1=柔丝区(根部), 0=实心羽片区
+        float downMask = (p[0] > 1.0f) ? 1.0f : 1.0f - smoothstep01((v - (p[0] - 0.12f)) / 0.22f);
+        // 行间细噪声 → 相邻羽枝微色差(参考图平行羽枝带, mesh几何主导造型)
+        float rowN = 1.0f + pn2.noise(0.37f, v * 46.0f) * 0.055f;
         for (int x = 0; x < sz; x++) {
-            float u = (float)x / sz;
-            // 横向: 基部(x=0)浓 → 梢部(x=1)淡
-            float uFall = powf(1.0f - u, 1.0f + p[0] * 1.4f);
-            float a = clamp01(uFall * (0.35f + 0.65f * vFall));
-            // 羽枝微槽(斜向, 沿y相位错开)
-            if (p[3] > 0) {
-                float stripe = sinf((u * p[3] + v * p[3] * 0.35f) * 6.2832f) * 0.5f + 0.5f;
-                a *= 1.0f - p[2] * (1.0f - stripe);
-            }
-            a *= 0.85f + pn.noise(x * 0.09f, y * 0.09f) * 0.30f;
-            a = clamp01(a);
-            // 色: 白→(尖翎)梢部暖金
-            float gold = p[4] * clamp01(u * 1.6f - 0.3f);
+            float u = (x + 0.5f) / sz;
+            // 沿枝alpha: 实心=平台+梢部流苏; 柔丝=幂衰减+纤维噪声
+            float solidF = (u < p[2]) ? 1.0f : 1.0f - smoothstep01((u - p[2]) / (1.0f - p[2])) * 0.70f;
+            float softF  = powf(1.0f - u * 0.78f, 1.3f) * (1.0f - 0.28f * smoothstep01((u - 0.55f) / 0.45f));
+            float fall   = featherLerp(solidF, softF, downMask);
+            float aBase  = featherLerp(0.97f, 0.70f, downMask);
+            float a = clamp01(fall * aBase + pn.noise(x * 0.11f, y * 0.17f) * (0.16f * downMask + 0.05f) * fall);
+            // 色(非预乘): 暖白基 → 根部更暖; (尖翎)高度金棕渐变
+            float gold = clamp01((v - p[1]) / 0.24f) * (1.0f - downMask);
+            float warmth = clamp01(1.0f - v) * 0.5f + downMask * 0.4f;      // 根部暖色深度
+            float r = featherLerp(250.0f, 226.0f, gold) - warmth * 9.0f;
+            float g = featherLerp(248.0f, 167.0f, gold) - warmth * 13.0f;
+            float b = featherLerp(242.0f, 84.0f, gold)  - warmth * 21.0f;
+            // 羽片梢缘微深(参考图: 羽枝汇合处色深); 金尖更深
+            float edgeD = (1.0f - downMask) * smoothstep01((u - 0.78f) / 0.22f) * 0.10f;
+            r *= rowN * (1.0f - edgeD); g *= rowN * (1.0f - edgeD * 1.3f); b *= rowN * (1.0f - edgeD * 1.7f);
             uint8_t* q = &t.data[(y * sz + x) * 4];
-            q[0] = (uint8_t)(245 * a);
-            q[1] = (uint8_t)((248 - gold * 40) * a);
-            q[2] = (uint8_t)((240 - gold * 110) * a);
-            q[3] = (uint8_t)(250 * a);
+            q[0] = (uint8_t)(clamp01(r / 255.0f) * 255.0f);
+            q[1] = (uint8_t)(clamp01(g / 255.0f) * 255.0f);
+            q[2] = (uint8_t)(clamp01(b / 255.0f) * 255.0f);
+            q[3] = (uint8_t)(clamp01(a) * 250.0f);
         }
     }
     return t;

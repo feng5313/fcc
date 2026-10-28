@@ -382,17 +382,13 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::Dandelion: {  // 蒲公英家族9变体 (#2432)
-    for (int i = 0; i < 9; i++)
+  case ParticleType::Dandelion: {  // 轻飘物家族10变体 (#2432+#2439含肥皂泡v9)
+    for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_dandelionNames[i].cn);
-    variantCount = 9;
+    variantCount = 10;
     break;
   }
-  case ParticleType::Bubble: {  // 泡泡 (#2432 独立PS): 单变体
-    variantNames[0] = _(u8"肥皂泡");
-    variantCount = 1;
-    break;
-  }
+  // Bubble独立类别已删除(#2439): 肥皂泡经轻飘物家族v9下拉进入
   default: {
     // 动态类型不兜底10个通用名 — 变体域=registry实注册数(与
     // variantDomainCount/createCustomEmitter同口径, 下方registry段追加);
@@ -2393,7 +2389,7 @@ void ParticleUI::renderUI() {
 
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
-        _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"流光"),
+        _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
         _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
         _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
@@ -2421,7 +2417,7 @@ void ParticleUI::renderUI() {
       case ParticleType::Insect: tbl = g_insectNames; cnt = 10; break;
       case ParticleType::Bird: tbl = g_birdNames; cnt = 10; break;
       case ParticleType::Spark: tbl = g_sparkNames; cnt = 10; break;
-      case ParticleType::Dandelion: tbl = g_dandelionNames; cnt = 9; break;  // #2432家族
+      case ParticleType::Dandelion: tbl = g_dandelionNames; cnt = 10; break;  // #2432家族+#2439泡泡
       default: return nullptr;
       }
       if (!tbl || vi >= cnt)
@@ -2668,7 +2664,7 @@ void ParticleUI::renderUI() {
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
   if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
     const char *typeNames2[] = {
-        _(u8"落叶"), _(u8"花瓣"),   _(u8"蒲公英"), _(u8"纸片"),
+        _(u8"落叶"), _(u8"花瓣"),   _(u8"轻飘物"), _(u8"纸片"),
         _(u8"流光"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
         _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
@@ -2791,7 +2787,7 @@ void ParticleUI::renderUI() {
       restoreDefaults();
   }
   const char *typeNames[] = {
-      _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"流光"),
+      _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
       _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
       _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波
@@ -2808,7 +2804,7 @@ void ParticleUI::renderUI() {
       (int)ParticleType::Fish,   (int)ParticleType::Lightning,
       (int)ParticleType::Fire,   (int)ParticleType::CloudMist,
       (int)ParticleType::Smoke,  (int)ParticleType::Firework,
-      (int)ParticleType::Spark,  (int)ParticleType::Bubble
+      (int)ParticleType::Spark   // 泡泡类别已删除(#2439并入轻飘物家族v9)
   };
   int typeBtnCol = 0;
   auto drawTypeBtn = [&](int tid, const char* tname) {
@@ -5375,10 +5371,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Dandelion:
       g_particleTextures->ensureSlots(TEX_DAND_BASE, TEX_DAND_COUNT);
       break;
-    case ParticleType::Bubble:
-      g_particleTextures->ensureSlots(TEX_BUBBLE, 1);
-      break;
-    case ParticleType::Paper:
+    case ParticleType::Paper:  // Bubble独立类别已删除(#2439)
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:

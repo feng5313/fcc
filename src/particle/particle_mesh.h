@@ -95,7 +95,7 @@ ParticleMesh generateFeatherMesh(int kind, int seed = 1);
 // 形状气球: kind 0=普通(乳胶泪滴旋转体) 1=心形(枕形充气) 2=星形(圆角五角星枕形)
 // 全部圆润无棱角(旋转体/平滑厚度场); UV: u∈[0,1]体表, v∈[0,1]环绕; 颜色由FS hue随机
 ParticleMesh generateBalloonMesh(int kind, int seed = 1);
-// 泡泡 (独立PS #2432): UV球, 平滑法线供薄膜虹彩FS着色
+// 泡泡 (#2432/#2439): UV球, 平滑法线供薄膜虹彩FS着色 — 现为轻飘物家族v9变体
 ParticleMesh generateBubbleMesh(int seed = 1);
 
 // 纸片模型: 微弯四边形

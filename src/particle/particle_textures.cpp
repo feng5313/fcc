@@ -241,7 +241,8 @@ const VariantName g_fireworkNames[10] = {
 
 // 蒲公英家族9变体 (#2432): 3蒲公英(全带种子)+3轻羽毛+3形状气球 — 真实名称
 // #2434风主裁决: 前3个用原版形态名"半球/盘形/扇形", 不许乱起名
-const VariantName g_dandelionNames[9] = {
+// #2439: 泡泡类别并入家族(第10项), 类别改名"轻飘物"
+const VariantName g_dandelionNames[10] = {
     {u8"半球","DandelionHemi"},       // 0 半球绒球+柄+种子(原配置1)
     {u8"盘形","DandelionDisc"},       // 1 盘形稀疏+柄+种子(原配置2)
     {u8"扇形","DandelionFan"},        // 2 扇形+种子(原配置3)
@@ -250,7 +251,8 @@ const VariantName g_dandelionNames[9] = {
     {u8"尖翎羽","PinionFeather"},     // 5 尖羽毛 — 翼尖飞羽(长尖轮廓)
     {u8"普通气球","RoundBalloon"},    // 6 乳胶泪滴气球(随机色)
     {u8"心形气球","HeartBalloon"},    // 7 心形充气气球(随机色)
-    {u8"星形气球","StarBalloon"}      // 8 金色铝箔五角星气球
+    {u8"星形气球","StarBalloon"},     // 8 金色铝箔五角星气球
+    {u8"肥皂泡","SoapBubble"}         // 9 薄膜虹彩皂泡(#2439泡泡类别并入)
 };
 
 const VariantName g_insectNames[10] = {
@@ -685,8 +687,7 @@ static void initSlotDims() {
     // 鱼眼贴图槽位 (方平面片+alpha-test圆眼); 统一128x128
     // (与generateFishEye内部sz严格一致)
     s_slotDims[TEX_FISH_EYE] = {128, 128};
-    // 泡泡薄膜 (#2432): 128x128 (槽167, TEX_COUNT→168)
-    s_slotDims[TEX_BUBBLE] = {128, 128};
+    // 泡泡薄膜 → (#2439)并入轻飘物家族v9(图集槽31); 独立槽167废弃
     // 静态效果: 128x128 (所有纹理≤128)
     s_slotDims[TEX_LASER] = {128, 128};
     s_slotDims[TEX_INK] = {128, 128};
@@ -914,8 +915,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     if (slot == TEX_FISH_EYE) { out = ptex::generateFishEye(baseSeed); return; }
-    // === 泡泡薄膜 (#2432) ===
-    if (slot == TEX_BUBBLE) { out = ptex::generateBubbleTexture(baseSeed); return; }
+    // === 泡泡薄膜 → (#2439)并入家族v9, 见generateDandelionVariant分派 ===
     // === 10种雨滴 (73-82) ===
     // === 雨滴: 只用1个纹理 ===
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
@@ -1363,9 +1363,6 @@ void ParticleTextureManager::generateAll() {
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);
     dbgPrint("[ptex] generateAll: fish eye done\n"); fflush(stderr);
-    // === 泡泡薄膜 (#2432) ===
-    textures[TEX_BUBBLE]=ptex::generateBubbleTexture(baseSeed);
-    dbgPrint("[ptex] generateAll: bubble film done\n"); fflush(stderr);
     // === 雨滴: 只用1个纹理 ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
@@ -1810,7 +1807,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 97; // 流光光影(sv0)贴图重制淡黄点光(白核+淡黄晕, #2416); v96: 白鹤翅黑覆盖-70%(#10558)
+static const uint32_t CACHE_VERSION = 98; // #2439: 羽毛纹理重制(u=沿羽枝/v=高度配套新mesh); v97: 流光光影(sv0)贴图重制淡黄点光(白核+淡黄晕, #2416); v96: 白鹤翅黑覆盖-70%(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347

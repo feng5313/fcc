@@ -1,5 +1,5 @@
-  // === 泡泡 (#2432 独立PS): 真实肥皂泡 — 薄膜干涉虹彩+菲涅尔+双高光+风力变形(VS) ===
-  if(vType==17u){
+  // === 肥皂泡 (#2439并入轻飘物家族v9): 真实肥皂泡 — 薄膜干涉虹彩+菲涅尔+双高光+风力变形(VS) ===
+  if(vType==2u && vTexIdx>=31){
     float2 uvP = vUV;
     { float4 aaP=uAtlasUVs[vTexIdx]; uvP=lerp(aaP.xy,aaP.zw,uvP); }
     float4 tcP=uTextureAtlas.Sample(s0, float3(uvP, (float)uAtlasPages[vTexIdx]));
@@ -18,7 +18,7 @@
     float cosI = sqrt(max(0.0, 1.0-sinI2));
     float opdB = 2.0*nIn*thickP*cosI;
     float hueP = frac(opdB*1.9 + frac(vSeed*0.618)*0.9 + uTime*0.02);
-    float iriStr = clamp(uTypeVfx[17].x, 0.0, 1.5);      // vfxA 虹彩强度
+    float iriStr = clamp(uTypeVfx[2].x, 0.0, 1.5);       // vfxA 虹彩强度(家族面板)
     float fresP = 0.02 + 0.98*pow(1.0-ndvP, 4.0);        // 菲涅尔(皂膜F0≈0.02)
     // 虹彩按厚度加权(薄处近无色) + 粉彩低饱和(真实皂膜: 柔和色晕非霓虹)
     float iriW = smoothstep(0.10, 0.65, thickP);
@@ -37,7 +37,7 @@
                 + iriP*fresP*0.40
                 + float3(0.9,0.95,1.0)*pow(1.0-ndvP,8.0)*0.45; // 亮边(边缘折射增亮)
     // alpha: 薄膜透明度面板vfxB(透=中心近透明/边缘反射) + 厚度微调
-    float transP = clamp(uTypeVfx[17].y, 0.0, 1.0);            // vfxB 透明度(默认0.70)
+    float transP = clamp(uTypeVfx[2].y, 0.0, 1.0);             // vfxB 透明度(家族面板默认0.70)
     float alphaP = (0.05 + 0.42*fresP + 0.10*thickP*transP) * vColor.a;
     alphaP *= endFade * atmosW;
     if(alphaP<0.006) discard;

@@ -110,7 +110,7 @@ enum class ParticleType : uint32_t {
     Splash = 14,     // 旧独立水花 — 加载时重映射为 Ripple
     Ripple = 15,     // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
     Insect = 16,     // 昆虫 (3D模型+活动翅膀+鼠标交互)
-    Bubble = 17,     // 泡泡 (独立PS: 透明肥皂泡薄膜虹彩+风力椭球变形)
+    Bubble = 17,     // (#2439)泡泡已并入轻飘物家族v9 — 枚举槽保留(行为域/Count不漂移), UI类别删除
     // 动态类型注册 — 新粒子类别经 registry
     // register_type API 运行时注册(id≥Count起动态分配, 贴图槽段/变体数/
     // 行为域别名/默认参数全部数据驱动, 零硬编码; 上限=kMaxParticleTypes
@@ -130,7 +130,7 @@ inline const char* typeName(ParticleType t) {
     case ParticleType::Petal:
         return "花瓣";
     case ParticleType::Dandelion:
-        return "蒲公英";
+        return "轻飘物";  // #2439: 蒲公英家族改名(蒲公英/羽毛/气球/肥皂泡)
     case ParticleType::Paper:
         return "纸片";
     case ParticleType::Spark:
@@ -233,11 +233,12 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
         b = 0.60f;
         c = 0.50f;
         break;  // 流光: a=闪烁频率Hz(0=恒亮; 星芒/十字光/六角星/电弧变体默认3, 萤火虫1.2)
-    case ParticleType::Bubble:
+    case ParticleType::Dandelion:
         a = 0.80f;
         b = 0.70f;
         c = 0.75f;
-        break;  // 泡泡: a=虹彩强度/亮度, b=薄膜透明度, c=风力变形灵敏度
+        break;  // 轻飘物家族默认(#2439): vfx仅肥皂泡变体消费 — a=虹彩强度/亮度,
+                // b=薄膜透明度, c=风力变形灵敏度 (其余变体忽略vfx)
     default:
         a = 0.70f;
         b = 0.60f;

@@ -1,5 +1,27 @@
+  // === 轻羽毛家族 (#2439): v3-5 绒羽/小羽/尖翎羽 — mesh几何主导+贴图主色双面柔光 ===
+  // UV语义(mesh配套): u=沿羽枝(0附着浓密→1梢部流苏), v=羽毛高度(0根绒区→1梢)
+  if(vType==2u && vTexIdx>=25 && vTexIdx<=27){
+    float2 uvF = vUV;
+    { float4 aaF=uAtlasUVs[vTexIdx]; uvF=lerp(aaF.xy,aaF.zw,uvF); }
+    float4 tcF=uTextureAtlas.Sample(s0, float3(uvF, (float)uAtlasPages[vTexIdx]));
+    // 基色: 贴图主导(绒羽暖白/小羽近白/尖翎金棕渐变); 自定义色轻染保渐变结构
+    float3 baseF = tcF.rgb;
+    if(vAtlasColor==0) baseF = lerp(baseF, baseF*vColor.rgb*1.55, 0.5);
+    // 双面柔光: 羽枝条带法线随杯形弧度自然倾斜 → 真实明暗渐变; 羽枝间半透叠加
+    float3 Nf = normalize(vNormalVS);
+    if(!gl_FrontFacing) Nf = -Nf;
+    float3 Lf = fsLightDir();
+    float ndlF = max(dot(Nf,Lf),0.0);
+    float rimF = pow(1.0-max(dot(Nf,float3(0,0,1)),0.0),2.0);
+    float3 colF = baseF*(0.46+0.54*ndlF+0.12*rimF)*uWeatherLight;
+    float aF = tcF.a * vColor.a * endFade * atmosW;
+    if(uPaperDepthPass==1 && aF<0.5) discard;
+    fragSet(float4(colF*aF, aF));
+    return;
+  }
+
   // === 气球家族 (#2432): v6-8 普通/心形/星形 — 乳胶/铝箔材质 + 随机hue自定义色 ===
-  if(vType==2u && vTexIdx>=28){
+  if(vType==2u && vTexIdx>=28 && vTexIdx<=30){   // 气球v6-8(泡泡v9=槽31归fs_type17_bubble)
     float2 uvB = vUV;
     { float4 aaB=uAtlasUVs[vTexIdx]; uvB=lerp(aaB.xy,aaB.zw,uvB); }
     float4 tcB=uTextureAtlas.Sample(s0, float3(uvB, (float)uAtlasPages[vTexIdx]));

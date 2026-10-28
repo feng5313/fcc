@@ -255,17 +255,18 @@ ParticleMesh generateDandelionMesh(int seed) {
     return m;
 }
 
-// 蒲公英家族9变体合并 (initFromScratch/restoreBuiltin共用, #2432)
+// 轻飘物家族10变体合并 (initFromScratch/restoreBuiltin共用, #2432/#2439)
 // v0-2 蒲公英=延用原superset generateDandelionMesh(#11462, VS按variant选形态
 //          半球/盘形/扇形, 三段复制供变体表独立寻址)
-// v3-5 羽毛 v6-8 气球; variantOffsets变体表模式
+// v3-5 羽毛 v6-8 气球 v9 肥皂泡(#2439泡泡类别并入); variantOffsets变体表模式
 static void buildDandelionFamily(ParticleMesh& fam) {
     fam = ParticleMesh{};
-    for (int v = 0; v < 9; v++) {
+    for (int v = 0; v < 10; v++) {
         ParticleMesh vm;
-        if (v < 3)      vm = generateDandelionMesh(7 + v);   // 原superset延用
-        else if (v < 6) vm = generateFeatherMesh(v - 3, 31 + v);
-        else            vm = generateBalloonMesh(v - 6, 71 + v);
+        if (v < 3)       vm = generateDandelionMesh(7 + v);   // 原superset延用
+        else if (v < 6)  vm = generateFeatherMesh(v - 3, 31 + v);
+        else if (v < 9)  vm = generateBalloonMesh(v - 6, 71 + v);
+        else             vm = generateBubbleMesh(13 + v);      // v9 肥皂泡(#2439并入)
         fam.variantOffsets.push_back((int)fam.indices.size());
         uint32_t offset = (uint32_t)fam.vertices.size();
         for (auto& vtx : vm.vertices) fam.vertices.push_back(vtx);
@@ -1687,7 +1688,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 340; // #2336: 白鹤颈×1.2腿×2腿细50%/火烈鸟颈×1.5腿×2; #2327: 雁阵→椋鸟(kBirdMorph[7]=鸽子参数×0.7纤细/翼型=鸽行); 338: #10654: 火烈鸟/白鹤脖子头部改细50%(neckThin/headThin ×0.5); 337: 麻雀/雀群头颈恢复默认比例(headS/headThin 1.90→1.00)修脖子下突; 336: #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
+static const uint32_t MESH_CACHE_VERSION = 341; // #2439: 羽毛家族重制(羽轴3D管+密排3D羽枝+波浪绒丝); 340: #2336: 白鹤颈×1.2腿×2腿细50%/火烈鸟颈×1.5腿×2; #2327: 雁阵→椋鸟(kBirdMorph[7]=鸽子参数×0.7纤细/翼型=鸽行); 338: #10654: 火烈鸟/白鹤脖子头部改细50%(neckThin/headThin ×0.5); 337: 麻雀/雀群头颈恢复默认比例(headS/headThin 1.90→1.00)修脖子下突; 336: #10613: 鹰除翼外粗细减半(girth/neckThin/headThin/beakD/tailS/footS)/雁脖子连头减半; 335: 腿根尾根腹面重定位/鹰圆身/翼+30%/颈腿+50%
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -1884,13 +1885,8 @@ bool ParticleMeshLibrary::initFromScratch() {
         insect.textureIndex = 0;
         insect.variantOffsets.push_back((int)insect.indices.size());  // R10f: 末项=展开总数
     }
-    // Bubble(17)=泡泡 (#2432 独立PS): UV球单变体 — 薄膜虹彩FS/VS风力变形
-    {
-        ParticleMesh& bub = meshes[17];
-        bub = generateBubbleMesh(13);
-        bub.variantOffsets.push_back(0);                                // 单chunk起始
-        bub.variantOffsets.push_back((int)bub.indices.size());          // 末项=总数
-    }
+    // Bubble(17): (#2439)泡泡并入轻飘物家族v9(buildDandelionFamily); 独立类别删除,
+    // meshes[17]保留空槽(行为域/Count不漂移)
     return true;
 }
 

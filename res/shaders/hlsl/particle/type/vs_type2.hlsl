@@ -2,19 +2,20 @@
             // === 蒲公英家族 (#2432): v0-2蒲公英延用原superset逻辑(选3形态),
             //     v3-5轻羽毛 v6-8气球 = mesh即最终形状(VS passthrough, 运动靠物理) ===
             // 变体 = texIdx - TEX_DAND_BASE(22), 取值0~8
-            int variant = clamp((int)texIdxF - 22, 0, 8);
+            int variant = clamp((int)texIdxF - 22, 0, 9);
 
             // v0-2 蒲公英(延用原绘制/原纹理配置1/2/3):
             //   0: 半球绒球+柄+种子  1: 盘形+柄+种子  2: 扇形+种子(原配置无柄)
             // v3-5 羽毛(绒羽/小羽/尖翎羽)  v6-8 气球(普通/心形/星形) = mode -1
+            // v9 肥皂泡(#2439泡泡并入) = mode -1 + vs_type17风变形
             // mode: 0全球 1半球 2盘形 3扇形 -1=passthrough(不变形不裁剪)
-            static const int showStemArr[9] = {1,1,0, 0,0,0, 0,0,0};
-            static const int showSeedArr[9] = {1,1,1, 0,0,0, 0,0,0};  // #11462全带种子
-            static const int modeArr[9]     = {1,2,3, -1,-1,-1, -1,-1,-1};
-            static const float fanAngArr[9] = {3.14,3.14,1.2, 0,0,0, 0,0,0};
-            static const float skipArr[9]   = {0.0,0.3,0.3, 0,0,0, 0,0,0};
-            static const float lenArr[9]    = {1.0,1.0,0.9, 1,1,1, 1,1,1};
-            static const float bendArr[9]   = {0.08,0.03,0.03, 0,0,0, 0,0,0};
+            static const int showStemArr[10] = {1,1,0, 0,0,0, 0,0,0, 0};
+            static const int showSeedArr[10] = {1,1,1, 0,0,0, 0,0,0, 0};  // #11462全带种子
+            static const int modeArr[10]     = {1,2,3, -1,-1,-1, -1,-1,-1, -1};
+            static const float fanAngArr[10] = {3.14,3.14,1.2, 0,0,0, 0,0,0, 0};
+            static const float skipArr[10]   = {0.0,0.3,0.3, 0,0,0, 0,0,0, 0};
+            static const float lenArr[10]    = {1.0,1.0,0.9, 1,1,1, 1,1,1, 1};
+            static const float bendArr[10]   = {0.08,0.03,0.03, 0,0,0, 0,0,0, 0};
 
             bool vis = true;
             float utag = muv.x;
@@ -23,7 +24,7 @@
                 // 羽毛/气球: passthrough — mesh顶点即最终形状, UV直采样纹理
                 // #2434: per-variant显示缩放(细结构按18px显示尺寸放大补偿:
                 // 羽毛×1.6看清羽轴羽枝, 气球×1.15饱满)
-                float scF = (variant>=3 && variant<=5) ? 1.6f : 1.15f;
+                float scF = (variant>=3 && variant<=5) ? 1.6f : (variant==9 ? 1.0f : 1.15f);
                 mpos *= scF;
             } else if(utag <= 1.0){
                 // === 绒毛顶点 (u=0基部 ~ u=1末端) ===
