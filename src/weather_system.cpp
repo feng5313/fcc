@@ -853,11 +853,12 @@ void syncWeatherParticles(float dt) {
             // fallVpx 单源自动适配; 4K端1620px/s<2000钳, 失真顺带消除)
             // #10251风主令: 过密 → maxp/发射率基数减半(1800→900, 24+336I→12+168I)
             // #2441风主令: 发射率×3 (0.3→0.9), maxp×3 (900→2700)
+            // #2441风主令(再×3): 发射率×3 (0.9→2.7), maxp×3 (2700→8100)
             fallVpx = (4.0f + 3.5f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
-            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul * 0.9f;  // ×(v/旧600)补密度
+            rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul * 2.7f;  // ×(v/旧600)补密度
             fallLife = (sh * 1.225f) / fallVpx + 0.6f;   // 出生带→图底+余量
-            maxp = (int)(2700.0f * bandMul + 0.5f);
+            maxp = (int)(8100.0f * bandMul + 0.5f);
             tex = 4; size = (3.0f + 9.0f * I) * 0.4f;  // ×0.4(#2441风主令: ×1.33)
             break;
         default: break;   // 0关; 2=旧暴雨已删(#9656)→按关处理
