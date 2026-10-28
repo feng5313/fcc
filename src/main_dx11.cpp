@@ -6403,11 +6403,12 @@ int main(int argc, char **argv) {
             // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
           }
         }
-        // 微风触发水波: 微风系数控制触发频率 (效果减半)
+        // 微风触发水波: 微风系数控制触发频率 (效果减半); 低特效跳过
         {
           static double s_breezeDropAccum = 0.0;
           static double s_breezeDropLastT = 0.0;
-          if (hasRippleEmitter && rippleBreeze > 0.0f &&
+          if (aq::effectiveMode() != (int)aq::Mode::Low &&
+              hasRippleEmitter && rippleBreeze > 0.0f &&
               (fxcurvemask::active(fxcurvemask::Slot::Ripple) ||
                fxcurvemask::active(fxcurvemask::Slot::Ground))) {
             double dtBreeze = (s_breezeDropLastT > 0.0) ? (curTime - s_breezeDropLastT) : (1.0 / 60.0);
@@ -6708,18 +6709,13 @@ int main(int argc, char **argv) {
           }
           if (effTurb > 2.0f) effTurb = 2.0f;
           rp.windTurb = effTurb;
-          // 低档(2D水波替代3D海洋, #10722/#2281 I3a'): 无任何风源(面板风/
-          // 微风/声浪全0)时静态图片高度场平坦=水面死图, 注入基础微波
-          // (渲染层定向毛细波, ps_render 叠加折射扭曲)保证活水效果;
-          // 方向=水流方向 (#2293 主波涌向与水流一致, 高/低档跨档同向)
-          if (aq::effectiveMode() == (int)aq::Mode::Low && !hasWind &&
-              weather::params().oceanEnabled &&
-              fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
-            float fdL = weather::params().flowDir * 3.14159265f / 180.0f;
-            rp.windDirX = sinf(fdL);
-            rp.windDirY = cosf(fdL);
-            rp.windAmp = 0.45f;   // ≈面板风2.5m/s: 波光粼粼(0.78=5m/s强)
-            rp.windTurb = 0.5f;
+          // 低特效: 风微波参数全清零 (微波层不渲染不烘焙)
+          if (aq::effectiveMode() == (int)aq::Mode::Low) {
+            rp.windDirX = 0.0f;
+            rp.windDirY = 0.0f;
+            rp.windAmp = 0.0f;
+            rp.windTurb = 0.0f;
+            rp.gustAmp = 0.0f;
           }
         }
         // 海洋水体模式: 水波渲染抑制 — 仿真继续 (交互波高度场供海洋采样),
