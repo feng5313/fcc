@@ -99,7 +99,10 @@
     //   低频: 阵风事件(2-5s周期), 改变整体飘移方向 → 大幅S形轨迹
     //   中频: 可见飘动(0.5-1s周期), 产生曲线飘落路径
     //   高频: 细微抖动(0.1-0.2s周期), 翅膀般颤动
-    float turbUI = max(emWindTurb, 0.2); // 湍流强度 per-emitter
+    // 湍流强度 per-emitter — #2475: 去0.2下限, 用户湍流0=漂移真归零
+    // (默认0.2=config.h windTurbulence同源, 默认观感不变; 轻飘物/落叶
+    //  此前被下限强制残留 980×1.2×0.3×0.2×massInv 乱晃)
+    float turbUI = emWindTurb;
 
     // 低频: 阵风方向变化 (每粒子不同相位)
     float3 gustDir = float3(
@@ -128,7 +131,9 @@
     float3 totalDrift = gustDir * 0.6 + driftForce + jitter * 0.3;
 
     // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
-    float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
+    // #2475: 去0.3下限 — turbFactor=0的类型(火焰/闪电/鱼b2硬清)漂移真归零;
+    // 类型默认系数(轻飘物3.0/落叶1.5)均>0.3, 默认观感不变
+    float driftMag = abs(gravity) * 1.2 * turbFactor * turbUI * massInv * screenScale;
     if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
     // flake湍流飘移与质量解耦 — 锚定坠速(飘移加速度≈坠速度级):
     // 通用公式(gravity×1.2×turb×massInv)在mass0.1下≈1300px/s²(经massInv封顶1.0),

@@ -3102,8 +3102,9 @@ void ParticleSystem::update(float dt) {
         if (em.type < 0) continue;
         int ti = (int)em.type;
         if (ti < 0 || ti >= (int)ParticleType::Count) continue;
-        // #2434: override数组仅17槽(0-16), type17(Bubble)越界 → 跳过记录,
-        // GPU端b2专用块硬编码其物理参数(uTypeMass扁平[20]的type17槽仍直写)
+        // #2434: override数组仅17槽(0-16), type17(Bubble)越界 → 跳过记录
+        // (Bubble UI类别已删#2439并入轻飘物v9, 枚举槽保留; GPU物理由
+        // type2统一参数驱动, #2475起轻飘物变体质量=面板uTypeMass[2])
         if (ti >= 17) continue;
         if (em.windFactorOverride >= 0) { overrideWind[ti] = em.windFactorOverride; hasWindOverride[ti] = true; }
         if (em.massOverride > -999.0f)  { overrideMass[ti] = em.massOverride;       hasMassOverride[ti] = true; }

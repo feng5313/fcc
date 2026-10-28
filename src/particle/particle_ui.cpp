@@ -1375,9 +1375,11 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
                             paramLightness_);
     break;
   case ParticleType::Dandelion:
-    particleCount_ = 20;
-    paramEmitRate_ = 30.0f;
-    emitPositionMode_ = 3; // 逆风侧
+    // #2475风主令: 全家族统一默认 — 最大30/发射率3/发射位置全图
+    // (质量0.03=getDefaultMass, 寿命8=getDefaultParams.lifeBase)
+    particleCount_ = 30;
+    paramEmitRate_ = 3.0f;
+    emitPositionMode_ = 0; // 全图
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -2954,6 +2956,8 @@ void ParticleUI::renderUI() {
             paramMass_ = 3.0f;
           }
         }
+        // 轻飘物家族(#2475): 全家族统一默认质量0.03 — applyTypeDefaults
+        // 走getDefaultMass单一来源, 变体切换不按变体覆写(GPU同信任面板)
         // 关闭自定义颜色 (流光已是多模型)
         useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)

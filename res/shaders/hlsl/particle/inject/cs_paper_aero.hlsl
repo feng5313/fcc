@@ -56,7 +56,16 @@ if(pv3==0u){
     //   个体系数0.4~1.6×seed→群体翻滚各不相同; 折态×(1-0.7foldC)气动稳)
     windFactor *= 2.2;
     turbFactor *= 1.8;
-    float turbPk = max(turbFactor, 0.6) * 20.0;
+    // #2475: 纸片翻滚接入用户全局湍流 — 此前turbPk只乘type系数, 用户湍流
+    // 设0仍恒定翻滚乱晃。turbUI/0.2默认基准归一(默认观感不变, 0=真零翻滚,
+    // 滑条0~2线性×0~10); 与b3同源: per-emitter windEnv.z, 无归属回退uWindBase.w
+    float paperTurbUI = uWindBase.w;
+    {
+        int emIdPt = int(p.extra.y);
+        if(emIdPt >= 0 && emIdPt < uEmitterWindCount)
+            paperTurbUI = emitters[emIdPt].windEnv.z;
+    }
+    float turbPk = turbFactor * clamp(paperTurbUI / 0.2, 0.0, 10.0) * 20.0;
     float turbGate = 1.0 - 0.7 * foldC;
     pitchVel += perlin3D(float3(seed * 0.1, time * 0.8, pos.y * 0.008))
               * turbPk * (0.4 + 1.2 * rndT) * dt * turbGate;

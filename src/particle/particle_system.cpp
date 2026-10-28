@@ -101,11 +101,11 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PETAL_BASE;
             break;
         case ParticleType::Dandelion:
-            p.windFactor = 1.0f; // 质量默认0 → 风感度范围 0~1
+            p.windFactor = 1.0f; // 极轻缓降(质量0.03) → 风感度范围 0~1
             p.sizeBase = 18.0f;
             p.sizeVariance = 6.0f;
-            p.lifeBase = 20.0f;
-            p.lifeVariance = 10.0f;
+            p.lifeBase = 8.0f;   // #2475风主令: 轻飘物默认寿命8
+            p.lifeVariance = 4.0f;
             p.speedBase = 3.0f;
             p.speedVariance = 2.0f;
             p.rotationSpeed = 1.0f;
@@ -320,7 +320,7 @@ float getDefaultMass(ParticleType type) {
     switch (type) {
         case ParticleType::Leaf:      return 1.6f;   // 落叶柳叶实测
         case ParticleType::Petal:     return 1.6f;   // 同落叶
-        case ParticleType::Dandelion: return 0.0f;   // 漂浮
+        case ParticleType::Dandelion: return 0.03f;  // #2475风主令: 极轻缓降(全家族统一, 用户可调负升/正降)
         case ParticleType::Paper:     return 1.6f;   // 同落叶
         case ParticleType::Spark:     return -1.0f;  // 流光默认质量-1 (上升浮力)
         case ParticleType::Bird:      return 0.0f;   // 漂浮飞行 (同昆虫, 重力由飞行物理接管)

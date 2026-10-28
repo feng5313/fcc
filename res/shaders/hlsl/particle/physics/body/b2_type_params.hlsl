@@ -46,8 +46,8 @@
     }
     float turbFactor = tp.w;
     // #2439 轻飘物家族v9肥皂泡 — 压缩表封顶16=昆虫槽(gravity0/风0.35/湍2.0),
-    // 须显式覆写: 标准重力980 + 负质量(family block=-0.25反向)=浮力上升;
-    // 高风感/湍流随风飘摆。有emitter归属时面板override(上方块)优先
+    // 须显式覆写: 标准重力980(面板质量uTypeMass[2]=默认0.03极轻缓降, 用户可调
+    // 负升/正降); 高风感/湍流随风飘摆。有emitter归属时面板override(上方块)优先
     if(type==2u && (int)clamp(p.typeColor.y - 22.0, 0.0, 9.0) == 9){
         gravity = 980.0;
         int emIdV9 = int(p.extra.y);
@@ -127,15 +127,10 @@
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
         else if(svSp4 == 8u)  baseMass = 3.0;   // 流星: 致密陨石 正质量下坠
     }
-    // #2434 蒲公英家族(type2)per-variant物理(跟随svSp4先例, typeColor.y=图集槽22-31):
-    // v0-2蒲公英 mass0漂浮✓(默认); v3-5羽毛 正质量缓降(massInv大→气动响应强=随风乱舞);
-    // v6-8气球 负质量浮力上升(轻微=慢速优雅上升); v9肥皂泡 负质量浮力上升(轻=慢速优雅)
-    if(type==2u){
-        uint var2 = uint(clamp(p.typeColor.y - 22.0, 0.0, 9.0));
-        if(var2 >= 3u && var2 <= 5u)      baseMass = 0.08f;   // feather
-        else if(var2 >= 6u && var2 <= 8u) baseMass = -0.18f;  // balloon
-        else if(var2 == 9u)               baseMass = -0.25f;  // bubble (#2439并入)
-    }
+    // #2475 蒲公英家族(type2)不按变体强制质量分化 — 完全信任CPU uTypeMass
+    // (与t8雪雹同模式; 面板质量滑条per-slot传递, 全家族统一默认0.03极轻缓降
+    //  (#2475风主令, getDefaultMass单一来源; 变体不再分化质量), 用户可调:
+    //  负质量上升/正质量下落/0漂浮 + 空气阻力drag=0.03/max(|mass|,0.3))
     // 真实流星(sv8): 弹道物理 —
     //  - 重力×0.16: 高速划落时重力弯曲可忽略, 轨迹近似直线 (真实流星以
     //    11~72km/s进入大气层, 视觉上是一条直线火线而非抛物线)
