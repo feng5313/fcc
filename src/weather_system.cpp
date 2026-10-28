@@ -824,9 +824,9 @@ void syncWeatherParticles(float dt) {
                 pType = (int)particles::ParticleType::Rain;
                 rate = 16.0f + 144.0f * t;                // 密度同比例 16~160
                 maxp = 32 + (int)(288.0f * t + 0.5f);     // 32~320
-                alpha = 0.3f + 0.7f * t;                  // 不透明度 0.3~1.0
+                alpha = 0.15f + 0.35f * t;                // 不透明度 0.15~0.5 (#2441风主令: 减半)
                 vfxA = 0.05f + 0.45f * t;                 // 密度 0.05~0.5
-                vfxB = 0.2f + 0.4f * t;                   // 雨丝粗细 0.2~0.6
+                vfxB = 0.1f + 0.2f * t;                   // 雨丝粗细 0.1~0.3 (#2441风主令: 减半)
                 vfxC = 0.2f + 1.3f * t;                   // 水花 0.2~1.5
             }
             break;
@@ -838,12 +838,13 @@ void syncWeatherParticles(float dt) {
             pType = (int)particles::ParticleType::SnowHail;
             // 密度补偿: 稳态屏内数N=rate×穿越时长, 速度提升×(v/旧112px/s)补
             // #10265风主令: 发射率×0.3 (过密)
-            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul * 0.3f;
+            // #2441风主令: 发射率×5 (0.3→1.5), maxp×5 (3000→15000)
+            rate = (24.0f + 336.0f * I) * (fallVpx / 112.0f) * bandMul * 1.5f;
             // 寿命几何推导: 出生(≈1.5×水矩形半高)→图底全程,
             // ×0.85覆盖风扰/摇摆路径变长
             snowLife = (sh * 1.225f) / (fallVpx * 0.85f) + 1.0f;
-            maxp = (int)(3000.0f * bandMul + 0.5f);
-            tex = 0; size = (2.0f + 8.0f * I) * 0.3f;  // ×0.3(#10265风主令:粒子过大)
+            maxp = (int)(15000.0f * bandMul + 0.5f);
+            tex = 0; size = (2.0f + 8.0f * I) * 0.4f;  // ×0.4(#2441风主令: ×1.33)
             break;
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
             // #10251风主令: 真实冰雹坠速 — 雹径1~3cm终端速度9~18m/s,
@@ -892,6 +893,12 @@ void syncWeatherParticles(float dt) {
             c.emitRate = rate;
             c.maxParticles = maxp;
             c.textureIndex = tex;
+            // #2441风主令: 冰雹质量减半 — 基准=面板冰雹权威质量3(particle_ui
+            // switchVariant变体切换语义) → 天气雹1.5 (massInv 0.67/drag 0.02:
+            // 比面板雹更随风摆, 仍保留雹的坠砸层次)。旧mkBase族默认0.1=
+            // flake轻档, type8气动钳制下无雹感。GPU uTypeMass[8] per-type,
+            // 雪(0.1)/雹(1.5)不同时发射无互串
+            if (p.precipKind == 4) c.massOverride = 1.5f;
             c.colorAlpha = alpha;
             c.vfxA = vfxA;
             // #9985: 雨丝粗细(vfxB)/水花(vfxC)随强度联动 (仅雨; 雪雹保持
