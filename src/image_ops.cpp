@@ -27,7 +27,6 @@ extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #include "dx11_ripples.h"
 #include "warp_boot.h"    // (#2345) WARP先行期交互注入(consumeInteraction)
-void dx11WaitD3dCreateDone(unsigned long timeoutMs);  // (#2431) 视频先行等宿主设备
 #else
 #include "imgui_impl_opengl3_loader.h"
 #endif
