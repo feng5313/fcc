@@ -21,7 +21,7 @@
 //
 // 硬件性能不足锁定(安装程序检测, window.fx_hw_insufficient):
 //   特效级别=无且 fxHwInsufficient → 信息栏/设置窗口禁止切换
-//   (fastRenderBypass 同理), 提示"硬件性能不足，特效不可用"。
+//   (fastRenderBypass 同理), 提示"特效未安装"。
 //   (#2361) 向导勾选强制开启(fx>0+锁false)=用户显式授权 — 无GPU时不再
 //   旁路固定档(低/中/高), Auto/无维持基准旁路。
 //

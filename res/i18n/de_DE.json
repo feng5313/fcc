@@ -166,7 +166,7 @@
     "预计还需约 %d 分钟": "Noch ca. %d Min.",
     "取消下载": "Download abbrechen",
     "已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载": "Download der Videokomponente abgebrochen — später unter Einstellungen → Erweiterungen nachholbar",
-    "硬件性能不足，特效不可用": "Unzureichende Hardwareleistung: Effekte nicht verfügbar",
+    "特效未安装": "Effekte nicht installiert",
     "硬件性能不足，建议关闭特效。可强制开启，但体验会较差。": "Unzureichende Hardwareleistung. Es wird empfohlen, die Effekte zu deaktivieren. Sie können erzwungen werden, aber das Erlebnis wird schlechter sein.",
     "开启特效": "Effekte aktivieren",
     "继续安装": "Installation fortsetzen",

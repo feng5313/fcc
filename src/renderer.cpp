@@ -2143,12 +2143,9 @@ void renderFrame() {
                 ImGui::GetWindowDrawList()->AddRectFilled(
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突)
-                if (aq::fxSwitchLocked()) {
-                    // 硬件性能不足(#2344)或无GPU下特效全禁 — 提示不可用,
-                    // 不显示自动档位tooltip(避免误导"当前:高")
-                    ImGui::SetTooltip("%s", _("硬件性能不足，特效不可用"));
-                } else if ((aq::Mode)fxMode == aq::Mode::Auto) {
+                // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突);
+                // 特效锁定时不显示悬浮提示(点击给toast)
+                if (!aq::fxSwitchLocked() && (aq::Mode)fxMode == aq::Mode::Auto) {
                     int lv = aq::currentLevel();
                     const char* tip = (lv == 0) ? _("当前:高")
                                      : (lv <= 4) ? _("当前:中")

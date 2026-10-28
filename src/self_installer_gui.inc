@@ -1393,7 +1393,7 @@ static void writeGpuInfoTo(nlohmann::json &j) {
 //              启动静默回落DComp=交互卡顿回潮)。硬件改善后需解锁:用户在
 //              向导显式勾选开启特效(overwrite=true)或运行期手动改档。
 // 硬件性能不足锁 = (最终生效 fx == 0) 且未解锁(#2361): 安装后运行期禁用
-// 信息栏/设置窗口的特效级别切换(提示"硬件性能不足，特效不可用"); 硬件改善后
+// 信息栏/设置窗口的特效级别切换(提示"特效未安装"); 硬件改善后
 // 重装自动解锁。向导勾选"开启特效"= unlock — 默认档保持无(0), 仅解锁允许
 // 用户运行期自行切换(风主钦定: 不是默认写低档)。
 static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,

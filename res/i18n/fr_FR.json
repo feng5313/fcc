@@ -325,7 +325,7 @@
     "特效:高": "Effets : Haut",
     "特效:自动": "Effets : Auto",
     "特效级别": "Niveau d'effets",
-    "硬件性能不足，特效不可用": "Performances matérielles insuffisantes : effets indisponibles",
+    "特效未安装": "Effets non installés",
     "硬件性能不足，建议关闭特效。可强制开启，但体验会较差。": "Performances matérielles insuffisantes, il est recommandé de désactiver les effets. Vous pouvez les forcer, mais l'expérience sera médiocre.",
     "开启特效": "Activer les effets",
     "继续安装": "Continuer l'installation",

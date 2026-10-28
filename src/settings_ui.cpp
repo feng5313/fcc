@@ -4452,7 +4452,7 @@ void renderSettingsWindow() {
         }
         ImGui::EndDisabled();
         if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s", _("硬件性能不足，特效不可用"));
+          ImGui::SetTooltip("%s", _("特效未安装"));
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，

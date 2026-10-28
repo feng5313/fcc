@@ -144,7 +144,7 @@
     "特效:高": "FX:High",
     "特效:自动": "FX:Auto",
     "特效级别": "FX Level",
-    "硬件性能不足，特效不可用": "Insufficient hardware performance: effects unavailable",
+    "特效未安装": "Effects not installed",
     "硬件性能不足，建议关闭特效。可强制开启，但体验会较差。": "Insufficient hardware performance. It is recommended to disable effects. You can force-enable them, but the experience will be poor.",
     "开启特效": "Enable effects",
     "继续安装": "Continue installing",
