@@ -336,6 +336,11 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
 // 1:1 档(~L)比 1024 多 2×+ 子步通行费 — 封顶后典型对齐速度 ~5.4 子步
 // (1:1 档要 ~11), 带宽省 4×+。非海洋路径不受影响 (字节等效)。
 int oceanResCap(int res) {
+    // #2429续5 风主令(#11463): 低特效 2D 水波必须全分辨率 — 1024 封顶在
+    // 1080p/4K 下高度场 texel 明显粗于显示像素, 波环放大插值 = "模糊得像狗屎"。
+    // 低档成本由波数≤32 + 波区 scissor(union) + 子步上限3 控制, 与固传带宽无关,
+    // 故豁免封顶; 中高档保持 1024 (海洋波速对齐档位设计)。
+    if (s_lowMode) return res;
     if (weather::params().oceanEnabled && res > 1024) return 1024;
     return res;
 }
@@ -394,6 +399,7 @@ static constexpr float kClickStrength = 0.14f;
 struct LowWave {                     // 活跃波圆 (高度场域空间)
     double t;                        // 注入时刻
     float hu, hv, r0;                // 域中心 / 初始σ(texel); hu<0=注入帧待填
+    bool interact;                   // 交互波(move/click) — 准入优先级标记
 };
 bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
@@ -406,6 +412,29 @@ static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz
 static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
+// #2429续3 风主令: 环境波(雨/雹/声场)配额 — 池32中留4个鼠标波余量
+static constexpr int kLowEnvQuota = 28;
+// #2429续5 风主令(#间歇性): FIFO+满拒把入池聚簇 — 同批注入→同批到期→
+// 批量腾位补新 = 3s 呼吸振荡 (实测 ok=3↔28, 视觉上雨雹波一阵有一阵没有)。
+// 破解: 配额满时按 p=池吞吐上限/到达速率 概率准入(驱逐最老环境波补位),
+// Poisson 化到达使驱逐/补入均匀; 到达速率 EMA α=0.05 (~池周期收敛)
+static double s_envArrRate = -1.0, s_envArrLast = 0.0;
+static uint32_t s_envRng = 0x9E3779B9u;   // LCG (确定性序列即可, 均匀性够)
+// 环形池删除最老环境波 (保持 FIFO 顺序: [head..idx] 后移一格, head 前进)
+static void lowEvictOldestEnv() {
+    for (int i = 0; i < s_lowPoolN; i++) {
+        int idx = (s_lowPoolHead + i) % 32;
+        if (s_lowPool[idx].interact) continue;
+        for (int j = i; j > 0; j--) {
+            int d = (s_lowPoolHead + j) % 32, src = (s_lowPoolHead + j - 1) % 32;
+            s_lowPool[d] = s_lowPool[src];
+        }
+        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+        s_lowPoolN--;
+        return;
+    }
+}
+
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
@@ -858,17 +887,21 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                        float dw, float dh, float radiusPx, float strength,
                        const char* kind, bool skipPerspFade) {
+    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
+                        kind[2] == 's' && kind[3] == 's');
     if (dw < 1.0f || dh < 1.0f) return;
     if (iu0 < 0.0f || iu0 > 1.0f || iv0 < 0.0f || iv0 > 1.0f) return;
     if (iu1 < 0.0f || iu1 > 1.0f || iv1 < 0.0f || iv1 > 1.0f) return;
-    const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
-                        kind[2] == 's' && kind[3] == 's');
     // 低特效波源节流: move 4Hz; 环境(雨/雹/声场)不设频率节流 —
     // 波池32上限×3s寿命自然限流(稳态≈10/s, 公平丢弃不聚簇);
     // 额外10Hz节流会把冰雹波密度砍到14%(72/s→10/s, #10268密度×3风主令)
     int slotL = -1;
     if (s_lowMode) {
         const double nowL = platformGetTime();
+        // 交互波(move/click): 用户操作优先 — 满池时挤掉最老环境波
+        // (#2429续3 风主令: 冰雹10.5/s×3s=31.5曾占满池, 鼠标波全丢;
+        //  环境波配额28, 池32恒留4个鼠标波余量)
+        const bool isInteract = kind && (kind[0] == 'm' || kind[0] == 'c');
         if (kind && kind[0] == 'm' && kind[1] == 'o') {          // "move"
             if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
             s_lowLastMoveT = nowL;
@@ -878,15 +911,47 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             s_lowPoolHead = (s_lowPoolHead + 1) % 32;
             s_lowPoolN--;
         }
-        if (s_lowPoolN >= 32) return;
+        if (!isInteract) {
+            // 到达速率估计: 环境请求全统计 (EMA), 满配额时的随机准入用
+            if (s_envArrLast > 0.0 && nowL > s_envArrLast) {
+                double inst = 1.0 / (nowL - s_envArrLast);
+                if (inst < 2000.0)
+                    s_envArrRate = (s_envArrRate < 0.0) ? inst
+                                                        : s_envArrRate * 0.95 + inst * 0.05;
+            }
+            s_envArrLast = nowL;
+            int envIn = 0;
+            for (int i = 0; i < s_lowPoolN; i++)
+                if (!s_lowPool[(s_lowPoolHead + i) % 32].interact) envIn++;
+            if (envIn >= kLowEnvQuota) {   // 配额满: 随机准入破锁相 (#2429续5)
+                const double target = (double)kLowEnvQuota / kLowPoolWindow;  // ≈9.3/s
+                double pAcc = (s_envArrRate > target && s_envArrRate > 0.0)
+                                  ? target / s_envArrRate : 1.0;
+                if (pAcc > 1.0) pAcc = 1.0;
+                s_envRng = s_envRng * 1664525u + 1013904223u;
+                double r = (double)((s_envRng >> 8) & 0xFFFFFFu) / 16777216.0;
+                if (r >= pAcc) return;   // 抽样拒绝 → 到达被均匀稀释, 不再批进批出
+                lowEvictOldestEnv();   // 准入腾位: 驱逐最老环境波 (4余量给鼠标)
+            }
+        } else if (s_lowPoolN >= 32) {
+            // 交互波: 满池(仅当环境28+交互4)挤掉最老 — head 即最老
+            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+            s_lowPoolN--;
+        }
         slotL = (s_lowPoolHead + s_lowPoolN) % 32;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
+        s_lowPool[slotL].interact = isInteract;
         s_lowPoolN++;
         s_lowLastInjectT = nowL;
         s_lowHadInject = true;
-        // 波源参数=老版原样 (风主令: 保留原有2D水波效果);
-        // 低特效差异仅: 节流(move 4Hz/环境10Hz) + 波数<32 + 3s寿命 + 无风微波层
+        // #2429续3: 低档环境波(雨/雹/声场)半径×1.8+强度×2.0 — 1:1全分辨率
+        // 下原尺度波环过细过淡 ("十分细小"; 3s衰减后更弱); 交互波不动
+        // (已是雹的4.4×大)。×2线性区安全(0.13→0.26≪1, 非斑马纹非线性boost)
+        if (quiet) {
+            radiusPx *= 1.8f;
+            strength *= 2.0f;
+        }
     }
     const float iu = 0.5f * (iu0 + iu1);
     const float iv = 0.5f * (iv0 + iv1);
@@ -1475,6 +1540,10 @@ void warmUpForFirstFrame() {
     double t0 = platformGetTime();
     kickBgCompile();   // #10138 首编后台派发(主线程不再同步编译)
 
+    // #2429续5: 预热即按当前档位判定低特效 — pickRes/oceanResCap 的分辨率
+    // 分支依赖 s_lowMode, 预热与 frame 必须同档, 否则首帧换档重建纹理卡顿
+    s_lowMode = (aq::effectiveMode() == (int)aq::Mode::Low);
+
     // 必须与 frame() 同一套分辨率启发式, 否则首帧会从 256 升到 512/1024 重建纹理 → 出图后巨卡
     // UI 默认 vfxA≈0.30 → dropRadius≈8.6px; 若按 20px 预热会严重低估 res
     ImageXform xf = makeImageXform();
@@ -1630,7 +1699,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_lowBypMy = mouseY;
         const double idleFor =
             s_lowHadInject ? (tNow - s_lowLastInjectT) : 1e9;
-        if (s_lowMode && !wake && idleFor > kLowIdleAfterSec) {
+        // #2429续2: 波池非空=有波在寿命期内显示中, 物理上不允许清场
+        // (冰雹4.2/s÷30Hz消费≈87%执行帧队列瞬时空→wake失效, 曾导致
+        // 衰减中的波被抹零="经常完全没有")
+        if (s_lowMode && !wake && idleFor > kLowIdleAfterSec && s_lowPoolN == 0) {
             if (!s_lowIdle) {
                 dbgPrint("[ripples#2429] 闲置旁路: 波源静默>%.1fs, 清场\n",
                          kLowIdleAfterSec);
@@ -1718,7 +1790,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (rel > 3.0f) rel = 3.0f;
             float wsAlign = c0 * (float)s_res / (60.0f * Su) * rel;
             if (wsAlign < 0.05f) wsAlign = 0.05f;
-            if (wsAlign > 12.0f) wsAlign = 12.0f;  // 子步上限封顶 (极端参数)
+            // #2429续2: 低特效子步上限 12→3 — 1:1全分辨率档满池波union≈全屏,
+            // psUpdate 12子步×60Hz 会到老版50%+; cap3 波前3s扩~540px 观感足解
+            const float wsCap = s_lowMode ? 3.0f : 12.0f;
+            if (wsAlign > wsCap) wsAlign = wsCap;
             s_waveSpeed = wsAlign;
             static float s_dbgWs = -1.0f;
             if (std::fabs(wsAlign - s_dbgWs) > 0.25f) {
@@ -1764,6 +1839,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 1.0f) damp = 1.0f;
+    // #2429 风主令#11451: 低特效水波 3 秒衰减到 0 — 顶档 damp(=hd 0.9760,
+    // 60Hz×3s→1.3% 视觉零) 强制生效, 不受滑块影响 (低档滑条只调强度/半径)。
+    // 波池寿命 kLowPoolWindow 同 3s, 池内波与仿真衰减严格同步。
+    if (s_lowMode) damp = 1.0f;
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
     // 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
     // 静止/亚像素抖动不空转 GPU; 任何可感知移动立即整段触发 → 连续无缝
@@ -1809,8 +1888,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (d.maskSlot >= 0) {
                 auto slot = (fxcurvemask::Slot)d.maskSlot;
                 if (fxcurvemask::active(slot) &&
-                    !fxcurvemask::containsUV(slot, d.u, d.v))
+                    !fxcurvemask::containsUV(slot, d.u, d.v)) {
+                    // #2429续2: mask 外落点标记已处理 (否则永久滞留队列,
+                    // 每执行帧空转复查 + 队列永非空干扰闲置判定)
+                    d.triggerTime = -1.0;
                     continue;
+                }
             }
             dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass", d.skipPerspFade);
             d.triggerTime = -1.0; // 标记已处理
@@ -2018,7 +2101,7 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
             break;
         }
         if (!ok) continue;
-        if (weather::params().oceanEnabled) {
+        if (weather::params().oceanEnabled && !s_lowMode) {
             s_oceanSkip++;
             if (s_oceanSkip % 5u < 3u) continue;   // 保留 40% 落点
         }
@@ -2127,6 +2210,10 @@ void clearHeightField() {
     s_pendingDrops.clear();
     s_softResetActive = false;
     s_dispValid = false;   // 波场已清零, 缓存扭曲画面随之失效
+    // #2429续2: 波池同步清空 (场已清零, 池内波已不存在; 否则空池占用期
+    // 新波被拒 + idleFor 虚增 → 间歇性无波)
+    s_lowPoolHead = s_lowPoolN = 0;
+    s_lowHadInject = false;
 }
 
 ID3D11ShaderResourceView* heightFieldSrv() {
