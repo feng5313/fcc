@@ -1286,6 +1286,14 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
    if(uPaperDepthPass==1 && a<0.5) discard;
    float3 col;
    float3 albedo = (vAtlasColor==2) ? vColor.rgb : tc.rgb;
+    // #2432: 自定义HSL色(vAtlasColor==0)染色进albedo — 保持贴图明暗结构
+    // (与下方简单光照路径同公式)。PBR分支(vEmNormal/vEmAniso启用, 导入模型
+    // 默认)消费染后albedo; 不染则用户自定义色被贴图原色吞掉(=改色无效根因)
+    if(vAtlasColor==0){
+        float texLumT = dot(tc.rgb, float3(0.299,0.587,0.114));
+        albedo = vColor.rgb * (0.25 + texLumT*0.75);
+        albedo = lerp(albedo, tc.rgb * vColor.rgb * 1.8, 0.25);
+    }
    if(vAtlasColor!=0){
        col=albedo;
    }else{

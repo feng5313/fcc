@@ -854,7 +854,14 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
         }
       }
     }
-    if (actualTexIdx < 0 || (!useCustomColor_ && !forceCustomColor)) {
+    // #2432: 动态导入类型随机模式允许整组染色(三处哨兵门同口径豁免:
+    // renderUI推送/createCustomEmitter/applyCustomParamsToEmitters实时推送)
+    const bool dynImpCol =
+        selectedType_ >= (int)ParticleType::Count &&
+        selectedType_ < kMaxParticleTypes &&
+        ParticleRegistry::instance().getTypeMeta(selectedType_) != nullptr;
+    if ((actualTexIdx < 0 && !dynImpCol) ||
+        (!useCustomColor_ && !forceCustomColor)) {
       em.colorHue = -1.0f;
       em.colorSaturation = -1.0f;
       em.colorLightness = -1.0f;
