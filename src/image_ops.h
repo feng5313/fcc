@@ -11,6 +11,15 @@ void showImage(int idx);
 /// 尝试完成延迟的视频初始化（MPV插件异步加载完成后调用，每帧调用一次）
 void tryCompletePendingVideo();
 
+/// (#2431) 启动媒体先行预热 — 首文件是音乐/视频时: main极早期(argv扫描后)
+/// 即kick本线程(不等主线程后续启动段), 内部自等插件就绪+守恒点放行:
+/// mpv init+loadfile(暂停态)+SW rc软解首帧全程不等设备, 设备就绪后
+/// showImage→tryPromote 命中活跃槽同文件秒切起播。
+void bootMediaWarmup(const std::string& path, double startTime);
+/// (#2431) 守恒点登记 — main早期登记放行事件与允许标志; 原先行判定点
+/// (壁纸/嵌入/设备已建等守卫评估后) SetEvent 放行, 拒绝时线程静默退出。
+void bootMediaWarmupSetGate(void* gateEvent, const bool* allowFlag);
+
 /// 排队删除当前文件（Del/菜单）；由 processPendingDelete 在帧头执行
 void requestDeleteCurrentFile();
 /// 消费 pendingDeletePath：releasePath → 回收站 → removeAt → deferredNavigateAbs
