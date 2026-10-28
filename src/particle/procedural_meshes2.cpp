@@ -446,31 +446,35 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
 
     } else {
         // ---- 尖翎羽: 细长轴+突出长尖 + 饱满羽片 + 白色绒底(参考图金上白下) ----
-        // R20: 轴加长到1.30(顶部伸出裸轴渐尖段=尖头加长); 羽枝只分布到t=1.0
+        // R22: 轴1.60(羽枝只到t=0.88=y0.92, 裸轴尖突出0.68=显著长尖, 旧1.30
+        // 被羽片追平y1.28=突出0.02不可见=秃头)
         const int AXN = 14;
         std::vector<std::array<float,3>> path(AXN);
         for (int i = 0; i < AXN; i++) {
             float t = (float)i / (AXN - 1);
-            path[i] = { 0.02f*t*t, t * 1.30f, -0.04f*sinf(PI*t) };
+            path[i] = { 0.02f*t*t, t * 1.60f, -0.04f*sinf(PI*t) };
         }
         const int per = 56;
         const float hwV[4] = { 0.014f, 0.013f, 0.011f, 0.005f };
         for (int i = 0; i < per; i++) {
-            // 羽枝包络: 骤起到峰值→平台满长(到e=0.75,羽丝完整)→快速归零
-            // (e=0.75-1.0,顶部羽丝消失=裸轴长尖); e按羽枝区间[0.30,1.0]归一
-            float t = lerpf_(0.30f, 1.0f, (float)(i + 0.5f) / per);
-            float e = clampf01((t - 0.30f) / 0.70f);
+            // 羽枝包络: 骤起到峰值→平台满长(到e=0.75,羽丝完整)→渐短到0.25
+            // (尖段保留短羽丝束); 羽枝区间[0.30,0.88], e按此归一
+            float t = lerpf_(0.30f, 0.88f, (float)(i + 0.5f) / per);
+            float e = clampf01((t - 0.30f) / 0.58f);
             float env;
             if (e < 0.26f)      env = smoothT(0.0f, 0.26f, e);
             else if (e < 0.75f) env = 1.0f;
-            else                env = 1.0f - smoothT(0.75f, 1.0f, e);
+            else                env = 1.0f - 0.75f * smoothT(0.75f, 1.0f, e);
             float len = (0.045f + 0.36f * env);
-            if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻(R13b)
-            float phi0 = lerpf_(58.0f, 32.0f, e) * PI / 180.0f; // R13b尖头角度
+            if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻
+            // 羽枝角: 中下段58°→36°渐变, 尖段(e>0.6)收到8°贴轴并拢
+            float phiDeg = (e < 0.60f) ? lerpf_(58.0f, 36.0f, e / 0.60f)
+                                       : lerpf_(36.0f, 8.0f, (e - 0.60f) / 0.40f);
+            float phi0 = phiDeg * PI / 180.0f;
             float h = t / 1.05f;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float anchor[3]; pathAt(path, t, anchor);
-                float asym = (sgn > 0) ? 1.0f : 0.86f;          // R13b不对称
+                float asym = (sgn > 0) ? 1.0f : 0.86f;
                 float jj = (sgn > 0 ? 0.0f : 50.0f) + i;
                 vaneBarb(m, anchor[0], anchor[1], (float)sgn,
                          len * asym * (0.94f + 0.12f * rnd(jj)), phi0, 24.0f*PI/180.0f, 0.15f,

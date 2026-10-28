@@ -1688,7 +1688,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 365; // #2439R20: v5轴加长1.05→1.30(顶部伸出裸轴渐尖段=尖头加长)+羽枝满长平台到e0.75后快速归零(饱满羽片+突出长尖); 364: R19b pow收窄; 361: R18参数恢复; 358: R16交叉条带; 355: R14延伸; 354: v3绒球; 348: R7 Fibonacci; 343: R3羽片; 341: R1重制
+static const uint32_t MESH_CACHE_VERSION = 367; // #2439R22(风主05:12"还是秃头"): 秃头根因=羽片顶部y1.28追平轴顶y1.30突出仅0.02不可见 — 轴1.60+羽枝提前到t0.88结束(y0.92)裸轴尖突出0.68显著长尖; 366: R21尖段羽丝并拢; 365: R20轴1.30; 361: R18参数; 358: R16交叉条带; 355: R14延伸; 354: v3绒球; 348: R7 Fibonacci; 343: R3羽片; 341: R1重制
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
