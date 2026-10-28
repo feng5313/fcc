@@ -849,8 +849,10 @@ void syncWeatherParticles(float dt) {
         case 4:  // 冰雹 (实心雹变体4; #9656五轮: 大小域3~12)
             // #10251风主令: 真实冰雹坠速 — 雹径1~3cm终端速度9~18m/s,
             // 8(小雹弱降)~15(大雹砸落) m/s 随强度; 换算基准=图高10米
+            // #2441风主令: 下落速度减半 → 4~7.5m/s (寿命/密度补偿经
+            // fallVpx 单源自动适配; 4K端1620px/s<2000钳, 失真顺带消除)
             // #10251风主令: 过密 → maxp/发射率基数减半(1800→900, 24+336I→12+168I)
-            fallVpx = (8.0f + 7.0f * I) * sh / kSceneMeters;
+            fallVpx = (4.0f + 3.5f * I) * sh / kSceneMeters;
             pType = (int)particles::ParticleType::SnowHail;
             rate = (12.0f + 168.0f * I) * (fallVpx / 600.0f) * bandMul * 0.3f;  // ×(v/旧600)补密度 ×0.3(#10265过密)
             fallLife = (sh * 1.225f) / fallVpx + 0.6f;   // 出生带→图底+余量
