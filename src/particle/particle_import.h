@@ -29,7 +29,7 @@ void openImportFileDialog();
 // 导入向导弹窗渲染 — 特效编辑面板每帧调用(无活动导入时零开销)
 void drawImportWizard();
 
-// 导入体系每帧tick — 启动重放直调导入(particle-imports.json) + 预设按钮
+// 导入体系每帧tick — 启动重放直调导入(fcc.json particle.imports) + 预设按钮
 // 派生 + 密度防抖持久化。renderUI早退前调用(面板关闭时启动重放也必须跑)。
 void importFrameTick();
 
@@ -38,9 +38,7 @@ void importFrameTick();
 // 防抖热重载持久化。由 particle_ui regPanel 渲染循环在滑条变化时调用。
 void importDensityChanged(const std::string &typeName, float density);
 
-// 删除导入记录 (#2477): 预设按钮删除时联动卸载 — 按ident抹除
-// particle-imports.json条目并落盘, 否则启动重放importFrameTick每次运行
-// 都会重新派生预设按钮(用户删除后又"自动多出一个")。无匹配=空操作。
+// 按ident删除导入记录并落盘(presetId删除联动); 无匹配=空操作
 void importRemoveRecord(const std::string &ident);
 
 // 密度滑条label标记约定 (单一数据源: 生成脚本panel声明 + particle_ui活接):

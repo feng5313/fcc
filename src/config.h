@@ -307,6 +307,8 @@ struct FccConfig {
     float particleAirwaveScale = 15000.0f;  // 声浪→粒子风力叠加系数
     // 粒子自定义预设 (JSON字符串, 包含用户保存的预设和内置预设改名)
     std::string particleCustomPresets;
+    // 导入模型粒子记录 (JSON数组串: ident/preset/path/density/merge/animMask/items)
+    std::string particleImports;
 
     // 天气系统 (动态天空/体积云/昼夜/海洋) — 可调参数为 per-image
     // (.fcc_cache "weather"节); 此处仅全局 UI 状态与用户自定义预设

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../hot_reload.h"
+#include "../config.h"             // g_config.particleImports (#2477)
 #include "../log.h"               // dbgPrint (直调注册失败诊断)
 #include "../fbx_scene_cache.h"   // fbxSceneCacheLoad(与fbx.mesh_groups共用缓存)
 #include "../i18n.h"              // _(key) 六语言词条 (#11502)
@@ -315,7 +316,7 @@ static void dialogThread() {
 }
 
 // ── #2432风主令16:04: 导入=C++直调注册管线(不生成lua); lua指定归面板 ──
-// 持久化: exe旁particle-imports.json (启动重放; 旧lua导入记录不受影响)
+// 持久化: g_config.particleImports (fcc.json particle.imports; 启动重放)
 struct ImportRecord {
     std::string ident;         // 注册名(sanitizeIdent)
     std::string presetName;    // 预设显示名
@@ -331,27 +332,14 @@ struct ImportRecord {
 std::vector<ImportRecord> s_imports;
 std::mutex s_importsMtx;                     // JSON读写+向导线程
 
-static fs::path importsJsonPath() {
-    return fs::u8path(impExeDirUtf8()) / "particle-imports.json";
-}
-
-// 读盘填充s_imports(静默: 无文件=空表); 返回是否有条目
+// 导入记录读写: 持久化于 g_config.particleImports (fcc.json particle.imports)
 static bool loadImportsJson() {
-    std::error_code ec;
-    fs::path p = importsJsonPath();
-    if (!fs::exists(p, ec)) return false;
-    FILE *fp = _wfopen(p.wstring().c_str(), L"rb");
-    if (!fp) return false;
-    std::string content;
-    {
-        char buf[4096];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) content.append(buf, n);
-    }
-    fclose(fp);
+    std::error_code ec;   // 清除旧版独立文件残留
+    fs::path legacy = fs::u8path(impExeDirUtf8()) / "particle-imports.json";
+    if (fs::exists(legacy, ec)) fs::remove(legacy, ec);
+    if (g_config.particleImports.empty()) return false;
     try {
-        auto j = nlohmann::json::parse(content);
-        for (auto &e : j.value("imports", nlohmann::json::array())) {
+        for (auto &e : nlohmann::json::parse(g_config.particleImports)) {
             ImportRecord r;
             r.ident = e.value("ident", "");
             r.presetName = e.value("preset", "");
@@ -370,7 +358,7 @@ static bool loadImportsJson() {
 }
 
 static void saveImportsJson() {
-    nlohmann::json j = {{"imports", nlohmann::json::array()}};
+    nlohmann::json arr = nlohmann::json::array();
     for (const auto &r : s_imports) {
         nlohmann::json e = {
             {"ident", r.ident},   {"preset", r.presetName},
@@ -379,13 +367,10 @@ static void saveImportsJson() {
             {"items", nlohmann::json::array()}};
         for (const auto &it : r.items)
             e["items"].push_back({{"model", it.first}, {"name", it.second}});
-        j["imports"].push_back(std::move(e));
+        arr.push_back(std::move(e));
     }
-    std::string s = j.dump(2);
-    FILE *fp = _wfopen(importsJsonPath().wstring().c_str(), L"wb");
-    if (!fp) return;
-    fwrite(s.data(), 1, s.size(), fp);
-    fclose(fp);
+    g_config.particleImports = arr.dump();
+    settingsSave();   // 置脏节流落盘
 }
 
 // C++直调注册三连(与旧lua applyOnce同序列; rpcParticle并发安全+owner
@@ -473,7 +458,7 @@ static void tickImports() {
     if (!loaded) {
         loaded = true;
         std::lock_guard<std::mutex> lk(s_importsMtx);
-        loadImportsJson();   // 无文件=空表(静默)
+        loadImportsJson();   // 空串=空表(静默)
     }
     bool dirty = false;
     {
@@ -624,8 +609,7 @@ void importDensityChanged(const std::string &typeName, float density) {
     }
 }
 
-// #2477: 删除导入记录 — 预设按钮删除时联动卸载import数据; 记录在则
-// 启动重放tickImports每次运行都会重新派生预设按钮("删了又自动多出一个")
+// 按ident删除导入记录并落盘; 无匹配=空操作
 void importRemoveRecord(const std::string &ident) {
     if (ident.empty()) return;
     std::lock_guard<std::mutex> lk(s_importsMtx);
@@ -633,8 +617,7 @@ void importRemoveRecord(const std::string &ident) {
         if (it->ident != ident) continue;
         s_imports.erase(it);
         saveImportsJson();
-        dbgPrint("[particle_import] 删除导入记录 %s (预设按钮已删, 联动卸载)\n",
-                 ident.c_str());
+        dbgPrint("[particle_import] 删除导入记录 %s\n", ident.c_str());
         return;
     }
 }

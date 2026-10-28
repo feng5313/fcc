@@ -1623,11 +1623,8 @@ int ParticleUI::saveCustomPreset(const char *name) {
 // #2432需求2: 导入向导专用 — 按显式settings追加预设(非面板捕获)。
 // renderUI(owner线程)经importTick调用; settings.selectedTypeName按名绑定
 // 动态类型, settingsSave()持久化(settings_ui序列化链L2038)。返回presetId。
-// #2477: 查重 — 导入预设与导入记录按 selectedTypeName(=ident)一一对应;
-// tickImports每次启动重放都会调用本函数, 已存在则同步记录派生参数
-// (type/size/life/vfxA)并返回已有presetId, 禁止重复追加(旧版无条件
-// push_back, 每次启动多一个并持久化到fcc.json, 越积越多)。
-// 保留name与槽位编号: 用户可能已重命名预设按钮。
+// 同一导入类型(ident=selectedTypeName)只保留一个预设: 已存在则同步参数
+// 返回已有id(保留name与槽位编号), 不追加。
 int ParticleUI::addImportedPreset(const char *name, const ParticleSettings &s) {
   const std::string &ident = s.selectedTypeName;
   if (!ident.empty()) {
@@ -1660,9 +1657,7 @@ void ParticleUI::deletePreset(int presetId) {
   if (presetId >= (int)PresetEffect::CustomPresetBase) {
     int idx = presetId - (int)PresetEffect::CustomPresetBase;
     if (idx >= 0 && idx < (int)customPresets_.size()) {
-      // #2477: 删除导入预设按钮 = 删除import数据 — 联动抹除
-      // particle-imports.json记录(按selectedTypeName=ident), 否则启动重放
-      // tickImports每次运行都会重新派生该预设按钮("删了又自动多出一个")
+      // 导入类型预设(selectedTypeName非空): 删除联动抹除导入记录
       const std::string importIdent =
           customPresets_[idx].settings.selectedTypeName;
       customPresets_.erase(customPresets_.begin() + idx);
@@ -4576,10 +4571,7 @@ bool initParticleUI(int screenW, int screenH) {
               std::clamp(p.value("emitRadius", 0.0f), 0.0f, 1.0f);
           presets.push_back(cp);
         }
-        // #2477: 导入预设存量去重 — 导入特征(动态类型绑定且
-        // name==selectedTypeName)的预设与导入记录一一对应; 旧版
-        // addImportedPreset追加无查重, 启动重放逐次累积的重复项已
-        // 持久化在配置里, 按selectedTypeName保留首个并重排编号
+        // 导入预设(name==selectedTypeName)按ident去重, 保留首个并重排编号
         std::vector<std::string> seenIdents;
         std::vector<CustomPreset> uniq;
         uniq.reserve(presets.size());

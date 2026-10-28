@@ -1106,6 +1106,8 @@ static json configToJson() {
   j["particle"]["breeze_scale"] = g_config.particleBreezeScale;
   j["particle"]["airwave_scale"] = g_config.particleAirwaveScale;
   j["particle"]["custom_presets"] = g_config.particleCustomPresets;
+  // 导入模型粒子记录 (JSON数组串)
+  j["particle"]["imports"] = g_config.particleImports;
   // 天气系统 (动态天空/体积云/海洋) — 全局UI状态 (参数per-image)
   j["weather"]["panel_open"] = g_config.weatherPanelOpen;
   j["weather"]["custom_presets"] = g_config.weatherCustomPresets;
@@ -1551,6 +1553,7 @@ static void jsonToConfig(const json &j) {
   g_config.particleBreezeScale = get("particle", "breeze_scale", g_config.particleBreezeScale);
   g_config.particleAirwaveScale = get("particle", "airwave_scale", g_config.particleAirwaveScale);
   g_config.particleCustomPresets = get("particle", "custom_presets", g_config.particleCustomPresets);
+  g_config.particleImports = get("particle", "imports", g_config.particleImports);
   g_config.weatherPanelOpen = get("weather", "panel_open", g_config.weatherPanelOpen);
   g_config.weatherPanelOpen = false;   // #9661: 启动默认隐藏 (持久化保存
                                        // 的是会话内状态, 重启不再自动弹出)
