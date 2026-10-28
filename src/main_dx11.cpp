@@ -3852,6 +3852,18 @@ int main(int argc, char **argv) {
   if (!firstIsVideo && !firstIsMusic && !firstImageSource.empty()) {
     enqueuePreload(firstImageSource);
   }
+  // (#2431) 启动媒体先行 — 首文件是**音乐**时, 预热与NV设备创建并行(实测首帧
+  // 尾部440-900ms→60-90ms): 先行线程完成 mpv init+loadfile(暂停态)+SW rc软解
+  // 首帧(设备未就绪=非粘滞SW rc起步, 纯CPU), 全程不等设备; 设备就绪后
+  // showImage→tryPromote 命中活跃槽同文件秒切+setPaused(false)起播。
+  // 设备已就绪(快环境)不先行 — 常规路径足够快, 且避免与 FILE_LOADED 的
+  // pendingPause 起播竞态。
+  if (firstIsMusic && !firstImageSource.empty() &&
+      !desktopWallpaperIsActive() && !g_viewer.embeddedDisplay &&
+      !dx11DeviceCreated()) {
+    std::thread(bootMediaWarmup, firstImageSource, -1.0).detach();
+    bootMark("媒体先行线程已启动(#2431音乐)");
+  }
 
   const int iconPx = dpii(32);
   HICON hIcon =

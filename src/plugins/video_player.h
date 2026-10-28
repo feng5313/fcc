@@ -431,6 +431,13 @@ private:
     // 跨线程控制：仅渲染线程（或已停渲染线程时）写 mpv
     std::atomic<int> m_pendingVolume{-1};   // -1=无；0..100=写入 mpv
     std::atomic<int> m_pendingPauseCmd{-1}; // -1=无；0=播；1=暂停
+    // (#2431) 外部暂停意图序列号 — setPaused 每次递增; loadFile 受理挂起时
+    // 快照, 补发(hotReload)时对比: 不一致=受理~补发窗口内外部已介入
+    // (如启动先行预热的 tryPromote setPaused(false) 起播), 补发不得用
+    // 受理时的旧暂停意图覆盖外部最新意图(m_pendingPauseCmd 会被渲染线程
+    // 消费归-1, 不能作判据)。
+    std::atomic<uint64_t> m_pauseReqSeq{0};
+    uint64_t m_pendingLoadPauseSeq = 0;
     std::atomic<bool> m_pendingStop{false};
     std::atomic<int> m_pendingLoop{-1};         // -1=无；0=no；1=inf
     std::atomic<int> m_pendingSpeedMilli{-1};   // -1=无；否则 speed*1000
@@ -569,6 +576,11 @@ private:
     // GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
     std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
     std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠
+    // (#2431) 预热软解: SW rc先行(宿主设备未就绪)期间 hwdec=no — mpv 的
+    // auto-copy 首帧解码器init会创建内部D3D设备(~300-450ms)与宿主设备创建
+    // 在NV驱动上串行(双倍设备创建=首帧尾部440~900ms主因)。首帧已发布且
+    // 宿主设备就绪后, 渲染线程切回 auto-copy(解码器后台重init, 画面已上屏)。
+    std::atomic<bool> m_warmupHwdecPending{false};
     // 升级时 NV 设备被占的短超时重试期限(仅渲染线程访问, 0=无重试)。
     // 设备忙期间渲染线程回渲染循环继续发布 lite 锁存帧(画面不冻结),
     // 期限到达仍拿不到设备才放弃本轮(等下次晋升再试)。

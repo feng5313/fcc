@@ -11,6 +11,11 @@ void showImage(int idx);
 /// 尝试完成延迟的视频初始化（MPV插件异步加载完成后调用，每帧调用一次）
 void tryCompletePendingVideo();
 
+/// (#2431) 启动媒体先行预热 — 首文件是音乐时由启动线程与NV设备创建并行调用:
+/// mpv init+loadfile(暂停态)+SW rc软解首帧全程不等设备, 设备就绪后
+/// showImage→tryPromote 命中活跃槽同文件秒切起播。
+void bootMediaWarmup(const std::string& path, double startTime);
+
 /// 排队删除当前文件（Del/菜单）；由 processPendingDelete 在帧头执行
 void requestDeleteCurrentFile();
 /// 消费 pendingDeletePath：releasePath → 回收站 → removeAt → deferredNavigateAbs
