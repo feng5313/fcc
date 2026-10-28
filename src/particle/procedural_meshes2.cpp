@@ -95,7 +95,7 @@ static void rachisTube(ParticleMesh& m, const std::vector<std::array<float,3>>& 
 // 宽度方向 w=cross(Z,t), 法线 n=cross(t,w) (平面羽枝→+Z面, 随倾角自然偏转)
 // ----------------------------------------------------------------------------
 static void stripPath4(ParticleMesh& m, const float pts[4][3], const float hw[4],
-                       float u0, float v0, float u1, float v1) {
+                       float u0, float v0, float u1, float v1, int crossP = 0) {
     uint32_t base = (uint32_t)m.vertices.size();
     for (int i = 0; i < 4; i++) {
         int ip = i < 3 ? i + 1 : i, im = i > 0 ? i - 1 : i;
@@ -103,7 +103,20 @@ static void stripPath4(ParticleMesh& m, const float pts[4][3], const float hw[4]
         float tl = sqrtf(tx*tx + ty*ty + tz*tz);
         if (tl < 1e-6f) { tx = 0; ty = 1; tz = 0; tl = 1; }
         tx /= tl; ty /= tl; tz /= tl;
-        float wx = -ty, wy = tx, wz = 0.0f;                 // cross(Z,t)
+        // crossP=1: 宽度方向=cross(默认w,t) — 与默认条带交叉成十字
+        // (#2439R16羽片补缺: 双层交叉条带填补羽枝间隙+翻滚侧面不塌缩)
+        float wx, wy, wz;
+        if (crossP) {
+            wx =  tz * tz;                     // cross((-ty,tx,0),t)
+            wy =  tz * tz;
+            wz = -tx*tx - ty*ty;
+        } else {
+            wx = -ty; wy = tx; wz = 0.0f;      // cross(Z,t)
+        }
+        float wl = sqrtf(wx*wx + wy*wy + wz*wz);
+        if (wl < 1e-6f) { wx = -ty; wy = tx; wz = 0.0f; wl = sqrtf(wx*wx + wy*wy + wz*wz); }
+        if (wl < 1e-6f) { wx = 1; wy = 0; wz = 0; wl = 1; }
+        wx /= wl; wy /= wl; wz /= wl;
         float nx = ty*wz - tz*wy, ny = tz*wx - tx*wz, nz = tx*wy - ty*wx;  // cross(t,w)
         float nl = sqrtf(nx*nx + ny*ny + nz*nz);
         if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
@@ -194,7 +207,10 @@ static void vaneBarb(ParticleMesh& m, float ax, float ay, float side, float len,
             z -= camber * (s2 * s2 - s * s);        // 杯形累计后倾
         }
     }
+    // R16: 十字交叉双层条带 — 填补相邻羽枝条带间隙(羽片实心连续, 修复"羽丝
+    // 不完整/缺一大块")+粒子翻滚侧面时羽片不塌缩
     stripPath4(m, pts, hw, 0.03f, height, 0.97f, height + vSpan);
+    stripPath4(m, pts, hw, 0.03f, height, 0.97f, height + vSpan, 1);
 }
 
 // ----------------------------------------------------------------------------
@@ -433,8 +449,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float t = (float)i / (AXN - 1);
             path[i] = { 0.02f*t*t, t * 1.05f, -0.04f*sinf(PI*t) };
         }
-        const int per = 40;
-        const float hwV[4] = { 0.0105f, 0.0095f, 0.008f, 0.003f };
+        const int per = 56;
+        const float hwV[4] = { 0.014f, 0.013f, 0.011f, 0.005f };
         for (int i = 0; i < per; i++) {
             // R14(风主#2439/03:18): 羽丝延伸到根部绒毛处 — 起点下探0.42→0.30
             // R15(风主03:27"羽片缺一大块"): 对照参考图尖羽毛.jpg重塑包络 —
@@ -450,7 +466,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             else                env = 1.0f - 0.65f * smoothT(0.55f, 1.0f, e);    // 绒球区渐短
             float len = (0.045f + 0.36f * env);
             if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻
-            float phi0 = lerpf_(48.0f, 26.0f, e) * PI / 180.0f;
+            // R16b: 羽枝大幅横向伸展(80°→62°, 参考图宽大羽片; 旧26-48°近顺轴=羽片窄)
+            float phi0 = lerpf_(80.0f, 62.0f, e) * PI / 180.0f;
             float h = t / 1.05f;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float anchor[3]; pathAt(path, t, anchor);
