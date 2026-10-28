@@ -187,6 +187,12 @@
     // 雪花"轻"已由坠速块(termV)+drag(0.1)+风力直加(不经massInv)表达; 气动响应
     // 封顶=落叶级(massInv≈1.0), 冰雹3/陨石10的massInv 0.33/0.1不受影响
     if(type==8u && massInv > 1.0) massInv = 1.0;
+    // #2475风主令: 轻飘物(type2)气动响应封顶=落叶级(同t8先例) —
+    // 质量0.03原生massInv≈33, b4翻滚升力/b3漂移全×33放大55倍于落叶
+    // (mass1.6→massInv≈0.6): 湍流0微风0声浪关仍疯狂抖动闪烁。
+    // 封顶后气动层次=落叶; 轻感由低终端速度(drag大)+高漂移系数
+    // (turbFactor3.0)+风感(windFactor1.0)表达, 升降仍由质量符号管
+    if(type==2u && massInv > 1.0) massInv = 1.0;
     // === 纸片per-variant飘落参数(读一次, 质量/阻力/滑翔/摆动/扭矩块共用) ===
     // 默认 fallA=(1,1,0,0) fallB=(0,0,1,1) = 硬编码观感
     float4 paperFA = float4(1.0, 1.0, 0.0, 0.0);   // flutterMul, tumbleMul, yawSpin, swayAmp
