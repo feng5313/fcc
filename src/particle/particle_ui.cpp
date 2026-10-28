@@ -720,7 +720,9 @@ static void updateGlobalWindEnv(Environment &env, float scale) {
   // 物理空间(+Y=下) → 粒子世界(+Y=上): Y翻转
   env.globalWindX = (wxB + wxA) * scale;
   env.globalWindY = -(wyB + wyA) * scale;
-  env.globalTurb = g_config.windTurbulence;
+  // #2475风主令: 微风整体关闭时湍流一并失效 — 湍流滑条属于微风面板组,
+  // 开关必须门控全组(风力/风向经breeze力归零已一致, 湍流此前漏网独立生效)
+  env.globalTurb = g_config.windEnabled ? g_config.windTurbulence : 0.0f;
   env.globalWindDirDeg = s_globalWindDirDeg;
   // 风向角(0=上顺时针, 向量=(sinθ,cosθ)): 足够风才更新(风停保持; 与scale无关)
   float wx = wxB + wxA, wy = -(wyB + wyA);

@@ -6704,7 +6704,8 @@ int main(int argc, char **argv) {
         // (softbody/airwave 各自衰减包络), 分别归一后矢量叠加, 微波幅值 tanh 饱和
         {
           float wx = 0.0f, wy = 0.0f;   // 合成风矢量 (图片UV空间: +u=右, +v=下)
-          float effTurb = g_config.windTurbulence; // 全局湍流 + 微风/声浪贡献
+          // #2475风主令: 微风整体关闭时湍流一并失效(与粒子globalTurb同门控)
+          float effTurb = g_config.windEnabled ? g_config.windTurbulence : 0.0f; // 全局湍流 + 微风/声浪贡献
           bool hasWind = false;
           // 1) 微风 (breeze): 量级 ~0.1N → ×10 归一后 tanh; 按 微风系数 影响强度
           // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
