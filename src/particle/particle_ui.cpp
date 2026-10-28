@@ -1660,6 +1660,11 @@ void ParticleUI::deletePreset(int presetId) {
   if (presetId >= (int)PresetEffect::CustomPresetBase) {
     int idx = presetId - (int)PresetEffect::CustomPresetBase;
     if (idx >= 0 && idx < (int)customPresets_.size()) {
+      // #2477: 删除导入预设按钮 = 删除import数据 — 联动抹除
+      // particle-imports.json记录(按selectedTypeName=ident), 否则启动重放
+      // tickImports每次运行都会重新派生该预设按钮("删了又自动多出一个")
+      const std::string importIdent =
+          customPresets_[idx].settings.selectedTypeName;
       customPresets_.erase(customPresets_.begin() + idx);
       // 重新编号后续预设的preset ID
       for (int i = idx; i < (int)customPresets_.size(); i++)
@@ -1667,6 +1672,7 @@ void ParticleUI::deletePreset(int presetId) {
             (int)PresetEffect::CustomPresetBase + i;
       extern void settingsSave();
       settingsSave();
+      if (!importIdent.empty()) particles::importRemoveRecord(importIdent);
     }
   }
 }

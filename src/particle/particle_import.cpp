@@ -624,6 +624,21 @@ void importDensityChanged(const std::string &typeName, float density) {
     }
 }
 
+// #2477: 删除导入记录 — 预设按钮删除时联动卸载import数据; 记录在则
+// 启动重放tickImports每次运行都会重新派生预设按钮("删了又自动多出一个")
+void importRemoveRecord(const std::string &ident) {
+    if (ident.empty()) return;
+    std::lock_guard<std::mutex> lk(s_importsMtx);
+    for (auto it = s_imports.begin(); it != s_imports.end(); ++it) {
+        if (it->ident != ident) continue;
+        s_imports.erase(it);
+        saveImportsJson();
+        dbgPrint("[particle_import] 删除导入记录 %s (预设按钮已删, 联动卸载)\n",
+                 ident.c_str());
+        return;
+    }
+}
+
 // ── 向导弹窗渲染(特效编辑面板每帧调用; tick归importFrameTick) ──
 void drawImportWizard() {
     if (!s_wiz.open.load()) return;

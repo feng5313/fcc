@@ -38,6 +38,11 @@ void importFrameTick();
 // 防抖热重载持久化。由 particle_ui regPanel 渲染循环在滑条变化时调用。
 void importDensityChanged(const std::string &typeName, float density);
 
+// 删除导入记录 (#2477): 预设按钮删除时联动卸载 — 按ident抹除
+// particle-imports.json条目并落盘, 否则启动重放importFrameTick每次运行
+// 都会重新派生预设按钮(用户删除后又"自动多出一个")。无匹配=空操作。
+void importRemoveRecord(const std::string &ident);
+
 // 密度滑条label标记约定 (单一数据源: 生成脚本panel声明 + particle_ui活接):
 // register_type panel声明 label=此串 → 该滑条改动时particle_ui回调密度活接。
 inline bool isImportDensityLabel(const std::string &label) {
