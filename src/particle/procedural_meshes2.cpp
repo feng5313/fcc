@@ -434,24 +434,30 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             path[i] = { 0.02f*t*t, t * 1.05f, -0.04f*sinf(PI*t) };
         }
         const int per = 40;
-        const float hwV[4] = { 0.013f, 0.012f, 0.010f, 0.004f };
+        const float hwV[4] = { 0.0105f, 0.0095f, 0.008f, 0.003f };
         for (int i = 0; i < per; i++) {
             // R14(风主#2439/03:18): 羽丝延伸到根部绒毛处 — 起点下探0.42→0.30
-            // (y0.31深入绒球壳顶0.59内), 底部羽丝从绒毛中渐长长出=无断层
+            // R15(风主03:27"羽片缺一大块"): 对照参考图尖羽毛.jpg重塑包络 —
+            //   金色羽片+长羽丝流苏带应延续到羽毛全长70%(绒团上方), 旧env线性
+            //   下降致羽片中段大幅缩短=缺失大块。新包络: 羽尖0.30→峰0.405
+            //   (t≈0.35)→平台到t0.69→渐短0.17(绒球覆盖区); 羽丝两侧不对称
+            //   (一侧致密一侧长丝垂落, 参考图腹侧丝长12%)
             float t = lerpf_(0.30f, 1.0f, (float)(i + 0.5f) / per);
             float e = clampf01((t - 0.30f) / 0.70f);
-            // 尖锐包络: 下部(绒毛中)丝从0渐长→峰(约30%)→线性收尖
-            float env = (e < 0.30f) ? smoothT(0.0f, 0.30f, e) : (1.0f - e);
-            float len = (0.045f + 0.235f * env);
+            float env;
+            if (e < 0.10f)      env = 0.72f + 0.28f * smoothT(0.0f, 0.10f, e);  // 羽尖上升
+            else if (e < 0.55f) env = 1.0f;                                      // 长羽丝平台
+            else                env = 1.0f - 0.65f * smoothT(0.55f, 1.0f, e);    // 绒球区渐短
+            float len = (0.045f + 0.36f * env);
             if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻
-            float phi0 = lerpf_(58.0f, 32.0f, e) * PI / 180.0f;
+            float phi0 = lerpf_(48.0f, 26.0f, e) * PI / 180.0f;
             float h = t / 1.05f;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float anchor[3]; pathAt(path, t, anchor);
-                float asym = (sgn > 0) ? 1.0f : 0.86f;          // 微不对称(真实飞羽)
+                float asym = (sgn > 0) ? 1.0f : 1.12f;          // 腹侧长丝垂落12%(参考图不对称)
                 float jj = (sgn > 0 ? 0.0f : 50.0f) + i;
                 vaneBarb(m, anchor[0], anchor[1], (float)sgn,
-                         len * asym * (0.94f + 0.12f * rnd(jj)), phi0, 24.0f*PI/180.0f, 0.15f,
+                         len * asym * (0.94f + 0.12f * rnd(jj)), phi0, 20.0f*PI/180.0f, 0.15f,
                          hwV, pn, jj * 1.1f, h, len * 0.5f);
             }
         }
