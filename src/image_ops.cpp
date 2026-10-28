@@ -27,6 +27,7 @@ extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #include "dx11_ripples.h"
 #include "warp_boot.h"    // (#2345) WARP先行期交互注入(consumeInteraction)
+void dx11WaitD3dCreateDone(unsigned long timeoutMs);  // (#2431) 视频先行等宿主设备
 #else
 #include "imgui_impl_opengl3_loader.h"
 #endif
@@ -1681,8 +1682,10 @@ void toggleWheelMode() {
 // ============================================================================
 // 延迟视频初始化 — MPV插件异步加载完成后在主循环中调用
 // ============================================================================
-// (#2431) 启动媒体先行预热 — 首文件是**音乐**时与NV设备创建并行执行:
-// 等插件就绪→media::init(幂等)→loadFile
+// (#2431) 启动媒体先行预热 — 首文件是**音乐/视频**时由main极早期(argv扫描后)
+// kick, 与主线程启动段/NV设备创建并行:
+// 等插件就绪→守恒点放行(原判定点评估壁纸/嵌入/设备守卫后SetEvent, 拒绝则
+// 本线程静默退出)→media::init(幂等)→loadFile
 // (startPaused=true 暂停预热, 防音频先行起播导致音画错位)→mpv loadfile+软解
 // 首帧。渲染线程在宿主设备未就绪时以 SW rc 非粘滞起步(纯CPU, 见
 // createRenderContextInThread), 全程不等NV设备; 设备就绪后主循环
@@ -1690,6 +1693,12 @@ void toggleWheelMode() {
 // 从头起播, 出画时间 = max(设备创建, 解码首帧), 不再叠加串行装载。挂起加载的
 // rc 后补发常规由主循环 tryCompletePendingVideo 轮询; 启动期主循环未起, 由本
 // 线程代劳(flush 对 rc 未完成安全: 原子标志检查即返回)。
+static void* s_bootWarmupGate = nullptr;          // 守恒点放行事件(main早期登记)
+static const bool* s_bootWarmupAllow = nullptr;   // 允许标志(main判定点写)
+void bootMediaWarmupSetGate(void* gateEvent, const bool* allowFlag) {
+    s_bootWarmupGate = gateEvent;
+    s_bootWarmupAllow = allowFlag;
+}
 void bootMediaWarmup(const std::string& path, double startTime) {
     if (path.empty()) return;
     for (int i = 0; i < 500; ++i) {   // 等插件载入(通常<150ms), 10s兜底放弃
@@ -1699,6 +1708,12 @@ void bootMediaWarmup(const std::string& path, double startTime) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (!plugins().videoReady()) return;
+#ifdef _WIN32
+    if (s_bootWarmupGate) {           // 守恒点: 主线程启动段波动不传导到装载起点
+        WaitForSingleObject((HANDLE)s_bootWarmupGate, 9000);
+        if (s_bootWarmupAllow && !*s_bootWarmupAllow) return;  // 守卫拒绝 — 静默退出
+    }
+#endif
     if (!media::init(true)) return;          // 幂等(与主循环两阶段init任意先到)
     dbgPrint("[视频] #2431 媒体先行: 开始预热(与NV设备创建并行): %s\n",
              path.c_str());

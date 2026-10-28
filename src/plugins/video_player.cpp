@@ -490,6 +490,7 @@ void VideoPlayer::createRenderContextInThread() {
     // 置), 设备就绪后的下次 loadFile 重裁定(want=2 && !m_rcIsGl → lazy
     // 重建)自然升级GL rc; 跨卡机届时 lite probe 判跨卡粘滞SW(正确终态)。
     // SW 分支固定 profile 1(SW完整: auto-copy硬解+sw-fast)。
+    bool swWarmupDowngrade = false;   // 仅"设备未就绪先行降级"才触发预热软解
 #ifdef _WIN32
     if (wantGl && !m_gpu && m_useDx11 && !getenv("FCC_FORCE_SWRENDER") &&
         !getenv("FCC_FORCE_SWDEC")) {
@@ -497,6 +498,7 @@ void VideoPlayer::createRenderContextInThread() {
         fccPluginGetDx11Device(&probeDev, nullptr);
         if (!probeDev) {
             wantGl = false;
+            swWarmupDowngrade = true;
             videoGpuLog("[视频] #2431 宿主设备未就绪: SW rc先行(非粘滞, 免锁等待), "
                         "设备就绪后下次加载升级GL\n");
         }
@@ -535,11 +537,13 @@ void VideoPlayer::createRenderContextInThread() {
     if (!wantGl) {
         // ── SW rc: 纯CPU, 无锁无风暴无GL ──
         applyMpvOptionsForRc(1);
-        // (#2431) 视频预热软解: 因宿主设备未就绪被降级SW rc(mode==2)时,
-        // hwdec=no 免 mpv 内部 D3D 设备创建与宿主设备创建在NV驱动上串行
-        // (双倍设备创建是首帧尾部主因); 首帧发布+设备就绪后渲染线程切回
-        // auto-copy。mode==1(纯音频/强制SW)不涉及视频解码, 走原配置。
-        if (mode == 2 && !getenv("FCC_FORCE_SWDEC")) {
+        // (#2431) 视频预热软解: 仅"宿主设备未就绪先行降级SW rc"时 hwdec=no
+        // — 免 mpv 内部 D3D 设备创建与宿主设备创建在NV驱动上串行; 首帧
+        // 发布或设备就绪后渲染线程切回 auto-copy。跨卡机设备就绪的正常
+        // SW rc 裁定(mode==2, 无降级)不设 — auto-copy 硬解直接可用, 否则
+        // 4K frame0 软解(~400-900ms)成为出图瓶颈(实测present后白等670ms)。
+        // mode==1(纯音频/强制SW)不涉及视频解码, 走原配置。
+        if (swWarmupDowngrade && mode == 2 && !getenv("FCC_FORCE_SWDEC")) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
             m_warmupHwdecPending.store(true, std::memory_order_release);
             videoGpuLog("[视频] #2431 预热软解(hwdec=no): 免mpv内部D3D设备与"
@@ -849,19 +853,36 @@ void VideoPlayer::renderThreadFunc() {
             m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
             m_loop);
 
-        // (#2431) 预热软解切回: 首帧已发布(画面已可上屏)且宿主D3D设备就绪
-        // 后, 把 hwdec 切回 auto-copy — mpv 内部 D3D 设备创建+解码器重init
-        // 全程在后台, 不再阻塞首帧(锁存帧由SW管线持续显示至硬解帧接管)。
-        if (m_warmupHwdecPending.load(std::memory_order_acquire) &&
-            m_gpuPubCount.load(std::memory_order_relaxed) > 0 && m_mpv) {
+        // (#2431) 预热软解切回: 宿主D3D设备就绪后即把 hwdec 切回 auto-copy
+        // — mpv 内部 D3D 设备此时为进程内第二+设备(创建快), 解码器重init
+        // 全程在后台。两种触发: ①首帧已发布(画面已上屏, 锁存帧续显至硬解
+        // 帧接管) ②预热暂停态(frame 0 软解慢如4K HEVC时, 首帧恰被 hwdec=no
+        // 卡住 — 设备就绪立即切回, d3d11va 快解 frame 0, 免软解瓶颈传导到
+        // 出图, 实测 ek 轮 present 后白等 ~670ms 根因)。
+        if (m_warmupHwdecPending.load(std::memory_order_acquire) && m_mpv) {
             void* probeDev = nullptr;
             fccPluginGetDx11Device(&probeDev, nullptr);
+            // 设备就绪即切回 — 不得依赖 m_paused: FILE_LOADED 的强制取消暂停
+            // 会把预热文件的 m_paused 翻 false(实测sk1轮切回永不触发, 软解
+            // frame0 跑满880ms直达出图)。
             if (probeDev) {
                 m_warmupHwdecPending.store(false, std::memory_order_release);
                 mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
                 mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
-                videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
-                            "(解码器后台重init, 锁存帧续显)\n");
+                // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
+                // 并以 auto-copy(d3d11va) 重解 frame 0 — 否则已在途的软解
+                // frame0(4K HEVC 实测400-900ms)继续跑, 切回形同虚设。已发布
+                // 则不打扰(锁存帧续显, 解码器后台自然重init)。
+                if (m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+                    m_fileLoaded) {
+                    const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
+                    mpv_command(m_mpv, seek0);
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy+seek0"
+                                "(d3d11va重解frame0, 冲洗软解瓶颈)\n");
+                } else {
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
+                                "(解码器后台重init, 锁存帧续显)\n");
+                }
             }
         }
 

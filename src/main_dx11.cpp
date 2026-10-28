@@ -1534,6 +1534,11 @@ static bool isWarpStaticImagePath(const char* utf8Path) {
   return false;
 }
 
+// (#2431) 媒体先行守恒点 — early-kick线程(argv扫描后)与原判定点
+// (壁纸/嵌入/设备已建守卫评估)握手: 判定点写 allow 并 SetEvent 放行。
+static HANDLE g_bootWarmupGate = nullptr;
+static bool g_bootWarmupAllow = false;
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 #ifdef FCC_SELF_SEAL
@@ -1586,6 +1591,28 @@ int main(int argc, char **argv) {
           // NV驱动在双设备并发下贴图上传异常逃逸引发的整进程fastfail。
           !strcmp(argv[i], "--gen-thumb") ||
           !strncmp(argv[i], "--gen-thumb=", 12)) { skipDevEarly = true; break; }
+    // (#2431) 媒体先行early-kick — argv扫描后立刻起线程(不等主线程后续
+    // 启动段; 消除主线程启动波动传导: 实测插件段302ms轮先行晚175ms→出图
+    // 1235ms)。线程内部自等插件就绪+守恒点放行; 守卫(壁纸/嵌入/设备已建)
+    // 在原判定点评估后经事件放行/拒绝。
+    if (!skipDevEarly) {
+      const char* warmPath = nullptr;
+      bool warmMusic = false;
+      for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') continue;
+        warmPath = argv[i];
+        if (ImageList::isVideoFile(argv[i]) || ImageList::isMusicFile(argv[i]))
+          warmMusic = true;   // 音乐或视频首文件
+        break;  // 首个文件参数即启动媒体
+      }
+      if (warmPath && warmMusic) {
+        g_bootWarmupGate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        bootMediaWarmupSetGate(g_bootWarmupGate, &g_bootWarmupAllow);
+        std::string wp(warmPath);
+        std::thread(bootMediaWarmup, wp, -1.0).detach();
+        bootMark("#2431 媒体先行early-kick");
+      }
+    }
     if (!skipDevEarly) {
       // (#2345) WARP首图先行·阶段1(后台): 解码+建WARP设备+CPU合成(~50ms,
       // 与主链并行), 完成后由其kick NV设备创建(并发D3D创建互阻塞须串行
@@ -3852,18 +3879,17 @@ int main(int argc, char **argv) {
   if (!firstIsVideo && !firstIsMusic && !firstImageSource.empty()) {
     enqueuePreload(firstImageSource);
   }
-  // (#2431) 启动媒体先行 — 首文件是**音乐**时, 预热与NV设备创建并行(实测首帧
-  // 尾部440-900ms→60-90ms): 先行线程完成 mpv init+loadfile(暂停态)+SW rc软解
-  // 首帧(设备未就绪=非粘滞SW rc起步, 纯CPU), 全程不等设备; 设备就绪后
-  // showImage→tryPromote 命中活跃槽同文件秒切+setPaused(false)起播。
-  // 设备已就绪(快环境)不先行 — 常规路径足够快, 且避免与 FILE_LOADED 的
-  // pendingPause 起播竞态。
-  if (firstIsMusic && !firstImageSource.empty() &&
+  // (#2431) 启动媒体先行 — 首文件是**音乐或视频**时early-kick线程(argv扫描后
+  // 已起, 此处仅守卫评估): 预热与NV设备创建/rc创建并行(音乐实测首帧尾部
+  // 440-900ms→60-90ms; 视频实测全程出图1767→~694ms)。守卫通过→放行装载;
+  // 拒绝(壁纸/嵌入/设备已建)→线程经守恒点静默退出。
+  if ((firstIsMusic || firstIsVideo) && !firstImageSource.empty() &&
       !desktopWallpaperIsActive() && !g_viewer.embeddedDisplay &&
       !dx11DeviceCreated()) {
-    std::thread(bootMediaWarmup, firstImageSource, -1.0).detach();
-    bootMark("媒体先行线程已启动(#2431音乐)");
+    g_bootWarmupAllow = true;
+    bootMark("媒体先行守卫通过(#2431音乐/视频)");
   }
+  if (g_bootWarmupGate) SetEvent(g_bootWarmupGate);  // 无early-kick=空操作
 
   const int iconPx = dpii(32);
   HICON hIcon =
