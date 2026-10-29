@@ -1375,7 +1375,9 @@ private:
     //     GPU连线成连续扫掠路径 — 任意速度无采样死角;
     //   - 记录域=粒子物理边界矩形(bound±pad, 非scope) — 边界外飘浮粒子
     //     (海洋场景/±15%margin)同样可命中;
-    //   - 跳变(>220px/帧)或中断后恢复 → 链头标记(GPU不跨链连线, 防幻影扫段);
+    //   - 链断仅两种: 时间间隙>0.25s(掉帧/出界停留)或跳变>2500px(绝对瞬移)
+    //     — 真实连续快扫(硬甩250px/帧级)不断链(旧版220px/帧断链=快扫
+    //     漏判根因), 链头标记GPU不跨链连线(防幻影扫段);
     //   - 老化=绝对墙钟(steady_clock秒, 早退帧不参与累计dt不脏数据),
     //     GPU新鲜期0.35s。
     struct SweepSample {
@@ -2116,7 +2118,7 @@ bool initParticleSystemFS();
 // ============================================================================
 // #2503 鼠标扫掠轨迹可视化快照(风主令#11682: CPU轨迹 vs GPU判定轨迹对比)
 // — 主线程单线程写(updateAndRender/renderFsToPixels捕获) + 主线程读
-// (renderer overlay绘制), RPC线程只碰 g_sweepDebugOn(atomic), 无需锁。
+// (renderer overlay绘制), RPC/Env线程只碰 g_sweepDebugCpu/Gpu(atomic), 无需锁。
 // ============================================================================
 struct SweepDebugBalloon {
     float x = 0, y = 0, z = 0;      // 世界px(旋转前pos)
@@ -2149,8 +2151,12 @@ struct SweepDebugSnap {
     // 气球/泡泡域样本(周期dumpFishDiagnostics(type=2)回读, 勿每帧)
     SweepDebugBalloon bal[48]; int balN = 0; double balT = 0.0;
 };
-// RPC particle.sweep_debug {on:1/0} 置位; 快照: [0]=主系统 [1]=FS实例
-extern std::atomic<bool> g_sweepDebugOn;
+// RPC particle.sweep_debug {on/cpu/gpu} 或 Lua fcc.env_set("particle.sweepDebug.
+// cpu"/".gpu") 分别开关: CPU轨迹层(青=光标真值/绿=CPU轨迹环/红黄点)与GPU
+// 判定层(品红=旧y·ca链/白=渲染表观位域/橙=旧正交域); 快照: [0]=主系统
+// [1]=FS实例。默认全关(风主令#11698: API化+分开控制+默认不显示)。
+extern std::atomic<bool> g_sweepDebugCpu;
+extern std::atomic<bool> g_sweepDebugGpu;
 extern SweepDebugSnap g_sweepDebug[2];
 
 // 初始化/销毁全局实例

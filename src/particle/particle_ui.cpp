@@ -24,6 +24,7 @@
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
+#include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
 
 // 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
 // 需按"视觉位置"换算: 屏幕鼠标X绕图像显示中心(=渲染镜像轴, 与
@@ -1726,17 +1727,43 @@ std::string ParticleUI::mouseDiagJson() const {
 }
 
 // ============================================================================
-// #2503 鼠标扫掠轨迹可视化 — 风主令#11682: CPU轨迹 vs GPU判定轨迹屏上对比
-// 捕获 sweepDebugCapture() 在 ps->update() 后主线程调用(主系统/FS实例);
-// 绘制 drawSweepDebugOverlay() 由 renderer 每帧调用(ImGui前景层)。
+// #2503 鼠标扫掠轨迹可视化 — 风主令#11682/#11698: RPC/Lua API, CPU与GPU分层
+// 独立开关, 默认不显示。
+//   捕获 sweepDebugCapture() 在 ps->update() 后主线程调用(主系统/FS实例);
+//   绘制 drawSweepDebugOverlay() 由 renderer 每帧调用(ImGui前景层)。
+//   开关(单一真值=两个atomic, 三路等价控制):
+//     ① RPC   particle.sweep_debug {on:0/1, cpu:0/1, gpu:0/1}
+//     ② Lua   fcc.env_set("particle.sweepDebug.cpu"/".gpu", true/false)
+//     ③ HTTP  GET/POST /env particle.sweepDebug.cpu/.gpu
 // ============================================================================
-std::atomic<bool> g_sweepDebugOn{false};
+std::atomic<bool> g_sweepDebugCpu{false};
+std::atomic<bool> g_sweepDebugGpu{false};
 SweepDebugSnap g_sweepDebug[2];
+
+// Env字段注册(首次绘制时一次性; draw在主线程首帧即跑, 早于任何外部写入)
+static void ensureSweepDebugEnv() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    auto& e = Env::instance();
+    e.registerBool("particle.sweepDebug.cpu",
+        [] { return g_sweepDebugCpu.load(std::memory_order_relaxed); },
+        [](bool v) { g_sweepDebugCpu.store(v, std::memory_order_relaxed); },
+        "#2503 CPU鼠标轨迹显示: 青=光标真值 绿=CPU轨迹环(上传GPU内容) "
+        "红点=raw 黄点=平滑");
+    e.registerBool("particle.sweepDebug.gpu",
+        [] { return g_sweepDebugGpu.load(std::memory_order_relaxed); },
+        [](bool v) { g_sweepDebugGpu.store(v, std::memory_order_relaxed); },
+        "#2503 GPU判定轨迹显示: 品红=旧y·ca链 白=渲染表观位域(persp) "
+        "橙=旧正交域(错位对照)");
+}
 
 // 捕获(主线程): idx 0=主系统(图片区) 1=FS实例(整屏)
 static void sweepDebugCapture(int idx, ParticleSystem* ps, float scopeCx,
                               float scopeCy, float kx, float ky, bool flipH) {
-    if (!g_sweepDebugOn.load(std::memory_order_relaxed) || !ps) return;
+    if ((!g_sweepDebugCpu.load(std::memory_order_relaxed) &&
+         !g_sweepDebugGpu.load(std::memory_order_relaxed)) || !ps)
+        return;
     SweepDebugSnap& s = g_sweepDebug[idx];
     const Environment& env = ps->getEnvironment();
     const double now = platformGetTime();
@@ -1807,7 +1834,10 @@ static void sweepDebugCapture(int idx, ParticleSystem* ps, float scopeCx,
 //   橙圈=旧正交命中域(无persp; 与白圈错位=漏判根因直观展示)
 //   红点=cursorRaw本帧  黄点=平滑mouseWorld本帧
 void drawSweepDebugOverlay() {
-    if (!g_sweepDebugOn.load(std::memory_order_relaxed)) return;
+    ensureSweepDebugEnv();
+    const bool showCpu = g_sweepDebugCpu.load(std::memory_order_relaxed);
+    const bool showGpu = g_sweepDebugGpu.load(std::memory_order_relaxed);
+    if (!showCpu && !showGpu) return;
     const double now = platformGetTime();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     static const char* kNames[2] = {"MAIN", "FS"};
@@ -1824,8 +1854,9 @@ void drawSweepDebugOverlay() {
             return (t < 0.5f) ? (1.5707963f * (1.0f - t * 2.0f))
                               : (-1.5707963f * (t - 0.5f) * 2.0f);
         };
+        // ===== CPU层(showCpu) =====
         // 1) 青: raw光标屏幕轨迹(1.5s渐隐)
-        {
+        if (showCpu) {
             ImVec2 prev{}; bool has = false;
             int start = (s.hN < 96) ? 0 : s.hHead;
             for (int i = 0; i < s.hN; i++) {
@@ -1839,7 +1870,7 @@ void drawSweepDebugOverlay() {
             }
         }
         // 2) 绿: CPU轨迹环(=上传uMouseTrail内容)逆映射回屏幕
-        {
+        if (showCpu) {
             ImVec2 pv{}; bool hp = false;
             for (int i = 0; i < 8; i++) {
                 const float* tr = s.ring[i];
@@ -1850,8 +1881,9 @@ void drawSweepDebugOverlay() {
                 if (tr[2] < 1.5f) { pv = cur; hp = true; } else hp = false;
             }
         }
+        // ===== GPU层(showGpu) =====
         // 3) 品红: 旧GPU判定链(y·ca旋转) — 全局+fam视角各一条
-        {
+        if (showGpu) {
             float vas[5]; int nv = 0;
             vas[nv++] = s.viewAngleGlobal;
             for (int i = 0; i < s.famViewN && nv < 5; i++) vas[nv++] = s.famViewAngle[i];
@@ -1869,7 +1901,7 @@ void drawSweepDebugOverlay() {
             }
         }
         // 4) 气球域: 白圈=渲染表观位(旋转+透视, 与VS同式) 橙圈=旧正交域
-        {
+        if (showGpu) {
             float f = 2.0f * std::max(s.worldH, s.rtH);
             float rtK = s.rtH / 1080.0f;
             for (int i = 0; i < s.balN; i++) {
@@ -1896,9 +1928,11 @@ void drawSweepDebugOverlay() {
                                IM_COL32(255, 150, 40, (int)(170 * A)), 0.0f, 24, 1.2f);
             }
         }
-        // 5) 红点=cursorRaw本帧  黄点=平滑mouseWorld本帧
-        dl->AddCircleFilled(toScr(s.rawX, s.rawY), 5.0f, IM_COL32(255, 60, 60, 240));
-        dl->AddCircleFilled(toScr(s.smX, s.smY), 4.0f, IM_COL32(255, 220, 40, 220));
+        // 5) 红点=cursorRaw本帧  黄点=平滑mouseWorld本帧 (CPU层)
+        if (showCpu) {
+            dl->AddCircleFilled(toScr(s.rawX, s.rawY), 5.0f, IM_COL32(255, 60, 60, 240));
+            dl->AddCircleFilled(toScr(s.smX, s.smY), 4.0f, IM_COL32(255, 220, 40, 220));
+        }
         // 6) HUD
         char fam[64] = "";
         for (int i = 0; i < s.famViewN && i < 4; i++)

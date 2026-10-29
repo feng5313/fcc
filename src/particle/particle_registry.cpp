@@ -3713,18 +3713,28 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         else out["diag"] = d;
         return true;
     }
-    // === #2503: 鼠标扫掠轨迹可视化对比(风主令#11682) ===
-    // sweep_debug {on:1/0}: 开=屏幕前景绘制 CPU轨迹环 vs GPU判定轨迹 vs
-    // 光标真值 + 气球渲染表观位(白圈)/旧正交命中域(橙圈)对照; 供快扫漏判
-    // 根因定位。atomic置位, 任意线程可调。
+    // === #2503: 鼠标扫掠轨迹可视化对比(风主令#11682/#11698) ===
+    // sweep_debug {on:0/1, cpu:0/1, gpu:0/1}: CPU/GPU轨迹分层独立开关
+    // (on=两者同置, 缺省字段不动)。等价Lua: fcc.env_set("particle.
+    // sweepDebug.cpu"/".gpu", true/false)。默认不显示。
     if (!strcmp(op, "sweep_debug")) {
-        bool on = args.value("on", 0) != 0;
-        g_sweepDebugOn.store(on, std::memory_order_relaxed);
+        bool cpu = g_sweepDebugCpu.load(std::memory_order_relaxed);
+        bool gpu = g_sweepDebugGpu.load(std::memory_order_relaxed);
+        if (args.contains("on")) {
+            bool on = args.value("on", 0) != 0;
+            cpu = on; gpu = on;
+        }
+        if (args.contains("cpu")) cpu = args.value("cpu", 0) != 0;
+        if (args.contains("gpu")) gpu = args.value("gpu", 0) != 0;
+        g_sweepDebugCpu.store(cpu, std::memory_order_relaxed);
+        g_sweepDebugGpu.store(gpu, std::memory_order_relaxed);
         out["ok"] = true;
-        out["on"] = on ? 1 : 0;
-        out["legend"] = "cyan=cursor truth, green=CPU ring, magenta=old "
-                        "y*ca trail, white=rendered pos(persp), "
-                        "orange=old ortho domain, red=raw, yellow=smooth";
+        out["cpu"] = cpu ? 1 : 0;
+        out["gpu"] = gpu ? 1 : 0;
+        out["env"] = {"particle.sweepDebug.cpu", "particle.sweepDebug.gpu"};
+        out["legend"] = "cpu: cyan=cursor truth, green=CPU ring(uMouseTrail), "
+                        "red=raw dot, yellow=smoothed | gpu: magenta=old y*ca "
+                        "trail, white=rendered pos(persp), orange=old ortho domain";
         return true;
     }
     // === #1964: 发射位置程序化切换 (通用API, E2E自动化) ===

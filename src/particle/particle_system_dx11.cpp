@@ -3322,17 +3322,23 @@ void ParticleSystem::update(float dt) {
                             ry >= env_.boundMinY - padPx &&
                             ry <= env_.boundMaxY + padPx;
             if (inBounds) {
-                // 帧内去重(同一帧多次update不重复记点) + 跳变断链
-                // (>220px/帧=瞬移/出域归来, 不连线防幻影扫段)
+                // 帧内去重(同一帧多次update不重复记点)。
+                // 链断条件(#2503真鼠标快扫漏判根因修复): 旧版跳变>220px/帧
+                // 即断链 — 硬甩光标15000px/s@60fps=250px/帧, 每帧断链→扫掠
+                // 段全灭只剩孤立点=快扫漏判严重。真实连续位移(任意速度)属于
+                // 合法扫掠, 不得断链; 仅两种情况断:
+                //   ① 时间间隙>0.25s(掉帧/出界停留/瞬移后归来 — 位置无连续性)
+                //   ② 跳变>2500px(绝对瞬移安全帽: 多屏切换/坐标钳跳变)
                 bool fresh = (nowT - sweepLastRecT_) > 0.002;
+                bool gap = sweepHadPrev_ && (nowT - sweepLastRecT_) > 0.25;
                 bool jump = sweepHadPrev_ &&
                             std::hypot((double)(rx - sweepLastX_),
-                                       (double)(ry - sweepLastY_)) > 220.0;
+                                       (double)(ry - sweepLastY_)) > 2500.0;
                 if (fresh) {
                     recX = rx;
                     recY = ry;
                     recorded = true;
-                    recChain = !sweepHadPrev_ || sweepLastMd_ || jump;
+                    recChain = !sweepHadPrev_ || sweepLastMd_ || gap || jump;
                 }
             }
         }
