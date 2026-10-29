@@ -20,7 +20,7 @@ RWStructuredBuffer<uint>     slotEpoch : register(u4);
 // ============================================================================
 // b0: Env 块(原std140 UBO, 字段顺序/数量逐字节一致, 全部float4数组)
 // 等价C++ struct:
-// struct alignas(16) EnvCB {            // 832B = 52 reg
+// struct alignas(16) EnvCB {            // 960B = 60 reg
 //     XMFLOAT4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
 //     XMFLOAT4 uCollision;              // +96
 //     XMFLOAT4 uCollision2;             // +112
@@ -36,6 +36,7 @@ RWStructuredBuffer<uint>     slotEpoch : register(u4);
 //     XMFLOAT4 uImgContent;             // +784
 //     XMFLOAT4 uScreenRT;               // +800
 //     XMFLOAT4 uGlobalWind;             // +816 (粒子面板风废除: xy等效向量 z全局湍流)
+//     XMFLOAT4 uMouseTrail[8];          // +832 (#2483 鼠标轨迹环, 见cbuffer注)
 // };
 // ============================================================================
 cbuffer Env : register(b0) {
@@ -55,6 +56,8 @@ cbuffer Env : register(b0) {
     float4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     float4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
     float4 uMouseRadiusScale; // x=鼠标吸引/驱离影响半径倍率 (主系统1.0, FS全屏2.0)
+                              // y=#2483鼠标在域标志(1=光标在画面/窗口内) —
+                              //   泡泡/气球鼠标破裂(b2b_pop)命中门控
     float4 uViewScale2; // x=viewScaleY(RT高比例) — RT宽高量化/封顶异步跳变时
                          // y分量须按高比跟随(y用宽比会累计纵向漂移)
     float4 uImgContent; // 内容域矩形(居中世界系: min.xy+size.zw, px) —
@@ -69,6 +72,10 @@ cbuffer Env : register(b0) {
                          // 消除VS screenScale与格距解耦漂移)。std140尾部追加。
     float4 uGlobalWind; // 全局风(粒子面板风废除): xy=等效向量(微风+声浪换算,
                          // X右Y上; 纸折态等形态学消费), z=全局湍流0~2(微风面板)
+    // #2483 鼠标轨迹环(泡泡/气球b2b_pop连续轨迹判定): CPU主系统每帧从统一采样层
+    // mousesample(水波同源,不二次平滑)记点 — xy=与uMouse.xy同域世界px,
+    // z=有效(mouseInside), w=age秒。整槽0=无轨迹(仅主系统写入; FS/无鼠标端恒零)。
+    float4 uMouseTrail[8];
 };
 // per-emitter 风 (粒子面板风已废除)
 // windEnv.xy=外部系统注入风(天气云风/RPC; 普通粒子恒0), .z=全局湍流,
@@ -86,6 +93,14 @@ RWStructuredBuffer<EmitterGPU> emitters : register(u3);   // GL binding=3 Emitte
 //   / 2 fallB(swayHz,glide,dragMul,massMul) / 3 user(lua自由通道)
 //   — 默认=硬编码观感; 256变体×4vec4/类型
 RWStructuredBuffer<float4> varParams : register(u5);
+// #2483 点到线段最近点向量(2D) — b2b_pop鼠标轨迹连续判定用(水波dropSeg
+// 点到线段SDF的CS同款几何): |返回值|<域半径 ⟺ 线段与圆域相交, 无采样死角
+float2 segClosestPp(float2 p, float2 a, float2 b){
+    float2 ab = b - a;
+    float t = dot(p - a, ab) / max(dot(ab, ab), 1e-9);
+    t = clamp(t, 0.0, 1.0);
+    return p - (a + ab * t);
+}
 // ============================================================================
 // b1: 每shader松散uniform参数块 (原GLSL全部松散uniform并入; 收录本文件与
 // decl_env_water.glsl两处声明; 按16字节对齐手工布局, int数组4个/reg打包为int4)

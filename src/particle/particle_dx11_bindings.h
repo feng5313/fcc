@@ -222,8 +222,11 @@ struct alignas(16) EnvParams {
     F4 uScreenRT;            // +800 (RT宽, RT高, 0, 0)
     F4 uGlobalWind;          // +816 全局风(粒子面板风废除): xy=等效向量
                              //      (微风+声浪换算, X右Y上), z=全局湍流0~2
+    F4 uMouseTrail[8];       // +832 #2483 鼠标轨迹环(泡泡/气球b2b_pop连续轨迹):
+                             //      xy=同uMouse域px z=有效(mouseInside) w=age秒;
+                             //      主系统每帧从mousesample统一层记点, FS/无鼠标恒零
 };
-static_assert(sizeof(EnvParams) == 832, "Env=52×float4(+uGlobalWind 尾部追加)");
+static_assert(sizeof(EnvParams) == 960, "Env=60×float4(+uGlobalWind/uMouseTrail尾部追加)");
 
 // ----------------------------------------------------------------------------
 // b1 — 每 shader 松散 uniform 参数块 (规范§2C; 布局=反射实测)
