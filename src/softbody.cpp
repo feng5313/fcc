@@ -39,6 +39,12 @@
 
 SoftBodyDeformer g_softbody;
 
+// g_softbody 跨线程数据互斥(声明/锁序约定见 softbody.h)。持锁方: ①lua worker
+// 线程(plugins host physics cb); ②异步rebuild线程(s_rebuildMutex内层拿此锁
+// move, 锁序 s_rebuildMutex→g_sbDataMutex); ③主线程(方法内持锁, pool任务由
+// 调用者锁覆盖—池worker fn不碰锁)。方法进入即持锁(递归), 同线程重入安全。
+std::recursive_mutex g_sbDataMutex;
+
 // 供 --cpu 证据叠加层读取 (定义在文件后部 getter)
 static std::atomic<float> s_lastCpuPhysMs{0};
 static std::atomic<float> s_lastCpuBakeMs{0};
@@ -615,6 +621,7 @@ void SoftBodyDeformer::computeDomeZ() {
 //      效果: 中心区域纹理被放大 → 凸起视觉
 // ============================================================================
 void SoftBodyDeformer::computeRenderVertices() {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // lua cb/reset并发安全
   float *vb = vertexBuffer.data();
   float invScale = 1.0f / g_config.sbScale;
   float domeHeight = g_config.sbDomeHeight;
@@ -2072,6 +2079,9 @@ void SoftBodyDeformer::projectBindRegionsRigid() {
 // ============================================================================
 void SoftBodyDeformer::update(float frameDt, float imageVelX, float imageVelY,
                               float mouseU, float mouseV) {
+  // 跨线程互斥: lua worker(plugins cb)/异步rebuild线程与本方法并发竞争
+  // (VM崩溃风暴根修—池worker读particles时被并发move/写)。池任务由本锁覆盖。
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
   if (!active || meshDiv < 2) {
     initFlatMesh();
     return;
@@ -2380,6 +2390,7 @@ unsigned getCpuSoftBodyWorkerCount() {
 }
 
 void SoftBodyDeformer::poke(float normU, float normV, float strength) {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // lua cb并发安全
   if (!active || strength <= 0)
     return;
   float force = g_config.sbPokeStrength * g_config.forceFactor * strength;
@@ -2426,6 +2437,7 @@ void SoftBodyDeformer::poke(float normU, float normV, float strength) {
 // 模拟从屏幕背后戳入 → 质点从点击点向四周散开 → 局部凸起
 // ============================================================================
 void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // 主线程交互与lua cb并发
   if (!active || impulse <= 0)
     return;
 
@@ -2494,6 +2506,7 @@ void SoftBodyDeformer::pokeDepth(float normU, float normV, float impulse) {
 // 返回质点索引, -1=未找到
 // ============================================================================
 int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // 主线程与lua cb并发
   if (!active)
     return -1;
   // 混合模式: 判断点击位置在曲线内还是曲线外
@@ -2540,6 +2553,7 @@ int SoftBodyDeformer::grabNearest(float normU, float normV, float maxRadius) {
 // 与GPU drag一致: pin半径=2-3网格单元, 不再对整个dragRadius施加刚性位移
 // ============================================================================
 void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // 主线程与lua cb并发
   if (draggedIdx < 0 || draggedIdx >= (int)particles.size()) {
     draggedIdx = -1;
     return;
@@ -2670,12 +2684,16 @@ void SoftBodyDeformer::dragGrabbed(float normU, float normV) {
 // ============================================================================
 // releaseGrabbed — 释放被拖拽的质点
 // ============================================================================
-void SoftBodyDeformer::releaseGrabbed() { draggedIdx = -1; }
+void SoftBodyDeformer::releaseGrabbed() {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // 主线程与lua cb并发
+  draggedIdx = -1;
+}
 
 // ============================================================================
 // reset
 // ============================================================================
 void SoftBodyDeformer::reset() {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // lua cb_physics_reset(lua worker线程)
   for (int idx : activeIndices) {
     auto &p = particles[idx];
     p.px = p.restX;
@@ -2690,6 +2708,7 @@ void SoftBodyDeformer::reset() {
 // clear
 // ============================================================================
 void SoftBodyDeformer::clear() {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // s_rebuildMutex持有者内调用序:s_rebuild→sb
   curves.clear();
   bindCurves.clear();
   constraints.clear();
@@ -2832,6 +2851,7 @@ void SoftBodyDeformer::resolveCollisions() {
 // maxDisplacement — 最大物理位移(米)
 // ============================================================================
 float SoftBodyDeformer::maxDisplacement() const {
+  std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex); // lua cb(lua worker)读particles
   float maxD = 0;
   for (int idx : activeIndices) {
     const auto &p = particles[idx];

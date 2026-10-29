@@ -408,6 +408,8 @@ bool prepareFirstFramePhysics() {
 // ============================================================================
 #ifdef FCC_USE_DX11
 static void uploadToGPU() {
+  // 读全容器→入口持sb(调用点均持s_rebuildMutex: 消费者段/安全网 — 锁序 ✓)
+  std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
   if (s_forceCPU)
     return;
   if (!s_useGPU.load(std::memory_order_acquire) || !g_softbody.active)
@@ -523,8 +525,11 @@ bool checkSoftBodyRebuild() {
     if (aq::fastRenderBypass() && !s_alwaysClothes) {
       if (!s_fastCleared) {
         s_fastCleared = true;
-        g_softbody.clear();
-        g_softbody.active = false;
+        { // 容器写与异步move/lua worker互斥(单sb锁, 无嵌套)
+          std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
+          g_softbody.clear();
+          g_softbody.active = false;
+        }
         s_gpuActive = false;
         if (render::g_backend)
           render::g_backend->setDeformBuffer(nullptr, 0);
@@ -540,8 +545,11 @@ bool checkSoftBodyRebuild() {
     if (aq::effectsDisabled()) {
       if (!s_fxOffCleared) {
         s_fxOffCleared = true;
-        g_softbody.clear();
-        g_softbody.active = false;
+        { // 容器写与异步move/lua worker互斥(单sb锁, 无嵌套)
+          std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
+          g_softbody.clear();
+          g_softbody.active = false;
+        }
         s_gpuActive = false;
         if (render::g_backend)
           render::g_backend->setDeformBuffer(nullptr, 0);
@@ -944,7 +952,10 @@ bool checkSoftBodyRebuild() {
 
         std::lock_guard<std::mutex> lk(s_rebuildMutex);
         if (gen == s_rebuildGen.load(std::memory_order_acquire)) {
-          g_softbody = std::move(local);
+          { // move赋值析构旧容器 — 与 lua worker cb/主线程读段互斥(锁序: s_rebuild→sb)
+            std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
+            g_softbody = std::move(local);
+          }
           s_rebuildResultReady.store(true, std::memory_order_release);
         } else {
           dbgPrint("[物理rebuild] 丢弃过期%s结果 gen=%llu cur=%llu\n",
@@ -965,6 +976,8 @@ bool checkSoftBodyRebuild() {
   // needRebuild=true 时丢弃竞态完成的旧结果（参数已过时）
   if (s_rebuildResultReady.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
+    // 锁序铁律 s_rebuild→sb: 段内读 vertexBuffer/调uploadToGPU(入口重入)
+    std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
     if (!s_rebuildResultReady.load(std::memory_order_relaxed)) {
       // 已被其他路径处理
     } else if (needRebuild) {
@@ -1272,6 +1285,8 @@ void updateSoftBody(float dt) {
       if (render::g_backend && g_mesh != render::INVALID_MESH &&
           g_softbody.vertexCount > 0) {
         render::g_backend->setDeformBuffer(nullptr, 0);
+        // vertexBuffer裸读 — 与异步move/lua worker(cb_reset→computeRenderVertices)互斥
+        std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
         render::g_backend->updateMeshVertices(
             g_mesh, g_softbody.vertexBuffer.data(), g_softbody.vertexCount);
       }
@@ -1283,6 +1298,8 @@ void updateSoftBody(float dt) {
 
   if (hasCurves || g_softbody.active) {
 #ifdef FCC_USE_DX11
+    // GPU参数段容器读+stepPhysics: 与异步move/lua worker互斥(本段无其他锁, 单sb安全)
+    std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
     // 仅当当前画面仍等待本次hybrid异步结果时跳过物理。
     // 切到纯布料后即使旧hybrid线程还在算scratch，也不再阻塞晃动。
     if (s_awaitingAsyncRebuild)

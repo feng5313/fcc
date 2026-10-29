@@ -2539,6 +2539,8 @@ static void cb_physics_set_params(float gravity, float mass, float damping,
 }
 static int cb_physics_get_mesh_divisions() {
     extern SoftBodyDeformer g_softbody;
+    extern std::recursive_mutex g_sbDataMutex; // lua worker线程API, 与主线程update互斥
+    std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
     return g_softbody.physDiv;
 }
 static bool cb_physics_has_curves() {
@@ -2550,12 +2552,23 @@ static bool cb_physics_has_airwave_settings() {
 }
 static int cb_physics_get_particle_count() {
     extern SoftBodyDeformer g_softbody;
+    extern std::recursive_mutex g_sbDataMutex; // lua worker线程API, 与主线程update互斥
+    std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
     return g_softbody.particleCount;
 }
 static const float* cb_physics_get_positions() {
     extern SoftBodyDeformer g_softbody;
+    extern std::recursive_mutex g_sbDataMutex;
+    // lua worker线程调用: 原样返回内部裸指针会在锁外被lua memcpy(VM崩溃风暴
+    // 根修) — 改锁内快照(static缓冲仅本函数单线程访问=lua worker独占)。
+    // memcpy from &particles[0].px — 逐字节保持原语义(含SBParticle stride怪癖)。
+    static std::vector<float> snap;
+    std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
     if (g_softbody.particles.empty()) return nullptr;
-    return &g_softbody.particles[0].px;
+    size_t bytes = g_softbody.particles.size() * 2 * sizeof(float);
+    snap.resize(bytes / sizeof(float));
+    memcpy(snap.data(), &g_softbody.particles[0].px, bytes); // 源区间⊂storage(size≥bytes) ✓
+    return snap.data();
 }
 static const float* cb_physics_get_velocities() {
     // Velocities are computed from Verlet: v = (pos - prev) / dt
@@ -2564,6 +2577,8 @@ static const float* cb_physics_get_velocities() {
 }
 static void cb_physics_apply_force(int idx, float fx, float fy) {
     extern SoftBodyDeformer g_softbody;
+    extern std::recursive_mutex g_sbDataMutex; // lua worker线程API, 与主线程update互斥
+    std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
     if (idx < 0 || idx >= (int)g_softbody.particles.size()) return;
     // Approximate: apply as position offset scaled by inverse mass
     auto& p = g_softbody.particles[idx];
@@ -2572,6 +2587,8 @@ static void cb_physics_apply_force(int idx, float fx, float fy) {
 }
 static void cb_physics_apply_impulse(int idx, float ix, float iy) {
     extern SoftBodyDeformer g_softbody;
+    extern std::recursive_mutex g_sbDataMutex; // lua worker线程API, 与主线程update互斥
+    std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
     if (idx < 0 || idx >= (int)g_softbody.particles.size()) return;
     auto& p = g_softbody.particles[idx];
     // Apply impulse as position change (Verlet integration)
@@ -4326,8 +4343,13 @@ bool PluginHost::hasCustomPhysics() const {
 }
 
 bool PluginHost::customPhysicsStep(double curTime, float dt) {
-    if (!hasCustomPhysics()) return false;
+    if (!hasCustomPhysics()) return false; // 当前无注册者=恒false路径
     extern SoftBodyDeformer g_softbody;
+    // positions=内部裸指针交给插件回调 — 本函数只从主线程调用(main_dx11物理步),
+    // 与 lua worker physics cb/异步rebuild move 竞争 g_softbody。锁序铁律
+    // (softbody.h): s_rebuildMutex→sb; 主线程单拿sb无嵌套。回调内禁止拿任何其他锁。
+    extern std::recursive_mutex g_sbDataMutex;
+    std::lock_guard<std::recursive_mutex> lk(g_sbDataMutex);
     float* positions = g_softbody.particles.empty() ? nullptr : &g_softbody.particles[0].px;
     float* velocities = nullptr;  // Velocities computed implicitly in Verlet
     return m_physicsFuncs->custom_step(curTime, dt, positions, velocities,

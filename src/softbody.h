@@ -21,6 +21,7 @@
 #include "imgui.h"
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 // ---- 曲线区域信息 ----
@@ -198,5 +199,12 @@ struct SoftBodyDeformer {
 };
 
 extern SoftBodyDeformer g_softbody;
+
+// g_softbody 跨线程数据互斥 — lua worker(host physics cb)/异步rebuild线程/
+// 主线程(update/clear/move应用点)共享。锁序铁律: s_rebuildMutex → g_sbDataMutex
+// 单向不得反向。SoftBodyDeformer 方法(update/poke/reset/clear等)内已持锁(递归);
+// 直接访问 particles/constraints/vertexBuffer 容器的调用点必须自行持锁；
+// 返回内部裸指针的API(get_positions)必须锁内快照拷贝，禁止裸指针出锁。
+extern std::recursive_mutex g_sbDataMutex;
 
 bool pointInPolygon(float x, float y, const std::vector<ImVec2> &polygon);
