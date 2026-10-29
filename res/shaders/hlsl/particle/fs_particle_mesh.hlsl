@@ -1279,7 +1279,10 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
   #include "type/fs_type2_family.hlsl"  // 气球家族 (#2432): type2 v6-8 材质分支
   #include "type/fs_type17_bubble.hlsl" // 泡泡 (#2432): type17 薄膜干涉虹彩
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){float4 aa=uAtlasUVs[vTexIdx];uv=lerp(aa.xy,aa.zw,uv);}
-  float4 tc=uTextureAtlas.Sample(s0, float3(uv, (vTexIdx>=0&&vTexIdx<uAtlasCount)?(float)uAtlasPages[vTexIdx]:0.0));
+  // #2515: 显式mip0采样(GL源texture()=无mip链level0语义, 64c56ed88已定atlas
+  // 单层mip) — 隐式LOD在部分驱动(WARP)对单mip纹理行为不=level0, 1x1纯色槽
+  // (查看器/导入模型无贴图材质组)落异常级=灰黑; 显式钉lod零语义漂移且全驱动一致
+  float4 tc=uTextureAtlas.SampleLevel(s0, float3(uv, (vTexIdx>=0&&vTexIdx<uAtlasCount)?(float)uAtlasPages[vTexIdx]:0.0), 0.0);
   float a=tc.a*vColor.a*endFade*atmosW;
    // 纸片深度pass cutout — 不透明材质(a≥0.5)写深度硬遮挡(顺序无关,
    // 防深折V形粒子间bitonic排序翻转闪烁); 淡入淡出/半透明片元不写深度
@@ -1318,7 +1321,7 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     // 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
     // 否则会被光照赋值覆盖=注入无效
    // @LUA_INJECT:fs_paper_color
-   // 透明discard在注入后: 注入可覆写a(粒子alpha全权, tc.a仅质感)
+    // 透明discard在注入后: 注入可覆写a(粒子alpha全权, tc.a仅质感)
    if(uPaperDepthPass==2){
        // 贴图像素 alpha=0 仍带 RGB（毛片蒙版）。丢掉它们会在壳体上挖洞，内腔露出。
        a=1.0;
