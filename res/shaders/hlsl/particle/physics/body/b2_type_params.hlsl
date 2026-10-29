@@ -127,6 +127,19 @@
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
         else if(svSp4 == 8u)  baseMass = 3.0;   // 流星: 致密陨石 正质量下坠
     }
+    // 光影(sv0)+发射位置=固定位置 → 钉住的点光源(#11605风主令): 效果是光照,
+    // 固定位置时必须固定不动 — 重力/微风/声浪/湍流/像素碰撞一律不得移动它,
+    // 只保留视图缩放平移与发射器位移(b4尾部)。判据: 属主发射器确为流光
+    // (typeParams.x=CPU写的emitter类型)且模式=固定位置(CPU对Spark把
+    // emitPositionMode转发到emitShift.w, VS同源); 排除昆虫星尘(借slot42但归属他发射器)
+    bool sparkPin4 = false;
+    if(type==4u && svSp4 == 0u){
+        int emIdP4 = int(p.extra.y);
+        if(emIdP4 >= 0 && emIdP4 < uEmitterWindCount
+           && abs(emitters[emIdP4].typeParams.x - 4.0) < 0.5
+           && abs(emitters[emIdP4].emitShift.w - 4.0) < 0.5)
+            sparkPin4 = true;
+    }
     // #2475 蒲公英家族(type2)不按变体强制质量分化 — 完全信任CPU uTypeMass
     // (与t8雪雹同模式; 面板质量滑条per-slot传递, 全家族统一默认0.03极轻缓降
     //  (#2475风主令, getDefaultMass单一来源; 变体不再分化质量), 用户可调:
@@ -302,6 +315,11 @@
     // 修改后由b3/b4消费(重力/风/阻力/速度直改)。钉住粒子不经b2(注入不生效)。
     // @LUA_INJECT:cs_mesh_physics
 
+
+    // 光影(sv0)固定位置=钉住的点光源(#11605): 重力/风感度/湍流/速度系数(时间
+    // 尺度)全归零 — b3力项与b4积分随之冻结, c1旋转按sparkSpdMul=0冻结;
+    // 视图缩放平移+发射器位移(b4尾部)不受影响 → 光心钉死在图片固定位置
+    if(sparkPin4){ gravity = 0.0; windFactor = 0.0; turbFactor = 0.0; sparkSpdMul = 0.0; }
     float speed=length(vel);
     float3 velDir=speed>0.01?vel/speed:float3(0.0,-1.0,0.0);
 

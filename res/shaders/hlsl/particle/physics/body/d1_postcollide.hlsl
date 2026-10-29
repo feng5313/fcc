@@ -18,7 +18,8 @@
     // per-type 独立开关: uTypePixelCollision[type/4][type%4] > 0.5
     int ti = int(min(type, 16u));
     float pixelCollisionEnabled = uTypePixelCollision[ti/4][ti%4];
-    if(pixelCollisionEnabled > 0.5 && type!=13u) {
+    // 光影(sv0)固定位置钉住(#11605): 碰撞会推pos/vel — 位置冻结粒子不参与
+    if(pixelCollisionEnabled > 0.5 && type!=13u && !sparkPin4) {
         float2 screenUV = (pos.xy / float2(uCollision.w, uCollision2.x)) + 0.5;
         screenUV.y = 1.0 - screenUV.y;
         if(screenUV.x>=0.02 && screenUV.x<=0.98 && screenUV.y>=0.02 && screenUV.y<=0.98) {

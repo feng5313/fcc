@@ -44,4 +44,9 @@ if(pt==4u){
         if (spdK < 0.1) spdK = 0.0;
         vel *= spdK;
     }
+    // 光影(sv0)+发射位置=固定位置 → 钉住的点光源(#11605): 出生零速,
+    // 与物理CS sparkPin4同源判据(CPU对Spark把emitPositionMode转发到
+    // emitShift.w) — 存储状态不留速度, 光心钉死在发射点
+    if (variant == 0u && abs(e.emitShift.w - 4.0) < 0.5)
+        vel = float3(0.0, 0.0, 0.0);
 }
