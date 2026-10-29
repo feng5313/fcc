@@ -107,18 +107,22 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
     ptex::PerlinNoise2D pn(seed);
 
     if (kind == 0) {
-        // ---- 普通气球: 圆润泪滴旋转体 (顶部球冠饱满, 底部缓收成颈+结) ----
+        // ---- 普通气球: 圆润泪滴旋转体 (顶部球冠饱满, 底部收口颈+结勒颈) ----
         const int LAT = 24, LON = 22;   // 纬段/经段
         float baseY = 0.30f;            // 球心Y(整体上, 底部留收口+绳空间)
+        // 结环参数先行(#2506): 颈半径=环内径+0.002穿插 → 环精确勒住收口颈, 绳穿颈孔
+        const float kS = 0.82f;
+        float Rk = 0.055f * kS, rk = 0.020f * kS, inner = Rk - rk;
+        float neck = (inner + 0.002f) / 0.52f;          // profR域颈半径
         auto profR = [&](float s) -> float {
-            // s∈[0,1] 0=顶 1=底; 圆润球顶 + 底部缓收 + 颈口
+            // s∈[0,1] 0=顶 1=底; 圆润球顶 + 底部缓收 + 收口颈(不闭死, 真实气球孔)
             float r = sinf(PI * powf(s, 0.72f));
             r = powf(r, 0.82f);                     // 饱满球冠
             if (s > 0.86f) {                        // 收口颈
                 float k = (s - 0.86f) / 0.14f;
                 r *= (1.0f - k * k * 0.72f);
             }
-            return r;
+            return r > neck ? r : neck;
         };
         uint32_t vbase = (uint32_t)m.vertices.size();
         for (int j = 0; j <= LAT; j++) {
@@ -141,22 +145,22 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
             pushTri(m.indices, a + 1, a + (LON + 1), a + (LON + 1) + 1);
         }
         recalcNormals(m);
-        // 结环精确套颈(#2506): 数值搜索球面半径==环内径(R-r)处,
-        // 环下压半管 → 环顶嵌颈根球面, 环底包住球尖, 绳顶插环管内
-        const float kS = 0.82f;
-        float Rk = 0.055f * kS, rk = 0.020f * kS, inner = Rk - rk;
-        float sHit = 1.0f;
+        // 环勒颈段中部(#2506): 数值搜索颈顶(轮廓==颈半径)→cy=颈段中点-0.004,
+        // 颈(半径inner+0.002)穿环孔穿插贴合, 绳顶插在颈孔/环孔内
+        float sNeck = 1.0f;
         for (int k = 1; k <= 400; k++) {
             float s = 0.86f + 0.14f * k / 400.0f;
             float rr = profR(s) * 0.52f;
-            if (rr <= inner) {
+            if (rr <= inner + 0.0025f) {              // 颈生效处(clamp后min=inner+0.002)
                 float s0 = 0.86f + 0.14f * (k - 1) / 400.0f;
                 float r0 = profR(s0) * 0.52f;
-                sHit = s0 + (s - s0) * (r0 - inner) / (r0 - rr);
+                sNeck = s0 + (s - s0) * (r0 - inner - 0.0025f) / (r0 - rr);
                 break;
             }
         }
-        float knotY = baseY + (0.5f - sHit) * 1.16f - 0.012f;
+        float yNeckTop = baseY + (0.5f - sNeck) * 1.16f;
+        float yTip = baseY - 0.58f;                    // 收口孔底沿
+        float knotY = (yNeckTop + yTip) * 0.5f - 0.004f;
         balloonKnot(m, knotY, kS, pn);
         balloonString(m, 0.0f, knotY - 0.011f, 0.36f, 0.05f, pn, 1.3f);
     } else if (kind == 1 || kind == 2) {
