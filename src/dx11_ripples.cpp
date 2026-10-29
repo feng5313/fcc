@@ -395,44 +395,36 @@ static constexpr float kMoveStrength = 0.14f;  // hover=点击同强度 (风主�
                                                // 白带已由雨沫门槛0.16根治, 波谷不触发白沫)
 static constexpr float kClickStrength = 0.14f;
 
-// ── #2429 低特效: 波源节流 + 闲置旁路 + 区域化仿真 ──
+// ── #2429/#2501 低特效: 活跃波登记表 + 闲置旁路 (纯成本杠杆) ──
+// #2501 风主令(#11666): 低档观感必须=原有管线原样 (原分辨率 + 原波源参数/密度,
+// 折射扭曲/高光齐全), 唯一差别 = 不跑风微波(衍射/干涉)层 (main_dx11 清零).
+// 故撤销 #2419/#2429 给低档加的"改观感"手段: 波池准入/配额/随机丢源/
+// move 4Hz 节流/环境波 r×1.8·str×2.0 放大/海洋对齐子步上限3 — 全部回归原样.
+// 保留不动观感的成本项: 活跃波 union scissor、mask bbox 区域化 capture/render、
+// 执行帧上限、闲置旁路、3 秒强制衰减(#11451 风主令).
 struct LowWave {                     // 活跃波圆 (高度场域空间)
     double t;                        // 注入时刻
     float hu, hv, r0;                // 域中心 / 初始σ(texel); hu<0=注入帧待填
-    bool interact;                   // 交互波(move/click) — 准入优先级标记
+    bool interact;                   // 交互波(move/click) — 诊断标记
 };
 bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
-double s_lowLastMoveT = 0.0;     // 上次 move 注入 (4Hz 基准)
-LowWave s_lowPool[32];           // 3s 窗口活跃波环形池
-int s_lowPoolHead = 0, s_lowPoolN = 0;
+// 时序登记表 (仅供仿真区 union; 仅按时龄驱逐, 无准入/无降密) —
+// 雨雹满密度(~72/s)×窗口 ≈ 数百条, 预留容量防逐帧 realloc
+std::vector<LowWave> s_lowWaves;
 bool s_lowIdle = false;          // 闲置旁路中
 bool s_lowHadInject = false;     // 启动以来有过注入
-static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz)
-static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命
+static constexpr double kLowPoolWindow = 3.0;    // 登记表窗口 = 波寿命
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
-// #2429续3 风主令: 环境波(雨/雹/声场)配额 — 池32中留4个鼠标波余量
-static constexpr int kLowEnvQuota = 28;
-// #2429续5 风主令(#间歇性): FIFO+满拒把入池聚簇 — 同批注入→同批到期→
-// 批量腾位补新 = 3s 呼吸振荡 (实测 ok=3↔28, 视觉上雨雹波一阵有一阵没有)。
-// 破解: 配额满时按 p=池吞吐上限/到达速率 概率准入(驱逐最老环境波补位),
-// Poisson 化到达使驱逐/补入均匀; 到达速率 EMA α=0.05 (~池周期收敛)
-static double s_envArrRate = -1.0, s_envArrLast = 0.0;
-static uint32_t s_envRng = 0x9E3779B9u;   // LCG (确定性序列即可, 均匀性够)
-// 环形池删除最老环境波 (保持 FIFO 顺序: [head..idx] 后移一格, head 前进)
-static void lowEvictOldestEnv() {
-    for (int i = 0; i < s_lowPoolN; i++) {
-        int idx = (s_lowPoolHead + i) % 32;
-        if (s_lowPool[idx].interact) continue;
-        for (int j = i; j > 0; j--) {
-            int d = (s_lowPoolHead + j) % 32, src = (s_lowPoolHead + j - 1) % 32;
-            s_lowPool[d] = s_lowPool[src];
-        }
-        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
-        s_lowPoolN--;
-        return;
-    }
+static constexpr size_t kLowWavesCap = 4096;      // 防御上限(远超实际到达率×窗口)
+
+// 时序队列 → 队首按窗口时龄驱逐 (调用点: 登记前/union 计算/清场)
+static void lowPrune() {
+    const double nowW = platformGetTime();
+    size_t i = 0;
+    while (i < s_lowWaves.size() && nowW - s_lowWaves[i].t > kLowPoolWindow) i++;
+    if (i) s_lowWaves.erase(s_lowWaves.begin(), s_lowWaves.begin() + (ptrdiff_t)i);
 }
 
 
@@ -892,66 +884,20 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     if (dw < 1.0f || dh < 1.0f) return;
     if (iu0 < 0.0f || iu0 > 1.0f || iv0 < 0.0f || iv0 > 1.0f) return;
     if (iu1 < 0.0f || iu1 > 1.0f || iv1 < 0.0f || iv1 > 1.0f) return;
-    // 低特效波源节流: move 4Hz; 环境(雨/雹/声场)不设频率节流 —
-    // 波池32上限×3s寿命自然限流(稳态≈10/s, 公平丢弃不聚簇);
-    // 额外10Hz节流会把冰雹波密度砍到14%(72/s→10/s, #10268密度×3风主令)
+    // #2501 风主令(#11666): 低档波源与高档同源原样 — 不节流/不降密/不放大参数,
+    // 仅登记活跃波圆 (供仿真区 union + 闲置判定). 低档唯一差异 = 不跑风微波
+    // (衍射/干涉)层 (main_dx11 低档清零); 成本项只保留无观感影响的杠杆.
     int slotL = -1;
     if (s_lowMode) {
-        const double nowL = platformGetTime();
-        // 交互波(move/click): 用户操作优先 — 满池时挤掉最老环境波
-        // (#2429续3 风主令: 冰雹10.5/s×3s=31.5曾占满池, 鼠标波全丢;
-        //  环境波配额28, 池32恒留4个鼠标波余量)
         const bool isInteract = kind && (kind[0] == 'm' || kind[0] == 'c');
-        if (kind && kind[0] == 'm' && kind[1] == 'o') {          // "move"
-            if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
-            s_lowLastMoveT = nowL;
+        lowPrune();
+        if (s_lowWaves.capacity() < 512) s_lowWaves.reserve(512);
+        if (s_lowWaves.size() < kLowWavesCap) {
+            s_lowWaves.push_back({platformGetTime(), -1.0f, -1.0f, 0.0f, isInteract});
+            slotL = (int)s_lowWaves.size() - 1;
         }
-        while (s_lowPoolN > 0 &&
-               nowL - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
-            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
-            s_lowPoolN--;
-        }
-        if (!isInteract) {
-            // 到达速率估计: 环境请求全统计 (EMA), 满配额时的随机准入用
-            if (s_envArrLast > 0.0 && nowL > s_envArrLast) {
-                double inst = 1.0 / (nowL - s_envArrLast);
-                if (inst < 2000.0)
-                    s_envArrRate = (s_envArrRate < 0.0) ? inst
-                                                        : s_envArrRate * 0.95 + inst * 0.05;
-            }
-            s_envArrLast = nowL;
-            int envIn = 0;
-            for (int i = 0; i < s_lowPoolN; i++)
-                if (!s_lowPool[(s_lowPoolHead + i) % 32].interact) envIn++;
-            if (envIn >= kLowEnvQuota) {   // 配额满: 随机准入破锁相 (#2429续5)
-                const double target = (double)kLowEnvQuota / kLowPoolWindow;  // ≈9.3/s
-                double pAcc = (s_envArrRate > target && s_envArrRate > 0.0)
-                                  ? target / s_envArrRate : 1.0;
-                if (pAcc > 1.0) pAcc = 1.0;
-                s_envRng = s_envRng * 1664525u + 1013904223u;
-                double r = (double)((s_envRng >> 8) & 0xFFFFFFu) / 16777216.0;
-                if (r >= pAcc) return;   // 抽样拒绝 → 到达被均匀稀释, 不再批进批出
-                lowEvictOldestEnv();   // 准入腾位: 驱逐最老环境波 (4余量给鼠标)
-            }
-        } else if (s_lowPoolN >= 32) {
-            // 交互波: 满池(仅当环境28+交互4)挤掉最老 — head 即最老
-            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
-            s_lowPoolN--;
-        }
-        slotL = (s_lowPoolHead + s_lowPoolN) % 32;
-        s_lowPool[slotL].t = nowL;
-        s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
-        s_lowPool[slotL].interact = isInteract;
-        s_lowPoolN++;
-        s_lowLastInjectT = nowL;
+        s_lowLastInjectT = platformGetTime();
         s_lowHadInject = true;
-        // #2429续3: 低档环境波(雨/雹/声场)半径×1.8+强度×2.0 — 1:1全分辨率
-        // 下原尺度波环过细过淡 ("十分细小"; 3s衰减后更弱); 交互波不动
-        // (已是雹的4.4×大)。×2线性区安全(0.13→0.26≪1, 非斑马纹非线性boost)
-        if (quiet) {
-            radiusPx *= 1.8f;
-            strength *= 2.0f;
-        }
     }
     const float iu = 0.5f * (iu0 + iu1);
     const float iv = 0.5f * (iv0 + iv1);
@@ -1035,8 +981,8 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // #2429 低特效波圆登记 (域中心/σ texel) — psUpdate scissor 依据;
     // 线段波 r0=σ+半弦长 (圆覆盖两端); 跨缝(segEnd 出界)只按 dropUV 圆
     if (slotL >= 0) {
-        s_lowPool[slotL].hu = cb.dropUV[0];
-        s_lowPool[slotL].hv = cb.dropUV[1];
+        s_lowWaves[slotL].hu = cb.dropUV[0];
+        s_lowWaves[slotL].hv = cb.dropUV[1];
         float r0 = radiusUV * (float)s_res;
         if (cb.segEnd[0] >= 0.0f && cb.segEnd[0] < 1.0f &&
             cb.segEnd[1] >= 0.0f && cb.segEnd[1] < 1.0f) {
@@ -1045,7 +991,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             const float halfSeg = 0.5f * sqrtf(sdx * sdx + sdy * sdy);
             if (halfSeg > r0) r0 = halfSeg;
         }
-        s_lowPool[slotL].r0 = (std::max)(r0, 2.0f);
+        s_lowWaves[slotL].r0 = (std::max)(r0, 2.0f);
     }
     // psDrop 区域化: stamp 覆盖 bbox (低特效且不出界时; 否则全幅原语义)
     D3D11_RECT scDrop = {};
@@ -1115,16 +1061,12 @@ float dampToHeightDamp(float damp) {
 // 跨域缝/越界的波 → 保守全屏矩形 (回卷使局部 bbox 不成立)。
 static bool lowWaveUnion(D3D11_RECT* out) {
     const double nowW = platformGetTime();
-    while (s_lowPoolN > 0 && nowW - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
-        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
-        s_lowPoolN--;
-    }
-    if (s_lowPoolN <= 0) return false;
+    lowPrune();
+    if (s_lowWaves.empty()) return false;
     const float resf = (float)s_res;
     int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
     bool cross = false;
-    for (int i = 0; i < s_lowPoolN; i++) {
-        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 32];
+    for (const auto& w : s_lowWaves) {
         if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
         double age = nowW - w.t;
         if (age < 0.0) age = 0.0;
@@ -1708,7 +1650,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         // #2429续2: 波池非空=有波在寿命期内显示中, 物理上不允许清场
         // (冰雹4.2/s÷30Hz消费≈87%执行帧队列瞬时空→wake失效, 曾导致
         // 衰减中的波被抹零="经常完全没有")
-        if (s_lowMode && !wake && idleFor > kLowIdleAfterSec && s_lowPoolN == 0) {
+        if (s_lowMode && !wake && idleFor > kLowIdleAfterSec && s_lowWaves.empty()) {
             if (!s_lowIdle) {
                 dbgPrint("[ripples#2429] 闲置旁路: 波源静默>%.1fs, 清场\n",
                          kLowIdleAfterSec);
@@ -1796,9 +1738,9 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (rel > 3.0f) rel = 3.0f;
             float wsAlign = c0 * (float)s_res / (60.0f * Su) * rel;
             if (wsAlign < 0.05f) wsAlign = 0.05f;
-            // #2429续2: 低特效子步上限 12→3 — 1:1全分辨率档满池波union≈全屏,
-            // psUpdate 12子步×60Hz 会到老版50%+; cap3 波前3s扩~540px 观感足解
-            const float wsCap = s_lowMode ? 3.0f : 12.0f;
+            // #2501(#11666): 低档不再单独限子步 (#2429续5曾 cap3 — 波前传播
+            // 变慢=与原有观感不符); 全档统一 12
+            const float wsCap = 12.0f;
             if (wsAlign > wsCap) wsAlign = wsCap;
             s_waveSpeed = wsAlign;
             static float s_dbgWs = -1.0f;
@@ -2216,9 +2158,9 @@ void clearHeightField() {
     s_pendingDrops.clear();
     s_softResetActive = false;
     s_dispValid = false;   // 波场已清零, 缓存扭曲画面随之失效
-    // #2429续2: 波池同步清空 (场已清零, 池内波已不存在; 否则空池占用期
-    // 新波被拒 + idleFor 虚增 → 间歇性无波)
-    s_lowPoolHead = s_lowPoolN = 0;
+    // #2429续2: 登记表同步清空 (场已清零, 登记的波圆已不存在; 否则占用期
+    // idleFor 虚增 → 间歇性无波)
+    s_lowWaves.clear();
     s_lowHadInject = false;
 }
 
@@ -2260,8 +2202,7 @@ void shutdown() {
     // 低特效状态复位
     s_lowMode = false;
     s_lowLastInjectT = 0.0;
-    s_lowLastMoveT = 0.0;
-    s_lowPoolHead = s_lowPoolN = 0;
+    s_lowWaves.clear();
     s_lowIdle = false;
     s_lowHadInject = false;
     s_windBakeLastT = -1.0;   // #2419 烘焙节流钟复位
