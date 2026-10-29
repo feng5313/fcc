@@ -12,9 +12,12 @@ struct OrderRec {
     uint64_t amountCents = 0;
     uint64_t createdFt = 0;
     int status = 0;
+    char txn[32] = {};   // #2332 风主令：PayPal 回跳拿到的 tx 即刻落盘（重启后可直接 PDT 验真）
 };
 
 bool orderRegister(const char* orderNo, int channel, uint64_t cents);
+// #2332 风主令：tx 获取即刻落盘（先落盘再验真，防"验真成功后、写库前"崩溃窗口）
+bool orderSetTxn(const char* orderNo, const char* txn);
 bool orderMarkSettled(const char* orderNo);
 bool orderMarkDetached(const char* orderNo);
 size_t orderListPending(std::vector<OrderRec>& out);

@@ -1969,6 +1969,103 @@ static void testPaypalRedetectSearch() {
     pay::channel::clearCredsForTest();
 }
 
+// =====================================================================================
+// T25 #2332 风主令（tx 落盘）：PayPal 回跳 tx 获取即落盘，重启后直接 PDT 验真补账
+// （仅内嵌 token，不依赖 REST 凭据）——落盘→重读可见→回查用落盘 tx→状态机矩阵
+// =====================================================================================
+static std::string g_ptMode;    // ok/denied/pending/amount/fail/neterr
+static std::string g_ptLastTx;  // mock 网关收到的 tx（验证用的是落盘那份）
+static const char* kPtInvoice = "FCC20261026000098txnpt01";   // 测试单号（mock invoice 回显用）
+
+static int ptGateway(const pay::channel::GatewayRequest& gr, std::string& body) {
+    if (gr.url.find("webscr") == std::string::npos) return 404;
+    g_ptLastTx.clear();
+    if (g_ptMode == "neterr") return 0;
+    size_t p = gr.body.find("tx=");
+    if (p != std::string::npos) {
+        size_t e = gr.body.find('&', p);
+        g_ptLastTx = gr.body.substr(p + 3, e == std::string::npos ? std::string::npos : e - (p + 3));
+    }
+    if (g_ptMode == "fail") { body = "FAIL"; return 200; }
+    const char* status = g_ptMode == "denied" ? "Denied"
+                       : g_ptMode == "pending" ? "Pending" : "Completed";
+    const char* gross = g_ptMode == "amount" ? "35.00" : "36.00";
+    body = std::string("SUCCESS\npayment_status=") + status + "\nmc_gross=" + gross +
+           "\nmc_currency=USD\ninvoice=" + kPtInvoice + "\ntxn_id=" + g_ptLastTx + "\n";
+    return 200;
+}
+
+static void testPaypalTxnRedetect() {
+    banner("paypal txn persist (#2332): tx落盘即持久, 重启PDT验真 settle/detach/keep");
+    const char* kNo2 = "FCC20261026000098txnpt01";
+    pay::channel::clearCredsForTest();   // 无 REST 凭据：仅内嵌 PDT token 也要能补账
+    pay::channel::setGatewayForTest(&ptGateway);
+
+    struct Case { const char* mode; int wantStatus; uint64_t wantPaid; };
+    const Case cases[] = {
+        { "ok",      1, 3600 },  // SUCCESS+Completed+金额币种单号全符 → 落账
+        { "denied",  2, 0    },  // SUCCESS+Denied 终态未达成 → 置失联
+        { "pending", 0, 0    },  // SUCCESS+Pending 未定 → 保持 pending
+        { "amount",  0, 0    },  // 金额不符 → 无法确认，不落账
+        { "fail",    0, 0    },  // FAIL（PDT 查无）→ 保持 pending 下次再查
+        { "neterr",  0, 0    },  // 传输故障 → 保持 pending
+    };
+    unsigned day = 21;
+    for (const auto& c : cases) {
+        setup();
+        pay::init();
+        CHECK(pay::orderRegister(kNo2, 1, 3600));
+        CHECK(pay::orderSetTxn(kNo2, "TSTX0001"));   // #2332 tx 即刻落盘
+        {   // 落盘后立即回读可见（解码 txn 区）
+            std::vector<pay::OrderRec> v;
+            pay::orderListAll(v);
+            bool found = false;
+            for (const auto& r : v)
+                if (strcmp(r.orderNo, kNo2) == 0) {
+                    found = true;
+                    CHECK(strcmp(r.txn, "TSTX0001") == 0);
+                }
+            CHECK(found);
+        }
+        g_ptMode = c.mode;
+        relaunch(dayFT(day++));
+        pay::channel::redetectPendingOrders();
+        if (c.mode != "neterr")
+            CHECK(strcmp(g_ptLastTx.c_str(), "TSTX0001") == 0);  // 重启后用落盘 tx 回查
+        CHECK_EQ_U64((uint64_t)ppLedgerStatus(kNo2), (uint64_t)c.wantStatus);
+        CHECK_EQ_U64(pay::paidCents(), c.wantPaid);
+    }
+
+    // 幂等：已落账单再补检测不重复（settled 跳过，零网关调用）
+    setup();
+    pay::init();
+    CHECK(pay::orderRegister(kNo2, 1, 3600));
+    CHECK(pay::orderSetTxn(kNo2, "TSTX0002"));
+    g_ptMode = "ok";
+    relaunch(dayFT(day++));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64(pay::paidCents(), 3600u);
+    pay::channel::setGatewayForTest(&ptGateway);   // 重置调用计数
+    relaunch(dayFT(day++));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64((uint64_t)pay::channel::gatewayCallCountForTest(), 0u);
+    CHECK_EQ_U64(pay::paidCents(), 3600u);
+
+    // 无 tx 且无凭据（旧形态）→ 诚实跳过零调用，保持 pending
+    setup();
+    pay::init();
+    pay::channel::clearCredsForTest();
+    CHECK(pay::orderRegister(kNo2, 1, 3600));
+    g_ptMode = "ok";
+    pay::channel::setGatewayForTest(&ptGateway);
+    relaunch(dayFT(day++));
+    pay::channel::redetectPendingOrders();
+    CHECK_EQ_U64((uint64_t)pay::channel::gatewayCallCountForTest(), 0u);
+    CHECK_EQ_U64((uint64_t)ppLedgerStatus(kNo2), 0u);
+
+    pay::channel::setGatewayForTest(nullptr);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -2005,6 +2102,7 @@ int main() {
     testBillingStatusRank();
     testOrderLedgerRedetect();
     testPaypalRedetectSearch();
+    testPaypalTxnRedetect();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

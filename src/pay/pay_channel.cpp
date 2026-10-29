@@ -1079,30 +1079,30 @@ TransferOutcome alipayPollEvent(const ChannelRequest&) {
     return TransferOutcome::Pending;  // 支付宝无主动推送事件，仅按钮检测
 }
 
-// PDT 响应解析：SUCCESS 首行 + 逐行 key=value；提取字段并核对
-// payment_status=Completed / mc_gross=应付金额 / mc_currency=USD / invoice=本次单号
-bool pdtVerify(const std::string& resp, const std::string& invoiceNo,
-               uint64_t amountCents, std::string& failReason) {
+// PDT 响应解析（#2332 抽出公共）：SUCCESS 首行 + 逐行 key=value → kv；非 SUCCESS 假
+bool pdtParseResp(const std::string& resp, std::map<std::string, std::string>& kv) {
     size_t nl = resp.find_first_of("\r\n");
     std::string head = nl == std::string::npos ? resp : resp.substr(0, nl);
-    if (head != "SUCCESS") {
-        failReason = "pdt-reject";
-        return false;
-    }
-    std::map<std::string, std::string> kv;
+    if (head != "SUCCESS") return false;
     size_t pos = nl;
     while (pos != std::string::npos && pos < resp.size()) {
         size_t e = resp.find_first_of("\r\n", pos);
-        std::string line = resp.substr(pos == 0 ? 0 : pos,
-                                        e == std::string::npos ? std::string::npos : e - pos);
+        std::string line = resp.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
         pos = e == std::string::npos ? std::string::npos : e + 1;
-        // 跳过开头的换行残段
-        size_t bs = line.find_first_not_of("\r\n");
-        if (bs == std::string::npos) continue;
-        line = line.substr(bs);
         size_t eq = line.find('=');
         if (eq != std::string::npos)
             kv[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    return true;
+}
+
+// PDT 响应核对：payment_status=Completed / mc_gross=应付金额 / mc_currency=USD / invoice=本次单号
+bool pdtVerify(const std::string& resp, const std::string& invoiceNo,
+               uint64_t amountCents, std::string& failReason) {
+    std::map<std::string, std::string> kv;
+    if (!pdtParseResp(resp, kv)) {
+        failReason = "pdt-reject";
+        return false;
     }
     auto it = kv.find("payment_status");
     if (it == kv.end() || it->second != "Completed") {
@@ -1216,6 +1216,8 @@ TransferOutcome paypalPollEvent(const ChannelRequest& req) {
     std::string tx;
     if (!g_sess.lb->pollTx(0, tx)) return TransferOutcome::Pending;
     g_sess.capturedTx = tx;
+    // #2332 风主令：tx 获取即刻落盘（先落盘再验真，崩溃也有据可查；失败不阻流程）
+    pay::orderSetTxn(g_sess.outTradeNo.c_str(), tx.c_str());
     return paypalVerifyTx(tx);  // 事件到达即刻验真
 }
 
@@ -1849,6 +1851,41 @@ int paypalSearchOnceForOrder(const std::string& no, const PaypalCreds& creds,
     return 0;
 }
 
+// #2332 风主令（tx 落盘）：重启补账优先走 PDT——回跳时 tx 已即刻落盘，跨重启直接
+// 用存的 tx 提交官方 _notify-synch 验真（内嵌 token 即可，不再依赖 REST 凭据）。
+// 返回 1=Completed 且金额币种单号全符→落账；2=终态未付/退款→置失联；
+// 0=无法确认（pdt-reject/待定/故障）→保持 pending 下次启动再查，绝不凭空落账。
+int paypalPdtOnceForOrder(const std::string& no, const PaypalCreds& creds,
+                          const char* txn, uint64_t cents) {
+    if (!txn || !txn[0]) return 0;
+    std::string token = creds.pdtIdentityToken;
+    if (token.empty() && !g_noDefaultPdt) token = kPaypalPdtTokenDefault;
+    if (token.empty()) return 0;
+    GatewayRequest gr;
+    gr.url = std::string(kPaypalWebscr);
+    gr.method = "POST";
+    gr.body = "cmd=_notify-synch&tx=" + urlEncode(txn) + "&at=" + urlEncode(token);
+    gr.contentType = "application/x-www-form-urlencoded";
+    std::string resp;
+    int st = gwCall(gr, resp);
+    if (st == 0 || st < 200 || st >= 300) return 0;
+    std::map<std::string, std::string> kv;
+    if (!pdtParseResp(resp, kv)) return 0;   // FAIL/Invalid：查无或未定→保持 pending
+    char amt[32];
+    snprintf(amt, sizeof(amt), "%llu.%02llu",
+             (unsigned long long)(cents / 100), (unsigned long long)(cents % 100));
+    if (kv["invoice"] != no || kv["mc_gross"] != amt || kv["mc_currency"] != "USD")
+        return 0;                            // 任一不符=无法确认，绝不凭空落账
+    std::string ps = kv["payment_status"];
+    for (auto& c : ps)
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (ps == "completed") return 1;
+    if (ps == "denied" || ps == "declined" || ps == "cancelled" || ps == "voided" ||
+        ps == "expired" || ps == "failed" || ps == "refunded")
+        return 2;                            // 终态未达成→置失联
+    return 0;                                // pending 等未定状态：保持原状下次再查
+}
+
 // 对账本中状态未更新的订单补检测一次（#11336/#11348）：支付宝走 alipay.trade.query
 // 服务端单查；PayPal 走 Transaction Search 按 invoice 回查。账本条目已绑定本机
 // 硬件ID+账户名（#11350），别机/别账户的记录根本列不出来。
@@ -1865,8 +1902,15 @@ void redetectPendingOrders() {
             r = alipayQueryOnceForOrder(no, creds);
         } else {
             PaypalCreds pp = ppCredsSnapshot(mockPaypalEnabled());
-            if (pp.clientId.empty() || pp.clientSecret.empty()) continue;   // 无凭据保持原状
-            r = paypalSearchOnceForOrder(no, pp, rec.amountCents, rec.createdFt);
+            // #2332 风主令：tx 已落盘的单直接 PDT 验真（内嵌 token 即可，跨重启
+            // 对账不再依赖 REST 凭据）；未拿到 tx 的单才走 Transaction Search
+            if (rec.txn[0])
+                r = paypalPdtOnceForOrder(no, pp, rec.txn, rec.amountCents);
+            else {
+                if (pp.clientId.empty() || pp.clientSecret.empty())
+                    continue;                       // 无 tx 且无凭据：保持原状
+                r = paypalSearchOnceForOrder(no, pp, rec.amountCents, rec.createdFt);
+            }
         }
         if (r == 1) pay::orderSettleFromRestart(no.c_str());
         else if (r == 2) pay::orderMarkDetached(no.c_str());

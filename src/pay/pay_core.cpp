@@ -826,14 +826,16 @@ bool recordChannelFailure() {
 
 namespace orderfmt {
 // #11350 风主令：记录绑定本机硬件ID+账户名（防注册表信息转移到别的电脑/账户利用）；
-// 布局不向后兼容（开发期，旧 POR1 记录一律不认）
-constexpr char     kRecMagic[4] = { 'P', 'O', 'R', '2' };
+// 布局不向后兼容（开发期，旧 POR1/POR2 记录一律不认）
+// #2332 风主令：明文尾部增 txn[32]，回跳 tx 获取即刻落盘（跨重启 PDT 验真不再依赖凭据）
+constexpr char     kRecMagic[4] = { 'P', 'O', 'R', '3' };
 constexpr size_t   kBindHwidLen = 16;
 constexpr size_t   kBindAcctLen = 8;
+constexpr size_t   kTxnLen = 32;
 constexpr size_t   kRecPlain =
-    4 + kBindHwidLen + kBindAcctLen + 1 + 1 + 8 + 8 + 40;
+    4 + kBindHwidLen + kBindAcctLen + 1 + 1 + 8 + 8 + 40 + kTxnLen;
 constexpr size_t   kRecBlob = payfmt::kHdrLen + kRecPlain + payfmt::kTagLen;
-constexpr uint32_t kRecVer = 2;
+constexpr uint32_t kRecVer = 3;
 inline constexpr wchar_t kPrefix[4] = { L'p', L'o', L'_', 0 };
 
 // 明文内字段偏移（#11350 绑定区在前，参与密文与 HMAC）
@@ -844,6 +846,7 @@ inline constexpr size_t bStat  = bChan + 1;
 inline constexpr size_t bAmt   = bStat + 1;
 inline constexpr size_t bFt    = bAmt + 8;
 inline constexpr size_t bNo    = bFt + 8;
+inline constexpr size_t bTxn   = bNo + 40;
 }
 
 // 注册表键名为 UTF-16；订单号 ASCII/UTF-8 需显式转宽字符
@@ -937,6 +940,7 @@ bool encodeOrderLocked(const OrderRec& rec, std::vector<uint8_t>& blob) {
     wr(p + orderfmt::bAmt, rec.amountCents);
     wr(p + orderfmt::bFt, rec.createdFt);
     memcpy(p + orderfmt::bNo, rec.orderNo, 40);
+    memcpy(p + orderfmt::bTxn, rec.txn, orderfmt::kTxnLen);   // #2332 txn 区（含在密文/HMAC 内）
     uint8_t iv[payfmt::kIvLen] = {};
     if (!paycrypto::randBytes(iv, sizeof(iv))) return false;
     blob.assign(orderfmt::kRecBlob, 0);
@@ -982,6 +986,8 @@ bool decodeOrderLocked(const uint8_t* buf, size_t len, OrderRec& out) {
     rd(p + orderfmt::bFt, out.createdFt);
     memcpy(out.orderNo, p + orderfmt::bNo, 40);
     out.orderNo[39] = '\0';
+    memcpy(out.txn, p + orderfmt::bTxn, orderfmt::kTxnLen);   // #2332 txn 区
+    out.txn[orderfmt::kTxnLen - 1] = '\0';
     return true;
 }
 
@@ -1031,6 +1037,21 @@ bool orderRegister(const char* orderNo, int channel, uint64_t cents) {
     rec.status = 0;
     rec.amountCents = cents;
     rec.createdFt = nowFt();
+    if (!saveOrderLocked(rec)) return false;
+    cacheUpsertLocked(rec);
+    return true;
+}
+
+// #2332 风主令：tx 获取即刻落盘（先落盘再验真；仅 pending 单可写，工作线程调用）
+bool orderSetTxn(const char* orderNo, const char* txn) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init || !orderNo || !orderNo[0] || !txn) return false;
+    size_t tl = strlen(txn);
+    if (!tl || tl >= orderfmt::kTxnLen) return false;
+    OrderRec rec;
+    if (!loadOrderLocked(orderNo, rec) || rec.status != 0) return false;
+    memset(rec.txn, 0, orderfmt::kTxnLen);
+    memcpy(rec.txn, txn, tl);
     if (!saveOrderLocked(rec)) return false;
     cacheUpsertLocked(rec);
     return true;
