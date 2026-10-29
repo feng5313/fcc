@@ -596,7 +596,7 @@ void renderPayDialogWindow() {
     if (!s_dlgPopupOpen) { ImGui::OpenPopup(title); s_dlgPopupOpen = true; }
     if (!ImGui::BeginPopupModal(title, busy ? nullptr : &open, fl)) return;
     if (!open) {
-        ImGui::End();
+        ImGui::EndPopup();
         payDlgClose();
         return;
     }
@@ -697,7 +697,7 @@ void renderPayDialogWindow() {
         ImGui::Dummy(ImVec2(0, 8));
         if (ImGui::Button(_("pay.close"), ImVec2(-1, 0))) payDlgClose();
     }
-    ImGui::End();
+    ImGui::EndPopup();
 }
 
 void renderBadgeAndDialogs(const struct ImDrawList* dl, float w, float h) {
