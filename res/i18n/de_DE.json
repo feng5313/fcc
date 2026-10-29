@@ -289,6 +289,8 @@
     "最大帧率(200=不限)": "Max FPS(200=unbegrenzt)",
     "默认速退模式": "Default quick exit mode",
     "允许多开": "Mehrere Instanzen erlauben",
+    "禁用崩溃报告": "Absturzbericht deaktivieren",
+    "勾选后崩溃不再自动弹出报告窗口（下次启动生效）": "Wenn aktiviert, wird das Absturzberichtfenster nicht mehr automatisch geöffnet (gilt ab dem nächsten Start)",
     "默认滚轮模式": "Standard-Radmodus",
     "小图跳过阈值": "Kleinbild überspringen",
     "右键长按判定(秒)": "RMT Haltedauer(s)",

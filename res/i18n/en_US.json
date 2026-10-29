@@ -867,6 +867,8 @@
     "Windows音量混合器按应用记忆音量，被调低时导致本程序音量拉满输出仍偏小。开启后播放期间自动恢复100%%，输出音量完全由本程序音量控制决定": "Windows Volume Mixer remembers per-app volume; a lowered value makes output quiet even at max in-app volume. When enabled, playback auto-restores it to 100%% so output volume is fully controlled by this app's own volume settings.",
     "默认速退模式": "Default quick-exit mode",
     "允许多开": "Allow multiple instances",
+    "禁用崩溃报告": "Disable crash report",
+    "勾选后崩溃不再自动弹出报告窗口（下次启动生效）": "When checked, the crash report window no longer opens automatically (takes effect on next launch)",
     "默认滚轮模式": "Default wheel mode",
     "Ctrl+滚轮上": "Ctrl+Wheel Up",
     "Ctrl+滚轮下": "Ctrl+Wheel Down",

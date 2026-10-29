@@ -283,6 +283,8 @@
     "信息栏显示FPS": "FPS dans barre info",
     "默认速退模式": "Mode résident par défaut",
     "允许多开": "Autoriser plusieurs instances",
+    "禁用崩溃报告": "Désactiver le rapport de plantage",
+    "勾选后崩溃不再自动弹出报告窗口（下次启动生效）": "Si coché, la fenêtre du rapport de plantage ne s'ouvre plus automatiquement (effectif au prochain lancement)",
     "默认滚轮模式": "Mode molette par défaut",
     "最大帧率(200=不限)": "FPS max(200=illimité)",
     "鼠标隐藏延迟(秒,最大=不隐藏)": "Délai masquage souris(s,max=jamais)",

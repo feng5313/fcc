@@ -289,6 +289,8 @@
     "信息栏显示FPS": "FPS en barra info",
     "默认速退模式": "Default quick exit mode",
     "允许多开": "Permitir varias instancias",
+    "禁用崩溃报告": "Desactivar el informe de fallo",
+    "勾选后崩溃不再自动弹出报告窗口（下次启动生效）": "Si esta marcado, la ventana del informe de fallo ya no se abre automaticamente (se aplica en el proximo inicio)",
     "默认滚轮模式": "Modo de rueda predeterminado",
     "小图跳过阈值": "Umbral img pequeña",
     "右键长按判定(秒)": "Mantener clic der.(s)",

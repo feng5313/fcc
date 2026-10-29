@@ -4397,6 +4397,7 @@ void renderSettingsWindow() {
           applyAlwaysOnTop(); // 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
           g_config.allowMultiInstance = d.allowMultiInstance; // 允许多开
+          g_config.crashSilent = d.crashSilent; // 禁用崩溃报告
           g_config.waitPhysicsReady = d.waitPhysicsReady;
           // 内嵌图片起始宽度：embeddedDisplay模式下即时应用重置值
           if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0 &&
@@ -4547,6 +4548,11 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
+      // 禁用崩溃报告 — 勾选=启动时不自动弹出崩溃报告窗口（下次启动生效）；
+      // 报告仍在本地记录/符号化，看门狗卡死报告按点击打开。与崩溃窗「不再提示」同状态。
+      configCheckbox(_("禁用崩溃报告"), &g_config.crashSilent);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("勾选后崩溃不再自动弹出报告窗口（下次启动生效）"));
       {
         // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
         // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，

@@ -433,7 +433,9 @@ struct FccConfig {
     long long updateLastCheckFt = 0;  // 上次成功检查时刻（FILETIME；<24h 跳过检查）
 
     // 崩溃报告（docs/pay.md §4.6；fcc.json "crash" 节）
-    bool crashSilent = false;  // 不再提示：崩溃后不自动弹报告窗口
+    // 禁用崩溃报告弹窗（默认勾选，#11606）：勾选 = 启动时不自动弹报告窗口，
+    // 报告仍在本地记录/符号化；设置面板与崩溃窗「不再提示」复选框同一状态。
+    bool crashSilent = true;
 };
 
 extern FccConfig g_config;
