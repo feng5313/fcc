@@ -1758,6 +1758,11 @@ void tryCompletePendingVideo() {
     // 仅主线程访问（主循环串行），无需原子。
     static std::string s_pendingPath;
     static double s_pendingT0 = 0.0;
+    // (#2512) 进程首个视频 pending — 启动场景预读池刚建(worker 串行+lazy-rc),
+    // 300ms 窗口内 Ready 概率趋零(实测每轮启动必落超时冷加载=纯白等 300ms);
+    // 首个文件用 50ms 短窗(碰运气 Ready 晋升, 否则立即冷加载), 切换场景
+    // (预读池已热/预读早已在途)保持原 300ms 完整窗口。
+    static bool s_pendingFirst = true;
     if (v.pendingVideoPath != s_pendingPath) {
         s_pendingPath = v.pendingVideoPath;
         s_pendingT0 = platformGetTime();
@@ -1907,10 +1912,11 @@ void tryCompletePendingVideo() {
         // 出画 = 0.3s 等待 + mpv 加载 300-500ms ≈ 0.6-0.8s 上界。
         // loadFile 内部先试 Ready 晋升，与预读完成无缝衔接（超时瞬间恰好
         // Ready 也走 promote 快路径）。
-        if (platformGetTime() - s_pendingT0 > 0.3) {
+        if (platformGetTime() - s_pendingT0 > (s_pendingFirst ? 0.05 : 0.3)) {
             dbgPrint("[视频] #1918 pending超时(%.0fms)→冷加载: %s\n",
                      (platformGetTime() - s_pendingT0) * 1000.0,
                      v.pendingVideoPath.c_str());
+            s_pendingFirst = false;
             if (media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime,
                                 /*startPaused=*/false)) {
                 // 镜像 promote 成功路径收尾（flags/stereo/封面尺寸）

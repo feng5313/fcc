@@ -44,8 +44,10 @@ static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 #pragma comment(lib, "avrt.lib")
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dxgi.lib")   // (#2512) vpIsSoftwareAdapter 适配器枚举
 #include <avrt.h>
 #include <psapi.h>
+#include <dxgi.h>                  // (#2512) 软件适配器判定(无GPU虚拟机)
 #include "video_gpu_dx11.h"
 void fccPluginGetDx11Device(void** device, void** context);
 bool fccPluginGpuInitLockAcquire(int timeoutMs);  // mpv_plugin_impl: 宿主v36锁桥
@@ -54,7 +56,43 @@ bool fccPluginGlWindowPhaseWait(int timeoutMs);    // mpv_plugin_impl: 宿主v36
 void fccPluginGlStormBegin();                      // mpv_plugin_impl: 宿主v36风暴标记
 void fccPluginGlStormEnd();
 
+struct mpv_handle;   // (#2512) 全局前向(mpv/client.h 在文件后方 include, 不完全类型即可)
+
 namespace {
+
+// (#2512) 软件适配器判定(进程内一次枚举缓存) — 全部适配器均为软件
+// (Microsoft Basic Render Driver/WARP, 即无GPU虚拟机)时 true。与宿主
+// dx11IsBasicRenderDriver 同义; 插件DLL不链接宿主符号, 此处独立实现。
+static bool vpIsSoftwareAdapter() {
+    static const bool s_soft = [] {
+        bool sawHardware = false;
+        IDXGIFactory1* f = nullptr;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false;
+        IDXGIAdapter1* a = nullptr;
+        for (UINT i = 0; !sawHardware &&
+                        f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 d = {};
+            a->GetDesc1(&d);
+            a->Release();
+            // 软件: Microsoft Basic Render Driver / WARP (vendor 0x1414);
+            // 其余(含 iGPU)视为硬件。
+            if (!(d.VendorId == 0x1414 && d.DeviceId == 0x008C) &&
+                wcsstr(d.Description, L"Basic Render Driver") == nullptr &&
+                wcsstr(d.Description, L"WARP") == nullptr)
+                sawHardware = true;
+        }
+        f->Release();
+        return !sawHardware;
+    }();
+    return s_soft;
+}
+
+// (#2512) hwdec 统一写入口 — 软件适配器上硬解(d3d11va/dxva2/cuda)每次
+// 加载必失败: mpv 探测失败链实测 +300ms 且伴随多轮 AVHWDeviceContext/
+// dxva2_vld 噪声日志; 自动降 hwdec=no(纯软解, 无探测开销)。
+// (定义在 mpv 头 include 之后的匿名 namespace 延续块 — 同一实体;
+//  mpv_handle 用全局前向声明, 见上方)
+static void vpApplyHwdec(struct mpv_handle* mpv, const char* mode);
 
 // #9640: GL初始化串行守卫 — lite-GL ctx创建/rc_create(GL探测+首绑)与宿主
 // 粒子worker窗口创建在NV驱动全局锁上并发互踢(实测CreateWindow 13.7s +
@@ -156,6 +194,51 @@ static size_t processWorkingSetBytes() { return 0; }
 #include "mpv/client.h"
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
+
+// (#2512) vpApplyHwdec 定义 — mpv API 头已就绪(前向声明在文件头部匿名
+// namespace, 此处同一 unnamed namespace 的延续块 = 同一实体)。
+// 软件适配器上硬解(d3d11va/dxva2/cuda)每次加载必失败: mpv 探测失败链
+// 实测 +300ms 且伴随多轮 AVHWDeviceContext/dxva2_vld 噪声日志; 自动降
+// hwdec=no(纯软解, 无探测开销)。
+namespace {
+static void vpApplyHwdec(mpv_handle* mpv, const char* mode) {
+    if (!mpv) return;
+    if (vpIsSoftwareAdapter() && strcmp(mode, "no") != 0) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            videoGpuLog("[视频] #2512 软件适配器(无GPU): hwdec 恒 no"
+                        "(免每次加载的硬解探测失败链)\n");
+        }
+        mpv_set_property_string(mpv, "hwdec", "no");
+        return;
+    }
+    mpv_set_property_string(mpv, "hwdec", mode);
+}
+} // namespace
+
+// (#2512) 数 audio-device-list 中的真实设备条目 — mpv 无设备时列表仍含
+// 1 个 "auto" 占位条目(实测 win10 无声卡 VM devCount=1), 须过滤 name=="auto"
+// 后计数; 返回 -1=解析失败(未知)。
+static int vpCountRealAudioDevices(const mpv_node* n) {
+    if (!n || n->format != MPV_FORMAT_NODE_ARRAY) return -1;
+    int real = 0;
+    for (int i = 0; i < (int)n->u.list->num; i++) {
+        const mpv_node* e = &n->u.list->values[i];
+        if (e->format != MPV_FORMAT_NODE_MAP) { real++; continue; }
+        bool isAuto = false;
+        for (int k = 0; k < (int)e->u.list->num; k++) {
+            if (strcmp(e->u.list->keys[k], "name") == 0 &&
+                e->u.list->values[k].format == MPV_FORMAT_STRING &&
+                strcmp(e->u.list->values[k].u.string, "auto") == 0) {
+                isAuto = true;
+                break;
+            }
+        }
+        if (!isAuto) real++;
+    }
+    return real;
+}
 
 // 前向声明：全局MIDI活跃实例跟踪（定义在文件后面的MIDI区域）
 static std::mutex g_midiGlobalMutex;
@@ -392,7 +475,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
         if (getenv("FCC_FORCE_SWDEC")) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
         } else {
-            mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+            vpApplyHwdec(m_mpv, "auto-copy");
             mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
         }
         mpv_set_property_string(m_mpv, "sw-fast", "yes");
@@ -410,7 +493,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
     } else {
         // SW最小(rc GL创建失败回退): 保持旧回退分支行为(仅hwdec+rotate,
         // 不动缩放族), 观感字节级等价旧路径
-        mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+        vpApplyHwdec(m_mpv, "auto-copy");
         mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
         mpv_set_property_string(m_mpv, "video-rotate", "no");
         m_appliedRotate.store(-1, std::memory_order_relaxed);
@@ -448,7 +531,7 @@ void VideoPlayer::finishRcCommon() {
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
     // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
-    mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NONE);
+    mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NODE);
     mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
     mpv_observe_property(m_mpv, 10, "container-fps", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 22, "estimated-vf-fps", MPV_FORMAT_DOUBLE);
@@ -867,13 +950,15 @@ void VideoPlayer::renderThreadFunc() {
             // frame0 跑满880ms直达出图)。
             if (probeDev) {
                 m_warmupHwdecPending.store(false, std::memory_order_release);
-                mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+                // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
+                vpApplyHwdec(m_mpv, "auto-copy");
                 mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
                 // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
                 // 并以 auto-copy(d3d11va) 重解 frame 0 — 否则已在途的软解
                 // frame0(4K HEVC 实测400-900ms)继续跑, 切回形同虚设。已发布
                 // 则不打扰(锁存帧续显, 解码器后台自然重init)。
-                if (m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+                if (!vpIsSoftwareAdapter() &&
+                    m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
                     m_fileLoaded) {
                     const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
                     mpv_command(m_mpv, seek0);
@@ -1887,7 +1972,7 @@ void VideoPlayer::recoverFromGpuWedge() {
         }
         // SW 安全组合（与 init GL 失败回退一致）：auto-copy 硬解 + av1 排除 +
         // 旋转屏蔽（SW 渲染 ±90° 旋转崩溃防护）
-        mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+        vpApplyHwdec(m_mpv, "auto-copy");
         mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
         mpv_set_property_string(m_mpv, "video-rotate", "no");
         m_appliedRotate.store(-1, std::memory_order_relaxed);
@@ -1991,7 +2076,7 @@ void VideoPlayer::enableHardwareDecode() {
         return;
     }
     if (vcodec) mpv_free((void*)vcodec);
-    mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+    vpApplyHwdec(m_mpv, "auto-copy");
     applyRotateForPlayback(); // SW 渲染保持 no（防旋转崩溃）
 }
 
@@ -2147,6 +2232,14 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
     // AO 初始化失败时落到 null（而非无 AO），便于检测并在设备恢复后 ao-reload
     mpv_set_option_string(m_mpv, "audio-fallback-to-null", "yes");
+    // (#2512) 无音频设备钉 ao=null — 免 wasapi init 无设备枚举失败(实测
+    // 1.4~2.1s, 期间 audio-wait-open=1 压住视频帧→首帧出图被拖)。设备插入
+    // 后 IMM 信号恢复(flushPendingAoReload 脏段)。init 前以 option 下发,
+    // 免首次 AO init 白跑一轮枚举。
+    if (m_aoForcedNull.load(std::memory_order_acquire)) {
+        mpv_set_option_string(m_mpv, "ao", "null");
+        videoGpuLog("[视频] #2512 ao=null 已下发(init, 无音频设备)\n");
+    }
     // 字幕编码自动检测（i18n）: auto(uchardet) → utf8 → 系统ANSI代码页回退
     // 确保非 UTF-8 的字幕文件（系统编码，如中文GB2312/Big5/日文SJIS）能正确解码
     {
@@ -2220,6 +2313,9 @@ bool VideoPlayer::initFinish() {
     double tRc0 = 0, tRc = 0, tRt = 0, tImm = 0;
     // 与官方 lua 一致：initialize 后再确认一次（部分构建对 init 前 option 不生效）
     mpv_set_property_string(m_mpv, "options/audio-fallback-to-null", "yes");
+    // (#2512) 同上确认 ao=null（无音频设备钉死， 见 init 配置段注释）
+    if (m_aoForcedNull.load(std::memory_order_acquire))
+        mpv_set_property_string(m_mpv, "ao", "null");
     tRc0 = segMs();
 #ifdef _WIN32
     if (useDx11) {
@@ -2273,7 +2369,7 @@ bool VideoPlayer::initFinish() {
             m_gpu.reset();
             m_gpuInterop = false;
             // GL 回退 SW：恢复 SW 安全的 hwdec/rotate（SW 旋转崩溃防护）
-            mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+            vpApplyHwdec(m_mpv, "auto-copy");
             mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
             mpv_set_property_string(m_mpv, "video-rotate", "no");
             m_appliedRotate.store(-1, std::memory_order_relaxed);
@@ -2350,7 +2446,7 @@ bool VideoPlayer::initFinish() {
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
     // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
-    mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NONE);
+    mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NODE);
     mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
     // 容器帧率 — SW渲染分辨率自适应降级用(发布率<视频帧率时缩渲染尺寸)
     mpv_observe_property(m_mpv, 10, "container-fps", MPV_FORMAT_DOUBLE);
@@ -2539,6 +2635,25 @@ bool VideoPlayer::startAudioDeviceWatch() {
     }
     m_devEnum = enumerator;
     m_devNotify = notify;
+    // (#2512) 端点计数 — 系统无音频设备(无声卡VM)时钉 ao=null:
+    // mpv wasapi init 无设备枚举失败实测 1.4~2.1s, 且 audio-wait-open=1
+    // 期间视频帧被压(首帧出图被拖); null AO 时钟即就绪, 视频立即启动。
+    // 设备插入由 IMM 回调(notifyAudioDeviceDirty→flush)恢复真 AO。
+    {
+        UINT n = 0;
+        IMMDeviceCollection* col = nullptr;
+        if (SUCCEEDED(enumerator->EnumAudioEndpoints(eRender,
+                                                     DEVICE_STATE_ACTIVE,
+                                                     &col))) {
+            col->GetCount(&n);
+            col->Release();
+        }
+        if (n == 0) {
+            m_aoForcedNull.store(true, std::memory_order_release);
+            dbgPrint("[视频] #2512 系统无音频设备(IMM端点0): ao=null"
+                     "(免wasapi枚举, 音频时钟即就绪), 设备插入后自动恢复\n");
+        }
+    }
     dbgPrint("[视频] IMM 声卡热插拔监听已启动\n");
     return true;
 #else
@@ -2575,6 +2690,7 @@ void VideoPlayer::updateCurrentAo(const char* aoName) {
         if (m_fileLoaded) m_aoNeedsRecovery = true;
     } else {
         m_aoNeedsRecovery = false;
+        m_aoReloadFailStreak = 0;   // (#2512) 恢复成功清零退避计数
     }
 }
 
@@ -2594,8 +2710,41 @@ void VideoPlayer::scheduleAoReload(const char* reason) {
 void VideoPlayer::flushPendingAoReload() {
     if (!m_mpv || m_standby) return; // 待命槽不碰 AO，避免多实例并发 ao-reload
 
+    // (#2512) IMM 渲染端点实查(µs级, m_devEnum 本线程持有) — ao=null 钉死期/
+    // null fallback 期 mpv 不推 device-list 变化, 其缓存滞后于系统真态;
+    // 设备插入的恢复路径若被旧缓存拦掉将永不恢复, 一切以系统真态为准。
+    auto immEndpointCount = [this]() -> UINT {
+#ifdef _WIN32
+        auto* enumr = (IMMDeviceEnumerator*)m_devEnum;
+        IMMDeviceCollection* col = nullptr;
+        UINT n = 0;
+        if (enumr && SUCCEEDED(enumr->EnumAudioEndpoints(
+                            eRender, DEVICE_STATE_ACTIVE, &col))) {
+            col->GetCount(&n);
+            col->Release();
+        }
+        return n;
+#else
+        return 0;
+#endif
+    };
+
     // Windows IMM 或 mpv 设备列表变化 → 置脏后在此合并调度
     if (m_audioDeviceDirty.exchange(false, std::memory_order_acq_rel)) {
+        // (#2512) 设备插入 — 解除 ao=null 钉死: 清 ao 属性(回默认 wasapi 链)
+        // 后走 ao-reload 重建真 AO。IMM 端点实查(m_devEnum 本线程持有),
+        // 不依赖 mpv device-list(null AO 下 mpv 不推送设备变化)。
+        if (m_aoForcedNull.load(std::memory_order_acquire)) {
+            const UINT n = immEndpointCount();
+            if (n > 0 && m_mpv) {
+                m_aoForcedNull.store(false, std::memory_order_release);
+                m_audioDevCount = -1;   // 强制重查(ao=null 期 mpv 缓存已过期)
+                mpv_set_property_string(m_mpv, "ao", "");
+                mpv_set_property_string(m_mpv, "audio-device", "auto");
+                dbgPrint("[视频] #2512 音频设备已插入(%u端点): 解除ao=null, "
+                         "ao-reload 恢复真 AO\n", (unsigned)n);
+            }
+        }
         if (m_aoReloadPending) {
             // IMM 默认设备变化优先级高于已有恢复类 pending — 升级其语义
             // 为「允许健康 AO reload」，避免 flush 时按「AO 已恢复」误丢弃
@@ -2607,9 +2756,16 @@ void VideoPlayer::flushPendingAoReload() {
     }
 
     // AO 卡在 null：设备恢复时 mpv 可能不再推送 audio-device-list，周期性重试
+    // (#2512) 指数退避 — ao-reload 失败(AO 仍死)时 2s→4s→8s→16s→30s(封顶),
+    // 无声卡 VM 上即便无设备判定漏网也只每 30s 折腾一次 mpv(每次枚举 1.4s+),
+    // 不再 2s 一轮持续阻塞视频帧; 恢复成功(updateCurrentAo 健康)清零计数。
     if (m_aoNeedsRecovery && m_fileLoaded && !m_aoReloadPending) {
         uint64_t now = GetTickCount64();
-        if (m_lastAoRecoveryAttemptMs == 0 || now - m_lastAoRecoveryAttemptMs >= 2000)
+        const int shift = m_aoReloadFailStreak > 4 ? 4 : m_aoReloadFailStreak;
+        uint64_t interval = m_aoReloadFailStreak <= 0
+                                ? 2000ull : (2000ull << shift);
+        if (interval > 30000ull) interval = 30000ull;
+        if (m_lastAoRecoveryAttemptMs == 0 || now - m_lastAoRecoveryAttemptMs >= interval)
             scheduleAoReload("null-retry");
     }
 
@@ -2632,6 +2788,46 @@ void VideoPlayer::flushPendingAoReload() {
         return;
     }
 
+    // (#2512) 无设备快速放弃 — 本函数跑在渲染线程(processMpvEvents 内),
+    // wasapi 无设备枚举失败实测 1.4~2.1s/次, 同步 mpv_command("ao-reload")
+    // 直接冻结渲染线程(首帧发布被拖+播放中周期性卡死, 无声卡VM实测根因)。
+    // audio-device-list 为空(无声卡VM)时 ao-reload 永不可能成功 — 跳过本轮,
+    // 设备插入后 audio-device-list 变化事件(上方 handler)即刻触发真恢复;
+    // null-retry 的 2s 周期轮询保留(纯属性读, 无副作用), 插设备后 2s 内自愈。
+    if (m_audioDevCount < 0 && m_mpv) {
+        mpv_node n = {};
+        if (mpv_get_property(m_mpv, "audio-device-list", MPV_FORMAT_NODE, &n) >= 0) {
+            m_audioDevCount = vpCountRealAudioDevices(&n);
+            mpv_free_node_contents(&n);
+        }
+        if (m_audioDevCount == 0) {
+            // (#2512) IMM 实查兜底 — mpv device-list 缓存滞后于系统真态时
+            // (钉死/null fallback 期), 以 IMM 端点为准修正放行(设备插入恢复)。
+            const UINT nEp = immEndpointCount();
+            if (nEp > 0) m_audioDevCount = (int)nEp;
+        }
+    } else if (m_audioDevCount == 0) {
+        // (#2512) 同上兜底(缓存已有 0 值的路径 — observe 事件/上轮跳过留存):
+        // ao-reload 到期实查一次, 系统有端点即放行(设备插入后 null-retry
+        // 2s 周期自愈; imm-device 路径即时)。
+        const UINT nEp = immEndpointCount();
+        if (nEp > 0) m_audioDevCount = (int)nEp;
+    }
+    if (m_audioDevCount == 0) {
+        m_aoReloadPending = false;
+        m_aoReloadAllowHealthy = false;
+        m_aoReloadDueMs = 0;
+        const uint64_t now = GetTickCount64();
+        m_lastAoRecoveryAttemptMs = now;
+        if (now - m_aoNoDevLogMs > 30000) {   // 30s 限流, 免每2s刷屏
+            m_aoNoDevLogMs = now;
+            dbgPrint("[视频] #2512 ao-reload 跳过: 系统无音频设备"
+                     "(audio-device-list 空, 免渲染线程1.4s+阻塞); "
+                     "设备插入后自动恢复\n");
+        }
+        return;
+    }
+
     m_aoReloadPending = false;
     m_aoReloadAllowHealthy = false;
     m_aoReloadDueMs = 0;
@@ -2648,25 +2844,22 @@ void VideoPlayer::flushPendingAoReload() {
 
     // 强制回到 auto，避免曾写死的 device id 在设备重现后仍指向失效端点
     mpv_set_property_string(m_mpv, "audio-device", "auto");
+    // (#2512) ao-reload 异步化 — 同步 mpv_command 内部 wasapi 枚举(有声卡
+    // 环境设备异常时同样可达秒级)会冻结渲染线程; 异步后命令在 mpv 内部
+    // 队列执行。aid cycle 挂起到 COMMAND_REPLY(音频链重建完成)后执行 —
+    // 紧跟异步发出会被 aid 切换打断重入 → audio null↔(none) 无限震荡
+    // (实测 VM 无声卡: 视频首帧永不发布)。
     const char* cmd[] = {"ao-reload", nullptr};
-    int err = mpv_command(m_mpv, cmd);
-    dbgPrint("[视频] ao-reload %s (current-ao was %s)\n",
-             err < 0 ? mpv_error_string(err) : "ok",
-             m_currentAo.empty() ? "(none)" : m_currentAo.c_str());
-
-    // 部分情况下 AO 起来了但音轨未重新绑定：短暂 aid 切换强制重开音频路径。
-    // 仅在 AO 确实死亡过时才 cycle（见上 aoWasDead 注释）。
-    if (m_fileLoaded && aoWasDead) {
-        char* aidStr = mpv_get_property_string(m_mpv, "aid");
-        mpv_set_property_string(m_mpv, "aid", "no");
-        if (aidStr && aidStr[0] && strcmp(aidStr, "no") != 0)
-            mpv_set_property_string(m_mpv, "aid", aidStr);
-        else
-            mpv_set_property_string(m_mpv, "aid", "1");
-        if (aidStr) mpv_free(aidStr);
-        dbgPrint("[视频] aid cycled after ao-reload\n");
-    }
-    // #9640: reload+cycle已执行 — 清加载时刻死快照(避免后续无谓reload)
+    int err = mpv_command_async(m_mpv, 0, cmd);
+    dbgPrint("[视频] ao-reload %s (current-ao was %s, devCount=%d)\n",
+             err < 0 ? mpv_error_string(err) : "已发出(async)",
+             m_currentAo.empty() ? "(none)" : m_currentAo.c_str(),
+             m_audioDevCount);
+    // (#2512) 失败计数 — aid cycle/reply 后 current-ao 仍死(null-retry 再次
+    // 调度时判定)则累加, 指数退避(见 null-retry 调度处)。
+    ++m_aoReloadFailStreak;
+    m_aoReloadAidCyclePending = (m_fileLoaded && aoWasDead);
+    // #9640: reload 已发出 — 清加载时刻死快照(避免后续无谓reload)
     m_aoDeadAtLoad = false;
 }
 
@@ -2947,7 +3140,22 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 清理会导致秒切回到刚刚 keep-open 的文件时画面丢失。
         }
         else if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
-            // loadfile 已改回同步 mpv_command，不会有 COMMAND_REPLY。
+            // (#2512) ao-reload(async)完成 — 补 aid cycle: 短暂切换强制重开
+            // 音频路径(部分情况下 AO 起来了但音轨未重新绑定)。必须在音频链
+            // 重建完成后执行(紧跟异步发出会打断重入 → null↔(none) 震荡)。
+            // loadfile 为同步 mpv_command, 其余 async 命令完成也会到此处,
+            // m_aoReloadAidCyclePending 标志保证仅 ao-reload 后执行一次。
+            if (self && self->m_aoReloadAidCyclePending && self->m_mpv) {
+                self->m_aoReloadAidCyclePending = false;
+                char* aidStr = mpv_get_property_string(mpv, "aid");
+                mpv_set_property_string(mpv, "aid", "no");
+                if (aidStr && aidStr[0] && strcmp(aidStr, "no") != 0)
+                    mpv_set_property_string(mpv, "aid", aidStr);
+                else
+                    mpv_set_property_string(mpv, "aid", "1");
+                if (aidStr) mpv_free(aidStr);
+                dbgPrint("[视频] aid cycled after ao-reload(reply)\n");
+            }
         }
         else if (event->event_id == MPV_EVENT_FILE_LOADED) {
             // 无条件接受：mpv 通知事件不带 reply_userdata，无法用 tag 区分新旧文件。
@@ -3139,6 +3347,16 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                     self->updateCurrentAo(nullptr);
             }
             else if (strcmp(prop->name, "audio-device-list") == 0 && self) {
+                // (#2512) 缓存设备条数 — flushPendingAoReload 据此在无设备
+                // (无声卡VM等)时快速放弃 ao-reload(wasapi 无设备枚举失败
+                // 实测1.4~2.1s/次且永不可能成功)。
+                if (prop->format == MPV_FORMAT_NODE && prop->data) {
+                    // 过滤 "auto" 占位条目 — 无声卡时 mpv 仍返回 1 条 auto
+                    self->m_audioDevCount =
+                        vpCountRealAudioDevices((mpv_node*)prop->data);
+                } else {
+                    self->m_audioDevCount = -1;
+                }
                 // 设备列表任何变化都无条件触发 ao-reload 的话，ao-reload
                 // 本身会重建 AO + aid cycle → device-list 再变化 → 每 500ms~2s 一轮
                 // AUDIO_RECONFIG 风暴（多实例互为源头形成死循环，直开实测可闻卡顿
