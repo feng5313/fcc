@@ -618,12 +618,19 @@ void renderPayDialogWindow() {
         else
             ImGui::TextDisabled("%s", _("pay.early_pay_hint"));
         ImGui::PopTextWrapPos();
+        // #2332 风主令：当日最多生成 5 笔支付订单，超出报错并禁用确认（读内存快照）
+        const bool dailyBlocked = ordersTodayCount() >= 5;
+        if (dailyBlocked)
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.2f, 1.0f), "%s",
+                               _("pay.daily_limit"));
         ImGui::Dummy(ImVec2(0, 8));
         float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;
         if (ImGui::Button(_("pay.cancel"), ImVec2(bw, 0))) payDlgClose();
         ImGui::SameLine();
+        ImGui::BeginDisabled(dailyBlocked);
         if (ImGui::Button(_("pay.confirm_pay"), ImVec2(bw, 0)))
             payDlgStartTransfer();
+        ImGui::EndDisabled();
     } else if (st == DlgStage::Working) {
         channel::LiveInfo li = channel::liveInfo();
         if (li.kind == 0 && li.qrSide > 0) {

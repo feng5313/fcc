@@ -1136,6 +1136,29 @@ size_t ledgerSnapshot(std::vector<OrderRec>& out) {
     return out.size();
 }
 
+// #2332 风主令：当日支付订单生成数限 5——按本机本地日期对内存快照计数（任何状态
+// 均计入；启动 0~5s 快照未刷新时最坏少计，不产生超发）
+int ordersTodayCount() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init) return 0;
+    SYSTEMTIME today;
+    GetLocalTime(&today);
+    int n = 0;
+    for (const auto& r : g_ledgerCache) {
+        if (!r.createdFt) continue;
+        FILETIME ft;
+        ft.dwLowDateTime = (DWORD)(r.createdFt & 0xFFFFFFFFull);
+        ft.dwHighDateTime = (DWORD)(r.createdFt >> 32);
+        SYSTEMTIME utc, loc;
+        if (!FileTimeToSystemTime(&ft, &utc)) continue;
+        if (!SystemTimeToTzSpecificLocalTime(nullptr, &utc, &loc)) continue;
+        if (loc.wYear == today.wYear && loc.wMonth == today.wMonth &&
+            loc.wDay == today.wDay)
+            n++;
+    }
+    return n;
+}
+
 bool orderSettleFromRestart(const char* orderNo) {
     if (!orderNo || !orderNo[0]) return false;
     {

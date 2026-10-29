@@ -28,6 +28,10 @@ bool orderSettleFromRestart(const char* orderNo);
 void ledgerRefresh();
 size_t ledgerSnapshot(std::vector<OrderRec>& out);
 
+// #2332 风主令：当日（本机本地日期）已生成的支付订单数（任何状态均计入，读内存
+// 快照零注册表 I/O）；UI 达上限(5)时禁止再生成并报错
+int ordersTodayCount();
+
 uint64_t pauseDaysRemaining();
 
 // 计费状态显示优先级：0=永久停止 1=暂停剩余 2=限时免费不计费 3=正常计费

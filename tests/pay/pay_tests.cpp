@@ -2066,6 +2066,41 @@ static void testPaypalTxnRedetect() {
     pay::channel::setGatewayForTest(nullptr);
 }
 
+// =====================================================================================
+// T26 #2332 风主令：当日支付订单生成限 5 —— ordersTodayCount 内存快照按本地日期计数
+// =====================================================================================
+static uint64_t ftNowReal() {   // 机器真实当下（FILETIME UTC；当日计数测试锚点）
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+static void testOrdersTodayLimit() {
+    banner("orders today limit (#2332): snapshot count by local date, boundary 5");
+    setup();
+    pay::init();
+    const uint64_t now = ftNowReal();
+    pay::setClockForTest(now);   // 落戳=真实当天 → 计入当日
+    CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 0u);   // setup 后账本干净
+    char no[40];
+    for (int i = 1; i <= 5; i++) {
+        snprintf(no, sizeof(no), "FCC2026TESTTODAY%03daa", i);
+        CHECK(pay::orderRegister(no, 0, 3600));            // 生成即登记（任何状态均计入）
+    }
+    pay::ledgerRefresh();                                  // 激活快照缓存（运行期=后台线程）
+    CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 5u);   // 达上限=UI 禁用确认（>=5）
+    pay::setClockForTest(now + kDay);                      // "明天"生成 → 不计入当日
+    CHECK(pay::orderRegister("FCC2026TESTTODAY99aa", 1, 3600));
+    CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 5u);
+    pay::setClockForTest(now - kDay);                      // "昨天"生成 → 不计入当日
+    CHECK(pay::orderRegister("FCC2026TESTTODAY98aa", 1, 3600));
+    CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 5u);
+    pay::setClockForTest(now);                             // 第 6 笔当日单：计数准确无遗漏
+    CHECK(pay::orderRegister("FCC2026TESTTODAY06aa", 0, 3600));
+    CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 6u);
+    pay::resetForTest();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -2103,6 +2138,7 @@ int main() {
     testOrderLedgerRedetect();
     testPaypalRedetectSearch();
     testPaypalTxnRedetect();
+    testOrdersTodayLimit();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

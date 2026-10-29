@@ -1725,6 +1725,7 @@
     "pay.donation_perm": "Thank you so much for your donation - Fengchuichui is deeply encouraged, and this account on this machine will no longer be billed.",
     "pay.donation_pause": "Thank you so much for your donation - Fengchuichui is deeply encouraged, and billing will be paused for the next %llu days.",
     "pay.donation_notice": "This software has not billed the current account on this machine yet. If you insist on paying, it means you accept your payment as an unconditional donation with no refund channel. Please proceed with caution.",
+    "pay.daily_limit": "Sorry, the number of payment attempts for today has reached its limit; you cannot continue.",
     "pay.cancel_pay": "Cancel Payment",
     "pay.check_paid": "I Have Paid",
     "pay.check_pending": "Cannot confirm the payment yet - after completing it, click \"I Have Paid\"",
