@@ -6976,7 +6976,9 @@ int main(int argc, char **argv) {
             //   衰减 3s 停; sway 每帧跑, 自带发生器不断供)。摆动不应用微风
             //   "持续时间/间隔"阵发参数 — 幅度=档位区间 [min,max] 缓慢随机
             //   游走 + 1s 平滑 (无 sin(πt) 包络无间歇), 方向每 2s 缓选交由
-            // 内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
+            //   内部旋转低通; windEnabled=false → 目标归 0 平滑停风。
+            //   #2486恒定风: 稳定分量(无包络)与间歇风矢量叠加为微风目标 —
+            //   阵风停歇期恒定风持续驱动, 树草不再完全静止。
             // 方向公式(sinθ,-cosθ)=3D风向(#11549: 0=北+Z深处)的2D投影UV=(X,-Z),
             // 数值与旧2D语义全角度恒等 — 北风→树冠向上(深处)倾
             static float s_bzAmpSm = 0.0f;
@@ -6995,19 +6997,46 @@ int main(int argc, char **argv) {
                                       g_config.windForceMax);
                 float hi = (std::max)(g_config.windForceMin,
                                       g_config.windForceMax);
-                s_bzAmpTgt = (lo + (hi - lo) *
+                // 间歇风: 阵风幅度 = 力度min/max随机域 × forceFactor × 间歇风档位
+                float gAmp = (lo + (hi - lo) *
                                        ((float)rand() / (float)RAND_MAX)) *
                              g_config.forceFactor * g_config.windStrength;
+                float gDx = s_bzDx, gDy = s_bzDy;
                 if (g_config.windDirection < 0.0f) {
                   float ang = (float)rand() / (float)RAND_MAX *
                               6.2831853f;
-                  s_bzDx = sinf(ang);
-                  s_bzDy = cosf(ang);
+                  gDx = sinf(ang);
+                  gDy = cosf(ang);
                 } else {
                   float ang = g_config.windDirection * 3.14159265f /
                               180.0f;
-                  s_bzDx = sinf(ang);
-                  s_bzDy = -cosf(ang);
+                  gDx = sinf(ang);
+                  gDy = -cosf(ang);
+                }
+                // 恒定风 (#2486): 稳定分量 = 米/秒 × kWindForcePerMps ×
+                // forceFactor, 随机风向独立掷向; 与间歇风矢量叠加为微风目标
+                float cAmp = g_config.windConstant *
+                             FccConfig::kWindForcePerMps *
+                             g_config.forceFactor;
+                float cDx = 0.0f, cDy = 0.0f;
+                if (cAmp > 1e-9f) {
+                  if (g_config.windDirection < 0.0f) {
+                    float ang = (float)rand() / (float)RAND_MAX *
+                                6.2831853f;
+                    cDx = sinf(ang);
+                    cDy = cosf(ang);
+                  } else {
+                    cDx = gDx;
+                    cDy = gDy;
+                  }
+                }
+                float vx = gDx * gAmp + cDx * cAmp;
+                float vy = gDy * gAmp + cDy * cAmp;
+                float vm = sqrtf(vx * vx + vy * vy);
+                s_bzAmpTgt = vm;
+                if (vm > 1e-9f) {
+                  s_bzDx = vx / vm;
+                  s_bzDy = vy / vm;
                 }
               } else {
                 s_bzAmpTgt = 0.0f;                 // 微风关 → 平滑停风
@@ -7116,8 +7145,12 @@ int main(int argc, char **argv) {
               float fy = getSoftBodyWindForceY();
               float fMag = sqrtf(fx * fx + fy * fy);
               if (fMag > 1e-9f) {
+                // 归一参考 = 间歇风峰值 + 恒定风 (#2486: 柔体合成力已含两者)
                 float bMax = g_config.windForceMax * g_config.forceFactor *
-                             g_config.windStrength;
+                                 g_config.windStrength +
+                             g_config.windConstant *
+                                 FccConfig::kWindForcePerMps *
+                                 g_config.forceFactor;
                 float fNorm = (bMax > 1e-9f)
                                   ? (std::min)(fMag / bMax, 1.0f)
                                   : 1.0f;

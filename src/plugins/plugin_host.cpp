@@ -156,6 +156,7 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "windForceMax") == 0) return g_config.windForceMax;
     if (strcmp(key, "windDuration") == 0) return g_config.windDuration;
     if (strcmp(key, "windDirection") == 0) return g_config.windDirection;
+    if (strcmp(key, "windConstant") == 0) return g_config.windConstant;
     if (strcmp(key, "windStrength") == 0) return g_config.windStrength;
     if (strcmp(key, "windTurbulence") == 0) return g_config.windTurbulence;
     // Cloth params

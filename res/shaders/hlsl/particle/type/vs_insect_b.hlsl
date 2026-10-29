@@ -39,9 +39,10 @@
         float velPitch = atan2(pVel.y, max(spdH, 0.001)) * trust;
         float pitchH = velPitch;  // 基础: 跟随垂直速度
         // 蝶/蜂/甲虫(isv!=6,7): 头部45°朝上偏置
-        // 炫彩蝶展示模式: 头不抬起, 俯视正对(头向上翅膀展平)
-        if(isv == 8 && uInsectDisplayMode > 0.5){
-            pitchH = 0.0;  // 展示: 头正对相机 (强制0, 不随速度俯仰 — 翅膀展平)
+        // 展示模式(#2482): 全昆虫物种立姿 — 身体贴墙面(转90°), 翅面正对
+        // 相机(标本钉板式正面展开图); 平视(viewAngle=0.5)即完整翅面
+        if(uInsectDisplayMode > 0.5){
+            pitchH = 1.5708;  // 展示立姿: 身体转90°躺平, 翅膀竖立面向相机
         } else if(isv != 6 && isv != 7){
             pitchH += 0.7854;  // +45°: 头朝上
         }
@@ -77,8 +78,8 @@
         float dyaw = yawTgt - yawCur;
         dyaw = glMod(dyaw + 3.14159265, 6.2831853) - 3.14159265;      // 最短弧
         float yawH = yawCur + dyaw * alignBlend;
-        if(isv == 8 && uInsectDisplayMode > 0.5){
-            yawH = 0.0;  // 展示: 头朝-Z(相机), 不随速度转向 — 翅膀左右对称展开
+        if(uInsectDisplayMode > 0.5){
+            yawH = 0.0;  // 展示(#2482): 全物种头朝-Z(相机), 不随速度转向 — 翅膀左右对称展开
         }
         float yca = cos(yawH), ysa = sin(yawH);
         // Ry(yawH): x'=x*cos+z*sin, z'=-x*sin+z*cos

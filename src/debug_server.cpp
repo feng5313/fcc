@@ -1025,6 +1025,9 @@ void handleClientImpl(SOCKET client) {
                 "light", "light_roll", "light_pitch", "light_str",
                 "env_ambient", "env_ambient_coef", "aniso_color",
                 "clear", "clear_argb",
+                // #2482 单粒子渲染(src=particle)专属参数
+                "pose", "viewAngle", "view_angle", "settle",
+                "sizeMul", "size_mul", "zoom",
                 "w", "h", "metallic", "spec_scale", "aniso_strength",
                 "normal_map", "alpha_cutoff", "uv_wrap_u", "uv_wrap_v"};
             for (const char* k : kKeys) {

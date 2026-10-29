@@ -230,6 +230,8 @@
     "全图布料初始冲量": "Stoff-Anfangsimpuls",
     "全图布料最大拉伸": "Stoff-Max. Dehnung",
     "微风开关": "Wind",
+    "恒定风(米/秒)": "Konstanter Wind (m/s)",
+    "间歇风(米/秒)": "Intermittierender Wind (m/s)",
     "方向": "Richtung",
     "波纹波长": "Ripple-Wellenlänge",
     "波纹频率": "Ripple-Frequenz",

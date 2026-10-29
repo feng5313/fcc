@@ -57,6 +57,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID,
 #include "hlsl/particle/physics/body/b1p_lua_pin.hlsl"
     // --- 阶段2: 类型物理参数/质量/阻力/纸片变体/雪雹坠速 ---
 #include "hlsl/particle/physics/body/b2_type_params.hlsl"
+    // --- 阶段2b: 泡泡/气球鼠标破裂(#2483): 精确命中即灭+直生子粒子飞溅 ---
+#include "hlsl/particle/physics/body/b2b_pop.hlsl"
     // --- 阶段3: 通用力 (重力/风场/湍流/鼠标交互, 产出fishSteer*语义) ---
 #include "hlsl/particle/physics/body/b3_forces.hlsl"
     // --- 阶段4: 气动阻力/升力/统一积分/陨石拖尾辉光/视图与发射器跟随 ---

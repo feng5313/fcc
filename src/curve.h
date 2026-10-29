@@ -258,16 +258,17 @@ struct PhysicsParams {
   bool swAirwave = true;       // 声浪
   bool swSoundField = true;    // 声场
 
-  // 微风
-  float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
-  float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
-  float windForceMin = 0.1f;  // 微风随机力最小值(牛顿)
-  float windForceMax = 0.3f;  // 微风随机力最大值(牛顿)
-  float windDuration = 0.3f;     // 微风渐进渐消总时间(秒)
-  float windDirection = 240.0f;  // 微风方向: 0~360°(0=上,90=右,顺时针); -1=随机
-  float windWavelength = 0.4f;    // 微风波纹波长(米)
-  float windFrequency = 0.8f;     // 微风波纹频率(Hz)
-  float windStrength = 1.0f;      // 微风风力倍率0~3: 总风力档位(×力度min/max随机域)
+  // 微风 (恒定风+间歇风叠加为微风; 除恒定风/风向/湍流外其余均只关联间歇风)
+  float windIntervalMin = 0.0f;  // 间歇风: 随机间隔最小值(秒)
+  float windIntervalMax = 0.1f;  // 间歇风: 随机间隔最大值(秒)
+  float windForceMin = 0.1f;  // 间歇风: 随机力最小值(牛顿)
+  float windForceMax = 0.3f;  // 间歇风: 随机力最大值(牛顿)
+  float windDuration = 0.3f;     // 间歇风: 渐进渐消总时间(秒)
+  float windDirection = 240.0f;  // 微风方向(恒定/间歇共用): 0~360°(0=上,90=右,顺时针); -1=随机
+  float windWavelength = 0.4f;    // 间歇风: 波纹波长(米)
+  float windFrequency = 0.8f;     // 间歇风: 波纹频率(Hz)
+  float windConstant = 0.6f;      // 恒定风0~36米/秒: 稳定持续风力 (#2486)
+  float windStrength = 0.2f;      // 间歇风0~36米/秒: 阵风档位(×力度min/max随机域) (#2486)
   float windTurbulence = 0.2f;    // 全局湍流强度0~2 (粒子风场噪声调制的全局参数)
 
   /// 从 FccConfig 快照当前值

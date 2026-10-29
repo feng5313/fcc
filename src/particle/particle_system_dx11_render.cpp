@@ -542,9 +542,86 @@ void ParticleSystem::ensureRenderStateDX() {
 // 渲染域VS/PS懒编译(域选择kDom*; 失败熔断renderProgFailCnt_≥3,
 // adoptReloadProgs成功复位) — GL renderProgram/rainProgram懒加载的DX等价
 // ============================================================================
+// #2482 渲染域程序族(bb/mesh/rain)后台编译kick — #2228/#10138标准模式
+// (与#2343 kickBgCompileEmbeddedProgs同构): 运行期主线程cache-miss被编译
+// 闸门直接拒绝(如shader源码修改后磁盘缓存失效)→懒编译失败+熔断≥3后
+// 永不重试→mesh/bb粒子永久隐形(#2481实测MESH PIPELINE BROKEN vs=0 ps=0,
+// 仅热重载偶发恢复)。修复: 失败即kick后台线程纯D3DCompile产blob+落盘,
+// mainThreadPost回主线程对主/FS双系统adoptRenderProgs换装(#2217铁律:
+// 设备对象创建与Present串行)+熔断复位。inflight守卫幂等; 全六blob齐备
+// 才复位熔断(源码真错保持熔断, 热重载链负责报错/恢复)。
+static std::atomic<bool> s_renderProgKickInflight{false};
+static void kickBgCompileRenderProgs() {
+    bool idle = false;
+    if (!s_renderProgKickInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([] {
+        static const char* kVsRel[3] = {
+            "hlsl/particle/vs_particle.hlsl",
+            "hlsl/particle/vs_particle_mesh.hlsl",
+            "hlsl/particle/vs_fullscreen_rain.hlsl",
+        };
+        static const char* kFsRel[3] = {
+            "hlsl/particle/fs_particle.hlsl",
+            "hlsl/particle/fs_particle_mesh.hlsl",
+            "hlsl/particle/fs_fullscreen_rain.hlsl",
+        };
+        ID3DBlob* b[6] = {};
+        int nOk = 0;
+        for (int i = 0; i < 3; i++) {
+            if (compileVSBlobFrom(kVsRel[i], &b[i * 2])) nOk++;
+            if (compilePSBlobFrom(kFsRel[i], &b[i * 2 + 1])) nOk++;
+        }
+        if (nOk < 6)
+            dbgPrint("[particles] #2482 渲染程序后台编译: %d/6失败: %s\n",
+                     6 - nOk, dx11LastShaderError());
+        fcc::mainThreadPost([b] {
+            void* pv[6];
+            for (int i = 0; i < 6; i++) pv[i] = b[i];
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->adoptRenderProgs(pv);
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->adoptRenderProgs(pv);
+            for (int i = 0; i < 6; i++)
+                if (b[i]) b[i]->Release();
+            s_renderProgKickInflight.store(false);   // adopt完成后才放行下次kick
+        });
+    }).detach();
+}
+void ParticleSystem::adoptRenderProgs(void* blobs[6]) {
+    if (!gpu_ || !g_dx11.device || !blobs) return;
+    struct Pair {
+        ID3D11VertexShader** vs;
+        ID3D11PixelShader** ps;
+    };
+    Pair pairs[3] = {
+        {&gpu_->renderVS, &gpu_->renderPS},
+        {&gpu_->meshVS, &gpu_->meshPS},
+        {&gpu_->rainVS, &gpu_->rainPS},
+    };
+    bool allOk = true;
+    for (int i = 0; i < 3; i++) {
+        auto* vsB = static_cast<ID3DBlob*>(blobs[i * 2]);
+        auto* psB = static_cast<ID3DBlob*>(blobs[i * 2 + 1]);
+        if (!vsB || !psB) {   // 后台编译失败槽: 保持现状(熔断防刷屏)
+            allOk = false;
+            continue;
+        }
+        // 仅补空槽(已有程序=reload链管辖, 不覆盖撕裂在用对象)
+        if (!*pairs[i].vs)
+            g_dx11.device->CreateVertexShader(vsB->GetBufferPointer(),
+                                              vsB->GetBufferSize(), nullptr,
+                                              pairs[i].vs);
+        if (!*pairs[i].ps)
+            g_dx11.device->CreatePixelShader(psB->GetBufferPointer(),
+                                             psB->GetBufferSize(), nullptr,
+                                             pairs[i].ps);
+    }
+    if (allOk)
+        renderProgFailCnt_ = 0;   // 自愈成功: 解除熔断, 懒编译恢复常规路径
+}
 void ParticleSystem::ensureRenderProgramsDX(int domain) {
     if (!gpu_ || !g_dx11.device) return;
-    if (renderProgFailCnt_ >= 3) return;
+    if (renderProgFailCnt_ >= 3) return;   // 熔断: 后台kick自愈中(adopt复位)
     ensureRenderStateDX();
     struct Pair { const char* vsRel; const char* fsRel;
                   ID3D11VertexShader** vs; ID3D11PixelShader** ps; };
@@ -572,6 +649,7 @@ void ParticleSystem::ensureRenderProgramsDX(int domain) {
             if (*p.vs) { (*p.vs)->Release(); *p.vs = nullptr; }
             if (*p.ps) { (*p.ps)->Release(); *p.ps = nullptr; }
             ++renderProgFailCnt_;
+            kickBgCompileRenderProgs();   // #2482: 后台编译自愈(拒绝≠永久熔断)
             return;
         }
         dbgPrint("[particles] render program lazy build OK: %s\n", p.vsRel);

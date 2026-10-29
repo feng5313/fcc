@@ -213,11 +213,18 @@
     float4 paperUser = float4(0.0, 0.0, 0.0, 0.0); // user通道(lua注入代码消费)
     if(type==3u){
         uint pv3 = uint(clamp(p.typeColor.y - float(uTexBaseAt(3)), 0.0, 15.0));
-        paperFA   = varParams[3*1024 + pv3*4 + 1];
-        paperFB   = varParams[3*1024 + pv3*4 + 2];
-        paperUser = varParams[3*1024 + pv3*4 + 3];
-        // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
-        massInv /= max(paperFB.w, 0.05);
+        // #2483 破裂橡胶碎片(extra3.x=3, b2b_pop直生不经cs_emit): 纸发射器
+        // 可能不存在 → varParams槽未初始化(全0会致massInv/0.05=×20乱舞),
+        // 跳过SSBO读用硬编码默认气动(pv3保持声明=注入标记作用域契约)
+        if(abs(p.extra3.x - 3.0) < 0.25){
+            massInv /= max(paperFB.w, 0.05);
+        } else {
+            paperFA   = varParams[3*1024 + pv3*4 + 1];
+            paperFB   = varParams[3*1024 + pv3*4 + 2];
+            paperUser = varParams[3*1024 + pv3*4 + 3];
+            // massMul: 质量感知缩放 — 轻(小)纸片高气动响应/乱舞, 重(大)报纸沉稳
+            massInv /= max(paperFB.w, 0.05);
+        }
         // ===== Lua 注入钩子 — 纸片气动特性扩展入口 =====
         // 本体只放标记行: shader.set_inject("cs_paper_aero", code) 注册的
         // HLSL(Lua运行时提交)整行替换此标记 → 重编译 → CS每帧GPU执行。

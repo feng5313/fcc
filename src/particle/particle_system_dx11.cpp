@@ -31,6 +31,7 @@
 #include "shader_manager.h"      // shaderMgr::getSourceCopy/getSourceCopyBase/injectGen
 #include "firework_sfx.h"
 #include "log.h"
+#include "../mouse_sampler.h"  // #2483 统一鼠标采样层轨迹环(mousesample::get)
 #include "../weather_system.h"     // #2210 水流源头出生: flowSpeed/flowDir
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShader / dx11LastShaderError
 #include "../plugins/plugin_host.h"
@@ -3225,18 +3226,64 @@ void ParticleSystem::update(float dt) {
     envU.uMouse.z = env_.mouseInside ? mouseAttractNorm : 0.0f;
     envU.uMouse.w = env_.scatterImpulse;
     // 鼠标吸引/驱离影响半径倍率 (主系统1.0; FS全屏2.0)
-    envU.uMouseRadiusScale = {env_.mouseRadiusScale, 0, 0, 0};
-    // uMouse调试覆盖 — 激活时四分量取覆盖值(z绕过mouseInside门控,
-    // w与真实散开冲量取大), 每次update消耗1帧, 耗尽恢复真实鼠标。
+    // .y=#2483鼠标在域标志(1=光标在画面/窗口内): 泡泡/气球破裂交互的
+    // 命中门控 — 光标离开后uMouse.xy残留末值不再误触发破裂
+    // uMouse调试覆盖(#1964)消费 — 提前于轨迹环: E2E注入点须同帧进环
+    // (顺序颠倒会在mouseInside=false时被清零路径冲掉注入轨迹)
+    MouseDebugOverride md;
+    bool mdActive = particleConsumeMouseDebug(md);
+    if (mdActive && env_.mouseFlipH)
+        md.x = 2.0f * env_.mouseFlipAxisWorldX - md.x;   // 翻转显示同轴镜像
+    // .y=#2483鼠标在域标志(1=光标在画面/窗口内): 泡泡/气球破裂交互的
+    // 命中门控 — 光标离开后uMouse.xy残留末值不再误触发破裂
+    envU.uMouseRadiusScale = {env_.mouseRadiusScale,
+                              (env_.mouseInside || mdActive) ? 1.0f : 0.0f, 0, 0};
+    // #2483 鼠标轨迹环 (泡泡/气球b2b_pop连续轨迹判定, 风主令08:16) — mousesample
+    // 统一采样层每tick推进记一个点(水波同源, 本模块不二次平滑); 位置=env_鼠标
+    // 世界坐标(≡uMouse.xy域)。快速划过时任一采样位都算"经过"; 出域清零(水波
+    // s_dropU重置同语义)。仅主系统有type2泡泡/气球发射器, FS实例环自然空置。
     {
-        MouseDebugOverride md;
-        if (particleConsumeMouseDebug(md)) {
-            // 翻转显示下调试覆盖同轴镜像(语义见GL版注释)
-            if (env_.mouseFlipH)
-                md.x = 2.0f * env_.mouseFlipAxisWorldX - md.x;
-            envU.uMouse = {md.x, md.y, md.attract,
-                           std::max(envU.uMouse.w, md.scatter)};
+        for (int i = 0; i < 8; i++)
+            if (mouseTrailState_[i][2] > 0.0f) mouseTrailState_[i][3] += dt;
+        if (mdActive) {
+            // E2E注入轨迹: 每帧一点(帧率节奏), 真实鼠标环保留(互不覆盖)
+            int wslot = mouseTrailHead_;
+            mouseTrailState_[wslot][0] = md.x;
+            mouseTrailState_[wslot][1] = md.y;
+            mouseTrailState_[wslot][2] = 1.0f;
+            mouseTrailState_[wslot][3] = 0.0f;
+            mouseTrailHead_ = (mouseTrailHead_ + 1) & 7;
+            mouseTrailHadDomain_ = true;   // 注入=在域语义(序列间隙帧不清环)
+        } else if (!env_.mouseInside) {
+            if (mouseTrailHadDomain_) {
+                // 在域→出域边沿: 清环一次(水波s_dropU重置同语义)。
+                // 边沿式而非持续清零 — E2E注入序列的HTTP间隙帧(mdActive=false,
+                // 真实鼠标在域外)不清环, 轨迹样本得以跨帧存活被连续判定。
+                for (int i = 0; i < 8; i++) mouseTrailState_[i][2] = 0.0f;
+                mouseTrailHadDomain_ = false;
+            }
+        } else {
+            // 真实鼠标在域: 每帧记一点(mousesample统一层已平滑, 本模块不二次
+            // 平滑; 帧间隙由GPU线段判定桥接 — 风主09:06令根治快速滑动漏判)
+            mouseTrailHadDomain_ = true;
+            int wslot = mouseTrailHead_;
+            mouseTrailState_[wslot][0] = env_.mouseWorldX;
+            mouseTrailState_[wslot][1] = env_.mouseWorldY;
+            mouseTrailState_[wslot][2] = 1.0f;
+            mouseTrailState_[wslot][3] = 0.0f;
+            mouseTrailHead_ = (mouseTrailHead_ + 1) & 7;
         }
+        // 时间序上传([0]=最老 … [7]=最新 — GPU相邻槽=相邻采样, 线段判定用)
+        for (int i = 0; i < 8; i++) {
+            int slot = (mouseTrailHead_ + i) & 7;   // head=最新写入的下一槽
+            const float* e = mouseTrailState_[slot];
+            envU.uMouseTrail[i] = {e[0], e[1], e[2], e[3]};
+        }
+    }
+    if (mdActive) {
+        // 调试覆盖四分量(z绕过mouseInside门控, w与真实散开冲量取大)
+        envU.uMouse = {md.x, md.y, md.attract,
+                       std::max(envU.uMouse.w, md.scatter)};
     }
     // 散开冲量衰减 (CPU端每帧×0.92 — GL注释写0.85, 实码0.92, 以实码为准)
     env_.scatterImpulse *= 0.92f;

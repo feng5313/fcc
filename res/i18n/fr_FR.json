@@ -225,6 +225,8 @@
     "全图布料初始冲量": "Impulsion initiale tissu",
     "全图布料最大拉伸": "Étirement max tissu",
     "微风开关": "Vent",
+    "恒定风(米/秒)": "Vent constant (m/s)",
+    "间歇风(米/秒)": "Vent intermittent (m/s)",
     "方向": "Direction",
     "波纹波长": "Longueur d'onde d'ondulation",
     "波纹频率": "Fréquence d'ondulation",
