@@ -255,18 +255,21 @@ ParticleMesh generateDandelionMesh(int seed) {
     return m;
 }
 
-// 轻飘物家族10变体合并 (initFromScratch/restoreBuiltin共用, #2432/#2439)
+// 轻飘物家族11变体合并 (initFromScratch/restoreBuiltin共用, #2432/#2439/#2503)
 // v0-2 蒲公英=延用原superset generateDandelionMesh(#11462, VS按variant选形态
 //          半球/盘形/扇形, 三段复制供变体表独立寻址)
-// v3-5 羽毛 v6-8 气球 v9 肥皂泡(#2439泡泡类别并入); variantOffsets变体表模式
+// v3-5 羽毛 v6-8 气球 v9 肥皂泡(#2439泡泡类别并入)
+// v10 气球破裂乳胶碎片(#2503, b2b_pop直生, generateLatexShardMesh@meshes3)
+// variantOffsets变体表模式
 static void buildDandelionFamily(ParticleMesh& fam) {
     fam = ParticleMesh{};
-    for (int v = 0; v < 10; v++) {
+    for (int v = 0; v < 11; v++) {
         ParticleMesh vm;
         if (v < 3)       vm = generateDandelionMesh(7 + v);   // 原superset延用
         else if (v < 6)  vm = generateFeatherMesh(v - 3, 31 + v);
         else if (v < 9)  vm = generateBalloonMesh(v - 6, 71 + v);
-        else             vm = generateBubbleMesh(13 + v);      // v9 肥皂泡(#2439并入)
+        else if (v == 9) vm = generateBubbleMesh(13 + v);      // v9 肥皂泡(#2439并入)
+        else             vm = generateLatexShardMesh(97 + v);  // v10 乳胶碎片(#2503)
         fam.variantOffsets.push_back((int)fam.indices.size());
         uint32_t offset = (uint32_t)fam.vertices.size();
         for (auto& vtx : vm.vertices) fam.vertices.push_back(vtx);
@@ -1688,7 +1691,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 368; // #2439R23(风主05:23令): v5尖头部分完全恢复昨晚22点R1验收版(轴1.05/羽枝起点0.42/骤起→线性收窄/len基数0.235/角度58-32度/asym0.86/sweep24), 保留补缺成果(交叉双层条带+per56+hwV加宽); 367: R22轴1.60; 366: R21并拢; 365: R20轴1.30; 361: R18; 358: R16交叉条带; 354: v3绒球; 348: R7 Fibonacci; 343: R3; 341: R1重制
+static const uint32_t MESH_CACHE_VERSION = 370; // #2506: 气球v6-8结/绳程序化精确衔接(数值搜索本体轮廓与环内径交点, 修底拖脱离); 369: #2503: 家族+v10气球破裂乳胶碎片mesh(11变体); 368: #2439R23(风主05:23令): v5尖头部分完全恢复昨晚22点R1验收版(轴1.05/羽枝起点0.42/骤起→线性收窄/len基数0.235/角度58-32度/asym0.86/sweep24), 保留补缺成果(交叉双层条带+per56+hwV加宽); 367: R22轴1.60; 366: R21并拢; 365: R20轴1.30; 361: R18; 358: R16交叉条带; 354: v3绒球; 348: R7 Fibonacci; 343: R3; 341: R1重制
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;

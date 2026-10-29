@@ -97,6 +97,9 @@ ParticleMesh generateFeatherMesh(int kind, int seed = 1);
 ParticleMesh generateBalloonMesh(int kind, int seed = 1);
 // 泡泡 (#2432/#2439): UV球, 平滑法线供薄膜虹彩FS着色 — 现为轻飘物家族v9变体
 ParticleMesh generateBubbleMesh(int seed = 1);
+// 气球破裂乳胶碎片 (#2503): 弧形新月带+杯形卷曲+撕裂缘 — 轻飘物家族v10变体
+// (b2b_pop直生专用, texIdx=32; 取代旧纸片v3 quad)
+ParticleMesh generateLatexShardMesh(int seed = 1);
 
 // 纸片模型: 微弯四边形
 ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);

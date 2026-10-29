@@ -2544,6 +2544,8 @@ void renderFrame() {
     // 后台忙碌提示(#2103) — 图片左下角黑边黄字(热重载/编译Shader/插件/
     // 扩展/预加载图片/视频/缩略图)。前景绘制(最上层, 不被面板遮挡)。
     busy::draw();
+    // #2503 鼠标扫掠轨迹可视化对比(风主令#11682): CPU轨迹 vs GPU判定轨迹
+    particles::drawSweepDebugOverlay();
     // #10645 退出确认弹窗(下载任务进行中拦截用户退出) — 无条件绘制
     // (桌面壁纸/图片隐藏模式也要能交互)
     drawExitConfirmPopup();

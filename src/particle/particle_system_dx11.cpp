@@ -2733,6 +2733,23 @@ bool ParticleSystem::idleNoWork() {
 }
 
 // ============================================================================
+// #2503 调试可视化: 轨迹环快照 — 与update()内上传uMouseTrail严格同序
+// (时间序[0]最老→[7]最新, z=1有效/2链头, w=绝对墙钟age秒; owner线程调用)
+// ============================================================================
+void ParticleSystem::getSweepRing(float out[8][4], double t) const {
+    for (int i = 0; i < 8; i++) {
+        int slot = (sweepHead_ + i) & 7;   // head=最新写入的下一槽
+        const SweepSample& s = sweepRing_[slot];
+        double age = (s.t > 0.0) ? (t - s.t) : 1e9;
+        float valid = (s.t > 0.0) ? 1.0f : 0.0f;
+        out[i][0] = s.x;
+        out[i][1] = s.y;
+        out[i][2] = s.chainHead ? 2.0f : valid;
+        out[i][3] = (float)age;
+    }
+}
+
+// ============================================================================
 // update() — GPU物理步进完整计算管线
 //   GL update()(2202-3262) + GL render()头部compact/排序块(5236-5425)的
 //   DX11移植: defrag→lua spawn/clear/setstate消费→physics→emit→
@@ -3261,55 +3278,86 @@ void ParticleSystem::update(float dt) {
     envU.uMouse.z = env_.mouseInside ? mouseAttractNorm : 0.0f;
     envU.uMouse.w = env_.scatterImpulse;
     // 鼠标吸引/驱离影响半径倍率 (主系统1.0; FS全屏2.0)
-    // .y=#2483鼠标在域标志(1=光标在画面/窗口内): 泡泡/气球破裂交互的
-    // 命中门控 — 光标离开后uMouse.xy残留末值不再误触发破裂
+    // .y=鼠标在域标志(旧#2483破裂命中门控; #2503重写后b2b_pop只消费
+    // 轨迹环, 本分量已无消费方 — 保留上传兼容)
     // uMouse调试覆盖(#1964)消费 — 提前于轨迹环: E2E注入点须同帧进环
     // (顺序颠倒会在mouseInside=false时被清零路径冲掉注入轨迹)
     MouseDebugOverride md;
     bool mdActive = particleConsumeMouseDebug(md);
     if (mdActive && env_.mouseFlipH)
         md.x = 2.0f * env_.mouseFlipAxisWorldX - md.x;   // 翻转显示同轴镜像
-    // .y=#2483鼠标在域标志(1=光标在画面/窗口内): 泡泡/气球破裂交互的
-    // 命中门控 — 光标离开后uMouse.xy残留末值不再误触发破裂
     envU.uMouseRadiusScale = {env_.mouseRadiusScale,
                               (env_.mouseInside || mdActive) ? 1.0f : 0.0f, 0, 0};
-    // #2483 鼠标轨迹环 (泡泡/气球b2b_pop连续轨迹判定, 风主令08:16) — mousesample
-    // 统一采样层每tick推进记一个点(水波同源, 本模块不二次平滑); 位置=env_鼠标
-    // 世界坐标(≡uMouse.xy域)。快速划过时任一采样位都算"经过"; 出域清零(水波
-    // s_dropU重置同语义)。仅主系统有type2泡泡/气球发射器, FS实例环自然空置。
+    // #2503 鼠标扫掠轨迹环 (泡泡/气球b2b_pop破裂判定, #2483/#2491旧环彻底重写) —
+    // 采样=raw光标(env_.cursorRawX/Y, 物理路径1:1, 无平滑滞后); 记录域=粒子
+    // 物理边界矩形(±pad) — 边界外飘浮粒子(海洋/±15%margin)同样可命中; 跳变/
+    // 中断 → 链头标记(GPU不跨链连线); 老化=绝对墙钟(早退帧不脏数据)。
+    // md(E2E调试注入)优先: 每帧一点照常进环(真实环共存, 注入期间md点即
+    // 本帧采样 — 注入序列相邻帧连续, GPU正常连线)。
     {
-        for (int i = 0; i < 8; i++)
-            if (mouseTrailState_[i][2] > 0.0f) mouseTrailState_[i][3] += dt;
+        auto nowS = []() {
+            return std::chrono::duration<double>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        };
+        double nowT = nowS();
+        bool recorded = false;
+        float recX = 0.0f, recY = 0.0f;
+        bool recChain = true;
         if (mdActive) {
-            // E2E注入轨迹: 每帧一点(帧率节奏), 真实鼠标环保留(互不覆盖)
-            int wslot = mouseTrailHead_;
-            mouseTrailState_[wslot][0] = md.x;
-            mouseTrailState_[wslot][1] = md.y;
-            mouseTrailState_[wslot][2] = 1.0f;
-            mouseTrailState_[wslot][3] = 0.0f;
-            mouseTrailHead_ = (mouseTrailHead_ + 1) & 7;
-            mouseTrailHadDomain_ = true;   // 注入=在域语义(序列间隙帧不清环)
-        } else if (!env_.mouseInside) {
-            // #2491 出域不再清轨迹环: 边沿清环把鼠标划出图区前最后一段
-            // 路径(图缘泡泡的命中窗口)一并抹掉=图缘漏判; 样本自然老化
-            // (GPU端w<0.5过期)已防残留误判, 当前点判定仍受inDom门控。
-            mouseTrailHadDomain_ = false;
+            // E2E注入点=本帧采样(翻转镜像已在上方完成); md激活首点与
+            // 真实光标链断开(位置无连续性, 连线=幻影扫段), md序列内部连续
+            recX = md.x;
+            recY = md.y;
+            recorded = true;
+            recChain = !sweepHadPrev_ || !sweepLastMd_;
         } else {
-            // 真实鼠标在域: 每帧记一点(mousesample统一层已平滑, 本模块不二次
-            // 平滑; 帧间隙由GPU线段判定桥接 — 风主09:06令根治快速滑动漏判)
-            mouseTrailHadDomain_ = true;
-            int wslot = mouseTrailHead_;
-            mouseTrailState_[wslot][0] = env_.mouseWorldX;
-            mouseTrailState_[wslot][1] = env_.mouseWorldY;
-            mouseTrailState_[wslot][2] = 1.0f;
-            mouseTrailState_[wslot][3] = 0.0f;
-            mouseTrailHead_ = (mouseTrailHead_ + 1) & 7;
+            // raw光标落在本系统粒子物理边界内(±32px pad)即记录 —
+            // 不再用scope严格门控(旧版图缘/边界margin粒子漏判根因)
+            const float padPx = 32.0f;
+            float rx = env_.cursorRawX, ry = env_.cursorRawY;
+            bool inBounds = rx >= env_.boundMinX - padPx &&
+                            rx <= env_.boundMaxX + padPx &&
+                            ry >= env_.boundMinY - padPx &&
+                            ry <= env_.boundMaxY + padPx;
+            if (inBounds) {
+                // 帧内去重(同一帧多次update不重复记点) + 跳变断链
+                // (>220px/帧=瞬移/出域归来, 不连线防幻影扫段)
+                bool fresh = (nowT - sweepLastRecT_) > 0.002;
+                bool jump = sweepHadPrev_ &&
+                            std::hypot((double)(rx - sweepLastX_),
+                                       (double)(ry - sweepLastY_)) > 220.0;
+                if (fresh) {
+                    recX = rx;
+                    recY = ry;
+                    recorded = true;
+                    recChain = !sweepHadPrev_ || sweepLastMd_ || jump;
+                }
+            }
         }
-        // 时间序上传([0]=最老 … [7]=最新 — GPU相邻槽=相邻采样, 线段判定用)
+        if (recorded) {
+            int wslot = sweepHead_;
+            sweepRing_[wslot].x = recX;
+            sweepRing_[wslot].y = recY;
+            sweepRing_[wslot].chainHead = recChain;
+            sweepRing_[wslot].t = nowT;
+            sweepHead_ = (sweepHead_ + 1) & 7;
+            sweepLastRecT_ = nowT;
+            sweepLastX_ = recX;
+            sweepLastY_ = recY;
+            sweepHadPrev_ = true;
+            sweepLastMd_ = mdActive;
+        }
+        // 时间序上传: [0]=最老 … [7]=最新 — z=1有效/2链头, w=age秒
+        // (绝对墙钟差, update早退帧不推进也不脏; GPU新鲜期0.35s)
         for (int i = 0; i < 8; i++) {
-            int slot = (mouseTrailHead_ + i) & 7;   // head=最新写入的下一槽
-            const float* e = mouseTrailState_[slot];
-            envU.uMouseTrail[i] = {e[0], e[1], e[2], e[3]};
+            int slot = (sweepHead_ + i) & 7;   // head=最新写入的下一槽
+            const SweepSample& s = sweepRing_[slot];
+            double age = (s.t > 0.0) ? (nowT - s.t) : 1e9;
+            float valid = (s.t > 0.0) ? 1.0f : 0.0f;
+            envU.uMouseTrail[i] = {s.x, s.y,
+                                  s.chainHead ? 2.0f : valid,
+                                  (float)age};
         }
     }
     if (mdActive) {
@@ -4699,10 +4747,10 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
         csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
-        // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
-        // 无GPU VM 路径同空集; 语义兜底保持一致
+        // (#11678) 变体回退(base形态): 运行期空闲窗口补编/热重载预编在
+        // 激活集非空时收集的是过滤版 → 回退全量版缓存键(gen 恒编 base 全量)
         pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
-                          /*baseFlavor=*/false, t.src, t.macros);
+                          /*baseFlavor=*/true, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {
@@ -4777,10 +4825,10 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
         csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
-        // (#11678) 变体回退(base形态): 运行期空闲窗口补编/热重载预编在
-        // 激活集非空时收集的是过滤版 → 回退全量版缓存键(gen 恒编 base 全量)
+        // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
+        // 无GPU VM 路径同空集; 语义兜底保持一致
         pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
-                          /*baseFlavor=*/true, t.src, t.macros);
+                          /*baseFlavor=*/false, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {

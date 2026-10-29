@@ -1,106 +1,113 @@
 // ============================================================================
-// [cs_physics·body/b2b_pop.hlsl] 泡泡/气球鼠标破裂 (#2483)
+// [cs_physics·body/b2b_pop.hlsl] 泡泡/气球鼠标破裂 (#2483/#2491 → #2503彻底重写)
 //
-// 风主钦定(07:55/07:58): 要真实, 不花哨不亮瞎眼 — 肥皂泡破裂=变成2~5个
-// 小水滴飞溅消失; 气球破裂=变成2~3个小碎片飞溅消失。风主08:07令: 泡泡自身
-// 1/4透明渲染做水滴=完全看不出 → 水滴用t8雪雹hv8"幽蓝星尘"光滑柔球变体。
-// 风主08:16令: 快速划过必须破 — 连续鼠标轨迹判定(当前光标+mousesample统一
-// 采样层轨迹环uMouseTrail逐点测试), 禁止只测离散当前点!
+// #2503 风主令(#11671): 旧实现快扫漏判严重+海洋飘浮完全不响应 → 删除重写。
+// 根因与根治:
+//   1. 旧视角补偿只读emitters[].viewParams.x, 无uViewAngle全局回退(VS有) —
+//      海洋全局俯仰下渲染位置与命中域错位z·sin(ang)数百px → 完全不响应。
+//      新版视角链与VS严格同源: per-emitter覆盖, 无归属/越界回退uViewAngle。
+//   2. 旧判定在粒子深度平面补偿鼠标(逐粒子平面提升) — 新版直接屏幕空间:
+//      uMouseTrail.xy=光标RT屏幕坐标(cursorRaw映射=渲染像面位, 光标在屏幕上
+//      不在世界z=0平面, 禁旋转/投影); 粒子表观位=渲染位(视角Rx+透视persp,
+//      与vs_particle_mesh L1033-1093严格同源: type2家族alias=2≠17/18→persp
+//      生效, persp=2camH/(2camH−z2), 气球椭圆ry按ca缩放, ca钳0.25防退化)。
+//      旧版域缺persp(z2=±600@f=2880→渲染位偏158px≫域半径)+采样被错误y·ca
+//      旋转 = 快扫漏判+海洋全失效双根因。
+//   3. 旧轨迹=平滑pos(τ=18ms滞后)+scope严格门控+uMouse.xy残留端点 — 快扫
+//      边缘带漏判。新版轨迹环(#2503 CPU重写): raw光标物理路径, 粒子边界域
+//      内恒记录, 跳变断链(z=2, GPU不跨链连线), 绝对时钟老化(新鲜期0.35s)。
+//      GPU只消费环内采样, 不再读uMouse.xy(残留/平滑滞后全免疫)。
 //
-// 实现: 精确命中(粒子真实屏占域: 泡泡=半径r圆, 气球=体表椭圆) → 本体即灭
-// (life=0走统一死亡回收) + fwAllocChild直生子粒子继承观感:
-//   泡泡 → t8/hv8幽蓝星尘柔球×4-6(现成3D受光mesh=真实水珠观感, 非加色;
-//          extra3.y=1.1=免雪雹家族坠速强对齐#2491, 自然重力弹道可见)
-//   气球 → type3 v3皱缩纸屑×3-4(预乘over+光照+翻滚气动=乳胶碎片; 气球色
-//          hue+sat编码继承; extra3.x=3=b2气动豁免匹配值)
-// 命中门控: uMouseRadiusScale.y(mouseInside, CPU端上传; 调试覆盖强制1)。
-// 视角补偿: 家族A锚0°光标按b3同款Rx(Δ)反变换。
+// 命中域(所见即所判):
+//   泡泡v9  = 圆域 r=max(size,3)·rtK, 下限12px(rtK域) — 小泡快扫可命中
+//   气球v6-8= 体表椭圆 心(0,+0.18r) rx0.63r ry0.84r(mesh标定, 绳不触发),
+//             屏幕空间ry×ca
+// 破裂产物:
+//   泡泡 → t8星尘柔球水滴×2-4(slot42, 弹道豁免, 风主钦定保留)
+//   气球 → family v10(texIdx=32)弧形乳胶碎片mesh×3-5 — 弧形卷曲真碎片
+//          (旧纸片quad"彩色方块纸片"废除), 母色hue/seed直传+翻滚气动
 // ============================================================================
     if(type==2u && life > 0.05 && p.extra.y >= 0.0){
-        // p.extra.y<0=直生子粒子不经cs_emit不参与命中 — 禁级联保证单次破裂确定性
-        float vrtPp = clamp(p.typeColor.y - 22.0, 0.0, 9.0);
-        bool bubPp = (vrtPp >= 8.5);                 // v9肥皂泡
+        // p.extra.y<0=直生子粒子不经本判定 — 禁级联保证单次破裂确定性
+        float vrtPp = p.typeColor.y - 22.0;          // 家族变体号(不clamp: v10=碎片域)
+        bool bubPp = (vrtPp >= 8.5 && vrtPp < 9.5);  // v9肥皂泡
         bool balPp = (vrtPp >= 5.5 && vrtPp < 8.5);  // v6-8气球
         if(bubPp || balPp){
-            // 命中判定窗口: 当前光标在域(uMouseRadiusScale.y) 或 存在新鲜轨迹
-            // 样本(环内z=有效且未过期) — 连续轨迹判定窗口独立于当前帧在域
-            // (E2E注入序列/极快划扫的帧间隙: 光标采样点在环里, 当前点可能
-            // 已跳离, 不得因当前帧光标在域外而放弃轨迹判定)
-            bool inDomPp = uMouseRadiusScale.y > 0.5;
+            // 新鲜轨迹预检(环内任一有效未过期采样)
             bool trailOkPp = false;
             [loop] for(int gPp = 0; gPp < 8; gPp++){
-                // #2491 轨迹老化: 有效样本须新鲜(w<1.0s, 风主15:24漏判加固) — 免清环后残留旧段
-                // 误判; 1.0s窗口覆盖慢GPU 30Hz档+任意帧率下环内全部8样本
-                if(uMouseTrail[gPp].z > 0.5 && uMouseTrail[gPp].w < 1.0){
+                if(uMouseTrail[gPp].z > 0.5 && uMouseTrail[gPp].w < 0.35){
                     trailOkPp = true; break;
                 }
             }
-            if(inDomPp || trailOkPp){
-            // 光标视补偿准备(家族A锚0°, 与b3鼠标块同源): 按本粒子视深反变换
+            if(trailOkPp){
+            // 视角俯仰 — 与VS同源链: per-emitter覆盖, 回退uViewAngle
+            // (旧版缺全局回退=海洋飘浮粒子命中域整体错位根因)
             float cdVp = 1.0, sdVp = 0.0;
             {
+                float tVp = uViewAngle;
                 int emIdVp = int(p.extra.y);
-                if(emIdVp >= 0 && emIdVp < uEmitterWindCount){
-                    float tVp = clamp(emitters[emIdVp].viewParams.x, 0.0, 1.0);
-                    float angVp = (tVp < 0.5) ? lerp(1.5708, 0.0, tVp * 2.0)
-                                              : lerp(0.0, -1.5708, (tVp - 0.5) * 2.0);
-                    if(abs(angVp) > 1e-5){
-                        cdVp = cos(angVp); sdVp = sin(angVp);
-                    }
+                if(emIdVp >= 0 && emIdVp < uEmitterWindCount)
+                    tVp = emitters[emIdVp].viewParams.x;
+                tVp = clamp(tVp, 0.0, 1.0);
+                float angVp = (tVp < 0.5) ? lerp(1.5708, 0.0, tVp * 2.0)
+                                          : lerp(0.0, -1.5708, (tVp - 0.5) * 2.0);
+                if(abs(angVp) > 1e-5){
+                    cdVp = cos(angVp); sdVp = sin(angVp);
                 }
             }
-            float zVv = pos.y * sdVp + pos.z * cdVp;   // [Rx(Δ)pos].z (b3同款)
-            float rPxPp = max(size, 3.0) * (uCollision2.x / 1080.0);  // RT域半径
-            // ——— #2483 连续轨迹命中(风主09:06令根治漏判): 线段判定(水波dropSeg
-            // 点到线段SDF同款几何) — 环内相邻采样点两两连线+最新点连到当前光标,
-            // 域(泡泡圆/气球椭圆仿射缩放成单位圆)到线段最近距离<半径即命中。
-            // 线段连续=任意速度/帧率无采样死角(点判定帧间隙>域径必漏的根治) ———
-            // 域参数: 椭圆经 (p-c)/r 仿射缩放→单位圆, 线段仿射后仍线段, 命中
-            // 语义精确等价(圆心到线段最近点距离<1 ⟺ 线段与椭圆域相交)
+            float rtKPp = uCollision2.x / 1080.0;    // RT↔1080基准换算
+            float rPxPp = max(size, 3.0) * rtKPp;    // 世界域半径(RT px)
+            float caCPp = max(cdVp, 0.25);           // 俯视ca→0退化钳制
+            // ——— 透视(vs_particle_mesh L1033-1093同源): type2家族渲染位=
+            // worldPos.xy·persp, persp=f/viewZ, f=2·max(世界屏高,RT高),
+            // viewZ=f−z2(z2=Rx后深度, 钳0.08f)。域心/半径×persp=所见即所判 ———
+            float camHPp  = max(uWorldScreen.y, uScreenRT.y);
+            float focPp   = camHPp * 2.0;
+            float z2Pp    = pos.y * sdVp + pos.z * cdVp;
+            float perspPp = focPp / max(focPp - z2Pp, 0.08 * focPp);
+            // 命中域(渲染像面RT px): 心=表观位(Rx+透视); 气球0.18r偏移按VS
+            // 语义加在旋转后y2上(mesh halo不随Rx旋转)
             float2 domCPp, domRPp;
             if(bubPp){
-                domCPp = pos.xy;  domRPp = float2(rPxPp, rPxPp);
+                domCPp = float2(pos.x * perspPp,
+                                (pos.y * cdVp - pos.z * sdVp) * perspPp);
+                float rBubPp = max(rPxPp, 12.0 * rtKPp);   // 小泡下限(快扫可命中)
+                domRPp = float2(rBubPp * perspPp,
+                                rBubPp * caCPp * perspPp);
             } else {
-                // 气球体表椭圆域(mesh单位含vs_type2 scF1.15: 心c(0,0.18)
-                // rx0.63 ry0.84, 绳不触发)
-                domCPp = float2(pos.x, pos.y + rPxPp * 0.18);
-                domRPp = float2(rPxPp * 0.63, rPxPp * 0.84);
+                // 气球体表椭圆(mesh标定: 心(0,+0.18r) rx0.63r ry0.84r, 绳不触发)
+                domCPp = float2(pos.x * perspPp,
+                                (pos.y * cdVp - pos.z * sdVp
+                                 + rPxPp * 0.18) * perspPp);
+                domRPp = float2(rPxPp * 0.63 * perspPp,
+                                rPxPp * 0.84 * caCPp * perspPp);
             }
-            // 光标样本→粒子视空间(补偿为线性映射, 线段保持线段)
+            // ——— 连续扫掠段判定: 采样=光标RT屏幕坐标(cursorRaw映射即渲染
+            // 像面位, 禁旋转/投影); 相邻采样连线任意速度无采样死角; 链头采样
+            // (z≥1.5)不与前一采样连线(瞬移/断链防幻影段); 缩放空间点到段最近
+            // 距离<1 ⟺ 段与椭圆域相交 ———
             bool hitPp = false;
             float2 prevPp = float2(0.0, 0.0);
             bool hasPrevPp = false;
-            [loop] for(int sPp = 0; sPp < 9 && !hitPp; sPp++){
-                // sPp 0..7=轨迹环(时间序, 尾段=最新样本→当前光标仅inDom时);
-                // 环空且inDom时当前点自成零长段(点判定退化情形)
-                bool okPp; float4 trPp;
-                if(sPp < 8){
-                    trPp = uMouseTrail[sPp];
-                    okPp = (trPp.z > 0.5 && trPp.w < 1.0);   // #2491风主15:24: 新鲜期1.0s(与预检一致)
-                } else {
-                    trPp = float4(uMouse.xy, 1.0, 0.0);
-                    okPp = inDomPp;
-                }
-                if(!okPp){ hasPrevPp = false; continue; }
-                float2 curPp = float2(trPp.x, trPp.y * cdVp + zVv * sdVp);
+            [loop] for(int sPp = 0; sPp < 8 && !hitPp; sPp++){
+                float4 trPp = uMouseTrail[sPp];
+                if(trPp.z < 0.5 || trPp.w > 0.35){ hasPrevPp = false; continue; }
+                float2 curPp = trPp.xy;    // 光标渲染像面位(RT px)
                 if(hasPrevPp){
-                    // 缩放空间线段判定: 域心(0,0)到线段最近点距离² < 1
                     float2 aPp = (prevPp - domCPp) / domRPp;
                     float2 bPp = (curPp - domCPp) / domRPp;
                     float2 dPp = segClosestPp(float2(0.0, 0.0), aPp, bPp);
                     hitPp = dot(dPp, dPp) < 1.0;
                 }
-                prevPp = curPp;
-                hasPrevPp = true;
+                if(trPp.z < 1.5){ prevPp = curPp; hasPrevPp = true; }
+                else               hasPrevPp = false;   // 链头: 不携带前点
             }
             if(hitPp){
                 life = 0.0;   // 本体即灭(统一死亡回收, 配额/freeList全链路)
                 if(bubPp){
-                    // 风主#11646/#11648钦定: 飞溅=程序化小水滴点(零贴图mesh)。
-                    // 载体=流光slot42+extra3.x=1星尘小点渲染路径(FS程序化圆点);
-                    // extra3.y=1.1=弹道豁免标志(b2_type_params: 强制标准重力
-                    // 下坠+免浮力/免家族坠速), 快速飞溅+短寿命消散。
-                    // 风主#11654钦定: 数量减半(2-4颗), 飞溅速度加倍(520-1280px/s)
+                    // 泡泡 → 程序化小水滴(风主#11646/#11648/#11654钦定保留):
+                    // 流光slot42+extra3.x=1星尘小点, extra3.y=1.1弹道豁免
                     uint nDropPp = 2u + uint(frac(sin(seed * 0.719 + time * 3.1) * 43758.5453) * 3.0);
                     [loop] for(uint iPp = 0u; iPp < nDropPp; iPp++){
                         uint cSlotPp;
@@ -112,7 +119,7 @@
                         float angPp = h1 * 6.2831853;
                         // 全向喷溅+微向上偏置(薄膜破裂飞沫)
                         float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.35, (h3 - 0.5) * 0.6));
-                        float spPp = 1040.0 + h2 * 1520.0;   // #2491风主14:57令: 飞溅速度再加倍(1040-2560px/s)
+                        float spPp = 1040.0 + h2 * 1520.0;
                         Particle cp;
                         cp.posSize = float4(pos + dirPp * (rPxPp * (0.25 + 0.45 * h4)),
                                             3.0 + h3 * 4.0);
@@ -127,13 +134,11 @@
                         particles[cSlotPp] = cp;
                     }
                 } else {
-                    // 风主#11648钦定: 碎片=原气球材质的快速飞溅小面片。
-                    // texIdx=35(v3皱缩纸屑mesh面片) + FS texIdx35专属分支
-                    // (fs_type2_family: vColor染色×乳胶光照=气球同材质观感)
-                    // 风主14:57钦定: 数量2~3片; 颜色=原气球本体颜色(全碎片同色=母气球seed/hue直传)
-                    uint nShrPp = 2u + uint(frac(sin(seed * 0.533 + time * 2.7) * 43758.5453) * 2.0);
-                    // 气球色编码: 母体typeColor.z原样直传(整数hue+小数sat编码与VS同源,
-                    // VS染色链自动分域: hue<0默认色→vAtlasColor=1, hue>=0自定义色→vAtlasColor=0)
+                    // 气球 → family v10(texIdx=32)弧形乳胶碎片×3-5
+                    // (#2503重做: 旧纸片v3 quad"彩色方块纸片"废除)
+                    // 颜色=母气球hue编码直传(VS链: extra.y=-1无归属→粒子自带
+                    // typeColor.z回退=母色; vAtlasColor=1默认色→vSeed=母seed同色)
+                    uint nShrPp = 3u + uint(frac(sin(seed * 0.533 + time * 2.7) * 43758.5453) * 2.99);
                     float huePp = p.typeColor.z;
                     [loop] for(uint jPp = 0u; jPp < nShrPp; jPp++){
                         uint cSlotPp;
@@ -143,26 +148,26 @@
                         float g3 = frac(sin(seed * 0.371 + time * 6.7 + float(jPp) * 4.19) * 8192.0);
                         float g4 = frac(sin(seed * 0.457 + time * 4.9 + float(jPp) * 2.87) * 24634.1);
                         float angPp = g1 * 6.2831853;
-                        float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.15, (g3 - 0.5) * 0.8));
-                        float spPp = 480.0 + g2 * 480.0;   // 快速迸溅(风主#11654)
+                        // 迸溅偏上(破裂皮片向上外翻抛洒)
+                        float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.25, (g3 - 0.5) * 0.7));
+                        float spPp = 520.0 + g2 * 620.0;   // 快速迸溅
                         Particle cp;
-                        // 风主15:24钦定: 小面片(尺寸减半, 不再是"大块彩色方块纸片")
-                        cp.posSize = float4(pos + dirPp * (rPxPp * (0.3 + 0.45 * g4)),
-                                            max(size * (0.18 + 0.10 * g3), 5.0));
+                        // 弧形碎片片幅≈气球0.24-0.37(mesh弧域~1.1单位, 观感≈本体1/3)
+                        cp.posSize = float4(pos + dirPp * (rPxPp * (0.25 + 0.40 * g4)),
+                                            max(size * (0.24 + 0.13 * g3), 4.0));
                         cp.velLife = float4(dirPp * spPp + vel * 0.4
-                                            + float3((g1 - 0.5) * 80.0, g4 * 50.0, (g3 - 0.5) * 60.0),
-                                            0.8 + g4 * 0.5);
-                        cp.rotation = float4(g1 * 6.2831853, g3 * 3.14159, cp.velLife.w, (g2 - 0.5) * 40.0);
-                        // angVel.y=seed槽: 全碎片继承母气球seed(FS vSeed派生色=母气球同色, 风主14:57)
-                        cp.angVel  = float4((g3 - 0.5) * 24.0, seed,
-                                            0.30 + 0.50 * g2, (g4 - 0.5) * 26.0);
-                        cp.typeColor = float4(3.0, 35.0, huePp, p.typeColor.w);
-                        // #2491 alpha托底0.85: 碎片走纸片Pass1a01真深度cutout通道
-                        // (uPaperDepthPass=1, a<0.5整片discard), 气球面板不透明度
-                        // 调低时碎片会整体消失 — 托底保飞溅可见
+                                            + float3((g1 - 0.5) * 90.0, g4 * 60.0, (g3 - 0.5) * 70.0),
+                                            0.50 + g4 * 0.35);
+                        cp.rotation = float4(g1 * 6.2831853, g3 * 3.14159, cp.velLife.w, (g2 - 0.5) * 50.0);
+                        // angVel.y=seed槽: vSeed=母气球seed(默认色路径同色);
+                        // xz强翻滚=皮片空中乱翻+轻质量family气动自然飘坠
+                        cp.angVel  = float4((g3 - 0.5) * 30.0, seed,
+                                            0.35 + 0.50 * g2, (g4 - 0.5) * 32.0);
+                        cp.typeColor = float4(2.0, 32.0, huePp, p.typeColor.w);
+                        // extra2.x必须0(=海洋漂浮钉水面marker, 碎片不得贴水)
                         cp.extra  = float4(max(p.extra.x, 0.85), -1.0, 0.0, 0.0);
                         cp.extra2 = float4(0.0, 0.0, 0.0, 0.0);
-                        cp.extra3 = float4(3.0, 0.0, 0.0, 0.0);   // 标志3=破裂碎片(b2气动豁免匹配值)
+                        cp.extra3 = float4(0.0, 0.0, 0.0, 0.0);
                         particles[cSlotPp] = cp;
                     }
                 }

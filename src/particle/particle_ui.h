@@ -760,6 +760,11 @@ private:
 // 全局演示实例
 extern ParticleUI *g_particleUI;
 
+// #2503 鼠标扫掠轨迹可视化对比(风主令#11682) — ImGui前景层绘制:
+// 青=raw光标屏轨迹(真值) 绿=CPU轨迹环逆映射 品红=旧GPU判定(y·ca)
+// 白圈=气球渲染表观位(persp) 橙圈=旧正交命中域; renderer每帧调用(主线程)
+void drawSweepDebugOverlay();
+
 bool initParticleUI(int screenW, int screenH);
 void shutdownParticleUI();
 

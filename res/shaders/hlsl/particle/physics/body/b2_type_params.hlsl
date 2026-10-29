@@ -48,7 +48,8 @@
     // #2439 轻飘物家族v9肥皂泡 — 压缩表封顶16=昆虫槽(gravity0/风0.35/湍2.0),
     // 须显式覆写: 标准重力980(面板质量uTypeMass[2]=默认0.03极轻缓降, 用户可调
     // 负升/正降); 高风感/湍流随风飘摆。有emitter归属时面板override(上方块)优先
-    if(type==2u && (int)clamp(p.typeColor.y - 22.0, 0.0, 9.0) == 9){
+    // (#2503: 精确域texIdx∈[30.5,31.5)=v9 — v10(texIdx32)破裂碎片不走泡泡物理)
+    if(type==2u && p.typeColor.y >= 30.5 && p.typeColor.y < 31.5){
         gravity = 980.0;
         int emIdV9 = int(p.extra.y);
         if(emIdV9 < 0 || emIdV9 >= uEmitterWindCount) windFactor = 1.2;

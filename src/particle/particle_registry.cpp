@@ -3713,6 +3713,20 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         else out["diag"] = d;
         return true;
     }
+    // === #2503: 鼠标扫掠轨迹可视化对比(风主令#11682) ===
+    // sweep_debug {on:1/0}: 开=屏幕前景绘制 CPU轨迹环 vs GPU判定轨迹 vs
+    // 光标真值 + 气球渲染表观位(白圈)/旧正交命中域(橙圈)对照; 供快扫漏判
+    // 根因定位。atomic置位, 任意线程可调。
+    if (!strcmp(op, "sweep_debug")) {
+        bool on = args.value("on", 0) != 0;
+        g_sweepDebugOn.store(on, std::memory_order_relaxed);
+        out["ok"] = true;
+        out["on"] = on ? 1 : 0;
+        out["legend"] = "cyan=cursor truth, green=CPU ring, magenta=old "
+                        "y*ca trail, white=rendered pos(persp), "
+                        "orange=old ortho domain, red=raw, yellow=smooth";
+        return true;
+    }
     // === #1964: 发射位置程序化切换 (通用API, E2E自动化) ===
     // set_emit_mode {mode 0~5}: 面板「发射位置」滑条的程序化等价 — 面板帧
     // 应用后走与用户拖滑条完全相同的切换处理链。需粒子面板打开(关闭时挂起

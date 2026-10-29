@@ -63,7 +63,7 @@ static void balloonString(ParticleMesh& m, float x0, float y0, float len,
     uint32_t base = (uint32_t)m.vertices.size();
     for (int i = 0; i <= N; i++) {
         float t = (float)i / N;
-        float px = x0 + sinf(t * 5.2f + seedOff) * wave * t + pn.noise(seedOff, t * 4.0f) * 0.02f;
+        float px = x0 + (sinf(t * 5.2f + seedOff) * wave + pn.noise(seedOff, t * 4.0f) * 0.02f) * t;
         float py = y0 - t * len;
         MeshVertex v0 = { px - w, py, 0.0f, 2.5f, t, 0, 0, 1 };
         MeshVertex v1 = { px + w, py, 0.0f, 2.5f, t, 0, 0, 1 };
@@ -141,8 +141,24 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
             pushTri(m.indices, a + 1, a + (LON + 1), a + (LON + 1) + 1);
         }
         recalcNormals(m);
-        balloonKnot(m, baseY - 0.62f, 1.0f, pn);
-        balloonString(m, 0.0f, baseY - 0.68f, 0.30f, 0.05f, pn, 1.3f);
+        // 结环精确套颈(#2506): 数值搜索球面半径==环内径(R-r)处,
+        // 环下压半管 → 环顶嵌颈根球面, 环底包住球尖, 绳顶插环管内
+        const float kS = 0.82f;
+        float Rk = 0.055f * kS, rk = 0.020f * kS, inner = Rk - rk;
+        float sHit = 1.0f;
+        for (int k = 1; k <= 400; k++) {
+            float s = 0.86f + 0.14f * k / 400.0f;
+            float rr = profR(s) * 0.52f;
+            if (rr <= inner) {
+                float s0 = 0.86f + 0.14f * (k - 1) / 400.0f;
+                float r0 = profR(s0) * 0.52f;
+                sHit = s0 + (s - s0) * (r0 - inner) / (r0 - rr);
+                break;
+            }
+        }
+        float knotY = baseY + (0.5f - sHit) * 1.16f - 0.012f;
+        balloonKnot(m, knotY, kS, pn);
+        balloonString(m, 0.0f, knotY - 0.011f, 0.36f, 0.05f, pn, 1.3f);
     } else if (kind == 1 || kind == 2) {
         // ---- 枕形充气: 轮廓参数化 + 平滑厚度场 (两片充气布, 边缘圆滑闭合) ----
         // 轮廓 P(t) t∈[0,2π); 内点 = C + r·(P(t)-C); 厚度 z = ±T·(1-r²)^k
@@ -206,10 +222,30 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
             }
         }
         recalcNormals(m);
-        // 底部收口: 心形尖下方/星形下凹处结+绳
-        float knotY = (kind == 1) ? -0.62f : -0.56f;
-        balloonKnot(m, knotY, kind == 1 ? 0.9f : 0.8f, pn);
-        balloonString(m, 0.0f, knotY - 0.06f, 0.28f, 0.05f, pn, 2.1f + kind);
+        // 底部收口精确衔接(#2506): 环卡本体轮廓, 绳顶插环管内
+        const float kS = 0.9f;
+        float Rk = 0.055f * kS, rk = 0.020f * kS, inner = Rk - rk;
+        float knotY;
+        if (kind == 1) {
+            // 心形: 从尖端t=π向两侧扫半宽==环内径处 → 环卡心尖两侧, 心尖从环下露出
+            float yHit = profile(PI).y;
+            for (int k = 1; k <= 400; k++) {
+                float t = PI - 0.45f * k / 400.0f;
+                V3 p = profile(t);
+                if (fabsf(p.x) >= inner) {
+                    V3 p0 = profile(PI - 0.45f * (k - 1) / 400.0f);
+                    yHit = p0.y + (p.y - p0.y) * (inner - fabsf(p0.x)) / (fabsf(p.x) - fabsf(p0.x));
+                    break;
+                }
+            }
+            knotY = yHit - 0.02f - 0.012f;   // 下片偏移 + 环下压半管
+        } else {
+            // 星形: 环上缘嵌底部谷口V形两侧(一峰朝上, 底部t=1.5π为谷=轮廓y局部极大)
+            float yValley = profile(1.5f * PI).y;
+            knotY = yValley - 0.02f - 0.018f;
+        }
+        balloonKnot(m, knotY, kS, pn);
+        balloonString(m, 0.0f, knotY - rk * 1.4f + 0.008f, 0.30f, 0.05f, pn, 2.1f + kind);
     }
     m.textureIndex = 5;
     return m;
@@ -242,6 +278,59 @@ ParticleMesh generateBubbleMesh(int seed) {
         pushTri(m.indices, a + 1, a + (SEG + 1), a + (SEG + 1) + 1);
     }
     m.textureIndex = TEX_DAND_BASE;   // 轻飘物家族v9(#2439泡泡并入; 渲染槽由cs_emit按22+variant寻址)
+    return m;
+}
+
+// ----------------------------------------------------------------------------
+// generateLatexShardMesh — 气球破裂乳胶碎片 (轻飘物家族v10 #2503; b2b_pop直生)
+// 弧形新月带(两端尖)+横向卷曲(薄皮杯形)+撕裂缘噪声不规整: 真实latex破片
+// 观感, 取代旧纸片v3 quad("彩色方块纸片"废除)。片幅≈气球本体1/3
+// (VS scF=1.0, 出生size=气球0.24-0.37倍)。
+// ----------------------------------------------------------------------------
+ParticleMesh generateLatexShardMesh(int seed) {
+    ParticleMesh m;
+    ptex::PerlinNoise2D pn(seed);
+    const int NU = 16, NV = 5;          // 弧向×横向分段
+    const float R = 1.0f, span = 1.25f; // 弧半径/张角(rad)
+    for (int j = 0; j <= NV; j++) {
+        float v = (float)j / NV * 2.0f - 1.0f;   // 横向[-1,1]
+        for (int i = 0; i <= NU; i++) {
+            float u = (float)i / NU;             // 弧向[0,1]
+            float th = (u - 0.5f) * span;
+            // 中心线=圆弧(两端上翘新月带), 弦长≈1.17
+            float cx = R * sinf(th);
+            float cy = (cosf(th) - 1.0f) * 0.9f;
+            // 切向/法向(横向宽度方向=切向垂直)
+            float tx = cosf(th), ty = -sinf(th) * 0.9f;
+            float tl = sqrtf(tx * tx + ty * ty);
+            tx /= tl; ty /= tl;
+            float nx = -ty, ny = tx;
+            // 撕裂缘: 宽度中心鼓两端尖 + 噪声不规整
+            float taper = powf(cosf(v * PI * 0.5f), 0.6f);
+            float torn = 0.80f + 0.40f * pn.noise(u * 3.3f + seed * 0.11f, v * 1.7f);
+            float halfW = 0.18f * taper * torn;
+            // 横向卷曲(杯形薄皮: 中心鼓边缘内卷) + 沿弧微扭
+            float cup = 0.18f * (1.0f - v * v) - 0.06f;
+            float twist = (u - 0.5f) * v * 0.10f;
+            MeshVertex vtx;
+            vtx.x = cx + nx * (v * halfW);
+            vtx.y = cy + ny * (v * halfW);
+            vtx.z = cup + twist + pn.noise(u * 4.1f, v * 3.1f) * 0.03f;
+            vtx.u = u * 0.999f;
+            vtx.v = (v + 1.0f) * 0.5f;
+            vtx.nx = 0; vtx.ny = 0; vtx.nz = 1;
+            m.vertices.push_back(vtx);
+        }
+    }
+    for (int j = 0; j < NV; j++) {
+        for (int i = 0; i < NU; i++) {
+            uint32_t a = (uint32_t)(j * (NU + 1) + i);
+            pushTri(m.indices, a, a + 1, a + (uint32_t)(NU + 1));
+            pushTri(m.indices, a + 1, a + (uint32_t)(NU + 1) + 1, a + (uint32_t)(NU + 1));
+        }
+    }
+    recalcNormals(m);
+    m.textureIndex = TEX_DAND_BASE;   // 家族域(#2503 v10; FS专属分支不采样图集)
     return m;
 }
 

@@ -561,6 +561,11 @@ struct Environment {
     // scatterImpulse: >0 时施加径向散开冲量 (鼠标左键点击/声浪低音触发), 每帧CPU端衰减
     float mouseWorldX = 0.0f;
     float mouseWorldY = 0.0f;
+    // #2503 原始(未平滑)光标世界坐标 — 泡泡/气球破裂扫掠轨迹专用:
+    // 平滑pos(τ=18ms)快扫时滞后/削角, 命中链必须与物理光标路径1:1。
+    // (uMouse.xy仍为平滑值, 供吸引/驱散力; 两链各自独立)
+    float cursorRawX = 0.0f;
+    float cursorRawY = 0.0f;
     // 翻转显示下内容层鼠标镜像 — 本系统世界域的镜像轴X
     // (主系统world原点=图像中心→轴0; FS系统原点=窗口中心→轴=图像中心偏移×k)。
     // 真实鼠标已在env构建侧(particle_ui)按屏幕坐标镜像; 此字段仅供
@@ -1157,6 +1162,11 @@ public:
     int dumpFishDiagnostics(std::vector<float>& out, int typeFilter = -1, int maxFish = 600,
                             int* nTotal = nullptr) const;
 
+    /// #2503 调试可视化: 轨迹环快照 — 与上传uMouseTrail严格同序
+    /// (时间序[0]最老→[7]最新; out[i]={x,y, z=1有效/2链头, w=age秒};
+    /// owner线程调用, t=当前墙钟秒)
+    void getSweepRing(float out[8][4], double t) const;
+
     /// 是否存在会消费外部风(微风/声浪)的活跃发射器 —
     /// 任何类型只要微风/声浪系数>0即算消费 (雨/火焰等系数为0时自然不算)。
     /// 供 softbody_render(微风源) / airwave(声浪WASAPI捕获) 判定
@@ -1359,14 +1369,27 @@ private:
 
     // 环境
     Environment env_;
-    // #2483 鼠标轨迹环状态 (泡泡/气球b2b_pop连续轨迹判定) — 采样点=mousesample
-    // 统一层tick(水波同源, 不二次平滑); 仅owner线程update()访问。
-    // 条目=(x,y=uMouse同域世界px, valid, age秒); 出域清零(水波重置同语义)。
-    float mouseTrailState_[8][4] = {};
-    int mouseTrailHead_ = 0;
-    int mouseTrailTick_ = -1;  // 上次记点的tick(-1=未启动)
-    bool mouseTrailHadDomain_ = false;  // 在域→出域边沿检测(E2E注入序列的
-                                        // HTTP间隙帧不清环, 只有真实离开才清)
+    // #2503 鼠标扫掠轨迹环 (泡泡/气球b2b_pop破裂判定, #2483/#2491旧环彻底重写) —
+    // 仅owner线程update()访问。设计要点(根治快扫漏判/海洋视角错位):
+    //   - 采样=raw光标(env_.cursorRawX/Y, 非平滑), 每渲染帧一点, 相邻点
+    //     GPU连线成连续扫掠路径 — 任意速度无采样死角;
+    //   - 记录域=粒子物理边界矩形(bound±pad, 非scope) — 边界外飘浮粒子
+    //     (海洋场景/±15%margin)同样可命中;
+    //   - 跳变(>220px/帧)或中断后恢复 → 链头标记(GPU不跨链连线, 防幻影扫段);
+    //   - 老化=绝对墙钟(steady_clock秒, 早退帧不参与累计dt不脏数据),
+    //     GPU新鲜期0.35s。
+    struct SweepSample {
+        float x = 0.0f, y = 0.0f;    // 世界px(≡pos.xy域)
+        bool chainHead = false;      // true=断链后新起点(GPU不与前一采样连线)
+        double t = 0.0;              // 记录时刻(steady_clock秒)
+    };
+    SweepSample sweepRing_[8];
+    int sweepHead_ = 0;              // 下一写入槽
+    double sweepLastRecT_ = 0.0;     // 上次记录时刻(0=无; 采样去重/断链检测)
+    float sweepLastX_ = 0.0f, sweepLastY_ = 0.0f;  // 上次记录位置(跳变检测)
+    bool sweepHadPrev_ = false;      // 是否已有历史记录(断链检测)
+    bool sweepLastMd_ = false;       // 上次记录是否来自E2E调试注入(md激活
+                                     // 首点与真实光标链断开, 防幻影连线)
 
     // 统计
     SystemStats stats_;
@@ -2089,6 +2112,46 @@ extern ParticleSystem* g_particleSystemFS;
 
 // FS系统初始化(主系统init成功后、GL上下文内调用)
 bool initParticleSystemFS();
+
+// ============================================================================
+// #2503 鼠标扫掠轨迹可视化快照(风主令#11682: CPU轨迹 vs GPU判定轨迹对比)
+// — 主线程单线程写(updateAndRender/renderFsToPixels捕获) + 主线程读
+// (renderer overlay绘制), RPC线程只碰 g_sweepDebugOn(atomic), 无需锁。
+// ============================================================================
+struct SweepDebugBalloon {
+    float x = 0, y = 0, z = 0;      // 世界px(旋转前pos)
+    float size = 0;                 // 粒子size(1080基准)
+    int variant = 0;                // 家族变体号(vrtPp=typeColor.y-22)
+    bool isBubble = false;          // v9肥皂泡(圆域)
+    int emId = -1;                  // 归属发射器(extra.y, -1=无)
+    float va = 0.5f;                // 该粒子实参viewAngle(emitter链/全局回退)
+};
+struct SweepDebugSnap {
+    double t = 0.0;                 // 快照时刻(墙钟秒)
+    // CPU轨迹环副本(与上传GPU的uMouseTrail一致): [i]={x,y世界px, z=1有效
+    // /2链头, w=age秒}; 时间序[0]最老→[7]最新
+    float ring[8][4] = {};
+    // 光标本帧(世界px): raw=cursorRaw, sm=平滑mouseWorld
+    float rawX = 0, rawY = 0, smX = 0, smY = 0;
+    // 屏幕raw光标轨迹(真值基准, 显示px y向下) — 环形96点
+    float hx[96] = {}, hy[96] = {}, ht[96] = {};
+    int hHead = 0, hN = 0;
+    // 世界↔屏幕逆映射参数(捕获时刻; FS: 中心=屏心, kx=ky=k)
+    float scopeCx = 0, scopeCy = 0, kx = 1, ky = 1;
+    float rtW = 0, rtH = 0;         // RT尺寸px
+    float worldW = 0, worldH = 0;   // 世界屏尺寸(uWorldScreen=显示窗口)
+    bool flipH = false;
+    float boundMinX = 0, boundMinY = 0, boundMaxX = 0, boundMaxY = 0;
+    bool mouseInside = false;
+    // 视角链: 全局回退值 + 家族发射器viewAngle(去重)
+    float viewAngleGlobal = 0.5f;
+    float famViewAngle[4] = {}; int famViewN = 0;
+    // 气球/泡泡域样本(周期dumpFishDiagnostics(type=2)回读, 勿每帧)
+    SweepDebugBalloon bal[48]; int balN = 0; double balT = 0.0;
+};
+// RPC particle.sweep_debug {on:1/0} 置位; 快照: [0]=主系统 [1]=FS实例
+extern std::atomic<bool> g_sweepDebugOn;
+extern SweepDebugSnap g_sweepDebug[2];
 
 // 初始化/销毁全局实例
 bool initParticleSystem(int maxParticles = 1048576);

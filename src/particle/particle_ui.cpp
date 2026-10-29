@@ -1725,6 +1725,209 @@ std::string ParticleUI::mouseDiagJson() const {
   return std::string(buf);
 }
 
+// ============================================================================
+// #2503 鼠标扫掠轨迹可视化 — 风主令#11682: CPU轨迹 vs GPU判定轨迹屏上对比
+// 捕获 sweepDebugCapture() 在 ps->update() 后主线程调用(主系统/FS实例);
+// 绘制 drawSweepDebugOverlay() 由 renderer 每帧调用(ImGui前景层)。
+// ============================================================================
+std::atomic<bool> g_sweepDebugOn{false};
+SweepDebugSnap g_sweepDebug[2];
+
+// 捕获(主线程): idx 0=主系统(图片区) 1=FS实例(整屏)
+static void sweepDebugCapture(int idx, ParticleSystem* ps, float scopeCx,
+                              float scopeCy, float kx, float ky, bool flipH) {
+    if (!g_sweepDebugOn.load(std::memory_order_relaxed) || !ps) return;
+    SweepDebugSnap& s = g_sweepDebug[idx];
+    const Environment& env = ps->getEnvironment();
+    const double now = platformGetTime();
+    s.t = now;
+    ps->getSweepRing(s.ring, now);
+    s.rawX = env.cursorRawX;  s.rawY = env.cursorRawY;
+    s.smX  = env.mouseWorldX; s.smY  = env.mouseWorldY;
+    s.scopeCx = scopeCx; s.scopeCy = scopeCy;
+    s.kx = (kx > 0.1f) ? kx : 1.0f;
+    s.ky = (ky > 0.1f) ? ky : 1.0f;
+    int rw = 0, rh = 0; ps->getScreenSize(rw, rh);
+    s.rtW = (float)rw; s.rtH = (float)rh;
+    int ww = 0, wh = 0; ps->getWorldScreenSize(ww, wh);
+    s.worldW = (float)ww; s.worldH = (float)wh;
+    s.flipH = flipH;
+    s.boundMinX = env.boundMinX; s.boundMinY = env.boundMinY;
+    s.boundMaxX = env.boundMaxX; s.boundMaxY = env.boundMaxY;
+    s.mouseInside = env.mouseInside;
+    s.viewAngleGlobal = ps->getViewAngle();
+    // 光标屏幕轨迹(真值): raw屏幕坐标, 环形96点每帧一点
+    {
+        const auto& ms = mousesample::get();
+        if (ms.valid) {
+            s.hx[s.hHead] = ms.rawX; s.hy[s.hHead] = ms.rawY;
+            s.ht[s.hHead] = (float)now;
+            s.hHead = (s.hHead + 1) % 96;
+            if (s.hN < 96) s.hN++;
+        }
+    }
+    // 气球域样本+家族发射器viewAngle: ~每64帧回读一次(全池dump重, 勿高频)
+    static int sDumpTick[2] = {0, 0};
+    if ((++sDumpTick[idx] & 63) != 1) return;
+    const auto ems = ps->getEmitters();
+    s.famViewN = 0;
+    for (const auto& em : ems) {
+        if (em.type != 2) continue;
+        bool dup = false;
+        for (int i = 0; i < s.famViewN && !dup; i++)
+            dup = (s.famViewAngle[i] == em.viewAngle);
+        if (!dup && s.famViewN < 4) s.famViewAngle[s.famViewN++] = em.viewAngle;
+    }
+    std::vector<float> d;
+    int nTot = 0;
+    int n = ps->dumpFishDiagnostics(d, 2, 600, &nTot);
+    s.balN = 0; s.balT = now;
+    for (int i = 0; i < n && s.balN < 48; i++) {
+        const float* p = &d[(size_t)i * 32];
+        if (p[7] <= 0.05f) continue;       // 与b2b_pop判据同(life>0.05)
+        if (p[20] < -0.5f) continue;       // extra.y<0=直生子粒子不经判定
+        float vrt = p[17] - 22.0f;
+        bool bub = (vrt >= 8.5f && vrt < 9.5f);
+        bool bal = (vrt >= 5.5f && vrt < 8.5f);
+        if (!bub && !bal) continue;
+        int emId = (int)(p[20] + 0.5f);
+        float va = (emId >= 0 && emId < (int)ems.size())
+                       ? ems[emId].viewAngle : s.viewAngleGlobal;
+        SweepDebugBalloon& b = s.bal[s.balN++];
+        b.x = p[0]; b.y = p[1]; b.z = p[2]; b.size = p[3];
+        b.variant = (int)(vrt + 0.5f);
+        b.isBubble = bub; b.emId = emId; b.va = va;
+    }
+}
+
+// 绘制(主线程) — 颜色图例:
+//   青=raw光标屏幕轨迹(真值)  绿=CPU轨迹环逆映射(应与青重合=映射/上传正确)
+//   品红=旧GPU判定链(y·ca旋转, 对照; 新判定=光标位, 与青/绿重合)
+//   白圈=气球/泡泡渲染表观位(persp后, 应贴住画面可见气球)
+//   橙圈=旧正交命中域(无persp; 与白圈错位=漏判根因直观展示)
+//   红点=cursorRaw本帧  黄点=平滑mouseWorld本帧
+void drawSweepDebugOverlay() {
+    if (!g_sweepDebugOn.load(std::memory_order_relaxed)) return;
+    const double now = platformGetTime();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    static const char* kNames[2] = {"MAIN", "FS"};
+    float hudY = 40.0f;
+    for (int idx = 0; idx < 2; idx++) {
+        const SweepDebugSnap& s = g_sweepDebug[idx];
+        if (s.t <= 0.0 || now - s.t > 0.5) continue;
+        const float A = (idx == 0) ? 1.0f : 0.7f;
+        auto toScr = [&](float wx, float wy) {
+            return ImVec2(s.scopeCx + wx / s.kx, s.scopeCy - wy / s.ky);
+        };
+        auto angOf = [](float t) {
+            t = std::clamp(t, 0.0f, 1.0f);
+            return (t < 0.5f) ? (1.5707963f * (1.0f - t * 2.0f))
+                              : (-1.5707963f * (t - 0.5f) * 2.0f);
+        };
+        // 1) 青: raw光标屏幕轨迹(1.5s渐隐)
+        {
+            ImVec2 prev{}; bool has = false;
+            int start = (s.hN < 96) ? 0 : s.hHead;
+            for (int i = 0; i < s.hN; i++) {
+                int j = (start + i) % 96;
+                float age = (float)now - s.ht[j];
+                if (age > 1.5f) { has = false; continue; }
+                ImVec2 cur(s.hx[j], s.hy[j]);
+                int a = (int)(220 * A * (1.0f - age / 1.5f));
+                if (has) dl->AddLine(prev, cur, IM_COL32(0, 235, 235, a), 2.5f);
+                prev = cur; has = true;
+            }
+        }
+        // 2) 绿: CPU轨迹环(=上传uMouseTrail内容)逆映射回屏幕
+        {
+            ImVec2 pv{}; bool hp = false;
+            for (int i = 0; i < 8; i++) {
+                const float* tr = s.ring[i];
+                if (tr[2] < 0.5f || tr[3] > 1.0f) { hp = false; continue; }
+                ImVec2 cur = toScr(tr[0], tr[1]);
+                if (hp) dl->AddLine(pv, cur, IM_COL32(60, 255, 60, (int)(210 * A)), 2.0f);
+                dl->AddCircleFilled(cur, 3.5f, IM_COL32(60, 255, 60, (int)(230 * A)));
+                if (tr[2] < 1.5f) { pv = cur; hp = true; } else hp = false;
+            }
+        }
+        // 3) 品红: 旧GPU判定链(y·ca旋转) — 全局+fam视角各一条
+        {
+            float vas[5]; int nv = 0;
+            vas[nv++] = s.viewAngleGlobal;
+            for (int i = 0; i < s.famViewN && nv < 5; i++) vas[nv++] = s.famViewAngle[i];
+            for (int v = 0; v < nv; v++) {
+                float ca = std::cos(angOf(vas[v]));
+                ImVec2 pv{}; bool hp = false;
+                for (int i = 0; i < 8; i++) {
+                    const float* tr = s.ring[i];
+                    if (tr[2] < 0.5f || tr[3] > 1.0f) { hp = false; continue; }
+                    ImVec2 cur = toScr(tr[0], tr[1] * ca);
+                    if (hp) dl->AddLine(pv, cur, IM_COL32(255, 60, 255, (int)(120 * A)), 1.5f);
+                    dl->AddCircleFilled(cur, 2.0f, IM_COL32(255, 60, 255, (int)(150 * A)));
+                    if (tr[2] < 1.5f) { pv = cur; hp = true; } else hp = false;
+                }
+            }
+        }
+        // 4) 气球域: 白圈=渲染表观位(旋转+透视, 与VS同式) 橙圈=旧正交域
+        {
+            float f = 2.0f * std::max(s.worldH, s.rtH);
+            float rtK = s.rtH / 1080.0f;
+            for (int i = 0; i < s.balN; i++) {
+                const SweepDebugBalloon& b = s.bal[i];
+                float ang = angOf(b.va);
+                float ca = std::cos(ang), sa = std::sin(ang);
+                float caC = std::max(ca, 0.25f);
+                float z2 = b.y * sa + b.z * ca;
+                float persp = f / std::max(f - z2, 0.08f * f);
+                float rPx = std::max(b.size, 3.0f) * rtK;
+                float rx, ry, cy0, offY;
+                if (b.isBubble) {
+                    rx = ry = std::max(rPx, 12.0f * rtK);
+                    cy0 = b.y * ca - b.z * sa; offY = 0.0f;
+                } else {
+                    rx = rPx * 0.63f; ry = rPx * 0.84f * caC;
+                    cy0 = b.y * ca - b.z * sa; offY = rPx * 0.18f;
+                }
+                ImVec2 c1 = toScr(b.x * persp, (cy0 + offY) * persp);
+                dl->AddEllipse(c1, ImVec2(rx * persp / s.kx, ry * persp / s.ky),
+                               IM_COL32(255, 255, 255, (int)(200 * A)), 0.0f, 24, 1.8f);
+                ImVec2 c2 = toScr(b.x, cy0 + offY);
+                dl->AddEllipse(c2, ImVec2(rx / s.kx, ry / s.ky),
+                               IM_COL32(255, 150, 40, (int)(170 * A)), 0.0f, 24, 1.2f);
+            }
+        }
+        // 5) 红点=cursorRaw本帧  黄点=平滑mouseWorld本帧
+        dl->AddCircleFilled(toScr(s.rawX, s.rawY), 5.0f, IM_COL32(255, 60, 60, 240));
+        dl->AddCircleFilled(toScr(s.smX, s.smY), 4.0f, IM_COL32(255, 220, 40, 220));
+        // 6) HUD
+        char fam[64] = "";
+        for (int i = 0; i < s.famViewN && i < 4; i++)
+            snprintf(fam + strlen(fam), sizeof(fam) - strlen(fam), "%s%.2f",
+                     i ? "/" : "", s.famViewAngle[i]);
+        char buf[704];
+        snprintf(buf, sizeof buf,
+            "[%s #2503 sweep-debug] rt=%.0fx%.0f k=%.2f/%.2f scope=(%.0f,%.0f) "
+            "world=%.0fx%.0f f=%.0f | view global=%.2f ca=%.2f fam=[%s] "
+            "inside=%d flip=%d\n  bounds=[%.0f..%.0f]x[%.0f..%.0f] bal=%d(%.1fs前) "
+            "| 青=光标真值 绿=CPU环 品红=旧判定y*ca 白=渲染位(persp) 橙=旧域 "
+            "红点=raw 黄点=平滑",
+            kNames[idx], s.rtW, s.rtH, s.kx, s.ky, s.scopeCx, s.scopeCy,
+            s.worldW, s.worldH, 2.0f * std::max(s.worldH, s.rtH),
+            s.viewAngleGlobal, std::cos(angOf(s.viewAngleGlobal)), fam,
+            s.mouseInside ? 1 : 0, s.flipH ? 1 : 0,
+            s.boundMinX, s.boundMaxX, s.boundMinY, s.boundMaxY,
+            s.balN, (float)(now - s.balT));
+        ImVec2 ts = ImGui::CalcTextSize(buf);
+        dl->AddRectFilled(ImVec2(8, hudY), ImVec2(12 + ts.x, hudY + ts.y + 4),
+                          IM_COL32(0, 0, 0, 150), 4.0f);
+        dl->AddText(ImVec2(10, hudY + 2),
+                    idx == 0 ? IM_COL32(255, 255, 255, 230)
+                             : IM_COL32(190, 220, 255, 210),
+                    buf);
+        hudY += ts.y + 10.0f;
+    }
+}
+
 // === 固定发射位置十字星图标 (多slot) ===
 bool ParticleUI::isEmitIconVisible() const {
   // 显示条件: 粒子面板打开 && 图片已加载 (具体每个slot是否画由emitIconScreenPos判定)
@@ -2142,6 +2345,14 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标相对scope中心的偏移 (Y轴翻转为上正)
     float mxRel = mx - scopeCx;
     float myRel = scopeCy - my;
+    // #2503 raw光标同映射(破裂扫掠轨迹专用): 源=未平滑rawX/Y
+    // (快扫物理路径1:1, 无τ滞后/削角; 平滑链继续供吸引/驱散力)
+    float rmx = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
+    float rmy = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+    if (flipMouse)
+      rmx = 2.0f * scopeCx - rmx;
+    float rmxRel = rmx - scopeCx;
+    float rmyRel = scopeCy - rmy;
     // CS物理在RT空间运行(screenW_/H_=RT尺寸), RT≠图片AABB(封顶/量化)时
     // 鼠标屏幕偏移需按 RT/AABB 比例换算到RT空间, 否则昆虫/火焰鼠标交互错位
     {
@@ -2151,11 +2362,15 @@ void ParticleUI::updateAndRender(float dt) {
       float ky = (float)screenH_ / scopeH;
       mxRel *= kx;
       myRel *= ky;
+      rmxRel *= kx;
+      rmyRel *= ky;
     }
     // 2) 鼠标世界坐标 = 屏幕坐标 (CS物理在屏幕空间运行,
     // 视角旋转仅影响VS渲染投影)
     env.mouseWorldX = mxRel;
     env.mouseWorldY = myRel;
+    env.cursorRawX = rmxRel;
+    env.cursorRawY = rmyRel;
     // 调试覆盖的世界域镜像轴 — 主系统world原点=图像中心→轴0
     env.mouseFlipH = flipMouse;
     env.mouseFlipAxisWorldX = 0.0f;
@@ -2225,6 +2440,16 @@ void ParticleUI::updateAndRender(float dt) {
   // 禁止CPU侧复刻直写SSBO路径(双源不同步会出生在mask外)
   g_particleSystem->update(dt);
   double tUpd1 = platformGetTime();
+
+  // #2503 扫掠轨迹可视化捕获(主系统) — 逆映射参数与env映射块同式重算
+  {
+    float sL, sT, sR, sB;
+    getScopeRect(sL, sT, sR, sB);
+    float scW = std::max(sR - sL, 1.0f), scH = std::max(sB - sT, 1.0f);
+    sweepDebugCapture(0, g_particleSystem, (sL + sR) * 0.5f, (sT + sB) * 0.5f,
+                      (float)screenW_ / scW, (float)screenH_ / scH,
+                      mouseFlipActive());
+  }
 
   // v46→v52: 各向异性/法线/光照/环境光/风力系数 — 全部per-emitter, 不再写全局
   // 这些参数在createCustomEmitter时已写入emitter, 渲染时从uTypeLight/Aniso/NormalWind数组读取
@@ -6724,6 +6949,15 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
       mx = 2.0f * axisScreenX - mx;
     env.mouseWorldX = (mx - (float)winW * 0.5f) * k;
     env.mouseWorldY = ((float)winH * 0.5f - my) * k;
+    // #2503 raw光标同映射(破裂扫掠轨迹专用, FS实例世界=RT域原点屏心)
+    {
+      float rmx = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
+      float rmy = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+      if (flipMouse)
+        rmx = 2.0f * axisScreenX - rmx;
+      env.cursorRawX = (rmx - (float)winW * 0.5f) * k;
+      env.cursorRawY = ((float)winH * 0.5f - rmy) * k;
+    }
     env.mouseInside =
         (mx >= 0.0f && mx <= (float)winW && my >= 0.0f && my <= (float)winH);
     // 调试覆盖的世界域镜像轴 = (图像中心−窗口中心)×k
@@ -6796,6 +7030,9 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
 
 
   g_particleSystemFS->update(dt);
+  // #2503 扫掠轨迹可视化捕获(FS实例) — 中心=屏心, kx=ky=k(与FS env映射同式)
+  sweepDebugCapture(1, g_particleSystemFS, (float)winW * 0.5f,
+                    (float)winH * 0.5f, k, k, mouseFlipActive());
   fsTag("fs-update");
   if (g_particleTextures)
     g_particleSystemFS->render(g_particleTextures->getTextureHandle());
