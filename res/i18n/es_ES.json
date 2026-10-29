@@ -166,6 +166,8 @@
     "预计还需约 %d 分钟": "Faltan unos %d min",
     "取消下载": "Cancelar descarga",
     "已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载": "Descarga del componente de video cancelada — puede descargarla luego en Configuración → Extensiones",
+    "正在等待缩略图注册的权限确认（UAC）…": "Esperando la confirmación de permiso de administrador (UAC) para el registro de miniaturas…",
+    "（视频/音乐关联已解除）": "(asociaciones de archivos de vídeo/música eliminadas)",
     "特效未安装": "Efectos no instalados",
     "硬件性能不足，建议关闭特效。可强制开启，但体验会较差。": "El rendimiento del hardware es insuficiente; se recomienda desactivar los efectos. Puede forzar su activación, pero la experiencia será deficiente.",
     "开启特效": "Activar efectos",

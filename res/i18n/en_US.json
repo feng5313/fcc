@@ -251,6 +251,8 @@
     "预计还需约 %d 分钟": "About %d min remaining",
     "取消下载": "Cancel download",
     "已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载": "Video component download cancelled — you can download it later in Settings → Extensions",
+    "正在等待缩略图注册的权限确认（UAC）…": "Waiting for the thumbnail registration permission (UAC) prompt…",
+    "（视频/音乐关联已解除）": "(video/music associations removed)",
     "硬件性能不足，已自动跳过着色器预编译": "Insufficient hardware performance — shader pre-compilation was skipped automatically",
     "着色器预编译停滞，已跳过（首次运行时自动编译）": "Shader pre-compilation stalled — skipped (compiles automatically on first run)",
     "ON": "ON",

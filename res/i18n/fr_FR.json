@@ -166,6 +166,8 @@
     "预计还需约 %d 分钟": "Environ %d min restantes",
     "取消下载": "Annuler le téléchargement",
     "已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载": "Téléchargement du composant vidéo annulé — téléchargeable plus tard dans Paramètres → Extensions",
+    "正在等待缩略图注册的权限确认（UAC）…": "En attente de la confirmation d'autorisation d'administrateur (UAC) pour l'enregistrement des vignettes…",
+    "（视频/音乐关联已解除）": "(associations de fichiers vidéo/musique supprimées)",
     "硬件性能不足，已自动跳过着色器预编译": "Performances matérielles insuffisantes — précompilation des shaders ignorée automatiquement",
     "着色器预编译停滞，已跳过（首次运行时自动编译）": "Précompilation des shaders bloquée — ignorée (compilation automatique au premier lancement)",
     "ON": "Oui",
