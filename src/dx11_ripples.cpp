@@ -402,14 +402,23 @@ struct LowWave {                     // 活跃波圆 (高度场域空间)
     bool interact;                   // 交互波(move/click) — 准入优先级标记
 };
 bool s_lowMode = false;          // 本帧 aq 低档
+double s_lowEnterT = -1.0;       // (#2511) 本次进入低档时刻 (遗留场衰减宽限)
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
 double s_lowLastMoveT = 0.0;     // 上次 move 注入 (4Hz 基准)
-LowWave s_lowPool[32];           // 3s 窗口活跃波环形池
+LowWave s_lowPool[32];           // 活跃波环形池 (窗口=kLowPoolWindow)
 int s_lowPoolHead = 0, s_lowPoolN = 0;
 bool s_lowIdle = false;          // 闲置旁路中
 bool s_lowHadInject = false;     // 启动以来有过注入
 static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz)
-static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命
+// (#2511 跳变消失根修) 波池窗口 = 单波自然衰减到渲染不可见的时间:
+// ps_render 折射 offset=单位法线(幅值不敏感), 波"可见"直到梯度跌破
+// δy_tap≈1/(16·res); 最强波(幅0.28·梯度比0.08)在 hd0.9755(vfxD 默认 0.6)
+// 下需 ~264 步@60Hz ≈ 4.4s → 窗口取 5.0s。窗口若短于可见期(旧 3s), 逐出/
+// 满池驱逐瞬间 union scissor 排除尚可见的波区 → 残留折射环冻结, 之后被新
+// 波圆覆盖又突然恢复传播 = 跳变消失的直接根因。5.0s 逐出时场已低于一切
+// 可见阈值, 池空旁路/宽限切换同样安全。吞吐公式 target=quota/窗口 自动联动
+// (28/5≈5.6/s 稳态; 到达远超吞吐时可见波数恒满池 28 不变)。
+static constexpr double kLowPoolWindow = 5.0;    // 注入池窗口 = 波寿命
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
 // #2429续3 风主令: 环境波(雨/雹/声场)配额 — 池32中留4个鼠标波余量
@@ -893,7 +902,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     if (iu0 < 0.0f || iu0 > 1.0f || iv0 < 0.0f || iv0 > 1.0f) return;
     if (iu1 < 0.0f || iu1 > 1.0f || iv1 < 0.0f || iv1 > 1.0f) return;
     // 低特效波源节流: move 4Hz; 环境(雨/雹/声场)不设频率节流 —
-    // 波池32上限×3s寿命自然限流(稳态≈10/s, 公平丢弃不聚簇);
+    // 波池32上限×5s寿命自然限流(稳态≈5.6/s, 公平丢弃不聚簇);
     // 额外10Hz节流会把冰雹波密度砍到14%(72/s→10/s, #10268密度×3风主令)
     int slotL = -1;
     if (s_lowMode) {
@@ -945,13 +954,8 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         s_lowPoolN++;
         s_lowLastInjectT = nowL;
         s_lowHadInject = true;
-        // #2429续3: 低档环境波(雨/雹/声场)半径×1.8+强度×2.0 — 1:1全分辨率
-        // 下原尺度波环过细过淡 ("十分细小"; 3s衰减后更弱); 交互波不动
-        // (已是雹的4.4×大)。×2线性区安全(0.13→0.26≪1, 非斑马纹非线性boost)
-        if (quiet) {
-            radiusPx *= 1.8f;
-            strength *= 2.0f;
-        }
+        // (#2511) 波源参数与高档逐值一致 (风主令: 每个水波渲染效果与原有
+        // 完全一致; #2429续3 的半径×1.8/强度×2.0 观感补偿已删)
     }
     const float iu = 0.5f * (iu0 + iu1);
     const float iv = 0.5f * (iv0 + iv1);
@@ -1047,21 +1051,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         }
         s_lowPool[slotL].r0 = (std::max)(r0, 2.0f);
     }
-    // psDrop 区域化: stamp 覆盖 bbox (低特效且不出界时; 否则全幅原语义)
-    D3D11_RECT scDrop = {};
-    const D3D11_RECT* scpDrop = nullptr;
-    if (slotL >= 0) {
-        const float marg = radiusUV * (float)s_res + 2.0f;
-        const float ax = cb.dropUV[0] * (float)s_res, ay = cb.dropUV[1] * (float)s_res;
-        const float bx = cb.segEnd[0] * (float)s_res, by = cb.segEnd[1] * (float)s_res;
-        const float rx0 = (std::min)(ax, bx) - marg, rx1 = (std::max)(ax, bx) + marg + 1.f;
-        const float ry0 = (std::min)(ay, by) - marg, ry1 = (std::max)(ay, by) + marg + 1.f;
-        if (rx0 >= 0.f && ry0 >= 0.f && rx1 <= (float)s_res && ry1 <= (float)s_res) {
-            scDrop.left = (LONG)rx0; scDrop.top = (LONG)ry0;
-            scDrop.right = (LONG)rx1; scDrop.bottom = (LONG)ry1;
-            scpDrop = &scDrop;
-        }
-    }
+    // psDrop 恒全幅 (见下方 drawQuadTo 注释); 低特效波圆登记仅用于 union
 
     if (!quiet) {
         diagLog(
@@ -1075,9 +1065,13 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             cb.radiusX, cb.radiusY,
             radiusPx, strength);
     }
+    // (#2511) psDrop 恒全幅写入: 高度场是 A/B ping-pong 双缓冲, 低特效波点
+    // bbox 裁剪只更新写纹理局部, swap 后"1步前状态+戳记"被当权威场传播 =
+    // 新旧状态拼接补丁 (低特效虚线伪影来源之一)。全幅 = 与高档同一协议,
+    // 成本 ≈ 每帧 1 个 pass (性能大头 psUpdate 波区裁剪保留)。
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
                s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
-               nullptr, scpDrop);
+               nullptr, nullptr);
     std::swap(s_write, s_read);
 
     // GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
@@ -1128,7 +1122,10 @@ static bool lowWaveUnion(D3D11_RECT* out) {
         if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
         double age = nowW - w.t;
         if (age < 0.0) age = 0.0;
-        const float r = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + 4.0f;
+        // (#2511) 边距覆盖本执行帧内传播量: kMaxSteps(3)×子步(≈⌈ws⌉ texel/步)
+        // + stencil 1 texel; 不足则波前落在裁剪区外=环边缘残缺。
+        const float margin = 4.0f + 3.0f * ceilf((std::min)(s_waveSpeed, 12.0f));
+        const float r = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + margin;
         const float cx = w.hu * resf, cy = w.hv * resf;
         const int ax0 = (int)(cx - r), ay0 = (int)(cy - r);
         const int ax1 = (int)(cx + r) + 1, ay1 = (int)(cy + r) + 1;
@@ -1644,8 +1641,14 @@ bool shouldRun() {
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
 
-    // 低特效模式判定 (每帧刷新)
-    s_lowMode = (aq::effectiveMode() == (int)aq::Mode::Low);
+    // 低特效模式判定 (每帧刷新); (#2511) 记录入档时刻 — 高档期注入的遗留
+    // 波不在池内, 空池跳过仿真会将其冻结在原幅值, 宽限期内全幅衰减到 0
+    {
+        const bool lowNow = (aq::effectiveMode() == (int)aq::Mode::Low);
+        if (lowNow && !s_lowMode) s_lowEnterT = platformGetTime();
+        if (!lowNow && s_lowMode) s_lowEnterT = -1.0;
+        s_lowMode = lowNow;
+    }
 
     // 水波帧处理频率节流 — captureScene(全屏CopyResource)+applyRender
     // (全屏扭曲PS pass) 与渲染帧率 1:1, 无限帧率下(1000-4000fps)每秒上千次
@@ -1694,8 +1697,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     s_frameLastT = tNow;
 
-    // 低特效闲置旁路: 最后注入超过 3.5s 且无待处理波源 → 清场并跳过全部
-    // GPU 工作; 唤醒条件 = 待处理落点 / 点击锁存 / 鼠标位移 >4px
+    // 低特效闲置旁路: 最后注入超 kLowIdleAfterSec 且波池已空(=最老波龄已过
+    // kLowPoolWindow 5s, 场低于可见阈值, 此时 clearHeightField 不产生可见
+    // 跳变; 旧 3s 窗口时池空残留仍可见, 清场=跳变源) 且无待处理波源 → 清场
+    // 并跳过全部 GPU 工作; 唤醒条件 = 待处理落点 / 点击锁存 / 鼠标位移 >4px
     {
         static float s_lowBypMx = -1e9f, s_lowBypMy = -1e9f;
         const bool wake = !s_pendingDrops.empty() || s_clickLatch ||
@@ -1845,10 +1850,9 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 1.0f) damp = 1.0f;
-    // #2429 风主令#11451: 低特效水波 3 秒衰减到 0 — 顶档 damp(=hd 0.9760,
-    // 60Hz×3s→1.3% 视觉零) 强制生效, 不受滑块影响 (低档滑条只调强度/半径)。
-    // 波池寿命 kLowPoolWindow 同 3s, 池内波与仿真衰减严格同步。
-    if (s_lowMode) damp = 1.0f;
+    // (#2511) 低档衰减曲线与高档逐参数一致 (风主令: 每个水波渲染效果与
+    // 原有完全一致) — 无任何强制 damp/淡出覆盖。波的寿命由波池窗口
+    // kLowPoolWindow(≥自然不可见期) 管理, 出池时已低于渲染可见阈值。
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
     // 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
     // 静止/亚像素抖动不空转 GPU; 任何可感知移动立即整段触发 → 连续无缝
@@ -2004,13 +2008,23 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     int steps = 0;
     const int kMaxSteps = 3;
     // #2429 低特效: 仿真区 = 活跃波圆 union (psUpdate scissor, 免全水面计算);
-    // 无活跃波 → 跳过 GPU pass (场域全零); 非低特效 = 全幅原语义
+    // 无活跃波 → 跳过 GPU pass (池空=最老波已 >kLowPoolWindow, 场低于可见
+    // 阈值); 非低特效 = 全幅原语义
     D3D11_RECT lowUpdR = {};
     const D3D11_RECT* lowUpdP = nullptr;
     bool lowSimSkip = false;
     if (s_lowMode) {
-        if (lowWaveUnion(&lowUpdR)) lowUpdP = &lowUpdR;
-        else lowSimSkip = true;
+        // 入档宽限 = kLowPoolWindow: 高档期注入的遗留波不在池内 (union 不含
+        // = 会冻结在可见幅值) — 宽限期内恒全幅 update, 遗留波沿同一 hd 曲线
+        // 自然衰减到不可见后才切区域化 (≥最坏折射可见期 4.4s, 见常量注释)
+        const bool inGrace = s_lowEnterT > 0.0 && (now - s_lowEnterT) < kLowPoolWindow;
+        if (inGrace) {
+            lowUpdP = nullptr;
+        } else if (lowWaveUnion(&lowUpdR)) {
+            lowUpdP = &lowUpdR;
+        } else {
+            lowSimSkip = true;
+        }
     }
     // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
     // 子步上限: 每子步是整张 RTV pass; res≤1024 档 4→12 (#9745十四轮b:
@@ -2259,6 +2273,7 @@ void shutdown() {
     s_renderSuppressed = false;
     // 低特效状态复位
     s_lowMode = false;
+    s_lowEnterT = -1.0;
     s_lowLastInjectT = 0.0;
     s_lowLastMoveT = 0.0;
     s_lowPoolHead = s_lowPoolN = 0;
