@@ -1889,6 +1889,17 @@ static void processKeyboard(double curTime) {
   inputEnsureVkMap();
   inputPollSpecialKeys(); // media keys etc.
 
+  // (#2493) 键边缘异步电平补采 — 真实按键的 WM_KEYDOWN 可被环境层截获
+  // 转译(典型: TSF/IME 把字母合成 VK_PROCESSKEY(0xE5), WndProc 收到的
+  // wParam 不再是字母 VK 本体) → 消息层永远无边缘: keybind 分发/捕获
+  // 全盲(音乐/视频模式按Q不退出、键鼠UI字母键绑不上)。GetAsyncKeyState
+  // 读物理键盘电平不受 IME 影响, 分歧时补造边缘即可恢复。
+  // 门卫: 窗口持有键盘焦点(WM_KILLFOCUS 未置位)才补采 — 失焦期用户在
+  // 其它应用打字不得误触发本程序快捷键(与下方驻留/失焦守卫同语义)。
+  extern bool g_fccKeyboardFocusLost;
+  if (!g_fccKeyboardFocusLost)
+    inputResyncAsyncEdges();
+
   // 更新全局按键边缘触发状态（事件驱动；跨设置/非设置模式共享）
   bool escNow = inputKeyDown(VK_ESCAPE);
   bool enterNow = inputKeyDown(VK_RETURN);
@@ -3511,6 +3522,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // 判断按下位置在曲线内还是外
         ImVec2 downN = screenToNorm(cursorPos);
         s_dragInCurve = false;
+        { // 容器读与异步move/lua worker互斥(#2492 g_sbDataMutex)
+        std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
         for (const auto &curve : g_softbody.curves) {
           if (downN.x >= curve.bbMin.x && downN.x <= curve.bbMax.x &&
               downN.y >= curve.bbMin.y && downN.y <= curve.bbMax.y) {
@@ -3519,6 +3532,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
               break;
             }
           }
+        }
         }
       }
     }
@@ -3653,6 +3667,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             ImVec2 npos = screenToNorm(cursorPos);
             bool clickInCurve = false;
             if (g_softbody.hybridMode) {
+              std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex); // 容器读与异步move/lua worker互斥(#2492)
               for (const auto &curve : g_softbody.curves) {
                 if (npos.x >= curve.bbMin.x && npos.x <= curve.bbMax.x &&
                     npos.y >= curve.bbMin.y && npos.y <= curve.bbMax.y) {
@@ -3847,6 +3862,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
+  // (#2493) 信息栏条带=UI区: bar可见时其矩形内的左键不启动图片拖拽/双击全屏。
+  // 无GPU VM(逐像素alpha窗口)上, 全屏适配套图时信息栏区与图片区重叠,
+  // 点击信息栏非交互区曾落入图片按下沿→启动拖拽→交互呈现队列重启
+  // →信息栏(UI层)闪烁; 且从bar起手拖图/双击全屏本就是误交互。
+  bool onInfoBarStrip = v.infoBarVisible && !editor::isEditorActive() &&
+                        cursorPos.y >= 0 && cursorPos.y <= (long)kInfoBarH &&
+                        cursorPos.x >= 0 && cursorPos.x <= (long)v.screenW;
+
   // #10830: 按下点被插件capture消费(棋盘矩形内) → 整个按下沿交互块跳过
   // (粒子发射图标/锚点拖拽/天际线/图片平移/曲线绘制均不启动)
   if (lmbDown && !v.lmbWasDown && !s_lmbPressCaptured) {
@@ -3936,7 +3959,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       startedSkyLineDrag = true;
       v.needsUpdate = true;
     }
-    if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive()) {
+    if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive() &&
+        !onInfoBarStrip) {
       v.isDragging = true;
       v.hasDragged = false;
       v.mouseDownTime = curTime;
@@ -4127,6 +4151,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           // #10830: 按下点/释放点在插件capture矩形内(棋盘, 位置相关消费)
           // → 同样归插件跳过(含棋盘外起手扫入棋盘内释放的场景)
           if (!v.isMusic && !s_lmbDownConsumedFS && !s_lmbPressCaptured &&
+              !onInfoBarStrip &&
               !plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
                                               (int)cursorPos.y)) {
             toggleFullscreen(v);

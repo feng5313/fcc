@@ -157,4 +157,24 @@ void inputPollSpecialKeys() {
   }
 }
 
+void inputResyncAsyncEdges() {
+  // 仅扫描已注册映射的 VK（修饰键/字母/数字/功能键等），GetAsyncKeyState
+  // 读取物理键盘电平（不受 IME 合成转译影响）。电平与消息层状态一致时
+  // 零副作用；分歧 = 消息层丢了事件 → 补造边缘恢复 keybind 分发/捕获。
+  for (int vk = 0; vk < 256; vk++) {
+    if (s_vkToGlfw[vk] < 0)
+      continue;   // 未映射键不属于 keybind 域
+    bool asyncDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    if (asyncDown == s_vkDown[vk])
+      continue;
+    if (asyncDown) {
+      s_vkDown[vk] = true;
+      s_vkPressed[vk] = 1;   // up→down: 补按下边缘（按住期间不重复造沿）
+    } else {
+      s_vkDown[vk] = false;
+      s_vkReleased[vk] = 1;  // down→up: 补释放（防消息层丢 KEYUP 键卡死）
+    }
+  }
+}
+
 #endif
