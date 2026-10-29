@@ -46,8 +46,12 @@
     float rimF = pow(1.0-max(dot(Nf,float3(0,0,1)),0.0),2.0);
     // R13(#2439风主参考图): 绒行(v<0.30=绒羽全行/根绒毛带)亮白如鹅绒
     // (真实绒毛各向散射无强方向阴影); 羽片行保持0.46(22:00原样)
-    float litBase = (vUV.y < 0.30) ? 0.88f : 0.46f;
-    float litSpan = (vUV.y < 0.30) ? 0.12f : 0.54f;
+    // #2510R6: 尖翎(vTexIdx==27)金羽片区(v>=0.42)提亮 — 参考图琥珀羽片透光感
+    // (发光半透明片), 小羽(26)羽片行保持22:00原样零影响
+    bool downRowF = (vUV.y < 0.30);
+    bool goldVaneF = (vTexIdx == 27 && vUV.y >= 0.38);
+    float litBase = downRowF ? 0.88 : (goldVaneF ? 0.64 : 0.46);
+    float litSpan = downRowF ? 0.12 : (goldVaneF ? 0.38 : 0.54);
     float3 colF = baseF*(litBase+litSpan*ndlF+0.12*rimF)*uWeatherLight;  // 羽片行=22:00值
     float aF = tcF.a * vColor.a * endFade * atmosW;
     if(uPaperDepthPass==1 && aF<0.5) discard;

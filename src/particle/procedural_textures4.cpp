@@ -570,18 +570,21 @@ static inline float featherHash(float n) { float s = sinf(n) * 43758.5453f; retu
 //   u = 沿羽枝方向(0=羽轴附着浓密 → 1=羽枝梢), v = 羽毛高度(0=根绒区 → 1=梢)
 // 每行(v)按羽区取质感: 绒区行=柔笔刷(低alpha+纤维噪声); 羽片行=实心(仅梢部
 // 流苏衰减)→密排羽枝重叠成致密羽片; 行间细噪声=相邻羽枝色差(平行羽枝带)。
-// 色(非预乘, FS羽毛分支直采): v3绒羽暖白; v4小羽近白; v5尖翎 v>0.56金棕渐变
+// 色(非预乘, FS羽毛分支直采): v3绒羽暖白; v4小羽近白; v5尖翎(#2510重写配套)
+//   soft混合带至v0.62(半透细丝根根分明)+金ramp从0.54增益1.15琥珀金(真实参考图)。
 // ----------------------------------------------------------------------------
 static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
     int sz = 128;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D pn(seed + 101);
     PerlinNoise2D pn2(seed + 211);
-    // [kind]{绒区分界v(>此=实心羽片行), 金渐变起点(99=无金), 梢部流苏起点u}
-    static const float prm[3][3] = {
-        {1.02f, 99.0f, 0.55f},   // 绒羽: 全行柔丝
-        {0.32f, 99.0f, 0.72f},   // 小羽: 下32%绒底, 上实心
-        {0.42f, 0.56f, 0.74f},   // 尖翎: 下42%白绒底, 上实心+金棕尖
+    // [kind]{绒区分界v(>此=实心羽片行), 金渐变起点(99=无金), 梢部流苏起点u, 金深度增益}
+    static const float prm[3][4] = {
+        {1.02f, 99.0f, 0.55f, 1.0f},   // 绒羽: 全行柔丝
+        {0.32f, 99.0f, 0.72f, 1.0f},   // 小羽: 下32%绒底, 上实心
+        // 尖翎(#2510R8配套): 金羽片区(v0.26+)=密实羽片; 金ramp从0.34起(金区底部即
+        // 深琥珀)+增益1.3; soft混合带divide0.36(仅羽区底过渡行); 流苏0.60; kinds0/1零影响
+        {0.36f, 0.34f, 0.60f, 1.3f},
     };
     const float* p = prm[kind];
     for (int y = 0; y < sz; y++) {
@@ -600,8 +603,8 @@ static Texture generateFeatherTextureLocal(int kind, uint32_t seed) {
             float fall   = featherLerp(solidF, softF, downMask);
             float aBase  = featherLerp(0.97f, 0.92f, downMask);  // 绒行提亮(0.70→0.92纯白)
             float a = clamp01(fall * aBase + pn.noise(x * 0.11f, y * 0.17f) * (0.16f * downMask + 0.05f) * fall);
-            // 色(非预乘): 暖白基 → 根部微暖; (尖翎)高度金棕渐变
-            float gold = clamp01((v - p[1]) / 0.24f) * (1.0f - downMask);
+            // 色(非预乘): 暖白基 → 根部微暖; (尖翎)高度金棕渐变(#2510增益列p[3])
+            float gold = clamp01((v - p[1]) / 0.24f) * (1.0f - downMask) * p[3];
             // R3(风主令): 羽片行(downMask=0)暖色恢复22:00深度0.5; 绒行去暗尖保持0.24
             float warmth = clamp01(1.0f - v) * 0.5f * (1.0f - downMask)
                          + downMask * 0.24f;

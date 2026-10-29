@@ -12,7 +12,8 @@
 //   羽枝 = 沿羽轴两侧密排的3D细条带(逐根出→弯扫向羽尖, z向杯形弧度),
 //          密排重叠=致密羽片(参考图平行羽枝带); 绒区=3D波浪绒丝(蓬松)
 //   参考图(风主#11511): 绒毛=细弯轴+波浪绒丝蓬松团; 小羽毛=粗轴+致密羽片
-//          +天然缺刻+基部离散绒丝; 尖翎羽=金棕尖部渐变+白色绒底+尖锐轮廓
+//          +天然缺刻+基部离散绒丝; 尖翎羽(#2510重写对照真实参考图)=通体丝状开放
+//          结构: 基部圆润蓬松白羽缨→自然渐变混合带→梢部金色细丝根根分明急收细尖
 //   生成顺序: 羽枝先(自根向梢), 羽轴管最后 → 无深度合并pass中羽轴压羽枝基
 //
 // UV编码(与羽毛纹理 generateFeatherTextureLocal 严格配套):
@@ -192,7 +193,7 @@ static void stripPathN(ParticleMesh& m, const float pts[][3], int n,
 static void vaneBarb(ParticleMesh& m, float ax, float ay, float side, float len,
                      float phi0 /*与+Y夹角rad*/, float sweepRad, float camber,
                      const float hw[4], ptex::PerlinNoise2D& pn, float poff,
-                     float height, float vSpan) {
+                     float height, float vSpan, int style = 0, float zYawRad = 0.0f) {
     float pts[4][3];
     float x = ax, y = ay, z = 0.0f;
     float step = len / 3.0f;
@@ -209,9 +210,24 @@ static void vaneBarb(ParticleMesh& m, float ax, float ay, float side, float len,
             z -= camber * (s2 * s2 - s * s);        // 杯形累计后倾
         }
     }
+    if (zYawRad != 0.0f) {
+        // 绕轴(Y)旋转=绒枝3D散开(#2510R11白绒云立体蓬松; 仅z分量旋转, y保持)
+        float cy2 = cosf(zYawRad), sy2 = sinf(zYawRad);
+        for (int i = 0; i < 4; i++) {
+            float dx = pts[i][0] - ax, dz = pts[i][2];
+            pts[i][0] = ax + dx * cy2 - dz * sy2;
+            pts[i][2] = dx * sy2 + dz * cy2;
+        }
+    }
     // 双层条带: 主条带=羽枝; 交叉条带=垂直面替补(同羽片行实心纹理, 粒子翻滚
-    // 侧视角时羽片全宽可见不塌缩; 毛带纹理在游戏实际尺寸下仅3.6px中轴带
+    // 侧视角时羽片全宽可见=不塌缩; 毛带纹理在游戏实际尺寸下仅3.6px中轴带
     // 可见=细线, 不能用作替补面)
+    // style(#2510尖翎羽分带): 1=绒毛梳单条带(v钉毛带行0.08→+0.21毛尖=R11机制,
+    // 一根条带渲染成一撮横向绒毛=蓬松绒缕, 单面行间透缝=半透); 0=双层交叉(默认)
+    if (style == 1) {
+        stripPath4(m, pts, hw, 0.03f, 0.08f, 0.97f, 0.08f, 0, 0.21f);
+        return;
+    }
     stripPath4(m, pts, hw, 0.03f, height, 0.97f, height + vSpan);
     stripPath4(m, pts, hw, 0.03f, height, 0.97f, height + vSpan, 1);
 }
@@ -368,7 +384,8 @@ static void pathAt(const std::vector<std::array<float,3>>& path, float t, float 
 // generateFeatherMesh — 3种轻羽毛 (参考图风主#11511, 质心居中供翻滚)
 // kind 0: 绒羽 — 细弯金属丝状轴 + 全周3D波浪绒丝蓬松团(椭圆包络)
 // kind 1: 小羽 — 粗轴贯穿 + 上段致密羽片(天然缺刻) + 基部离散绒丝
-// kind 2: 尖翎羽 — 细长轴 + 尖锐包络致密羽片(金棕渐变纹理) + 白色绒底
+// kind 2: 尖翎羽(#2510R14) — 下55%白绒丝云团(绒毛状,filamentEllipsoid同绒羽)
+//         /过渡带金缕交织伸入绒云/上段窄条金羽片根根分明渐收细尖(橙=尖头); 细轴全程可见
 // ----------------------------------------------------------------------------
 ParticleMesh generateFeatherMesh(int kind, int seed) {
     ParticleMesh m;
@@ -445,47 +462,81 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
         centerY = 0.52f;
 
     } else {
-        // ---- 尖翎羽: 细长轴 + 尖锐包络致密羽片(金棕渐变纹理) + 白色绒底 ----
-        // R23(风主05:23令): 尖头部分完全恢复昨晚22点R1验收版 —
-        // 轴1.05/羽枝起点0.42/骤起→线性收窄/len基数0.235/角度58°→32°
+        // ---- 尖翎羽(#2510R14, 对照真实参考图04:45重看) ----
+        // 参考图: ①白区=宽大蓬松绒毛云团(全羽最宽半宽~±22%,占下~55%,全绒毛状,根端
+        //   圆绒团+小柄); ②金区=窄条尖头羽片(半宽仅绒云~40%,细长渐尖,羽枝与轴夹角
+        //   小(≤30°)近平行后掠,半透明琥珀根根分明); ③过渡带细长金缕伸入绒云交织
+        // R14两大根因修复: A.白绒云弃用梳条带(R10-R13=稀疏直刺毛)改filamentEllipsoid
+        //   绒毛机制(kind0绒羽同款=风主#11708令"白色全部绒毛状"); B.金羽v与t解耦
+        //   (旧v=t/1.30→t<0.65羽枝采到白色行,金ramp自v0.46才全琥珀=羽片基部白化,
+        //   金弱/金白缺口根因) — 金缕v恒0.46+沿羽渐深琥珀
         const int AXN = 14;
         std::vector<std::array<float,3>> path(AXN);
         for (int i = 0; i < AXN; i++) {
             float t = (float)i / (AXN - 1);
-            path[i] = { 0.02f*t*t, t * 1.05f, -0.04f*sinf(PI*t) };
+            path[i] = { 0.02f*t*t, t * 1.30f, -0.045f*sinf(PI*t) };   // 细长微弧(参考图)
         }
-        const int per = 56;
-        const float hwV[4] = { 0.014f, 0.013f, 0.011f, 0.005f };
-        for (int i = 0; i < per; i++) {
-            // 尖锐包络(R1): 下部(绒界处)骤起→峰(约30%)→线性收尖
-            float t = lerpf_(0.42f, 1.0f, (float)(i + 0.5f) / per);
-            float e = clampf01((t - 0.42f) / 0.58f);
-            float env = (e < 0.26f) ? smoothT(0.0f, 0.26f, e) : (1.0f - e);
-            float len = (0.045f + 0.235f * env);
-            if (t > 0.66f && t < 0.70f) len *= 0.72f;           // 一处浅缺刻
-            float phi0 = lerpf_(58.0f, 32.0f, e) * PI / 180.0f;
-            float h = t / 1.05f;
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
+        // A. 白绒云(#2510R14): 110根Fibonacci壳绒丝,锚点散布下段轴t0.06~0.46,目标
+        //    椭球(0,0.37,0) r=(0.27,0.32,0.27)=半宽±21%全长宽大蓬松云团; 喷泉弧+
+        //    螺旋卷曲+二级绒枝+毛带纹理行=云状绒毛(绒毛状!风主#11708)
+        {
+            const int NC = 110;
+            const float hwA[4] = { 0.0075f, 0.0062f, 0.0045f, 0.0015f };
+            for (int i = 0; i < NC; i++) {
+                float t = 0.06f + 0.40f * hash01((float)i * 0.71f, 5.5f);
                 float anchor[3]; pathAt(path, t, anchor);
-                float asym = (sgn > 0) ? 1.0f : 0.86f;
-                float jj = (sgn > 0 ? 0.0f : 50.0f) + i;
-                vaneBarb(m, anchor[0], anchor[1], (float)sgn,
-                         len * asym * (0.94f + 0.12f * rnd(jj)), phi0, 24.0f*PI/180.0f, 0.15f,
-                         hwV, pn, jj * 1.1f, h, len * 0.5f);
+                filamentEllipsoid(m, anchor, 0.0f, 0.37f, 0.0f,
+                                  0.27f, 0.32f, 0.27f,
+                                  hwA, 0.55f + 0.55f * rnd(i + 4.3f),
+                                  pn, 10.0f + (float)i * 0.53f, t / 1.30f, 0.30f, i, NC);
             }
         }
-        // 白色绒球底(#2439R7 风主: 鹅绒级长且杂乱且呈绒球状, 上半羽片原样)
-        const int ND = 64;
-        const float hwF[4] = { 0.0062f, 0.0052f, 0.0038f, 0.0013f };
-        for (int i = 0; i < ND; i++) {
-            float t = 0.02f + 0.14f * hash01((float)i * 0.67f, 5.5f);
-            float anchor[3]; pathAt(path, t, anchor);
-            filamentEllipsoid(m, anchor, 0.0f, 0.22f, 0.0f,
-                              0.42f, 0.38f, 0.42f,
-                              hwF, 0.55f + 0.55f * rnd(i + 4.3f),
-                              pn, 44.0f + (float)i * 0.53f, t / 1.05f, 0.30f, i, ND);
+        // B. 金缕: 交织缕(t0.34~0.54稀疏13行/侧,长缕zYaw微散3D伸入绒云=无缝交织)
+        //    +窄条羽片(t0.50~1.0,phi38→15°后掠近平行,zYaw0平面,渐收细尖;
+        //    R16风主令"金羽片加宽30%维持形状"(05:16钦定版): 长度×1.3=0.34→0.026)
+        struct Zone { float t0, t1; int rows; const float* hw;
+                      float phiA, phiB; float zYawAmp; float len0, len1; float v0, v1; };
+        const float hwW[4] = { 0.0070f, 0.0058f, 0.0042f, 0.0016f };   // 金交织缕细丝
+        const float hwV[4] = { 0.0090f, 0.0080f, 0.0060f, 0.0020f };   // 金羽片枝
+        const Zone zones[2] = {
+            {0.34f, 0.54f, 13, hwW, 42.0f, 30.0f, 0.25f, 0.34f, 0.20f, 0.46f, 0.52f},
+            {0.50f, 1.00f, 20, hwV, 38.0f, 15.0f, 0.00f, 0.34f, 0.026f, 0.50f, 0.92f},
+        };
+        for (int z = 0; z < 2; z++) {
+            const Zone& zn = zones[z];
+            for (int i = 0; i < zn.rows; i++) {
+                float f = (float)(i + 0.5f) / zn.rows;
+                float t = lerpf_(zn.t0, zn.t1, f);
+                float len = lerpf_(zn.len0, zn.len1, f) * (0.90f + 0.20f * rnd(z * 100.0f + i));
+                float phi0 = lerpf_(zn.phiA, zn.phiB, smoothT(zn.t0, zn.t1, t)) * PI / 180.0f;
+                float sweepDeg = (z == 0) ? 12.0f
+                                          : lerpf_(16.0f, 30.0f, smoothT(0.50f, 1.0f, t));
+                float camber = (z == 0) ? 0.06f : 0.09f;
+                float vv = lerpf_(zn.v0, zn.v1, f);   // v与t解耦: 恒采金行,沿羽渐深琥珀
+                for (int sgn = -1; sgn <= 1; sgn += 2) {
+                    float anchor[3]; pathAt(path, t, anchor);
+                    float jj = (sgn > 0 ? 0.0f : 50.0f) + z * 100.0f + i;
+                    float asym = (sgn > 0) ? 1.02f : 0.94f;
+                    float zYaw = (rnd(jj + 7.7f) - 0.5f) * 2.0f * zn.zYawAmp;
+                    vaneBarb(m, anchor[0], anchor[1], (float)sgn,
+                             len * asym, phi0, sweepDeg * PI / 180.0f, camber, zn.hw,
+                             pn, jj * 1.1f, vv, len * 0.42f, 0, zYaw);
+                }
+            }
         }
-        rachisTube(m, path, 0.026f, 0.006f, 0.7f);
+
+        // 基部Fibonacci绒团=圆绒底(参考图根端圆绒团+小柄)
+        const int ND = 44;
+        const float hwF[4] = { 0.0058f, 0.0048f, 0.0034f, 0.0012f };
+        for (int i = 0; i < ND; i++) {
+            float t = 0.02f + 0.12f * hash01((float)i * 0.71f, 5.5f);
+            float anchor[3]; pathAt(path, t, anchor);
+            filamentEllipsoid(m, anchor, 0.0f, 0.12f, 0.0f,
+                              0.13f, 0.18f, 0.13f,
+                              hwF, 0.55f + 0.55f * rnd(i + 4.3f),
+                              pn, 44.0f + (float)i * 0.53f, t / 1.30f, 0.30f, i, ND);
+        }
+        rachisTube(m, path, 0.016f, 0.004f, 0.75f);                   // 细轴全程可见(细亮轴线)
         centerY = 0.53f;
     }
 

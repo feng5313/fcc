@@ -1807,7 +1807,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 102; // #2439R13: 毛距2.4px(R12的1.35=亚像素毛糊马赛克); v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
+static const uint32_t CACHE_VERSION = 106; // #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀): 尖翎(kind2) prm={0.42,0.40,0.66,1.3}金ramp0.40起即饱和深琥珀+soft混合带0.42+流苏0.66(64行/侧密排羽片配套), kinds0/1行零影响; v104: #2510R5; v103: #2510R1 prm扩列[3][4]+金深度增益列; v102: #2439R13: 毛距2.4px(R12的1.35=亚像素毛糊马赛克); v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
