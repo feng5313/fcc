@@ -469,6 +469,12 @@ void dx11SetCompileNotifyHook(void (*cb)(int totalCompiled,
 /// dx11CompileShadersParallel 自动按 task.label 设置。RAII 语义由调用方
 /// 循环内逐条覆盖, 线程结束即失效。传 nullptr 清除。
 void dx11SetCompileLabel(const char* label);
+
+/// (#11678后续令) bg 并行编译 spawn 子线程入口自降优先级(BELOW_NORMAL) —
+/// 满核 D3DCompile 争抢时防饿死交互主线程(弱机/VM 可感卡顿)。仅由批量
+/// 编译 helper spawn 出的子线程调用(线程生命周期限本批任务, 无需恢复);
+/// 参与编译的调用线程不调(其优先级语义归调用方, 可能是主线程)。
+void dx11ApplyBgCompilePriority();
 /// (#2219) 当前编译进度累计值(dx11SetCompileNotifyHook 回调的 n 同源) —
 /// gen 分支在编译段切换时读基线, 回调侧换算段内计数。
 int dx11CompileProgressCount();

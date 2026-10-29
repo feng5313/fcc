@@ -298,6 +298,7 @@ static void kickBgCompileEmbeddedProgs() {
     bool idle = false;
     if (!s_embedProgInflight.compare_exchange_strong(idle, true)) return;
     std::thread([] {
+        dx11ApplyBgCompilePriority();   // (#11678后续令) bg编译线程降优先级
         ID3DBlob* vsB = nullptr;   // kFxaaVS全屏大三角(box resolve复用同源)
         ID3DBlob* fxB = nullptr;   // kFxaaPS
         ID3DBlob* cpB = nullptr;   // kFxaaCopyPS
@@ -554,6 +555,7 @@ static void kickBgCompileRenderProgs() {
     bool idle = false;
     if (!s_renderProgKickInflight.compare_exchange_strong(idle, true)) return;
     std::thread([] {
+        dx11ApplyBgCompilePriority();   // (#11678后续令) bg编译线程降优先级
         static const char* kVsRel[3] = {
             "hlsl/particle/vs_particle.hlsl",
             "hlsl/particle/vs_particle_mesh.hlsl",

@@ -2150,6 +2150,7 @@ void dx11HoldKickBgCompile() {
     if (!dx11HoldTryBeginBgCompile()) return;
     s_holdTriedGen = (int)v;
     std::thread([] {
+        dx11ApplyBgCompilePriority();   // (#11678后续令) bg编译线程降优先级
         auto b = std::make_shared<Dx11HoldBuild>();
         bool ok = dx11HoldCompileBg(*b);
         fcc::mainThreadPost([b, ok] {
@@ -3714,6 +3715,11 @@ static std::atomic<void (*)(int, const char*, const char*, const char*, double,
 // 上报供安装 UI 显示正在处理的 shader 文件; thread_local 并行编译互不串扰。
 static thread_local const char* t_shLabel = nullptr;
 void dx11SetCompileLabel(const char* label) { t_shLabel = label; }
+
+// (#11678后续令) bg 编译子线程自降优先级 — 语义见 dx11_context.h 声明处。
+void dx11ApplyBgCompilePriority() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+}
 static void notifyCompileProgress(const char* entry, const char* target,
                                   double ms, bool hit) {
     void (*cb)(int, const char*, const char*, const char*, double, bool) =
@@ -3972,7 +3978,11 @@ static void writeBlobToDirs(uint64_t h, const char* target, ID3DBlob* blob,
 
 // #2235 取证诊断插桩: FCC_SRC_DUMP_DIR 置位 → 每次编译(命中与未命中都记)落盘
 // <dir>\<hash16>_<entry>_<target>.src.txt(=参与寻址键的最终源全文, 同键=同内容
-// 故重复调用重写无妨) + 追加 <dir>\_map.csv(hash,entry,target,flags,len,结果)。
+// 故重复调用重写无妨) + 追加 <dir>\_map.csv(hash,entry,target,flags,len,结果,
+// main=主线程?,loop=帧循环已启动?)。
+// (#11678后续令) main/loop 两列钉死"主线程同步编译"点位 — 所有编译必须
+// 后台异步, 前台零卡顿的审计数据源(main=1&loop=1&MISS=运行期主线程
+// 冷编=被#2228闸门拦的理论上不存在; main=1&loop=0=启动窗口期同步编译)。
 // 用途: 钉死 gen 期与首跑期同一逻辑 shader 的拼接源字节差异点(内容寻址键漂移
 // =首跑现场冷编译根因取证)。常规部署无该env=零成本。
 static std::mutex s_srcDumpMtx;
@@ -3993,8 +4003,10 @@ static void srcDumpRecord(const char* src, size_t srcLen, const char* entry,
     snprintf(pth, sizeof(pth), "%s\\_map.csv", dir);
     FILE* m = fopen(pth, "ab");
     if (m) {
-        fprintf(m, "%016llx,%s,%s,0x%08x,%zu,%s\n", (unsigned long long)h, entry,
-                target, flags, srcLen, hit ? "HIT" : "MISS");
+        fprintf(m, "%016llx,%s,%s,0x%08x,%zu,%s,%d,%d\n",
+                (unsigned long long)h, entry, target, flags, srcLen,
+                hit ? "HIT" : "MISS", fcc::onMainThread() ? 1 : 0,
+                s_frameLoopLive.load(std::memory_order_relaxed) ? 1 : 0);
         fclose(m);
     }
 }
@@ -4175,9 +4187,15 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
             }
         }
     };
+    // (#11678后续令) spawn 子线程低于正常优先级(满核编译争抢防饿死交互
+    // 主线程, 弱机/VM可感); 调用线程不降(可能是主线程, 或优先级语义归调用方)。
+    auto spawned = [&]() {
+        dx11ApplyBgCompilePriority();
+        worker();
+    };
     std::vector<std::thread> ths;
-    for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
-    worker();   // 调用线程也参与
+    for (int i = 1; i < nThreads; i++) ths.emplace_back(spawned);
+    worker();   // 调用线程也参与(优先级不动)
     for (auto& t : ths) t.join();
     dx11SetCompileLabel(nullptr);   // 清标签(线程复用防串扰)
     if (failed.load(std::memory_order_relaxed) != 0) {

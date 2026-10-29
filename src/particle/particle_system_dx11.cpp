@@ -473,6 +473,7 @@ static void kickBgZeroFillCS() {
     bool idle = false;
     if (!s_zeroFillBgInflight.compare_exchange_strong(idle, true)) return;
     std::thread([] {
+        dx11ApplyBgCompilePriority();   // (#11678后续令) bg编译线程降优先级
         ID3DBlob* b = nullptr;
         bool ok = true;
         if (dx11CompileShaderEx(kCSZeroSrc, "CSMain", "cs_5_0", 0, &b) && b) {
@@ -4706,9 +4707,15 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
             blob->Release();   // 产物不持有: 仅编译+缓存落盘
         }
     };
+    // (#11678后续令) spawn 子线程低于正常优先级(满核编译争抢防饿死交互
+    // 主线程); 调用线程不降(可能是主线程, 或优先级语义归调用方)。
+    auto spawned = [&]() {
+        dx11ApplyBgCompilePriority();
+        worker();
+    };
     std::vector<std::thread> ths;
-    for (int i = 1; i < nThreads; i++) ths.emplace_back(worker);
-    worker();   // 当前线程也参与
+    for (int i = 1; i < nThreads; i++) ths.emplace_back(spawned);
+    worker();   // 当前线程也参与(优先级不动)
     for (auto& t : ths) t.join();
     dx11SetCompileLabel(nullptr);   // (#2424) 清标签防线程复用串扰
     return failed.load(std::memory_order_relaxed);
