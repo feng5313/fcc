@@ -250,6 +250,27 @@ Libs: -L\${libdir} -laom
 Libs.private:
 Cflags: -I\${includedir}
 ")
+        # #2495: 失效汇编器自愈——aom 子构建缓存里 CMAKE_ASM_NASM_COMPILER 指向的
+        # 工具已被用户删除时（如卸载的 Strawberry yasm），find_program 直接返回缓存
+        # 值不做存在性检查 → enable_language(ASM_NASM) FATAL。剔除该缓存变量，下次
+        # 子树 configure 自动重新探测（build.bat 已通过 winget 保证 PATH 上有汇编器）。
+        if(EXISTS "${AOM_SUBBUILD_DIR}/CMakeCache.txt")
+            file(STRINGS "${AOM_SUBBUILD_DIR}/CMakeCache.txt" _aom_asm_line
+                 REGEX "^CMAKE_ASM_NASM_COMPILER:[A-Za-z_]+=.+")
+            foreach(_l IN LISTS _aom_asm_line)
+                string(REGEX REPLACE "^CMAKE_ASM_NASM_COMPILER:[A-Za-z_]+=" "" _t "${_l}")
+                if(NOT EXISTS "${_t}")
+                    message(STATUS "libaom: stale assembler '${_t}' purged from subbuild cache")
+                    file(READ "${AOM_SUBBUILD_DIR}/CMakeCache.txt" _aom_c)
+                    string(REGEX REPLACE "\nCMAKE_ASM_NASM_COMPILER[^=\n]*=[^\n]*" "\n" _aom_c "${_aom_c}")
+                    file(WRITE "${AOM_SUBBUILD_DIR}/CMakeCache.txt" "${_aom_c}")
+                    unset(_aom_c)
+                endif()
+            endforeach()
+            unset(_aom_asm_line)
+            unset(_l)
+            unset(_t)
+        endif()
         include(ExternalProject)
         # #1591: BUILD_ALWAYS FALSE — aom.lib 部署后内层 MSBuild 不再每次启动
         #   （此前每次构建都嵌套跑一次 aom MSBuild：中文横幅/MSB8028 经多层管道
@@ -270,7 +291,7 @@ Cflags: -I\${includedir}
             UPDATE_COMMAND ""
             INSTALL_COMMAND ""
             CMAKE_CACHE_ARGS ${FCC_AOM_CACHE_ARGS}
-            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /nologo /m /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
+            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /nologo /m /nr:false /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
             BUILD_ALWAYS FALSE
         )
         # deploy: 把当前配置的 aom.lib 同步到 build.libavif/aom.lib。

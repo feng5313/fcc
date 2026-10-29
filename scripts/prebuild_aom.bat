@@ -1,6 +1,11 @@
 @echo off
 rem Force MSVC toolchain (MSBuild/cl) English output (VSLANG=1033, ASCII-safe)
 set VSLANG=1033
+rem #2495: VS2026 MSBuild/cl/link IGNORE VSLANG and emit localized Chinese in
+rem GBK - under build.bat's chcp 65001 console that renders as mojibake. This
+rem script's tool output is entirely MSVC-generated => switch console to GBK
+rem (936) for correct rendering; caller (build.bat) restores 65001 afterwards.
+chcp 936 >nul
 rem ============================================================================
 rem libaom one-time prebuild (shared by build.bat / build_dbg.bat)
 rem Builds aom ONCE into 3rd\libavif\ext\aom\build.libavif\aom.lib; libavif then
@@ -18,6 +23,24 @@ if not exist "3rd\libavif\ext\aom\CMakeLists.txt" (
 if exist "3rd\libavif\ext\aom\build.libavif\aom.lib" (
     echo OK: libaom prebuilt lib cached - build.libavif\aom.lib
     exit /b 0
+)
+
+rem #2495: purge stale assembler cache entries - aom's find_program returns
+rem the cached CMAKE_ASM_NASM_COMPILER without existence checks, so a tool
+rem deleted from the machine (removed Strawberry yasm) FATALs the configure.
+set "AOM_CACHE=3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt"
+if exist "%AOM_CACHE%" (
+    findstr /b /c:"CMAKE_ASM_NASM_COMPILER" "%AOM_CACHE%" > "%TEMP%\fcc_asm_line.txt" 2>nul
+    for /f "usebackq delims=" %%L in ("%TEMP%\fcc_asm_line.txt") do (
+        for /f "tokens=2 delims==" %%V in ("%%L") do (
+            if not exist "%%V" (
+                echo WARNING: stale assembler %%V purged from aom cache
+                findstr /v /b /c:"CMAKE_ASM_NASM_COMPILER" "%AOM_CACHE%" > "%AOM_CACHE%.new"
+                move /y "%AOM_CACHE%.new" "%AOM_CACHE%" >nul
+            )
+        )
+    )
+    del "%TEMP%\fcc_asm_line.txt" 2>nul
 )
 
 if not exist "3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt" (
@@ -68,9 +91,11 @@ if errorlevel 1 (
     echo ERROR: Failed to enter libaom build directory
     exit /b 1
 )
-rem /nologo: suppress MSBuild banner; /p:IgnoreWarnIntDirSharingDetected: #1656
-rem   suppress MSB8028 localized warning (aom per-target IntDir false positive)
-cmake --build . --config Release --target aom -- /nologo /m /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
+rem /nologo: suppress MSBuild banner; /nr:false: no node reuse - reused MSBuild
+rem   worker nodes linger and hold IntDir file handles -> LNK1104 on shared
+rem   subbuild trees (aom build.libavif is shared across all configs/sessions)
+rem /p:IgnoreWarnIntDirSharingDetected: #1656 suppress MSB8028 localized warning
+cmake --build . --config Release --target aom -- /nologo /m /nr:false /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
 if errorlevel 1 (
     echo ERROR: libaom prebuilt build failed
     popd

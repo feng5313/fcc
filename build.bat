@@ -186,19 +186,24 @@ if defined PERL_BIN (
 )
 
 rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===
-rem Ensure an assembler exists first (#7): fetch_nasm.bat downloads a pinned,
-rem SHA256-verified nasm (or yasm) into build_tools\ and exports
-rem NASM_PATH/YASM_PATH (aom find_program search dirs) so the aom configure
-rem below finds it without touching the global PATH / registry.
+rem Ensure an assembler exists first (#7/#2495): fetch_nasm.bat verifies a
+rem runnable yasm/nasm on PATH and otherwise AUTO-INSTALLS NASM via
+rem winget (NASM.NASM, installed onto PATH by winget - never into the
+rem project or system tool dirs like C:\Strawberry). aom finds it by bare
+rem name via PATH.
 call scripts\fetch_nasm.bat
 if errorlevel 1 exit /b 1
 call scripts\prebuild_aom.bat
-if errorlevel 1 exit /b 1
+if errorlevel 1 (
+    chcp 65001 >nul
+    exit /b 1
+)
 
 rem === libmpv: MSVC links 3rd\mpv\libmpv.dll.a directly (no .def/mpv.lib step) ===
 rem === Fetch libmpv-2.dll if missing (dll not in submodule, GitHub size limit) ===
 call scripts\fetch_libmpv.bat
 if errorlevel 1 exit /b 1
+chcp 65001 >nul
 
 
 rem === Build LuaJIT static library (if not already built) ===
@@ -301,16 +306,25 @@ rem both passes re-ran every custom step and relinked the webm plugin twice.
 if not "%BUILD_INSTALLER%"=="1" (
     rem NOTE: keep this block free of unescaped ')' inside echo lines - a
     rem closing paren inside an echo would prematurely close the if-block.
+    rem #2495: switch console to GBK(936) while MSVC builds - VS2026 MSBuild/cl/
+    rem link ignore VSLANG=1033 and emit localized GBK Chinese; under the UTF-8
+    rem (65001) console it renders as mojibake. Our tool prints in this window
+    rem are ASCII-only. Restored to 65001 right after the build step.
+    chcp 936 >nul
     echo === Build - %BUILD_CONFIG% - parallel ===
-    rem /nologo: suppress MSBuild banner; /p:IgnoreWarnIntDirSharingDetected: #1656
-    rem   suppress MSB8028 localized warning (VS2026 MSBuild ignores VSLANG=1033,
-    rem   Chinese output is mojibake in UTF-8 console/log; see CMakeLists.txt #1656)
-    cmake --build . --config %BUILD_CONFIG% -- /nologo /m /p:IgnoreWarnIntDirSharingDetected=true
+    rem /nologo: suppress MSBuild banner; /nr:false: no MSBuild node reuse -
+    rem   reused worker nodes linger after the build and keep holding IntDir
+    rem   file handles, later builds hit LNK1104 (shared aom subbuild tree)
+    rem /p:IgnoreWarnIntDirSharingDetected: #1656 suppress MSB8028 localized
+    rem   warning (VS2026 MSBuild ignores VSLANG=1033, Chinese output is
+    rem   mojibake in UTF-8 console/log; see CMakeLists.txt #1656)
+    cmake --build . --config %BUILD_CONFIG% -- /nologo /m /nr:false /p:IgnoreWarnIntDirSharingDetected=true
     if errorlevel 1 (
         echo BUILD FAILED
         popd
         exit /b 1
     )
+    chcp 65001 >nul
 )
 
 if "%BUILD_INSTALLER%"=="1" (
@@ -325,12 +339,17 @@ if "%BUILD_INSTALLER%"=="1" (
     echo OK: old setup EXE and manifest cleaned
     echo.
     echo === Build installer EXE - single pass, includes any stale targets ===
-    cmake --build . --config %BUILD_CONFIG% --target installer -- /nologo /m /p:IgnoreWarnIntDirSharingDetected=true
+    rem #2495: GBK(936) console for MSVC build output (VS2026 ignores VSLANG,
+    rem localized Chinese is GBK; UTF-8 console shows mojibake) - restored to
+    rem 65001 below. /nr:false: no MSBuild node reuse (see comment above).
+    chcp 936 >nul
+    cmake --build . --config %BUILD_CONFIG% --target installer -- /nologo /m /nr:false /p:IgnoreWarnIntDirSharingDetected=true
     if errorlevel 1 (
         echo ERROR: installer build failed
         popd
         exit /b 1
     )
+    chcp 65001 >nul
     echo OK: installer EXE generated
     rem #2362: Authenticode-sign the setup EXE (no-op + WARNING if no cert)
     for %%F in (fcc-setup-*-x64.exe) do call :sign_step "%%~fF"
