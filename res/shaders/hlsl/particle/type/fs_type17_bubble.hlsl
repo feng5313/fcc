@@ -37,9 +37,8 @@
                 + iriP*fresP*0.40
                 + float3(0.9,0.95,1.0)*pow(1.0-ndvP,8.0)*0.45; // 亮边(边缘折射增亮)
     // alpha: 薄膜透明度面板vfxB(透=中心近透明/边缘反射) + 厚度微调
-    // #2481风主令×2: 不透明度两连减半(0.05/0.42/0.10→0.0125/0.105/0.025)
     float transP = clamp(uTypeVfx[2].y, 0.0, 1.0);             // vfxB 透明度(家族面板默认0.70)
-    float alphaP = (0.0125 + 0.105*fresP + 0.025*thickP*transP) * vColor.a;
+    float alphaP = (0.024 + 0.2*fresP + 0.05*thickP*transP) * vColor.a;
     alphaP *= endFade * atmosW;
     if(alphaP<0.006) discard;
     fragSet(float4(colP*alphaP, alphaP));
