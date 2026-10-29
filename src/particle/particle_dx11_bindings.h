@@ -105,6 +105,7 @@ enum : int {
     kUCmpBbIdx = 3, kUCmpHailIdx = 4, kUCmpFishIdx = 5,
     // cs_fill_sentinel
     kUFillMeshIdx = 0, kUFillBbIdx = 1, kUFillAliveCounter = 2,
+    kUFillHailIdx = 3, kUFillFishIdx = 4,
     // cs_mesh_sort
     kUMshSortParticles = 0, kUMshSortMeshIdx = 1, kUMshSortEmitters = 2,
     // cs_bb_sort

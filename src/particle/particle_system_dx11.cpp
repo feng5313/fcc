@@ -1893,6 +1893,10 @@ void ParticleSystem::killAllParticles() {
     lastBbAlive_ = 0;
     lastHailAlive_ = 0;
     lastFishAlive_ = 0;
+    drawMeshPad_ = 0;   // #2485 draw实例数同源归零(哨兵范围一致性)
+    drawBbPad_ = 0;
+    drawHailPad_ = 0;
+    drawFishPad_ = 0;
 }
 
 // === #2073/#9361: 生物网格整块清零(格槽ids+归属表owner) ===
@@ -3730,28 +3734,58 @@ void ParticleSystem::update(float dt) {
             fflush(stdout);
         }
 
+        // 3a2) #2485 哨兵填充无条件化×四列表 — draw实例数=padded(与哨兵/
+        //   排序范围同值同帧), 索引列表[本帧真实活数, padded)恒为哨兵
+        //   (VS剔除); last*Alive_快照滞后1~2帧期间计数波动不再截断排序
+        //   尾部(最近相机)粒子 = 淡入淡出"消失一帧又出现"闪烁根治。
+        //   hail/fish无排序但同样哨兵化(draw padded防读旧帧残留索引
+        //   =指向活粒子重复绘制透明加亮)。即使本帧不排序也要填。
+        tTag("compact-done");
+        {
+            auto padPow2 = [](int n) {
+                int p = 0;
+                while (p < n) p = (p == 0) ? 1 : (p << 1);
+                return p;
+            };
+            drawMeshPad_ = padPow2(lastMeshAlive_);
+            drawBbPad_ = padPow2(lastBbAlive_);
+            drawHailPad_ = padPow2(lastHailAlive_);
+            drawFishPad_ = padPow2(lastFishAlive_);
+            if (!gpu_->csFillSentinel) {   // 构建失败兜底: 退回旧计数截断语义
+                drawMeshPad_ = lastMeshAlive_;
+                drawBbPad_ = lastBbAlive_;
+                drawHailPad_ = lastHailAlive_;
+                drawFishPad_ = lastFishAlive_;
+            }
+            auto fillSentinel = [&](int mode, int padded) {
+                if (padded <= 0) return;
+                dxb::FillSentinelParams fp = {};
+                fp.uPadded = padded;
+                fp.uMode = mode;
+                uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
+                ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
+                ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
+                bindUav(dxb::kUFillMeshIdx, gpu_->meshIdx.uav);
+                bindUav(dxb::kUFillBbIdx, gpu_->bbIdx.uav);
+                bindUav(dxb::kUFillAliveCounter, gpu_->aliveCounter.uav);
+                bindUav(dxb::kUFillHailIdx, gpu_->hailIdx.uav);
+                bindUav(dxb::kUFillFishIdx, gpu_->fishIdx.uav);
+                int fillGroups = (padded + 255) / 256;
+                ctx->Dispatch(fillGroups, 1, 1);
+                clearCsUavs(0, 8);
+            };
+            fillSentinel(0, drawMeshPad_);   // uMode: 0=填meshIdx
+            fillSentinel(1, drawBbPad_);     // uMode: 1=填bbIdx
+            fillSentinel(2, drawHailPad_);   // uMode: 2=填hailIdx
+            fillSentinel(3, drawFishPad_);   // uMode: 3=填fishIdx
+        }
+
         // 3b) meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
         //   (流程约束/家族A键/排序范围语义详见GL版注释:
-        //   ①fill CS物理填哨兵 ②纯排序条目只在数组内重排, 零丢失)
-        tTag("compact-done");
+        //   ①fill CS物理填哨兵(上方无条件先行) ②纯排序条目只在数组内重排, 零丢失)
         if (gpu_->csMeshSort && gpu_->csFillSentinel && lastMeshAlive_ > 1) {
-            int nReal = lastMeshAlive_;
-            int padded = 1;
-            while (padded < nReal) padded <<= 1;      // 补到2的幂
-            // ① fill: [meshAlive(本帧GPU活数), padded) 物理写哨兵
-            dxb::FillSentinelParams fp = {};
-            fp.uPadded = padded;
-            fp.uMode = 0;   // uMode: 0=填meshIdx
-            uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
-            ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
-            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
-            bindUav(dxb::kUFillMeshIdx, gpu_->meshIdx.uav);
-            bindUav(dxb::kUFillBbIdx, gpu_->bbIdx.uav);
-            bindUav(dxb::kUFillAliveCounter, gpu_->aliveCounter.uav);
-            int fillGroups = (padded + 255) / 256;
-            ctx->Dispatch(fillGroups, 1, 1);
-            clearCsUavs(0, 8);
-            // ② 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
+            int padded = drawMeshPad_;      // 与哨兵范围同值(帧内一致)
+            // 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
             //   绑emitter缓冲 + uViewAngle/uEmitterWindCount/uBehaviorAlias)
             ctx->CSSetShader(gpu_->csMeshSort, nullptr, 0);
             ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
@@ -3777,25 +3811,11 @@ void ParticleSystem::update(float dt) {
 
         // 3c) bbIdx 深度排序 (bitonic) — 雪花/火焰/烟花/萤火虫交叠闪烁同理
         //   键 = 视角俯仰旋转后 -z2 升序 = z2降序 = 远→近 (与绘制深度同键)
+        //   哨兵已在上方无条件先行填充(padded=drawBbPad_)
         if (gpu_->csBbSort && gpu_->csFillSentinel && lastBbAlive_ > 1) {
-            int nReal = lastBbAlive_;
-            int padded = 1;
-            while (padded < nReal) padded <<= 1;
-            // ① fill: [bbAlive, padded) 物理写哨兵
-            dxb::FillSentinelParams fp = {};
-            fp.uPadded = padded;
-            fp.uMode = 1;   // uMode: 1=填bbIdx
-            uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
-            ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
-            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
-            bindUav(dxb::kUFillMeshIdx, gpu_->meshIdx.uav);
-            bindUav(dxb::kUFillBbIdx, gpu_->bbIdx.uav);
-            bindUav(dxb::kUFillAliveCounter, gpu_->aliveCounter.uav);
-            int fillGroups = (padded + 255) / 256;
-            ctx->Dispatch(fillGroups, 1, 1);
-            clearCsUavs(0, 8);
-            // ② 纯 bitonic 排序全范围(per-emitter视角 — 排序CS按粒子归属
-            //   emitter读viewParams.x; bb族无behavior别名表=反射布局32B)
+            int padded = drawBbPad_;      // 与哨兵范围同值(帧内一致)
+            // 纯 bitonic 排序全范围(per-emitter视角 — 排序CS按粒子归属
+            // emitter读viewParams.x; bb族无behavior别名表=反射布局32B)
             ctx->CSSetShader(gpu_->csBbSort, nullptr, 0);
             ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
             bindUav(dxb::kUBbSortParticles, gpu_->particles.uav);

@@ -1761,6 +1761,16 @@ private:
     int lastBbAlive_ = 0;
     int lastHailAlive_ = 0;
     int lastFishAlive_ = 0;  // 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
+    // #2485 各pass draw实例数 = 对应列表的哨兵化范围(≥last*Alive_最小2的幂,
+    // 与fill sentinel/排序范围同值同帧): 索引列表[真实活数,padded)为哨兵
+    // (VS剔除), draw覆盖全部活粒子 — last*Alive_快照滞后1~2帧期间计数
+    // 波动不再截断排序尾部(最近相机)粒子 = 淡入淡出时隐时现闪烁根治。
+    // update()每帧刷新(compact后), render()消费; idle早退帧保持旧值
+    // 与列表内容同为一致快照。
+    int drawMeshPad_ = 0;
+    int drawBbPad_ = 0;
+    int drawHailPad_ = 0;
+    int drawFishPad_ = 0;
 
     // (#2354诊断) GPU计数器快照 (consumeAsyncRbSlot刷新; emitDiag日志消费)
     int lastGpuFreeCount_ = 0;   // freeList余量

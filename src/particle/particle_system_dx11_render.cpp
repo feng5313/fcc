@@ -1490,7 +1490,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                         mf.uPaperDepthPass = 2;
                         uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));   // uScreenSize=主RT尺寸(数据域) — 映射不变
                         uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                        ctx->DrawInstanced(opqMax, lastMeshAlive_, 0, 0);
+                        // #2485: 实例数=drawMeshPad_(哨兵范围) — 快照滞后帧不截断
+                        ctx->DrawInstanced(opqMax, drawMeshPad_, 0, 0);
                         mf.uPaperDepthPass = 0;
                         uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         // box resolve → 主RT(premult over; 离屏透明区dst直通)
@@ -1568,14 +1569,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             mp.uHailPassMode = 1;
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
-            ctx->DrawInstanced(hailDV, lastHailAlive_, 0, 0);
+            ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
 
             // ── 子pass B: 冰雹/陨石mesh (hv4-9) — 关深度测试(stale深度毒害同源)
             //    但保留深度写入 → 后续fish pass深度测试仍被球体遮挡 ──
             mp.uHailPassMode = 2;
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             ctx->OMSetDepthStencilState(gpu_->dsTestOffWrite, 0);
-            ctx->DrawInstanced(hailDV, lastHailAlive_, 0, 0);
+            ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0); // 恢复给fish pass深度测试(GL depthWasOn=true)
             mp.uHailPassMode = 0;
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
@@ -1616,7 +1617,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                                        D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
             // 绘制范围=各鱼类最大单变体展开顶点数 (VS按粒子type+texIdxF偏移+nv裁剪)
-            ctx->DrawInstanced(fishDrawVerts, lastFishAlive_, 0, 0);
+            // #2485: 实例数=drawFishPad_(哨兵范围) — 快照滞后帧不截断
+            ctx->DrawInstanced(fishDrawVerts, drawFishPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0); // 恢复透明pass默认(不测不写)
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
         }
@@ -1659,8 +1661,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->ClearDepthStencilView(gpu_->rtDsv,
                                            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
                 ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
-                // GPU-driven: 实例数=lastMeshAlive_, VS按-3+alpha分流裁剪
-                ctx->DrawInstanced(opqDraw, lastMeshAlive_, 0, 0);
+                // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围, 快照滞后帧不截断), VS按-3+alpha分流裁剪
+                ctx->DrawInstanced(opqDraw, drawMeshPad_, 0, 0);
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 mp.uCurrentType = -1;
                 mf.uPaperDepthPass = 0;
@@ -1711,15 +1713,15 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mf.uHaloPass = 1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                // GPU-driven: 实例数=lastMeshAlive_ (compact分类索引+VS cull)
-                ctx->DrawInstanced(maxDraw, lastMeshAlive_, 0, 0);
+                // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围, 快照滞后帧不截断)
+                ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
                 mp.uHaloPass = 0;
                 mf.uHaloPass = 0;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                 // 正常pass (uHaloPass=0): 恢复预乘over后绘制
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
-                ctx->DrawInstanced(maxDraw, lastMeshAlive_, 0, 0);
+                ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
             }
         }
 
@@ -1740,10 +1742,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             ctx->ClearDepthStencilView(gpu_->rtDsv,
                                        D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
-            // GPU-driven: 实例数=lastMeshAlive_, VS按uCurrentType=3裁剪非纸片
+            // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围), VS按uCurrentType=3裁剪非纸片
             // draw count: 变体表模式取max变体宽(未来set_mesh), 均匀模式=单quad全量
             const int pd = (meshVarMaxVerts_[3] > 0) ? meshVarMaxVerts_[3] : meshCounts_[3];
-            ctx->DrawInstanced(pd, lastMeshAlive_, 0, 0);
+            ctx->DrawInstanced(pd, drawMeshPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
             mf.uPaperDepthPass = 0;
             mp.uCurrentType = -1;
@@ -1901,13 +1903,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // GL TRIANGLE_FAN 4顶点 → DX TRIANGLESTRIP(平行四边形+仿射varying逐像素等价)
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
-        ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
+        ctx->DrawInstanced(4, drawBbPad_, 0, 0);
         // 火焰细分网格pass — 单列×48行=288顶点 TRIANGLES, 弧线弯曲逐顶点求值
         // (单列禁中缝劈裂; 单quad对角线折角 → 多三角形平滑过渡)
         bv.uSkipMeshTypes = 3;
         uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->DrawInstanced(1 * 48 * 6, lastBbAlive_, 0, 0);
+        ctx->DrawInstanced(1 * 48 * 6, drawBbPad_, 0, 0);
         bv.uSkipMeshTypes = 1;
         uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
 
@@ -1966,7 +1968,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->PSSetShader(gpu_->lightSpotPS, nullptr, 0);
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
-                ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
+                ctx->DrawInstanced(4, drawBbPad_, 0, 0);
                 // 恢复粒子RT域+bb pass链路状态(2b additive继续)
                 ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
                 D3D11_VIEWPORT vpP = {0, 0, (FLOAT)gpu_->rtW,
@@ -1989,7 +1991,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->OMSetBlendState(gpu_->bsAdditive, nullptr, 0xFFFFFFFF);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
-        ctx->DrawInstanced(4, lastBbAlive_, 0, 0);
+        ctx->DrawInstanced(4, drawBbPad_, 0, 0);
     }
 
     rMark2(2);
