@@ -100,7 +100,8 @@
                     // 载体=流光slot42+extra3.x=1星尘小点渲染路径(FS程序化圆点);
                     // extra3.y=1.1=弹道豁免标志(b2_type_params: 强制标准重力
                     // 下坠+免浮力/免家族坠速), 快速飞溅+短寿命消散。
-                    uint nDropPp = 5u + uint(frac(sin(seed * 0.719 + time * 3.1) * 43758.5453) * 4.0);
+                    // 风主#11654钦定: 数量减半(2-4颗), 飞溅速度加倍(520-1280px/s)
+                    uint nDropPp = 2u + uint(frac(sin(seed * 0.719 + time * 3.1) * 43758.5453) * 3.0);
                     [loop] for(uint iPp = 0u; iPp < nDropPp; iPp++){
                         uint cSlotPp;
                         if(!fwAllocChild(cSlotPp)) break;
@@ -111,7 +112,7 @@
                         float angPp = h1 * 6.2831853;
                         // 全向喷溅+微向上偏置(薄膜破裂飞沫)
                         float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.35, (h3 - 0.5) * 0.6));
-                        float spPp = 260.0 + h2 * 380.0;
+                        float spPp = 520.0 + h2 * 760.0;
                         Particle cp;
                         cp.posSize = float4(pos + dirPp * (rPxPp * (0.25 + 0.45 * h4)),
                                             3.0 + h3 * 4.0);
@@ -145,7 +146,7 @@
                         float g4 = frac(sin(seed * 0.457 + time * 4.9 + float(jPp) * 2.87) * 24634.1);
                         float angPp = g1 * 6.2831853;
                         float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.15, (g3 - 0.5) * 0.8));
-                        float spPp = 200.0 + g2 * 260.0;
+                        float spPp = 480.0 + g2 * 480.0;   // 快速迸溅(风主#11654)
                         Particle cp;
                         cp.posSize = float4(pos + dirPp * (rPxPp * (0.3 + 0.45 * g4)),
                                             max(size * (0.34 + 0.16 * g3), 9.0));

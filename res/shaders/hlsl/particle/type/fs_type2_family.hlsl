@@ -1,15 +1,21 @@
-  // === 气球碎片 (#2491风主#11648钦定: 原气球材质快速飞溅小面片) ===
-  // v3皱缩面片mesh(texIdx35, b2b_pop直生) × vColor染色(继承气球hue编码)
-  // +乳胶双面光照 — 与气球本体(v6-8分支)同材质观感
+  // === 气球碎片 (#2491风主#11648/#11654: 原气球材质快速飞溅小面片) ===
+  // v3皱缩面片mesh(texIdx35, b2b_pop直生) — 颜色不依赖vColor上游链:
+  // vSeed派生hue(与气球本体FS默认色同公式)×乳胶双面光照=气球同材质观感
   if(vType==3u && vTexIdx==35){
     float3 Ns = normalize(vNormalVS);
     if(!gl_FrontFacing) Ns = -Ns;                   // 双面碎片
     float3 Ls = fsLightDir();
     float ndls = max(dot(Ns,Ls),0.0);
     float specs = pow(max(dot(Ns,normalize(Ls+float3(0,0,1))),0.0), 24.0) * 0.5;
-    float3 colS = vColor.rgb*(0.38+0.62*ndls)*uWeatherLight
+    // 气球同源彩色(vs fs_type2_family气球分支默认色公式): vSeed每碎片固定
+    float hpS = frac(vSeed*0.61803399 + 0.13);
+    float3 baseS = hsv2rgb(float3(hpS, 0.70, 0.90));
+    // vColor为有效彩色时优先继承(自定义色气球): 饱和度>0.05判定
+    float satV = max(max(vColor.r,vColor.g),vColor.b) - min(min(vColor.r,vColor.g),vColor.b);
+    if(satV > 0.05) baseS = vColor.rgb;
+    float3 colS = baseS*(0.38+0.62*ndls)*uWeatherLight
                 + float3(1.0,0.98,0.95)*specs;
-    float aS = vColor.a * endFade * atmosW;
+    float aS = max(vColor.a, 0.85) * endFade * atmosW;
     if(uPaperDepthPass==1 && aS<0.5) discard;
     fragSet(float4(colS*aS, aS));
     return;
