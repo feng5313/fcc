@@ -33,7 +33,6 @@
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
-#include "../adaptive_quality.h" // (#2361) aq::particleRenderScale(粒子RT档位缩放)
 #include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
 
 #include <cstdio>
@@ -1258,17 +1257,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
     ensureRenderStateDX();
     if (!gpu_->renderStateReady) return;
-    // 渲染目标(自持RGBA8+D24+鱼MRT; 尺寸变化幂等重建)
-    // #10813 风主令: 粒子RT恢复全分辨率 — #2281 P3 的无条件半分(RT减半+
-    // 合成双线性上采样)在4K下粒子明显模糊(soft-alpha边缘"感知低"判断被
-    // 风主实测否决)。合成端SRV按UV采样与RT尺寸无关, 全分直通零改动。
-    // (#2361 Intel档位) 按档授权缩放(aq::particleRenderScale): 高档恒全分
-    // (#10813语义保持), 低/中档/Auto降级=用户授权质量换帧率 — Intel核显4K
-    // 实测RT链+FXAA全分=档位间fps flat根因。VS cb保持逻辑屏幕尺寸(数据域
-    // NDC换算不变), FS cb传RT物理尺寸(gl_FragCoord域, 全分时两者相等零回归)。
-    const float rtScale = aq::particleRenderScale();
-    gpu_->ensureRenderTarget(std::max((int)(screenW_ * rtScale), 1),
-                             std::max((int)(screenH_ * rtScale), 1));
+    // 渲染目标(自持RGBA8+D24+鱼MRT; 尺寸变化幂等重建) — 恒全分辨率。
+    // #10813 风主令: 粒子RT全分保soft-alpha锐利(半分RT+合成上采样=4K下
+    // 粒子明显模糊)。#2492 风主令: 废除#2361中低档RT×0.5缩放 — 特效档位
+    // 代价只减粒子数量(降级链L2..L4=1/2..1/8), 分辨率不再参与降档。
+    // VS cb恒逻辑屏幕尺寸(数据域NDC换算), FS cb传RT物理尺寸(gl_FragCoord
+    // 域, 全分时两者相等)。
+    gpu_->ensureRenderTarget(std::max(screenW_, 1), std::max(screenH_, 1));
     if (!gpu_->rtv || !gpu_->rtDsv) return;
 
     // 保存调用方OM/viewport(GL render不切FBO, DX切自持RT须还)
