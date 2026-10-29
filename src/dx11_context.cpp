@@ -3637,6 +3637,16 @@ static void notifyCompileProgress(const char* entry, const char* target,
     int n = s_shCompiledTotal.fetch_add(1, std::memory_order_relaxed) + 1;
     cb(n, t_shLabel, entry, target, ms, hit);
 }
+// (#2494) 编译开始通知 — miss 即将 D3DCompile 时上报(cb 收 n=-1, ms=-1.0)。
+// 大 shader 冷编译数十秒期间完成通知未到 → 安装 UI 进度/文件完全静止;
+// 开始通知让安装器立即显示正在编译的文件(耗时计时驱动 UI 活性)。
+// 不计 s_shCompiledTotal(完成计数语义不变), 不入正常耗时记录。
+static void notifyCompileStart(const char* entry, const char* target) {
+    void (*cb)(int, const char*, const char*, const char*, double, bool) =
+        s_compileNotifyCb.load(std::memory_order_relaxed);
+    if (!cb) return;
+    cb(-1, t_shLabel, entry, target, -1.0, false);
+}
 void dx11SetCompileNotifyHook(void (*cb)(int, const char*, const char*,
                                          const char*, double, bool)) {
     s_compileNotifyCb.store(cb, std::memory_order_relaxed);
@@ -3987,6 +3997,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         // (wd_20261006_172747: ps_clouds 5141ms被watchdog误杀)。
         // selfBudget只对已注册心跳的调用线程生效(主线程), 后台编译线程no-op。
         watchdog::selfBudget(30000);
+        notifyCompileStart(entry, target);   // (#2494) 开始事件: UI 即显编译中文件
         // (#2349) 单条耗时诊断: >200ms 打印(大shader冷编/系统负载定位;
         // 源为拼接全源, srcLen 与耗时正相关性直接可见)
         const double tc0 = platformGetTime();

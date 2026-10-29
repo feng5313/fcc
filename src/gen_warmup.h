@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 // ============================================================================
 // 安装期全量暖机链(#2203) — 所有 cache / shader 编译 / 驱动 JIT 在安装阶段
 // 完成(风主令#10255): 无窗口 D3D11 设备 + 编译暖机钩子(每条目建对象即驱动
@@ -33,6 +34,12 @@ void finish();
 // 安装器经重定向日志轮询解析; frac∈[0,1] 单调不回退; n/m=可选条目计数。
 // stage 为 ASCII id, 安装器侧 genStageDetail 映射为本地化文案(两处同步维护)。
 void genProgress(double frac, const char* stage, int n = -1, int m = -1);
+
+// (#2494) gen 诊断行输出互斥 — GENPROG(本文件 genProgress)与 GENFILE
+// (main_dx11 genCompileNotify)共用: 并行编译线程的 GENFILE 与泵/主线程的
+// GENPROG 并发 cliPrint 会行间撕裂(实测 timing 记录出现残缺 stage 名
+// "set"/"setu" — 安装器解析被撕裂行后耗时数据污染)。
+std::mutex& printMx();
 
 }  // namespace genwarm
 #endif

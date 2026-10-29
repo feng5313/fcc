@@ -120,12 +120,20 @@ bool anyLuaParticleData() {
 }  // namespace
 
 // (#2219) gen 进度上报 — cliPrint 每条 fflush, 安装器轮询实时可读。
+// (#2494) 输出行互斥: 与 main_dx11 genCompileNotify 的 GENFILE 行共用
+// printMx — 并行编译线程与泵线程并发 cliPrint 会撕裂行(安装器 timing
+// 解析到 "GENPROG 0.0150 setGENFILE..." 一类残缺, stage 数据污染)。
+std::mutex& printMx() {
+    static std::mutex mx;
+    return mx;
+}
 void genProgress(double frac, const char* stage, int n, int m) {
     static double s_maxFrac = -1.0;
     if (frac < 0.0) frac = 0.0;
     if (frac > 1.0) frac = 1.0;
     if (frac <= s_maxFrac) return;   // 单调不回退(回退值/重复终点丢弃)
     s_maxFrac = frac;
+    std::lock_guard<std::mutex> lk(printMx());
     if (n >= 0 && m > 0)
         cliPrint("GENPROG %.4f %s %d %d\n", frac, stage ? stage : "", n, m);
     else

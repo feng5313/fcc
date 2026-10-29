@@ -596,6 +596,9 @@ struct GenFracWarp {
     struct Anchor { double frac, cum; };
     std::vector<Anchor> anchors;
     double total = 0;
+    // (#2494) 原始段表(stage边界frac+实测ms) — timeAdvance 实测耗时驱动用
+    struct Seg { double f0, f1, ms; };
+    std::vector<Seg> segs;
     explicit GenFracWarp(const TimingWeights* w) {
         if (!w || w->stageMs.empty()) return;
         // (#2424) 形态门槛: 仅冷编译型实测(以 MISS 为主体)可校直 —
@@ -621,23 +624,29 @@ struct GenFracWarp {
         };
         // 先收集 (frac, ms), 每段生效耗时下限 = 原始总耗时 1.5% —
         // 防单段 0 占比使相邻锚点重合(其内 frac 全部瞬移到段末)。
-        std::vector<std::pair<double, double>> segs;
+        std::vector<std::pair<double, double>> segsRaw;
         double rawSum = 0;
         for (auto& s : kB) {
             auto it = w->stageMs.find(s.stage);
             if (it == w->stageMs.end()) continue;
-            segs.push_back({s.frac, it->second});
+            segsRaw.push_back({s.frac, it->second});
             rawSum += it->second;
         }
         double floorMs = rawSum * 0.015;
         double cum = 0;
         anchors.push_back({0.0, 0.0});
-        for (auto& sg : segs) {
-            cum += (sg.second > floorMs ? sg.second : floorMs);
-            anchors.push_back({sg.first, cum});
+        for (size_t i = 0; i < segsRaw.size(); i++) {
+            double ms = segsRaw[i].second > floorMs ? segsRaw[i].second
+                                                    : floorMs;
+            double f0 = segsRaw[i].first;
+            double f1 = i + 1 < segsRaw.size() ? segsRaw[i + 1].first : 1.0;
+            segs.push_back({f0, f1, ms});   // (#2494) 段表保留
+            cum += ms;
+            anchors.push_back({f0, cum});
         }
         if (anchors.size() < 2 || cum <= 0) {
             anchors.clear();
+            segs.clear();
             return;
         }
         if (anchors.back().frac < 1.0) anchors.push_back({1.0, cum});
@@ -655,6 +664,27 @@ struct GenFracWarp {
             }
         }
         return 1.0;
+    }
+    // (#2494) 实测耗时驱动: 锚点 frac 所在段内, 按 已耗时/该段实测ms 把
+    // frac 从段起点向段末推进(≤1 → 停段末等下一锚点)。无段数据=false。
+    // 首锚前的 setup 段(frac<segs[0].f0)按首段比例回推。真实数据预估,
+    // 非虚构 — 大 shader 编译期(子进程无输出)进度按上次实测时长前进。
+    bool timeAdvance(double anchorFrac, double elapsedMs,
+                     double& outFrac) const {
+        if (segs.empty()) return false;
+        for (size_t i = 0; i < segs.size(); i++) {
+            if (anchorFrac < segs[i].f1 || i + 1 == segs.size()) {
+                const Seg& s = segs[i];
+                if (!(s.ms > 0.0) || s.f1 <= s.f0) return false;
+                double t = elapsedMs / s.ms;
+                if (t > 1.0) t = 1.0;
+                double f = s.f0 + (s.f1 - s.f0) * t;
+                if (f < anchorFrac) f = anchorFrac;   // 锚点已超前: 不回退
+                outFrac = f;
+                return true;
+            }
+        }
+        return false;
     }
 };
 
@@ -941,6 +971,18 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         // (#2424) GENPROG 阶段转移计时 + GENFILE 去重键 + 编译段当前文件
         std::string lastStage, lastFileKey, lastGenFile;
         double lastStageT0 = nowSec();
+        // (#2494) 当前文件活跃状态: START 事件置 live + t0 → 编译长段
+        // (单条大 shader 冷编数十秒无完成事件)期间周期刷新"已 Ns"计时,
+        // 消除进度条/文件路径完全静止的卡死观感; 完成事件清 live。
+        double lastGenFileT0 = 0;
+        bool lastGenFileLive = false;
+        double lastDetailRef = 0;
+        // (#2494) 实测耗时驱动进度: 大 shader 编译期子进程无 GENPROG 输出,
+        // 上次安装(或打包机随包分发)的 install_timing 实测已知该段真实
+        // 时长 → 锚点(最近 GENPROG)之后按 已耗时/段实测预算 推进 — 进度条
+        // 反映真实预估时间而非虚构插值; 超预算即贴段末等下一锚点(不超前)。
+        double uiFrac = -1.0;
+        double tAnchor = 0;   // 最近一次 GENPROG 锚点时刻
         // (#2424) GENPROG 最近一次有效负载(GENFILE 即时上报时复用) +
         // 本机形态统计(HIT/MISS — 全 HIT=缓存型, warp 无意义且失真)
         double lastFrac = -1.0;
@@ -949,11 +991,18 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         bool warpOff = false;
         // (#2424) detail 组装: stage 文案(计数) + 正在处理的文件相对路径
         // (lastGenFile 非空即附 — 编译段/泵期注入重建段均有 GENFILE 流)
+        // (#2494) 活跃文件追加已耗时(START 后计时) — 编译长段 UI 可见活性。
         auto genDet = [&]() {
             std::string d = genStageDetail(lastStage.c_str(), lastN, lastM);
             if (!lastGenFile.empty()) {
                 if (!d.empty()) d += " · ";
                 d += lastGenFile;
+            }
+            if (lastGenFileLive && lastGenFileT0 > 0) {
+                char tb[40];
+                snprintf(tb, sizeof(tb), " (%.0fs)",
+                         (double)(nowSec() - lastGenFileT0));
+                d += tb;
             }
             return d;
         };
@@ -976,6 +1025,30 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             if (!GetFileSizeEx(hR, &fsz)) { CloseHandle(hR); continue; }
             if (fsz.QuadPart <= readOff) {   // 无新增量
                 CloseHandle(hR);
+                // (#2494) 实测耗时驱动: 大 shader 单条冷编数十秒子进程无
+                // 输出 — 按上次实测(本机安装记录/打包机随包 timing)的段
+                // 耗时, 锚点后 已耗时/段预算 推进进度条(真实预估非虚构;
+                // 超预算贴段末等锚点, 不超前)。同时刷新 detail 已耗时。
+                if (lastFrac >= 0.0 &&
+                    nowSec() - lastDetailRef >= 1.0) {
+                    lastDetailRef = nowSec();
+                    double f = lastFrac;
+                    if (warp && !warpOff) {
+                        double el = (nowSec() - tAnchor) * 1000.0;
+                        warp->timeAdvance(lastFrac, el, f);
+                    }
+                    if (f > uiFrac || uiFrac < 0) uiFrac = f;
+                    if (watch) {
+                        double wf = (!warpOff && warp)
+                                        ? warp->warp(uiFrac)
+                                        : uiFrac;
+                        float p2 = watchFrom +
+                                   (watchTo - watchFrom) * (float)wf;
+                        std::string det = genDet();
+                        setProg(*watch, p2, nullptr, -1,
+                                det.empty() ? nullptr : det.c_str());
+                    }
+                }
                 continue;
             }
             lastGrowTick = nowTick;
@@ -1013,35 +1086,60 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                     double fms = 0;
                     if (sscanf(gf, "GENFILE %159s %23s %lf %7s", fid, ftgt,
                                &fms, fhit) == 4) {
+                        // (#2494) START 行(编译开始事件): 仅更新显示(文件
+                        // 切换+计时起点), 不入 timing 耗时记录、不计入
+                        // HIT/MISS 形态统计(ms=-1 假数据会污染实测权重)。
+                        const bool isStart = strcmp(fhit, "START") == 0;
                         char key[224];
                         snprintf(key, sizeof(key), "%s|%s|%.1f", fid, ftgt,
                                  fms);
                         if (lastFileKey != key) {
                             lastFileKey = key;
                             lastGenFile = fid;
-                            bool hit = strcmp(fhit, "HIT") == 0;
-                            if (hit) ++nHit; else ++nMiss;
-                            if (timing)
-                                timing->shader(fid, fms, hit);
-                            // (#2424) 本机形态降级: 样本充足仍零 MISS =
-                            // 缓存已就绪(升级安装/会话复用) — 编译秒级完成,
-                            // warp(编译型实测)分布完全失真 → 停用校直
-                            if (!warpOff && nHit + nMiss >= 16 && nMiss == 0) {
-                                warpOff = true;
-                                dbgPrint("[selfinst] gen 全 HIT(%d 条), "
-                                         "warp 停用(缓存型安装)\n",
-                                         nHit);
-                            }
-                            if (watch && lastFrac >= 0.0) {
-                                double wf = (!warpOff && warp)
-                                                ? warp->warp(lastFrac)
-                                                : lastFrac;
-                                float p2 = watchFrom +
-                                           (watchTo - watchFrom) * (float)wf;
-                                std::string det = genDet();
-                                setProg(*watch, p2, nullptr, -1,
-                                        det.empty() ? nullptr
-                                                    : det.c_str());
+                            lastGenFileT0 = nowSec();
+                            lastGenFileLive = isStart;
+                            if (isStart) {
+                                // 立即上报 detail(不等完成 — 编译中的文件
+                                // 才是"正在处理"的文件), 进度沿用最近 frac
+                                if (watch && lastFrac >= 0.0) {
+                                    double wf = (!warpOff && warp)
+                                                    ? warp->warp(lastFrac)
+                                                    : lastFrac;
+                                    float p2 = watchFrom +
+                                               (watchTo - watchFrom) *
+                                                   (float)wf;
+                                    std::string det = genDet();
+                                    setProg(*watch, p2, nullptr, -1,
+                                            det.empty() ? nullptr
+                                                        : det.c_str());
+                                }
+                            } else {
+                                bool hit = strcmp(fhit, "HIT") == 0;
+                                if (hit) ++nHit; else ++nMiss;
+                                if (timing)
+                                    timing->shader(fid, fms, hit);
+                                // (#2424) 本机形态降级: 样本充足仍零 MISS =
+                                // 缓存已就绪(升级安装/会话复用) — 编译秒级完成,
+                                // warp(编译型实测)分布完全失真 → 停用校直
+                                if (!warpOff && nHit + nMiss >= 16 &&
+                                    nMiss == 0) {
+                                    warpOff = true;
+                                    dbgPrint("[selfinst] gen 全 HIT(%d 条), "
+                                             "warp 停用(缓存型安装)\n",
+                                             nHit);
+                                }
+                                if (watch && lastFrac >= 0.0) {
+                                    double wf = (!warpOff && warp)
+                                                    ? warp->warp(lastFrac)
+                                                    : lastFrac;
+                                    float p2 = watchFrom +
+                                               (watchTo - watchFrom) *
+                                                   (float)wf;
+                                    std::string det = genDet();
+                                    setProg(*watch, p2, nullptr, -1,
+                                            det.empty() ? nullptr
+                                                        : det.c_str());
+                                }
                             }
                         }
                     }
@@ -1075,6 +1173,8 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             lastFrac = frac;
             lastN = n;
             lastM = m;
+            tAnchor = nowSec();   // (#2494) 锚点时刻(实测耗时驱动从此起算)
+            uiFrac = frac;
             // (#2424) 子 frac 按实测阶段耗时校直 → 段内进度与真实耗时对齐
             double wf = (!warpOff && warp) ? warp->warp(frac) : frac;
             float p2 = watchFrom + (watchTo - watchFrom) * (float)wf;
@@ -1337,17 +1437,12 @@ static bool registerShellExt(const fs::path& dir, bool register_) {
 }
 
 // ============================================================================
-// (#2220) 无显卡/不支持DX11检测 — 该类机器未强制开启特效时跳过 shader 缓存生成。
-// 适用对象: VM/BasicRender(ven=0x1414) 或 FL11 硬件设备建不起来
-// (仅DX10老GPU/驱动缺失/d3d11.dll不存在)。这类机器运行期特效默认无
-// (g_fastRenderMode基准旁路) → 预编译缓存无收益; 且VM上
-// gen 实测 6 分钟+(53 shader编译 120s, epyc 同活仅 10s), 曾被用户视为
-// "生成缓存界面卡死"(更叠加 WARP 楔死主线程 readback → UI Not Responding)。
-// (#2361) 勾选"开启特效"=默认档保持无+仅解锁切换权 → 同样跳过(用户运行期
-// 切到非无档后由磁盘内容寻址缓存承接冷编译)。
-// (#2361风主钦定19:57修订) 勾选"开启特效"(fxUnlock)时不再跳过 — 授权档
-// 特效真跑(softbody/粒子等), shader缓存收益真实; 运行期冷编译在WARP上
-// 更慢更卡, 安装时预编译(VM上6分钟+, 进度可见非卡死)体验更优。
+// (#2220) 无显卡/不支持DX11检测 — VM/BasicRender(ven=0x1414) 或 FL11 硬件
+// 设备建不起来(仅DX10老GPU/驱动缺失/d3d11.dll不存在)。
+// 现用途: /S 静默无UI兜底(安装末尾默认档=低档而非无, #2425)。
+// (#2494) 不再作为跳过 shader 预编译的理由: VM 轻特效可跑(#2425 钦定,
+// 特效会运行 = 预编译有收益), gen HLSL 纯编译无需 GPU(无 GPU 自动跳过
+// 暖机链), WARP 上运行期冷编译更慢 — 装时编好才是正解。
 // ============================================================================
 // 探测结果进程内缓存(一次安装只判一次; -1=未探测 0=有GPU+DX11 1=无)
 #ifdef FCC_USE_DX11
@@ -1413,13 +1508,12 @@ static bool noGpuNoDx11() { return false; }
 // (#2344) 安装程序"自动检测结果为无特效"判定:
 //  自动调节已降至无档(1秒平均帧率<36, 连"低"档都撑不住)
 //  → 点击安装时先弹"硬件性能不足"确认框(开启特效勾选, 默认不勾)。
-// (#2425) 旧条件①noGpuNoDx11(VM/老卡)与②mode==None(安装器 fx 起步档,
-//  旧版非NVIDIA一刀切起步无)已移除: ①是机器实况而非安装期性能信号
-//  (VM 低档 2D 水波/天空轻特效完全可跑, 风主钦定 win10 特效也可接受;
-//  重特效由运行期快速渲染模式旁路), ②是本程序自己设的起步值(自证循
-//  环=非NVIDIA 机器必弹框默认关特效+写锁的"毫无效果"根因)。仅保留
-//  ③实测降档 — 安装器 aq 起步低档, autoFx==0 只能由 tick 真实降档产生。
+// (#2494风主令) 恢复无GPU触发(#2425曾移除): 无显卡/不支持DX11 的机器
+//  必须弹"硬件性能不足,建议关闭特效"确认框 — 用户对特效取舍有知情
+//  选择权, 静默默认轻特效装上=剥夺选择(Win10 VM 实测投诉)。
+// 保留#2425另一半: aq 实测降档也触发(轻特效都跑不动)。
 static bool installFxNoneDetected() {
+    if (noGpuNoDx11()) return true;   // (#2494) 无GPU/不支持DX11 → 弹框
     int m = aq::mode();
     if (m == (int)aq::Mode::None) return true;
     if (m == (int)aq::Mode::Auto && aq::autoFx() == (int)aq::Mode::None)
@@ -1581,9 +1675,15 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // (#2424) 进度权重: 目标目录/尾部条目/TEMP 实测记录 → 内置默认;
     // 据此规划各阶段进度区间(消除旧版固定点倒退与失衡)。
     TimingWeights weights = loadTimingWeights(fcc::pathToUtf8(dir));
+    // (#2494) 缓存生成判定对齐 #2425 钦定: 仅"确认无特效"跳过。无 GPU
+    // (VM)不再作为跳过理由 — VM 低档轻特效完全可跑(特效会运行 = 预编译
+    // 有真实收益; 运行期 WARP 上冷编译更慢更卡), 且 HLSL 预编译纯 CPU
+    // 无需 GPU(gen 子进程无 GPU 自动跳过暖机链, 纯编译照常)。"装的时候
+    // 不编译、跑的时候现编译"的矛盾正是 VM 安装秒过/每次运行冷编译的
+    // 根因。fxNoneFlow = "硬件性能不足"确认框中未勾"开启特效"(用户
+    // 显式接受无特效 → 特效不运行 → 预编译无收益)。
     const bool fxNoneFlow = (o.fxQuality == 0) && !o.fxUnlock;
-    const bool hasCacheExec =
-        o.cache && (o.fxUnlock || (!noGpuNoDx11() && !fxNoneFlow));
+    const bool hasCacheExec = o.cache && !fxNoneFlow;
     const bool hasLibmpvExec =
         o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir / "plugins"));
     const PhasePlan plan = planPhases(weights, hasCacheExec, hasLibmpvExec);
@@ -1869,16 +1969,16 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     }
 
     // 4. 预生成缓存
-    // (#2220/#2344) 无显卡/不支持DX11, 或 特效级别=无(检测无特效且未强制
-    // 开启): 运行期特效全禁, 特效shader永不执行 → 预编译缓存无收益; 且VM上
-    // gen实测6分钟+, 曾被用户视为"生成缓存界面卡死" → 跳过, 进度平滑带过
-    // (默认特效级别写入统一在安装末尾)。
-    // (#2361风主钦定19:57) 勾选"开启特效"(fxUnlock)=用户显式授权特效档 →
-    // 不再跳过: 走正常流程生成shader缓存。
+    // (#2494) 唯一跳过场景 = "硬件性能不足"确认框未勾"开启特效"
+    // (fxNoneFlow: 用户显式接受无特效 → 特效不运行 → 预编译无收益)。
+    // 旧"无显卡/不支持DX11 跳过"已随 #2425 钦定废止: VM 轻特效可跑,
+    // gen 纯编译无需 GPU, 无 GPU 机器照常预编译(装完零冷编译)。
     if (o.cache && !hasCacheExec) {
-        dbgPrint("[selfinst] 无特效(无显卡/不支持DX11 或 检测无特效) → 跳过shader缓存生成\n");
+        dbgPrint("[selfinst] 特效未开启(用户确认) → 跳过shader缓存生成\n");
+        double tCache0 = nowSec();
         setProg(st, plan.b[PH_CACHE], kStepCache, -1, nullptr,
-                _("硬件性能不足，已自动跳过着色器预编译"));
+                _("未开启特效，已跳过着色器预编译"));
+        timing.phase(PH_CACHE, (nowSec() - tCache0) * 1000.0);
     }
     if (hasCacheExec) {
         double tCache0 = nowSec();

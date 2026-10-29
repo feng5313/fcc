@@ -1366,10 +1366,23 @@ static int s_genHlslPhase = 0;
 static int s_genHlslBase = 0;
 static int s_genHlslTotalHlsl = 53;   // 9组段(最小集23: core7+soft6+rip5+sway3+orn2)
 static int s_genHlslTotalPart = 38;   // 粒子段(最小集34: 无mesh对×2版本)
-// (#2424) GENFILE 行输出互斥 — 并行编译线程同时完成时防 cliPrint 交错
-static std::mutex s_genFileMx;
+// (#2494) GENFILE 行输出互斥 — 与 genProgress 的 GENPROG 共用 genwarm::printMx
+// (并行编译线程 GENFILE 与泵/主线程 GENPROG 并发 cliPrint 撕裂行 → 安装器
+// timing 解析出残缺 stage 名, 耗时记录污染)
 static void genCompileNotify(int n, const char* label, const char* entry,
                              const char* target, double ms, bool hit) {
+  // (#2494) START 事件(n<0): 编译开始通知 — 大 shader 冷编译数十秒期间
+  // 完成事件未到, 安装 UI 文件路径停在上一条; 开始即上报让安装器实时
+  // 显示正在编译的文件(ms=-1 START 行, 安装器解析后驱动耗时计时)。
+  // 不计数不推进度(frac 仍由完成计数驱动)。
+  if (n < 0) {
+    std::lock_guard<std::mutex> lk(genwarm::printMx());
+    const char* id = (label && label[0])
+                         ? label
+                         : ((entry && entry[0]) ? entry : "unknown");
+    cliPrint("GENFILE %s %s -1 START\n", id, target ? target : "");
+    return;
+  }
   const bool ph = s_genHlslPhase != 0;
   const double base = ph ? 0.42 : 0.06;
   const double span = ph ? 0.10 : 0.36;
@@ -1381,7 +1394,7 @@ static void genCompileNotify(int n, const char* label, const char* entry,
                        ph ? "particle_hlsl" : "hlsl", seg, total);
   // (#2424) label 优先(源文件 rel / embed 合成标签), 空=entry 合成
   {
-    std::lock_guard<std::mutex> lk(s_genFileMx);
+    std::lock_guard<std::mutex> lk(genwarm::printMx());
     const char* id = (label && label[0])
                          ? label
                          : ((entry && entry[0]) ? entry : "unknown");
