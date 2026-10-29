@@ -641,6 +641,14 @@ private:
     bool m_aoNeedsRecovery = false; // current-ao 为 null/空且已加载文件
     uint64_t m_aoReloadDueMs = 0;
     uint64_t m_lastAoRecoveryAttemptMs = 0;
+    int m_audioDevCount = -1;       // (#2512) mpv audio-device-list 条数缓存(-1=未知, 0=无设备)
+    uint64_t m_aoNoDevLogMs = 0;    // (#2512) 无设备跳过 ao-reload 日志限流时间戳
+    bool m_aoReloadAidCyclePending = false; // (#2512) ao-reload(async)完成后补 aid cycle
+    int m_aoReloadFailStreak = 0;   // (#2512) ao-reload 后 AO 仍死的连续次数(指数退避)
+    // (#2512) 系统无音频设备(IMM端点数0)时钉 ao=null — mpv 直接用 null AO,
+    // 免 wasapi init 的 1.4s+ 无设备枚举失败(audio-wait-open=1 期间视频帧
+    // 被压, 首帧出图被拖的主因之一); IMM 设备插入信号触发恢复(flush 脏段)。
+    std::atomic<bool> m_aoForcedNull{false};
     std::atomic<bool> m_audioDeviceDirty{false};
 
     void* m_devEnum = nullptr;   // IMMDeviceEnumerator*
