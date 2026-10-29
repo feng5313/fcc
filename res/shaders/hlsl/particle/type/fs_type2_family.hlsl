@@ -1,25 +1,24 @@
-  // === 气球碎片 (#2491风主#11648/#11654/14:57: 原气球材质快速飞溅小面片) ===
+  // === 气球碎片 (#2491风主#11648/#11654/14:57/15:33: 原气球材质快速飞溅小面片) ===
   // v3皱缩面片mesh(texIdx35, b2b_pop直生) — 颜色与气球本体FS分支严格同源:
   // vAtlasColor=0(自定义色气球, VS hsl2rgb链)→vColor; =1(默认色气球)→vSeed派生hsv
   // (b2b_pop子粒子typeColor.z直传母气球hue编码, VS染色链自动分域, 全碎片同色=母气球seed)
+  // 风主15:33根治: 默认色路径不得乘纸片域贴图(35=暖橙slot3串色!) — 气球本体灰度
+  // 贴图明暗≈0.92近白, 直用纯hsv公式=与原气球同色; 自定义色=vColor(用户色链同源)
   if(vType==3u && vTexIdx==35){
     float3 Ns = normalize(vNormalVS);
     if(!gl_FrontFacing) Ns = -Ns;                   // 双面碎片
     float3 Ls = fsLightDir();
     float ndls = max(dot(Ns,Ls),0.0);
     float specs = pow(max(dot(Ns,normalize(Ls+float3(0,0,1))),0.0), 24.0) * 0.5;
-    // 气球本体贴图(碎片mesh UV经atlas重映射后采纸片域slot3=皱缩纹理明暗)
-    float2 uvS = vUV;
-    { float4 aaS=uAtlasUVs[vTexIdx]; uvS=lerp(aaS.xy,aaS.zw,uvS); }
-    float4 tcS=uTextureAtlas.Sample(s0, float3(uvS, (float)uAtlasPages[vTexIdx]));
     float3 baseS;
     if(vAtlasColor==0){
-        // 自定义色气球本体同公式: 贴图色×vColor(保留高光/暗部灰阶)
-        baseS = tcS.rgb * vColor.rgb;
+        // 自定义色气球本体同公式: vColor(VS hsl2rgb(hue,lit,sat)用户色链直传)
+        baseS = vColor.rgb;
     } else {
-        // 默认色气球本体同公式: hsv2rgb(frac(vSeed*0.618+0.13),0.70,0.90)×明暗
+        // 默认色气球本体同公式: hsv2rgb(frac(vSeed*0.618+0.13),0.70,0.90)
+        // (不乘贴图: 碎片mesh在纸片域slot3=暖橙会串色, 气球本体灰度明暗≈0.92可省)
         float hpS = frac(vSeed*0.61803399 + 0.13);
-        baseS = hsv2rgb(float3(hpS, 0.70, 0.90)) * (0.55 + 0.45*tcS.r);
+        baseS = hsv2rgb(float3(hpS, 0.70, 0.90));
     }
     float3 colS = baseS*(0.38+0.62*ndls)*uWeatherLight
                 + float3(1.0,0.98,0.95)*specs;
