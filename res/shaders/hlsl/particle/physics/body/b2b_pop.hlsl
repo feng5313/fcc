@@ -112,7 +112,7 @@
                         float angPp = h1 * 6.2831853;
                         // 全向喷溅+微向上偏置(薄膜破裂飞沫)
                         float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.35, (h3 - 0.5) * 0.6));
-                        float spPp = 520.0 + h2 * 760.0;
+                        float spPp = 1040.0 + h2 * 1520.0;   // #2491风主14:57令: 飞溅速度再加倍(1040-2560px/s)
                         Particle cp;
                         cp.posSize = float4(pos + dirPp * (rPxPp * (0.25 + 0.45 * h4)),
                                             3.0 + h3 * 4.0);
@@ -130,13 +130,11 @@
                     // 风主#11648钦定: 碎片=原气球材质的快速飞溅小面片。
                     // texIdx=35(v3皱缩纸屑mesh面片) + FS texIdx35专属分支
                     // (fs_type2_family: vColor染色×乳胶光照=气球同材质观感)
-                    uint nShrPp = 5u + uint(frac(sin(seed * 0.533 + time * 2.7) * 43758.5453) * 3.0);
-                    // 气球色编码: 自定义色直传(hue+sat小数); 默认色=气球FS同公式
+                    // 风主14:57钦定: 数量2~3片; 颜色=原气球本体颜色(全碎片同色=母气球seed/hue直传)
+                    uint nShrPp = 2u + uint(frac(sin(seed * 0.533 + time * 2.7) * 43758.5453) * 2.0);
+                    // 气球色编码: 母体typeColor.z原样直传(整数hue+小数sat编码与VS同源,
+                    // VS染色链自动分域: hue<0默认色→vAtlasColor=1, hue>=0自定义色→vAtlasColor=0)
                     float huePp = p.typeColor.z;
-                    if(huePp < 0.0){
-                        if(vrtPp >= 7.5) huePp = 42.0 + 0.66;
-                        else huePp = floor(frac(seed * 0.61803399 + 0.13) * 360.0) + 0.70;
-                    }
                     [loop] for(uint jPp = 0u; jPp < nShrPp; jPp++){
                         uint cSlotPp;
                         if(!fwAllocChild(cSlotPp)) break;
@@ -154,7 +152,8 @@
                                             + float3((g1 - 0.5) * 80.0, g4 * 50.0, (g3 - 0.5) * 60.0),
                                             0.8 + g4 * 0.5);
                         cp.rotation = float4(g1 * 6.2831853, g3 * 3.14159, cp.velLife.w, (g2 - 0.5) * 40.0);
-                        cp.angVel  = float4((g3 - 0.5) * 24.0, seed + float(jPp) * 17.3,
+                        // angVel.y=seed槽: 全碎片继承母气球seed(FS vSeed派生色=母气球同色, 风主14:57)
+                        cp.angVel  = float4((g3 - 0.5) * 24.0, seed,
                                             0.30 + 0.50 * g2, (g4 - 0.5) * 26.0);
                         cp.typeColor = float4(3.0, 35.0, huePp, p.typeColor.w);
                         // #2491 alpha托底0.85: 碎片走纸片Pass1a01真深度cutout通道
