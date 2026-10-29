@@ -29,9 +29,9 @@
             bool inDomPp = uMouseRadiusScale.y > 0.5;
             bool trailOkPp = false;
             [loop] for(int gPp = 0; gPp < 8; gPp++){
-                // #2491 轨迹老化: 有效样本须新鲜(w<0.5s) — 免清环后残留旧段
-                // 误判; 0.5s窗口覆盖任意帧率下环内全部8样本(最老8/30fps=0.27s)
-                if(uMouseTrail[gPp].z > 0.5 && uMouseTrail[gPp].w < 0.5){
+                // #2491 轨迹老化: 有效样本须新鲜(w<1.0s, 风主15:24漏判加固) — 免清环后残留旧段
+                // 误判; 1.0s窗口覆盖慢GPU 30Hz档+任意帧率下环内全部8样本
+                if(uMouseTrail[gPp].z > 0.5 && uMouseTrail[gPp].w < 1.0){
                     trailOkPp = true; break;
                 }
             }
@@ -76,7 +76,7 @@
                 bool okPp; float4 trPp;
                 if(sPp < 8){
                     trPp = uMouseTrail[sPp];
-                    okPp = (trPp.z > 0.5 && trPp.w < 0.5);
+                    okPp = (trPp.z > 0.5 && trPp.w < 1.0);   // #2491风主15:24: 新鲜期1.0s(与预检一致)
                 } else {
                     trPp = float4(uMouse.xy, 1.0, 0.0);
                     okPp = inDomPp;
@@ -146,8 +146,9 @@
                         float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.15, (g3 - 0.5) * 0.8));
                         float spPp = 480.0 + g2 * 480.0;   // 快速迸溅(风主#11654)
                         Particle cp;
+                        // 风主15:24钦定: 小面片(尺寸减半, 不再是"大块彩色方块纸片")
                         cp.posSize = float4(pos + dirPp * (rPxPp * (0.3 + 0.45 * g4)),
-                                            max(size * (0.34 + 0.16 * g3), 9.0));
+                                            max(size * (0.18 + 0.10 * g3), 5.0));
                         cp.velLife = float4(dirPp * spPp + vel * 0.4
                                             + float3((g1 - 0.5) * 80.0, g4 * 50.0, (g3 - 0.5) * 60.0),
                                             0.8 + g4 * 0.5);
