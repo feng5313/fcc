@@ -15,6 +15,9 @@
 #include "fcp_format.h"   // loadFcpMetadata(fcp内嵌.fcc.json元数据读取)
 #include "compat.h"       // .fcc.json meta_version 迁移/落章
 #include "fpk.h"
+#if defined(_WIN32) && defined(FCC_USE_DX11)
+#include "self_installer.h"  // selfinst::isInstallerMode: 安装/分享程序数据源判定
+#endif
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include <algorithm>
 #include <vector>
@@ -1385,12 +1388,15 @@ void sidecarEvictLocked() {
 }
 
 // 读+解析单个sidecar(磁盘或vfs包内), 命中免解析. 失败返回nullptr(语义同旧"空对象")
-std::shared_ptr<const json> sidecarJsonAt(const std::string &path) {
+// packOnly=true: 只认包内(fpk)条目 — 安装/分享程序不得被开发树磁盘层劫持
+std::shared_ptr<const json> sidecarJsonAt(const std::string &path,
+                                          bool packOnly = false) {
   if (path.empty()) return nullptr;
   std::lock_guard<std::mutex> lk(g_sidecarMtx);
   std::string key = sidecarKey(path);
   int64_t mt = 0, sz = 0;
-  bool st = fpk::vfsStat(path, mt, sz);   // stat失败=无法校验→不缓存(仅解析)
+  bool st = packOnly ? fpk::stat(path, mt, sz)          // 仅包内
+                     : fpk::vfsStat(path, mt, sz);      // stat失败=不缓存(仅解析)
   auto it = g_sidecarCache.find(key);
   if (it != g_sidecarCache.end()) {
     if (st && it->second.mtime == mt && it->second.size == sz) {
@@ -1401,7 +1407,8 @@ std::shared_ptr<const json> sidecarJsonAt(const std::string &path) {
     g_sidecarCache.erase(it);
   }
   std::vector<uint8_t> bytes;
-  if (!fpk::vfsRead(path, bytes) || bytes.empty()) return nullptr;
+  const bool got = packOnly ? fpk::read(path, bytes) : fpk::vfsRead(path, bytes);
+  if (!got || bytes.empty()) return nullptr;
   SidecarEnt e;
   e.obj = std::make_shared<const json>(loadJsonBytes(bytes, true));
   if (st) {   // 可校验才驻留缓存
@@ -1454,6 +1461,37 @@ std::shared_ptr<const json> sidecarCachedPeek(const std::string &path) {
   std::lock_guard<std::mutex> lk(g_sidecarMtx);
   auto it = g_sidecarCache.find(sidecarKey(path));
   return it == g_sidecarCache.end() ? nullptr : it->second.obj;
+}
+
+// 统一 sidecar 解析入口 (#2496): 推导路径(图片同目录 .fcc_cache)与出厂图虚拟路径
+// res/.fcc_cache/fcc.jpg.fcc.json 都可能有数据, 按 ts 取新者 — 安装/分享程序把出厂图
+// 本地化到 %TEMP%(#11317)后, 运行期自写的临时编辑层不得遮蔽更新后的出厂参数(与 #2067
+// "升级即刷新出厂参数" 同原则); 且安装/分享程序的出厂数据源只认包内(fpk), 不得被开发树
+// 磁盘层劫持。
+std::shared_ptr<const json> sidecarJsonForImage(const std::string &imagePath) {
+  auto derived = sidecarJsonAt(getFccCacheJsonPath(imagePath));
+  if (getFilename(imagePath) != "fcc.jpg")
+    return derived;
+#if defined(_WIN32) && defined(FCC_USE_DX11)
+  const bool packOnly = selfinst::isInstallerMode();   // 安装/分享程序: 只认包内
+#else
+  const bool packOnly = false;
+#endif
+  auto factory = sidecarJsonAt("res/.fcc_cache/fcc.jpg.fcc.json", packOnly);
+  auto tsOf = [](const std::shared_ptr<const json> &j) -> int64_t {
+    if (!j || !j->is_object()) return -1;
+    auto it = j->find("ts");
+    return (it != j->end() && it->is_number()) ? it->get<int64_t>() : -1;
+  };
+  const std::shared_ptr<const json> *win = &derived;
+  if (!derived || derived->empty())
+    win = &factory;
+  else if (factory && !factory->empty() && tsOf(factory) > tsOf(derived))
+    win = &factory;   // 新数据优先
+  if (packOnly)
+    dbgPrint("[sidecar#2496] 出厂图sidecar 源=包内 结果=%s\n",
+             (*win && !(*win)->empty()) ? "命中" : "未命中");
+  return *win;
 }
 
 // (#2345) 后台解析线程: 文件IO+parse(纯CPU/IO, 缓存锁保护), 结果入队由主线程应用
@@ -1535,8 +1573,8 @@ static int64_t getCurrentTimestamp() {
 // 从拆分文件读取指定图片的时间戳
 // 无时间戳视为老数?(ts=0)
 static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
-  // (#2345) 走解析缓存(同一sidecar在一次启动内被解析3~4次)
-  auto jp = sidecarJsonAt(getFccCacheJsonPath(imagePath));
+  // (#2345) 走解析缓存(同一sidecar在一次启动内被解析3~4次); (#2496) 统一入口含出厂图回退
+  auto jp = sidecarJsonForImage(imagePath);
   if (!jp || !jp->is_object() || !jp->contains("ts") || !(*jp)["ts"].is_number())
     return 0;
   return (*jp)["ts"].get<int64_t>();
@@ -1546,7 +1584,7 @@ static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
 // save() 只写 json、不改图片文件 → 若 json 已有 curves/physics, 必须优先于
 // 可能过期的文件内嵌元数据 (否则水面 objectKind 等改动加载后丢失)。
 static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
-  auto jp = sidecarJsonAt(getFccCacheJsonPath(imagePath));   // (#2345) 解析缓存
+  auto jp = sidecarJsonForImage(imagePath);   // (#2496) 统一入口(含出厂图回退)
   if (!jp || !jp->is_object())
     return false;
   return jp->contains("curves") || jp->contains("physics") ||
@@ -2041,13 +2079,7 @@ static json loadJsonBytes(const std::vector<uint8_t> &bytes, bool migrate) {
 
 static json loadImageJsonObj(const std::string &imagePath) {
   // (#2345) 走解析缓存(同文件一次启动内被多处重复解析); 语义不变(空=无数据)
-  std::string cachePath = getFccCacheJsonPath(imagePath);
-  if (auto jp = sidecarJsonAt(cachePath); jp && !jp->empty()) return *jp;
-  if (getFilename(imagePath) == "fcc.jpg") {
-    // 出厂 fcc.jpg: vfs(res/ 或 fpk 内), stat不可校验的路径不驻留缓存
-    if (auto jp = sidecarJsonAt("res/.fcc_cache/fcc.jpg.fcc.json"); jp && !jp->empty())
-      return *jp;
-  }
+  if (auto jp = sidecarJsonForImage(imagePath); jp && !jp->empty()) return *jp;
   return json::object();
 }
 
@@ -2336,7 +2368,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
   // 当前图走 vfs: 出厂 fcc.jpg 的 sidecar 在项目 res/ 或 fpk 内,
   // {exe}/res/.fcc_cache 磁盘目录通常不存在。
   bool loadedCur = false;
-  auto curObj = sidecarJsonAt(getFccCacheJsonPath(imagePath));   // (#2345) 解析缓存
+  auto curObj = sidecarJsonForImage(imagePath);   // (#2496) 统一入口(含出厂图回退)
   if (curObj && curObj->is_object() && !curObj->empty()) {
     parseImageJsonEntry(dir, imagePath, curFname, *curObj);
     loadedCur = true;
@@ -2398,7 +2430,7 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
   std::string fname = getFilename(imagePath);
 
   // 使用统一辅助函数读取单张图片?JSON 对象
-  auto imgObj = sidecarJsonAt(getFccCacheJsonPath(imagePath));   // (#2345) 解析缓存
+  auto imgObj = sidecarJsonForImage(imagePath);   // (#2496) 统一入口(含出厂图回退)
   if (!imgObj || !imgObj->is_object())
     return;
 
