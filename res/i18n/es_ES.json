@@ -1609,7 +1609,7 @@
     "crash.submitted": "¡Enviado! Gracias por sus comentarios.",
     "pay.donation_perm": "Muchas gracias por su donación - Fengchuichui está profundamente alentado; esta cuenta en este equipo ya no será facturada.",
     "pay.donation_pause": "Muchas gracias por su donación - Fengchuichui está profundamente alentado; la facturación se pausa por los próximos %llu días.",
-    "pay.donation_notice": "Este software aún no ha facturado esta cuenta en este equipo; si insiste en pagar, se considerará una donación, sin derecho a reembolso.",
+    "pay.donation_notice": "Este software aún no ha facturado la cuenta actual en este equipo; si insiste en pagar, acepta que su pago se trate como una donación incondicional sin derecho a reembolso. Por favor, opere con precaución.",
     "pay.cancel_pay": "Cancelar pago",
     "pay.check_paid": "Ya he pagado",
     "pay.check_pending": "No se puede confirmar el pago todavía - tras completarlo, pulse \"Ya he pagado\"",

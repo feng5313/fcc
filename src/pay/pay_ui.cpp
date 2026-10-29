@@ -395,6 +395,65 @@ std::string moneyFor(int kind, uint64_t cents) {
     return std::string(currencySymbolFor(kind)) + formatCents(cents);
 }
 
+// 黄字黑描边提示（#11688 风主钦定）：drawlist 手绘，UTF-8 安全贪心折行，自占布局
+static int utf8CharBytes(char c) {
+    unsigned char b = (unsigned char)c;
+    if (b < 0x80) return 1;
+    if (b >= 0xC0 && b < 0xE0) return 2;
+    if (b >= 0xE0 && b < 0xF0) return 3;
+    if (b >= 0xF0) return 4;
+    return 1;  // 残断续字节防御（正规 UTF-8 文本不会走到）
+}
+
+static const char* wrapEndFits(const char* p, const char* end, float maxw) {
+    ImFont* font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize();
+    const char* last = p;
+    const char* i = p;
+    while (i < end) {
+        const char* nx = i + utf8CharBytes(*i);
+        if (nx > end) break;
+        if (font->CalcTextSizeA(fs, 1e9f, 0.0f, p, nx).x > maxw) break;
+        last = nx;
+        i = nx;
+    }
+    return last;
+}
+
+void textYellowOutlined(const char* text) {
+    if (!text || !text[0]) { ImGui::NewLine(); return; }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float fs = ImGui::GetFontSize();
+    const float lineH = ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemInnerSpacing.y;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    float y = start.y, maxW = 0.0f;
+    const char* p = text;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        const char* segEnd = nl ? nl : p + strlen(p);
+        const char* cut = wrapEndFits(p, segEnd, avail);
+        if (cut == p && nl == p) cut = p + 1;          // 空行（连续换行）
+        char line[512];
+        size_t n = (size_t)(cut - p);
+        if (n >= sizeof(line)) n = sizeof(line) - 1;
+        memcpy(line, p, n);
+        line[n] = '\0';
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                if ((dx || dy) && line[0])
+                    dl->AddText(ImVec2(start.x + dx, y + dy), IM_COL32(0, 0, 0, 255), line);
+        if (line[0])
+            dl->AddText(ImVec2(start.x, y), IM_COL32(255, 255, 0, 255), line);
+        maxW = (std::max)(maxW, ImGui::GetFont()->CalcTextSizeA(fs, 1e9f, 0.0f, line).x);
+        y += lineH;
+        if (nl && nl == cut) p = nl + 1;               // 跳到下一行文本
+        else if (!*cut) break;
+        else p = cut;                                  // 贪心续行（折行点）
+    }
+    ImGui::Dummy(ImVec2(maxW, y - start.y));
+}
+
 // #11336 关于页状态行：付费状态（每笔成功支付一行，明细=金额·通道·日期）+
 // 计费状态（常显：永久停止/暂停剩余天数/限时免费不计费/正常计费，对齐 LICENSE 术语）
 // #11343 风主令：本函数每帧在渲染线程调用，只读内存快照，账本注册表 I/O 全在后台
@@ -476,6 +535,7 @@ void renderBadgeOverlay(const ImDrawList* dlIn, float w, float h) {
 }
 
 void renderPayDialogWindow() {
+    static bool s_dlgPopupOpen = false;   // 当前会话已发 OpenPopup（#11688 独占）
     DlgStage st;
     int ch = 0;
     int plan = -1;
@@ -489,10 +549,34 @@ void renderPayDialogWindow() {
         lastUnknown = g_payDlg.lastCheckUnknown;
         amount = g_payDlg.amount;
     }
-    if (st == DlgStage::None) return;
+    if (st == DlgStage::None) { s_dlgPopupOpen = false; return; }
 
     ImGuiIO& io = ImGui::GetIO();
+    // #11688 风主令：窗口宽度随内容自适应（基线 dpi(440)，按当前页按钮行/标题的
+    // 字体实测宽扩展——分辨率/DPI/用户字体大小变化均自适应），92% 屏宽封顶；
+    // 高度维持每帧内容自适应
+    ImFont* font = ImGui::GetFont();
+    const float fsz = ImGui::GetFontSize();
+    auto tw = [&](const char* s) { return font->CalcTextSizeA(fsz, 1e9f, 0.0f, s).x; };
+    const float padX = ImGui::GetStyle().WindowPadding.x * 2.0f;
+    const float fpadX = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float gapX = ImGui::GetStyle().ItemSpacing.x;
     float ww = dpi(440.0f);
+    const char* btnA = nullptr;
+    const char* btnB = nullptr;
+    switch (st) {
+    case DlgStage::Confirm: btnA = _("pay.cancel"); btnB = _("pay.confirm_pay"); break;
+    case DlgStage::Working: btnA = _("pay.cancel_pay"); btnB = _("pay.check_paid"); break;
+    default: break;
+    }
+    if (btnA && btnB)
+        ww = (std::max)(ww, tw(btnA) + tw(btnB) + fpadX * 2.0f + gapX + padX);
+    if (st == DlgStage::Confirm)
+        ww = (std::max)(ww, tw(_("pay.confirm_page")) + padX);
+    else if (st == DlgStage::Ok)
+        ww = (std::max)(ww, tw(_("pay.pay_ok")) + padX);
+    else if (st == DlgStage::Fail)
+        ww = (std::max)(ww, tw(_("pay.pay_failed")) + padX);
     if (ww > io.DisplaySize.x * 0.92f) ww = io.DisplaySize.x * 0.92f;
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -507,11 +591,10 @@ void renderPayDialogWindow() {
     bool open = true;
     char title[96];
     snprintf(title, sizeof(title), "%s###PayDialogWin", _("pay.dlg_title"));
-    if (busy) {
-        ImGui::Begin(title, nullptr, fl);
-    } else {
-        ImGui::Begin(title, &open, fl);
-    }
+    // #11688 风主令：置顶+独占——官方 modal popup（阻挡其后所有交互，弹窗层置顶）；
+    // 首帧发 OpenPopup（id=###后缀稳定，译名变化不受影响），仅按钮流可控关闭
+    if (!s_dlgPopupOpen) { ImGui::OpenPopup(title); s_dlgPopupOpen = true; }
+    if (!ImGui::BeginPopupModal(title, busy ? nullptr : &open, fl)) return;
     if (!open) {
         ImGui::End();
         payDlgClose();
@@ -528,9 +611,12 @@ void renderPayDialogWindow() {
         ImGui::Dummy(ImVec2(0, 2));
         ImGui::Text(_("pay.confirm_amount"), moneyFor(ch, amt).c_str());
         ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-        // 免费态（0.x）：本账户尚未计费，主动付费视为捐赠；其余为常规捐赠提示
-        ImGui::TextDisabled("%s", version0FreeActive() ? _("pay.donation_notice")
-                                                       : _("pay.early_pay_hint"));
+        // 免费态（0.x）：本账户尚未计费，主动付费视为捐赠——黄色黑边警示（#11688）；
+        // 其余为常规捐赠提示（灰字维持原样）
+        if (version0FreeActive())
+            textYellowOutlined(_("pay.donation_notice"));
+        else
+            ImGui::TextDisabled("%s", _("pay.early_pay_hint"));
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 8));
         float bw = (ww - ImGui::GetStyle().WindowPadding.x * 2.0f - 8.0f) * 0.5f;

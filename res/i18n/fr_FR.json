@@ -1609,7 +1609,7 @@
     "crash.submitted": "Soumis ! Merci pour votre retour.",
     "pay.donation_perm": "Merci beaucoup pour votre don - Fengchuichui est profondément encouragé ; ce compte sur cette machine ne sera plus facturé.",
     "pay.donation_pause": "Merci beaucoup pour votre don - Fengchuichui est profondément encouragé ; la facturation est suspendue pour les %llu prochains jours.",
-    "pay.donation_notice": "Ce logiciel n'a pas encore facturé ce compte sur cette machine ; si vous tenez à payer, votre paiement sera considéré comme un don, sans remboursement possible.",
+    "pay.donation_notice": "Ce logiciel n'a pas encore facturé le compte actuel sur cette machine ; si vous tenez à payer, vous acceptez que votre paiement soit traité comme un don inconditionnel, sans possibilité de remboursement. Veuillez agir avec prudence.",
     "pay.cancel_pay": "Annuler le paiement",
     "pay.check_paid": "J'ai payé",
     "pay.check_pending": "Paiement pas encore confirmable - après l'avoir complété, cliquez sur « J'ai payé »",

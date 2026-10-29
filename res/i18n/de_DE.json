@@ -1608,7 +1608,7 @@
     "crash.submitted": "Eingereicht! Vielen Dank für Ihr Feedback.",
     "pay.donation_perm": "Vielen Dank für Ihre Spende - Fengchuichui ist zutiefst ermutigt; dieses Konto auf diesem Rechner wird nicht mehr abgerechnet.",
     "pay.donation_pause": "Vielen Dank für Ihre Spende - Fengchuichui ist zutiefst ermutigt; die Abrechnung für die nächsten %llu Tage pausiert.",
-    "pay.donation_notice": "Diese Software hat dieses Konto auf diesem Rechner noch nicht abgerechnet; bestehen Sie auf einer Zahlung, gilt sie als Spende und ist nicht erstattungsfähig.",
+    "pay.donation_notice": "Diese Software hat das aktuelle Konto auf diesem Rechner noch nicht abgerechnet; bestehen Sie auf einer Zahlung, erklären Sie sich damit einverstanden, dass Ihre Zahlung als bedingungslose Spende ohne Erstattungsmöglichkeit behandelt wird. Bitte handeln Sie mit Bedacht.",
     "pay.cancel_pay": "Zahlung abbrechen",
     "pay.check_paid": "Ich habe bezahlt",
     "pay.check_pending": "Zahlung noch nicht bestätigbar - nach Abschluss auf \"Ich habe bezahlt\" klicken",
