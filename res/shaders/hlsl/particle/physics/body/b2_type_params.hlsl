@@ -256,6 +256,10 @@
     float fallTargetPx = 0.0;
     uint hvPhys = (type==8u) ? uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0)) : 0u;
     bool boltMeshFamP = (type==8u && hvPhys >= 4u);   // 冰雹(hv4/5)+陨石(hv6-9)保留坠落物理
+    // #2491 破裂飞溅子粒子(b2b_pop直生, extra3.y=1.1): 免宿主家族物理 —
+    // 水滴(现type4星尘小点): 免流光sv0浮力(负质量上升), 强制标准重力弹道;
+    // 旧type8水滴曾免雪雹家族坠速强对齐(≈2660px/s 0.3s钉出画面=看不见)
+    bool popDropP = ((type==8u || type==4u) && abs(p.extra3.y - 1.1) < 0.25);
     // 特写静态展台 — viewParams.w=closeupStatic(特写API专用, 生产恒0):
     // 坠落对齐/重力全关, 岩体原地展示形态+双层辉光融合本体,
     // 流光拖尾以零速门放行(火花迸溅绕体)
@@ -287,6 +291,9 @@
         // 湍流响应(陨石0.60/冰雹0.45/雨0.06) + flake 1.1轻灵摇摆
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : (hvPhys<=3u) ? 1.1 : 0.45) : 0.06;
     }
+    // #2491 破裂飞溅豁免: fallTargetPx=0 → b4坠速强对齐/b3坠速漂移/dragK覆写
+    // 全部跳过(均门控fallTargetPx>0.5); 水滴(type4)免流光负质量浮力=重力恒+980
+    if(popDropP){ fallTargetPx = 0.0; gravity = 980.0; }
     // glide(纸片滑翔): 重力按滑翔系数衰减 — 信纸大面滑翔缓降,
     // 报纸/纸屑 glide=0 观感不变; drag/massMul独立控制终端速度层次
     if(type==3u && paperFB.y > 0.001)
@@ -300,8 +307,9 @@
     // flake的vel.xz由摆动块一阶趋近全权接管。
     // 匀速语义下重力/阻力必须清零(初速=终端坠速, 重力在则恒速段被加速破坏);
     // 风扰由approach回弹。fallTargetPx=0(特写/滑条0)=悬停也清零
-    // (否则自由落体破坏悬停)
-    if(type==8u && (hvPhys<=3u || fallTargetPx < 0.5)){
+    // (否则自由落体破坏悬停)。#2491破裂水滴(popDropP)除外 — 保留980重力+
+    // 默认阻力=喷溅后自然坠落弧线(终端≈sqrt(980/0.1)≈100px/s缓降)
+    if(type==8u && !popDropP && (hvPhys<=3u || fallTargetPx < 0.5)){
         gravity = 0.0;
         drag = 0.0;
     }

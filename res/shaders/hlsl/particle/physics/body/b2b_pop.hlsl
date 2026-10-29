@@ -9,8 +9,9 @@
 //
 // 实现: 精确命中(粒子真实屏占域: 泡泡=半径r圆, 气球=体表椭圆) → 本体即灭
 // (life=0走统一死亡回收) + fwAllocChild直生子粒子继承观感:
-//   泡泡 → t8/hv8幽蓝星尘柔球×2-5(现成3D受光mesh=真实水珠观感, 非加色)
-//   气球 → type3 v3皱缩纸屑×2-3(预乘over+光照+翻滚气动=乳胶碎片; 气球色
+//   泡泡 → t8/hv8幽蓝星尘柔球×4-6(现成3D受光mesh=真实水珠观感, 非加色;
+//          extra3.y=1.1=免雪雹家族坠速强对齐#2491, 自然重力弹道可见)
+//   气球 → type3 v3皱缩纸屑×3-4(预乘over+光照+翻滚气动=乳胶碎片; 气球色
 //          hue+sat编码继承; extra3.x=3=b2气动豁免匹配值)
 // 命中门控: uMouseRadiusScale.y(mouseInside, CPU端上传; 调试覆盖强制1)。
 // 视角补偿: 家族A锚0°光标按b3同款Rx(Δ)反变换。
@@ -28,7 +29,9 @@
             bool inDomPp = uMouseRadiusScale.y > 0.5;
             bool trailOkPp = false;
             [loop] for(int gPp = 0; gPp < 8; gPp++){
-                if(uMouseTrail[gPp].z > 0.5 && uMouseTrail[gPp].w < 0.25){
+                // #2491 轨迹老化: 有效样本须新鲜(w<0.5s) — 免清环后残留旧段
+                // 误判; 0.5s窗口覆盖任意帧率下环内全部8样本(最老8/30fps=0.27s)
+                if(uMouseTrail[gPp].z > 0.5 && uMouseTrail[gPp].w < 0.5){
                     trailOkPp = true; break;
                 }
             }
@@ -73,7 +76,7 @@
                 bool okPp; float4 trPp;
                 if(sPp < 8){
                     trPp = uMouseTrail[sPp];
-                    okPp = (trPp.z > 0.5 && trPp.w < 0.25);
+                    okPp = (trPp.z > 0.5 && trPp.w < 0.5);
                 } else {
                     trPp = float4(uMouse.xy, 1.0, 0.0);
                     okPp = inDomPp;
@@ -93,11 +96,11 @@
             if(hitPp){
                 life = 0.0;   // 本体即灭(统一死亡回收, 配额/freeList全链路)
                 if(bubPp){
-                    // 小水滴×2-5: t8雪雹家族hv8"幽蓝星尘"光滑柔球变体(现成
-                    // 3D受光mesh=真实水珠观感, 非加色不刺眼; 泡泡自身1/4透明
-                    // 渲染做水滴=完全看不出/风主08:07令)。size按母体35%+下限
-                    // 保证可见; 快初速强阻力急停=喷雾物理。
-                    uint nDropPp = 2u + uint(frac(sin(seed * 0.719 + time * 3.1) * 43758.5453) * 4.0);
+                    // 风主#11646/#11648钦定: 飞溅=程序化小水滴点(零贴图mesh)。
+                    // 载体=流光slot42+extra3.x=1星尘小点渲染路径(FS程序化圆点);
+                    // extra3.y=1.1=弹道豁免标志(b2_type_params: 强制标准重力
+                    // 下坠+免浮力/免家族坠速), 快速飞溅+短寿命消散。
+                    uint nDropPp = 5u + uint(frac(sin(seed * 0.719 + time * 3.1) * 43758.5453) * 4.0);
                     [loop] for(uint iPp = 0u; iPp < nDropPp; iPp++){
                         uint cSlotPp;
                         if(!fwAllocChild(cSlotPp)) break;
@@ -106,25 +109,27 @@
                         float h3 = frac(sin(seed * 0.089 + time * 7.3 + float(iPp) * 5.71) * 8192.0);
                         float h4 = frac(sin(seed * 0.061 + time * 5.1 + float(iPp) * 9.13) * 24634.1);
                         float angPp = h1 * 6.2831853;
-                        float3 dirPp = normalize(float3(cos(angPp), sin(angPp), (h3 - 0.5) * 0.9));
-                        float spPp = 140.0 + h2 * 240.0;
+                        // 全向喷溅+微向上偏置(薄膜破裂飞沫)
+                        float3 dirPp = normalize(float3(cos(angPp), sin(angPp) * 0.9 + 0.35, (h3 - 0.5) * 0.6));
+                        float spPp = 260.0 + h2 * 380.0;
                         Particle cp;
-                        cp.posSize = float4(pos + dirPp * (rPxPp * (0.3 + 0.5 * h4)),
-                                            max(size * (0.35 + 0.15 * h3), 8.0));
-                        cp.velLife = float4(dirPp * spPp + vel * 0.35, 0.45 + h4 * 0.45);
-                        cp.rotation = float4((h2 - 0.5) * 2.0, h1 * 3.14159, cp.velLife.w, (h3 - 0.5) * 6.0);
-                        cp.angVel  = float4((h3 - 0.5) * 3.0, seed + float(iPp) * 13.7,
-                                            0.0, (h4 - 0.5) * 4.0);
-                        // t8/hv8槽90; hue继承母体自定义色编码(-1=家族默认→hv8默认青暗微光)
-                        cp.typeColor = float4(8.0, 90.0, p.typeColor.z, p.typeColor.w);
-                        cp.extra  = float4(p.extra.x, -1.0, 0.0, 0.0);   // alpha继承(钳可见度)
+                        cp.posSize = float4(pos + dirPp * (rPxPp * (0.25 + 0.45 * h4)),
+                                            3.0 + h3 * 4.0);
+                        cp.velLife = float4(dirPp * spPp + vel * 0.3, 0.30 + h4 * 0.25);
+                        cp.rotation = float4(0.0, 0.0, cp.velLife.w, 0.0);
+                        cp.angVel  = float4(0.0, seed + float(iPp) * 13.7, 0.0, 0.0);
+                        // 白微蓝亮水滴(整数hue+小数sat编码): 208°低sat=清亮水色
+                        cp.typeColor = float4(4.0, 42.0, 208.06, 0.95);
+                        cp.extra  = float4(max(p.extra.x, 0.85), -1.0, 0.0, 0.0);
                         cp.extra2 = float4(0.0, 0.0, 0.0, 0.0);
-                        cp.extra3 = float4(0.0, 1.1, 0.0, 0.0);   // extra.y=1.1: 破裂水滴(免质量覆写)
+                        cp.extra3 = float4(1.0, 1.1, 0.0, 0.0);   // x=1星尘小点渲染; y=1.1弹道豁免
                         particles[cSlotPp] = cp;
                     }
                 } else {
-                    // 小碎片×2-3: 皱缩纸屑型(t3 v3, 预乘over+受光+翻滚气动=乳胶碎片)
-                    uint nShrPp = 2u + uint(frac(sin(seed * 0.533 + time * 2.7) * 43758.5453) * 2.0);
+                    // 风主#11648钦定: 碎片=原气球材质的快速飞溅小面片。
+                    // texIdx=35(v3皱缩纸屑mesh面片) + FS texIdx35专属分支
+                    // (fs_type2_family: vColor染色×乳胶光照=气球同材质观感)
+                    uint nShrPp = 5u + uint(frac(sin(seed * 0.533 + time * 2.7) * 43758.5453) * 3.0);
                     // 气球色编码: 自定义色直传(hue+sat小数); 默认色=气球FS同公式
                     float huePp = p.typeColor.z;
                     if(huePp < 0.0){
@@ -143,15 +148,18 @@
                         float spPp = 200.0 + g2 * 260.0;
                         Particle cp;
                         cp.posSize = float4(pos + dirPp * (rPxPp * (0.3 + 0.45 * g4)),
-                                            max(size * (0.30 + 0.14 * g3), 6.0));
+                                            max(size * (0.34 + 0.16 * g3), 9.0));
                         cp.velLife = float4(dirPp * spPp + vel * 0.4
                                             + float3((g1 - 0.5) * 80.0, g4 * 50.0, (g3 - 0.5) * 60.0),
-                                            0.5 + g4 * 0.4);
+                                            0.8 + g4 * 0.5);
                         cp.rotation = float4(g1 * 6.2831853, g3 * 3.14159, cp.velLife.w, (g2 - 0.5) * 40.0);
                         cp.angVel  = float4((g3 - 0.5) * 24.0, seed + float(jPp) * 17.3,
                                             0.30 + 0.50 * g2, (g4 - 0.5) * 26.0);
                         cp.typeColor = float4(3.0, 35.0, huePp, p.typeColor.w);
-                        cp.extra  = float4(p.extra.x, -1.0, 0.0, 0.0);
+                        // #2491 alpha托底0.85: 碎片走纸片Pass1a01真深度cutout通道
+                        // (uPaperDepthPass=1, a<0.5整片discard), 气球面板不透明度
+                        // 调低时碎片会整体消失 — 托底保飞溅可见
+                        cp.extra  = float4(max(p.extra.x, 0.85), -1.0, 0.0, 0.0);
                         cp.extra2 = float4(0.0, 0.0, 0.0, 0.0);
                         cp.extra3 = float4(3.0, 0.0, 0.0, 0.0);   // 标志3=破裂碎片(b2气动豁免匹配值)
                         particles[cSlotPp] = cp;

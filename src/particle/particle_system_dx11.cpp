@@ -3255,13 +3255,10 @@ void ParticleSystem::update(float dt) {
             mouseTrailHead_ = (mouseTrailHead_ + 1) & 7;
             mouseTrailHadDomain_ = true;   // 注入=在域语义(序列间隙帧不清环)
         } else if (!env_.mouseInside) {
-            if (mouseTrailHadDomain_) {
-                // 在域→出域边沿: 清环一次(水波s_dropU重置同语义)。
-                // 边沿式而非持续清零 — E2E注入序列的HTTP间隙帧(mdActive=false,
-                // 真实鼠标在域外)不清环, 轨迹样本得以跨帧存活被连续判定。
-                for (int i = 0; i < 8; i++) mouseTrailState_[i][2] = 0.0f;
-                mouseTrailHadDomain_ = false;
-            }
+            // #2491 出域不再清轨迹环: 边沿清环把鼠标划出图区前最后一段
+            // 路径(图缘泡泡的命中窗口)一并抹掉=图缘漏判; 样本自然老化
+            // (GPU端w<0.5过期)已防残留误判, 当前点判定仍受inDom门控。
+            mouseTrailHadDomain_ = false;
         } else {
             // 真实鼠标在域: 每帧记一点(mousesample统一层已平滑, 本模块不二次
             // 平滑; 帧间隙由GPU线段判定桥接 — 风主09:06令根治快速滑动漏判)
@@ -3696,6 +3693,11 @@ void ParticleSystem::update(float dt) {
     typeMask |= stickyTypes_;
     // spawn_batch出生类型并入(无emitter的类型渲染掩码缺口)
     typeMask |= luaSpawnTypeMask_;
+    // #2491 泡泡(v9)/气球(v6-8)破裂直生子粒子(t8水滴/t3碎片)无发射器:
+    // 渲染pass按drawTypeMask_调度, 场景无t8/t3发射器时雪雹/纸片pass整体
+    // 跳过 → 破裂飞溅0绘制=特效完全不可见(风主#11608)。t2类型在场即预置
+    // 子粒子类型位; 无活粒子时相应pass实例数=0, 零开销。
+    if (typeMask & (1ull << 2)) typeMask |= (1ull << 3) | (1ull << 8);
     drawTypeMask_ = typeMask ? typeMask : 0ull;
     // 慢帧探针输出 (">200ms=卡死级冻结, 正常稳态<5ms)
     {
