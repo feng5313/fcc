@@ -141,6 +141,13 @@ std::string hookShaderRoot();
 // 已安装版返回空串。
 std::string hookLuaDir();
 
+// (#2480) 安装程序版(分享程序运行态): 尾部 res/import/** (打包携带的
+// 导入粒子模型副本)幂等提取到 %TEMP%\fcc_self\res\import\, 返回相对路径
+// 解析根(%TEMP%\fcc_self — "res/import/..." 直拼即达); 尾部无该前缀条目
+// 时返回空串。已安装版返回空串(模型已在安装目录)。
+// 供 particle_import loadImportsJson 分享程序运行态启动重放。
+std::string importAssetsRoot();
+
 // 安装版运行期 .cache 根: 已安装 %LOCALAPPDATA%\fcc\.cache (若已预热)。
 // 非安装版空串。安装包不打 .cache。
 std::string hookCacheDir();

@@ -1618,6 +1618,7 @@
     "解析场景中... (大文件约1-3秒)": "Analizando escena... (archivos grandes ~1-3 s)",
     "解析失败": "Error de análisis",
     "导入完成 — 预设按钮已加入列表": "Importación completada: el botón de preset se añadió a la lista",
+    "导入失败: 模型文件复制到安装目录失败": "Error de importación: no se pudo copiar el archivo de modelo al directorio de instalación",
     "预设名": "Nombre del preset",
     "骨骼动画": "Animación esquelética",
     "无动画": "Sin animacion",

@@ -16,11 +16,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,6 +33,7 @@
 #include "../fbx_scene_cache.h"   // fbxSceneCacheLoad(与fbx.mesh_groups共用缓存)
 #include "../i18n.h"              // _(key) 六语言词条 (#11502)
 #include "../viewer.h"            // g_viewer.showToast (导入完成toast, 风主令15:27)
+#include "../self_installer.h"    // (#2480) 分享程序运行态: 尾部imports并集+模型提取根
 #include "imgui.h"
 #include "particle_registry.h"    // typeByName/setDensity + kSolidKeyPrefix + g_particleUI
 #include "particle_ui.h"
@@ -332,37 +335,304 @@ struct ImportRecord {
 std::vector<ImportRecord> s_imports;
 std::mutex s_importsMtx;                     // JSON读写+向导线程
 
+// ── #2480 安装版导入资产落位: <exe>/res/import/<ident>/ 自包含副本 ──
+// 安装版(已安装布局)导入的模型+外部依赖复制到该子目录, 重新打包安装/
+// 分享程序时随 fcc.json 一起带走; 非安装版(开发树/安装程序运行态)用原
+// 路径不复制。子目录按 ident 隔离: 同 ident 重导入=清空重建, 删除记录=
+// 整目录移除, 无引用计数与残留问题。
+
+// 已安装布局判定(与 self_installer.cpp makeInstaller 收集口径一致):
+// exe 目录含 uninstall.exe / uninstall_manifest.txt
+static bool impInstalledLayout() {
+    std::error_code ec;
+    fs::path exe = fs::u8path(impExeDirUtf8());
+    return fs::exists(exe / "uninstall.exe", ec) ||
+           fs::exists(exe / "uninstall_manifest.txt", ec);
+}
+
+// 路径统一小写'/'分隔(前缀/相等比较用, Windows 路径不区分大小写)
+static std::string impNormPath(const fs::path &p) {
+    std::string s = p.generic_u8string();
+    for (auto &c : s) c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+// 同内容文件判定(等大小时逐字节比对; 复制幂等用)
+static bool impFileSame(const fs::path &a, const fs::path &b, uintmax_t sz) {
+    FILE *fa = _wfopen(a.wstring().c_str(), L"rb");
+    FILE *fb = _wfopen(b.wstring().c_str(), L"rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        return false;
+    }
+    char bufA[65536], bufB[65536];
+    uintmax_t left = sz;
+    bool same = true;
+    while (left > 0) {
+        size_t want = left < sizeof(bufA) ? (size_t)left : sizeof(bufA);
+        size_t na = fread(bufA, 1, want, fa), nb = fread(bufB, 1, want, fb);
+        if (na != want || nb != want || memcmp(bufA, bufB, na) != 0) {
+            same = false;
+            break;
+        }
+        left -= na;
+    }
+    fclose(fa);
+    fclose(fb);
+    return same;
+}
+
+// 复制单文件(同一文件/目标已同内容=幂等跳过); 失败 err="文件名 (err=N)"
+static bool impCopyFile(const fs::path &src, const fs::path &dst,
+                        std::string &err) {
+    std::error_code ec;
+    if (fs::exists(dst, ec)) {
+        if (fs::equivalent(src, dst, ec) && !ec) return true;   // 同一文件
+        uintmax_t ss = fs::file_size(src, ec);
+        std::error_code ec2;
+        uintmax_t ds = fs::file_size(dst, ec2);
+        if (!ec && !ec2 && ss == ds && impFileSame(src, dst, ss)) return true;
+    }
+    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        char buf[300];
+        snprintf(buf, sizeof buf, "%s (err=%d)",
+                 src.filename().generic_string().c_str(), ec.value());
+        err = buf;
+        return false;
+    }
+    return true;
+}
+
+// .gltf 外部依赖收集: buffers[].uri + images[].uri 中非 data:/网络/绝对
+// 路径的 uri(fastgltf 按模型目录相对解析; .glb 自包含无需收集)
+static void impGltfDepends(const std::string &gltfPath,
+                           std::set<std::string> &rels) {
+    FILE *fp = _wfopen(fs::u8path(gltfPath).wstring().c_str(), L"rb");
+    if (!fp) return;
+    std::string content;
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) content.append(buf, n);
+    fclose(fp);
+    try {
+        auto j = nlohmann::json::parse(content);
+        for (const char *sec : {"buffers", "images"}) {
+            if (!j.contains(sec) || !j[sec].is_array()) continue;
+            for (const auto &e : j[sec]) {
+                if (!e.contains("uri") || !e["uri"].is_string()) continue;
+                std::string u = e["uri"].get<std::string>();
+                if (u.empty() || u.rfind("data:", 0) == 0) continue;
+                if (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0)
+                    continue;
+                if ((u.size() > 1 && u[1] == ':') || u[0] == '/' ||
+                    u[0] == '\\')
+                    continue;   // 盘符/根/UNC 绝对路径
+                rels.insert(u);
+            }
+        }
+    } catch (...) {   // 非 .gltf 文本/损坏 json: 无外部依赖可收集
+    }
+}
+
+// 安装版导入资产复制(#2480): 模型+外部依赖 → res/import/<ident>/。
+// 成功后 rec.path 改指副本(持久化相对化由 saveImportsJson 负责); 非安装
+// 版原样返回 true。models=向导组清单(.fbx 外部贴图按选中组短名收集)。
+static bool impCopyAssets(ImportRecord &rec,
+                          const std::vector<ImportModel> &models,
+                          std::string &err) {
+    err.clear();
+    if (!impInstalledLayout()) return true;   // 非安装版: 原路径不复制
+    fs::path src = fs::u8path(rec.path);
+    std::error_code ec;
+    if (!fs::exists(src, ec) || !fs::is_regular_file(src, ec)) {
+        err = src.filename().generic_string() + " (source missing)";
+        return false;
+    }
+    fs::path root = fs::u8path(impExeDirUtf8()) / "res" / "import" /
+                    fs::u8path(rec.ident);
+    // 源已在目标目录内(重复导入既有副本): 不清目录(保住源), 幂等重放;
+    // 否则同 ident 重导入=旧依赖清空重建
+    if (impNormPath(src).rfind(impNormPath(root) + "/", 0) != 0)
+        fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    if (ec) {
+        err = "res/import/" + rec.ident + " (err=" +
+              std::to_string(ec.value()) + ")";
+        return false;
+    }
+    fs::path dstModel = root / src.filename();
+    if (!impCopyFile(src, dstModel, err)) return false;
+    std::string ext = src.extension().generic_string();
+    for (auto &c : ext) c = (char)tolower((unsigned char)c);
+    // 相对 uri 段安全检查(拒绝 ./、../ 穿越与空段)
+    auto safeRel = [](const std::string &u) {
+        if (u.empty()) return false;
+        size_t s = 0;
+        for (;;) {
+            size_t e = u.find('/', s);
+            std::string seg = u.substr(
+                s, e == std::string::npos ? std::string::npos : e - s);
+            if (seg.empty() || seg == "." || seg == "..") return false;
+            if (e == std::string::npos) return true;
+            s = e + 1;
+        }
+    };
+    if (ext == ".gltf") {
+        // 外部 .bin/贴图: uri 相对结构保留(fastgltf 按模型目录拼接解析)
+        std::set<std::string> rels;
+        impGltfDepends(rec.path, rels);
+        fs::path srcDir = src.parent_path();
+        for (const auto &u : rels) {
+            if (!safeRel(u)) continue;
+            fs::path relDst = root / fs::u8path(u);
+            fs::create_directories(relDst.parent_path(), ec);
+            if (!impCopyFile(srcDir / fs::u8path(u), relDst, err)) return false;
+        }
+    } else if (ext == ".fbx") {
+        // 外部贴图: 选中组短名(排除 @mat: 纯色合成键), 源目录同名复制;
+        // 兜底源目录兄弟 textures/ 按 stem 枚举命中(fbx_model
+        // tryStemInDir 同口径 — fbx 内扩展名不可靠)
+        std::set<std::string> tex;
+        for (const auto &m : models)
+            if (m.sel && !m.solid && !m.tex.empty() && m.tex[0] != '@')
+                tex.insert(m.tex);
+        fs::path srcDir = src.parent_path();
+        for (const auto &t : tex) {
+            std::error_code ec2;
+            fs::path cand = srcDir / fs::u8path(t);
+            if (fs::exists(cand, ec2)) {
+                if (!impCopyFile(cand, root / cand.filename(), err)) return false;
+                continue;
+            }
+            std::string stem = fs::u8path(t).stem().u8string();
+            fs::path txDir = srcDir.parent_path() / "textures";
+            if (stem.empty() || !fs::is_directory(txDir, ec2)) continue;
+            for (fs::directory_iterator it(txDir, ec2), end;
+                 it != end && !ec2; it.increment(ec2)) {
+                if (!it->is_regular_file(ec2)) continue;
+                if (it->path().stem().u8string() != stem) continue;
+                if (!impCopyFile(it->path(), root / it->path().filename(),
+                                 err))
+                    return false;
+                break;
+            }
+        }
+    }
+    rec.path = dstModel.u8string();
+    return true;
+}
+
+// (#2480) 相对路径解析根: 安装程序版(分享程序运行态)=尾部资源提取目录
+// (%TEMP%\fcc_self — 尾部 res/import/** 已由 selfinst::importAssetsRoot
+// 幂等提取); 其余(已安装版/开发树)=exe 目录。saveImportsJson 相对化同源。
+static std::string impAssetsRoot() {
+    if (selfinst::isInstallerMode()) {
+        std::string r = selfinst::importAssetsRoot();
+        if (!r.empty()) return r;
+    }
+    return impExeDirUtf8();
+}
+
 // 导入记录读写: 持久化于 g_config.particleImports (fcc.json particle.imports)
 static bool loadImportsJson() {
     std::error_code ec;   // 清除旧版独立文件残留
     fs::path legacy = fs::u8path(impExeDirUtf8()) / "particle-imports.json";
     if (fs::exists(legacy, ec)) fs::remove(legacy, ec);
-    if (g_config.particleImports.empty()) return false;
-    try {
-        for (auto &e : nlohmann::json::parse(g_config.particleImports)) {
-            ImportRecord r;
-            r.ident = e.value("ident", "");
-            r.presetName = e.value("preset", "");
-            r.path = e.value("path", "");
-            r.density = e.value("density", kDefDensity);
-            r.merge = e.value("merge", false);
-            r.animMask = e.value("animMask", 0ull);
-            for (auto &it : e.value("items", nlohmann::json::array()))
-                r.items.push_back({it.value("model", -1),
-                                   it.value("name", "")});
-            if (!r.ident.empty() && !r.path.empty() && !r.items.empty())
-                s_imports.push_back(std::move(r));
+    if (!g_config.particleImports.empty()) {
+        try {
+            for (auto &e : nlohmann::json::parse(g_config.particleImports)) {
+                ImportRecord r;
+                r.ident = e.value("ident", "");
+                r.presetName = e.value("preset", "");
+                r.path = e.value("path", "");
+                // #2480: 相对路径(res/import 副本, 打包重放跨机器移植) →
+                // 解析根拼接; 绝对路径原样(历史记录/非安装版原路径)
+                if (!r.path.empty() &&
+                    !(r.path.size() > 1 && r.path[1] == ':') &&
+                    r.path[0] != '/' && r.path[0] != '\\')
+                    r.path = impAssetsRoot() + "/" + r.path;
+                r.density = e.value("density", kDefDensity);
+                r.merge = e.value("merge", false);
+                r.animMask = e.value("animMask", 0ull);
+                for (auto &it : e.value("items", nlohmann::json::array()))
+                    r.items.push_back({it.value("model", -1),
+                                       it.value("name", "")});
+                if (!r.ident.empty() && !r.path.empty() && !r.items.empty())
+                    s_imports.push_back(std::move(r));
+            }
+        } catch (...) {}
+    }
+    // (#2480) 分享程序运行态: 尾部内嵌 fcc.json(分发者闭包)的导入记录
+    // 并入(ident 去重, 本地优先) — 分享特效的类型注册数据源; 模型副本由
+    // impAssetsRoot 提取自尾部 res/import/**。删除分发特效仅会话内有效
+    // (重启还原; 安装后由真实 fcc.json 受控合并统一管理)。
+    // ⚠调用方持 s_importsMtx(内部不再加锁)。
+    if (selfinst::isInstallerMode()) {
+        std::vector<uint8_t> raw;
+        if (selfinst::readFile("fcc.json", raw)) {
+            try {
+                auto j = nlohmann::json::parse(raw);
+                if (j.contains("particle") && j["particle"].is_object() &&
+                    j["particle"].contains("imports") &&
+                    j["particle"]["imports"].is_string()) {
+                    auto arr = nlohmann::json::parse(
+                        j["particle"]["imports"].get<std::string>());
+                    if (arr.is_array()) {
+                        for (const auto &e : arr) {
+                            ImportRecord r;
+                            r.ident = e.value("ident", "");
+                            r.presetName = e.value("preset", "");
+                            r.path = e.value("path", "");
+                            if (!r.path.empty() &&
+                                !(r.path.size() > 1 && r.path[1] == ':') &&
+                                r.path[0] != '/' && r.path[0] != '\\')
+                                r.path = impAssetsRoot() + "/" + r.path;
+                            r.density = e.value("density", kDefDensity);
+                            r.merge = e.value("merge", false);
+                            r.animMask = e.value("animMask", 0ull);
+                            for (auto &it : e.value("items",
+                                                    nlohmann::json::array()))
+                                r.items.push_back({it.value("model", -1),
+                                                   it.value("name", "")});
+                            if (r.ident.empty() || r.path.empty() ||
+                                r.items.empty())
+                                continue;
+                            bool dup = false;
+                            for (const auto &x : s_imports)
+                                if (x.ident == r.ident) { dup = true; break; }
+                            if (!dup) s_imports.push_back(std::move(r));
+                        }
+                    }
+                }
+            } catch (...) {   // 尾部 fcc.json 损坏: 忽略(本地记录不受影响)
+            }
         }
-    } catch (...) { return !s_imports.empty(); }
+    }
     return !s_imports.empty();
 }
 
 static void saveImportsJson() {
     nlohmann::json arr = nlohmann::json::array();
+    // #2480: 解析根内路径相对化持久化(res/import 副本随包移植到新机后
+    // 路径仍有效); 其余(非安装版原路径)绝对路径原样。
+    // 前缀=exe目录 或 安装程序版资产提取根(与 impAssetsRoot 同源)
+    std::string prefixes[2] = {impExeDirUtf8() + "/", ""};
+    if (selfinst::isInstallerMode()) {
+        std::string r = selfinst::importAssetsRoot();
+        if (!r.empty()) prefixes[1] = r + "/";
+    }
+    auto relify = [&](const std::string &p) {
+        for (const auto &pf : prefixes)
+            if (!pf.empty() && p.rfind(pf, 0) == 0)
+                return p.substr(pf.size());
+        return p;
+    };
     for (const auto &r : s_imports) {
         nlohmann::json e = {
             {"ident", r.ident},   {"preset", r.presetName},
-            {"path", r.path},     {"density", r.density},
+            {"path", relify(r.path)}, {"density", r.density},
             {"merge", r.merge},   {"animMask", r.animMask},
             {"items", nlohmann::json::array()}};
         for (const auto &it : r.items)
@@ -375,9 +645,19 @@ static void saveImportsJson() {
 
 // C++直调注册三连(与旧lua applyOnce同序列; rpcParticle并发安全+owner
 // 路由内置)。not ready类错误=可重试, 硬错误=放弃。线程: 后台工作线程。
+// ⚠失败判定=error 字段存在(RPC契约: register_variant 成功不写 ok、失败
+// 只写 error; model_to_particle 失败 ok=false 但 relayout 挂起路径无
+// error — out.ok 不可靠, 以 error 为准, model_to_particle 额外看 ok)。
+// ⚠三次调用间 out 每次清空 — 防止上次调用的 error/ok 残留污染判定。
 static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
     err.clear();
     nlohmann::json out;
+    // 失败取因: error 缺失时用默认串
+    auto fail = [&out, &err](const char *def) {
+        err = out.value("error", std::string());
+        if (err.empty()) err = def;
+        return false;
+    };
     nlohmann::json rt = {
         {"name", rec.ident},
         {"behavior", 18},   // 18=静态mesh域(通用3D模型渲染)
@@ -394,21 +674,16 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
         {"count", 30}, {"light_roll", 90}, {"light_pitch", 15},
         {"_caller", "importjson:" + rec.ident}};
     fccrpc::rpcParticle("register_type", rt, out);
-    if (!out.value("ok", false)) {
-        err = out.value("error", std::string("register_type failed"));
-        return false;
-    }
+    if (out.contains("error")) return fail("register_type failed");
     int ty = out.value("type", -1);
     for (size_t i = 0; i < rec.items.size(); ++i) {
         nlohmann::json rv = {{"type", ty},
                              {"id", rec.ident + "_" + std::to_string(i + 1)},
                              {"cn", rec.items[i].second},
                              {"en", rec.items[i].second}};
+        out = nlohmann::json::object();
         fccrpc::rpcParticle("register_variant", rv, out);
-        if (!out.value("ok", false)) {
-            err = out.value("error", std::string("register_variant failed"));
-            return false;
-        }
+        if (out.contains("error")) return fail("register_variant failed");
     }
     std::string dir = fs::u8path(rec.path).parent_path().u8string();
     nlohmann::json mtp = {
@@ -429,9 +704,15 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
             mtp["items"].push_back({{"model", rec.items[i].first},
                                     {"variant", (int)i}});
     }
+    out = nlohmann::json::object();
     fccrpc::rpcParticle("model_to_particle", mtp, out);
-    if (!out.value("ok", false)) {
-        err = out.value("error", std::string("model_to_particle failed"));
+    // ok=false 无 error = relayout 挂起(动态槽声明触发 owner 全量重建)
+    // — 等待路径补 retry 标记供 importRetryLoop 判定(与旧lua语义同)
+    if (out.contains("error") || !out.value("ok", false)) {
+        fail("model_to_particle failed");
+        if (out.value("relayout", false) &&
+            err.find("retry") == std::string::npos)
+            err += " (relayout retry)";
         return false;
     }
     return true;
@@ -610,11 +891,25 @@ void importDensityChanged(const std::string &typeName, float density) {
 }
 
 // 按ident删除导入记录并落盘; 无匹配=空操作
+// #2480: 安装版副本(res/import/<ident>/ 模型+依赖)随记录整目录移除 —
+// 目录名与 ident 精确匹配才删目录(防手改 json 的误删); res/import/ 下
+// 其他手工路径仅删文件本身; 非安装版原路径不动。
 void importRemoveRecord(const std::string &ident) {
     if (ident.empty()) return;
     std::lock_guard<std::mutex> lk(s_importsMtx);
     for (auto it = s_imports.begin(); it != s_imports.end(); ++it) {
         if (it->ident != ident) continue;
+        {
+            fs::path p = fs::u8path(it->path);
+            fs::path impRoot =
+                fs::u8path(impExeDirUtf8()) / "res" / "import";
+            std::string parent = impNormPath(p.parent_path());
+            std::error_code ec;
+            if (parent == impNormPath(impRoot / fs::u8path(ident)))
+                fs::remove_all(p.parent_path(), ec);
+            else if (parent.rfind(impNormPath(impRoot) + "/", 0) == 0)
+                fs::remove(p, ec);
+        }
         s_imports.erase(it);
         saveImportsJson();
         dbgPrint("[particle_import] 删除导入记录 %s\n", ident.c_str());
@@ -754,25 +1049,36 @@ void drawImportWizard() {
             for (auto &m : s_wiz.models)
                 if (m.sel) rec.items.push_back({m.idx, m.name});
             rec.animMask = rec.merge ? 0 : s_wiz.animSelMask;  // 合并=静态
-            {
-                std::lock_guard<std::mutex> lk(s_importsMtx);
-                bool rep = false;
-                for (auto &r : s_imports)
-                    if (r.ident == rec.ident) { r.items = rec.items;
-                        r.path = rec.path; r.presetName = rec.presetName;
-                        r.merge = rec.merge; r.animMask = rec.animMask;
-                        rep = true; break; }
-                if (!rep) s_imports.push_back(rec);
-                saveImportsJson();
+            // #2480: 安装版模型资产复制到 res/import/<ident>/(失败报错
+            // 中止导入, 不静默回退原路径 — 副本自包含是重打包/分享前提)
+            std::string copyErr;
+            if (!impCopyAssets(rec, s_wiz.models, copyErr)) {
+                g_viewer.showToast(
+                    std::string(TR("导入失败: 模型文件复制到安装目录失败")) +
+                        ": " + copyErr,
+                    5.0, kToastColReloadFail);
+            } else {
+                {
+                    std::lock_guard<std::mutex> lk(s_importsMtx);
+                    bool rep = false;
+                    for (auto &r : s_imports)
+                        if (r.ident == rec.ident) { r.items = rec.items;
+                            r.path = rec.path; r.presetName = rec.presetName;
+                            r.merge = rec.merge; r.animMask = rec.animMask;
+                            rep = true; break; }
+                    if (!rep) s_imports.push_back(rec);
+                    saveImportsJson();
+                }
+                std::thread(importRetryLoop, rec).detach();
+                // 风主令15:27: 导入完成直接关向导+toast提示(不留提示窗)
+                g_viewer.showToast(
+                    std::string(TR("导入完成 — 预设按钮已加入列表")) +
+                        ": " + rec.presetName,
+                    3.5, kToastColReloadOk);
+                s_wiz.open = false;
+                s_wiz.phase = 0;
+                ImGui::CloseCurrentPopup();
             }
-            std::thread(importRetryLoop, rec).detach();
-            // 风主令15:27: 导入完成直接关向导+toast提示(不留提示窗)
-            g_viewer.showToast(std::string(TR("导入完成 — 预设按钮已加入列表")) +
-                                   ": " + rec.presetName,
-                               3.5, kToastColReloadOk);
-            s_wiz.open = false;
-            s_wiz.phase = 0;
-            ImGui::CloseCurrentPopup();
         }
         if (!canImport) ImGui::EndDisabled();
         ImGui::SameLine();

@@ -380,8 +380,9 @@ bool readFile(const std::string& name, std::vector<uint8_t>& out) {
 //  ①安装程序版自身尾部文件表(完整闭包; exe目录可能是下载盘不做磁盘收集)
 //  ②磁盘 exe 目录(已安装版):
 //     - 已安装布局(有 uninstall.exe/uninstall_manifest.txt): 全量收集
-//       (程序+所有数据, 含用户新增额外脚本/Shader/数据; 仅排除缓存
-//       .cache/.wallpaper/.fcc_cache 与运行期生成物 fcc.json 等)
+//       (程序+所有数据, 含用户新增的额外脚本/Shader/数据、#2480 导入粒子
+//       副本 res/import/ 与 fcc.json; 仅排除缓存 .cache/.wallpaper/
+//       .fcc_cache 与运行期生成物 language.json 等)
 //     - 开发树: 白名单(plugins/*.dll、lua/*.lua、
 //       *.fpk、fcc_cli.exe/fcc.ico/uninstall.exe/LICENSE; 无 res.fpk 时打包项目 res/)
 // 同名文件: 尾部优先(自身内容自洽), 磁盘版本仅在尾部缺失时补充。
@@ -475,18 +476,22 @@ std::string makeInstaller(const std::string& targetPath,
         if (installed) {
             // 全量递归收集 — 仅排除:
             //  · 缓存目录 .cache/.wallpaper/.fcc_cache(任意深度, fcc 自管)
-            //  · 运行期生成文件: fcc.json/language.json(用户配置 — 卸载器
-            //    永不删, 同理不打包, 免得装到新机覆盖他人配置)、
-            //    uninstall_manifest.txt(安装时重新生成)、.fcc.json/.icc.json
-            //    (图片同目录缓存)
+            //  · 运行期生成文件: language.json(界面语言, 卸载器永不删,
+            //    不打包免得装到新机覆盖他人配置)、uninstall_manifest.txt
+            //    (安装时重新生成)、.fcc.json/.icc.json(图片同目录缓存)
             //  · 自身 fcc.exe(基础 exe 已单独作为包体) / 目标输出文件自身
+            //  · #2480: fcc.json 不再排除 — 导入粒子特效(particle.imports
+            //    + res/import/<ident>/ 模型副本)随包携带, 安装时与目标
+            //    既有配置受控合并(用户配置优先, 见 gui.inc extractFccJson)
             fs::path selfExe(wexe);
             fs::path targetP = fcc::utf8ToPath(targetPath);
             auto isExcludedName = [](const std::string& name) {
-                return name == "fcc.json" || name == "language.json" ||
+                return name == "language.json" ||
                        name == "uninstall_manifest.txt" ||
                        name == ".fcc.json" || name == ".icc.json" ||
-                       name == "libmpv-2.dll";  // 按需下载组件, 不打包
+                       name == "libmpv-2.dll" ||         // 按需下载组件
+                       name == "libmpv-2.dll.new" ||     // 下载临时/中断
+                       name == "libmpv-2.dll.new.part";  // 残留分块(42MB 级)
             };
             std::function<void(const fs::path&, const std::string&)> sweep =
                 [&](const fs::path& dir, const std::string& prefix) {
@@ -622,6 +627,160 @@ std::string makeInstaller(const std::string& targetPath,
                         fs::path parent = q.parent_path();
                         if (parent == q) break;
                         q = parent;
+                    }
+                }
+            }
+            // (#2480) fcc.json + res/import/** — 导入粒子特效自包含携带:
+            // 开发树导入用原绝对路径, 打包时把模型+外部依赖(gltf buffers/
+            // images uri、fbx 同级文件/textures子目录)统一**内存条目**收进
+            // res/import/<ident>/(res.fpk 已排除 import/ 目录防双重打包),
+            // fcc.json 记录 path **重写为相对路径**(接收方全新电脑
+            // loadImportsJson 解析根=尾部提取目录 — 分享程序/安装程序运行
+            // 期正确恢复特效)。packResFpk 在其后执行, items 收集顺序无碍。
+            {
+                fs::path cfg = exeDir / "fcc.json";
+                std::error_code ec2;
+                if (fs::exists(cfg, ec2) && fs::is_regular_file(cfg, ec2)) {
+                    std::vector<uint8_t> raw;
+                    {
+                        std::ifstream f(cfg, std::ios::binary);
+                        if (f) {
+                            raw.resize((size_t)fs::file_size(cfg, ec2));
+                            f.read((char*)raw.data(), (std::streamsize)raw.size());
+                            raw.resize((size_t)f.gcount());
+                        }
+                    }
+                    nlohmann::json j;
+                    bool hasImports = false;
+                    try {
+                        j = nlohmann::json::parse(raw);
+                        if (j.is_object() && j.contains("particle") &&
+                            j["particle"].is_object() &&
+                            j["particle"].contains("imports") &&
+                            j["particle"]["imports"].is_string()) {
+                            auto arr = nlohmann::json::parse(
+                                j["particle"]["imports"].get<std::string>());
+                            if (arr.is_array() && !arr.empty()) hasImports = true;
+                            // 条目防重(name→已收; 同名同内容才复用)
+                            std::map<std::string, std::vector<uint8_t>> memSeen;
+                            auto memEnt = [&](const fs::path& src,
+                                              const std::string& name) {
+                                if (memSeen.count(name)) return;
+                                std::error_code e3;
+                                if (!fs::is_regular_file(src, e3)) return;
+                                std::ifstream sf(src, std::ios::binary);
+                                if (!sf) return;
+                                std::vector<uint8_t> b(
+                                    (size_t)fs::file_size(src, e3));
+                                sf.read((char*)b.data(),
+                                        (std::streamsize)b.size());
+                                if ((size_t)sf.gcount() != b.size()) return;
+                                memSeen[name] = b;
+                                PackItem it;
+                                it.name = name;
+                                it.memData = std::move(b);
+                                items.push_back(std::move(it));
+                            };
+                            if (hasImports) {
+                                for (auto& r : arr) {
+                                    std::string idn = r.value("ident", "");
+                                    std::string pth = r.value("path", "");
+                                    if (idn.empty() || pth.empty()) continue;
+                                    fs::path src = fcc::utf8ToPath(pth);
+                                    std::error_code e3;
+                                    if (!fs::is_regular_file(src, e3)) continue;
+                                    std::string dstDir = "res/import/" + idn;
+                                    std::string dstName =
+                                        dstDir + "/" + src.filename().generic_string();
+                                    memEnt(src, dstName);
+                                    // gltf: buffers/images 非 data:/网络/绝对 uri
+                                    std::string extl = src.extension().string();
+                                    for (auto& c : extl)
+                                        c = (char)tolower((unsigned char)c);
+                                    if (extl == ".gltf") {
+                                        try {
+                                            std::ifstream gf(src, std::ios::binary);
+                                            auto gj = nlohmann::json::parse(gf);
+                                            for (const char* sec :
+                                                 {"buffers", "images"}) {
+                                                if (!gj.contains(sec) ||
+                                                    !gj[sec].is_array()) continue;
+                                                for (const auto& el : gj[sec]) {
+                                                    if (!el.contains("uri") ||
+                                                        !el["uri"].is_string())
+                                                        continue;
+                                                    std::string u =
+                                                        el["uri"].get<std::string>();
+                                                    if (u.empty() ||
+                                                        u.rfind("data:", 0) == 0 ||
+                                                        u.rfind("http://", 0) == 0 ||
+                                                        u.rfind("https://", 0) == 0 ||
+                                                        (u.size() > 1 && u[1] == ':') ||
+                                                        u[0] == '/' || u[0] == '\\')
+                                                        continue;
+                                                    bool badSeg = false;
+                                                    size_t s2 = 0;
+                                                    for (;;) {
+                                                        size_t e4 = u.find('/', s2);
+                                                        std::string seg = u.substr(
+                                                            s2,
+                                                            e4 == std::string::npos
+                                                                ? std::string::npos
+                                                                : e4 - s2);
+                                                        if (seg.empty() || seg == "." ||
+                                                            seg == "..") { badSeg = true; break; }
+                                                        if (e4 == std::string::npos) break;
+                                                        s2 = e4 + 1;
+                                                    }
+                                                    if (badSeg) continue;
+                                                    memEnt(src.parent_path() /
+                                                               fcc::utf8ToPath(u),
+                                                           dstDir + "/" + u);
+                                                }
+                                            }
+                                        } catch (...) {
+                                        }
+                                    } else if (extl == ".fbx") {
+                                        // 运行期 tex_dirs=副本目录: 同级文件平铺
+                                        // 随行 + textures/ 子目录(存在才收)
+                                        for (auto& entry : fs::directory_iterator(
+                                                 src.parent_path(), e3)) {
+                                            if (e3) break;
+                                            if (!entry.is_regular_file(e3)) continue;
+                                            memEnt(entry.path(),
+                                                   dstDir + "/" + entry.path()
+                                                                .filename()
+                                                                .generic_string());
+                                        }
+                                        fs::path txd =
+                                            src.parent_path() / "textures";
+                                        if (fs::is_directory(txd, e3))
+                                            for (auto& entry : fs::directory_iterator(
+                                                     txd, e3)) {
+                                                if (e3) break;
+                                                if (!entry.is_regular_file(e3))
+                                                    continue;
+                                                memEnt(entry.path(), dstDir + "/textures/" +
+                                                           entry.path()
+                                                               .filename()
+                                                               .generic_string());
+                                            }
+                                    }
+                                    // 记录 path 重写为相对路径(接收方解析根=提取目录)
+                                    r["path"] = dstName;
+                                }
+                                j["particle"]["imports"] = arr.dump();
+                            }
+                        }
+                    } catch (...) { j = nlohmann::json(); }
+                    if (hasImports && j.is_object()) {
+                        std::string out = j.dump(2) + "\n";
+                        PackItem it;
+                        it.name = "fcc.json";
+                        it.memData.assign(out.begin(), out.end());
+                        items.push_back(std::move(it));
+                    } else if (fs::exists(cfg, ec)) {
+                        disk.push_back({"fcc.json", cfg});   // 无导入记录: 原样
                     }
                 }
             }
@@ -1077,6 +1236,21 @@ std::string hookLuaDir() {
     std::string root = extractToTemp("lua");
     if (root.empty()) return "";
     return root + "/lua";
+}
+
+std::string importAssetsRoot() {
+    if (!isInstallerMode()) return "";
+    // 尾部有 res/import/** 条目才提取(幂等); 返回解析根(%TEMP%\fcc_self)
+    bool any = false;
+    for (const auto& e : files()) {
+        if (e.name.size() > 11 &&
+            e.name.compare(0, 11, "res/import/") == 0) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return "";
+    return extractToTemp("res");
 }
 
 static bool cacheLooksWarm(const fs::path& p) {

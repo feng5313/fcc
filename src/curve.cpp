@@ -1695,9 +1695,11 @@ bool curvesImportFromSystemClipboard(std::vector<BezierCurve> &out) {
 }
 
 // 粒子设置单条序列化 (particlesListToJson列表项与"ripple"独立节共用)
+// (#2480风主令) 不写 preset 字段 — 图片sidecar自描述(type+全参数),
+// 禁止指向预设列表(列表索引随增删漂移, 跨机器/分享无意义); 读取端
+// 兼容旧档(有则读入UI态, resave自然丢弃)。
 static json particleSettingsToJson(const particles::ParticleSettings &ps) {
     json p;
-    p["preset"] = ps.preset;
     p["count"] = ps.particleCount;
     p["scope"] = ps.scope;
     p["selectedType"] = ps.selectedType;
@@ -2517,7 +2519,7 @@ static std::string serializeSingleImage(
     json parr = json::array();
     for (const auto& ps : *particleList) {
       json p;
-      p["preset"] = ps.preset;
+      // (#2480风主令) 不写 preset — sidecar禁止指向预设列表(同上)
       p["count"] = ps.particleCount;
       p["scope"] = ps.scope;
       p["selectedType"] = ps.selectedType;
@@ -2567,7 +2569,7 @@ static std::string serializeSingleImage(
   } else if (particle) {
     // 单slot兼容模式
     json p;
-    p["preset"] = particle->preset;
+    // (#2480风主令) 不写 preset — sidecar禁止指向预设列表(同上)
     p["count"] = particle->particleCount;
     p["scope"] = particle->scope;
     p["selectedType"] = particle->selectedType;

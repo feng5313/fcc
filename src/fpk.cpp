@@ -1572,6 +1572,14 @@ bool packResFpk(const std::string& resDir, const std::string& outFpk) {
         std::string nm = fcc::pathFilenameToUtf8(it->path());
         if (it->is_directory(ec)) {
             if (skipPackDirName(nm)) it.disable_recursion_pending();
+            // (#2480) res 顶层 import/ = 导入粒子模型副本目录 —
+            // self_installer 内存条目通道(fcc.json重写+模型随行)单一事实源,
+            // 防双重打包膨胀
+            else if (toLower(nm) == "import") {
+                std::error_code eq;
+                if (fs::equivalent(it->path().parent_path(), root, eq))
+                    it.disable_recursion_pending();
+            }
             continue;
         }
         if (!it->is_regular_file(ec)) continue;

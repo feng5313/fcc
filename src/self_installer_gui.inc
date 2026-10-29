@@ -1231,6 +1231,102 @@ static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
     return robustWrite(dst, thumb, write, lastErr);
 }
 
+// (#2480) 安装携带 fcc.json 落盘策略: 目标无既有配置=直接写包内原文;
+// 已有=受控合并 — 磁盘版(接收方用户配置)为底, 仅并入包内 particle.imports
+// 中磁盘缺失 ident 的导入记录与配套导入预设按钮(particle.custom_presets
+// 按 selectedTypeName 去重) — 升级/覆盖安装不冲掉接收方自己的配置, 分享
+// 程序携带的导入粒子特效完整到达(模型副本已随 res/import/<ident>/ 提取;
+// 运行期 tickImports 对 imports 记录自动补建预设按钮兜底)。
+// 两字段均为 JSON 字符串(settings 序列化), 解包→按 key 并集→回包。
+static bool extractFccJsonMerged(const State& s, const Entry& e,
+                                 const fs::path& dst, DWORD* lastErr) {
+    std::vector<uint8_t> raw(
+        s.payload.data() + (size_t)e.offset,
+        s.payload.data() + (size_t)e.offset + (size_t)e.size);
+    nlohmann::json inc = nlohmann::json::object();
+    bool incOk = false;
+    try {
+        nlohmann::json parsed = nlohmann::json::parse(raw);
+        if (parsed.is_object()) { inc = parsed; incOk = true; }
+    } catch (...) {   // 包内损坏 → 原样落盘(与运行期容错读一致)
+    }
+    std::error_code ec;
+    bool merged = false;
+    nlohmann::json base = nlohmann::json::object();
+    if (incOk && fs::exists(dst, ec)) {
+        try {
+            std::ifstream in(dst, std::ios::binary);
+            nlohmann::json parsed = nlohmann::json::parse(in);
+            if (parsed.is_object()) { base = parsed; merged = true; }
+        } catch (...) {   // 既有配置损坏 → 覆盖重建
+        }
+    }
+    if (merged) {
+        // particle 节下字符串型 JSON 数组字段并集: inc 条目按 keyFn 补入
+        auto mergeStrArray = [&](const char* field,
+                                 const auto& keyOf /*(json el)->string*/) {
+            try {
+                if (!inc.contains("particle") ||
+                    !inc["particle"].is_object() ||
+                    !inc["particle"].contains(field) ||
+                    !inc["particle"][field].is_string())
+                    return;
+                nlohmann::json incArr = nlohmann::json::parse(
+                    inc["particle"][field].get<std::string>());
+                if (!incArr.is_array()) return;
+                nlohmann::json baseArr = nlohmann::json::array();
+                if (base.contains("particle") &&
+                    base["particle"].is_object() &&
+                    base["particle"].contains(field) &&
+                    base["particle"][field].is_string()) {
+                    nlohmann::json bp = nlohmann::json::parse(
+                        base["particle"][field].get<std::string>());
+                    if (bp.is_array()) baseArr = bp;
+                }
+                std::set<std::string> have;
+                for (const auto& el : baseArr) {
+                    std::string k = keyOf(el);
+                    if (!k.empty()) have.insert(k);
+                }
+                bool added = false;
+                for (const auto& el : incArr) {
+                    std::string k = keyOf(el);
+                    if (k.empty() || have.count(k)) continue;  // 磁盘优先
+                    baseArr.push_back(el);
+                    added = true;
+                }
+                if (added) {
+                    if (!base.contains("particle") ||
+                        !base["particle"].is_object())
+                        base["particle"] = nlohmann::json::object();
+                    base["particle"][field] = baseArr.dump();
+                }
+            } catch (...) {
+            }
+        };
+        // 导入记录按 ident; 导入预设按钮按 selectedTypeName(仅导入预设,
+        // 普通自定义预设非分享主体且可能与接收方同名 — 磁盘版全保留)
+        mergeStrArray("imports", [](const nlohmann::json& el) {
+            return el.value("ident", std::string());
+        });
+        mergeStrArray("custom_presets", [](const nlohmann::json& el) {
+            return el.value("selectedTypeName", std::string());
+        });
+    }
+    auto write = [&](const fs::path& p) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        if (merged) {
+            std::string out = base.dump(2) + "\n";
+            f.write(out.data(), (std::streamsize)out.size());
+        } else {
+            f.write((const char*)raw.data(), (std::streamsize)raw.size());
+        }
+        return f.good();
+    };
+    return robustWrite(dst, false, write, lastErr);
+}
+
 // 注册/反注册资源管理器缩略图 Shell 扩展 FccThumb.dll
 //   共享实现在 file_association.cpp (设置窗口走同一入口):
 //   提升 regsvr32(HKLM 优先) → 拒绝 UAC/失败回退进程内(HKCU)。
@@ -1606,7 +1702,12 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         const Entry& e = *inst[i];
         DWORD werr = 0;
         double tf0 = nowSec();
-        if (!extractOne(s, e, dir, ec, &werr)) {
+        // (#2480) fcc.json: 受控合并落盘(接收方既有配置优先, 导入特效
+        // 并集并入) — 大小与包内原文可合法不同
+        bool ok = entryDiskName(e.name) == "fcc.json"
+                      ? extractFccJsonMerged(s, e, dir / L"fcc.json", &werr)
+                      : extractOne(s, e, dir, ec, &werr);
+        if (!ok) {
             // (#2361) FccThumb.dll 被 explorer(进程内)/dllhost 持有的兜底
             // 已内聚在 extractOne→robustWrite(杀 dllhost+重试+改名腾位);
             // 到这里 = 全部手段失败, 附错误码便于诊断。
@@ -1633,22 +1734,31 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // 文件集漂移 — 漏删残留或误删新装文件)。
     // .lz 条目按解压后真名记录(卸载器删的是落盘文件)。
     // #2410: share/* 分享数据不落盘, 不入卸载清单。
+    // #2480: fcc.json = 用户配置, 卸载器永不删(不入清单; 装后用户改的
+    // 配置/新导入记录都在里面)。
     {
         std::ofstream mf(dir / "uninstall_manifest.txt",
                          std::ios::binary | std::ios::trunc);
         for (const auto& e : s.entries)
-            if (!isShareEntryName(e.name))
+            if (!isShareEntryName(e.name) &&
+                entryDiskName(e.name) != "fcc.json")
                 mf << entryDiskName(e.name) << "\n";
     }
     // 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
     // 隔离等一切外部干扰)。缺失时明确失败, 不静默"安装完成"。
     // (.lz 条目比对解压后原始大小)
+    // (#2480) fcc.json 受控合并落盘 → 大小合法变化, 只校验存在。
     for (const auto& e : s.entries) {
         if (isShareEntryName(e.name)) continue;  // #2410 分享数据未落盘
         std::error_code ec2;
         fs::path p = dir / fcc::utf8ToPath(entryDiskName(e.name));
-        if (!fs::exists(p, ec2) ||
-            (uint64_t)fs::file_size(p, ec2) != entryDiskSize(s, e)) {
+        bool bad;
+        if (entryDiskName(e.name) == "fcc.json")
+            bad = !fs::exists(p, ec2);
+        else
+            bad = !fs::exists(p, ec2) ||
+                  (uint64_t)fs::file_size(p, ec2) != entryDiskSize(s, e);
+        if (bad) {
             std::lock_guard<std::mutex> lk(st.mtx);
             st.error = _("错误: 安装后校验失败(文件缺失或大小不符): ") +
                        entryDiskName(e.name);
@@ -1659,9 +1769,11 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
 
     // 出厂图旧磁盘编辑层清理: 用户编辑出厂 fcc.jpg 的 sidecar 落在
     // {install}/res/.fcc_cache (vfs 磁盘优先), 会遮蔽升级后 fpk/res.fpk
-    // 内的新出厂参数 → 升级即刷新。res/ 仅由该编辑层产生(出厂资源全在
-    // fpk), 整目录删除安全。
-    fs::remove_all(dir / "res", ec);
+    // 内的新出厂参数 → 升级即刷新。res/ 其余内容由该编辑层产生(出厂
+    // 资源全在 fpk), 仅清理编辑层子目录; (#2480) res/import/ = 导入
+    // 粒子模型副本(包内条目本次已重新提取, 接收方装后新导入的文件不在
+    // 包内) — 必须保留。
+    fs::remove_all(dir / "res" / ".fcc_cache", ec);
 
     // #2133: DLSS 插件默认不再打包 — 卸载旧版安装残留(不在新包清单内,
     // 宿主 plugins/*.dll 自动加载会复活陈旧插件)。需要者经
