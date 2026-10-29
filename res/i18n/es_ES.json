@@ -230,6 +230,8 @@
     "全图布料初始冲量": "Impulso inicial tela",
     "全图布料最大拉伸": "Estiramiento máx. tela",
     "微风开关": "Viento",
+    "恒定风(米/秒)": "Viento constante (m/s)",
+    "间歇风(米/秒)": "Viento intermitente (m/s)",
     "方向": "Dirección",
     "波纹波长": "Longitud de onda de ondulación",
     "波纹频率": "Frecuencia de ondulación",

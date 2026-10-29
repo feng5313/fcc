@@ -319,6 +319,8 @@
     "全图布料初始冲量": "Cloth initial impulse",
     "全图布料最大拉伸": "Cloth max stretch",
     "微风开关": "Wind",
+    "恒定风(米/秒)": "Constant wind (m/s)",
+    "间歇风(米/秒)": "Intermittent wind (m/s)",
     "间隔最小(秒)": "Interval min (s)",
     "间隔最大(秒)": "Interval max (s)",
     "力度最小": "Force min",

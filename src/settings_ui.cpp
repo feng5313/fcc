@@ -1053,6 +1053,7 @@ static json configToJson() {
   j["wind"]["direction"] = gp.windDirection;
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
+  j["wind"]["constant"] = gp.windConstant;
   j["wind"]["strength"] = gp.windStrength;
   j["wind"]["turbulence"] = gp.windTurbulence;
   // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI)
@@ -1473,6 +1474,7 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
+  g_config.windConstant = get("wind", "constant", g_config.windConstant);
   g_config.windStrength = get("wind", "strength", g_config.windStrength);
   g_config.windTurbulence =
       get("wind", "turbulence", g_config.windTurbulence);
@@ -5000,6 +5002,7 @@ void renderSettingsWindow() {
           gp.windIntervalMin = d.windIntervalMin; gp.windIntervalMax = d.windIntervalMax;
           gp.windForceMin = d.windForceMin; gp.windForceMax = d.windForceMax;
           gp.windDuration = d.windDuration; gp.windDirection = d.windDirection;
+          gp.windConstant = d.windConstant;
           gp.windStrength = d.windStrength;
           gp.windTurbulence = d.windTurbulence;
           gp.windWavelength = d.windWavelength; gp.windFrequency = d.windFrequency;
@@ -5015,8 +5018,10 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      sysSliderFloat(_("风力"), &systemPhysics().windStrength, 0.0f, 3.0f,
-                     "%.2f");
+      sysSliderFloat(_("恒定风(米/秒)"), &systemPhysics().windConstant, 0.0f,
+                     36.0f, "%.1f");
+      sysSliderFloat(_("间歇风(米/秒)"), &systemPhysics().windStrength, 0.0f,
+                     36.0f, "%.1f");
       sysSliderFloat(_("风向"), &systemPhysics().windDirection, 0.0f,
                      360.0f, "%.1f°");
       sysSliderFloat(_("湍流"), &systemPhysics().windTurbulence, 0.0f, 2.0f,
@@ -6817,9 +6822,13 @@ void renderPhysicsParamsWindow() {
   }
 
   // ---- 微风 (布料上方/设置下方; 默认折叠) ----
+  // 恒定风+间歇风叠加为微风; 除恒定风/风向/湍流外其余参数均只关联间歇风(#2486)
   if (ImGui::CollapsingHeader(_("微风"))) {
-  if (uiSliderFloat(_("风力"), &params.windStrength, 0.0f, 3.0f,
-                   "%.2f"))
+  if (uiSliderFloat(_("恒定风(米/秒)"), &params.windConstant, 0.0f, 36.0f,
+                    "%.1f"))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("间歇风(米/秒)"), &params.windStrength, 0.0f, 36.0f,
+                    "%.1f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("风向"), &params.windDirection, 0.0f, 360.0f,
                    "%.1f°"))

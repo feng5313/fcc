@@ -1087,6 +1087,7 @@ void updateSoftBody(float dt) {
       (g_softbody.active || windHasParticles || windHasSway || windHasOrn)) {
     double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
+      // 间歇风: 阵风峰值 = 力度min/max随机域 × forceFactor × 间歇风档位(米/秒)
       float magnitude = (g_config.windForceMin +
                          (g_config.windForceMax - g_config.windForceMin) *
                              ((float)rand() / (float)RAND_MAX)) *
@@ -1120,6 +1121,35 @@ void updateSoftBody(float dt) {
       breezeOnlyX = s_windForceX * envelope;
       breezeOnlyZ = s_windForceZ * envelope;
       s_windActive = true;
+    }
+    // 恒定风 (#2486): 稳定持续分量 — 无包络/无间隔, 与间歇风(阵风)叠加为微风。
+    // 不用间歇风专属参数(间隔/力度/持续/波纹); 方向与间歇风共用 windDirection,
+    // 随机(-1)时独立缓变: 每2s重掷(节奏同sway发生器), 固定角实时跟随滑条。
+    // 换算: 力(N) = 恒定风(米/秒) × kWindForcePerMps × forceFactor
+    {
+      static float s_constDirX = 0.0f, s_constDirZ = 1.0f;
+      static double s_constDirNext = 0.0;
+      if (g_config.windDirection < 0.0f) {
+        if (curTimeWind >= s_constDirNext) {
+          s_constDirNext = curTimeWind + 2.0;
+          float angle =
+              (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
+          s_constDirX = sinf(angle);
+          s_constDirZ = cosf(angle);
+        }
+      } else {
+        float angle = g_config.windDirection * 3.14159265f / 180.0f;
+        s_constDirX = sinf(angle);
+        s_constDirZ = cosf(angle);
+        s_constDirNext = curTimeWind; // 切回随机模式时立即重掷
+      }
+      float constMag = g_config.windConstant * FccConfig::kWindForcePerMps *
+                       g_config.forceFactor;
+      if (constMag > 1e-9f) {
+        breezeOnlyX += s_constDirX * constMag;
+        breezeOnlyZ += s_constDirZ * constMag;
+        s_windActive = true;
+      }
     }
   }
 
@@ -1731,9 +1761,11 @@ float getBreezeEmitMult() {
   float fz = s_breezeForceZ;
   float mag = sqrtf(fx * fx + fz * fz);
   if (mag < 1e-8f) return 1.0f;
-  // 峰值 = 配置力度最大 × forceFactor × windStrength (包络=1 时)
+  // 峰值 = 间歇风峰值(力度最大×forceFactor×间歇风) + 恒定风 (#2486)
   float peak = g_config.windForceMax * g_config.forceFactor *
-               g_config.windStrength;
+                   g_config.windStrength +
+               g_config.windConstant * FccConfig::kWindForcePerMps *
+                   g_config.forceFactor;
   if (peak < 1e-8f) return 1.0f;
   float t = mag / peak;
   if (t < 0.0f) t = 0.0f;

@@ -228,20 +228,25 @@ struct FccConfig {
     int srMemoryPct = 80;                                 // SR缓存内存预算（系统内存百分比）
     int srScaleFactor = 4;                                // EDSR放大倍数（4=EDSR_x4）
 
-    // 微风 (Wind) — 随机向所有布料施加持续力, 模拟微风拂面效果
+    // 微风 (Wind) — 恒定风+间歇风叠加为微风; 微风+声浪叠加为全局风力
+    // 风速(米/秒)→风力(N)换算基准: 力 = 风速 × kWindForcePerMps × forceFactor
+    // (满档36米/秒 ≈ 旧"风力"满档 3×力度最大1N×forceFactor, 量级衔接无缝)
+    static constexpr float kWindForcePerMps = 0.1f;
     bool windEnabled = true;       // 微风开关(默认开), 运行时键鼠设置可绑定切换(默认无键)
-    float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
-    float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
-    float windForceMin = 0.0f;     // 微风随机力最小值(牛顿)
-    float windForceMax = 0.1f;     // 微风随机力最大值(牛顿)
-    float windDuration = 0.3f;     // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
+    float windIntervalMin = 0.0f;  // 间歇风: 随机间隔最小值(秒)
+    float windIntervalMax = 0.1f;  // 间歇风: 随机间隔最大值(秒)
+    float windForceMin = 0.0f;     // 间歇风: 随机力最小值(牛顿)
+    float windForceMax = 0.1f;     // 间歇风: 随机力最大值(牛顿)
+    float windDuration = 0.3f;     // 间歇风: 渐进渐消总时间(秒): 0→峰值→0的完整周期
     float windDirection =
-        -1.0f;  // 微风方向: 3D空间风向(与天空云风向同语义#11549) —
+        -1.0f;  // 微风方向(恒定/间歇共用): 3D空间风向(与天空云风向同语义#11549) —
                 // 0=北(+Z画面深处), 90=东(右), 顺时针; -1=随机
-    float windWavelength = 0.4f;  // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
-    float windFrequency = 0.8f;   // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
-    float windStrength = 1.0f;    // 微风风力倍率0~3: 总风力档位, 乘在力度min/max
-                                  // 随机域上 (参考天空云风力; 默认1=原行为)
+    float windWavelength = 0.4f;  // 间歇风: 波纹波长(米), 正弦波空间周期, 值越大波纹越宽
+    float windFrequency = 0.8f;   // 间歇风: 波纹频率(Hz), 波纹随时间移动的速度
+    float windConstant = 0.6f;    // 恒定风0~36米/秒: 稳定持续风力(无包络/无间隔,
+                                  // 方向=windDirection), 与间歇风叠加为微风 (#2486)
+    float windStrength = 0.2f;    // 间歇风0~36米/秒: 阵风档位, 乘在力度min/max
+                                  // 随机域上 (#2486: 原"风力"0~3默认1, 改米/秒语义)
     float windTurbulence = 0.2f;  // 全局湍流强度0~2: 微风面板滑条, 粒子风场
                                   // 噪声调制的统一全局参数 (默认0.2)
 
