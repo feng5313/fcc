@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,7 @@
 #include "particle/particle_registry.h"   // particleTypeTexBase
 #include "particle/particle_ui.h"         // owner线程路由
 #include "particle/particle_system.h"     // FS粒子系统/EmitterConfig (#2434)
+#include "shader_manager.h"               // activeTypeFiles* (#2482 类型模块激活集)
 #include "debug_server.h"                 // debugServerFsFrameSnapshot (#2434)
 #include "log.h"
 #include <thread>
@@ -711,6 +713,24 @@ static bool renderParticleModel(const json& args, int outW, int outH,
     }
     float sizeMul = (float)jDbl(args, "sizeMul", 1.0);
     if (!(sizeMul > 0.0f) || sizeMul > 20.0f) sizeMul = 1.0f;
+    // 查看视角(0=俯视 … 0.5=平视 … 1=仰视, 同面板视角滑条语义; per-emitter
+    // 参数, VS/排序CS按粒子归属读取)。NaN=未指定→克隆实际场景emitter值
+    double viewAngleReq = jDbl(args, "viewAngle",
+                               jDbl(args, "view_angle", std::nan("")));
+    if (!std::isnan(viewAngleReq)) {
+        if (viewAngleReq < 0.0) viewAngleReq = 0.0;
+        if (viewAngleReq > 1.0) viewAngleReq = 1.0;
+    }
+    // 出生稳态等待秒 — 出生缩放/alpha渐入=smoothstep(0,0.66s)
+    // (vs/fs_particle_mesh birthScale/birthFade), billboard 0.3s; 等过渐入段
+    // 才是实际场景稳态观感(旧值0.3s截在渐入中段=半大半透明)
+    double settleSec = jDbl(args, "settle", 0.9);
+    if (!(settleSec >= 0.0)) settleSec = 0.9;
+    if (settleSec > 5.0) settleSec = 5.0;
+    // 姿态(#2482): pose=display 展示模式(标准展示姿态: 翅膀平展/头正对
+    // 相机, 项目通用展示机制uInsectDisplayMode, 昆虫物种全生效) —
+    // 缺省fly=实际飞行姿态(翅膀扇动, 相位随快照时刻)
+    const bool wantDisplay = jStr(args, "pose", "") == "display";
 
     // ---- ① owner线程: FS系统就绪 + 状态隔离校验 ----
     int chk = onOwnerSync<int>([&]() -> int {
@@ -732,14 +752,57 @@ static bool renderParticleModel(const json& args, int outW, int outH,
         return false;
     }
 
+    // ---- ②0 owner线程: 主系统渲染状态同步到FS实例(完全一致观感) ----
+    // FS是独立ParticleSystem实例: viewAngle(面板视角)/envAmbient(图片平均色
+    // 环境光)/weatherLight(#10077昼夜天气, #2367 FS恒等)从不流入FS → 单粒子
+    // 渲染缺这些=与实际场景观感不同。发射前同步(基线快照前: 存量粒子两帧
+    // 同状态渲染, alpha差分正确), 渲染帧快照后恢复FS原值(#2367语义不破坏:
+    // FS正常场景粒子不受场景光照影响)。
+    float fsSavedVA = 0.5f, fsSavedAR = 0.15f, fsSavedAG = 0.15f,
+          fsSavedAB = 0.15f, fsSavedWR = 1.0f, fsSavedWG = 1.0f,
+          fsSavedWB = 1.0f;
+    bool fsSavedDisplay = false;
+    onOwnerSync<int>([&]() -> int {
+        auto* fs = particles::g_particleSystemFS;
+        auto* main = particles::g_particleSystem;
+        if (!fs) return 0;
+        fsSavedVA = fs->getViewAngle();
+        fsSavedAR = fs->envAmbientR(); fsSavedAG = fs->envAmbientG();
+        fsSavedAB = fs->envAmbientB();
+        fsSavedWR = fs->weatherLightR(); fsSavedWG = fs->weatherLightG();
+        fsSavedWB = fs->weatherLightB();
+        fsSavedDisplay = fs->getInsectDisplayMode();
+        if (main) {
+            fs->setViewAngle(main->getViewAngle());
+            fs->setEnvAmbient(main->envAmbientR(), main->envAmbientG(),
+                              main->envAmbientB());
+            fs->setWeatherLight(main->weatherLightR(), main->weatherLightG(),
+                                main->weatherLightB());
+        }
+        fs->setInsectDisplayMode(wantDisplay);   // #2482 pose=display展示姿态
+        return 0;
+    }, 0);
+    auto restoreFsState = [&]() {
+        onOwnerSync<int>([&]() -> int {
+            auto* fs = particles::g_particleSystemFS;
+            if (!fs) return 0;
+            fs->setViewAngle(fsSavedVA);
+            fs->setEnvAmbient(fsSavedAR, fsSavedAG, fsSavedAB);
+            fs->setWeatherLight(fsSavedWR, fsSavedWG, fsSavedWB);
+            fs->setInsectDisplayMode(fsSavedDisplay);
+            return 0;
+        }, 0);
+    };
+
     // ---- ②a 加发射器前基线快照(场景已有粒子进基线, 差分只留我的粒子) ----
-    // #2439R13修复: 残留粒子有物理运动(羽毛飘落) — 基线快照与渲染帧两时刻
-    // 位置不同 → 差分失效 → 画面出现上一轮残留变体的"幽灵粒子"(实测v3渲染
-    // 画面混入v5金羽)。发射前强制kill全部type粒子+循环等待清空(超时2s)
+    // #2482: FS在此路径下恒无场景emitter(①已拒绝活跃FS发射器) — 存量粒子
+    // 只能是历史API调用的残留(蝴蝶星尘等飞行拖尾粒子, 类型≠主type,
+    // killTypeParticles杀不掉→残留累积撑大差分bbox→主粒子被缩成小点)。
+    // 全量清场(≤2s等待)比type过滤干净且安全。
     {
         onOwnerSync<int>([&]() -> int {
             if (auto* fs = particles::g_particleSystemFS)
-                fs->killTypeParticles(type);
+                fs->killAllParticles();
             return 0;
         }, 0);
         for (int i = 0; i < 100; ++i) {
@@ -765,27 +828,134 @@ static bool renderParticleModel(const json& args, int outW, int outH,
             particles::g_particleTextures->ensureSlots(
                 base, particles::ParticleRegistry::instance()
                           .variantDomainCount(type));
-        // 单粒子固定点发射器: 世界原点(画面中心), 锁定变体, type默认参数
+        // 单粒子固定点发射器: 世界原点(画面中心), 锁定变体。
+        // #2482 完全一致: 参数基底克隆实际场景现役同type发射器(用户面板
+        // 配置的vfx/光照方向/各向异性/法线/视角/颜色/glow/风感度/寿命/速度
+        // 等 — 上传后写入per-type表=实际场景渲染参数); 主系统优先(用户场景
+        // 主体)其次FS系统; 无场景发射器→EmitterConfig权威默认。
         particles::EmitterConfig cfg;
+        {
+            auto tryPick = [&](const particles::ParticleSystem* sys) -> bool {
+                if (!sys) return false;
+                for (const auto& em : sys->getEmitters())
+                    if (em.type == type) { cfg = em; return true; }
+                return false;
+            };
+            if (!tryPick(particles::g_particleSystem))
+                tryPick(particles::g_particleSystemFS);
+        }
         cfg.type = type;
         // #2439R2修复: EmitterConfig.textureIndex语义=相对变体索引0-15(锁定),
         // uploadEmitterData内换算绝对槽=tp.textureIndex+此值(#2432遗留bug: 传
         // 绝对槽25被再加22=47流光槽→fvidx钳9=泡泡mesh+FS泡泡分支=单模型渲染
         // 恒肥皂泡的根因; 与rpc emitters.add "textureIndex"字段同语义)
         cfg.textureIndex = variant;
-        cfg.emitPositionMode = 4;              // 固定位置
+        cfg.emitPositionMode = 4;              // 固定位置(画面中心)
         cfg.posX = 0; cfg.posY = 0; cfg.posZ = 0;
         cfg.sizeX = 0; cfg.sizeY = 0; cfg.sizeZ = 0;
         cfg.emitRate = 30.0f;
         cfg.maxParticles = 1;
+        cfg.shiftX = 0.0f; cfg.shiftY = 0.0f;  // 克隆残留的一次性平移须清零
+        cfg.emitAccumulator = 0.0f;
+        cfg.closeupStatic = 0.0f;              // 生产语义(auto-test特写展台恒0)
+        cfg.stardustEnabled = false;  // 星尘=飞行拖尾特效, 单粒子渲染不需要
+                                      // (散落星尘会撑大差分bbox→主粒子缩水)
         particles::TypeParams tp = particles::getDefaultParams(
             (particles::ParticleType)type);
-        cfg.sizeOverride = tp.sizeBase * sizeMul;
-        cfg.lifeOverride = tp.lifeBase;
-        cfg.speedOverride = tp.speedBase;
+        // 尺寸基底=场景emitter覆盖值(负=类型默认) × sizeMul
+        cfg.sizeOverride =
+            (cfg.sizeOverride > 0.0f ? cfg.sizeOverride : tp.sizeBase) *
+            sizeMul;
+        if (cfg.lifeOverride < 0.0f) cfg.lifeOverride = tp.lifeBase;
+        if (cfg.speedOverride < 0.0f) cfg.speedOverride = tp.speedBase;
+        if (!std::isnan(viewAngleReq)) cfg.viewAngle = (float)viewAngleReq;
         return fs->addEmitter(cfg);
     }, -1);
     if (emId < 0) { err = "render: FS addEmitter failed"; return false; }
+
+    // ---- ②c 目标type模块激活集保障(#2482 白模/隐形根因) ----
+    // 渲染/CS程序按"当前emitter激活集"编译裁剪(type/模块#include不展开,
+    // #10646编译量优化): 场景外类型(如导出场景没有的鸟/蝴蝶)的材质形变
+    // 模块被裁 → FS材质走默认路径=纯白白模 / VS分支缺失=粒子隐形。
+    // API emitter已入FS系统 → 并集推导自动含目标type模块; 与当前全局
+    // 激活集比对, 有缺则双系统后台重编(编译期旧程序服役不冻结, 主循环
+    // ensureAdoptReloadProgs每帧分帧Create换装), 等编译完成后继续。
+    if (!shaderMgr::activeTypeFilesEmpty()) {
+        bool needReload = false;
+        {
+            auto* fs = particles::g_particleSystemFS;
+            auto act = fs ? fs->activeTypeFilesForEmitters()
+                          : particles::ActiveTypeSet{};
+            if (act.forceAll) {
+                needReload = true;   // 动态类型(behavior未知)需全展开
+            } else {
+                for (const auto& f : act.files)
+                    if (!shaderMgr::activeTypeFilesContains(f.c_str())) {
+                        needReload = true;
+                        break;
+                    }
+            }
+        }
+        if (needReload) {
+            int submitted = 0;
+            for (int attempt = 0; attempt < 3 && !submitted; ++attempt) {
+                submitted = onOwnerSync<int>([&]() -> int {
+                    particles::ActiveTypeSet act;
+                    if (particles::g_particleSystem)
+                        act.merge(particles::g_particleSystem
+                                      ->activeTypeFilesForEmitters());
+                    if (particles::g_particleSystemFS)
+                        act.merge(particles::g_particleSystemFS
+                                      ->activeTypeFilesForEmitters());
+                    shaderMgr::setActiveTypeFiles(
+                        act.forceAll ? std::set<std::string>{} : act.files);
+                    bool ok = true;
+                    if (particles::g_particleSystem)
+                        ok = particles::g_particleSystem
+                                 ->reloadProgramsAsync() &&
+                             ok;
+                    if (particles::g_particleSystemFS)
+                        ok = particles::g_particleSystemFS
+                                 ->reloadProgramsAsync() &&
+                             ok;
+                    return ok ? 1 : 0;
+                }, 0);
+                if (!submitted)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            // 等后台编译完成(≤12s; 巨型mesh程序冷编译数秒, 磁盘缓存命中≈0)
+            for (int i = 0; i < 600; ++i) {
+                bool busy = onOwnerSync<bool>([]() -> bool {
+                    auto* fs = particles::g_particleSystemFS;
+                    auto* main = particles::g_particleSystem;
+                    return (fs && fs->reloadBusy()) ||
+                           (main && main->reloadBusy());
+                }, false);
+                if (!busy) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            // 主循环分帧adopt余量(每帧3个Create×~22程序≈7帧) + 首帧新程序渲染
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            // 重编耗时(冷编译数秒)期间先出生的粒子已飞远/处瞬态 — kill清场
+            // 让emitter按rate重发新粒子(born循环重新等), 截图取稳态新粒子
+            onOwnerSync<int>([&]() -> int {
+                if (auto* fs = particles::g_particleSystemFS)
+                    fs->killTypeParticles(type);
+                return 0;
+            }, 0);
+            for (int i = 0; i < 100; ++i) {
+                int alive = onOwnerSync<int>([&]() -> int {
+                    auto* fs = particles::g_particleSystemFS;
+                    return (fs && fs->isReady())
+                               ? fs->getStats().activeParticles
+                               : 0;
+                }, 1);
+                if (alive <= 0) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        }
+    }
+
     auto cleanup = [&]() {
         // #2434修复: 必须kill先于remove — FS kill队列由CS kernel逐帧消费,
         // 先removeEmitter会让FS kernel停摆 → kill请求滞留队列 → 残留粒子
@@ -801,94 +971,185 @@ static bool renderParticleModel(const json& args, int outW, int outH,
             if (fs) fs->removeEmitter(emId);
             return 0;
         }, 0);
+        restoreFsState();   // #2482: 恢复FS系统级渲染状态(#2367语义不破坏)
     };
 
-    // ---- ③ 等单粒子出生(≤2s) + 稳定数帧(FS pass激活+物理小步进) ----
-    bool born = false;
-    for (int i = 0; i < 100; ++i) {
-        if (particles::g_particleSystemFS &&
-            particles::g_particleSystemFS->getStats().activeParticles > 0) {
-            born = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    if (!born) {
-        cleanup();
-        err = "render: particle did not spawn within 2s";
-        return false;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-
-    // ---- ④ FS帧快照回读(seqlock桥; 置want→渲染worker下帧staging回读) ----
+    // ---- ③ 捕获循环(#2482: 保证源分辨率 — API意义=每次都清晰显示粒子) ----
+    // 源粒子RT像素不足输出需求时 → emitter放大重渲染再捕获一次(mesh缩放
+    // 形状不变, 最多一次; 基线差分队列仍有效 — 基线=无粒子态)。
+    const int minCapPx = std::max(96, std::min(outW, outH) * 60 / 100);
+    int cx0 = 0, cy0 = 0, cw = 1, ch = 1;
     std::vector<uint8_t> rgba;
     int fw = 0, fh = 0;
-    if (!debugServerFsFrameSnapshot(rgba, fw, fh, 0, 0, 0, 0)) {
-        cleanup();
-        err = "render: FS frame snapshot unavailable";
-        return false;
-    }
-
-    // ---- ⑤ owner线程清理(发射器+本type粒子) ----
-    cleanup();
-
-    // ---- ⑥ alpha包围盒自动取景(预乘A通道) ----
-    // #2434: 有基线时按alpha正差分取景(新增粒子=正增量, 排除场景资产粒子);
-    // 无基线回退全帧
-    int minx = fw, miny = fh, maxx = -1, maxy = -1;
-    bool diffMode = hasBase && bw == fw && bh == fh;
-    for (int y = 0; y < fh; ++y) {
-        const uint8_t* row = rgba.data() + (size_t)y * fw * 4;
-        const uint8_t* brow = diffMode ? base.data() + (size_t)y * fw * 4 : nullptr;
-        for (int x = 0; x < fw; ++x) {
-            int a = row[x * 4 + 3];
-            if (diffMode) a -= brow[x * 4 + 3];
-            if (a > 8) {
-                if (x < minx) minx = x;
-                if (x > maxx) maxx = x;
-                if (y < miny) miny = y;
-                if (y > maxy) maxy = y;
+    for (int attempt = 0;; ++attempt) {
+        // 等出生(≤2s)
+        bool born = false;
+        for (int i = 0; i < 100; ++i) {
+            if (particles::g_particleSystemFS &&
+                particles::g_particleSystemFS->getStats().activeParticles > 0) {
+                born = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (!born) {
+            cleanup();
+            err = "render: particle did not spawn within 2s";
+            return false;
+        }
+        // 等出生渐入完成(birthScale/birthFade=0.66s, billboard 0.3s)+物理
+        // 小步进 → 实际场景稳态观感(旧0.3s截在渐入中段)
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds((int)(settleSec * 1000.0)));
+        // FS帧快照回读(seqlock桥; 置want→渲染worker下帧staging回读)
+        // 姿态完全由调用方参数控制(settle=快照时刻→扇翅相位; viewAngle=俯仰),
+        // API不猜测"最佳姿态"(投影面积峰值之类=对用户意图的硬编码)。
+        if (!debugServerFsFrameSnapshot(rgba, fw, fh, 0, 0, 0, 0)) {
+            cleanup();
+            err = "render: FS frame snapshot unavailable";
+            return false;
+        }
+        // alpha包围盒自动取景 — 有基线时按alpha正差分(排除场景资产存量粒子)
+        int minx = fw, miny = fh, maxx = -1, maxy = -1;
+        bool diffMode = hasBase && bw == fw && bh == fh;
+        for (int y = 0; y < fh; ++y) {
+            const uint8_t* row = rgba.data() + (size_t)y * fw * 4;
+            const uint8_t* brow =
+                diffMode ? base.data() + (size_t)y * fw * 4 : nullptr;
+            for (int x = 0; x < fw; ++x) {
+                int a = row[x * 4 + 3];
+                if (diffMode) a -= brow[x * 4 + 3];
+                if (a > 8) {
+                    if (x < minx) minx = x;
+                    if (x > maxx) maxx = x;
+                    if (y < miny) miny = y;
+                    if (y > maxy) maxy = y;
+                }
             }
         }
+        if (maxx < minx) {
+            cleanup();
+            err = "render: particle rendered empty (alpha bbox empty)";
+            return false;
+        }
+        // 源分辨率不足→emitter放大(k倍, mesh缩放形状不变), 清场重发再捕获
+        int srcMin = std::min(maxx - minx + 1, maxy - miny + 1);
+        if (attempt == 0 && srcMin < minCapPx) {
+            double k =
+                std::min(20.0, (double)minCapPx / (double)std::max(4, srcMin));
+            if (k > 1.2) {
+                onOwnerSync<int>([&]() -> int {
+                    auto* fs = particles::g_particleSystemFS;
+                    if (fs) {
+                        auto& em = fs->getEmitter(emId);
+                        em.sizeOverride = (float)(em.sizeOverride * k);
+                    }
+                    return 0;
+                }, 0);
+                onOwnerSync<int>([&]() -> int {   // 清场, emitter重发新粒子
+                    auto* fs = particles::g_particleSystemFS;
+                    if (fs) fs->killTypeParticles(type);
+                    return 0;
+                }, 0);
+                for (int i = 0; i < 100; ++i) {
+                    int alive = onOwnerSync<int>([&]() -> int {
+                        auto* fs = particles::g_particleSystemFS;
+                        return (fs && fs->isReady())
+                                   ? fs->getStats().activeParticles
+                                   : -1;
+                    }, 1);
+                    if (alive <= 0) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                continue;   // 重新捕获(等放大后的新粒子出生/settle/快照)
+            }
+        }
+        int padX = std::max((maxx - minx) * 12 / 100, 6);
+        int padY = std::max((maxy - miny) * 12 / 100, 6);
+        cx0 = std::max(0, minx - padX);
+        cy0 = std::max(0, miny - padY);
+        int cx1 = std::min(fw - 1, maxx + padX), cy1 = std::min(fh - 1, maxy + padY);
+        cw = cx1 - cx0 + 1;
+        ch = cy1 - cy0 + 1;
+        break;
     }
-    if (maxx < minx) {
-        err = "render: particle rendered empty (alpha bbox empty)";
-        return false;
-    }
-    int padX = std::max((maxx - minx) * 12 / 100, 6);
-    int padY = std::max((maxy - miny) * 12 / 100, 6);
-    int cx0 = std::max(0, minx - padX), cy0 = std::max(0, miny - padY);
-    int cx1 = std::min(fw - 1, maxx + padX), cy1 = std::min(fh - 1, maxy + padY);
-    int cw = cx1 - cx0 + 1, ch = cy1 - cy0 + 1;
 
-    // ---- ⑦ 盒采样缩放到 outW×outH (透明底, 保持宽高比居中) ----
-    float scale = std::min((float)outW / (float)cw, (float)outH / (float)ch);
+    // ---- ⑤ 清理(发射器+本type粒子+FS状态恢复; 捕获完成后) ----
+    cleanup();
+
+    // ---- ⑦ 高质量重采样到 outW×outH (透明底, 保持宽高比居中) ----
+    // #2482: 旧实现放大段=最近邻(z5蝴蝶放大输出糊)。统一区域滤波:
+    // 输出像素覆盖源≥1px → 整数网格平均(box, 与原实现同构); <1px(放大) →
+    // 4角点双线性插值。源分辨率充足: 粒子在4K FS RT上约150px+。
+    // zoom独立控制占幅: 1.0=fit, <1留白, >1放大居中裁剪。
+    float zoom = (float)jDbl(args, "zoom", 1.0);
+    if (!(zoom > 0.05f)) zoom = 1.0f;
+    if (zoom > 8.0f) zoom = 8.0f;
+    float scale =
+        std::min((float)outW / (float)cw, (float)outH / (float)ch) * zoom;
     int dw = std::max(1, (int)((float)cw * scale + 0.5f));
     int dh = std::max(1, (int)((float)ch * scale + 0.5f));
     int offX = (outW - dw) / 2, offY = (outH - dh) / 2;
+    // zoom>1时dw/dh超出画幅 → 目标行/列域裁到画幅内(防负索引越界写)
+    int dy0 = std::max(0, -offY), dy1 = std::min(dh, outH - offY);
+    int dx0 = std::max(0, -offX), dx1 = std::min(dw, outW - offX);
+    auto srcPx = [&](int x, int y) -> const uint8_t* {
+        return rgba.data() + ((size_t)y * fw + x) * 4;
+    };
+    auto packRGBA = [](unsigned r, unsigned g, unsigned b, unsigned a) {
+        return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) |
+               ((uint32_t)a << 24);
+    };
+    // 双线性(输入=源索引空间坐标; 像素i覆盖[i,i+1))
+    auto sampleBilinear = [&](float fx, float fy) -> uint32_t {
+        if (fx < 0.0f) fx = 0.0f;
+        if (fy < 0.0f) fy = 0.0f;
+        int ix = (int)fx, iy = (int)fy;
+        if (ix > fw - 1) ix = fw - 1;
+        if (iy > fh - 1) iy = fh - 1;
+        int ix1 = ix + 1 < fw ? ix + 1 : ix;
+        int iy1 = iy + 1 < fh ? iy + 1 : iy;
+        float tx = fx - (float)(int)fx, ty = fy - (float)(int)fy;
+        double wr = 0, wg = 0, wb = 0, wa = 0;
+        const struct { int x, y; float w; } taps[4] = {
+            { ix, iy, (1.0f - tx) * (1.0f - ty) }, { ix1, iy, tx * (1.0f - ty) },
+            { ix, iy1, (1.0f - tx) * ty },         { ix1, iy1, tx * ty }};
+        for (const auto& t : taps) {
+            const uint8_t* p = srcPx(t.x, t.y);
+            wr += p[0] * t.w; wg += p[1] * t.w;
+            wb += p[2] * t.w; wa += p[3] * t.w;
+        }
+        return packRGBA((unsigned)(wr + 0.5), (unsigned)(wg + 0.5),
+                        (unsigned)(wb + 0.5), (unsigned)(wa + 0.5));
+    };
     outPixels.assign((size_t)outW * outH, 0);
-    for (int dy = 0; dy < dh; ++dy) {
-        int sy0 = cy0 + (int)((float)dy / scale);
-        int sy1 = cy0 + std::max((int)((float)(dy + 1) / scale), sy0 - cy0 + 1);
-        if (sy1 > cy1 + 1) sy1 = cy1 + 1;
-        for (int dx = 0; dx < dw; ++dx) {
-            int sx0 = cx0 + (int)((float)dx / scale);
-            int sx1 = cx0 + std::max((int)((float)(dx + 1) / scale), sx0 - cx0 + 1);
-            if (sx1 > cx1 + 1) sx1 = cx1 + 1;
-            unsigned r = 0, g = 0, b = 0, a = 0, n = 0;
-            for (int sy = sy0; sy < sy1; ++sy) {
-                const uint8_t* row = rgba.data() + (size_t)sy * fw * 4;
-                for (int sx = sx0; sx < sx1; ++sx) {
-                    r += row[sx * 4]; g += row[sx * 4 + 1];
-                    b += row[sx * 4 + 2]; a += row[sx * 4 + 3];
-                    ++n;
-                }
+    for (int dy = dy0; dy < dy1; ++dy) {
+        float v0 = (float)dy / scale, v1 = (float)(dy + 1) / scale;
+        for (int dx = dx0; dx < dx1; ++dx) {
+            float u0 = (float)dx / scale, u1 = (float)(dx + 1) / scale;
+            uint32_t val;
+            if (u1 - u0 >= 1.0f && v1 - v0 >= 1.0f) {
+                // 缩小/等比: 整数网格平均(区域滤波, box)
+                int sx0 = cx0 + (int)u0, sx1 = cx0 + (int)(u1 + 0.999f);
+                int sy0 = cy0 + (int)v0, sy1 = cy0 + (int)(v1 + 0.999f);
+                if (sx1 <= sx0) sx1 = sx0 + 1;
+                if (sy1 <= sy0) sy1 = sy0 + 1;
+                if (sx1 > fw) sx1 = fw;
+                if (sy1 > fh) sy1 = fh;
+                unsigned r = 0, g = 0, b = 0, a = 0, n = 0;
+                for (int sy = sy0; sy < sy1; ++sy)
+                    for (int sx = sx0; sx < sx1; ++sx) {
+                        const uint8_t* p = srcPx(sx, sy);
+                        r += p[0]; g += p[1]; b += p[2]; a += p[3];
+                        ++n;
+                    }
+                val = n ? packRGBA(r / n, g / n, b / n, a / n) : 0u;
+            } else {
+                // 放大: 双线性(采样点=输出像素中心 → 索引空间-0.5)
+                val = sampleBilinear(cx0 + (u0 + u1) * 0.5f - 0.5f,
+                                     cy0 + (v0 + v1) * 0.5f - 0.5f);
             }
-            if (!n) continue;
-            uint32_t* dst =
-                &outPixels[(size_t)(offY + dy) * outW + offX + dx];
-            *dst = (uint32_t)(r / n) | ((uint32_t)(g / n) << 8) |
-                   ((uint32_t)(b / n) << 16) | ((uint32_t)(a / n) << 24);
+            outPixels[(size_t)(offY + dy) * outW + offX + dx] = val;
         }
     }
     return true;

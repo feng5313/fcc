@@ -46,20 +46,22 @@
                     // 豆娘: 展平基准振动, 振幅较小
                     flapRange = 0.70f; flapMin = -0.20f;  // 展平±20°
                 } else if(isv == 8){
-                    if(uInsectDisplayMode > 0.5){
-                        // 单粒子展示模式: 翅膀固定在近水平展开 (展示翅面渲染效果)
-                        flapRange = 0.34f; flapMin = -0.07f;
-                        flap01 = 0.28 + sin(uTime * 2.0 + phase) * 0.06;
-                    } else {
-                        // 正式飞行: 大幅扇翅 (振幅加倍)
-                        flapRange = 3.0f; flapMin = -0.50f;
-                    }
+                    // 炫彩蝶: 飞行大幅扇翅 (展示模式统一在下方全物种处理)
+                    flapRange = 3.0f; flapMin = -0.50f;
                 } else {
                     flapRange = 3.0f; flapMin = -0.50f;  // 蝶类: 大幅扇翅 (振幅加倍)
                 }
                 // 蜻蜓/豆娘后翅: 与前翅反相振动(更真实的飞行姿态)
                 if((isv == 6 || isv == 7) && isHind){
                     flap01 = sin(sinPhase + 3.14159) * 0.5 + 0.5;
+                }
+                // 展示模式(#2482 单粒子导出pose=display): 全昆虫物种统一
+                // 翅膀固定近水平展开(标本式翅面图) — 幅度钳制+相位定标,
+                // 覆盖各物种/变体(含炫彩蝶全部variant), 非单物种分支
+                if(uInsectDisplayMode > 0.5){
+                    flapRange = min(flapRange, 0.34f);
+                    flapMin = max(flapMin, -0.07f);
+                    flap01 = 0.28f;
                 }
                 // 映射flap01到角度: 水平下方→竖直上方
                 // 原理: flap01∈[0,1]线性映射到[flapMin, flapMin+flapRange]弧度范围

@@ -680,6 +680,12 @@ public:
     // #2343 内嵌HLSL(fxaa三段+box)程序族: kick后台编译完成的主线程换装
     // (blob裸指针跨线程传递, post队列保证happens-before; 幂等)
     void adoptEmbeddedProgs(void* vsB, void* fxB, void* cpB, void* bxB);
+    // #2482 渲染域程序族(bb/mesh/rain三对)后台编译kick产物的主线程换装:
+    // blobs[6]=[bbVS,bbPS,meshVS,meshPS,rainVS,rainPS](ID3DBlob*, 可null);
+    // 运行期主线程cache-miss被#2228闸门拒绝→熔断后由后台kick自愈, 此处
+    // Create*Shader换装(空槽跳过)+熔断复位。全六blob齐备才复位熔断(部分
+    // 失败=源码真错, 保持熔断防每帧kick刷屏; 热重载修复走reload链)。
+    void adoptRenderProgs(void* blobs[6]);
     // F#2173 gen预热: 内嵌fxaa/box同批编译落盘(与运行期同键flags=0)
     static bool precompileEmbeddedProgs();
     // 世界域查询 (world_info RPC — lua生态位布局动态适配)
@@ -837,6 +843,8 @@ public:
     void initVariantParamsFromRegistry();
     // 最近一次 shader 热重载(含 Lua 注入)编译成败 — lua 注入后轮询验证
     bool lastShaderReloadOk() const { return lastReloadOk_.load(); }
+    // #2482 后台重编busy查询(单粒子渲染导出等待编译完成用)
+    bool reloadBusy() const { return reloadBusy_.load(); }
     // 最近一次编译失败的驱动 infoLog(空串=无错误) — RPC particle/info
     // 的 shader_reload_error 字段输出(编译失败原因不只走dbgPrint调试器通道)
     std::string lastReloadError() const {
@@ -1085,6 +1093,10 @@ public:
         weatherLightG_ = g;
         weatherLightB_ = b;
     }
+    // 只读访问 — 单粒子渲染导出(model_rpc)把主系统天气光照同步到FS实例用
+    float weatherLightR() const { return weatherLightR_; }
+    float weatherLightG() const { return weatherLightG_; }
+    float weatherLightB() const { return weatherLightB_; }
 
     // 各向异性 (per-emitter, 写入所有emitter)
     void setAniso(float r, float g, float b, float strength) {
@@ -1347,6 +1359,14 @@ private:
 
     // 环境
     Environment env_;
+    // #2483 鼠标轨迹环状态 (泡泡/气球b2b_pop连续轨迹判定) — 采样点=mousesample
+    // 统一层tick(水波同源, 不二次平滑); 仅owner线程update()访问。
+    // 条目=(x,y=uMouse同域世界px, valid, age秒); 出域清零(水波重置同语义)。
+    float mouseTrailState_[8][4] = {};
+    int mouseTrailHead_ = 0;
+    int mouseTrailTick_ = -1;  // 上次记点的tick(-1=未启动)
+    bool mouseTrailHadDomain_ = false;  // 在域→出域边沿检测(E2E注入序列的
+                                        // HTTP间隙帧不清环, 只有真实离开才清)
 
     // 统计
     SystemStats stats_;
