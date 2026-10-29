@@ -609,10 +609,13 @@ static std::string resolveInclude(const std::string& inc, const std::string& cur
 
 // 展开 src 中的 #include 行。out 为结果; deps 收集全部被包含文件 (含递归);
 // stack 为当前展开链 (循环检测)。depth 防过深递归。
+// (#11678) activeTypes: 粒子类型模块过滤集 — nullptr=全量展开(忽略过滤,
+// getSourceCopyFull/BaseFull 变体回退用); 非空=未命中 type/ 模块不展开。
 static bool expandIncludes(const std::string& src, const std::string& curRel,
                            std::vector<ShaderEntry::Dep>& deps,
                            std::vector<std::string>& stack, int depth,
-                           std::string& out) {
+                           std::string& out,
+                           const std::set<std::string>* activeTypes) {
     if (depth > kMaxIncludeDepth) {
         dbgPrint("[shaderMgr] ERROR #include nesting >%d in %s\n",
                  kMaxIncludeDepth, curRel.c_str());
@@ -646,13 +649,13 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             // 粒子类型模块过滤: 激活集非空且本模块未激活 → 不展开。
             // 输出单空行占位 (include 行 1:1 替换, 行号零漂移), 不记依赖
             // (不在编译产物中, 变化无需热重载; 激活集切换由 gen 强制重展开)。
-            if (!g_activeTypeFiles.empty() &&
+            if (activeTypes &&
                 incFs.find(std::string(kParticleDirPrefix) + "type/") !=
                     std::string::npos) {
                 std::string base = inc;
                 size_t sl = base.find_last_of('/');
                 if (sl != std::string::npos) base = base.substr(sl + 1);
-                if (!g_activeTypeFiles.count(base)) {
+                if (!activeTypes->count(base)) {
                     out += '\n';
                     pos = next;
                     lineNo++;
@@ -691,7 +694,8 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             stack.push_back(incFs);
             std::string expanded;
             // 行号指令: include 内容从 1 计; 展开完恢复主文件行号 (下一行)
-            bool ok = expandIncludes(incBody, inc, deps, stack, depth + 1, expanded);
+            bool ok = expandIncludes(incBody, inc, deps, stack, depth + 1,
+                                     expanded, activeTypes);
             stack.pop_back();
             if (!ok) return false;
             out += "#line 1\n";
@@ -726,7 +730,10 @@ static bool reloadEntryLocked(ShaderEntry& e) {
         std::vector<std::string> stack;
         std::string expanded;
         stack.push_back(e.fsPath);
-        if (!expandIncludes(content, e.relPath, deps, stack, 0, expanded)) return false;
+        if (!expandIncludes(content, e.relPath, deps, stack, 0, expanded,
+                            g_activeTypeFiles.empty() ? nullptr
+                                                      : &g_activeTypeFiles))
+            return false;
         e.deps = std::move(deps);
         e.content = std::move(expanded);
     } else {
@@ -883,6 +890,81 @@ bool getSourceCopyBase(const char* relPath, std::string& out) {
         if (!reloadEntryLocked(e)) return false;
     }
     out = e.content;
+    return true;
+}
+
+// (#11678) 全量展开共用核(g_mutex 持有) — 主文件直读 + 空激活集展开到
+// 临时串。不触碰 entry 缓存(activeTypeGenApplied/e.content 不动), 当前
+// 激活集的缓存展开不受影响; entry 存在时补登记消费组。
+static bool expandFullLocked(const char* relPath, const char* group,
+                             std::string& expanded) {
+    std::string key(relPath);
+    normalizeSlashes(key);
+    auto it = g_entries.find(key);
+    if (it == g_entries.end()) {
+        ShaderEntry e;
+        e.relPath = key;
+        e.fsPath = g_root + "/" + key;
+        if (group && *group) e.groups.insert(group);
+        it = g_entries.emplace(key, std::move(e)).first;
+    } else if (group && *group) {
+        it->second.groups.insert(group);   // #10138 追加消费组归属
+    }
+    std::string content;
+    uint64_t mt;
+    int64_t sz;
+    if (!statFile(it->second.fsPath, mt, sz) ||
+        !readFileUtf8(it->second.fsPath, content)) {
+        dbgPrint("[shaderMgr] ERROR cannot read %s (full expand)\n", relPath);
+        return false;
+    }
+    if (content.find("#include") == std::string::npos) {
+        expanded = std::move(content);
+        return true;
+    }
+    std::vector<ShaderEntry::Dep> deps;   // 丢弃: 全量展开不做热重载登记
+    std::vector<std::string> stack;
+    stack.push_back(it->second.fsPath);
+    return expandIncludes(content, it->second.relPath, deps, stack, 0, expanded,
+                          /*activeTypes=*/nullptr);
+}
+
+bool getSourceCopyFull(const char* relPath, const char* group, std::string& out) {
+    if (!relPath || !*relPath || !group || !*group) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    if (g_root.empty()) {
+        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        return false;
+    }
+    std::string expanded;
+    if (!expandFullLocked(relPath, group, expanded)) return false;
+    // 注入拼接与 getSourceCopy 同语义(含 base-first 抑制): 临时 entry
+    // 走同一 applyInjectsLocked(只读全局注入态/写临时 injected, 诊断
+    // 集合按 relPath 更新与正路一致)。不回写任何 entry 缓存。
+    // 代数戳置~0u 强制失配 — 进程零代数(双0)时签名比对会误命中跳过拼接。
+    ShaderEntry tmp;
+    tmp.relPath = relPath;
+    tmp.loaded = true;
+    tmp.injectGenApplied = ~0u;
+    tmp.contentGenApplied = ~0u;
+    tmp.content = std::move(expanded);
+    applyInjectsLocked(tmp);
+    out = tmp.injected.empty() ? tmp.content : tmp.injected;
+    return true;
+}
+
+bool getSourceCopyBaseFull(const char* relPath, std::string& out) {
+    if (!relPath || !*relPath) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    initLocked();
+    if (g_root.empty()) {
+        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        return false;
+    }
+    std::string expanded;
+    if (!expandFullLocked(relPath, nullptr, expanded)) return false;
+    out = std::move(expanded);
     return true;
 }
 
@@ -1385,7 +1467,15 @@ int loadInjectSnippets() {
     MultiByteToWideChar(CP_UTF8, 0, dirUtf8.c_str(), -1, dirW.data(), wlen);
     if (!dirW.empty() && dirW.back() == L'\0') dirW.pop_back();
 
-    // 收集 (stem, 内容) — 文件名(去扩展名)=hook名, 内容原样字节
+    // 收集 (stem, 内容) — 文件名(去扩展名)=hook名, 内容原样字节。
+    // (#11678考古裁定) 只扫顶层: 子目录(inject/fish/*)是fishtank等扩展的
+    // **模板**而非提交内容 — 扩展运行期以lua数据bake(declTable物种表+
+    // __TT__/__TB__等占位符替换)后经set_inject(owner=fish)提交, 引擎侧
+    // 无法复现bake结果(依赖运行期registry type id/物种表), 预应用原文
+    // =编译无消费者的键(VM纯编译路径多付5个大shader ~分钟级)。baked
+    // 注入的预编由插件装载链覆盖: gen setup与运行期同序装载插件 →
+    // 扩展提交baked注入 → 收敛泵/无GPU分支的precompileInjectedSet按
+    // 当时注入态编译 = 与运行期同键。
     struct Snip { std::string hook, code; };
     std::vector<Snip> snips;
     const wchar_t* kExtW = L".hlsl";

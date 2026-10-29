@@ -2093,6 +2093,21 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         fs::create_directories(fs::path(dir) / ".cache" / "shader_cache", ec);
         // (#2424) GC 基线: gen 开始前时刻(本次写的条目 mtime ≥ 此值保留)
         const auto gcBefore = fs::file_time_type::clock::now();
+        // (#11678) GC 清单语义: 旧 mtime 整删会假杀运行期编译的激活集
+        // 变体键(场景物种组合 → 过滤版源码=独立键, 每台机器按实际用过的
+        // 场景有限集累积) → 重装后首跑又现场冷编译。gen 出口写 gen_keys.txt
+        // (本次全部落盘键); GC 只删"在上次清单且不在本次清单"的旧版本陈旧
+        // 键 — 运行期变体键不在任何清单, 永不误删。先取gen前旧清单。
+        std::set<std::string> gcOldKeys;
+        {
+            std::ifstream mf(fs::path(dirW + L"\\.cache\\shader_cache\\gen_keys.txt"),
+                             std::ios::binary);
+            std::string ln;
+            while (mf && std::getline(mf, ln)) {
+                if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+                if (!ln.empty()) gcOldKeys.insert(ln);
+            }
+        }
         // (#2219) watch 模式: 轮询 gen_install.txt 的 GENPROG/GENFILE 行 →
         // 进度映射缓存段区间(经 GenFracWarp 按实测阶段耗时校直)
         // (#2235) 完备性校验+增量重试(≤3次): gen 中途崩溃/被停滞保险丝或
@@ -2158,9 +2173,23 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             setProg(st, plan.e[PH_CACHE], kStepCache, -1, nullptr,
                     _("着色器预编译未完成，首次运行时将自动补全（略慢）"));
         } else {
-            // (#2424) 缓存 GC: 删除 gen 开始前修改的 *.bin — 旧版本残留
-            // 条目(键已不被引用, 只占空间); 本次 gen 写入的新鲜条目保留。
+            // (#2424) 缓存 GC: 删除陈旧 *.bin; (#11678) 判定收敛为清单驱动:
+            // 只删"上次 gen 清单内有 && 本次清单没有 && mtime<gen开始"的条目
+            // = 旧版本源码的陈旧键(键已不被引用, 只占空间)。本次 gen 新写/
+            // 复用的键在本次清单内保留; 运行期编译的激活集变体键(场景物种
+            // 组合, 不在任何 gen 清单)永不误删 — 否则重装后首跑又现场冷编译。
             // 不完备时不 GC(旧条目仍是有效回退缓存)。
+            std::set<std::string> gcNewKeys;
+            {
+                std::ifstream mf(
+                    fs::path(dirW + L"\\.cache\\shader_cache\\gen_keys.txt"),
+                    std::ios::binary);
+                std::string ln;
+                while (mf && std::getline(mf, ln)) {
+                    if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+                    if (!ln.empty()) gcNewKeys.insert(ln);
+                }
+            }
             int gc = 0;
             std::error_code gec;
             for (auto& gIt : fs::directory_iterator(
@@ -2173,12 +2202,15 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                     continue;
                 auto mt = gIt.last_write_time(gec);
                 if (gec || mt >= gcBefore) continue;
+                // (#11678) 非旧版本陈旧键(运行期变体/未知来源)一律保留
+                if (!gcOldKeys.count(nm) || gcNewKeys.count(nm)) continue;
                 std::error_code gec2;
                 if (fs::remove(gIt.path(), gec2)) ++gc;
             }
             if (gc)
-                dbgPrint("[selfinst] shader 缓存 GC: 删除 %d 个陈旧条目\n",
-                         gc);
+                dbgPrint("[selfinst] shader 缓存 GC: 删除 %d 个旧版本陈旧条目"
+                         " (old=%d new=%d, 运行期变体键保留)\n",
+                         gc, (int)gcOldKeys.size(), (int)gcNewKeys.size());
         }
         // (#2424) 完备性戳 — build.bat :install_prewarm 据此跳过重复的二次
         // gen; 附加搜索 env 清理(仅 gen 子进程消费)

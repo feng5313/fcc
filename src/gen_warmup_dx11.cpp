@@ -436,6 +436,27 @@ int particleChain() {
                  msSince(tInj0));
     }
 
+    // (#11678) 注入版全量变体兜底 — 收敛泵的 lua 脚本可能放置物种(暖机
+    // 场景发射器) → 上方最终重建按暖机激活集过滤编译注入版; 运行期开图
+    // 场景的激活集与之不同 = 过滤版新键必 miss。运行期"全量版缓存回退"
+    // (pickActiveVariant)要求注入版全量键(gen 空激活集语义)必须在缓存 —
+    // 这是"安装后首跑任意场景零现场编译"的最后一环。清激活集显式预编:
+    // 无暖机物种时全部 HIT 零成本; 有物种时补编全量版大 shader(冷编
+    // 数十秒~百秒, 心跳线程保活安装器保险丝), GENFILE 行驱动安装 UI
+    // 文件级显示。此后仅剩落盘/快照(无编译), 无需恢复激活集。
+    {
+        double tFu0 = platformGetTime();
+        genProgress(0.856, "inject_full");   // <save_cache 0.86, 单调安全
+        bool hadActive = !shaderMgr::activeTypeFilesEmpty();
+        if (hadActive) shaderMgr::setActiveTypeFiles({});
+        bool okInj = particles::ParticleSystem::precompileInjectedSet(false, true);
+        int nPendFu = dx11FlushParallelJit();   // 新编条目驱动 JIT 收取
+        cliPrint("Inject FULL-variant precompile %s (%.0f ms, jit=%d)%s\n",
+                 okInj ? "ok" : "FAILED", msSince(tFu0), nPendFu,
+                 hadActive ? " [active set was non-empty -> variant gap closed]"
+                           : "");
+    }
+
     // 落盘全部 cache(此时 atlas/mesh 已含 lua 登记数据) — 路径 = 运行期 init
     // 读取路径(.cache/), 首跑零生成。
     // (#2217) 同目录实例互斥: atlas/perlin/mesh 是MB级大文件, 与另一实例

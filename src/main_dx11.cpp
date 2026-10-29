@@ -2127,6 +2127,7 @@ int main(int argc, char** argv) {
         // 失败的"日志完成但文件缺失"半热缓存)。缺失=不打印终态done行+退出码4
         // → 安装器/build.bat 按不完备增量重试(缓存内容寻址, 已编条目秒级HIT)。
         int cacheMissing = dx11VerifyCacheFiles();
+        dx11WriteCacheManifest();   // (#11678) 键清单: 安装器GC区分陈旧键/运行期变体键
         if (cacheMissing == 0) {
             genwarm::genProgress(1.0, "done");  // (#2219) 无设备/容错路径补终点(单调保护)
         } else {
@@ -2171,6 +2172,7 @@ int main(int argc, char** argv) {
         genwarm::finish();
         // (#2235) 同 --gen-shader-cache: 自校验+不完备不打done+退出码4(增量重试语义)
         int cacheMissing = dx11VerifyCacheFiles();
+        dx11WriteCacheManifest();   // (#11678) 键清单: 安装器GC区分陈旧键/运行期变体键
         if (cacheMissing == 0) {
             genwarm::genProgress(1.0, "done");  // (#2219) 容错路径补终点(单调保护)
         } else {

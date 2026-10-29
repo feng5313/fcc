@@ -90,6 +90,18 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out);
 /// 与 getSourceCopy 同线程语义; 失败(文件缺失)返回 false。
 bool getSourceCopyBase(const char* relPath, std::string& out);
 
+/// (#11678) 全量展开源码拷贝(注入拼接版) — 忽略当前激活集(particle/
+/// type/ 模块全展开), 注入拼接语义与 getSourceCopy 完全一致(含
+/// base-first 抑制期无注入)。运行期"激活集过滤版缓存 miss → 全量版
+/// 缓存命中"变体回退用: gen 预热恒以空激活集编全量版, 过滤版键组合
+/// 不可枚举而全量版恒在缓存 → 安装后首跑任意场景零现场编译。
+/// 临时展开, 不污染 entry 缓存(当前激活集的缓存不受影响)。
+bool getSourceCopyFull(const char* relPath, const char* group, std::string& out);
+
+/// (#11678) 全量展开 base 形态拷贝 — getSourceCopyBase 的空激活集等价
+/// (展开#include不拼注入); buildBaseProgramSet 的全量版回退用。
+bool getSourceCopyBaseFull(const char* relPath, std::string& out);
+
 /// 全局内容版本: 每次任一文件内容实际变化 +1。子系统可用它做代数比对
 /// (如 dx11_ripples 的 shaderGen)。
 unsigned version();
@@ -175,12 +187,15 @@ int markPathsDirty(const std::vector<std::string>& relPaths);
 /// 线程安全。取代各子系统硬编码重建清单(漏新增shader=热重载盲区)。
 std::vector<std::string> groupSourcePaths(const char* group);
 
-/// 预应用注入 snippet — 扫描 <root>/particle/inject/*.glsl, 按文件名
-/// (去扩展名=hook名) 逐个 setLuaInject(内容原样字节, 不做任何变换)。
+/// 预应用注入 snippet — 扫描 <root>/particle/inject/ 顶层 *.hlsl
+/// (owner="papers"), 按文件名(去扩展名=hook名)逐个 setLuaInject(内容
+/// 原样字节; 物理+fpk VFS双扫描)。子目录不扫(#11678裁定: inject/fish/*
+/// 等子目录=扩展的bake模板, 扩展运行期以lua数据bake后按自身owner提交,
+/// 引擎侧无法复现; baked注入的预编由插件装载链覆盖 — gen与运行期同序
+/// 装载插件→扩展提交→收敛泵/无GPU分支按当时注入态编译=同键)。
 /// 供 --gen-shader-cache / --gen-gl-shader-cache 预热: 运行时 papers.lua
-/// 从同批文件读取并经 rpc set_inject 提交完全相同的代码串 → getSource 拼接
-/// 结果字节一致 → GL 缓存 SHA-1 键一致 → 安装后首跑命中预编译缓存
-/// (避免安装后首次运行粒子特效延迟数秒现场编译)。
+/// 从同批文件读取并经 rpc set_inject 提交完全相同的代码串 → getSource
+/// 拼接结果字节一致 → 缓存键一致 → 安装后首跑命中预编译缓存。
 /// 返回成功注册的注入条数 (root 缺失返回 -1; 空文件跳过不注册)。
 int loadInjectSnippets();
 

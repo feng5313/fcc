@@ -386,11 +386,46 @@ static void csPhysSpeciesMacros(const char* rel, std::vector<Dx11ShMacro>& m) {
     if (!fish) m.push_back({"FCC_NO_FISH_PHYSICS", "1"});
     if (!bird) m.push_back({"FCC_NO_BIRD_PHYSICS", "1"});
 }
+// (#11678) 激活集变体回退决策 — 运行期场景有发射器时激活集非空:
+// type/ 模块过滤展开(#10646, cs_emit/fs_particle/fs_particle_mesh/
+// vs_particle_mesh 四文件) + cs_physics 物种宏裁剪(#2349) ⇒ 过滤版
+// 源码=独立缓存键; gen 预热恒以空激活集编全量版 → 过滤版必 miss →
+// 首跑开图现场冷编译大 shader 数十秒。激活集组合空间不可枚举(2^N),
+// 全量版=任意过滤版的语义超集(未激活物种=死代码路径) → 缓存优先:
+//   ①过滤版已缓存 → 用过滤版(裁剪版二进制更优, 语义最贴场景)
+//   ②全量版已缓存(gen 恒编) → 用全量版 — 首跑/换场景/任意物种组合
+//     零现场编译, 组合爆炸问题就此消解
+//   ③都 miss(源码变更后) → 过滤版(#10646 本意: 现场编译更快)
+// 全量版宏=无物种裁剪宏(空激活集语义 fish/bird 全启), 与 gen 键一致。
+// src/macros 入参=调用方已收集的过滤版, 按需原位替换。任意线程。
+static void pickActiveVariant(const char* rel, const char* entry, const char* target,
+                              UINT flags, bool baseFlavor, std::string& src,
+                              std::vector<Dx11ShMacro>& macros) {
+    if (shaderMgr::activeTypeFilesEmpty()) return;   // 空集: 过滤版==全量版
+    if (dx11ShaderCachePeek(src.c_str(), entry, target, flags,
+                            macros.empty() ? nullptr : &macros[0], macros.size()))
+        return;                                      // ① 过滤版已缓存
+    std::string full;
+    bool ok = baseFlavor ? shaderMgr::getSourceCopyBaseFull(rel, full)
+                         : shaderMgr::getSourceCopyFull(rel, "particles", full);
+    if (!ok) return;                                 // 全量展开失败: 走过滤版
+    // ② 全量版探测(宏=无): 命中则回退 — gen 预热键
+    if (!dx11ShaderCachePeek(full.c_str(), entry, target, flags, nullptr, 0))
+        return;                                      // ③ 都 miss: 过滤版
+    src = std::move(full);
+    macros.clear();
+    dbgPrint("[particles] #11678 激活集变体回退: %s → 全量版(缓存命中)\n", rel);
+}
+
 static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
     std::string src;
     if (!psrcCopy(relPath, src)) return false;
     std::vector<Dx11ShMacro> macros;
     csPhysSpeciesMacros(relPath, macros);   // (#2349) 宏参与hash, 此路径同键
+    // (#11678) 主线程懒加载兜底路径同款变体回退 — 过滤版 miss 时优先
+    // 全量版缓存, 免同步冷编译(#2228闸门前最后的免编译机会)
+    pickActiveVariant(relPath, "CSMain", "cs_5_0", dxb::compileFlagsFor(relPath),
+                      /*baseFlavor=*/false, src, macros);
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
                              dxb::compileFlagsFor(relPath), &blob,
@@ -4129,6 +4164,10 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         t.flags = dxb::compileFlagsFor(rel.c_str());
         csPhysSpeciesMacros(rel.c_str(), t.macros);   // (#2349, 按名内判)
         t.label = rel.c_str();   // (#2424) 源文件标签(GENFILE 上报)
+        // (#11678) 激活集变体回退 — init/热重载/换场景的程序集构建咽喉点:
+        // 过滤版 miss → 全量版(gen 预热键) → 首跑任意场景零现场编译
+        pickActiveVariant(rel.c_str(), t.entry, t.target, t.flags,
+                          /*baseFlavor=*/false, t.src, t.macros);
         rels.push_back(rel);
         kinds.push_back(kind);
         tasks.push_back(std::move(t));
@@ -4660,6 +4699,10 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
         csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
+        // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
+        // 无GPU VM 路径同空集; 语义兜底保持一致
+        pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
+                          /*baseFlavor=*/false, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {
@@ -4674,6 +4717,8 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         t.target = e.target;
         t.flags = dxb::compileFlagsFor(e.rel);
         t.rel = e.rel;
+        pickActiveVariant(e.rel, e.entry, e.target, t.flags,
+                          /*baseFlavor=*/true, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
     // 阶段2: 编译(并行或串行) — 失败继续编其余(多落盘一个是一个)
@@ -4732,6 +4777,10 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
         csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
+        // (#11678) 变体回退(base形态): 运行期空闲窗口补编/热重载预编在
+        // 激活集非空时收集的是过滤版 → 回退全量版缓存键(gen 恒编 base 全量)
+        pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
+                          /*baseFlavor=*/true, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
     for (auto& e : kDxRsRel) {
@@ -4746,6 +4795,8 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
         t.target = e.target;
         t.flags = dxb::compileFlagsFor(e.rel);
         t.rel = e.rel;
+        pickActiveVariant(e.rel, e.entry, e.target, t.flags,
+                          /*baseFlavor=*/false, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
     // 阶段2: 编译(并行或串行) — 失败继续编其余

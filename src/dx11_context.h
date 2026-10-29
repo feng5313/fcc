@@ -493,6 +493,25 @@ void dx11SetShaderCacheWriteDir(const char* dir);
 /// 返回 exe 旁默认 .cache\shader_cache 路径（用于安装时生成）
 bool dx11GetBundledShaderCacheDir(char* out, size_t outSz);
 
+/// (#11678) 磁盘缓存探测 — 与 dx11CompileShaderEx 严格同源键规则
+/// (FNV-1a 源+entry+target+flags+宏) 只查不编不写(存在性检查)。
+/// 供运行期"激活集过滤版 miss → 全量版命中"变体回退决策: 安装期 gen
+/// 恒以空激活集预编全量版, 任意场景激活集的过滤版 miss 时回退全量版
+/// → 安装后首跑/任意开图零现场编译(粒子域激活集变体组合不可枚举,
+/// 全量版=任意过滤版的语义超集, 见 particle pickActiveVariant)。
+/// 存在但损坏的条目: 真实编译出口装载时 hash 校验失败按 miss 重编,
+/// 探测结果乐观无正确性风险。任意线程。
+bool dx11ShaderCachePeek(const char* src, const char* entry, const char* target,
+                         UINT flags, const struct Dx11ShMacro* macros = nullptr,
+                         size_t nMacros = 0);
+
+/// (#11678) gen 出口清单落盘 — 把本次进程全部落盘缓存条目文件名
+/// ({hash}_{target}.bin, 每行一个) 原子写入 <显式写目录>\gen_keys.txt。
+/// 安装器 GC 据此区分"旧版本陈旧键"(在上次清单且不在本次清单 → 可删)
+/// 与"运行期编译的激活集变体键"(不在任何清单 → 永不误删; 旧版按 mtime
+/// 整删会假杀, 重装后首跑又现场冷编译)。无显式写目录(非 gen)=no-op。
+void dx11WriteCacheManifest();
+
 /// #2235 gen 自校验 — 核对本次进程所有落盘过的缓存 .bin 仍存在。
 /// 返回缺失数(0=完备)。gen 批处理出口调用: 缺失>0 = 中途被并发清目录/
 /// 写失败(日志显示编完但文件缺失的半热缓存) → 不打终态行+退出码4,

@@ -3527,6 +3527,56 @@ static void collectWriteDirs(std::vector<std::string>& dirs) {
         dirs.push_back(bundled);
 }
 
+// (#11678) 缓存键计算 — FNV-1a(source + entry + target [+ flags文本]
+// [+ 宏对])。从 dx11CompileShaderEx 原位抽取: 编译出口与 peek 探测必须
+// 严格同源, 两处各写一份必漂移(漂移=变体回退全部失效)。
+static uint64_t shaderCacheHashOf(const char* src, const char* entry,
+                                  const char* target, UINT flags,
+                                  const Dx11ShMacro* macros, size_t nMacros) {
+    size_t srcLen = strlen(src);
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < srcLen; i++) { h ^= (uint8_t)src[i]; h *= 0x100000001b3ULL; }
+    for (const char* p = entry; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    for (const char* p = target; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    if (flags) {
+        char fb[16];
+        snprintf(fb, sizeof(fb), "|f%08x", flags);
+        for (const char* p = fb; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+    }
+    for (size_t i = 0; i < nMacros && macros; i++) {
+        for (const char* p = macros[i].name.c_str(); *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+        h ^= (uint8_t)'='; h *= 0x100000001b3ULL;
+        for (const char* p = macros[i].def.c_str(); *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
+        h ^= (uint8_t)';'; h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+// (#11678) 缓存路径(与装载/落盘同格式) — peek 与诊断共用
+static void shaderCachePathOf(char* out, size_t outSz, const std::string& dir,
+                              uint64_t h, const char* target) {
+    snprintf(out, outSz, "%s\\%016llx_%s.bin", dir.c_str(),
+             (unsigned long long)h, target);
+}
+
+bool dx11ShaderCachePeek(const char* src, const char* entry, const char* target,
+                         UINT flags, const Dx11ShMacro* macros, size_t nMacros) {
+    if (!src || !src[0] || !entry || !entry[0] || !target || !target[0])
+        return false;
+    uint64_t h = shaderCacheHashOf(src, entry, target, flags, macros, nMacros);
+    std::vector<std::string> dirs;
+    collectSearchDirs(dirs);
+    for (const auto& cacheDir : dirs) {
+        char cachePath[MAX_PATH];
+        shaderCachePathOf(cachePath, sizeof(cachePath), cacheDir, h, target);
+        wchar_t wPath[MAX_PATH];
+        if (MultiByteToWideChar(CP_UTF8, 0, cachePath, -1, wPath, MAX_PATH) > 0 &&
+            GetFileAttributesW(wPath) != INVALID_FILE_ATTRIBUTES)
+            return true;
+    }
+    return false;
+}
+
 // (#2235) gen 自校验登记: gen 批处理模式每次落盘的目标路径全量登记,
 // 进程出口逐条核对存在性 — 捕获"日志显示编完但文件缺失"的半热缓存
 // (并发安装 remove_all 清目录 / fopen_s 静默写失败, 实测03:49安装: gen
@@ -3548,6 +3598,41 @@ int dx11VerifyCacheFiles() {
         fclose(fp);
     }
     return missing;
+}
+
+void dx11WriteCacheManifest() {
+    // (#11678) gen_keys.txt: 本次进程全部落盘条目文件名清单, 原子写
+    // (tmp+Move, 与 .bin 落盘同协议)。安装器 GC 据此判定"旧版本陈旧键"
+    // (=在上次清单且不在本次清单) — 运行期编译的激活集变体键不在任何
+    // 清单, 永不被 GC 误删(旧版按 mtime 整删=重装后首跑又冷编译)。
+    if (s_shaderCacheWriteDir.empty()) return;   // 运行期(默认目录)无清单语义
+    std::vector<std::string> names;
+    {
+        std::lock_guard<std::mutex> lk(s_cachePathsMtx);
+        names.reserve(s_cachePathsWritten.size());
+        for (const auto& p : s_cachePathsWritten) {
+            size_t sl = p.find_last_of('\\');
+            if (sl == std::string::npos) sl = p.find_last_of('/');
+            names.push_back(sl == std::string::npos ? p : p.substr(sl + 1));
+        }
+    }
+    if (!ensureDirExists(s_shaderCacheWriteDir)) return;
+    char path[MAX_PATH], tmp[MAX_PATH + 24];
+    snprintf(path, sizeof(path), "%s\\gen_keys.txt", s_shaderCacheWriteDir.c_str());
+    snprintf(tmp, sizeof(tmp), "%s.%04lx.tmp", path,
+             (unsigned long)(GetCurrentProcessId() & 0xffff));
+    FILE* f = nullptr;
+    if (fopen_s(&f, tmp, "wb") != 0 || !f) return;
+    for (const auto& n : names) fprintf(f, "%s\n", n.c_str());
+    fclose(f);
+    wchar_t wSrc[MAX_PATH + 24], wDst[MAX_PATH];
+    if (MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wSrc, MAX_PATH + 24) > 0 &&
+        MultiByteToWideChar(CP_UTF8, 0, path, -1, wDst, MAX_PATH) > 0) {
+        if (!MoveFileExW(wSrc, wDst, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(wSrc);
+    } else {
+        DeleteFileA(tmp);
+    }
+    dbgPrint("[DX11] gen 缓存清单: %d 条 -> gen_keys.txt\n", (int)names.size());
 }
 
 static bool tryLoadCachedBlob(const char* cachePath, uint64_t h, ID3DBlob** outBlob) {
@@ -3837,8 +3922,7 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
     collectSearchDirs(searchDirs);
     for (const auto& cacheDir : searchDirs) {
         char cachePath[MAX_PATH];
-        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
-                 cacheDir.c_str(), (unsigned long long)h, target);
+        shaderCachePathOf(cachePath, sizeof(cachePath), cacheDir, h, target);
         if (tryLoadCachedBlob(cachePath, h, outBlob))
             return true;
     }
@@ -3855,8 +3939,7 @@ static void writeBlobToDirs(uint64_t h, const char* target, ID3DBlob* blob,
     collectWriteDirs(writeDirs);
     for (const auto& cacheDir : writeDirs) {
         char cachePath[MAX_PATH];
-        snprintf(cachePath, sizeof(cachePath), "%s\\%016llx_%s.bin",
-                 cacheDir.c_str(), (unsigned long long)h, target);
+        shaderCachePathOf(cachePath, sizeof(cachePath), cacheDir, h, target);
         {   // (#2235) 登记目标路径 — gen出口核对存在性(防半热缓存)
             std::lock_guard<std::mutex> lk(s_cachePathsMtx);
             s_cachePathsWritten.insert(cachePath);
@@ -3937,22 +4020,10 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // flags≠0 时混入flags → 同源不同flag各自寻址(缓存互不串扰);
     // flags=0 保持原键(既有磁盘缓存命中保留, 零失效)。
     // 宏同样混入(#2349: cs_physics物种裁剪 — 激活集变化=新键重编)。
+    // (#11678) 键计算抽至 shaderCacheHashOf — 与 dx11ShaderCachePeek
+    // 严格同源(变体回退的探测键必须与编译键逐位一致)。
+    uint64_t h = shaderCacheHashOf(src, entry, target, flags, macros, nMacros);
     size_t srcLen = strlen(src);
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (size_t i = 0; i < srcLen; i++) { h ^= (uint8_t)src[i]; h *= 0x100000001b3ULL; }
-    for (const char* p = entry; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
-    for (const char* p = target; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
-    if (flags) {
-        char fb[16];
-        snprintf(fb, sizeof(fb), "|f%08x", flags);
-        for (const char* p = fb; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
-    }
-    for (size_t i = 0; i < nMacros && macros; i++) {
-        for (const char* p = macros[i].name.c_str(); *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
-        h ^= (uint8_t)'='; h *= 0x100000001b3ULL;
-        for (const char* p = macros[i].def.c_str(); *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ULL; }
-        h ^= (uint8_t)';'; h *= 0x100000001b3ULL;
-    }
 
     // (#2349) 编译+落盘全程无锁: ①快查磁盘cache(另一实例/线程可能已编好
     // 同款落盘→直接用; gen搬运模式除外——命中仍需落盘显式目录); ②miss则
