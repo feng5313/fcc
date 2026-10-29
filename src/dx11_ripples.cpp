@@ -1850,9 +1850,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 1.0f) damp = 1.0f;
-    // (#2511) 低档衰减曲线与高档逐参数一致 (风主令: 每个水波渲染效果与
-    // 原有完全一致) — 无任何强制 damp/淡出覆盖。波的寿命由波池窗口
-    // kLowPoolWindow(≥自然不可见期) 管理, 出池时已低于渲染可见阈值。
+    // (#2511 风主令) 低特效: 衰减速度参数 vfxD < 1.0 时实际按 1.0 用 —
+    // vfxD→damp 映射(main_dx11): x≤0.6 线性 1.0→0.995, 0.6~1.5 线性
+    // 0.995→0.92 → vfxD=1.0 ↔ damp=0.96167, 即低档 damp 上限钳到 0.96167
+    // (hd=0.972, 最强波折射可见期 ~3.9s < 池窗口 5s, 无跳变保持);
+    // vfxD=0(永不衰减)在低档同样落此曲线 = 波寿命有界, 配合池配额控成本
+    if (s_lowMode && damp > 0.96167f) damp = 0.96167f;
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
     // 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
     // 静止/亚像素抖动不空转 GPU; 任何可感知移动立即整段触发 → 连续无缝
