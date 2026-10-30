@@ -4061,6 +4061,9 @@ const char* const kDxCsRel[] = {
     "hlsl/particle/cs_bb_sort.hlsl",
     "hlsl/particle/cs_fill_sentinel.hlsl",
     "hlsl/particle/cs_physics.hlsl",
+    // #2515: 查看器/GPU蒙皮姿态CS入预编清单 — 曾缺席致首跑必走主线程懒编译,
+    // 被#2228闸门拒绝后 csSkinTried 一次性标志=本进程永久无蒙皮(骨骼动画消失)
+    "hlsl/particle/cs_skin_pose.hlsl",
 };
 constexpr int kDxCsCount = (int)(sizeof(kDxCsRel) / sizeof(kDxCsRel[0]));
 
@@ -4388,6 +4391,10 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (rel == "hlsl/particle/cs_bb_sort.hlsl") sw(gpu_->csBbSort);
             else if (rel == "hlsl/particle/cs_fill_sentinel.hlsl") sw(gpu_->csFillSentinel);
             else if (rel == "hlsl/particle/cs_physics.hlsl") sw(gpu_->csPhysics);
+            // #2515: cs_skin_pose 挂槽 — dispatchGpuSkin 首编在主线程被#2228
+            // 闸门拒绝(cache miss)时, 热重载线程编译产物经此换装恢复, 不再
+            // "无换装槽位丢弃"致本进程永久无蒙皮(查看器骨骼动画消失根因)
+            else if (rel == "hlsl/particle/cs_skin_pose.hlsl") sw(gpu_->csSkin);
             else bound = false;
         } else if (adopt_.n.items[i].kind == ReloadProgs::kVs) {
             ID3D11VertexShader* s = (ID3D11VertexShader*)o;

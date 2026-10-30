@@ -1271,7 +1271,9 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  vColor=float4(hsl2rgb(glMod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
 }
 // 查看器纯色材质：extra2.w>0.5 时 extra2.z 是 RGB8。反照率走 vColor，vAtlasColor=2。
-if (type == 17u && pdF(base + 27) > 0.5) {
+// #2515: 静态mesh域双判(17泡泡/18自注册模型) — c71530b40加Bubble后 beh17→18
+// 漂移曾漏同步本行, 查看器模型(vColor RGB8直传)失效→灰黑
+if ((type == 17u || type == 18u) && pdF(base + 27) > 0.5) {
     uint ip = (uint)(pdF(base + 26) + 0.5);
     vColor.rgb = float3(float(ip & 255u), float((ip >> 8) & 255u), float((ip >> 16) & 255u)) / 255.0;
     vAtlasColor = 2;

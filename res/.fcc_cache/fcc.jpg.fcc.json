@@ -2069,15 +2069,15 @@
     "emitPosY": 0.5,
     "emitPositionMode": 0,
     "emitRadius": 0.0,
-    "envAmbientCoef": 1.0,
+    "envAmbientCoef": 0.35,
     "fwMaxRandomKinds": 3,
     "fwSfxVolume": 1.0,
     "glowB": 0.9725,
     "glowG": 0.7412,
     "glowR": 0.2196,
-    "lightDirPitch": 0.0,
-    "lightDirRoll": 90.0,
-    "lightDirStr": 0.18,
+    "lightDirPitch": 8.0,
+    "lightDirRoll": 50.0,
+    "lightDirStr": 0.09,
     "normalMapEnabled": false,
     "normalStrength": 0.3,
     "paramAlpha": 1.0,
@@ -2107,8 +2107,8 @@
     "vfxF": 0.6,
     "viewAngle": 0.5
   },
-  "rotation": 90,
-  "ts": 1793295556,
+  "rotation": 0,
+  "ts": 1793314939,
   "undo": [
     {
       "curves": [
