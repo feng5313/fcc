@@ -195,8 +195,8 @@ static const char* kPSCopy() { return shaderMgr::getSource("hlsl/ripples/ps_copy
 static const char* kPSWind() { return shaderMgr::getSource("hlsl/ripples/ps_wind.hlsl", "ripples"); }
 // #2514 低特效环带批处理双 PS — 源码见 res/shaders/hlsl/ripples/{ps_update,ps_drop}_batch.hlsl
 // (单 quad 全幅 + PS 槽循环判定, 复用 vs_top_left 无需专用 VS/顶点流)
-static const char* kPSUpdateBatch() { return shaderMgr::getSource("hlsl/ripples/ps_update_batch.hlsl", "ripples"); }
-static const char* kPSDropBatch()   { return shaderMgr::getSource("hlsl/ripples/ps_drop_batch.hlsl", "ripples"); }
+static const char* kVSRing()       { return shaderMgr::getSource("hlsl/ripples/vs_ring.hlsl", "ripples"); }
+static const char* kPSDropBatch()  { return shaderMgr::getSource("hlsl/ripples/ps_drop_batch.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
@@ -246,12 +246,12 @@ static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
 static_assert(offsetof(CBRender, windDir) == 96, "windDir @96");
 
-// ── #2514 低特效环带批处理 CB 布局 (镜像 hlsl; 各字段语义见对应 *_batch.hlsl) ──
+// ── #2514 低特效环形波带 CB 布局 (镜像 hlsl/vs_ring.hlsl CBRing; b1) ──
 struct CBWaveBatch {
-    float resF;          // 高度场边长 (texel) — 环带判定 texel 单位
-    float waveCount;     // 活跃槽数 (批处理 draw 顶点数 = waveCount×4)
+    float resF;          // 高度场边长 (texel) — 环带半径 texel 单位
+    float waveCount;     // 活跃波数 (draw 顶点数 = waveCount×100)
     float pad0[2];
-    struct Slot { float centerUV[2]; float rOuterTexel2; float rInnerTexel2; } waves[32];  // z/w=半径平方(PS判定无sqrt)
+    struct Slot { float centerUV[2]; float rInTexel; float rOutTexel; } waves[32];  // z/w=线性半径(VS几何直用)
 };
 static_assert(sizeof(CBWaveBatch) == 528, "CBWaveBatch = 头16B + 32×16B");
 static_assert(offsetof(CBWaveBatch, waves) == 16, "waves @16");
@@ -493,18 +493,18 @@ static void lowEvictOldestEnv(bool sndWant = false) {
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
 
-// ── #2514 低特效环带批处理资源 (可选加速: 未就绪=各pass回退原全幅路径字节等效) ──
-// 门条件: s_lowMode && !ocean(CLAMP无回卷,槽内判定自洽) && s_batchResOk.
-// 单 quad 全幅 (vs_top_left) + PS 槽循环判定 early-out — 多 quad 互相覆盖
-// (后画 early-out 抹掉先画 stencil) 与 scissor 局部写 (ping-pong 拼接 #2511)
-// 均为错误形态; 单 draw 单 quad 全输出 = 协议与全幅路径一致。环带外省
-// 8-tap 邻域采样+ALU, 基础读/写等量。
-ID3D11PixelShader* s_psUpdateBatch = nullptr;
+// ── #2514 低特效加速资源 (可选: 未就绪=各pass回退原路径) ──
+// 环形波带路径: vs_ring 程序化 48段环带strip (无VB) + PS 复用 ps_update —
+// 光栅器只对每波环带内像素产生 PS 调用 = "环形=像素更新范围本身"。
+// 多波环带重叠区传播幂等 (同一 read SRV 确定性函数重复写同值 = 冗余无害),
+// 跨缝=视口几何裁剪 (无需 wrap 判定); PS 侧无"域外写回" = 无 quad 间覆盖。
+// drop 批合并: 单 quad 全幅 + 32槽 SDF 判定 (与逐 drop 路径字节等效)。
+ID3D11VertexShader* s_vsRing = nullptr;
 ID3D11PixelShader* s_psDropBatch = nullptr;
-ID3D11Buffer* s_cbWaveBatch = nullptr;   // b1 (update batch, Dynamic 528B)
+ID3D11Buffer* s_cbWaveBatch = nullptr;   // vs_ring b1 (环带参数, Dynamic 528B)
 ID3D11Buffer* s_cbDropBatch = nullptr;   // b0 (drop batch, Dynamic 1024B)
 ID3D11Buffer* s_cbFlags = nullptr;       // b1 (drop batch: dropCount, Dynamic 16B)
-bool s_batchResOk = false;               // 批处理资源齐备 (adoptShaders 末评估)
+bool s_batchResOk = false;               // 加速资源齐备 (adoptShaders 末评估)
 // psDrop CPU 镜像 (执行帧 updateSim 前 flush 单 quad; 注入顺序=槽顺序 —
 // 叠加数学可交换, ps_drop_batch.hlsl 逐槽判定, 与 swap 链 ≤1 pass 差视觉无感)
 CBDropBatch s_batchDropsCpu;
@@ -514,27 +514,14 @@ static constexpr int kLowVisSteps = 264;   // 折射可见期步数标定 #2511 
 // max(0, rOuter − ws×此值) = 环带内边界; 年轻波 rInner=0 → 与全幅路径字节等效
 static bool batchGateCommon() {
     if (!s_lowMode || !s_batchResOk || weather::params().oceanEnabled) return false;
-    // (#2511 同根) 入档宽限期: 高档遗留场不在池内 — 批处理只扫池 → 遗留波
+    // (#2511 同根) 入档宽限期: 高档遗留场不在池内 — 环形只扫池 → 遗留波
     // 出生即冻结跳变; 宽限内走原全幅路径 (遗留场沿 hd 曲线自然衰减)
     if (s_lowEnterT > 0.0 && (platformGetTime() - s_lowEnterT) < kLowPoolWindow)
         return false;
     return true;
 }
-// (#2514) drop 批合并门 — 低档默认启用 (每落点1全幅pass → 每帧≤1 pass,
-// 雨场景 3落点/帧 省约 2/3 drop pass; 逐槽 SDF 与逐 drop 路径字节等效)
+// (#2514) 低档加速门 — 环形波带(updateSim) 与 drop 批合并 共用
 static bool batchDropGate() { return batchGateCommon(); }
-// (#2514) psUpdate 批处理门 — 全屏 invocation+槽循环环带判定 vs scissor
-// union AABB 的优劣未实测裁决, 保留 env 开关 (FCC_RIPPLE_BATCH 默认0=禁用)
-static bool batchSimGate() {
-    // FCC_RIPPLE_BATCH: 默认0=禁用(发布安全带); >0=启用
-    static int s_batchEnv = -1;
-    if (s_batchEnv < 0) {
-        s_batchEnv = 0;
-        const char* e = getenv("FCC_RIPPLE_BATCH");
-        if (e && e[0]) s_batchEnv = atoi(e) > 0 ? 1 : 0;
-    }
-    return s_batchEnv > 0 && batchGateCommon();
-}
 
 // ── 风生微波状态 ──
 double s_windLastTime = 0.0;  // 上帧时间 (dt 用于相位积分)
@@ -571,7 +558,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_psWind);   // #2419 风微波烘焙
     SAFE_RELEASE(s_vs);
     // #2514 批处理双 PS+附属 CB (热重载后由 adoptShaders 从新 blob 重建)
-    SAFE_RELEASE(s_psUpdateBatch);
+    SAFE_RELEASE(s_vsRing);
     SAFE_RELEASE(s_psDropBatch);
     SAFE_RELEASE(s_cbWaveBatch);
     SAFE_RELEASE(s_cbDropBatch);
@@ -602,8 +589,9 @@ int precompileShadersImpl() {
         {"hlsl/ripples/ps_copy.hlsl", "ps_5_0"},
         // (#2419) ps_wind=风微波烘焙 — 六件套之一
         {"hlsl/ripples/ps_wind.hlsl", "ps_5_0"},
-        // (#2514) 低特效环带批处理双 PS — 可选加速资源 (缺失=回退原路径)
-        {"hlsl/ripples/ps_update_batch.hlsl", "ps_5_0"},
+        // (#2514) 低特效加速 — 可选资源 (缺失=回退原路径):
+        // vs_ring=环形波带VS(PS复用ps_update); ps_drop_batch=批注入合并
+        {"hlsl/ripples/vs_ring.hlsl", "vs_5_0"},
         {"hlsl/ripples/ps_drop_batch.hlsl", "ps_5_0"},
     };
     std::vector<Dx11ShTask> tasks;
@@ -1003,7 +991,7 @@ static void mapCB(ID3D11Buffer* cb, const void* data, size_t n) {
 // → 完整更新一次 (stencil/高斯与槽无关, 只算一次 = 原路径字节等效); 并集外
 // → 基础采样原值写回 (省8-tap邻域采样+ALU)。单 draw 单 quad 全输出 = 无
 // quad 间覆盖、ping-pong 协议与全幅路径一致 (#2511 拼接伪影根因排除)。
-// cb0/cb1 = 批 CB (调用方先 mapCB)。ps = psUpdateBatch / psDropBatch。
+// cb0/cb1 = 批 CB (调用方先 mapCB)。ps = psDropBatch (单quad全幅)。
 void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRead,
                    ID3D11PixelShader* ps, ID3D11Buffer* cb0, ID3D11Buffer* cb1) {
     if (!s_vs || !ps || !cb0 || !cb1) return;
@@ -1037,40 +1025,67 @@ void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRea
         }
     }
 }
-// 扫描活跃池槽 (驱逐已执行 — lowWaveUnion/入帧前) → 填 CBWaveBatch 全布局;
-// 返回填充槽数 (=PS 循环上界). rOuter = 注入σ+波速×age×60 (与 lowWaveUnion
-// 同式); rInner = max(0, rOuter − s_waveSpeed×kLowVisSteps) — kLowVisSteps=264
-// 风主标定最强链可见期保守上界 (#2511), 年轻波 rInner=0 → 环带=全圆盘
-// = ps_update.hlsl 字节等效; 老龄波芯 = 可见阈值以下区, 原值写回无视觉差.
-// 槽 z/w 存半径平方 (PS 判定无 sqrt).
-static int lowBatchFill(CBWaveBatch& wb) {
+// 扫描活跃池槽 (过期驱逐已由 lowWaveUnion/准入路径执行) → 填 CBWaveBatch
+// (线性半径); 返回填充波数 (=draw 顶点数/100)。
+// rOut = 注入σ + ws×age×60 + margin (本执行帧全部子步的波前推进余量:
+// kMaxSteps(3)×ceil(ws) texel + stencil 邻域 + 2);
+// rIn  = max(0, rOut − ws×kLowVisSteps) − margin (波尾同步外移余量) —
+// kLowVisSteps=264 风主标定最强链可见期保守上界 (#2511); 年轻波 rIn=0
+// → 环带=全圆盘 = 与全幅路径等效; 老龄波芯 = 可见阈值以下区。
+// 波圆跨内容域边界: vs_ring 顶点出界被视口裁剪 (几何天然支持, 无需
+// wrap 判定/跨缝特判 — 界内环带照常传播)。
+static int lowRingFill(CBWaveBatch& wb) {
     const double nowW = platformGetTime();
     if (s_lowPoolN <= 0) return 0;
     wb.resF = (float)s_res;
     wb.waveCount = (float)s_lowPoolN;
+    const float margin =
+        2.0f + 3.0f * ceilf((std::min)(s_waveSpeed, 8.0f));
+    int n = 0;
     for (int i = 0; i < s_lowPoolN && i < 32; i++) {
         const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 32];
+        if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
         double age = nowW - w.t;
         if (age < 0.0) age = 0.0;
-        float* slot = reinterpret_cast<float*>(&wb.waves[i]);   // [cu,cv,rOuter²,rInner²]
+        float* slot = reinterpret_cast<float*>(&wb.waves[n]);   // [cu,cv,rIn,rOut]
         slot[0] = w.hu; slot[1] = w.hv;
-        float rOuter = w.r0 + s_waveSpeed * (float)age * (float)kSimHz;
-        float rInner = rOuter - s_waveSpeed * (float)kLowVisSteps;
-        if (rInner < 0.0f) rInner = 0.0f;
-        // 波圆跨内容域边界 (低特效非海洋=CLAMP, 环带欧氏判定无 wrap 语义) →
-        // 缝对侧像素被误判 miss=冻结 → 缝两侧不连续(垂直线) — 该槽恒命中
-        // (=原路径 lowWaveUnion "跨缝→全屏" 保守语义的批处理等价)
-        const float rOuterUV = rOuter / (float)s_res;
-        if (w.hu - rOuterUV < 0.0f || w.hu + rOuterUV > 1.0f ||
-            w.hv - rOuterUV < 0.0f || w.hv + rOuterUV > 1.0f) {
-            slot[2] = 1e12f;   // rOuter² 巨值 → 全像素命中该槽
-            slot[3] = 0.0f;
-        } else {
-            slot[2] = rOuter * rOuter;
-            slot[3] = rInner * rInner;
-        }
+        float rOut = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + margin;
+        float rIn = rOut - s_waveSpeed * (float)kLowVisSteps - margin;
+        if (rIn < 0.0f) rIn = 0.0f;
+        slot[2] = rIn;
+        slot[3] = rOut;
+        n++;
     }
-    return s_lowPoolN;
+    wb.waveCount = (float)n;
+    return n;
+}
+// 环形波带 draw — vs_ring 程序化环带 strip (无 VB/IA; 每波100顶点=48段×2
+// +4退化桥), PS 复用 ps_update (8-tap 传播)。调用方先 mapCB(s_cb)+mapCB
+// (s_cbWaveBatch)。多波重叠区传播幂等 (同一 read SRV 确定性函数)。
+static void drawRingStrips(ID3D11RenderTargetView* rtv,
+                           ID3D11ShaderResourceView* srvRead, int waveCount) {
+    if (!s_vsRing || !s_psUpdate || !s_cb || !s_cbWaveBatch) return;
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)s_res; vp.Height = (float)s_res; vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    D3D11_RECT full = { 0, 0, (LONG)s_res, (LONG)s_res };
+    g_dx11.context->RSSetScissorRects(1, &full);
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+    g_dx11.context->RSSetState(s_rs);
+    g_dx11.context->IASetInputLayout(nullptr);   // vs_ring 无输入元素 (SV_VertexID)
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(s_vsRing, nullptr, 0);
+    g_dx11.context->PSSetShader(s_psUpdate, nullptr, 0);
+    g_dx11.context->PSSetSamplers(0, 1, &s_samp);   // CLAMP (门已排除海洋/WRAP)
+    g_dx11.context->VSSetConstantBuffers(1, 1, &s_cbWaveBatch);   // vs_ring b1
+    ID3D11Buffer* cbs[2] = { s_cb, s_cbWaveBatch };
+    g_dx11.context->PSSetConstantBuffers(0, 2, cbs);
+    g_dx11.context->PSSetShaderResources(0, 1, &srvRead);
+    g_dx11.context->Draw(100 * waveCount, 0);
+    ID3D11ShaderResourceView* nullSrv[4] = {};
+    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);   // 解绑 (drawQuadTo 同款)
 }
 // 批注入 flush — 单 quad 汇总本执行帧全部落点 (逐槽判定叠加数学可交换, 与
 // 逐注入 swap 链等价 ≤1 pass); 调用点 = 执行帧第一次 updateSim 之前 (保持
@@ -1406,17 +1421,16 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
     // 持续雨滴下各配置均能收敛到稳态, 动态波纹传播期衰减 <15% 视觉无感。
     // 子步模式由调用方传入 pow(hd, 1/n) 补偿值, 保证与速度阻尼同策略等量耗散。
     cb.heightDamp = heightDamp > 0.0f ? heightDamp : dampToHeightDamp(damp);
-    // #2514 低特效批处理分支: 单 draw 覆盖活跃槽环带 (粒度=每波可预知区域,
-    // 环带外 PS early-out); 无活跃槽 = 无需更新直接返回 (与 lowSimSkip 同语义;
-    // scissor 参数停用 — 批处理全幅 draw, 局部 scissor 破坏写协议 #2511)
-    if (batchSimGate()) {
+    // #2514 低特效环形波带分支: 每波一条环带 strip 直接光栅化 (环形=像素
+    // 更新范围本身, 光栅器只对环带内像素产生 PS — 无 bb/圆盘粗粒度);
+    // 无活跃波 = 无需更新直接返回 (与 lowSimSkip 同语义; scissor 参数停用)
+    if (batchDropGate()) {
         CBWaveBatch wb = {};
-        int n = lowBatchFill(wb);
+        int n = lowRingFill(wb);
         if (n <= 0) return;
-        mapCB(s_cb, &cb, sizeof(cb));             // b0 = CBUpdate 布局 (共享 s_cb)
-        mapCB(s_cbWaveBatch, &wb, sizeof(wb));    // b1 = 环带槽数组
-        batchDrawQuad(s_heightRtv[s_write], s_heightSrv[s_read], s_psUpdateBatch,
-                      s_cb, s_cbWaveBatch);
+        mapCB(s_cb, &cb, sizeof(cb));             // b0 = CBUpdate (PS 传播)
+        mapCB(s_cbWaveBatch, &wb, sizeof(wb));    // b1 = 环带参数 (vs_ring)
+        drawRingStrips(s_heightRtv[s_write], s_heightSrv[s_read], n);
         std::swap(s_write, s_read);
         return;
     }
@@ -1618,7 +1632,7 @@ void ShaderBuild::release() {
     if (psCopy) psCopy->Release();
     if (psWind) psWind->Release();
     if (psDropBatch) psDropBatch->Release();     // #2514
-    if (psUpdateBatch) psUpdateBatch->Release(); // #2514
+    if (vsRing) vsRing->Release(); // #2514
     *this = ShaderBuild{};
 }
 
@@ -1629,14 +1643,14 @@ void ShaderBuild::release() {
 bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, dropSrc, updSrc, renSrc, copySrc, windSrc;
-    std::string updBatchSrc, dropBatchSrc;   // #2514 批处理双 PS
+    std::string vsRingSrc, dropBatchSrc;   // #2514 环形波带VS + 批注入PS
     if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop.hlsl", "ripples", dropSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_update.hlsl", "ripples", updSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_render.hlsl", "ripples", renSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_copy.hlsl", "ripples", copySrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_wind.hlsl", "ripples", windSrc) ||
-        !shaderMgr::getSourceCopy("hlsl/ripples/ps_update_batch.hlsl", "ripples", updBatchSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/ripples/vs_ring.hlsl", "ripples", vsRingSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop_batch.hlsl", "ripples", dropBatchSrc)) {
         dbgPrint("[ripples] 热重载bg: shader 源文件缺失\n");
         return false;
@@ -1654,8 +1668,8 @@ bool compileShadersBg(ShaderBuild& b) {
     tasks[4].entry = "main"; tasks[4].target = "ps_5_0";
     tasks[5].src = std::move(windSrc);
     tasks[5].entry = "main"; tasks[5].target = "ps_5_0";
-    tasks[6].src = std::move(updBatchSrc);
-    tasks[6].entry = "main"; tasks[6].target = "ps_5_0";
+    tasks[6].src = std::move(vsRingSrc);
+    tasks[6].entry = "main"; tasks[6].target = "vs_5_0";
     tasks[7].src = std::move(dropBatchSrc);
     tasks[7].entry = "main"; tasks[7].target = "ps_5_0";
     std::vector<Dx11ShTask> tv(tasks, tasks + 8);
@@ -1672,8 +1686,8 @@ bool compileShadersBg(ShaderBuild& b) {
     b.psRender = blobs[3];
     b.psCopy = blobs[4];
     b.psWind = blobs[5];
-    // #2514 批处理双 PS (可选加速: adoptShaders 单独 Create*, 失败仅降级)
-    b.psUpdateBatch = blobs[6];
+    // #2514 环形波带VS + 批注入PS (可选加速: adoptShaders 单独 Create*, 失败仅降级)
+    b.vsRing = blobs[6];
     b.psDropBatch = blobs[7];
     return true;
 }
@@ -1734,12 +1748,12 @@ void adoptShaders(ShaderBuild& b) {
     SAFE_RELEASE(s_psWind);
     s_vs = vs; s_psDrop = psDrop; s_psUpdate = psUpdate;
     s_psRender = psRender; s_psCopy = psCopy; s_psWind = psWind;
-    // #2514 批处理双 PS Create* + 批 CB (可选加速: 任一缺失 = s_batchResOk
-    // false → 各pass回退原全幅路径字节等效; Create*归主线程#2217铁律;
-    // 单 quad 复用 s_vs(vs_top_left), 无需专用 VS/顶点流/InputLayout)
-    if (b.psUpdateBatch && !s_psUpdateBatch)
-        g_dx11.device->CreatePixelShader(b.psUpdateBatch->GetBufferPointer(),
-            b.psUpdateBatch->GetBufferSize(), nullptr, &s_psUpdateBatch);
+    // #2514 环形波带 VS + 批注入 PS Create* + 批 CB (可选加速: 任一缺失 =
+    // s_batchResOk false → 各pass回退原全幅路径字节等效; Create*归主线程
+    // #2217铁律; vs_ring 无 VB/IA — SV_VertexID 程序化)
+    if (b.vsRing && !s_vsRing)
+        g_dx11.device->CreateVertexShader(b.vsRing->GetBufferPointer(),
+            b.vsRing->GetBufferSize(), nullptr, &s_vsRing);
     if (b.psDropBatch && !s_psDropBatch)
         g_dx11.device->CreatePixelShader(b.psDropBatch->GetBufferPointer(),
             b.psDropBatch->GetBufferSize(), nullptr, &s_psDropBatch);
@@ -1761,7 +1775,7 @@ void adoptShaders(ShaderBuild& b) {
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         g_dx11.device->CreateBuffer(&d, nullptr, &s_cbFlags);
     }
-    s_batchResOk = s_psUpdateBatch && s_psDropBatch && s_cbWaveBatch &&
+    s_batchResOk = s_vsRing && s_psDropBatch && s_cbWaveBatch &&
                    s_cbDropBatch && s_cbFlags;
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();

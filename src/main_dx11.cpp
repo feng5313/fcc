@@ -6661,6 +6661,7 @@ int main(int argc, char** argv) {
                 {
                     float effTurb = g_config.windEnabled ? g_config.windTurbulence
                                                          : 0.0f;  // 全局湍流 + 微波脉动贡献
+                    bool hasSteadyDir = false;  // 恒定风已设风向 (声浪块判定)
                     // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
                     float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
                     if (brScale > 1.0f) brScale = 1.0f;
@@ -6680,9 +6681,54 @@ int main(int argc, char** argv) {
                             // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
                             rp.windDirX = bx / bMag;
                             rp.windDirY = -bz / bMag;
+                            hasSteadyDir = true;
                             rp.windAmp = 0.9f * ampN;
                             // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
                             effTurb = (std::max)(effTurb, 0.35f * ampN);
+                        }
+                    }
+                    // 声浪→微波涌动 (#2518R4 恢复, 修中高档单调): 音乐声浪包络
+                    // 调制全水面微波幅度+波浪推进加速(gustAmp) — 中高档水面
+                    // 涌动感来源; R3 全剔除后仅剩恒定风静态幅值=水面死寂
+                    // (风主 2026-10-30 报告"和低特效一样单调")。防抖三原则:
+                    // ①包络低通 τ=0.8s (节拍级 0.5~2Hz 波动→秒级缓涌)
+                    // ②只用幅度调制, 风向不受声浪跳变 (无恒定风时风向低通
+                    // τ=2s 缓随声浪合力向) ③间歇风脉动保持剔除 (风主令:
+                    // 脉动=抖动)。归一同旧版: tanh(力×2.5)×声浪系数档位。
+                    float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
+                    if (awScale > 1.0f) awScale = 1.0f;
+                    rp.gustAmp = 0.0f;
+                    if (awScale > 1e-4f) {
+                        float ax = getDirectWindForceX() + getClothWindForceX();
+                        float az = getDirectWindForceZ() + getClothWindForceZ();
+                        float aMag = sqrtf(ax * ax + az * az);
+                        // 帧率无关包络低通 (τ=0.8s)
+                        double awNow = platformGetTime();
+                        static double s_awEnvT = -1.0;
+                        static float s_awEnv = 0.0f;
+                        float awDt = (s_awEnvT > 0.0) ? (float)(awNow - s_awEnvT) : 0.016f;
+                        s_awEnvT = awNow;
+                        if (awDt < 0.0f || awDt > 0.5f) awDt = 0.016f;
+                        s_awEnv += (aMag - s_awEnv) * (1.0f - expf(-awDt / 0.8f));
+                        float aN = tanhf(s_awEnv * 2.5f) * awScale;   // 0~1 声浪涌动档
+                        if (aN > 1e-4f) {
+                            // 幅度涌动: 声浪满档 +0.30 叠加于恒定风电平 (上限 0.9)
+                            rp.windAmp = (std::min)(rp.windAmp + 0.30f * aN, 0.9f);
+                            // 波浪推进加速+区域增强 (shader: amp×(1+gust×0.5)+相位加速)
+                            rp.gustAmp = 1.2f * aN;
+                            effTurb = (std::max)(effTurb, 0.5f * aN);
+                            // 无恒定风时: 风向 τ=2s 低通缓随声浪合力向
+                            if (!hasSteadyDir && aMag > 1e-7f) {
+                                static float s_awDirX = 0.0f, s_awDirZ = 1.0f;
+                                float dA = 1.0f - expf(-awDt / 2.0f);
+                                s_awDirX += (ax / aMag - s_awDirX) * dA;
+                                s_awDirZ += (az / aMag - s_awDirZ) * dA;
+                                float dLen = sqrtf(s_awDirX * s_awDirX + s_awDirZ * s_awDirZ);
+                                if (dLen > 1e-6f) {
+                                    rp.windDirX = s_awDirX / dLen;
+                                    rp.windDirY = -s_awDirZ / dLen;
+                                }
+                            }
                         }
                     }
                     if (effTurb > 2.0f) effTurb = 2.0f;
