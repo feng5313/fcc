@@ -952,6 +952,8 @@ void ParticleSystem::shutdown() {
     // #2217: init pending blob残留清理(早退路径也须清, 防泄漏)
     pendingAdoptInit_.release();
     pendingInitReady_.store(false, std::memory_order_relaxed);
+    // (#2517) WARP后台Create线程先回收(join) — 线程持adopt_引用, 必须先join
+    adoptBgJoin();
     // #2233: adopt分帧半成品清理(此刻adopt_必inactive — pending未就绪时
     // 主线程无从begin; 就绪后init线程不再shutdown; 析构时主线程已停)
     if (adopt_.active) {
@@ -1801,6 +1803,12 @@ int ParticleSystem::snapshotBatch(const std::vector<float>& items,
         e.items = items;
         e.clearTypes = clearTypes;
         luaSpawnPending_.insert(luaSpawnPending_.begin(), std::move(e));
+        // (#2517诊断) 查看器批次入队追踪 — 初始批丢失(win10特有)定位
+        dbgPrint("[spawnDiag] snapshotBatch type=%d count=%d queue=%d csReady=%d\n",
+                 clearTypes.empty() ? -1 : clearTypes[0],
+                 (int)(items.size() / kItemFloats),
+                 (int)luaSpawnPending_.size(),
+                 (gpu_->csLuaSpawn && gpu_->luaSpawnStage.buf) ? 1 : 0);
     }
     return (int)(items.size() / kItemFloats);
 }
@@ -2955,11 +2963,19 @@ void ParticleSystem::update(float dt) {
         }
         const std::vector<float>& batch = entry.items;
         if (!batch.empty() && (!gpu_->csLuaSpawn || !gpu_->luaSpawnStage.buf)) {
+            // (#2517诊断) CS未就绪回插 — 观察回插是否发生后丢失
+            dbgPrint("[spawnDiag] Pass0b 回插 cs=%p stage=%p type=%d count=%d\n",
+                     (void*)gpu_->csLuaSpawn, (void*)gpu_->luaSpawnStage.buf,
+                     entry.clearTypes.empty() ? -1 : entry.clearTypes[0],
+                     (int)(batch.size() / 20));
             std::lock_guard<std::mutex> lk(luaSpawnMtx_);
             luaSpawnPending_.insert(luaSpawnPending_.begin(), std::move(entry));
         } else if (!batch.empty() && gpu_->csLuaSpawn && gpu_->luaSpawnStage.buf) {
             int cnt = (int)(batch.size() / 20);
             if (cnt > 2048) cnt = 2048;
+            // (#2517诊断) 批次实际dispatch — 与snapshotBatch成对核销
+            dbgPrint("[spawnDiag] Pass0b dispatch type=%d count=%d\n",
+                     entry.clearTypes.empty() ? -1 : entry.clearTypes[0], cnt);
             // 真GPU铁律: partial box写静默丢弃 → hdr+batch合并整buffer单写
             // (CS按count门控读取, 尾部陈旧数据无害)
             static std::vector<uint8_t> spawnStageFull(16 + 2048 * 80, 0);
@@ -4305,6 +4321,7 @@ static constexpr int kAdoptCreatePerFrame = 3;    // #2233 启动init路径每�
 
 // 校验通过的产物入列(上轮未完成半成品丢弃自清) — 所有权转移(源归零)
 void ParticleSystem::adoptBegin(ReloadProgs&& n) {
+    adoptBgJoin();   // (#2517) 上轮bg Create若在飞, 先join再动adopt_
     if (adopt_.active) {
         for (auto* p : adopt_.created) if (p) p->Release();
         adopt_.n.release();
@@ -4315,6 +4332,14 @@ void ParticleSystem::adoptBegin(ReloadProgs&& n) {
     adopt_.created.assign(adopt_.n.items.size(), nullptr);
     adopt_.done = 0;
     adopt_.active = true;
+}
+
+// (#2517) WARP后台Create收尾: join线程+复位标志(幂等, owner线程)
+void ParticleSystem::adoptBgJoin() {
+    if (adoptBgLive_) {
+        if (adoptBgThread_.joinable()) adoptBgThread_.join();
+        adoptBgLive_ = false;
+    }
 }
 
 // Create失败/中途回收: 半成品自清, 保留旧shader + 错误上报
@@ -4329,33 +4354,81 @@ void ParticleSystem::adoptAbortCreate() {
 
 // 推进≤budget个Create。返回true=全部完成且Phase2换装已执行(或本就无
 // active); false=进行中/失败放弃(内部已上报, 调用方本帧跳过粒子dispatch)。
+// (#2517) WARP软件适配器: Create阶段(DXBC→WARP内部软表示JIT, 单个秒级)
+// 挪后台线程全量执行, 主线程零阻塞轮询 — 分帧限额(真GPU~11ms/个)对WARP
+// 无意义(3个/帧×秒级=每帧长卡)。budget=INT_MAX(gen暖机同步语义)保持同步。
 bool ParticleSystem::adoptStep(int budget) {
     if (!adopt_.active) return true;
     if (!gpu_ || !g_dx11.device) {   // 中途回收(极端) — 半成品自清
+        adoptBgJoin();
         adoptAbortCreate();
         return false;
     }
     const int total = (int)adopt_.n.items.size();
-    while (adopt_.done < total && budget-- > 0) {
-        const int d = adopt_.done++;
-        ID3DBlob* b = adopt_.n.items[d].blob;
-        if (!b) continue;   // 防御(adoptReloadProgs已校验非空)
-        HRESULT hr;
-        if (adopt_.n.items[d].kind == ReloadProgs::kCs)
-            hr = g_dx11.device->CreateComputeShader(
-                b->GetBufferPointer(), b->GetBufferSize(), nullptr,
-                (ID3D11ComputeShader**)&adopt_.created[d]);
-        else if (adopt_.n.items[d].kind == ReloadProgs::kVs)
-            hr = g_dx11.device->CreateVertexShader(
-                b->GetBufferPointer(), b->GetBufferSize(), nullptr,
-                (ID3D11VertexShader**)&adopt_.created[d]);
-        else
-            hr = g_dx11.device->CreatePixelShader(
-                b->GetBufferPointer(), b->GetBufferSize(), nullptr,
-                (ID3D11PixelShader**)&adopt_.created[d]);
-        if (FAILED(hr)) {
+    if (adoptBgLive_) {
+        // WARP后台Create在飞: 完成→join+失败判定; 未完→本帧跳过
+        if (!adoptBgDone_.load(std::memory_order_acquire)) return false;
+        adoptBgJoin();
+        if (adoptBgFailed_.load(std::memory_order_relaxed)) {
             adoptAbortCreate();
             return false;
+        }
+    } else if (budget != INT_MAX && dx11IsWarpSoftwareAdapter()) {
+        // WARP分帧路径首见: 全量Create派后台线程
+        adoptBgDone_.store(false, std::memory_order_relaxed);
+        adoptBgFailed_.store(false, std::memory_order_relaxed);
+        adoptBgLive_ = true;
+        AdoptState* st = &adopt_;
+        ID3D11Device* dev = g_dx11.device;
+        adoptBgThread_ = std::thread([this, st, dev]() {
+            const int tot = (int)st->n.items.size();
+            while (st->done < tot) {
+                const int d = st->done++;
+                ID3DBlob* b = st->n.items[d].blob;
+                if (!b) continue;   // 防御(adoptReloadProgs已校验非空)
+                HRESULT hr;
+                if (st->n.items[d].kind == ReloadProgs::kCs)
+                    hr = dev->CreateComputeShader(
+                        b->GetBufferPointer(), b->GetBufferSize(), nullptr,
+                        (ID3D11ComputeShader**)&st->created[d]);
+                else if (st->n.items[d].kind == ReloadProgs::kVs)
+                    hr = dev->CreateVertexShader(
+                        b->GetBufferPointer(), b->GetBufferSize(), nullptr,
+                        (ID3D11VertexShader**)&st->created[d]);
+                else
+                    hr = dev->CreatePixelShader(
+                        b->GetBufferPointer(), b->GetBufferSize(), nullptr,
+                        (ID3D11PixelShader**)&st->created[d]);
+                if (FAILED(hr)) {   // 全有或全无(与同步路径同语义)
+                    this->adoptBgFailed_.store(true, std::memory_order_relaxed);
+                    break;
+                }
+            }
+            adoptBgDone_.store(true, std::memory_order_release);
+        });
+        return false;
+    } else {
+        while (adopt_.done < total && budget-- > 0) {
+            const int d = adopt_.done++;
+            ID3DBlob* b = adopt_.n.items[d].blob;
+            if (!b) continue;   // 防御(adoptReloadProgs已校验非空)
+            HRESULT hr;
+            if (adopt_.n.items[d].kind == ReloadProgs::kCs)
+                hr = g_dx11.device->CreateComputeShader(
+                    b->GetBufferPointer(), b->GetBufferSize(), nullptr,
+                    (ID3D11ComputeShader**)&adopt_.created[d]);
+            else if (adopt_.n.items[d].kind == ReloadProgs::kVs)
+                hr = g_dx11.device->CreateVertexShader(
+                    b->GetBufferPointer(), b->GetBufferSize(), nullptr,
+                    (ID3D11VertexShader**)&adopt_.created[d]);
+            else
+                hr = g_dx11.device->CreatePixelShader(
+                    b->GetBufferPointer(), b->GetBufferSize(), nullptr,
+                    (ID3D11PixelShader**)&adopt_.created[d]);
+            if (FAILED(hr)) {
+                adoptAbortCreate();
+                return false;
+            }
         }
     }
     if (adopt_.done < total) return false;
@@ -4636,6 +4709,9 @@ bool ParticleSystem::ensureAdoptInitProgs() {
     }
     if (adopt_.active)
         return adoptStep(kAdoptCreatePerFrame);   // 每帧限额3个Create
+    // (#2517风主令) 出图速度优先: 粒子帧绝不等待任何预热 — 预热线程
+    // 独立device后台付费, 主线程该跑就跑(JIT HIT多少算多少), 图片/UI
+    // 出图路径完全不受影响。
     return gpu_->csPhysics != nullptr;
 }
 
@@ -4700,6 +4776,9 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
     int nThreads = (int)std::min<size_t>(
         tasks.size(),
         std::max<unsigned>(2, std::min<unsigned>(8, hw ? hw - 1 : 3)));
+    // (#2517) WARP: 单线程串行(vCPU配额虚机多线程抢占饿死主线程, 同
+    // dx11CompileShadersParallel处修)
+    if (dx11IsWarpSoftwareAdapter()) nThreads = 1;
     auto worker = [&]() {
         for (;;) {
             size_t i = next.fetch_add(1, std::memory_order_relaxed);

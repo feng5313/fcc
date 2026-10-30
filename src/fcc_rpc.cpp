@@ -39,6 +39,7 @@
 #include "i18n.h"     // app.i18n 翻译查询(trIn)
 #include "log.h"
 #include "dx11_context.h" // (#2281 C2) dx11ShaderCreateGateStats (perf.stats)
+#include "adaptive_quality.h" // (#2517) particle域旁路态门(fastRenderBypass)
 #include "input_handler.h" // ui域 — isKnownUIAction/queueUIAction/
 #include "ui_automation.h" // ui域 — 通用UI自动化(query/input, #2432)
                             // executeUIActionNow(所有模式所有UI功能调用)
@@ -1964,7 +1965,19 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (!strcmp(domain, "env"))  handled = rpcEnv(op, args, out);
         else if (!strcmp(domain, "ui")) handled = rpcUi(op, args, out);
         else if (strcmp(domain, "capture") == 0) handled = rpcCapture(op, args, out);
-        else if (strcmp(domain, "particle") == 0) handled = fccrpc::rpcParticle(op, args, out);
+        else if (!strcmp(domain, "particle")) {
+            // (#2517) 快速渲染旁路态(WARP无档、非3D查看器会话): lua/插件经RPC
+            // 的特效运行类操作统一拒绝 — 与input_handler旁路action禁用契约同源。
+            // 3D查看器自身的粒子装配走C++直调registry API不经此域, 不受影响;
+            // 否则管线一旦被查看器初始化, papers等ambient lua会在"特效:无"档位
+            // 偷偷跑起来(WARP负载+档位契约双违规)。
+            if (aq::fastRenderBypass()) {
+                out["error"] = "particle: fx bypass (fast render mode)";
+                s_buf = out.dump();
+                return s_buf.c_str();
+            }
+            handled = fccrpc::rpcParticle(op, args, out);
+        }
         else if (strcmp(domain, "xgl") == 0) handled = fccrpc::rpcXgl(op, args, out);
         else if (strcmp(domain, "audio") == 0) handled = rpcAudio(op, args, out);
         else if (strcmp(domain, "fbx") == 0) handled = fccrpc::rpcFbx(op, args, out);

@@ -4160,6 +4160,10 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
     int nThreads = (int)std::min<size_t>(
         tasks.size(),
         std::max<unsigned>(2, std::min<unsigned>(8, hw ? hw - 1 : 3)));
+    // (#2517) WARP软件适配器: 强制单线程串行 — vCPU配额虚机上多编译线程
+    // 饱和抢占, 高优先级主线程照样饿死17-24s(win10 VM watchdog实测, 优先
+    // 级调度救不了vCPU层限流)。串行23条×~200ms级≈5s后台慢编, 不卡UI。
+    if (dx11IsWarpSoftwareAdapter()) nThreads = 1;
     // 失败错误本地快照(#2421): 全局 s_lastShaderError 会被并行成功线程
     // 的缓存命中清空(3893) — 失败诊断被竞态吞掉(实测"编译失败: "空错误,
     // toast"(无错误详情)")。首个失败详情join后统一写回, 不动errors计数

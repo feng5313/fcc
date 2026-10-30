@@ -127,6 +127,12 @@ public:
 
   void destroy();
 
+  // (#2517) 改用主渲染设备(g_dx11)代替本模块专用worker设备。
+  // WARP软件适配器上两个device并发会让WARP引擎互锁(实测: worker的drawFrame
+  // 不返回、主线程present被拖死17s+), 故WARP查看器改为"主设备+主线程同步
+  // 渲染"(单线程顺序执行, 零竞争)。调用方必须与主循环同线程。
+  void useMainDevice(bool on = true);
+
 private:
   struct Impl;
   Impl* impl_ = nullptr;

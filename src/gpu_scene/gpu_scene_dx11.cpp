@@ -421,9 +421,13 @@ struct SceneGpu::Impl {
 
   ~Impl() { destroyDx(); }
 
-  // ---- 设备源 (worker模式 — 模块专用设备) ----
-  ID3D11Device* dev() { return svc().dev; }
-  ID3D11DeviceContext* ctx() { return svc().ctx; }
+  // ---- 设备源 (worker模式 — 模块专用设备; mainDev=主设备同步渲染) ----
+  // (#2517) WARP: 双device互锁实测 → 主设备模式由主线程独占使用立即context
+  bool mainDev = false;
+  ID3D11Device* dev() { return mainDev ? g_dx11.device : svc().dev; }
+  ID3D11DeviceContext* ctx() {
+    return mainDev ? g_dx11.context : svc().ctx;
+  }
 
   // ---------------------------------------------------------------- 程序
   bool buildProgram() {
@@ -1161,25 +1165,43 @@ struct SceneGpu::Impl {
                  uint32_t clearColorArgb, int outW, int outH,
                  uint32_t* outPixels, int mode, RenderStats* stats) {
     if (mode == 2) return collectPrevFrame(); // 静态模型兜底收集
-    ID3D11DeviceContext* ctx = svc().ctx;
-    if (!svc().dev || !ctx) return false;
+    ID3D11DeviceContext* ctx = this->ctx();
+    if (!dev() || !ctx) return false;
     auto t0 = std::chrono::steady_clock::now();
+    auto msNow = [&]() {
+      return std::chrono::duration<double, std::milli>(
+                 std::chrono::steady_clock::now() - t0)
+          .count();
+    };
+    // (#2517诊断) WARP下逐阶段耗时 — 定位"离屏渲染把主线程拖住17s"发生在
+    // 编译/资源创建/光栅/回读哪一段(只首个WARP帧打)
+    static std::atomic<int> s_warpDbgFrames{0};
+    const bool warpDbg =
+        dx11IsWarpSoftwareAdapter() && s_warpDbgFrames.fetch_add(1) < 3;
     gsTrace("drawFrame begin %dx%d\n", outW, outH);
-    bool gotFrame = collectPrevFrame(); // 异步路径顺带收集上一帧
+    bool gotFrame = collectPrevFrame();
+    const double mCollect = msNow();
     if ((!vs || !ps) && !buildProgram()) return gotFrame;
+    const double mProg = msNow();
     if (!ensureRt(outW, outH)) return gotFrame;
+    const double mRt = msNow();
     if (!ensureStage(outW, outH)) return gotFrame;
+    const double mStage = msNow();
     if (!ensureStates()) return gotFrame;
+    const double mStates = msNow();
     gsTrace("drawFrame pre-ok, renderCore...\n");
     if (!renderCore(skinTable, matrixCount, cam, p, clearColorArgb, outW, outH))
       return gotFrame;
+    const double mRender = msNow();
 
     // ---- 回读 (staging + 事件查询 = PBO+fence语义) ----
     ctx->CopyResource(stageTex, colorTex);
+    const double mCopy = msNow();
     if (mode == 0) {
       // 同步: 阻塞等GPU完成 → 拷贝 (首帧/缩略图); DX顶→底直拷(GL版翻转后同构)
       gsTrace("drawFrame flush+map...\n");
       ctx->Flush();
+      const double mFlush = msNow();
       D3D11_MAPPED_SUBRESOURCE map{};
       if (SUCCEEDED(ctx->Map(stageTex, 0, D3D11_MAP_READ, 0, &map))) {
         gsTrace("drawFrame map ok, copyRows...\n");
@@ -1189,6 +1211,11 @@ struct SceneGpu::Impl {
         gsTrace("drawFrame unmap ok\n");
         gotFrame = outPixels != nullptr;
       }
+      if (warpDbg)
+        dbgPrint("[gpu_scene] WARP阶段 %dx%d: collect=%.0f prog=%.0f rt=%.0f "
+                 "stage=%.0f states=%.0f render=%.0f copy=%.0f flush=%.0f map=%.0f\n",
+                 outW, outH, mCollect, mProg, mRt, mStage, mStates, mRender,
+                 mCopy, mFlush, msNow());
     } else {
       // 异步: 事件查询挂起, 下次调用收集进 outPixels (旧挂起帧丢弃)
       ctx->End(evQuery);
@@ -1238,6 +1265,11 @@ bool SceneGpu::drawFrame(const float* skinTable, int matrixCount,
   if (!impl_) return false;
   return impl_->drawFrame(skinTable, matrixCount, cam, pbr, clearColorArgb,
                           outW, outH, outPixels, mode, stats);
+}
+
+void SceneGpu::useMainDevice(bool on) {
+  if (!impl_) impl_ = new Impl();
+  impl_->mainDev = on;
 }
 
 void SceneGpu::invalidatePendingReadback() {

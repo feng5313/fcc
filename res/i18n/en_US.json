@@ -1762,7 +1762,6 @@
     "全选###imanall": "Select All",
     "反选###imaninv": "Invert Selection",
     "无动画###imannone": "No Animation",
-    "取消###impcancel": "Cancel",
-    "3D模型查看需要GPU(无GPU环境不支持)": "3D model view requires a GPU (not supported on software rendering)"
+    "取消###impcancel": "Cancel"
   }
 }

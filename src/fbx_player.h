@@ -41,8 +41,8 @@ public:
   void abortLoad();
   bool isLoading() const;
 
-  /// 最近一次加载失败原因(空=无/未失败) — #2517: 无GPU(软件渲染)环境拒绝
-  /// 加载时为可展示的用户提示(i18n已解析); 解析器失败原因同源。unload()清零。
+  /// 最近一次加载失败原因(空=无/未失败) — #2517: 解析器诊断(loadError)透传,
+  /// UI层失败分支据此toast明示原因。unload()清零。
   std::string loadErrorMessage() const;
 
   /// 每帧调用(主线程): 粒子系统就绪后注入模型; 推进自动旋转并重发钉住
@@ -57,6 +57,9 @@ public:
   int getHeight() const;
   bool isAnimated() const;   // 场景含 ≥1 动画剪辑
   bool isLoaded() const;
+  /// (#2517) 本会话是否走 WARP 轻量离屏渲染(gpu_scene PBR)而非粒子管线 —
+  /// 主循环据此跳过粒子系统 kick(粒子链在WARP上首帧要付15s+巨型shader JIT)
+  bool isWarpSceneMode() const;
   void reset();
 
   // ---- 播放控制 (当前剪辑; 暂停时仍可 seek) ----
@@ -186,5 +189,5 @@ bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
                            gpuscene::OrbitCamera cam, bool camAuto,
                            const gpuscene::PbrParams& pbr,
                            uint32_t clearColorArgb, int outW, int outH,
-                           std::vector<uint32_t>& outPixels,
-                           gpuscene::OrbitCamera* camOut = nullptr);
+                            std::vector<uint32_t>& outPixels,
+                            gpuscene::OrbitCamera* camOut = nullptr);
