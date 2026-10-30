@@ -1938,6 +1938,33 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         return true;
     }
+    // (#2517诊断) slot_px — 读槽CPU侧权威像素(atlas页缓冲), 前8像素RGBA
+    // 十六进制快照。定位"槽内容黑"断点: CPU黑=入队数据/构造端, CPU正常
+    // 屏黑=GPU上传链(UpdateSubresource/WARP)。
+    if (!strcmp(op, "slot_px")) {
+        if (!g_particleTextures) {
+            out["error"] = "slot_px: no textures";
+            return true;
+        }
+        int slot = args.value("slot", -1);
+        int w = 0, h = 0, stride = 0;
+        const uint8_t* p =
+            g_particleTextures->getSlotPixels(slot, w, h, stride);
+        if (!p) { out["error"] = "slot_px: no pixels"; return true; }
+        char hex[9 * 8 + 1] = {};
+        int n = std::min(8, w * h);
+        for (int i = 0; i < n; i++) {
+            snprintf(hex + i * 9, 10, "%02X%02X%02X%02X,",
+                     p[(size_t)i * 4], p[(size_t)i * 4 + 1],
+                     p[(size_t)i * 4 + 2], p[(size_t)i * 4 + 3]);
+        }
+        out["slot"] = slot;
+        out["w"] = w;
+        out["h"] = h;
+        out["px"] = hex;
+        out["ok"] = true;
+        return true;
+    }
     // === #1815: 程序化模型 — Lua提交整type的每变体mesh(verts+indices) ===
     if (!strcmp(op, "set_mesh")) {
         // args: {type, variants: [{verts:[x,y,z,u,v,nx,ny,nz ×N], indices:[i0,i1,i2...]}, ...≤16]}

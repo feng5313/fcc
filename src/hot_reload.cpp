@@ -388,7 +388,12 @@ void runBaseSnapshotJob() {
     }
     unsigned v0 = shaderMgr::version();
     // (#2349) base补编同样并行(原串行19条+锁等待=空闲窗口大编译)
-    if (particles::ParticleSystem::buildBaseProgramSet(false, /*parallel=*/true)) {
+    // (#2517) WARP软件适配器例外: 虚机vCPU配额下8编译线程饱和抢占,
+    // 主线程饿死17-24s(win10 VM watchdog实测) — 串行单线程(低优先级
+    // 已由dx11ApplyBgCompilePriority), 23条×~200ms级≈5s后台慢编不卡UI。
+    const bool warpSerial = dx11IsWarpSoftwareAdapter();
+    if (particles::ParticleSystem::buildBaseProgramSet(false,
+                                                       /*parallel=*/!warpSerial)) {
         if (shaderMgr::version() != v0) {
             // 编译期间有新派发(源码可能变了): 不推进快照防混合集, 稍后重试
             armBaseSnapshot(nowSec() + 5.0);

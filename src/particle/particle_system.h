@@ -1959,6 +1959,17 @@ private:
         int done = 0;                             // 已推进Create步
         bool active = false;
     } adopt_;
+    // (#2517) WARP adopt后台Create: WARP软JIT单Create秒级×22个=主线程
+    // 卡死16.6s(win10 VM watchdog实测, 打开GLB卡死半分钟主因)。D3D11
+    // device的Create*Shader为自由线程API(微软规范), #2217并发崩溃是NV
+    // 真GPU驱动bug, WARP(微软参考实现)无此问题 → WARP设备上Create挪
+    // 后台线程全量执行, 主线程轮询完成(acquire序)后做Phase2换装(指针
+    // swap零成本)。启动/join/Phase2均owner线程独占。
+    std::thread adoptBgThread_;
+    std::atomic<bool> adoptBgDone_{false};
+    std::atomic<bool> adoptBgFailed_{false};
+    bool adoptBgLive_ = false;                    // owner线程独占读写
+    void adoptBgJoin();                           // join+复位(幂等, owner线程)
     void adoptBegin(ReloadProgs&& n);  // 校验后产物入列(丢弃旧半成品)
     bool adoptStep(int budget);        // 推≤budget个Create; true=换装完成
     void adoptFinishPhase2();          // 全Create后指针换装+收尾

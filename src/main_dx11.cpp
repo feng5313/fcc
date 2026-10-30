@@ -3399,6 +3399,13 @@ int main(int argc, char** argv) {
     };
 
     auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
+        // (#2517) WARP低性能机 + 3D查看器(WARP离屏PBR渲染) 不需要粒子链:
+        // 粒子init在WARP上要冷编译整套CS/渲染程序(vCPU实测17s, 与查看器显示
+        // 完全无关), 直接跳过 — 查看器已不依赖粒子管线(见fbx_player WARP分支)。
+        if (dx11IsWarpSoftwareAdapter() && g_viewer.fbxPlayer.isWarpSceneMode()) {
+            glWindowPhaseMarkDone();
+            return;
+        }
         // 快速渲染模式(无GPU/VM) — 粒子系统直接禁用(建了也跑不动)。
         // DX11水波依赖粒子系统, shouldRun 自动false。
         // (#2354) 终判改 dx11FastRenderModeEffective: kick时(3511)早于
@@ -5513,11 +5520,13 @@ int main(int argc, char** argv) {
                     g_viewer.pendingFbxPath.clear();
                     g_viewer.fbxPlayer.unload();  // #2300 迟到场景一并释放(防面板残留)
                 } else if (g_viewer.fbxPlayer.isLoaded()) {
-                    // 粒子系统kick — 无粒子配置的图不kick(init永不发生=模型无法
-                    // 注入); 查看器模型走粒子管线, 打开3D文件即激活粒子链。
-                    kickParticleInitAsync(false, false);
+                    // #2517: WARP低性能机查看器走 gpu_scene 轻量离屏渲染 —
+                    // 不 kick 粒子链(粒子管线首帧要付15s+巨型shader WARP JIT,
+                    // 与"快速出图/不卡死"直接冲突)。
+                    const bool warpScene = g_viewer.fbxPlayer.isWarpSceneMode();
+                    if (!warpScene) kickParticleInitAsync(false, false);
                     g_viewer.fbxPlayer.update(
-                        0);  // 场景消费+注入排队; #2343根修: 返回值=注入已联调完成→立即挂载
+                        0);  // 场景消费(WARP=起离屏渲染会话, 首帧异步出图)
                     if (g_viewer.fbxPlayer.backgroundTexId()) mountFbxBg();
                     dbgPrint("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
                              "三角形=%d 动画=%d%s\n",
@@ -5525,7 +5534,13 @@ int main(int argc, char** argv) {
                              g_viewer.fbxPlayer.triangleCount(), g_viewer.fbxPlayer.animCount(),
                              g_viewer.fbxPlayer.animCount() > 0 ? " GPU骨骼" : "");
                 } else {
-                    dbgPrint("[显示图片] FBX 加载失败\n");
+                    // #2517: 拒绝原因(无GPU环境等)非空时明确告知用户 — 单文件
+                    // 打开只标loadFailed=纯黑无提示，用户无从得知原因
+                    std::string fbxErr = g_viewer.fbxPlayer.loadErrorMessage();
+                    if (!fbxErr.empty())
+                        g_viewer.showToast(fbxErr, 5.0, kToastColReloadFail);
+                    dbgPrint("[显示图片] FBX 加载失败%s%s\n",
+                             fbxErr.empty() ? "" : " ", fbxErr.c_str());
                     g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
                 }
             }
@@ -7202,7 +7217,8 @@ int main(int argc, char** argv) {
             // 零回读零interop)
             // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
             // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
-            if (aq::effectsDisabled() && s_particleInitDone && particles::g_particleSystem &&
+            if (aq::effectsDisabled() &&
+                s_particleInitDone && particles::g_particleSystem &&
                 s_particleTex && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
                 // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
                 particles::g_particleSystem->killAllParticles();

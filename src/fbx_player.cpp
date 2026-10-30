@@ -22,6 +22,12 @@
 #include "fbx_render.h"
 #include "log.h"
 
+// #2517: 无GPU(纯软件适配器/WARP)环境判定 — 查看器切轻量离屏渲染路径依据
+// (GL参考实现无此层, 编译期隔离)
+#ifdef FCC_USE_DX11
+#include "dx11_context.h"
+#endif
+
 #include "particle/particle_mesh.h"       // buildFbxVariants域/commitFbxVariants
 #include "particle/particle_registry.h"   // registerType/setMeshDepthMode
 #include "particle/particle_system.h"     // g_particleSystem
@@ -44,6 +50,8 @@
 #include <windows.h> // Sleep（同步load轮询）
 #endif
 
+#include "gpu_scene/gpu_scene.h"   // (#2517) WARP查看器离屏PBR渲染(轻量管线)
+
 // DX纹理桥（render_backend_dx11.cpp公共层 — 黑底图1x1纹理创建/注销）
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -59,6 +67,39 @@ static const char* kViewerTypeName = "3D模型查看器";
 // 查看器粒子标签（killTagged 清场匹配; 固定值 — snapshotBatch清+写原子）
 static constexpr uint32_t kViewerTag = 0x3D4D4F44u;   // "3DMO"
 
+// ============================================================================
+// (#2517) WARP低性能机查看器渲染作业状态 — gpu_scene worker线程(servicePost)
+// 与主线程共享。任务只持有本状态(不碰 Impl), player 销毁/换代后结果按 gen
+// 丢弃, 无悬空。
+// 背景(实测 2026-10-30 win10 WARP VM): 粒子管线在 WARP 上首帧 mesh draw 的
+// DXBC→x86 JIT 需 15.4s(fs/vs_particle_mesh 内联全部type模块), 且 JIT 无
+// 跨device/跨进程缓存(独立device预热实测无效) — 巨型shader是WARP天敌;
+// 而 gpu_scene 的 vs/fs_scene_mesh 轻量PBR管线在 WARP 上 build16ms/draw15ms
+// 且与真GPU输出逐像素一致(0.1%舍入差), 故WARP查看器改用该管线出帧,
+// 像素上传为查看器纹理(ImGui直接显示), 完全绕开粒子编译/JIT。
+// ============================================================================
+struct FbxWarpRender {
+  std::mutex m;
+  uint64_t gen = 0;                  // 会话代号: 换代后旧在飞结果丢弃
+  bool busy = false;                 // worker渲染中(主线程据此节流, 不排队)
+  // 结果槽(worker写, 主线程update消费)
+  std::vector<uint32_t> pix;         // W*H ARGB(=RGBA字节序)
+  int pw = 0, ph = 0;
+  bool ready = false;
+  gpuscene::OrbitCamera fitCam;      // camAuto fit结果(首帧算一次→后续相对增量)
+  bool fitValid = false;
+  double costMs = 0;                 // 最近一帧渲染耗时(诊断)
+};
+
+// worker侧离屏渲染(定义见文件尾部; servicePost任务内调用 — 不嵌套投递)
+namespace fbxwarp {
+bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
+            const gpuscene::OrbitCamera& cam, bool camAuto,
+            const gpuscene::PbrParams& pbr, uint32_t clearColorArgb, int outW,
+            int outH, uint32_t* outPixels, gpuscene::OrbitCamera* camOut,
+            bool useMainDev = false);
+}
+
 struct FbxPlayer::Impl {
   // ---- 异步加载状态机（语义与旧版一致）----
   std::atomic<bool> loading{false};
@@ -70,9 +111,33 @@ struct FbxPlayer::Impl {
   std::atomic<uint64_t> loadGen{0};
   std::mutex pubMtx;          // 串行化 scene发布 与 loadGen换代
   std::string pendingPath;
+  // #2517: 最近一次加载失败原因(空=无) — 无GPU(软件渲染)环境拒绝加载时给
+  // UI层用户可见提示(解析器失败原因同源)
+  std::string loadError;
+  mutable std::mutex errMtx;
+  void setLoadError(const std::string& e) {
+    std::lock_guard<std::mutex> lk(errMtx);
+    loadError = e;
+  }
+  std::string loadErrorSnapshot() const {
+    std::lock_guard<std::mutex> lk(errMtx);
+    return loadError;
+  }
 
-  std::unique_ptr<fbx::FbxSceneData> scene;
+  // (#2517) shared_ptr: WARP离屏渲染任务需在 unload/换代后仍保活场景读访问
+  std::shared_ptr<fbx::FbxSceneData> scene;
   std::string loadedPath;
+
+
+  // ---- (#2517) WARP查看器: gpu_scene轻量PBR离屏渲染(替代粒子管线) ----
+  bool warpScene = false;                       // 本会话走WARP离屏渲染
+  std::shared_ptr<FbxWarpRender> warp;          // 作业状态(任务保活)
+  int warpW = 0, warpH = 0;                     // 渲染尺寸(纹理尺寸=显示逻辑尺寸)
+  uint32_t warpTexW = 0, warpTexH = 0;          // bgTex当前内容尺寸
+  // 上次提交签名(相机/时间/尺寸) — 变化才重渲
+  fbxr::Camera warpSigCam;
+  double warpSigTime = -1.0;
+  int warpSigClip = -2;
 
   // ---- 播放状态 ----
   double time = 0;
@@ -170,6 +235,130 @@ struct FbxPlayer::Impl {
 #endif
   }
 
+  // ---- (#2517) WARP查看器: 相机fit快照(worker写/主线程读, 锁内) ----
+  gpuscene::OrbitCamera warpFitSnapshot(bool& valid) {
+    gpuscene::OrbitCamera c{};
+    valid = false;
+    if (!warp) return c;
+    std::lock_guard<std::mutex> lk(warp->m);
+    valid = warp->fitValid;
+    c = warp->fitCam;
+    return c;
+  }
+
+  // ---- (#2517) WARP查看器: 渲染一帧离屏画面(主线程同步; 主设备) ----
+  // 签名门控(相机/动画时钟未变=零开销); 像素由 warpConsume 上传为查看器纹理。
+  void warpSubmit(bool force) {
+#ifdef FCC_USE_DX11
+    if (!warpScene || !scene || !warp) return;
+    if (warpW < 8 || warpH < 8) return;
+    const int clip = (curAnim >= 0 && curAnim < (int)scene->animations.size())
+                         ? curAnim
+                         : -1;
+    const double t = clip >= 0 ? time : 0.0;
+    if (!force && warpSigClip == clip && warpSigTime == t &&
+        warpSigCam.yaw == cam.yaw && warpSigCam.pitch == cam.pitch &&
+        warpSigCam.dist == cam.dist &&
+        warpSigCam.target[0] == cam.target[0] &&
+        warpSigCam.target[1] == cam.target[1] &&
+        warpSigCam.target[2] == cam.target[2]) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lk(warp->m);
+      if (warp->busy) return;   // 渲染中不排队, 下帧签名再现即渲
+      warp->busy = true;
+    }
+    warpSigCam = cam;
+    warpSigTime = t;
+    warpSigClip = clip;
+    bool fitValid = false;
+    gpuscene::OrbitCamera oc = warpFitSnapshot(fitValid);
+    if (fitValid) {   // fit后: 渲染相机=fit基座(target/dist/fov) + 查看器增量
+      oc.yaw = cam.yaw;
+      oc.pitch = cam.pitch;
+      oc.dist *= cam.dist;
+      const float k = oc.dist * 0.5f;   // WASD平移: 归一化增量→世界偏移
+      oc.target[0] += cam.target[0] * k;
+      oc.target[1] += cam.target[1] * k;
+      oc.target[2] += cam.target[2] * k;
+    }   // 否则 camAuto=true: 渲染端按场景包围体自行取景(首帧)
+    const gpuscene::PbrParams cp = pbr;
+    const int oW = warpW, oH = warpH;
+    const uint32_t clear = clearColor;
+    std::shared_ptr<FbxWarpRender> st = warp;
+    const uint64_t gen = st->gen;
+    // (#2517) WARP: 主设备 + 主线程同步渲染。WARP软件光栅器是单一执行引擎,
+    // 第二个device并发执行会让引擎互锁(实测: worker 的 drawFrame 2.5 分钟不
+    // 返回 + 主线程 present 被拖死 17s); 主设备单线程顺序执行零竞争。
+    // 签名门控保证无变化不重渲; 自动旋转/动画播放开启时每帧渲染(风主令: 低性能机无限制)。
+    std::vector<uint32_t> px((size_t)oW * oH);
+    gpuscene::OrbitCamera camOut;
+    const ULONGLONG t0 = GetTickCount64();
+    const bool ok = fbxwarp::render(*scene, -1, clip, t, oc, !fitValid, cp, clear,
+                                    oW, oH, px.data(), &camOut,
+                                    /*useMainDev=*/true);
+    const double ms = (double)(GetTickCount64() - t0);
+    {
+      std::lock_guard<std::mutex> lk(st->m);
+      st->busy = false;
+      if (st->gen == gen && ok) {
+        st->pix = std::move(px);
+        st->pw = oW;
+        st->ph = oH;
+        st->ready = true;
+        st->costMs = ms;
+        if (!fitValid) {
+          st->fitCam = camOut;
+          st->fitValid = true;
+        }
+      }
+    }
+    static int s_warpLogN = 0;
+    if (s_warpLogN < 6 || ms > 500.0) {
+      ++s_warpLogN;
+      dbgPrint("[fbx] WARP离屏渲染: %dx%d %.0fms ok=%d\n", oW, oH, ms,
+               ok ? 1 : 0);
+    }
+#endif
+  }
+
+  // ---- (#2517) 消费worker结果 → 背景纹理(内容=模型画面) ----
+  bool warpConsume() {
+    if (!warp) return false;
+    std::vector<uint32_t> px;
+    int w = 0, h = 0;
+    double ms = 0;
+    {
+      std::lock_guard<std::mutex> lk(warp->m);
+      if (!warp->ready) return false;
+      px.swap(warp->pix);
+      w = warp->pw;
+      h = warp->ph;
+      ms = warp->costMs;
+      warp->ready = false;
+    }
+    if (w <= 0 || h <= 0 || px.size() < (size_t)w * (size_t)h) return false;
+#ifdef FCC_USE_DX11
+    const uint8_t* rgba = (const uint8_t*)px.data();
+    if (bgTex && warpTexW == (uint32_t)w && warpTexH == (uint32_t)h) {
+      dx11UpdateTexture(bgTex, rgba, w, h);   // 同ID原地更新(纹理ID稳定)
+    } else {
+      if (bgTex) dx11DestroyTexture(bgTex);
+      bgTex = dx11CreateTexture(rgba, w, h);
+      warpTexW = (uint32_t)w;
+      warpTexH = (uint32_t)h;
+    }
+#endif
+    static int s_consumeLogN = 0;
+    if (s_consumeLogN < 5 || ms > 200.0) {
+      if (s_consumeLogN < 5) ++s_consumeLogN;
+      dbgPrint("[fbx] WARP离屏帧: %dx%d 渲染%.0fms tex=%u\n", w, h, ms, bgTex);
+    }
+    bgDirty = bgTex != 0;
+    return bgDirty;
+  }
+
   // ------------------------------------------------------------------
   // 相机取景（全局归一化域; 与旧版AABB双拟合+1.18余量同构 — 正交显示下
   // dist仅作缩放比例基准: size = fitSize × fitDist/dist, fitDist≡1）
@@ -244,9 +433,21 @@ struct FbxPlayer::Impl {
   // 粒子系统就绪（init完成+owner路由激活 — 未就绪时update下帧重试）
   // ------------------------------------------------------------------
   static bool particlesReady() {
-    return particles::g_particleSystem && particles::g_particleMeshes &&
-           particles::g_particleTextures &&
-           particles::particleRouteActive();
+    bool r = particles::g_particleSystem && particles::g_particleMeshes &&
+             particles::g_particleTextures &&
+             particles::particleRouteActive();
+    // (#2517诊断) 就绪态翻转追踪 — 初始注入时机定位
+    static int s_last = -1;
+    int v = r ? 1 : 0;
+    if (v != s_last) {
+      s_last = v;
+      dbgPrint("[fbx] particlesReady=%d (sys=%d mesh=%d tex=%d route=%d)\n", v,
+               particles::g_particleSystem ? 1 : 0,
+               particles::g_particleMeshes ? 1 : 0,
+               particles::g_particleTextures ? 1 : 0,
+               particles::particleRouteActive() ? 1 : 0);
+    }
+    return r;
   }
 
   // ------------------------------------------------------------------
@@ -464,6 +665,12 @@ struct FbxPlayer::Impl {
     }
     resendParticles(true);
     injected = true;
+    // (#2517诊断) 注入完成锚点 — 与spawnDiag成对核对初始批去向
+    dbgPrint("[fbx] 查看器注入完成: type=%d groups=%zu solid=%zu emitId=%d\n",
+             ptype, groups.size(),
+             (size_t)std::count_if(groups.begin(), groups.end(),
+                                   [](const MatGroup& g) { return g.tex < 0; }),
+             emitId);
     if (!bgTex) rebuildBgTex();
     return true;
   }
@@ -546,6 +753,29 @@ struct FbxPlayer::Impl {
     paused = false;
     loop = true;
     curAnim = scene->animations.empty() ? -1 : 0;
+#ifdef FCC_USE_DX11
+    if (warpScene) {
+      // (#2517) WARP低性能机: 粒子管线首帧要付15s+的巨型shader WARP JIT
+      // (无跨device/跨进程缓存), 改走 gpu_scene 轻量PBR离屏渲染(实测
+      // build16ms/draw15ms, 与真GPU输出逐像素一致) — 完全不进粒子编译/JIT链。
+      // 渲染尺寸=纹理=显示逻辑尺寸(1280x720, ImGui按窗口缩放); 相机/动画时钟
+      // 变化由 update 的签名门控触发重渲(自动旋转/动画播放时每帧均变)。
+      warpW = W = 1280;
+      warpH = H = 720;
+      warp = std::make_shared<FbxWarpRender>();
+      warpTexW = warpTexH = 0;
+      warpSigTime = -1.0;
+      warpSigClip = -2;
+      injected = false;
+      injectQueued = false;
+      relayoutWait = false;
+      rebuildBgTex();     // 立即挂黑底(1x1) → UI/取景先就绪, 离屏帧到达即替换
+      warpSubmit(true);   // 场景解析完即出首帧
+      dbgPrint("[fbx] WARP查看器: gpu_scene轻量管线 %dx%d (静态/动画首帧)\n",
+               warpW, warpH);
+      return;
+    }
+#endif
     // 材质内容签名分组: glb/gltf每prim独立材质条目(material值=prim序),
     // 按内容(贴图+baseColor位+uvXf位)去重合组 — 鸽子glb 10材质→10组
     groups.clear();
@@ -618,7 +848,15 @@ FbxPlayer::~FbxPlayer() { unload(); }
 bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   // 先unload顶掉在飞job(世代闩锁保证其晚到也不发布/不clobber)
   unload();
-  auto scene = std::make_unique<fbx::FbxSceneData>();
+#ifdef FCC_USE_DX11
+  // #2517: 低性能无GPU(WARP)机器保留3D查看器 — 查看器改走 gpu_scene 轻量PBR
+  // 离屏渲染, 不进粒子管线(粒子链巨型shader在WARP首帧要付15s+ JIT)。行为
+  // 无任何低性能限制: 自动旋转/动画播放与真GPU机一致(风主令#11784)。
+  m_impl->warpScene = dx11IsWarpSoftwareAdapter();
+  if (m_impl->warpScene)
+    dbgPrint("[fbx] WARP低性能机: 3D查看器轻量离屏渲染: %s\n", pathUtf8.c_str());
+#endif
+  auto scene = std::make_shared<fbx::FbxSceneData>();
   Impl* impl = m_impl.get();
   uint64_t g0;
   {
@@ -631,8 +869,8 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   }
   impl->pendingPath = pathUtf8;
   std::string path = pathUtf8;
-  std::thread([impl, path, p = std::move(scene), g0]() mutable {
-    std::unique_ptr<fbx::FbxSceneData> sc = std::move(p);
+  std::thread([impl, path, p = scene, g0]() mutable {
+    std::shared_ptr<fbx::FbxSceneData> sc = p;
     fbx::FbxTextureKeyParams tk = impl->texKeysCopy();
     int uvSet = 0;
     {
@@ -645,7 +883,8 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
     // 发布/退出store临界区 — 世代校验, 已换代则静默自弃
     std::lock_guard<std::mutex> lk(impl->pubMtx);
     if (impl->loadGen.load() != g0) return;
-    impl->scene = std::move(sc);
+    if (!ok) impl->setLoadError(sc->loadError);   // #2517: 解析器诊断→UI toast
+    impl->scene = sc;
     impl->loadOk.store(ok);
     impl->loading.store(false);
     impl->done.store(true);
@@ -663,6 +902,21 @@ bool FbxPlayer::load(const std::string& pathUtf8) {
 void FbxPlayer::unload() {
   Impl& I = *m_impl;
   I.stopWorker();
+  I.setLoadError(std::string());   // #2517: 失败原因随场景一并清理
+#ifdef FCC_USE_DX11
+  // WARP离屏渲染会话作废: 代号++(在飞任务结果按gen自弃), 状态释放
+  I.warpScene = false;
+  if (I.warp) {
+    std::lock_guard<std::mutex> lk(I.warp->m);
+    ++I.warp->gen;
+    I.warp->busy = false;
+    I.warp->ready = false;
+    I.warp->fitValid = false;
+    I.warp->pix.clear();
+  }
+  I.warp.reset();
+  I.warpTexW = I.warpTexH = 0;
+#endif
   // 杀查看器粒子（类型/槽段保留复用 — registerType同名容量自适应）
   I.killViewerParticles();
   if (I.ptype >= 0)
@@ -692,6 +946,8 @@ void FbxPlayer::abortLoad() { unload(); }
 
 bool FbxPlayer::isLoading() const { return m_impl->loading.load(); }
 
+std::string FbxPlayer::loadErrorMessage() const { return m_impl->loadErrorSnapshot(); }
+
 bool FbxPlayer::update(double dtSeconds) {
   Impl& I = *m_impl;
   bool bgChanged = false;
@@ -704,6 +960,8 @@ bool FbxPlayer::update(double dtSeconds) {
     }
     I.consumeScene();
   }
+  // (#2517) WARP: 消费离屏渲染结果 → 背景纹理(=模型画面, ImGui直显)
+  if (I.warpScene && I.warpConsume()) bgChanged = true;
   // 待注入（粒子系统就绪后执行; relayout挂起/未就绪 → 下帧重试）
   if (I.injectQueued || I.relayoutWait) {
     if (I.relayoutWait) I.relayoutWait = false;
@@ -735,6 +993,23 @@ bool FbxPlayer::update(double dtSeconds) {
     }
     I.needResend = true;
   }
+  // (#2517) WARP: 动画时钟(播放中按speed/loop推进; 时钟变化由尾部签名门控
+  // 触发离屏重渲 — 与真GPU机行为一致, 无低性能限制)
+  if (I.warpScene && !I.paused && I.curAnim >= 0 && I.scene &&
+      I.curAnim < (int)I.scene->animations.size()) {
+    double dur = I.scene->animations[(size_t)I.curAnim].duration;
+    I.time += dtSeconds * I.speed;
+    if (dur > 1e-8) {
+      if (I.loop) {
+        I.time = std::fmod(I.time, dur);
+        if (I.time < 0) I.time += dur;
+      } else if (I.time > dur) {
+        I.time = dur;
+      } else if (I.time < 0) {
+        I.time = 0;
+      }
+    }
+  }
   if (I.injected && I.gpuSkin && I.curAnim >= 0 && I.scene &&
       I.curAnim < (int)I.scene->animations.size()) {
     if (!I.paused) {
@@ -760,6 +1035,8 @@ bool FbxPlayer::update(double dtSeconds) {
     I.resendParticles(false);
     I.needResend = false;
   }
+  // (#2517) WARP: 相机/动画变化 → 离屏重渲(签名门控; 在飞任务自动合并)
+  if (I.warpScene) I.warpSubmit(false);
   // 背景纹理变化上报（重建后viewer更新textureId）
   if (I.bgDirty) {
     I.bgDirty = false;
@@ -775,6 +1052,7 @@ bool FbxPlayer::isAnimated() const {
   return m_impl->scene && !m_impl->scene->animations.empty();
 }
 bool FbxPlayer::isLoaded() const { return m_impl->scene != nullptr; }
+bool FbxPlayer::isWarpSceneMode() const { return m_impl->warpScene; }
 void FbxPlayer::reset() { unload(); }
 
 // ---- 播放控制 ----
@@ -1238,6 +1516,16 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   if (maxDim < 96) maxDim = 96;
   if (maxDim > 256) maxDim = 256;
 
+#ifdef FCC_USE_DX11
+  // #2517: 无GPU(软件渲染)环境拒绝 — worker设备在VM上同为WARP, 实测产出≈空帧
+  // 垃圾(230400px仅~1%非黑), 明确失败好过垃圾缩略图(gpu_scene.h铁律同源)。
+  if (dx11IsWarpSoftwareAdapter()) {
+    dbgPrint("[fbx缩略图] 无GPU(软件渲染)环境不支持模型渲染, 拒绝: %s\n",
+             pathUtf8.c_str());
+    return false;
+  }
+#endif
+
   // #2343: 场景与worker消费数据全部shared_ptr — servicePostWait超时后
   // 主线程返回析构栈对象而worker可能仍在跑, desc持有指向s/data内部
   // vector的裸指针(见buildGpuDesc), 引用计数保活消除悬空窗口(worker用完自析构)。
@@ -1324,22 +1612,24 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
 // ----------------------------------------------------------------------------
 // 单模型/全场景离屏渲染 — model.render 核心实现
 // ----------------------------------------------------------------------------
-bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
-                           int clipIdx, double time,
-                           gpuscene::OrbitCamera cam, bool camAuto,
-                           const gpuscene::PbrParams& pbr,
-                           uint32_t clearColorArgb, int outW, int outH,
-                           std::vector<uint32_t>& outPixels,
-                           gpuscene::OrbitCamera* camOut) {
-  outPixels.clear();
+// ----------------------------------------------------------------------------
+// (#2517) worker侧渲染核心 — 必须在 gpu_scene worker 线程执行(内部不再投递)。
+// 两个调用方共用: ①renderFbxSceneOffline(model.render RPC/缩略图, 外层
+// servicePostWait包裹) ②WARP查看器离屏帧(servicePost 任务内直调)。
+// ----------------------------------------------------------------------------
+namespace fbxwarp {
+
+bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
+            const gpuscene::OrbitCamera& camIn, bool camAuto,
+            const gpuscene::PbrParams& pbr, uint32_t clearColorArgb, int outW,
+            int outH, uint32_t* outPixels, gpuscene::OrbitCamera* camOut,
+            bool useMainDev) {
+  if (!outPixels) return false;
   if (outW < 8 || outH < 8 || outW > 4096 || outH > 4096) return false;
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
   if (meshIdx < -1 || meshIdx >= (int)s.meshes.size()) return false;
   if (clipIdx >= (int)s.animations.size()) return false;
-  if (!gpuscene::ensureService()) {
-    dbgPrint("[model.render] GPU渲染服务不可用\n");
-    return false;
-  }
+  gpuscene::OrbitCamera cam = camIn;
 
   std::vector<fbxm::Mat4> worlds, vertXf;
   std::vector<float> table;
@@ -1410,16 +1700,123 @@ bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
 
   GpuSceneData data;
   buildGpuDesc(s, data, meshIdx);
-
-  outPixels.assign((size_t)outW * outH, 0);
+#ifdef FCC_USE_DX11
+  // (#2517) 主设备模式: 渲染前保存/渲染后恢复主渲染状态(共用立即context,
+  // 与主循环imgui/overlay管线互不破坏)
+  struct MainCtxSave {
+    ID3D11DeviceContext* c = nullptr;
+    ID3D11RenderTargetView* rtvs[2] = {nullptr, nullptr};
+    ID3D11DepthStencilView* dsv = nullptr;
+    UINT nVp = 1;
+    D3D11_VIEWPORT vp{};
+    ID3D11BlendState* bs = nullptr;
+    FLOAT bc[4] = {0, 0, 0, 0};
+    UINT mask = 0;
+    ID3D11DepthStencilState* dss = nullptr;
+    UINT sref = 0;
+    ID3D11RasterizerState* rs = nullptr;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11InputLayout* il = nullptr;
+    D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    void save(ID3D11DeviceContext* ctx) {
+      c = ctx;
+      if (!c) return;
+      c->OMGetRenderTargets(2, rtvs, &dsv);
+      c->RSGetViewports(&nVp, &vp);
+      c->OMGetBlendState(&bs, bc, &mask);
+      c->OMGetDepthStencilState(&dss, &sref);
+      c->RSGetState(&rs);
+      c->VSGetShader(&vs, nullptr, nullptr);
+      c->PSGetShader(&ps, nullptr, nullptr);
+      c->IAGetInputLayout(&il);
+      c->IAGetPrimitiveTopology(&topo);
+    }
+    void restore() {
+      if (!c) return;
+      c->OMSetRenderTargets(2, rtvs, dsv);
+      c->RSSetViewports(nVp, &vp);
+      c->OMSetBlendState(bs, bc, mask);
+      c->OMSetDepthStencilState(dss, sref);
+      c->RSSetState(rs);
+      c->VSSetShader(vs, nullptr, 0);
+      c->PSSetShader(ps, nullptr, 0);
+      c->IASetInputLayout(il);
+      c->IASetPrimitiveTopology(topo);
+      if (rtvs[0]) rtvs[0]->Release();
+      if (rtvs[1]) rtvs[1]->Release();
+      if (dsv) dsv->Release();
+      if (bs) bs->Release();
+      if (dss) dss->Release();
+      if (rs) rs->Release();
+      if (vs) vs->Release();
+      if (ps) ps->Release();
+      if (il) il->Release();
+      c = nullptr;
+    }
+  } saved;
+  if (useMainDev) saved.save(g_dx11.context);
+#else
+  struct MainCtxSave { void save(void*) {} void restore() {} } saved;
+#endif
   auto gpu = std::make_unique<gpuscene::SceneGpu>();
-  gpuscene::RenderStats st;
-  bool ok = gpuscene::servicePostWait([&]() {
-    if (!gpu->build(data.desc)) { gpu->destroy(); return; }
-    gpu->drawFrame(table.data(), mc, cam, pbr, clearColorArgb, outW, outH,
-                   outPixels.data(), 0, &st);
+  if (useMainDev) gpu->useMainDevice(true);
+  if (!gpu->build(data.desc)) {
     gpu->destroy();
-  }, 15000);
+    saved.restore();
+    return false;
+  }
+  gpuscene::RenderStats st;
+  const bool ok = gpu->drawFrame(table.data(), mc, cam, pbr, clearColorArgb,
+                                 outW, outH, outPixels, 0, &st);
+  gpu->destroy();
+  saved.restore();
   if (ok && camOut) *camOut = cam;
   return ok;
 }
+
+} // namespace fbxwarp
+
+// ----------------------------------------------------------------------------
+// 单模型/全场景离屏渲染 — model.render 核心实现(投递到gpu_scene worker)
+// ----------------------------------------------------------------------------
+bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
+                           int clipIdx, double time,
+                           gpuscene::OrbitCamera cam, bool camAuto,
+                           const gpuscene::PbrParams& pbr,
+                           uint32_t clearColorArgb, int outW, int outH,
+                           std::vector<uint32_t>& outPixels,
+                           gpuscene::OrbitCamera* camOut) {
+  outPixels.clear();
+  if (outW < 8 || outH < 8 || outW > 4096 || outH > 4096) return false;
+  if (s.meshes.empty() || s.totalTriangles == 0) return false;
+  if (meshIdx < -1 || meshIdx >= (int)s.meshes.size()) return false;
+  if (clipIdx >= (int)s.animations.size()) return false;
+#ifdef FCC_USE_DX11
+  // (#2517) WARP: 本路径经 worker 专用WARP设备执行, 与主线程present并发时
+  // WARP引擎互锁(实测 drawFrame 2.5分钟不返回) — 明确拒绝。查看器显示不走
+  // 本路径(主设备+主线程渲染, 见 fbx_player.cpp 的 warpSubmit)。
+  if (dx11IsWarpSoftwareAdapter()) {
+    dbgPrint("[model.render] WARP(软件渲染)不支持离屏worker渲染, 拒绝\n");
+    return false;
+  }
+#endif
+  if (!gpuscene::ensureService()) {
+    dbgPrint("[model.render] GPU渲染服务不可用\n");
+    return false;
+  }
+  outPixels.assign((size_t)outW * outH, 0);
+  std::atomic<bool> ok{false};
+  gpuscene::OrbitCamera camFit;
+  const bool done = gpuscene::servicePostWait([&]() {
+    ok.store(fbxwarp::render(s, meshIdx, clipIdx, time, cam, camAuto, pbr,
+                             clearColorArgb, outW, outH, outPixels.data(),
+                             &camFit));
+  }, 15000);
+  if (dx11IsWarpSoftwareAdapter())
+    dbgPrint("[model.render] WARP离屏: ok=%d posted=%d %dx%d\n",
+             ok.load() ? 1 : 0, done ? 1 : 0, outW, outH);
+  if (ok.load() && camOut) *camOut = camFit;
+  return ok.load();
+}
+

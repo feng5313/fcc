@@ -13,12 +13,14 @@
 // ---- 场景域绑定表 (gpu_scene_dx11.cpp 与本文件同步维护) ----
 //   t0 = VBuf    StructuredBuffer<float4>  2/顶点
 //   t1 = SkinBuf StructuredBuffer<float4>  2/顶点 [bidx][w]
-//   t2 = MatTex  Texture2D<float4> 4×N (RGBA32F) 蒙皮/槽矩阵表 — **#2316骨纹理**:
-//        每行1矩阵, 行r像素c=矩阵第c列(m[r*16+c*4..+3], 零重排直传);
+//   t2 = MatTex  Texture2D<float4> (4N×1, RGBA32F) 蒙皮/槽矩阵表 — **#2316骨纹理
+//        + #2517对齐粒子链**: 矩阵m第c列=像素(m*4+c, 0)(同行连续4像素=线性
+//        寻址, 与vs_particle_mesh loadBone同构), table字节序零重排直传;
 //        数据依赖索引的StructuredBuffer访问NVIDIA驱动行为未定义(读错行=
 //        蒙皮塌形, Intel宽容), 且本机fxc/D3DCompile旧版拒NonUniformResourceIndex
-//        (X3535); 纹理Load动态坐标=GPU原生寻址能力, SM4起全厂商标准保证
-//        (SM3.0时代bone texture行业标准方案)
+//        (X3535); #2517实测: 动态索引放y(跨行寻址)且无guard时, anim蒙皮在
+//        NVIDIA崩坏/WARP扭曲(同一DXBC两执行器互不兼容) — 现x线性寻址+
+//        uMatrixCount guard=粒子链全厂商长期验证模式
 //   t3 = SubBuf  StructuredBuffer<int4>    (vertOff,vertCnt,matIdx,-)
 //   b0 = VertexIndexCB { int base }       (每submesh base=global-start)
 StructuredBuffer<float4> vdata : register(t0);
@@ -45,7 +47,7 @@ cbuffer SceneDrawCB : register(b1) {
     int    uSubVertOff;   // 本子网格顶点流偏移
     int    uSubMatIdx;    // 本子网格材质索引(诊断用)
     int    uPass;         // 0=不透明 1=透明硬texel 2=透明软alpha (FS消费)
-    float  _cb1Pad0;
+    int    uMatrixCount;  // 蒙皮矩阵表当前行数(骨+槽) — VS guard越界防护(#2517)
     float4 uMatBase;      // baseColor rgba
     float4 uMatRp;        // [roughness, texFlag(1=有贴图texel直出), -, -]
 };
@@ -57,13 +59,17 @@ struct VsOut {
     float4 pos    : SV_POSITION;
 };
 
-// 骨纹理取矩阵: 行=boneIdx, 像素c=矩阵第c列 (列主序, mul(M,v)即GLSL M*v)
+// 骨纹理取矩阵 (#2517): 寻址模式对齐粒子链 loadBone(vs_particle_mesh, 全厂商
+// 长期验证) — 数据依赖索引放 x 坐标(同行连续4像素=线性寻址), y=uniform;
+// 矩阵m第c列=像素(bone*4+c, 0) — CPU table零重排直传。旧版(动态索引在y=
+// 跨行寻址+无guard)在NVIDIA(anim蒙皮实测崩坏,#2316记载的驱动UB)与WARP
+// (win10实测扭曲)上结果互不兼容: 调用方guard(0<=bi<uMatrixCount)同粒子链。
 float4x4 loadMat(int boneIdx) {
     return float4x4(
-        matTex.Load(int3(0, boneIdx, 0)),
-        matTex.Load(int3(1, boneIdx, 0)),
-        matTex.Load(int3(2, boneIdx, 0)),
-        matTex.Load(int3(3, boneIdx, 0)));
+        matTex.Load(int3(boneIdx * 4 + 0, 0, 0)),
+        matTex.Load(int3(boneIdx * 4 + 1, 0, 0)),
+        matTex.Load(int3(boneIdx * 4 + 2, 0, 0)),
+        matTex.Load(int3(boneIdx * 4 + 3, 0, 0)));
 }
 
 VsOut VSMain(uint vid : SV_VertexID) {
@@ -74,14 +80,17 @@ VsOut VSMain(uint vid : SV_VertexID) {
     float4 bw = sdata[vi * 2 + 1];
     float3 P  = d0.xyz;
     float3 Nn = d1.yzw;
-    // GPU蒙皮 (4骨骼展开; 骨纹理动态行取矩阵=标准寻址, 见绑定表t2注)
+    // GPU蒙皮 (4骨骼展开; #2517: guard+线性x寻址=粒子链验证模式, 见loadMat注)
+    // mul(P,M)≡列主序 M·v — loadBone同构: 按行构造的行=CPU列, 需 v·M
+    // (#2517根修: 原mul(M,P)=对列主序表转置乘法, bind(identity)不可见,
+    //  anim非单位矩阵→转置蒙皮=扭曲残骸)
     float3 sp = float3(0.0, 0.0, 0.0);
     float3 sn = float3(0.0, 0.0, 0.0);
     float4 bidx = sdata[vi * 2 + 0];
-    if (bw.x > 0.0) { float4x4 M = loadMat((int)bidx.x); sp += bw.x * mul(M, float4(P, 1.0)).xyz; sn += bw.x * mul(M, float4(Nn, 0.0)).xyz; }
-    if (bw.y > 0.0) { float4x4 M = loadMat((int)bidx.y); sp += bw.y * mul(M, float4(P, 1.0)).xyz; sn += bw.y * mul(M, float4(Nn, 0.0)).xyz; }
-    if (bw.z > 0.0) { float4x4 M = loadMat((int)bidx.z); sp += bw.z * mul(M, float4(P, 1.0)).xyz; sn += bw.z * mul(M, float4(Nn, 0.0)).xyz; }
-    if (bw.w > 0.0) { float4x4 M = loadMat((int)bidx.w); sp += bw.w * mul(M, float4(P, 1.0)).xyz; sn += bw.w * mul(M, float4(Nn, 0.0)).xyz; }
+    if (bw.x > 0.0) { int bi = (int)bidx.x; if (bi >= 0 && bi < uMatrixCount) { float4x4 M = loadMat(bi); sp += bw.x * mul(float4(P, 1.0), M).xyz; sn += bw.x * mul(float4(Nn, 0.0), M).xyz; } }
+    if (bw.y > 0.0) { int bi = (int)bidx.y; if (bi >= 0 && bi < uMatrixCount) { float4x4 M = loadMat(bi); sp += bw.y * mul(float4(P, 1.0), M).xyz; sn += bw.y * mul(float4(Nn, 0.0), M).xyz; } }
+    if (bw.z > 0.0) { int bi = (int)bidx.z; if (bi >= 0 && bi < uMatrixCount) { float4x4 M = loadMat(bi); sp += bw.z * mul(float4(P, 1.0), M).xyz; sn += bw.z * mul(float4(Nn, 0.0), M).xyz; } }
+    if (bw.w > 0.0) { int bi = (int)bidx.w; if (bi >= 0 && bi < uMatrixCount) { float4x4 M = loadMat(bi); sp += bw.w * mul(float4(P, 1.0), M).xyz; sn += bw.w * mul(float4(Nn, 0.0), M).xyz; } }
     o.vWorld = sp;
     o.vNrm = sn;
     o.vUV = float2(d0.w, d1.x);
