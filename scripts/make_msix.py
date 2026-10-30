@@ -5,9 +5,13 @@ Design (per owner directive): the MSIX is ONLY a distribution wrapper for the
 self-contained installer EXE - the actual install UI and whole install flow
 stays inside the installer (fcc-setup EXE wizard). Package layout:
 
-    fcc-setup.exe            <- fcc-setup-<M.m.b>-x64.exe, renamed (fixed name)
+    fcc-setup.exe            <- the fcc-setup-<M.m.b>-x64.exe itself (verbatim
+                                copy, nested Authenticode stays intact: AppxSip
+                                fails on e+z joined binaries with a broken
+                                inner signature - signtool 0x800700C1)
     AppxManifest.xml         <- Application Executable=fcc-setup.exe,
-                                full-trust desktop app (runFullTrust)
+                                uap10:RuntimeBehavior="win32App" (real Win32:
+                                no virtualization, no PLM lifetime control)
     assets StoreLogo/Square44x44Logo/Square150x150Logo logos generated from
     res/fcc.ico (stdlib PNG decode + box-filter downscale)
 
@@ -35,7 +39,7 @@ ASSETS = [
     ('Square150x150Logo.png', 150), # VisualElements (150x150)
 ]
 
-MANIFEST_MIN_VERSION = '10.0.17763.0'  # 1809: first complete MSIX release
+MANIFEST_MIN_VERSION = '10.0.19041.0'  # 2004: uap10 RuntimeBehavior=win32App
 MANIFEST_MAX_TESTED = '10.0.26100.0'
 
 # Executable keeps a FIXED name inside the package so AppxManifest.xml does
@@ -48,6 +52,7 @@ APPX_MANIFEST_TEMPLATE = '''<?xml version="1.0" encoding="utf-8"?>
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities">
   <Identity Name="{name}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="x64"/>
   <Properties>
@@ -59,7 +64,10 @@ APPX_MANIFEST_TEMPLATE = '''<?xml version="1.0" encoding="utf-8"?>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="{minver}" MaxVersionTested="{maxver}"/>
   </Dependencies>
   <Applications>
-    <Application Id="{app_id}" Executable="{exe}" EntryPoint="Windows.FullTrustProcess">
+    <!-- uap10:RuntimeBehavior=win32App 时 schema 禁止声明 EntryPoint(实测
+         makeappx 0x80080204) - 省略即默认全信任 Win32 入口 -->
+    <Application Id="{app_id}" Executable="{exe}"
+      uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
       <uap:VisualElements DisplayName="{display}" Description="{display}" BackgroundColor="#1e1e28"
         Square150x150Logo="assets\\Square150x150Logo.png"
         Square44x44Logo="assets\\Square44x44Logo.png"/>
@@ -321,11 +329,17 @@ def main():
     out_dir = os.path.abspath(args.out)
     setup_exe, ver3, ver4 = find_setup(out_dir)
     pkg_dir = os.path.join(out_dir, 'msix_staging')
-    print(f'=== MSIX: {os.path.basename(setup_exe)} -> {pkg_dir}\\{PKG_SETUP_NAME}')
+    # 包内 = 完整 setup EXE 原样副本: 其 Authenticode(覆盖 stub+追加 payload)
+    # 完好有效。激活 = stub 启动: 剥离 AppX 注入参数后解压 e+z 到 TEMP 启动
+    # 安装向导并等待。win32App 语义无 PLM 限时/无虚拟化, stub 中转安全。
+    # (不能放 e+z 拼接的 fcc.exe: AppxSip 签包时解析内嵌 Authenticode, 拼接
+    # 损坏嵌套签名结构 -> signtool 0x800700C1, 实测二分确认)
     if os.path.isdir(pkg_dir):
         shutil.rmtree(pkg_dir)
     os.makedirs(pkg_dir)
-    shutil.copy2(setup_exe, os.path.join(pkg_dir, PKG_SETUP_NAME))
+    print(f'=== MSIX: {os.path.basename(setup_exe)} -> {pkg_dir}\\{PKG_SETUP_NAME}'
+          f' ({os.path.getsize(setup_exe)} bytes)')
+    shutil.copyfile(setup_exe, os.path.join(pkg_dir, PKG_SETUP_NAME))
 
     # logo assets from the app icon
     icon = os.path.abspath(args.icon)

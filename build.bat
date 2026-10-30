@@ -608,10 +608,19 @@ if not defined MSIX_FILE (
     exit /b 1
 )
 echo Deploying "%MSIX_FILE%" ...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown"
+rem -ForceUpdateFromAnyVersion: allows replacing an older version cleanly
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown -ForceUpdateFromAnyVersion"
 if errorlevel 1 (
-    echo ERROR: Add-AppxPackage failed - untrusted signature or publisher mismatch
-    exit /b 1
+    rem 0x80073CFB: same version + different content is hard-blocked by AppX
+    rem deployment. Drop the old package first - the MSIX is only the
+    rem installer shell, uninstalling it loses NO application state.
+    echo NOTE: same-version package content changed - removing old package first ...
+    powershell -NoProfile -Command "Get-AppxPackage fcc | Remove-AppxPackage" >nul 2>&1
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown"
+    if errorlevel 1 (
+        echo ERROR: Add-AppxPackage failed - untrusted signature or publisher mismatch
+        exit /b 1
+    )
 )
 set "MSIX_PFN="
 for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "(Get-AppxPackage fcc).PackageFamilyName" 2^>nul`) do set "MSIX_PFN=%%p"
@@ -682,61 +691,10 @@ rem <profile>. Override TSA with FCC_TS_TSA_URL / FCC_SIGN_TSA_URL. Verified:
 rem signtool+TSA(digicert) reachable from epyc; attest.myshn.net is NOT (sign
 rem B from a network that reaches it, or behind proxy). No cert: WARNING skip.
 rem Keep blocks ASCII-only, no parens inside rem/echo lines (see #1656).
+rem #2523: the implementation moved to scripts\sign_file.bat (shared with
+rem pack_installer.bat, which pre-signs every payload executable before
+rem packing - owner rule: all shipped executables carry signatures).
 :sign_step
-if defined FCC_TS_VAULT (
-    where sign >nul 2>nul
-    if errorlevel 1 (
-        echo ERROR: Sign CLI not found - dotnet tool install --global sign --prerelease
-        exit /b 1
-    )
-    if not defined FCC_TS_CERT (
-        echo ERROR: FCC_TS_CERT not set
-        exit /b 1
-    )
-    if not defined FCC_TS_TSA_URL set "FCC_TS_TSA_URL=http://timestamp.acf.microsoft.com"
-    echo === Trusted Signing: %~1 ===
-    if defined FCC_TS_NAME (sign code azure-key-vault "%~1" -kvu "%FCC_TS_VAULT%" -kvc "%FCC_TS_CERT%" -an "%FCC_TS_NAME%" -fd sha256 -t "%FCC_TS_TSA_URL%") else (sign code azure-key-vault "%~1" -kvu "%FCC_TS_VAULT%" -kvc "%FCC_TS_CERT%" -fd sha256 -t "%FCC_TS_TSA_URL%")
-    if errorlevel 1 (
-        echo ERROR: Sign CLI failed on %~1
-        exit /b 1
-    )
-    echo OK: signed %~1
-    exit /b 0
-)
-if not defined FCC_SIGN_PFX (
-    if not defined FCC_SIGN_SHA1 (
-        echo WARNING: no signing cert - FCC_TS_VAULT / FCC_SIGN_PFX / FCC_SIGN_SHA1 not set, leaving binary unsigned
-        exit /b 0
-    )
-)
-if defined FCC_SIGN_PFX if not exist "%FCC_SIGN_PFX%" (
-    echo ERROR: signing cert not found: %FCC_SIGN_PFX%
-    exit /b 1
-)
-set "SIGNTOOL="
-for %%d in ("C:\Program Files (x86)\Windows Kits\10\bin" "C:\Program Files\Windows Kits\10\bin") do (
-    if exist "%%~fd\x64\signtool.exe" set "SIGNTOOL=%%~fd\x64\signtool.exe"
-)
-if not defined SIGNTOOL (
-    where signtool >nul 2>nul
-    if errorlevel 1 (
-        echo ERROR: signtool.exe not found - install Windows SDK 10
-        exit /b 1
-    )
-    set "SIGNTOOL=signtool.exe"
-)
-set "SIGN_ARGS=/fd SHA256 /tr http://timestamp.digicert.com /td SHA256"
-if defined FCC_SIGN_PFX (
-    set "SIGN_ARGS=/fd SHA256 /f "%FCC_SIGN_PFX%" /tr http://timestamp.digicert.com /td SHA256"
-    if defined FCC_SIGN_PWD set "SIGN_ARGS=/fd SHA256 /f "%FCC_SIGN_PFX%" /p "%FCC_SIGN_PWD%" /tr http://timestamp.digicert.com /td SHA256"
-) else (
-    set "SIGN_ARGS=/fd SHA256 /sha1 %FCC_SIGN_SHA1% /tr http://timestamp.digicert.com /td SHA256"
-)
-echo === Authenticode sign: %~1 ===
-"%SIGNTOOL%" sign %SIGN_ARGS% "%~1"
-if errorlevel 1 (
-    echo ERROR: signtool failed on %~1
-    exit /b 1
-)
-echo OK: signed %~1
-exit /b 0
+call "%~dp0scripts\sign_file.bat" "%~1"
+exit /b %errorlevel%
+

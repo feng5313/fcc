@@ -1443,8 +1443,12 @@ endif()
     add_custom_target(installer
         DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS "${INSTALLER_STAGING_DIR}/uninstall.exe"
-        COMMAND "${INSTALLER_STAGING_DIR}/fcc.exe"
-                --installer "${INSTALLER_OUTPUT_FILE}"
+        # #2523: pack via scripts/pack_installer.bat — pre-signs every
+        # payload executable and signs the embedded base exe (via the
+        # FCC_SIGN_INNER_CMD hook) before generating the setup EXE, so all
+        # shipped executables carry an Authenticode signature.
+        COMMAND cmd /c "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_installer.bat"
+                "${INSTALLER_STAGING_DIR}" "${INSTALLER_OUTPUT_FILE}"
         COMMENT "Generating self-contained installer: ${INSTALLER_FILE_NAME}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         VERBATIM

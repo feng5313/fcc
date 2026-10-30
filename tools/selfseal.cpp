@@ -98,12 +98,7 @@ static int doSeal(const wchar_t* path, const wchar_t* config) {
         return 1;
     }
     std::vector<std::pair<size_t, size_t>> ranges;
-    if (!secDir || secDir + 8 > peEnd) {
-        ranges.push_back({0, peEnd});
-    } else {
-        ranges.push_back({0, secDir});
-        ranges.push_back({secDir + 8, peEnd});
-    }
+    selfseal::sealHashRanges(buf.data(), peEnd, secDir, ranges);
     uint8_t md5[16];
     if (!selfseal::sealDigest(buf.data(), ranges, md5)) {
         printf("[selfseal] ERROR: md5 failed\n");

@@ -199,8 +199,34 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     image.clear();
     image.shrink_to_fit();
 
-    std::wstring cmd = GetCommandLineW();
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    // #2523: 命令行规整 — 剥离 AppX/COM 激活注入的 "-ServerName:..."
+    // 宿主参数(非用户意图, 不剥离会让内层报 "Unknown argument" 退出),
+    // 并分离出 argv[0] 之外的纯用户参数串。
+    std::wstring args;
+    {
+        std::wstring cmd = GetCommandLineW();
+        size_t i = 0;
+        const size_t n = cmd.size();
+        int tokIdx = 0;
+        while (i < n) {
+            bool quoted = false;
+            std::wstring tok;
+            while (i < n && (quoted || (cmd[i] != L' ' && cmd[i] != L'\t'))) {
+                if (cmd[i] == L'"') quoted = !quoted;
+                tok += cmd[i++];
+            }
+            while (i < n && (cmd[i] == L' ' || cmd[i] == L'\t')) ++i;
+            if (tokIdx++ == 0) continue;  // argv[0]=自身路径
+            const bool inject = tok.size() >= 12 &&
+                                _wcsnicmp(tok.c_str(), L"-ServerName:", 12) == 0;
+            if (inject) continue;
+            if (!args.empty()) args += L' ';
+            args += tok;
+        }
+    }
+    std::wstring cmdLine = L"\"" + dst + L"\"";
+    if (!args.empty()) cmdLine += L" " + args;
+    std::vector<wchar_t> buf(cmdLine.begin(), cmdLine.end());
     buf.push_back(0);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
