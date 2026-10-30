@@ -96,6 +96,26 @@ void setTimeOfDay(float t) {
     g_cycleT = t;   // autoCycle 关闭时帧循环会复位本钟, 无副作用
 }
 
+// 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
+// 雨=雨层云(阴, 偶有云隙) / 雪=蔽光层云(均匀亮灰, 光学较薄) /
+// 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
+// 只抬不压 (max 合并): 用户已设更厚的云不动; 关闭降水不回滚
+// (云参数保留供继续微调)。下限标定同 weather.lua cov→dens 关系
+// (0.35+cov×0.35) 与 ps_clouds.hlsl coverage 覆盖语义。
+void setPrecipKind(int k) {
+    g_params.precipKind = k;
+    if (g_liveApply) return;   // 实时天气接管: weather.lua 自带实测云量, 不联动
+    float covMin = 0.0f, denMin = 0.0f;
+    switch (k) {
+        case 1:  covMin = 0.65f; denMin = 0.55f; break;  // 雨
+        case 3:  covMin = 0.70f; denMin = 0.50f; break;  // 雪
+        case 4:  covMin = 0.85f; denMin = 0.75f; break;  // 冰雹
+        default: return;                                 // 关/其他: 不联动
+    }
+    if (g_params.cloudCoverage < covMin) g_params.cloudCoverage = covMin;
+    if (g_params.cloudDensity < denMin) g_params.cloudDensity = denMin;
+}
+
 // ---------------------------------------------------------------------------
 // 字段级相等 (bool + float 分列比较, 避开 padding)
 // ---------------------------------------------------------------------------
@@ -1130,8 +1150,9 @@ void registerEnv() {
                       "场景光照影响强度 0~2 (#9631)");
     env.registerInt("weather.precipKind",
                     [] { return params().precipKind; },
-                    [](long long v) { params().precipKind = (int)v; },
-                    "降水 0关/1雨/3雪/4冰雹 (#9632/#9656)");
+                    [](long long v) { setPrecipKind((int)v); },
+                    "降水 0关/1雨/3雪/4冰雹 (#9632/#9656; "
+                    "开启雨/雪/冰雹自动抬云层覆盖率/密度下限 #2525)");
     env.registerFloat("weather.precipIntensity",
                       [] { return params().precipIntensity; },
                       [](double v) { params().precipIntensity = (float)v; },

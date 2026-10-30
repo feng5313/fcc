@@ -171,6 +171,12 @@ const State& state();
 // (autoCycle 开启时天空立即跳到新时刻继续循环; 面板滑条/env/lua 均走此口)
 void setTimeOfDay(float t);
 
+// 降水类型唯一写入口 (#2525 风主令): 开启 雨/雪/冰雹 时自动抬升云层
+// 覆盖率/密度到该类型合意下限 (只抬不压, 用户更厚的云配置保留);
+// 实时天气接管期间跳过联动 (weather.lua 写入实测云量)。
+// 预设应用/JSON加载不经此口 (成套参数自洽)。
+void setPrecipKind(int k);
+
 // 主循环每帧调用 (渲染帧内, dt 秒): 时间推进 + 状态派生
 void frameUpdate(float dt);
 

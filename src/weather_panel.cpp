@@ -273,7 +273,8 @@ void skySection() {
             if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
                                            ImVec4(0.35f, 0.55f, 0.85f, 1.0f));
             if (ImGui::Button(_(pkNames[i]), ImVec2(btnW, 0)))
-                p.precipKind = pkKinds[i];
+                // #2525: 唯一写入口 — 开启雨/雪/冰雹自动抬云层覆盖率/密度
+                setPrecipKind(pkKinds[i]);
             if (sel) ImGui::PopStyleColor();
         }
         if (p.precipKind == 1 || p.precipKind == 3 || p.precipKind == 4)
