@@ -43,7 +43,7 @@ cbuffer SceneDrawCB : register(b1) {
     int    uSubVertOff;
     int    uSubMatIdx;     // 本子网格材质索引 (VS/FS同声明链接)
     int    uPass;          // 0=不透明 1=透明硬texel 2=透明软alpha
-    float  _cb1Pad0;
+    int    uMatrixCount;   // 蒙皮矩阵行数(VS guard用; FS不读 — 布局同步#2517)
     float4 uMatBase;       // baseColor rgba
     float4 uMatRp;         // [roughness, texFlag(1=有贴图texel直出), -, -]
 };

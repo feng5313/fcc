@@ -337,7 +337,7 @@ struct SceneDrawCB {
   int subVertOff;      // uSubVertOff
   int subMatIdx;       // uSubMatIdx
   int pass;            // uPass
-  float pad0;
+  int matrixCount;     // uMatrixCount: 蒙皮矩阵表当前行数 — VS guard (#2517)
   float matBase[4];    // uMatBase
   float matRp[4];      // uMatRp [roughness, texFlag, -, -]
 };
@@ -352,10 +352,9 @@ struct SceneGpu::Impl {
   ID3D11ShaderResourceView* vertSrv = nullptr;
   ID3D11Buffer* skinBuf = nullptr;       // t1: 2×float4/顶点 [bidx][w]
   ID3D11ShaderResourceView* skinSrv = nullptr;
-  ID3D11Texture2D* matTex = nullptr;     // t2: 骨纹理4×N (每行1矩阵, #2316 NVIDIA动态索引标准通道)
+  ID3D11Texture2D* matTex = nullptr;     // t2: 骨纹理(4N×1单行线性, #2316+#2517)
   ID3D11ShaderResourceView* matSrv = nullptr;
   int matCapacity = 0;                   // 矩阵容量(不足重建; GL=orphan)
-  int matSrvCount = 0;                   // SRV当前元素数(不变则复用免重建)
   ID3D11Buffer* subBuf = nullptr;        // t3: int4 (vertOffset,vertCount,matIdx,-)
   ID3D11ShaderResourceView* subSrv = nullptr;
   ID3D11Buffer* matParamBuf = nullptr;   // t4: 2×float4/材质
@@ -421,6 +420,41 @@ struct SceneGpu::Impl {
 
   ~Impl() { destroyDx(); }
 
+  // (#2517) 后台编译自愈: 主线程运行期 cache-miss 被 #2228 拒绝时 kick
+  // 后台线程 D3DCompile+落盘缓存, 下次 buildProgram 缓存命中(纯文件读,
+  // 不受 #2228 拒) → 主线程 Create*Shader 正常 — sky/sway/particle 同构。
+  // (win10 WARP 实测: shader 源更新后主线程 warpSubmit 每帧被拒 ok=0
+  //  死循环, 模型永不渲染)
+  static std::atomic<bool>& bgInflight() {
+    static std::atomic<bool> s{false};
+    return s;
+  }
+  static int& bgTriedGen() {
+    static int g = -1;
+    return g;
+  }
+  static void kickSceneBgCompile() {
+    unsigned v = shaderMgr::version();
+    if (bgTriedGen() == (int)v) return;   // 本代已 kick
+    bool idle = false;
+    if (!bgInflight().compare_exchange_strong(idle, true)) return;
+    bgTriedGen() = (int)v;
+    std::thread([] {
+      dx11ApplyBgCompilePriority();   // bg 编译线程降优先级(#11678后续令)
+      const char* items[][3] = {
+          {"hlsl/scene/vs_scene_mesh.hlsl", "VSMain", "vs_5_0"},
+          {"hlsl/scene/fs_scene_mesh.hlsl", "PSMain", "ps_5_0"}};
+      for (const auto& it : items) {
+        std::string src;
+        if (!shaderMgr::getSourceCopy(it[0], "scene", src)) continue;
+        ID3DBlob* b = nullptr;
+        if (dx11CompileShader(src.c_str(), it[1], it[2], &b))
+          SAFE_RELEASE(b);   // 编好即落盘, 主线程下帧缓存命中
+      }
+      bgInflight().store(false);
+    }).detach();
+  }
+
   // ---- 设备源 (worker模式 — 模块专用设备; mainDev=主设备同步渲染) ----
   // (#2517) WARP: 双device互锁实测 → 主设备模式由主线程独占使用立即context
   bool mainDev = false;
@@ -450,6 +484,7 @@ struct SceneGpu::Impl {
       dbgPrint("[gpu_scene] scene shader编译失败: %s\n", dx11LastShaderError());
       SAFE_RELEASE(vsBlob);
       SAFE_RELEASE(fsBlob);
+      kickSceneBgCompile();   // (#2517) 后台编译落盘, 下帧缓存命中自愈
       return vs != nullptr;
     }
     ID3D11VertexShader* nvs = nullptr;
@@ -480,7 +515,6 @@ struct SceneGpu::Impl {
     SAFE_RELEASE(skinBuf); SAFE_RELEASE(skinSrv);
     SAFE_RELEASE(matTex); SAFE_RELEASE(matSrv);
     matCapacity = 0;
-    matSrvCount = 0;
     SAFE_RELEASE(subBuf); SAFE_RELEASE(subSrv);
     SAFE_RELEASE(matParamBuf); SAFE_RELEASE(matParamSrv);
     for (auto& s : texSrvs) SAFE_RELEASE(s);
@@ -800,21 +834,19 @@ struct SceneGpu::Impl {
   }
 
   // ---------------------------------------------------------------- 蒙皮表上传
-  // GL orphan+subData逐帧 → DX容量复用+UpdateSubresource (SRV仅矩阵数变化时
-  // 重建, 逐帧只拷贝数据)
-  // **#2316骨纹理**: 矩阵表改Texture2D(4×N RGBA32F) — 数据依赖索引的
-  // StructuredBuffer在NVIDIA驱动行为未定义(读错行=蒙皮塌形); 纹理Load动态
-  // 坐标=原生寻址, 全厂商标准(vs_scene_mesh.hlsl t2注)。每行16float=1矩阵
-  // (列主序m[r*16+c*4..+3]=行r像素c), table字节序零重排直传。
+  // GL orphan+subData逐帧 → DX容量复用+UpdateSubresource (纹理容量不变则SRV复用)
+  // **#2316骨纹理+#2517布局对齐**: Texture2D(4N×1 RGBA32F)单行线性 — 矩阵m
+  // 第c列=像素(m*4+c,0), 与粒子链loadBone同构(动态索引=同行连续寻址, 全厂商
+  // 长期验证); 旧4×N布局(动态索引=跨行y寻址)实测anim蒙皮NVIDIA崩坏/WARP扭曲。
+  // CPU table字节序零重排直传; 越界由VS端uMatrixCount guard防护(SRV=全纹理视图)。
   void uploadMatrices(const float* table, int count) {
     if (!matTex || matCapacity < count) {
       SAFE_RELEASE(matSrv);
-      matSrvCount = 0;
       SAFE_RELEASE(matTex);
       int cap = std::max(count, std::max(matCapacity * 2, 1));
       D3D11_TEXTURE2D_DESC td{};
-      td.Width = 4;  // 4列/矩阵
-      td.Height = (UINT)cap;
+      td.Width = (UINT)cap * 4;  // 单行: 矩阵m列c → 像素(m*4+c, 0)
+      td.Height = 1;
       td.MipLevels = 1;
       td.ArraySize = 1;
       td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -827,20 +859,15 @@ struct SceneGpu::Impl {
         return;
       }
       matCapacity = cap;
-    }
-    if (matSrvCount != count) {
-      // SRV高度随矩阵数变 (越界行由纹理高度截断)
-      SAFE_RELEASE(matSrv);
       D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
       sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
       sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
       sd.Texture2D.MostDetailedMip = 0;
       sd.Texture2D.MipLevels = 1;
       dev()->CreateShaderResourceView(matTex, &sd, &matSrv);
-      matSrvCount = matSrv ? count : 0;
     }
-    D3D11_BOX box{0, 0, 0, 4, (UINT)count, 1};
-    ctx()->UpdateSubresource(matTex, 0, &box, table, 4 * 16, 0);
+    D3D11_BOX box{0, 0, 0, (UINT)count * 4, 1, 1};
+    ctx()->UpdateSubresource(matTex, 0, &box, table, (UINT)count * 4 * 16, 0);
   }
 
   // ---------------------------------------------------------------- 构建
@@ -897,7 +924,8 @@ struct SceneGpu::Impl {
       subSrv = makeStructSrv(subBuf, (UINT)d.submeshes.size());
     }
     // 蒙皮矩阵表兜底: 静态场景(skinTable=空)时 VS 仍读 mats[] →
-    // 预置1个单位阵(槽0)避免未绑定SRV未定义读; 逐帧上传走容量复用
+    // 预置1个单位阵(槽0=像素0..3)避免未绑定SRV未定义读; 逐帧上传走容量复用
+    // (4×1布局与新单行线性布局等价: 矩阵0列c=像素(0*4+c,0))
     {
       float ident[16];
       fbxm::Mat4 I = fbxm::mat4Identity();
@@ -924,7 +952,6 @@ struct SceneGpu::Impl {
         sd.Texture2D.MipLevels = 1;
         dev->CreateShaderResourceView(matTex, &sd, &matSrv);
       }
-      matSrvCount = matSrv ? 1 : 0;
     }
     if (!vertBuf || !vertSrv || !skinBuf || !skinSrv || !subBuf || !subSrv ||
         !matTex || !matSrv || !matParamBuf || !matParamSrv) {
@@ -1126,6 +1153,7 @@ struct SceneGpu::Impl {
       cb1.subVertOff = s.vertOffset;
       cb1.subMatIdx = s.matIdx;
       cb1.pass = pass;
+      cb1.matrixCount = matrixCount;   // VS蒙皮guard上限 (#2517)
       memcpy(cb1.matBase, baseColor, sizeof(cb1.matBase));
       cb1.matRp[0] = roughness;
       cb1.matRp[1] = hasTex ? 1.0f : 0.0f;
