@@ -12,7 +12,7 @@ cbuffer CBWaveBatch : register(b0) {
     float waveCount;   // 活跃波数 (槽数组前N个有效)
     float pad0[2];
     struct Slot { float2 cuv; float rInTexel, rOutTexel;
-                  float ageSec, sigmaTexel, strength, pad; } waves[32];
+                  float ageSec, sigmaTexel, strength, pad; } waves[64];
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
@@ -32,7 +32,7 @@ float main_chain_gauss(float rho, float rpeak, float w) {
 float4 main(PS_IN i) : SV_Target {
     float res = resF;
     float h = 0.0;
-    for (uint w = 0; w < (uint)waveCount && w < 32u; w++) {
+    for (uint w = 0; w < (uint)waveCount && w < 64u; w++) {
         float2 c = waves[w].cuv;
         float rho = length((i.uv - c) * res);   // HF域圆=各向同性 (映射链已证)
         if (rho < waves[w].rInTexel || rho > waves[w].rOutTexel) continue;

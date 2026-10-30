@@ -144,7 +144,8 @@ float4 main(PS_IN i) : SV_Target {
     // ambientFactor = 1 / (1 + ambientCoef*ambientLum): 基准时=1/(1+0.5)=0.667
     // 补偿: ×1.5 使基准=1.0; ambientCoef=0或ambientLum=0时→1.5(增强); 两者都高时→减弱
     float ambientFactor = 1.5f / (1.0f + ambientCoef * ambientLum);
-    specular *= lightStr * ambientFactor;
+    // #2514 风主令: 2D水波高光亮度上限减半 (低中高全档, 此PS共用)
+    specular *= 0.5 * lightStr * ambientFactor;
 
     float2 iuv2 = iuv + offset * perturbance;
     float4 bg = plain;

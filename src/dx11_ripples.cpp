@@ -254,10 +254,10 @@ struct CBWaveBatch {
     float waveCount;     // 活跃波数 (draw 顶点数 = waveCount×100)
     float pad0[2];
     struct Slot { float centerUV[2]; float rInTexel, rOutTexel;
-                  float ageSec, sigmaTexel, strength, pad; } waves[32];
+                  float ageSec, sigmaTexel, strength, pad; } waves[64];
     // z/w=线性半径(VS几何直用); ageSec/σ(str标定)/强度 = 解析PS消费(#2514细圈)
 };
-static_assert(sizeof(CBWaveBatch) == 1040, "CBWaveBatch = 头16B + 32×32B");
+static_assert(sizeof(CBWaveBatch) == 16 + 64 * 32, "CBWaveBatch = 头16B + 64×32B (池60+余量)");
 static_assert(offsetof(CBWaveBatch, waves) == 16, "waves @16");
 struct CBDropBatch {
     struct Slot { float dropUV[2]; float radiusX, radiusY, strength; float segEnd[2], _pad; } drops[32];
@@ -434,65 +434,29 @@ struct LowWave {                     // 活跃波圆 (高度场域空间)
 bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowEnterT = -1.0;       // (#2511) 本次进入低档时刻 (遗留场衰减宽限)
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
-double s_lowLastMoveT = 0.0;     // 上次 move 注入 (4Hz 基准)
-double s_lowSndLastT = 0.0;      // (#2514) 上次声场波放行时刻 (10/s 节流)
-float s_lowSndLastStr = 0.0f;    // (#2514) 上次声场波放行强度 (高音量破格基准)
-LowWave s_lowPool[32];           // 活跃波环形池 (窗口=kLowPoolWindow)
+double s_lowLastMoveT = 0.0;      // 上次 move 注入 (4Hz 基准)
+// (#2514 风主令) 环境+声场统一入口频率节流: ≤16/s (62.5ms 最小间隔);
+// 16/s×3s窗口=48 稳态占用 + 鼠标预留12 = 池60 自洽
+double s_lowEnvGateT = 0.0;
+LowWave s_lowPool[64];           // 活跃波环形池 (窗口=kLowPoolWindow)
 int s_lowPoolHead = 0, s_lowPoolN = 0;
 bool s_lowIdle = false;          // 闲置旁路中
 bool s_lowHadInject = false;     // 启动以来有过注入
 static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz)
 // (#2511 跳变消失根修) 波池窗口 = 单波自然衰减到渲染不可见的时间:
-// ps_render 折射 offset=单位法线(幅值不敏感), 波"可见"直到梯度跌破
-// δy_tap≈1/(16·res); 最强波(幅0.28·梯度比0.08)在 hd0.9755(vfxD 默认 0.6)
-// 下需 ~264 步@60Hz ≈ 4.4s → 窗口取 5.0s。窗口若短于可见期(旧 3s), 逐出/
-// 满池驱逐瞬间 union scissor 排除尚可见的波区 → 残留折射环冻结, 之后被新
-// 波圆覆盖又突然恢复传播 = 跳变消失的直接根因。3.0s 逐出时场已衰减到 ~0
-// (hd=0.9722 钳点: 180步 → 0.6% ≈ 视觉零), 池空旁路/宽限切换同样安全。
-// (#2514 风主令: 波自然寿命=3秒衰减到0, 池窗口与衰减期对齐=淘汰零残留)。
-// 吞吐公式 target=quota/窗口 自动联动 (16/3≈5.3/s 稳态)。
+// 3.0s 逐出时场已衰减到 ~0 (hd=0.9722 钳点: 180步 → 0.6% ≈ 视觉零),
+// 池空旁路/宽限切换同样安全 (#2514 风主令: 波寿命=3秒衰减到0, 淘汰零残留)。
 static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命(3s衰减到0)
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
-// #2514 风主令(#11745): 池上限 32→20 (环境配额16 + 鼠标波余量4);
-// 数组槽仍 32 (环形索引/批 CB 布局兼容), 活跃上限由 kLowPoolMax 收紧
-static constexpr int kLowPoolMax = 20;
-// #2429续3 风主令: 环境波(雨/雹)配额 — 池20中留4个鼠标波余量
-static constexpr int kLowEnvQuota = 16;
-// (#2514 风主令#11746) 声场波独立配额 — 与雨互不挤占 (有声场时雨被 3s 抑制
-// 本就不并存; 无声场期雨独享 envQuota)。14+鼠标4=18≤池20, 声场互挤 FIFO
-// 驻留 = 14/到达率 ≥1.4s(10/s 节流上限) — 0.972^84≈9% 幅值 ≈ 不可见阈值,
-// 驱逐无跳变 (#2511 语义: 驱逐对象必须接近不可见)
-static constexpr int kLowSndQuota = 14;
-// (#2514) 声场波节流: 10/s 上限 (音乐密集 bins 防刷池); 高音量破格:
-// strength > 上次放行值×1.5 直接通过 (风主令: 高音量强水波优先)
-static constexpr double kLowSndMinDt = 0.1;
-static constexpr float kLowSndBreakMul = 1.5f;
-// #2429续5 风主令(#间歇性): FIFO+满拒把入池聚簇 — 同批注入→同批到期→
-// 批量腾位补新 = 3s 呼吸振荡 (实测 ok=3↔28, 视觉上雨雹波一阵有一阵没有)。
-// 破解: 配额满时按 p=池吞吐上限/到达速率 概率准入(驱逐最老环境波补位),
-// Poisson 化到达使驱逐/补入均匀; 到达速率 EMA α=0.05 (~池周期收敛)
-static double s_envArrRate = -1.0, s_envArrLast = 0.0;
-static uint32_t s_envRng = 0x9E3779B9u;   // LCG (确定性序列即可, 均匀性够)
-// 环形池删除最老环境波 (保持 FIFO 顺序: [head..idx] 后移一格, head 前进)
-// — 唯一合法驱逐对象: 最老波最接近不可见阈值 (kLowPoolWindow=可见期上界),
-// 主动驱逐任何更年轻/低幅值的波 = 其环带仍在可见期 → union 排除 → 冻结
-// 跳变 (#2511 根修铁律, ⛔ 勿加"按强度驱逐"类逻辑)
-// sndWant: true=只驱逐声场波(声场通道满), false=只驱逐非声场环境波
-static void lowEvictOldestEnv(bool sndWant = false) {
-    for (int i = 0; i < s_lowPoolN; i++) {
-        int idx = (s_lowPoolHead + i) % 32;
-        if (s_lowPool[idx].interact) continue;
-        if (s_lowPool[idx].sound != sndWant) continue;
-        for (int j = i; j > 0; j--) {
-            int d = (s_lowPoolHead + j) % 32, src = (s_lowPoolHead + j - 1) % 32;
-            s_lowPool[d] = s_lowPool[src];
-        }
-        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
-        s_lowPoolN--;
-        return;
-    }
-}
+// (#2514 风主令) 池上限 60 (数组槽 64), 鼠标预留 12: 非鼠标波(环境+声场)
+// 上限 48 = 入口频率 16/s × 窗口 3s 稳态占用, 鼠标波不占频率节流随时可进
+static constexpr int kLowPoolMax = 60;
+static constexpr int kLowMouseReserve = 12;
+static constexpr int kLowEnvMax = kLowPoolMax - kLowMouseReserve;   // 48
+// (#2514 风主令) 环境+声场入口频率: ≤16/s (令牌间隔 62.5ms, 恒速均匀流 —
+// 与池占用无关, 根治批进批出呼吸振荡)
+static constexpr double kLowEnvGateDt = 1.0 / 16.0;
 
 
 float s_perspective = 0.0f;
@@ -507,7 +471,7 @@ float s_waveSpeed = 1.0f;
 ID3D11VertexShader* s_vsRing = nullptr;
 ID3D11PixelShader* s_psDropBatch = nullptr;
 ID3D11PixelShader* s_psRingAnalytic = nullptr;  // #2514 解析波形合成(细圈架构核心)
-ID3D11Buffer* s_cbWaveBatch = nullptr;   // vs_ring b1 (环带参数, Dynamic sizeof(CBWaveBatch)=1040B)
+ID3D11Buffer* s_cbWaveBatch = nullptr;   // vs_ring b1 (环带参数, Dynamic sizeof(CBWaveBatch)=2064B)
 ID3D11Buffer* s_cbDropBatch = nullptr;   // b0 (drop batch, Dynamic 1024B)
 ID3D11Buffer* s_cbFlags = nullptr;       // b1 (drop batch: dropCount, Dynamic 16B)
 bool s_batchResOk = false;               // 加速资源齐备 (adoptShaders 末评估)
@@ -1079,8 +1043,8 @@ static int lowRingFill(CBWaveBatch& wb) {
     const float margin =
         2.0f + 3.0f * ceilf((std::min)(s_waveSpeed, 8.0f));
     int n = 0;
-    for (int i = 0; i < s_lowPoolN && i < 32; i++) {
-        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 32];
+    for (int i = 0; i < s_lowPoolN && i < 64; i++) {
+        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 64];
         if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
         double age = nowW - w.t;
         if (age < 0.0) age = 0.0;
@@ -1114,7 +1078,7 @@ static bool lowRingScreenBox(int out[4], const CBWaveBatch& wb, int n,
     const float asp = maxSide / (std::max)((std::min)(xf.dw, xf.dh), 1e-4f);   // ≥1 (imageToHf同族各向异性)
     const float halo = (std::max)(16.0f, perturbance * maxSide + 8.0f);
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-    for (int i = 0; i < n && i < 32; i++) {
+    for (int i = 0; i < n && i < 64; i++) {
         const float* slot = reinterpret_cast<const float*>(&wb.waves[i]);   // [cu,cv,rIn,rOut,...]
         const float rOut = (std::max)(slot[3], 0.0f);
         for (int k = 0; k < 16; k++) {
@@ -1262,53 +1226,25 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         }
         while (s_lowPoolN > 0 &&
                nowL - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
-            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+            s_lowPoolHead = (s_lowPoolHead + 1) % 64;
             s_lowPoolN--;
         }
-        if (isSound) {
-            // ── 声场通道 (#2514): 10/s 节流 + 高音量破格, 声场内 FIFO 配额 ──
-            // 声场波不进 s_envArrRate 统计 (音乐节拍自带节奏, 无雨滴聚簇
-            // 问题, pAcc 稀释不适用); 配额满 = 拒绝准入 (不驱逐 — 驱逐必残留)
-            const bool brk = strength > s_lowSndLastStr * kLowSndBreakMul;
-            if (nowL - s_lowSndLastT < kLowSndMinDt && !brk) return;
-            s_lowSndLastT = nowL;
-            s_lowSndLastStr = strength;
-            int sndIn = 0;
-            for (int i = 0; i < s_lowPoolN; i++)
-                if (s_lowPool[(s_lowPoolHead + i) % 32].sound) sndIn++;
-            if (sndIn >= kLowSndQuota) return;   // 配额满: 拒绝 (不驱逐)
-        } else if (!isInteract) {
-            // ── 雨/雹环境通道: pAcc 均匀稀释 (#2429续5 破锁相) ──
-            // 到达速率估计: 环境请求全统计 (EMA), 满配额时的随机准入用
-            if (s_envArrLast > 0.0 && nowL > s_envArrLast) {
-                double inst = 1.0 / (nowL - s_envArrLast);
-                if (inst < 2000.0)
-                    s_envArrRate = (s_envArrRate < 0.0) ? inst
-                                                        : s_envArrRate * 0.95 + inst * 0.05;
-            }
-            s_envArrLast = nowL;
+        if (!isInteract) {
+            // ── (#2514 风主令) 环境+声场统一入口频率节流: ≤16/s ──
+            // 恒速令牌 (62.5ms 最小间隔) 与池占用无关 = 恒定均匀流,
+            // 根治批进批出呼吸振荡; 16/s×3s窗口=48 稳态占用, 鼠标另享
+            // 预留 12 位 (60-48) 不受此节流
+            if (nowL - s_lowEnvGateT < kLowEnvGateDt) return;
             int envIn = 0;
             for (int i = 0; i < s_lowPoolN; i++) {
-                const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 32];
-                if (!w0.interact && !w0.sound) envIn++;
+                const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 64];
+                if (!w0.interact) envIn++;
             }
-            if (envIn >= kLowEnvQuota) {
-                const double target = (double)kLowEnvQuota / kLowPoolWindow;  // ≈3.2/s
-                double pAcc = (s_envArrRate > target && s_envArrRate > 0.0)
-                                  ? target / s_envArrRate : 1.0;
-                if (pAcc > 1.0) pAcc = 1.0;
-                s_envRng = s_envRng * 1664525u + 1013904223u;
-                double r = (double)((s_envRng >> 8) & 0xFFFFFFu) / 16777216.0;
-                if (r >= pAcc) return;   // 抽样拒绝 → 到达被均匀稀释, 不再批进批出
-                if (s_lowPoolN >= 32) return;   // 池满: 拒绝准入 (不驱逐 — 驱逐必残留)
-            }
-        } else if (s_lowPoolN >= 32) {
-            // 交互波: 池满(32)拒绝准入 — 驱逐必残留(#2514 风主令: 门控只控入口,
-            // 池内波沿寿命自然衰减到不可见后才被窗口淘汰, 无冻结残影)
-            return;
+            if (envIn >= kLowEnvMax) return;   // 非鼠标满48: 拒绝 (不驱逐)
+            s_lowEnvGateT = nowL;              // 令牌仅环境通道消耗 (鼠标不占)
         }
-        if (s_lowPoolN >= 32) return;   // 物理上限: 满池一律拒绝 (无驱逐)
-        slotL = (s_lowPoolHead + s_lowPoolN) % 32;
+        if (s_lowPoolN >= kLowPoolMax) return;   // 池满60: 一律拒绝 (无驱逐)
+        slotL = (s_lowPoolHead + s_lowPoolN) % 64;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
         s_lowPool[slotL].strength = strength;
@@ -1495,7 +1431,7 @@ float dampToHeightDamp(float damp) {
 static bool lowWaveUnion(D3D11_RECT* out) {
     const double nowW = platformGetTime();
     while (s_lowPoolN > 0 && nowW - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
-        s_lowPoolHead = (s_lowPoolHead + 1) % 32;
+        s_lowPoolHead = (s_lowPoolHead + 1) % 64;
         s_lowPoolN--;
     }
     if (s_lowPoolN <= 0) return false;
@@ -1503,7 +1439,7 @@ static bool lowWaveUnion(D3D11_RECT* out) {
     int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
     bool cross = false;
     for (int i = 0; i < s_lowPoolN; i++) {
-        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 32];
+        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 64];
         if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
         double age = nowW - w.t;
         if (age < 0.0) age = 0.0;
@@ -2707,8 +2643,7 @@ void injectDropAt(float u, float v, float radiusPx, float strength) {
     if (strength < 1e-6f) return;
     // maskSlot=-1 表示不做mask复核 (精确位置注入)
     // skipPerspFade=true: 声场模式跳过透视高度衰减, 中高频力度不被削弱
-    // sound=true (#2514): 声场事件 — 池准入独立通道 (10/s节流+高音量破格,
-    // 声场内FIFO配额, 不被雨的pAcc稀释误伤; 风主令#11746)
+    // sound=true (#2514): 声场事件标记 — 准入走环境统一16Hz令牌 (风主令)
     s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0, true, true});
 }
 

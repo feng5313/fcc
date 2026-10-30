@@ -12,7 +12,7 @@ cbuffer CBRing : register(b1) {
     float resF;        // 高度场分辨率
     float waveCount;   // 活跃波数
     float2 _padR;      // x = screenMode flag (cpp CBWaveBatch.pad0[0], #2514)
-    struct { float2 cuv; float2 rInRout; float4 _xtra; } rings[32];  // cuv=中心(uv), rInRout=内/外半径(texel); _xtra=age/σ/str(PS消费, #2514)
+    struct { float2 cuv; float2 rInRout; float4 _xtra; } rings[64];  // cuv=中心(uv), rInRout=内/外半径(texel); _xtra=age/σ/str(PS消费, #2514)
 };
 // CBRender 前 64B 镜像 (投影链参数; cpp 绑 s_cb = 与 PS b0 同缓冲, #2514)
 cbuffer CBProj : register(b2) {
