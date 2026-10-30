@@ -534,10 +534,18 @@ static bool batchGateCommon() {
 }
 // (#2514) 低档加速门 — 环形波带(updateSim) 与 drop 批合并 共用
 static bool batchDropGate() { return batchGateCommon(); }
+// (#2514) 细圈解析架构总开关 — false=禁用解析仿真/渲染strip, 低档回退
+// #2511 稳定架构 (环带 strip 传播 + 全屏 quad 渲染, 视觉与原版一致, -74%实测)。
+// 禁用原因(#2514 风主实测否决): 解析波形=CALIB占位曲线(未标定) → 渲染出
+// 无透视正圆硬边界丑圈, 与原版视觉完全不符; 待单击密集观测重拟 CALIB 固化
+// 且投影各向异性验证后重新评估启用
+static const bool kRingAnalyticEnable = false;
 // (#2514 风主令#11787) 渲染strip门控 — 与批处理门同门。数学: 平坦像素(HF=0)ps_render
 // 恒等输出 (低档windAmp=0→offset=0→specular=0→warped=plain→lerp恒等; mask边缘带m<1
 // 同路径) → 渲染段只对细圈像素跑ps_render = 逐像素等价原版全屏, 零视觉差异
-static bool analyticRenderGate() { return s_lowMode && batchGateCommon() && s_psRingAnalytic; }
+static bool analyticRenderGate() {
+    return kRingAnalyticEnable && s_lowMode && batchGateCommon() && s_psRingAnalytic;
+}
 
 // ── 风生微波状态 ──
 double s_windLastTime = 0.0;  // 上帧时间 (dt 用于相位积分)
@@ -1571,7 +1579,7 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
     // 之和, 重叠区同值幂等) — PS 只对环带几何覆盖像素调用 (细圈=真实渲染像素,
     // 风主#11774观测口径), 平地基底=执行帧开头 ClearRTV. 门=batchGateCommon
     // (低档+非海洋+宽限外); 解析 blob 缺失 → 回退下方批 quad 路径 (原语义).
-    if (batchDropGate() && s_psRingAnalytic) {
+    if (kRingAnalyticEnable && batchDropGate() && s_psRingAnalytic) {
         static bool s_groundSettled = false;   // 池空且地已平 = 收敛, 免重复 clear
         CBWaveBatch wb = {};
         int n = lowRingFill(wb);
@@ -2495,9 +2503,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     (void)s_rplSimReg;
     {
     GPU_DBG_SCOPE(kGpuDbgRplSim);
+    // (#2514) 解析仿真门 (与 updateSim 解析分支同门): 解析场=池参数的纯函数,
+    // 无传播步进 — 批注入的 GPU 写入会被解析分支 clear 覆盖 (纯浪费), 且
+    // 子步循环每子步重画同一解析场 (幂等但倍数浪费) → 跳过批 flush 与子步
+    const bool analyticSim = kRingAnalyticEnable && batchDropGate() && s_psRingAnalytic;
     // #2514 执行帧批注入 flush (单 draw 汇总本帧全部落点) — 置于第一次
     // updateSim 之前, 保持「注入→传播」顺序 = 原逐注入 draw+swap 语义
-    flushBatchDrops();
+    if (!analyticSim) flushBatchDrops();
 
     s_simAccum += frameDt;
     // #2209 水流平流: 涟漪场随水流输运 (方向语义同海洋 flowOff;
@@ -2558,6 +2570,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 整张 RTV pass, 8×3=24 pass/帧, 且纹理带宽已减半)。
     const int kMaxSubSteps = s_res > 1024 ? 8 : 12;
     if (!lowSimSkip) {
+    if (analyticSim) {
+        // (#2514) 解析场 = 池参数的纯函数 (波形查表合成, 无传播步进):
+        // 每执行帧画一次即可, 子步循环只会重复重画同一内容 (幂等但倍数
+        // 浪费); 时间由解析钟(age/墙钟)管理, 清空累加器
+        updateSim(damp, -1.0f, nullptr);
+        s_simAccum = 0.0;
+    } else {
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
@@ -2589,6 +2608,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
     }
+    }
     }  // (#2514) rplSim scope
 
     // 海洋水体模式: 渲染抑制 — 只仿真(落点/传播), 水面像素由 dx11ocean
@@ -2598,12 +2618,41 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         static bool s_rplRendReg = (gpuDbgRegister(kGpuDbgRplRend, "rplRend"), true);
         (void)s_rplRendReg;
         GPU_DBG_SCOPE(kGpuDbgRplRend);
-        applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective,
-                    xf, p, scPtr);
+        if (analyticRender) {
+            // (#2514 风主令#11787) 细圈渲染生产端: 池快照→细圈批 + 屏幕 bbox
+            // (含折射采样 halo); 场景捕获延迟至此按细圈区域化 (帧头已跳过)。
+            // 池空 = 全域平坦 = RT 本帧干净场景即正确输出, 三 pass 全跳;
+            // s_lastRingValid=false → 跳帧 blit 亦跳过 (无残留铺回)。
+            CBWaveBatch wb = {};
+            const int n = lowRingFill(wb);
+            int ringBox[4];
+            const float pert = p.perturbance >= 0.0f ? p.perturbance : 0.03f;
+            if (n > 0 && lowRingScreenBox(ringBox, wb, n, xf, pert)) {
+                s_anBatch = wb;
+                s_anN = n;
+                for (int i = 0; i < 4; i++) s_lastRingBox[i] = ringBox[i];
+                s_lastRingValid = true;
+                if (captureScene(ringBox)) {
+                    applyRender(pert, p.perspective, xf, p, scPtr);
+                    captureDisp(ringBox);
+                } else {
+                    // 捕获失败: 本帧不渲染不缓存 — 清 valid 防跳帧 blit 铺回
+                    // 陈旧 disp 覆盖本帧干净场景 (下执行帧重试)
+                    s_anN = 0;
+                    s_lastRingValid = false;
+                }
+            } else {
+                s_anN = 0;
+                s_lastRingValid = false;
+            }
+        } else {
+            applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective,
+                        xf, p, scPtr);
 
-        // 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
-        // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
-        captureDisp(capBox);
+            // 执行帧尾部抓取扭曲后画面 → 缓存 (跳帧时 blitDispFrame 铺回,
+            // 消除扭曲/干净交替闪烁)。时点=applyRender 后、粒子 overlay 前, 画面干净。
+            captureDisp(capBox);
+        }
     }
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
