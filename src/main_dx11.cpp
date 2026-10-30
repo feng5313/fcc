@@ -2092,10 +2092,11 @@ int main(int argc, char** argv) {
         // #2341/#2316 加 sky ps_light/ps_mean_avg→6, #2281 oceanfft 双bank
         // 7×2=14, ocean +surface/up→6, contour #2272 后12): render 全量19
         // (内置2+overlay/cursor 5+hold/flip 3(#2235)+照片编辑器7+capture合成
-        // 2(#10886))/核心7; softbody 6; ripples 6(含#2235 ps_copy+#2419 ps_wind);
+        // 2(#10886))/核心7; softbody 6; ripples 9(含#2235 ps_copy+#2419 ps_wind
+        // +#2514 vs_ring/ps_drop_batch/ps_ring_analytic);
         // sway 3(vs+ps+csSwaySolver); ornament 2; sky 6; ocean 6; oceanfft 14;
-        // contour 12。核心集=core7+6+6+3+2=24。
-        const int expect = genCore ? (7 + 6 + 6 + 3 + 2) : (19 + 6 + 6 + 3 + 2 + 6 + 6 + 14 + 12);
+        // contour 12。核心集=core7+9+6+3+2=27。
+        const int expect = genCore ? (7 + 9 + 6 + 3 + 2) : (19 + 9 + 6 + 3 + 2 + 6 + 6 + 14 + 12);
         int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean + nFft + nContour;
         cliPrint(
             "Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",

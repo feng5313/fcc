@@ -33,6 +33,7 @@ struct ShaderBuild {
     // 只对每波环带内像素产生 PS = "环形=像素更新范围本身"的光栅级实现)
     ID3DBlob* psDropBatch = nullptr;
     ID3DBlob* vsRing = nullptr;
+    ID3DBlob* psRingAnalytic = nullptr;  // #2514 解析波形合成PS(细圈架构, 可选加速)
     void release();
 };
 /// 任意线程: 收集源码快照后**并行编译**产 blob(#2349; 源码经 getSourceCopy

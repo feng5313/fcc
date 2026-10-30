@@ -3,8 +3,9 @@ cbuffer CB : register(b0) {
     float2 delta;       // delta.x=X步长, delta.y=Y步长 (各向异性: p=1时 deltaY=8*deltaX → 波纹8:1)
     float damp;
     float heightDamp;   // 高度耗散 0<hd≤1 (0.999=稳态; 1=关闭)
-    float2 _pad;        // 对齐 32 字节 (原 advUV 槽退役 #10288 — 平流改
-                        // 采样域偏移: 内容永不重采样=零扩散, 见消费侧)
+    float2 absorb;      // (#2514#11780) 边缘吸收层 (带宽HFUV, 每步深度):
+                        // CLAMP边界=Neumann反射→真实水面辐射边界, 低中高全去除;
+                        // (0,0)=禁用回退原语义. 对齐32B (原advUV槽退役#10288)
 };
 Texture2D tex : register(t0);
 SamplerState samp : register(s0);
@@ -46,5 +47,13 @@ float4 main(PS_IN i) : SV_Target {
     //   准直流/驻波分量按 e^(-(1-hd)t) 消散, 稳态 mean|h|≈注入/耗散 平衡。
     // CPU 端 (dx11_ripples.cpp updateSim) 保证: damp=1(vfxD=0"永不衰减")时 hd 仍有下限。
     info.r *= heightDamp;
+    // #2514#11780 边缘吸收层 (风主令低中高全档去除): CLAMP边界=Neumann反射条件,
+    // 真实水面是辐射边界。absorb=(带宽HFUV, 每步深度); 二次ramp防阻抗突变自身反射;
+    // r/g双通道同步吸收(能量吸收). absorb.x=0 → kAbs=1 = 禁用回退原语义.
+    float dEdge = min(min(i.uv.x, 1.0 - i.uv.x), min(i.uv.y, 1.0 - i.uv.y));
+    float tAbs = saturate((absorb.x - dEdge) / max(absorb.x, 1e-6));
+    float kAbs = 1.0 - absorb.y * tAbs * tAbs;
+    info.r *= kAbs;
+    info.g *= kAbs;
     return info;
 }
