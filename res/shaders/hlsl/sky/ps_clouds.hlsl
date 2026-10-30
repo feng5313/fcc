@@ -259,12 +259,22 @@ float4 main(PS_IN i) : SV_Target {
     // 衰减), 云层海拔高 — 日落后仍受照 ~10° (#9625)
     float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
     float3 L = (sunUp > 0.5) ? sunDir : moonDir;
+    // #2524 晨昏因子: 太阳越接近地平线越强 (0.5→0.06 宽域缓变, 风主:
+    // 白亮→橙红过渡要平缓), 乘 sunUp 夜间归零 (不误增强月光路径)
+    float duskRim = (1.0 - smoothstep(0.06, 0.50, sunDir.y)) * sunUp;
     // 太阳直射色 = 气团透射色 (天顶暖白→低仰角橙红, 即参考 skyLUT(sunDir)
     // 前向散射峰的色彩等价, 低仰角自然橙红化); sunColor(白,2.6·sunUp) 载
     // 能量门控; #2100 ×3.0→×6.0 (#风主: 太阳对云层毫无影响): 实测中角度
     // HG 相位≈0.1 压扁直射 → sun 项与 amb 同量级 = 云无太阳方向性;
     // ×6 后向光侧云亮带明显 (sun:amb≈16:1 标定参考前向峰)
-    float3 atmoSun = sunColor * skSunTransmit(sunDir.y, turbidity) * 6.0 * sunUp
+    // #2524 晨昏金边色深橙红化 (风主: 金边橙红饱和度不够→纯红过冲二调):
+    // 薄缘亮环 HDR>6 后 ACES 白点把透射比洗成黄白 — 云直射色 G/B 线性
+    // 压低 55%/85% (保留 G 分量 = 橙红而非纯红) + 增益 ×6→×7.5 随太阳
+    // 降低 (金边更亮更红)
+    float3 atmoT = sunColor * skSunTransmit(sunDir.y, turbidity);
+    atmoT.g *= 1.0 - 0.55 * duskRim;
+    atmoT.b *= 1.0 - 0.85 * duskRim;
+    float3 atmoSun = atmoT * lerp(6.0, 7.5, duskRim) * sunUp
                    + moonColor * moonI * 0.75 * (1.0 - sunUp);
     // 天空环境光 — #2100 量级重标定 (#9800 灰白贴片无立体根修): 参考
     // sun:amb ≈ 10:1 (amb=LUT(up45)×0.05 vs sun=LUT(sunDir)×0.1×E), 直射
@@ -323,7 +333,11 @@ float4 main(PS_IN i) : SV_Target {
     // (tod/azimuth 动态)+云形态(dome 实时)共同决定; 与三叶相加 (侧/背
     // 光观感不变), beersT 薄缘亮环 (od<1) 联动 = 云缝边缘银线;
     // 夜间 L=moonDir 自动变月光云缘; dome RGBA16F HDR 无 clip
-    phase += skHG(cosT, 0.92) * 1.0;
+    // #2524 晨昏金边增强 (风主: 金边不够明显): 太阳越低银边叶越强
+    // (×1→×4.5, duskRim 与直射色同因子); 与 skSunTransmit+atmoT 橙红
+    // 饱和化同链 = 低角度直射云缘呈更亮的橙红金边 (夜间 duskRim→0
+    // 月光云缘回落 ×1)
+    phase += skHG(cosT, 0.92) * (1.0 + 3.5 * duskRim);
 
     // 云内闪电照亮 (#9656-D/二轮): 闪点为中心高斯晕, 只照亮云体(乘d)并受
     // 累积透射T自遮挡 — 云层内部区域闪亮而非全屏白闪

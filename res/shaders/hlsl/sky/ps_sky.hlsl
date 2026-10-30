@@ -596,13 +596,32 @@ float3 starField(float3 rd, float intensity) {
 // 1-cos(1.35°)≈2.8e-4 → 峰值 0.056 比天空背景(0.3-0.5)还暗 = 太阳不可见。
 // disk 归一化 0..1 × HDR 强度 60 (tonemap 后纯白发光体, 边缘线性渐变保留)
 // ----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// (#2524) 落日盘色 — 太阳越接近地平线越橙红 (风主令):
+// 物理透射色在盘亮度 60·HDR 下被 ACES 高亮域压白 (地平线 G≈0.061·60=
+// 3.7 HDR → 显示 0.985 ≈ 白), 色彩被亮度淹没。低仰角朝显示域标定的
+// 落日目标色 (R 盈亮/G 半压/B 近零 = 橙红球) 过渡; 目标色按 trans.r
+// 保留浊度暗化方向 (高浊 → 深红暗日)。ramp (0.06,0.45): 27°→3° 宽域
+// 缓变 (风主: 白亮→橙红太快太突兀 — 白→金→橙红渐进, 高仰角零变化)。
+// sunDisk(高挡)/sunDiskSoft(中低挡) 共用 = 档位切换无观感跳变。
+// ----------------------------------------------------------------------------
+float3 duskSunDisc(float3 trans, float sunY) {
+    float duskAmt = 1.0 - smoothstep(0.06, 0.45, sunY);
+    float3 duskCol = float3(4.2, 0.58, 0.04) * saturate(trans.r / 0.2);
+    return lerp(trans * 60.0, duskCol, duskAmt);
+}
+
 // (#2335根修) 中低档太阳盘 — 撤销cache纹理链路, 改逐像素解析评估: 十字光晕根因
 // = 笛卡尔mip网格采样的几何各向异性 (径向渐变等照度线退化为轴对齐多边形;
 // 量化无关 — 数值仿真对照 R8=23.2, 满精度浮点纹理=24.0, 逐像素解析=0.17/255;
 // #10929①加宽过渡带只治量化未根治). 形状=原烘焙函数 (lin·smoothstep, kSoft=0.30),
 // 过渡带 footprint 自适应 max(0.30, 1.5·footR): 常规尺寸与原烘焙一致(≈14px@4K),
 // 盘缩小时自动加宽保AA. 纯float逐像素 = 零网格各向异性, 零量化, 零采样成本.
-float sunDiskSoft(float3 rd, float3 sd, float radius) {
+// ----------------------------------------------------------------------------
+// (#2524) 返回类型 float→float4: rgb=盘色, a=盘形遮罩 (供调用处遮天
+// 替换合成); 旧 float 隐式截断取 R 单通道 = 中低档太阳盘灰度化
+// (与高档全彩盘跳变) — 存量缺陷, 落日橙红化后色差不可再容忍
+float4 sunDiskSoft(float3 rd, float3 sd, float radius) {
     float sinR = sin(radians(radius));
     float3 up = abs(sd.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
     float3 bx = normalize(cross(up, sd));
@@ -619,15 +638,17 @@ float sunDiskSoft(float3 rd, float3 sd, float radius) {
     float d = lin * soft;
     if (d <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    return trans * d * 60.0;   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
+    // #2524 rgb 不乘 d: 盘形衰减只进 alpha (调用处遮天替换 lerp) — 旧
+    // rgb×d + alpha=d 双重衰减 → 盘缘 d² 暗环 = 风主 "太阳有黑边"
+    return float4(duskSunDisc(trans, sd.y), d);   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
 }
 
-float3 sunDisk(float3 rd, float3 sd) {
+float4 sunDisk(float3 rd, float3 sd) {
     float radius = max(sunDiskSize, 0.05);
     // 中低档 (#2335): 逐像素解析 sunDiskSoft (十字根修); High 档保留原解析式 (画质不动)。
     // ⚠️ 结构说明: "分支中调用+赋值"而非"分支中 return func()" — 后者
     // 触发 fxc X4000 流分析误报 (函数名当未初始化变量), 前者零警告
-    float3 cRes = 0.0;
+    float4 cRes = 0.0;
     if (aqMode < 2.5)
         cRes = sunDiskSoft(rd, sd, radius);
     if (aqMode < 2.5)
@@ -636,7 +657,7 @@ float3 sunDisk(float3 rd, float3 sd) {
     float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);
     if (disk <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    return trans * disk * 60.0;
+    return float4(duskSunDisc(trans, sd.y), disk);   // rgb 不乘盘形 (同 sunDiskSoft 黑边根修)
 }
 
 // ----------------------------------------------------------------------------
@@ -813,7 +834,8 @@ float4 main(PS_IN i) : SV_Target {
     // 星值 (tonemap 高段压缩) 不彻底 = 拉满仍有星透出。现云合成后按
     // occ=(1-cloudA·1.2)^2.5 叠加: cloudA→1 时 occ→0 完全遮蔽
     float3 starsC = starField(rd, starInt);
-    float3 sunD = sunDisk(rd, sunDir) * smoothstep(-0.06, 0.02, sunDir.y);
+    float4 sunD4 = sunDisk(rd, sunDir);              // rgb=盘色, a=盘形 (落日遮天替换)
+    sunD4.a *= smoothstep(-0.06, 0.02, sunDir.y);
     float4 moon4 = 0.0;
     if (moonI > 0.001) moon4 = moonDisk(rd, moonDir);
     float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir) : 0.0;
@@ -910,7 +932,12 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天体云遮蔽合成 (#风主: 云拉满遮不住星空/太阳) ──
     // occ: cloudA 拉满 → 0 (完全遮蔽); 云缝/薄云 → 天体透出
     float occ = pow(saturate(1.0 - cloudA * 1.2), 2.5);
-    lin += (starsC + sunD) * occ;
+    // #2524 落日盘遮天替换合成: 旧加性使盘色与亮晨昏天空叠加 (盘4.2+天
+    // 空1.5 → ACES 白点洗成粉白, "太阳橙红"失效) — 盘是日轮实体, 本应遮
+    // 挡背后天空 (与月亮盘同模式), 替换后 duskSunDisc 标定色直接呈现;
+    // 白天盘 60·HDR >> 天空 (~0.5), 替换与加性无观感差
+    lin += starsC * occ;
+    lin = lerp(lin, sunD4.rgb, sunD4.a * occ);
     // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
     // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
     float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
