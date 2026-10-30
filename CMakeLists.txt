@@ -1120,6 +1120,8 @@ if(WIN32)
         src/setup_zip.cpp
         ${_fcc_miniz_srcs})
     target_include_directories(installer_stub PRIVATE src 3rd)
+    # #2523: GetFileVersionInfoExW (MSIX 引导器版本对比)
+    target_link_libraries(installer_stub PRIVATE version)
     if(RC_FILE AND EXISTS "${RC_FILE}")
         target_sources(installer_stub PRIVATE "${RC_FILE}")
     endif()

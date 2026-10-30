@@ -352,13 +352,17 @@ if not "%BUILD_INSTALLER%"=="1" (
 if "%BUILD_INSTALLER%"=="1" (
     echo.
     echo === Clean old installer artifacts ===
+    rem #2523(风主令): build 目录只保留一个 setup EXE 与一个 MSIX - 旧版本
+    rem 产物在每次 installer 构建前全部清除, 不积累。
     del /q fcc-setup-*-x64.exe 2>nul
     del /q fcc-setup-*-x64.exe.manifest 2>nul
     del /q fcc_uninstaller.exe.manifest 2>nul
+    del /q fcc-*-x64.msix 2>nul
     rem Leftover = target exe held by a running installer or AV scan;
     rem fcc.exe --installer retries briefly, then fails with a Win32 error code.
     if exist fcc-setup-*-x64.exe echo WARNING: old setup EXE still locked - running installer or AV scan holds it
-    echo OK: old setup EXE and manifest cleaned
+    if exist fcc-*-x64.msix echo WARNING: old MSIX still locked
+    echo OK: old setup EXE, manifest and MSIX cleaned
     echo.
     echo === Build installer EXE - single pass, includes any stale targets ===
     rem #2495: GBK(936) console for MSVC build output (VS2026 ignores VSLANG,
