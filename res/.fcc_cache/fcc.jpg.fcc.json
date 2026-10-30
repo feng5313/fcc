@@ -2108,7 +2108,7 @@
     "viewAngle": 0.5
   },
   "rotation": 0,
-  "ts": 1793378861,
+  "ts": 1793390291,
   "undo": [
     {
       "curves": [
@@ -35425,7 +35425,7 @@
     "oceanEnabled": false,
     "oceanWireframe": false,
     "precipIntensity": 1.0,
-    "precipKind": 1,
+    "precipKind": 0,
     "reflectionStr": 0.33000001311302185,
     "refractionStr": 1.0,
     "rippleStr": 1.0,
