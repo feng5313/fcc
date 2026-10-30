@@ -335,8 +335,8 @@ enum GpuDbgSlot {
     kGpuDbgWaterSim       = 3,  // 水面波纹模拟 (particle_* 内)
     kGpuDbgSkyMicro       = 4,  // 天空合成 (光照 pass + ps_sky 微星 + 上采样)
     kGpuDbgAtmosComp      = 5,  // 海洋帧全段 (sim dispatch + render + 大气透视)
-    kGpuDbgFsRtChain      = 6,  // (待定) 全屏粒子 RT 链
-    kGpuDbgRtClearProc    = 7,  // (备选) RT 程序化清屏
+    kGpuDbgRplSim         = 6,  // (#2514) 水波2D模拟段 (drop flush + updateSim 子步循环)
+    kGpuDbgRplRend        = 7,  // (#2514) 水波渲染段 (applyRender 扭曲 + captureDisp 缓存)
 };
 
 /// 注册槽用途名 (幂等; 首次打印一行日志 = 挂钩点活着自证)

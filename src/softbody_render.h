@@ -203,6 +203,9 @@ bool isBreezeActive();
 float getBreezeForceX();
 float getBreezeForceY();   // 恒0 (#11549 3D水平风无垂直分量)
 float getBreezeForceZ();   // 世界Z分量(画面深处)
+/// 恒定风分量 (#2518R3: 全水面涟漪专用 — 间歇风/声浪不进涟漪, 无消费者门)
+float getBreezeSteadyForceX();
+float getBreezeSteadyForceZ();
 /// 微风力度 → 粒子数量/发射率倍率 (1=无风, 峰值力度 → 16)
 float getBreezeEmitMult();
 

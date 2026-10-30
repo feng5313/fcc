@@ -94,18 +94,17 @@ float4 main(PS_IN i) : SV_Target {
     float tNear = iuv.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
     float2 hf = imageToHf(iuv, p, asp, tNear, rowHalf, dHyDsy, xMap);
 
-    // #10288 平流=采样域偏移: HF 内容不动, 采样 -advUV (与 ps_ocean/vs_ocean_grid/
-    // 注入端同源); samp 是 CLAMP → frac 手动回卷替代 saturate 钉边 (环流出界回卷),
-    // 梯度 tap 同样回卷 (跨缝法线不断裂, 与 ocean 端 WRAP 采样语义一致)
-    float2 ripplesCoord = hf - advUV;
-    ripplesCoord -= floor(ripplesCoord);
+    // #2518: 2D 路径停用 #10288/#2209 域平流 — HF 内容(交互波)非周期, 环面回卷
+    // (frac) 在缝合线处高度场内容不连续 → 竖直折射"分割线"(随 advUV 缓移,
+    // 与档位无关; 风主 2026-10-30 报告)。HF 域平流只对周期内容(ocean FFT 域)
+    // 无缝; 2D 交互波改为不随水流漂移(波自身传播/衰减不受影响)。advUV 字段
+    // 保留于 CB (布局不动, 注入端补偿仍自洽: advUV 恒为消费值)。
+    float2 ripplesCoord = hf;
     float2 dUx = float2(delta.x * xMap, 0);
     float2 dUy = float2(0, delta.y * max(dHyDsy, 1e-4));
     float height = ripplesTex.Sample(samp, ripplesCoord).r;
-    float2 cX = ripplesCoord + dUx;  cX -= floor(cX);
-    float2 cY = ripplesCoord + dUy;  cY -= floor(cY);
-    float heightX = ripplesTex.Sample(samp, cX).r;
-    float heightY = ripplesTex.Sample(samp, cY).r;
+    float heightX = ripplesTex.Sample(samp, ripplesCoord + dUx).r;
+    float heightY = ripplesTex.Sample(samp, ripplesCoord + dUy).r;
     float3 dxv = float3(delta.x * xMap, heightX - height, 0);
     float3 dyv = float3(0, heightY - height, delta.y * max(dHyDsy, 1e-4));
     float3 nrm = cross(dyv, dxv);

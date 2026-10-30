@@ -171,6 +171,8 @@ float g_sbFinalWindY = 0.0f;
 // 微风enveloped力 (供粒子系统叠加使用)
 float s_breezeForceX = 0;        // 当前enveloped微风力X (含sin(π·t)包络)
 float s_breezeForceZ = 0;        // 当前enveloped微风力Z (#11549 3D风向)
+float s_steadyForceX = 0;        // 恒定风分量X (#2518R3 涟漪专用导出)
+float s_steadyForceZ = 0;        // 恒定风分量Z (#2518R3)
 
 // 直接风力覆盖 (插件声浪系统): 优先于微风随机触发
 bool s_directWindActive = false;  // 是否启用直接风力
@@ -1095,10 +1097,46 @@ void updateSoftBody(float dt) {
     }
   }
 
+  double curTimeWind = platformGetTime();
+  // 恒定风 (#2486): 稳定持续分量 — 无包络/无间隔, 与间歇风(阵风)叠加为微风。
+  // 不用间歇风专属参数(间隔/力度/持续/波纹); 方向与间歇风共用 windDirection,
+  // 随机(-1)时独立缓变: 每2s重掷(节奏同sway发生器), 固定角实时跟随滑条。
+  // 换算: 力(N) = 恒定风(米/秒) × kWindForcePerMps × forceFactor
+  // #2518R3: 独立计算并导出 s_steadyForce*, **不受下方消费者门限制** —
+  // 全水面涟漪只吃恒定风 (风主令: 间歇风脉动=涟漪抖动须剔除; 声浪亦不进),
+  // 纯水景图(无线框/粒子/摆动消费者)同样有恒定风源; 其余消费者行为不变。
+  float steadyX = 0.0f, steadyZ = 0.0f;
+  {
+    static float s_constDirX = 0.0f, s_constDirZ = 1.0f;
+    static double s_constDirNext = 0.0;
+    if (s_windRuntimeEnabled) {
+      if (g_config.windDirection < 0.0f) {
+        if (curTimeWind >= s_constDirNext) {
+          s_constDirNext = curTimeWind + 2.0;
+          float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
+          s_constDirX = sinf(angle);
+          s_constDirZ = cosf(angle);
+        }
+      } else {
+        float angle = g_config.windDirection * 3.14159265f / 180.0f;
+        s_constDirX = sinf(angle);
+        s_constDirZ = cosf(angle);
+        s_constDirNext = curTimeWind; // 切回随机模式时立即重掷
+      }
+      float constMag = g_config.windConstant * FccConfig::kWindForcePerMps *
+                       g_config.forceFactor;
+      if (constMag > 1e-9f) {
+        steadyX = s_constDirX * constMag;
+        steadyZ = s_constDirZ * constMag;
+      }
+    }
+  }
+  s_steadyForceX = steadyX;
+  s_steadyForceZ = steadyZ;
+
   if (s_windRuntimeEnabled &&
       (windHasCurves || windHasParticles || windHasSway || windHasOrn) &&
       (g_softbody.active || windHasParticles || windHasSway || windHasOrn)) {
-    double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       // 间歇风: 阵风峰值 = 力度min/max随机域 × forceFactor × 间歇风档位(米/秒)
       float magnitude = (g_config.windForceMin +
@@ -1135,34 +1173,11 @@ void updateSoftBody(float dt) {
       breezeOnlyZ = s_windForceZ * envelope;
       s_windActive = true;
     }
-    // 恒定风 (#2486): 稳定持续分量 — 无包络/无间隔, 与间歇风(阵风)叠加为微风。
-    // 不用间歇风专属参数(间隔/力度/持续/波纹); 方向与间歇风共用 windDirection,
-    // 随机(-1)时独立缓变: 每2s重掷(节奏同sway发生器), 固定角实时跟随滑条。
-    // 换算: 力(N) = 恒定风(米/秒) × kWindForcePerMps × forceFactor
-    {
-      static float s_constDirX = 0.0f, s_constDirZ = 1.0f;
-      static double s_constDirNext = 0.0;
-      if (g_config.windDirection < 0.0f) {
-        if (curTimeWind >= s_constDirNext) {
-          s_constDirNext = curTimeWind + 2.0;
-          float angle =
-              (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
-          s_constDirX = sinf(angle);
-          s_constDirZ = cosf(angle);
-        }
-      } else {
-        float angle = g_config.windDirection * 3.14159265f / 180.0f;
-        s_constDirX = sinf(angle);
-        s_constDirZ = cosf(angle);
-        s_constDirNext = curTimeWind; // 切回随机模式时立即重掷
-      }
-      float constMag = g_config.windConstant * FccConfig::kWindForcePerMps *
-                       g_config.forceFactor;
-      if (constMag > 1e-9f) {
-        breezeOnlyX += s_constDirX * constMag;
-        breezeOnlyZ += s_constDirZ * constMag;
-        s_windActive = true;
-      }
+    // 恒定风分量并入微风 (消费者: 柔体/粒子/摆动/挂饰; 涟漪专用 s_steadyForce*)
+    if (steadyX != 0.0f || steadyZ != 0.0f) {
+      breezeOnlyX += steadyX;
+      breezeOnlyZ += steadyZ;
+      s_windActive = true;
     }
   }
 
@@ -1760,8 +1775,10 @@ float getClothWindForceZ() { return s_clothWindForceZ; }
 // 微风enveloped力值getter (供粒子系统叠加使用); Y=垂直分量恒0 (3D水平风)
 bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceZ != 0.0f); }
 float getBreezeForceX() { return s_breezeForceX; }
+float getBreezeSteadyForceX() { return s_steadyForceX; }
 float getBreezeForceY() { return 0.0f; }
 float getBreezeForceZ() { return s_breezeForceZ; }
+float getBreezeSteadyForceZ() { return s_steadyForceZ; }
 
 // 图片平滑拖动速度 (挂饰GPU摆动惯性源, 与柔体 imageVel 同源)
 float getSoftBodyImageVelX() { return s_smoothVelX; }

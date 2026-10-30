@@ -925,7 +925,7 @@ bool s_gpuDbgNamed[GPU_DBG_SLOTS] = {};
 
 const char* kGpuDbgSlotDesc[GPU_DBG_SLOTS] = {
     "particle_render", "fxaa", "sb_solver", "water_sim",
-    "sky_micro", "atmos_comp", "fs_rt_chain", "rt_clear_procedural",
+    "sky_micro", "atmos_comp", "rplSim", "rplRend",
 };
 
 void gpuDbgReleasePool() {

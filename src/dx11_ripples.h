@@ -27,6 +27,11 @@ struct ShaderBuild {
     ID3DBlob* psRender = nullptr;
     ID3DBlob* psCopy = nullptr;
     ID3DBlob* psWind = nullptr;   // #2419 风微波烘焙 pass
+    // #2514 低特效批处理双 PS blob (可选加速资源: 缺失=各pass回退全幅单
+    // draw 原路径字节等效; 热重载时随六件套一起编译, Create*归主线程adoptShaders;
+    // 单 quad 全幅 + PS 槽循环判定, 无需专用 VS/顶点流)
+    ID3DBlob* psDropBatch = nullptr;
+    ID3DBlob* psUpdateBatch = nullptr;
     void release();
 };
 /// 任意线程: 收集源码快照后**并行编译**产 blob(#2349; 源码经 getSourceCopy

@@ -193,6 +193,10 @@ static const char* kPSRender() { return shaderMgr::getSource("hlsl/ripples/ps_re
 static const char* kPSCopy() { return shaderMgr::getSource("hlsl/ripples/ps_copy.hlsl", "ripples"); }
 // 风生微波斜率场烘焙 (#2419) — 源码见 res/shaders/hlsl/ripples/ps_wind.hlsl
 static const char* kPSWind() { return shaderMgr::getSource("hlsl/ripples/ps_wind.hlsl", "ripples"); }
+// #2514 低特效环带批处理双 PS — 源码见 res/shaders/hlsl/ripples/{ps_update,ps_drop}_batch.hlsl
+// (单 quad 全幅 + PS 槽循环判定, 复用 vs_top_left 无需专用 VS/顶点流)
+static const char* kPSUpdateBatch() { return shaderMgr::getSource("hlsl/ripples/ps_update_batch.hlsl", "ripples"); }
+static const char* kPSDropBatch()   { return shaderMgr::getSource("hlsl/ripples/ps_drop_batch.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
@@ -241,6 +245,23 @@ static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
 static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
 static_assert(offsetof(CBRender, windDir) == 96, "windDir @96");
+
+// ── #2514 低特效环带批处理 CB 布局 (镜像 hlsl; 各字段语义见对应 *_batch.hlsl) ──
+struct CBWaveBatch {
+    float resF;          // 高度场边长 (texel) — 环带判定 texel 单位
+    float waveCount;     // 活跃槽数 (批处理 draw 顶点数 = waveCount×4)
+    float pad0[2];
+    struct Slot { float centerUV[2]; float rOuterTexel2; float rInnerTexel2; } waves[32];  // z/w=半径平方(PS判定无sqrt)
+};
+static_assert(sizeof(CBWaveBatch) == 528, "CBWaveBatch = 头16B + 32×16B");
+static_assert(offsetof(CBWaveBatch, waves) == 16, "waves @16");
+struct CBDropBatch {
+    struct Slot { float dropUV[2]; float radiusX, radiusY, strength; float segEnd[2], _pad; } drops[32];
+};
+static_assert(sizeof(CBDropBatch) == 32 * 32, "CBDropBatch = 8float×32 (=1024)");
+static_assert(sizeof(CBDropBatch::Slot) == sizeof(CBDrop), "DropSlot=CBDrop 布局一致");
+struct CBFlags { int dropCount; float pad0[3]; };   // ps_drop_batch b1 (0=空批→纯原值写回)
+static_assert(sizeof(CBFlags) == 16, "CBFlags 16B");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
@@ -368,6 +389,8 @@ ID3D11Texture2D* s_windTex = nullptr;
 ID3D11RenderTargetView* s_windRtv = nullptr;
 ID3D11ShaderResourceView* s_windSrv = nullptr;
 double s_windBakeLastT = -1.0;   // 上次烘焙时刻 (30Hz 节流)
+// [#2518诊断] 烘焙 pass 实际执行/跳过计数
+int s_bakeExecCount = 0;
 
 float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
@@ -383,6 +406,7 @@ struct PendingDrop {
     int maskSlot; // (int)fxcurvemask::Slot; 采样时的 mask, 用于落点复核
     double triggerTime = 0.0; // 绝对时间戳: 到此时刻才触发 (0=立即)
     bool skipPerspFade = false; // 声场模式: 跳过透视高度衰减
+    bool sound = false; // (#2514) 声场事件 (injectDropAt=精确注入): 独立准入通道
 };
 std::vector<PendingDrop> s_pendingDrops;
 
@@ -399,12 +423,16 @@ static constexpr float kClickStrength = 0.14f;
 struct LowWave {                     // 活跃波圆 (高度场域空间)
     double t;                        // 注入时刻
     float hu, hv, r0;                // 域中心 / 初始σ(texel); hu<0=注入帧待填
+    float strength;                  // (#2514) 注入强度 (节流/优先比较用)
     bool interact;                   // 交互波(move/click) — 准入优先级标记
+    bool sound;                      // (#2514) 声场波 — 独立配额/驱逐通道
 };
 bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowEnterT = -1.0;       // (#2511) 本次进入低档时刻 (遗留场衰减宽限)
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
 double s_lowLastMoveT = 0.0;     // 上次 move 注入 (4Hz 基准)
+double s_lowSndLastT = 0.0;      // (#2514) 上次声场波放行时刻 (10/s 节流)
+float s_lowSndLastStr = 0.0f;    // (#2514) 上次声场波放行强度 (高音量破格基准)
 LowWave s_lowPool[32];           // 活跃波环形池 (窗口=kLowPoolWindow)
 int s_lowPoolHead = 0, s_lowPoolN = 0;
 bool s_lowIdle = false;          // 闲置旁路中
@@ -421,8 +449,20 @@ static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz
 static constexpr double kLowPoolWindow = 5.0;    // 注入池窗口 = 波寿命
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
-// #2429续3 风主令: 环境波(雨/雹/声场)配额 — 池32中留4个鼠标波余量
-static constexpr int kLowEnvQuota = 28;
+// #2514 风主令(#11745): 池上限 32→20 (环境配额16 + 鼠标波余量4);
+// 数组槽仍 32 (环形索引/批 CB 布局兼容), 活跃上限由 kLowPoolMax 收紧
+static constexpr int kLowPoolMax = 20;
+// #2429续3 风主令: 环境波(雨/雹)配额 — 池20中留4个鼠标波余量
+static constexpr int kLowEnvQuota = 16;
+// (#2514 风主令#11746) 声场波独立配额 — 与雨互不挤占 (有声场时雨被 3s 抑制
+// 本就不并存; 无声场期雨独享 envQuota)。14+鼠标4=18≤池20, 声场互挤 FIFO
+// 驻留 = 14/到达率 ≥1.4s(10/s 节流上限) — 0.972^84≈9% 幅值 ≈ 不可见阈值,
+// 驱逐无跳变 (#2511 语义: 驱逐对象必须接近不可见)
+static constexpr int kLowSndQuota = 14;
+// (#2514) 声场波节流: 10/s 上限 (音乐密集 bins 防刷池); 高音量破格:
+// strength > 上次放行值×1.5 直接通过 (风主令: 高音量强水波优先)
+static constexpr double kLowSndMinDt = 0.1;
+static constexpr float kLowSndBreakMul = 1.5f;
 // #2429续5 风主令(#间歇性): FIFO+满拒把入池聚簇 — 同批注入→同批到期→
 // 批量腾位补新 = 3s 呼吸振荡 (实测 ok=3↔28, 视觉上雨雹波一阵有一阵没有)。
 // 破解: 配额满时按 p=池吞吐上限/到达速率 概率准入(驱逐最老环境波补位),
@@ -430,10 +470,15 @@ static constexpr int kLowEnvQuota = 28;
 static double s_envArrRate = -1.0, s_envArrLast = 0.0;
 static uint32_t s_envRng = 0x9E3779B9u;   // LCG (确定性序列即可, 均匀性够)
 // 环形池删除最老环境波 (保持 FIFO 顺序: [head..idx] 后移一格, head 前进)
-static void lowEvictOldestEnv() {
+// — 唯一合法驱逐对象: 最老波最接近不可见阈值 (kLowPoolWindow=可见期上界),
+// 主动驱逐任何更年轻/低幅值的波 = 其环带仍在可见期 → union 排除 → 冻结
+// 跳变 (#2511 根修铁律, ⛔ 勿加"按强度驱逐"类逻辑)
+// sndWant: true=只驱逐声场波(声场通道满), false=只驱逐非声场环境波
+static void lowEvictOldestEnv(bool sndWant = false) {
     for (int i = 0; i < s_lowPoolN; i++) {
         int idx = (s_lowPoolHead + i) % 32;
         if (s_lowPool[idx].interact) continue;
+        if (s_lowPool[idx].sound != sndWant) continue;
         for (int j = i; j > 0; j--) {
             int d = (s_lowPoolHead + j) % 32, src = (s_lowPoolHead + j - 1) % 32;
             s_lowPool[d] = s_lowPool[src];
@@ -447,6 +492,49 @@ static void lowEvictOldestEnv() {
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
+
+// ── #2514 低特效环带批处理资源 (可选加速: 未就绪=各pass回退原全幅路径字节等效) ──
+// 门条件: s_lowMode && !ocean(CLAMP无回卷,槽内判定自洽) && s_batchResOk.
+// 单 quad 全幅 (vs_top_left) + PS 槽循环判定 early-out — 多 quad 互相覆盖
+// (后画 early-out 抹掉先画 stencil) 与 scissor 局部写 (ping-pong 拼接 #2511)
+// 均为错误形态; 单 draw 单 quad 全输出 = 协议与全幅路径一致。环带外省
+// 8-tap 邻域采样+ALU, 基础读/写等量。
+ID3D11PixelShader* s_psUpdateBatch = nullptr;
+ID3D11PixelShader* s_psDropBatch = nullptr;
+ID3D11Buffer* s_cbWaveBatch = nullptr;   // b1 (update batch, Dynamic 528B)
+ID3D11Buffer* s_cbDropBatch = nullptr;   // b0 (drop batch, Dynamic 1024B)
+ID3D11Buffer* s_cbFlags = nullptr;       // b1 (drop batch: dropCount, Dynamic 16B)
+bool s_batchResOk = false;               // 批处理资源齐备 (adoptShaders 末评估)
+// psDrop CPU 镜像 (执行帧 updateSim 前 flush 单 quad; 注入顺序=槽顺序 —
+// 叠加数学可交换, ps_drop_batch.hlsl 逐槽判定, 与 swap 链 ≤1 pass 差视觉无感)
+CBDropBatch s_batchDropsCpu;
+int s_batchDropN = 0;
+static constexpr int kLowVisSteps = 264;   // 折射可见期步数标定 #2511 (风主实测:
+// 最强链 hd0.9755 ~264步@60Hz; 低档钳 hd~0.972→234步<264 保守) — rInner=
+// max(0, rOuter − ws×此值) = 环带内边界; 年轻波 rInner=0 → 与全幅路径字节等效
+static bool batchGateCommon() {
+    if (!s_lowMode || !s_batchResOk || weather::params().oceanEnabled) return false;
+    // (#2511 同根) 入档宽限期: 高档遗留场不在池内 — 批处理只扫池 → 遗留波
+    // 出生即冻结跳变; 宽限内走原全幅路径 (遗留场沿 hd 曲线自然衰减)
+    if (s_lowEnterT > 0.0 && (platformGetTime() - s_lowEnterT) < kLowPoolWindow)
+        return false;
+    return true;
+}
+// (#2514) drop 批合并门 — 低档默认启用 (每落点1全幅pass → 每帧≤1 pass,
+// 雨场景 3落点/帧 省约 2/3 drop pass; 逐槽 SDF 与逐 drop 路径字节等效)
+static bool batchDropGate() { return batchGateCommon(); }
+// (#2514) psUpdate 批处理门 — 全屏 invocation+槽循环环带判定 vs scissor
+// union AABB 的优劣未实测裁决, 保留 env 开关 (FCC_RIPPLE_BATCH 默认0=禁用)
+static bool batchSimGate() {
+    // FCC_RIPPLE_BATCH: 默认0=禁用(发布安全带); >0=启用
+    static int s_batchEnv = -1;
+    if (s_batchEnv < 0) {
+        s_batchEnv = 0;
+        const char* e = getenv("FCC_RIPPLE_BATCH");
+        if (e && e[0]) s_batchEnv = atoi(e) > 0 ? 1 : 0;
+    }
+    return s_batchEnv > 0 && batchGateCommon();
+}
 
 // ── 风生微波状态 ──
 double s_windLastTime = 0.0;  // 上帧时间 (dt 用于相位积分)
@@ -482,6 +570,13 @@ void releaseShaders() {
     SAFE_RELEASE(s_psCopy);   // 缓存 blit 纯拷贝
     SAFE_RELEASE(s_psWind);   // #2419 风微波烘焙
     SAFE_RELEASE(s_vs);
+    // #2514 批处理双 PS+附属 CB (热重载后由 adoptShaders 从新 blob 重建)
+    SAFE_RELEASE(s_psUpdateBatch);
+    SAFE_RELEASE(s_psDropBatch);
+    SAFE_RELEASE(s_cbWaveBatch);
+    SAFE_RELEASE(s_cbDropBatch);
+    SAFE_RELEASE(s_cbFlags);
+    s_batchResOk = false;
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_sampMask);
     SAFE_RELEASE(s_sampWrap);
@@ -507,9 +602,12 @@ int precompileShadersImpl() {
         {"hlsl/ripples/ps_copy.hlsl", "ps_5_0"},
         // (#2419) ps_wind=风微波烘焙 — 六件套之一
         {"hlsl/ripples/ps_wind.hlsl", "ps_5_0"},
+        // (#2514) 低特效环带批处理双 PS — 可选加速资源 (缺失=回退原路径)
+        {"hlsl/ripples/ps_update_batch.hlsl", "ps_5_0"},
+        {"hlsl/ripples/ps_drop_batch.hlsl", "ps_5_0"},
     };
     std::vector<Dx11ShTask> tasks;
-    tasks.reserve(6);
+    tasks.reserve(8);
     for (const auto& it : items) {
         Dx11ShTask t;
         if (!shaderMgr::getSourceCopy(it.rel, "ripples", t.src)) continue;
@@ -742,11 +840,13 @@ static bool ensureWindTex() {
 }
 // 烘焙 pass (applyRender 内、ps_render 之前调用; cb=已填好的 CBRender)
 static void bakeWind(const CBRender& cb) {
-    if (cb.windAmp <= 1e-5f) return;   // 无风: 渲染端 windAmp 早退不采样
-    double now = platformGetTime();
-    if (s_windBakeLastT >= 0.0 && (now - s_windBakeLastT) < (1.0 / 30.0))
-        return;                        // 30Hz 重烘节流
-    s_windBakeLastT = now;
+    if (cb.windAmp <= 1e-5f) return;  // 无风: 渲染端早退不采样
+    // #2518: 每帧重烘 (风主令: 波动须平滑均匀无顿挫) — 原 30Hz 节流把相位/风向/
+    // 湍流的时间演化量化 (60fps 显示下每快照保持 2 帧 = 可感顿挫)。烘焙 pass 仅
+    // 1024² (~0.1ms, 比旧版全屏逐像素程序化便宜 ~8×), 每帧重烘仍低于历史成本;
+    // 层只在 中/高 档激活 (低档 windAmp=0 已在上方早退), 低档成本不变。
+    s_bakeExecCount++;
+    s_windBakeLastT = platformGetTime();
     if (!ensureWindTex() || !s_psWind) return;
     drawQuadTo(s_windRtv, kWindBakeRes, kWindBakeRes, s_psWind,
                nullptr, nullptr, nullptr, nullptr, &cb, sizeof(cb));
@@ -891,6 +991,102 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
 }
 
+// ── #2514 低特效批处理 helpers (门=batchDropGate/batchSimGate; 三件套资源见 s_batchResOk) ──
+static void mapCB(ID3D11Buffer* cb, const void* data, size_t n) {
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (SUCCEEDED(g_dx11.context->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        memcpy(mapped.pData, data, n);
+        g_dx11.context->Unmap(cb, 0);
+    }
+}
+// 批处理 draw — 单 quad 全幅 (vs_top_left), PS 逐槽循环判定: 槽环带并集内
+// → 完整更新一次 (stencil/高斯与槽无关, 只算一次 = 原路径字节等效); 并集外
+// → 基础采样原值写回 (省8-tap邻域采样+ALU)。单 draw 单 quad 全输出 = 无
+// quad 间覆盖、ping-pong 协议与全幅路径一致 (#2511 拼接伪影根因排除)。
+// cb0/cb1 = 批 CB (调用方先 mapCB)。ps = psUpdateBatch / psDropBatch。
+void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRead,
+                   ID3D11PixelShader* ps, ID3D11Buffer* cb0, ID3D11Buffer* cb1) {
+    if (!s_vs || !ps || !cb0 || !cb1) return;
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)s_res; vp.Height = (float)s_res; vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    D3D11_RECT full = { 0, 0, (LONG)s_res, (LONG)s_res };
+    g_dx11.context->RSSetScissorRects(1, &full);
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+    g_dx11.context->RSSetState(s_rs);
+    g_dx11.context->IASetInputLayout(nullptr);   // vs_top_left 无输入元素 (SV_VertexID)
+    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_dx11.context->VSSetShader(s_vs, nullptr, 0);
+    g_dx11.context->PSSetShader(ps, nullptr, 0);
+    g_dx11.context->PSSetSamplers(0, 1, &s_samp);   // CLAMP (门已排除海洋/WRAP)
+    ID3D11Buffer* cbs[2] = { cb0, cb1 };
+    g_dx11.context->PSSetConstantBuffers(0, 2, cbs);
+    g_dx11.context->PSSetShaderResources(0, 1, &srvRead);
+    g_dx11.context->Draw(4, 0);
+    ID3D11ShaderResourceView* nullSrv[4] = {};
+    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);   // 解绑 (drawQuadTo 同款)
+    // #2514 诊断 (--debug/--log 可见): 批处理路径激活观测 (2s节流)
+    static double s_batchDbgT = 0.0;
+    if (logDebugEnabled()) {
+        double nw = platformGetTime();
+        if (nw - s_batchDbgT > 2.0) {
+            s_batchDbgT = nw;
+            dbgPrint("[ripples#2514] batchDraw active: res=%d\n", s_res);
+        }
+    }
+}
+// 扫描活跃池槽 (驱逐已执行 — lowWaveUnion/入帧前) → 填 CBWaveBatch 全布局;
+// 返回填充槽数 (=PS 循环上界). rOuter = 注入σ+波速×age×60 (与 lowWaveUnion
+// 同式); rInner = max(0, rOuter − s_waveSpeed×kLowVisSteps) — kLowVisSteps=264
+// 风主标定最强链可见期保守上界 (#2511), 年轻波 rInner=0 → 环带=全圆盘
+// = ps_update.hlsl 字节等效; 老龄波芯 = 可见阈值以下区, 原值写回无视觉差.
+// 槽 z/w 存半径平方 (PS 判定无 sqrt).
+static int lowBatchFill(CBWaveBatch& wb) {
+    const double nowW = platformGetTime();
+    if (s_lowPoolN <= 0) return 0;
+    wb.resF = (float)s_res;
+    wb.waveCount = (float)s_lowPoolN;
+    for (int i = 0; i < s_lowPoolN && i < 32; i++) {
+        const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 32];
+        double age = nowW - w.t;
+        if (age < 0.0) age = 0.0;
+        float* slot = reinterpret_cast<float*>(&wb.waves[i]);   // [cu,cv,rOuter²,rInner²]
+        slot[0] = w.hu; slot[1] = w.hv;
+        float rOuter = w.r0 + s_waveSpeed * (float)age * (float)kSimHz;
+        float rInner = rOuter - s_waveSpeed * (float)kLowVisSteps;
+        if (rInner < 0.0f) rInner = 0.0f;
+        // 波圆跨内容域边界 (低特效非海洋=CLAMP, 环带欧氏判定无 wrap 语义) →
+        // 缝对侧像素被误判 miss=冻结 → 缝两侧不连续(垂直线) — 该槽恒命中
+        // (=原路径 lowWaveUnion "跨缝→全屏" 保守语义的批处理等价)
+        const float rOuterUV = rOuter / (float)s_res;
+        if (w.hu - rOuterUV < 0.0f || w.hu + rOuterUV > 1.0f ||
+            w.hv - rOuterUV < 0.0f || w.hv + rOuterUV > 1.0f) {
+            slot[2] = 1e12f;   // rOuter² 巨值 → 全像素命中该槽
+            slot[3] = 0.0f;
+        } else {
+            slot[2] = rOuter * rOuter;
+            slot[3] = rInner * rInner;
+        }
+    }
+    return s_lowPoolN;
+}
+// 批注入 flush — 单 quad 汇总本执行帧全部落点 (逐槽判定叠加数学可交换, 与
+// 逐注入 swap 链等价 ≤1 pass); 调用点 = 执行帧第一次 updateSim 之前 (保持
+// 注入→传播顺序 = 原语义). psDrop 批 CB = s_cbDropBatch(b0)+s_cbFlags(b1).
+static void flushBatchDrops() {
+    if (s_batchDropN <= 0) return;
+    if (!batchDropGate()) { s_batchDropN = 0; return; }   // 理论上队仅门内发生
+    CBFlags flags = { s_batchDropN, { 0, 0, 0 } };
+    mapCB(s_cbFlags, &flags, sizeof(flags));
+    mapCB(s_cbDropBatch, &s_batchDropsCpu, sizeof(s_batchDropsCpu));
+    batchDrawQuad(s_heightRtv[s_write], s_heightSrv[s_read], s_psDropBatch,
+                  s_cbDropBatch, s_cbFlags);
+    std::swap(s_write, s_read);
+    s_batchDropN = 0;
+}
+
 // 线段落点 — 鼠标轨迹「棍子划水」连续线状波源 (点到线段 SDF 负高斯)
 // (iu0,iv0)→(iu1,iv1): 图片 UV 线段; 透视衰减取两端平均 (帧内段短, 误差可忽略)
 void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
@@ -901,16 +1097,15 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     if (dw < 1.0f || dh < 1.0f) return;
     if (iu0 < 0.0f || iu0 > 1.0f || iv0 < 0.0f || iv0 > 1.0f) return;
     if (iu1 < 0.0f || iu1 > 1.0f || iv1 < 0.0f || iv1 > 1.0f) return;
-    // 低特效波源节流: move 4Hz; 环境(雨/雹/声场)不设频率节流 —
-    // 波池32上限×5s寿命自然限流(稳态≈5.6/s, 公平丢弃不聚簇);
-    // 额外10Hz节流会把冰雹波密度砍到14%(72/s→10/s, #10268密度×3风主令)
+    // 低特效波源准入: 交互/声场/雨雹三通道 (#2514 声场独立 — 风主令#11746:
+    // 高音量强水波优先通过, 绝不被雨的吞吐稀释抽签误伤)
     int slotL = -1;
     if (s_lowMode) {
         const double nowL = platformGetTime();
-        // 交互波(move/click): 用户操作优先 — 满池时挤掉最老环境波
-        // (#2429续3 风主令: 冰雹10.5/s×3s=31.5曾占满池, 鼠标波全丢;
-        //  环境波配额28, 池32恒留4个鼠标波余量)
+        // 交互波(move/click): 用户操作优先 — 满池时挤掉最老
         const bool isInteract = kind && (kind[0] == 'm' || kind[0] == 'c');
+        // (#2514) 声场波: kind="snd" (pendingDrops.sound=true 消费时传)
+        const bool isSound = kind && kind[0] == 's' && kind[1] == 'n';
         if (kind && kind[0] == 'm' && kind[1] == 'o') {          // "move"
             if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
             s_lowLastMoveT = nowL;
@@ -920,7 +1115,22 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             s_lowPoolHead = (s_lowPoolHead + 1) % 32;
             s_lowPoolN--;
         }
-        if (!isInteract) {
+        if (isSound) {
+            // ── 声场通道 (#2514): 10/s 节流 + 高音量破格, 声场内 FIFO 配额 ──
+            // 驻留 = kLowSndQuota/节流上限 ≥1.4s → 幅值 0.972^84≈9% ≈ 不可见
+            // 阈值 → 驱逐无跳变 (#2511 语义); 声场波不进 s_envArrRate 统计
+            // (音乐节拍自带节奏, 无雨滴聚簇问题, pAcc 稀释不适用)
+            const bool brk = strength > s_lowSndLastStr * kLowSndBreakMul;
+            if (nowL - s_lowSndLastT < kLowSndMinDt && !brk) return;
+            s_lowSndLastT = nowL;
+            s_lowSndLastStr = strength;
+            int sndIn = 0;
+            for (int i = 0; i < s_lowPoolN; i++)
+                if (s_lowPool[(s_lowPoolHead + i) % 32].sound) sndIn++;
+            if (sndIn >= kLowSndQuota)
+                lowEvictOldestEnv(true);   // 声场内 FIFO 最老腾位
+        } else if (!isInteract) {
+            // ── 雨/雹环境通道: pAcc 均匀稀释 (#2429续5 破锁相) ──
             // 到达速率估计: 环境请求全统计 (EMA), 满配额时的随机准入用
             if (s_envArrLast > 0.0 && nowL > s_envArrLast) {
                 double inst = 1.0 / (nowL - s_envArrLast);
@@ -930,27 +1140,45 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             }
             s_envArrLast = nowL;
             int envIn = 0;
-            for (int i = 0; i < s_lowPoolN; i++)
-                if (!s_lowPool[(s_lowPoolHead + i) % 32].interact) envIn++;
-            if (envIn >= kLowEnvQuota) {   // 配额满: 随机准入破锁相 (#2429续5)
-                const double target = (double)kLowEnvQuota / kLowPoolWindow;  // ≈9.3/s
+            for (int i = 0; i < s_lowPoolN; i++) {
+                const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 32];
+                if (!w0.interact && !w0.sound) envIn++;
+            }
+            if (envIn >= kLowEnvQuota) {
+                const double target = (double)kLowEnvQuota / kLowPoolWindow;  // ≈3.2/s
                 double pAcc = (s_envArrRate > target && s_envArrRate > 0.0)
                                   ? target / s_envArrRate : 1.0;
                 if (pAcc > 1.0) pAcc = 1.0;
                 s_envRng = s_envRng * 1664525u + 1013904223u;
                 double r = (double)((s_envRng >> 8) & 0xFFFFFFu) / 16777216.0;
                 if (r >= pAcc) return;   // 抽样拒绝 → 到达被均匀稀释, 不再批进批出
-                lowEvictOldestEnv();   // 准入腾位: 驱逐最老环境波 (4余量给鼠标)
+                lowEvictOldestEnv(false);  // 环境内 FIFO 最老腾位 (4余量给鼠标)
             }
-        } else if (s_lowPoolN >= 32) {
-            // 交互波: 满池(仅当环境28+交互4)挤掉最老 — head 即最老
+        } else if (s_lowPoolN >= kLowPoolMax) {
+            // 交互波: 满池(仅当环境16+交互4)挤掉最老 — head 即最老
             s_lowPoolHead = (s_lowPoolHead + 1) % 32;
             s_lowPoolN--;
+        }
+        // (#2514 P0) 池物理上限保护: 三通道独立配额之和(声场14+雨16+鼠标4=34)
+        // 可超池容量20 → 溢出前按可牺牲度驱逐: 雨(廉价可丢) > 声场 > 交互
+        // (FIFO 最老, 各通道内 #2511 语义不变)
+        while (s_lowPoolN >= kLowPoolMax) {
+            int rainN = 0, sndN2 = 0;
+            for (int i = 0; i < s_lowPoolN; i++) {
+                const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 32];
+                if (w0.interact) continue;
+                if (w0.sound) sndN2++; else rainN++;
+            }
+            if (rainN > 0) lowEvictOldestEnv(false);
+            else if (sndN2 > 0) lowEvictOldestEnv(true);
+            else break;   // 只剩交互波 (4 < kLowPoolMax 不会触发)
         }
         slotL = (s_lowPoolHead + s_lowPoolN) % 32;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
+        s_lowPool[slotL].strength = strength;
         s_lowPool[slotL].interact = isInteract;
+        s_lowPool[slotL].sound = isSound;
         s_lowPoolN++;
         s_lowLastInjectT = nowL;
         s_lowHadInject = true;
@@ -1014,10 +1242,16 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // 端点 frac 回卷 [0,1); 跨缝线段(帧内鼠标划过 HF 域 0 缝)平移 segEnd
     // 同周期, 出界半段被 quad 自然裁掉 (断段≤帧内位移, 下一帧相邻段即接上;
     // 点注入[雨/声场/点击] frac 后恒有效)
-    cb.dropUV[0] -= s_advAccum[0];
-    cb.dropUV[1] -= s_advAccum[1];
-    cb.segEnd[0] -= s_advAccum[0];
-    cb.segEnd[1] -= s_advAccum[1];
+    // #2518 注入补偿仅海洋模式: 海洋消费端 (dx11_ocean cb.rippleAdvU/V →
+    // ps_ocean/vs_grid 以 -advUV 采样) 要求注入写内容域 HF[c0-adv] 保持
+    // 域一致; 2D 路径 (ps_render.hlsl #2518) 已直采 hf 不平流 → 注入必须
+    // 不补偿 (=屏幕域直写), 否则双重偏移。2D 下 floorf 对 [0,1) 输入 no-op。
+    if (weather::params().oceanEnabled) {
+        cb.dropUV[0] -= s_advAccum[0];
+        cb.dropUV[1] -= s_advAccum[1];
+        cb.segEnd[0] -= s_advAccum[0];
+        cb.segEnd[1] -= s_advAccum[1];
+    }
     cb.dropUV[0] -= floorf(cb.dropUV[0]);
     cb.dropUV[1] -= floorf(cb.dropUV[1]);
     cb.segEnd[0] -= floorf(cb.segEnd[0]);
@@ -1069,10 +1303,16 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // bbox 裁剪只更新写纹理局部, swap 后"1步前状态+戳记"被当权威场传播 =
     // 新旧状态拼接补丁 (低特效虚线伪影来源之一)。全幅 = 与高档同一协议,
     // 成本 ≈ 每帧 1 个 pass (性能大头 psUpdate 波区裁剪保留)。
-    drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
-               s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
-               nullptr, nullptr);
-    std::swap(s_write, s_read);
+    // #2514: 门内改为登记进执行帧批 (槽=32, 单 draw flush — PS 域外原值写回
+    // = ping-pong 协议与全幅单 draw 一致); 容量/门不满足 → 立即画原路径
+    if (batchDropGate() && s_batchDropN < 32) {
+        memcpy(&s_batchDropsCpu.drops[s_batchDropN++], &cb, sizeof(CBDrop));
+    } else {
+        drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
+                   s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
+                   nullptr, nullptr);
+        std::swap(s_write, s_read);
+    }
 
     // GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
     // 全事件统一经此函数, 转发透视衰减后的radiusPx/strength)
@@ -1166,6 +1406,20 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
     // 持续雨滴下各配置均能收敛到稳态, 动态波纹传播期衰减 <15% 视觉无感。
     // 子步模式由调用方传入 pow(hd, 1/n) 补偿值, 保证与速度阻尼同策略等量耗散。
     cb.heightDamp = heightDamp > 0.0f ? heightDamp : dampToHeightDamp(damp);
+    // #2514 低特效批处理分支: 单 draw 覆盖活跃槽环带 (粒度=每波可预知区域,
+    // 环带外 PS early-out); 无活跃槽 = 无需更新直接返回 (与 lowSimSkip 同语义;
+    // scissor 参数停用 — 批处理全幅 draw, 局部 scissor 破坏写协议 #2511)
+    if (batchSimGate()) {
+        CBWaveBatch wb = {};
+        int n = lowBatchFill(wb);
+        if (n <= 0) return;
+        mapCB(s_cb, &cb, sizeof(cb));             // b0 = CBUpdate 布局 (共享 s_cb)
+        mapCB(s_cbWaveBatch, &wb, sizeof(wb));    // b1 = 环带槽数组
+        batchDrawQuad(s_heightRtv[s_write], s_heightSrv[s_read], s_psUpdateBatch,
+                      s_cb, s_cbWaveBatch);
+        std::swap(s_write, s_read);
+        return;
+    }
     // #10288 海洋模式: 传播 stencil 用环绕采样 (与消费域 WRAP 统一, 见
     // s_sampWrap 注释); 非海洋保持 CLAMP 边界反射 (原版 2D 语义)
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
@@ -1257,9 +1511,11 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                     float cosA = s_windDirX * ix + s_windDirY * iy;
                     float crossZ = s_windDirX * iy - s_windDirY * ix;
                     float ang = atan2f(crossZ, cosA);   // (-π,π] 最短旋转角
-                    // τ=0.45s — 开图 ~1s 内稳定 (95%收敛=3τ=1.35s);
-                    // 随机风向每帧重掷时目标均匀漂移, 收紧后追踪滞后 <0.5s
-                    float dAlpha = 1.0f - expf(-dt / 0.45f);
+                    // τ=2.0s (#2518: 风主令"波动均匀正弦感") — 随机风向每阵风重掷
+                    // (周期~0.4s), τ过短(0.45s)追着目标跳 = 波列持续转向的不均匀感;
+                    // 水面是大积分器, 方向应秒级缓漂 (τ>>重掷周期时随机跳变互抵,
+                    // 净漂移≈每秒十几度, 读作自然风向渐变); 固定风向滑条跟随 ~2s
+                    float dAlpha = 1.0f - expf(-dt / 2.0f);
                     float rot = ang * dAlpha;
                     float c = cosf(rot), s = sinf(rot);
                     float nx = s_windDirX * c - s_windDirY * s;
@@ -1278,6 +1534,15 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         cb.gustAmp = s_gustSmooth;
         // 无风保护: 幅值≈0 时清零方向 (shader 早退)
         if (cb.windAmp < 1e-4f) cb.windAmp = 0.0f;
+        // [#2518诊断] 风微波链运行期数值 (2s节流, --log/--debug 可见)
+        static double s_windDbgT = 0.0;
+        if (logDebugEnabled() && now - s_windDbgT > 2.0) {
+            s_windDbgT = now;
+            diagLog("WINDDBG input=%.4f smooth=%.4f turb=%.2f gust=%.2f "
+                    "cbAmp=%.4f dir=(%.3f,%.3f) phase=%.1f bakeN=%d res=%d\n",
+                    p.windAmp, s_windAmpSmooth, p.windTurb, p.gustAmp, cb.windAmp,
+                    cb.windDir[0], cb.windDir[1], cb.windPhase, s_bakeExecCount, s_res);
+        }
     }
     // #10112: 水波模式同用"水面线框边缘融合"滑条 (与海洋模式同一参数)
     cb.edgeFade = p.edgeFade;
@@ -1352,6 +1617,8 @@ void ShaderBuild::release() {
     if (psRender) psRender->Release();
     if (psCopy) psCopy->Release();
     if (psWind) psWind->Release();
+    if (psDropBatch) psDropBatch->Release();     // #2514
+    if (psUpdateBatch) psUpdateBatch->Release(); // #2514
     *this = ShaderBuild{};
 }
 
@@ -1362,16 +1629,19 @@ void ShaderBuild::release() {
 bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, dropSrc, updSrc, renSrc, copySrc, windSrc;
+    std::string updBatchSrc, dropBatchSrc;   // #2514 批处理双 PS
     if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop.hlsl", "ripples", dropSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_update.hlsl", "ripples", updSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_render.hlsl", "ripples", renSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_copy.hlsl", "ripples", copySrc) ||
-        !shaderMgr::getSourceCopy("hlsl/ripples/ps_wind.hlsl", "ripples", windSrc)) {
+        !shaderMgr::getSourceCopy("hlsl/ripples/ps_wind.hlsl", "ripples", windSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/ripples/ps_update_batch.hlsl", "ripples", updBatchSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop_batch.hlsl", "ripples", dropBatchSrc)) {
         dbgPrint("[ripples] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    Dx11ShTask tasks[6];
+    Dx11ShTask tasks[8];
     tasks[0].src = std::move(vsSrc);
     tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
     tasks[1].src = std::move(dropSrc);
@@ -1384,7 +1654,11 @@ bool compileShadersBg(ShaderBuild& b) {
     tasks[4].entry = "main"; tasks[4].target = "ps_5_0";
     tasks[5].src = std::move(windSrc);
     tasks[5].entry = "main"; tasks[5].target = "ps_5_0";
-    std::vector<Dx11ShTask> tv(tasks, tasks + 6);
+    tasks[6].src = std::move(updBatchSrc);
+    tasks[6].entry = "main"; tasks[6].target = "ps_5_0";
+    tasks[7].src = std::move(dropBatchSrc);
+    tasks[7].entry = "main"; tasks[7].target = "ps_5_0";
+    std::vector<Dx11ShTask> tv(tasks, tasks + 8);
     std::vector<ID3DBlob*> blobs;
     if (!dx11CompileShadersParallel(tv, blobs)) {
         for (auto* p : blobs) if (p) p->Release();
@@ -1398,6 +1672,9 @@ bool compileShadersBg(ShaderBuild& b) {
     b.psRender = blobs[3];
     b.psCopy = blobs[4];
     b.psWind = blobs[5];
+    // #2514 批处理双 PS (可选加速: adoptShaders 单独 Create*, 失败仅降级)
+    b.psUpdateBatch = blobs[6];
+    b.psDropBatch = blobs[7];
     return true;
 }
 
@@ -1457,6 +1734,35 @@ void adoptShaders(ShaderBuild& b) {
     SAFE_RELEASE(s_psWind);
     s_vs = vs; s_psDrop = psDrop; s_psUpdate = psUpdate;
     s_psRender = psRender; s_psCopy = psCopy; s_psWind = psWind;
+    // #2514 批处理双 PS Create* + 批 CB (可选加速: 任一缺失 = s_batchResOk
+    // false → 各pass回退原全幅路径字节等效; Create*归主线程#2217铁律;
+    // 单 quad 复用 s_vs(vs_top_left), 无需专用 VS/顶点流/InputLayout)
+    if (b.psUpdateBatch && !s_psUpdateBatch)
+        g_dx11.device->CreatePixelShader(b.psUpdateBatch->GetBufferPointer(),
+            b.psUpdateBatch->GetBufferSize(), nullptr, &s_psUpdateBatch);
+    if (b.psDropBatch && !s_psDropBatch)
+        g_dx11.device->CreatePixelShader(b.psDropBatch->GetBufferPointer(),
+            b.psDropBatch->GetBufferSize(), nullptr, &s_psDropBatch);
+    if (!s_cbWaveBatch) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = sizeof(CBWaveBatch);
+        d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbWaveBatch);
+    }
+    if (!s_cbDropBatch) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = sizeof(CBDropBatch);
+        d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbDropBatch);
+    }
+    if (!s_cbFlags) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = sizeof(CBFlags);
+        d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbFlags);
+    }
+    s_batchResOk = s_psUpdateBatch && s_psDropBatch && s_cbWaveBatch &&
+                   s_cbDropBatch && s_cbFlags;
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
@@ -1908,7 +2214,8 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                     continue;
                 }
             }
-            dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass", d.skipPerspFade);
+            dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength,
+                          d.sound ? "snd" : "bass", d.skipPerspFade);
             d.triggerTime = -1.0; // 标记已处理
         }
         // 移除已处理的落点
@@ -1977,6 +2284,15 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_prevY = smV;
     }
     s_prevDown = buttonDown;
+
+    // (#2514) GPU段计时: 2D水波模拟段 (drop批flush + updateSim 子步循环)
+    static bool s_rplSimReg = (gpuDbgRegister(kGpuDbgRplSim, "rplSim"), true);
+    (void)s_rplSimReg;
+    {
+    GPU_DBG_SCOPE(kGpuDbgRplSim);
+    // #2514 执行帧批注入 flush (单 draw 汇总本帧全部落点) — 置于第一次
+    // updateSim 之前, 保持「注入→传播」顺序 = 原逐注入 draw+swap 语义
+    flushBatchDrops();
 
     s_simAccum += frameDt;
     // #2209 水流平流: 涟漪场随水流输运 (方向语义同海洋 flowOff;
@@ -2068,10 +2384,15 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
     }
+    }  // (#2514) rplSim scope
 
     // 海洋水体模式: 渲染抑制 — 只仿真(落点/传播), 水面像素由 dx11ocean
     // 接管渲染; 场景捕获/扭曲pass/跳帧缓存全部停用 (RT 保持 image+sky 原样)。
     if (!s_renderSuppressed) {
+        // (#2514) GPU段计时: 2D水波渲染段 (applyRender 扭曲 + captureDisp 缓存)
+        static bool s_rplRendReg = (gpuDbgRegister(kGpuDbgRplRend, "rplRend"), true);
+        (void)s_rplRendReg;
+        GPU_DBG_SCOPE(kGpuDbgRplRend);
         applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective,
                     xf, p, scPtr);
 
@@ -2146,7 +2467,9 @@ void injectDropAt(float u, float v, float radiusPx, float strength) {
     if (strength < 1e-6f) return;
     // maskSlot=-1 表示不做mask复核 (精确位置注入)
     // skipPerspFade=true: 声场模式跳过透视高度衰减, 中高频力度不被削弱
-    s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0, true});
+    // sound=true (#2514): 声场事件 — 池准入独立通道 (10/s节流+高音量破格,
+    // 声场内FIFO配额, 不被雨的pAcc稀释误伤; 风主令#11746)
+    s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0, true, true});
 }
 
 void getAdvUV(float out[2]) {   // #10288 涟漪HF累计平流偏移 (ocean CB r24.zw)
@@ -2229,8 +2552,10 @@ void clearHeightField() {
     for (int i = 0; i < 2; i++) {
         if (s_heightRtv[i]) g_dx11.context->ClearRenderTargetView(s_heightRtv[i], clear);
     }
-    // 清空待处理落点 + 取消进行中的软重置 (已整体清零, 无需再走衰减)
+    // 清零待处理落点 + 清空批处理登记 (已整体清零, 无需再走衰减; #2514 批内
+    // 未 flush 落点随清零作废 — 与 pendingDrops.clear 同语义)
     s_pendingDrops.clear();
+    s_batchDropN = 0;
     s_softResetActive = false;
     s_dispValid = false;   // 波场已清零, 缓存扭曲画面随之失效
     // #2429续2: 波池同步清空 (场已清零, 池内波已不存在; 否则空池占用期
@@ -2282,6 +2607,7 @@ void shutdown() {
     s_lowPoolHead = s_lowPoolN = 0;
     s_lowIdle = false;
     s_lowHadInject = false;
+    s_batchDropN = 0;   // #2514 批注入登记随停机/清场作废 (CPU 镜像免清)
     s_windBakeLastT = -1.0;   // #2419 烘焙节流钟复位
     // 风生微波状态复位
     s_windLastTime = 0.0;

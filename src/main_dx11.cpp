@@ -6645,66 +6645,44 @@ int main(int argc, char** argv) {
                     float ab = particles::g_particleSystem->envAmbientB();
                     rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
                 }
-                // 风生微波: 微风 + 声浪 合成 → 定向毛细波
-                // (粒子面板风已废除 — 水波风统一全局; 湍流起底=全局湍流(微风面板))
-                // 通道量级各异: 微风 ~0.1N; 声浪 ~1e-4N
-                // (softbody/airwave 各自衰减包络), 分别归一后矢量叠加, 微波幅值 tanh 饱和
+                // 风生微波 (#2518R3): 全水面涟漪层 = 全局微风链的**恒定风**驱动
+                //   (恒定风 + 风向 + 湍流); 间歇风/声浪一律不进涟漪 —
+                //   风主令: 间歇风脉动=涟漪抖动, 声浪不影响涟漪。
+                //   量纲链 (生产者 softbody_render): 导出力 = 面板力(N) × forceFactor,
+                //   面板力(N) = 风速(米/秒) × kWindForcePerMps(0.1) ⇒
+                //   v = bMag/(kWindForcePerMps×forceFactor) = 真实恒定风速(米/秒)。
+                //   响应曲线 (风主令: 恒定风调节全程可感):
+                //     ampN = (v/36)^0.30 × 系数增益, windAmp = 0.9·ampN
+                //   感知幂曲线替代 tanh — 双 tanh(R1)/单 tanh(R2) 在 v≥3米/秒 饱和,
+                //   滑条大半行程无感; 幂曲线每档翻倍风都有一致可见增量:
+                //   v=0.6→0.26, 2→0.38, 5→0.50, 10→0.61, 20→0.75, 36→0.90
+                //   (shader 内波长随 ampN 110→28 周期同步拉长, 微波→涌浪)
+                //   微风系数: 20000=标准响应(gain 1), 80000=×4 带内增强, 0=不受影响
                 {
-                    float wx = 0.0f, wy = 0.0f;  // 合成风矢量 (图片UV空间: +u=右, +v=下)
-                    // #2475风主令: 微风整体关闭时湍流一并失效(与粒子globalTurb同门控)
                     float effTurb = g_config.windEnabled ? g_config.windTurbulence
-                                                         : 0.0f;  // 全局湍流 + 微风/声浪贡献
-                    bool hasWind = false;
-                    // 1) 微风 (breeze): 量级 ~0.1N → ×10 归一后 tanh; 按 微风系数 影响强度
-                    // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
-                    //    同时作为阵风 gustAmp → 波浪移动加速+幅度增强
-                    {
-                        // 3D水平风(#11549): X=右, Z=北(画面深处); 2D投影 UV=(X,-Z): 北风→波向上
-                        // (数值上与旧2D风向0=上/90=右全角度行为恒等)
-                        float bx = getBreezeForceX(), bz = getBreezeForceZ();
-                        float ax = getDirectWindForceX() + getClothWindForceX();
-                        float az = getDirectWindForceZ() + getClothWindForceZ();
-                        // 微风/声浪系数 (0=不受影响): rippleWindScale 已取水波 slot 值
-                        // 量级换算: breezeScale/80000, airwaveScale/30000 → 0~1 档位
-                        float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
-                        if (brScale > 1.0f) brScale = 1.0f;
-                        float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
-                        if (awScale > 1.0f) awScale = 1.0f;
-                        if (brScale > 1e-4f) {
-                            // 微风力 (~0.1N) → 顺风分量 (Z=北 → UV v=-Z 即向上)
-                            float bMag = sqrtf(bx * bx + bz * bz);
-                            float bNorm = tanhf(bMag * 10.0f) * brScale;  // 0~1 饱和
-                            if (bMag > 1e-7f) {
-                                wx += (bx / bMag) * bNorm * 8.0f;  // 微风满档 ≈ 面板风 8m/s
-                                wy += (-bz / bMag) * bNorm * 8.0f;
-                                hasWind = true;
-                            }
-                            // 微风脉动本身含湍流性 (随机方向+包络) → 增加区域不均匀
-                            effTurb = (std::max)(effTurb, 0.35f * bNorm);
-                        }
-                        if (awScale > 1e-4f) {
-                            // 声浪力 (Z=北 → UV v=-Z 即向上)
-                            float aMag = sqrtf(ax * ax + az * az);
-                            float aNorm = tanhf(aMag * 2.5f) * awScale;  // 0~1 饱和
-                            if (aMag > 1e-7f) {
-                                wx += (ax / aMag) * aNorm * 10.0f;  // 声浪满档 ≈ 面板风 10m/s
-                                wy += (-az / aMag) * aNorm * 10.0f;
-                                hasWind = true;
-                            }
-                            // 声浪阵风: 更明显的波浪移动 (gust 加速相位 + 增幅)
-                            rp.gustAmp = 1.5f * aNorm;
-                            effTurb = (std::max)(effTurb, 0.5f * aNorm);
-                        }
-                    }
-                    // 合成: 风速 → 微波幅值 (tanh 饱和 0~0.9 满幅); 湍流调幅 0~2
-                    // 幅值校准: offset≈1 与交互波同级 (折射=perturbance*offset)
-                    // U=2→0.39 明显, U=5→0.78 强, U=20→0.9 巨浪 (波长同步拉长, shader 内)
-                    if (hasWind) {
-                        float wlen = sqrtf(wx * wx + wy * wy);
-                        if (wlen > 1e-6f) {
-                            rp.windDirX = wx / wlen;
-                            rp.windDirY = wy / wlen;
-                            rp.windAmp = 0.9f * tanhf(0.25f * wlen);
+                                                         : 0.0f;  // 全局湍流 + 微波脉动贡献
+                    // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
+                    float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
+                    if (brScale > 1.0f) brScale = 1.0f;
+                    if (brScale > 1e-4f) {
+                        // 恒定风真值 (生产者独立导出, 含风向; 无消费者门限制)
+                        float bx = getBreezeSteadyForceX(), bz = getBreezeSteadyForceZ();
+                        float bMag = sqrtf(bx * bx + bz * bz);
+                        float kNps = FccConfig::kWindForcePerMps * g_config.forceFactor;
+                        if (bMag > 1e-9f && kNps > 1e-9f) {
+                            float v = bMag / kNps;         // 真实恒定风速 (米/秒, 面板0~36)
+                            float t = v / 36.0f;           // 满量程=36米/秒 (12级飓风)
+                            if (t > 1.0f) t = 1.0f;
+                            float lvl = powf(t, 0.30f);    // 感知幂曲线 (全区间可感)
+                            float gain = brScale / 0.25f;  // 系数增益 (20000=标准)
+                            float ampN = lvl * gain;
+                            if (ampN > 1.0f) ampN = 1.0f;
+                            // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
+                            rp.windDirX = bx / bMag;
+                            rp.windDirY = -bz / bMag;
+                            rp.windAmp = 0.9f * ampN;
+                            // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
+                            effTurb = (std::max)(effTurb, 0.35f * ampN);
                         }
                     }
                     if (effTurb > 2.0f) effTurb = 2.0f;

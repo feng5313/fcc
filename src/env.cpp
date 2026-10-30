@@ -506,8 +506,8 @@ void Env::initBuiltins() {
             "GPU段ms: water_sim 水面波纹模拟(render.cpp rippleStepSim)",
             "GPU段ms: sky_micro 天空合成(光照+ps_sky微星+上采样, =gpuprof skcomp域)",
             "GPU段ms: atmos_comp 海洋帧全段(捕获+FFT sim+海面PS+大气透视)",
-            "GPU段ms: fs_rt_chain (待定)全屏粒子RT链",
-            "GPU段ms: rt_clear_procedural (备选)RT程序化清屏",
+            "GPU段ms: rplSim 2D水波模拟段(dx11_ripples frame内 drop批flush+union+updateSim子步循环)",
+            "GPU段ms: rplRend 2D水波渲染段(applyRender扭曲pass+captureDisp缓存抓取; 含风微波烘焙)",
         };
         for (int i = 0; i < 8; i++) {
             char key[32];
