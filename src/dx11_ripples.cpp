@@ -447,10 +447,11 @@ static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz
 // δy_tap≈1/(16·res); 最强波(幅0.28·梯度比0.08)在 hd0.9755(vfxD 默认 0.6)
 // 下需 ~264 步@60Hz ≈ 4.4s → 窗口取 5.0s。窗口若短于可见期(旧 3s), 逐出/
 // 满池驱逐瞬间 union scissor 排除尚可见的波区 → 残留折射环冻结, 之后被新
-// 波圆覆盖又突然恢复传播 = 跳变消失的直接根因。5.0s 逐出时场已低于一切
-// 可见阈值, 池空旁路/宽限切换同样安全。吞吐公式 target=quota/窗口 自动联动
-// (28/5≈5.6/s 稳态; 到达远超吞吐时可见波数恒满池 28 不变)。
-static constexpr double kLowPoolWindow = 5.0;    // 注入池窗口 = 波寿命
+// 波圆覆盖又突然恢复传播 = 跳变消失的直接根因。3.0s 逐出时场已衰减到 ~0
+// (hd=0.9722 钳点: 180步 → 0.6% ≈ 视觉零), 池空旁路/宽限切换同样安全。
+// (#2514 风主令: 波自然寿命=3秒衰减到0, 池窗口与衰减期对齐=淘汰零残留)。
+// 吞吐公式 target=quota/窗口 自动联动 (16/3≈5.3/s 稳态)。
+static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命(3s衰减到0)
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
 // #2514 风主令(#11745): 池上限 32→20 (环境配额16 + 鼠标波余量4);
@@ -1266,9 +1267,8 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         }
         if (isSound) {
             // ── 声场通道 (#2514): 10/s 节流 + 高音量破格, 声场内 FIFO 配额 ──
-            // 驻留 = kLowSndQuota/节流上限 ≥1.4s → 幅值 0.972^84≈9% ≈ 不可见
-            // 阈值 → 驱逐无跳变 (#2511 语义); 声场波不进 s_envArrRate 统计
-            // (音乐节拍自带节奏, 无雨滴聚簇问题, pAcc 稀释不适用)
+            // 声场波不进 s_envArrRate 统计 (音乐节拍自带节奏, 无雨滴聚簇
+            // 问题, pAcc 稀释不适用); 配额满 = 拒绝准入 (不驱逐 — 驱逐必残留)
             const bool brk = strength > s_lowSndLastStr * kLowSndBreakMul;
             if (nowL - s_lowSndLastT < kLowSndMinDt && !brk) return;
             s_lowSndLastT = nowL;
@@ -1276,8 +1276,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             int sndIn = 0;
             for (int i = 0; i < s_lowPoolN; i++)
                 if (s_lowPool[(s_lowPoolHead + i) % 32].sound) sndIn++;
-            if (sndIn >= kLowSndQuota)
-                lowEvictOldestEnv(true);   // 声场内 FIFO 最老腾位
+            if (sndIn >= kLowSndQuota) return;   // 配额满: 拒绝 (不驱逐)
         } else if (!isInteract) {
             // ── 雨/雹环境通道: pAcc 均匀稀释 (#2429续5 破锁相) ──
             // 到达速率估计: 环境请求全统计 (EMA), 满配额时的随机准入用
@@ -1301,27 +1300,14 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                 s_envRng = s_envRng * 1664525u + 1013904223u;
                 double r = (double)((s_envRng >> 8) & 0xFFFFFFu) / 16777216.0;
                 if (r >= pAcc) return;   // 抽样拒绝 → 到达被均匀稀释, 不再批进批出
-                lowEvictOldestEnv(false);  // 环境内 FIFO 最老腾位 (4余量给鼠标)
+                if (s_lowPoolN >= 32) return;   // 池满: 拒绝准入 (不驱逐 — 驱逐必残留)
             }
-        } else if (s_lowPoolN >= kLowPoolMax) {
-            // 交互波: 满池(仅当环境16+交互4)挤掉最老 — head 即最老
-            s_lowPoolHead = (s_lowPoolHead + 1) % 32;
-            s_lowPoolN--;
+        } else if (s_lowPoolN >= 32) {
+            // 交互波: 池满(32)拒绝准入 — 驱逐必残留(#2514 风主令: 门控只控入口,
+            // 池内波沿寿命自然衰减到不可见后才被窗口淘汰, 无冻结残影)
+            return;
         }
-        // (#2514 P0) 池物理上限保护: 三通道独立配额之和(声场14+雨16+鼠标4=34)
-        // 可超池容量20 → 溢出前按可牺牲度驱逐: 雨(廉价可丢) > 声场 > 交互
-        // (FIFO 最老, 各通道内 #2511 语义不变)
-        while (s_lowPoolN >= kLowPoolMax) {
-            int rainN = 0, sndN2 = 0;
-            for (int i = 0; i < s_lowPoolN; i++) {
-                const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 32];
-                if (w0.interact) continue;
-                if (w0.sound) sndN2++; else rainN++;
-            }
-            if (rainN > 0) lowEvictOldestEnv(false);
-            else if (sndN2 > 0) lowEvictOldestEnv(true);
-            else break;   // 只剩交互波 (4 < kLowPoolMax 不会触发)
-        }
+        if (s_lowPoolN >= 32) return;   // 物理上限: 满池一律拒绝 (无驱逐)
         slotL = (s_lowPoolHead + s_lowPoolN) % 32;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
