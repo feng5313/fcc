@@ -1,17 +1,14 @@
 # 风吹吹（FCC） 风景，须有风！
 # Fan See See (FCC) — A landscape needs wind!
 
-> **开发中，限时免费。** 当前版本不向用户计费。
-> **Under development, free for a limited time.** Current versions do not bill users.
-
 在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。
 
 Add a touch of wind to your cherished landscape photos and bring those vivid
 memories back to life.
 
-本质上，风吹吹（FCC）将游戏渲染技术用于看图、修图。因此，如果您有一张高性能的显卡，可以充分利用。如果没有，关闭特效当作一个简单快速的看图软件也不错。
+风吹吹（FCC）将游戏渲染技术用于看图、修图。因此，如果您有一张高性能的显卡，可以充分利用。如果没有，关闭特效当作一个简单快速的看图软件也不错。
 
-Essentially, Fan See See (FCC) applies game rendering technology to viewing and
+Fan See See (FCC) applies game rendering technology to viewing and
 editing photos. So if you have a high-performance graphics card, you can make
 full use of it. If not, just turn off the effects and enjoy a simple, fast image
 viewer.
@@ -57,4 +54,6 @@ install.bat
 
 - [THIRD_PARTY_LICENSES.md](./3rd/THIRD_PARTY_LICENSES.md)。
 
-## ⚠️ 开发中，限时免费。 Under development — free for a limited time
+
+## ⚠️ 开发中，限时免费。 **
+## **Under development — free for a limited time.**
