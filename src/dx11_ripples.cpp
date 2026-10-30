@@ -435,8 +435,6 @@ bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowEnterT = -1.0;       // (#2511) 本次进入低档时刻 (遗留场衰减宽限)
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
 double s_lowLastMoveT = 0.0;      // 上次 move 注入 (4Hz 基准)
-// (#2514) 诊断计数 (1Hz diagLog 打印后清零)
-int g_dbgGatePass = 0, g_dbgGateRej = 0, g_dbgPoolRej = 0;
 LowWave s_lowPool[64];           // 活跃波环形池 (窗口=kLowPoolWindow)
 int s_lowPoolHead = 0, s_lowPoolN = 0;
 bool s_lowIdle = false;          // 闲置旁路中
@@ -1038,24 +1036,6 @@ void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRea
 static int lowRingFill(CBWaveBatch& wb) {
     const double nowW = platformGetTime();
     if (s_lowPoolN <= 0) return 0;
-    // #2514 诊断(1Hz): 池构成+准入统计 — 定位"波数远不到60"卡点
-    static double s_diagT = 0.0;
-    {
-        extern int g_dbgGatePass, g_dbgGateRej, g_dbgPoolRej;
-        if (nowW - s_diagT >= 1.0) {
-            s_diagT = nowW;
-            int envN = 0, intN = 0, sndN = 0;
-            for (int i = 0; i < s_lowPoolN; i++) {
-                const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 64];
-                if (w.interact) intN++;
-                else { envN++; if (w.sound) sndN++; }
-            }
-            diagLog("[ripples#2514] poolN=%d env=%d(snd=%d) inter=%d gatePass=%d rej=%d poolRej=%d t=%.3f\n",
-                    s_lowPoolN, envN, sndN, intN,
-                    g_dbgGatePass, g_dbgGateRej, g_dbgPoolRej, nowW);
-            g_dbgGatePass = g_dbgGateRej = g_dbgPoolRej = 0;
-        }
-    }
     wb.resF = (float)s_res;
     wb.waveCount = (float)s_lowPoolN;
     const float margin =
@@ -1261,10 +1241,9 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                 const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 64];
                 if (!w0.interact) envIn++;
             }
-            if (envIn >= kLowEnvMax) { g_dbgGateRej++; return; } // 满48: 拒绝
-            g_dbgGatePass++;
+            if (envIn >= kLowEnvMax) return;   // 满48: 拒绝 (不驱逐)
         }
-        if (s_lowPoolN >= kLowPoolMax) { g_dbgPoolRej++; return; } // 池满60: 拒绝
+        if (s_lowPoolN >= kLowPoolMax) return;   // 池满60: 一律拒绝 (无驱逐)
         slotL = (s_lowPoolHead + s_lowPoolN) % 64;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
@@ -1381,11 +1360,10 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
 
     if (!quiet) {
         diagLog(
-            "DROP %s%s iuv=(%.4f,%.4f)->(%.4f,%.4f) "
+            "DROP %s iuv=(%.4f,%.4f)->(%.4f,%.4f) "
             "hf=(%.4f,%.4f)->(%.4f,%.4f) "
             "rXY=(%.5f,%.5f) "
             "rPx=%.1f str=%.4f\n",
-            s_lowMode ? "[low]" : "[full]",
             kind ? kind : "?",
             iu0, iv0, iu1, iv1,
             cb.dropUV[0], cb.dropUV[1], cb.segEnd[0], cb.segEnd[1],
