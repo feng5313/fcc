@@ -1220,6 +1220,9 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         // (#2514) 声场波: kind="snd" (pendingDrops.sound=true 消费时传)
         const bool isSound = kind && kind[0] == 's' && kind[1] == 'n';
         if (kind && kind[0] == 'm' && kind[1] == 'o') {          // "move"
+            // (#2514 风主令) 低档 move=离散波: 线段退化单点 (segEnd=起点 →
+            // ps_drop SDF=单点高斯, r0=σ 小圆) — 杜绝连续轨迹波/大 r0 环带尾残留
+            iu1 = iu0; iv1 = iv0;
             if (nowL - s_lowLastMoveT < kLowMoveMinDt) return;
             s_lowLastMoveT = nowL;
         }
