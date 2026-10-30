@@ -21,6 +21,13 @@
 #include "fbx_model.h"
 #include "fbx_render.h"
 #include "log.h"
+#include "i18n.h"
+
+// #2517: 无GPU(纯软件适配器/WARP)环境判定 — 3D查看器/离屏渲染入口拒绝依据
+// (GL参考实现无此层, 编译期隔离)
+#ifdef FCC_USE_DX11
+#include "dx11_context.h"
+#endif
 
 #include "particle/particle_mesh.h"       // buildFbxVariants域/commitFbxVariants
 #include "particle/particle_registry.h"   // registerType/setMeshDepthMode
@@ -70,6 +77,18 @@ struct FbxPlayer::Impl {
   std::atomic<uint64_t> loadGen{0};
   std::mutex pubMtx;          // 串行化 scene发布 与 loadGen换代
   std::string pendingPath;
+  // #2517: 最近一次加载失败原因(空=无) — 无GPU(软件渲染)环境拒绝加载时给
+  // UI层用户可见提示(解析器失败原因同源)
+  std::string loadError;
+  mutable std::mutex errMtx;
+  void setLoadError(const std::string& e) {
+    std::lock_guard<std::mutex> lk(errMtx);
+    loadError = e;
+  }
+  std::string loadErrorSnapshot() const {
+    std::lock_guard<std::mutex> lk(errMtx);
+    return loadError;
+  }
 
   std::unique_ptr<fbx::FbxSceneData> scene;
   std::string loadedPath;
@@ -618,6 +637,21 @@ FbxPlayer::~FbxPlayer() { unload(); }
 bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   // 先unload顶掉在飞job(世代闩锁保证其晚到也不发布/不clobber)
   unload();
+#ifdef FCC_USE_DX11
+  // #2517(风主令): 无GPU机器(纯软件适配器/WARP)不做3D模型 — 查看器渲染完全
+  // 依赖粒子GPU管线, 而粒子链在WARP上注入会永久挂起(dump实证主线程卡死在
+  // d3d10warp内, watchdog/dbghelp全体被拖死); 快速渲染档下粒子永不init=
+  // 注入永久排队=display-gate死锁。与其卡死, 不如立即明确拒绝(UI正常响应)。
+  if (dx11IsWarpSoftwareAdapter()) {
+    dbgPrint("[fbx] 无GPU(软件渲染)环境, 3D模型查看器不支持: %s\n",
+             pathUtf8.c_str());
+    m_impl->setLoadError(_("3D模型查看需要GPU(无GPU环境不支持)"));
+    // scene置空=isLoaded()假 → 主循环走既有失败分支(loadFailed+提示);
+    // done立即发布=同步load()轮询即刻返回, 不起加载线程。
+    m_impl->done.store(true);
+    return true;
+  }
+#endif
   auto scene = std::make_unique<fbx::FbxSceneData>();
   Impl* impl = m_impl.get();
   uint64_t g0;
@@ -663,6 +697,7 @@ bool FbxPlayer::load(const std::string& pathUtf8) {
 void FbxPlayer::unload() {
   Impl& I = *m_impl;
   I.stopWorker();
+  I.setLoadError(std::string());   // #2517: 失败原因随场景一并清理
   // 杀查看器粒子（类型/槽段保留复用 — registerType同名容量自适应）
   I.killViewerParticles();
   if (I.ptype >= 0)
@@ -691,6 +726,8 @@ void FbxPlayer::unload() {
 void FbxPlayer::abortLoad() { unload(); }
 
 bool FbxPlayer::isLoading() const { return m_impl->loading.load(); }
+
+std::string FbxPlayer::loadErrorMessage() const { return m_impl->loadErrorSnapshot(); }
 
 bool FbxPlayer::update(double dtSeconds) {
   Impl& I = *m_impl;
@@ -1238,6 +1275,16 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   if (maxDim < 96) maxDim = 96;
   if (maxDim > 256) maxDim = 256;
 
+#ifdef FCC_USE_DX11
+  // #2517: 无GPU(软件渲染)环境拒绝 — worker设备在VM上同为WARP, 实测产出≈空帧
+  // 垃圾(230400px仅~1%非黑), 明确失败好过垃圾缩略图(gpu_scene.h铁律同源)。
+  if (dx11IsWarpSoftwareAdapter()) {
+    dbgPrint("[fbx缩略图] 无GPU(软件渲染)环境不支持模型渲染, 拒绝: %s\n",
+             pathUtf8.c_str());
+    return false;
+  }
+#endif
+
   // #2343: 场景与worker消费数据全部shared_ptr — servicePostWait超时后
   // 主线程返回析构栈对象而worker可能仍在跑, desc持有指向s/data内部
   // vector的裸指针(见buildGpuDesc), 引用计数保活消除悬空窗口(worker用完自析构)。
@@ -1332,6 +1379,13 @@ bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
                            std::vector<uint32_t>& outPixels,
                            gpuscene::OrbitCamera* camOut) {
   outPixels.clear();
+#ifdef FCC_USE_DX11
+  // #2517: 无GPU(软件渲染)环境拒绝(与缩略图同策 — WARP mesh管线渲染垃圾帧)
+  if (dx11IsWarpSoftwareAdapter()) {
+    dbgPrint("[model.render] 无GPU(软件渲染)环境不支持模型渲染, 拒绝\n");
+    return false;
+  }
+#endif
   if (outW < 8 || outH < 8 || outW > 4096 || outH > 4096) return false;
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
   if (meshIdx < -1 || meshIdx >= (int)s.meshes.size()) return false;

@@ -5524,7 +5524,13 @@ int main(int argc, char** argv) {
                              g_viewer.fbxPlayer.triangleCount(), g_viewer.fbxPlayer.animCount(),
                              g_viewer.fbxPlayer.animCount() > 0 ? " GPU骨骼" : "");
                 } else {
-                    dbgPrint("[显示图片] FBX 加载失败\n");
+                    // #2517: 拒绝原因(无GPU环境等)非空时明确告知用户 — 单文件
+                    // 打开只标loadFailed=纯黑无提示，用户无从得知原因
+                    std::string fbxErr = g_viewer.fbxPlayer.loadErrorMessage();
+                    if (!fbxErr.empty())
+                        g_viewer.showToast(fbxErr, 5.0, kToastColReloadFail);
+                    dbgPrint("[显示图片] FBX 加载失败%s%s\n",
+                             fbxErr.empty() ? "" : " ", fbxErr.c_str());
                     g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
                 }
             }

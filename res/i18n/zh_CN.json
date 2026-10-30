@@ -430,6 +430,7 @@
     "全选###imanall": "全选",
     "反选###imaninv": "反选",
     "无动画###imannone": "无动画",
-    "取消###impcancel": "取消"
+    "取消###impcancel": "取消",
+    "3D模型查看需要GPU(无GPU环境不支持)": "3D模型查看需要GPU(无GPU环境不支持)"
   }
 }

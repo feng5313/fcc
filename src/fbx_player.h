@@ -41,6 +41,10 @@ public:
   void abortLoad();
   bool isLoading() const;
 
+  /// 最近一次加载失败原因(空=无/未失败) — #2517: 无GPU(软件渲染)环境拒绝
+  /// 加载时为可展示的用户提示(i18n已解析); 解析器失败原因同源。unload()清零。
+  std::string loadErrorMessage() const;
+
   /// 每帧调用(主线程): 粒子系统就绪后注入模型; 推进自动旋转并重发钉住
   /// 粒子姿态。返回=背景纹理新建/变化(viewer需更新textureId)。
   bool update(double dtSeconds);
