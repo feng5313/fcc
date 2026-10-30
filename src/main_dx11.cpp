@@ -6452,9 +6452,8 @@ int main(int argc, char** argv) {
                     static double s_weatherDropLastT = 0.0;
                     const bool groundMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ground);
                     const bool waterMaskOn = fxcurvemask::active(fxcurvemask::Slot::Ripple);
-                    // 仅地面 → 高度场用地面; 有水面 → 用水面 (与 render 裁剪一致);
-                    // 地面+水面并存: FS 假水花管非水面, 高度场打水面。
-                    const bool weatherMaskOn = groundMaskOn || waterMaskOn;
+                    // 仅地面 → 冠花落点用地面; 有水面 → 用水面 (与 render 裁剪一致)。
+                    // (#2520: 2D高度场注入已删, weatherSlot现仅服务冠花落点采样/海洋注入)
                     const fxcurvemask::Slot weatherSlot = (groundMaskOn && !waterMaskOn)
                                                               ? fxcurvemask::Slot::Ground
                                                               : fxcurvemask::Slot::Ripple;
@@ -6565,6 +6564,12 @@ int main(int argc, char** argv) {
                             }
                             ps->setLuaSpawnBatch(items);
                         };
+                        // #2520风主令: 删除全屏雨/冰雹2D假水波 — 高度场注入仅保留
+                        // 海洋模式(3D真水波: 高度场驱动 ps_ocean interactionRipple
+                        // 法线, 2D扭曲渲染在海洋下被抑制); 2D模式一律只出冠花(假水花)。
+                        const bool oceanWater =
+                            weather::params().oceanEnabled &&
+                            fxcurvemask::active(fxcurvemask::Slot::Ripple);
                         if (rainN > 0 && rainRate > 0.0f) {
                             // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
                             // 环径已×0.3缩放, 叠加干涉风险低)
@@ -6580,12 +6585,13 @@ int main(int argc, char** argv) {
                                 s_rainDropAccum -= (double)n;
                                 float cu[3] = {}, cv[3] = {};
                                 int queued = 0;
-                                if (weatherMaskOn && !soundRippleSuppress) {
-                                    // 波纹高度场注入(冠花与落点同位)
+                                if (oceanWater && !soundRippleSuppress) {
+                                    // 波纹高度场注入(仅海洋3D真水波; 冠花与落点同位)
                                     queued = dx11ripples::injectRandomDropsUV(
                                         n, rad, str, weatherSlot, true, cu, cv, 3);
                                 } else {
-                                    // 声浪抑制(波纹避让)或无mask: 只出冠花
+                                    // #2520: 2D模式删假水波 — 只出冠花(不注高度场);
+                                    // 声浪抑制(波纹避让)或无mask同路径
                                     queued = pickCrownUVs(cu, cv, n);
                                 }
                                 // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
@@ -6611,20 +6617,19 @@ int main(int argc, char** argv) {
                                 s_hailDropAccum -= (double)n;
                                 float cu[3] = {}, cv[3] = {};
                                 int queued = 0;
-                                if (weatherMaskOn && !soundRippleSuppress) {
-                                    // 波纹高度场注入(海洋模式40%跳稀后只返真实落点)
+                                if (oceanWater && !soundRippleSuppress) {
+                                    // 波纹高度场注入(仅海洋3D真水波; 海洋模式40%
+                                    // 跳稀后只返真实落点)
                                     queued = dx11ripples::injectRandomDropsUV(
                                         n, rad, str, weatherSlot, true, cu, cv, 3);
                                 } else {
-                                    // 声浪抑制(波纹避让)或无mask: 只出冠花
+                                    // #2520: 2D模式删假水波 — 只出冠花(不注高度场);
+                                    // 声浪抑制(波纹避让)或无mask同路径
                                     queued = pickCrownUVs(cu, cv, n);
                                 }
                                 // 海洋模式水面由GPU每雹落水冠负责(c2_life_ground),
                                 // 仅非海洋水面生成CPU冠, 避免双重冠花。
                                 // #10268风主令: 雹冠=雨冠×3 (雨22+34·sizeN → 雹66+102·I)
-                                const bool oceanWater =
-                                    weather::params().oceanEnabled &&
-                                    fxcurvemask::active(fxcurvemask::Slot::Ripple);
                                 if (!oceanWater)
                                     spawnWaterCrowns(
                                         cu, cv, queued,

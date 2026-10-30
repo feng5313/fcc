@@ -178,6 +178,7 @@ float rainLayer(float2 uv, float densX, float densY, float speed, float lean, fl
 // 返回: x=暗玻璃水体(含水花), y=脊线高光
 // 无地面 mask: 底部10%暗部假水花; 有地面 mask: 仅地面内
 // #10268风主令: 水面 mask 内也落假水花 (所有水面随机水花; 与DX真水波同屏共存)
+// #2520风主令: 删除假水波扩散环 — 仅保留假水花(冠/珠)
 // 「水花大小」控空间尺寸: 0=关, 默认0.65≈标准可见, 1.5=最大; 「雨丝粗细」±25%
 float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float streak){
   if(splashStr < 0.001) return float2(0.0, 0.0);
@@ -185,7 +186,6 @@ float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float 
   float streakN = clamp(streak / 1.5, 0.0, 1.0);
   // 默认 splash=0.65 → sizeMul≈1.0 (可见基准); 可调到约 0.3~1.7
   float sizeMul = lerp(0.30, 1.70, splashN) * lerp(0.75, 1.25, streakN);
-  float sm = sizeMul * 0.95;    // 水波环
   float smSpl = sizeMul * 0.28; // 水花冠
   float body = 0.0;
   float crestAcc = 0.0;
@@ -248,15 +248,10 @@ float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float 
       tips += exp(-dA * dA * 70.0) * exp(-pow((rad - beadR) * (180.0 / max(smSpl, 0.05)), 2.0));
     }
     float splash = (crown * (0.50 + 0.50 * lift) + tips * 0.70) * splFade * exp(-age * 2.2);
-    // ---- 水波: 扩散速度×0.3; 生命周期随 rate÷3 ----
-    float ripFade = smoothstep(0.08, 0.22, age);
-    float ripR = (0.004 + age * 0.020 * 0.3 * str) * sm;
-    float rip = exp(-pow((rad - ripR) * (200.0 / max(sm, 0.15)), 2.0)) * exp(-age * 1.9) * 0.75;
-    rip *= smoothstep(0.0008, 0.005, rad) * ripFade;
-    float crest = exp(-pow((rad - ripR) * (420.0 / max(sm, 0.15)), 2.0)) * exp(-age * 2.1) * ripFade;
+    // #2520: 假水波扩散环已删 (rip/crest), 仅保留水花
     float tip = pow(clamp(tips * splFade, 0.0, 1.0), 2.4);
-    body += (splash * 0.45 + rip * 0.38) * envelope * str;
-    crestAcc += (crest * 0.80 + tip * 0.70 + crown * splFade * 0.25) * envelope * str;
+    body += splash * 0.45 * envelope * str;
+    crestAcc += (tip * 0.70 + crown * splFade * 0.25) * envelope * str;
   }
   float gate = useGnd ? 1.0 : (1.0 - smoothstep(0.0, 0.14, uv.y)); // 有地面 mask 时不限底部带
   return float2(body * gate, crestAcc * gate);
