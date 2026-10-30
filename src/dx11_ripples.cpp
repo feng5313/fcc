@@ -435,9 +435,8 @@ bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowEnterT = -1.0;       // (#2511) 本次进入低档时刻 (遗留场衰减宽限)
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
 double s_lowLastMoveT = 0.0;      // 上次 move 注入 (4Hz 基准)
-// (#2514 风主令) 环境+声场统一入口频率节流: ≤16/s (62.5ms 最小间隔);
-// 16/s×3s窗口=48 稳态占用 + 鼠标预留12 = 池60 自洽
-double s_lowEnvGateT = 0.0;
+// (#2514) 诊断计数 (1Hz diagLog 打印后清零)
+int g_dbgGatePass = 0, g_dbgGateRej = 0, g_dbgPoolRej = 0;
 LowWave s_lowPool[64];           // 活跃波环形池 (窗口=kLowPoolWindow)
 int s_lowPoolHead = 0, s_lowPoolN = 0;
 bool s_lowIdle = false;          // 闲置旁路中
@@ -450,13 +449,14 @@ static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命(
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
 // (#2514 风主令) 池上限 60 (数组槽 64), 鼠标预留 12: 非鼠标波(环境+声场)
-// 上限 48 = 入口频率 16/s × 窗口 3s 稳态占用, 鼠标波不占频率节流随时可进
+// 上限 48 = 环境池占用硬顶 (密度控制器), 鼠标波随时可进 (60-48=12 余量)
 static constexpr int kLowPoolMax = 60;
 static constexpr int kLowMouseReserve = 12;
 static constexpr int kLowEnvMax = kLowPoolMax - kLowMouseReserve;   // 48
-// (#2514 风主令) 环境+声场入口频率: ≤16/s (令牌间隔 62.5ms, 恒速均匀流 —
-// 与池占用无关, 根治批进批出呼吸振荡)
-static constexpr double kLowEnvGateDt = 1.0 / 16.0;
+// (#2514) 环境+声场准入 = 纯池占用限流 (kLowEnvMax=48 硬顶): 音乐 bins 簇发
+// (鼓点瞬间 5-10 impact 同帧) 在任何正粒度令牌下每簇只放 1 波 = 放行率 8/s
+// → 池 25 波, 高档同簇全放 84 波 = 密度差 3.4 倍 (风主"低档波数远远不到60"
+// 根因)。簇内全放 → 池自然填满 48, FIFO 同率进出无呼吸 (池满拒绝+3s寿命淘汰)
 
 
 float s_perspective = 0.0f;
@@ -1038,6 +1038,24 @@ void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRea
 static int lowRingFill(CBWaveBatch& wb) {
     const double nowW = platformGetTime();
     if (s_lowPoolN <= 0) return 0;
+    // #2514 诊断(1Hz): 池构成+准入统计 — 定位"波数远不到60"卡点
+    static double s_diagT = 0.0;
+    {
+        extern int g_dbgGatePass, g_dbgGateRej, g_dbgPoolRej;
+        if (nowW - s_diagT >= 1.0) {
+            s_diagT = nowW;
+            int envN = 0, intN = 0, sndN = 0;
+            for (int i = 0; i < s_lowPoolN; i++) {
+                const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 64];
+                if (w.interact) intN++;
+                else { envN++; if (w.sound) sndN++; }
+            }
+            diagLog("[ripples#2514] poolN=%d env=%d(snd=%d) inter=%d gatePass=%d rej=%d poolRej=%d t=%.3f\n",
+                    s_lowPoolN, envN, sndN, intN,
+                    g_dbgGatePass, g_dbgGateRej, g_dbgPoolRej, nowW);
+            g_dbgGatePass = g_dbgGateRej = g_dbgPoolRej = 0;
+        }
+    }
     wb.resF = (float)s_res;
     wb.waveCount = (float)s_lowPoolN;
     const float margin =
@@ -1230,20 +1248,22 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             s_lowPoolN--;
         }
         if (!isInteract) {
-            // ── (#2514 风主令) 环境+声场统一入口频率节流: ≤16/s ──
-            // 恒速令牌 (62.5ms 最小间隔) 与池占用无关 = 恒定均匀流,
-            // 根治批进批出呼吸振荡; 16/s×3s窗口=48 稳态占用, 鼠标另享
-            // 预留 12 位 (60-48) 不受此节流
-            if (nowL - s_lowEnvGateT < kLowEnvGateDt) return;
+            // ── (#2514 风主令) 环境+声场准入 = 纯池占用限流 (kLowEnvMax=48) ──
+            // 音乐 bins 簇发 (鼓点瞬间 5-10 impact 同帧) — 任何正粒度令牌
+            // (62.5ms/12.5ms) 都把同帧后续 impact 拒掉 → 每簇只放 1 波 →
+            // 放行率 8/s → 池 25 波 (实测), 高档同簇全放 84 波 = 密度差 3.4 倍
+            // (风主"低档波数远远不到60"根因)。改纯占用限流: 簇内全放 → 环境池
+            // 自然填满 48 → FIFO 同率进出 (28/s 尝试恒速补位) 无呼吸振荡;
+            // 间歇爆发根修不回退 (池满 48/60 拒绝 + 3s 自然寿命 FIFO 淘汰)
             int envIn = 0;
             for (int i = 0; i < s_lowPoolN; i++) {
                 const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 64];
                 if (!w0.interact) envIn++;
             }
-            if (envIn >= kLowEnvMax) return;   // 非鼠标满48: 拒绝 (不驱逐)
-            s_lowEnvGateT = nowL;              // 令牌仅环境通道消耗 (鼠标不占)
+            if (envIn >= kLowEnvMax) { g_dbgGateRej++; return; } // 满48: 拒绝
+            g_dbgGatePass++;
         }
-        if (s_lowPoolN >= kLowPoolMax) return;   // 池满60: 一律拒绝 (无驱逐)
+        if (s_lowPoolN >= kLowPoolMax) { g_dbgPoolRej++; return; } // 池满60: 拒绝
         slotL = (s_lowPoolHead + s_lowPoolN) % 64;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
@@ -1360,10 +1380,11 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
 
     if (!quiet) {
         diagLog(
-            "DROP %s iuv=(%.4f,%.4f)->(%.4f,%.4f) "
+            "DROP %s%s iuv=(%.4f,%.4f)->(%.4f,%.4f) "
             "hf=(%.4f,%.4f)->(%.4f,%.4f) "
             "rXY=(%.5f,%.5f) "
             "rPx=%.1f str=%.4f\n",
+            s_lowMode ? "[low]" : "[full]",
             kind ? kind : "?",
             iu0, iv0, iu1, iv1,
             cb.dropUV[0], cb.dropUV[1], cb.segEnd[0], cb.segEnd[1],
