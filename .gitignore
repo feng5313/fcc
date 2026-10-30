@@ -5,7 +5,7 @@ build_out*.txt
 # Auto-downloaded build tools (nasm/yasm assembler, scripts/fetch_nasm.bat)
 build_tools/
 
-.peng
+.peng*
 temp/
 # IDE files
 .idea/
