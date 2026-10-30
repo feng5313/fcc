@@ -1069,9 +1069,10 @@ static int lowRingFill(CBWaveBatch& wb) {
         float* slot = reinterpret_cast<float*>(&wb.waves[n]);   // [cu,cv,rIn,rOut,age,σ,str,pad]
         slot[0] = w.hu; slot[1] = w.hv;
         float rOut = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + margin;
-        // 细圈支撑带宽 = 曲线非零域 (主链脊+尾链至可见阈值; CALIB(fit5b) 固化,
-        // 现占位=尾链3链覆盖 ws·60·3s×0.35 + stencil邻域 — 标定后精确化)
-        float support = s_waveSpeed * (float)kSimHz * 3.0f * 0.35f + margin;
+        // 细圈支撑带宽 = 主链脊+扩散尾 (行波: 能量集中波前, 波尾场≈0) —
+        // 0.35(63·ws)为#2511占位, 48波分散时Σ环带≈1.23倍全幅(实测1.13ms);
+        // 0.22标定收窄: 覆盖主链脊(σ+√age扩散13texel)+余量, 截图验证无截断残影
+        float support = s_waveSpeed * (float)kSimHz * 3.0f * 0.22f + margin;
         float rIn = rOut - support;
         if (rIn < 0.0f) rIn = 0.0f;
         slot[2] = rIn;
@@ -1546,6 +1547,30 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
         CBWaveBatch wb = {};
         int n = lowRingFill(wb);
         if (n <= 0) return;
+        // (#2514 风主令) 波数自适应路径: Σ环带面积 >0.8 全幅 → 全幅 union
+        // scissor 单 draw 更省 (48 波分散时 Σ环带≈1.2倍全幅 = 环带反而比
+        // 全幅贵: 48 draw 开销 + 波间重叠区幂等冗余光栅化); <0.6 切回环带
+        // (滞回防抖动)。环带=像素更新范围本身 (波少/扎堆时的最优解)。
+        static bool s_fullFallback = false;
+        float ringArea = 0.0f;
+        for (int i = 0; i < n; i++) {
+            const float* sl = reinterpret_cast<const float*>(&wb.waves[i]);
+            ringArea += 3.14159265f * (sl[3] * sl[3] - sl[2] * sl[2]);
+        }
+        const float fullA = (float)s_res * (float)s_res;
+        if (!s_fullFallback && ringArea > 0.8f * fullA) s_fullFallback = true;
+        else if (s_fullFallback && ringArea < 0.6f * fullA) s_fullFallback = false;
+        if (s_fullFallback) {
+            D3D11_RECT r;
+            if (!lowWaveUnion(&r)) return;
+            mapCB(s_cb, &cb, sizeof(cb));         // b0 = CBUpdate (PS 传播)
+            drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
+                       s_heightSrv[s_read], nullptr, nullptr, nullptr,
+                       &cb, sizeof(cb),
+                       weather::params().oceanEnabled ? s_sampWrap : nullptr, &r);
+            std::swap(s_write, s_read);
+            return;
+        }
         mapCB(s_cb, &cb, sizeof(cb));             // b0 = CBUpdate (PS 传播)
         mapCB(s_cbWaveBatch, &wb, sizeof(wb));    // b1 = 环带参数 (vs_ring)
         drawRingStrips(s_heightRtv[s_write], s_heightSrv[s_read], n);
