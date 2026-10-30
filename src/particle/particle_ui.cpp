@@ -25,6 +25,7 @@
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
 #include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
+#include "gpu_profiler.h"        // gpuprof::mark (#2527 粒子update/render分段计时)
 
 // 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
 // 需按"视觉位置"换算: 屏幕鼠标X绕图像显示中心(=渲染镜像轴, 与
@@ -2472,6 +2473,7 @@ void ParticleUI::updateAndRender(float dt) {
   // 鱼群出生纯GPU — GPU burst由uploadEmitterData按gpuBurstPending_
   // 调度本帧发射数(出生采样/水域rejection全cs_emit单源);
   // 禁止CPU侧复刻直写SSBO路径(双源不同步会出生在mask外)
+  gpuprof::mark("pupd");   // #2527 细分: update段(emit/physics/compact/sort CS)
   g_particleSystem->update(dt);
   double tUpd1 = platformGetTime();
 
@@ -2491,6 +2493,7 @@ void ParticleUI::updateAndRender(float dt) {
   // (不再需要每帧写入全局ParticleSystem)
 
   // ImageArea FBO 已裁到图片, 无需再 scissor
+  gpuprof::mark("prnd");   // #2527 细分: render段(粒子pass+fxaa)
   if (g_particleTextures)
     g_particleSystem->render(g_particleTextures->getTextureHandle());
   double tUpd2 = platformGetTime();

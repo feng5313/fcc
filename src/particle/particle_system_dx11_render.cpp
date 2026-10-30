@@ -1625,36 +1625,46 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
         uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
 
-        // Pass 1a0: 雪雹(t8)专属通道 — 二分draw
-        //   flake quad(billboard)与深度缓冲互相冲突 — LEQUAL对旧帧深度失败
-        //   (粒子漂移后新深度>旧深度) → 片元永久丢失。
+        // Pass 1a0: 雪雹(t8)专属通道 — flake/hail两独立列表两draw
+        // (#2527性能根修: 旧实现两sub-pass各画 435顶点×全t8 pad —
+        //   雪flake只需6顶点(billboard quad), mesh子pass对纯雪场景100%浪费,
+        //   且每个被丢弃顶点仍跑哨兵/寿命/变体表寻址早退链(~12次SSBO加载);
+        //   雪 I=1.0 ~15K活时≈7M次VS调用/帧=帧率暴跌根因。拆分后:
+        //   flake=6顶点/实例×drawFlakePad_, hail=meshVarMaxVerts_[8]/实例×
+        //   drawHailPad_, 雪/雹混合场景互不交叉)
         //   flake是平面billboard无立体遮挡语义 → 独立无深度通道;
         //   冰雹/陨石mesh(hv4-9)保留写深度(立体遮挡fish语义不变)。
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
         if (meshCounts_[8] > 0 && (mask & (1ull << 8)) != 0) {
-            // meshIdx已按深度bitonic排序, 前lastHailAlive_槽不保证是冰雹
-            // → 临时把冰雹专属列表hailIdx(t9)绑到t6供VS读取, 画完恢复
-            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->hailIdx.srv);
-            mp.uCurrentType = 8;
-            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             const int hailDV = (meshVarMaxVerts_[8] > 0) ? meshVarMaxVerts_[8]
                                                          : meshCounts_[8] / 10;
 
-            // ── 子pass A: 雪flake billboard (hv0-3) — 无深度测试/写入 ──
-            mp.uHailPassMode = 1;
-            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-            ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
-            ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
+            // ── 子pass A: 雪flake billboard (flakeIdx专属列表) — 无深度测试/写入 ──
+            if (drawFlakePad_ > 0) {
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->flakeIdx.srv);
+                mp.uCurrentType = 8;
+                mp.uHailPassMode = 1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+                ctx->DrawInstanced(6, drawFlakePad_, 0, 0);
+                mp.uHailPassMode = 0;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            }
 
-            // ── 子pass B: 冰雹/陨石mesh (hv4-9) — 关深度测试(stale深度毒害同源)
-            //    但保留深度写入 → 后续fish pass深度测试仍被球体遮挡 ──
-            mp.uHailPassMode = 2;
-            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-            ctx->OMSetDepthStencilState(gpu_->dsTestOffWrite, 0);
-            ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
+            // ── 子pass B: 冰雹/陨石mesh (hailIdx专属列表) — 关深度测试
+            //    (stale深度毒害同源) 但保留深度写入 → 后续fish pass深度测试
+            //    仍被球体遮挡 ──
+            if (drawHailPad_ > 0) {
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->hailIdx.srv);
+                mp.uCurrentType = 8;
+                mp.uHailPassMode = 2;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                ctx->OMSetDepthStencilState(gpu_->dsTestOffWrite, 0);
+                ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
+                mp.uHailPassMode = 0;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+            }
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0); // 恢复给fish pass深度测试(GL depthWasOn=true)
-            mp.uHailPassMode = 0;
-            uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
         }
 
@@ -2099,10 +2109,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (prevDsv) prevDsv->Release();
     if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0 ||
         (rIdx % 120) == 0)   // #2343诊断: 周期打实例数(查回读滞后)
-        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d)\n",
+        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d flakeAlive=%d)\n",
                  rIdx, s_rT2[1] - s_rT2[0], s_rT2[2] - s_rT2[1],
                  s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_,
-                 lastFishAlive_, lastHailAlive_);
+                 lastFishAlive_, lastHailAlive_, lastFlakeAlive_);
 }
 
 // ============================================================================

@@ -12,8 +12,9 @@ namespace gpuprof {
 
 namespace {
 
-constexpr int kMaxSlots = 13;      // mark 点上限 (slot0=帧首, label 从 1 起;
-                                   // #2316: 11 labels+skcomp=12 → 12满溢出致错位)
+constexpr int kMaxSlots = 16;      // mark 点上限 (slot0=帧首, label 从 1 起;
+                                   // #2316: 满溢出致错位; #2527: 12满→16
+                                   // (pupd/prnd粒子update/render细分))
 constexpr int kRingN = 4;          // 回读延迟帧数 (GPU 滞后 >1 帧时 1 帧回读恒 S_FALSE)
 
 double wallNow() {
@@ -141,9 +142,10 @@ void init(ID3D11Device* dev) {
     if (dev) dev->GetImmediateContext(&s_ctx);
     // (#2316) 标签静态预注册 (稳态执行顺序): 动态注册顺序=首现顺序,
     // 运行期 pass 错峰激活会致 slot 表与执行顺序错位 → 段差分乱序(负钳0)
+    // (#2527) pupd/prnd=粒子update/render细分, 时序在 swayorn→part 之间
     static const char* const kStaticLabels[] = {
         "img3d", "skcomp", "sky", "ripple", "occap", "ocfft", "ocps",
-        "ocean", "swayorn", "part", "composite", "ui",
+        "ocean", "swayorn", "pupd", "prnd", "part", "composite", "ui",
     };
     for (const char* l : kStaticLabels) labelIndex(l);
 }

@@ -6564,12 +6564,20 @@ int main(int argc, char** argv) {
                             }
                             ps->setLuaSpawnBatch(items);
                         };
-                        // #2520风主令: 删除全屏雨/冰雹2D假水波 — 高度场注入仅保留
-                        // 海洋模式(3D真水波: 高度场驱动 ps_ocean interactionRipple
-                        // 法线, 2D扭曲渲染在海洋下被抑制); 2D模式一律只出冠花(假水花)。
+                        // #2527风主令: 开雨/雹时按降水强度在全水面激发水波 —
+                        // 海洋模式(ps_ocean 3D真波)与2D水面(ps_render扭曲)同源
+                        // 高度场统一注入(#2520的2D禁注反转, 强度/密度∝降水强度)。
+                        // 门控不越权: 注入经 pendingDrops→dropSegAtImageUV 既有
+                        // 链(低特效波池60/环境48/FIFO窗口限流原样生效)。
+                        // rp参数仅在有Ripple mask的路径上有效(hasRippleEmitter/
+                        // oceanRipple), 故 rippleDriveOn+Ripple mask=水面确在。
                         const bool oceanWater =
                             weather::params().oceanEnabled &&
                             fxcurvemask::active(fxcurvemask::Slot::Ripple);
+                        const bool waterInject =
+                            oceanWater ||
+                            (rippleDriveOn &&
+                             fxcurvemask::active(fxcurvemask::Slot::Ripple));
                         if (rainN > 0 && rainRate > 0.0f) {
                             // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
                             // 环径已×0.3缩放, 叠加干涉风险低)
@@ -6585,13 +6593,15 @@ int main(int argc, char** argv) {
                                 s_rainDropAccum -= (double)n;
                                 float cu[3] = {}, cv[3] = {};
                                 int queued = 0;
-                                if (oceanWater && !soundRippleSuppress) {
-                                    // 波纹高度场注入(仅海洋3D真水波; 冠花与落点同位)
+                                if (waterInject && !soundRippleSuppress) {
+                                    // 波纹高度场注入(#2527: 海洋3D真波+2D水面
+                                    // 统一; 落点限水面mask, 冠花与落点同位)
                                     queued = dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, weatherSlot, true, cu, cv, 3);
+                                        n, rad, str, fxcurvemask::Slot::Ripple,
+                                        true, cu, cv, 3);
                                 } else {
-                                    // #2520: 2D模式删假水波 — 只出冠花(不注高度场);
-                                    // 声浪抑制(波纹避让)或无mask同路径
+                                    // 声浪抑制(波纹避让)或无水面mask: 只出冠花
+                                    // (无mask回落底部带, #10268语义保留)
                                     queued = pickCrownUVs(cu, cv, n);
                                 }
                                 // #10268: 雨·水花冠(小; 大小∝水花滑条vfxC∝降水强度)
@@ -6615,28 +6625,15 @@ int main(int argc, char** argv) {
                             if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
                             if (n > 0) {
                                 s_hailDropAccum -= (double)n;
-                                float cu[3] = {}, cv[3] = {};
-                                int queued = 0;
-                                if (oceanWater && !soundRippleSuppress) {
-                                    // 波纹高度场注入(仅海洋3D真水波; 海洋模式40%
-                                    // 跳稀后只返真实落点)
-                                    queued = dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, weatherSlot, true, cu, cv, 3);
-                                } else {
-                                    // #2520: 2D模式删假水波 — 只出冠花(不注高度场);
-                                    // 声浪抑制(波纹避让)或无mask同路径
-                                    queued = pickCrownUVs(cu, cv, n);
+                                // #2527风主令: 删除冰雹落地附带的水花/水雾等所有
+                                // 额外特效 — CPU冠花(66+102·I)/GPU落水冠(c2_life_
+                                // ground)/waterEvent全删; 全水面水波统一按降水
+                                // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
+                                if (waterInject && !soundRippleSuppress) {
+                                    dx11ripples::injectRandomDropsUV(
+                                        n, rad, str, fxcurvemask::Slot::Ripple,
+                                        true, nullptr, nullptr, 0);
                                 }
-                                // 海洋模式水面由GPU每雹落水冠负责(c2_life_ground),
-                                // 仅非海洋水面生成CPU冠, 避免双重冠花。
-                                // #10268风主令: 雹冠=雨冠×3 (雨22+34·sizeN → 雹66+102·I)
-                                if (!oceanWater)
-                                    spawnWaterCrowns(
-                                        cu, cv, queued,
-                                        66.0f +
-                                            102.0f * std::clamp(weather::params().precipIntensity,
-                                                                0.05f, 1.0f),
-                                        0.38f, 0.62f);
                             }
                         } else {
                             s_hailDropAccum = 0.0;

@@ -1447,7 +1447,8 @@ private:
         Buf bbIdx;             // uint[N] t8 (billboard索引)
         Buf hailIdx;           // uint[N] t9 (冰雹专属)
         Buf fishIdx;           // uint[N] t10 (鱼群专属)
-        Buf aliveCounter;      // uint[4] t7 (mesh/bb/hail/fish alive)
+        Buf flakeIdx;          // uint[N] (#2527 雪flake专属, t8 hv0-3 billboard)
+        Buf aliveCounter;      // uint[4] t7 (mesh/bb/hail/fish/flake alive, #2527 stride20)
         Buf waterEvents;       // RAW 16+64×16 (#9888 触水事件)
         Buf luaSpawnStage;     // RAW 16+2048×80 (binding17 staging)
         Buf luaSetStateStage;  // RAW 16+2048×48 (binding18 staging)
@@ -1804,8 +1805,9 @@ private:
     // GPU负载与 indirect draw 完全相同(零死槽), 爆发帧1帧滞后(下帧补上)
     int lastMeshAlive_ = 0;
     int lastBbAlive_ = 0;
-    int lastHailAlive_ = 0;
+    int lastHailAlive_ = 0;  // #2527: t8实心变体(雹/陨石)mesh pass实例数(不再计入mesh)
     int lastFishAlive_ = 0;  // 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
+    int lastFlakeAlive_ = 0; // #2527: 雪flake(hv0-3)billboard pass实例数(flakeIdx列表)
     // #2485 各pass draw实例数 = 对应列表的哨兵化范围(≥last*Alive_最小2的幂,
     // 与fill sentinel/排序范围同值同帧): 索引列表[真实活数,padded)为哨兵
     // (VS剔除), draw覆盖全部活粒子 — last*Alive_快照滞后1~2帧期间计数
@@ -1816,6 +1818,7 @@ private:
     int drawBbPad_ = 0;
     int drawHailPad_ = 0;
     int drawFishPad_ = 0;
+    int drawFlakePad_ = 0;   // #2527: 雪flake billboard pass(6顶点/实例)
 
     // (#2354诊断) GPU计数器快照 (consumeAsyncRbSlot刷新; emitDiag日志消费)
     int lastGpuFreeCount_ = 0;   // freeList余量

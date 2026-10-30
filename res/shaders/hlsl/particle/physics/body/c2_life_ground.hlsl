@@ -456,41 +456,12 @@
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
             } else if(type == 8u && hvG <= 5u){
-                // 冰雹: 落水消失 + 水花子粒子(锥形上抛) + 波纹 (风主令)
-                // #10150: 水花要可见 — 旧spawn 14-24px×VS sizeMul0.345=5-8px
-                // 肉眼只见白点; 对齐雨配套水花的~70px量级(60-96→21-33px冠)
-                // #10268风主令: 冠尺寸∝降水强度且=雨冠×3 — 父雹size∝I
-                // (0.93~3.6), cbH=32+38·size ≈ 66+102·I (雨CPU冠22+34·I的3倍;
-                // I=1→168, 弱雹→~67)
+                // 冰雹: 落水消失 (#2527风主令: 删除落地附带的水花/水雾等
+                // 所有额外特效 — GPU水花子粒子/落水冠/waterEvent波纹全删,
+                // 全水面降水波纹改由CPU端按降水强度统一激发)
                 pos.y = (floorYW + pos.z*vSe) / vCeC;   // 屏幕水线逆Rx落地
                 life = 0.0;
                 vel = float3(0.0, 0.0, 0.0);
-                waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                           max(14.0, 16.0 + size * 0.6) * screenScale, 0.16);
-                float cbH = 32.0 + 38.0 * size;
-                [loop] for(int m = 0; m < 3; m++){
-                    uint ciH;
-                    if(!fwAllocChild(ciH)) break;
-                    float rH1 = frac(sin((float(idx) + float(m) * 19.7) * 91.17) * 43758.5453);
-                    float rH2 = frac(sin((float(idx) + float(m) * 7.31) * 23.71) * 87654.321);
-                    float angH = rH1 * 6.2831853;
-                    float spdH = lerp(90.0, 210.0, rH2);   // px/s (cs_emit同单位域)
-                    float lifeH = lerp(0.30, 0.50, rH2);
-                    Particle mp;
-                    mp.posSize = float4(pos.x + cos(angH) * 3.0,
-                                      pos.y + 2.0,
-                                      pos.z + sin(angH) * 3.0,
-                                      lerp(cbH * 0.66, cbH, rH1));  // 水花冠(∝强度)
-                    mp.velLife = float4(cos(angH) * spdH * 0.35, spdH,
-                                      sin(angH) * spdH * 0.20, lifeH);
-                    mp.rotation = float4(0.0, 0.0, lifeH, 0.0);
-                    // angVel: (pitchVel, seed, shapeParam, iyv) — seed随机化防同相
-                    mp.angVel = float4(0.0, rH2 * 1000.0, 0.0, 0.0);
-                    mp.typeColor = float4(14.0, -1.0, -1.0, 0.85);  // 独立水花(无贴图域)
-                    mp.extra = float4(0.85, 0.0, 0.0, 1.0);  // w=1水花相位标记, z=0不占配额
-                    mp.extra2 = float4(0.0, 0.0, 0.0, 0.0); mp.extra3 = float4(0.0, 0.0, 0.0, 0.0);
-                    particles[ciH] = mp;
-                }
             } else if(type == 14u){
                 // 水花子粒子回落入水(回归水体); #2426 流光(type4)入水不熄灭
                 // (#11422 风主令: 无"流光入水熄灭"设计 — 走链尾穿透水体,

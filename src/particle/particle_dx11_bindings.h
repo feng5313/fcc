@@ -103,9 +103,11 @@ enum : int {
     // cs_compact
     kUCmpParticles = 0, kUCmpMeshIdx = 1, kUCmpAliveCounter = 2,
     kUCmpBbIdx = 3, kUCmpHailIdx = 4, kUCmpFishIdx = 5,
+    kUCmpFlakeIdx = 6,   // #2527: 雪flake专属列表(t8 hv0-3)
     // cs_fill_sentinel
     kUFillMeshIdx = 0, kUFillBbIdx = 1, kUFillAliveCounter = 2,
     kUFillHailIdx = 3, kUFillFishIdx = 4,
+    kUFillFlakeIdx = 5,  // #2527: 雪flake专属哨兵
     // cs_mesh_sort
     kUMshSortParticles = 0, kUMshSortMeshIdx = 1, kUMshSortEmitters = 2,
     // cs_bb_sort
@@ -370,11 +372,17 @@ static_assert(offsetof(EmitParams, uBehaviorAlias) == 672, "alias@r42");
 static_assert(offsetof(EmitParams, uBioGrid) == 976, "bioGrid@r61");
 static_assert(offsetof(EmitParams, uFlowSpawn) == 992, "flowSpawn@r62(#2210)");
 
-// cs_compact (272B; 数组整寄存器对齐→+4..15空隙)
+// cs_compact (304B; 数组整寄存器对齐; #2527: +4/+8=flake变体判定参数,
+// 尾部+cullRect视域剔除; 各变体tri数自由)
 struct alignas(16) CompactParams {
     int32_t uScanRange;            // +0
-    int32_t _pad0[3];              // +4 数组@+16(整寄存器对齐空隙)
+    int32_t uFlakeTexBase;         // +4 雪flake变体基(TEX_SNOWHAIL_BASE=82)
+    int32_t uFlakeVarMax;          // +8 flake变体上限(3; texIdx-base≤3=flake)
+    int32_t _pad0;                 // +12
     uint32_t uBehaviorAlias[64];   // +16
+    float uCullRect[4];            // +272 t8视域剔除矩形(minX,minY,maxX,maxY 世界px)
+    int32_t uCullOn;               // +288 1=启用
+    int32_t _pad1[3];              // +292
 };
 
 // cs_mesh_sort (288B)
@@ -401,7 +409,7 @@ struct alignas(16) BbSortParams {
 // cs_fill_sentinel (16B)
 struct alignas(16) FillSentinelParams {
     int32_t uPadded;               // +0
-    int32_t uMode;                 // +4 0=填meshIdx, 1=填bbIdx
+    int32_t uMode;                 // +4 0=meshIdx, 1=bbIdx, 2=hailIdx, 3=fishIdx, 4=flakeIdx(#2527)
     int32_t _pad0[2];              // +8
 };
 
@@ -409,7 +417,7 @@ static_assert(sizeof(DefragParams) == 16, "DefragParams 16B");
 static_assert(sizeof(LuaClearParams) == 16, "LuaClearParams 16B");
 static_assert(sizeof(LuaSetStateParams) == 528, "LuaSetStateParams 528B");
 static_assert(sizeof(LuaSpawnParams) == 560, "LuaSpawnParams 560B");
-static_assert(sizeof(CompactParams) == 272, "CompactParams 272B");
+static_assert(sizeof(CompactParams) == 304, "CompactParams 304B");
 static_assert(sizeof(MeshSortParams) == 288, "MeshSortParams 288B");
 static_assert(sizeof(BbSortParams) == 32, "BbSortParams 32B");
 static_assert(sizeof(FillSentinelParams) == 16, "FillSentinelParams 16B");

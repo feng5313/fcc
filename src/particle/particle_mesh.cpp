@@ -482,10 +482,11 @@ ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
 }
 
 // ============================================================================
-// 雪雹封闭体mesh 十变体共享同一球面网格拓扑
-// rings=14 segs=28 → 每变体恒定435顶点/784三角 (合并后VS按texIdx-82 偏移寻址)
+// 雪雹封闭体mesh 十变体 (非均匀表寻址, 各变体tri数自由)
+// #2527 分密度: v0-3 flake占位2tris(mesh不被VS消费, nv=6恰覆盖quad角点)
+//   v4-5 冰雹 7环/12段=168三角(常驻几px~数十px) / v6-9 陨石 10环/16段=320三角(大尺寸)
 // 家族造型:
-//   v0-3 雪flake: billboard化(VS quad+雪花星贴图), mesh顶点不用 → 复用冰雹球占位
+//   v0-3 雪flake: billboard化(VS quad+雪花星贴图), mesh顶点不用 → 退化占位
 //   v4 常规冰雹: 深疙瘩皱缩团块(强lump+折谷, 明确"冰块"质感)
 //   v5 玄幻冰雹: 六棱双锥宝石晶簇 (真刻面: 棱柱身+锥顶, 面平直棱锐利)
 //   v6 陨铁: 弹道长椭球 + 3陨石坑凹陷(锅形dents)
@@ -499,8 +500,16 @@ ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
     ptex::PerlinNoise3D perlin(seed + variant * 53);
     ptex::PerlinNoise3D perlin2(seed + variant * 53 + 91);
     ptex::PerlinNoise3D perlin3(seed + variant * 53 + 197);
-    const int rings = 14;
-    const int segs = 28;
+    // #2527 按变体分密度 (冰雹I=1.0渲染预算2080Ti≤0.5ms):
+    //   v0-3 flake占位: VS billboard化不消费mesh顶点 → 2三角退化块
+    //        (展开nv=6 恰好覆盖flake quad的vi<6门)
+    //   v4-5 冰雹: 常驻尺寸几px~数十px → 7环/12段(168三角/展开504)
+    //        (v5六棱刻面: segs=12=6×2 六边形折角对齐)
+    //   v6-9 陨石: 面板大尺寸(默认3颗) → 保持10/16(320三角/展开960)
+    int rings, segs;
+    if (variant <= 3)      { rings = 1;  segs = 1;  }
+    else if (variant <= 5) { rings = 7;  segs = 12; }
+    else                   { rings = 10; segs = 16; }
     const float TAU = 6.2831853f;
     const float PI = 3.14159265f;
     const float radius = 0.42f;
@@ -1691,7 +1700,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 387; // #2510R16(风主05:16钦定版): 金羽片加宽30%(len0/1×1.3=0.34/0.026)维持形状, R15=20行稀排; R14=385 R10=381白绒云宽+金尖窄条; R9=380; R8=379; R7=378; R6=377; R5=376; R4=375; R3=374; R2=373; R1=372(baseline重制起点); 372前: #2506R3 v6颈顶; 371: #2506R2 v6收口颈; 370: #2506 v6-8结绳; 369: #2503 v10碎片; 368: #2439R23; 367: R22; 366: R21; 365: R20; 361: R18; 358: R16; 354: v3; 348: R7; 343: R3; 341: R1
+static const uint32_t MESH_CACHE_VERSION = 389; // #2527b: 雪雹变体分密度 flake2tris占位/雹7×12(168t)/陨石10×16(320t); 388=#2527a均减10×16; 387=#2510R16金羽片; 385=R14; 381=R10白绒云; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358:R16; 354:v3; 348:R7; 343:R3; 341:R1
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
@@ -1846,16 +1855,13 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     // Rain(7): 体积盒保留占�? 雨丝+配�?水花/水波走全�?FS
     meshes[7]  = volBoxHi;
-    // SnowHail(8)=雪雹: 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓扑)
+    // SnowHail(8)=雪雹: 10变体封闭body mesh合并 (雪flake/冰雹/陨石;
+    // #2527: 按变体分密度 — flake占位2tris/雹168tris/陨石320tris,
+    // variantOffsets非均匀表寻址天然支持)
     {
         ParticleMesh& bolt = meshes[8];
-        int boltTrisPer = 0;
         for (int v = 0; v < 10; v++) {
             ParticleMesh bm = generateSnowBoltBodyMesh(v, 1 + v * 7u);
-            if (v == 0) boltTrisPer = (int)bm.indices.size();
-            else if ((int)bm.indices.size() != boltTrisPer)
-                dbgPrint("[pmesh] snowbolt variant %d tris=%d expected=%d (MUST match)\n",
-                         v, (int)bm.indices.size(), boltTrisPer);
             bolt.variantOffsets.push_back((int)bolt.indices.size());  // R10f: 展开顶点流偏移
             uint16_t offset = (uint16_t)bolt.vertices.size();
             for (auto& vtx : bm.vertices) bolt.vertices.push_back(vtx);
@@ -1863,8 +1869,8 @@ bool ParticleMeshLibrary::initFromScratch() {
         }
         bolt.textureIndex = 0;
         bolt.variantOffsets.push_back((int)bolt.indices.size());  // R10f: 末项=展开总数
-        dbgPrint("[pmesh] snowbolt merged verts=%d idx=%d perVariant=%d\n",
-                 (int)bolt.vertices.size(), (int)bolt.indices.size(), boltTrisPer);
+        dbgPrint("[pmesh] snowbolt merged verts=%d idx=%d (#2527分密度: flake6/雹504/陨石960展开)\n",
+                 (int)bolt.vertices.size(), (int)bolt.indices.size());
     }
     meshes[9]  = volBoxHi; // Lightning
     meshes[10] = volBoxHi; // Fire

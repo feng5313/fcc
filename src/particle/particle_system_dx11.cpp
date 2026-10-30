@@ -590,6 +590,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     bbIdx.release();
     hailIdx.release();
     fishIdx.release();
+    flakeIdx.release();
     aliveCounter.release();
     waterEvents.release();
     luaSpawnStage.release();
@@ -802,9 +803,11 @@ bool ParticleSystem::init(int maxParticles) {
     };
     createIdxBuf(gpu_->meshIdx);   // mesh pass活粒子索引
     createIdxBuf(gpu_->bbIdx);     // billboard pass索引
-    createIdxBuf(gpu_->hailIdx);   // 冰雹专属(排序后meshIdx前N槽不保证是冰雹)
+    createIdxBuf(gpu_->hailIdx);   // 冰雹专属(#2527: t8实心变体雹/陨石mesh)
     createIdxBuf(gpu_->fishIdx);   // 鱼群(t6)专属(compact直写→直绘)
-    // 分类活数计数(uint[4]: mesh/bb/hail/fish alive, 帧首清零compact累加)
+    createIdxBuf(gpu_->flakeIdx);  // 雪flake专属(#2527: t8 hv0-3 billboard, 6顶点/实例)
+    // 分类活数计数(uint[4]: mesh/bb/hail/fish alive, 帧首清零compact累加;
+    // #2527 +flakeAlive — stride4视图按成员字节偏移访问, [0].flakeAlive=byte16)
     {
         uint32_t initAlive[16] = {};   // 全零(≥shader块64B, GL同构)
         gpu_->aliveCounter.buf = createStructBuf(4, 16, initAlive, true, true);
@@ -842,7 +845,7 @@ bool ParticleSystem::init(int maxParticles) {
     }
     // 异步回读ring(#2328): 3槽×1472B — 快照包布局(见submitAsyncReadbacks):
     // off0=counters[80..87](32B) off32=counters[0..87](352B)
-    // off384=aliveCounter(16B) off400=waterEvents头+64事件(1040B) → 1440B
+    // off384=aliveCounter(20B, 5分类活数#2527) off404=waterEvents头+64事件(1040B) → 1444B
     {
         D3D11_BUFFER_DESC d = {};
         d.Usage = D3D11_USAGE_STAGING;
@@ -1938,10 +1941,12 @@ void ParticleSystem::killAllParticles() {
     lastBbAlive_ = 0;
     lastHailAlive_ = 0;
     lastFishAlive_ = 0;
+    lastFlakeAlive_ = 0;
     drawMeshPad_ = 0;   // #2485 draw实例数同源归零(哨兵范围一致性)
     drawBbPad_ = 0;
     drawHailPad_ = 0;
     drawFishPad_ = 0;
+    drawFlakePad_ = 0;
 }
 
 // === #2073/#9361: 生物网格整块清零(格槽ids+归属表owner) ===
@@ -2557,8 +2562,8 @@ void ParticleSystem::uploadEmitterData() {
 // #2328 异步回读ring — 快照包布局(与submitAsyncReadbacks/init容量互为镜像):
 //   off 0  = counters[80..87] (32B: maxLiveSlot[81]/liveCount[82]窗口治理)
 //   off 32 = counters[0..87]  (352B: emitterAlive粘滞/fwSfx事件/fwKindAlive)
-//   off 384= aliveCounter[0..3](16B: mesh/bb/hail/fish分类活数)
-//   off 400= waterEvents      (1040B: 头16B+64事件)
+//   off 384= aliveCounter[0..4](20B: mesh/bb/hail/fish/flake分类活数 #2527)
+//   off 404= waterEvents      (1040B: 头16B+64事件) — #2527随flakeAlive后移4B
 // ============================================================================
 // 消费一个已完成槽: Map(即时,GPU已追平)+解包刷新CPU快照成员。
 void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
@@ -2584,6 +2589,7 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
     lastBbAlive_   = (alv[1] <= (uint32_t)maxParticles_) ? (int)alv[1] : 0;
     lastHailAlive_ = (alv[2] <= (uint32_t)maxParticles_) ? (int)alv[2] : 0;
     lastFishAlive_ = (alv[3] <= (uint32_t)maxParticles_) ? (int)alv[3] : 0;
+    lastFlakeAlive_ = (alv[4] <= (uint32_t)maxParticles_) ? (int)alv[4] : 0;
     // R2a: 类型粘滞掩码 (最近快照直接覆盖; 发射器在场位由cpuActiveTypeMask并)
     stickyTypes_ = 0;
     for (size_t ei = 0; ei < emitters_.size() && ei < 64; ++ei) {
@@ -2639,11 +2645,11 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
     }
     // R4: 水面事件 → 水波落点队列 (延迟1~2帧, 涟漪视觉无感)
     {
-        const uint32_t* weHdr = (const uint32_t*)(base + 400);
+        const uint32_t* weHdr = (const uint32_t*)(base + 404);
         uint32_t nEv = weHdr[0];
         if (nEv > 64) nEv = 64;
         if (nEv > 0) {
-            const float* ev = (const float*)(base + 416);
+            const float* ev = (const float*)(base + 420);
             std::lock_guard<std::mutex> lk(waterDropMtx_);
             for (uint32_t e = 0; e < nEv; e++)
                 pendingWaterDrops_.push_back(
@@ -2692,8 +2698,8 @@ void ParticleSystem::submitAsyncReadbacks() {
     };
     copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
     copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
-    copyRange(gpu_->aliveCounter.buf, 0, 384, 16);   // 4分类活数
-    copyRange(gpu_->waterEvents.buf, 0, 400, 1040);  // 头16B+64事件
+    copyRange(gpu_->aliveCounter.buf, 0, 384, 20);   // 5分类活数(mesh/bb/hail/fish/flake #2527)
+    copyRange(gpu_->waterEvents.buf, 0, 404, 1040);  // 头16B+64事件
     // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
     // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)
     clearUavRangeDX(gpu_->counters.buf, 4, 66, 4);
@@ -3854,6 +3860,23 @@ void ParticleSystem::update(float dt) {
         if (gpu_->csCompact) {
             dxb::CompactParams cp = {};
             cp.uScanRange = renderInstanceCount_;
+            // #2527: t8变体拆分参数(与VS flakeBB同式; CPU单源)
+            cp.uFlakeTexBase = TEX_SNOWHAIL_BASE;   // 82
+            cp.uFlakeVarMax = 3;                    // hv0-3=flake
+            // #2527: t8视域剔除 — 粒子RT=图片AABB, 发射带随风外扩(driftW)
+            // 的带外粒子恒不可见; 边距128px平滑回流(compact每帧重建,
+            // 回流1帧内重现, 降水瞬态粒子无感)
+            {
+                const float* icr = imgContentRect();
+                if (icr[2] > 1.0f && icr[3] > 1.0f) {
+                    const float cm = 128.0f;
+                    cp.uCullRect[0] = icr[0] - cm;
+                    cp.uCullRect[1] = icr[1] - cm;
+                    cp.uCullRect[2] = icr[0] + icr[2] + cm;
+                    cp.uCullRect[3] = icr[1] + icr[3] + cm;
+                    cp.uCullOn = 1;
+                }
+            }
             memcpy(cp.uBehaviorAlias, tt.behaviorAlias, sizeof(cp.uBehaviorAlias));
             uploadCb(gpu_->cbCompact, &cp, sizeof(cp));
             ctx->CSSetShader(gpu_->csCompact, nullptr, 0);
@@ -3864,6 +3887,7 @@ void ParticleSystem::update(float dt) {
             bindUav(dxb::kUCmpBbIdx, gpu_->bbIdx.uav);
             bindUav(dxb::kUCmpHailIdx, gpu_->hailIdx.uav);
             bindUav(dxb::kUCmpFishIdx, gpu_->fishIdx.uav);
+            bindUav(dxb::kUCmpFlakeIdx, gpu_->flakeIdx.uav);
             int compactGroups = (renderInstanceCount_ + 63) / 64;
             ctx->Dispatch(compactGroups, 1, 1);
             clearCsUavs(0, 8);
@@ -3883,8 +3907,9 @@ void ParticleSystem::update(float dt) {
         if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
         if (s_partDbgOn && ++s_partDbgAge >= 60) {
             s_partDbgAge = 0;
-            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d fishAlive=%d inst=%d csRangeFloor=%d emit=%d\n",
-                   (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_, lastFishAlive_,
+            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d flakeAlive=%d fishAlive=%d inst=%d csRangeFloor=%d emit=%d\n",
+                   (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_,
+                   lastFlakeAlive_, lastFishAlive_,
                    renderInstanceCount_, csRangeFloor_, stats_.emitAccumulator);
             fflush(stdout);
         }
@@ -3904,13 +3929,20 @@ void ParticleSystem::update(float dt) {
             };
             drawMeshPad_ = padPow2(lastMeshAlive_);
             drawBbPad_ = padPow2(lastBbAlive_);
-            drawHailPad_ = padPow2(lastHailAlive_);
-            drawFishPad_ = padPow2(lastFishAlive_);
+            // #2527: hail/flake列表不参与bitonic排序(专属pass直绘) — 无需
+            // 2的幂对齐; pow2在上取整界浪费最多2×VS调用(4570活→8192实例,
+            // 44%哨兵浪费=每帧百万级无效VS早退链)。改活数+固定余量
+            // (256≥快照滞后2帧×最大发射率~50/帧×5倍安全)。
+            auto padSlack = [](int n) { return n > 0 ? (n + 256) : 0; };
+            drawHailPad_ = padSlack(lastHailAlive_);
+            drawFishPad_ = padSlack(lastFishAlive_);
+            drawFlakePad_ = padSlack(lastFlakeAlive_);
             if (!gpu_->csFillSentinel) {   // 构建失败兜底: 退回旧计数截断语义
                 drawMeshPad_ = lastMeshAlive_;
                 drawBbPad_ = lastBbAlive_;
                 drawHailPad_ = lastHailAlive_;
                 drawFishPad_ = lastFishAlive_;
+                drawFlakePad_ = lastFlakeAlive_;
             }
             auto fillSentinel = [&](int mode, int padded) {
                 if (padded <= 0) return;
@@ -3925,6 +3957,7 @@ void ParticleSystem::update(float dt) {
                 bindUav(dxb::kUFillAliveCounter, gpu_->aliveCounter.uav);
                 bindUav(dxb::kUFillHailIdx, gpu_->hailIdx.uav);
                 bindUav(dxb::kUFillFishIdx, gpu_->fishIdx.uav);
+                bindUav(dxb::kUFillFlakeIdx, gpu_->flakeIdx.uav);
                 int fillGroups = (padded + 255) / 256;
                 ctx->Dispatch(fillGroups, 1, 1);
                 clearCsUavs(0, 8);
@@ -3933,6 +3966,7 @@ void ParticleSystem::update(float dt) {
             fillSentinel(1, drawBbPad_);     // uMode: 1=填bbIdx
             fillSentinel(2, drawHailPad_);   // uMode: 2=填hailIdx
             fillSentinel(3, drawFishPad_);   // uMode: 3=填fishIdx
+            fillSentinel(4, drawFlakePad_);  // uMode: 4=填flakeIdx (#2527)
         }
 
         // 3b) meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
