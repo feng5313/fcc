@@ -13,10 +13,19 @@ set "PAY_SHARD_B=0x24,0x0b,0x8a,0xa1,0xd9,0xac,0x6d,0x48,0x3d,0xbe,0xb7,0x45,0x0
 rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
 chcp 65001 >nul
 
-rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent]]
+rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent] [msix]|installer|msix]
 rem Default: Release (optimized production build)
 rem install: Release build + installer EXE only - NO install
 rem install silent: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
+rem #2523 msix: build the installer EXE, then wrap it in an OFFICIAL MSIX
+rem package (Windows SDK makeappx + AppxManifest + Authenticode signature).
+rem The MSIX only DELIVERS the installer: the actual install UI and whole
+rem install flow stay inside the setup EXE wizard. install.bat msix deploys
+rem the MSIX (Add-AppxPackage) and launches that wizard. With a production
+rem signing cert configured (FCC_TS_VAULT / FCC_SIGN_PFX / FCC_SIGN_SHA1)
+rem the manifest Publisher is taken from the signed setup EXE automatically;
+rem without any cert a local self-signed dev cert CN=fcc is created+trusted.
+rem Override the Publisher explicitly with FCC_MSIX_PUBLISHER if needed.
 rem #2332 pay seal auto-detect: if src\pay\pay_core.cpp.enc exists the build
 rem automatically uses the decrypt/seal path (approved by author 2026-10-25), so
 rem a plain "install.bat" on the sealed public repo produces the sealed build.
@@ -29,19 +38,32 @@ rem SHA256 + RFC3161 timestamp. No cert configured = clean skip (warning).
 set "BUILD_CONFIG=Release"
 set "BUILD_INSTALLER=0"
 set "BUILD_SILENT_INSTALL=0"
+set "BUILD_MSIX=0"
 
+rem #2523: keyword args, position-independent: install|installer, msix,
+rem silent, or a build config name. See the usage block above for semantics.
+:parse_args
+if "%~1"=="" goto :args_done
 if /I "%~1"=="install" (
     set "BUILD_CONFIG=Release"
     set "BUILD_INSTALLER=1"
-    if /I "%~2"=="silent" set "BUILD_SILENT_INSTALL=1"
 ) else if /I "%~1"=="installer" (
     rem backward-compatible alias of "install"
     set "BUILD_CONFIG=Release"
     set "BUILD_INSTALLER=1"
-    if /I "%~2"=="silent" set "BUILD_SILENT_INSTALL=1"
-) else if not "%~1"=="" (
+) else if /I "%~1"=="msix" (
+    rem implies the installer build - the MSIX wraps the setup EXE
+    set "BUILD_MSIX=1"
+    set "BUILD_CONFIG=Release"
+    set "BUILD_INSTALLER=1"
+) else if /I "%~1"=="silent" (
+    set "BUILD_SILENT_INSTALL=1"
+) else (
     set "BUILD_CONFIG=%~1"
 )
+shift
+goto :parse_args
+:args_done
 
 rem === Determine build output directory ===
 rem Release / install use the default "build" directory; all other configs use
@@ -363,8 +385,33 @@ if "%BUILD_INSTALLER%"=="1" (
     ) else (
         echo WARNING: fcc.map missing - crash reports cannot be symbolized
     )
+    rem #2523: wrap the signed setup EXE in an official MSIX package
+    if "%BUILD_MSIX%"=="1" (
+        echo.
+        echo === MSIX package - official makeappx ===
+        call :msix_pack
+        if errorlevel 1 (
+            popd
+            exit /b 1
+        )
+    )
     if not "%BUILD_SILENT_INSTALL%"=="1" (
         echo Installer EXE built - NOT installed. Run install.bat to silently install.
+        if "%BUILD_MSIX%"=="1" echo MSIX package built - NOT deployed. Run install.bat msix to deploy and launch the wizard.
+        popd
+        exit /b 0
+    )
+    rem #2523: MSIX mode replaces the setup /S install - deploy the package,
+    rem then the packaged setup wizard performs the REAL install (GUI). No
+    rem prewarm here: the wizard installs and prewarms by itself.
+    if "%BUILD_MSIX%"=="1" (
+        echo.
+        echo === Deploy MSIX + launch installer wizard ===
+        call :msix_install
+        if errorlevel 1 (
+            popd
+            exit /b 1
+        )
         popd
         exit /b 0
     )
@@ -442,6 +489,141 @@ if errorlevel 1 (
 echo OK: install cache prewarmed
 :install_prewarm_done
 exit /b 0
+
+:msix_pack
+rem #2523: wrap the freshly signed setup EXE in an official MSIX package.
+rem The manifest Identity Publisher MUST equal the signing certificate
+rem subject or Add-AppxPackage rejects the package. Detection order:
+rem   1. FCC_MSIX_PUBLISHER env - explicit override
+rem   2. Authenticode subject of the signed setup EXE (prod TS/PFX/SHA1 path)
+rem   3. local self-signed dev cert CN=fcc (created+trusted by :msix_devcert)
+set "MSIX_PUB="
+if defined FCC_MSIX_PUBLISHER (
+    if not defined FCC_TS_VAULT if not defined FCC_SIGN_PFX if not defined FCC_SIGN_SHA1 (
+        echo ERROR: FCC_MSIX_PUBLISHER is set but no signing cert is configured - set FCC_SIGN_PFX / FCC_SIGN_SHA1 / FCC_TS_VAULT or unset FCC_MSIX_PUBLISHER
+        exit /b 1
+    )
+    set "MSIX_PUB=%FCC_MSIX_PUBLISHER%"
+)
+if not defined MSIX_PUB (
+    rem powershell.exe is the only built-in way to read a signature subject.
+    rem Keep the for/set OUTSIDE the reading block: percent expansion happens
+    rem when the block is parsed, so the value must exist before entry.
+    set "MSIX_SIGNED_EXE="
+    for %%F in (fcc-setup-*-x64.exe) do set "MSIX_SIGNED_EXE=%%~fF"
+)
+if not defined MSIX_PUB if defined MSIX_SIGNED_EXE (
+    for /f "usebackq delims=" %%s in (`powershell -NoProfile -Command "(Get-AuthenticodeSignature '%MSIX_SIGNED_EXE%').SignerCertificate.Subject" 2^>nul`) do set "MSIX_PUB=%%s"
+)
+set "MSIX_DEV_MODE=0"
+if not defined MSIX_PUB (
+    rem prod cert configured but its subject was unreadable: refuse a silent
+    rem dev-cert fallback - a publisher mismatch would break Add-AppxPackage
+    if defined FCC_TS_VAULT echo ERROR: could not read the Trusted Signing subject from the signed setup EXE - set FCC_MSIX_PUBLISHER explicitly
+    if defined FCC_SIGN_PFX echo ERROR: could not read the PFX signing subject from the signed setup EXE - set FCC_MSIX_PUBLISHER explicitly
+    if defined FCC_SIGN_SHA1 echo ERROR: could not read the cert-store subject from the signed setup EXE - set FCC_MSIX_PUBLISHER explicitly
+    if defined FCC_TS_VAULT exit /b 1
+    if defined FCC_SIGN_PFX exit /b 1
+    if defined FCC_SIGN_SHA1 exit /b 1
+    set "MSIX_DEV_MODE=1"
+    call :msix_devcert
+    if errorlevel 1 exit /b 1
+    set "MSIX_PUB=CN=fcc"
+)
+echo MSIX publisher: "%MSIX_PUB%"
+python ..\scripts\make_msix.py --out . --publisher "%MSIX_PUB%"
+if errorlevel 1 (
+    echo ERROR: make_msix.py failed
+    exit /b 1
+)
+rem an MSIX must be signed to be deployable - same signing machinery as the EXE
+set "MSIX_FILE="
+for %%F in (fcc-*-x64.msix) do set "MSIX_FILE=%%~fF"
+if not defined MSIX_FILE (
+    echo ERROR: fcc-*-x64.msix was not generated
+    exit /b 1
+)
+rem goto-flow instead of one paren block: the dev branch sets/restores env
+rem vars that must expand AFTER the call, percent expansion inside a single
+rem block would snapshot stale values
+if not "%MSIX_DEV_MODE%"=="1" goto :msix_pack_prodsign
+set "MSIX_SAVE_SHA1=%FCC_SIGN_SHA1%"
+set "FCC_SIGN_SHA1=%MSIX_DEV_SHA1%"
+call :sign_step "%MSIX_FILE%"
+if defined MSIX_SAVE_SHA1 (set "FCC_SIGN_SHA1=%MSIX_SAVE_SHA1%") else (set "FCC_SIGN_SHA1=")
+if errorlevel 1 exit /b 1
+goto :msix_pack_signed
+:msix_pack_prodsign
+call :sign_step "%MSIX_FILE%"
+if errorlevel 1 exit /b 1
+:msix_pack_signed
+dir /b fcc-*-x64.msix 2>nul
+echo OK: MSIX package generated
+exit /b 0
+
+:msix_devcert
+rem #2523: ensure a local self-signed code-signing cert CN=fcc for dev MSIX
+rem signing: created once (3 years) in CurrentUser\My, then trusted via the
+rem TrustedPeople store (machine store first, user store fallback without
+rem admin). Add-AppxPackage requires the signer to be trusted.
+set "MSIX_DEV_SHA1="
+rem NOTE: no pipe chars in the powershell command - a caret-escaped ^| inside
+rem a for /f backquote is NOT unescaped by cmd and breaks the pipeline.
+for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "$best = $null; foreach ($x in Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert) { if ($x.Subject -eq 'CN=fcc' -and $x.NotAfter -gt (Get-Date) -and (-not $best -or $x.NotAfter -gt $best.NotAfter)) { $best = $x } }; if ($best) { $best.Thumbprint }" 2^>nul`) do set "MSIX_DEV_SHA1=%%t"
+if not defined MSIX_DEV_SHA1 (
+    echo Creating self-signed MSIX dev certificate CN=fcc ...
+    for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "$c = New-SelfSignedCertificate -Type Custom -Subject 'CN=fcc' -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 2048 -NotAfter (Get-Date).AddYears(3) -CertStoreLocation 'Cert:\CurrentUser\My' -FriendlyName 'fcc MSIX dev signing' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}'); if ($c) { $c.Thumbprint }" 2^>nul`) do set "MSIX_DEV_SHA1=%%t"
+)
+if not defined MSIX_DEV_SHA1 (
+    echo ERROR: self-signed dev certificate unavailable - powershell New-SelfSignedCertificate failed
+    exit /b 1
+)
+set "MSIX_DEV_CER=%TEMP%\fcc_msix_dev.cer"
+powershell -NoProfile -Command "Export-Certificate -Cert 'Cert:\CurrentUser\My\%MSIX_DEV_SHA1%' -FilePath '%MSIX_DEV_CER%'" >nul 2>nul
+if not exist "%MSIX_DEV_CER%" (
+    echo ERROR: failed to export the dev certificate
+    exit /b 1
+)
+certutil -f -addstore TrustedPeople "%MSIX_DEV_CER%" >nul 2>&1
+if errorlevel 1 (
+    certutil -f -user -addstore TrustedPeople "%MSIX_DEV_CER%" >nul 2>&1
+    if errorlevel 1 (
+        echo ERROR: failed to trust the dev certificate in TrustedPeople
+        exit /b 1
+    )
+)
+echo OK: MSIX dev cert ready (sha1 %MSIX_DEV_SHA1%)
+exit /b 0
+
+:msix_install
+rem #2523: deploy the MSIX (Add-AppxPackage - the only built-in MSIX
+rem installer) and launch the packaged setup wizard. The wizard performs the
+rem REAL install (GUI: directory choice, file copy, ARP registration) - the
+rem MSIX itself only delivers the installer. -ForceApplicationShutdown only
+rem stops a previously activated instance of THIS package, nothing else.
+set "MSIX_FILE="
+for %%F in (fcc-*-x64.msix) do set "MSIX_FILE=%%~fF"
+if not defined MSIX_FILE (
+    echo ERROR: fcc-*-x64.msix not found
+    exit /b 1
+)
+echo Deploying "%MSIX_FILE%" ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown"
+if errorlevel 1 (
+    echo ERROR: Add-AppxPackage failed - untrusted signature or publisher mismatch
+    exit /b 1
+)
+set "MSIX_PFN="
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "(Get-AppxPackage fcc).PackageFamilyName" 2^>nul`) do set "MSIX_PFN=%%p"
+if defined MSIX_PFN (
+    echo Launching installer wizard - shell:AppsFolder\%MSIX_PFN%!fcc ...
+    start "" "shell:AppsFolder\%MSIX_PFN%!fcc"
+    echo OK: MSIX deployed and wizard launched - finish the install in the wizard UI.
+) else (
+    echo OK: MSIX deployed - launch the installer from the Start menu entry "fcc".
+)
+exit /b 0
+
 :after_silent_install
 
 rem #1764: the explicit "Ensure local shader cache" step was removed - it is
