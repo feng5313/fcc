@@ -835,8 +835,8 @@ void syncWeatherParticles(float dt) {
     float fallVpx = 0.0f, fallLife = 0.0f;   // 雪雹真实坠速px(s)/寿命(米制)
     int maxp = 64;
     switch (p.precipKind) {
-        case 1:  // 雨 #9985(风主): I=0.05→密度0.05/粗细0.2/不透明0.3/水花0.2,
-                 // I=1→密度0.5/粗细0.6/不透明1/水花1.5, 中间线性平滑过渡;
+        case 1:  // 雨 #9985(风主): I=0.05→密度0.05/粗细0.15/不透明0.5/水花0.2,
+                 // I=1→密度0.5/粗细0.45/不透明0.8/水花1.5, 中间线性平滑过渡;
                  // 速率/容量随密度同比例(轻雨少滴少涟漪, 全屏雨层
                  // uIntensity=rate/40 与密度观感一致)
             {
@@ -844,9 +844,9 @@ void syncWeatherParticles(float dt) {
                 pType = (int)particles::ParticleType::Rain;
                 rate = 16.0f + 144.0f * t;                // 密度同比例 16~160
                 maxp = 32 + (int)(288.0f * t + 0.5f);     // 32~320
-                alpha = 0.15f + 0.35f * t;                // 不透明度 0.15~0.5 (#2441风主令: 减半)
+                alpha = 0.50f + 0.30f * t;                // 不透明度 0.5~0.8 (#2525风主令)
                 vfxA = 0.05f + 0.45f * t;                 // 密度 0.05~0.5
-                vfxB = 0.1f + 0.2f * t;                   // 雨丝粗细 0.1~0.3 (#2441风主令: 减半)
+                vfxB = 0.5f + 0.30f * t;                 // 雨丝粗细
                 vfxC = 0.2f + 1.3f * t;                   // 水花 0.2~1.5
             }
             break;
