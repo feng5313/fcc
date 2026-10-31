@@ -1065,7 +1065,8 @@ double gpuDbgMs(int slot) {
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
 static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
-                                  double* devMs, D3D_FEATURE_LEVEL* flOut) {
+                                  double* devMs, D3D_FEATURE_LEVEL* flOut,
+                                  bool forceWarp = false) {
     D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
     double t0 = platformGetTime();
     const bool lk = gpuInitLockAcquire(8000);
@@ -1077,21 +1078,24 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
     // 一曲线); 挪后台线程并行实测反而+130ms(#2233五轮"后台线程恒1400ms"再现)。
     // 结论: 本路径(主线程首行同步)已是最快, 耗时归属由 g_fccDevCreateMs 打印
     // 一眼定位, 不再徒劳调参。
+    // (#2532) forceWarp: gen 暖机兜底 — 无真 GPU 机器 HARDWARE 类型失败时
+    // 显式 WARP 设备 (WARP 类型要求 pAdapter=nullptr)。
+    const D3D_DRIVER_TYPE drvType = forceWarp
+        ? D3D_DRIVER_TYPE_WARP
+        : (selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE);
     UINT devFlags =
         // #10886 GPU直通录屏: VIDEO_SUPPORT解锁NV12纹理(合成RT+MF硬编输入),
         // BGRA_SUPPORT保B8G8R8A8纹理采样; 对普通渲染零影响
         D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     if (g_dxDebugLayer) devFlags |= D3D11_CREATE_DEVICE_DEBUG;
-    HRESULT hr = s_pD3D11CreateDevice(selAd,
-        selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    HRESULT hr = s_pD3D11CreateDevice(forceWarp ? nullptr : selAd, drvType, nullptr,
         devFlags, fls, 2, D3D11_SDK_VERSION,
         &g_dx11.device, flOut, &g_dx11.context);
     if (FAILED(hr) && (devFlags & D3D11_CREATE_DEVICE_DEBUG)) {
         dbgPrint("[DX11] debug层设备创建失败 hr=0x%08X (Graphics Tools未装?), "
                  "回退普通设备\n", (unsigned)hr);
         devFlags &= ~D3D11_CREATE_DEVICE_DEBUG;
-        hr = s_pD3D11CreateDevice(selAd,
-            selAd ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        hr = s_pD3D11CreateDevice(forceWarp ? nullptr : selAd, drvType, nullptr,
             devFlags, fls, 2, D3D11_SDK_VERSION,
             &g_dx11.device, flOut, &g_dx11.context);
     }
@@ -3907,6 +3911,15 @@ bool dx11GenCreateDevice() {
     D3D_FEATURE_LEVEL obtainedFL = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = createDeviceLocked(selAd, &lw, &dm, &obtainedFL);
     if (selAd) selAd->Release();
+    // (#2532) WARP 兜底: 无真 GPU 机器上 HARDWARE 类型创建失败(个别 Windows
+    // 形态的 Basic Render Driver 拒绝硬件路径) → 显式 WARP 设备重试 —
+    // gen 泵只需可用设备建对象/编译落盘 (与运行期不同卡无妨, 磁盘缓存
+    // 是驱动无关 DXBC); 仍失败走 SKIPPED 纯编译容错。
+    if (FAILED(hr) && dx11IsBasicRenderDriver()) {
+        dbgPrint("[DX11] gen HARDWARE 设备失败 hr=0x%08lX → WARP 兜底重试\n",
+                 (unsigned long)hr);
+        hr = createDeviceLocked(nullptr, &lw, &dm, &obtainedFL, /*forceWarp=*/true);
+    }
     dbgPrint("[DX11] gen 设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms) FL=0x%X\n",
              (unsigned long)hr, dm, lw, obtainedFL);
     if (FAILED(hr) || !g_dx11.device || !g_dx11.context) return false;

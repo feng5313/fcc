@@ -12,6 +12,7 @@
 
 #include "dx11_context.h"
 #include "shader_manager.h"
+#include "adaptive_quality.h"  // (#2532) WARP 泵前强制低档粒子池(aq::setMode)
 #include "cache_paths.h"
 #include "config.h"
 #include "image_save.h"        // cliPrint
@@ -206,18 +207,26 @@ int setup(int argc, char** argv) {
                      : "WARNING: plugin scan timeout, lua data may be missing\n");
     }
 
-    // 无窗口设备 — 驱动 DXBC→ISA JIT 落点(与运行期同卡裁定);
-    // 无 GPU/VM(BasicRender)=容错跳暖机, 维持纯编译现状(#1708 语义)。
-    if (dx11IsBasicRenderDriver()) {
-        cliPrint("Warmup chain SKIPPED: basic render driver / no GPU (compile-only)\n");
-        return 2;
-    }
+    // 无窗口设备 — 驱动 DXBC→ISA JIT 落点(与运行期同卡裁定)。
+    // (#2532) WARP 不再整体跳过: 暖机泵是 lua 注入 bake 变体唯一的安装期
+    // 预编阶段 (注入模板运行期由 registry 物种表 bake 出独立键, 纯编译段
+    // 无法预复现) — 跳过 = WARP 机器安装后首跑分钟级冷编卡顿+水波迟出
+    // (风主 #11854)。WARP 上 Basic Render Driver 走 HARDWARE 类型设备创建
+    // (与运行期同路径, 失败兜底显式 WARP 重试), 仍失败才容错 return 2。
     genProgress(0.055, "setup_device");
     if (!dx11GenCreateDevice()) {
         cliPrint("Warmup chain SKIPPED: D3D device creation failed (compile-only)\n");
         return 2;
     }
     g_deviceReady = true;
+    if (dx11IsBasicRenderDriver()) {
+        // WARP 泵前强制低档粒子池: 全量 104 万池在软件光栅上 = GPU 分配/
+        // 更新风暴 → 设备内部 OOM/DEVICE_REMOVED 楔死 (#2354 win10 铁证);
+        // 低档 13 万池(≈16MB)安全。档位只影响池容量/配额, 不影响编译键集
+        // (bake 变体照常全编), 配置只读(settingsSetReadOnly)不落盘。
+        aq::setMode((int)aq::Mode::Low);
+        cliPrint("WARP warmup: fx profile forced Low (particle pool 131072)\n");
+    }
     dx11SetCompileWarmMode(true);   // 编译出口建对象 = 驱动 JIT 收取
     cliPrint("Warmup device ready (%.0f ms) - compile-time driver JIT enabled\n",
              msSince(t0));
@@ -226,10 +235,11 @@ int setup(int argc, char** argv) {
 
 int particleChain() {
     if (!g_deviceReady) {
-        // (#2361) 无 GPU(WARP/VM): 暖机链/收敛泵跳过(#1708), 但注入版预编
-        // 必须补跑 — precompileInjectedSet 是纯 D3DCompile+磁盘缓存落盘
-        // (无 D3D 设备需求, 见 particle_system.h 声明), 旧版此处直接 return
-        // 使磁盘 snippet(paper 等)的注入版程序集从未预编 → 安装后首跑
+        // (#2532) 设备创建失败(罕见: 楔死/假适配器探针失败)容错路径 — WARP
+        // 已不再跳过暖机(setup), 走到这里=真无可用设备; 注入版预编必须补跑
+        // — precompileInjectedSet 是纯 D3DCompile+磁盘缓存落盘
+        // (无 D3D 设备需求, 见 particle_system.h 声明), 此处直接 return
+        // 会使磁盘 snippet(paper 等)的注入版程序集从未预编 → 安装后首跑
         // papers.lua 注入拼接新键全 miss 冷编译(风主 20:27 报 cs_paper_aero/
         // fs_paper_color/vs_type_deform)。lua auto-scripts 已在 setup 阶段
         // plugins().load 提交(先于设备检查), 磁盘 snippet 亦经 setup 的
@@ -238,10 +248,10 @@ int particleChain() {
         // 演进(fish 子目录等运行期自定义注入)本就按需现编(~百ms级), 不受影响。
         double t0 = platformGetTime();
         genProgress(0.53, "pump_init_no_gpu");
-        cliPrint("No-GPU path: precompiling injected set (pure compile, no device)\n");
+        cliPrint("No-device path: precompiling injected set (pure compile, no device)\n");
         particles::ParticleSystem::precompileInjectedSet(false, true);
         cliPrint("No-GPU injected set done (%.0f ms)\n", msSince(t0));
-        return 2;   // 无 GPU: JIT/暖机链仍跳过(现状行为)
+        return 2;   // 无设备: JIT/暖机链跳过(容错现状)
     }
     double t0 = platformGetTime();
     genProgress(0.53, "pump_init");   // (#2219) init 含驱动 JIT, 可达数十秒

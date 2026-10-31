@@ -323,9 +323,13 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
     }
     int res;
     int cap = aq::rippleResCap();
-    // 弱GPU/低中档: cap 语义不变 (res≤cap 的离散档); 低特效按风主令走
-    // 全分辨率 (1:1 档, 配合 psUpdate/psDrop 波区 scissor 控制成本)
-    if (cap > 0 && !s_lowMode) {
+    // 弱GPU/低中档: cap 语义不变 (res≤cap 的离散档); 低特效按风主令(#11463)
+    // 走全分辨率 (1:1 档, 配合 psUpdate/psDrop 波区 scissor 控制成本)。
+    // (#2532) WARP 例外: 软件光栅上 1:1 档(1080p≈1920²)波盘≈3.2M texel×
+    // 8tap×60Hz → 执行帧数百 ms = 仿真墙钟爬行(10~50 步/s), 波池记账
+    // 与实际场脱纲; 低档回 cap 离散档(512): 波盘成本降 14×+, 屏幕波速
+    // 不变(speedComp 补偿), 步数记账(同 #2532)保证任意帧率下零鬼影。
+    if (cap > 0 && (!s_lowMode || dx11IsBasicRenderDriver())) {
         res = (std::min)(heuristicRes, cap);
     } else {
         // 特效级别=高: 1:1 显示像素对齐 (量化64)
@@ -425,7 +429,8 @@ static constexpr float kClickStrength = 0.14f;
 
 // ── #2429 低特效: 波源节流 + 闲置旁路 + 区域化仿真 ──
 struct LowWave {                     // 活跃波圆 (高度场域空间)
-    double t;                        // 注入时刻
+    double t;                        // 注入时刻 (墙钟: 诊断/闲置参考)
+    long long step0;                 // (#2532) 注入时仿真步计数 — 池记账基准
     float hu, hv, r0;                // 域中心 / 初始σ(texel); hu<0=注入帧待填
     float strength;                  // (#2514) 注入强度 (节流/优先比较用)
     bool interact;                   // 交互波(move/click) — 准入优先级标记
@@ -433,17 +438,21 @@ struct LowWave {                     // 活跃波圆 (高度场域空间)
 };
 bool s_lowMode = false;          // 本帧 aq 低档
 double s_lowEnterT = -1.0;       // (#2511) 本次进入低档时刻 (遗留场衰减宽限)
+long long s_lowEnterStep = 0;    // (#2532) 本次进入低档时仿真步数 (宽限收口)
 double s_lowLastInjectT = 0.0;   // 最后一次注入时刻
 double s_lowLastMoveT = 0.0;      // 上次 move 注入 (4Hz 基准)
-LowWave s_lowPool[64];           // 活跃波环形池 (窗口=kLowPoolWindow)
+LowWave s_lowPool[64];           // 活跃波环形池 (寿命=kLowVisSteps 仿真步)
 int s_lowPoolHead = 0, s_lowPoolN = 0;
 bool s_lowIdle = false;          // 闲置旁路中
 bool s_lowHadInject = false;     // 启动以来有过注入
+long long s_simSteps = 0;        // (#2532) 已执行仿真基础步数: 1步=波前 ws texel+全场 hd 一次
 static constexpr double kLowMoveMinDt = 0.25;    // move 注入最小间隔 (4Hz)
-// (#2511 跳变消失根修) 波池窗口 = 单波自然衰减到渲染不可见的时间:
-// 3.0s 逐出时场已衰减到 ~0 (hd=0.9722 钳点: 180步 → 0.6% ≈ 视觉零),
-// 池空旁路/宽限切换同样安全 (#2514 风主令: 波寿命=3秒衰减到0, 淘汰零残留)。
-static constexpr double kLowPoolWindow = 3.0;    // 注入池窗口 = 波寿命(3s衰减到0)
+// (#2511 跳变消失根修) 波池寿命 = 单波自然衰减到渲染不可见:
+// (#2532) 改仿真步记账 — 逐出判据 ageSteps ≥ kLowVisSteps (264步,
+// hd=0.9722 钳点 → 0.06% ≈ 视觉零), 任何执行帧率下逐出零残留;
+// 墙钟窗口(3s)仅保留为宽限收口的墙钟分量 — 慢机(WARP)3s 墙钟内步数
+// 不足时波仍可见, 只按墙钟逐出=可见波冻结鬼影 (win10 实证)。
+static constexpr double kLowPoolWindow = 3.0;    // 宽限墙钟分量 (逐出已改步数)
 static constexpr double kLowIdleAfterSec = 3.5;  // 最后注入后旁路延时
 static constexpr double kLowExecHz = 30.0;       // 活跃期执行帧上限
 // (#2514 风主令) 池上限 60 (数组槽 64), 鼠标预留 12: 非鼠标波(环境+声场)
@@ -495,9 +504,13 @@ static constexpr int kLowVisSteps = 264;   // 折射可见期步数标定 #2511 
 // max(0, rOuter − ws×此值) = 环带内边界; 年轻波 rInner=0 → 与全幅路径字节等效
 static bool batchGateCommon() {
     if (!s_lowMode || !s_batchResOk || weather::params().oceanEnabled) return false;
-    // (#2511 同根) 入档宽限期: 高档遗留场不在池内 — 环形只扫池 → 遗留波
-    // 出生即冻结跳变; 宽限内走原全幅路径 (遗留场沿 hd 曲线自然衰减)
-    if (s_lowEnterT > 0.0 && (platformGetTime() - s_lowEnterT) < kLowPoolWindow)
+    // (#2511 同根) 入档宽限期: 高档遗留场不在池内 — 区域化只扫池 → 遗留波
+    // 出生即冻结跳变; 宽限内走原全幅路径 (遗留场沿 hd 曲线自然衰减)。
+    // (#2532) 双条件收口: 墙钟 3s 且 仿真步 ≥kLowVisSteps — 慢机(WARP)
+    // 3s 墙钟内步数不足时遗留波仍可见, 只按墙钟收口会冻结可见残场
+    if (s_lowEnterT > 0.0 &&
+        ((platformGetTime() - s_lowEnterT) < kLowPoolWindow ||
+         (s_simSteps - s_lowEnterStep) < kLowVisSteps))
         return false;
     return true;
 }
@@ -1030,17 +1043,16 @@ void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRea
         }
     }
 }
-// 扫描活跃池槽 (过期驱逐已由 lowWaveUnion/准入路径执行) → 填 CBWaveBatch
-// (线性半径); 返回填充波数 (=draw 顶点数/100)。
-// rOut = 注入σ + ws×age×60 + margin (本执行帧全部子步的波前推进余量:
+// rOut = 注入σ + ws×年龄步数 + margin (本执行帧全部子步的波前推进余量:
 // kMaxSteps(3)×ceil(ws) texel + stencil 邻域 + 2);
 // rIn  = max(0, rOut − ws×kLowVisSteps) − margin (波尾同步外移余量) —
 // kLowVisSteps=264 风主标定最强链可见期保守上界 (#2511); 年轻波 rIn=0
 // → 环带=全圆盘 = 与全幅路径等效; 老龄波芯 = 可见阈值以下区。
 // 波圆跨内容域边界: vs_ring 顶点出界被视口裁剪 (几何天然支持, 无需
 // wrap 判定/跨缝特判 — 界内环带照常传播)。
+// (#2532) 年龄/rIn/rOut 全部仿真步记账 (与 lowWaveUnion 同钟);
+// support 修正 0.22 收窄违约 → 回设计契约 ws×kLowVisSteps (带=完整波尾)。
 static int lowRingFill(CBWaveBatch& wb) {
-    const double nowW = platformGetTime();
     if (s_lowPoolN <= 0) return 0;
     wb.resF = (float)s_res;
     wb.waveCount = (float)s_lowPoolN;
@@ -1050,21 +1062,21 @@ static int lowRingFill(CBWaveBatch& wb) {
     for (int i = 0; i < s_lowPoolN && i < 64; i++) {
         const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 64];
         if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
-        double age = nowW - w.t;
-        if (age < 0.0) age = 0.0;
+        long long ageSt = s_simSteps - w.step0;
+        if (ageSt < 0) ageSt = 0;
         float* slot = reinterpret_cast<float*>(&wb.waves[n]);   // [cu,cv,rIn,rOut,age,σ,str,pad]
         slot[0] = w.hu; slot[1] = w.hv;
-        float rOut = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + margin;
-        // 细圈支撑带宽 = 主链脊+扩散尾 (行波: 能量集中波前, 波尾场≈0) —
-        // 0.35(63·ws)为#2511占位, 48波分散时Σ环带≈1.23倍全幅(实测1.13ms);
-        // 0.22标定收窄: 覆盖主链脊(σ+√age扩散13texel)+余量, 截图验证无截断残影
-        float support = s_waveSpeed * (float)kSimHz * 3.0f * 0.22f + margin;
+        float rOut = w.r0 + s_waveSpeed * (float)ageSt + margin;
+        // 细圈支撑带宽 = 波可见尾长 ws×kLowVisSteps (设计契约: 波尾折射可见
+        // 期=kLowVisSteps 步; 旧 0.22 标定收窄到 0.66s 等效 = 带外 33% 幅值
+        // 冻结鬼影, #2532 已删传播 strip 路径, 解析路径(禁用中)同步修正)
+        float support = s_waveSpeed * (float)kLowVisSteps + margin;
         float rIn = rOut - support;
         if (rIn < 0.0f) rIn = 0.0f;
         slot[2] = rIn;
         slot[3] = rOut;
         // 解析PS字段 (批quad路径不消费, 零值=等价原行为)
-        slot[4] = (float)age;
+        slot[4] = (float)ageSt / (float)kSimHz;   // 仿真秒 (60Hz 步进折算)
         slot[5] = w.r0;              // σ (texel, 池槽登记值)
         slot[6] = w.strength;
         n++;
@@ -1108,34 +1120,6 @@ static bool lowRingScreenBox(int out[4], const CBWaveBatch& wb, int n,
     if (ex - bx < 1 || ey - by < 1) return false;
     out[0] = bx; out[1] = by; out[2] = ex; out[3] = ey;
     return true;
-}
-// 环形波带 draw — vs_ring 程序化环带 strip (无 VB/IA; 每波100顶点=48段×2
-// +4退化桥), PS 复用 ps_update (8-tap 传播)。调用方先 mapCB(s_cb)+mapCB
-// (s_cbWaveBatch)。多波重叠区传播幂等 (同一 read SRV 确定性函数)。
-static void drawRingStrips(ID3D11RenderTargetView* rtv,
-                           ID3D11ShaderResourceView* srvRead, int waveCount) {
-    if (!s_vsRing || !s_psUpdate || !s_cb || !s_cbWaveBatch) return;
-    D3D11_VIEWPORT vp = {};
-    vp.Width = (float)s_res; vp.Height = (float)s_res; vp.MaxDepth = 1.0f;
-    g_dx11.context->RSSetViewports(1, &vp);
-    D3D11_RECT full = { 0, 0, (LONG)s_res, (LONG)s_res };
-    g_dx11.context->RSSetScissorRects(1, &full);
-    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
-    g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
-    g_dx11.context->OMSetDepthStencilState(s_dss, 0);
-    g_dx11.context->RSSetState(s_rs);
-    g_dx11.context->IASetInputLayout(nullptr);   // vs_ring 无输入元素 (SV_VertexID)
-    g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    g_dx11.context->VSSetShader(s_vsRing, nullptr, 0);
-    g_dx11.context->PSSetShader(s_psUpdate, nullptr, 0);
-    g_dx11.context->PSSetSamplers(0, 1, &s_samp);   // CLAMP (门已排除海洋/WRAP)
-    g_dx11.context->VSSetConstantBuffers(1, 1, &s_cbWaveBatch);   // vs_ring b1
-    ID3D11Buffer* cbs[2] = { s_cb, s_cbWaveBatch };
-    g_dx11.context->PSSetConstantBuffers(0, 2, cbs);
-    g_dx11.context->PSSetShaderResources(0, 1, &srvRead);
-    g_dx11.context->Draw(100 * waveCount, 0);
-    ID3D11ShaderResourceView* nullSrv[4] = {};
-    g_dx11.context->PSSetShaderResources(0, 4, nullSrv);   // 解绑 (drawQuadTo 同款)
 }
 // #2514 细圈解析版 draw — vs_ring 环带 strip 几何 (各波支撑带并集覆盖) + 解析
 // 合成 PS (像素级 Σ 全波 = 线性系统解, 重叠区同值幂等)。PS 无输入纹理 (纯解析
@@ -1234,7 +1218,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             s_lowLastMoveT = nowL;
         }
         while (s_lowPoolN > 0 &&
-               nowL - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
+               s_simSteps - s_lowPool[s_lowPoolHead].step0 > kLowVisSteps) {
             s_lowPoolHead = (s_lowPoolHead + 1) % 64;
             s_lowPoolN--;
         }
@@ -1259,6 +1243,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         if (s_lowPoolN >= kLowPoolMax) { s_stPoolFull++; return; }   // 池满60: 一律拒绝 (无驱逐)
         slotL = (s_lowPoolHead + s_lowPoolN) % 64;
         s_lowPool[slotL].t = nowL;
+        s_lowPool[slotL].step0 = s_simSteps;   // (#2532) 池记账基准 (仿真步)
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
         s_lowPool[slotL].strength = strength;
         s_lowPool[slotL].interact = isInteract;
@@ -1451,11 +1436,15 @@ float dampToHeightDamp(float damp) {
 }
 
 // 低特效仿真区 (高度场 texel 空间矩形): 活跃波圆 union + stencil margin。
-// 波前半径 = 注入σ + waveSpeed×年龄 (texel/步×60步/s 线性)。false = 无活跃波。
-// 跨域缝/越界的波 → 保守全屏矩形 (回卷使局部 bbox 不成立)。
+// 波前半径 = 注入σ + waveSpeed×年龄步数 (texel/步 线性, 仿真步记账)。
+// false = 无活跃波。跨域缝/越界的波 → 保守全屏矩形 (回卷使局部 bbox 不成立)。
 static bool lowWaveUnion(D3D11_RECT* out) {
-    const double nowW = platformGetTime();
-    while (s_lowPoolN > 0 && nowW - s_lowPool[s_lowPoolHead].t > kLowPoolWindow) {
+    // (#2532) 逐出/半径全部按仿真步记账: 1 基础步 = 波前推进 ws texel +
+    // 全场 hd 衰减一次。墙钟年龄在慢机(WARP, 仿真 10~50 步/s)上按 60Hz 假账
+    // 高估衰减与波前 → 可见波被逐出/半径虚大 = 冻结鬼影根因;
+    // ageSteps ≥ kLowVisSteps 时波已衰减到折射不可见 (hd^264≈0.1%), 逐出零残留。
+    while (s_lowPoolN > 0 &&
+           s_simSteps - s_lowPool[s_lowPoolHead].step0 > kLowVisSteps) {
         s_lowPoolHead = (s_lowPoolHead + 1) % 64;
         s_lowPoolN--;
     }
@@ -1466,12 +1455,12 @@ static bool lowWaveUnion(D3D11_RECT* out) {
     for (int i = 0; i < s_lowPoolN; i++) {
         const LowWave& w = s_lowPool[(s_lowPoolHead + i) % 64];
         if (w.hu < 0.0f) continue;   // 注入帧待填 (本轮注入 pass 随后补)
-        double age = nowW - w.t;
-        if (age < 0.0) age = 0.0;
+        long long ageSt = s_simSteps - w.step0;
+        if (ageSt < 0) ageSt = 0;
         // (#2511) 边距覆盖本执行帧内传播量: kMaxSteps(3)×子步(≈⌈ws⌉ texel/步)
         // + stencil 1 texel; 不足则波前落在裁剪区外=环边缘残缺。
         const float margin = 4.0f + 3.0f * ceilf((std::min)(s_waveSpeed, 12.0f));
-        const float r = w.r0 + s_waveSpeed * (float)age * (float)kSimHz + margin;
+        const float r = w.r0 + s_waveSpeed * (float)ageSt + margin;
         const float cx = w.hu * resf, cy = w.hv * resf;
         const int ax0 = (int)(cx - r), ay0 = (int)(cy - r);
         const int ax1 = (int)(cx + r) + 1, ay1 = (int)(cy + r) + 1;
@@ -1519,13 +1508,16 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
     } else {
         cb.absorb[0] = 0.04f; cb.absorb[1] = 0.10f; // 带宽4%HF域, 每步深度0.10
     }
-    // #2514 低特效环形波带分支: 每波一条环带 strip 直接光栅化 (环形=像素
-    // 更新范围本身, 光栅器只对环带内像素产生 PS — 无 bb/圆盘粗粒度);
-    // 无活跃波 = 无需更新直接返回 (与 lowSimSkip 同语义; scissor 参数停用)
-    // #2514 细圈解析分支 (优先): 每波独立解析波形逐像素Σ (线性系统解 = 各波解
-    // 之和, 重叠区同值幂等) — PS 只对环带几何覆盖像素调用 (细圈=真实渲染像素,
-    // 风主#11774观测口径), 平地基底=执行帧开头 ClearRTV. 门=batchGateCommon
-    // (低档+非海洋+宽限外); 解析 blob 缺失 → 回退下方批 quad 路径 (原语义).
+    // #2514 细圈解析分支 (优先, 当前禁用 kRingAnalyticEnable=false): 每波独立
+    // 解析波形逐像素Σ (线性系统解 = 各波解之和, 重叠区同值幂等) — PS 只对
+    // 环带几何覆盖像素调用, 平地基底=执行帧开头 ClearRTV. 门=batchGateCommon
+    // (低档+非海洋+宽限外); 解析 blob 缺失 → 回退下方全幅 quad 路径。
+    // (#2532 已删) 环形波带传播 strip 分支 — 三重违约: ①环带尾缘 support=
+    // ws·60·3·0.22 违反设计契约(波可见尾长=ws·kLowVisSteps, 带外 33% 幅值
+    // 内容无 hd/damp 永久冻结=鬼影环); ②rIn/rOut 墙钟记账在慢机(WARP)上与
+    // 实际波前脱纲; ③vs_ring 正圆几何无视渲染层透视。WARP 安装 UI"正圆巨大
+    // 白线同心圆"直接根因。低档传播回归 #2511 验证过的 union-scissor 全幅
+    // quad 路径 (调用方 lowUpdP = lowWaveUnion 仿真步记账, 覆盖=整波圆盘)。
     if (kRingAnalyticEnable && batchDropGate() && s_psRingAnalytic) {
         static bool s_groundSettled = false;   // 池空且地已平 = 收敛, 免重复 clear
         CBWaveBatch wb = {};
@@ -1544,40 +1536,6 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
             return;   // 池空且已落地 = 无事可做 (闲置旁路另有 s_lowIdle)
         }
         std::swap(s_write, s_read);   // read = 结果缓冲 (ping-pong 协议与全幅一致)
-        return;
-    }
-    if (batchDropGate()) {
-        CBWaveBatch wb = {};
-        int n = lowRingFill(wb);
-        if (n <= 0) return;
-        // (#2514 风主令) 波数自适应路径: Σ环带面积 >0.8 全幅 → 全幅 union
-        // scissor 单 draw 更省 (48 波分散时 Σ环带≈1.2倍全幅 = 环带反而比
-        // 全幅贵: 48 draw 开销 + 波间重叠区幂等冗余光栅化); <0.6 切回环带
-        // (滞回防抖动)。环带=像素更新范围本身 (波少/扎堆时的最优解)。
-        static bool s_fullFallback = false;
-        float ringArea = 0.0f;
-        for (int i = 0; i < n; i++) {
-            const float* sl = reinterpret_cast<const float*>(&wb.waves[i]);
-            ringArea += 3.14159265f * (sl[3] * sl[3] - sl[2] * sl[2]);
-        }
-        const float fullA = (float)s_res * (float)s_res;
-        if (!s_fullFallback && ringArea > 0.8f * fullA) s_fullFallback = true;
-        else if (s_fullFallback && ringArea < 0.6f * fullA) s_fullFallback = false;
-        if (s_fullFallback) {
-            D3D11_RECT r;
-            if (!lowWaveUnion(&r)) return;
-            mapCB(s_cb, &cb, sizeof(cb));         // b0 = CBUpdate (PS 传播)
-            drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
-                       s_heightSrv[s_read], nullptr, nullptr, nullptr,
-                       &cb, sizeof(cb),
-                       weather::params().oceanEnabled ? s_sampWrap : nullptr, &r);
-            std::swap(s_write, s_read);
-            return;
-        }
-        mapCB(s_cb, &cb, sizeof(cb));             // b0 = CBUpdate (PS 传播)
-        mapCB(s_cbWaveBatch, &wb, sizeof(wb));    // b1 = 环带参数 (vs_ring)
-        drawRingStrips(s_heightRtv[s_write], s_heightSrv[s_read], n);
-        std::swap(s_write, s_read);
         return;
     }
     // #10288 海洋模式: 传播 stencil 用环绕采样 (与消费域 WRAP 统一, 见
@@ -2130,7 +2088,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 波不在池内, 空池跳过仿真会将其冻结在原幅值, 宽限期内全幅衰减到 0
     {
         const bool lowNow = (aq::effectiveMode() == (int)aq::Mode::Low);
-        if (lowNow && !s_lowMode) s_lowEnterT = platformGetTime();
+        if (lowNow && !s_lowMode) {
+            s_lowEnterT = platformGetTime();
+            s_lowEnterStep = s_simSteps;   // (#2532) 宽限收口的仿真步基准
+        }
         if (!lowNow && s_lowMode) s_lowEnterT = -1.0;
         s_lowMode = lowNow;
     }
@@ -2183,8 +2144,9 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_frameLastT = tNow;
 
     // 低特效闲置旁路: 最后注入超 kLowIdleAfterSec 且波池已空(=最老波龄已过
-    // kLowPoolWindow 5s, 场低于可见阈值, 此时 clearHeightField 不产生可见
-    // 跳变; 旧 3s 窗口时池空残留仍可见, 清场=跳变源) 且无待处理波源 → 清场
+    // kLowVisSteps 仿真步, 场低于可见阈值, 此时 clearHeightField 不产生可见
+    // 跳变; 池空残留仍可见时清场=跳变源, #2532 步数记账保证任何帧率下成立)
+    // 且无待处理波源 → 清场
     // 并跳过全部 GPU 工作; 唤醒条件 = 待处理落点 / 点击锁存 / 鼠标位移 >4px
     {
         static float s_lowBypMx = -1e9f, s_lowBypMy = -1e9f;
@@ -2516,16 +2478,21 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     int steps = 0;
     const int kMaxSteps = 3;
     // #2429 低特效: 仿真区 = 活跃波圆 union (psUpdate scissor, 免全水面计算);
-    // 无活跃波 → 跳过 GPU pass (池空=最老波已 >kLowPoolWindow, 场低于可见
+    // 无活跃波 → 跳过 GPU pass (池空=最老波已 >kLowVisSteps 步, 场低于可见
     // 阈值); 非低特效 = 全幅原语义
     D3D11_RECT lowUpdR = {};
     const D3D11_RECT* lowUpdP = nullptr;
     bool lowSimSkip = false;
     if (s_lowMode) {
-        // 入档宽限 = kLowPoolWindow: 高档期注入的遗留波不在池内 (union 不含
-        // = 会冻结在可见幅值) — 宽限期内恒全幅 update, 遗留波沿同一 hd 曲线
-        // 自然衰减到不可见后才切区域化 (≥最坏折射可见期 4.4s, 见常量注释)
-        const bool inGrace = s_lowEnterT > 0.0 && (now - s_lowEnterT) < kLowPoolWindow;
+        // 入档宽限: 高档期注入的遗留波不在池内 (union 不含 = 会冻结在可见
+        // 幅值) — 宽限期内恒全幅 update, 遗留波沿同一 hd 曲线自然衰减到
+        // 不可见后才切区域化。(#2532) 双条件收口: 墙钟 3s 且 仿真步
+        // ≥kLowVisSteps — 慢机(WARP)3s 墙钟内步数不足时遗留波仍可见,
+        // 只按墙钟收口会冻结可见残场 (与波池墙钟逐出同根)
+        const bool inGrace =
+            s_lowEnterT > 0.0 &&
+            ((now - s_lowEnterT) < kLowPoolWindow ||
+             (s_simSteps - s_lowEnterStep) < kLowVisSteps);
         if (inGrace) {
             lowUpdP = nullptr;
         } else if (lowWaveUnion(&lowUpdR)) {
@@ -2577,6 +2544,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         s_advAccum[1] -= floorf(s_advAccum[1]);
         s_simAccum -= kSimDt;
         steps++;
+        s_simSteps++;   // (#2532) 波池/union 记账钟: 1 基础步 = 波前 ws texel + 全场 hd 一次
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
     }
