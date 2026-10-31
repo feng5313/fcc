@@ -6802,8 +6802,25 @@ int main(int argc, char** argv) {
                     static std::vector<particles::ParticleSystem::WaterDrop> s_wdrops;
                     s_wdrops.clear();
                     particles::g_particleSystem->drainWaterDrops(s_wdrops);
-                    for (const auto& wd : s_wdrops)
-                        dx11ripples::injectDropAt(wd.u, wd.v, wd.radius, wd.strength);
+                    int leafInjected = 0;
+                    for (const auto& wd : s_wdrops) {
+                        if (wd.kind == 1) {
+                            // #2530 叶族轻物(落叶/花瓣/蒲公英/纸片)只触发轻微水波,
+                            // 与降水强度0.2全屏雨同级: rad/str用雨滴同式
+                            // (rad=dropRadiusPx×0.3×clamp(0.2,0.4,1), str=0.14×
+                            //  scale×vfxC(0.2)=0.405, 见weather_system雨vfxC=0.2+1.3t);
+                            // 每帧≤2节流(风暴天不淹没高度场)+透视衰减+环境波准入
+                            if (++leafInjected > 2) continue;
+                            dx11ripples::injectDropAt(
+                                wd.u, wd.v,
+                                rp.dropRadiusPx * 0.3f * 0.4f,
+                                0.14f * rp.strengthScale * 0.405f,
+                                false, false);
+                        } else {
+                            dx11ripples::injectDropAt(wd.u, wd.v, wd.radius,
+                                                      wd.strength);
+                        }
+                    }
                     if (!s_wdrops.empty()) {
                         static int s_weN = 0;
                         s_weN += (int)s_wdrops.size();

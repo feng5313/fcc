@@ -26,16 +26,20 @@ Texture2D uOceanSurfTex : register(t40);
 float4 oceanSurfAt(float2 iuv) {
     return uOceanSurfTex.SampleLevel(s0, saturate(iuv), 0.0);
 }
-// #9888 水面事件队列 (GL binding=16 → UAV表u6): 粒子触水→(iuv.xy, radiusPx, strength)
+// #9888 水面事件队列 (GL binding=16 → UAV表u6): 粒子触水→(iuv.xy, radiusPx, strength, kind)
 // CPU帧首清零count, 物理CS原子append, render()回读→主线程injectDropAt
+// #2530 kind: 1=叶族轻物(落叶/花瓣/蒲公英/纸片, 仅轻微涟漪) 2=浮力物体 3=陨石
 struct WaterEventsBuf {
-    uint weCount; uint wePad[3]; float4 weEv[64];
+    uint weCount; uint wePad[3]; float4 weEv[64]; float weKind[64];
 };
 RWStructuredBuffer<WaterEventsBuf> waterEvents : register(u6);
-void waterEvent(float2 iuv, float radiusPx, float strength) {
+void waterEvent(float2 iuv, float radiusPx, float strength, float kind) {
     uint ei;   // GL: atomicAdd(weCount, 1u)
     InterlockedAdd(waterEvents[0].weCount, 1u, ei);
-    if (ei < 64u) waterEvents[0].weEv[ei] = float4(iuv, radiusPx, strength);
+    if (ei < 64u) {
+        waterEvents[0].weEv[ei] = float4(iuv, radiusPx, strength);
+        waterEvents[0].weKind[ei] = kind;
+    }
 }
 // 粒子(RT居中px+y上, z深度px) → 3D水面(y=0平面)在当前深度的屏幕投影线。
 // 对齐链与天空/海洋同源: pitch=(horizonV-iuv.y)·fovV, d_m=k·(cPx-z),

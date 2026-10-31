@@ -2690,7 +2690,8 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
     return queued;
 }
 
-void injectDropAt(float u, float v, float radiusPx, float strength) {
+void injectDropAt(float u, float v, float radiusPx, float strength,
+                  bool skipPerspFade, bool sound) {
     if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
     if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return;
     if (radiusPx < 0.05f) radiusPx = 0.05f;
@@ -2699,7 +2700,9 @@ void injectDropAt(float u, float v, float radiusPx, float strength) {
     // maskSlot=-1 表示不做mask复核 (精确位置注入)
     // skipPerspFade=true: 声场模式跳过透视高度衰减, 中高频力度不被削弱
     // sound=true (#2514): 声场事件标记 — 准入走环境统一16Hz令牌 (风主令)
-    s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0, true, true});
+    // #2530: 轻物触水事件传 (false, false) → 透视衰减+环境波("bass")准入
+    s_pendingDrops.push_back(
+        {u, v, radiusPx, strength, -1, 0.0, skipPerspFade, sound});
 }
 
 void getAdvUV(float out[2]) {   // #10288 涟漪HF累计平流偏移 (ocean CB r24.zw)

@@ -34,6 +34,7 @@
 #include "../mouse_sampler.h"  // #2483 统一鼠标采样层轨迹环(mousesample::get)
 #include "../weather_system.h"     // #2210 水流源头出生: flowSpeed/flowDir
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShader / dx11LastShaderError
+#include "../adaptive_quality.h" // #2529 aq::scaleParticleMax 档位缩放(上传侧)
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
 
@@ -251,7 +252,7 @@ static ID3D11Buffer* createCb(size_t bytes) {
 // ⚠ D3D11铁律(实测0x80070057, temp/h_d3d11_pool_test*.py): MISC_BUFFER_STRUCTURED
 //   与MISC_BUFFER_ALLOW_RAW_VIEWS互斥 — 单buffer不能同时出结构化+RAW视图;
 //   RAW视图落在结构化buffer上同样E_INVALIDARG。混合布局缓冲须整块化stride
-//   (如luaSpawn=16B float4, waterEvents=1040B WaterEventsBuf)。
+//   (如luaSpawn=16B float4, waterEvents=1296B WaterEventsBuf)。
 static ID3D11Buffer* createStructBuf(size_t elemBytes, size_t elemCount,
                                      const void* initData,
                                      bool wantSrv, bool wantUav) {
@@ -814,14 +815,15 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->aliveCounter.uav = createStructUav(gpu_->aliveCounter.buf, 4);
         gpu_->aliveCounter.srv = createStructSrv(gpu_->aliveCounter.buf, 4);
     }
-    // 水面事件(structured WaterEventsBuf stride1040×1, 与decl_env_water的
-    //   RWStructuredBuffer<WaterEventsBuf>声明一致: 头16B(count+pad)+64×vec4(iuv,rad,str)):
+    // 水面事件(structured WaterEventsBuf stride1296×1, 与decl_env_water的
+    //   RWStructuredBuffer<WaterEventsBuf>声明一致: 头16B(count+pad)+64×vec4(iuv,rad,str)
+    //   +64×float kind(#2530 1=叶族轻物 2=浮物 3=陨石)):
     //   物理CS触水事件原子append; update()与compact计数同点回读→
     //   主线程drainWaterDrops→dx11ripples::injectDropAt注入DX水波场
     {
         uint32_t initWE[4] = {};   // 16B头清零, 事件体无需初始化
-        gpu_->waterEvents.buf = createStructBuf(1040, 1, initWE, false, true);
-        gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 1040);
+        gpu_->waterEvents.buf = createStructBuf(1296, 1, initWE, false, true);
+        gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 1296);
         if (!gpu_->waterEvents.uav) {
             dbgPrint("[particles] init: waterEvents UAV创建失败\n");
             shutdown(); return false;
@@ -843,13 +845,13 @@ bool ParticleSystem::init(int maxParticles) {
         qd.Query = D3D11_QUERY_EVENT;
         g_dx11.device->CreateQuery(&qd, &gpu_->frameQuery);
     }
-    // 异步回读ring(#2328): 3槽×1472B — 快照包布局(见submitAsyncReadbacks):
+    // 异步回读ring(#2328): 3槽×1728B — 快照包布局(见submitAsyncReadbacks):
     // off0=counters[80..87](32B) off32=counters[0..87](352B)
-    // off384=aliveCounter(20B, 5分类活数#2527) off404=waterEvents头+64事件(1040B) → 1444B
+    // off384=aliveCounter(20B, 5分类活数#2527) off404=waterEvents头+64事件+kind(1296B) → 1700B
     {
         D3D11_BUFFER_DESC d = {};
         d.Usage = D3D11_USAGE_STAGING;
-        d.ByteWidth = 1472;
+        d.ByteWidth = 1728;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         D3D11_QUERY_DESC qd = {};
         qd.Query = D3D11_QUERY_EVENT;
@@ -2236,8 +2238,9 @@ void ParticleSystem::uploadEmitterData() {
         const float typeBoost =
             (emitBoosting && isWindEmitBoostType((ParticleType)em.type) && !emitFidelity && em.emitRate >= 1.0f)
                 ? emitBoost : 1.0f;
-        // 「最大粒子数」=活粒子数硬上限(语义见GL版注释)
-        const int effMaxP = std::max(em.maxParticles, 1);
+        // 「最大粒子数」=活粒子数硬上限(语义见GL版注释) — #2529 期望值×
+        // 档位缩放(em.maxParticles恒为期望值, 面板/天气可随时写不冲档位)
+        const int effMaxP = std::max(aq::scaleParticleMax(em.maxParticles), 1);
 
         EmitterGPUData g = {};
         // 鱼与昆虫/渲染同原生语义 pos.xy=屏幕/z=纵深, 全链无特殊轴
@@ -2316,7 +2319,7 @@ void ParticleSystem::uploadEmitterData() {
             emitThisFrame = std::min(emitThisFrame, rateCap);
             if (fwEmitSoftStart_)
                 emitThisFrame = std::min(emitThisFrame, 1);
-            emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
+            emitThisFrame = std::min(emitThisFrame, effMaxP);
             float maxS = std::min(350.0f, s_fwMaxSize);
             g.lifeParams[2] = maxS;
             // lifeParams.w: 随机同时种类上限 (原sizeVariance对烟花无用)
@@ -2338,14 +2341,20 @@ void ParticleSystem::uploadEmitterData() {
         if (!dead && fishLikeBurst && gpuBurstPending_ > 0 && !maskWaitBirth &&
             ParticleRegistry::instance().variantDomainCount((int)em.type) > 0 &&
             (!gpuBurstWaitMask_ || waterMaskActive_)) {
-            int burstN = std::min(gpuBurstPending_, std::max(em.maxParticles, 1));
+            int burstN = std::min(gpuBurstPending_, effMaxP);
             if (emitThisFrame < burstN) emitThisFrame = burstN;
             burstConsumed = true;
         }
         // 升档即时补满(#2281): 一次性把本帧发射数提到cap, GPU配额截断到
         // 缺口(只补缺)。豁免同killType(水波/水花/雨=程序化无持久粒子未清场)
-        // +烟花(会话节奏语义, 高发射率自然快速回位)+mask未就绪的鱼。
-        if (doBurst && !dead && !maskWaitBirth && !fullscreenWater && !isFirework)
+        // +烟花(会话节奏语义, 高发射率自然快速回位)+mask未就绪的鱼
+        // +降水类雨/雪雹(#2529: 顶部出生带一帧满员=天降爆弹, 高发射率
+        // 自然回位; 天气系统按降水强度算的配额大, burst补缺=冰雹爆炸一波)。
+        const bool isPrecip =
+            em.type == (int)ParticleType::Rain ||
+            em.type == (int)ParticleType::SnowHail;
+        if (doBurst && !dead && !maskWaitBirth && !fullscreenWater && !isFirework &&
+            !isPrecip)
             emitThisFrame = std::max(emitThisFrame, effMaxP);
         g.emitParams[0] = (float)emitThisFrame;
         // (#2354诊断) 发射参数链每秒一采样
@@ -2563,7 +2572,7 @@ void ParticleSystem::uploadEmitterData() {
 //   off 0  = counters[80..87] (32B: maxLiveSlot[81]/liveCount[82]窗口治理)
 //   off 32 = counters[0..87]  (352B: emitterAlive粘滞/fwSfx事件/fwKindAlive)
 //   off 384= aliveCounter[0..4](20B: mesh/bb/hail/fish/flake分类活数 #2527)
-//   off 404= waterEvents      (1040B: 头16B+64事件) — #2527随flakeAlive后移4B
+//   off 404= waterEvents      (1296B: 头16B+64事件+64kind #2530) — #2527随flakeAlive后移4B
 // ============================================================================
 // 消费一个已完成槽: Map(即时,GPU已追平)+解包刷新CPU快照成员。
 void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
@@ -2650,10 +2659,12 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
         if (nEv > 64) nEv = 64;
         if (nEv > 0) {
             const float* ev = (const float*)(base + 420);
+            const float* kindArr = (const float*)(base + 1444);  // weEv[64]后(#2530)
             std::lock_guard<std::mutex> lk(waterDropMtx_);
             for (uint32_t e = 0; e < nEv; e++)
                 pendingWaterDrops_.push_back(
-                    {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3]});
+                    {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3],
+                     (int)kindArr[e]});
         }
     }
     ctx->Unmap(slot.staging, 0);
@@ -2699,7 +2710,7 @@ void ParticleSystem::submitAsyncReadbacks() {
     copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
     copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
     copyRange(gpu_->aliveCounter.buf, 0, 384, 20);   // 5分类活数(mesh/bb/hail/fish/flake #2527)
-    copyRange(gpu_->waterEvents.buf, 0, 404, 1040);  // 头16B+64事件
+    copyRange(gpu_->waterEvents.buf, 0, 404, 1296);  // 头16B+64事件+64kind(#2530)
     // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
     // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)
     clearUavRangeDX(gpu_->counters.buf, 4, 66, 4);
@@ -2897,7 +2908,9 @@ void ParticleSystem::update(float dt) {
         uint32_t aliveLimitPre = 0;
         for (auto& em : emitters_) {
             if (em.type < 0) continue;
-            aliveLimitPre += (uint32_t)std::max(em.maxParticles, 0);
+            // #2529: uAliveLimit=Σ档位缩放后配额(与GPU per-emitter配额同源,
+            // 低/中档全局上限同步下降)
+            aliveLimitPre += (uint32_t)std::max(aq::scaleParticleMax(em.maxParticles), 0);
         }
         emitAliveLimit = aliveLimitPre;
         static uint32_t s_frameSeedPre = 0;
@@ -3111,7 +3124,7 @@ void ParticleSystem::update(float dt) {
         if (bt >= (int)ParticleType::Count)   // 动态类型按行为域查表
             bt = ParticleRegistry::instance().behaviorOf(bt);
         if (bt == (int)ParticleType::Firework)
-            fwBurstCap += std::max(em.maxParticles, 0);
+            fwBurstCap += std::max(aq::scaleParticleMax(em.maxParticles), 0);
     }
     if (fwBurstCap > 0) fwBurstCap = std::min(fwBurstCap * 8, maxParticles_);
     int alive = std::max(stats_.activeParticles, 0);
@@ -3130,7 +3143,7 @@ void ParticleSystem::update(float dt) {
     {
         int emCap = 0;
         for (const auto& em : emitters_)
-            if (em.type >= 0) emCap += std::max(em.maxParticles, 1);
+            if (em.type >= 0) emCap += std::max(aq::scaleParticleMax(em.maxParticles), 1);
         emCap = std::min(emCap, maxParticles_);
         if (csRange < emCap) csRange = emCap;
     }

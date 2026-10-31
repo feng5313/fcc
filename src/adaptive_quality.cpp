@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <unordered_map>
 #include <unordered_set>
 
 // 简单时间源(模式切换日志用, 不做帧率决策)
@@ -101,135 +100,48 @@ double s_lastWinFps = 0.0; // 最近完成窗口的平均帧率(诊断)
 // 原始值记录(首次降级时抓取, 恢复精确还原)
 int s_origClothDiv = 0;
 int s_origSbDiv = 0;
-std::unordered_map<int, int> s_origMaxParticles; // emitterId → 原始 maxParticles
-// orig表/档位应用与发射器集合的代际关联 (#2281 循环切档毒化根因):
-// 旧实现用 s_lastEmitEpoch 差异触发重应用, 但 pl==0 期间 early-return
-// 不更新该值 → 长时间高档后首次切低档, 陈旧 lastEpoch≠当前ep 误判
-// "集合重建" → 用**已降级**的 max 重记 orig 表 → 高档恢复永远只回
-// 降级值(实测 300/50/1 毒化成 38/6/3, 鸟群恒38只)。改为双戳记:
-//   s_origEpoch    — orig 表记录时刻的 emittersEpoch (表有效性判据)
-//   s_appliedEpoch — 档位缩放应用时刻的 emittersEpoch (应用幂等判据)
-uint32_t s_origEpoch = 0;     // 0=表未盖章(空表)
-uint32_t s_appliedEpoch = 0;  // 0=从未应用
+// (#2529) 粒子档位: 期望值/生效值分离 — aq 不再改写 em.maxParticles,
+// 缩放由粒子系统上传侧按 scaleParticleMax() 即时计算(语义见头文件)。
+// s_particleLevel 主线程写(setMode), owner线程读 — 对齐int读写不撕裂,
+// 最坏滞后一档一帧(无害; 旧架构同为跨线程直写 emitters_)。
 
-// 以当前发射器 max 记录 orig 表并盖章 (调用前提: 当前值=真实原始值,
-// 即全量档 pl==0, 或集合刚整体重建(sidecar重载/清空重加, 新发射器
-// 携带原始配置))
-void recordOrigTable() {
-    auto *ps = particles::g_particleSystem;
-    s_origMaxParticles.clear();
-    for (int i = 0; i < ps->getEmitterCount(); i++)
-        s_origMaxParticles[i] = ps->getEmitter(i).maxParticles;
-    s_origEpoch = ps->emittersEpoch();
-}
-
-// ── 粒子降级 ────────────────────────────────────────────────────────────
+// ── 粒子档位 ────────────────────────────────────────────────────────────
 void applyParticleLevel(int pl) {
     auto *ps = particles::g_particleSystem;
-    if (!ps) { s_particleLevel = pl; return; } // 未就绪: 记目标档(tick重试)
-    const uint32_t ep = ps->emittersEpoch();
-    const bool tableValid =
-        !s_origMaxParticles.empty() && s_origEpoch == ep;
-    // 幂等: 同档且表对当前集合有效(已应用) — 含集合未变时的重复setMode
-    if (pl == s_particleLevel && tableValid && s_appliedEpoch == ep) return;
-
-    if (pl > 0) {
-        // 表缺失/过期(集合重建) → 以当前(重建后的原始配置)重记
-        if (!tableValid) {
-            recordOrigTable();
-            dbgPrint("[aqDiag] 记录orig表(apply): %zu项 epoch=%u",
-                     s_origMaxParticles.size(), s_origEpoch);
-        }
-        static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
-        // 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
-        // (覆盖的是面板的粒子数, 属用户意图; 下次切档重新应用档位值)
-        for (int i = 0; i < ps->getEmitterCount(); i++) {
-            auto it = s_origMaxParticles.find(i);
-            int orig = (it != s_origMaxParticles.end())
-                           ? it->second
-                           : ps->getEmitter(i).maxParticles;
-            int want = std::max((int)std::lround(orig * kMul[pl]), 3);
-            if (ps->getEmitter(i).maxParticles != want)
-                dbgPrint("[aqDiag] 应用缩放 pl=%d: em[%d] type=%d %d→%d (orig=%d%s)",
-                         pl, i, ps->getEmitter(i).type,
-                         ps->getEmitter(i).maxParticles, want, orig,
-                         it != s_origMaxParticles.end() ? "" : " 表MISS!");
-            ps->getEmitter(i).maxParticles = want;
-        }
-        // 降档时清除存量粒子 — maxParticles 只挡新出生(cs_emit.hlsl配额拒生),
+    if (!ps) { s_particleLevel = pl; return; } // 未就绪: 记目标档(上传时缩放即时生效)
+    if (pl == s_particleLevel) return; // 幂等: 缩放是上传时计算, 对任意集合/新增发射器天然生效
+    const int old = s_particleLevel;
+    s_particleLevel = pl;
+    if (pl > old) {
+        // 降档时清除存量粒子 — 配额只挡新出生(cs_emit.hlsl配额拒生),
         // 永生物种(飞鸟/鱼)存量不死=渲染成本不随档位下降(#2281 epyc实测:
         // 低档max=38/3 但 active 恒300 三分钟)。清场后发射器按新配额即时重发
         // (killTypeParticles 重发窗口兜杀, emitterAlive 计数随死亡回收恢复)。
         // 水波/雨/Splash 在 killTypeParticles 内部豁免(无持久粒子)。
         // owner线程路由(与 kill_type RPC 同模式): tick路径=owner直跑零开销,
         // setMode路径=RPC/lua线程投递。仅切档瞬间粒子清空再重生, 可接受。
-        if (pl > s_particleLevel) {
-            std::unordered_set<int> killTypes;
-            for (int i = 0; i < ps->getEmitterCount(); i++) {
-                int t = ps->getEmitter(i).type;
-                if (t >= 0) killTypes.insert(t);
-            }
-            for (int t : killTypes)
-                particles::particleRunOnOwner([t] {
-                    if (particles::g_particleSystem)
-                        particles::g_particleSystem->killTypeParticles(t);
-                    if (particles::g_particleSystemFS)
-                        particles::g_particleSystemFS->killTypeParticles(t);
-                });
-        } else if (pl < s_particleLevel) {
-            // 升档(配额变大): 即时补满 — 降档清场杀掉了存量, 按发射率
-            // 慢慢回位在连续切档下永远追不上(实测循环切换高档只有~100/330
-            // =风主"粒子只显示部分种类")。burst由GPU配额截断只补缺。
-            ps->requestRefillBurst();
-            if (particles::g_particleSystemFS)
-                particles::g_particleSystemFS->requestRefillBurst();
-        }
-    } else if (tableValid) {
-        // 恢复全量: 按orig表还原 (表有效=集合未重建)
+        std::unordered_set<int> killTypes;
         for (int i = 0; i < ps->getEmitterCount(); i++) {
-            auto it = s_origMaxParticles.find(i);
-            int orig = (it != s_origMaxParticles.end())
-                           ? it->second
-                           : ps->getEmitter(i).maxParticles;
-            if (ps->getEmitter(i).maxParticles != orig)
-                dbgPrint("[aqDiag] 还原全量: em[%d] type=%d %d→%d",
-                         i, ps->getEmitter(i).type,
-                         ps->getEmitter(i).maxParticles, orig);
-            ps->getEmitter(i).maxParticles = orig;
+            int t = ps->getEmitter(i).type;
+            if (t >= 0) killTypes.insert(t);
         }
-        // 恢复全量=升档: 同样即时补满
+        for (int t : killTypes)
+            particles::particleRunOnOwner([t] {
+                if (particles::g_particleSystem)
+                    particles::g_particleSystem->killTypeParticles(t);
+                if (particles::g_particleSystemFS)
+                    particles::g_particleSystemFS->killTypeParticles(t);
+            });
+    } else {
+        // 升档(配额变大): 即时补满 — 降档清场杀掉了存量, 按发射率
+        // 慢慢回位在连续切档下永远追不上(实测循环切换高档只有~100/330
+        // =风主"粒子只显示部分种类")。burst由GPU配额截断只补缺;
+        // 降水类(雨/雪雹)在 uploadEmitterData burst 消费侧豁免(#2529:
+        // 顶部出生带一帧满员=天降爆弹, 高发射率自然回位无需burst)。
         ps->requestRefillBurst();
         if (particles::g_particleSystemFS)
             particles::g_particleSystemFS->requestRefillBurst();
     }
-    // pl==0且表过期: 集合刚重建, 新发射器本就是原始配置 — 无需改写
-    s_particleLevel = pl;
-    s_appliedEpoch = ep;
-}
-
-// 粒子系统延迟就绪/重建时的档位重应用。
-// setMode 可能早于粒子系统初始化(启动时应用持久化档位) — ps 为 null 时
-// applyParticleLevel 只记了目标档; tick 里发现粒子系统已就绪(emitter>0)
-// 但从未对当前集合应用过(s_appliedEpoch≠当前ep)则重应用一次。
-// (#2281 I8) emitters 重建(sidecar 重载/场景重置/clear+重加)同样必须重
-// 应用: 新 emitter 的 maxParticles=sidecar 原值, 幂等早退使降档缩放+清场
-// 对新发射器永不生效 — xin S2 实测 active=300 恒饱和(预期38)的根因。
-// 判据=emittersEpoch 与 s_appliedEpoch 失配(真实重建才触发, 杜绝旧实现
-// 的陈旧lastEpoch误判→orig表毒化)。
-void reapplyParticleLevelIfNeeded() {
-    if (s_particleLevel == 0) return;
-    auto *ps = particles::g_particleSystem;
-    if (!ps || ps->getEmitterCount() == 0) return;
-    const uint32_t ep = ps->emittersEpoch();
-    if (ep == s_appliedEpoch && !s_origMaxParticles.empty()) return;
-    dbgPrint("[aqDiag] 重应用触发: ep=%u applied=%u origEp=%u (real rebuild)",
-             ep, s_appliedEpoch, s_origEpoch);
-    for (int i = 0; i < ps->getEmitterCount(); i++)
-        dbgPrint("[aqDiag]   em[%d] type=%d max=%d", i,
-                 ps->getEmitter(i).type, ps->getEmitter(i).maxParticles);
-    applyParticleLevel(s_particleLevel); // 表过期时内部自动重记+缩放+清场
-    dbgPrint("[自适应画质] 粒子档位重应用(emittersEpoch=%u): %d/4\n",
-             ep, s_particleLevel);
 }
 
 // ── 水波分辨率档位 ──────────────────────────────────────────────────────
@@ -463,8 +375,8 @@ bool userFxAuthorized() { return fastFxAllowedCore(); }
 // (#2361) 粒子池容量(按当前档位): 与粒子发射器缩放档同源(低×1/8 中×1/2)。
 // initParticleUI 建 g_particleSystem 时取值一次定死(禁动态扩容); 快速渲染
 // 机(WARP)全量104万池=GPU分配/更新风暴=设备楔死根因(实测画面冻结), 低档
-// 131072 池(≈16MB)是弱机安全基线。发射器配额缩放由 reapply 链在 init 后
-// 对齐(tick 幂等重应用)。
+// 131072 池(≈16MB)是弱机安全基线。发射器配额缩放由上传侧 scaleParticleMax
+// 即时应用(#2529), 与池容量天然对齐。
 int particlePoolCap() {
     int m = ((Mode)s_mode == Mode::Auto) ? s_autoFx.load() : s_mode;
     switch ((Mode)m) {
@@ -472,6 +384,13 @@ int particlePoolCap() {
         case Mode::Mid:  return 524288;   // 1048576/2
         default:         return 1048576;  // 高/自动=全量
     }
+}
+
+// (#2529) 粒子档位缩放(公开: 粒子系统上传侧消费, 见头文件注释) —
+// want=期望maxParticles → 当前档生效值(pl 0/1/2/3 = ×1/0.5/0.25/0.125, 下限3)
+int scaleParticleMax(int want) {
+    static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
+    return std::max((int)std::lround(want * kMul[s_particleLevel & 3]), 3);
 }
 
 // 特效级别切换禁止: 安装程序写入的硬件性能不足标志(未勾选"开启特效"的
@@ -517,8 +436,8 @@ void setMode(int m) {
     int prev = s_mode;
     s_mode = m;
     static const char* names[5] = {"无", "低", "中", "高", "自动"};
-    dbgPrint("[aqDiag] setMode(%d %s) 入口 level=%d pLv=%d origN=%zu\n",
-             m, names[m], s_level, s_particleLevel, s_origMaxParticles.size());
+    dbgPrint("[aqDiag] setMode(%d %s) 入口 level=%d pLv=%d\n",
+             m, names[m], s_level, s_particleLevel);
     if ((Mode)m == Mode::Auto) {
         // 延续切换前的固定档起步(连续性, 避免弱机重复过载试探);
         // 前值无效(如首启)回基线
@@ -564,9 +483,6 @@ void tick(double /*frameSec*/, double curTime) {
 
     // 异常帧(窗口遮挡/系统休眠/断点): 丢弃不进窗口
     if (frameMs <= 0.0 || frameMs > 200.0) return;
-
-    // 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
-    reapplyParticleLevelIfNeeded();
 
     // ── 1秒窗口平均帧率 ──
     s_winFrames++;

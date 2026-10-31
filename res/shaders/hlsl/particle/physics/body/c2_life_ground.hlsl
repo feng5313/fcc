@@ -184,7 +184,7 @@
             pos.y = floorY;
             if(overWater)
                 waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                           max(18.0, size * 0.8) * screenScale, 0.13);
+                           max(18.0, size * 0.8) * screenScale, 0.13, 3.0);
             // === 陨石落地爆炸 (四种爆炸方式完全不同) ===
             // 6陨铁=金属碎裂: 少量大碎片弹跳 + 白黄火花高速迸射
             // 7熔岩核=岩浆喷溅: 中速熔岩滴高抛 + 长燃残渣
@@ -278,7 +278,8 @@
                     // 处高频落水涟漪叠加=乱纹抖动观感, 不发事件
                     if(floorYW > groundY + 30.0)
                         waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                                   max(6.0, 8.0 + size * 0.10) * screenScale, 0.045);
+                                   max(6.0, 8.0 + size * 0.10) * screenScale,
+                                   0.045, 1.0);
                     life = min(life, 7.0 + seedB * 9.0);  // 漂浮租约(无限寿命也消亡=防水面积累)
                 }
                 // #9951 漂浮深度重采样(惰性初始化: extra2.y≈0=未设; 覆盖存量
@@ -526,7 +527,7 @@
                     if(p.extra2.x < 0.5){
                         p.extra2.x = 1.0;
                         waterEvent(iuvB, max(10.0, size * 0.9) * screenScale,
-                                   clamp(abs(vel.y) / 900.0, 0.05, 0.20));
+                                   clamp(abs(vel.y) / 900.0, 0.05, 0.20), 2.0);
                     }
                 }
                 // === #11328 风主令: 3D浮力物体真实边缘碰撞(不淡出) ===

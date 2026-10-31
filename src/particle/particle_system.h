@@ -1067,9 +1067,12 @@ public:
 
     // #9888 水面事件队列 — 物理CS触水事件(浮叶涟漪/雹水花/陨石爆)经
     // render()回读入队(GL owner线程), 主线程drain后injectDropAt注入DX水波场。
-    // WaterDrop = (图片u, 图片v(v=0顶), radiusPx, strength)
+    // WaterDrop = (图片u, 图片v(v=0顶), radiusPx, strength, kind)
+    // #2530 kind: 1=叶族轻物(落叶/花瓣/蒲公英/纸片, 主线程按雨滴基准轻微化)
+    //             2=浮力物体 3=陨石 0=未分类(兼容: 原注入路径)
     struct WaterDrop {
         float u, v, radius, strength;
+        int kind;
     };
     // 取走全部排队事件(交换清空); 任意线程可调(mutex保护)
     void drainWaterDrops(std::vector<WaterDrop>& out) {
@@ -1449,7 +1452,7 @@ private:
         Buf fishIdx;           // uint[N] t10 (鱼群专属)
         Buf flakeIdx;          // uint[N] (#2527 雪flake专属, t8 hv0-3 billboard)
         Buf aliveCounter;      // uint[4] t7 (mesh/bb/hail/fish/flake alive, #2527 stride20)
-        Buf waterEvents;       // RAW 16+64×16 (#9888 触水事件)
+        Buf waterEvents;       // RAW 16+64×16+64×4 (#9888 触水事件, #2530 kind尾数组)
         Buf luaSpawnStage;     // RAW 16+2048×80 (binding17 staging)
         Buf luaSetStateStage;  // RAW 16+2048×48 (binding18 staging)
         Buf bioGrid;           // uint[262144*8 + N*8] (bioCells[c*8+i]+owner区;
@@ -1522,7 +1525,7 @@ private:
         // 事件类counter(fwSfx[66..69])的清零由提交点紧随Copy发出 —
         // GPU按提交序执行保证快照捕获旧值后重置, 零丢失零重复。
         struct AsyncRbSlot {
-            ID3D11Buffer* staging = nullptr;  // STAGING 1472B 快照包
+            ID3D11Buffer* staging = nullptr;  // STAGING 1728B 快照包(#2530 kind扩容)
             ID3D11Query* query = nullptr;     // EVENT标记
             bool pending = false;             // 已提交Copy+End未消费
         };

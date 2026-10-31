@@ -105,7 +105,10 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
 /// 在指定 UV 坐标注入一个精确落点 (声场模式用)
 /// u,v: 图片UV坐标 (0~1)
 /// radiusPx: 落点半径(像素), strength: 落点强度
-void injectDropAt(float u, float v, float radiusPx, float strength);
+/// skipPerspFade=false 启用透视衰减 / sound=false 走环境波("bass")准入 —
+/// #2530: 粒子触水轻物事件用(雨滴同级), 声场默认 true/true
+void injectDropAt(float u, float v, float radiusPx, float strength,
+                  bool skipPerspFade = true, bool sound = true);
 
 /// 带风向延迟的排队落点: 从风入口到风出口依次触发 (最多 maxDelaySec)
 /// windDirU/windDirV: 风向在UV空间的单位向量 (右=+u, 下=+v)

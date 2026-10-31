@@ -119,6 +119,17 @@ bool userFxAuthorized();
 /// 全量池=设备楔死根因(104万池实测), 低档池是弱机安全基线。
 int particlePoolCap();
 
+/// (#2529) 粒子档位缩放: want=发射器期望 maxParticles → 当前档生效值
+/// (档 0=全量 1=×0.5 2=×0.25 3=×0.125, 下限3)。粒子系统上传侧消费
+/// (uploadEmitterData 的 per-emitter 配额 effMaxP/uAliveLimit/物理窗口)。
+/// 期望值/生效值分离: em.maxParticles 恒为期望值(面板/天气系统/registry
+/// 可随时写, 与档位解耦), 切档不再改写发射器配置 — 根治三类旧账:
+///   aq 改写被 weather_system 每 tick 覆写 maxp 冲掉(降水配额放开,
+///   切档 burst 补到天气计算值=粒子爆炸一波 #2529);
+///   集合重建后 orig 表 MISS 以当前值重记的复利毒化(800→50→25→3);
+///   集合重建需 reapply 否则缩放对新发射器永不生效(#2281 active恒300)。
+int scaleParticleMax(int want);
+
 /// 自适应画质诊断快照（性能面板用）。
 struct DiagState {
     int level = 0;          // 当前链档位 0..12
