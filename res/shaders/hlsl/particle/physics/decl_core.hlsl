@@ -227,8 +227,6 @@ struct Counters {
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
     uint maxLiveSlot;  // [81] 子粒子分配索引atomicMax(窗口回落安全下限,
                        // 与cs_defrag/cs_emit同槽 — defrag帧首记活/待回收, 帧中各方记新分配)
-                       // emitterAlive为64(kMaxParticleTypes) — 少于64时发射器
-                       // em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
     uint _padBio82;    // [82] liveCount (cs_defrag产出, 本CS不读写)
     uint bioGridless;  // [83] 网格占位失败数(满格新生儿, CPU每帧清零)
     uint bioBlocked;   // [84] 满格移动拒绝数(滑动/回退)
@@ -245,5 +243,7 @@ struct Counters {
     // =群分裂/聚合动力学。⚠zone勿超3×3(6×6小域航点搜索恒败=GPU爆炸)。
     // 物种槽: 内置0..9, 动态10..45(=speciesQ-246)。
     uint schoolHeads[414];
+    uint freeCursor;    // [502] #2540头弹消费游标(与cs_emit/cs_lua_spawn同协议;
+                        // 本CS经decl_fw_alloc的fwAllocChild/fwAllocStar消费)
 };
 RWStructuredBuffer<Counters> counters : register(u2);

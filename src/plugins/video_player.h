@@ -390,6 +390,12 @@ private:
     // （Sleep 等待），主线程 vp_acquire_gpu_frame 每帧检查并执行
     // recoverFromGpuWedge()（拆 interop 换 SW 渲染上下文）。
     std::atomic<bool> m_gpuWedgeTripped{false};
+    // #2540 GL render 性能自适应 — EMA 持续超 30fps 预算(25ms)时主动降级
+    // SW(复用楔死恢复通道, 干净重建非异常路径): Intel GL 驱动 4K 渲染实测
+    // 55-87ms = 帧发布退化 1-3fps 幻灯片; SW 路径(硬解 copy+CPU 转换+
+    // 1080p 封顶 GPU 放大)同机 28-30fps 流畅。EMA 判定避免单帧抖动误触发。
+    double m_glRenderMsEma = -1.0;
+    int m_glRenderN = 0;
     // SW 自恢复后首帧发布确认日志一次性标志（recoverFromGpuWedge 置位，
     // 公共发布点消费并打日志，证明渲染管线真正恢复）。
     std::atomic<bool> m_swRecoveryArmed{false};

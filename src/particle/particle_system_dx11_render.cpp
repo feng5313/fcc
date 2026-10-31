@@ -1777,10 +1777,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 if ((mask & (1ull << t)) == 0) continue;
                 // #2343: beh17半透明部分(alpha<0.5)仍走本pass(VS -1模式对
                 // opqMesh天然剔除, 与AA=关时语义一致零漂移)
-                int dc = meshCounts_[t];
-                if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
-                 || t == (int)ParticleType::Fish || t == (int)ParticleType::SnowHail)
-                    dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t] : meshCounts_[t] / 10; // 非均匀变体draw count=max
+                // (#2540) 变体表模式通用判定: draw count=最大单变体顶点数
+                // (VS按粒子variant剔除超界顶点)。旧代码仅特判Insect/Bird/
+                // Fish/SnowHail四类, 蒲公英(t2, 9变体合并148878顶点)等变体表
+                // 类型被漏 → 用了全家族总顶点 → UHD620上每实例148878次VS
+                // 调用×250实例×2遍=7440万VS/帧 → pull-model Load慢路径
+                // 400ms/帧, fps=3(2080Ti硬件快路径无感)。降7倍+。
+                int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                   : meshCounts_[t];
                 if (dc > maxDraw) maxDraw = dc;
             }
             if (maxDraw > 0) {
@@ -1793,17 +1797,24 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // (RGB加亮+alpha零回写) — 光晕纯加光不抬RT alpha,
                 // 合成时背景全透出=柔亮光晕, 根治暗色矩形(#10188)
                 // uHaloPass=0: 正常翅膀渲染; FS b2同步
-                ctx->OMSetBlendState(gpu_->bsGlowAdd, nullptr, 0xFFFFFFFF);
-                mp.uHaloPass = 1;
-                mf.uHaloPass = 1;
-                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围, 快照滞后帧不截断)
-                ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
-                mp.uHaloPass = 0;
-                mf.uHaloPass = 0;
-                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                // (#2540) halo遍条件化: 光晕仅发光昆虫(isv>=8)消费, 无昆虫在场
+                // 时整遍跳过(蒲公英/羽毛等非发光mesh白付一遍maxDraw×实例的
+                // VS调用 — UHD620上即数百ms)
+                const bool haloNeeded =
+                    (mask & (1ull << (int)ParticleType::Insect)) != 0;
+                if (haloNeeded) {
+                    ctx->OMSetBlendState(gpu_->bsGlowAdd, nullptr, 0xFFFFFFFF);
+                    mp.uHaloPass = 1;
+                    mf.uHaloPass = 1;
+                    uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                    uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                    // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围, 快照滞后帧不截断)
+                    ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
+                    mp.uHaloPass = 0;
+                    mf.uHaloPass = 0;
+                    uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                    uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                }
                 // 正常pass (uHaloPass=0): 恢复预乘over后绘制
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);

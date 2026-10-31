@@ -1250,6 +1250,21 @@ void VideoPlayer::renderThreadFunc() {
             double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
             m_swRenderMsSum += renderMs;
             m_swRenderCount++;
+            // #2540 GL render 性能自适应降级 — EMA 持续超 25ms(30fps 预算)
+            // 且积累≥30帧 → 置楔死标志走 recoverFromGpuWedge 干净重建 SW。
+            // 早于 fence 双超时楔死检测触发(避免楔死态的复杂恢复时序)。
+            m_glRenderMsEma = (m_glRenderMsEma < 0.0)
+                ? renderMs : (m_glRenderMsEma * 0.9 + renderMs * 0.1);
+            if (++m_glRenderN >= 30) {
+                if (m_glRenderMsEma > 25.0) {
+                    videoGpuLog("[视频] #2540 GL render EMA=%.1fms 超25ms预算(30fps) "
+                                "持续30帧 — GL像素吞吐不足(Intel GL驱动4K实测55-87ms), "
+                                "主动降级SW渲染(硬解copy+CPU转换, 流畅优先)\n",
+                                m_glRenderMsEma);
+                    m_gpuWedgeTripped.store(true, std::memory_order_release);
+                }
+                m_glRenderN = 0;
+            }
             mpv_render_context_report_swap(m_mpvGl);
             fb.pixels.clear();
             if (!gpuOk) {

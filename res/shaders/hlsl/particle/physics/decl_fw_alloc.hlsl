@@ -56,10 +56,10 @@ bool fwAllocChildSteal(out uint ti, bool critical){
 bool fwAllocChild(out uint ti){
     uint maxP = uint(uMaxParticlesPhys);
     [loop] for(int t = 0; t < 8; t++){
-        uint pf;   // GL: atomicAdd(freeCount, 0xFFFFFFFFu) 自减取旧值
-        InterlockedAdd(counters[0].freeCount, 0xFFFFFFFFu, pf);
-        if(pf == 0u || pf > maxP){ InterlockedAdd(counters[0].freeCount, 1u); break; }
-        uint cand = freeIndices[pf - 1u];
+        uint pc;   // #2540头弹: cursor++从头取(低索引优先→窗口回落)
+        InterlockedAdd(counters[0].freeCursor, 1u, pc);
+        if(pc >= counters[0].freeCount) break;
+        uint cand = freeIndices[pc];
         if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){
             InterlockedMax(counters[0].maxLiveSlot, cand); // 记录分配索引(窗口回落下限)
             ti = cand; return true;
@@ -72,10 +72,10 @@ bool fwAllocChild(out uint ti){
 bool fwAllocStar(out uint ti){
     uint maxP = uint(uMaxParticlesPhys);
     [loop] for(int t = 0; t < 8; t++){
-        uint pf;   // GL: atomicAdd(freeCount, 0xFFFFFFFFu) 自减取旧值
-        InterlockedAdd(counters[0].freeCount, 0xFFFFFFFFu, pf);
-        if(pf == 0u || pf > maxP){ InterlockedAdd(counters[0].freeCount, 1u); break; }
-        uint cand = freeIndices[pf - 1u];
+        uint pc;   // #2540头弹: cursor++从头取(低索引优先→窗口回落)
+        InterlockedAdd(counters[0].freeCursor, 1u, pc);
+        if(pc >= counters[0].freeCount) break;
+        uint cand = freeIndices[pc];
         if(cand < uint(uFrameParams.y) && particles[cand].velLife.w <= 0.0){
             InterlockedMax(counters[0].maxLiveSlot, cand); // 记录分配索引(窗口回落下限)
             ti = cand; return true;

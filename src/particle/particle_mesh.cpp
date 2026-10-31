@@ -151,7 +151,7 @@ ParticleMesh generateDandelionMesh(int seed) {
 
     // --- 核心�?(�? 低面�? ---
     {
-        int seg = 5; float r = 0.06f;
+        int seg = 3; float r = 0.06f;
         for (int j = 0; j <= seg; j++) {
             for (int i = 0; i <= seg; i++) {
                 float phi = (float)j/seg*PI, theta = (float)i/seg*2*PI;
@@ -171,7 +171,7 @@ ParticleMesh generateDandelionMesh(int seed) {
 
     // --- �?(圆柱, 向下延伸) ---
     {
-        float stemLen=0.35f, stemR=0.012f; int segs=6, sides=5;
+        float stemLen=0.35f, stemR=0.012f; int segs=3, sides=3;
         uint16_t stemBase=(uint16_t)m.vertices.size();
         for(int s=0;s<=segs;s++){
             float ft=(float)s/segs, y=-ft*stemLen;
@@ -193,7 +193,7 @@ ParticleMesh generateDandelionMesh(int seed) {
 
     // --- 种子 (卵形, �?��) ---
     {
-        int seg=5; float sr=0.045f;
+        int seg=3; float sr=0.045f;
         uint16_t seedBase=(uint16_t)m.vertices.size();
         for(int j=0;j<=seg;j++) for(int i=0;i<=seg;i++){
             float phi=(float)j/seg*PI, theta=(float)i/seg*2*PI;
@@ -215,7 +215,7 @@ ParticleMesh generateDandelionMesh(int seed) {
     }
 
     // --- 120根辐射绒�?(Fibonacci球面分布) ---
-    const int NUM_FIL = 120;
+    const int NUM_FIL = 60;
     const float goldenAngle = 2.39996323f; // radians
     for (int i = 0; i < NUM_FIL; i++) {
         float t = (float)(i + 0.5f) / NUM_FIL;

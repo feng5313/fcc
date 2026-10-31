@@ -132,38 +132,136 @@ static ID3D11Buffer* getUpdStage(UINT stride, size_t bytes) {
     s->stride = stride; s->bytes = bytes; s->buf = slotBuf;
     return slotBuf;
 }
-// range UAV缓存 + GPU侧清零: ClearUAV(实测真GPU唯一可靠的partial写原语) —
-// 结构化buffer纯清零站点优先走这里; view按(stride,firstElem,numElem)惰性建。
-struct RangeUavKey { ID3D11Buffer* buf; UINT stride, firstElem, numElem; bool operator<(const RangeUavKey& o) const {
-    if (buf != o.buf) return buf < o.buf;
-    if (stride != o.stride) return stride < o.stride;
-    if (firstElem != o.firstElem) return firstElem < o.firstElem;
-    return numElem < o.numElem; } };
-static std::map<RangeUavKey, ID3D11UnorderedAccessView*> g_rangeUavCache;
-static void clearUavRangeDX(ID3D11Buffer* buf, UINT stride, UINT firstElem, UINT numElem) {
-    if (!buf || !g_dx11.context || !g_dx11.device || stride == 0) return;
-    RangeUavKey k{ buf, stride, firstElem, numElem };
-    auto it = g_rangeUavCache.find(k);
+// (#2540) range-clear CS — counters局部清零的驱动无关原语。
+// 根因: Intel UHD驱动ClearUnorderedAccessViewUint对structured buffer UAV的
+// FirstElement按16B向下对齐(独立探针drv_clearuav_test实测: 清[81..83)落
+// [80..82), 清[83..87)落[80..86)) → defrag帧clear(maxLiveSlot/liveCount)错位
+// → liveCount[82]永不清零每帧累加 → active虚高 → csRange=alive×2暴涨 →
+// dispatch组数暴涨 → UHD620上fps崩至1-2(NVIDIA实测正常)。CS在shader内做
+// 偏移, 单一全量UAV视图(FirstElement=0全驱动语义一致), 免疫view偏移怪癖。
+static const char kCSClearRangeSrc[] =
+    "RWStructuredBuffer<uint> cbuf : register(u0);\n"
+    "cbuffer b0 { uint gFirst; uint gNum; float2 _pad; }\n"
+    "[numthreads(64,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {\n"
+    "    if (id.x < gNum) cbuf[gFirst + id.x] = 0u;\n"
+    "}\n";
+// 全量UAV缓存(FirstElement=0 — #2540: 非零FirstElement在Intel驱动上
+// 16B对齐错位, 唯一全驱动一致的安全视图形态; 偏移由shader常量承载)
+static void updSub(ID3D11Buffer* buf, UINT offBytes, const void* data, size_t bytes);   // 前置声明(定义于下方)
+static std::map<ID3D11Buffer*, ID3D11UnorderedAccessView*> g_fullUavCache;
+static ID3D11UnorderedAccessView* fullUavFor(ID3D11Buffer* buf, UINT stride) {
+    auto it = g_fullUavCache.find(buf);
+    if (it != g_fullUavCache.end()) return it->second;
+    D3D11_BUFFER_DESC bd = {};
+    buf->GetDesc(&bd);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    d.Buffer.FirstElement = 0;
+    d.Buffer.NumElements = stride ? (bd.ByteWidth / stride) : 0;
     ID3D11UnorderedAccessView* uav = nullptr;
-    if (it != g_rangeUavCache.end()) {
-        uav = it->second;
-    } else {
-        D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
-        d.Format = DXGI_FORMAT_UNKNOWN; d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        d.Buffer.FirstElement = firstElem; d.Buffer.NumElements = numElem;
-        if (FAILED(g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav))) {
-            dbgPrint("[particles] clearUavRangeDX: range UAV创建失败\n");
+    if (FAILED(g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav)))
+        return nullptr;
+    g_fullUavCache[buf] = uav;
+    return uav;
+}
+// (#2540) clear-range CS后台编译kick — #2343/kickBgZeroFillCS同构: 无预建点
+// (init线程禁Create*Shader #2217铁律) → 运行期主线程冷缓存被#2228闸门拒 →
+// blob从未落盘=磁盘永远冷 → 每帧重试(磁盘miss+拒绝+CPU回退staging Map
+// 同步UHD620上实测85ms×3次/帧=255ms → fps=2)。后台线程纯D3DCompile落盘
+// (不建对象), 下次调用磁盘HIT主线程自建CS对象。
+static std::atomic<bool> s_clearRangeBgInflight{false};
+static void kickBgClearRangeCS() {
+    bool idle = false;
+    if (!s_clearRangeBgInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([] {
+        dx11ApplyBgCompilePriority();   // bg编译线程降优先级(#11678后续令)
+        ID3DBlob* b = nullptr;
+        if (dx11CompileShaderEx(kCSClearRangeSrc, "CSMain", "cs_5_0", 0, &b) &&
+            b) {
+            b->Release();   // 仅编译+落盘, 产物不持有
+        } else {
+            dbgPrint("[particles] clear-range CS后台编译失败: %s\n",
+                     dx11LastShaderError());
+        }
+        s_clearRangeBgInflight.store(false);
+    }).detach();
+}
+// #2540: clearUavRangeDX — range清零唯一实现(旧ClearUnorderedAccessViewUint
+// 路径在Intel驱动上FirstElement左移1位=计数器清零错位根因, 已整体替换;
+// 见kCSClearRangeSrc头注)。CS未就绪时CPU清零(等价语义)+后台编译自愈。
+static void clearUavRangeDX(ID3D11Buffer* buf, UINT stride, UINT firstElem, UINT numElem) {
+    if (!buf || !g_dx11.context || !g_dx11.device || stride == 0 || numElem == 0)
+        return;
+    static ID3D11ComputeShader* s_cs = nullptr;
+    static ID3D11Buffer* s_cb = nullptr;
+    static ID3D11Device* s_dev = nullptr;   // 设备重建防御: 失配即重置
+    if (s_dev != g_dx11.device) {
+        if (s_cs) { s_cs->Release(); s_cs = nullptr; }
+        if (s_cb) { s_cb->Release(); s_cb = nullptr; }
+        for (auto& kv : g_fullUavCache) kv.second->Release();
+        g_fullUavCache.clear();
+        s_dev = g_dx11.device;
+    }
+    if (!s_cs) {
+        ID3DBlob* blob = nullptr;
+        if (dx11CompileShader(kCSClearRangeSrc, "CSMain", "cs_5_0", &blob) &&
+            blob) {
+            g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                               blob->GetBufferSize(), nullptr,
+                                               &s_cs);
+            blob->Release();
+        }
+        if (!s_cs) {
+            static std::atomic<bool> s_crFailLogged{false};
+            if (!s_crFailLogged.exchange(true))
+                dbgPrint("[particles] clear-range CS未就绪: %s — CPU清零回退\n",
+                         dx11LastShaderError());
+            kickBgClearRangeCS();   // 后台编译落盘, 下次调用磁盘HIT自建(#2343同构)
+            // CPU等价清零(counters为DEFAULT堆, updSub走STAGING补丁路径);
+            // counters≤416B读改写代价微小, 仅CS冷启动首帧
+            D3D11_BUFFER_DESC bd = {};
+            buf->GetDesc(&bd);
+            UINT total = bd.ByteWidth / stride;
+            UINT n = (firstElem < total) ? std::min(numElem, total - firstElem) : 0;
+            if (n) {
+                std::vector<uint32_t> zeros(n, 0);
+                updSub(buf, firstElem * stride, zeros.data(), (size_t)n * stride);
+            }
             return;
         }
-        g_rangeUavCache[k] = uav;
     }
-    static const UINT zeros[4] = {0, 0, 0, 0};
-    if (uav) g_dx11.context->ClearUnorderedAccessViewUint(uav, zeros);
+    if (!s_cb) {
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cbd.ByteWidth = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb))) {
+            s_cs->Release(); s_cs = nullptr;
+            return;
+        }
+    }
+    struct { uint32_t first, num; float pad[2]; } p = {firstElem, numElem, {0.f, 0.f}};
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+        return;
+    memcpy(m.pData, &p, sizeof(p));
+    g_dx11.context->Unmap(s_cb, 0);
+    ID3D11UnorderedAccessView* uav = fullUavFor(buf, stride);
+    if (!uav) return;
+    g_dx11.context->CSSetShader(s_cs, nullptr, 0);
+    g_dx11.context->CSSetConstantBuffers(0, 1, &s_cb);
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    g_dx11.context->Dispatch((numElem + 63) / 64, 1, 1);
+    ID3D11UnorderedAccessView* nullUav = nullptr;
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    g_dx11.context->CSSetShader(nullptr, nullptr, 0);
 }
 static void releaseUpdStages() {   // shutdown时释放(主线程)
     for (auto& x : g_updStage) if (x.buf) { x.buf->Release(); x.buf = nullptr; }
-    for (auto& kv : g_rangeUavCache) if (kv.second) kv.second->Release();
-    g_rangeUavCache.clear();
+    for (auto& kv : g_fullUavCache) kv.second->Release();
+    g_fullUavCache.clear();
 }
 static void updSub(ID3D11Buffer* buf, UINT offBytes, const void* data, size_t bytes) {
     if (!buf || !g_dx11.context || bytes == 0) return;
@@ -719,10 +817,10 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->freeList.srv = createStructSrv(gpu_->freeList.buf, 4);
     }
     // ---- 创建计数器(uint[506]) ----
-    // [0]=freeCount, [1]=aliveCount, [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
+    // [0]=freeCount, [1]=aliveCount(累计死亡), [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
     // [70]=fwRing, [71..80]=fwKindAlive[10], [81]=maxLiveSlot, [82]=liveCount
     // [83..86]=bio统计, [87]=schoolDisband, [88..501]=头鱼槽: 物种×9空间zone
-    // (#2100多群), [502..505]留余量.
+    // (#2100多群), [502]=freeCursor(#2540头弹游标), [503..505]留余量.
     // emitterAlive 64槽与发射器缓冲容量同步(否则动态类型36变体分组
     // 发射器 em≥32 越界写踩 fwSfx/fwRing = 配额门控失效超发)。
     {
@@ -2357,14 +2455,14 @@ void ParticleSystem::uploadEmitterData() {
             !isPrecip)
             emitThisFrame = std::max(emitThisFrame, effMaxP);
         g.emitParams[0] = (float)emitThisFrame;
-        // (#2354诊断) 发射参数链每秒一采样
+        // (#2540诊断) 发射参数链每2s一采样(原180帧阈值在低帧率机上=分钟级, 失去诊断价值)
         {
-            static int s_emDiag = 0;
-            if (++s_emDiag >= 180) {
-                s_emDiag = 0;
-                dbgPrint("[emDiag] em=%d type=%d rate=%.1f dt=%.4f boost=%.2f emitThis=%d emMax=%d dead=%d\n",
+            static double s_emDiagT = -10.0;
+            if (env_.time - s_emDiagT >= 2.0) {
+                s_emDiagT = env_.time;
+                dbgPrint("[emDiag] em=%d type=%d rate=%.1f dt=%.4f boost=%.2f emitThis=%d emMax=%d effMaxP=%d dead=%d\n",
                          ei, em.type, em.emitRate, emitDt, typeBoost, emitThisFrame,
-                         effMaxP, (int)dead);
+                         em.maxParticles, effMaxP, (int)dead);
             }
         }
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
@@ -2585,8 +2683,10 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
     const uint8_t* base = (const uint8_t*)m.pData;
     const uint32_t* cnt = (const uint32_t*)(base + 32);   // counters[0..87]
     // (#2354诊断) freeList余量/真活数/发射器0活数
+    // #2540修正: gpuAlive改读[82]liveCount(defrag真活数) — 旧读[1]aliveCount
+    // =累计死亡数(d3死亡时+1), 诊断误导出"粒子永生泄漏"假象
     lastGpuFreeCount_ = (int)cnt[0];
-    lastGpuAliveCount_ = (int)cnt[1];
+    lastGpuAliveCount_ = (cnt[82] <= (uint32_t)maxParticles_) ? (int)cnt[82] : 0;
     lastGpuEmAlive0_ = (int)cnt[2];
     // R1: 窗口安全下限+真活数 (快照帧defrag产出+该帧emit新分配atomicMax)
     fwMaxLiveSlot_ = cnt[81];
@@ -2674,6 +2774,10 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
 // 帧首轮询: 已完成槽即时消费, 未完成零阻塞沿用旧快照
 void ParticleSystem::pollAsyncReadbacks() {
     if (!gpu_ || !g_dx11.context) return;
+    // (#2540诊断) FCC_PQ=1全关异步回读链 / FCC_PQ_POLL=1只关轮询
+    static const bool s_pqOff = [] { const char* e = getenv("FCC_PQ"); return e && e[0] == '1'; }();
+    static const bool s_pqPollOff = [] { const char* e = getenv("FCC_PQ_POLL"); return e && e[0] == '1'; }();
+    if (s_pqOff || s_pqPollOff) return;
     for (int i = 0; i < 3; i++) {
         auto& slot = gpu_->asyncRb[i];
         if (!slot.pending) continue;
@@ -2687,6 +2791,11 @@ void ParticleSystem::pollAsyncReadbacks() {
 // 帧末提交: 快照Copy×4 + fwSfx清零 + End标记 (全异步零阻塞)
 void ParticleSystem::submitAsyncReadbacks() {
     if (!gpu_ || !g_dx11.context) return;
+    // (#2540诊断) 分层开关: FCC_PQ=1全关 / FCC_PQ_COPY=1只关Copy / FCC_PQ_EVENT=1只关EVENT标记
+    static const bool s_pqOff = [] { const char* e = getenv("FCC_PQ"); return e && e[0] == '1'; }();
+    static const bool s_pqCopyOff = [] { const char* e = getenv("FCC_PQ_COPY"); return e && e[0] == '1'; }();
+    static const bool s_pqEventOff = [] { const char* e = getenv("FCC_PQ_EVENT"); return e && e[0] == '1'; }();
+    if (s_pqOff) return;
     auto* ctx = g_dx11.context;
     auto& slot = gpu_->asyncRb[gpu_->rbHead];
     if (slot.pending) {
@@ -2707,15 +2816,19 @@ void ParticleSystem::submitAsyncReadbacks() {
         bx.top = 0; bx.bottom = 1; bx.front = 0; bx.back = 1;
         ctx->CopySubresourceRegion(slot.staging, 0, dstOff, 0, 0, src, 0, &bx);
     };
-    copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
-    copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
-    copyRange(gpu_->aliveCounter.buf, 0, 384, 20);   // 5分类活数(mesh/bb/hail/fish/flake #2527)
-    copyRange(gpu_->waterEvents.buf, 0, 404, 1296);  // 头16B+64事件+64kind(#2530)
+    if (!s_pqCopyOff) {
+        copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
+        copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
+        copyRange(gpu_->aliveCounter.buf, 0, 384, 20);   // 5分类活数(mesh/bb/hail/fish/flake #2527)
+        copyRange(gpu_->waterEvents.buf, 0, 404, 1296);  // 头16B+64事件+64kind(#2530)
+    }
     // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
     // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)
     clearUavRangeDX(gpu_->counters.buf, 4, 66, 4);
-    ctx->End(slot.query);
-    slot.pending = true;
+    if (!s_pqEventOff) {
+        ctx->End(slot.query);
+        slot.pending = true;
+    }
     gpu_->rbHead = (gpu_->rbHead + 1) % 3;
 }
 
@@ -2820,7 +2933,9 @@ void ParticleSystem::update(float dt) {
     // VS life<=0 cull兜底); fwMaxLiveSlot_/窗口下限仅在新鲜帧更新, 无
     // 陈旧缩窗风险。首个update帧只发标记跳过1帧(覆盖init风暴)。
     // DONOTFLUSH: 轮询不隐式Flush(等价GL fence轮询不冲命令流)。
-    if (gpu_->frameQuery) {
+    // (#2540诊断) FCC_PQ_FQ=1跳过frameQuery的End+轮询(整个门控块旁路)
+    static const bool s_pqFqOff = [] { const char* e = getenv("FCC_PQ_FQ"); return e && e[0] == '1'; }();
+    if (gpu_->frameQuery && !s_pqFqOff) {
         bool firstMark = !gpu_->frameQueryPending;
         bool backlogged = false;
         if (gpu_->frameQueryPending) {
@@ -2929,6 +3044,7 @@ void ParticleSystem::update(float dt) {
         // 先于defrag dispatch, 与原CPU写同序同语义)
         clearUavRangeDX(gpu_->counters.buf, 4, 0, 1);    // freeCount
         clearUavRangeDX(gpu_->counters.buf, 4, 81, 2);   // maxLiveSlot/liveCount
+        clearUavRangeDX(gpu_->counters.buf, 4, 502, 1);  // freeCursor(#2540头弹游标归零)
         dxb::DefragParams dp = {};
         dp.uDefragRange = csRangeFloor_;
         // 预算: 真活数×3+2048 (下限4096, 上限窗口) — 分配聚集低索引 → 窗口可回落;
@@ -3154,14 +3270,17 @@ void ParticleSystem::update(float dt) {
     }
     if (csRange > maxParticles_) csRange = maxParticles_;
     // 快升慢降: 缩窗需连续K帧确认(K=3+异步滞后2帧=5帧≈83ms)
-    // (#2354) GPU积压期(probePending_>8=快照滞后超设计值数倍)禁缩窗:
-    // 积压期stats活数是数百帧前的陈旧值, 按它缩窗必切窗外活粒子(闪烁)
+    // (#2540) 积压期(probePending_>8)禁缩窗逻辑移除: 旧尾弹分配无聚集
+    // 保证, 陈旧快照缩窗有切窗外活粒子风险; 头弹改造后新分配恒聚集
+    // 低索引(活槽max≤fwMaxLiveSlot_快照+64恒安全, 陈旧快照只高不低),
+    // 且积压禁缩曾形成死锁(窗口大→GPU忙→禁缩窗→窗口大), xin实测窗口
+    // 钉1662+不回落。5帧确认期足以吸收2-3帧快照滞后。
     if (csRange >= csRangeFloor_) {
         csRangeFloor_ = csRange;
         csRangeShrinkHold_ = 5;
-    } else if (csRangeShrinkHold_ > 0 || probePending_ > 8) {
-        if (csRangeShrinkHold_ > 0) csRangeShrinkHold_--;
-        csRange = csRangeFloor_;    // 观测期/积压期保持现窗(快照不可信)
+    } else if (csRangeShrinkHold_ > 0) {
+        csRangeShrinkHold_--;
+        csRange = csRangeFloor_;    // 观测期保持现窗(快照不可信)
     } else {
         csRangeFloor_ = csRange;    // 确认缩窗
         csRangeShrinkHold_ = 5;
@@ -3621,7 +3740,10 @@ void ParticleSystem::update(float dt) {
         clearUavRangeDX(gpu_->counters.buf, 4, 83, 4);
     // #9888 水面事件: 帧首清零count(物理CS原子append, 本帧末回读) —
     // GPU侧ClearUAV整buffer(count+全部事件槽; CPU部分box实测真GPU驱动上蒸发)
-    if (gpu_->waterEvents.uav) {
+    // (#2540诊断) FCC_PQ_WE=1跳过ClearUAV — 验证Intel驱动ClearUAV立即生效
+    // 语义是否插入全队列同步点(upd-slow ~500ms头号嫌疑)
+    static const bool s_pqWeOff = [] { const char* e = getenv("FCC_PQ_WE"); return e && e[0] == '1'; }();
+    if (gpu_->waterEvents.uav && !s_pqWeOff) {
         const UINT weZero[4] = {0, 0, 0, 0};
         ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
     }
@@ -3790,15 +3912,16 @@ void ParticleSystem::update(float dt) {
         ctx->Dispatch(emitGroups, 1, 1);
         clearCsUavs(0, 8);
         clearCsSrvs(dxb::kTAtlas, 16);
-        // (#2354诊断) emit dispatch后GPU侧状态每秒一采样
+        // (#2540诊断) emit dispatch后GPU侧状态每2s一采样 + counters核心字段
+        // (csRangeFloor/maxP/liveCount核对 — 弱GPU驱动ClearUAV不落地会致计数虚高)
         {
-            static int s_emitDiag = 0;
-            if (++s_emitDiag >= 180) {
-                s_emitDiag = 0;
-                dbgPrint("[emitDiag] totalEmit=%d groups=%d csEmit=%d gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d\n",
+            static double s_emitDiagT = -10.0;
+            if (env_.time - s_emitDiagT >= 2.0) {
+                s_emitDiagT = env_.time;
+                dbgPrint("[emitDiag] totalEmit=%d groups=%d csEmit=%d gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d rangeFloor=%d maxP=%d\n",
                          totalEmit, emitGroups, gpu_->csEmit ? 1 : 0,
                          lastGpuFreeCount_, lastGpuAliveCount_, lastGpuEmAlive0_,
-                         csRange, stats_.activeParticles);
+                         csRange, stats_.activeParticles, csRangeFloor_, maxParticles_);
             }
         }
     }

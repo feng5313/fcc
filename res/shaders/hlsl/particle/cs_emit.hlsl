@@ -104,10 +104,14 @@ RWStructuredBuffer<uint> slotEpoch : register(u4);       // SlotEpochs(GL bindin
 struct EmitCounters {
     uint freeCount; uint aliveCount; uint emitterAlive[64]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10];
-    uint maxLiveSlot; // [81] 本帧新分配槽索引atomicMax — 窗口回落安全下限
-                      // (与cs_defrag同槽; defrag帧首记活/待回收, emit帧末记新分配)
-                      // emitterAlive为64(kMaxParticleTypes) — 少于64时发射器
-                      // em≥32越界写踩fwSfx/fwRing=配额门控失效超发。
+    uint maxLiveSlot;   // [81] 本帧新分配槽索引atomicMax — 窗口回落安全下限
+                        // (与cs_defrag同槽; defrag帧首记活/待回收, emit帧末记新分配)
+    uint liveCount;     // [82] 真活数(cs_defrag产出, 本CS不读写)
+    uint bioStats[5];   // [83..87] bio统计/解散截止(物理CS维护, 占位对齐)
+    uint leadFish[414]; // [88..501] 头鱼槽(占位对齐)
+    uint freeCursor;    // [502] #2540头弹消费游标 — defrag升序入栈+头弹=低索引
+                        // 优先复用→分配聚集低位→窗口回落; pop时++, >=freeCount=弹尽;
+                        // freeCount不再被pop递减(纯入栈计数), CPU帧首清零
 };
 RWStructuredBuffer<EmitCounters> counters : register(u2);   // Counters(GL binding=2)
 struct EmitterGPU {
@@ -340,15 +344,15 @@ float fishSpawnZBand(float zIn, float ceB, float seB){
 bool fwAllocChild(out uint ti){
     uint span = max(uint(uPhysRange), 512u);
     for(int t=0;t<8;t++){
-        uint pf;
-        InterlockedAdd(counters[0].freeCount, 0xFFFFFFFFu, pf);
-        if(pf==0u||pf>uMaxParticles){InterlockedAdd(counters[0].freeCount,1u);break;}
-        uint cand=freeIndices[pf-1u];
+        uint pc;   // #2540头弹: cursor++从头取(低索引优先→窗口回落)
+        InterlockedAdd(counters[0].freeCursor, 1u, pc);
+        if(pc >= counters[0].freeCount) break;
+        uint cand=freeIndices[pc];
         if(cand<span&&particles[cand].velLife.w<=0.0){
             InterlockedMax(counters[0].maxLiveSlot,cand); // 记录分配索引(窗口回落下限)
             ti=cand;return true;
         }
-        // 陈旧条目丢弃, 不 restore
+        // 陈旧条目丢弃(cursor已前进, 该条目作废)
     }
     uint base;
     InterlockedAdd(counters[0].fwRing, 1u, base);
@@ -395,18 +399,16 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     }
     uint pi=0xFFFFFFFFu;
     // 主粒子也限制在物理CS窗口内 (与fwAllocChild同一不变量: 活粒子索引恒<窗口)
-    // freeList 逆序初始化 → 窗口内死槽天然被优先弹出, 仅陈旧高索引条目被跳过
+    // #2540头弹: cursor从头取 — defrag升序入栈(低索引在前), 头弹=低索引优先
+    // 复用 → 分配聚集低位 → maxLiveSlot随消亡自然回落 → 物理扫描窗口缩小
     uint spanE = max(uint(uPhysRange), 512u);
     for(int t=0;t<8;t++){
-        uint prevFree;
-        InterlockedAdd(counters[0].freeCount,0xFFFFFFFFu,prevFree);
-        if(prevFree==0u||prevFree>uMaxParticles){
-            InterlockedAdd(counters[0].freeCount,1u);
-            break;
-        }
-        uint cand=freeIndices[prevFree-1u];
+        uint pc;
+        InterlockedAdd(counters[0].freeCursor, 1u, pc);
+        if(pc >= counters[0].freeCount) break;
+        uint cand=freeIndices[pc];
         if(cand<spanE && particles[cand].velLife.w<=0.0){ pi=cand; break; }
-        // 陈旧活槽: 丢弃不清 count, 继续找下一个
+        // 陈旧活槽: 跳过(cursor已前进, 条目作废)
     }
     if(pi>=uMaxParticles){
         if(emMax>0u)InterlockedAdd(counters[0].emitterAlive[em],0xFFFFFFFFu);
