@@ -161,6 +161,10 @@ struct RippleStats {
 RippleStats getRippleStats();
 bool renderSuppressed();
 
+/// (#2532) 非交互波(环境+声场)池占用 — VM环境波直供并发门;
+/// 与 getRippleStats().pool.envN 同源但不复位窗口计数(可每帧调用)
+int envPoolCount();
+
 void shutdown();
 
 } // namespace dx11ripples

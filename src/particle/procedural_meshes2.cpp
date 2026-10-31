@@ -274,6 +274,7 @@ static void filamentEllipsoid(ParticleMesh& m, const float anchor[3],
     bzp[2] += (hash01(poff, 7.4f) - 0.5f) * 0.14f * L;
     // 16点采样: Bezier主干 + 三维螺旋卷曲(真实鹅绒丝=弹簧状, 弧长=端距2~3倍
     // →视觉密度倍增+卷曲丝彼此交叠粘连=密实绒团而非分离直线刺)
+    // (#2540弱GPU减面: 采样16→10 — UHD620上mesh VS调用次数主导GPU帧时长)
     float phase = hash01(poff, 4.4f) * 6.2832f;
     float turns = 2.0f + 0.9f * hash01(poff, 12.3f);  // 螺旋圈数2.0~2.9
     float amp0 = 0.085f * (0.8f + 0.4f * hash01(poff, 13.5f));  // 卷曲振幅
@@ -286,8 +287,8 @@ static void filamentEllipsoid(ParticleMesh& m, const float anchor[3],
     if (e2l < 1e-6f) { e2x = 0; e2y = 0; e2z = 1; e2l = 1; }
     e2x /= e2l; e2y /= e2l; e2z /= e2l;
     float pts[16][3], hwN[16];
-    for (int i = 0; i < 16; i++) {
-        float s = (float)i / 15.0f;
+    for (int i = 0; i < 10; i++) {
+        float s = (float)i / 9.0f;
         float omt = 1.0f - s;
         float b0 = omt*omt*omt, b1 = 3.0f*omt*omt*s, b2 = 3.0f*omt*s*s, b3 = s*s*s;
         pts[i][0] = b0*bxp[0] + b1*bxp[1] + b2*bxp[2] + b3*bxp[3];
@@ -310,11 +311,12 @@ static void filamentEllipsoid(ParticleMesh& m, const float anchor[3],
     // R11: 条带横向采样绒毛带纹理(v0=v1=0.08恒轴行, b边+0.21→毛尖0.29)
     // 一根条带渲染成一撮横向绒毛=蒲公英同款密实机制; 参数v0/vSpan不再使用
     (void)v0; (void)vSpan;
-    stripPathN(m, pts, 16, hwN, 0.02f, 0.08f, 1.0f, 0.08f, refd, 0.21f);
+    stripPathN(m, pts, 10, hwN, 0.02f, 0.08f, 1.0f, 0.08f, refd, 0.21f);
     // 二级绒枝(密实感灵魂, R8全概率5处+加长): 主丝沿途分出卷曲短枝
-    for (int b = 0; b < 5; b++) {
+    // (#2540弱GPU减面: 5→2)
+    for (int b = 0; b < 2; b++) {
         int bi = 3 + b * 3;                         // s≈0.2~0.8 均布
-        if (bi > 13) bi = 13;
+        if (bi > 9) bi = 9;
         float base[3] = { pts[bi][0], pts[bi][1], pts[bi][2] };
         float tn[3] = { pts[bi+1][0]-pts[bi-1][0], pts[bi+1][1]-pts[bi-1][1],
                         pts[bi+1][2]-pts[bi-1][2] };
@@ -402,7 +404,7 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             float t = (float)i / (AXN - 1);
             path[i] = { 0.05f*t*t + 0.04f*sinf(t*3.1f), t * 0.55f, 0.05f*sinf(3.1f*t + 1.0f) };
         }
-        const int NF = 210;
+        const int NF = 90;   // #2540弱GPU减面: 210→90 (变体maxDraw降≈2.5x)
         const float hwF[4] = { 0.0075f, 0.0062f, 0.0045f, 0.0015f };
         // R13: 核心椭球彻底删除(R10-R12教训: 光滑面片球=塑料感/吞绒丝/灰斑,
         // 绒球密实白=绒丝自身交叠+毛带纹理+FS绒行提亮, R11真机已验证)
@@ -427,7 +429,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
             path[i] = { 0.045f*t*t, t * 1.02f, -0.03f*sinf(PI*t) };
         }
         // 致密羽枝: 34/侧, 密排重叠→实心羽片(参考图平行羽枝带)
-        const int per = 34;
+        // (#2540弱GPU减面: 34→14/侧)
+        const int per = 14;
         const float hwV[4] = { 0.014f, 0.013f, 0.011f, 0.004f };
         for (int i = 0; i < per; i++) {
             float t = lerpf_(0.30f, 0.985f, (float)(i + 0.5f) / per);
@@ -448,7 +451,8 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
         }
         // 根部绒球(#2439R7 风主: 鹅绒级长且杂乱且呈绒球状) — Fibonacci均匀
         // 绒丝从根部辐射贴壳; 上半羽片(vaneBarb)保持22:00原样
-        const int ND = 64;
+        // (#2540弱GPU减面: 64→24)
+        const int ND = 24;
         const float hwF[4] = { 0.0062f, 0.0052f, 0.0038f, 0.0013f };
         for (int i = 0; i < ND; i++) {
             float t = 0.02f + 0.12f * hash01((float)i * 0.63f, 4.4f);
@@ -480,7 +484,7 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
         //    椭球(0,0.37,0) r=(0.27,0.32,0.27)=半宽±21%全长宽大蓬松云团; 喷泉弧+
         //    螺旋卷曲+二级绒枝+毛带纹理行=云状绒毛(绒毛状!风主#11708)
         {
-            const int NC = 110;
+            const int NC = 48;   // (#2540弱GPU减面: 110→48)
             const float hwA[4] = { 0.0075f, 0.0062f, 0.0045f, 0.0015f };
             for (int i = 0; i < NC; i++) {
                 float t = 0.06f + 0.40f * hash01((float)i * 0.71f, 5.5f);
@@ -498,9 +502,9 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
                       float phiA, phiB; float zYawAmp; float len0, len1; float v0, v1; };
         const float hwW[4] = { 0.0070f, 0.0058f, 0.0042f, 0.0016f };   // 金交织缕细丝
         const float hwV[4] = { 0.0090f, 0.0080f, 0.0060f, 0.0020f };   // 金羽片枝
-        const Zone zones[2] = {
-            {0.34f, 0.54f, 13, hwW, 42.0f, 30.0f, 0.25f, 0.34f, 0.20f, 0.46f, 0.52f},
-            {0.50f, 1.00f, 20, hwV, 38.0f, 15.0f, 0.00f, 0.34f, 0.026f, 0.50f, 0.92f},
+        const Zone zones[2] = {   // (#2540弱GPU减面: rows 13→7, 20→10)
+            {0.34f, 0.54f, 7, hwW, 42.0f, 30.0f, 0.25f, 0.34f, 0.20f, 0.46f, 0.52f},
+            {0.50f, 1.00f, 10, hwV, 38.0f, 15.0f, 0.00f, 0.34f, 0.026f, 0.50f, 0.92f},
         };
         for (int z = 0; z < 2; z++) {
             const Zone& zn = zones[z];
@@ -526,7 +530,7 @@ ParticleMesh generateFeatherMesh(int kind, int seed) {
         }
 
         // 基部Fibonacci绒团=圆绒底(参考图根端圆绒团+小柄)
-        const int ND = 44;
+        const int ND = 18;   // (#2540弱GPU减面: 44→18)
         const float hwF[4] = { 0.0058f, 0.0048f, 0.0034f, 0.0012f };
         for (int i = 0; i < ND; i++) {
             float t = 0.02f + 0.12f * hash01((float)i * 0.71f, 5.5f);

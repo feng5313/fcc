@@ -30,6 +30,15 @@ struct DX11Ctx {
     IDCompositionVisual*    dcompVisual = nullptr;
     int                     width = 0;
     int                     height = 0;
+    // #2540 内容区域(#2540 DWM合成∝swapchain尺寸): swapchain/backbuffer 只
+    // 覆盖屏幕逻辑坐标系中的实际内容矩形(图片显示rect+边距), DComp visual
+    // 用 offset 定位; sceneTex 恒=屏幕全尺寸(渲染管线零改动),
+    // dx11CompositeScene 按内容区域子矩形拷贝 sceneTex→backbuffer。
+    // UPLW/HWND 兼容路径不启用(恒 0=全屏)。
+    int                     contentX = 0;
+    int                     contentY = 0;
+    int                     contentW = 0;   // 0=未启用(全屏)
+    int                     contentH = 0;
     // VM/Basic Render Driver(如Hyper-V视频)下 DComp 内容不上屏 →
     // 改用 CreateSwapChainForHwnd 不透明路径（DWM 重定向表面，兼容性最高）
     bool                    hwndSwapChain = false;
@@ -106,14 +115,13 @@ uint64_t dx11AdapterDedicatedVram();
 /// 窗口创建前可用; 仿 dx11HasNvidiaAdapter 模式, 含混合GPU场景)。
 bool dx11HasIntelAdapter();
 
-/// (#2354风主20:40令插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径判定 —
-/// WARP恒走(readback+UPLW, 1.33.32流畅基准); Intel真GPU默认启用(无NVIDIA时):
-/// iGPU共享内存readback近零成本 + UPLW无swapchain/DWM帧队列=拖动跟手
-/// (win10 WARP 15fps拖动流畅实测, vs xin DComp多帧管线延迟即使高fps也滞后
-/// 鼠标; 风主令: 禁DComp/present呈现队列, 只使用最新帧)。env FCC_INTEL_UPLW=0
-/// 诊断逃生门回退DComp。Intel UPLW下特效保留(fastRenderMode不触发, 与WARP
-/// 特效禁不同); FS全屏粒子DComp层此模式不可用(安全降级)。窗口创建前可用
-/// (env+枚举判定, NVIDIA机直通零变化)。结果进程内缓存。
+/// (#2354插线; #2428/#11424默认化→#2540改判) UPLW立即呈现路径判定 —
+/// WARP恒走(readback+UPLW, 1.33.32流畅基准); Intel真GPU: #2540起默认DComp
+/// (UPLW的ULW ~30ms/帧win32k主线程硬墙+CPU回读→粒子重载21fps, 无法达标
+/// 50fps需求; DComp+内容区域+pmode2实测稳态45-58fps; 拖动跟手由#2354
+/// 拖动期latency=1+首帧RESTART兜底) — env FCC_INTEL_UPLW=1逃生门强制回
+/// UPLW(旧偏好/诊断)。窗口创建前可用(env+枚举判定, NVIDIA机直通零变化)。
+/// 结果进程内缓存。
 bool dx11UplwActive();
 
 /// (#2354) 慢GPU迟滞锁存判定 — 全部自适应降档消费者(skyLo合成分率/march
@@ -192,6 +200,19 @@ bool dx11RenderAdapterMonitorOrigin(LONG* x, LONG* y);
 
 /// 初始化 D3D11 设备 + 合成交换链 + DirectComposition（透明窗口）
 bool dx11Init(HWND hwnd, int w, int h);
+
+/// #2540 内容区域交换链 — swapchain/backbuffer 缩到屏幕逻辑坐标系中的
+/// 实际内容矩形(图片+边距), DComp visual offset 定位, sceneTex 恒全屏
+/// (渲染管线零改动, composite 按子矩形拷贝)。弱 GPU 上 DWM 合成量
+/// ∝ swapchain 尺寸(实测 4K→2024x1184: pres 24-28→4-9ms, fps 24→65-79)。
+/// 安全域: 仅真 GPU + DComp 合成路径生效(UPLW/HWND 兼容/fast 模式恒全屏)。
+/// x/y 自动 clamp 到屏幕内, w/h 对齐 4px; 与当前一致时零开销跳过。
+void dx11ResizeContent(int x, int y, int w, int h);
+
+/// #2540 ImGui 绘制坐标系 → swapchain 内容区域平移量(像素)。
+/// 绘制 viewport 与鼠标坐标共用(io.DisplaySize 恒屏幕系, 仅平移)。
+/// 未启用时返回 (0,0)。
+void dx11ContentOrigin(float* ox, float* oy);
 
 /// 后台异步创建D3D11设备（不依赖窗口，可与窗口创建并行）
 void dx11CreateDeviceAsync();

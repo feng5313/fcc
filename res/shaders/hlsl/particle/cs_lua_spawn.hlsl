@@ -55,7 +55,11 @@ RWStructuredBuffer<uint> freeIndices : register(u1);   // FreeList(GL binding=1)
 struct LuaSpawnCounters {   // Counters(GL binding=2) 布局对齐主Counters
     uint freeCount; uint aliveCount; uint emitterAlive[64]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10];
-    uint maxLiveSlot; // [81] 分配索引atomicMax(窗口回落安全下限)
+    uint maxLiveSlot;   // [81] 分配索引atomicMax(窗口回落安全下限)
+    uint liveCount;     // [82] (cs_defrag产出, 占位)
+    uint bioStats[5];   // [83..87] (占位对齐)
+    uint leadFish[414]; // [88..501] 头鱼槽(占位对齐)
+    uint freeCursor;    // [502] #2540头弹消费游标(与cs_emit同协议)
 };
 RWStructuredBuffer<LuaSpawnCounters> counters : register(u2);
 struct LuaSpawnItem { float4 posSize; float4 velLife; float4 misc; float4 flags; float4 fx; };
@@ -84,15 +88,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // atomicMax自动扩窗(下帧物理/bio生效)。
     uint pi = 0xFFFFFFFFu;
     for (int t = 0; t < 8; t++) {
-        uint prevFree;
-        InterlockedAdd(counters[0].freeCount, 0xFFFFFFFFu, prevFree);
-        if (prevFree == 0u || prevFree > uint(uMaxParticles)) {
-            InterlockedAdd(counters[0].freeCount, 1u);
-            break;
-        }
-        uint cand = freeIndices[prevFree - 1u];
+        uint pc;   // #2540头弹: cursor++从头取(低索引优先→窗口回落)
+        InterlockedAdd(counters[0].freeCursor, 1u, pc);
+        if (pc >= counters[0].freeCount) break;
+        uint cand = freeIndices[pc];
         if (particles[cand].velLife.w <= 0.0) { pi = cand; break; }
-        // 陈旧活槽: 丢弃继续
+        // 陈旧活槽: 丢弃继续(cursor已前进, 条目作废)
     }
     if (pi >= uint(uMaxParticles)) return;
     InterlockedMax(counters[0].maxLiveSlot, pi);

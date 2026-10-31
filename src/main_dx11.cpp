@@ -6206,6 +6206,89 @@ int main(int argc, char** argv) {
                 // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
                 // 渲染时无需用面板数据覆盖rp — emitter即真值
 
+                // (#2532) VM快速渲染旁路(BRD/WARP+Auto档): kickParticleInitAsync 被
+                // dx11FastRenderModeEffective 门早退 → 粒子系统永不存在(pumpDiag铁证
+                // async=0 initDone=0) → type15环境涟漪环发射器缺席 → 除鼠标轨迹外
+                // 高度场零波源 = 安装器UI水面死寂(真机常驻1个椭圆环循环换位)。
+                // 此处从当前图独立"ripple"节(sidecar)构建rp — 鼠标波获得图片真实
+                // vfx参数(透视=椭圆环, 旧默认perspective=0+dropRadiusPx=20=大正圆即
+                // "完全的圆形且过于巨大"残因), 并按发射器节奏向高度场直供环境波。
+                // 真机(FL>=11_0非BRD)恒false; VM授权档(低/中/高)粒子照常init →
+                // hasRippleEmitter=true 同样不进 — 零真机行为变化。
+                if (!hasRippleEmitter && rippleMaskOn && !weather::params().oceanEnabled &&
+                    dx11FastRenderModeEffective()) {
+                    particles::ParticleSettings ambSet;
+                    bool hasAmbSet = false;
+                    {
+                        std::lock_guard<std::recursive_mutex> ambLk(g_imgPartMtx);
+                        auto ambIt = g_overlay.imageRipple.find(g_overlay.currentImage);
+                        if (ambIt != g_overlay.imageRipple.end()) {
+                            ambSet = ambIt->second;
+                            hasAmbSet = true;
+                        }
+                    }
+                    // 无"ripple"节回退默认值域(与 defaultRippleSettings 等价:
+                    // vfx 0.30/0.50/0.30 D=0.6 E=0.8 F=0.6 rate=12 life=1.15)
+                    auto ambApplyVfx = [&rp](float vA, float vB, float vC, float vD,
+                                             float vE, float vF) {
+                        // 与上方发射器扫描逐式同源(L6163-6202)
+                        rp.dropRadiusPx = 6.8f * vA;
+                        rp.perturbance = 0.03f * (vB / 0.50f);
+                        rp.strengthScale = vC / 0.30f;
+                        float distScale = std::clamp(vA, 0.0f, 1.0f);
+                        rp.perturbance *= distScale;
+                        rp.strengthScale *= distScale;
+                        float x = std::clamp(vD, 0.0f, 1.5f);
+                        if (x <= 0.60f) {
+                            rp.damp = 1.0f + (0.995f - 1.0f) * (x / 0.60f);
+                        } else {
+                            rp.damp = 0.995f + (0.92f - 0.995f) * ((x - 0.60f) / 0.90f);
+                        }
+                        if (rp.perspective < vE) rp.perspective = vE;
+                        if (vF > 0.01f) rp.waveSpeed = vF * 2.5f;
+                    };
+                    if (hasAmbSet) {
+                        ambApplyVfx(ambSet.vfxA, ambSet.vfxB, ambSet.vfxC, ambSet.vfxD,
+                                    ambSet.vfxE, ambSet.vfxF);
+                    } else {
+                        ambApplyVfx(0.30f, 0.50f, 0.30f, 0.60f, 0.80f, 0.60f);
+                    }
+                    if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+                    if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+                    if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+                    if (rp.damp < 0.90f) rp.damp = 0.90f;
+                    if (rp.damp > 1.0f) rp.damp = 1.0f;
+                    // 环境波直供: 节奏=精灵环寿命(真机 type15 max=1 语义: 一环 fade
+                    // 后下一环新位置), 并发≤4门(envPoolCount, 环寿命4.4s/间隔1.15s
+                    // 稳态3-4环=一环醒目+余波淡出); 强度/半径=雹波镜像click
+                    // (#2527风主令标定 rad=baseRad×2, str=0.14×baseStr) — 落点
+                    // mask内随机(injectRandomDrops), 低档波池/准入链原样生效
+                    if (rp.dropRadiusPx >= 0.05f && rp.strengthScale >= 1e-4f) {
+                        const float ambRate =
+                            hasAmbSet ? (std::max)(ambSet.paramEmitRate, 0.0f) : 12.0f;
+                        const float ambLife =
+                            hasAmbSet ? (std::max)(ambSet.paramLife, 0.25f) : 1.15f;
+                        // 有效节奏: 一环 per max(寿命, 1/rate)
+                        const float ambHz = 1.0f / (std::max)(ambLife, 1.0f / (std::max)(ambRate, 0.01f));
+                        static double s_ambLastT = -1.0;
+                        static double s_ambAccum = 0.0;
+                        const double ambNow = platformGetTime();
+                        double ambDt =
+                            (s_ambLastT > 0.0) ? (ambNow - s_ambLastT) : 0.0;
+                        s_ambLastT = ambNow;
+                        if (ambDt < 0.0) ambDt = 0.0;
+                        if (ambDt > 0.25) ambDt = 0.25;
+                        s_ambAccum += (double)ambHz * ambDt;
+                        if (s_ambAccum >= 1.0 && dx11ripples::envPoolCount() < 4) {
+                            s_ambAccum = 0.0;
+                            dx11ripples::injectRandomDrops(
+                                1, rp.dropRadiusPx * 2.0f, 0.14f * rp.strengthScale,
+                                fxcurvemask::Slot::Ripple, false);
+                        }
+                        if (s_ambAccum > 4.0f) s_ambAccum = 4.0f;  // 长休眠后不补发
+                    }
+                }
+
                 if (rp.perspective < 0.0f) rp.perspective = 0.0f;
                 if (rp.perspective > 1.0f) rp.perspective = 1.0f;
                 // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
@@ -7852,6 +7935,104 @@ int main(int argc, char** argv) {
             // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
             // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
             // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
+            // #2540 内容区域交换链管理 — 稳定看图期 swapchain 缩到图片+边距
+            // (弱GPU DWM 合成量∝swapchain尺寸, 实测 4K→2024x1184:
+            // pres 24-28→4-9ms, fps 24→65-79); 图片运动/缩放/切换期扩全屏
+            // (ResizeBuffers 频率=运动起止各一次), 静止 500ms 缩回。粒子在场
+            // (主窗口发射器)时余量加大(发射盒外风吹漂移域)。
+            {
+                extern void dx11ResizeContent(int, int, int, int);
+                static int s_lastIX = -1, s_lastIY = -1, s_lastIW = -1, s_lastIH = -1;
+                static double s_stableT = -10.0;
+                static bool s_atFull = true;   // 启动=全屏(contentW=0 未启用语义)
+                bool valid = g_viewer.dimsLoaded && g_viewer.baseW > 0.0f &&
+                             !g_viewer.imageHidden;
+                if (valid) {
+                    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+                    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+                    float hw = g_viewer.baseW * g_viewer.scale * 0.5f;
+                    float hh = g_viewer.baseH * g_viewer.scale * 0.5f;
+                    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+                    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+                    float bw = hw * c + hh * s, bh = hw * s + hh * c;
+                    int ix = (int)(cx - bw), iy = (int)(cy - bh);
+                    int iw = (int)(bw * 2.0f), ih = (int)(bh * 2.0f);
+                    bool moved = (ix != s_lastIX || iy != s_lastIY ||
+                                  iw != s_lastIW || ih != s_lastIH);
+                    // #2540 UI 活动检测: 上帧 ImGui drawdata clip 并集超出
+                    // 内容区域(±pad) 或 信息栏可见(全宽顶条) → UI 画在
+                    // sceneTex 内容区域外会被裁, 扩全屏; UI 消失+静止 500ms
+                    // 后缩回。菜单/面板/filmstrip 均覆盖。
+                    // 检测无条件执行(与 s_atFull 无关 — 分态检测曾致缩↔扩
+                    // 震荡: 扩态不检 drawdata → uiBusy 假 → 缩 → 检出超出
+                    // → 扩, 100-500ms 周期 + 缓冲 33MB↔9.7MB 重分配风暴);
+                    // 缩侧加迟滞(连续 30 帧 calm) 防边缘抖动。
+                    const int uiPad = 52;
+                    bool uiBusy = g_viewer.infoBarVisible;
+                    if (!uiBusy) {
+                        ImDrawData* dd = ImGui::GetDrawData();
+                        if (dd && dd->Valid && dd->CmdListsCount > 0) {
+                            // 顶点包围盒(非 clip rect — Lua 插件 background
+                            // drawlist 常驻全屏 clip 的空/透明 cmd 会误判恒忙)
+                            float loX = 1e9f, loY = 1e9f, hiX = -1e9f, hiY = -1e9f;
+                            for (int n = 0; n < dd->CmdListsCount; n++) {
+                                const ImDrawList* dl = dd->CmdLists[n];
+                                for (int ci = 0; ci < dl->CmdBuffer.Size; ci++) {
+                                    const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                                    if (cmd.ElemCount == 0 || cmd.UserCallback)
+                                        continue;
+                                    const int i0 = cmd.IdxOffset;
+                                    const int i1 = i0 + cmd.ElemCount;
+                                    for (int vi = i0; vi < i1; vi++) {
+                                        const ImDrawVert& v =
+                                            dl->VtxBuffer[dl->IdxBuffer[vi]];
+                                        if (v.pos.x < loX) loX = v.pos.x;
+                                        if (v.pos.y < loY) loY = v.pos.y;
+                                        if (v.pos.x > hiX) hiX = v.pos.x;
+                                        if (v.pos.y > hiY) hiY = v.pos.y;
+                                    }
+                                }
+                            }
+                            if (hiX > loX &&
+                                (loX < (float)(ix - uiPad) ||
+                                 loY < (float)(iy - uiPad) ||
+                                 hiX > (float)(ix + iw + uiPad) ||
+                                 hiY > (float)(iy + ih + uiPad))) {
+                                uiBusy = true;
+                                static double s_uiOutLogT = 0.0;
+                                double nowD = platformGetTime();
+                                if (nowD - s_uiOutLogT > 5.0) {   // 5s限频诊断
+                                    s_uiOutLogT = nowD;
+                                    dbgPrint("[DX11] #2540 UI超出内容区域: "
+                                             "vtx(%.0f,%.0f-%.0f,%.0f) vs img(%d,%d %dx%d)\n",
+                                             loX, loY, hiX, hiY, ix, iy, iw, ih);
+                                }
+                            }
+                        }
+                    }
+                    static int s_uiCalmN = 0;   // 连续无UI帧计数(迟滞)
+                    s_uiCalmN = uiBusy ? 0 : (s_uiCalmN + 1);
+                    if (moved || (uiBusy && !s_atFull)) {
+                        s_stableT = platformGetTime();
+                        if (moved) {
+                            s_lastIX = ix; s_lastIY = iy; s_lastIW = iw; s_lastIH = ih;
+                        }
+                        if (!s_atFull) {
+                            dx11ResizeContent(0, 0, g_dx11.width, g_dx11.height);
+                            s_atFull = true;
+                        }
+                    } else if (s_atFull && s_uiCalmN > 30 &&
+                               platformGetTime() - s_stableT > 0.5) {
+                        // 边距对齐 Rgn 语义(图片+阴影≈104px): 粒子飞出 Rgn
+                        // 本就被窗口裁剪(产品现状), swapchain 再大=白合成
+                        // (实测 3.9M 像素区 pres 25ms vs 2.4M 区 4-9ms)
+                        const int pad = 52;
+                        dx11ResizeContent(ix - pad, iy - pad,
+                                          iw + pad * 2, ih + pad * 2);
+                        s_atFull = false;
+                    }
+                }
+            }
             if (doRender && !uplwDragFreeze) {
                 dx11CompositeScene();
                 gpuprof::mark("composite");
