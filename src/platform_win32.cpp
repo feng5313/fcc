@@ -1375,13 +1375,16 @@ bool ensureFastUplwDC(int w, int h) {
 static unsigned s_uplwFails = 0;
 unsigned platformUplwFailCount() { return s_uplwFails; }
 
-void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
+// (#2540) 区域版 UPLW — 窗口 rect 设为 (x,y,w,h): pptDst+psize 直接重设
+// 分层窗口位置/尺寸, DWM 合成面积=窗口面积(弱 GPU 4K 全屏 24-35ms vs
+// 内容区域 2.4M 4-9ms); 窗口外区域无表面=桌面透出(与 Rgn 可见性同语义)。
+void presentFastUplwAt(uint8_t* bgra /* 行主序 top-down, 已预乘 */,
+                       int x, int y, int w, int h) {
     if (!g_hwnd || !IsWindow(g_hwnd)) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
             dbgPrint("[UPLW] 失败(hwnd无效) 累计%u\n", s_uplwFails);
         return;
     }
-    int w = g_dx11.width, h = g_dx11.height;
     if (w <= 0 || h <= 0 || !bgra) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
             dbgPrint("[UPLW] 失败(尺寸/bgra无效 %dx%d) 累计%u\n", w, h, s_uplwFails);
@@ -1396,10 +1399,24 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
     // DIB 即预乘BGRA, 直接按行拷贝
     memcpy(g_uplwBits, bgra, (size_t)w * h * 4);
 
+    // (#2540) pptDst 仅在窗口 rect 实际变化时传递 — ULW 的 pptDst≠NULL
+    // 每次都走窗口移动路径(win32k 不比对旧值), DWM 每帧全量重合成窗口
+    // (实测 2.4M 区域 45ms/帧, 比全屏内容更新还慢); 恒定 rect 后
+    // pptDst=NULL = 纯内容更新, DWM 按脏区域合成(原型 4-9ms 语义)。
+    static POINT s_lastPos = {-1, -1};
+    static SIZE s_lastSize = {0, 0};
+    POINT ptDst = {x, y};
+    POINT* pDst = nullptr;
+    if (x != s_lastPos.x || y != s_lastPos.y ||
+        w != s_lastSize.cx || h != s_lastSize.cy) {
+        pDst = &ptDst;
+        s_lastPos = ptDst;
+        s_lastSize.cx = w; s_lastSize.cy = h;
+    }
     POINT ptSrc = { 0, 0 };
     SIZE sizeWnd = { w, h };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    if (UpdateLayeredWindow(g_hwnd, nullptr, nullptr, &sizeWnd,
+    if (UpdateLayeredWindow(g_hwnd, nullptr, pDst, &sizeWnd,
                             g_uplwDC, &ptSrc, 0, &blend, ULW_ALPHA)) {
         // (#2220) 首帧内容就绪 → 显示窗口(fast 模式延迟显示, 见 main_dx11
         // createLayeredWindow 后 deferShow): 窗口出现时已带完整内容,
@@ -1415,6 +1432,10 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
         dbgPrint("UpdateLayeredWindow 失败: 错误 %lu (累计%u)\n",
                  GetLastError(), s_uplwFails);
     }
+}
+
+void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
+    presentFastUplwAt(bgra, 0, 0, g_dx11.width, g_dx11.height);
 }
 #endif
 
