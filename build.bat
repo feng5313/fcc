@@ -349,6 +349,21 @@ if not "%BUILD_INSTALLER%"=="1" (
     chcp 65001 >nul
 )
 
+rem #2523(风主令: 所有分发 exe 必须签名): MSIX 构建在无任何真实证书配置
+rem (FCC_TS_VAULT/FCC_SIGN_PFX/FCC_SIGN_SHA1 全空)时, 提前建立本地 dev 证书
+rem CN=fcc 并作为本次构建的统一签名证书 - payload 预签/内层 e 条目/setup
+rem EXE/MSIX 包全链签名, 裸跑 build.bat msix 不再产出无签名 warning。
+rem 注意: 赋值必须在独立行 - 括号块内 %读% 展开的是块解析时的旧值(空)。
+set "MSIX_DEV_PRE=0"
+if "%BUILD_MSIX%"=="1" if not defined FCC_TS_VAULT if not defined FCC_SIGN_PFX if not defined FCC_SIGN_SHA1 set "MSIX_DEV_PRE=1"
+if "%MSIX_DEV_PRE%"=="1" call :msix_devcert
+if "%MSIX_DEV_PRE%"=="1" if errorlevel 1 (
+    echo ERROR: MSIX dev certificate setup failed
+    popd
+    exit /b 1
+)
+if "%MSIX_DEV_PRE%"=="1" set "FCC_SIGN_SHA1=%MSIX_DEV_SHA1%"
+
 if "%BUILD_INSTALLER%"=="1" (
     echo.
     echo === Clean old installer artifacts ===
