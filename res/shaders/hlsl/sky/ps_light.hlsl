@@ -85,7 +85,9 @@ float3 sceneLight(float3 disp) {
     }
 
     // 色相: 晨昏暖橙 / 夜间月光蓝 / 闪光冷白
-    float3 warmTint  = lerp(float3(1, 1, 1), float3(1.08, 0.78, 0.55), duskF * 0.6);
+    // #2524 晨昏全局橙红调增强 (风主: 天空光照对图片全局影响要偏橙红):
+    // 色相加深 (G/B 再压) + 强度 0.6→0.9, 与 skSunTransmit 饱和外推同族
+    float3 warmTint  = lerp(float3(1, 1, 1), float3(1.14, 0.72, 0.42), duskF * 0.9);
     float3 nightTint = lerp(float3(1, 1, 1), float3(0.62, 0.74, 1.12), nightF * 0.85);
     float3 tint = warmTint * nightTint;
     tint = lerp(tint, float3(0.85, 0.92, 1.12), flashTint);
@@ -96,8 +98,9 @@ float3 sceneLight(float3 disp) {
     float3 g = pow(saturate(lin), 1.0 / 2.2);
 
     // 调色 (gamma 域, 图片编辑式): 饱和度 + 对比度
+    // #2524: 晨昏饱和度抬升 (橙红调更浓)
     float sat = lerp(1.0, 0.74, nightF * 0.8)
-              * lerp(1.0, 1.12, duskF * 0.5)
+              * lerp(1.0, 1.18, duskF * 0.65)
               * lerp(1.0, 0.88, stormF * 0.7);
     float con = lerp(1.0, 0.94, nightF * 0.7)
               * lerp(1.0, 1.06, duskF * 0.4);

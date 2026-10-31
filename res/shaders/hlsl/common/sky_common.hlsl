@@ -143,10 +143,17 @@ float skAirMass(float cosZenith) {
 // 瑞利散射 β∝λ⁻⁴: 蓝衰减最快 (B≈4.4×R, 650/450nm) — 系数通道必须
 // R<G<B, 否则正午直射光偏蓝、云/雾全染紫 (R>G>B 是反向错误)
 // 标定 (AM1.5 实测): 天顶太阳≈(0.91,0.84,0.72) 微暖白, 地平线≈(0.49,0.29,0.10) 橙红
+// #2524 晨昏橙红饱和增强 (风主: 金边/落日橙红饱和度不够): 低仰角做亮度
+// 保持的饱和度外推 (色差绕亮度轴放大 1+0.7·duskAmt 倍, 地平线 ~1.7×) —
+// 太阳盘辉光/云直射/天空米氏/海面耀斑全链同源变橙红; ramp (0.06,0.5)
+// 29°→3° 宽域缓变 (风主: 白亮→橙红过渡要平缓), 高仰角零变化
 float3 skSunTransmit(float sunDirY, float turbidity) {
     float am = skAirMass(sunDirY) / skAirMass(1.0);   // 相对天顶气团
     float k = am * (0.35 + 0.22 * (turbidity - 1.0));
     float3 extinct = exp(-float3(0.085, 0.15, 0.28) * k * 1.4);
+    float duskAmt = 1.0 - smoothstep(0.06, 0.50, sunDirY);
+    float lum = dot(extinct, float3(0.299, 0.587, 0.114));
+    extinct = max(lum + (extinct - lum) * (1.0 + 0.7 * duskAmt), 0.0);
     // 地平线下快速衰减 (太阳落下)
     extinct *= smoothstep(-0.12, 0.02, sunDirY);
     return extinct;
@@ -169,7 +176,7 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     float3 horDay = float3(0.36, 0.52, 0.88);
     float3 zenNight = float3(0.0022, 0.0045, 0.011);
     float3 horNight = float3(0.010, 0.017, 0.036);
-    float3 horDusk = float3(0.98, 0.38, 0.12);
+    float3 horDusk = float3(1.00, 0.32, 0.07);   // #2524 晨昏地平线橙红加饱和
     float3 zenDusk = float3(0.10, 0.10, 0.26);
 
     float3 zen = lerp(zenNight, zenDay, dayF);

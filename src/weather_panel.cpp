@@ -273,7 +273,9 @@ void skySection() {
             if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
                                            ImVec4(0.35f, 0.55f, 0.85f, 1.0f));
             if (ImGui::Button(_(pkNames[i]), ImVec2(btnW, 0)))
-                // #2525: 唯一写入口 — 开启雨/雪/冰雹自动抬云层覆盖率/密度
+                // #2525: 唯一写入口 — 开启雨/雪/冰雹自动抬云层覆盖率/密度;
+                // #2528: 点"关"=停止降水时云量覆盖率/密度复位默认(0.2/0.55)
+                // (复位逻辑在 setPrecipKind 内部, 面板/env 两条路径行为一致)
                 setPrecipKind(pkKinds[i]);
             if (sel) ImGui::PopStyleColor();
         }

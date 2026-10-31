@@ -103,6 +103,39 @@ inline bool peLayout(const uint8_t* buf, size_t n, size_t* peEnd,
     return true;
 }
 
+// 哈希区间构造: [0,peEnd) 排除 Authenticode 证书目录项 8B(signtool 后签
+// 改写) 与 PE checksum 8B(#2523: signtool 签名会更新 checksum — 旧算法
+// 未排除导致"签名后的 setup exe/内层映像"运行期校验必败)。seal 与
+// verify 共用 → 前签/后签/不签 三态摘要一致。
+// checksum 字段: OptionalHeader+64(PE32 与 PE32+ 同偏移), 即 lfa+24+64。
+inline void sealHashRanges(const uint8_t* buf, size_t peEnd, size_t secDir,
+                           std::vector<std::pair<size_t, size_t>>& out) {
+    out.clear();
+    uint32_t lfa = rd32(buf + 0x3c);
+    const size_t ck = (size_t)lfa + 24 + 64;  // checksum 8B
+    const bool hasSec = secDir != 0 && secDir + 8 <= peEnd;
+    // 依次从区间 [a,b) 挖掉命中的 8B 排除点(secDir / checksum)
+    auto addRange = [&](size_t a, size_t b) {
+        const size_t holes[2] = {hasSec ? secDir : (size_t)-1, ck};
+        // 单次线性挖洞(两个洞不重叠且都 < 区间长)
+        for (int h = 0; h < 2; h++) {
+            size_t p = holes[h];
+            if (p == (size_t)-1) continue;
+            if (p >= a && p + 8 <= b) {
+                if (p > a) out.push_back({a, p});
+                a = p + 8;
+            }
+        }
+        if (b > a) out.push_back({a, b});
+    };
+    if (!hasSec) {
+        addRange(0, peEnd);
+    } else {
+        addRange(0, secDir);
+        addRange(secDir + 8, peEnd);
+    }
+}
+
 // pos 处是否为有效封印块; 是则 *md5 指向 16B 摘要
 inline bool blockAt(const uint8_t* buf, size_t n, size_t pos, const uint8_t** md5) {
     if (pos + kBlock > n) return false;
@@ -239,14 +272,9 @@ inline bool verifySelfBuf(const uint8_t* buf, size_t n, const char** why,
     }
     const uint8_t* want = nullptr;
     if (!blockAt(buf, n, pos, &want)) { *why = "seal block missing"; return false; }
-    // 哈希区间: [0,peEnd) 排除证书目录项 8B(signtool 后签会改写)
+    // 哈希区间: 排除证书目录项 8B 与 checksum 8B(见 sealHashRanges)
     std::vector<std::pair<size_t, size_t>> ranges;
-    if (!secDir || secDir + 8 > peEnd) {
-        ranges.push_back({0, peEnd});
-    } else {
-        ranges.push_back({0, secDir});
-        ranges.push_back({secDir + 8, peEnd});
-    }
+    sealHashRanges(buf, peEnd, secDir, ranges);
     uint8_t got[16];
     if (!sealDigest(buf, ranges, got)) { *why = "md5 failed"; return false; }
     bool ok = memcmp(got, want, 16) == 0;

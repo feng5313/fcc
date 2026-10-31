@@ -1120,6 +1120,8 @@ if(WIN32)
         src/setup_zip.cpp
         ${_fcc_miniz_srcs})
     target_include_directories(installer_stub PRIVATE src 3rd)
+    # #2523: GetFileVersionInfoExW (MSIX 引导器版本对比)
+    target_link_libraries(installer_stub PRIVATE version)
     if(RC_FILE AND EXISTS "${RC_FILE}")
         target_sources(installer_stub PRIVATE "${RC_FILE}")
     endif()
@@ -1443,8 +1445,12 @@ endif()
     add_custom_target(installer
         DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS "${INSTALLER_STAGING_DIR}/uninstall.exe"
-        COMMAND "${INSTALLER_STAGING_DIR}/fcc.exe"
-                --installer "${INSTALLER_OUTPUT_FILE}"
+        # #2523: pack via scripts/pack_installer.bat — pre-signs every
+        # payload executable and signs the embedded base exe (via the
+        # FCC_SIGN_INNER_CMD hook) before generating the setup EXE, so all
+        # shipped executables carry an Authenticode signature.
+        COMMAND cmd /c "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_installer.bat"
+                "${INSTALLER_STAGING_DIR}" "${INSTALLER_OUTPUT_FILE}"
         COMMENT "Generating self-contained installer: ${INSTALLER_FILE_NAME}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         VERBATIM

@@ -2,6 +2,8 @@
 // 解压到 %TEMP%\fcc_setup_run\fcc.exe 后原命令行启动。查看器逻辑在内层。
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winver.h>     // GetFileVersionInfoExW (#2523: 引导器版本对比)
+#include <appmodel.h>   // GetCurrentPackageId (#2523: MSIX 激活环境检测)
 
 #define MINIZ_NO_ARCHIVE_APIS
 #define MINIZ_NO_STDIO
@@ -133,6 +135,76 @@ static bool writeAll(const std::wstring& path, const uint8_t* p, size_t n) {
     return true;
 }
 
+// #2523: 解析 PE FileVersion 资源(L"0, 34, 22, 0") → 四元组。
+static bool peFileVersion(const wchar_t* path, uint32_t v[4]) {
+    v[0] = v[1] = v[2] = v[3] = 0;
+    DWORD h = 0;
+    DWORD sz = GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, path, &h);
+    if (!sz || sz > (16u << 20)) return false;
+    std::vector<uint8_t> buf(sz);
+    if (!GetFileVersionInfoExW(FILE_VER_GET_NEUTRAL, path, 0, sz, buf.data()))
+        return false;
+    void* lt = nullptr;
+    UINT ltn = 0;
+    if (!VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation", &lt, &ltn) ||
+        ltn < 4 || !lt)
+        return false;
+    wchar_t q[64];
+    _snwprintf_s(q, _TRUNCATE, L"\\StringFileInfo\\%04X%04X\\FileVersion",
+                 ((const WORD*)lt)[0], ((const WORD*)lt)[1]);
+    const wchar_t* fv = nullptr;
+    UINT fn = 0;
+    if (!VerQueryValueW(buf.data(), q, (void**)&fv, &fn) || !fv) return false;
+    int idx = 0;
+    unsigned long long cur = 0;
+    bool has = false;
+    for (const wchar_t* p = fv;; ++p) {
+        if (*p >= L'0' && *p <= L'9') {
+            cur = cur * 10 + (*p - L'0');
+            has = true;
+            if (cur > 0xFFFFFFFFull) return false;
+            continue;
+        }
+        if (has && idx < 4) v[idx] = (uint32_t)cur;
+        if (!*p || idx >= 4) break;
+        if (has) {
+            idx++;
+            cur = 0;
+            has = false;
+        }
+    }
+    return v[0] || v[1] || v[2] || v[3];
+}
+
+static int verCmp(const uint32_t a[4], const uint32_t b[4]) {
+    for (int i = 0; i < 4; i++) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+// 启动 exe(带剥离后的用户参数)并透传退出码。
+static int runAndWait(const std::wstring& exe, const std::wstring& args) {
+    std::wstring cmdLine = L"\"" + exe + L"\"";
+    if (!args.empty()) cmdLine += L" " + args;
+    std::vector<wchar_t> buf(cmdLine.begin(), cmdLine.end());
+    buf.push_back(0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                        &si, &pi)) {
+        fail(L"无法启动程序");
+        return 1;
+    }
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
 int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     std::vector<uint8_t> self;
     if (!readSelf(self)) {
@@ -152,6 +224,54 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         }
     }
 #endif
+    // #2523: 命令行规整 — 剥离 AppX/COM 激活注入的 "-ServerName:..."
+    // 宿主参数(非用户意图, 不剥离会让内层报 "Unknown argument" 退出),
+    // 并分离出 argv[0] 之外的纯用户参数串。
+    std::wstring args;
+    {
+        std::wstring cmd = GetCommandLineW();
+        size_t i = 0;
+        const size_t n = cmd.size();
+        int tokIdx = 0;
+        while (i < n) {
+            bool quoted = false;
+            std::wstring tok;
+            while (i < n && (quoted || (cmd[i] != L' ' && cmd[i] != L'\t'))) {
+                if (cmd[i] == L'"') quoted = !quoted;
+                tok += cmd[i++];
+            }
+            while (i < n && (cmd[i] == L' ' || cmd[i] == L'\t')) ++i;
+            if (tokIdx++ == 0) continue;  // argv[0]=自身路径
+            const bool inject = tok.size() >= 12 &&
+                                _wcsnicmp(tok.c_str(), L"-ServerName:", 12) == 0;
+            if (inject) continue;
+            if (!args.empty()) args += L' ';
+            args += tok;
+        }
+    }
+
+    // #2523: MSIX 包入口 = 引导器 — 装完即程序入口。仅 AppX 激活环境
+    // 生效(普通双击 setup 始终弹安装向导, 保留重装/修复语义): 已安装且
+    // 版本 >= 本包 → 直接启动已装 fcc.exe(参数与退出码透传); 未装/旧版
+    // → 落入下方安装向导流程。
+    {
+        UINT32 pl = 0;
+        if (GetCurrentPackageId(&pl, nullptr) != APPMODEL_ERROR_NO_PACKAGE) {
+            wchar_t lap[MAX_PATH];
+            DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lap, MAX_PATH);
+            if (ln > 0 && ln < MAX_PATH) {
+                std::wstring installed = std::wstring(lap, ln) + L"\\fcc\\fcc.exe";
+                uint32_t mine[4] = {0, 0, 0, 0}, cur[4] = {0, 0, 0, 0};
+                wchar_t selfPath[MAX_PATH * 4];
+                DWORD sn = GetModuleFileNameW(nullptr, selfPath, MAX_PATH * 4);
+                if (sn > 0 && sn < MAX_PATH * 4 &&
+                    peFileVersion(selfPath, mine) && peFileVersion(installed.c_str(), cur) &&
+                    verCmp(cur, mine) >= 0)
+                    return runAndWait(installed, args);
+            }
+        }
+    }
+
     size_t zipStart = 0;
     std::vector<SetupZipEnt> ents;
     const SetupZipEnt *eExe = nullptr, *eTail = nullptr;
@@ -199,21 +319,5 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     image.clear();
     image.shrink_to_fit();
 
-    std::wstring cmd = GetCommandLineW();
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(0);
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(dst.c_str(), buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si,
-                        &pi)) {
-        fail(L"无法启动程序");
-        return 1;
-    }
-    CloseHandle(pi.hThread);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    return (int)code;
+    return runAndWait(dst, args);
 }

@@ -424,6 +424,91 @@ std::string makeInstaller(const std::string& targetPath,
                            "ERROR: invalid base exe size in self tail\n");
         exe.resize((size_t)s.baseExeSize);
     }
+    // #2523(风主令): 分发 exe 全签名 — 外部签名 hook。基础 exe(ZIP "e"
+    // 条目)在嵌入前经 FCC_SIGN_INNER_CMD 指向的签名脚本(与 build.bat 共
+    // 用的 scripts/sign_file.bat)签 Authenticode; hook 后映像不再被修
+    // 改, "e" 条目即带有效签名。脚本退出非 0 = 签名失败, 中止打包(拒绝
+    // 静默产出无签名包); 无证书时脚本 WARNING 退出 0, 映像保持未签(与
+    // 旧流程一致)。
+    if (const char* signScript = std::getenv("FCC_SIGN_INNER_CMD");
+        signScript && *signScript) {
+        wchar_t wtmp[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, wtmp);
+        if (tn == 0 || tn >= MAX_PATH)
+            return packErr(cliCtx, "错误: 无法取得临时目录\n",
+                           "ERROR: cannot get temp dir\n");
+        std::wstring tmp = std::wstring(wtmp) + L"fcc_sign_inner.exe";
+        {
+            HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE)
+                return packErr(cliCtx, "错误: 无法写签名临时文件\n",
+                               "ERROR: cannot write signing temp file\n");
+            DWORD wr = 0;
+            BOOL wok = WriteFile(h, exe.data(), (DWORD)exe.size(), &wr, nullptr) &&
+                       wr == (DWORD)exe.size();
+            CloseHandle(h);
+            if (!wok)
+                return packErr(cliCtx, "错误: 无法写签名临时文件\n",
+                               "ERROR: cannot write signing temp file\n");
+        }
+        std::wstring cmd = L"cmd.exe /c \"\"" +
+                           fcc::utf8ToPath(signScript).wstring() +
+                           L"\" \"" + tmp + L"\"\"";
+        std::vector<wchar_t> cbuf(cmd.begin(), cmd.end());
+        cbuf.push_back(0);
+        STARTUPINFOW ssi{};
+        ssi.cb = sizeof(ssi);
+        PROCESS_INFORMATION spi{};
+        if (!CreateProcessW(nullptr, cbuf.data(), nullptr, nullptr, FALSE,
+                            CREATE_NO_WINDOW, nullptr, nullptr, &ssi, &spi)) {
+            DeleteFileW(tmp.c_str());
+            return packErr(cliCtx, "错误: 无法启动签名脚本\n",
+                           "ERROR: cannot launch signing script\n");
+        }
+        CloseHandle(spi.hThread);
+        WaitForSingleObject(spi.hProcess, 300000);  // 5min: 时间戳服务可达性
+        DWORD src = 1;
+        GetExitCodeProcess(spi.hProcess, &src);
+        CloseHandle(spi.hProcess);
+        if (src != 0) {
+            DeleteFileW(tmp.c_str());
+            return packErr(cliCtx, "错误: 基础 exe 签名失败\n",
+                           "ERROR: base exe signing failed\n");
+        }
+        // 读回(无证书场景脚本跳过签名, 文件不变, 读回等价)
+        HANDLE h = CreateFileW(tmp.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            DeleteFileW(tmp.c_str());
+            return packErr(cliCtx, "错误: 无法读回签名结果\n",
+                           "ERROR: cannot read back signed file\n");
+        }
+        LARGE_INTEGER ssz;
+        BOOL ok = GetFileSizeEx(h, &ssz) && ssz.QuadPart > 0 &&
+                  ssz.QuadPart < 512ll * 1024 * 1024;
+        std::vector<uint8_t> signedExe;
+        if (ok) {
+            signedExe.resize((size_t)ssz.QuadPart);
+            size_t got = 0;
+            while (got < signedExe.size()) {
+                DWORD rd = 0;
+                DWORD chunk = (DWORD)std::min<size_t>(signedExe.size() - got, 1u << 30);
+                if (!ReadFile(h, signedExe.data() + got, chunk, &rd, nullptr) ||
+                    rd == 0) {
+                    ok = FALSE;
+                    break;
+                }
+                got += rd;
+            }
+        }
+        CloseHandle(h);
+        DeleteFileW(tmp.c_str());
+        if (!ok || signedExe.empty())
+            return packErr(cliCtx, "错误: 无法读回签名结果\n",
+                           "ERROR: cannot read back signed file\n");
+        exe = std::move(signedExe);
+    }
     if (progress) progress(0.02f);
 
     // 2. 收集数据源:
@@ -1377,7 +1462,29 @@ bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit) {
             return false;
     }
 
-    std::wstring cmdBuf = GetCommandLineW();
+    // #2523: 剥离 AppX(MSIX)/COM 激活注入的 "-ServerName:..." 宿主参数,
+    // 与 installer_stub.cpp 的 stripActivationToken 对称(重命名 relaunch 场景)。
+    std::wstring cmdBuf;
+    {
+        std::wstring raw = GetCommandLineW();
+        size_t i = 0;
+        const size_t n = raw.size();
+        while (i < n) {
+            bool quoted = false;
+            std::wstring tok;
+            while (i < n && (quoted || (raw[i] != L' ' && raw[i] != L'\t'))) {
+                if (raw[i] == L'"') quoted = !quoted;
+                tok += raw[i++];
+            }
+            while (i < n && (raw[i] == L' ' || raw[i] == L'\t')) ++i;
+            const bool inject = tok.size() >= 12 &&
+                                _wcsnicmp(tok.c_str(), L"-ServerName:", 12) == 0;
+            if (!inject) {
+                if (!cmdBuf.empty()) cmdBuf += L' ';
+                cmdBuf += tok;
+            }
+        }
+    }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};

@@ -1539,6 +1539,17 @@ static HANDLE g_bootWarmupGate = nullptr;
 static bool g_bootWarmupAllow = false;
 
 int main(int argc, char** argv) {
+    // #2523: AppX(MSIX)/COM 激活的进程命令行被系统注入 "-ServerName:
+    // App.AppX...mca" 宿主参数(非用户意图) — 最早期从 argv 剥离, 否则
+    // 参数解析报 Unknown argument 直接退出(向导无法弹出)。
+    {
+        int keep = 1;
+        for (int i = 1; i < argc; i++) {
+            if (_strnicmp(argv[i], "-ServerName:", 12) == 0) continue;
+            argv[keep++] = argv[i];
+        }
+        argc = keep;
+    }
     backward::SignalHandling sh;
 #ifdef FCC_SELF_SEAL
     // #2413(风主令): Release 运行期自校验 — 基础 exe 代码段 MD5 封印比对

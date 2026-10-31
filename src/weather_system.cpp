@@ -99,9 +99,10 @@ void setTimeOfDay(float t) {
 // 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
 // 雨=雨层云(阴, 偶有云隙) / 雪=蔽光层云(均匀亮灰, 光学较薄) /
 // 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
-// 只抬不压 (max 合并): 用户已设更厚的云不动; 关闭降水不回滚
-// (云参数保留供继续微调)。下限标定同 weather.lua cov→dens 关系
-// (0.35+cov×0.35) 与 ps_clouds.hlsl coverage 覆盖语义。
+// 只抬不压 (max 合并): 用户已设更厚的云不动。下限标定同 weather.lua
+// cov→dens 关系 (0.35+cov×0.35) 与 ps_clouds.hlsl coverage 覆盖语义。
+// #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认(0.2/0.55),
+// 降水档遗留的阴云参数随之解除 (演进自 #2525 "关闭不回滚" 语义)。
 void setPrecipKind(int k) {
     g_params.precipKind = k;
     if (g_liveApply) return;   // 实时天气接管: weather.lua 自带实测云量, 不联动
@@ -110,7 +111,12 @@ void setPrecipKind(int k) {
         case 1:  covMin = 0.65f; denMin = 0.55f; break;  // 雨
         case 3:  covMin = 0.70f; denMin = 0.50f; break;  // 雪
         case 4:  covMin = 0.85f; denMin = 0.75f; break;  // 冰雹
-        default: return;                                 // 关/其他: 不联动
+        default:
+            if (k == 0) {   // 关: 复位云量默认 (#2528)
+                g_params.cloudCoverage = 0.2f;
+                g_params.cloudDensity = 0.55f;
+            }
+            return;         // 其他: 不联动
     }
     if (g_params.cloudCoverage < covMin) g_params.cloudCoverage = covMin;
     if (g_params.cloudDensity < denMin) g_params.cloudDensity = denMin;

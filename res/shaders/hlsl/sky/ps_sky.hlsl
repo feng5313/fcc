@@ -596,13 +596,32 @@ float3 starField(float3 rd, float intensity) {
 // 1-cos(1.35°)≈2.8e-4 → 峰值 0.056 比天空背景(0.3-0.5)还暗 = 太阳不可见。
 // disk 归一化 0..1 × HDR 强度 60 (tonemap 后纯白发光体, 边缘线性渐变保留)
 // ----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// (#2524) 落日盘色 — 太阳越接近地平线越橙红 (风主令):
+// 物理透射色在盘亮度 60·HDR 下被 ACES 高亮域压白 (地平线 G≈0.061·60=
+// 3.7 HDR → 显示 0.985 ≈ 白), 色彩被亮度淹没。低仰角朝显示域标定的
+// 落日目标色 (R 盈亮/G 半压/B 近零 = 橙红球) 过渡; 目标色按 trans.r
+// 保留浊度暗化方向 (高浊 → 深红暗日)。ramp (0.06,0.45): 27°→3° 宽域
+// 缓变 (风主: 白亮→橙红太快太突兀 — 白→金→橙红渐进, 高仰角零变化)。
+// sunDisk(高挡)/sunDiskSoft(中低挡) 共用 = 档位切换无观感跳变。
+// ----------------------------------------------------------------------------
+float3 duskSunDisc(float3 trans, float sunY) {
+    float duskAmt = 1.0 - smoothstep(0.06, 0.45, sunY);
+    float3 duskCol = float3(4.2, 0.58, 0.04) * saturate(trans.r / 0.2);
+    return lerp(trans * 60.0, duskCol, duskAmt);
+}
+
 // (#2335根修) 中低档太阳盘 — 撤销cache纹理链路, 改逐像素解析评估: 十字光晕根因
 // = 笛卡尔mip网格采样的几何各向异性 (径向渐变等照度线退化为轴对齐多边形;
 // 量化无关 — 数值仿真对照 R8=23.2, 满精度浮点纹理=24.0, 逐像素解析=0.17/255;
 // #10929①加宽过渡带只治量化未根治). 形状=原烘焙函数 (lin·smoothstep, kSoft=0.30),
 // 过渡带 footprint 自适应 max(0.30, 1.5·footR): 常规尺寸与原烘焙一致(≈14px@4K),
 // 盘缩小时自动加宽保AA. 纯float逐像素 = 零网格各向异性, 零量化, 零采样成本.
-float sunDiskSoft(float3 rd, float3 sd, float radius) {
+// ----------------------------------------------------------------------------
+// (#2524) 返回类型 float→float4: rgb=盘色, a=盘形遮罩 (供调用处遮天
+// 替换合成); 旧 float 隐式截断取 R 单通道 = 中低档太阳盘灰度化
+// (与高档全彩盘跳变) — 存量缺陷, 落日橙红化后色差不可再容忍
+float4 sunDiskSoft(float3 rd, float3 sd, float radius) {
     float sinR = sin(radians(radius));
     float3 up = abs(sd.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
     float3 bx = normalize(cross(up, sd));
@@ -619,15 +638,17 @@ float sunDiskSoft(float3 rd, float3 sd, float radius) {
     float d = lin * soft;
     if (d <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    return trans * d * 60.0;   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
+    // #2524 rgb 不乘 d: 盘形衰减只进 alpha (调用处遮天替换 lerp) — 旧
+    // rgb×d + alpha=d 双重衰减 → 盘缘 d² 暗环 = 风主 "太阳有黑边"
+    return float4(duskSunDisc(trans, sd.y), d);   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
 }
 
-float3 sunDisk(float3 rd, float3 sd) {
+float4 sunDisk(float3 rd, float3 sd) {
     float radius = max(sunDiskSize, 0.05);
     // 中低档 (#2335): 逐像素解析 sunDiskSoft (十字根修); High 档保留原解析式 (画质不动)。
     // ⚠️ 结构说明: "分支中调用+赋值"而非"分支中 return func()" — 后者
     // 触发 fxc X4000 流分析误报 (函数名当未初始化变量), 前者零警告
-    float3 cRes = 0.0;
+    float4 cRes = 0.0;
     if (aqMode < 2.5)
         cRes = sunDiskSoft(rd, sd, radius);
     if (aqMode < 2.5)
@@ -636,7 +657,64 @@ float3 sunDisk(float3 rd, float3 sd) {
     float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);
     if (disk <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, turbidity);
-    return trans * disk * 60.0;
+    return float4(duskSunDisc(trans, sd.y), disk);   // rgb 不乘盘形 (同 sunDiskSoft 黑边根修)
+}
+
+// ----------------------------------------------------------------------------
+// 月面反照率 (#2528) — 真实近月面布局 + 随机噪声 (风主认可版本):
+//   14月海基元(真实月海天文坐标拟合, 阴影区+20%) + 域扭曲FBM软偏移 +
+//   四层连续噪声调制 + 高地三层颗粒 + 天文坐标射纹亮坑(第谷/哥白尼/
+//   阿里斯塔克/开普勒); 全程无阈值二值化 (无硬边/无迷彩纹)。
+// ----------------------------------------------------------------------------
+// 高斯软域: C∞ 平滑, 中心 1 → 无限远 0, 永无硬边
+float moonGauss(float2 p, float2 c, float2 r) {
+    float2 d = (p - c) / r;
+    return exp(-dot(d, d) * 1.35);
+}
+float moonAlbedo(float2 p) {
+    // 域扭曲 (随机噪声): FBM 软偏移打碎规则椭圆
+    float2 wuv = p + 0.095 * float2(
+        skFbm2(p * 2.6 + float2(9.4, 3.7), 3, 2.4, 0.55) - 0.47,
+        skFbm2(p * 2.6 + float2(1.8, 7.1), 3, 2.4, 0.55) - 0.47);
+    // ── 月海软域 (真实月海天文坐标拟合, 14基元; 风主令: 阴影区+20% 半径×1.2) ──
+    float m = 0.0;
+    m += 0.538 * moonGauss(wuv, float2( 0.054,  0.262), float2(0.574, 0.574)); // 雨海
+    m += 0.860 * moonGauss(wuv, float2( 0.207,  0.410), float2(0.227, 0.312)); // 澄海
+    m += 1.930 * moonGauss(wuv, float2( 0.396,  0.101), float2(0.186, 0.208)); // 静海
+    m += 1.500 * moonGauss(wuv, float2( 0.763,  0.316), float2(0.091, 0.125)); // 危海
+    m += 0.839 * moonGauss(wuv, float2( 0.751, -0.074), float2(0.284, 0.445)); // 丰海
+    m += 0.638 * moonGauss(wuv, float2( 0.494, -0.333), float2(0.115, 0.167)); // 酒海
+    m += 0.498 * moonGauss(wuv, float2(-0.186, -0.380), float2(0.358, 0.244)); // 云海
+    m += 2.500 * moonGauss(wuv, float2(-0.779, -0.136), float2(0.138, 0.191)); // 湿海
+    m += 1.331 * moonGauss(wuv, float2(-0.025,  0.139), float2(0.122, 0.073)); // 汽海
+    m += 0.843 * moonGauss(wuv, float2(-0.251, -0.011), float2(0.176, 0.149)); // 知海
+    m += 0.394 * moonGauss(wuv, float2(-0.041,  0.784), float2(0.551, 0.090)); // 冷海
+    m += 1.456 * moonGauss(wuv, float2(-0.369,  0.466), float2(0.278, 0.316)); // 风暴洋北
+    m += 1.646 * moonGauss(wuv, float2(-0.841,  0.346), float2(0.325, 0.587)); // 风暴洋中
+    m += 0.880 * moonGauss(wuv, float2(-0.527, -0.361), float2(0.328, 0.545)); // 风暴洋南
+    // 软饱和 + smoothstep 锐化 (宽过渡带, 无硬边)
+    float mare0 = 1.0 - exp(-m * 1.6);
+    float tt = saturate((mare0 - 0.025) / 0.95);
+    float mare = tt * tt * (3.0 - 2.0 * tt);
+    // 四层连续噪声调制 (海缘海湾/半岛 + 海内斑驳 + 细尺度)
+    mare *= 0.86 + 0.28 * skFbm2(wuv * 3.4 + 4.7, 4, 2.6, 0.55);
+    mare *= 0.82 + 0.36 * skFbm2(wuv * 9.0 + 21.3, 2, 2.3, 0.55);
+    mare *= 0.92 + 0.16 * skFbm2(wuv * 18.0 + float2(31.7, 11.9), 2, 2.4, 0.5);
+    mare *= 0.94 + 0.12 * skFbm2(wuv * 36.0 + float2(41.3, 27.9), 2, 2.4, 0.5);
+    // ── 高地细粒粗糙 (三层颗粒, 连续噪声无阈值) ──
+    float highland = 0.08 * skFbm2(p * 9.0 + 7.7, 3, 2.3, 0.55)
+                   + 0.07 * skFbm2(p * 20.0 + float2(3.3, 9.9), 2, 2.4, 0.5)
+                   + 0.05 * skFbm2(p * 38.0 + float2(15.1, 5.9), 2, 2.4, 0.5);
+    float south = 0.02 * smoothstep(-0.10, -0.55, p.y);   // 南方高地微亮
+    // ── 射纹亮坑 (天文坐标: 第谷/哥白尼/阿里斯塔克/开普勒) ──
+    float ray = 0.05 * moonGauss(p, float2(-0.34, -0.52), float2(0.30, 0.26))  // 第谷射纹晕
+              + 0.10 * moonGauss(p, float2(-0.34, -0.52), float2(0.05, 0.05))  // 第谷亮核
+              + 0.10 * moonGauss(p, float2(-0.48,  0.12), float2(0.05, 0.05))  // 哥白尼
+              + 0.10 * moonGauss(p, float2(-0.60,  0.28), float2(0.03, 0.03))  // 阿里斯塔克
+              + 0.07 * moonGauss(p, float2(-0.72,  0.00), float2(0.04, 0.04)); // 开普勒
+    // 合成: 高地亮底/月海暗底 连续 lerp (幅度与导出脚本一致)
+    float albedo = (0.469 + highland + south) * (1.0 - mare) + 0.300 * mare + ray;
+    return albedo;
 }
 
 // ----------------------------------------------------------------------------
@@ -659,11 +737,8 @@ float4 moonDisk(float3 rd, float3 md) {
     float r2 = dot(duv, duv);
     if (r2 > 1.0) return 0.0;
     float3 N = float3(duv, sqrt(1.0 - r2));            // 球面法线 (朝向观察者)
-    // 月面纹理: 月海低频 + 环形山高频
-    float mare = skFbm2(duv * 3.2 + 4.7, 4, 2.6, 0.55);
-    float crater = skFbm2(duv * 14.0, 3, 2.3, 0.55);
-    float albedo = 0.36 + 0.30 * smoothstep(0.35, 0.65, mare)
-                 + 0.14 * crater - 0.05;
+    // 月面纹理 (#2528): 真实近月面布局 (moonAlbedo, 参照满月照片)
+    float albedo = moonAlbedo(duv);
     // 月相: 相位角绕月轴旋转的太阳方向
     float ang = 2.0 * SKY_PI * moonPhase - SKY_PI;
     float3 Lm = normalize(float3(sin(ang), 0.18, cos(ang)));
@@ -672,9 +747,16 @@ float4 moonDisk(float3 rd, float3 md) {
     // 地照: 暗面微弱蓝光 (地球反照)
     float earthshine = 0.012 * (1.0 - lam) * smoothstep(0.0, 0.35, moonPhase)
                      * smoothstep(1.0, 0.3, abs(moonPhase - 0.5) * 2.0 + 0.3);
-    // #风主七轮: 自发光 — ×2.4 tonemap 后 ~0.46 灰 (无光感), ×9 = HDR
-    // 亮部 tonemap 纯白 + 月海纹理保持
-    float3 col = moonColor * albedo * (lam + earthshine) * moonI * 9.0;
+    // 显示域标定 (#2528): albedo → 认可导出纹理观感 — 导出灰度域 d=(a-0.13)/0.49
+    // (月海88灰/高地176灰) 经 ACES+gamma 逆映射到线性HDR (锚点 d=0.347/0.69)。
+    // 中性月色: 导出图为中性灰, moonColor的蓝偏(0.155/0.18/0.25)会染蓝月亮 —
+    // 盘内改用中性亮度色 (月光蓝色只留给云照/月晕, 不染盘面)
+    float d = saturate((albedo - 0.13) / 0.49);
+    float aCal = max(0.4032 * d - 0.0851, 0.0);
+    // 风主令: 弯月/满月亮区亮度一致 — 盘面亮度只由 albedo·lam 决定,
+    // moonI(相位照度)只调光晕/云照, 不调盘面 (弯月亮区不随相位变暗)
+    // 风主令: 月亮亮区亮度 ×1.2 再×1.2 (9.0→12.96)
+    float3 col = float3(0.175, 0.175, 0.175) * aCal * (lam + earthshine) * 12.96;
     float edge = smoothstep(1.0, 0.92, r2);             // 临边
     return float4(col, edge);
 }
@@ -813,7 +895,8 @@ float4 main(PS_IN i) : SV_Target {
     // 星值 (tonemap 高段压缩) 不彻底 = 拉满仍有星透出。现云合成后按
     // occ=(1-cloudA·1.2)^2.5 叠加: cloudA→1 时 occ→0 完全遮蔽
     float3 starsC = starField(rd, starInt);
-    float3 sunD = sunDisk(rd, sunDir) * smoothstep(-0.06, 0.02, sunDir.y);
+    float4 sunD4 = sunDisk(rd, sunDir);              // rgb=盘色, a=盘形 (落日遮天替换)
+    sunD4.a *= smoothstep(-0.06, 0.02, sunDir.y);
     float4 moon4 = 0.0;
     if (moonI > 0.001) moon4 = moonDisk(rd, moonDir);
     float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir) : 0.0;
@@ -910,7 +993,12 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天体云遮蔽合成 (#风主: 云拉满遮不住星空/太阳) ──
     // occ: cloudA 拉满 → 0 (完全遮蔽); 云缝/薄云 → 天体透出
     float occ = pow(saturate(1.0 - cloudA * 1.2), 2.5);
-    lin += (starsC + sunD) * occ;
+    // #2524 落日盘遮天替换合成: 旧加性使盘色与亮晨昏天空叠加 (盘4.2+天
+    // 空1.5 → ACES 白点洗成粉白, "太阳橙红"失效) — 盘是日轮实体, 本应遮
+    // 挡背后天空 (与月亮盘同模式), 替换后 duskSunDisc 标定色直接呈现;
+    // 白天盘 60·HDR >> 天空 (~0.5), 替换与加性无观感差
+    lin += starsC * occ;
+    lin = lerp(lin, sunD4.rgb, sunD4.a * occ);
     // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
     // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
     float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
