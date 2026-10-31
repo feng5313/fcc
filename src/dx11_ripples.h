@@ -135,6 +135,27 @@ void getAdvUV(float out[2]);
 /// 渲染抑制 (海洋水体模式): true=仅保留仿真(落点/传播), 扭曲渲染由
 /// dx11ocean 接管水面; 跳帧缓存/场景捕获一并停用 (无渲染无需)。
 void setRenderSuppressed(bool suppressed);
+
+/// #2527 注入链路统计 (永久诊断: 实际触发的水波数量)
+struct RippleStats {
+    // 累计计数 (进程生命周期)
+    long tryTotal;      // dropSegAtImageUV 进入总数
+    long passTotal;     // 通过门控 (含海洋分支换算)
+    long envFullTotal;  // 低档环境池48满拒
+    long poolFullTotal; // 低档总池60满拒
+    long oceanRejTotal; // 海洋分支地平线带拒
+    long injQTotal;     // injectRandomDrops 入队
+    long maskDropTotal; // 消费段mask复核丢弃
+    // 自上次调用以来的窗口计数+速率 (两次调用差分=实时速率)
+    double windowSec;
+    float tryPerSec, passPerSec, injQPerSec;
+    // 当前池状态 (低特效门控)
+    int poolN, envN, interactN, pendN;
+    int lowMode;        // s_lowMode
+    int res;            // HF分辨率
+    int renderSuppressed; // 2D渲染抑制 (海洋接管)
+};
+RippleStats getRippleStats();
 bool renderSuppressed();
 
 void shutdown();

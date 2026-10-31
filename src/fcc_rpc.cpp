@@ -69,6 +69,7 @@
 #include "dx11_ocean.h"     // ocean域 — oceanHorizonV (#2218)
 #include "dx11_ocean_fft.h" // ocean域 — FFT级联参数/位移法线图回读 (#2218)
 #include "dx11_ocean_grid.h" // ocean域 — 网格结构快照 (#2218)
+#include "dx11_ripples.h"   // ripples域 — 注入链路统计 (#2527)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
 #include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
@@ -1456,6 +1457,30 @@ bool oceanWritePgm(const std::string& path, int N, const std::vector<uint8_t>& p
 
 } // namespace
 
+// #2527 涟漪注入链路统计 (永久诊断: 实际触发的水波数量/速率/池状态)
+static bool rpcRipples(const char* op, const nlohmann::json& args,
+                       nlohmann::json& out) {
+    if (strcmp(op, "stats")) return false;
+    dx11ripples::RippleStats st = dx11ripples::getRippleStats();
+    out["ok"] = true;
+    out["total"] = {
+        {"try", st.tryTotal}, {"pass", st.passTotal},
+        {"envFull", st.envFullTotal}, {"poolFull", st.poolFullTotal},
+        {"oceanRej", st.oceanRejTotal}, {"injQ", st.injQTotal},
+        {"maskDrop", st.maskDropTotal}};
+    out["rate"] = {   // 自上次调用以来的窗口速率 (连调两次差分=实时)
+        {"windowSec", st.windowSec},
+        {"tryPerSec", st.tryPerSec}, {"passPerSec", st.passPerSec},
+        {"injQPerSec", st.injQPerSec}};
+    out["pool"] = {   // 低特效门控池 (48环境+12交互预留)
+        {"poolN", st.poolN}, {"envN", st.envN},
+        {"interactN", st.interactN}, {"pendN", st.pendN}};
+    out["state"] = {
+        {"lowMode", st.lowMode}, {"res", st.res},
+        {"renderSuppressed", st.renderSuppressed}};
+    return true;
+}
+
 static bool rpcOcean(const char* op, const nlohmann::json& args,
                      nlohmann::json& out) {
     // ① 切换海洋 grid 线框叠加 ({on?=toggle} — 与海洋面板 mesh线框同字段)
@@ -2000,6 +2025,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
         else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
         else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
+        else if (strcmp(domain, "ripples") == 0) handled = rpcRipples(op, args, out);
         else if (strcmp(domain, "perf") == 0) handled = rpcPerf(op, args, out);
         else {
             // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;

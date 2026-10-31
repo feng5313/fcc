@@ -456,6 +456,12 @@ static constexpr int kLowEnvMax = kLowPoolMax - kLowMouseReserve;   // 48
 // → 池 25 波, 高档同簇全放 84 波 = 密度差 3.4 倍 (风主"低档波数远远不到60"
 // 根因)。簇内全放 → 池自然填满 48, FIFO 同率进出无呼吸 (池满拒绝+3s寿命淘汰)
 
+// #2527 注入链路统计 (永久诊断, /rpc/ripples/stats)
+static long s_stTry = 0, s_stPass = 0, s_stEnvFull = 0, s_stPoolFull = 0,
+            s_stOceanRej = 0, s_stInjQ = 0, s_stMaskDrop = 0;
+static double s_stWinT = 0.0;
+static long s_stWinTry = 0, s_stWinPass = 0, s_stWinInjQ = 0;
+
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
@@ -1205,6 +1211,7 @@ static void flushBatchDrops() {
 void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                        float dw, float dh, float radiusPx, float strength,
                        const char* kind, bool skipPerspFade) {
+    s_stTry++; s_stWinTry++;   // #2527统计
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
     if (dw < 1.0f || dh < 1.0f) return;
@@ -1244,9 +1251,9 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                 const LowWave& w0 = s_lowPool[(s_lowPoolHead + i) % 64];
                 if (!w0.interact) envIn++;
             }
-            if (envIn >= kLowEnvMax) return;   // 满48: 拒绝 (不驱逐)
+            if (envIn >= kLowEnvMax) { s_stEnvFull++; return; }   // 满48: 拒绝 (不驱逐)
         }
-        if (s_lowPoolN >= kLowPoolMax) return;   // 池满60: 一律拒绝 (无驱逐)
+        if (s_lowPoolN >= kLowPoolMax) { s_stPoolFull++; return; }   // 池满60: 一律拒绝 (无驱逐)
         slotL = (s_lowPoolHead + s_lowPoolN) % 64;
         s_lowPool[slotL].t = nowL;
         s_lowPool[slotL].hu = s_lowPool[slotL].hv = -1.0f;  // 注入 pass 算出 UV 后填
@@ -1256,6 +1263,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         s_lowPoolN++;
         s_lowLastInjectT = nowL;
         s_lowHadInject = true;
+        s_stPass++; s_stWinPass++;   // #2527统计
         // (#2511) 波源参数与高档逐值一致 (风主令: 每个水波渲染效果与原有
         // 完全一致; #2429续3 的半径×1.8/强度×2.0 观感补偿已删)
     }
@@ -1298,6 +1306,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
             strength *= 3.0f;   // #2527风主令: 海洋水波实际强度×3
         } else {
+            s_stOceanRej++;   // #2527统计: 地平线以上/贴线拒绝
             return;   // 地平线以上/贴线: 非可采样水面
         }
     } else {
@@ -2374,6 +2383,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                     // #2429续2: mask 外落点标记已处理 (否则永久滞留队列,
                     // 每执行帧空转复查 + 队列永非空干扰闲置判定)
                     d.triggerTime = -1.0;
+                    s_stMaskDrop++;   // #2527统计
                     continue;
                 }
             }
@@ -2640,9 +2650,13 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
     for (int i = 0; i < count; i++) {
         float u = 0.5f, v = 0.5f;
         bool ok = false;
+        // 无mask回落: 水面大概率位于图片底部带 (同雨冠花 pickCrownUVs
+        // 回落逻辑) — 全图随机大半落在天空/陆地, 波不可见 (#2527 w3实测)
+        const float vb = maskOn ? 0.0f : 0.85f;
+        const float vr = maskOn ? 1.0f : 0.135f;
         for (int attempt = 0; attempt < ((maskOn || obstOn) ? 64 : 1); attempt++) {
             u = (float)(rand() % 10000) / 9999.0f;
-            v = (float)(rand() % 10000) / 9999.0f;
+            v = vb + vr * (float)(rand() % 10000) / 9999.0f;
             if (maskOn && !fxcurvemask::containsUV(maskSlot, u, v)) continue;
             if (obstOn && fxcurvemask::containsUV(fxcurvemask::Slot::Obstacle, u, v)) continue;
             ok = true;
@@ -2654,6 +2668,7 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
             if (s_oceanSkip % 5u < 3u) continue;   // 保留 40% 落点
         }
         s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot, 0.0});
+        s_stInjQ++; s_stWinInjQ++;   // #2527统计
         if (outU && outV && queued < outCap) {
             outU[queued] = u;
             outV[queued] = v;
@@ -2784,6 +2799,37 @@ void setRenderSuppressed(bool suppressed) {
 
 bool renderSuppressed() {
     return s_renderSuppressed;
+}
+
+RippleStats getRippleStats() {   // #2527 永久诊断 (/rpc/ripples/stats)
+    RippleStats st = {};
+    st.tryTotal = s_stTry;
+    st.passTotal = s_stPass;
+    st.envFullTotal = s_stEnvFull;
+    st.poolFullTotal = s_stPoolFull;
+    st.oceanRejTotal = s_stOceanRej;
+    st.injQTotal = s_stInjQ;
+    st.maskDropTotal = s_stMaskDrop;
+    const double now = platformGetTime();
+    st.windowSec = (std::max)(0.001, now - s_stWinT);
+    st.tryPerSec = (float)((double)s_stWinTry / st.windowSec);
+    st.passPerSec = (float)((double)s_stWinPass / st.windowSec);
+    st.injQPerSec = (float)((double)s_stWinInjQ / st.windowSec);
+    s_stWinT = now;
+    s_stWinTry = s_stWinPass = s_stWinInjQ = 0;
+    int envN = 0, interN = 0;
+    for (int i = 0; i < s_lowPoolN; i++) {
+        if (s_lowPool[(s_lowPoolHead + i) % 64].interact) interN++;
+        else envN++;
+    }
+    st.poolN = s_lowPoolN;
+    st.envN = envN;
+    st.interactN = interN;
+    st.pendN = (int)s_pendingDrops.size();
+    st.lowMode = s_lowMode ? 1 : 0;
+    st.res = s_res;
+    st.renderSuppressed = s_renderSuppressed ? 1 : 0;
+    return st;
 }
 
 void shutdown() {

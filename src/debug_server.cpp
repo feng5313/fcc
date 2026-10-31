@@ -486,6 +486,12 @@ nlohmann::json buildHelpJson() {
         "(f32 raw+PGM高度预览)+级联参数+网格结构+CPU复刻VS链按环采样诊断"
         "(软钳触发率/阈值带/雅可比翻折率)",
         {"wireframe", "info", "grid_export"});
+    dom("ripples",
+        "#2527 涟漪注入链路统计: stats=实际触发水波数量/速率(try尝试/"
+        "pass通过/envFull环境池拒/oceanRej海洋地平线拒/injQ入队/maskDrop"
+        "复核丢弃; rate=窗口速率连调两次差分; pool=低档48环境+12交互池"
+        "占用; state=lowMode/res/renderSuppressed)",
+        {"stats"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----
