@@ -272,8 +272,15 @@ void skySection() {
             bool sel = (p.precipKind == pkKinds[i]);
             if (sel) ImGui::PushStyleColor(ImGuiCol_Button,
                                            ImVec4(0.35f, 0.55f, 0.85f, 1.0f));
-            if (ImGui::Button(_(pkNames[i]), ImVec2(btnW, 0)))
+            if (ImGui::Button(_(pkNames[i]), ImVec2(btnW, 0))) {
                 p.precipKind = pkKinds[i];
+                // 风主令: 点"关"=停止降水 → 云量覆盖率/云密度复位默认
+                // (0.2/0.55), 降水档遗留的阴云参数随之解除
+                if (pkKinds[i] == 0) {
+                    p.cloudCoverage = 0.2f;
+                    p.cloudDensity = 0.55f;
+                }
+            }
             if (sel) ImGui::PopStyleColor();
         }
         if (p.precipKind == 1 || p.precipKind == 3 || p.precipKind == 4)

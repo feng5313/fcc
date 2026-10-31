@@ -661,6 +661,63 @@ float4 sunDisk(float3 rd, float3 sd) {
 }
 
 // ----------------------------------------------------------------------------
+// 月面反照率 (#2528) — 真实近月面布局 + 随机噪声 (风主认可版本):
+//   14月海基元(真实月海天文坐标拟合, 阴影区+20%) + 域扭曲FBM软偏移 +
+//   四层连续噪声调制 + 高地三层颗粒 + 天文坐标射纹亮坑(第谷/哥白尼/
+//   阿里斯塔克/开普勒); 全程无阈值二值化 (无硬边/无迷彩纹)。
+// ----------------------------------------------------------------------------
+// 高斯软域: C∞ 平滑, 中心 1 → 无限远 0, 永无硬边
+float moonGauss(float2 p, float2 c, float2 r) {
+    float2 d = (p - c) / r;
+    return exp(-dot(d, d) * 1.35);
+}
+float moonAlbedo(float2 p) {
+    // 域扭曲 (随机噪声): FBM 软偏移打碎规则椭圆
+    float2 wuv = p + 0.095 * float2(
+        skFbm2(p * 2.6 + float2(9.4, 3.7), 3, 2.4, 0.55) - 0.47,
+        skFbm2(p * 2.6 + float2(1.8, 7.1), 3, 2.4, 0.55) - 0.47);
+    // ── 月海软域 (真实月海天文坐标拟合, 14基元; 风主令: 阴影区+20% 半径×1.2) ──
+    float m = 0.0;
+    m += 0.538 * moonGauss(wuv, float2( 0.054,  0.262), float2(0.574, 0.574)); // 雨海
+    m += 0.860 * moonGauss(wuv, float2( 0.207,  0.410), float2(0.227, 0.312)); // 澄海
+    m += 1.930 * moonGauss(wuv, float2( 0.396,  0.101), float2(0.186, 0.208)); // 静海
+    m += 1.500 * moonGauss(wuv, float2( 0.763,  0.316), float2(0.091, 0.125)); // 危海
+    m += 0.839 * moonGauss(wuv, float2( 0.751, -0.074), float2(0.284, 0.445)); // 丰海
+    m += 0.638 * moonGauss(wuv, float2( 0.494, -0.333), float2(0.115, 0.167)); // 酒海
+    m += 0.498 * moonGauss(wuv, float2(-0.186, -0.380), float2(0.358, 0.244)); // 云海
+    m += 2.500 * moonGauss(wuv, float2(-0.779, -0.136), float2(0.138, 0.191)); // 湿海
+    m += 1.331 * moonGauss(wuv, float2(-0.025,  0.139), float2(0.122, 0.073)); // 汽海
+    m += 0.843 * moonGauss(wuv, float2(-0.251, -0.011), float2(0.176, 0.149)); // 知海
+    m += 0.394 * moonGauss(wuv, float2(-0.041,  0.784), float2(0.551, 0.090)); // 冷海
+    m += 1.456 * moonGauss(wuv, float2(-0.369,  0.466), float2(0.278, 0.316)); // 风暴洋北
+    m += 1.646 * moonGauss(wuv, float2(-0.841,  0.346), float2(0.325, 0.587)); // 风暴洋中
+    m += 0.880 * moonGauss(wuv, float2(-0.527, -0.361), float2(0.328, 0.545)); // 风暴洋南
+    // 软饱和 + smoothstep 锐化 (宽过渡带, 无硬边)
+    float mare0 = 1.0 - exp(-m * 1.6);
+    float tt = saturate((mare0 - 0.025) / 0.95);
+    float mare = tt * tt * (3.0 - 2.0 * tt);
+    // 四层连续噪声调制 (海缘海湾/半岛 + 海内斑驳 + 细尺度)
+    mare *= 0.86 + 0.28 * skFbm2(wuv * 3.4 + 4.7, 4, 2.6, 0.55);
+    mare *= 0.82 + 0.36 * skFbm2(wuv * 9.0 + 21.3, 2, 2.3, 0.55);
+    mare *= 0.92 + 0.16 * skFbm2(wuv * 18.0 + float2(31.7, 11.9), 2, 2.4, 0.5);
+    mare *= 0.94 + 0.12 * skFbm2(wuv * 36.0 + float2(41.3, 27.9), 2, 2.4, 0.5);
+    // ── 高地细粒粗糙 (三层颗粒, 连续噪声无阈值) ──
+    float highland = 0.08 * skFbm2(p * 9.0 + 7.7, 3, 2.3, 0.55)
+                   + 0.07 * skFbm2(p * 20.0 + float2(3.3, 9.9), 2, 2.4, 0.5)
+                   + 0.05 * skFbm2(p * 38.0 + float2(15.1, 5.9), 2, 2.4, 0.5);
+    float south = 0.02 * smoothstep(-0.10, -0.55, p.y);   // 南方高地微亮
+    // ── 射纹亮坑 (天文坐标: 第谷/哥白尼/阿里斯塔克/开普勒) ──
+    float ray = 0.05 * moonGauss(p, float2(-0.34, -0.52), float2(0.30, 0.26))  // 第谷射纹晕
+              + 0.10 * moonGauss(p, float2(-0.34, -0.52), float2(0.05, 0.05))  // 第谷亮核
+              + 0.10 * moonGauss(p, float2(-0.48,  0.12), float2(0.05, 0.05))  // 哥白尼
+              + 0.10 * moonGauss(p, float2(-0.60,  0.28), float2(0.03, 0.03))  // 阿里斯塔克
+              + 0.07 * moonGauss(p, float2(-0.72,  0.00), float2(0.04, 0.04)); // 开普勒
+    // 合成: 高地亮底/月海暗底 连续 lerp (幅度与导出脚本一致)
+    float albedo = (0.469 + highland + south) * (1.0 - mare) + 0.300 * mare + ray;
+    return albedo;
+}
+
+// ----------------------------------------------------------------------------
 // 月亮盘 — 球面明暗 + 月相 + 程序化月海/环形山 + 地照
 // #2100 返回 float4: rgb=月面辐射, a=盘体遮罩 — 调用处 lerp 替换背景
 // (#风主: 月亮暗区没有挡住天空球, 月亮球体应该完全不透明): 旧版纯加法
@@ -680,11 +737,8 @@ float4 moonDisk(float3 rd, float3 md) {
     float r2 = dot(duv, duv);
     if (r2 > 1.0) return 0.0;
     float3 N = float3(duv, sqrt(1.0 - r2));            // 球面法线 (朝向观察者)
-    // 月面纹理: 月海低频 + 环形山高频
-    float mare = skFbm2(duv * 3.2 + 4.7, 4, 2.6, 0.55);
-    float crater = skFbm2(duv * 14.0, 3, 2.3, 0.55);
-    float albedo = 0.36 + 0.30 * smoothstep(0.35, 0.65, mare)
-                 + 0.14 * crater - 0.05;
+    // 月面纹理 (#2528): 真实近月面布局 (moonAlbedo, 参照满月照片)
+    float albedo = moonAlbedo(duv);
     // 月相: 相位角绕月轴旋转的太阳方向
     float ang = 2.0 * SKY_PI * moonPhase - SKY_PI;
     float3 Lm = normalize(float3(sin(ang), 0.18, cos(ang)));
@@ -693,9 +747,13 @@ float4 moonDisk(float3 rd, float3 md) {
     // 地照: 暗面微弱蓝光 (地球反照)
     float earthshine = 0.012 * (1.0 - lam) * smoothstep(0.0, 0.35, moonPhase)
                      * smoothstep(1.0, 0.3, abs(moonPhase - 0.5) * 2.0 + 0.3);
-    // #风主七轮: 自发光 — ×2.4 tonemap 后 ~0.46 灰 (无光感), ×9 = HDR
-    // 亮部 tonemap 纯白 + 月海纹理保持
-    float3 col = moonColor * albedo * (lam + earthshine) * moonI * 9.0;
+    // 显示域标定 (#2528): albedo → 认可导出纹理观感 — 导出灰度域 d=(a-0.13)/0.49
+    // (月海88灰/高地176灰) 经 ACES+gamma 逆映射到线性HDR (锚点 d=0.347/0.69)。
+    // 中性月色: 导出图为中性灰, moonColor的蓝偏(0.155/0.18/0.25)会染蓝月亮 —
+    // 盘内改用中性亮度色 (月光蓝色只留给云照/月晕, 不染盘面)
+    float d = saturate((albedo - 0.13) / 0.49);
+    float aCal = max(0.4032 * d - 0.0851, 0.0);
+    float3 col = float3(0.175, 0.175, 0.175) * aCal * (lam + earthshine) * moonI * 9.0;
     float edge = smoothstep(1.0, 0.92, r2);             // 临边
     return float4(col, edge);
 }

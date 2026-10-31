@@ -39,7 +39,7 @@ struct Params {
     float cycleSpeed = 50.0f;      // 分/秒, 50=28.8秒/天
     float sunAzimuth = 200.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
     float sunMaxElev = 36.0f;      // 正午太阳高度角 (度)
-    float moonPhase = 0.75f;       // 月相 0 新月 ~ 0.5 满月 ~ 1
+    float moonPhase = 0.23f;       // 月相 0 新月 ~ 0.5 满月 ~ 1 (默认0.23盈凸牙月)
     float starIntensity = 1.8f;    // 星空强度 0~2
     float exposure = 1.0f;         // 天空/海洋曝光 0.3~2
     float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)
