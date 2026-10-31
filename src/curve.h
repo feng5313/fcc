@@ -264,7 +264,7 @@ struct PhysicsParams {
   float windForceMin = 0.1f;  // 间歇风: 随机力最小值(牛顿)
   float windForceMax = 0.3f;  // 间歇风: 随机力最大值(牛顿)
   float windDuration = 0.3f;     // 间歇风: 渐进渐消总时间(秒)
-  float windDirection = 240.0f;  // 微风方向(恒定/间歇共用): 0~360°(0=上,90=右,顺时针); -1=随机
+  float windDirection = 270.0f;  // 微风方向(恒定/间歇共用): 0~360°(0=上,90=右,顺时针); -1=随机
   float windWavelength = 0.4f;    // 间歇风: 波纹波长(米)
   float windFrequency = 0.8f;     // 间歇风: 波纹频率(Hz)
   float windConstant = 0.6f;      // 恒定风0~36米/秒: 稳定持续风力 (#2486)
