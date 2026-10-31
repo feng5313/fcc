@@ -29,6 +29,7 @@
 #include <nlohmann/json.hpp>  // (#2220) 无显卡机器安装后写默认特效级别=无(合并fcc.json)
 
 #include "self_installer.h"
+#include "gen_seg_drive.h"  // (#2539) GenSegDrive 编译段文件级耗时进度驱动
 #include "setup_zip.h"
 #include "str_convert.h"
 #include "log.h"

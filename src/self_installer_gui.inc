@@ -619,16 +619,26 @@ struct GenFracWarp {
     // 打包机跑完整 installer gen 时逐条真实计时入 bin 随包分发; 本机上次
     // 安装数据下次用。大 shader 编译静默期按此预估推进(超预估贴住不超前)。
     std::map<std::string, double> shaderMs;
+    // (#2539) stage 原始实测表 + 形态标志 — GenSegDrive 预算模式数据源:
+    // 冷编译型(missForm)的段实测总时长可信; 缓存型(HIT)值秒级失真(贴段末
+    // 停住根因)不外借。构造放宽: 无条件复制(shaderMs/stageMs 与 stageMs
+    // 空/形态门槛解耦 — 版本不匹配时 loadTimingWeights 清 stageMs 保留
+    // shaderMs, 同机重装的单文件参考仍可用)。
+    std::map<std::string, double> stageMsAll;
+    bool missForm = false;
     explicit GenFracWarp(const TimingWeights* w) {
-        if (!w || w->stageMs.empty()) return;
+        if (!w) return;
         shaderMs = w->shaderMs;   // 逐条实测(可信, 与形态无关)
+        stageMsAll = w->stageMs;
+        missForm = w->shMiss >= 10;
+        if (w->stageMs.empty()) return;
         // (#2424) 形态门槛: 仅冷编译型实测(以 MISS 为主体)可校直 —
         // 缓存型(HIT极速)的 stage 分布对首装失真: 早期 frac 直接映射到
         // 段末(实测"编译着色器一开始就跳99%"的根因之一)。
-        if (w->shMiss < 10) {
+        if (!missForm) {
             dbgPrint("[selfinst] timing 为缓存型(HIT=%d MISS=%d), "
-                     "GenFracWarp warp 禁用(恒等映射; shader 级实测仍驱动"
-                     "timeAdvance/fileAdvance)\n",
+                     "GenFracWarp warp 禁用(恒等映射; 编译段由 GenSegDrive "
+                     "文件级耗时驱动接管)\n",
                      w->shHit, w->shMiss);
             // (#2494) segs 段表保留(timeAdvance 用: 段预算=Σ该段条目实测,
             // stage行ms本身即该段实测总时长, 形态门槛对"从锚点按段预算推进"
@@ -713,28 +723,12 @@ struct GenFracWarp {
         }
         return false;
     }
-    // (#2494风主令) 逐 shader 实测驱动: 编译中的文件(START 事件)按上次实测
-    // 耗时(bin 逐条数据 — 打包机完整 gen/本机上次安装产生)预估, 从锚点
-    // (n-1条完成时的 GENPROG)按单条步长*min(1,已耗时/预估)推进 — 超预估
-    // 贴本条完成点等真实事件, 不超前虚进。仅计数驱动段(hlsl/particle_hlsl)
-    // 有效; 段跨度与 main_dx11 genCompileNotify 段区间表同步维护。
-    bool fileAdvance(const char* stage, const char* file, int n, int m,
-                     double anchorFracRaw, double elapsedMs,
-                     double& outFrac) const {
-        if (!stage || !file || !file[0] || m <= 0 || n < 1) return false;
-        double segSpan = 0.0;
-        if (strcmp(stage, "hlsl") == 0) segSpan = 0.36;
-        else if (strcmp(stage, "particle_hlsl") == 0) segSpan = 0.10;
-        else return false;
-        auto it = shaderMs.find(file);
-        if (it == shaderMs.end() || !(it->second > 0.0)) return false;
-        double t = elapsedMs / it->second;
-        if (t > 1.0) t = 1.0;
-        double step = segSpan / (double)m;
-        outFrac = anchorFracRaw + step * t;
-        double cap = anchorFracRaw + step;   // 本条完成点: 封顶不超前
-        if (outFrac > cap) outFrac = cap;
-        return true;
+    // (#2539) 段实测预算查询 — GenSegDrive 预算模式数据源。仅冷编译型
+    // (missForm)外借: 缓存型(HIT)值秒级失真, 装上会让进度贴段末停住。
+    double stageBudgetMs(const char* stage) const {
+        if (!stage || !missForm) return 0.0;
+        auto it = stageMsAll.find(stage);
+        return it != stageMsAll.end() ? it->second : 0.0;
     }
 };
 
@@ -1056,6 +1050,27 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             }
             return d;
         };
+        // (#2539风主令) 编译段文件级耗时驱动: 每处理完一个文件按耗时参考
+        // (timing 实测优先, 本会话实际 ms 兜底)更新进度 — 计数线性 frac
+        // (前期狂奔/末尾大 shader 纹丝不动)与缓存型段预算(贴段末停住)的
+        // 彻底替代。非编译段(pump/save 等)保留 warp/timeAdvance 机制。
+        GenSegDrive segDrv;
+        // timing 单文件实测查询(0=无)
+        auto fileRefMs = [&](const char* fid) -> double {
+            if (!warp || !fid || !fid[0]) return 0.0;
+            auto it = warp->shaderMs.find(fid);
+            return it != warp->shaderMs.end() ? it->second : 0.0;
+        };
+        // 编译段进度上报(absFracAt 映射总进度; stepFrac=段内耗时比例)
+        auto pushSeg = [&]() {
+            if (!watch || !segDrv.live) return;
+            double f = segDrv.absFracAt(nowSec());
+            if (f < 0) return;
+            float p2 = watchFrom + (watchTo - watchFrom) * (float)f;
+            std::string det = genDet();
+            setProg(*watch, p2, nullptr, (float)segDrv.fracAt(nowSec()),
+                    det.empty() ? nullptr : det.c_str());
+        };
         while (waitedMs < kGenTimeoutMs) {
             DWORD w = WaitForSingleObject(pi.hProcess, 250);
             if (w == WAIT_OBJECT_0) break;
@@ -1075,49 +1090,34 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             if (!GetFileSizeEx(hR, &fsz)) { CloseHandle(hR); continue; }
             if (fsz.QuadPart <= readOff) {   // 无新增量
                 CloseHandle(hR);
-                // (#2494) 实测耗时驱动: 大 shader 单条冷编数十秒子进程无
-                // 输出 — 按上次实测(本机安装记录/打包机随包 timing)的段
-                // 耗时, 锚点后 已耗时/段预算 推进进度条(真实预估非虚构;
-                // 超预算贴段末等锚点, 不超前)。同时刷新 detail 已耗时。
+                // (#2494/#2539) 无输出期活性推进: 编译段由文件耗时驱动
+                // (当前条已耗时计入, 单条实测封顶不超前); 非编译段按上次
+                // 实测的段耗时, 锚点后 已耗时/段预算 推进(超预算贴段末等
+                // 锚点, 不超前)。同时刷新 detail 已耗时。
                 if (lastFrac >= 0.0 &&
                     nowSec() - lastDetailRef >= 1.0) {
                     lastDetailRef = nowSec();
-                    double f = lastFrac;
-                    if (warp) {
-                        // (#2494风主令) 逐 shader 实测优先(单条数据可信度与
-                        // 形态无关), stage 段级预算次之(warpOff 时禁用)。
-                        bool adv = false;
-                        if (lastGenFileLive && !lastGenFile.empty() &&
-                            lastN >= 1 && lastM >= 1) {
-                            adv = warp->fileAdvance(
-                                lastStage.c_str(), lastGenFile.c_str(),
-                                lastN, lastM, lastFrac,
-                                (nowSec() - lastGenFileT0) * 1000.0, f);
-                            if (adv)
-                                dbgPrint("[selfinst] advance: %s pred=%.0fms "
-                                         "elapsed=%.0fms frac=%.4f (实测驱动)\n",
-                                         lastGenFile.c_str(),
-                                         warp->shaderMs.count(lastGenFile)
-                                             ? warp->shaderMs.at(lastGenFile)
-                                             : 0.0,
-                                         (nowSec() - lastGenFileT0) * 1000.0,
-                                         f);
-                        }
-                        if (!adv && !warpOff) {
+                    if (segDrv.live) {
+                        // (#2539) 编译段活性: 大 shader 单条冷编数十秒无
+                        // 输出 — 按耗时参考推进, 进度条不再纹丝不动
+                        pushSeg();
+                    } else {
+                        double f = lastFrac;
+                        if (!warpOff && warp) {
                             double el = (nowSec() - tAnchor) * 1000.0;
                             warp->timeAdvance(lastFrac, el, f);
                         }
-                    }
-                    if (f > uiFrac || uiFrac < 0) uiFrac = f;
-                    if (watch) {
-                        double wf = (!warpOff && warp)
-                                        ? warp->warp(uiFrac)
-                                        : uiFrac;
-                        float p2 = watchFrom +
-                                   (watchTo - watchFrom) * (float)wf;
-                        std::string det = genDet();
-                        setProg(*watch, p2, nullptr, -1,
-                                det.empty() ? nullptr : det.c_str());
+                        if (f > uiFrac || uiFrac < 0) uiFrac = f;
+                        if (watch) {
+                            double wf = (!warpOff && warp)
+                                            ? warp->warp(uiFrac)
+                                            : uiFrac;
+                            float p2 = watchFrom +
+                                       (watchTo - watchFrom) * (float)wf;
+                            std::string det = genDet();
+                            setProg(*watch, p2, nullptr, -1,
+                                    det.empty() ? nullptr : det.c_str());
+                        }
                     }
                 }
                 continue;
@@ -1164,9 +1164,13 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                         lastGenFileT0 = nowSec();
                         lastGenFileLive = isStart;
                         if (isStart) {
+                            // (#2539) 编译开始: 计时起点 + 单条实测预估入驱动
+                            segDrv.onStart(nowSec(), fileRefMs(fid));
                             // 立即上报 detail(不等完成 — 编译中的文件
-                            // 才是"正在处理"的文件), 进度沿用最近 frac
-                            if (watch && lastFrac >= 0.0) {
+                            // 才是"正在处理"的文件), 进度沿用耗时驱动值
+                            if (segDrv.live) {
+                                pushSeg();
+                            } else if (watch && lastFrac >= 0.0) {
                                 double wf = (!warpOff && warp)
                                                 ? warp->warp(lastFrac)
                                                 : lastFrac;
@@ -1186,6 +1190,8 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                             // (#2424) 本机形态降级: 样本充足仍零 MISS =
                             // 缓存已就绪(升级安装/会话复用) — 编译秒级完成,
                             // warp(编译型实测)分布完全失真 → 停用校直
+                            // (#2539) 编译段进度不再依赖 warp — GenSegDrive
+                            // 观测驱动天然免疫形态, warpOff 仅约束非编译段
                             if (!warpOff && nHit + nMiss >= 16 &&
                                 nMiss == 0) {
                                 warpOff = true;
@@ -1193,7 +1199,18 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                                          "warp 停用(缓存型安装)\n",
                                          nHit);
                             }
-                            if (watch && lastFrac >= 0.0) {
+                            // (#2539风主令) 每处理完一个文件 → 按耗时参考
+                            // 更新进度(实测优先, 本条实际 ms 兜底) — 编译段
+                            // 进度条逐文件前进的锚点
+                            if (segDrv.live) {
+                                segDrv.onDone(fileRefMs(fid), fms);
+                                dbgPrint("[selfinst] seg+1: %s ref=%.0fms "
+                                         "act=%.1fms n=%d/%d "
+                                         "frac=%.4f\n",
+                                         fid, fileRefMs(fid), fms, segDrv.n,
+                                         segDrv.m, segDrv.fracAt(nowSec()));
+                                pushSeg();
+                            } else if (watch && lastFrac >= 0.0) {
                                 double wf = (!warpOff && warp)
                                                 ? warp->warp(lastFrac)
                                                 : lastFrac;
@@ -1224,12 +1241,28 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                                          (nowS - lastStageT0) * 1000.0);
                     lastStage = stage;
                     lastStageT0 = nowS;
+                    // (#2539) 段转移: 编译段交文件级耗时驱动接管。预算仅
+                    // 冷编译型实测可信(stageBudgetMs 内部形态把关 — 缓存型
+                    // HIT 秒级值装上会贴段末停住)。
+                    double b = 0, sp = 0;
+                    bool cs = genCompileSegRange(stage, b, sp);
+                    segDrv.onStage(cs, b, sp, m,
+                                   warp ? warp->stageBudgetMs(stage) : 0.0);
+                } else if (segDrv.live) {
+                    segDrv.calibrate(n, m);   // n 唯一计数通道(见其注释)
                 }
                 lastFrac = frac;
                 lastN = n;
                 lastM = m;
                 tAnchor = nowSec();   // (#2494) 锚点时刻(实测耗时驱动从此起算)
                 uiFrac = frac;
+                if (segDrv.live) {
+                    // (#2539) 编译段: 进度由文件耗时参考驱动, 计数 frac 弃用
+                    // (计数线性 = "小文件先编完前期狂奔, 末尾大 shader 编译
+                    // 数十秒无输出纹丝不动"的根因)
+                    pushSeg();
+                    return;
+                }
                 // (#2424) 子 frac 按实测阶段耗时校直 → 段内进度与真实耗时对齐
                 double wf = (!warpOff && warp) ? warp->warp(frac) : frac;
                 float p2 = watchFrom + (watchTo - watchFrom) * (float)wf;
@@ -2136,7 +2169,11 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         // 超时终止时退出码非3且无终态行 — 旧版静默放行半热缓存, 首跑现场
         // 冷编译全部粒子+本地扩展注入 shader(用户可见"初次运行重新编译")。
         // 缓存内容寻址=重试增量(已编条目秒级HIT); 重试用短总预算(5min)。
-        GenFracWarp fracWarp(weights.fileLevel ? &weights : nullptr);
+        // (#2539) 无条件传 weights: 版本不匹配时 loadTimingWeights 已清
+        // stageMs(anchors/segs 自然为空=warp 恒等), 但保留的 shaderMs
+        // (shader 耗时跨版本稳定)仍供 GenSegDrive 文件级参考 — 旧写法
+        // fileLevel 判空会把单文件实测一并丢弃
+        GenFracWarp fracWarp(&weights);
         // (#2532) 无GPU(WARP)预算加大: 暖机泵不再整体跳过(修复#11854 安装
         // 不全), 软件光栅上编译+泵+建对象显著慢于真GPU — 首轮 30min/重试
         // 10min (真GPU 15min/5min 不变); 心跳保险丝(180s)与增量重试(缓存
