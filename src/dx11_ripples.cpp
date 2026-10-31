@@ -2815,6 +2815,16 @@ RippleStats getRippleStats() {   // #2527 永久诊断 (/rpc/ripples/stats)
     return st;
 }
 
+int envPoolCount() {
+    // (#2532) 非交互波(环境+声场)池占用 — VM环境波直供的并发门用;
+    // 与 getRippleStats().pool.envN 同源但不复位窗口计数(可每帧调用)
+    int n = 0;
+    for (int i = 0; i < s_lowPoolN; i++) {
+        if (!s_lowPool[(s_lowPoolHead + i) % 64].interact) n++;
+    }
+    return n;
+}
+
 void shutdown() {
     destroyHeight();
     destroyScene();

@@ -6206,6 +6206,89 @@ int main(int argc, char** argv) {
                 // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
                 // 渲染时无需用面板数据覆盖rp — emitter即真值
 
+                // (#2532) VM快速渲染旁路(BRD/WARP+Auto档): kickParticleInitAsync 被
+                // dx11FastRenderModeEffective 门早退 → 粒子系统永不存在(pumpDiag铁证
+                // async=0 initDone=0) → type15环境涟漪环发射器缺席 → 除鼠标轨迹外
+                // 高度场零波源 = 安装器UI水面死寂(真机常驻1个椭圆环循环换位)。
+                // 此处从当前图独立"ripple"节(sidecar)构建rp — 鼠标波获得图片真实
+                // vfx参数(透视=椭圆环, 旧默认perspective=0+dropRadiusPx=20=大正圆即
+                // "完全的圆形且过于巨大"残因), 并按发射器节奏向高度场直供环境波。
+                // 真机(FL>=11_0非BRD)恒false; VM授权档(低/中/高)粒子照常init →
+                // hasRippleEmitter=true 同样不进 — 零真机行为变化。
+                if (!hasRippleEmitter && rippleMaskOn && !weather::params().oceanEnabled &&
+                    dx11FastRenderModeEffective()) {
+                    particles::ParticleSettings ambSet;
+                    bool hasAmbSet = false;
+                    {
+                        std::lock_guard<std::recursive_mutex> ambLk(g_imgPartMtx);
+                        auto ambIt = g_overlay.imageRipple.find(g_overlay.currentImage);
+                        if (ambIt != g_overlay.imageRipple.end()) {
+                            ambSet = ambIt->second;
+                            hasAmbSet = true;
+                        }
+                    }
+                    // 无"ripple"节回退默认值域(与 defaultRippleSettings 等价:
+                    // vfx 0.30/0.50/0.30 D=0.6 E=0.8 F=0.6 rate=12 life=1.15)
+                    auto ambApplyVfx = [&rp](float vA, float vB, float vC, float vD,
+                                             float vE, float vF) {
+                        // 与上方发射器扫描逐式同源(L6163-6202)
+                        rp.dropRadiusPx = 6.8f * vA;
+                        rp.perturbance = 0.03f * (vB / 0.50f);
+                        rp.strengthScale = vC / 0.30f;
+                        float distScale = std::clamp(vA, 0.0f, 1.0f);
+                        rp.perturbance *= distScale;
+                        rp.strengthScale *= distScale;
+                        float x = std::clamp(vD, 0.0f, 1.5f);
+                        if (x <= 0.60f) {
+                            rp.damp = 1.0f + (0.995f - 1.0f) * (x / 0.60f);
+                        } else {
+                            rp.damp = 0.995f + (0.92f - 0.995f) * ((x - 0.60f) / 0.90f);
+                        }
+                        if (rp.perspective < vE) rp.perspective = vE;
+                        if (vF > 0.01f) rp.waveSpeed = vF * 2.5f;
+                    };
+                    if (hasAmbSet) {
+                        ambApplyVfx(ambSet.vfxA, ambSet.vfxB, ambSet.vfxC, ambSet.vfxD,
+                                    ambSet.vfxE, ambSet.vfxF);
+                    } else {
+                        ambApplyVfx(0.30f, 0.50f, 0.30f, 0.60f, 0.80f, 0.60f);
+                    }
+                    if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
+                    if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
+                    if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
+                    if (rp.damp < 0.90f) rp.damp = 0.90f;
+                    if (rp.damp > 1.0f) rp.damp = 1.0f;
+                    // 环境波直供: 节奏=精灵环寿命(真机 type15 max=1 语义: 一环 fade
+                    // 后下一环新位置), 并发≤4门(envPoolCount, 环寿命4.4s/间隔1.15s
+                    // 稳态3-4环=一环醒目+余波淡出); 强度/半径=雹波镜像click
+                    // (#2527风主令标定 rad=baseRad×2, str=0.14×baseStr) — 落点
+                    // mask内随机(injectRandomDrops), 低档波池/准入链原样生效
+                    if (rp.dropRadiusPx >= 0.05f && rp.strengthScale >= 1e-4f) {
+                        const float ambRate =
+                            hasAmbSet ? (std::max)(ambSet.paramEmitRate, 0.0f) : 12.0f;
+                        const float ambLife =
+                            hasAmbSet ? (std::max)(ambSet.paramLife, 0.25f) : 1.15f;
+                        // 有效节奏: 一环 per max(寿命, 1/rate)
+                        const float ambHz = 1.0f / (std::max)(ambLife, 1.0f / (std::max)(ambRate, 0.01f));
+                        static double s_ambLastT = -1.0;
+                        static double s_ambAccum = 0.0;
+                        const double ambNow = platformGetTime();
+                        double ambDt =
+                            (s_ambLastT > 0.0) ? (ambNow - s_ambLastT) : 0.0;
+                        s_ambLastT = ambNow;
+                        if (ambDt < 0.0) ambDt = 0.0;
+                        if (ambDt > 0.25) ambDt = 0.25;
+                        s_ambAccum += (double)ambHz * ambDt;
+                        if (s_ambAccum >= 1.0 && dx11ripples::envPoolCount() < 4) {
+                            s_ambAccum = 0.0;
+                            dx11ripples::injectRandomDrops(
+                                1, rp.dropRadiusPx * 2.0f, 0.14f * rp.strengthScale,
+                                fxcurvemask::Slot::Ripple, false);
+                        }
+                        if (s_ambAccum > 4.0f) s_ambAccum = 4.0f;  // 长休眠后不补发
+                    }
+                }
+
                 if (rp.perspective < 0.0f) rp.perspective = 0.0f;
                 if (rp.perspective > 1.0f) rp.perspective = 1.0f;
                 // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
