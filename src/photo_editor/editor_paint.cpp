@@ -862,8 +862,61 @@ static LayerSample sampleLayerBilinear(const Layer* l, float lx, float ly) {
     return out;
 }
 
+// 合成内容选区复制: 活动层为线框/mask图层(无像素内容)时的回退路径 —
+// 用户期望"线框内图片内容"=所有可见图层合成结果(截图语义)。
+// 画线框会自动创建curve图层并成为活动层, 其pixels全0透明,
+// 直接复制会得到全透明内容(老应用粘贴显示全黑矩形)。
+static bool copyCompositeSelection(EditorContext& ctx, ClipboardData& out) {
+    if (ctx.canvasW <= 0 || ctx.canvasH <= 0 || ctx.layers.empty()) return false;
+    static thread_local std::vector<uint8_t> comp;
+    comp.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, comp.data());
+    if (!ctx.selection.hasSelection()) {
+        // 无选区: 整个合成图像
+        out.pixels = std::move(comp);
+        out.w = ctx.canvasW; out.h = ctx.canvasH;
+        out.offsetX = 0; out.offsetY = 0;
+        return true;
+    }
+    // 有选区: bbox提取(合成=画布坐标, 无变换语义), straight alpha输出
+    int minX = ctx.selection.w, minY = ctx.selection.h, maxX = 0, maxY = 0;
+    bool found = false;
+    for (int y = 0; y < ctx.selection.h; y++)
+        for (int x = 0; x < ctx.selection.w; x++)
+            if (ctx.selection.mask[(size_t)y * ctx.selection.w + x] > 0) {
+                minX = std::min(minX, x); minY = std::min(minY, y);
+                maxX = std::max(maxX, x); maxY = std::max(maxY, y);
+                found = true;
+            }
+    if (!found) return false;
+    int w = maxX - minX + 1, h = maxY - minY + 1;
+    out.w = w; out.h = h; out.offsetX = minX; out.offsetY = minY;
+    out.pixels.assign((size_t)w * h * 4, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            float st = ctx.selection.strengthAt(minX + x, minY + y);
+            if (st < 0.01f) continue;
+            int cx = minX + x, cy = minY + y;
+            if (cx < 0 || cx >= ctx.canvasW || cy < 0 || cy >= ctx.canvasH) continue;
+            const uint8_t* src = comp.data() + ((size_t)cy * ctx.canvasW + cx) * 4;
+            float aOut = (src[3] / 255.f) * st;
+            if (aOut <= 0.003f) continue;
+            uint8_t* dst = out.pixels.data() + ((size_t)y * w + x) * 4;
+            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+            dst[3] = (uint8_t)std::clamp(aOut * 255.f + 0.5f, 0.f, 255.f);
+        }
+    }
+    return true;
+}
+
 bool copySelection(EditorContext& ctx, ClipboardData& out) {
-    Layer* l=ctx.activeLayer(); if(!l) return false;
+    Layer* l=ctx.activeLayer();
+    // 活动层为线框/mask图层(无像素内容)或像素无效: 回退复制合成内容
+    // (画线框后活动层自动=新建curve图层, 复制它=全透明黑)
+    bool layerUsable = l && !(l->isMaskLayer || l->isCurveLayer) && l->w > 0 &&
+                       l->h > 0 && l->pixels.size() == (size_t)l->w * l->h * 4;
+    if (!layerUsable)
+        return copyCompositeSelection(ctx, out);
     int ox=(int)l->offsetX, oy=(int)l->offsetY;
     float rotDeg=l->rotation;
     float rotRad=rotDeg*3.14159265358979f/180.f;

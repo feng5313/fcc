@@ -244,12 +244,12 @@ bool writeImage(const uint8_t *rgba, int w, int h, int offX, int offY) {
             ok |= setClipboardDataFmt(pf, png, (size_t)pngLen);
         free(png);
     }
-    // 2. CF_DIBV5(32bpp BI_BITFIELDS+alpha掩码)
+    // 2. CF_DIBV5(32bpp BI_BITFIELDS+alpha掩码; bottom-up正高度=最大兼容)
     {
         BITMAPV5HEADER v5{};
         v5.bV5Size = sizeof(v5);
         v5.bV5Width = w;
-        v5.bV5Height = -h; // 负=自上而下
+        v5.bV5Height = h; // 正高度=bottom-up行序(GDI标准)
         v5.bV5Planes = 1;
         v5.bV5BitCount = 32;
         v5.bV5Compression = BI_BITFIELDS;
@@ -262,22 +262,38 @@ bool writeImage(const uint8_t *rgba, int w, int h, int offX, int offY) {
         v5.bV5SizeImage = (DWORD)pxBytes;
         std::vector<uint8_t> buf(sizeof(v5) + pxBytes);
         memcpy(buf.data(), &v5, sizeof(v5));
-        memcpy(buf.data() + sizeof(v5), bgra.data(), pxBytes);
+        // 行序翻转: rgba顶向下 → DIB底向上
+        for (int y = 0; y < h; y++)
+            memcpy(buf.data() + sizeof(v5) + (size_t)(h - 1 - y) * w * 4,
+                   bgra.data() + (size_t)y * w * 4, (size_t)w * 4);
         ok |= setClipboardDataFmt(CF_DIBV5, buf.data(), buf.size());
     }
-    // 3. CF_DIB(老应用兼容)
+    // 3. CF_DIB(老应用兼容: 24bpp白底合成 — 行业标准做法, 参照Chrome/GIMP:
+    //    32bpp透明像素(alpha=0,RGB=0)在不认alpha的老应用(Windows画图等)
+    //    会显示为黑色; 24bpp白底flatten后透明区显示白色, 无alpha歧义)
     {
+        const int rowBytes = ((w * 3 + 3) / 4) * 4; // 4字节对齐
         BITMAPINFOHEADER bi{};
         bi.biSize = sizeof(bi);
         bi.biWidth = w;
-        bi.biHeight = -h;
+        bi.biHeight = h; // 正高度=bottom-up(GDI标准, 兼容不支持负高度的老应用)
         bi.biPlanes = 1;
-        bi.biBitCount = 32;
+        bi.biBitCount = 24;
         bi.biCompression = BI_RGB;
-        bi.biSizeImage = (DWORD)pxBytes;
-        std::vector<uint8_t> buf(sizeof(bi) + pxBytes);
+        bi.biSizeImage = (DWORD)((size_t)rowBytes * h);
+        std::vector<uint8_t> buf(sizeof(bi) + (size_t)rowBytes * h, 0);
         memcpy(buf.data(), &bi, sizeof(bi));
-        memcpy(buf.data() + sizeof(bi), bgra.data(), pxBytes);
+        for (int y = 0; y < h; y++) {
+            const uint8_t* s = rgba + (size_t)y * w * 4;
+            uint8_t* d = buf.data() + sizeof(bi) + (size_t)(h - 1 - y) * rowBytes;
+            for (int x = 0; x < w; x++) {
+                float a = s[x * 4 + 3] / 255.f;
+                float ia = 1.f - a;
+                d[x * 3 + 0] = (uint8_t)(s[x * 4 + 2] * a + 255.f * ia + 0.5f); // B
+                d[x * 3 + 1] = (uint8_t)(s[x * 4 + 1] * a + 255.f * ia + 0.5f); // G
+                d[x * 3 + 2] = (uint8_t)(s[x * 4 + 0] * a + 255.f * ia + 0.5f); // R
+            }
+        }
         ok |= setClipboardDataFmt(CF_DIB, buf.data(), buf.size());
     }
     // 4. FCC Image Meta(画布偏移, 跨fcc进程粘贴保留原位置)
