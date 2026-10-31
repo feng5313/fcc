@@ -755,8 +755,8 @@ float4 moonDisk(float3 rd, float3 md) {
     float aCal = max(0.4032 * d - 0.0851, 0.0);
     // 风主令: 弯月/满月亮区亮度一致 — 盘面亮度只由 albedo·lam 决定,
     // moonI(相位照度)只调光晕/云照, 不调盘面 (弯月亮区不随相位变暗)
-    // 风主令: 月亮亮区亮度 ×1.2 (9.0→10.8)
-    float3 col = float3(0.175, 0.175, 0.175) * aCal * (lam + earthshine) * 10.8;
+    // 风主令: 月亮亮区亮度 ×1.2 再×1.2 (9.0→12.96)
+    float3 col = float3(0.175, 0.175, 0.175) * aCal * (lam + earthshine) * 12.96;
     float edge = smoothstep(1.0, 0.92, r2);             // 临边
     return float4(col, edge);
 }
