@@ -753,7 +753,9 @@ float4 moonDisk(float3 rd, float3 md) {
     // 盘内改用中性亮度色 (月光蓝色只留给云照/月晕, 不染盘面)
     float d = saturate((albedo - 0.13) / 0.49);
     float aCal = max(0.4032 * d - 0.0851, 0.0);
-    float3 col = float3(0.175, 0.175, 0.175) * aCal * (lam + earthshine) * moonI * 9.0;
+    // 风主令: 弯月/满月亮区亮度一致 — 盘面亮度只由 albedo·lam 决定,
+    // moonI(相位照度)只调光晕/云照, 不调盘面 (弯月亮区不随相位变暗)
+    float3 col = float3(0.175, 0.175, 0.175) * aCal * (lam + earthshine) * 9.0;
     float edge = smoothstep(1.0, 0.92, r2);             // 临边
     return float4(col, edge);
 }
