@@ -1296,6 +1296,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             const float t = 4.5f / -sinP;                 // 相机距离 m (camH=4.5)
             const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
             radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
+            strength *= 3.0f;   // #2527风主令: 海洋水波实际强度×3
         } else {
             return;   // 地平线以上/贴线: 非可采样水面
         }

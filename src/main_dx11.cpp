@@ -6471,9 +6471,9 @@ int main(int argc, char** argv) {
                     const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
                     const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
                     const float kRainStr = 0.05f;          // ~5× mousemove, 稀疏点可见
-                    const float kHailStr = 0.14f * 0.33f;  // click 强度保留一档
-                    const float kWeatherRadMul = 0.3f;     // 雨/雹水面水花大小 ×0.3
-                    const float kHailRadMul = 1.5f * kWeatherRadMul;
+                    const float kHailStr = 0.14f;          // #2527风主令: 雹波=鼠标click同级强度
+                    const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3
+                    const float kHailRadMul = 2.0f;        // #2527风主令: 雹环径=鼠标同级(radiusPx×2)
                     const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
                     // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
                     // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
@@ -6597,16 +6597,14 @@ int main(int argc, char** argv) {
                             // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
                             // 环径已×0.3缩放, 叠加干涉风险低) — 海洋模式沿用。
                             if (rainRate > 180.0f) rainRate = 180.0f;
-                            // #2527修正: 2D涟漪池注入率与门控协调 — 48环境池/3s
-                            // 寿命窗口的稳态进出率=16/s。#10268的180/s灌 2D 池会
-                            // 0.26s 内同批占满→3s 后同批死亡再同批补充 = 严重间歇
-                            // 性呼吸振荡 (实测 pass=0↔51/s 剧烈摆动)。密度∝强度;
-                            // 海洋低档走同一 48 池门控, 一并协调 (高档无池限流,
-                            // 模拟容量自然覆盖更新无振荡, 沿用#10268原率)
+                            // #2527修正: 低特效波池(48环境/3s窗)协调 — 稳态进出
+                            // 率=16/s; #10268原率(180/s)灌低档 48 池会 0.26s 内同批
+                            // 占满→3s 后同批死亡同批补充 = 呼吸振荡 (实测 pass=0↔51
+                            // 剧烈摆动)。**仅低特效整形** — 中高档无池限流(模拟
+                            // 容量自然覆盖更新), 沿用#10268原率不限16/s (风主令)
                             const float rainRate2d = 16.0f * std::clamp(
                                 weather::params().precipIntensity, 0.0f, 1.5f);
-                            const float rainGated =
-                                (oceanWater && !lowFx) ? rainRate : rainRate2d;
+                            const float rainGated = lowFx ? rainRate2d : rainRate;
                             // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
                             float rad = baseRad * kWeatherRadMul *
                                         std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
@@ -6640,13 +6638,12 @@ int main(int argc, char** argv) {
                         if (hailN > 0 && hailRate > 0.0f) {
                             // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
                             if (hailRate > 72.0f) hailRate = 72.0f;
-                            // #2527修正: 2D注入率与池协调 (雨16/s同源, 雹径大疏放;
-                            // 180/72/s 灌 2D 池致同批生灭呼吸振荡, 见雨段注释;
-                            // 海洋低档同池一并协调)
-                            const float hailRate2d = 6.0f * std::clamp(
+                            // #2527修正: 低特效=池协调率(48池/3s窗稳态进出16/s,
+                            // 雨雹同级 — 雹径大但密度一致, 避免 6/s 稀疏感);
+                            // 中高档不限16/s 沿用#10268原率(风主令)
+                            const float hailRate2d = 16.0f * std::clamp(
                                 weather::params().precipIntensity, 0.0f, 1.5f);
-                            const float hailGated =
-                                (oceanWater && !lowFx) ? hailRate : hailRate2d;
+                            const float hailGated = lowFx ? hailRate2d : hailRate;
                             // #10268风主令: 雹·波纹/水花大小随降水强度 (对齐雨的做法)
                             const float hailI =
                                 std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
