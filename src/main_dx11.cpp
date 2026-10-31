@@ -2770,6 +2770,12 @@ int main(int argc, char** argv) {
     // 统一日志: 配置要求始终记录 → 直接开启(%TEMP%\fcc_log.txt)
     if (g_config.debugLogAlways && !logDebugEnabled()) setDebugEnabled(true);
 
+    // ---- #11852(风主令): 安装程序启动直接进入安装向导(用户协议页) ----
+    // 不停留在 fcc.jpg 主界面等待点击右下角"安装"入口; 分享程序模式
+    // (#2410, 有明确演示意图)与带参启动(用户已指定打开内容)不自动弹。
+    // (位于统一日志开启后 — installerAutoOpenWizard 的运行日志可落盘)
+    if (selfinst::g_installerMode && !selfinst::g_shareMode && pathArg.empty())
+        selfinst::installerAutoOpenWizard();
     // ---- 加载插件 DLL（#2269 提前: 原在 DX11后端+shader预热后(~0.42s),
     // mpv函数表 ~0.5s 才就绪, 音乐封面先行管线被插件加载串行拖住 →
     // 出图慢。settingsInit 后立即启动异步扫描线程, DLL加载(含40MB
@@ -7968,7 +7974,12 @@ int main(int argc, char** argv) {
                     // → 扩, 100-500ms 周期 + 缓冲 33MB↔9.7MB 重分配风暴);
                     // 缩侧加迟滞(连续 30 帧 calm) 防边缘抖动。
                     const int uiPad = 52;
-                    bool uiBusy = g_viewer.infoBarVisible;
+                    // #11852: 安装向导窗口(大于图片区)激活时恒扩全屏 —
+                    // 顶点包围盒判定容不下面板恰居图片内+pad 的情形(实测
+                    // 差 7px 漏判 → 内容矩形缩回 → 向导被裁"1秒后消失")。
+                    bool uiBusy = g_viewer.infoBarVisible ||
+                                  (selfinst::g_installerMode &&
+                                   selfinst::wizardOverlayActive());
                     if (!uiBusy) {
                         ImDrawData* dd = ImGui::GetDrawData();
                         if (dd && dd->Valid && dd->CmdListsCount > 0) {

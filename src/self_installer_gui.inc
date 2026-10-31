@@ -101,6 +101,21 @@ struct InstallOpts;
 struct InstallState;
 static void drawWizardOverlay(const GuiL10n& L, float cw, float chh);
 
+// #11852: 向导覆盖层是否激活(main_dx11 #2540 内容矩形 uiBusy 判定消费 —
+// 向导窗口大于图片区时必须扩全屏, 否则 UPLW/小 backbuffer 裁掉向导)。
+bool wizardOverlayActive() { return g_wizardActive; }
+
+// #11852(风主令): 安装程序启动直接进入安装向导(用户协议页) — 不停留
+// 在 fcc.jpg 主界面等待用户点击右下角安装入口。分享程序模式(#2410)
+// 保留原行为(演示意图, 右下角入口照常)。
+void installerAutoOpenWizard() {
+    if (!g_installerMode || g_shareMode) return;
+    g_wizardActive = true;
+    g_wizardPage = 0;
+    ++g_wizSerial;
+    dbgPrint("[installer] 启动直接进入安装向导-用户协议页(#11852)\n");
+}
+
 void installOverlayButton() {
     if (!g_installerMode) { g_entryValid = false; return; }
     static bool s_shareEntryHidden = false;  // 进程生命周期(不落盘)
@@ -3308,10 +3323,21 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                 float scrollMax = w->ScrollMax.y;   // >0 = 有滚动溢出!
                 float contentH = w->ContentSize.y + w->WindowPadding.y * 2.0f;
                 dbgPrint("[wiz] page=%d rect=(%.0f,%.0f %.0fx%.0f) contentH=%.0f "
-                         "scrollMax=%.0f img=(%.0f,%.0f %.0fx%.0f)%s\n",
+                         "scrollMax=%.0f img=(%.0f,%.0f %.0fx%.0f) "
+                         "disp=(%.0f,%.0f) hidden=%d skip=%d active=%d "
+                         "clip=(%.0f,%.0f %.0fx%.0f) vtx=%d alpha=%.2f "
+                         "totalVtx=%d frame=%llu%s\n",
                          g_wizardPage, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y,
                          contentH, scrollMax,
                          imgX, imgY, imgW, imgH,
+                         w->Ctx->IO.DisplaySize.x, w->Ctx->IO.DisplaySize.y,
+                         (int)w->Hidden, (int)w->SkipItems, (int)w->Active,
+                         w->ClipRect.Min.x, w->ClipRect.Min.y,
+                         w->ClipRect.GetWidth(), w->ClipRect.GetHeight(),
+                         w->DrawList->VtxBuffer.Size,
+                         w->Ctx->Style.Colors[ImGuiCol_WindowBg].w,
+                         ImGui::GetDrawData() ? ImGui::GetDrawData()->TotalVtxCount : -1,
+                         (unsigned long long)ImGui::GetFrameCount(),
                          scrollMax > 0.5f ? " <-- OVERFLOW(滚动条!)" : " OK");
             }
         }

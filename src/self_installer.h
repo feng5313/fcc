@@ -179,6 +179,15 @@ int silentInstall(bool fxUnlock = false);
 //  extern "C" 桥接 selfInstOverlayHook 供 renderer.cpp 调用)
 void installOverlayButton();
 
+// #11852(风主令): 安装程序启动直接进入安装向导(用户协议页), 不停留在
+// fcc.jpg 主界面等待点击右下角安装入口。main 在分享检测完成后调用;
+// 分享程序模式(#2410 演示意图)不自动弹(右下角入口照常)。
+void installerAutoOpenWizard();
+
+// #11852: 向导覆盖层激活状态(#2540 内容矩形 uiBusy 判定用 — 向导窗口
+// 大于图片区时强制扩全屏, 防 UPLW/小 backbuffer 裁掉向导)。
+bool wizardOverlayActive();
+
 // 命令行是否含 CLI 风格参数/子命令/文件路径(判定安装模式下的行为,
 // 现安装版主流程与普通版一致, 保留供未来使用)
 bool hasCliLikeArgs(int argc, char** argv);
