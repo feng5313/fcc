@@ -1252,6 +1252,9 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                 if (!w0.interact) envIn++;
             }
             if (envIn >= kLowEnvMax) { s_stEnvFull++; return; }   // 满48: 拒绝 (不驱逐)
+            // #2527风主令: 槽位紧张时(环境池≥3/4), 强度微弱的波不占用宝贵
+            // 配额 — 微弱波视觉≈无, 占48槽致"统计满员画面无波"
+            if (envIn >= kLowEnvMax - 12 && strength < 0.10f) { s_stEnvFull++; return; }
         }
         if (s_lowPoolN >= kLowPoolMax) { s_stPoolFull++; return; }   // 池满60: 一律拒绝 (无驱逐)
         slotL = (s_lowPoolHead + s_lowPoolN) % 64;
@@ -1300,11 +1303,16 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
         if (hzv > 0.92f) hzv = 0.92f;
         float sinP = sinf((hzv - iv) * fovV);   // <0=地平线下(水面)
         if (sinP < -0.02f) {                    // 贴地平线带(t>225m)不注入
-            const float Rm = radiusPx * (0.65f / 20.0f);  // 世界半径 m (σ)
-            const float t = 4.5f / -sinP;                 // 相机距离 m (camH=4.5)
-            const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
-            radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
-            strength *= 3.0f;   // #2527风主令: 海洋水波实际强度×3
+            // #2527: 世界半径换算+强度×3 仅在海洋3D真渲染消费时生效 —
+            // 低档海洋被禁用时 ps_render(2D直采)接管, 波保持图片像素域
+            // 原值 (鼠标同级观感), 否则×3过冲+换算域错配 → 大白圈过曝
+            if (s_renderSuppressed) {
+                const float Rm = radiusPx * (0.65f / 20.0f);  // 世界半径 m (σ)
+                const float t = 4.5f / -sinP;                 // 相机距离 m (camH=4.5)
+                const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
+                radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
+                strength *= 3.0f;   // #2527风主令: 海洋水波实际强度×3
+            }
         } else {
             s_stOceanRej++;   // #2527统计: 地平线以上/贴线拒绝
             return;   // 地平线以上/贴线: 非可采样水面
@@ -1330,7 +1338,11 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // ps_ocean/vs_grid 以 -advUV 采样) 要求注入写内容域 HF[c0-adv] 保持
     // 域一致; 2D 路径 (ps_render.hlsl #2518) 已直采 hf 不平流 → 注入必须
     // 不补偿 (=屏幕域直写), 否则双重偏移。2D 下 floorf 对 [0,1) 输入 no-op。
-    if (weather::params().oceanEnabled) {
+    // #2527 根修: 补偿仅在海洋真渲染消费 (s_renderSuppressed=shouldRun) 时
+    // 生效 — 低档海洋被禁用时 ps_render(直采)接管渲染, 若仍 -adv 补偿则
+    // 全部波错位 -adv (adv 随 flowSpeed 持续漂移 → "越来越稀疏彻底无波",
+    // 鼠标波同样错位; w3.jpg实测)。2D 接管时直写屏幕域。
+    if (weather::params().oceanEnabled && s_renderSuppressed) {
         cb.dropUV[0] -= s_advAccum[0];
         cb.dropUV[1] -= s_advAccum[1];
         cb.segEnd[0] -= s_advAccum[0];

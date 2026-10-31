@@ -6470,10 +6470,9 @@ int main(int argc, char** argv) {
                                                               : fxcurvemask::Slot::Ripple;
                     const float baseRad = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 0.0f;
                     const float baseStr = rp.strengthScale > 0.0f ? rp.strengthScale : 0.0f;
-                    const float kRainStr = 0.05f;          // ~5× mousemove, 稀疏点可见
-                    const float kHailStr = 0.14f;          // #2527风主令: 雹波=鼠标click同级强度
-                    const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3
-                    const float kHailRadMul = 2.0f;        // #2527风主令: 雹环径=鼠标同级(radiusPx×2)
+                    const float kRainStr = 0.14f;         // #2527风主令: 雨波=鼠标同级(微弱波禁止)
+                    const float kHailStr = 0.14f;         // #2527风主令: 雹波=鼠标click同参(kClickStrength)
+                    const float kWeatherRadMul = 0.3f;     // 雨水面水花大小 ×0.3(雨滴细密小环)
                     const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
                     // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
                     // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
@@ -6644,11 +6643,12 @@ int main(int argc, char** argv) {
                             const float hailRate2d = 16.0f * std::clamp(
                                 weather::params().precipIntensity, 0.0f, 1.5f);
                             const float hailGated = lowFx ? hailRate2d : hailRate;
-                            // #10268风主令: 雹·波纹/水花大小随降水强度 (对齐雨的做法)
-                            const float hailI =
-                                std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
-                            float rad = baseRad * kHailRadMul * hailI;
-                            float str = kHailStr * baseStr * (0.6f + 0.4f * hailI);
+                            // #2527风主令: 雹波=鼠标click逐参数镜像 —
+                            // rad=baseRad×2.0 (同L2406 radiusPx×2.0),
+                            // str=0.14×baseStr (同kClickStrength×strengthMul);
+                            // 密度16×I随强度联动, 强度/大小不打折不增量
+                            float rad = baseRad * 2.0f;
+                            float str = kHailStr * baseStr;
                             s_hailDropAccum += (double)hailGated * dtDrop;
                             int n = (int)s_hailDropAccum;
                             if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
