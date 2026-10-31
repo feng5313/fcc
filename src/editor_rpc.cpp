@@ -30,6 +30,8 @@
 //   set_pixels — {x,y,w,h,b64,layer?=active} 像素直写(自动脏区+合成失效)
 //   undo/redo  — 统一历史(图层+曲线)
 //   transform  — {mode:rotate90|flip_h} 全图旋转/翻转(画布设置面板同款)
+//   canvas_resize — {w,h,scale_original?,anchor_col?,anchor_row?} 画布应用
+//                   (GPU Lanczos3高质量缩放, pending=shader编译中需重试)
 //   save       — {path?} 异步保存(进度查info.saving)
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(编辑器上下文
@@ -948,8 +950,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     float h = args["rect"][3].get<float>();
                     if (norm) { x *= cw; y *= ch; w *= cw; h *= ch; }
                     editor::selectRect(ctx.selection, ctx.canvasW, ctx.canvasH,
-                                       (int)x, (int)y, (int)(x + w),
-                                       (int)(y + h), ctx.selectionFeather);
+                                       x, y, x + w, y + h, ctx.selectionFeather);
                 } else if (mode == "ellipse") {
                     float cx = args.value("cx", 0.f), cy = args.value("cy", 0.f);
                     float rx = args.value("rx", 0.f), ry = args.value("ry", 0.f);
@@ -957,8 +958,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     if (rx <= 0 || ry <= 0)
                         return json{{"error", "select ellipse: rx/ry>0"}};
                     editor::selectEllipse(ctx.selection, ctx.canvasW, ctx.canvasH,
-                                          (int)cx, (int)cy, (int)rx, (int)ry,
-                                          ctx.selectionFeather);
+                                          cx, cy, rx, ry, ctx.selectionFeather);
                 } else if (mode == "lasso") {
                     if (!args.contains("points") || !args["points"].is_array() ||
                         args["points"].size() < 3)
@@ -1501,6 +1501,39 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                             {"layerCount", (int)ctx.layers.size()}};
             },
             json());
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- canvas_resize: 画布设置"应用"(同UI按钮; GPU Lanczos3高质量缩放) ----
+    // {w,h, scale_original?=true, anchor_col?=1, anchor_row?=1}
+    // 返回 ok / pending(shader后台编译中, 稍后重试同参数) / error
+    if (!strcmp(op, "canvas_resize")) {
+        int w = args.value("w", 0), h = args.value("h", 0);
+        bool scaleOrig = args.value("scale_original", true);
+        int ac = std::clamp(args.value("anchor_col", 1), 0, 2);
+        int ar = std::clamp(args.value("anchor_row", 1), 0, 2);
+        if (w < 1 || h < 1 || w > 65535 || h > 65535) {
+            out["error"] = "canvas_resize: w/h must be [1,65535]";
+            return true;
+        }
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "canvas_resize: editor not active"}};
+                int rc = editor::editorApplyCanvasResize(w, h, scaleOrig, ac, ar);
+                auto& ctx = editor::editorCtx();
+                if (rc == 1)
+                    return json{{"ok", true},
+                                {"canvas", {ctx.canvasW, ctx.canvasH}},
+                                {"layerCount", (int)ctx.layers.size()}};
+                if (rc == 0)
+                    return json{{"pending", true},
+                                {"note", "GPU resize shader warming; retry same args"}};
+                return json{{"error", "canvas_resize: GPU resources/texture size limit"}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = "canvas_resize: main thread busy"; return true; }
         out = std::move(r);
         return true;
     }

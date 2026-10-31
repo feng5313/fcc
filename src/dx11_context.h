@@ -589,10 +589,11 @@ struct Dx11RenderShaderBuild {
     // brush: 画笔
     ID3DBlob* brVsB = nullptr;
     ID3DBlob* brPsB = nullptr;
-    // adjust/blur: 调光调色/模糊
+    // adjust/blur/resize: 调光调色/模糊/GPU重采样(#2531画布缩放)
     ID3DBlob* adjVsB = nullptr;
     ID3DBlob* adjPsB = nullptr;
     ID3DBlob* blurB = nullptr;
+    ID3DBlob* resizeB = nullptr;
     // beauty: 美颜
     ID3DBlob* beSmoothB = nullptr;
     ID3DBlob* beAdjustB = nullptr;

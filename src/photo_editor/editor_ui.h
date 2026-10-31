@@ -19,6 +19,13 @@ void editorSyncGpuPixels();
 // 所有图层像素/mask/curve锚点/图层offset·rotation·scale/选区, 并入undo历史
 void editorRotateCanvas90();   // 顺时针旋转90度(画布宽高互换)
 void editorFlipCanvasH();     // 水平翻转(左右镜像)
+// 画布设置"应用"(画布设置面板按钮与RPC共用): 全图层适配新画布尺寸
+// scaleOriginal=true → GPU Lanczos3重采样(editorGpuResizeRGBA/Mask);
+// false → 按九宫格锚点平移/裁剪。两阶段(先全部重采样成功再统一提交, 原子)
+// 返回: 1=成功 0=GPU shader未就绪(已kick后台编译,调用方稍后重试)
+//       -1=硬失败(GPU资源/纹理尺寸超限)
+int editorApplyCanvasResize(int nw, int nh, bool scaleOriginal,
+                            int anchorCol, int anchorRow);
 // 滤镜"应用"按钮同款功能: 当前滤镜效果GPU烘焙到0号层像素, 滤镜恢复默认并持久化
 // (调光调色/美颜参数不动; 无滤镜变更时no-op)
 void editorBakeFilters();

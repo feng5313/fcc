@@ -347,42 +347,169 @@ void renderTextToMask(Layer* l, float x, float y, const std::string& text,
 }
 
 // ============================================================================
-// 选区创建
+// 选区创建 (#2531: 高质量alpha抗锯齿)
 // ============================================================================
-void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, float feather) {
-    if (s.w!=cw||s.h!=ch) s.reset(cw,ch); s.clear();
-    int minX=std::max(0,std::min(x0,x1)),maxX=std::min(cw-1,std::max(x0,x1));
-    int minY=std::max(0,std::min(y0,y1)),maxY=std::min(ch-1,std::max(y0,y1));
-    for(int y=minY;y<=maxY;y++) std::memset(s.mask.data()+(size_t)y*cw+minX,255,maxX-minX+1);
-    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
-}
-
-void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float ry, float feather) {
-    if (s.w!=cw||s.h!=ch) s.reset(cw,ch); s.clear();
-    if(rx<0.5f||ry<0.5f) return;
-    float irx2=1.f/(rx*rx),iry2=1.f/(ry*ry);
-    for(int y=std::max(0,(int)(cy-ry));y<=std::min(ch-1,(int)(cy+ry));y++){
-        float dy=y-cy,dy2=dy*dy*iry2; uint8_t* row=s.mask.data()+(size_t)y*cw;
-        for(int x=std::max(0,(int)(cx-rx));x<=std::min(cw-1,(int)(cx+rx));x++){
-            float dx=x-cx; if(dx*dx*irx2+dy2<=1.f) row[x]=255;
+// 精确解析覆盖多边形光栅化 — 梯形面积闭式积分 + 绕组累积:
+// 像素(k,y)的覆盖率 = Σ_edge d·∫clamp(x(τ)-k,0,1)dτ (边段按行裁剪, τ为行内位置)
+// clamp线性函数的积分有闭式原像 H(v)=∫_{-∞}^v clamp(z,0,1)dz:
+//   v<=0→0, 0<v<1→v²/2, v>=1→v-1/2;  avg=(H(v1)-H(v0))/(v1-v0)∈[0,1]
+// 完全位于边左侧的列(前缀区间)经差分carry累加, 越界边自动钳制。
+// 数学精确(无采样), 覆盖率误差仅来自最终uint8量化。
+static void rasterizePolygonCoverage(Selection& s, int cw, int ch,
+                                     const std::vector<float>& pts) {
+    if (s.w != cw || s.h != ch) s.reset(cw, ch);
+    else s.clear();
+    int n = (int)pts.size() / 2;
+    if (n >= 3) {
+        static thread_local std::vector<float> deltaBuf, partialBuf;
+        deltaBuf.assign(cw + 1, 0.f);
+        partialBuf.assign(cw + 1, 0.f);
+        // clamp(z,0,1)的原函数
+        auto hInt = [](float v) -> float {
+            if (v <= 0.f) return 0.f;
+            if (v >= 1.f) return v - 0.5f;
+            return 0.5f * v * v;
+        };
+        for (int y = 0; y < ch; y++) {
+            bool any = false;
+            std::fill(deltaBuf.begin(), deltaBuf.end(), 0.f);
+            std::fill(partialBuf.begin(), partialBuf.end(), 0.f);
+            const float rowTop = (float)y, rowBot = (float)y + 1.f;
+            for (int i = 0; i < n; i++) {
+                const int j = (i + 1) % n;
+                const float py = pts[i * 2 + 1], qy = pts[j * 2 + 1];
+                if (py == qy) continue;
+                const float d = (qy > py) ? 1.f : -1.f;
+                // 边段与该行的交(裁剪), 方向无关地取[segTop,segBot]
+                const float segTop = std::max(std::min(py, qy), rowTop);
+                const float segBot = std::min(std::max(py, qy), rowBot);
+                if (segBot <= segTop) continue;
+                const float px = pts[i * 2], qx = pts[j * 2];
+                const float invDy = 1.f / (qy - py);
+                const float x0 = px + (qx - px) * (segTop - py) * invDy;
+                const float x1 = px + (qx - px) * (segBot - py) * invDy;
+                const float h = segBot - segTop;
+                const float m = std::min(x0, x1), M = std::max(x0, x1);
+                const int km = (int)std::floor(m), kM = (int)std::floor(M);
+                // 完全在边左侧的列 = [0, km-1] (k+1<=m ⟺ k<=km-1): 差分区间加
+                const int dk = std::min(km, cw);
+                if (dk >= 1) {
+                    deltaBuf[0] += d * h;
+                    deltaBuf[dk] -= d * h;
+                }
+                // 穿越列(含两端分数部分): 精确梯形面积贡献
+                const int kLo = std::max(km, 0), kHi = std::min(kM, cw - 1);
+                for (int k = kLo; k <= kHi; k++) {
+                    const float v0 = x0 - (float)k, v1 = x1 - (float)k;
+                    const float dv = v1 - v0;
+                    const float avg = (std::abs(dv) < 1e-6f)
+                        ? std::clamp((v0 + v1) * 0.5f, 0.f, 1.f)
+                        : (hInt(v1) - hInt(v0)) / dv;
+                    partialBuf[k] += d * h * avg;
+                }
+                any = true;
+            }
+            if (!any) continue;
+            uint8_t* row = s.mask.data() + (size_t)y * cw;
+            float carry = 0.f;
+            for (int k = 0; k < cw; k++) {
+                carry += deltaBuf[k];
+                const float cov = carry + partialBuf[k];
+                row[k] = (uint8_t)std::clamp(cov * 255.f + 0.5f, 0.f, 255.f);
+            }
         }
     }
-    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
+    bool anySel = false;
+    for (auto v : s.mask) if (v > 0) { anySel = true; break; }
+    s.isEmpty = !anySel;
+    ++s.version;
 }
 
-void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather) {
-    if (s.w!=cw||s.h!=ch) s.reset(cw,ch); s.clear();
-    if(pts.size()<6) return;
-    int n=(int)pts.size()/2;
-    for(int y=0;y<ch;y++){
-        std::vector<float> xi;
-        for(int i=0;i<n;i++){int j=(i+1)%n;float yi=pts[i*2+1],yj=pts[j*2+1];
-            if((yi<=y&&yj>y)||(yj<=y&&yi>y)){float t=(y-yi)/(yj-yi);xi.push_back(pts[i*2]+t*(pts[j*2]-pts[i*2]));}}
-        std::sort(xi.begin(),xi.end());
-        uint8_t* row=s.mask.data()+(size_t)y*cw;
-        for(size_t k=0;k+1<xi.size();k+=2){int xa=std::max(0,(int)xi[k]),xb=std::min(cw-1,(int)xi[k+1]);if(xa<=xb)std::memset(row+xa,255,xb-xa+1);}
+// 矩形选区: 轴对齐解析覆盖(每行O(1)边界+区间memset, 拖拽每帧调用性能同旧版;
+// 分数坐标精确子像素覆盖, 整数坐标时含端点语义=[x0,x1+1)=列x0..x1)
+void selectRect(Selection& s, int cw, int ch, float x0, float y0, float x1, float y1, float feather) {
+    if (s.w != cw || s.h != ch) s.reset(cw, ch);
+    else s.clear();
+    const float ax0 = std::min(x0, x1), ax1 = std::max(x0, x1) + 1.f;
+    const float ay0 = std::min(y0, y1), ay1 = std::max(y0, y1) + 1.f;
+    if (ax1 > ax0 && ay1 > ay0) {
+        const int yLo = std::max(0, (int)std::floor(ay0));
+        const int yHi = std::min(ch - 1, (int)std::ceil(ay1) - 1);
+        const int kLo = std::max(0, (int)std::floor(ax0));
+        const int kHi = std::min(cw - 1, (int)std::ceil(ax1) - 1);
+        for (int y = yLo; y <= yHi; y++) {
+            const float fy = std::clamp(
+                std::min((float)y + 1.f, ay1) - std::max((float)y, ay0), 0.f, 1.f);
+            uint8_t* row = s.mask.data() + (size_t)y * cw;
+            // 中间满覆盖列一次memset, 两端分数列单独写
+            int full0 = -1, full1 = -2;
+            for (int k = kLo; k <= kHi; k++) {
+                const float fx = std::clamp(
+                    std::min((float)k + 1.f, ax1) - std::max((float)k, ax0), 0.f, 1.f);
+                if (fx >= 1.f) {
+                    if (full0 < 0) full0 = k;
+                    full1 = k;
+                } else {
+                    row[k] = (uint8_t)(fx * fy * 255.f + 0.5f);
+                }
+            }
+            if (full0 >= 0)
+                std::memset(row + full0, (int)std::clamp(fy * 255.f + 0.5f, 0.f, 255.f),
+                            full1 - full0 + 1);
+        }
+        bool anySel = false;
+        for (auto v : s.mask) if (v > 0) { anySel = true; break; }
+        s.isEmpty = !anySel;
+        ++s.version;
     }
-    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
+    if (!s.isEmpty && feather > 0) featherSelection(s, feather);
+}
+
+// 椭圆选区: SDF解析抗锯齿 — 像素中心到椭圆边缘的物理距离
+// dist ≈ (r-1)/|∇r| (r=归一化半径; 圆时精确), coverage = clamp(0.5-dist,0,1)
+void selectEllipse(Selection& s, int cw, int ch, float cx, float cy, float rx, float ry, float feather) {
+    if (s.w != cw || s.h != ch) s.reset(cw, ch);
+    else s.clear();
+    if (rx >= 0.5f && ry >= 0.5f) {
+        const float irx2 = 1.f / (rx * rx), iry2 = 1.f / (ry * ry);
+        // 包围盒+1px过渡带
+        const int yLo = std::max(0, (int)std::floor(cy - ry) - 1);
+        const int yHi = std::min(ch - 1, (int)std::ceil(cy + ry) + 1);
+        const int xLo = std::max(0, (int)std::floor(cx - rx) - 1);
+        const int xHi = std::min(cw - 1, (int)std::ceil(cx + rx) + 1);
+        for (int y = yLo; y <= yHi; y++) {
+            uint8_t* row = s.mask.data() + (size_t)y * cw;
+            const float dy = (float)y + 0.5f - cy;
+            for (int x = xLo; x <= xHi; x++) {
+                const float dx = (float)x + 0.5f - cx;
+                const float r = std::sqrt(dx * dx * irx2 + dy * dy * iry2);
+                if (r > 1.3f) continue; // 外部(过渡带≤0.5px, 1.3余量)
+                float cov;
+                if (r < 1e-4f) {
+                    cov = 1.f; // 中心(极小椭圆)
+                } else {
+                    // |∇r|·r = sqrt((dx/rx²)²+(dy/ry²)²) → dist=(r-1)·r/|∇r|·...化简为:
+                    const float gx = dx * irx2, gy = dy * iry2; // ∝∇r
+                    const float gnorm = std::sqrt(gx * gx + gy * gy);
+                    cov = gnorm < 1e-9f
+                        ? 1.f
+                        : std::clamp(0.5f - (r - 1.f) * r / gnorm, 0.f, 1.f);
+                }
+                row[x] = (uint8_t)(cov * 255.f + 0.5f);
+            }
+        }
+        bool anySel = false;
+        for (auto v : s.mask) if (v > 0) { anySel = true; break; }
+        s.isEmpty = !anySel;
+        ++s.version;
+    }
+    if (!s.isEmpty && feather > 0) featherSelection(s, feather);
+}
+
+// 套索/曲线多边形选区: 解析覆盖光栅化(alpha抗锯齿, 线框→选区共用路径)
+void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather) {
+    rasterizePolygonCoverage(s, cw, ch, pts);
+    if (!s.isEmpty && feather > 0) featherSelection(s, feather);
 }
 
 // 魔术棒: 在给定RGBA像素缓冲区(合成图像)上执行flood fill选区
@@ -700,23 +827,64 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
 }
 
 // 剪贴板 — ClipboardData定义在editor_paint.h中
+// (#2531) 输出统一为straight alpha(非预乘): RGB=图层原色, A=层alpha×选区
+// 覆盖率×(1-erase) — 图层像素/系统剪贴板PNG都按straight alpha消费,
+// 半透明边缘颜色不发暗; 变换路径用预乘双线性采样(边缘高质量平滑)。
+
+// 图层预乘双线性采样: (lx,ly)=图层像素中心坐标(整数=像素中心)
+// rgb为straight(滤波后反预乘), a=层alpha, erase=eraseMask双线性值
+struct LayerSample { float r=0,g=0,b=0,a=0,erase=0; };
+static LayerSample sampleLayerBilinear(const Layer* l, float lx, float ly) {
+    LayerSample out;
+    if (l->w<=0||l->h<=0) return out;
+    if (lx < -0.5f || ly < -0.5f || lx > l->w - 0.5f || ly > l->h - 0.5f)
+        return out; // 界外: 透明(±半像素边缘延伸带内仍采样)
+    float fx = lx - 0.5f, fy = ly - 0.5f;
+    int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+    float tx = fx - x0, ty = fy - y0;
+    float pmR=0,pmG=0,pmB=0,accA=0,accE=0;
+    const bool hasMask=l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h;
+    for(int j=0;j<2;j++){
+        int sy=std::clamp(y0+j,0,l->h-1);
+        float wy=(j==0?1.f-ty:ty);
+        for(int i=0;i<2;i++){
+            int sx=std::clamp(x0+i,0,l->w-1);
+            float wgt=((i==0?1.f-tx:tx))*wy;
+            const uint8_t* p=l->rowPtr(sy)+(size_t)sx*4;
+            float a=p[3]/255.f;
+            pmR+=p[0]*a*wgt; pmG+=p[1]*a*wgt; pmB+=p[2]*a*wgt; accA+=a*wgt;
+            if(hasMask) accE+=l->eraseMask[(size_t)sy*l->w+sx]/255.f*wgt;
+        }
+    }
+    if(accA>1e-4f){ out.r=pmR/accA; out.g=pmG/accA; out.b=pmB/accA; }
+    out.a=accA;
+    out.erase=std::clamp(accE,0.f,1.f);
+    return out;
+}
 
 bool copySelection(EditorContext& ctx, ClipboardData& out) {
     Layer* l=ctx.activeLayer(); if(!l) return false;
+    int ox=(int)l->offsetX, oy=(int)l->offsetY;
+    float rotDeg=l->rotation;
+    float rotRad=rotDeg*3.14159265358979f/180.f;
+    float cosR=std::cos(rotRad), sinR=std::sin(rotRad);
+    bool hasScale=std::abs(l->scaleX-1.f)>0.01f||std::abs(l->scaleY-1.f)>0.01f;
+    bool hasTransform=std::abs(rotDeg)>0.01f||hasScale;
     // 无选区: 复制变换后的完整图层 (渲染到画布坐标空间)
     if(!ctx.selection.hasSelection()){
-        // 将变换后的图层渲染到临时缓冲
-        int ox=(int)l->offsetX, oy=(int)l->offsetY;
-        float rotDeg=l->rotation;
-        float rotRad=rotDeg*3.14159265358979f/180.f;
-        float cosR=std::cos(rotRad), sinR=std::sin(rotRad);
-        bool hasRotation=std::abs(rotDeg)>0.01f;
-        bool hasScale=std::abs(l->scaleX-1.f)>0.01f||std::abs(l->scaleY-1.f)>0.01f;
-        bool hasTransform=hasRotation||hasScale;
         if(!hasTransform){
-            // 无变换: 直接复制图层像素, 偏移=offset
+            // 无变换: 直接复制图层像素; eraseMask烘焙进alpha(复制所见内容)
             out.pixels=l->pixels; out.w=l->w; out.h=l->h;
             out.offsetX=ox; out.offsetY=oy;
+            if(l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h){
+                for(size_t i=0;i<(size_t)l->w*l->h;i++){
+                    float em=l->eraseMask[i]/255.f;
+                    if(em>0){
+                        uint8_t& a=out.pixels[i*4+3];
+                        a=(uint8_t)std::clamp(a*(1.f-em)+0.5f,0.f,255.f);
+                    }
+                }
+            }
             return true;
         }
         // 有变换: 需要将图层变换渲染到画布坐标空间的临时缓冲
@@ -740,24 +908,22 @@ bool copySelection(EditorContext& ctx, ClipboardData& out) {
         float invSy=1.f/std::max(std::abs(sy_scale),0.001f);
         for(int y=0;y<th;y++){
             for(int x=0;x<tw;x++){
-                // 临时缓冲坐标 → 画布坐标
+                // 临时缓冲坐标 → 画布坐标 → 图层坐标 (反向变换)
                 float cx2=x+minX, cy2=y+minY;
-                // 画布坐标 → 图层坐标 (反向变换)
                 float dx=cx2-ox-lcx, dy=cy2-oy-lcy;
                 float rx2=dx*cosR+dy*sinR;
                 float ry2=-dx*sinR+dy*cosR;
                 float lx2=rx2*invSx+lcx;
                 float ly2=ry2*invSy+lcy;
-                int ilx=(int)(lx2+0.5f), ily=(int)(ly2+0.5f);
-                if(ilx<0||ilx>=l->w||ily<0||ily>=l->h)continue;
-                const uint8_t*src=l->rowPtr(ily)+ilx*4;
+                LayerSample sm=sampleLayerBilinear(l,lx2,ly2);
+                if(sm.a<=0.f&&sm.erase>=1.f) continue;
+                float aOut=sm.a*(1.f-sm.erase);
+                if(aOut<=0.f) continue;
                 uint8_t*dst=out.pixels.data()+((size_t)y*tw+x)*4;
-                float sa=src[3]/255.f;
-                if(l->hasEraseMask()){
-                    uint8_t em=l->eraseMask[(size_t)ily*l->w+ilx];
-                    if(em>0) sa*=(1.f-em/255.f);
-                }
-                for(int c=0;c<4;c++) dst[c]=(uint8_t)(src[c]*sa);
+                dst[0]=(uint8_t)std::clamp(sm.r+0.5f,0.f,255.f);
+                dst[1]=(uint8_t)std::clamp(sm.g+0.5f,0.f,255.f);
+                dst[2]=(uint8_t)std::clamp(sm.b+0.5f,0.f,255.f);
+                dst[3]=(uint8_t)std::clamp(aOut*255.f+0.5f,0.f,255.f);
             }
         }
         return true;
@@ -768,25 +934,20 @@ bool copySelection(EditorContext& ctx, ClipboardData& out) {
     if(!found) return false;
     int w=maxX-minX+1,h=maxY-minY+1; out.w=w;out.h=h;out.offsetX=minX;out.offsetY=minY;
     out.pixels.assign((size_t)w*h*4,0);
-    // 图层变换参数
-    int ox=(int)l->offsetX, oy=(int)l->offsetY;
-    float rotDeg=l->rotation;
-    float rotRad=rotDeg*3.14159265358979f/180.f;
-    float cosR=std::cos(rotRad), sinR=std::sin(rotRad);
-    bool hasRotation=std::abs(rotDeg)>0.01f;
-    bool hasScale=std::abs(l->scaleX-1.f)>0.01f||std::abs(l->scaleY-1.f)>0.01f;
-    bool hasTransform=hasRotation||hasScale;
     if(!hasTransform){
         // 无变换: 画布坐标到图层坐标只需减去offset
+        const bool hasMask=l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h;
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){
             float st=ctx.selection.strengthAt(minX+x,minY+y); if(st<0.01f)continue;
             int lx=(minX+x)-ox, ly=(minY+y)-oy;
             if(lx<0||lx>=l->w||ly<0||ly>=l->h)continue;
             const uint8_t*src=l->rowPtr(ly)+lx*4;
+            float aOut=(src[3]/255.f)*st;
+            if(hasMask) aOut*=1.f-l->eraseMask[(size_t)ly*l->w+lx]/255.f;
+            if(aOut<=0.003f) continue;
             uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;
-            float sa=(src[3]/255.f)*st;
-            if(l->hasEraseMask()){uint8_t em=l->eraseMask[(size_t)ly*l->w+lx];if(em>0)sa*=(1.f-em/255.f);}
-            for(int c=0;c<4;c++) dst[c]=(uint8_t)(src[c]*sa);
+            dst[0]=src[0]; dst[1]=src[1]; dst[2]=src[2];
+            dst[3]=(uint8_t)std::clamp(aOut*255.f+0.5f,0.f,255.f);
         }
     } else {
         // 有变换: 对每个选区像素, 反向变换到图层坐标采样
@@ -796,21 +957,21 @@ bool copySelection(EditorContext& ctx, ClipboardData& out) {
         float invSy=1.f/std::max(std::abs(sy_scale),0.001f);
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){
             float st=ctx.selection.strengthAt(minX+x,minY+y); if(st<0.01f)continue;
-            // 选区画布坐标
+            // 选区画布坐标 → 图层坐标 (反向变换)
             float cx2=minX+x, cy2=minY+y;
-            // 画布坐标 → 图层坐标 (反向变换)
             float dx=cx2-ox-lcx, dy=cy2-oy-lcy;
             float rx2=dx*cosR+dy*sinR;
             float ry2=-dx*sinR+dy*cosR;
             float lx2=rx2*invSx+lcx;
             float ly2=ry2*invSy+lcy;
-            int ilx=(int)(lx2+0.5f), ily=(int)(ly2+0.5f);
-            if(ilx<0||ilx>=l->w||ily<0||ily>=l->h)continue;
-            const uint8_t*src=l->rowPtr(ily)+ilx*4;
+            LayerSample sm=sampleLayerBilinear(l,lx2,ly2);
+            float aOut=sm.a*(1.f-sm.erase)*st;
+            if(aOut<=0.003f) continue;
             uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;
-            float sa=(src[3]/255.f)*st;
-            if(l->hasEraseMask()){uint8_t em=l->eraseMask[(size_t)ily*l->w+ilx];if(em>0)sa*=(1.f-em/255.f);}
-            for(int c=0;c<4;c++) dst[c]=(uint8_t)(src[c]*sa);
+            dst[0]=(uint8_t)std::clamp(sm.r+0.5f,0.f,255.f);
+            dst[1]=(uint8_t)std::clamp(sm.g+0.5f,0.f,255.f);
+            dst[2]=(uint8_t)std::clamp(sm.b+0.5f,0.f,255.f);
+            dst[3]=(uint8_t)std::clamp(aOut*255.f+0.5f,0.f,255.f);
         }
     }
     return true;

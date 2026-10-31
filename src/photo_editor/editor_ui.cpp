@@ -388,6 +388,15 @@ bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor
 static int s_exitSaveState = 0;
 static bool s_saveFailToast = false;      // 保存失败提示(退出流程中)
 static float s_saveFailToastTimer = 0.f;
+// 画布应用pending (#2531): GPU重采样shader后台编译期间挂起参数,
+// 面板每帧重试, 编译完成自动应用(通常1-2帧)
+struct CanvasApplyPending {
+    bool valid=false;
+    int nw=0,nh=0;
+    bool scale=false;
+    int ac=1,ar=1;
+};
+static CanvasApplyPending s_canvasApplyPending;
 
 // ============================================================================
 // 工具面板保存路径访问 + 退出时目标文件变化检测
@@ -2207,10 +2216,134 @@ void renderBeautySection(EditorAdjustData& adj,
     }
 }
 
+// ============================================================================
+// 画布设置"应用" (#2531): 全图层适配新画布尺寸 (UI按钮与RPC共用)
+// scaleOriginal=true → GPU Lanczos3高质量重采样(纯GPU管线, 抗振铃+预乘alpha);
+// false → 九宫格锚点平移/裁剪。两阶段: 先全部重采样成功→统一提交(原子,
+// shader未就绪时零修改返回0, 调用方pending重试)
+// ============================================================================
+int editorApplyCanvasResize(int nw,int nh,bool scaleOriginal,int anchorCol,int anchorRow){
+    auto&ctx2=editorCtx();
+    nw=std::max(1,nw);nh=std::max(1,nh);
+    int oldW=ctx2.canvasW,oldH=ctx2.canvasH;
+    // 背景层像素可能在GPU调色纹理中(pixels脱节) — 重采样前同步,
+    // 否则读到的pixels是进入编辑器时的原始像素, 调色结果丢失
+    Layer*bg=ctx2.layers.empty()?nullptr:ctx2.layers[0].get();
+    if(bg) editorSyncGpuPixels();
+
+    // ---- 阶段1: 预计算所有图层新内容 (GPU失败→零修改返回) ----
+    struct ResizedLayer {
+        std::vector<uint8_t> pixels;   // 普通层新像素(空=提交全透明)
+        std::vector<uint8_t> mask;     // mask/curve层新eraseMask(空=提交全零)
+        bool isMaskLayer=false;
+        bool hasContent=false;         // mask/curve层: 是否有eraseMask
+    };
+    std::vector<ResizedLayer> results(ctx2.layers.size());
+    for(size_t li=0;li<ctx2.layers.size();li++){
+        auto&l=ctx2.layers[li];
+        ResizedLayer&R=results[li];
+        R.isMaskLayer=(l->isMaskLayer||l->isCurveLayer);
+        if(R.isMaskLayer){
+            R.hasContent=l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h;
+            if(!R.hasContent)continue;
+            if(scaleOriginal){
+                int rc=editorGpuResizeMask(l->eraseMask.data(),l->w,l->h,nw,nh,R.mask);
+                if(rc<=0)return rc; // 全或无: shader未就绪(0)/硬失败(-1)
+            }else{
+                // 锚点路径: mask与像素同规则平移/裁剪
+                int ow=l->w,oh=l->h;
+                int dxs=0,dys=0,dxd=0,dyd=0;
+                if(ow<=nw){ if(anchorCol==0)dxd=0; else if(anchorCol==1)dxd=(nw-ow)/2; else dxd=nw-ow; }
+                else { if(anchorCol==0)dxs=0; else if(anchorCol==1)dxs=(ow-nw)/2; else dxs=ow-nw; }
+                if(oh<=nh){ if(anchorRow==0)dyd=0; else if(anchorRow==1)dyd=(nh-oh)/2; else dyd=nh-oh; }
+                else { if(anchorRow==0)dys=0; else if(anchorRow==1)dys=(oh-nh)/2; else dys=oh-nh; }
+                int cw3=std::min(ow-dxs,nw-dxd),ch3=std::min(oh-dys,nh-dyd);
+                R.mask.assign((size_t)nw*nh,0);
+                for(int y=0;y<ch3;y++)if(cw3>0)
+                    memcpy(R.mask.data()+(size_t)(y+dyd)*nw+dxd,
+                           l->eraseMask.data()+(size_t)(y+dys)*ow+dxs,(size_t)cw3);
+            }
+        }else{
+            if(scaleOriginal){
+                if(l->w>0&&l->h>0&&(size_t)l->w*l->h*4==l->pixels.size()){
+                    int rc=editorGpuResizeRGBA(l->pixels.data(),l->w,l->h,nw,nh,R.pixels);
+                    if(rc<=0)return rc;
+                } // 源无效 → 留空(提交全透明), 与旧行为一致
+            }else{
+                // 锚点方向: anchorCol/Row定义原图在新画布中的位置
+                // 放大: 在锚点方向添加空间; 缩小: 从非锚点方向删除像素
+                int dstX=0,dstY=0,srcX=0,srcY=0;
+                if(l->w<=nw){
+                    if(anchorCol==0)dstX=0;
+                    else if(anchorCol==1)dstX=(nw-l->w)/2;
+                    else dstX=nw-l->w;
+                    srcX=0;
+                } else {
+                    if(anchorCol==0)srcX=0;
+                    else if(anchorCol==1)srcX=(l->w-nw)/2;
+                    else srcX=l->w-nw;
+                    dstX=0;
+                }
+                if(l->h<=nh){
+                    if(anchorRow==0)dstY=0;
+                    else if(anchorRow==1)dstY=(nh-l->h)/2;
+                    else dstY=nh-l->h;
+                    srcY=0;
+                } else {
+                    if(anchorRow==0)srcY=0;
+                    else if(anchorRow==1)srcY=(l->h-nh)/2;
+                    else srcY=l->h-nh;
+                    dstY=0;
+                }
+                int cw2=std::min(l->w-srcX,nw-dstX),ch2=std::min(l->h-srcY,nh-dstY);
+                R.pixels.assign((size_t)nw*nh*4,0);
+                for(int y=0;y<ch2;y++){
+                    int copyW=std::min(cw2,nw-dstX);
+                    if(copyW>0&&l->rowPtr(y+srcY))
+                        memcpy(R.pixels.data()+((size_t)(y+dstY)*nw+dstX)*4,
+                               l->rowPtr(y+srcY)+srcX*4,copyW*4);
+                }
+            }
+        }
+    }
+
+    // ---- 阶段2: 统一提交 (无失败路径) ----
+    for(size_t li=0;li<ctx2.layers.size();li++){
+        auto&l=ctx2.layers[li];
+        ResizedLayer&R=results[li];
+        if(R.isMaskLayer){
+            if(!R.hasContent){
+                l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();l->assignNewHistId();
+                continue;
+            }
+            if(R.mask.empty())l->eraseMask.assign((size_t)nw*nh,0);
+            else l->eraseMask=std::move(R.mask);
+            l->w=nw;l->h=nh;l->texDirty=true;l->maskTexDirty=true;
+            l->invalidateDirtyRect();l->invalidateMaskDirtyRect();
+            l->releaseTexture();l->assignNewHistId();
+            continue;
+        }
+        if(R.pixels.empty())l->pixels.assign((size_t)nw*nh*4,0);
+        else l->pixels=std::move(R.pixels);
+        l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();
+        l->invalidateDirtyRect();l->markFullChange();
+        // 画布尺寸变化: 层尺寸改变 → 新身份(全图变化), undo用全量路径
+        l->assignNewHistId();
+    }
+    ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
+    g_viewer.needsUpdate=true;
+    // 画布像素变了但GPU调色基线还是旧尺寸 — 强制下帧重建基线
+    s_adjPrevInit=false; s_adjGpuDirty=false;
+    ctx2.markDirty();
+    pushHistorySnapshot();
+    g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
+    dbgPrint("[editor#2531] 画布应用(GPU Lanczos3): %dx%d → %dx%d scale=%d anchor=(%d,%d) layers=%zu\n",
+             oldW,oldH,nw,nh,(int)scaleOriginal,anchorCol,anchorRow,ctx2.layers.size());
+    return 1;
+}
+
 static void renderInlinePanels(){
     auto&ctx=editorCtx();
-
-    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
 
     // GPU调光调色 pipeline 已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // 此处仅负责UI控件渲染
@@ -2287,100 +2420,30 @@ static void renderInlinePanels(){
         ImGui::Separator();
         if(ImGui::Button(_("应用"),ImVec2(-1,0))){
             int nw=std::max(1,sw),nh=std::max(1,sh);
-            int oldW=ctx2.canvasW,oldH=ctx2.canvasH;
-            // 背景层像素可能在GPU调色纹理中(pixels脱节) — 重采样前同步,
-            // 否则读到的pixels是进入编辑器时的原始像素, 调色结果丢失
-            if(bg) editorSyncGpuPixels();
-            for(auto&l:ctx2.layers){
-                // mask/curve图层: 像素恒为全零, 无需重采样, 只需把mask缩放到新尺寸
-                if(l->isMaskLayer||l->isCurveLayer){
-                    if(!l->hasEraseMask()){l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();l->assignNewHistId();continue;}
-                    if(scaleOriginal){
-                        std::vector<uint8_t> nm((size_t)nw*nh,0);
-                        int sw3=l->w>0?l->w:1,sh3=l->h>0?l->h:1;
-                        for(int y=0;y<nh;y++)for(int x=0;x<nw;x++)
-                            nm[(size_t)y*nw+x]=l->eraseMask[(size_t)(y*sh3/nh)*sw3+(x*sw3/nw)];
-                        l->eraseMask=std::move(nm);
-                    } else if(l->eraseMask.size()==(size_t)l->w*l->h){
-                        // 锚点路径: mask与像素同规则平移/裁剪
-                        int ow=l->w,oh=l->h;
-                        int dxs=0,dys=0,dxd=0,dyd=0;
-                        if(ow<=nw){ if(anchorCol==0)dxd=0; else if(anchorCol==1)dxd=(nw-ow)/2; else dxd=nw-ow; }
-                        else { if(anchorCol==0)dxs=0; else if(anchorCol==1)dxs=(ow-nw)/2; else dxs=ow-nw; }
-                        if(oh<=nh){ if(anchorRow==0)dyd=0; else if(anchorRow==1)dyd=(nh-oh)/2; else dyd=nh-oh; }
-                        else { if(anchorRow==0)dys=0; else if(anchorRow==1)dys=(oh-nh)/2; else dys=oh-nh; }
-                        int cw3=std::min(ow-dxs,nw-dxd),ch3=std::min(oh-dys,nh-dyd);
-                        std::vector<uint8_t> nm((size_t)nw*nh,0);
-                        for(int y=0;y<ch3;y++)if(cw3>0)
-                            memcpy(nm.data()+(size_t)(y+dyd)*nw+dxd,
-                                   l->eraseMask.data()+(size_t)(y+dys)*ow+dxs,(size_t)cw3);
-                        l->eraseMask=std::move(nm);
-                    } else {
-                        l->eraseMask.assign((size_t)nw*nh,0);
-                    }
-                    l->w=nw;l->h=nh;l->texDirty=true;l->maskTexDirty=true;
-                    l->invalidateDirtyRect();l->invalidateMaskDirtyRect();
-                    l->releaseTexture();l->assignNewHistId();
-                    continue;
-                }
-                std::vector<uint8_t>np((size_t)nw*nh*4,0);
-                if(scaleOriginal){
-                    if(l->w>0&&l->h>0&&(size_t)l->w*l->h*4==l->pixels.size()){
-                        for(int y=0;y<nh;y++)for(int x=0;x<nw;x++){
-                            int sx2=x*l->w/nw,sy2=y*l->h/nh;
-                            memcpy(np.data()+((size_t)y*nw+x)*4,l->rowPtr(sy2)+sx2*4,4);
-                        }
-                    }
-                } else {
-                    // 锚点方向: anchorCol/Row定义原图在新画布中的位置
-                    // 放大: 在锚点方向添加空间; 缩小: 从非锚点方向删除像素
-                    // 计算源偏移(srcX/srcY)和目标偏移(dstX/dstY)
-                    int dstX=0,dstY=0;
-                    int srcX=0,srcY=0;
-                    if(l->w<=nw){
-                        // 画布更宽: 原图在锚点位置
-                        if(anchorCol==0)dstX=0;
-                        else if(anchorCol==1)dstX=(nw-l->w)/2;
-                        else dstX=nw-l->w;
-                        srcX=0;
-                    } else {
-                        // 画布更窄: 从锚点对侧裁剪
-                        if(anchorCol==0)srcX=0;
-                        else if(anchorCol==1)srcX=(l->w-nw)/2;
-                        else srcX=l->w-nw;
-                        dstX=0;
-                    }
-                    if(l->h<=nh){
-                        if(anchorRow==0)dstY=0;
-                        else if(anchorRow==1)dstY=(nh-l->h)/2;
-                        else dstY=nh-l->h;
-                        srcY=0;
-                    } else {
-                        if(anchorRow==0)srcY=0;
-                        else if(anchorRow==1)srcY=(l->h-nh)/2;
-                        else srcY=l->h-nh;
-                        dstY=0;
-                    }
-                    int cw2=std::min(l->w-srcX,nw-dstX),ch2=std::min(l->h-srcY,nh-dstY);
-                    for(int y=0;y<ch2;y++){
-                        int copyW=std::min(cw2,nw-dstX);
-                        if(copyW>0)memcpy(np.data()+((size_t)(y+dstY)*nw+dstX)*4,l->rowPtr(y+srcY)+srcX*4,copyW*4);
-                    }
-                }
-                l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();
-                l->invalidateDirtyRect();l->markFullChange();
-                // 画布尺寸变化: 层尺寸改变 → 新身份(全图变化), undo用全量路径
-                l->assignNewHistId();
+            int rc=editorApplyCanvasResize(nw,nh,scaleOriginal,anchorCol,anchorRow);
+            if(rc==1){
+                // 成功(toast/历史/脏标记在函数内完成)
+            }else if(rc==0){
+                // GPU重采样shader后台编译中 → 挂起pending, 面板每帧自动重试
+                s_canvasApplyPending.valid=true;
+                s_canvasApplyPending.nw=nw;s_canvasApplyPending.nh=nh;
+                s_canvasApplyPending.scale=scaleOriginal;
+                s_canvasApplyPending.ac=anchorCol;s_canvasApplyPending.ar=anchorRow;
+                g_viewer.showToast(_("GPU缩放着色器准备中, 即将自动应用..."));
+            }else{
+                g_viewer.showToast(_("画布应用失败: GPU资源不足或尺寸超限"));
             }
-            ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
-            g_viewer.needsUpdate=true;
-            // 画布像素变了但GPU调色基线还是旧尺寸 — 强制下帧重建基线
-            s_adjPrevInit=false; s_adjGpuDirty=false;
-            ctx2.markDirty();
-            pushHistorySnapshot();
-            g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
-            dbgPrint("[editor#1622] 画布应用: %dx%d → %dx%d scale=%d anchor=(%d,%d) layers=%zu\n",
-                     oldW,oldH,nw,nh,(int)scaleOriginal,anchorCol,anchorRow,ctx2.layers.size());
+        }
+        // pending重试: shader后台编译完成后自动应用(通常1-2帧)
+        if(s_canvasApplyPending.valid){
+            int rc=editorApplyCanvasResize(s_canvasApplyPending.nw,s_canvasApplyPending.nh,
+                                           s_canvasApplyPending.scale,
+                                           s_canvasApplyPending.ac,s_canvasApplyPending.ar);
+            if(rc==1)s_canvasApplyPending.valid=false;
+            else if(rc<0){ // 硬失败: 放弃并提示(不留死循环)
+                s_canvasApplyPending.valid=false;
+                g_viewer.showToast(_("画布应用失败: GPU资源不足或尺寸超限"));
+            }
         }
         // ── 全图旋转/翻转: 以当前状态为基准(含GPU调色/图层变换)修改所有图层+画布 ──
         float rfW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
@@ -4933,7 +4996,7 @@ static void handleCanvasInteraction(){
     if(rDown&&s_rmbDrag&&ctrl){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
         if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
-        if(s_rmbMoved) selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_rmbSx,(int)s_rmbSy,(int)cx,(int)cy,ctx.selectionFeather);
+        if(s_rmbMoved) selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,s_rmbSx,s_rmbSy,cx,cy,ctx.selectionFeather);
     }
     if(rRel&&s_rmbDrag&&ctrl){
         s_rmbDrag=false;
@@ -5185,11 +5248,11 @@ static void handleCanvasInteraction(){
         break;}
     case Tool::SelectRect:
         if(lClick&&!s_sel.sel){s_sel.sel=true;s_sel.sx=cx;s_sel.sy=cy;}
-        if(lDown&&s_sel.sel){s_sel.cx=cx;s_sel.cy=cy;selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_sel.sx,(int)s_sel.sy,(int)s_sel.cx,(int)s_sel.cy,ctx.selectionFeather);}
+        if(lDown&&s_sel.sel){s_sel.cx=cx;s_sel.cy=cy;selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.sx,s_sel.sy,s_sel.cx,s_sel.cy,ctx.selectionFeather);}
         break;
     case Tool::SelectEllipse:
         if(lClick&&!s_sel.sel){s_sel.sel=true;s_sel.sx=cx;s_sel.sy=cy;}
-        if(lDown&&s_sel.sel){s_sel.cx=cx;s_sel.cy=cy;float tcx=(s_sel.sx+s_sel.cx)*0.5f,tcy=(s_sel.sy+s_sel.cy)*0.5f,rx=std::abs(s_sel.cx-s_sel.sx)*0.5f,ry=std::abs(s_sel.cy-s_sel.sy)*0.5f;selectEllipse(ctx.selection,ctx.canvasW,ctx.canvasH,(int)tcx,(int)tcy,rx,ry,ctx.selectionFeather);}
+        if(lDown&&s_sel.sel){s_sel.cx=cx;s_sel.cy=cy;float tcx=(s_sel.sx+s_sel.cx)*0.5f,tcy=(s_sel.sy+s_sel.cy)*0.5f,rx=std::abs(s_sel.cx-s_sel.sx)*0.5f,ry=std::abs(s_sel.cy-s_sel.sy)*0.5f;selectEllipse(ctx.selection,ctx.canvasW,ctx.canvasH,tcx,tcy,rx,ry,ctx.selectionFeather);}
         break;
     case Tool::SelectLasso:
         if(lClick&&!s_sel.sel){s_sel.sel=true;s_sel.lasso.clear();s_sel.lasso.push_back(cx);s_sel.lasso.push_back(cy);}

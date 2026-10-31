@@ -132,6 +132,10 @@ static const char* kAdjustPSSrc() { return shaderMgr::getSource("hlsl/render/adj
 // direction: 0=水平, 1=垂直; radius通过cbuffer传入
 // shader 外部化 — 源码见 res/shaders/hlsl/render/blur_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kBlurPSSrc() { return shaderMgr::getSource("hlsl/render/blur_ps.hlsl", "render"); }
+// GPU高质量重采样像素着色器 (#2531 画布缩放原图)
+// Lanczos3可分离单轴pass: 缩放核宽度+预乘alpha+抗振铃钳制
+// shader 外部化 — 源码见 res/shaders/hlsl/render/resize_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kResizePSSrc() { return shaderMgr::getSource("hlsl/render/resize_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 美颜 Shaders
 // ============================================================================
@@ -237,6 +241,7 @@ public:
         // GPU调光调色资源
         SAFE_RELEASE(m_adjustVS); SAFE_RELEASE(m_adjustPS); SAFE_RELEASE(m_blurPS);
         SAFE_RELEASE(m_adjustCB); SAFE_RELEASE(m_blurCB);
+        SAFE_RELEASE(m_resizePS); SAFE_RELEASE(m_resizeCB);
         SAFE_RELEASE(m_fullscreenVB); SAFE_RELEASE(m_adjustIL);
         SAFE_RELEASE(m_adjustBlend);
         // GPU美颜资源
@@ -1277,6 +1282,83 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
+    // ---- GPU高质量重采样 (#2531): Lanczos3可分离单轴pass ----
+    // 视口=dstTex自身尺寸(g_dx11Textures登记的w/h); dir: 0=水平 1=垂直
+    bool applyResizePass(TexHandle srcTex, TexHandle dstTex,
+                         int srcLen, int dstLen, int dir,
+                         bool premulIn, bool unpremulOut) override {
+        // 主线程零编译: 缺对象→kick后台+返回false(调用方pending重试)
+        if (!m_resizePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        if (srcLen <= 0 || dstLen <= 0 || (dir != 0 && dir != 1)) return false;
+
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return false;
+        auto dit = g_dx11Textures.find(dstTex);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
+        // 尺寸校验: dir轴 dstLen 必须=dstTex对应边, 另一轴=源纹理对应边
+        if (dir == 0) {
+            if ((int)dit->second.w != dstLen ||
+                (int)dit->second.h != (int)sit->second.h) return false;
+            if ((int)sit->second.w != srcLen) return false;
+        } else {
+            if ((int)dit->second.h != dstLen ||
+                (int)dit->second.w != (int)sit->second.w) return false;
+            if ((int)sit->second.h != srcLen) return false;
+        }
+        ID3D11RenderTargetView* rtv = getOrCreateRTV(dstTex);
+        if (!rtv) return false;
+
+        auto* ctx = g_dx11.context;
+
+        // constant buffer: {srcLen,dstLen,isVertical,premulIn} {unpremulOut,...}
+        struct ResizeCB { float p0[4], p1[4]; };
+        ResizeCB rcb = {{(float)srcLen, (float)dstLen, dir ? 1.f : 0.f,
+                         premulIn ? 1.f : 0.f},
+                        {unpremulOut ? 1.f : 0.f, 0.f, 0.f, 0.f}};
+        if (!m_resizeCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(ResizeCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_resizeCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_resizeCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &rcb, sizeof(rcb));
+            ctx->Unmap(m_resizeCB, 0);
+        }
+
+        // 设置RT (保存/恢复, 同applyBlurPass)
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1;
+        D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)dit->second.w;
+        vp.Height = (float)dit->second.h;
+        vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        drawFullscreenQuad(m_adjustVS, m_resizePS, m_adjustIL, m_fullscreenVB,
+                           m_resizeCB, sizeof(ResizeCB), sit->second.srv);
+
+        // 恢复
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+        return true;
+    }
+
     void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,
                             int w, int h, float strength) override {
         // #2228 主线程零编译: 缺对象→kick后台+跳过本次(beauty复用adjust族VB/IL)
@@ -1523,6 +1605,8 @@ private:
     ID3D11PixelShader* m_blurPS = nullptr;
     ID3D11Buffer* m_adjustCB = nullptr;
     ID3D11Buffer* m_blurCB = nullptr;
+    ID3D11PixelShader* m_resizePS = nullptr;   // #2531 GPU重采样
+    ID3D11Buffer* m_resizeCB = nullptr;
     ID3D11Buffer* m_fullscreenVB = nullptr;
 
     // GPU反色光标
@@ -1816,6 +1900,16 @@ public:
                 dbgPrint("[DX11] 热重载: blur PS 创建失败, 保留旧\n");
             }
         }
+        if (b.resizeB) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.resizeB->GetBufferPointer(), b.resizeB->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(m_resizePS);
+                m_resizePS = ps;
+            } else {
+                dbgPrint("[DX11] 热重载: resize PS 创建失败, 保留旧\n");
+            }
+        }
 
         // ---- 6. beauty 族 (smooth/adjust 两个 PS 独立换装) ----
         if (b.beSmoothB) {
@@ -1924,6 +2018,7 @@ void Dx11RenderShaderBuild::release() {
     if (adjVsB) adjVsB->Release();
     if (adjPsB) adjPsB->Release();
     if (blurB) blurB->Release();
+    if (resizeB) resizeB->Release();
     if (beSmoothB) beSmoothB->Release();
     if (beAdjustB) beAdjustB->Release();
     *this = Dx11RenderShaderBuild{};
@@ -1949,6 +2044,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/adjust_vs.hlsl",         "vs_5_0", &b.adjVsB},
         {"hlsl/render/adjust_ps.hlsl",         "ps_5_0", &b.adjPsB},
         {"hlsl/render/blur_ps.hlsl",           "ps_5_0", &b.blurB},
+        {"hlsl/render/resize_ps.hlsl",         "ps_5_0", &b.resizeB},
         {"hlsl/render/beauty_smooth_ps.hlsl",  "ps_5_0", &b.beSmoothB},
         {"hlsl/render/beauty_adjust_ps.hlsl",  "ps_5_0", &b.beAdjustB},
     };
@@ -2517,6 +2613,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/adjust_vs.hlsl", "vs_5_0", "render"},
         {"hlsl/render/adjust_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/blur_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/resize_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/beauty_smooth_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/beauty_adjust_ps.hlsl", "ps_5_0", "render"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):

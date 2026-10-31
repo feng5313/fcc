@@ -562,6 +562,18 @@ void editorPreRenderAdjust();
 // GPU调色后bg->pixels与GPU纹理不同步, 调用此函数回读同步 (在save/composite前调用)
 void editorSyncGpuPixels();
 
+// ---- GPU高质量重采样 (#2531 画布缩放原图) ----
+// Lanczos3可分离重采样+抗振铃钳制, 预乘alpha正确处理; 纯GPU实现
+// (上传→水平pass序列→垂直pass序列→readback; 缩小方向渐进减半,单pass比≤2)
+// src: 源像素(RGBA8 straight alpha / 单字节mask)
+// 返回: 1=成功(out已填充) 0=GPU shader未就绪(已kick后台编译,稍后重试)
+//       -1=硬失败(后端缺失/纹理创建失败/参数非法)
+int editorGpuResizeRGBA(const uint8_t* src, int sw, int sh,
+                        int dw, int dh, std::vector<uint8_t>& out);
+// 单通道mask版: 值经R通道重采样(r=g=b=v,a=255, 无预乘), 输出1字节/像素
+int editorGpuResizeMask(const uint8_t* src, int sw, int sh,
+                        int dw, int dh, std::vector<uint8_t>& out);
+
 // 检查是否所有图层都无变换(offset/rotation/scale), 可安全使用GPU逐层渲染
 // mask图层和curve图层已支持GPU erase blend, 不再阻塞GPU渲染
 bool editorCanGPURender();

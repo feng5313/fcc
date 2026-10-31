@@ -291,6 +291,14 @@ public:
   // Separable高斯模糊pass: direction=0=水平, 1=垂直
   virtual void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
                              int w, int h, float radius, int direction) = 0;
+  // ---- GPU高质量重采样 (#2531 画布缩放原图) ----
+  // Lanczos3可分离单轴pass (res/shaders/hlsl/render/resize_ps.hlsl):
+  // dir: 0=水平(srcLen→dstLen, dstTex尺寸=dstLen×源高) 1=垂直(同理)
+  // premulIn=输入预乘alpha(首pass), unpremulOut=输出反预乘(末pass)
+  // 返回false=shader未就绪(已kick后台编译, 调用方稍后重试)
+  virtual bool applyResizePass(TexHandle srcTex, TexHandle dstTex,
+                               int srcLen, int dstLen, int dir,
+                               bool premulIn, bool unpremulOut) = 0;
   // 从srcTex拷贝到dstTex (尺寸必须相同)
   virtual void copyTexture(TexHandle dstTex, TexHandle srcTex) = 0;
 

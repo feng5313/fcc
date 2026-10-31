@@ -41,8 +41,10 @@ void renderTextToMask(Layer* l, float x, float y, const std::string& text,
                       float fontSize, const std::string& fontFamily);
 
 // 选区
-void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, float feather = 0);
-void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float ry, float feather = 0);
+// 选区创建 (#2531: 全部为高质量alpha抗锯齿 — 精确解析覆盖光栅化/SDF解析AA;
+// mask中间值0-255 = 像素覆盖率, 复制/剪切边缘经alpha通道平滑过渡)
+void selectRect(Selection& s, int cw, int ch, float x0, float y0, float x1, float y1, float feather = 0);
+void selectEllipse(Selection& s, int cw, int ch, float cx, float cy, float rx, float ry, float feather = 0);
 void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather = 0);
 void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather = 0);
 // 魔术棒在所有可见图层的合成像素上操作(推荐用于编辑器)

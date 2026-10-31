@@ -378,6 +378,109 @@ void Layer::releaseTexture() {
     maskDirtyRectValid = false;
 }
 
+// ============================================================================
+// GPU高质量重采样 (#2531 画布缩放原图)
+// Lanczos3可分离重采样(resize_ps.hlsl): 缩小方向渐进减半(单pass比≤2,
+// 核半径有界), 预乘alpha边缘正确, 抗振铃钳制; 中间纹理RGBA8(源即8位,
+// 精度足够)。返回: 1=成功 0=shader未就绪(已kick,重试) -1=硬失败
+// ============================================================================
+static int gpuResizeTextureChain(const uint8_t* src, int sw, int sh,
+                                 int dw, int dh, bool isMask,
+                                 std::vector<uint8_t>& out) {
+    auto* B = render::g_backend;
+    if (!B || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return -1;
+    size_t srcBpp = isMask ? 1 : 4;
+    if (sw == dw && sh == dh) {
+        out.assign(src, src + (size_t)sw * sh * srcBpp);
+        return 1;
+    }
+
+    // 源上传 (mask: 展开r=g=b=v,a=255 — 走纯数据通道, 无预乘)
+    std::vector<uint8_t> maskExpand;
+    const uint8_t* upload = src;
+    if (isMask) {
+        maskExpand.resize((size_t)sw * sh * 4);
+        for (size_t i = 0; i < (size_t)sw * sh; i++) {
+            uint8_t v = src[i];
+            maskExpand[i * 4 + 0] = v;
+            maskExpand[i * 4 + 1] = v;
+            maskExpand[i * 4 + 2] = v;
+            maskExpand[i * 4 + 3] = 255;
+        }
+        upload = maskExpand.data();
+    }
+    render::TexHandle tex = B->createStagingTexture(sw, sh);
+    if (!tex) return -1;
+    B->updateTextureData(tex, upload, sw, sh);
+
+    // 轴步进序列: 缩小先渐进减半(每步比=2), 末步比≤2 → 单pass核半径≤6
+    auto buildSteps = [](int from, int to) {
+        std::vector<int> lens{from};
+        while (lens.back() > to * 2)
+            lens.push_back(std::max(to, lens.back() / 2));
+        if (lens.back() != to) lens.push_back(to);
+        return lens;
+    };
+    const auto stepsH = buildSteps(sw, dw);
+    const auto stepsV = buildSteps(sh, dh);
+    struct Pass { bool vertical; int from, to; };
+    std::vector<Pass> passes;
+    for (size_t i = 1; i < stepsH.size(); i++)
+        passes.push_back({false, stepsH[i - 1], stepsH[i]});
+    for (size_t i = 1; i < stepsV.size(); i++)
+        passes.push_back({true, stepsV[i - 1], stepsV[i]});
+
+    int curW = sw, curH = sh;
+    bool first = true;
+    for (size_t pi = 0; pi < passes.size(); pi++) {
+        const auto& P = passes[pi];
+        int outW = P.vertical ? curW : P.to;
+        int outH = P.vertical ? P.to : curH;
+        render::TexHandle dst = B->createStagingTexture(outW, outH);
+        if (!dst) {
+            B->destroyTexture(tex);
+            return -1;
+        }
+        bool premulIn = !isMask && first;                 // 首pass预乘
+        bool unpremulOut = !isMask && (pi + 1 == passes.size()); // 末pass反预乘
+        if (!B->applyResizePass(tex, dst, P.from, P.to, P.vertical ? 1 : 0,
+                                premulIn, unpremulOut)) {
+            B->destroyTexture(dst);
+            B->destroyTexture(tex);
+            return 0; // shader后台编译中, 调用方重试
+        }
+        B->destroyTexture(tex);
+        tex = dst;
+        curW = outW;
+        curH = outH;
+        first = false;
+    }
+
+    // 回读 (mask: R通道打包回单字节)
+    int rc = 1;
+    if (isMask) {
+        std::vector<uint8_t> rgba((size_t)dw * dh * 4);
+        B->readbackTexture(tex, rgba.data(), 0, 0, dw, dh);
+        out.resize((size_t)dw * dh);
+        for (size_t i = 0; i < (size_t)dw * dh; i++) out[i] = rgba[i * 4];
+    } else {
+        out.resize((size_t)dw * dh * 4);
+        B->readbackTexture(tex, out.data(), 0, 0, dw, dh);
+    }
+    B->destroyTexture(tex);
+    return rc;
+}
+
+int editorGpuResizeRGBA(const uint8_t* src, int sw, int sh,
+                        int dw, int dh, std::vector<uint8_t>& out) {
+    return gpuResizeTextureChain(src, sw, sh, dw, dh, false, out);
+}
+
+int editorGpuResizeMask(const uint8_t* src, int sw, int sh,
+                        int dw, int dh, std::vector<uint8_t>& out) {
+    return gpuResizeTextureChain(src, sw, sh, dw, dh, true, out);
+}
+
 std::unique_ptr<Layer> Layer::clone() const {
     auto c = std::make_unique<Layer>(name, w, h);
     std::memcpy(c->pixels.data(), pixels.data(), pixels.size());
