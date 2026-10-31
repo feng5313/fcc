@@ -6589,15 +6589,29 @@ int main(int argc, char** argv) {
                             oceanWater ||
                             (rippleDriveOn &&
                              fxcurvemask::active(fxcurvemask::Slot::Ripple));
+                        // #2527: 低特效波池(48环境/3s窗)协调标记 — 雨/雹注入率
+                        // 在低档统一整形到池稳态进出率, 高档海洋沿用#10268原率
+                        const bool lowFx =
+                            aq::effectiveMode() == (int)aq::Mode::Low;
                         if (rainN > 0 && rainRate > 0.0f) {
                             // #10268风主令: 水花/波纹密度×3 (60→180/s, 每帧≤3落点;
-                            // 环径已×0.3缩放, 叠加干涉风险低)
+                            // 环径已×0.3缩放, 叠加干涉风险低) — 海洋模式沿用。
                             if (rainRate > 180.0f) rainRate = 180.0f;
+                            // #2527修正: 2D涟漪池注入率与门控协调 — 48环境池/3s
+                            // 寿命窗口的稳态进出率=16/s。#10268的180/s灌 2D 池会
+                            // 0.26s 内同批占满→3s 后同批死亡再同批补充 = 严重间歇
+                            // 性呼吸振荡 (实测 pass=0↔51/s 剧烈摆动)。密度∝强度;
+                            // 海洋低档走同一 48 池门控, 一并协调 (高档无池限流,
+                            // 模拟容量自然覆盖更新无振荡, 沿用#10268原率)
+                            const float rainRate2d = 16.0f * std::clamp(
+                                weather::params().precipIntensity, 0.0f, 1.5f);
+                            const float rainGated =
+                                (oceanWater && !lowFx) ? rainRate : rainRate2d;
                             // 水花大小随降水强度 (#9656: 0.5×~1×, I=1与旧观感一致)
                             float rad = baseRad * kWeatherRadMul *
                                         std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
                             float str = kRainStr * baseStr * rainSplashCoef;
-                            s_rainDropAccum += (double)rainRate * dtDrop;
+                            s_rainDropAccum += (double)rainGated * dtDrop;
                             int n = (int)s_rainDropAccum;
                             if (n > 3) n = 3;
                             if (n > 0) {
@@ -6608,7 +6622,7 @@ int main(int argc, char** argv) {
                                     // 波纹高度场注入(#2527: 海洋3D真波+2D水面
                                     // 统一; 落点限水面mask, 冠花与落点同位)
                                     queued = dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, fxcurvemask::Slot::Ripple,
+                                        n, rad, str, weatherSlot,
                                         true, cu, cv, 3);
                                 } else {
                                     // 声浪抑制(波纹避让)或无水面mask: 只出冠花
@@ -6624,14 +6638,21 @@ int main(int argc, char** argv) {
                             s_rainDropAccum = 0.0;
                         }
                         if (hailN > 0 && hailRate > 0.0f) {
-                            // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点)
+                            // #10268风主令: 密度×3 (24→72/s, 每帧≤3落点) — 海洋沿用
                             if (hailRate > 72.0f) hailRate = 72.0f;
+                            // #2527修正: 2D注入率与池协调 (雨16/s同源, 雹径大疏放;
+                            // 180/72/s 灌 2D 池致同批生灭呼吸振荡, 见雨段注释;
+                            // 海洋低档同池一并协调)
+                            const float hailRate2d = 6.0f * std::clamp(
+                                weather::params().precipIntensity, 0.0f, 1.5f);
+                            const float hailGated =
+                                (oceanWater && !lowFx) ? hailRate : hailRate2d;
                             // #10268风主令: 雹·波纹/水花大小随降水强度 (对齐雨的做法)
                             const float hailI =
                                 std::clamp(weather::params().precipIntensity, 0.4f, 1.0f);
                             float rad = baseRad * kHailRadMul * hailI;
                             float str = kHailStr * baseStr * (0.6f + 0.4f * hailI);
-                            s_hailDropAccum += (double)hailRate * dtDrop;
+                            s_hailDropAccum += (double)hailGated * dtDrop;
                             int n = (int)s_hailDropAccum;
                             if (n > 3) n = 3;  // 每帧≤3 (环径小, 干涉风险低)
                             if (n > 0) {
@@ -6642,7 +6663,7 @@ int main(int argc, char** argv) {
                                 // 强度激发(强度=click量级×0.33档, 海洋+2D同源)
                                 if (waterInject && !soundRippleSuppress) {
                                     dx11ripples::injectRandomDropsUV(
-                                        n, rad, str, fxcurvemask::Slot::Ripple,
+                                        n, rad, str, weatherSlot,
                                         true, nullptr, nullptr, 0);
                                 }
                             }
