@@ -2137,13 +2137,19 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         // 冷编译全部粒子+本地扩展注入 shader(用户可见"初次运行重新编译")。
         // 缓存内容寻址=重试增量(已编条目秒级HIT); 重试用短总预算(5min)。
         GenFracWarp fracWarp(weights.fileLevel ? &weights : nullptr);
+        // (#2532) 无GPU(WARP)预算加大: 暖机泵不再整体跳过(修复#11854 安装
+        // 不全), 软件光栅上编译+泵+建对象显著慢于真GPU — 首轮 30min/重试
+        // 10min (真GPU 15min/5min 不变); 心跳保险丝(180s)与增量重试(缓存
+        // 内容寻址)既有机制照常兜底真楔死。
+        const DWORD genBudget1 = noGpuNoDx11() ? 1800000 : 900000;
+        const DWORD genBudgetR = noGpuNoDx11() ? 600000 : 300000;
         int grc = 0;
         bool genComplete = false;
         for (int attempt = 1; attempt <= 3 && !genComplete; ++attempt) {
             grc = runFccExeLogged(
                 dirW, L"--gen-shader-cache \"" + dirW + L"\\.cache\\shader_cache\"",
                 genLog.c_str(), &st, plan.b[PH_CACHE], plan.e[PH_CACHE],
-                attempt == 1 ? 900000 : 300000, &timing, &fracWarp);
+                attempt == 1 ? genBudget1 : genBudgetR, &timing, &fracWarp);
             if (grc == 3) break;   // HLSL 语法错误 → 下方致命路径
             genComplete = genLogReachedDone(genLog);
             if (!genComplete) {

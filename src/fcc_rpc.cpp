@@ -1460,6 +1460,32 @@ bool oceanWritePgm(const std::string& path, int N, const std::vector<uint8_t>& p
 // #2527 涟漪注入链路统计 (永久诊断: 实际触发的水波数量/速率/池状态)
 static bool rpcRipples(const char* op, const nlohmann::json& args,
                        nlohmann::json& out) {
+    // #2532 inject=诊断注入选手落点 (自动化验收/无鼠标环境复现; 主线程执行
+    // — s_pendingDrops 非线程安全): {u,v}=图片UV精确落点(缺省0.5,0.5),
+    // {count}=次数(默认1), {radiusPx}=屏幕像素半径(默认40=鼠标click同级),
+    // {strength}=强度(默认0.14=click), {sound}=声场准入标记, {move}=move语义
+    // (4Hz离散+批注入, 与鼠标划水同链)。注入需要 frame() 活跃 (水面mask/
+    // 水波emitter/海洋), 否则仅入队不消费 — 由 stats.try/pass 可观测。
+    if (!strcmp(op, "inject")) {
+        float u = args.value("u", 0.5f);
+        float v = args.value("v", 0.5f);
+        int count = args.value("count", 1);
+        float radiusPx = args.value("radiusPx", 40.0f);
+        float strength = args.value("strength", 0.14f);
+        bool sound = args.value("sound", false);
+        if (count < 1) count = 1;
+        if (count > 32) count = 32;
+        bool ok = fcc::mainThreadSync<bool>(
+            [u, v, count, radiusPx, strength, sound] {
+                for (int i = 0; i < count; i++)
+                    dx11ripples::injectDropAt(u, v, radiusPx, strength, false, sound);
+                return true;
+            },
+            false);
+        out["ok"] = ok;
+        out["injected"] = ok ? count : 0;
+        return true;
+    }
     if (strcmp(op, "stats")) return false;
     dx11ripples::RippleStats st = dx11ripples::getRippleStats();
     out["ok"] = true;
