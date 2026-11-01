@@ -1543,22 +1543,6 @@ void renderFrame() {
 #endif
     uia::pumpEvents();   // 通用UI自动化: 到期注入事件发射(官方io事件队列)
     ImGui::NewFrame();
-#ifdef FCC_USE_DX11
-    // #2540 内容区域交换链: 鼠标坐标(UI命中系)同步平移 — win32 backend 喂的
-    // 是屏幕系(鼠标消息坐标), MVP/scissor 已平移到内容区域局部系, 命中须同源
-    // (否则 UI 点击错位 origin 像素)。每帧修正(事件队列下帧会喂回屏幕系)。
-    // UPLW 例外: UI 画在 sceneTex 全屏系(坐标即屏幕系), 不平移。
-    {
-        extern void dx11ContentOrigin(float* ox, float* oy);
-        extern bool dx11UplwActive();
-        float orgX = 0.0f, orgY = 0.0f;
-        dx11ContentOrigin(&orgX, &orgY);
-        if ((orgX != 0.0f || orgY != 0.0f) && !dx11UplwActive()) {
-            io.MousePos.x -= orgX;
-            io.MousePos.y -= orgY;
-        }
-    }
-#endif
     g_rfStage = "rf.theme";
 
     // #2220: 消费Esc弹窗关闭请求 — 必须在所有BeginPopup之前 → 当帧即关
