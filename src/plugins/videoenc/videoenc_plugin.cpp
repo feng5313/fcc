@@ -32,7 +32,8 @@ const char* fcc_videoenc_last_error(void);
 
 namespace {
 
-// ── 硬件编码器探测(缓存; MFTEnumEx 仅 HW flag, 无软件回退) ──
+// ── 编码器探测(缓存; 硬件 MFTEnumEx 仅 HW flag; H264 硬件为空时回退
+// 系统软件 MFT 探测 — 与实际编码路径 mf_video_encoder 一致) ──
 struct HwProbe {
     bool done[2] = {false, false};
     bool avail[2] = {false, false};
@@ -57,11 +58,22 @@ static void probeOnce(int codec) {
     outInfo.guidSubtype = codec == 1 ? MFVideoFormat_HEVC : MFVideoFormat_H264;
     IMFActivate** acts = nullptr;
     UINT32 n = 0;
-    constexpr UINT32 kHw = 0x0004;  // MFT_ENUM_FLAG_HARDWARE(不加 SORTANDFILTER,
-                                    // 与实际编码路径 mf_video_encoder 一致)
-    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, &inInfo,
-                         &outInfo, &acts, &n)) ||
-        !acts || n == 0) {
+    constexpr UINT32 kHw = 0x0004;   // MFT_ENUM_FLAG_HARDWARE(不加 SORTANDFILTER,
+                                     // 与实际编码路径 mf_video_encoder 一致)
+    constexpr UINT32 kSoft = 0x0011;  // SYNCMFT|LOCALMFT(系统软件编码 MFT)
+    HRESULT hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, &inInfo,
+                               &outInfo, &acts, &n);
+    bool soft = false;
+    // H264 硬件为空(国产卡等) → 软件编码 MFT 回退探测(录制可用性优先,
+    // 2026-11-01 风主令·事务#2544 放宽 #2304 "仅硬件编码"; HEVC 无系统软编)
+    if ((FAILED(hrEnum) || !acts || n == 0) && codec == 0) {
+        if (acts) { CoTaskMemFree(acts); acts = nullptr; }
+        hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kSoft, &inInfo,
+                           &outInfo, &acts, &n);
+        soft = SUCCEEDED(hrEnum) && acts && n > 0;
+        if (soft) dbgPrint("[videoenc] H264软件编码MFT回退 (n=%u, CPU编码)\n", n);
+    }
+    if (FAILED(hrEnum) || !acts || n == 0) {
         if (acts) CoTaskMemFree(acts);
         return;
     }
@@ -81,10 +93,11 @@ static void probeOnce(int codec) {
         p.name[codec] = s;
         CoTaskMemFree(wname);
     }
+    if (soft && p.name[codec].empty()) p.name[codec] = "H264 软件编码(系统)";
     for (UINT32 i = 0; i < n; i++) acts[i]->Release();
     CoTaskMemFree(acts);
-    dbgPrint("[videoenc] %s 硬件编码器: %s\n",
-             codec == 1 ? "HEVC" : "H264",
+    dbgPrint("[videoenc] %s%s编码器: %s\n",
+             soft ? "软件" : "硬件", codec == 1 ? "HEVC" : "H264",
              p.name[codec].empty() ? "(默认设备)" : p.name[codec].c_str());
 }
 

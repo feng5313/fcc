@@ -449,6 +449,26 @@ bool dx11IsIntelGpu() {
     return v != 0;
 }
 
+// (2026-11-01 事务#2544) FCC_FORCE_QUAD=1 逃生门 — 仅对未实证厂商(非
+// 0x10DE/0x8086/0x1002, 即国产卡等)生效: 实机发现 VS 读 deform buffer
+// 数据错乱(参照 Intel #2354 同类驱动缺陷: 图片裂2×2四块)时强制 quad
+// 路径(无 deform 绑定=显示正确优先)。三大厂已有各自 mesh/quad 判定不受
+// 影响。结果粘滞缓存; 设备创建前恒 false。
+bool dx11ForceQuadRender() {
+    static int v = -1;
+    if (v < 0) {
+        v = 0;
+        if (g_dx11.deviceVendorId != 0x10DE &&  // NVIDIA
+            g_dx11.deviceVendorId != 0x8086 &&  // Intel
+            g_dx11.deviceVendorId != 0x1002 &&  // AMD
+            g_dx11.deviceVendorId != 0) {
+            const char* e = getenv("FCC_FORCE_QUAD");
+            if (e && *e == '1') v = 1;
+        }
+    }
+    return v != 0;
+}
+
 const char* dx11CurrentGlRenderer() {
     typedef const char* (*PFN_glGetString_)(unsigned int);
     static PFN_glGetString_ p = nullptr;
@@ -638,11 +658,15 @@ bool dx11DeviceCreated() {
 // ============================================================================
 static std::mutex       s_gateMtx;           // 串行化所有建着色器对象调用
 static double           s_gateLastMs = 0.0;  // 上次建对象耗时(>kGateJitMs=发生过驱动JIT)
-static bool             s_gateEnabled = false;
+// (事务#2544) 摘除机制引入运行期写入 → atomic: gate()入口无锁fast-path读
+// 与锁内摘除写并发安全(relaxed足够: 单向false→true→false, 直通语义无跨变量依赖)
+static std::atomic<bool> s_gateEnabled{false};
 static int              s_gateCount = 0;     // 过门次数(诊断)
 static double           s_gateSleepMs = 0.0; // 累计错峰sleep(诊断)
+static int              s_gateSub10 = 0;     // 连续(<10ms)快速创建计数(自适应摘除)
 static constexpr double kGateJitMs = 10.0;   // 超过=判定驱动JIT刚发生
 static constexpr double kGateMaxGapMs = 80.0;
+static constexpr int    kGateRetireAfter = 512;  // 摘除阈值: 全量shader家族规模
 
 void dx11ShaderCreateGateStats(int* gatedCreates, double* sleepMs,
                                double* lastCreateMs) {
@@ -780,6 +804,10 @@ private:
     // 门: NVIDIA/强GPU直通; 否则串行+自适应间隔(上次创建>10ms=驱动JIT刚
     // 发生 → 等min(上次耗时,80ms)再建, 供驱动内部编译线程排空; 缓存命中
     // 亚毫秒零间隔)。持锁Sleep=其他建对象者同步排队, 正是错峰语义。
+    // (2026-11-01 事务#2544) 自适应摘除: 连续512次创建全<10ms且从未Sleep
+    // =驱动无JIT风暴(AMD新驱动/驱动成熟后的国产卡), 门退化为纯串行锁,
+    // 摘除恢复#2349并行编译。任一次>10ms(JIT发生)或有过Sleep → 计数清零,
+    // 弱驱动(错峰正收益方)永不摘除。
     template <typename F>
     HRESULT gate(F&& fn) {
         if (!s_gateEnabled) return fn();
@@ -790,11 +818,23 @@ private:
                 Sleep((DWORD)gap);
                 s_gateSleepMs += gap;
             }
+            s_gateSub10 = 0;   // JIT发生: 重置连续快速计数
         }
         double t0 = platformGetTime();
         HRESULT hr = fn();
         s_gateLastMs = (platformGetTime() - t0) * 1000.0;
         ++s_gateCount;
+        if (!s_gateEnabled) return hr;   // 上面Sleep期间他线程已摘除(锁内不会, 防御)
+        if (s_gateLastMs < kGateJitMs) {
+            if (++s_gateSub10 >= kGateRetireAfter && s_gateSleepMs < 1.0) {
+                s_gateEnabled = false;
+                dbgPrint("[DX11] 错峰门自适应摘除: 连续%d次创建全<%.0fms且零Sleep"
+                         " — 驱动无JIT风暴, 恢复并行创建(过门%d次)\n",
+                         kGateRetireAfter, kGateJitMs, s_gateCount);
+            }
+        } else {
+            s_gateSub10 = 0;
+        }
         return hr;
     }
 

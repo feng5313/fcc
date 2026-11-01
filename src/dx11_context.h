@@ -86,6 +86,11 @@ bool dx11IsBasicRenderDriver();
 /// (诊断/Arc用户opt-in强制mesh)。依赖设备创建后deviceVendorId, 创建前恒false。
 bool dx11IsIntelGpu();
 
+/// (2026-11-01 事务#2544) FCC_FORCE_QUAD=1 逃生门 — 仅未实证厂商(非N/I/A,
+/// 即国产卡等)生效: 实机 deform buffer 数据错乱时强制 quad 路径(显示正确
+/// 优先)。三大厂各自判定不受影响。设备创建前恒 false。
+bool dx11ForceQuadRender();
+
 /// (#2354/#11095) 纯软件适配器判定(WARP/BasicRenderDriver/进程内无任何真实
 /// 硬件适配器) — 呈现分叉判据: true=快速路径保留 readback+UPLW(1.33.32级
 /// 流畅基准, WARP=CPU光栅器回读无惩罚); false=真硬件机(iGPU门控命中)的

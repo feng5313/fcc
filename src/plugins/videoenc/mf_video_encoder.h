@@ -1,13 +1,16 @@
 // ============================================================================
-// mf_video_encoder.h — Media Foundation 硬件视频编码器 (H.264/HEVC)
+// mf_video_encoder.h — Media Foundation 视频编码器 (H.264/HEVC)
 //
-// 仅硬件 MFT(MFT_ENUM_FLAG_HARDWARE): NVIDIA NVENC / Intel QSV / AMD AMF。
+// 硬件 MFT(MFT_ENUM_FLAG_HARDWARE) 优先: NVIDIA NVENC / Intel QSV / AMD AMF。
+// H.264 硬件枚举为空时回退系统软件编码 MFT(SYNCMFT|LOCALMFT, 如
+// "Microsoft H264 Video Encoder") — 无任何硬件编码器的机器(国产卡/纯核显
+// 无 MFT 注册)录制仍可用(CPU 编码, 帧率受 CPU 限制)。HEVC 无系统软编, 仅硬件。
 // 系统内存 NV12 输入。⚠ 不注入 D3D device manager(SET_D3D_MANAGER):
 // 实测注入后 NVIDIA MFT 色度损坏(U==V), 故 GPU 帧走主线程 staging 回读
 // (recorder_session.submitVideoTexture) → 内存NV12 → submitNV12。
 //
 // 异步 MFT 事件泵驱动: METransformNeedInput → 允许 ProcessInput,
-// METransformHaveOutput → ProcessOutput 取样本回调。同步 MFT 直投/轮询。
+// METransformHaveOutput → ProcessOutput 取样本回调。同步 MFT(系统软编)直投/轮询。
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -172,6 +175,7 @@ private:
 
     // #10886 多GPU: 选择块按activation属性LUID判定编码器归属adapter
     bool crossAdapter_ = false;
+    bool softEnc_ = false;      // 系统软件编码 MFT 回退(硬件枚举为空时)
     int selLuidHi_ = 0;        // 选中MFT instance的adapter LUID(init记录)
     unsigned selLuidLo_ = 0;
     bool haveSelLuid_ = false;

@@ -27,6 +27,7 @@
 #include <atomic>    // #2228 render组bg编译原子闸
 #include <memory>    // std::make_shared
 #include <thread>    // #2228 后台编译派发
+#include <mutex>     // std::once_flag(上传微基准一次性派发)
 #include <string>
 #include <chrono>    // #2351 staging探针分段计时
 #include <algorithm> // std::min (#2351 分带上传)
@@ -378,12 +379,140 @@ public:
     // (#2354/xin铁证) Intel(0x8086) UM驱动同进程第二设备从 worker 线程创建
     // =无应答(现场: 专属设备日志永不出声, 上传 job 卡死→每帧重查风暴);
     // 历史 igc64.dll 崩溃链同源(注释原话"Intel 多设备在 driver 内可能互等")。
-    // 白名单只放已实证的驱动: NVIDIA(0x10DE, dev bench+直通机实证);
-    // Intel/微软软件栈/未知供应商一律回退同步上传(#2220 已证路径)。
+    // 白名单只放已实证的驱动: NVIDIA(0x10DE, dev bench+直通机实证)。
+    // (2026-11-01 事务#2544) 其余厂商(AMD/国产卡)不再一刀切: 一次性后台
+    // 微基准实证(设备创建+4MB上传+DMA+内容校验+跨设备收养)通过即放行
+    // worker 路径 — AMD KEYEDMUTEX 跨设备共享是 D3D11 标准机制; 失败/
+    // 挂死(线程无果而终)维持同步上传, 行为与旧版一致。
+    // -1=未定(保守:同步) 0=否 1=是; atomic 供多线程(load acquire/store release)
+    // (类外定义见 DX11Backend::s_uploadWorkerOk — atomic 初始化器非 constexpr,
+    //  类内初始化不合法(C2864))
+    static std::atomic<int> s_uploadWorkerOk;
+    static void probeUploadWorkerPath() {
+        // 探测线程(detach): 任一步失败/超时→0; 全过→1。
+        // Intel 挂死模式(D3D11CreateDevice 无应答)下本线程无果而终,
+        // s_uploadWorkerOk 保持 -1 → 永远保守路径(等同旧版行为)。
+        auto setVerdict = [](int v) {
+            int expect = -1;
+            s_uploadWorkerOk.compare_exchange_strong(expect, v);
+        };
+        ID3D11Device* dev = ensureUploadDevice();
+        if (!dev) { setVerdict(0); return; }
+        const int pw = 1024, ph = 1024;               // 4MB, 对齐实证截断场景
+        std::vector<uint8_t> pat((size_t)pw * ph * 4);
+        uint32_t lcg = 0x12345678u;                   // 可复现伪随机 pattern
+        for (size_t i = 0; i < pat.size(); i += 4) {
+            lcg = lcg * 1664525u + 1013904223u;
+            pat[i] = (uint8_t)(lcg >> 24); pat[i + 1] = (uint8_t)(lcg >> 16);
+            pat[i + 2] = (uint8_t)(lcg >> 8);  pat[i + 3] = (uint8_t)lcg;
+        }
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = pw; td.Height = ph; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        ID3D11Texture2D* tex = nullptr;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) {
+            dbgPrint("[上传探针] CreateTexture2D(KEYEDMUTEX)失败 → 维持同步上传\n");
+            setVerdict(0); return;
+        }
+        IDXGIKeyedMutex* km = nullptr;
+        if (FAILED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&km)) ||
+            !km || FAILED(km->AcquireSync(0, 1000))) {
+            if (km) km->Release();
+            tex->Release();
+            dbgPrint("[上传探针] KEYEDMUTEX Acquire失败 → 维持同步上传\n");
+            setVerdict(0); return;
+        }
+        g_uploadCtx->UpdateSubresource(tex, 0, nullptr, pat.data(), pw * 4, 0);
+        g_uploadCtx->Flush();
+        // EVENT query 等 DMA(限时5s; 驱动挂死保护)
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        ID3D11Query* q = nullptr;
+        bool dmaOk = false;
+        if (SUCCEEDED(dev->CreateQuery(&qd, &q)) && q) {
+            auto t0 = std::chrono::steady_clock::now();
+            g_uploadCtx->End(q);
+            g_uploadCtx->Flush();
+            dmaOk = true;
+            while (g_uploadCtx->GetData(q, nullptr, 0, 0) == S_FALSE) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                if (std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count() > 5000.0) {
+                    dmaOk = false; break;
+                }
+            }
+            q->Release();
+        }
+        if (!dmaOk) {
+            km->ReleaseSync(0); km->Release(); tex->Release();
+            dbgPrint("[上传探针] DMA等待超时5s → 维持同步上传\n");
+            setVerdict(0); return;
+        }
+        // worker 设备内 staging 读回全量比对(截断/错乱检测 — epyc 实证
+        // 4MiB/页分页截断类驱动缺陷在此现形; 全程探测线程私有设备, 线程安全)
+        D3D11_TEXTURE2D_DESC sd = td;
+        sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0;
+        sd.MiscFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* stg = nullptr;
+        bool contentOk = false;
+        if (SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &stg)) && stg) {
+            g_uploadCtx->CopyResource(stg, tex);
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (SUCCEEDED(g_uploadCtx->Map(stg, 0, D3D11_MAP_READ, 0, &mp))) {
+                contentOk = true;
+                for (int row = 0; row < ph && contentOk; row++) {
+                    const uint8_t* src = (const uint8_t*)mp.pData + (size_t)row * mp.RowPitch;
+                    if (memcmp(src, pat.data() + (size_t)row * pw * 4, (size_t)pw * 4) != 0)
+                        contentOk = false;
+                }
+                g_uploadCtx->Unmap(stg, 0);
+            }
+            stg->Release();
+        }
+        if (!contentOk) {
+            km->ReleaseSync(0); km->Release(); tex->Release();
+            dbgPrint("[上传探针] 读回内容校验失败(截断/错乱) → 维持同步上传\n");
+            setVerdict(0); return;
+        }
+        // 跨设备收养冒烟(主设备 OpenSharedResource+有限超时 AcquireSync;
+        // 不建SRV不CopyResource主设备 — 避开后台 Create*/context 与主线程
+        // Present 并发的驱动崩溃路径)。收养失败=驱动共享实现缺陷 → 回退。
+        IDXGIResource* res = nullptr; HANDLE shared = nullptr;
+        bool adoptOk = false;
+        if (SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIResource), (void**)&res)) &&
+            res) {
+            if (SUCCEEDED(res->GetSharedHandle(&shared)) && shared) {
+                ID3D11Resource* opened = nullptr;
+                if (SUCCEEDED(g_dx11.device->OpenSharedResource(
+                        shared, __uuidof(ID3D11Texture2D), (void**)&opened)) &&
+                    opened) {
+                    IDXGIKeyedMutex* okm = nullptr;
+                    if (SUCCEEDED(opened->QueryInterface(
+                            __uuidof(IDXGIKeyedMutex), (void**)&okm)) && okm) {
+                        adoptOk = SUCCEEDED(okm->AcquireSync(0, 100));
+                        if (adoptOk) okm->ReleaseSync(0);
+                        okm->Release();
+                    }
+                    opened->Release();
+                }
+            }
+            res->Release();
+        }
+        km->ReleaseSync(0);
+        km->Release();
+        tex->Release();
+        if (!adoptOk) {
+            dbgPrint("[上传探针] 主设备收养(OpenShared/AcquireSync)失败 → 维持同步上传\n");
+            setVerdict(0); return;
+        }
+        dbgPrint("[上传探针] 微基准通过: 非NVIDIA厂商 worker上传路径实证启用\n");
+        setVerdict(1);
+    }
     bool uploadSupportsWorkerThread() override {
-        static int cached = -1;   // 0=回退同步 1=worker 路径
-        if (cached >= 0) return cached == 1;
-        cached = 0;
+        static std::once_flag probeOnce;
         IDXGIDevice* dxgiDev = nullptr;
         IDXGIAdapter1* ad = nullptr;
         ID3D11Device* dev = g_dx11.device;   // paced 包装器 QI 转发 real
@@ -392,13 +521,30 @@ public:
             if (SUCCEEDED(dxgiDev->GetParent(__uuidof(IDXGIAdapter1),
                                              (void**)&ad)) && ad) {
                 DXGI_ADAPTER_DESC1 d = {};
-                if (SUCCEEDED(ad->GetDesc1(&d)) && d.VendorId == 0x10DE)
-                    cached = 1;
+                if (SUCCEEDED(ad->GetDesc1(&d))) {
+                    if (d.VendorId == 0x10DE) {   // NVIDIA: 已实证直通
+                        ad->Release(); dxgiDev->Release();
+                        return true;
+                    }
+                    if (d.VendorId == 0x1414) {   // 微软软件适配器(WARP/
+                        // BasicRender): 多设备共享驱动线程池=死锁区, 恒同步
+                        ad->Release(); dxgiDev->Release();
+                        return false;
+                    }
+                }
                 ad->Release();
             }
             dxgiDev->Release();
         }
-        return cached == 1;
+        // AMD/国产卡等未实证厂商: 后台微基准(一次性), 通过前保守同步上传
+        int v = s_uploadWorkerOk.load(std::memory_order_acquire);
+        if (v == 1) return true;
+        if (v == -1) {
+            std::call_once(probeOnce, [] {
+                std::thread([] { probeUploadWorkerPath(); }).detach();
+            });
+        }
+        return false;
     }
     void* workerUploadCreate(const uint8_t* rgba, int w, int h) override {
         // worker 线程专属设备（无 runtime 锁=真并行）显式 UpdateSubresource
@@ -1954,6 +2100,10 @@ private:
         MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float),false}; m_meshDiv[h]=div; return h;
     }
 };
+// (事务#2544) 上传微基准判定类外定义 — atomic 初始化器非 constexpr,
+// 类内初始化非法(C2864); -1=未定 0=否 1=是(atomic: load acquire/store release)
+std::atomic<int> DX11Backend::s_uploadWorkerOk{-1};
+
 
 void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                                       ID3D11InputLayout* il, ID3D11Buffer* vb,

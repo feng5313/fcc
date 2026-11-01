@@ -408,8 +408,11 @@ void startRecording() {
         return;
     }
     int codec = (g_config.videoRecCodec == 1) ? FCC_VCODEC_HEVC : FCC_VCODEC_H264;
-    if (!a->hw_available(codec)) {  // 仅硬件编码, 无软件回退(#2304 需求)
-        dbgPrint("[capture] 录屏: 无硬件编码器(codec=%d)\n", codec);
+    // 编码可用性 gate: 硬件 MFT 优先; H264 硬件为空时插件层已含系统软编回退
+    // (2026-11-01 风主令·事务#2544 放宽 #2304 "仅硬件编码": 国产卡无 MFT 注册
+    // 机器录制仍可用, CPU 编码帧率受 CPU 限制; HEVC 无系统软编仍仅硬件)
+    if (!a->hw_available(codec)) {
+        dbgPrint("[capture] 录屏: 无可用编码器(codec=%d)\n", codec);
         toast(std::string(_("未检测到硬件编码器")));
         return;
     }

@@ -1573,9 +1573,11 @@ void updateSoftBody(float dt) {
           // (!isMusic) 音乐封面例外: deform=声浪可视化核心(封面波动=布料
           // 顶点位移回写), 渲染侧同步保持mesh — 严禁功能倒退。
           extern bool dx11IsIntelGpu();
+          extern bool dx11ForceQuadRender();  // (事务#2544) FCC_FORCE_QUAD逃生门
           int renderCount = s_meshDiv * s_meshDiv;
           void *srv = sbgpu::getRenderSRV();
           if (s_noBindBits || (dx11IsIntelGpu() && !g_viewer.isMusic) ||
+              (dx11ForceQuadRender() && !g_viewer.isMusic) ||
               !(render::g_backend && srv &&
                 sbgpu::renderBufferReady(renderCount))) {
             if (render::g_backend)

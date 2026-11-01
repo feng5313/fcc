@@ -102,10 +102,26 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
     constexpr UINT32 kHw = 0x0004;  // MFT_ENUM_FLAG_HARDWARE
     HRESULT hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, &inInfo, &outInfo,
                                &acts, &n);
+    softEnc_ = false;
+    // H.264 硬件编码器为空(国产卡无 MFT 注册/纯虚拟机) → 系统软件编码 MFT
+    // 回退(SYNCMFT|LOCALMFT, Win8+ 自带 "Microsoft H264 Video Encoder"):
+    // 录制功能可用性优先, CPU 编码帧率受限于 CPU(日志注明)。HEVC 无系统软编。
+    // (2026-11-01 风主令·事务#2544: 放宽 #2304 "仅硬件编码" 限制)
+    if ((FAILED(hrEnum) || !acts || n == 0) && codec == 0) {
+        if (acts) { CoTaskMemFree(acts); acts = nullptr; }
+        constexpr UINT32 kSoft = 0x0001 | 0x0010;  // SYNCMFT|LOCALMFT
+        hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kSoft, &inInfo, &outInfo,
+                           &acts, &n);
+        if (SUCCEEDED(hrEnum) && acts && n > 0) {
+            softEnc_ = true;
+            dbgPrint("[videoenc][enc] 无硬件H264编码器 → 系统软件编码MFT回退"
+                     " (n=%u, CPU编码)\n", n);
+        }
+    }
     if (FAILED(hrEnum) || !acts || n == 0) {
         char buf[160];
-        snprintf(buf, sizeof(buf), "no hardware %s encoder (enum 0x%08lX n=%u)",
-                 codec == 1 ? "HEVC" : "H264", (unsigned long)hrEnum, n);
+        snprintf(buf, sizeof(buf), "no %s encoder (enum 0x%08lX n=%u)",
+                 codec == 1 ? "hardware HEVC" : "H264 hw/sw", (unsigned long)hrEnum, n);
         err_ = buf;
         if (err) *err = err_;
         dbgPrint("[videoenc][enc] %s\n", buf);
@@ -311,9 +327,9 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
 
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-    dbgPrint("[videoenc][enc] 硬件%s编码器就绪 %dx%d@%d %dkbps VBR (async=%d)\n",
-             codec == 1 ? "HEVC" : "H264", w, h, fps, bitrateKbps,
-             async_ ? 1 : 0);
+    dbgPrint("[videoenc][enc] %s%s编码器就绪 %dx%d@%d %dkbps VBR (async=%d)\n",
+             softEnc_ ? "系统软件" : "硬件", codec == 1 ? "HEVC" : "H264",
+             w, h, fps, bitrateKbps, async_ ? 1 : 0);
     return true;
 }
 
