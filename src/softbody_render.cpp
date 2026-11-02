@@ -1726,6 +1726,17 @@ bool isFullClothDisplayReady() {
   if (s_forceCPU)
     return g_softbody.vertexCount > 0;
 #ifdef FCC_USE_DX11
+  // (#2550) Intel deform 永久解绑 (#2354, 非音乐): 渲染侧 quad 回退=平面图
+  // 终态显示 — 若仍等 s_gpuActive 则永远等不到(解绑路径恒 false) →
+  // clothReady 恒 false → contentReady=0 → display-gate hold/transparent →
+  // fx≠0 图片窗口全透明黑屏 (yun UHD630 实测 display-gate hold+gpuActive=0
+  // 洪流, gpuSteps=42529 物理照跑仅显示链锁死)。解绑态平面图即显示就绪
+  // (与上方 fastRenderBypass 直通同款语义)。音乐模式例外保留原门禁
+  // (deform=声浪可视化核心, 1579 行 Intel 音乐仍绑定)。
+  {
+    extern bool dx11IsIntelGpu();
+    if (dx11IsIntelGpu() && !g_viewer.isMusic) return true;
+  }
   // GPU: deform SRV 必须已绑定, 否则 VS 用平坦网格 = 平面图掩盖
   return s_gpuActive;
 #else
