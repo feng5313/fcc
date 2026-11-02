@@ -2910,15 +2910,6 @@ void ParticleSystem::endFrameProbe() {
     gpu_->frameEndQueryPending = true;
 }
 
-// (#2552v3) 帧末探针忙查询: 上帧全部GPU命令未消化完(队列积压中)。
-bool ParticleSystem::frameEndBusy() {
-    if (!gpu_ || !gpu_->frameEndQuery || !gpu_->frameEndQueryPending ||
-        !g_dx11.context)
-        return false;
-    return g_dx11.context->GetData(gpu_->frameEndQuery, nullptr, 0,
-                                   D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK;
-}
-
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_ || !g_dx11.context) return;
     // 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —

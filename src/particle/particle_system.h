@@ -1043,10 +1043,6 @@ public:
     // 旧版只在render完整路径尾End, render早退/跳帧帧断档→下帧轮询旧
     // 标记(已S_OK)放行→撞上帧末尾刚入队的CS(WARP上物理CS执行19s实测)。
     void endFrameProbe();
-    // (#2552v3) 帧末探针忙查询 — 队列未消化到上帧尾(积压中, DONOTFLUSH
-    // 非阻塞)。收尾3.5a atlas上传批消费: busy时跳批, 队列只出不进加速
-    // 消化, 防WARP启动期pres回读撞深队列(680ms/帧+单次13.7s实测)。
-    bool frameEndBusy();
     const SystemStats& getStats() const { return stats_; }
 
     // 棉花白云光照方向
