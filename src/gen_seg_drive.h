@@ -58,6 +58,9 @@ struct GenSegDrive {
     double obsMaxMs = 0;         // 本会话已见最大单条耗时(含实测 ref)
     double budgetMs = 0;         // 预算模式段总时长(实测, 恒定基准)
     bool budgetMode = false;     // 冷编译型实测预算可信
+    mutable double lastF = -1.0;  // (#风主令·进度条纹丝不动) 段内 frac 单调
+                                   // 锁存: 时间推进的 frac 数学上必须单调不减,
+                                   // 否则被 setProg 全局单调保护吞掉=冻结
 
     // 段转移(进入编译段: base/span 来自 genCompileSegRange; stageMs 仅在
     // 冷编译型实测(shMiss 门槛)时非 0 — 缓存型 HIT 秒级值会贴段末停住)。
@@ -78,6 +81,7 @@ struct GenSegDrive {
         obsMaxMs = 0;
         budgetMs = stageMs > 0 ? stageMs : 0;
         budgetMode = stageMs > 0;
+        lastF = -1.0;   // 新段重置单调锁存
     }
 
     // 同段 GENPROG 计数校准 — n 的唯一更新通道: GENPROG 行与其 GENFILE
@@ -114,39 +118,59 @@ struct GenSegDrive {
     double avgRef() const { return std::max(avgKnown(), avgObs()); }
 
     // 段内耗时比例 0..1; 非编译段/未初始化返回 -1
+    // (#风主令·纹丝不动修复) 三条数学不变式:
+    //   ① 时间单调: 返回值 ≥ lastF(锁存) — 单条爬升/完成跳变/估计→预算切换
+    //     一律不回退, 否则被安装器 setProg 全局单调保护吞掉=进度冻结。
+    //   ② 单条编译中持续爬升: s(el)=1-exp(-el/pr) 对数渐近(pr=单条预估,
+    //     ref 实测优先, 否则 max(obsMax, avg·1.25, 15s 下限)) — el 超预估
+    //     后仍缓慢前进(3pr→95%), 永不贴死; 旧实现 min(el,ref) 贴顶=冻结、
+    //     无观测 f≡1/m 恒定=冻结。
+    //   ③ remain 均值静态化: avg=max(avgRef,obsMax) 不含当前条 el —
+    //     旧 avg=max(...,cur) 使 el 主导时 f 对 el 导数<0(数学回退)被
+    //     单调保护吞掉=冻结。
+    // 零观测兜底: f=(n+s)/m(计数+条内渐近) — 无任何参考时进度条仍随
+    // 已耗时缓慢前进(15s 下限预估, 首条大 shader 冷编不再纹丝不动)。
     double fracAt(double now) const {
         if (!live || m <= 0) return -1.0;
         const bool active = (curT0 >= 0 && n < m);
-        double cur = 0.0;
+        double s = 0.0;           // 当前条内完成比例(渐近, <1)
+        double prMs = 0.0;        // 当前条预估耗时
         if (active) {
             double el = (now - curT0) * 1000.0;
             if (el < 0) el = 0;
-            if (curRefMs > 0)
-                cur = std::min(el, curRefMs);   // 单条实测: 超预估贴住不超前
-            else if (avgRef() > 0 || obsMaxMs > 0)
-                cur = el;   // 估计模式: 当前条已耗时计入(单条超长 → 占段
-                            // 全部耗时 → f 渐近合理上限, 不虚构)
+            prMs = curRefMs;
+            if (!(prMs > 0))
+                prMs = std::max(std::max(obsMaxMs, avgRef() * 1.25),
+                                15000.0);
+            s = 1.0 - std::exp(-el / prMs);
         }
+        const double cur = s * prMs;              // 渐近贡献(<pr)
         const double done = doneMs + cur;
         const int remainN = m - n - (active ? 1 : 0);
+        double f;
         // 预算模式(冷编译型实测, 接线层 missForm 已把关): f=done/budget
         // 精确单调; 观测超预算(打包机→慢机分发漂移)贴段末 1.0 等段转移
         // (detail 计数/文件活性仍刷新, 且该机本轮 timing 落盘后下次安装
         // 即为本机实测自愈)。不做均值外推 — 分布不均时外推预算虚高数十
         // 倍, f 被冻结在低位比贴段末更糟。
+        const double avgStatic = std::max(avgRef(), obsMaxMs);
         if (budgetMode && budgetMs > 0) {
-            double f = done / budgetMs;
-            return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
+            f = done / budgetMs;
+        } else if (avgStatic > 0.0) {
+            if (remainN <= 0) {
+                f = 1.0;
+            } else {
+                f = done / (done + (double)remainN * avgStatic);
+            }
+        } else {
+            // 零观测: 计数 + 条内渐近(不虚构总量, 仅时间维爬升)
+            f = ((double)n + s) / (double)m;
         }
-        if (!(done > 0.0)) return (double)n / (double)m;  // 零观测前不虚构
-        if (remainN <= 0) return 1.0;
-        // 估计模式均值: max(实测/观测均值, 已见最大单条, 当前条已耗时) —
-        // 小文件先行时均值严重低估, 大文件编译中会贴顶(段还剩大头却显示
-        // 近完成); cur/obsMax 即时反馈让剩余预估同步膨胀, 不贴顶不虚高
-        double avg = std::max(std::max(avgRef(), obsMaxMs), cur);
-        if (!(avg > 0.0)) return (double)n / (double)m;
-        double f = done / (done + (double)remainN * avg);
-        return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
+        if (f < 0.0) f = 0.0;
+        if (f > 1.0) f = 1.0;
+        if (f < lastF) f = lastF;   // ① 单调锁存
+        lastF = f;
+        return f;
     }
 
     // 映射安装总进度 frac; 非编译段返回 -1

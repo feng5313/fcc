@@ -60,9 +60,12 @@ int main() {
         // 进入 hlsl 段(m=53), 无预算(缓存型/无 timing)
         d.onStage(true, 0.06, 0.36, 53, 0.0);
         CHECK(d.live);
-        // 首条编译中(无任何观测/实测): 不虚构 → frac=0
+        // 首条编译中(无任何观测/实测): 零观测兜底 f=(n+s)/m — 15s 下限
+        // 预估的条内渐近爬升(不虚构总量, 首条大 shader 冷编也有活性)
         d.onStart(0.0, 0.0);
-        CHECK(near(d.fracAt(10.0), 0.0, 1e-12));
+        double f0 = d.fracAt(10.0);
+        CHECK(f0 > 0.0);
+        CHECK(f0 < 0.02);   // (0+1-exp(-10/15))/53 ≈ 0.0092
         // 首条完成(实际 60s) → done=60000, n=1(calibrate)
         d.onDone(0.0, 60000.0);
         d.calibrate(1, 53);
@@ -108,25 +111,39 @@ int main() {
         CHECK(near(d.absFracAt(1.0), 0.06 + 0.36 * 0.6, 1e-12));
         // 计数线性会得 1/53=0.0189 — 断言差距(耗时参考 vs 计数)
         CHECK(d.fracAt(1.0) > 30.0 * (1.0 / 53.0));
-        // 编译中单条实测预估: 第二条 ref=30000, el=15s → cur=15000
+        // 编译中单条实测预估: 第二条 ref=30000, el=15s → 渐近 s=1-e^(-0.5),
+        // cur=s·pr=11804 (对数渐近非线性封顶 — 超预估后仍缓慢前进不贴死)
         d.onStart(1.0, 30000.0);
-        CHECK(near(d.fracAt(16.0), (60000.0 + 15000.0) / 100000.0, 1e-12));
-        // el 超预估(45s > 30s) → cur 封顶 30000, 贴住不超前
-        CHECK(near(d.fracAt(46.0), (60000.0 + 30000.0) / 100000.0, 1e-12));
-        // 逐条推进单调(数据匹配场景全程平滑)
+        double sA = 1.0 - std::exp(-15000.0 / 30000.0);
+        double f16 = d.fracAt(16.0);
+        double sB = 1.0 - std::exp(-45000.0 / 30000.0);
+        double f46 = d.fracAt(46.0);
+        CHECK(near(f16, (60000.0 + sA * 30000.0) / 100000.0, 1e-12));
+        // el 超预估(45s > 30s) → s=1-e^(-1.5)=0.777, 渐近推进仍前进
+        CHECK(near(f46, (60000.0 + sB * 30000.0) / 100000.0, 1e-12));
+        CHECK(f46 > f16);   // 不贴死(取值后比较 — 重复调用同 now 受
+                            // 锁存影响, 见不变式①)
+        // 逐条推进单调(数据匹配场景全程平滑); 完成值回落被单调锁存吸收
+        // (不变式①: 时间推进 frac 不回退, 否则被 setProg 全局单调保护
+        // 吞掉=冻结) — 测试侧同步跟踪锁存值精确验证
         double prev = 0.0;
         bool mono = true;
         double doneAcc = 60000.0;
+        double lockF = (60000.0 + sB * 30000.0) / 100000.0;  // 编译中高点
         for (int i = 2; i <= 30; i++) {   // 每条实测 1000ms, 未超预算
             d.onDone(1000.0, 1050.0);
             d.calibrate(i, 53);
             doneAcc += 1000.0;
             double f = d.fracAt((double)i);
+            double fraw = doneAcc / 100000.0;
+            if (fraw < lockF) fraw = lockF;
+            lockF = fraw;
+            CHECK(near(f, fraw, 1e-12));
             if (f < prev - 1e-12) mono = false;
-            CHECK(near(f, doneAcc / 100000.0, 1e-12));
             prev = f;
         }
         CHECK(mono);
+        CHECK(near(prev, 89000.0 / 100000.0, 1e-12));   // 解锁后精确(done>锁存)
         // 观测超预算(分发到慢机) → 贴段末 1.0 等段转移(detail 活性 +
         // 该机 timing 落盘后下次安装自愈), 不做均值外推
         for (int i = 31; i <= 53; i++) {
@@ -166,12 +183,14 @@ int main() {
         d.onDone(0.0, 100.0);   // 第二条快
         d.calibrate(2, 4);
         // avgRef = max(60000, (60100)/2=30050) = 60000 — known 主导保守
-        // 编译中第三条(无 ref): cur=el 计入
+        // 编译中第三条(无 ref): pr=max(obsMax=60000, avgRef·1.25=75000,
+        // 15s)=75000, s=1-e^(-1000/75000), cur=s·pr(渐近非线性)
         d.onStart(2.0, 0.0);
-        double f = d.fracAt(3.0);   // cur=1000ms
-        double expect = (60100.0 + 1000.0) /
-                        (60100.0 + 1000.0 + 1.0 * 60000.0);
-        CHECK(near(f, expect, 1e-9));
+        double s4 = 1.0 - std::exp(-1000.0 / 75000.0);
+        double f = d.fracAt(3.0);
+        double expect = (60100.0 + s4 * 75000.0) /
+                        (60100.0 + s4 * 75000.0 + 1.0 * 60000.0);
+        CHECK(near(f, expect, 1e-6));
     }
 
     // ---------------------------------------------------------------- 5. 计数通道独占
@@ -251,33 +270,34 @@ int main() {
         }
         CHECK(mono);   // 小文件期每完成必推进(≈i/53)
         CHECK(near(prev, 50.0 / 53.0, 1e-9));
-        // 大文件编译中: cur/obsMax 即时反馈 → 驱动值诚实回落远离高位
-        // (UI 层 setProg 单调保护吸收回跳; 相比旧版纹丝不动, detail 的
-        // 文件名/计数/已耗时持续刷新)
+        // 大文件编译中: 小文件先行(50×1ms)致静态均值低估 → f 贴高位渐近
+        // (s<1 永不达 1, 单调锁存; setProg 全局单调+detail 计数/文件/
+        // 已耗时活性兜底 — 相比旧版纹丝不动仍为实质改进)
         double fMid = d.fracAt(t + 30.0);
-        CHECK(fMid < 0.95);
+        CHECK(fMid > 0.9);
+        CHECK(fMid < 1.0);
         t += 60.0;
         d.onDone(0.0, 60000.0);
         d.calibrate(51, 53);
         double f51 = d.fracAt(t);
-        CHECK(f51 < 0.95);   // 均值修正后不虚高
+        CHECK(f51 >= fMid - 1e-12);   // 均值修正回落被锁存吸收(不回退)
         d.onDone(0.0, 60000.0);
         d.calibrate(52, 53);
         double f52 = d.fracAt(t);
-        CHECK(f52 > f51);   // 恢复爬升
+        CHECK(f52 >= f51 - 1e-12);   // 不回退
         d.onDone(0.0, 60000.0);
         d.calibrate(53, 53);
         CHECK(near(d.fracAt(t), 1.0, 1e-9));   // 收敛段末
-        // 大文件编译 60s 期间活性可观: cur 计入使 f 显著变化(非静止)
+        // 大文件编译 60s 期间活性可观: 渐近爬升非静止(单调不减)
         GenSegDrive g;
         g.onStage(true, 0.06, 0.36, 53, 0.0);
         for (int i = 1; i <= 50; i++) { g.onDone(0.0, 1.0); g.calibrate(i, 53); }
         g.onStart(0.05, 0.0);
         double fA = g.fracAt(0.06);
         double fB = g.fracAt(60.0);
-        CHECK(fB > 0.25);   // 已耗 60s 计入 → f 远离起点(不再纹丝不动)
-        CHECK(fB < 0.95);   // 且不贴顶(obsMax/cur 反馈)
-        (void)fA;
+        CHECK(fB >= fA);    // 渐近爬升(活性)
+        CHECK(fB > fA);     // 60s 已耗显著推进
+        CHECK(fB < 1.0);    // 渐近未达 1
     }
 
     printf("gen_seg_drive tests: %d passed, %d failed\n", g_pass, g_fail);

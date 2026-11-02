@@ -330,6 +330,10 @@ struct InstTiming {
                             // 随安装布局落盘, 重打包安装程序/分享程序时
                             // 再被打包(sweep 自动收集)并被新安装器利用
     bool active = false;
+    int formHit = 0, formMiss = 0;   // (#风主令·合并保留) 本次安装 shader
+                                     // 形态: 全 HIT=缓存型(gen 秒级, stage
+                                     // /phase 秒级失真) — finish 合并时
+                                     // 该形态不覆盖老冷编译实测
 
     void begin(const char* mode, const std::string& dirU8) {
         std::string root = installerTempRoot();
@@ -381,24 +385,100 @@ struct InstTiming {
     }
     void genStage(const std::string& stage, double ms) { rec(2, stage, ms, 0); }
     void shader(const std::string& id, double ms, bool hit) {
+        // (#风主令·合并保留) 形态统计内聚于此 — 全 HIT(缓存型)安装的
+        // stage/phase 秒级值不得覆盖老冷编译实测
+        if (hit) ++formHit; else ++formMiss;
         rec(3, id, ms, hit ? 1u : 0u);
     }
 
     // 二进制(最新一次安装): FCITMG01 头 + 逐条目(见 parseTimingBin 注释)
+    // (#风主令·合并保留) 生成耗时记录不删除老记录 — 同名条目逐文件更新,
+    // 没有实际编译的不更新也不删除, 留着备用(下次安装/打包机分发的进度
+    // 参考)。合并规则:
+    //   kind3 shader: 本次 MISS(实际编译)→更新; HIT(缓存命中未编译)→保留
+    //                旧值; 旧有本次无 → 保留
+    //   kind0/2 phase/stage: 本次缓存型(formMiss==0, gen 秒级全 HIT)→保留
+    //                旧实测; 有实际编译活动 → 更新
+    //   kind1 extract: 文件复制每次都发生 → 更新
+    //   本次新键 → 追加。同键唯一(旧序+新键尾插), parse 端按名聚合无重复。
+    // 旧 bin 优先安装目录副本(同机同目录最可靠), 兜底 TEMP。
     void finish() {
         if (!active) return;
         active = false;
+        // ---- 载入旧 bin ----
+        std::vector<uint8_t> oldBin;
+        for (int src = 0; oldBin.empty() && src < 2; src++) {
+            const std::string& p = src == 0 ? dirBin : binPath;
+            if (p.empty()) continue;
+            std::ifstream f(fcc::utf8ToPath(p), std::ios::binary);
+            if (!f) continue;
+            f.seekg(0, std::ios::end);
+            auto sz = f.tellg();
+            if (sz >= 25 && sz < (std::streamoff)(1 << 20)) {
+                f.seekg(0);
+                oldBin.resize((size_t)sz);
+                f.read((char*)oldBin.data(), (std::streamsize)sz);
+            }
+        }
+        using TKey = std::pair<uint8_t, std::string>;
+        std::map<TKey, TimingEntry> merged;
+        std::vector<TKey> order;
+        if (oldBin.size() >= 25 &&
+            memcmp(oldBin.data(), kInstTimingMagic, 8) == 0) {
+            uint32_t oldCnt = rdU32(oldBin.data() + 8);
+            uint8_t oldVerLen = oldBin[24];
+            if (oldVerLen <= 63 &&
+                25 + (size_t)oldVerLen <= oldBin.size()) {
+                const uint8_t* q = oldBin.data() + 25 + oldVerLen;
+                const uint8_t* end = oldBin.data() + oldBin.size();
+                for (uint32_t i = 0; i < oldCnt && q + 2 <= end; i++) {
+                    uint8_t kind = *q++;
+                    uint8_t nameLen = *q++;
+                    if ((size_t)nameLen + 8 > (size_t)(end - q)) break;
+                    TimingEntry e;
+                    e.kind = kind;
+                    e.name.assign((const char*)q, nameLen);
+                    q += nameLen;
+                    e.ms = rdU32(q); q += 4;
+                    e.aux = rdU32(q); q += 4;
+                    TKey key{kind, e.name};
+                    if (merged.emplace(key, e).second)
+                        order.push_back(key);
+                }
+                if (!order.empty())
+                    dbgPrint("[selfinst] timing 合并: 旧 bin %zu 条(保留"
+                             "未重编项)\n", order.size());
+            }
+        }
+        // ---- 本次条目覆盖/追加 ----
+        for (auto& e : entries) {
+            TKey key{e.kind, e.name};
+            const bool cacheFormNoCompile =
+                (e.kind == 3 && e.aux != 0) ||
+                ((e.kind == 0 || e.kind == 2) && formMiss == 0);
+            auto it = merged.find(key);
+            if (it == merged.end()) {
+                merged.emplace(key, e);
+                order.push_back(key);
+            } else if (!cacheFormNoCompile) {
+                it->second = e;
+            }
+        }
+        std::vector<TimingEntry> finalEntries;
+        finalEntries.reserve(order.size());
+        for (auto& k : order) finalEntries.push_back(merged[k]);
+        // ---- 序列化(基于合并结果) ----
         std::vector<uint8_t> out;
         const std::string ver = FCC_VERSION_STR;
         size_t need = 25 + ver.size() + 8;
-        for (auto& e : entries) need += 2 + e.name.size() + 8;
+        for (auto& e : finalEntries) need += 2 + e.name.size() + 8;
         out.reserve(need);
         out.insert(out.end(), kInstTimingMagic, kInstTimingMagic + 8);
         uint8_t b4[4], b8[8];
-        wrU32(b4, (uint32_t)entries.size());
+        wrU32(b4, (uint32_t)finalEntries.size());
         out.insert(out.end(), b4, b4 + 4);
         uint32_t totalMs = 0;
-        for (auto& e : entries)
+        for (auto& e : finalEntries)
             if (e.kind == 0 && e.name == "total") totalMs = e.ms;
         wrU32(b4, totalMs);
         out.insert(out.end(), b4, b4 + 4);
@@ -406,7 +486,7 @@ struct InstTiming {
         out.insert(out.end(), b8, b8 + 8);
         out.push_back((uint8_t)ver.size());
         out.insert(out.end(), ver.begin(), ver.end());
-        for (auto& e : entries) {
+        for (auto& e : finalEntries) {
             out.push_back(e.kind);
             out.push_back((uint8_t)e.name.size());
             out.insert(out.end(), e.name.begin(), e.name.end());
@@ -1024,7 +1104,6 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         ULONGLONG lastReadTick = 0;
         ULONGLONG lastGrowTick = GetTickCount64();   // 日志最近一次增长
         LONGLONG readOff = 0;
-        bool truncated = false;   // 尾部窗口截断过(首行可能残缺需跳过)
         char buf[8193];
         bool stalled = false;
         // (#2424) GENPROG 阶段转移计时 + GENFILE 去重键 + 编译段当前文件
@@ -1086,225 +1165,262 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             setProg(*watch, p2, nullptr, (float)segDrv.fracAt(nowSec()),
                     det.empty() ? nullptr : det.c_str());
         };
+        // (#风主令·纹丝不动修复) 半行拼接: 读时机撞上子进程并发写入时,
+        // 尾部半行(无换行符)曾被当完整行解析 — 残缺 stage 名("hl"/
+        // "setup_shade" 实测样本)污染 timing 实测与阶段计时。残留行
+        // pendLine 下轮 prepend 拼接; 8KB 窗口跳转(丢弃中间内容)时作废。
+        std::string pendLine;
+        // (#2494) GENFILE 行处理器: 逐 shader 耗时记录(文件级, 去重键防
+        // 窗口重扫重复入账) + 编译段详情显示当前文件; key 变化 → **立即**
+        // 上报 detail(不等下一条 GENPROG — 泵期注入重建段 GENPROG 稀疏时
+        // 文件名不再停更; 进度值沿用最近 frac)。
+        auto handleGenfileLine = [&](const char* gf) {
+            char fid[160], ftgt[24], fhit[8];
+            double fms = 0;
+            if (sscanf(gf, "GENFILE %159s %23s %lf %7s", fid, ftgt,
+                       &fms, fhit) == 4) {
+                // (#2494) START 行(编译开始事件): 仅更新显示(文件
+                // 切换+计时起点), 不入 timing 耗时记录、不计入
+                // HIT/MISS 形态统计(ms=-1 假数据会污染实测权重)。
+                const bool isStart = strcmp(fhit, "START") == 0;
+                char key[224];
+                snprintf(key, sizeof(key), "%s|%s|%.1f", fid, ftgt,
+                         fms);
+                if (lastFileKey != key) {
+                    lastFileKey = key;
+                    lastGenFile = fid;
+                    lastGenFileT0 = nowSec();
+                    lastGenFileLive = isStart;
+                    if (isStart) {
+                        // (#2539) 编译开始: 计时起点 + 单条实测预估入驱动
+                        segDrv.onStart(nowSec(), fileRefMs(fid));
+                        // 立即上报 detail(不等完成 — 编译中的文件
+                        // 才是"正在处理"的文件), 进度沿用耗时驱动值
+                        if (segDrv.live) {
+                            pushSeg();
+                        } else if (watch && lastFrac >= 0.0) {
+                            double wf = (!warpOff && warp)
+                                            ? warp->warp(lastFrac)
+                                            : lastFrac;
+                            float p2 = watchFrom +
+                                       (watchTo - watchFrom) *
+                                           (float)wf;
+                            std::string det = genDet();
+                            setProg(*watch, p2, nullptr, -1,
+                                    det.empty() ? nullptr
+                                                : det.c_str());
+                        }
+                    } else {
+                        bool hit = strcmp(fhit, "HIT") == 0;
+                        if (hit) ++nHit; else ++nMiss;
+                        if (timing)
+                            timing->shader(fid, fms, hit);
+                        // (#2424) 本机形态降级: 样本充足仍零 MISS =
+                        // 缓存已就绪(升级安装/会话复用) — 编译秒级完成,
+                        // warp(编译型实测)分布完全失真 → 停用校直
+                        // (#2539) 编译段进度不再依赖 warp — GenSegDrive
+                        // 观测驱动天然免疫形态, warpOff 仅约束非编译段
+                        if (!warpOff && nHit + nMiss >= 16 &&
+                            nMiss == 0) {
+                            warpOff = true;
+                            dbgPrint("[selfinst] gen 全 HIT(%d 条), "
+                                     "warp 停用(缓存型安装)\n",
+                                     nHit);
+                        }
+                        // (#2539风主令) 每处理完一个文件 → 按耗时参考
+                        // 更新进度(实测优先, 本条实际 ms 兜底) — 编译段
+                        // 进度条逐文件前进的锚点
+                        if (segDrv.live) {
+                            segDrv.onDone(fileRefMs(fid), fms);
+                            dbgPrint("[selfinst] seg+1: %s ref=%.0fms "
+                                     "act=%.1fms n=%d/%d "
+                                     "frac=%.4f\n",
+                                     fid, fileRefMs(fid), fms, segDrv.n,
+                                     segDrv.m, segDrv.fracAt(nowSec()));
+                            pushSeg();
+                        } else if (watch && lastFrac >= 0.0) {
+                            double wf = (!warpOff && warp)
+                                            ? warp->warp(lastFrac)
+                                            : lastFrac;
+                            float p2 = watchFrom +
+                                       (watchTo - watchFrom) *
+                                           (float)wf;
+                            std::string det = genDet();
+                            setProg(*watch, p2, nullptr, -1,
+                                    det.empty() ? nullptr
+                                                : det.c_str());
+                        }
+                    }
+                }
+            }
+        };
+        // (#2494) GENPROG 行处理器: 阶段转移计时入账 + segDrv 段接管/校准
+        auto handleGenprogLine = [&](const char* hp) {
+            double frac = -1;
+            char stage[32] = {};
+            int n = -1, m = -1;
+            if (sscanf(hp, "GENPROG %lf %31s %d %d", &frac, stage, &n,
+                       &m) < 2 || frac < 0)
+                return;
+            // (#2424) 阶段转移 → 实测阶段耗时入账
+            if (lastStage != stage) {
+                double nowS = nowSec();
+                if (timing && !lastStage.empty())
+                    timing->genStage(lastStage,
+                                     (nowS - lastStageT0) * 1000.0);
+                lastStage = stage;
+                lastStageT0 = nowS;
+                // (#2539) 段转移: 编译段交文件级耗时驱动接管。预算仅
+                // 冷编译型实测可信(stageBudgetMs 内部形态把关 — 缓存型
+                // HIT 秒级值装上会贴段末停住)。
+                double b = 0, sp = 0;
+                bool cs = genCompileSegRange(stage, b, sp);
+                segDrv.onStage(cs, b, sp, m,
+                               warp ? warp->stageBudgetMs(stage) : 0.0);
+            } else if (segDrv.live) {
+                segDrv.calibrate(n, m);   // n 唯一计数通道(见其注释)
+            }
+            lastFrac = frac;
+            lastN = n;
+            lastM = m;
+            tAnchor = nowSec();   // (#2494) 锚点时刻(实测耗时驱动从此起算)
+            uiFrac = frac;
+            if (segDrv.live) {
+                // (#2539) 编译段: 进度由文件耗时参考驱动, 计数 frac 弃用
+                // (计数线性 = "小文件先编完前期狂奔, 末尾大 shader 编译
+                // 数十秒无输出纹丝不动"的根因)
+                pushSeg();
+                return;
+            }
+            // (#2424) 子 frac 按实测阶段耗时校直 → 段内进度与真实耗时对齐
+            double wf = (!warpOff && warp) ? warp->warp(frac) : frac;
+            float p2 = watchFrom + (watchTo - watchFrom) * (float)wf;
+            std::string det = genDet();
+            setProg(*watch, p2, nullptr, (float)wf,
+                    det.empty() ? nullptr : det.c_str());
+        };
+
+        // (#风主令·纹丝不动+数据完整性修复) 增量读+解析: 返回读取字节数
+        // (0=无新增, -1=打开失败)。三级丢失根因与修复:
+        //   ① 原版从未增量定位 — 每轮新句柄指针=0 从文件头重复读, readOff
+        //      仅作"有新增"判据(实测 188 条编译事件 timing 仅记 37 条)。
+        //      → SetFilePointerEx(readOff) 真增量 + 单轮 8KB + 调用方连续
+        //      追赶(永不跳窗 — 旧版跳尾部窗口另丢中间内容)。
+        //   ② 半行撕裂(读撞子进程写, 残缺 stage 名"hl"/"setup_shade") →
+        //      pendLine 残留行下轮 prepend, 只解析完整行。
+        //   ③ 子进程退出即 break 丢日志尾部(pump_normal/save_cache/
+        //      snapshot/done 未读=假不完备重试根因) → 退出后 drain 读尽。
+        auto readAndParse = [&]() -> int {
+            // 增量读: 子进程持写句柄, 父进程以共享读+写打开(ifstream 同理)
+            HANDLE hR = CreateFileW(logPath, GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hR == INVALID_HANDLE_VALUE) return -1;
+            LARGE_INTEGER fsz{};
+            if (!GetFileSizeEx(hR, &fsz)) { CloseHandle(hR); return -1; }
+            if (fsz.QuadPart <= readOff) { CloseHandle(hR); return 0; }
+            LONGLONG avail = fsz.QuadPart - readOff;
+            // 单轮 8KB 上限, readOff 连续推进(积压由调用方立即追赶) —
+            // 永不跳窗: 跳尾部窗口=丢中间内容(timing 断链的形态学来源)
+            if (avail > (LONGLONG)(sizeof(buf) - 1))
+                avail = (LONGLONG)(sizeof(buf) - 1);
+            LARGE_INTEGER off{};
+            off.QuadPart = readOff;
+            SetFilePointerEx(hR, off, nullptr, FILE_BEGIN);  // 真增量定位
+            DWORD rd = 0;
+            ReadFile(hR, buf, (DWORD)avail, &rd, nullptr);
+            CloseHandle(hR);
+            if (rd == 0) return 0;
+            readOff += rd;
+            std::string chunk;
+            chunk.swap(pendLine);       // 上轮残留半行 prepend
+            chunk.append(buf, rd);
+            size_t lastNl = chunk.rfind('\n');
+            if (lastNl == std::string::npos) {
+                pendLine.swap(chunk);   // 整块无换行: 留待下轮拼接
+                return (int)rd;
+            }
+            pendLine.assign(chunk, lastNl + 1, chunk.size() - lastNl - 1);
+            chunk.resize(lastNl + 1);
+            // (#2494风主令) 逐行全量处理(旧版每轮询只取最后一条 GENFILE/
+            // GENPROG — 编译突发一次 poll 进多行, 实测数据大面积丢失:
+            // 实测链断裂=进度无数据可驱动=纹丝不动根因)。readOff 连续+
+            // pendLine 拼接保证行界, 每条完整行分派两个处理器。
+            const char* line = chunk.c_str();
+            while (*line) {
+                const char* nl = strchr(line, '\n');
+                size_t llen = nl ? (size_t)(nl - line) : strlen(line);
+                if (llen > 0) {
+                    if (strncmp(line, "GENFILE", 7) == 0) {
+                        std::string ln(line, llen);
+                        handleGenfileLine(ln.c_str());
+                    } else if (strncmp(line, "GENPROG", 7) == 0) {
+                        std::string ln(line, llen);
+                        handleGenprogLine(ln.c_str());
+                    }
+                }
+                if (!nl) break;
+                line = nl + 1;
+            }
+            return (int)rd;
+        };
         while (waitedMs < kGenTimeoutMs) {
             DWORD w = WaitForSingleObject(pi.hProcess, 250);
-            if (w == WAIT_OBJECT_0) break;
+            if (w == WAIT_OBJECT_0) {
+                // (#风主令·纹丝不动修复) 子进程已终止: 日志文件不再增长,
+                // 读尽尾部再收尾 — done 行/pump 后段进度/timing 全部入账
+                // (200×8KB=1.6MB 读窗上限, 正常日志一两轮读尽, 防御死循环)
+                for (int i = 0; i < 200 && readAndParse() > 0; i++) {}
+                break;
+            }
             waitedMs += 250;
             ULONGLONG nowTick = GetTickCount64();
             // (#2220v3) 停滞判死统一检查点(日志未建/读失败/无新增均计入)
             if (nowTick - lastGrowTick > kGenStallMs) { stalled = true; break; }
             if (nowTick - lastReadTick < 400) continue;
             lastReadTick = nowTick;
-            // 增量读: 子进程持写句柄, 父进程以共享读+写打开(ifstream 同理)
-            HANDLE hR = CreateFileW(logPath, GENERIC_READ,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                    nullptr, OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (hR == INVALID_HANDLE_VALUE) continue;
-            LARGE_INTEGER fsz{}, off{};
-            if (!GetFileSizeEx(hR, &fsz)) { CloseHandle(hR); continue; }
-            if (fsz.QuadPart <= readOff) {   // 无新增量
-                CloseHandle(hR);
-                // (#2494/#2539) 无输出期活性推进: 编译段由文件耗时驱动
-                // (当前条已耗时计入, 单条实测封顶不超前); 非编译段按上次
-                // 实测的段耗时, 锚点后 已耗时/段预算 推进(超预算贴段末等
-                // 锚点, 不超前)。同时刷新 detail 已耗时。
-                if (lastFrac >= 0.0 &&
-                    nowSec() - lastDetailRef >= 1.0) {
-                    lastDetailRef = nowSec();
-                    if (segDrv.live) {
-                        // (#2539) 编译段活性: 大 shader 单条冷编数十秒无
-                        // 输出 — 按耗时参考推进, 进度条不再纹丝不动
-                        pushSeg();
-                    } else {
-                        double f = lastFrac;
-                        if (!warpOff && warp) {
-                            double el = (nowSec() - tAnchor) * 1000.0;
-                            warp->timeAdvance(lastFrac, el, f);
-                        }
-                        if (f > uiFrac || uiFrac < 0) uiFrac = f;
-                        if (watch) {
-                            double wf = (!warpOff && warp)
-                                            ? warp->warp(uiFrac)
-                                            : uiFrac;
-                            float p2 = watchFrom +
-                                       (watchTo - watchFrom) * (float)wf;
-                            std::string det = genDet();
-                            setProg(*watch, p2, nullptr, -1,
-                                    det.empty() ? nullptr : det.c_str());
-                        }
-                    }
-                }
+            int got = readAndParse();
+            if (got > 0) {
+                lastGrowTick = nowTick;
+                // 积压追赶: 单轮 8KB 不够时立即再读(不等下个 400ms 节拍)
+                // — 编译突发期日志增速远超轮询, 追不上=重演跳窗丢中间
+                for (int i = 0; i < 64 && readAndParse() > 0; i++) {}
                 continue;
             }
-            lastGrowTick = nowTick;
-            LONGLONG avail = fsz.QuadPart - readOff;
-            if (avail > (LONGLONG)(sizeof(buf) - 1)) {
-                // 只保留尾部窗口(错误 infoLog 可能很长)
-                off.QuadPart = fsz.QuadPart - (LONGLONG)(sizeof(buf) - 1);
-                SetFilePointerEx(hR, off, nullptr, FILE_BEGIN);
-                avail = sizeof(buf) - 1;
-                readOff = off.QuadPart;
-                truncated = true;
-            }
-            DWORD rd = 0;
-            ReadFile(hR, buf, (DWORD)avail, &rd, nullptr);
-            CloseHandle(hR);
-            if (rd == 0) continue;
-            readOff += rd;
-            buf[rd] = '\0';
-            // (#2424) GENFILE: 最后一条完整行 → 逐 shader 耗时记录(文件级,
-            // 去重键防 8KB 窗口重扫重复入账) + 编译段详情显示当前文件。
-            // key 变化 → **立即**上报 detail(不等下一条 GENPROG — 泵期注入
-            // 重建段 GENPROG 稀疏时文件名不再停更; 进度值沿用最近 frac)。
-            // (#2494风主令) 逐行全量处理(旧版每轮询只取最后一条 GENFILE/
-            // GENPROG — 编译突发一次 poll 进多行, 实测数据大面积丢失: 104条
-            // 编译 bin 仅记3条; 实测链断裂=进度无数据可驱动=纹丝不动根因)。
-            // 窗口起点残行跳过(truncated); 每条完整行分派两个处理器。
-            auto handleGenfileLine = [&](const char* gf) {
-                char fid[160], ftgt[24], fhit[8];
-                double fms = 0;
-                if (sscanf(gf, "GENFILE %159s %23s %lf %7s", fid, ftgt,
-                           &fms, fhit) == 4) {
-                    // (#2494) START 行(编译开始事件): 仅更新显示(文件
-                    // 切换+计时起点), 不入 timing 耗时记录、不计入
-                    // HIT/MISS 形态统计(ms=-1 假数据会污染实测权重)。
-                    const bool isStart = strcmp(fhit, "START") == 0;
-                    char key[224];
-                    snprintf(key, sizeof(key), "%s|%s|%.1f", fid, ftgt,
-                             fms);
-                    if (lastFileKey != key) {
-                        lastFileKey = key;
-                        lastGenFile = fid;
-                        lastGenFileT0 = nowSec();
-                        lastGenFileLive = isStart;
-                        if (isStart) {
-                            // (#2539) 编译开始: 计时起点 + 单条实测预估入驱动
-                            segDrv.onStart(nowSec(), fileRefMs(fid));
-                            // 立即上报 detail(不等完成 — 编译中的文件
-                            // 才是"正在处理"的文件), 进度沿用耗时驱动值
-                            if (segDrv.live) {
-                                pushSeg();
-                            } else if (watch && lastFrac >= 0.0) {
-                                double wf = (!warpOff && warp)
-                                                ? warp->warp(lastFrac)
-                                                : lastFrac;
-                                float p2 = watchFrom +
-                                           (watchTo - watchFrom) *
-                                               (float)wf;
-                                std::string det = genDet();
-                                setProg(*watch, p2, nullptr, -1,
-                                        det.empty() ? nullptr
-                                                    : det.c_str());
-                            }
-                        } else {
-                            bool hit = strcmp(fhit, "HIT") == 0;
-                            if (hit) ++nHit; else ++nMiss;
-                            if (timing)
-                                timing->shader(fid, fms, hit);
-                            // (#2424) 本机形态降级: 样本充足仍零 MISS =
-                            // 缓存已就绪(升级安装/会话复用) — 编译秒级完成,
-                            // warp(编译型实测)分布完全失真 → 停用校直
-                            // (#2539) 编译段进度不再依赖 warp — GenSegDrive
-                            // 观测驱动天然免疫形态, warpOff 仅约束非编译段
-                            if (!warpOff && nHit + nMiss >= 16 &&
-                                nMiss == 0) {
-                                warpOff = true;
-                                dbgPrint("[selfinst] gen 全 HIT(%d 条), "
-                                         "warp 停用(缓存型安装)\n",
-                                         nHit);
-                            }
-                            // (#2539风主令) 每处理完一个文件 → 按耗时参考
-                            // 更新进度(实测优先, 本条实际 ms 兜底) — 编译段
-                            // 进度条逐文件前进的锚点
-                            if (segDrv.live) {
-                                segDrv.onDone(fileRefMs(fid), fms);
-                                dbgPrint("[selfinst] seg+1: %s ref=%.0fms "
-                                         "act=%.1fms n=%d/%d "
-                                         "frac=%.4f\n",
-                                         fid, fileRefMs(fid), fms, segDrv.n,
-                                         segDrv.m, segDrv.fracAt(nowSec()));
-                                pushSeg();
-                            } else if (watch && lastFrac >= 0.0) {
-                                double wf = (!warpOff && warp)
-                                                ? warp->warp(lastFrac)
-                                                : lastFrac;
-                                float p2 = watchFrom +
-                                           (watchTo - watchFrom) *
-                                               (float)wf;
-                                std::string det = genDet();
-                                setProg(*watch, p2, nullptr, -1,
-                                        det.empty() ? nullptr
-                                                    : det.c_str());
-                            }
-                        }
-                    }
-                }
-            };
-            auto handleGenprogLine = [&](const char* hp) {
-                double frac = -1;
-                char stage[32] = {};
-                int n = -1, m = -1;
-                if (sscanf(hp, "GENPROG %lf %31s %d %d", &frac, stage, &n,
-                           &m) < 2 || frac < 0)
-                    return;
-                // (#2424) 阶段转移 → 实测阶段耗时入账
-                if (lastStage != stage) {
-                    double nowS = nowSec();
-                    if (timing && !lastStage.empty())
-                        timing->genStage(lastStage,
-                                         (nowS - lastStageT0) * 1000.0);
-                    lastStage = stage;
-                    lastStageT0 = nowS;
-                    // (#2539) 段转移: 编译段交文件级耗时驱动接管。预算仅
-                    // 冷编译型实测可信(stageBudgetMs 内部形态把关 — 缓存型
-                    // HIT 秒级值装上会贴段末停住)。
-                    double b = 0, sp = 0;
-                    bool cs = genCompileSegRange(stage, b, sp);
-                    segDrv.onStage(cs, b, sp, m,
-                                   warp ? warp->stageBudgetMs(stage) : 0.0);
-                } else if (segDrv.live) {
-                    segDrv.calibrate(n, m);   // n 唯一计数通道(见其注释)
-                }
-                lastFrac = frac;
-                lastN = n;
-                lastM = m;
-                tAnchor = nowSec();   // (#2494) 锚点时刻(实测耗时驱动从此起算)
-                uiFrac = frac;
+            if (got != 0) continue;   // -1 打开失败: 下轮重试
+            // 无新增量 — (#2494/#2539) 无输出期活性推进: 编译段由文件耗时
+            // 驱动(当前条已耗时计入, 单条实测封顶不超前); 非编译段按上次
+            // 实测的段耗时, 锚点后 已耗时/段预算 推进(超预算贴段末等
+            // 锚点, 不超前)。同时刷新 detail 已耗时。
+            if (lastFrac >= 0.0 &&
+                nowSec() - lastDetailRef >= 1.0) {
+                lastDetailRef = nowSec();
                 if (segDrv.live) {
-                    // (#2539) 编译段: 进度由文件耗时参考驱动, 计数 frac 弃用
-                    // (计数线性 = "小文件先编完前期狂奔, 末尾大 shader 编译
-                    // 数十秒无输出纹丝不动"的根因)
+                    // (#2539) 编译段活性: 大 shader 单条冷编数十秒无
+                    // 输出 — 按耗时参考推进, 进度条不再纹丝不动
                     pushSeg();
-                    return;
-                }
-                // (#2424) 子 frac 按实测阶段耗时校直 → 段内进度与真实耗时对齐
-                double wf = (!warpOff && warp) ? warp->warp(frac) : frac;
-                float p2 = watchFrom + (watchTo - watchFrom) * (float)wf;
-                std::string det = genDet();
-                setProg(*watch, p2, nullptr, (float)wf,
-                        det.empty() ? nullptr : det.c_str());
-            };
-            {
-                const char* ls = (truncated ? strchr(buf, '\n') : nullptr);
-                const char* line = ls ? ls + 1 : buf;   // 首行残缺则跳过
-                while (*line) {
-                    const char* nl = strchr(line, '\n');
-                    size_t llen = nl ? (size_t)(nl - line) : strlen(line);
-                    if (llen > 0) {
-                        if (strncmp(line, "GENFILE", 7) == 0) {
-                            std::string ln(line, llen);
-                            handleGenfileLine(ln.c_str());
-                        } else if (strncmp(line, "GENPROG", 7) == 0) {
-                            std::string ln(line, llen);
-                            handleGenprogLine(ln.c_str());
-                        }
+                } else {
+                    double f = lastFrac;
+                    if (!warpOff && warp) {
+                        double el = (nowSec() - tAnchor) * 1000.0;
+                        warp->timeAdvance(lastFrac, el, f);
                     }
-                    if (!nl) break;
-                    line = nl + 1;
+                    if (f > uiFrac || uiFrac < 0) uiFrac = f;
+                    if (watch) {
+                        double wf = (!warpOff && warp)
+                                        ? warp->warp(uiFrac)
+                                        : uiFrac;
+                        float p2 = watchFrom +
+                                   (watchTo - watchFrom) * (float)wf;
+                        std::string det = genDet();
+                        setProg(*watch, p2, nullptr, -1,
+                                det.empty() ? nullptr : det.c_str());
+                    }
                 }
             }
         }
+
         // (#2424) 末段阶段耗时入账(进程退出/停滞收尾)
         if (timing && !lastStage.empty())
             timing->genStage(lastStage, (nowSec() - lastStageT0) * 1000.0);
