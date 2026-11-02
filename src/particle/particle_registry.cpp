@@ -603,32 +603,35 @@ int ParticleRegistry::variantDomainCount(int type) const {
     return n > builtin ? n : builtin;
 }
 
-// 内置纸片10变体默认参数 = 旧硬编码观感(vs_particle_mesh pmode/paspect/pscale
-// + cs_physics 纸片块常量), custom=false(语义: 未被脚本改过)
+// 内置纸片10变体默认参数 — #2549: 原 lua/particle-papers.lua set_params 表迁入
+// (custom=false=未被脚本改过; initVariantParamsFromRegistry 自动上传GPU SSBO)
+// shape={mode,aspect,scale,bend} — mode: 0矩形 1三角切角 2撕裂边 3揉皱屑
+//   4不规则多边形 5真三角形; fallA={flutterMul,tumbleMul,yawSpin,swayAmp};
+// fallB={swayHz,glide,dragMul,massMul} — 废纸片×3+彩纸屑×4 出生每片大小
+// 随机(cs_emit 0.55~1.5×), 7种形状两两各异
 void ParticleRegistry::initBuiltinPaperDefaults() {
     std::lock_guard<std::mutex> lk(mtx_);
     auto& plist = params_[3];
     plist.resize(16);
-    // vs_particle_mesh.glsl 旧表: pmode/ paspect/ pscale
-    static const int   kMode[10]    = {0, 0, 1, 1, 2, 0, 3, 2, 1, 3};
-    static const float kAspect[10]  = {1.4f, 0.7f, 1.0f, 0.5f, 1.2f,
-                                       0.9f, 0.3f, 1.5f, 0.6f, 0.25f};
-    static const float kScale[10]   = {1.0f, 0.85f, 0.95f, 0.7f, 1.1f,
-                                       0.8f, 0.35f, 1.0f, 0.55f, 0.25f};
+    //            mode aspect scale bend | flutter tumble yawSpin swayAmp | swayHz glide dragMul massMul
+    static const float kV0[]  = {0, 1.3f,  1.55f, 0.001f,  0.50f, 1.35f, 0.05f, 380,   0.32f, 0.30f, 1.15f, 1.65f}; // 报纸: 大张宽幅气动V折
+    static const float kV1[]  = {0, 1.0f,  1.15f, 0.5f,    0.9f,  0.3f,  0.2f,  600,   0.8f,  0.0f,  2.2f,  0.6f }; // 纸巾: 轻软大弯缓降
+    static const float kV2[]  = {0, 0.78f, 1.0f,  0.12f,   0.9f,  0.6f,  0.2f,  600,   0.8f,  0.0f,  1.1f,  0.6f }; // 信纸: 竖长平滑
+    static const float kV3[]  = {3, 0.85f, 0.80f, 0.28f,   1.2f,  2.2f,  0.1f,  200,   0.6f,  0.0f,  1.1f,  0.9f }; // 揉皱: 快速翻滚
+    static const float kV4[]  = {4, 0.90f, 0.70f, 0.12f,   1.0f,  2.0f,  0.8f,  260,   0.9f,  0.0f,  1.05f, 0.8f }; // 撕裂: 硬边多角碎片
+    static const float kV5[]  = {2, 0.20f, 0.55f, 0.08f,   1.8f,  1.2f,  0.15f, 320,   1.4f,  0.0f,  1.5f,  0.5f }; // 碎屑: 毛边细长条乱舞
+    static const float kV6[]  = {5, 1.00f, 0.50f, 0.0f,    1.0f,  0.9f,  1.5f,  240,   1.0f,  0.0f,  1.0f,  0.7f }; // 彩红: 三角自旋飘落
+    static const float kV7[]  = {0, 1.00f, 0.50f, 0.0f,    1.1f,  1.0f,  2.2f,  280,   1.3f,  0.0f,  1.0f,  0.7f }; // 彩金: 方形快自旋闪光
+    static const float kV8[]  = {0, 1.50f, 0.50f, 0.04f,   0.9f,  0.6f,  0.2f,  600,   0.8f,  0.0f,  1.1f,  0.6f }; // 彩蓝: 横长矩形大幅摆动
+    static const float kV9[]  = {1, 1.00f, 0.55f, 0.15f,   1.5f,  1.1f,  1.2f,  420,   1.0f,  0.5f,  1.0f,  0.65f}; // 彩虹: 切角五边滑翔
+    static const float* kTable[10] = {kV0, kV1, kV2, kV3, kV4, kV5, kV6, kV7, kV8, kV9};
     for (int v = 0; v < 10; v++) {
-        plist[v].shape[0] = (float)kMode[v];
-        plist[v].shape[1] = kAspect[v];
-        plist[v].shape[2] = kScale[v];
-        plist[v].shape[3] = 0.0f;   // bend 缺省(VS 通用弯沿用原公式)
-        // 飘落: 全 1.0 基准(cs_physics 纸片块原常量)
-        plist[v].fallA[0] = 1.0f;   // flutterMul
-        plist[v].fallA[1] = 1.0f;   // tumbleMul
-        plist[v].fallA[2] = 0.0f;   // yawSpin 追加
-        plist[v].fallA[3] = 0.0f;   // swayAmp 追加
-        plist[v].fallB[0] = 0.0f;   // swayHz
-        plist[v].fallB[1] = 0.0f;   // glide
-        plist[v].fallB[2] = 1.0f;   // dragMul
-        plist[v].fallB[3] = 1.0f;   // massMul
+        const float* t = kTable[v];
+        for (int i = 0; i < 4; i++) {
+            plist[v].shape[i] = t[i];
+            plist[v].fallA[i] = t[4 + i];
+            plist[v].fallB[i] = t[8 + i];
+        }
         plist[v].custom = false;
     }
 }

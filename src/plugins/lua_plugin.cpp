@@ -4117,7 +4117,7 @@ static void loadAutoScripts() {
                 if (dir.empty() || dir == dir.root_path()) break;
                 fs::path cand = dir / "lua";
                 if (fs::exists(cand) && fs::is_directory(cand) &&
-                    fs::exists(cand / "particle-papers.lua")) {
+                    fs::exists(cand / "explorer.lua")) {
                     scriptsDirOverride = cand;
                     luaLog("[Lua] dev tree lua dir detected: %s",
                            pathToUtf8(cand).c_str());

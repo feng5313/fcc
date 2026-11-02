@@ -205,15 +205,6 @@ struct CrackParams {
     float roughness = 0.5f;
 };
 
-struct PaperParams {
-    int width = 256, height = 256;
-    uint32_t seed = 1;
-    float hue = 40.0f;        // 米黄色
-    float saturation = 0.15f;
-    float lightness = 0.85f;
-    float fiberDensity = 30.0f;
-};
-
 // ============================================================================
 // 贴图生成函数 — 返回RGBA贴图
 // ============================================================================
@@ -222,7 +213,9 @@ Texture generatePerlin(int w, int h, uint32_t seed = 1,
 
 Texture generateLeaf(const LeafParams& p);
 Texture generatePetal(const PetalParams& p);
-Texture generatePaper(const PaperParams& p);
+// 纸片10变体贴图 (#2549 原lua/particle-papers.lua生成器移植; 确定性LCG):
+// 0报纸/1纸巾/2信纸/3揉皱/4撕裂/5碎屑/6彩红/7彩金/8彩蓝/9彩虹, 128×128不透明
+Texture generatePaperVariant(int variant, uint32_t seed);
 Texture generateFire(const FireParams& p);
 Texture generateSnowflake(const SnowflakeParams& p);
 Texture generateLightning(const LightningParams& p);

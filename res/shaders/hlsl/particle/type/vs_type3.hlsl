@@ -1,6 +1,7 @@
         if(type==3u){
-            // === Paper: 10内置+6动态变体, 报纸→纸屑; 外形参数改读variantParams
-            //    SSBO(Lua可实时改); CPU端已上传registry内置默认(=旧硬编码表, 零回归)
+        // === Paper: 10内置+6动态变体; 外形参数改读variantParams
+        //    SSBO(lua可实时改); CPU端已上传registry内置默认(#2549: 原
+        //    papers.lua参数表迁入initBuiltinPaperDefaults)
             int pvariant = fvidx;              // = clamp(texIdxF-32, 0, 15)
             float4 psh = varParams[3*1024 + pvariant*4 + 0];   // (mode, aspect, scale, bend)
             float4 pUser = varParams[3*1024 + pvariant*4 + 3]; // user通道(lua注入代码消费)

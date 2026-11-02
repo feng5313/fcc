@@ -15,7 +15,7 @@
 //   t13烟花 t14/15水花/水波 t16昆虫; 动态类型经uBehaviorAlias重映射进内置域。
 //
 // ⚠ 片段在main()体内展开, 共享全部局部变量(pos/vel/accel/type/seed/p等);
-//   @LUA_INJECT标记行(cs_paper_aero/cs_fish_params/cs_fish_behavior)所在
+//   @LUA_INJECT标记行(cs_fish_params/cs_fish_behavior)所在
 //   片段内的位置不可移动 — 注入体依赖该点局部变量作用域。
 //
 // ----------------------------------------------------------------------------

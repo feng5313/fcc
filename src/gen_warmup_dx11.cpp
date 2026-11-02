@@ -165,7 +165,8 @@ int setup(int argc, char** argv) {
     }
 
     // shader 源中心(外部化, fpk 已在 main 早期 init) + lua 注入 snippet 兜底
-    // 预应用(与运行期 papers.lua 同内容幂等; 插件缺席环境仍预热注入版)
+    // 预应用(通用机制; #2549 papers三段注入已原生内联宿主shader, 顶层
+    // inject目录为空 → 通常0条; 插件缺席环境仍预热注入版)
     genProgress(0.010, "setup_shaders");
     shaderMgr::init();
     int nInj = shaderMgr::loadInjectSnippets();
@@ -239,9 +240,10 @@ int particleChain() {
         // 已不再跳过暖机(setup), 走到这里=真无可用设备; 注入版预编必须补跑
         // — precompileInjectedSet 是纯 D3DCompile+磁盘缓存落盘
         // (无 D3D 设备需求, 见 particle_system.h 声明), 此处直接 return
-        // 会使磁盘 snippet(paper 等)的注入版程序集从未预编 → 安装后首跑
-        // papers.lua 注入拼接新键全 miss 冷编译(风主 20:27 报 cs_paper_aero/
-        // fs_paper_color/vs_type_deform)。lua auto-scripts 已在 setup 阶段
+        // 会使磁盘 snippet 的注入版程序集从未预编 → 安装后首跑
+        // 拼接新键全 miss 冷编译(风主 20:27 报 cs_paper_aero/
+        // fs_paper_color/vs_type_deform, #2549已原生内联; 机制保留供
+        // 顶层静态snippet)。lua auto-scripts 已在 setup 阶段
         // plugins().load 提交(先于设备检查), 磁盘 snippet 亦经 setup 的
         // loadInjectSnippets 预应用 — 此时编译键与运行期注入提交同内容
         // 幂等(buildReloadProgs 同键), 首跑全 HIT。收敛泵的 lua 晚来注入
@@ -311,7 +313,7 @@ int particleChain() {
     // worker 空闲(fcc_lua_busy) + 注入代数稳定 1s(#2260: 3s→1s, 代数前进/
     // busy/在飞任一活动都会重置静默计时, 窗口只兜尾段判定; 晚来注入由
     // settle泵兜底) — 覆盖全部扩展(含安装目录
-    // 既有包)晚来的 set_inject; papers 变体未注册再加等 ≤60s。
+    // 既有包)晚来的 set_inject。
     // (#2235-R2) 扩展激活期 shader 预编译广播: 激活型扩展(如 block-ai)的
     // 类型注册+注入只在用户交互(菜单/--run)时提交 → gen 从未覆盖 → 安装后
     // 首次激活现场冷编粒子组注入版(用户报告#10501复发)。boot 完成后向 lua
@@ -375,15 +377,14 @@ int particleChain() {
             tQuiet = platformGetTime();
         } else if (plugins().luaBusy() > 0 || !bootDone) {
             tQuiet = platformGetTime();
-        } else if (!dataLogged && msSince(tConv0) < 60000.0) {
-            tQuiet = platformGetTime();   // 像素源未注册: 多等(超时由后段泵兜底)
         }
+        // (#2549) 原papers.lua像素源已C++化(atlas cache由ensureSlotsSync原生
+        // 覆盖), 不再有boot完成后仍异步补注册的内置脚本 — 移除60s额外等待;
+        // 剩余lua数据源(扩展)在boot扫描期同步注册, 已由busy/bootDone覆盖。
         if (msSince(tQuiet) >= 1000.0) break;   // #2260: 3s→1s (代数/busy/
         Sleep(25);                              // 在飞任一活动都重置tQuiet,
     }                                           // 窗口只兜"最后动作后无新增";
                                                 // 晚来注入由settle泵30s兜底)
-    if (!dataLogged)
-        cliPrint("WARNING: lua scripts did not register particle data in time\n");
     double tConv = msSince(tConv0);
     cliPrint("Convergence pump done in %.0f ms (injectGen=%u)\n", tConv, lastGen);
 

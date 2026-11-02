@@ -114,7 +114,7 @@ unsigned g_evtLastInjectGen = 0;   // 上轮观察到的注入代数 (前进=新
 // "@LUA_INJECT:hook" 标记行; 未注册 hook 保留标记行=无害注释)
 // 多属主注入 — hook → (owner id → 代码)。各扩展/脚本独立槽位,
 // 拼接按 owner 名字典序(确定性; 各注入体自身按 type/变体守卫作用域,
-// papers(type3)与鱼缸(动态type)同hook并存语义安全)。空id ""=legacy单槽。
+// 同hook多注入并存语义安全(如鱼缸扩展与未来其他属主)。空id ""=legacy单槽。
 std::map<std::string, std::map<std::string, std::string>> g_injects;
 unsigned g_injectGen = 0;                       // 注入代数 (每次实际变化 +1)
 unsigned g_inflightInjectGen = 0;               // 已投递待编译的注入代数
@@ -1283,7 +1283,7 @@ unsigned version() { return g_version.load(); }
 int reloadCount() { return g_reloadCount; }
 
 // ---------------------------------------------------------------- 注入 API
-// owner参数 — 同一hook多脚本并存(papers/鱼缸各自独立槽位按id序拼接;
+// owner参数 — 同一hook多脚本并存(各属主独立槽位按id序拼接;
 // 各注入体自身按type守卫作用域)。缺省""=legacy单槽。
 unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     if (!hook || !*hook) return g_injectGen;
@@ -1552,8 +1552,9 @@ int loadInjectSnippets() {
         }
     }
     // 锁外逐个注册 (setLuaInject 自带互斥)
-    // owner="papers" — snippet内容=报纸扩展注入(papers.lua运行时以
-    // 同id提交同内容→幂等零churn; 多属主拼接不会出现snippet+lua重复)。
+    // owner="papers" — 通用顶层snippet自动注册(#2549: papers三段注入已
+    // 原生内联宿主shader, 当前仓库顶层无snippet → 此处空扫返回0, 机制
+    // 保留供后续静态注入片段使用)。
     int n = 0;
     for (auto& s : snips) {
         setLuaInject(s.hook.c_str(), s.code.c_str(), "papers");

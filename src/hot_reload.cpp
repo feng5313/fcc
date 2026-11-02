@@ -1093,7 +1093,7 @@ int extScan(double now, bool force = false) {
 // Ctrl+L 强制扫描对比快照, 变更/新增的 *.lua 逐个 loadfile+pcall 重跑
 // (与 extensions 包重跑同模式, 失败进报错窗口)。
 // 目录定位与 lua_plugin loadAutoScripts 一致: dev-tree 向上≤4级探测含
-// particle-papers.lua 的 lua/ → <exe>/lua → 安装版自解包目录(主exe导出
+// explorer.lua 的 lua/ → <exe>/lua → 安装版自解包目录(主exe导出
 // fccSelfInstLuaDir)。
 std::map<std::string, FileSig> s_luaSnap;
 bool s_luaInit = false;
@@ -1109,7 +1109,7 @@ static fs::path locateLuaDir() {
             if (dir.empty() || dir == dir.root_path()) break;
             fs::path cand = dir / "lua";
             if (fs::exists(cand, ec) && fs::is_directory(cand, ec) &&
-                fs::exists(cand / "particle-papers.lua", ec))
+                fs::exists(cand / "explorer.lua", ec))
                 return cand;
         }
     }

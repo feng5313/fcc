@@ -1324,8 +1324,10 @@ static void fccRunPumpTick(double curTime) {
 // 覆盖两类键(与运行期编译路径同键, 首跑全HIT):
 //   ① 基础版(=运行期init同键): buildBaseProgramSet(getSourceCopyBase) —
 //      10 CS + 9渲染入口(vs/fs_particle、mesh、rain、ripple×3)
+//      (#2549: 纸片形变/气动/彩纸屑着色已原生内联宿主shader → 基础版
+//      即完整纸片行为, 不再依赖注入版)
 //   ② 磁盘snippet注入版(=热重载buildReloadProgs同键): loadInjectSnippets
-//      预应用(papers等; 与运行期lua提交同内容幂等)后getSourceCopy注入拼接
+//      预应用后getSourceCopy注入拼接(通用机制; 当前顶层inject为空)
 // 运行期lua自定义注入(fish子目录等)按需现场编译(~百ms级/个, D3DCompile
 // 而非GL驱动级30s冷编, 无阻塞风险)。atlas/perlin/mesh cache 与驱动 JIT 由
 // gen 暖机链(genwarm, #2203)在安装期收取并落盘, 首跑零生成。

@@ -656,7 +656,64 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // (静默保留旧 shader, 画面不变)。shader_manager.cpp 已加固为
         // "行首//+整行"严格判定并对形如标记的行告警, 但注释仍应避免出现该字面。
         // 编译失败由 reloadPrograms 兜底保留旧 program(画面不崩)。
+        // (#2549) 纸片形变已原生内联至本标记行之后(HLSL直接实现, 原papers.lua
+        // 注入代码迁入); 本hook仍保留供鱼缸扩展(owner=fish)注入使用。
         // @LUA_INJECT:vs_type_deform
+        // === #1822→#2549 原生内联: 报纸(fvidx==0) 气动V形折叠 — 纯GPU每帧 ===
+        // 折角=uTime多频呼吸(泊松感)+per-particle相位差+发射器面板风增强
+        // 阵风脉冲化(#8499风现实): 尖峰=快速折起, 谷底=完全展开驻留。
+        // ★v13占比修复(风主#8505): pow8/6/7压窄峰(sin>0.87才峰)+门槛抬高
+        //   (0.35,0.80)+基线0.12 → 可感知折叠(>29°)占比~19%/频, 三频并集~30%
+        //   — 空中2/3展开1/3折叠; 频率个体系数+相位差 → 谁在折完全随机
+        // v12个体节奏: 频率×(0.78+0.5*rndF) 每片折-展周期各异(CS同款同步)
+        if(type==3u && fvidx==0){
+            float phN = frac(seed * 0.013) * 6.2832;
+            float rndF = frac(sin(seed * 0.0617) * 43758.5453);
+            float fqN = 0.78 + 0.50 * rndF;
+            float p1N = pow(max(0.0, sin(uTime * 0.45 * fqN + phN)), 8.0);
+            float p2N = pow(max(0.0, sin(uTime * 0.23 * fqN + phN * 2.1)), 6.0) * 0.85;
+            float p3N = pow(max(0.0, sin(uTime * 0.71 * fqN + phN * 3.3)), 7.0) * 0.7;
+            float pulseN = max(p1N, max(p2N, p3N));
+            // 风强度归一(粒子面板风废除 → 全局风等效向量: 微风+声浪换算0~16)
+            float wStrN = clamp(length(uGlobalWind) / 14.0, 0.0, 1.0);
+            // ★v10解锁展开(风主#8501): drive=pulse+基线+面板风(风驱动折起,
+            //   无坠速锁死); 动压改乘法深度调制: 坠越快折痕越深(气动→折叠),
+            //   但pulse谷底foldAng≈0强制完全展开 — 真双向: 风折/坠深/风停展开
+            float dynN = clamp(length(pVel) / 700.0, 0.0, 1.0);
+            float driveN = clamp(pulseN + 0.12 + 0.55 * wStrN, 0.0, 1.0);
+            // v13: 基线0.18→0.12(谷底更彻底展开); 面板风0.5→0.55(风=折叠主因)
+            // 深折1.62→1.50rad(86°, 细条不至于过分)
+            float foldAng = min(lerp(0.05, 1.50, smoothstep(0.35, 0.80, driveN))
+                          * (0.90 + 0.20 * seedN)
+                          * (0.80 + 0.45 * dynN), 1.75);
+            if(foldAng > 0.002){
+                // ★v9对折几何修复(风主#8492): 真对折=两翼绕竖直折痕相向合拢 →
+                // 位置z同向(两翼同侧向后窝, ∧形折痕朝相机突出), 与法线旋转严格
+                // 一致, 折痕光影几何统一; x投影收窄+翼z深度=真3D折叠任意视角可辨
+                float fsN = sin(foldAng), fcN = cos(foldAng);
+                float mx = mpos.x;
+                mpos.x = mx * fcN;
+                mpos.z -= abs(mx) * fsN;
+                float sgn = (mx >= 0.0) ? 1.0 : -1.0;
+                mnor = normalize(float3(mnor.x * fcN + sgn * mnor.z * fsN,
+                                        mnor.y,
+                                        mnor.z * fcN - sgn * mnor.x * fsN));
+                mnorTrue = normalize(float3(mnorTrue.x * fcN + sgn * mnorTrue.z * fsN,
+                                            mnorTrue.y,
+                                            mnorTrue.z * fcN - sgn * mnorTrue.x * fsN));
+            }
+            // v9: 不锁姿态: 对折形变叠加自然翻滚, per-particle相位差群体永不整齐划一
+        }
+        // === #1822→#2549 原生内联: type3纸片 出生/消失淡入淡出0.6s(风主#8503) ===
+        // mesh整体均匀缩放(mpos×k ≡ size×k) — 出生0.6s从0.3倍平滑长到全尺寸,
+        // 消亡最后0.6s缩回0.3倍; 全type3变体生效; 均匀缩放不改法线。
+        if(type==3u){
+            float ageSecF = (1.0 - vLifeRatio) * initLife;
+            float remainSecF = vLifeRatio * initLife;
+            float birthSF = smoothstep(0.0, 0.60, ageSecF);
+            float deathSF = smoothstep(0.0, 0.60, remainSecF);
+            mpos *= lerp(0.3, 1.0, birthSF * deathSF);
+        }
         // 云雾/烟雾 per-emitter 风致平流drive/风向 —
         // 与物理CS同公式: drive=max(|emitter面板风|×风感度/12, 归一化外部风),
         // 外部风归一用 本emitter 的微风/声浪系数(emitters[emId].normalWind.zw),

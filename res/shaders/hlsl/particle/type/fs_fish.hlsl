@@ -289,8 +289,8 @@
          }
      }
      // 鱼缸动态槽段豁免本内置分支(自定义颜色只改贴图色相) —
-     // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(昆虫fs_paper_color
-     // rgb2hsv同构), 本分支的vColor.rgb×亮度平色调制会把贴图结构压成单色=
+     // 鱼缸扩展在fs_fish_skin注入内自理hue旋转贴图采样(原彩纸屑随机色
+     // 同构(rgb2hsv, #2549已原生内联fs_particle_mesh), 本分支的vColor.rgb×亮度平色调制会把贴图结构压成单色=
      // 顶点色观感。
      // extFishDom=通用own-domain判定(vType==6u行为域 && vTexIdx≥
      // uDynTexBase动态域, 与registry/VS own-domain协议严格同源): 扩展自有

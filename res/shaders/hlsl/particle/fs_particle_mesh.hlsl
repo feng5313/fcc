@@ -1199,7 +1199,7 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
 // ============================================================================
 // mainBody — GLSL main() 主体 (@LUA_INJECT 注入体在标记行处注入, 局部变量
 // 同名保留: fs_fish_skin 见 tc/uv/twOff/slotMinV/slotMaxV/rwGate/rwCaust/
-// uwDark/uwTint/uB/vB; fs_paper_color 见 col/a)
+// uwDark/uwTint/uB/vB; #2549纸片随机色块原生内联见 col/a)
 // ============================================================================
 void mainBody(inout float4 fragColor, inout float4 fragUnder)
 {
@@ -1318,10 +1318,32 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     else{ float tl=dot(tc.rgb,float3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim*litGateG); col=lerp(col,tc.rgb*vColor.rgb*2.0,0.3); }
     col*=uWeatherLight; // 叶/瓣/纸片受光×昼夜/天气光照 (#10077; vGlow发光豁免)
     if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
-    // 彩纸屑每片随机色相注入点 — 必须在col最终赋值(上两行)之后,
-    // 否则会被光照赋值覆盖=注入无效
-   // @LUA_INJECT:fs_paper_color
-    // 透明discard在注入后: 注入可覆写a(粒子alpha全权, tc.a仅质感)
+    // 彩纸屑每片随机色相(#1822→#2549原生内联, 原papers.lua注入迁入) —
+    // 必须在col最终赋值(上两行)之后, 否则会被光照赋值覆盖=无效
+    // === 彩纸屑每片随机色相+金属光泽(未指定自定义颜色时) ===
+    // 随机色相: 红槽38/金39/蓝40; 彩虹41保持渐变; 报纸等其他变体不旋转
+    if(vType==3u && vTexIdx>=38 && vTexIdx<=40){
+        float hpR = frac(vSeed * 0.0457) * 360.0;
+        float3 hsvC = rgb2hsv(col);
+        hsvC.x = frac(hsvC.x + hpR / 360.0);
+        col = hsv2rgb(hsvC);
+    }
+    // ★金属光泽(风主#8506): 全彩纸屑变体38-41 — 铝箔/金属彩带质感。
+    // 方向高光(per-emitter光方向fsLightDir+视图空间法线) + 广域反光 +
+    // 掠射角闪光(翻滚时不同朝向闪烁=金属片特征)
+    if(vType==3u && vTexIdx>=38 && vTexIdx<=41){
+        float3 Lm = fsLightDir();
+        float3 Nm = normalize(vNormalVS);
+        if(Nm.z < 0.0) Nm = -Nm;                          // 纸片双面
+        float3 Hm = normalize(Lm + float3(0.0, 0.0, 1.0));    // V=(0,0,1)视图空间
+        float specM  = pow(max(dot(Nm, Hm), 0.0), 28.0);  // 尖锐镜面高光
+        float sheenM = pow(max(dot(Nm, Lm), 0.0), 3.0);   // 广域金属反光
+        float glintM = pow(1.0 - abs(Nm.z), 6.0);         // 掠射角边缘闪光
+        col += float3(1.0, 0.98, 0.92) * specM * 0.9;
+        col += col * sheenM * 0.45;
+        col += float3(1.0, 0.99, 0.95) * glintM * 0.35;
+    }
+    // 透明discard在彩色处理之后: 可覆写a(粒子alpha全权, tc.a仅质感)
    if(uPaperDepthPass==2){
        // 贴图像素 alpha=0 仍带 RGB（毛片蒙版）。丢掉它们会在壳体上挖洞，内腔露出。
        a=1.0;

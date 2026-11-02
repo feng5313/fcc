@@ -51,12 +51,11 @@ res/shaders/
 │       │                         billboard 类型调用片段(与 bb_fn_ 同生共死过滤)
 │       ├── vs/fs_fullscreen_rain, fs_ripple_*    全屏雨/涟漪模拟
 │       ├── physics/               物理步进分层包含(decl/body/species)
-│       └── inject/                ★ Lua 注入片段(引擎 loadInjectSnippets 自动注册)
-│           ├── vs_type_deform.hlsl     报纸 V 形折叠(papers)
-│           ├── cs_paper_aero.hlsl      报纸折态气动(papers)
-│           ├── fs_paper_color.hlsl     彩纸屑随机色(papers)
+│       └── inject/                ★ Lua 注入片段目录
 │           └── fish/               ★ 鱼缸扩展模板(fish.lua 读取+bake数据后RPC提交;
-│                                      子目录不被 loadInjectSnippets 扫描 — 非递归)
+│                                      顶层*.hlsl由 loadInjectSnippets 自动注册 —
+│                                      #2549: papers三段注入已原生内联宿主shader,
+│                                      当前顶层无snippet)
 │               ├── vs_type_deform.hlsl     鱼体变形(鳍膜流波/眼球/须/腹丝)
 │               ├── fs_fish_skin.hlsl       鱼皮直采/背面剔除/hue/水下氛围
 │               ├── cs_fish_params.hlsl     物种8参数覆盖
@@ -92,7 +91,9 @@ res/shaders/
 引擎 shader 中 `// @LUA_INJECT:hookName` 整行标记，运行期被注册代码整行替换：
 
 1. **静态片段**（`hlsl/particle/inject/*.hlsl`）：引擎 `loadInjectSnippets`
-   启动自动注册（owner=papers），与 `--gen-shader-cache` 预热共享源码。
+   启动自动注册（通用机制；当前仓库无顶层 snippet — #2549 papers 三段注入
+   已原生内联宿主 shader：vs_particle_mesh 报纸V折+淡入淡出 /
+   b2_type_params 报纸折态气动 / fs_particle_mesh 彩纸屑随机色+金属光泽）。
 2. **模板+数据 bake**（`inject/fish/*.hlsl`）：fish.lua 读模板 → bake 占位符
    （`__TT__`/`__TB__`/`__NV__`/`__NVM1__`/`__CAPS__`，语义见各模板头注）→
    `rpc shader.set_inject` 提交（owner=fish）；watchdog 10s 轮询模板内容，

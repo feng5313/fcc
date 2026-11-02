@@ -157,12 +157,12 @@ static std::string luaSafe(const std::string &s) {
     return out;
 }
 
-// lua脚本目录(exe目录向上找lua/particle-papers.lua; 与热重载扫描根一致)
+// lua脚本目录(exe目录向上找lua/explorer.lua; 与热重载扫描根一致)
 static fs::path luaScriptDir() {
     fs::path exe = fs::u8path(impExeDirUtf8());
     for (int up = 0; up < 5 && !exe.empty(); up++) {
         std::error_code ec;
-        if (fs::exists(exe / "lua" / "particle-papers.lua", ec))
+        if (fs::exists(exe / "lua" / "explorer.lua", ec))
             return exe / "lua";
         if (!exe.has_parent_path()) break;
         exe = exe.parent_path();

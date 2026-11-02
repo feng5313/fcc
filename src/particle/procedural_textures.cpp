@@ -896,78 +896,200 @@ Texture generatePetal(const PetalParams& p) {
 }
 
 // ============================================================================
-// 纸张纹理
+// 纸张纹理 — #2549: 纸片10变体程序化贴图(原 lua/particle-papers.lua 生成器移植)
+// 确定性LCG → 与原lua产物逐字节一致; 贴图为整幅不透明矩形(轮廓由VS
+// vs_type3 按变体shape参数程序化形变, 不在贴图alpha里)。
+// 变体: 0报纸 1纸巾 2信纸 3揉皱 4撕裂 5碎屑 6彩红 7彩金 8彩蓝 9彩虹
 // ============================================================================
-Texture generatePaper(const PaperParams& p) {
-    int w = p.width, h = p.height;
-    Texture t = makeTex(w, h);
-    PerlinNoise2D perlin(p.seed);
-    PerlinNoise2D perlin2(p.seed + 999);
-    PerlinNoise2D perlin3(p.seed + 555);
+namespace {
+// lua mkRng: s=(s*1103515245+12345)%2^31 确定性LCG — lua数字=double,
+// 乘积≈2^61超出2^53精度存在IEEE舍入 → 必须用double状态+fmod复现
+// (uint64精确算术≠LuaJIT实际序列, 噪声表会错位)
+struct PaperLCG {
+    double s;
+    explicit PaperLCG(uint32_t seed) : s((double)(seed ? seed : 1)) {}
+    double operator()() {
+        s = std::fmod(s * 1103515245.0 + 12345.0, 2147483648.0);
+        return s / 2147483648.0;
+    }
+};
+// lua % 为向下取整模(负左操作数结果非负, 与C++ %不同!)
+inline int pmod(int a, int b) { int r = a % b; return r < 0 ? r + b : r; }
+// lua string.char: clamp后向零截断(值域已非负)
+inline uint8_t pxct(double v) {
+    if (v < 0.0) v = 0.0;
+    if (v > 255.0) v = 255.0;
+    return (uint8_t)v;
+}
 
-    float cx = w * 0.5f, cy = h * 0.5f;
-    // 随机旋转角度让每片碎纸方向不同
-    float rotAngle = (perlin.noise(0.5f, 0.5f)) * 0.6f;
-    float cosA = cosf(rotAngle), sinA = sinf(rotAngle);
+constexpr int kPaperW = 128, kPaperH = 128;
+using PaperPixelFn = void (*)(int, int, const double*, uint8_t*);
 
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            // 归一化坐标
-            float nx = (x - cx) / (w * 0.5f);
-            float ny = (y - cy) / (h * 0.5f);
-            // 旋转
-            float rx = nx * cosA - ny * sinA;
-            float ry = nx * sinA + ny * cosA;
+// 行拼接构建整幅贴图(对应lua buildTex; noise=按LCG序填充的均匀噪声表)
+static Texture paperBuild(PaperPixelFn fn, uint32_t seed, bool needNoise) {
+    Texture t = makeTex(kPaperW, kPaperH);
+    std::vector<double> noise;
+    if (needNoise) {
+        noise.resize((size_t)kPaperW * kPaperH);
+        PaperLCG rnd(seed);
+        for (auto& v : noise) v = rnd();
+    }
+    uint8_t* d = t.data.data();
+    for (int y = 0; y < kPaperH; y++)
+        for (int x = 0; x < kPaperW; x++, d += 4) {
+            fn(x, y, noise.data(), d);
+            d[3] = 255;
+        }
+    return t;
+}
 
-            // 撕裂不规则边缘: 用多频噪声扰动矩形边界
-            float edgeNoise = fbm2D(perlin, rx * 3.0f, ry * 3.0f, 4) * 0.25f;
-            float tearNoise = turbulence2D(perlin3, rx * 6.0f, ry * 6.0f, 3) * 0.15f;
-            // 基础形状: 矩形/不规则四边形 (非椭圆!)
-            // 每种seed产生显著不同的宽高比
-            float aspect = 0.35f + fabsf(perlin2.noise(1.0f, 2.0f)) * 0.9f;
-            float ax = rx / aspect;
-            // 矩形距离: 产生直线边缘 + 噪声撕裂
-            float rectDist = fmaxf(fabsf(ax) * 0.85f, fabsf(ry) * 0.9f);
-            float shape = 0.78f + edgeNoise + tearNoise - rectDist;
-            float aa = clamp01(shape * 8.0f);
-            if (aa < 0.01f) continue;
-
-            float fx = (float)x / w, fy = (float)y / h;
-            // 基础色变化
-            float n = fbm2D(perlin, fx * 3.0f, fy * 3.0f, 5) * 0.5f + 0.5f;
-            // 纤维纹理
-            float fiberAngle = fbm2D(perlin2, fx * 2.0f, fy * 2.0f, 3) * 3.14159f;
-            float fx2 = cosf(fiberAngle) * p.fiberDensity;
-            float fy2 = sinf(fiberAngle) * p.fiberDensity;
-            float fiber = fabsf(sinf(fx * fx2 + fy * fy2));
-            fiber = powf(fiber, 3.0f);
-
-            float light = p.lightness + n * 0.06f - 0.03f - fiber * 0.1f;
-
-            // 纯色光滑纸(fiberDensity<5): 只做极轻微边缘过渡, 无做旧效果
-            bool isCleanPaper = (p.fiberDensity < 5.0f);
-            if (isCleanPaper) {
-                // 光滑纯色: 仅边缘极轻微暗化(保持纸片实体感)
-                light *= 0.85f + 0.15f * clamp01(shape * 4.0f);
-            } else {
-                // 有纤维/做旧纸: 完整效果
-                light *= 0.65f + 0.35f * clamp01(shape * 4.0f);
-                // 折痕
-                float crease = perlin2.noise(rx * 4.0f, ry * 4.0f);
-                if (fabsf(crease) < 0.05f) light *= 0.85f;
+// 0: 报纸 — 报头黑条/日期行/右上照片/正文双栏密排/中缝/页脚, 泛黄纸底
+static void paperPixNewspaper(int x, int y, const double* noise, uint8_t* o) {
+    if (y >= 3 && y <= 10) {                                // 报头黑条
+        if (x >= 14 && x <= 50 && y >= 5 && y <= 8
+            && pmod(x + y, 7) < 5) { o[0] = 208; o[1] = 206; o[2] = 198; return; }
+        int n = pmod(x * 7 + y * 3, 9);
+        o[0] = (uint8_t)(40 + n); o[1] = (uint8_t)(40 + n); o[2] = (uint8_t)(46 + n);
+        return;
+    }
+    if (y == 12) { o[0] = 150; o[1] = 148; o[2] = 140; return; }  // 报头下细线
+    if (y >= 14 && y <= 16 && x >= 6 && x <= 90              // 日期行
+        && pmod(x * 17 + y * 5, 11) < 7) { o[0] = 96; o[1] = 96; o[2] = 100; return; }
+    if (x >= 70 && x <= 122 && y >= 22 && y <= 52) {        // 右上照片框
+        if (x <= 72 || x >= 120 || y <= 24 || y >= 50) { o[0] = 88; o[1] = 88; o[2] = 90; return; }
+        double n = noise[(size_t)y * kPaperW + x] * 72.0;
+        o[0] = pxct(118.0 + n); o[1] = pxct(116.0 + n); o[2] = pxct(114.0 + n);
+        return;
+    }
+    if (y >= 20 && y <= 124) {                              // 正文双栏密排
+        int band = (y - 20) / 5;
+        if (band % 2 == 0) {
+            int cx = -1;
+            if (x >= 6 && x <= 58) cx = x - 6;
+            else if (x >= 70 && x <= 122) cx = x - 70;
+            if (cx >= 0) {
+                int col = cx / 13, fx = cx % 13;
+                if (fx >= 2 && fx <= 10) {
+                    if (pmod(x * 61 + band * 89 + col * 47, 13) < 8) {
+                        int v = 58 + pmod(x * 29 + band * 13 + col * 7, 5) * 9
+                              + pmod(x + band * 5, 21);
+                        o[0] = (uint8_t)v; o[1] = (uint8_t)v; o[2] = (uint8_t)(v + 3);
+                        return;
+                    }
+                } else if ((fx == 0 || fx == 12)
+                           && pmod(x * 31 + col * 17, 29) < 4) {
+                    o[0] = 92; o[1] = 92; o[2] = 95; return;
+                }
             }
-
-            Color c = hsl2rgb(p.hue, p.saturation, clamp01(light));
-            if (!isCleanPaper) {
-                // 斑点(仅做旧纸)
-                float spot = turbulence2D(perlin2, fx * 12.0f, fy * 12.0f, 3);
-                if (spot > 0.55f) { c.r *= 0.92f; c.g *= 0.92f; c.b *= 0.88f; }
-            }
-            c.a = aa;
-            packRGBA(t.pixel(x, y), c);
         }
     }
-    return t;
+    if (x >= 62 && x <= 64 && y >= 20 && y <= 124) {        // 中缝
+        if (x == 63) { o[0] = 172; o[1] = 170; o[2] = 162; return; }
+        o[0] = 208; o[1] = 205; o[2] = 197; return;
+    }
+    if (y >= 126 && y <= 127) { o[0] = 158; o[1] = 156; o[2] = 148; return; }  // 页脚线
+    double n = noise[(size_t)y * kPaperW + x] * 7.0;        // 泛黄纸底
+    o[0] = pxct(224.0 + n); o[1] = pxct(221.0 + n); o[2] = pxct(213.0 + n);
+}
+
+// 1: 纸巾 — 白色细纹(横竖压花+微噪声)
+static void paperPixTissue(int x, int y, const double* noise, uint8_t* o) {
+    int base = 250;
+    if (pmod(x + y * 3, 24) < 2) base -= 16;
+    if (pmod(x * 2 - y, 31) < 2) base -= 10;
+    base -= (int)(noise[(size_t)y * kPaperW + x] * 8.0);
+    o[0] = pxct((double)base); o[1] = pxct((double)base); o[2] = pxct((double)(base - 2));
+}
+
+// 2: 信纸 — 红色竖线+蓝色横线+抬头条
+static void paperPixLetter(int x, int y, const double*, uint8_t* o) {
+    if (x >= 16 && x <= 18) { o[0] = 212; o[1] = 88; o[2] = 88; return; }
+    if (y % 14 == 4 && y >= 10) { o[0] = 148; o[1] = 182; o[2] = 224; return; }
+    if (y >= 4 && y <= 7 && x >= 24 && x <= 88) { o[0] = 120; o[1] = 130; o[2] = 160; return; }
+    o[0] = 255; o[1] = 255; o[2] = 251;
+}
+
+// 3: 揉皱 — 皱缩团块(斜纹折痕+噪声, 米黄)
+static void paperPixCrumpled(int x, int y, const double* noise, uint8_t* o) {
+    int d = 0;
+    if (pmod(x + y, 34) < 3) d -= 46;
+    if (pmod(x * 2 - y, 46) < 3) d -= 30;
+    d -= (int)(noise[(size_t)y * kPaperW + x] * 22.0);
+    o[0] = pxct(172.0 + d); o[1] = pxct(152.0 + d); o[2] = pxct(120.0 + d);
+}
+
+// 4: 撕裂 — 不规则边缘暗化+噪声
+static void paperPixTorn(int x, int y, const double* noise, uint8_t* o) {
+    int d = 0;
+    if (pmod(x - y * 2, 30) < 4) d -= 42;
+    if (x < 6 || x > 122 || y < 5 || y > 123) d -= 26;
+    d -= (int)(noise[(size_t)y * kPaperW + x] * 14.0);
+    o[0] = pxct(192.0 + d); o[1] = pxct(190.0 + d); o[2] = pxct(184.0 + d);
+}
+
+// 5: 碎屑 — 碎纸机条(高频条纹)
+static void paperPixShredded(int x, int y, const double*, uint8_t* o) {
+    int v = 125 + pmod(x * 29 + y * 17, 97) - 48;
+    if (v < 0) v = 0; if (v > 255) v = 255;
+    int vg = v - 3; if (vg < 0) vg = 0;
+    int vb = v - 6; if (vb < 0) vb = 0;
+    o[0] = (uint8_t)v; o[1] = (uint8_t)vg; o[2] = (uint8_t)vb;
+}
+
+// 彩纸屑底色 — shimmer=false: 垂直渐变(+18*y/H); true: 闪光条纹
+static void paperConfettiPx(int x, int y, int r, int g, int b, bool shimmer,
+                            uint8_t* o) {
+    double dr = 0.0, dg = 0.0, db = 0.0;
+    if (shimmer) {
+        if (pmod(x + y * 2, 36) < 5) { dr = 25.0; dg = 22.0; db = 15.0; }
+    } else {
+        dr = dg = db = 18.0 * (double)y / (double)kPaperH;
+    }
+    o[0] = pxct(r + dr); o[1] = pxct(g + dg); o[2] = pxct(b + db);
+}
+static void paperPixConfettiRed(int x, int y, const double*, uint8_t* o)
+    { paperConfettiPx(x, y, 225, 45, 60, false, o); }
+static void paperPixConfettiGold(int x, int y, const double*, uint8_t* o)
+    { paperConfettiPx(x, y, 250, 202, 62, true, o); }
+static void paperPixConfettiBlue(int x, int y, const double*, uint8_t* o)
+    { paperConfettiPx(x, y, 58, 140, 235, false, o); }
+
+// 9: 彩虹 — 6停靠点横向渐变(+14*y/H纵向提亮)
+static void paperPixRainbow(int x, int y, const double*, uint8_t* o) {
+    static const int stX[6] = { 0, 40, 78, 100, 118, 127 };
+    static const int stR[6] = { 255, 255, 30, 30, 130, 230 };
+    static const int stG[6] = { 20, 205, 230, 200, 60, 40 };
+    static const int stB[6] = { 20, 30, 70, 255, 255, 190 };
+    double gy = 14.0 * (double)y / (double)kPaperH;
+    for (int i = 0; i < 5; i++) {
+        if (x >= stX[i] && x <= stX[i + 1]) {
+            int span = stX[i + 1] - stX[i];
+            if (span < 1) span = 1;
+            double t = (double)(x - stX[i]) / (double)span;
+            o[0] = pxct(stR[i] + (stR[i + 1] - stR[i]) * t + gy);
+            o[1] = pxct(stG[i] + (stG[i + 1] - stG[i]) * t + gy);
+            o[2] = pxct(stB[i] + (stB[i + 1] - stB[i]) * t + gy);
+            return;
+        }
+    }
+    o[0] = 230; o[1] = 40; o[2] = 190;
+}
+}  // namespace
+
+Texture generatePaperVariant(int variant, uint32_t seed) {
+    (void)seed;   // 各变体固定种子(确定性, 与原lua硬编码种子一致)
+    switch (variant) {
+        case 0:  return paperBuild(paperPixNewspaper,     18150, true);
+        case 1:  return paperBuild(paperPixTissue,        18151, true);
+        case 2:  return paperBuild(paperPixLetter,        0,     false);
+        case 3:  return paperBuild(paperPixCrumpled,      18153, true);
+        case 4:  return paperBuild(paperPixTorn,          18154, true);
+        case 5:  return paperBuild(paperPixShredded,      18155, false);
+        case 6:  return paperBuild(paperPixConfettiRed,   0,     false);
+        case 7:  return paperBuild(paperPixConfettiGold,  0,     false);
+        case 8:  return paperBuild(paperPixConfettiBlue,  0,     false);
+        default: return paperBuild(paperPixRainbow,       0,     false);
+    }
 }
 
 } // namespace ptex

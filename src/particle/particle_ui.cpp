@@ -399,6 +399,12 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
+  case ParticleType::Paper: {  // 纸片10变体 (#2549 原papers.lua分类迁入)
+    for (int i = 0; i < 10; i++)
+      variantNames[i] = _(g_paperNames[i].cn);
+    variantCount = 10;
+    break;
+  }
   // Bubble独立类别已删除(#2439): 肥皂泡经轻飘物家族v9下拉进入
   default: {
     // 动态类型不兜底10个通用名 — 变体域=registry实注册数(与
@@ -2710,6 +2716,7 @@ void ParticleUI::renderUI() {
       case ParticleType::Bird: tbl = g_birdNames; cnt = 10; break;
       case ParticleType::Spark: tbl = g_sparkNames; cnt = 10; break;
       case ParticleType::Dandelion: tbl = g_dandelionNames; cnt = 10; break;  // #2432家族+#2439泡泡
+      case ParticleType::Paper: tbl = g_paperNames; cnt = 10; break;  // #2549
       default: return nullptr;
       }
       if (!tbl || vi >= cnt)

@@ -1329,7 +1329,6 @@ endif()
     set(FCC_INSTALLER_LUA_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua"
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua"
-        "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua"
         "${CMAKE_CURRENT_SOURCE_DIR}/lua/weather.lua")
     # #2133: DLSS 插件默认不编译不打包 — 仅 FCC_BUILD_DLSS_PLUGIN=ON 时
     # staging 复制; 默认时清理增量staging可能残留的旧 DLL(防进安装包)。
@@ -1389,8 +1388,9 @@ endif()
                 "${INSTALLER_STAGING_DIR}/include/fcc_plugin_api.h"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
-        # #1815: 纸片粒子类别重构(10变体, 面板联动+程序化贴图+每变体Shader参数)
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/particle-papers.lua" "${INSTALLER_STAGING_DIR}/lua/particle-papers.lua"
+        # #2549: 纸片粒子已C++/HLSL原生实现, 清理staging残留的旧papers脚本
+        # (staging增量收集不自清, 不删则死文件随安装包分发且被auto-load执行)
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${INSTALLER_STAGING_DIR}/lua/particle-papers.lua"
         # #2133: 实时天气预报扩展(open-meteo 驱动天气系统实时模拟)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/weather.lua" "${INSTALLER_STAGING_DIR}/lua/weather.lua"
         COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"

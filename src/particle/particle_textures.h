@@ -127,6 +127,7 @@ static inline int variantAtlasSlot(int base, int variant) {
 struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
+extern const VariantName g_paperNames[10];  // 纸片10变体 (#2549)
 extern const VariantName g_fishNames[10];  // 鱼群变体名
 extern const VariantName g_cloudMistNames[10];
 extern const VariantName g_smokeNames[10];

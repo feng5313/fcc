@@ -183,6 +183,14 @@ const VariantName g_petalNames[12] = {
     {u8"菊花","Chrysanthemum"}, {u8"风信子","Hyacinth"}, {u8"月见草","EveningPrimrose"},
     {u8"茶花","Camellia"}, {u8"梅花","PlumBlossom"}, {u8"腊梅","Wintersweet"}
 };
+// 纸片10变体 (#2549 原lua/particle-papers.lua分类迁入C++; 六语言译名见 res/i18n/)
+const VariantName g_paperNames[10] = {
+    {u8"报纸","Newspaper"}, {u8"纸巾","Tissue"}, {u8"信纸","Letter Paper"},
+    {u8"废纸片·揉皱","Crumpled Scrap"}, {u8"废纸片·撕裂","Torn Scrap"},
+    {u8"废纸片·碎屑","Shredded Scrap"}, {u8"彩纸屑·红","Confetti Red"},
+    {u8"彩纸屑·金","Confetti Gold"}, {u8"彩纸屑·蓝","Confetti Blue"},
+    {u8"彩纸屑·彩虹","Confetti Rainbow"}
+};
 // 鱼群 — 5单鱼+5鱼群, 全程序化生成(头文件mesh+程序化皮肤),
 // 缩放/拉长/加宽模型实现物种体型差异, 不依赖res/models的FBX素材
 const VariantName g_fishNames[10] = {
@@ -883,17 +891,11 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         return;
     }
     if (slot == TEX_DAND_BASE + TEX_DAND_COUNT) { return; }  // 槽31弃用(0x0不入atlas)
-    // === 10种纸片 (33-42) ===
+    // === 10种纸片 (32-41) — #2549: 报纸/纸巾/信纸/废纸×3/彩纸屑×4
+    // (原lua/particle-papers.lua程序化贴图C++移植, 确定性) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
-        ptex::PaperParams pa; pa.width=128; pa.height=128; pa.seed=slot-TEX_PAPER_BASE+1;
-        static const struct { int hue; float sat, lit; int fiber; } paperData[] = {
-            {0,0.02f,0.92f,2},{50,0.5f,0.75f,3},{220,0.4f,0.65f,3},{10,0.5f,0.55f,3},
-            {210,0.15f,0.82f,4},{40,0.08f,0.85f,30},{30,0.25f,0.65f,40},{35,0.15f,0.70f,25},
-            {120,0.3f,0.55f,3},{280,0.2f,0.60f,15}
-        };
-        int i = slot - TEX_PAPER_BASE;
-        pa.hue=paperData[i].hue; pa.saturation=paperData[i].sat; pa.lightness=paperData[i].lit; pa.fiberDensity=paperData[i].fiber;
-        out = ptex::generatePaper(pa); return;
+        out = ptex::generatePaperVariant(slot - TEX_PAPER_BASE, baseSeed);
+        return;
     }
     // === 流光: 只用1个纹理 ===
     if (slot >= TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) {
@@ -1327,30 +1329,10 @@ void ParticleTextureManager::generateAll() {
     // === 蒲公英家族9变体 (TEX_DAND_BASE=22..30, #2432分派) ===
     for(int i=0;i<TEX_DAND_COUNT;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
-    // === 10种纸片 (TEX_PAPER_BASE=32..41) ===
-    // 一半光滑纯色(报纸/杂志/色纸), 一半有纤维/做旧效果
-    { ptex::PaperParams pa; pa.width=128; pa.height=128;
-      // 0: 白纸 — 纯色光滑
-      pa.seed=1;pa.hue=0;pa.saturation=0.02f;pa.lightness=0.92f;pa.fiberDensity=2;textures[TEX_PAPER_BASE+0]=ptex::generatePaper(pa);
-      // 1: 黄纸 — 纯色光滑
-      pa.seed=2;pa.hue=50;pa.saturation=0.5f;pa.lightness=0.75f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+1]=ptex::generatePaper(pa);
-      // 2: 蓝纸 — 纯色光滑
-      pa.seed=3;pa.hue=220;pa.saturation=0.4f;pa.lightness=0.65f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+2]=ptex::generatePaper(pa);
-      // 3: 红纸 — 纯色光滑
-      pa.seed=4;pa.hue=10;pa.saturation=0.5f;pa.lightness=0.55f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+3]=ptex::generatePaper(pa);
-      // 4: 浅蓝纸 — 纯色光滑
-      pa.seed=5;pa.hue=210;pa.saturation=0.15f;pa.lightness=0.82f;pa.fiberDensity=4;textures[TEX_PAPER_BASE+4]=ptex::generatePaper(pa);
-      // 5: 报纸 — 有纤维+文字斑点
-      pa.seed=6;pa.hue=40;pa.saturation=0.08f;pa.lightness=0.85f;pa.fiberDensity=30;textures[TEX_PAPER_BASE+5]=ptex::generatePaper(pa);
-      // 6: 牛皮纸 — 粗糙纤维
-      pa.seed=7;pa.hue=30;pa.saturation=0.25f;pa.lightness=0.65f;pa.fiberDensity=40;textures[TEX_PAPER_BASE+6]=ptex::generatePaper(pa);
-      // 7: 旧纸 — 做旧泛黄
-      pa.seed=8;pa.hue=35;pa.saturation=0.15f;pa.lightness=0.70f;pa.fiberDensity=25;textures[TEX_PAPER_BASE+7]=ptex::generatePaper(pa);
-      // 8: 绿纸 — 纯色光滑
-      pa.seed=9;pa.hue=120;pa.saturation=0.3f;pa.lightness=0.55f;pa.fiberDensity=3;textures[TEX_PAPER_BASE+8]=ptex::generatePaper(pa);
-      // 9: 紫色包装纸
-      pa.seed=10;pa.hue=280;pa.saturation=0.2f;pa.lightness=0.60f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
-    }
+    // === 10种纸片 (TEX_PAPER_BASE=32..41) — #2549: 报纸/纸巾/信纸/废纸×3/
+    // 彩纸屑×4(红/金/蓝/彩虹), 原lua/particle-papers.lua生成器C++移植 ===
+    for (int i = 0; i < 10; i++)
+        textures[TEX_PAPER_BASE + i] = ptex::generatePaperVariant(i, baseSeed);
     // === 流光: 只用1个纹理 ===
     for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: spark done\n"); fflush(stderr);
@@ -1807,7 +1789,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 106; // #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀): 尖翎(kind2) prm={0.42,0.40,0.66,1.3}金ramp0.40起即饱和深琥珀+soft混合带0.42+流苏0.66(64行/侧密排羽片配套), kinds0/1行零影响; v104: #2510R5; v103: #2510R1 prm扩列[3][4]+金深度增益列; v102: #2439R13: 毛距2.4px(R12的1.35=亚像素毛糊马赛克); v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
+static const uint32_t CACHE_VERSION = 108; // #2549R2: 纸片LCG改double语义复现LuaJIT舍入(噪声表逐字节=原lua); v107: 纸片10变体贴图C++化(报纸/纸巾/信纸/废纸×3/彩纸屑×4, 原lua生成器移植); v106: #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀); v104: #2510R5; v103: #2510R1; v102: #2439R13: 毛距2.4px; v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
