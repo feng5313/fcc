@@ -1241,6 +1241,19 @@ void setInjectOwnerCaller(const char* owner, const char* caller) {
     g_ownerCaller[owner] = caller;
 }
 
+// (#2547) 无对账全清 injectDirty — particles组启动静默期跳过派发专用:
+// injectDirty 持留会驱动 watcher 冷却节奏反复派发再跳过(视频模式/慢init
+// 首帧迟迟未就绪时无限循环刷日志)。清除后由首帧就绪事件
+// (setOwnerFirstFrameDone→markGroupDirty) 重派, 组重建的sig比对保证内容
+// 语义不丢: 源码/注入真实变化→sig变→真重建; 未变→零成本skip。
+// ownerPendingGen 一并清(扩展行"编译中"状态随重派收敛)。
+void clearInjectDirtyAll() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    for (auto& kv : g_entries) kv.second.injectDirty = false;
+    g_ownerPendingGen.clear();
+    g_inflightInjectGen = 0;
+}
+
 unsigned injectGen() {
     std::lock_guard<std::mutex> lk(g_mutex);
     return g_injectGen;

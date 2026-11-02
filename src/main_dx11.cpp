@@ -3496,8 +3496,23 @@ int main(int argc, char** argv) {
             // (源码指纹恒定不随lua注入内容漂移, dx11CompileShader内容寻址磁盘
             // 缓存恒热), lua注入冷编译(改注入后全key失效)移到init完成后的
             // 热重载后台线程。
+            // (#2547) 例外: 注入版程序集缓存全热时直达注入版(见serveLastGood
+            // 后的探测决策), 抑制不再无条件engage — 未改代码的常规启动零
+            // "已重载N个着色器"(base版编译→注入版重建换装的两阶段每次启动
+            // 必发生, 即用户报告的"没改代码却每次热重载paper shader")。
             InjectSuppressGuard isup;
-            isup.engage();
+            // (#2547) 等lua启动脚本(lua/+scripts.txt+extensions/localDirs
+            // 全部执行完=注入注册完成) — 直达探测的前提(注入集不完整则
+            // 探测键缺owner必miss, 自动退回base-first)。plugins().load为
+            // 异步扫描, 未扫完时luaBootDone恒true(无插件语义), 须先等
+            // pluginsScanned。放视频让路前: 22s让路完全掩盖等待。
+            {
+                double lw0 = platformGetTime();
+                while (platformGetTime() - lw0 < 3.0 &&
+                       (!plugins().pluginsScanned() ||
+                        !plugins().luaBootDone()))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
             // #9640: 等D3D设备创建结束再init(粒子DX11实现消费g_dx11设备;
             // init内D3D资源创建与设备创建并发=驱动级竞态)。15s兜底。
             dx11WaitD3dCreateDone(15000);
@@ -3537,6 +3552,20 @@ int main(int argc, char** argv) {
             // 切回真实源码(日志报精确变更数), 由热重载管线后台冷编新版无缝换装
             // (失败保留旧+报错)。
             shaderMgr::serveLastGood(true);
+            // (#2547) 直达注入版决策 — 探测注入版程序集磁盘缓存(键与编译
+            // 严格同源: psrcCopy注入拼接+物种宏+变体回退): 全热→不engage,
+            // initParticleUI直接编注入版(缓存必热, 耗时与基础版相同, 且
+            // 省去init后的注入版重建+adopt换装); 任一miss(改过注入/清过
+            // 缓存/注入集不完整/首跑)→base-first两阶段(现状)。探测在
+            // serveLastGood后(源码=快照态, 与init编译同源)且在engage前
+            // (suppressed=false态psrcCopy才拼注入版)。
+            bool directInject = particles::ParticleSystem::injectedSetCacheHot();
+            if (directInject) {
+                dbgPrint("[fcc] #2547 注入版程序集缓存全热: 直达注入版"
+                         "(跳过base-first, 免注入版重建换装)\n");
+            } else {
+                isup.engage();
+            }
             bool ok = particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH);
             if (!ok) {
                 dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
@@ -3546,6 +3575,12 @@ int main(int argc, char** argv) {
             }
             s_particleInitDone = true;
             s_partAsync.store(2);
+            if (directInject) {
+                // (#2547) 直达路径无换装周期(不触发dispatchParticles的
+                // armBaseSnapshot) — 此处显式arm: 空闲窗口补编把init未编
+                // 到的程序键(mesh对等)落盘, 保证下次启动探测仍全热直达。
+                hotreload::armBasePrecompile();
+            }
             dbgPrint("[Z6c t=%6.0fms] DX就绪(initParticleUI完成, 耗%.0fms)\n", zms(),
                      (platformGetTime() - t0) * 1000.0);
             // ===== part1: 出鱼前置链(init线程仅CPU/资源部分; 渲染归主线程首帧

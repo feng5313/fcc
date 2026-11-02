@@ -5128,6 +5128,41 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
     return ok;
 }
 
+// (#2547) 注入版程序集缓存探测 — 收集逻辑与 precompileInjectedSet 严格
+// 同源(同 psrcCopy/宏/变体回退), 保证探测键=未来编译键(pickActiveVariant
+// 内部亦按缓存实存选键, 两处同状态同选择)。全命中才允许 init 直达注入版。
+bool ParticleSystem::injectedSetCacheHot(bool coreOnly) {
+    for (int i = 0; i < kDxCsCount; i++) {
+        PrecTask t;
+        if (!psrcCopy(kDxCsRel[i], t.src)) return false;   // 源缺失: 保守冷启
+        t.entry = "CSMain";
+        t.target = "cs_5_0";
+        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
+        csPhysSpeciesMacros(kDxCsRel[i], t.macros);
+        pickActiveVariant(kDxCsRel[i], t.entry, t.target, t.flags,
+                          /*baseFlavor=*/false, t.src, t.macros);
+        if (!dx11ShaderCachePeek(t.src.c_str(), t.entry, t.target, t.flags,
+                                 t.macros.empty() ? nullptr : &t.macros[0],
+                                 t.macros.size()))
+            return false;
+    }
+    for (auto& e : kDxRsRel) {
+        if (coreOnly && rsSkipCoreOnly(e.rel)) continue;
+        PrecTask t;
+        if (!psrcCopy(e.rel, t.src)) return false;
+        t.entry = e.entry;
+        t.target = e.target;
+        t.flags = dxb::compileFlagsFor(e.rel);
+        pickActiveVariant(e.rel, e.entry, e.target, t.flags,
+                          /*baseFlavor=*/false, t.src, t.macros);
+        if (!dx11ShaderCachePeek(t.src.c_str(), t.entry, t.target, t.flags,
+                                 t.macros.empty() ? nullptr : &t.macros[0],
+                                 t.macros.size()))
+            return false;
+    }
+    return true;
+}
+
 // ============================================================================
 // render域入口 (实现迁移至 particle_system_dx11_render.cpp — 子任务E交付:
 // ensureRainShader/ensureRenderProgram/ensureRippleSim/render + 全屏雨/水波

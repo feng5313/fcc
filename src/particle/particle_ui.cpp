@@ -20,6 +20,7 @@
 #include "platform_time.h"       // platformGetTime (R3d分段插桩)
 #include "platform_win32.h"      // g_hwnd
 #include "plugins/plugin_host.h" // display override (music cover)
+#include "shader_manager.h"      // markGroupDirty (#2547 首帧就绪事件重派)
 #include "softbody_render.h"     // getBreezeForceX/Y, getDirectWindForceX/Y
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
@@ -68,7 +69,15 @@ bool particleRouteActive() { return s_ownerRoute != nullptr; }
 // ②rpcOnOwnerSync快失败(免owner不泵期10s阻塞黑洞)。legacy模式init即置位。
 static std::atomic<bool> s_ownerFirstFrame{false};
 bool ownerFirstFrameDone() { return s_ownerFirstFrame.load(); }
-void setOwnerFirstFrameDone() { s_ownerFirstFrame.store(true); }
+void setOwnerFirstFrameDone() {
+    s_ownerFirstFrame.store(true);
+    // (#2547) 首帧就绪事件重派 — 启动静默期跳过的 particles 组派发(跳过
+    // 时已清 injectDirty 终止冷却节奏无限重派)在此一次性重标: watcher下轮
+    // 收组派发, sig比对内容未变零成本skip; 静默期消费的文件dirty经内容
+    // 寻址自愈(源码变→sig变→真重建)。视频模式等首帧迟迟未就绪场景由退出
+    // 视频后的pump走到这里, 事件必达。线程安全(markGroupDirty内部互斥)。
+    shaderMgr::markGroupDirty("particles");
+}
 void particleRunOnOwner(std::function<void()> f) {
   if (s_ownerRoute && !onParticleOwnerThread())
     s_ownerRoute(std::move(f));

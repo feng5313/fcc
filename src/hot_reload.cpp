@@ -396,9 +396,16 @@ void runBaseSnapshotJob() {
                                                        /*parallel=*/!warpSerial)) {
         if (shaderMgr::version() != v0) {
             // 编译期间有新派发(源码可能变了): 不推进快照防混合集, 稍后重试
+            dbgPrint("[hot-reload] #2547 补编期间版本前进(源码/激活集变化), "
+                     "稍后重试\n");
             armBaseSnapshot(nowSec() + 5.0);
             return;
         }
+        // (#2547) 注入版全套键落盘 — 当前注入态(含扩展)程序集预编, 保证
+        // 下次启动 injectedSetCacheHot 全命中 → 直达注入版零热重载。
+        // arm即上次换装/init后≥5s空闲, 注入态已稳定; 缓存全HIT零成本。
+        particles::ParticleSystem::precompileInjectedSet(false, !warpSerial);
+        dbgPrint("[hot-reload] #2547 注入版程序集空闲补编完成(下次启动直达)\n");
         int snap = shaderMgr::snapshotLastGood();
         if (snap > 0)
             dbgPrint("[hot-reload] #1990 last-good快照已空闲收敛到最新源码(%d文件)\n",
@@ -430,16 +437,21 @@ void maybeRunBaseSnapshot(double now) {
 void dispatchParticles(unsigned long long seq) {
 #ifdef _WIN32
     // 启动静默期 — worker part1(JIT哑帧)完成前跳过派发(bg共享ctx编译
-    // 与JIT哑帧驱动级互踩)。collectLocked已消费文件dirty →
-    // markGroupDirty重标补偿, 首帧后下轮重新派发。
+    // 与JIT哑帧驱动级互踩)。collectLocked已消费文件dirty。
+    // (#2547) 不再 markGroupDirty 重标: injectDirty持留(延迟消费语义)+
+    // 冷却节奏重派 = 首帧迟迟未就绪(视频模式让路22s/慢init)时每~1.2s
+    // dispatch+跳过无限循环刷日志(19:53会话实录60s+)。改为清 injectDirty
+    // 终止循环 + 首帧就绪事件(setOwnerFirstFrameDone→markGroupDirty)一次性
+    // 重派; 静默期消费的文件dirty由组重建的sig比对自愈(源码变→sig变→
+    // 真重建, 内容未变→零成本skip, 不依赖dirty标志)。
     if (!particles::ownerFirstFrameDone()) {
         static double s_lastSkipLog = -10.0;
         if (nowSec() - s_lastSkipLog > 2.0) {
-            dbgPrint("[hot-reload] particles组启动静默期, 跳过派发(首帧后重试)\n");
+            dbgPrint("[hot-reload] particles组启动静默期, 跳过派发(首帧就绪后事件重派)\n");
             s_lastSkipLog = nowSec();
         }
         cycleAbandon(seq);
-        shaderMgr::markGroupDirty("particles");
+        shaderMgr::clearInjectDirtyAll();
         return;
     }
     bool idle = false;
@@ -1501,6 +1513,10 @@ void shutdown() {
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
 
 void requestForceScan() { s_forceReq.store(true); }   // Ctrl+L
+
+void armBasePrecompile() {
+    armBaseSnapshot(nowSec() + kBaseSnapIdleSec);   // 幂等: 时刻取更早者
+}
 
 void setLocalExtensionDirs(const std::vector<std::string>& dirsUtf8) {
     std::lock_guard<std::mutex> lk(s_localDirsMx);

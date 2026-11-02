@@ -1303,6 +1303,15 @@ public:
     /// D3DCompile(parallel=true走#2349并行helper), 运行期调用方不传=串行。
     static bool precompileInjectedSet(bool coreOnly = false, bool parallel = false);
 
+    /// 注入版程序集缓存探测(#2547) — 与 precompileInjectedSet 完全同款
+    /// 源码收集(psrcCopy注入拼接+物种宏+pickActiveVariant变体回退), 对
+    /// 最终 (src, entry, target, flags, macros) 逐条 dx11ShaderCachePeek。
+    /// 全命中=true: init 可跳过 base-first 抑制直达注入版(缓存必热,
+    /// 编译耗时与 base 版相同, 且省去 init 后的注入版重建+换装);
+    /// 任一 miss=false: 走 base-first 两阶段(防改注入后冷编译卡启动)。
+    /// 任意线程, 无设备需求, 零编译零落盘(纯探测)。
+    static bool injectedSetCacheHot(bool coreOnly = false);
+
     /// 水波sim预创建 (shader binary加载+FBO/纹理) — 收尾分帧期调用,
     /// 避免首帧render内惰性创建时与大atlas上传叠加成秒级冻结帧
     void ensureRippleSim();

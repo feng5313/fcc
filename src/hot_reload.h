@@ -39,6 +39,12 @@ void setParticlesLegacyFallback(int (*fn)());
 /// 可调(内部原子标志); watcher线程≤150ms内拾取执行。
 void requestForceScan();
 
+/// arm空闲窗口后台补编(#2547): buildBaseProgramSet(base键弹性保持) +
+/// precompileInjectedSet(当前注入态全套键落盘, 保证下次启动
+/// injectedSetCacheHot 全命中→直达注入版零热重载)。粒子init直达路径
+/// 显式调用(无换装周期不触发常规arm点); 幂等(时刻取更早者)。任意线程。
+void armBasePrecompile();
+
 /// 同步watcher监视的本地扩展目录列表(#9320 localDirs, #2077修复①:
 /// localDirs热重载盲区 — 本地扩展lua编辑无需重启即生效)。UTF8绝对路径;
 /// 写入端=设置加载/addLocalPkgDir/removeLocalPkgDir(publishLocalExtensionDirsEnv

@@ -166,6 +166,11 @@ void clearInjectDirtyIfUnchanged(unsigned gen, bool keepDirty = false);
 /// lua 宿主注入; 空caller忽略)。仅诊断/状态展示用, 不影响编译链。
 void setInjectOwnerCaller(const char* owner, const char* caller);
 
+/// (#2547) 无对账全清 injectDirty(+ownerPendingGen/inflight) — particles组
+/// 启动静默期跳过派发专用(防 injectDirty 持留驱动冷却节奏无限重派刷日志);
+/// 首帧就绪事件重派, sig比对保证内容语义不丢。
+void clearInjectDirtyAll();
+
 /// 组重标脏 — 派发被放弃路径(启动静默期/在飞跳过)的文件dirty补偿
 /// (collectLocked消费dirty后才放弃会丢失重载; 重标后下轮重新收集派发,
 /// 内容寻址签名保证未变时重建零成本)。返回标记entry数。
