@@ -1037,6 +1037,12 @@ public:
     // 渲染粒子 (使用当前绑定的渲染后端)
     // textureAtlas: 纹理图集的GPU纹理句柄
     void render(uint32_t textureAtlas);
+    // (#2552v2) 帧末积压探针End — 由updateAllAndRender调用层每帧帧尾
+    // 调用(update/render所有内部早退路径之外, 标记不断档): 下帧帧首
+    // 轮询未完成=上整帧(update的CS+render的pass)未消化=真积压→门控拦。
+    // 旧版只在render完整路径尾End, render早退/跳帧帧断档→下帧轮询旧
+    // 标记(已S_OK)放行→撞上帧末尾刚入队的CS(WARP上物理CS执行19s实测)。
+    void endFrameProbe();
     const SystemStats& getStats() const { return stats_; }
 
     // 棉花白云光照方向

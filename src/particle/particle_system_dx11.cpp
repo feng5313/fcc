@@ -2900,6 +2900,16 @@ void ParticleSystem::getSweepRing(float out[8][4], double t) const {
 //   compact→fill_sentinel→mesh_sort→bb_sort (计算pass全部在update内,
 //   render()(E)只做draw — 主线程immediate context顺序一致)。
 // ============================================================================
+// (#2552v2) 帧末积压探针End — updateAllAndRender调用层每帧帧尾调用:
+// 标记覆盖本帧全部GPU命令(update的defrag/物理/emit CS+render的pass),
+// 下帧帧首#2269门控轮询未完成=真积压→跳dispatch+render防撞队。
+// 跳帧/早退帧(零命令)End=队尾快照, 语义同样正确(不断档是关键)。
+void ParticleSystem::endFrameProbe() {
+    if (!gpu_ || !gpu_->frameEndQuery || !g_dx11.context) return;
+    g_dx11.context->End(gpu_->frameEndQuery);
+    gpu_->frameEndQueryPending = true;
+}
+
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_ || !g_dx11.context) return;
     // 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —
@@ -2912,8 +2922,14 @@ void ParticleSystem::update(float dt) {
                    std::chrono::steady_clock::now() - updClock0)
             .count();
     };
+    // (#2552v2) 分段耗时: 非首帧时段>100ms也打印 — WARP上物理CS单段
+    // 19s型卡顿的帧内定位(旧版只首帧打印, 复现帧无线索)
+    double tLast = 0.0;
     auto tTag = [&](const char* tag) {
-        if (tFirst) dbgPrint("[updT] %s %.0fms\n", tag, tMs());
+        double now = tMs();
+        if (tFirst || now - tLast > 100.0)
+            dbgPrint("[updT] %s %.0fms (+%.0fms)\n", tag, now, now - tLast);
+        tLast = now;
     };
     auto* ctx = g_dx11.context;
 
