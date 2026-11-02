@@ -645,6 +645,10 @@ void frameUpdate(bool enabled) {
     // 位移/法线图 mip 链: VS 按网格 cell 选 LOD (欠采样带不进几何),
     // PS 按像素足迹选 LOD (远场反走样)。RGBA16F + RT bind 可自动生成。
     if (s_unpackedOnce && s_dispSrv && s_normSrv) {
+        // (#2550第五幕) Intel Gen9: 同批"CS-UAV写这两张纹理→GenerateMips"驱动内部
+        // 竞态挂死(GPU watchdog TDR, 判别矩阵n≥16: 仅CS跳GM稳/仅GM跳CS稳/合跑必挂,
+        // NVIDIA正确)。Flush断开CS与GM的命令缓冲相邻。
+        if (dx11HasIntelAdapter()) g_dx11.context->Flush();
         g_dx11.context->GenerateMips(s_dispSrv);
         g_dx11.context->GenerateMips(s_normSrv);
     }
