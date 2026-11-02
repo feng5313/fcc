@@ -1048,10 +1048,6 @@ void gpuDbgEnd(int slot) {
 
 void gpuDbgPoll() {
     if (s_gpuDbgFailed || !s_gpuDbgPool || !g_dx11.context) return;
-    // (#2552v4) WARP 轮询禁 flush: flags=0 的 GetData 会内部 flush=WARP
-    // 上同步执行积压队列(主循环帧首每帧调用, 启动期小卡同源); 真GPU原行为。
-    const UINT pollFlags = dx11IsWarpSoftwareAdapter()
-                               ? D3D11_ASYNC_GETDATA_DONOTFLUSH : 0u;
     // A) 帧界: 关闭当前写入 entry 的 DISJOINT 窗, 推进 ring
     GpuDbgEntry& wr = s_gpuDbgRing[s_gpuDbgWr];
     if (wr.djBegun) {
@@ -1074,15 +1070,15 @@ void gpuDbgPoll() {
         GpuDbgEntry& e = s_gpuDbgRing[(s_gpuDbgWr + i) % GPU_DBG_RING];
         if (!e.closed || e.collected) continue;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
-        HRESULT hr = g_dx11.context->GetData(e.dj, &dj, sizeof dj, pollFlags);
+        HRESULT hr = g_dx11.context->GetData(e.dj, &dj, sizeof dj, 0);
         if (hr == S_FALSE) return;                      // 下帧再试
         e.collected = true;
         if (FAILED(hr) || dj.Disjoint || !dj.Frequency) continue;  // 丢弃
         for (int s = 0; s < GPU_DBG_SLOTS; s++) {
             if (e.st[s] != 2) continue;
             UINT64 b = 0, t = 0;
-            if (SUCCEEDED(g_dx11.context->GetData(e.tb[s], &b, sizeof b, pollFlags)) &&
-                SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, pollFlags))) {
+            if (SUCCEEDED(g_dx11.context->GetData(e.tb[s], &b, sizeof b, 0)) &&
+                SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, 0))) {
                 double ms = (double)(t - b) * 1000.0 / (double)dj.Frequency;
                 s_gpuDbgMs[s] = ms;
                 // (#2354) Intel 驱动怪癖诊断: 首次收割打印 raw ticks (t-b=0
@@ -3191,12 +3187,6 @@ int dx11RefreshRateHz() {
 //     非阻塞, 全驱动通用无旗标歧义), S_OK 后 Map(READ,0) 即时完成。
 //     250ms 预算超时 = WARP 楔死 → 弃本帧回读(画面保持上一帧), 主循环
 //     照常泵消息, 对 WARP 任何状态主线程都不冻结。
-//   ③ (#2552v4) ② 的 GetData 轮询 flags=0 未拦内部 flush — D3D11 规范
-//     允许运行时在 GetData 内 flush 管线: 真GPU 仅提交命令(便宜), WARP
-//     则是 CPU 同步执行队列全部积压(特效启动期单次实测 14.4s 主线程
-//     冻结, 250ms 预算形同虚设)。WARP 改带 DONOTFLUSH 轮询真非阻塞,
-//     队列由 WARP 工作线程自然消化, 弃帧机制按设计生效; 真GPU 维持
-//     flags=0 原行为。
 // 返回新鲜度: true=本次拷贝成功落盘 buffer; false=弃帧(buffer保留旧内容)
 // (#2354) 回读弃帧累计(原子) — readbackFromStaging 栅栏超时计数, env
 // dx11.readbackSkips 消费: 持续增长=GPU命令队列楔死(消息泵活着画面冻结)。
@@ -3241,13 +3231,8 @@ static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
         // End 栅栏含调用方已入队的 CopyResource — GetData 轮询其完成
         g_dx11.context->End(s_fence);
         const ULONGLONG t0 = GetTickCount64();
-        // (#2552v4) WARP 轮询必须带 DONOTFLUSH: flags=0 时运行时会内部
-        // flush 管线, WARP 上=CPU 同步执行队列全部积压(单次实测 14.4s
-        // 冻结); 真GPU flush 仅提交命令, 维持原 flags=0 行为。
-        const UINT pollFlags = dx11IsWarpSoftwareAdapter()
-                                   ? D3D11_ASYNC_GETDATA_DONOTFLUSH : 0u;
         for (;;) {
-            HRESULT gh = g_dx11.context->GetData(s_fence, nullptr, 0, pollFlags);
+            HRESULT gh = g_dx11.context->GetData(s_fence, nullptr, 0, 0);
             if (gh == S_OK) { gpuDone = true; break; }
             if (gh != S_FALSE) {   // 设备移除等异常 → 弃帧(记录实码)
                 s_lastGetDataHr.store((long)gh, std::memory_order_relaxed);
