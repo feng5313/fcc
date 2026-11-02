@@ -4155,6 +4155,14 @@ int main(int argc, char** argv) {
             // 分帧摊薄收尾重活: atlas上传每帧限量64slot(原200+slot单帧~350ms
             // 主线程冻结); 剩余保留本stage下帧继续, 全部完成才进36。
             // stage35/36期间 >=4 门控跳过粒子渲染。
+            // (#2552v3) 软光栅机队列积压期(前批上传+首绘的WARP慢执行)暂停
+            // atlas上传批 — 队列只出不进加速消化; pres回读(UPLW上屏硬依赖
+            // GPU)撞深队列的等待从~20s降到sky/ocean消化级, 队列空后继续
+            // 分帧上传。真GPU零变化(frameEndBusy恒false直通)。
+            if (dx11IsWarpSoftwareAdapter() && particles::g_particleSystem &&
+                particles::g_particleSystem->frameEndBusy()) {
+                // 跳过本批(stage保持35), 下帧队列空闲再传
+            } else {
             double t0 = platformGetTime();
             bool more = false;
             if (particles::g_particleTextures) {
@@ -4168,6 +4176,7 @@ int main(int argc, char** argv) {
                 dbgPrint("[fcc] 异步收尾3.5a: atlas全量上传完成 (%.1fms)\n",
                          (platformGetTime() - t0) * 1000.0);
                 s_partFinishStage = 36;
+            }
             }
         } else if (s_partFinishStage == 36) {
             double t0 = platformGetTime();
