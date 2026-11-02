@@ -1321,6 +1321,33 @@ std::string hookShaderRoot() {
 std::string hookLuaDir() {
     std::string root = extractToTemp("lua");
     if (root.empty()) return "";
+    // (#2552) 提取目录=包镜像清单同步: extractToTemp只覆盖同名不删旧,
+    // 包内已废除的lua脚本(旧版提取残留, 如particle-papers.lua)每次运行
+    // 仍被lua插件全量加载(watchdog周期热重载失败重试+拖入后台shader
+    // 编译, 弱机骚扰)。删除目录内不在本次包lua/清单中的.lua。
+    {
+        std::error_code ec;
+        fs::path dir = fcc::utf8ToPath(root + "/lua");
+        std::set<std::string> pkgLua;
+        for (const auto& e : files()) {
+            if (e.name.size() > 4 && e.name.compare(0, 4, "lua/") == 0 &&
+                e.name.size() >= 8 &&
+                _stricmp(e.name.c_str() + e.name.size() - 4, ".lua") == 0)
+                pkgLua.insert(fcc::pathToUtf8(
+                    fcc::utf8ToPath(entryDiskName(e.name)).filename()));
+        }
+        for (auto& entry : fs::directory_iterator(dir, ec)) {
+            if (ec || !entry.is_regular_file(ec)) continue;
+            std::string ext = fcc::pathToUtf8(entry.path().extension());
+            if (ext.size() != 4 || _stricmp(ext.c_str(), ".lua") != 0)
+                continue;
+            std::string fn = fcc::pathToUtf8(entry.path().filename());
+            if (!pkgLua.count(fn)) {
+                fs::remove(entry.path(), ec);
+                dbgPrint("[selfinst] 清理废除lua残留: %s\n", fn.c_str());
+            }
+        }
+    }
     return root + "/lua";
 }
 
