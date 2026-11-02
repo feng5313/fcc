@@ -729,8 +729,6 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(readScratch);
     SAFE_RELEASE(frameQuery);   // GPU积压探针(#2269)
     frameQueryPending = false;
-    SAFE_RELEASE(frameEndQuery);  // (#2552) 帧末积压探针
-    frameEndQueryPending = false;
     for (int i = 0; i < 3; i++) {   // #2328 异步回读ring
         SAFE_RELEASE(asyncRb[i].staging);
         SAFE_RELEASE(asyncRb[i].query);
@@ -944,9 +942,6 @@ bool ParticleSystem::init(int maxParticles) {
         D3D11_QUERY_DESC qd = {};
         qd.Query = D3D11_QUERY_EVENT;
         g_dx11.device->CreateQuery(&qd, &gpu_->frameQuery);
-        // (#2552) 帧末探针: render()完整路径尾End — 测队列深部(渲染consume段)
-        // 积压; 创建失败=nullptr静默退化为单探针(现有行为)。
-        g_dx11.device->CreateQuery(&qd, &gpu_->frameEndQuery);
     }
     // 异步回读ring(#2328): 3槽×1728B — 快照包布局(见submitAsyncReadbacks):
     // off0=counters[80..87](32B) off32=counters[0..87](352B)
@@ -2938,69 +2933,35 @@ void ParticleSystem::update(float dt) {
     // VS life<=0 cull兜底); fwMaxLiveSlot_/窗口下限仅在新鲜帧更新, 无
     // 陈旧缩窗风险。首个update帧只发标记跳过1帧(覆盖init风暴)。
     // DONOTFLUSH: 轮询不隐式Flush(等价GL fence轮询不冲命令流)。
-    // (#2552) 双探针: 帧首标记位于队列浅部, 测不到渲染consume段积压 —
-    // WARP(软光栅)上粒子段1~2.5s/帧时帧首标记恒S_OK, 队列积21s后dispatch
-    // CPU调用撞队=主线程冻结21.2s(win10 w3.jpg实测)。frameEndQuery在
-    // render()完整路径尾End, 未完成=上整帧GPU工作未清空=真实积压深度。
-    // 积压早退帧render()同步跳过重pass(renderSkipFrame_, 防"零dispatch
-    // 但渲染pass继续灌队列"积压不清)。
     // (#2540诊断) FCC_PQ_FQ=1跳过frameQuery的End+轮询(整个门控块旁路)
     static const bool s_pqFqOff = [] { const char* e = getenv("FCC_PQ_FQ"); return e && e[0] == '1'; }();
-    renderSkipFrame_ = false;   // (#2552) 每帧重算(门控积压||WARP预算超限)
     if (gpu_->frameQuery && !s_pqFqOff) {
         bool firstMark = !gpu_->frameQueryPending;
         bool backlogged = false;
-        if (gpu_->frameQueryPending || gpu_->frameEndQueryPending) {
-            HRESULT hr = S_OK, hrEnd = S_OK;
-            if (gpu_->frameQueryPending)
-                hr = ctx->GetData(gpu_->frameQuery, nullptr, 0,
-                                  D3D11_ASYNC_GETDATA_DONOTFLUSH);
-            // (#2552) 帧末探针: 上整帧GPU工作(含粒子渲染段)清空判定
-            if (gpu_->frameEndQueryPending)
-                hrEnd = ctx->GetData(gpu_->frameEndQuery, nullptr, 0,
-                                     D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (gpu_->frameQueryPending) {
+            HRESULT hr = ctx->GetData(gpu_->frameQuery, nullptr, 0,
+                                      D3D11_ASYNC_GETDATA_DONOTFLUSH);
             // (#2354) 容差窗口: pending轮询超kProbeTolerance才算积压门控 —
             // 真GPU+DWM深管道query合法2-8帧完成, 旧"下帧首轮询未完成即积压"
             // 在Intel核显上恒门控=精灵粒子永不发射(xin实测连续600帧铁证);
             // 真冻结/启动风暴(#2269本意)pending数百帧, 仍被拦, 保护语义不损
-            // (#2552) 软件适配器零容差: WARP软件执行query无滞后(完成=真实
-            // 状态), 帧末标记未完成=上整帧GPU工作未清空=真积压, 拦; 容差
-            // 13帧在WARP=每帧1s级粒子段下仍积压13s才拦(实测推演)。
-            const int probeTol = dx11IsWarpSoftwareAdapter() ? 0 : kProbeTolerance;
-            if (hr != S_OK || hrEnd != S_OK) ++probePending_;
+            if (hr != S_OK) ++probePending_;
             else probePending_ = 0;
-            backlogged = probePending_ > probeTol;
+            backlogged = probePending_ > kProbeTolerance;
             // (#2354) GPU活着判据: presentedFps>5=帧真实上屏 — DComp管线
             // EVENT query可滞后数千帧而GPU正常出帧(xin UHD620实锤lag 5400帧
             // 与51fps真上屏并存)。上屏活着=队列流动=dispatch零死锁风险,
             // 积压判定解除(门控本意只防GPU真死锁冻结主线程, #2269)。
-            // (#2552) 软件适配器排除: UPLW呈现链(staging回读CPU合成)独立于
-            // D3D命令队列, presentedFps>5与队列分钟级积压并存(win10实测21s);
-            // 且WARP单线程软件执行无并行吞吐可指望 — 软光栅设备豁免失效,
-            // 双探针积压判定生效, 队列深≤1帧粒子段。判据用纯设备判定
-            // dx11IsWarpSoftwareAdapter(授权放行时dx11FastRenderModeEffective
-            // 恒false, #2361, 不能用)。
-            if (backlogged && g_dx11.presentedFps > 5.0 &&
-                !dx11IsWarpSoftwareAdapter()) {
+            if (backlogged && g_dx11.presentedFps > 5.0) {
                 probePending_ = 0;
                 backlogged = false;
-                // (#2552诊断) 豁免限频留痕(10s) — 原豁免静默清零计数,
-                // probeDiag的==13条件永不可达, 排查无线索(本次实害)。
-                static double s_lastExemptLog = -1e9;
-                static long s_exemptCount = 0;
-                ++s_exemptCount;
-                if (env_.time - s_lastExemptLog > 10.0) {
-                    s_lastExemptLog = env_.time;
-                    dbgPrint("[probeDiag] #%ld 豁免: pending清零(presFps=%.1f>5 队列判定流动)\n",
-                             s_exemptCount, g_dx11.presentedFps);
-                }
             }
             // (#2354诊断) probe采样: hr错误码/连续pending数(定位query挂死类型)
             if (probePending_ == 13 || probePending_ == 60 ||
                 (probePending_ > 0 && probePending_ % 600 == 0))
-                dbgPrint("[probeDiag] hr=0x%08lX hrEnd=0x%08lX pending=%d tol=%d presFps=%.1f\n",
-                         (unsigned long)hr, (unsigned long)hrEnd, probePending_,
-                         kProbeTolerance, g_dx11.presentedFps);
+                dbgPrint("[probeDiag] hr=0x%08lX pending=%d tol=%d presFps=%.1f\n",
+                         (unsigned long)hr, probePending_, kProbeTolerance,
+                         g_dx11.presentedFps);
         }
         ctx->End(gpu_->frameQuery);       // 本帧标记(下帧首轮询)
         gpu_->frameQueryPending = true;
@@ -3011,30 +2972,14 @@ void ParticleSystem::update(float dt) {
             // (粘滞位禁回读, 保留上次快照不丢)
             drawTypeMask_ |= cpuActiveTypeMask();
             if (gpuBacklogSkips_ == 1 || gpuBacklogSkips_ % 600 == 0)
-                dbgPrint("[particles] GPU积压: 连续%d帧暂停dispatch+回读+渲染pass(防主线程冻结)\n",
+                dbgPrint("[particles] GPU积压: 连续%d帧暂停dispatch+回读(防主线程冻结)\n",
                          gpuBacklogSkips_);
-            // (#2552) render()联动跳过 — 仅真积压(backlogged); firstMark
-            // 首帧不跳(RT尚无清屏帧, 跳过=垃圾像素合成花屏)
-            renderSkipFrame_ = backlogged;
             return;
         }
         if (gpuBacklogSkips_) {
             dbgPrint("[particles] GPU积压解除: 暂停%d帧后恢复\n", gpuBacklogSkips_);
             gpuBacklogSkips_ = 0;
         }
-        // (#2552) 软件适配器粒子段GPU预算跳帧: 上帧slot0收割值(gpuDbg
-        // ring滞后~4帧, 趋势足够)超预算且WARP软光栅设备 → 本帧render跳过。
-        // 软光栅吞吐极低时粒子段单帧1s+巨pass不再逐帧叠加(队列每帧净积压),
-        // 特效以GPU实际吞吐节奏更新(隔帧冻帧), 主循环全速跑; 真GPU恒不
-        // 触发(dx11IsWarpSoftwareAdapter=false)。预算可用
-        // FCC_PQ_RND_BUDGET_MS覆盖(诊断调参)。
-        static const double s_rndBudgetMs = [] {
-            const char* e = getenv("FCC_PQ_RND_BUDGET_MS");
-            return e ? atof(e) : 300.0;
-        }();
-        if (dx11IsWarpSoftwareAdapter() &&
-            gpuDbgMs(kGpuDbgParticleRender) > s_rndBudgetMs)
-            renderSkipFrame_ = true;
     }
 
     // ---- #2328 空转早退: 0活粒子+0发射+无任何pending操作 ----

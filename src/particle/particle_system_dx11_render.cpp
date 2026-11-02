@@ -1239,22 +1239,6 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     (void)textureAtlas;   // DX域: 图集SRV经setAtlasSrvDX桥接挂载
     if (!initialized_ || !gpu_ || !g_dx11.context) return;
-    // (#2552) 积压/预算跳帧: update()置位(GPU积压门控早退或WARP粒子段
-    // GPU超预算) — 粒子RT保持上帧内容(冻帧), 零GPU命令零状态污染; 防
-    // "零dispatch但渲染pass继续灌队列"(WARP软光栅段1s+/帧, 队列积压
-    // 主线程dispatch撞队冻结21s实测)。主循环/合成全速, 特效以GPU实际
-    // 吞吐节奏更新。
-    if (renderSkipFrame_) {
-        ++renderBudgetSkips_;
-        if (renderBudgetSkips_ == 1 || renderBudgetSkips_ % 300 == 0)
-            dbgPrint("[particles] render跳帧: 连续%d帧(积压门控/WARP预算超限, 粒子冻帧)\n",
-                     renderBudgetSkips_);
-        return;
-    }
-    if (renderBudgetSkips_) {
-        dbgPrint("[particles] render跳帧解除: 连续%d帧\n", renderBudgetSkips_);
-        renderBudgetSkips_ = 0;
-    }
     // (#2354/#2361) GPU段计时slot0: 整个render() consume段(雨+mesh+bb+lua,
     // 嵌套含slot1 FXAA — 纯粒子段口径=slot0-slot1)
     static bool s_gpuDbgReg0 =
@@ -2125,13 +2109,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         (rtContent || meshDrawn || bbDrawn || !luaPipelines_.empty()))
         applyFxaaPass(gpu_->rtW, gpu_->rtH);
     rMark2(3);
-    // (#2552) 帧末积压探针: 完整渲染路径尾End — 下帧update帧首与帧首探针
-    // 一并轮询(#2269双探针), 未完成=上整帧GPU工作未清空=队列深部真积压。
-    // 跳帧/早退路径不End(无新GPU命令, 保留旧标记语义继续拦)。
-    if (gpu_->frameEndQuery) {
-        ctx->End(gpu_->frameEndQuery);
-        gpu_->frameEndQueryPending = true;
-    }
     // 解绑渲染域SRV(防下帧CS UAV同资源hazard — update的CS dispatch绑
     // particles等UAV, 与残留SRV互斥)
     unbindRenderSrvsDX(ctx);

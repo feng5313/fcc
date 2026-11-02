@@ -1526,12 +1526,6 @@ private:
         // dispatch与同步回读(Copy+Map会等整个积压队列=主线程秒级冻结)
         ID3D11Query* frameQuery = nullptr;
         bool frameQueryPending = false;  // 已End未轮询确认
-        // (#2552) 帧末积压探针: render()完整路径尾End — 下帧帧首轮询未完成
-        // =上整帧GPU工作(含粒子渲染consume段)未清空=队列深部真实积压。
-        // 帧首标记(frameQuery)位于队列浅部, 测不到渲染pass积压(WARP启动期
-        // 粒子段1~2.5s/帧, 队列积21s主线程dispatch撞队冻结21s实测)。
-        ID3D11Query* frameEndQuery = nullptr;
-        bool frameEndQueryPending = false;
 
         // ---- 异步回读ring(#2328) — 消除update()内每帧CPU↔GPU同步点 ----
         // 帧末提交快照Copy(counters尾部/counters全量/aliveCounter/waterEvents)
@@ -1730,13 +1724,6 @@ private:
     // 真冻结/启动风暴(#2269)pending数百帧量级, 保护语义不损。
     int probePending_ = 0;
     static constexpr int kProbeTolerance = 12;
-    // (#2552) 本帧render()跳过重pass标志 — update()置位: GPU积压门控早退
-    // (队列深, 渲染pass继续灌队列=积压不清, WARP每帧2.5s级)或WARP粒子段
-    // GPU预算超限(gpuDbgMs(slot0)>阈值, 软光栅吞吐自适应跳帧)。render()
-    // 开头消费: 直接return, 粒子RT保持上帧内容(冻帧), 状态零污染。
-    bool renderSkipFrame_ = false;
-    // (#2552) WARP粒子段跳帧连续计数(限频日志用)
-    int renderBudgetSkips_ = 0;
     // 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
     // 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
