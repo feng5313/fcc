@@ -29,7 +29,11 @@
         if(type==8u){ windFactor *= 0.60; }
     }
     // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
-    if(type!=16u && type!=5u && type!=6u)
+    // #2551 风主令: 浮态落叶/花瓣/纸片(t0/1/3)完全跟随水流 — 空气阻力
+    // 豁免(稳态速度偏差源); 轻飘物蒲公英(t2)浮态保留(受风力语义)
+    bool floatW4 = ((type == 0u || type == 1u || type == 3u)
+                    && p.extra2.x > 0.5);
+    if(type!=16u && type!=5u && type!=6u && !floatW4)
         accel -= velDir * dragK * speed * speed;
 
     // 流光电弧(sv7) — 高频颤抖 (电弧沿路径抖动)
@@ -41,7 +45,9 @@
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
-    if((isFlat || flakeFlat) && speed > 5.0) {
+    // #2551: 浮态叶/纸(t0/1/3)豁免(完全跟随水流, 侧向升力=速度偏差源);
+    // 蒲公英(t2)浮态保留(受风力影响语义)
+    if((isFlat || flakeFlat) && speed > 5.0 && !floatW4) {
         float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
         float2 perp = float2(-velDir.y, velDir.x);
         // 升力系数从0.15提高到0.5, 轻粒子升力更显著
@@ -53,7 +59,8 @@
 
     // 纸片附加横向摆动(swayAmp px/s², swayHz Hz, 相位per-particle)
     // — 报纸大幅左右摇曳/彩纸屑高频微颤; swayAmp=0完全不加
-    if(type==3u && paperFA.w > 0.5){
+    // #2551 浮态(已落水)停摆: 表面张力固定纸面, 位置随波由c2漂移/bob接管
+    if(type==3u && paperFA.w > 0.5 && p.extra2.x < 0.5){
         float2 swayDir2 = float2(-velDir.y, velDir.x);
         float swPh3 = time * max(paperFB.x, 0.05) * 6.2831853 + seed * 6.2831853;
         accel.xy += swayDir2 * sin(swPh3) * paperFA.w * screenScale;

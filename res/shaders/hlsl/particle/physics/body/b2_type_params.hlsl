@@ -282,23 +282,46 @@
             }
             float turbPk = turbFactor * clamp(paperTurbUI / 0.2, 0.0, 10.0) * 20.0;
             float turbGate = 1.0 - 0.7 * foldC;
-            pitchVel += perlin3D(float3(seed * 0.1, time * 0.8, pos.y * 0.008))
-                      * turbPk * (0.4 + 1.2 * rndT) * dt * turbGate;
-            yawVel   += perlin3D(float3(seed * 0.05, time * 0.5, seed * 0.3))
-                      * turbPk * 0.45 * dt * turbGate;
+            // #2551 报纸物理现实: 湍流翻滚/自旋乱舞随 tumbleMul 归零同步
+            // 停止(报纸默认tumble=0 → 空中不旋转); 浮态(已落水)豁免 —
+            // 水面姿态由c2展平块全权管理
+            float turbTumbleK = min(1.0, paperFA.y * 2.0);
+            if(p.extra2.x < 0.5 && turbTumbleK > 0.001){
+                pitchVel += perlin3D(float3(seed * 0.1, time * 0.8, pos.y * 0.008))
+                          * turbPk * (0.4 + 1.2 * rndT) * dt * turbGate * turbTumbleK;
+                yawVel   += perlin3D(float3(seed * 0.05, time * 0.5, seed * 0.3))
+                          * turbPk * 0.45 * dt * turbGate * turbTumbleK;
+            }
             // ── 折态姿态收敛(v12调柔保留翻滚余量): 目标角=对齐角+大范围个体偏移
             // (pitch±46°/roll±26°)+折痕气动钟摆微摆 — 折叠前后姿态剧变且折态彼此
             // 不同, 收敛率放慢(pitch 1.2/roll 1.6)留自然残摆
-            if(foldC > 0.003){
+            // #2551 报纸物理现实: 展开态(foldC≈0)收敛到"水平飘降"姿态 — 平贴角
+            // 与c2浮态展平flatA同式(π/2-|视角角|, 视角一致的水平=俯视全幅/
+            // 平视侧影), 带个体偏移±0.25+微摆; 大张报纸水平摇摆缓降不旋转。
+            // 浮态豁免(落水后c2展平全权接管, 双收敛目标拉锯=水面抖动)
+            if(p.extra2.x < 0.5){
                 paperFA.z *= lerp(1.0, 0.45, foldC);   // yawSpin: 折态自旋减半保留
                 pitchVel *= lerp(1.0, 0.88, foldC);
+                // per-emitter视角角(与c2海洋块/vs同源链): mesh家族俯视π/2~仰视-π/2
+                float tVw = uViewAngle;
+                int emIdVw = int(p.extra.y);
+                if(emIdVw >= 0 && emIdVw < uEmitterWindCount)
+                    tVw = emitters[emIdVw].viewParams.x;
+                tVw = clamp(tVw, 0.0, 1.0);
+                float angVw = (tVw < 0.5) ? lerp(1.5708, 0.0, tVw * 2.0)
+                                           : lerp(0.0, -1.5708, (tVw - 0.5) * 2.0);
+                float flatW = 1.5707963 - abs(angVw);
+                float tpFlat = ((pitch >= 0.0) ? flatW : -flatW)
+                             + (seedA - 0.5) * 0.5
+                             + sin(time * 1.3 + seedC * 6.2832) * 0.10;
                 float tpC = floor(pitch / 3.14159 + 0.5) * 3.14159
                           + (seedA - 0.5) * 1.6
                           + sin(time * 1.3 + seedC * 6.2832) * 0.10;
-                pitch += (tpC - pitch) * min(0.5, 1.2 * foldC * dt);
+                tpC = lerp(tpFlat, tpC, foldC);
+                pitch += (tpC - pitch) * min(0.5, lerp(0.9, 1.2, foldC) * dt);
                 float trC = (seedB - 0.5) * 0.9
                           + sin(time * 1.1 + seedA * 6.2832) * 0.08;
-                roll += (trC - roll) * min(0.5, 1.6 * foldC * dt);
+                roll += (trC - roll) * min(0.5, 1.6 * foldC * dt);   // roll仅折态收敛
             }
         }
     }

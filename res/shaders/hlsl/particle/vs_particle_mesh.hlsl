@@ -627,6 +627,16 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
 
         #include "type/vs_type2.hlsl"
 
+        // === #2551 纸片落水展平: 浮态(extra2.x>0.5, 搁浅=2含)起0.6s平滑摊平 ===
+        // 物理现实: 纸/报纸落水被表面张力摊开 — 动态V折(foldAng)与静态bend
+        // 双双归零, 落水后不再折叠(vs_type3 bend消费本系数, 报纸V折块在下方)。
+        // 落水时刻戳=extra2.w(c2 firstW块写入; type3空闲槽)
+        float paperFlatW = 1.0;
+        if(type==3u && pdF(base + 24) > 0.5){
+            float sinceW = max(uTime - pdF(base + 27), 0.0);
+            paperFlatW = 1.0 - smoothstep(0.0, 0.6, sinceW);
+        }
+
         #include "type/vs_type3.hlsl"
 
         #include "type/vs_snowmesh.hlsl"
@@ -686,6 +696,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             float foldAng = min(lerp(0.05, 1.50, smoothstep(0.35, 0.80, driveN))
                           * (0.90 + 0.20 * seedN)
                           * (0.80 + 0.45 * dynN), 1.75);
+            // #2551 落水展平: 浮态起0.6s摊平V折(表面张力摊开, 水面不再折叠)
+            foldAng *= paperFlatW;
             if(foldAng > 0.002){
                 // ★v9对折几何修复(风主#8492): 真对折=两翼绕竖直折痕相向合拢 →
                 // 位置z同向(两翼同侧向后窝, ∧形折痕朝相机突出), 与法线旋转严格

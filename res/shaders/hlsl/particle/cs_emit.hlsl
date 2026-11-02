@@ -849,8 +849,15 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             // (0.55~1.5×, 叠加于全局size滑条; 报纸/纸巾/信纸v0-2不受影响;
             //  psize不进cs_physics → 纯视觉随机, 飘落行为仍由fallA/fallB掌控)
             if(variant >= 3u) psize *= 0.55 + rnd() * 0.95;
-            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
-            irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
+            // #2551 报纸物理现实: 出生近水平(±72°~103°, b2水平飘降收敛域内)
+            // +零初始翻滚/自旋角速度 — 大张报纸空中不旋转(小纸片仍随机乱舞)
+            if(variant == 0u){
+                initPitch = (rnd() < 0.5 ? 1.0 : -1.0) * (1.25 + rnd() * 0.55);
+                irv = (rnd()-0.5)*1.2; ipv = 0.0; iyv = 0.0;
+            } else {
+                initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
+                irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
+            }
             break;
         }
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard

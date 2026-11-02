@@ -56,13 +56,17 @@
         // 纸片: 翻滚最明显 + 随机突变
         // per-variant倍率(variantParams, Lua可改):
         //   flutterMul×颤动频率 / tumbleMul×翻滚扭矩(整块) / yawSpin=追加自旋扭矩
-        float flutP3 = flutterFreq * max(paperFA.x, 0.05);
-        float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
-        if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
-        aeroTorquePitch = (rotDir * dynamicPress * massInv * 0.5
-                        + sin(time * flutP3 * 1.5 + seed*8.0) * 45.0
-                        + gustImpulse * 35.0) * max(paperFA.y, 0.05);
-        aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0 + paperFA.z * 30.0;
+        // #2551 报纸物理现实: tumbleMul≤0.02(报纸默认0) → 翻滚/自旋扭矩整块
+        // 归零 — 大张报纸空中不旋转(水平摇摆飘降, 姿态收敛见b2报纸块)
+        if(paperFA.y > 0.02){
+            float flutP3 = flutterFreq * max(paperFA.x, 0.05);
+            float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
+            if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
+            aeroTorquePitch = (rotDir * dynamicPress * massInv * 0.5
+                            + sin(time * flutP3 * 1.5 + seed*8.0) * 45.0
+                            + gustImpulse * 35.0) * max(paperFA.y, 0.05);
+            aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0 + paperFA.z * 30.0;
+        }
     // 鱼群(t6)姿态由游泳块+yaw状态机管理(无翻滚扭矩分支)
     } else if(isFlat && !grounded) {
         // 其他扁平粒子: 随机旋转 + 阵风
@@ -103,7 +107,11 @@
     //   roll+=yawVel*dt*0.3 把φ泄漏进banking, pitch/roll扭矩污染姿态。
     //   鸟的roll(banking)/pitch(恒0)/φ全部由type5块自管 — 与昆虫/鱼群并列排除。
     // 流光速度系数=0(静止, b2)时旋转姿态一并冻结 — "<0.1为静止"全语义
+    // #2551 浮态叶/纸(extra2.x>0.5已落水): 旋转积分整块跳过 — 姿态由c2
+    // 水面块全权管理(每帧展平pitch+清角速度), 此处任何残余积分都会
+    // 与c2展平目标拉锯=水面持续晃动
     if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u && type!=5u
+       && !floatingW
        && !(type==4u && sparkSpdMul <= 0.0)){
     // 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼0.82(防翻滚瞬衰)
     float pitchDamp = (isFlat || flakeFlat) ? lerp(0.86, 0.94, seedB)
