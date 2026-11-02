@@ -986,10 +986,18 @@ void updateWindowHitRegion() {
     DeleteObject(hitRgn);
 
 #ifdef FCC_USE_DX11
-    // 快速渲染模式 — UPLW 逐像素 alpha 呈现: alpha=0 区域由 Windows
-    // 自动鼠标穿透, 无需(且禁止) SetWindowRgn。区域只更新 s_interactiveRgn
-    // (供 fccIsPointInteractive 判定), 窗口保持全屏但透明部分穿透。
-    if (g_fastRenderMode && !forceFullScreen) {
+    // UPLW 逐像素 alpha 呈现(纯VM/WARP + #2428 Intel核显默认路径): alpha=0
+    // 区域由 Windows 自动鼠标穿透, 无需(且禁止) SetWindowRgn。区域只更新
+    // s_interactiveRgn(供 fccIsPointInteractive 判定), 窗口保持全屏但透明
+    // 部分穿透。
+    // (#2550) 门控判据修正: 旧判据 g_fastRenderMode 漏拦 Intel UPLW 路径 —
+    // 该路径特效引擎保留(dx11_context.cpp 呈现分叉: fastRenderMode 不触发),
+    // SetWindowRgn 照常提交到 UPLW 窗口, 而窗口区域与 UpdateLayeredWindow
+    // 的 layered surface 互斥(ULW 调用成功但内容永不上屏) → Intel 核显真GPU
+    // 图片/音乐/3D 全模式无画面(yun UHD630 实测)。dx11UplwActive() 是
+    // "像素流走 ULW" 的准确谓词; FL<11_0 老GPU(fast=1 但 blt+SLWA(255)
+    // 直呈)不在其列, 照常走区域裁剪(整窗不透明需 region, 跳过=黑屏)。
+    if (dx11UplwActive() && !forceFullScreen) {
         if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
         DeleteObject(targetRgn);
         return;

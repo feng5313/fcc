@@ -1671,6 +1671,13 @@ bool isFullClothDisplayReady() {
   if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)
     return true;
 
+  // (#2550) 3D查看器(fbx/glb)无图片布料语义 — 布料门按"softbody激活+
+  // particleCount>0"判(1693行), glb直启时布料从未激活恒false → 主循环
+  // contentReady=false → 粒子帧块整段跳过(含程序集换装推进) → fbx粒子化
+  // 模型永不出场(3D黑屏)。查看器模式直通。
+  if (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad)
+    return true;
+
   if (!g_viewer.dimsLoaded || g_viewer.textureId == 0)
     return false;
 

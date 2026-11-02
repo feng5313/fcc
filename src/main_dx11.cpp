@@ -4825,7 +4825,14 @@ int main(int argc, char** argv) {
             }
             g_curStageStr = "pumpParticle";
             // 仅视频/动图停粒子(解码抢 CPU)。音乐封面必须保留粒子特效。
-            if (!aq::effectsDisabled() && !g_viewer.isVideo && !g_viewer.isAnimatedGif)
+            // (#2550) fbx查看器豁免 — 查看器粒子化渲染是显示本体(非特效
+            // 装饰): fx=0时泵被拦 → s_partFinishStage 恒0 → 
+            // particlesReadyFlag()=false → 粒子块门死锁 → 查看器粒子永
+            // 不出场(3D黑屏, yun UHD630 fx=0直启glb实测stage=0恒定)。
+            // 与粒子块门/清场块(#2550)同款豁免。
+            if ((!aq::effectsDisabled() || g_viewer.fbxPlayer.isLoaded() ||
+                 g_viewer.pendingFbxLoad) &&
+                !g_viewer.isVideo && !g_viewer.isAnimatedGif)
                 pumpParticleAsync();
             preSeg("pumpParticleAsync");
             // #2233 grid分帧换装统一推进点(原dx11ocean::frame()内): 每帧恰好
@@ -5936,6 +5943,47 @@ int main(int argc, char** argv) {
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
             if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
             if (doRender) gpuprof::frameBegin(g_dx11.context);
+            // (#2550诊断V2) 帧门全量采样(无条件区) — 旧gateDiag在粒子块内,
+            // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
+            // 全true但块实测不执行(Pass0b/gateDiag双零), 需无条件观测点定位
+            // 真实断链条件。空指针三目保护, 每360帧一次, 零成本。
+            {
+                static int s_gateDiag2 = 0;
+                if (++s_gateDiag2 >= 360) {
+                    s_gateDiag2 = 0;
+                    dbgPrint(
+                        "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
+                        "content=%d fxDis=%d fbxLoad=%d fbxPend=%d doR=%d "
+                        "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
+                        "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
+                        (int)mediaNeedsFrame, (int)mediaReady,
+                        (int)isFullClothDisplayReady(),
+                        (int)editor::isEditorActive(), (int)contentReady,
+                        (int)aq::effectsDisabled(),
+                        (int)g_viewer.fbxPlayer.isLoaded(),
+                        (int)g_viewer.pendingFbxLoad, (int)doRender,
+                        (int)uplwDragFreeze, (int)g_viewer.imageHidden,
+                        (int)s_particleInitDone, (int)s_partFinishStage,
+                        particles::g_particleUI ? 1 : 0,
+                        particles::g_particleUI
+                            ? (int)particles::g_particleUI->hasMainEmitters()
+                            : -1,
+                        particles::g_particleUI
+                            ? (int)particles::g_particleUI->hasFsEmitters()
+                            : -1,
+                        particles::g_particleSystem
+                            ? (int)particles::g_particleSystem
+                                  ->hasActiveEmitters()
+                            : -1,
+                        particles::g_particleSystem
+                            ? particles::g_particleSystem->getEmitterCount()
+                            : -1,
+                        particles::g_particleSystem
+                            ? (int)particles::g_particleSystem->getStats()
+                                  .activeParticles
+                            : -1);
+                }
+            }
             if (doRender && contentReady && !g_viewer.imageHidden && !uplwDragFreeze) {
 #ifdef _WIN32
                 if (desktopWallpaperIsActive())
@@ -7391,7 +7439,11 @@ int main(int argc, char** argv) {
             // 零回读零interop)
             // 特效级别=无 — 粒子渲染全跳过; 但需执行一次 killAll
             // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
+            // (#2550) fbx查看器豁免 — 查看器粒子是显示主体(非特效装饰),
+            // fx=0清场块每帧 killAll+销毁RT 会把刚出生的查看器粒子杀掉
+            // (出生-清场乒乓, 模型永黑), 与粒子块门(#2550修复C)同款豁免
             if (aq::effectsDisabled() &&
+                !(g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad) &&
                 s_particleInitDone && particles::g_particleSystem &&
                 s_particleTex && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
                 // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
@@ -7606,32 +7658,31 @@ int main(int argc, char** argv) {
                 particles::g_particleTextures->flushPendingUploads(
                     64);  // #2269 限量分帧: 启动期worker产出的200+slot单帧全量
                           // 上传~350ms主线程冻结; 运行期增量远小于64,行为不变
+            // (#2550) 程序集换装推进无条件每帧执行 — 旧位置仅在下方粒子渲染块
+            // 首部(runParticleFrameDX), 块被任一门控跳过(特效档=无/contentReady
+            // 布料门/视频让路)时换装永不推进(ensureAdoptInitProgs 唯一消费点)
+            // → CS恒null死锁: init线程"程序集blob待主线程换装"永悬, fbx查看器
+            // 粒子批次永不出场(spawnDiag csReady=0洪流), 3D模型黑屏(yun UHD630
+            // fx=0直启glb实测20377帧恒0)。换装=程序集装载(每帧限额Create分帧),
+            // 与本帧是否渲染粒子无关; 空查询零成本(原子读)。#2229贴图泵同款
+            // "无条件推进"模式。
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->ensureAdoptReloadProgs();
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->ensureAdoptReloadProgs();
+            if (particles::g_particleSystem)
+                particles::g_particleSystem->ensureAdoptInitProgs();
+            if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->ensureAdoptInitProgs();
+            // (#2550) fbx查看器豁免特效档门 — 3D模型查看器的粒子化渲染是查看
+            // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
+            // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
+            const bool fbxViewerActive =
+                g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad;
             if (contentReady && s_particleInitDone && particlesReadyFlag() &&
-                particles::g_particleUI && particleGate && !aq::effectsDisabled() &&
+                particles::g_particleUI && particleGate &&
+                (!aq::effectsDisabled() || fbxViewerActive) &&
                 !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
-                // (#2354诊断) 粒子主门控每秒一采样 — 定位断链条件
-                {
-                    static int s_gateDiag = 0;
-                    if (++s_gateDiag >= 180) {
-                        s_gateDiag = 0;
-                        dbgPrint(
-                            "[gateDiag] content=%d init=%d stage=%d ui=%d gate=%d fxDis=%d video=%d doR=%d mainEm=%d fsEm=%d actEm=%d emitterN=%d\n",
-                            (int)contentReady, (int)s_particleInitDone, (int)s_partFinishStage,
-                            particles::g_particleUI ? 1 : 0, (int)particleGate,
-                            (int)aq::effectsDisabled(), (int)g_viewer.isVideo, (int)doRender,
-                            particles::g_particleUI
-                                ? (int)particles::g_particleUI->hasMainEmitters()
-                                : -1,
-                            particles::g_particleUI ? (int)particles::g_particleUI->hasFsEmitters()
-                                                    : -1,
-                            particles::g_particleSystem
-                                ? (int)particles::g_particleSystem->hasActiveEmitters()
-                                : -1,
-                            particles::g_particleSystem
-                                ? particles::g_particleSystem->getEmitterCount()
-                                : -1);
-                    }
-                }
                 int particleW = g_dx11.width;
                 int particleH = g_dx11.height;
                 if (particleW < 1) particleW = 1;

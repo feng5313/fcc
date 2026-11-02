@@ -1849,6 +1849,13 @@ static bool s_directBB = false;   // 本帧直渲(dx11BeginFrame 更新)
 
 static bool dx11UseDirectBackbuf() {
     if (g_fastRenderMode) return false;      // WARP: present 端回读 sceneTex
+    // (#2550) UPLW 呈现禁用直渲: UPLW 架构=帧内容(图片+特效+UI)统一进
+    // sceneTex — composite 对 UPLW 早退仅重绑 sceneTex(dx11CompositeScene),
+    // present 端回读 sceneTex。直渲会把图片直绘 backbuffer → 图片与UI
+    // 分裂在两纹理, 回读只见UI不见图片 → Intel 核显(启动默认档 fx=无即
+    // 满足直渲条件)UPLW 上屏无画面。swapchain 在 UPLW 下闲置, 直渲省的
+    // composite 拷贝本就被 UPLW 早退跳过, 禁用零性能损失。
+    if (dx11UplwActive()) return false;
     if (!aq::effectsDisabled()) return false; // 仅特效全禁
     if (s_upscalerFn) return false;           // DLSS 插件链需 sceneTex 源
     return g_dx11.swapChain != nullptr && g_dx11.rtv != nullptr;
@@ -3305,8 +3312,18 @@ bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
     // #9656: 离屏 sceneTex 直拷 (当前帧内容); 无离屏时回退 backbuffer
-    ID3D11Texture2D* src = g_dx11.sceneTex;
+    // (#2550) 回读源=本帧实际渲染目标: #2316 直渲(s_directBB)帧内容直绘
+    // backbuffer, 恒读 sceneTex 拿 stale 旧帧(DComp机 fx=无 直渲组合下
+    // 录屏/回读黑帧)。直渲帧场景与UI同在backbuffer, "仅渲染FB"语义在
+    // 直渲下退化为含UI(新鲜性优先); UPLW 路径已禁直渲(dx11UseDirectBackbuf),
+    // 恒 sceneTex 不受影响。
+    ID3D11Texture2D* src = nullptr;
     ID3D11Texture2D* backBuf = nullptr;
+    if (s_directBB && g_dx11.swapChain) {
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) src = backBuf;
+    }
+    if (!src) src = g_dx11.sceneTex;
     if (!src) {
         if (!g_dx11.swapChain) return false;
         g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
