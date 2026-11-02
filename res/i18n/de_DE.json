@@ -1656,6 +1656,7 @@
     "全选###imanall": "Alle auswählen",
     "反选###imaninv": "Auswahl umkehren",
     "无动画###imannone": "Keine Animation",
-    "取消###impcancel": "Abbrechen"
+    "取消###impcancel": "Abbrechen",
+    "正在进行软件渲染转换...": "Software-Rendering-Konvertierung läuft..."
   }
 }

@@ -19,6 +19,7 @@
 #include "self_installer.h"  // selfinst::isInstallerMode: 安装/分享程序数据源判定
 #endif
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
+#include "busy_indicator.h" // (#2552) WARP无GPU机特效图"软件渲染转换"提示布防
 #include <algorithm>
 #include <vector>
 #include <atomic>
@@ -776,6 +777,14 @@ void OverlayState::setCurrentImage(const std::string &path) {
              normPath.c_str(), (int)hasCurves, (int)hasRipple,
              (int)hasParticles, (int)hasSway, (int)hasAirwaveOverride,
              g_config.airwaveIdleMult);
+
+    // (#2552风主令) 无GPU(WARP)机: 本图带任一特效 → 布防左下角"正在进行
+    // 软件渲染转换..."提示。shader JIT在首次大CS dispatch的主线程调用内
+    // 联冻结(实测21.8s), 提示须在卡顿前一帧上屏; 布防入口自判纯软件适配
+    // 器(真GPU忽略)+会话仅一轮(JIT逐进程只付一次)。
+    if (g_config.fxQuality > 0 &&
+        (hasCurves || hasRipple || hasParticles || hasSway))
+        busy::warpSimNotifyArm();
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
     // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器

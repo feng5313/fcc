@@ -16,6 +16,7 @@
 #endif
 #ifdef FCC_USE_DX11
 #include "hot_reload.h"           // hotreload::status().inFlight（编译着色器）
+#include "dx11_context.h"         // dx11IsWarpSoftwareAdapter（纯软件适配器判定）
 #endif
 
 #include <chrono>
@@ -104,11 +105,81 @@ std::string sampleExtras() {
     return "";
 }
 
+// (#2552风主令) WARP软件渲染转换提示 — 无GPU机开特效图, shader JIT发生在
+// 首次大CS dispatch的主线程调用内(实测单次冻结21.8s), 冻结期间主线程无
+// 新帧, 提示必须在卡顿前一帧已上屏(呈现帧驻留贯穿冻结期)。
+// 生命期: 切图侧布防(本图有特效) → 采样间隔>0.5s=卡顿证据 → 连续10s无
+// 卡顿(启动风暴结束)自动消失; 每会话仅一轮(JIT逐进程只付一次, 后续图不
+// 再打扰); 迟迟无卡顿(15s)撤防=本会话无账可付。真GPU布防即忽略。
+bool s_warpWanted = false;        // 本轮布防生效中
+bool s_warpShow = false;          // 本采样帧应显示(computeText最高优先)
+bool s_warpSessionDone = false;   // 会话已结(不再显示)
+double s_warpArmT = 0.0;
+double s_warpLastSample = 0.0;
+bool s_warpSawStall = false;
+double s_warpQuietSince = 0.0;
+
+// tick采样帧驱动(100ms节流后调用, 帧间隔≈采样间隔 — 冻结帧天然表现为
+// 超长采样间隔)。返回true=提示仍活跃。
+bool warpSimSample(double t) {
+    if (!s_warpWanted) { s_warpShow = false; return false; }
+    const double dt = t - s_warpLastSample;
+    s_warpLastSample = t;
+    if (dt > 0.5) {               // 主线程冻结证据(JIT/首绘启动风暴)
+        s_warpSawStall = true;
+        s_warpQuietSince = 0.0;
+    }
+    if (s_warpSawStall) {
+        if (dt <= 0.5) {          // 静默累计(无冻结的连续采样)
+            if (s_warpQuietSince <= 0.0) s_warpQuietSince = t;
+            if (t - s_warpQuietSince >= 10.0) {
+                s_warpWanted = false;
+                s_warpSessionDone = true;
+                s_warpShow = false;
+                return false;
+            }
+        }
+        s_warpShow = true;
+        return true;
+    }
+    if (t - s_warpArmT > 15.0) {  // 无卡顿: 本会话无JIT账可付, 撤防结会话
+        s_warpWanted = false;
+        s_warpSessionDone = true;
+        s_warpShow = false;
+        return false;
+    }
+    s_warpShow = true;            // 卡顿尚未发生: 预先上屏(风主令"卡顿前")
+    return true;
+}
+
 }  // namespace
+
+// (#2552) 切图侧布防入口(curve.cpp 切图默认块调用)。
+void warpSimNotifyArm() {
+#ifdef FCC_USE_DX11
+    if (!dx11IsWarpSoftwareAdapter()) return;   // 真GPU(含warpboot期): 恒不提示
+    if (s_warpSessionDone) return;              // 会话已付JIT, 不再打扰
+    const double t = nowSec();
+    if (!s_warpWanted) {
+        s_warpWanted = true;
+        s_warpArmT = t;
+        s_warpLastSample = t;
+        s_warpSawStall = false;
+        s_warpQuietSince = 0.0;
+    } else {
+        s_warpArmT = t;   // 风暴窗口内换图: 续期
+    }
+#endif
+}
 
 // 聚合当前"应显示"的原始文案(已翻译); 无忙碌返回空串。
 // 优先级: 编译着色器(不可关) → 插件 → 扩展 → 视频/媒体 → 缩略图 → 图片解码。
 static std::string computeText() {
+    // (#2552) WARP软件渲染转换 — 第1类最高优先(风主令: 卡顿前必须可见,
+    // 不被"编译着色器"等忙碌状态抢占显示窗口)
+    if (s_warpShow)
+        return _("正在进行软件渲染转换...");
+
     // 第1类：编译着色器（恒显示，不受开关影响）。含文件相对路径标签(#2103)。
     std::string label;
     if (shaderBusy(label)) {
@@ -148,14 +219,17 @@ void tick() {
         return;   // 100ms 采样(节流重数据源加锁, 状态条无感更新)
     s_last = t;
 
+    warpSimSample(t);   // (#2552) WARP转换提示生命期驱动(卡顿检测/消失)
+
     std::string desired = computeText();
     const std::string prevShown = s_text;
 
     if (!desired.empty()) {
         s_emptySince = 0.0;
         if (desired == s_desired) {
-            // 同一忙碌持续 ≥500ms 才显示(风主: <500ms 瞬态任务无需提示)
-            if (t - s_desiredSince >= 0.5)
+            // 同一忙碌持续 ≥500ms 才显示(风主: <500ms 瞬态任务无需提示);
+            // (#2552)WARP转换提示例外: 卡顿发生在布防后秒级, 须立即上屏
+            if (s_warpShow || t - s_desiredSince >= 0.5)
                 s_text = desired;
         } else {
             // 期望文案变化 → 重新起算稳定窗

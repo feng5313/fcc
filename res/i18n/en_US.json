@@ -1772,6 +1772,7 @@
     "全选###imanall": "Select All",
     "反选###imaninv": "Invert Selection",
     "无动画###imannone": "No Animation",
-    "取消###impcancel": "Cancel"
+    "取消###impcancel": "Cancel",
+    "正在进行软件渲染转换...": "Software rendering conversion in progress..."
   }
 }
