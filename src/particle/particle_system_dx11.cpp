@@ -1127,7 +1127,7 @@ void ParticleSystem::ensureZeroFillCS() {
     // (#2345) 运行期常见=冷缓存被#2228闸门拒(主线程禁同步编译),
     // 非shader错误; 调用方(dispatchZeroFillDX)负责CPU回退+kick自愈。
     // ⚠禁static: 数组持有&gpu_->csZeroFill, 而粒子系统会shutdown→init
-    // 重建(档位切换1048575↔131072实测两代), static捕获首代指针=悬垂写
+    // 重建(档位切换1048575↔262144实测两代), static捕获首代指针=悬垂写
     // (第二代CS永远null=每轮"CS未就绪"死循环, #2345 diag实测)。
     const struct { const char* src; ID3D11ComputeShader** dst;
                    const char* tag; } kZf[] = {

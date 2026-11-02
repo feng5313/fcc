@@ -218,7 +218,7 @@ void applyLevelEx(int lv, double now, bool force) {
 
 // ── 档位 profile — 粒子倍率/水波cap/布料div/柔体div/阴影 ────────────────
 //   无  = 特效全禁(渲染旁路+清粒子)
-//   低  = 粒子×1/8(最低3) 水波512 布料16 柔体32 阴影off  (链L12)
+//   低  = 粒子×1/4(#2553) 水波512 布料16 柔体32 阴影off  (链L12+粒子档覆盖)
 //   中  = 粒子×1/2 水波1024 布料÷2 柔体÷2 阴影off      (链L2+覆盖)
 //   高  = 全开(原始值)                                    (链L0)
 void applyFxProfile(int fx) {
@@ -233,7 +233,12 @@ void applyFxProfile(int fx) {
             if (ui) ui->requestKillAll();
             break;
         case Mode::Low:
-            applyLevelEx(12, t, true); // 阴影off 粒子×1/8 水波512 布料16 柔体32
+            // L12 = 阴影off 水波512 布料16 柔体32; 粒子档单独覆盖(#2553 风主令:
+            // 低档粒子=高特效1/4, L12默认÷8过狠)
+            applyLevelEx(12, t, true);
+            applyParticleLevel(2);
+            dbgPrint("[自适应画质] 特效:低 (阴影=off 粒子=×1/4 水波cap=%d 布料div=%d 柔体div=%d)\n",
+                     s_rippleCap, g_config.sbClothMeshDivisions, g_config.sbMeshDivisions);
             break;
         case Mode::Mid:
             // L2 = 阴影off+粒子×1/2; 再单独覆盖水波1024/布料÷2/柔体÷2
@@ -372,15 +377,15 @@ static bool fastFxAllowedCore() {
 // (#2361) 公开判据 — dx11粒子init门控等跨模块查询(见adaptive_quality.h)
 bool userFxAuthorized() { return fastFxAllowedCore(); }
 
-// (#2361) 粒子池容量(按当前档位): 与粒子发射器缩放档同源(低×1/8 中×1/2)。
+// (#2361) 粒子池容量(按当前档位): 与粒子发射器缩放档同源(低×1/4(#2553) 中×1/2)。
 // initParticleUI 建 g_particleSystem 时取值一次定死(禁动态扩容); 快速渲染
 // 机(WARP)全量104万池=GPU分配/更新风暴=设备楔死根因(实测画面冻结), 低档
-// 131072 池(≈16MB)是弱机安全基线。发射器配额缩放由上传侧 scaleParticleMax
+// 262144 池(≈32MB)是弱机安全基线。发射器配额缩放由上传侧 scaleParticleMax
 // 即时应用(#2529), 与池容量天然对齐。
 int particlePoolCap() {
     int m = ((Mode)s_mode == Mode::Auto) ? s_autoFx.load() : s_mode;
     switch ((Mode)m) {
-        case Mode::Low:  return 131072;   // 1048576/8
+        case Mode::Low:  return 262144;   // 1048576/4 (#2553: 低档粒子=高特效1/4)
         case Mode::Mid:  return 524288;   // 1048576/2
         default:         return 1048576;  // 高/自动=全量
     }
