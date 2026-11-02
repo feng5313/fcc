@@ -223,10 +223,10 @@ int setup(int argc, char** argv) {
     if (dx11IsBasicRenderDriver()) {
         // WARP 泵前强制低档粒子池: 全量 104 万池在软件光栅上 = GPU 分配/
         // 更新风暴 → 设备内部 OOM/DEVICE_REMOVED 楔死 (#2354 win10 铁证);
-        // 低档 13 万池(≈16MB)安全。档位只影响池容量/配额, 不影响编译键集
+        // 低档 26 万池(≈32MB,#2553)安全。档位只影响池容量/配额, 不影响编译键集
         // (bake 变体照常全编), 配置只读(settingsSetReadOnly)不落盘。
         aq::setMode((int)aq::Mode::Low);
-        cliPrint("WARP warmup: fx profile forced Low (particle pool 131072)\n");
+        cliPrint("WARP warmup: fx profile forced Low (particle pool 262144)\n");
     }
     dx11SetCompileWarmMode(true);   // 编译出口建对象 = 驱动 JIT 收取
     cliPrint("Warmup device ready (%.0f ms) - compile-time driver JIT enabled\n",

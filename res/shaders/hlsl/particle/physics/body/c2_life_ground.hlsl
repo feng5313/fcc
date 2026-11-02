@@ -274,6 +274,7 @@
                 bool firstW = (p.extra2.x < 0.5);
                 if(firstW){
                     p.extra2.x = 1.0;      // 浮态标记(c1停翻滚扭矩)
+                    p.extra2.w = time;     // #2551 落水时刻(VS展平动画起点: 报纸V折+静态bend平滑摊平)
                     // #11328 涟漪限开阔水面: 近岸带(floorYW贴屏底)水浅岸线
                     // 处高频落水涟漪叠加=乱纹抖动观感, 不发事件
                     if(floorYW > groundY + 30.0)
@@ -379,16 +380,19 @@
                 // #9951 深度缓漂到重采样目标(extra2.y): 摊开期间y=f(z)随之
                 // 平滑滑动(落点→漂浮位=水流携带观感), 帧间连续无跳变
                 pos.z += (p.extra2.y - pos.z) * min(1.0, 0.6 * dt);
-                // #9964 随波漂移(风主令): 方向=云风向, 速度=波速1/2 —
-                // x=屏幕px/s(峰波相速·pxPerM), z=RT深度px/s(÷A.z m/px;
-                // 世界+z远处=RT z减小故取负); 静风D.xy=(0,0)自然零漂移;
-                // 保留小幅轨道摆动(自然漂浮感)
-                // #10284 水流模式(D.w≥0.5): 方向=水流方向, 速度=流速全速
+                // #9964 随波漂移: 方向=云风向, 速度=波速 — x=屏幕px/s(峰波
+                // 相速·pxPerM), z=RT深度px/s(÷A.z m/px; 世界+z远处=RT z减小
+                // 故取负); 静风D.xy=(0,0)自然零漂移; 保留小幅轨道摆动(自然漂浮感)
+                // #10284 水流模式(D.w≥0.5): 方向=水流方向, 速度=流速
                 // (真实输运; D.xy=流向单位, D.z=flowSpeed m/s)
                 // #2412 真实浮力: 漂移=水流对浮体的一阶拖拽(动量守恒) —
                 // 旧版每帧硬置速度(零惯性), 现从当前速度平滑追踪到流速
-                // (k=4/s: 落水后~0.25s加速到随流, 惯性自然)
-                float driftMul = (uOceanAlignD.w > 0.5) ? 1.0 : 0.5;
+                // #2551 风主令: 落叶/花瓣/纸片(t0/1/3)落水**完全跟随水流
+                // 速度**(两模式全速+8/s快锁, 配b3/b4水平外力豁免=速度
+                // 精确=流速); 轻飘物蒲公英(t2)落水半速随流(0.5×)+4/s
+                // (轻飘体感, 风力照常作用)
+                float driftMul = (type == 2u) ? 0.5 : 1.0;
+                float followK  = (type == 2u) ? 4.0 : 8.0;
                 float flowVX = uOceanAlignD.x * uOceanAlignD.z * driftMul * pxPerM
                              + sin(time * 0.5 + seed * 7.0) * 3.0 * screenScale;
                 // #2412/#11328 水流跟随方向链(鱼系#2210同源裁定):
@@ -399,8 +403,8 @@
                 // → 叶flowVZ取负(向远处=图顶随流, 与鱼/波峰三方同向)
                 float flowVZ = -uOceanAlignD.y * uOceanAlignD.z * driftMul
                               / max(uOceanAlignA.z, 1e-6);
-                vel.x += (flowVX - vel.x) * min(1.0, 4.0 * dt);
-                vel.z += (flowVZ - vel.z) * min(1.0, 4.0 * dt);
+                vel.x += (flowVX - vel.x) * min(1.0, followK * dt);
+                vel.z += (flowVZ - vel.z) * min(1.0, followK * dt);
                 // #9971 近岸停驻(随波模式): 水线随z向近漂移持续下沉, 穿出RT底时
                 // overWater翻false→搁浅/地面分支边界都不命中→1帧自由落体
                 // →地面isLight快速消亡→slot循环重生 = 固定位置上下快速跳动

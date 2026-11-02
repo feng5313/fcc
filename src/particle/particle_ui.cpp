@@ -509,7 +509,7 @@ bool ParticleUI::init(int screenW, int screenH) {
   dbgPrint("[particle_ui] textures OK, initParticleSystem... (+%.0fms)\n",
            iuNow() - iuT0);
   fflush(stderr);
-  // (#2361) 池容量按特效档位: 低=131072 中=524288 高/自动=1M(aq::particlePoolCap)。
+  // (#2361) 池容量按特效档位: 低=262144(#2553) 中=524288 高/自动=1M(aq::particlePoolCap)。
   // 全量104万池在快速渲染机(WARP软光栅)上=GPU分配/更新风暴=设备楔死根因
   // (win10实测画面冻结); 低档池是弱机安全基线。固定池一次定死;
   // 禁用运行时动态扩容 (否则帧率不回升)。

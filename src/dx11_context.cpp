@@ -1195,7 +1195,7 @@ static void finalizeFastRenderModeEarly(D3D_FEATURE_LEVEL fl) {
 bool dx11FastRenderModeEffective() {
     if (g_fastRenderMode) {
         // (#2361) WARP(支持CS/PS 5_0)上用户授权档=粒子init放行: 池容量已按
-        // 档分缩(aq::particlePoolCap, 低档13万≈16MB — 全量104万池实测设备
+        // 档分缩(aq::particlePoolCap, 低档26万≈32MB — 全量104万池实测设备
         // 楔死画面冻结); FL<11_0老GPU建不了特效shader恒旁路。
         if (aq::userFxAuthorized() && dx11IsWarpSoftwareAdapter()) return false;
         return true;

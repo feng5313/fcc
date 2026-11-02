@@ -614,7 +614,7 @@ void ParticleRegistry::initBuiltinPaperDefaults() {
     auto& plist = params_[3];
     plist.resize(16);
     //            mode aspect scale bend | flutter tumble yawSpin swayAmp | swayHz glide dragMul massMul
-    static const float kV0[]  = {0, 1.3f,  1.55f, 0.001f,  0.50f, 1.35f, 0.05f, 380,   0.32f, 0.30f, 1.15f, 1.65f}; // 报纸: 大张宽幅气动V折
+    static const float kV0[]  = {0, 1.3f,  1.55f, 0.001f,  0.50f, 0.0f,  0.0f,  380,   0.32f, 0.30f, 1.15f, 1.65f}; // 报纸: 大张宽幅水平飘降(#2551 tumble=0不旋转, 气动V折保留)
     static const float kV1[]  = {0, 1.0f,  1.15f, 0.5f,    0.9f,  0.3f,  0.2f,  600,   0.8f,  0.0f,  2.2f,  0.6f }; // 纸巾: 轻软大弯缓降
     static const float kV2[]  = {0, 0.78f, 1.0f,  0.12f,   0.9f,  0.6f,  0.2f,  600,   0.8f,  0.0f,  1.1f,  0.6f }; // 信纸: 竖长平滑
     static const float kV3[]  = {3, 0.85f, 0.80f, 0.28f,   1.2f,  2.2f,  0.1f,  200,   0.6f,  0.0f,  1.1f,  0.9f }; // 揉皱: 快速翻滚

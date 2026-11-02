@@ -57,8 +57,10 @@
                 mpos.x += sk5 * t5 * t5 * scl;
             }
             // Slight random bend for all — bend>0时覆盖随机弯曲量(每变体可调)
+            // #2551 落水展平: 浮态起0.6s静态弯曲随paperFlatW摊平(vs_particle_mesh计算)
             float bendV = muv.y*2.0-1.0;
             float bendAmt = (bend > 0.001) ? bend : (0.1 + seedN*0.2);
+            bendAmt *= paperFlatW;
             mpos.z += bendV*bendV * bendAmt;
             mnor = normalize(float3(mnor.xy, mnor.z + 0.3));
         }  
