@@ -2511,11 +2511,6 @@ void ParticleUI::updateAndRender(float dt) {
   gpuprof::mark("prnd");   // #2527 细分: render段(粒子pass+fxaa)
   if (g_particleTextures)
     g_particleSystem->render(g_particleTextures->getTextureHandle());
-  // (#2552v2) 帧末积压探针End — 调用层每帧必达(render内部早退/跳帧/
-  // 纹理null路径全覆盖): 标记覆盖本帧全部GPU命令, 下帧帧首#2269门控
-  // 轮询, 未完成=真积压→拦。旧版End在render完整路径尾, 断档帧下帧
-  // 轮询旧标记误放行→撞上帧末尾刚入队的CS(WARP上19s实测)。
-  g_particleSystem->endFrameProbe();
   double tUpd2 = platformGetTime();
   {
     static int s_uarN = 0;

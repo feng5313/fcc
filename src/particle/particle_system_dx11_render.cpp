@@ -2125,8 +2125,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         (rtContent || meshDrawn || bbDrawn || !luaPipelines_.empty()))
         applyFxaaPass(gpu_->rtW, gpu_->rtH);
     rMark2(3);
-    // (#2552v2) 帧末积压探针End已移至updateAllAndRender调用层(endFrameProbe,
-    // 每帧必达) — 本处旧End在render早退/跳帧帧断档, 下帧轮询旧标记误放行。
+    // (#2552) 帧末积压探针: 完整渲染路径尾End — 下帧update帧首与帧首探针
+    // 一并轮询(#2269双探针), 未完成=上整帧GPU工作未清空=队列深部真积压。
+    // 跳帧/早退路径不End(无新GPU命令, 保留旧标记语义继续拦)。
+    if (gpu_->frameEndQuery) {
+        ctx->End(gpu_->frameEndQuery);
+        gpu_->frameEndQueryPending = true;
+    }
     // 解绑渲染域SRV(防下帧CS UAV同资源hazard — update的CS dispatch绑
     // particles等UAV, 与残留SRV互斥)
     unbindRenderSrvsDX(ctx);
