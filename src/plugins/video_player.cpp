@@ -87,6 +87,35 @@ static bool vpIsSoftwareAdapter() {
     return s_soft;
 }
 
+// (#2550) Intel 核显判定(进程内一次枚举缓存) — 与 vpIsSoftwareAdapter 同款
+// 枚举。Intel 核显 GL 视频像素通路实测极慢(UHD630 4K: render 42-87ms/帧
+// ≈12-23fps, #2540 实测数据), 且楔死后 mpv_render_context_free 抛异常
+// (恢复链脆弱)。检测到 Intel 即直接 SW 渲染(硬解 auto-copy 保住解码性能),
+// 零试错零卡顿, 开播即流畅。Arc 独显不在此列(vendor 相同但 DeviceId/
+// 命名不同 — 按 Description 含 "Arc" 豁免)。
+static bool vpIsIntelGpu() {
+    static const bool s_intel = [] {
+        IDXGIFactory1* f = nullptr;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false;
+        IDXGIAdapter1* a = nullptr;
+        bool intel = false;
+        for (UINT i = 0;
+             !intel && f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 d = {};
+            a->GetDesc1(&d);
+            a->Release();
+            if (d.VendorId == 0x8086 &&
+                wcsstr(d.Description, L"Arc") == nullptr &&
+                wcsstr(d.Description, L"WARP") == nullptr &&
+                wcsstr(d.Description, L"Basic Render Driver") == nullptr)
+                intel = true;
+        }
+        f->Release();
+        return intel;
+    }();
+    return s_intel;
+}
+
 // (#2512) hwdec 统一写入口 — 软件适配器上硬解(d3d11va/dxva2/cuda)每次
 // 加载必失败: mpv 探测失败链实测 +300ms 且伴随多轮 AVHWDeviceContext/
 // dxva2_vld 噪声日志; 自动降 hwdec=no(纯软解, 无探测开销)。
@@ -1745,6 +1774,18 @@ void VideoPlayer::handleGpuUpgradeInThread() {
         return; // 已是完整 interop（重复升级幂等）
     if (g_nvDxPoisoned.load(std::memory_order_relaxed))
         return; // 本会话 NV-DX 已毒化，保持 lite/SW 消费管线
+    // (#2550) Intel 核显 — 保持 lite/SW 消费（不升级 interop）: GL 持续
+    // 渲染通路实测极慢(#2540: UHD630 4K 42-87ms/帧)且楔死恢复链脆弱。
+    // FCC_FORCE_GLRENDER=1 逃生门。lite SW 锁存管线持续发布帧, 开播即流畅。
+    if (vpIsIntelGpu() && !getenv("FCC_FORCE_GLRENDER")) {
+        static bool s_intelNoUp = false;
+        if (!s_intelNoUp) {
+            s_intelNoUp = true;
+            videoGpuLog("[视频] #2550 Intel核显: 渲染线程保持 lite/SW"
+                        "(不升级 interop, GL持续渲染通路实测慢)\n");
+        }
+        return;
+    }
     // 文件尚未加载完成（冷加载早路径: loadfile 刚提交）— 升级
     // （D3D11CreateDevice + wglDXOpenDeviceNV + 64x64 试分配）与 mpv 文件
     // 装载/解码器初始化三方重叠会放大驱动级争用（4K 双 GPU 实测主线程被
@@ -1844,6 +1885,18 @@ bool VideoPlayer::tryEnableGpuInterop() {
     if (getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC")) return false;
     // 本会话 NV-DX interop 已因 GL 队列楔死被毒化 — 不再尝试
     if (g_nvDxPoisoned.load(std::memory_order_relaxed)) return false;
+    // (#2550) Intel 核显直接 SW — GL 视频像素通路实测极慢(#2540: UHD630 4K
+    // 42-87ms/帧)且楔死恢复链脆弱(free 抛非 std 异常)。硬件判定零试错,
+    // 开播即 SW 流畅; FCC_FORCE_GLRENDER=1 逃生门(诊断/未来新驱动验证)。
+    if (vpIsIntelGpu() && !getenv("FCC_FORCE_GLRENDER")) {
+        static bool s_intelLogged = false;
+        if (!s_intelLogged) {
+            s_intelLogged = true;
+            videoGpuLog("[视频] #2550 Intel核显: 视频直接SW渲染"
+                        "(GL通路实测慢, 硬解auto-copy保性能; FCC_FORCE_GLRENDER=1可强制GL)\n");
+        }
+        return false;
+    }
     void* d3dDev = nullptr;
     fccPluginGetDx11Device(&d3dDev, nullptr);
     auto gpu = std::make_unique<VideoGpuDx11>();
@@ -1956,15 +2009,21 @@ void VideoPlayer::recoverFromGpuWedge() {
         return;
     try {
         std::lock_guard<std::mutex> gate(m_mpvGate);
+        // (#2550诊断) 分步日志 — 旧版整段无中间日志, 异常被空吞后无从定位
+        // (yun UHD630 4K实测: 异常后渲染线程永停=画面永久静止)
+        videoGpuLog("[视频] #2550 recover: 进入, 停渲染线程\n");
         if (m_renderThreadRunning.load(std::memory_order_relaxed))
             stopRenderThread();
         const bool wasNv = m_gpu && m_gpu->nvLockMode();
+        videoGpuLog("[视频] #2550 recover: 渲染线程已停(wasNv=%d), free GL rc\n",
+                    (int)wasNv);
         if (m_gpu) m_gpu->makeCurrent();
         if (m_mpvGl) {
             mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
             mpv_render_context_free(m_mpvGl);
             m_mpvGl = nullptr;
         }
+        videoGpuLog("[视频] #2550 recover: GL rc已free, destroy gpu\n");
         if (m_gpu) {
             m_gpu->destroy();   // 含 wglDeleteContext：楔死队列随上下文一起消亡
             m_gpu.reset();
@@ -1977,6 +2036,7 @@ void VideoPlayer::recoverFromGpuWedge() {
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
         int err = mpv_render_context_create(&m_mpvGl, m_mpv, sw);
+        videoGpuLog("[视频] #2550 recover: SW rc create ret=%d, 恢复hwdec组合\n", err);
         if (err >= 0 && m_mpvGl) {
             mpv_render_context_set_update_callback(m_mpvGl, s_updateCallback, this);
             int blockFlag = 0;
@@ -2013,7 +2073,72 @@ void VideoPlayer::recoverFromGpuWedge() {
         if (m_mpvGl)
             startRenderThread();
     } catch (...) {
-        dbgPrint("[视频] recoverFromGpuWedge 异常(已捕获)\n");
+        // (#2550) 异常详情 + 完整安全模式恢复 — 实测(yun UHD630 4K): Intel GL
+        // 楔死上下文的 mpv_render_context_free 抛非std异常("未知类型"), 旧版
+        // 空吞后渲染线程永停=画面永久静止。catch时 m_mpvGate 仍持有(独占
+        // mpv 安全)。每步独立防护: 单步崩泄漏资源也要把 SW 链建起来(功能
+        // 优先; 泄漏仅本会话一次)。
+        const char* what = "未知类型";
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            what = e.what();
+        } catch (...) {
+        }
+        videoGpuLog("[视频] recoverFromGpuWedge 异常: %s — 进入安全模式恢复(逐步防护)\n",
+                    what);
+        // 1. 野指针切断: free 是否完成不可信, 直接置空(最坏泄漏一次)
+        m_mpvGl = nullptr;
+        // 2. GPU 上下文销毁(独立防护: 楔死 ctx 的 destroy 也可能崩, 崩则放弃)
+        try {
+            if (m_gpu) m_gpu->destroy();
+        } catch (...) {
+            videoGpuLog("[视频] #2550 recover: gpu destroy 也异常(放弃销毁, 泄漏换稳定)\n");
+        }
+        m_gpu.reset();
+        m_gpuInterop = false;
+        if (!m_mpv) return;
+        // 3. SW render ctx 重建 + 安全组合(与正常恢复路径同款)
+        try {
+            mpv_render_param sw[] = {
+                {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+                {MPV_RENDER_PARAM_INVALID, nullptr}
+            };
+            int err = mpv_render_context_create(&m_mpvGl, m_mpv, sw);
+            if (err >= 0 && m_mpvGl) {
+                mpv_render_context_set_update_callback(m_mpvGl, s_updateCallback, this);
+                int blockFlag = 0;
+                mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
+                mpv_render_context_set_parameter(m_mpvGl, blockParam);
+            } else {
+                videoGpuLog("[视频] #2550 recover安全模式: SW rc 创建失败 ret=%d\n", err);
+            }
+            vpApplyHwdec(m_mpv, "auto-copy");
+            mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+            mpv_set_property_string(m_mpv, "video-rotate", "no");
+            m_appliedRotate.store(-1, std::memory_order_relaxed);
+            m_glPubAtSwitch.store(m_gpuPubCount.load(std::memory_order_relaxed),
+                                  std::memory_order_relaxed);
+            m_glKickStage.store(0, std::memory_order_relaxed);
+            m_glSwitchT0Ms.store((uint32_t)GetTickCount(), std::memory_order_relaxed);
+            m_swRecoveryArmed.store(true, std::memory_order_relaxed);
+            m_swRateArmed = false;
+            m_swRateStartT = 0.0;
+            // NV-DX interop 本会话毒化(与正常路径 wasNv 分支同款 — Intel 上
+            // 该 interop 同样走 WGL_NV_DX 扩展, 楔死后不再重试)
+            g_nvDxPoisoned.store(true, std::memory_order_relaxed);
+        } catch (...) {
+            videoGpuLog("[视频] #2550 recover安全模式: SW重建段异常(尽力而为)\n");
+        }
+        // 4. 渲染线程拉起(独立防护)
+        try {
+            if (!m_renderThreadRunning.load(std::memory_order_relaxed) && m_mpvGl) {
+                startRenderThread();
+                videoGpuLog("[视频] #2550 recover: 安全模式已重启渲染线程(SW)\n");
+            }
+        } catch (...) {
+            videoGpuLog("[视频] #2550 recover: 安全模式重启渲染线程失败\n");
+        }
     }
 }
 #endif
@@ -2038,6 +2163,17 @@ void VideoPlayer::enableHardwareDecode() {
             if (!s_poisonLogged) {
                 s_poisonLogged = true;
                 videoGpuLog("[视频] GPU路径: NV-DX 本会话已毒化, 保持 lite/SW 消费\n");
+            }
+            return;
+        }
+        // (#2550) Intel 核显 — 同款保持 lite/SW 消费（GL 持续渲染通路实测
+        // 慢, 见 tryEnableGpuInterop 拦截注释; FCC_FORCE_GLRENDER=1 逃生门）
+        if (vpIsIntelGpu() && !getenv("FCC_FORCE_GLRENDER")) {
+            static bool s_intelKeepLite = false;
+            if (!s_intelKeepLite) {
+                s_intelKeepLite = true;
+                videoGpuLog("[视频] #2550 Intel核显: 保持 lite/SW 消费"
+                            "(不升级 interop, GL通路实测慢)\n");
             }
             return;
         }
