@@ -38,7 +38,20 @@ for %%D in ("%STAGING%\plugins\*.dll") do (
 )
 
 echo === Generating self-contained installer: %OUT% ===
+rem (#2552) Skip inner sign hook when no signing credential exists: the hook
+rem round-trips the base exe through %TEMP% for nothing without a cert (script
+rem leaves it unsigned, exit 0), and "process drops exe into %TEMP%" is the
+rem classic Defender ML false-positive pattern (Trojan:Win32/Bearfoos.B!ml
+rem quarantined fcc_sign_inner.exe 100% of the time, packing always failed).
+rem With a cert configured the full signing flow stays unchanged.
+if defined FCC_TS_VAULT    goto :inner_sign
+if defined FCC_SIGN_PFX    goto :inner_sign
+if defined FCC_SIGN_SHA1   goto :inner_sign
+echo NOTE: no signing cert - skipping inner sign hook (no temp round-trip)
+goto :after_inner_sign
+:inner_sign
 set "FCC_SIGN_INNER_CMD=%SF%"
+:after_inner_sign
 "%STAGING%\fcc.exe" --installer "%OUT%"
 set "RC=%errorlevel%"
 set "FCC_SIGN_INNER_CMD="
