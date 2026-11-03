@@ -3639,7 +3639,10 @@ int main(int argc, char** argv) {
                 const std::string& curPath = g_overlay.currentImage;
                 std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
                 auto partIt = g_overlay.imageParticles.find(curPath);
-                if (partIt != g_overlay.imageParticles.end()) list = partIt->second;
+                // (#2559) 3D模型查看器不自动套用per-image粒子配置
+                if (partIt != g_overlay.imageParticles.end() &&
+                    !ImageList::isFbxFile(curPath))
+                    list = partIt->second;
             }
             if (!list.empty()) {
                 particles::g_particleUI->applySettingsList(list);
@@ -4157,7 +4160,9 @@ int main(int argc, char** argv) {
             // 首次应用时清掉它 (粒子系统刚 init, 缓冲已全零/全空闲, 无旧粒子可清)
             const std::string& curPath = g_overlay.currentImage;
             auto partIt = g_overlay.imageParticles.find(curPath);
-            if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty()) {
+            // (#2559) 3D模型查看器不自动套用per-image粒子配置
+            if (partIt != g_overlay.imageParticles.end() && !partIt->second.empty() &&
+                !ImageList::isFbxFile(curPath)) {
                 particles::g_particleUI->applySettingsList(partIt->second);
                 particles::g_particleUI->clearPendingKillAll();
                 dbgPrint("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",

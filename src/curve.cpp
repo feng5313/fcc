@@ -791,19 +791,27 @@ void OverlayState::setCurrentImage(const std::string &path) {
     // (否则残留水波等 emitter → 切图后水波不重置)
     // #10446 风主令: 删除旧数据残留的"无线框水波" — 先清数据再应用列表,
     // 新图 emitter 天然无水波 (有水面线框时slot保留, 特效正常)
+    // (#2559) 3D模型文件(.fbx/.glb/.gltf)=查看器, 显示主体是模型本身:
+    // 不自动套用per-image粒子配置(含历史遗留配置), 切入即清空特效 —
+    // 切换文件类型必须清除之前的特效, 否则与上一内容同款粒子配置重生成,
+    // 视觉上与"未清除"无法区分(海鸥残留); 查看中仍可经面板手动添加
     pruneOrphanWaterRippleSlots();
+    const bool targetIsModel = ImageList::isFbxFile(fs::path(normPath));
     if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
-      if (partIt != imageParticles.end() && !partIt->second.empty()) {
+      if (!targetIsModel && partIt != imageParticles.end() &&
+          !partIt->second.empty()) {
         particles::g_particleUI->applySettingsList(partIt->second);
       } else {
         particles::g_particleUI->applySettingsList({});
       }
     } else {
       // 尚未懒加载: 切到带粒子的图时请求初始化
-      auto partIt = imageParticles.find(normPath);
-      if (partIt != imageParticles.end() && !partIt->second.empty())
-        g_viewer.requestParticleInit = true;
+      if (!targetIsModel) {
+        auto partIt = imageParticles.find(normPath);
+        if (partIt != imageParticles.end() && !partIt->second.empty())
+          g_viewer.requestParticleInit = true;
+      }
     }
     // 背景音乐触发在 showImage 媒体类型确定后统一处理
     // (applyImageBgmPlayback) — 此处不能判定新媒体类型(视频/音乐需停止,

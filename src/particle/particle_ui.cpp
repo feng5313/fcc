@@ -7,6 +7,7 @@
 #include "config.h"        // g_config
 #include "ui_theme.h"      // getAccentColor
 #include "curve.h"         // OverlayState / imageParticles
+#include "image_list.h"    // ImageList::isFbxFile (#2559 模型查看器粒子配置抑制)
 #include "fx_curve_mask.h" // fxcurvemask::active (水波mask在场判定, rippleFrameTick)
 #include "gl_helpers.h"    // ensureFBO, g_fbo, myGl*
 #include "i18n.h"          // _()
@@ -6099,6 +6100,13 @@ void ParticleUI::restoreFromPersisted() {
     auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
     if (it != g_overlay.imageParticles.end())
       vec = it->second;
+    // (#2559) 3D模型查看器: 持久化粒子配置不自动套用(切入即清空) —
+    // restore是variant复活/类型注册/undo等路径的统一重放入口, 模型文件
+    // 一律按空列表处理, 否则注入变体后300ms去抖重放会把海鸥等旧配置
+    // 重新建出来(视觉=切换残留)
+    if (!vec.empty() &&
+        ImageList::isFbxFile(g_overlay.currentImage))
+      vec.clear();
   }
   int savedSlot = currentSlot_;
   applySettingsList(vec); // 空列表 → clearAllSlotEmitters(含pendingKillAll)+清面板状态

@@ -26,6 +26,7 @@
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #include "dx11_ripples.h"
+#include "dx11_context.h"   // dx11HoldFrameInvalidate (#2559 切模型作废hold帧)
 #include "warp_boot.h"    // (#2345) WARP先行期交互注入(consumeInteraction)
 #else
 #include "imgui_impl_opengl3_loader.h"
@@ -940,9 +941,15 @@ void showImage(int idx) {
         // 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
-            v.textureId = (ImTextureID)0;
-            v.textureIsAnimOwned = false;
         }
+        // (#2559) 切换文件类型到3D模型: 摘除一切旧内容显示并作废hold帧 —
+        // 模型异步加载期间旧图片/动画帧/视频帧不得继续铺屏(残留),
+        // 与冷启动一致走不透明黑底兜底(模型视图黑底, 视觉无缝)
+        v.textureId = (ImTextureID)0;
+        v.textureIsAnimOwned = false;
+#ifdef FCC_USE_DX11
+        dx11HoldFrameInvalidate();
+#endif
 
         v.pendingFbxLoad = true;
         v.pendingFbxPath = newSource;
