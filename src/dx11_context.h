@@ -121,6 +121,19 @@ bool dx11HasIntelAdapter();
 /// (env+枚举判定, NVIDIA机直通零变化)。结果进程内缓存。
 bool dx11UplwActive();
 
+/// (#2560) UPLW 冻结源有效 — s_uplwBuf 已含真实渲染含图帧(textureId!=0
+/// 时回读成功)。先行图期间开始拖动(主链首帧回读前 isDragging 已置位)时
+/// 缓冲为零初始化/无图空白, 不得作拖动冻结平移源(平移帧全透明 → ULW 覆盖
+/// 先行图 = "拖住WARP图不松开DX图不显示"根因)。主循环 uplwDragFreeze 渲染
+/// 门控联动: 源无效时拖动中不跳渲染, 保证首帧含图渲染+回读后再冻结。
+bool dx11UplwFreezeSourceValid();
+
+/// (#2560) UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移帧)。
+/// warpboot 拆卸安全网: UPLW 机"视觉出图"打点必须等含图帧物理上屏
+/// (先行图被真实覆盖), 而非仅 present 被调用 — 否则先行图资源被拆而
+/// DX 帧从未上屏 = 图片消失。DComp 路径 present 即真实呈现, 不受此约束。
+bool dx11UplwContentShown();
+
 /// (#2545) DirectComposition 不可用判定（进程内粘滞缓存，窗口创建前可用）。
 /// wine：dcomp.dll 为纯 stub（DCompositionCreateDevice* 恒 E_NOTIMPL，
 /// wine-11 源码实证）→ 主呈现与 FS overlay 均不创建 DComp 对象/合成交换链。

@@ -6056,8 +6056,13 @@ int main(int argc, char** argv) {
             // ②Intel真GPU: 渲染照跑(特效模拟/时基连续=松手零跳变, 风主实测
             //   "特效跳变"根因=模拟停摆+时基走), sceneTex 持续最新, 松手立即
             //   上屏最新特效; 拖动中上屏冻结平移帧(11.5ms节奏)不受影响。
+            // (#2560) 冻结源有效性联动 — 源无效(先行图期间按住拖动, 主链
+            // 首帧含图回读之前)时若跳过渲染: dx11Present 冻结分支不激活
+            // (源无效)落入正常回读, 读回的却是未渲染的旧/空 sceneTex =
+            // 垃圾帧上屏。放开一帧渲染保证回读源真实, 含图上屏后恢复冻结。
             const bool uplwDragFreeze =
-                dx11UplwActive() && g_viewer.isDragging && dx11IsWarpSoftwareAdapter();
+                dx11UplwActive() && g_viewer.isDragging &&
+                dx11IsWarpSoftwareAdapter() && dx11UplwFreezeSourceValid();
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
             if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
             if (doRender) gpuprof::frameBegin(g_dx11.context);
@@ -8218,8 +8223,14 @@ int main(int argc, char** argv) {
             // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
             if (doRender) dx11Present(syncInterval);
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
+            // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
+            // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
+            // 无图帧/回读弃帧都不上屏), 据此打点会过早拆卸 warpboot 先行图
+            // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。DComp 路径
+            // present 即真实呈现, 保持原判定。
             static bool s_firstContentMarked = false;
-            if (doRender && !s_firstContentMarked && g_viewer.textureId) {
+            if (doRender && !s_firstContentMarked && g_viewer.textureId &&
+                (!dx11UplwActive() || dx11UplwContentShown())) {
                 s_firstContentMarked = true;
                 bootMark("首帧呈现含图片(视觉出图)");
             }

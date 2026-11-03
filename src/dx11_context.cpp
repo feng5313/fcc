@@ -2723,6 +2723,19 @@ static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
 static std::atomic<bool> s_uplwOwed{false};
 bool dx11FastPresentOwed() { return s_uplwOwed.load(std::memory_order_relaxed); }
 
+// (#2560) UPLW 冻结源/含图上屏状态 — dx11Present 内部写, 导出供主循环
+// 渲染门控(uplwDragFreeze)与 warpboot 拆卸安全网(main_dx11 视觉出图打点)
+// 查询, 声明见 dx11_context.h。
+// s_uplwHasFrame: s_uplwBuf 已含"真实渲染含图帧"(textureId!=0 时回读成功)
+//   — 拖动冻结平移的源有效性。零初始化/重建缓冲/无图帧回读均不可作冻结源
+//   (无图空白帧冻结 → 平移帧全透明 → ULW 覆盖先行图 = "拖住WARP图不松开
+//   DX图不显示"根因, r8 缺陷: 只查回读成功不查含图, 被接管初期无图帧污染)。
+// s_uplwContentShown: UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移)。
+static bool s_uplwHasFrame = false;
+static bool s_uplwContentShown = false;
+bool dx11UplwFreezeSourceValid() { return s_uplwHasFrame; }
+bool dx11UplwContentShown() { return s_uplwContentShown; }
+
 // ============================================================================
 // (#2354/#11089) 交互拖动期呈现队列收缩 — DComp flip 队列(latency=2 + DWM
 // 合成)使显示端恒吃 2-3 帧前旧图: 位置每帧都及时传到 GPU(拖动=每渲染帧
@@ -2847,6 +2860,8 @@ void dx11Present(int syncInterval) {
                 s_dragFreeze = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
                 s_frzW = s_dragFreeze ? w : 0; s_frzH = s_dragFreeze ? h : 0;
                 s_bufW = w; s_bufH = h;
+                // (#2560) 新缓冲零初始化=冻结源失效(直至下次含图回读)
+                s_uplwHasFrame = false;
             }
             if (s_uplwBuf) {
                 // (#2354风主22:53令) 拖动=冻结帧CPU平移+UPLW立即呈现。
@@ -2860,7 +2875,13 @@ void dx11Present(int syncInterval) {
                 static double s_freezeOffX = 0, s_freezeOffY = 0;
                 if (!g_viewer.isDragging) {
                     s_freezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
-                } else if (s_dragFreeze && s_frzW == w) {
+                } else if (s_uplwHasFrame && s_dragFreeze && s_frzW == w) {
+                    // (#2560) 冻结源有效性 — 先行图期间开始拖动时(主链首帧
+                    // 回读之前 isDragging 已置位): s_uplwBuf 尚为零初始化或
+                    // 只含无图空白帧, 据此冻结 → 平移帧全透明 → ULW 覆盖
+                    // 先行图("拖住WARP图不松开, DX图不显示"根因)。未含真实
+                    // 含图帧 → 不走冻结分支, 落入下方正常回读路径首帧即上
+                    // 屏真实帧; 下帧起冻结源有效, 冻结平移机制照常接管。
                     if (!s_freezeValid) {
                         // 冻结源=s_uplwBuf(最近成功回读内容=拖动前最后帧)
                         memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
@@ -2948,6 +2969,8 @@ void dx11Present(int syncInterval) {
                                (size_t)cnt * 4);
                     }
                     presentFastUplw(s_uplwBuf);
+                    // (#2560) 冻结源已验含图 → 平移帧=真实含图上屏
+                    s_uplwContentShown = true;
                     // (#2354) 平移帧节奏诊断(每30帧): 拖动延迟爬升定位
                     {
                         static int s_pdCnt = 0;
@@ -2975,6 +2998,13 @@ void dx11Present(int syncInterval) {
                 // DRAWING、query永不done — 乒乓/查询路线全死刑, maptest实锤;
                 // 同步Map静止负载≈24ms, 动画档限频33ms下可承载30fps特效档)
                 bool fresh = dx11ReadbackFresh(s_uplwBuf, w, h);
+                // (#2560) 无图帧不上屏 — 接管初期(textureId 未上传)与换图
+                // 间隙的回读帧上屏=透明/空白帧物理覆盖先行图(消失路径之一);
+                // 也不得置冻结源有效(无图帧冻结源 → 平移帧全透明, 见冻结
+                // 分支注释)。语义=屏幕保持现状(先行图/上一屏), 非弃帧非欠屏。
+                const bool noImgFrame = fresh && g_viewer.textureId == 0;
+                if (noImgFrame) fresh = false;
+                if (fresh) s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
                 // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
@@ -3028,7 +3058,9 @@ void dx11Present(int syncInterval) {
                     s_prevW = w; s_prevH = h;
                 }
                 doUplw = false;
-                if (!fresh) {
+                if (noImgFrame) {
+                    s_uplwOwed = false;   // (#2560) 无图帧=屏幕保持现状, 无新内容可欠
+                } else if (!fresh) {
                     s_uplwOwed = true;   // 回读弃帧: 场景可能已领先屏幕
                 } else if (s_uplwPrev) {
                     bool changed = memcmp(s_uplwBuf, s_uplwPrev,
@@ -3050,6 +3082,7 @@ void dx11Present(int syncInterval) {
                 }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
+                    s_uplwContentShown = true;   // (#2560) doUplw 仅含图帧可达(noImgFrame已拦)
                     // (#2354) 拖动延迟测量链③呈现完成(UPLW路径)
                     {
                         extern double g_dragPresentT;
