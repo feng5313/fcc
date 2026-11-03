@@ -54,6 +54,7 @@ struct State {
     std::shared_ptr<std::vector<uint8_t>> imgPixelsWic;  // WIC来源生命周期持有
     HWND    hwnd = nullptr;             // presentWithHwnd窗口(Rgn/交互用)
     float   baseDispW = 0, baseDispH = 0; // firstFit基准显示尺寸(无交互几何)
+    int     baseRotDeg = 0;             // (#2557) sidecar元数据基础旋转(0/90/180/270)
     float   userOffX = 0, userOffY = 0;   // 用户拖动累计(客户区px)
     float   userScale = 1.0f;             // 用户缩放累计(乘性)
     float   userRot = 0;                  // 用户旋转累计(度, 顺时针正)
@@ -103,6 +104,38 @@ static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
     if (r2 < ratio) ratio = r2;
     *outW = (float)natW * ratio;
     *outH = (float)natH * ratio;
+}
+
+// (#2557) 读图片sidecar的基础旋转 — {图片目录}/.fcc_cache/{文件名}.fcc.json
+// 的 "rotation" (度, 与showImage/imageRotations同源)。WARP首图与viewer接管帧
+// 几何一致(零跳变)的必要条件。轻量文本扫描(dump(2)写的固定格式, 无需JSON库)。
+static int readSidecarRotation(const std::string& imgPathUtf8) {
+    if (imgPathUtf8.empty()) return 0;
+    std::string dir, fname;
+    size_t sep = imgPathUtf8.find_last_of("/\\");
+    if (sep == std::string::npos) { dir = "."; fname = imgPathUtf8; }
+    else { dir = imgPathUtf8.substr(0, sep); fname = imgPathUtf8.substr(sep + 1); }
+    std::string jsonPath = dir + "/.fcc_cache/" + fname + ".fcc.json";
+    int n = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (n <= 0) return 0;
+    std::wstring wpath(n - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), n);
+    FILE* fp = _wfopen(wpath.c_str(), L"rb");
+    if (!fp) return 0;
+    std::string buf;
+    char tmp[4096];
+    size_t r;
+    while ((r = fread(tmp, 1, sizeof(tmp), fp)) > 0) buf.append(tmp, r);
+    fclose(fp);
+    // 扫描 "rotation": <int>
+    size_t p = buf.find("\"rotation\"");
+    if (p == std::string::npos) return 0;
+    p = buf.find(':', p + 10);
+    if (p == std::string::npos) return 0;
+    int v = atoi(buf.c_str() + p + 1);
+    v = ((v % 360) + 360) % 360;
+    if (v != 90 && v != 180 && v != 270) return 0;   // 非法/0 → 不旋转
+    return v;
 }
 
 // src(RGBA top-down) → dst(fbW×fbH 预乘BGRA top-down) 任意目标矩形版:
@@ -162,15 +195,30 @@ static void compositeAt(const stbi_uc* src, int iw, int ih,
     }
 }
 
-// 首帧居中合成: 全帧清底(alpha=0)+图片缩放居中矩形。firstFit几何。
+// 首帧居中合成: 全帧清底(alpha=0)+图片缩放居中矩形。firstFit几何+sidecar旋转
+// (#2557): rotDeg≠0时绕屏中心旋转(与viewer MVP T·R·S几何一致, baseW/H不换)。
+static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
+                               uint8_t* dst, size_t dstStride,
+                               int fbW, int fbH,
+                               float cx, float cy,
+                               float dispW, float dispH, float rotRad,
+                               int gRowB = -0x7FFFFFFF,
+                               int gRowE = 0x7FFFFFFF);
 static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
                               uint8_t* dst, size_t dstStride,
-                              int fbW, int fbH, float dispW, float dispH) {
+                              int fbW, int fbH, float dispW, float dispH,
+                              int rotDeg = 0) {
     memset(dst, 0, dstStride * (size_t)fbH);
     int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
     if (dw < 1 || dh < 1) return;
-    int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
-    compositeAt(src, iw, ih, dst, dstStride, fbW, fbH, x0, y0, dw, dh);
+    if (rotDeg == 0) {
+        int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
+        compositeAt(src, iw, ih, dst, dstStride, fbW, fbH, x0, y0, dw, dh);
+    } else {
+        float rad = rotDeg * 3.14159265f / 180.0f;
+        compositeRotatedAt(src, iw, ih, dst, dstStride, fbW, fbH,
+                           fbW * 0.5f, fbH * 0.5f, dispW, dispH, rad);
+    }
 }
 
 // 旋转合成(WARP期交互): 图片缩放到(dispW×dispH)绕中心(cx,cy)旋转rotRad,
@@ -182,8 +230,8 @@ static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
                                int fbW, int fbH,
                                float cx, float cy,
                                float dispW, float dispH, float rotRad,
-                               int gRowB = -0x7FFFFFFF,
-                               int gRowE = 0x7FFFFFFF) {
+                               int gRowB,
+                               int gRowE) {
     if (dispW < 1 || dispH < 1) return;
     float hw = dispW * 0.5f, hh = dispH * 0.5f;
     float c = cosf(rotRad), s = sinf(rotRad);
@@ -409,8 +457,11 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             D3D11_MAPPED_SUBRESOURCE mp = {};
             if (SUCCEEDED(hr) && s.composed &&
                 SUCCEEDED(s.warpCtx->Map(s.composed, 0, D3D11_MAP_WRITE, 0, &mp))) {
+                // (#2557) sidecar基础旋转 — WARP首图与viewer首帧(rotation
+                // 已从.fcc.json加载)几何一致, 接管零跳变
+                int rotDeg = readSidecarRotation(path);
                 compositeFirstFit(px, iw, ih, (uint8_t*)mp.pData, mp.RowPitch,
-                                  fbW, fbH, dispW, dispH);
+                                  fbW, fbH, dispW, dispH, rotDeg);
                 s.warpCtx->Unmap(s.composed, 0);
                 // 像素+基准几何pxMutex内写完才ready发布(switchImage线程/
                 // 泵线程此后才能观察到 — happens-before成立)
@@ -422,11 +473,13 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     s.imgW = iw; s.imgH = ih;      // Rgn计算缓存
                     s.fitW = fbW; s.fitH = fbH;
                     s.baseDispW = dispW; s.baseDispH = dispH;
+                    s.baseRotDeg = rotDeg;
                 }
                 px = nullptr;    // 所有权移交State(下方不再释放)
                 s.ready = true;
-                dbgPrint("[warpboot] 阶段1就绪: %dx%d → %.0fx%.0f居中, fb=%dx%d\n",
-                         iw, ih, dispW, dispH, fbW, fbH);
+                dbgPrint("[warpboot] 阶段1就绪: %dx%d → %.0fx%.0f居中, fb=%dx%d"
+                         "%s\n", iw, ih, dispW, dispH, fbW, fbH,
+                         rotDeg ? " (sidecar旋转)" : "");
             } else {
                 dbgPrint("[warpboot] staging合成失败\n");
                 if (s.composed) { s.composed->Release(); s.composed = nullptr; }
@@ -498,7 +551,9 @@ bool presentWithHwnd(HWND hwnd) {
     // 卡死; Rgn=图片+阴影边距与最终updateWindowHitRegion形态一致(NV接管
     // 后被其正常替换), 期间鼠标穿透/命中行为正确可交互。
     {
-        // firstFit几何同款重算(compositeFirstFit的矩形)
+        // firstFit几何同款重算(compositeFirstFit的矩形) + sidecar旋转AABB
+        // (#2557) 旋转≠0时Rgn=旋转外接矩形(与updateWindowHitRegion的
+        // bbHalf公式同款), 否则90°竖图被未旋转横矩形裁掉
         extern int warpbootLastImageSize(int* w, int* h);   // 见下: 阶段1缓存
         int iw2 = 0, ih2 = 0;
         float dispW = 0, dispH = 0;
@@ -506,22 +561,30 @@ bool presentWithHwnd(HWND hwnd) {
             firstFitDisplaySize(iw2, ih2, s.fitW, s.fitH, &dispW, &dispH);
             if (dispW > (float)s.fitW) dispW = (float)s.fitW;
             if (dispH > (float)s.fitH) dispH = (float)s.fitH;
-            int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
-            if (dw > 0 && dh > 0) {
-                float shPx = (float)(g_config.shadowBlur + g_config.shadowSpread);
-                int x0 = (s.fitW - dw) / 2, y0 = (s.fitH - dh) / 2;
-                int pad = (int)(shPx + 0.5f);
-                RECT rc = {x0 - pad, y0 - pad, x0 + dw + pad, y0 + dh + pad};
-                if (rc.left < 0) rc.left = 0;
-                if (rc.top < 0) rc.top = 0;
-                if (rc.right > s.fitW) rc.right = s.fitW;
-                if (rc.bottom > s.fitH) rc.bottom = s.fitH;
+            int rot = s.baseRotDeg;
+            float hw = dispW * 0.5f, hh = dispH * 0.5f;
+            float rad = rot * 3.14159265f / 180.0f;
+            float c = fabsf(cosf(rad)), sn = fabsf(sinf(rad));
+            float bbhw = c * hw + sn * hh;
+            float bbhh = sn * hw + c * hh;
+            float shPx = (float)(g_config.shadowBlur + g_config.shadowSpread);
+            float cx = s.fitW * 0.5f, cy = s.fitH * 0.5f;
+            float pad = shPx + 0.5f;
+            long x0 = (long)floorf(cx - bbhw - pad), y0 = (long)floorf(cy - bbhh - pad);
+            long x1 = (long)ceilf(cx + bbhw + pad),  y1 = (long)ceilf(cy + bbhh + pad);
+            RECT rc = {x0, y0, x1, y1};
+            if (rc.left < 0) rc.left = 0;
+            if (rc.top < 0) rc.top = 0;
+            if (rc.right > s.fitW) rc.right = s.fitW;
+            if (rc.bottom > s.fitH) rc.bottom = s.fitH;
+            if (rc.right > rc.left && rc.bottom > rc.top) {
                 HRGN rgn = CreateRectRgn(rc.left, rc.top, rc.right, rc.bottom);
                 if (rgn) {
                     SetWindowRgn(hwnd, rgn, FALSE);   // 系统持有rgn
                     dbgPrint("[warpboot] 窗口Rgn=图片+阴影边距(%ld,%ld %ldx%ld)"
-                             " — WARP期间穿透/命中正确\n",
-                             rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+                             " rot=%d — WARP期间穿透/命中正确\n",
+                             rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                             rot);
                 }
             }
         }
@@ -765,7 +828,8 @@ void pumpFrame() {
         int rows = (s.fitH + kThreads - 1) / kThreads;
         int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
         int ix0 = (int)(cx - dispW * 0.5f), iy0 = (int)(cy - dispH * 0.5f);
-        float rotRad = s.userRot * 3.14159265f / 180.0f;
+        // (#2557) 总角度=sidecar基础旋转+用户交互累计
+        float rotRad = (s.baseRotDeg + s.userRot) * 3.14159265f / 180.0f;
         stbi_uc* px = s.imgPixels;
         int iw = s.imgW, ih = s.imgH, fbW = s.fitW, fbH = s.fitH;
         size_t stride = mr.RowPitch;
@@ -935,14 +999,15 @@ void switchImage(const char* pathUtf8) {
             s.imgPixelsWic = wicHold;
             s.imgW = iw; s.imgH = ih;
             s.baseDispW = dispW; s.baseDispH = dispH;   // 新基准
+            s.baseRotDeg = readSidecarRotation(path);   // (#2557) 新图sidecar旋转
             s.userOffX = 0; s.userOffY = 0;             // 换图几何清零
             s.userScale = 1.0f;
             s.userRot = 0;
             s.geomDirty = true;   // 泵pumpFrame重合成上屏
             px = nullptr;         // 所有权移交State
         }
-        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f (%s)%s\n",
-                 iw, ih, dispW, dispH, path.c_str(),
+        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f rot=%d (%s)%s\n",
+                 iw, ih, dispW, dispH, s.baseRotDeg, path.c_str(),
                  pxIsStb ? "" : " [WIC]");
     }).detach();
 }

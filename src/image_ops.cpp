@@ -572,7 +572,7 @@ void showImage(int idx) {
     }
     v.flipH = g_overlay.flipHFor(newSource);
     v.rotAnimating = false;
-    dbgPrint("[显示图片] idx=%d 旋转=%.0f 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
+    dbgPrint("[显示图片] idx=%d 旋转=%d 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
     // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，

@@ -489,15 +489,26 @@ int fccInteractiveRectsSnapshot(RECT* out, int maxRects) {
 static std::mutex s_rgnApplyMtx;
 static HRGN s_rgnPending = nullptr;
 static bool s_rgnApplying = false;
+// (#2557) 在飞应用代次+开始时刻 — SetWindowRgn的DWM同步可能长时间不返回,
+// 单发线程模型下s_rgnApplying恒true=区域永久冻结。看门狗1.5s判卡死, 代次
+// 递增废弃旧线程并由新线程接管; 旧线程醒来发现代次失效退出。
+static uint64_t s_rgnApplyGen = 0;
+static double s_rgnApplyStartT = 0;
 // (#2354) SetWindowRgn DWM 同步等 GPU 的实际应用延迟 EMA(秒) — 侧线程记录,
 // 主线程拖动包络窗口据此自适应(xin 核显+特效尖峰 50-421ms, 固定 0.5s 不够)。
 static std::atomic<double> s_rgnApplyEma{0.0};
 
-static void hitRgnApplyLoop() {
+static void hitRgnApplyLoop(uint64_t gen) {
     for (;;) {
         HRGN rgn = nullptr;
         {
             std::lock_guard<std::mutex> lk(s_rgnApplyMtx);
+            if (gen != s_rgnApplyGen) {
+                // 代次失效: 看门狗已判定本线程卡死并由新线程接管。
+                // 本线程不再持有任何所有权(pending归新线程), 直接退出。
+                s_rgnApplying = false;   // 仅当本线程是最后活者时才可能到这里
+                return;
+            }
             rgn = s_rgnPending;
             s_rgnPending = nullptr;
             if (!rgn) { s_rgnApplying = false; return; }
@@ -514,8 +525,10 @@ static void hitRgnApplyLoop() {
             s_rgnApplyEma.store(e + 0.25 * (ms * 1e-3 - e),
                                 std::memory_order_relaxed);
         }
-        if (!ok)
+        if (!ok) {
             DeleteObject(rgn);
+            dbgPrint("[Rgn] SetWindowRgn 失败 err=%lu\n", GetLastError());
+        }
         else {
             static double s_lastSlowLog = -1e9;
             if (ms > 50.0 && platformGetTime() - s_lastSlowLog > 1.0) {
@@ -529,14 +542,26 @@ static void hitRgnApplyLoop() {
 
 static void queueWindowRgn(HRGN targetRgn) {
     bool start = false;
+    double now = platformGetTime();
     {
         std::lock_guard<std::mutex> lk(s_rgnApplyMtx);
         if (s_rgnPending) DeleteObject(s_rgnPending);
         s_rgnPending = targetRgn;
-        if (!s_rgnApplying) { s_rgnApplying = true; start = true; }
+        // (#2557) 看门狗: 在飞应用超1.5s视为卡死 — 代次递增废弃旧线程起新线程
+        if (s_rgnApplying && (now - s_rgnApplyStartT) > 1.5) {
+            dbgPrint("[Rgn] 应用线程卡死%.1fs, 新线程接管\n",
+                     now - s_rgnApplyStartT);
+            s_rgnApplying = false;
+        }
+        if (!s_rgnApplying) {
+            s_rgnApplying = true;
+            s_rgnApplyStartT = now;
+            ++s_rgnApplyGen;
+            start = true;
+        }
     }
     if (start)
-        std::thread(hitRgnApplyLoop).detach();
+        std::thread(hitRgnApplyLoop, s_rgnApplyGen).detach();
 }
 
 // 旧路径用该标记跳过 SetWindowRgn, 拖图时裁剪停在旧矩形. 区域现已照常提交.

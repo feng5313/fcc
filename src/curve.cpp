@@ -2131,10 +2131,18 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
     return;
 
   std::string fullImgPath = dir + "/" + fname;
+  // (#2557) key统一正斜杠+反斜杠双写 — dir斜杠形式随调用方变化, 单一形式
+  // 会与showImage的规范化查询miss(rotation读不到)。
+  for (auto &c : fullImgPath)
+    if (c == '\\') c = '/';
+  std::string fullImgPathBs = fullImgPath;
+  for (auto &c : fullImgPathBs)
+    if (c == '/') c = '\\';
 
   // rotation
   if (imgObj.contains("rotation") && rotations) {
     (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
+    (*rotations)[fullImgPathBs] = imgObj["rotation"].get<int>();
   }
 
   // 左右翻转 (false/缺失=擦除条目; fullImgPath已是正斜杠)

@@ -4713,6 +4713,16 @@ int main(int argc, char** argv) {
         tMesh = tPart = tImGui = 0;
         tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
+        // (#2557) DX域窗口阶段已随dx11Init结束; 无特效图不kick粒子init时
+        // 该事件无人标记 → glStormActive恒真 → SetWindowRgn被永久跳过。
+        {
+            static bool s_winPhaseMarked = false;
+            if (!s_winPhaseMarked) {
+                s_winPhaseMarked = true;
+                glWindowPhaseMarkDone();
+            }
+        }
+
         // 主线程任务泵 — 每帧顶部无条件执行(mainThreadSync等待者在此
         // 完成; 配套lua renderDrawCallback try_lock_for防互等死锁, 详见
         // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
@@ -8095,6 +8105,8 @@ int main(int argc, char** argv) {
                 s_warpSwitchN--;
                 if (s_warpSwitchN == 0 && warpboot::holdsPresentation() && g_dx11.dcompVisual) {
                     warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
+                    // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
+                    invalidateHitRegionCache();
                     dbgPrint("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
                 }
             }
@@ -8102,7 +8114,10 @@ int main(int argc, char** argv) {
             // 否则visual被释放而DComp root仍指向它=画面冻结卡死。
             static int s_warpTeardown = -1;
             if (s_warpTeardown < 0 && warpboot::rootSwitched()) s_warpTeardown = 4;
-            if (s_warpTeardown > 0 && --s_warpTeardown == 0) warpboot::teardown();
+            if (s_warpTeardown > 0 && --s_warpTeardown == 0) {
+                warpboot::teardown();
+                invalidateHitRegionCache();  // (#2557) WARP/DX交班完成, Rgn缓存失效重设
+            }
             if (doRender) gpuprof::frameEnd();
             tPresent = platformGetTime() - _tPresStart;
 
