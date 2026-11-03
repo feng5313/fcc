@@ -26,6 +26,9 @@ def skip_file(name):
         return True
     if n.startswith("."):
         return True
+    # (#2558) undo/redo 历史不入安装包(用户运行时数据, 体积大)
+    if n.endswith(".fcc.history.json"):
+        return True
     _, ext = os.path.splitext(n)
     if ext in SKIP_EXTS:
         return True

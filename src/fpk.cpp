@@ -1092,6 +1092,8 @@ bool skipPackFileName(const std::string& name) {
         size_t nlen = n.size(), sl = strlen(sfx);
         return nlen >= sl && n.compare(nlen - sl, sl, sfx) == 0;
     };
+    // (#2558) undo/redo 历史不入安装包(用户运行时数据, 体积大)
+    if (has(".fcc.history.json")) return true;
     return has(".py") || has(".ora") || has(".rc") || has(".rc.in");
 }
 

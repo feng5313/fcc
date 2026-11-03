@@ -422,14 +422,21 @@ struct OverlayState {
     std::vector<particles::ParticleSettings> particles;
     bool hasParticles = false;
   };
-  // 记录当前图片的快照历史，切换图片时load()重建(从.fcc.json恢复)
+  // 记录当前图片的快照历史，切换图片时load()重建(懒加载自.fcc.history.json)
   std::vector<OverlaySnapshot> undoStack;
   std::vector<OverlaySnapshot> redoStack;
   static const size_t MAX_UNDO = 50;
-  // .fcc.json 持久化的 undo/redo 条数上限: 写出与载入双向截断, 只保留最近
+  // history 持久化的 undo/redo 条数上限: 写出与载入双向截断, 只保留最近
   // 条目(与栈 erase(begin) 截断语义一致)。旧档/图片元数据迁移可能携带超量
-  // 历史, 防止 sidecar 文件无限膨胀。常规会话栈≤MAX_UNDO, 不受影响。
+  // 历史, 防止 history 文件无限膨胀。常规会话栈≤MAX_UNDO, 不受影响。
   static const size_t MAX_PERSIST_UNDO = 200;
+
+  // --- (#2558) undo/redo 独立持久化 (.fcc.history.json) ---
+  // .fcc.json 不再携带 undo/redo(大体积拖慢出图解析), 历史单独存
+  // {dir}/.fcc_cache/{fname}.fcc.history.json, 仅在首次用到时加载、
+  // 栈变化(historyDirty)时随 save 落盘 — 出图路径零接触。
+  bool historyPending = false;       // true=栈尚未从磁盘恢复(懒加载待触发)
+  mutable bool historyDirty = false; // true=栈变化未落盘(saveToJson时写history)
 
   // --- 粒子编辑撤销观察基准 ---
   // 最近一次入栈(或确认)的 imageParticles[currentImage] 快照 — 每帧行末
@@ -497,6 +504,7 @@ struct OverlayState {
   void clearUndoRedo() {
     undoStack.clear();
     redoStack.clear();
+    historyDirty = true; // (#2558) 栈清空 → save时删除history文件
   }
 
   // --- 粒子编辑撤销支持 ---
@@ -526,7 +534,15 @@ struct OverlayState {
   // (#2345) 全目录扫描异步化: 主线程每帧泵, 应用后台线程解析好的sidecar条目
   // (maps仍主线程独占=零竞态; 当前显示图数据在load()内同步, 其余图后到即落地)
   void pumpSidecarAsync();
-  // 仅从拆分文件 加载 undo/redo (用于元数据加载curves后补充undo/redo)
+  // (#2558) 懒加载: historyPending 时从 .fcc.history.json 恢复 undoStack/
+  // redoStack(无则回退旧.fcc.json内嵌undo/redo并迁移落盘)。栈首次被使用
+  // (undo/redo/pushUndo/observe入栈)前调用, 出图路径不触发。
+  void ensureHistoryLoaded();
+  // (#2558) 持久化 undo/redo 到 .fcc_cache/<filename>.fcc.history.json;
+  // 栈全空时删除该文件。仅 historyDirty 时由 saveToJson 调用。
+  void saveHistoryJson(const std::string &imagePath) const;
+  // (#2558) 从 .fcc.history.json 加载 undo/redo (缺文件回退旧 .fcc.json
+  // 的 undo/redo 节点并迁移)。供 ensureHistoryLoaded 使用
   void loadUndoRedoFromJson(const std::string &imagePath);
   // 解析单个图片的 JSON 对象 (供 loadFromJson 共用)
   void parseImageJsonEntry(const std::string &dir, const std::string &imagePath,
