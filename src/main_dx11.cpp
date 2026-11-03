@@ -5589,7 +5589,15 @@ int main(int argc, char** argv) {
                     dbgPrint("[显示图片] FBX 迟到结果丢弃: pending=%s cur=%s\n",
                              g_viewer.pendingFbxPath.c_str(), g_viewer.currentSource.c_str());
                     g_viewer.pendingFbxPath.clear();
+                    // (#2559) unload销毁player黑底纹理, 先摘除悬空挂载引用
+                    // (同showImage统一清理: 防渲染已销毁纹理=花屏)
+                    unsigned fbxBg = g_viewer.fbxPlayer.backgroundTexId();
                     g_viewer.fbxPlayer.unload();  // #2300 迟到场景一并释放(防面板残留)
+                    if (fbxBg &&
+                        g_viewer.textureId == (ImTextureID)(intptr_t)fbxBg) {
+                        g_viewer.textureId = (ImTextureID)0;
+                        g_viewer.needsUpdate = true;
+                    }
                 } else if (g_viewer.fbxPlayer.isLoaded()) {
                     // #2517: WARP低性能机查看器走 gpu_scene 轻量离屏渲染 —
                     // 不 kick 粒子链(粒子管线首帧要付15s+巨型shader WARP JIT,
@@ -7094,7 +7102,10 @@ int main(int argc, char** argv) {
                 partOH = g_dx11.height;
             }
             if (contentReady && s_particleTex && !g_viewer.imageHidden &&
-                !uplwDragFreeze) {  // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+                !uplwDragFreeze &&   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+                !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+                // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
+                // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
                 float map8[8] = {};
                 ID3D11ShaderResourceView* msrv = nullptr;
                 // flipY=true: DX RT直通行序=顶行在前(附录A#0), overlay_vs需按
@@ -7481,6 +7492,47 @@ int main(int argc, char** argv) {
                 dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
                 platformFsOverlayHide();      // overlay隐藏
             }
+            // (#2559) 进入视频/MPV-GIF模式 — 粒子更新被粒子块门控冻结
+            // (!isVideo&&!isAnimatedGif), killTagged击杀队列与粒子自然消亡
+            // 均依赖update tick(冻结即永不生效), 活粒子不死→hasMainEmitters()
+            // 恒真→RT永不销毁 → 上一内容的特效/FBX模型(钉住粒子)冻结残影。
+            // 一次性清场(与fx=0清场块同配方), 离开视频后按新图配置重加载
+            {
+                static bool s_videoPartClearDone = false;
+                const bool videoMode =
+                    g_viewer.isVideo || g_viewer.isAnimatedGif;
+                if (videoMode && !s_videoPartClearDone) {
+                    if (s_particleInitDone && particles::g_particleSystem) {
+                        particles::g_particleSystem->killAllParticles();
+                        if (particles::g_particleSystemFS)
+                            particles::g_particleSystemFS->killAllParticles();
+                        if (s_particleTex) {
+                            dx11DestroyTexture(s_particleTex);
+                            s_particleTex = 0;
+                            s_particleTexW = s_particleTexH = 0;
+                            s_mainSrvAdopted = nullptr;  // #2281 清adopt基线
+                        }
+                        if (s_fishTex) {
+                            dx11DestroyTexture(s_fishTex);
+                            s_fishTex = 0;
+                            s_fishTexW = s_fishTexH = 0;
+                            s_fishSrvAdopted = nullptr;
+                        }
+                        if (s_fsParticleTex) {
+                            dx11DestroyTexture(s_fsParticleTex);
+                            s_fsParticleTex = 0;
+                            s_fsParticleTexW = s_fsParticleTexH = 0;
+                            s_fsSrvAdopted = nullptr;
+                        }
+                        dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
+                        platformFsOverlayHide();      // overlay隐藏
+                    }
+                    s_videoPartClearDone = true;  // 粒子未初始化也置位(无残可清)
+                } else if (!videoMode) {
+                    s_videoPartClearDone = false;
+                }
+            }
+
             // ===== FCC_FISHSCENE 真实场景注入钩子 =====
             // 离线基准(GL侧仅~2.3ms@4K)无法复现"鱼/鱼群致3000+fps暴降"类问题
             // → 本钩子在正式帧循环内注入完整用户场景, fpsprobe测端到端帧率。

@@ -730,9 +730,17 @@ void showImage(int idx) {
     // 离开 FBX → 中止加载/卸载播放器
     if (!newIsFbxAnim) {
         if (v.fbxPlayer.isLoaded() || v.pendingFbxLoad) {
+            // (#2559) unload会销毁player持有的黑底纹理 — 先摘除挂载引用:
+            // 悬空textureId被mediaReady门控(dimsLoaded&&textureId!=0)误判就绪,
+            // 新内容就绪前(异步解码/延迟视频init)渲染已销毁纹理=花屏/内容混乱
+            unsigned fbxBg = v.fbxPlayer.backgroundTexId();
             v.fbxPlayer.abortLoad();
             v.pendingFbxLoad = false;
             v.pendingFbxPath.clear();
+            if (fbxBg && v.textureId == (ImTextureID)(intptr_t)fbxBg) {
+                v.textureId = (ImTextureID)0;
+                v.needsUpdate = true;
+            }
         }
     }
     // 动画独占纹理只在离开动画时销毁（gotoAnim 时新动画 handler 自己处理）
