@@ -873,10 +873,13 @@ public:
         // (projMode 0=关 1=equirect180(VR180) 2=equirect360全景; yaw/pitch 度;
         // tanHalfFov=tan(输出水平FOV/2); eyeHalfRad=占位;
         // winAspect=窗口高/宽; outProj 0=透视rectilinear 1=圆柱cylindrical)
+        // (#2564) hdrLin 占用末位 vrPad2: 1=sceneTex 线性光(HDR) — 图片
+        // 纹理为 sRGB 显示域, 写入前 pow2.2 解码 (出口统一 ACES/PQ)
         struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY;
-                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrOutProj,vrPad2; }
+                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrOutProj,hdrLin; }
             psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY,
-                       (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj, 0.f };
+                       (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj,
+                       dx11HdrOut() ? 1.f : 0.f };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
@@ -2578,7 +2581,7 @@ static const char* kOverlayPS() { return shaderMgr::getSource("hlsl/render/overl
 
 struct OverlayCB {
     float useMask;
-    float pad0;
+    float hdrLin;    // (#2564) 1=写入目标为线性光(粒子纹理8bit显示域→pow2.2解码)
     float imageCenter[2];
     float imageDisp[2];
     float cosSin[2];
@@ -2626,6 +2629,26 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
     }
 
     OverlayCB cb = {};
+    // (#2564) HDR 感知: 仅当写入目标为 16F 线性 sceneTex 时解码粒子纹理
+    // (sRGB 显示域 → pow2.2); FS overlay 8bit SDR 交换链目标恒直通。
+    // 本函数双目标复用 (主RT粒子overlay / FS层合成), 不能用全局标志。
+    {
+        ID3D11Resource* tgtRes = nullptr;
+        rtv->GetResource(&tgtRes);
+        if (tgtRes) {
+            ID3D11Texture2D* t = nullptr;
+            if (SUCCEEDED(tgtRes->QueryInterface(
+                    __uuidof(ID3D11Texture2D), (void**)&t)) && t) {
+                D3D11_TEXTURE2D_DESC td2 = {};
+                t->GetDesc(&td2);
+                cb.hdrLin = (dx11HdrOut() &&
+                             td2.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+                                ? 1.0f : 0.0f;
+                t->Release();
+            }
+            tgtRes->Release();
+        }
+    }
     if (maskSrv && imageMap8) {
         cb.useMask = imageMap8[0];
         cb.imageCenter[0] = imageMap8[2];
@@ -2758,6 +2781,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         // 冷编残留项之一); 与运行期同文件同entry, FNV键一致命中。
         {"hlsl/backend/hold_vs.hlsl", "vs_5_0", "dx11-hold"},
         {"hlsl/backend/hold_ps.hlsl", "ps_5_0", "dx11-hold"},
+        {"hlsl/backend/composite_exit_ps.hlsl", "ps_5_0", "dx11-hold"},   // (#2564 出口合成)
         {"hlsl/backend/hold_vs_flip.hlsl", "vs_5_0", "dx11-hold"},
         // 照片编辑器懒编译集(#2126: 首次编辑才编译 → 安装期预编):
         // 笔刷/调光调色/模糊/美颜 — 与 dx11CompileRenderShadersBg 后台

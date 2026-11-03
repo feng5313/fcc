@@ -294,7 +294,14 @@ static void consumeShotRequest() {
     sd.Height = h;
     sd.MipLevels = 1;
     sd.ArraySize = 1;
+    // (#2564) 格式跟源: sceneTex=16F → staging 16F (跨格式 CopyResource 非法),
+    // 换算经 dx11MapStagingToBgra (half→255); 回退 backbuffer 保持 BGRA8
     sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (g_dx11.sceneTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        g_dx11.sceneTex->GetDesc(&td);
+        sd.Format = td.Format;
+    }
     sd.SampleDesc.Count = 1;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -317,14 +324,9 @@ static void consumeShotRequest() {
     D3D11_MAPPED_SUBRESOURCE mp = {};
     if (SUCCEEDED(g_dx11.context->Map(stg, 0, D3D11_MAP_READ, 0, &mp))) {
         std::vector<uint8_t> rgba((size_t)w * h * 4);
-        for (UINT y = 0; y < h; ++y) {
-            const uint8_t* row = (const uint8_t*)mp.pData + (size_t)y * mp.RowPitch;
-            uint8_t* o = rgba.data() + (size_t)y * w * 4;
-            for (UINT x = 0; x < w; ++x) {  // BGRA→RGBA
-                o[x * 4 + 0] = row[x * 4 + 2];
-                o[x * 4 + 1] = row[x * 4 + 1];
-                o[x * 4 + 2] = row[x * 4 + 0];
-                o[x * 4 + 3] = row[x * 4 + 3];
+        if (dx11MapStagingToBgra(stg, mp, rgba.data(), (int)w, (int)h)) {
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) {  // BGRA→RGBA
+                uint8_t t = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = t;
             }
         }
         g_dx11.context->Unmap(stg, 0);
@@ -8184,7 +8186,7 @@ int main(int argc, char** argv) {
                 !uplwDragFreeze)  // 隐藏帧(全透明)不入hold
                 dx11HoldFrameCapture();
 
-            // ImGui 渲染（最上层, 画后备缓冲）
+            // ImGui 渲染（最上层）
             // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
             // composite 完成后后备缓冲 RTV 保持绑定 (ImGui backend 需非null RT,
             // 否则 NVIDIA 驱动 RenderDrawData 内 access violation);
@@ -8193,11 +8195,21 @@ int main(int argc, char** argv) {
             // 数据由 renderFrame ≤120Hz 独立维护, 跳帧不影响 UI 状态推进。
             // (#2354) UPLW拖动: 跳过 composite+UI — sceneTex 保持冻结帧
             // (UI 快照含在冻结帧内, 拖动中不刷新=正确语义)。
+            // (#2564) HDR 模式时序反转: ImGui 先画离屏 uiTex
+            // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
+            // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
+            // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
             if (doRender && !uplwDragFreeze) {
-                dx11CompositeScene();
+                if (dx11HdrOut()) {
+                    dx11UiFrameBegin();
+                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    dx11CompositeScene();
+                } else {
+                    dx11CompositeScene();
+                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                }
                 gpuprof::mark("composite");
                 g_curStageStr = "imgui";
-                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
                 // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标
                 if (editor::isEditorActive()) editor::drawEditorCursorGPU();
                 gpuprof::mark("ui");

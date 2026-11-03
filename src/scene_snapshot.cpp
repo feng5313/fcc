@@ -13,6 +13,7 @@ ID3D11Texture2D*          s_tex     = nullptr; // 共享快照 (SRV only)
 ID3D11ShaderResourceView* s_srv     = nullptr;
 int                       s_w       = 0;
 int                       s_h       = 0;
+DXGI_FORMAT               s_fmt     = DXGI_FORMAT_B8G8R8A8_UNORM;
 bool                      s_synced  = false;   // 快照 == 主 RT 当前内容
 
 // clamp box 到 RT 内; 相交为空返回 false
@@ -51,21 +52,29 @@ ID3D11Texture2D* acquireSrc(int* srcW, int* srcH) {
     return bb; // 调用方 Release
 }
 
-// (重)建快照纹理 (与主 RT 同尺寸, B8G8R8A8, SRV only — 纯读快照,
+// (重)建快照纹理 (与主 RT 同尺寸/格式, SRV only — 纯读快照,
 // CopyResource 目标无需 bind flag)。失败返回 false (纹理置空)。
+// (#2564) 格式跟源 desc: 主 sceneTex 升 R16G16B16A16_FLOAT 后快照族
+// 同步升 (跨格式 CopyResource 非法); 语义随源 (显示空间/线性光)。
 bool ensure(ID3D11Texture2D* src, int w, int h) {
-    if (s_tex && s_w == w && s_h == h) return true;
+    DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;   // 回退源=backbuffer 保持现格式
+    if (src) {
+        D3D11_TEXTURE2D_DESC sd = {};
+        src->GetDesc(&sd);
+        fmt = sd.Format;
+    }
+    if (s_tex && s_w == w && s_h == h && s_fmt == fmt) return true;
     SAFE_RELEASE(s_srv);
     SAFE_RELEASE(s_tex);
     s_w = w; s_h = h;
+    s_fmt = fmt;
     s_synced = false;
-    (void)src; // 尺寸来自调用方 GetDesc, 纹理格式与各模块原快照一致(B8G8R8A8)
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)w;
     td.Height = (UINT)h;
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.Format = fmt;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -108,8 +117,11 @@ void dirty(const int* box) {
     ID3D11Texture2D* src = acquireSrc(&srcW, &srcH);
     if (!src) return;
     const bool owned = (src != g_dx11.sceneTex);
-    // 源尺寸变化 (resize 中) → 快照重建交给下次 srv(); 这里只标失效
-    if (srcW != s_w || srcH != s_h) {
+    // 源尺寸/格式变化 (resize 中 / 源切换) → 快照重建交给下次 srv();
+    // 这里只标失效 (#2564: 跨格式 CopySubresourceRegion 同样非法)
+    D3D11_TEXTURE2D_DESC dd = {};
+    src->GetDesc(&dd);
+    if (srcW != s_w || srcH != s_h || dd.Format != s_fmt) {
         if (owned) src->Release();
         s_synced = false;
         return;
@@ -162,6 +174,7 @@ void release() {
     SAFE_RELEASE(s_srv);
     SAFE_RELEASE(s_tex);
     s_w = s_h = 0;
+    s_fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
     s_synced = false;
 }
 

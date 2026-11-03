@@ -231,7 +231,10 @@ struct CBRender {
     float lightStr;    // 光照强度 0~2
     float ambientCoef; // 环境光系数 0~2
     float ambientLum;  // 全图平均亮度 0~1
-    float _pad[3];     // 对齐到 16 字节边界
+    // (#2564) x=hdrOut(1=主RT线性光: 高光感知匹配系数 2.2·pow(bg,1/2.2));
+    // yz 保留 — 原 _pad[3] 槽位, 布局不变
+    float hdrOut;
+    float _pad2[2];
     // 风生微波 (offset 96) — 须与 ps_render.hlsl cbuffer 一致
     float windDir[2];  // 合成风向单位向量 (图片UV空间)
     float windAmp;     // 微波斜率幅值 (0=无)
@@ -380,6 +383,7 @@ int oceanResCap(int res) {
 // 扭曲结果缓存 — 跳帧(水波帧节流)时 blit 上次扭曲画面回 RT,
 // 消除"扭曲/干净画面交替闪烁" (水波是不透明替换写回, 直接跳帧=闪烁)。
 ID3D11Texture2D* s_dispTex = nullptr;
+DXGI_FORMAT s_dispFmt = DXGI_FORMAT_B8G8R8A8_UNORM;   // (#2564) 跟源格式
 ID3D11ShaderResourceView* s_dispSrv = nullptr;
 ID3D11PixelShader* s_psCopy = nullptr;   // ripples/ps_copy.hlsl 纯拷贝
 int s_dispW = 0, s_dispH = 0;
@@ -733,17 +737,26 @@ bool captureScene(const int* box = nullptr) {
 // ============================================================================
 static bool ensureDispTex(int w, int h) {
     if (w < 1 || h < 1) return false;
-    if (s_dispTex && s_dispW == w && s_dispH == h && s_dispSrv) return true;
+    // (#2564) 格式跟源 (sceneTex=16F / backbuffer): 跨格式 CopyResource 非法
+    DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (g_dx11.sceneTex) {
+        D3D11_TEXTURE2D_DESC sd = {};
+        g_dx11.sceneTex->GetDesc(&sd);
+        fmt = sd.Format;
+    }
+    if (s_dispTex && s_dispW == w && s_dispH == h && s_dispSrv &&
+        s_dispFmt == fmt) return true;
     SAFE_RELEASE(s_dispSrv);
     SAFE_RELEASE(s_dispTex);
     s_dispW = s_dispH = 0;
+    s_dispFmt = fmt;
     s_dispValid = false;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)w;
     td.Height = (UINT)h;
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.Format = fmt;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;   // 只作 Copy 目标/SRV 源, 无需 RTV
@@ -1556,6 +1569,8 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         cb.ambientCoef = p.ambientCoef;
         cb.ambientLum = p.ambientLum;
     }
+    // (#2564) hdrOut: 1=主RT线性光 — 高光加法感知匹配 (见 ps_render.hlsl)
+    cb.hdrOut = dx11HdrOut() ? 1.0f : 0.0f;
 
     // 风生微波: 相位积分 (帧率无关) + 幅值/阵风一阶低通 (风起渐显/风停淡出)
     {

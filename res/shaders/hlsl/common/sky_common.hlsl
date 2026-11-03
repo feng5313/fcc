@@ -263,12 +263,46 @@ float2 skOctEncode(float3 d) {          // 方向 (y>0) → uv[0,1]²
     return float2((X + Z + 1.0) * 0.5, (Z + 1.0 - X) * 0.5);
 }
 
+// ACES 近似 (Krzysztof Narkowicz) — #2564 提炼为共享单一事实源:
+// sky/ocean pass 内 tonemap 与统一出口合成 (composite_exit_ps) 同常数
+float3 skAces(float3 c) {
+    return (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+}
+
 // 简易色调映射 (线性→显示): 电影感 + 可控曝光
 float3 skTonemap(float3 c, float exposure) {
     c *= exposure;
-    // ACES 近似 (Krzysztof Narkowicz)
-    c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
-    return pow(saturate(c), 1.0 / 2.2);
+    return pow(saturate(skAces(c)), 1.0 / 2.2);
+}
+
+// ── #2564 HDR 出口编码 (供 composite_exit_ps 共享) ──
+// 线性(0-1, 10000nit 满量程基准) → SMPTE ST 2084 (PQ)
+float skPq(float v) {
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = 2523.0 / 4096.0 * 128.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = 2413.0 / 4096.0 * 32.0;
+    const float c3 = 2392.0 / 4096.0 * 32.0;
+    v = pow(saturate(v), m1);
+    return pow((c1 + c2 * v) / (1.0 + c3 * v), m2);
+}
+// 线性 Rec.709 → Rec.2020 (ITU-R BT.2087 官方709→2020矩阵, 全正系数=709
+// 色域⊂2020; 由 XYZ→RGB(2020)·RGB(709)→XYZ 相乘派生)。#2564修正: 原1.6605
+// 矩阵实为2020→709反向表(编码端直接矩阵致饱和色负值被PQ钳零=偏紫),
+// 与下行 sk2020to709 真互逆配对
+float3 sk709to2020(float3 c) {
+    return float3(
+        0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
+        0.0691 * c.r + 0.9195 * c.g + 0.0113 * c.b,
+        0.0164 * c.r + 0.0880 * c.g + 0.8956 * c.b);
+}
+// 线性 Rec.2020 → Rec.709 (BT.2087 官方逆表; #2564 CPU 回读端
+// dx11MapStagingToBgra R10G10B10A2 分支与此处常数严格一致 — 单一事实源)
+float3 sk2020to709(float3 c) {
+    return float3(
+        1.6605 * c.r - 0.5876 * c.g - 0.0728 * c.b,
+       -0.1246 * c.r + 1.1329 * c.g - 0.0083 * c.b,
+       -0.0182 * c.r - 0.1006 * c.g + 1.1187 * c.b);
 }
 
 // ----------------------------------------------------------------------------

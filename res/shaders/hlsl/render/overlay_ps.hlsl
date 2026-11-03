@@ -1,7 +1,8 @@
 
 cbuffer CB : register(b0) {
     float useMask;
-    float _pad0;
+    float hdrLin;    // #2564: 1=目标sceneTex线性光 — 粒子纹理为8bit显示域
+                     // 预乘, 解码 pow(rgb/a,2.2)·a (预乘正确); CPU按目标格式填
     float2 imageCenter;
     float2 imageDisp;
     float2 cosSin;
@@ -12,6 +13,11 @@ SamplerState uSamp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
     float4 c = uTex.Sample(uSamp, i.uv);
+    if (hdrLin > 0.5) {
+        // #2564: 显示域预乘 → 线性域预乘 (先un-premult再pow再预乘, a=0恒0)
+        float3 lin = pow(max(c.rgb / max(c.a, 1e-4), 0.0), 2.2) * c.a;
+        c = float4(lin, c.a);
+    }
     if (useMask > 0.5) {
         float2 d = i.pos.xy - imageCenter;
         float lx = cosSin.x * d.x + cosSin.y * d.y;

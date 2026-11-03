@@ -106,7 +106,8 @@ struct CBOcean {
     float fftOn, normalStr, skyOn, wireOn;             // r18 (#2100 FFT + #10112 skyOn + #2180 wireOn: 网格线框pass标志, 实体pass恒0)
     float cloudShadow, cloudBase, cloudThick, cloudEvolve; // r19 (云影: 对齐 dx11_sky 云CB同名参数)
     float windVX, windVZ, cloudDens, morphPhase;      // r20 (云风m/s·10 世界xz + 云密度 + 演化相位)
-    float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线)
+    float oceanHorizon, ohPad[3];                     // r21 (#10112 水面线框bbox顶边=海洋几何地平线;
+                                                      // y=#2564 hdrOut: 1=主RT线性光)
     float camGridX, camGridZ, gridOn, gridRadius;     // r22 (#2180 网格pass: 虚拟眼正下方世界xz / grid开关 / 覆盖半径m)
     float deformOn, deformDiv, ohPad2[2];             // r23 (#2191 布料变形场跟随)
     float flowVX, flowVZ;                     // r24.xy #2209 流速向量(m/s 世界xz)
@@ -228,6 +229,14 @@ bool ensureLowRT() {
     int w = (std::max)(1, (g_dx11.width + 1) / 2);
     int h = (std::max)(1, (g_dx11.height + 1) / 2);
     if (s_lowTex && s_lowW == w && s_lowH == h) return true;
+    // (#2564) 格式跟主 RT (sceneTex): HDR 线性光可 >1 — 8bit 低RT 会截断
+    // 高光并引入量化; LDR 恒 B8G8R8A8 (与旧行为一致)
+    DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (g_dx11.sceneTex) {
+        D3D11_TEXTURE2D_DESC sd = {};
+        g_dx11.sceneTex->GetDesc(&sd);
+        fmt = sd.Format;
+    }
     SAFE_RELEASE(s_lowSrv);
     SAFE_RELEASE(s_lowRtv);
     SAFE_RELEASE(s_lowTex);
@@ -238,7 +247,7 @@ bool ensureLowRT() {
     td.Height = (UINT)h;
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;   // 与主RT同格式(上采样纯透传)
+    td.Format = fmt;   // 与主RT同格式(上采样纯透传)
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -847,6 +856,10 @@ void frame() {
                              : (vMin > 0.97f) ? 0.97f : vMin;      // 海景
         }
         s_oceanHorizonCur = cb.oceanHorizon;   // #10287 浮叶贴面锚导出
+        // (#2564) r21.y hdrOut: 1=主RT线性光 — ocean 输出写线性·exposure
+        // (跳过 skTonemap/dither), scene 采样跳过 pow2.2 解码; 默认0=
+        // 显示空间, 与旧 8bit 行为完全一致
+        cb.ohPad[0] = dx11HdrOut() ? 1.0f : 0.0f;
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     // (#2281 I6) 低/中档禁 SSR — histOn=0 走 shader 既有 scene 回退

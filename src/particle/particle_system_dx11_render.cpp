@@ -2681,8 +2681,11 @@ void ParticleSystem::resolveLightToSceneDX() {
     ctx->PSGetSamplers(0, dxb::kSamplerCount, pvSam);
     ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
     // cbLight: uMode(按亮度符号)+uB+天气光照色(恢复抵消天空暗化)
+    // (#2564) 槽3 _p0=hdrOut: 1=场景快照线性光 — resolve 切线性 wrap 分支
+    // (入口 pow1/2.2 解码显示域 → 原公式 → 出口 pow2.2 回线性, 公式零改动)
     float lcb[8] = {(sparkVfxD_ < 0.0f) ? 1.0f : 0.0f,
-                    sparkVfxD_, 0.0f /*uPass弃用*/, 0.0f,
+                    sparkVfxD_, 0.0f /*uPass弃用*/,
+                    dx11HdrOut() ? 1.0f : 0.0f,
                     weatherLightR_, weatherLightG_, weatherLightB_, 0.0f};
     uploadCb(gpu_->cbLight, lcb, sizeof(lcb));
     D3D11_VIEWPORT vp = {0, 0, (FLOAT)lightFullW_, (FLOAT)lightFullH_,

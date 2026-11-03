@@ -1830,7 +1830,10 @@ void debugServerCaptureFrameTick() {
             w = (w <= 0 || x + w > W) ? (W - x) : w;
             h = (h <= 0 || y + h > H) ? (H - y) : h;
             if (w <= 0 || h <= 0) { srcTex->Release(); fail(); return; }
-            if (!s_staging || s_stW != w || s_stH != h) {
+            // (#2564) staging 按 尺寸+源格式 键控 (源在 sceneTex=16F 与
+            // backbuffer=8/10bit 间切换时格式不同, 跨格式拷贝非法)
+            static DXGI_FORMAT s_stFmt = DXGI_FORMAT_UNKNOWN;
+            if (!s_staging || s_stW != w || s_stH != h || s_stFmt != d.Format) {
                 if (s_staging) { s_staging->Release(); s_staging = nullptr; }
                 D3D11_TEXTURE2D_DESC sd = d;
                 sd.Width = (UINT)w; sd.Height = (UINT)h;
@@ -1845,6 +1848,7 @@ void debugServerCaptureFrameTick() {
                     fail(); return;
                 }
                 s_stW = w; s_stH = h;
+                s_stFmt = sd.Format;
             }
             D3D11_BOX box{ (UINT)x, (UINT)y, 0u,
                            (UINT)(x + w), (UINT)(y + h), 1u };
@@ -1880,20 +1884,19 @@ void debugServerCaptureFrameTick() {
         }
         dbgPrint("[snapDiag] readback ready %.1fms\n",
                  (steadyNow() - s_copySubmitT) * 1000.0);
-        // RGBA 紧凑转储(顶行优先)。后备缓冲=B8G8R8A8_UNORM: 内存字节序
-        // [0]=B [1]=G [2]=R [3]=A → 重排为 RGBA。
-        std::vector<uint8_t> rgba((size_t)w * h * 4);
-        for (int r = 0; r < h; r++) {
-            const uint8_t* src = (const uint8_t*)mp.pData + (size_t)r * mp.RowPitch;
-            uint8_t* dst = &rgba[(size_t)r * w * 4];
-            for (int c = 0; c < w; c++) {
-                dst[c*4+0] = src[c*4+2];   // R
-                dst[c*4+1] = src[c*4+1];   // G
-                dst[c*4+2] = src[c*4+0];   // B
-                dst[c*4+3] = src[c*4+3];   // A(原样保留; PNG/BMP输出均不使用)
-            }
+        // (#2564) RGBA 紧凑转储(顶行优先) — 格式感知换算 (dx11_context 公共
+        // 接口): B8G8R8A8 直拷 / R16G16B16A16 half→255 / R10G10B10A2 PQ逆→sRGB。
+        // 换算输出 BGRA 字节序 → B/G 交换为 RGBA (A原样, PNG/BMP不使用)。
+        std::vector<uint8_t> bgra((size_t)w * h * 4);
+        if (!dx11MapStagingToBgra(s_staging, mp, bgra.data(), w, h)) {
+            dx.context->Unmap(s_staging, 0);
+            fail(); return;
         }
         dx.context->Unmap(s_staging, 0);
+        for (size_t i = 0; i + 3 < bgra.size(); i += 4) {
+            uint8_t t = bgra[i]; bgra[i] = bgra[i + 2]; bgra[i + 2] = t;
+        }
+        std::vector<uint8_t>& rgba = bgra;
         {
             std::lock_guard<std::mutex> lk(g_snap.mtx);
             g_snap.rgba.swap(rgba);
@@ -2026,22 +2029,21 @@ void debugServerCaptureFrameTick() {
         stg->Release();
         uiWinFail("Map failed"); return;
     }
-    std::vector<uint8_t> rgba((size_t)rw * rh * 4);
-    for (int r = 0; r < rh; r++) {
-        const uint8_t* src = (const uint8_t*)mp.pData + (size_t)r * mp.RowPitch;
-        uint8_t* dst = &rgba[(size_t)r * rw * 4];
-        for (int c = 0; c < rw; c++) {
-            dst[c*4+0] = src[c*4+2];
-            dst[c*4+1] = src[c*4+1];
-            dst[c*4+2] = src[c*4+0];
-            dst[c*4+3] = src[c*4+3];
-        }
+    std::vector<uint8_t> bgra((size_t)rw * rh * 4);
+    // (#2564) 格式感知换算 (16F/PQ 10bit 支持) → BGRA→RGBA
+    if (!dx11MapStagingToBgra(stg, mp, bgra.data(), rw, rh)) {
+        dx.context->Unmap(stg, 0);
+        stg->Release();
+        uiWinFail("unsupported source format"); return;
     }
     dx.context->Unmap(stg, 0);
     stg->Release();
+    for (size_t i = 0; i + 3 < bgra.size(); i += 4) {
+        uint8_t t = bgra[i]; bgra[i] = bgra[i + 2]; bgra[i + 2] = t;
+    }
     {
         std::lock_guard<std::mutex> lk(g_uiWin.mtx);
-        g_uiWin.rgba.swap(rgba);
+        g_uiWin.rgba.swap(bgra);
         g_uiWin.ow = rw; g_uiWin.oh = rh;
         g_uiWin.done = true; g_uiWin.ok = true;
         g_uiWin.cv.notify_all();

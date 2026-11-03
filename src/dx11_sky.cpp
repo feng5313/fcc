@@ -125,8 +125,10 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
     float deformOn, deformDiv, r19zRes, aqMode;   // r19 (#2191 布料变形场跟随;
                                                   // z=保留(#2335 太阳盘cache撤销);
-                                                 // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
-    float flashCore, flashImgX, flashImgY, pad8; // r20 (#10323 live闪核/闪点图片UV)
+                                                  // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
+    float flashCore, flashImgX, flashImgY, hdrOut; // r20 (#10323 live闪核/闪点图片UV;
+                                                  // w=#2564 HDR: 1=主RT线性光, ps_sky
+                                                  // 跳过tonemap写线性·exposure)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -778,14 +780,19 @@ static double s_lastMeanT = -1e9;
 static float s_imgMeanLum = 0.35f;   // CB fallback 默认 (GPU归约未就绪时)
 
 static const char* kPSMean() {
+    // (#2564) CB 扩为 2×float4: r1.x = hdrOut (1=主RT线性光)。HDR 模式
+    // 采样值为线性 → pow(1/2.2) 编码后写入 8bit 均值RT, 均值RT保持
+    // 显示域语义 — ps_mean_avg 的 pow(2.2) 解码两端自洽零改动。
     return "Texture2D tex : register(t0); SamplerState samp : register(s0);\n"
-           "cbuffer CB : register(b0) { float4 r0; }\n"
+           "cbuffer CB : register(b0) { float4 r0; float4 r1; }\n"
            "struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
            "float4 main(PS_IN i) : SV_Target {\n"
            "  float2 d = i.pos.xy - r0.xy;\n"
            "  float2 iuv = d / max(r0.zw, 1e-3) + 0.5;\n"
            "  if (any(iuv < 0.0) || any(iuv > 1.0)) return float4(0,0,0,0);\n"
-           "  return float4(tex.Sample(samp, i.uv).rgb, 1.0); }";
+           "  float3 c = tex.Sample(samp, i.uv).rgb;\n"
+           "  if (r1.x > 0.5) c = pow(max(c, 0.0), 1.0 / 2.2);\n"
+           "  return float4(c, 1.0); }";
 }
 
 static void destroyMeanRT() {
@@ -914,12 +921,14 @@ static void computeSceneMean(double now) {
     // 复用 s_cbSky (16B: 图片中心/宽高 — 此刻 pass B 尚未填充)
     ImageXform xf = makeImageXform();
     if (xf.ok) {
-        float cb[4] = { xf.cx, xf.cy, xf.dw, xf.dh };
+        float cb[8] = { xf.cx, xf.cy, xf.dw, xf.dh,
+                        dx11HdrOut() ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
         // (#2563) 共享场景快照 (调用点在光照 pass 前 = 图片基底, 语义同旧版 src)
         ID3D11ShaderResourceView* snap = scenesnap::srv();
         if (snap) {
             ID3D11ShaderResourceView* srvs[1] = { snap };
-            drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
+            drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb,
+                     sizeof(cb));
         }
     }
     // (#2316) pass2: 16×16 → 1×1 (sum,cnt) GPU归约 — 零回读 (旧 staging Map
@@ -1673,6 +1682,10 @@ void frame() {
     cb.flashCore = st.flash;
     cb.flashImgX = st.flashX;
     cb.flashImgY = st.flashY;
+    // (#2564) r20.w pad8 → hdrOut: 1=主RT为线性光 — ps_sky 跳过
+    // skTonemap/dither 写线性·exposure; ps_light(共用CB) 切线性wrap分支。
+    // 默认0=显示空间, 与旧 8bit 逐 pass 量化行为完全一致。
+    cb.hdrOut = dx11HdrOut() ? 1.0f : 0.0f;
     // ── 天球旋转 + 行星: 恒星时使天球绕北天极旋转 —
     //    链: dir_world = A · M0 · dir_eq
     //    M0: 赤道系→世界系基变换 (北天极z→世界(0,sL,-cL), RA6h→东+X);

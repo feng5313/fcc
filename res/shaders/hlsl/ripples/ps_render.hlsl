@@ -15,7 +15,8 @@ cbuffer CB : register(b0) {
     float lightStr;     // 光照强度 0~2
     float ambientCoef;  // 环境光系数 0~2
     float ambientLum;   // 全图平均亮度 0~1
-    float3 _lightPad;
+    float hdrOut;       // #2564: 1=主RT线性光 (高光加法感知匹配系数)
+    float2 _pad2;       // 对齐补齐 (原 _lightPad 槽, 布局不变)
     // 风生微波参数: 环境 风力/风向/湍流 + 微风/声浪 叠加 → 定向毛细波
     float2 windDir;     // 合成风向单位向量 (图片UV空间, +v=下)
     float windAmp;      // 微波斜率幅值 (0=无风, ~0.06 满风)
@@ -159,6 +160,17 @@ float4 main(PS_IN i) : SV_Target {
     if (sampleOk)
         bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
 
-    float4 warped = float4(bg.rgb + specular * bg.a, bg.a);
+    float4 warped;
+    if (hdrOut > 0.5) {
+        // (#2564) HDR: 主RT线性光 — 高光加法感知匹配: 旧加法 s=specular·a
+        // 发生在显示域(disp+s); 线性域等价 = lin + 2.2·s·lin^(1.2/2.2)
+        // (lin=disp^2.2 → (disp+s)^2.2 ≈ lin + 2.2·disp^1.2·s, 一阶泰勒;
+        //  disp^1.2 = lin^(1.2/2.2))
+        float3 specAdd = specular * bg.a * 2.2
+                       * pow(max(bg.rgb, float3(1e-5, 1e-5, 1e-5)), 1.2/2.2);
+        warped = float4(bg.rgb + specAdd, bg.a);
+    } else {
+        warped = float4(bg.rgb + specular * bg.a, bg.a);
+    }
     return lerp(plain, warped, m);
 }

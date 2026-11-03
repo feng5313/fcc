@@ -36,7 +36,8 @@ cbuffer CB : register(b0) {
     float4 r18;  // x=fftOn, y=normalStr, z=skyOn(#10112天空mask有效), w=wireOn(#2180网格线框pass标志) (#2100)
     float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve (#2100云影)
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
-    float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112)
+    float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112);
+                 // y=#2564 hdrOut(1=主RT线性光)
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
     float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度);
                  // zw=#2218 水流平流累计偏移(世界xz m, CPU积分 — 拖流速滑条连续)
@@ -98,6 +99,7 @@ cbuffer CB : register(b0) {
 #define windVZ       r20.y
 #define cloudDens    r20.z
 #define oceanHorizon r21.x
+#define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
@@ -108,6 +110,12 @@ cbuffer CB : register(b0) {
 // (水体质量输运与波动画钟解耦: waveSpeed 只缩放谱相速传播, 不缩放输运,
 // 与涟漪HF平流/浮叶漂移三方同速一致)。
 #define flowOff      (r23.zw)
+
+// #2564: 主RT场景采样解码 — LDR: 存储值=显示域 → pow2.2 (现行为原样);
+// HDR: 已线性光 → 原样直出 (粒子纹理 pov 仍为 8bit 显示域, 解码保留)
+float3 skSceneDecode(float3 c) {
+    return (hdrOut > 0.5) ? max(c, 0.0) : pow(max(c, 0.0), 2.2);
+}
 
 static const float G_ACC = 9.81;
 
@@ -484,8 +492,8 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                * smoothstep(0.0, 0.03, suv.y);
     float wHist = (histOn > 0.5)
         ? (1.0 - smoothstep(0.35, 0.65, maskTex.Sample(sampMask, suv).r)) : 0.0;
-    float3 hitCol = lerp(pow(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb, 2.2),
-                         pow(histTex.Sample(samp, imageUVToScreenUV(suv)).rgb, 2.2),
+    float3 hitCol = lerp(skSceneDecode(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb),
+                         skSceneDecode(histTex.Sample(samp, imageUVToScreenUV(suv)).rgb),
                          wHist);
     float3 reflCol = lerp(skyRef, hitCol, edge);
     reflCol = lerp(reflCol, skyRef, distFade * 0.35);
@@ -533,7 +541,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         }
     }
     float4 scene = sceneTex.Sample(samp, scrUV);   // 边缘混合底图 (网格入口同)
-    float3 bottom = pow(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb, 2.2);
+    float3 bottom = skSceneDecode(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb);
     float4 pov = 0.0;
     float pa = 0.0;
     {
@@ -655,9 +663,15 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float aero = 1.0 - exp(-t * 0.00012 * (1.0 + fogDensity * 5.0));
     col = lerp(col, hazeCol, saturate(aero));
 
-    // ── 色调映射 → 显示空间 ──
-    float3 oceanDisp = skTonemap(max(col, 0.0), exposure);
-    oceanDisp += skDither(px) / 255.0;
+    // ── 色调映射 (#2564 tonemap收口): LDR=显示空间(现行为原样);
+    // HDR=输出线性·exposure, ACES 移至统一出口合成, 16F无色带免dither ──
+    float3 oceanDisp;
+    if (hdrOut > 0.5) {
+        oceanDisp = max(col, 0.0) * exposure;
+    } else {
+        oceanDisp = skTonemap(max(col, 0.0), exposure);
+        oceanDisp += skDither(px) / 255.0;
+    }
 
     // ── 边缘融合 (mask 覆盖度→海洋/底图权重; #10112八轮 全GPU mip模糊) ──
     float ef = saturate(edgeFade);

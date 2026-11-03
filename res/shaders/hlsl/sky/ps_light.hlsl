@@ -41,6 +41,9 @@ cbuffer CB : register(b0) {
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
+// r20.w (#2564): hdrOut 1=主RT线性光 — 与 ps_sky 共用 CB; 本 pass 用
+// wrap 法(入口 pow1/2.2 解码显示域→原公式→出口 pow2.2 回线性), 公式零改动
+#define hdrOut       r20.w
 
 Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
 Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
@@ -121,5 +124,12 @@ float4 main(PS_IN i) : SV_Target {
     // 图片内世界昼夜光照影响; 全屏图片时 iuv 覆盖全屏, 行为与全屏版一致
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return s;
-    return float4(sceneLight(s.rgb), s.a);
+    // (#2564) HDR wrap: sceneLight 公式域=显示空间(gamma往返保持照片反差)
+    // 线性快照先解码到显示域, 处理后编码回线性存储; LDR 分支逐字节同旧
+    float3 rgb = s.rgb;
+    const bool wrapped = (hdrOut > 0.5);
+    if (wrapped) rgb = pow(max(rgb, 0.0), 1.0 / 2.2);
+    float3 lit = sceneLight(rgb);
+    if (wrapped) lit = pow(saturate(lit), 2.2);
+    return float4(lit, s.a);
 }

@@ -51,6 +51,9 @@ struct DX11Ctx {
     // 实际承载设备的 DXGI 适配器名(UTF-8, dx11Init 填充; 诊断/跨卡判定用)
     char                    deviceAdapterName[128] = {};
     UINT                    deviceVendorId = 0;   // (#2354) DXGI_ADAPTER_DESC.VendorId (0x8086=Intel)
+    // (#2564) HDR 输出模式: 交换链 R10G10B10A2 + DXGI G2084/P2020 色彩空间,
+    // sceneTex 语义切线性光; false = 现 sRGB LDR 路径行为完全不变
+    bool                    hdrOut = false;
 };
 
 extern DX11Ctx g_dx11;
@@ -264,9 +267,25 @@ void dx11BeginFrame();
 void dx11Clear(float r, float g, float b, float a);
 
 /// 合成一帧：sceneTex → 后备缓冲 (插件upscaler → 直拷)。
-/// #9656三改: 与呈现分离 — 完成后后备缓冲 RTV 保持绑定, 供 UI(ImGui)
 /// 直绘后备缓冲; WARP 模式绑回 sceneTex RTV。
+/// (#2564) sceneTex=16F 跨格式禁 CopyResource → 统一出口 blit
+/// (composite_exit_ps): LDR 恒等直出 / HDR ACES+P2020+PQ; HDR 时合成
+/// ImGui 离屏 UI 层 (dx11UiFrameBegin 产出)。
 void dx11CompositeScene();
+
+/// (#2564) HDR 输出模式查询 (交换链 10bit PQ G2084/P2020)。
+bool dx11HdrOut();
+
+/// (#2564) ImGui 离屏 UI 帧开始: HDR 模式下绑定+清空 uiTex RTV 供
+/// ImGui_ImplDX11_RenderDrawData 绘制 (LDR 返回 false=仍直绘后备缓冲)。
+bool dx11UiFrameBegin();
+
+/// (#2564) staging Map 后 → BGRA8 字节换算 (格式感知: B8G8R8A8直拷 /
+/// R16G16B16A16 half→255 / R10G10B10A2 PQ逆变换→sRGB)。debug_server
+/// 快照族共用 (staging 须与 CopyResource 源同格式 — 按 src desc 建)。
+bool dx11MapStagingToBgra(ID3D11Texture2D* staging,
+                          D3D11_MAPPED_SUBRESOURCE& mapped,
+                          uint8_t* buffer, int w, int h);
 
 /// 呈现：Present (合成已在 dx11CompositeScene 完成; 无限制档按 EMA 间隔节流)
 /// syncInterval: 0=不同步(立即), 1=等待一个垂直回扫(FLIP_DISCARD下真正VSync)
@@ -587,6 +606,7 @@ struct Dx11HoldBuild {
     ID3DBlob* vsB = nullptr;    // hlsl/backend/hold_vs.hlsl
     ID3DBlob* psB = nullptr;    // hlsl/backend/hold_ps.hlsl
     ID3DBlob* flipB = nullptr;  // hlsl/backend/hold_vs_flip.hlsl
+    ID3DBlob* exitB = nullptr;  // hlsl/backend/composite_exit_ps.hlsl (#2564 出口合成, 必需)
     void release();             // 释放全部 blob 并归零
 };
 bool dx11HoldTryBeginBgCompile();        // 组级原子闸(CAS)

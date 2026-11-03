@@ -26,7 +26,7 @@ cbuffer LightResolveParams : register(b1) {
     float uMode;      // 0=正照亮 1=负变暗(C++按vfxD<0填, 与公式分支同源)
     float uB;         // 面板亮度vfxD(-1~1) — 线性映射直入
     float _pass;      // 弃用(旧双pass拆分遗留, cb布局保持)
-    float _p0;
+    float uHdrOut;    // #2564: 1=场景快照线性光 — wrap 法处理(公式零改动)
     float3 uWeatherLight;  // 天空/天气光照色(场景已乘) — 按cov除回抵消
     float _p1;
 };
@@ -35,6 +35,9 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
     float4 e = uLight.SampleLevel(s1, vUV, 0.0);
     if(e.a < 0.004) discard;   // 背景区早退(能量RT清0) — 场景原样保留
     float4 sc = uScene.SampleLevel(s1, vUV, 0.0);  // 当帧场景快照(rgb+alpha)
+    // (#2564) HDR wrap: 本shader公式域=显示空间(ps_light的gamma往返逆) —
+    // 线性快照先解码显示域, 处理后编码回线性; LDR 域逐字节同旧
+    const bool hdrWrap = (uHdrOut > 0.5);
     // 空间分布s=能量归一: e.a=w·k·sN(中心w=1, sN=1.28固定位置分摊), ×(1/1.28)
     // 使中心s=k — 径向s∝w单调无饱和平台; 强度=亮度uB线性直入
     float b = clamp(uB, -1.0, 1.0);
@@ -46,6 +49,7 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
         float cov = s * b * 3.0;
         if(cov < 0.004) discard;
         float3 lcN = e.rgb / max(e.a, 1e-4);   // 光色(能量归一)
+        if (hdrWrap) sc.rgb = pow(max(sc.rgb, 0.0), 1.0 / 2.2);
         // 天空暗化除回: wl下限0.06防0除; 恢复指数=cov/2.2 — ps_light压暗走
         // gamma往返 g=disp·wl^(1/2.2), 精确逆=wl^(-1/2.2), 且撤销比例随光强
         // cov渐变: cov=1(中心)完全恢复原图×光色, cov→0(圈边缘)comp→1平滑
@@ -58,10 +62,15 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
         // 高亮度端向光色推进(暗背景显色主力; b=1中心几乎全白/自定义色);
         // ×sc.a: 预乘约束 — 透明区(rgb=0)不加光, 光照渐隐于窗口透明边缘
         float od = saturate((b - 0.33) * 1.5);
-        return float4(lit + lcN * s * od * sc.a, sc.a);
+        lit += lcN * s * od * sc.a;
+        if (hdrWrap) lit = pow(saturate(lit), 2.2);
+        return float4(lit, sc.a);
     }
     // 变暗: scene×(1-covN)乘法遮暗(b=-1中心全黑对称端点)
     float covN = s * (-b) * 3.0;
     if(covN < 0.004) discard;
-    return float4(sc.rgb * (1.0 - min(covN, 1.0)), sc.a);
+    if (hdrWrap) sc.rgb = pow(max(sc.rgb, 0.0), 1.0 / 2.2);
+    float3 dark = sc.rgb * (1.0 - min(covN, 1.0));
+    if (hdrWrap) dark = pow(saturate(dark), 2.2);
+    return float4(dark, sc.a);
 }

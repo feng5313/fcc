@@ -23,7 +23,12 @@
 #include <algorithm> // std::max/min (#2131 pmode2 自适应due间隔)
 #include <winreg.h>  // RegOpenKeyExW (UserGpuPreferences)
 #include <dxgi1_3.h> // IDXGISwapChain2 帧延迟可等待对象 (#9656 pmode2)
+#include <dxgi1_6.h> // IDXGIOutput6 HDR能力检测 (#2564)
 #include <d3d11_4.h> // ID3D11Multithread (#2354 主设备跨线程串行化保护)
+// (#2564) 老SDK头未定义 CheckColorSpaceSupport 支持位 — 值=1 (DXGI 规范)
+#ifndef DXGI_COLOR_SPACE_SUPPORT_PRESENT
+#define DXGI_COLOR_SPACE_SUPPORT_PRESENT 1
+#endif
 #include <psapi.h>   // (#2354) GetProcessMemoryInfo — 回读弃帧时打印进程/系统内存
 #pragma comment(lib, "psapi.lib")
 
@@ -1372,6 +1377,64 @@ void dx11WaitDevice() {
     }
 }
 
+// ============================================================================
+// (#2564) HDR 输出能力检测 — 窗口所在输出是否开启 HDR(G2084/P2020)
+// env 覆盖: FCC_HDR=0 强制关(回归测试) / =1 强制开(无HDR屏开发验证)。
+// 仅 DComp 合成路径调用 (HWND blt/UPLW 分支与 HDR 互斥)。
+// ============================================================================
+static bool dx11DetectHdrOutput(HWND hwnd) {
+    const char* e = getenv("FCC_HDR");
+    if (e && *e) {
+        if (atoi(e) == 0) {
+            dbgPrint("[DX11] #2564 FCC_HDR=0 强制 LDR 输出\n");
+            return false;
+        }
+        dbgPrint("[DX11] #2564 FCC_HDR=1 强制 HDR 输出(开发验证, 显示器"
+                 "未开HDR时画面为PQ直显会偏灰)\n");
+        return true;
+    }
+    if (!g_dx11.dxgiFactory || !hwnd) return false;
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!mon) return false;
+    IDXGIAdapter1* ad = nullptr;
+    for (UINT i = 0;
+         g_dx11.dxgiFactory->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND;
+         i++) {
+        IDXGIOutput* o = nullptr;
+        for (UINT j = 0;
+             ad->EnumOutputs(j, &o) != DXGI_ERROR_NOT_FOUND; j++) {
+            DXGI_OUTPUT_DESC od = {};
+            bool hit = SUCCEEDED(o->GetDesc(&od)) && od.Monitor == mon;
+            if (hit) {
+                IDXGIOutput6* o6 = nullptr;
+                if (SUCCEEDED(o->QueryInterface(
+                        __uuidof(IDXGIOutput6), (void**)&o6)) && o6) {
+                    DXGI_OUTPUT_DESC1 d1 = {};
+                    bool hdr = false;
+                    if (SUCCEEDED(o6->GetDesc1(&d1))) {
+                        hdr = d1.ColorSpace ==
+                              DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                        dbgPrint("[DX11] #2564 输出HDR=%s (MaxLum=%.0fnit "
+                                 "MinLum=%.2fnit FullFrameLum=%.0fnit "
+                                 "sRGBPrimary=%.2f,%.2f)\n",
+                                 hdr ? "开" : "关",
+                                 d1.MaxLuminance, d1.MinLuminance,
+                                 d1.MaxFullFrameLuminance,
+                                 d1.RedPrimary[0], d1.RedPrimary[1]);
+                    }
+                    o6->Release();
+                    o->Release();
+                    ad->Release();
+                    return hdr;
+                }
+            }
+            o->Release();
+        }
+        ad->Release();
+    }
+    return false;
+}
+
 bool dx11Init(HWND hwnd, int w, int h) {
     loadDLLs();
     if (!s_pD3D11CreateDevice) { dbgPrint("[DX11] D3D11CreateDevice 未加载\n"); return false; }
@@ -1444,6 +1507,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
                            (devFL < D3D_FEATURE_LEVEL_11_0) ||
                            dx11UplwActive() ||   // (#2354) Intel UPLW / (#2545) wine 默认
                            dx11DCompUnavailable();  // (#2545) wine dcomp stub(防 FCC_UPLW=0 漏网进 DComp 死路)
+    // (#2564) HDR 输出: 仅 DComp 合成路径 + 显示器开 HDR(G2084/P2020) 时
+    // 走 R10G10B10A2 10bit; 检测不到/创建失败/色彩空间不受支持 → 回退
+    // 当前 B8G8R8A8 sRGB LDR 路径, 行为完全不变
+    const bool hdrWant = !g_dx11.hwndSwapChain && dx11DetectHdrOutput(hwnd);
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = w; scd.Height = h;
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1488,21 +1555,74 @@ bool dx11Init(HWND hwnd, int w, int h) {
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        if (hdrWant) scd.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
         // #9656 pmode2 帧节奏: FRAME_LATENCY_WAITABLE_OBJECT 标志 —
         // GetFrameLatencyWaitableObject() 无此标志必返回 NULL (实测句柄
         // 恒空 → 槽位探询退化为空转, 深争用下 DO_NOT_WAIT 失败风暴
         // fail=1062/3s 且失败本身阻塞1.5-6ms → loop 跌至424-671fps)
-        scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-        hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
-            (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
-        if (FAILED(hr)) {
+        auto createCompositionChain = [&](DXGI_FORMAT fmt) {
+            scd.Format = fmt;
+            scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+                (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
+            if (SUCCEEDED(hr)) return true;
             // 老驱动不支持该标志 → 无标志重试(退回 DO_NOT_WAIT 退避门控)
             scd.Flags = 0;
             hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
                 (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
-            if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
-            dbgPrint("[DX11] WAITABLE_OBJECT 标志不受支持, 退回退避门控\n");
+            if (SUCCEEDED(hr)) {
+                dbgPrint("[DX11] WAITABLE_OBJECT 标志不受支持, 退回退避门控\n");
+                return true;
+            }
+            return false;
+        };
+        bool chainOk = createCompositionChain(
+            hdrWant ? DXGI_FORMAT_R10G10B10A2_UNORM
+                    : DXGI_FORMAT_B8G8R8A8_UNORM);
+        bool hdrLive = hdrWant;
+        if (!chainOk && hdrWant) {
+            // (#2564) 10bit 创建失败 → 8bit 回退 (现行为完全一致)
+            dbgPrint("[DX11] #2564 R10G10B10A2 交换链创建失败(0x%08lX), "
+                     "回退 sRGB LDR\n", hr);
+            hdrLive = false;
+            chainOk = createCompositionChain(DXGI_FORMAT_B8G8R8A8_UNORM);
         }
+        if (!chainOk) {
+            dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr);
+            return false;
+        }
+        if (hdrLive) {
+            // (#2564) 色彩空间 G2084/P2020 (HDR10): 不受支持 → 回退 LDR 重建
+            bool csOk = false;
+            IDXGISwapChain3* sc3 = nullptr;
+            if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
+                    __uuidof(IDXGISwapChain3), (void**)&sc3)) && sc3) {
+                UINT sup = 0;
+                if (SUCCEEDED(sc3->CheckColorSpaceSupport(
+                        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &sup)) &&
+                    (sup & DXGI_COLOR_SPACE_SUPPORT_PRESENT))
+                    csOk = SUCCEEDED(sc3->SetColorSpace1(
+                        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
+                sc3->Release();
+            }
+            if (!csOk) {
+                dbgPrint("[DX11] #2564 G2084/P2020 色彩空间不受支持, "
+                         "回退 sRGB LDR\n");
+                SAFE_RELEASE(g_dx11.swapChain);
+                hdrLive = false;
+                chainOk = createCompositionChain(
+                    DXGI_FORMAT_B8G8R8A8_UNORM);
+                if (!chainOk) {
+                    dbgPrint("[DX11] LDR 回退重建失败: 0x%08lX\n", hr);
+                    return false;
+                }
+            }
+        }
+        g_dx11.hdrOut = hdrLive;
+        dbgPrint("[DX11] #2564 HDR 输出%s (%s)\n",
+                 hdrLive ? "开" : "关",
+                 hdrLive ? "R10G10B10A2 + G2084/P2020, sceneTex=16F线性"
+                         : "B8G8R8A8 sRGB, sceneTex=16F显示空间");
     }
 
     // 设置最大帧延迟=2 (#2316令3): 有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
@@ -1618,14 +1738,19 @@ bool dx11Init(HWND hwnd, int w, int h) {
              (tRTV - tInitStart) * 1000);
 
     // 6. 离屏场景RT (#9656: MSAA移除) — 全部渲染写 sceneTex,
-    // dx11CompositeScene 时直拷(sceneTex→backbuffer)→Present。
+    // dx11CompositeScene 出口blit(sceneTex→backbuffer)→Present。
     // (#2190: FXAA 已移除 — 离屏RT用于渲染/呈现分离架构本身)
+    // (#2564 HDR收尾) 格式升 R16G16B16A16_FLOAT 消除逐pass 8bit量化:
+    // LDR 模式语义=显示空间值(0-1, 与旧8bit逐pass量化同式, 全部采样点
+    // 语义零变化); HDR 模式=线性光(>1可存, 出口blit统一ACES+PQ)。
+    // 评估结论: 16F无sRGB视图, 全链维持shader端纯pow2.2约定(与现有
+    // 散点采样点一致, 不引入硬件sRGB解码的toe段差异)。
     // 失败回退: rtv 保持 backbuffer 视图(直渲)
     {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = w; td.Height = h;
         td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -1697,6 +1822,59 @@ void dx11RegisterUpscaler(FccUpscaleFn fn) {
 }
 static void dx11UpscalerNotifyReset() { s_upscalerReset = true; }
 
+// ============================================================================
+// (#2564) 出口合成/UI离屏/FS镜像 — 资源状态块 (前置: dx11Resize/dx11Shutdown
+// 释放点先于后部 composite 块定义处)
+// ============================================================================
+static ID3D11PixelShader*  s_exitPS   = nullptr;
+static ID3D11SamplerState* s_exitSamp = nullptr;
+static ID3D11Buffer*       s_exitCB   = nullptr;
+static ID3D11Texture2D*    s_uiTex    = nullptr;   // ImGui 离屏层 (仅 HDR)
+static ID3D11RenderTargetView* s_uiRtv = nullptr;
+static ID3D11ShaderResourceView* s_uiSrv = nullptr;
+static int                 s_uiW = 0, s_uiH = 0;
+// 1x1 透明 dummy (HDR 且 uiTex 未就绪时占位 t1, 防 null SRV 采样 UB)
+static ID3D11Texture2D*    s_uiDummy  = nullptr;
+static ID3D11ShaderResourceView* s_uiDummySrv = nullptr;
+static const float kPaperWhiteNits = 203.0f;   // sRGB 参考白 (ITU-R BT.2408)
+static const float k_uiClear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+// FS粒子层镜像 hold (8bit, 与 FS backbuffer 同格式 — 跨格式 CopyResource 非法)
+static ID3D11Texture2D* s_fsHoldTex = nullptr;
+static ID3D11ShaderResourceView* s_fsHoldSrv = nullptr;
+
+bool dx11HdrOut() { return g_dx11.hdrOut; }
+
+void dx11UiFrameRelease() {
+    SAFE_RELEASE(s_uiSrv);
+    SAFE_RELEASE(s_uiRtv);
+    SAFE_RELEASE(s_uiTex);
+    s_uiW = s_uiH = 0;
+}
+
+static void releaseFsHoldResources() {
+    SAFE_RELEASE(s_fsHoldSrv);
+    SAFE_RELEASE(s_fsHoldTex);
+}
+
+// 1x1 透明 dummy (主线程 Create* 直建, 与 hold 族查询化约束一致)
+static bool ensureUiDummy() {
+    if (s_uiDummySrv) return true;
+    if (!g_dx11.device) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 1; td.Height = 1;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const uint32_t zero = 0;   // 透明黑
+    D3D11_SUBRESOURCE_DATA init = { &zero, 4, 0 };
+    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, &init, &s_uiDummy)))
+        g_dx11.device->CreateShaderResourceView(s_uiDummy, nullptr,
+                                                &s_uiDummySrv);
+    return s_uiDummySrv != nullptr;
+}
+
 void dx11Resize(int w, int h) {
     if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;    SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
@@ -1718,6 +1896,17 @@ void dx11Resize(int w, int h) {
     }
     if (SUCCEEDED(hr)) {
         invalidateBackbufRtvCache();  // (#2281 P2) 旧交换链 buffer 视图作废
+        // (#2564) HDR: ResizeBuffers 后重申色彩空间 (状态理论保留, 防御重申)
+        if (g_dx11.hdrOut) {
+            IDXGISwapChain3* sc3 = nullptr;
+            if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
+                    __uuidof(IDXGISwapChain3), (void**)&sc3)) && sc3) {
+                sc3->SetColorSpace1(
+                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                sc3->Release();
+            }
+        }
+        dx11UiFrameRelease();   // (#2564) ImGui 离屏 UI 层随尺寸重建
         ID3D11Texture2D* backBuf = nullptr;
         g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
         if (backBuf) {
@@ -1725,10 +1914,11 @@ void dx11Resize(int w, int h) {
             backBuf->Release();
         }
         // 重建离屏场景RT (sceneTex 失败时 rtv 保持 backbuffer 直渲回退)
+        // (#2564) R16G16B16A16_FLOAT — 见 init 第6步注释
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = w; td.Height = h;
         td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -1765,6 +1955,13 @@ void dx11Shutdown() {
     dx11HoldFrameInvalidate();
     releaseFlipPipeline();  // 翻转FB管线
     scenesnap::release();   // (#2563) 共享场景快照先于 device 释放
+    releaseFsHoldResources();   // (#2564) FS镜像hold
+    dx11UiFrameRelease();       // (#2564) ImGui离屏UI层
+    SAFE_RELEASE(s_exitPS);
+    SAFE_RELEASE(s_exitSamp);
+    SAFE_RELEASE(s_exitCB);
+    SAFE_RELEASE(s_uiDummySrv);
+    SAFE_RELEASE(s_uiDummy);
     SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
     SAFE_RELEASE(g_dx11.sceneTex);
@@ -1906,6 +2103,7 @@ void dx11FsOverlayRelease() {
     SAFE_RELEASE(g_dx11.fsDcompVisual);
     SAFE_RELEASE(g_dx11.fsDcompTarget);
     SAFE_RELEASE(g_dx11.fsSwapChain);
+    releaseFsHoldResources();   // (#2564) FS镜像hold与fsSwapChain同生命周期
     s_fsOvlContentEmpty = true; // 无交换链=无残留
 }
 
@@ -1922,6 +2120,9 @@ static bool s_directBB = false;   // 本帧直渲(dx11BeginFrame 更新)
 
 static bool dx11UseDirectBackbuf() {
     if (g_fastRenderMode) return false;      // WARP: present 端回读 sceneTex
+    // (#2564) HDR 禁直渲: HDR 时序=ImGui→uiTex→composite 出口合成(含UI),
+    // 直渲帧 UI 落 uiTex 后无人合成 → 后备缓冲缺 UI。HDR 场景恒走 sceneTex。
+    if (g_dx11.hdrOut) return false;
     // (#2550) UPLW 呈现禁用直渲: UPLW 架构=帧内容(图片+特效+UI)统一进
     // sceneTex — composite 对 UPLW 早退仅重绑 sceneTex(dx11CompositeScene),
     // present 端回读 sceneTex。直渲会把图片直绘 backbuffer → 图片与UI
@@ -2030,7 +2231,9 @@ static bool ensureHoldTex(int w, int h) {
     td.Height = (UINT)h;
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    // (#2564) 与 sceneTex 同格式(16F) — CopyResource 源须同格式;
+    // 语义随模式(显示空间/线性光), hold_ps 恒等直读零换算
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -2150,35 +2353,40 @@ void Dx11HoldBuild::release() {
     if (vsB) vsB->Release();
     if (psB) psB->Release();
     if (flipB) flipB->Release();
+    if (exitB) exitB->Release();
     *this = Dx11HoldBuild{};
 }
 
 // 任意线程: 纯 D3DCompile 产 blob (源码经 getSourceCopy 锁内拷贝)。
-// (#2349) 3条并行编译(原逐条串行)。
+// (#2349) 3条并行编译(原逐条串行)。(#2564) +composite_exit_ps 出口合成(必需)。
 bool dx11HoldCompileBg(Dx11HoldBuild& b) {
-    std::string vsSrc, psSrc, flipSrc;
+    std::string vsSrc, psSrc, flipSrc, exitSrc;
     if (!shaderMgr::getSourceCopy("hlsl/backend/hold_vs.hlsl", "dx11-hold",
                                   vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/backend/hold_ps.hlsl", "dx11-hold",
                                   psSrc) ||
         !shaderMgr::getSourceCopy("hlsl/backend/hold_vs_flip.hlsl", "dx11-hold",
-                                  flipSrc)) {
+                                  flipSrc) ||
+        !shaderMgr::getSourceCopy("hlsl/backend/composite_exit_ps.hlsl",
+                                  "dx11-hold", exitSrc)) {
         dbgPrint("[hold] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    Dx11ShTask tasks[3];
+    Dx11ShTask tasks[4];
     tasks[0].src = std::move(vsSrc);
     tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
     tasks[1].src = std::move(psSrc);
     tasks[1].entry = "main"; tasks[1].target = "ps_5_0";
     tasks[2].src = std::move(flipSrc);
     tasks[2].entry = "main"; tasks[2].target = "vs_5_0";
-    std::vector<Dx11ShTask> tv(tasks, tasks + 3);
+    tasks[3].src = std::move(exitSrc);
+    tasks[3].entry = "main"; tasks[3].target = "ps_5_0";
+    std::vector<Dx11ShTask> tv(tasks, tasks + 4);
     std::vector<ID3DBlob*> blobs;
     dx11CompileShadersParallel(tv, blobs);
     b.release();
-    if (!blobs[0] || !blobs[1]) {
-        dbgPrint("[hold] 热重载bg: 主 shader 编译失败, 保留旧shader\n");
+    if (!blobs[0] || !blobs[1] || !blobs[3]) {
+        dbgPrint("[hold] 热重载bg: 主/出口 shader 编译失败, 保留旧shader\n");
         for (auto* p : blobs) if (p) p->Release();
         return false;
     }
@@ -2189,12 +2397,13 @@ bool dx11HoldCompileBg(Dx11HoldBuild& b) {
         b.flipB = blobs[2];
     else
         dbgPrint("[hold] flip VS bg 编译失败 (镜像blit本周期停用)\n");
+    b.exitB = blobs[3];
     return true;
 }
 
 // 主线程: blob → 设备对象 + 换装 (全成功才替换; 失败自清保留旧)
 void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
-    if (!g_dx11.device || !b.vsB || !b.psB) {
+    if (!g_dx11.device || !b.vsB || !b.psB || !b.exitB) {
         dbgPrint("[hold] 热重载: 换装产物不完整, 保留旧shader\n");
         b.release();
         return;
@@ -2218,6 +2427,17 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
         dbgPrint("[hold] 主线程 PS Create 失败, 保留旧shader\n");
         return;
     }
+    ID3D11PixelShader* exitPs = nullptr;
+    if (FAILED(g_dx11.device->CreatePixelShader(
+            b.exitB->GetBufferPointer(), b.exitB->GetBufferSize(), nullptr,
+            &exitPs)) ||
+        !exitPs) {
+        vs->Release();
+        ps->Release();
+        b.release();
+        dbgPrint("[hold] 主线程 出口PS Create 失败, 保留旧shader\n");
+        return;
+    }
     ID3D11VertexShader* flip = nullptr;
     if (b.flipB) {
         if (FAILED(g_dx11.device->CreateVertexShader(
@@ -2230,6 +2450,8 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
     SAFE_RELEASE(s_holdPS);
     s_holdVS = vs;
     s_holdPS = ps;
+    SAFE_RELEASE(s_exitPS);
+    s_exitPS = exitPs;
     if (flip) {
         SAFE_RELEASE(s_flipVS);
         s_flipVS = flip;
@@ -2287,9 +2509,14 @@ void dx11HoldKickBgCompile() {
     }).detach();
 }
 
-// 共用: 把 s_holdSrv 内容按镜像轴 blit 回 rtv (不透明替换, 状态同 dx11HoldFrameBlit)
-static void mirroredBlitToRtv(ID3D11RenderTargetView* rtv, float mirrorUC) {
-    if (!g_dx11.context || !rtv || !s_holdSrv) return;
+// 共用: 把指定SRV内容按镜像轴 blit 回 rtv (不透明替换, 状态同 dx11HoldFrameBlit)
+// (#2564) srv 参数化: 主RT hold=16F / FS overlay hold=8bit(与各自 CopyResource
+// 源同格式 — 跨格式 CopyResource 非法), 语义均为恒等直读
+static void mirroredBlitToRtv(ID3D11RenderTargetView* rtv, float mirrorUC,
+                              ID3D11ShaderResourceView* srv = nullptr) {
+    if (!g_dx11.context || !rtv) return;
+    if (!srv) srv = s_holdSrv;
+    if (!srv) return;
     if (s_flipCB) {
         D3D11_MAPPED_SUBRESOURCE mapped;
         if (SUCCEEDED(g_dx11.context->Map(s_flipCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -2313,7 +2540,7 @@ static void mirroredBlitToRtv(ID3D11RenderTargetView* rtv, float mirrorUC) {
     if (s_flipCB)
         g_dx11.context->VSSetConstantBuffers(0, 1, &s_flipCB);
     g_dx11.context->PSSetShader(s_holdPS, nullptr, 0);
-    g_dx11.context->PSSetShaderResources(0, 1, &s_holdSrv);
+    g_dx11.context->PSSetShaderResources(0, 1, &srv);
     g_dx11.context->PSSetSamplers(0, 1, &s_holdSamp);
     g_dx11.context->Draw(3, 0);
     ID3D11ShaderResourceView* nullSrv = nullptr;
@@ -2331,33 +2558,163 @@ void dx11FlipFrameH(float mirrorUC) {
     mirroredBlitToRtv(cur, mirrorUC);
 }
 
-// FS粒子层(独立交换链)镜像 — 与主RT同轴, 鱼群等FS内容对齐镜像水面
+// FS粒子层(独立交换链)镜像 — 与主RT同轴 (hold纹理定义见前置状态块)
 void dx11FsOverlayFlipH(float mirrorUC) {
     if (!g_dx11.context || !g_dx11.fsSwapChain || !g_dx11.fsRtv) return;
-    if (!ensureHoldTex(g_dx11.width, g_dx11.height)) return;
     if (!ensureHoldPipeline() || !ensureFlipPipeline()) return;
     ID3D11Texture2D* fsBuf = nullptr;
     if (FAILED(g_dx11.fsSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
                                               (void**)&fsBuf)) || !fsBuf)
         return;
+    if (!s_fsHoldTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)g_dx11.width;
+        td.Height = (UINT)g_dx11.height;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;   // 与 FS backbuffer 同格式
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                     &s_fsHoldTex)))
+            g_dx11.device->CreateShaderResourceView(s_fsHoldTex, nullptr,
+                                                    &s_fsHoldSrv);
+        if (!s_fsHoldSrv) {
+            releaseFsHoldResources();
+            fsBuf->Release();
+            return;
+        }
+    }
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-    g_dx11.context->CopyResource(s_holdTex, fsBuf);
+    g_dx11.context->CopyResource(s_fsHoldTex, fsBuf);
     fsBuf->Release();
-    mirroredBlitToRtv(g_dx11.fsRtv, mirrorUC);
+    mirroredBlitToRtv(g_dx11.fsRtv, mirrorUC, s_fsHoldSrv);
 }
 
 // ============================================================================
-// #2190 风主令: FXAA 整体移除 — 实测对天空/树林/草地/布料等线框 mask 边缘
-// 锯齿无效 (mask 渐变带非像素级跳变, 后处理 AA 无从着力)。合成仅保留:
-// 插件 upscaler(#2100 DLSS) → CopyResource 直拷。
-// ============================================================================
+// (#2564) 全链统一出口合成 blit — sceneTex(R16G16B16A16_FLOAT) → 后备缓冲。
+// sceneTex 升 16F 后跨格式 CopyResource 非法(源/目标格式必须一致) → 全屏
+// triangle blit (composite_exit_ps.hlsl, 经 hold 族后台编译链产 PS):
+//   LDR: 恒等直出 — 16F 显示值写 B8G8R8A8(硬件 round 量化, 与旧 8bit RT
+//        逐 pass 写入同式; 中间精度升 16F = 色带消除, 对旧图仅 dither 级差)
+//   HDR: ACES(与 skTonemap 同源 skAces) → UI over → pow(2.2) 回线性显示光
+//        → 709→2020(BT.2087) → ×paper(203/10000) → PQ(ST2084) 10bit +
+//        A2 alpha 有序 dither (ImGui 离屏 UI 合成; 回读端逆链见
+//        dx11MapStagingToBgra R10G10B10A2 分支, 两端互逆)
+// DX11 runtime sRGB view 评估结论: 16F 无 sRGB 视图; 全链维持 shader 端
+// 纯 pow2.2 约定, 不引入硬件 sRGB 解码(toe 段差异破坏逐像素一致性)。
+// ImGui 离屏 UI 帧开始: 绑定+清空 uiTex RTV (HDR 模式专用; LDR 返回 false)
+bool dx11UiFrameBegin() {
+    if (!g_dx11.hdrOut || !g_dx11.device || !g_dx11.context)
+        return false;
+    int w = g_dx11.width, h = g_dx11.height;
+    if (s_uiTex && (s_uiW != w || s_uiH != h))
+        dx11UiFrameRelease();
+    if (!s_uiTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)w;
+        td.Height = (UINT)h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;   // ImGui 直绘显示域预乘
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_uiTex)))
+            return false;
+        g_dx11.device->CreateRenderTargetView(s_uiTex, nullptr, &s_uiRtv);
+        g_dx11.device->CreateShaderResourceView(s_uiTex, nullptr, &s_uiSrv);
+        if (!s_uiRtv || !s_uiSrv) { dx11UiFrameRelease(); return false; }
+        s_uiW = w; s_uiH = h;
+    }
+    ensureUiDummy();
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    g_dx11.context->ClearRenderTargetView(s_uiRtv, k_uiClear);
+    g_dx11.context->OMSetRenderTargets(1, &s_uiRtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)w;
+    vp.Height = (float)h;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    return true;
+}
 
-// #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (DLSS/直拷)。
-// UI(ImGui) 在本函数之后直绘后备缓冲 (UI 文本清晰不被处理)。
+// 出口管线查询化 (对象缺失 → kick 后台编译, 本帧跳过合成=保持上一屏)
+static bool ensureExitPipeline() {
+    if (s_exitPS && s_exitSamp && s_exitCB && s_uiDummySrv) return true;
+    if (!g_dx11.device) return false;
+    // dummy/cb/sampler 是轻量设备对象 — 主线程直建 (Create* 快/无锁)
+    ensureUiDummy();
+    if (!s_exitSamp) {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;   // 1:1 blit 点采样
+        sd.AddressU = sd.AddressV = sd.AddressW =
+            D3D11_TEXTURE_ADDRESS_CLAMP;
+        g_dx11.device->CreateSamplerState(&sd, &s_exitSamp);
+    }
+    if (!s_exitCB) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 16;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&bd, nullptr, &s_exitCB);
+    }
+    if (!s_exitPS || !s_exitSamp || !s_exitCB || !s_uiDummySrv) {
+        dx11HoldKickBgCompile();   // exit PS 在 hold 族后台编译 (见 adopt)
+        return false;
+    }
+    return true;
+}
+
+// 出口 blit 执行: sceneTex(+HDR 时 uiTex) → rtv; 完成后 rtv 保持绑定
+static void drawExitBlit(ID3D11RenderTargetView* rtv) {
+    if (!g_dx11.context || !rtv || !g_dx11.sceneSrv) return;
+    if (s_exitCB) {
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(s_exitCB, 0,
+                                          D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            float v[4] = { g_dx11.hdrOut ? 1.0f : 0.0f,
+                           kPaperWhiteNits, 0.0f, 0.0f };
+            memcpy(mp.pData, v, sizeof(v));
+            g_dx11.context->Unmap(s_exitCB, 0);
+        }
+    }
+    ID3D11ShaderResourceView* srvs[2] = {
+        g_dx11.sceneSrv,
+        g_dx11.hdrOut ? (s_uiSrv ? s_uiSrv : s_uiDummySrv) : s_uiDummySrv };
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+    g_dx11.context->OMSetBlendState(s_holdBlend, nullptr, 0xffffffff);
+    g_dx11.context->OMSetDepthStencilState(s_holdDSS, 0);
+    g_dx11.context->RSSetState(s_holdRS);
+    g_dx11.context->IASetInputLayout(nullptr);
+    g_dx11.context->IASetPrimitiveTopology(
+        D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_dx11.context->VSSetShader(s_holdVS, nullptr, 0);
+    g_dx11.context->PSSetShader(s_exitPS, nullptr, 0);
+    g_dx11.context->PSSetConstantBuffers(0, 1, &s_exitCB);
+    g_dx11.context->PSSetShaderResources(0, 2, srvs);
+    g_dx11.context->PSSetSamplers(0, 1, &s_exitSamp);
+    g_dx11.context->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv[2] = { nullptr, nullptr };
+    g_dx11.context->PSSetShaderResources(0, 2, nullSrv);
+}
+
+// #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (出口 blit)。
+// UI(ImGui) 在本函数之后直绘后备缓冲 (UI 文本清晰不被处理);
+// (#2564) HDR 模式反转时序: ImGui 先画 uiTex (dx11UiFrameBegin), 本函数
+// 合成 sceneTex+UI → 10bit 后备缓冲 (ACES+PQ 统一出口)。
 // 完成后保持后备缓冲 RTV 绑定 (下一帧 dx11BeginFrame 重绑 sceneTex)。
 // (#2354) 仅纯VM(WARP)快速模式: UI 保持画 sceneTex (UPLW端整体回读含UI);
-// 真GPU fast(iGPU门控)与正常路径同走 sceneTex→backbuffer 拷贝+UI直绘BB。
+// 真GPU fast(iGPU门控)与正常路径同走 sceneTex→backbuffer 出口blit+UI直绘BB。
 void dx11CompositeScene() {
     if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
         if (g_dx11.rtv)
@@ -2395,7 +2752,8 @@ void dx11CompositeScene() {
                                               (void**)&backBuf)) && backBuf) {
         bool done = false;
         // ① 插件 upscaler (#2100 DLSS: DLAA 模式 AI 抗锯齿)
-        if (s_upscalerFn && g_dx11.sceneTex) {
+        //    (#2564) HDR 跳过: 插件无 PQ 语义, 10bit 色彩空间由出口 blit 承担
+        if (s_upscalerFn && g_dx11.sceneTex && !g_dx11.hdrOut) {
             done = s_upscalerFn(g_dx11.device, g_dx11.context,
                                 g_dx11.sceneTex, backBuf,
                                 g_dx11.width, g_dx11.height,
@@ -2403,18 +2761,20 @@ void dx11CompositeScene() {
                                 s_upscalerReset);
             s_upscalerReset = false;
         }
-        // ② 直拷 (#2190 风主令: FXAA 移除 — 无任何滤波, 边缘原生像素)
-        if (!done && g_dx11.sceneTex) {
-            g_dx11.context->CopyResource(backBuf, g_dx11.sceneTex);
+        // ② 统一出口 blit (#2564: 16F 跨格式禁 CopyResource → composite_exit_ps;
+        //    PS 未就绪(后台编译中)→跳过本帧合成, 屏幕保持上一帧, 编译完成自动恢复)
+        if (!done && g_dx11.sceneTex && ensureExitPipeline()) {
+            ID3D11RenderTargetView* bbRtv = getBackbufRtv(backBuf);
+            // 视图须是 backBuf(buffer0) 的 — g_dx11.rtv 是 sceneTex 视图
+            // (#2281 L1 事故复盘, 勿"优化"成绑 g_dx11.rtv)
+            if (bbRtv)
+                drawExitBlit(bbRtv);
         }
         // UI 直绘后备缓冲需 RTV 绑定 — (#2281 P2) 按 buffer 指针查缓存视图,
-        // 消除每帧 CreateRTV+Release 驱动对象 churn(渐降根因, 见 helper 注释)。
-        // 视图须是 backBuf(buffer0) 的 — g_dx11.rtv 是 sceneTex 视图, 绑它
-        // ImGui 会画进 sceneTex 而 Present 只 Blt buffer0 = UI 丢失(#2281 L1
-        // 事故复盘, 勿再"优化"成绑 g_dx11.rtv)。
-        ID3D11RenderTargetView* bbRtv = getBackbufRtv(backBuf);
-        if (bbRtv)
-            g_dx11.context->OMSetRenderTargets(1, &bbRtv, nullptr);
+        // 消除每帧 CreateRTV+Release 驱动对象 churn(渐降根因)。
+        ID3D11RenderTargetView* bbRtv2 = getBackbufRtv(backBuf);
+        if (bbRtv2)
+            g_dx11.context->OMSetRenderTargets(1, &bbRtv2, nullptr);
         backBuf->Release();
     }
 }
@@ -3330,6 +3690,118 @@ unsigned dx11DeviceRemovedReasonLive() {
     return (unsigned)g_dx11.device->GetDeviceRemovedReason();
 }
 
+// (#2564) CPU half→float (16F staging 回读换算用; 位运算无SSE依赖)
+static float f16ToF32(unsigned short h) {
+    unsigned short sign = (h >> 15) & 0x1u;
+    unsigned short exp  = (h >> 10) & 0x1Fu;
+    unsigned short man  = h & 0x3FFu;
+    unsigned f;
+    if (exp == 0) {
+        if (man == 0) { f = sign << 31; }               // ±0
+        else {                                          // 次正规 → 规格化
+            exp = 127 - 15 + 1;
+            while ((man & 0x400u) == 0) { man <<= 1; exp--; }
+            man &= 0x3FFu;
+            f = (sign << 31) | (exp << 23) | (man << 13);
+        }
+    } else if (exp == 31) {                             // Inf/NaN
+        f = (sign << 31) | (0xFFu << 23) | (man << 13);
+    } else {
+        f = (sign << 31) | ((exp - 15 + 127) << 23) | (man << 13);
+    }
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
+
+// (#2564) SMPTE ST 2084 (PQ) 逆变换: PQ码值[0,1] → 线性(nit/10000)
+static float pqDecode01(float v) {
+    const float m1 = 2610.0f / 16384.0f;
+    const float m2inv = 1.0f / (2523.0f / 4096.0f * 128.0f);
+    const float c1 = 3424.0f / 4096.0f;
+    const float c2 = 2413.0f / 4096.0f * 32.0f;
+    const float c3 = 2392.0f / 4096.0f * 32.0f;
+    if (v <= 0.0f) return 0.0f;
+    float x = powf(v, m2inv);
+    float num = (x > c1) ? (x - c1) : 0.0f;
+    float den = c2 - c3 * x;
+    if (den <= 0.0f) return 1.0f;
+    return powf(num / den, 1.0f / m1);
+}
+
+static inline unsigned char toByte255(float v) {
+    if (v <= 0.0f) return 0;
+    if (v >= 1.0f) return 255;
+    return (unsigned char)(v * 255.0f + 0.5f);
+}
+
+// staging → buffer 换算 (格式感知) — #2564 公共接口(debug_server快照共用):
+//   B8G8R8A8        = memcpy (LDR 现行为, 字节序不变)
+//   R16G16B16A16    = half→float→255 (sceneTex 16F 显示空间语义, UPLW/截图)
+//   R10G10B10A2     = 10bit 解包 + PQ逆 → ÷paper 复原线性显示光 →
+//                     2020→709(BT.2087, 与 sky_common.hlsl sk2020to709 同
+//                     常数) → pow(1/2.2) sRGB 编码 (HDR 后备缓冲回读:
+//                     录屏/截图消费 sRGB 域字节; 与编码端出口 blit 互逆)
+bool dx11MapStagingToBgra(ID3D11Texture2D* staging, D3D11_MAPPED_SUBRESOURCE& mapped,
+                          uint8_t* buffer, int w, int h) {
+    D3D11_TEXTURE2D_DESC sd = {};
+    staging->GetDesc(&sd);
+    const int rowBytes = w * 4;
+    if (sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+        for (int y = 0; y < h; y++)
+            memcpy(buffer + y * rowBytes,
+                   (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+        return true;
+    }
+    if (sd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        for (int y = 0; y < h; y++) {
+            const unsigned short* src = (const unsigned short*)
+                ((const uint8_t*)mapped.pData + (size_t)y * mapped.RowPitch);
+            uint8_t* dst = buffer + y * rowBytes;
+            for (int x = 0; x < w; x++) {
+                const unsigned short* p = src + x * 4;
+                dst[x * 4 + 0] = toByte255(f16ToF32(p[2]));   // B
+                dst[x * 4 + 1] = toByte255(f16ToF32(p[1]));   // G
+                dst[x * 4 + 2] = toByte255(f16ToF32(p[0]));   // R
+                dst[x * 4 + 3] = toByte255(f16ToF32(p[3]));   // A
+            }
+        }
+        return true;
+    }
+    if (sd.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+        // PQ⁻¹ → Y = lin2020×paper (编码端 composite_exit_ps.hlsl 出口
+        // ×kPaperWhiteNits/10000); ÷paper 复原线性显示光 (1.0=参考白)
+        const float paper = kPaperWhiteNits / 10000.0f;
+        for (int y = 0; y < h; y++) {
+            const uint32_t* src = (const uint32_t*)
+                ((const uint8_t*)mapped.pData + (size_t)y * mapped.RowPitch);
+            uint8_t* dst = buffer + y * rowBytes;
+            for (int x = 0; x < w; x++) {
+                uint32_t v = src[x];
+                float vR = pqDecode01((float)((v >> 0) & 0x3FFu) / 1023.0f)
+                           / paper;
+                float vG = pqDecode01((float)((v >> 10) & 0x3FFu) / 1023.0f)
+                           / paper;
+                float vB = pqDecode01((float)((v >> 20) & 0x3FFu) / 1023.0f)
+                           / paper;
+                // 2020 → 709 (BT.2087 官方逆表, 与 sky_common.hlsl
+                // sk2020to709 常数严格一致 — #2564 单一事实源)
+                float r = 1.6605f * vR - 0.5876f * vG - 0.0728f * vB;
+                float g = -0.1246f * vR + 1.1329f * vG - 0.0083f * vB;
+                float b = -0.0182f * vR - 0.1006f * vG + 1.1187f * vB;
+                float a = (float)((v >> 30) & 0x3u) / 3.0f;
+                // 线性709 → pow(1/2.2) sRGB 编码 (与 LDR 显示域约定一致)
+                dst[x * 4 + 0] = toByte255(powf(b > 0.0f ? b : 0.0f, 1.0f / 2.2f));
+                dst[x * 4 + 1] = toByte255(powf(g > 0.0f ? g : 0.0f, 1.0f / 2.2f));
+                dst[x * 4 + 2] = toByte255(powf(r > 0.0f ? r : 0.0f, 1.0f / 2.2f));
+                dst[x * 4 + 3] = toByte255(a);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     // (#2354) 进程级缓存按设备代数键控: 设备重建后旧query属死设备,
@@ -3397,21 +3869,20 @@ static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
         return false;
     }
     if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
-        int rowBytes = w * 4;
-        for (int y = 0; y < h; y++)
-            memcpy(buffer + y * rowBytes, (uint8_t*)mapped.pData + y * mapped.RowPitch, rowBytes);
+        bool ok = dx11MapStagingToBgra(staging, mapped, buffer, w, h);
         g_dx11.context->Unmap(staging, 0);
-        return true;
+        return ok;
     }
     return false;
 }
 
-// 共用: 创建staging纹理
-static ID3D11Texture2D* createStaging(int w, int h) {
+// 共用: 创建staging纹理 (#2564: 格式参数化 — 须与 CopyResource 源同格式)
+static ID3D11Texture2D* createStaging(int w, int h,
+                                      DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM) {
     D3D11_TEXTURE2D_DESC sd = {};
     sd.Width = w; sd.Height = h;
     sd.MipLevels = 1; sd.ArraySize = 1;
-    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.Format = fmt;
     sd.SampleDesc.Count = 1;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -3452,22 +3923,28 @@ bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
         if (!src) return false;
     }
 
-    // (#2220) staging 缓存(按尺寸重建) — 旧版每帧 CreateTexture2D 新建 8MB 级
-    // staging再Release, 在 WARP/Hyper-V 上引发内核分配churn(实测 working set
-    // 1分钟 305→804MB + 内核态烧1核), 是无显卡VM渲染楔死的触发器。
+    // (#2220) staging 缓存(按尺寸/格式重建) — 旧版每帧 CreateTexture2D 新建
+    // 8MB 级 staging再Release, 在 WARP/Hyper-V 上引发内核分配churn(实测
+    // working set 1分钟 305→804MB + 内核态烧1核), 是无显卡VM渲染楔死的触发器。
     // (dx11CaptureBackground 同款缓存模式)
     // (#2354) 同步按设备代数键控 — 设备重建后旧staging属死设备
+    // (#2564) 格式跟源: sceneTex=16F → staging 16F (16F→8bit 跨格式
+    // CopyResource 非法); 换算在 mapStagingToBgra (half→BGRA)
     static ID3D11Texture2D* s_staging = nullptr;
     static int s_stgW = 0, s_stgH = 0;
+    static DXGI_FORMAT s_stgFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
     static ID3D11Device* s_stgDev = nullptr;
+    D3D11_TEXTURE2D_DESC srcDesc = {};
+    src->GetDesc(&srcDesc);
     if (s_staging && s_stgDev != g_dx11.device) {
         SAFE_RELEASE(s_staging);
         s_stgDev = nullptr;
     }
-    if (s_stgW != w || s_stgH != h) {
+    if (s_stgW != w || s_stgH != h || s_stgFmt != srcDesc.Format) {
         SAFE_RELEASE(s_staging);
-        s_staging = createStaging(w, h);
+        s_staging = createStaging(w, h, srcDesc.Format);
         s_stgW = w; s_stgH = h;
+        s_stgFmt = srcDesc.Format;
         s_stgDev = g_dx11.device;
     }
     bool fresh = false;
@@ -3508,18 +3985,20 @@ bool dx11ReadbackUI(uint8_t* buffer, int w, int h) {
     }
 
     // staging 独立缓存(勿与 dx11ReadbackFresh 共用, 两者尺寸会互踢重建)
-    // (#2354) 同步按设备代数键控
+    // (#2354) 同步按设备代数键控 (#2564) 格式跟源(sd.Format)
     static ID3D11Texture2D* s_staging = nullptr;
     static int s_stgW = 0, s_stgH = 0;
+    static DXGI_FORMAT s_stgFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
     static ID3D11Device* s_stgDev = nullptr;
     if (s_staging && s_stgDev != g_dx11.device) {
         SAFE_RELEASE(s_staging);
         s_stgDev = nullptr;
     }
-    if (s_stgW != w || s_stgH != h) {
+    if (s_stgW != w || s_stgH != h || s_stgFmt != sd.Format) {
         SAFE_RELEASE(s_staging);
-        s_staging = createStaging(w, h);
+        s_staging = createStaging(w, h, sd.Format);
         s_stgW = w; s_stgH = h;
+        s_stgFmt = sd.Format;
         s_stgDev = g_dx11.device;
     }
     bool ok = false;
@@ -3540,26 +4019,44 @@ bool dx11ReadbackUI(uint8_t* buffer, int w, int h) {
 void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
     if (!buffer || !g_dx11.device) return;
 
-    // 缓存纹理 (尺寸变化时重建; #2354 按设备代数键控)
+    // (#2564) 缓存纹理 (尺寸/格式变化时重建; #2354 按设备代数键控)
+    // resolveTex 格式跟源 (sceneTex=16F / backbuffer 8/10bit) — 跨格式
+    // CopyResource 非法; mapStagingToBgra 按格式换算输出 sRGB 域字节
     static ID3D11Texture2D* s_resolveTex = nullptr;
     static ID3D11Texture2D* s_stagingTex = nullptr;
     static int s_texW = 0, s_texH = 0;
+    static DXGI_FORMAT s_texFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
     static ID3D11Device* s_capDev = nullptr;
 
+    DXGI_FORMAT srcFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (g_dx11.sceneTex) {
+        D3D11_TEXTURE2D_DESC d = {};
+        g_dx11.sceneTex->GetDesc(&d);
+        srcFmt = d.Format;
+    } else if (g_dx11.swapChain) {
+        ID3D11Texture2D* bb = nullptr;
+        if (SUCCEEDED(g_dx11.swapChain->GetBuffer(
+                0, IID_ID3D11Texture2D_, (void**)&bb)) && bb) {
+            D3D11_TEXTURE2D_DESC d = {};
+            bb->GetDesc(&d);
+            srcFmt = d.Format;
+            bb->Release();
+        }
+    }
     if ((s_resolveTex || s_stagingTex) && s_capDev != g_dx11.device) {
         SAFE_RELEASE(s_resolveTex);
         SAFE_RELEASE(s_stagingTex);
         s_capDev = nullptr;
     }
-    if (s_texW != w || s_texH != h) {
+    if (s_texW != w || s_texH != h || s_texFmt != srcFmt) {
         SAFE_RELEASE(s_resolveTex);
         SAFE_RELEASE(s_stagingTex);
-        s_texW = w; s_texH = h;
+        s_texW = w; s_texH = h; s_texFmt = srcFmt;
 
         D3D11_TEXTURE2D_DESC rd = {};
         rd.Width = w; rd.Height = h;
         rd.MipLevels = 1; rd.ArraySize = 1;
-        rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rd.Format = srcFmt;
         rd.SampleDesc.Count = 1;
         rd.Usage = D3D11_USAGE_DEFAULT;
         g_dx11.device->CreateTexture2D(&rd, nullptr, &s_resolveTex);

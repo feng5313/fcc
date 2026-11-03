@@ -13,7 +13,9 @@ cbuffer PSConst : register(b0) {
     float uVrEyeHalf;   // (保留占位, 当前投影模型未使用)
     float uVrAspect;    // 输出窗口 高/宽
     float uVrOutProj;   // 输出投影: 0=透视rectilinear(直线平直) 1=圆柱cylindrical(转动畸变恒定)
-    float uVrPad;
+    float uHdrLin;      // #2564: 1=目标sceneTex线性光(HDR) — 图片纹理为sRGB
+                        // 显示域, 写入前 pow2.2 解码 (出口统一ACES/PQ); 默认0=
+                        // 显示域直写(与旧8bit行为一致, 透明区不透明区同式)
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
@@ -65,6 +67,8 @@ float4 main(PS_IN i) : SV_Target {
             float2 c = floor(tu * uCheckerScale);
             float checker = fmod(c.x + c.y, 2.0);
             float g = lerp(102.0/255.0, 153.0/255.0, checker);
+            if (uHdrLin > 0.5)
+                g = pow(g, 2.2);   // #2564: 编辑器棋盘格同样进线性域
             float a = uAlpha;
             return float4(g, g, g, a);
         }
@@ -77,7 +81,10 @@ float4 main(PS_IN i) : SV_Target {
             c = uTex.Sample(uSamp, tu);
         }
         float a = (uForceOpaque > 0.5) ? uAlpha : c.a * uAlpha;
-        return float4(c.rgb * a, a);
+        float3 rgb = c.rgb;
+        if (uHdrLin > 0.5)
+            rgb = pow(max(rgb, 0.0), 2.2);   // #2564: sRGB显示域→线性光 (预乘前)
+        return float4(rgb * a, a);
     } else {
         float dx=0,dy=0;
         if(i.uv.x<mn.x) dx=(mn.x-i.uv.x)/max(uShadowPad.x,0.0001);

@@ -77,6 +77,9 @@ cbuffer CB : register(b0) {
 #define aqMode       r19.w   // #2281 I5 aq档位 (1=低: 云采样双线性降级)
 #define flashCore    r20.x
 #define flashPos     r20.yz
+// r20.w (#2564): hdrOut 1=主RT线性光 — 输出写线性·exposure(ACES收口于
+// 统一出口合成), scene 采样=线性域; 默认0=显示空间(与旧8bit行为一致)
+#define hdrOut       r20.w
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
@@ -1033,9 +1036,16 @@ float4 main(PS_IN i) : SV_Target {
                (flashCore * exp(-dot(fd, fd) * 20.0) * 5.0 * saturate(cloudA) * lightInfl);
     }
 
-    // ── 色调映射 → 显示空间 (scene 已在显示空间, 分路保原样) ──
-    float3 skyDisp = skTonemap(max(lin, 0.0), exposure);
-    skyDisp += skDither(i.pos.xy) / 255.0;   // 去色带
+    // ── 色调映射 (#2564 tonemap收口): LDR=显示空间(与旧8bit逐pass量化
+    // 同式, 逐像素一致); HDR=输出线性·exposure, ACES 移至统一出口合成
+    // (composite_exit_ps), 16F+PQ 10bit 无量化色带免 dither ──
+    float3 skyOut;
+    if (hdrOut > 0.5) {
+        skyOut = max(lin, 0.0) * exposure;
+    } else {
+        skyOut = skTonemap(max(lin, 0.0), exposure);
+        skyOut += skDither(i.pos.xy) / 255.0;   // 去色带
+    }
 
     // mask 边缘柔性融合: edgeFade 控制融合带宽度 (mask 自带模糊柔边,
     // 带宽窄→锐利过渡; 宽→渐进过渡)
@@ -1068,5 +1078,5 @@ float4 main(PS_IN i) : SV_Target {
         occl = max(occl, skMaskBlur(waterTex, sampMask, iuv, skBlurR));
     if (occl > 0.001)
         blend *= (1.0 - saturate(occl));
-    return float4(lerp(sceneG, skyDisp, blend), scene.a);
+    return float4(lerp(sceneG, skyOut, blend), scene.a);
 }
