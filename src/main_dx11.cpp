@@ -7538,43 +7538,24 @@ int main(int argc, char** argv) {
                 platformFsOverlayHide();      // overlay隐藏
             }
             // (#2559) 进入视频/MPV-GIF模式 — 粒子更新被粒子块门控冻结
-            // (!isVideo&&!isAnimatedGif), killTagged击杀队列与粒子自然消亡
-            // 均依赖update tick(冻结即永不生效), 活粒子不死→hasMainEmitters()
-            // 恒真→RT永不销毁 → 上一内容的特效/FBX模型(钉住粒子)冻结残影。
-            // 一次性清场(与fx=0清场块同配方), 离开视频后按新图配置重加载
+            // (!isVideo&&!isAnimatedGif), 合成门控已同步禁显(残影不可见)。
+            // 清场只排队标志(零开销): 离开视频后首个粒子帧由renderToBoundFBO
+            // 在正确GPU时机执行killAll — 不在视频首帧主线程直跑170MB级GPU
+            // 清零/FS overlay Present(与mpv视频init叠加=驱动阻塞/TDR卡死,
+            // 风主实测birds.glb→mt.mp4卡死根因)。RT销毁由无发射器清理块
+            // (hasMainEmitters=false后)自然接管(#2281 adopt基线同步清)。
             {
-                static bool s_videoPartClearDone = false;
+                static bool s_videoPartClearQueued = false;
                 const bool videoMode =
                     g_viewer.isVideo || g_viewer.isAnimatedGif;
-                if (videoMode && !s_videoPartClearDone) {
-                    if (s_particleInitDone && particles::g_particleSystem) {
-                        particles::g_particleSystem->killAllParticles();
-                        if (particles::g_particleSystemFS)
-                            particles::g_particleSystemFS->killAllParticles();
-                        if (s_particleTex) {
-                            dx11DestroyTexture(s_particleTex);
-                            s_particleTex = 0;
-                            s_particleTexW = s_particleTexH = 0;
-                            s_mainSrvAdopted = nullptr;  // #2281 清adopt基线
-                        }
-                        if (s_fishTex) {
-                            dx11DestroyTexture(s_fishTex);
-                            s_fishTex = 0;
-                            s_fishTexW = s_fishTexH = 0;
-                            s_fishSrvAdopted = nullptr;
-                        }
-                        if (s_fsParticleTex) {
-                            dx11DestroyTexture(s_fsParticleTex);
-                            s_fsParticleTex = 0;
-                            s_fsParticleTexW = s_fsParticleTexH = 0;
-                            s_fsSrvAdopted = nullptr;
-                        }
-                        dx11FsOverlayClearPresent();  // 隐藏前清空交换链(防重显闪旧帧)
-                        platformFsOverlayHide();      // overlay隐藏
-                    }
-                    s_videoPartClearDone = true;  // 粒子未初始化也置位(无残可清)
+                if (videoMode && !s_videoPartClearQueued) {
+                    if (s_particleInitDone && particles::g_particleUI)
+                        particles::g_particleUI->requestKillAll();
+                    if (s_fsParticleTex)  // FS overlay窗口隐藏(仅ShowWindow,无Present)
+                        platformFsOverlayHide();
+                    s_videoPartClearQueued = true;
                 } else if (!videoMode) {
-                    s_videoPartClearDone = false;
+                    s_videoPartClearQueued = false;
                 }
             }
 

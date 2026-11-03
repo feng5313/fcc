@@ -670,6 +670,13 @@ void ParticleUI::rebuildAllEmitters() {
   // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this] { rebuildAllEmitters(); });
+  extern OverlayState g_overlay;  // (#2559)守卫需读currentImage(声明前置)
+  // (#2559) 3D模型查看器: 不重建per-image粒子发射器 — 模型mount时图片
+  // 尺寸变化(updateAndRender尺寸检测)会触发本函数, 若重建=把模型文件的
+  // 历史粒子配置重新建出来(海鸥残留); 也不得走空列表路径(applySettingsList
+  // 内含clearAllSlotEmitters+kill脉冲, 会踩掉刚注入的模型钉住粒子)
+  if (ImageList::isFbxFile(g_overlay.currentImage))
+    return;
   // 重建所有slot的emitter (图片尺寸/位置/缩放变化时调用)
   // 关键: 必须用当前媒体的完整slot列表,
   // 不能只用lastAppliedSettings_或只重建currentSlot_ 否则缩放/FBO尺寸变化时,
@@ -680,7 +687,6 @@ void ParticleUI::rebuildAllEmitters() {
   if (!g_particleSystem)
     return;
 
-  extern OverlayState g_overlay;
   std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
   auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
   if (it != g_overlay.imageParticles.end() && !it->second.empty()) {
@@ -6094,19 +6100,18 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
 void ParticleUI::restoreFromPersisted() {
   extern OverlayState g_overlay;
   extern std::recursive_mutex g_imgPartMtx;
+  // (#2559) 3D模型查看器: 持久化粒子配置不自动套用(切入即清空由
+  // curve.cpp setCurrentImage统一处理) — restore是variant复活/类型注册/
+  // undo等路径的统一重放入口, 模型文件一律跳过: 空列表applySettingsList
+  // 内含kill脉冲会踩掉刚注入的模型钉住粒子, 历史配置重放=海鸥残留
+  if (ImageList::isFbxFile(g_overlay.currentImage))
+    return;
   std::vector<ParticleSettings> vec;
   {
     std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
     auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
     if (it != g_overlay.imageParticles.end())
       vec = it->second;
-    // (#2559) 3D模型查看器: 持久化粒子配置不自动套用(切入即清空) —
-    // restore是variant复活/类型注册/undo等路径的统一重放入口, 模型文件
-    // 一律按空列表处理, 否则注入变体后300ms去抖重放会把海鸥等旧配置
-    // 重新建出来(视觉=切换残留)
-    if (!vec.empty() &&
-        ImageList::isFbxFile(g_overlay.currentImage))
-      vec.clear();
   }
   int savedSlot = currentSlot_;
   applySettingsList(vec); // 空列表 → clearAllSlotEmitters(含pendingKillAll)+清面板状态
