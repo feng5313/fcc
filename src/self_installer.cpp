@@ -1252,11 +1252,48 @@ std::string makeInstaller(const std::string& targetPath,
     return std::string();  // 成功
 }
 
+// (#2560) 提取内容比对 — 磁盘已存在且同大小的条目, 读盘 CRC 与包内容
+// CRC 比对(同大小不同内容 = 旧包提取残留被"仅大小幂等"跳过 → 版本混杂,
+// shaders 新旧混编 undeclared 根因之一)。lz 条目按解压后内容比对。
+// 读不了/不匹配返回 false → 重写。
+static bool extractedContentMatch(const State& s, const Entry& e,
+                                  const fs::path& dst) {
+    std::error_code ec;
+    if (!fs::exists(dst, ec) || !fs::is_regular_file(dst, ec)) return false;
+    std::vector<uint8_t> disk;
+    {
+        std::ifstream f(dst, std::ios::binary);
+        if (!f) return false;
+        f.seekg(0, std::ios::end);
+        auto sz = f.tellg();
+        if (sz <= 0 || sz > (std::streamoff)(1ull << 31)) return false;
+        disk.resize((size_t)sz);
+        f.seekg(0);
+        f.read((char*)disk.data(), (std::streamsize)disk.size());
+        if (!f.good() && !f.eof()) return false;
+    }
+    uint32_t diskCrc = crc32Calc(disk.data(), disk.size());
+    if (e.offset > s.payload.size() ||
+        e.size > s.payload.size() - (size_t)e.offset)
+        return false;
+    if (isLzEntryName(e.name)) {
+        std::vector<uint8_t> out;
+        if (!lzDecompressBlob(s.payload.data() + (size_t)e.offset,
+                              (size_t)e.size, out))
+            return false;
+        return out.size() == disk.size() &&
+               crc32Calc(out.data(), out.size()) == diskCrc;
+    }
+    if (e.size != disk.size()) return false;
+    return crc32Calc(s.payload.data() + (size_t)e.offset, (size_t)e.size) ==
+           diskCrc;
+}
+
 // ============================================================================
 // 运行期钩子: 提取到临时目录
 // ============================================================================
 // 提取 dirPrefix/ 下的所有尾文件到 %TEMP%\fcc_self\, 返回该目录(UTF-8)。
-// 幂等(已提取跳过); 失败返回空串。
+// 幂等(大小+内容CRC双校验, 已提取跳过); 失败返回空串。
 static std::string extractToTemp(const std::string& dirPrefix) {
     if (!isInstallerMode()) return "";
     const State& s = ensureDetected();
@@ -1267,6 +1304,61 @@ static std::string extractToTemp(const std::string& dirPrefix) {
     std::error_code ec;
     bool any = false;
     std::string prefix = dirPrefix.empty() ? "" : dirPrefix + "/";
+    // (#2560) 镜像清理 — 提取目录中不在本次包清单内的同前缀文件删除,
+    // 清理后的空目录一并删除: 旧包提取残留(包内已废除的文件)每次运行
+    // 仍在目录里=脏目录; 同名旧内容被幂等跳过=版本混杂。与 hookLuaDir
+    // 的 lua 特化清理同构, 通用化到任意前缀(仅动 dirPrefix 子树)。
+    if (!dirPrefix.empty()) {
+        std::set<std::string> pkgFiles;   // 相对 dirPrefix 的磁盘名(小写, '/'分隔)
+        for (const auto& e : s.entries) {
+            if (e.name.size() <= prefix.size() ||
+                e.name.compare(0, prefix.size(), prefix) != 0)
+                continue;
+            if (e.name.size() >= 4) {
+                std::string ext = e.name.substr(e.name.size() - 4);
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                if (ext == ".fpk") continue;   // 不落临时目录
+            }
+            std::string dn = entryDiskName(e.name).substr(prefix.size());
+            std::string key;
+            for (auto& c : dn) {
+                if (c == '\\') c = '/';
+                key += (char)tolower((unsigned char)c);
+            }
+            pkgFiles.insert(std::move(key));
+        }
+        std::function<void(const fs::path&)> sweep = [&](const fs::path& d) {
+            std::error_code ec2;
+            for (fs::directory_iterator it(d, ec2), end;
+                 it != end && !ec2; it.increment(ec2)) {
+                if (it->is_directory(ec2)) {
+                    sweep(it->path());
+                    std::error_code ec3;
+                    fs::directory_iterator chk(it->path(), ec3);
+                    if (!ec3 && chk == fs::directory_iterator()) {
+                        fs::remove(it->path(), ec3);
+                        dbgPrint("[selfinst] 清理包外空提取目录: %s\n",
+                                 fcc::pathToUtf8(it->path()).c_str());
+                    }
+                } else if (it->is_regular_file(ec2)) {
+                    std::string rel =
+                        fcc::pathToUtf8(fs::relative(it->path(), root, ec2));
+                    std::string key;
+                    for (auto& c : rel) {
+                        if (c == '\\') c = '/';
+                        key += (char)tolower((unsigned char)c);
+                    }
+                    if (!pkgFiles.count(key)) {
+                        fs::remove(it->path(), ec2);
+                        dbgPrint("[selfinst] 清理包外提取残留: %s\n", rel.c_str());
+                    }
+                }
+            }
+        };
+        std::error_code mkEc;
+        fs::path sub = root / fcc::utf8ToPath(dirPrefix);
+        if (fs::exists(sub, mkEc)) sweep(sub);
+    }
     for (const auto& e : s.entries) {
         if (!dirPrefix.empty() &&
             (e.name.size() <= prefix.size() ||
@@ -1281,8 +1373,9 @@ static std::string extractToTemp(const std::string& dirPrefix) {
         bool lz = isLzEntryName(e.name);
         fs::path dst = root / fcc::utf8ToPath(entryDiskName(e.name));
         if (fs::exists(dst, ec) &&
-            (uint64_t)fs::file_size(dst, ec) == entryDiskSize(s, e))
-            continue;  // 已提取
+            (uint64_t)fs::file_size(dst, ec) == entryDiskSize(s, e) &&
+            extractedContentMatch(s, e, dst))
+            continue;  // 已提取(大小+内容CRC一致)
         fs::create_directories(dst.parent_path(), ec);
         std::ofstream f(dst, std::ios::binary | std::ios::trunc);
         if (!f) continue;

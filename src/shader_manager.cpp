@@ -89,6 +89,13 @@ std::map<std::string, ShaderEntry> g_entries;   // key = relPath (规范化)
 std::map<std::string, GroupEntry> g_groups;     // key = 组名
 std::string g_root;                             // shader 根目录 (正斜杠)
 bool g_inited = false;
+// (#2560) 已安装布局 shader 源码 VFS-only 模式 — 安装版 shaders 全部由
+// fpk/res.fpk 承载; 安装目录磁盘 {exe}/res、{exe}/shaders 是旧布局部署/
+// 调试残缺快照残留, "磁盘优先+VFS逐文件回退"会产生旧宿主+新include的
+// 版本混杂(xin UHD620 安装 gen: vs_particle_mesh undeclared paperFlatW)。
+// true=statFile/readFileUtf8/dirExists 跳过磁盘分支, 源码 IO 只认包内
+// (自洽版本单元)。initLocked→locateRoot 一次性置位, 之后只读(无竞争)。
+bool g_vfsOnly = false;
 // 粒子类型模块激活集 (#10646 编译时间优化): 非空时, particle/type/ 目录下
 // basename 未命中的 #include 不展开(输出空行占位, 不记依赖) — 编译量从
 // 全类型降到场景实际类型。空集=全包含(gen 预热/开发默认, 等价拆分前行为)。
@@ -288,18 +295,46 @@ static void applyInjectsLocked(ShaderEntry& e) {
 
 // ---------------------------------------------------------------- 路径定位
 static bool dirExists(const std::string& utf8Dir) {
+    if (!g_vfsOnly) {
 #ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Dir.c_str(), -1, nullptr, 0);
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Dir.c_str(), -1, nullptr, 0);
+        if (wlen > 0) {
+            std::wstring w(wlen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, utf8Dir.c_str(), -1, w.data(), wlen);
+            DWORD a = GetFileAttributesW(w.c_str());
+            if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))
+                return true;
+        }
+#endif
+    }
+    // (#2560) 纯包内判定(原 vfsDirExists 组合含 exeJoin/diskResOf 多级磁盘
+    // 探测 = 残留遮蔽包内的混杂路径) — shader 域的磁盘来源只有 g_root 一
+    // 种形态, 多级磁盘探测无意义。
+    return fpk::dirExists(utf8Dir);
+}
+
+// (#2560) 磁盘直查(不走 VFS 回退) — 已安装布局判定专用
+static bool diskFileExistsNoVfs(const std::string& utf8Path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return false;
     std::wstring w(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, utf8Dir.c_str(), -1, w.data(), wlen);
+    MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
     DWORD a = GetFileAttributesW(w.c_str());
-    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return true;
-    return fpk::vfsDirExists(utf8Dir);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 #else
-    if (access(utf8Dir.c_str(), 0) == 0) return true;
-    return fpk::vfsDirExists(utf8Dir);
+    struct stat st;
+    return ::stat(utf8Path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
 #endif
+}
+
+// (#2560) 已安装布局判定 — 安装目录有卸载器/安装清单(判据同
+// self_installer 打包收集/updater/particle_import)。该布局的 shaders
+// 全部由 fpk/res.fpk 承载, 磁盘 {exe}/res、{exe}/shaders 视为残留。
+static bool installedLayoutDisk(const std::string& exeDirUtf8Slash) {
+    if (exeDirUtf8Slash.empty()) return false;
+    return diskFileExistsNoVfs(exeDirUtf8Slash + "/uninstall_manifest.txt") ||
+           diskFileExistsNoVfs(exeDirUtf8Slash + "/uninstall.exe");
 }
 
 static std::string exeDirUtf8() {
@@ -345,8 +380,11 @@ static std::string locateRoot() {
         if (!hooked.empty() && dirExists(hooked)) return hooked;
     }
     std::string exe = exeDirUtf8();
+    if (!exe.empty()) normalizeSlashes(exe);
+    // (#2560) 已安装布局: 磁盘 {exe}/res、{exe}/shaders 是旧布局部署/残缺
+    // 快照残留(与包内逐文件混杂根源) → 磁盘探测一律跳过, 源码只认包内。
+    const bool installed = installedLayoutDisk(exe);
     if (!exe.empty()) {
-        normalizeSlashes(exe);
         // 开发树项目res**优先** — 项目 res(若有)直接生效+热重载;
         // 安装版无项目res回退exe/shaders不受影响。
         // 逐级向上探测 <ancestor>/res/shaders (≤4级, 覆盖 build/Release、
@@ -369,49 +407,66 @@ static std::string locateRoot() {
             }
         }
         std::string cRes = exe + "/res/shaders";
-        if (dirExists(cRes)) return cRes;
+        if (!installed && dirExists(cRes)) return cRes;
         std::string c1 = exe + "/shaders";
-        if (dirExists(c1)) return c1;
+        if (!installed && dirExists(c1)) return c1;
     }
-    if (dirExists("res/shaders")) return "res/shaders";
-    if (fpk::vfsDirExists("res/shaders")) return "res/shaders";
+    // cwd res/shaders — cwd 常为安装目录, 同源残留同防
+    if (!installed && dirExists("res/shaders")) return "res/shaders";
+    if (fpk::vfsDirExists("res/shaders")) {
+        if (installed) {
+            // 包内自洽版本单元: 绝对 VFS 域路径(toVirtKey 剥 exeDir 命中
+            // "res/shaders/..."), 源码 IO 跳磁盘(残留存在与否都无混杂)
+            g_vfsOnly = true;
+            return exe + "/res/shaders";
+        }
+        return "res/shaders";
+    }
     return std::string();
 }
 
 // ---------------------------------------------------------------- stat/read
 static bool statFile(const std::string& utf8Path, uint64_t& mtime, int64_t& size) {
+    if (!g_vfsOnly) {
 #ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
-    if (wlen > 0) {
-        std::wstring w(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
-        WIN32_FILE_ATTRIBUTE_DATA fa;
-        if (GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fa) &&
-            !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            ULARGE_INTEGER ul;
-            ul.HighPart = fa.ftLastWriteTime.dwHighDateTime;
-            ul.LowPart = fa.ftLastWriteTime.dwLowDateTime;
-            mtime = ul.QuadPart;
-            size = ((int64_t)fa.nFileSizeHigh << 32) | (int64_t)fa.nFileSizeLow;
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
+        if (wlen > 0) {
+            std::wstring w(wlen, 0);
+            MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, w.data(), wlen);
+            WIN32_FILE_ATTRIBUTE_DATA fa;
+            if (GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fa) &&
+                !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                ULARGE_INTEGER ul;
+                ul.HighPart = fa.ftLastWriteTime.dwHighDateTime;
+                ul.LowPart = fa.ftLastWriteTime.dwLowDateTime;
+                mtime = ul.QuadPart;
+                size = ((int64_t)fa.nFileSizeHigh << 32) | (int64_t)fa.nFileSizeLow;
+                return true;
+            }
+        }
+#else
+        struct stat st;
+        if (stat(utf8Path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) {
+            mtime = (uint64_t)st.st_mtime * 10000000ULL;
+            size = st.st_size;
             return true;
         }
-    }
-#else
-    struct stat st;
-    if (stat(utf8Path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) {
-        mtime = (uint64_t)st.st_mtime * 10000000ULL;
-        size = st.st_size;
-        return true;
-    }
 #endif
+    }
+    // (#2560) 纯包内回退(原 vfsStat 组合含 exeJoin/diskResOf 多级磁盘
+    // 探测 = 安装目录残留遮蔽包内的混杂路径) — 绝对路径由 toVirtKey 剥
+    // exeDir 前缀命中包内键。
     int64_t mt = 0, sz = 0;
-    if (!fpk::vfsStat(utf8Path, mt, sz)) return false;
+    if (!fpk::stat(utf8Path, mt, sz)) return false;
     mtime = (uint64_t)(mt + 11644473600LL) * 10000000ULL;
     size = sz;
     return true;
 }
 
-static bool readFileUtf8(const std::string& utf8Path, std::string& out) {
+// 磁盘直读 + 纯包回退 — 不受 g_vfsOnly 影响(用于非 shader 源域的本地
+// 文件: last-good 快照目录/Lua注入snippet目录, 这些是磁盘缓存/扩展文件,
+// VFS-only 模式不得跳过磁盘)。
+static bool readFileUtf8Local(const std::string& utf8Path, std::string& out) {
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
     if (wlen > 0) {
@@ -441,7 +496,16 @@ static bool readFileUtf8(const std::string& utf8Path, std::string& out) {
     }
 #endif
     std::vector<uint8_t> bytes;
-    if (!fpk::vfsRead(utf8Path, bytes)) return false;
+    if (!fpk::read(utf8Path, bytes)) return false;
+    out.assign((const char*)bytes.data(), bytes.size());
+    return true;
+}
+
+static bool readFileUtf8(const std::string& utf8Path, std::string& out) {
+    if (!g_vfsOnly) return readFileUtf8Local(utf8Path, out);
+    // (#2560) VFS-only: shader 源码只认包内(安装目录磁盘残留防御)
+    std::vector<uint8_t> bytes;
+    if (!fpk::read(utf8Path, bytes)) return false;
     out.assign((const char*)bytes.data(), bytes.size());
     return true;
 }
@@ -755,7 +819,7 @@ static bool reloadEntryLocked(ShaderEntry& e) {
         std::string base = snapshotBaseDir();
         if (!base.empty()) {
             std::string snap;
-            if (readFileUtf8(base + "/" + e.relPath, snap) && !snap.empty() &&
+            if (readFileUtf8Local(base + "/" + e.relPath, snap) && !snap.empty() &&
                 snap != e.content) {
                 e.content = std::move(snap);
                 e.servedStale = true;
@@ -1517,7 +1581,7 @@ int loadInjectSnippets() {
                 continue;
             }
             std::string content;
-            if (!readFileUtf8(dirUtf8 + "/" + nameUtf8, content) || content.empty()) {
+            if (!readFileUtf8Local(dirUtf8 + "/" + nameUtf8, content) || content.empty()) {
                 dbgPrint("[shaderMgr] loadInjectSnippets: cannot read/empty '%s'\n",
                          nameUtf8.c_str());
                 continue;
@@ -1547,7 +1611,7 @@ int loadInjectSnippets() {
                 if (!(isalnum((unsigned char)c) || c == '_')) { safe = false; break; }
             if (!safe) continue;
             std::string content;
-            if (!readFileUtf8(dirUtf8 + "/" + d.name, content) || content.empty()) continue;
+            if (!readFileUtf8Local(dirUtf8 + "/" + d.name, content) || content.empty()) continue;
             snips.push_back({std::move(hook), std::move(content)});
         }
     }
@@ -1592,7 +1656,7 @@ int snapshotLastGood() {
         bool identical = true;
         for (auto& f : files) {
             std::string cur;
-            if (!readFileUtf8(base + "/" + f.first, cur) || cur != f.second) {
+            if (!readFileUtf8Local(base + "/" + f.first, cur) || cur != f.second) {
                 identical = false;
                 break;
             }
@@ -1673,7 +1737,7 @@ int serveLastGood(bool on) {
             if (!e.loaded ||
                 e.relPath.rfind(kParticleDirPrefix, 0) != 0) continue;
             std::string snap;
-            if (readFileUtf8(base + "/" + e.relPath, snap) && !snap.empty() &&
+            if (readFileUtf8Local(base + "/" + e.relPath, snap) && !snap.empty() &&
                 snap != e.content) {
                 e.content = std::move(snap);
                 e.servedStale = true;

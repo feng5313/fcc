@@ -559,8 +559,10 @@ private:
     std::atomic<int> m_asyncRenderW{0};             // Desired render width
     std::atomic<int> m_asyncRenderH{0};             // Desired render height
     std::atomic<double> m_containerFps{0.0};        // container-fps(0=未知)
-    // SW渲染自适应降分辨率的本地状态(仅渲染线程访问, 无需原子)
-    float m_swScale = 1.0f;                         // 当前渲染缩放因子
+    // (#2560 清晰度优先) SW渲染缩放因子恒 100% — 原为发布率驱动的自适应
+    // 降分辨率(0.75^n 速降至 35%, 4K 播放几秒后自动变模糊), 风主令移除:
+    // SW 渲染能力不足时以跳帧保清晰度。成员保留供诊断打印, 值不再变更。
+    float m_swScale = 1.0f;                         // 当前渲染缩放因子(恒1.0)
     bool m_swRateArmed = false;                     // 热身完成
     double m_swRateStartT = 0.0;                    // 热身起点
     double m_swRateT0 = 0.0;                        // 本评估窗口起点
@@ -572,7 +574,6 @@ private:
     double m_swGapMsSum = 0.0;                     // render间隔(空闲)累计ms
     uint64_t m_swGapCount = 0;
     bool m_swCapHinted = false;                    // 已提示过硬件能力不足(每文件一次)
-    int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
     // #9708: seek/暂停期发布率骤降是管线flush固有现象而非渲染能力不足 —
     // 主线程 seek()/seekRelative() 置位, 渲染线程评估块消费(重置热身重新评估),
     // 防seek风暴快速误降档(0.75×/秒)且回升门槛97%过严卡死低档。

@@ -22,6 +22,11 @@
 #include "image_decoder.h"  // decodeViaWIC — stbi失败时的解码兜底(损坏jpeg)
 #include <mutex>
 
+// dx11_context 提供(全局命名空间符号, #2354): Intel真GPU默认UPLW立即呈现
+// 判定 — UPLW路径禁DComp呈现队列(dx11Init走hwndSwapChain), 先行图用同构
+// UpdateLayeredWindow上屏(像素流), 主链UPLW首帧物理覆盖=无缝接管。
+extern bool dx11UplwActive();
+
 namespace warpboot {
 
 // dx11_context 提供(避免头依赖循环): 后台kick NV设备创建
@@ -48,6 +53,15 @@ struct State {
     bool handedOff = false;
     bool rootSwitched = false;          // (#2345) NV visual已接管root
     bool tornDown  = false;
+    // ---- (#2560任务2) Intel UPLW先行上屏 ----
+    // UPLW(Intel真GPU默认)=WS_EX_LAYERED窗口UpdateLayeredWindow逐像素
+    // alpha像素流, 禁DComp呈现队列 → DComp先行上屏/接管对UPLW无效。
+    // 阶段1 CPU合成(compositeFirstFit预乘BGRA+alpha)额外保留一份本缓冲,
+    // presentWithHwnd/pumpFrame 走 UpdateLayeredWindow 直贴(与主链UPLW
+    // 同一呈现机制, 主链首帧物理覆盖=无缝, 无需handoff)。
+    bool ulwMode = false;               // 本进程走UPLW先行路径(presentWithHwnd置位)
+    std::vector<uint8_t> ulwlPixels;    // fitW*fitH*4 预乘BGRA+alpha(紧凑行)
+    bool ulwlValid = false;
     // ---- WARP先行期轻量交互(pumpMessage/pumpFrame维护, 主线程=泵线程) ----
     stbi_uc* imgPixels = nullptr;       // 解码RGBA保留(交互重合成; teardown释放)
     bool imgPixelsIsStb = true;         // 来源: stbi(stbi_image_free) / WIC(holder持有)
@@ -298,6 +312,81 @@ static void freeImgPixelsLocked() {
     s.imgPixels = nullptr;
 }
 
+// (#2560任务2) UpdateLayeredWindow 上屏先行合成图 — UPLW(Intel)路径。
+// ulwlPixels=预乘BGRA+alpha(与compositeFirstFit输出同格式), 窗口须已带
+// WS_EX_LAYERED(UPLW主链窗口即此形态)。成功=true。
+static bool ulwPresent(HWND hwnd) {
+    std::vector<uint8_t> px;
+    int w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lk(s.pxMutex);
+        if (!s.ulwlValid || s.ulwlPixels.empty()) {
+            dbgPrint("[warpboot] ULW入口: 缓冲未就绪(valid=%d n=%zu)\n",
+                     (int)s.ulwlValid, s.ulwlPixels.size());
+            return false;
+        }
+        px = s.ulwlPixels;            // 一次拷贝(~11MB/4K fb, ~3ms; 先行期低频)
+        w = s.fitW;
+        h = s.fitH;
+    }
+    HDC hdcScreen = GetDC(nullptr);   // 主链同款: ULW的DIB基于屏幕DC创建
+    if (!hdcScreen) return false;
+    HDC hdcMem = CreateCompatibleDC(hdcScreen);
+    bool ok = false;
+    if (hdcMem) {
+        BITMAPINFO bi = {};           // 主链同款BI_RGB 32bpp top-down(标准BGRA掩码)
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;   // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP dib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS,
+                                       &bits, nullptr, 0);
+        if (dib && bits) {
+            const size_t rowB = (size_t)w * 4;
+            for (int y = 0; y < h; y++)
+                memcpy((uint8_t*)bits + (size_t)y * rowB,
+                       px.data() + (size_t)y * rowB, rowB);
+            HGDIOBJ old = SelectObject(hdcMem, dib);
+            POINT ptSrc = {0, 0};
+            SIZE  siz = {w, h};
+            BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            // 主链实战形态: hdcDest/pptDst/pSize全NULL或同款(不改窗口位置)
+            ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &siz, hdcMem,
+                                     &ptSrc, 0, &bf, ULW_ALPHA);
+            if (!ok)
+                dbgPrint("[warpboot] ULW失败: err=%lu (%dx%d hwnd=%p)\n",
+                         GetLastError(), w, h, (void*)hwnd);
+            SelectObject(hdcMem, old);
+            DeleteObject(dib);
+        } else {
+            dbgPrint("[warpboot] ULW DIB创建失败: err=%lu\n", GetLastError());
+        }
+        DeleteDC(hdcMem);
+    } else {
+        dbgPrint("[warpboot] ULW 内存DC创建失败: err=%lu\n", GetLastError());
+    }
+    ReleaseDC(nullptr, hdcScreen);
+    return ok;
+}
+
+// (#2560) UPLW分支: composed staging 即系统内存(USAGE_STAGING) — Map(READ)
+// 零拷贝回读到 ulwlPixels(紧凑行), 供ulwPresent直贴。持有pxMutex调用。
+static void ulwRefreshPixelsLocked() {
+    if (!s.composed || !s.warpCtx || s.fitW <= 0 || s.fitH <= 0) return;
+    D3D11_MAPPED_SUBRESOURCE rr = {};
+    if (FAILED(s.warpCtx->Map(s.composed, 0, D3D11_MAP_READ, 0, &rr))) return;
+    s.ulwlPixels.resize((size_t)s.fitW * s.fitH * 4);
+    const size_t rowB = (size_t)s.fitW * 4;
+    for (int y = 0; y < s.fitH; y++)
+        memcpy(s.ulwlPixels.data() + (size_t)y * rowB,
+               (const uint8_t*)rr.pData + (size_t)y * rr.RowPitch, rowB);
+    s.ulwlValid = true;
+    s.warpCtx->Unmap(s.composed, 0);
+}
+
 void releaseAll() {
     if (s.visual)  { s.visual->Release();  s.visual = nullptr; }
     if (!s.handedOff) {
@@ -308,6 +397,9 @@ void releaseAll() {
     if (s.warpSc)  { s.warpSc->Release();  s.warpSc = nullptr; }
     if (s.warpCtx) { s.warpCtx->Release(); s.warpCtx = nullptr; }
     if (s.warpDev) { s.warpDev->Release(); s.warpDev = nullptr; }
+    s.ulwlPixels.clear();            // (#2560) UPLW先行缓冲释放
+    s.ulwlPixels.shrink_to_fit();
+    s.ulwlValid = false;
     {   // switchImage线程可能同时交换像素 — 锁内释放并清空
         std::lock_guard<std::mutex> lk(s.pxMutex);
         freeImgPixelsLocked();
@@ -452,7 +544,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             td.SampleDesc.Count = 1;
             td.Usage = D3D11_USAGE_STAGING;
-            td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            // (#2560) READ|WRITE: 合成写入外, UPLW分支需Map(READ)回读(仅WRITE时READ必败)
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
             hr = s.warpDev->CreateTexture2D(&td, nullptr, &s.composed);
             D3D11_MAPPED_SUBRESOURCE mp = {};
             if (SUCCEEDED(hr) && s.composed &&
@@ -474,6 +567,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     s.fitW = fbW; s.fitH = fbH;
                     s.baseDispW = dispW; s.baseDispH = dispH;
                     s.baseRotDeg = rotDeg;
+                    // (#2560) UPLW先行缓冲 — staging回读零拷贝(系统内存)
+                    if (dx11UplwActive()) ulwRefreshPixelsLocked();
                 }
                 px = nullptr;    // 所有权移交State(下方不再释放)
                 s.ready = true;
@@ -510,6 +605,25 @@ bool presentWithHwnd(HWND hwnd) {
     }
     s.hwnd = hwnd;   // (#2345交互) WARP期Rgn放开/交互用
 
+    // (#2560任务2) UPLW(Intel真GPU默认)先行上屏分支 — DComp呈现队列被
+    // UPLW禁用(dx11Init走hwndSwapChain, DComp handoff段不执行), 先行图
+    // 用与主链同构的UpdateLayeredWindow直贴: LAYERED窗口即刻显示先行图,
+    // 主链UPLW首帧像素流物理覆盖=无缝接管(无需handoff/root切换)。
+    // 失败不走DComp兜底(LAYERED窗口CreateTargetForHwnd必败且污染状态)。
+    if (dx11UplwActive()) {
+        s.ulwMode = true;
+        if (ulwPresent(hwnd)) {
+            s.presented = true;
+            dbgPrint("[warpboot] 首图先行呈现上屏(UPLW/UpdateLayeredWindow)\n");
+        } else {
+            dbgPrint("[warpboot] UPLW先行ULW上屏失败(无LAYERED窗口?)\n");
+            s.ulwMode = false;
+            return false;
+        }
+        goto bootRgn;
+    }
+
+    {
     HMODULE dcompDll = GetModuleHandleW(L"dcomp.dll");
     if (!dcompDll) dcompDll = LoadLibraryW(L"dcomp.dll");
     if (!dcompDll) return false;
@@ -545,11 +659,14 @@ bool presentWithHwnd(HWND hwnd) {
     }
     s.presented = true;
     dbgPrint("[warpboot] 首图先行呈现上屏\n");
+    }
 
+bootRgn:
     // (#2345风主令) WARP期间窗口立即裁剪到图片+阴影边距矩形 — 否则全屏
     // 窗口整窗不透明命中(SLWA 255), 点击图片外桌面区域全被拦截=桌面形同
     // 卡死; Rgn=图片+阴影边距与最终updateWindowHitRegion形态一致(NV接管
     // 后被其正常替换), 期间鼠标穿透/命中行为正确可交互。
+    // (#2560) UPLW/DComp 两路径共用(UPLW: LAYERED窗口Rgn裁剪叠加alpha)。
     {
         // firstFit几何同款重算(compositeFirstFit的矩形) + sidecar旋转AABB
         // (#2557) 旋转≠0时Rgn=旋转外接矩形(与updateWindowHitRegion的
@@ -866,6 +983,12 @@ void pumpFrame() {
         }
     }
     s.warpCtx->Unmap(s.composed, 0);
+    if (s.ulwMode) {
+        // (#2560) UPLW: 无DComp队列 — staging(系统内存)零拷贝回读→ULW直贴
+        ulwRefreshPixelsLocked();
+        ulwPresent(s.hwnd);
+        return;
+    }
     ID3D11Texture2D* bb = nullptr;
     if (SUCCEEDED(s.warpSc->GetBuffer(0, __uuidof(ID3D11Texture2D),
                                       (void**)&bb)) && bb) {
