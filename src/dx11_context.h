@@ -121,6 +121,13 @@ bool dx11HasIntelAdapter();
 /// (env+枚举判定, NVIDIA机直通零变化)。结果进程内缓存。
 bool dx11UplwActive();
 
+/// (#2545) DirectComposition 不可用判定（进程内粘滞缓存，窗口创建前可用）。
+/// wine：dcomp.dll 为纯 stub（DCompositionCreateDevice* 恒 E_NOTIMPL，
+/// wine-11 源码实证）→ 主呈现与 FS overlay 均不创建 DComp 对象/合成交换链。
+/// 原生 Windows 恒 false（真实路径零变化）；env FCC_DCOMP_UNAVAILABLE=1
+/// 诊断逃生门（Windows 上模拟 wine 降级路径做回归测试）。
+bool dx11DCompUnavailable();
+
 /// (#2354) 慢GPU迟滞锁存判定 — 全部自适应降档消费者(skyLo合成分率/march
 /// 采样/各节流/粒子30Hz)统一使用。禁止裸比较 presentedFps∈(0.1,45): pFps
 /// 跨阈值抖动时消费者每帧翻转 = 分辨率/帧率档反复跳变(分辨率低+疯狂闪烁,

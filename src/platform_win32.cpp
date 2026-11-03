@@ -182,6 +182,38 @@ std::vector<std::string> getUtf8Argv() {
 }
 
 // ============================================================================
+// (#2545) Wine 环境检测 — Linux wine 跑 Windows 版 fcc.exe 的兼容层判定。
+// ntdll!wine_get_version 仅 wine 存在（原生 Windows ntdll 无此导出），
+// GetProcAddress 探测失败即非 wine，零副作用；版本串为 wine 内部静态缓冲
+// （进程内常驻可缓存）。首次调用后缓存，线程安全（幂等同值）。
+// ============================================================================
+static bool s_wineProbed = false;
+static bool s_isWine = false;
+static const char* s_wineVersion = nullptr;
+
+bool fccRunningUnderWine() {
+    if (!s_wineProbed) {
+        s_wineProbed = true;
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll) {
+            typedef const char* (WINAPI *PFN_wine_get_version)(void);
+            PFN_wine_get_version pfn =
+                (PFN_wine_get_version)GetProcAddress(ntdll, "wine_get_version");
+            if (pfn) {
+                s_isWine = true;
+                s_wineVersion = pfn();
+            }
+        }
+    }
+    return s_isWine;
+}
+
+const char* fccWineVersion() {
+    fccRunningUnderWine();
+    return s_wineVersion;
+}
+
+// ============================================================================
 // 单实例强制（速退开启实例总是被终止；驻留实例仅在 killResident=false 时受保护）
 // killResident=true = 严格单实例（未勾选"允许多开"）— 驻留实例一并终止,
 //        保留新的关闭老的; 壁纸模式/截屏/插件忙碌实例仍受保护不受影响。
@@ -1176,13 +1208,20 @@ HWND createLayeredWindow(int width, int height) {
     // 无NOREDIRECTIONBITMAP, 不打SLWA) — UPLW逐像素alpha呈现, 拖动跟手。
     extern bool dx11UplwActive();
     const bool uplwWin = dx11UplwActive() && !vmCompat;
+    // (#2545) DComp不可用(wine dcomp stub / FCC_DCOMP_UNAVAILABLE=1)且未走
+    // UPLW(FCC_UPLW=0 对照档): 不打 WS_EX_NOREDIRECTIONBITMAP — HWND blt 交换
+    // 链需要 DWM 重定向表面(该标志的窗口无重定向表面, blt 内容不上屏, 同
+    // VM 兼容段注释)。SLWA(255) 不透明由下方通用行打上(WS_EX_TRANSPARENT
+    // 命中跳过载体仍生效)。
+    extern bool dx11DCompUnavailable();
+    const bool noDcompBlt = dx11DCompUnavailable() && !vmCompat && !uplwWin;
     // WS_EX_LAYERED 两种路径都需要:
     //   VM: UPLW 逐像素 alpha 呈现(弃 SetWindowRgn);
     //   正常 DComp: SLWA(255) 仅标记分层 — 不劫持 DComp 像素流, 但使
     //   WS_EX_TRANSPARENT 命中跳过生效(阴影带鼠标穿透开关的载体,
     //   updateWindowHitRegion 末尾按光标位置开关, fsOverlay 同款机制)
     vmCompatEx |= WS_EX_LAYERED;
-    if (!vmCompat && !uplwWin) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
+    if (!vmCompat && !uplwWin && !noDcompBlt) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
     g_hwnd = CreateWindowExW(
         vmCompatEx,
         L"fccWindow", L"fcc",

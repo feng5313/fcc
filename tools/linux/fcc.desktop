@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Fan See See
+Name[zh_CN]=风吹吹
+GenericName=Image Viewer
+GenericName[zh_CN]=图片查看器
+Comment=Landscape photo viewer with wind effects (via Wine)
+Comment[zh_CN]=带风景动效的图片查看器（Wine 运行）
+# 安装: 修改 Exec/Icon 路径后
+#   cp fcc.desktop ~/.local/share/applications/
+#   update-desktop-database ~/.local/share/applications/
+# 文件关联(示例 jpg):
+#   echo 'image/jpeg=fcc.desktop' >> ~/.config/mimeapps.list
+Exec=/opt/fcc/fcc.sh %f
+Icon=/opt/fcc/fcc.ico
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/jpeg image/png image/webp image/gif image/bmp image/avif;
+StartupWMClass=fcc.exe

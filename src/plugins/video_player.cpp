@@ -1880,11 +1880,36 @@ void VideoPlayer::handleGpuDemoteInThread() {
     m_parkReq.store(true, std::memory_order_release);
 }
 
+// (#2545) wine 检测 — 插件 DLL 不链接宿主对象(fccRunningUnderWine 在宿主
+// platform_win32.cpp), 此处自包含同款探测(ntdll!wine_get_version 仅 wine
+// 存在, 原生 Windows GetProcAddress 返回 null 零副作用)。进程内缓存。
+static bool vpRunningUnderWine() {
+    static int s_cached = -1;
+    if (s_cached < 0) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        s_cached = (ntdll && GetProcAddress(ntdll, "wine_get_version")) ? 1 : 0;
+    }
+    return s_cached == 1;
+}
+
 bool VideoPlayer::tryEnableGpuInterop() {
     if (m_gpuInterop || !m_useDx11 || !m_mpv) return false;
     if (getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC")) return false;
     // 本会话 NV-DX interop 已因 GL 队列楔死被毒化 — 不再尝试
     if (g_nvDxPoisoned.load(std::memory_order_relaxed)) return false;
+    // (#2545) wine: WGL_NV_dx_interop 在 wine WGL(直通 Mesa)不存在 — GPU 晋升
+    // 探测(D3D设备+interop+试分配)恒失败且每次开播重付探测开销, 开播即短路
+    // 直接 SW(mpv 软渲染+d3d11va-copy 硬解仍可用)。FCC_FORCE_GLRENDER=1
+    // 诊断逃生门(未来 wine 实现该扩展时验证)。
+    if (vpRunningUnderWine() && !getenv("FCC_FORCE_GLRENDER")) {
+        static bool s_wineLogged = false;
+        if (!s_wineLogged) {
+            s_wineLogged = true;
+            videoGpuLog("[视频] #2545 wine: WGL_NV_dx_interop不可用, "
+                        "视频SW渲染(硬解auto-copy保性能; FCC_FORCE_GLRENDER=1可探测)\n");
+        }
+        return false;
+    }
     // (#2550) Intel 核显直接 SW — GL 视频像素通路实测极慢(#2540: UHD630 4K
     // 42-87ms/帧)且楔死恢复链脆弱(free 抛非 std 异常)。硬件判定零试错,
     // 开播即 SW 流畅; FCC_FORCE_GLRENDER=1 逃生门(诊断/未来新驱动验证)。

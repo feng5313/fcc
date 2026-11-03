@@ -39,6 +39,8 @@
 
 // 启动子阶段计时辅助（仅在dx11Init中使用）
 #include "platform_time.h"
+// (#2545) fccRunningUnderWine — wine 环境判定(UPLW 默认/DComp 降级判据)
+#include "platform_win32.h"
 // #2100二十二期: D3DCompile可合法阻塞主线程(大shader+系统负载时>5s),
 // 看门狗误杀根修 — 编译窗口挂一次性长操作预算(纹理解码同款机制)
 #include "watchdog.h"
@@ -127,6 +129,28 @@ static void loadDLLs() {
         g_d3dcompilerdll = LoadLibraryW(L"d3dcompiler_46.dll");
     if (g_d3dcompilerdll)
         s_pD3DCompile = (PFN_D3DCompile_)GetProcAddress(g_d3dcompilerdll, "D3DCompile");
+    // (#2545) wine: 内置 d3dcompiler_47 基于 vkd3d-shader HLSL 前端(sm4 成熟/
+    // sm5 持续完善中), fcc 运行期编译数百个复杂 CS/PS/BCn 存在编译差异风险 —
+    // 检测加载的是否原生版(exe 目录内): wine 对 d3dcompiler 有 --prefer-native
+    // 标记, 原生 DLL 放入 exe 目录即自动优先加载(无需改注册表)。
+    if (g_d3dcompilerdll && fccRunningUnderWine()) {
+        wchar_t dllPath[MAX_PATH] = {}, exeDir[MAX_PATH] = {};
+        if (GetModuleFileNameW(g_d3dcompilerdll, dllPath, MAX_PATH) &&
+            GetModuleFileNameW(nullptr, exeDir, MAX_PATH)) {
+            wchar_t* slash = wcsrchr(exeDir, L'\\');
+            if (slash) slash[1] = 0;
+            char u8[MAX_PATH * 2] = {};
+            WideCharToMultiByte(CP_UTF8, 0, dllPath, -1, u8, sizeof(u8),
+                                nullptr, nullptr);
+            if (slash && _wcsnicmp(dllPath, exeDir, wcslen(exeDir)) == 0) {
+                dbgPrint("[DX11] wine: 原生 d3dcompiler 已加载(%s)\n", u8);
+            } else {
+                dbgPrint("[DX11] wine: d3dcompiler 非原生版(%s) — "
+                         "建议将原生 d3dcompiler_47.dll(VC++ 可再发行文件)复制到 "
+                         "exe 目录(--prefer-native 自动优先加载)\n", u8);
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -235,20 +259,58 @@ bool dx11UplwActive() {
     static int v = -1;
     if (v < 0) {
         const char* e = getenv("FCC_INTEL_UPLW");
-        // (#2428风主令) Intel 真GPU默认走 UPLW 立即呈现 (拖动跟手优先,
-        // 特效保留, FS粒子层降级); NVIDIA 机直通零变化仍 DComp (#2283
-        // 哲学); env=0 诊断逃生门=强制回DComp
-        v = (dx11HasIntelAdapter() && !dx11HasNvidiaAdapter() &&
-             !(e && *e == '0'))
-                ? 1
-                : 0;
-        if ((e && *e == '1') && v)
-            dbgPrint("[DX11] Intel UPLW立即呈现已为默认路径 (FCC_INTEL_UPLW=1 冗余)\n");
-        else if (v)
-            dbgPrint("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
-                     "FCC_INTEL_UPLW=0 可回退DComp)\n");
+        // (#2545) 通用开关 FCC_UPLW（优先级最高）：=1 任意硬件强制 UPLW
+        // （逐像素 alpha 立即呈现）；=0 任意硬件禁用（压制 Intel/wine 默认；
+        // wine 下降级 blt+SLWA(255) 不透明 — 性能对照/诊断用）。
+        const char* g = getenv("FCC_UPLW");
+        if (g && *g == '1') {
+            v = 1;
+            dbgPrint("[DX11] FCC_UPLW=1: 强制UPLW立即呈现路径\n");
+        } else if (g && *g == '0') {
+            v = 0;
+            dbgPrint("[DX11] FCC_UPLW=0: UPLW禁用%s\n",
+                     fccRunningUnderWine() ? " (wine: 降级blt+SLWA(255)不透明)" : "");
+        } else if (dx11HasIntelAdapter() && !dx11HasNvidiaAdapter() &&
+                   !(e && *e == '0')) {
+            // (#2428风主令) Intel 真GPU默认走 UPLW 立即呈现 (拖动跟手优先,
+            // 特效保留, FS粒子层降级); env=0 诊断逃生门=强制回DComp
+            v = 1;
+            if (e && *e == '1')
+                dbgPrint("[DX11] Intel UPLW立即呈现已为默认路径 (FCC_INTEL_UPLW=1 冗余)\n");
+            else
+                dbgPrint("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
+                         "FCC_INTEL_UPLW=0 可回退DComp)\n");
+        } else if (fccRunningUnderWine()) {
+            // (#2545) wine 默认 UPLW 逐像素呈现: wine dcomp 纯 stub(见
+            // dx11DCompUnavailable)无法 DComp 透明合成; blt+SLWA(255) 不透明
+            // 在真GPU(DXVK)上=旋转图黑角/阴影黑晕, 正是 #2354 已否定的"真GPU
+            // 不如无GPU虚拟机"体验 — 沿用 Intel UPLW 同款成熟路径(逐像素
+            // alpha+特效保留+拖动冻结帧零回读直呈)。静态看图零回读(变化才
+            // 呈现); 特效动画每帧回读(wine 下 DXVK staging Map 通常数ms,
+            // 慢驱动可手动降特效档)。FCC_UPLW=0 可选 blt 不透明对照。
+            v = 1;
+            dbgPrint("[DX11] wine UPLW立即呈现默认启用 (#2545; "
+                     "FCC_UPLW=0 可降级blt不透明)\n");
+        } else {
+            v = 0;
+        }
     }
     return v != 0;
+}
+
+// (#2545) DirectComposition 不可用判定 — 见 dx11_context.h 声明处注释。
+// 粘滞缓存: 环境进程内不变。
+bool dx11DCompUnavailable() {
+    static int s_cached = -1;
+    if (s_cached < 0) {
+        const char* e = getenv("FCC_DCOMP_UNAVAILABLE");
+        s_cached = (e && *e == '1') ? 1 : (fccRunningUnderWine() ? 1 : 0);
+        if (s_cached)
+            dbgPrint("[DX11] DComp不可用(%s): 呈现降级 — 不创建合成交换链/DComp对象\n",
+                     (e && *e == '1') ? "FCC_DCOMP_UNAVAILABLE=1"
+                                      : "wine dcomp stub");
+    }
+    return s_cached == 1;
 }
 
 // (#2354) 慢GPU迟滞锁存 — 见 dx11SlowGpuAdapt 声明处注释。
@@ -1373,12 +1435,14 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // (含iGPU)恒 DComp 透明合成 — iGPU门控(fx==0→HWND)已删: 真GPU上
     // HWND+SLWA(255)=整窗不透明黑屏+特效禁用(风主怒斥"带GPU的电脑不如
     // 无GPU虚拟机"), fx=0 轻负载在 DComp 上本身即流畅。
+    // (#2545) DComp不可用(wine dcomp stub)追加: wine 真GPU(DXVK)默认走
+    // dx11UplwActive 的 UPLW 分支(逐像素alpha, 特效保留); FCC_UPLW=0 对照
+    // 档由此门进入 blt+SLWA(255) 不透明。
     D3D_FEATURE_LEVEL devFL = s_deviceFL.load(std::memory_order_relaxed);
     g_dx11.hwndSwapChain = dx11IsBasicRenderDriver() ||
                            (devFL < D3D_FEATURE_LEVEL_11_0) ||
-                           dx11UplwActive();  // (#2354) Intel UPLW: HWND链闲置
-                           // (UPLW拥有像素流) + 跳过DComp创建(见下方if)。
-                           // FS全屏粒子DComp层此模式不可用(安全降级)。
+                           dx11UplwActive() ||   // (#2354) Intel UPLW / (#2545) wine 默认
+                           dx11DCompUnavailable();  // (#2545) wine dcomp stub(防 FCC_UPLW=0 漏网进 DComp 死路)
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = w; scd.Height = h;
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1401,9 +1465,12 @@ bool dx11Init(HWND hwnd, int w, int h) {
             dbgPrint("[DX11] CreateSwapChainForHwnd 失败: 0x%08lX\n", hr);
             return false;
         }
-        dbgPrint("[DX11] %s: HWND交换链兼容模式 (%dx%d, 不透明, blt直呈)\n",
+        dbgPrint("[DX11] %s: HWND交换链%s (%dx%d)\n",
                  devFL < D3D_FEATURE_LEVEL_11_0 ? "不支持DX11(FL<11_0)"
-                                                : "VM/iGPU门控",
+                 : dx11UplwActive() ? "UPLW立即呈现(WARP/Intel/wine)"
+                 : dx11DCompUnavailable() ? "DComp不可用(blt不透明)"
+                 : "VM/iGPU门控",
+                 dx11UplwActive() ? ", UPLW逐像素alpha呈现" : ", 不透明, blt直呈",
                  w, h);
         // 软件渲染性能极低 → 快速渲染模式(禁用阴影/布料/柔体/粒子,
         // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
@@ -1411,7 +1478,11 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 消费方d3dCreateDone时序), 此处赋值=同判据幂等belt(打印去重)。
         // (#2354) Intel UPLW例外: 特效引擎保留(仅呈现层切UPLW, fastRenderMode
         // 不触发 — WARP是"软件渲染性能极低"才禁特效, iGPU共享内存回读无此问题)
-        if (!dx11UplwActive() || dx11IsWarpSoftwareAdapter())
+        // (#2545) wine/DComp不可用真GPU(FL≥11_0)同理: DXVK=真硬件, 特效保留
+        // (不透明 blt 对照档也保留特效); 仅 WARP/FL<11_0 维持原禁特效语义。
+        const bool keepEffects = dx11DCompUnavailable() &&
+                                 devFL >= D3D_FEATURE_LEVEL_11_0;
+        if (!keepEffects && (!dx11UplwActive() || dx11IsWarpSoftwareAdapter()))
             g_fastRenderMode = true;
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）

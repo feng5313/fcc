@@ -34,6 +34,17 @@ int dpii(int logicalPx);
 /// 从 Windows 命令行获取 Unicode 安全的 UTF-8 argv
 std::vector<std::string> getUtf8Argv();
 
+/// (#2545) Wine 环境检测（Linux wine 运行 Windows 版 fcc.exe）。
+/// ntdll!wine_get_version 仅 wine 存在（原生 Windows 无此导出），
+/// GetModuleHandle+GetProcAddress 探测零副作用，结果进程内缓存。
+/// 用途：呈现降级（wine dcomp 为纯 stub）/unix 路径参数转换/
+/// mpv GL interop 短路/warpboot 跳过/d3dcompiler 原生检测提示。
+bool fccRunningUnderWine();
+
+/// (#2545) wine 版本串（如 "wine-11.0"，wine 内部静态缓冲，进程内常驻）；
+/// 非 wine 环境返回 nullptr。隐式完成 fccRunningUnderWine() 探测。
+const char* fccWineVersion();
+
 /// 终止已存在的同路径 fcc.exe 进程（单实例强制）
 /// killResident=false: 驻留(速退关)实例受保护, 仅终止速退实例
 ///   （"允许多开"开启时速退新实例仅替换旧速退实例）

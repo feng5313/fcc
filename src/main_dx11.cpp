@@ -1638,7 +1638,9 @@ int main(int argc, char** argv) {
             // (#2345) VM/BasicRenderDriver(win10无GPU虚拟机等)不走WARP先行:
             // 其主设备本就是WARP(创建~10-20ms, 先行无收益)且先行会引入
             // 双WARP设备的串行创建时序 — 直接后台创建主设备即可。
-            const bool vmMachine = dx11IsBasicRenderDriver();
+            // (#2545) wine 同样不走: DXVK 无 D3D_DRIVER_TYPE_WARP(WARP 设备
+            // 创建必败, 先行无收益), 纯 wined3d(GL) 亦然 — 直接后台创建主设备。
+            const bool vmMachine = dx11IsBasicRenderDriver() || fccRunningUnderWine();
             // (#2345) WARP先行可显示的静态图(stbi可解) — 与文件级
             // kWarpStaticImgExt同源, 首图判断与WARP期换图共用
             if (!vmMachine)
@@ -2375,6 +2377,44 @@ int main(int argc, char** argv) {
         }
     }
     auto utf8Argv = getUtf8Argv();
+    // (#2545) wine: unix 路径参数转换 — Linux 下 `wine fcc.exe ~/图.jpg` 传来
+    // 的 "/home/u/图.jpg" Windows 文件 API 无法识别(wine 不做 argv 路径映射)。
+    // 仅 wine 激活; 对以 '/' 开头的参数: ntdll!wine_get_dos_file_name 精确
+    // 转换(UTF-8, 盘符路径形式, 返回缓冲为 wine 堆分配 — 进程启动一次性
+    // 微量不释放, 避免 wine 堆/CRT 堆互访风险); 探测失败退化 "Z:"+斜杠翻转;
+    // 再以 GetFileAttributesW 存在性验证, 不存在保留原样(防误伤非路径参数)。
+    if (fccRunningUnderWine()) {
+        dbgPrint("[fcc] Wine 环境: %s (dcomp 不可用, 呈现降级见 [DX11] 日志)\n",
+                 fccWineVersion() ? fccWineVersion() : "(版本未知)");
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        typedef char* (CDECL *PFN_wine_get_dos_file_name)(const char*);
+        PFN_wine_get_dos_file_name pDosName = ntdll
+            ? (PFN_wine_get_dos_file_name)GetProcAddress(
+                  ntdll, "wine_get_dos_file_name")
+            : nullptr;
+        for (auto& a : utf8Argv) {
+            if (a.size() < 2 || a[0] != '/' || a[1] == '/') continue;
+            std::string dos;
+            if (pDosName) {
+                char* p = pDosName(a.c_str());
+                if (p && *p) dos = p;
+            }
+            if (dos.empty()) {
+                dos = "Z:" + a;
+                for (char& c : dos)
+                    if (c == '/') c = '\\';
+            }
+            int wl = MultiByteToWideChar(CP_UTF8, 0, dos.c_str(), -1,
+                                         nullptr, 0);
+            if (wl <= 0) continue;
+            std::wstring wd(wl - 1, 0);
+            MultiByteToWideChar(CP_UTF8, 0, dos.c_str(), -1, wd.data(), wl);
+            if (GetFileAttributesW(wd.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                dbgPrint("[fcc] wine 路径转换: %s -> %s\n", a.c_str(), dos.c_str());
+                a = dos;
+            }
+        }
+    }
     int realArgc = (int)utf8Argv.size();
     std::vector<char*> argvPtrs;
     for (auto& s : utf8Argv)
