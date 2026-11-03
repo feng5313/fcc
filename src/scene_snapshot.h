@@ -1,0 +1,51 @@
+#pragma once
+
+#include <d3d11.h>
+
+// ============================================================================
+// 统一场景快照服务 (#2563 优化②: 共享场景快照 + 区域化拷贝)
+// 单张全屏快照替代 sky/ocean/ripples/sway/ornament/particle-lightScene
+// 各自持有的独立 s_sceneTex 全屏 CopyResource — 帧内多次消费共享同一 SRV;
+// 写主 RT 的 pass 按区域 dirty 增量同步 (CopySubresourceRegion), 无有效
+// 区域时退化为全屏同步 (srv() 时 CopyResource)。
+//
+// 状态机:
+//   STALE  快照内容过期 → srv() 时全屏 CopyResource 重建 → SYNCED
+//   SYNCED 快照 == 主 RT 当前内容 → srv() 零拷贝; dirty(box) 立即区域
+//          拷贝保持同步, 后续消费者零拷贝复用
+//
+// 协议 (全部渲染线程内调用, 无锁):
+//   - 帧边界: dx11BeginFrame() 每帧调 dirtyAll() (基底重绘必然全变)
+//   - pass 写主 RT 后: dirty({x0,y0,x1,y1}) 声明变化区域; 写域未知或
+//     全屏时 dirtyAll()。漏标 = 后续消费者读到旧内容 → 各写点必须遵守
+//     (sky 光照/合成、ripples applyRender/blitDispFrame、粒子 overlay、
+//      resolveLight、ocean、sway、ornament — 见各模块改造注释)
+//   - 消费: srv() = "主 RT 当前内容"; srvRegion(box) = 无条件区域拷贝
+//     (跳帧节流模块的区域化消费, 语义同原 ripples captureScene(box):
+//     仅该区域可靠, PS 对区域外不消费)
+//   - box 格式: {x0, y0, x1, y1} 主 RT 像素坐标 (左闭右开), 内部自动
+//     clamp 到 RT; box==nullptr ≡ 全屏
+//   - 源: g_dx11.sceneTex 优先, 回退 swapchain backbuffer (与各模块原
+//     captureScene 的选择逻辑一致)
+// ============================================================================
+namespace scenesnap {
+
+// 主 RT 内容变化声明: box 区域变化 (SYNCED 时立即 CopySubresourceRegion
+// 保持同步; STALE 时无操作 — 下次 srv() 全屏刷新自然覆盖)。
+// box=nullptr ≡ dirtyAll()。
+void dirty(const int* box /* {x0,y0,x1,y1} 或 nullptr */);
+void dirtyAll();
+
+// 取主 RT 当前内容的共享快照 SRV; STALE 时全屏 CopyResource → SYNCED。
+// 返回 nullptr: device/主 RT 不可用 (极早期), 调用方自行回退。
+// 拷贝 src=主 RT (绑 RTV 状态下 CopyResource 沿各模块既有实践)。
+ID3D11ShaderResourceView* srv();
+
+// 无条件区域拷贝并返回 SRV (不改变 STALE/SYNCED 判定: STALE 下拷完仍
+// 只有该区域可靠, 下次 srv() 仍会全屏刷新; SYNCED 下内容与全屏一致)。
+ID3D11ShaderResourceView* srvRegion(const int* box /* {x0,y0,x1,y1} */);
+
+// 设备丢失/关停: 释放快照纹理 (不持有主 RT 引用)。
+void release();
+
+} // namespace scenesnap

@@ -1053,7 +1053,7 @@ endif()
 
 # ---- fcc 主源(渲染/主循环/设备, DX11唯一 #10086) ----
 # gl_helpers.cpp: DX空壳实现(多文件include, F#2173)
-target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
+target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
 
 # ---- 粒子系统 + 程序化贴图系统 ----
 target_sources(fcc PRIVATE

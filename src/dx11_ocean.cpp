@@ -15,6 +15,7 @@
 #include "dx11_ocean_grid.h"  // #2180 3D 网格几何 pass (风主钦定方案B)
 #include "dx11_worley.h"   // #9656二轮: 泡沫worley图集
 #include "adaptive_quality.h"
+#include "scene_snapshot.h"   // (#2563) 共享场景快照 — 替代私有 s_sceneTex
 #include "dx11_ripples.h"
 #include "dx11_sky.h"   // #2100 morphPhase (云影演化同步)
 #include "fx_curve_mask.h"
@@ -257,9 +258,8 @@ void lowRTScale(float& sx, float& sy) {
                                            : 1.0f;
 }
 
-ID3D11Texture2D* s_sceneTex = nullptr;
-ID3D11ShaderResourceView* s_sceneSrv = nullptr;
-int s_sceneW = 0, s_sceneH = 0;
+// (#2563) 场景快照私有 s_sceneTex 族已删 — 共享 scenesnap 服务承载
+// (captureScene 壳保留, 内部 srv(); 协议见 scene_snapshot.h)
 
 // SSR 历史帧 (#9642-5): 上一帧最终画面 (含全部动态特效), Present 前更新
 ID3D11Texture2D* s_histTex = nullptr;
@@ -289,48 +289,15 @@ bool ensureShaders() {
     return false;
 }
 
-void destroyScene() {
-    SAFE_RELEASE(s_sceneSrv);
-    SAFE_RELEASE(s_sceneTex);
-    s_sceneW = s_sceneH = 0;
-}
-
-bool ensureScene(int w, int h) {
-    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
-    destroyScene();
-    s_sceneW = w;
-    s_sceneH = h;
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = (UINT)w;
-    td.Height = (UINT)h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
-    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
-    return s_sceneSrv != nullptr;
-}
-
 bool captureScene() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
-    if (!ensureScene(w, h)) return false;
+    if (!g_dx11.device || !g_dx11.context) return false;
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-    // #9656: 离屏 sceneTex 直拷 (无 MSAA resolve); 无离屏回退 backbuffer
-    if (g_dx11.sceneTex) {
-        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
-    } else {
-        ID3D11Texture2D* backBuf = nullptr;
-        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-        if (!backBuf) return false;
-        g_dx11.context->CopyResource(s_sceneTex, backBuf);
-        backBuf->Release();
-    }
-    return true;
+    // (#2563) 共享场景快照: SYNCED 时零拷贝复用 (前序 pass 已按区域同步),
+    // STALE 时全屏重建 — 内容等价原私有 s_sceneTex 全屏拷贝
+    return scenesnap::srv() != nullptr;
 }
 
 void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
@@ -650,7 +617,7 @@ void warmUpForFirstFrame() {
     double t0 = platformGetTime();
     kickBgCompile();   // #10138 首编后台派发(主线程不再同步编译)
     if (g_dx11.width > 0 && g_dx11.height > 0)
-        ensureScene(g_dx11.width, g_dx11.height);
+        scenesnap::srv();   // (#2563) 共享快照预热 (幂等)
     dbgPrint("[ocean] warmUp(编译后台派发): %.1fms\n",
              (platformGetTime() - t0) * 1000.0);
 }
@@ -896,14 +863,14 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
-    ID3D11ShaderResourceView* srvs[13] = { s_sceneSrv,
+    ID3D11ShaderResourceView* srvs[13] = { scenesnap::srv(),
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
                                                      : fxcurvemask::srv(fxcurvemask::Slot::Ripple),
-                                          (s_histSrv && ssrEnabled()) ? s_histSrv : s_sceneSrv,
+                                          (s_histSrv && ssrEnabled()) ? s_histSrv : scenesnap::srv(),
                                           s_partSrv,   // t5 粒子overlay (#9657)
-                                          wsrv ? wsrv : s_sceneSrv,  // t6 worley(占位同mask惯例)
+                                          wsrv ? wsrv : scenesnap::srv(),  // t6 worley(占位同mask惯例)
                                           fftOn ? fftDisp
                                                 : (ID3D11ShaderResourceView*)fxcurvemask::srv(fxcurvemask::Slot::Ripple),  // t7 FFT位移(占位mask)
                                           fftOn ? fftNorm
@@ -1125,6 +1092,10 @@ void frame() {
     vp.Height = (float)g_dx11.height;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+    // (#2563) 海面(psUp scissor/全分辨率 quad/网格 gridDraw)写主 RT —
+    // gridDraw 覆盖域未精确跟踪, 保守全屏失效 (海洋后常无快照消费者,
+    // 有则下帧/后续 srv() 全屏重建, 与原私有快照拷贝成本相当)
+    scenesnap::dirtyAll();
 }
 
 void setParticleOverlay(void* srv, bool flipY,
@@ -1143,7 +1114,6 @@ float oceanHorizonV() {   // #10287 浮叶贴面锚 (与渲染水面同源)
 }
 
 void shutdown() {
-    destroyScene();
     dx11oceanfft::shutdown();   // #2100 FFT 波场资源
     dx11oceangrid::shutdown();  // #2180 网格几何 pass 资源
     SAFE_RELEASE(s_histSrv);

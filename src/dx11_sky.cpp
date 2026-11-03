@@ -2,7 +2,7 @@
 // dx11_sky.cpp — 动态天空/体积云 DX11 后处理 pass 实现
 //
 // 帧结构 (与 ripples 同族的后处理管线):
-//   1. captureScene: RT → sceneTex (合成 pass 保留非天空像素 + 边缘融合)
+//   1. scenesnap::srv(): 帧首共享场景快照 (合成 pass 保留非天空像素 + 边缘融合)
 //   2. cloud pass (节流 maxHz): 低分辨率 raymarch → cloudRT
 //   3. sky pass (每帧): 解析大气+日月+星空+云合成 → mask 内替换写回 RT
 // 合成 pass 每帧执行 (廉价), 仅重的云 raymarch 节流 — 无跳帧闪烁问题。
@@ -11,6 +11,7 @@
 
 #include "dx11_sky.h"
 #include "dx11_context.h"
+#include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex 双缓冲
 #include "dx11_worley.h"
 #include "adaptive_quality.h"
 #include "fx_curve_mask.h"
@@ -443,17 +444,9 @@ void bakeCloudNoiseUpload(
     g_viewer.needsUpdate = true;   // 上传完成唤醒渲染帧(数据段唤醒时SRV未必就绪)
 }
 
-// 场景快照 (合成 pass 基底)
-// (#2341) 双缓冲: src=图片渲染原样 (ps_light 源/均值统计); s_sceneTex=
-// 光照后版本 (ps_sky bbox 内直通/混合基底)。光照 pass 输出写主 RT 全屏
-// (含天空 bbox 外 — 旧版全屏 ps_sky 承担的全图光照重写职责), 读 src 与
-// 写主 RT 为不同纹理 = 合法。
-ID3D11Texture2D* s_sceneTex = nullptr;
-ID3D11ShaderResourceView* s_sceneSrv = nullptr;
-ID3D11RenderTargetView* s_sceneRtv = nullptr;
-ID3D11Texture2D* s_sceneSrcTex = nullptr;
-ID3D11ShaderResourceView* s_sceneSrcSrv = nullptr;
-int s_sceneW = 0, s_sceneH = 0;
+// (#2563) 场景快照私有双缓冲已删 — 共享 scenesnap 服务承载
+// (帧首 srv()=原样基底供 ps_light/均值统计; 光照 pass 写主 RT 后
+//  dirty(图片bbox) 增量同步, ps_sky 的 t0 复用同一快照零拷贝)。
 
 // ── #2100 体积云 dome: 768² 八面体半球全景 ×3 快照轮换 ──
 // (参考 cloud_sky.gd 分块更新 + 3A amortized-update 时域混合):
@@ -710,57 +703,6 @@ bool ensureShaders() {
     return false;
 }
 
-void destroyScene() {
-    SAFE_RELEASE(s_sceneSrv);
-    SAFE_RELEASE(s_sceneRtv);
-    SAFE_RELEASE(s_sceneTex);
-    SAFE_RELEASE(s_sceneSrcSrv);
-    SAFE_RELEASE(s_sceneSrcTex);
-    s_sceneW = s_sceneH = 0;
-}
-
-bool ensureScene(int w, int h) {
-    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
-    destroyScene();
-    s_sceneW = w;
-    s_sceneH = h;
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = (UINT)w;
-    td.Height = (UINT)h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneSrcTex))) return false;
-    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
-    g_dx11.device->CreateRenderTargetView(s_sceneTex, nullptr, &s_sceneRtv);
-    g_dx11.device->CreateShaderResourceView(s_sceneSrcTex, nullptr, &s_sceneSrcSrv);
-    return s_sceneSrv != nullptr && s_sceneRtv != nullptr && s_sceneSrcSrv != nullptr;
-}
-
-bool captureScene() {
-    int w = g_dx11.width, h = g_dx11.height;
-    if (w < 1 || h < 1) return false;
-    if (!ensureScene(w, h)) return false;
-    ID3D11RenderTargetView* nullRtv = nullptr;
-    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-    // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
-    // (#2341) 拷到 src (原样基底; 光照 pass 读 src 写 s_sceneTex/主RT)
-    if (g_dx11.sceneTex) {
-        g_dx11.context->CopyResource(s_sceneSrcTex, g_dx11.sceneTex);
-    } else {
-        ID3D11Texture2D* backBuf = nullptr;
-        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-        if (!backBuf) return false;
-        g_dx11.context->CopyResource(s_sceneSrcTex, backBuf);
-        backBuf->Release();
-    }
-    return true;
-}
-
 void destroyCloudRT() {
     for (int i = 0; i < 3; i++) {
         SAFE_RELEASE(s_dome[i].srv);
@@ -941,7 +883,7 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
                  int scX = -1, int scY = -1, int scW = -1, int scH = -1);
 
 static void computeSceneMean(double now) {
-    if (!g_dx11.device || !g_dx11.context || !s_sceneSrv) return;
+    if (!g_dx11.device || !g_dx11.context) return;
     if (s_lastMeanT > 0.0 && now - s_lastMeanT < 4.0) return;
     s_lastMeanT = now;
     if (!s_meanTex) {
@@ -973,8 +915,12 @@ static void computeSceneMean(double now) {
     ImageXform xf = makeImageXform();
     if (xf.ok) {
         float cb[4] = { xf.cx, xf.cy, xf.dw, xf.dh };
-        ID3D11ShaderResourceView* srvs[1] = { s_sceneSrcSrv };   // (#2341) 原样 src (光照前, 语义同旧版)
-        drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
+        // (#2563) 共享场景快照 (调用点在光照 pass 前 = 图片基底, 语义同旧版 src)
+        ID3D11ShaderResourceView* snap = scenesnap::srv();
+        if (snap) {
+            ID3D11ShaderResourceView* srvs[1] = { snap };
+            drawQuad(s_meanRtv, 16, 16, s_psMean, srvs, 1, s_cbSky, cb, sizeof(cb));
+        }
     }
     // (#2316) pass2: 16×16 → 1×1 (sum,cnt) GPU归约 — 零回读 (旧 staging Map
     // 同步排空已删)。xf 失败时输入=旧 16×16 内容 → 归约=旧均值, 行为一致
@@ -1350,7 +1296,7 @@ void warmUpForFirstFrame() {
     // 期间天空pass早退, 预热语义不变 — 放行帧幂等快路径命中)。
     fcc::mainThreadPost([t0] {
         if (g_dx11.width > 0 && g_dx11.height > 0) {
-            ensureScene(g_dx11.width, g_dx11.height);
+            scenesnap::srv();   // (#2563) 预热共享场景快照纹理 (幂等)
             int sp; float st, ls;
             qualityFor(0, sp, st, ls);
             ensureCloudRT(g_dx11.width, g_dx11.height, sp);
@@ -1389,7 +1335,8 @@ void frame() {
     kickBakeNoise();
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
-    if (!captureScene()) return;
+    // (#2563) 帧首取共享场景快照 (原样基底; STALE 时全屏拷一次, 全帧共享)
+    if (!scenesnap::srv()) return;
 
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
@@ -1861,7 +1808,7 @@ void frame() {
     cb.deformDiv = (float)deformDiv;
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
     cb.r19zRes = 0.0f;   // (#2335) 保留位 — 太阳盘cache撤销, shader逐像素解析评估
-    ID3D11ShaderResourceView* srvs[14] = { s_sceneSrv, cloudShow, skySrv,
+    ID3D11ShaderResourceView* srvs[14] = { scenesnap::srv(), cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -1882,31 +1829,59 @@ void frame() {
     // (#2364) 光照域收窄图片内 (shader 内 pixelToImageUV∈[0,1] 门控, 与
     // ps_sky 天空合成同源) — 图片外阴影边距带/桌面背景不再被昼夜光照改变
     // 亮度 (风主令: 天空光照应只影响图片内部)。
+    // (#2563) 私有双缓冲(s_sceneTex/s_sceneSrcTex)删除: 基底=共享快照帧首
+    // srv() 一次; 光照 pass 写主 RT 后按图片 bbox dirty 增量同步同一快照
+    // (替代"主 RT→s_sceneTex 全屏拷"), ps_sky 的 t0 即该快照 (夜间=光照后,
+    // 昼间=基底直通, 与旧版语义逐分支等价且昼间免拷贝)。
     {
         const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
         if (wantLight) {
             ID3D11ShaderResourceView* lsrv[14] = {};
-            lsrv[0] = s_sceneSrcSrv;    // t0: 图片渲染原样
-            lsrv[13] = s_meanRGSrv;     // t13: 均值GPU归约 (亮度自适应)
-            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 14,
-                     s_cbSky, &cb, sizeof(cb));
-            // 主 RT (光照后) → s_sceneTex; 先解绑 OM (CopyResource 目标不得绑 RTV)
-            ID3D11RenderTargetView* nullRtv = nullptr;
-            g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-            if (g_dx11.sceneTex) {
-                g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
-            } else {
-                ID3D11Texture2D* backBuf = nullptr;
-                g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                            (void**)&backBuf);
-                if (backBuf) {
-                    g_dx11.context->CopyResource(s_sceneTex, backBuf);
-                    backBuf->Release();
+            lsrv[0] = scenesnap::srv();    // t0: 图片渲染原样 (共享快照)
+            lsrv[13] = s_meanRGSrv;        // t13: 均值GPU归约 (亮度自适应)
+            // (#2563) 光照域=图片内(#2364 门控) → 光栅化加图片屏幕 bbox
+            // scissor: 图片外像素不写 (shader 本就输出原样, 不写=等价),
+            // 写域收敛到 bbox, 下游 dirty 同步量等比缩小
+            int lscX = -1, lscY = -1, lscW = -1, lscH = -1;
+            {
+                auto uvPx = [&](float u, float v, float& ox, float& oy) {
+                    float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
+                    ox = xf.cx + x * xf.cosR - y * xf.sinR;
+                    oy = xf.cy + x * xf.sinR + y * xf.cosR;
+                };
+                float px[4], py[4];
+                uvPx(0.f, 0.f, px[0], py[0]);
+                uvPx(1.f, 0.f, px[1], py[1]);
+                uvPx(0.f, 1.f, px[2], py[2]);
+                uvPx(1.f, 1.f, px[3], py[3]);
+                float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
+                for (int i = 1; i < 4; i++) {
+                    minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
+                    minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
+                }
+                int cx0 = (std::max)(0, (int)floorf(minX));
+                int cy0 = (std::max)(0, (int)floorf(minY));
+                int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
+                int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
+                if (cx1 > cx0 && cy1 > cy0) {
+                    lscX = cx0; lscY = cy0; lscW = cx1 - cx0; lscH = cy1 - cy0;
                 }
             }
-        } else {
-            g_dx11.context->CopyResource(s_sceneTex, s_sceneSrcTex);
+            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 14,
+                     s_cbSky, &cb, sizeof(cb), lscX, lscY, lscW, lscH);
+            // 光照后主 RT → 共享快照: 图片 bbox 增量同步 (bbox 外主 RT 未被
+            // 写, 快照仍=主 RT 值, SYNCED 保持); 先解绑 OM 同旧版拷贝路径
+            ID3D11RenderTargetView* nullRtv = nullptr;
+            g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+            if (lscX >= 0) {
+                const int lbox[4] = { lscX, lscY, lscX + lscW, lscY + lscH };
+                scenesnap::dirty(lbox);
+            } else {
+                scenesnap::dirtyAll();   // 图片 bbox 失效兜底 → 全屏同步
+            }
         }
+        // 昼间 (lightInfl≈0 恒等): 快照仍=帧首基底未被写, ps_sky 的 t0
+        // 直接复用 (零拷贝, 等价旧版昼间 src 直拷)。
     }
     // (#2316 风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
     // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
@@ -1980,6 +1955,20 @@ void frame() {
                  nullptr, nullptr, 0, skyScX, skyScY, skyScW, skyScH);
     }
 
+    // (#2563) ps_sky 合成写主 RT (skySc bbox scissor 内; skyLo 路径=上采样
+    // blit 同域) → 共享快照增量同步, 后续消费者(rip/ocean/resolveLight)零拷贝
+    {
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        if (skyScX >= 0) {
+            const int sbox[4] = { skyScX, skyScY, skyScX + skyScW,
+                                  skyScY + skyScH };
+            scenesnap::dirty(sbox);
+        } else {
+            scenesnap::dirtyAll();   // bbox 无效 = 无 scissor 全屏写
+        }
+    }
+
     // 恢复主 RT 绑定 (后续 stage 依赖)
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -1990,7 +1979,6 @@ void frame() {
 }
 
 void shutdown() {
-    destroyScene();
     destroyCloudRT();
     destroyMeanRT();
     destroySkyLoRT();          // (#2316令1方案①) 低分合成 RT

@@ -10,6 +10,7 @@
 
 #include "dx11_ripples.h"
 #include "dx11_context.h"
+#include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
 #include "adaptive_quality.h" // 水波分辨率上限
 #include "fx_curve_mask.h"
 #include "particle_system.h"
@@ -374,9 +375,8 @@ int oceanResCap(int res) {
     return res;
 }
 
-ID3D11Texture2D* s_sceneTex = nullptr;
-ID3D11ShaderResourceView* s_sceneSrv = nullptr;
-int s_sceneW = 0, s_sceneH = 0;
+// 场景快照 (扭曲 pass t0) — (#2563) 私有 s_sceneTex 族已删, 共享 scenesnap
+// (s_dispTex 扭曲结果缓存保留: 跳帧节流防闪烁专用)
 // 扭曲结果缓存 — 跳帧(水波帧节流)时 blit 上次扭曲画面回 RT,
 // 消除"扭曲/干净画面交替闪烁" (水波是不透明替换写回, 直接跳帧=闪烁)。
 ID3D11Texture2D* s_dispTex = nullptr;
@@ -699,70 +699,30 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
 }
 
 void destroyScene() {
-    SAFE_RELEASE(s_sceneSrv);
-    SAFE_RELEASE(s_sceneTex);
-    s_sceneW = s_sceneH = 0;
-    // 扭曲结果缓存同生命周期释放
+    // (#2563) s_sceneTex 族已删 (共享 scenesnap 服务); 扭曲结果缓存保留
     SAFE_RELEASE(s_dispSrv);
     SAFE_RELEASE(s_dispTex);
     s_dispW = s_dispH = 0;
     s_dispValid = false;
 }
 
-bool ensureScene(int w, int h) {
-    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
-    destroyScene();
-    s_sceneW = w;
-    s_sceneH = h;
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = (UINT)w;
-    td.Height = (UINT)h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
-    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
-    return s_sceneSrv != nullptr;
-}
+// (#2563) ensureScene 删除 — 共享快照纹理由 scenesnap 内部按主 RT 尺寸
+// 自适应 (重)建, 调用点直接走 captureScene/srv。
 
 bool captureScene(const int* box = nullptr) {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
-    if (!ensureScene(w, h)) return false;
+    if (!g_dx11.device || !g_dx11.context) return false;   // 防御: 设备移除/未就绪
 
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    D3D11_BOX reg = {};
-    if (box) {
-        reg.left = (UINT)box[0];
-        reg.top = (UINT)box[1];
-        reg.right = (UINT)box[2];
-        reg.bottom = (UINT)box[3];
-        reg.back = 1;
-    }
-    // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
-    if (g_dx11.sceneTex) {
-        if (box)
-            g_dx11.context->CopySubresourceRegion(
-                s_sceneTex, 0, reg.left, reg.top, 0, g_dx11.sceneTex, 0, &reg);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
-    } else {
-        ID3D11Texture2D* backBuf = nullptr;
-        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-        if (!backBuf) return false;
-        if (box)
-            g_dx11.context->CopySubresourceRegion(
-                s_sceneTex, 0, reg.left, reg.top, 0, backBuf, 0, &reg);
-        else
-            g_dx11.context->CopyResource(s_sceneTex, backBuf);
-        backBuf->Release();
-    }
-    return true;
+    // (#2563) 共享场景快照: box 给定 = 无条件区域拷贝 (区域外不消费, 与原
+    // s_sceneTex 区域拷贝语义一致); 无 box = 全屏快照 (SYNCED 时零拷贝复用,
+    // STALE 时全屏 CopyResource — 与原无条件全量拷贝内容等价)
+    ID3D11ShaderResourceView* srv =
+        box ? scenesnap::srvRegion(box) : scenesnap::srv();
+    return srv != nullptr;
 }
 
 // ============================================================================
@@ -949,6 +909,8 @@ static void blitDispFrame() {
     vp.Height = (float)h;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+    // (#2563) s_dispTex 铺回 = 主 RT 被重写 → 共享快照失效同步 (同 blit 区域)
+    scenesnap::dirty(useRegion ? reg : nullptr);
 }
 
 void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
@@ -1169,7 +1131,7 @@ static void drawRingStripsRender(ID3D11RenderTargetView* rtv, int waveCount,
     ID3D11Buffer* vsCbs[2] = { s_cbWaveBatch, s_cb };   // VS b1=batch(投影flag), b2=CBRender(投影链)
     g_dx11.context->VSSetConstantBuffers(1, 2, vsCbs);
     g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);  // PS b0 = CBRender
-    ID3D11ShaderResourceView* srvs[4] = { s_sceneSrv, s_heightSrv[s_read], maskSrv, s_windSrv };
+    ID3D11ShaderResourceView* srvs[4] = { scenesnap::srv(), s_heightSrv[s_read], maskSrv, s_windSrv };
     g_dx11.context->PSSetShaderResources(0, 4, srvs);
     g_dx11.context->Draw(100 * waveCount, 0);
     ID3D11ShaderResourceView* nullSrv[4] = {};
@@ -1695,10 +1657,19 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         }
     } else {
         drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
-                   s_sceneSrv, s_heightSrv[s_read],
+                   scenesnap::srv(), s_heightSrv[s_read],
                    maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
                    s_windSrv,
                    &cb, sizeof(cb), nullptr, scissor);
+    }
+    // (#2563) 扭曲输出写主 RT (不透明替换) → 共享快照失效同步: 有 scissor
+    // (analytic ringBox) 按区域, 否则全屏 quad (PS mask 门控但写域=全屏)
+    if (scissor) {
+        const int dbox[4] = { (int)scissor->left, (int)scissor->top,
+                              (int)scissor->right, (int)scissor->bottom };
+        scenesnap::dirty(dbox);
+    } else {
+        scenesnap::dirtyAll();
     }
 
     // ── GL折射参数缓存 (main_dx11粒子帧经getWindParams拉取→GL) ──
@@ -2028,9 +1999,9 @@ void warmUpForFirstFrame() {
     int res = oceanResCap(pickRes(L, radiusPx, speedComp));
     ensureHeight((std::max)(64, res));
 
-    // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
+    // 全屏场景快照也要预先建好 (captureScene 首调同样会卡)
     if (g_dx11.width > 0 && g_dx11.height > 0)
-        ensureScene(g_dx11.width, g_dx11.height);
+        scenesnap::srv();   // (#2563) 共享快照预热 (幂等)
 
     // #2419 风微波烘焙纹理预建 (4MB 一次性, 防风起首帧建纹理卡顿)
     ensureWindTex();

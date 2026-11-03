@@ -17,6 +17,7 @@
 
 #include "dx11_ornament.h"
 #include "dx11_context.h"
+#include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
 #include "adaptive_quality.h"   // 特效级别=无 → 挂饰摆动全禁
 #include "curve.h"              // g_overlay, sampleClosedCurve, pointInPolygon
 #include "config.h"             // g_config.ornSway*(挂饰摆动倍率)
@@ -555,9 +556,7 @@ ID3D11RasterizerState* s_rs = nullptr;
 ID3D11DepthStencilState* s_dss = nullptr;
 ID3D11BlendState* s_bsOpaque = nullptr;
 
-ID3D11Texture2D* s_sceneTex = nullptr;
-ID3D11ShaderResourceView* s_sceneSrv = nullptr;
-int s_sceneW = 0, s_sceneH = 0;
+// (#2563) 场景快照私有 s_sceneTex 族已删 — 共享 scenesnap 服务 (captureScene 壳内 srv())
 
 
 bool s_inited = false;
@@ -777,51 +776,19 @@ void uploadOrnaments() {
     g_dx11.context->UpdateSubresource(s_ornBuf1, 0, nullptr, pad1.data(), 0, 0);
 }
 
-void destroyScene() {
-    SAFE_RELEASE(s_sceneSrv);
-    SAFE_RELEASE(s_sceneTex);
-    s_sceneW = s_sceneH = 0;
-}
 
-bool ensureScene(int w, int h) {
-    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
-    destroyScene();
-    s_sceneW = w;
-    s_sceneH = h;
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = (UINT)w;
-    td.Height = (UINT)h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
-    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
-    return s_sceneSrv != nullptr;
-}
-
+// (#2563) 私有 s_sceneTex 族与 ensureScene/destroyScene 已删 — 共享 scenesnap
+// 服务承载; captureScene 壳保留 (frame 入口快照, 内部 srv() 零拷贝/全屏重建)
 bool captureScene() {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
-    if (!ensureScene(w, h)) return false;
+    if (!g_dx11.device || !g_dx11.context) return false;
 
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-
-    if (g_dx11.sceneTex) {
-        // #9656: 离屏 sceneTex 直拷 (MSAA 已移除)
-        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
-    } else {
-        ID3D11Texture2D* backBuf = nullptr;
-        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-        if (!backBuf) return false;
-        g_dx11.context->CopyResource(s_sceneTex, backBuf);
-        backBuf->Release();
-    }
-    return true;
+    return scenesnap::srv() != nullptr;
 }
+
 
 int precompileShadersImpl() {
     // (#2424) 组内并行: 串行收集任务(getSourceCopy 锁内拷贝)→并行编译。
@@ -1197,18 +1164,21 @@ void frame(const Params& p) {
         ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
         g_dx11.context->PSSetSamplers(0, 2, samps);
 
+        ID3D11ShaderResourceView* sceneSrv = scenesnap::srv();   // (#2563) 共享快照
         ID3D11ShaderResourceView* srvs[5] = {
-            s_sceneSrv,
-            s_maskArrSRV ? s_maskArrSRV : s_sceneSrv,
-            s_ornSRV0 ? s_ornSRV0 : s_sceneSrv,
-            s_ornSRV1 ? s_ornSRV1 : s_sceneSrv,
-            s_segSRV ? s_segSRV : s_sceneSrv,   // t4=链段角度
+            sceneSrv,
+            s_maskArrSRV ? s_maskArrSRV : sceneSrv,
+            s_ornSRV0 ? s_ornSRV0 : sceneSrv,
+            s_ornSRV1 ? s_ornSRV1 : sceneSrv,
+            s_segSRV ? s_segSRV : sceneSrv,   // t4=链段角度
         };
         g_dx11.context->PSSetShaderResources(0, 5, srvs);
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
         const int nDraw = (int)((std::min))(s_detect.frames.size(),
                                             (size_t)kMaxOrnaments);
+        // (#2563) 写域累积: 每挂饰 viewport 并集 (帧末 dirty 共享快照用)
+        float dMnX = 1e30f, dMnY = 1e30f, dMxX = -1e30f, dMxY = -1e30f;
         for (int k = 0; k < nDraw; ++k) {
             const auto& f = s_detect.frames[(size_t)k];
             D3D11_VIEWPORT vpw = {};
@@ -1233,6 +1203,10 @@ void frame(const Params& p) {
             vpw.TopLeftY = floorf(mnY) - 2.0f;
             vpw.Width = ceilf(mxX - mnX) + 6.0f;
             vpw.Height = ceilf(mxY - mnY) + 6.0f;
+            dMnX = (std::min)(dMnX, vpw.TopLeftX);
+            dMnY = (std::min)(dMnY, vpw.TopLeftY);
+            dMxX = (std::max)(dMxX, vpw.TopLeftX + vpw.Width);
+            dMxY = (std::max)(dMxY, vpw.TopLeftY + vpw.Height);
             g_dx11.context->RSSetViewports(1, &vpw);
 
             // r6.y=本draw挂饰层号(Map前!)
@@ -1254,6 +1228,15 @@ void frame(const Params& p) {
 
         ID3D11ShaderResourceView* nullSrv[5] = {};
         g_dx11.context->PSSetShaderResources(0, 5, nullSrv);
+        // (#2563) 挂饰绘制写主 RT (各 viewport 并集) → 共享快照增量同步;
+        // 无挂饰(nDraw=0)=未写主 RT, dirty 无操作跳过
+        if (nDraw > 0 && dMxX > dMnX && dMxY > dMnY) {
+            const int dbox[4] = { (std::max)(0, (int)floorf(dMnX)),
+                                  (std::max)(0, (int)floorf(dMnY)),
+                                  (std::min)(g_dx11.width, (int)ceilf(dMxX)),
+                                  (std::min)(g_dx11.height, (int)ceilf(dMxY)) };
+            scenesnap::dirty(dbox);
+        }
 
     }
     // 恢复渲染目标状态
@@ -1267,7 +1250,6 @@ void frame(const Params& p) {
 
 void shutdown() {
     releaseShaders();
-    destroyScene();
     SAFE_RELEASE(s_maskArrSRV);
     SAFE_RELEASE(s_maskArr);
     s_maskArrLayers = 0;

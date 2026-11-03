@@ -12,6 +12,7 @@
 #include "cache_paths.h"
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
 #include "gpu_profiler.h"    // GPU timestamp query pass级剖析
+#include "scene_snapshot.h"  // (#2563) 共享场景快照 — 帧边界失效标记
 #include "warp_boot.h"       // (#2345) WARP首图先行呈现接管/拆卸
 #include <cstdio>
 #include <cmath>     // llround (#2354 拖动冻结平移位移换算)
@@ -1763,6 +1764,7 @@ void dx11Shutdown() {
     dx11FsOverlayRelease(); // overlay交换链先于设备释放
     dx11HoldFrameInvalidate();
     releaseFlipPipeline();  // 翻转FB管线
+    scenesnap::release();   // (#2563) 共享场景快照先于 device 释放
     SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
     SAFE_RELEASE(g_dx11.sceneTex);
@@ -1948,6 +1950,8 @@ static ID3D11RenderTargetView* dx11FrameRTV() {
 void dx11BeginFrame() {
     // 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();
+    // #2563: 帧边界 — 基底重绘必然使共享场景快照全量过期
+    scenesnap::dirtyAll();
     // #9656: MSAA 已移除 — 统一离屏 sceneTex 渲染 (合成直拷至 Present)
     // (#2316) 直渲后备缓冲快速路径: 特效全禁+无upscaler时本帧跳过
     // sceneTex 中转 (composite 的全屏 CopyResource 免除)

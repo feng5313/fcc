@@ -17,6 +17,7 @@
 
 #include "dx11_sway.h"
 #include "dx11_context.h"
+#include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
 #include "adaptive_quality.h"   // 特效级别=无 → 摆动全禁
 #include "fx_curve_mask.h"
 #include "curve.h"              // hasWindSwayCurves, g_overlay
@@ -228,9 +229,7 @@ ID3D11BlendState* s_bsOpaque = nullptr;
 bool s_inited = false;
 int s_shaderGen = -1;   // 绑定 shaderMgr::version() 热重载代数
 
-ID3D11Texture2D* s_sceneTex = nullptr;
-ID3D11ShaderResourceView* s_sceneSrv = nullptr;
-int s_sceneW = 0, s_sceneH = 0;
+// (#2563) 场景快照私有 s_sceneTex 族已删 — 共享 scenesnap 服务 (captureScene 壳内 srvRegion)
 
 // 高度场纹理 (R=forest G=grass 高度; B=forest A=grass 列底距)
 ID3D11Texture2D* s_heightTex = nullptr;
@@ -806,77 +805,37 @@ void uploadHeightField() {
     s_heightUploaded = true;
 }
 
-void destroyScene() {
-    SAFE_RELEASE(s_sceneSrv);
-    SAFE_RELEASE(s_sceneTex);
-    s_sceneW = s_sceneH = 0;
-}
 
-bool ensureScene(int w, int h) {
-    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
-    destroyScene();
-    s_sceneW = w;
-    s_sceneH = h;
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = (UINT)w;
-    td.Height = (UINT)h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
-    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
-    return s_sceneSrv != nullptr;
-}
-
+// (#2563) 私有 s_sceneTex 族与 ensureScene/destroyScene 已删 — 共享 scenesnap
+// 服务承载。captureScene 壳保留 (doCopy 双矩形调用链不变), 内部统一走区域
+// 拷贝 (原 sceneTex 路径全量拷贝是 #9656 保守遗留: ResolveSubresource 的
+// MSAA 限制已不存在, CopySubresourceRegion 区域拷贝对离屏 sceneTex 同样
+// 合法 — ripples 已先行验证)。
 bool captureScene(int cpX, int cpY, int cpW, int cpH) {
     int w = g_dx11.width, h = g_dx11.height;
     if (w < 1 || h < 1) return false;
-    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return false;  // 防御: 设备移除/未就绪
-    if (!ensureScene(w, h)) return false;
+    if (!g_dx11.device || !g_dx11.context) return false;   // 防御: 设备移除/未就绪
 
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    if (g_dx11.sceneTex) {
-        // #9656: 离屏 sceneTex 拷贝 (MSAA 已移除)。
-        // ResolveSubresource 不支持子区域 → 保持全量 (区域拷贝走 backbuffer
-        // 回退路径; sceneTex 常态路径全量拷贝开销可接受)
-        g_dx11.context->CopyResource(s_sceneTex, g_dx11.sceneTex);
+    // 区域拷贝: 只刷新 sway 绘制区(scissor)∪位移采样源(cap 余量) —
+    //   PS 对该区域外不写不读(plain/bg 采样均 ⊆ copyRect), 区域外保持
+    //   上一帧内容不被消费 → 后处理语义与全屏 CopyResource 等价
+    //   FCC_SWAY_FULLCOPY=1: 诊断开关, 强制全量拷贝 (对比区域拷贝开销)
+    static bool fullCopy = []() {
+        char b[8] = {};
+        return GetEnvironmentVariableA("FCC_SWAY_FULLCOPY", b,
+                                       sizeof(b)) && b[0] == '1';
+    }();
+    ID3D11ShaderResourceView* srv = nullptr;
+    if (fullCopy || (cpW == w && cpH == h)) {
+        srv = scenesnap::srv();          // 全屏快照 (SYNCED 复用/STALE 重建)
     } else {
-        ID3D11Texture2D* backBuf = nullptr;
-        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-        if (!backBuf) return false;
-        // 区域拷贝: 只刷新 sway 绘制区(scissor)∪位移采样源(cap 余量) —
-        //   PS 对该区域外不写不读(plain/bg 采样均 ⊆ copyRect), 区域外保持
-        //   上一帧内容不被消费 → 后处理语义与全屏 CopyResource 等价
-        //   FCC_SWAY_FULLCOPY=1: 诊断开关, 强制全量拷贝 (对比区域拷贝开销)
-        {
-            static bool fullCopy = []() {
-                char b[8] = {};
-                return GetEnvironmentVariableA("FCC_SWAY_FULLCOPY", b,
-                                               sizeof(b)) && b[0] == '1';
-            }();
-            D3D11_BOX box;
-            box.left = (UINT)cpX;
-            box.top = (UINT)cpY;
-            box.right = (UINT)(cpX + cpW);
-            box.bottom = (UINT)(cpY + cpH);
-            box.front = 0;
-            box.back = 1;
-            if (fullCopy || (cpW == w && cpH == h)) {
-                g_dx11.context->CopyResource(s_sceneTex, backBuf);
-            } else {
-                g_dx11.context->CopySubresourceRegion(s_sceneTex, 0, (UINT)cpX,
-                                                      (UINT)cpY, 0, backBuf, 0,
-                                                      &box);
-            }
-        }
-        backBuf->Release();
+        const int box[4] = { cpX, cpY, cpX + cpW, cpY + cpH };
+        srv = scenesnap::srvRegion(box); // 无条件区域拷贝 (区域外不消费)
     }
-    return true;
+    return srv != nullptr;
 }
 
 int precompileShadersImpl() {
@@ -1532,7 +1491,7 @@ void frame(const Params& p) {
         // v12: t0 scene, t1 forestMask, t2 grassMask, t3 entA, t4 lines,
         //      t5 height, t6 entB, t7 grid, t8 idx, t9 oscRd
         ID3D11ShaderResourceView* srvs[10] = {
-            s_sceneSrv,
+            scenesnap::srv(),
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
             s_unitSRV,          // t3 实体A表
@@ -1571,6 +1530,14 @@ void frame(const Params& p) {
 
         ID3D11ShaderResourceView* nullSrv[10] = {};
         g_dx11.context->PSSetShaderResources(0, 10, nullSrv);
+        // (#2563) sway 写主 RT (scRect=槽并集 scissor 域; 兜底分支=全屏) →
+        // 共享快照按同区域增量同步, 后续消费者零拷贝
+        {
+            const int dbox[4] = { (int)scRect.left, (int)scRect.top,
+                                  (int)scRect.right, (int)scRect.bottom };
+            scenesnap::dirty((scRect.right > scRect.left &&
+                              scRect.bottom > scRect.top) ? dbox : nullptr);
+        }
     }
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
     probeFrameEnd();
@@ -1590,7 +1557,6 @@ void frame(const Params& p) {
 void shutdown() {
     probeShutdown();
     releaseShaders();
-    destroyScene();
     releaseSolver();        // 树+草共用弹簧积分器
     SAFE_RELEASE(s_lineSRV);
     SAFE_RELEASE(s_lineBuf);

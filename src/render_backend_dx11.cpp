@@ -7,6 +7,7 @@
 #ifdef FCC_USE_DX11
 
 #include "dx11_context.h"
+#include "scene_snapshot.h" // (#2563) 主RT矩形合成→共享快照区域失效
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "main_dispatch.h"   // #2228 fcc::mainThreadPost (bg编译→主线程换装)
@@ -2717,6 +2718,10 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     drawTexturedRectMaskedInternal(rtv, g_dx11.width, g_dx11.height, texId, x, y,
                                    w, h, alphaBlend, flipY, maskSrv, imageMap8);
+    // (#2563) 主 RT 矩形合成(粒子 overlay 等) — 目标区域写入共享场景快照须
+    // 失效同步, 否则后续消费者(rip/ocean/resolveLight)读到旧内容
+    const int snapBox[4] = { x, y, x + w, y + h };
+    scenesnap::dirty(snapBox);
 }
 
 // 在FS overlay交换链RTV上绘制 (dx11_context.cpp dx11FsOverlayPresent调用)

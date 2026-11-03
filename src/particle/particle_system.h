@@ -1598,11 +1598,9 @@ private:
         ID3D11Buffer* cbLight = nullptr;  // LightResolveParams(b1)
         int lightW = 0, lightH = 0;
         bool lightBroken = false;  // 构建失败→本次运行禁用
-        // #2420 ping-pong: resolve前CopyResource场景→快照, PS采样直写场景RT
-        // (旧乘法blend src≤1上限×2照不亮夜景+comp饱和灭光色 — absolute根治)
-        ID3D11Texture2D* lightSceneTex = nullptr;  // 场景快照(同sceneTex desc)
-        ID3D11ShaderResourceView* lightSceneSrv = nullptr;
-        int lightSceneW = 0, lightSceneH = 0;
+        // #2420 absolute直写: PS采样快照直写场景RT (旧乘法blend src≤1上限
+        // ×2照不亮夜景+comp饱和灭光色 — absolute根治)
+        // (#2563) 私有 lightSceneTex 快照族已删 — 共享 scenesnap 服务 /*[S1#2563]*/
         void ensureLightRT(int w, int h);  // 幂等; render()消费
         void releaseLightRT();
 

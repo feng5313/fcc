@@ -32,6 +32,7 @@
 #include "shader_manager.h"      // shaderMgr::getSourceCopy(rel,"particles",out)
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
+#include "../scene_snapshot.h"   // (#2563) lightScene 快照改共享场景快照服务 /*[S1#2563]*/
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
 
@@ -2367,14 +2368,11 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
 // 流光点光能量RT(#2416两遍法deferred) — RT族与ssRT同模式(无深度面);
 // lightPS=文件编译(gen预热磁盘HIT后主线程Create合法, #2228闸门语义)
 // ============================================================================
-void ParticleSystem::GPUResources::releaseLightRT() {
+void ParticleSystem::GPUResources::releaseLightRT() {  /*[S1#2563]*/
     SAFE_RELEASE(lightSrv); SAFE_RELEASE(lightRtv); SAFE_RELEASE(lightTex);
     lightW = lightH = 0;
     lightBroken = false;   // 对象已释放, 重试有意义(releaseRenderState设备重建路径)
-    // #2420 ping-pong场景快照族(与能量RT族同生命周期; resolve内按sceneTex
-    // desc惰性重建, 此处统一回收)
-    SAFE_RELEASE(lightSceneSrv); SAFE_RELEASE(lightSceneTex);
-    lightSceneW = lightSceneH = 0;
+    // (#2563) lightSceneTex 快照族已删 — 共享 scenesnap (dx11Shutdown 统一释放)
 }
 
 void ParticleSystem::GPUResources::ensureLightRT(int w, int h) {
@@ -2445,44 +2443,16 @@ void ParticleSystem::resolveLightToSceneDX() {
         if (dstDsv) dstDsv->Release();
         return;
     }
-    // ping-pong快照RT: 与场景RT同尺寸/格式(CopyResource要求), 只需SRV;
-    // 尺寸或格式变化(窗口resize/模式切换)时重建
-    if (!gpu_->lightSceneTex || !gpu_->lightSceneSrv ||
-        gpu_->lightSceneW != (int)sd.Width ||
-        gpu_->lightSceneH != (int)sd.Height) {
-        SAFE_RELEASE(gpu_->lightSceneSrv);
-        SAFE_RELEASE(gpu_->lightSceneTex);
-        D3D11_TEXTURE2D_DESC ts = sd;
-        ts.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        ts.CPUAccessFlags = 0;
-        ts.MiscFlags = 0;
-        if (FAILED(g_dx11.device->CreateTexture2D(&ts, nullptr,
-                                                  &gpu_->lightSceneTex)) ||
-            !gpu_->lightSceneTex) {
-            gpu_->lightSceneW = gpu_->lightSceneH = 0;
-            sceneTex->Release();
-            dstRtv->Release();
-            if (dstDsv) dstDsv->Release();
-            return;
-        }
-        D3D11_SHADER_RESOURCE_VIEW_DESC ss = {};
-        ss.Format = sd.Format;
-        ss.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        ss.Texture2D.MipLevels = 1;
-        if (FAILED(g_dx11.device->CreateShaderResourceView(
-                gpu_->lightSceneTex, &ss, &gpu_->lightSceneSrv)) ||
-            !gpu_->lightSceneSrv) {
-            SAFE_RELEASE(gpu_->lightSceneTex);
-            gpu_->lightSceneW = gpu_->lightSceneH = 0;
-            sceneTex->Release();
-            dstRtv->Release();
-            if (dstDsv) dstDsv->Release();
-            return;
-        }
-        gpu_->lightSceneW = (int)sd.Width;
-        gpu_->lightSceneH = (int)sd.Height;
+    // (#2563) 私有 lightSceneTex 快照族已删 — 共享 scenesnap 服务:  /*[S1#2563]*/
+    // srv() 取当帧场景内容 (前序粒子 overlay 已按区域 dirty 同步,
+    // SYNCED 时零拷贝; STALE 时全屏重建, 内容等价原 CopyResource)
+    ID3D11ShaderResourceView* lightSceneSrv = scenesnap::srv();
+    if (!lightSceneSrv) {
+        sceneTex->Release();
+        dstRtv->Release();
+        if (dstDsv) dstDsv->Release();
+        return;
     }
-    ctx->CopyResource(gpu_->lightSceneTex, sceneTex);   // 当帧场景快照
     sceneTex->Release();
     // 保存管线状态
     ID3D11VertexShader* pvVS = nullptr;
@@ -2525,7 +2495,7 @@ void ParticleSystem::resolveLightToSceneDX() {
     ctx->PSSetShader(gpu_->lightPS, nullptr, 0);
     ctx->PSSetConstantBuffers(1, 1, &gpu_->cbLight);
     // t0=能量RT(分布+光色) t1=场景快照(PS直读恢复+染色absolute写出)
-    ID3D11ShaderResourceView* lSrvs[2] = {gpu_->lightSrv, gpu_->lightSceneSrv};
+    ID3D11ShaderResourceView* lSrvs[2] = {gpu_->lightSrv, lightSceneSrv};  /*[S1#2563]*/
     ctx->PSSetShaderResources(0, 2, lSrvs);
     ctx->IASetInputLayout(nullptr);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2548,6 +2518,10 @@ void ParticleSystem::resolveLightToSceneDX() {
     if (pvPS) { ctx->PSSetShader(pvPS, nullptr, 0); pvPS->Release(); }
     dstRtv->Release();
     if (dstDsv) dstDsv->Release();
+    // (#2563) resolve 光照直写主 RT (光斑域 absolute 重写, 域外 discard) —  /*[S1#2563]*/
+    // 写域无精确 CPU 侧跟踪, 保守全屏失效 (后续 ocean/快照消费者 srv() 全屏
+    // 重建, 成本与原私有快照 CopyResource 相当)
+    scenesnap::dirtyAll();
 }
 
 
