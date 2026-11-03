@@ -329,6 +329,24 @@ static bool ulwPresent(HWND hwnd) {
         w = s.fitW;
         h = s.fitH;
     }
+    // (#风主令#12028) UPLW实战几何: 窗口=主屏物理像素(0,0), DIB=物理尺寸,
+    // 缓冲(DIP合成)尺寸≠窗口时StretchDIBits(HALFTONE)入DIB — 与主链UPLW
+    // 首帧ULW(pSize=物理全屏)终态一致; 原传fit DIP数字=175% DPI下窗口被
+    // 缩回小窗跑左上=未居中。仅ulwMode执行, DComp路径几何不动。
+    if (s.ulwMode) {
+        HMONITOR hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {}; mi.cbSize = sizeof(mi);
+        if (hm && GetMonitorInfo(hm, &mi) && mi.rcMonitor.right != mi.rcMonitor.left) {
+            RECT& mr = mi.rcMonitor;
+            SetWindowPos(hwnd, nullptr, (int)mr.left, (int)mr.top,
+                         (int)(mr.right - mr.left), (int)(mr.bottom - mr.top),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    RECT rc = {};
+    if (!GetWindowRect(hwnd, &rc)) return false;
+    const int dw = rc.right - rc.left, dh = rc.bottom - rc.top;
+    if (dw <= 0 || dh <= 0) return false;
     HDC hdcScreen = GetDC(nullptr);   // 主链同款: ULW的DIB基于屏幕DC创建
     if (!hdcScreen) return false;
     HDC hdcMem = CreateCompatibleDC(hdcScreen);
@@ -336,8 +354,8 @@ static bool ulwPresent(HWND hwnd) {
     if (hdcMem) {
         BITMAPINFO bi = {};           // 主链同款BI_RGB 32bpp top-down(标准BGRA掩码)
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = w;
-        bi.bmiHeader.biHeight = -h;   // top-down
+        bi.bmiHeader.biWidth = dw;
+        bi.bmiHeader.biHeight = -dh;  // top-down
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
@@ -345,16 +363,25 @@ static bool ulwPresent(HWND hwnd) {
         HBITMAP dib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS,
                                        &bits, nullptr, 0);
         if (dib && bits) {
-            const size_t rowB = (size_t)w * 4;
-            for (int y = 0; y < h; y++)
-                memcpy((uint8_t*)bits + (size_t)y * rowB,
-                       px.data() + (size_t)y * rowB, rowB);
             HGDIOBJ old = SelectObject(hdcMem, dib);
+            if (dw != w || dh != h) {
+                SetStretchBltMode(hdcMem, HALFTONE);   // 重采样(175% DPI主路径)
+                BITMAPINFO src = bi;
+                src.bmiHeader.biWidth = w;
+                src.bmiHeader.biHeight = -h;
+                StretchDIBits(hdcMem, 0, 0, dw, dh, 0, 0, w, h,
+                              px.data(), &src, DIB_RGB_COLORS, SRCCOPY);
+            } else {
+                const size_t rowB = (size_t)w * 4;     // 同尺寸逐行直拷
+                for (int y = 0; y < h; y++)
+                    memcpy((uint8_t*)bits + (size_t)y * rowB,
+                           px.data() + (size_t)y * rowB, rowB);
+            }
             POINT ptSrc = {0, 0};
-            SIZE  siz = {w, h};
+            POINT ptDst = {rc.left, rc.top};   // 窗口当前物理位置(防ULW挪窗口)
+            SIZE siz = {dw, dh};               // pSize=窗口当前物理尺寸(DIB=1:1)
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            // 主链实战形态: hdcDest/pptDst/pSize全NULL或同款(不改窗口位置)
-            ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &siz, hdcMem,
+            ok = UpdateLayeredWindow(hwnd, nullptr, &ptDst, &siz, hdcMem,
                                      &ptSrc, 0, &bf, ULW_ALPHA);
             if (!ok)
                 dbgPrint("[warpboot] ULW失败: err=%lu (%dx%d hwnd=%p)\n",
@@ -666,8 +693,10 @@ bootRgn:
     // 窗口整窗不透明命中(SLWA 255), 点击图片外桌面区域全被拦截=桌面形同
     // 卡死; Rgn=图片+阴影边距与最终updateWindowHitRegion形态一致(NV接管
     // 后被其正常替换), 期间鼠标穿透/命中行为正确可交互。
-    // (#2560) UPLW/DComp 两路径共用(UPLW: LAYERED窗口Rgn裁剪叠加alpha)。
-    {
+    // (#2560) UPLW(DIntel)/DComp(NV)两路径分流(#2557同款教训): UPLW机
+    // SetWindowRgn会永久冻结(主链UPLW设计=纯逐像素alpha命中, 接管后不再
+    // 重申Rgn) → 先行期不做启动Rgn, ULW alpha自带穿透/命中与最终态一致。
+    if (!s.ulwMode) {
         // firstFit几何同款重算(compositeFirstFit的矩形) + sidecar旋转AABB
         // (#2557) 旋转≠0时Rgn=旋转外接矩形(与updateWindowHitRegion的
         // bbHalf公式同款), 否则90°竖图被未旋转横矩形裁掉
@@ -781,6 +810,7 @@ void pumpDelayedPresent() {
 // 区域被裁=残图), 侧线程调SetWindowRgn(DWM同步~70ms不卡泵); NV接管后主链
 // updateWindowHitRegion按注入几何恢复精确Rgn。
 static void expandRgnFullscreenOnce() {
+    if (s.ulwMode) return;   // (#2560/#2557) UPLW机不做Rgn操作(永久冻结; 最终态=alpha命中)
     if (s.rgnFull || !s.hwnd) return;
     s.rgnFull = true;
     HWND hwnd = s.hwnd;
