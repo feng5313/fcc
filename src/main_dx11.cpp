@@ -6107,6 +6107,12 @@ int main(int argc, char** argv) {
                             : -1);
                 }
             }
+            // (#2560) display-gate 三分支本帧画面有效性 → UPLW 上屏门:
+            // 图片渲染/隐藏模式清屏/hold铺底=有效; 未就绪且无hold的透明底
+            // =无效(禁止上屏, 否则覆盖先行图=WARP→DX切换闪烁)。
+            // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
+            // 不写 → 保持上帧值。
+            static bool s_gateContentValid = false;
             if (doRender && contentReady && !g_viewer.imageHidden && !uplwDragFreeze) {
 #ifdef _WIN32
                 if (desktopWallpaperIsActive())
@@ -6115,23 +6121,30 @@ int main(int argc, char** argv) {
 #endif
                     dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
                 renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+                s_gateContentValid = true;
             } else if (g_viewer.imageHidden && !uplwDragFreeze) {
                 // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
                 // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
                 // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
                 dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+                s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
             } else if (!uplwDragFreeze) {
                 // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
                 // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
                 if (dx11HoldFrameValid()) {
                     dx11HoldFrameBlit();
+                    s_gateContentValid = true;   // hold=上一有效画面
                 } else {
 #ifdef _WIN32
-                    if (desktopWallpaperIsActive())
+                    if (desktopWallpaperIsActive()) {
                         dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
-                    else
+                        s_gateContentValid = true;   // 壁纸黑底=有效满屏
+                    } else
 #endif
+                    {
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+                        s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
+                    }
                 }
                 static int s_holdGateLog = 0;
                 if (s_holdGateLog < 6) {
@@ -6144,6 +6157,9 @@ int main(int argc, char** argv) {
                     s_holdGateLog++;
                 }
             }
+            // (#2560) 每帧(非freeze)同步给 UPLW 上屏门 — textureId 只证明图已
+            // 加载, 本标志证明"本帧画了有效画面"(闪烁根修权威信号)
+            if (!uplwDragFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
             if (doRender) gpuprof::mark("img3d");
 
             // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主

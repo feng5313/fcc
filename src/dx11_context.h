@@ -134,6 +134,12 @@ bool dx11UplwFreezeSourceValid();
 /// DX 帧从未上屏 = 图片消失。DComp 路径 present 即真实呈现, 不受此约束。
 bool dx11UplwContentShown();
 
+/// (#2560) 本帧渲染内容有效性 — main_dx11 display-gate 渲染段每帧写入:
+/// true=本帧含有效画面(图片渲染/hold铺底/隐藏模式透明清屏), false=未就绪
+/// 透明帧(纹理已就绪但布料 mesh 未建且无 hold 帧)。false 帧 UPLW 禁止上屏
+/// (覆盖先行图=WARP→DX切换闪烁)。textureId 只证明图已加载不证明本帧画了图。
+void dx11UplwSetFrameContentValid(bool v);
+
 /// (#2545) DirectComposition 不可用判定（进程内粘滞缓存，窗口创建前可用）。
 /// wine：dcomp.dll 为纯 stub（DCompositionCreateDevice* 恒 E_NOTIMPL，
 /// wine-11 源码实证）→ 主呈现与 FS overlay 均不创建 DComp 对象/合成交换链。

@@ -2736,6 +2736,16 @@ static bool s_uplwContentShown = false;
 bool dx11UplwFreezeSourceValid() { return s_uplwHasFrame; }
 bool dx11UplwContentShown() { return s_uplwContentShown; }
 
+// (#2560) 本帧渲染内容有效性 — main_dx11 display-gate 渲染段每帧经
+// dx11UplwSetFrameContentValid 写入: true=本帧含有效画面(图片渲染分支/
+// hold铺底/图片隐藏模式透明清屏), false=未就绪透明帧。接管初期纹理已就绪
+// 但布料 mesh 未建(contentReady=false 且尚无 hold 帧)的透明帧若被 ULW
+// 上屏 = 物理覆盖先行图 1-2 帧再被含图帧恢复 = WARP→DX 切换闪烁(风主
+// 22:49 t.jpg 会话日志实证: 纹理就绪 08.378 → 布料就绪 08.407 透明窗口)。
+// textureId 只证明"图已加载", 不证明"本帧画了图" — 本标志是权威。
+static bool s_frameContentValid = false;
+void dx11UplwSetFrameContentValid(bool v) { s_frameContentValid = v; }
+
 // ============================================================================
 // (#2354/#11089) 交互拖动期呈现队列收缩 — DComp flip 队列(latency=2 + DWM
 // 合成)使显示端恒吃 2-3 帧前旧图: 位置每帧都及时传到 GPU(拖动=每渲染帧
@@ -2998,11 +3008,14 @@ void dx11Present(int syncInterval) {
                 // DRAWING、query永不done — 乒乓/查询路线全死刑, maptest实锤;
                 // 同步Map静止负载≈24ms, 动画档限频33ms下可承载30fps特效档)
                 bool fresh = dx11ReadbackFresh(s_uplwBuf, w, h);
-                // (#2560) 无图帧不上屏 — 接管初期(textureId 未上传)与换图
-                // 间隙的回读帧上屏=透明/空白帧物理覆盖先行图(消失路径之一);
-                // 也不得置冻结源有效(无图帧冻结源 → 平移帧全透明, 见冻结
-                // 分支注释)。语义=屏幕保持现状(先行图/上一屏), 非弃帧非欠屏。
-                const bool noImgFrame = fresh && g_viewer.textureId == 0;
+                // (#2560) 无效画面帧不上屏 — ①textureId==0(接管初期/换图
+                // 间隙); ②本帧渲染内容无效(s_frameContentValid=false: 纹理
+                // 已就绪但布料 mesh 未建且无 hold 帧的透明底帧, 接管初期
+                // 29ms 级窗口, r10 只查 textureId 拦不住 → 透明帧覆盖先行图
+                // = WARP→DX 切换闪烁)。也不得置冻结源有效。语义=屏幕保持
+                // 现状(先行图/上一屏), 非弃帧非欠屏。
+                const bool noImgFrame =
+                    fresh && (g_viewer.textureId == 0 || !s_frameContentValid);
                 if (noImgFrame) fresh = false;
                 if (fresh) s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
