@@ -1540,6 +1540,26 @@ static bool isWarpStaticImagePath(const char* utf8Path) {
 static HANDLE g_bootWarmupGate = nullptr;
 static bool g_bootWarmupAllow = false;
 
+
+
+// (#2560) WARP先行图尺寸**唯一来源** = 主链 fbW/fbH (GetSystemMetrics, 但那时
+// enableDpiAwareness 已执行 → 物理像素)。本 kick 早于 awareness 切换, 此处
+// GetSystemMetrics 返回 DPI 虚拟化值(xin 175%: DIP 2194x1234 vs 主链物理
+// 3840x2160) — 两套尺寸语义打架正是先行图偏大/未居中/ULW只取左上的根因。
+// EnumDisplaySettingsExW 不受 virtualization 影响, 恒真实面板分辨率 = 与主链一致。
+static void bootPrimaryPhysSize(int* outW, int* outH) {
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsExW(nullptr, ENUM_CURRENT_SETTINGS, &dm, 0) &&
+        dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) {
+        w = (int)dm.dmPelsWidth;
+        h = (int)dm.dmPelsHeight;
+    }
+    *outW = w;
+    *outH = h;
+}
+
 int main(int argc, char** argv) {
     // #2523: AppX(MSIX)/COM 激活的进程命令行被系统注入 "-ServerName:
     // App.AppX...mca" 宿主参数(非用户意图) — 最早期从 argv 剥离, 否则
@@ -1653,7 +1673,8 @@ int main(int argc, char** argv) {
             if (devMode && !strcmp(devMode, "sync")) {
                 dx11CreateDeviceSync();  // 诊断逃生门: 旧行为
             } else if (warpImg) {
-                int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+                int sw, sh;                    // (#2560) 与主链fbW/fbH同源(物理分辨率)
+                bootPrimaryPhysSize(&sw, &sh);
                 warpboot::prepareAsyncKick(warpImg, sw, sh, sw, sh);
             } else if (argc == 1 && !vmMachine && !selfinst::isInstallerMode()) {
                 // (#2560任务2) 无参双击启动出厂图 WARP 先行 — 显示内容=
@@ -1671,10 +1692,10 @@ int main(int argc, char** argv) {
                 std::error_code fpEc;
                 bool fpOk = !fp.empty() && fs::exists(utf8ToPath(fp), fpEc);
                 if (fpOk) {
-                    int sw = GetSystemMetrics(SM_CXSCREEN);
-                    int sh = GetSystemMetrics(SM_CYSCREEN);
+                    int sw, sh;                // (#2560) 与主链fbW/fbH同源(物理分辨率)
+                    bootPrimaryPhysSize(&sw, &sh);
                     dbgPrint("[fcc] #2560 无参启动出厂图WARP先行: %s\n", fp.c_str());
-                    warpboot::prepareAsyncKick(fp.c_str(), sw, sh, sw, sh);
+                    warpboot::prepareAsyncKick(fp.c_str(), sw, sh, sw, sh, true);
                 } else {
                     dx11CreateDeviceAsync();  // 出厂图不可得: 原无图路径
                 }
@@ -4833,6 +4854,13 @@ int main(int argc, char** argv) {
                 handleScreenshotHotkey(msg.wParam, msg.lParam);
                 continue;
             }
+            // (#2560) WARP先行图持有期(接管前) — 主循环泵也须把鼠标/键盘喂给
+            // warpboot轻量交互: #2345该设施只挂在dx11WaitDevice泵上, 设备就绪后
+            // 那个泵就退出了, 而先行图此时仍在屏上(xin实测先行~0.5s上屏, 主循环
+            // 起来时无接管), 期间拖动/滚轮/按键全丢=风主反馈"完全无效"。
+            // 返回true=已消费不再dispatch(防ImGui/键位二次处理跳变)。
+            if (warpboot::holdsPresentation() && warpboot::pumpMessage(&msg))
+                continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) {

@@ -1447,13 +1447,18 @@ bool ensureFastUplwDC(int w, int h) {
 static unsigned s_uplwFails = 0;
 unsigned platformUplwFailCount() { return s_uplwFails; }
 
-void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
-    if (!g_hwnd || !IsWindow(g_hwnd)) {
+// (#2560) UPLW 上屏唯一实现 — hwnd/像素缓冲/尺寸参数化, 主链 presentFastUplw
+// (g_hwnd + g_dx11.width/height) 与 warp_boot 先行期共用本函数同一 DIB/DC 缓存
+// 与同一条 ULW 调用。此前 warp_boot 另写一套(自建DIB+自算监视器物理尺寸+CPU
+// 双线性), 尺寸语义与主链权威(窗口/DIB = SM_CXSCREEN DIP)打架: ULW把窗口重设
+// 成物理尺寸=图被额外放大1.75倍(偏大)+居中错位+逐像素alpha命中错位(鼠标失效)。
+// bgra=行主序 top-down 预乘BGRA, 必须与 w×h 紧凑行一致(逐行直拷, 不做缩放)。
+void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h) {
+    if (!hwnd || !IsWindow(hwnd)) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
             dbgPrint("[UPLW] 失败(hwnd无效) 累计%u\n", s_uplwFails);
         return;
     }
-    int w = g_dx11.width, h = g_dx11.height;
     if (w <= 0 || h <= 0 || !bgra) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
             dbgPrint("[UPLW] 失败(尺寸/bgra无效 %dx%d) 累计%u\n", w, h, s_uplwFails);
@@ -1471,7 +1476,7 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
     POINT ptSrc = { 0, 0 };
     SIZE sizeWnd = { w, h };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    if (UpdateLayeredWindow(g_hwnd, nullptr, nullptr, &sizeWnd,
+    if (UpdateLayeredWindow(hwnd, nullptr, nullptr, &sizeWnd,
                             g_uplwDC, &ptSrc, 0, &blend, ULW_ALPHA)) {
         // (#2220) 首帧内容就绪 → 显示窗口(fast 模式延迟显示, 见 main_dx11
         // createLayeredWindow 后 deferShow): 窗口出现时已带完整内容,
@@ -1480,13 +1485,18 @@ void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
         static bool s_shownOnce = false;
         if (!s_shownOnce) {
             s_shownOnce = true;
-            ShowWindow(g_hwnd, SW_SHOWNORMAL);
+            ShowWindow(hwnd, SW_SHOWNORMAL);
         }
     } else {
         ++s_uplwFails;
         dbgPrint("UpdateLayeredWindow 失败: 错误 %lu (累计%u)\n",
                  GetLastError(), s_uplwFails);
     }
+}
+
+// 主链 UPLW 呈现入口(尺寸权威 = g_dx11.width/height) — 实现见 platformUplwPresent
+void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
+    platformUplwPresent(g_hwnd, bgra, g_dx11.width, g_dx11.height);
 }
 #endif
 

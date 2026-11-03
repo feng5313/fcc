@@ -22,8 +22,10 @@ namespace warpboot {
 /// 阶段1(后台): 解码+WARP设备/交换链+CPU合成; 完成后内部kick NV设备创建
 /// (dx11CreateDeviceAsync — WARP设备必须先建好, 见头注)。幂等(仅首次生效)。
 /// gen离线模式/无路径/嵌入模式由调用方把关不调用。
+/// (#2560) embedded=内嵌显示(无参启动出厂图), 几何按 g_config.embeddedDisplayWidth
+/// 缩放 — 必须与主链 viewer.calcBaseSize(firstFit) 同源, 否则先行图与接管帧跳变.
 void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
-                      int screenW, int screenH);
+                      int screenW, int screenH, bool embedded = false);
 
 /// 阶段2(主线程, 窗口创建后): WARP首图上屏(DComp)。
 /// 成功=true: 持有窗口DComp target供dx11Init接管。合成未就绪/失败=false。

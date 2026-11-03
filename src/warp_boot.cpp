@@ -27,6 +27,10 @@
 // UpdateLayeredWindow上屏(像素流), 主链UPLW首帧物理覆盖=无缝接管。
 extern bool dx11UplwActive();
 
+// platform_win32.cpp 提供(全局命名空间符号, #2560): UPLW上屏**唯一实现** —
+// 主链 presentFastUplw 与先行期共用同一 DIB/DC 缓存与同一条 ULW 调用。
+extern void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h);
+
 namespace warpboot {
 
 // dx11_context 提供(避免头依赖循环): 后台kick NV设备创建
@@ -90,6 +94,7 @@ struct State {
     void (*onNavCb)(void*, int) = nullptr;  // 换图动作回调(dir=±1)
     void*   keyNavCtx = nullptr;
     int     screenW = 0, screenH = 0;       // firstFit基准计算入参(switchImage重算用)
+    bool    embedded = false;               // (#2560) 无参启动=内嵌显示(主链calcBaseSize同款分支)
     // 像素代次: switchImage解码竞态防护(旧解码结果晚到直接丢弃)
     std::atomic<uint64_t> imgSeq{0};
     // 阶段1线程(写)/switchImage线程(写)/泵线程(读)对像素+基准几何的互斥。
@@ -105,9 +110,17 @@ typedef HRESULT(WINAPI* PFN_D3D11CreateDevice_)(void*, D3D_DRIVER_TYPE, HMODULE,
 typedef HRESULT(WINAPI* PFN_DCompositionCreateDevice_)(IDXGIDevice*, REFIID, void**);
 
 // firstFit(viewer.h calcBaseSize 首帧分支)同款几何:
-// 图片显示尺寸(物理px, 未旋转) — 原尺寸100%(可入屏)/全屏适应。
+// (#2560) 无参启动=embeddedDisplay 内嵌显示 → 按 g_config.embeddedDisplayWidth
+// 等比缩放(主链 calcBaseSize firstFit 第一分支, 原缺失致出厂图被铺满全屏=风主
+// 所见"偏大"); 其余场景: 原尺寸100%(可入屏)/全屏适应。
 static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
                                 float* outW, float* outH) {
+    if (s.embedded && g_config.embeddedDisplayWidth > 0) {   // 主链同款分支
+        float ratio = (float)g_config.embeddedDisplayWidth / natW;
+        *outW = (float)g_config.embeddedDisplayWidth;
+        *outH = (float)natH * ratio;
+        return;
+    }
     if (natW <= screenW && natH <= screenH) {   // 原始尺寸 100%
         *outW = (float)natW;
         *outH = (float)natH;
@@ -312,104 +325,19 @@ static void freeImgPixelsLocked() {
     s.imgPixels = nullptr;
 }
 
-// (#2560任务2) UpdateLayeredWindow 上屏先行合成图 — UPLW(Intel)路径。
-// ulwlPixels=预乘BGRA+alpha(与compositeFirstFit输出同格式), 窗口须已带
-// WS_EX_LAYERED(UPLW主链窗口即此形态)。成功=true。
-static bool ulwPresent(HWND hwnd) {
-    std::vector<uint8_t> px;
-    int w = 0, h = 0;
-    {
-        std::lock_guard<std::mutex> lk(s.pxMutex);
-        if (!s.ulwlValid || s.ulwlPixels.empty()) {
-            dbgPrint("[warpboot] ULW入口: 缓冲未就绪(valid=%d n=%zu)\n",
-                     (int)s.ulwlValid, s.ulwlPixels.size());
-            return false;
-        }
-        px = s.ulwlPixels;            // 一次拷贝(~11MB/4K fb, ~3ms; 先行期低频)
-        w = s.fitW;
-        h = s.fitH;
+// (#2560) UPLW 上屏 — 复用平台层唯一实现 platformUplwPresent(主链 presentFastUplw
+// 同款 DIB/DC 缓存与同一条 ULW 调用), **调用方持 pxMutex**。缓冲=fitW×fitH
+// 紧凑行预乘BGRA(与主链窗口/DIB 同源 SM_CXSCREEN DIP, 零缩放; r6自算监视器物理
+// 尺寸+CPU双线性=图被额外放大1.75倍的根因, 已撤销)。
+static bool ulwPresentLocked(HWND hwnd) {
+    if (!s.ulwlValid || s.ulwlPixels.empty()) {
+        dbgPrint("[warpboot] ULW入口: 缓冲未就绪(valid=%d n=%zu)\n",
+                 (int)s.ulwlValid, s.ulwlPixels.size());
+        return false;
     }
-    // (#2560#12028) DIB/pSize=窗口所在监视器**物理**尺寸 — 主链UPLW实战即
-    // pSize=物理全屏(175% DPI下≠DIP缓冲尺寸, 原传DIP=窗口被缩=未居中根因);
-    // ULW把窗口重设到该尺寸, pptDst=NULL不动位置(实战同款)。尺寸不等时
-    // CPU双线性(预乘BGRA保alpha, GDI拉伸丢alpha=半透明根因)。
-    int dw = w, dh = h;
-    HMONITOR hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi = {}; mi.cbSize = sizeof(mi);
-    if (hm && GetMonitorInfo(hm, &mi) &&
-        mi.rcMonitor.right > mi.rcMonitor.left) {
-        dw = mi.rcMonitor.right - mi.rcMonitor.left;
-        dh = mi.rcMonitor.bottom - mi.rcMonitor.top;
-    }
-    HDC hdcScreen = GetDC(nullptr);   // 主链同款: ULW的DIB基于屏幕DC创建
-    if (!hdcScreen) return false;
-    HDC hdcMem = CreateCompatibleDC(hdcScreen);
-    bool ok = false;
-    if (hdcMem) {
-        BITMAPINFO bi = {};           // 主链同款BI_RGB 32bpp top-down(标准BGRA掩码)
-        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = dw;
-        bi.bmiHeader.biHeight = -dh;  // top-down
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        void* bits = nullptr;
-        HBITMAP dib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS,
-                                       &bits, nullptr, 0);
-        if (dib && bits) {
-            // (#2560#12028) 尺寸不同(高DPI: 缓冲=DIP, pSize=物理全屏)→预乘BGRA
-            // CPU双线性(GDI StretchDIBits丢alpha=半透明根因); 同尺寸逐行直拷。
-            if (w != (int)bi.bmiHeader.biWidth || -h != bi.bmiHeader.biHeight) {
-                const int DW = bi.bmiHeader.biWidth, DH = -bi.bmiHeader.biHeight;
-                for (int y = 0; y < DH; y++) {
-                    float sy = (y + 0.5f) * h / DH - 0.5f;
-                    if (sy < 0) sy = 0; if (sy > (float)(h - 1)) sy = (float)(h - 1);
-                    int y0 = (int)sy; float fy = sy - y0; int y1 = y0 + 1 < h ? y0 + 1 : y0;
-                    for (int x = 0; x < DW; x++) {
-                        float sx = (x + 0.5f) * w / DW - 0.5f;
-                        if (sx < 0) sx = 0; if (sx > (float)(w - 1)) sx = (float)(w - 1);
-                        int x0 = (int)sx; float fx = sx - x0; int x1 = x0 + 1 < w ? x0 + 1 : x0;
-                        uint8_t* d = (uint8_t*)bits + ((size_t)y * DW + x) * 4;
-                        for (int c = 0; c < 4; c++) {
-                            const uint8_t* r0 = px.data() + ((size_t)y0 * w + x0) * 4 + c;
-                            const uint8_t* r1 = px.data() + ((size_t)y0 * w + x1) * 4 + c;
-                            const uint8_t* r2 = px.data() + ((size_t)y1 * w + x0) * 4 + c;
-                            const uint8_t* r3 = px.data() + ((size_t)y1 * w + x1) * 4 + c;
-                            float top = *r0 + (*r1 - *r0) * fx;
-                            float bot = *r2 + (*r3 - *r2) * fx;
-                            d[c] = (uint8_t)(top + (bot - top) * fy + 0.5f);
-                        }
-                    }
-                }
-            } else {
-                const size_t rowB = (size_t)w * 4;
-                for (int y = 0; y < h; y++)
-                    memcpy((uint8_t*)bits + (size_t)y * rowB,
-                           px.data() + (size_t)y * rowB, rowB);
-            }
-            HGDIOBJ old = SelectObject(hdcMem, dib);
-            POINT ptSrc = {0, 0};
-            SIZE  siz = {dw, dh};   // pSize=窗口当前物理尺寸(与DIB 1:1)
-            BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            // 主链实战形态: hdcDest/pptDst/pSize全NULL或同款(不改窗口位置)
-            ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &siz, hdcMem,
-                                     &ptSrc, 0, &bf, ULW_ALPHA);
-            if (!ok)
-                dbgPrint("[warpboot] ULW失败: err=%lu (%dx%d hwnd=%p)\n",
-                         GetLastError(), w, h, (void*)hwnd);
-            SelectObject(hdcMem, old);
-            DeleteObject(dib);
-        } else {
-            dbgPrint("[warpboot] ULW DIB创建失败: err=%lu\n", GetLastError());
-        }
-        DeleteDC(hdcMem);
-    } else {
-        dbgPrint("[warpboot] ULW 内存DC创建失败: err=%lu\n", GetLastError());
-    }
-    ReleaseDC(nullptr, hdcScreen);
-    return ok;
+    platformUplwPresent(hwnd, s.ulwlPixels.data(), s.fitW, s.fitH);
+    return true;
 }
-
 // (#2560) UPLW分支: composed staging 即系统内存(USAGE_STAGING) — Map(READ)
 // 零拷贝回读到 ulwlPixels(紧凑行), 供ulwPresent直贴。持有pxMutex调用。
 static void ulwRefreshPixelsLocked() {
@@ -447,14 +375,14 @@ void releaseAll() {
 }  // namespace
 
 void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
-                      int screenW, int screenH) {
+                      int screenW, int screenH, bool embedded) {
     if (!imgPathUtf8 || !*imgPathUtf8 || fbW <= 0 || fbH <= 0) return;
     bool expect = false;
     if (!s.started.compare_exchange_strong(expect, true)) return;  // 幂等
     if (s.tornDown) return;
 
     std::string path(imgPathUtf8);
-    std::thread([path, fbW, fbH, screenW, screenH]() {
+    std::thread([path, fbW, fbH, screenW, screenH, embedded]() {
         // NV kick 守卫: 本线程任何 return 路径都必须先 kick NV 主设备
         // (WARP成败不影响 — 主设备创建不容遗漏)。
         struct KickGuard {
@@ -465,6 +393,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         } kickGuard;
 
         s.screenW = screenW; s.screenH = screenH;   // switchImage重算基准用
+        s.embedded = embedded;   // (#2560) 内嵌显示标志(主链calcBaseSize同款分支)
 
         // ---- 1. 解码首图(stb, 4通道; jpg alpha=255; 失败→WIC兜底:
         //      损坏jpeg等stbi解不了的由主路径同款WIC解码) ----
@@ -650,7 +579,9 @@ bool presentWithHwnd(HWND hwnd) {
     // 失败不走DComp兜底(LAYERED窗口CreateTargetForHwnd必败且污染状态)。
     if (dx11UplwActive()) {
         s.ulwMode = true;
-        if (ulwPresent(hwnd)) {
+        bool okUlw;
+        { std::lock_guard<std::mutex> lk(s.pxMutex); okUlw = ulwPresentLocked(hwnd); }
+        if (okUlw) {
             s.presented = true;
             dbgPrint("[warpboot] 首图先行呈现上屏(UPLW/UpdateLayeredWindow)\n");
         } else {
@@ -1026,8 +957,10 @@ void pumpFrame() {
     s.warpCtx->Unmap(s.composed, 0);
     if (s.ulwMode) {
         // (#2560) UPLW: 无DComp队列 — staging(系统内存)零拷贝回读→ULW直贴
+        // (pumpFrame持pxMutex全程, 故走Locked版; 旧实现内部再锁同一把非递归锁
+        // =首次拖动/缩放进来即永久阻塞=风主"交互完全无效"根因之一)
         ulwRefreshPixelsLocked();
-        ulwPresent(s.hwnd);
+        ulwPresentLocked(s.hwnd);
         return;
     }
     ID3D11Texture2D* bb = nullptr;
