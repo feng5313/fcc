@@ -329,24 +329,18 @@ static bool ulwPresent(HWND hwnd) {
         w = s.fitW;
         h = s.fitH;
     }
-    // (#风主令#12028) UPLW实战几何: 窗口=主屏物理像素(0,0), DIB=物理尺寸,
-    // 缓冲(DIP合成)尺寸≠窗口时StretchDIBits(HALFTONE)入DIB — 与主链UPLW
-    // 首帧ULW(pSize=物理全屏)终态一致; 原传fit DIP数字=175% DPI下窗口被
-    // 缩回小窗跑左上=未居中。仅ulwMode执行, DComp路径几何不动。
-    if (s.ulwMode) {
-        HMONITOR hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = {}; mi.cbSize = sizeof(mi);
-        if (hm && GetMonitorInfo(hm, &mi) && mi.rcMonitor.right != mi.rcMonitor.left) {
-            RECT& mr = mi.rcMonitor;
-            SetWindowPos(hwnd, nullptr, (int)mr.left, (int)mr.top,
-                         (int)(mr.right - mr.left), (int)(mr.bottom - mr.top),
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+    // (#2560#12028) DIB/pSize=窗口所在监视器**物理**尺寸 — 主链UPLW实战即
+    // pSize=物理全屏(175% DPI下≠DIP缓冲尺寸, 原传DIP=窗口被缩=未居中根因);
+    // ULW把窗口重设到该尺寸, pptDst=NULL不动位置(实战同款)。尺寸不等时
+    // CPU双线性(预乘BGRA保alpha, GDI拉伸丢alpha=半透明根因)。
+    int dw = w, dh = h;
+    HMONITOR hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {}; mi.cbSize = sizeof(mi);
+    if (hm && GetMonitorInfo(hm, &mi) &&
+        mi.rcMonitor.right > mi.rcMonitor.left) {
+        dw = mi.rcMonitor.right - mi.rcMonitor.left;
+        dh = mi.rcMonitor.bottom - mi.rcMonitor.top;
     }
-    RECT rc = {};
-    if (!GetWindowRect(hwnd, &rc)) return false;
-    const int dw = rc.right - rc.left, dh = rc.bottom - rc.top;
-    if (dw <= 0 || dh <= 0) return false;
     HDC hdcScreen = GetDC(nullptr);   // 主链同款: ULW的DIB基于屏幕DC创建
     if (!hdcScreen) return false;
     HDC hdcMem = CreateCompatibleDC(hdcScreen);
@@ -363,25 +357,42 @@ static bool ulwPresent(HWND hwnd) {
         HBITMAP dib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS,
                                        &bits, nullptr, 0);
         if (dib && bits) {
-            HGDIOBJ old = SelectObject(hdcMem, dib);
-            if (dw != w || dh != h) {
-                SetStretchBltMode(hdcMem, HALFTONE);   // 重采样(175% DPI主路径)
-                BITMAPINFO src = bi;
-                src.bmiHeader.biWidth = w;
-                src.bmiHeader.biHeight = -h;
-                StretchDIBits(hdcMem, 0, 0, dw, dh, 0, 0, w, h,
-                              px.data(), &src, DIB_RGB_COLORS, SRCCOPY);
+            // (#2560#12028) 尺寸不同(高DPI: 缓冲=DIP, pSize=物理全屏)→预乘BGRA
+            // CPU双线性(GDI StretchDIBits丢alpha=半透明根因); 同尺寸逐行直拷。
+            if (w != (int)bi.bmiHeader.biWidth || -h != bi.bmiHeader.biHeight) {
+                const int DW = bi.bmiHeader.biWidth, DH = -bi.bmiHeader.biHeight;
+                for (int y = 0; y < DH; y++) {
+                    float sy = (y + 0.5f) * h / DH - 0.5f;
+                    if (sy < 0) sy = 0; if (sy > (float)(h - 1)) sy = (float)(h - 1);
+                    int y0 = (int)sy; float fy = sy - y0; int y1 = y0 + 1 < h ? y0 + 1 : y0;
+                    for (int x = 0; x < DW; x++) {
+                        float sx = (x + 0.5f) * w / DW - 0.5f;
+                        if (sx < 0) sx = 0; if (sx > (float)(w - 1)) sx = (float)(w - 1);
+                        int x0 = (int)sx; float fx = sx - x0; int x1 = x0 + 1 < w ? x0 + 1 : x0;
+                        uint8_t* d = (uint8_t*)bits + ((size_t)y * DW + x) * 4;
+                        for (int c = 0; c < 4; c++) {
+                            const uint8_t* r0 = px.data() + ((size_t)y0 * w + x0) * 4 + c;
+                            const uint8_t* r1 = px.data() + ((size_t)y0 * w + x1) * 4 + c;
+                            const uint8_t* r2 = px.data() + ((size_t)y1 * w + x0) * 4 + c;
+                            const uint8_t* r3 = px.data() + ((size_t)y1 * w + x1) * 4 + c;
+                            float top = *r0 + (*r1 - *r0) * fx;
+                            float bot = *r2 + (*r3 - *r2) * fx;
+                            d[c] = (uint8_t)(top + (bot - top) * fy + 0.5f);
+                        }
+                    }
+                }
             } else {
-                const size_t rowB = (size_t)w * 4;     // 同尺寸逐行直拷
+                const size_t rowB = (size_t)w * 4;
                 for (int y = 0; y < h; y++)
                     memcpy((uint8_t*)bits + (size_t)y * rowB,
                            px.data() + (size_t)y * rowB, rowB);
             }
+            HGDIOBJ old = SelectObject(hdcMem, dib);
             POINT ptSrc = {0, 0};
-            POINT ptDst = {rc.left, rc.top};   // 窗口当前物理位置(防ULW挪窗口)
-            SIZE siz = {dw, dh};               // pSize=窗口当前物理尺寸(DIB=1:1)
+            SIZE  siz = {dw, dh};   // pSize=窗口当前物理尺寸(与DIB 1:1)
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            ok = UpdateLayeredWindow(hwnd, nullptr, &ptDst, &siz, hdcMem,
+            // 主链实战形态: hdcDest/pptDst/pSize全NULL或同款(不改窗口位置)
+            ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &siz, hdcMem,
                                      &ptSrc, 0, &bf, ULW_ALPHA);
             if (!ok)
                 dbgPrint("[warpboot] ULW失败: err=%lu (%dx%d hwnd=%p)\n",
@@ -693,9 +704,9 @@ bootRgn:
     // 窗口整窗不透明命中(SLWA 255), 点击图片外桌面区域全被拦截=桌面形同
     // 卡死; Rgn=图片+阴影边距与最终updateWindowHitRegion形态一致(NV接管
     // 后被其正常替换), 期间鼠标穿透/命中行为正确可交互。
-    // (#2560) UPLW(DIntel)/DComp(NV)两路径分流(#2557同款教训): UPLW机
-    // SetWindowRgn会永久冻结(主链UPLW设计=纯逐像素alpha命中, 接管后不再
-    // 重申Rgn) → 先行期不做启动Rgn, ULW alpha自带穿透/命中与最终态一致。
+    // (#2560#12028·参照ee40ddd85) UPLW机跳过启动Rgn — UPLW设计=纯逐像素
+    // alpha命中(无SetWindowRgn), 先行期设Rgn会在接管后永久冻结(拖动只显
+    // 原矩形内残块=显示缺失); ULW alpha内容本身携带穿透/命中语义。
     if (!s.ulwMode) {
         // firstFit几何同款重算(compositeFirstFit的矩形) + sidecar旋转AABB
         // (#2557) 旋转≠0时Rgn=旋转外接矩形(与updateWindowHitRegion的
@@ -810,7 +821,7 @@ void pumpDelayedPresent() {
 // 区域被裁=残图), 侧线程调SetWindowRgn(DWM同步~70ms不卡泵); NV接管后主链
 // updateWindowHitRegion按注入几何恢复精确Rgn。
 static void expandRgnFullscreenOnce() {
-    if (s.ulwMode) return;   // (#2560/#2557) UPLW机不做Rgn操作(永久冻结; 最终态=alpha命中)
+    if (s.ulwMode) return;   // (#2560#12028·ee40ddd85同款) UPLW机不做Rgn操作(永久冻结)
     if (s.rgnFull || !s.hwnd) return;
     s.rgnFull = true;
     HWND hwnd = s.hwnd;
