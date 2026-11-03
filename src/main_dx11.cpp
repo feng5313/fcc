@@ -3954,12 +3954,16 @@ int main(int argc, char** argv) {
     if (!deferShow) ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
     // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
-    // 阶段1(main首行后台)已就绪则DComp上屏(~5ms) — 用户~0.2s看到图;
-    // NV就绪后dx11Init无缝接管(复用DComp设备+target, visual内容原子切换)。
+    // 阶段1(main首行后台)已就绪则上屏(~5ms) — 用户~0.3s看到图;
+    // NV就绪后dx11Init无缝接管(DComp handoff / #2560 UPLW像素流覆盖)。
+    // (#2560任务2) 移除 !g_viewer.embeddedDisplay 排除: 无参启动的图源
+    // 已是 factoryImagePath 本地化真实路径(2918), 与kick阶段1同源, 先行
+    // 图与接管帧同图零跳变; 移除 !dx11UplwActive() 排除: UPLW(Intel)由
+    // warp_boot 内部走 UpdateLayeredWindow 同构上屏(DComp对UPLW无效)。
 #ifdef FCC_USE_DX11
     if (!deferShow && !firstIsVideo && !firstIsMusic && !firstImageSource.empty() &&
-        !g_viewer.embeddedDisplay && !desktopWallpaperIsActive() && !dx11DeviceCreated() &&
-        !dx11IsBasicRenderDriver() && !dx11UplwActive()) {
+        !desktopWallpaperIsActive() && !dx11DeviceCreated() &&
+        !dx11IsBasicRenderDriver()) {
         // (#2345) WARP期键盘动作回调(键位查表在warp_boot泵内, 沿用用户
         // keybinds设定): exit=主路径exit同款(requestAppExitConfirm→shouldExit,
         // 主循环起来后正常退出链); 换图=主路径showImageSkipSmall同款环形邻居
@@ -8126,11 +8130,20 @@ int main(int argc, char** argv) {
                                 1;
             if (s_warpSwitchN > 0 && doRender) {
                 s_warpSwitchN--;
-                if (s_warpSwitchN == 0 && warpboot::holdsPresentation() && g_dx11.dcompVisual) {
-                    warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
-                    // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
-                    invalidateHitRegionCache();
-                    dbgPrint("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
+                if (s_warpSwitchN == 0 && warpboot::holdsPresentation()) {
+                    if (g_dx11.dcompVisual) {
+                        warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
+                        // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
+                        invalidateHitRegionCache();
+                        dbgPrint("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
+                    } else {
+                        // (#2560) UPLW(hwndSwapChain)接管: 与先行图同为
+                        // LAYERED像素流呈现, 首个含图帧已物理覆盖先行图 →
+                        // 直接拆卸WARP资源(无DComp root切换语义)
+                        warpboot::teardown();
+                        invalidateHitRegionCache();
+                        dbgPrint("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
+                    }
                 }
             }
             // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
