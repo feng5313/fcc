@@ -4,7 +4,11 @@
 // 自动模式状态机 (#2344):
 //   档位 = 无(0)/低(1)/中(2)/高(3), 对应固定档 profile 参数。
 //   1秒窗口平均帧率:
-//     > 120fps → 升一档   < 36fps → 降一档
+//     > 100fps → 升一档   < 36fps → 降一档
+//     (#2562) 上限封顶档: 帧节奏睡到deadline→实测fps只能≤上限永不超过,
+//     ">"恒不可满足(默认100上限=升档永久不可达, 降档后永不回升)。
+//     上限∈[36,100]时升档信号改判"窗口均值贴住上限(≥上限×0.95)"
+//     — 贴住=帧负载在预算内, 与">100"语义等价; 无上限路径不变。
 //   来回调节检测: 连续2次方向反转(降-升-降 / 升-降-升) = 在两档间振荡
 //   → 固定于振荡对中较低档位, 冻结自动决策(切换模式后重置)。
 //   节奏: 启动2s宽限; 每次调整后2s冷却(网格/粒子重建稳定期)。
@@ -30,6 +34,7 @@ static double platformTimeNow();
 
 #ifdef _WIN32
 #include "photo_editor/editor.h" // isEditorActive
+#include "desktop_wallpaper.h"   // desktopWallpaperIsActive (#2562 壁纸硬上限100)
 #include <windows.h>
 static double platformTimeNow() {
     static LARGE_INTEGER freq = {}, start = {};
@@ -65,10 +70,40 @@ namespace {
 constexpr int kMaxLevel = 12;
 
 // ── 自动调节规则参数 (#2344) ─────────────────────────────────────────────
-constexpr double kUpFps = 120.0;        // 1秒平均帧率高于此值 → 升一档
+constexpr double kUpFps = 100.0;        // 1秒平均帧率高于此值 → 升一档
 constexpr double kDownFps = 36.0;       // 1秒平均帧率低于此值 → 降一档
 constexpr double kStartGraceSec = 2.0;  // 启动宽限(加载期帧率噪声)
 constexpr double kAdjCooldownSec = 2.0; // 调整后冷却(网格/粒子重建稳定期)
+// (#2562) 封顶档贴住容差: pacing落点只能≤上限(高定时器亚毫秒~普通定时器
+// 数毫秒抖动), 均值≥上限×此系数 = 持续贴住 = 帧负载在预算内(升档等效信号)
+constexpr double kCapPinTolerance = 0.95;
+
+// (#2562) 生效帧率上限(帧节奏口径, 镜像主循环帧率治理块 main_dx11
+// "帧率限制"段): 配置派生 maxFps(>0且<1000哨兵=有上限) + 壁纸进程硬上限
+// min(config,100)。覆盖率分档(20/10fps)不纳入 — 均低于降档阈值36,
+// 决策由降档主导, 维持原行为。返回0=无上限。
+double effectiveCapFps() {
+    double cap = (g_config.maxFps > 0 && g_config.maxFps < 1000)
+                     ? (double)g_config.maxFps : 0.0;
+#ifdef _WIN32
+    if (desktopWallpaperIsActive() && (cap <= 0.0 || cap > 100.0))
+        cap = 100.0;
+#endif
+    return cap;
+}
+
+// (#2562) 有效升档判据: 上限把测量封顶在阈值及以下时(">阈值"恒不可满足),
+// 用"窗口均值≥cap×容差"(贴住上限)作等效升档信号; 无上限/上限高于阈值时
+// 维持严格 avgFps>kUpFps 语义。返回true=pin模式, threshold=有效阈值。
+bool upPinModeThreshold(double& threshold) {
+    double cap = effectiveCapFps();
+    if (cap >= kDownFps && cap <= kUpFps) {
+        threshold = cap * kCapPinTolerance;
+        return true;
+    }
+    threshold = kUpFps;
+    return false;
+}
 
 // ── 状态 ────────────────────────────────────────────────────────────────
 bool s_inited = false;
@@ -85,7 +120,7 @@ std::atomic<int> s_autoFx{(int)Mode::High}; // 自动模式当前档位 0..3
 std::atomic<bool> s_autoFixed{false};       // 来回调节已固定, 冻结决策
 int s_autoBaseline = (int)Mode::High;       // 起步档(安装程序=低, 普通=高)
 // 来回调节检测: 滚动记录最近两次调节的方向/起点/时刻,
-// 最近三次方向严格交替(A,B,A)且时间连续(≤120s) = 在两档间弹跳。
+// 最近三次方向严格交替(A,B,A)且时间连续(≤100s) = 在两档间弹跳。
 int s_lastAdjDir = 0;      // 上次调节方向 +1升/-1降/0无
 int s_lastAdjFrom = -1;    // 上次调节的起始档位
 double s_lastAdjT = 0.0;   // 上次调节时刻(冷却+交替时效判据)
@@ -285,15 +320,15 @@ const char* fxName(int fx) {
 // 自动模式档位调整(主线程)
 //   target=目标档位 dir=+1升/-1降 fps=触发窗口的平均帧率
 // 来回调节检测: 最近三次调节方向严格交替(降-升-降 / 升-降-升)且每次
-// 距今≤120s = 在两档间弹跳(边界档帧率跨阈值的单步振荡) → 固定于振荡对
+// 距今≤100s = 在两档间弹跳(边界档帧率跨阈值的单步振荡) → 固定于振荡对
 // 中较低档 min(上次起点, 当前档)。多步同向阶段(图片内容切换/性能缓变)
-// 天然不触发(连续同向打破交替); 缓变热节流(半周期≤120s)同样可检出。
+// 天然不触发(连续同向打破交替); 缓变热节流(半周期≤100s)同样可检出。
 void adjustAuto(int target, int dir, double fps, double now) {
     int cur = s_autoFx.load();
     const bool recent1 =
-        s_lastAdjDir != 0 && (now - s_lastAdjT) <= 120.0;
+        s_lastAdjDir != 0 && (now - s_lastAdjT) <= 100.0;
     const bool recent2 =
-        s_prevDir2 != 0 && (now - s_prevDir2T) <= 120.0;
+        s_prevDir2 != 0 && (now - s_prevDir2T) <= 100.0;
     if (recent1 && recent2 && s_prevDir2 != s_lastAdjDir &&
         dir == s_prevDir2) {
         int low = std::min(s_lastAdjFrom, cur); // 振荡对中的低档
@@ -514,7 +549,12 @@ void tick(double /*frameSec*/, double curTime) {
     // — 验证档位profile全链(粒子缩放/清场补满/网格重建/渲染档)切换正确;
     //   相位边界单次反转(降→升)不构成严格交替, 不会误触发来回调节固定
     bool stressPhase1 = s_stress && curTime < 20.0;
-    bool wantUp = s_stress ? !stressPhase1 : (avgFps > kUpFps);
+    // (#2562) 封顶档(默认100上限)测不出">阈值"——升档改判贴住上限等效信号
+    double upThreshold = kUpFps;
+    bool pinMode = upPinModeThreshold(upThreshold);
+    bool wantUp = s_stress ? !stressPhase1
+              : pinMode    ? (avgFps >= upThreshold)
+                           : (avgFps > kUpFps);
     bool wantDown = s_stress ? stressPhase1 : (avgFps < kDownFps);
 
     int cur = s_autoFx.load();
@@ -536,7 +576,9 @@ DiagState diagState() {
     d.autoFx = ((Mode)s_mode == Mode::Auto) ? s_autoFx.load() : s_mode;
     d.autoFixed = s_autoFixed.load();
     d.windowFps = (float)s_lastWinFps;
-    d.upFps = (float)kUpFps;
+    double upThreshold = kUpFps;
+    d.capPinned = upPinModeThreshold(upThreshold); // (#2562) 有效阈值(封顶档=cap×容差)
+    d.upFps = (float)upThreshold;
     d.downFps = (float)kDownFps;
     d.particleLevel = s_particleLevel;
     d.rippleCap = s_rippleCap;

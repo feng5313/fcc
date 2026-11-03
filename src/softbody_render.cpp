@@ -2783,8 +2783,10 @@ void drawPerfPanel() {
                 ad.rippleCap);
     if (m == (int)aq::Mode::Auto) {
       // #2344: 1秒窗口平均帧率驱动; 来回调节固定后冻结决策
-      ImGui::Text("Auto        fx=%s  1s avg %5.1f fps  up>%.0f down<%.0f",
-                  modeNames[ad.autoFx], ad.windowFps, ad.upFps, ad.downFps);
+      // #2562: 封顶档(pinned)按"贴住上限"判升档, 阈值显示有效值
+      ImGui::Text("Auto        fx=%s  1s avg %5.1f fps  up%s%.0f down<%.0f",
+                  modeNames[ad.autoFx], ad.windowFps,
+                  ad.capPinned ? ">=" : ">", ad.upFps, ad.downFps);
       ImGui::TextDisabled("            %s", ad.autoFixed
                           ? "(oscillation fixed, decisions frozen)"
                           : "(1s-window driven)");
