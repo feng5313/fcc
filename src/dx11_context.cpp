@@ -2829,9 +2829,6 @@ void dx11Present(int syncInterval) {
         int w = g_dx11.width, h = g_dx11.height;
         static uint8_t* s_uplwBuf = nullptr;
         static int s_bufW = 0, s_bufH = 0;
-        // (#2560) s_uplwBuf 已含真实回读帧(冻结平移的源有效性; 零初始化缓冲
-        // 不可作冻结源, 见下方冻结分支注释)
-        static bool s_uplwHasFrame = false;
         static RECT s_frzImgRect = {0, 0, 0, 0};  // 冻结时图片显示矩形(物理px)
         bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
         if (w > 0 && h > 0) {
@@ -2850,7 +2847,6 @@ void dx11Present(int syncInterval) {
                 s_dragFreeze = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
                 s_frzW = s_dragFreeze ? w : 0; s_frzH = s_dragFreeze ? h : 0;
                 s_bufW = w; s_bufH = h;
-                s_uplwHasFrame = false;   // (#2560) 新缓冲零初始化=冻结源失效
             }
             if (s_uplwBuf) {
                 // (#2354风主22:53令) 拖动=冻结帧CPU平移+UPLW立即呈现。
@@ -2862,15 +2858,9 @@ void dx11Present(int syncInterval) {
                 // =信息栏被拖着跑, 风主怒斥) — 拖动中信息栏不显示, 松手恢复。
                 static bool s_freezeValid = false;
                 static double s_freezeOffX = 0, s_freezeOffY = 0;
-                // (#2560) 冻结源有效性 — WARP先行图期间开始拖动(主链首帧回读
-                // 之前 isDragging 已置位)时, s_uplwBuf 尚为零初始化: 冻结帧=
-                // 全透明 → ULW覆盖后整屏穿透消失("拖住WARP图不松开, DX图不
-                // 显示"根因; 主链无先行图时缓冲总有回读内容故无此问题)。
-                // 未回读过任何真实帧 → 不走冻结分支, 落入下方正常回读路径
-                // 首帧即上屏; 下帧起冻结源有效, 冻结平移机制照常接管。
                 if (!g_viewer.isDragging) {
                     s_freezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
-                } else if (s_uplwHasFrame && s_dragFreeze && s_frzW == w) {
+                } else if (s_dragFreeze && s_frzW == w) {
                     if (!s_freezeValid) {
                         // 冻结源=s_uplwBuf(最近成功回读内容=拖动前最后帧)
                         memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
@@ -2985,7 +2975,6 @@ void dx11Present(int syncInterval) {
                 // DRAWING、query永不done — 乒乓/查询路线全死刑, maptest实锤;
                 // 同步Map静止负载≈24ms, 动画档限频33ms下可承载30fps特效档)
                 bool fresh = dx11ReadbackFresh(s_uplwBuf, w, h);
-                if (fresh) s_uplwHasFrame = true;   // (#2560) 冻结源自此有效
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
                 // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
