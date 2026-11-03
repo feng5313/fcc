@@ -2114,6 +2114,39 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // 包内) — 必须保留。
     fs::remove_all(dir / "res" / ".fcc_cache", ec);
 
+    // (#2560) 旧布局磁盘残留清理 — fpk 布局(包内无 res/、shaders/ 磁盘
+    // 条目, 资源全由 fpk/res.fpk 承载)时: 安装目录磁盘 res/shaders、
+    // res/i18n、shaders/ 是旧版部署/调试残缺快照残留, 会与包内新版逐
+    // 文件混杂(磁盘优先+VFS回退 → 旧宿主+新include → 安装期 gen 编译
+    // 失败, xin UHD620 vs_particle_mesh undeclared paperFlatW 实例)。
+    // 升级安装即清; res/import/(#2480 导入粒子模型副本)=用户数据保留。
+    // 与 shader_manager locateRoot 的已安装布局 VFS-only 兜底成对。
+    {
+        bool pkgHasResDisk = false;
+        for (const auto& e : s.entries) {
+            if (e.name.compare(0, 4, "res/") == 0 ||
+                e.name.compare(0, 8, "shaders/") == 0) {
+                pkgHasResDisk = true;
+                break;
+            }
+        }
+        if (!pkgHasResDisk) {
+            std::error_code rmEc;
+            for (const wchar_t* sub : {L"shaders", L"i18n"}) {
+                fs::path p = dir / "res" / sub;
+                if (fs::exists(p, rmEc)) {
+                    fs::remove_all(p, rmEc);
+                    dbgPrint("[selfinst] 旧布局残留清理: res/%ls\n", sub);
+                }
+            }
+            fs::path shDir = dir / "shaders";
+            if (fs::exists(shDir, rmEc)) {
+                fs::remove_all(shDir, rmEc);
+                dbgPrint("[selfinst] 旧布局残留清理: shaders/\n");
+            }
+        }
+    }
+
     // #2133: DLSS 插件默认不再打包 — 卸载旧版安装残留(不在新包清单内,
     // 宿主 plugins/*.dll 自动加载会复活陈旧插件)。需要者经
     // -DFCC_BUILD_DLSS_PLUGIN=ON 自行构建放置(升级安装会再清一次)。

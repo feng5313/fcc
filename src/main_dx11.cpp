@@ -1653,6 +1653,29 @@ int main(int argc, char** argv) {
             } else if (warpImg) {
                 int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
                 warpboot::prepareAsyncKick(warpImg, sw, sh, sw, sh);
+            } else if (argc == 1 && !vmMachine && !selfinst::isInstallerMode()) {
+                // (#2560任务2) 无参双击启动出厂图 WARP 先行 — 显示内容=
+                // embedded://fcc.jpg(出厂特效图), 原路径无先行: 出图=主设备
+                // 创建(驱动级数百ms, UHD620 弱机更久)+首帧渲染, 远超 0.5s。
+                // 参考带图参数启动的 WARP 首图先行(#2345, epyc 实证 0.2s):
+                // factoryImagePath 幂等提取包内原图到 %TEMP% 磁盘路径后走
+                // 同款先行(CPU合成~50ms)。fpk::init 幂等(1788 再调直接跳过);
+                // 安装器已写 fpk_index → 有缓存快速路径, 无缓存极端场景的
+                // ≤3s 扫描等待在此提前发生(总时线不变, 先行更早 kick)。
+                // 排除: 安装程序版自身(argc==1=安装向导, 2779)/VM/分享程序
+                // (isInstallerMode 分享程序恒 true)。
+                fpk::init();
+                std::string fp = fpk::factoryImagePath();
+                std::error_code fpEc;
+                bool fpOk = !fp.empty() && fs::exists(utf8ToPath(fp), fpEc);
+                if (fpOk) {
+                    int sw = GetSystemMetrics(SM_CXSCREEN);
+                    int sh = GetSystemMetrics(SM_CYSCREEN);
+                    dbgPrint("[fcc] #2560 无参启动出厂图WARP先行: %s\n", fp.c_str());
+                    warpboot::prepareAsyncKick(fp.c_str(), sw, sh, sw, sh);
+                } else {
+                    dx11CreateDeviceAsync();  // 出厂图不可得: 原无图路径
+                }
             } else {
                 dx11CreateDeviceAsync();  // VM/无图场景直接kick(3463/3780幂等兜底)
             }
@@ -8280,8 +8303,9 @@ int main(int argc, char** argv) {
                 // 视频/动图不强制锁60 — 帧率上限按 fpsMode 用户设置:
                 // 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
                 // renderToSW 先比对 m_frameVersion==m_consumedVersion, 无新帧快速
-                // 返回false, 不做重活), UI帧率提高不放大解码/渲染成本; 弱机场景由
-                // swScale 自适应降分辨率兜底。音乐封面走布料/粒子本就不锁。
+                // 返回false, 不做重活), UI帧率提高不放大解码/渲染成本;
+                // (#2560清晰度优先) 弱机 SW 渲染能力不足时以跳帧保原生分辨率
+                // (渲染缩放降档已移除)。音乐封面走布料/粒子本就不锁。
 #ifdef _WIN32
                 if (desktopWallpaperIsActive()) {
                     if (fpsCap <= 0 || fpsCap >= 1000 || fpsCap > 120) fpsCap = 120;

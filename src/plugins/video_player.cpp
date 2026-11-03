@@ -1542,33 +1542,18 @@ void VideoPlayer::renderThreadFunc() {
                 m_swGapCount = 0;
                 m_swRateFrames0 = ver;
                 m_swRateT0 = nowT;
-                if (rate < cfps * 0.92) {
-                    m_swGoodWindows = 0;
-                    if (m_swScale > 0.35f) {
-                        m_swScale = std::max(0.35f, m_swScale * 0.75f);
-                        dbgPrint("[视频] SW发布率 %.1f < 需求 %.1f fps: 渲染缩放降至 %.0f%%\n",
-                                 rate, cfps, m_swScale * 100.0f);
-                    } else if (!m_swCapHinted) {
-                        // 已到下限仍不足: 明确提示硬件解码/渲染能力上限, 不再静默
-                        m_swCapHinted = true;
-                        dbgPrint("[视频] ⚠ SW渲染已达下限 %.0f%%, 发布率 %.1f 仍低于需求 %.1f fps: "
-                                 "本文件超出本机硬解+SW渲染能力(4K HEVC@高码率在UHD620上约10-12fps), "
-                                 "建议降低播放分辨率或换低码率源\n",
-                                 m_swScale * 100.0f, rate, cfps);
-                    }
-                } else if (rate >= cfps * 0.93 && m_swScale < 1.0f) {
-                    // 只从降级档回升到 1080p 硬顶内的 100%, 绝不升回 4K SW
-                    // #9708: 0.97→0.93 — 正常运行零星丢帧(92~97%)长期不满足
-                    // 97%门槛=降档后卡死低档; 0.93与降档线0.92留1%防震荡
-                    if (++m_swGoodWindows >= 2) {
-                        m_swGoodWindows = 0;
-                        m_swScale = std::min(1.0f, m_swScale / 0.85f);
-                        if (m_swScale >= 0.999f) m_swScale = 1.0f;
-                        dbgPrint("[视频] SW发布率 %.1f 跟上需求 %.1f: 渲染缩放回升至 %.0f%%\n",
-                                 rate, cfps, m_swScale * 100.0f);
-                    }
-                } else {
-                    m_swGoodWindows = 0;
+                // (#2560 清晰度优先级大于帧率·风主令): 移除发布率驱动的渲染
+                // 缩放降档/回升 — 降档让 4K 播放几秒后自动变模糊(SW 渲染路径
+                // 0.75^n 速降至 35%), 用户观感不可接受。SW 渲染能力不足时宁可
+                // 低帧率跳帧也保持原生分辨率, m_swScale 恒 100%。保留 1s 评估
+                // 窗口与一次性能力上限提示(诊断不静默)。
+                if (rate < cfps * 0.92 && !m_swCapHinted) {
+                    m_swCapHinted = true;
+                    dbgPrint("[视频] ⚠ SW渲染发布率 %.1f 低于需求 %.1f fps: "
+                             "已达本机硬解+SW渲染能力上限(如 4K HEVC@高码率在"
+                             "UHD620 上约 10-12fps)。清晰度优先(#2560): 不降分"
+                             "辨率, 以跳帧保持原生清晰度\n",
+                             rate, cfps);
                 }
             }
         }
@@ -3191,7 +3176,6 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     m_swGapMsSum = 0.0;
     m_swGapCount = 0;
     m_swCapHinted = false;
-    m_swGoodWindows = 0;
 #ifdef _WIN32
     m_hwdecLogged = false;
 #endif
@@ -3616,7 +3600,7 @@ bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* o
     if (!m_mpvGl || !m_mpv || !outPixels || !outW || !outH) return false;
 
     // 告知渲染线程目标渲染尺寸(显示矩形)。±10% 内不改, 避免逐帧微变
-    // 导致 SW 重渲+纹理重建。实际发布尺寸可能因 m_swScale 更小。
+    // 导致 SW 重渲+纹理重建。(#2560) m_swScale 恒 100%, 发布尺寸=原生分辨率。
     if (*outW > 0 && *outH > 0) {
         int curW = m_asyncRenderW.load(std::memory_order_relaxed);
         int curH = m_asyncRenderH.load(std::memory_order_relaxed);
