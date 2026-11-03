@@ -1,5 +1,5 @@
 // ============================================================================
-// hlsl/common/pbr_core.hlsl — 通用渲染架构共享 PBR 着色核心 (DX11译自 glsl/common/pbr_core.glsl)
+// pbr_core.hlsl — 通用渲染架构共享 PBR 着色核心 (DX11译自 glsl/common/pbr_core.glsl)
 //
 // 粒子系统 (fs_particle_mesh.hlsl) 与 FBX 场景查看器 (scene/fs_scene_mesh.hlsl)
 // 统一使用本文件的 BRDF 数学核心 — 单一事实源, 两大管线观感严格一致。
@@ -9,9 +9,52 @@
 //   smithVis  — height-correlated Smith 联合遮蔽-阴影 (Karis 2013)
 //   schlickF  — Schlick 菲涅尔近似
 //   rgb2hsv / hsv2rgb — 各向异性结构色 HSV 色相偏移空间转换
+// #2566追加(全门控, 关闭=逐位零回归):
+//   envBRDFApprox — Karis环境BRDF解析近似(split-sum LUT免纹理版)
+//   pbrShadowFactor — 方向光阴影图PCF 5-tap采样
+//   pbrShadeCore扩展 — ctx.shadowMul×方向项(环境光不吃阴影);
+//   ctx.iblCtl开启时: 天空cubemap环境镜面(按roughness选mip)+辐照度漫反射
+//   (粗端mip), 环境光按比例让位防双重计入。
 // ============================================================================
 #ifndef PBR_CORE_HLSL
 #define PBR_CORE_HLSL
+
+// #2566 模型IBL/阴影全局资源 (未绑定=未采样时D3D11返回0, 安全)
+TextureCube     uEnvRad   : register(t45);  // 天空辐射cubemap (model_ibl bake)
+Texture2D<float> uShadowMap : register(t46); // 1024²方向光深度图 (R32F读)
+
+// IBL mip映射常量 (cubemap 128²=8级mip; 消费方与bake模块model_ibl同步)
+#define PBR_IBL_SPEC_LOD_MAX 6.0   // 镜面: lod = roughness×6 (0=全反射..6=全糊)
+#define PBR_IBL_DIFF_LOD     5.0   // 辐照度: 粗端mip≈上半球平均
+
+// Karis解析环境BRDF近似 (split-sum的LUT免纹理版, Lagarde'14/mobile标准)
+float3 envBRDFApprox(float3 F0, float rough, float NoV){
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4( 1.0,  0.0425,  1.04, -0.04);
+    float4 r = rough * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return F0 * ab.x + ab.y;
+}
+
+// 方向光阴影PCF 5-tap (中心+四角对角): luvz=光空间裁剪坐标(ortho w=1)
+// NoL用于斜率偏置; strength=阴影浓度(0=无阴影1=全暗); texel=1/图尺寸。
+// 箱外/背面恒1.0(照亮)。
+float pbrShadowFactor(float3 luvz, float NoL, float strength, float2 texel,
+                      SamplerState smp){
+    float2 uv = luvz.xy * 0.5 + 0.5;
+    if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998 ||
+        luvz.z <= 0.0 || luvz.z > 1.0) return 1.0;
+    float bias = 0.0012 + 0.0028 * (1.0 - saturate(NoL));
+    float d = luvz.z - bias;
+    float lit = 0.0;
+    lit += (uShadowMap.SampleLevel(smp, uv, 0).r < d) ? 0.0 : 1.0;
+    lit += (uShadowMap.SampleLevel(smp, uv + texel * float2( 1.0,  1.0), 0).r < d) ? 0.0 : 1.0;
+    lit += (uShadowMap.SampleLevel(smp, uv + texel * float2(-1.0,  1.0), 0).r < d) ? 0.0 : 1.0;
+    lit += (uShadowMap.SampleLevel(smp, uv + texel * float2( 1.0, -1.0), 0).r < d) ? 0.0 : 1.0;
+    lit += (uShadowMap.SampleLevel(smp, uv + texel * float2(-1.0, -1.0), 0).r < d) ? 0.0 : 1.0;
+    return lerp(1.0, lit * 0.2, saturate(strength));
+}
 
 // GLSL mod为floor语义(HLSL fmod是截断语义, 负数结果不同) — 按规范 a-b*floor(a/b)
 float pbrMod(float a, float b){ return a - b * floor(a / b); }
@@ -96,17 +139,41 @@ struct PbrCoreCtx {
     float roughness;     // 粗糙度
     float metallic;      // 金属度
     float specScale;     // 高光强度
+    // ---- #2566 IBL/阴影 (默认值=关闭; 调用方零初始化ctx后逐字段赋值) ----
+    float shadowMul;     // 方向光阴影因子(1=照亮=与旧版逐位一致; <1衰减方向项)
+    float4 iblCtl;       // x=IBL启用(>0.5) y=强度 z=视空间→天空世界系翻Z(粒子域=1) w=-
 };
 
-// 返回: 漫反射+高光+各向异性结构色 (最终色)
+// 返回: 漫反射+高光+各向异性结构色+IBL环境项 (最终色)
 // NspecOverride: 法线贴图扰动后的高光法线(未扰动传 x<-10 哨兵 → 用几何法线)
-float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C){
+// smp: 采样器(IBL/阴影图采样; 两大管线各自s0)
+float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C,
+                    SamplerState smp){
     // 环境光: 强度由lStr推导 + 黑图兜底0.30 + ambCoef乘法总开关
     float ambientStrength = lerp(0.08, 0.30, clamp(C.lStr, 0.0, 1.0));
     float ambCoef = max(C.ambCoef, 0.0);
     float3 envA = max(C.envAmbient, float3(0.30, 0.31, 0.33));
     float3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0)) * clamp(ambCoef, 0.0, 1.0)
                         + float3(max(ambCoef - 1.0, 0.0), max(ambCoef - 1.0, 0.0), max(ambCoef - 1.0, 0.0)); // GL: vec3(scalar) splat → float3(x,x,x)
+    // #2566 IBL协调: 环境让位预算+天空供给回退 (防双重计入且亮度守恒):
+    // budget=22.5%环境光亮度; 供给=天空辐照度漫反射亮度; fb=sat(supply/budget)。
+    // 天空亮→全额让位(预算由天空接管); 天空暗/IBL弱→按比例少让位(假环境保底,
+    // 即"回退纯色环境"语义); 净亮度变化=supply-budget*fb>=0, IBL开启永不暗化。
+    float3 iblDiff = float3(0, 0, 0);
+    if (C.iblCtl.x > 0.5) {
+        float3 Nw = C.N;
+        if (C.iblCtl.z > 0.5) Nw = float3(Nw.x, Nw.y, -Nw.z);
+        iblDiff = uEnvRad.SampleLevel(smp, Nw, PBR_IBL_DIFF_LOD).rgb
+                * baseColor * (1.0 - C.metallic) * C.iblCtl.y * 0.30;
+        const float3 LUM = float3(0.2126, 0.7152, 0.0722);
+        float budget = 0.225 * dot(ambientColor, LUM);
+        float supply = dot(iblDiff, LUM);
+        float fb = budget > 1e-4 ? saturate(supply / budget) : 0.0;
+        ambientColor *= 1.0 - 0.225 * fb;
+    }
+    // #2566 阴影因子只衰减方向光(漫反射方向项+双叶高光), 环境光/IBL不受阴影;
+    // shadowMul=1.0时dirStr≡C.lStr(IEEE x*1.0==x, 逐位零回归)
+    float dirStr = C.lStr * C.shadowMul;
 
     float3 N = C.N;                 // 几何法线(平滑, 漫反射/各向异性用)
     float3 geoN = N;
@@ -140,7 +207,7 @@ float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C){
     float D = ggxNDF(NdotH, a);
     float Vis = smithVis(specNdotV, specNdotL, a2);
     float3 F = schlickF(VdotH, F0);
-    float lGate = clamp(C.lStr, 0.0, 1.0);
+    float lGate = clamp(dirStr, 0.0, 1.0);   // #2566: 阴影衰减(=1.0时与C.lStr逐位一致)
     float3 specular = D * Vis * F * specNdotL * C.specScale * 3.0 * lGate;
 
     float roughWide = 0.75;
@@ -152,7 +219,7 @@ float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C){
 
     // 漫反射 (能量守恒 kd; 环境光不吃kd/facingMul)
     float3 kd = (1.0 - F) * (1.0 - metallic);
-    float3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * C.lStr * 0.70);
+    float3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * dirStr * 0.70);
 
     // 各向异性结构色: 特定角度(掠射带)下向设定颜色偏色 — 亮度保持式偏色:
     // aniso色按当前diffuse亮度缩放后lerp, 只偏色相/饱和度, 明度结构不变
@@ -174,7 +241,26 @@ float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C){
         }
     }
 
-    return finalDiffuse + specular;
+    float3 colOut = finalDiffuse + specular;
+    // ---- #2566 IBL: 天空环境镜面 + 辐照度漫反射 (iblCtl.x>0.5; 关闭=零执行零回归) ----
+    // cubemap=天空世界系(+Y上+Z前); 粒子域视空间(+Z朝相机)由iblCtl.z翻Z对齐,
+    // 场景域(fs_scene_mesh)世界空间恒等。
+    if (C.iblCtl.x > 0.5) {
+        float3 Nw = C.N;
+        float3 Vw = C.V;
+        if (C.iblCtl.z > 0.5) {
+            Nw = float3(Nw.x, Nw.y, -Nw.z);
+            Vw = float3(Vw.x, Vw.y, -Vw.z);
+        }
+        float3 R = reflect(-Vw, Nw);
+        // 环境镜面: mip链按roughness选mip × Karis DFG近似(能量守恒F0/kd同源);
+        // 天空漫反射iblDiff在上方按让位预算算好, 此处全额加入(亮度守恒)
+        float3 specRad = uEnvRad.SampleLevel(smp, R, C.roughness * PBR_IBL_SPEC_LOD_MAX).rgb;
+        float3 fS = envBRDFApprox(F0, C.roughness, NdotV);
+        colOut += specRad * fS * C.iblCtl.y * 0.55;
+        colOut += iblDiff;
+    }
+    return colOut;
 }
 
 #endif // PBR_CORE_HLSL

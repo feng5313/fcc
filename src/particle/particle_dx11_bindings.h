@@ -81,6 +81,10 @@ enum SrvSlot {
                            //   t42顺延登记, 待B(#2161) hlsl落地核对回填)
     kTVsOceanSurf  = 44,  // Texture2D uOceanSurfV (VS侧波面信息图 — #11328
                            //   漂浮叶/浮力物体波峰遮挡; vs_particle/vs_particle_mesh)
+    kTModelEnvRad  = 45,  // TextureCube uEnvRad (#2566 模型IBL天空辐射;
+                           //   pbr_core.hlsl声明, model_ibl bake, fs_particle_mesh)
+    kTModelShadow  = 46,  // Texture2D<float> uShadowMap (#2566 模型方向光
+                           //   1024²深度图; pbr_core.hlsl声明, render/E caster pass)
 };
 
 // ----------------------------------------------------------------------------
@@ -518,8 +522,10 @@ struct alignas(16) ParticleMeshVSParams {
     float uGlobalWind[2];          // +5840 全局风等效向量xy(微风+声浪换算;
                                    //      纸折态风驱动注入体消费)
     float _pGW[2];                 // +5848 对齐垫片
+    // ---- #2566 模型方向光阴影: 光空间VP行主序(uCurrentType==-4 caster pass) ----
+    F4 uShadowVP[4];               // +5856 行0..3 (行主序; 与FS b2 uShadowVP同值)
 };
-static_assert(sizeof(ParticleMeshVSParams) == 5856, "ParticleMeshVS=366reg(+uGlobalWind)");
+static_assert(sizeof(ParticleMeshVSParams) == 5920, "ParticleMeshVS=370reg(+uShadowVP #2566)");
 
 // fs_particle_mesh b2 (12816B = 801 reg)
 struct alignas(16) ParticleMeshFSParams {
@@ -546,8 +552,14 @@ struct alignas(16) ParticleMeshFSParams {
     int32_t uMaskUvLocal; int32_t uUseNormalMap; int32_t uHaloPass; int32_t uPaperDepthPass; // +12528
     int32_t uDynTexBase; int32_t _p7[3];          // +12544
     int32_t uTexBaseArr[64];    // +12560 (hlsl int4[16])
+    // ---- #2566 模型IBL/阴影 (reg 801-807; HLSL尾部同序追加) ----
+    F4 uModelIbl;               // +12816 [iblOn, iblStrength, specMaxLod(未用=0), -]
+    F4 uShadowCtl;              // +12832 [shadowOn, shadowStrength, camDist, -]
+    F4 uShadowVP[4];            // +12848 光空间VP行主序(与VS b1同值)
+    F4 uSunOverride;            // +12912 [视图空间太阳方向xyz, 启用>0.5]
+                                //        (sunFromWeather联动; 模型域PBR/shadow共用)
 };
-static_assert(sizeof(ParticleMeshFSParams) == 12816, "ParticleMeshFS=801reg(反射实测)");
+static_assert(sizeof(ParticleMeshFSParams) == 12928, "ParticleMeshFS=808reg(+IBL/shadow #2566)");
 
 // vs/fs_fullscreen_rain b1 (288B = 18 reg; VS无参数, 仅PS消费)
 struct alignas(16) FullscreenRainParams {

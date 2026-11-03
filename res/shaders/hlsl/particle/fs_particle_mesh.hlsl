@@ -51,6 +51,9 @@ Texture2D       uPerlinNormalTex: register(t36);
 Texture2D       uRippleHF       : register(t37);
 StructuredBuffer<int> uAtlasPages : register(t14);
 SamplerState s0 : register(s0);
+// #2566: 阴影图PCF点采样 (s1=point+clamp, render侧samplers[kSmpPointClamp];
+//      IBL cubemap t45/深度图t46在pbr_core.hlsl声明)
+SamplerState s1 : register(s1);
 
 cbuffer ParticleMeshFS : register(b2)
 {
@@ -77,6 +80,14 @@ cbuffer ParticleMeshFS : register(b2)
     int uMaskUvLocal; int uUseNormalMap; int uHaloPass; int uPaperDepthPass;      // reg 783
     int uDynTexBase; int3 _p7;                                                    // reg 784
     int4 uTexBaseArr[16];       // reg 785-800: GLSL uniform int uTexBase[64] 按4/reg打包(规范2C)
+    // ---- #2566 模型IBL/方向光阴影 (reg 801-807; C++镜像=bindings尾部同序) ----
+    float4 uModelIbl;           // reg 801: [iblOn, iblStrength, -, -]
+    float4 uShadowCtl;          // reg 802: [shadowOn, shadowStrength, camDist, -]
+    float4 uShadowVP0;          // reg 803: 光空间VP行主序 行0 (与VS b1同值)
+    float4 uShadowVP1;          // reg 804: 行1
+    float4 uShadowVP2;          // reg 805: 行2
+    float4 uShadowVP3;          // reg 806: 行3
+    float4 uSunOverride;        // reg 807: [视图空间太阳方向xyz, 启用>0.5]
 };
 // 同名访问函数保持 GLSL uTexBase[i] 语义
 int uTexBase(int i){ return uTexBaseArr[(i) >> 2][(i) & 3]; }
@@ -381,6 +392,9 @@ float atmosCoverage(uint pType){
 // 合理性: 覆盖完整球面方向, roll方位/pitch俯仰与UI滑条语义一致; 全域无零向量
 // ============================================================================
 float3 fsLightDir(){
+    // #2566: 模型域(vType≥17)光源方向取weather太阳(可选项默认关) —
+    // uSunOverride.xyz=视空间方向(世界→视=Z翻转, 模型域camPitch=0无需再旋)
+    if (uSunOverride.w > 0.5 && vType >= 17u) return uSunOverride.xyz;
     // per-emitter 光照(全类型): VS按粒子归属emitter填充vEmLight —
     // 调一个粒子的光照角度/强度, 其它粒子不变
     float4 lightParams = vEmLight;
@@ -484,6 +498,24 @@ float3 pbrShadeMesh(float3 baseColor, float2 uv, float seed,
     }
 
     // === 共享PBR核心 (BRDF数学单一事实源, 与FBX场景查看器完全同源) ===
+    // #2566 模型域(vType≥17)IBL+阴影: 门控关闭时shadowMul=1/iblCtl=0
+    // → pbrShadeCore内逐位旧观感(零回归)
+    float shadowMul = 1.0;
+    float4 iblCtl = float4(0.0, 0.0, 0.0, 0.0);
+    if ((uModelIbl.x > 0.5 || uShadowCtl.x > 0.5) && vType >= 17u) {
+        // 世界px域3D位重建: beh17/18恒persp=1 → vLocalPos.xy=worldPos.xy,
+        // vLocalPos.z=viewZ → worldZ = camDist(=uShadowCtl.z) - viewZ
+        float3 wpos = float3(vLocalPos.xy, uShadowCtl.z - vLocalPos.z);
+        if (uShadowCtl.x > 0.5) {
+            float4x4 svp = float4x4(uShadowVP0, uShadowVP1, uShadowVP2, uShadowVP3);
+            float3 luvz = mul(svp, float4(wpos, 1.0)).xyz;
+            shadowMul = pbrShadowFactor(luvz, saturate(dot(N, L)), uShadowCtl.y,
+                                        float2(1.0 / 1024.0, 1.0 / 1024.0), s1);
+        }
+        // z=1: 粒子视空间(+Z朝相机)→天空世界系(+Z向前)翻Z
+        if (uModelIbl.x > 0.5)
+            iblCtl = float4(1.0, uModelIbl.y, 1.0, 0.0);
+    }
     PbrCoreCtx C;
     C.N = N;
     C.V = V;
@@ -497,7 +529,9 @@ float3 pbrShadeMesh(float3 baseColor, float2 uv, float seed,
     C.roughness = roughness;
     C.metallic = metallic;
     C.specScale = specScale;
-    return pbrShadeCore(baseColor, N_spec, C);
+    C.shadowMul = shadowMul;
+    C.iblCtl = iblCtl;
+    return pbrShadeCore(baseColor, N_spec, C, s0);
 }
 float3 blackbodyApprox(float t){
  t=clamp(t,0.0,1.0);

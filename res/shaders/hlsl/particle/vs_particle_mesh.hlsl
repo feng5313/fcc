@@ -46,8 +46,12 @@
 //       int   uTexBaseArr[16][4];                       // reg 4125..4140 (64 int 按4/reg)
 //       uint  uBehaviorAliasArr[16][4];                 // reg 4141..4156 (64 uint 按4/reg)
 //       int   uTypeDepthModeArr[16][4];                 // reg 4157..4172 (64 int 按4/reg)
-//       int   uTypeVariantCountArr[16][4];              // reg 4173..4188 (64 int 按4/reg)
+//       int   uTypeVariantCountArr[16][4];               // reg 4173..4188 (64 int 按4/reg)
+//       float uGlobalWind[2]; float _pGW[2];             // reg 4189
+//       float uShadowVP[4][4];                           // reg 4190..4193 #2566 光空间VP(行主序)
 //   };
+//   uCurrentType: -1=合并 / -2=鱼 / -3=不透明真深度 / -4=#2566模型阴影caster
+//                 (仅beh17/18, 输出uShadowVP×worldPos光空间clip, 无FS)
 // ============================================================================
 // 池t0=结构化SRV(stride128; D3D11禁structured+RAW双misc标志→无RAW字节视图)。
 // Pool128与CS Particle(decl_core: 8×float4)同布局; 死代码消除后仅取所需float4分量。
@@ -116,8 +120,13 @@ cbuffer ParticleMeshVS : register(b1) {
     float4 uTypeDensityArr[16];         // uTypeDensity[64] #2412: per-type水中密度(0=禁用浮力;
                                         // 按实际屏幕位置判定水下折射层; 按原始类型id)
     float2 uGlobalWind;                 // 全局风等效向量(微风+声浪换算; 粒子面板风废除后
-                                        // 纸折态/云雾平流方向统一风源)
+                                         // 纸折态/云雾平流方向统一风源)
     float2 _pGW;
+    // #2566 模型方向光阴影: 光空间VP(行主序; uCurrentType==-4 caster pass消费)
+    float4 uShadowVP0;                  // 行0
+    float4 uShadowVP1;                  // 行1
+    float4 uShadowVP2;                  // 行2
+    float4 uShadowVP3;                  // 行3
 };
 // GLSL uniform 数组按 4/reg 打包(规范2C) — 同名访问函数保持语义
 int   uTexBase(int i)        { return uTexBaseArr[(i) >> 2][(i) & 3]; }
@@ -316,10 +325,15 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                    && (uCurrentType != -2);
        // 内置t6同理 — 鱼类专属pass(-2)豁免, 合并pass(-1)剔除防双绘
        // (双绘=鱼pass真z-test正确遮挡被合并pass无深度重画覆盖 → 远侧鳍/尾盖回体表)
-       if(life<=0.0
-        ||(uCurrentType>=0&&ft!=uCurrentType)
-        ||(uCurrentType==-3&&!opqMesh)
-        ||(uCurrentType==-1&&(ft==6||ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX||opqMesh))){
+       // #2566: -4=模型阴影caster pass — 仅静态mesh域(beh17/18=泡泡/自注册模型)绘制
+       bool shadowDom = (uCurrentType == -4) &&
+                        (uBehaviorAlias(min((uint)ft, 63u)) == 17u ||
+                         uBehaviorAlias(min((uint)ft, 63u)) == 18u);
+        if(life<=0.0
+         ||(uCurrentType>=0&&ft!=uCurrentType)
+         ||(uCurrentType==-3&&!opqMesh)
+         ||(uCurrentType==-4&&!shadowDom)
+         ||(uCurrentType==-1&&(ft==6||ft==3||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15||dynFishX||opqMesh))){
      // life耗尽/类型不匹配 → 离屏丢弃
      // t3纸片移出合并pass — 深折V形粒子间排序键(-z)接近, bitonic结果随
      // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)
@@ -1271,6 +1285,12 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // GL NDC z∈[-1,1]；D3D 裁剪 z∈[0,1]。负值被近平面裁掉=壳体正面消失、内腔露出。
         float zDxM = zNdcM * 0.5 + 0.5;
         o.pos = float4(screenPos / (uScreenSize * 0.5), zDxM, 1.0);
+        // #2566 阴影caster(-4): 输出光空间裁剪坐标(worldPos=世界px域3D位,
+        // beh17/18恒persp=1 → worldPos未被透视除污染; 行主序uShadowVP×列向量)
+        if (uCurrentType == -4) {
+            float4x4 svpS = float4x4(uShadowVP0, uShadowVP1, uShadowVP2, uShadowVP3);
+            o.pos = mul(svpS, float4(worldPos, 1.0));
+        }
     } else {
     // === 体积粒子: raymarch投影 ===
     vNearFade = 1.0;  // 体积粒子不做接近镜头淡出

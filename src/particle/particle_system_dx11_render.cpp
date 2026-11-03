@@ -35,6 +35,8 @@
 #include "../scene_snapshot.h"   // (#2563) lightScene 快照改共享场景快照服务 /*[S1#2563]*/
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
+#include "../model_ibl.h"        // #2566 模型IBL环境bake(主设备单例)
+#include "../weather_system.h"   // #2566 天空状态(太阳/浑浊度/月光)
 
 #include <cstdio>
 #include <cstdlib>
@@ -396,12 +398,58 @@ void ParticleSystem::GPUResources::releaseRenderState() {
         SAFE_RELEASE(rippleRtv[i]);
         SAFE_RELEASE(rippleSrv[i]);
     }
+    // #2566 模型方向光阴影
+    SAFE_RELEASE(modelShadowTex); SAFE_RELEASE(modelShadowDsv);
+    SAFE_RELEASE(modelShadowSrv); SAFE_RELEASE(rsShadowCull);
     // 诊断staging
     SAFE_RELEASE(diagStaging);
     diagStagingBytes = 0;
     renderStateReady = false;
     // 注: 桥接SRV(extAtlasSrv/extCollisionSrv/extPerlinNormalSrv/
     // extRippleHfPhySrv)非本结构所有 — releaseAll只置null不Release。
+}
+
+// #2566 模型方向光阴影深度图幂等懒建 — 1024² R32_TYPELESS(D32)+SRV(R32F)
+// + 正面剔除光栅态(收端自阴影减acne)。仅在模型在场且shadowOn时被调用。
+bool ParticleSystem::GPUResources::ensureModelShadow() {
+    if (modelShadowDsv && modelShadowSrv) return true;
+    if (!g_dx11.device) return false;
+    SAFE_RELEASE(modelShadowTex);
+    SAFE_RELEASE(modelShadowDsv);
+    SAFE_RELEASE(modelShadowSrv);
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = td.Height = 1024;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32_TYPELESS;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &modelShadowTex)) ||
+        !modelShadowTex)
+        return false;
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd = {};
+    dd.Format = DXGI_FORMAT_D32_FLOAT;
+    dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    g_dx11.device->CreateDepthStencilView(modelShadowTex, &dd, &modelShadowDsv);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = DXGI_FORMAT_R32_FLOAT;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MostDetailedMip = 0;
+    sd.Texture2D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(modelShadowTex, &sd, &modelShadowSrv);
+    if (!modelShadowDsv || !modelShadowSrv) return false;
+    if (!rsShadowCull) {
+        // 正面剔除(深度pass画背面) — 封闭模型收端acne减半; 模型域全双面
+        // (rsCullNone语义)由caster沿用cullFront不致漏光(背面仍入深度图)
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_FRONT;
+        rd.FrontCounterClockwise = TRUE;   // 与主链路CCW=正面一致
+        rd.DepthClipEnable = TRUE;
+        g_dx11.device->CreateRasterizerState(&rd, &rsShadowCull);
+    }
+    return rsShadowCull != nullptr;
 }
 
 // ============================================================================
@@ -1514,6 +1562,157 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         }
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const uint64_t mask = drawTypeMask_;  // 64类型位域
+
+        // ===== #2566 模型IBL环境bake + 方向光阴影caster pass =====
+        // 门控: 静态mesh域(beh17/18)模型在场才激活; 关闭时全跳过
+        // (mf/mp零初始化字段=0 → shader侧早退, 逐像素零回归)。
+        // 注: modelibl::maybeBake内部改OM/RS/viewport/topology — 本块尾统一
+        // 重建主链路状态(vSsN及后续pass依赖)。
+        {
+            int modelType = -1;         // 首个在场的模型类型(光照/阴影代表)
+            int modelMaxVerts = 0;      // caster pass顶点数上限
+            {
+                auto& regMI = ParticleRegistry::instance();
+                for (int t = 0; t < kMaxParticleTypes; ++t) {
+                    if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0)
+                        continue;
+                    const uint32_t beh = regMI.behaviorOf(t);
+                    if (beh != 17u && beh != 18u) continue;
+                    if (modelType < 0) modelType = t;
+                    int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
+                                                       : meshCounts_[t];
+                    if (dc > modelMaxVerts) modelMaxVerts = dc;
+                }
+            }
+            bool iblActive = false;
+            bool shadowActive = false;
+            float lvp[16] = {};         // 光空间VP行主序
+            float sunView[3] = {0, 0, 0};
+            bool sunOverride = false;
+            if (modelType >= 0 && modelMaxVerts > 0) {
+                const modelibl::Settings& mset = modelibl::settings();
+                // ---- IBL: 全局开 → bake环境cubemap (天空环境光随天气模型,
+                //      不依赖云彩线框#9750; 关闭/失败→纯色ambient回退) ----
+                ID3D11ShaderResourceView* envSrv = nullptr;
+                if (mset.iblEnabled.load()) {
+                    static long long s_iblFrame = 0;
+                    const weather::State& st = weather::state();
+                    if (modelibl::main().maybeBake(
+                            g_dx11.device, ctx, st.sunDir,
+                            weather::params().turbidity, st.moonColor,
+                            st.moonI, ++s_iblFrame)) {
+                        envSrv = modelibl::main().srv();
+                        iblActive = true;
+                    }
+                }
+                // ---- 光源方向(视空间=世界px域轴向一致): ----
+                // 默认=模型首类型typeLight(roll/pitch, 与VS/FS同构A/B公式);
+                // sunFromWeather开=weather太阳(世界→视=Z翻转)
+                float Lv[3];
+                sunOverride = mset.sunFromWeather.load() != 0;
+                if (sunOverride) {
+                    const float* sd = weather::state().sunDir;
+                    Lv[0] = sd[0]; Lv[1] = sd[1]; Lv[2] = -sd[2];
+                    sunView[0] = Lv[0]; sunView[1] = Lv[1]; sunView[2] = Lv[2];
+                } else {
+                    const float roll = typeLight_[modelType][0];
+                    const float pitch = typeLight_[modelType][1];
+                    const float rr = roll * (3.14159265358979f / 180.0f);
+                    const float pr = pitch * (3.14159265358979f / 180.0f);
+                    const float cr = std::cos(rr), sr = std::sin(rr);
+                    const float A[3] = {cr * 0.3f - sr * 0.4f,
+                                        sr * 0.3f + cr * 0.4f, 0.8f};
+                    const float B[3] = {-cr, sr, 0.0f};
+                    const float cp = std::cos(pr), sp2 = std::sin(pr);
+                    Lv[0] = cp * A[0] + sp2 * B[0];
+                    Lv[1] = cp * A[1] + sp2 * B[1];
+                    Lv[2] = cp * A[2] + sp2 * B[2];
+                }
+                float ll = std::sqrt(Lv[0] * Lv[0] + Lv[1] * Lv[1] +
+                                     Lv[2] * Lv[2]);
+                if (ll > 1e-5f) {
+                    Lv[0] /= ll; Lv[1] /= ll; Lv[2] /= ll;
+                } else {
+                    Lv[0] = 0.3f; Lv[1] = 0.4f; Lv[2] = 0.8f;
+                }
+                if (sunOverride) {
+                    sunView[0] = Lv[0]; sunView[1] = Lv[1]; sunView[2] = Lv[2];
+                }
+                // ---- 光空间正交箱(世界px域: 原点=屏心, y上, z朝相机) ----
+                // xy半幅=屏对角/2(覆盖任意光向旋转), z半幅=camH(模型mesh
+                // z向偏移裕量; cameraDist=camH*2与VS同式)
+                const float worldH = (worldH_ > 0) ? worldH_ : (float)screenH_;
+                const float worldW = (worldW_ > 0) ? worldW_ : (float)screenW_;
+                const float camH = std::max(worldH, (float)screenH_);
+                const float halfR =
+                    0.5f * std::sqrt(worldW * worldW + worldH * worldH);
+                {
+                    float up[3] = {0.0f, 1.0f, 0.0f};
+                    if (std::fabs(Lv[1]) > 0.99f) { up[0] = 1.0f; up[1] = 0.0f; }
+                    float rx = up[1] * Lv[2] - up[2] * Lv[1];
+                    float ry = up[2] * Lv[0] - up[0] * Lv[2];
+                    float rz = up[0] * Lv[1] - up[1] * Lv[0];
+                    float rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    if (rl < 1e-5f) { rx = 1; ry = 0; rz = 0; rl = 1; }
+                    rx /= rl; ry /= rl; rz /= rl;
+                    float ux = Lv[1] * rz - Lv[2] * ry;
+                    float uy = Lv[2] * rx - Lv[0] * rz;
+                    float uz = Lv[0] * ry - Lv[1] * rx;
+                    const float ir = 1.0f / halfR;
+                    const float iz = 1.0f / (2.0f * camH);
+                    lvp[0] = rx * ir; lvp[1] = ry * ir; lvp[2] = rz * ir; lvp[3] = 0.0f;
+                    lvp[4] = ux * ir; lvp[5] = uy * ir; lvp[6] = uz * ir; lvp[7] = 0.0f;
+                    lvp[8] = -Lv[0] * iz; lvp[9] = -Lv[1] * iz; lvp[10] = -Lv[2] * iz;
+                    lvp[11] = 0.5f;
+                    lvp[12] = 0.0f; lvp[13] = 0.0f; lvp[14] = 0.0f; lvp[15] = 1.0f;
+                }
+                // ---- 阴影caster pass(全局开+资源就绪) ----
+                if (mset.shadowEnabled.load() &&
+                    gpu_->ensureModelShadow()) {
+                    ctx->ClearDepthStencilView(gpu_->modelShadowDsv,
+                                               D3D11_CLEAR_DEPTH, 1.0f, 0);
+                    D3D11_VIEWPORT svp1024 = {0, 0, 1024.0f, 1024.0f, 0.0f, 1.0f};
+                    ctx->RSSetViewports(1, &svp1024);
+                    ctx->OMSetRenderTargets(0, nullptr, gpu_->modelShadowDsv);
+                    ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
+                    ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);
+                    ctx->RSSetState(gpu_->rsShadowCull);
+                    ctx->PSSetShader(nullptr, nullptr, 0);   // depth-only无FS
+                    memcpy(mp.uShadowVP, lvp, sizeof(lvp));
+                    mp.uCurrentType = -4;                    // caster模式(VS过滤beh17/18)
+                    uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                    ctx->DrawInstanced(modelMaxVerts, drawMeshPad_, 0, 0);
+                    shadowActive = true;
+                }
+                // ---- 恢复主链路状态(bake/caster改过VS/PS/OM/RS/viewport/拓扑) ----
+                ctx->VSSetShader(gpu_->meshVS, nullptr, 0);
+                ctx->PSSetShader(gpu_->meshPS, nullptr, 0);
+                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ctx->RSSetState(gpu_->rsCullNone);
+                ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
+                ctx->RSSetViewports(1, &vp);
+                ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+                ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0);
+                // ---- FS常量 + SRV(t45环境/t46深度) ----
+                const float iblStr = mset.iblStrength.load();
+                mf.uModelIbl = mkF4(iblActive ? 1.0f : 0.0f,
+                                    iblActive ? (iblStr < 0.0f ? 0.0f : iblStr)
+                                              : 0.0f,
+                                    0.0f, 0.0f);
+                mf.uShadowCtl = mkF4(shadowActive ? 1.0f : 0.0f,
+                                     mset.shadowStrength.load(), camH * 2.0f,
+                                     0.0f);
+                memcpy(mf.uShadowVP, lvp, sizeof(lvp));
+                mf.uSunOverride = mkF4(sunView[0], sunView[1], sunView[2],
+                                       sunOverride ? 1.0f : 0.0f);
+                memcpy(mp.uShadowVP, lvp, sizeof(mp.uShadowVP));
+                mp.uCurrentType = -1;    // 后续pass自设, 复位安全值
+                ctx->PSSetShaderResources(dxb::kTModelEnvRad, 1, &envSrv);
+                ID3D11ShaderResourceView* shSrv =
+                    shadowActive ? gpu_->modelShadowSrv : nullptr;
+                ctx->PSSetShaderResources(dxb::kTModelShadow, 1, &shSrv);
+            }
+        }
 
         // ===== Pass 1a0S: #2343 查看器AA — 静态mesh域(行为域17)在场时opq族超采样 =====
         // 语义对齐AA=关路径: 超采样RT内以opq pass同款uCurrentType=-3(alpha≥0.5

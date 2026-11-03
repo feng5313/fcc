@@ -40,6 +40,12 @@ cbuffer SceneFrameCB : register(b0) {
     float4   uNorm;       // [useNormalMap, normalStrength, normalFreq, specScale]
     float4   uPbr2;       // [metallic, alphaCutoff, rippleOn, rippleAmp]
     float4   uPbr3;       // [rippleScale, uvWrapU, uvWrapV, -]
+    // ---- #2566 IBL+阴影 (与fs_scene_mesh.hlsl同声明) ----
+    float4   uLightVP0;   // 光空间VP矩阵行0 (行主序)
+    float4   uLightVP1;
+    float4   uLightVP2;
+    float4   uLightVP3;
+    float4   uIbl;        // [iblOn, iblStrength, shadowOn, shadowStrength]
 };
 
 // b1 子网格绘制常量 (VS/FS共用; 等价C++ struct见gpu_scene_dx11.cpp SceneDrawCB)
@@ -95,5 +101,10 @@ VsOut VSMain(uint vid : SV_VertexID) {
     o.vNrm = sn;
     o.vUV = float2(d0.w, d1.x);
     o.pos = mul(uVP, float4(sp, 1.0)); // GL: uVP * vec4(sp, 1.0) (column-major)
+    // #2566 阴影深度pass(uPass=3): 输出光空间裁剪坐标 (行主序uLightVP×世界位)
+    if (uPass == 3) {
+        float4x4 svp = float4x4(uLightVP0, uLightVP1, uLightVP2, uLightVP3);
+        o.pos = mul(svp, float4(sp, 1.0));
+    }
     return o;
 }

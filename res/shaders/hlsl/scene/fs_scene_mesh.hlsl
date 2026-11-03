@@ -14,8 +14,11 @@
 // ---- 场景域绑定表 (gpu_scene_dx11.cpp 与本文件同步维护) ----
 //   t4  = MatParamBuf StructuredBuffer<float4> 2/材质 [baseColor][roughness,texIdx,-,-]
 //   t32 = uTex Texture2D 材质贴图(白色1x1兜底)
+//   t45 = uEnvRad TextureCube 天空辐射IBL (pbr_core声明; model_ibl bake)
+//   t46 = uShadowMap Texture2D 1024²方向光深度 (pbr_core声明; R32F)
 //   s0  = 采样器: C++按uvWrapU/uvWrapV绑定4个静态对象之一
 //        (wrap,wrap)|(wrap,mirror)|(mirror,wrap)|(mirror,mirror), 全trilinear
+//   s1  = uSmpPoint 点采样(阴影图PCF)
 //   b0/b1 = 与vs_scene_mesh.hlsl共用 (帧常量/子网格绘制常量)
 // 等价C++ struct: gpu_scene_dx11.cpp SceneFrameCB/SceneDrawCB (逐字段一致)
 // ============================================================================
@@ -25,6 +28,8 @@ StructuredBuffer<float4> matParams : register(t4); // 2/材质
 
 Texture2D    uTex : register(t32);
 SamplerState uSmp : register(s0);
+// #2566: 阴影图PCF专用点采样(深度值禁双线性插值)
+SamplerState uSmpPoint : register(s1);
 
 cbuffer SceneFrameCB : register(b0) {
     float4x4 uVP;
@@ -37,6 +42,12 @@ cbuffer SceneFrameCB : register(b0) {
     float4   uNorm;        // [useNormalMap, normalStrength, normalFreq, specScale]
     float4   uPbr2;        // [metallic, alphaCutoff, rippleOn, rippleAmp]
     float4   uPbr3;        // [rippleScale, uvWrapU, uvWrapV, -]
+    // ---- #2566 IBL+阴影 (SceneFrameCB 176→256B; gpu_scene_dx11.cpp镜像) ----
+    float4   uLightVP0;    // 光空间VP矩阵行0 (行主序; uPass=3深度pass/FS投影共用)
+    float4   uLightVP1;    // 行1
+    float4   uLightVP2;    // 行2
+    float4   uLightVP3;    // 行3
+    float4   uIbl;         // [iblOn, iblStrength, shadowOn, shadowStrength]
 };
 
 cbuffer SceneDrawCB : register(b1) {
@@ -170,7 +181,19 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     C.roughness = roughness;
     C.metallic = uPbr2.x;
     C.specScale = uNorm.w;
-    float3 rgb = pbrShadeCore(baseColor, Nspec, C);
+    // #2566 阴影: 世界位→光空间→PCF 5-tap (shadowOn=0时shadowMul=1逐位旧观感)
+    float shadowMul = 1.0;
+    if (uIbl.z > 0.5) {
+        float4x4 svp = float4x4(uLightVP0, uLightVP1, uLightVP2, uLightVP3);
+        float3 luvz = mul(svp, float4(i.vWorld, 1.0)).xyz;
+        shadowMul = pbrShadowFactor(luvz, saturate(dot(N, L)), uIbl.w,
+                                    float2(1.0 / 1024.0, 1.0 / 1024.0),
+                                    uSmpPoint);
+    }
+    C.shadowMul = shadowMul;
+    // #2566 IBL: 天空cubemap环境镜面+辐照度 (世界空间直采, 无视空间翻转)
+    C.iblCtl = float4(uIbl.x > 0.5 ? 1.0 : 0.0, uIbl.y, 0.0, 0.0);
+    float3 rgb = pbrShadeCore(baseColor, Nspec, C, uSmp);
 
     // ---- 预乘输出 (pass0/1 不透明写深; pass2 软alpha over混合) ----
     if (uPass != 2) {

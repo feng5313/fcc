@@ -818,6 +818,7 @@ add_executable(fcc WIN32
     src/gltf_model.cpp     # #1951: glb/glTF 解析(fastgltf) → FbxSceneData
     ${FCC_GPU_SCENE_SRC}   # #1876: 通用GPU场景渲染架构 (粒子+FBX统一, 纯GPU; #2163 DX11分支用gpu_scene_dx11.cpp)
     src/fbx_player.cpp     # #1773: FBX 模型查看播放器
+    src/model_ibl.cpp      # /*[S4#2566]*/ 模型IBL环境立方图bake(天空解析辐射→cubemap+mip链)
     src/preloader.cpp
     src/busy_indicator.cpp   # #2103: 后台忙碌提示(图片左下角黑边黄字)
     src/image_ops.cpp

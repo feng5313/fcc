@@ -349,6 +349,12 @@ static void parsePbr(const json& a, gpuscene::PbrParams& p) {
     p.alphaCutoff = getf("alpha_cutoff", p.alphaCutoff);
     p.uvWrapU = geti("uv_wrap_u", p.uvWrapU);   // 0=REPEAT(band UV fract语义)
     p.uvWrapV = geti("uv_wrap_v", p.uvWrapV);
+    // #2566: 模型IBL+方向光阴影 (默认=ibl开/shadow关; 关闭=旧观感零回归)
+    p.iblOn = geti("ibl", p.iblOn);
+    p.iblStrength = getf("ibl_strength", p.iblStrength);
+    p.shadowOn = geti("shadow", p.shadowOn);
+    p.shadowStrength = getf("shadow_strength", p.shadowStrength);
+    p.sunFromWeather = geti("sun_from_weather", p.sunFromWeather);
 }
 
 static uint32_t parseClear(const json& a) {

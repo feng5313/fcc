@@ -34,6 +34,8 @@
 #include "fbx_math.h"
 #include "shader_manager.h"
 #include "log.h"
+#include "model_ibl.h"      // #2566 IBL环境bake
+#include "weather_system.h" // #2566 天空状态(太阳方向/浑浊度)
 
 #include <algorithm>
 #include <atomic>
@@ -329,8 +331,11 @@ struct SceneFrameCB {
   float norm[4];       // uNorm
   float pbr2[4];       // uPbr2
   float pbr3[4];       // uPbr3
+  // ---- #2566: IBL/阴影 (fs/vs_scene_mesh.hlsl镜像; 176→256B) ----
+  float lightVP[16];   // uLightVP0..3 光空间VP(行主序; pass3深度/FS投影共用)
+  float ibl[4];        // uIbl [iblOn, iblStrength, shadowOn, shadowStrength]
 };
-static_assert(sizeof(SceneFrameCB) == 176, "b0布局须与HLSL一致");
+static_assert(sizeof(SceneFrameCB) == 256, "b0布局须与HLSL一致(#2566扩展)");
 
 // b1 子网格绘制常量 (每draw一次)
 struct SceneDrawCB {
@@ -396,6 +401,14 @@ struct SceneGpu::Impl {
   ID3D11SamplerState* smpWM = nullptr; // (wrap,mirror)
   ID3D11SamplerState* smpMW = nullptr; // (mirror,wrap)
   ID3D11SamplerState* smpMM = nullptr; // (mirror,mirror)
+  ID3D11SamplerState* smpPoint = nullptr; // s1: #2566 阴影图PCF点采样
+  // ---- #2566 模型IBL+方向光阴影 ----
+  ID3D11Texture2D* shadowTex = nullptr; // 1024² R32_TYPELESS(D32)深度图
+  ID3D11DepthStencilView* shadowDsv = nullptr;
+  ID3D11ShaderResourceView* shadowSrv = nullptr; // R32_FLOAT读
+  ID3D11RasterizerState* rsShadowCull = nullptr; // 剔正面(减少receiver acne)
+  modelibl::Env envOwn;   // worker设备实例(mainDev时共用modelibl::main())
+  long long frameCounter = 0; // bake同帧去重用
   // ---- 场景 (CPU镜像, 与GL版同构) ----
   struct CpuMaterial {
     float baseColor[4];
@@ -538,6 +551,10 @@ struct SceneGpu::Impl {
     SAFE_RELEASE(bsOff); SAFE_RELEASE(bsOver);
     SAFE_RELEASE(smpWW); SAFE_RELEASE(smpWM);
     SAFE_RELEASE(smpMW); SAFE_RELEASE(smpMM);
+    SAFE_RELEASE(smpPoint);
+    SAFE_RELEASE(shadowTex); SAFE_RELEASE(shadowDsv);
+    SAFE_RELEASE(shadowSrv);
+    SAFE_RELEASE(rsShadowCull);
   }
 
   // ---- StructuredBuffer SRV 工具 (本实例设备) ----
@@ -718,6 +735,35 @@ struct SceneGpu::Impl {
     dev->CreateSamplerState(&sd, &smpMW);
     sd.AddressV = D3D11_TEXTURE_ADDRESS_MIRROR;
     dev->CreateSamplerState(&sd, &smpMM);
+    // s1: 阴影图PCF点采样 (深度值禁双线性)
+    D3D11_SAMPLER_DESC sp = sd;
+    sp.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sp.AddressU = sp.AddressV = sp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    dev->CreateSamplerState(&sp, &smpPoint);
+    // #2566 阴影深度图: 1024² R32_TYPELESS(D32) + 正面剔除光栅态
+    D3D11_TEXTURE2D_DESC st{};
+    st.Width = st.Height = 1024;
+    st.MipLevels = 1;
+    st.ArraySize = 1;
+    st.Format = DXGI_FORMAT_R32_TYPELESS;
+    st.SampleDesc.Count = 1;
+    st.Usage = D3D11_USAGE_DEFAULT;
+    st.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(dev->CreateTexture2D(&st, nullptr, &shadowTex)) && shadowTex) {
+      D3D11_DEPTH_STENCIL_VIEW_DESC ddsv{};
+      ddsv.Format = DXGI_FORMAT_D32_FLOAT;
+      ddsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+      dev->CreateDepthStencilView(shadowTex, &ddsv, &shadowDsv);
+      D3D11_SHADER_RESOURCE_VIEW_DESC dsv2{};
+      dsv2.Format = DXGI_FORMAT_R32_FLOAT;
+      dsv2.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      dsv2.Texture2D.MostDetailedMip = 0;
+      dsv2.Texture2D.MipLevels = 1;
+      dev->CreateShaderResourceView(shadowTex, &dsv2, &shadowSrv);
+    }
+    D3D11_RASTERIZER_DESC rsd = rd;   // 上方opq光栅描述(Solid/DepthClip)
+    rsd.CullMode = D3D11_CULL_FRONT;  // 深度pass画背面(收端自阴影减阴影 acne)
+    dev->CreateRasterizerState(&rsd, &rsShadowCull);
     // 常量缓冲 (DYNAMIC+WRITE_DISCARD逐帧/逐draw写)
     D3D11_BUFFER_DESC cd{};
     cd.Usage = D3D11_USAGE_DYNAMIC;
@@ -732,7 +778,7 @@ struct SceneGpu::Impl {
     qd.Query = D3D11_QUERY_EVENT;
     dev->CreateQuery(&qd, &evQuery);
     return rsCull && rsNone && dsWrite && dsTest && bsOff && bsOver && smpWW &&
-           smpWM && smpMW && smpMM && cbFrame && cbDraw && evQuery;
+           smpWM && smpMW && smpMM && smpPoint && cbFrame && cbDraw && evQuery;
   }
 
   // ---------------------------------------------------------------- 离屏RT
@@ -1079,6 +1125,80 @@ struct SceneGpu::Impl {
     cb0.pbr3[1] = (float)p.uvWrapU;
     cb0.pbr3[2] = (float)p.uvWrapV;
     cb0.pbr3[3] = 0.0f;
+
+    // ---- #2566 光空间VP + IBL bake + 常量 ----
+    // 光源方向(世界): roll/pitch球坐标(=fs_scene_mesh sceneLightDir同构);
+    // sunFromWeather=1时取weather太阳方位/仰角(可选项默认关)
+    float Lw[3];
+    if (p.sunFromWeather) {
+      const float* sd = weather::state().sunDir;
+      Lw[0] = sd[0]; Lw[1] = sd[1]; Lw[2] = sd[2];
+      float len = std::sqrt(Lw[0] * Lw[0] + Lw[1] * Lw[1] + Lw[2] * Lw[2]);
+      if (len > 1e-5f) {
+        Lw[0] /= len; Lw[1] /= len; Lw[2] /= len;
+      } else {
+        Lw[0] = 0.0f; Lw[1] = 1.0f; Lw[2] = 0.0f;
+      }
+    } else {
+      const float rr = p.lightRoll * (3.14159265358979f / 180.0f);
+      const float pr = p.lightPitch * (3.14159265358979f / 180.0f);
+      Lw[0] = std::sin(rr) * std::cos(pr);
+      Lw[1] = std::sin(pr);
+      Lw[2] = std::cos(rr) * std::cos(pr);
+    }
+    // 包围球正交箱(稳定: bounds固定, 光向变化才旋转; z∈[0,1]沿-L)
+    {
+      float up[3] = {0.0f, 1.0f, 0.0f};
+      if (std::fabs(Lw[1]) > 0.99f) { up[0] = 1.0f; up[1] = 0.0f; }
+      float rx = up[1] * Lw[2] - up[2] * Lw[1];
+      float ry = up[2] * Lw[0] - up[0] * Lw[2];
+      float rz = up[0] * Lw[1] - up[1] * Lw[0];
+      float rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+      if (rl < 1e-5f) { rx = 1.0f; ry = 0.0f; rz = 0.0f; rl = 1.0f; }
+      rx /= rl; ry /= rl; rz /= rl;
+      float ux = Lw[1] * rz - Lw[2] * ry;
+      float uy = Lw[2] * rx - Lw[0] * rz;
+      float uz = Lw[0] * ry - Lw[1] * rx;
+      const float r = boundsRadius > 1e-4f ? boundsRadius : 1.0f;
+      const float ir = 1.0f / r;
+      const float dc = Lw[0] * boundsCenter[0] + Lw[1] * boundsCenter[1] +
+                       Lw[2] * boundsCenter[2];
+      // 行主序: lclip = M_row × (p,1); xy∈[-1,1], z∈[0,1]
+      cb0.lightVP[0] = rx * ir;
+      cb0.lightVP[1] = ry * ir;
+      cb0.lightVP[2] = rz * ir;
+      cb0.lightVP[3] = -(rx * boundsCenter[0] + ry * boundsCenter[1] +
+                         rz * boundsCenter[2]) * ir;
+      cb0.lightVP[4] = ux * ir;
+      cb0.lightVP[5] = uy * ir;
+      cb0.lightVP[6] = uz * ir;
+      cb0.lightVP[7] = -(ux * boundsCenter[0] + uy * boundsCenter[1] +
+                         uz * boundsCenter[2]) * ir;
+      cb0.lightVP[8] = -Lw[0] * 0.5f * ir;
+      cb0.lightVP[9] = -Lw[1] * 0.5f * ir;
+      cb0.lightVP[10] = -Lw[2] * 0.5f * ir;
+      cb0.lightVP[11] = (dc + r) * 0.5f * ir;
+      cb0.lightVP[12] = 0.0f; cb0.lightVP[13] = 0.0f;
+      cb0.lightVP[14] = 0.0f; cb0.lightVP[15] = 1.0f;
+    }
+    // IBL: 天空已配置且开启时bake环境立方图(worker设备自有实例;
+    // mainDev时与粒子查看器共用modelibl::main())
+    bool iblActive = false;
+    const modelibl::Settings& mset = modelibl::settings();
+    if (p.iblOn && mset.iblEnabled.load()) {
+      const weather::State& st = weather::state();
+      modelibl::Env& env = mainDev ? modelibl::main() : envOwn;
+      // this->显式: renderCore局部ctx(指针)遮蔽同名成员方法
+      iblActive = env.maybeBake(this->dev(), this->ctx(), st.sunDir,
+                                weather::params().turbidity, st.moonColor,
+                                st.moonI, ++frameCounter);
+    }
+    const bool shadowActive = p.shadowOn != 0;
+    const float iblStr = p.iblStrength * mset.iblStrength.load();
+    cb0.ibl[0] = iblActive ? 1.0f : 0.0f;
+    cb0.ibl[1] = iblStr < 0.0f ? 0.0f : iblStr;
+    cb0.ibl[2] = shadowActive ? 1.0f : 0.0f;
+    cb0.ibl[3] = p.shadowStrength;   // 离屏强度=渲染参数直传(RPC可控)
     if (!writeCb(cbFrame, &cb0, sizeof(cb0))) return false;
 
     // ---- 清屏 (预乘) + 管线状态 ----
@@ -1111,7 +1231,50 @@ struct SceneGpu::Impl {
     ctx->PSSetShaderResources(0, 5, srvs);
     // 采样器按uvWrap组合四选一 (GL per-draw glTexParameteri等价)
     ID3D11SamplerState* smp = p.uvWrapU ? (p.uvWrapV ? smpMM : smpMW)
-                                        : (p.uvWrapV ? smpWM : smpWW);
+                                         : (p.uvWrapV ? smpWM : smpWW);
+
+    // ---- #2566 方向光阴影深度pass (shadowOn=0零开销早退; 全子网格cast) ----
+    // depth-only: 无FS(null PS)+只绑DSV; 正面剔除减少receiver acne
+    // (doubleSided薄壳走CullNone防漏光); VS uPass=3输出光空间clip。
+    if (shadowActive && shadowDsv && rsShadowCull) {
+      ctx->ClearDepthStencilView(shadowDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+      D3D11_VIEWPORT svp1024{0, 0, 1024.0f, 1024.0f, 0.0f, 1.0f};
+      ctx->RSSetViewports(1, &svp1024);
+      ctx->OMSetRenderTargets(0, nullptr, shadowDsv);
+      ctx->OMSetDepthStencilState(dsWrite, 0);
+      ctx->OMSetBlendState(bsOff, nullptr, 0xFFFFFFFF);
+      ctx->PSSetShader(nullptr, nullptr, 0);   // 无像素着色器
+      for (const auto& s : drawOrder) {
+        bool doubleSided = false;
+        if (s.matIdx >= 0 && s.matIdx < (int)cpuMaterials.size())
+          doubleSided = cpuMaterials[s.matIdx].doubleSided;
+        SceneDrawCB cb1{};
+        cb1.subVertOff = s.vertOffset;
+        cb1.subMatIdx = s.matIdx;
+        cb1.pass = 3;                  // #2566: 光空间深度pass
+        cb1.matrixCount = matrixCount;
+        writeCb(cbDraw, &cb1, sizeof(cb1));
+        ctx->RSSetState(doubleSided ? rsNone : rsShadowCull);
+        ctx->Draw((UINT)s.vertCount, 0);
+      }
+      ctx->PSSetShader(ps, nullptr, 0);        // 恢复
+      ctx->OMSetRenderTargets(1, &rtv, dsv);
+      ctx->RSSetViewports(1, &vpD3D);
+      ctx->RSSetState(rsCull);
+    }
+
+    // ---- #2566 IBL/阴影SRV绑定 (t45环境cubemap / t46深度图 / s1点采样) ----
+    // (IBL关=绑null; drawSub只碰s0/t32, 此三槽全程保持)
+    {
+      modelibl::Env& env = mainDev ? modelibl::main() : envOwn;
+      ID3D11ShaderResourceView* envSrv = iblActive ? env.srv() : nullptr;
+      ID3D11ShaderResourceView* shSrv =
+          (shadowActive && shadowSrv) ? shadowSrv : nullptr;
+      ctx->PSSetShaderResources(45, 1, &envSrv);
+      ctx->PSSetShaderResources(46, 1, &shSrv);
+      ctx->PSSetSamplers(1, 1, &smpPoint);
+    }
+
 
     // ---- 透明批次视深排序 (远→近; 质心视线深度) ----
     for (size_t i = (size_t)opaqueCount; i < drawOrder.size(); ++i) {

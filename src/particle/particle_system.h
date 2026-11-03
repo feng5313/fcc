@@ -1667,6 +1667,11 @@ private:
         ID3D11Texture2D* rippleTexD[2] = {nullptr, nullptr};
         ID3D11RenderTargetView* rippleRtv[2] = {nullptr, nullptr};
         ID3D11ShaderResourceView* rippleSrv[2] = {nullptr, nullptr};
+        // #2566 模型方向光阴影: 1024²深度图(懒建ensureModelShadow; render消费)
+        /*[S4#2566]*/ ID3D11Texture2D* modelShadowTex = nullptr;   // R32_TYPELESS(D32)
+        /*[S4#2566]*/ ID3D11DepthStencilView* modelShadowDsv = nullptr;
+        /*[S4#2566]*/ ID3D11ShaderResourceView* modelShadowSrv = nullptr;  // R32_FLOAT读
+        /*[S4#2566]*/ ID3D11RasterizerState* rsShadowCull = nullptr;  // 剔正面(减receiver acne)
         // 诊断回读staging(全池粒子读回; 懒创建, 容量=maxParticles×128B)
         ID3D11Buffer* diagStaging = nullptr;
         int diagStagingBytes = 0;
@@ -1675,6 +1680,8 @@ private:
 
         void releaseAll();          // shutdown: 释放全部D3D对象
         void releaseRenderState();  // E域渲染资源释放(releaseAll尾部调用)
+        // #2566: 阴影深度图幂等懒建(需shadowOn且模型在场; 失败下帧重试)
+        /*[S4#2566]*/ bool ensureModelShadow();
     };
 #else
     // GPU资源 (后端特定实现)

@@ -53,6 +53,12 @@ struct PbrParams {
   float alphaCutoff = 0.5f;    // alpha-test 档(0=仅剔全透明底线)
   int uvWrapU = 0;             // 0=REPEAT 1=MIRROR
   int uvWrapV = 0;
+  // ---- #2566: 模型IBL+方向光阴影 (追加字段, 旧调用方默认值=旧观感) ----
+  int iblOn = 1;               // 天空激活时IBL环境镜面+辐照度(0=纯色环境=旧行为)
+  float iblStrength = 1.0f;    // IBL强度倍率(1=标定默认, 与现状视觉接近)
+  int shadowOn = 0;            // 1024²方向光阴影(默认关=零开销早退)
+  float shadowStrength = 0.75f;// 阴影浓度0~1
+  int sunFromWeather = 0;      // 1=光源方向取weather太阳方位/仰角(默认关)
 };
 
 // 渲染统计 (与原 fbxr::RenderStats 兼容)
