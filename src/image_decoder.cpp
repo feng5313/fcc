@@ -578,7 +578,13 @@ PixelData decodeViaWIC(const std::string& path) {
 //   - JPEG: 原生支持 1/2/1/4/1/8 → 极快且无单色 bug
 //   - PNG/WebP/TIFF/BMP: 不支持 transform 缩放 → 返回空, 由 decodeFileQuick
 //     回退到 decodeFileDownsampled (stb_image 全量+box-filter, 稳定但慢)
+// 档位策略(#2567): GetClosestSize 取"最近"档, 请求按 maxDim*1.25 偏置 —
+// 0.5~1x 缩放比时选中更大 DCT 档(4096 请求在 5606/2803 间选 5606),
+// 超出 maxDim 的部分在 worker 内 box-filter 收回; 产物即最终尺寸,
+// 上传路径零主线程降采样, hi-res 升级零重复解码。
 // ============================================================================
+static PixelData applyMaxDim(PixelData pd, int maxDim);  // 前置声明(下方定义)
+
 PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     PixelData result;
     if (maxDim <= 0) return result;
@@ -680,12 +686,18 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         return result;
     }
 
-    // 让解码器告诉我们最接近 maxDim 的可缩放尺寸 (1/2/1/4/1/8 倍)
-    double scale = std::min((double)maxDim / origW, (double)maxDim / origH);
+    // 让解码器告诉我们最接近 maxDim 的可缩放尺寸 (1/2/1/4/1/8 倍)。
+    // 请求偏置 1.25x: GetClosestSize 取"最近"档 — 无偏置时 4096 请求在
+    // 5606/2803 间会选 2803( previews 偏软), 偏置后选 5606 再 box 收回 4096,
+    // 预览清晰度=最终清晰度(DCT 1/2 解码只比 1/4 多 ~30ms)
+    double scale = std::min((double)maxDim * 1.25 / origW,
+                            (double)maxDim * 1.25 / origH);
     UINT targetW = (UINT)(origW * scale);
     UINT targetH = (UINT)(origH * scale);
     if (targetW < 1) targetW = 1;
     if (targetH < 1) targetH = 1;
+    if (targetW > origW) targetW = origW;
+    if (targetH > origH) targetH = origH;
 
     hr = pTransform->GetClosestSize(&targetW, &targetH);
     if (FAILED(hr)) {
@@ -700,14 +712,14 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
-    // (#2351) codec 不支持 transform 缩放检测: GetClosestSize 对不支持 DCT 缩放的
-    // codec 原样返回原始尺寸。此时若继续 CopyPixels 会产出超 cap 的全量像素
-    // (实测 5120x3200 全量, 后台耗时 1s)，进入上传路径后在主线程触发 CPU
-    // box-filter 降采样 + 同步大纹理创建(数百 ms 卡顿)。明确失败回退
-    // decodeFileDownsampled(stb box-filter 在本线程正确降采样到 maxDim)。
+    // (#2351/#2567) codec 不支持 transform 缩放检测: GetClosestSize 对不支持
+    // DCT 缩放的 codec 原样返回原始尺寸。仅当原样返回且原图远超 maxDim
+    // (>2.5x, 全量像素成本过高)时才回退 stb; 略超(0.5~1x)则照常 CopyPixels
+    // 全量输出, 尾部 box-filter 收回 maxDim — WIC 全量解码远快于 stb
+    // (旧版此场景误判"不支持"回退 stb 全量, 邻居预载 160ms/张纯浪费)。
     if ((double)targetW > (double)origW * 0.99 &&
         (double)targetH > (double)origH * 0.99 &&
-        ((int)origW > maxDim || (int)origH > maxDim)) {
+        ((int)origW > maxDim * 5 / 2 || (int)origH > maxDim * 5 / 2)) {
         dbgPrint("[解码DCT] codec不支持DCT缩放(原样返回 %ux%u, req %d), "
                  "回退stb降采样 (%s)\n",
                  (unsigned)targetW, (unsigned)targetH, maxDim, path.c_str());
@@ -859,8 +871,14 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     result.origW = (int)origW;
     result.origH = (int)origH;
     result.downsampled = true;
+    // DCT 档位粒度粗(1/2,1/4,1/8): 1.25x 偏置请求常返回略超 maxDim 的尺寸
+    // (如 11212@req4096 → 5606)。在解码 worker 内 box-filter 收回 maxDim,
+    // 保证产物即上传尺寸 — 主线程零降采样、hi-res 零重复解码。
+    if (result.w > maxDim || result.h > maxDim)
+        result = applyMaxDim(std::move(result), maxDim);
     dbgPrint("[解码] WIC DCT缩放: %dx%d (orig %dx%d, 缩放比 1/%.2f) (%s)\n",
-             targetW, targetH, origW, origH, (double)origW / targetW, path.c_str());
+             result.w, result.h, origW, origH,
+             (double)origW / result.w, path.c_str());
     return result;
 }
 #endif // _WIN32
@@ -1499,6 +1517,15 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
             r.origH = r.h;
             return applyMaxDim(std::move(r), maxDim);
         }
+    }
+    // JPEG: 优先 WIC DCT 级缩放(#2567) — 大图(80MP)hi-res 升级从 stb 全量
+    // 解码(~580ms + 323MB 峰值) 变为 DCT 1/2(5606)+box(4096), 快约 5 倍且
+    // 内存减半; 原图在 maxDim 内时走全分辨率 WIC 分支(SIMD 快于 stb)。
+    if ((ext == ".jpg" || ext == ".jpeg") && maxDim > 0) {
+        PixelData r = decodeViaWICQuick(path, maxDim);
+        if (r.pixels && r.w > 0 && r.h > 0) return r;
+        dbgPrint("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n",
+                 maxDim, path.c_str());
     }
 #endif
 

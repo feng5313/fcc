@@ -245,28 +245,37 @@ static int wvDecodeFrames(const uint8_t* data, size_t size,
 
 // ============================================================================
 // 播放器句柄: 复用原 WebmPlayer 逻辑(插件内自包含拷贝, 基于本插件codec)
+// (#2567) 渐进式解码: 首帧解码完成即 loaded=true 可显示, 剩余帧在
+// 同一装载线程继续解码追加 — 出图时间从"全片解码完"变为"首帧解码完"。
+// frames/durations 由装载线程写/消费线程读, dataMu 互斥; frame_rgba 返回
+// 内层 vector 堆缓冲指针(外层容器扩容仅搬移 vector 对象, 堆缓冲不动),
+// 消费期间该帧缓冲不会被销毁(仅 unload 清空, 消费方与 unload 同线程)。
 // ============================================================================
 struct WvPlayerImpl {
     std::vector<std::vector<uint8_t>> frames;
     std::vector<double> durations;
+    mutable std::mutex dataMu;      // frames/durations/w/h 读写互斥
     int w = 0, h = 0;
-    int frameCount = 0;
-    bool loaded = false;
-    int curFrame = 0;
+    uint32_t probeCount = 0;        // 容器预探总帧数(0=未知)
+    std::atomic<bool> loaded{false};      // 首帧就绪即可显示
+    std::atomic<bool> decodeDone{false};  // 全帧解码完成
+    int curFrame = 0;               // 消费线程(update/seek/stepFrame)独占
     double timeAccumSec = 0;
     bool ctlPaused = false;
     double ctlSpeed = 1.0;
     bool ctlLoop = true;
     std::future<bool> loadFuture;
-    std::atomic<bool> loading{false};
+    std::atomic<bool> loading{false};     // 只覆盖到"首帧就绪"
     std::atomic<bool> abortReq{false};
+    std::string loadingPath;        // loadAsync 幂等(同路径不重启解码)
+    std::mutex pathMu;
 
-    double totalDuration() const {
+    double totalDurationLocked() const {
         double t = 0;
         for (double d : durations) t += d;
         return t;
     }
-    void locateTime(double t, int& frame, double& inFrame) const {
+    void locateTimeLocked(double t, int& frame, double& inFrame) const {
         if (durations.empty()) { frame = 0; inFrame = 0; return; }
         double acc = 0;
         for (int i = 0; i < (int)durations.size(); i++) {
@@ -276,37 +285,65 @@ struct WvPlayerImpl {
         frame = (int)durations.size() - 1;
         inFrame = durations.back();
     }
-    bool loadImpl(const std::string& path) {
-        auto cleanup = [&]() {
-            loading.store(false);
-            loaded = false;
-            frames.clear(); durations.clear();
-            w = h = 0; frameCount = 0;
-        };
-        if (abortReq.load(std::memory_order_relaxed)) { cleanup(); return false; }
-        auto bytes = readFileBytesLocal(path);
-        if (bytes.empty()) { cleanup(); return false; }
-        if (abortReq.load(std::memory_order_relaxed)) { cleanup(); return false; }
-        std::vector<webmc::WebMFrame> decoded;
-        std::string err;
-        if (!webmc::decodeWebMFrames(bytes.data(), bytes.size(), decoded, &err) ||
-            decoded.empty()) {
-            dbgPrint("[webm-plugin] 解码失败: %s (%s)\n", err.c_str(), path.c_str());
-            cleanup(); return false;
-        }
-        if (abortReq.load(std::memory_order_relaxed)) { cleanup(); return false; }
-        w = decoded[0].w; h = decoded[0].h;
-        frameCount = (int)decoded.size();
-        frames.reserve(decoded.size());
-        durations.reserve(decoded.size());
-        for (auto& f : decoded) {
-            frames.push_back(std::move(f.rgba));
-            durations.push_back(f.durationSec > 0 ? f.durationSec : 0.1);
-        }
-        curFrame = 0; timeAccumSec = 0;
-        ctlPaused = false; ctlSpeed = 1.0; ctlLoop = true;
-        loaded = true;
+    // 失败/中止清理(装载线程)
+    void resetForFailure() {
         loading.store(false);
+        loaded.store(false);
+        decodeDone.store(false);
+        std::lock_guard<std::mutex> lk(dataMu);
+        frames.clear(); durations.clear();
+        w = h = 0; probeCount = 0;
+    }
+    bool loadImpl(const std::string& path) {
+        if (abortReq.load(std::memory_order_relaxed)) { resetForFailure(); return false; }
+        auto bytes = readFileBytesLocal(path);
+        if (bytes.empty()) { resetForFailure(); return false; }
+        if (abortReq.load(std::memory_order_relaxed)) { resetForFailure(); return false; }
+        // 总帧数轻量预探(mkvparser 遍历计数, 不解码) — 渐进期 totalFrames 用
+        int pw = 0, ph = 0;
+        uint32_t pc = 0;
+        bool probed = webmc::probeSize(bytes.data(), bytes.size(), pw, ph, &pc);
+        {
+            std::lock_guard<std::mutex> lk(dataMu);
+            frames.clear(); durations.clear();
+            w = 0; h = 0; probeCount = (probed ? pc : 0);
+        }
+        std::string derr;
+        bool ok = webmc::decodeWebMFramesProgressive(
+            bytes.data(), bytes.size(),
+            [&](webmc::WebMFrame&& f, int idx) -> bool {
+                if (abortReq.load(std::memory_order_relaxed)) return false;
+                std::lock_guard<std::mutex> lk(dataMu);
+                durations.push_back(f.durationSec > 0 ? f.durationSec : 0.1);
+                frames.push_back(std::move(f.rgba));
+                if (idx == 0) {
+                    w = f.w; h = f.h;
+                    curFrame = 0; timeAccumSec = 0;
+                    ctlPaused = false; ctlSpeed = 1.0; ctlLoop = true;
+                    loaded.store(true);    // 首帧即显(#2567)
+                    loading.store(false);  // loading 语义只到首帧
+                    dbgPrint("[webm-plugin] 首帧就绪 %dx%d (后台渐进解码中): %s\n",
+                             w, h, path.c_str());
+                }
+                return true;
+            },
+            &derr);
+        if (abortReq.load(std::memory_order_relaxed)) {
+            resetForFailure();
+            return false;
+        }
+        if (!ok) {
+            dbgPrint("[webm-plugin] 解码失败: %s (%s)\n", derr.c_str(), path.c_str());
+            resetForFailure();
+            return false;
+        }
+        decodeDone.store(true);
+        {
+            std::lock_guard<std::mutex> lk(dataMu);
+            probeCount = (uint32_t)frames.size();   // 探测数与实际对齐
+        }
+        dbgPrint("[webm-plugin] 渐进解码完成: %dx%d %zu帧: %s\n",
+                 w, h, frames.size(), path.c_str());
         return true;
     }
 };
@@ -323,32 +360,45 @@ static void wvPlayerDestroy(WvPlayer p) {
 }
 static int wvPlayerLoadAsync(WvPlayer p, const char* pathUtf8) {
     auto* im = (WvPlayerImpl*)p;
+    std::string path = pathUtf8 ? pathUtf8 : "";
+    // (#2567) 幂等: 同路径已加载/装载中(含启动预热与showImage双触发)直接
+    // 返回, 不中止重启 — 重启会丢弃已解帧从零重解, 双份全片解码。
+    {
+        std::lock_guard<std::mutex> lk(im->pathMu);
+        if (path == im->loadingPath &&
+            (im->loaded.load() || im->loading.load()))
+            return 1;
+        im->loadingPath = path;
+    }
     if (im->loadFuture.valid()) {
         im->abortReq.store(true);
         im->loadFuture.wait();
     }
     im->loadFuture = {};
     im->abortReq.store(false);
-    im->loaded = false;
-    im->frames.clear(); im->durations.clear();
+    im->loaded.store(false);
+    im->decodeDone.store(false);
+    {
+        std::lock_guard<std::mutex> lk(im->dataMu);
+        im->frames.clear(); im->durations.clear();
+    }
     im->loading.store(true);
-    std::string path = pathUtf8;
     im->loadFuture = std::async(std::launch::async, [im, path]() -> bool {
         return im->loadImpl(path);
     });
     return 1;
 }
 static int wvPlayerIsLoading(WvPlayer p) {
+    // loading 只覆盖到"首帧就绪"(与 WebpPlayer 同语义): 消费端首帧即建纹理
     return ((WvPlayerImpl*)p)->loading.load() ? 1 : 0;
 }
-static int wvPlayerIsLoaded(WvPlayer p) { return ((WvPlayerImpl*)p)->loaded ? 1 : 0; }
+static int wvPlayerIsLoaded(WvPlayer p) { return ((WvPlayerImpl*)p)->loaded.load() ? 1 : 0; }
 static void wvPlayerAbortLoad(WvPlayer p) {
     auto* im = (WvPlayerImpl*)p;
     if (im->loadFuture.valid()) { im->abortReq.store(true); return; }
-    im->loaded = false;
-    im->frames.clear(); im->durations.clear();
-    im->loading.store(false);
-    im->frameCount = 0; im->curFrame = 0; im->timeAccumSec = 0;
+    im->resetForFailure();
+    std::lock_guard<std::mutex> lk(im->pathMu);
+    im->loadingPath.clear();
 }
 // unload 语义 = 归零但句柄存活(与原 WebmPlayer::unload 一致)
 static void wvPlayerUnload(WvPlayer p) {
@@ -359,49 +409,60 @@ static void wvPlayerUnload(WvPlayer p) {
     }
     im->loadFuture = {};
     im->abortReq.store(false);
-    im->loading.store(false);
-    im->loaded = false;
-    im->frames.clear(); im->durations.clear();
-    im->w = im->h = 0; im->frameCount = 0;
+    im->resetForFailure();
     im->curFrame = 0; im->timeAccumSec = 0;
     im->ctlPaused = false; im->ctlSpeed = 1.0; im->ctlLoop = true;
+    std::lock_guard<std::mutex> lk(im->pathMu);
+    im->loadingPath.clear();
 }
 static int wvPlayerUpdate(WvPlayer p, double dtSec) {
     auto* im = (WvPlayerImpl*)p;
-    if (!im->loaded || im->frameCount <= 1) return 0;
-    if (im->ctlPaused) return 0;
+    if (!im->loaded.load() || im->ctlPaused) return 0;
     int wasFrame = im->curFrame;
-    double maxAccum = im->durations[im->curFrame] * 2.0;
+    bool advanced = false;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    if (im->durations.empty()) return 0;
+    int cur = std::clamp(im->curFrame, 0, (int)im->durations.size() - 1);
+    im->curFrame = cur;
+    double maxAccum = im->durations[cur] * 2.0;
     im->timeAccumSec += dtSec * im->ctlSpeed;
     if (im->timeAccumSec > maxAccum) im->timeAccumSec = maxAccum;
-    if (im->timeAccumSec >= im->durations[im->curFrame]) {
+    while (im->timeAccumSec >= im->durations[im->curFrame]) {
         im->timeAccumSec -= im->durations[im->curFrame];
         int next = im->curFrame + 1;
-        if (next >= im->frameCount) {
+        if (next >= (int)im->durations.size()) {
+            // 渐进解码未追上: 停在已解末帧等新帧(非完播) / 完播则循环或停
+            if (!im->decodeDone.load()) break;
             if (im->ctlLoop) { im->curFrame = 0; im->timeAccumSec = 0; }
-            else { im->curFrame = im->frameCount - 1; im->timeAccumSec = 0;
+            else { im->curFrame = (int)im->durations.size() - 1; im->timeAccumSec = 0;
                    im->ctlPaused = true; }
         } else {
             im->curFrame = next;
         }
+        advanced = true;
     }
-    return (im->curFrame != wasFrame) ? 1 : 0;
+    return (im->curFrame != wasFrame || advanced) ? 1 : 0;
 }
 static const uint8_t* wvPlayerFrameRgba(WvPlayer p) {
     auto* im = (WvPlayerImpl*)p;
-    if (!im->loaded || im->frames.empty()) return nullptr;
+    if (!im->loaded.load()) return nullptr;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    if (im->frames.empty()) return nullptr;
     int idx = std::clamp(im->curFrame, 0, (int)im->frames.size() - 1);
+    // 内层 vector 堆缓冲稳定(外层扩容仅搬移对象), 消费期间不被销毁
     return im->frames[idx].data();
 }
 static int wvPlayerWidth(WvPlayer p) { return ((WvPlayerImpl*)p)->w; }
 static int wvPlayerHeight(WvPlayer p) { return ((WvPlayerImpl*)p)->h; }
 static int wvPlayerIsAnimated(WvPlayer p) {
     auto* im = (WvPlayerImpl*)p;
-    return (im->loaded && im->frameCount > 1) ? 1 : 0;
+    if (!im->loaded.load()) return 0;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    return im->frames.size() > 1 ? 1 : 0;
 }
 static void wvPlayerReset(WvPlayer p) {
     auto* im = (WvPlayerImpl*)p;
-    if (!im->loaded) return;
+    if (!im->loaded.load()) return;
     im->curFrame = 0; im->timeAccumSec = 0;
 }
 static void wvPlayerSetPaused(WvPlayer p, int paused) { ((WvPlayerImpl*)p)->ctlPaused = paused != 0; }
@@ -416,11 +477,15 @@ static void wvPlayerSetLoop(WvPlayer p, int loop) { ((WvPlayerImpl*)p)->ctlLoop 
 static int wvPlayerIsLooped(WvPlayer p) { return ((WvPlayerImpl*)p)->ctlLoop ? 1 : 0; }
 static double wvPlayerDuration(WvPlayer p) {
     auto* im = (WvPlayerImpl*)p;
-    return im->loaded ? im->totalDuration() : 0;
+    if (!im->loaded.load()) return 0;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    return im->totalDurationLocked();
 }
 static double wvPlayerPosition(WvPlayer p) {
     auto* im = (WvPlayerImpl*)p;
-    if (!im->loaded || im->durations.empty()) return 0;
+    if (!im->loaded.load()) return 0;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    if (im->durations.empty()) return 0;
     double acc = 0;
     for (int i = 0; i < im->curFrame && i < (int)im->durations.size(); i++)
         acc += im->durations[i];
@@ -428,8 +493,10 @@ static double wvPlayerPosition(WvPlayer p) {
 }
 static void wvPlayerSeek(WvPlayer p, double tSec) {
     auto* im = (WvPlayerImpl*)p;
-    if (!im->loaded || im->durations.empty()) return;
-    double total = im->totalDuration();
+    if (!im->loaded.load()) return;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    if (im->durations.empty()) return;
+    double total = im->totalDurationLocked();
     if (total <= 0) return;
     double t = tSec;
     if (im->ctlLoop) {
@@ -439,17 +506,20 @@ static void wvPlayerSeek(WvPlayer p, double tSec) {
         t = std::clamp(t, 0.0, total - 0.001);
     }
     int frame = 0; double inFrame = 0;
-    im->locateTime(t, frame, inFrame);
+    im->locateTimeLocked(t, frame, inFrame);
     im->curFrame = frame;
     im->timeAccumSec = inFrame;
 }
 static void wvPlayerStepFrame(WvPlayer p, int dir) {
     auto* im = (WvPlayerImpl*)p;
-    if (!im->loaded || im->frameCount <= 0) return;
+    if (!im->loaded.load()) return;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    int count = (int)im->durations.size();
+    if (count <= 0) return;
     if (dir > 0) {
         int next = im->curFrame + 1;
-        if (next >= im->frameCount)
-            next = im->ctlLoop ? 0 : im->frameCount - 1;
+        if (next >= count)
+            next = im->ctlLoop ? 0 : count - 1;
         im->curFrame = next;
         im->timeAccumSec = 0;
     } else {
@@ -457,14 +527,21 @@ static void wvPlayerStepFrame(WvPlayer p, int dir) {
             im->timeAccumSec = 0;
         } else {
             int prev = im->curFrame - 1;
-            if (prev < 0) prev = im->ctlLoop ? im->frameCount - 1 : 0;
+            if (prev < 0) prev = im->ctlLoop ? count - 1 : 0;
             im->curFrame = prev;
             im->timeAccumSec = 0;
         }
     }
 }
 static int wvPlayerCurrentFrame(WvPlayer p) { return ((WvPlayerImpl*)p)->curFrame; }
-static int wvPlayerTotalFrames(WvPlayer p) { return ((WvPlayerImpl*)p)->frameCount; }
+static int wvPlayerTotalFrames(WvPlayer p) {
+    auto* im = (WvPlayerImpl*)p;
+    if (!im->loaded.load()) return 0;
+    std::lock_guard<std::mutex> lk(im->dataMu);
+    if (im->decodeDone.load()) return (int)im->frames.size();
+    // 渐进解码中: 容器预探数优先(无则已解数, 随解码增长)
+    return im->probeCount > 0 ? (int)im->probeCount : (int)im->frames.size();
+}
 static int wvIsAv1NoAudioFile(const char* pathUtf8) {
     auto bytes = readFileBytesLocal(pathUtf8);
     if (bytes.empty()) return 0;

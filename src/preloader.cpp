@@ -66,13 +66,14 @@ static void preloaderWorker() {
             g_decoding.insert(path);
         }
 
-        // 预加载: 只解码到屏幕分辨率 (decodeFileQuick).
+        // 预加载: 只解码到上传上限 (decodeFileQuick).
         // JPEG 走 DCT transform ~10ms/张, 所有邻居快速就绪 → 切图秒切.
         // 全分辨率升级由 enqueueHiResUpgrade 在切图后按需触发 (放大看细节才需要;
         // 全分辨率预加载大图 stb 解码 1-2 秒/张, 邻居来不及就绪 → 切图 miss → 卡顿).
-        int screenMax = (int)std::max(g_viewer.screenW, g_viewer.screenH);
-        if (screenMax <= 0) screenMax = 1920;
-        int quickDim = screenMax + screenMax / 4;  // 屏幕 1.25 倍
+        // quickDim 与上传口径(uploadCapDim)统一: 解码一次到位即最终尺寸,
+        // 上传零二次降采样, hi-res 升级直接跳过(缓存已达cap) — 消除
+        // 旧版 4800 解码→4096 主线程降采样卡顿+二次全量解码的双重浪费。
+        int quickDim = uploadCapDim();
 
         PixelData pd = decodeFileQuick(path, quickDim);
         if (pd.pixels) {

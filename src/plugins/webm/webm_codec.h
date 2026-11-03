@@ -15,6 +15,7 @@
 // ============================================================================
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,14 @@ struct WebMFrame {
 bool decodeWebMFrames(const uint8_t* data, size_t size,
                       std::vector<WebMFrame>& outFrames,
                       std::string* err = nullptr);
+
+// 渐进式解码(#2567): 逐帧回调 sink(frameIdx 从 0 起)。sink 返回 false
+// 中止剩余解码(播放器首帧即显后由后台按需续解)。被 sink 中止不算失败,
+// 返回 true; 解析/解码失败返回 false(err 填充)。
+bool decodeWebMFramesProgressive(
+    const uint8_t* data, size_t size,
+    const std::function<bool(WebMFrame&&, int frameIdx)>& sink,
+    std::string* err = nullptr);
 
 // 最近一次编码使用的后端描述 (诊断日志/自测: "hw-mf-av1" / "aom-sw")
 const char* lastEncoderName();
