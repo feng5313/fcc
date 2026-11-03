@@ -320,29 +320,29 @@ static bool ulwPresent(HWND hwnd) {
     int w = 0, h = 0;
     {
         std::lock_guard<std::mutex> lk(s.pxMutex);
-        if (!s.ulwlValid || s.ulwlPixels.empty()) return false;
+        if (!s.ulwlValid || s.ulwlPixels.empty()) {
+            dbgPrint("[warpboot] ULW入口: 缓冲未就绪(valid=%d n=%zu)\n",
+                     (int)s.ulwlValid, s.ulwlPixels.size());
+            return false;
+        }
         px = s.ulwlPixels;            // 一次拷贝(~11MB/4K fb, ~3ms; 先行期低频)
         w = s.fitW;
         h = s.fitH;
     }
-    HDC hdcScreen = GetDC(hwnd);
+    HDC hdcScreen = GetDC(nullptr);   // 主链同款: ULW的DIB基于屏幕DC创建
     if (!hdcScreen) return false;
     HDC hdcMem = CreateCompatibleDC(hdcScreen);
     bool ok = false;
     if (hdcMem) {
-        BITMAPV5HEADER bi = {};
-        bi.bV5Size = sizeof(bi);
-        bi.bV5Width = w;
-        bi.bV5Height = -h;            // top-down
-        bi.bV5Planes = 1;
-        bi.bV5BitCount = 32;
-        bi.bV5Compression = BI_BITFIELDS;
-        bi.bV5RedMask = 0x00FF0000;   // 预乘BGRA内存序(与合成输出一致)
-        bi.bV5GreenMask = 0x0000FF00;
-        bi.bV5BlueMask = 0x000000FF;
-        bi.bV5AlphaMask = 0xFF000000;
+        BITMAPINFO bi = {};           // 主链同款BI_RGB 32bpp top-down(标准BGRA掩码)
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;   // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
         void* bits = nullptr;
-        HBITMAP dib = CreateDIBSection(hdcScreen, (BITMAPINFO*)&bi, DIB_RGB_COLORS,
+        HBITMAP dib = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS,
                                        &bits, nullptr, 0);
         if (dib && bits) {
             const size_t rowB = (size_t)w * 4;
@@ -351,17 +351,24 @@ static bool ulwPresent(HWND hwnd) {
                        px.data() + (size_t)y * rowB, rowB);
             HGDIOBJ old = SelectObject(hdcMem, dib);
             POINT ptSrc = {0, 0};
-            POINT ptDst = {0, 0};
             SIZE  siz = {w, h};
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            ok = UpdateLayeredWindow(hwnd, hdcScreen, &ptDst, &siz, hdcMem,
+            // 主链实战形态: hdcDest/pptDst/pSize全NULL或同款(不改窗口位置)
+            ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &siz, hdcMem,
                                      &ptSrc, 0, &bf, ULW_ALPHA);
+            if (!ok)
+                dbgPrint("[warpboot] ULW失败: err=%lu (%dx%d hwnd=%p)\n",
+                         GetLastError(), w, h, (void*)hwnd);
             SelectObject(hdcMem, old);
             DeleteObject(dib);
+        } else {
+            dbgPrint("[warpboot] ULW DIB创建失败: err=%lu\n", GetLastError());
         }
         DeleteDC(hdcMem);
+    } else {
+        dbgPrint("[warpboot] ULW 内存DC创建失败: err=%lu\n", GetLastError());
     }
-    ReleaseDC(hwnd, hdcScreen);
+    ReleaseDC(nullptr, hdcScreen);
     return ok;
 }
 
@@ -537,7 +544,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             td.SampleDesc.Count = 1;
             td.Usage = D3D11_USAGE_STAGING;
-            td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            // (#2560) READ|WRITE: 合成写入外, UPLW分支需Map(READ)回读(仅WRITE时READ必败)
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
             hr = s.warpDev->CreateTexture2D(&td, nullptr, &s.composed);
             D3D11_MAPPED_SUBRESOURCE mp = {};
             if (SUCCEEDED(hr) && s.composed &&
