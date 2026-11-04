@@ -983,12 +983,15 @@ void VideoPlayer::renderThreadFunc() {
                 vpApplyHwdec(m_mpv, "auto-copy");
                 mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
                 // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
-                // 并以 auto-copy(d3d11va) 重解 frame 0 — 否则已在途的软解
-                // frame0(4K HEVC 实测400-900ms)继续跑, 切回形同虚设。已发布
-                // 则不打扰(锁存帧续显, 解码器后台自然重init)。
+                // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
+                // 实测400-900ms)不冲洗则出图被在途软解拖住。中小帧相反:
+                // (#2573实测)在途软解(~300ms内)先于 d3d11va 重init(进程内第2
+                // 设备~400-600ms)完成 → 冲洗反拖~650ms, 等锁存直显更快。
+                // 已发布则不打扰(锁存帧续显, 解码器后台自然重init)。
+                const long long px = (long long)m_frameW * m_frameH;
                 if (!vpIsSoftwareAdapter() &&
                     m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
-                    m_fileLoaded) {
+                    m_fileLoaded && (px == 0 || px >= 8000000LL)) {
                     const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
                     mpv_command(m_mpv, seek0);
                     videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy+seek0"
