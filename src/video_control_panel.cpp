@@ -834,8 +834,9 @@ bool renderVideoControlPanel() {
 
     float visFixedW = visWidth(gap);
     float fnamePad = 12.0f;         // 文件名两侧各12px空白
-    float fnameTotalW = 200.0f;     // 文件名+空白总宽度固定200px
-    float fnameMaxW = fnameTotalW - fnamePad*2; // 文本最大宽度176px
+    // (#2581) 超大字体自适应：文件名区宽度随面板字号缩放(省略号阈值联动，显示容量不缩水)
+    float fnameTotalW = 200.0f * (fontBase / 18.0f);
+    float fnameMaxW = fnameTotalW - fnamePad*2; // 文本最大宽度(基准176px)
 
     // 预计算文件名显示宽度（固定200px用于居中）
     float fnameActualW = 0;
@@ -1048,8 +1049,19 @@ bool renderVideoControlPanel() {
          dl->AddText(font,fs2,{curX+6,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,subLabel);
          if(pr2) ImGui::OpenPopup("##vsubpop");
      }
-     {float itemH2=btnS; float popH2=itemH2*(subCount+1); float popW2=180;
-      ImGui::SetNextWindowPos({curX,btnY-popH2}); ImGui::SetNextWindowSize({popW2,popH2});
+      {float itemH2=btnS; float popH2=itemH2*(subCount+1);
+       // (#2581) 超大字体自适应：弹窗宽度按所有项实测取max，防止长字幕名/大字号裁字
+       float popW2=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,_("关闭字幕")).x+12;
+       for(auto& t: tracks){ if(strcmp(t.type,"sub")!=0) continue;
+           char lb[96];
+           if(t.title[0]) snprintf(lb,sizeof(lb),"#%d %s",t.id,t.title);
+           else if(t.lang[0]) snprintf(lb,sizeof(lb),"#%d [%s]",t.id,t.lang);
+           else snprintf(lb,sizeof(lb),"#%d",t.id);
+           popW2=(std::max)(popW2,font->CalcTextSizeA(fs2,FLT_MAX,0.0f,lb).x+10);
+       }
+       popW2=(std::max)(popW2,180.0f);
+       float popX2=std::clamp(curX,4.0f,v.screenW-popW2-4.0f);
+       ImGui::SetNextWindowPos({popX2,btnY-popH2}); ImGui::SetNextWindowSize({popW2,popH2});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
       ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
@@ -1108,8 +1120,18 @@ bool renderVideoControlPanel() {
          dl->AddText(font,fs2,{curX+6,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,audLabel);
          if(ap) ImGui::OpenPopup("##vaidpop");
      }
-     {float itemH2=btnS; float popH2=itemH2*audioCount;
-      ImGui::SetNextWindowPos({curX,btnY-popH2}); ImGui::SetNextWindowSize({140,popH2});
+      {float itemH2=btnS; float popH2=itemH2*audioCount;
+       // (#2581) 超大字体自适应：宽度按音轨项实测取max
+       float popW2=140.0f;
+       for(auto& t: tracks){ if(strcmp(t.type,"audio")!=0) continue;
+           char lb[80];
+           if(t.title[0]) snprintf(lb,sizeof(lb),"#%d %s",t.id,t.title);
+           else if(t.lang[0]) snprintf(lb,sizeof(lb),"#%d [%s]",t.id,t.lang);
+           else snprintf(lb,sizeof(lb),"#%d",t.id);
+           popW2=(std::max)(popW2,font->CalcTextSizeA(fs2,FLT_MAX,0.0f,lb).x+10);
+       }
+       float popX2=std::clamp(curX,4.0f,v.screenW-popW2-4.0f);
+       ImGui::SetNextWindowPos({popX2,btnY-popH2}); ImGui::SetNextWindowSize({popW2,popH2});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
       ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
@@ -1117,8 +1139,8 @@ bool renderVideoControlPanel() {
           {ImRect pr=ImGui::GetCurrentWindow()->Rect();
            s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
           for(auto& t: tracks){ if(strcmp(t.type,"audio")!=0) continue;
-              ImVec2 ip2=ImGui::GetCursorScreenPos(); ImRect ib2(ip2,{ip2.x+140,ip2.y+itemH2});
-              ImGui::ItemSize({140,itemH2},0);
+               ImVec2 ip2=ImGui::GetCursorScreenPos(); ImRect ib2(ip2,{ip2.x+popW2,ip2.y+itemH2});
+               ImGui::ItemSize({popW2,itemH2},0);
               if(ImGui::ItemAdd(ib2,ImGui::GetID((std::string("aid")+std::to_string(t.id)).c_str()))){
                   bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,ImGui::GetID((std::string("aid")+std::to_string(t.id)).c_str()),&h2a,&h2b);
                   ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
@@ -1154,8 +1176,13 @@ bool renderVideoControlPanel() {
          dl->AddText(font,fs2,{curX+6,btnY+btnS*0.5f-tsz.y*0.5f},txtCol,chLabel);
          if(cp) ImGui::OpenPopup("##vchpop");
      }
-     {float itemH2=btnS; float popH2=itemH2*2;
-      ImGui::SetNextWindowPos({curX,btnY-popH2}); ImGui::SetNextWindowSize({80,popH2});
+      {float itemH2=btnS; float popH2=itemH2*2;
+       // (#2581) 超大字体自适应：宽度按声道项实测取max(原80px连默认字号都裁字)
+       float popW2=(std::max)({80.0f,
+           font->CalcTextSizeA(fs2,FLT_MAX,0.0f,_("多声道 5.1")).x+12.0f,
+           font->CalcTextSizeA(fs2,FLT_MAX,0.0f,_("立体声 2.0")).x+12.0f});
+       float popX2=std::clamp(curX,4.0f,v.screenW-popW2-4.0f);
+       ImGui::SetNextWindowPos({popX2,btnY-popH2}); ImGui::SetNextWindowSize({popW2,popH2});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
       ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
@@ -1165,8 +1192,8 @@ bool renderVideoControlPanel() {
           const char* chModes[]={"5.1","stereo"};
           const char* chLabels[]={_("多声道 5.1"),_("立体声 2.0")};
           for(int i=0;i<2;i++){
-              ImVec2 ip2=ImGui::GetCursorScreenPos(); ImRect ib2(ip2,{ip2.x+80,ip2.y+itemH2});
-              ImGui::ItemSize({80,itemH2},0);
+               ImVec2 ip2=ImGui::GetCursorScreenPos(); ImRect ib2(ip2,{ip2.x+popW2,ip2.y+itemH2});
+               ImGui::ItemSize({popW2,itemH2},0);
               if(ImGui::ItemAdd(ib2,ImGui::GetID((std::string("ch")+std::to_string(i)).c_str()))){
                   bool h2a,h2b; bool c2=ImGui::ButtonBehavior(ib2,ImGui::GetID((std::string("ch")+std::to_string(i)).c_str()),&h2a,&h2b);
                   ImU32 b2g=c2?cAct(a):(h2a?cHov(a):0);
@@ -1174,7 +1201,7 @@ bool renderVideoControlPanel() {
                   if(b2g) i2dl->AddRectFilled(ib2.Min,ib2.Max,b2g);
                   bool isCur=(curChMode==chModes[i]);
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,chLabels[i]);
-                  i2dl->AddText(font,fs2,{ib2.Min.x+(80-l2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
+                   i2dl->AddText(font,fs2,{ib2.Min.x+(popW2-l2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
                       isCur?mpTextHi(a):txtCol,chLabels[i]);
                   if(c2){media::setAudioChannels(chModes[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
@@ -1252,8 +1279,11 @@ bool renderVideoControlPanel() {
 
     // ── 均衡器弹出小窗 ──
     {
-        float eqPopW = 360.0f;
-        float eqPopH = 230.0f;
+        // (#2581) 超大字体自适应：EQ弹窗尺寸/内边距随面板字号(fontBase)等比放大
+        // (基准 fontBase=18px ↔ 360x230)，防止大面板下内容溢出/标签重叠
+        float eqK = fontBase / 18.0f;
+        float eqPopW = 360.0f * eqK;
+        float eqPopH = 230.0f * eqK;
         float eqBtnCenterX = s_eqBtnX + s_eqBtnW * 0.5f;
         float eqPopX = std::clamp(eqBtnCenterX - eqPopW * 0.5f, panelX + 8.0f, panelX + panelW - eqPopW - 8.0f);
         float eqPopY = btnY - eqPopH - 2;
@@ -1261,8 +1291,8 @@ bool renderVideoControlPanel() {
 
         ImGui::SetNextWindowPos({eqPopX, eqPopY});
         ImGui::SetNextWindowSize({eqPopW, eqPopH});
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12, 8});
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 6});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12 * eqK, 8 * eqK});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4 * eqK, 6 * eqK});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8);
         ImGui::PushStyleColor(ImGuiCol_PopupBg, mpPopupBgSolid(245));
@@ -1274,7 +1304,7 @@ bool renderVideoControlPanel() {
 
             ImGui::PushFont(nullptr, fontBase);
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            float padX = 12.0f;
+            float padX = 12.0f * eqK;
 
             // ── 标题 ──
             ImGui::PushStyleColor(ImGuiCol_Text, mpTitle(255));
@@ -1285,7 +1315,7 @@ bool renderVideoControlPanel() {
             // ── 声道平衡 ── (滑条带左右微调按钮, 参考图片编辑器面板布局)
             {
                 float balance = g_config.audioBalance * 100.0f;
-                float lblW = 18.0f;
+                float lblW = ImGui::CalcTextSize(_("左")).x; // (#2581) 实测字宽，大字号不与滑块重叠
                 float btnW = ImGui::GetFrameHeight() * 0.7f;
                 float sliderW = eqPopW - 2 * padX - 2 * lblW - 8.0f - 2 * (btnW + 2.0f);
                 // "左" 标签
@@ -1349,9 +1379,9 @@ bool renderVideoControlPanel() {
 
             // ── 均衡器频段滑块（垂直） ──
             {
-                float sliderH = 90.0f;
-                float sliderW = 24.0f;
-                float gap = 5.0f;
+                float sliderH = 90.0f * eqK;   // (#2581) 随面板字号缩放
+                float sliderW = (std::max)(24.0f * eqK, ImGui::CalcTextSize("16k").x); // 频率标签不重叠
+                float gap = 5.0f * eqK;
                 float totalSliderW = EQ_BAND_COUNT * sliderW + (EQ_BAND_COUNT - 1) * gap;
                 float startX = padX + (eqPopW - 2 * padX - totalSliderW) * 0.5f;
                 float innerLeft = ImGui::GetCursorScreenPos().x - ImGui::GetScrollX();
@@ -1436,7 +1466,7 @@ bool renderVideoControlPanel() {
             // ── 重置按钮 ──
             {
                 ImGui::Spacing();
-                float btnW = 90.0f;
+                float btnW = (std::max)(90.0f * eqK, ImGui::CalcTextSize(_("重置")).x + 24.0f); // (#2581) 字号自适应
                 ImGui::SetCursorPosX((eqPopW - btnW) * 0.5f);
                 ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
@@ -1492,10 +1522,12 @@ void renderFbx3DPanel(){
     FbxPlayer& fp=v.fbxPlayer;
     if(!fp.isLoaded()){s_fbx3dRectValid=false;return;}
 
-    const float pad=10.0f;
-    const float panelW=230.0f;
+    // (#2581) 超大字体自适应：面板宽度/边距随全局UI字号等比放大(uiPx)，
+    // 高度自适应内容(SetNextWindowSize y=0)，防止大字号下固定高度裁切底部内容
+    const float pad=uiPx(10.0f);
+    const float panelW=uiPx(230.0f);
     const int nAnim=fp.animCount();
-    const float panelH=118.0f + (nAnim>0 ? 56.0f : 0.0f);
+    const float panelEstH=uiPx(118.0f + (nAnim>0 ? 56.0f : 0.0f)); // 定位用估算高度
     // #2055修正(风主): 锚定**图片显示区域**左上角(与视频面板同源AABB),
     // 非屏幕左上角 — 图片居中/缩放后面板始终贴图随动
     float aabbX, aabbY, aabbW, aabbH;
@@ -1503,15 +1535,15 @@ void renderFbx3DPanel(){
     float px=aabbX+pad, py=aabbY+pad;
     if(px+panelW>v.screenW) px=v.screenW-panelW;   // 屏幕右缘保护
     if(px<0) px=0;
-    if(py+panelH>v.screenH) py=v.screenH-panelH;   // 屏幕下缘保护
+    if(py+panelEstH>v.screenH) py=v.screenH-panelEstH;   // 屏幕下缘保护
     if(py<0) py=0;
 
     ImGui::SetNextWindowPos({px,py});
-    ImGui::SetNextWindowSize({panelW,panelH});
+    ImGui::SetNextWindowSize({panelW,0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,1);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,6);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,4);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{10,8});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{uiPx(10),uiPx(8)});
     ImGui::PushStyleColor(ImGuiCol_WindowBg,mpPanelBg(215));
     ImGui::PushStyleColor(ImGuiCol_Border,mpBorder(110));
     ImGui::PushStyleColor(ImGuiCol_Text,mpText(235));
@@ -1563,12 +1595,13 @@ void renderFbx3DPanel(){
     ImGui::PushID("##fbxaa");
     struct AaOpt{int ss;const char*lbl;};
     const AaOpt opts[]={{1,_("关")},{2,"2x"},{4,"4x"}};
+    float aaBtnW=(std::max)(uiPx(44.0f),ImGui::CalcTextSize(_("关")).x+24.0f); // (#2581) 字号自适应
     for(const AaOpt& o:opts){
         ImGui::SameLine();
         bool on=(aa==o.ss);
         if(on){ImGui::PushStyleColor(ImGuiCol_Button,cAct(255));
                ImGui::PushStyleColor(ImGuiCol_Text,mpTextHi(255));}
-        if(ImGui::Button(o.lbl,{44,0})){fp.setAaScale(o.ss);aa=o.ss;changed=true;}
+        if(ImGui::Button(o.lbl,{aaBtnW,0})){fp.setAaScale(o.ss);aa=o.ss;changed=true;}
         if(on)ImGui::PopStyleColor(2);
     }
     ImGui::PopID();

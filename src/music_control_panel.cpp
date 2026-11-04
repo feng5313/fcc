@@ -898,8 +898,9 @@ bool renderMusicControlPanel() {
     // 文件名可见宽度（showFname 已决定，不再重新评估）
     float visFixedW = visWidth(gap);
     float fnamePad = 12.0f;         // 文件名两侧各12px空白
-    float fnameTotalW = 200.0f;     // 文件名+空白总宽度固定200px
-    float fnameMaxW = fnameTotalW - fnamePad*2; // 文本最大宽度176px
+    // (#2581) 超大字体自适应：文件名区宽度随面板字号缩放(省略号阈值联动，显示容量不缩水)
+    float fnameTotalW = 200.0f * (fontBase / 18.0f);
+    float fnameMaxW = fnameTotalW - fnamePad*2; // 文本最大宽度(基准176px)
 
     // 预计算文件名显示宽度（固定200px用于居中）
     float fnameActualW = 0;
@@ -1179,8 +1180,11 @@ bool renderMusicControlPanel() {
 
     // ── 均衡器弹出小窗 ──
     {
-        float eqPopW = 360.0f;
-        float eqPopH = 230.0f;
+        // (#2581) 超大字体自适应：EQ弹窗尺寸/内边距随面板字号(fontBase)等比放大
+        // (基准 fontBase=18px ↔ 360x230)，防止大面板下内容溢出/标签重叠
+        float eqK = fontBase / 18.0f;
+        float eqPopW = 360.0f * eqK;
+        float eqPopH = 230.0f * eqK;
         float eqBtnCenterX = s_eqBtnX + s_eqBtnW * 0.5f;
         float eqPopX = std::clamp(eqBtnCenterX - eqPopW * 0.5f, panelX + 8.0f, panelX + panelW - eqPopW - 8.0f);
         float eqPopY = btnY - eqPopH - 2;
@@ -1188,8 +1192,8 @@ bool renderMusicControlPanel() {
 
         ImGui::SetNextWindowPos({eqPopX, eqPopY});
         ImGui::SetNextWindowSize({eqPopW, eqPopH});
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12, 8});
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 6});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12 * eqK, 8 * eqK});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4 * eqK, 6 * eqK});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8);
         ImGui::PushStyleColor(ImGuiCol_PopupBg, mpPopupBgSolid(245));
@@ -1201,7 +1205,7 @@ bool renderMusicControlPanel() {
 
             ImGui::PushFont(nullptr, fontBase);
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            float padX = 12.0f;
+            float padX = 12.0f * eqK;
 
             // ── 标题 ──
             ImGui::PushStyleColor(ImGuiCol_Text, mpTitle(255));
@@ -1212,7 +1216,7 @@ bool renderMusicControlPanel() {
             // ── 声道平衡 ── (滑条带左右微调按钮, 参考图片编辑器面板布局)
             {
                 float balance = g_config.audioBalance * 100.0f;
-                float lblW = 18.0f;
+                float lblW = ImGui::CalcTextSize(_("左")).x; // (#2581) 实测字宽，大字号不与滑块重叠
                 float btnW = ImGui::GetFrameHeight() * 0.7f;
                 float sliderW = eqPopW - 2 * padX - 2 * lblW - 8.0f - 2 * (btnW + 2.0f);
                 float balY = ImGui::GetCursorPosY();
@@ -1277,9 +1281,9 @@ bool renderMusicControlPanel() {
 
             // ── 均衡器频段滑块（垂直） ──
             {
-                float sliderH = 90.0f;
-                float sliderW = 24.0f;
-                float gap = 5.0f;
+                float sliderH = 90.0f * eqK;   // (#2581) 随面板字号缩放
+                float sliderW = (std::max)(24.0f * eqK, ImGui::CalcTextSize("16k").x); // 频率标签不重叠
+                float gap = 5.0f * eqK;
                 float totalSliderW = EQ_BAND_COUNT * sliderW + (EQ_BAND_COUNT - 1) * gap;
                 float startX = padX + (eqPopW - 2 * padX - totalSliderW) * 0.5f;
                 float innerLeft = ImGui::GetCursorScreenPos().x - ImGui::GetScrollX();
@@ -1367,7 +1371,7 @@ bool renderMusicControlPanel() {
             // ── 重置按钮 ──
             {
                 ImGui::Spacing();
-                float btnW = 90.0f;
+                float btnW = (std::max)(90.0f * eqK, ImGui::CalcTextSize(_("重置")).x + 24.0f); // (#2581) 字号自适应
                 ImGui::SetCursorPosX((eqPopW - btnW) * 0.5f);
                 ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
@@ -1401,7 +1405,7 @@ bool renderMusicControlPanel() {
          bool useCueTracks = cueActive;
          int numItems = useCueTracks ? (int)s_cueTracks.size() : (int)musicIdx.size();
          if(numItems > 0){
-           float popW = useCueTracks ? 340.0f : 280.0f;
+            float popW = (useCueTracks ? 340.0f : 280.0f) * (fontBase / 18.0f); // (#2581) 随面板字号缩放，省略号阈值联动
            float itemH = std::max(24.0f, btnS);
            float popH = std::min(itemH * numItems, itemH * 12.0f);
            float popX = std::clamp(curX + pbS*0.5f - popW*0.5f, panelX + 8.0f, panelX + panelW - popW - 8.0f);
@@ -1588,6 +1592,23 @@ bool renderMusicControlPanel() {
         int luaItems = 0;
         for (auto& mi : plugins().menuItems())
             if (mi.afterLabel == "##mlyrpop" && (!mi.visible || mi.visible())) luaItems++;
+        // (#2581) 超大字体自适应：宽度按所有项文字实测取max(左偏移10+余量)，防止溢出弹窗
+        {
+            ImFont* mfont = ImGui::GetFont();
+            float mfs = ImGui::GetFontSize();
+            float maxW = mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, _("保存为内嵌歌词")).x;
+            for (auto& mi : plugins().menuItems()) {
+                if (mi.afterLabel != "##mlyrpop") continue;
+                if (mi.visible && !mi.visible()) continue;
+                maxW = (std::max)(maxW, mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, _(mi.label.c_str())).x);
+            }
+            for (int si = 0; si < srcCount; si++) {
+                std::string lbl = media::musicLyricsSourceLabel(si);
+                if (si == 0) lbl = _("无歌词");
+                maxW = (std::max)(maxW, mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, lbl.c_str()).x);
+            }
+            popW = (std::max)(popW, maxW + 20.0f);
+        }
         // 布局: 下载(luaItems) + 保存(1) + 分隔线(1) + 歌词源(srcCount)
         float popH = itemH * (srcCount + 2 + luaItems);
         float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
@@ -1751,7 +1772,22 @@ bool renderMusicControlPanel() {
         coverSort(externalItems);
 
         // 计算弹出框大小
+        // (#2581) 超大字体自适应：宽度按所有项实测取max(居中直绘项无省略号必须完整容纳；
+        // 文件名项省略号阈值随popW联动扩大，显示更完整)
         float popW = 240.0f;
+        {
+            ImFont* mfont = ImGui::GetFont();
+            float mfs = ImGui::GetFontSize();
+            float maxW = mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, _("保存为内嵌封面")).x;
+            maxW = (std::max)(maxW, mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, _("加载...")).x);
+            maxW = (std::max)(maxW, mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, _("风吹吹")).x);
+            auto meas = [&](const std::vector<CoverItem>& items) {
+                for (auto& ci : items)
+                    maxW = (std::max)(maxW, mfont->CalcTextSizeA(mfs, FLT_MAX, 0.0f, ci.label.c_str()).x);
+            };
+            meas(noneItems); meas(embeddedItems); meas(externalItems);
+            popW = (std::max)(popW, maxW + 20.0f);
+        }
         float itemH = std::max(24.0f, btnS);
         // 弹出框高度估算：各 items + "风吹吹"选项 + "加载..."选项 + "保存为内嵌封面"选项
         float popH = itemH; // "风吹吹" (单行选项)

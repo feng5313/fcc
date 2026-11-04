@@ -21,7 +21,9 @@ enum class WheelMode { Zoom, Switch };
 // (保证该条内鼠标可被检测)，renderer 悬停触发与 input_handler 贴顶唤醒共用。
 constexpr float kInfoBarTopEdgeH = 8.0f;
 // 信息栏本体高度(像素)：信息栏已显示时鼠标悬停其上保持显示的判定高度。
-constexpr float kInfoBarH = 32.0f;
+// (#2581) 超大字体自适应：渲染帧按主字体行高更新(下限32)，背景/热区共用，
+// 确保大字号文字完整落在信息栏背景内。默认32(渲染帧未更新前)。
+extern float g_infoBarH;
 
 // toast字体色 — 默认蓝(信息); 热重载成功绿/失败橙
 // (Material 300系列, 与原蓝LightBlue300同系, 黑底可读)。RGBA打包同IM_COL32。

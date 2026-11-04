@@ -259,6 +259,10 @@ float uiPanelScale() {
 
 float uiPx(float logicalPx) { return logicalPx * uiPanelScale(); }
 
+// (#2581) 信息栏本体高度：渲染帧按主字体行高更新(>=32)，背景绘制与
+// input_handler 热区判定共用，超大字体下确保文字完整落在背景内。
+float g_infoBarH = 32.0f;
+
 // 判断当前主题配置是否为"默认主题"（黑底白字 + 默认亮蓝强调色，全部不透明）
 static bool isDefaultThemeConfig() {
     return g_config.themeBgR == 0 && g_config.themeBgG == 0 && g_config.themeBgB == 0 &&
@@ -1174,10 +1178,10 @@ void updateViewerFrameLogic() {
     // 触发区=屏幕顶部边缘条(8px)而非整个信息栏高度(32px), 避免鼠标经过
     // 信息栏区域底部/图片上部误弹出; 与 platform_win32 命中区域顶部触发条
     // 及 input_handler 贴顶唤醒一致。
-    // 信息栏已显示时，鼠标悬停在信息栏本体(kInfoBarH=32px)上保持显示，
+    // 信息栏已显示时，鼠标悬停在信息栏本体(g_infoBarH，随字号自适应)上保持显示，
     // 防止阅读信息期间超时消失；移出后到时隐藏，需再贴顶重新触发。
     {
-        float triggerH = v.infoBarVisible ? kInfoBarH : kInfoBarTopEdgeH;
+        float triggerH = v.infoBarVisible ? g_infoBarH : kInfoBarTopEdgeH;
         if (v.lastMouseY >= 0 && v.lastMouseY < triggerH &&
             v.lastMouseX >= 0 && v.lastMouseX < v.screenW) {
             v.showInfoBar();
@@ -1754,8 +1758,11 @@ void renderFrame() {
                      tn, _("画布"), ectx.canvasW, ectx.canvasH, _("图层"), ectx.layers.size());
             strcat(info, edInfo);
         }
+        // (#2581) 超大字体自适应：信息栏高度随主字体行高(文字y=3起+底部余量)，
+        // 背景与热区判定(input_handler)共用 g_infoBarH，确保文字完整落在背景内。
+        g_infoBarH = (std::max)(32.0f, ImGui::GetStyle().FontSizeBase + 10.0f);
         ImGui::GetWindowDrawList()->AddRectFilled(
-            ImVec2(0, 0), ImVec2(v.screenW, 32),
+            ImVec2(0, 0), ImVec2(v.screenW, g_infoBarH),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
         // ── EXIF 数据准备（绘制于下方"最左组"文件名右侧）──
@@ -1880,9 +1887,11 @@ void renderFrame() {
         float nameVerGap = ImGui::CalcTextSize(" ").x;
         // 中间段 = appName + ver + 导航三按钮 + info(序号/类型/尺寸/缩放) + 特效 + FPS + ...
         // （文件名单独绘制于信息栏最左侧，见下方最左组）
-        constexpr float kNavBtnS = 24.0f;
-        constexpr float kNavBtnGap = 2.0f;
-        constexpr float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
+        // (#2581) 超大字体自适应：导航图标按钮随主字体放大(24px基准)，不顶满信息栏
+        const float kNavBtnS =
+            ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 4.0f);
+        const float kNavBtnGap = 2.0f;
+        const float kNavBtnsW = kNavBtnS * 3.0f + kNavBtnGap * 2.0f;
         constexpr float kNavInfoGap = 10.0f;
         float centerW = kNavBtnsW + kNavInfoGap + infoW + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + hideW + topmostW + residentW + multiInstW + kSwGap * 5;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
@@ -2038,13 +2047,13 @@ void renderFrame() {
         // 形状复用音乐面板 IC_Prev/IC_Play/IC_Pause/IC_Next。
         // 点击处理在 input_handler.cpp（矩形经 g_infoBarXxxBtn 传递）。
         // 垂直对齐: 按钮中心 = info 文字中心（文字 y=4 起、行高 centerFontH），
-        // 尺寸默认 24px，若上下溢出信息栏(0~32)则按中心自适应缩小。
+        // 尺寸随主字体放大(#2581)，若上下溢出信息栏(0~g_infoBarH)则按中心自适应缩小。
         {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             ImVec2 mp = ImGui::GetIO().MousePos;
             float textCY = 4.0f + centerFontH * 0.5f; // info 文字垂直中心
             float btnS = std::min(kNavBtnS,
-                std::min(textCY - 1.0f, 31.0f - textCY) * 2.0f); // 完整落入 1~31
+                std::min(textCY - 1.0f, g_infoBarH - 1.0f - textCY) * 2.0f); // 完整落入栏内
             if (btnS < 10.0f) btnS = 10.0f;                       // 最小可点击尺寸
             float by1 = textCY - btnS * 0.5f;
             float by2 = textCY + btnS * 0.5f;
@@ -2367,9 +2376,10 @@ void renderFrame() {
         // 右上角"最小化"按钮（—）：紧邻关闭按钮左侧
         {
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            float btnSize = 24.0f;
+            // (#2581) 超大字体自适应：按钮随主字体放大(24px基准)，垂直居中于自适应信息栏
+            float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
             float cx2 = v.screenW;                   // 关闭按钮右边缘 = 屏幕右边缘
-            float cy2 = 32.0f * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
+            float cy2 = g_infoBarH * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
             // 最小化按钮在关闭按钮左侧
             float bx2 = cx2 - btnSize;
             float by2 = cy2;
@@ -2398,10 +2408,10 @@ void renderFrame() {
         // 按钮右侧与信息栏右边缘对齐
         {
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            // 按钮尺寸跟随信息栏高度（信息栏高 32px，按钮 24x24 垂直居中）
-            float btnSize = 24.0f;
+            // 按钮尺寸跟随信息栏高度(#2581 自适应，24px基准)，垂直居中于信息栏
+            float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
             float bx2 = v.screenW;                   // 右边贴齐信息栏右边缘
-            float by2 = 32.0f * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
+            float by2 = g_infoBarH * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
             float bx1 = bx2 - btnSize;
             float by1 = by2 - btnSize;
             // 悬停检测：使用 imgui 的全局鼠标位置（不受 NoInputs 影响）
@@ -2523,7 +2533,7 @@ void renderFrame() {
         // 钳制到屏幕边界
         float tpX = std::max(4.0f, std::min(cx - boxW * 0.5f, v.screenW - boxW - 4.0f));
         // 钳制到屏幕边界，信息栏可见时避免遮挡信息栏（顶部 32px）
-        float minY = (v.infoBarVisible) ? (32.0f + 4.0f) : 4.0f;
+        float minY = (v.infoBarVisible) ? (g_infoBarH + 4.0f) : 4.0f;
         float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
         ImDrawList* fgdl = ImGui::GetForegroundDrawList();

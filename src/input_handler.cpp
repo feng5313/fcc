@@ -2912,13 +2912,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     return;
   }
 
-  // 图片隐藏模式 — 点击信息栏(kInfoBarH=32px条)恢复显示图片与阴影。
+  // 图片隐藏模式 — 点击信息栏(g_infoBarH，随字号自适应)恢复显示图片与阴影。
   // 按下→释放均在信息栏内判定（与按钮一致的防误触模式）；
   // 不 return：信息栏各按钮(关闭/最小化/导航/开关)仍按原逻辑处理。
   // "隐藏"开关矩形内的点击由开关自身处理(切换而非单向恢复)，
   // 排除整体恢复 — 防止恢复与开关toggle在同一帧互相抵消。
   if (v.imageHidden && cursorPos.y >= 0 &&
-      cursorPos.y <= (long)kInfoBarH && cursorPos.x >= 0 &&
+      cursorPos.y <= (long)g_infoBarH && cursorPos.x >= 0 &&
       cursorPos.x <= (long)v.screenW) {
     bool onHideSwitch = g_infoBarHideBtn.valid &&
                         cursorPos.x >= (long)g_infoBarHideBtn.x1 &&
@@ -3867,7 +3867,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 点击信息栏非交互区曾落入图片按下沿→启动拖拽→交互呈现队列重启
   // →信息栏(UI层)闪烁; 且从bar起手拖图/双击全屏本就是误交互。
   bool onInfoBarStrip = v.infoBarVisible && !editor::isEditorActive() &&
-                        cursorPos.y >= 0 && cursorPos.y <= (long)kInfoBarH &&
+                        cursorPos.y >= 0 && cursorPos.y <= (long)g_infoBarH &&
                         cursorPos.x >= 0 && cursorPos.x <= (long)v.screenW;
 
   // #10830: 按下点被插件capture消费(棋盘矩形内) → 整个按下沿交互块跳过

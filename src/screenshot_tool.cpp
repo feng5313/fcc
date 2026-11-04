@@ -1430,15 +1430,20 @@ static void renderScreenshotUI(double dt) {
     // --- 7. Action toolbar (shown when frames exist) ---
     if (!g_ctx.curves.empty() && !g_ctx.isDragging && !g_ctx.isDrawingCurve) {
         bool editing = (g_ctx.state == ScreenshotState::Editing);
-        float btnSz = 36.0f;
+        // (#2581) 超大字体自适应：按钮随UI字号放大(36px基准)，按钮文字均为2字汉字，
+        // 按2字实测宽+内边距预留，工具栏高度/宽度全联动，防止文字溢出按钮重叠
+        float fontSz = ImGui::GetFontSize();
+        float btnSz = (std::max)(36.0f, fontSz * 2.0f + 12.0f);
+        float btnW2 = (std::max)(btnSz * 1.3f, fontSz * 2.0f + 20.0f);
+        float swatchSz = ImGui::GetTextLineHeight() + 4.0f; // 调色板按钮(同ColorPopupButton4WithPresets自适应)
         float sep = 4.0f;
-        float toolbarH = 44.0f;
+        float toolbarH = btnSz + 8.0f;
         float toolbarW;
         if (editing) {
-            toolbarW = (36 + sep) + sep + 6 * (btnSz + sep) + sep + 2 * (btnSz + sep) + 12;
+            toolbarW = (std::max)(36.0f, swatchSz) + sep + sep + 6 * (btnSz + sep) + sep + 2 * (btnSz + sep) + 12;
         } else {
             // 5 buttons (removed "清空"): 标注/保存/复制/编辑/取消
-            toolbarW = 5 * (btnSz * 1.3f + sep) + 12;
+            toolbarW = 5 * (btnW2 + sep) + 12;
         }
         ImVec4 allBB = getAllCurvesBBox();
         float barX = allBB.x + allBB.z * 0.5f - toolbarW * 0.5f;
@@ -1513,7 +1518,7 @@ static void renderScreenshotUI(double dt) {
                 g_ctx.state = ScreenshotState::Selected;
             }
         } else {
-            float btnW = btnSz * 1.3f;
+            float btnW = (std::max)(btnSz * 1.3f, fontSz * 2.0f + 20.0f); // (#2581) 2字文字完整预留
             if (toolbarButton(_("标注"), nullptr, _("标注工具"), false, 0, ImVec2(btnW, btnSz)))
                 g_ctx.state = ScreenshotState::Editing;
             ImGui::SameLine();
@@ -1580,9 +1585,12 @@ static void renderScreenshotUI(double dt) {
         // Font family combo with search filter — reuse g_fontFamilies
         ImGui::TextUnformatted(_("字体"));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(180 * g_ctx.dpiScale);
         const char* curFont = g_ctx.textFontFamily.c_str();
         if (g_ctx.textFontFamily.empty()) curFont = "Default";
+        // (#2581) 超大字体自适应：combo宽度随当前字体名实测扩展，避免截断
+        ImGui::SetNextItemWidth((std::max)(180.0f * g_ctx.dpiScale,
+            ImGui::CalcTextSize(curFont).x +
+                ImGui::GetFrameHeight() + 20.0f));
         if (ImGui::BeginCombo("##fontfam", curFont)) {
             // Search filter input
             static char fontFilter[128] = "";
@@ -1619,7 +1627,9 @@ static void renderScreenshotUI(double dt) {
         ImGui::SameLine();
         // 带左右微调按钮 (参考图片编辑器面板布局, 长按按KeyRepeatRate重复)
         float fsBtnW = ImGui::GetFrameHeight() * 0.7f;
-        float fsSliderW = 80 * g_ctx.dpiScale - 2 * fsBtnW - 4;
+        // (#2581) 超大字体自适应：按钮变大时保底滑条可交互宽度
+        float fsSliderW = (std::max)(80.0f * g_ctx.dpiScale, fsBtnW * 2.0f + 46.0f)
+                          - 2 * fsBtnW - 4;
         ImGui::PushID("##fontsize");
         ImGui::PushButtonRepeat(true);
         if (ImGui::Button("<", {fsBtnW, 0}))

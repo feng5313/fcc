@@ -21,6 +21,7 @@
 #include "imgui_internal.h"   // GImGui/GetCurrentWindowRead (面板拖拽检测)
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"     // g_fastRenderMode
+#include "ui_theme.h"         // uiPx (#2581 超大字体面板自适应)
 #include "adaptive_quality.h"  // (#2361) fastRenderBypass: 用户授权档天气面板解锁
 #endif
 
@@ -92,8 +93,14 @@ static bool sliderF(const char* label, float* v, float lo, float hi,
         ? (std::max)(range * 0.001f, powf(10.0f, -(float)dec))
         : (float)(std::max)(1, (int)(range * 0.001f + 0.5f));
     float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float sliderW = (std::max)(
-        ImGui::GetContentRegionAvail().x * 0.62f - 2.0f * btnW - 4.0f, 40.0f);
+    // (#2581) 超大字体自适应：尾部标签按实测宽度预留(不再被窗口右缘裁切)，
+    // 滑条占剩余空间并保持62%视觉比例上限。间距 = 两个2px + 右标签SameLine默认8px。
+    float lblW = ImGui::CalcTextSize(label, strstr(label, "##")).x;
+    float avail = ImGui::GetContentRegionAvail().x;
+    float gaps = 2.0f * 2.0f + ImGui::GetStyle().ItemSpacing.x;
+    float sliderW = (std::min)(avail - lblW - gaps - 2.0f * btnW,
+                               avail * 0.62f - 2.0f * btnW - 4.0f);
+    sliderW = (std::max)(sliderW, 40.0f);
     ImGui::PushID(label);
     if (wRepeatButton("<", {btnW, 0})) {
         *v = std::clamp(*v - step, lo, hi);
@@ -596,8 +603,11 @@ void drawWeatherPanel() {
     static int s_snapX = 0, s_snapY = 0;  // 吸附状态: 0=自由, 1~4=边缘对模式
     static int s_repositionFrames = 0;    // 打开后前N帧用实际尺寸精修对齐
     constexpr float SNAP_THRESHOLD = 15.0f;
-    const float PANEL_W = 360.0f;
-    const float PANEL_H = 660.0f;
+    float realSW0 = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+    float realSH0 = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
+    // (#2581) 超大字体自适应：面板尺寸随UI字号等比放大，上限不出屏幕(内容可滚动)
+    const float PANEL_W = (std::min)(uiPx(360.0f), realSW0 - 16.0f);
+    const float PANEL_H = (std::min)(uiPx(660.0f), realSH0 - 16.0f);
     const bool justOpened = g_weatherPanelJustOpened;
 
     float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;

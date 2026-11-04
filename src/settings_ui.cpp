@@ -460,13 +460,14 @@ void renderAutoFitContourWindow() {
         }
     }
 
-    float initW = 420.0f;
+    // (#2581) 超大字体自适应：宽度/估算高度随UI字号等比放大，防止大字号文字溢出
+    float initW = uiPx(420.0f);
     // #2272 窗口高度改为自适应内容(AlwaysAutoResize) — 消除固定400px的
     // 大片底部空白; 定位只需估算高度(内容≈标题+3滑块+边界行+[语义行]
     // +状态行+按钮行)
     bool isSemanticKind =
         objectKindSemanticClass(s_afOrigCurve.objectKind) != 0;
-    float estH = isSemanticKind ? 292.0f : 268.0f;
+    float estH = uiPx(isSemanticKind ? 292.0f : 268.0f);
     // 窗口定位: 图片中心附近, 尽量避开原线框bbox(用户需要看着线框调滑块)
     // 策略: 中心/上/下/左/右五个候选位, 选与线框bbox重叠面积最小者
     ImVec2 winPos;
@@ -4294,12 +4295,14 @@ void renderSettingsWindow() {
   auto &v = g_viewer;
 
   // 设置窗口宽高：从 fcc.json 读取，默认 800x800
-  float initW = dpi((float)g_config.settingsWindowWidth);
-  float initH = dpi((float)g_config.settingsWindowHeight);
+  // (#2581) 超大字体自适应：初始尺寸/最小约束随UI字号等比放大(仅放大)，
+  // 确保大字号下标签/按钮/滑条布局完整可见(窗口可resize, 用户尺寸仍回写配置)
+  float initW = uiPx(dpi((float)g_config.settingsWindowWidth));
+  float initH = uiPx(dpi((float)g_config.settingsWindowHeight));
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(dpi(400), dpi(300)),
+  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(dpi(400)), uiPx(dpi(300))),
                                       ImVec2(v.screenW, v.screenH));
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f),
                           ImGuiCond_FirstUseEver);
@@ -6626,12 +6629,13 @@ void renderPhysicsParamsWindow() {
     params.swSoundField = g_config.airwaveSoundField;
   }
 
-  float initW = 520.0f;
-  float initH = 400.0f; // 默认仅"设置"展开(其余折叠), 高度相应减小(可调)
+  // (#2581) 超大字体自适应：初始尺寸/最小约束随UI字号等比放大
+  float initW = uiPx(520.0f);
+  float initH = uiPx(400.0f); // 默认仅"设置"展开(其余折叠), 高度相应减小(可调)
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(360, 300),
+  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(360), uiPx(300)),
                                       ImVec2(v.screenW, v.screenH));
   // 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
@@ -7167,23 +7171,24 @@ void renderCurvePhysicsWindow() {
 
   auto &curvePhys = curves[s_curvePhysicsCurveIdx].physics;
 
-  float initW = 400.0f;
-  float initH = 360.0f;
+  // (#2581) 超大字体自适应：初始尺寸/最小约束随UI字号等比放大
+  float initW = uiPx(400.0f);
+  float initH = uiPx(360.0f);
   // 天空/水面 → 天气/海洋分区内容多; 树林/草地/挂饰 → 摆动参数分区中等
   {
     auto& curve = curves[s_curvePhysicsCurveIdx];
     if (curve.objectKind == ObjectKind::Sky ||
         curve.objectKind == ObjectKind::Water)
-      initH = 660.0f;
+      initH = uiPx(660.0f);
     else if (curve.objectKind == ObjectKind::Forest ||
              curve.objectKind == ObjectKind::Grass ||
              curve.objectKind == ObjectKind::Ornament)
-      initH = 460.0f;
+      initH = uiPx(460.0f);
   }
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(320, 280),
+  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(320), uiPx(280)),
                                       ImVec2(v.screenW, v.screenH));
   // 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
   ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
