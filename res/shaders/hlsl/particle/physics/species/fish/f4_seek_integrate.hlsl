@@ -233,6 +233,12 @@
                          && !escRun6 && fishSteerW <= 0.001)
                       ? clamp(distF / max(paceSp * 0.8, 1.0), 0.0, 1.0)
                       : 1.0;
+            // #2225 成员arrive驻留系数 — 必须在seek死区(distF<1)外计算:
+            // 原位置在下方seek块内, 死区内本帧残留arrMem6=1使f5模带匹配
+            // (fleeSp硬钳)/追赶力/vmin地板全解锁 → 到达驻留点周期性满速
+            // 爆冲抖动(慢速鱼抖动源之一)。
+            if(isSchool && !schoolAmHead && !escRun6 && fishSteerW <= 0.001)
+                arrMem6 = clamp(distF / max(paceSp * 0.5, 1.0), 0.0, 1.0);
             // velDes与vel夹角余弦 — 大夹角(掉头中)时减速转身+豁免vmin。
             // 高刚度seek+vmin钳恒拉会迫使鱼恒速小半径螺旋打转;
             // 真实鱼掉头=先减速→转身→加速。
@@ -273,13 +279,11 @@
                             float3 dirSeek = (distF > 1.0) ? (toTgtF / distF)
                                          : ((length(anchorVelF) > 1.0) ? normalize(anchorVelF)
                                                                        : float3(0.0, 0.0, 0.0));
-                            // #2225 成员arrive驻留: 近距(0.5s行程)目标减速
-                            // 驻留 — 慢游腿/换届封锁期全群收敛点各自满速穿越
-                            // 偏移点=整群原地乒乓; 头鱼(arrBrake6)按自有持有期
-                            if(isSchool && !schoolAmHead && !escRun6
-                               && fishSteerW <= 0.001)
-                                arrMem6 = clamp(distF / max(paceSp * 0.5, 1.0),
-                                                0.0, 1.0);
+                            // #2225 成员arrive驻留(arrMem6已在块外统一
+                            // 计算含死区): 近距(0.5s行程)目标减速驻留 —
+                            // 慢游腿/换届封锁期全群收敛点各自满速穿越
+                            // 偏移点=整群原地乒乓; 头鱼(arrBrake6)按自有
+                            // 持有期
                             velDesF = dirSeek * paceSp * arrBrake6 * arrMem6;
                         }
                     }
@@ -438,7 +442,8 @@
                         // (块首门消费 — 吸引fishSteerW清零)
                         if(urgN > 0.5) p.extra2.x = time + 10.0;
                     }
-                } else if(bioMySlots >= 4 && bioPreyD < 2.0 * bioMyLen){
+                } else if(bioMySlots >= 4 && !restOn6
+                          && bioPreyD < 2.0 * bioMyLen){
                     float r8PrevN = p.extra3.w;
                     bool coolN = (r8PrevN < -1.0) && (time + r8PrevN < 6.0);
                     if(!coolN && r8PrevN > 0.0 && time - r8PrevN > 2.0){
@@ -457,7 +462,10 @@
             // 逃离(evtW)保持群游(成员追头鱼, 群不散)
             // #2212 整群idle/慢游航段(paceSp≤1或节律档)豁免追赶/锚推力
             // — 否则悬停成员被锚速力拉起, 破坏整群休游。
-            if(isSchool && !attOn && life > 0.7 && schoolPace > 1.0){
+            // (!restOn6: 慢游腿paceSp=0.5×schoolPace>1原门限挡不住,
+            // 追赶力/头鱼锚推会把休游成员整速拉起=速度节律跳变)
+            if(isSchool && !attOn && life > 0.7 && schoolPace > 1.0
+               && !restOn6){
                 if(schoolAmHead){
                     float sHdL = length(vel);
                     if(sHdL <= 1.0 && length(anchorVelF) > 1.0 && paceSp > 1.0
@@ -809,7 +817,14 @@
                 // 俯仰改VS端vy死区方案。
                 float emaCF = pitchVel, emaSF = rollVel;
                 yawCurF = glslMod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
-                if(trustF > 0.001){
+                // #2580 idle真悬停(休游门通过+idle腿)头向绝对冻结 — 除
+                // 逃离/驱离(事件使restGate失败→restOn6=false自动解冻)外,
+                // idle鱼严格禁止转向: 入口减速期(6~20pxS信任带)vel方向
+                // 噪声不再进yaw/EMA槽, idle入口朝向全程精确保持(#10475
+                // "idle入口朝向全程保持"语义收口); 慢游腿(≥4.5)仍由航点
+                // 决策正常转向。
+                bool idleFrz4 = (restOn6 && legState6 < 4.5);
+                if(trustF > 0.001 && !idleFrz4){
                     // 头≡屏幕运动方向 —
                     // 渲染是伪3D(pos.xy=屏幕, camPitch只转mesh姿态不转位置投影):
                     // 俯视下头屏幕投影=(-sinYaw·cosP, cosYaw·cosP), 其y分量∝-vz

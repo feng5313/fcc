@@ -366,15 +366,28 @@
                          uint spQ = aliasQ ? (256u + uint(clamp(hq.angVel.z, 0.0, 255.0)))
                                           : uint(clamp(int(hq.angVel.z + 0.5), 0, 9));
                          speciesOk = (spQ == bioSpecies);
-                          if(speciesOk && termBits == termNow){
-                              headOk = true;
-                              schoolHeadPos = hq.posSize.xyz;
-                              schoolHeadVel = hq.velLife.xyz;
-                              schoolHaveHead = true;
-                              // #2212 头鱼航段休游态(idle/慢游)
-                              schoolHeadRest = (hq.extra3.y > 3.5
-                                                && hq.extra3.y < 5.5);
-                          }
+                           if(speciesOk && termBits == termNow){
+                               headOk = true;
+                               schoolHeadPos = hq.posSize.xyz;
+                               schoolHeadVel = hq.velLife.xyz;
+                               schoolHaveHead = true;
+                               // #2212 头鱼航段休游态(idle/慢游)
+                               schoolHeadRest = (hq.extra3.y > 3.5
+                                                 && hq.extra3.y < 5.5);
+                               // #2580 头鱼arrive制动: 航点近距(<0.8s行程)
+                               // 减速驻留=正常节律(arrBrake6)非受阻
+                               if(hq.extra3.x < -1.5
+                                  && hq.extra3.x >= -262144.5){
+                                   int ipAr = int(-hq.extra3.x - 1.0 + 0.5);
+                                   int cellAr = ipAr - (ipAr / 262144) * 262144;
+                                   if(cellAr >= 0 && cellAr < 262144){
+                                       float3 wpAr = wpExact(cellAr, hq.extra.x);
+                                       schoolHeadArrive = (length(wpAr
+                                           - hq.posSize.xyz)
+                                           < max(schoolPace * 0.8, 1.0));
+                                   }
+                               }
+                           }
                          }
                      }
                  }
@@ -395,12 +408,23 @@
                     curH = counters[0].schoolHeads[shSlot];
                     hid = curH & 0x1FFFFFu;
                     if(hid > 0u && hid <= uint(uMaxParticlesPhys)){
-                        if(hid == idx + 1u){
-                            headOk = true;
-                            schoolHeadPos = pos;
-                            schoolHeadVel = vel;
-                            schoolHaveHead = true;
-                        } else {
+                         if(hid == idx + 1u){
+                             headOk = true;
+                             schoolHeadPos = pos;
+                             schoolHeadVel = vel;
+                             schoolHaveHead = true;
+                             // #2580 自身=头鱼: arrive制动标志(同上解码)
+                             if(p.extra3.x < -1.5
+                                && p.extra3.x >= -262144.5){
+                                 int ipAs = int(-p.extra3.x - 1.0 + 0.5);
+                                 int cellAs = ipAs - (ipAs / 262144) * 262144;
+                                 if(cellAs >= 0 && cellAs < 262144){
+                                     float3 wpAs = wpExact(cellAs, p.extra.x);
+                                     schoolHeadArrive = (length(wpAs - pos)
+                                         < max(schoolPace * 0.8, 1.0));
+                                 }
+                             }
+                         } else {
                             Particle hq2 = particles[hid - 1u];
                             if(hq2.velLife.w > 0.0){
                                 uint tpQ = uint(hq2.typeColor.x + 0.5);
@@ -415,6 +439,18 @@
                                     // #2212 头鱼航段休游态(idle/慢游)
                                     schoolHeadRest = (hq2.extra3.y > 3.5
                                                       && hq2.extra3.y < 5.5);
+                                    // #2580 arrive制动标志(同上解码)
+                                    if(hq2.extra3.x < -1.5
+                                       && hq2.extra3.x >= -262144.5){
+                                        int ipA2 = int(-hq2.extra3.x - 1.0 + 0.5);
+                                        int cellA2 = ipA2 - (ipA2 / 262144) * 262144;
+                                        if(cellA2 >= 0 && cellA2 < 262144){
+                                            float3 wpA2 = wpExact(cellA2, hq2.extra.x);
+                                            schoolHeadArrive = (length(wpA2
+                                                - hq2.posSize.xyz)
+                                                < max(schoolPace * 0.8, 1.0));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -428,8 +464,11 @@
                 // 解散各自疏散后3秒再重组.
                 // #2212 头鱼休游航段(整群idle/慢游)速度低=节律不是受阻,
                 // 解散检测豁免(否则群刚休下就被误解散)。
+                // #2580 头鱼arrive制动(航点近距驻留)同豁免 — 否则巡游腿
+                // 到达减速<floor即解散=全群解散-重组循环(群体速度/方向
+                // 跳变主源, 实测t=15.5类全群同时爆冲120~190pxS)。
                 if(headOk && length(schoolHeadVel) < schoolFloor
-                   && !schoolHeadRest){
+                   && !schoolHeadRest && !schoolHeadArrive){
                     InterlockedMax(counters[0].schoolDisband, uint(time + 3.0));
                     uint casIgn2;   // GL: atomicCompSwap(schoolHeads[shSlot], curH, 0u)
                     InterlockedCompareExchange(counters[0].schoolHeads[shSlot], curH, 0u, casIgn2);
@@ -780,14 +819,23 @@
                         haveGoal = true;
                     }
                 } else if(!haveGoal && headOk && length(vel) < schoolFloor
-                          && paceSp > 1.0){
+                          && paceSp > 1.0 && !restOn6
+                          && length(((dot(schoolHeadWp, schoolHeadWp) > 1.0)
+                                     ? schoolHeadWp + offJ
+                                     : schoolHeadPos) - pos)
+                             > max(paceSp * 0.5, 1.0)){
                     // 低于群游下限=落群: 不跟邻居, 加速追赶群去向。
                     // 目标=头鱼航点(非头鱼当前位置, 追移动
                     // 靶永远追不上; 航点=汇合点)。
                     // 自己被驱离 → 背离远点(驱离必须对
                     // 所有鱼生效, 头鱼位置可能在圈边=无效)。
-                    // #2212 整群idle航段(paceSp=0)豁免: 悬停成员不误判
-                    // 落群(追赶力会破坏整群休游)。
+                    // #2212 休游航段豁免: idle(paceSp=0)与慢游
+                    // (restOn6)悬停/驻留成员不误判落群(追赶力会
+                    // 破坏整群休游节律)。
+                    // #2225 arrive驻留豁免(同f5 arrOn5语义): 近距
+                    // (0.5s行程)制动驻留的速度<floor是arrive语义
+                    // 非落群 — 1.5×schoolPace追赶冲刺会把驻留鱼
+                    // 反复拉起=速度/方向帧级振荡(慢速鱼抖动主源)。
                     schoolJoin = false;
                     schoolToHead = true;
                     goalP = (dot(schoolHeadWp, schoolHeadWp) > 1.0)
