@@ -38,7 +38,7 @@
 #include "image_save.h"  // cliPrint (--installer 静默输出)
 #include "viewer.h"      // g_viewer (图片右下角"安装"入口定位)
 #include "fpk.h"
-#include "plugins/mpv_fetch.h"  // libmpv-2.dll 按需下载(向导末尾/插件页共用)
+#include "plugins/mpv_fetch.h"  // libmpv-2.dll 就绪检测(设置→扩展页下载共用)
 // 安装 GUI 依赖(必须在命名空间外 include: imgui.h 声明全局 operator new)
 #include "imgui.h"
 #include "imgui_internal.h"  // ImGuiWindow/GImGui (向导尺寸诊断探针)
@@ -562,6 +562,10 @@ std::string makeInstaller(const std::string& targetPath,
     if (!s.installerMode) {
         std::vector<std::pair<std::string, fs::path>> disk;
         std::error_code ec;
+        // #2583: libmpv-2.dll 打包进安装程序(不再按需下载) — 已安装布局/
+        // 开发树重打包时收集本机副本; 仅分享程序(extraFiles 非空)保持轻量
+        // 不收集(音乐分享由 share_program 按需 extra 注入, 图片分享不带)。
+        const bool shareMode = extraFiles != nullptr;
         // 已安装布局判定: 卸载器或安装清单任一存在
         bool installed = fs::exists(exeDir / "uninstall.exe", ec) ||
                          fs::exists(exeDir / "uninstall_manifest.txt", ec);
@@ -577,11 +581,11 @@ std::string makeInstaller(const std::string& targetPath,
             //    既有配置受控合并(用户配置优先, 见 gui.inc extractFccJson)
             fs::path selfExe(wexe);
             fs::path targetP = fcc::utf8ToPath(targetPath);
-            auto isExcludedName = [](const std::string& name) {
+            auto isExcludedName = [shareMode](const std::string& name) {
                 return name == "language.json" ||
                        name == "uninstall_manifest.txt" ||
                        name == ".fcc.json" || name == ".icc.json" ||
-                       name == "libmpv-2.dll" ||         // 按需下载组件
+                       (name == "libmpv-2.dll" && shareMode) ||
                        name == "libmpv-2.dll.new" ||     // 下载临时/中断
                        name == "libmpv-2.dll.new.part";  // 残留分块(42MB 级)
             };
@@ -671,15 +675,15 @@ std::string makeInstaller(const std::string& targetPath,
                     }
                 }
             }
-            // plugins/*.dll (排除 libmpv-2.dll — 运行时按需下载组件,
-            // 不再打包进安装器)
+            // plugins/*.dll (含 libmpv-2.dll — #2583 打包进安装程序;
+            // 分享程序(shareMode)排除, 音乐分享由 extra 注入同条目)
             fs::path pluginsDir = exeDir / "plugins";
             if (fs::exists(pluginsDir, ec) && fs::is_directory(pluginsDir, ec)) {
                 for (auto& entry : fs::directory_iterator(pluginsDir, ec)) {
                     if (ec) break;
                     if (!entry.is_regular_file(ec)) continue;
                     std::string fname2 = entry.path().filename().generic_string();
-                    if (fname2 == "libmpv-2.dll") continue;
+                    if (fname2 == "libmpv-2.dll" && shareMode) continue;
                     std::string ext = entry.path().extension().string();
                     for (auto& c : ext) c = (char)tolower((unsigned char)c);
                     if (ext != ".dll") continue;

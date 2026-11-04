@@ -881,8 +881,8 @@ add_executable(fcc WIN32
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
     src/fpk.cpp                 # 非压缩 zip 资源包(.fpk) 扫描/映射/读取
     src/plugins/plugin_host.cpp
-    # libmpv-2.dll(117MB>GitHub限制)不入库不打包 — 开发期 fetch_libmpv.bat
-    # 下载, 安装向导末尾/设置插件页按需下载(见 src/plugins/mpv_fetch.h)
+    # libmpv-2.dll(117MB>git限制不入库, build.bat 经 fetch_libmpv.bat 下载到
+    # 3rd/mpv/)打包进安装程序尾部 ZIP — 安装即有, 向导不再联网下载
     src/plugins/mpv_fetch.cpp
     # #1815: 远程调试 — Env全局状态单例 + 通用RPC分发 + HTTP debug-server
     src/env.cpp
@@ -1412,7 +1412,12 @@ endif()
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_videoenc_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_videoenc_plugin.dll"
-        # libmpv-2.dll 不再打包(超GitHub限制) — 安装向导末尾按选项下载
+        # libmpv-2.dll 打包进安装程序(尾部 ZIP 压缩) — 安装即提取到 plugins/,
+        # 向导不再联网下载; 源=3rd/mpv(build.bat fetch_libmpv.bat 保证存在,
+        # 缺失则 fetch 已失败中止构建, 此处直接报错不出残缺包)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/libmpv-2.dll"
+                "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         # #2100/#2133: DLSS/DLAA 插件 — 默认(FCC_BUILD_DLSS_PLUGIN=OFF)
         # 清理staging残留不打包; 显式开启时复制(见 FCC_DLSS_STAGING_CMD)
@@ -1440,6 +1445,7 @@ endif()
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/fcc_plugin_api.h"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/THIRD_PARTY_LICENSES.md"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/libmpv-2.dll"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_fpk.py"
         DEPENDS ${FCC_INSTALLER_LUA_FILES}
         COMMENT "Collecting files for installer staging"

@@ -35,8 +35,6 @@ struct GuiL10n {
     const char* optThumbExtUac;  // 勾选后需管理员权限(UAC)提示行
     const char* optDir;         // 安装目录
     const char* browse;         // 浏览...
-    const char* optLibmpv;      // 下载视频解码组件
-    const char* optLibmpvTip;
     const char* catImage;
     const char* catVideo;
     const char* catMusic;
@@ -65,8 +63,6 @@ static GuiL10n guiL10n() {
         _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"),
         _("安装时会弹出管理员权限确认（UAC）"),
         _("安装目录"), _("浏览..."),
-        _("下载视频解码组件（libmpv，约120MB）"),
-        _("视频播放/缩略图所需的 libmpv-2.dll（超过分发体积限制，安装时联网下载；跳过后可在 设置→扩展 页一键下载）"),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
         _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
@@ -245,7 +241,8 @@ struct InstallOpts {
     bool assoc = true;
     bool desktop = true;
     bool thumbExt = true;  // 资源管理器缩略图总开关(不做按格式选择)
-    bool libmpv = true;    // 安装末尾联网下载 libmpv-2.dll(视频组件)
+    // (#2583) libmpv-2.dll 已打包进安装程序尾部(提取阶段落盘 plugins/),
+    // 无联网下载选项; 残缺包兜底由 设置→扩展 页一键下载承担。
     // 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
     std::string customDir;
     // #2344/#2361 默认特效级别:
@@ -267,14 +264,11 @@ struct InstallState {
     float stepFrac = -1;            // (#2219) 步骤内完成度 0..1; <0=未知(不确定段)
     std::string detail;             // (#2219) 步骤内详情(如 编译着色器 45/91)
     std::string hint;               // (#2219) 补充提示行(UAC/预计时长等)
-    std::string bgdl;               // (#2424) 后台下载状态行(libmpv 与缓存
-                                    // 生成并行期间的原始进度文本, UI 翻译前缀)
     std::string bgUac;              // (#11703) 缩略图注册(UAC)独立线程并行状态行
                                     // (中文键id, 显示时翻译; 非空=线程执行中)
     bool done = false;
     bool ok = false;
     std::string error;              // 失败信息
-    std::string warn;               // 非致命警告(如 libmpv 下载失败)
     InstallState() = default;
     InstallState(const InstallState&) {}
     InstallState& operator=(const InstallState&) { return *this; }
@@ -286,14 +280,6 @@ static double nowSec() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
-
-// (#10359) libmpv 下载取消标志: UI按钮/停滞看门狗置位, 下载链消费。
-// 定义于 installThread 之前(其 libmpv 段引用)。
-static std::atomic<bool> g_libmpvCancel{false};
-// (#2424) libmpv 下载段进度驱动标志: 下载与缓存生成并行期间下载回调只写
-// bgdl 状态行; 安装主流程到达下载段(阻塞 join 等待)后置位, 回调改写
-// 总进度(此刻安装线程已停写, 无竞争)。
-static std::atomic<bool> g_libmpvPhaseLive{false};
 
 // ============================================================================
 // (#2424) 安装耗时记录 + 进度权重 — 精确到文件级别
@@ -310,10 +296,11 @@ static std::atomic<bool> g_libmpvPhaseLive{false};
 // magic 见 self_installer.h kInstTimingMagic(与 makeInstaller 共用)。
 
 // 阶段名(进度权重表键, 与 installThread 安装阶段一一对应)
+// (#2583) libmpv 阶段废除 — dll 打包进尾部, 提取阶段一并落盘。
 static const char* const kPhaseNames[] = {"extract", "shellext", "cache",
-                                          "assoc", "shortcut", "libmpv"};
+                                          "assoc", "shortcut"};
 enum InstPhase {
-    PH_EXTRACT = 0, PH_SHELLEXT, PH_CACHE, PH_ASSOC, PH_SHORTCUT, PH_LIBMPV,
+    PH_EXTRACT = 0, PH_SHELLEXT, PH_CACHE, PH_ASSOC, PH_SHORTCUT,
     PH_COUNT
 };
 
@@ -582,8 +569,7 @@ static bool parseTimingBin(const uint8_t* p, size_t n, TimingWeights& w) {
     return w.valid;
 }
 
-// 默认权重(无任何记录时的经验值, 毫秒): 提取秒级, 缓存生成分钟级主体,
-// libmpv 下载视网速
+// 默认权重(无任何记录时的经验值, 毫秒): 提取秒级, 缓存生成分钟级主体
 static void defaultTimingWeights(TimingWeights& w) {
     w.valid = true;
     w.fileLevel = false;
@@ -592,7 +578,6 @@ static void defaultTimingWeights(TimingWeights& w) {
     w.phaseMs[PH_CACHE] = 150000;
     w.phaseMs[PH_ASSOC] = 2500;
     w.phaseMs[PH_SHORTCUT] = 800;
-    w.phaseMs[PH_LIBMPV] = 45000;
     // (#2494风主令) stage 级不设硬编码 — 进度推进数据必须来自耗时记录实测
     // (gen 侧逐 shader 真实计时入 bin, 打包机跑全量 gen 时产生随包分发;
     // 本机下次安装用上次实测)。无任何实测 = 无 stage 级预估(恒等)。
@@ -671,13 +656,11 @@ static TimingWeights loadTimingWeights(const std::string& installDirU8) {
 struct PhasePlan {
     float b[PH_COUNT] = {}, e[PH_COUNT] = {};
 };
-static PhasePlan planPhases(const TimingWeights& w, bool hasCache,
-                            bool hasLibmpv) {
+static PhasePlan planPhases(const TimingWeights& w, bool hasCache) {
     double wt[PH_COUNT];
     for (int k = 0; k < PH_COUNT; k++) {
         // (#11703风主令) PH_SHELLEXT(UAC)独立线程并行执行, 不占主线进度区间
-        bool skip = (k == PH_CACHE && !hasCache) ||
-                    (k == PH_LIBMPV && !hasLibmpv) || (k == PH_SHELLEXT);
+        bool skip = (k == PH_CACHE && !hasCache) || (k == PH_SHELLEXT);
         wt[k] = skip ? 0.0 : (w.phaseMs[k] > 1.0 ? w.phaseMs[k] : 1.0);
     }
     double total = 0;
@@ -1895,7 +1878,6 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     static const char* const kStepCache = "生成缓存";
     static const char* const kStepAssoc = "关联文件类型";
     static const char* const kStepShortcut = "快捷方式与注册表";
-    static const char* const kStepLibmpv = "下载视频组件";
     static const char* const kStepDone = "安装完成！";
     std::wstring dirW = installDirW(o.customDir);  // 启动时选项快照
     fs::path dir(dirW);
@@ -1928,15 +1910,13 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // 显式接受无特效 → 特效不运行 → 预编译无收益)。
     const bool fxNoneFlow = (o.fxQuality == 0) && !o.fxUnlock;
     const bool hasCacheExec = o.cache && !fxNoneFlow;
-    const bool hasLibmpvExec =
-        o.libmpv && !mpvfetch::dllPresentIn(fcc::pathToUtf8(dir / "plugins"));
-    const PhasePlan plan = planPhases(weights, hasCacheExec, hasLibmpvExec);
+    const PhasePlan plan = planPhases(weights, hasCacheExec);
     dbgPrint("[selfinst] 进度权重: %s级(%s) extract=%.0f shellext=%.0f "
-             "cache=%.0f assoc=%.0f shortcut=%.0f libmpv=%.0f ms\n",
+             "cache=%.0f assoc=%.0f shortcut=%.0f ms\n",
              weights.fileLevel ? "文件" : "阶段", weights.ver.c_str(),
              weights.phaseMs[PH_EXTRACT], weights.phaseMs[PH_SHELLEXT],
              weights.phaseMs[PH_CACHE], weights.phaseMs[PH_ASSOC],
-             weights.phaseMs[PH_SHORTCUT], weights.phaseMs[PH_LIBMPV]);
+             weights.phaseMs[PH_SHORTCUT]);
 
     // 0. 定向杀旧实例(仅安装目录内 — 禁止乱杀其他目录的 fcc.exe)
     killOldInDir(dirW);
@@ -2160,72 +2140,6 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
         dbgPrint("[selfinst] fpk 映射表生成失败\n");
 
-    // (#2424) libmpv 下载与缓存生成/关联/快捷方式并行 — 网络I/O 与 CPU
-    // 编译互补, 120MB 下载时长从关键路径整体移除(早完成则下载段瞬间通过;
-    // 仍在下载的由下载回调驱动下载段进度)。取消按钮(#10359)仅下载段可用,
-    // 并行期间由 10s 停滞看门狗自动取消兜底。
-    std::thread libmpvTh;
-    double libmpvT0 = 0;
-    std::string libmpvErr;
-    mpvfetch::FetchResult libmpvFr = mpvfetch::FetchResult::Ok;
-    // 下载线程引用 st/dir — 早退路径必须先取消再 join(RAII 保证)
-    struct LibmpvJoin {
-        std::thread* th;
-        ~LibmpvJoin() {
-            if (th && th->joinable()) {
-                g_libmpvCancel.store(true, std::memory_order_relaxed);
-                th->join();
-            }
-            g_libmpvPhaseLive.store(false, std::memory_order_relaxed);
-        }
-    } libmpvJoin{&libmpvTh};
-    if (hasLibmpvExec) {
-        libmpvT0 = nowSec();
-        g_libmpvCancel.store(false, std::memory_order_relaxed);
-        const float libmpvB = plan.b[PH_LIBMPV];
-        const float libmpvSpan = plan.e[PH_LIBMPV] - plan.b[PH_LIBMPV];
-        std::string pluginsU8 = fcc::pathToUtf8(dir / "plugins");
-        // (#2219/#10359) 下载回调: 停滞看门狗 + bgdl 状态行(200ms 节流);
-        // 到达下载段(g_libmpvPhaseLive)后同时驱动总进度。
-        auto dlProg = [&st, libmpvB, libmpvSpan, lastTick = 0ULL,
-                       lastGot = 0ULL,
-                       gotTick = 0ULL](uint64_t got, uint64_t total) mutable {
-            ULONGLONG nowTick = GetTickCount64();
-            if (got != lastGot) {
-                lastGot = got;
-                gotTick = nowTick;
-            } else if (gotTick != 0 && nowTick - gotTick > 10000) {
-                g_libmpvCancel.store(true, std::memory_order_relaxed);
-                dbgPrint("[selfinst] libmpv download stalled >10s, cancel\n");
-            }
-            if (nowTick - lastTick < 200 && (total == 0 || got < total))
-                return;
-            lastTick = nowTick;
-            char d[96];
-            if (total > 0) {
-                snprintf(d, sizeof(d), "%.1f / %.1f MB", got / 1048576.0,
-                         total / 1048576.0);
-            } else {
-                snprintf(d, sizeof(d), "%.1f MB", got / 1048576.0);
-            }
-            {
-                std::lock_guard<std::mutex> lk(st.mtx);
-                st.bgdl = d;   // 后台下载状态行(UI 加翻译前缀显示)
-            }
-            if (g_libmpvPhaseLive.load(std::memory_order_relaxed)) {
-                float f = total > 0 ? (float)((double)got / (double)total)
-                                    : -1.0f;
-                char det[128];
-                snprintf(det, sizeof(det), "%s %s", _("已下载"), d);
-                setProg(st, libmpvB + libmpvSpan * (f >= 0 ? f : 0.0f),
-                        nullptr, f, det);
-            }
-        };
-        libmpvTh = std::thread([pluginsU8, &libmpvFr, &libmpvErr, dlProg]() {
-            libmpvFr = mpvfetch::fetchTo(pluginsU8, &libmpvErr, dlProg,
-                                         &g_libmpvCancel);
-        });
-    }
 
     // 3. 资源管理器缩略图 Shell 扩展 —— 全流程【唯一】可能弹 UAC 的动作
     //    (非提升进程经 runas 自身副本调 regsvr32 写 HKLM; Win11 24H2 per-user
@@ -2466,18 +2380,19 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     //    卸载侧 --unassociate_file_types 全清, 语义对称。
     //    取消勾选不得残留关联(auto_associate=0 + 主动清)。
     //    HKCU 关联(HKLM 尝试无权限静默失败) — 不弹 UAC。
-    //    (#11703风主令) libmpv 不可用(未勾选且目录无 dll)→ 仅注册图片组
-    //    (CLI 支持 =csv 选择性注册; fcc 无 libmpv 打不开视频/音乐, UI 关联
-    //    区块此时也不显示这两组); 可用(已有 dll/将下载)→三组全注册(下载在途
-    //    按可用处理, 失败/取消由收尾段解除视频/音乐)。
+    //    (#11703风主令) libmpv 不可用(安装目录无 dll — 残缺包兜底场景)→
+    //    仅注册图片组(CLI 支持 =csv 选择性注册; fcc 无 libmpv 打不开视频/
+    //    音乐, UI 关联区块此时也不显示这两组); 可用(尾部提取的 dll)→
+    //    三组全注册。
     {
         double tAssoc0 = nowSec();
         setProg(st, plan.b[PH_ASSOC], kStepAssoc, -1, _("正在注册文件关联..."));
         runFccExe(dirW,
                   std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
         if (o.assoc) {
-            const bool vmOn = o.libmpv || mpvfetch::dllPresentIn(
-                                  fcc::pathToUtf8(dir / "plugins"));
+            // 提取已完成: 包内含 libmpv-2.dll → plugins/ 下必然在位
+            const bool vmOn = mpvfetch::dllPresentIn(
+                fcc::pathToUtf8(dir / "plugins"));
             if (vmOn) {
                 runFccExe(dirW, L"--associate_file_types");
             } else {
@@ -2553,55 +2468,6 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         setProg(st, plan.e[PH_SHORTCUT], nullptr, -1, nullptr, nullptr);
     }
 
-    // 7. libmpv 收尾(#2424: 下载已与缓存生成并行启动, 此处 join)。
-    //    早完成的瞬间通过; 仍在下载的由下载回调驱动下载段进度
-    //    (g_libmpvPhaseLive 置位后回调接管进度写入, 安装线程阻塞 join)。
-    //    失败仅警告不中止 — 插件页可补下。
-    if (hasLibmpvExec) {
-        setProg(st, plan.b[PH_LIBMPV], kStepLibmpv, -1, nullptr,
-                _("正在下载视频解码组件(libmpv)，大小约 120MB…"));
-        g_libmpvPhaseLive.store(true, std::memory_order_relaxed);
-        libmpvTh.join();
-        g_libmpvPhaseLive.store(false, std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> lk(st.mtx);
-            st.bgdl.clear();
-        }
-        timing.phase(PH_LIBMPV, (nowSec() - libmpvT0) * 1000.0);
-        setProg(st, plan.e[PH_LIBMPV], nullptr, -1, nullptr, nullptr);
-        const bool cancelled =
-            g_libmpvCancel.load(std::memory_order_relaxed);
-        g_libmpvCancel.store(false, std::memory_order_relaxed);
-        if (libmpvFr == mpvfetch::FetchResult::Fail) {
-            // (#10359) 取消与网络失败分开提示; 两者都不中止安装
-            // (#10404) 取消(用户按钮/停滞看门狗)不拼 err — 取消是主动
-            // 行为非网络错误, "已取消…稍后补下"语义完整, 再挂"(下载失败,
-            // 检查网络后再试)"是愚蠢的多余提示
-            std::string w = cancelled
-                ? std::string(_("已取消视频组件下载 — 稍后可在 设置→扩展 页一键下载"))
-                : std::string(_("警告: 视频组件 libmpv 下载失败, 视频播放暂不可用 — 稍后可在 设置→扩展 页一键下载")) +
-                      " (" + libmpvErr + ")";
-            // (#11703风主令) 下载取消/失败 → 解除视频/音乐文件关联(无 libmpv
-            // fcc 无法打开这些格式); 仅解除当前指向 fcc.* 的项(不动其他应用
-            // 关联), 注册表/COM 操作在 st.mtx 外执行。
-            if (o.assoc) {
-                int unlinked = 0;
-                for (const auto& e : getVideoExts())
-                    if (isExtAssociatedWithFcc(e)) { unregisterOneExtension(e); ++unlinked; }
-                for (const auto& e : getMusicExts())
-                    if (isExtAssociatedWithFcc(e)) { unregisterOneExtension(e); ++unlinked; }
-                if (unlinked) w += std::string(" ") + _("（视频/音乐关联已解除）");
-            }
-            std::lock_guard<std::mutex> lk(st.mtx);
-            st.warn = w;
-        } else {
-            // PendingRestart(目标dll被占, 已存.new重启换名)安装场景极罕见,
-            // 同样补录清单; 下载的 dll 不在安装包尾部表内 — 补进卸载清单
-            std::ofstream mf(dir / "uninstall_manifest.txt",
-                             std::ios::binary | std::ios::app);
-            mf << "plugins/libmpv-2.dll\n";
-        }
-    }
 
     // (#11703风主令) 缩略图注册(UAC)独立线程收尾汇合 — 耗时由主线程按
     // 发起至完成的墙钟记账(InstTiming 单线程约定, 线程内不直接入账)。
@@ -2678,10 +2544,11 @@ static bool cleanCacheRowShow() {
     return g_fccDevCreateMs > 300.0;  // 全局声明在self_installer.cpp(命名空间外)
 }
 
-// (#10358) 视频/音乐关联选项的可用性 — 勾选"下载视频解码组件"(安装后有
-// libmpv)或安装目录已有 libmpv-2.dll。每 0.5s 一次磁盘检查(勾选即时生效)。
+// (#10358) 视频/音乐关联选项的可用性 — 包内自带 libmpv-2.dll(#2583 打包
+// 进尾部, 安装提取后必有)或目标安装目录已有(升级安装)。目录无 dll 的
+// 残缺包(兜底场景)隐藏视频/音乐组。每 0.5s 一次磁盘检查(改目录即时跟随)。
 static bool wizardVideoMusicAvail() {
-    if (g_opts.libmpv) return true;
+    if (hasTailFile("plugins/libmpv-2.dll")) return true;
     static double s_lastChk = -10.0;
     static bool s_cached = false;
     double now = ImGui::GetTime();
@@ -2696,25 +2563,7 @@ static bool wizardVideoMusicAvail() {
     return s_cached;
 }
 
-// (#10404) 目标安装目录已有 libmpv-2.dll → 隐藏"下载视频解码组件"选项
-// (安装逻辑 installThread 已判存在跳过下载, 选项无意义)。0.5s 磁盘检查
-// 缓存(目录输入框可编辑, 改目录即时跟随)。
-static bool wizardLibmpvAlreadyPresent() {
-    static double s_lastChk = -10.0;
-    static bool s_cached = false;
-    double now = ImGui::GetTime();
-    if (now - s_lastChk >= 0.5) {
-        s_lastChk = now;
-        std::error_code ec;
-        s_cached = fs::exists(fs::path(installDirW(g_opts.customDir)) /
-                                  L"plugins" / L"libmpv-2.dll",
-                              ec) &&
-                   !ec;
-    }
-    return s_cached;
-}
-
-// (#11703风主令) libmpv 可用(勾选下载) → 视频/音乐文件关联默认全部勾选:
+// (#11703风主令) libmpv 可用 → 视频/音乐文件关联默认全部勾选:
 // 与逐条勾选同一"即时写注册表"单一真值机制(安装线程按注册表刷新到安装后
 // exe)。on=整组注册(interactive=false — 默认勾选不弹系统设置引导页);
 // off=仅解除当前指向 fcc.* 的项(不动其他应用关联)。
@@ -2754,12 +2603,10 @@ static void startWizardInstall() {
         g_inst.stepFrac = -1;
         g_inst.detail.clear();
         g_inst.hint.clear();
-        g_inst.bgdl.clear();
         g_inst.bgUac.clear();
         g_inst.done = false;
         g_inst.ok = false;
         g_inst.error.clear();
-        g_inst.warn.clear();
     }
     g_installTh = std::thread(installThread, g_opts, &g_inst, false);
 }
@@ -3009,8 +2856,8 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                    (g_opts.assoc ? st.ItemSpacing.y + assocH : 0) +
                    btnH0 /*按钮行*/;
     // ---- 进度页高度: spinner标题行 + Dummy(10) + bar(18) + step + detail
-    // + 已用/预计 + hint(可两行wrap) + 取消按钮行(#10359, 恒留位防窗口跳动)
-    // — 渲染序列逐项同源; hint 按 2 行估(宁多勿少, 矮了会出滚动条)。
+    // + 已用/预计 + hint(可两行wrap) + bgUac — 渲染序列逐项同源; hint 按
+    // 2 行估(宁多勿少, 矮了会出滚动条)。
     float spD = fontH * 1.5f;   // spinner 直径(与渲染处一致)
     float phMid = titleH + st.WindowPadding.y * 2.0f +
                   spD + st.ItemSpacing.y +
@@ -3020,9 +2867,8 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                   fontH + st.ItemSpacing.y /*detail*/ +
                   fontH + st.ItemSpacing.y /*已用/预计*/ +
                   fontH * 2.0f + st.ItemSpacing.y /*hint(≤2行)*/ +
-                  fontH + st.ItemSpacing.y /*bgdl(#2424)*/ +
                   fontH + st.ItemSpacing.y /*bgUac(#11703)*/ +
-                  cbH + dpii(8) /*取消按钮行+余量*/;
+                  cbH + dpii(8) /*余量*/;
     float phDone = titleH + st.WindowPadding.y * 2.0f +
                    ImGui::CalcTextSize(L.doneDesc, nullptr, false, contentW).y +
                    st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/ +
@@ -3140,11 +2986,12 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         }
     } else if (g_wizardPage == 1) {
         // ---- 选项页(纯流式, 控件全部左对齐) ----
-        // (#11703风主令) 勾选下载 libmpv → 视频/音乐关联选项默认显示且默认全部
-        // 勾选: 区块可见(vmAvail=勾选下载或目录已有 dll)时首次渲染执行一次"全选"
-        // (即时写注册表=单一真值, 与逐条勾选同一机制; interactive=false — 默认
-        // 勾选不弹系统设置引导页; 安装线程按注册表刷新到安装后 exe)。会话内不
-        // 重复, 用户后续手动改判保持; libmpv 切换联动见复选框处。
+        // (#11703风主令) libmpv 可用(包内自带/目录已有) → 视频/音乐关联
+        // 选项默认显示且默认全部勾选: 区块可见(vmAvail)时首次渲染执行一次
+        // "全选"(即时写注册表=单一真值, 与逐条勾选同一机制; interactive=
+        // false — 默认勾选不弹系统设置引导页; 安装线程按注册表刷新到安装后
+        // exe)。会话内不重复, 用户后续手动改判保持。
+        // (#2583) "下载视频解码组件"选项已废除 — dll 打包进尾部, 提取即有。
         static int s_vmDefSerial = -1;
         if (g_opts.assoc && vmAvail &&
             s_vmDefSerial != g_wizSerial) {
@@ -3160,17 +3007,6 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         ImGui::Checkbox(L.optThumbExt, &g_opts.thumbExt);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s\n%s", L.optThumbExtTip, L.optThumbExtUac);
-        // 视频组件联网下载(默认开; dll超分发体积限制不打包)
-        // (#10404) 目标目录已有 libmpv-2.dll → 隐藏选项(安装逻辑判存在
-        // 不重下, 勾选框无意义); 视频/音乐关联选项经 dll 存在照常显示
-        if (!wizardLibmpvAlreadyPresent()) {
-            // (#11703风主令) 切换联动: 勾上→视频/音乐默认全勾选; 取消(目录无
-            // dll 可播)→解除 fcc.* 项。安装阶段 libmpv 失败/取消由 installThread
-            // 收尾解除关联(需求3)。
-            bool vmChanged = ImGui::Checkbox(L.optLibmpv, &g_opts.libmpv);
-            if (vmChanged) wizardVmAssocSetAll(g_opts.libmpv);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optLibmpvTip);
-        }
 
         // ---- 安装目录: 输入框 + 浏览按钮 ----
         ImGui::Separator();
@@ -3323,7 +3159,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         float p = 0, stepFrac = -1;
         double tStep0 = 0;
         bool instDone = false;
-        std::string step, detail, hint, bgdl, bgUac;
+        std::string step, detail, hint, bgUac;
         {
             std::lock_guard<std::mutex> lk(g_inst.mtx);
             p = g_inst.progress;
@@ -3332,7 +3168,6 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             tStep0 = g_inst.tStep0;
             detail = g_inst.detail;
             hint = g_inst.hint;
-            bgdl = g_inst.bgdl;
             bgUac = g_inst.bgUac;
             instDone = g_inst.done;
         }
@@ -3342,9 +3177,8 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                        dpii(18) + st.ItemSpacing.y + fontH + st.ItemSpacing.y +
                        fontH + st.ItemSpacing.y + fontH + st.ItemSpacing.y +
                        fontH * 2.0f + st.ItemSpacing.y +
-                       fontH + st.ItemSpacing.y /*bgdl(#2424)*/ +
                        fontH + st.ItemSpacing.y /*bgUac(#11703)*/ +
-                       cbH + dpii(8);   // hint(≤2行)+取消按钮行(#10359)
+                       cbH + dpii(8);   // hint(≤2行)+余量
         if (availH > blockH + dpii(24))
             ImGui::Dummy(ImVec2(0, (availH - blockH) * 0.5f));  // 垂直居中
         // 标题行居中: spinner 占位 + "正在安装..."(流式内合法对齐手段)
@@ -3409,28 +3243,9 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
         }
-        // (#2424) 后台下载状态行(libmpv 与缓存生成并行期间持续显示;
-        // 安装线程只写原始数字, 前缀此处翻译)
-        if (!bgdl.empty() && !instDone) {
-            char line[160];
-            snprintf(line, sizeof(line), "%s%s", _("视频组件后台下载："),
-                     bgdl.c_str());
-            ImGui::TextDisabled("%s", line);
-        }
         // (#11703风主令) 缩略图注册(UAC)独立线程并行状态行(中文键id, 显示时翻译)
         if (!bgUac.empty() && !instDone) {
             ImGui::TextDisabled("%s", _(bgUac.c_str()));
-        }
-        // (#10359) libmpv 下载中: "取消下载"按钮(中止下载继续安装, 不算失败)
-        if (step == "下载视频组件" && !instDone) {
-            float bAvail = ImGui::GetContentRegionAvail().x;
-            const char* bl = _("取消下载");
-            float bw = ImGui::CalcTextSize(bl).x + st.FramePadding.x * 2.0f;
-            if (bw < bAvail)
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                                     (bAvail - bw) * 0.5f);
-            if (ImGui::Button(bl, ImVec2(bw, 0)))
-                g_libmpvCancel.store(true, std::memory_order_relaxed);
         }
     } else {
         // ---- 完成("退出"按钮退出程序) ----
@@ -3453,19 +3268,6 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(line.c_str());
         ImGui::PopTextWrapPos();
-        // 非致命警告(如 libmpv 下载失败) — 黄色, 不影响安装结果
-        std::string warn;
-        {
-            std::lock_guard<std::mutex> lk(g_inst.mtx);
-            warn = g_inst.warn;
-        }
-        if (g_inst.ok && !warn.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(warn.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-        }
         // (#2573风主令·自锁根修) 清理移到主循环退出分支(设备已关)执行:
         // 本进程设备在世时驱动持有本映像名DXCache条目→设备未关前清理
         // 自有条目必失败。此处每帧刷新"退出时清理"意愿(勾选框可见+勾选),
