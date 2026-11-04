@@ -62,7 +62,6 @@
         float3  schoolHeadVel = float3(0.0, 0.0, 0.0);
         bool  schoolHaveHead = false;
         bool  schoolHeadRest = false;   // #2212 头鱼航段=idle/慢游(休游期解散检测豁免)
-        bool  schoolHeadArrive = false; // #2580 头鱼arrive制动(航点<0.8s行程, 解散检测豁免)
         float3  schoolHeadWp = float3(0.0, 0.0, 0.0);   // 头鱼航点世界坐标(落群/追赶目标源; 0=无效)
         int fsv = clamp(int(shapeParam + 0.5), 0, 9); // 鱼种 0..9
         // 动态类型: own-domain变体号(0..255)与内置fsv物种表语义无关 —

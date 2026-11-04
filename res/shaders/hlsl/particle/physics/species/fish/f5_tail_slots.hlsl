@@ -250,11 +250,9 @@
                     // 被拉回满速=收敛点穿越乒乓复辟; 头鱼换点/换届恢复即回归
                     bool arrOn5 = (arrBrake6 < 1.0 || arrMem6 < 1.0);
                     if(sNow < schoolFloor && !fleeOn && !restHover5
-                       && !restSlow5 && !arrOn5){
+                       && !arrOn5){
                         // 落群标记(追赶力在积分前); 逃离期不落群防误标记
-                        // #2212 整群idle悬停成员不误标落群; 慢游档低速
-                        // (制动驻留/换档减速)同样不标 — 标记后nJ计数
-                        // 下降会使成员在跟随/自巡游分支间摇摆
+                        // #2212 整群idle悬停成员不误标落群
                         schoolJoin = false;
                     } else if(!restHover5 && sNow > 0.5 && sNow < fleeSp
                               && !arrOn5){
