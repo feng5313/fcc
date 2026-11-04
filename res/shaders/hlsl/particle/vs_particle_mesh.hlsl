@@ -301,6 +301,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
 {
     // per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
     vEmLight=float4(0.0,0.0,0.0,0.0); vEmAniso=float4(0.0,0.0,0.0,0.0); vEmNormal=float4(0.0,0.0,0.0,0.0); vFishFin=0.0;
+    vMeshPos=float3(0.0,0.0,0.0);   // #2585: type6条件赋值+尾部无条件写回 → fxc X4000未初始化警告
     // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
     int pi=(int)meshIdx[gl_InstanceID];
     // bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)

@@ -160,6 +160,11 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
     //     (aP1=computeAnim活体AABB, aP0.z=pectHz, aP2.w=soft柔软度), 旋转结构
     //     与引擎内置鱼同构(绕Y前后划+绕Z×0.55上下拍+fold加速贴身+法线同步);
     //     窗判定用逆还原弯前原位xWin4/zWin4(#8774二改铁律)。 ---
+    // ★#2585 胸/腹鳍相位倍率连续性: swimPhase回绕周期=2π×21(f5_tail_slots),
+    // pectHz/swimHz任意实数倍率在回绕点相位跳变=每尾摆周期一次鳍跳变(与
+    // 内置鱼同源bug)。量化到n/21(步长4.8%, 物种节律几乎无损)=分母整除
+    // 回绕周期21 → 回绕跳变=相位2π整数倍, 全程连续(③③b共用)。
+    float ratioPT = max(round((aP0.z / max(effHzV, 0.1)) * 21.0) / 21.0, 1.0);
     if(aP1.x < 500.0){
         float pxT = max(aP1.z, 1e-4);
         float rootT = min(aP2.y * 1.05 + 0.004, 0.80 * pxT);
@@ -171,8 +176,8 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
             vMeshPos.z += 10.0;   // #2034鳍哨兵(FS剔除豁免)
             float sideT = (xWin4 >= 0.0) ? 1.0 : -1.0;
             float foldT = smoothstep(0.55, 1.45, beatET);   // 加速贴身
-            // 物种胸鳍Hz(pectHz/swimHz钳≥1)+左右反相(交替划水)
-            float flT = sin(ph0T * max(aP0.z / max(effHzV, 0.1), 1.0)
+            // 物种胸鳍Hz(pectHz/swimHz钳≥1, #2585量化n/21)+左右反相(交替划水)
+            float flT = sin(ph0T * ratioPT
                             + (sideT > 0.0 ? 0.0 : 3.14159));
             // 幅度: soft插值(0=刚鳍小摆1=柔鳍大摆)×速度包络×冲刺贴身衰减
             // ×2(#2034风主钦定: 胸鳍摆动幅度×2, 与引擎内置鱼群2.4同源)
@@ -232,7 +237,7 @@ if(type==6u && meshInfo[ti].w == 1 && fvidx >= 0 && fvidx < __NV__){
             vMeshPos.z += 10.0;   // #2034鳍哨兵(FS剔除豁免)
             float sideP3 = (xWin4 >= 0.0) ? 1.0 : -1.0;
             float foldP3 = smoothstep(0.55, 1.45, beatET);   // 加速贴身
-            float flP3 = sin(ph0T * max(aP0.z / max(effHzV, 0.1), 1.0)
+            float flP3 = sin(ph0T * ratioPT
                              + (sideP3 > 0.0 ? 0.0 : 3.14159));
             float pelvAmpP3 = lerp(0.26, 0.55, clamp(aP2.w, 0.0, 1.0))
                             * 2.4 * 0.5;   // 0.5×胸鳍(风主×2钦定同源基)

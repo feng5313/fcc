@@ -139,7 +139,10 @@
                     if(finW > 0.001){
                         float sideT = (opos.x >= 0.0) ? 1.0 : -1.0;
                         float foldT = smoothstep(0.55, 1.45, beatE);   // 加速贴身
-                        float flT = sin(ph0T * (5.0 / 4.2) + ((sideT > 0.0) ? 0.0 : 3.14159));
+                        // 倍率25/21(=旧写法5.0/4.2, 分母21)必须整除CS swimPhase
+                        // 回绕周期2π×21(f5_tail_slots) — 否则回绕点鳍相位跳变
+                        // 2π×4/21(68.6°)=每尾摆周期一次跳变(#2585, idle慢摆最显眼)
+                        float flT = sin(ph0T * (25.0 / 21.0) + ((sideT > 0.0) ? 0.0 : 3.14159));
                         float ampPT = pectAmpV * (0.34 + 0.46 * envT) * lerp(1.0, 0.22, foldT);
                         float aR = flT * ampPT;
                         float cxC = sideT * rootT;
@@ -188,7 +191,7 @@
                         if(finP3 > 0.001){
                             float sideP3 = (opos.x >= 0.0) ? 1.0 : -1.0;
                             float foldP3 = smoothstep(0.55, 1.45, beatE);
-                            float flP3 = sin(ph0T * (5.0 / 4.2)
+                            float flP3 = sin(ph0T * (25.0 / 21.0)
                                              + ((sideP3 > 0.0) ? 0.0 : 3.14159));
                             float ampP3 = pectAmpV * 0.5 * (0.34 + 0.46 * envT)
                                         * lerp(1.0, 0.22, foldP3);
