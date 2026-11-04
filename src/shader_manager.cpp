@@ -1383,17 +1383,42 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     }
     if (!changed) return g_injectGen;
     g_injectGen++;
-    // #9628: 该 owner 有待编译变更(新增/修改/清除均需重编) —
-    // 状态展示"编译中", 对账清除见 clearInjectDirtyIfUnchanged。
-    g_ownerPendingGen[own] = g_injectGen;
     // 标记含该 hook 标记行的已加载 entries → 下轮 pollHotReload (≤500ms)
     // 收组回调 rebuild → 重新 getSource (拼接新代码) → 内容寻址自动重编
     std::string tag = std::string(kInjectTag) + key;
+    int marked = 0;
     for (auto& kv : g_entries) {
         ShaderEntry& e = kv.second;
         if (!e.loaded) continue;
-        if (e.content.find(tag) != std::string::npos) e.injectDirty = true;
+        if (e.content.find(tag) != std::string::npos) {
+            e.injectDirty = true;
+            marked++;
+        }
     }
+    // #9628: owner"待编译"状态只在提交真正排入编译管线时记录 —
+    // 本次hook或该owner任一已注册hook的标记行落在已加载entry(有消费者),
+    // 对账清除见 clearInjectDirtyIfUnchanged。全部无已加载消费者(宿主
+    // 文件未加载/激活集未含, 如启动无图时lua boot提交)时注入将在下次
+    // 源码装配时自然拼入, 无管线工作 → 不置"编译中"(否则设置页扩展行
+    // 永久停在"正在编译着色器...": 无派发=对账清除永不发生)。
+    if (marked <= 0) {
+        for (auto& kv : g_injects) {
+            if (kv.second.find(own) == kv.second.end()) continue;
+            std::string t2 = std::string(kInjectTag) + kv.first;
+            for (auto& kv2 : g_entries) {
+                if (!kv2.second.loaded) continue;
+                if (kv2.second.content.find(t2) != std::string::npos) {
+                    marked = 1;   // 其它hook有已加载消费者: 仍有管线工作
+                    break;
+                }
+            }
+            if (marked > 0) break;
+        }
+    }
+    if (marked > 0)
+        g_ownerPendingGen[own] = g_injectGen;
+    else
+        g_ownerPendingGen.erase(own);
     dbgPrint("[shaderMgr] LUA_INJECT '%s'[%s] %s (gen=%u)\n", key.c_str(),
              own.c_str(), val.empty() ? "cleared" : "updated", g_injectGen);
     return g_injectGen;

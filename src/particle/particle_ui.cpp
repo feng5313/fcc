@@ -5790,13 +5790,19 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       }
     }
   }
-  // #2432风主令: 动态注册类型(导入模型)随机模式也允许整组自定义染色
-  // (mesh FS 贴图乘vColor; 纯色材质组=本色不受影响)
+  // 哨兵门与 renderUI/applyCustomParamsToEmitters 三处同口径:
+  // 未勾选自定义色(且无昆虫变体强制色) → colorHue=-1 哨兵 → GPU用贴图本色
+  // (动态类型默认 paramHue=getParticleClassicColor default=红色, 漏哨兵=
+  // 鱼类扩展添加后全屏红鱼)。#2432 豁免仅作用于"随机模型"(textureIndex<0)
+  // 限制 — 动态注册类型随机模式也允许整组自定义染色, 但仍须用户勾选后才应用
+  // (mesh FS 贴图乘vColor; 纯色材质组=本色不受影响)。
   const bool dynImportType2 =
       selType >= (int)ParticleType::Count && selType < kMaxParticleTypes &&
       ParticleRegistry::instance().getTypeMeta(selType) != nullptr;
-  if (!insectForceColor && !dynImportType2 &&
-      (e.textureIndex < 0 || !s.useCustomColor)) {
+  const bool allowColor =
+      (s.useCustomColor || insectForceColor) &&
+      (e.textureIndex >= 0 || dynImportType2);
+  if (!allowColor) {
     e.colorHue = -1.0f;
     e.colorSaturation = -1.0f;
     e.colorLightness = -1.0f;
