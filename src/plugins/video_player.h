@@ -583,11 +583,19 @@ private:
     // GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
     std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
     std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠
+    // (#2573出图根修) 升级请求让路首帧的计时起点(GetTickCount秒, 0=未让路):
+    // 首帧未发布期间 GPU interop 升级(D3D设备+WGL探测实测~720ms)阻塞渲染
+    // 线程的首次渲染/发布; 让路至首帧发布后再消费, 2s超时护栏兜底。
+    double m_gpuReqDeferT0 = 0.0;
     // (#2431) 预热软解: SW rc先行(宿主设备未就绪)期间 hwdec=no — mpv 的
     // auto-copy 首帧解码器init会创建内部D3D设备(~300-450ms)与宿主设备创建
     // 在NV驱动上串行(双倍设备创建=首帧尾部440~900ms主因)。首帧已发布且
     // 宿主设备就绪后, 渲染线程切回 auto-copy(解码器后台重init, 画面已上屏)。
     std::atomic<bool> m_warmupHwdecPending{false};
+    // (#2573出图根修) 武装式seek0冲洗截止tick(0=未武装, 仅渲染线程+loadFile
+    // 复位访问): 预热切回时首帧不在渲染队列才武装, 120ms内首帧仍未发布(软解
+    // 真慢)才冲洗; 首帧先到则作废 — 免丢弃已解好frame0再硬解重解(+~500ms)。
+    std::atomic<uint32_t> m_warmupSeek0DeadlineMs{0};
     // 升级时 NV 设备被占的短超时重试期限(仅渲染线程访问, 0=无重试)。
     // 设备忙期间渲染线程回渲染循环继续发布 lite 锁存帧(画面不冻结),
     // 期限到达仍拿不到设备才放弃本轮(等下次晋升再试)。

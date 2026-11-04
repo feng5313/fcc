@@ -82,6 +82,17 @@ std::string installerTempRoot();
 // 返回删除文件数。
 int cleanGpuDriverCache();
 
+// (#2573风主令) 自锁根修 — 本进程D3D设备在世期间, 驱动以本进程映像名
+// 持有DXCache条目映射 → 自己清理自己名下的条目必然DeleteFile失败。
+// 出口路径专用: 先dx11Shutdown释放设备(驱动解除本映像名条目映射),
+// 再执行清理。调用后渲染后端已销毁(进程即将退出)。
+void cleanGpuDriverCacheAfterDeviceRelease();
+
+// 完成页勾选框每帧刷新的"退出时清理"意愿(atomic); 任意退出路径
+// (退出按钮/关窗/WM_CLOSE→shouldExit)统一由flush消费执行。
+void setGpuCacheCleanWish(bool on);
+void flushGpuCacheCleanOnExit();
+
 // 尾部文件表是否含指定文件(如 "plugins/fcc_mpv_plugin.dll");
 // 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
 bool hasTailFile(const std::string& name);

@@ -1172,9 +1172,48 @@ double gpuDbgMs(int slot) {
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
+// (#2573) 启动清扫 NV DXCache per-app 条目 — 根因实锤(19:10同分钟同卡交错
+// A/B): fcc.exe名设备创建1717/1675ms vs 同一exe改名280/283ms; 18:13清空后
+// ~30分钟内自动再生恢复1.4s级成本(per-app blob成熟即每次创建都付验证
+// 映射税, 一次性清理只管一次)。本进程设备创建前清扫(此刻本进程无设备=
+// 自锁天然规避; 他进程占用的条目跳过)→blob永不成熟→设备恒快。删除为
+// 元数据级(4GiB主容器为稀疏预分配, 实测整目录<50ms)。FCC_NO_NV_CACHE_SWEEP=1
+// 诊断逃生门。进程内仅首次设备创建时执行一次。
+static void nvDxCacheSweepBeforeDevice() {
+    static std::atomic<bool> s_swept{false};
+    if (s_swept.exchange(true, std::memory_order_relaxed)) return;
+    if (getenv("FCC_NO_NV_CACHE_SWEEP")) {
+        dbgPrint("[DX11] DXCache清扫: 已被FCC_NO_NV_CACHE_SWEEP禁用\n");
+        return;
+    }
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    std::wstring dir = std::wstring(base, n) + L"\\NVIDIA\\DXCache";
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*.nvph").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    double t0 = platformGetTime();
+    int del = 0, skip = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring p = dir + L"\\" + fd.cFileName;
+        DWORD attr = GetFileAttributesW(p.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES &&
+            (attr & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(p.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+        if (DeleteFileW(p.c_str())) ++del;
+        else ++skip;  // 他进程持有(在用) → 跳过
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    dbgPrint("[DX11] 启动清扫DXCache(per-app条目): deleted=%d skipped=%d "
+             "%.1fms\n", del, skip, (platformGetTime() - t0) * 1000.0);
+}
+
 static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
-                                  double* devMs, D3D_FEATURE_LEVEL* flOut,
-                                  bool forceWarp = false) {
+                                   double* devMs, D3D_FEATURE_LEVEL* flOut,
+                                   bool forceWarp = false) {
+    nvDxCacheSweepBeforeDevice();  // (#2573) 见上: 防per-app blob成熟税
     D3D_FEATURE_LEVEL fls[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
     double t0 = platformGetTime();
     const bool lk = gpuInitLockAcquire(8000);

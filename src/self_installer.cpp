@@ -25,6 +25,7 @@
 #include <set>
 #include <sstream>   // 安装器shader预编译失败摘要读文件(std::ostringstream)
 #include <thread>
+#include <atomic>    // (#2573) GPU缓存清理退出意愿标志
 
 #include <nlohmann/json.hpp>  // (#2220) 无显卡机器安装后写默认特效级别=无(合并fcc.json)
 
@@ -1688,6 +1689,27 @@ int cleanGpuDriverCache() {
     }
     dbgPrint("[inst] GPU驱动缓存清理完成: deleted=%d skipped=%d\n", totalDel, totalSkip);
     return totalDel;
+}
+
+// (#2573风主令) 自锁根修 — 清理前先关设备: 本进程D3D设备在世时驱动以
+// 本进程映像名持有DXCache条目映射, 直接DeleteFile必失败(17:52实测: 清理
+// 删掉734个文件却跳过了fcc.exe名下自有条目=提速无效)。dx11Shutdown释放
+// 设备→驱动解除映射→自有条目可删。仅出口路径调用(渲染后端随后销毁无碍)。
+void cleanGpuDriverCacheAfterDeviceRelease() {
+    dbgPrint("[inst] 清理前释放D3D设备(解除本映像名缓存条目映射)...\n");
+    dx11Shutdown();
+    cleanGpuDriverCache();
+}
+
+// 退出时清理意愿 — 完成页勾选框每帧刷新; flush由主循环退出分支消费
+static std::atomic<bool> s_gpuCacheCleanWish{false};
+void setGpuCacheCleanWish(bool on) {
+    s_gpuCacheCleanWish.store(on, std::memory_order_relaxed);
+}
+void flushGpuCacheCleanOnExit() {
+    if (!s_gpuCacheCleanWish.exchange(false, std::memory_order_relaxed))
+        return;
+    cleanGpuDriverCacheAfterDeviceRelease();
 }
 
 // ============================================================================

@@ -4885,7 +4885,12 @@ int main(int argc, char** argv) {
         s_msgDiagN = 0;
         (void)s_msgDiagOn;
         // 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
-        if (g_viewer.shouldExit) fccForceExitNow(0, 200);
+        // (#2573自锁根修) 安装向导勾选了清理→先关D3D设备再清(设备在世时
+        // 驱动持有本映像名DXCache条目, 直接删必失败); 非向导场景秒回
+        if (g_viewer.shouldExit) {
+            selfinst::flushGpuCacheCleanOnExit();
+            fccForceExitNow(0, 200);
+        }
 
         double curTime = platformGetTime();
 
@@ -4903,7 +4908,12 @@ int main(int argc, char** argv) {
         mousesample::update(curTime);
         // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
         // 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
-        if (g_viewer.shouldExit) fccForceExitNow(0, 200);
+        // (#2573自锁根修) 安装向导勾选了清理→先关D3D设备再清(设备在世时
+        // 驱动持有本映像名DXCache条目, 直接删必失败); 非向导场景秒回
+        if (g_viewer.shouldExit) {
+            selfinst::flushGpuCacheCleanOnExit();
+            fccForceExitNow(0, 200);
+        }
 
         // ── 剩余帧逻辑 (粒子/导航/渲染/物理/Present) ──
         try {
@@ -5839,7 +5849,11 @@ int main(int argc, char** argv) {
 
             // 消费延迟删除（Del/菜单仅排队；此处再 stop/回收站/导航，避开按键回调撞 mpv）
             processPendingDelete();
-            if (g_viewer.shouldExit) fccForceExitNow(0, 200);
+            // (#2573自锁根修) 同上: 退出前关设备再清GPU缓存(勾选时)
+            if (g_viewer.shouldExit) {
+                selfinst::flushGpuCacheCleanOnExit();
+                fccForceExitNow(0, 200);
+            }
 
 #ifdef _WIN32
             // 桌面模式：检测外部壁纸修改 → 自动取消桌面背景并退出

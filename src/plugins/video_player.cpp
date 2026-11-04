@@ -921,6 +921,29 @@ void VideoPlayer::renderThreadFunc() {
         // （主线程同步执行 upgradeNv/downgrade 含 D3D 设备创建+OpenDevice,
         // 实测 19-290ms, 会造成切换卡顿与 NV 设备抖动楔死。）
         int gpuReq = m_gpuModeReq.exchange(0, std::memory_order_acq_rel);
+        // (#2573出图根修) 升级让路首帧: 首帧尚未发布且视频已装载时, GPU
+        // interop 升级(D3D11CreateDevice+WGL探测, epyc实测~720ms)会在本
+        // 线程内先于首次渲染/发布执行 → 4K出图被拖到「升级+seek0冲洗+硬解
+        // 重解」全部串行完成之后(实测1634ms)。让路: 请求放回, 先渲染发布
+        // 首帧(SW锁存直显), 下一轮再消费升级(锁存帧续显, GL/硬解后台接管
+        // = #2431「已发布则不打扰」原设计语义)。护栏(行为与旧版一致): 无
+        // 视频/未装载/停靠请求 → 立即消费; 2s超时 → 照常消费。
+        if ((gpuReq == 1 || gpuReq == 2) &&
+            m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+            m_fileLoaded && m_hasVideo &&
+            !m_parkReq.load(std::memory_order_acquire)) {
+            const double nowS = (double)GetTickCount() / 1000.0;
+            if (m_gpuReqDeferT0 <= 0.0)
+                m_gpuReqDeferT0 = nowS;           // 开始让路计时
+            else if (nowS - m_gpuReqDeferT0 <= 2.0) {
+                m_gpuModeReq.store(gpuReq, std::memory_order_release);
+                gpuReq = 0;                       // 让路本轮, 稍后消费
+            } else {
+                m_gpuReqDeferT0 = 0.0;            // 超时护栏: 照常消费
+            }
+        } else {
+            m_gpuReqDeferT0 = 0.0;
+        }
         if (gpuReq == 1 || gpuReq == 2) {
             // GPU升降级含D3D设备创建+GL probe(高负载可长) — 预算窗口(#9711)
             fccWatchdogSetTimeout(wdSlot, 30000);
@@ -936,8 +959,12 @@ void VideoPlayer::renderThreadFunc() {
         // 退出循环: 消除 promote 时 join 的不确定等待, 保留已发布帧供秒切。
         // 退出前 flush pending(本线程=mpv 独占线程): demote 排队的 pause/mute
         // 必须真正下发到 mpv, 否则停靠槽的 AO 继续播上一文件的声音。
+        // (#2573出图根修) 预热切回未消费时不停靠: 设备就绪即切hwdec+决定
+        // 冲洗(实测停靠会推迟switch到promote重启线程, +135-175ms); 设备
+        // 就绪消费后下一轮即正常停靠, promote 的 stop(已停)/resume 语义不变。
         if (m_parkReq.load(std::memory_order_acquire) &&
-            m_gpuModeReq.load(std::memory_order_acquire) == 0) {
+            m_gpuModeReq.load(std::memory_order_acquire) == 0 &&
+            !m_warmupHwdecPending.load(std::memory_order_acquire)) {
             flushPendingControls();
             flushPendingDemuxer();
             m_renderThreadRunning.store(false, std::memory_order_release);
@@ -988,17 +1015,30 @@ void VideoPlayer::renderThreadFunc() {
                 // (#2573实测)在途软解(~300ms内)先于 d3d11va 重init(进程内第2
                 // 设备~400-600ms)完成 → 冲洗反拖~650ms, 等锁存直显更快。
                 // 已发布则不打扰(锁存帧续显, 解码器后台自然重init)。
+                // (#2573出图根修) 首帧已在渲染队列(UPDATE_FRAME待消费)时免
+                // 冲洗 — 此时seek0会丢弃已解好的frame0再硬解重解(+~500ms),
+                // 实测4K预热软解131ms完成、帧在队列等待, 冲洗纯属自残。
                 const long long px = (long long)m_frameW * m_frameH;
-                if (!vpIsSoftwareAdapter() &&
+                const bool frameWaiting =
+                    m_mpvGl && (mpv_render_context_update(m_mpvGl) &
+                                MPV_RENDER_UPDATE_FRAME);
+                if (!vpIsSoftwareAdapter() && !frameWaiting &&
                     m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
                     m_fileLoaded && (px == 0 || px >= 8000000LL)) {
-                    const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
-                    mpv_command(m_mpv, seek0);
-                    videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy+seek0"
-                                "(d3d11va重解frame0, 冲洗软解瓶颈)\n");
+                    // (#2573出图根修) 改武装式: 不立即冲洗 — 起播unpause后
+                    // mpv推帧与render线程存在µs级竞态, 立即seek0会误杀即将
+                    // 到达的已解好frame0(实测4K预热软解131ms即完成)。50ms
+                    // 窗口仅防"帧已解码即将入队"的竞态; 超窗未发布(4K HEVC
+                    // 软解实测1.2-1.4s, 等软解必超预算)即由消费点冲洗走硬解
+                    // (冲洗后链路实测110-390ms)。
+                    m_warmupSeek0DeadlineMs.store(GetTickCount() + 50,
+                                                  std::memory_order_relaxed);
+                    videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy"
+                                "(50ms内首帧未发布则seek0冲洗走硬解)\n");
                 } else {
                     videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
-                                "(解码器后台重init, 锁存帧续显)\n");
+                                "(解码器后台重init, 锁存帧续显%s)\n",
+                                frameWaiting ? ", 首帧在队免冲洗" : "");
                 }
             }
         }
@@ -1120,6 +1160,23 @@ void VideoPlayer::renderThreadFunc() {
         // Check if mpv has a new frame to render
         uint64_t flags = mpv_render_context_update(m_mpvGl);
         if (flags & MPV_RENDER_UPDATE_FRAME) s_rtFrameFlags++;
+        // (#2573出图根修) 武装式seek0冲洗消费: 首帧已发布→作废; 到期仍未
+        // 发布(软解真慢)→执行冲洗(d3d11va重解frame0, era原语义)
+        {
+            const uint32_t dl = m_warmupSeek0DeadlineMs.load(std::memory_order_relaxed);
+            if (dl) {
+                const uint32_t nowT = GetTickCount();
+                if (m_gpuPubCount.load(std::memory_order_relaxed) > 0) {
+                    m_warmupSeek0DeadlineMs.store(0, std::memory_order_relaxed);
+                } else if ((int32_t)(nowT - dl) >= 0 && m_mpv) {
+                    m_warmupSeek0DeadlineMs.store(0, std::memory_order_relaxed);
+                    const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
+                    mpv_command(m_mpv, seek0);
+                    videoGpuLog("[视频] #2431 预热seek0冲洗执行: 首帧窗口内未"
+                                "发布(软解瓶颈), d3d11va重解frame0\n");
+                }
+            }
+        }
         if (!(flags & MPV_RENDER_UPDATE_FRAME)) {
             // Even without a new frame, we need to poll events periodically.
             // mpv_wait_event(0) is non-blocking; Sleep(1) prevents busy-loop.
@@ -3087,6 +3144,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
 
     if (!m_mpv) return false;
     m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
+    m_warmupSeek0DeadlineMs.store(0, std::memory_order_relaxed);  // (#2573)换文件作废武装冲洗
     // m_paused 记录目标状态（供 isPaused 判断）；主程序切换视频时恒传
     // startPaused=false（自动播放），per-文件暂停记忆机制已移除。
     // (#2431) 挂起补发(hotReload)与外部 setPaused 竞态: 受理~补发窗口内

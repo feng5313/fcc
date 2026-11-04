@@ -2798,10 +2798,10 @@ int silentInstall(bool fxUnlock) {
         }
     }
     cliPrint("%s", _("安装完成！\n"));
-    // (#2573) 与GUI完成页勾选框同门槛(本进程设备创建>300ms才清):
-    // 静默场景无勾选交互 → 勾选框会显示即执行(默认勾选语义一致)
+    // (#2573风主令·自锁根修) 静默场景同门槛; 清理前先关本进程D3D设备
+    // (在世则驱动持有本映像名条目=白清, 17:52实测跳过自有条目)
     if (cleanCacheRowShow())
-        cleanGpuDriverCache();
+        cleanGpuDriverCacheAfterDeviceRelease();
     return 0;
 }
 
@@ -3463,9 +3463,11 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
         }
-        // (#2573) 清理显卡着色器缓存勾选框(默认勾选, 仅本进程设备创建>300ms
-        // 才显示 — NV驱动按映像名加载/校验per-app缓存分区, 多年积累才有代价;
-        // 新机快=无积累可清不打扰)。居中一行, 点[退出]时执行清理。
+        // (#2573风主令·自锁根修) 清理移到主循环退出分支(设备已关)执行:
+        // 本进程设备在世时驱动持有本映像名DXCache条目→设备未关前清理
+        // 自有条目必失败。此处每帧刷新"退出时清理"意愿(勾选框可见+勾选),
+        // 覆盖退出按钮/关窗/WM_CLOSE等全部退出路径。
+        setGpuCacheCleanWish(cleanCacheRowShow() && g_cleanGpuCache);
         if (cleanCacheRowShow()) {
             float availWc = ImGui::GetContentRegionAvail().x;
             float cwBox = ImGui::CalcTextSize(L.cleanCache).x + cbH +
@@ -3480,11 +3482,8 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                                      st.FramePadding.x * 2.0f, (float)dpii(140));
         wizardBottomButtons(btnH, wExit);
         if (ImGui::Button(L.btnExit, ImVec2(wExit, btnH))) {
-            // (#2573) 勾选了清理 → 退出前执行(纯缓存删除,同步即可;勾选框
-            // 显示时执行,与勾选框可见性/勾选状态一致)
-            if (cleanCacheRowShow() && g_cleanGpuCache)
-                cleanGpuDriverCache();
-            g_viewer.shouldExit = true;  // 退出整个程序
+            g_viewer.shouldExit = true;  // 退出整个程序(清理由主循环退出分支
+                                         // 在设备关闭后执行, 见flushGpuCacheCleanOnExit)
         }
     }
 
