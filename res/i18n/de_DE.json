@@ -1657,6 +1657,8 @@
     "反选###imaninv": "Auswahl umkehren",
     "无动画###imannone": "Keine Animation",
     "取消###impcancel": "Abbrechen",
-    "正在进行软件渲染转换...": "Software-Rendering-Konvertierung läuft..."
+    "正在进行软件渲染转换...": "Software-Rendering-Konvertierung läuft...",
+    "3D模型查看需要GPU(无GPU环境不支持)": "3D-Modellansicht erfordert eine GPU (Software-Rendering nicht unterstützt)",
+    "清理显卡着色器缓存": "GPU-Shader-Cache leeren"
   }
 }

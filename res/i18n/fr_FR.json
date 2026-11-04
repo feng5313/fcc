@@ -1658,6 +1658,8 @@
     "反选###imaninv": "Inverser la sélection",
     "无动画###imannone": "Sans animation",
     "取消###impcancel": "Annuler",
-    "正在进行软件渲染转换...": "Conversion en rendu logiciel en cours..."
+    "正在进行软件渲染转换...": "Conversion en rendu logiciel en cours...",
+    "3D模型查看需要GPU(无GPU环境不支持)": "L'affichage des modèles 3D nécessite un GPU (rendu logiciel non pris en charge)",
+    "清理显卡着色器缓存": "Vider le cache des shaders GPU"
   }
 }

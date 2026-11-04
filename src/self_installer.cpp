@@ -70,6 +70,11 @@ extern "C" void* dx11GetTextureSRV(uint32_t handle);
 // 默认字体加载（定义在 font_registry.cpp, 载入 ImGui 主字体+中文)
 void loadDefaultFont();
 
+// (#2573) 启动设备创建实测耗时ms(dx11_context.cpp 全局定义); gui.inc 完成页
+// 清理勾选框显示门槛用。必须在全局作用域 extern — 写进 selfinst 命名空间内
+// 会解析成 selfinst::g_fccDevCreateMs (LNK2019)。
+extern double g_fccDevCreateMs;
+
 namespace fs = std::filesystem;
 
 namespace selfinst {
@@ -1642,6 +1647,47 @@ bool hasCliLikeArgs(int argc, char** argv) {
         return true;
     }
     return false;
+}
+
+// (#2573) 清理GPU驱动per-app缓存 — NV驱动设备创建时按映像名加载/校验per-app
+// 分区, 多年积累=启动+1.4s(改名实验铁证: 同一探针名=fcc.exe恒~1540ms,
+// 名=probe2.exe恒178ms); AMD DxCache机制同类(存在才清, 不存在跳过)。
+// 只删目录下文件, 不动目录本身(整目录被驱动持有—实测rename被拒; 个别占用
+// 文件报错跳过)。显示/执行门槛(>300ms)由调用方决定。返回删除文件数。
+int cleanGpuDriverCache() {
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 0;
+    std::filesystem::path root(std::wstring(base, n));
+    const std::filesystem::path targets[] = {root / L"NVIDIA\\DXCache",
+                                             root / L"NVIDIA\\GLCache",
+                                             root / L"AMD\\DxCache"};
+    int totalDel = 0, totalSkip = 0;
+    for (const std::filesystem::path& dir : targets) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) continue;  // 本机无该厂商积累
+        int del = 0, skip = 0;
+        std::filesystem::recursive_directory_iterator it(
+            dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+        if (ec) continue;
+        for (; it != end; it.increment(ec)) {
+            if (ec) break;
+            std::error_code ec2;
+            if (!it->is_regular_file(ec2) || ec2) continue;  // 只删文件, 目录保留
+            std::wstring wp = it->path().native();
+            DWORD attr = GetFileAttributesW(wp.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+                SetFileAttributesW(wp.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+            if (!DeleteFileW(wp.c_str())) ++skip;  // 在用(驱动/他程序) → 跳过
+            else ++del;
+        }
+        dbgPrint("[inst] 清理驱动缓存 %s: deleted=%d skipped=%d\n",
+                 dir.u8string().c_str(), del, skip);
+        totalDel += del;
+        totalSkip += skip;
+    }
+    dbgPrint("[inst] GPU驱动缓存清理完成: deleted=%d skipped=%d\n", totalDel, totalSkip);
+    return totalDel;
 }
 
 // ============================================================================

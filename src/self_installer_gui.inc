@@ -53,6 +53,7 @@ struct GuiL10n {
     const char* done;
     const char* doneDesc;
     const char* failed;
+    const char* cleanCache;     // (#2573) 完成页清理勾选框(设备创建>300ms才显示)
 };
 static GuiL10n guiL10n() {
     return GuiL10n{
@@ -72,7 +73,8 @@ static GuiL10n guiL10n() {
         _("正在安装..."),
         {_("提取文件"), _("注册缩略图扩展"), _("生成缓存"),
          _("关联文件类型"), _("快捷方式与注册表"), _("安装完成！")},
-        _("安装完成！"), _("已成功安装到你的计算机。"), _("安装失败")};
+        _("安装完成！"), _("已成功安装到你的计算机。"), _("安装失败"),
+        _("清理显卡着色器缓存")};
 }
 
 // ============================================================================
@@ -2664,6 +2666,15 @@ static InstallState g_inst;
 static std::thread g_installTh;
 static bool g_fxForceEnable = false;  // #2344 "开启特效"勾选框(默认不勾)
 
+// (#2573) 完成页"清理显卡着色器缓存"勾选框(默认勾选)。仅当本进程设备创建
+// 耗时>300ms才显示 — NV驱动设备创建时按映像名加载/校验per-app缓存分区,
+// 多年积累才有此代价(改名实验: 同探针名=fcc.exe~1540ms vs 新名178ms);
+// 新机快=无积累可清, 不打扰。静默安装默认行为一致(执行cleanGpuDriverCache)。
+static bool g_cleanGpuCache = true;
+static bool cleanCacheRowShow() {
+    return g_fccDevCreateMs > 300.0;  // 全局声明在self_installer.cpp(命名空间外)
+}
+
 // (#10358) 视频/音乐关联选项的可用性 — 勾选"下载视频解码组件"(安装后有
 // libmpv)或安装目录已有 libmpv-2.dll。每 0.5s 一次磁盘检查(勾选即时生效)。
 static bool wizardVideoMusicAvail() {
@@ -2787,6 +2798,10 @@ int silentInstall(bool fxUnlock) {
         }
     }
     cliPrint("%s", _("安装完成！\n"));
+    // (#2573) 与GUI完成页勾选框同门槛(本进程设备创建>300ms才清):
+    // 静默场景无勾选交互 → 勾选框会显示即执行(默认勾选语义一致)
+    if (cleanCacheRowShow())
+        cleanGpuDriverCache();
     return 0;
 }
 
@@ -3007,7 +3022,9 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                   cbH + dpii(8) /*取消按钮行+余量*/;
     float phDone = titleH + st.WindowPadding.y * 2.0f +
                    ImGui::CalcTextSize(L.doneDesc, nullptr, false, contentW).y +
-                   st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/;
+                   st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/ +
+                   (cleanCacheRowShow() ? st.ItemSpacing.y + cbH
+                                        : 0.0f);  // (#2573) 清理勾选框行(仅显示时占高)
     // ---- 三窗口(用户协议/选项/进度/完成)统一尺寸位置 ----
     // 高度取各页【最大值】(选项页含关联区块最高) → 翻页时窗口大小位置完全
     // 不变(视觉上同一窗口翻页); 内容不足的页(进度/完成)已有垂直居中布局。
@@ -3446,11 +3463,27 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
         }
+        // (#2573) 清理显卡着色器缓存勾选框(默认勾选, 仅本进程设备创建>300ms
+        // 才显示 — NV驱动按映像名加载/校验per-app缓存分区, 多年积累才有代价;
+        // 新机快=无积累可清不打扰)。居中一行, 点[退出]时执行清理。
+        if (cleanCacheRowShow()) {
+            float availWc = ImGui::GetContentRegionAvail().x;
+            float cwBox = ImGui::CalcTextSize(L.cleanCache).x + cbH +
+                          st.ItemInnerSpacing.x;
+            if (cwBox < availWc)
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                                     (availWc - cwBox) * 0.5f);
+            ImGui::Checkbox(L.cleanCache, &g_cleanGpuCache);
+        }
         // 按钮行: 弹性推底 + 底部居中 [退出]
         float wExit = (std::max)(ImGui::CalcTextSize(L.btnExit).x +
                                      st.FramePadding.x * 2.0f, (float)dpii(140));
         wizardBottomButtons(btnH, wExit);
         if (ImGui::Button(L.btnExit, ImVec2(wExit, btnH))) {
+            // (#2573) 勾选了清理 → 退出前执行(纯缓存删除,同步即可;勾选框
+            // 显示时执行,与勾选框可见性/勾选状态一致)
+            if (cleanCacheRowShow() && g_cleanGpuCache)
+                cleanGpuDriverCache();
             g_viewer.shouldExit = true;  // 退出整个程序
         }
     }

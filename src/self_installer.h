@@ -75,6 +75,13 @@ bool tailInvalid();
 // 幂等建目录; 失败返回空串(调用方回退原行为)。
 std::string installerTempRoot();
 
+// (#2573) 清理GPU驱动per-app缓存(纯缓存,驱动自动重建;只删目录下文件,
+// 占用跳过)。NV驱动设备创建时按映像名加载/校验per-app分区, 多年积累
+// =启动+1.4s(改名实验: 同探针名=fcc.exe恒~1540ms vs 新名178ms); AMD
+// DxCache机制同类(存在才清)。安装向导完成页勾选框与静默安装共用。
+// 返回删除文件数。
+int cleanGpuDriverCache();
+
 // 尾部文件表是否含指定文件(如 "plugins/fcc_mpv_plugin.dll");
 // 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
 bool hasTailFile(const std::string& name);
