@@ -627,15 +627,38 @@ if not defined MSIX_FILE (
     exit /b 1
 )
 echo Deploying "%MSIX_FILE%" ...
-rem -ForceUpdateFromAnyVersion: allows replacing an older version cleanly
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown -ForceUpdateFromAnyVersion"
+rem #2576: a rebuild always changes the MSIX content (fresh signature
+rem timestamps), and same identity + same version + different content is
+rem hard-blocked by AppX with 0x80073CFB. Pre-drop the installed package
+rem when its version matches the new one; keep the drop-and-retry fallback
+rem for any other Add failure. PowerShell non-terminating errors (what
+rem Add-AppxPackage raises on deployment failure) still exit 0, so every
+rem call forwards its real outcome via "exit [int](-not $?)".
+set "MSIX_NEWVER="
+for %%F in ("%MSIX_FILE%") do for /f "tokens=2 delims=-" %%v in ("%%~nF") do set "MSIX_NEWVER=%%v"
+set "OLD_VER="
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-AppxPackage fcc -ErrorAction SilentlyContinue).Version" 2^>nul`) do set "OLD_VER=%%v"
+if defined OLD_VER if defined MSIX_NEWVER (
+    echo %OLD_VER% | findstr /b /c:"%MSIX_NEWVER%." >nul && (
+        echo NOTE: fcc %OLD_VER% already installed - dropping it first to avoid the same-version 0x80073CFB block
+        powershell -NoProfile -Command "Get-AppxPackage fcc | Remove-AppxPackage; exit [int](-not $?)"
+        if errorlevel 1 (
+            rem retry once - a wizard app shutting down can hold the package briefly
+            ping -n 3 127.0.0.1 >nul
+            powershell -NoProfile -Command "Get-AppxPackage fcc | Remove-AppxPackage; exit [int](-not $?)"
+            if errorlevel 1 (
+                echo ERROR: Remove-AppxPackage failed - close any running fcc installer wizard, then retry
+                exit /b 1
+            )
+        )
+    )
+)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown -ForceUpdateFromAnyVersion; exit [int](-not $?)"
 if errorlevel 1 (
-    rem 0x80073CFB: same version + different content is hard-blocked by AppX
-    rem deployment. Drop the old package first - the MSIX is only the
-    rem installer shell, uninstalling it loses NO application state.
-    echo NOTE: same-version package content changed - removing old package first ...
-    powershell -NoProfile -Command "Get-AppxPackage fcc | Remove-AppxPackage" >nul 2>&1
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown"
+    rem fallback: whatever blocked the add (0x80073CFB included), drop and retry
+    echo NOTE: Add-AppxPackage failed - removing the installed package and retrying ...
+    powershell -NoProfile -Command "Get-AppxPackage fcc | Remove-AppxPackage; exit [int](-not $?)"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Path '%MSIX_FILE%' -ForceApplicationShutdown; exit [int](-not $?)"
     if errorlevel 1 (
         echo ERROR: Add-AppxPackage failed - untrusted signature or publisher mismatch
         exit /b 1
