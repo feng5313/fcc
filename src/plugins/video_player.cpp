@@ -48,6 +48,7 @@ static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 #include <avrt.h>
 #include <psapi.h>
 #include <dxgi.h>                  // (#2512) 软件适配器判定(无GPU虚拟机)
+#include <d3d11.h>                 // (#2573) AV1硬解能力探测(ID3D11VideoDevice)
 #include "video_gpu_dx11.h"
 void fccPluginGetDx11Device(void** device, void** context);
 bool fccPluginGpuInitLockAcquire(int timeoutMs);  // mpv_plugin_impl: 宿主v36锁桥
@@ -243,6 +244,63 @@ static void vpApplyHwdec(mpv_handle* mpv, const char* mode) {
         return;
     }
     mpv_set_property_string(mpv, "hwdec", mode);
+}
+
+// (#2573) AV1 硬解能力探测 — 遍历 ID3D11VideoDevice 注册的 decoder
+// profile, 无 AV1 GUID 即无硬件 AV1 解码器(Turing NVDEC 无 AV1 块, 驱动
+// 同样不注册 D3D11 AV1 profile; Ampere+ 两者皆有 → 探测等价 NVDEC 能力)。
+// 背景: 本 libmpv 无 hwdec-codec 选项(实测 set_option "no,av1" ret=-5
+// OPTION_NOT_FOUND, 旧排除设置全部静默失败) → 无 AV1 能力的 GPU 上
+// auto-copy 仍对 AV1 走 nvdec: init 成功但帧解码全败风暴, 渲染线程被
+// mpv 内部锁阻塞 ~800ms(实测 mt.mp4 切回 666→1467ms 黑洞)。结果进程级
+// 缓存(GPU 能力不变)。dev 为空时保守视为支持(不限制, 旧行为)。
+static bool vpAv1HwdecUsable(ID3D11Device* dev) {
+    static std::atomic<int> s_cached{ -1 };     // -1未测 0无 1有
+    int c = s_cached.load(std::memory_order_relaxed);
+    if (c >= 0) return c != 0;
+    if (!dev) return true;
+    ID3D11VideoDevice* vd = nullptr;
+    if (FAILED(dev->QueryInterface(__uuidof(ID3D11VideoDevice), (void**)&vd)))
+        return true;                            // 查询失败: 不限制
+    // D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0/1/2 + 12bit 变体 (SDK d3d11.h)
+    static const GUID kAv1[] = {
+        {0xb8be4ccb,0xcf53,0x46ba,{0x8d,0x59,0xd6,0xb8,0xa6,0xda,0x5d,0x2a}},
+        {0x6936ff0f,0x45b1,0x4163,{0x9c,0xc1,0x64,0x6e,0xf6,0x94,0x61,0x08}},
+        {0x0c5f2aa1,0xe541,0x4089,{0xbb,0x7b,0x98,0x11,0x0a,0x19,0xd7,0xc8}},
+        {0x17127009,0xa00f,0x4ce1,{0x99,0x4e,0xbf,0x40,0x81,0xf6,0xf3,0xf0}},
+        {0x2d80bed6,0x9cac,0x4835,{0x9e,0x91,0x32,0x7b,0xbc,0x4f,0x9e,0xe8}},
+    };
+    const UINT n = vd->GetVideoDecoderProfileCount();
+    bool found = false;
+    for (UINT i = 0; i < n && !found; ++i) {
+        GUID g;
+        if (SUCCEEDED(vd->GetVideoDecoderProfile(i, &g)))
+            for (const GUID& k : kAv1)
+                if (IsEqualGUID(g, k)) { found = true; break; }
+    }
+    vd->Release();
+    s_cached.store(found ? 1 : 0, std::memory_order_relaxed);
+    videoGpuLog("[视频] #2573 AV1硬解探测: D3D11 decoder profile %u 个, %s\n",
+                n, found ? "含AV1 → 允许硬解" : "无AV1 → AV1软解");
+    return found;
+}
+
+// (#2573) 按当前文件 codec 施放 hwdec: 视频轨为 av1 且 GPU 无 AV1 解码
+// 能力 → hwdec=no(dav1d 纯软解); 其余按 mode 原样(vpApplyHwdec)。
+// hwdec-codec 选项不存在于本 libmpv, codec 级限制只能逐案软解。
+static void vpApplyHwdecForFile(mpv_handle* mpv, ID3D11Device* dev,
+                                const char* mode) {
+    if (!mpv || !mode) return;
+    if (strcmp(mode, "no") == 0) { vpApplyHwdec(mpv, "no"); return; }
+    char* cs = mpv_get_property_string(mpv, "current-tracks/video/codec");
+    if (cs && strcmp(cs, "av1") == 0 && !vpAv1HwdecUsable(dev)) {
+        videoGpuLog("[视频] #2573 AV1硬解不可用 → hwdec=no 纯软解: %s\n", cs);
+        mpv_free(cs);
+        mpv_set_property_string(mpv, "hwdec", "no");
+        return;
+    }
+    if (cs) mpv_free(cs);
+    vpApplyHwdec(mpv, mode);
 }
 } // namespace
 
@@ -505,7 +563,9 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
         } else {
             vpApplyHwdec(m_mpv, "auto-copy");
-            mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+            // (#2573) 旧 hwdec-codec=no,av1 排除设置已删 — 选项在本
+            // libmpv 不存在(set -5, 从未生效); AV1 按能力探测在预热
+            // 切回点/恢复路径逐案处理(vpApplyHwdecForFile)。
         }
         mpv_set_property_string(m_mpv, "sw-fast", "yes");
         mpv_set_property_string(m_mpv, "dither", "no");
@@ -522,8 +582,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
     } else {
         // SW最小(rc GL创建失败回退): 保持旧回退分支行为(仅hwdec+rotate,
         // 不动缩放族), 观感字节级等价旧路径
-        vpApplyHwdec(m_mpv, "auto-copy");
-        mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+        vpApplyHwdec(m_mpv, "auto-copy");   // (#2573) hwdec-codec 已删(选项不存在)
         mpv_set_property_string(m_mpv, "video-rotate", "no");
         m_appliedRotate.store(-1, std::memory_order_relaxed);
     }
@@ -1006,39 +1065,62 @@ void VideoPlayer::renderThreadFunc() {
             // frame0 跑满880ms直达出图)。
             if (probeDev) {
                 m_warmupHwdecPending.store(false, std::memory_order_release);
-                // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
-                vpApplyHwdec(m_mpv, "auto-copy");
-                mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
-                // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
-                // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
-                // 实测400-900ms)不冲洗则出图被在途软解拖住。中小帧相反:
-                // (#2573实测)在途软解(~300ms内)先于 d3d11va 重init(进程内第2
-                // 设备~400-600ms)完成 → 冲洗反拖~650ms, 等锁存直显更快。
-                // 已发布则不打扰(锁存帧续显, 解码器后台自然重init)。
-                // (#2573出图根修) 首帧已在渲染队列(UPDATE_FRAME待消费)时免
-                // 冲洗 — 此时seek0会丢弃已解好的frame0再硬解重解(+~500ms),
-                // 实测4K预热软解131ms完成、帧在队列等待, 冲洗纯属自残。
-                const long long px = (long long)m_frameW * m_frameH;
-                const bool frameWaiting =
-                    m_mpvGl && (mpv_render_context_update(m_mpvGl) &
-                                MPV_RENDER_UPDATE_FRAME);
-                if (!vpIsSoftwareAdapter() && !frameWaiting &&
-                    m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
-                    m_fileLoaded && (px == 0 || px >= 8000000LL)) {
-                    // (#2573出图根修) 改武装式: 不立即冲洗 — 起播unpause后
-                    // mpv推帧与render线程存在µs级竞态, 立即seek0会误杀即将
-                    // 到达的已解好frame0(实测4K预热软解131ms即完成)。50ms
-                    // 窗口仅防"帧已解码即将入队"的竞态; 超窗未发布(4K HEVC
-                    // 软解实测1.2-1.4s, 等软解必超预算)即由消费点冲洗走硬解
-                    // (冲洗后链路实测110-390ms)。
-                    m_warmupSeek0DeadlineMs.store(GetTickCount() + 50,
-                                                  std::memory_order_relaxed);
-                    videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy"
-                                "(50ms内首帧未发布则seek0冲洗走硬解)\n");
+                // (#2573) AV1 × 无硬解能力 → 保持 hwdec=no 纯软解: 免
+                // auto-copy 的 nvdec AV1 帧失败风暴(实测渲染线程被 mpv
+                // 内部锁阻塞 ~800ms, 旧"hwdec-codec=no,av1"排除设置因
+                // 选项不存在从未生效)。软解锁存帧直出, 零拆建零风暴。
+                char* cs = m_mpv ?
+                    mpv_get_property_string(m_mpv, "current-tracks/video/codec") : nullptr;
+                const bool av1NoHw = cs && strcmp(cs, "av1") == 0 &&
+                    !vpAv1HwdecUsable((ID3D11Device*)probeDev);
+                if (av1NoHw) {
+                    videoGpuLog("[视频] #2431 预热软解保持: AV1无硬解能力, "
+                                "hwdec=no 免解码器重init风暴(codec=%s)\n", cs);
+                    if (cs) mpv_free(cs);
                 } else {
-                    videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
-                                "(解码器后台重init, 锁存帧续显%s)\n",
-                                frameWaiting ? ", 首帧在队免冲洗" : "");
+                    if (cs) mpv_free(cs);
+                    // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
+                    vpApplyHwdec(m_mpv, "auto-copy");
+                    // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
+                    // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
+                    // 实测400-900ms)不冲洗则出图被在途软解拖住。中小帧相反:
+                    // (#2573实测)在途软解(~300ms内)先于 d3d11va 重init(进程内第2
+                    // 设备~400-600ms)完成 → 冲洗反拖~650ms, 等锁存直显更快。
+                    // 已发布则不打扰(锁存帧续显, 解码器后台自然重init)。
+                    // (#2573出图根修) 首帧已在渲染队列(UPDATE_FRAME待消费)时免
+                    // 冲洗 — 此时seek0会丢弃已解好的frame0再硬解重解(+~500ms),
+                    // 实测4K预热软解131ms完成、帧在队列等待, 冲洗纯属自残。
+                    const long long px = (long long)m_frameW * m_frameH;
+                    const bool frameWaiting =
+                        m_mpvGl && (mpv_render_context_update(m_mpvGl) &
+                                    MPV_RENDER_UPDATE_FRAME);
+                    videoGpuLog("[视频] #2573 切回诊断: %dx%d px=%lld "
+                                "loaded=%d pub=%u wait=%d\n",
+                                m_frameW, m_frameH, px, (int)m_fileLoaded,
+                                m_gpuPubCount.load(std::memory_order_relaxed),
+                                (int)frameWaiting);
+                    // (#2573) 仅"尺寸已知且≥8Mpx"才武装冲洗: px==0(尺寸未知)时
+                    // 一律走锁存续显 — 否则小文件(实测mt.mp4)在尺寸未上报时被
+                    // 误冲洗, seek0同步命令阻塞渲染线程~1s+硬解重init = 首帧
+                    // 短暂卡顿(风主实测)。软解瓶颈兜底只属大帧场景。
+                    if (!vpIsSoftwareAdapter() && !frameWaiting &&
+                        m_gpuPubCount.load(std::memory_order_relaxed) == 0 &&
+                        m_fileLoaded && px >= 8000000LL) {
+                        // (#2573出图根修) 改武装式: 不立即冲洗 — 起播unpause后
+                        // mpv推帧与render线程存在µs级竞态, 立即seek0会误杀即将
+                        // 到达的已解好frame0(实测4K预热软解131ms即完成)。50ms
+                        // 窗口仅防"帧已解码即将入队"的竞态; 超窗未发布(4K HEVC
+                        // 软解实测1.2-1.4s, 等软解必超预算)即由消费点冲洗走硬解
+                        // (冲洗后链路实测110-390ms)。
+                        m_warmupSeek0DeadlineMs.store(GetTickCount() + 50,
+                                                      std::memory_order_relaxed);
+                        videoGpuLog("[视频] #2431 预热软解完成: 切回auto-copy"
+                                    "(50ms内首帧未发布则seek0冲洗走硬解)\n");
+                    } else {
+                        videoGpuLog("[视频] #2431 预热软解完成: 切回hwdec=auto-copy"
+                                    "(解码器后台重init, 锁存帧续显%s)\n",
+                                    frameWaiting ? ", 首帧在队免冲洗" : "");
+                    }
                 }
             }
         }
@@ -1170,10 +1252,13 @@ void VideoPlayer::renderThreadFunc() {
                     m_warmupSeek0DeadlineMs.store(0, std::memory_order_relaxed);
                 } else if ((int32_t)(nowT - dl) >= 0 && m_mpv) {
                     m_warmupSeek0DeadlineMs.store(0, std::memory_order_relaxed);
+                    // (#2573) 异步下发: seek0同步命令在解码器拆建期实测阻塞
+                    // 渲染线程~1s(线程无法继续渲染/停靠/消费升级) → 改
+                    // mpv_command_async 即刻返回, 解码器重启在mpv内部线程进行
                     const char* seek0[] = {"seek", "0", "absolute+exact", nullptr};
-                    mpv_command(m_mpv, seek0);
+                    mpv_command_async(m_mpv, 0, seek0);
                     videoGpuLog("[视频] #2431 预热seek0冲洗执行: 首帧窗口内未"
-                                "发布(软解瓶颈), d3d11va重解frame0\n");
+                                "发布(软解瓶颈), d3d11va重解frame0(异步)\n");
                 }
             }
         }
@@ -1707,7 +1792,7 @@ void VideoPlayer::applyGpuHwdec() {
 // 报错且永不产出帧 → 视频轨零发布(pos=0/无画面)，音频时钟独立照播。
 // 通用性: 只在"播放意图+视频参数就绪"连续 8s 零帧发布、且实测 mpv 处于硬解
 // 态时才动作 — 硬解健康的机器首帧秒出即解除武装、配置零改动。动作 = 把实测
-// 假死的 codec 追加进 hwdec-codec 排除表(会话累积) + replace 重载 → 软解出帧。
+// 假死的 codec 直接 hwdec=no 软解 + replace 重载 → 出帧。
 void VideoPlayer::firstFrameWatchTick(uint32_t nowMs) {
     if (!m_mpv || m_standby) return;
     const uint32_t t0 = m_firstFrameT0Ms.load(std::memory_order_relaxed);
@@ -1750,22 +1835,12 @@ void VideoPlayer::firstFrameWatchTick(uint32_t nowMs) {
         return;
     }
 
-    // 累积会话排除表（去重），"no,<codec1,codec2,...>" 语义 = 这些 codec 一律软解
-    std::set<std::string> ex;
-    size_t pos = 0;
-    while ((pos = m_hwdecExcluded.find(',', pos)) != std::string::npos) {
-        std::string tok = m_hwdecExcluded.substr(0, pos);
-        if (tok != "no" && !tok.empty()) ex.insert(tok);
-        m_hwdecExcluded.erase(0, pos + 1);
-    }
-    if (!m_hwdecExcluded.empty() && m_hwdecExcluded != "no") ex.insert(m_hwdecExcluded);
-    m_hwdecExcluded.clear();
-    ex.insert(codec);
-    std::string val = "no";
-    for (const auto& c : ex) { val += ","; val += c; }
-    mpv_set_property_string(m_mpv, "hwdec-codec", val.c_str());
+    // (#2573) hwdec-codec 选项在本 libmpv 不存在 — 旧"排除表"机制从未
+    // 生效过(每次 set 均失败, 实际靠 replace 重载侥幸恢复)。动作简化:
+    // 直接 hwdec=no(纯软解)+replace 重载, 对任何实测假死的 codec 都出帧。
+    mpv_set_property_string(m_mpv, "hwdec", "no");
 
-    // replace 重载（解码器按新 hwdec-codec 重建 → 软解出帧）；本文件监视到此为止
+    // replace 重载（解码器按软解重建）；本文件监视到此为止
     m_firstFrameT0Ms.store(0, std::memory_order_relaxed);
     m_firstFrameDone.store(true, std::memory_order_relaxed);
     m_glSwitchT0Ms.store(0, std::memory_order_relaxed);
@@ -1780,8 +1855,8 @@ void VideoPlayer::firstFrameWatchTick(uint32_t nowMs) {
     const char* args[] = {"loadfile", p.c_str(), "replace", nullptr};
     const int r = mpv_command_async(m_mpv, 0, args);
     videoGpuLog("[视频] #9668 首帧看门狗: 8s零发布+硬解态(hwdec=%s) — %s 实测假死, "
-                "hwdec-codec=%s + replace 重载转软解 ret=%d\n",
-                hwcur.c_str(), codec.c_str(), val.c_str(), r);
+                "hwdec=no + replace 重载转软解 ret=%d\n",
+                hwcur.c_str(), codec.c_str(), r);
 }
 
 // 当前文件选中的视频轨是否只是「内嵌封面图」(attached picture/album art)。
@@ -2115,10 +2190,13 @@ void VideoPlayer::recoverFromGpuWedge() {
         } else {
             videoGpuLog("[视频] GPU楔死自恢复: SW render ctx 创建失败 ret=%d\n", err);
         }
-        // SW 安全组合（与 init GL 失败回退一致）：auto-copy 硬解 + av1 排除 +
-        // 旋转屏蔽（SW 渲染 ±90° 旋转崩溃防护）
-        vpApplyHwdec(m_mpv, "auto-copy");
-        mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+        // SW 安全组合（与 init GL 失败回退一致）：auto-copy 硬解(AV1 按
+        // 能力探测软解) + 旋转屏蔽（SW 渲染 ±90° 旋转崩溃防护）
+        {
+            void* recDev = nullptr;
+            fccPluginGetDx11Device(&recDev, nullptr);
+            vpApplyHwdecForFile(m_mpv, (ID3D11Device*)recDev, "auto-copy");
+        }
         mpv_set_property_string(m_mpv, "video-rotate", "no");
         m_appliedRotate.store(-1, std::memory_order_relaxed);
         // 武装发布看门狗（不是解除！）— render context 重建后 mpv 可能
@@ -2183,8 +2261,11 @@ void VideoPlayer::recoverFromGpuWedge() {
             } else {
                 videoGpuLog("[视频] #2550 recover安全模式: SW rc 创建失败 ret=%d\n", err);
             }
-            vpApplyHwdec(m_mpv, "auto-copy");
-            mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+            {
+                void* recDev = nullptr;
+                fccPluginGetDx11Device(&recDev, nullptr);
+                vpApplyHwdecForFile(m_mpv, (ID3D11Device*)recDev, "auto-copy");
+            }
             mpv_set_property_string(m_mpv, "video-rotate", "no");
             m_appliedRotate.store(-1, std::memory_order_relaxed);
             m_glPubAtSwitch.store(m_gpuPubCount.load(std::memory_order_relaxed),
@@ -2589,9 +2670,12 @@ bool VideoPlayer::initFinish() {
             m_gpu->destroy();
             m_gpu.reset();
             m_gpuInterop = false;
-            // GL 回退 SW：恢复 SW 安全的 hwdec/rotate（SW 旋转崩溃防护）
-            vpApplyHwdec(m_mpv, "auto-copy");
-            mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+            // GL 回退 SW：恢复 SW 安全的 hwdec(AV1 按能力探测)/rotate（SW 旋转崩溃防护）
+            {
+                void* fbDev = nullptr;
+                fccPluginGetDx11Device(&fbDev, nullptr);
+                vpApplyHwdecForFile(m_mpv, (ID3D11Device*)fbDev, "auto-copy");
+            }
             mpv_set_property_string(m_mpv, "video-rotate", "no");
             m_appliedRotate.store(-1, std::memory_order_relaxed);
         } else {
@@ -3530,9 +3614,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 // 无条件接受 width：迟到的旧文件尺寸即便满足 publish 前置条件，
                 // 也会被 m_loadedPath==m_currentPath 校验 + pathEpoch 拦下。
                 frameW = (int)*(int64_t*)prop->data; hasVideo = true;
+                dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
             }
             else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
                 frameH = (int)*(int64_t*)prop->data;
+                dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
             }
             else if (strcmp(prop->name, "video-params/w") == 0 && prop->format == MPV_FORMAT_INT64) {
                 int nw = (int)*(int64_t*)prop->data;

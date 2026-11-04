@@ -376,12 +376,12 @@ private:
     // (NVDEC 无 AV1 / mpv d3d11 hwdevice init 失败)，lavc 逐帧 decode 报错
     // 且永不产出帧 → 视频轨零发布(pos=0/无画面)，而音频时钟独立照播。
     // 策略: 仅当"播放意图 + 视频参数就绪"连续 8s 零帧发布时，实测判定该
-    // codec 硬解假死 → 把它追加进 hwdec-codec 排除表并 replace 重载(软解)。
+    // codec 硬解假死 → hwdec=no + replace 重载(软解)。
+    // (#2573 注: hwdec-codec 选项在本 libmpv 不存在, 旧"排除表"从未生效)
     // 硬解健康的机器首帧秒出即解除武装、配置零改动 → 不影响通用性。
     std::atomic<uint32_t> m_firstFrameT0Ms{0};   // 武装起点tick(0=未武装)
     std::atomic<uint64_t> m_firstFramePubAt{0};  // 武装时发布计数基线
     std::atomic<bool> m_firstFrameDone{false};   // 本文件已做过自适应(防循环)
-    std::string m_hwdecExcluded;                 // 会话级已实测假死codec表(逗号)
 
     // #9668 首帧看门狗接口（渲染线程调用；武装条件在 tick 内自判）
     void firstFrameWatchTick(uint32_t nowMs);
