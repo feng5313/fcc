@@ -304,6 +304,25 @@
                            && fishSteerOrbit > 1.5)
                             velDesF *= 0.30 + 0.70 * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
                     }
+                    // #2580 鱼类推力体轴约束(群分支): 低速时**期望速度方向
+                    // 向体轴旋转**(模长保持, turnAim3D已用原始目标向=ω转头
+                    // 驱动不变) — 鱼只能沿体轴推水: 悬停/低速鱼换腿启动沿
+                    // 头方向推进+ω转头承载转向(弧线游向新航点); 任意向力把
+                    // 鱼侧向反向拽出+EMA急转追=启动瞬间大掉头(实测头-速反
+                    // 向135°)。速度>55%巡航全额恢复=巡游手感不变。
+                    {
+                        float vdL8 = length(velDesF);
+                        if(vdL8 > 1.0){
+                            float lowK8 = 1.0 - smoothstep(0.25, 0.55,
+                                                     vlBF / max(cruiseBaseF, 1.0));
+                            float3 hdN8 = float3(-sin(yawVel), cos(yawVel), 0.0);
+                            float3 mix8 = lerp(velDesF / vdL8, hdN8, lowK8 * 0.9);
+                            float mLen8 = length(mix8);
+                            // 零向量守卫(目标恰在正反向+半程插值): 保持原
+                            // velDesF, 下帧头转过ε脱离奇异(防NaN污染)
+                            if(mLen8 > 1e-4) velDesF = mix8 / mLen8 * vdL8;
+                        }
+                    }
                     accel += (velDesF - vel) * alignKF;
                 } else {
                     // 单鱼: arrive-seek (近目标35%减速盘旋)
@@ -357,11 +376,28 @@
                                          * clamp((cosSeekF + 0.5) / 0.8, 0.0, 1.0);
                         }
                     }
-                    accel += (velDesiredF - vel) * alignKF;
+                    // turnAim3D先取原始目标向(#2580: 体轴化只改力方向,
+                    // ω转头目标=真实航点方向, 转向驱动不丢)
                     if(length(velDesiredF) > 1.0){
                         turnAim3D = normalize(velDesiredF);
                         turnAimOn = true;
                     }
+                    // #2580 鱼类推力体轴约束(单鱼分支, 同群分支): 低速期望
+                    // 速度方向向体轴旋转(模长保持) — 悬停鱼启动沿头方向
+                    // 推进, 消除反向拽出+EMA急转追=启动瞬间大掉头。
+                    {
+                        float vdL9 = length(velDesiredF);
+                        if(vdL9 > 1.0){
+                            float lowK9 = 1.0 - smoothstep(0.25, 0.55,
+                                                     vlBF / max(cruiseBaseF, 1.0));
+                            float3 hdN9 = float3(-sin(yawVel), cos(yawVel), 0.0);
+                            float3 mix9 = lerp(velDesiredF / vdL9, hdN9, lowK9 * 0.9);
+                            float mLen9 = length(mix9);
+                            if(mLen9 > 1e-4)   // 零向量守卫(同群分支)
+                                velDesiredF = mix9 / mLen9 * vdL9;
+                        }
+                    }
+                    accel += (velDesiredF - vel) * alignKF;
                 }
                 // turnSeekF=行为级掉头甩尾激励 — cosSeekF(vel·velDes
                 // 归一)直通: 掉头107°+开始激励(cos=0.30), 180°满档(cos=-0.55
@@ -663,9 +699,12 @@
                     if(spdVF < vminF && spdVF > 0.01)
                         vel *= min(vminF / spdVF, 1.25);
                     else if(spdVF <= 0.01 && distF > 1.0){
-                        // vel=0时上方守卫永不命中=速度永锁 — 沿seek
-                        // 目标方向注入地板速度(无目标保持0)
-                        vel = (toTgtF / distF) * vminF;
+                        // vel=0时上方守卫永不命中=速度永锁 — 注入地板速度
+                        // 解锁。#2580 方向=体轴(yawVel信任门冻结的头方向):
+                        // 沿seek目标方向直注=悬停鱼被反向拽出+EMA急转追
+                        // =启动瞬间大掉头(实测头-速反向135°); 鱼只能沿
+                        // 体轴推水, 转向由ω钳转头承载(弧线游向新目标)。
+                        vel = float3(-sin(yawVel), cos(yawVel), 0.0) * vminF;
                     }
                 }
                 // 非鼠标: 速度停在当前档; 逃离期(威胁+escRun6粘滞航段)豁免
