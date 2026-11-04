@@ -2527,12 +2527,24 @@ void renderFrame() {
         float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
         ImDrawList* fgdl = ImGui::GetForegroundDrawList();
+        // (#风主令) 底色与ImGui窗口底色一致, 1px灰色边框, 黄字黑边(8向阴影描边)
+        ImU32 bgCol = ImGui::GetColorU32(ImGuiCol_WindowBg);
+        ImU32 bgA = (ImU32)(((bgCol >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
+        bgCol = (bgCol & ~IM_COL32_A_MASK) | (bgA << IM_COL32_A_SHIFT);
         fgdl->AddRectFilled(tp,
-            ImVec2(tp.x + boxW, tp.y + boxH),
-            IM_COL32(0, 0, 0, (int)(128 * alpha)), 8.0f);
-        fgdl->AddText(ImVec2(tp.x + padX, tp.y + padY),
-            (v.toastColor & ~IM_COL32_A_MASK) |   // 字体色(成功绿/失败橙)
-                IM_COL32(0, 0, 0, (int)(255 * alpha)),
+            ImVec2(tp.x + boxW, tp.y + boxH), bgCol, 8.0f);
+        fgdl->AddRect(tp, ImVec2(tp.x + boxW, tp.y + boxH),
+            IM_COL32(128, 128, 128, (int)(255 * alpha)), 8.0f, 0, 1.0f);
+        ImVec2 textPos(tp.x + padX, tp.y + padY);
+        ImU32 outlineCol = IM_COL32(0, 0, 0, (int)(220 * alpha));
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++) {
+                if (dx == 0 && dy == 0) continue;
+                fgdl->AddText(ImVec2(textPos.x + (float)dx, textPos.y + (float)dy),
+                    outlineCol, v.toastText.c_str());
+            }
+        fgdl->AddText(textPos,
+            IM_COL32(255, 215, 0, (int)(255 * alpha)),   // 黄
             v.toastText.c_str());
     }
 
