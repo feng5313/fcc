@@ -123,7 +123,8 @@ bool userFxAuthorized();
 int particlePoolCap();
 
 /// (#2529) 粒子档位缩放: want=发射器期望 maxParticles → 当前档生效值
-/// (档 0=全量 1=×0.5 2=×0.25 3=×0.125, 下限3)。粒子系统上传侧消费
+/// (档 0=全量 1=×0.5 2=×0.25 3=×0.125, 下限=min(want,3): 大值缩放兜底3,
+/// 显式小值1~2恒不放大 #2584)。粒子系统上传侧消费
 /// (uploadEmitterData 的 per-emitter 配额 effMaxP/uAliveLimit/物理窗口)。
 /// 期望值/生效值分离: em.maxParticles 恒为期望值(面板/天气系统/registry
 /// 可随时写, 与档位解耦), 切档不再改写发射器配置 — 根治三类旧账:

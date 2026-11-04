@@ -427,10 +427,13 @@ int particlePoolCap() {
 }
 
 // (#2529) 粒子档位缩放(公开: 粒子系统上传侧消费, 见头文件注释) —
-// want=期望maxParticles → 当前档生效值(pl 0/1/2/3 = ×1/0.5/0.25/0.125, 下限3)
+// want=期望maxParticles → 当前档生效值(pl 0/1/2/3 = ×1/0.5/0.25/0.125)
+// 下限=min(want,3): 缩放仅对被压低的大值兜底3防塌缩; 用户显式小值(1~2)
+// 是构图意图(如流光光影单光源), 恒不放大 — 旧下限恒3把max=1抬成3,
+// 设置最大粒子数1实测同屏3个粒子(#2584)
 int scaleParticleMax(int want) {
     static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
-    return std::max((int)std::lround(want * kMul[s_particleLevel & 3]), 3);
+    return std::max((int)std::lround(want * kMul[s_particleLevel & 3]), std::min(want, 3));
 }
 
 // 特效级别切换禁止: 安装程序写入的硬件性能不足标志(未勾选"开启特效"的

@@ -8065,6 +8065,19 @@ int main(int argc, char** argv) {
                 if (editor::isEditorActive()) {
                     runParticleFrame = false;
                     s_particleBudget = 0;
+                    // FS粒子overlay是DComp顶层叠加窗(悬浮于编辑器之上), 粒子帧
+                    // 冻结后残留最后呈现帧=全屏粒子不隐藏(#2584)。复用else分支
+                    // (consumeParticleFrameDX尾部)的隐藏序列: 清纹理+全透明帧
+                    // +隐藏窗口; 退出编辑后FS pass恢复渲染自动重显。
+                    if (s_fsParticleTex) {
+                        dx11DestroyTexture(s_fsParticleTex);
+                        s_fsParticleTex = 0;
+                        s_fsSrvAdopted = nullptr;
+                    }
+                    s_fsParticleTexW = 0;
+                    s_fsParticleTexH = 0;
+                    dx11FsOverlayClearPresent();
+                    platformFsOverlayHide();
                 }
 
                 if (runParticleFrame) {
