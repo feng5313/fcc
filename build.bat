@@ -482,12 +482,30 @@ rem writes %TEMP%\fcc_installer\last_gen_ok (1=complete); only interrupted
 rem installs (stamp 0/missing) take this fallback pass.
 if not exist "%LOCALAPPDATA%\fcc\fcc.exe" goto :install_prewarm_done
 set "GEN_OK="
-if exist "%TEMP%\fcc_installer\last_gen_ok" set /p GEN_OK=<"%TEMP%\fcc_installer\last_gen_ok"
-if "%GEN_OK%"=="1" (
+set "GEN_VER="
+if exist "%TEMP%\fcc_installer\last_gen_ok" (
+    for /f "usebackq tokens=1,2" %%a in ("%TEMP%\fcc_installer\last_gen_ok") do (
+        set "GEN_OK=%%a"
+        set "GEN_VER=%%b"
+    )
+)
+rem (#2579) stamp must match THIS setup EXE version: a bare legacy "1" stamp
+rem (or an old-version one) silently skipped prewarm on upgrades = new-version
+rem shaders (e.g. fresh inject variants) never precompiled here, the whole cold
+rem compile then lands in the install wizard (measured 114s stall) and first run.
+set "SETUP_VER="
+if defined SETUP_EXE for %%F in ("%SETUP_EXE%") do for /f "tokens=2 delims=-" %%v in ("%%~nF") do set "SETUP_VER=%%v"
+if not "%GEN_OK%"=="1" goto :install_prewarm_run
+if not defined SETUP_VER (
     echo OK: installer gen completed cache - skipping duplicate prewarm pass
     goto :install_prewarm_done
 )
-echo === Install-phase cache prewarm (installer gen incomplete - fallback) ===
+if "%GEN_VER%"=="%SETUP_VER%" (
+    echo OK: installer gen %GEN_VER% completed cache - skipping duplicate prewarm pass
+    goto :install_prewarm_done
+)
+:install_prewarm_run
+echo === Install-phase cache prewarm (gen stamp %GEN_OK% ver=%GEN_VER%, setup ver=%SETUP_VER% - version changed) ===
 rem #2210: 安装器/S收尾期(installThread步骤3自身也跑gen)与本处gen并发
 rem 的shader_cache单实例锁竞态会非零退出=虚假WARNING; 锁窗口=安装器
 rem 收尾数秒, 递增等待重试(1s+3s+6s)覆盖; 用户正在运行安装版fcc.exe时
@@ -666,6 +684,22 @@ if errorlevel 1 (
 )
 set "MSIX_PFN="
 for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "(Get-AppxPackage fcc).PackageFamilyName" 2^>nul`) do set "MSIX_PFN=%%p"
+rem (#2579/#12080) install.bat msix must install SILENTLY after the build:
+rem launching the GUI wizard left it sitting on the license page waiting for
+rem clicks. The MSIX only delivers the installer - run the packaged
+rem fcc-setup.exe with /S directly from the package install location instead.
+set "MSIX_INSTALLLOC="
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "(Get-AppxPackage fcc).InstallLocation" 2^>nul`) do set "MSIX_INSTALLLOC=%%p"
+if defined MSIX_INSTALLLOC if exist "%MSIX_INSTALLLOC%\fcc-setup.exe" (
+    echo Silent-installing via "%MSIX_INSTALLLOC%\fcc-setup.exe" /S ...
+    start "" /wait "%MSIX_INSTALLLOC%\fcc-setup.exe" /S
+    if errorlevel 1 (
+        echo WARNING: silent install failed rc=%errorlevel% - launch the wizard manually from the Start menu "fcc"
+    ) else (
+        echo OK: MSIX deployed and silently installed to LOCALAPPDATA\fcc
+    )
+    exit /b 0
+)
 if defined MSIX_PFN (
     echo Launching installer wizard - shell:AppsFolder\%MSIX_PFN%!fcc ...
     start "" "shell:AppsFolder\%MSIX_PFN%!fcc"

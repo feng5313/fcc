@@ -30,7 +30,22 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # cmake re-run 输出时按 GBK(936) 解码 UTF-8 中文(乱码+吞换行)，该转码无法
 # 配置；ASCII 在任何代码页/管道组合下无损 — 延续 #1656 构建输出 ASCII-safe 路线。
 # ============================================================================
-set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/build/VERSION")
+# (#2579) 版本文件从裸 "VERSION" 改名 "fcc_build_version.txt": /I 含 build
+# 目录, nlohmann/json.hpp 的 __has_include(<version>) 会命中 build/VERSION
+# (NTFS 大小写不敏感) → STL <version> 头被顶掉 → "0.35.3" 文本当 C++ 解析
+# → C2059 语法错误, 全部含 json 的 TU 重编即炸。旧文件迁移保版本号不跳变。
+set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/build/fcc_build_version.txt")
+if(NOT EXISTS "${FCC_VERSION_FILE}")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/VERSION")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/build/VERSION" _legacy_ver)
+        string(STRIP "${_legacy_ver}" _legacy_ver)
+        if(_legacy_ver MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+            file(WRITE "${FCC_VERSION_FILE}" "${_legacy_ver}\n")
+            message(STATUS "Version: migrated legacy build/VERSION -> fcc_build_version.txt (${_legacy_ver})")
+        endif()
+        file(REMOVE "${CMAKE_CURRENT_SOURCE_DIR}/build/VERSION")
+    endif()
+endif()
 if(NOT EXISTS "${FCC_VERSION_FILE}")
     # 首次构建或 build 目录被清理: 用 git tag 最新 d.d.d 版本号初始化 seed
     execute_process(
@@ -44,7 +59,7 @@ if(NOT EXISTS "${FCC_VERSION_FILE}")
         string(STRIP "${_tag}" _tag)
         if(_tag MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
             file(WRITE "${FCC_VERSION_FILE}" "${_tag}\n")
-            message(STATUS "Version: seeded build/VERSION from git tag ${_tag}")
+            message(STATUS "Version: seeded build/fcc_build_version.txt from git tag ${_tag}")
             break()
         endif()
     endforeach()

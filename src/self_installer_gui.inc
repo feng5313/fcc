@@ -831,13 +831,16 @@ struct GenFracWarp {
 
 // (#2424) gen 完备性戳 — build.bat :install_prewarm 据此跳过重复的二次
 // gen(安装器 gen 已成功=缓存完备, 无条件二次 gen 是纯重复工作)。
+// (#2579) stamp 携带版本: 旧格式裸"1"跨版本升级时误跳过预热 = 新版本
+// shader(如新注入变体)从未预编, 冷编译全部堆积到安装期(实测注入版
+// 114s 卡死)与首跑。build.bat 侧比对 stamp 版本与本次 setup EXE 版本。
 static void writeGenStamp(bool ok) {
     std::string root = installerTempRoot();
     if (root.empty()) return;
     FILE* f = nullptr;
     fs::path p = fcc::utf8ToPath(root + "/last_gen_ok");
     if (_wfopen_s(&f, p.c_str(), L"wb") == 0 && f) {
-        fputs(ok ? "1" : "0", f);
+        fprintf(f, "%d %s\n", ok ? 1 : 0, FCC_VERSION_STR);
         fclose(f);
     }
 }
