@@ -630,11 +630,15 @@ void updateWindowHitRegion() {
     if (!g_hwnd) return;
 
 #ifdef FCC_USE_DX11
-    // (#2345大图闪烁) WARP先行图活跃且主图几何未就绪(dimsLoaded=false,
-    // 大图分块上传挂pending期)时不改Rgn — 否则此时图片区域跳过, Rgn=仅
-    // 顶部触发条8px, WARP全屏图瞬间被窗口裁成横条(闪)→纹理就绪恢复全屏
-    // (再闪)。保持WARP设置的图片Rgn直到主图几何就绪。
-    if (!g_viewer.dimsLoaded && warpboot::holdsPresentation())
+    // (#2573闪烁根修) 媒体几何未就绪(dimsLoaded=false)时禁止提交窗口区域。
+    // 根因(DWM级桌面复制帧级实锤): 此期区域=仅顶部条(8px)∪信息栏(40px),
+    // 不含图片矩形 — 经侧线程 SetWindowRgn 异步应用(DWM同步等GPU 50-70ms),
+    // 完成时刻与首帧上屏交错时窗口被裁成横条 = 画面消失露出桌面, 直到
+    // 含图区域应用完成才恢复(实测33ms消失/33ms恢复的启动闪烁)。视频路径
+    // 无WARP先行, #2345 的 warpboot 守卫不覆盖 → 曾裸奔。未就绪期窗口尚无
+    // 可见内容, 区域裁剪无视觉意义; dimsLoaded=true 后首个含图区域一次性
+    // 应用, 无缝。
+    if (!g_viewer.dimsLoaded)
         return;
 #endif
 
