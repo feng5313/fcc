@@ -4529,9 +4529,6 @@ void renderSettingsWindow() {
       // 恒显示不受此开关影响；本开关只控制插件/扩展/预加载图片/视频/缩略图类。
       configCheckbox(_("后台加载提示"),
                      &g_config.busyIndicatorExtras);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("图片左下角显示后台加载状态(黑边黄字)。"
-                                  "热重载/编译着色器提示始终显示，不受此开关影响。"));
       {
         bool onTop = g_config.alwaysOnTop; // 勾选立即应用到窗口 z-order
         if (ImGui::Checkbox(_("始终置顶"), &onTop)) {
@@ -4758,12 +4755,6 @@ void renderSettingsWindow() {
         ImGui::Dummy(ImVec2(0, 2));
         configCheckbox(_("音乐面板自动隐藏"), &g_config.musicPanelAutoHide);
 
-        // 音量受限自动修复(#2154): 恢复Windows音量混合器记忆调低的会话音量
-        configCheckbox(_("音量受限自动修复"), &g_config.audioSessionHeal);
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", _("Windows音量混合器按应用记忆音量，被调低时导致"
-                                   "本程序音量拉满输出仍偏小。开启后播放期间自动"
-                                   "恢复100%%，输出音量完全由本程序音量控制决定"));
         configSliderInt(_("面板高度"), &g_config.videoPanelHeight, 16, 48);
         configSliderInt(_("歌词字号"), &g_config.lyricsFontSize, 10, 48);
 

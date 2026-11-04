@@ -3505,10 +3505,6 @@ void ParticleUI::renderUI() {
       pSliderInt(
           TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, modeMax,
           posModeNames[emitPositionMode_ > modeMax ? 0 : emitPositionMode_]);
-      if (emitPositionMode_ == 5 && pSliderWasHovered())
-        ImGui::SetTooltip("%s",
-            _(u8"粒子在整块屏幕上显示(不受图片与水面线框限制); "
-              u8"鼠标可穿透粒子区域点选桌面/其他程序"));
       if (emitPositionMode_ == 4) {
         // 固定位置: 显示X/Y滑条
         bool posXChanged = pSliderFloat(TI(u8"位置X", "##emitpx").c_str(),
