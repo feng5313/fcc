@@ -1172,13 +1172,16 @@ double gpuDbgMs(int slot) {
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
-// (#2573) 启动清扫 NV DXCache per-app 条目 — 根因实锤(19:10同分钟同卡交错
-// A/B): fcc.exe名设备创建1717/1675ms vs 同一exe改名280/283ms; 18:13清空后
-// ~30分钟内自动再生恢复1.4s级成本(per-app blob成熟即每次创建都付验证
-// 映射税, 一次性清理只管一次)。本进程设备创建前清扫(此刻本进程无设备=
-// 自锁天然规避; 他进程占用的条目跳过)→blob永不成熟→设备恒快。删除为
-// 元数据级(4GiB主容器为稀疏预分配, 实测整目录<50ms)。FCC_NO_NV_CACHE_SWEEP=1
-// 诊断逃生门。进程内仅首次设备创建时执行一次。
+// (#2573 r2) 清扫收窄: 只删"小体积(≤256KB)且内容含本映像名"的 per-app 条目。
+// r1 全量删除实测灾难: NV DXCache 同目录同格式(.nvph)混存两类数据 —
+// ①驱动 shader/PSO 编译缓存(16MB级大容器, 头部含映像名, 误删=每次启动
+// 特效 shader 全量重编, bf.fcc 实测 present 阻塞 2544ms/帧时序 SLOW
+// 2909ms, 特效几十秒后才显示) ②per-app 设备创建 blob(64KB/4KB 级小
+// 文件, 实测内容含 "fcc.exe" ANSI 字样)。体积+内容双重过滤: 大容器恒
+// 保留(shader 缓存), 小文件须命中映像名才删。映像名动态取本进程
+// GetModuleFileNameW basename(小写), 大小写不敏感搜索 ANSI 字节串。
+// 读失败(被驱动锁定)保守跳过。FCC_NO_NV_CACHE_SWEEP=1 逃生门不变。
+// 进程内仅首次设备创建时执行一次。
 static void nvDxCacheSweepBeforeDevice() {
     static std::atomic<bool> s_swept{false};
     if (s_swept.exchange(true, std::memory_order_relaxed)) return;
@@ -1189,15 +1192,47 @@ static void nvDxCacheSweepBeforeDevice() {
     wchar_t base[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
     if (!n || n >= MAX_PATH) return;
+    // 本进程映像 basename → 小写 ANSI 字节串(如 "fcc.exe")
+    wchar_t modw[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, modw, MAX_PATH)) return;
+    const wchar_t* bn = wcsrchr(modw, L'\\');
+    bn = bn ? bn + 1 : modw;
+    char imgName[MAX_PATH] = {};
+    int mlen = 0;
+    for (const wchar_t* p = bn; *p && mlen < MAX_PATH - 1; ++p)
+        imgName[mlen++] = (char)tolower((unsigned char)*p);
+    if (mlen < 2) return;
     std::wstring dir = std::wstring(base, n) + L"\\NVIDIA\\DXCache";
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\*.nvph").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     double t0 = platformGetTime();
-    int del = 0, skip = 0;
+    int del = 0, skip = 0, kept = 0;
+    static const DWORD kMaxSmall = 256 * 1024;   // 大容器(shader缓存)恒保留
     do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { ++skip; continue; }
+        if (fd.nFileSizeHigh != 0 || fd.nFileSizeLow > kMaxSmall) {
+            ++kept;                              // shader 编译缓存容器
+            continue;
+        }
         std::wstring p = dir + L"\\" + fd.cFileName;
+        // 内容须含本映像名(per-app blob), 大小写不敏感
+        HANDLE fh = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (fh == INVALID_HANDLE_VALUE) { ++skip; continue; }
+        char buf[256 * 1024];
+        DWORD got = 0;
+        BOOL rd = ReadFile(fh, buf, sizeof(buf), &got, nullptr);
+        CloseHandle(fh);
+        bool hit = false;
+        if (rd && got >= (DWORD)mlen) {
+            for (DWORD i = 0; i + mlen <= got && !hit; ++i) {
+                hit = true;
+                for (int k = 0; k < mlen; ++k)
+                    if (tolower((unsigned char)buf[i + k]) != imgName[k]) { hit = false; break; }
+            }
+        }
+        if (!hit) { ++kept; continue; }
         DWORD attr = GetFileAttributesW(p.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES &&
             (attr & FILE_ATTRIBUTE_READONLY))
@@ -1206,8 +1241,9 @@ static void nvDxCacheSweepBeforeDevice() {
         else ++skip;  // 他进程持有(在用) → 跳过
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    dbgPrint("[DX11] 启动清扫DXCache(per-app条目): deleted=%d skipped=%d "
-             "%.1fms\n", del, skip, (platformGetTime() - t0) * 1000.0);
+    dbgPrint("[DX11] 启动清扫DXCache(per-app小条目): deleted=%d skipped=%d "
+             "kept(大容器/无映像名)=%d %.1fms\n", del, skip, kept,
+             (platformGetTime() - t0) * 1000.0);
 }
 
 static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
