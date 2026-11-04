@@ -529,10 +529,20 @@ bool ParticleUI::init(int screenW, int screenH) {
   fflush(stderr);
   if (!initParticleMeshes()) {
     dbgPrint("[particle_ui] Failed to init meshes (non-fatal)\n");
+  } else {
+    // #2572R2: mesh cache加载晚于插件registerType(懒加载时序)时, pending
+    // 动态条目错过注册取回点→永久滞留(fishtank "mesh library not ready"
+    // 根因); 此处对已注册types按键重放取回, 紧接下方setMeshData全量重传。
+    // 窗口期暂存的tex_slot_dims(注册早于纹理管理器就绪)一并重放declare。
+    particles::ParticleRegistry::instance().replayPendingMeshes();
+    particles::ParticleRegistry::instance().replayPendingSlotDims();
   }
   dbgPrint("[particle_ui] meshes OK, finalizing... (+%.0fms)\n",
            iuNow() - iuT0);
   fflush(stderr);
+  // #2572R2(bug6): null防御 — 直清路径(老数据拒收)下各init子步失败/降级时
+  // 全局单例可能为空, 裸调用=AV(R2三cache全直清场景实测崩溃定位)。
+  if (!g_particleSystem) { dbgPrint("[particle_ui] finalize skip: system null\n"); return true; }
   g_particleSystem->setScreenSize(screenW, screenH);
   if (g_particleTextures) {
     g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),

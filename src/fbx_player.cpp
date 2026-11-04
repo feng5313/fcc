@@ -619,7 +619,8 @@ struct FbxPlayer::Impl {
       int sw = 0, sh = 0;
       ptex->getSlotDim(slot, sw, sh);
       if (sw > 0 && sh > 0 && (w != sw || h != sh)) {
-        ptex->declareDynSlotDims(slot, 1, w, h);
+        // #2572R2: name键声明(查看器动态类型) — segOffset=段内组号gi
+        ptex->declareDynSlotDims(reg.typeName(ptype), (int)gi, 1, w, h);
         if (ptex->isRelayoutPending()) {
           relayoutWait = true;
           return false;

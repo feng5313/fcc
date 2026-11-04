@@ -2,6 +2,7 @@
 // particle_textures.cpp — 粒子系统纹理管理器实现
 // ============================================================================
 #include "particle_textures.h"
+#include "particle_registry.h"   // #2572R2: 启动期持久分配器(dyn_slots v2 name键)
 #include "noise_engine.h"
 #include "insect_config.h"
 #include "log.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <string>
 #include <chrono>
+#include <mutex>   // #2572R2(bug4): s_slotDimsMtx
 
 #ifdef _WIN32
 #include <windows.h>
@@ -632,6 +634,9 @@ bool ParticleTextureManager::init() {
 #endif
     // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
     // 像素在ensureSlots()中按需生成, 或从cache加载
+    // #2572R2: 先恢复启动期持久分配器(dyn_slots.txt v2 name键) — 布局须含
+    // 持久段声明(cache可命中); v1(id键)老数据直清, 本跑布局回默认=现状冷启动等价。
+    ParticleRegistry::instance().loadPersisted();
     computeLayout();
 
     // 优先加载预生成的atlas cache (避免运行时逐slot生成)
@@ -660,8 +665,21 @@ bool ParticleTextureManager::init() {
 // 所有贴图尺寸是固定常量, 不需要实际生成即可计算UV
 // ============================================================================
 static struct { int w, h; } s_slotDims[TEX_SLOT_CAPACITY];
+// #2572R2(bug4): s_slotDims多线程访问 — rpc/lua线程(declareDynSlotDims写,
+// getSlotDim读)与owner线程(initSlotDims全量重置/computeLayout/relayout读)
+// 并发。无锁时落盘(savePersistedTxt经getSlotDim)读到memset半初始化槽
+// (w=0跳过)→镜像碎片化→relayout恢复碎片→declare永changed死循环。
+// 锁序(全单向): atlasMtx_→s / registry.mtx_→s / s单独; declare的落盘在
+// s锁外(锁内只写dims), savePersistedTxt(registry锁)→getSlotDim(s锁)与
+// registerType(registry锁)→declareDynSlotDims(s锁)同序无环。
+static std::mutex s_slotDimsMtx;
 
 static void initSlotDims() {
+    // #2572R2(bug4): persistedSegs()拿registry锁 — 必须在s锁外取快照:
+    // savePersistedTxt持registry锁经getSlotDim拿s锁, 锁内再取registry=ABBA死锁。
+    std::vector<ParticleRegistry::PersistedSegView> persistedSnapshot =
+        ParticleRegistry::instance().persistedSegs();
+    std::lock_guard<std::mutex> dimsLk(s_slotDimsMtx);   // #2572R2(bug4)
     memset(s_slotDims, 0, sizeof(s_slotDims)); // 默认0x0(不放入atlas)
     // 树叶/花瓣: 128x128
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
@@ -725,32 +743,16 @@ static void initSlotDims() {
     for (int i = 0; i < TEX_SLOT_CAPACITY - TEX_DYN_BASE; i++)
         s_slotDims[TEX_DYN_BASE + i] = {128, 128};
     // 动态槽尺寸声明覆盖(槽尺寸禁硬编码) —
-    // declareDynSlotDims(register_type tex_slot_w/h)持久化 .cache/dyn_slots.txt,
-    // 启动时读入 → 布局即含声明(无需relayout, cache可命中)。
-    // 行格式: base count w h
-    {
-        std::string cacheDir = texCacheDirOf();
-        if (!cacheDir.empty()) {
-                std::string p = cacheDir + "\\dyn_slots.txt";
-                FILE* fp = fopen(p.c_str(), "r");
-                if (fp) {
-                    int b, c, w, h, n = 0;
-                    char line[128];
-                    while (fgets(line, sizeof(line), fp)) {
-                        if (line[0] == '#') continue;
-                        if (sscanf(line, "%d %d %d %d", &b, &c, &w, &h) == 4 &&
-                            b >= TEX_DYN_BASE && c > 0 &&
-                            b + c <= TEX_SLOT_CAPACITY && w > 0 && h > 0) {
-                            for (int i = 0; i < c; i++)
-                                s_slotDims[b + i] = {w, h};
-                            ++n;
-                        }
-                    }
-                    fclose(fp);
-                    if (n > 0)
-                        dbgPrint("[ptex] dyn_slots.txt: %d 声明段已应用(布局含声明)\n", n);
-                }
-        }
+    // #2572R2: v2 name键持久化(.cache/dyn_slots.txt)经registry.loadPersisted()
+    // 在computeLayout前恢复(启动期唯一持久分配器); 此处应用name→dims到对应槽段
+    // (布局即含声明, 无需relayout, cache可命中)。v1(id键)老数据已直清。
+    for (const auto& seg : persistedSnapshot) {   // #2572R2(bug4): s锁外快照
+        if (seg.base < TEX_DYN_BASE || seg.base + seg.count > TEX_SLOT_CAPACITY)
+            continue;
+        for (int i = 0; i < seg.count; i++)
+            s_slotDims[seg.base + i] = {seg.w, seg.h};
+        dbgPrint("[ptex] dyn_slots v2: 持久段%dx%d@%d已应用(布局含声明)\n",
+                 seg.w, seg.h, seg.base);
     }
 }
 
@@ -781,10 +783,13 @@ void ParticleTextureManager::computeLayout() {
     // 创建dummy textures (只有尺寸, 不分配像素数据) 来计算atlas布局
     // 全容量布局(内置+动态槽) — 动态槽预占位, 注册变体零重建
     ptex::Texture dummyTex[TEX_SLOT_CAPACITY];
-    for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
-        dummyTex[i].width = s_slotDims[i].w;
-        dummyTex[i].height = s_slotDims[i].h;
-        // data保持为空, TextureAtlas::build会跳过空数据的像素拷贝
+    {
+        std::lock_guard<std::mutex> dimsLk(s_slotDimsMtx);   // #2572R2(bug4)
+        for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
+            dummyTex[i].width = s_slotDims[i].w;
+            dummyTex[i].height = s_slotDims[i].h;
+            // data保持为空, TextureAtlas::build会跳过空数据的像素拷贝
+        }
     }
     // maxDim=硬件限制, 超限内容自动溢出新页
     atlas_ = ptex::TextureAtlas::build(dummyTex, TEX_SLOT_CAPACITY, 2, maxTexDim_);
@@ -1572,6 +1577,7 @@ ParticleTextureManager::atlasDebugSnapshot() {
 }
 void ParticleTextureManager::getSlotDim(int slot, int& w, int& h) const {
     if (slot < 0 || slot >= TEX_SLOT_CAPACITY) { w = h = 0; return; }
+    std::lock_guard<std::mutex> dimsLk(s_slotDimsMtx);   // #2572R2(bug4)
     w = s_slotDims[slot].w;
     h = s_slotDims[slot].h;
 }
@@ -1579,54 +1585,53 @@ void ParticleTextureManager::getSlotDim(int slot, int& w, int& h) const {
 // ============================================================================
 // 动态槽尺寸声明 + 布局重建(槽尺寸禁硬编码)
 // ============================================================================
-bool ParticleTextureManager::declareDynSlotDims(int base, int count, int w, int h) {
-    if (w <= 0 || h <= 0 || count <= 0) return false;
-    if (base < TEX_DYN_BASE || base + count > TEX_SLOT_CAPACITY) return false;
+// #2572R2: name=稳定键 — 段基址由持久分配器(txt v2恢复)/会话注册表解析,
+// segOffset=name属主段内槽偏移; 持久化移交registry(savePersistedTxt v2字母序)。
+bool ParticleTextureManager::declareDynSlotDims(const std::string& name,
+                                                int segOffset, int count,
+                                                int w, int h) {
+    if (name.empty() || w <= 0 || h <= 0 || count <= 0 || segOffset < 0)
+        return false;
+    // 段基址解析: 会话注册表优先(=v1调用点m->texBase语义, segOffset基准),
+    // 未注册回退持久分配器(name→恢复段首条目)
+    int base = -1;
+    {
+        int t = ParticleRegistry::instance().typeByName(name);
+        if (t >= 0) {
+            const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(t);
+            if (m) base = m->texBase;
+        }
+    }
+    if (base < 0)
+        base = ParticleRegistry::instance().persistedSlotBase(name);
+    if (base < TEX_DYN_BASE || base + segOffset + count > TEX_SLOT_CAPACITY)
+        return false;   // 内置段name不可解析→拒绝(=v1域守卫等价)
+    base += segOffset;
+    // #2572R2(bug6): g_particleTextures null时s_slotDims[base]越界 —
+    // declareDynSlotDims仅经本单例成员路径调用(this非空); 防御性拒绝外部直调。
+    if (!g_particleTextures) return false;
     bool changed = false;
-    for (int i = 0; i < count; i++) {
-        if (s_slotDims[base + i].w != w || s_slotDims[base + i].h != h) {
-            s_slotDims[base + i] = {w, h};
-            changed = true;
+    {
+        std::lock_guard<std::mutex> dimsLk(s_slotDimsMtx);   // #2572R2(bug4)
+        for (int i = 0; i < count; i++) {
+            if (s_slotDims[base + i].w != w || s_slotDims[base + i].h != h) {
+                s_slotDims[base + i] = {w, h};
+                changed = true;
+            }
         }
     }
     if (!changed) return true;
-    // 持久化声明(.cache/dyn_slots.txt) — 下次启动initSlotDims读入,
-    // 布局直接含声明(cache命中, 无需运行时重建)。同base旧段替换。
-    {
-        std::string dir = texCacheDirOf();
-        if (!dir.empty()) {
-                std::string p = dir + "\\dyn_slots.txt";
-                std::vector<std::string> lines;
-                FILE* fr = fopen(p.c_str(), "r");
-                if (fr) {
-                    char line[128];
-                    while (fgets(line, sizeof(line), fr)) {
-                        // 注释行丢弃不保留 — 逐次声明追加头行会使文件无限增长
-                        if (line[0] == '#') continue;
-                        int b2, c2, w2, h2;
-                        if (sscanf(line, "%d %d %d %d", &b2, &c2, &w2, &h2) == 4 &&
-                            (b2 < base || b2 >= base + count))
-                            lines.push_back(line);   // 非本段保留
-                    }
-                    fclose(fr);
-                }
-                FILE* fw = fopen(p.c_str(), "w");
-                if (fw) {
-                    fprintf(fw, "# dyn slot dims v1 (base count w h)\n");
-                    for (auto& s : lines) fprintf(fw, "%s", s.c_str());
-                    fprintf(fw, "%d %d %d %d\n", base, count, w, h);
-                    fclose(fw);
-                }
-        }
-    }
+    // 持久化(v2全量重写=活跃段集, 字母序) — 下次启动loadPersisted恢复,
+    // 布局直接含声明(cache命中, 无需运行时重建)。同name旧段替换。
+    ParticleRegistry::instance().savePersistedTxt();
     if (layoutReady_) {
         // 布局已锁且尺寸变化 → 请求owner线程全量重建。
         // (rpc线程不得碰GL — computeLayout的glGen/Delete必须owner上下文;
         //  声明方set_texture_fbx按新尺寸直传会在窗口期"尺寸不匹配"失败,
         //  调用方(fish.lua on_update重试)下周期重建完成后自然成功)
         relayoutPending_ = true;
-        dbgPrint("[ptex] declareDynSlotDims(%d,%d,%dx%d): 布局重建已排队(owner)\n",
-                 base, count, w, h);
+        dbgPrint("[ptex] declareDynSlotDims(%s,%d,%dx%d@%d): 布局重建已排队(owner)\n",
+                 name.c_str(), count, w, h, base);
     }
     return true;
 }
@@ -1646,9 +1651,12 @@ void ParticleTextureManager::relayout() {
     initSlotDims();   // 与computeLayout同源: 重读持久化声明(idempotent)
     {
         ptex::Texture dummyTex[TEX_SLOT_CAPACITY];
-        for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
-            dummyTex[i].width = s_slotDims[i].w;
-            dummyTex[i].height = s_slotDims[i].h;
+        {
+            std::lock_guard<std::mutex> dimsLk(s_slotDimsMtx);   // #2572R2(bug4)
+            for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
+                dummyTex[i].width = s_slotDims[i].w;
+                dummyTex[i].height = s_slotDims[i].h;
+            }
         }
         ptex::TextureAtlas trial = ptex::TextureAtlas::build(
             dummyTex, TEX_SLOT_CAPACITY, 2, maxTexDim_);
@@ -1664,6 +1672,7 @@ void ParticleTextureManager::relayout() {
         }
         if (same) {
             std::lock_guard<std::mutex> lk(asyncMutex_);
+            std::lock_guard<std::mutex> dimsLk2(s_slotDimsMtx);   // #2572R2(bug4)
             // 布局无变化时队列纹理按当前s_slotDims过滤 —
             // 尺寸相符=合法(m2p已提交贴图, 清掉=无人重传, 只能等12s兜底恢复);
             // 仅中间态尺寸(声明翻转窗口期提交的压扁纹理)清掉,
@@ -1721,33 +1730,8 @@ void ParticleTextureManager::relayout() {
     // 重写后: 扩展注册时序稳定的常规启动, 本次txt=本次声明 → changed=false
     // → 零排队零重建 → cache直接命中(启动快, 零卡顿)。段扩展增删时仍
     // 一次重建(不可避免, 布局真实变化)。
-    {
-        std::string cacheDir2 = texCacheDirOf();
-        if (!cacheDir2.empty()) {
-                std::string p2 = cacheDir2 + "\\dyn_slots.txt";
-                FILE* fw2 = fopen(p2.c_str(), "w");
-                if (fw2) {
-                    fprintf(fw2, "# dyn slot dims v1 (base count w h)\n");
-                    int i = TEX_DYN_BASE;
-                    while (i < TEX_SLOT_CAPACITY) {
-                        if (s_slotDims[i].w > 0 && s_slotDims[i].h > 0) {
-                            int j = i;
-                            while (j < TEX_SLOT_CAPACITY &&
-                                   s_slotDims[j].w == s_slotDims[i].w &&
-                                   s_slotDims[j].h == s_slotDims[i].h)
-                                j++;
-                            fprintf(fw2, "%d %d %d %d\n", i, j - i,
-                                    s_slotDims[i].w, s_slotDims[i].h);
-                            i = j;
-                        } else {
-                            i++;
-                        }
-                    }
-                    fclose(fw2);
-                    dbgPrint("[ptex] relayout: dyn_slots.txt全量重写=仅本次活跃段\n");
-                }
-        }
-    }
+    // #2572R2: v2 name键落盘移交registry(段集=持久恢复∪本会话types_, 字母序)
+    ParticleRegistry::instance().savePersistedTxt();
     dbgPrint("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
 }
 
@@ -1789,7 +1773,7 @@ static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
 // v83: 鱼眼移到共用mesh侧向凸点(u=0.099, vb=0.486) — 老cache眼画在背缝上
 // v82: 分页atlas — 头加pageCount, entry加page字段;
 //      动态槽尺寸声明化(dyn_slots.txt) — 老cache强制重建
-static const uint32_t CACHE_VERSION = 108; // #2549R2: 纸片LCG改double语义复现LuaJIT舍入(噪声表逐字节=原lua); v107: 纸片10变体贴图C++化(报纸/纸巾/信纸/废纸×3/彩纸屑×4, 原lua生成器移植); v106: #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀); v104: #2510R5; v103: #2510R1; v102: #2439R13: 毛距2.4px; v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
+static const uint32_t CACHE_VERSION = 109; // #2572R2: bump直清老数据(dyn_slots迁移name键v2, 布局确定性源变更); v108: #2549R2: 纸片LCG改double语义复现LuaJIT舍入(噪声表逐字节=原lua); v107: 纸片10变体贴图C++化(报纸/纸巾/信纸/废纸×3/彩纸屑×4, 原lua生成器移植); v106: #2510R8: prm={0.36,0.34,0.60,1.3}; v105=R6(风主令金羽片成片+深琥珀); v104: #2510R5; v103: #2510R1; v102: #2439R13: 毛距2.4px; v101: R11绒毛带梳状纹理; v100: R11; v99: R2去暗梢; v98: 羽毛纹理重制; v97: 流光(#2416); v96: 白鹤翅(#10558)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
@@ -1875,7 +1859,14 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
 
     uint32_t magic = 0, version = 0;
     if (fread(&magic, 4, 1, fp) != 1 || magic != CACHE_MAGIC) { fclose(fp); return false; }
-    if (fread(&version, 4, 1, fp) != 1 || version != CACHE_VERSION) { fclose(fp); return false; }
+    if (fread(&version, 4, 1, fp) != 1 || version != CACHE_VERSION) {
+        fclose(fp);
+        // #2572R2: 老版本(≤108)数据直接清除, 不必兼容(重建=按需重生成)
+        if (std::remove(path) == 0)
+            dbgPrint("[ptex] Atlas cache老版本(v%u)已清除(R2直清): %s\n",
+                     version, path);
+        return false;
+    }
 
     int w = 0, h = 0, pageCount = 0, entryCount = 0;
     if (fread(&w, 4, 1, fp) != 1 || fread(&h, 4, 1, fp) != 1 ||

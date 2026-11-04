@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <array>
+#include <map>      // #2572R2: pending_（v4动态段name键）
 #include <string>
 #include <vector>
 
@@ -258,8 +259,13 @@ public:
     }
 
     // === Mesh Cache (预生成, 避免每次运行时生成82728顶点) ===
+    // #2572R2: v4格式条目按name键存储 — 内置段=编译期固定slug(枚举名小写),
+    // 动态段=注册原名。老格式(v≤390=id键)拒收直删文件, 不必兼容。
     bool saveCache(const char* path);
     bool loadCache(const char* path);
+    // #2572R2: 动态条目在属主注册/提交时按键取回 — loadCache按name存pending,
+    // registerType成功后调用(纯CPU数据回写; 调用方负责setMeshData重传)。true=命中
+    bool applyPendingMesh(const std::string& name, int type);
 
     // 恢复指定type的内置程序mesh — 撤销 set_mesh 的整type替换
     // (restore_mesh rpc op 后端; 关闭扩展时还原内置粒子特效观感)。
@@ -268,6 +274,9 @@ public:
 
 private:
     std::vector<ParticleMesh> meshes;
+    // #2572R2: v4动态段条目 — 启动期无法解析name→id, 按name存pending,
+    // 属主注册/提交时applyPendingMesh按键取回
+    std::map<std::string, ParticleMesh> pending_;
     bool initFromScratch();
 };
 

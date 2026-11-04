@@ -25,6 +25,7 @@
 #include <vector>
 #include "i18n.h"
 #include "log.h"
+#include "cache_paths.h"     // #2572R2: fccCacheDir — dyn_slots.txt v2持久分配器
 #include "particle_textures.h"
 #include "particle_mesh.h"
 #include "m2p_cache.h"      // #8774: model_to_particle磁盘缓存
@@ -91,6 +92,13 @@ int ParticleRegistry::typeByName(const std::string& name) const {
     for (const auto& [t, m] : types_)
         if (m.name == name) return t;
     return -1;
+}
+
+// #2572R2: id→注册原名(mesh库v4动态段落盘name键) — 仅动态类型; 无=空串
+std::string ParticleRegistry::typeName(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? std::string() : it->second.name;
 }
 
 int ParticleRegistry::behaviorOf(int type) const {
@@ -161,6 +169,21 @@ int ParticleRegistry::allocSlotSegment(int count) {
     return -1;
 }
 
+// #2572R2: 持久分配器命中(调用方持锁): name→段首base。同名多行=同type内多个
+// dims分组(savePersistedTxt逐dim组落行, 字母序分组连续); 注册容量=行count合计
+// 匹配才采纳(容量变化=回退动态分配, 声明链重写自愈)。
+int ParticleRegistry::persistedBaseLocked(const std::string& name, int count) {
+    auto range = persisted_.equal_range(name);
+    if (range.first == range.second) return -1;
+    int total = 0, best = TEX_SLOT_CAPACITY;
+    for (auto it = range.first; it != range.second; ++it) {
+        total += it->second.count;
+        if (it->second.base < best) best = it->second.base;
+    }
+    if (total != count) return -1;
+    return best;
+}
+
 void ParticleRegistry::releaseSlotSegment(int base, int count) {
     if (base < TEX_DYN_BASE || base + count > TEX_SLOT_CAPACITY) return;
     for (int i = 0; i < count; i++) slotUsed_[base + i] = false;
@@ -215,10 +238,13 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
                 em.defaults = def;
                 em.defaults.params.textureIndex = em.texBase;
             }
+            tryApplyPendingMesh(name, et);   // #2572R2 按键取回cache条目
             return et;
         }
         releaseSlotSegment(em.texBase, em.varCapacity);
-        int nb = allocSlotSegment(variants);
+        int nb = persistedBaseLocked(name, variants);   // #2572R2 持久分配器优先
+        if (nb < 0) nb = allocSlotSegment(variants);
+        else for (int i = 0; i < variants; i++) slotUsed_[nb + i] = true;
         if (nb < 0) {
             err = "atlas dynamic slot segment exhausted (re-register)";
             return -1;
@@ -230,6 +256,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
         variants_[et].assign(variants, VariantMeta{});
         params_[et].assign(variants, VariantParams{});
         version_.fetch_add(1, std::memory_order_relaxed);
+        tryApplyPendingMesh(name, et);   // #2572R2 按键取回cache条目
         return et;
     }
     // 分配类型id: ≥ParticleType::Count 的最小空闲
@@ -239,7 +266,9 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
         if (type >= kMaxParticleTypes - 1) { err = "type capacity full (" + std::to_string(kMaxParticleTypes) + ")"; return -1; }
     }
     if (type >= kMaxParticleTypes) { err = "type capacity full"; return -1; }
-    int base = allocSlotSegment(variants);
+    int base = persistedBaseLocked(name, variants);   // #2572R2 持久分配器优先
+    if (base < 0) base = allocSlotSegment(variants);
+    else for (int i = 0; i < variants; i++) slotUsed_[base + i] = true;
     if (base < 0) { err = "atlas dynamic slot segment exhausted"; return -1; }
     TypeMeta& m = types_[type];
     m.name = name;
@@ -258,7 +287,188 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
         i18n.setTranslation("zh_CN", name, name);
         i18n.setTranslation("en_US", name, name);
     } catch (...) {}
+    tryApplyPendingMesh(name, type);   // #2572R2 按键取回cache条目
     return type;
+}
+
+// #2572R2: 注册成功 → mesh cache动态条目按name键取回(启动期loadCache存的
+// pending); 命中后重传双系统mesh SSBO(owner路由, 与set_mesh同源模式)。
+void ParticleRegistry::tryApplyPendingMesh(const std::string& name, int type) {
+    if (!g_particleMeshes) return;
+    if (!g_particleMeshes->applyPendingMesh(name, type)) return;
+    particleRunOnOwner([] {   // particle_ui.h声明(头文件可见); =rpcOnOwnerAsync实体
+        if (g_particleSystem)
+            g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
+                                          g_particleMeshes->getMeshCount());
+        if (g_particleSystemFS)
+            g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
+                                            g_particleMeshes->getMeshCount());
+    });
+}
+
+void ParticleRegistry::replayPendingMeshes() {
+    // 持锁遍历(tryApplyPendingMesh设计为锁内调用, 无内部锁);
+    // 命中即applyPendingMesh取数+owner路由重传(路由未激活时当前线程直跑)。
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (auto& [t, m] : types_)
+        tryApplyPendingMesh(m.name, t);
+}
+
+// #2572R2: 纹理管理器就绪后重放窗口期暂存的tex_slot_dims —
+// 锁内收集(name, dims), 锁外declare(declareDynSlotDims内部拿
+// typeByName瞬时锁, 与mtx_不可重入)。
+void ParticleRegistry::replayPendingSlotDims() {
+    if (!particles::g_particleTextures) return;
+    std::vector<std::pair<std::string, std::vector<std::array<int, 3>>>> todo;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (auto& [t, m] : types_) {
+            if (m.pendingSlotDims.empty()) continue;
+            todo.emplace_back(m.name, m.pendingSlotDims);
+            m.pendingSlotDims.clear();
+        }
+    }
+    int declared = 0;
+    for (auto& [nm, dims] : todo)
+        for (auto& [seg, w, h] : dims)
+            if (particles::g_particleTextures->declareDynSlotDims(nm, seg, 1, w, h))
+                declared++;
+    if (declared > 0)
+        dbgPrint("[registry] 窗口期dims重放: %d 槽(纹理管理器就绪后)\n", declared);
+}
+
+void ParticleRegistry::storePendingSlotDims(
+    int type, std::vector<std::array<int, 3>> dims) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it != types_.end())
+        it->second.pendingSlotDims = std::move(dims);
+}
+
+// ============================================================================
+// #2572R2: 启动期持久分配器 — dyn_slots.txt v2 (name键)
+// ============================================================================
+// v1(老格式, 行首列=数字id键)数据直接清除(删除文件, 不必兼容) — 本跑段集由
+// 注册事件链(declareDynSlotDims→savePersistedTxt)重建落盘。
+// v2行格式: <name> <base> <count> <w> <h> (name=注册原名UTF-8无空格;
+// base=持久分配的槽段基址=加载直恢复; count/w/h>0)。
+// 落盘端(savePersistedTxt)按name字母序规范化行序 → 加载行序=name序=确定性,
+// 跨会话稳定(改名数据跟随=R2核心)。
+int ParticleRegistry::loadPersisted() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    persisted_.clear();
+    std::string dir = fccCacheDir();
+    if (dir.empty()) return 0;
+    std::string p = dir + "/dyn_slots.txt";
+    FILE* fp = fopen(p.c_str(), "r");
+    if (!fp) return 0;
+    bool legacy = false;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+        char nm[160] = {0};
+        int b = 0, c = 0, w = 0, h = 0;
+        // v1(id键)判定=首token**全串**纯数字 — 仅查首字符会把数字开头name
+        // ("3D模型查看器")的v2行整档误判v1直清(dims基线全丢根因);
+        // 真v1行(首列纯数字id)无论列数一律命中。
+        if (sscanf(line, "%159s", nm) != 1) continue;
+        if (nm[0] && strspn(nm, "0123456789") == strlen(nm)) {
+            legacy = true; break;
+        }
+        // #2572R2: %*s不计数 — 4个%d赋值=返回4 (曾误写!=5致v2行全部跳过)
+        if (sscanf(line, "%*s %d %d %d %d", &b, &c, &w, &h) != 4) continue;
+        if (b < TEX_DYN_BASE || c <= 0 || b + c > TEX_SLOT_CAPACITY ||
+            w <= 0 || h <= 0)
+            continue;
+        PersistedSeg s;
+        s.base = b; s.count = c; s.w = w; s.h = h;
+        persisted_.emplace(nm, s);   // multimap — 同名多段=多条目
+        // 预占持久段 — 运行期动态分配跳过持久槽段(防撞段); registerType命中复用
+        for (int i = 0; i < c && b + i < TEX_SLOT_CAPACITY; i++)
+            slotUsed_[b + i] = true;
+    }
+    fclose(fp);
+    if (legacy) {
+        // R2: 老数据(id键)直接清除, 不必兼容
+        if (std::remove(p.c_str()) == 0)
+            dbgPrint("[registry] dyn_slots.txt v1(id键)已清除(R2直清)\n");
+        return 0;
+    }
+    if (!persisted_.empty())
+        dbgPrint("[registry] dyn_slots.txt v2: %zu 持久段已恢复(name键)\n",
+                 persisted_.size());
+    return (int)persisted_.size();
+}
+
+int ParticleRegistry::persistedSlotBase(const std::string& name) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = persisted_.find(name);
+    return it == persisted_.end() ? -1 : it->second.base;
+}
+
+std::vector<ParticleRegistry::PersistedSegView>
+ParticleRegistry::persistedSegs() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::vector<PersistedSegView> out;
+    for (auto& [nm, s] : persisted_)
+        out.push_back({ s.base, s.count, s.w, s.h });
+    return out;
+}
+
+// v2全量重写 — 段集 = 持久恢复段 ∪ 本会话动态段(types_); 每段须有name归属
+// (types_/persisted_), 无归属(纯预排槽)不落盘 — 布局回编译期默认值。
+// 行按name字节序排序(确定性规范化, R2)；同name多段按槽序保留。
+void ParticleRegistry::savePersistedTxt() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::string dir = fccCacheDir();
+    if (dir.empty()) return;
+    std::string p = dir + "/dyn_slots.txt";
+    // slot→属主name (persisted恢复段打底, 本会话types_覆盖=最新声明)
+    std::vector<std::string> owner(TEX_SLOT_CAPACITY);   // 空=无归属
+    for (auto& [nm, s] : persisted_)
+        for (int k = 0; k < s.count && s.base + k < TEX_SLOT_CAPACITY; k++)
+            owner[s.base + k] = nm;
+    if (g_particleTextures) {
+        for (auto& [tid, m] : types_) {
+            if (m.texBase < TEX_DYN_BASE || m.varCapacity <= 0) continue;
+            for (int k = 0; k < m.varCapacity && m.texBase + k < TEX_SLOT_CAPACITY; k++)
+                owner[m.texBase + k] = m.name;
+        }
+    }
+    struct Row { std::string name; int base, count, w, h; };
+    std::vector<Row> rows;
+    int i = TEX_DYN_BASE;
+    while (i < TEX_SLOT_CAPACITY) {
+        if (owner[i].empty()) { i++; continue; }
+        int w = 0, h = 0;
+        if (g_particleTextures) g_particleTextures->getSlotDim(i, w, h);
+        if (w <= 0 || h <= 0) { i++; continue; }
+        int j = i + 1;
+        while (j < TEX_SLOT_CAPACITY && owner[j] == owner[i]) {
+            int w2 = 0, h2 = 0;
+            g_particleTextures->getSlotDim(j, w2, h2);
+            if (w2 != w || h2 != h) break;
+            j++;
+        }
+        rows.push_back({owner[i], i, j - i, w, h});
+        i = j;
+    }
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const Row& a, const Row& b) { return a.name < b.name; });
+    FILE* fw = fopen(p.c_str(), "w");
+    if (!fw) return;
+    fprintf(fw, "# dyn slot dims v2 (name base count w h)\n");
+    for (auto& r : rows)
+        fprintf(fw, "%s %d %d %d %d\n", r.name.c_str(), r.base, r.count, r.w, r.h);
+    fclose(fw);
+    // #2572R2: persisted_重放为落盘行集镜像 — 运行期declare的段即时回流
+    // 内存持久表(relayout→initSlotDims的恢复源)。否则initSlotDims洗回启动
+    // 快照→declare永changed→fishtank watchdog每轮36 items全量落盘+relayout
+    // 试算=IO风暴+渲染线程饿死(Not Responding根因)。
+    persisted_.clear();
+    for (auto& r : rows)
+        persisted_.emplace(r.name, PersistedSeg{r.base, r.count, r.w, r.h});
+    dbgPrint("[registry] dyn_slots.txt v2已重写: %zu 段(字母序)\n", rows.size());
 }
 
 bool ParticleRegistry::unregisterType(int type) {
@@ -1205,6 +1415,32 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 最终值原子落地, 稳态启动零changed零排队)。
         bool hasSlotDims = args.contains("tex_slot_dims") &&
                            args["tex_slot_dims"].is_array();
+        // #2572R2: g_particleTextures未就绪(register_type早于ParticleUI::init
+        // 懒加载)时dims声明不丢弃 — 暂存TypeMeta.pendingSlotDims,
+        // replayPendingSlotDims()在纹理管理器就绪后重放(否则法线槽dims
+        // 永不落地, 缩略图进程每跑一次就把落盘镜像打回无法线段)。
+        bool texturesReady = g_particleTextures != nullptr;
+        if (m && hasSlotDims) {
+            // 逐槽收集(段级默认w/h+逐槽表合成: 表覆盖槽用表值, 未覆盖用段默认)
+            const auto& dimsA = args["tex_slot_dims"];
+            int nA = std::min<int>((int)dimsA.size(), m->varCapacity);
+            std::vector<std::array<int, 3>> pd;
+            pd.reserve(m->varCapacity);
+            for (int i = 0; i < m->varCapacity; i++) {
+                int dw = texSlotW, dh = texSlotH;   // 缺省=段级默认
+                if (i < nA) {
+                    const auto& d = dimsA[i];
+                    if (d.is_array() && d.size() >= 2 &&
+                        d[0].get<int>() > 0 && d[1].get<int>() > 0) {
+                        dw = d[0].get<int>();
+                        dh = d[1].get<int>();
+                    }
+                }
+                if (dw > 0 && dh > 0)
+                    pd.push_back({i, dw, dh});
+            }
+            reg.storePendingSlotDims(type, std::move(pd));
+        }
         if (m && g_particleTextures && texSlotW > 0 && texSlotH > 0) {
             bool dec = true;
             if (hasSlotDims) {
@@ -1220,12 +1456,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                     }
                     if (!covered)
                         dec = g_particleTextures->declareDynSlotDims(
-                                  m->texBase + i, 1, texSlotW, texSlotH)
+                                  name, i, 1, texSlotW, texSlotH)
                               && dec;
                 }
             } else {
                 dec = g_particleTextures->declareDynSlotDims(
-                    m->texBase, m->varCapacity, texSlotW, texSlotH);
+                    name, 0, m->varCapacity, texSlotW, texSlotH);
             }
             out["tex_slot"] = dec ? json{{"w", texSlotW}, {"h", texSlotH}}
                                   : json{"error", "declare failed (range)"};
@@ -1235,7 +1471,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // 缺省槽仍用tex_slot_w/h。tex_slot_dims=[[w,h]×variant] 下标=变体号。
         // (declareDynSlotDims持锁写s_slotDims+持久化dyn_slots.txt, 行序
         //  晚于统一段声明行 → initSlotDims顺序应用时逐槽行获胜 ✓)
-        if (m && g_particleTextures && args.contains("tex_slot_dims") &&
+        if (m && texturesReady && args.contains("tex_slot_dims") &&
             args["tex_slot_dims"].is_array()) {
             const auto& dims = args["tex_slot_dims"];
             int n = std::min<int>((int)dims.size(), m->varCapacity);
@@ -1245,8 +1481,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 if (!d.is_array() || d.size() < 2) continue;
                 int dw = d[0].get<int>(), dh = d[1].get<int>();
                 if (dw <= 0 || dh <= 0) continue;
-                if (g_particleTextures->declareDynSlotDims(m->texBase + i, 1,
-                                                           dw, dh))
+                if (g_particleTextures->declareDynSlotDims(name, i, 1, dw, dh))
                     declared++;
             }
             out["tex_slot_dims"] = declared;
@@ -1356,8 +1591,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (!d.is_array() || d.size() < 2) continue;
             int dw = d[0].get<int>(), dh = d[1].get<int>();
             if (dw <= 0 || dh <= 0) continue;
-            if (g_particleTextures->declareDynSlotDims(m->texBase + i, 1,
-                                                       dw, dh))
+            if (g_particleTextures->declareDynSlotDims(m->name, i, 1, dw, dh))
                 declared++;
         }
         out["ok"] = true;
@@ -1869,7 +2103,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             int sw = 0, sh = 0;
             g_particleTextures->getSlotDim(slot, sw, sh);
             if (sw > 0 && sh > 0 && (tex->w != sw || tex->h != sh)) {
-                g_particleTextures->declareDynSlotDims(slot, 1, tex->w, tex->h);
+                // #2572R2: name键声明(动态类型; 内置段name不可解析=域守卫拒绝等价)
+                g_particleTextures->declareDynSlotDims(reg.typeName(type),
+                                                       variant, 1, tex->w, tex->h);
                 if (g_particleTextures->isRelayoutPending()) {
                     out["ok"] = false;
                     out["error"] =
@@ -2712,7 +2948,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 int sw = 0, sh = 0;
                 g_particleTextures->getSlotDim(slot, sw, sh);
                 if (sw > 0 && sh > 0 && (td.w != sw || td.h != sh)) {
-                    g_particleTextures->declareDynSlotDims(slot, 1, td.w, td.h);
+                    // #2572R2: name键声明(动态类型) — segOffset=段内变体号
+                    g_particleTextures->declareDynSlotDims(reg.typeName(type),
+                                                           s.variant, 1,
+                                                           td.w, td.h);
                     if (g_particleTextures->isRelayoutPending()) {
                         relayoutPending = true;
                         o3["ok"] = false;

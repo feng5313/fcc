@@ -205,12 +205,14 @@ public:
     }
 
     // === 动态域槽尺寸声明(槽尺寸禁硬编码) ===
-    // register_type(tex_slot_w/h)数据驱动: 声明动态槽段[base,base+count)尺寸。
-    // 布局前(早于首个atlas消费者)=直接生效; 布局后尺寸变化=relayout全量重建
-    // (丢CPU镜像/GPU 2D_ARRAY, 标志清零 — 消费端ensureLayout/生成/上传自动重跑)。
-    // 持久化 .cache/dyn_slots.json → 下次启动initSlotDims读入(布局即含声明, cache命中)。
-    // 返回: true=生效(含relayout) false=参数越界
-    bool declareDynSlotDims(int base, int count, int w, int h);
+    // register_type(tex_slot_w/h)数据驱动: 声明[name属主槽段起 segOffset 起
+    // count 个槽]尺寸。#2572R2: name=稳定键(持久化dyn_slots.txt v2按name键控);
+    // 段基址由registry持久分配器/会话注册表解析(内置段无name→拒绝=v1域守卫等价)。
+    // 布局前=直接生效; 布局后变化=relayout全量重建。v1(id键)老数据启动期直清,
+    // 本跑由声明链重建落盘(字母序规范化)。
+    // 返回: true=生效(含relayout) false=参数越界/段不可解析
+    bool declareDynSlotDims(const std::string& name, int segOffset, int count,
+                            int w, int h);
     // relayout是否排队中(register_type/set_texture_fbx 重试判定用)
     bool isRelayoutPending() const { return relayoutPending_; }
 

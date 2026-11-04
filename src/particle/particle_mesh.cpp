@@ -13,6 +13,7 @@
 #include "../fbx_model.h"   // fbx来源变体构建
 #include <cmath>
 #include <cstring>
+#include <cstdio>   // #2572R2: _remove — 老格式cache文件直清
 #include <algorithm>
 #include <functional>
 #include <tuple>
@@ -1690,96 +1691,170 @@ static ParticleMesh generateFishBaseMesh() {
 
 
 // ============================================================================
-// Mesh Cache �?序列�?反序列化�?有mesh的顶�?索引数据
-// 格式: [magic(4)] [version(4)] [meshCount(4)] [hashPlaceholder(8)]
-//       per mesh: [vertCount(4)] [idxCount(4)] [texIdx(4)]
-//                 [vertices data] [indices data]
-// v3: 移除 ini 哈希校验 (参数已硬编码)
+// Mesh Cache — 序列化/反序列化所有mesh的顶点/索引数据
+// v4(#2572R2): 每条目[nameLen(4)][name utf8][vertCount(4)][idxCount(4)]
+//       [texIdx(4)][vertices data][indices data][nvo(4)][offsets data]
+//       (name键=稳定标识: 内置段=编译期slug表, 动态段=注册原名;
+//        v3及更早=条目顺序即type id数字键 — 动态id每会话按注册顺序重分配,
+//        跨会话绑错属主(实测:warmup落盘扩展cube mesh运行期绑到查看器=立方体);
+//        老格式拒收直删文件, 不必兼容)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 389; // #2527b: 雪雹变体分密度 flake2tris占位/雹7×12(168t)/陨石10×16(320t); 388=#2527a均减10×16; 387=#2510R16金羽片; 385=R14; 381=R10白绒云; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358:R16; 354:v3; 348:R7; 343:R3; 341:R1
+static const uint32_t MESH_CACHE_VERSION = 391; // #2572R2: v4 name键格式(拒收直删v≤390 id键老数据); 390:#2572R1持久化收窄内置段; 389:#2527b: 雪雹变体分密度 flake2tris占位/雹7×12(168t)/陨石10×16(320t); 388=#2527a均减10×16; 387=#2510R16金羽片; 385=R14; 381=R10白绒云; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358=R16; 354:v3; 348:R7; 343:R3; 341:R1
+
+// #2572R2: 内置段稳定键表(编译期固定ASCII slug=枚举名小写, 禁i18n本地化名);
+// name→槽位映射只依赖此表, 与注册时序无关。
+static const char* kBuiltinMeshSlug[(int)ParticleType::Count] = {
+    "leaf", "petal", "dandelion", "paper", "spark", "bird", "fish", "rain",
+    "snowhail", "lightning", "fire", "cloudmist", "smoke", "firework",
+    "splash", "ripple", "insect", "bubble"
+};
+static int builtinSlotFromSlug(const char* name) {
+    for (int i = 0; i < (int)ParticleType::Count; i++)
+        if (strcmp(kBuiltinMeshSlug[i], name) == 0) return i;
+    return -1;
+}
+
+// 写一个mesh条目(name + 数据块); false=IO失败
+static bool writeCacheEntry(FILE* fp, const char* name, const ParticleMesh& m) {
+    uint32_t nl = (uint32_t)strlen(name);
+    if (nl == 0 || nl > 255) return false;
+    fwrite(&nl, 4, 1, fp);
+    fwrite(name, 1, nl, fp);
+    int vc = (int)m.vertices.size();
+    int ic = (int)m.indices.size();
+    fwrite(&vc, 4, 1, fp);
+    fwrite(&ic, 4, 1, fp);
+    fwrite(&m.textureIndex, 4, 1, fp);
+    if (vc > 0) fwrite(m.vertices.data(), sizeof(MeshVertex), vc, fp);
+    if (ic > 0) fwrite(m.indices.data(), sizeof(uint32_t), ic, fp);
+    // variantOffsets入cache — 不存则加载后空→均匀步长错位(见上)
+    int nvo = (int)m.variantOffsets.size();
+    fwrite(&nvo, 4, 1, fp);
+    if (nvo > 0) fwrite(m.variantOffsets.data(), 4, (size_t)nvo, fp);
+    return !ferror(fp);
+}
+
+// 读一个mesh条目数据块(name已被调用方消费) → dst; false=损坏/IO失败
+static bool readCacheEntryData(FILE* fp, ParticleMesh& dst) {
+    int vc = 0, ic = 0, tx = 0;
+    if (fread(&vc, 4, 1, fp) != 1 || fread(&ic, 4, 1, fp) != 1 ||
+        fread(&tx, 4, 1, fp) != 1) return false;
+    // 上限校验防损坏文件巨分配 + 缓冲有效性防御(同atlas cache null写防御)
+    if (vc < 0 || vc > (4 << 20) || ic < 0 || ic > (16 << 20)) return false;
+    dst.textureIndex = tx;
+    if (vc > 0) {
+        dst.vertices.resize(vc);
+        if (!dst.vertices.data() ||
+            fread(dst.vertices.data(), sizeof(MeshVertex), vc, fp) != (size_t)vc)
+            return false;
+    }
+    if (ic > 0) {
+        dst.indices.resize(ic);
+        if (!dst.indices.data() ||
+            fread(dst.indices.data(), sizeof(uint32_t), ic, fp) != (size_t)ic)
+            return false;
+    }
+    // 读回variantOffsets (非均匀变体mesh缺它=均匀步长错位)
+    int nvo = 0;
+    if (fread(&nvo, 4, 1, fp) != 1 || nvo < 0 || nvo > 64) return false;
+    if (nvo > 0) {
+        dst.variantOffsets.resize(nvo);
+        if (!dst.variantOffsets.data() ||
+            fread(dst.variantOffsets.data(), 4, (size_t)nvo, fp) != (size_t)nvo)
+            return false;
+    }
+    return true;
+}
+
 bool ParticleMeshLibrary::saveCache(const char* path) {
+    // #2572R2: v4 name键 — 内置段按slug表落盘; 动态段name从注册表回查
+    // (注册名稳定=跨会话同键), name不可解析的条目跳过(属主运行期自持)
+    if ((int)meshes.size() < (int)ParticleType::Count) return false;
+    std::vector<std::pair<const char*, const ParticleMesh*>> items;
+    auto& reg = ParticleRegistry::instance();
+    for (size_t i = 0; i < meshes.size(); i++) {
+        const ParticleMesh& m = meshes[i];
+        if (m.vertices.empty() && m.indices.empty()) continue;   // 空槽不落盘
+        const char* name = nullptr;
+        if ((int)i < (int)ParticleType::Count)
+            name = kBuiltinMeshSlug[i];
+        else if (const TypeMeta* tm = reg.getTypeMeta((int)i))
+            name = tm->name.c_str();
+        if (!name || !*name) continue;
+        items.emplace_back(name, &m);
+    }
     FILE* fp = fopen(path, "wb");
     if (!fp) return false;
     fwrite(&MESH_CACHE_MAGIC, 4, 1, fp);
     fwrite(&MESH_CACHE_VERSION, 4, 1, fp);
-    int mc = (int)meshes.size();
+    int mc = (int)items.size();
     fwrite(&mc, 4, 1, fp);
-    // 内�?哈希占位 (v3: 不再使用 ini 哈希, 保留8字节以保持格式兼�?
-    uint64_t placeholderHash = 0;
-    fwrite(&placeholderHash, 8, 1, fp);
-    for (auto& m : meshes) {
-        int vc = (int)m.vertices.size();
-        int ic = (int)m.indices.size();
-        fwrite(&vc, 4, 1, fp);
-        fwrite(&ic, 4, 1, fp);
-        fwrite(&m.textureIndex, 4, 1, fp);
-        if (vc > 0) fwrite(m.vertices.data(), sizeof(MeshVertex), vc, fp);
-        if (ic > 0) fwrite(m.indices.data(), sizeof(uint32_t), ic, fp);
-        // variantOffsets入cache — 不存则加载后空→均匀步长错位(见上)
-        int nvo = (int)m.variantOffsets.size();
-        fwrite(&nvo, 4, 1, fp);
-        if (nvo > 0) fwrite(m.variantOffsets.data(), 4, (size_t)nvo, fp);
-    }
+    for (auto& [name, m] : items)
+        if (!writeCacheEntry(fp, name, *m)) { fclose(fp); return false; }
     fclose(fp);
-    dbgPrint("[pmesh] Mesh cache已保�? %s (%d meshes)\n", path, mc);
+    dbgPrint("[pmesh] Mesh cache已保存: %s (%d meshes)\n", path, mc);
     return true;
 }
 
 bool ParticleMeshLibrary::loadCache(const char* path) {
     FILE* fp = fopen(path, "rb");
     if (!fp) return false;
-    uint32_t magic=0, version=0;
-    if (fread(&magic,4,1,fp)!=1 || magic!=MESH_CACHE_MAGIC) { fclose(fp); return false; }
-    if (fread(&version,4,1,fp)!=1 || version!=MESH_CACHE_VERSION) { fclose(fp); return false; }
-    int mc=0;
-    if (fread(&mc,4,1,fp)!=1) { fclose(fp); return false; }
-    // mesh数=写入时的库容量(允许1..kMaxParticleTypes; 动态类型mesh在17+)。
-    // 加载后统一扩至当前容量。
-    if (mc < 1 || mc > kMaxParticleTypes) { fclose(fp); return false; }
-    // v3: 内�?哈希占位 (不再校验 ini 哈希)
-    uint64_t placeholderHash=0;
-    if (fread(&placeholderHash,8,1,fp)!=1) { fclose(fp); return false; }
-    meshes.resize(mc);
+    uint32_t magic = 0, version = 0;
+    if (fread(&magic, 4, 1, fp) != 1 || magic != MESH_CACHE_MAGIC) { fclose(fp); return false; }
+    if (fread(&version, 4, 1, fp) != 1 || version != MESH_CACHE_VERSION) {
+        fclose(fp);
+        // #2572R2: 老格式(v≤390=id键)直接清除, 不必兼容(重建=initFromScratch)
+        if (std::remove(path) == 0)
+            dbgPrint("[pmesh] Mesh cache老格式(v%u,id键)已清除(R2直清): %s\n",
+                     version, path);
+        return false;
+    }
+    int mc = 0;
+    if (fread(&mc, 4, 1, fp) != 1 || mc < 0 || mc > 4096) { fclose(fp); return false; }
+    meshes.resize(kMaxParticleTypes);
+    pending_.clear();
     for (int i = 0; i < mc; i++) {
-        int vc=0, ic=0, tx=0;
-        if (fread(&vc,4,1,fp)!=1 || fread(&ic,4,1,fp)!=1 || fread(&tx,4,1,fp)!=1) { fclose(fp); return false; }
-        meshes[i].textureIndex = tx;
-        if (vc > 0) {
-            // 上限校验防损坏文件巨分配 + 缓冲有效性防御(同atlas cache null写防御)
-            if (vc > (4 << 20)) { fclose(fp); return false; }
-            meshes[i].vertices.resize(vc);
-            if (!meshes[i].vertices.data() ||
-                fread(meshes[i].vertices.data(), sizeof(MeshVertex), vc, fp) != (size_t)vc) { fclose(fp); return false; }
+        uint32_t nl = 0;
+        char name[256] = {0};
+        if (fread(&nl, 4, 1, fp) != 1 || nl == 0 || nl > 255) { fclose(fp); return false; }
+        if (fread(name, 1, nl, fp) != nl) { fclose(fp); return false; }
+        name[nl] = 0;
+        // 内置段name→编译期slug表直接回填; 动态段→pending(属主注册/提交按键取回)
+        int slot = builtinSlotFromSlug(name);
+        ParticleMesh* dst = nullptr;
+        if (slot >= 0) {
+            dst = &meshes[(size_t)slot];
+        } else {
+            if (pending_.size() < kMaxParticleTypes)
+                dst = &pending_[name];   // map扩容无引用失效(逐条填充, 数据即本条目)
         }
-        if (ic > 0) {
-            if (ic > (16 << 20)) { fclose(fp); return false; }
-            meshes[i].indices.resize(ic);
-            if (!meshes[i].indices.data() ||
-                fread(meshes[i].indices.data(), sizeof(uint32_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
-        }
-        // 读回variantOffsets (非均匀变体mesh缺它=均匀步长错位)
-        int nvo = 0;
-        if (fread(&nvo, 4, 1, fp) != 1 || nvo < 0 || nvo > 64) { fclose(fp); return false; }
-        if (nvo > 0) {
-            meshes[i].variantOffsets.resize(nvo);
-            if (!meshes[i].variantOffsets.data() ||
-                fread(meshes[i].variantOffsets.data(), 4, (size_t)nvo, fp) != (size_t)nvo) { fclose(fp); return false; }
-        }
+        if (!dst) { fclose(fp); return false; }   // 不可解析name(老数据残留)=拒收
+        if (!readCacheEntryData(fp, *dst)) { fclose(fp); return false; }
     }
     fclose(fp);
-    // cache条数不足当前容量时扩容(动态类型mesh槽位可用)
-    if ((int)meshes.size() < kMaxParticleTypes)
-        meshes.resize(kMaxParticleTypes);
     // 计算insectVertsPerVariant
     g_insectVertsPerVariant = 0;
     if (meshes[16].vertices.size() > 0) {
         g_insectVertsPerVariant = (int)meshes[16].vertices.size() / 10;
     }
-    dbgPrint("[pmesh] Mesh cache已加�? %s (%d meshes, insect verts/variant=%d)\n", path, mc, g_insectVertsPerVariant);
+    dbgPrint("[pmesh] Mesh cache已加载: %s (%d meshes, pending=%zu, insect verts/variant=%d)\n",
+             path, mc, pending_.size(), g_insectVertsPerVariant);
+    return true;
+}
+
+// #2572R2: 动态条目按键取回 — registerType成功(且在本库owner路由上下文)后调用;
+// 命中时数据写入meshes[type](调用方负责setMeshData重传)。true=命中
+bool ParticleMeshLibrary::applyPendingMesh(const std::string& name, int type) {
+    if (type < 0 || type >= (int)meshes.size()) return false;
+    auto it = pending_.find(name);
+    if (it == pending_.end()) return false;
+    meshes[(size_t)type] = std::move(it->second);
+    pending_.erase(it);
+    dbgPrint("[pmesh] pending mesh按键取回: %s → type %d\n", name.c_str(), type);
     return true;
 }
 

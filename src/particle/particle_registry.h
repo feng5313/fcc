@@ -17,6 +17,7 @@
 //   - 注册/参数写入: mutex 保护(任意线程);
 //   - GL 应用(flush/上传): 仅粒子 owner 线程(main_dx11 pwPostJob 路由)。
 // ============================================================================
+#include <array>   // #2572R2: TypeMeta.pendingSlotDims
 #include <atomic>
 #include <cstdint>
 #include <limits>
@@ -132,6 +133,10 @@ struct TypeMeta {
     // 自动分流, 零材质切换同步 (#2077: 排序键相等的静态布局粒子间
     // bitonic乱序遮挡错乱的通用修复, 先例=纸片Pass 1a01)
     int meshDepthMode = 0;
+    // #2572R2: register_type时g_particleTextures未就绪(ParticleUI::init
+    // 懒加载窗口)被暂存的tex_slot_dims声明 — [segOffset, w, h]逐槽;
+    // replayPendingSlotDims()在纹理管理器就绪后重放并清空。
+    std::vector<std::array<int, 3>> pendingSlotDims;
     // 隐藏标志(#2108): true=不出现在特效编辑面板类型按钮区(扩展内部
     // 使用的粒子类型, 如方块对抗的槽位/特效辅助类型); 类型本身完全
     // 功能可用(emit/持久化/按名复活/info rpc不受影响), 仅面板按钮过滤。
@@ -157,6 +162,24 @@ public:
     // 按名字查动态类型id — sidecar槽位按名持久化/
     // 解析(selectedTypeName), 与会话注册序解耦; 未找到返回-1
     int typeByName(const std::string& name) const;
+    // #2572R2: 动态类型注册原名(id→name, mesh库v4落盘name键用); 无=空串
+    std::string typeName(int type) const;
+
+    // #2572R2: 启动期持久分配器 — dyn_slots.txt v2(name键)恢复 name→槽段基址。
+    // 必须最先加载(先于一切布局/atlas/mesh cache解析); 键=name(改名即数据迁移)。
+    // 行格式 v2: <name> <base> <count> <w> <h> (name=注册原名UTF-8无空格;
+    // base=持久分配槽段基址)。v1行格式(首列数字id键)=老数据拒收直删,
+    // 本跑段集由注册事件链(declareDynSlotDims→savePersistedTxt)重建落盘。
+    // 返回已恢复条目数。
+    int loadPersisted();
+    // 持久分配器查询: type name→槽段基址; 未恢复返回-1
+    int persistedSlotBase(const std::string& name) const;
+    // v2全量落盘(字母序规范化行序=确定性): 活跃段集 = 持久恢复段∪本会话动态段
+    // (name可解析者; name→base单一事实源=name本身, base列仅为分配快照)。
+    void savePersistedTxt();
+    // 启动期布局查询: 已恢复持久段(name→{base,count,w,h}), initSlotDims应用
+    struct PersistedSegView { int base; int count; int w; int h; };
+    std::vector<PersistedSegView> persistedSegs() const;
     // 行为域别名(shader uBehaviorAlias 单源; 未注册=type 自身)
     int behaviorOf(int type) const;
     // 变体域结构上限(数据驱动) — 动态类型=TypeMeta.varCapacity;
@@ -167,6 +190,18 @@ public:
     int variantCapacityOf(int type) const;
     // 全部动态类型id列表(UI 类型按钮/info rpc)
     std::vector<int> dynamicTypes() const;
+    // #2572R2: mesh cache加载晚于插件registerType(懒加载时序: 插件注册
+    // 13:47:32 vs ParticleUI::init→loadCache 13:47:33)时, pending动态条目
+    // 错过注册取回点→永久滞留(fishtank "mesh library not ready"根因)。
+    // mesh库init完成后调用: 对全部已注册types按键重放取回(命中重传GPU)。
+    void replayPendingMeshes();
+    // #2572R2: register_type早于ParticleUI::init(g_particleTextures未就绪)
+    // 时tex_slot_dims声明被静默丢弃→法线槽dims永不落地(缩略图进程每跑一次
+    // 就把落盘镜像打回无法线段)。纹理管理器就绪后调用: 暂存的逐槽dims
+    // 重放declareDynSlotDims。
+    void replayPendingSlotDims();
+    // #2572R2: rpc层register_type收集的窗口期dims暂存(锁内写入TypeMeta)
+    void storePendingSlotDims(int type, std::vector<std::array<int, 3>> dims);
 
     // 记录注册者脚本路径(register_type RPC 由 lua 宿主注入 _caller)
     void setTypeSrc(int type, const std::string& src);
@@ -268,9 +303,17 @@ private:
     std::map<int, TypeMeta> types_;
     bool slotUsed_[TEX_SLOT_CAPACITY] = {};  // 动态域[TEX_DYN_BASE, capacity)
     int firstFreeType_ = (int)ParticleType::Count;
+    // #2572R2: 启动期持久分配器恢复态 — name→{段基址, count, w, h};
+    // loadPersisted()填充(txt v2), registerType命中复用; 同名多段=多条目
+    struct PersistedSeg { int base = -1; int count = 0; int w = 0; int h = 0; };
+    std::multimap<std::string, PersistedSeg> persisted_;
     // 动态域连续空闲槽段分配(找不到返回-1)
     int allocSlotSegment(int count);
     void releaseSlotSegment(int base, int count);
+    // #2572R2: 持久分配器命中查询(调用方持锁): name→段基址(容量匹配才采纳)
+    int persistedBaseLocked(const std::string& name, int count);
+    // #2572R2: 注册成功后按键取回pending mesh(mesh库name键条目); 命中重传GPU
+    void tryApplyPendingMesh(const std::string& name, int type);
 };
 
 // 每类型贴图基址(variantIdx = texIdx - base; 无变体贴图域返回-1)
