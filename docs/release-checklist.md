@@ -9,7 +9,8 @@
 
 - [ ] 主分支 `install.bat` 全量构建通过，安装到 `%LOCALAPPDATA%\fcc` 冒烟正常
   （`fcc.exe --exit-sec 5` exit 0）
-- [ ] `VERSION` 文件 = 待发布版本 `M.m.b`（构建自动递增，发布前核对无手误）
+- [ ] `build/VERSION` 文件 = 待发布版本 `M.m.b`（构建自动递增，发布前核对无手误；
+      文件缺失时构建自动从最新 git tag +1 初始化）
 - [ ] 安装包 = `cmake --build . --target installer` 产物，文件名
   **`fcc-setup-<M.m.b>-x64.exe`**（CMake 自动生成该名——asset 名不含 `v` 前缀，
   updater 按此规则匹配）
@@ -148,11 +149,13 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ### 7.4 版本一致性
 
-- [ ] `VERSION` = `g_fcc_version`（build 目录 fcc_version_gen.cpp）：
+- [ ] `build/VERSION` = `g_fcc_version`（build 目录 fcc_version_gen.cpp）：
   **发布必须在单一 build 目录流程内完成**（主分支 install.bat 天然满足）；
   多配置工作目录（build + build_RelWithDebInfo 并存）时 configure 才递增
   版本号，未重配置的目录会滞后一个编译号（P9 实测现象，非缺陷；
   发布前禁止混用多配置目录后直接打包）
+  注：build/VERSION 位于固定的 `build/` 目录（被 git 忽略），多配置目录
+  共享同一版本序列
 
 ### 7.5 release body / asset（见上方 §2/§3，updater 契约）
 

@@ -19,16 +19,36 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 不再使用全局 add_compile_definitions 以避免全量重编译。
 
 # ============================================================================
-# 版本号自动递增：从 VERSION 文件读取版本，递增编译号，写回
+# 版本号自动递增：从 build/VERSION 文件读取版本，递增编译号，写回
 # 格式: major.minor.build (如 1.3.31)
 # 规则: 每次编译 build+1，build 达到 99 时归 1 并 minor+1
+# build/VERSION 不存在时: 从 git tag 取最新 d.dd.dd 版本号写入 seed，
+# 经统一递增逻辑 +1 后使用（即首次构建 = 最新 tag + 1）
 # (#2281: 2026-10-20 L1-revert 1.33.55)
 # ============================================================================
 # NOTE(#2366): message() 文案必须保持纯 ASCII！MSBuild ZERO_CHECK 管道转发
 # cmake re-run 输出时按 GBK(936) 解码 UTF-8 中文(乱码+吞换行)，该转码无法
 # 配置；ASCII 在任何代码页/管道组合下无损 — 延续 #1656 构建输出 ASCII-safe 路线。
 # ============================================================================
-set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+set(FCC_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/build/VERSION")
+if(NOT EXISTS "${FCC_VERSION_FILE}")
+    # 首次构建或 build 目录被清理: 用 git tag 最新 d.d.d 版本号初始化 seed
+    execute_process(
+        COMMAND git tag --sort=-v:refname
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _git_tags
+        ERROR_QUIET
+    )
+    string(REPLACE "\n" ";" _tag_list "${_git_tags}")
+    foreach(_tag IN LISTS _tag_list)
+        string(STRIP "${_tag}" _tag)
+        if(_tag MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+            file(WRITE "${FCC_VERSION_FILE}" "${_tag}\n")
+            message(STATUS "Version: seeded build/VERSION from git tag ${_tag}")
+            break()
+        endif()
+    endforeach()
+endif()
 if(EXISTS "${FCC_VERSION_FILE}")
     file(READ "${FCC_VERSION_FILE}" _ver_raw)
     string(STRIP "${_ver_raw}" _ver_raw)
@@ -47,11 +67,11 @@ if(EXISTS "${FCC_VERSION_FILE}")
         message(STATUS "Version: ${_ver_major}.${_ver_minor}.${_ver_build} -> ${FCC_VERSION}")
     else()
         set(FCC_VERSION "1.3.31")
-        message(WARNING "Cannot parse VERSION file, using default ${FCC_VERSION}")
+        message(WARNING "Cannot parse build/VERSION file, using default ${FCC_VERSION}")
     endif()
 else()
     set(FCC_VERSION "1.3.31")
-    message(WARNING "VERSION file missing, using default ${FCC_VERSION}")
+    message(WARNING "build/VERSION missing and no usable git tag, using default ${FCC_VERSION}")
 endif()
 
 # 生成版本信息源文件（仅此文件受版本变化影响，避免全量重编译）

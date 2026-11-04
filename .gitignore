@@ -89,9 +89,6 @@ msi_staging/
 # lib.exe import library byproducts (generated from .def)
 *.exp
 
-# Auto-incremented version file
-VERSION
-
 # Stray files
 output9.txt
 /.fcc_cache/
