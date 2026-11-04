@@ -1653,41 +1653,101 @@ bool hasCliLikeArgs(int argc, char** argv) {
 // (#2573) 清理GPU驱动per-app缓存 — NV驱动设备创建时按映像名加载/校验per-app
 // 分区, 多年积累=启动+1.4s(改名实验铁证: 同一探针名=fcc.exe恒~1540ms,
 // 名=probe2.exe恒178ms); AMD DxCache机制同类(存在才清, 不存在跳过)。
-// 只删目录下文件, 不动目录本身(整目录被驱动持有—实测rename被拒; 个别占用
-// 文件报错跳过)。显示/执行门槛(>300ms)由调用方决定。返回删除文件数。
+// (#2573 r3 收窄) 原实现递归全删目录文件 — 实测灾难性副作用: NV DXCache/
+// GLCache 同目录混存驱动 shader/PSO 编译缓存(16MB级容器, 安装时 gen 预
+// 编译"装时编好"的全部成果+运行期逐场景积累): 全删=每次安装 gen 冷编译
+// 卡几十秒(风主实测"安装程序启动卡死")+ 安装后 fcc 首跑全量重编卡几十
+// 秒。收窄为与运行期启动清扫(dx11_context r2)同款精准策略: 只删
+// "≤256KB 且内容含映像名(本进程 basename 或 fcc.exe, 小写 ANSI 不区分
+// 大小写)"的 per-app 小条目; 大容器(shader 缓存)恒保留。只删文件,
+// 不动目录本身(整目录被驱动持有—实测rename被拒)。返回删除文件数。
+static int cleanGpuDriverCacheOneDir(const std::wstring& dir,
+                                     const char* names[], int nameCnt) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) return 0;
+    // 映像名 → 小写 ANSI 串
+    static thread_local char s_names[4][MAX_PATH];
+    static thread_local int s_lens[4];
+    if (nameCnt > 4) nameCnt = 4;
+    for (int i = 0; i < nameCnt; ++i) {
+        s_lens[i] = 0;
+        for (const char* p = names[i]; *p && s_lens[i] < MAX_PATH - 1; ++p)
+            s_names[i][s_lens[i]++] = (char)tolower((unsigned char)*p);
+    }
+    int del = 0, skip = 0;
+    static const unsigned long long kMaxSmall = 256ull * 1024ull;
+    std::filesystem::recursive_directory_iterator it(
+        dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+    if (ec) return 0;
+    for (; it != end; it.increment(ec)) {
+        if (ec) break;
+        std::error_code ec2;
+        if (!it->is_regular_file(ec2) || ec2) continue;  // 只删文件, 目录保留
+        // 大文件(shader 编译缓存容器)恒保留
+        auto sz = it->file_size(ec2);
+        if (ec2 || sz > kMaxSmall) continue;
+        std::wstring wp = it->path().native();
+        // 内容须含任一目标映像名(per-app blob)
+        HANDLE fh = CreateFileW(wp.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (fh == INVALID_HANDLE_VALUE) { ++skip; continue; }
+        char buf[256 * 1024];
+        DWORD got = 0;
+        BOOL rd = ReadFile(fh, buf, sizeof(buf), &got, nullptr);
+        CloseHandle(fh);
+        bool hit = false;
+        if (rd && got > 0) {
+            for (int ni = 0; ni < nameCnt && !hit; ++ni) {
+                const int L = s_lens[ni];
+                if (L < 2 || (DWORD)L > got) continue;
+                for (DWORD i = 0; i + L <= got && !hit; ++i) {
+                    hit = true;
+                    for (int k = 0; k < L; ++k)
+                        if (tolower((unsigned char)buf[i + k]) !=
+                            s_names[ni][k]) { hit = false; break; }
+                }
+            }
+        }
+        if (!hit) continue;
+        DWORD attr = GetFileAttributesW(wp.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(wp.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+        if (!DeleteFileW(wp.c_str())) ++skip;  // 在用(驱动/他程序) → 跳过
+        else ++del;
+    }
+    dbgPrint("[inst] 清理驱动缓存 %s: deleted=%d skipped=%d\n",
+             std::filesystem::path(dir).u8string().c_str(), del, skip);
+    return del;
+}
+
 int cleanGpuDriverCache() {
     wchar_t base[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return 0;
     std::filesystem::path root(std::wstring(base, n));
+    // 目标映像名: 本进程 basename(安装包任意名) + 安装目标 fcc.exe
+    char selfName[MAX_PATH] = {};
+    {
+        wchar_t modw[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, modw, MAX_PATH)) {
+            const wchar_t* bn = wcsrchr(modw, L'\\');
+            bn = bn ? bn + 1 : modw;
+            int m = WideCharToMultiByte(CP_ACP, 0, bn, -1, selfName,
+                                        MAX_PATH, nullptr, nullptr);
+            (void)m;
+        }
+    }
+    const char* names[2] = {"fcc.exe",
+                            selfName[0] ? selfName : "fcc.exe"};
+    const int nameCnt = (selfName[0] && _stricmp(selfName, "fcc.exe") != 0) ? 2 : 1;
     const std::filesystem::path targets[] = {root / L"NVIDIA\\DXCache",
                                              root / L"NVIDIA\\GLCache",
                                              root / L"AMD\\DxCache"};
-    int totalDel = 0, totalSkip = 0;
-    for (const std::filesystem::path& dir : targets) {
-        std::error_code ec;
-        if (!std::filesystem::is_directory(dir, ec)) continue;  // 本机无该厂商积累
-        int del = 0, skip = 0;
-        std::filesystem::recursive_directory_iterator it(
-            dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
-        if (ec) continue;
-        for (; it != end; it.increment(ec)) {
-            if (ec) break;
-            std::error_code ec2;
-            if (!it->is_regular_file(ec2) || ec2) continue;  // 只删文件, 目录保留
-            std::wstring wp = it->path().native();
-            DWORD attr = GetFileAttributesW(wp.c_str());
-            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
-                SetFileAttributesW(wp.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
-            if (!DeleteFileW(wp.c_str())) ++skip;  // 在用(驱动/他程序) → 跳过
-            else ++del;
-        }
-        dbgPrint("[inst] 清理驱动缓存 %s: deleted=%d skipped=%d\n",
-                 dir.u8string().c_str(), del, skip);
-        totalDel += del;
-        totalSkip += skip;
-    }
-    dbgPrint("[inst] GPU驱动缓存清理完成: deleted=%d skipped=%d\n", totalDel, totalSkip);
+    int totalDel = 0;
+    for (const std::filesystem::path& dir : targets)
+        totalDel += cleanGpuDriverCacheOneDir(dir.native(), names, nameCnt);
+    dbgPrint("[inst] GPU驱动缓存清理完成(per-app精准): deleted=%d\n", totalDel);
     return totalDel;
 }
 
