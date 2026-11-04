@@ -15,11 +15,12 @@
 
 #include "log.h"
 #include "config.h"      // shadowBlur/shadowSpread — WARP期间窗口Rgn边距
-#include "stb_image.h"
 #include "input_events.h"   // inputVkToGlfw — WARP期键盘VK→glfw键码(查键位表)
 #include "input_handler.h"  // inputEnsureVkMap — VK映射表注册(查表前必须调)
 #include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
-#include "image_decoder.h"  // decodeViaWIC — stbi失败时的解码兜底(损坏jpeg)
+#include "image_decoder.h"  // decodeFileQuick(#2567 统一解码器: jpg DCT/webp/avif/fcc/tiff/gif)
+#include "str_convert.h"    // fcc::utf8ToPath/pathToUtf8 — warpPathKey路径归一
+#include "texture_cache.h"  // pixelCacheGet/Put + g_decoding(#2567 跨子系统解码去重)
 #include <mutex>
 
 // dx11_context 提供(全局命名空间符号, #2354): Intel真GPU默认UPLW立即呈现
@@ -37,6 +38,21 @@ namespace warpboot {
 extern void warpbootKickMainDevice();
 
 namespace {
+
+// (#2567) 缓存键归一 — 命令行相对路径展开成绝对路径(weakly_canonical)。
+// warpboot 解码用的 path 若与主链(image_list 绝对路径)不同 key,
+// pixelCachePut/g_decoding 注册主链都查不到 → 去重失效+同文件重复解码
+// (big.fcc 实测: warpboot/preloader 各解一遍)。同 fbx_rpc.cpp fbxCacheKey 款。
+std::string warpPathKey(const std::string& path) {
+    try {
+        std::error_code ec;
+        std::filesystem::path canon =
+            std::filesystem::weakly_canonical(fcc::utf8ToPath(path), ec);
+        if (!ec && !canon.empty()) return fcc::pathToUtf8(canon);
+    } catch (...) {
+    }
+    return path;
+}
 
 struct State {
     // WARP 渲染侧(先行期间拥有像素流; teardown 释放)
@@ -67,9 +83,10 @@ struct State {
     std::vector<uint8_t> ulwlPixels;    // fitW*fitH*4 预乘BGRA+alpha(紧凑行)
     bool ulwlValid = false;
     // ---- WARP先行期轻量交互(pumpMessage/pumpFrame维护, 主线程=泵线程) ----
-    stbi_uc* imgPixels = nullptr;       // 解码RGBA保留(交互重合成; teardown释放)
-    bool imgPixelsIsStb = true;         // 来源: stbi(stbi_image_free) / WIC(holder持有)
-    std::shared_ptr<std::vector<uint8_t>> imgPixelsWic;  // WIC来源生命周期持有
+    // (#2567) 像素统一来自 decodeFileQuick 的 PixelData(shared_ptr 持有),
+    // imgPixelsWic 为唯一所有者(imgPixels 指向其内部)。
+    uint8_t* imgPixels = nullptr;        // 解码RGBA保留(交互重合成; teardown释放)
+    std::shared_ptr<std::vector<uint8_t>> imgPixelsWic;  // 像素持有者
     HWND    hwnd = nullptr;             // presentWithHwnd窗口(Rgn/交互用)
     float   baseDispW = 0, baseDispH = 0; // firstFit基准显示尺寸(无交互几何)
     int     baseRotDeg = 0;             // (#2557) sidecar元数据基础旋转(0/90/180/270)
@@ -169,7 +186,7 @@ static int readSidecarRotation(const std::string& imgPathUtf8) {
 // 图片双线性缩放到 [x0,y0,x0+dispW,y0+dispH)(自动裁剪到屏内), 矩形外不写
 // (调用方负责清底)。rowB/rowE=裁剪后绘制范围内的相对行号(并行条带用, 默认全部)。
 // WARP期交互重合成与首帧居中合成共用。
-static void compositeAt(const stbi_uc* src, int iw, int ih,
+static void compositeAt(const uint8_t* src, int iw, int ih,
                          uint8_t* dst, size_t dstStride,
                          int fbW, int fbH, int x0, int y0, int dispW, int dispH,
                          int rowB = 0, int rowE = 0x7FFFFFFF) {
@@ -193,8 +210,8 @@ static void compositeAt(const stbi_uc* src, int iw, int ih,
         if (y1 < 0) { y1 = 0; ty = 0; }
         if (y1 > ih - 1) y1 = ih - 1;
         int y2 = y1 + 1; if (y2 > ih - 1) y2 = ih - 1;
-        const stbi_uc* s0 = src + (size_t)y1 * iw * 4;
-        const stbi_uc* s1 = src + (size_t)y2 * iw * 4;
+        const uint8_t* s0 = src + (size_t)y1 * iw * 4;
+        const uint8_t* s1 = src + (size_t)y2 * iw * 4;
         uint8_t* d = dst + (size_t)(Y0 + y) * dstStride + (size_t)X0 * 4;
         for (int x = 0; x < drawW; x++) {
             float fx = (float)(X0 + x - x0 + 0.5f) * sx - 0.5f;
@@ -224,14 +241,14 @@ static void compositeAt(const stbi_uc* src, int iw, int ih,
 
 // 首帧居中合成: 全帧清底(alpha=0)+图片缩放居中矩形。firstFit几何+sidecar旋转
 // (#2557): rotDeg≠0时绕屏中心旋转(与viewer MVP T·R·S几何一致, baseW/H不换)。
-static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
+static void compositeRotatedAt(const uint8_t* src, int iw, int ih,
                                uint8_t* dst, size_t dstStride,
                                int fbW, int fbH,
                                float cx, float cy,
                                float dispW, float dispH, float rotRad,
                                int gRowB = -0x7FFFFFFF,
                                int gRowE = 0x7FFFFFFF);
-static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
+static void compositeFirstFit(const uint8_t* src, int iw, int ih,
                               uint8_t* dst, size_t dstStride,
                               int fbW, int fbH, float dispW, float dispH,
                               int rotDeg = 0) {
@@ -252,7 +269,7 @@ static void compositeFirstFit(const stbi_uc* src, int iw, int ih,
 // 目标矩形=旋转外接AABB(viewer渲染同款 bbHalf=|c|·hw+|s|·hh), 逐目标像素
 // 逆旋转映射回源图双线性采样; AABB外不写(调用方清底)。
 // gRowB/gRowE=屏幕全局行范围(并行条带用, 默认全部)。
-static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
+static void compositeRotatedAt(const uint8_t* src, int iw, int ih,
                                uint8_t* dst, size_t dstStride,
                                int fbW, int fbH,
                                float cx, float cy,
@@ -296,8 +313,8 @@ static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
             if (y1 > ih - 1) y1 = ih - 1;
             int x2 = x1 + 1; if (x2 > iw - 1) x2 = iw - 1;
             int y2 = y1 + 1; if (y2 > ih - 1) y2 = ih - 1;
-            const stbi_uc* s0 = src + (size_t)y1 * iw * 4;
-            const stbi_uc* s1 = src + (size_t)y2 * iw * 4;
+            const uint8_t* s0 = src + (size_t)y1 * iw * 4;
+            const uint8_t* s1 = src + (size_t)y2 * iw * 4;
             uint8_t rgba[4];
             for (int ch = 0; ch < 4; ch++) {
                 float top = s0[x1 * 4 + ch] * (1 - tx) + s0[x2 * 4 + ch] * tx;
@@ -316,12 +333,10 @@ static void compositeRotatedAt(const stbi_uc* src, int iw, int ih,
     }
 }
 
-// 释放当前像素(来源感知: stbi=stbi_image_free, WIC=holder引用清零)。
+// 释放当前像素(#2567: 统一 shared_ptr 持有, 引用清零即释放)。
 // 调用方持有pxMutex(teardown/换图交换)。
 static void freeImgPixelsLocked() {
-    if (!s.imgPixels) return;
-    if (s.imgPixelsIsStb) stbi_image_free(s.imgPixels);
-    s.imgPixelsWic.reset();   // WIC来源: imgPixels指向vector内部, 随持有者失效
+    s.imgPixelsWic.reset();   // imgPixels 指向 holder 内部, 随持有者失效
     s.imgPixels = nullptr;
 }
 
@@ -381,7 +396,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
     if (!s.started.compare_exchange_strong(expect, true)) return;  // 幂等
     if (s.tornDown) return;
 
-    std::string path(imgPathUtf8);
+    std::string path = warpPathKey(imgPathUtf8);  // #2567: 归一后与主链同key
     std::thread([path, fbW, fbH, screenW, screenH, embedded]() {
         // NV kick 守卫: 本线程任何 return 路径都必须先 kick NV 主设备
         // (WARP成败不影响 — 主设备创建不容遗漏)。
@@ -395,51 +410,17 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         s.screenW = screenW; s.screenH = screenH;   // switchImage重算基准用
         s.embedded = embedded;   // (#2560) 内嵌显示标志(主链calcBaseSize同款分支)
 
-        // ---- 1. 解码首图(stb, 4通道; jpg alpha=255; 失败→WIC兜底:
-        //      损坏jpeg等stbi解不了的由主路径同款WIC解码) ----
-        int iw = 0, ih = 0, ic = 0;
-        std::wstring wpath;
-        {
-            int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-            if (n <= 0) { s.dead = true; return; }
-            wpath.resize(n - 1);
-            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), n);
-        }
-        stbi_uc* px = nullptr;
-        bool pxIsStb = true;
+        // ---- 1. WARP 设备(创建~10-20ms, 无驱动初始化成本) ----
+        // (#2567) 顺序重排: WARP设备/交换链先行创建 → 立即 kick NV 主设备
+        // → 之后才解码。解码是纯CPU(fcc合成可达秒级), 若放在 NV kick 之前,
+        // 慢格式会把主链设备创建(及全部DX初始化)推迟同样的时长。
+        // D3D串行约束只需"WARP设备先建": kick后并发的是WARP设备"使用"
+        // (Map/合成/呈现)与纯CPU解码, 非创建 — 运行时安全。
+        int iw = 0, ih = 0;
         std::shared_ptr<std::vector<uint8_t>> wicHold;
-        {
-            FILE* fp = _wfopen(wpath.c_str(), L"rb");
-            if (fp) {
-                px = stbi_load_from_file(fp, &iw, &ih, &ic, 4);
-                fclose(fp);
-            }
-            if (!px || iw <= 0 || ih <= 0) {
-                if (px) stbi_image_free(px);
-                px = nullptr;
-                PixelData pd = decodeViaWIC(path);
-                if (pd.pixels && pd.w > 0 && pd.h > 0) {
-                    wicHold = pd.pixels;
-                    px = pd.pixels->data();
-                    iw = pd.w; ih = pd.h;
-                    pxIsStb = false;
-                }
-            }
-            if (!px || iw <= 0 || ih <= 0) {
-                dbgPrint("[warpboot] 首图解码失败: %s\n", path.c_str());
-                if (pxIsStb && px) stbi_image_free(px);
-                s.dead = true;
-                return;
-            }
-        }
         auto freePx = [&]() {
-            if (!px) return;
-            if (pxIsStb) stbi_image_free(px);
-            wicHold.reset();   // WIC来源随持有者失效
-            px = nullptr;
+            wicHold.reset();
         };
-
-        // ---- 2. WARP 设备(创建~10-20ms, 无驱动初始化成本) ----
         HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
         if (!d3d11) d3d11 = LoadLibraryW(L"d3d11.dll");
         if (!d3d11) { freePx(); s.dead = true; return; }
@@ -498,8 +479,62 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             }
         } while (false);
 
-        // ---- 4. CPU合成首图到staging(firstFit几何+预乘BGRA) ----
-        if (s.warpSc) {
+        // ---- 3.5 WARP设备已建好 → 立即 kick NV主设备创建(#2567 提前) ----
+        // 此后与NV创建并发的是WARP设备"使用"(Map/合成/呈现)与纯CPU解码,
+        // 非创建 — 运行时安全。交换链失败(s.warpSc空)也照常kick(NV不容遗漏)。
+        warpbootKickMainDevice();
+        kickGuard.kicked = true;
+
+        if (!s.warpSc) { s.dead = true; return; }
+
+        // ---- 4. 解码首图(#2567 统一解码器) ----
+        // decodeFileQuick 与主链同口径: jpg 走 WIC DCT 缩放(80MP ~100ms),
+        // webp(libwebp)/avif(libavif)/fcc(首帧合成)/tiff/gif 全覆盖 — 旧版
+        // stbi 解不了 webp 且 WIC 无 WebP 编解码器, .webp 先行图恒失败。
+        // 尺寸 = uploadCapDim 同式(min(max(fb)*2,4096)), 与预加载器/quick
+        // 完全一致 → 经像素缓存共享全管线只解一次(80MP fcc 7s三连解→一次)。
+        {
+            int cap = std::max(fbW, fbH) * 2;
+            if (cap > 4096) cap = 4096;
+            if (cap < 1024) cap = 1024;
+            PixelData pd;
+            if (!pixelCacheGet(path, pd)) {
+                bool dup = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_decodingMutex);
+                    dup = g_decoding.count(path) != 0;
+                    if (!dup) g_decoding.insert(path);
+                }
+                if (!dup) {
+                    pd = decodeFileQuick(path, cap);
+                    {
+                        std::lock_guard<std::mutex> lk(g_decodingMutex);
+                        g_decoding.erase(path);
+                    }
+                    if (pd.pixels && pd.w > 0 && pd.h > 0)
+                        pixelCachePut(path, pd);   // 主链复用: 预加载/quick零重复
+                } else {
+                    // 他线程在解: 轮询像素缓存至多 3s 共享成果(零重复解码)
+                    for (int i = 0; i < 300 && !pixelCacheGet(path, pd); ++i) {
+                        if (s.tornDown) break;   // tornDown 为普通 bool(单写多读容忍)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                }
+            }
+            if (pd.pixels && pd.w > 0 && pd.h > 0) {
+                wicHold = pd.pixels;
+                iw = pd.w; ih = pd.h;
+            }
+        }
+        if (iw <= 0 || ih <= 0) {
+            dbgPrint("[warpboot] 首图解码失败: %s\n", path.c_str());
+            freePx();
+            s.dead = true;
+            return;
+        }
+
+        // ---- 5. CPU合成首图到staging(firstFit几何+预乘BGRA) ----
+        {
             float dispW = 0, dispH = 0;
             firstFitDisplaySize(iw, ih, screenW, screenH, &dispW, &dispH);
             if (dispW > (float)fbW) dispW = (float)fbW;   // 兜底钳制
@@ -520,16 +555,15 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 // (#2557) sidecar基础旋转 — WARP首图与viewer首帧(rotation
                 // 已从.fcc.json加载)几何一致, 接管零跳变
                 int rotDeg = readSidecarRotation(path);
-                compositeFirstFit(px, iw, ih, (uint8_t*)mp.pData, mp.RowPitch,
+                compositeFirstFit(wicHold->data(), iw, ih, (uint8_t*)mp.pData, mp.RowPitch,
                                   fbW, fbH, dispW, dispH, rotDeg);
                 s.warpCtx->Unmap(s.composed, 0);
                 // 像素+基准几何pxMutex内写完才ready发布(switchImage线程/
                 // 泵线程此后才能观察到 — happens-before成立)
                 {
                     std::lock_guard<std::mutex> lk(s.pxMutex);
-                    s.imgPixels = px;              // 保留供交互重合成
-                    s.imgPixelsIsStb = pxIsStb;    // 来源标志(释放语义)
-                    s.imgPixelsWic = wicHold;      // WIC来源持有
+                    s.imgPixels = wicHold->data();  // 保留供交互重合成
+                    s.imgPixelsWic = wicHold;       // 像素持有(shared_ptr)
                     s.imgW = iw; s.imgH = ih;      // Rgn计算缓存
                     s.fitW = fbW; s.fitH = fbH;
                     s.baseDispW = dispW; s.baseDispH = dispH;
@@ -537,7 +571,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     // (#2560) UPLW先行缓冲 — staging回读零拷贝(系统内存)
                     if (dx11UplwActive()) ulwRefreshPixelsLocked();
                 }
-                px = nullptr;    // 所有权移交State(下方不再释放)
+                wicHold.reset();   // 所有权移交State(下方不再释放)
                 s.ready = true;
                 dbgPrint("[warpboot] 阶段1就绪: %dx%d → %.0fx%.0f居中, fb=%dx%d"
                          "%s\n", iw, ih, dispW, dispH, fbW, fbH,
@@ -547,16 +581,9 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 if (s.composed) { s.composed->Release(); s.composed = nullptr; }
                 s.dead = true;
             }
-        } else {
-            s.dead = true;
         }
-        // (#2345交互) 成功像素已移交State; 失败路径释放(来源感知)
+        // (#2345交互) 成功像素已移交State; 失败路径释放
         freePx();
-
-        // ---- 5. WARP设备已建好 → kick NV主设备创建(此后与NV创建并发的是
-        //      WARP设备"使用"(Map/Copy/Present), 非创建, 运行时安全) ----
-        warpbootKickMainDevice();
-        kickGuard.kicked = true;
     }).detach();
 }
 
@@ -919,7 +946,7 @@ void pumpFrame() {
         int ix0 = (int)(cx - dispW * 0.5f), iy0 = (int)(cy - dispH * 0.5f);
         // (#2557) 总角度=sidecar基础旋转+用户交互累计
         float rotRad = (s.baseRotDeg + s.userRot) * 3.14159265f / 180.0f;
-        stbi_uc* px = s.imgPixels;
+        uint8_t* px = s.imgPixels;
         int iw = s.imgW, ih = s.imgH, fbW = s.fitW, fbH = s.fitH;
         size_t stride = mr.RowPitch;
         uint8_t* base = (uint8_t*)mr.pData;
@@ -1029,45 +1056,46 @@ void setKeyNavCallbacks(void (*onExit)(void*), void (*onNav)(void*, int dir),
 void switchImage(const char* pathUtf8) {
     if (!pathUtf8 || !*pathUtf8) return;
     if (!s.presented || s.tornDown) return;   // WARP图呈现期才有意义
-    std::string path(pathUtf8);
+    std::string path = warpPathKey(pathUtf8);  // #2567: 归一后与主链同key
     // 代次抢占: 快速连按next/prev时只留最后一次的解码结果
     uint64_t mySeq = s.imgSeq.fetch_add(1) + 1;
     std::thread([path, mySeq]() {
-        // ---- 解码(阶段1同款: stb 4通道; 失败→WIC兜底, 损坏jpeg等) ----
-        int iw = 0, ih = 0, ic = 0;
-        stbi_uc* px = nullptr;
-        bool pxIsStb = true;
+        // ---- 解码(#2567 统一解码器, 阶段1同款: decodeFileQuick + 像素缓存共享) ----
+        int iw = 0, ih = 0;
         std::shared_ptr<std::vector<uint8_t>> wicHold;
         {
-            int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-            if (n > 0) {
-                std::wstring wpath(n - 1, L'\0');
-                MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), n);
-                FILE* fp = _wfopen(wpath.c_str(), L"rb");
-                if (fp) {
-                    px = stbi_load_from_file(fp, &iw, &ih, &ic, 4);
-                    fclose(fp);
+            int cap = std::max(s.screenW, s.screenH) * 2;
+            if (cap > 4096) cap = 4096;
+            if (cap < 1024) cap = 1024;
+            PixelData pd;
+            if (!pixelCacheGet(path, pd)) {
+                bool dup = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_decodingMutex);
+                    dup = g_decoding.count(path) != 0;
+                    if (!dup) g_decoding.insert(path);
+                }
+                if (!dup) {
+                    pd = decodeFileQuick(path, cap);
+                    {
+                        std::lock_guard<std::mutex> lk(g_decodingMutex);
+                        g_decoding.erase(path);
+                    }
+                    if (pd.pixels && pd.w > 0 && pd.h > 0) pixelCachePut(path, pd);
+                } else {
+                    for (int i = 0; i < 300 && !pixelCacheGet(path, pd); ++i) {
+                        if (s.tornDown) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
                 }
             }
-            if (!px || iw <= 0 || ih <= 0) {
-                if (px) stbi_image_free(px);
-                px = nullptr;
-                PixelData pd = decodeViaWIC(path);   // 主路径同款解码器
-                if (pd.pixels && pd.w > 0 && pd.h > 0) {
-                    wicHold = pd.pixels;
-                    px = pd.pixels->data();
-                    iw = pd.w; ih = pd.h;
-                    pxIsStb = false;
-                }
+            if (pd.pixels && pd.w > 0 && pd.h > 0) {
+                wicHold = pd.pixels;
+                iw = pd.w; ih = pd.h;
             }
         }
-        auto freePx = [&]() {
-            if (!px) return;
-            if (pxIsStb) stbi_image_free(px);
-            wicHold.reset();
-            px = nullptr;
-        };
-        if (!px || iw <= 0 || ih <= 0) {
+        auto freePx = [&]() { wicHold.reset(); };
+        if (iw <= 0 || ih <= 0) {
             dbgPrint("[warpboot] WARP期换图解码失败: %s\n", path.c_str());
             return;   // 失败保持当前图
         }
@@ -1091,8 +1119,7 @@ void switchImage(const char* pathUtf8) {
                 return;
             }
             freeImgPixelsLocked();      // 释放旧像素(来源感知)
-            s.imgPixels = px;
-            s.imgPixelsIsStb = pxIsStb;
+            s.imgPixels = wicHold->data();
             s.imgPixelsWic = wicHold;
             s.imgW = iw; s.imgH = ih;
             s.baseDispW = dispW; s.baseDispH = dispH;   // 新基准
@@ -1101,11 +1128,10 @@ void switchImage(const char* pathUtf8) {
             s.userScale = 1.0f;
             s.userRot = 0;
             s.geomDirty = true;   // 泵pumpFrame重合成上屏
-            px = nullptr;         // 所有权移交State
+            wicHold.reset();      // 所有权移交State
         }
-        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f rot=%d (%s)%s\n",
-                 iw, ih, dispW, dispH, s.baseRotDeg, path.c_str(),
-                 pxIsStb ? "" : " [WIC]");
+        dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f rot=%d (%s)\n",
+                 iw, ih, dispW, dispH, s.baseRotDeg, path.c_str());
     }).detach();
 }
 

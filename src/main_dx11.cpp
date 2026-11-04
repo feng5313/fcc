@@ -1526,12 +1526,17 @@ static void drainParticleInitThread(const char* why, double maxSec) {
              platformGetTime() - t0);
 }
 
-// (#2345) WARP先行可显示的静态图扩展(stbi可解集合) — 首图判断与
+// (#2345/#2567) WARP先行可显示的静态图扩展 — 首图判断与
 // WARP期换图(跳过视频/音乐/动画等WARP无法解码的条目)共用。
+// (#2567) 解码统一走 image_decoder::decodeFileQuick: webp(libwebp)/
+// avif(libavif)/fcc(首帧合成)/tiff/gif 等均可解 — 旧版 stbi 解不了 webp
+// 且 WIC 无 WebP 编解码器, .webp 先行图恒失败(实测"首图解码失败"),
+// .avif/.fcc/.tiff/.gif 则根本不在集合内 → 出图被 DX 设备创建绑架。
 static bool isWarpStaticImagePath(const char* utf8Path) {
     const char* dot = strrchr(utf8Path, '.');
     if (!dot) return false;
-    static const char* kExt[] = {".jpg", ".jpeg", ".png", ".bmp", ".webp"};
+    static const char* kExt[] = {".jpg", ".jpeg", ".png", ".bmp", ".webp",
+                                 ".avif", ".tiff", ".tif", ".fcc", ".gif"};
     for (auto e : kExt)
         if (!_stricmp(dot, e)) return true;
     return false;
@@ -5085,9 +5090,19 @@ int main(int argc, char** argv) {
                     !chunkedUploadInFlight(g_viewer.pendingImagePath)) {
                     dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
                              g_viewer.pendingImagePath.c_str());
-                    GLTexture tex2 = loadTextureSync(g_viewer.pendingImagePath, 0);
-                    if (tex2.id) {
-                        // 兜底成功: 写入像素缓存(已被loadTextureSync写入)后走下方统一路径
+                    // #2567: 兜底解码与上传路径同口径(uploadCapDim=4096) —
+                    // 全尺寸口径(g_maxTextureSize)会让像素缓存存全尺寸(80MP=323MB)
+                    // 且上传时主线程box-filter降采样卡数百ms。
+                    // embedded:/decodeFileQuick不支持, 保持全尺寸口径
+                    bool _embFallback = g_viewer.pendingImagePath.rfind(
+                                            "embedded:/", 0) == 0;
+                    GLTexture tex2 = loadTextureSync(
+                        g_viewer.pendingImagePath,
+                        _embFallback ? 0 : uploadCapDim());
+                    if (tex2.id ||
+                        chunkedUploadInFlight(g_viewer.pendingImagePath)) {
+                        // 兜底成功: 像素已入缓存; 大图(>4MB)分块上传在飞时
+                        // tex2.id=0, 由下帧 loadTexture 续传完成, 不算失败
                     } else {
                         dbgPrint("[异步] 兜底解码也失败, 标记loadFailed: %s\n",
                                  g_viewer.pendingImagePath.c_str());

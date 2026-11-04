@@ -70,6 +70,11 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 /// 用于编辑器退出后强制重新加载图片（应用最新调色参数）
 void invalidateTexture(const std::string& path);
 
+/// 像素缓存读取（命中返回 true, out.pixels 为 shared_ptr 零拷贝共享）
+bool pixelCacheGet(const std::string& path, PixelData& out);
+/// 像素缓存写入（已有更大条目时不覆盖, 防小图降级大缓存）
+void pixelCachePut(const std::string& path, PixelData pd);
+
 /// 销毁动画播放器（GIF/WebP/Cursor/FCP）创建的 viewer 独占纹理。
 /// 双后端安全：DX11 走 dx11DestroyTexture，GL 走 glDeleteTextures。
 /// 仅用于 g_viewer.textureIsAnimOwned==true 的纹理（绝不可销毁

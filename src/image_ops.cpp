@@ -21,6 +21,7 @@
 #include "photo_editor/editor.h"
 #include "fcp_format.h"   // loadFcpMetadataItems 音频元数据自动播放
 #include "fcp_anim_player.h"  // fcp动画播放控制(空格同步暂停动画+音频)
+#include "webm_player.h"      // (#2567) AV1无音轨webm启动先行预热
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -1130,8 +1131,10 @@ void showImage(int idx) {
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
         // 2. cache miss 则入队异步 quick 解码, 期间继续显示旧图让物理正常运行
-        // 屏幕短边 * 1.2 倍余量保证清晰度（覆盖到周边像素避免放大模糊）
-        int quickDim = (int)std::min(v.screenW, v.screenH) * 1.2f;
+        // quickDim 与上传口径(uploadCapDim)统一: 一次解码即最终尺寸,
+        // 不再触发 hi-res 重复解码(缓存≥cap自动跳过), 重型格式(fcc/avif/raw)
+        // 只解一次而非 quick+hi-res 两遍全量
+        int quickDim = uploadCapDim();
         if (quickDim < 256) quickDim = 256;
 
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
@@ -1715,6 +1718,35 @@ void bootMediaWarmupSetGate(void* gateEvent, const bool* allowFlag) {
 }
 void bootMediaWarmup(const std::string& path, double startTime) {
     if (path.empty()) return;
+    // (#2567) WebM(AV1无音轨)先行预热 — 智能路由走内置 WebmPlayer 而非
+    // MPV(完整音视频)。渐进解码下首帧即显, 且 webm 插件 DLL 由门面直载
+    // (不等 mpv 插件就绪): 与 NV 设备创建并行起播解码, DX 就绪时首帧已在
+    // 像素路上 → 出图 = max(设备创建, 首帧解码), 不再串行叠加。
+    // showImage 随后的 loadAsync 同路径幂等(不重启解码)。
+    {
+        auto dot = path.find_last_of('.');
+        std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
+        for (auto& c : ext) c = (char)tolower((unsigned char)c);
+        if (ext == ".webm") {
+            bool av1NoAudio = false;
+            try {
+                av1NoAudio = WebmPlayer::isAv1WebMNoAudio(path);
+            } catch (...) { av1NoAudio = false; }
+            if (av1NoAudio) {
+#ifdef _WIN32
+                if (s_bootWarmupGate) {   // 守恒点: 与 mpv 预热同款放行语义
+                    WaitForSingleObject((HANDLE)s_bootWarmupGate, 9000);
+                    if (s_bootWarmupAllow && !*s_bootWarmupAllow) return;
+                }
+#endif
+                if (g_fccExiting.load()) return;
+                dbgPrint("[webm] #2567 媒体先行: WebM(AV1)预热(与NV设备创建并行): %s\n",
+                         path.c_str());
+                g_viewer.webmPlayer.loadAsync(path);   // 幂等: showImage 再触发即no-op
+                return;
+            }
+        }
+    }
     for (int i = 0; i < 500; ++i) {   // 等插件载入(通常<150ms), 10s兜底放弃
         if (g_fccExiting.load()) return;
         if (plugins().mpvFailed()) return;   // 插件确认失败 — 主循环常规路径处理

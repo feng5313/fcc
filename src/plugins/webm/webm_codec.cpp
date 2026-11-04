@@ -842,6 +842,19 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
                       std::vector<WebMFrame>& outFrames,
                       std::string* err) {
     outFrames.clear();
+    return decodeWebMFramesProgressive(
+        data, size,
+        [&](WebMFrame&& f, int) {
+            outFrames.push_back(std::move(f));
+            return true;
+        },
+        err);
+}
+
+bool decodeWebMFramesProgressive(
+    const uint8_t* data, size_t size,
+    const std::function<bool(WebMFrame&&, int frameIdx)>& sink,
+    std::string* err) {
     if (!data || size < 12) {
         if (err) *err = "空数据";
         return false;
@@ -963,6 +976,8 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
 
     const mkvparser::Cluster* cluster = seg->GetFirst();
     std::vector<uint8_t> buf;
+    int frameIdx = 0;
+    bool sinkStop = false;   // sink 返回 false: 中止剩余解码(非失败)
     while (cluster && !cluster->EOS()) {
         const mkvparser::BlockEntry* be = nullptr;
         if (cluster->GetFirst(be) != 0) { cluster = seg->GetNext(cluster); continue; }
@@ -993,16 +1008,23 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
                         wf.w = W;
                         wf.h = H;
                         yuvToRgba(im, wf.rgba);
-                        outFrames.push_back(std::move(wf));
+                        if (sink && !sink(std::move(wf), frameIdx)) {
+                            sinkStop = true;
+                            break;
+                        }
+                        frameIdx++;
                         im = aom_codec_get_frame(&codec, &iter);
                     }
+                    if (sinkStop) break;
                 }
             }
+            if (sinkStop) break;
             if (cluster->GetNext(be, be) != 0) break;
         }
+        if (sinkStop) break;
         cluster = seg->GetNext(cluster);
     }
-    if (outFrames.empty()) {
+    if (frameIdx == 0 && !sinkStop) {
         if (err) *err = "无解码帧";
         return false;
     }

@@ -420,6 +420,28 @@ void invalidateTexture(const std::string& path) {
 }
 
 // ============================================================================
+// 像素缓存读写辅助（warpboot 先行图 / 跨子系统共享解码成果用）
+// ============================================================================
+bool pixelCacheGet(const std::string& path, PixelData& out) {
+    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    auto it = g_pixelCache.find(path);
+    if (it == g_pixelCache.end() || !it->second.pixels ||
+        it->second.w <= 0 || it->second.h <= 0)
+        return false;
+    out = it->second;   // pixels 为 shared_ptr, 浅拷贝零复制
+    return true;
+}
+
+void pixelCachePut(const std::string& path, PixelData pd) {
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return;
+    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    auto it = g_pixelCache.find(path);
+    if (it == g_pixelCache.end() || !it->second.pixels ||
+        std::max(it->second.w, it->second.h) < std::max(pd.w, pd.h))
+        g_pixelCache[path] = std::move(pd);
+}
+
+// ============================================================================
 // 纹理上传辅助（仅主线程）
 // ============================================================================
 int uploadCapDim() {
@@ -806,9 +828,16 @@ GLTexture loadTexture(const std::string& path) {
     dbgPrint("[loadTexture] 像素缓存命中, 上传GPU: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     texBootMarkOnce(0, "首图:像素就绪→上传");   // (#2345) 上屏路径归因
     GLTexture t = uploadPixelData(path, pd);
-    // 分块上传中：对外视为未就绪。pending handler/showImage 保持等待路径，
-    // 每帧重查（startChunkedUpload 幂等），完成帧 g_textureCache 命中返回完整纹理。
-    if (t.uploading) return {0, 0, 0, 0, 0, false, 0};
+    // 分块上传中：对外视为未就绪但保留 uploading 标志 —
+    // loadTextureSync 等调用方据此短路(#2567: 旧版标志被抹掉, 兜底路径
+    // 误判"无缓存"再次全量解码, big.fcc实测主线程第3遍FCP合成卡2.4s)。
+    // pending handler/showImage 保持等待路径，每帧重查（startChunkedUpload
+    // 幂等），完成帧 g_textureCache 命中返回完整纹理。
+    if (t.uploading) {
+        GLTexture r{};
+        r.uploading = true;
+        return r;
+    }
     return t;
 }
 
@@ -816,9 +845,10 @@ GLTexture loadTexture(const std::string& path) {
 // loadTextureSync — cache miss时直接解码（用于首图快速显示）
 // ============================================================================
 GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
-    // 先查缓存
+    // 先查缓存 — uploading=像素已在分块上传在飞(#2567): 直接返回让调用方
+    // 走收养等待, 禁止落入下方同步解码(会重复解码同一文件)
     GLTexture cached = loadTexture(path);
-    if (cached.id) return cached;
+    if (cached.id || cached.uploading) return cached;
 
     // 同步解码为不可分片长操作(stb/WIC 库层无分片 API):
     // 调用线程(通常主线程)开 30s 预算窗口防看门狗误报
@@ -831,10 +861,16 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim) {
                        : decodeFileDownsampled(path, g_maxTextureSize);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return {0, 0, 0, 0, 0, false, 0};
 
-    // 存入像素缓存
+    // 存入像素缓存 — 已有更大缓存(他线程先完成, 如warpboot)不覆盖,
+    // 防兜底小口径结果降级既有缓存(与enqueueQuickDecode同款保护)
     {
         std::lock_guard<std::mutex> lock(g_pixelMutex);
-        g_pixelCache[path] = pd;
+        auto it = g_pixelCache.find(path);
+        if (it == g_pixelCache.end() || !it->second.pixels ||
+            std::max(it->second.w, it->second.h) <
+                std::max(pd.w, pd.h)) {
+            g_pixelCache[path] = pd;
+        }
     }
     // 上传到GPU
     GLTexture t = uploadPixelData(path, pd);
@@ -872,6 +908,16 @@ void enqueueQuickDecode(const std::string& path, int maxDim) {
     if (maxDim <= 0) return;
     if (path.substr(0, 10) == "embedded:/") return;
 
+    // 像素缓存已有可用像素 → 无需重复解码（quick 尺寸统一为 uploadCapDim，
+    // 旧缓存条目即使略小也交给 hi-res 升级补齐，不再重解 quick）
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        auto it = g_pixelCache.find(path);
+        if (it != g_pixelCache.end() && it->second.pixels &&
+            it->second.w > 0 && it->second.h > 0)
+            return;
+    }
+
     {
         std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
         if (g_quickInFlight.count(path)) return;  // 已在解码
@@ -887,7 +933,22 @@ void enqueueQuickDecode(const std::string& path, int maxDim) {
         tStart = (double)c1.QuadPart / (double)f.QuadPart;
 #endif
         // 异步解码屏幕尺寸缩略图（WIC scaler / stb box-filter）
+        // 与预加载器/warpboot交叉去重: g_decoding 在飞(别处正在解)则放弃;
+        // 解码期间他人完成并写入缓存则本线程直接丢弃结果。
+        {
+            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            if (g_decoding.count(path)) {
+                std::lock_guard<std::mutex> lk2(g_quickInFlightMutex);
+                g_quickInFlight.erase(path);
+                return;
+            }
+            g_decoding.insert(path);
+        }
         PixelData pd = decodeFileQuick(path, maxDim);
+        {
+            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            g_decoding.erase(path);
+        }
 #ifdef _WIN32
         QueryPerformanceCounter(&c2);
         double tEnd = (double)c2.QuadPart / (double)f.QuadPart;
@@ -896,8 +957,14 @@ void enqueueQuickDecode(const std::string& path, int maxDim) {
 #endif
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
             // 工作线程只写像素缓存（不能调用 GL）
+            // 已有更大缓存(他线程先完成)则不覆盖 — 防小quick降级大缓存
             std::lock_guard<std::mutex> lk(g_pixelMutex);
-            g_pixelCache[path] = pd;
+            auto it = g_pixelCache.find(path);
+            if (it == g_pixelCache.end() || !it->second.pixels ||
+                std::max(it->second.w, it->second.h) <
+                    std::max(pd.w, pd.h)) {
+                g_pixelCache[path] = pd;
+            }
             dbgPrint("[渐进加载] quick解码完成: %s %dx%d (orig %dx%d) 耗时%.0fms\n",
                      path.c_str(), pd.w, pd.h, pd.origW, pd.origH,
                      (tEnd - tStart) * 1000.0);
@@ -917,21 +984,23 @@ bool pollQuickDecode() {
 }
 
 // 查询quick解码是否在飞(主循环超时判定用: 在飞=正常等待, 不在飞=已失败)
+// #2567: warpboot/hiRes/preloader解码注册在g_decoding, quick线程遇之会
+// 让位并清除自己的inFlight标记 — 超时判定必须把g_decoding也算"在飞",
+// 否则warpboot解码大文件(如80MP FCP 2.2s)期间被误判失败, 触发同步兜底
+// 重复解码+主线程降采样(big.fcc实测卡2.3s)
 bool quickDecodeInFlight(const std::string& path) {
-    std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
-    return g_quickInFlight.count(path) > 0;
+    {
+        std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+        if (g_quickInFlight.count(path)) return true;
+    }
+    std::lock_guard<std::mutex> lk(g_decodingMutex);
+    return g_decoding.count(path) > 0;
 }
 
 void enqueueHiResUpgrade(const std::string& path) {
     if (path.empty()) return;
     // 内嵌图片不需要升级
     if (path.substr(0, 10) == "embedded:/") return;
-
-    {
-        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
-        if (g_hiResInFlight.count(path)) return;  // 已在解码
-        g_hiResInFlight.insert(path);
-    }
 
     // 解码尺寸一次到位 = uploadCapDim()（与上传路径同口径）：
     // 旧版按 g_maxTextureSize(16384) 解出全尺寸（5120x3200），
@@ -940,10 +1009,44 @@ void enqueueHiResUpgrade(const std::string& path) {
     // 上传路径零二次降采样，且分块上传管线逐帧分摊驱动拷贝。
     int cap = uploadCapDim();
 
+    // 像素缓存已达 cap → quick 解码就是最终尺寸, 升级解码纯属重复劳动
+    // (旧版对 80MP 大图 quick(5606→上传4096) 后再全量解一遍 4096 产物
+    // 与当前纹理同尺寸被丢弃, 白烧数秒 CPU + 数百 MB 内存)
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        auto it = g_pixelCache.find(path);
+        if (it != g_pixelCache.end() && it->second.pixels &&
+            std::max(it->second.w, it->second.h) >= cap) {
+            dbgPrint("[渐进加载] 跳过高清升级(缓存%dx%d已达cap=%d): %s\n",
+                     it->second.w, it->second.h, cap, path.c_str());
+            return;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        if (g_hiResInFlight.count(path)) return;  // 已在解码
+        g_hiResInFlight.insert(path);
+    }
+
     std::thread([path, cap]() {
+        // 与 quick/preloader 交叉去重(g_decoding): 在飞则本次升级放弃
+        {
+            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            if (g_decoding.count(path)) {
+                std::lock_guard<std::mutex> lk2(g_hiResInFlightMutex);
+                g_hiResInFlight.erase(path);
+                return;
+            }
+            g_decoding.insert(path);
+        }
         // 后台升级前再次检查内存预算——如果系统空闲内存不足以容纳全分辨率版本，
         // 跳过本次升级（decodeFileDownsampled 内部也会按预算钳制 maxDim）。
         PixelData pd = decodeFileDownsampled(path, cap);
+        {
+            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            g_decoding.erase(path);
+        }
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
             // 覆盖像素缓存（之前是缩略图）
             {
