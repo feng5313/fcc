@@ -173,10 +173,9 @@
                                      && !evtW
                                      && waterAt3P(wpS, fishViewCe,
                                                   fishViewSe) < 0.85);
-                    // #2079 常规航点最小持有期(铁律#9497, #12158风主钦定
-                    // 下限3.0s: 决策决定下3秒行为): 到达触发的重决策需持有
-                    // ≥3.0~4.5s — 小池航点收敛同格时防帧级重决策(到达→当帧
-                    // 重决策同结果→再到达=钉死循环)。
+                    // #2079 常规航点最小持有期(铁律#9497): 到达触发的
+                    // 重决策需持有≥1.3~2.2s — 小池航点收敛同格时防帧级
+                    // 重决策(到达→当帧重决策同结果→再到达=钉死循环)。
                     // 事件接管/wpBad/出格/无航点豁免(安全优先于节律)。
                     // extra2.w负区编码-(到期time); 夺食相位机用正time零冲突。
                     bool holdWpS = (p.extra2.w < -0.5 && -p.extra2.w > time);
@@ -187,12 +186,8 @@
                     // (防巡游档速度磨蹭邻格idle航点=绕点打磨)。
                     bool idleInvS = (noIdle6 && p.extra3.y > 3.5
                                      && p.extra3.y < 4.5);
-                    // #12158风主钦定: 决策决定下3秒行为 — 出格强制寻路通道
-                    // 对普通决策鱼须兑现承诺期(旧版无条件逐帧掷骰=贴边鱼
-                    // 方向逐帧换#2079时代靠加大门限打补丁的病根); 仅事件
-                    // 航点粘滞(作者保护场景)即决
                     if(!cellWpS || evtReS || wpBadW_S || idleInvS
-                       || (!bioInGrid && cellWpS && (isEvtWpS || !holdWpS))
+                       || (!bioInGrid && cellWpS)
                        || ((restLegS || length(wpS - pos) < reachRS)
                            && !holdWpS)){
                         int3 ccS = bioCellXYZ(myCellBg);
@@ -259,18 +254,18 @@
                             p.extra3.y = evtW ? 0.0
                                       : ((restS == 5 && fromIdleS) ? 4.5
                                                                    : float(restS));
-                            // 持有期时间戳: (#12158风主钦定: 每次决策决定
-                            // 下3秒行为, 非事件3秒内重复决策=异常路径) —
-                            // 全档承诺下限≥3.0s; 事件清0(到达即恢复=障碍/
-                            // 逃离/夺食豁免) (#2212时长哈希避saltS大值sin)
+                            // 持有期时间戳: 常规1.3~2.2s; idle航段2.2~5.4s
+                            // /慢游3.0~6.0s(三档腿时长近似=决策概率即时间
+                            // 占比, 30/30/40); 事件清0(到达即恢复)
+                            // (#2212 时长哈希避开saltS大幅值sin)
                             p.extra2.w = evtW ? 0.0
                                      : (restS == 4)
-                                       ? -(time + 3.0 + frac(seed * 2.17
-                                                             + time * 3.71) * 2.4)
-                                    : (restS == 5)
-                                      ? -(time + 3.0 + frac(seed * 2.17
-                                                            + time * 3.71) * 3.0)
-                                      : -(time + 3.0 + frac(saltS * 2.13) * 1.5);
+                                       ? -(time + 2.2 + frac(seed * 2.17
+                                                             + time * 3.71) * 3.2)
+                                   : (restS == 5)
+                                     ? -(time + 3.0 + frac(seed * 2.17
+                                                           + time * 3.71) * 3.0)
+                                     : -(time + 1.3 + frac(saltS * 2.13) * 0.9);
                             // #10478/#10488 意图点编码(最终格内xyz偏移;
                             // idle/幻影腿消费端构造, extra.x编码pos偏移)
                             {
@@ -664,12 +659,10 @@
                           // #2225 存量idle腿作废(游速≥1, 同S分支)
                           bool idleInvH = (noIdle6 && p.extra3.y > 3.5
                                            && p.extra3.y < 4.5);
-                           // #12158风主钦定: 出格强制寻路通道对普通决策鱼
-                           // 须兑现3秒承诺(仅事件航点粘滞即决, 同S分支)
-                           if(!cellWp || evtReH || wpBadW_H || idleInvH
-                              || (!bioInGrid && cellWp && (isEvtWpH || !holdWpH))
-                              || ((restLegH || length(headWp - pos) < reachRH)
-                                  && !holdWpH)){
+                          if(!cellWp || evtReH || wpBadW_H || idleInvH
+                             || (!bioInGrid && cellWp)
+                             || ((restLegH || length(headWp - pos) < reachRH)
+                                 && !holdWpH)){
                              // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                              {
                                  int3 ccH = bioCellXYZ(myCellBg);
@@ -764,17 +757,17 @@
                                   p.extra3.y = evtH ? 0.0
                                             : ((restH == 5 && fromIdleH) ? 4.5
                                                                          : float(restH));
-                                   // 持有期时间戳(同S分支; #12158全档承诺
-                                   // 下限≥3.0s, 事件清0豁免, 时长哈希避开
-                                   // salt大幅值sin)
-                                   p.extra2.w = evtH ? 0.0
-                                            : (restH == 4)
-                                              ? -(time + 3.0 + frac(seed * 2.17
-                                                                    + time * 3.71) * 2.4)
-                                          : (restH == 5)
-                                            ? -(time + 3.0 + frac(seed * 2.17
-                                                                  + time * 3.71) * 3.0)
-                                             : -(time + 3.0 + frac(saltH * 2.13) * 1.5);
+                                  // 持有期时间戳(同S分支; idle 2.2~5.4s/
+                                  // 慢游3.0~6.0s, #2212 时长哈希避开salt
+                                  // 大幅值sin)
+                                  p.extra2.w = evtH ? 0.0
+                                           : (restH == 4)
+                                             ? -(time + 2.2 + frac(seed * 2.17
+                                                                   + time * 3.71) * 3.2)
+                                         : (restH == 5)
+                                           ? -(time + 3.0 + frac(seed * 2.17
+                                                                 + time * 3.71) * 3.0)
+                                            : -(time + 1.3 + frac(saltH * 2.13) * 0.9);
                                    // #10478/#10488 意图点编码(最终格内xyz
                                    // 偏移; idle/幻影腿消费端构造)
                                    {
@@ -920,17 +913,17 @@
                                                    : ((restJ2 == 5 && fromIdleJ2) ? 4.5
                                                                                   : float(restJ2));
                                          // 持有期时间戳(同S/H; 夺槽一次性
-                                         // 决策后进入头鱼持有节律; #12158
-                                         // 全档承诺下限≥3.0s, 哈希避开
+                                         // 决策后进入头鱼持有节律; idle
+                                         // 2.2~5.4s/慢游3.0~6.0s, 哈希避开
                                          // salt大幅值sin)
                                          p.extra2.w = evtW ? 0.0
                                                   : (restJ2 == 4)
-                                                    ? -(time + 3.0 + frac(seed * 2.17
-                                                                        + time * 3.71) * 2.4)
+                                                    ? -(time + 2.2 + frac(seed * 2.17
+                                                                        + time * 3.71) * 3.2)
                                                 : (restJ2 == 5)
                                                   ? -(time + 3.0 + frac(seed * 2.17
                                                                       + time * 3.71) * 3.0)
-                                                   : -(time + 3.0 + frac(saltJ2 * 2.13) * 1.5);
+                                                   : -(time + 1.3 + frac(saltJ2 * 2.13) * 0.9);
                                          // #10478/#10488 意图点编码(最终格内
                                          // xyz偏移)
                                          {
@@ -1074,17 +1067,17 @@
                               p.extra3.y = evtW ? 0.0
                                         : ((restL == 5 && fromIdleL) ? 4.5
                                                                      : float(restL));
-                                // 持有期时间戳(同S/H/J2; #12158全档承诺
-                                // 下限≥3.0s, 事件清0豁免, 时长哈希避开salt
-                                // 大幅值sin)
-                                p.extra2.w = evtW ? 0.0
-                                         : (restL == 4)
-                                           ? -(time + 3.0 + frac(seed * 2.17
-                                                               + time * 3.71) * 2.4)
-                                       : (restL == 5)
-                                         ? -(time + 3.0 + frac(seed * 2.17
-                                                             + time * 3.71) * 3.0)
-                                         : -(time + 3.0 + frac(saltL * 2.13) * 1.5);
+                               // 持有期时间戳(同S/H/J2; idle 2.2~5.4s/
+                               // 慢游3.0~6.0s, #2212 时长哈希避开salt
+                               // 大幅值sin)
+                               p.extra2.w = evtW ? 0.0
+                                        : (restL == 4)
+                                          ? -(time + 2.2 + frac(seed * 2.17
+                                                              + time * 3.71) * 3.2)
+                                      : (restL == 5)
+                                        ? -(time + 3.0 + frac(seed * 2.17
+                                                            + time * 3.71) * 3.0)
+                                        : -(time + 1.3 + frac(saltL * 2.13) * 0.9);
                               cellL = pickL;
                               cellWpL = true;
                                // #10478/#10488 意图点编码(最终格内xyz偏移)
