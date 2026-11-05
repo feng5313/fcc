@@ -871,9 +871,9 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         int i = slot - TEX_LEAF_BASE;
         lp.seed=i+1; lp.aspectRatio=0.5f; lp.serration=0.1f; lp.veins=6;
         switch(i) {
-        case 0: lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5; break;   // 柳 — 嫩绿
+        case 0: lp.hue=128;lp.saturation=0.72f;lp.lightness=0.36f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break; // #2594互换: 竹 — 翠绿
         case 1: lp.hue=8;lp.saturation=0.90f;lp.lightness=0.42f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.08f;lp.serration=0.90f;lp.veins=5; break;     // 枫 — 枫叶红
-        case 2: lp.hue=128;lp.saturation=0.72f;lp.lightness=0.36f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9; break; // 竹 — 翠绿
+        case 2: lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5; break;   // #2594互换: 柳 — 嫩绿
         case 3: lp.hue=75;lp.saturation=0.55f;lp.lightness=0.40f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.05f;lp.serration=0.90f;lp.veins=5; break;   // 梧桐 — 黄绿
         case 4: lp.hue=115;lp.saturation=0.58f;lp.lightness=0.24f;lp.shape=ptex::LEAF_TRIFOILATE;lp.aspectRatio=1.28f;lp.serration=0.05f;lp.veins=5; break; // 常春藤 — 深绿
         case 5: lp.hue=48;lp.saturation=0.92f;lp.lightness=0.58f;lp.shape=ptex::LEAF_FAN;lp.aspectRatio=1.05f;lp.serration=0.08f;lp.veins=14;lp.veinContrast=0.04f; break; // 银杏 — 金黄
@@ -1302,12 +1302,12 @@ void ParticleTextureManager::generateAll() {
 
     // === 10种树叶 (TEX_LEAF_BASE=0..9) — 经典默认色 ===
     { ptex::LeafParams lp; lp.width=128; lp.height=128;
-      // 0: 柳叶 — 嫩绿
-      lp.seed=1;lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[0]=ptex::generateLeaf(lp);
+      // 0: 柳叶 — #2594风主令: 与竹叶互换, 现为竹(倒披针形/羽状脉/翠绿)参数组
+      lp.seed=3;lp.hue=128;lp.saturation=0.72f;lp.lightness=0.36f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[0]=ptex::generateLeaf(lp);
       // 1: 枫叶 — 枫叶红
       lp.seed=2;lp.hue=8;lp.saturation=0.90f;lp.lightness=0.42f;lp.shape=ptex::LEAF_PALMATE;lp.aspectRatio=1.08f;lp.serration=0.90f;lp.veins=5;textures[1]=ptex::generateLeaf(lp);
-      // 2: 竹叶 — 翠绿
-      lp.seed=3;lp.hue=128;lp.saturation=0.72f;lp.lightness=0.36f;lp.shape=ptex::LEAF_OBLANCEOLATE;lp.aspectRatio=0.40f;lp.serration=0.0f;lp.veins=9;textures[2]=ptex::generateLeaf(lp);
+      // 2: 竹叶 — #2594风主令: 与柳叶互换, 现为柳(披针形/平行脉/嫩绿)参数组
+      lp.seed=1;lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[2]=ptex::generateLeaf(lp);
       // 3: 梧桐叶 — 黄绿
       lp.seed=4;lp.hue=75;lp.saturation=0.55f;lp.lightness=0.40f;lp.shape=ptex::LEAF_SYCAMORE;lp.aspectRatio=1.05f;lp.serration=0.90f;lp.veins=5;textures[3]=ptex::generateLeaf(lp);
       // 4: 常春藤 — 深绿

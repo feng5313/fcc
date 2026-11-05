@@ -1043,6 +1043,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     }
     if(type==14u) sizeMul = 0.345;
     if(type==15u) sizeMul = 1.2;
+    if(type==2u) sizeMul = 5.0;   // #2594风主令: 轻飘物实际渲染大小×5(面板默认=10)
     #include "type/vs_fish_c.hlsl"
     if(type==8u){
         // 雪雹家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×

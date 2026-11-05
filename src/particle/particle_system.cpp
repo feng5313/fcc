@@ -102,7 +102,7 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Dandelion:
             p.windFactor = 1.0f; // 极轻缓降(质量0.03) → 风感度范围 0~1
-            p.sizeBase = 18.0f;
+            p.sizeBase = 10.0f;  // #2594风主令: 默认大小10(渲染×5见vs_particle_mesh)
             p.sizeVariance = 6.0f;
             p.lifeBase = 8.0f;   // #2475风主令: 轻飘物默认寿命8
             p.lifeVariance = 4.0f;
