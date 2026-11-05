@@ -349,11 +349,14 @@ if not "%BUILD_INSTALLER%"=="1" (
     chcp 65001 >nul
 )
 
-rem #2523(风主令: 所有分发 exe 必须签名): MSIX 构建在无任何真实证书配置
-rem (FCC_TS_VAULT/FCC_SIGN_PFX/FCC_SIGN_SHA1 全空)时, 提前建立本地 dev 证书
-rem CN=fcc 并作为本次构建的统一签名证书 - payload 预签/内层 e 条目/setup
-rem EXE/MSIX 包全链签名, 裸跑 build.bat msix 不再产出无签名 warning。
-rem 注意: 赋值必须在独立行 - 括号块内 %读% 展开的是块解析时的旧值(空)。
+rem #2523 (owner order: every distributed exe must be signed): when an MSIX
+rem build has no real cert configured (FCC_TS_VAULT/FCC_SIGN_PFX/FCC_SIGN_SHA1
+rem all empty), create a local dev cert CN=fcc up front and use it as the
+rem single signing cert for this build - payload presign / inner e entries /
+rem setup EXE / MSIX package all signed, so a bare build.bat msix no longer
+rem emits unsigned warnings.
+rem NOTE: the assignment below must be a standalone line - inside a paren
+rem block, %var% expands to the stale value (empty) from block parse time.
 set "MSIX_DEV_PRE=0"
 if "%BUILD_MSIX%"=="1" if not defined FCC_TS_VAULT if not defined FCC_SIGN_PFX if not defined FCC_SIGN_SHA1 set "MSIX_DEV_PRE=1"
 if "%MSIX_DEV_PRE%"=="1" call :msix_devcert
@@ -367,8 +370,8 @@ if "%MSIX_DEV_PRE%"=="1" set "FCC_SIGN_SHA1=%MSIX_DEV_SHA1%"
 if "%BUILD_INSTALLER%"=="1" (
     echo.
     echo === Clean old installer artifacts ===
-    rem #2523(风主令): build 目录只保留一个 setup EXE 与一个 MSIX - 旧版本
-    rem 产物在每次 installer 构建前全部清除, 不积累。
+    rem #2523 (owner order): keep exactly one setup EXE and one MSIX in the
+    rem build dir - stale artifacts are wiped before every installer build.
     del /q fcc-setup-*-x64.exe 2>nul
     del /q fcc-setup-*-x64.exe.manifest 2>nul
     del /q fcc_uninstaller.exe.manifest 2>nul
@@ -506,10 +509,13 @@ if "%GEN_VER%"=="%SETUP_VER%" (
 )
 :install_prewarm_run
 echo === Install-phase cache prewarm (gen stamp %GEN_OK% ver=%GEN_VER%, setup ver=%SETUP_VER% - version changed) ===
-rem #2210: 安装器/S收尾期(installThread步骤3自身也跑gen)与本处gen并发
-rem 的shader_cache单实例锁竞态会非零退出=虚假WARNING; 锁窗口=安装器
-rem 收尾数秒, 递增等待重试(1s+3s+6s)覆盖; 用户正在运行安装版fcc.exe时
-rem 锁恒持=终败容忍(运行时按需编译, #1708设计语义, NOTE非WARNING)。
+rem #2210: the installer /S finalization (installThread step 3 also runs gen)
+rem can race this gen on the shader_cache single-instance lock and exit
+rem non-zero = spurious WARNING; the lock window is the few seconds of
+rem installer finalization, covered by backoff retries (1s+3s+6s); if the
+rem user is running the installed fcc.exe the lock is held forever, so
+rem tolerate the final failure (runtime compiles on demand, #1708 design;
+rem NOTE, not a WARNING).
 "%LOCALAPPDATA%\fcc\fcc.exe" --gen-shader-cache "%LOCALAPPDATA%\fcc\.cache\shader_cache"
 if errorlevel 1 (
     ping -n 2 127.0.0.1 >nul
