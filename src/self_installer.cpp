@@ -444,7 +444,12 @@ std::string makeInstaller(const std::string& targetPath,
         if (tn == 0 || tn >= MAX_PATH)
             return packErr(cliCtx, "错误: 无法取得临时目录\n",
                            "ERROR: cannot get temp dir\n");
-        std::wstring tmp = std::wstring(wtmp) + L"fcc_sign_inner.exe";
+        // (#2592) 固定名 fcc_sign_inner.exe 在多事务并发构建(同一用户/同一
+        // %TEMP%)时互斥碰撞: 一方 CreateFileW(share=0) 持有, 另一方直接
+        // ERROR_SHARING_VIOLATION "cannot write signing temp file" 构建失败。
+        // PID 后缀彻底消除并发撞名, 各路径仍统一 DeleteFileW 清理。
+        std::wstring tmp = std::wstring(wtmp) + L"fcc_sign_inner_" +
+                           std::to_wstring(GetCurrentProcessId()) + L".exe";
         {
             HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

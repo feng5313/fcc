@@ -228,6 +228,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // 宿主参数(非用户意图, 不剥离会让内层报 "Unknown argument" 退出),
     // 并分离出 argv[0] 之外的纯用户参数串。
     std::wstring args;
+    bool installReq = false;  // #2592: 显式 /S|-S = 安装意图(整词, 同 main_dx11)
     {
         std::wstring cmd = GetCommandLineW();
         size_t i = 0;
@@ -245,6 +246,8 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             const bool inject = tok.size() >= 12 &&
                                 _wcsnicmp(tok.c_str(), L"-ServerName:", 12) == 0;
             if (inject) continue;
+            if (_wcsicmp(tok.c_str(), L"/S") == 0 || _wcsicmp(tok.c_str(), L"-S") == 0)
+                installReq = true;
             if (!args.empty()) args += L' ';
             args += tok;
         }
@@ -254,9 +257,14 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // 生效(普通双击 setup 始终弹安装向导, 保留重装/修复语义): 已安装且
     // 版本 >= 本包 → 直接启动已装 fcc.exe(参数与退出码透传); 未装/旧版
     // → 落入下方安装向导流程。
+    // #2592: /S|-S 显式安装意图必须绕过本捷径走真实安装流程 — 只改资源
+    // 时版本号不变(install.bat msix silent 正是此场景), 而已装 fcc.exe 的
+    // 安装尾部已剥离(isInstallerMode false), 拿 /S 启动它只会 rc=1 报错,
+    // 新包内容永远装不上。Start 菜单启动不带 /S, 捷径行为不变。
     {
         UINT32 pl = 0;
-        if (GetCurrentPackageId(&pl, nullptr) != APPMODEL_ERROR_NO_PACKAGE) {
+        if (!installReq &&
+            GetCurrentPackageId(&pl, nullptr) != APPMODEL_ERROR_NO_PACKAGE) {
             wchar_t lap[MAX_PATH];
             DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lap, MAX_PATH);
             if (ln > 0 && ln < MAX_PATH) {

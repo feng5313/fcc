@@ -699,11 +699,8 @@ for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "(Get-AppxPack
 if defined MSIX_INSTALLLOC if exist "%MSIX_INSTALLLOC%\fcc-setup.exe" (
     echo Silent-installing via "%MSIX_INSTALLLOC%\fcc-setup.exe" /S ...
     start "" /wait "%MSIX_INSTALLLOC%\fcc-setup.exe" /S
-    if errorlevel 1 (
-        echo WARNING: silent install failed rc=%errorlevel% - launch the wizard manually from the Start menu "fcc"
-    ) else (
-        echo OK: MSIX deployed and silently installed to LOCALAPPDATA\fcc
-    )
+    if errorlevel 1 goto msix_silent_failed
+    echo OK: MSIX deployed and silently installed to LOCALAPPDATA\fcc
     exit /b 0
 )
 if defined MSIX_PFN (
@@ -714,6 +711,13 @@ if defined MSIX_PFN (
     echo OK: MSIX deployed - launch the installer from the Start menu entry "fcc".
 )
 exit /b 0
+
+:msix_silent_failed
+rem (#2592) real rc: %errorlevel% inside the parenthesized block above expanded
+rem at parse time and printed a stale 0; after goto the line parses fresh. The
+rem install MUST actually happen - a silent failure has to fail install.bat too.
+echo WARNING: silent install failed rc=%errorlevel% - launch the wizard manually from the Start menu "fcc"
+exit /b %errorlevel%
 
 :after_silent_install
 
