@@ -2277,7 +2277,6 @@ void renderFrame() {
                 ImGui::GetWindowDrawList()->AddRectFilled(
                     ImVec2(hx1, hy1), ImVec2(hx2, hy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-                ImGui::SetTooltip("%s", _("隐藏/显示图片"));
             }
             ImGui::PushStyleColor(ImGuiCol_Text, hideCol);
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));

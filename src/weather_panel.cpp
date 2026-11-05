@@ -237,7 +237,7 @@ void skySection() {
         sliderF(_("循环速度 (分/秒)"), &p.cycleSpeed, 0.0f, 120.0f, "%.1f");
     sliderF(_("太阳方位 (度)"), &p.sunAzimuth, 0.0f, 360.0f, "%.0f");
     sliderF(_("正午太阳高度 (度)"), &p.sunMaxElev, 0.0f, 88.0f, "%.0f");
-    sliderF(_("月相 (0新月-1满月)"), &p.moonPhase, 0.0f, 1.0f);
+    sliderF(_("月相"), &p.moonPhase, 0.0f, 1.0f);
     {
         const char* dayLabel = st.dayF > 0.75f ? _("白天")
                               : (st.dayF > 0.15f ? _("晨昏") : _("夜晚"));
@@ -504,7 +504,7 @@ void waterSection() {
             s_knownShallow[1] = p.waterShallowG;
             s_knownShallow[2] = p.waterShallowB;
         }
-        if (sliderF(_("水色色相 (湖绿→海蓝)"), &s_waterHue, 0.0f, 1.0f)) {
+        if (sliderF(_("水色色相"), &s_waterHue, 0.0f, 1.0f)) {
             float sr, sg, sb;
             std::tie(sr, sg, sb) = hue2rgb(s_waterHue, 0.55f, 0.34f);
             p.waterShallowR = sr; p.waterShallowG = sg; p.waterShallowB = sb;
