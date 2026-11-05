@@ -4,7 +4,10 @@
 // 管线位置: main()体
 // ============================================================================
     // === 近地面减速带 (轻粒子柔和接近地面) ===
-    if(isLight && type!=7u && pos.y < uGround.x + 40.0 && pos.y > uGround.x) {
+    // 鱼群(6)排除 — #2580冲数据铁证: 本块pitchVel×0.2衰减是b12(cos槽)
+    // 唯一可达污染者(track13实测96.6%样本被冲,cos模长塌缩0.0467),
+    // 且通用近地减速违反行为驱动(鱼域由f3水力/航点决策全权管理)
+    if(isLight && type!=7u && type!=6u && pos.y < uGround.x + 40.0 && pos.y > uGround.x) {
         float proximity = 1.0 - (pos.y - uGround.x) / 40.0;
         vel *= lerp(1.0, 0.3, proximity);
         pitchVel *= lerp(1.0, 0.2, proximity);

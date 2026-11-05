@@ -3015,7 +3015,8 @@ void ParticleSystem::trackSample() {
         }
         float spd3 = std::sqrt(b[4] * b[4] + b[5] * b[5] + b[6] * b[6]);
         frame.push_back(spd3);
-        // 状态机状态: yawEMA=atan2(sin槽,cos槽)(权威朝向EMA), pitchEMA=typeColor.z+4
+        // 状态机状态: yawEMA=atan2(sin槽,cos槽)(权威朝向, f4航向块唯一
+        // 写+出生锚角, b11/b12原槽位恢复), pitchEMA=typeColor.z+4
         frame.push_back(std::atan2(b[11], b[12]) * (180.0f / 3.14159265f));
         frame.push_back(b[18] + 4.0f);
         // 真实渲染朝向与速度的3D夹角: 渲染头=Ry(yaw)Rx(pEMA)(0,0,-1)

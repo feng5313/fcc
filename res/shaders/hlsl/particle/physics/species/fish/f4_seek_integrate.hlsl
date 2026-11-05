@@ -25,8 +25,10 @@
         float turnOmegaF = 0.0;
         if(fishStatic){
             // 特写静态锁定: 位置/速度冻结+头朝屏幕右(侧影展示)
+            // 三载体数学同步: yawVel=-π/2, cos=0, sin=-1
+            // (atan2(sin,cos)=-90°=头(1,0)朝+x)
             vel = float3(0.0, 0.0, 0.0);
-            yawVel = -1.5707963; pitchVel = 0.0; rollVel = 1.0;
+            yawVel = -1.5707963; pitchVel = 0.0; rollVel = -1.0;
             roll = 0.0; pitch = 0.30;
         } else {
             // #2210 水流: 本帧在水内(下方自杀块赋值) — 平流门控
@@ -120,15 +122,16 @@
                                  kW21);
                 }
             }
-            // === 越域目标回返: 目标驱动, 替代硬位钳 ===
-            // 出域鱼的目标=域内最近点(0.9×余量), seek行为转向回域; 回域后
-            // 航点系统自然接管。mode3洄游恒向穿越/展台豁免; mask场景mode2
-            // 的xy由水面域承载(只回z)。
-            // 逃离期豁免 — 轴向clamp把边界鱼目标钉到角落(连续点击驱离=
-            // 全群四角排队抖动); 逃离目标=事件航点(bioStepWp界内截断+
-            // 边缘内推已保证界内)。
-            // 越域目标回返(无航点兜底): 有存储航点的鱼由航点带回
-            // (覆写=身后最近点→擦边掉头乒乓, 同f2出格回返修复)
+            // === 越域目标回返: 目标钳制(连续映射), 替代硬位钳 ===
+            // #2580方案C根治双态乒乓: 旧版"出域帧目标=域内最近点, 界内帧
+            // 目标=原目标"逐帧替换=目标方向双值交替(track14实测-15.7°↔
+            // +12.1°)=限角速度下持续满ω摆动。改为出域时把**当前目标整体
+            // 钳到界内**(幂等连续映射): 目标本在界内(航点/幻影)时钳制
+            // 无操作=界内帧与出域帧目标完全一致=零切换; 目标=自身点(idle
+            // 出域)被钳=朝域内最近方向, 方向随位置连续变化。回域后航点
+            // 系统自然接管。mode3洄游恒向穿越/展台/逃离豁免(逃离目标=
+            // 事件航点界内截断已保证); mask场景mode2的xy由水面域承载
+            // (只钳z)。
             if(fishModeF != 3 && !schoolShow && !fleeAll6
                && p.extra3.x >= -1.5){
                 float zCnG = (uBioGridMin.z + uBioGridMax.z) * 0.5;
@@ -137,10 +140,16 @@
                     float2 relDR = pos.xy - boundsCnF.xy;
                     float rlDR = length(relDR);
                     if(rlDR > diskWp * 0.98){
-                        float2 inDR = (rlDR > 1.0) ? relDR / rlDR : float2(1.0, 0.0);
-                        // z保持鱼当前深度(拉回域心=圆盘
-                        // 模式深度抑制), 盘外只回xy盘
-                        targetF = float3(boundsCnF.xy + inDR * diskWp * 0.90, pos.z);
+                        // 盘外: 目标xy径向钳到0.92盘内(幂等), z保持鱼
+                        // 当前深度(拉回域心=圆盘模式深度抑制)
+                        float2 relTD = targetF.xy - boundsCnF.xy;
+                        float rlTD = length(relTD);
+                        if(rlTD > diskWp * 0.92){
+                            float2 inTD = (rlTD > 1.0) ? relTD / rlTD
+                                                       : float2(1.0, 0.0);
+                            targetF.xy = boundsCnF.xy + inTD * diskWp * 0.92;
+                        }
+                        targetF.z = pos.z;
                     }
                 } else {
                     float3 relBR = pos - boundsCnF;
@@ -150,12 +159,16 @@
                                               || abs(relBR.y) > limBR.y))
                               || abs(pos.z - zCnG) > halfZG;
                     if(outBR){
-                        float3 tgtTR = clamp(relBR, -limBR * 0.90, limBR * 0.90);
-                        if(maskXYR) tgtTR.xy = relBR.xy;
-                        targetF = boundsCnF + tgtTR;
-                        // z回返目标=网格界内最近点(0.92余量, 保持深度)
-                        targetF.z = clamp(pos.z, zCnG - halfZG * 0.92,
-                                                zCnG + halfZG * 0.92);
+                        // 盒外: 目标钳到0.92盒内(幂等: 界内目标不变);
+                        // z目标钳到0.92网格带(保持深度方向)
+                        if(!maskXYR){
+                            targetF.xy = boundsCnF.xy
+                                       + clamp(targetF.xy - boundsCnF.xy,
+                                               -boundsExtF.xy * 0.92,
+                                                boundsExtF.xy * 0.92);
+                        }
+                        targetF.z = clamp(targetF.z, zCnG - halfZG * 0.92,
+                                                  zCnG + halfZG * 0.92);
                     }
                 }
             }
@@ -782,78 +795,57 @@
                     vel.z = abs(vel.z) * 0.5;
                 }
             }
-            // 头≡3D速度的水平方向; VS侧pitch=atan(vy,|vxz|)补垂直 → 头≡3D速度。
-            // 分量EMA仅作平滑中间量, 权威朝向yawVel用角度最短弧直接平滑;
-            // 大角差(>45°)立即贴合(头必须跟速度), 小角差快速平滑;
-            // 门限随巡航速度缩放 — 慢鱼(鲸15px/s)巡游时trust不全冻结
+            // === #2580 头朝向=航点决策方向的限角速度跟随(风主#12150:
+            // 一行代码改方向+除逃离外严格角度限制) ===
+            // 方向唯一写入点=块尾三行(角度+cos/sin载体, 全管线唯一运行时
+            // 写鱼头方向处); 唯一驱动=航点决策(targetF=f2航点状态机派生:
+            // 航点/事件航点/4.5幻影/idle自身格)。有目标=朝目标限角速度转,
+            // ω按速度分级=慢速鱼慢转头: <40pxS恒ω1.5rad/s(86°/s)→
+            // 100pxS+线性升至ω6rad/s(344°/s巡航弧线), 逃离ω32rad/s
+            // (0.1s×180°C-start合法); 每帧步进≤ω·dt=物理连续零跳变。
+            // idle/驻留(目标=自身格)=无决策方向=零写入(cos(yaw)≡上帧
+            // 存值幂等)=头纹丝不动。
+            // 渲染权威=原槽位b11/b12(cos/sin双槽, HEAD语义恢复, 鸟/昆虫
+            // 同构EMA槽): 出生cs_emit锚角初值+块尾唯一运行时写; d1近地带
+            // 衰减已排鱼(#2580冲数据根治)=零污染。b15(yawVel)=CS内部角度
+            // 载体(f2低速决策基准/track直读), 与cos/sin同帧同步。
+            // 速度方向与头解耦(真实鱼头先转=侧滑; 速度由seek朝航点收敛)
+            // — 低速瞬时速度方向=力平衡噪声, 与朝向无关=慢速跳动抖动
+            // 根源清除(实测EMA追速度=±180°附近700°/s打摆)。
+            // VS侧pitch=atan(vy,|vxz|)补垂直(不变)。
             {
-                // trust门水平速度按锚系水平面取模 —
-                // length(vel.xz)是平视锚(0°)的水平面; 锚90°(内置鱼,俯视
-                // 水面)的水平面=屏幕xy, 按vel.xz取模会使垂直/斜向游动鱼
-                // spdHF≈0 → trust=0 → yaw冻结在出生值=头-运动方向失配+
-                // 出生统一方向冲边缘钉死。
-                float spdHF = length(vel.xy);
-                // 门限=噪声地板(6~20pxS)仅滤近停抖动, 巡航全程快速转向 —
-                // 绝对像素门限(4K下30~70px/s)恰落速度噪声带: 行为力平衡
-                // 残余使vel方向帧间翻转, 噪声角以trustF²权重进EMA=朝向
-                // 疯狂抖动(瞬时速度噪声≠转向决策)。heading-first后速度噪声
-                // 不再旋转路径(投影钉到heading, 转向只走EMA+ω物理钳);
-                // trust²降单次(EMA τ0.13s+ω钳已双重滤噪)。
-                float thrLoF = 6.0 * pxS;
-                float thrHiF = 20.0 * pxS;
-                float trustF = smoothstep(thrLoF, thrHiF, spdHF);
-                float yawCurF = yawVel;
-                // emaCF/emaSF持久槽=base+12/base+11(yaw EMA专用) — EMA状态
-                // =历史yawRaw向量和, 必须跨帧持久(每帧重置则噪声无平均
-                // 直接进yaw=左右晃动); 槽位已被占→pitch EMA无槽可用,
-                // 俯仰改VS端vy死区方案。
-                float emaCF = pitchVel, emaSF = rollVel;
-                yawCurF = glslMod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
-                if(trustF > 0.001){
-                    // 头≡屏幕运动方向 —
-                    // 渲染是伪3D(pos.xy=屏幕, camPitch只转mesh姿态不转位置投影):
-                    // 俯视下头屏幕投影=(-sinYaw·cosP, cosYaw·cosP), 其y分量∝-vz
-                    // 而屏幕移动y分量=vy → yaw吃vz时vz≠0即侧身平移(出生z扰动大
-                    // =出生后数秒平移; 稳态锚点z波/槽位z带持续注入vz)。按视角把
-                    // yaw的z消费连续替换为y消费: 平视(|sinθ|=0)=atan(-vx,-vz)原
-                    // 语义; 纯俯视(sinθ=+1)=atan(-vx,vy)头恒贴屏幕运动;
-                    // 纯仰视(sinθ=-1)=atan(-vx,-vy)(仰视头投影y'=-cosYaw·cosP)。
-                    // 行为驱动: 只改朝向目标方向, 不动速度/位置。
-                    // mode3不豁免 — mode3 vy保底0.70使屏幕
-                    // 纵向移动来自vy而z带钳反弹后vz≈0 → yaw=atan(-vx,~0)
-                    // 水平头+纯vy垂直移动=侧身平移(违反行为驱动准则)。纵深语义
-                    // 由pitch(全3D速度)承载; 头≡屏幕运动全部模式统一。
-                    // (kPitF已在本块顶部锚系水平面处计算, 此处直接复用)
-                    // 头朝向=速度方向. 不平滑、不限角速度, 避免头和位移分开.
-                    float yawRawF = atan2(-vel.x, vel.y);
-                    float dF = yawRawF - yawCurF;
-                    dF = glslMod(dF + 3.14159265, 6.2831853) - 3.14159265;
-                    yawStepF = dF;
-                    turnNavF = clamp(abs(dF) / 0.8, 0.0, 1.0);
-                    yawCurF = yawRawF;
-                    // emaCF/emaSF(yawEMA槽)=真角度EMA(τ≈0.18s, 最短弧)
-                    // — 逐帧直写cos/sin(yawRaw)会使槽≡当帧vel方向, vel水平
-                    // 方向瞬变(数值噪声/阀门剪分量/水平过零投影放大)同帧透传
-                    // =VS低速头保持门(F5)锚点失效(混合门跟着跳)。EMA滤高频
-                    // 瞬变, 真实转向(C-start 0.2s级)以τ跟随不滞后观感; 高速
-                    // 渲染头仍≡vel(VS conf=1纯yawRaw), EMA仅低速/深潜带生效。
-                    // 步进率×trustF: 低速带(6~20pxS渐变)EMA同步冻结 —
-                    // 否则低速鱼EMA满速转动, VS头=EMA主导(confA≈0.1)=头
-                    // 高速跳变通道。
-                    float emaYawF = atan2(emaSF, emaCF);
-                    float dYawEF = glslMod(yawRawF - emaYawF + 3.14159265,
+                float yawCurF = glslMod(yawVel + 3.14159265,
+                                        6.2831853) - 3.14159265;
+                float dlTgtF = length(toTgtF.xy);
+                if(dlTgtF > 1.0){
+                    // 目标方向=决策意图(世界锚定稳定, 逐帧连续零噪声)
+                    float yawTgtF = atan2(-toTgtF.x, toTgtF.y);
+                    float dF = glslMod(yawTgtF - yawCurF + 3.14159265,
                                        6.2831853) - 3.14159265;
-                    // 逃离期大角差EMA一帧贴齐(渲染头跳变掉头);
-                    // 小角差保持τ平滑(velDes微动不逐帧透传=防抖)
-                    float kEmaF = min(1.0, dt * 5.5) * trustF;
-                    if(fleeAll6 && abs(dYawEF) > 0.5) kEmaF = 1.0;
-                    emaYawF += dYawEF * kEmaF;
-                    emaCF = cos(emaYawF);
-                    emaSF = sin(emaYawF);
+                    // 转向需求(限速前角差, f5摆尾激励消费)
+                    turnNavF = clamp(abs(dF) / 0.8, 0.0, 1.0);
+                    // 严格角度限制(除逃离): ω速度分级 — 慢鱼慢转头
+                    // (#12150/#12152承诺: 慢速≤1.5rad/s=86°/s恒钳,
+                    // 与f2:66低速决策基准20pxS对齐取40pxS全带)
+                    float spdHF = length(vel.xy);
+                    float wMaxF = (fleeAll6 ? 32.0
+                                  : lerp(1.5, 6.0,
+                                         saturate((spdHF - 40.0 * pxS)
+                                                  / (100.0 * pxS)))) * dt;
+                    dF = clamp(dF, -wMaxF, wMaxF);
+                    yawCurF += dF;
+                    yawStepF = dF;   // 实际步进(f5 beatE转弯响应)
+                } else {
+                    // idle/驻留/贴墙钳停(决策目标=自身): 无方向=零写入
+                    yawStepF = 0.0;
+                    turnNavF = 0.0;
                 }
+                // 方向唯一写入(块尾): 角度载体+原槽位cos/sin双载体同步
                 yawVel = yawCurF;
-                pitchVel = emaCF;
-                rollVel  = emaSF;
+                pitchVel = cos(yawCurF);   // →b12(angVel.x) 渲染权威cos
+                rollVel = sin(yawCurF);    // →b11(rotation.w) 渲染权威sin
+                // extra3.w=追击冷却槽(f1:235读/f4:442写, ±time编码) —
+                // 严禁存朝向(追击瞬间被time覆盖=头乱跳)。
             }
 
             // 速度方向只由行为目标决定. 朝向跟速度, 不把速度钉回朝向.

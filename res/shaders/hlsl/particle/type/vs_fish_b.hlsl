@@ -22,11 +22,10 @@
         float pitchHF = (fishAnchorAng > 0.5 && rawHF > -6.0 && rawHF < -2.6)
                       ? clamp(rawHF + 4.0, -1.30, 1.30)
                       : atan2(aimF.y, max(length(aimF.xz), 1e-4));
-        // 渲染头朝向唯一权威=CS heading EMA槽(base+11/12, 真角度
-        // EMA+单帧角步钳+trust低速冻结)。全带消费EMA: 60fps钳步2400°/s
-        // (转弯速度×2后C-start 0.1s×180°=1800°/s不受损, 转弯跟随τ0.0625s),
-        // 连续大步零瞬跳;
-        // trust=0冻结保持, 行为驱动(CS状态机平滑, 非硬编码)。
+        // 渲染头朝向唯一权威=b11/b12(yawEMA cos/sin双槽, 鸟/昆虫同构
+        // EMA槽设计): 出生cs_emit锚角初值+f4航向块尾唯一运行时写(cos/sin
+        // 同步), d1近地带衰减已排鱼(#2580冲数据根治)=零污染。normalize
+        // 容错+出生退化保护(模长<0.5→+y零轴)。
         float yawHF;
         {
             float latS = pdF(base+11);
