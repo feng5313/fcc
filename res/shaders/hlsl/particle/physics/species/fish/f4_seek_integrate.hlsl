@@ -294,6 +294,17 @@
                                 arrMem6 = clamp(distF / max(paceSp * 0.5, 1.0),
                                                 0.0, 1.0);
                             velDesF = dirSeek * paceSp * arrBrake6 * arrMem6;
+                            // #12179/#12180 体轴推进: 鱼只能沿头向游 — 期望
+                            // 速度xy=头向(侧移=体物理错误: 头锁定时速度被
+                            // 拉向侧向目标=横漂), 目标差由航向块ω限角转头
+                            // 处理(速度弧线跟随); z=深度分量保持朝目标深度
+                            {
+                                float3 hdAxF = float3(-sin(yawVel),
+                                                      cos(yawVel), 0.0);
+                                float spdM6F = paceSp * arrBrake6 * arrMem6;
+                                velDesF = float3(hdAxF.xy * spdM6F,
+                                                 dirSeek.z * spdM6F);
+                            }
                         }
                     }
                     float capF = (fishSteerW > 0.001 && fishSteerOrbit > 1.5)
@@ -338,10 +349,15 @@
                     // 0.45× — 减速转弯绕鼠标慢速游2~3秒)
                     if(fishSteerW > 0.001 && p.extra3.y > 2.5)
                         paceF = min(paceF, 0.45);
-                    float3 velDesiredF = seekDirF * ((fishSteerW > 0.001
-                                                     || escRun6)
-                                      ? escSpdF * paceF
-                                      : paceSp * arrBrake6);   // #2225 arrive
+                    float spdDesF = (fishSteerW > 0.001 || escRun6)
+                                  ? escSpdF * paceF
+                                  : paceSp * arrBrake6;   // #2225 arrive
+                    // #12179/#12180 体轴推进(同群分支): 期望速度xy=头向,
+                    // z=深度分量; 鼠标驱离/逃离同样体轴化=头快转+速度弧线
+                    // 跟随(真实C-start), 无侧移通道
+                    float3 hdAxF = float3(-sin(yawVel), cos(yawVel), 0.0);
+                    float3 velDesiredF = float3(hdAxF.xy * spdDesF,
+                                                seekDirF.z * spdDesF);
                     float vdLenBF = length(velDesiredF);
                     if(vlBF > 1.0 && vdLenBF > 1.0){
                         cosSeekF = dot(velDesiredF, vel) / (vlBF * vdLenBF);

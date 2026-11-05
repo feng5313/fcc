@@ -203,7 +203,14 @@
                         // 精度塌缩=每鱼常数, 不可作逐决策随机源。
                         // #10475 idle出口约束: 当前腿idle时只允许idle续/
                         // 原方向慢游(巡航骰归慢游)。
-                        bool fromIdleS = (restLegS && p.extra3.y < 4.5);
+                        // #12179/#12180 风主"idle"=视觉低速悬停: 含巡航腿
+                        // arrive减速尾(track21铁证: 悬停yaw完美冻结, 出口
+                        // 加速后180°弧线掉头进巡航=新航点在身后) — 低速
+                        // 悬停的重决策出口同样只允许idle续/头前慢游;
+                        // 起速(>20pxS)后恢复自由换腿(游动中转向合法)
+                        bool fromIdleS = (restLegS && p.extra3.y < 4.5)
+                              || dot(vel.xy, vel.xy)
+                                 < (20.0 * pxS) * (20.0 * pxS);
                         int restS = 0;
                         if(restGate6 && !evtW){
                             float diceS = frac(sin(seed * 173.7 + time * 91.7
@@ -214,6 +221,16 @@
                             if(diceS < pIdlS && !noIdle6) restS = 4;
                             else if(diceS < pIdlS + 0.30) restS = 5;
                             else if(fromIdleS) restS = 5;
+                        } else if(!evtW && fromIdleS){
+                            // #12170/#12176 风主铁律: idle出口只能是idle续/
+                            // 头前慢游, 无方向变化 — restGate6=false(威胁/
+                            // 快速种/模式3等)掷骰被跳过时restS=0直达巡航=
+                            // 任意方向大掉头(track20铁证: 167/213出口2s内
+                            // 净转>20°, max180°全速掉头) — 掷骰外路径同样
+                            // 兑现约束(restS=5→下方4.5编码=头前幻影直行);
+                            // 真威胁升级fleeAll6时f3逃离目标接管(C-start
+                            // 32rad/s豁免), evtW驱离通道豁免不变
+                            restS = 5;
                         }
                         // 航段参考速度: idle退化距离(原地休游)/慢游半速×
                         // 3~6s/idle航段后恢复巡航按全速放置(防0速链式短航段)
@@ -675,7 +692,9 @@
                                  // (哈希=捕食dice同款, 见S分支注)
                                  // #10475 idle出口约束(同S): 只允许idle续/
                                  // 原方向慢游。
-                                  bool fromIdleH = (restLegH && p.extra3.y < 4.5);
+                                   bool fromIdleH = (restLegH && p.extra3.y < 4.5)
+                                         || dot(vel.xy, vel.xy)
+                                            < (20.0 * pxS) * (20.0 * pxS);
                                   int restH = 0;
                                   if(restGate6 && !evtH){
                                       float diceH = frac(sin(seed * 173.7
@@ -683,10 +702,14 @@
                                                              + saltH * 0.618)
                                                          * 43758.5453);
                                       // #2225 游速≥1不进idle(同S分支)
-                                      if(diceH < 0.10 && !noIdle6) restH = 4;
-                                      else if(diceH < 0.40) restH = 5;
-                                      else if(fromIdleH) restH = 5;
-                                  }
+                                       if(diceH < 0.10 && !noIdle6) restH = 4;
+                                       else if(diceH < 0.40) restH = 5;
+                                       else if(fromIdleH) restH = 5;
+                                   } else if(!evtH && fromIdleH){
+                                       // #12170/#12176 idle出口约束覆盖掷骰
+                                       // 跳过路径(同S分支)
+                                       restH = 5;
+                                   }
                                  // 航段参考速度(同S分支语义)
                                  float spdWpH = paceSp;
                                  if(restH == 4) spdWpH = 1.0;
@@ -851,8 +874,10 @@
                                         // #10475 idle出口约束(同S/H)。
                                         bool restLegJ2 = (p.extra3.y > 3.5
                                                           && p.extra3.y < 5.5);
-                                        bool fromIdleJ2 = (restLegJ2
-                                                           && p.extra3.y < 4.5);
+                                         bool fromIdleJ2 = (restLegJ2
+                                                            && p.extra3.y < 4.5)
+                                               || dot(vel.xy, vel.xy)
+                                                  < (20.0 * pxS) * (20.0 * pxS);
                                         int restJ2 = 0;
                                         if(restGate6 && !evtW){
                                              float diceJ2 = frac(sin(seed * 173.7
@@ -860,10 +885,14 @@
                                                                      + saltJ2 * 0.618)
                                                                  * 43758.5453);
                                              // #2225 游速≥1不进idle(同S分支)
-                                             if(diceJ2 < 0.10 && !noIdle6) restJ2 = 4;
-                                             else if(diceJ2 < 0.40) restJ2 = 5;
-                                             else if(fromIdleJ2) restJ2 = 5;
-                                        }
+                                              if(diceJ2 < 0.10 && !noIdle6) restJ2 = 4;
+                                              else if(diceJ2 < 0.40) restJ2 = 5;
+                                              else if(fromIdleJ2) restJ2 = 5;
+                                         } else if(!evtW && fromIdleJ2){
+                                             // #12170/#12176 idle出口约束覆盖
+                                             // 掷骰跳过路径(同S分支)
+                                             restJ2 = 5;
+                                         }
                                         float spdWpJ2 = paceSp;
                                         if(restJ2 == 4) spdWpJ2 = 1.0;
                                         else if(restJ2 == 5) spdWpJ2 = baseNow * 1.75;
@@ -1021,17 +1050,23 @@
                          // #2212 自巡游航段节律掷骰(群游概率表, 同H —
                          // 换届竞争帧自巡游与整群节律一致)
                          // #10475 idle出口约束(同S/H/J2)。
-                          bool fromIdleL = (restLegL && p.extra3.y < 4.5);
+                           bool fromIdleL = (restLegL && p.extra3.y < 4.5)
+                                 || dot(vel.xy, vel.xy)
+                                    < (20.0 * pxS) * (20.0 * pxS);
                           int restL = 0;
                           if(restGate6 && !evtW){
                                float diceL = frac(sin(seed * 173.7 + time * 91.7
                                                       + saltL * 0.618)
                                                   * 43758.5453);
                               // #2225 游速≥1不进idle(同S分支)
-                              if(diceL < 0.10 && !noIdle6) restL = 4;
-                              else if(diceL < 0.40) restL = 5;
-                              else if(fromIdleL) restL = 5;
-                          }
+                               if(diceL < 0.10 && !noIdle6) restL = 4;
+                               else if(diceL < 0.40) restL = 5;
+                               else if(fromIdleL) restL = 5;
+                           } else if(!evtW && fromIdleL){
+                               // #12170/#12176 idle出口约束覆盖掷骰跳过
+                               // 路径(同S分支)
+                               restL = 5;
+                           }
                           float spdWpL = paceSp;
                           if(restL == 4) spdWpL = 1.0;
                           else if(restL == 5) spdWpL = baseNow * 1.75;
