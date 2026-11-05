@@ -2454,6 +2454,13 @@ void ParticleUI::updateAndRender(float dt) {
     // cooldown计时器(左键散开后10秒内不被吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
+    // 左键按下点(raw屏幕像素) — 长按规则要求按下抬起期间鼠标未移动
+    // (与input_handler右键长按同规则: 距按下点>dragThreshold即拖动, 取消长按)
+    static float s_lmbDownX = 0.0f, s_lmbDownY = 0.0f;
+    if (lmbDown && !lmbWasDown_) {
+      s_lmbDownX = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
+      s_lmbDownY = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+    }
     // #10885: 吸引/驱散极性切换时清残留 — 吸引模式的10s cooldown/长按计时
     // 不应带进另一极性(否则驱散模式长按吸引被残留cooldown静默压制10秒)。
     static float s_attractPrev = 0.0f;
@@ -2479,12 +2486,23 @@ void ParticleUI::updateAndRender(float dt) {
       }
       lmbHoldTime_ = 0.0f;
     } else {
-      // === 驱散模式: 左键点击不散开, 长按(>0.3秒)产生吸引效果 ===
+      // === 驱散模式: 左键点击不散开, 长按(>0.3秒且未移动)产生吸引效果 ===
       if (lmbDown && !inCooldown) {
-        lmbHoldTime_ += dt;
-        if (lmbHoldTime_ > 0.3f) {
-          // 长按: 逐渐增强吸引效果
-          effectiveAttract = std::min(lmbHoldTime_ - 0.3f, 1.0f) * 0.8f;
+        // 长按规则: 按下抬起期间光标距按下点超过dragThreshold=已拖动,
+        // 取消长按判定(与右键长按同规则, 拖动中不再误触长按转吸引)
+        float px = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
+        float py = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+        float moveDist =
+            sqrtf((px - s_lmbDownX) * (px - s_lmbDownX) +
+                  (py - s_lmbDownY) * (py - s_lmbDownY));
+        if (moveDist > g_config.dragThreshold) {
+          lmbHoldTime_ = 0.0f; // 已开始拖动, 取消长按判定
+        } else {
+          lmbHoldTime_ += dt;
+          if (lmbHoldTime_ > 0.3f) {
+            // 长按: 逐渐增强吸引效果
+            effectiveAttract = std::min(lmbHoldTime_ - 0.3f, 1.0f) * 0.8f;
+          }
         }
       } else {
         lmbHoldTime_ = 0.0f;
@@ -7048,6 +7066,12 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
         env.mouseInside &&
         (msmp.valid ? msmp.leftDown
                     : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
+    // 左键按下点(raw屏幕像素) — 长按规则要求按下抬起期间鼠标未移动
+    // (与input_handler右键长按/主系统同规则)
+    if (lmbDown && !fsMouse_.lmbWasDown) {
+      fsMouse_.downX = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
+      fsMouse_.downY = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+    }
     bool inCooldown = fsMouse_.cooldown > 0.0f;
     if (inCooldown)
       fsMouse_.cooldown -= dt;
@@ -7069,10 +7093,20 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
       fsMouse_.holdTime = 0.0f;
     } else {
       if (lmbDown && !inCooldown) {
-        fsMouse_.holdTime += dt;
-        if (fsMouse_.holdTime > 0.3f)
-          effectiveAttract =
-              std::min(fsMouse_.holdTime - 0.3f, 1.0f) * 0.8f;
+        // 长按规则: 按下抬起期间光标距按下点超过dragThreshold=已拖动,
+        // 取消长按判定(拖动中不再误触长按转吸引)
+        float px = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
+        float py = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+        float moveDist = sqrtf((px - fsMouse_.downX) * (px - fsMouse_.downX) +
+                               (py - fsMouse_.downY) * (py - fsMouse_.downY));
+        if (moveDist > g_config.dragThreshold) {
+          fsMouse_.holdTime = 0.0f; // 已开始拖动, 取消长按判定
+        } else {
+          fsMouse_.holdTime += dt;
+          if (fsMouse_.holdTime > 0.3f)
+            effectiveAttract =
+                std::min(fsMouse_.holdTime - 0.3f, 1.0f) * 0.8f;
+        }
       } else {
         fsMouse_.holdTime = 0.0f;
       }

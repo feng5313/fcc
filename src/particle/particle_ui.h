@@ -736,6 +736,9 @@ private:
     float holdTime = 0.0f;
     float lastAttract = 0.0f; // #10885: 上帧mouseAttract_值(极性切换清残留)
     bool lmbWasDown = false;
+    // 左键按下点屏幕像素坐标(raw) — 长按规则要求按下抬起期间鼠标未移动
+    // (与右键长按同规则: 距按下点>dragThreshold即拖动, 取消长按判定)
+    float downX = 0.0f, downY = 0.0f;
   };
   MouseInteractState fsMouse_;
   // FS世界尺寸(=窗口显示px, renderFsToPixels每帧刷新; 供emit位姿基准)
