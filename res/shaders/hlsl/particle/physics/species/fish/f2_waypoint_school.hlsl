@@ -187,8 +187,12 @@
                     // (防巡游档速度磨蹭邻格idle航点=绕点打磨)。
                     bool idleInvS = (noIdle6 && p.extra3.y > 3.5
                                      && p.extra3.y < 4.5);
+                    // #12158风主钦定: 决策决定下3秒行为 — 出格强制寻路通道
+                    // 对普通决策鱼须兑现承诺期(旧版无条件逐帧掷骰=贴边鱼
+                    // 方向逐帧换#2079时代靠加大门限打补丁的病根); 仅事件
+                    // 航点粘滞(作者保护场景)即决
                     if(!cellWpS || evtReS || wpBadW_S || idleInvS
-                       || (!bioInGrid && cellWpS)
+                       || (!bioInGrid && cellWpS && (isEvtWpS || !holdWpS))
                        || ((restLegS || length(wpS - pos) < reachRS)
                            && !holdWpS)){
                         int3 ccS = bioCellXYZ(myCellBg);
@@ -660,10 +664,12 @@
                           // #2225 存量idle腿作废(游速≥1, 同S分支)
                           bool idleInvH = (noIdle6 && p.extra3.y > 3.5
                                            && p.extra3.y < 4.5);
-                          if(!cellWp || evtReH || wpBadW_H || idleInvH
-                             || (!bioInGrid && cellWp)
-                             || ((restLegH || length(headWp - pos) < reachRH)
-                                 && !holdWpH)){
+                           // #12158风主钦定: 出格强制寻路通道对普通决策鱼
+                           // 须兑现3秒承诺(仅事件航点粘滞即决, 同S分支)
+                           if(!cellWp || evtReH || wpBadW_H || idleInvH
+                              || (!bioInGrid && cellWp && (isEvtWpH || !holdWpH))
+                              || ((restLegH || length(headWp - pos) < reachRH)
+                                  && !holdWpH)){
                              // 决策不设格内门(同S分支: 出格头鱼贴边格仍有效)
                              {
                                  int3 ccH = bioCellXYZ(myCellBg);
