@@ -61,7 +61,7 @@ cbuffer b0 Env(960B) b1 PhysicsParams(1888B)
 ### 2.4 词法数据流分析结论（分析脚本+人工核验，temp/phys_split/）
 - **pre→下游真数据流字段 48+5 个**（pitch/pitchVel/yawVel/initLife/size 为多声明一行式漏识别，已人工补录; d3:99-105 写回消费实证）
 - **物种段之间零依赖**: bird↔fish↔insect↔vol/fw/light 无跨段变量（同名均为各自块内局部: sT/pxS/memberN/spacing/w/e/dHue 等逐一排除）
-- **`p`(Particle 副本)写点仅 2 处**: b2b_pop(pre 内部)、d3(post 内部)——**物种/mid 段全部只读 p** → 各单元可直接 `particles[idx]` 重新加载
+- **`p`(Particle 副本)真写点仅 1 处**: d3(post内部, :39/:99-101组装+窄写) — **物种/mid/vol/fw/light/pre主体段全部只读 p** → 各单元可直接 `particles[idx]` 重新加载、零断点。b2b_pop 的"写p"系词法误报(比较符混入正则), 其实际写点=直生子粒子槽 cp→particles[cSlotPp](共享数据直写, 不受拆分影响)。
 - **return 语义三处**: b1 死粒子(回收后 return)、b1p pin(钉住 return=跳过 b2..d3 全部)、fw 双读撕裂(:14 return=跳过 light+post) → 由 alive 协议统一覆盖(§5.3)，**零片段源码修改**
 - **物理链 slotEpoch/varParams 零写入**（写点仅 cs_emit:367 CAS / cs_lua_spawn / CPU 上传）→ 可 SRV 化；vs_particle_mesh:68 已有 varParams SRV t13 先例
 
@@ -115,7 +115,8 @@ pre → bird → fish → insect → mid → vol → fw → light → post
 
 ### 4.3 跨单元数据协议
 
-#### 4.3.1 scratch 缓冲 physState（共享数据核心）
+#### 4.3.1 scratch 缓冲 physState（共享数据核心）— struct 严格 pack 集（208B, 8对齐; #2595监督轮次39权威裁定）
+pack 唯一判据：**声明处→跨单元消费之间存在改写/是中途快照**；纯派生且无改写→只进重算组（§4.3.2），不得双列。
 `RWStructuredBuffer<PhysState> physState : register(u4);`（slot 见 §5.1）
 
 ```hlsl

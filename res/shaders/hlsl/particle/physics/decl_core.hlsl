@@ -16,7 +16,9 @@ RWStructuredBuffer<uint>     freeIndices : register(u1);  // GL binding=1 cohere
 // 每槽epoch(单调递增uint) — 安全环抢索取时bump; 槽主帧首快照ep0,
 // 写回前比对≠即被索取→放弃写回(防128B撕裂)。GLSL核心原子仅标量uint,
 // Particle无标量成员 → 独立epoch数组(GL binding=12)
-RWStructuredBuffer<uint>     slotEpoch : register(u4);
+// (事务#2587拆分§4.4修订: 保持RW-u4 — decl_fw_alloc.hlsl CAS索取方编译期活跃(被调用
+//  函数体fxc做语义检查不DCE), SRV化非法; u4让位计划取消, physState→u3/emitters→t15)
+RWStructuredBuffer<uint>       slotEpoch : register(u4);
 // ============================================================================
 // b0: Env 块(原std140 UBO, 字段顺序/数量逐字节一致, 全部float4数组)
 // 等价C++ struct:
@@ -87,11 +89,15 @@ cbuffer Env : register(b0) {
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
 // lightParams/anisoParams/normalWind = per-emitter光照/各向异性/法线+风系数
 struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
-RWStructuredBuffer<EmitterGPU> emitters : register(u3);   // GL binding=3 EmitterWindBuffer
+// (事务#2587拆分§4.4: u3→t15 SRV — 物理链零写入实证(引用面70行全读; 写方=CPU上传链);
+//  u3让位physState scratch(phys_state.hlsl声明); C++绑定Phase2同步: 物理链t15←emitters SRV视图)
+StructuredBuffer<EmitterGPU> emitters : register(t15);   // GL binding=3 EmitterWindBuffer
 // varParams[type*1024+variant*4+i] (GL binding=13; 与 vs_particle_mesh 同布局):
 //   i=0 shape(mode,aspect,scale,bend) / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //   / 2 fallB(swayHz,glide,dragMul,massMul) / 3 user(lua自由通道)
 //   — 默认=硬编码观感; 256变体×4vec4/类型
+// (事务#2587拆分§4.4修订: 保持RW-u5 — 引用面活跃(b2查表链)且本声明全局唯一(跨链共享,
+//  emit链写方); physState占位计划取消→无槽可腾; t13先例仅vs_particle_mesh单翻译单元)
 RWStructuredBuffer<float4> varParams : register(u5);
 // #2483 点到线段最近点向量(2D) — b2b_pop鼠标轨迹连续判定用(水波dropSeg
 // 点到线段SDF的CS同款几何): |返回值|<域半径 ⟺ 线段与圆域相交, 无采样死角
