@@ -3562,7 +3562,7 @@ int main(int argc, char** argv) {
         // #9640: D3D设备创建先于init线程(#2131已在main入口提前发起, 此处幂等
         // 跳过仅兜底; --gen-shader-cache等skip场景 15s事件超时照跑, 有界)
         dx11CreateDeviceAsync();
-        std::thread([&, bootVideo]() {
+        dx11RunCompileThread(std::function<void()>([&, bootVideo]() {   // (#2595) 8MB栈(原std::thread默认1MB=fish深递归溢出)
             // (#2247) 存活标志RAII: 覆盖本lambda全部return路径(失败3127与正常
             // 收尾), 供drainParticleInitThread在退出前排空本线程。
             s_partThreadAlive.store(true);
@@ -3808,7 +3808,7 @@ int main(int argc, char** argv) {
                 }
                 isup.release();
             }
-        }).detach();
+        }));   // (#2595) 8MB编译线程helper(堆fn线程尾自释放; drain经alive标志语义不变)
     };
 
     // ===== 早kick — 在sidecar解析(约+90ms)前发出, worker建窗/GL

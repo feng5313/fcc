@@ -1466,6 +1466,8 @@ private:
         Buf luaSetStateStage;  // RAW 16+2048×48 (binding18 staging)
         Buf bioGrid;           // uint[262144*8 + N*8] (bioCells[c*8+i]+owner区;
                                //  A/B定稿RWStructuredBuffer<uint>统一u7)
+        Buf physState;         // (#2595拆分§4.3) PhysStateGpu[N] stride200 全零初始化
+                               //  (仅UAV+SRV; u3槽绑定; FS双实例=init(maxP)参数化天然覆盖)
         Buf meshVerts;         // float4[] t4 (mesh顶点流)
         Buf meshInfo;          // int4[64] t5 (offset/count/变体模式/uvRaw)
         Buf meshVarOff;        // int[64*258] t11 (非均匀变体偏移表)
@@ -1499,6 +1501,10 @@ private:
         ID3D11Buffer* cbFillSentinel = nullptr;  // b1 cs_fill_sentinel
 
         // ---- 计算着色器 (D域10个; 源自 hlsl/particle/cs_*.hlsl) ----
+        // (#2595拆分) 物理9单元 csPhys[pre|bird|fish|insect|mid|vol|fw|light|post]
+        // (顺序=每帧dispatch序§4.2; 表kPhysUnitRel见dx11.cpp) — 默认路径;
+        // csPhysics=旧单体(FCC_PHYS_SPLIT=0回退/Phase3金标准对照, Phase4拆)
+        ID3D11ComputeShader* csPhys[9] = {};
         ID3D11ComputeShader* csPhysics = nullptr;
         ID3D11ComputeShader* csEmit = nullptr;
         ID3D11ComputeShader* csDefrag = nullptr;

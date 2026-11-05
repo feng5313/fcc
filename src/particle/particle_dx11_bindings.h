@@ -92,9 +92,12 @@ enum SrvSlot {
 //   规范§2B脚注: 移植中新发现的RW缓冲按"声明顺序续排"局部编号并在此登记。
 // ----------------------------------------------------------------------------
 enum : int {
-    // cs_physics: GL bindings 0,1,2,3,12,13,16 + 15(bioGrid续排)
+    // cs_physics/#2595拆分9单元: GL bindings 0,1,2 + 12,13,16 + 15(bioGrid续排);
+    // **u3双义(拆分§4.4)**: 新路径(默认)=physState scratch; 旧单体FCC_PHYS_SPLIT=0回退时=emitters
     kUPhyParticles = 0, kUPhyFreeList = 1, kUPhyCounters = 2,
-    kUPhyEmitters  = 3, kUPhySlotEpochs = 4, kUPhyVarParams = 5,
+    kUPhyPhysState = 3,   // #2595: physState buffer(PhysStateGpu stride200, fxc列表实测)
+    kUPhyEmitters  = 3,   // 旧单体路径专用(新路径emitters→t3 SRV=kTEmitters全局规范槽)
+    kUPhySlotEpochs = 4, kUPhyVarParams = 5,
     kUPhyWaterEvents = 6, kUPhyBioGrid = 7,      // ⚠ bioGrid=续排登记(GL b15)
     // cs_emit: GL bindings 0,1,2,3,12,13 + 15(bioGrid统一u7; A/B定稿,
     //   u6预留 — 父事务#2159转达: cs_physics/cs_emit bioBuf统一@u7,
@@ -195,6 +198,27 @@ enum : int {
 // ----------------------------------------------------------------------------
 struct F4 { float x = 0, y = 0, z = 0, w = 0; };
 
+// ----------------------------------------------------------------------------
+// #2595 PhysState — 物理9单元跨帧scratch(hlsl/particle/physics/phys_state.hlsl)
+// 布局=fxc列表实测紧打包(p_list.txt; float3=12B无pad/float4=16B/float2=8B/标量4B,
+// 与连续成员自然衔接) — C++仅按stride建buffer不读字段, 镜像供stride断言+回读调试.
+struct PhysStateGpu {
+    /*   0*/ uint32_t alive;         /*   4*/ uint32_t ep0;
+    /*   8*/ float pos[3];           /*  20*/ float vel[3];        /*  32*/ float accel[3];
+    /*  44*/ float roll, pitch;
+    /*  52*/ float rollVel, pitchVel, yawVel;
+    /*  64*/ float life, initLife, size, shapeParam;
+    /*  80*/ float velStep[3];       /*  92*/ float velDir[3];   /* 104*/ float speed;
+    /* 108*/ float fishSteerDir2[2];
+    /* 116*/ float fishSteerDirZ, fishSteerW, fishSteerOrbit;
+    /* 128*/ float fishMouseCpS[2];  /* 136*/ float fishMouseAttract, fishO3;
+    /* 144*/ float fishViewCe, fishViewSe;
+    /* 152*/ float emWindTurb, cloudAdvDrive;
+    /* 160*/ float turbFactor, typeBounce, massInv, fwStarLifeScale, sparkSpdMul;
+    /* 180*/ F4 paperFA;
+    /* 196*/ uint32_t sparkPin4;
+};
+static_assert(sizeof(PhysStateGpu) == 200 && alignof(PhysStateGpu) == 4, "PhysState布局须=fxc实测200B");
 // ----------------------------------------------------------------------------
 // ⚠ 布局权威说明: 以下各 struct 的字段顺序/偏移/总大小 = **编译后DXBC反射
 // 实测**(工具 temp/psD_refl.cpp + D3DReflect)。fxc采用紧打包(连续float2

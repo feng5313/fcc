@@ -89,9 +89,10 @@ cbuffer Env : register(b0) {
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
 // lightParams/anisoParams/normalWind = per-emitter光照/各向异性/法线+风系数
 struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
-// (事务#2587拆分§4.4: u3→t15 SRV — 物理链零写入实证(引用面70行全读; 写方=CPU上传链);
-//  u3让位physState scratch(phys_state.hlsl声明); C++绑定Phase2同步: 物理链t15←emitters SRV视图)
-StructuredBuffer<EmitterGPU> emitters : register(t15);   // GL binding=3 EmitterWindBuffer
+// (事务#2587拆分§4.4修订: u3→t3 SRV(全局SRV规范槽kTEmitters=3) — 物理链零写入实证
+//  (引用面70行全读; 写方=CPU上传链); u3让位physState scratch(phys_state.hlsl声明);
+//  C++绑定Phase2: 物理链9单元t3←emitters SRV视图, u3←physState buffer UAV)
+StructuredBuffer<EmitterGPU> emitters : register(t3);    // GL binding=3 EmitterWindBuffer
 // varParams[type*1024+variant*4+i] (GL binding=13; 与 vs_particle_mesh 同布局):
 //   i=0 shape(mode,aspect,scale,bend) / 1 fallA(flutterMul,tumbleMul,yawSpin,swayAmp)
 //   / 2 fallB(swayHz,glide,dragMul,massMul) / 3 user(lua自由通道)

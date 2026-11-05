@@ -15,6 +15,7 @@
 #include "scene_snapshot.h"  // (#2563) 共享场景快照 — 帧边界失效标记
 #include "warp_boot.h"       // (#2345) WARP首图先行呈现接管/拆卸
 #include <cstdio>
+#include <process.h>   // (#2595) _beginthreadex — 8MB编译线程(cs_phys_fish深递归栈溢出根修)
 #include <cmath>     // llround (#2354 拖动冻结平移位移换算)
 #include <cstdarg>   // setLastShaderError va_list
 #include <cstdlib>   // getenv (FCC_PRESENT_MODE)
@@ -4905,6 +4906,35 @@ bool dx11CompileShader(const char* src, const char* entry, const char* target,
     return dx11CompileShaderEx(src, entry, target, 0, outBlob);
 }
 
+// (#2595) 编译线程栈=64MB虚拟保留(按需commit): d3dcompiler对cs_phys_fish编译单元
+// 深递归**非确定性**(§4.1/§8既有记录"非确定性栈溢出") — 深度可超8MB(实测1MB/8MB
+// 线程均C00000FD; SKIP/OPT均崩; python bench绿=浅样本); 其余单元<1MB, 保留不加码
+static constexpr unsigned kCompileThreadStack = 64u * 1024u * 1024u;
+// (#2595) 8MB编译线程 helper — 语义见 dx11_context.h 声明处(fish深递归栈溢出根修)
+unsigned __stdcall dx11CompileThunk(void* fnStdFunctionPtr) {
+    auto* fn = static_cast<std::function<void()>*>(fnStdFunctionPtr);
+    (*fn)();
+    delete fn;
+    return 0;
+}
+HANDLE dx11SpawnCompileThread(unsigned (__stdcall *fn)(void*), void* arg) {
+#ifdef _WIN32
+    return (HANDLE)_beginthreadex(nullptr, kCompileThreadStack, fn, arg, 0, nullptr);
+#else
+    (void)fn; (void)arg;
+    return nullptr;
+#endif
+}
+void dx11RunCompileThread(std::function<void()> fn) {
+#ifdef _WIN32
+    HANDLE h = dx11SpawnCompileThread(&dx11CompileThunk,
+                                      new std::function<void()>(std::move(fn)));
+    if (h) CloseHandle(h);   // detach语义(任务队列自持生命周期)
+#else
+    std::thread(std::move(fn)).detach();   // 非Windows: 无栈控制机制, 原语义fallback
+#endif
+}
+
 // (#2349) 批量并行编译 — 热重载各组共用: 调用方串行收集源码快照(拼接/
 // 锁内拷贝), 编译段多线程分发(dx11CompileShaderEx 无锁, D3DCompile 纯CPU
 // 并发安全 #2260 实证)。组内串行曾是大组(render 19条/particles 19条/
@@ -4960,10 +4990,18 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
         dx11ApplyBgCompilePriority();
         worker();
     };
-    std::vector<std::thread> ths;
-    for (int i = 1; i < nThreads; i++) ths.emplace_back(spawned);
+    // (#2595) spawn 子线程栈=8MB(std::thread默认1MB=d3dcompiler编cs_phys_fish
+    // 深递归溢出C00000FD实测); trampoline+堆fn按helper约定(arg自释放)。
+    std::function<void()> spawnedFn(spawned);
+    std::vector<HANDLE> hs;
+    for (int i = 1; i < nThreads; i++) {
+        auto* fnp = new std::function<void()>(spawnedFn);
+        HANDLE h = dx11SpawnCompileThread(&dx11CompileThunk, fnp);
+        if (!h) { delete fnp; continue; }   // spawn失败: 任务由其余线程接手(防御兜底)
+        hs.push_back(h);
+    }
     worker();   // 调用线程也参与(优先级不动)
-    for (auto& t : ths) t.join();
+    for (auto h : hs) { WaitForSingleObject(h, INFINITE); CloseHandle(h); }
     dx11SetCompileLabel(nullptr);   // 清标签(线程复用防串扰)
     if (failed.load(std::memory_order_relaxed) != 0) {
         std::lock_guard<std::mutex> lk(s_lastErrMtx);

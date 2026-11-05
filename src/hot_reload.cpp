@@ -81,7 +81,8 @@ int (*s_legacyFallback)() = nullptr;
 // 路径, 实锤nvwgf2umx驱动线程C0000005; particles/softbody组blob→Create*
 // 统一经particleRunOnOwner/mainThreadPost回owner主线程adopt;
 // F#2173: 借用ctx/wgl段整体移除, 保留job队列架构) ----
-std::thread s_glThr;
+std::thread s_glThr;   // (#2595) Windows实际线程=s_glThrH(8MB栈, 见下方helper); 保留非Windows路径
+HANDLE s_glThrH = nullptr;   // (#2595) d3dcompiler编fish深递归需8MB栈(std::thread默认1MB溢出C00000FD实测)
 std::mutex s_glMtx;
 std::condition_variable s_glCv;
 std::deque<std::function<void()>> s_glJobs;
@@ -311,7 +312,11 @@ void cycleDone(unsigned long long seq) {
 }
 
 void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线程可接受
+#ifdef _WIN32
+    dx11RunCompileThread(std::move(f));   // (#2595) 8MB栈(d3dcompiler fish深递归; 原std::thread默认1MB)
+#else
     std::thread(std::move(f)).detach();
+#endif
 }
 
 // toast标签清洗 — 生成lua单引号字符串语法安全(文件名含'/"/\时
@@ -1458,6 +1463,12 @@ void watchLoop() {
     }
 }
 
+// (#2595) 编译job线程生命周期helper — Windows用8MB栈spawn(d3dcompiler编
+// cs_phys_fish深递归, std::thread默认1MB溢出C00000FD实测; 见dx11_context.h)
+static unsigned __stdcall glThreadThunk(void*) { glThreadLoop(); return 0; }
+static bool sGlThrJoinable() { return s_glThrH != nullptr; }
+static void sGlThrJoin() { WaitForSingleObject(s_glThrH, INFINITE); CloseHandle(s_glThrH); s_glThrH = nullptr; }
+static void sGlThrDetach() { CloseHandle(s_glThrH); s_glThrH = nullptr; }   // 原detach语义(进程退出兜底)
 }  // namespace
 
 // ---------------------------------------------------------------- public
@@ -1471,7 +1482,7 @@ void init() {
         std::lock_guard<std::mutex> lk(s_glMtx);
         s_glStop = false;
     }
-    s_glThr = std::thread(glThreadLoop);
+    s_glThrH = dx11SpawnCompileThread(&glThreadThunk, nullptr);   // (#2595) 8MB栈(见namespace helper)
 #endif
     dbgPrint("[hot-reload] 资源热重载中心已启动 (watcher+后台编译线程)\n");
 }
@@ -1491,7 +1502,7 @@ void shutdown() {
         s_glStop = true;
     }
     s_glCv.notify_all();
-    if (s_glThr.joinable()) {
+    if (sGlThrJoinable()) {   // (#2595) handle化(8MB编译线程)
         bool idle;
         {
             std::unique_lock<std::mutex> lk(s_glMtx);
@@ -1499,11 +1510,11 @@ void shutdown() {
                                        [] { return !s_glBusy; });
         }
         if (idle) {
-            s_glThr.join();
+            sGlThrJoin();
         } else {
             dbgPrint("[hot-reload] 退出: 后台编译job 8s未完成, detach由"
                      "进程退出终止(不阻塞退出)\n");
-            s_glThr.detach();
+            sGlThrDetach();
         }
     }
 #endif
@@ -1527,7 +1538,7 @@ void setLocalExtensionDirs(const std::vector<std::string>& dirsUtf8) {
 Status status() {
     Status st;
     st.watcherLive = s_run.load();
-    st.glThreadLive = s_glThr.joinable();
+    st.glThreadLive = sGlThrJoinable();   // (#2595) 8MB编译线程handle化
     {
         std::lock_guard<std::mutex> lk(s_cycMtx);
         st.inFlight = (int)s_cycles.size();

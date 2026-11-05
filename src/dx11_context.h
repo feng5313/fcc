@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>   // (#2595) dx11RunCompileThread std::function
 #include <string>
 #include <vector>
 #include <d3d11.h>
@@ -525,6 +526,17 @@ void dx11SetCompileLabel(const char* label);
 /// 编译 helper spawn 出的子线程调用(线程生命周期限本批任务, 无需恢复);
 /// 参与编译的调用线程不调(其优先级语义归调用方, 可能是主线程)。
 void dx11ApplyBgCompilePriority();
+
+/// (#2595) 编译线程 spawn — 栈=8MB(对齐主线程/STACK:8388608; std::thread
+/// 默认栈≈1MB, d3dcompiler 编 cs_phys_fish 深递归溢出=C00000FD 实测(gen
+/// 预热池/热重载线程两崩案); §4.1 fish 仅主线程 bench 链通过)。仅 Windows。
+/// fn/arg 走 _beginthreadex 约定: arg=堆分配 std::function<void()>*(trampoline
+/// dx11CompileThunk 执行后 delete)。返回线程句柄(调用方 CloseHandle), NULL=失败。
+HANDLE dx11SpawnCompileThread(unsigned (__stdcall *fn)(void*), void* arg);
+/// trampoline(arg=std::function<void()>* 堆对象, 线程尾自释放) — 池内共用
+unsigned __stdcall dx11CompileThunk(void* fnStdFunctionPtr);
+/// detach 跑编译任务(=原 std::thread(fn).detach() 语义, 仅栈扩到8MB)
+void dx11RunCompileThread(std::function<void()> fn);
 /// (#2219) 当前编译进度累计值(dx11SetCompileNotifyHook 回调的 n 同源) —
 /// gen 分支在编译段切换时读基线, 回调侧换算段内计数。
 int dx11CompileProgressCount();

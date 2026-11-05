@@ -48,6 +48,7 @@
 #include <string>
 #include <algorithm>
 #include <thread>      // (#2260) runPrecTasksParallel 并行预编译
+#include <functional>  // (#2595) 编译池8MB线程 std::function任务
 #include <atomic>
 #include <map>       // (#2354) range UAV缓存 — 真GPU驱动partial CPU box写静默丢弃
 
@@ -447,6 +448,54 @@ static bool psrcCopy(const char* relPath, std::string& out) {
     return shaderMgr::getSourceCopy(relPath, "particles", out);
 }
 
+// ============================================================================
+// (#2595拆分Phase2) 物理9单元架构: dispatch链/双路径开关/单元表 (§4.1/§4.2/§7)
+// ============================================================================
+// 双路径开关(§7回滚策略, Phase3金标准通过后拆除): 默认=9单元链;
+// FCC_PHYS_SPLIT=0 → 旧单体内单dispatch(绑定u3=emitters)。
+static bool physSplitOn() {
+    static const bool on = [] {
+        const char* e = getenv("FCC_PHYS_SPLIT");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+// 单元表(顺序=每帧dispatch序§4.2: pre→bird→fish→insect→mid→vol→fw→light→post)
+static const char* const kPhysUnitRel[9] = {
+    "hlsl/particle/cs_phys_pre.hlsl",
+    "hlsl/particle/cs_phys_bird.hlsl",
+    "hlsl/particle/cs_phys_fish.hlsl",
+    "hlsl/particle/cs_phys_insect.hlsl",
+    "hlsl/particle/cs_phys_mid.hlsl",
+    "hlsl/particle/cs_phys_vol.hlsl",
+    "hlsl/particle/cs_phys_fw.hlsl",
+    "hlsl/particle/cs_phys_light.hlsl",
+    "hlsl/particle/cs_phys_post.hlsl",
+};
+// 类型过滤码(§4.3.3重映射后type; -1=无过滤恒dispatch — insect/vol/fw/light体积小
+// 无#2349历史§5.2; 物种激活=运行时决策零permutation, 缓存键恒定)
+static const int kPhysUnitTypeFilter[9] = { -1, 5, 6, -1, -1, -1, -1, -1, -1 };
+// 单元dispatch必要性(运行时决策; bird/fish=激活集判定结果传入, 其余恒dispatch)
+static bool physUnitActive(int unit, bool fishOn, bool birdOn) {
+    if (kPhysUnitTypeFilter[unit] == 5)  return birdOn;
+    if (kPhysUnitTypeFilter[unit] == 6)  return fishOn;
+    return true;
+}
+// 就绪判定(§5.2: 9单元非空; 单元素失败=仅跳过该单元dispatch+dbgPrint D3区)
+// 参数=裸指针数组(GPUResources是private嵌套struct, 文件级函数不可命名其类型)
+static bool physUnitsReady(ID3D11ComputeShader* const* csPhys,
+                           ID3D11ComputeShader* legacy) {
+    if (!physSplitOn()) return legacy != nullptr;
+    for (int u = 0; u < 9; u++) if (!csPhys[u]) return false;
+    return true;
+}
+// rel→单元序号(adopt换装表D5用; -1=非物理单元)
+static int physUnitIndexFor(const char* rel) {
+    for (int u = 0; u < 9; u++)
+        if (std::strcmp(kPhysUnitRel[u], rel) == 0) return u;
+    return -1;
+}
+
 // (#2349) cs_physics 物种物理启用态 — 发射器激活集 ∪ registry 动态注册
 // 行为域(5=bird/6=fish)。gen泵期(发射器未建)与首跑开图前后推导一致 →
 // 宏版hash/sig一致零重编。任意线程。
@@ -471,32 +520,12 @@ static void csPhysSpeciesEnabled(bool& fish, bool& bird) {
     }
 }
 
-// (#2349) cs_physics 物种物理宏裁剪 — fxc 对 CSMain 巨函数超线性(实测
-// 全展开 666KB 冷编 107s; 裁 fish+bird 两连续大段后 6.1s)。全 species
-// 物理(#include 展开)内联于单一 CSMain, fxc 寄存器分配/流图超线性放大;
-// 未激活 species 的 #if 跳过 = 该类型粒子不存在(与 type/ 发射模块激活集
-// 过滤同构), 宏参与缓存 hash(激活态变化=新键, 各版本独立寻址)。
-// fish/bird 为与 body 无变量交叉的连续大段(实测裁后可编译); 小 species
-// (insect/fire/fw/light)有交叉变量依赖(isVolWx 等), 不裁。
-static void csPhysSpeciesMacros(const char* rel, std::vector<Dx11ShMacro>& m) {
-    if (!rel || strcmp(rel, "hlsl/particle/cs_physics.hlsl") != 0) return;
-    bool fish, bird;
-    csPhysSpeciesEnabled(fish, bird);
-    if (!fish) m.push_back({"FCC_NO_FISH_PHYSICS", "1"});
-    if (!bird) m.push_back({"FCC_NO_BIRD_PHYSICS", "1"});
-}
-// (#11678) 激活集变体回退决策 — 运行期场景有发射器时激活集非空:
-// type/ 模块过滤展开(#10646, cs_emit/fs_particle/fs_particle_mesh/
-// vs_particle_mesh 四文件) + cs_physics 物种宏裁剪(#2349) ⇒ 过滤版
-// 源码=独立缓存键; gen 预热恒以空激活集编全量版 → 过滤版必 miss →
-// 首跑开图现场冷编译大 shader 数十秒。激活集组合空间不可枚举(2^N),
-// 全量版=任意过滤版的语义超集(未激活物种=死代码路径) → 缓存优先:
-//   ①过滤版已缓存 → 用过滤版(裁剪版二进制更优, 语义最贴场景)
-//   ②全量版已缓存(gen 恒编) → 用全量版 — 首跑/换场景/任意物种组合
-//     零现场编译, 组合爆炸问题就此消解
-//   ③都 miss(源码变更后) → 过滤版(#10646 本意: 现场编译更快)
-// 全量版宏=无物种裁剪宏(空激活集语义 fish/bird 全启), 与 gen 键一致。
-// src/macros 入参=调用方已收集的过滤版, 按需原位替换。任意线程。
+
+// (#11678→#2595保留) 激活集变体回退 — 服务#10646渲染域过滤展开四文件
+// (cs_emit/fs_particle/fs_particle_mesh/vs_particle_mesh); 物理9单元零宏零
+// permutation(§3目标4), csPhysSpeciesMacros已退役(#2349机制废止·运行时dispatch
+// 决策替代)。回退逻辑原样: ①过滤版已缓存→用; ②全量版已缓存(gen恒编)→回退,
+// 首跑任意组合零现场编译; ③都miss→过滤版。任意线程。
 static void pickActiveVariant(const char* rel, const char* entry, const char* target,
                               UINT flags, bool baseFlavor, std::string& src,
                               std::vector<Dx11ShMacro>& macros) {
@@ -519,12 +548,7 @@ static void pickActiveVariant(const char* rel, const char* entry, const char* ta
 static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
     std::string src;
     if (!psrcCopy(relPath, src)) return false;
-    std::vector<Dx11ShMacro> macros;
-    csPhysSpeciesMacros(relPath, macros);   // (#2349) 宏参与hash, 此路径同键
-    // (#11678) 主线程懒加载兜底路径同款变体回退 — 过滤版 miss 时优先
-    // 全量版缓存, 免同步冷编译(#2228闸门前最后的免编译机会)
-    pickActiveVariant(relPath, "CSMain", "cs_5_0", dxb::compileFlagsFor(relPath),
-                      /*baseFlavor=*/false, src, macros);
+    std::vector<Dx11ShMacro> macros;   // (#2595) 物理链零宏(#2349/#11678退役, §5.2)
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
                              dxb::compileFlagsFor(relPath), &blob,
@@ -695,6 +719,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     luaSpawnStage.release();
     luaSetStateStage.release();
     bioGrid.release();
+    physState.release();   // (#2595拆分) 跨单元scratch PhysStateGpu[N]
     meshVerts.release();
     meshInfo.release();
     meshVarOff.release();
@@ -720,6 +745,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(cbLuaSetState); SAFE_RELEASE(cbCompact); SAFE_RELEASE(cbSort);
     SAFE_RELEASE(cbFillSentinel);
     SAFE_RELEASE(csPhysics); SAFE_RELEASE(csEmit); SAFE_RELEASE(csDefrag);
+    for (int i = 0; i < 9; i++) SAFE_RELEASE(csPhys[i]);   // (#2595拆分)物理9单元
     SAFE_RELEASE(csLuaSpawn); SAFE_RELEASE(csLuaClear);
     SAFE_RELEASE(csLuaSetState); SAFE_RELEASE(csCompact);
     SAFE_RELEASE(csMeshSort); SAFE_RELEASE(csBbSort);
@@ -838,6 +864,17 @@ bool ParticleSystem::init(int maxParticles) {
                                                zeroEpoch.data(), true, true);
         gpu_->slotEpochs.uav = createStructUav(gpu_->slotEpochs.buf, 4);
         gpu_->slotEpochs.srv = createStructSrv(gpu_->slotEpochs.buf, 4);
+    }
+    // ---- (#2595拆分§4.3) 物理单元间scratch PhysState[N] stride200(fxc实测布局) ----
+    // 全零初始化=首帧alive全0(非pre单元早退; pre窗口覆盖全部dispatch线程§4.3.3);
+    // 仅UAV+SRV(§5.2); u3槽绑定, FS双实例由init(maxParticles)参数化天然覆盖.
+    {
+        std::vector<uint8_t> zeroPhys((size_t)maxParticles * sizeof(dxb::PhysStateGpu), 0);
+        gpu_->physState.buf = createStructBuf(sizeof(dxb::PhysStateGpu),
+                                              (size_t)maxParticles,
+                                              zeroPhys.data(), true, true);
+        gpu_->physState.uav = createStructUav(gpu_->physState.buf, sizeof(dxb::PhysStateGpu));
+        gpu_->physState.srv = createStructSrv(gpu_->physState.buf, sizeof(dxb::PhysStateGpu));
     }
     // ---- 生物粒子空间网格(A/B定稿: 单缓冲uint[262144*8 + N*8]) ----
     // 布局与GL binding15单SSBO逐字节同构: bioCells区 cell[c] = u32[8]
@@ -3192,11 +3229,21 @@ void ParticleSystem::update(float dt) {
     // (DX版init已全量编译含physics — 无GL懒加载账; 保留懒加载守卫做
     // 热重载失败后的防御重建路径)
     tTag("post-defrag");
-    if (!gpu_->csPhysics) {
+    if (physSplitOn()) {
+        // (#2595拆分D3) 9单元懒加载兜底: 单单元失败仅跳过该单元dispatch+dbgPrint不阻塞
+        for (int u = 0; u < 9; u++) {
+            if (!gpu_->csPhys[u]) {
+                if (!compileCSFrom(kPhysUnitRel[u], &gpu_->csPhys[u]))
+                    dbgPrint("[particles] #2595 懒加载失败: %s (跳过该单元dispatch)\n",
+                             kPhysUnitRel[u]);
+                tTag("phys-load");
+            }
+        }
+    } else if (!gpu_->csPhysics) {
         compileCSFrom("hlsl/particle/cs_physics.hlsl", &gpu_->csPhysics);
         tTag("phys-load");
     }
-    if (!gpu_->csPhysics) return;
+    if (!physUnitsReady(gpu_->csPhys, gpu_->csPhysics)) return;
 
     dxb::EnvParams envU = {};
     // 全局风消灭旧面板风 — uWindBase恒0 (越界/无归属粒子回退=无风),
@@ -3748,17 +3795,26 @@ void ParticleSystem::update(float dt) {
         ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
     }
 
-    ctx->CSSetShader(gpu_->csPhysics, nullptr, 0);
+    // (#2595拆分D4) 双路径绑定(immediate context全序§4.5): u3双义(§4.4)—
+    // 新链=physState; 旧单体emitters声明已迁t3(decl_core共用), t3←emitters.srv
+    // 两链都绑; slotEpoch/varParams保持RW-u4/u5(活跃CAS点, 偏离①)
+    const bool splitOn = physSplitOn();
+    bool fishOn = false, birdOn = false;   // 运行时dispatch判定(物种启停零permutation)
+    csPhysSpeciesEnabled(fishOn, birdOn);
+    if (!splitOn) ctx->CSSetShader(gpu_->csPhysics, nullptr, 0);   // 旧链预设
     ctx->CSSetConstantBuffers(0, 1, &gpu_->cbEnv);
     ctx->CSSetConstantBuffers(1, 1, &gpu_->cbPhysics);
     bindUav(dxb::kUPhyParticles, gpu_->particles.uav);
     bindUav(dxb::kUPhyFreeList, gpu_->freeList.uav);
     bindUav(dxb::kUPhyCounters, gpu_->counters.uav);
-    bindUav(dxb::kUPhyEmitters, gpu_->emitters.uav);
+    if (splitOn) bindUav(dxb::kUPhyPhysState, gpu_->physState.uav);
+    else         bindUav(dxb::kUPhyEmitters,  gpu_->emitters.uav);   // 旧单体未声明u3, 保留无害
     bindUav(dxb::kUPhySlotEpochs, gpu_->slotEpochs.uav);
     bindUav(dxb::kUPhyVarParams, gpu_->varParams.uav);
     bindUav(dxb::kUPhyWaterEvents, gpu_->waterEvents.uav);
     bindUav(dxb::kUPhyBioGrid, gpu_->bioGrid.uav);
+    { ID3D11ShaderResourceView* srvT3 = gpu_->emitters.srv;   // t3 ← emitters SRV
+      ctx->CSSetShaderResources(dxb::kTEmitters, 1, &srvT3); }
     // 纹理SRV: t36碰撞(E桥接) / t39水mask / t41水点场 / t42波高(E)
     {
         ID3D11ShaderResourceView* srv36 =
@@ -3781,7 +3837,17 @@ void ParticleSystem::update(float dt) {
     if (!physDeferred_) {
         tTag("pre-phys-dispatch");
         int numGroups = (csRange + 63) / 64;
-        ctx->Dispatch(numGroups, 1, 1);
+        if (splitOn) {
+            // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→light→post;
+            //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
+            for (int u = 0; u < 9; u++) {
+                if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
+                ctx->CSSetShader(gpu_->csPhys[u], nullptr, 0);
+                ctx->Dispatch(numGroups, 1, 1);
+            }
+        } else {
+            ctx->Dispatch(numGroups, 1, 1);   // 旧链: shader已在绑定区预设
+        }
         tTag("post-phys-dispatch");
     }
     clearCsUavs(0, 8);
@@ -4246,7 +4312,17 @@ const char* const kDxCsRel[] = {
     "hlsl/particle/cs_mesh_sort.hlsl",
     "hlsl/particle/cs_bb_sort.hlsl",
     "hlsl/particle/cs_fill_sentinel.hlsl",
-    "hlsl/particle/cs_physics.hlsl",
+    "hlsl/particle/cs_physics.hlsl",   // (#2595) 旧单体=回退/金标准对照, Phase3通过后拆
+    // (#2595拆分§4.1) 物理9单元(dispatch序§4.2); gen预热清单自动纳入(§6)
+    "hlsl/particle/cs_phys_pre.hlsl",
+    "hlsl/particle/cs_phys_bird.hlsl",
+    "hlsl/particle/cs_phys_fish.hlsl",
+    "hlsl/particle/cs_phys_insect.hlsl",
+    "hlsl/particle/cs_phys_mid.hlsl",
+    "hlsl/particle/cs_phys_vol.hlsl",
+    "hlsl/particle/cs_phys_fw.hlsl",
+    "hlsl/particle/cs_phys_light.hlsl",
+    "hlsl/particle/cs_phys_post.hlsl",
     // #2515: 查看器/GPU蒙皮姿态CS入预编清单 — 曾缺席致首跑必走主线程懒编译,
     // 被#2228闸门拒绝后 csSkinTried 一次性标志=本进程永久无蒙皮(骨骼动画消失)
     "hlsl/particle/cs_skin_pose.hlsl",
@@ -4326,10 +4402,8 @@ static std::string progsSigForDX() {
         acc += h;
     }
     if (acc.empty()) return std::string();
-    bool fish, bird;
-    csPhysSpeciesEnabled(fish, bird);
-    acc += fish ? "|sF" : "|s-";
-    acc += bird ? "B" : "-";
+    // (#2595§5.2) "|sF/B"物种宏尾缀退役 — sig只依赖源内容; 物种启停=运行时
+    // dispatch决策零permutation(#2349机制废止, csPhysSpeciesEnabled转dispatch判定)
     return acc;
 }
 
@@ -4406,7 +4480,6 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         case ReloadProgs::kPs: t.entry = "PSMain"; t.target = "ps_5_0"; break;
         }
         t.flags = dxb::compileFlagsFor(rel.c_str());
-        csPhysSpeciesMacros(rel.c_str(), t.macros);   // (#2349, 按名内判)
         t.label = rel.c_str();   // (#2424) 源文件标签(GENFILE 上报)
         // (#11678) 激活集变体回退 — init/热重载/换场景的程序集构建咽喉点:
         // 过滤版 miss → 全量版(gen 预热键) → 首跑任意场景零现场编译
@@ -4633,7 +4706,9 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (rel == "hlsl/particle/cs_mesh_sort.hlsl") sw(gpu_->csMeshSort);
             else if (rel == "hlsl/particle/cs_bb_sort.hlsl") sw(gpu_->csBbSort);
             else if (rel == "hlsl/particle/cs_fill_sentinel.hlsl") sw(gpu_->csFillSentinel);
-            else if (rel == "hlsl/particle/cs_physics.hlsl") sw(gpu_->csPhysics);
+            else if (rel == "hlsl/particle/cs_physics.hlsl") sw(gpu_->csPhysics);   // 旧单体(双路径保留, Phase3通过后拆)
+            else if (physUnitIndexFor(rel.c_str()) >= 0)      // (#2595 D5) 9单元换装
+                sw(gpu_->csPhys[physUnitIndexFor(rel.c_str())]);
             // #2515: cs_skin_pose 挂槽 — dispatchGpuSkin 首编在主线程被#2228
             // 闸门拒绝(cache miss)时, 热重载线程编译产物经此换装恢复, 不再
             // "无换装槽位丢弃"致本进程永久无蒙皮(查看器骨骼动画消失根因)
@@ -4869,7 +4944,7 @@ bool ParticleSystem::ensureAdoptInitProgs() {
         {
             std::lock_guard<std::mutex> lk(progsSigMtx_);
             if (!pendingAdoptInit_.sig.empty() &&
-                pendingAdoptInit_.sig == progsSig_ && gpu_->csPhysics) {
+                pendingAdoptInit_.sig == progsSig_ && physUnitsReady(gpu_->csPhys, gpu_->csPhysics)) {   // (#2595 D6)
                 dbgPrint("[particles] init pending与已采纳集同内容, 丢弃\n");
                 pendingAdoptInit_.release();
                 return true;
@@ -4882,7 +4957,7 @@ bool ParticleSystem::ensureAdoptInitProgs() {
     // (#2517风主令) 出图速度优先: 粒子帧绝不等待任何预热 — 预热线程
     // 独立device后台付费, 主线程该跑就跑(JIT HIT多少算多少), 图片/UI
     // 出图路径完全不受影响。
-    return gpu_->csPhysics != nullptr;
+    return physUnitsReady(gpu_->csPhys, gpu_->csPhysics);   // (#2595 D6) 9单元/旧单体按开关判定
 }
 
 // 本系统是否正持有该program对象 — GL版供热重载adopt/cleanup互查
@@ -4975,10 +5050,18 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
         dx11ApplyBgCompilePriority();
         worker();
     };
-    std::vector<std::thread> ths;
-    for (int i = 1; i < nThreads; i++) ths.emplace_back(spawned);
+    // (#2595) spawn 子线程栈=8MB(std::thread默认1MB=d3dcompiler编cs_phys_fish
+    // 深递归溢出C00000FD实测; helper见dx11_context.h)
+    std::function<void()> spawnedFn(spawned);
+    std::vector<HANDLE> hs;
+    for (int i = 1; i < nThreads; i++) {
+        auto* fnp = new std::function<void()>(spawnedFn);
+        HANDLE h = dx11SpawnCompileThread(&dx11CompileThunk, fnp);
+        if (!h) { delete fnp; continue; }   // spawn失败: 任务由其余线程接手(防御兜底)
+        hs.push_back(h);
+    }
     worker();   // 当前线程也参与(优先级不动)
-    for (auto& t : ths) t.join();
+    for (auto h : hs) { WaitForSingleObject(h, INFINITE); CloseHandle(h); }
     dx11SetCompileLabel(nullptr);   // (#2424) 清标签防线程复用串扰
     return failed.load(std::memory_order_relaxed);
 }
@@ -5015,7 +5098,6 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
         t.target = "cs_5_0";
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
-        csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
         // (#11678) 变体回退(base形态): 运行期空闲窗口补编/热重载预编在
         // 激活集非空时收集的是过滤版 → 回退全量版缓存键(gen 恒编 base 全量)
         pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
@@ -5093,7 +5175,6 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
         t.target = "cs_5_0";
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
         t.rel = kDxCsRel[i];
-        csPhysSpeciesMacros(kDxCsRel[i], t.macros);   // (#2349)
         // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
         // 无GPU VM 路径同空集; 语义兜底保持一致
         pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
@@ -5138,7 +5219,6 @@ bool ParticleSystem::injectedSetCacheHot(bool coreOnly) {
         t.entry = "CSMain";
         t.target = "cs_5_0";
         t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
-        csPhysSpeciesMacros(kDxCsRel[i], t.macros);
         pickActiveVariant(kDxCsRel[i], t.entry, t.target, t.flags,
                           /*baseFlavor=*/false, t.src, t.macros);
         if (!dx11ShaderCachePeek(t.src.c_str(), t.entry, t.target, t.flags,

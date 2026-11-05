@@ -46,7 +46,8 @@ struct PhysState {
 // 不DCE → 编译面声明=运行期绑定槽, 全局声明唯一无重叠):
 //   u0 particles | u1 freeList | u2 counters | **u3 physState(本文件)** | u4 slotEpoch RW(decl_core)
 //   u5 varParams RW(decl_core) | u6 waterEvents | bioGrid(bird_grid自身声明槽)
-//   **t15 emitters SRV(decl_core; 物理链零写实证§2.4: 70引用行全读)** — C++绑定Phase2按此表(§5.1)
+//   **t3 emitters SRV(decl_core; 全局SRV规范槽kTEmitters; 物理链零写实证§2.4: 70引用行全读)**
+//   — C++绑定Phase2按此表(§5.1: kUPhyPhysState=3)
 RWStructuredBuffer<PhysState> physState : register(u3);
 
 // isVolWx声明段(纯派生归重算组; vol单元片段:7自声明不用此段—铁律:片段零修改)

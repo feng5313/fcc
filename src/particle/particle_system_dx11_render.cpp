@@ -353,6 +353,12 @@ uint32_t compileFlagsFor(const char* hlslRelPath) {
         strcmp(hlslRelPath, "hlsl/particle/fs_particle.hlsl") == 0 ||
         strcmp(hlslRelPath, "hlsl/particle/fs_particle_mesh.hlsl") == 0)
         return 0x4;   // D3DCOMPILE_SKIP_OPTIMIZATION
+    // (#2595拆分§5.1) 物理9单元初始沿用SKIP(§9复测通过后逐文件放开;
+    // fish=栈溢出高危保留者——仅系统实测链通过, SDK fxc包装器会崩)
+    // (#2595 Phase2实测) fish编译单元d3dcompiler深递归**非确定性**(SKIP/OPT同崩,
+    // 解析阶段行为) — 根修在编译线程栈64MB(dx11_context.h), flag维持原判SKIP
+    if (strncmp(hlslRelPath, "hlsl/particle/cs_phys_", 24) == 0)
+        return 0x4;   // D3DCOMPILE_SKIP_OPTIMIZATION
     return 0;         // 其余全部默认(全优化)
 }
 } // namespace dxb
