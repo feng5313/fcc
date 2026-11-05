@@ -1519,6 +1519,11 @@ private:
         // csPhysics=旧单体(FCC_PHYS_SPLIT=0回退/Phase3金标准对照, Phase4拆)
         ID3D11ComputeShader* csPhys[9] = {};
         ID3D11ComputeShader* csPhysics = nullptr;
+        // (#2597拆分§3.1) 发射7单元 csEmitUnit[gen|spark|bird|fish|snow|fire|fw]
+        // (顺序=每帧dispatch序; 表kEmitUnitRel/行为域kEmitUnitBehavior见
+        // dx11.cpp) — 默认路径(FCC_EMIT_SPLIT=0回退旧单体);
+        // gen=通用域(无type/片段类型+动态own-domain), 其余=行为域特化
+        ID3D11ComputeShader* csEmitUnit[7] = {};
         ID3D11ComputeShader* csEmit = nullptr;
         ID3D11ComputeShader* csDefrag = nullptr;
         ID3D11ComputeShader* csLuaSpawn = nullptr;
@@ -2091,6 +2096,10 @@ private:
     uint64_t drawTypeMask_ = 0;  // 64类型位掩码(动态类型)
     // #2276 per-instance存活粘滞 — 原为update()函数级static, 主/FS两实例共享互相污染
     uint64_t stickyTypes_ = 0;
+    // (#2597拆分§3.1) 发射7单元本帧配额(行为域分组, uploadEmitterData按
+    // typeUniforms().behaviorAlias同源累计 — 与GPU侧uBehaviorAlias上传表
+    // 严格同帧一致; 非本帧类型=0跳过该单元dispatch) 序=gen|spark|bird|fish|snow|fire|fw
+    int emitQuotaByUnit_[7] = {};
 
     // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
@@ -2099,6 +2108,10 @@ private:
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();
+    // (#2597 A3) 物理fish/bird单元dispatch启用判定 — 原依赖#10646激活集
+    // (cs_emit_fish/bird片段名), cs_emit域退役后单源化: 本实例发射器直扫
+    // (behaviorOf解析) ∪ registry动态注册兜底
+    void csPhysSpeciesEnabled(bool& fish, bool& bird) const;
     // 统一兜底: 未初始化的 typeVfx_[i] 槽位填权威默认值
     // (唯一默认值来源=getDefaultVfx*/getDefaultParams) 哨兵: typeVfx_[i][3]<0.5 = 未初始化
     // (Lightning槽存vfxD≥1, 其余存sizeBase>0.5)

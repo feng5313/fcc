@@ -518,33 +518,59 @@ static int physUnitIndexFor(const char* rel) {
     return -1;
 }
 
-// (#2349) cs_physics 物种物理启用态 — 发射器激活集 ∪ registry 动态注册
-// 行为域(5=bird/6=fish)。gen泵期(发射器未建)与首跑开图前后推导一致 →
-// 宏版hash/sig一致零重编。任意线程。
-static void csPhysSpeciesEnabled(bool& fish, bool& bird) {
-    // 空集=forceAll(动态类型)或启动期发射器未就绪, 语义是全包含。
-    // 当成“没有鱼”会裁掉物种物理: 鱼出生后只原地变大, 不游。
-    if (shaderMgr::activeTypeFilesEmpty()) {
-        fish = true;
-        bird = true;
-        return;
+// ============================================================================
+// (#2597拆分§3.1) 发射7单元架构: 分组dispatch链/双路径开关/单元表
+// ============================================================================
+// 双路径开关(§5回滚策略): 默认=7单元链; FCC_EMIT_SPLIT=0 → 旧单体内
+// 单dispatch(回滚通道/金标准对照)。旧cs_emit.hlsl保留不删。
+static bool emitSplitOn() {
+    static const bool on = [] {
+        const char* e = getenv("FCC_EMIT_SPLIT");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+// 单元表(dispatch序=固定; gen在前=通用域兜底位)
+static const char* const kEmitUnitRel[7] = {
+    "hlsl/particle/cs_emit_gen.hlsl",    // 0: 通用域(无type/片段类型+own-domain)
+    "hlsl/particle/cs_emit_spark.hlsl",  // 1: 流光(行为域4)
+    "hlsl/particle/cs_emit_bird.hlsl",   // 2: 飞鸟(行为域5)
+    "hlsl/particle/cs_emit_fish.hlsl",   // 3: 鱼群+fishspawn(行为域6)
+    "hlsl/particle/cs_emit_snow.hlsl",   // 4: 雪雹(行为域8)
+    "hlsl/particle/cs_emit_fire.hlsl",   // 5: 火焰(行为域10)
+    "hlsl/particle/cs_emit_fw.hlsl",     // 6: 烟花(行为域13)
+};
+// 行为域(bh=behaviorAlias重映射后)→单元序号; 其余(含≥18动态域)=gen
+static int emitUnitForBehavior(int bh) {
+    switch (bh) {
+    case 4: return 1;   // Spark
+    case 5: return 2;   // Bird
+    case 6: return 3;   // Fish
+    case 8: return 4;   // SnowHail
+    case 10: return 5;  // Fire
+    case 13: return 6;  // Firework
+    default: return 0;  // gen(叶/瓣/轻飘/纸/雨/闪电/云/烟/水花/水波/虫/泡泡/18+)
     }
-    fish = shaderMgr::activeTypeFilesContains("cs_emit_fish.hlsl");
-    bird = shaderMgr::activeTypeFilesContains("cs_emit_bird.hlsl");
-    if (!fish || !bird) {
-        auto& reg = ParticleRegistry::instance();
-        for (int t : reg.dynamicTypes()) {
-            if (t < (int)ParticleType::Count) continue;  // 内置段由激活集覆盖
-            int b = reg.behaviorOf(t);
-            if (b == 6) fish = true;
-            if (b == 5) bird = true;
-        }
-    }
+}
+// rel→发射单元序号(adopt换装表用; -1=非发射单元)
+static int emitUnitIndexFor(const char* rel) {
+    for (int u = 0; u < 7; u++)
+        if (std::strcmp(kEmitUnitRel[u], rel) == 0) return u;
+    return -1;
+}
+// 就绪判定: 7单元全非空才走新链 — 任一缺失=**整链回退旧单体**(行为完整性
+// 优先: emit漏单元=该类型本帧不出生=明显回归; 物理链是"跳过单元"容错,
+// emit链必须更保守)。调用处: emitUnitsAllReady ? 新链 : (csEmit ? 旧链 : 不发)。
+static bool emitUnitsAllReady(const ID3D11ComputeShader* const* units) {
+    for (int u = 0; u < 7; u++) if (!units[u]) return false;
+    return true;
 }
 
 
-// (#11678→#2595保留) 激活集变体回退 — 服务#10646渲染域过滤展开四文件
-// (cs_emit/fs_particle/fs_particle_mesh/vs_particle_mesh); 物理9单元零宏零
+
+// (#11678→#2595保留) 激活集变体回退 — 服务#10646渲染域过滤展开三文件
+// (fs_particle/fs_particle_mesh/vs_particle_mesh; (#2597 A3) cs_emit域退役
+// 宿主恒全量→退出名单); 物理9单元零宏零
 // permutation(§3目标4), csPhysSpeciesMacros已退役(#2349机制废止·运行时dispatch
 // 决策替代)。回退逻辑原样: ①过滤版已缓存→用; ②全量版已缓存(gen恒编)→回退,
 // 首跑任意组合零现场编译; ③都miss→过滤版。任意线程。
@@ -636,6 +662,35 @@ static void kickBgZeroFillCS() {
     }).detach();
 }
 } // namespace
+
+// (#2349→#2597 A3数据源改造) cs_physics 物种物理启用态 — 原依赖#10646
+// 激活集(cs_emit_fish/bird片段名), cs_emit域退役后单源化: 本实例发射器
+// 直扫(behaviorOf解析行为域; 动态类型registry注册即激活) ∪ registry动态
+// 注册兜底(无发射器也备好 — spawn_batch出生路径)。
+// 语义对齐原activeTypeFilesForEmitters口径: 无该域emitter=停dispatch
+// (长寿命鱼群场景emitter常驻无感; 原全局激活集跨实例并集→实例自治=更
+// 精确, 各自粒子池独立判定正确)。任意线程(owner)。
+// (#2597) C2888: 成员函数定义须在匿名namespace外。
+void ParticleSystem::csPhysSpeciesEnabled(bool& fish, bool& bird) const {
+    fish = false;
+    bird = false;
+    auto& reg = ParticleRegistry::instance();
+    for (const auto& em : emitters_) {
+        int t = (int)em.type;
+        if (t < 0) continue;
+        if (t >= (int)ParticleType::Count) t = reg.behaviorOf(t);
+        if (t == 6) fish = true;
+        if (t == 5) bird = true;
+    }
+    if (!fish || !bird) {
+        for (int t : reg.dynamicTypes()) {
+            if (t < (int)ParticleType::Count) continue;  // 内置段由发射器扫描覆盖
+            int b = reg.behaviorOf(t);
+            if (b == 6) fish = true;
+            if (b == 5) bird = true;
+        }
+    }
+}
 
 // ============================================================================
 // GPUResources — D3D对象生命周期
@@ -768,6 +823,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(cbFillSentinel);
     SAFE_RELEASE(csPhysics); SAFE_RELEASE(csEmit); SAFE_RELEASE(csDefrag);
     for (int i = 0; i < 9; i++) SAFE_RELEASE(csPhys[i]);   // (#2595拆分)物理9单元
+    for (int i = 0; i < 7; i++) SAFE_RELEASE(csEmitUnit[i]);  // (#2597拆分)发射7单元
     SAFE_RELEASE(csLuaSpawn); SAFE_RELEASE(csLuaClear);
     SAFE_RELEASE(csLuaSetState); SAFE_RELEASE(csCompact);
     SAFE_RELEASE(csMeshSort); SAFE_RELEASE(csBbSort);
@@ -2376,6 +2432,10 @@ void ParticleSystem::uploadEmitterData() {
     const int emSlotCount = (int)emitters_.size();
     if ((int)lastLiveEmitter_.size() < emSlotCount)
         lastLiveEmitter_.resize(emSlotCount);
+    // (#2597拆分§3.1) 发射单元分组配额清零(循环内按行为域累计)
+    for (int u = 0; u < 7; u++) emitQuotaByUnit_[u] = 0;
+    TypeTables ttEmit;
+    buildTypeTablesDX(ttEmit);   // 与Pass 2 ep.uBehaviorAlias上传同源快照
     for (int ei = 0; ei < emSlotCount; ++ei) {
         const bool dead = emitters_[ei].type < 0;
         EmitterConfig emLocal;
@@ -2692,6 +2752,11 @@ void ParticleSystem::uploadEmitterData() {
 
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;
+        // (#2597拆分§3.1) 按行为域(bh=uBehaviorAlias重映射后, GPU宿主门同源
+        // 同帧)累计单元配额 — 非本帧类型=0, Pass 2跳过该单元dispatch
+        if (em.type >= 0 && em.type < kMaxParticleTypes && emitThisFrame > 0)
+            emitQuotaByUnit_[emitUnitForBehavior(
+                (int)ttEmit.behaviorAlias[em.type])] += emitThisFrame;
     }
     fwEmitSoftStart_ = false;
     // GPU burst一次性消费(burstConsumed在鱼群发射器调度处置位)
@@ -3936,7 +4001,9 @@ void ParticleSystem::update(float dt) {
 
     // ---- Pass 2: 粒子发射 ----
     // 出生由GPU cs_emit单源(单源保证出生与水域判定同步)
-    if (totalEmit > 0 && gpu_->csEmit) {
+    // (#2597拆分§3.1) 7单元链(全就绪)或旧单体回退; 都缺=不发射(与原语义一致)
+    const bool emitNewChain = emitSplitOn() && emitUnitsAllReady(gpu_->csEmitUnit);
+    if (totalEmit > 0 && (emitNewChain || gpu_->csEmit)) {
         dxb::EmitParams ep = {};
         ep.uEmitterCount = emitEmitterCount;
         ep.uMaxParticles = emitMaxP;
@@ -4041,7 +4108,6 @@ void ParticleSystem::update(float dt) {
         memcpy(ep.uTypeVariantCount, tt.variantCount, sizeof(ep.uTypeVariantCount));
         uploadCb(gpu_->cbEmit, &ep, sizeof(ep));
 
-        ctx->CSSetShader(gpu_->csEmit, nullptr, 0);
         ctx->CSSetConstantBuffers(1, 1, &gpu_->cbEmit);
         bindUav(dxb::kUEmitParticles, gpu_->particles.uav);
         bindUav(dxb::kUEmitFreeList, gpu_->freeList.uav);
@@ -4056,7 +4122,22 @@ void ParticleSystem::update(float dt) {
             (wmActivePhy && waterFieldHasWater_) ? gpu_->waterFieldSrv : nullptr;
         ctx->CSSetShaderResources(dxb::kTWaterField, 1, &srv41);
         int emitGroups = (totalEmit + 63) / 64;
-        ctx->Dispatch(emitGroups, 1, 1);
+        // (#2597拆分§3.1) 分组dispatch: 每单元按**全局总组数**发射 — ei=全局
+        // 发射序号(rngState种子公式消费), 与旧单体bit级一致; 非本类型线程在
+        // 宿主门(gate bhG判定)让出, 冗余线程数≤7×totalEmit可忽略。GPU队列内
+        // dispatch顺序执行, emitterAlive/freeList/freeCursor/maxLiveSlot全原子
+        // — 多次dispatch与单dispatch多线程竞争语义完全一致(方案§3.1交互面
+        // 核查)。本帧零配额单元跳过(按激活类型子集, 典型1~3次dispatch)。
+        if (emitNewChain) {
+            for (int u = 0; u < 7; u++) {
+                if (emitQuotaByUnit_[u] <= 0) continue;
+                ctx->CSSetShader(gpu_->csEmitUnit[u], nullptr, 0);
+                ctx->Dispatch(emitGroups, 1, 1);
+            }
+        } else {
+            ctx->CSSetShader(gpu_->csEmit, nullptr, 0);
+            ctx->Dispatch(emitGroups, 1, 1);
+        }
         clearCsUavs(0, 8);
         clearCsSrvs(dxb::kTAtlas, 16);
         // (#2540诊断) emit dispatch后GPU侧状态每2s一采样 + counters核心字段
@@ -4065,8 +4146,11 @@ void ParticleSystem::update(float dt) {
             static double s_emitDiagT = -10.0;
             if (env_.time - s_emitDiagT >= 2.0) {
                 s_emitDiagT = env_.time;
-                dbgPrint("[emitDiag] totalEmit=%d groups=%d csEmit=%d gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d rangeFloor=%d maxP=%d\n",
-                         totalEmit, emitGroups, gpu_->csEmit ? 1 : 0,
+                dbgPrint("[emitDiag] totalEmit=%d groups=%d chain=%s quota[gen=%d spk=%d bird=%d fish=%d snow=%d fire=%d fw=%d] gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d rangeFloor=%d maxP=%d\n",
+                         totalEmit, emitGroups, emitNewChain ? "7u" : (gpu_->csEmit ? "legacy" : "none"),
+                         emitQuotaByUnit_[0], emitQuotaByUnit_[1], emitQuotaByUnit_[2],
+                         emitQuotaByUnit_[3], emitQuotaByUnit_[4], emitQuotaByUnit_[5],
+                         emitQuotaByUnit_[6],
                          lastGpuFreeCount_, lastGpuAliveCount_, lastGpuEmAlive0_,
                          csRange, stats_.activeParticles, csRangeFloor_, maxParticles_);
             }
@@ -4425,7 +4509,15 @@ namespace {
 // 登记, 预热须显式清单)共用。运行期跟踪为数据驱动(groupSourcePaths,
 // 渲染域mesh/rain/ripple/light懒编译登记即纳入)。
 const char* const kDxCsRel[] = {
-    "hlsl/particle/cs_emit.hlsl",
+    "hlsl/particle/cs_emit.hlsl",   // (#2597) 旧单体=FCC_EMIT_SPLIT=0回退/金标准对照
+    // (#2597拆分§3.1) 发射7单元(dispatch序=gen→特化); gen预热清单自动纳入
+    "hlsl/particle/cs_emit_gen.hlsl",
+    "hlsl/particle/cs_emit_spark.hlsl",
+    "hlsl/particle/cs_emit_bird.hlsl",
+    "hlsl/particle/cs_emit_fish.hlsl",
+    "hlsl/particle/cs_emit_snow.hlsl",
+    "hlsl/particle/cs_emit_fire.hlsl",
+    "hlsl/particle/cs_emit_fw.hlsl",
     "hlsl/particle/cs_lua_spawn.hlsl",
     "hlsl/particle/cs_lua_clear.hlsl",
     "hlsl/particle/cs_lua_setstate.hlsl",
@@ -4818,7 +4910,9 @@ void ParticleSystem::adoptFinishPhase2() {
                 if (cur) cur->Release();
                 cur = s;
             };
-            if (rel == "hlsl/particle/cs_emit.hlsl") sw(gpu_->csEmit);
+            if (rel == "hlsl/particle/cs_emit.hlsl") sw(gpu_->csEmit);   // (#2597)旧单体=SPLIT=0回退链
+            else if (emitUnitIndexFor(rel.c_str()) >= 0)   // (#2597拆分§3.1) 7单元换装
+                sw(gpu_->csEmitUnit[emitUnitIndexFor(rel.c_str())]);
             else if (rel == "hlsl/particle/cs_lua_spawn.hlsl") sw(gpu_->csLuaSpawn);
             else if (rel == "hlsl/particle/cs_lua_clear.hlsl") sw(gpu_->csLuaClear);
             else if (rel == "hlsl/particle/cs_lua_setstate.hlsl") sw(gpu_->csLuaSetState);
@@ -4930,8 +5024,10 @@ void ParticleSystem::reloadPrograms() {
 
 // 发射器类型 → type/模块激活集映射(与 res/shaders/hlsl/particle/type/
 // 拆分模块一一对应; 新拆模块必须同步维护此表 — fs_particle_mesh的
-// #include "type/fs_*.hlsl" 与 cs_emit.hlsl的 "type/cs_emit_*.hlsl"、
-// vs_particle_mesh.hlsl的 "type/vs_*.hlsl")。
+// #include "type/fs_*.hlsl"与vs_particle_mesh.hlsl的"type/vs_*.hlsl"。
+// (#2597 A3) cs_emit域退役: cs_emit_*片段随发射宿主化恒全量编译
+// (cs_emit_{gen,spark,bird,fish,snow,fire,fw}.hlsl include自有片段,
+// 宿主豁免type/过滤), 不再注册激活集)。
 static void typeFilesFor(int t, std::set<std::string>& out) {
     switch (t) {
     case 2:  out.insert("vs_type2.hlsl");           // 轻飘物家族(mesh形变)
@@ -4939,45 +5035,42 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
              out.insert("vs_type17.hlsl");           // 泡泡VS风变形(#2439并入家族v9; case缺失=VS风变形+FS薄膜虹彩全被过滤)
              out.insert("fs_type17_bubble.hlsl"); break;  // 泡泡FS薄膜虹彩(#2439并入家族v9)
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
-    case 4:  // Spark 流光(萤火虫/流星变体)
-        out.insert("cs_emit_spark.hlsl"); break;
-    case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块; emit: 编队)
-        out.insert("fs_insect.hlsl"); out.insert("cs_emit_bird.hlsl");
-        out.insert("vs_bird_a.hlsl"); out.insert("vs_bird_b.hlsl"); break;
-    case 6:  // Fish 鱼群(雪花体积段在鱼body域; 出生预检/出生域重写;
-             // VS形变段a+尺寸段b+近域段c)
-        out.insert("fs_snowvol.hlsl"); out.insert("fs_fish.hlsl");
-        out.insert("cs_emit_fish.hlsl"); out.insert("cs_emit_fishspawn.hlsl");
-        out.insert("vs_fish_a.hlsl"); out.insert("vs_fish_b.hlsl");
-        out.insert("vs_fish_c.hlsl"); break;
+    case 4:  break;   // Spark 流光(#2597 cs_emit_spark宿主恒全量, 无渲染域片段)
+    case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块)
+             out.insert("fs_insect.hlsl");
+             out.insert("vs_bird_a.hlsl"); out.insert("vs_bird_b.hlsl"); break;
+    case 6:  // Fish 鱼群(雪花体积段在鱼body域; VS形变段a+尺寸段b+近域段c;
+             // 出生预检/鱼yaw初始化随cs_emit_fish宿主恒全量#2597)
+             out.insert("fs_snowvol.hlsl"); out.insert("fs_fish.hlsl");
+             out.insert("vs_fish_a.hlsl"); out.insert("vs_fish_b.hlsl");
+             out.insert("vs_fish_c.hlsl"); break;
     case 7:  // Rain 雨(雨丝+落地水花+水波; rain内部分段调ripple/splash →
              // fn 连带激活; call 片段无连带)
-        out.insert("fs_rain.hlsl"); out.insert("fs_splash.hlsl");
-        out.insert("fs_water.hlsl");
-        out.insert("bb_fn_rain.hlsl"); out.insert("bb_call_rain.hlsl");
-        out.insert("bb_fn_ripple.hlsl"); out.insert("bb_fn_splash.hlsl");
-        break;
+             out.insert("fs_rain.hlsl"); out.insert("fs_splash.hlsl");
+             out.insert("fs_water.hlsl");
+             out.insert("bb_fn_rain.hlsl"); out.insert("bb_call_rain.hlsl");
+             out.insert("bb_fn_ripple.hlsl"); out.insert("bb_fn_splash.hlsl");
+             break;
     case 8:  // SnowHail 雪雹(雪flake/冰雹/陨石 + VS mesh形变)
-        out.insert("fs_snow.hlsl"); out.insert("cs_emit_snow.hlsl");
-        out.insert("vs_snowmesh.hlsl"); break;
+             out.insert("fs_snow.hlsl");
+             out.insert("vs_snowmesh.hlsl"); break;
     case 9:  out.insert("fs_lightning.hlsl"); break;   // Lightning 闪电
-    case 10: out.insert("fs_fire.hlsl");               // Fire 火焰(强度坍缩)
-             out.insert("cs_emit_fire.hlsl"); break;
+    case 10: out.insert("fs_fire.hlsl"); break;        // Fire 火焰(强度坍缩; emit随cs_emit_fire宿主#2597)
     case 11: // CloudMist 云雾 (billboard体积路径; vol 内部引用 renderFire
              // 符号 → bb_fn_fire 必须连带激活)
-        out.insert("fs_cloud.hlsl");
-        out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
-        out.insert("bb_fn_fire.hlsl"); break;
+             out.insert("fs_cloud.hlsl");
+             out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
+             out.insert("bb_fn_fire.hlsl"); break;
     case 12: // Smoke 烟雾 (同上 vol→fire 连带; +VS尺寸段)
-        out.insert("fs_smoke.hlsl"); out.insert("vs_smoke_size.hlsl");
-        out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
-        out.insert("bb_fn_fire.hlsl"); break;
-    case 13: out.insert("cs_emit_fw.hlsl"); break;     // Firework 烟花
+             out.insert("fs_smoke.hlsl"); out.insert("vs_smoke_size.hlsl");
+             out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
+             out.insert("bb_fn_fire.hlsl"); break;
+    case 13: break;  // Firework 烟花(#2597 cs_emit_fw宿主恒全量)
     case 14: out.insert("fs_splash.hlsl"); break;      // Splash 旧独立水花
     case 15: out.insert("fs_water.hlsl"); break;       // Ripple 全图水波
     case 16: // Insect 昆虫(翅膀/身体FS + VS形变a/渲染属性b)
-        out.insert("fs_insect.hlsl");
-        out.insert("vs_insect_a.hlsl"); out.insert("vs_insect_b.hlsl"); break;
+             out.insert("fs_insect.hlsl");
+             out.insert("vs_insect_a.hlsl"); out.insert("vs_insect_b.hlsl"); break;
     default: break;   // 0-3 billboard基础类型(叶/瓣/蒲公英/纸)=主文件骨架
     }
 }

@@ -511,9 +511,12 @@ int particleChain() {
             particles::g_particleSystem->reloadPrograms();
         if (particles::g_particleSystemFS)
             particles::g_particleSystemFS->reloadPrograms();
-        int warmIds[4] = {-1, -1, -1, -1};
+        int warmIds[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
         int nWarm = 0;
-        const int warmTypes[4] = {0, 5, 6, 7};   // Leaf/Bird/Fish/Rain
+        // (#2597拆分§3.1) +Spark/SnowHail/Fire/Firework: 发射7单元分组dispatch,
+        // 每单元需真实dispatch一次落驱动JIT缓存(旧单shader全类型同键时代
+        // 4类型即覆盖; 7单元下gen/bird/fish由{0,5,6,7}覆盖, 补4/8/10/13四域)
+        const int warmTypes[8] = {0, 5, 6, 7, 4, 8, 10, 13};   // Leaf/Bird/Fish/Rain/Spark/SnowHail/Fire/Firework
         for (int t : warmTypes) {
             particles::EmitterConfig cfg;
             cfg.type = t;

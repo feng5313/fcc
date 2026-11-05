@@ -1,0 +1,245 @@
+// ============================================================================
+// [cs_emit_post.hlsl] 发射CS公共尾段 (#2597 cs_emit拆分§3.1)
+// = 原 cs_emit.hlsl L901-1128 原样(pt8钳/isVolType块/无限寿命/装配写回/
+// 烟花色/fwKindAlive/fwSfx迫击炮), 类型块按宿主宏门裁剪:
+//   pt8钳=SNOW / isVolType体=GEN|FIRE(条件在mid已按宿主折叠, 非此二单元
+//   恒false走else) / 烟花色+烟花尾=FW。
+// 鱼spawn预检片段(type/cs_emit_fishspawn.hlsl)的include点在宿主文件中
+// 本文件之前(与原cs_emit.hlsl L900位置对应)。
+// ============================================================================
+#if defined(EMIT_U_SNOW)
+    if(pt==8u){
+        // 雪雹: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
+        // 大小滑条最小值0全类型 — 下限0 (0=不可见合法值)
+        psize = clamp(psize, 0.0, 160.0);
+        // 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
+        // 冰雹/陨石(hv4-9)坠落很快出画钳短防堆积 — #10150雹(hv4-5)放宽5.5s:
+        // 反推出生在视野上方+坠速600px/s, 落底部水线需~4.2s, 短钳会半路消亡
+        if(variant >= 6u) life = min(life, 2.8);
+        else if(variant >= 4u) life = min(life, 5.5);
+    }
+#endif
+    if(isVolType){
+#if defined(EMIT_U_GEN) || defined(EMIT_U_FIRE)
+        vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
+        if(pt==7u) psize = clamp(psize, 4.0, 16.0);
+        else if(pt==10u) psize = clamp(psize, 0.0, 220.0); // 大小滑条0~160, 下限0 (大小0=极小火舌)
+        else if(pt==11u || pt==12u){
+            // 语义: paramSize = 云絮团块半宽(像素)
+            // v58烟雾: 发射时随机30%~100%体量(此后CS按年龄扩散生长, VS不重算)
+            // 云雾(11): VS 每帧用 uTypeVfx[11].w 重算(保留原逻辑)
+            if(pt==12u){
+                float D=max(e.lifeParams.z, 0.0);
+                psize = lerp(D*0.30, D, rnd());
+                psize = clamp(psize, 4.0, 1500.0);
+            } else {
+                float D=max(e.lifeParams.z, 0.0);
+                psize=D;
+                psize=clamp(psize, 0.0, 1500.0);
+            }
+         }
+         else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
+        else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
+        else if(pt==8u) psize = clamp(psize, 5.0, 30.0);
+        // 鱼缸: fbx鱼按物种编码size(13~58), 可见全长=psize×sizeMul×0.43×sS
+        // (sizeMul=fsv钳档5.26~6.38); 上限300容纳大鱼种
+        // 大小滑条下限0全类型 (0=不可见合法值)
+         else if(pt==6u) psize = clamp(psize, 0.0, 300.0);
+         // 流光: 光影(sv0)=点光, 光照半径需要大画布 — 上限400(UI滑条同源);
+         // 其余变体保持36(发光点形态)
+         else if(pt==4u) psize = (variant==0u) ? clamp(psize, 0.0, 400.0)
+                                               : clamp(psize, 0.0, 36.0);
+         else psize = clamp(psize, 0.0, 36.0);
+        // 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
+        // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);
+        // 寿命0.3~30全范围有效(无1.8硬钳)
+        if(pt==10u){
+            if(life >= 29.9) life = 100000.0;
+            else life = clamp(life, 0.3, 30.0);
+        }
+        if(pt==11u || pt==12u) life = clamp(life, 2.0, 30.0); // 与UI寿命上限一致; 生消按比例25%/25%
+        if(pt==7u) life = min(life, 2.8);
+        // v57 烟雾(升腾系)与云雾分流: 烟=明确上升初速 + per-variant 体量/寿命
+        if(pt==11u || pt==12u){
+            vel.x *= 0.15; vel.z = 0.0;
+            // v60: 云雾(11)/烟雾(12)发射时分配【不重叠】的z带→相对深度顺序恒定→交叠区over混合顺序稳定→消除两者间z-fighting闪烁。
+            //      默认平视(viewAngle≈0.5,pitchCam≈0)时渲染深度∝pos.z且z大=远:
+            //      烟雾(前景/更近)=更负z带[-8,-4.5]; 云雾(背景/更远)=较浅z带[-4,-0.5]; 中间[-4.5,-4]留空隔离带。
+            if(pt==12u){
+                pos.z = -(4.5 + rnd() * 3.5);   // 烟雾前景带 [-8,-4.5]
+            } else {
+                pos.z = -(0.5 + rnd() * 3.5);   // 云雾背景带 [-4,-0.5]
+            }
+            if(pt==12u){
+                // 升腾烟系: 初速取发射速度向上 (speedBase=1, UI「速度」可调);
+                // 后续每帧由物理CS按「升腾速度」滑条目标趋近, 这里只管起步
+                vel.y = abs(vel.y);
+                uint sv=min(variant, 9u);
+                // 寿命严格=参数(无各变体系数0.95/1.15/0.90/1.20;
+                // 系数会让参数30时部分变体27s, 跨29.9无限寿命边界生死混合)。psize乘数保留
+                if(sv<=2u){                // 水蒸气(0-2): 大团蓬松
+                    psize *= lerp(0.85, 1.20, rnd());
+                } else if(sv<=5u){         // 热雾(3-5): 宽展薄纱
+                    psize *= lerp(1.05, 1.35, rnd());
+                } else if(sv==6u || sv==8u || sv==9u){ // 炊烟/青烟/蜡烛: 细瘦
+                    psize *= lerp(0.42, 0.68, rnd());
+                } else {                   // 黑烟(7): 粗大浓重
+                    psize *= lerp(1.00, 1.40, rnd());
+                }
+            } else {
+                vel.y = max(abs(vel.y), 6.0) * 0.35;
+            }
+            if(pt==11u){
+                uint sv=min(variant, 9u);
+                if(sv<=1u){ // 水蒸气: 更快上升、略瘦
+                    vel.y = max(abs(vel.y), 9.0) * 0.55;
+                    psize *= lerp(0.70, 0.95, rnd());
+                } else if(sv==4u || sv==5u){ // 白云: 慢漂、更大更蓬
+                    vel.y = max(abs(vel.y), 2.5) * 0.16;
+                    vel.x *= 0.35;
+                    psize *= (sv==4u) ? lerp(1.05, 1.35, rnd()) : lerp(1.20, 1.55, rnd());
+                    psize=clamp(psize, 0.0, 1500.0);
+                } else if(sv>=8u){ // 雾气: 几乎不升、很散
+                    vel.y = max(abs(vel.y), 1.5) * 0.12;
+                    psize *= lerp(1.10, 1.40, rnd());
+                    psize=clamp(psize, 0.0, 1500.0);
+                }
+            }
+        }
+        initLife = life;
+#endif
+    } else {
+        if(pt!=9u && !leafRT && !precipRT) vel.z += (rnd()-0.5)*sp*0.3;
+        if(pt==9u){ vel=float3(0.0,0.0,0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
+    }
+    // 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
+    // ≈27.7h, 不因寿命到期销毁; 出图(oob出界回收)/
+    // killType等显式清除不受影响。置于所有类型钳制之后(先钳后判, 冰雹陨石2.8s/
+    // 闪电0.9s等短寿命钳制不被顶格值覆盖); 与鸟case5/火焰isVolType既有1e5幂等。
+    // 寿命>29.9对**全部类型**无限寿命处理(含流光/雨/烟花/水花/水波随机寿命路径)。
+    if(life >= 29.9){
+        life = 100000.0;
+        initLife = life;
+    }
+    Particle p;
+    p.posSize=float4(pos,psize); p.velLife=float4(vel,life);
+    // 闪电/烟花/火焰: 禁止随机 roll (否则带状/电弧绕心拧转、方边外露)
+    // 昆虫/飞鸟: roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
+    // 鱼群(t6)同样禁随机roll(否则鱼出生随机翻转: 背鳍忽上忽下/
+    //          countershading背腹色颠倒, 侧视对称无法察觉)
+    // 流星(sv8): 首帧roll即对齐速度方向 (尾迹拖后, 等不到下一帧物理CS)
+    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u || pt==6u) ? 0.0
+                   : (meteRoll > -99.0) ? meteRoll : rnd()*6.2832;
+    if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
+    // 飞鸟初始水平平飞, pitch=0
+    if(pt==5u){ initPitch=0.0; }
+    // t12烟雾 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
+    //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
+    if(pt==12u){ irv=0.0; initRoll=psize; }
+    if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
+    p.rotation=float4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
+    p.angVel=float4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
+    // 鱼群槽位(variant5-9)出生时映射渲染物种texIdx=62-66 —
+    // shapeParam保留群槽位(cs_physics群行为/mode3洄游), 渲染mesh/皮肤=成员物种:
+    // 小鱼群→小鱼(62) / 大鱼群→大鱼(63) / 锦鲤群→红金锦鲤随机混合(64/65)
+    // / 鲑鱼群·洄游群→鲑鱼(66); atlas槽67-71=dup皮肤(存档兼容)
+    // 仅内置群槽5-9重映射 — 动态类型own-domain槽段=真实物种
+    if(pt==6u && !aliasE && variant >= 5u && variant < 10u){
+        float rSp = (variant==5u) ? 0.0 : (variant==6u) ? 1.0
+                  : (variant==7u) ? ((rnd() < 0.5) ? 2.0 : 3.0) : 4.0;
+        texIdx = typeBase + rSp;
+    }
+    p.typeColor=float4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
+#if defined(EMIT_U_FW)
+    // 烟花随机色: 禁止白色主粒子 — 仅彩色 (S=0.99 L=0.5)
+    if(pt==13u && e.typeParams.z < 0.0){
+        const int N = 13;
+        static const float fH[13] = {
+            2.0, 8.0, 28.0, 32.0, 48.0, 55.0,
+            128.0, 135.0,
+            215.0, 222.0,
+            290.0, 300.0,
+            330.0
+        };
+        int ci = int(floor(rnd() * float(N)));
+        ci = clamp(ci, 0, N - 1);
+        // 彩色: S=0.99 L=0.5
+        p.typeColor = float4(13.0, texIdx, floor(fH[ci]) + 0.99, 0.50);
+        // 特殊模型在随机池中保留经典主体色, 便于辨认效果
+        if(abs(iyv - 4.0) < 0.5) p.typeColor = float4(13.0, texIdx, 55.99, 0.50);      // 满天星 黄
+        else if(abs(iyv - 5.0) < 0.5) p.typeColor = float4(13.0, texIdx, 55.99, 0.50); // 盘龙 黄
+        else if(abs(iyv - 6.0) < 0.5) p.typeColor = float4(13.0, texIdx, 128.99, 0.50); // 大椰树 绿
+    } else if(pt==13u){
+        // 非随机模型: 完整尊重自定义主体色 (H/S/L), 不强制冲成 S=1 L=0.5
+        float hInt = floor(e.typeParams.z);
+        float sIn = frac(e.typeParams.z);
+        if(sIn < 0.001) sIn = 0.0;
+        float sUse = clamp(sIn, 0.0, 0.99);
+        float L = clamp(e.typeParams.w, 0.0, 1.0);
+        // 禁止白色主粒子: 低饱和+高亮度 → 提升饱和度并限制亮度
+        if(sUse < 0.15 && L > 0.82){
+            sUse = max(sUse, 0.15);
+            L = min(L, 0.80);
+        }
+        if(sUse < 0.01) sUse = 0.01; // 避免 VS 着色当成无色崩掉
+        p.typeColor = float4(13.0, texIdx, hInt + sUse, L);
+    }
+#endif
+    float phaseW = 0.0;
+    if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
+    if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
+    // 鱼出生尾摆相位均匀随机[0,2π) — 否则全群同相位起步=齐刷刷同步摆尾;
+    // CS swimPhase累加器从此值连续积分 (extra.w槽位按type与splash/ripple互斥复用)
+    if(pt==6u) phaseW = 6.2831853 * rnd();
+    // 鸟extra.w=横穿种方向(#10592): ±1(0=非横穿; 出生后CS物理鸟块读
+    // extra.w定链式横穿航向 — 鸟域空闲槽, 与鱼swimPhase/水花相位互斥)
+    if(pt==5u) phaseW = birdCross5;
+    // 鱼 typeColor.w征用为捕食状态机计时槽condT (全链路唯一无消费者
+    // 分量; 出生lightness无读者) — 0=哨兵未计时, >0=计时起点, <0=hunt触发时刻
+    if(pt==6u) p.typeColor.w = 0.0;
+    // 鱼(t6) extra.z=出生墙钟时间戳 — VS用
+    // smoothstep(0,0.9,uTime+0.6-stamp)做纯尺寸渐变(1px→全尺寸)。
+    // +0.6偏移编码: 保配额语义(全代码extra.z仅布尔">0.5=已计额"; 物理CS
+    // 活鱼期间从不写extra.z, 死亡归还按>0.5判定与时间戳恒≥0.6兼容);
+    // 不用ageSec=(1-lifeRatio)*initLife(无限寿命initLife=1e5+
+    // physDeferred生命冻结期间恒0, 出图后鱼会隐形数秒)。
+    float quotaZ = (pt==6u) ? (uElapsedTime + 0.6) : 1.0;
+    p.extra=float4(e.sizeDir.w,float(em),quotaZ,phaseW); // x=alpha, y=发射器索引, z=配额标记/鱼出生时间戳, w=水花/水波相位/鱼swimPhase
+    p.extra2=float4(0.0,0.0,0.0,0.0); p.extra3=float4(0.0,0.0,0.0,0.0); // 扩展自定义状态槽: 出生清零(自定义状态默认无效)
+    // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
+    // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
+    if(leafRT) p.extra2.y = leafZT;
+    // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
+    // mode4出生圆盘rejection已在上方案6块内同源实现;
+    // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)
+    particles[pi]=p;
+#if defined(EMIT_U_FW)
+    // 烟花壳占配额: 计入随机种类存活数 (与 orphan 归还成对)
+    if(pt==13u){
+        uint vk=min(variant,9u);
+        InterlockedAdd(counters[0].fwKindAlive[vk],1u);
+    }
+    // fireworks-master mortarEffect: 升空音 + 少量地面火花 (禁 80 颗抽干 freeList)
+    // 盘龙升天无普通升空/迫击炮火花
+    if(pt==13u && abs(iyv - 5.0) > 0.5){
+        InterlockedAdd(counters[0].fwSfx[0], 1u);
+        int nM = 12 + int(rnd()*12.0);
+        nM = min(nM, 24);
+        for(int m=0;m<24;m++){
+            if(m>=nM) break;
+            uint mi;
+            if(!fwAllocChild(mi)) break;
+            float hm=rnd();
+            float mLife=max(hm*2.5,0.12);
+            Particle mp;
+            mp.posSize=float4(pos.x+(rnd()-0.5)*16.0, pos.y+rnd()*6.0, pos.z+(rnd()-0.5)*16.0, 10.0+hm*22.0);
+            mp.velLife=float4(0.0,0.0,0.0,mLife);
+            mp.rotation=float4(0.0,0.0,mLife,rnd()*0.6);
+            mp.angVel=float4(20.0+rnd()*20.0, rnd()*1000.0, psize, iyv);
+            mp.typeColor=float4(13.0, texIdx, 30.05, 0.35);
+            mp.extra=float4(e.sizeDir.w,float(em),0.0,2.0);
+            mp.extra2=float4(0.0,0.0,0.0,0.0); mp.extra3=float4(0.0,0.0,0.0,0.0); // 扩展槽清零
+            particles[mi]=mp;
+        }
+    }
+#endif

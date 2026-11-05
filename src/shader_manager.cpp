@@ -713,13 +713,19 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             // 粒子类型模块过滤: 激活集非空且本模块未激活 → 不展开。
             // 输出单空行占位 (include 行 1:1 替换, 行号零漂移), 不记依赖
             // (不在编译产物中, 变化无需热重载; 激活集切换由 gen 强制重展开)。
+            // (#2597 A3) cs_emit宿主豁免: 发射7单元(hlsl/particle/cs_emit_*.hlsl)
+            // 按类型特化恒全量编译自有片段(激活=运行时dispatch分组决策,
+            // 非编译期过滤; 片段被裁=空片段宿主=行为错误) — 仅bb/mesh渲染族
+            // (fs_/vs_particle*)仍走激活集过滤(P2/P3域)。
             if (activeTypes &&
                 incFs.find(std::string(kParticleDirPrefix) + "type/") !=
                     std::string::npos) {
+                const bool emitHost =
+                    curRel.rfind(std::string(kParticleDirPrefix) + "cs_emit_", 0) == 0;
                 std::string base = inc;
                 size_t sl = base.find_last_of('/');
                 if (sl != std::string::npos) base = base.substr(sl + 1);
-                if (!activeTypes->count(base)) {
+                if (!emitHost && !activeTypes->count(base)) {
                     out += '\n';
                     pos = next;
                     lineNo++;
