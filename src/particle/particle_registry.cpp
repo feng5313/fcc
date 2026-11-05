@@ -3427,6 +3427,37 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // === #2595 Phase3 金标准harness: 确定性回放快照(main系统) ===
+    // args: {epoch:N(在该执行帧末全池回读), path_out:"...", reset:true(先归零回放原点)}
+    // 用法: 场景就绪+环境输入固定 → kill_all清历史粒子 → 本op(重置原点+预约)
+    //       → 等文件落盘; 两路径各跑一遍逐字节diff(§9.2金标准)。
+    // 前置env: FCC_PARTICLE_SEED(钉CPU随机源)+FCC_PARTICLE_DT(钉帧dt)
+    if (!strcmp(op, "sim_snapshot")) {
+        if (!g_particleSystem) {
+            out["ok"] = false;
+            out["error"] = "sim_snapshot: system not ready";
+            return true;
+        }
+        long long epoch = args.value("epoch", (long long)0);
+        std::string po = args.value("path_out", std::string());
+        bool resetNow = args.value("reset", true);
+        if (po.empty()) {
+            out["ok"] = false;
+            out["error"] = "sim_snapshot: path_out required";
+            return true;
+        }
+        ParticleSystem* ps = g_particleSystem;
+        out["ok"] = rpcOnOwnerSync<bool>(
+            [&]() -> bool {
+                if (resetNow) ps->resetSimEpoch();
+                return ps->scheduleSimSnapshot(epoch, po);
+            },
+            false);
+        out["epoch"] = epoch;
+        out["path"] = po;
+        return true;
+    }
+
     // === #8860 粒子轨迹记录器(通用调试API) — owner线程update尾部分隔采样
     //   SSBO, 帧流[tSec, n, n×20f](pos/vel/yaw/pitch/roll/size/life/seed/
     //   variant/type/slot/…)。track_start{interval,maxSec,type,maxFrames} /

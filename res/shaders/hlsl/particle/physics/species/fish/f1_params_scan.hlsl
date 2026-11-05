@@ -249,7 +249,7 @@
         {
             int emIdFf = int(p.extra.y);
             float vfxFf = uTypeBuoyancy[4].w;
-            if(emIdFf >= 0 && emIdFf < uEmitterWindCount)
+            if(emIdFf >= 0 && emIdFf < (int)uEmitterWindCount)
                 vfxFf = emitters[emIdFf].emitParams.w;
             flyMulF = clamp(vfxFf, 0.0, 3.0);
         }

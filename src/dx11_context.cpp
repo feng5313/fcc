@@ -4990,17 +4990,21 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
         dx11ApplyBgCompilePriority();
         worker();
     };
-    // (#2595) spawn 子线程栈=8MB(std::thread默认1MB=d3dcompiler编cs_phys_fish
+    // (#2595) spawn 子线程栈=64MB(std::thread默认1MB=d3dcompiler编cs_phys_fish
     // 深递归溢出C00000FD实测); trampoline+堆fn按helper约定(arg自释放)。
+    // (#2595 P3补口) **全部**任务派给64MB编译线程, 调用线程只等 — 旧代码调用线程
+    // 亲自下场跑worker(), 而调用方常是主线程(gen驱动/CMake STACK:8MB)或WARP单
+    // 线程模式(nThreads=1时根本没人spawn): fish深递归落在8MB头上=实测C00000FD/
+    // AV(2026-11-05 gen连崩3次=本口)。spawn全失败才回退调用线程执行(防御)。
     std::function<void()> spawnedFn(spawned);
     std::vector<HANDLE> hs;
-    for (int i = 1; i < nThreads; i++) {
+    for (int i = 0; i < nThreads; i++) {
         auto* fnp = new std::function<void()>(spawnedFn);
         HANDLE h = dx11SpawnCompileThread(&dx11CompileThunk, fnp);
         if (!h) { delete fnp; continue; }   // spawn失败: 任务由其余线程接手(防御兜底)
         hs.push_back(h);
     }
-    worker();   // 调用线程也参与(优先级不动)
+    if (hs.empty()) worker();   // 一个都没起来: 调用线程兜底执行(现状语义)
     for (auto h : hs) { WaitForSingleObject(h, INFINITE); CloseHandle(h); }
     dx11SetCompileLabel(nullptr);   // 清标签(线程复用防串扰)
     if (failed.load(std::memory_order_relaxed) != 0) {

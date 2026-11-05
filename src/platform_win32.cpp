@@ -1489,7 +1489,10 @@ void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h) {
         static bool s_shownOnce = false;
         if (!s_shownOnce) {
             s_shownOnce = true;
-            ShowWindow(hwnd, SW_SHOWNORMAL);
+            // (#2595) FCC_HEADLESS=1: UPLW首帧兜底显示同样抑制(隐藏窗照常UPLW)
+            static const bool s_headless =
+                [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
+            if (!s_headless) ShowWindow(hwnd, SW_SHOWNORMAL);
         }
     } else {
         ++s_uplwFails;
@@ -1675,7 +1678,10 @@ HWND platformFsOverlayAcquire() {
     }
     fsOvlUpdateHole();
     if (!s_fsOvlShown) {
-        ShowWindow(s_fsOvlHwnd, SW_SHOWNA); // 不抢激活
+        // (#2595) FCC_HEADLESS=1: FS overlay显示同样抑制(无人值守跑批零桌面干扰)
+        static const bool s_headless =
+            [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
+        if (!s_headless) ShowWindow(s_fsOvlHwnd, SW_SHOWNA); // 不抢激活
         s_fsOvlShown = true;
     }
     return s_fsOvlHwnd;

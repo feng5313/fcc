@@ -1766,6 +1766,15 @@ int main(int argc, char** argv) {
         auto ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
         srand((unsigned int)(ns & 0xFFFFFFFFu));
+        // #2595 Phase3金标准harness: FCC_PARTICLE_SEED钉定全局随机种子(跨进程逐帧可比);
+        // 未设置=零影响。粒子域消费点见particles::particleRngSeedPin(纹理/发射种子)
+        if (const char* ps = getenv("FCC_PARTICLE_SEED")) {
+            long long v = atoll(ps);
+            if (v) {
+                srand((unsigned int)(unsigned long long)v);
+                printf("[harness] FCC_PARTICLE_SEED=%lld 钉定全局随机种子\n", v);
+            }
+        }
     }
 
     // === D3D11设备异步创建 ===
@@ -4022,7 +4031,10 @@ int main(int argc, char** argv) {
 #ifdef FCC_USE_DX11
     deferShow = dx11IsWarpSoftwareAdapter() && !desktopWallpaperIsActive();
 #endif
-    if (!deferShow) ShowWindow(g_hwnd, SW_SHOWNORMAL);
+    // (#2595 Phase3) FCC_HEADLESS=1: 窗口不显示(金标准无人值守跑批) —
+    // 渲染循环/物理/快照退出链零影响(隐藏窗口照常Present/UPLW), 无桌面干扰
+    static const bool s_headless = [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
+    if (!deferShow && !s_headless) ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
     // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
     // 阶段1(main首行后台)已就绪则上屏(~5ms) — 用户~0.3s看到图;

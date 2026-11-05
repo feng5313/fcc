@@ -37,6 +37,7 @@
 #include "../adaptive_quality.h" // #2529 aq::scaleParticleMax 档位缩放(上传侧)
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
+#include "../viewer.h"          // #2595 harness: g_viewer.shouldExit(快照后无人值守退出)
 
 #include <cstdio>
 #include <cstdlib>
@@ -100,6 +101,24 @@ static uint64_t fnv1a(const char* s, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 1099511628211ull; }
     return h;
 }
+// #2595 Phase3 金标准harness — splitmix64(确定性派生) + dt钉定 + 发射RNG重播原点
+// (env未设置时全部零影响; 设置后CPU侧输入序列跨进程逐帧可比)
+static uint64_t harnessSplitMix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+static float harnessDtPin() {
+    static float v = [] {
+        float r = 0.0f;
+        if (const char* e = getenv("FCC_PARTICLE_DT")) r = (float)atof(e);
+        return r > 0.0f ? r : 0.0f;
+    }();
+    return v;
+}
+static void harnessReseedEmitRng() { s_emitRng = 0x9E3779B9u; }
+
 // cbuffer上传(DYNAMIC+MAP_DISCARD — GL orphan式重分配的等价零同步语义)
 static void uploadCb(ID3D11Buffer* cb, const void* data, size_t bytes) {
     if (!cb || !g_dx11.context) return;
@@ -451,8 +470,11 @@ static bool psrcCopy(const char* relPath, std::string& out) {
 // ============================================================================
 // (#2595拆分Phase2) 物理9单元架构: dispatch链/双路径开关/单元表 (§4.1/§4.2/§7)
 // ============================================================================
-// 双路径开关(§7回滚策略, Phase3金标准通过后拆除): 默认=9单元链;
-// FCC_PHYS_SPLIT=0 → 旧单体内单dispatch(绑定u3=emitters)。
+// 双路径开关(§7回滚策略, Phase3金标准通过后拆除): 默认=9单元链(金标准
+// 2026-11-06通过: 单鱼帧5/30两链diff=0全池identical; 多物种identity对齐
+// 鱼全等+类型计数等价, 仅发射槽位序/烟花派生链固有非确定差异(同链自比同量级,
+// 方案§4.5时序敏感原子路径容差口径, #2587止血令解除);
+// FCC_PHYS_SPLIT=0 → 旧单体内单dispatch(回滚通道)。
 static bool physSplitOn() {
     static const bool on = [] {
         const char* e = getenv("FCC_PHYS_SPLIT");
@@ -799,6 +821,13 @@ bool ParticleSystem::init(int maxParticles) {
         k = -1;
     gpu_ = new GPUResources();
     gpu_->maxParticles = maxParticles;
+    // (#2595诊断) init阶段检查点计时基准(ms)
+    auto dbgNowMs = [] {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    double tDbg0 = dbgNowMs();
 
     // ---- 创建粒子池(每粒子128B=32f, 规范§3; 全零=死亡态life0) ----
     // ⚠ init线程创建: 全零经CPU initData上传(CreateBuffer线程安全),
@@ -995,6 +1024,7 @@ bool ParticleSystem::init(int maxParticles) {
             g_dx11.device->CreateQuery(&qd, &gpu_->asyncRb[i].query);
         }
     }
+    dbgPrint("[pinit#2595] buffers OK (+%.0fms)\n", dbgNowMs() - tDbg0);
     // ---- cbuffer(b0=Env; b1=各CS Params, 结构见particle_dx11_bindings.h) ----
     gpu_->cbEnv = createCb(sizeof(dxb::EnvParams));
     gpu_->cbPhysics = createCb(sizeof(dxb::PhysicsParams));
@@ -1029,6 +1059,7 @@ bool ParticleSystem::init(int maxParticles) {
                                                    D3D11_TEXTURE_ADDRESS_MIRROR);
     }
     // ---- per-variant参数buffer(registry快照=内置默认/零回归基准) ----
+    dbgPrint("[pinit#2595] cb/sampler OK (+%.0fms)\n", dbgNowMs() - tDbg0);
     initVariantParamsFromRegistry();
     ensureVariantBuffer();
     // buffer刚以initData=最新快照创建, 无需再上传(且init线程禁碰context
@@ -1037,6 +1068,7 @@ bool ParticleSystem::init(int maxParticles) {
     // ---- 渲染目标(RGBA8+D24+鱼MRT; 子任务E消费) — 全分辨率(#10813 风主令
     // 恢复; P3半分已否决, 与render()处同规则, 详见该处注释) ----
     gpu_->ensureRenderTarget(std::max(screenW_, 1), std::max(screenH_, 1));
+    dbgPrint("[pinit#2595] variant/RT OK (+%.0fms)\n", dbgNowMs() - tDbg0);
     // ---- 程序集构建(#2217/#2228铁律: init线程只D3DCompile产blob,
     //      Create*Shader归主线程首帧ensureAdoptInitProgs换装 —
     //      Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径,
@@ -1045,12 +1077,15 @@ bool ParticleSystem::init(int maxParticles) {
     // injectGen收敛循环: lua注入在编译期间再前进时重编(旧"补跑
     // reloadPrograms"的等价, 但init线程不再adopt=不再Create*)。
     for (;;) {
+        dbgPrint("[pinit#2595] progs build begin (+%.0fms injectGen=%u)\n",
+                 dbgNowMs() - tDbg0, shaderMgr::injectGen());
         if (!buildReloadProgs(pendingAdoptInit_)) {
             dbgPrint("[particles] init: 程序集编译失败: %s\n",
                      dx11LastShaderError());
             shutdown();
             return false;
         }
+        dbgPrint("[pinit#2595] progs build done (+%.0fms)\n", dbgNowMs() - tDbg0);
         if (shaderMgr::injectGen() == initInjectGen) break;
         dbgPrint("[particles] init: injectGen %u→%u 前进, 重编pending\n",
                  initInjectGen, shaderMgr::injectGen());
@@ -2932,6 +2967,40 @@ void ParticleSystem::getSweepRing(float out[8][4], double t) const {
 //   compact→fill_sentinel→mesh_sort→bb_sort (计算pass全部在update内,
 //   render()(E)只做draw — 主线程immediate context顺序一致)。
 // ============================================================================
+// #2595 Phase3 金标准harness — 种子钉定读取器(声明于particle_system.h, textures侧共用)
+long long particleRngSeedPin() {
+    static long long v = [] {
+        long long r = -1;
+        if (const char* e = getenv("FCC_PARTICLE_SEED")) {
+            long long x = atoll(e);
+            if (x) r = x;
+        }
+        return r;
+    }();
+    return v;
+}
+
+// 确定性回放原点: CPU两处RNG(全局srand+xorshift32发射RNG)+env_.time+simEpoch_归零
+// 钉定 → 从此每物理帧CPU侧输入跨进程逐帧可比(配合FCC_PARTICLE_SEED/DT使用)。
+// 仅owner线程调用(RPC particle.sim_snapshot路由)。
+void ParticleSystem::resetSimEpoch() {
+    simEpoch_ = 0;
+    env_.time = 0.0f;
+    long long ps = particleRngSeedPin();
+    if (ps >= 0) srand((unsigned int)(uint32_t)ps);
+    harnessReseedEmitRng();
+    dbgPrint("[physSnap] 回放原点重置: seedPin=%lld dtPin=%.6f epoch=0\n", ps,
+             (double)harnessDtPin());
+}
+
+bool ParticleSystem::scheduleSimSnapshot(long long atEpoch, const std::string& pathOut) {
+    if (!initialized_ || !gpu_ || !gpu_->particles.buf) return false;
+    snapAtEpoch_ = atEpoch;
+    snapPath_ = pathOut;
+    dbgPrint("[physSnap] 预约快照 epoch=%lld -> %s\n", atEpoch, pathOut.c_str());
+    return true;
+}
+
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_ || !g_dx11.context) return;
     // 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —
@@ -2951,6 +3020,8 @@ void ParticleSystem::update(float dt) {
 
 
     // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
+    // #2595 harness: FCC_PARTICLE_DT钉定物理帧dt(跨进程逐帧可比; 未设置=零影响)
+    if (float dp = harnessDtPin(); dp > 0.0f) dt = dp;
     env_.deltaTime = dt;
     env_.time += dt;
     tickGpuSkin(dt);
@@ -3019,6 +3090,9 @@ void ParticleSystem::update(float dt) {
         }
     }
 
+    // #2595 harness: 实际推进的物理帧计数(积压早退帧不到达此处; 快照锚定按此计)
+    simEpoch_++;
+
     // ---- #2328 空转早退: 0活粒子+0发射+无任何pending操作 ----
     // 发射器在场但无粒子无发射(面板配置rate=0/演出间隙)时, defrag/physics/
     // compact大窗口CS与快照回读全是纯浪费 — 全链跳过, 本帧成本≈0。
@@ -3067,7 +3141,12 @@ void ParticleSystem::update(float dt) {
         emitAliveLimit = aliveLimitPre;
         static uint32_t s_frameSeedPre = 0;
         s_frameSeedPre++;
-        emitTimeSeed = s_frameSeedPre * 2654435761u + (uint32_t)(rand() << 8) + 1u;
+        if (long long ps = particleRngSeedPin(); ps >= 0) {
+            // #2595 harness: 钉seed → 每帧seed=f(回放原点epoch)(零rand消费, 跨进程可比)
+            emitTimeSeed = (uint32_t)harnessSplitMix64((uint64_t)ps ^ (uint64_t)simEpoch_) | 1u;
+        } else {
+            emitTimeSeed = s_frameSeedPre * 2654435761u + (uint32_t)(rand() << 8) + 1u;
+        }
         emitElapsed = (float)env_.time;
     }
 
@@ -3808,7 +3887,9 @@ void ParticleSystem::update(float dt) {
     bindUav(dxb::kUPhyFreeList, gpu_->freeList.uav);
     bindUav(dxb::kUPhyCounters, gpu_->counters.uav);
     if (splitOn) bindUav(dxb::kUPhyPhysState, gpu_->physState.uav);
-    else         bindUav(dxb::kUPhyEmitters,  gpu_->emitters.uav);   // 旧单体未声明u3, 保留无害
+    // 旧单体不声明u3 — 勿绑emitters.uav: 与t3=emitters.srv同资源UAV+SRV双绑,
+    // 驱动hazard处理清SRV读=旧链emitters全读0(vfxF/windFactor/海洋参数=三症状根因,
+    // 帧5哨兵实测flyMulF旧0新1实锤 #2595)
     bindUav(dxb::kUPhySlotEpochs, gpu_->slotEpochs.uav);
     bindUav(dxb::kUPhyVarParams, gpu_->varParams.uav);
     bindUav(dxb::kUPhyWaterEvents, gpu_->waterEvents.uav);
@@ -4256,6 +4337,47 @@ void ParticleSystem::update(float dt) {
         luaPipelines_.drainUploads();
         luaPipelines_.dispatchCS(env_.time);
     }
+    // #2595 Phase3 金标准harness: 到达预约帧 → 全池回读写盘(一次性阻塞Map+Copy,
+    // 诊断专用非常态路径); 数据=本帧全部dispatch完成后的粒子池终态。
+    // hands-off触发: env FCC_PHYS_SNAPSHOT=<执行帧> + FCC_PHYS_SNAPSHOT_OUT=<路径前缀>
+    // (+FCC_PHYS_SNAPSHOT_EXIT=落盘后走正常退出链 — 无人值守跑批)
+    // (进程内零RPC交互=跨进程逐帧可比; main/fs后缀区分双池实例)
+    static const long long s_envSnapAt = [] {
+        long long r = -1;
+        if (const char* e = getenv("FCC_PHYS_SNAPSHOT")) {
+            long long v = atoll(e);
+            if (v > 0) r = v;
+        }
+        return r;
+    }();
+    static const std::string s_envSnapOut = [] {
+        std::string s;
+        if (const char* e = getenv("FCC_PHYS_SNAPSHOT_OUT")) s = e ? e : "";
+        return s;
+    }();
+    static const bool s_envSnapExit = getenv("FCC_PHYS_SNAPSHOT_EXIT") != nullptr;
+    if (snapAtEpoch_ < 0 && s_envSnapAt > 0 && !s_envSnapOut.empty()) {
+        snapAtEpoch_ = s_envSnapAt;
+        snapPath_ = s_envSnapOut + (this == g_particleSystemFS ? ".fs.bin" : ".main.bin");
+    }
+    if (snapAtEpoch_ >= 0 && simEpoch_ >= snapAtEpoch_) {
+        snapAtEpoch_ = -1;
+        bool wrote = false;
+        size_t bytes = (size_t)maxParticles_ * kParticleSlotBytes;
+        std::vector<uint8_t> buf(bytes);
+        if (!readParticlePoolDX(reinterpret_cast<float*>(buf.data()), maxParticles_)) {
+            dbgPrint("[physSnap] 回读失败 epoch=%lld pool=%d\n", simEpoch_, maxParticles_);
+        } else if (FILE* fp = fopen(snapPath_.c_str(), "wb")) {
+            fwrite(buf.data(), 1, bytes, fp);
+            fclose(fp);
+            wrote = true;
+            dbgPrint("[physSnap] epoch=%lld pool=%d written %s (%lluB)\n", simEpoch_,
+                     maxParticles_, snapPath_.c_str(), (unsigned long long)bytes);
+        } else {
+            dbgPrint("[physSnap] 无法打开 %s\n", snapPath_.c_str());
+        }
+        if (wrote && s_envSnapExit) g_viewer.shouldExit = true;
+    }
     // ---- #2328 帧末提交异步回读快照(全链dispatch已入队, 快照=帧末终态;
     //      Copy×4+fwSfx清零+End标记全异步零阻塞, 下帧起零阻塞消费) ----
     submitAsyncReadbacks();
@@ -4385,8 +4507,7 @@ static bool particleShKind(const std::string& rel,
 // (字典序, ':'分隔); 任一源缺失返回空串(调用方不跳过)。GL progsSigFor的
 // DX等价(glShaderCache::keyFor → FNV-1a内容寻址, 与dx11CompileShader磁盘
 // 缓存同哲学)。#include依赖(common/type模块)经宿主展开内容反映;
-// (#2349) species宏态尾部混入 — cs_physics 源不变但激活态变化(开/关鱼缸/
-// 飞鸟图)时宏变 → 程序集须重编, 宏态与 dx11CompileShaderEx 缓存键同步。
+// (#2349→#2595退役) species宏态尾部混入已废止 — sig只依赖源内容(见函数尾)。
 // 任意线程(源码经getSourceCopy锁内拷贝)。
 static std::string progsSigForDX() {
     if (!seedCoreParticleSources())   // 核心源缺失=部署错误, 空串令调用方失败
@@ -5008,7 +5129,7 @@ struct PrecTask {
     const char* target;
     UINT flags;
     const char* rel;
-    std::vector<Dx11ShMacro> macros;   // (#2349) cs_physics物种裁剪宏
+    std::vector<Dx11ShMacro> macros;   // (#2595) 物理链零宏后恒空 — 编译框架通用传参保留
 };
 
 // 并行执行编译任务(原子索引分发), 返回失败条数 — 复用 dx11_context
@@ -5050,17 +5171,19 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
         dx11ApplyBgCompilePriority();
         worker();
     };
-    // (#2595) spawn 子线程栈=8MB(std::thread默认1MB=d3dcompiler编cs_phys_fish
+    // (#2595) spawn 子线程栈=64MB(std::thread默认1MB=d3dcompiler编cs_phys_fish
     // 深递归溢出C00000FD实测; helper见dx11_context.h)
+    // (#2595 P3补口) 全部任务派64MB编译线程, 调用线程只等(调用方=gen驱动/主线程
+    // 8MB栈, fish深递归会崩; 与dx11CompileShadersParallel同款修法); 全失败才回退
     std::function<void()> spawnedFn(spawned);
     std::vector<HANDLE> hs;
-    for (int i = 1; i < nThreads; i++) {
+    for (int i = 0; i < nThreads; i++) {
         auto* fnp = new std::function<void()>(spawnedFn);
         HANDLE h = dx11SpawnCompileThread(&dx11CompileThunk, fnp);
         if (!h) { delete fnp; continue; }   // spawn失败: 任务由其余线程接手(防御兜底)
         hs.push_back(h);
     }
-    worker();   // 当前线程也参与(优先级不动)
+    if (hs.empty()) worker();   // 一个都没起来: 调用线程兜底执行(现状语义)
     for (auto h : hs) { WaitForSingleObject(h, INFINITE); CloseHandle(h); }
     dx11SetCompileLabel(nullptr);   // (#2424) 清标签防线程复用串扰
     return failed.load(std::memory_order_relaxed);

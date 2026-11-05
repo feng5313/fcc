@@ -863,7 +863,15 @@ void ParticleTextureManager::ensureAtlasGPU() {
 void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot < 0 || slot >= TEX_COUNT) return;
     // 按时间随机化baseSeed, 使每次启动FCC时纹理细节不同
-    uint32_t baseSeed = 12345u + (uint32_t)(rand() % 100000);
+    // (#2595 harness: FCC_PARTICLE_SEED钉定 → f(种子,槽位)确定, 跨进程可比; 未设置零影响)
+    uint32_t baseSeed = [slot] {
+        long long pin = particleRngSeedPin();
+        if (pin < 0) return 12345u + (uint32_t)(rand() % 100000);
+        uint64_t x = (uint64_t)pin + (uint64_t)slot * 0x9E3779B97F4A7C15ull + 0x123456789ABCDEFull;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return (uint32_t)((x ^ (x >> 31)) % 100000) + 12345u;
+    }();
 
     // === 10种树叶 (0-9) ===
     if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {

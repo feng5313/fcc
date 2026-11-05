@@ -95,7 +95,7 @@ enum : int {
     // cs_physics/#2595拆分9单元: GL bindings 0,1,2 + 12,13,16 + 15(bioGrid续排);
     // **u3双义(拆分§4.4)**: 新路径(默认)=physState scratch; 旧单体FCC_PHYS_SPLIT=0回退时=emitters
     kUPhyParticles = 0, kUPhyFreeList = 1, kUPhyCounters = 2,
-    kUPhyPhysState = 3,   // #2595: physState buffer(PhysStateGpu stride200, fxc列表实测)
+    kUPhyPhysState = 3,   // #2595: physState buffer(PhysStateGpu stride328方案B, fxc实测)
     kUPhyEmitters  = 3,   // 旧单体路径专用(新路径emitters→t3 SRV=kTEmitters全局规范槽)
     kUPhySlotEpochs = 4, kUPhyVarParams = 5,
     kUPhyWaterEvents = 6, kUPhyBioGrid = 7,      // ⚠ bioGrid=续排登记(GL b15)
@@ -217,8 +217,13 @@ struct PhysStateGpu {
     /* 160*/ float turbFactor, typeBounce, massInv, fwStarLifeScale, sparkSpdMul;
     /* 180*/ F4 paperFA;
     /* 196*/ uint32_t sparkPin4;
+    // 方案B(#2587裁定): Particle p 全量128B尾追加 — 物种/mid段swizzle写p的
+    // 持久态(pitchEMA/尾摆相位/航点编码/落水时刻等~47处)经physState跨单元传递,
+    // post d3:105守卫宽写落盘 ≡ 旧链单体语义
+    /* 200*/ F4 p_posSize, p_velLife, p_rotation, p_angVel;
+    /* 264*/ F4 p_typeColor, p_extra, p_extra2, p_extra3;
 };
-static_assert(sizeof(PhysStateGpu) == 200 && alignof(PhysStateGpu) == 4, "PhysState布局须=fxc实测200B");
+static_assert(sizeof(PhysStateGpu) == 328 && alignof(PhysStateGpu) == 4, "PhysState布局须=fxc实测328B(200+Particle128)");
 // ----------------------------------------------------------------------------
 // ⚠ 布局权威说明: 以下各 struct 的字段顺序/偏移/总大小 = **编译后DXBC反射
 // 实测**(工具 temp/psD_refl.cpp + D3DReflect)。fxc采用紧打包(连续float2

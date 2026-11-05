@@ -15,7 +15,9 @@
 //   ⚠ physState暂用u4需decl_core同步, 见文件尾T13/T14桥接段)
 //
 // 字段布局(§4.3.1权威+shapeParam writecheck修正; isVolWx=纯派生→重算组非pack):
-//   34 pack字段; svSp4/hvPhys/isVolWx纯派生归重算组(#2587裁决+fire_smoke_cloud:7实证)
+//   35 pack字段(+Particle p全量128B方案B #2587裁定); svSp4/hvPhys/isVolWx纯派生归重算组
+//   (#2587裁决+fire_smoke_cloud:7实证) — p全量传递=物种/mid段swizzle写p(~47处持久态)
+//   跨单元等价(旧链靠d3:105整p宽写落盘; 词法正则漏swizzle致首版丢传=帧5 slot0实锤)
 // ============================================================================
 
 // ———— scratch缓冲(共享数据核心) ————
@@ -41,7 +43,13 @@ struct PhysState {
     float  turbFactor, typeBounce, massInv, fwStarLifeScale, sparkSpdMul;
     float4 paperFA;             // 纸片per-variant参数(mid消费)
     uint   sparkPin4;           // b2光钉判定(b2:136→429改写链, post消费)
+    // ---- p副本全量(方案B #2587裁定): 旧链d3:105存活写回=整p宽写128B, 物种/mid段
+    // swizzle写p(typeColor.z/w/extra.xw/extra2.xyzw/extra3.xyzw等~47处持久态:
+    // pitchEMA/尾摆相位/航点编码/落水时刻)靠该宽写跨帧持久 — 全量随physState
+    // 逐单元传递, p的任何写入天然跨单元, 永绝"重读上帧值"类遗漏 ----
+    Particle p;                 // pre=b1:9帧首加载; 下游UNPACK恢复; post d3:99-105重组+守卫宽写
 };
+static const uint PS_STRIDE = 328;   // fxc紧打包实测(尾追加128B, p_list.txt基准200B+128)
 // 槽位表(第9轮定稿, fxc实测规则: 声明期同槽重叠X4500静态报error; 被调用函数体做语义检查
 // 不DCE → 编译面声明=运行期绑定槽, 全局声明唯一无重叠):
 //   u0 particles | u1 freeList | u2 counters | **u3 physState(本文件)** | u4 slotEpoch RW(decl_core)
@@ -79,8 +87,8 @@ RWStructuredBuffer<PhysState> physState : register(u3);
     if(physState[idx].alive==0u)return;
 
 // ———— 重算组(§4.3.2纯派生, 逐行复制原声明; 在UNPACK后—shapeParam等为当前值) ————
+// 方案B: p不再重读particles[idx](重读=回到出生值, 丢弃上游swizzle写) — p由UNPACK恢复
 #define PS_RECOMPUTE_CORE \
-    p=particles[idx];                                                    /* b1:9 */ \
     dt=uFrameParams.x;                                                   /* b2:7 */ \
     time=uWindParams.z;                                                  /* b2:8 */ \
     type=uint(p.typeColor.x);                                            /* b2:9 */ \
@@ -115,7 +123,8 @@ RWStructuredBuffer<PhysState> physState : register(u3);
       fishViewCe=st0.fishViewCe; fishViewSe=st0.fishViewSe; \
       emWindTurb=st0.emWindTurb; cloudAdvDrive=st0.cloudAdvDrive; \
       turbFactor=st0.turbFactor; typeBounce=st0.typeBounce; massInv=st0.massInv; fwStarLifeScale=st0.fwStarLifeScale; sparkSpdMul=st0.sparkSpdMul; \
-      paperFA=st0.paperFA; sparkPin4=(st0.sparkPin4!=0u); }
+      paperFA=st0.paperFA; sparkPin4=(st0.sparkPin4!=0u); \
+      p=st0.p; }
 
 // ———— 双写协议: 过滤全通过后置0(片段中途return天然=终止传播) ————
 #define PS_KILL  physState[idx].alive=0u;
@@ -134,4 +143,5 @@ RWStructuredBuffer<PhysState> physState : register(u3);
       st1.emWindTurb=emWindTurb; st1.cloudAdvDrive=cloudAdvDrive; \
       st1.turbFactor=turbFactor; st1.typeBounce=typeBounce; st1.massInv=massInv; st1.fwStarLifeScale=fwStarLifeScale; st1.sparkSpdMul=sparkSpdMul; \
       st1.paperFA=paperFA; st1.sparkPin4=sparkPin4?1u:0u; \
+      st1.p=p; \
       physState[idx]=st1; }

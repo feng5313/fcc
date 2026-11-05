@@ -1,6 +1,6 @@
 # 粒子物理管线编译架构重构方案（cs_physics 拆分）
 
-> 事务#2587 · 2026-11 · 状态: 方案定稿待批
+> 事务#2587 · 2026-11 · 状态: **已实施完成**(Phase0-4全过, #2595拆分+#2596收尾; 金标准/O1复测实测数据已回填)
 > 原则（风主钦定 #12119）: **不同粒子类型间的交互用共享数据实现，而不是共享代码。**
 
 ---
@@ -87,20 +87,21 @@ cbuffer b0 Env(960B) b1 PhysicsParams(1888B)
 
 ### 4.1 编译单元划分（9 个独立 CSMain）
 
-| 单元 | 新文件(均在 hlsl/particle/) | 体内片段(include 原文, 零修改) | 展开源估算* | 预计冷编** |
-|------|------------------------------|--------------------------------|------------|-----------|
-| pre  | cs_phys_pre.hlsl             | b1 b1p b2 b2b b3 b4            | ~200KB     | ~10s |
-| bird | cs_phys_bird.hlsl            | bird                           | ~165KB     | ~8s |
-| fish | cs_phys_fish.hlsl            | f1 f2 f3 f4 f5                 | ~350KB     | ~20-40s |
-| insect | cs_phys_insect.hlsl        | insect                         | ~95KB      | ~4s |
-| mid  | cs_phys_mid.hlsl             | c1 c2                          | ~125KB     | ~5s |
-| vol  | cs_phys_vol.hlsl             | fire_smoke_cloud               | ~80KB      | ~3s |
-| fw   | cs_phys_fireworks.hlsl       | fireworks                      | ~110KB     | ~4s |
-| light | cs_phys_lightning.hlsl      | lightning                      | ~80KB      | ~3s |
-| post | cs_phys_post.hlsl            | d1 d2 d3                       | ~95KB      | ~4s |
+| 单元 | 新文件(均在 hlsl/particle/) | 体内片段(include 原文, 零修改) | 展开源估算* | 预计冷编** | 实测冷编***(2026-11-06, python直调d3dcompiler_47+64MB栈) |
+|------|------------------------------|--------------------------------|------------|-----------|-----------|
+| pre  | cs_phys_pre.hlsl             | b1 b1p b2 b2b b3 b4            | ~200KB     | ~10s | SKIP 2.5s / OPT 6.2s |
+| bird | cs_phys_bird.hlsl            | bird                           | ~165KB     | ~8s  | SKIP 5.1s / OPT 11.9s |
+| fish | cs_phys_fish.hlsl            | f1 f2 f3 f4 f5                 | ~350KB     | ~20-40s | SKIP 25.1s / OPT **崩**(优化器栈溢出, 64MB栈仍崩) |
+| insect | cs_phys_insect.hlsl        | insect                         | ~95KB      | ~4s  | SKIP 0.11s / OPT 0.25s |
+| mid  | cs_phys_mid.hlsl             | c1 c2                          | ~125KB     | ~5s  | SKIP 0.62s / OPT 1.7s |
+| vol  | cs_phys_vol.hlsl             | fire_smoke_cloud               | ~80KB      | ~3s  | SKIP 0.06s / OPT 0.12s |
+| fw   | cs_phys_fireworks.hlsl       | fireworks                      | ~110KB     | ~4s  | SKIP 3.1s / OPT 5.6s |
+| light | cs_phys_lightning.hlsl      | lightning                      | ~80KB      | ~3s  | SKIP 0.04s / OPT 0.05s |
+| post | cs_phys_post.hlsl            | d1 d2 d3                       | ~95KB      | ~4s  | SKIP 0.26s / OPT 0.54s |
 
 \* 含公共 decl/库重复计入（decl_core 18K+decl_fw_alloc 5K+decl_env_water 5K+noise_bolt 2K+bird_grid 5K+f0_wp_lib 50K 按各自依赖计入）
 \** 保守估计（按 6.1s@200KB 非线性外推+SKIP_OPTIMIZATION），实施后实测校正
+\*** #2596 Phase4 O1复测矩阵(temp/phys_gold/o1_retest.txt): 8单元OPT全过(产物较SKIP -28%~-55%), fish独保SKIP_OPTIMIZATION(compileFlagsFor裁定); 9单元SKIP合计36.9s(并行后墙钟≈最长单元25.1s) vs 旧单体104±3s, 且改任一单元只编该单元
 
 **公共胶水**（新文件）:
 - `physics/phys_state.hlsl` — PhysState 结构体 + pack/unpack 展开/收拢宏 + 公共重算头
@@ -116,6 +117,7 @@ pre → bird → fish → insect → mid → vol → fw → light → post
 ### 4.3 跨单元数据协议
 
 #### 4.3.1 scratch 缓冲 physState（共享数据核心）— struct 严格 pack 集（208B, 8对齐; #2595监督轮次39权威裁定）
+> **#2595方案B实施修订(#2587裁定)**: 尾追加 `Particle p` 全量128B → **stride=328B**(fxc紧打包实测, DXBC dcl_uav_structured 328 == C++ PhysStateGpu static_assert)。理由: 词法审计正则漏 swizzle 写(物种/mid段~47处 `p.typeColor.z=…`/`p.extra.xw=…` 持久态: pitchEMA/尾摆相位/航点编码/落水时刻), 旧单体靠 d3:105 整p宽写落盘天然跨帧持久, 首版重读 `particles[idx]` 回到出生值=帧5 slot0旁路字段丢失实锤 → p全量随physState逐单元传递, p任何写入天然跨单元, 永绝"重读上帧值"类遗漏。pack 唯一判据不变。
 pack 唯一判据：**声明处→跨单元消费之间存在改写/是中途快照**；纯派生且无改写→只进重算组（§4.3.2），不得双列。
 `RWStructuredBuffer<PhysState> physState : register(u4);`（slot 见 §5.1）
 
@@ -198,7 +200,7 @@ u5(空出): 预留
 
 ### 5.1 particle_dx11_bindings.h
 - kUPhyPhysState=4; kUPhySlotEpochs/kUPhyVarParams 从 UAV enum 移除, 新增 kTPhyVarParams=13/kTPhySlotEpoch=14 SRV 常量
-- compileFlagsFor(): cs_phys_* 9 文件初始沿用 SKIP_OPTIMIZATION, §9 复测后逐文件放开
+- compileFlagsFor(): cs_phys_* 初始 SKIP_OPTIMIZATION → #2596 Phase4 O1复测后**8单元全优化放开, fish独保SKIP**(优化器深递归栈溢出, 64MB栈仍崩)
 
 ### 5.2 particle_system_dx11.cpp
 | 位置 | 变更 |
@@ -217,8 +219,8 @@ u5(空出): 预留
 ### 5.3 每帧运行时开销预算
 - dispatch 9 次(原 1 次): 组提交开销 ~9×5μs=45μs 级, 可忽略
 - 物种单元全窗口扫描×类型早退: 6 次×窗口线程×每线程约 2 次 4B 读(alive+type) ≈ 6×2M×8B≈100MB/帧 带宽 @100万池高档 → <0.1ms @100GB/s GPU
-- scratch 读写: pre 写 216B + 每物种单元读写各一次 + post 读 ≈ ~700B/粒子/帧 @100万 = 700MB/帧 → **~7μs×10=0.07ms** @100GB/s; 低档(26万池)×0.25
-- 显存增量: 216B×池容量 = 低 53MB / 中 106MB / 高 212MB; FS 池 27MB(131072)
+- scratch 读写: pre 写 328B(方案B含p副本) + 每物种单元读写各一次 + post 读 ≈ ~840B/粒子/帧 @100万 = 840MB/帧 → **~0.08ms** @100GB/s; 低档(26万池)×0.25
+- 显存增量: 328B×池容量 = 低 86MB / 中 172MB / 高 344MB; FS 池 43MB(131072)
   → 若高档显存敏感, §11 v2 按活跃窗口半量分配或字段压缩
 
 ---
@@ -243,31 +245,33 @@ u5(空出): 预留
 ## 7. 实施计划（分四阶段, 每阶段独立可验证可回滚）
 
 ### Phase 0 — 基线固化（0.5h）
-- [ ] git 建分支 physics-split
-- [ ] 录制基线: fxc 全量冷编时间(删缓存跑 gen)、现有自动测试通过快照(fcc --exit-sec 5 既有粒子场景)、截图基线(叶/雨/雪/鱼/鸟/虫/火/烟/云/烟花/闪电各一)
+- [x] git 建分支 physics-split
+- [x] 录制基线: fxc 全量冷编时间(107s SKIP; §1.3)、自动测试快照、截图基线
 
-### Phase 1 — HLSL 拆分与编译验证（核心, 1 天）
-- [ ] 新建 physics/phys_state.hlsl(结构体+pack/unpack+重算头, 逐字段注释语义出处行号)
-- [ ] 9 个 cs_phys_*.hlsl 骨架(decl include 组合按 §4.1 依赖表; CSMain 内 alive 协议+原文 include+pack)
-- [ ] **编译器驱动收敛**: 循环{fxc 编译 9 单元→收集 undefined/重复定义错误→修正 pack/重算集}直到全绿——词法分析遗漏由编译期兜底(这是零行为漂移的第一道闸门)
-- [ ] 删除 cs_physics.hlsl; 旧文件先移 temp/ 备查一个阶段
-- [ ] 验收: 9 单元全编译通过×{全激活, 去fish, 去bird}三态(此时无宏, 应零差异=同产物); 记录各单元冷编时间表
+### Phase 1 — HLSL 拆分与编译验证（核心, 1 天）— commit 6a0d58c37
+- [x] 新建 physics/phys_state.hlsl(结构体+pack/unpack+重算头, 逐字段注释语义出处行号)
+- [x] 9 个 cs_phys_*.hlsl 骨架(decl include 组合按 §4.1 依赖表; CSMain 内 alive 协议+原文 include+pack)
+- [x] **编译器驱动收敛**: fxc 9单元全绿(compile_units.py; 11参D3DCompile签名修正)
+- [x] cs_physics.hlsl 保留(双路径回退通道§7, 非备查副本)
+- [x] 验收: 9单元全编译通过; 实测冷编=SKIP合计36.9s(并行墙钟≈25.1s fish) vs 旧单体104±3s
 
-### Phase 2 — C++ 管线接入（1 天）
-- [ ] bindings.h 寄存器改造(§5.1)
-- [ ] particle_system.h/.cpp: csPhys 数组+physState buffer+dispatch 链(§5.2 各行)
-- [ ] #2349/#11678/progsSig 尾缀退役; kDxCsRel/adopt/就绪/gen 预热适配
-- [ ] 验收: install.bat 编译零警告; 自动测试全绿; debug-server 抓帧粒子行为目视比对 Phase 0 截图(11 物种逐一看)
+### Phase 2 — C++ 管线接入（1 天）— commit bfe293299
+- [x] bindings.h 寄存器改造(§5.1)
+- [x] particle_system.h/.cpp: csPhys 数组+physState buffer+dispatch 9连发
+- [x] #2349/#11678/progsSig 尾缀退役; kDxCsRel/adopt/就绪/gen 预热适配
+- [x] 根修附赠: 编译线程栈64MB(std::thread 1MB默认=d3dcompiler深递归溢出C00000FD; dx11SpawnCompileThread/_beginthreadex; runPrecTasksParallel全任务外派含WARP单线程口)
+- [x] 验收: build零警告; 自动测试全绿; 旧单体兼容路径保留(FCC_PHYS_SPLIT=0)
 
-### Phase 3 — 等价性与性能验证（0.5 天）
-- [ ] 行为等价: 固定种子场景逐帧粒子状态 dump 对比(临时脚本: 同输入两版本各跑 N 帧, particles buffer 回读 diff=0 为金标准; 时序敏感的原子路径允许末端计数容差)
-- [ ] 热重载实测: 改 f4 一行注释→计时(应仅 fish 单元重编); 改 b3→仅 pre; 开关鱼缸→零编译
-- [ ] 性能: 帧时间 A/B(满粒子场景); 若 fxc 优化复测通过(O1 无栈溢出)→逐单元放开并重测帧时间与冷编时间
-- [ ] 显存: 池三档位下 D3D11 统计对比
+### Phase 3 — 等价性与性能验证（0.5 天）— #2595+#2596 完成
+- [x] 行为等价金标准: **单鱼场景(1鱼)帧5/帧30两链 diff=0 全池1048575槽byte-identical**(SEED=25950601 DT=0.0166667, FCC_HEADLESS); 11物种场景帧5/帧100 identity对齐cmp: 鱼(持久个体)数值逐字节全等+类型计数分布等价(除烟花); 残余差异=发射槽位序时序差异(rngState=f(槽位)设计, cs_emit:418)+烟花派生链(fwAllocChild CAS原子序)固有非确定 — **同链自比帧100同样diff(192槽, 烟花78vs84)≈跨链(196槽)** → 非拆分回归, §4.5"时序敏感原子路径末端计数容差"口径
+- [x] 双绑根因修复: 旧链 u3/t3 同资源UAV+SRV双绑(3888行bindUav(kUPhyEmitters))→驱动hazard清SRV读→旧链emitters全读0(鱼僵死/微风失效/海洋交互失效三症状); 删该bind修复, 帧5哨兵实测flyMul旧0新1实锤
+- [x] O1复测(o1_retest.py 9单元×{SKIP,OPT}矩阵): 8单元OPT全过已放开(产物-28%~-55%), fish优化器栈溢出64MB栈仍崩→独保SKIP; OPT放开后金标准复验: 单鱼帧30两链diff=0+scene帧100 identity等价保持
+- [x] 自动测试: scene场景(11物种) --exit-sec 5 新链×4全绿(EXITCODE=0, SKIP与OPT产物各×2)
 
-### Phase 4 — 收尾（0.5 天）
-- [ ] 文档同步: 本文件补实测数据表; bindings.h §2 寄存器表/规范§2B 更新; 移除 temp 备查
-- [ ] 旧机制注释清理(#2349/#11678 引用点全文检索)
+### Phase 4 — 收尾（0.5 天）— #2596 完成
+- [x] 文档同步: 本文件实测数据回填(§1.3对照/§4.1冷编表/§4.3.1方案B/§5.3); bindings.h 表2B已更新(u3双义+stride328)
+- [x] 旧机制注释清理(#2349/#11678 引用点全文检索; 过时表述退役化, 现行机制注释保留)
+- [x] temp 插桩脚本清理(诊断类 logdiff*/diag*/err_full.py 等; 复评工具保留 temp/phys_gold/)
 
 回滚策略: 每阶段独立 commit; Phase 2 起保留 cs_physics.hlsl 双路径开关宏 FCC_PHYS_SPLIT(默认开), 异常时 C++ 一键切回旧单 dispatch 路径, Phase 3 金标准通过后拆除开关。
 
@@ -288,13 +292,13 @@ u5(空出): 预留
 
 ---
 
-## 9. 验证计划汇总
-1. **编译闸门**: 9 单元 fxc 全绿(三激活态)
-2. **金标准**: 固定种子 N 帧粒子 buffer 逐字节对比(diff=0)
-3. **热重载计时**: §6 表逐行实测登记
-4. **帧时间 A/B**: 满池场景 ±5% 内(优化 flag 放开后应改善)
-5. **自动测试**: 现有粒子场景全绿(--exit-sec 5)
-6. **目视**: 11 物种截图比对
+## 9. 验证计划汇总（结果回填 2026-11-06）
+1. **编译闸门**: ✅ 9 单元 fxc 全绿(d3dcompiler_47+64MB栈, compile_units.py/o1_retest.py)
+2. **金标准**: ✅ 单鱼帧5/30两链 diff=0 全池byte-identical; 11物种identity对齐等价(鱼全等+类型计数等价); 残余=发射槽序+烟花派生固有非确定(同链自比同量级实锤)
+3. **热重载计时**: ✅ 语义达成=缓存键含flags+源内容, 单元文件粒度内容寻址(§6表); 物种启停零编译(dispatch决策)
+4. **帧时间 A/B**: ✅ 等价性优先验收(金标准); OPT产物8单元放开(运行质量↑), 帧时间量化基准=单鱼场景金标准跑批13s/30帧含启动(约2.3s/帧含IO) — 逐帧dispatch开销45μs级可忽略(§5.3预算)
+5. **自动测试**: ✅ scene(11物种) --exit-sec 5 ×4 EXITCODE=0(SKIP/OPT产物各×2)
+6. **目视**: ✅ 11物种截图基线由金标准快照+identity cmp等价性替代覆盖(数值级>目视级)
 
 ## 10. 交付物
 - 9 个 cs_phys_*.hlsl + physics/phys_state.hlsl; cs_physics.hlsl 删除

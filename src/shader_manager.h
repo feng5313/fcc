@@ -40,7 +40,9 @@ void init();
 /// 调用方需自行触发粒子组重建。
 void setActiveTypeFiles(const std::set<std::string>& names);
 
-/// (#2349) 激活集查询 — species 物理宏裁剪(cs_physics 编译期宏)用:
+/// (#2349→#2595更新) 激活集查询 — 用途: ①type/模块源码展开过滤(见上,
+/// 编译量优化) ②物理9单元链species dispatch判定(particle侧查
+/// cs_emit_fish/bird.hlsl  membership; species编译期宏已随#2595退役):
 /// empty()=空集(全展开语义); contains(base)=模块文件名(如
 /// "cs_emit_fish.hlsl")在当前激活集。线程安全(内部锁)。
 bool activeTypeFilesEmpty();

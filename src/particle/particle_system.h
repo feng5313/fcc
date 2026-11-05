@@ -71,6 +71,11 @@ struct ActiveTypeSet {
 constexpr int kParticleSlotBytes = 128;
 constexpr int kParticleSlotFloats = kParticleSlotBytes / (int)sizeof(float);  // 32f/粒子
 
+// #2595 Phase3 金标准harness: FCC_PARTICLE_SEED钉定的CPU随机源种子(-1=未设置=
+// 常态时间种子行为零变化)。实现于particle_system_dx11.cpp, textures侧共用;
+// 钉定后CPU侧随机消费点(particle_textures baseSeed/每帧emitTimeSeed)跨进程可比
+long long particleRngSeedPin();
+
 // ============================================================================
 // uMouse鼠标状态调试覆盖(E2E自动化注入) — frames>0期间粒子物理
 // uMouse四分量取覆盖值, 每次ParticleSystem::update消耗1帧(主/FS双系统各1),
@@ -1134,6 +1139,14 @@ public:
     // (GL上下文)调用 — RPC bio_stats 已路由
     int readBioStats(uint32_t outStats[4]) const;
 
+    // ---- #2595 Phase3 金标准harness (确定性回放原点+帧末全池快照) ----
+    // 仅FCC_PARTICLE_SEED/FCC_PARTICLE_DT env生效时参与; 常态零影响。
+    // resetSimEpoch(): CPU两处RNG(srand/xorshift32)+env_.time+simEpoch_归零钉定
+    // scheduleSimSnapshot(): 在simEpoch_==atEpoch帧末readParticlePoolDX全池→写raw
+    // (32f/粒子×maxParticles), 均须owner线程调用(RPC particle.sim_snapshot已路由)
+    void resetSimEpoch();
+    bool scheduleSimSnapshot(long long atEpoch, const std::string& pathOut);
+
     // 行为域6粒子状态dump (main+FS双系统诊断; RPC fish_dump 已路由):
     // 过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), 每鱼7 floats:
     // x,y,z, vx,vy,vz, size(posSize.w) — 邻近感知/逃离/群游行为分析用
@@ -2061,6 +2074,11 @@ private:
 
     int meshTotalVerts_ = 0, meshOffsets_[64] = {}, meshCounts_[64] = {};
     int statsReadbackCounter_ = 0;  // 统计信息回读帧计数器
+    // #2595 Phase3 金标准harness — 实际执行的物理帧计数(resetSimEpoch归零) +
+    // 待处理快照(在snapAtEpoch_帧末全池回读写盘, <0=无)
+    long long simEpoch_ = 0;
+    long long snapAtEpoch_ = -1;
+    std::string snapPath_;
     int renderInstanceCount_ = 1;   // render()实例数: 基于活跃粒子数+安全余量
     // 全局方向光照: roll/pitch [0,360), strength [0,2]
     float lightDirRoll_ = 0.0f;   // 光照方向旋转角 (度)
