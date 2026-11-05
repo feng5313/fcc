@@ -98,6 +98,7 @@ cbuffer CB : register(b0) {
 #define windVX       r20.x
 #define windVZ       r20.y
 #define cloudDens    r20.z
+#define morphPhase   r20.w   // #2589 演化相位(CPU积分实时连续; dx11_ocean已填)
 #define oceanHorizon r21.x
 #define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
@@ -320,8 +321,11 @@ float oceanCloudDensity(float3 p) {
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
     float2 wq = (p.xz - float2(windVX, windVZ) * time) / 12500.0;
-    float2 morph = float2(skFbm2(wq * 1.146 + time * 0.05 * cloudEvolve + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 1.146 - time * 0.04 * cloudEvolve + 9.7, 2, 2.5, 0.55)) - 0.44;
+    // #2589 变形场相位闭环化(同步ps_clouds): time线性平移=剪切无界累积逐渐
+    // 拉斜; 闭环圆周(cos/sin, wrap回绕)=有界揉捏, 与天空云形态同步演化
+    float cph = morphPhase * 6.2831853;
+    float2 morph = float2(skFbm2(wq * 1.146 + float2(cos(cph), sin(cph)) * 0.35 + 5.2, 2, 2.5, 0.55),
+                          skFbm2(wq * 1.146 + float2(sin(cph), cos(cph)) * 0.30 + 9.7, 2, 2.5, 0.55)) - 0.44;
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;

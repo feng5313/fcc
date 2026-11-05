@@ -100,7 +100,8 @@ struct CBClouds {                 // 192B
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
     float evolve, flashI, flashX, flashY;        // r10
-    float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位)
+    float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位快照冻结)
+    float morphLive, pad12[3];                   // r12 (#2589 detail域实时演化相位: 不冻结, 逐帧连续)
 };
 struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行星; #2191:
                  // +deform; #10323: +live闪电振幅/闪点图片UV — 与 ps_sky.hlsl 严格一致)
@@ -483,6 +484,7 @@ static double s_morphPhase = 0.0;
 static double s_morphLastT = -1.0;
 static double s_swapT = -1.0, s_cycleDur = 0.53;
 static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
+static double s_cycleStartT = -1.0;   // #2589 稳态周期开始时刻 (时间驱动块进度)
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
 // 全量 Yale BSC 9069 颗 — 9110 循环/像素不可行, equirect 512x256 桶 CSR
@@ -1354,10 +1356,11 @@ void frame() {
     if (s_morphLastT >= 0.0) {
         double dtp = st.timeSec - s_morphLastT;
         if (dtp > 0.0 && dtp < 1.0)
-            s_morphPhase += dtp * 0.05 * (double)p.cloudEvolve;
+            s_morphPhase += dtp * 0.025 * (double)p.cloudEvolve;   // #2589 风主令: 速率再减半
     }
     s_morphLastT = st.timeSec;
-
+    // #2589 wrap [0,1): cos/sin循环周期1; 防大相位float精度崩(长跑cos失真)
+    s_morphPhase -= floor(s_morphPhase);
     // ── pass A: 体积云 raymarch (节流: 云演化慢, 30~60Hz 足够) ──
     float cloudMaxHz = 60.0f;
     {
@@ -1504,15 +1507,40 @@ void frame() {
             if (s_domeFull) {
                 blocksPerFrame = 8;
                 s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
+                s_cycleStartT = -1.0;   // #2589 稳态周期基准重置(下窗重建)
             } else {
+                // #2589 快轮换分块模式(默认0.15s周期=7.1块/帧≈3.1ms GPU,
+                // 4K高性能预算内): 全图实测skcomp=28ms超预算(风主实测帧率
+                // 暴跌)→回退分块; 但0.15s轮换+新低速(evolve≤1,系数0.025)
+                // 下步进=0.24px/周期不可见, 15Hz步进在视觉暂落下=连续;
+                // FCC_SKY_CLOUD_CYCLE=0.002可切全图实时(低分辨率/强GPU);
+                // Low档0.8s分块(march预算减半)
+                static double s_envCycle = -1.0;
+                if (s_envCycle < 0.0) {
+                    const char* e = getenv("FCC_SKY_CLOUD_CYCLE");
+                    s_envCycle = (e && e[0]) ? atof(e) : -2.0;
+                }
                 const double cycleTarget =
-                    (aq::effectiveMode() == (int)aq::Mode::Low) ? 0.8 : 0.4;
-                const double fps = (g_viewer.fps > 30.0 && g_viewer.fps < 4000.0)
-                                       ? g_viewer.fps : 60.0;
-                s_blockBudget += (float)(64.0 / (cycleTarget * fps));
-                int n = (int)s_blockBudget;
-                s_blockBudget -= (float)n;
-                blocksPerFrame = std::clamp(n, 0, 4);
+                    (aq::effectiveMode() == (int)aq::Mode::Low)
+                        ? 0.8
+                        : (s_envCycle > 0.0 ? s_envCycle : 0.15);
+                const double cycTgt = cycleTarget;
+                // #2589 时间驱动块进度 (替代 #2281P4 预算累加制): 应写块 =
+                // ⌈elapsed/target×64⌉ — 周期精确=target 且帧率无关/无预算
+                // 量化累积抖动 → 轮换节奏严格恒定 → crossfade blend 与轮换
+                // 精确同步 = 全周期单一匀速渐变。
+                // (预算制缺陷: 增量按渲染fps摊但只在60Hz节流窗口积累 — 高帧
+                // 率机器增量稀释4.3倍→周期拉爆1.7s; 且量化抖动+EMA分母滞后
+                // → blend提前饱和"冻结段"+轮换残差"快进段"交替 = 风主实锤
+                // "两阶段演化速度观感差别太大=阶梯状跳变"根因)
+                if (s_cycleStartT < 0.0 || now - s_cycleStartT > cycTgt * 4.0) {
+                    s_cycleStartT = now;   // 周期基准(重)建立; 异常自愈
+                }
+                double el = now - s_cycleStartT;
+                if (el < 0.0) el = 0.0;
+                int want = (int)ceil(el / cycTgt * 64.0);
+                blocksPerFrame = std::clamp(want - s_domeBlock, 0,
+                                            (cycTgt < 0.05) ? 64 : 8);
             }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
             for (int b = 0; b < blocksPerFrame; b++) {
@@ -1538,9 +1566,13 @@ void frame() {
                     s_prevT = s_showT;
                     s_showT = s_snap.t;
                     double nowSwp = platformGetTime();
+                    // #2589 分母=上一轮实测周期 (时间驱动后周期恒定=分母精确,
+                    // blend恰好在轮换时刻到达1 → 零冻结段零残差; 原EMA 0.5混合
+                    // 滞后于周期抖动 → 提前饱和冻结段+轮换跳段交替=阶梯根源)
                     if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
-                        s_cycleDur = s_cycleDur * 0.5 + (nowSwp - s_swapT) * 0.5;
+                        s_cycleDur = nowSwp - s_swapT;
                     s_swapT = nowSwp;
+                    s_cycleStartT = nowSwp;   // 新周期时间基准
                     // 新周期快照: 冻结当前 time/太阳/风 (内容跨块一致性的根)
                     s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
                     memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
@@ -1626,6 +1658,7 @@ void frame() {
                 cb.blockY = (float)by;
                 cb.domeSize = (float)s_cloudW;   // #2100 dome (ps_clouds duv=dome像素/domeSize; I7低档768)
                 cb.morphPhase = (float)s_snap.morph;
+                cb.morphLive = (float)s_morphPhase;   // #2589 实时连续(detail域): 不随快照冻结
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
                 ID3D11ShaderResourceView* srvs[8] = { nullptr, wsrv, nullptr, nullptr,
                                                       nullptr, nullptr, nullptr,

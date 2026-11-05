@@ -256,7 +256,7 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudWind = (std::min)(getF("cloudWind", out.cloudWind), 1000.0f);  // 0~1000 (#9888)
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
-        out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 3.0f);  // 0~3
+        out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 1.0f);  // 0~1 (#2589 范围收窄, 旧档>1压到上限)
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
@@ -1140,8 +1140,8 @@ void registerEnv() {
     env.registerFloat("weather.cloudEvolve",
                       [] { return params().cloudEvolve; },
                       [](double v) { params().cloudEvolve =
-                          (float)(v < 0.0 ? 0.0 : (v > 3.0 ? 3.0 : v)); },
-                       "云内部演化速度 0~3");
+                          (float)(v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v)); },
+                       "云内部演化速度 0~1");
     env.registerFloat("weather.starIntensity",
                       [] { return params().starIntensity; },
                       [](double v) { params().starIntensity = (float)v; },
