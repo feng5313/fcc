@@ -723,7 +723,13 @@
             if(bioThreatD < 1e8) tierSp = 6.0;
             else if(restOn6 && legState6 < 4.5) tierSp = 0.0;
             else if(restOn6) tierSp = 1.5;
-        } else if(fishIdleK > 0.75) tierSp = 0.0;
+        } else if(restOn6 && legState6 < 4.5) tierSp = 0.0;
+        // #12176/#12181 腿态优先: idle腿=悬停/4.5慢游腿=慢游档恒速
+        // (单鱼分支旧版无腿态区分, 高idleK悬停型鱼种(锦鲤等)的4.5慢游
+        // 腿被"fishIdleK>0.75→tierSp=0"钉死=决策要慢游但速度档悬停
+        // =慢游永不起速+低速出口锁=鱼群渐进卡死88%根因)
+        else if(restOn6) tierSp = 1.5;
+        else if(fishIdleK > 0.75) tierSp = 0.0;
         else if(bioThreatD < 1e8) tierSp = 6.0;
         else if(fishIdleK > 0.20) tierSp = 1.5;
         float paceSp = baseNow * tierSp * wobSp;
