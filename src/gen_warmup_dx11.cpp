@@ -45,6 +45,14 @@ namespace {
 std::mutex g_jobMtx;
 std::vector<std::function<void()>> g_jobs;
 bool g_deviceReady = false;   // setup 已建设备并打开暖机钩子
+// (#2586) owner job 活动计数 — 收敛/settle 泵静默判据用: 扩展脚本的两阶段
+// 注入(如鱼扩展 dims 兜底版 → m2p 后真实 AABB 版)靠 watchdog 周期性 RPC
+// 重试推进(model_to_particle/槽收敛/set_pixels 每轮经 job 队列), 期间
+// luaBusy 间隙=0、injectGen 不动, 旧 1s 静默窗口在重试 sleep 期提前退出
+// → 第二版注入从未在 gen 预编(实测 injectGen=2, 首跑现场冷编+GPU JIT
+// 卡死 21s)。job 计数随每轮重试 bump, watchdog 停(数据就绪)后静止 →
+// 泵等到扩展数据真正收敛 + 注入代数静止才退出。
+std::atomic<uint64_t> g_jobActivity{0};
 
 // (#2349) gen 泵期组重建挂起 — 注入版 cs_physics 冷编同步阻塞泵循环
 // (实测全展开 107s/裁剪后数十秒), 且注入代数演进期(papers/fish/block-ai
@@ -178,6 +186,7 @@ int setup(int argc, char** argv) {
     particles::setParticleOwnerRoute([](std::function<void()> j) {
         std::lock_guard<std::mutex> lk(g_jobMtx);
         g_jobs.push_back(std::move(j));
+        g_jobActivity.fetch_add(1, std::memory_order_relaxed);   // #2586
     });
     particles::enterParticleOwnerThread();
     // 首帧就绪门(rpcOnOwnerSync 快失败判据, 运行期=worker part1 完成点) —
@@ -327,6 +336,7 @@ int particleChain() {
     double tConv0 = platformGetTime();
     double tQuiet = tConv0;
     unsigned lastGen = shaderMgr::injectGen();
+    uint64_t lastJobAct = g_jobActivity.load(std::memory_order_relaxed);   // #2586
     bool bootLogged = false, dataLogged = anyLuaParticleData();
     bool precompileSent = false, precompileLogged = false;
     int64_t precompileEv = 0;
@@ -372,8 +382,12 @@ int particleChain() {
             genProgress(0.58 + 0.20 * msSince(tConv0) / 200000.0,
                         "pump_converge");
         unsigned genNow = shaderMgr::injectGen();
-        if (genNow != lastGen) {
+        uint64_t jobNow = g_jobActivity.load(std::memory_order_relaxed);
+        if (genNow != lastGen || jobNow != lastJobAct) {
+            // #2586: job 活动=扩展 watchdog 在推进(m2p/槽收敛/set_pixels 重试),
+            // 静默窗重置 — 两阶段注入的第二版提交前泵不退出
             lastGen = genNow;
+            lastJobAct = jobNow;
             tQuiet = platformGetTime();
         } else if (plugins().luaBusy() > 0 || !bootDone) {
             tQuiet = platformGetTime();
@@ -381,7 +395,11 @@ int particleChain() {
         // (#2549) 原papers.lua像素源已C++化(atlas cache由ensureSlotsSync原生
         // 覆盖), 不再有boot完成后仍异步补注册的内置脚本 — 移除60s额外等待;
         // 剩余lua数据源(扩展)在boot扫描期同步注册, 已由busy/bootDone覆盖。
-        if (msSince(tQuiet) >= 1000.0) break;   // #2260: 3s→1s (代数/busy/
+        // (#2586) 静默阈值 1s→5s: 扩展 watchdog 的 m2p 重试在"基础设施
+        // 未就绪"期走 fail-fast 路径(worker 线程直接返回 error, 不投 owner
+        // job) → job 计数盲区; 首个 m2p 成功(实测装载后 ~2.5s)起成功路径
+        // 经 rpcOnOwnerSync 投 job → 计数接管静默判定。5s 覆盖盲区窗口。
+        if (msSince(tQuiet) >= 5000.0) break;   // #2260/#2586
         Sleep(25);                              // 在飞任一活动都重置tQuiet,
     }                                           // 窗口只兜"最后动作后无新增";
                                                 // 晚来注入由settle泵30s兜底)
@@ -407,6 +425,7 @@ int particleChain() {
     // (1s, #2260)或 30s 上限, 保证落盘前的程序集 = 最终注入态。
     double tSettle0 = platformGetTime();
     unsigned lastGen2 = shaderMgr::injectGen();
+    uint64_t lastJobAct2 = g_jobActivity.load(std::memory_order_relaxed);  // #2586
     double tSetQuiet = tSettle0;
     genProgress(0.82, "pump_settle");
     for (int iS = 0; iS < 1200; iS++) {
@@ -415,8 +434,11 @@ int particleChain() {
         if ((iS % 40) == 39)
             genProgress(0.82 + 0.03 * msSince(tSettle0) / 30000.0, "pump_settle");
         unsigned g2 = shaderMgr::injectGen();
-        if (g2 != lastGen2 || plugins().luaBusy() > 0) {
+        uint64_t job2 = g_jobActivity.load(std::memory_order_relaxed);
+        if (g2 != lastGen2 || job2 != lastJobAct2 ||
+            plugins().luaBusy() > 0) {
             lastGen2 = g2;
+            lastJobAct2 = job2;
             tSetQuiet = platformGetTime();
         }
         if (msSince(tSetQuiet) >= 1000.0) break;   // #2260: 2s→1s 同收敛泵
@@ -466,6 +488,52 @@ int particleChain() {
                  okInj ? "ok" : "FAILED", msSince(tFu0), nPendFu,
                  hadActive ? " [active set was non-empty -> variant gap closed]"
                            : "");
+    }
+
+    // (#2586) dispatch 级驱动 JIT 预热 — Create+Release(warm 链)只收 Create
+    // 级 JIT; NV 驱动 deferred compile 在**首次真实 dispatch**才完成剩余
+    // DXBC→ISA/PSO 编译(新装 fcc 冷场景实测: 注入版 adopt 后 GPU 队列堵死
+    // Present 21041ms = 前台冻结几十秒, r2 仅验过 DXCache 已热的场景未暴露)。
+    // 上面程序集已全部 adopt, spawn 代表类型粒子跑数帧真实 update+render:
+    // emit/physics/compact/sort/各渲染路径全套 dispatch + draw → dispatch 级
+    // JIT 落机器级驱动缓存(下次同键 Create 后 dispatch 直接命中)。然后清场。
+    // 类型覆盖: Leaf=通用 billboard, Bird=mesh 路径(csMeshSort/vs_type_deform
+    // 注入族), Fish=内置鱼群(鱼 CS/VS 注入路径), Rain=全屏雨帘; 均为内置资源
+    // (initParticleTextures 已备 atlas/mesh), 与运行期真实场景同程序同键。
+    {
+        double tWu0 = platformGetTime();
+        genProgress(0.858, "jit_dispatch");   // <save_cache 0.86, 单调安全
+        // 程序集重建为全量版(inject_full 已清激活集; reloadPrograms 同步编译
+        // 全 HIT + adopt) — 下方 spawn 的 dispatch JIT 预热落在全量版对象上,
+        // 与运行期"过滤版 miss → 全量版回退"(pickActiveVariant)的实际使用
+        // 程序同键, 任意场景首跑 dispatch 直接命中驱动缓存。
+        if (particles::g_particleSystem)
+            particles::g_particleSystem->reloadPrograms();
+        if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->reloadPrograms();
+        int warmIds[4] = {-1, -1, -1, -1};
+        int nWarm = 0;
+        const int warmTypes[4] = {0, 5, 6, 7};   // Leaf/Bird/Fish/Rain
+        for (int t : warmTypes) {
+            particles::EmitterConfig cfg;
+            cfg.type = t;
+            cfg.emitRate = 400.0f;
+            cfg.maxParticles = 64;
+            cfg.sizeX = cfg.sizeY = cfg.sizeZ = 60.0f;
+            warmIds[nWarm++] = particles::g_particleSystem->addEmitter(cfg);
+        }
+        for (int fW = 0; fW < 12; fW++) {
+            particles::g_particleSystem->update(1.0f / 60.0f);
+            particles::g_particleSystem->render(0);
+            // t 域 500 起(settle 泵上限 460 之后, 保持法线槽 t 单调前进)
+            pumpTick(500.0 + (double)fW * 0.05, false);   // 排水(扩展对spawn的反应)
+        }
+        for (int i = 0; i < nWarm; i++)
+            if (warmIds[i] >= 0)
+                particles::g_particleSystem->removeEmitter(warmIds[i]);
+        particles::g_particleSystem->killAllParticles();
+        if (g_dx11.context) g_dx11.context->Flush();   // GPU 工作入队(驱动缓存收取)
+        cliPrint("Dispatch-JIT warmup done (%.0f ms)\n", msSince(tWu0));
     }
 
     // 落盘全部 cache(此时 atlas/mesh 已含 lua 登记数据) — 路径 = 运行期 init
