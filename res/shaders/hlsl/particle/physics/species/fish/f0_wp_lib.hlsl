@@ -370,9 +370,6 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
               float cruiseSpd, float ceW, float seW, bool wmOn,
               out float3 wpExOut){
     float3 d = dir;
-    // 决策动量=基准向量模长(巡航换腿=|vel|; 低速时f2传头朝向32pxS
-    // 当量) — 驻留/慢速出口重决策的真实动量代理
-    float spdD = length(dir);
     if(length(d) < 0.2)
         d = float3(cos(salt), sin(salt * 1.3), 0.0);
     d = normalize(d);
@@ -381,13 +378,6 @@ int bioStepWp(int3 cc, float3 dir, float salt, float3 fromPos,
     // 航段偏转角: 常规巡游±20°~±72°; 事件航点零偏转(直线逃离)
     float ang = evtC ? 0.0
               : (frac(salt * 1.7) < 0.5 ? -1.0 : 1.0) * lerp(0.35, 1.25, frac(salt * 3.11));
-    // #2580 慢速偏转钳: 低动量=小转角 — min(航段参考速度, 决策动量)
-    // <1格/s(慢游/驻留出口/低速基准32pxS当量)钳至35%(±25°), ≥2格/s
-    // 线性恢复全幅 — 慢速鱼换点大偏转=原地大掉头(跳变源); 事件不受影响
-    if(!evtC){
-        float spsG = min(cruiseSpd, spdD) / max(bioGridStep().x, 1e-3);
-        ang *= clamp(spsG * 0.5, 0.35, 1.0);
-    }
     float3 up = (abs(d.z) < 0.85) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
     float3 side = normalize(cross(d, up));
     float3 nd = normalize(d * cos(ang) + side * sin(ang));

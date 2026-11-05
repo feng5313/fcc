@@ -830,11 +830,7 @@
                     dF = glslMod(dF + 3.14159265, 6.2831853) - 3.14159265;
                     yawStepF = dF;
                     turnNavF = clamp(abs(dF) / 0.8, 0.0, 1.0);
-                    // #2580 低速(信任带内)头输出=EMA平滑值: 瞬时速度方向
-                    // 噪声不直透yawVel(下游f2决策基准/4.5幻影hd消费);
-                    // 高速(全信任)头≡速度方向(原语义); EMA追踪目标不变
-                    yawCurF = (trustF > 0.98) ? yawRawF
-                              : atan2(emaSF, emaCF);
+                    yawCurF = yawRawF;
                     // emaCF/emaSF(yawEMA槽)=真角度EMA(τ≈0.18s, 最短弧)
                     // — 逐帧直写cos/sin(yawRaw)会使槽≡当帧vel方向, vel水平
                     // 方向瞬变(数值噪声/阀门剪分量/水平过零投影放大)同帧透传
@@ -850,10 +846,6 @@
                     // 逃离期大角差EMA一帧贴齐(渲染头跳变掉头);
                     // 小角差保持τ平滑(velDes微动不逐帧透传=防抖)
                     float kEmaF = min(1.0, dt * 5.5) * trustF;
-                    // #2580 idle腿(原地悬停)EMA步进归零: 入睡当帧头冻结
-                    // (不等速度衰减穿6~20pxS噪声带) — 慢速→idle不转向;
-                    // 逃离贴齐优先(事件期extra3.y=0不触发本冻结)
-                    if(p.extra3.y > 3.5 && p.extra3.y < 4.4) kEmaF = 0.0;
                     if(fleeAll6 && abs(dYawEF) > 0.5) kEmaF = 1.0;
                     emaYawF += dYawEF * kEmaF;
                     emaCF = cos(emaYawF);
