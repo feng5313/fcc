@@ -1247,8 +1247,19 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.paramBounce   = pj.value("paramBounce", ps.paramBounce);
     ps.paramMass     = pj.value("paramMass", ps.paramMass);
     ps.pixelCollision = pj.value("pixelCollision", ps.pixelCollision);
-    ps.breezeScale   = pj.value("breezeScale", ps.breezeScale);
-    ps.airwaveScale  = pj.value("airwaveScale", ps.airwaveScale);
+    // 老档(#2441前)无breezeScale/airwaveScale字段: 结构体默认0会让全部emitter
+    // 微风系数=0 → hasExternalWindConsumers()=false → 微风引擎整帧不跑(调参无效)。
+    // 字段缺失时按已解析的selectedType填类型权威默认(与registry创建/面板
+    // applyTypeDefaults同源); 动态类型(>=Count)保守0(扩展注册时自带)
+    int wcType = ps.selectedType;
+    float defBreeze = (wcType >= 0 && wcType < (int)particles::ParticleType::Count)
+                          ? particles::getDefaultBreeze((particles::ParticleType)wcType)
+                          : 0.0f;
+    float defAirwave = (wcType >= 0 && wcType < (int)particles::ParticleType::Count)
+                           ? particles::getDefaultAirwave((particles::ParticleType)wcType)
+                           : 0.0f;
+    ps.breezeScale   = pj.contains("breezeScale") ? pj.value("breezeScale", ps.breezeScale) : defBreeze;
+    ps.airwaveScale  = pj.contains("airwaveScale") ? pj.value("airwaveScale", ps.airwaveScale) : defAirwave;
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
