@@ -928,14 +928,35 @@ static void processRawInputImpl() {
 
           // Alt+拖拽曲线进行中 → 滚轮缩放曲线（保留，不纳入keybind）
           if (g_overlay.isDraggingCurve) {
+            auto &curves = g_overlay.currentCurves();
+            int ci = g_overlay.dragCurveIdx;
             float factor =
                 delta > 0
                     ? 1.0f + (g_config.wheelZoomFactor - 1.0f) *
                                  g_config.zoomSpeedFactor * 0.25f
                     : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) *
                                          g_config.zoomSpeedFactor * 0.25f);
-            auto &curves = g_overlay.currentCurves();
-            int ci = g_overlay.dragCurveIdx;
+            // Shift：以1显示像素为步进 — 按曲线包围盒长边(屏幕像素)精确±1px
+            // (归一化跨度×显示尺寸=像素跨度, 旋转保长度; 包围盒≤2px退回默认倍率)
+            if ((mods & BIND_MOD_SHIFT) != 0 && ci >= 0 &&
+                ci < (int)curves.size() && curves[ci].anchors.size() >= 2) {
+              float dispW_px = g_viewer.baseW * g_viewer.scale;
+              float dispH_px = g_viewer.baseH * g_viewer.scale;
+              if (dispW_px > 0.0f && dispH_px > 0.0f) {
+                ImVec2 bMin(1e30f, 1e30f), bMax(-1e30f, -1e30f);
+                for (const auto &a : curves[ci].anchors) {
+                  bMin.x = std::min(bMin.x, a.x);
+                  bMin.y = std::min(bMin.y, a.y);
+                  bMax.x = std::max(bMax.x, a.x);
+                  bMax.y = std::max(bMax.y, a.y);
+                }
+                float spanPx = std::max((bMax.x - bMin.x) * dispW_px,
+                                        (bMax.y - bMin.y) * dispH_px);
+                if (spanPx > 2.0f)
+                  factor = delta > 0 ? (spanPx + 1.0f) / spanPx
+                                     : (spanPx - 1.0f) / spanPx;
+              }
+            }
             if (ci >= 0 && ci < (int)curves.size()) {
               auto &anchors = curves[ci].anchors;
               ImVec2 centroid(0, 0);
