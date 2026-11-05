@@ -831,7 +831,16 @@
                     float wMaxF = (fleeAll6 ? 32.0
                                   : lerp(1.5, 6.0,
                                          saturate((spdHF - 40.0 * pxS)
-                                                  / (100.0 * pxS)))) * dt;
+                                                  / (100.0 * pxS))));
+                    // #12081 idle严格禁转向: 低速带ω随速度归零 — track18
+                    // 铁证冻结段(spd<10悬停0.5s+)内转动p50=77°/p90=159°
+                    // (arrive驻留/群锚悬停满ω追目标=idle原地转向)。
+                    // spd<8pxS头锁定ω=0纹丝不动; 8~24pxS线性恢复转头
+                    // (驱离事件先窜速后转头=受惊弹射物理合理); 逃离豁免
+                    // (C-start 32rad/s)。
+                    if(!fleeAll6)
+                        wMaxF *= saturate((spdHF - 8.0 * pxS) / (16.0 * pxS));
+                    wMaxF *= dt;
                     dF = clamp(dF, -wMaxF, wMaxF);
                     yawCurF += dF;
                     yawStepF = dF;   // 实际步进(f5 beatE转弯响应)
