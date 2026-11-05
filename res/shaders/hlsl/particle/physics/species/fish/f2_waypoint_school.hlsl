@@ -64,6 +64,12 @@
             evtDurW = clamp(needPx / max(escSpdF, 1.0), 1.0, 3.0);
         }
         float3 dirWpW = vel;
+        // #2580 低速航点决策基准=头朝向: 慢速/悬停残速方向=力噪声,
+        // 作bioStepWp基准=新航点随机方向=原地随机掉头; 头朝向(yawVel)
+        // 作基准=新航点保持头前方(idle↔慢速转向连续)
+        if(dot(vel.xy, vel.xy) < (20.0 * pxS) * (20.0 * pxS)){
+            dirWpW = float3(-sin(yawVel), cos(yawVel), 0.0) * 32.0;
+        }
         // 事件方向俯仰: 均匀[-60°,+60°]含0°, 平逃/潜逃同池上下对称
         // =无轴向偏好(#2044); seed跨帧稳定, z边缘带(顶58/底5格)朝内
         float pitEvtW = (frac(seed * 7.31) * 2.0 - 1.0) * 1.05;
