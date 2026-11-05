@@ -4,6 +4,10 @@
 //   u2=aliveCounter(GL binding=7), u3=bbIdx(GL binding=8),
 //   u4=hailIdx(GL binding=9), u5=fishIdx(GL binding=10),
 //   u6=flakeIdx(雪flake专属 — #2527: t8按变体拆flake/hail两列表)
+//   u7=typeIdx(#2597 B1: per-mesh-type四域并置单buffer — D3D11 CS 5_0
+//   UAV上限8个, 4列表不能独立UAV → bird[0,N)/insect[N,2N)/paper[2N,3N)/
+//   smoke[3N,4N)并置, 域宽=uTypeDomStride(=maxParticles); draw/sort侧
+//   CPU按FirstElement偏移建段视图, 与独立列表语义等价)
 cbuffer CompactParams : register(b1)
 {
     int uScanRange;
@@ -11,7 +15,7 @@ cbuffer CompactParams : register(b1)
     // (#2527: 与VS flakeBB同式, CPU单源TEX_SNOWHAIL_BASE=82/3)
     int uFlakeTexBase;
     int uFlakeVarMax;
-    int _padCmp0;
+    int uTypeDomStride;   // #2597 B1: typeIdx四域并置的域宽(=maxParticles)
     // 行为域别名表(动态注册类型→内置行为管线; 默认identity)
     // GLSL uint uBehaviorAlias[64] → uint4[16]打包(规范2C: int数组4个/reg)
     uint4 uBehaviorAlias[16];
@@ -24,7 +28,7 @@ cbuffer CompactParams : register(b1)
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) CompactParams {
-//     int scanRange; int flakeTexBase; int flakeVarMax; int pad; // 16B
+//     int scanRange; int flakeTexBase; int flakeVarMax; int typeDomStride; // 16B
 //     uint32_t behaviorAlias[64];                       // 256B (4个/reg)
 //     float cullRect[4]; int cullOn; int pad2[3];       // 32B (#2527)
 // };
@@ -35,12 +39,22 @@ RWStructuredBuffer<uint> bbIdx : register(u3);     // BbDrawIndices(GL binding=8
 RWStructuredBuffer<uint> hailIdx : register(u4);   // HailDrawIndices(GL binding=9) // #2527: t8实心变体(雹/陨石)mesh专属(不再计meshAlive)
 RWStructuredBuffer<uint> fishIdx : register(u5);   // FishDrawIndices(GL binding=10) // t6鱼群专属(同冰雹理由)
 RWStructuredBuffer<uint> flakeIdx : register(u6);  // FlakeDrawIndices // #2527: t8雪flake(hv0-3)billboard专属 — 6顶点/实例独立draw
+// #2597 B1: per-mesh-type四域并置(内置t5鸟/t16虫/t3纸/t12烟) —
+// 分类键=原始type t(非行为域tDom): 动态bh3/5/12/16(t≥19)继续按tDom
+// 进meshIdx走mega-draw(VS -1剔除清单仅含内置id, 与#2527动态bh8同构)。
+// 域序: [0]=bird(t5) [1]=insect(t16) [2]=paper(t3) [3]=smoke(t12) —
+// 与C++段视图FirstElement偏移/kDomStrideBase同源(particle_system_dx11.cpp)
+RWStructuredBuffer<uint> typeIdx : register(u7);
 struct AliveCounter {   // GL binding=7
-    uint meshAlive;   // [0] 合并mesh pass实例数 (t0,1,2,3,11,12,16; #2527: t8改走专属列表不计入)
+    uint meshAlive;   // [0] 合并mesh pass实例数 (残余: t0,1,2,11,17,18+动态域; #2527 t8/#2597 t3,5,12,16改走专属列表不计入)
     uint bbAlive;     // [1] billboard pass实例数 (t4,5,6,9,10,13)
     uint hailAlive;   // [2] 冰雹写深度pass实例数 (t8实心变体: 雹hv4-5/陨石hv6-9)
     uint fishAlive;   // [3] 鱼群专属pass实例数 (t6, 同时计入meshAlive)
     uint flakeAlive;  // [4] 雪flake billboard pass实例数 (t8 hv0-3) (#2527)
+    uint birdAlive;   // [5] 鸟类专批实例数 (内置t5) (#2597 B1)
+    uint insectAlive; // [6] 昆虫专批实例数 (内置t16, 含halo遍同列表) (#2597 B1)
+    uint paperAlive;  // [7] 纸片专批实例数 (内置t3, Pass1a01真深度) (#2597 B1)
+    uint smokeAlive;  // [8] 烟雾专批实例数 (内置t12) (#2597 B1)
 };
 RWStructuredBuffer<AliveCounter> aliveCounter : register(u2);
 
@@ -89,6 +103,35 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     }
     uint ta = min(t, 63u);
     uint tDom = uBehaviorAlias[ta >> 2][ta & 3];
+    // #2597 B1: 内置mesh大类per-type专属列表 — 分类键=原始type(非tDom),
+    // 动态bh3/5/12/16(t≥19)不被截获(继续tDom匹配进meshIdx, mega-draw按
+    // 真实type绘制; 与#2527 t8分流+动态bh8留meshIdx完全同构)。
+    // 专属批draw顶点数=该类型变体表宽(不再取全池maxDraw), 实例数=专属
+    // pad — mega-draw的VS调用从"全池×全局最大变体宽"缩减为各类型独立。
+    if (t == 5u) {
+        uint slot;
+        InterlockedAdd(aliveCounter[0].birdAlive, 1u, slot);
+        typeIdx[slot] = idx;
+        return;
+    }
+    if (t == 16u) {
+        uint slot;
+        InterlockedAdd(aliveCounter[0].insectAlive, 1u, slot);
+        typeIdx[uTypeDomStride + slot] = idx;
+        return;
+    }
+    if (t == 3u) {
+        uint slot;
+        InterlockedAdd(aliveCounter[0].paperAlive, 1u, slot);
+        typeIdx[2u * uTypeDomStride + slot] = idx;
+        return;
+    }
+    if (t == 12u) {
+        uint slot;
+        InterlockedAdd(aliveCounter[0].smokeAlive, 1u, slot);
+        typeIdx[3u * uTypeDomStride + slot] = idx;
+        return;
+    }
     if (tDom==0u||tDom==1u||tDom==2u||tDom==3u||tDom==5u||tDom==6u||tDom==8u||tDom==11u||tDom==12u||tDom==16u||tDom==17u||tDom==18u) {
         uint slot;
         InterlockedAdd(aliveCounter[0].meshAlive, 1u, slot);

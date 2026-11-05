@@ -1736,8 +1736,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 auto& regSs = ParticleRegistry::instance();
                 for (int t = 0; t < kMaxParticleTypes; t++) {
                     if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
-                    if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 ||
-                        t == 14 || t == 15) continue;
+                    // #2597 B1防御: t5/12/16已移出meshIdx(per-type专批),
+                    // 本pass画meshIdx — 即使未来开depthMode也不在此绘
+                    if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 ||
+                        t == 12 || t == 13 || t == 14 || t == 15 || t == 16) continue;
                     if (regSs.behaviorOf(t) == 6) continue;
                     if (!regSs.meshDepthModeOf(t)) continue;
                     if (regSs.behaviorOf(t) == kBehaviorStaticMesh) hasBeh17 = true;
@@ -1934,9 +1936,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             auto& regOpq = ParticleRegistry::instance();
             for (int t = 0; t < kMaxParticleTypes; t++) {
                 if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0) continue;
-                // 专属pass类型/行为域6鱼不参与(自有深度通道)
-                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 ||
-                    t == 14 || t == 15) continue;
+                // 专属pass类型/行为域6鱼不参与(自有深度通道);
+                // #2597 B1防御: t5/12/16已移出meshIdx(per-type专批)
+                if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 || t == 12 ||
+                    t == 13 || t == 14 || t == 15 || t == 16) continue;
                 if (regOpq.behaviorOf(t) == 6) continue;
                 if (!regOpq.meshDepthModeOf(t)) continue;
                 anyOpq = true;
@@ -1977,9 +1980,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 if (meshCounts_[t] <= 0) continue;
                 // t6鱼群改走mesh pass, 从排他列表移除 (t8仍由深度pass专属绘制)
                 // t3纸片移出合并pass → 下方Pass 1a01真深度通道(防排序翻转闪烁)
-                if (t == 3 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
+                // #2597 B1: t5鸟/t16虫/t12烟移出合并pass → Pass 1a02 per-type
+                //   专批(typeIdx四域并置列表+排序+专属draw)
+                if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 || t == 12 ||
+                    t == 13 || t == 14 || t == 15 || t == 16) continue;
                 // 行为域6(内置t6+动态鱼类别)全由鱼类专属pass(真z-test)绘制,
                 // 合并pass(无深度)再画一遍=远侧胸鳍/尾盖回身体上方(深度错乱) → 统一排除
+                // (动态bh5/12/16不排除: B1分类键=内置id, 动态域类型仍走本pass)
                 if (regMerge.behaviorOf(t) == 6) continue;
                 if ((mask & (1ull << t)) == 0) continue;
                 // #2343: beh17半透明部分(alpha<0.5)仍走本pass(VS -1模式对
@@ -1999,32 +2006,83 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
 
-                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (glow加色) ===
-                // uHaloPass=1: mesh顶点放大1.4x, FS输出halo色; blend=glow加色
-                // (RGB加亮+alpha零回写) — 光晕纯加光不抬RT alpha,
-                // 合成时背景全透出=柔亮光晕, 根治暗色矩形(#10188)
-                // uHaloPass=0: 正常翅膀渲染; FS b2同步
-                // (#2540) halo遍条件化: 光晕仅发光昆虫(isv>=8)消费, 无昆虫在场
-                // 时整遍跳过(蒲公英/羽毛等非发光mesh白付一遍maxDraw×实例的
-                // VS调用 — UHD620上即数百ms)
-                const bool haloNeeded =
-                    (mask & (1ull << (int)ParticleType::Insect)) != 0;
-                if (haloNeeded) {
-                    ctx->OMSetBlendState(gpu_->bsGlowAdd, nullptr, 0xFFFFFFFF);
-                    mp.uHaloPass = 1;
-                    mf.uHaloPass = 1;
-                    uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                    uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                    // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围, 快照滞后帧不截断)
-                    ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
-                    mp.uHaloPass = 0;
-                    mf.uHaloPass = 0;
-                    uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                    uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                }
-                // 正常pass (uHaloPass=0): 恢复预乘over后绘制
+                // === 发光昆虫(isv>=8)光晕溢出: halo遍移Pass 1a02昆虫专批 ===
+                // (#2597 B1: 昆虫移出meshIdx — 旧halo遍画全mesh池×maxDraw
+                // =蒲公英/羽毛等非发光mesh白付, 现insect域专批天然只含虫)
+                // 正常pass (uHaloPass=0): 预乘over绘制
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
+            }
+        }
+
+        // ===== Pass 1a02: per-mesh-type专批 (#2597 B1) =====
+        // bird/insect/smoke独立索引列表(compact分类直写+bitonic排序,
+        // band量化+槽位id决胜=输出与初始序无关 → 与旧mega混排输出逐元素
+        // 一致)+VS uCurrentType=t专批语义(裁剪ft!=t+寻址ti=t, 纸片t3/雪t8
+        // 先例, VS零改动)。顶点数=该类型变体表宽(不再取全池maxDraw),
+        // 实例数=专属pad — mega-draw残余实例数与顶点宽双缩减。
+        // 绘制序: mega残→bird→insect(halo+正常)→smoke→paper(1a01)
+        // =不透明→半透明递增; 云雾t11沉底键(-z-1e6)恒沉mega残最前先画,
+        // 与云雾相关层序保持。
+        {
+            // ── 鸟(t5)专批: 正常遍(预乘over, 无深度测试同旧mega语义) ──
+            if (meshCounts_[5] > 0 && (mask & (1ull << 5)) != 0 &&
+                drawBirdPad_ > 0) {
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
+                                          &gpu_->typeIdxSrv[0]);   // bird域段视图
+                mp.uCurrentType = 5;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                // GPU-driven: 实例数=drawBirdPad_(哨兵范围), 顶点=鸟变体表宽
+                const int bd = (meshVarMaxVerts_[5] > 0) ? meshVarMaxVerts_[5]
+                                                        : meshCounts_[5] / 10;
+                ctx->DrawInstanced(bd, drawBirdPad_, 0, 0);
+                mp.uCurrentType = -1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+            }
+
+            // ── 昆虫(t16)专批: halo遍(glow加色,顶点放大1.4x,仅isv>=8发光
+            //    变体)+正常遍 — #10188光晕纯加光不抬RT alpha语义原样迁移 ──
+            if (meshCounts_[16] > 0 && (mask & (1ull << 16)) != 0 &&
+                drawInsectPad_ > 0) {
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
+                                          &gpu_->typeIdxSrv[1]);   // insect域段视图
+                const int idv = (meshVarMaxVerts_[16] > 0) ? meshVarMaxVerts_[16]
+                                                           : meshCounts_[16] / 10;
+                mp.uCurrentType = 16;
+                // halo遍: uHaloPass=1 → mesh顶点放大1.4x, FS输出halo色;
+                // blend=glow加色(RGB加亮+alpha零回写) — 背景全透出=柔亮光晕
+                ctx->OMSetBlendState(gpu_->bsGlowAdd, nullptr, 0xFFFFFFFF);
+                mp.uHaloPass = 1;
+                mf.uHaloPass = 1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                ctx->DrawInstanced(idv, drawInsectPad_, 0, 0);
+                // 正常遍 (uHaloPass=0): 恢复预乘over
+                mp.uHaloPass = 0;
+                mf.uHaloPass = 0;
+                ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+                ctx->DrawInstanced(idv, drawInsectPad_, 0, 0);
+                mp.uCurrentType = -1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+            }
+
+            // ── 烟雾(t12)专批: 预乘over无深度(同旧mega语义; 排序键=-z) ──
+            if (meshCounts_[12] > 0 && (mask & (1ull << 12)) != 0 &&
+                drawSmokePad_ > 0) {
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
+                                          &gpu_->typeIdxSrv[3]);   // smoke域段视图
+                mp.uCurrentType = 12;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                const int sd = (meshVarMaxVerts_[12] > 0) ? meshVarMaxVerts_[12]
+                                                          : meshCounts_[12] / 10;
+                ctx->DrawInstanced(sd, drawSmokePad_, 0, 0);
+                mp.uCurrentType = -1;
+                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
             }
         }
 
@@ -2035,7 +2093,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 硬遮挡=顺序无关帧间稳定。放合并pass后: 云雾(键-1e6沉底先画)仍在纸片
         // 颜色之下, 层序不变; 叶/瓣(不测深度)被纸片覆盖(罕见同场景, 记录)。
         // draw count=meshCounts_[3]全量: 纸片=单quad+VS shape变换架构(非10变体合并流)
-        if (meshCounts_[3] > 0 && (mask & (1ull << 3)) != 0) {
+        // #2597 B1: 画typeIdx paper域列表+drawPaperPad_(旧画meshIdx全池×
+        // drawMeshPad_, VS按uCurrentType=3裁剪非纸片=白付全池VS调用)
+        if (meshCounts_[3] > 0 && (mask & (1ull << 3)) != 0 && drawPaperPad_ > 0) {
+            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
+                                      &gpu_->typeIdxSrv[2]);   // paper域段视图(#2597 B1)
             mp.uCurrentType = 3;
             mf.uPaperDepthPass = 1;
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
@@ -2045,15 +2107,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             ctx->ClearDepthStencilView(gpu_->rtDsv,
                                        D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
-            // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围), VS按uCurrentType=3裁剪非纸片
+            // GPU-driven: 实例数=drawPaperPad_(哨兵范围), VS按uCurrentType=3寻址
             // draw count: 变体表模式取max变体宽(未来set_mesh), 均匀模式=单quad全量
             const int pd = (meshVarMaxVerts_[3] > 0) ? meshVarMaxVerts_[3] : meshCounts_[3];
-            ctx->DrawInstanced(pd, drawMeshPad_, 0, 0);
+            ctx->DrawInstanced(pd, drawPaperPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
             mf.uPaperDepthPass = 0;
             mp.uCurrentType = -1;
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
+            ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
         }
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     }
@@ -2327,10 +2390,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (prevDsv) prevDsv->Release();
     if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0 ||
         (rIdx % 120) == 0)   // #2343诊断: 周期打实例数(查回读滞后)
-        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d flakeAlive=%d)\n",
+        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d flakeAlive=%d birdAlive=%d insectAlive=%d paperAlive=%d smokeAlive=%d)\n",
                  rIdx, s_rT2[1] - s_rT2[0], s_rT2[2] - s_rT2[1],
                  s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_,
-                 lastFishAlive_, lastHailAlive_, lastFlakeAlive_);
+                 lastFishAlive_, lastHailAlive_, lastFlakeAlive_,
+                 lastBirdAlive_, lastInsectAlive_, lastPaperAlive_,
+                 lastSmokeAlive_);
 }
 
 // ============================================================================

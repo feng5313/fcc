@@ -1473,7 +1473,14 @@ private:
         Buf hailIdx;           // uint[N] t9 (冰雹专属)
         Buf fishIdx;           // uint[N] t10 (鱼群专属)
         Buf flakeIdx;          // uint[N] (#2527 雪flake专属, t8 hv0-3 billboard)
-        Buf aliveCounter;      // uint[4] t7 (mesh/bb/hail/fish/flake alive, #2527 stride20)
+        // #2597 B1: per-mesh-type四域并置单buffer(uint[4N]: bird[0,N)/
+        // insect[N,2N)/paper[2N,3N)/smoke[3N,4N)) — D3D11 CS 5_0 UAV上限
+        // 8个, 4列表不能各自独立UAV → 并置+FirstElement段视图(与独立
+        // 列表语义等价); srv/uav段视图=各域draw(sort)绑定用
+        Buf typeIdx;           // 整buf(compact/fill绑u7/u6)
+        ID3D11ShaderResourceView* typeIdxSrv[4] = {nullptr, nullptr, nullptr, nullptr};
+        ID3D11UnorderedAccessView* typeIdxUav[4] = {nullptr, nullptr, nullptr, nullptr};
+        Buf aliveCounter;      // uint[16] t7 (mesh/bb/hail/fish/flake/bird/insect/paper/smoke alive, #2597 B1 stride36)
         Buf waterEvents;       // RAW 16+64×16+64×4 (#9888 触水事件, #2530 kind尾数组)
         Buf luaSpawnStage;     // RAW 16+2048×80 (binding17 staging)
         Buf luaSetStateStage;  // RAW 16+2048×48 (binding18 staging)
@@ -1849,6 +1856,13 @@ private:
     int lastHailAlive_ = 0;  // #2527: t8实心变体(雹/陨石)mesh pass实例数(不再计入mesh)
     int lastFishAlive_ = 0;  // 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
     int lastFlakeAlive_ = 0; // #2527: 雪flake(hv0-3)billboard pass实例数(flakeIdx列表)
+    // #2597 B1: per-mesh-type专批实例数(bird/insect/smoke=bitonic排序padPow2,
+    // paper=真深度pass顺序无关padSlack) — 内置t5/t16/t3/t12移出meshIdx
+    // (专批索引=typeIdx四域并置buffer的对应域)
+    int lastBirdAlive_ = 0;   // 鸟类专批(bird域, 含halo遍同列表)
+    int lastInsectAlive_ = 0; // 昆虫专批(insect域)
+    int lastPaperAlive_ = 0;  // 纸片专批(paper域, Pass1a01真深度)
+    int lastSmokeAlive_ = 0;  // 烟雾专批(smoke域)
     // #2485 各pass draw实例数 = 对应列表的哨兵化范围(≥last*Alive_最小2的幂,
     // 与fill sentinel/排序范围同值同帧): 索引列表[真实活数,padded)为哨兵
     // (VS剔除), draw覆盖全部活粒子 — last*Alive_快照滞后1~2帧期间计数
@@ -1860,6 +1874,10 @@ private:
     int drawHailPad_ = 0;
     int drawFishPad_ = 0;
     int drawFlakePad_ = 0;   // #2527: 雪flake billboard pass(6顶点/实例)
+    int drawBirdPad_ = 0;    // #2597 B1: 鸟类专批(padPow2, 参与bitonic排序)
+    int drawInsectPad_ = 0;  // #2597 B1: 昆虫专批(padPow2, 同上)
+    int drawPaperPad_ = 0;   // #2597 B1: 纸片专批(padSlack, 真深度顺序无关)
+    int drawSmokePad_ = 0;   // #2597 B1: 烟雾专批(padPow2, 参与bitonic排序)
 
     // (#2354诊断) GPU计数器快照 (consumeAsyncRbSlot刷新; emitDiag日志消费)
     int lastGpuFreeCount_ = 0;   // freeList余量

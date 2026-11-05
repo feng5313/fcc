@@ -111,10 +111,14 @@ enum : int {
     kUCmpParticles = 0, kUCmpMeshIdx = 1, kUCmpAliveCounter = 2,
     kUCmpBbIdx = 3, kUCmpHailIdx = 4, kUCmpFishIdx = 5,
     kUCmpFlakeIdx = 6,   // #2527: 雪flake专属列表(t8 hv0-3)
+    kUCmpTypeIdx = 7,    // #2597 B1: per-mesh-type四域并置(bird/insect/
+                         //   paper/smoke, 域宽=typeDomStride; D3D11 CS 5_0
+                         //   UAV上限8 → 单buffer+CPU段视图)
     // cs_fill_sentinel
     kUFillMeshIdx = 0, kUFillBbIdx = 1, kUFillAliveCounter = 2,
     kUFillHailIdx = 3, kUFillFishIdx = 4,
     kUFillFlakeIdx = 5,  // #2527: 雪flake专属哨兵
+    kUFillTypeIdx = 6,   // #2597 B1: per-mesh-type四域并置哨兵
     // cs_mesh_sort
     kUMshSortParticles = 0, kUMshSortMeshIdx = 1, kUMshSortEmitters = 2,
     // cs_bb_sort
@@ -406,12 +410,12 @@ static_assert(offsetof(EmitParams, uBioGrid) == 976, "bioGrid@r61");
 static_assert(offsetof(EmitParams, uFlowSpawn) == 992, "flowSpawn@r62(#2210)");
 
 // cs_compact (304B; 数组整寄存器对齐; #2527: +4/+8=flake变体判定参数,
-// 尾部+cullRect视域剔除; 各变体tri数自由)
+// 尾部+cullRect视域剔除; 各变体tri数自由; #2597 B1: pad0→typeIdx域宽)
 struct alignas(16) CompactParams {
     int32_t uScanRange;            // +0
     int32_t uFlakeTexBase;         // +4 雪flake变体基(TEX_SNOWHAIL_BASE=82)
     int32_t uFlakeVarMax;          // +8 flake变体上限(3; texIdx-base≤3=flake)
-    int32_t _pad0;                 // +12
+    int32_t uTypeDomStride;        // +12 typeIdx四域并置域宽(#2597 B1, =maxParticles)
     uint32_t uBehaviorAlias[64];   // +16
     float uCullRect[4];            // +272 t8视域剔除矩形(minX,minY,maxX,maxY 世界px)
     int32_t uCullOn;               // +288 1=启用
@@ -442,8 +446,9 @@ struct alignas(16) BbSortParams {
 // cs_fill_sentinel (16B)
 struct alignas(16) FillSentinelParams {
     int32_t uPadded;               // +0
-    int32_t uMode;                 // +4 0=meshIdx, 1=bbIdx, 2=hailIdx, 3=fishIdx, 4=flakeIdx(#2527)
-    int32_t _pad0[2];              // +8
+    int32_t uMode;                 // +4 0=mesh,1=bb,2=hail,3=fish,4=flake(#2527),5..8=typeIdx四域(#2597 B1)
+    int32_t uTypeDomStride;        // +8 typeIdx域宽(#2597 B1)
+    int32_t _pad0;                 // +12
 };
 
 static_assert(sizeof(DefragParams) == 16, "DefragParams 16B");

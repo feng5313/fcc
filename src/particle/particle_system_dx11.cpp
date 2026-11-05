@@ -343,9 +343,11 @@ static void clearCsSrvs(int first, int count) {
     if (count > 0) g_dx11.context->CSSetShaderResources(first, count, nulls);
 }
 static void clearCsUavs(int first, int count) {
-    ID3D11UnorderedAccessView* nulls[8] = {};
-    UINT zeros[8] = {};
-    if (count > 8) count = 8;
+    // #2597 B1: 上限8→16 (cs_compact现绑u0..u10=11槽, 清残留防
+    // UAV/SRV同资源绑定冲突)
+    ID3D11UnorderedAccessView* nulls[16] = {};
+    UINT zeros[16] = {};
+    if (count > 16) count = 16;
     if (count > 0) g_dx11.context->CSSetUnorderedAccessViews(first, count, nulls, zeros);
 }
 static void bindUav(int slot, ID3D11UnorderedAccessView* uav) {
@@ -432,6 +434,44 @@ static ID3D11UnorderedAccessView* createStructUav(ID3D11Buffer* buf, UINT stride
     if (FAILED(hr)) {
         dbgPrint("[particles] createStructUav FAIL hr=0x%08X stride=%u bytes=%u\n",
                  (unsigned)hr, stride, bd.ByteWidth);
+        return nullptr;
+    }
+    return uav;
+}
+// #2597 B1: 段视图 — typeIdx[4N]四域并置buffer的per-domain子区间视图
+// (FirstElement偏移; D3D11 CS 5_0 UAV上限8个 → 4列表不能各自独立UAV,
+// 合并单buffer+段视图: compact绑整buf u7, draw/sort绑段视图)
+static ID3D11ShaderResourceView* createStructSrvRange(ID3D11Buffer* buf, UINT stride,
+                                                      UINT first, UINT count) {
+    if (!stride || !buf) return nullptr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    d.Buffer.FirstElement = first;
+    d.Buffer.NumElements = count;
+    ID3D11ShaderResourceView* srv = nullptr;
+    HRESULT hr = g_dx11.device->CreateShaderResourceView(buf, &d, &srv);
+    if (FAILED(hr)) {
+        dbgPrint("[particles] createStructSrvRange FAIL hr=0x%08X first=%u count=%u\n",
+                 (unsigned)hr, first, count);
+        return nullptr;
+    }
+    return srv;
+}
+static ID3D11UnorderedAccessView* createStructUavRange(ID3D11Buffer* buf, UINT stride,
+                                                       UINT first, UINT count) {
+    if (!stride || !buf) return nullptr;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC d = {};
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    d.Buffer.FirstElement = first;
+    d.Buffer.NumElements = count;
+    d.Buffer.Flags = 0;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    HRESULT hr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
+    if (FAILED(hr)) {
+        dbgPrint("[particles] createStructUavRange FAIL hr=0x%08X first=%u count=%u\n",
+                 (unsigned)hr, first, count);
         return nullptr;
     }
     return uav;
@@ -791,6 +831,11 @@ void ParticleSystem::GPUResources::releaseAll() {
     hailIdx.release();
     fishIdx.release();
     flakeIdx.release();
+    typeIdx.release();    // #2597 B1: per-mesh-type四域并置整buf
+    for (int i = 0; i < 4; i++) {   // 段视图(独立于整buf引用)
+        SAFE_RELEASE(typeIdxSrv[i]);
+        SAFE_RELEASE(typeIdxUav[i]);
+    }
     aliveCounter.release();
     waterEvents.release();
     luaSpawnStage.release();
@@ -1027,8 +1072,28 @@ bool ParticleSystem::init(int maxParticles) {
     createIdxBuf(gpu_->hailIdx);   // 冰雹专属(#2527: t8实心变体雹/陨石mesh)
     createIdxBuf(gpu_->fishIdx);   // 鱼群(t6)专属(compact直写→直绘)
     createIdxBuf(gpu_->flakeIdx);  // 雪flake专属(#2527: t8 hv0-3 billboard, 6顶点/实例)
-    // 分类活数计数(uint[4]: mesh/bb/hail/fish alive, 帧首清零compact累加;
-    // #2527 +flakeAlive — stride4视图按成员字节偏移访问, [0].flakeAlive=byte16)
+    // #2597 B1: per-mesh-type四域并置typeIdx(uint[4N]) — 单buffer+段视图
+    // (域序: [0]=bird(t5)/[1]=insect(t16)/[2]=paper(t3)/[3]=smoke(t12),
+    //  与cs_compact.hlsl/fill_sentinel的dom编码同源; D3D11 CS 5_0 UAV
+    //  上限8个 → 合并是硬约束而非风格选择)
+    {
+        gpu_->typeIdx.buf = createStructBuf(4, (size_t)maxParticles_ * 4,
+                                            nullptr, true, true);
+        gpu_->typeIdx.uav = createStructUav(gpu_->typeIdx.buf, 4);   // 整buf(compact/fill)
+        for (int dom = 0; dom < 4; dom++) {
+            gpu_->typeIdxSrv[dom] = createStructSrvRange(
+                gpu_->typeIdx.buf, 4, (UINT)maxParticles_ * dom, (UINT)maxParticles_);
+            gpu_->typeIdxUav[dom] = createStructUavRange(
+                gpu_->typeIdx.buf, 4, (UINT)maxParticles_ * dom, (UINT)maxParticles_);
+        }
+        if (!gpu_->typeIdx.uav || !gpu_->typeIdxSrv[0] || !gpu_->typeIdxUav[0]) {
+            dbgPrint("[particles] init: typeIdx视图创建失败\n");
+            shutdown(); return false;
+        }
+    }
+    // 分类活数计数(uint[16]≥9成员36B: mesh/bb/hail/fish/flake/bird/insect/
+    // paper/smoke alive, 帧首清零compact累加;
+    // stride4视图按成员字节偏移访问, [0].birdAlive=byte20 等)
     {
         uint32_t initAlive[16] = {};   // 全零(≥shader块64B, GL同构)
         gpu_->aliveCounter.buf = createStructBuf(4, 16, initAlive, true, true);
@@ -1067,7 +1132,7 @@ bool ParticleSystem::init(int maxParticles) {
     }
     // 异步回读ring(#2328): 3槽×1728B — 快照包布局(见submitAsyncReadbacks):
     // off0=counters[80..87](32B) off32=counters[0..87](352B)
-    // off384=aliveCounter(20B, 5分类活数#2527) off404=waterEvents头+64事件+kind(1296B) → 1700B
+    // off384=aliveCounter(36B, 9分类活数#2597 B1) off420=waterEvents头+64事件+kind(1296B) → 1716B
     {
         D3D11_BUFFER_DESC d = {};
         d.Usage = D3D11_USAGE_STAGING;
@@ -2170,11 +2235,19 @@ void ParticleSystem::killAllParticles() {
     lastHailAlive_ = 0;
     lastFishAlive_ = 0;
     lastFlakeAlive_ = 0;
+    lastBirdAlive_ = 0;   // #2597 B1: per-type专批同源归零
+    lastInsectAlive_ = 0;
+    lastPaperAlive_ = 0;
+    lastSmokeAlive_ = 0;
     drawMeshPad_ = 0;   // #2485 draw实例数同源归零(哨兵范围一致性)
     drawBbPad_ = 0;
     drawHailPad_ = 0;
     drawFishPad_ = 0;
     drawFlakePad_ = 0;
+    drawBirdPad_ = 0;   // #2597 B1
+    drawInsectPad_ = 0;
+    drawPaperPad_ = 0;
+    drawSmokePad_ = 0;
 }
 
 // === #2073/#9361: 生物网格整块清零(格槽ids+归属表owner) ===
@@ -2806,8 +2879,8 @@ void ParticleSystem::uploadEmitterData() {
 // #2328 异步回读ring — 快照包布局(与submitAsyncReadbacks/init容量互为镜像):
 //   off 0  = counters[80..87] (32B: maxLiveSlot[81]/liveCount[82]窗口治理)
 //   off 32 = counters[0..87]  (352B: emitterAlive粘滞/fwSfx事件/fwKindAlive)
-//   off 384= aliveCounter[0..4](20B: mesh/bb/hail/fish/flake分类活数 #2527)
-//   off 404= waterEvents      (1296B: 头16B+64事件+64kind #2530) — #2527随flakeAlive后移4B
+//   off 384= aliveCounter[0..8](36B: mesh/bb/hail/fish/flake/bird/insect/paper/smoke分类活数 #2597 B1)
+//   off 420= waterEvents      (1296B: 头16B+64事件+64kind #2530) — #2597 B1随4新计数后移16B
 // ============================================================================
 // 消费一个已完成槽: Map(即时,GPU已追平)+解包刷新CPU快照成员。
 void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
@@ -2836,6 +2909,11 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
     lastHailAlive_ = (alv[2] <= (uint32_t)maxParticles_) ? (int)alv[2] : 0;
     lastFishAlive_ = (alv[3] <= (uint32_t)maxParticles_) ? (int)alv[3] : 0;
     lastFlakeAlive_ = (alv[4] <= (uint32_t)maxParticles_) ? (int)alv[4] : 0;
+    // #2597 B1: per-mesh-type专批活数(bird/insect/paper/smoke)
+    lastBirdAlive_   = (alv[5] <= (uint32_t)maxParticles_) ? (int)alv[5] : 0;
+    lastInsectAlive_ = (alv[6] <= (uint32_t)maxParticles_) ? (int)alv[6] : 0;
+    lastPaperAlive_  = (alv[7] <= (uint32_t)maxParticles_) ? (int)alv[7] : 0;
+    lastSmokeAlive_  = (alv[8] <= (uint32_t)maxParticles_) ? (int)alv[8] : 0;
     // R2a: 类型粘滞掩码 (最近快照直接覆盖; 发射器在场位由cpuActiveTypeMask并)
     stickyTypes_ = 0;
     for (size_t ei = 0; ei < emitters_.size() && ei < 64; ++ei) {
@@ -2891,7 +2969,7 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
     }
     // R4: 水面事件 → 水波落点队列 (延迟1~2帧, 涟漪视觉无感)
     {
-        const uint32_t* weHdr = (const uint32_t*)(base + 404);
+        const uint32_t* weHdr = (const uint32_t*)(base + 420);
         uint32_t nEv = weHdr[0];
         if (nEv > 64) nEv = 64;
         if (nEv > 0) {
@@ -2956,8 +3034,8 @@ void ParticleSystem::submitAsyncReadbacks() {
     if (!s_pqCopyOff) {
         copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
         copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
-        copyRange(gpu_->aliveCounter.buf, 0, 384, 20);   // 5分类活数(mesh/bb/hail/fish/flake #2527)
-        copyRange(gpu_->waterEvents.buf, 0, 404, 1296);  // 头16B+64事件+64kind(#2530)
+        copyRange(gpu_->aliveCounter.buf, 0, 384, 36);   // 9分类活数(mesh/bb/hail/fish/flake/bird/insect/paper/smoke #2597 B1)
+        copyRange(gpu_->waterEvents.buf, 0, 420, 1296);  // 头16B+64事件+64kind(#2530; #2597 B1随4新计数后移16B)
     }
     // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
     // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)
@@ -4227,6 +4305,7 @@ void ParticleSystem::update(float dt) {
         if (gpu_->csCompact) {
             dxb::CompactParams cp = {};
             cp.uScanRange = renderInstanceCount_;
+            cp.uTypeDomStride = maxParticles_;   // #2597 B1: typeIdx四域并置域宽
             // #2527: t8变体拆分参数(与VS flakeBB同式; CPU单源)
             cp.uFlakeTexBase = TEX_SNOWHAIL_BASE;   // 82
             cp.uFlakeVarMax = 3;                    // hv0-3=flake
@@ -4255,9 +4334,10 @@ void ParticleSystem::update(float dt) {
             bindUav(dxb::kUCmpHailIdx, gpu_->hailIdx.uav);
             bindUav(dxb::kUCmpFishIdx, gpu_->fishIdx.uav);
             bindUav(dxb::kUCmpFlakeIdx, gpu_->flakeIdx.uav);
+            bindUav(dxb::kUCmpTypeIdx, gpu_->typeIdx.uav);   // #2597 B1 四域并置
             int compactGroups = (renderInstanceCount_ + 63) / 64;
             ctx->Dispatch(compactGroups, 1, 1);
-            clearCsUavs(0, 8);
+            clearCsUavs(0, 8);   // u0..u7 (#2597 B1: typeIdx合并后仍8槽)
         }
 
         // C) #2328 compact计数回读已异步化 — 原Copy+Map每帧CPU↔GPU同步点
@@ -4274,9 +4354,10 @@ void ParticleSystem::update(float dt) {
         if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
         if (s_partDbgOn && ++s_partDbgAge >= 60) {
             s_partDbgAge = 0;
-            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d flakeAlive=%d fishAlive=%d inst=%d csRangeFloor=%d emit=%d\n",
+            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d flakeAlive=%d fishAlive=%d birdAlive=%d insectAlive=%d paperAlive=%d smokeAlive=%d inst=%d csRangeFloor=%d emit=%d\n",
                    (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_,
                    lastFlakeAlive_, lastFishAlive_,
+                   lastBirdAlive_, lastInsectAlive_, lastPaperAlive_, lastSmokeAlive_,
                    renderInstanceCount_, csRangeFloor_, stats_.emitAccumulator);
             fflush(stdout);
         }
@@ -4296,6 +4377,11 @@ void ParticleSystem::update(float dt) {
             };
             drawMeshPad_ = padPow2(lastMeshAlive_);
             drawBbPad_ = padPow2(lastBbAlive_);
+            // #2597 B1: bird/insect/smoke参与bitonic排序 → padPow2硬约束;
+            // paper真深度pass顺序无关 → padSlack
+            drawBirdPad_ = padPow2(lastBirdAlive_);
+            drawInsectPad_ = padPow2(lastInsectAlive_);
+            drawSmokePad_ = padPow2(lastSmokeAlive_);
             // #2527: hail/flake列表不参与bitonic排序(专属pass直绘) — 无需
             // 2的幂对齐; pow2在上取整界浪费最多2×VS调用(4570活→8192实例,
             // 44%哨兵浪费=每帧百万级无效VS早退链)。改活数+固定余量
@@ -4304,18 +4390,24 @@ void ParticleSystem::update(float dt) {
             drawHailPad_ = padSlack(lastHailAlive_);
             drawFishPad_ = padSlack(lastFishAlive_);
             drawFlakePad_ = padSlack(lastFlakeAlive_);
+            drawPaperPad_ = padSlack(lastPaperAlive_);
             if (!gpu_->csFillSentinel) {   // 构建失败兜底: 退回旧计数截断语义
                 drawMeshPad_ = lastMeshAlive_;
                 drawBbPad_ = lastBbAlive_;
                 drawHailPad_ = lastHailAlive_;
                 drawFishPad_ = lastFishAlive_;
                 drawFlakePad_ = lastFlakeAlive_;
+                drawBirdPad_ = lastBirdAlive_;
+                drawInsectPad_ = lastInsectAlive_;
+                drawPaperPad_ = lastPaperAlive_;
+                drawSmokePad_ = lastSmokeAlive_;
             }
             auto fillSentinel = [&](int mode, int padded) {
                 if (padded <= 0) return;
                 dxb::FillSentinelParams fp = {};
                 fp.uPadded = padded;
                 fp.uMode = mode;
+                fp.uTypeDomStride = maxParticles_;   // #2597 B1: typeIdx域宽
                 uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
                 ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
                 ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
@@ -4325,44 +4417,63 @@ void ParticleSystem::update(float dt) {
                 bindUav(dxb::kUFillHailIdx, gpu_->hailIdx.uav);
                 bindUav(dxb::kUFillFishIdx, gpu_->fishIdx.uav);
                 bindUav(dxb::kUFillFlakeIdx, gpu_->flakeIdx.uav);
+                bindUav(dxb::kUFillTypeIdx, gpu_->typeIdx.uav);   // #2597 B1 四域并置
                 int fillGroups = (padded + 255) / 256;
                 ctx->Dispatch(fillGroups, 1, 1);
-                clearCsUavs(0, 8);
+                clearCsUavs(0, 7);
             };
             fillSentinel(0, drawMeshPad_);   // uMode: 0=填meshIdx
             fillSentinel(1, drawBbPad_);     // uMode: 1=填bbIdx
             fillSentinel(2, drawHailPad_);   // uMode: 2=填hailIdx
             fillSentinel(3, drawFishPad_);   // uMode: 3=填fishIdx
             fillSentinel(4, drawFlakePad_);  // uMode: 4=填flakeIdx (#2527)
+            fillSentinel(5, drawBirdPad_);   // uMode: 5..8=typeIdx四域
+            fillSentinel(6, drawInsectPad_); //   bird/insect/paper/smoke(#2597 B1)
+            fillSentinel(7, drawPaperPad_);
+            fillSentinel(8, drawSmokePad_);
         }
 
         // 3b) meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
         //   (流程约束/家族A键/排序范围语义详见GL版注释:
         //   ①fill CS物理填哨兵(上方无条件先行) ②纯排序条目只在数组内重排, 零丢失)
-        if (gpu_->csMeshSort && gpu_->csFillSentinel && lastMeshAlive_ > 1) {
-            int padded = drawMeshPad_;      // 与哨兵范围同值(帧内一致)
-            // 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
-            //   绑emitter缓冲 + uViewAngle/uEmitterWindCount/uBehaviorAlias)
-            ctx->CSSetShader(gpu_->csMeshSort, nullptr, 0);
-            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
-            bindUav(dxb::kUMshSortParticles, gpu_->particles.uav);
-            bindUav(dxb::kUMshSortMeshIdx, gpu_->meshIdx.uav);
-            bindUav(dxb::kUMshSortEmitters, gpu_->emitters.uav);
-            dxb::MeshSortParams sp = {};
-            sp.uEmitterWindCount = emitterWindCount_;
-            sp.uViewAngle = viewAngle_;
-            sp.uCount = padded;
-            memcpy(sp.uBehaviorAlias, tt.behaviorAlias, sizeof(sp.uBehaviorAlias));
-            int sortGroups = (padded + 255) / 256;
-            for (int k = 2; k <= padded; k <<= 1) {
-                for (int j = k >> 1; j > 0; j >>= 1) {
-                    sp.uStage = k;
-                    sp.uPass = j;
-                    uploadCb(gpu_->cbSort, &sp, sizeof(sp));
-                    ctx->Dispatch(sortGroups, 1, 1);
+        // #2597 B1: bird/insect/smoke三专属列表同款排序 — 复用cs_mesh_sort
+        //   (键=shader内按粒子域自动分支: 鸟5/虫16=家族A旋转键, 烟12=-z键;
+        //   band量化+槽位id决胜=输出与初始序无关 → 专批层序与旧mega-draw
+        //   混排输出逐元素一致); paper真深度pass顺序无关不排。
+        //   跨类型层序=拆批固定序(render侧bird→insect→smoke), 云雾t11沉底
+        //   键(-z-1e6)恒沉mega残列表最前先画, 层序保持。
+        if (gpu_->csMeshSort && gpu_->csFillSentinel) {
+            auto sortMeshList = [&](ID3D11UnorderedAccessView* listUav,
+                                    int alive, int padded) {
+                if (alive <= 1 || padded < 2) return;
+                // 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
+                //   绑emitter缓冲 + uViewAngle/uEmitterWindCount/uBehaviorAlias)
+                ctx->CSSetShader(gpu_->csMeshSort, nullptr, 0);
+                ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
+                bindUav(dxb::kUMshSortParticles, gpu_->particles.uav);
+                bindUav(dxb::kUMshSortMeshIdx, listUav);
+                bindUav(dxb::kUMshSortEmitters, gpu_->emitters.uav);
+                dxb::MeshSortParams sp = {};
+                sp.uEmitterWindCount = emitterWindCount_;
+                sp.uViewAngle = viewAngle_;
+                sp.uCount = padded;
+                memcpy(sp.uBehaviorAlias, tt.behaviorAlias, sizeof(sp.uBehaviorAlias));
+                int sortGroups = (padded + 255) / 256;
+                for (int k = 2; k <= padded; k <<= 1) {
+                    for (int j = k >> 1; j > 0; j >>= 1) {
+                        sp.uStage = k;
+                        sp.uPass = j;
+                        uploadCb(gpu_->cbSort, &sp, sizeof(sp));
+                        ctx->Dispatch(sortGroups, 1, 1);
+                    }
                 }
-            }
-            clearCsUavs(0, 8);
+                clearCsUavs(0, 3);
+            };
+            sortMeshList(gpu_->meshIdx.uav, lastMeshAlive_, drawMeshPad_);
+            // #2597 B1: 三域段UAV视图(FirstElement=dom*N) — 与独立列表等价
+            sortMeshList(gpu_->typeIdxUav[0], lastBirdAlive_, drawBirdPad_);
+            sortMeshList(gpu_->typeIdxUav[1], lastInsectAlive_, drawInsectPad_);
+            sortMeshList(gpu_->typeIdxUav[3], lastSmokeAlive_, drawSmokePad_);
         }
 
         // 3c) bbIdx 深度排序 (bitonic) — 雪花/火焰/烟花/萤火虫交叠闪烁同理
