@@ -1,11 +1,9 @@
 // ============================================================================
 // capture_panel.cpp — 截屏录屏设置面板 (#2304/#10879, 实现在 capture::renderPanel)
 //
-// 面板吸附/跟随机制与图片编辑模式工具面板同款(editor_ui.cpp):
+// 面板吸附/跟随: 统一吸附管理器 psnap (panel_snap.h, #2603):
 //   打开时默认吸附: 面板左缘紧贴图片右缘, 面板顶与图片顶对齐;
-//   屏幕空间不足时钳制在屏幕内(即落入图片内);
-//   拖拽面板按最近边缘对(SNAP_THRESHOLD)重新吸附(X/Y 各 4 向);
-//   吸附后跟随图片移动/缩放; 面板永不露出屏幕外。
+//   拖动只动面板不动图片, 近边缘磁吸/拖离解除; 拖图/缩放实时贴边跟随不溢屏。
 // 布局(#10879): 保存目录(空=灰显默认路径/路径不存在=淡红) → 包含UI|全屏 →
 //   视频参数(缩放/帧率/质量/编码/最大时长/音频) →
 //   全屏选区截屏|截取图片|录制视频(带快捷键; 录制中状态黄字黑影在按钮下方) →
@@ -26,7 +24,7 @@
 #include "viewer.h"    // g_viewer(图片屏幕矩形)
 
 #include <imgui.h>
-#include <imgui_internal.h>  // GImGui->MovingWindow 面板拖拽检测
+#include "panel_snap.h"  // psnap 统一面板吸附管理器 (#2603)
 
 #include <algorithm>
 #include <cmath>
@@ -46,13 +44,8 @@
 namespace capture {
 namespace {
 
-// ── 面板吸附状态机(参考 editor_ui.cpp; snap编码: 0=自由,1~4=边缘对) ──
-// snapX: 1=panelL→imgR, 2=panelR→imgL, 3=panelL→imgL, 4=panelR→imgR
-// snapY: 1=panelT→imgB, 2=panelB→imgT, 3=panelT→imgT, 4=panelB→imgB
-constexpr float SNAP_THRESHOLD = 20.0f;  // 与编辑器工具面板一致
-int s_snapX = 0, s_snapY = 0;
-int s_repositionFrames = 0;  // 打开后前N帧用实际尺寸精修对齐
-bool s_wasOpen = false;      // 打开上升沿(默认吸附初始化)
+// ── 面板吸附: 统一吸附管理器 psnap (panel_snap.h, #2603) ──
+psnap::Ctx s_snapCtx;
 
 // 选项值(非下标)→ 下拉框下标; 非法值回退 d(默认项)
 int idxOf(int value, const int* vals, int n, int d) {
@@ -258,148 +251,29 @@ void renderIndicator() {
 void renderPanel() {
     if (isRecording()) renderIndicator();
     if (!isPanelOpen()) {
-        s_wasOpen = false;
+        psnap::close(s_snapCtx);
         return;
     }
 
-    // ── 吸附定位(参考图片编辑模式工具面板) ──
-    const float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
-    const float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
-    auto clampPanelToScreen = [&](float& x, float& y, float w, float h) {
-        const float m = 8.0f;
-        float maxX = (std::max)(m, realSW - w - m);
-        float maxY = (std::max)(m, realSH - h - m);
-        if (x < m) x = m;
-        if (y < m) y = m;
-        if (x > maxX) x = maxX;
-        if (y > maxY) y = maxY;
-    };
-    // 当前图片屏幕矩形 (旋转90/270时宽高互换)
-    auto imageRect = [&](float& l, float& t, float& r, float& b) {
-        float cx = realSW * 0.5f + g_viewer.offsetX;
-        float cy = realSH * 0.5f + g_viewer.offsetY;
-        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        if (g_viewer.isRotated90()) std::swap(halfW, halfH);
-        l = cx - halfW;
-        t = cy - halfH;
-        r = cx + halfW;
-        b = cy + halfH;
-    };
-
-    const bool justOpened = !s_wasOpen;
-    s_wasOpen = true;
-    if (justOpened) {
-        // 默认吸附位置: 面板左缘紧贴图片右缘, 顶部与图片顶对齐
-        float px = realSW * 0.5f + 50.0f, py = 8.0f;
-        if (g_viewer.dimsLoaded) {
-            float imgL, imgT, imgR, imgB;
-            imageRect(imgL, imgT, imgR, imgB);
-            px = imgR;
-            py = imgT;
-        }
-        clampPanelToScreen(px, py, uiPx(360.0f), uiPx(200.0f));
-        ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Always);
-        s_repositionFrames = 3;
-        s_snapX = 1;  // panelL→imgR
-        s_snapY = 3;  // panelT→imgT
-    }
+    // ── 吸附定位/跟随/拖拽磁吸: 统一吸附管理器 psnap (#2603) ──
+    psnap::frame(s_snapCtx, {/*snapX*/ 1, /*snapY*/ 3,
+                             /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                             /*estW*/ uiPx(360.0f), /*estH*/ uiPx(200.0f)});
     ImGui::SetNextWindowSize(ImVec2(uiPx(360.0f), 0), ImGuiCond_FirstUseEver);
 
     bool open = true;
     if (!ImGui::Begin(_(u8"截屏录屏设置"), &open,
                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
+        psnap::end(s_snapCtx);
         if (!open) togglePanel();
         ImGui::End();
         return;
     }
     if (!open) {
+        psnap::end(s_snapCtx);
         togglePanel();
         ImGui::End();
         return;
-    }
-
-    // 打开后前N帧: 用实际窗口尺寸精修对齐(AlwaysAutoResize 需数帧收敛)
-    if (s_repositionFrames > 0 && g_viewer.dimsLoaded) {
-        ImVec2 winSize = ImGui::GetWindowSize();
-        float imgL, imgT, imgR, imgB;
-        imageRect(imgL, imgT, imgR, imgB);
-        float px = imgR, py = imgT;
-        clampPanelToScreen(px, py, winSize.x, winSize.y);
-        ImGui::SetWindowPos(ImVec2(px, py));
-        s_repositionFrames--;
-    } else if (g_viewer.dimsLoaded) {
-        // ── 面板边缘吸附图片边缘 + 吸附后跟随图片移动/缩放 ──
-        ImVec2 curPos = ImGui::GetWindowPos();
-        ImVec2 curSize = ImGui::GetWindowSize();
-        float imgL, imgT, imgR, imgB;
-        imageRect(imgL, imgT, imgR, imgB);
-        float pL = curPos.x, pT = curPos.y;
-        float pR = curPos.x + curSize.x, pB = curPos.y + curSize.y;
-
-        bool isMovingThis = false;  // 用户正在拖拽本面板
-        {
-            ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-            if (win && GImGui->MovingWindow == win) isMovingThis = true;
-        }
-
-        auto targetXForSnap = [&](int snap) -> float {
-            switch (snap) {
-            case 1: return imgR;               // panelL→imgR
-            case 2: return imgL - curSize.x;   // panelR→imgL
-            case 3: return imgL;               // panelL→imgL
-            case 4: return imgR - curSize.x;   // panelR→imgR
-            default: return curPos.x;
-            }
-        };
-        auto targetYForSnap = [&](int snap) -> float {
-            switch (snap) {
-            case 1: return imgB;               // panelT→imgB
-            case 2: return imgT - curSize.y;   // panelB→imgT
-            case 3: return imgT;               // panelT→imgT
-            case 4: return imgB - curSize.y;   // panelB→imgB
-            default: return curPos.y;
-            }
-        };
-
-        if (isMovingThis) {
-            // 拖拽面板: 按最近边缘对重新吸附(X/Y 各 4 向)
-            float newX = curPos.x, newY = curPos.y;
-            int newSnapX = 0, newSnapY = 0;
-            float bestDX = SNAP_THRESHOLD + 1;
-            if (std::abs(pL - imgR) < bestDX) { bestDX = std::abs(pL - imgR); newX = imgR; newSnapX = 1; }
-            if (std::abs(pR - imgL) < bestDX) { bestDX = std::abs(pR - imgL); newX = imgL - curSize.x; newSnapX = 2; }
-            if (std::abs(pL - imgL) < bestDX) { bestDX = std::abs(pL - imgL); newX = imgL; newSnapX = 3; }
-            if (std::abs(pR - imgR) < bestDX) { bestDX = std::abs(pR - imgR); newX = imgR - curSize.x; newSnapX = 4; }
-            float bestDY = SNAP_THRESHOLD + 1;
-            if (std::abs(pT - imgB) < bestDY) { bestDY = std::abs(pT - imgB); newY = imgB; newSnapY = 1; }
-            if (std::abs(pB - imgT) < bestDY) { bestDY = std::abs(pB - imgT); newY = imgT - curSize.y; newSnapY = 2; }
-            if (std::abs(pT - imgT) < bestDY) { bestDY = std::abs(pT - imgT); newY = imgT; newSnapY = 3; }
-            if (std::abs(pB - imgB) < bestDY) { bestDY = std::abs(pB - imgB); newY = imgB - curSize.y; newSnapY = 4; }
-            s_snapX = newSnapX;
-            s_snapY = newSnapY;
-            if (newSnapX || newSnapY) {
-                clampPanelToScreen(newX, newY, curSize.x, curSize.y);
-                ImGui::SetWindowPos(ImVec2(newX, newY));
-            }
-        } else if (s_snapX || s_snapY) {
-            // 已吸附未被拖拽: 每帧跟随图片移动/缩放
-            float targetX = targetXForSnap(s_snapX);
-            float targetY = targetYForSnap(s_snapY);
-            clampPanelToScreen(targetX, targetY, curSize.x, curSize.y);
-            if (std::abs(curPos.x - targetX) > 0.5f ||
-                std::abs(curPos.y - targetY) > 0.5f)
-                ImGui::SetWindowPos(ImVec2(targetX, targetY));
-        }
-    }
-    // 最终钳制: 任何路径后面板都不得露出屏幕外
-    {
-        ImVec2 p = ImGui::GetWindowPos();
-        ImVec2 sz = ImGui::GetWindowSize();
-        float x = p.x, y = p.y;
-        clampPanelToScreen(x, y, sz.x, sz.y);
-        if (std::abs(x - p.x) > 0.5f || std::abs(y - p.y) > 0.5f)
-            ImGui::SetWindowPos(ImVec2(x, y));
     }
 
     const bool rec = isRecording();
@@ -535,6 +409,7 @@ void renderPanel() {
     }
 
     ImGui::PopItemWidth();
+    psnap::end(s_snapCtx);
     ImGui::End();
 }
 

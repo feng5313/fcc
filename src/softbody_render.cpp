@@ -36,6 +36,7 @@ extern bool g_fastRenderMode;
 #include "particle/particle_system.h" // hasExternalWindConsumers(微风源判定)
 
 #include "imgui.h"
+#include "panel_snap.h"   // psnap 统一面板吸附管理器 (#2603)
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
@@ -2558,9 +2559,17 @@ bool getPerfRpcSnapshot(PerfRpcSnapshot &out) {
 }
 
 void drawPerfPanel() {
+  // 统一吸附管理器 (#2603): 默认(12,12)不变, 可拖拽至图片边缘吸附跟随
+  static psnap::Ctx s_snapCtx = [] {
+    psnap::Ctx c;
+    c.keepPosAcrossReopen = true;  // 同原FirstUseEver语义
+    return c;
+  }();
   // Closed => zero ImGui / zero analysis work.
-  if (!s_perfPanelVisible)
+  if (!s_perfPanelVisible) {
+    psnap::close(s_snapCtx);
     return;
+  }
 
   const double tDraw0 = platformGetTime();
 
@@ -2593,7 +2602,10 @@ void drawPerfPanel() {
     }
   }
 
-  ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
+  // 统一吸附管理器 (#2603): 定位/吸附/跟随
+  psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
+                           /*freeX*/ 12.0f, /*freeY*/ 12.0f,
+                           /*estW*/ uiPx(480), /*estH*/ uiPx(300)});
   // Fixed-ish panel size: plot fills THIS window, not the screen.
   // (AlwaysAutoResize + wide PlotLines previously inflated to near full-screen.)
   // 面板宽度自适应字号 (基准480/400/720 × uiPanelScale, 字体放大等比放大防裁切)
@@ -2604,6 +2616,7 @@ void drawPerfPanel() {
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse;
   if (!ImGui::Begin("Performance", &s_perfPanelVisible, flags)) {
+    psnap::end(s_snapCtx);
     ImGui::End();
     return;
   }
@@ -2932,6 +2945,7 @@ void drawPerfPanel() {
     ImGui::Text("Kinds       %s", pos ? kindsBuf : "(none)");
   }
 
+  psnap::end(s_snapCtx);
   ImGui::End();
   s_perfPanelDrawMs = (float)((platformGetTime() - tDraw0) * 1000.0);
 }

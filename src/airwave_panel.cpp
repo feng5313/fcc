@@ -20,6 +20,7 @@
 #endif
 
 #include <imgui.h>
+#include "panel_snap.h"   // psnap 统一面板吸附管理器 (#2603)
 #include <cmath>
 #include <algorithm>
 #include <string>
@@ -67,68 +68,54 @@ void registerAirwaveKeybinds() {
 // ============================================================================
 void drawAirwavePanel() {
     const FccHostApi* s_hostApi = plugins().hostApi();
+    static psnap::Ctx s_snapCtx;   // 统一吸附状态机 (#2603)
     if (!s_hostApi) return;
 
 #ifdef FCC_USE_DX11
     // 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
-    if (aq::fastRenderBypass()) return;   // (#2361) 授权档面板解锁
+    if (aq::fastRenderBypass()) { psnap::close(s_snapCtx); return; }   // (#2361) 授权档面板解锁
 #endif
 
     // 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制
     // (J键热键与右键菜单入口均已禁用; 此处为双保险, 兜底任何路径打开面板)
-    if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif) { psnap::close(s_snapCtx); return; }
 
     // 面板在音乐模式下显示，或系统音频捕获可用时显示(图片模式)
     bool isMusic = g_viewer.isMusic;
     bool isSystemMode = g_airwave.isSystemMode();
-    if (!isMusic && !isSystemMode)
+    if (!isMusic && !isSystemMode) {
+        psnap::close(s_snapCtx);
         return;
+    }
     // 面板可见性由 airwavePanelOpen 决定 (与声浪开关独立)
     bool panelVisible = g_config.airwavePanelOpen;
-    if (!panelVisible) return;
-    if (!s_hostApi->ui_begin) return;
-
-    // ── 面板定位: 跟随图片 + 可拖拽 + 边缘吸附 ──
-    // 核心原理: 区分"用户拖拽面板" vs "图片移动导致跟随目标变化"
-    //   记录每帧SetWindowPos设置的坐标(lastSetX/Y), 下一帧比较面板实际位置:
-    //   - 实际位置 ≈ lastSet → 无人拖面板 → 继续跟随(即使图片在快速移动)
-    //   - 实际位置 ≠ lastSet → 用户拖了面板 → 切换自由模式
-    static float s_lastSetX = -1e9f, s_lastSetY = -1e9f;
-    static bool s_userDragged = false;
-
-    // J键刚打开: 重置到跟随模式 (面板初始位置在图片右侧)
-    bool justOpened = g_airwavePanelJustOpened;
-    if (g_airwavePanelJustOpened) {
-        g_airwavePanelJustOpened = false;
-        s_userDragged = false;
-        s_lastSetX = -1e9f;
-        s_lastSetY = -1e9f;
+    if (!panelVisible || !s_hostApi->ui_begin) {
+        psnap::close(s_snapCtx);
+        return;
     }
 
-    // ── 语言切换检测: 窗口标题翻译变化 → 重置跟随状态, 面板回到图片右侧 ──
-    // (host的ui_begin已用###稳定窗口ID, 不会重建窗口; 此处为双保险:
-    //  切语言瞬间若面板恰被拖离过, 也立即恢复跟随而非停在旧位置)
+    // ── 面板定位: 统一吸附管理器 psnap (panel_snap.h, #2603) ──
+    // 默认吸附图片右侧+底对齐(水平空间不足自动换左侧); 拖动只动面板不动图片,
+    // 近边缘磁吸/拖离解除; 拖图/缩放实时贴边跟随不溢屏。
+    // J键刚打开 → 复位到默认跟随位置
+    if (g_airwavePanelJustOpened) {
+        g_airwavePanelJustOpened = false;
+        psnap::close(s_snapCtx);
+    }
+    // 语言切换 → 恢复跟随(回到图片右侧; host的ui_begin已用###稳定窗口ID不重建)
     if (s_hostApi->get_language) {
         static std::string s_lastLang;
         const char* curLang = s_hostApi->get_language();
-        if (curLang && (!s_lastLang.empty() && s_lastLang != curLang)) {
-            s_userDragged = false;      // 恢复跟随模式
-            s_lastSetX = -1e9f;         // 清除基准 → 本帧直接吸附到图片右侧
-            s_lastSetY = -1e9f;
-        }
+        if (curLang && !s_lastLang.empty() && s_lastLang != curLang)
+            psnap::close(s_snapCtx);
         if (curLang) s_lastLang = curLang;
     }
 
+    // 图片屏幕矩形 + 屏幕尺寸 (与统一管理器同源)
     float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
-    if (s_hostApi->image_get_rect)
-        s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
-    float screenW = 1920, screenH = 1080;
-    if (s_hostApi->viewer_get_screen_size) {
-        int sw, sh;
-        s_hostApi->viewer_get_screen_size(&sw, &sh);
-        screenW = (float)sw;
-        screenH = (float)sh;
-    }
+    psnap::imageRect(imgX, imgY, imgW, imgH);
+    float screenW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
+    float screenH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
 
     // ── 面板高度跟随图片显示高度 ──
     float desiredPanelH = imgH;
@@ -207,97 +194,40 @@ void drawAirwavePanel() {
     // 高度太小 或 水平空间不够 → 自动关闭 (仅在图片缩放变化时)
     if (imgScaleChanged && (imgH < PANEL_CLOSE_HEIGHT || !horizontalFits)) {
         g_config.airwavePanelOpen = false;
+        psnap::close(s_snapCtx);
         return;
     }
 
-    // ── 预计算跟随位置 (在ui_begin之前, 用于消除首帧闪烁) ──
-    float initPanelW = PANEL_W;
-    float followX = imgX + imgW;
-    float followY = imgY + imgH - desiredPanelH;
-    if (followX + initPanelW > screenW) {
-        followX = imgX - initPanelW - 8;
-        if (followX < 4) followX = 4;
-    }
-    if (followY < 4) followY = 4;
-    if (followY + desiredPanelH > screenH) followY = screenH - desiredPanelH - 4;
+    // ── 定位: psnap::frame 在 ui_begin 之前生效 (零首帧闪烁/零跟随延迟) ──
+    // 默认吸附: 右侧空间足→面板左缘贴图片右缘(1); 不足→面板右缘贴图片左缘(2);
+    //          底缘贴图片底缘(4)
+    const int defSnapX = (rightSpace >= PANEL_W + PANEL_MARGIN) ? 1 : 2;
+    psnap::frame(s_snapCtx, {defSnapX, /*snapY*/ 4,
+                             /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                             /*estW*/ PANEL_W, /*estH*/ desiredPanelH});
 
-    // ui_begin: 刚打开时传入精确位置(无flag32→SetNextWindowPos在Begin内部生效, 消除首帧闪烁)
-    //          正常运行时用flag32让位置由后续逻辑管理
-    bool panelOpen;
-    if (justOpened) {
-        panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", followX, followY, PANEL_W, desiredPanelH, 2);
-    } else {
-        panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", 0, 0, PANEL_W, desiredPanelH, 2 | 32);
-    }
+    // flag 2=NoCollapse, 32=位置由 psnap 统一管理(host不再设位置)
+    bool panelOpen =
+        s_hostApi->ui_begin("声浪/声场设置##airwave", 0, 0, PANEL_W, desiredPanelH, 2 | 32);
     if (!panelOpen) {
         g_config.airwavePanelOpen = false;
+        psnap::close(s_snapCtx);
         return;
     }
 
-    // 面板宽高
-    // panelW优先用读回的实际宽度(用户resize后保留), 但跟随模式每帧
-    // 用ui_set_window_size刷新为本帧PANEL_W(见下方), 读回值仅滞后一帧
-    float panelW = initPanelW, panelH = desiredPanelH;
-    if (!s_userDragged) {
-        panelW = PANEL_W;  // 跟随模式: 用本帧自适应宽度, 语言切换即时生效
-    } else if (s_hostApi->ui_get_window_size) {
-        float pw, ph;
-        s_hostApi->ui_get_window_size(&pw, &ph);
-        if (pw > 50) panelW = pw;  // 自由模式: 保留用户实际宽度
-    }
+    // 吸附状态 (跟随中=每帧刷新自适应宽度; 自由模式保留用户尺寸)
+    const bool snapped = s_snapCtx.snapX || s_snapCtx.snapY;
 
-    // 重新计算跟随位置 (用实际面板宽度, 因为窗口可能比初始280宽)
-    followX = imgX + imgW;
-    followY = imgY + imgH - panelH;  // 底部对齐
-    if (followX + panelW > screenW) {
-        followX = imgX - panelW - 8;
-        if (followX < 4) followX = 4;
-    }
-    if (followY < 4) followY = 4;
-    if (followY + panelH > screenH) followY = screenH - panelH - 4;
-
-    // ── 位置管理 ──
-    if (s_hostApi->ui_get_window_pos && s_hostApi->ui_set_window_pos) {
-        float curWX, curWY;
-        s_hostApi->ui_get_window_pos(&curWX, &curWY);
-
-        if (!s_userDragged) {
-            // 跟随模式: 检测用户是否拖拽了面板标题栏
-            // 比较 curWX vs 上次设置的跟随位置(lastSetX), 不是当前followX
-            // → 图片移动只改变followX, 不影响curWX, 因此不会误判
-            if (s_lastSetX > -1e8f) {
-                float dx = curWX - s_lastSetX;
-                float dy = curWY - s_lastSetY;
-                if (dx * dx + dy * dy > 10 * 10)
-                    s_userDragged = true;
-            }
-            if (!s_userDragged) {
-                s_hostApi->ui_set_window_pos(followX, followY);
-                s_lastSetX = followX;
-                s_lastSetY = followY;
-            }
-        } else {
-            // 自由模式: 检测面板是否被拖回图片附近 → 吸附恢复跟随
-            float dx = curWX - followX;
-            float dy = curWY - followY;
-            if (dx * dx + dy * dy < 120 * 120) {
-                s_userDragged = false;
-                s_hostApi->ui_set_window_pos(followX, followY);
-                s_lastSetX = followX;
-                s_lastSetY = followY;
-            }
-        }
-    }
-
-    // ── 面板尺寸跟随 (仅跟随模式) ──
+    // ── 面板尺寸跟随 (仅吸附模式) ──
     // 宽度用本帧自适应目标PANEL_W(非读回的陈旧值): 语言/字号切换时
     // PANEL_W即时变化, 窗口宽度随之更新 → 长翻译label不再溢出。
     // (ui_begin传的PANEL_W仅Appearing生效, 运行期必须此处主动刷新)
     // 高度跟随图片显示高度。用户拖走面板(自由模式)后不再覆盖, 可自由放置。
-    if (!s_userDragged && s_hostApi->ui_set_window_size) {
+    if (snapped && s_hostApi->ui_set_window_size) {
         s_hostApi->ui_set_window_size(PANEL_W, desiredPanelH);
     }
     // 获取实际面板高度 (用于后续布局)
+    float panelH = desiredPanelH;
     if (s_hostApi->ui_get_window_size) {
         float pw, ph;
         s_hostApi->ui_get_window_size(&pw, &ph);
@@ -514,6 +444,7 @@ void drawAirwavePanel() {
                                         0.2f * (0.4f + 0.6f * bassAlpha),
                                         0.1f * (0.4f + 0.6f * bassAlpha), 1.0f, "重低音");
 
+        psnap::end(s_snapCtx);   // 统一吸附收尾 (#2603)
         s_hostApi->ui_end();
 }
 

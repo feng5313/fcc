@@ -1,0 +1,245 @@
+// ============================================================================
+// panel_snap.cpp — 统一浮动面板吸附管理器实现 (#2603)
+// 见 panel_snap.h 头注释: 行为规范与接入方式。
+// ============================================================================
+#include "panel_snap.h"
+#include "viewer.h"
+
+#include "imgui_internal.h" // GImGui / GetCurrentWindowRead (拖动检测)
+
+#include <algorithm>
+#include <cmath>
+
+namespace psnap {
+
+// 磁吸/解除阈值: 拖动中面板边缘距图片边缘 ≤ 此值时吸附, 拖离此值解除
+static constexpr float kSnapThreshold = 20.0f;
+// 打开后精修对齐帧数 (AlwaysAutoResize 需数帧才收敛到真实尺寸)
+static constexpr int kSettleFrames = 3;
+
+void imageRect(float& l, float& t, float& r, float& b) {
+    const ViewerState& v = g_viewer;
+    float sw = v.screenW > 0 ? v.screenW : 1920.0f;
+    float sh = v.screenH > 0 ? v.screenH : 1080.0f;
+    if (!v.dimsLoaded) { // 未加载: 回退全屏
+        l = 0; t = 0; r = sw; b = sh;
+        return;
+    }
+    float cx = sw * 0.5f + v.offsetX;
+    float cy = sh * 0.5f + v.offsetY;
+    float halfW = v.baseW * v.scale * 0.5f;
+    float halfH = v.baseH * v.scale * 0.5f;
+    if (v.isRotated90()) { float tmp = halfW; halfW = halfH; halfH = tmp; }
+    l = cx - halfW; t = cy - halfH;
+    r = cx + halfW; b = cy + halfH;
+}
+
+void clampToScreen(float& x, float& y, float w, float h) {
+    const ViewerState& v = g_viewer;
+    float sw = v.screenW > 0 ? v.screenW : 1920.0f;
+    float sh = v.screenH > 0 ? v.screenH : 1080.0f;
+    const float m = 8.0f;
+    float maxX = (std::max)(m, sw - w - m);
+    float maxY = (std::max)(m, sh - h - m);
+    if (x < m) x = m;
+    if (y < m) y = m;
+    if (x > maxX) x = maxX;
+    if (y > maxY) y = maxY;
+}
+
+// 吸附对的目标坐标 (相邻对1/2计间隙; 同侧对3/4精确对齐)
+static float targetXForSnap(int snap, float w, float gapX,
+                            float imgL, float imgR, float freeX) {
+    switch (snap) {
+    case 1: return imgR + gapX;          // 面板左缘→图片右缘
+    case 2: return imgL - gapX - w;      // 面板右缘→图片左缘
+    case 3: return imgL;                 // 面板左缘→图片左缘
+    case 4: return imgR - w;             // 面板右缘→图片右缘
+    default: return freeX;
+    }
+}
+static float targetYForSnap(int snap, float h, float gapY,
+                            float imgT, float imgB, float freeY) {
+    switch (snap) {
+    case 1: return imgB + gapY;          // 面板顶缘→图片底缘
+    case 2: return imgT - gapY - h;      // 面板底缘→图片顶缘
+    case 3: return imgT;                 // 面板顶缘→图片顶缘
+    case 4: return imgB - h;             // 面板底缘→图片底缘
+    default: return freeY;
+    }
+}
+
+// 拖动中: 按面板当前边缘与图片边缘距离, 每轴取最近一对判定吸附。
+// 吸附=面板贴在图片的边段上, 边段仅存在于图片投影范围内:
+// X 轴吸附(贴左右缘)要求面板与图片的 Y 投影重叠, Y 轴吸附(贴上下缘)要求 X 投影重叠。
+// 面板被拖离图片投影范围后, 残留的另一轴吸附同步解除, 不再跟随图片。
+static void detectSnap(float px, float py, float w, float h,
+                       float imgL, float imgT, float imgR, float imgB,
+                       float gapX, float gapY,
+                       int& outSnapX, int& outSnapY,
+                       float& outX, float& outY) {
+    float pL = px, pR = px + w, pT = py, pB = py + h;
+    outSnapX = 0; outSnapY = 0;
+    outX = px; outY = py;
+
+    float yTol = kSnapThreshold + gapY;   // Y 投影重叠容差(含吸附间隙)
+    float xTol = kSnapThreshold + gapX;
+    bool yOverlap = (pB >= imgT - yTol) && (pT <= imgB + yTol);
+    bool xOverlap = (pR >= imgL - xTol) && (pL <= imgR + xTol);
+
+    float bestDX = kSnapThreshold + 1.0f;
+    if (yOverlap) {
+        if (std::abs(pL - (imgR + gapX)) < bestDX) {
+            bestDX = std::abs(pL - (imgR + gapX)); outX = imgR + gapX; outSnapX = 1;
+        }
+        if (std::abs(pR - (imgL - gapX)) < bestDX) {
+            bestDX = std::abs(pR - (imgL - gapX)); outX = imgL - gapX - w; outSnapX = 2;
+        }
+        if (std::abs(pL - imgL) < bestDX) {
+            bestDX = std::abs(pL - imgL); outX = imgL; outSnapX = 3;
+        }
+        if (std::abs(pR - imgR) < bestDX) {
+            bestDX = std::abs(pR - imgR); outX = imgR - w; outSnapX = 4;
+        }
+    }
+
+    float bestDY = kSnapThreshold + 1.0f;
+    if (xOverlap) {
+        if (std::abs(pT - (imgB + gapY)) < bestDY) {
+            bestDY = std::abs(pT - (imgB + gapY)); outY = imgB + gapY; outSnapY = 1;
+        }
+        if (std::abs(pB - (imgT - gapY)) < bestDY) {
+            bestDY = std::abs(pB - (imgT - gapY)); outY = imgT - gapY - h; outSnapY = 2;
+        }
+        if (std::abs(pT - imgT) < bestDY) {
+            bestDY = std::abs(pT - imgT); outY = imgT; outSnapY = 3;
+        }
+        if (std::abs(pB - imgB) < bestDY) {
+            bestDY = std::abs(pB - imgB); outY = imgB - h; outSnapY = 4;
+        }
+    }
+}
+
+void frame(Ctx& s, const OpenCfg& cfg) {
+    float imgL, imgT, imgR, imgB;
+    imageRect(imgL, imgT, imgR, imgB);
+
+    // ── 打开首帧: 按默认吸附对(或自由坐标)定位 ──
+    if (!s.wasOpen) {
+        s.wasOpen = true;
+        s.settle = kSettleFrames;
+        if (s.keepPosAcrossReopen && s.geomValid)
+            return; // 保留用户位置与吸附关系(已吸附时由settle帧重新对齐)
+        s.snapX = cfg.snapX;
+        s.snapY = cfg.snapY;
+        float w = s.geomValid ? s.size.x : cfg.estW;
+        float h = s.geomValid ? s.size.y : cfg.estH;
+        float fx = cfg.freeX, fy = cfg.freeY;
+        if (fx < -1e8f) fx = imgL; // 自由轴未指定 → 图片左上角兜底
+        if (fy < -1e8f) fy = imgT;
+        float x = cfg.snapX ? targetXForSnap(cfg.snapX, w, s.gapX, imgL, imgR, fx)
+                            : fx;
+        float y = cfg.snapY ? targetYForSnap(cfg.snapY, h, s.gapY, imgT, imgB, fy)
+                            : fy;
+        clampToScreen(x, y, w, h);
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+        return;
+    }
+
+    float w = s.geomValid ? s.size.x : cfg.estW;
+    float h = s.geomValid ? s.size.y : cfg.estH;
+
+    // ── 打开后前N帧: 用实际尺寸精修对齐(自适应高度收敛) ──
+    if (s.settle > 0) {
+        s.settle--;
+        if (s.snapX || s.snapY) {
+            float x = s.snapX ? targetXForSnap(s.snapX, w, s.gapX, imgL, imgR, s.pos.x)
+                              : s.pos.x;
+            float y = s.snapY ? targetYForSnap(s.snapY, h, s.gapY, imgT, imgB, s.pos.y)
+                              : s.pos.y;
+            clampToScreen(x, y, w, h);
+            ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+        }
+        return;
+    }
+
+    // ── 用户拖动中: 只动面板不动图片; 磁吸/解除每帧重判 ──
+    // (ImGui 拖拽=窗口位置跟随鼠标绝对定位, 本帧位置=上帧位置+鼠标增量)
+    if (s.movingLast) {
+        const ImVec2& md = ImGui::GetIO().MouseDelta;
+        float px = s.pos.x + md.x;
+        float py = s.pos.y + md.y;
+        int nx, ny;
+        float sx, sy;
+        detectSnap(px, py, w, h, imgL, imgT, imgR, imgB,
+                   s.gapX, s.gapY, nx, ny, sx, sy);
+        s.snapX = nx;
+        s.snapY = ny;
+        clampToScreen(sx, sy, w, h); // 近边缘→对齐; 拖离→自由(仅夹屏)
+        ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
+        return;
+    }
+
+    // ── 已吸附且未被拖动: 同帧实时跟随图片移动/缩放 (零延迟) ──
+    if (s.snapX || s.snapY) {
+        float x = s.snapX ? targetXForSnap(s.snapX, w, s.gapX, imgL, imgR, s.pos.x)
+                          : s.pos.x;
+        float y = s.snapY ? targetYForSnap(s.snapY, h, s.gapY, imgT, imgB, s.pos.y)
+                          : s.pos.y;
+        clampToScreen(x, y, w, h); // 不被图片带出屏幕, 保持吸附关系
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+    }
+    // 未吸附且未拖动: 自由位置不干预 (底缘锚定/兜底夹屏在 end() 处理)
+}
+
+void end(Ctx& s) {
+    // 用户是否正在拖动本面板 (NewFrame 已定 MovingWindow, 任意时点可查)
+    ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    s.movingLast = (win && GImGui->MovingWindow == win);
+
+    ImVec2 pos = ImGui::GetWindowPos();
+    ImVec2 size = ImGui::GetWindowSize();
+
+    // 未吸附时内容高度变化(展开/折叠): 底缘锚定不遮下方
+    if (!s.movingLast && !s.snapX && !s.snapY && s.anchorBottom && s.geomValid &&
+        std::abs(size.y - s.lastH) > 0.5f) {
+        float x = pos.x;
+        float y = s.lastBottom - size.y;
+        clampToScreen(x, y, size.x, size.y);
+        ImGui::SetWindowPos(ImVec2(x, y));
+        pos = ImGui::GetWindowPos();
+    }
+
+    // 兜底: 任何路径面板都完整落在屏幕内
+    {
+        float x = pos.x, y = pos.y;
+        clampToScreen(x, y, size.x, size.y);
+        if (std::abs(x - pos.x) > 0.5f || std::abs(y - pos.y) > 0.5f)
+            ImGui::SetWindowPos(ImVec2(x, y));
+    }
+
+    s.pos = ImGui::GetWindowPos();
+    s.size = ImGui::GetWindowSize();
+    s.geomValid = true;
+    s.lastH = s.size.y;
+    s.lastBottom = s.pos.y + s.size.y;
+}
+
+void close(Ctx& s) {
+    // 会话状态清零; 配置字段(间隙/锚定/记忆开关)始终保留,
+    // keepPosAcrossReopen=true 时几何与吸附关系一并保留(重开继续跟随)。
+    const bool keep = s.keepPosAcrossReopen;
+    Ctx fresh;
+    fresh.gapX = s.gapX;
+    fresh.gapY = s.gapY;
+    fresh.anchorBottom = s.anchorBottom;
+    fresh.keepPosAcrossReopen = s.keepPosAcrossReopen;
+    if (keep) {
+        fresh.pos = s.pos; fresh.size = s.size; fresh.geomValid = s.geomValid;
+        fresh.snapX = s.snapX; fresh.snapY = s.snapY;
+        fresh.lastH = s.lastH; fresh.lastBottom = s.lastBottom;
+    }
+    s = fresh;
+}
+
+} // namespace psnap

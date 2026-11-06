@@ -33,6 +33,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include "../i18n.h"
 #include "../log.h"
 #include "../viewer.h"
+#include "../panel_snap.h"  // psnap 统一面板吸附管理器 (#2603)
 #include "llm_agent.h"
 
 using nlohmann::json;
@@ -465,11 +466,14 @@ static void resetEventVisuals() {
 }
 
 // ── 窗口渲染 ────────────────────────────────────────────────────────────────
+// 统一面板吸附管理器 (#2603): X轴自由(图片下水平居中), Y轴默认吸附图片底缘
+// (24px间隙=原默认弹出位置), 拖近图片边缘磁吸/拖离解除/吸附后实时跟随。
+static psnap::Ctx g_snapCtx;
+
 void renderChatWindow() {
-    if (!g_open) return;
+    if (!g_open) { psnap::close(g_snapCtx); return; }
 
     ImGuiIO& io = ImGui::GetIO();
-    // 首次位置: 图片下方水平居中, clamp不出屏幕; 背景半透明0.5
     const float WIN_W = 1000, WIN_H = 600;
     ImGui::SetNextWindowSize(ImVec2(WIN_W, WIN_H), ImGuiCond_FirstUseEver);
     float qx, qy, qw, qh;
@@ -479,16 +483,15 @@ void renderChatWindow() {
         qy = io.DisplaySize.y * 0.45f;
         qw = 0; qh = 0;
     }
-    float px = qx + (qw - WIN_W) * 0.5f;   // 与图片水平居中
-    float py = qy + qh + 24;               // 图片下沿之下24px
-    if (px + WIN_W > io.DisplaySize.x - 8) px = io.DisplaySize.x - 8 - WIN_W;
-    if (px < 8) px = 8;
-    if (py + WIN_H > io.DisplaySize.y - 8) py = io.DisplaySize.y - 8 - WIN_H;
-    if (py < 8) py = 8;
-    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
+    g_snapCtx.gapY = 24.0f;  // Y吸附间隙: 与图片底缘保持24px(原默认)
+    psnap::frame(g_snapCtx, {/*snapX*/ 0, /*snapY*/ 1,
+                             /*freeX*/ qx + (qw - WIN_W) * 0.5f,
+                             /*freeY*/ qy + qh + 24,
+                             /*estW*/ WIN_W, /*estH*/ WIN_H});
     ImGui::SetNextWindowBgAlpha(0.8f);
     bool open = g_open;
     if (!ImGui::Begin(_("AI助手"), &open)) {
+        psnap::end(g_snapCtx);
         g_open = open;
         g_winFocused = false;
         g_histOpen = false;   // 窗口收起: 列表状态不残留到下次开窗
@@ -989,6 +992,7 @@ void renderChatWindow() {
     }
 
     g_open = open;
+    psnap::end(g_snapCtx);
     ImGui::End();
 }
 

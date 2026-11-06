@@ -6,6 +6,7 @@
 // 通过ImGui控制面板调整参数
 // ============================================================================
 #include "i18n.h"
+#include "panel_snap.h"
 #include "particle_system.h"
 #include "particle_textures.h"
 #include <atomic>       // pendingEmitMode_程序化切换请求
@@ -610,25 +611,14 @@ private:
   float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
   bool panelRectValid_ = false;
 
-  // 面板边缘吸附图片边缘 (snap & follow)
-  static constexpr float SNAP_THRESHOLD = 15.0f; // 吸附阈值(像素)
-  // 吸附类型: 0=none, 1-4=边缘配对
-  // snapX_: 1=panelL→imgR, 2=panelR→imgL, 3=panelL→imgL, 4=panelR→imgR
-  // snapY_: 1=panelT→imgB, 2=panelB→imgT, 3=panelT→imgT, 4=panelB→imgB
-  int snapX_ = 0;
-  int snapY_ = 0;
+  // 面板边缘吸附图片边缘 (snap & follow) — 统一吸附管理器 (#2603)
+  // 吸附编码/行为规范见 panel_snap.h
+  psnap::Ctx snap_;
 
-  // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
-  bool wasOpen_ = false;
   // 固定发射位置图标拖拽状态 (input_handler按下沿置位, 释放沿清除)
   bool emitIconDragging_ = false;
   // 图标拖拽中滚轮调节半径激活标志 (emitIconScroll置位, 帧末清除)
   bool emitIconScrollActive_ = false;
-  // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
-  int repositionFrames_ = 0;
-  // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
-  float lastWinH_ = 0;
-  float lastWinBottom_ = 0;
 
   // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
   std::vector<int> emitterIds_;

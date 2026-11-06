@@ -68,6 +68,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include <thread>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
+#include "panel_snap.h"     // psnap 统一面板吸附管理器 (#2603)
 #include <nlohmann/json.hpp>
 #include "fpk.h"             // 扩展页: vfsListDir枚举扩展包(磁盘+fpk内置)
 #include "plugin_market.h"   // 扩展页: GitHub 搜索/下载安装/更新检测
@@ -383,13 +384,15 @@ static bool s_afSliderInt(const char* label, int* v, int mn, int mx,
 }
 
 void renderAutoFitContourWindow() {
-    if (!s_afWinOpen) return;
+    static psnap::Ctx s_snapCtx;   // 统一吸附管理器 (#2603)
+    if (!s_afWinOpen) { psnap::close(s_snapCtx); return; }
     auto& v = g_viewer;
 
     // 曲线索引失效(外部删除/切图) → 确认关闭(保留状态/恢复+落盘)
     {
         auto& curves = g_overlay.currentCurves();
         if (s_afCurveIdx < 0 || s_afCurveIdx >= (int)curves.size()) {
+            psnap::close(s_snapCtx);
             s_ac_confirmAutoFitWindow();
             return;
         }
@@ -544,7 +547,10 @@ void renderAutoFitContourWindow() {
     // 固定420(min.x=max.x); 不再设固定尺寸(旧固定400px高底部大片空白)
     ImGui::SetNextWindowSizeConstraints(ImVec2(initW, 0.0f),
                                         ImVec2(initW, FLT_MAX));
-    ImGui::SetNextWindowPos(winPos, ImGuiCond_Appearing);
+    // 统一吸附管理器 (#2603): 智能候选位定位(默认无吸附), 可拖拽吸附
+    psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
+                             /*freeX*/ winPos.x, /*freeY*/ winPos.y,
+                             /*estW*/ initW, /*estH*/ estH});
 
     ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
@@ -553,6 +559,7 @@ void renderAutoFitContourWindow() {
              _("自动匹配轮廓"), s_afCurveIdx + 1);
     bool open = s_afWinOpen;
     ImGui::Begin(title, &open, flags);
+    psnap::end(s_snapCtx);
     s_afWinOpen = open;
     s_afWinPos = ImGui::GetWindowPos();
     s_afWinSize = ImGui::GetWindowSize();
@@ -4246,8 +4253,15 @@ std::vector<std::string> localPkgDirs(const std::string& kind) {
 // Settings window
 // ============================================================================
 void renderSettingsWindow() {
-  if (!s_settingsOpen)
+  static psnap::Ctx s_snapCtx = [] {
+    psnap::Ctx c;
+    c.keepPosAcrossReopen = true;  // 同原FirstUseEver语义: 会话内记忆用户位置
+    return c;
+  }();
+  if (!s_settingsOpen) {
+    psnap::close(s_snapCtx);
     return;
+  }
 
   // 检测点击设置窗口外部 → 关闭设置窗口
   // 使用 GetCursorPos (屏幕坐标) 与记录的设置窗口rect比较
@@ -4304,8 +4318,11 @@ void renderSettingsWindow() {
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(dpi(400)), uiPx(dpi(300))),
                                       ImVec2(v.screenW, v.screenH));
-  ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY * 0.5f),
-                          ImGuiCond_FirstUseEver);
+  // 统一吸附管理器 (#2603): 默认位置不变(图片中心偏上), 可拖拽至图片边缘吸附跟随
+  psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
+                           /*freeX*/ imgCX - initW * 0.5f,
+                           /*freeY*/ imgCY * 0.5f,
+                           /*estW*/ initW, /*estH*/ initH});
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
@@ -6518,6 +6535,7 @@ void renderSettingsWindow() {
     ImGui::EndTabBar();
   }
 
+  psnap::end(s_snapCtx);
   ImGui::End();
 
   // Auto-save: any slider/checkbox change persists to fcc.json via the
@@ -6529,13 +6547,16 @@ void renderSettingsWindow() {
 // ============================================================================
 
 void renderPhysicsParamsWindow() {
+  static psnap::Ctx s_snapCtx;   // 统一吸附管理器 (#2603)
   // 开合沿检测: (重)打开时强制从.fcc.json重载滤镜数据(期间可能经编辑器改过)
   static bool s_ppOpenPrev = false;
   bool ppJustOpened = (s_physicsParamsOpen && !s_ppOpenPrev);
   s_ppOpenPrev = s_physicsParamsOpen;
 
-  if (!s_physicsParamsOpen)
+  if (!s_physicsParamsOpen) {
+    psnap::close(s_snapCtx);
     return;
+  }
 
   // 点击窗口外部 → 关闭 (与设置窗口相同机制)
   {
@@ -6628,14 +6649,17 @@ void renderPhysicsParamsWindow() {
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(360), uiPx(300)),
                                       ImVec2(v.screenW, v.screenH));
-  // 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
-  ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
-                          ImGuiCond_Appearing);
+  // 统一吸附管理器 (#2603): 每次打开以图片中心定位(默认无吸附), 可拖拽吸附
+  psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
+                           /*freeX*/ imgCX - initW * 0.5f,
+                           /*freeY*/ imgCY - initH * 0.5f,
+                           /*estW*/ initW, /*estH*/ initH});
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse; // 滚动条自动显示/隐藏
   std::string title = std::string(_("图片参数")) + "###PhysicsParamsWin";
   bool open = s_physicsParamsOpen;
   ImGui::Begin(title.c_str(), &open, flags);
+  psnap::end(s_snapCtx);
   s_physicsParamsOpen = open;
   if (!s_physicsParamsOpen) {
     ImGui::End();
@@ -7087,8 +7111,11 @@ bool isPointInCurvePhysicsWindow(float x, float y) {
 }
 
 void renderCurvePhysicsWindow() {
-  if (!s_curvePhysicsOpen)
+  static psnap::Ctx s_snapCtx;   // 统一吸附管理器 (#2603)
+  if (!s_curvePhysicsOpen) {
+    psnap::close(s_snapCtx);
     return;
+  }
 
   auto &v = g_viewer;
 
@@ -7181,9 +7208,11 @@ void renderCurvePhysicsWindow() {
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(320), uiPx(280)),
                                       ImVec2(v.screenW, v.screenH));
-  // 每次打开都以图片中心定位(Appearing; FirstUseEver会残留旧位置)
-  ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
-                          ImGuiCond_Appearing);
+  // 统一吸附管理器 (#2603): 每次打开以图片中心定位(默认无吸附), 可拖拽吸附
+  psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
+                           /*freeX*/ imgCX - initW * 0.5f,
+                           /*freeY*/ imgCY - initH * 0.5f,
+                           /*estW*/ initW, /*estH*/ initH});
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
   char title[128];
@@ -7191,6 +7220,7 @@ void renderCurvePhysicsWindow() {
            _("线框设置"), s_curvePhysicsCurveIdx + 1);
   bool open = s_curvePhysicsOpen;
   ImGui::Begin(title, &open, flags);
+  psnap::end(s_snapCtx);
   s_curvePhysicsOpen = open;
   if (!s_curvePhysicsOpen) {
     ImGui::End();

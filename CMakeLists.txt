@@ -901,8 +901,10 @@ add_executable(fcc WIN32
     src/net_rpc.cpp            # net rpc域(TCP/WebSocket客户端+TCP服务端: 联机/实时流底座)
     src/cursor_cross.cpp       # #2299: 十字定位光标(cursor rpc域+渲染, 大模型精准定位)
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
-    src/airwave.cpp
-    src/airwave_panel.cpp
+     src/airwave.cpp
+     src/airwave_panel.cpp
+     # #2603: 统一浮动面板吸附管理器 (所有ImGui弹出面板 显示/移动/吸附/跟随)
+     src/panel_snap.cpp
     # #2100: 天气系统 (动态天空/体积云/昼夜/海洋) — 共享状态+专业面板
     src/weather_system.cpp
     src/weather_panel.cpp

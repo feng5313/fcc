@@ -18,7 +18,7 @@
 #include "keybind_system.h"
 #include "log.h"
 #include "imgui.h"
-#include "imgui_internal.h"   // GImGui/GetCurrentWindowRead (面板拖拽检测)
+#include "panel_snap.h"      // psnap 统一面板吸附管理器 (#2603)
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"     // g_fastRenderMode
 #include "ui_theme.h"         // uiPx (#2581 超大字体面板自适应)
@@ -35,18 +35,12 @@
 extern ViewerState g_viewer;
 extern void settingsSave();   // settings_ui.cpp: 全局 config 置脏落盘
 
-namespace weather {
-bool g_weatherPanelJustOpened = false;
-} // namespace weather
-
 void weatherTogglePanel() {
     // 风主令: 视频/GIF模式禁止打开面板 (音乐模式允许); 已开时toggled=关闭, 不受限
     if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
         !g_config.weatherPanelOpen)
         return;
     g_config.weatherPanelOpen = !g_config.weatherPanelOpen;
-    if (g_config.weatherPanelOpen)
-        weather::g_weatherPanelJustOpened = true;
 }
 
 namespace weather {
@@ -587,174 +581,33 @@ bool isPanelVisible() {
     return true;
 }
 
-// 面板吸附/跟随机制与特效编辑面板同款 (particle_ui.cpp):
-//   打开时默认吸附: 面板左缘紧贴图片右缘, 面板顶与图片顶对齐;
-//   拖拽面板 = 图片跟随一起移动 (面板是图片附属编辑工具, 不脱钩),
-//   按最近边缘对 (15px阈值) 重新吸附 (X/Y 各 4 向);
-//   拖动/缩放图片时面板贴边跟随; 面板永不露出屏幕外。
+// 面板吸附/跟随: 统一吸附管理器 psnap (panel_snap.h, #2603)
+//   打开默认吸附: 面板左缘贴图片右缘, 顶部与图片顶对齐;
+//   拖动只动面板不动图片, 近边缘磁吸/拖离解除; 拖图/缩放实时贴边跟随不溢屏。
+static psnap::Ctx s_snapCtx;
+
 void drawWeatherPanel() {
-    if (!g_config.weatherPanelOpen) return;
+    if (!isPanelVisible()) {   // 与开关键控/视频/快速渲染早退条件同源
+        psnap::close(s_snapCtx);
+        return;
+    }
 
-#ifdef FCC_USE_DX11
-    if (aq::fastRenderBypass()) return;   // (#2361) 授权档面板解锁
-#endif
-    if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
-
-    static int s_snapX = 0, s_snapY = 0;  // 吸附状态: 0=自由, 1~4=边缘对模式
-    static int s_repositionFrames = 0;    // 打开后前N帧用实际尺寸精修对齐
-    constexpr float SNAP_THRESHOLD = 15.0f;
     float realSW0 = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
     float realSH0 = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
     // (#2581) 超大字体自适应：面板尺寸随UI字号等比放大，上限不出屏幕(内容可滚动)
     const float PANEL_W = (std::min)(uiPx(360.0f), realSW0 - 16.0f);
     const float PANEL_H = (std::min)(uiPx(660.0f), realSH0 - 16.0f);
-    const bool justOpened = g_weatherPanelJustOpened;
 
-    float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
-    float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
-    // 面板必须完整落在屏幕内 (吸附/跟随都不得把面板顶出屏幕)
-    auto clampPanelToScreen = [&](float &x, float &y, float w, float h) {
-        const float m = 8.0f;
-        float maxX = (std::max)(m, realSW - w - m);
-        float maxY = (std::max)(m, realSH - h - m);
-        if (x < m) x = m;
-        if (y < m) y = m;
-        if (x > maxX) x = maxX;
-        if (y > maxY) y = maxY;
-    };
-    // 当前图片屏幕矩形 (旋转90/270时宽高互换)
-    auto imageRect = [&](float &l, float &t, float &r, float &b) {
-        float cx = realSW * 0.5f + g_viewer.offsetX;
-        float cy = realSH * 0.5f + g_viewer.offsetY;
-        float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
-        if (g_viewer.isRotated90()) std::swap(halfW, halfH);
-        l = cx - halfW; t = cy - halfH;
-        r = cx + halfW; b = cy + halfH;
-    };
-
-    if (justOpened) {
-        g_weatherPanelJustOpened = false;
-        // 默认吸附位置: 面板左缘紧贴图片右缘, 顶部与图片顶对齐
-        float px = realSW * 0.5f + 50.0f, py = 8.0f;
-        if (g_viewer.dimsLoaded) {
-            float imgL, imgT, imgR, imgB;
-            imageRect(imgL, imgT, imgR, imgB);
-            px = imgR;
-            py = imgT;
-        }
-        clampPanelToScreen(px, py, PANEL_W, PANEL_H);
-        ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Always);
-        s_repositionFrames = 3;
-        s_snapX = 1;  // panelL→imgR
-        s_snapY = 3;  // panelT→imgT
-    }
+    psnap::frame(s_snapCtx, {/*snapX*/ 1, /*snapY*/ 3,
+                             /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                             /*estW*/ PANEL_W, /*estH*/ PANEL_H});
     ImGui::SetNextWindowSize(ImVec2(PANEL_W, PANEL_H), ImGuiCond_Appearing);
 
     if (!ImGui::Begin(_("天气/天空/海洋设置##weather"), &g_config.weatherPanelOpen,
                       ImGuiWindowFlags_NoCollapse)) {
+        psnap::end(s_snapCtx);
         ImGui::End();
         return;
-    }
-
-    // 打开后前N帧: 用实际窗口尺寸精修对齐 (尺寸收敛后精确贴边)
-    if (s_repositionFrames > 0 && g_viewer.dimsLoaded) {
-        ImVec2 winSize = ImGui::GetWindowSize();
-        float imgL, imgT, imgR, imgB;
-        imageRect(imgL, imgT, imgR, imgB);
-        float px = imgR, py = imgT;
-        clampPanelToScreen(px, py, winSize.x, winSize.y);
-        ImGui::SetWindowPos(ImVec2(px, py));
-        s_repositionFrames--;
-    } else if (g_viewer.dimsLoaded) {
-        // ── 面板边缘吸附图片边缘 + 吸附后跟随图片移动/缩放 ──
-        ImVec2 curPos = ImGui::GetWindowPos();
-        ImVec2 curSize = ImGui::GetWindowSize();
-        float pL = curPos.x, pT = curPos.y;
-        float pR = curPos.x + curSize.x, pB = curPos.y + curSize.y;
-        float imgL, imgT, imgR, imgB;
-        imageRect(imgL, imgT, imgR, imgB);
-
-        // 检测用户是否正在拖拽本面板
-        bool isMovingThis = false;
-        {
-            ImGuiWindow *win = ImGui::GetCurrentWindowRead();
-            if (win && GImGui->MovingWindow == win) isMovingThis = true;
-        }
-
-        auto targetXForSnap = [&](int snap) -> float {
-            switch (snap) {
-            case 1: return imgR;              // panelL→imgR
-            case 2: return imgL - curSize.x;  // panelR→imgL
-            case 3: return imgL;              // panelL→imgL
-            case 4: return imgR - curSize.x;  // panelR→imgR
-            default: return curPos.x;
-            }
-        };
-        auto targetYForSnap = [&](int snap) -> float {
-            switch (snap) {
-            case 1: return imgB;              // panelT→imgB
-            case 2: return imgT - curSize.y;  // panelB→imgT
-            case 3: return imgT;              // panelT→imgT
-            case 4: return imgB - curSize.y;  // panelB→imgB
-            default: return curPos.y;
-            }
-        };
-
-        if (isMovingThis) {
-            // 拖拽面板: 图片跟随移动 (维持面板与图片的相对位置关系)
-            float dx = ImGui::GetIO().MouseDelta.x;
-            float dy = ImGui::GetIO().MouseDelta.y;
-            if (dx != 0.0f || dy != 0.0f) {
-                g_viewer.offsetX += dx;
-                g_viewer.offsetY += dy;
-                g_viewer.needsUpdate = true;
-            }
-            // 拖拽后重读图片矩形与面板位置 (两者均已变化)
-            imageRect(imgL, imgT, imgR, imgB);
-            curPos = ImGui::GetWindowPos();
-            pL = curPos.x; pT = curPos.y;
-            pR = curPos.x + curSize.x; pB = curPos.y + curSize.y;
-
-            // 检测吸附: X/Y 各取距离最近的一对边缘
-            float newX = curPos.x, newY = curPos.y;
-            int newSnapX = 0, newSnapY = 0;
-            float bestDX = SNAP_THRESHOLD + 1;
-            if (std::abs(pL - imgR) < bestDX) { bestDX = std::abs(pL - imgR); newX = imgR; newSnapX = 1; }
-            if (std::abs(pR - imgL) < bestDX) { bestDX = std::abs(pR - imgL); newX = imgL - curSize.x; newSnapX = 2; }
-            if (std::abs(pL - imgL) < bestDX) { bestDX = std::abs(pL - imgL); newX = imgL; newSnapX = 3; }
-            if (std::abs(pR - imgR) < bestDX) { bestDX = std::abs(pR - imgR); newX = imgR - curSize.x; newSnapX = 4; }
-            float bestDY = SNAP_THRESHOLD + 1;
-            if (std::abs(pT - imgB) < bestDY) { bestDY = std::abs(pT - imgB); newY = imgB; newSnapY = 1; }
-            if (std::abs(pB - imgT) < bestDY) { bestDY = std::abs(pB - imgT); newY = imgT - curSize.y; newSnapY = 2; }
-            if (std::abs(pT - imgT) < bestDY) { bestDY = std::abs(pT - imgT); newY = imgT; newSnapY = 3; }
-            if (std::abs(pB - imgB) < bestDY) { bestDY = std::abs(pB - imgB); newY = imgB - curSize.y; newSnapY = 4; }
-            s_snapX = newSnapX;
-            s_snapY = newSnapY;
-            if (newSnapX || newSnapY) {
-                clampPanelToScreen(newX, newY, curSize.x, curSize.y);
-                ImGui::SetWindowPos(ImVec2(newX, newY));
-            }
-        } else if (s_snapX || s_snapY) {
-            // 已吸附未被拖拽: 每帧跟随图片移动/缩放
-            float targetX = targetXForSnap(s_snapX);
-            float targetY = targetYForSnap(s_snapY);
-            clampPanelToScreen(targetX, targetY, curSize.x, curSize.y);
-            if (std::abs(curPos.x - targetX) > 0.5f ||
-                std::abs(curPos.y - targetY) > 0.5f) {
-                ImGui::SetWindowPos(ImVec2(targetX, targetY));
-            }
-        }
-    }
-
-    // 最终钳制: 任何路径后面板都不得露出屏幕外
-    {
-        ImVec2 p = ImGui::GetWindowPos();
-        ImVec2 s = ImGui::GetWindowSize();
-        float x = p.x, y = p.y;
-        clampPanelToScreen(x, y, s.x, s.y);
-        if (std::abs(x - p.x) > 0.5f || std::abs(y - p.y) > 0.5f)
-            ImGui::SetWindowPos(ImVec2(x, y));
     }
 
     // 线框状态提示
@@ -772,6 +625,7 @@ void drawWeatherPanel() {
     ImGui::Separator();
     ui::waterSection();
 
+    psnap::end(s_snapCtx);
     ImGui::End();
 }
 
