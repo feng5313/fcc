@@ -43,7 +43,8 @@ cbuffer CB : register(b0) {
     float4 r8;   // xyz=moonColor, w=distFadeKm
     float4 r9;   // xy=屏幕尺寸(DX), z=frameId(抖动), w=远裁剪km
     float4 r10;  // x=evolve(#9649 云演化), y=云内闪电亮度, zw=闪点dome UV (#2100)
-    float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=保留 (#2100 dome架构)
+    float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=快照冻结演化相位(已弃用) (#2100 dome架构)
+    float4 r12;  // #2589 x=实时连续演化相位 morphLive (不随快照冻结, 逐帧积分)
 };
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
@@ -73,7 +74,8 @@ cbuffer CB : register(b0) {
 #define frameId       r9.z
 #define farKm         r9.w
 #define evolve        r10.x
-#define morphPhase    r11.w   // #2589 演化相位(CPU积分wrap[0,1); 全图实时模式逐帧连续)
+#define morphPhase    r11.w   // #2589 快照冻结演化相位 (分块一致性; 已弃用留填充)
+#define morphLive     r12.x   // #2589 实时连续演化相位 (CPU逐帧积分, 不随快照冻结)
 #define cflashI       r10.y
 #define cflashX       r10.z
 #define cflashY       r10.w
@@ -113,14 +115,19 @@ float cloudShape(float3 p, float lod) {
     // #2100 风速全速 (风主: 实际漂移≈参数/10 严重不符 — 旧3%慢漂砍的是宏
     // 覆盖岛=肉眼追踪的运动主体; 云团必须按面板风速过顶)
     float2 wq = (p.xz - windVec * time) / 6000.0;
-    // 演化 (#9649→#2100→#2589): 变形场相位闭环化 — 原 time·0.05·evolve 线性
-    // 平移=剪切无界累积(全图实时下连续呈现=云逐渐斜向拉斜, 风主实测; 旧分
-    // 块冻结下呈现为跳变步进)。闭环圆周轨迹(cos/sin, 相位wrap回绕)=扭曲方
-    // 向周期变化=云被揉捏而非拉斜, 剪切量有界永不发散; morphPhase=CPU积分
-    // wrap[0,1)全图实时逐帧连续, evolve=轨迹角速度(越大越快)
-    float cph = morphPhase * 6.2831853;
-    float2 morph = float2(skFbm2(wq * 0.55 + float2(cos(cph), sin(cph)) * 0.35 + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 0.55 + float2(sin(cph), cos(cph)) * 0.30 + 9.7, 2, 2.5, 0.55)) - 0.44;
+    // 演化 (#9649→#2100→#2589 r2): 变形场双固定场crossfade — 历史: time线性
+    // 平移=剪切无界累积拉斜; 闭环圆周平移(cos/sin, r1)=采样域平移, e=1时
+    // 平移速度>风速 → 云飘向偏离风向且随相位转动 (风主#12266实测"飘向随
+    // 机变化"), 快照冻结下平移跳变=阶梯感放大时尤甚 (r1被否根因)。r2:
+    // 零平移纯形态演化 — 两组固定fbm场按 morphLive(实时连续相位) 的 cos
+    // 包络交叉淡化: 场值插值路径上每点都是合法云分布 = 天气图原地重组
+    // (云团生长消亡), 无任何位置分量; cos 在 wrap[0,1) 无缝, e=0 冻结
+    float mfade = 0.5 - 0.5 * cos(morphLive * 6.2831853);
+    float2 morphA = float2(skFbm2(wq * 0.55 + 5.2, 2, 2.5, 0.55),
+                           skFbm2(wq * 0.55 + 9.7, 2, 2.5, 0.55)) - 0.44;
+    float2 morphB = float2(skFbm2(wq * 0.55 + 77.3, 2, 2.5, 0.55),
+                           skFbm2(wq * 0.55 + 41.9, 2, 2.5, 0.55)) - 0.44;
+    float2 morph = lerp(morphA, morphB, mfade);
     float2 wdq = (wq + morph * 0.8) * 1.20;
     // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
     // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
@@ -139,17 +146,12 @@ float cloudShape(float3 p, float lod) {
 
     // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
     // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
-    // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
-    // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
-    // #2589 worleyCycle完全体: 结构域闭环轨迹(固定噪声场+采样窗绕圆周滑动,
-    // wrap回绕无缝循环) — 快圆周(6.7s/圈@e=3)=每段方向快速变化无方向性
-    // 拉丝(vs 慢轨迹局部≈直线=斜向拉伸, 风主实测), 大半径0.5=云团形态
-    // 显著翻滚演化(细胞进出视野=生长消亡); 全图实时模式(morphPhase逐帧
-    // 连续)下零步进, e=0时相位冻结=云静止
-    float2 o1 = float2(cos(morphPhase * 6.2831853),
-                       sin(morphPhase * 6.2831853)) * 0.5;
-    float4 nT = cloudNoiseT.SampleLevel(sampCN,
-        nq + float3(o1.x, 0.0, o1.y), lod);
+    // #2589 r2: 结构域采样坐标固定 — 旧闭环圆周平移(半径0.5×12.5km域=
+    // 6.25km平移)是云轮廓主体位移: e=1时平移速度0.98km/s>风速0.75 → 飘向
+    // 偏离风向且随相位转动(风主#12266"飘向随机变化"主源), 快照冻结下
+    // 147m/周期位置跳变=放大时阶梯感主源。云团大形态静止(只随wind平移=
+    // 飘向恒=风向), 演化由morph域(weather图重组)承担
+    float4 nT = cloudNoiseT.SampleLevel(sampCN, nq, lod);
     float n = nT.r;
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
@@ -185,12 +187,9 @@ float cloudShape(float3 p, float lod) {
     // 碎块更大更整) + 垂直上升流 8→2.4 m/s (演化再×0.3) + churn 保留
     float3 qd = q * 1.8;
     qd.y -= time * 2.4 / 12500.0 * 1.8;
-    // #2589 detail域闭环轨迹: 旧 time·evolve·0.018 固定方向(0.31,0.25)线性
-    // 平移=方向性侵蚀累积=斜向拉丝(风主实测"逐渐斜向拉伸"主源); 改闭环
-    // 圆周(×2整数倍率保wrap连续)各向同性翻滚, 与结构域同步演化
-    float dph = morphPhase * 2.0 * 6.2831853 + 1.57;
-    float2 o2 = float2(cos(dph), sin(dph)) * 0.3;
-    qd.xz += o2;
+    // #2589 r2: detail域采样坐标固定 — 旧闭环平移(半径0.3×2倍速)与结构域
+    // 同病: 侵蚀形态带平移分量(斜向拉丝源)+快照跳变; 上升流(上式)保留
+    // 演化变化感, 形态演化由morph域统一承担
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, lod + 1.907);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hf * 4.0));

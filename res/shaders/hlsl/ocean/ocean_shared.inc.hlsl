@@ -321,11 +321,16 @@ float oceanCloudDensity(float3 p) {
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
     float2 wq = (p.xz - float2(windVX, windVZ) * time) / 12500.0;
-    // #2589 变形场相位闭环化(同步ps_clouds): time线性平移=剪切无界累积逐渐
-    // 拉斜; 闭环圆周(cos/sin, wrap回绕)=有界揉捏, 与天空云形态同步演化
-    float cph = morphPhase * 6.2831853;
-    float2 morph = float2(skFbm2(wq * 1.146 + float2(cos(cph), sin(cph)) * 0.35 + 5.2, 2, 2.5, 0.55),
-                          skFbm2(wq * 1.146 + float2(sin(cph), cos(cph)) * 0.30 + 9.7, 2, 2.5, 0.55)) - 0.44;
+    // #2589 r2 变形场双固定场crossfade(同步ps_clouds): 旧闭环圆周平移
+    // =采样域平移, e=1时平移速度>风速 → 云飘向偏离风向随相位转动;
+    // 零平移纯形态演化 — 两组固定fbm场按morphPhase(实时连续)cos包络
+    // 交叉淡化=天气图原地重组(生长消亡), cos在wrap[0,1)无缝
+    float mfade = 0.5 - 0.5 * cos(morphPhase * 6.2831853);
+    float2 morphA = float2(skFbm2(wq * 1.146 + 5.2, 2, 2.5, 0.55),
+                           skFbm2(wq * 1.146 + 9.7, 2, 2.5, 0.55)) - 0.44;
+    float2 morphB = float2(skFbm2(wq * 1.146 + 77.3, 2, 2.5, 0.55),
+                           skFbm2(wq * 1.146 + 41.9, 2, 2.5, 0.55)) - 0.44;
+    float2 morph = lerp(morphA, morphB, mfade);
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;
