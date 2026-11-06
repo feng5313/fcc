@@ -917,6 +917,10 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
                     break;
                 if (!pathInFocus(h, path))
                     break;
+                // #2599 兜底: rc已建好但挂起仍未补发(渲染线程rc出口flush与
+                // 本等待窗口错拍的残余场景) — worker主动补发, 保证装载启动
+                if (vp->hasPendingLoadAfterRc() && !vp->rcCreateInFlight())
+                    vp->flushPendingLoadAfterRc();
             }
 #ifdef _WIN32
             Sleep(5);

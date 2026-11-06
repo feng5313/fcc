@@ -513,14 +513,26 @@ void VideoPlayer::invalidatePublishedSW() {
 }
 
 void VideoPlayer::flushPendingLoadAfterRc() {
-    // #9640: rc完成后主线程补发挂起的加载(完整重跑loadFile, 那时命令畅通)
+    // #9640: rc完成后补发挂起的加载(完整重跑loadFile, 那时命令畅通)。
+    // #2599: 预读槽同样需要补发 — 此前唯一调用方是宿主轮询只 flush active
+    // 槽, 预读槽 rc 建好后挂起永久滞留 → 槽恒 Loading → 预读全灭。现在渲染
+    // 线程 rc 完成出口也会调用本函数。
     if (!m_hasPendingLoad) return;
     if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) return; // 仍在rc中
-    m_hasPendingLoad = false;
-    std::string path = std::move(m_pendingLoadPath);
-    m_pendingLoadPath.clear();
-    double st = m_pendingLoadStart;
-    bool paused = m_pendingLoadPaused;
+    std::string path;
+    double st = 0.0;
+    bool paused = false;
+    {   // 与 loadFile 写侧(挂起受理在 m_mpvGate 内)互斥取走载荷, 消除
+        // 渲染线程/worker/主线程并发 flush+loadFile 的撕裂窗口
+        std::lock_guard<std::mutex> gate(m_mpvGate);
+        if (!m_hasPendingLoad) return;   // 双检: 锁内重验
+        if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) return;
+        m_hasPendingLoad = false;
+        path = std::move(m_pendingLoadPath);
+        m_pendingLoadPath.clear();
+        st = m_pendingLoadStart;
+        paused = m_pendingLoadPaused;
+    }
     dbgPrint("[视频] lazy-rc完成, 补发挂起加载(热重载): %s\n", path.c_str());
     // #9668: hotReload — 不停渲染线程。挂起场景=本槽从未成功加载任何文件
     // (mpv 内无文件, 无残留事件), 渲染线程活着且空转等待；停线程再重启会
@@ -684,6 +696,9 @@ void VideoPlayer::createRenderContextInThread() {
     if (m_mpvGl &&
         wantGl == m_rcIsGl.load(std::memory_order_acquire)) {
         m_rcCreateInRenderThread.store(false, std::memory_order_release);
+        // #2599: rc就绪即可补发挂起的loadFile — 预读槽无宿主轮询兜底,
+        // 不补发则挂起永久滞留(槽恒Loading, 预读全灭)
+        flushPendingLoadAfterRc();
         return;
     }
     if (m_mpvGl) {
@@ -736,6 +751,8 @@ void VideoPlayer::createRenderContextInThread() {
         m_rcIsGl.store(false, std::memory_order_release);
         finishRcCommon();
         dbgPrint("[视频] SW rc创建完成(纯音频零GL): %.0fms\n", ms());
+        // #2599: 预读槽rc完成后立即补发挂起加载(首帧锁存由此开始)
+        flushPendingLoadAfterRc();
         return;
     }
 
@@ -843,6 +860,10 @@ void VideoPlayer::createRenderContextInThread() {
     finishRcCommon();
     dbgPrint("[视频] lazy rc创建完成(渲染线程, %s): %.0fms\n",
              m_rcIsGl.load(std::memory_order_relaxed) ? "GL" : "SW", ms());
+    // #2599: rc完成后立即补发挂起的loadFile — 此前仅active槽有宿主轮询
+    // 补发, 预读槽(跨卡机SW rc 6-181ms即建好)挂起无人补发 → 槽恒Loading,
+    // 永不Ready → 切换恒冷加载卡顿。rc就绪瞬间补发 = 预读首帧锁存零延迟。
+    flushPendingLoadAfterRc();
 }
 
 void VideoPlayer::renderThreadFunc() {
