@@ -2165,8 +2165,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 meshHostBind(12);   // #2597 B2: 烟雾宿主
                 mp.uCurrentType = 12;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                // (#2587) 烟volBox=单mesh无变体表: fallback=meshCounts_[12]全宽
+                // (36顶点=12三角形)。/10是十变体合并家族的VS单变体寻址契约
+                // (鸟5/虫16/雪8/鱼6, 与info[].z同源L1646) — 烟套用=每实例
+                // 只画3顶点=1个三角形=斜对角切半面片(大粒子实测+FS探针
+                // 零片元实锤; 旧mega fallback=全宽无此bug=B1专批引入回归)
                 const int sd = (meshVarMaxVerts_[12] > 0) ? meshVarMaxVerts_[12]
-                                                          : meshCounts_[12] / 10;
+                                                          : meshCounts_[12];
                 ctx->DrawInstanced(sd, drawSmokePad_, 0, 0);
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
