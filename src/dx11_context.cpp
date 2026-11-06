@@ -2384,6 +2384,11 @@ void dx11HoldFrameBlit() {
     g_dx11.context->Draw(3, 0);
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_dx11.context->PSSetShaderResources(0, 1, &nullSrv);
+    // (#2569) 写主 RT(hold铺底=全屏写) — 检测器实测(w3换图间隙帧): holdBlit
+    // 后同帧仍有特效消费者(sky/ripples 的 srv()) → 非帧末安全区, 须全屏
+    // 失效声明; note 先行保留"若 dirtyAll 被移除"的探测防御
+    scenesnap::dbgNoteMainRtWrite("holdBlit");
+    scenesnap::dirtyAll();
 }
 
 // ============================================================================
@@ -2632,6 +2637,8 @@ void dx11FlipFrameH(float mirrorUC) {
     if (!ensureHoldPipeline() || !ensureFlipPipeline()) return;
     ID3D11RenderTargetView* cur = dx11FrameRTV();   // (#2316) 直渲适配
     mirroredBlitToRtv(cur, mirrorUC);
+    // (#2569) 写主 RT(镜像blit, 帧末安全区) — 只 note 不 dirty (同 holdBlit)
+    scenesnap::dbgNoteMainRtWrite("flipH");
 }
 
 // FS粒子层(独立交换链)镜像 — 与主RT同轴 (hold纹理定义见前置状态块)
@@ -2784,6 +2791,31 @@ static void drawExitBlit(ID3D11RenderTargetView* rtv) {
     g_dx11.context->PSSetShaderResources(0, 2, nullSrv);
 }
 
+// (#2571) GPU 反色光标的落点 RT — 与 dx11CompositeScene/dx11Present 的上屏
+// 路径严格一致。架构漂移回归修复: g_dx11.rtv 自离屏化起已是 sceneTex 视图,
+// 光标若仍画它, composite 出口 blit 之后已无人消费 → 不上屏 (08-12 时
+// g_dx11.rtv 曾是 backbuffer 语义, 当年正确)。
+// ①纯WARP-fast/UPLW: present 回读 sceneTex 上屏, UI/光标统一画 sceneTex;
+// ②HDR: backbuffer 是 PQ 编码域, 反色 blend(1-dst) 仅在感知域有意义 →
+//   光标画 uiTex(sRGB 显示域), 出口 blit 随 UI 合成上屏 (调用点须在
+//   dx11CompositeScene 之前);
+// ③directBB/正常合成: 场景+UI 都已落 backbuffer → 光标画 buffer0。
+ID3D11RenderTargetView* dx11CursorTargetRtv()
+{
+    if ((g_fastRenderMode && dx11IsWarpSoftwareAdapter()) || dx11UplwActive())
+        return g_dx11.rtv;                               // sceneTex (present 回读)
+    if (dx11HdrOut())
+        return s_uiRtv;                                  // HDR 离屏 UI 层
+    if (!g_dx11.swapChain)
+        return nullptr;
+    ID3D11Texture2D* buf = nullptr;
+    if (FAILED(g_dx11.swapChain->GetBuffer(0, IID_PPV_ARGS(&buf))) || !buf)
+        return nullptr;
+    ID3D11RenderTargetView* rtv = getBackbufRtv(buf);    // 指纹缓存, 内部持引用
+    buf->Release();
+    return rtv;
+}
+
 // #9656三改: 合成与呈现分离 — sceneTex → 后备缓冲 (出口 blit)。
 // UI(ImGui) 在本函数之后直绘后备缓冲 (UI 文本清晰不被处理);
 // (#2564) HDR 模式反转时序: ImGui 先画 uiTex (dx11UiFrameBegin), 本函数
@@ -2795,6 +2827,8 @@ void dx11CompositeScene() {
     if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) {
         if (g_dx11.rtv)
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        // (#2569) ImGui 随后直绘主 RT(帧末安全区) — 只 note 不 dirty
+        scenesnap::dbgNoteMainRtWrite("uiMainRt");
         return;
     }
     // (#2354) Intel UPLW实验路径同款早退: UI 保持画 sceneTex (UPLW 端整体
@@ -2803,6 +2837,8 @@ void dx11CompositeScene() {
     if (dx11UplwActive()) {
         if (g_dx11.rtv)
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        // (#2569) ImGui 随后直绘主 RT(帧末安全区) — 只 note 不 dirty
+        scenesnap::dbgNoteMainRtWrite("uiMainRt");
         return;
     }
     // (#2316) 直渲快速路径: 本帧内容已在后备缓冲(UI随后直绘),
@@ -3811,6 +3847,18 @@ static inline unsigned char toByte255(float v) {
     return (unsigned char)(v * 255.0f + 0.5f);
 }
 
+// (#2571) HDR 时 sceneTex=线性光(exposure 已施加, 可>1) — 回读字节消费方
+// (截图/录制/debug_server/粒子暗部) 全按 LDR 显示域语义标定, 故施加与
+// composite_exit_ps.hlsl HDR 前半段逐项一致的显示变换: ACES(Narkowicz,
+// 常数与 sky_common.hlsl skAces 同源) → pow(1/2.2)。不含 UI over。
+static inline float hdrLinToDisp01(float v) {
+    if (v <= 0.0f) return 0.0f;
+    float t = (v * (2.51f * v + 0.03f)) / (v * (2.43f * v + 0.59f) + 0.14f);
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return powf(t, 1.0f / 2.2f);
+}
+
 // staging → buffer 换算 (格式感知) — #2564 公共接口(debug_server快照共用):
 //   B8G8R8A8        = memcpy (LDR 现行为, 字节序不变)
 //   R16G16B16A16    = half→float→255 (sceneTex 16F 显示空间语义, UPLW/截图)
@@ -3830,15 +3878,19 @@ bool dx11MapStagingToBgra(ID3D11Texture2D* staging, D3D11_MAPPED_SUBRESOURCE& ma
         return true;
     }
     if (sd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        // (#2571) LDR: sceneTex=显示空间, half→255 直转(原行为逐字节不变);
+        // HDR: 线性光→ACES→pow(1/2.2) 显示域 — 修复 HDR 下截图/录制/粒子
+        // 暗部源高亮钳 255 过曝 (alpha 不参与显示变换, 直转)
+        const bool hdrLin = dx11HdrOut();
         for (int y = 0; y < h; y++) {
             const unsigned short* src = (const unsigned short*)
                 ((const uint8_t*)mapped.pData + (size_t)y * mapped.RowPitch);
             uint8_t* dst = buffer + y * rowBytes;
             for (int x = 0; x < w; x++) {
                 const unsigned short* p = src + x * 4;
-                dst[x * 4 + 0] = toByte255(f16ToF32(p[2]));   // B
-                dst[x * 4 + 1] = toByte255(f16ToF32(p[1]));   // G
-                dst[x * 4 + 2] = toByte255(f16ToF32(p[0]));   // R
+                dst[x * 4 + 0] = toByte255(hdrLin ? hdrLinToDisp01(f16ToF32(p[2])) : f16ToF32(p[2]));   // B
+                dst[x * 4 + 1] = toByte255(hdrLin ? hdrLinToDisp01(f16ToF32(p[1])) : f16ToF32(p[1]));   // G
+                dst[x * 4 + 2] = toByte255(hdrLin ? hdrLinToDisp01(f16ToF32(p[0])) : f16ToF32(p[0]));   // R
                 dst[x * 4 + 3] = toByte255(f16ToF32(p[3]));   // A
             }
         }

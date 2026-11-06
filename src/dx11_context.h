@@ -281,6 +281,13 @@ bool dx11HdrOut();
 /// ImGui_ImplDX11_RenderDrawData 绘制 (LDR 返回 false=仍直绘后备缓冲)。
 bool dx11UiFrameBegin();
 
+/// (#2571) GPU 反色光标的落点 RT = present 真正上屏的目标:
+/// 纯WARP-fast/UPLW→sceneTex(present 回读); HDR→uiTex(显示域, 反色 blend
+/// 才有意义 — 调用点须在 dx11CompositeScene 之前, 出口 blit 随 UI 上屏);
+/// directBB/正常合成→swapchain buffer0(composite 出口 blit 后直绘)。
+/// 目标不可用(如 swapChain 缺失)返回 nullptr, 调用方跳过本帧。
+ID3D11RenderTargetView* dx11CursorTargetRtv();
+
 /// (#2564) staging Map 后 → BGRA8 字节换算 (格式感知: B8G8R8A8直拷 /
 /// R16G16B16A16 half→255 / R10G10B10A2 PQ逆变换→sRGB)。debug_server
 /// 快照族共用 (staging 须与 CopyResource 源同格式 — 按 src desc 建)。

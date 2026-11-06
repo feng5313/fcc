@@ -8257,15 +8257,19 @@ int main(int argc, char** argv) {
                 if (dx11HdrOut()) {
                     dx11UiFrameBegin();
                     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    // (#2571) HDR: 反色光标画 uiTex(sRGB 显示域, blend 反色才有
+                    // 意义), 须在 composite 前落笔, 出口 blit 随 UI 上屏
+                    if (editor::isEditorActive()) editor::drawEditorCursorGPU();
                     dx11CompositeScene();
                 } else {
                     dx11CompositeScene();
                     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    // (#2571) LDR: 光标画呈现目标(backbuffer; UPLW/WARP 为
+                    // sceneTex, 由 dx11CursorTargetRtv 权威判定)
+                    if (editor::isEditorActive()) editor::drawEditorCursorGPU();
                 }
                 gpuprof::mark("composite");
                 g_curStageStr = "imgui";
-                // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标
-                if (editor::isEditorActive()) editor::drawEditorCursorGPU();
                 gpuprof::mark("ui");
             }
             double _tAfterImGui = platformGetTime();

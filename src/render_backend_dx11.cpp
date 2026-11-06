@@ -1654,8 +1654,10 @@ public:
             ctx->Unmap(m_cursorCB, 0);
         }
 
-        // #9656: MSAA 已移除 — 光标直接画在当前离屏 RT (sceneTex),
-        // Present 路径经 upscaler/直拷到 backbuffer (颗粒hash逐像素一致, 无子样本问题)
+        // #2571: 光标落点 = present 真正上屏的 RT (dx11CursorTargetRtv 权威
+        // 判定)。#9656 的 "Present 经 upscaler/直拷到 backbuffer" 路径在合成
+        // 出口 blit 架构下已不存在, g_dx11.rtv(=sceneTex) 在 composite 之后
+        // 无人消费 — 画它不上屏。颗粒hash逐像素一致仍成立(目标均为无MSAA RT)
         // 保存当前RT/viewport
         ID3D11RenderTargetView* prevRTV = nullptr;
         ID3D11DepthStencilView* prevDSV = nullptr;
@@ -1663,8 +1665,8 @@ public:
         UINT numVp = 1; D3D11_VIEWPORT prevVP;
         ctx->RSGetViewports(&numVp, &prevVP);
 
-        // 绑定离屏场景 RT (rtv 即 sceneTex 视图, 颗粒hash逐像素一致)
-        ID3D11RenderTargetView* rtv = g_dx11.rtv;
+        // 绑定光标落点 RT (UPLW/WARP→sceneTex; HDR→uiTex; 其余→backbuffer)
+        ID3D11RenderTargetView* rtv = dx11CursorTargetRtv();
         if (!rtv) { if (prevRTV) prevRTV->Release(); if (prevDSV) prevDSV->Release(); return; }
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         D3D11_VIEWPORT vp = {};
@@ -1698,6 +1700,25 @@ public:
         if (prevRTV) prevRTV->Release();
         if (prevDSV) prevDSV->Release();
         ctx->RSSetViewports(1, &prevVP);
+
+        // (#2569/#2571) 写主 RT(反色光标) → 纳入 scenesnap dirty 协议。
+        // #2571 起光标落点由 dx11CursorTargetRtv 决定, 仅 UPLW/WARP 回读
+        // 路径真正写 sceneTex(快照源); uiTex/backbuffer 非快照源无需声明。
+        // (当前时序在全部快照消费者之后属防御性同步; 未来若有消费者排到
+        // 编辑器UI之后, 无声明即读到旧内容)
+        if (rtv == g_dx11.rtv) {
+            int x0 = (int)(sx - radius) - 1, y0 = (int)(sy - radius) - 1;
+            int x1 = (int)(sx + radius) + 2, y1 = (int)(sy + radius) + 2;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > g_dx11.width)  x1 = g_dx11.width;
+            if (y1 > g_dx11.height) y1 = g_dx11.height;
+            if (x1 > x0 && y1 > y0) {
+                const int box[4] = { x0, y0, x1, y1 };
+                scenesnap::dirty(box);
+            }
+            scenesnap::dbgNoteMainRtWrite("cursor");
+        }
     }
 
 private:
@@ -2745,6 +2766,7 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool
     // 失效同步, 否则后续消费者(rip/ocean/resolveLight)读到旧内容
     const int snapBox[4] = { x, y, x + w, y + h };
     scenesnap::dirty(snapBox);
+    scenesnap::dbgNoteMainRtWrite("texrect");   // (#2569) 漏标探测
 }
 
 // 在FS overlay交换链RTV上绘制 (dx11_context.cpp dx11FsOverlayPresent调用)
