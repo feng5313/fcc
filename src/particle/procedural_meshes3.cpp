@@ -26,34 +26,8 @@ static inline void pushTri(std::vector<uint32_t>& idx, uint32_t a, uint32_t b, u
 }
 static inline float clampf01(float t) { return t < 0 ? 0 : (t > 1 ? 1 : t); }
 
-// 数值法线网格构建: 对规则(t,r)四边形网格生成平滑法线 (邻点叉积平均)
-// grid[(j*(RT+1)+i)] = 3D点, 上片; 下片镜像z; 中心极点fan+边缘闭合
+// 数值法线: 面积加权+同位置焊接 — 共享实现见 particle_mesh.h recalcMeshNormals
 struct V3 { float x, y, z; };
-
-static void recalcNormals(ParticleMesh& m) {
-    // 基于位置的数值法线(面积加权邻域平均) — 保证圆润无棱
-    size_t n = m.vertices.size();
-    if (n < 4) return;
-    std::vector<V3> acc(n, {0, 0, 0});
-    for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
-        uint32_t a = m.indices[i], b = m.indices[i + 1], c = m.indices[i + 2];
-        if (a >= n || b >= n || c >= n) continue;
-        auto& va = m.vertices[a]; auto& vb = m.vertices[b]; auto& vc = m.vertices[c];
-        float e1x = vb.x - va.x, e1y = vb.y - va.y, e1z = vb.z - va.z;
-        float e2x = vc.x - va.x, e2y = vc.y - va.y, e2z = vc.z - va.z;
-        float nx = e1y * e2z - e1z * e2y;
-        float ny = e1z * e2x - e1x * e2z;
-        float nz = e1x * e2y - e1y * e2x;
-        acc[a].x += nx; acc[a].y += ny; acc[a].z += nz;
-        acc[b].x += nx; acc[b].y += ny; acc[b].z += nz;
-        acc[c].x += nx; acc[c].y += ny; acc[c].z += nz;
-    }
-    for (size_t i = 0; i < n; i++) {
-        auto& v = m.vertices[i];
-        float len = sqrtf(acc[i].x * acc[i].x + acc[i].y * acc[i].y + acc[i].z * acc[i].z);
-        if (len > 1e-6f) { v.nx = acc[i].x / len; v.ny = acc[i].y / len; v.nz = acc[i].z / len; }
-    }
-}
 
 // 细绳: 从(y0)下垂的正弦曲线窄条带 (u=2.5, 面+Z)
 static void balloonString(ParticleMesh& m, float x0, float y0, float len,
@@ -132,7 +106,10 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
             for (int i = 0; i <= LON; i++) {
                 float a = (float)i / LON * 2 * PI;
                 // 微扰(薄膜张力不均) — 极轻微
-                float jr = pn.noise(i * 0.31f + seed, j * 0.29f) * 0.010f;
+                // 接缝一致化: i=LON与i=0同点, 噪声须同参(原i*0.31两侧异值
+                // → 位置扰动不重合, 焊接eps匹配不上 → 经线裂缝/法线硬边)
+                int ii = (i == LON) ? 0 : i;
+                float jr = pn.noise(ii * 0.31f + seed, j * 0.29f) * 0.010f;
                 float rr = r * (1.0f + jr);
                 float u = (float)i / LON;
                 MeshVertex vtx = { rr * cosf(a), y, rr * sinf(a), s * 0.999f, u, 0, 0, 1 };
@@ -144,7 +121,6 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
             pushTri(m.indices, a, a + (LON + 1), a + 1);
             pushTri(m.indices, a + 1, a + (LON + 1), a + (LON + 1) + 1);
         }
-        recalcNormals(m);
         // 环勒颈段中部(#2506): 数值搜索颈顶(轮廓==颈半径)→cy=颈段中点-0.004,
         // 颈(半径inner+0.002)穿环孔穿插贴合, 绳顶插在颈孔/环孔内
         float sNeck = 1.0f;
@@ -163,6 +139,8 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
         float knotY = (yNeckTop + yTip) * 0.5f - 0.004f;
         balloonKnot(m, knotY, kS, pn);
         balloonString(m, 0.0f, knotY - 0.011f, 0.36f, 0.05f, pn, 1.3f);
+        // 全mesh统一数值法线(本体极点/经线接缝焊接 + 环面径向法线, 原(0,0,1)错误)
+        recalcMeshNormals(m);
     } else if (kind == 1 || kind == 2) {
         // ---- 枕形充气: 轮廓参数化 + 平滑厚度场 (两片充气布, 边缘圆滑闭合) ----
         // 轮廓 P(t) t∈[0,2π); 内点 = C + r·(P(t)-C); 厚度 z = ±T·(1-r²)^k
@@ -202,13 +180,17 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
                 for (int i = 0; i <= NT; i++) {
                     float t = (float)i / NT * 2 * PI;
                     V3 p = profile(t);
-                    float jr = pn.noise(i * 0.21f + seed + face * 7.7f, j * 0.33f) * 0.012f;
+                    // 上下片同源噪声+接缝一致化(i=NT与i=0同点同参) — 边缘圈
+                    // 逐点重合, 焊接法线后圆滑闭合; 原face*7.7+y±0.02曾使两片
+                    // 布边缘错开0.04 → 侧视开口裂缝; i异参曾致接缝不重合(#2600)
+                    int ii = (i == NT) ? 0 : i;
+                    float jr = pn.noise(ii * 0.21f + seed, j * 0.33f) * 0.012f;
                     // 径向映射: r=0中心 → r=1轮廓 (线性收缩+边缘微扰)
                     float pr = r * (1.0f + jr * r);
                     float px = p.x * pr;
                     float py = p.y * pr;
                     // 边缘平滑: 轮廓本身已圆, 厚度场已圆滑
-                    MeshVertex vtx = { px, py + (face ? -0.02f : 0.02f), th,
+                    MeshVertex vtx = { px, py, th,
                                        (float)j / NR * 0.999f, (float)i / NT, 0, 0, 1 };
                     m.vertices.push_back(vtx);
                 }
@@ -225,7 +207,6 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
                 }
             }
         }
-        recalcNormals(m);
         // 底部收口精确衔接(#2506): 环卡本体轮廓, 绳顶插环管内
         const float kS = 0.9f;
         float Rk = 0.055f * kS, rk = 0.020f * kS, inner = Rk - rk;
@@ -242,14 +223,16 @@ ParticleMesh generateBalloonMesh(int kind, int seed) {
                     break;
                 }
             }
-            knotY = yHit - 0.02f - 0.012f;   // 下片偏移 + 环下压半管
+            knotY = yHit - 0.012f;   // 环下压半管(两层共轮廓, 心尖从环下露出)
         } else {
             // 星形: 环上缘嵌底部谷口V形两侧(一峰朝上, 底部t=1.5π为谷=轮廓y局部极大)
             float yValley = profile(1.5f * PI).y;
-            knotY = yValley - 0.02f - 0.018f;
+            knotY = yValley - 0.018f;
         }
         balloonKnot(m, knotY, kS, pn);
         balloonString(m, 0.0f, knotY - rk * 1.4f + 0.008f, 0.30f, 0.05f, pn, 2.1f + kind);
+        // 全mesh统一数值法线(枕形中心/接缝焊接 + 环面径向法线, 原(0,0,1)错误)
+        recalcMeshNormals(m);
     }
     m.textureIndex = 5;
     return m;
@@ -333,7 +316,7 @@ ParticleMesh generateLatexShardMesh(int seed) {
             pushTri(m.indices, a + 1, a + (uint32_t)(NU + 1) + 1, a + (uint32_t)(NU + 1));
         }
     }
-    recalcNormals(m);
+    recalcMeshNormals(m);   // 开放带网格无重复顶点, 焊接版行为与逐顶点平均一致
     m.textureIndex = TEX_DAND_BASE;   // 家族域(#2503 v10; FS专属分支不采样图集)
     return m;
 }

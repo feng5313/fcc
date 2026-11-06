@@ -331,7 +331,12 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
       // 深度模式分流(#2077): depthMode类型的不透明粒子(alpha≥0.5)由真深度
       // pass(uCurrentType==-3)绘制, 合并pass(-1)剔除防双绘; 半透明粒子
       // (玻璃/低alpha态)仍走合并pass透明混合 — 材质透明度自动分流
-      bool opqMesh = (uTypeDepthMode(min((uint)ft, 63u)) == 1)
+      // #2600: 轻飘物v6-8气球封闭实体并入 — 透明管线无深度测试时同mesh
+      // 背面片元后画覆盖正面(约50%随roll, 观感=法线反转/碎片), LEQUAL
+      // 硬遮挡根治; 蒲公英/羽毛/泡泡/碎片(开放面片/薄膜半透)不并
+      float texIdxF_opq = pdF(base + 17);
+      bool balloonDom = (ft == 2 && texIdxF_opq >= 28.0 && texIdxF_opq <= 30.0);
+      bool opqMesh = ((uTypeDepthMode(min((uint)ft, 63u)) == 1) || balloonDom)
                   && (pdF(base + 20) >= 0.5);
       // 动态鱼类别(≥17且行为域6)由鱼类专属pass绘制(fishIdx列表+z-test,
       // uCurrentType=-2), 合并pass(-1)剔除防双绘

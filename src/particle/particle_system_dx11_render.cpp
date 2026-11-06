@@ -2024,7 +2024,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 || t == 12 ||
                     t == 13 || t == 14 || t == 15 || t == 16) continue;
                 if (regOpq.behaviorOf(t) == 6) continue;
-                if (!regOpq.meshDepthModeOf(t)) continue;
+                // #2600: t2轻飘物在场即激活 — VS端按变体域(v6-8气球,
+                // texIdx 28-30)分流, 蒲公英/羽毛/泡泡/碎片仍走透明pass
+                if (!regOpq.meshDepthModeOf(t) && t != 2) continue;
                 anyOpq = true;
                 int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
                                                    : meshCounts_[t];

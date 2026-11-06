@@ -105,6 +105,12 @@ ParticleMesh generateLatexShardMesh(int seed = 1);
 // 纸片模型: 微弯四边形
 ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);
 
+// 数值平滑法线: 三角形面法线面积加权逐顶点平均 + 同位置顶点焊接
+// (UV参数化mesh的极点/经线接缝/枕形中心存在同位置重复顶点, 各自只平均
+// 单侧三角形会产生扇形明暗 — 焊接后共享统一平滑法线)。
+// 开放无重复顶点mesh行为与纯逐顶点平均一致。
+void recalcMeshNormals(ParticleMesh& m);
+
 // 雪花模型: 六臂分形结构 (3D)
 ParticleMesh generateSnowflakeMesh(int branches = 6, int depth = 3,
                                     float radius = 0.5f, int seed = 1);

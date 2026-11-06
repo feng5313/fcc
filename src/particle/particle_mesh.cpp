@@ -37,6 +37,97 @@ static void pushTri(std::vector<uint32_t>& idx, uint32_t a, uint32_t b, uint32_t
     idx.push_back(a); idx.push_back(b); idx.push_back(c);
 }
 
+// 数值平滑法线(面积加权平均) + 同位置顶点焊接 — 实现见 particle_mesh.h 声明处注释
+void recalcMeshNormals(ParticleMesh& m) {
+    const size_t n = m.vertices.size();
+    if (n < 4 || m.indices.size() < 3) return;
+    // 1) 三角形面法线(×2面积)累加到3顶点
+    std::vector<float> acc(n * 3, 0.0f);
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        uint32_t ia = m.indices[t], ib = m.indices[t + 1], ic = m.indices[t + 2];
+        if (ia >= n || ib >= n || ic >= n) continue;
+        const MeshVertex& a = m.vertices[ia];
+        const MeshVertex& b = m.vertices[ib];
+        const MeshVertex& c = m.vertices[ic];
+        float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+        float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+        float fn[3] = { e1y * e2z - e1z * e2y,
+                        e1z * e2x - e1x * e2z,
+                        e1x * e2y - e1y * e2x };
+        float* dst[3] = { &acc[(size_t)ia * 3], &acc[(size_t)ib * 3], &acc[(size_t)ic * 3] };
+        for (auto* p : dst) { p[0] += fn[0]; p[1] += fn[1]; p[2] += fn[2]; }
+    }
+    // 2) 同位置焊接: 量化格(格宽1/512)空间哈希+27邻格扫描, 距离<5e-4判同点。
+    //    向前合并(index<i), 找到即归入既有组; 浮点接缝误差(~1e-6)远小于
+    //    eps, 真实不同顶点最小间距(≥0.02)远大于eps — 无漏焊无误焊
+    const float inv = 512.0f;
+    const float weldEps2 = 5e-4f * 5e-4f;
+    auto cellKey = [](int64_t x, int64_t y, int64_t z) -> uint64_t {
+        return (uint64_t)x * 73856093ull
+             ^ (uint64_t)y * 19349663ull
+             ^ (uint64_t)z * 83492791ull;
+    };
+    std::unordered_map<uint64_t, int32_t> cellHead;
+    std::vector<int32_t> next(n, -1);   // 同格顶点链表
+    std::vector<int32_t> group(n, -1);  // 顶点→组代表
+    for (size_t i = 0; i < n; i++) {
+        const MeshVertex& v = m.vertices[i];
+        int64_t gx = (int64_t)floorf(v.x * inv);
+        int64_t gy = (int64_t)floorf(v.y * inv);
+        int64_t gz = (int64_t)floorf(v.z * inv);
+        int32_t rep = -1;
+        for (int dz = -1; dz <= 1 && rep < 0; dz++)
+            for (int dy = -1; dy <= 1 && rep < 0; dy++)
+                for (int dx = -1; dx <= 1 && rep < 0; dx++) {
+                    auto it = cellHead.find(cellKey(gx + dx, gy + dy, gz + dz));
+                    if (it == cellHead.end()) continue;
+                    for (int32_t j = it->second; j >= 0; j = next[j]) {
+                        float ddx = v.x - m.vertices[j].x;
+                        float ddy = v.y - m.vertices[j].y;
+                        float ddz = v.z - m.vertices[j].z;
+                        if (ddx * ddx + ddy * ddy + ddz * ddz < weldEps2) {
+                            rep = group[j];
+                            break;
+                        }
+                    }
+                }
+        if (rep < 0) rep = (int32_t)i;
+        group[i] = rep;
+        uint64_t own = cellKey(gx, gy, gz);
+        next[i] = cellHead.count(own) ? cellHead[own] : -1;
+        cellHead[own] = (int32_t)i;
+    }
+    // 3) 组内法线聚合 → 归一化回写(零长度保留原法线, 如未索引孤立顶点)
+    std::vector<float> gacc(n * 3, 0.0f);
+    for (size_t i = 0; i < n; i++) {
+        int32_t r = group[i];
+        gacc[(size_t)r * 3 + 0] += acc[i * 3 + 0];
+        gacc[(size_t)r * 3 + 1] += acc[i * 3 + 1];
+        gacc[(size_t)r * 3 + 2] += acc[i * 3 + 2];
+    }
+    // 4) 封闭体整体朝向校正(signed volume): 绕序产内向法线时体积为负 →
+    //    全部法线取反(数据自洽朝外, 不再依赖FS双面翻转链补救)。
+    //    开放面片(绳带/碎片)体积≈0 → 不翻(平面法线由绕序决定, FS双面兼容)
+    double svol = 0.0;
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        uint32_t ia = m.indices[t], ib = m.indices[t + 1], ic = m.indices[t + 2];
+        if (ia >= n || ib >= n || ic >= n) continue;
+        const MeshVertex& a = m.vertices[ia];
+        const MeshVertex& b = m.vertices[ib];
+        const MeshVertex& c = m.vertices[ic];
+        svol += (double)a.x * ((double)b.y * c.z - (double)b.z * c.y)
+              - (double)a.y * ((double)b.x * c.z - (double)b.z * c.x)
+              + (double)a.z * ((double)b.x * c.y - (double)b.y * c.x);
+    }
+    float sgn = (svol < -1e-9) ? -1.0f : 1.0f;
+    for (size_t i = 0; i < n; i++) {
+        MeshVertex& v = m.vertices[i];
+        const float* g = &gacc[(size_t)group[i] * 3];
+        float L = sgn * sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        if (L > 1e-6f || L < -1e-6f) { v.nx = g[0] / L; v.ny = g[1] / L; v.nz = g[2] / L; }
+    }
+}
+
 // ============================================================================
 // 树叶模型: �?��叶片网格
 // 使用接近矩形的参数化网格(几乎不收�?, 贴图alpha控制实际叶形�?��
@@ -461,23 +552,8 @@ ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
             pushTri(m.indices, b, c, d);
         }
     }
-    // 重算法线
-    for (auto& v : m.vertices) { v.nx = v.ny = v.nz = 0.f; }
-    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
-        auto& a = m.vertices[m.indices[t]];
-        auto& b = m.vertices[m.indices[t+1]];
-        auto& c = m.vertices[m.indices[t+2]];
-        float e1x=b.x-a.x, e1y=b.y-a.y, e1z=b.z-a.z;
-        float e2x=c.x-a.x, e2y=c.y-a.y, e2z=c.z-a.z;
-        float nx=e1y*e2z-e1z*e2y, ny=e1z*e2x-e1x*e2z, nz=e1x*e2y-e1y*e2x;
-        a.nx+=nx; a.ny+=ny; a.nz+=nz;
-        b.nx+=nx; b.ny+=ny; b.nz+=nz;
-        c.nx+=nx; c.ny+=ny; c.nz+=nz;
-    }
-    for (auto& v : m.vertices) {
-        float len = sqrtf(v.nx*v.nx + v.ny*v.ny + v.nz*v.nz);
-        if (len > 1e-6f) { v.nx/=len; v.ny/=len; v.nz/=len; }
-    }
+    // 重算法线: 面积加权+同位置焊接(UV球极点/经线接缝重复顶点共享平滑法线)
+    recalcMeshNormals(m);
     m.textureIndex = 8;
     return m;
 }
@@ -646,23 +722,9 @@ ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
             pushTri(m.indices, b, c, d);
         }
     }
-    // 面积加权�?���?(同generateHailMesh)
-    for (auto& v : m.vertices) { v.nx = v.ny = v.nz = 0.f; }
-    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
-        auto& a = m.vertices[m.indices[t]];
-        auto& b = m.vertices[m.indices[t+1]];
-        auto& c = m.vertices[m.indices[t+2]];
-        float e1x=b.x-a.x, e1y=b.y-a.y, e1z=b.z-a.z;
-        float e2x=c.x-a.x, e2y=c.y-a.y, e2z=c.z-a.z;
-        float nx=e1y*e2z-e1z*e2y, ny=e1z*e2x-e1x*e2z, nz=e1x*e2y-e1y*e2x;
-        a.nx+=nx; a.ny+=ny; a.nz+=nz;
-        b.nx+=nx; b.ny+=ny; b.nz+=nz;
-        c.nx+=nx; c.ny+=ny; c.nz+=nz;
-    }
-    for (auto& v : m.vertices) {
-        float len = sqrtf(v.nx*v.nx + v.ny*v.ny + v.nz*v.nz);
-        if (len > 1e-6f) { v.nx/=len; v.ny/=len; v.nz/=len; }
-    }
+    // 面积加权+同位置焊接(UV球极点/经线接缝重复顶点共享平滑法线;
+    // v5刻面宝石参数化本身共享角顶点已平均, 焊接使第6条棱与其余5条一致)
+    recalcMeshNormals(m);
     m.textureIndex = 8;
     return m;
 }
@@ -1335,6 +1397,15 @@ ParticleMesh generateInsectMesh(int variant) {
 
 
     m.textureIndex = 0;
+    // 极点法线焊接: 头顶/尾尖 r=0 处整环重复顶点(位置同为轴线端点)的径向法线
+    // (ca,0,sa)逐方位扇形分布 → 统一为体轴方向, 消除极帽放射状明暗条痕。
+    // 触角/腿/翅顶点均不在轴线端点(x=z=0 且 y=头顶/尾尖), 不受影响。
+    for (auto& v : m.vertices) {
+        if (fabsf(v.x) > 1e-5f || fabsf(v.z) > 1e-5f) continue;
+        if (fabsf(v.y - bodyHeadY) < 1e-5f) { v.nx = 0.f; v.ny = 1.f; v.nz = 0.f; }
+        else if (fabsf(v.y - bodyTailY) < 1e-5f) { v.nx = 0.f; v.ny = -1.f; v.nz = 0.f; }
+    }
+
 
     // === 坐标系交�? �?x,y,z) �?�?x,z,-y) ===
     // 图片坐标�? X+�? Y+�? Z+出屏�?�?, Z-进屏�?�?
@@ -1703,7 +1774,7 @@ static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
 // 改动任何mesh生成逻辑/变体布局必须 bump MESH_CACHE_VERSION, 否则旧cache
 // 会被继续加载且新mesh不生效; cache内每mesh含variantOffsets, 缺失会导致
 // 非均匀变体(鱼/鸟/雹/昆虫各变体tri数不同)按均匀步长寻址错位。
-static const uint32_t MESH_CACHE_VERSION = 391; // #2572R2: v4 name键格式(拒收直删v≤390 id键老数据); 390:#2572R1持久化收窄内置段; 389:#2527b: 雪雹变体分密度 flake2tris占位/雹7×12(168t)/陨石10×16(320t); 388=#2527a均减10×16; 387=#2510R16金羽片; 385=R14; 381=R10白绒云; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358=R16; 354:v3; 348:R7; 343:R3; 341:R1
+static const uint32_t MESH_CACHE_VERSION = 395; // #2600R4: recalcMeshNormals加signed volume整体朝向校正(绕序内向法线翻正朝外, 不再依赖FS翻转链); R3: 接缝噪声同参; R2: 枕形共享轮廓; R1: 位置焊接; #2572R2: v4 name键格式(拒收直删v≤390 id键老数据); 390:#2572R1持久化收窄内置段; 389:#2527b; 388=#2527a; 387:#2510R16金羽片; 385=R14; 381=R10; 380=R9; 379=R8; 378=R7; 377=R6; 376=R5; 375=R4; 374=R3; 373=R2; 372=R1(baseline); 371:#2506R2; 370:#2506; 369:#2503; 368:#2439R23; 367:R22; 366:R21; 365:R20; 361:R18; 358=R16; 354:v3; 348:R7; 343:R3; 341:R1
 
 // #2572R2: 内置段稳定键表(编译期固定ASCII slug=枚举名小写, 禁i18n本地化名);
 // name→槽位映射只依赖此表, 与注册时序无关。
