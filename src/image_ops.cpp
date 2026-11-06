@@ -488,6 +488,20 @@ void processPendingDelete() {
 // ============================================================================
 // 导航
 // ============================================================================
+// (#2606) 邻居预读入队 — 从 showImage 尾部提取成 helper: miss 路径挂
+// pending 后早退, 若不在早退前入队则 pending 窗口(解码/分块上传耗时)内
+// 邻居永不预读, 慢上传机器(xin UHD620实测)预读饿死→切图全miss。
+static void enqueueNeighborPreloads() {
+    auto& v = g_viewer;
+    // 预览条场景切图极快：邻居数必须小，否则全分辨率 RGBA 瞬间堆满内存
+    size_t memBudget = getMemoryBudget();
+    int dynPreload = (int)(memBudget / (80 * 1024 * 1024));
+    if (dynPreload < 2) dynPreload = 2;
+    if (dynPreload > 8) dynPreload = 8;
+    auto preload = v.images.preloadOrder(dynPreload);
+    for (int pidx : preload) enqueuePreload(v.images.source(pidx));
+}
+
 void showImage(int idx) {
     auto& v = g_viewer;
     if (v.images.empty()) return;
@@ -1256,6 +1270,9 @@ void showImage(int idx) {
             else
                 dbgPrint("[显示图片] 分块上传在飞, 挂pending等完成: %s\n",
                          newSource.c_str());
+            // (#2606) miss 早退前仍预读邻居 — 否则 pending 窗口内(quick解码/
+            // 分块上传耗时, 慢机器秒级)邻居永不入队, 预读机制失效
+            enqueueNeighborPreloads();
             return;
         }
     }
@@ -1310,13 +1327,7 @@ void showImage(int idx) {
     v.mouseWasOnImage = false;
 
     // 后台预加载队列（图片像素；视频由 media::prefetch 多实例池预读）
-    // 预览条场景切图极快：邻居数必须小，否则全分辨率 RGBA 瞬间堆满内存
-    size_t memBudget = getMemoryBudget();
-    int dynPreload = (int)(memBudget / (80 * 1024 * 1024));
-    if (dynPreload < 2) dynPreload = 2;
-    if (dynPreload > 8) dynPreload = 8;
-    auto preload = v.images.preloadOrder(dynPreload);
-    for (int pidx : preload) enqueuePreload(v.images.source(pidx));
+    enqueueNeighborPreloads();
 
     // 视频/音乐：预读紧邻（槽数/内存均为一半空闲资源，动态）
     if ((v.isVideo || v.isMusic) && v.mediaInitialized)

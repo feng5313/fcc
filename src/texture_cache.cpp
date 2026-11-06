@@ -355,6 +355,12 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
     // 大内存机器可充分利用全部空闲内存。
     const size_t maxBytes = getMemoryBudget();
     const size_t maxEntries = 48;
+    // (#2606) 低水位驱逐: 踢到 lo=maxEntries-4 而非 maxEntries 才停 —
+    // enqueuePreload 在 size>=48 时拒绝入队, 旧条件(size>48 才踢)使缓存
+    // 恰好停在 48 条后永远不收缩 → 预读永久死亡(切换全miss)。
+    // 字节侧用严格 <: bytes==budget 时也再踢一块, 消除与 enqueue 侧
+    // >=budget 拒绝的边界死锁(快照误差≤100ms可容忍)。
+    const size_t loEntries = maxEntries > 4 ? maxEntries - 4 : maxEntries;
 
     std::lock_guard<std::mutex> plk(g_pixelMutex);
     for (int safety = 0; safety < 1000; safety++) {
@@ -362,7 +368,7 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
         for (auto& [k, pd] : g_pixelCache) {
             if (pd.pixels) bytes += pd.pixels->size();
         }
-        if (bytes <= maxBytes && g_pixelCache.size() <= maxEntries)
+        if (bytes < maxBytes && g_pixelCache.size() <= loEntries)
             break;
 
         std::string victim;
@@ -499,6 +505,12 @@ GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
     }
     s_chunkPaths.insert(path);
     s_chunkCv.notify_all();
+    // (#2606) 分块开始日志 — loadTexture 每帧重查幂等不再刷屏, 此处
+    // 新 job 创建时打一次, 与完成日志配对可测量上传全程耗时
+    dbgPrint("[纹理上传] 开始分块: %s %dx%d (%.1fMB, %s)\n",
+             path.c_str(), w, h,
+             ((double)w * h * 4) / (1024 * 1024),
+             mainChunk ? "主线程" : "worker");
     return GLTexture{0, w, h, j->origW, j->origH, j->downsampled,
                      true, ++g_accessCounter};
 }
@@ -580,9 +592,13 @@ void pollChunkedTextureUploads() {
         std::lock_guard<std::mutex> lk(s_chunkMu);
         s_chunkPaths.erase(j->path);
     }
-    // (#2354) 主线程有界分块状态机(state=6, Intel等非白名单DX11驱动) — 每帧
-    // ≤2MB UpdateSubresource(box)(ms级); Intel多设备worker无应答铁证, 单次全量
-    // CreateTexture2D/UpdateSubresource全图=Intel驱动同步staging拷贝数百ms尖峰。
+    // (#2354) 主线程有界分块状态机(state=6, Intel等非白名单DX11驱动);
+    // Intel多设备worker无应答铁证, 单次全量CreateTexture2D/UpdateSubresource
+    // 全图=Intel驱动同步staging拷贝数百ms尖峰。
+    // (#2606) 单块与帧预算改自适应: 旧固定2MB/帧需23+帧传4096x2730(44.7MB),
+    // 最好380ms、忙帧实测1713ms(xin UHD620铁证)=切图等全量上传才显示的主因。
+    // 现单块4MB、每帧所有job累计驱动耗时≤kMainChunkMsBudget即停(首块必传
+    // 保证进展): 快驱动1-3帧传完(~50-150ms出图), 慢驱动退化为旧行为, 尖峰有界。
     // 仅主线程 touch 本分支字段(worker线程不认领state6, 无锁竞争)。
     {
         std::vector<std::shared_ptr<ChunkedTexJob>> mine;
@@ -591,7 +607,9 @@ void pollChunkedTextureUploads() {
             for (auto& j : s_chunkJobs)
                 if (j->state == 6) mine.push_back(j);
         }
-        const size_t kMainChunkBudget = 2u * 1024 * 1024;   // 字节/帧
+        const double kMainChunkMsBudget = 6.0;             // 每帧驱动耗时上限(所有job共享)
+        const size_t kMainChunkBytes = 4u * 1024 * 1024;   // 单块上限4MB
+        double spentMs = 0.0;
         for (auto& j : mine) {
             // 观众已切走 → 取消(纹理经retire隔帧释放, 安全)
             if (j->path != g_viewer.currentSource &&
@@ -604,17 +622,19 @@ void pollChunkedTextureUploads() {
                 j->handle = render::g_backend->createEmptyTexture(j->w, j->h);
                 if (j->handle == render::INVALID_TEX) continue;   // 下帧重试
             }
-            size_t budget = kMainChunkBudget;
             const size_t rowBytes = (size_t)j->w * 4;
             const uint8_t* srcBase = j->pixels->data();
-            while (j->nextRow < j->h && budget >= rowBytes) {
-                int rows = (int)(budget / rowBytes);
+            while (j->nextRow < j->h && spentMs < kMainChunkMsBudget) {
+                int rows = (int)(kMainChunkBytes / rowBytes);
                 if (rows > j->h - j->nextRow) rows = j->h - j->nextRow;
+                if (rows < 1) rows = 1;
+                auto tC0 = std::chrono::steady_clock::now();
                 render::g_backend->updateTextureSubData(
                     j->handle, srcBase + (size_t)j->nextRow * rowBytes,
                     0, j->nextRow, j->w, rows);
+                spentMs += std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - tC0).count();
                 j->nextRow += rows;
-                budget -= (size_t)rows * rowBytes;
             }
             if (j->nextRow >= j->h) {   // 完成: 登记缓存(与收养路径一致)
                 GLTexture t{(unsigned int)j->handle, j->w, j->h, j->origW,
@@ -634,8 +654,8 @@ void pollChunkedTextureUploads() {
                 double ms = std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - j->tStart)
                                 .count();
-                dbgPrint("[纹理上传/主线程分块] 完成: %s %dx%d 全程%.0fms (每帧≤2MB)\n",
-                         j->path.c_str(), t.w, t.h, ms);
+                dbgPrint("[纹理上传/主线程分块] 完成: %s %dx%d 全程%.0fms (自适应分块: 单块≤4MB, 帧预算%.0fms)\n",
+                         j->path.c_str(), t.w, t.h, ms, kMainChunkMsBudget);
                 std::lock_guard<std::mutex> lk(s_chunkMu);
                 s_chunkPaths.erase(j->path);
                 j->state = 5;   // 终结 → 下方清理回收(handle 已转入缓存池)
@@ -825,7 +845,6 @@ GLTexture loadTexture(const std::string& path) {
         dbgPrint("[loadTexture] 完全miss (无GL纹理, 无像素缓存): %s\n", path.c_str());
         return {0, 0, 0, 0, 0, false, 0};
     }
-    dbgPrint("[loadTexture] 像素缓存命中, 上传GPU: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     texBootMarkOnce(0, "首图:像素就绪→上传");   // (#2345) 上屏路径归因
     GLTexture t = uploadPixelData(path, pd);
     // 分块上传中：对外视为未就绪但保留 uploading 标志 —
@@ -833,11 +852,16 @@ GLTexture loadTexture(const std::string& path) {
     // 误判"无缓存"再次全量解码, big.fcc实测主线程第3遍FCP合成卡2.4s)。
     // pending handler/showImage 保持等待路径，每帧重查（startChunkedUpload
     // 幂等），完成帧 g_textureCache 命中返回完整纹理。
+    // (#2606) 命中日志仅在上传实际完成时打一次 — 旧版在调用前打印,
+    // pending 每帧重查时重复刷屏(xin log_always实测单次切换刷23+行);
+    // 分块路径的开始/完成由 startChunkedUpload/主线程分块日志覆盖。
     if (t.uploading) {
         GLTexture r{};
         r.uploading = true;
         return r;
     }
+    dbgPrint("[loadTexture] 像素缓存命中, 同步上传完成: %s %dx%d\n",
+             path.c_str(), pd.w, pd.h);
     return t;
 }
 
