@@ -1587,9 +1587,9 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ = true;
     normalStrength_ = 0.3f;
   } else {
-    // 鱼群默认开启各向异性 — 湿鱼鳞各向异性高光(0.55,0.75,0.90)
-    // 鱼行为域(鱼群/鱼缸)aniso强度默认0.5
-    // 行为域别名=鱼群的动态注册类型
+    // 各向异性默认仅叶/花瓣开; 鱼行为域(鱼群/鱼缸)默认关
+    // 用户开启后套用鱼鳞各向异性高光默认色/强度
+    // 鱼行为域别名=鱼群的动态注册类型
     // (behaviorOf==Fish, 如鱼缸)同享鱼鳞aniso默认(不能只认内置Fish)
     bool isAnisoType = (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
     bool isFishBehavior =
@@ -1598,7 +1598,7 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
          typeIdx < kMaxParticleTypes &&
          ParticleRegistry::instance().behaviorOf(typeIdx) ==
              (int)ParticleType::Fish);
-    anisoMode_ = (isAnisoType || isFishBehavior) ? 1 : 0;
+    anisoMode_ = isAnisoType ? 1 : 0;
     if (isFishBehavior) {
       anisoR_ = 0.55f;
       anisoG_ = 0.75f;
