@@ -1508,6 +1508,43 @@ bool shouldRebuildImGui(double now, double minIntervalSec) {
     return false;
 }
 
+// ============================================================================
+// (#12283) 视频画面真实上屏帧率 — 信息栏视频/动图模式数据源
+// 口径: 主循环消费到"新视频帧"并写入显示纹理的节奏。renderVideoFrame 的
+// frameRendered=true 仅在消费新帧时成立(三条消费路径均版本门控
+// m_frameVersion!=m_consumedVersion, GL 版 renderToFBO 以
+// MPV_RENDER_UPDATE_FRAME 门控)，消费后本渲染 pass 随即 Present 上屏
+// → 消费节奏 = 画面实际更新上屏节奏。
+// 与 mpv estimated-vf-fps(解码产出估计)的差异 — 本统计如实反映:
+//   主循环节流跳帧 → 降低; 暂停/无新帧 → 归零(mpv 估计保持旧值, 不真实)。
+// 截帧(input_handler)/插件回退(plugin_host)/壁纸(desktop_wallpaper)的
+// renderToSW 调用不经 renderVideoFrame, 不污染本统计。
+// ============================================================================
+static double s_videoShownFps = 0.0;      // 当前窗口统计值
+static double s_videoFrameWinT = -1e9;    // 1s 统计窗口起点
+static unsigned s_videoFrameWinN = 0;     // 窗口内新帧计数
+static double s_videoLastFrameT = -1e9;   // 最近一次新帧消费时刻
+static void countVideoFrameShown() {
+    double now = platformGetTime();
+    s_videoLastFrameT = now;
+    s_videoFrameWinN++;
+    if (s_videoFrameWinT < 0.0) s_videoFrameWinT = now;
+    if (now - s_videoFrameWinT >= 1.0) {
+        s_videoShownFps = (double)s_videoFrameWinN / (now - s_videoFrameWinT);
+        s_videoFrameWinT = now;
+        s_videoFrameWinN = 0;
+    }
+}
+static double videoShownFps() {
+    // 暂停/停止: 超过 1.5s 无新帧 → 画面更新率=0(诚实读数,
+    // 与图片模式静止 presentedFps=0 口径一致; 阈值 > 1s 窗口,
+    // 低帧率视频(≥6fps)播放中不会误归零)
+    if (platformGetTime() - s_videoLastFrameT > 1.5) return 0.0;
+    return s_videoShownFps;
+}
+// 导出(env 诊断键 media.videoShownFps / 信息栏数据源)
+double renderVideoShownFps() { return videoShownFps(); }
+
 void renderFrame() {
     g_rfStage = "rf.logic";
     updateViewerFrameLogic();
@@ -1714,15 +1751,16 @@ void renderFrame() {
         // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
         // FPS 文字独立渲染（带颜色），便于点击检测
         char fpsStr[64];
-        // 视频/动图模式显示"视频实际渲染帧率"（mpv estimated-vf-fps，
-        // 含掉帧影响的真实显示节奏）。主循环迭代率在媒体模式可达数千 fps（无新帧
-        // 快速空转），对用户无意义。
+        // 视频/动图模式显示"画面真实上屏帧率"（#12283: 主循环消费到新视频帧
+        // 并写入显示纹理的实测节奏, 见 videoShownFps）。mpv estimated-vf-fps
+        // 是解码产出估计: 节流跳帧/暂停时与画面实际更新不符(暂停保持旧值),
+        // 已弃用。主循环迭代率在媒体模式可达数千 fps（无新帧快速空转），
+        // 对用户无意义。
         // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
         {
             float shownFps;
             if ((v.isVideo || v.isAnimatedGif) && media::available()) {
-                double efps = media::estimatedFps();
-                shownFps = efps > 0 ? (float)efps : 0.0f;  // 媒体无估计=0(诚实)
+                shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
             } else {
                 // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
                 // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
@@ -3158,6 +3196,11 @@ void renderVideoFrame() {
         s_musicHasCover = true;
     }
 
+    // (#12283) 视频/动图消费到新帧并已写入显示纹理(GPU 路径含 copyOk,
+    // SW 路径已上传) → 计入画面真实上屏帧率。音乐封面帧不计入。
+    if (!v.isMusic && frameRendered)
+        countVideoFrameShown();
+
     if (frameRendered) {
         // 仅音乐封面 / renderToSW 回退需要从 s_swPixels 上传。
         // GPU CopyResource 已写入 s_videoTex。零拷贝成功时 slotPixels 非空。
@@ -3393,6 +3436,9 @@ void renderVideoFrame() {
     }
 
     if (frameRendered) {
+        // (#12283) 视频/动图消费到新帧(renderToFBO 以 MPV_RENDER_UPDATE_FRAME
+        // 门控) → 计入画面真实上屏帧率。音乐封面帧不计入。
+        if (!v.isMusic) countVideoFrameShown();
         // 回读当前帧供截帧/桌面背景
         {
             size_t n = (size_t)renderW * (size_t)renderH * 4;

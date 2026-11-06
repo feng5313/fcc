@@ -4945,11 +4945,8 @@ int main(int argc, char** argv) {
                 // 关键: 异步扫描刚发现新文件 (如启动时只传入 A.jpg, 扫描后才发现 B.jpg).
                 // showImage(A) 在扫描完成前执行, 当时列表只有 A, 无法预加载 B.
                 // 这里列表刚更新, 立即预加载当前图的邻居 → 用户切到 B 时命中缓存秒切.
-                size_t memBudget = getMemoryBudget();
-                int dynPreload = (int)(memBudget / (80 * 1024 * 1024));
-                if (dynPreload < 2) dynPreload = 2;
-                if (dynPreload > 8) dynPreload = 8;
-                auto preload = g_viewer.images.preloadOrder(dynPreload);
+                // (#2606#12285) dynPreloadCount(): 随启动内存预算伸缩, 钳[2,32]
+                auto preload = g_viewer.images.preloadOrder(dynPreloadCount());
                 for (int pidx : preload)
                     enqueuePreload(g_viewer.images.source(pidx));
             }
@@ -8590,7 +8587,8 @@ int main(int argc, char** argv) {
                     // 更快的循环只是重复 Present 同一帧白烧 GPU(4K Present 饱和
                     // → mpv fence 超时问题同样被本封顶解决, 且比刷新率封顶更省: 24fps
                     // 视频@60Hz屏 Present 60→24次/s)。取值: 视频用 mpv estimated-vf-fps
-                    // (mpv属性观察+原子缓存, 与信息栏显示同源, 含掉帧的真实节奏); 内置
+                    // (mpv属性观察+原子缓存, 解码产出节奏估计, 含掉帧; 信息栏#12283改显
+                    // 实测上屏率 videoShownFps, 与本节流不再同源); 内置
                     // 动画(GIF/WebP/光标/FCP/WebM)用 总帧数/总时长。仅放缓不加速(取更大
                     // 周期): vsync/180fps 更严时自然保留其约束。估计不可用(加载中/异常值)
                     // 回落刷新率封顶兜底, GPU 保护不缺位。

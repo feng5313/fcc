@@ -468,6 +468,14 @@ void Env::initBuiltins() {
         registerInt("dx11.uplwFails",
                      [] { return (long long)platformUplwFailCount(); }, nullptr,
                      "UPLW呈现失败累计(hwnd/DC/尺寸失效/ULW调用失败)");
+        // (#12283) 视频画面真实上屏帧率 — 信息栏视频模式数据源; 与 mpv
+        // estimated-vf-fps(解码产出估计, 暂停保持旧值)对照诊断
+        {
+            extern double renderVideoShownFps();
+            registerFloat("media.videoShownFps",
+                          [] { return renderVideoShownFps(); }, nullptr,
+                          "视频画面真实上屏帧率(1s窗, 暂停1.5s归零) — 信息栏视频模式显示值");
+        }
         // (#2354) 设备级死亡判读 — lastGetDataHr: 1=S_FALSE纯超时, DX错误码=
         // 设备移除类瞬败; deviceRemovedReason: 0=无设备, 0(S_OK)=活,
         // 0x887A0005=DEVICE_REMOVED, 0x8007000E=OOM移除
