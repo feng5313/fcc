@@ -608,15 +608,23 @@ static bool emitUnitsAllReady(const ID3D11ComputeShader* const* units) {
 
 
 
-// (#11678→#2595保留) 激活集变体回退 — 服务#10646渲染域过滤展开三文件
-// (fs_particle/fs_particle_mesh/vs_particle_mesh; (#2597 A3) cs_emit域退役
-// 宿主恒全量→退出名单); 物理9单元零宏零
-// permutation(§3目标4), csPhysSpeciesMacros已退役(#2349机制废止·运行时dispatch
-// 决策替代)。回退逻辑原样: ①过滤版已缓存→用; ②全量版已缓存(gen恒编)→回退,
+// (#11678→#2595保留) 激活集变体回退 — 服务#10646渲染域过滤展开的bb族
+// (fs_particle/vs_particle; (#2597 A3) cs_emit域退役宿主恒全量→退出名单;
+// (#2597 B4) mesh族退役: uber(vs/fs_particle_mesh)恒全量单一版本+宿主
+// (vs_mesh_*/fs_mesh_*)恒全量 → 无过滤变体可回退, 退出名单)。
+// 回退逻辑原样: ①过滤版已缓存→用; ②全量版已缓存(gen恒编)→回退,
 // 首跑任意组合零现场编译; ③都miss→过滤版。任意线程。
 static void pickActiveVariant(const char* rel, const char* entry, const char* target,
                               UINT flags, bool baseFlavor, std::string& src,
                               std::vector<Dx11ShMacro>& macros) {
+    // (#2597 B4) mesh族恒全量单一版本: 无变体回退语义(前缀恰22字符,
+    // n=23会比'\0'vs'f'永不等→豁免失效, 同compileFlagsFor教训)
+    if (strncmp(rel, "hlsl/particle/vs_mesh_", 22) == 0 ||
+        strncmp(rel, "hlsl/particle/fs_mesh_", 22) == 0)
+        return;
+    if (strcmp(rel, "hlsl/particle/vs_particle_mesh.hlsl") == 0 ||
+        strcmp(rel, "hlsl/particle/fs_particle_mesh.hlsl") == 0)
+        return;
     if (shaderMgr::activeTypeFilesEmpty()) return;   // 空集: 过滤版==全量版
     if (dx11ShaderCachePeek(src.c_str(), entry, target, flags,
                             macros.empty() ? nullptr : &macros[0], macros.size()))
@@ -5173,11 +5181,9 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
     case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块)
              out.insert("fs_insect.hlsl");
              out.insert("vs_bird_a.hlsl"); out.insert("vs_bird_b.hlsl"); break;
-    case 6:  // Fish 鱼群(雪花体积段在鱼body域; VS形变段a+尺寸段b+近域段c;
-             // 出生预检/鱼yaw初始化随cs_emit_fish宿主恒全量#2597)
-             out.insert("fs_snowvol.hlsl"); out.insert("fs_fish.hlsl");
-             out.insert("vs_fish_a.hlsl"); out.insert("vs_fish_b.hlsl");
-             out.insert("vs_fish_c.hlsl"); break;
+    case 6:  break;   // Fish (#2597 B4: 鱼族渲染全宿主化(fs_mesh_fish恒全量,
+                      // uber剔除鱼族死片段)→激活集注册退役; emit随cs_emit_fish
+                      // 宿主恒全量#2597; 动态bh6鱼缸同走鱼批宿主)
     case 7:  // Rain 雨(雨丝+落地水花+水波; rain内部分段调ripple/splash →
              // fn 连带激活; call 片段无连带)
              out.insert("fs_rain.hlsl"); out.insert("fs_splash.hlsl");

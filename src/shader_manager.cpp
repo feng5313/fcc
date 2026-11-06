@@ -720,27 +720,59 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             // (#2597 B2) mesh渲染宿主(vs_mesh_*/fs_mesh_*)同豁免: 宿主经uber
             // (vs/fs_particle_mesh)间接include type/片段(curRel=uber非宿主),
             // 按展开栈识别宿主链 — 宿主per-type特化恒全量(激活=运行时draw
-            // 选shader, 非编译期过滤); uber自身(mega残/体积域)不定义宏
-            // 继续走激活集过滤零变化。
-            if (activeTypes &&
+            // 选shader, 非编译期过滤)。
+            // (#2597 B4) uber链退役激活集过滤 + 鱼族死片段物理剔除:
+            //   ①uber(vs/fs_particle_mesh自身编译, 无宿主栈)恒全量展开
+            //     (mega残=动态类型+beh17/18, 激活集=运行时draw决策;
+            //     场景无关单一版本=激活集变化不再重编209KB注入版uber);
+            //   ②鱼族5片段(vs_fish_a/b/c+fs_fish+fs_snowvol)空行占位剔除
+            //     — bh6全部(内置t6+动态鱼缸)走鱼批宿主fs_mesh_fish(fishIdx
+            //     全收), uber所有pass(mega残/opq/caster/超采样)排除bh6=
+            //     鱼族在uber为死代码(实测mainBody零外部符号依赖);
+            //     鱼片段(lua注入fs_fish_skin等)变化只重编宿主(~98KB)
+            //     不再触发uber重编。动态bh5/12/16仍走mega残, 鸟/虫/烟/
+            //     纸/雪片段uber必留不可剔。
+            const bool isTypeInc =
                 incFs.find(std::string(kParticleDirPrefix) + "type/") !=
-                    std::string::npos) {
+                std::string::npos;
+            if (isTypeInc) {
                 const bool emitHost =
                     curRel.rfind(std::string(kParticleDirPrefix) + "cs_emit_", 0) == 0;
-                bool meshHost = false;
+                bool meshHost = false, uberLive = false;
                 if (!emitHost) {
                     for (auto& s : stack) {
                         if (s.find("vs_mesh_") != std::string::npos ||
                             s.find("fs_mesh_") != std::string::npos) {
                             meshHost = true;
-                            break;
+                            break;   // 宿主链优先(宿主经uber展开, 恒全量)
                         }
+                        if (s.find("vs_particle_mesh") != std::string::npos ||
+                            s.find("fs_particle_mesh") != std::string::npos)
+                            uberLive = true;
                     }
                 }
+                if (!emitHost && !meshHost &&
+                    (curRel.find("vs_particle_mesh") != std::string::npos ||
+                     curRel.find("fs_particle_mesh") != std::string::npos))
+                    uberLive = true;   // curRel自身=uber(顶层编译)
                 std::string base = inc;
                 size_t sl = base.find_last_of('/');
                 if (sl != std::string::npos) base = base.substr(sl + 1);
-                if (!emitHost && !meshHost && !activeTypes->count(base)) {
+                // (#2597 B4②) 鱼族死片段剔除: uber链恒剔(与激活集无关,
+                // gen空集场景同生效); 宿主链(vs_mesh_fish)恒全量不受影响
+                bool drop = false;
+                if (uberLive && !meshHost) {
+                    static const char* const kUberDeadFish[] = {
+                        "vs_fish_a.hlsl", "vs_fish_b.hlsl", "vs_fish_c.hlsl",
+                        "fs_fish.hlsl", "fs_snowvol.hlsl"};
+                    for (auto* d : kUberDeadFish)
+                        if (base == d) { drop = true; break; }
+                }
+                // 激活集过滤(豁免链: A3 emit宿主/B2 mesh宿主/B4 uber链恒全量)
+                if (!drop && activeTypes && !emitHost && !meshHost && !uberLive &&
+                    !activeTypes->count(base))
+                    drop = true;
+                if (drop) {
                     out += '\n';
                     pos = next;
                     lineNo++;
