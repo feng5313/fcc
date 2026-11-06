@@ -179,3 +179,45 @@ Phase D(可选): ps_sky 拆 include(0.5 天, 产品确认后)
 | #2349 物种宏 | 退役 | — | — |
 | #2527 FlakeIdx 模式 | — | 扩展为 per-mesh-type 通用模式 | 复用基建 |
 | #2162 SKIP 裁定 | 复测 | 复测(fs_mesh/fs_particle) | 局部化或解除 |
+
+## 9. 实测结果回填 (#2597, 2026-11-06, shader-arch 分支)
+
+### 9.1 Phase A — cs_emit 拆分 (commit 1e580abd8)
+
+fxc 实测七单元全 OPT 绿(gen 0.91 / spark 0.39 / bird 0.71 / fish 5.84(含 fishspawn 主体) / snow 0.45 / fire 0.43 / fw 0.81s)。
+**原 12.79s×2 份 → 单单元 <1s(fish 除外)**。金标准: 单鱼零竞争 3000 帧全池换血跨链 diff=0 铁证 ×2 + 11 物种帧 100 跨链≈同链自比量级 + gate 双链全 rc=0。FCC_EMIT_SPLIT=0 双路径回滚通道。
+
+### 9.2 Phase B1 — cs_compact per-mesh-type 索引 (commit 1ed7ca3b5)
+
+bird[0,N)/insect[N,2N)/paper[2N,3N)/smoke[3N,4N) 四域并置单 buffer(typeIdx, uint[4N] 段视图 — ⚠D3D11 CS 5_0 UAV 上限 8, 四独立 UAV 的 CreateComputeShader E_INVALIDARG 实测后重构)。aliveCounter 空位[5..8]计数(counters 不动)。验收: single 3000 帧 diff=0×1048575 + scene 100 帧 219 槽=nA==nB(warp 固有) + 渲染计数守恒 183 + 4K 截图目视。
+
+### 9.3 Phase B2 — mesh 渲染宿主单源特化 (commit 6bbd7635d)
+
+12 宿主(vs/fs_mesh_{fish,bird,insect,snow,paper,smoke}, 3 行式 define+include uber):
+- **VS 宿主 6 单元 OPT 全绿**(0.82-1.99s, 产物 35-56KB=折叠生效; uber 4.38s 对照, 2-5×提速)
+- **PS 宿主 6 单元保 SKIP**(SKIP 全绿 0.16-1.65s/19-98KB; OPT 6/6 崩 #2162 internal error — **模式级而非巨函数级**, fs_particle_mesh 特定代码模式, 拆分不消解)
+- ⚠实现坑: compileFlagsFor/rsSkipCoreOnly 前缀 "hlsl/particle/fs_mesh_" 恰 **22 字符**, strncmp n=23 时第 23 字节比 '\0' vs 'f' 永不等 → SKIP 静默失效 → PS 宿主全走 OPT 崩(gen exit 3 阻断构建)。失败文本仅在 error blob **末行**, 前几行全是 warning 易误导。
+- include 机制坑: expandIncludes 递归传裸 inc 名 → 宿主 include uber 必须**全路径**("hlsl/particle/vs_particle_mesh.hlsl")
+- 金标准: FCC_MESH_HOST=0/1 双链(同二进制热态) single 3000 帧**粒子池 diff=0×1048575 铁证** + scene 100 帧 194 槽 nA==nB + 4K 截图双 host 目视/统计一致(meanAbsDiff 0.5%) + gate 双链 PASS + 5 连跑 rc=0。VS_HOST_FISH 例外保动态鱼缸(bh6)运行时 ti。
+- hostKickBg_+#2228 后台自愈链实证(mesh host build FAILED→回退 uber 渲染不断流→lazy build OK)。
+
+### 9.4 Phase B4 — #10646 mesh 域退役 + uber 鱼族死片段剔除 (commit 95c89df0f)
+
+- uber 链(栈/curRel 含 vs/fs_particle_mesh 且无宿主栈)退出激活集过滤(场景无关单一版本, 激活集切换不再重编 uber)
+- 鱼族 5 片段(vs_fish_a/b/c + fs_fish + fs_snowvol)空行占位物理剔除 — bh6 全走鱼批宿主(fishIdx 全收), uber 所有 pass 排除 bh6; ⚠**只有鱼族可剔**(动态 bh5/12/16 走 mega 残, 鸟/虫/烟/纸/雪片段 uber 必留); fs_snowvol=else if(type==6u) 雪花体积走鱼 body 域(鱼批)
+- pickActiveVariant 退役 mesh 族(uber+宿主恒全量无变体); typeFilesFor case6 注册退役
+- **热重载收益实证**: 改 type/fs_fish.hlsl → 仅 fs_mesh_fish 重编(基础 202KB + 注入 218KB, SKIP 0.3-0.8s×2) **uber 零重编**(B4 前: uber 209KB×16s 级)
+- gen 重编一次性(uber 源变 MISS 3.4/6.2s)+宿主 HIT=剔除生效铁证
+
+### 9.5 编译总账(热重载链)
+
+| 变更点 | B4 前(旧) | B4 后(新) |
+|--------|-----------|-----------|
+| 改 type/fs_fish.hlsl | fs_particle_mesh 基础+注入+fs_mesh_fish ≈ 209KB×2×10s+ | **仅 fs_mesh_fish** 202/218KB SKIP 0.3-0.8s×2 |
+| 改 type/cs_emit fish 段 | cs_emit 94KB 12.79s×2 份 | 仅 cs_emit_fish 5.84s |
+| 激活集切换(场景换图) | uber/mesh 全量重编组合爆炸 | **零重编**(uber 恒全量单一版本+宿主恒全量) |
+| 新增动态类型注册 | 视行为域可能重编 uber | 零重编(uber 恒全量) |
+
+### 9.6 O1 复测结论(§4 根治路径验证)
+
+"巨函数是根因"假设**部分成立**: cs_emit(12.79s OPT→七单元全绿)与 cs_phys(8/9 放开)证实拆分解除; 但 fs_particle_mesh 的 #2162 internal error 是**模式级**(PS 宿主 6 单元拆到 19-98KB 仍全崩) — 该代码模式待 d3dcompiler 更新或代码模式重构, SKIP 局部化保留(与 uber 同 flag 零回退)。裁定已登记 bindings.h §编译flag裁定表。

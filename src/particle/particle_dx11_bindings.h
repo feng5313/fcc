@@ -633,14 +633,24 @@ struct alignas(16) FxaaParams {
 };
 
 // ----------------------------------------------------------------------------
-// §编译flag裁定 (父事务#2159转达C(#2162)最终裁定 + A/C实测; 2026-10):
-//   ⚠ d3dcompiler_47 优化器(/O1=LEVEL1及以上)对以下3个shader触发内部bug:
+// §编译flag裁定 (父事务#2159转达C(#2162)最终裁定 + A/C实测; 2026-10;
+// #2597拆分后逐单元复测更新 2026-11):
+//   ⚠ d3dcompiler_47 优化器(/O1=LEVEL1及以上)对以下shader触发内部bug:
 //     - cs_physics (8.6k行巨函数): 优化器非确定性栈溢出(A/C实测)
 //     - fs_particle / fs_particle_mesh: "internal error: argument pulled
 //       into unrelated predicate"(C 20+二分实验+4处数学等价重构无法根治)
-//   → 此3者必须 D3DCOMPILE_SKIP_OPTIMIZATION(0x4) 编译(dx11CompileShaderEx)。
+//     - fs_mesh_* 6个PS宿主(#2597 B2): 同fs_particle_mesh模式级internal
+//       error(b2_fxc矩阵: SKIP全绿/OPT 6/6崩 — 巨函数拆分不消解,
+//       fs_particle_mesh特定代码模式触发); VS宿主6单元OPT全绿
+//     - cs_phys_fish(#2595): 64MB栈下优化器深递归仍崩(rc=0x80000001),
+//       SKIP路径25s/1188KB稳定
+//   → 上述必须 D3DCOMPILE_SKIP_OPTIMIZATION(0x4) 编译(dx11CompileShaderEx)。
 //   其余(vs_particle/vs_particle_mesh/全部其余CS/雨/水波/FXAA/E内嵌)默认
 //   级别(全优化)全部通过。渲染PS非优化的掉帧风险由PS吞吐富余覆盖(实测裁定)。
+//   #2597拆分成果: cs_emit 7单元OPT全绿(gen0.91/fw0.81/bird0.71/spark0.39/
+//   snow0.45/fire0.43s/fish5.84s, 原12.79s×2份); cs_phys 8/9单元OPT放开
+//   (产物-28%~-55%); VS渲染宿主6单元OPT全绿(0.82-1.99s, 35-56KB折叠生效,
+//   uber 4.38s对照)。
 //   实现: particle_system_dx11_render.cpp 定义 compileFlagsFor(relPath);
 //   particle_system_dx11.cpp 的 CS编译路径与本表同步消费。
 // ----------------------------------------------------------------------------
