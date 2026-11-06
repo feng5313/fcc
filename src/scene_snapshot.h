@@ -27,6 +27,12 @@
 //     clamp 到 RT; box==nullptr ≡ 全屏
 //   - 源: g_dx11.sceneTex 优先, 回退 swapchain backbuffer (与各模块原
 //     captureScene 的选择逻辑一致)
+//
+// 漏标探测 (#2569): 手写协议的漏标 = 消费者静默读到旧内容(残影/滞后一帧,
+// 静态截图验收测不出)。所有"写主 RT"的公共绘制入口调用 dbgNoteMainRtWrite
+// 计数, dirty/dirtyAll 计声明; 消费(srv/srvRegion)时 writes>declares 即
+// dbgPrint 警告 — 把静默错变成可见信号。帧末安全区写点(holdBlit/flipH/
+// WARP UI直绘主RT)只 note 不 dirty: 其后无消费者, 下帧 dirtyAll 兜底。
 // ============================================================================
 namespace scenesnap {
 
@@ -35,6 +41,12 @@ namespace scenesnap {
 // box=nullptr ≡ dirtyAll()。
 void dirty(const int* box /* {x0,y0,x1,y1} 或 nullptr */);
 void dirtyAll();
+
+// (#2569) 漏标探测: "写主 RT 的绘制"发生后调用(渲染线程, 零成本计数)。
+// tag = 写点标识(诊断日志定位用)。覆盖边界: 公共绘制入口与帧末出口
+// (texrect/cursor/holdBlit/flipH/UI主RT); 特效模块内部 drawQuad 到主 RT
+// 由各自紧随的 dirty() 保障, 不需 note。
+void dbgNoteMainRtWrite(const char* tag);
 
 // 取主 RT 当前内容的共享快照 SRV; STALE 时全屏 CopyResource → SYNCED。
 // 返回 nullptr: device/主 RT 不可用 (极早期), 调用方自行回退。
