@@ -1002,6 +1002,31 @@ uint64_t dx11AdapterDedicatedVram() {
     return cached;
 }
 
+// (#2606#12285) UMA判定 — Intel核显(VendorId 0x8086)或 dedicated≤1GB 的
+// 共享内存设备: "dedicated VRAM"是共享内存划扣的小假值, 纹理实际驻留系统
+// 内存 → VRAM/纹理缓存预算应走启动空闲内存×2/3原则, 不得被假dedicated限死。
+// 离散GPU(NVIDIA/AMD, dedicated≥2GB)返回false → 用 dedicated×0.9 真实VRAM。
+bool dx11AdapterIsUMA() {
+    static int cached = -1;
+    if (cached >= 0) return cached != 0;
+    if (!g_dx11.dxgiDevice) { cached = 0; return false; }
+    IDXGIAdapter* adapter = nullptr;
+    if (FAILED(g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter),
+                                            (void**)&adapter)) || !adapter) {
+        cached = 0;
+        return false;
+    }
+    DXGI_ADAPTER_DESC desc = {};
+    bool uma = false;
+    if (SUCCEEDED(adapter->GetDesc(&desc))) {
+        uma = desc.VendorId == 0x8086 ||
+              desc.DedicatedVideoMemory <= (1ull << 30);
+    }
+    adapter->Release();
+    cached = uma ? 1 : 0;
+    return uma;
+}
+
 // ============================================================================
 // (#2354/#2361) gpuDbg — GPU 段计时基建
 // D3D11 timestamp query 全异步: Begin/End 各入队一个 TIMESTAMP (End 即

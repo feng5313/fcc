@@ -111,6 +111,11 @@ bool dx11HasNvidiaAdapter();
 /// ~270ms, epyc 实测铁证)。无设备/查询失败返回 0(=调用方不启用该预算)。
 uint64_t dx11AdapterDedicatedVram();
 
+/// (#2606#12285) UMA判定 — Intel核显(0x8086)或 dedicated≤1GB 共享内存设备
+/// 返回 true: 纹理驻留系统内存, VRAM预算走启动空闲×2/3原则而非假dedicated。
+/// 离散GPU返回 false → 用 dedicated×0.9 真实VRAM。µs级, 进程内缓存。
+bool dx11AdapterIsUMA();
+
 /// (#2354) 进程内是否存在 Intel 硬件适配器(ven=0x8086, DXGI 枚举设备无关,
 /// 窗口创建前可用; 仿 dx11HasNvidiaAdapter 模式, 含混合GPU场景)。
 bool dx11HasIntelAdapter();

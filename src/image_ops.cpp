@@ -493,12 +493,7 @@ void processPendingDelete() {
 // 邻居永不预读, 慢上传机器(xin UHD620实测)预读饿死→切图全miss。
 static void enqueueNeighborPreloads() {
     auto& v = g_viewer;
-    // 预览条场景切图极快：邻居数必须小，否则全分辨率 RGBA 瞬间堆满内存
-    size_t memBudget = getMemoryBudget();
-    int dynPreload = (int)(memBudget / (80 * 1024 * 1024));
-    if (dynPreload < 2) dynPreload = 2;
-    if (dynPreload > 8) dynPreload = 8;
-    auto preload = v.images.preloadOrder(dynPreload);
+    auto preload = v.images.preloadOrder(dynPreloadCount());
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 }
 

@@ -46,6 +46,8 @@ extern std::string g_prevSource;
 
 // ---- 内存管理 ----
 size_t getMemoryBudget();
+/// (#2606#12285) 邻居预读数量: 启动内存预算/80MB, 钳[2,32]
+int dynPreloadCount();
 size_t getProcessMemory();
 size_t estimatePixelCacheSize();
 

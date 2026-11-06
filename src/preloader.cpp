@@ -98,7 +98,9 @@ static void preloaderWorker() {
 void startPreloader() {
     if (!g_preloaderThreads.empty()) return;
     g_preloaderStop.store(false);
-    int nThreads = std::max(2, std::min(8, (int)std::thread::hardware_concurrency() / 2));
+    // (#2606#12285) 充分利用硬件: 下限2→4(小核机器也够并行), 上限8→16
+    // (EPYC等大核机器不再被砍半限死; 解码是后台CPU负载, 渲染线程有独占核)
+    int nThreads = std::max(4, std::min(16, (int)std::thread::hardware_concurrency() / 2));
     for (int i = 0; i < nThreads; i++)
         g_preloaderThreads.emplace_back(preloaderWorker);
     dbgPrint("[预加载] 启动 %d 个线程\n", nThreads);
@@ -148,9 +150,11 @@ void enqueuePreload(const std::string& path) {
             dbgPrint("[预加载] 跳过(已在像素缓存): %s\n", path.c_str());
             return;
         }
-        if (g_pixelCache.size() >= 48 || s_cachedBytes >= getMemoryBudget()) {
-            dbgPrint("[预加载] 拒绝入队(预算满): %s entries=%zu bytes=%.1fMB budget=%.1fMB\n",
-                     path.c_str(), g_pixelCache.size(), (double)s_cachedBytes/(1024*1024),
+        // (#2606#12285) 废除48条人为上限 — 字节预算(启动空闲×2/3)是唯一约束,
+        // 大内存机器满负荷利用(快照≤100ms陈旧, 可容忍)。
+        if (s_cachedBytes >= getMemoryBudget()) {
+            dbgPrint("[预加载] 拒绝入队(预算满): %s bytes=%.1fMB budget=%.1fMB\n",
+                     path.c_str(), (double)s_cachedBytes/(1024*1024),
                      (double)getMemoryBudget()/(1024*1024));
             return;
         }

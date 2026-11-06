@@ -143,28 +143,37 @@ bool texUploadDiagWorkerStarted() { return s_uploadWorkerStarted; }
 // ============================================================================
 size_t getMemoryBudget() {
 #ifdef _WIN32
-    // 2秒节流缓存 — 预算是慢变量(系统空闲内存/2), 避免 enqueuePreload
-    // 滚动连发时反复 GlobalMemoryStatusEx 系统调用开销。
-    // 无锁快路径: 原子读缓存; 过期时单线程刷新(CAS 失败者直接复用旧值)。
-    static std::atomic<int64_t> s_lastMs{0};
-    static std::atomic<size_t> s_cached{0};
-    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    int64_t last = s_lastMs.load(std::memory_order_relaxed);
-    if (nowMs - last >= 2000) {
-        if (s_lastMs.compare_exchange_strong(last, nowMs, std::memory_order_relaxed)) {
-            MEMORYSTATUSEX memInfo;
-            memInfo.dwLength = sizeof(memInfo);
-            GlobalMemoryStatusEx(&memInfo);
-            // 完全以系统实际可用物理内存为准（取一半，保留给系统/其它进程）。
-            // 不再硬封顶：大内存机器可充分利用全部空闲内存。
-            s_cached.store((size_t)memInfo.ullAvailPhys / 2, std::memory_order_relaxed);
-        }
-    }
-    return s_cached.load(std::memory_order_relaxed);
+    // (#2606#12285) 风主钦定原则: 内存预算 = fcc启动时系统剩余空闲物理内存 × 2/3。
+    // 启动时一次性快照(lazy static — 首次调用发生在启动早期, 缓存尚未填充):
+    // 1) live avail 会随自身缓存填充而缩水 → 预算自噬 → 驱逐级联(自我限制悖论);
+    // 2) 运行中其它进程内存波动导致预算抖动。
+    // 旧版 avail/2 + 2秒节流全部废除 — 充分利用硬件, 大内存机器吃满。
+    static const size_t s_budget = [] {
+        MEMORYSTATUSEX memInfo;
+        memInfo.dwLength = sizeof(memInfo);
+        GlobalMemoryStatusEx(&memInfo);
+        size_t b = (size_t)(memInfo.ullAvailPhys / 3 * 2);   // ×2/3
+        const size_t floorBytes = (size_t)256 * 1024 * 1024; // 极小内存机兜底
+        b = b > floorBytes ? b : floorBytes;
+        dbgPrint("[内存预算] 启动快照: avail=%lluMB → 预算=%lluMB (×2/3)\n",
+                 (unsigned long long)(memInfo.ullAvailPhys >> 20),
+                 (unsigned long long)(b >> 20));
+        return b;
+    }();
+    return s_budget;
 #else
-    return (size_t)4 * 1024 * 1024 * 1024; // 4GB 回退值
+    return (size_t)8 * 1024 * 1024 * 1024; // 非Windows回退值
 #endif
+}
+
+// (#2606#12285) 邻居预读数量 — 随启动内存预算伸缩, 上限32(解码队列churn与
+// 半径收益的平衡点; 字节约束由 getMemoryBudget 废除条数上限后统一兜底)。
+int dynPreloadCount() {
+    size_t memBudget = getMemoryBudget();
+    int n = (int)(memBudget / (80 * 1024 * 1024));
+    if (n < 2) n = 2;
+    if (n > 32) n = 32;
+    return n;
 }
 
 size_t getProcessMemory() {
@@ -284,9 +293,18 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
     size_t vramBudget = 0;
 #ifdef FCC_USE_DX11
     {
-        static size_t cachedDed = 0;
-        if (!cachedDed) cachedDed = (size_t)dx11AdapterDedicatedVram();
-        if (cachedDed) vramBudget = (size_t)(cachedDed * 0.9);
+        // (#2606#12285) 风主原则"充分利用硬件": 离散GPU用真实VRAM(dedicated×0.9,
+        // 大显存机器远超缓存用量=行为不变); UMA(Intel核显/假dedicated)纹理实际
+        // 驻留系统内存 → 按启动空闲×2/3原则(=budget), 不再被128MB假VRAM限死
+        // (旧budget=115MB→GPU缓存仅~2张全尺寸图→回访全重上传)。
+        static size_t s_vramBudget = 0;
+        if (!s_vramBudget) {
+            size_t ded = (size_t)dx11AdapterDedicatedVram();
+            s_vramBudget = (ded && !dx11AdapterIsUMA())
+                               ? (size_t)(ded * 0.9)
+                               : budget;
+        }
+        vramBudget = s_vramBudget;
     }
 #else
     {
@@ -297,8 +315,11 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
                             std::chrono::steady_clock::now() - tP0).count();
         if (msPerf > 50.0)   // 慢调用哨兵(本路径应µs级: GL上perf多为缓存值)
             dbgPrint("[纹理驱逐] perf快照现场采样%.0fms (PDH/线程快照)\n", msPerf);
-        if (snap.vramDedicated > 0)
+        // (#2606#12285) 同DX11口径: 假dedicated(UMA)→启动内存2/3原则
+        if (snap.vramDedicated > 0 && snap.vramDedicated > (1ull << 30))
             vramBudget = (size_t)(snap.vramDedicated * 0.9);
+        else
+            vramBudget = budget;
     }
 #endif
     for (int safety = 0; safety < 1000; safety++) {
@@ -310,7 +331,8 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
                 vramBytes += (size_t)t.w * t.h * 4;
             overVram = vramBytes > vramBudget;
         }
-        if (procMem <= budget && g_textureCache.size() <= 500 && !overVram) break;
+        // (#2606#12285) 废除条数上限500 — 字节预算(vramBudget/procMem)是唯一约束
+        if (procMem <= budget && !overVram) break;
 
         // 找到最旧的条目；VRAM 超预算时优先踢"最大块"（快速回到预算内，
         // 且驱逐次数=驱动 Release 调用次数最少=风暴最小，#2351）
@@ -351,16 +373,11 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
 
 void evictPixelCache(const std::string& protectCurrent, const std::string& protectPrev) {
     // 未上传/已上传均可踢：GPU 纹理已独立持有像素。
-    // 预算基于实际系统空闲内存（不再硬编码 512MB）。
-    // 大内存机器可充分利用全部空闲内存。
+    // (#2606#12285) 风主原则: 字节预算(启动空闲×2/3)是唯一约束 — 废除48条
+    // 人为上限(大内存机器48条×44.7MB=2.1GB 远低于预算, 纯属自我限制)。
+    // 驱逐严格踢到 bytes<budget, 与 enqueuePreload 的 >=budget 拒绝保持
+    // 一致(无等值边界死锁)。
     const size_t maxBytes = getMemoryBudget();
-    const size_t maxEntries = 48;
-    // (#2606) 低水位驱逐: 踢到 lo=maxEntries-4 而非 maxEntries 才停 —
-    // enqueuePreload 在 size>=48 时拒绝入队, 旧条件(size>48 才踢)使缓存
-    // 恰好停在 48 条后永远不收缩 → 预读永久死亡(切换全miss)。
-    // 字节侧用严格 <: bytes==budget 时也再踢一块, 消除与 enqueue 侧
-    // >=budget 拒绝的边界死锁(快照误差≤100ms可容忍)。
-    const size_t loEntries = maxEntries > 4 ? maxEntries - 4 : maxEntries;
 
     std::lock_guard<std::mutex> plk(g_pixelMutex);
     for (int safety = 0; safety < 1000; safety++) {
@@ -368,7 +385,7 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
         for (auto& [k, pd] : g_pixelCache) {
             if (pd.pixels) bytes += pd.pixels->size();
         }
-        if (bytes < maxBytes && g_pixelCache.size() <= loEntries)
+        if (bytes < maxBytes)
             break;
 
         std::string victim;
