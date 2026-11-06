@@ -54,6 +54,8 @@ private:
     float lastMoonI_ = -1.0f;
     bool bakedOnce_ = false;
     long long lastBakeFrame_ = -1;
+    // 上次烘焙尝试的墙钟ms (0=未尝试); 脏更新限频节流 #2570
+    unsigned long long lastBakeMs_ = 0;
 };
 
 Settings& settings();   // FCC_MODEL_* 环境变量初始化(进程一次)

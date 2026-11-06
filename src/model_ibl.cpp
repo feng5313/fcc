@@ -26,6 +26,10 @@ namespace {
 
 constexpr float kDegPerRad = 57.2957795f;
 
+// 脏更新重烘焙限频间隔ms (#2570): autoCycle昼夜/拖时间滑条时太阳逐帧
+// 移动触发脏判定, 限频防逐帧重烘焙; 环境光本身缓变, 500ms无视觉差异
+constexpr unsigned long long kMinBakeIntervalMs = 500;
+
 inline float clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 inline float clamp11(float x) {
     return x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x);
@@ -271,6 +275,14 @@ bool Env::maybeBake(ID3D11Device* dev, ID3D11DeviceContext* /*ctx*/,
                  fabsf(lastMoonI_ - moonI) > 0.01f;
     if (!dirty && srv_) return true;
     if (frameId == lastBakeFrame_ && srv_) return true;
+
+    // #2570 重烘焙节流: 脏但窗口未到→沿用旧cubemap返回true, 下帧仍脏,
+    // 窗口到期以最新参数烘焙→最终一致; 失败重试同样受节流防日志风暴;
+    // 首次(未尝试过)立即烘焙。lastBakeMs_在尝试前记录(含失败)。
+    unsigned long long nowMs = GetTickCount64();
+    if (lastBakeMs_ != 0 && nowMs - lastBakeMs_ < kMinBakeIntervalMs)
+        return srv_ != nullptr;
+    lastBakeMs_ = nowMs;
 
     Vec3 sun = v3(sunDir[0], sunDir[1], sunDir[2]);
     Vec3 moon = v3(moonCol[0], moonCol[1], moonCol[2]);
