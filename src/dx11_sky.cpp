@@ -1356,7 +1356,7 @@ void frame() {
     if (s_morphLastT >= 0.0) {
         double dtp = st.timeSec - s_morphLastT;
         if (dtp > 0.0 && dtp < 1.0)
-            s_morphPhase += dtp * 0.025 * (double)p.cloudEvolve;   // #2589 风主令: 速率再减半
+            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve;   // #2589 风主令#12268: 速率×6 (0.025→0.15, e=1时约6.7s一轮)
     }
     s_morphLastT = st.timeSec;
     // #2589 wrap [0,1): cos/sin循环周期1; 防大相位float精度崩(长跑cos失真)
