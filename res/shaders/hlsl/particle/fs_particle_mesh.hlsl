@@ -1377,6 +1377,11 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
         col += col * sheenM * 0.45;
         col += float3(1.0, 0.99, 0.95) * glintM * 0.35;
     }
+    // Lua注入体扩展公共接点(#2598恢复): papers原生化(#2549)时误删标记行,
+    // 第三方扩展(如block-ai方块对抗PBR材质)注入fs_paper_color静默失效。
+    // 语义契约不变: col最终赋值之后/透明discard之前, 注入体可覆写col/a
+    // (粒子alpha全权, tc.a仅质感)。papers已原生内联不再注册本hook=零冲突。
+    // @LUA_INJECT:fs_paper_color
     // 透明discard在彩色处理之后: 可覆写a(粒子alpha全权, tc.a仅质感)
    if(uPaperDepthPass==2){
        // 贴图像素 alpha=0 仍带 RGB（毛片蒙版）。丢掉它们会在壳体上挖洞，内腔露出。
