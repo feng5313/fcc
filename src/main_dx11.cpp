@@ -8312,10 +8312,17 @@ int main(int argc, char** argv) {
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
             // 无图帧/回读弃帧都不上屏), 据此打点会过早拆卸 warpboot 先行图
-            // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。DComp 路径
-            // present 即真实呈现, 保持原判定。
+            // 资源("拖住WARP图不松开, DX图不显示"消失放大器)。
+            // (#2604) DComp 机同修: 打点须 s_gateContentValid(本帧画了有效
+            // 画面) — textureId 只证明图已加载, 4K 大图布料 mesh 未建窗口
+            // (纹理就绪→contentReady)远长于倒数 N 帧, 期间 display-gate 无
+            // hold 透明帧照常 Present 进 NV 交换链; 旧判定在首个透明帧即打
+            // 点, 倒数结束切 root 时前台仍是透明帧 = DWM 合成透明物理覆盖
+            // 先行图 → 露桌面 N 帧(闪烁)。含图/hold/语义帧才打点, 确保切
+            // root 时含图帧已稳定占前台。
             static bool s_firstContentMarked = false;
             if (doRender && !s_firstContentMarked && g_viewer.textureId &&
+                s_gateContentValid &&
                 (!dx11UplwActive() || dx11UplwContentShown())) {
                 s_firstContentMarked = true;
                 bootMark("首帧呈现含图片(视觉出图)");
