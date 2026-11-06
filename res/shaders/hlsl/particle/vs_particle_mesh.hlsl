@@ -311,6 +311,19 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     }
     int base=pi*32; // 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
     float typeF=pdF(base+16);
+#ifdef VS_FORCE_TYPE
+    // #2597 B2: per-type宿主特化钩子(vs_mesh_fish.hlsl等6宿主) — 专批
+    // 索引列表由cs_compact保证同类型(原始type精确分流), typeF编译期
+    // 常量化 → 全部type==X分支前端常量折叠(宿主单元~20-60KB)。
+    // mega-draw/caster/-3各pass画meshIdx残(不含已分流类型)继续uber
+    // (不定义宏, 零行为变化); uCurrentType裁剪链保留作运行时防御。
+    // ⚠VS_HOST_FISH例外: 鱼批fishIdx=tDom6全收(内置t6+动态鱼缸bh6),
+    // 动态鱼mesh寻址ti须保留原始typeF(meshInfo自有命名空间) — 仅折叠
+    // 行为分支(type), typeF/ti保持运行时(vs_mesh_fish定义)。
+    #ifndef VS_HOST_FISH
+    typeF = (float)VS_FORCE_TYPE;
+    #endif
+#endif
     float life=pdF(base+7);
     float initLife=pdF(base+10);
     vLocalPos=float3(0,0,0); vSplash=0.0;
@@ -340,9 +353,14 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
      // compact顺序每帧翻转→交替覆盖闪烁(z-fighting) → 纸片专属真深度pass(硬遮挡)
      o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vLight=0;o.vCamPitch=0;o.vRim=0;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vVel=float3(0,0,0);o.vSeed=0.0;o.vAge=0.0;o.vImpact=float2(0,0);o.vImpactStr=0.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;
     }
-     // 动态类型: ti 保持**原始类型**(meshInfo[ti] 每类型自有mesh命名空间;
-     // 行为域 type 经 uBehaviorAlias 重映射, mesh寻址不受重映射影响)
-     int ti=clamp(uCurrentType>=0?uCurrentType:(int)typeF,0,63);
+      // 动态类型: ti 保持**原始类型**(meshInfo[ti] 每类型自有mesh命名空间;
+      // 行为域 type 经 uBehaviorAlias 重映射, mesh寻址不受重映射影响)
+      int ti=clamp(uCurrentType>=0?uCurrentType:(int)typeF,0,63);
+#ifdef VS_FORCE_TYPE
+      #ifndef VS_HOST_FISH   // #2597 B2: 动态鱼ti保留原始typeF(见上方钩子注释)
+      ti = VS_FORCE_TYPE;   // 宿主变体表寻址编译期常量(专批uCurrentType==t恒等)
+      #endif
+#endif
      int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
      // 非均匀变体偏移表 —
      // 表布局[type*258+v](v=0..255)=本type展开顶点流内相对偏移, [256]=末项总数,
@@ -569,7 +587,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 光照)自动生效; vType=type ⇒ FS同样收到行为域(FS零改动);
         // uTypeVfx[type]与CPU端per-type数组按重映射后索引对齐。
         // mesh寻址ti用**原始typeF**(上文, meshInfo[ti]自有命名空间)不受此影响。
+#ifdef VS_FORCE_TYPE
+        // #2597 B2: 宿主特化 — 内置类型alias恒等(identity), 常量化后全部
+        // 行为分支编译期折叠(语义严格等价: compact按原始t分流内置id)
+        type = (uint)VS_FORCE_TYPE;
+#else
         type = uBehaviorAlias(min(type, 63u));
+#endif
         // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
         if(type==11u || type==12u){
             if(type==12u){

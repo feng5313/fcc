@@ -1396,6 +1396,12 @@ void PSMain(PsoIn i, bool front : SV_IsFrontFace,
     vUV=i.vUV; vColor=i.vColor; vTexIdx=i.vTexIdx; vLifeRatio=i.vLifeRatio;
     vGlow=i.vGlow; vLight=i.vLight; vRim=i.vRim; vBlink=i.vBlink;
     vNearFade=i.vNearFade; vType=i.vType; vAtlasColor=i.vAtlasColor;
+#ifdef PS_FORCE_TYPE
+    // #2597 B2: per-type宿主特化钩子(fs_mesh_fish.hlsl等) — 专批列表由
+    // cs_compact保证同类型, vType编译期常量化 → mainBody/volDensity全部
+    // type分支前端常量折叠; uber(mega残/体积域各pass)不定义宏零变化
+    vType = (uint)PS_FORCE_TYPE;
+#endif
     vLocalPos=i.vLocalPos; vNormalVS=i.vNormalVS; vNormalTrueVS=i.vNormalTrueVS;
     vTangentVS=i.vTangentVS; vBitangentVS=i.vBitangentVS; vSplash=i.vSplash;
     vVel=i.vVel; vSeed=i.vSeed; vFishFin=i.vFishFin; vMeshPos=i.vMeshPos;

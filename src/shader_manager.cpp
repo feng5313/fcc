@@ -717,15 +717,30 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             // 按类型特化恒全量编译自有片段(激活=运行时dispatch分组决策,
             // 非编译期过滤; 片段被裁=空片段宿主=行为错误) — 仅bb/mesh渲染族
             // (fs_/vs_particle*)仍走激活集过滤(P2/P3域)。
+            // (#2597 B2) mesh渲染宿主(vs_mesh_*/fs_mesh_*)同豁免: 宿主经uber
+            // (vs/fs_particle_mesh)间接include type/片段(curRel=uber非宿主),
+            // 按展开栈识别宿主链 — 宿主per-type特化恒全量(激活=运行时draw
+            // 选shader, 非编译期过滤); uber自身(mega残/体积域)不定义宏
+            // 继续走激活集过滤零变化。
             if (activeTypes &&
                 incFs.find(std::string(kParticleDirPrefix) + "type/") !=
                     std::string::npos) {
                 const bool emitHost =
                     curRel.rfind(std::string(kParticleDirPrefix) + "cs_emit_", 0) == 0;
+                bool meshHost = false;
+                if (!emitHost) {
+                    for (auto& s : stack) {
+                        if (s.find("vs_mesh_") != std::string::npos ||
+                            s.find("fs_mesh_") != std::string::npos) {
+                            meshHost = true;
+                            break;
+                        }
+                    }
+                }
                 std::string base = inc;
                 size_t sl = base.find_last_of('/');
                 if (sl != std::string::npos) base = base.substr(sl + 1);
-                if (!emitHost && !activeTypes->count(base)) {
+                if (!emitHost && !meshHost && !activeTypes->count(base)) {
                     out += '\n';
                     pos = next;
                     lineNo++;

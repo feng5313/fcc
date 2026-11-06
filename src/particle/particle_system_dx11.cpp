@@ -5009,6 +5009,24 @@ bool ParticleSystem::adoptStep(int budget) {
 // vs_fullscreen_rain被rain+ripple×3共用: 单Create产物AddRef共享多槽
 // (各槽独立SAFE_RELEASE, COM引用计数制安全)。
 void ParticleSystem::adoptFinishPhase2() {
+    // #2597 B2: mesh宿主rel→类型id(vs_mesh_fish.hlsl→6等; vs/fs同构名)
+    auto meshHostTypeFor = [](const char* rel) -> int {
+        struct HostMap { const char* base; int type; };
+        static const HostMap kMap[] = {
+            {"mesh_fish.hlsl", 6},   {"mesh_bird.hlsl", 5},
+            {"mesh_insect.hlsl", 16}, {"mesh_snow.hlsl", 8},
+            {"mesh_paper.hlsl", 3},  {"mesh_smoke.hlsl", 12},
+        };
+        const char* base = strrchr(rel, '/');
+        base = base ? base + 1 : rel;
+        // 前缀剥vs_/fs_后精确匹配(vs_mesh_X/fs_mesh_X共用mesh_X名)
+        for (auto& m : kMap) {
+            size_t bl = strlen(base);
+            if (strlen(m.base) + 3 == bl && memcmp(base + 3, m.base, strlen(m.base)) == 0)
+                return m.type;
+        }
+        return -1;
+    };
     int unbound = 0;
     for (size_t i = 0; i < adopt_.n.items.size(); i++) {
         const std::string& rel = adopt_.n.items[i].rel;
@@ -5048,6 +5066,8 @@ void ParticleSystem::adoptFinishPhase2() {
             };
             if (rel == "hlsl/particle/vs_particle.hlsl") sw(gpu_->renderVS);
             else if (rel == "hlsl/particle/vs_particle_mesh.hlsl") sw(gpu_->meshVS);
+            else if (meshHostTypeFor(rel.c_str()) >= 0)   // #2597 B2: 宿主槽表
+                sw(gpu_->meshVSByType[meshHostTypeFor(rel.c_str())]);
             else if (rel == "hlsl/particle/vs_light_resolve.hlsl") sw(gpu_->lightResolveVS);
             else if (rel == "hlsl/particle/vs_fullscreen_rain.hlsl") {
                 // rain+ripple×3共用源: 产物AddRef共享四槽
@@ -5070,6 +5090,8 @@ void ParticleSystem::adoptFinishPhase2() {
             };
             if (rel == "hlsl/particle/fs_particle.hlsl") sw(gpu_->renderPS);
             else if (rel == "hlsl/particle/fs_particle_mesh.hlsl") sw(gpu_->meshPS);
+            else if (meshHostTypeFor(rel.c_str()) >= 0)   // #2597 B2: 宿主槽表
+                sw(gpu_->meshPSByType[meshHostTypeFor(rel.c_str())]);
             else if (rel == "hlsl/particle/fs_fullscreen_rain.hlsl") sw(gpu_->rainPS);
             else if (rel == "hlsl/particle/fs_ripple_drop.hlsl") sw(gpu_->rippleDropPS);
             else if (rel == "hlsl/particle/fs_ripple_update.hlsl") sw(gpu_->rippleUpdatePS);
@@ -5092,6 +5114,7 @@ void ParticleSystem::adoptFinishPhase2() {
     adopt_.n.release();   // blob已全部Create消费, 统一释放+防调用方重复Release
     adopt_ = AdoptState{};
     renderProgFailCnt_ = 0;   // 渲染域编译成功复位懒编译熔断
+    hostKickBg_ = false;      // #2597 B2: 后台产物已换装, mesh宿主恢复正常懒编译
     lastReloadOk_.store(true);   // 编译状态回报(lua注入验证)
     setReloadError("");          // 成功清空编译错误
     if (!sigAdopt.empty()) {     // 采纳签名(此后冗余触发零成本跳过)
@@ -5318,12 +5341,31 @@ static const DxRsEnt kDxRsRel[] = {
     {"hlsl/particle/fs_light_resolve.hlsl",    "PSMain", "ps_5_0"},   // 流光点光resolve(#2416)
     {"hlsl/particle/vs_light_resolve.hlsl",    "VSMain", "vs_5_0"},   // 流光点光resolve全屏三角(#2416)
     {"hlsl/particle/fs_light_spot.hlsl",       "PSMain", "ps_5_0"},   // 光影点光粒子PS独立实现(#2416)
+    // #2597 B2: per-type渲染宿主12单元 — 单源特化(VS_/PS_FORCE_TYPE宏,
+    // 经uber间接include; mega残/caster/-3各pass仍用上方uber对零变化)
+    {"hlsl/particle/vs_mesh_fish.hlsl",    "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_mesh_fish.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_mesh_bird.hlsl",    "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_mesh_bird.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_mesh_insect.hlsl",  "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_mesh_insect.hlsl",  "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_mesh_snow.hlsl",    "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_mesh_snow.hlsl",    "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_mesh_paper.hlsl",   "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_mesh_paper.hlsl",   "PSMain", "ps_5_0"},
+    {"hlsl/particle/vs_mesh_smoke.hlsl",   "VSMain", "vs_5_0"},
+    {"hlsl/particle/fs_mesh_smoke.hlsl",   "PSMain", "ps_5_0"},
 };
 // coreOnly 最小集过滤: mesh 渲染对跳过(预览无 FBX 粒子; 运行期 wantMesh
 // 现编, 内容寻址缓存兜底)
 static bool rsSkipCoreOnly(const char* rel) {
-    return !strcmp(rel, "hlsl/particle/vs_particle_mesh.hlsl") ||
-           !strcmp(rel, "hlsl/particle/fs_particle_mesh.hlsl");
+    if (!strcmp(rel, "hlsl/particle/vs_particle_mesh.hlsl") ||
+        !strcmp(rel, "hlsl/particle/fs_particle_mesh.hlsl"))
+        return true;
+    // #2597 B2: mesh宿主12单元同跳(coreOnly无FBX粒子; 前缀恰22字符,
+    // n=23会比'\0' vs 'f'永不等→豁免失效, 同compileFlagsFor教训)
+    return strncmp(rel, "hlsl/particle/vs_mesh_", 22) == 0 ||
+           strncmp(rel, "hlsl/particle/fs_mesh_", 22) == 0;
 }
 
 // (#2260) 预编译条目(源码已串行收集, 编译可并行)

@@ -1654,6 +1654,11 @@ private:
         ID3D11PixelShader* renderPS = nullptr;
         ID3D11VertexShader* meshVS = nullptr;
         ID3D11PixelShader* meshPS = nullptr;
+        // #2597 B2: per-type渲染宿主槽表(专批draw消费; 懒编译+热重载adopt
+        // 换装; null=宿主未就绪回退uber meshVS/meshPS)
+        // 宿主域: [3]paper [5]bird [6]fish [8]snow [12]smoke [16]insect
+        ID3D11VertexShader* meshVSByType[kMaxParticleTypes] = {};
+        ID3D11PixelShader* meshPSByType[kMaxParticleTypes] = {};
         ID3D11VertexShader* rainVS = nullptr;
         ID3D11PixelShader* rainPS = nullptr;
         ID3D11VertexShader* rippleDropVS = nullptr;
@@ -2174,6 +2179,8 @@ private:
     void ensureRenderStateDX();
     // 渲染域VS/PS懒编译(kDom*=域选择; 失败熔断, adoptReloadProgs成功复位)
     void ensureRenderProgramsDX(int domain);
+    void ensureMeshHostDX(int type);   // #2597 B2: per-type宿主懒编译(回退uber)
+    bool hostKickBg_ = false;          // #2597 B2: 宿主冷缓存已kick后台(防每帧重试)
     // 诊断回读基建: 粒子池staging整拷/窗口拷+Map(GL GetBufferSubData同构)
     bool readParticlePoolDX(float* out, int nParticles) const;
     // 水波sim乒乓索引(DX; GL版在上方#ifndef块)

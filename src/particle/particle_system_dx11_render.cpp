@@ -360,6 +360,16 @@ uint32_t compileFlagsFor(const char* hlslRelPath) {
     // SKIP路径25s/1188KB稳定), d3dcompiler_47非确定缺陷单元
     if (strcmp(hlslRelPath, "hlsl/particle/cs_phys_fish.hlsl") == 0)
         return 0x4;   // D3DCOMPILE_SKIP_OPTIMIZATION
+    // (#2597 B2裁定) PS宿主6单元全保SKIP — fxc实测OPT全触发#2162优化器
+    // internal error(b2_fxc 2026-11-06矩阵: SKIP全绿0.16-1.65s/19-98KB,
+    // OPT 6/6崩0x80004005; 非巨函数而是fs_particle_mesh特定代码模式,
+    // 拆分不消解) — 与uber现状同flag零回退; VS宿主6单元全优化全绿
+    // (0.82-1.99s, 35-56KB=折叠生效)。
+    // ⚠前缀恰22字符: n=23时strncmp第23字节比'\0' vs 'f'永不等→SKIP
+    // 静默失效(gen实测6宿主全走OPT崩"argument pulled into unrelated
+    // predicate"), 切勿改回23!
+    if (strncmp(hlslRelPath, "hlsl/particle/fs_mesh_", 22) == 0)
+        return 0x4;   // D3DCOMPILE_SKIP_OPTIMIZATION
     return 0;         // 其余全部默认(全优化)
 }
 } // namespace dxb
@@ -371,6 +381,10 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     // 渲染域VS/PS(热重载/懒编译产物)
     SAFE_RELEASE(renderVS);   SAFE_RELEASE(renderPS);
     SAFE_RELEASE(meshVS);     SAFE_RELEASE(meshPS);
+    for (int i = 0; i < kMaxParticleTypes; i++) {   // #2597 B2: per-type宿主
+        SAFE_RELEASE(meshVSByType[i]);
+        SAFE_RELEASE(meshPSByType[i]);
+    }
     SAFE_RELEASE(rainVS);     SAFE_RELEASE(rainPS);
     SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
     SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
@@ -711,6 +725,52 @@ void ParticleSystem::ensureRenderProgramsDX(int domain) {
         }
         dbgPrint("[particles] render program lazy build OK: %s\n", p.vsRel);
     }
+}
+
+// #2597 B2: 宿主渲染开关(回滚通道) — FCC_MESH_HOST=0恒uber(不bind不编译);
+// 默认开。金标准像素diff双链对照=本开关(宿主=常量折叠, 与uber逐位等价)。
+static bool meshHostOn() {
+    static const bool on = [] {
+        const char* e = getenv("FCC_MESH_HOST");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+// #2597 B2: per-type mesh宿主懒编译 — 专批首用即编(vs_mesh_X/fs_mesh_X,
+// 单源特化恒全量; 失败置null=draw回退uber不阻断渲染)
+void ParticleSystem::ensureMeshHostDX(int type) {
+    if (!gpu_ || !g_dx11.device) return;
+    if (type < 0 || type >= kMaxParticleTypes) return;
+    if (gpu_->meshVSByType[type] && gpu_->meshPSByType[type]) return;   // 已编
+    if (hostKickBg_) return;   // 后台已kick本类型未就绪: 等adopt换装(防每帧重试主线程被#2228拒)
+    struct HostName { int type; const char* name; };
+    static const HostName kHosts[] = {
+        {3, "paper"}, {5, "bird"}, {6, "fish"},
+        {8, "snow"}, {12, "smoke"}, {16, "insect"},
+    };
+    const char* name = nullptr;
+    for (auto& h : kHosts)
+        if (h.type == type) { name = h.name; break; }
+    if (!name) return;   // 非宿主域(残余mega类型)
+    char vrel[64], frel[64];
+    snprintf(vrel, sizeof(vrel), "hlsl/particle/vs_mesh_%s.hlsl", name);
+    snprintf(frel, sizeof(frel), "hlsl/particle/fs_mesh_%s.hlsl", name);
+    if (!compileVSFrom(vrel, &gpu_->meshVSByType[type]) ||
+        !compilePSFrom(frel, &gpu_->meshPSByType[type])) {
+        dbgPrint("[particles] mesh host build FAILED (%s): %s — 回退uber+后台自愈\n",
+                 vrel, dx11LastShaderError());
+        if (gpu_->meshVSByType[type]) { gpu_->meshVSByType[type]->Release(); gpu_->meshVSByType[type] = nullptr; }
+        if (gpu_->meshPSByType[type]) { gpu_->meshPSByType[type]->Release(); gpu_->meshPSByType[type] = nullptr; }
+        // #2228闸门: 冷缓存主线程runtime编译被拒 — 走#2260异步全量重建
+        // (sig门控幂等), 后台编kDxRsRel全条目(含12宿主)→adopt换装
+        // meshVSByType(槽位已挂); 期间本会话回退uber渲染不断流
+        reloadProgramsAsync();
+        hostKickBg_ = true;   // 提交过后不再每帧重kick(adopt成功即清)
+        return;   // 不熔断: uber兜底渲染继续
+    }
+    dbgPrint("[particles] mesh host lazy build OK: %s\n", vrel);
+    hostKickBg_ = false;   // 主线程可编即恢复正常懒编译
 }
 
 // 预编译全屏雨shader(--gen-shader-cache等离线场景; D域stub的E接力实现)
@@ -1844,9 +1904,29 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         //   flake是平面billboard无立体遮挡语义 → 独立无深度通道;
         //   冰雹/陨石mesh(hv4-9)保留写深度(立体遮挡fish语义不变)。
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        // #2597 B2: per-type宿主绑定helper — 专批换宿主VS/PS(单源特化),
+        // null回退uber; restore归位(mega残/caster等后续pass依赖uber)
+        // FCC_MESH_HOST=0回滚通道(同FCC_EMIT_SPLIT模式): 不bind不编译=恒uber
+        auto meshHostBind = [&](int t) {
+            if (!meshHostOn()) return;
+            ensureMeshHostDX(t);
+            ID3D11VertexShader* vs =
+                gpu_->meshVSByType[t] ? gpu_->meshVSByType[t] : gpu_->meshVS;
+            ID3D11PixelShader* ps =
+                gpu_->meshPSByType[t] ? gpu_->meshPSByType[t] : gpu_->meshPS;
+            if (vs && ps) {
+                ctx->VSSetShader(vs, nullptr, 0);
+                ctx->PSSetShader(ps, nullptr, 0);
+            }
+        };
+        auto meshHostRestore = [&]() {
+            ctx->VSSetShader(gpu_->meshVS, nullptr, 0);
+            ctx->PSSetShader(gpu_->meshPS, nullptr, 0);
+        };
         if (meshCounts_[8] > 0 && (mask & (1ull << 8)) != 0) {
             const int hailDV = (meshVarMaxVerts_[8] > 0) ? meshVarMaxVerts_[8]
                                                          : meshCounts_[8] / 10;
+            meshHostBind(8);   // #2597 B2: 雪雹宿主(vs_mesh_snow)
 
             // ── 子pass A: 雪flake billboard (flakeIdx专属列表) — 无深度测试/写入 ──
             if (drawFlakePad_ > 0) {
@@ -1875,6 +1955,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0); // 恢复给fish pass深度测试(GL depthWasOn=true)
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+            meshHostRestore();   // #2597 B2: 归位uber
         }
 
         // Pass 1a00: 鱼群(t6)专属通道 — 复刻冰雹机制: meshIdx共享链(sort/sentinel)
@@ -1899,6 +1980,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (anyFishPass) {
             // 临时把鱼群专属列表fishIdx(t10)绑到t6供VS读取, 画完恢复
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->fishIdx.srv);
+            meshHostBind(6);   // #2597 B2: 鱼宿主(VS_HOST_FISH保动态鱼ti)
             mp.uCurrentType = -2;   // -2=鱼类专属pass混合模式(VS按粒子type寻址, 豁免动态鱼剔除)
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
@@ -1915,6 +1997,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             ctx->DrawInstanced(fishDrawVerts, drawFishPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0); // 恢复透明pass默认(不测不写)
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+            meshHostRestore();   // #2597 B2: 归位uber
         }
         // ===== Pass 1a00c: 不透明mesh类型真深度通道 (per-type数据驱动,
         // registry set_mesh_depth_mode=1; 先例=鱼pass/纸片Pass 1a01) =====
@@ -2030,6 +2113,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 drawBirdPad_ > 0) {
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
                                           &gpu_->typeIdxSrv[0]);   // bird域段视图
+                meshHostBind(5);   // #2597 B2: 鸟宿主
                 mp.uCurrentType = 5;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 // GPU-driven: 实例数=drawBirdPad_(哨兵范围), 顶点=鸟变体表宽
@@ -2039,6 +2123,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+                meshHostRestore();   // #2597 B2: 归位uber
             }
 
             // ── 昆虫(t16)专批: halo遍(glow加色,顶点放大1.4x,仅isv>=8发光
@@ -2047,6 +2132,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 drawInsectPad_ > 0) {
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
                                           &gpu_->typeIdxSrv[1]);   // insect域段视图
+                meshHostBind(16);   // #2597 B2: 昆虫宿主(含halo遍)
                 const int idv = (meshVarMaxVerts_[16] > 0) ? meshVarMaxVerts_[16]
                                                            : meshCounts_[16] / 10;
                 mp.uCurrentType = 16;
@@ -2068,6 +2154,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+                meshHostRestore();   // #2597 B2: 归位uber
             }
 
             // ── 烟雾(t12)专批: 预乘over无深度(同旧mega语义; 排序键=-z) ──
@@ -2075,6 +2162,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 drawSmokePad_ > 0) {
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
                                           &gpu_->typeIdxSrv[3]);   // smoke域段视图
+                meshHostBind(12);   // #2597 B2: 烟雾宿主
                 mp.uCurrentType = 12;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 const int sd = (meshVarMaxVerts_[12] > 0) ? meshVarMaxVerts_[12]
@@ -2083,6 +2171,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+                meshHostRestore();   // #2597 B2: 归位uber
             }
         }
 
@@ -2098,6 +2187,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (meshCounts_[3] > 0 && (mask & (1ull << 3)) != 0 && drawPaperPad_ > 0) {
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
                                       &gpu_->typeIdxSrv[2]);   // paper域段视图(#2597 B1)
+            meshHostBind(3);   // #2597 B2: 纸片宿主
             mp.uCurrentType = 3;
             mf.uPaperDepthPass = 1;
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
@@ -2117,6 +2207,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+            meshHostRestore();   // #2597 B2: 归位uber
         }
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     }
