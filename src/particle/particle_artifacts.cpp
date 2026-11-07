@@ -159,7 +159,15 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
               "\u751f\u6548"}}})},
         {"defaults", nlohmann::json{{"life", 30.0f},   // 顶格=常驻
                                     {"speed", 0.0f},   // 纯重力下落
-                                    {"mass", 1.0f},
+                                    // #12364 质量10(风主令): 实体器物刚体
+                                    // 质量(重物快落少受风); 碎片经emId归属
+                                    // 继承同质量
+                                    {"mass", 10.0f},
+                                    // #12363 风感度默认0.05(风主令): 实体器物
+                                    // 受风影响极小(质量1.0刚体, 旧默认1.0=
+                                    // 下落轨迹被风大幅吹偏不真实); 键映射
+                                    // 面板paramWindFactor_+emitter override双链
+                                    {"windFactorOverride", 0.05f},
                                     // 材质默认(风主#12286): 法线贴图开(纹理
                                     // 细节丰富, PBR分支), 各向异性类型级关
                                     // (随机模式混变体; 指定变体经面板
@@ -226,7 +234,7 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
         {"hidden", true},              // 内部类型: 无面板按钮(#2108语义)
         {"defaults", nlohmann::json{{"life", 10.0f},
                                     {"speed", 0.0f},
-                                    {"mass", 1.0f},
+                                    {"mass", 10.0f},   // #12364 质量10(风主令)
                                     {"normalMapEnabled", 1},
                                     {"normalStrength", 0.3f}}},
         {"light_roll", 90}, {"light_pitch", 15},

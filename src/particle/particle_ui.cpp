@@ -3558,9 +3558,16 @@ void ParticleUI::renderUI() {
                  20.0f, "%.3f");
     {
       // 质量默认=0 (漂浮类): 风感度 0~1; 其余仍 0~15
+      // #12363 behavior18静态mesh域(器物/碎片/导入模型)同0~1(风主令:
+      // 实体器物风感度默认0.05, 高上限无意义)
       const bool mass0Default =
           (getDefaultMass((ParticleType)selectedType_) == 0.0f);
-      const float windMax = mass0Default ? 1.0f : 15.0f;
+      const bool beh18Domain =
+          (selectedType_ >= (int)ParticleType::Count
+           && selectedType_ < kMaxParticleTypes
+           && ParticleRegistry::instance().behaviorOf(selectedType_) == 18);
+      const float windMax =
+          (mass0Default || beh18Domain) ? 1.0f : 15.0f;
       if (paramWindFactor_ > windMax)
         paramWindFactor_ = windMax;
       pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
