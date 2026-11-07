@@ -383,22 +383,30 @@ local function getStem(path)
     return fname:gsub("%.[^.]+$", "")
 end
 
+-- (#2608) Get filename WITH extension from path — 封面缓存键用完整文件名,
+-- 消除与同 stem 图片/sidecar 的碰撞
+local function getBasename(path)
+    return path:match("[^/\\]+$") or path
+end
+
 -- Logging helper
 local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
 
--- Cover cache path for a video: {videoDir}/.fcc_cache/{stem}.jpg
+-- Cover cache path for a video: {videoDir}/.fcc_cache/{完整文件名含扩展名}.jpg
 -- Same naming scheme as the C++ host thumbnail disk cache (plugin_host.cpp
 -- thumbCacheFind: 统一 JPEG, 只认 .jpg) — "Set as Cover" MUST write
 -- the .jpg, so the host's mtime check (cacheTime >= videoTime) picks the new
 -- cover up on the next thumbnail request.
+-- (#2608) 键=完整文件名(含扩展名): 旧 {stem}.jpg 会与同 stem 的源目录真实
+-- 图片及其 sidecar(.fcc.json/.history.json)碰撞(test.mp4 封面 ↔ test.jpg 图片)。
 local function coverCachePath(videoPath, ext)
     local dir = getDir(videoPath)
-    local stem = getStem(videoPath)
-    if stem == "" then return nil end
+    local base = getBasename(videoPath)
+    if base == "" then return nil end
     local sep = dir:match("\\") and "\\" or "/"
     local e = ext or ".jpg"
-    if dir == "" then return ".fcc_cache" .. sep .. stem .. e end
-    return dir .. sep .. ".fcc_cache" .. sep .. stem .. e
+    if dir == "" then return ".fcc_cache" .. sep .. base .. e end
+    return dir .. sep .. ".fcc_cache" .. sep .. base .. e
 end
 
 -- Check if a video has a custom cover (.jpg only — 统一 JPEG)

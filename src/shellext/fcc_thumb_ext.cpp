@@ -2,7 +2,7 @@
 // fcc_thumb_ext.cpp — Windows 资源管理器缩略图 Shell 扩展
 // ============================================================================
 // FccThumb.dll: IThumbnailProvider COM 组件。轻量设计（运行于 explorer 进程）:
-//   1. 读 <dir>\.fcc_cache\<stem>.jpg|.avif（mtime >= 源文件，与 fcc 应用
+//   1. 读 <dir>\.fcc_cache\<完整文件名>.jpg|.avif（mtime >= 源文件，与 fcc 应用
 //      内缩略图缓存同规则）→ WIC 解码 → 缩放 → HBITMAP
 //   2. 缓存 miss/过期 → 派生 <dll目录>\fcc.exe --gen-thumb（无头生成,
 //      写回 .fcc_cache）→ 有界等待后重读缓存
@@ -118,8 +118,8 @@ static void cachePathsFor(const std::wstring& filePath, std::wstring& jpgPath,
     size_t slash = filePath.find_last_of(L"/\\");
     std::wstring dir = (slash != std::wstring::npos) ? filePath.substr(0, slash) : L".";
     std::wstring fn = (slash != std::wstring::npos) ? filePath.substr(slash + 1) : filePath;
-    size_t dot = fn.rfind(L'.');
-    if (dot != std::wstring::npos && dot > 0) fn = fn.substr(0, dot);
+    // (#2608) 键=完整文件名(含扩展名): <stem>.jpg 会与同 stem 的源目录真实
+    // 图片及其 sidecar(.fcc.json)碰撞(test.mp4 封面 ↔ test.jpg 图片)
     std::wstring stem = sanitizeStem(fn);
     jpgPath = dir + L"\\.fcc_cache\\" + stem + L".jpg";
     avifPath = dir + L"\\.fcc_cache\\" + stem + L".avif";
@@ -679,13 +679,6 @@ public:
 
         wchar_t tmpDir[MAX_PATH] = {};
         if (!GetTempPathW(MAX_PATH, tmpDir)) return E_FAIL;
-        std::wstring tmpCache = std::wstring(tmpDir) + L"\\.fcc_cache\\" + key +
-                                L".jpg";
-        if (GetFileAttributesW(tmpCache.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            m_directCache = tmpCache;
-            thumbDbgLog("dump: skip (%TEMP% cache hit) key=%ls", key.c_str());
-            return S_OK;
-        }
 
         // 扩展名: 流名（shell 代理传裸文件名, 名内扩展名可靠）优先
         std::wstring ext;
@@ -719,6 +712,17 @@ public:
                 return E_FAIL;  // 无法定位生成管线 → 不出图（无副作用）
             }
             ext = m;
+        }
+
+        // (#2608) %TEMP% 缓存命中检查 — gen 端缓存键=完整 dump 文件名(含
+        // 扩展名)+".jpg"(cachePathsFor 新规则), 故此处键=key+ext+".jpg",
+        // 且必须在 ext 推断之后
+        std::wstring tmpCache = std::wstring(tmpDir) + L"\\.fcc_cache\\" + key +
+                                ext + L".jpg";
+        if (GetFileAttributesW(tmpCache.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            m_directCache = tmpCache;
+            thumbDbgLog("dump: skip (%TEMP% cache hit) key=%ls", key.c_str());
+            return S_OK;
         }
 
         // 流式 dump: %TEMP%\<key>.<ext>（首块 head 先写, 其余 64KB 循环 — 控栈）

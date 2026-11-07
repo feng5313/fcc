@@ -65,8 +65,8 @@ static void cachePathsFor(const std::string& pathUtf8, std::string& cacheDir,
     size_t slash = pathUtf8.find_last_of("/\\");
     std::string parentDir = (slash != std::string::npos) ? pathUtf8.substr(0, slash) : ".";
     std::string fn = (slash != std::string::npos) ? pathUtf8.substr(slash + 1) : pathUtf8;
-    size_t dot = fn.rfind('.');
-    if (dot != std::string::npos) fn = fn.substr(0, dot);
+    // (#2608) 缓存键=完整文件名(含扩展名): <stem>.jpg 会与同 stem 的源目录
+    // 真实图片及其 sidecar(.fcc.json)碰撞(test.mp4 封面 ↔ test.jpg 图片)
     cacheDir = parentDir + "\\.fcc_cache";
     jpgPath = cacheDir + "\\" + sanitizeStem(fn) + ".jpg";
 }

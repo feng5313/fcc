@@ -792,7 +792,7 @@ typedef struct FccHostApi {
                            const char* jsonArgs);
 
     // ---- v31: Shell thumbnail refresh (append-only) ----
-    // 侧车封面(.fcc_cache/<stem>.jpg)更新后资源管理器不刷新 — Windows
+    // 侧车封面(.fcc_cache/<完整文件名>.jpg)更新后资源管理器不刷新 — Windows
     // thumbcache 按源文件 mtime/size 签名缓存(SHCNE_UPDATEITEM 打不穿),
     // 唯一有效手段 = 源文件 mtime 前进 2s 改签名。本回调:
     //   1) sourcePath mtime +2s(仅前进, 不动内容)

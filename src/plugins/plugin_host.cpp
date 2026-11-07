@@ -1145,8 +1145,8 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     bool ok = false;
 
     // AVIF 优先 — 与缩略图磁盘缓存(thumbCacheEncodeWrite)同款编码器，
-    // "设为封面"直写 .fcc_cache/<stem>.avif 才能命中宿主首选缓存(避免旧
-    // .avif 遮蔽新 .jpg)；Lua 侧失败时回退 jpeg。
+    // "设为封面"直写 .fcc_cache/<完整文件名>.avif 才能命中宿主首选缓存(避免
+    // 旧 .avif 遮蔽新 .jpg)；Lua 侧失败时回退 jpeg。
     if (fmt == "avif") {
         int q = (quality > 0) ? quality : 85;
         auto bytes = avifc::encodeRGBA(rgba, w, h, q, false, 8);
@@ -1688,13 +1688,14 @@ static void thumbWorker() {
 
         // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）
         if (ImageList::isMusicFile(utf8ToPath(item.path))) {
-            // ---- Disk cache: check .fcc_cache/<filename>.jpg first ----
+            // ---- Disk cache: .fcc_cache/<完整文件名>.jpg first ----
+            // (#2608) 缓存键=完整文件名(含扩展名): 旧 <stem>.jpg 会与同 stem
+            // 的源目录真实图片及其 sidecar(.fcc.json/.history.json)碰撞
+            // (test.mp4 封面 ↔ test.jpg 图片), 也与图片自身缓存互踩 mtime。
             std::string mDir = item.path;
             size_t ms = mDir.find_last_of("/\\");
             std::string mParentDir = (ms != std::string::npos) ? mDir.substr(0, ms) : ".";
             std::string mFn = (ms != std::string::npos) ? mDir.substr(ms + 1) : mDir;
-            size_t mdot = mFn.rfind('.');
-            if (mdot != std::string::npos) mFn = mFn.substr(0, mdot);
             for (auto& c : mFn)
                 if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
             std::string mCacheDir = mParentDir + "\\.fcc_cache";
@@ -1756,14 +1757,13 @@ static void thumbWorker() {
         // 视频缩略图：硬限制并发为VIDEO_THUMB_MAX_CONCURRENT
         // GPU硬件解码容量有限，过多并发mpv实例会导致播放卡顿+缩略图互相拖慢
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
-            // ---- Disk cache: check .fcc_cache/<filename>.jpg first ----
+            // ---- Disk cache: .fcc_cache/<完整文件名>.jpg first ----
+            // (#2608) 键=完整文件名(含扩展名), 消除与同 stem 图片/sidecar 碰撞
             {
                 std::string dir = item.path;
                 size_t slash = dir.find_last_of("/\\");
                 std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
                 std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
-                size_t dot = fn.rfind('.');
-                if (dot != std::string::npos) fn = fn.substr(0, dot);
                 // Sanitize filename for filesystem
                 for (auto& c : fn)
                     if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
@@ -1835,8 +1835,7 @@ static void thumbWorker() {
                     size_t sl = vdir.find_last_of("/\\");
                     std::string pDir = (sl != std::string::npos) ? vdir.substr(0, sl) : ".";
                     std::string vfn = (sl != std::string::npos) ? vdir.substr(sl + 1) : vdir;
-                    size_t dt = vfn.rfind('.');
-                    if (dt != std::string::npos) vfn = vfn.substr(0, dt);
+                    // (#2608) 完整文件名(含扩展名), 与读取端键一致
                     for (auto& c : vfn)
                         if (c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
                     std::string cDir = pDir + "\\.fcc_cache";
@@ -1856,14 +1855,13 @@ static void thumbWorker() {
         // 大模型 ufbx 解析可达秒级 → 磁盘缓存（mtime 校验同视频/音乐）避免
         // 每次打开预览条都重新解析+渲染。
         if (ImageList::isFbxFile(utf8ToPath(item.path))) {
-            // ---- Disk cache: 统一 JPEG .fcc_cache/<stem>.jpg ----
+            // ---- Disk cache: 统一 JPEG .fcc_cache/<完整文件名>.jpg ----
             {
                 std::string dir = item.path;
                 size_t slash = dir.find_last_of("/\\");
                 std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
                 std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
-                size_t dot = fn.rfind('.');
-                if (dot != std::string::npos) fn = fn.substr(0, dot);
+                // (#2608) 完整文件名(含扩展名), 消除 stem 碰撞
                 for (auto& c : fn)
                     if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                 std::string cacheDir = parentDir + "\\.fcc_cache";
@@ -1921,8 +1919,7 @@ static void thumbWorker() {
                     size_t slash = dir.find_last_of("/\\");
                     std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
                     std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
-                    size_t dot = fn.rfind('.');
-                    if (dot != std::string::npos) fn = fn.substr(0, dot);
+                    // (#2608) 完整文件名(含扩展名), 与读取端键一致
                     for (auto& c : fn)
                         if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                     std::string cDir = parentDir + "\\.fcc_cache";

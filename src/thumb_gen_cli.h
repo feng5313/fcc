@@ -7,10 +7,10 @@
 // 语法:
 //   fcc.exe --gen-thumb <path> [--thumb-size N] [--thumb-timeout-ms N]
 // 行为:
-//   1. <path> 所在目录 .fcc_cache/<stem>.jpg 已存在且 mtime>=源文件 → 直接退出 0
+//   1. <path> 所在目录 .fcc_cache/<完整文件名含扩展名>.jpg 已存在且 mtime>=源文件 → 直接退出 0
 //   2. 否则走应用内标准缩略图管线 (PluginHost::getThumbnailRaw):
 //      视频/音乐(mpv 抽帧/封面)、fbx/glb/gltf(gpuscene GPU 渲染)、普通图像
-//      (CPU 解码) — 统一写 .fcc_cache/<stem>.jpg (缩略图缓存统一 JPEG)
+//      (CPU 解码) — 统一写 .fcc_cache/<完整文件名>.jpg (缩略图缓存统一 JPEG)
 //   3. 退出码: 0=缓存就绪(.jpg 可用), 1=失败
 //   4. 顺带记录路径索引 (%TEMP%\.fcc_cache\paths.idx) — ShellExt 拿到的流
 //      只有裸文件名(shell 不传目录, Win11 24H2 实测), 靠索引还原完整路径
