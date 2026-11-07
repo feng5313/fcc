@@ -1517,7 +1517,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramEmitRate_ = 3.0f;
     emitPositionMode_ = 4;
     emitPosX_ = 0.50f;
-    emitPosY_ = 0.78f; // 固定位置
+    emitPosY_ = 0.50f; // 固定位置=画面中心 (#12373风主令)
     paramAlpha_ = 0.97f;
     // paramWindFactor_ 已由 getDefaultParams = 0.2 (风主#10670: 火焰风力响应弱)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
@@ -1530,7 +1530,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramSpeed_ = 1.0f;      // v58: 发射速度默认1
     emitPositionMode_ = 4;   // 固定位置 (v58: 烟雾默认固定位置升腾)
     emitPosX_ = 0.50f;
-    emitPosY_ = 0.80f;       // 底部中间偏上 (出烟口)
+    emitPosY_ = 0.50f;       // 固定位置=画面中心 (#12373风主令)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
