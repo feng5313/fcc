@@ -217,12 +217,17 @@ cbuffer PhysicsParams : register(b1) {
     // 动态注册类型(register_type{density=})自有密度, 不随行为域alias合并。
     // 内置类型恒0(叶族走c2薄片浮力专门分支, 其余类型行为不变)。
     float4 uTypeDensity4[16];    // float[64] 扁平: uTypeDensityAt(i)
+    // #12296 per-type渲染尺寸缩放 — 动态mesh域(id≥18)出生psize/摆放pin
+    // posSize.w乘数(器物=5: 面板默认10≈50px@1080); 内置/未注册=1.0恒等。
+    // 按原始类型id寻址(同uTypeDensity)。
+    float4 uTypeSizeScale4[16];  // float[64] 扁平: uTypeSizeScaleAt(i)
 };
 // int数组索引helper (uXxx[i] → uXxx4[i>>2][i&3], 语义与GLSL逐元素一致)
 int  uKillEmitterAt(int i)    { return uKillEmitters4[i >> 2][i & 3]; }
 int  uTexBaseAt(int i)        { return uTexBase4[i >> 2][i & 3]; }
 uint uBehaviorAliasAt(uint i) { return uBehaviorAlias4[i >> 2][i & 3]; }
 float uTypeDensityAt(uint i)  { return uTypeDensity4[i >> 2][i & 3]; }
+float uTypeSizeScaleAt(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 // GLSL mod为floor语义(HLSL fmod是截断语义, 负数结果不同) — 规范§4: a-b*floor(a/b)
 // (main()体内各片段的 mod(...) 统一经此翻译)
 float glslMod(float a, float b){ return a - b * floor(a / b); }

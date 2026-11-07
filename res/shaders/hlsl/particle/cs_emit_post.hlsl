@@ -209,6 +209,22 @@
     // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
     // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
     if(leafRT) p.extra2.y = leafZT;
+    // #12295 摆放模式出生即钉: 冻结发射器(emitShift.z=1)首帧(帧序=
+    // physics→emit→render, pin在下一物理帧才接管)即正确姿态+零速度 —
+    // 否则max=1静物每次重生闪一帧随机roll/默认朝向。mesh域(17/18)=
+    // extra2.xy轨道相机姿态(VS同源消费); 叶族=rotation.xy(roll/翻折)。
+    if(e.emitShift.z > 0.5){
+        uint bevPn2 = uBehaviorAlias[min(ptOrig, 63u) >> 2][min(ptOrig, 63u) & 3];
+        if(bevPn2 == 17u || bevPn2 == 18u){
+            p.extra2.x = e.dirCone.x;   // yaw
+            p.extra2.y = e.dirCone.y;   // pitch
+        } else {
+            p.rotation.x = e.dirCone.x; // roll(屏幕平面自旋)
+            p.rotation.y = e.dirCone.y; // pitch(翻折)
+        }
+        p.velLife.x = 0.0; p.velLife.y = 0.0; p.velLife.z = 0.0;
+        p.angVel.x = 0.0; p.angVel.w = 0.0; // 角速度清零(yz=seed/形状参数保留)
+    }
     // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
     // mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)

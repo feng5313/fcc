@@ -99,6 +99,10 @@ struct ParticleSettings {
   // 固定位置发射半径 (0~1, 对应图片长/宽中较大者; 0=点发射不扩散)
   // 位置+半径定义粒子出生点随机圆盘范围(允许图外出生), 飞鸟/昆虫=飞行活动范围
   float emitRadius = 0.0f;
+  // #12295 摆放姿态(弧度): 固定位置+半径0静物(叶族/纸片/器物/导入模型/
+  // 碎片)十字标记右键拖拽旋转 — mesh域=轨道yaw/pitch, 叶族=roll/pitch翻折
+  float placeYaw = 0.0f;
+  float placePitch = 0.0f;
   // 特效参数 (雨/雪/闪电/体积云雾烟火) — UI按类型显示不同标签
   float vfxA = 0.7f;
   float vfxB = 0.6f;
@@ -163,7 +167,9 @@ inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
          a.airwaveScale == b.airwaveScale &&
          a.emitPositionMode == b.emitPositionMode &&
          a.emitPosX == b.emitPosX && a.emitPosY == b.emitPosY &&
-         a.emitRadius == b.emitRadius && a.vfxA == b.vfxA && a.vfxB == b.vfxB &&
+         a.emitRadius == b.emitRadius &&
+         a.placeYaw == b.placeYaw && a.placePitch == b.placePitch &&
+         a.vfxA == b.vfxA && a.vfxB == b.vfxB &&
          a.vfxC == b.vfxC && a.vfxD == b.vfxD && a.vfxE == b.vfxE &&
          a.vfxF == b.vfxF && a.glowR == b.glowR && a.glowG == b.glowG &&
          a.glowB == b.glowB && a.fwSfxVolume == b.fwSfxVolume &&
@@ -381,6 +387,18 @@ public:
   void emitIconScroll(int dir);
   // 拖拽中半径是否刚被滚轮修改 (input_handler抑制图片滚轮缩放判定用)
   bool isEmitIconScrollActive() const { return emitIconScrollActive_; }
+  // #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小
+  // (冻结静物GPU端posSize.w=lifeParams.z实时同步; shift=单像素步进)
+  // 返回true=已消费(非摆放模式/无命中=不消费, 交回原滚轮链)
+  bool emitIconHoverWheel(int dir, bool shift, float mx, float my);
+  // #12295 摆放模式: 十字标记右键按下=开始旋转拖拽 (非当前slot自动切换)
+  // 返回true=命中摆放静物(接管右键, 不弹菜单)
+  bool emitIconRotateStart(int slot);
+  // 旋转拖拽: dx/dy=屏幕像素增量, fine=shift微步进(≈单像素级);
+  // 写入placeYaw_/Pitch_ + 全部归属emitter(引脚块每帧同步GPU)
+  void emitIconRotateBy(float dx, float dy, bool fine);
+  void emitIconRotateEnd() { emitIconRotating_ = false; }
+  bool isEmitIconRotating() const { return emitIconRotating_; }
 
   // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
   void getPanelRect(float &left, float &top, float &right,
@@ -523,6 +541,11 @@ private:
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
   float emitRadius_ = 0.0f; // 固定位置发射半径 0~1 (0=点发射)
+  // #12295 摆放姿态(弧度): 十字标记右键拖拽旋转 — 持久化于ParticleSettings;
+  // mesh域=轨道yaw/pitch(extra2.xy), 叶族=roll/pitch翻折(rotation.xy)
+  float placeYaw_ = 0.0f;
+  float placePitch_ = 0.0f;
+  bool emitIconRotating_ = false; // 右键旋转拖拽进行中
   float vfxA_ = 0.7f;
   float vfxB_ = 0.6f;
   float vfxC_ = 0.5f;
@@ -697,6 +720,9 @@ public:
   // 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
   // (rpc select_type / 面板类型按钮共用; 内部自动路由owner线程)
   void applyTypeDefaults(int typeIdx, bool force = false);
+  // #12295 摆放模式默认值重断言(mode4下类型/变体切换后回写摆放默认;
+  // 语义见particle_ui.cpp定义处注释)
+  void reassertPlacementDefaults();
   // 类别通用默认值(register_type defaults={字段=值})→面板滑条成员
   // — applyTypeDefaults动态类型分支调用(面板初值/恢复默认同源); 未知字段忽略
   bool applyDefDefault(const std::string &k, float v);

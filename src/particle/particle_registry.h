@@ -74,6 +74,11 @@ struct TypeDefaults {
     // 水面交互 — ρ<1上浮(木0.6)/=1悬浮/>1下沉(石2.7); 经 b1 uTypeDensity
     // 上传GPU, c2块体浮力块消费(register_type {density=0.6} 提交)
     float density = 0.0f;
+    // #12296 渲染尺寸缩放(register_type {sizeScale=5} 提交): 动态mesh域
+    // 出生/摆放pin的 posSize.w = 面板大小×sizeScale(器物=5: 面板默认10
+    // ≈50px@1080, #2594轻飘物×5同族口径; 导入模型fitLength已含基准=1.0)。
+    // 仅动态类型(id≥18)消费; 1.0=恒等零影响。
+    float sizeScale = 1.0f;
 };
 
 // 面板参数声明 — 类型自描述参数滑条(通用API, 数据驱动UI)
@@ -142,6 +147,10 @@ struct TypeMeta {
     // 功能可用(emit/持久化/按名复活/info rpc不受影响), 仅面板按钮过滤。
     // register_type {hidden=true} 提交。
     bool hidden = false;
+    // 面板类型按钮插入锚(#2605): 内置类型id(如3=纸片) — 动态类型按钮
+    // 不再恒追加在末尾, 而是插在该内置类型按钮之后(分类分组观感);
+    // -1=未声明(追加在末尾, 原行为)。register_type {ui_after=3} 提交。
+    int uiAfter = -1;
 };
 
 class ParticleRegistry {
@@ -265,10 +274,19 @@ public:
     bool setDensity(int type, float rho);
     // 密度查询(内置/未注册=0=禁用浮力)
     float densityOf(int type) const;
+    // #12296 渲染尺寸缩放 — register_type{sizeScale=}提交(仅动态类型;
+    // 域[0.05, 50]; 变化时递增版本驱动 TypeTables 缓存失效)
+    bool setSizeScale(int type, float scale);
+    // 尺寸缩放查询(内置/未注册=1.0恒等)
+    float sizeScaleOf(int type) const;
     // 面板可见性(#2108): true=特效编辑面板不显示类型按钮(扩展内部类型);
     // 仅动态类型有效; 查询内置/未注册=false(可见)。功能零影响, 仅UI过滤。
     bool setTypeHidden(int type, bool hidden);
     bool isTypeHidden(int type) const;
+    // 面板按钮插入锚(#2605): ui_after=内置类型id(-1=末尾追加);
+    // 仅动态类型有效; 查询内置/未注册=-1
+    bool setUIAfter(int type, int afterTypeId);
+    int uiAfterOf(int type) const;
 
 
     // 参数存取

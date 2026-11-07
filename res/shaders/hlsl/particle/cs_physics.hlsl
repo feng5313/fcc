@@ -55,6 +55,9 @@ void CSMain(uint3 DTid : SV_DispatchThreadID,
 #include "hlsl/particle/physics/body/b1_recycle.hlsl"
     // --- 阶段1b: Lua钉住粒子 — 位置冻结/bio占格/击杀脉冲/存活即return ---
 #include "hlsl/particle/physics/body/b1p_lua_pin.hlsl"
+    // --- 阶段1c: 摆放模式冻结粒子(#12295) — 固定位置+半径0静物:
+    //     位置/姿态/尺寸实时同步+免一切物理/寿命不减/出图销毁 ---
+#include "hlsl/particle/physics/body/b1q_place_pin.hlsl"
     // --- 阶段2: 类型物理参数/质量/阻力/纸片变体/雪雹坠速 ---
 #include "hlsl/particle/physics/body/b2_type_params.hlsl"
     // --- 阶段2b: 泡泡/气球鼠标破裂(#2483): 精确命中即灭+直生子粒子飞溅 ---

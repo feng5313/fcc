@@ -73,6 +73,9 @@ cbuffer EmitParams : register(b1)
     float4 uGlobalWind;     // r66   全局风(粒子面板风废除): xy=等效向量
                             //      (微风+声浪换算; 叶族出生漂移/逆风侧图外
                             //      出生方向源), z=全局湍流
+    // #12296 per-type渲染尺寸缩放(同physics b1 uTypeSizeScale; 动态mesh域
+    // id≥18出生psize乘数 — 器物=5: 面板默认10≈50px@1080; 未注册槽=1.0恒等)
+    float4 uTypeSizeScale4[16]; // r69..r84 float[64]扁平: uTypeSizeScaleE(i)
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {
@@ -97,6 +100,8 @@ cbuffer EmitParams : register(b1)
 //     float flowSpawn[4];                                       // r65 (#2210 水流源头出生)
 // };
 struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; }; // extra2/extra3=扩展自定义状态槽(96B→128B)
+// #12296 per-type尺寸缩放索引helper(uTypeSizeScale4扁平float[64])
+float uTypeSizeScaleE(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 RWStructuredBuffer<Particle> particles : register(u0);   // ParticleBuffer(GL binding=0)
 RWStructuredBuffer<uint> freeIndices : register(u1);     // FreeList(GL binding=1)
 // 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
@@ -693,6 +698,19 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // (initialFill首批不做寿命截断: 截断会让前80%配额的粒子寿命被随机缩短,
     //  与后继粒子参数不一致; 死亡时间随机化已由 lifeVariance 提供)
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
+    // #12296 归一化尺寸缩放 — 动态mesh域(id≥18)按registry sizeScale乘算
+    // (器物=5: 面板10≈50px@1080, #2594轻飘物×5同族口径; 导入fitLength已含
+    // 基准=1.0不放大; 内置类型无表项恒等). 物理端(浮力半径/水线带/涟漪)
+    // 同读posSize.w → 视觉/物理一致。摆放pin同式每帧同步。
+    if(ptOrig >= 18u){
+        psize *= max(uTypeSizeScaleE(min(ptOrig, 63u)), 0.0001);
+    }
+    // #12295 摆放冻结: 出生尺寸=面板大小精确值(去variance) — 与pin块
+    // posSize.w=lifeParams.z×sizeScale逐位一致, 消除首帧尺寸跳变
+    if(e.emitShift.z > 0.5){
+        float szScF = (ptOrig >= 18u) ? max(uTypeSizeScaleE(min(ptOrig, 63u)), 0.0001) : 1.0;
+        psize = max(e.lifeParams.z, 0.1) * szScF;
+    }
     float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
     float initPitch=0.0;
     float meteRoll = -100.0; // 流星: 首帧roll(速度方向对齐), <-99=非流星用随机roll
@@ -1094,6 +1112,22 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
     // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
     if(leafRT) p.extra2.y = leafZT;
+    // #12295 摆放模式出生即钉: 冻结发射器(emitShift.z=1)首帧(帧序=
+    // physics→emit→render, pin在下一物理帧才接管)即正确姿态+零速度 —
+    // 否则max=1静物每次重生闪一帧随机roll/默认朝向。mesh域(17/18)=
+    // extra2.xy轨道相机姿态(VS同源消费); 叶族=rotation.xy(roll/翻折)。
+    if(e.emitShift.z > 0.5){
+        uint bevPn = uBehaviorAlias[min(ptOrig, 63u) >> 2][min(ptOrig, 63u) & 3];
+        if(bevPn == 17u || bevPn == 18u){
+            p.extra2.x = e.dirCone.x;   // yaw
+            p.extra2.y = e.dirCone.y;   // pitch
+        } else {
+            p.rotation.x = e.dirCone.x; // roll(屏幕平面自旋)
+            p.rotation.y = e.dirCone.y; // pitch(翻折)
+        }
+        p.velLife.x = 0.0; p.velLife.y = 0.0; p.velLife.z = 0.0;
+        p.angVel.x = 0.0; p.angVel.w = 0.0; // 角速度清零(yz=seed/形状参数保留)
+    }
     // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
     // mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)

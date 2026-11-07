@@ -820,6 +820,28 @@ static void processRawInputImpl() {
               continue;
             }
           }
+          // #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小
+          // (冻结静物sizeOverride实时→pin块GPU当帧同步; shift=单像素步进)
+          if (particles::g_particleUI && delta != 0 &&
+              !particles::g_particleUI->isEmitIconDragging() &&
+              particles::g_particleUI->isPanelOpen()) {
+            // 标记被面板矩形遮住时不拦截(交回ImGui滑条滚动)
+            bool overPanelW = false;
+            float plW, ptW, prW, pbW;
+            particles::g_particleUI->getPanelRect(plW, ptW, prW, pbW);
+            POINT wpW;
+            if (GetCursorPos(&wpW) &&
+                particles::g_particleUI->isPanelRectValid() && prW > plW &&
+                pbW > ptW && wpW.x >= (long)plW && wpW.x <= (long)prW &&
+                wpW.y >= (long)ptW && wpW.y <= (long)pbW)
+              overPanelW = true;
+            if (!overPanelW && GetCursorPos(&wpW)) {
+              bool shiftW = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+              if (particles::g_particleUI->emitIconHoverWheel(
+                      delta > 0 ? 1 : -1, shiftW, (float)wpW.x, (float)wpW.y))
+                continue; // 消费: 不缩放图片/切图
+            }
+          }
           // 编辑器模式：滚轮由编辑器自己处理(画布缩放)，跳过全局滚轮切图/缩放
           // 但拖拽曲线进行中时，滚轮用于缩放曲线，需继续处理
           if (editor::isEditorActive() && !g_overlay.isDraggingCurve)
@@ -3489,6 +3511,59 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
+  // #12295 摆放模式: 十字标记右键拖拽=旋转粒子(非移动) — 仿FBX orbit模式
+  // 接管主链; 命中判定含面板矩形遮挡守卫(标记被面板遮住时交回ImGui)。
+  static bool s_rmbPlaceRot = false;
+  static bool s_rmbPlaceRotMoved = false;
+  static float s_rmbPlaceRotLastX = 0, s_rmbPlaceRotLastY = 0;
+  if (particlePanelOpen && particles::g_particleUI && !rmbOnEditorPanel) {
+    if (rmbDown && !s_rmbWasDown) {
+      // 按下瞬间在标记上(且不在面板矩形内) → 开始旋转拖拽
+      bool hitPlace = false;
+      float plR, ptR, prR, pbR;
+      particles::g_particleUI->getPanelRect(plR, ptR, prR, pbR);
+      bool overPanelR =
+          particles::g_particleUI->isPanelRectValid() && prR > plR && pbR > ptR &&
+          cursorPos.x >= (long)plR && cursorPos.x <= (long)prR &&
+          cursorPos.y >= (long)ptR && cursorPos.y <= (long)pbR;
+      if (!overPanelR) {
+        int hitSlotR = particles::g_particleUI->emitIconHitAll(
+            (float)cursorPos.x, (float)cursorPos.y);
+        if (hitSlotR >= 0)
+          hitPlace = particles::g_particleUI->emitIconRotateStart(hitSlotR);
+      }
+      if (hitPlace) {
+        s_rmbPlaceRot = true;
+        s_rmbPlaceRotMoved = false;
+        s_rmbPlaceRotLastX = (float)cursorPos.x;
+        s_rmbPlaceRotLastY = (float)cursorPos.y;
+        s_rmbDownTime = curTime;
+        s_rmbDownX = (float)cursorPos.x;
+        s_rmbDownY = (float)cursorPos.y;
+        // 消费按下沿: 主链不再走控制点/柔体拖拽/曲线绘制启动分支
+        s_rmbWasDown = true;
+      }
+    } else if (rmbDown && s_rmbWasDown && s_rmbPlaceRot) {
+      float dxR = (float)cursorPos.x - s_rmbPlaceRotLastX;
+      float dyR = (float)cursorPos.y - s_rmbPlaceRotLastY;
+      if (s_rmbPlaceRotMoved ||
+          std::abs(dxR) + std::abs(dyR) > g_config.dragThreshold) {
+        s_rmbPlaceRotMoved = true;
+        bool fineR = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        particles::g_particleUI->emitIconRotateBy(dxR, dyR, fineR);
+        s_rmbPlaceRotLastX = (float)cursorPos.x;
+        s_rmbPlaceRotLastY = (float)cursorPos.y;
+      }
+    } else if (!rmbDown && s_rmbWasDown && s_rmbPlaceRot) {
+      s_rmbPlaceRot = false;
+      particles::g_particleUI->emitIconRotateEnd();
+      // 拖拽旋转过 → 跳过释放沿菜单; 纯单击(未动) → 主链正常弹菜单
+      if (s_rmbPlaceRotMoved) s_rmbWasDown = false;
+    }
+  } else if (!rmbDown) {
+    s_rmbPlaceRot = false;
+  }
+
   auto screenToNorm = [&](POINT cp) -> ImVec2 {
     float dispW = v.baseW * v.scale;
     float dispH = v.baseH * v.scale;
@@ -3570,10 +3645,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float moveDist = std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                                (float)std::pow(cursorPos.y - s_rmbDownY, 2));
     // FBX 模式按住右键旋转模型, 不标记长按
+    // #12295 摆放旋转拖拽同理 — 不进入长按判定
     if (moveDist > g_config.dragThreshold) {
       // 已开始拖动, 取消长按判定
       s_rmbLongPressed = false;
-    } else if (!s_rmbOrbitFbx) {
+    } else if (!s_rmbOrbitFbx && !s_rmbPlaceRot) {
       // 未移动, 到时间标记长按
       double holdDur = curTime - s_rmbDownTime;
       if (holdDur >= g_config.rmbHoldDuration &&
