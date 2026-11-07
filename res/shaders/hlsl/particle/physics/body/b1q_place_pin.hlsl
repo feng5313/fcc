@@ -5,7 +5,8 @@
 // 命中条件: 归属发射器emitters[extra.y].emitShift.z>0.5(CPU上传——发射位置=
 // 固定位置(mode4)+半径0(Box0点发射)的叶族/纸片/动态mesh域(器物/导入模型)),
 // 且粒子类型=发射器本类型(同发射器spawn的子粒子如器物碎片不钉, 见块内);
-// emitShift.z/w现有消费者=流光(4)/雪雹(8)域, 与摆放类型不相交。
+// #2617 槽位冲突根修: emitShift.z被流光(4)复用为亮度vfxD(默认0.9>0.5),
+// 仅z>0.5单判必误冻流光 — 须加摆放域门(bev∈[0,3]∪[18,∞), 同CPU placeTy)。
 //
 // 语义: 粒子=图片上的静物 —
 //  · 位置钉死=发射器中心posShape.xy(CPU每帧applyEmitterPose/
@@ -28,7 +29,14 @@
         // typeParams.x=发射器本类型 — 仅钉住本类型粒子: 同发射器quota外
         // spawn的子粒子(器物碎片type=19≠母体18)不钉, 碎片需自有物理
         // (自由落体/落水浮沉), extra.y=母体emId仅作参数查表归属。
+        uint tyQ = min(uint(p.typeColor.x), 63u);
+        uint bevQ = uBehaviorAliasAt(tyQ);
+        // #2617 摆放域门(同CPU placeTy口径): 流光(4)亮度vfxD复用emitShift.z
+        // 槽(默认0.9>0.5), 仅摆放域(叶族[0,3]∪mesh[18,∞))粒子可被冻结 —
+        // 否则流光被误钉死发射器中心+速度清零(merge 0540ef77a回归)。
+        bool placeDomQ = (bevQ <= 3u) || (bevQ >= 18u);
         if (emIdQ >= 0 && emIdQ < 64 && emIdQ < uEmitterWindCount
+            && placeDomQ
             && emitters[emIdQ].emitShift.z > 0.5
             && emitters[emIdQ].typeParams.x == p.typeColor.x) {
             bool killQ = (uKillType == int(p.typeColor.x));
@@ -38,8 +46,6 @@
                 if (slotEpoch[idx] == ep0) particles[idx] = p;
             } else {
                 EmitterGPU emQ = emitters[emIdQ];
-                uint tyQ = min(uint(p.typeColor.x), 63u);
-                uint bevQ = uBehaviorAliasAt(tyQ);
                 // --- 位置钉死 = 发射器中心 ---
                 p.posSize.x = emQ.posShape.x;
                 p.posSize.y = emQ.posShape.y;

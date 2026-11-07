@@ -1316,9 +1316,12 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 不受海洋水下折射层/波峰遮挡影响。否则图片中心水域位置放置的
         // 静物vUnder=1写折射层, 深水处alpha衰减→主层不可见=风主实测
         // "w2.jpg添加器物粒子完全无显示"根因(叶/纸/导入模型同族受益)。
+        // #2617 域门(同CPU placeTy/b1q): emitShift.z被流光(4)复用为亮度
+        // vfxD(默认0.9>0.5), 仅摆放域(bev∈[0,3]∪[18,∞))才豁免。
         {
             int emIdUV = (int)pdF(base + 21);
             if (emIdUV >= 0 && emIdUV < uEmitterWindCount
+                && (type <= 3u || type >= 18u)
                 && emitters[emIdUV].emitShift.z > 0.5) vUnder = 0.0;
         }
         // ── 鱼群水波折射 (GL自有水波sim直采) ──

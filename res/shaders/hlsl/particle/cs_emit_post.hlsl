@@ -221,17 +221,22 @@
     // physics→emit→render, pin在下一物理帧才接管)即正确姿态+零速度 —
     // 否则max=1静物每次重生闪一帧随机roll/默认朝向。mesh域(17/18)=
     // extra2.xy轨道相机姿态(VS同源消费); 叶族=rotation.xy(roll/翻折)。
+    // #2617 域门(同CPU placeTy): emitShift.z被流光(4)复用为亮度vfxD
+    // (默认0.9>0.5), 仅摆放域(bev∈[0,3]∪[18,∞))才钉 — 否则流光出生
+    // 速度被误清零+姿态误设为dirCone.xy(merge 0540ef77a回归)。
     if(e.emitShift.z > 0.5){
         uint bevPn2 = uBehaviorAlias[min(ptOrig, 63u) >> 2][min(ptOrig, 63u) & 3];
-        if(bevPn2 == 17u || bevPn2 == 18u){
-            p.extra2.x = e.dirCone.x;   // yaw
-            p.extra2.y = e.dirCone.y;   // pitch
-        } else {
-            p.rotation.x = e.dirCone.x; // roll(屏幕平面自旋)
-            p.rotation.y = e.dirCone.y; // pitch(翻折)
+        if(bevPn2 <= 3u || bevPn2 >= 18u){
+            if(bevPn2 == 17u || bevPn2 == 18u){
+                p.extra2.x = e.dirCone.x;   // yaw
+                p.extra2.y = e.dirCone.y;   // pitch
+            } else {
+                p.rotation.x = e.dirCone.x; // roll(屏幕平面自旋)
+                p.rotation.y = e.dirCone.y; // pitch(翻折)
+            }
+            p.velLife.x = 0.0; p.velLife.y = 0.0; p.velLife.z = 0.0;
+            p.angVel.x = 0.0; p.angVel.w = 0.0; // 角速度清零(yz=seed/形状参数保留)
         }
-        p.velLife.x = 0.0; p.velLife.y = 0.0; p.velLife.z = 0.0;
-        p.angVel.x = 0.0; p.angVel.w = 0.0; // 角速度清零(yz=seed/形状参数保留)
     }
     // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
     // mode4出生圆盘rejection已在上方案6块内同源实现;

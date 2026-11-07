@@ -305,9 +305,14 @@
     }
     // #12295 摆放冻结(emitShift.z): 出生尺寸=面板大小精确值(去variance) —
     // 与pin块posSize.w=lifeParams.z×sizeScale逐位一致, 消除首帧尺寸跳变
+    // #2617 域门: emitShift.z被流光(4)复用为亮度vfxD(默认0.9>0.5), 仅摆放域
+    // (bev∈[0,3]∪[18,∞), 同CPU placeTy)才覆盖psize — 否则流光尺寸被误清variance
     if(e.emitShift.z > 0.5){
-        float szScM = (ptOrig >= 18u) ? max(uTypeSizeScaleEM(min(ptOrig, 63u)), 0.0001) : 1.0;
-        psize = max(e.lifeParams.z, 0.1) * szScM;
+        uint bevPz = uBehaviorAlias[min(ptOrig, 63u) >> 2][min(ptOrig, 63u) & 3];
+        if(bevPz <= 3u || bevPz >= 18u){
+            float szScM = (ptOrig >= 18u) ? max(uTypeSizeScaleEM(min(ptOrig, 63u)), 0.0001) : 1.0;
+            psize = max(e.lifeParams.z, 0.1) * szScM;
+        }
     }
     float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
     float initPitch=0.0;
