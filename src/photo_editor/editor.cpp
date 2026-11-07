@@ -2598,8 +2598,8 @@ struct EditorSavePlan {
     std::vector<int> frameW, frameH;
     std::vector<float> frameDelays;
     // 参数快照
-    int jpegQuality = 90;
-    float globalQuality = 95.f;
+    int jpegQuality = 88;
+    float globalQuality = 88.f;
     // WebM音轨触发点(主线程收集; 工作线程mixAudioToOpusTrack)
     std::vector<audioc::AudioTrig> audioTrigs;
 };
@@ -2612,8 +2612,11 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
     p.ext = ext;
     p.canvasW = ctx.canvasW;
     p.canvasH = ctx.canvasH;
-    p.jpegQuality = g_config.jpegQuality;
-    p.globalQuality = ctx.globalQuality > 0 ? ctx.globalQuality : 95.f;
+    // 压缩质量统一取自ctx.globalQuality(工具面板"压缩质量"滑条, 0-100默认88):
+    // 驱动jpg/avif(jpegQuality)与webm/fcc图层(globalQuality); 编码器内部clamp[1,100]
+    float q = std::clamp(ctx.globalQuality, 0.f, 100.f);
+    p.jpegQuality = (int)std::lround(q);
+    p.globalQuality = q;
 
     if (ext == "avif") p.kind = EditorSavePlan::AVIF;
     else if (ext == "webp") {
@@ -2694,7 +2697,7 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
             return ok;
         }
     case EditorSavePlan::AVIF: {
-        int q = plan.jpegQuality > 0 ? plan.jpegQuality : 90;
+        int q = std::clamp(plan.jpegQuality, 1, 100); // 0(极端压缩)由编码器语义clamp
         report(0.1f);
         auto bytes = avifc::encodeRGBA(plan.composite.data(), W, H, q, false, 6);
         if (bytes.empty()) return false;
