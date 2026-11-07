@@ -91,6 +91,15 @@
                         + perlin3D(float3(seed*0.13, time*0.41, pos.y*0.01)) * 5.0 * spinMul;
         aeroTorqueRoll = perlin3D(float3(seed*0.2, time*0.33, pos.x*0.01)) * spinBase * spinMul;
         aeroTorqueYaw = sin(time * (0.9 + frac(seed*0.037)*0.5) + seed*15.0) * 8.0 * spinMul;
+    } else if(type==18u && !grounded && p.extra2.x < 0.5){
+        // #12362 器物/碎片下落随机小幅翻滚(风主令) — 实体坠落tumble:
+        // 低频噪声扭矩持续缓转(非叶片高频颤动), 叠加出生随机初角速度
+        // (cs_emit)与阵风扰动; 入水后(extra2.x≥1哨兵)浮态姿态由c2
+        // 全权管理(展平+缓转), 落地(grounded)自然停驻 — 本分支退出
+        aeroTorquePitch = pitchNoise * 4.0 + gustImpulse * 3.0;
+        aeroTorqueRoll  = perlin3D(float3(seed*0.21, time*0.31, pos.x*0.011)) * 3.0;
+        aeroTorqueYaw   = sin(time * (0.6 + frac(seed*0.043)*0.7) + seed*13.0) * 4.0
+                        + perlin3D(float3(seed*0.17, time*0.37, pos.y*0.012)) * 2.5;
     }
     // 流光发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
     // 不同变体不同转速与方向 (萤火虫5/熔滴6/电弧7/流星8/光斑9不转: 有体态/轨迹语义)
@@ -113,9 +122,10 @@
     if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u && type!=5u
        && !floatingW
        && !(type==4u && sparkSpdMul <= 0.0)){
-    // 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼0.82(防翻滚瞬衰)
+    // 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼0.82(防翻滚瞬衰);
+    // 器物(18)温和0.96 — 通用0.5会把tumble扭矩1-2帧掐死=下落姿态冻结
     float pitchDamp = (isFlat || flakeFlat) ? lerp(0.86, 0.94, seedB)
-                    : ((type==8u) ? 0.82 : 0.5);
+                    : ((type==8u) ? 0.82 : ((type==18u) ? 0.96 : 0.5));
     pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
     // 限制最大角速度
     pitchVel = clamp(pitchVel, -20.0, 20.0);

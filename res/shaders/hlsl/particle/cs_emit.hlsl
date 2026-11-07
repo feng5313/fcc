@@ -797,6 +797,15 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // =贴图采空槽UV错乱。
     uint builtinDom = (pt==1u) ? 12u : 10u;
     if(variant >= builtinDom && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
+    // #12359 器物真实尺寸比例: 动态mesh域变体user.w>0.01=真实比例因子
+    // (器物kRealScale锚=啤酒瓶0.24m; 碎片/导入模型user.w=0恒等)。psize在
+    // 上方已按type sizeScale归一, 此处再乘per-variant比例 → size=10时
+    // 油桶(×3.667)≈7.7×网球(×0.279)大; 物理半径rPx同读posSize.w全链一致。
+    {
+        float4 usrSc = varParams[min(ptOrig, 63u) * 1024u
+                                 + min(variant, 255u) * 4u + 3u];
+        if(usrSc.w > 0.01) psize *= usrSc.w;
+    }
     // === #10150 雪雹出生落点反推 (风主令: 参考落叶#9954, 3D空间粒子) ===
     // 旧出生带z≈0扁平 → 全部同深度 → 同一投影水线(z≈0线, 图片中段)齐刷刷
     // 消失。反推: 目标落点=水域∩图底1/4(叶#9954同带v[0.75,0.92], 窄水回退
@@ -1042,6 +1051,13 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
     if(pt==12u){ irv=0.0; initRoll=psize; }
     if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
+    // #12362 器物域下落随机小幅旋转初速(风主令): 出生pitchVel/yawVel随机
+    // ±0.4~0.8rad/s + c1持续噪声扭矩 = 实体坠落tumble观感; 摆放钉定
+    // (emitShift.z)在下方L1138清零不转; 碎片出生走碎裂块(自angVel随机)
+    if(ptOrig >= 18u){
+        ipv = (rnd() - 0.5) * 1.6;
+        iyv = (rnd() - 0.5) * 1.2;
+    }
     p.rotation=float4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=float4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
     // 鱼群槽位(variant5-9)出生时映射渲染物种texIdx=62-66 —

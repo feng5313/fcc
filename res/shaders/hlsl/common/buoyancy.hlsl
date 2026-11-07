@@ -76,10 +76,14 @@ float4 buoyBodyForce(float sub_m, float r_m, float rho,
     if (sFrac <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     // 浮力: F/m = g·(Vs/Vf)/ρ 沿法线向上 (ρ相对水, g px域)
     float aB = kBuoyG * sFrac / max(rho, 0.05);
-    // 水阻力 (浸没比加权; 线性 1.2/s + 二次 0.002/px) + 附加质量
+    // 水阻力 (浸没比加权; 线性 2.4/s + 二次 0.005/px) + 附加质量
+    // #12359 阻力×2(风主令: 碎片落水在水面弹跳过高) — 低密度物(木0.2)
+    // 全浸浮力a=g/ρ=4900px/s², 旧阻力(1.2/0.002)耗散不足→出水速度≈入水
+    // 速度=蹦床; ×2后上浮段600px/s时阻力≈3900px/s², 动能大部分耗散,
+    // 冒头即稳(真实木板入水扑通贴面, 冒头<~30px)。
     float vRelMag = length(vRel_px);
-    float3 aDrag = -(vRel_px * (1.2 * sFrac)
-                   + vRel_px * vRelMag * (0.002 * sFrac));
+    float3 aDrag = -(vRel_px * (2.4 * sFrac)
+                   + vRel_px * vRelMag * (0.005 * sFrac));
     float3 a = nUp * aB + aDrag;
     a /= (1.0 + 0.5 * sFrac);   // 附加质量 (流体伴随加速)
     return float4(a, sFrac);

@@ -78,6 +78,17 @@ const ArtDef kArts[10] = {
 // 油桶→金属 橡木桶→木 足球→球皮 网球→球皮
 const int kShardMat[10] = {2, 1, 3, 4, 0, 0, 1, 0, 5, 5};
 
+// #12359 真实尺寸比例(风主令: 保持默认大小10, 模型比例符合现实尺寸):
+// 各器物真实高度/直径(米), 锚=啤酒瓶0.24m(1.0) → size=10时各器物像素
+// 尺寸正比真实物体。发射时cs_emit按变体user.w乘算(碎片继承母体size
+// 自动同比例; 物理半径/浮沉过渡带/水波半径全链同步)。
+const float kArtRealH[10] = {   // 真实高度m
+    0.24f, 0.115f, 0.30f, 0.25f, 0.50f,
+    0.42f, 0.88f, 0.86f, 0.22f, 0.067f};
+const float kRealScale[10] = {  // 锚=啤酒瓶
+    1.00f, 0.479f, 1.25f, 1.042f, 2.083f,
+    1.75f, 3.667f, 3.583f, 0.917f, 0.279f};
+
 // 碎片变体声明: 真实材质密度(木/球皮浮, 金属/玻璃/瓷/陶沉)
 struct ShardDef {
     const char *cn, *en, *ja, *fr, *de, *es;
@@ -266,14 +277,15 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
     }
 
     // ---- C. 器物per-variant user回填: 密度+碎裂哨兵(user.y=100+碎片类型
-    // id, c2门控[100,164))+材质碎片变体(user.z) ----
+    // id, c2门控[100,164))+材质碎片变体(user.z)+真实比例(user.w=kRealScale
+    // #12359, cs_emit发射size×user.w → 油桶≈7.7×网球大, 比例符合现实) ----
     for (int i = 0; i < 10; i++) {
         nlohmann::json sp = {
             {"type", ty}, {"variant", i},
             {"user", nlohmann::json::array(
                 {kArts[i].density,
                  kShardSentinelBase + (float)tySh,
-                 (float)kShardMat[i], 0.0f})}};
+                 (float)kShardMat[i], kRealScale[i]})}};
         out = nlohmann::json::object();
         fccrpc::rpcParticle("set_params", sp, out);
         if (out.contains("error")) {

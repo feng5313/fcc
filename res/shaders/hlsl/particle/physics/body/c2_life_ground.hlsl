@@ -224,7 +224,8 @@
                                 : float3(cos(raS * 6.2832), 0.0,
                                          sin(raS * 6.2832));
                             float spdS = 45.0 + rbS * 50.0;
-                            float lifeS = 7.0 + rcS * 6.0;
+                            // #12360 碎片寿命=继承母粒子剩余寿命(风主令)
+                            float lifeS = max(life, 0.5);
                             Particle sg;
                             sg.posSize = float4(
                                 pos + o2 * size * screenScale, size);
@@ -251,11 +252,12 @@
                                 InterlockedAdd(
                                     counters[0].emitterAlive[emIdSh], 1u);
                         }
-                        // 碎裂冲击涟漪(水面处)
+                        // 碎裂冲击涟漪(水面处) — #12361 强度对齐鼠标交互
+                        // (kClickStrength=0.14, dx11_ripples同源)
                         if(overWater && posScr.y < floorYW + size * 2.0)
                             waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
                                        max(10.0, size * 0.8) * screenScale,
-                                       0.10, 2.0);
+                                       0.14, 2.0);
                         life = 0.0;   // 母体消亡(统一死亡回收)
                         vel = float3(0.0, 0.0, 0.0);
                     }
@@ -650,8 +652,14 @@
                     // 到半浸平衡, 浸没不足(重物)持续下沉到底; 与瞬时浮力
                     // 方向一致不打架。
                     vel.y += (bf.w - min(buoyRhoT, 1.0)) * 600.0 * dt;
-                    // 首次入水: 涟漪事件(半径∝物体, 强度∝冲击速度)
+                    // 首次入水: 撞击衰减+涟漪事件(半径∝物体)
                     if(p.extra2.x < 0.5){
+                        // #12359 入水slamming衰减(风主令: 碎片落水弹跳过高
+                        // 不符合现实): 水面冲击阶段水花飞溅+附加质量耗散
+                        // 大部分垂直动量(实心体入水速度保留~25%), 消除
+                        // "浮力弹簧场"下低密度物(木0.2全浸a=g/ρ=4900px/s²)
+                        // 近弹塑性回弹(出水速度≈入水速度)的蹦床观感。
+                        vel.y *= 0.25;
                         // #2605: mesh域(beh17/18)extra2.x/y兼任轨道yaw/pitch
                         // — 原恒写1.0rad=全部物体同角硬跳变; 改写随机朝向
                         // (值≥1保持"已入水"哨兵语义<c2块内<0.5判定),
@@ -662,8 +670,10 @@
                         } else {
                             p.extra2.x = 1.0;
                         }
+                        // #12361 落水激发水波强度=鼠标交互同级
+                        // (kClickStrength=0.14, 海洋模式inject链×3同鼠标)
                         waterEvent(iuvB, max(10.0, size * 0.9) * screenScale,
-                                   clamp(abs(vel.y) / 900.0, 0.05, 0.20), 2.0);
+                                   0.14, 2.0);
                     }
                 }
                 // === #11328 风主令: 3D浮力物体真实边缘碰撞(不淡出) ===
