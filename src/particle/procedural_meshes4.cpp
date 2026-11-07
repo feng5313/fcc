@@ -607,92 +607,288 @@ ParticleMesh generateArtifactMesh(int kind) {
 }
 
 // ----------------------------------------------------------------------------
-// 器物碎片切割器(#2605风主#12304) — 实现见 particle_mesh.h 声明注释
+// 器物Voronoi破碎器(#2605风主#12304/#12337/#12343: 三角形细分任意切割,
+// 禁经纬规则剖分) — 3A标准Cell Fracture: 随机站点中分面(任意斜向)对mesh
+// 做半空间切割, 穿越三角形Sutherland-Hodgman精确细分(交点吸附切割面),
+// 断口noise位移=粗糙锯齿茬口, 断面凸包扇形cap
 // ----------------------------------------------------------------------------
 void splitArtifactMesh(const ParticleMesh& src, int kind,
                        ParticleMesh& whole, ParticleMesh pieces[6]) {
     whole = src;   // uvRaw/textureIndex等元数据继承
-    for (int pc0 = 0; pc0 < 6; pc0++) pieces[pc0] = ParticleMesh();
+    for (int pc = 0; pc < 6; pc++) pieces[pc] = ParticleMesh();
     // 变瘪变体(#12304风主): 易拉罐1/油桶6(踩瘪压瘪)+球8/9(泄气)走morph
     // 模块(vs_morph), 不切割不碎裂 — pieces留空
     if (kind == 1 || kind == 6 || kind >= 8) return;
 
-    // 切割参数: 水平刀高度(v域0..1); 竖直刀方位角(per kind固定)
-    static const float kYCut[8] = {0.30f, 0.40f, 0.42f, 0.40f,
-                                   0.45f, 0.42f, 0.45f, 0.42f};
-    const float yCut = kYCut[kind] - 0.5f;
-    const float th = fmodf(0.618034f * (float)(kind * 3 + 1), 1.0f) * PI;
-    const float c1 = cosf(th), s1 = sinf(th);
-    const float c2 = -s1, s2 = c1;
-    auto pieceOf = [&](float x, float y, float z) -> int {
-        if (y > yCut)
-            return (x * c1 + z * s1 > 0.0f) ? 0 : 1;    // 上A/上B
-        float d1 = x * c1 + z * s1, d2 = x * c2 + z * s2;
-        return 2 + (d1 > 0.0f ? 0 : 2) + (d2 > 0.0f ? 0 : 1);
+    // ---- RNG + 3D value noise(断口粗糙度; 位置确定性=cap/墙顶点位移一致) ----
+    uint32_t sdV = 2605u + (uint32_t)kind * 977u;
+    auto rndV = [&sdV]() {
+        sdV = sdV * 1664525u + 1013904223u;
+        return (sdV >> 8) / 16777216.0f;
+    };
+    auto hashI = [](int x, int y, int z, uint32_t s) {
+        uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u
+                   + (uint32_t)z * 1274126177u + s * 2654435761u + 0x9E3779B9u;
+        h ^= h >> 13; h *= 1103515245u; h ^= h >> 16;
+        return (float)(h & 0xFFFFFFu) * (1.0f / 16777216.0f);
+    };
+    auto noise3 = [&](float x, float y, float z) {
+        const float fx = floorf(x), fy = floorf(y), fz = floorf(z);
+        float tx = x - fx, ty = y - fy, tz = z - fz;
+        tx = tx * tx * (3.0f - 2.0f * tx);
+        ty = ty * ty * (3.0f - 2.0f * ty);
+        tz = tz * tz * (3.0f - 2.0f * tz);
+        const int X = (int)fx, Y = (int)fy, Z = (int)fz;
+        float c[8];
+        int ci = 0;
+        for (int dz = 0; dz <= 1; dz++)
+            for (int dy = 0; dy <= 1; dy++)
+                for (int dx = 0; dx <= 1; dx++)
+                    c[ci++] = hashI(X + dx, Y + dy, Z + dz, sdV ^ 0xA5A5u);
+        const float c00 = c[0] + (c[1] - c[0]) * tx;
+        const float c10 = c[2] + (c[3] - c[2]) * tx;
+        const float c01 = c[4] + (c[5] - c[4]) * tx;
+        const float c11 = c[6] + (c[7] - c[6]) * tx;
+        const float c0 = c00 + (c10 - c00) * ty;
+        const float c1 = c01 + (c11 - c01) * ty;
+        return c0 + (c1 - c0) * tz;
     };
 
-    // 1) whole: 展开三角形流 + 法线piece编码; pieces: 同三角形分桶
+    const int nVtx = (int)src.vertices.size();
+    float mcx = 0.0f, mcy = 0.0f, mcz = 0.0f;
+    for (auto& v : src.vertices) { mcx += v.x; mcy += v.y; mcz += v.z; }
+    const float invM = 1.0f / (float)nVtx;
+    mcx *= invM; mcy *= invM; mcz *= invM;
+
+    // ---- 1) Voronoi站点: 表面随机顶点向质心随机收缩(0.45~0.85) → 贴壁
+    //         薄壳cell(碎片大小天然不均) + 最小间距(防退化细条cell) ----
+    const int nSite = 4 + (int)(rndV() * 2.99f);   // 4~6片
+    float sx[6] = {0}, sy[6] = {0}, sz[6] = {0};
+    int nReal = 0;
+    for (int k = 0; k < nSite; k++) {
+        for (int tries = 0; tries < 24; tries++) {
+            const MeshVertex& pv0 =
+                src.vertices[(int)(rndV() * (float)(nVtx - 1))];
+            const float pull = 0.45f + rndV() * 0.40f;
+            const float tx = (pv0.x - mcx) * pull + mcx + (rndV() - 0.5f) * 0.10f;
+            const float ty = (pv0.y - mcy) * pull + mcy + (rndV() - 0.5f) * 0.10f;
+            const float tz = (pv0.z - mcz) * pull + mcz + (rndV() - 0.5f) * 0.10f;
+            float md2 = 1e9f;
+            for (int j = 0; j < nReal; j++) {
+                const float dd = (tx - sx[j]) * (tx - sx[j])
+                               + (ty - sy[j]) * (ty - sy[j])
+                               + (tz - sz[j]) * (tz - sz[j]);
+                if (dd < md2) md2 = dd;
+            }
+            if (md2 > 0.030f || tries == 23) {   // 0.173²; 重试耗尽则放宽
+                sx[nReal] = tx; sy[nReal] = ty; sz[nReal] = tz;
+                nReal++;
+                break;
+            }
+        }
+    }
+    if (nReal < 3) return;   // 退化兜底: whole=src保持完整(piece0语义)
+
+    // 中分面表: cell k被pl[k][j]切割, dot(n,x)<d为k侧(保留侧)
+    struct Plane { float nx, ny, nz, d; };
+    Plane pl[6][6];
+    for (int k = 0; k < nReal; k++) {
+        for (int j = 0; j < nReal; j++) {
+            if (j == k) continue;
+            float vx = sx[j] - sx[k], vy = sy[j] - sy[k], vz = sz[j] - sz[k];
+            const float L = sqrtf(vx * vx + vy * vy + vz * vz) + 1e-9f;
+            vx /= L; vy /= L; vz /= L;
+            pl[k][j].nx = vx; pl[k][j].ny = vy; pl[k][j].nz = vz;
+            pl[k][j].d = vx * (sx[j] + sx[k]) * 0.5f
+                       + vy * (sy[j] + sy[k]) * 0.5f
+                       + vz * (sz[j] + sz[k]) * 0.5f;
+        }
+    }
+
+    // ---- 2) 逐cell半空间切割: 三角形细分(Sutherland-Hodgman, 绕序保持) —
+    //         穿越三角形的每条边与平面求交生成新顶点(精确吸附到面),
+    //         三角→(1~4)子三角扇; 与原网格经纬边完全无关 ----
+    struct Cell {
+        std::vector<MeshVertex> v;
+        std::vector<uint32_t> idx;
+        std::vector<int8_t> tag;   // 顶点来源切割面id(-1=原生)
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+        bool valid = false;
+    };
+    auto clipCell = [](Cell& c, int pid, const Plane& p) {
+        const float EPS = 1e-4f;
+        auto dist = [&](const MeshVertex& w) {
+            return w.x * p.nx + w.y * p.ny + w.z * p.nz - p.d;
+        };
+        auto lerpV = [&](uint32_t a, uint32_t b, float da, float db) {
+            const float t = da / (da - db);
+            MeshVertex r;
+            r.x = c.v[a].x + (c.v[b].x - c.v[a].x) * t;
+            r.y = c.v[a].y + (c.v[b].y - c.v[a].y) * t;
+            r.z = c.v[a].z + (c.v[b].z - c.v[a].z) * t;
+            r.u = c.v[a].u + (c.v[b].u - c.v[a].u) * t;
+            r.v = c.v[a].v + (c.v[b].v - c.v[a].v) * t;
+            r.nx = c.v[a].nx + (c.v[b].nx - c.v[a].nx) * t;
+            r.ny = c.v[a].ny + (c.v[b].ny - c.v[a].ny) * t;
+            r.nz = c.v[a].nz + (c.v[b].nz - c.v[a].nz) * t;
+            const float dr = r.x * p.nx + r.y * p.ny + r.z * p.nz - p.d;
+            r.x -= dr * p.nx; r.y -= dr * p.ny; r.z -= dr * p.nz;
+            c.v.push_back(r);
+            c.tag.push_back((int8_t)pid);
+            return (uint32_t)(c.v.size() - 1);
+        };
+        std::vector<uint32_t> out;
+        out.reserve(c.idx.size());
+        for (size_t t = 0; t + 2 < c.idx.size(); t += 3) {
+            uint32_t id[3] = {c.idx[t], c.idx[t + 1], c.idx[t + 2]};
+            float dd[3];
+            int ss[3];
+            for (int i = 0; i < 3; i++) {
+                dd[i] = dist(c.v[id[i]]);
+                ss[i] = (dd[i] > EPS) ? 1 : ((dd[i] < -EPS) ? -1 : 0);
+                if (ss[i] == 0) {   // 贴面顶点吸附到面上(cap共面前提)
+                    MeshVertex& w = c.v[id[i]];
+                    w.x -= dd[i] * p.nx; w.y -= dd[i] * p.ny;
+                    w.z -= dd[i] * p.nz;
+                    dd[i] = 0.0f;
+                }
+            }
+            if (ss[0] <= 0 && ss[1] <= 0 && ss[2] <= 0) {
+                out.push_back(id[0]); out.push_back(id[1]);
+                out.push_back(id[2]);
+                continue;
+            }
+            if (ss[0] > 0 && ss[1] > 0 && ss[2] > 0) continue;
+            // 边遍历细分: 内/外交替输出交点+内侧顶点(≤4点凸多边形)
+            uint32_t poly[4];
+            int np = 0;
+            for (int e = 0; e < 3; e++) {
+                const int cur = e, nxt = (e + 1) % 3;
+                const bool cin = ss[cur] <= 0, nin = ss[nxt] <= 0;
+                if (cin != nin)
+                    poly[np++] = lerpV(id[cur], id[nxt], dd[cur], dd[nxt]);
+                if (nin) poly[np++] = id[nxt];
+            }
+            for (int i = 1; i + 1 < np; i++) {
+                out.push_back(poly[0]);
+                out.push_back(poly[i]);
+                out.push_back(poly[i + 1]);
+            }
+        }
+        c.idx.swap(out);
+    };
+
+    Cell cell[6];
+    for (int k = 0; k < nReal; k++) {
+        Cell& c = cell[k];
+        c.v = src.vertices;
+        c.idx = src.indices;
+        c.tag.assign(c.v.size(), (int8_t)-1);
+        for (int j = 0; j < nReal; j++) {
+            if (j == k) continue;
+            clipCell(c, j, pl[k][j]);
+        }
+        c.valid = c.idx.size() >= 6;
+        if (c.valid) {   // 质心(被引用顶点)
+            std::vector<bool> used(c.v.size(), false);
+            for (uint32_t i : c.idx) used[i] = true;
+            float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+            int nU = 0;
+            for (size_t i = 0; i < c.v.size(); i++) {
+                if (!used[i]) continue;
+                gx += c.v[i].x; gy += c.v[i].y; gz += c.v[i].z;
+                nU++;
+            }
+            if (nU > 0) {
+                c.cx = gx / (float)nU;
+                c.cy = gy / (float)nU;
+                c.cz = gz / (float)nU;
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+
+    // ---- 3) cell排序: 质心y降序(piece0=最顶片 — VS裂缝/缺失档顶部先裂) ----
+    int order[6];
+    int nOrd = 0;
+    for (int k = 0; k < nReal; k++)
+        if (cell[k].valid) order[nOrd++] = k;
+    if (nOrd == 0) return;   // 全退化: whole=src保持完整
+    std::stable_sort(order, order + nOrd, [&](int a, int b) {
+        return cell[a].cy > cell[b].cy;
+    });
+
+    // ---- 4) whole流: 全cell undisplaced三角形+piece编码法线(值拷贝,
+    //         dmg=0时相邻cell共面顶点完全一致=完全缝合无缝) ----
     whole.vertices.clear();
     whole.indices.clear();
     whole.variantOffsets.clear();
-    std::vector<MeshVertex> pv[6];
-    std::vector<uint32_t> pi[6];
-    for (size_t t = 0; t + 2 < src.indices.size(); t += 3) {
-        const MeshVertex* tv[3];
-        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
-        for (int k = 0; k < 3; k++) {
-            tv[k] = &src.vertices[src.indices[t + k]];
-            cx += tv[k]->x; cy += tv[k]->y; cz += tv[k]->z;
+    for (int r = 0; r < nOrd; r++) {
+        Cell& c = cell[order[r]];
+        const float tg = 1.0f + (float)r * 0.125f;   // VS: floor((len-1)*8+.5)
+        for (size_t t = 0; t + 2 < c.idx.size(); t += 3) {
+            const uint32_t wb = (uint32_t)whole.vertices.size();
+            for (int i = 0; i < 3; i++) {
+                MeshVertex v = c.v[c.idx[t + i]];
+                v.nx *= tg; v.ny *= tg; v.nz *= tg;
+                whole.vertices.push_back(v);
+            }
+            pushTri(whole.indices, wb, wb + 1, wb + 2);
         }
-        int pc = pieceOf(cx / 3.0f, cy / 3.0f, cz / 3.0f);
-        uint32_t wb = (uint32_t)whole.vertices.size();
-        uint32_t pb = (uint32_t)pv[pc].size();
-        for (int k = 0; k < 3; k++) {
-            MeshVertex v = *tv[k];
-            const float tag = 1.0f + pc * 0.125f;   // VS: floor((len-1)*8+.5)
-            v.nx *= tag; v.ny *= tag; v.nz *= tag;
-            whole.vertices.push_back(v);
-            pv[pc].push_back(*tv[k]);               // 碎片流法线保持单位
-        }
-        whole.indices.push_back(wb);
-        whole.indices.push_back(wb + 1);
-        whole.indices.push_back(wb + 2);
-        pi[pc].push_back(pb);
-        pi[pc].push_back(pb + 1);
-        pi[pc].push_back(pb + 2);
     }
 
-    // 2) pieces: 质心化 + 3断面cap(水平/刀1/刀2)
-    for (int pc = 0; pc < 6; pc++) {
-        ParticleMesh& pm = pieces[pc];
-        pm.uvRaw = true;
-        pm.vertices = pv[pc];
-        pm.indices = pi[pc];
-        if (pm.vertices.empty()) continue;
-        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
-        for (auto& v : pm.vertices) { gx += v.x; gy += v.y; gz += v.z; }
-        const float invN = 1.0f / (float)pm.vertices.size();
-        gx *= invN; gy *= invN; gz *= invN;
+    // ---- 5) 断口噪声位移(仅pieces流; whole已是独立值拷贝不受影响):
+    //         切割面顶点沿面法线noise3位移 → 粗糙锯齿茬口; 噪声按位置取值
+    //         → cap凸包顶点与墙体顶点位移天然一致(无裂缝) ----
+    const float nAmp = 0.042f + rndV() * 0.020f;
+    const float nFrq = 2.5f + rndV() * 2.5f;
+    for (int r = 0; r < nOrd; r++) {
+        Cell& c = cell[order[r]];
+        const int k = order[r];
+        std::vector<bool> used(c.v.size(), false);
+        for (uint32_t i : c.idx) used[i] = true;
+        for (size_t i = 0; i < c.v.size(); i++) {
+            if (!used[i] || c.tag[i] < 0) continue;
+            const Plane& p = pl[k][c.tag[i]];
+            const float d = (noise3(c.v[i].x * nFrq + 13.7f,
+                                    c.v[i].y * nFrq + 7.3f,
+                                    c.v[i].z * nFrq + 3.1f) - 0.5f) * 2.0f
+                              * nAmp
+                          + (hashI((int)i * 31 + k, k, 1, sdV) - 0.5f)
+                              * 0.012f;
+            c.v[i].x += p.nx * d;
+            c.v[i].y += p.ny * d;
+            c.v[i].z += p.nz * d;
+        }
 
-        // 断面cap: 贴面顶点(|距离|<ε)投影→2D凸包(CCW)→扇形; ε=半三角形层
-        auto addCap = [&](float nx, float ny, float nz, float d,
-                          float ax, float ay, float az,
-                          float bx, float by, float bz) {
-            struct P2 { float u, v, x, y, z; };
+        // ---- 6) 断面cap: 每切割面的幸存贴面顶点(tag==j)→平面2D凸包→
+        //         扇形; 顶点取位移后位置=凹凸断口面; UV v=0.995暗色行 ----
+        auto addCap = [&](int j) {
+            const Plane& p = pl[k][j];
+            // 平面正交基(e1×e2=n): hull CCW绕序→扇形法线=+n
+            float e1x = 0.0f, e1y = 0.0f, e1z = 0.0f;
+            if (fabsf(p.nx) < 0.7f) e1x = 1.0f; else e1y = 1.0f;
+            const float dp = e1x * p.nx + e1y * p.ny + e1z * p.nz;
+            e1x -= p.nx * dp; e1y -= p.ny * dp; e1z -= p.nz * dp;
+            const float e1l =
+                sqrtf(e1x * e1x + e1y * e1y + e1z * e1z) + 1e-9f;
+            e1x /= e1l; e1y /= e1l; e1z /= e1l;
+            const float e2x = p.ny * e1z - p.nz * e1y;
+            const float e2y = p.nz * e1x - p.nx * e1z;
+            const float e2z = p.nx * e1y - p.ny * e1x;
+            struct P2 { float u, v; uint32_t id; };
             std::vector<P2> pts;
-            for (auto& v : pm.vertices) {
-                float pd = v.x * nx + v.y * ny + v.z * nz - d;
-                if (fabsf(pd) > 0.062f) continue;
-                float px = v.x - pd * nx, py = v.y - pd * ny,
-                      pz = v.z - pd * nz;
+            for (size_t i = 0; i < c.v.size(); i++) {
+                if (!used[i] || c.tag[i] != j) continue;
                 P2 q;
-                q.u = px * ax + py * ay + pz * az;
-                q.v = px * bx + py * by + pz * bz;
-                q.x = px; q.y = py; q.z = pz;
+                q.u = c.v[i].x * e1x + c.v[i].y * e1y + c.v[i].z * e1z;
+                q.v = c.v[i].x * e2x + c.v[i].y * e2y + c.v[i].z * e2z;
+                q.id = (uint32_t)i;
                 pts.push_back(q);
             }
             if (pts.size() < 3) return;
-            // 2D凸包(Andrew monotone chain, 输出CCW)
+            // 2D凸包(Andrew monotone chain, CCW)
             std::sort(pts.begin(), pts.end(),
                       [](const P2& a, const P2& b) {
                           return a.u < b.u || (a.u == b.u && a.v < b.v);
@@ -702,75 +898,82 @@ void splitArtifactMesh(const ParticleMesh& src, int kind,
                      - (a.v - o.v) * (b.u - o.u);
             };
             std::vector<int> hull(2 * pts.size());
-            int k = 0;
+            int hk = 0;
             for (int i = 0; i < (int)pts.size(); i++) {
-                while (k >= 2
-                       && cross2(pts[hull[k - 2]], pts[hull[k - 1]],
-                                 pts[i]) <= 0.0f)
-                    k--;
-                hull[k++] = (int)i;
+                while (hk >= 2 && cross2(pts[hull[hk - 2]],
+                                         pts[hull[hk - 1]],
+                                         pts[i]) <= 0.0f)
+                    hk--;
+                hull[hk++] = (int)i;
             }
-            const int lower = k + 1;
+            const int lower = hk + 1;
             for (int i = (int)pts.size() - 2; i >= 0; i--) {
-                while (k >= lower
-                       && cross2(pts[hull[k - 2]], pts[hull[k - 1]],
-                                 pts[i]) <= 0.0f)
-                    k--;
-                hull[k++] = (int)i;
+                while (hk >= lower && cross2(pts[hull[hk - 2]],
+                                             pts[hull[hk - 1]],
+                                             pts[i]) <= 0.0f)
+                    hk--;
+                hull[hk++] = (int)i;
             }
-            hull.resize(k - 1);   // 末点=首点重复
+            hull.resize(hk - 1);   // 末点=首点重复
             if ((int)hull.size() < 3) return;
-            // cap中心(面内投影均值) + 法线朝背离piece质心侧
             float mcu = 0.0f, mcv = 0.0f;
             for (int i : hull) { mcu += pts[i].u; mcv += pts[i].v; }
             mcu /= (float)hull.size();
             mcv /= (float)hull.size();
             float ccx = 0.0f, ccy = 0.0f, ccz = 0.0f;
-            for (auto& q : pts) { ccx += q.x; ccy += q.y; ccz += q.z; }
-            ccx /= (float)pts.size();
-            ccy /= (float)pts.size();
-            ccz /= (float)pts.size();
-            float sgn = ((ccx - gx) * nx + (ccy - gy) * ny
-                         + (ccz - gz) * nz >= 0.0f) ? 1.0f : -1.0f;
-            uint32_t ci = (uint32_t)pm.vertices.size();
-            {
-                MeshVertex c;
-                c.x = ccx; c.y = ccy; c.z = ccz;
-                c.u = 0.5f; c.v = 0.995f;   // 断面暗色行
-                c.nx = 0; c.ny = 0; c.nz = 1;
-                pm.vertices.push_back(c);
+            for (int i : hull) {
+                const MeshVertex& w = c.v[pts[i].id];
+                ccx += w.x; ccy += w.y; ccz += w.z;
             }
-            uint32_t h0 = (uint32_t)pm.vertices.size();
-            for (int i = 0; i < (int)hull.size(); i++) {
-                const P2& q = pts[hull[i]];
+            ccx /= (float)hull.size();
+            ccy /= (float)hull.size();
+            ccz /= (float)hull.size();
+            // cap朝向: cap中心-cell质心 与面法线同向→扇形(c,a,b)法线=+n朝外
+            const float sgn = ((ccx - c.cx) * p.nx + (ccy - c.cy) * p.ny
+                               + (ccz - c.cz) * p.nz >= 0.0f) ? 1.0f : -1.0f;
+            uint32_t ci = (uint32_t)c.v.size();
+            {
                 MeshVertex v;
-                v.x = q.x; v.y = q.y; v.z = q.z;
-                float ang = atan2f(q.v - mcv, q.u - mcu);
+                v.x = ccx; v.y = ccy; v.z = ccz;
+                v.u = 0.5f; v.v = 0.995f;   // 断面暗色行
+                v.nx = 0; v.ny = 0; v.nz = 1;
+                c.v.push_back(v);
+                c.tag.push_back((int8_t)j);
+            }
+            const uint32_t h0 = (uint32_t)c.v.size();
+            for (int i = 0; i < (int)hull.size(); i++) {
+                const MeshVertex& w = c.v[pts[i].id];
+                MeshVertex v;
+                v.x = w.x; v.y = w.y; v.z = w.z;
+                const float ang = atan2f(pts[i].v - mcv, pts[i].u - mcu);
                 v.u = fabsf(ang / (2.0f * PI)) * 0.90f + 0.05f;
                 v.v = 0.995f;
                 v.nx = 0; v.ny = 0; v.nz = 1;
-                pm.vertices.push_back(v);
+                c.v.push_back(v);
+                c.tag.push_back((int8_t)j);
             }
-            // 凸包CCW在基(e1,e2)右手系(×=n)下扇形(c,i,i+1)法线=+n;
-            // sgn<0时交换绕序 → cap恒朝外(不依赖signed volume校正)
             for (int i = 0; i < (int)hull.size(); i++) {
-                uint32_t a = h0 + (uint32_t)i;
-                uint32_t b = h0 + (uint32_t)((i + 1) % (int)hull.size());
-                if (sgn > 0.0f) {
-                    pushTri(pm.indices, ci, a, b);
-                } else {
-                    pushTri(pm.indices, ci, b, a);
-                }
+                const uint32_t a = h0 + (uint32_t)i;
+                const uint32_t b =
+                    h0 + (uint32_t)((i + 1) % (int)hull.size());
+                if (sgn > 0.0f) pushTri(c.idx, ci, a, b);
+                else pushTri(c.idx, ci, b, a);
             }
         };
-        addCap(0.0f, 1.0f, 0.0f, yCut, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
-        addCap(c1, 0.0f, s1, 0.0f, -s1, 0.0f, c1, 0.0f, 1.0f, 0.0f);
-        addCap(c2, 0.0f, s2, 0.0f, -s2, 0.0f, c2, 0.0f, 1.0f, 0.0f);
-        // 质心化(碎片翻滚绕自身质心, 不绕母体中心)
-        for (auto& v : pm.vertices) {
-            v.x -= gx; v.y -= gy; v.z -= gz;
+        for (int j = 0; j < nReal; j++) {
+            if (j == k) continue;
+            addCap(j);
         }
-        recalcMeshNormals(pm);
+
+        // ---- 7) piece输出: 质心化(碎片翻滚绕自身质心)+精确法线 ----
+        for (auto& v : c.v) {
+            v.x -= c.cx; v.y -= c.cy; v.z -= c.cz;
+        }
+        pieces[r].uvRaw = true;
+        pieces[r].vertices = c.v;
+        pieces[r].indices = c.idx;
+        if (!pieces[r].valid()) pieces[r] = ParticleMesh();
+        else recalcMeshNormals(pieces[r]);
     }
 }
 
