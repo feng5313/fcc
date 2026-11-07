@@ -168,6 +168,12 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
                                     // 下落轨迹被风大幅吹偏不真实); 键映射
                                     // 面板paramWindFactor_+emitter override双链
                                     {"windFactorOverride", 0.05f},
+                                    // #12365 微风/声浪系数默认1000(风主令):
+                                    // 面板breezeScale_/airwaveScale_+emitter
+                                    // 双链(滑条0~80000/0~30000域内); 碎片
+                                    // behavior域聚合(ti=behaviorOf)同槽继承
+                                    {"breezeScale", 1000.0f},
+                                    {"airwaveScale", 1000.0f},
                                     // 材质默认(风主#12286): 法线贴图开(纹理
                                     // 细节丰富, PBR分支), 各向异性类型级关
                                     // (随机模式混变体; 指定变体经面板
