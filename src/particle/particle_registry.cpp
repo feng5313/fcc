@@ -734,6 +734,24 @@ float ParticleRegistry::densityOf(int type) const {
     return it == types_.end() ? 0.0f : it->second.defaults.density;
 }
 
+// #12296 渲染尺寸缩放(动态mesh域出生/摆放pin posSize.w乘数)
+bool ParticleRegistry::setSizeScale(int type, float scale) {
+    if (scale < 0.05f || scale > 50.0f) return false;
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    if (it->second.defaults.sizeScale == scale) return true;
+    it->second.defaults.sizeScale = scale;
+    version_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+float ParticleRegistry::sizeScaleOf(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? 1.0f : it->second.defaults.sizeScale;
+}
+
 // 面板可见性(#2108): 扩展内部类型不出现在特效编辑面板按钮区
 bool ParticleRegistry::setTypeHidden(int type, bool hidden) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -747,6 +765,23 @@ bool ParticleRegistry::isTypeHidden(int type) const {
     std::lock_guard<std::mutex> lk(mtx_);
     auto it = types_.find(type);
     return it == types_.end() ? false : it->second.hidden;
+}
+
+// 面板按钮插入锚(#2605): 动态类型按钮插到指定内置类型按钮之后
+bool ParticleRegistry::setUIAfter(int type, int afterTypeId) {
+    if (afterTypeId < -1 || afterTypeId >= (int)ParticleType::Count)
+        return false;
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    if (it == types_.end()) return false;
+    it->second.uiAfter = afterTypeId;
+    return true;
+}
+
+int ParticleRegistry::uiAfterOf(int type) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = types_.find(type);
+    return it == types_.end() ? -1 : it->second.uiAfter;
 }
 
 
@@ -1290,6 +1325,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             if (reg.setTypeHidden(type, true))
                 out["hidden"] = true;
         }
+        // #2605: 可选 ui_after — 面板类型按钮插入锚(内置类型id);
+        // 动态类型按钮插到该内置类型按钮之后(默认-1=末尾追加)
+        if (args.contains("ui_after") && args["ui_after"].is_number()) {
+            int ua = args["ui_after"].get<int>();
+            if (reg.setUIAfter(type, ua))
+                out["ui_after"] = ua;
+        }
         const TypeMeta* m = reg.getTypeMeta(type);
         out["ok"] = true;
         out["type"] = type;
@@ -1334,6 +1376,15 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 out["density"] = rho;
             else
                 out["density_error"] = "domain [0.05,20] or 0";
+        }
+        // #12296: 可选 sizeScale — 渲染尺寸缩放(动态mesh域出生/摆放pin
+        // posSize.w乘数; 器物=5: 面板默认10≈50px@1080, #2594轻飘物×5同族口径)
+        if (args.contains("sizeScale") && args["sizeScale"].is_number()) {
+            float sc = args["sizeScale"].get<float>();
+            if (reg.setSizeScale(type, sc))
+                out["sizeScale"] = sc;
+            else
+                out["sizeScale_error"] = "domain [0.05,50]";
         }
         // #1873(风主14:16): 可选 emit_mode — 类别默认发射位置(鱼缸=5全屏;
         // applyTypeDefaults应用于动态类型, 0~5与面板发射位置滑条同语义)
@@ -4108,6 +4159,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             rdF("sizeX", e.sizeX); rdF("sizeY", e.sizeY); rdF("sizeZ", e.sizeZ);
             rdF("sizeOverride", e.sizeOverride);
             rdF("sizeVariance", e.sizeVariance);
+            // #12295 摆放姿态(弧度; 十字标记右键旋转同通道) — 冻结pin块每帧同步
+            rdF("placeYaw", e.placeYaw);
+            rdF("placePitch", e.placePitch);
             rdF("gravityOverride", e.gravityOverride);
             rdF("speedOverride", e.speedOverride);
             rdF("lifeOverride", e.lifeOverride);

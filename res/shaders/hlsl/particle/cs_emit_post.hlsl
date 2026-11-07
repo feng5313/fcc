@@ -137,6 +137,14 @@
     //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
     if(pt==12u){ irv=0.0; initRoll=psize; }
     if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
+    // #12362 器物域下落随机小幅旋转初速(风主令): 出生pitchVel/yawVel随机
+    // ±0.4~0.8rad/s + c1持续噪声扭矩 = 实体坠落tumble观感; 摆放钉定
+    // (emitShift.z)在下方L~220清零不转; 碎片出生走碎裂块(自angVel随机)
+    // (#2587移植: 原在旧单体cs_emit.hlsl, 退役时等价迁入七单元共享尾段)
+    if(ptOrig >= 18u){
+        ipv = (rnd() - 0.5) * 1.6;
+        iyv = (rnd() - 0.5) * 1.2;
+    }
     p.rotation=float4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=float4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
     // 鱼群槽位(variant5-9)出生时映射渲染物种texIdx=62-66 —
@@ -209,6 +217,22 @@
     // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
     // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
     if(leafRT) p.extra2.y = leafZT;
+    // #12295 摆放模式出生即钉: 冻结发射器(emitShift.z=1)首帧(帧序=
+    // physics→emit→render, pin在下一物理帧才接管)即正确姿态+零速度 —
+    // 否则max=1静物每次重生闪一帧随机roll/默认朝向。mesh域(17/18)=
+    // extra2.xy轨道相机姿态(VS同源消费); 叶族=rotation.xy(roll/翻折)。
+    if(e.emitShift.z > 0.5){
+        uint bevPn2 = uBehaviorAlias[min(ptOrig, 63u) >> 2][min(ptOrig, 63u) & 3];
+        if(bevPn2 == 17u || bevPn2 == 18u){
+            p.extra2.x = e.dirCone.x;   // yaw
+            p.extra2.y = e.dirCone.y;   // pitch
+        } else {
+            p.rotation.x = e.dirCone.x; // roll(屏幕平面自旋)
+            p.rotation.y = e.dirCone.y; // pitch(翻折)
+        }
+        p.velLife.x = 0.0; p.velLife.y = 0.0; p.velLife.z = 0.0;
+        p.angVel.x = 0.0; p.angVel.w = 0.0; // 角速度清零(yz=seed/形状参数保留)
+    }
     // 出生水域限制=“发射位置=固定位置(mode4)且发射点在水面mask内” —
     // mode4出生圆盘rejection已在上方案6块内同源实现;
     // 全图/顶部/底部模式不做出生限制(发射位置非固定位置, 参照飞鸟行为)

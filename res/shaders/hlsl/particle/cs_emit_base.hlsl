@@ -81,7 +81,12 @@ cbuffer EmitParams : register(b1)
     float4 uGlobalWind;     // r66   全局风(粒子面板风废除): xy=等效向量
                              //      (微风+声浪换算; 叶族出生漂移/逆风侧图外
                              //      出生方向源), z=全局湍流
+    // #12296 per-type渲染尺寸缩放(动态mesh域id≥18出生psize乘数 —
+    // 器物=5: 面板默认10≈50px@1080; 未注册槽=1.0恒等;
+    // 与cs_physics b1同源CPU上传)
+    float4 uTypeSizeScale4[16]; // r69.. float[64]扁平: uTypeSizeScaleEM(i)
 }
+float uTypeSizeScaleEM(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) EmitParams {
 //     uint32_t emitterCount; uint32_t maxParticles;             // r0

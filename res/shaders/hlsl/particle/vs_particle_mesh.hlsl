@@ -66,6 +66,9 @@ Texture2D<float4>        boneTex      : register(t38);
 StructuredBuffer<int4>   meshInfo     : register(t5);
 StructuredBuffer<int>    meshVarOff   : register(t11);
 StructuredBuffer<float4> varParams    : register(t13);
+// #2605 morph target模块(t20/t21): 增量流+声明表 — type/vs_morph.hlsl
+StructuredBuffer<float4> morphVB      : register(t20);
+StructuredBuffer<int4>   morphInfo    : register(t21);
 Texture2D                uRippleHF    : register(t37);
 Texture2D<float4>        uOceanSurfV  : register(t44); // #11328 波面信息图(遮挡判定)
 SamplerState             s0           : register(s0);   // linear + clamp
@@ -141,6 +144,9 @@ float uTypeDensity(uint i)   { return uTypeDensityArr[(i) >> 2][(i) & 3]; }
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4=224B)
 struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 StructuredBuffer<EmitterGPU> emitters : register(t3);
+
+// 通用GPU morph target模块(#2605): t20增量流/t21声明表, blend shape混合
+#include "type/vs_morph.hlsl"
 
 // ── 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
 // ── 海洋3D对齐 (#9888): 粒子3D位置 vs 海洋水面高度 → 水下权重 ──
@@ -472,6 +478,11 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 }
             }
         }
+        // 通用morph target混合(#2605 t20/t21): base+Δ流按权重混合 —
+        // 一切家族形变/旋转前的模型本体级形变(未声明类型单Load零开销)
+        meshMorphApply(mpos, mnor, mnorTrue, min((uint)typeF, 63u),
+                       uTexBase((int)min(typeF, 63u)), texIdxF_early,
+                       vi, (int)pdF(base + 21));
         float3 pos=float3(pdF(base+0),pdF(base+1),pdF(base+2));
         // === 视角俯仰 (家族A旋转相机=旋转pos+mesh, 鱼/体积类只旋转mesh) ===
         // 视角参数 0=俯视(从上往下看), 0.5=平视(水平观察), 1=仰视(从下往上看)
@@ -690,6 +701,62 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         #include "type/vs_bird_a.hlsl"
 
         #include "type/vs_insect_a.hlsl"
+
+        // ===== #2605 器物破损分档(#12304风主): piece位移/缺失 =====
+        // (器物家族独立逻辑; 完整mesh=6片切割拼接(CPU splitArtifactMesh),
+        // pieceId编码在法线长度n×(1+piece*0.125), 此处解码还原)
+        // dmg=emitter vfxB(与c2碎裂/b1q解冻同源)分档:
+        //   [0,0.6)FS脏旧 | [0.6,0.8)piece0微位移(裂缝) |
+        //   [0.8,0.99)piece0/1位移+缺失(缺1~2片) | ≥0.99 c2碎裂spawn 6片
+        // 变瘪变体(易拉罐1/油桶6/足球8/网球9)走通用morph模块(vs_morph),
+        // 不碎裂不切割 — 本块仅非morph变体
+        // 器物判别=varParams哨兵user.y∈[100,164) — 导入模型(同behavior18)
+        // 零匹配零影响
+        if(type == 18u){
+            uint tyArt = min((uint)typeF, 63u);          // 原始type id
+            int tbArt = uTexBase((int)tyArt);
+            if(tbArt >= 0){
+                uint vvArt = (uint)clamp(texIdxF - (float)tbArt, 0.0, 255.0);
+                float4 usrArt = varParams[tyArt * 1024u + vvArt * 4u + 3u];
+                if(usrArt.y >= 100.0 && usrArt.y < 164.0){
+                    // piece解码+法线还原(无条件: dmg=0时编码法线长度也须
+                    // 还原单位, 否则TSB/光照错) — piece0=单位法线零开销
+                    float nlenA = length(mnor);
+                    int pieceA = (nlenA > 1.0625)
+                               ? min(int(floor((nlenA - 1.0) * 8.0 + 0.5)), 5)
+                               : 0;
+                    if(nlenA > 1.0625){
+                        mnor /= nlenA;
+                        mnorTrue /= nlenA;
+                    }
+                    int emIdA = (int)pdF(base + 21);
+                    float dmgA = 0.0;
+                    if(emIdA >= 0 && emIdA < uEmitterWindCount)
+                        dmgA = clamp(emitters[emIdA].velParams.y, 0.0, 1.0);
+                    if(dmgA > 0.004 && dmgA < 0.999
+                       && vvArt != 1u && vvArt != 6u && vvArt < 8u){
+                        // piece位移/缺失(顶部片=piece0/1最先)
+                        // #12366: 位移量×变体真实比例usrArt.w — mesh顶点
+                        // 已烘焙kArtMeshScale, 单位域常量需随比例缩放
+                        float3 dirA = float3(0.28, 1.0, 0.12) * 0.9199;
+                        float artSc = max(usrArt.w, 0.05);
+                        if(pieceA == 0){
+                            mpos += dirA
+                                  * smoothstep(0.60, 0.99, dmgA) * 0.045
+                                  * artSc;
+                            if(dmgA >= 0.80)
+                                mpos = float3(0.0, 0.0, 0.0);   // 缺片1(塌缩零面积)
+                        } else if(pieceA == 1){
+                            mpos += dirA
+                                  * smoothstep(0.80, 0.99, dmgA) * 0.035
+                                  * artSc;
+                            if(dmgA >= 0.90)
+                                mpos = float3(0.0, 0.0, 0.0);   // 缺片2
+                        }
+                    }
+                }
+            }
+        }
 
         // ===== 体积粒子: 单位盒仅作 raymarch 包围盒, 外观完全由物理驱动密度场 =====
         float splashW = pdF(base+23);
@@ -1216,33 +1283,43 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
             float densV = uTypeDensity(min((uint)ti, 63u));
             if (densV > 0.0 && uBehaviorAlias(min((uint)ti, 63u)) != 6u) {
-                // 粒子中心俯仰角 vs 水线俯仰角(该深度; asin 同 cs 链)
-                float2 iuvV = pos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
+                // #12353/#12355 半沉半浮 v2: 逐顶点水线剖分+**局部波面高程**
+                // — diff=顶点角−静水线角−该顶点处FFT波面高程角(surf图1tap)。
+                // 浮体骑在波面上, 其水线=局部波面: 波峰过顶→没入折射层,
+                // 波谷托底→整体直绘, 随波自然起伏。旧v1两处缺陷:
+                // ①中心恒定值+波峰路径max×1.25遮挡项 → 漂浮母体(中心贴水线)
+                //   整体vUnder≈1全没入折射层(#12353"完全显示在海洋下面");
+                // ②小物体(碎片)整体落在±0.8H/dMV软带内 → vUnder≈0.5幽灵
+                //   半透且随波峰max项在浮/没间整体跳变(#12355"碎片完全显示
+                //   在水面上层"观感) — 现改3px锐带+局部高程, 水线切过mesh。
+                // 深度dMV用粒子中心(顶点共享同深度, 视角遮挡属物体级)。
+                float2 iuvV = worldPos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
                 float pitchP = (uOceanAlignB.x - iuvV.y) * uOceanAlignB.y;
                 float cPxV = max(uOceanAlignA.w, 1.0);
                 float dMV = max(uOceanAlignA.z
                                 * max(cPxV - pos.z, cPxV * 0.08), 1e-3);
                 float pitchC = asin(clamp(-uOceanAlignA.y / dMV,
                                           -0.9995, 0.9995));
-                // #11328 波峰遮挡: 视线路径3点采样FFT波面图取max波高 —
-                // 物在波谷被前方波峰遮挡→折射层; 波峰/水面物直绘
-                float hM = 0.0;
-                [unroll] for(int kV = 0; kV < 3; kV++){
-                    float vV = lerp(iuvV.y, uOceanAlignB.x, 0.35 * kV);
-                    float4 sV2 = uOceanSurfV.SampleLevel(s0,
-                                   clamp(float2(iuvV.x, vV), 0.001, 0.999), 0.0);
-                    if(sV2.w >= 0.0) hM = max(hM, sV2.r);
-                }
-                // #11328 遮挡增强: 波峰张角×1.25 + 过渡带0.8H/d(半透明
-                // 变淡不算遮挡, 波峰后物应基本没入折射)
-                float angWave = asin(clamp(hM * 1.25 / dMV, -0.5, 0.5));
-                // 软过渡带宽=波高在该距离的张角(0.8H/d)
-                float angB = max(uOceanAlignB.w * 0.8 / dMV, 0.004);
-                vUnder = 1.0 - smoothstep(-angB, angB,
-                                          pitchP - pitchC - angWave);
+                float4 svV = uOceanSurfV.SampleLevel(s0,
+                               clamp(iuvV, 0.001, 0.999), 0.0);
+                float angLoc = (svV.w >= 0.0)
+                    ? asin(clamp(svV.r / dMV, -0.5, 0.5)) : 0.0;
+                float angBv = max(3.0 / dMV, 1e-4);   // 3px软边
+                vUnder = 1.0 - smoothstep(-angBv, angBv,
+                                          pitchP - pitchC - angLoc);
             }
         } else {
             vUnder = 0.0;
+        }
+        // #12295/#12304 摆放模式静物豁免: pin粒子(emitShift.z>0.5, b1q同源)
+        // 恒直绘层 — 静物是用户放在图片2D位置的物体(3D深度=场景深度),
+        // 不受海洋水下折射层/波峰遮挡影响。否则图片中心水域位置放置的
+        // 静物vUnder=1写折射层, 深水处alpha衰减→主层不可见=风主实测
+        // "w2.jpg添加器物粒子完全无显示"根因(叶/纸/导入模型同族受益)。
+        {
+            int emIdUV = (int)pdF(base + 21);
+            if (emIdUV >= 0 && emIdUV < uEmitterWindCount
+                && emitters[emIdUV].emitShift.z > 0.5) vUnder = 0.0;
         }
         // ── 鱼群水波折射 (GL自有水波sim直采) ──
         // dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);

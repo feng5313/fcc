@@ -216,6 +216,9 @@ Texture generatePetal(const PetalParams& p);
 // 纸片10变体贴图 (#2549 原lua/particle-papers.lua生成器移植; 确定性LCG):
 // 0报纸/1纸巾/2信纸/3揉皱/4撕裂/5碎屑/6彩红/7彩金/8彩蓝/9彩虹, 128×128不透明
 Texture generatePaperVariant(int variant, uint32_t seed);
+// 器物(#2605)10变体纹理 256×256: 0啤酒瓶/1易拉罐/2瓷花瓶/3瓦罐/4木箱/
+// 5宝箱/6油桶/7橡木桶/8足球/9网球 (数据行y=0 ↔ mesh v=0物体底部)
+Texture generateArtifactTexture(int kind, uint32_t seed);
 Texture generateFire(const FireParams& p);
 Texture generateSnowflake(const SnowflakeParams& p);
 Texture generateLightning(const LightningParams& p);

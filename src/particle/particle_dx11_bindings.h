@@ -60,6 +60,10 @@ enum SrvSlot {
     kTLuaSpawn     = 17,  // StructuredBuffer<float4> (UAV u3; t17槽现无消费方)
     kTLuaSetState  = 18,  // StructuredBuffer<float4> (UAV u1; t18槽现无消费方)
     kTMeshSkin     = 19,  // StructuredBuffer<float4> 蒙皮 2×float4/顶点 [idx][w]
+    kTMorphVB      = 20,  // StructuredBuffer<float4> morph增量流 (2×float4/顶点:
+                           //   [Δpos.xyz,_][Δnor.xyz,_]; #2605 vs_morph模块)
+    kTMorphInfo    = 21,  // StructuredBuffer<int4> [128] morph声明表 (A行[type]
+                           //   =vbBase|-1/位图/数/wMin; B行[64+type]=4偏移)
     // ---- 纹理: t = 32 + 原GL纹理单元 ----
     kTexFirst      = 32,
     kTAtlas        = 32,  // Texture2DArray 图集 (GL u0, render/E)
@@ -348,8 +352,11 @@ struct alignas(16) PhysicsParams {
     float uTypeDensity[64];        // +1632 #2412 3D物体浮力: per-type密度
                                     //      (g/cm³相对水; 0=禁用浮力。hlsl
                                     //      uTypeDensity4[16] 扁平, 按原始类型id)
+    float uTypeSizeScale[64];      // +1888 #12296 per-type渲染尺寸缩放
+                                    //      (动态mesh域出生/摆放pin posSize.w乘数;
+                                    //      内置/未注册=1.0恒等。hlsl uTypeSizeScale4[16] 扁平)
 };
-static_assert(sizeof(PhysicsParams) == 1888, "PhysicsParams=118reg(+density#2412)");
+static_assert(sizeof(PhysicsParams) == 2144, "PhysicsParams=134reg(+sizeScale#12296)");
 
 // cs_emit (992B = 62 reg; 原std140 EmitUniform(uint×4+float)并入r0/r1开头)
 struct alignas(16) EmitParams {
@@ -397,10 +404,13 @@ struct alignas(16) EmitParams {
      F4 uBirdGridEmOrg;             // +1040 #2327 v17: xyz=盒下角(与physics
                                      //      uBirdGridB.xyz同源), w=格步px
      F4 uGlobalWind;                // +1056 全局风(粒子面板风废除): xy=等效向量
-                                     //      (微风+声浪换算), z=全局湍流
-                                     //      (叶族出生漂移/鱼洄游回退源)
+                                      //      (微风+声浪换算), z=全局湍流
+                                      //      (叶族出生漂移/鱼洄游回退源)
+     float uTypeSizeScale[64];      // +1072 #12296 per-type渲染尺寸缩放(同
+                                      //      PhysicsParams; cs_emit出生psize乘数,
+                                      //      动态mesh域。hlsl float4[16] 扁平)
 };
-static_assert(sizeof(EmitParams) == 1072, "EmitParams=67reg(+uGlobalWind)");
+static_assert(sizeof(EmitParams) == 1328, "EmitParams=83reg(+sizeScale#12296)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");

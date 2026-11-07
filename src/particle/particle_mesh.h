@@ -102,6 +102,42 @@ ParticleMesh generateBubbleMesh(int seed = 1);
 // (b2b_pop直生专用, texIdx=32; 取代旧纸片v3 quad)
 ParticleMesh generateLatexShardMesh(int seed = 1);
 
+// 器物家族 (#2605): 10种程序化器物mesh — 啤酒瓶/易拉罐/瓷花瓶/瓦罐/
+// 木箱/宝箱/油桶/橡木桶/足球/网球; 单位归一化(y∈[-0.5,0.5], 真实长宽比),
+// UV: u=经度/横向, v=纵向(0=底) — 原生UV(uvRaw语义), 变体表经commitFbxVariants提交
+ParticleMesh generateArtifactMesh(int kind /*0..9*/);
+
+// 器物Voronoi破碎器(#2605风主#12304/#12337: 禁经纬规则剖分):
+// 3A标准Cell Fracture — 4~6随机站点(per-kind固定种子, 表面顶点向质心
+// 随机收缩=贴壁薄壳cell, 大小天然不均), 每cell被与相邻站点的中分面
+// Sutherland-Hodgman三角形级精确切割(断面任意斜向, 绝不贴合原网格
+// 经纬边); 断口顶点沿面法线做3D value noise位移=粗糙锯齿茬口(位置哈希
+// 确定性 → cap新顶点与墙体顶点位移一致无裂缝); 断面凸包扇形cap
+// (UV v≈0.995暗色行)。
+// whole=全cell undisplaced三角形流+piece编码(法线×(1+piece*0.125),
+// VS length(n)解码还原; dmg=0时各cell共面顶点位移前拷贝=完全缝合),
+// cell按质心y降序编号(piece0=最顶片, VS裂缝/缺失档顶部先裂);
+// pieces=独立碎片: 断口噪声位移+断面cap+质心化+recalcMeshNormals;
+// centroids(可选, #12349碎片对齐)=各piece质心在whole物体坐标系的偏移
+// (c2碎裂spawn: 母体位+R·质心×size=拼合复现完整形态; 空片=(99,99,99)哨兵
+// — GPU user.yzw通道寻址, 99∉[100,164)哨兵域零递归误触);
+// 球类(kind≥8)不切割(whole=拷贝, 泄气形变走VS morph)
+void splitArtifactMesh(const ParticleMesh& src, int kind,
+                       ParticleMesh& whole, ParticleMesh pieces[6],
+                       float centroids[6][3] = nullptr);
+
+// 瘪态morph target增量流(#2605风主#12304): 易拉罐踩瘪(1)/油桶压瘪(6)/
+// 球泄气(8/9) — CPU一次性k=1终态形变(局部凹陷/失稳褶皱/椭圆化)+
+// recalcMeshNormals精确法线; 返回与base展开流逐顶点对应8f/顶点增量流
+// (Δpos.xyz,pad,Δnor.xyz,pad), VS侧vs_morph按vfxB权重GPU混合
+std::vector<float> deflateArtifactDelta(int kind);
+
+// 瘪态morph target增量流(#2605风主#12304): 易拉罐踩瘪/油桶压瘪/球泄气 —
+// CPU一次性k=1终态形变(局部凹陷/失稳褶皱/椭圆化)+精确法线, 返回与
+// generateArtifactMesh(kind)展开流逐顶点对应的增量流(8f/顶点:
+// Δpos.xyz,pad,Δnor.xyz,pad) — vs_morph按emitter vfxB权重GPU混合
+std::vector<float> deflateArtifactDelta(int kind);
+
 // 纸片模型: 微弯四边形
 ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);
 

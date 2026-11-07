@@ -1611,6 +1611,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->VSSetShaderResources(dxb::kTVarParams, 1, &gpu_->varParams.srv);
         ctx->VSSetShaderResources(dxb::kTEmitters, 1, &gpu_->emitters.srv);
         ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
+        // #2605 morph模块: t20增量流/t21声明表(未声明常驻全-1哨兵)
+        ctx->VSSetShaderResources(dxb::kTMorphVB, 1, &gpu_->morphVB.srv);
+        ctx->VSSetShaderResources(dxb::kTMorphInfo, 1, &gpu_->morphInfo.srv);
         dispatchGpuSkin();
         // PS SRV: t32图集(桥接, 可null=GL绑0纹理同态) / t33场景 / t34 atmos /
         // t36 Perlin法线 / t14页号表

@@ -80,6 +80,30 @@
                 life = 0.0;
         }
     }
+    // #12360 器物/碎片出图销毁(风主令: "出图/全屏模式出屏幕则销毁") —
+    // behavior18静态mesh域(器物18/碎片19/导入模型同域)漂浮物漂出图片
+    // 矩形即销毁(中心+半径全出图, 椋鸟7同款; FS实例uImgContent空→回退
+    // 世界盒=出屏才销毁)。摆放固定位置(emitShift.w=4)静物豁免(钉定
+    // 构图永不漂移)。通用屏幕bounds回收保持兜底。
+    if(type == 18u){
+        int emIdAr = int(p.extra.y);
+        int emModeAr = 0;
+        if(emIdAr >= 0 && emIdAr < uEmitterWindCount)
+            emModeAr = int(emitters[emIdAr].emitShift.w + 0.5);
+        // #12366 出生保护0.6s: mode1顶部出生带在图片外上方(发射盒语义,
+        // 与叶族图顶飘入同源) — 无保护则出生帧即判出图销毁="发射率30
+        // 实际<1"根因(生1死1循环); 下落到图内~0.15s, 0.6s裕量。
+        float ageAr = max(initLife - life, 0.0);
+        if(emModeAr != 4 && ageAr > 0.6){
+            float2 imgHAr = (uImgContent.z > 1.0)
+                ? float2(uImgContent.z, uImgContent.w) * 0.5
+                : float2(abs(uBoundsMax.x - uBoundsMin.x) * 0.5,
+                         abs(uBoundsMax.y - uBoundsMin.y) * 0.5);
+            float rAr = abs(p.posSize.w);
+            if(abs(pos.x) > imgHAr.x + rAr || abs(pos.y) > imgHAr.y + rAr)
+                life = 0.0;
+        }
+    }
     // 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
     // 鱼群固定位置(水下域)同理 — 圆盘/水域边界由游泳块钳制, 不按屏幕bounds误杀
     // 鱼群逆风侧(mode3)同样豁免屏幕bounds回收 — mode3有自身恒向wrap,

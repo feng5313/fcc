@@ -16,6 +16,7 @@
 #include "log.h"
 #include "particle_collision.h"
 #include "particle_import.h"      // #2432需求2: 导入向导(按钮+弹窗)
+#include "particle_artifacts.h"   // #2605: 器物类型(按钮锚/密度活接/tick)
 #include "particle_mesh.h"
 #include "particle_registry.h"    // lua注册变体名/动态域(面板联动)
 #include "platform_time.h"       // platformGetTime (R3d分段插桩)
@@ -963,6 +964,23 @@ void ParticleUI::setPanelVariant(int texIdx) {
     if (szDef >= 0.0f)
       paramSize_ = szDef;
   }
+  // #2605: 器物变体切换 — 密度滑条显示该变体真实密度(per-variant默认)
+  if (selectedType_ >= (int)ParticleType::Count &&
+      particles::isArtifactType(selectedType_)) {
+    vfxA_ = particles::artifactVariantDensity(selectedType_, texIdx - 1);
+    // #12367 风主令: 除随机模式外默认发射位置=固定位置 — 指定变体=摆放
+    // 静物(mode4, reassertPlacementDefaults补齐count1/life30/pos0.5/radius0);
+    // 随机变体=顶部下落showcase(mode1)
+    emitPositionMode_ = (texIdx > 0) ? 4 : 1;
+    // 变体级各向异性材质默认(风主#12286; 与UI switchVariant路径同源)
+    particles::ArtifactAniso ad = particles::artifactAnisoDefault(
+        texIdx > 0 ? texIdx - 1 : -1);
+    anisoMode_ = ad.on ? 1 : 0;
+    anisoR_ = ad.r;
+    anisoG_ = ad.g;
+    anisoB_ = ad.b;
+    anisoStrength_ = ad.strength;
+  }
   // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
   if (selectedType_ == (int)ParticleType::Spark && texIdx > 0) {
@@ -992,6 +1010,8 @@ void ParticleUI::setPanelVariant(int texIdx) {
       paramWindFactor_ = 0.0f;
     }
   }
+  // #12295: mode4下变体切换会写回变体推荐粒数 — 重断言摆放默认
+  reassertPlacementDefaults();
   pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
   rebuildCurrentSlotEmitter();
   currentPreset_ = -1;
@@ -1306,6 +1326,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   emitPosX_ = 0.5f;
   emitPosY_ = 0.5f;
   emitRadius_ = 0.0f; // 切换类型全量重置半径
+  placeYaw_ = 0.0f;   // #12295 摆放姿态重置(防上一类型串味)
+  placePitch_ = 0.0f;
   particleCount_ = 100;
   paramEmitRate_ = 50.0f;
   getDefaultVfx((ParticleType)typeIdx, vfxA_, vfxB_, vfxC_);
@@ -1555,6 +1577,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
   // v46: 各向异性/法线贴图默认值
   applyAnisoDefaults(typeIdx, 0);
 
+  // #12295: 已在固定位置(mode4)时切类型 — 类型默认(粒数/寿命/位置半径)
+  // 写完后重断言摆放默认, 防"器物12个冻结粒子叠中心"
+  reassertPlacementDefaults();
   currentPreset_ = -1;
   pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场 // 清掉上一类型残留粒子
   rebuildCurrentSlotEmitter();
@@ -1584,6 +1609,18 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     anisoG_ = 0.808f;
     anisoB_ = 0.922f;
     anisoStrength_ = 0.0f;
+    normalMapEnabled_ = true;
+    normalStrength_ = 0.3f;
+  } else if (isArtifactType(typeIdx)) {
+    // 器物(#2605风主#12286): 法线贴图默认开(程序化纹理细节→PBR分支);
+    // 各向异性按变体材质(玻璃/拉丝金属/瓷釉/金漆开, 陶木皮革关),
+    // 随机模式(texIdx=0)混变体→关
+    ArtifactAniso ad = artifactAnisoDefault(texIdx > 0 ? texIdx - 1 : -1);
+    anisoMode_ = ad.on ? 1 : 0;
+    anisoR_ = ad.r;
+    anisoG_ = ad.g;
+    anisoB_ = ad.b;
+    anisoStrength_ = ad.strength;
     normalMapEnabled_ = true;
     normalStrength_ = 0.3f;
   } else {
@@ -2211,6 +2248,88 @@ void ParticleUI::emitIconScroll(int dir) {
   }
 }
 
+// #12295 摆放域判定: 叶0/花瓣1/轻飘物2/纸片3 + 动态mesh域(behaviorOf≥18:
+// 器物/导入3D模型/碎片 — 行为域别名与内置叶族区间同构, 见cs_emit注释)
+static bool isPlacementDomainType(int type) {
+  if (type >= 0 && type < (int)ParticleType::Count)
+    return type <= (int)ParticleType::Paper;
+  int bev = ParticleRegistry::instance().behaviorOf(type);
+  return bev <= (int)ParticleType::Paper || bev >= (int)ParticleType::Count;
+}
+
+// #12295 摆放冻结生效判定: 摆放域 + 固定位置(mode4) + 半径0(点发射).
+// 与uploadEmitterData的emitShift.z冻结标志同口径(Box0点发射=placeFrozen).
+static bool isPlacementFrozenNow(int type, int emitMode, float emitRadius) {
+  return isPlacementDomainType(type) && emitMode == 4 &&
+         std::clamp(emitRadius, 0.0f, 1.0f) <= 0.0f;
+}
+
+// #12295 摆放模式默认值重断言: 面板已处于「固定位置」(mode4)时, 类型切换
+// (applyTypeDefaults)/变体切换会写回新类型默认粒数/寿命/位置半径(如器物
+// 12/叶50) — 摆放语义默认必须事后重断言(计数1/寿命30顶格/居中/半径0),
+// 否则出现"12个冻结粒子叠中心"。仅用于默认值应用路径(类型/变体/模式切换),
+// 预设与持久化加载(applySettings)禁调 — 用户保存值优先。
+void ParticleUI::reassertPlacementDefaults() {
+  if (emitPositionMode_ == 4 && isPlacementDomainType(selectedType_)) {
+    particleCount_ = 1;
+    paramLife_ = 30.0f;
+    emitPosX_ = 0.5f;
+    emitPosY_ = 0.5f;
+    emitRadius_ = 0.0f;
+  }
+}
+
+// #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小.
+// 冻结静物由物理pin块每帧同步posSize.w=lifeParams.z×sizeScale → sizeOverride
+// 实时生效(GPU当帧); shift=单像素步进(1单位), 普通≈6%(下限2). 返回true=消费.
+bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
+  if (dir == 0)
+    return false;
+  if (!isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
+    return false;
+  if (emitIconHitAll(mx, my) < 0)
+    return false;
+  float step = shift ? 1.0f : (std::max)(2.0f, paramSize_ * 0.06f);
+  paramSize_ = std::clamp(paramSize_ + (dir > 0 ? step : -step), 0.1f, 1000.0f);
+  applyCustomParamsToEmitters(emitterIds_); // sizeOverride实时 → pin块同步
+  return true;
+}
+
+// #12295 摆放模式: 十字标记右键按下=开始旋转拖拽(非当前slot自动切换).
+// 复用emitIconBeginDrag的slot切换链后立即复位LMB拖拽标志(只借切换语义).
+bool ParticleUI::emitIconRotateStart(int slot) {
+  if (slot < 0)
+    return false;
+  if (!isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
+    return false;
+  emitIconBeginDrag(slot); // slot切换 + emitIconDragging_=true
+  emitIconDragging_ = false; // 右键旋转不走位置拖拽
+  emitIconScrollActive_ = false;
+  emitIconRotating_ = true;
+  return true;
+}
+
+// #12295 摆放旋转拖拽: dx/dy像素增量 → placeYaw_/Pitch_弧度 + emitter原地更新
+// (pin块每帧同步GPU extra2.xy/rotation.xy). 0.0075rad/px≈0.43°/px;
+// shift=×0.25微步进(单像素级); pitch钳±1.55rad(±89°, 防翻越极点镜像).
+void ParticleUI::emitIconRotateBy(float dx, float dy, bool fine) {
+  if (!emitIconRotating_)
+    return;
+  constexpr float kRadPerPx = 0.0075f;
+  float k = fine ? kRadPerPx * 0.25f : kRadPerPx;
+  placeYaw_ += dx * k;
+  placePitch_ = std::clamp(placePitch_ + dy * k, -1.55f, 1.55f);
+  if (!emitterIds_.empty() && g_particleSystem) {
+    for (int id : emitterIds_) {
+      EmitterConfig *emp = emById(id); // 路由(mode4恒主系统, 防御统一)
+      if (!emp)
+        continue;
+      emp->placeYaw = placeYaw_;
+      emp->placePitch = placePitch_;
+    }
+  }
+}
+
 void ParticleUI::updateAndRender(float dt) {
   // 延迟GPU操作: 在GL context内执行killAllParticles
   // (即使当前slot未激活也要执行)
@@ -2564,6 +2683,9 @@ void ParticleUI::renderUI() {
   // #2432: 导入体系每帧tick(密度防抖/预设派生/启动重放) — 面板关闭也须跑
   particles::importFrameTick();
 
+  // #2605: 器物类型启动注册重试环(就绪门+幂等; 面板关闭也须跑)
+  particles::artifactFrameTick();
+
   // 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
   // 视频播放时粒子GL冻结(与视频NV-DX抢设备), 面板无意义且编辑会写入视频路径
   // 的持久化配置。强制关闭+结束十字星拖拽, 落入下方!showUI_早退。
@@ -2578,6 +2700,7 @@ void ParticleUI::renderUI() {
     psnap::close(snap_);
     panelRectValid_ = false;
     emitIconDragging_ = false; // 面板关闭时复位图标拖拽
+    emitIconRotating_ = false; // #12295 面板关闭时复位摆放旋转拖拽
     variantPickOpen_ = false;  // 面板关闭时关自选窗口
     return;
   }
@@ -3086,39 +3209,61 @@ void ParticleUI::renderUI() {
     if (sel)
       ImGui::PopStyleColor();
   };
+  // 动态类型按钮绘制(未就绪禁用+提示, #2059扩展加载窗口期)
+  auto drawDynTypeBtn = [&](int tid, const char* tname) {
+    // 资源未就绪(register_variant 尚未登记=变体域0: 贴图/mesh/注入/
+    // shader 链未走完) — 禁用点击, hover 提示
+    bool loading =
+        ParticleRegistry::instance().variantDomainCount(tid) == 0;
+    if (loading) ImGui::BeginDisabled(true);
+    drawTypeBtn(tid, tname);
+    if (loading) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip("%s", _(u8"安装中..."));
+        ImGui::EndDisabled();
+    }
+  };
+  // 动态注册类型按钮收集(registry数据驱动 — 零硬编码)
+  // i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
+  // 未注册语言回退key原文) — 与内置类型按钮 _(u8"落叶") 同语义
+  // #2605: 声明ui_after锚的类型插到该内置按钮之后(如"器物"在纸片后),
+  // 未声明/锚不在按钮区=末尾追加(原行为)
+  static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
+  static std::map<int, std::vector<std::pair<int, std::string>>> s_dynAnchor;
+  s_dynTypeBtns.clear();
+  s_dynAnchor.clear();
+  for (int tid : ParticleRegistry::instance().dynamicTypes()) {
+      const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
+      // #2108: hidden类型(扩展内部使用, register_type {hidden=true})
+      // 不显示面板按钮 — 已配置发射器照常工作(仅UI过滤)
+      if (tm && tm->hidden) continue;
+      if (!tm) continue;
+      int anchId = tm->uiAfter;
+      if (anchId >= 0) {
+          bool anchShown = false;
+          for (int bi : kTypeBtnOrder)
+              if (bi == anchId) { anchShown = true; break; }
+          if (anchShown) {
+              s_dynAnchor[anchId].push_back({tid, _(tm->name.c_str())});
+              continue;
+          }
+      }
+      s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
+  }
   for (int i : kTypeBtnOrder) {
     bool sel =
         (selectedType_ == i || (selectedType_ == (int)ParticleType::Splash &&
                                 i == (int)ParticleType::Ripple));
     drawTypeBtn(i, typeNames[i]);
     (void)sel;
+    // 锚定本内置按钮的动态按钮紧随其后
+    auto anch = s_dynAnchor.find(i);
+    if (anch != s_dynAnchor.end())
+      for (auto& db : anch->second)
+        drawDynTypeBtn(db.first, db.second.c_str());
   }
-  // 动态注册类型按钮(registry数据驱动 — 零硬编码)
-  // i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
-  // 未注册语言回退key原文) — 与内置类型按钮 _(u8"落叶") 同语义
-  {
-    static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
-    s_dynTypeBtns.clear();
-    for (int tid : ParticleRegistry::instance().dynamicTypes()) {
-        const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
-        // #2108: hidden类型(扩展内部使用, register_type {hidden=true})
-        // 不显示面板按钮 — 已配置发射器照常工作(仅UI过滤)
-        if (tm && tm->hidden) continue;
-        if (tm) s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
-    }
-    for (auto& [tid, tname] : s_dynTypeBtns) {
-        // 资源未就绪(register_variant 尚未登记=变体域0: 贴图/mesh/注入/
-        // shader 链未走完) — 禁用点击, hover 提示(#2059: 扩展加载窗口期)
-        bool loading =
-            ParticleRegistry::instance().variantDomainCount(tid) == 0;
-        if (loading) ImGui::BeginDisabled(true);
-        drawTypeBtn(tid, tname.c_str());
-        if (loading) {
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip("%s", _(u8"安装中..."));
-            ImGui::EndDisabled();
-        }
-    }
+  for (auto& [tid, tname] : s_dynTypeBtns) {
+      drawDynTypeBtn(tid, tname.c_str());
   }
 
   const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
@@ -3243,6 +3388,21 @@ void ParticleUI::renderUI() {
           normalMapEnabled_ = ic.normalMapEnabled;
           normalStrength_ = 0.3f;
         }
+        // 器物(#2605风主#12286): 变体级各向异性材质默认
+        // (啤酒瓶/易拉罐/瓷花瓶/宝箱=玻璃/金属/瓷釉/金漆aniso开)
+        if (selectedType_ >= (int)ParticleType::Count &&
+            isArtifactType(selectedType_) && paramTexIdx_ > 0) {
+          ArtifactAniso ad = artifactAnisoDefault(paramTexIdx_ - 1);
+          anisoMode_ = ad.on ? 1 : 0;
+          anisoR_ = ad.r;
+          anisoG_ = ad.g;
+          anisoB_ = ad.b;
+          anisoStrength_ = ad.strength;
+          // #12367 风主令: 指定变体=摆放静物 → 默认发射位置=固定位置;
+          // 下方reassertPlacementDefaults补齐(0.5,0.5)/半径0/count1/life30
+          // (随机变体paramTexIdx_==0走applyTypeDefaults类型默认mode1顶部下落)
+          emitPositionMode_ = 4;
+        }
         if ((ParticleType)selectedType_ == ParticleType::Bird && paramTexIdx_ > 0) {
           paramSize_ = getBirdSizeBase(paramTexIdx_ - 1);
           particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
@@ -3314,6 +3474,8 @@ void ParticleUI::renderUI() {
             paramWindFactor_ = 0.0f;   // 平流层不受风 (弹道直线, 湍流漂移shader端已压制)
           }
         }
+        // #12295: mode4下变体切换(UI下拉/面板滑条)重断言摆放默认
+        reassertPlacementDefaults();
         pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
@@ -3334,9 +3496,16 @@ void ParticleUI::renderUI() {
                  20.0f, "%.3f");
     {
       // 质量默认=0 (漂浮类): 风感度 0~1; 其余仍 0~15
+      // #12363 behavior18静态mesh域(器物/碎片/导入模型)同0~1(风主令:
+      // 实体器物风感度默认0.05, 高上限无意义)
       const bool mass0Default =
           (getDefaultMass((ParticleType)selectedType_) == 0.0f);
-      const float windMax = mass0Default ? 1.0f : 15.0f;
+      const bool beh18Domain =
+          (selectedType_ >= (int)ParticleType::Count
+           && selectedType_ < kMaxParticleTypes
+           && ParticleRegistry::instance().behaviorOf(selectedType_) == 18);
+      const float windMax =
+          (mass0Default || beh18Domain) ? 1.0f : 15.0f;
       if (paramWindFactor_ > windMax)
         paramWindFactor_ = windMax;
       pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
@@ -3512,6 +3681,13 @@ void ParticleUI::renderUI() {
               em.sizeX = 0.0f;
               em.sizeY = 0.0f;
               em.sizeZ = 0.0f;
+            } else if (isPlacementDomainType(selectedType_)) {
+              // #12295 摆放域半径→0: Box0精确点(与applyEmitterPose case4
+              // 同式) — uploadEmitterData随之置冻结标志, pin块钉死免物理
+              em.shape = EmitterShape::Box;
+              em.sizeX = 0.0f;
+              em.sizeY = 0.0f;
+              em.sizeZ = 0.0f;
             }
           }
         }
@@ -3532,6 +3708,11 @@ void ParticleUI::renderUI() {
           vfxC_ = 0.3f;
           viewAngle_ = 0.4f;
         }
+        // #12295 摆放模式(风主#12295): 叶族/纸片/器物/导入3D模型切「固定位置」
+        // → 静物摆放默认: 最大粒子数1 / 寿命30顶格(cs_emit≥29.9=1e5无限常驻) /
+        // 位置居中(0.5,0.5) / 半径0(精确点+免物理冻结)。随后下方owner job内
+        // 重断言后rebuild(防排队job覆盖)。
+        reassertPlacementDefaults();
         // 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
         // 显示在桌面暗底上, 面板默认/图片亮底调校值会偏暗; 直接改面板滑条
         // 值(用户可见可再调), 随后的rebuildCurrentSlotEmitter自然生效
@@ -3562,6 +3743,16 @@ void ParticleUI::renderUI() {
           particleRunOnOwner([this] {
             rebuildCurrentSlotEmitter();
             applyFsEnterDefaultsToEmitters();   // rebuild后新id补声明值
+          });
+        else if (emitPositionMode_ == 4 && isPlacementDomainType(selectedType_))
+          // #12295 摆放域切固定位置: 必须在owner job内重断言摆放默认再重建 —
+          // 面板改值与rebuild之间可能夹着先前排队的owner job(如select_type的
+          // applyTypeDefaults会写回类型默认粒数12/寿命/位置), 若仅依赖上方
+          // 面板赋值, rebuild会读到被覆盖后的旧值(症状: 摆放模式出现12个
+          // 冻结粒子叠中心)。job内重断言=后写获胜, 与UI滑条显示一致。
+          particleRunOnOwner([this] {
+            reassertPlacementDefaults();
+            rebuildCurrentSlotEmitter();
           });
         else
           rebuildCurrentSlotEmitter();
@@ -3648,10 +3839,19 @@ void ParticleUI::renderUI() {
           snapLife != paramLife_ || snapSpeed != paramSpeed_ ||
           snapEmit != paramEmitRate_;
       if (emitParamChanged) {
-        if (g_particleSystem)
+        if (g_particleSystem) {
           g_particleSystem->killTypeParticles(selectedType_);
+          // #12349 器物连带清碎片(碎片持发射器配额, 孤儿碎片不清理会
+          // 阻塞母体重发直至碎片寿终)
+          int shardT = particles::artifactShardTypeId();
+          if (shardT >= 0 && particles::isArtifactType(selectedType_))
+            g_particleSystem->killTypeParticles(shardT);
+        }
         if (g_particleSystemFS) {
           g_particleSystemFS->killTypeParticles(selectedType_);
+          int shardT = particles::artifactShardTypeId();
+          if (shardT >= 0 && particles::isArtifactType(selectedType_))
+            g_particleSystemFS->killTypeParticles(shardT);
           fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
         }
       }
@@ -3932,11 +4132,21 @@ void ParticleUI::renderUI() {
               if (pSliderWasHovered() && !pp.tip.empty())
                 ImGui::SetTooltip("%s", _(pp.tip.c_str()));
               *val = std::clamp(*val, pp.minV, pp.maxV);
+              // #2605: 器物密度滑条活接(per-variant) — 当前变体user.x
+              // (随机模式=全部变体); c2浮力按变体覆盖即时生效
+              if (slidChanged &&
+                  particles::isArtifactType(selectedType_) &&
+                  pp.param == "vfxA") {
+                particles::artifactApplyDensity(
+                    selectedType_, paramTexIdx_ - 1, *val);
+              }
               // #2432需求2(#11494): 导入类型密度滑条活接 — label约定匹配
               // (生成脚本panel声明同源): 即时ParticleRegistry::setDensity
               // (物理uTypeDensityArr版本驱动缓存刷新) + 回写脚本CFG防抖热重载。
+              // (#2605器物类型走上方per-variant活接, 不进本分支)
               if (slidChanged &&
                   selectedType_ >= (int)ParticleType::Count &&
+                  !particles::isArtifactType(selectedType_) &&
                   isImportDensityLabel(pp.label)) {
                 const auto *tm =
                     ParticleRegistry::instance().getTypeMeta(selectedType_);
@@ -4049,7 +4259,12 @@ void ParticleUI::renderUI() {
           // 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
           // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
           // 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
-          if (g_particleSystem) {
+          // #12349 器物豁免: vfxA密度/vfxB破损均为实时通道(VS逐帧消费
+          // varParams/emitter值, 碎裂按前值extra2.z选片) — kill+重发会
+          // 重置损伤进程(前值归0)且拖动破损时疯狂重发
+          const bool artNoKill =
+              particles::isArtifactType((int)pt);
+          if (g_particleSystem && !artNoKill) {
             int kT = (int)pt;
             g_particleSystem->killTypeParticles(kT);
             if (g_particleSystemFS) {
@@ -4647,6 +4862,9 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.emitPosY = p.value("emitPosY", 0.5f);
           cp.settings.emitRadius =
               std::clamp(p.value("emitRadius", 0.0f), 0.0f, 1.0f);
+          cp.settings.placeYaw = p.value("placeYaw", 0.0f);
+          cp.settings.placePitch =
+              std::clamp(p.value("placePitch", 0.0f), -1.55f, 1.55f);
           presets.push_back(cp);
         }
         // 导入预设(name==selectedTypeName)按ident去重, 保留首个并重排编号
@@ -4716,6 +4934,8 @@ ParticleSettings ParticleUI::getSettings() const {
   s.emitPosX = emitPosX_;
   s.emitPosY = emitPosY_;
   s.emitRadius = emitRadius_;
+  s.placeYaw = placeYaw_;
+  s.placePitch = placePitch_;
   s.vfxA = vfxA_;
   s.vfxB = vfxB_;
   s.vfxC = vfxC_;
@@ -4785,7 +5005,13 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   emitPosX_ = s.emitPosX;
   emitPosY_ = s.emitPosY;
   emitRadius_ = std::clamp(s.emitRadius, 0.0f, 1.0f);
+  placeYaw_ = s.placeYaw;
+  placePitch_ = std::clamp(s.placePitch, -1.55f, 1.55f);
   vfxA_ = s.vfxA;
+  // #2605: 器物 — 密度滑条显示回真(per-variant varParams权威,
+  // 防存档stale vfxA误导; 密度=变体级数据而非槽级)
+  if (particles::isArtifactType(selectedType_))
+    vfxA_ = particles::artifactVariantDensity(selectedType_, paramTexIdx_ - 1);
   vfxB_ = s.vfxB;
   vfxC_ = s.vfxC;
   vfxD_ = s.vfxD;
@@ -5232,6 +5458,10 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     // (勿用(0.5-emitPosY): 与Y轴相反, 会导致固定位置上下镜像)
     e.posY = oy + (s.emitPosY - 0.5f) * sh;
     e.posZ = 0;
+    // #12295 摆放姿态(弧度): 十字标记右键旋转 → 冻结时uploadEmitterData
+    // 写入dirCone.xy(pin块每帧同步粒子extra2.xy/rotation.xy)
+    e.placeYaw = s.placeYaw;
+    e.placePitch = s.placePitch;
     int st = s.selectedType;
     // 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
     // 半径归一化0~1对应图片长/宽中较大者: R = radius * max(sw, sh)
@@ -5253,6 +5483,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       // 全图。size哨兵0: cs_emit圆盘公式退化单点; cs_physics域钳
       // (max(esz)>0.5门控)不覆盖bounds=全局域, 圆形钳r>0.5不生效=全图。
       // isFish行为域判定(含动态鱼类型, behaviorOf==Fish, 不能只特判st==Fish)。
+      e.shape = EmitterShape::Box;
+      e.sizeX = 0.0f;
+      e.sizeY = 0.0f;
+      e.sizeZ = 0.0f;
+    } else if (isPlacementDomainType(st)) {
+      // #12295 摆放模式(叶族/纸片/器物/导入模型/碎片): 半径0=精确点发射
+      // (Box0哨兵同鱼) — uploadEmitterData由Box0判定冻结(emitShift.z=1),
+      // 物理pin块钉死position/姿态/尺寸, 免一切物理(#12295风主语义)
       e.shape = EmitterShape::Box;
       e.sizeX = 0.0f;
       e.sizeY = 0.0f;

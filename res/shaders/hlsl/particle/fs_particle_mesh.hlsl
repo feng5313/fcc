@@ -1259,8 +1259,11 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     if(vType==6u){
         birthFade = 1.0;
     }
-    // 无限寿命粒子(life不衰减→ratio恒1→birthFade恒0): 豁免淡入
-    if(vInitLife >= 1e6){
+    // 无限寿命粒子(life不衰减→ratio恒1→birthFade恒0): 豁免淡入。
+    // #2605: cs_emit通用无限寿命=1e5(寿命≥29.9顶格, 全类型) — 原阈值1e6
+    // 漏掉1e5 → 器物/导入模型/摆放叶族(寿命30)永久隐形(品红二分定位);
+    // 阈值放宽到9e4, 与鱼/1e6哨兵同语义: 无限寿命无出生淡入(常驻实体)
+    if(vInitLife >= 9e4){
         birthFade = 1.0;
     }
     float endFade = birthFade * deathFade * vNearFade;
@@ -1376,6 +1379,45 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
         col += float3(1.0, 0.98, 0.92) * specM * 0.9;
         col += col * sheenM * 0.45;
         col += float3(1.0, 0.99, 0.95) * glintM * 0.35;
+    }
+    // ★器物破损(#2605风主#12304重做; #12353强度减半): vType==18 —
+    // uTypeVfx[18].y滑条0..1 分档(与VS piece位移/缺失、c2碎裂联动):
+    // <0.6变脏变旧(污渍+褪色+灰尘), 0.4~渐显裂纹暗线(碎片位移前兆),
+    // 0.6+剥落斑露灰暗内层。破口discard已废 — 缺片由VS piece塌缩,
+    // 完全碎裂由c2 spawn(母体即亡)。#12353风主令: 变脏程度减半 —
+    // 各强度系数×0.5, 空间分布/分档阈值不变。
+    if(vType==18u){
+        float dmg = clamp(uTypeVfx[18].y, 0.0, 1.0);
+        if(dmg > 0.004){
+            float uA = vUV.x * 6.2831853;
+            // 污渍大块场(u周期) + 细节场; vSeed=每粒子随机相位
+            float3 q1 = float3(cos(uA)*2.0, sin(uA)*2.0, vUV.y*4.0 + vSeed*7.31);
+            float3 q2 = float3(cos(uA)*4.6, sin(uA)*4.6, vUV.y*9.0 + vSeed*3.77);
+            float3 q3 = float3(cos(uA)*9.0, sin(uA)*9.0, vUV.y*16.0 + vSeed*1.91);
+            float chunk = perlin3D(q1)*0.5+0.5;
+            float fine  = perlin3D(q2)*0.5+0.5;
+            float dust  = perlin3D(q3)*0.5+0.5;
+            // 局部化分档(dmg↑=污斑面积扩张, 非全场压暗):
+            float thG = 1.0 - dmg * 0.85;   // 污斑阈值(dmg=1→0.15)
+            float grime = smoothstep(thG, thG + 0.12, chunk);
+            float dustM = smoothstep(thG + 0.05, thG + 0.20, dust) * 0.5;
+            float dk = grime * (0.09 + dmg * 0.11) + dustM * 0.06;
+            col.rgb *= 1.0 - dk;
+            // 陈旧褪色(上限20%, 始终可辨本体)
+            col.rgb = lerp(col.rgb, col.rgb * float3(0.85, 0.83, 0.80),
+                           min(dmg * 0.275, 0.20));
+            // 裂纹(0.35起): 细噪声脊线暗线
+            float cr = 1.0 - abs(fine*2.0-1.0);
+            float crackW = saturate((dmg - 0.35) / 0.25);
+            float crack = smoothstep(0.90 - crackW * 0.45, 0.93, cr)
+                        * crackW;
+            // 剥落斑(0.55起): 露灰暗内层
+            float peelW = saturate((dmg - 0.55) / 0.30);
+            float peel = smoothstep(1.0 - peelW * 0.30, 1.03, chunk) * peelW;
+            col.rgb *= 1.0 - (crack * 0.15 + peel * 0.15);
+            col.rgb = lerp(col.rgb, col.rgb * float3(0.55, 0.55, 0.60),
+                           saturate(crack * 0.25 + peel * 0.225));
+        }
     }
     // Lua注入体扩展公共接点(#2598恢复): papers原生化(#2549)时误删标记行,
     // 第三方扩展(如block-ai方块对抗PBR材质)注入fs_paper_color静默失效。

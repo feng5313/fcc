@@ -296,6 +296,19 @@
     // (initialFill首批不做寿命截断: 截断会让前80%配额的粒子寿命被随机缩短,
     //  与后继粒子参数不一致; 死亡时间随机化已由 lifeVariance 提供)
     float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
+    // #12296 归一化尺寸缩放 — 动态mesh域(id≥18)按registry sizeScale乘算
+    // (器物=5: 面板10≈50px@1080; 导入fitLength已含基准=1.0; 内置恒等).
+    // 物理端(浮力半径/水线带/涟漪)同读posSize.w → 视觉/物理一致;
+    // 摆放pin(physics b1q)同式每帧同步。
+    if(ptOrig >= 18u){
+        psize *= max(uTypeSizeScaleEM(min(ptOrig, 63u)), 0.0001);
+    }
+    // #12295 摆放冻结(emitShift.z): 出生尺寸=面板大小精确值(去variance) —
+    // 与pin块posSize.w=lifeParams.z×sizeScale逐位一致, 消除首帧尺寸跳变
+    if(e.emitShift.z > 0.5){
+        float szScM = (ptOrig >= 18u) ? max(uTypeSizeScaleEM(min(ptOrig, 63u)), 0.0001) : 1.0;
+        psize = max(e.lifeParams.z, 0.1) * szScM;
+    }
     float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
     float initPitch=0.0;
     float meteRoll = -100.0; // 流星: 首帧roll(速度方向对齐), <-99=非流星用随机roll

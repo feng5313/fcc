@@ -1101,13 +1101,17 @@ target_sources(fcc PRIVATE
     src/particle/procedural_textures3.cpp
     src/particle/procedural_textures4.cpp
     src/particle/procedural_textures5.cpp
+    src/particle/procedural_textures6.cpp  # #2605: 器物10变体程序化纹理
     src/particle/procedural_meshes2.cpp
     src/particle/procedural_meshes3.cpp
+    src/particle/procedural_meshes4.cpp  # #2605: 器物10种程序化3D mesh
     src/particle/particle_system.cpp
     src/particle/particle_textures.cpp
     src/particle/particle_ui.cpp
     src/particle/particle_mesh.cpp
+    src/particle/particle_artifacts.cpp  # #2605: 器物类型注册bootstrap+密度活接
     src/particle/skin_gpu.cpp
+    src/particle/mesh_cut_gpu.cpp  # #2605风主#12343: GPU mesh任意切割独立模块
     src/particle/particle_collision.cpp
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp
