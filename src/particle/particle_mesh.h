@@ -102,6 +102,32 @@ ParticleMesh generateBubbleMesh(int seed = 1);
 // (b2b_pop直生专用, texIdx=32; 取代旧纸片v3 quad)
 ParticleMesh generateLatexShardMesh(int seed = 1);
 
+// 器物家族 (#2605): 10种程序化器物mesh — 啤酒瓶/易拉罐/瓷花瓶/瓦罐/
+// 木箱/宝箱/油桶/橡木桶/足球/网球; 单位归一化(y∈[-0.5,0.5], 真实长宽比),
+// UV: u=经度/横向, v=纵向(0=底) — 原生UV(uvRaw语义), 变体表经commitFbxVariants提交
+ParticleMesh generateArtifactMesh(int kind /*0..9*/);
+
+// 器物碎片切割(#2605风主#12304): 完整mesh → whole(piece编码)+6独立碎片
+// 水平1刀+竖直2刀(过轴)→上2片(piece0/1)+下4片(piece2-5); piece0/1=顶部片
+// (VS最先位移/缺失档); 三角形按质心整块分配(锯齿茬口=碎裂自然边缘);
+// whole=展开流+piece编码(法线×(1+piece*0.125), VS length(n)解码还原);
+// pieces=独立碎片: 质心化+断面cap(贴面顶点投影→2D凸包扇形, UV v≈0.995
+// 断面暗色行); 球类(kind≥8)不切割(whole=拷贝, 泄气形变走VS)
+void splitArtifactMesh(const ParticleMesh& src, int kind,
+                       ParticleMesh& whole, ParticleMesh pieces[6]);
+
+// 瘪态morph target增量流(#2605风主#12304): 易拉罐踩瘪(1)/油桶压瘪(6)/
+// 球泄气(8/9) — CPU一次性k=1终态形变(局部凹陷/失稳褶皱/椭圆化)+
+// recalcMeshNormals精确法线; 返回与base展开流逐顶点对应8f/顶点增量流
+// (Δpos.xyz,pad,Δnor.xyz,pad), VS侧vs_morph按vfxB权重GPU混合
+std::vector<float> deflateArtifactDelta(int kind);
+
+// 瘪态morph target增量流(#2605风主#12304): 易拉罐踩瘪/油桶压瘪/球泄气 —
+// CPU一次性k=1终态形变(局部凹陷/失稳褶皱/椭圆化)+精确法线, 返回与
+// generateArtifactMesh(kind)展开流逐顶点对应的增量流(8f/顶点:
+// Δpos.xyz,pad,Δnor.xyz,pad) — vs_morph按emitter vfxB权重GPU混合
+std::vector<float> deflateArtifactDelta(int kind);
+
 // 纸片模型: 微弯四边形
 ParticleMesh generatePaperMesh(float bend = 0.1f, int seed = 1);
 

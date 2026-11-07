@@ -483,6 +483,7 @@ struct TypeTables {
     unsigned int behaviorAlias[kMaxParticleTypes];
     int variantCount[kMaxParticleTypes];
     float density[kMaxParticleTypes];   // #2412 水中密度(0=禁用浮力; b1上传)
+    float sizeScale[kMaxParticleTypes]; // #12296 渲染尺寸缩放(b1+emit上传)
 };
 static void buildTypeTablesDX(TypeTables& t) {
     static uint32_t s_ver = 0xFFFFFFFFu;
@@ -496,6 +497,7 @@ static void buildTypeTablesDX(TypeTables& t) {
             s_cache.behaviorAlias[i] = (unsigned int)reg.behaviorOf(i);
             s_cache.variantCount[i] = reg.variantDomainCount(i);
             s_cache.density[i] = reg.densityOf(i);   // #2412
+            s_cache.sizeScale[i] = reg.sizeScaleOf(i); // #12296
         }
     }
     t = s_cache;
@@ -1661,6 +1663,65 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
 }
 
+// ---- #2605 morph target模块(vs_morph): 声明表→t20增量流/t21元数据 ----
+void ParticleSystem::setMorphData(int type, uint32_t variantMask,
+                                  int wMinMilli,
+                                  const std::vector<std::vector<float>>& targets) {
+    if (type < 0 || type >= kMaxParticleTypes) return;
+    if (variantMask == 0 || targets.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(morphMtx_);
+        morphDecl_[type].mask = variantMask;
+        morphDecl_[type].wMin = wMinMilli;
+        morphDecl_[type].deltas = targets;
+    }
+    rebuildMorphGpu();
+}
+
+void ParticleSystem::rebuildMorphGpu() {
+    if (!gpu_) return;
+    std::vector<int> info(kMaxParticleTypes * 8);
+    std::vector<float> vb;
+    {
+        std::lock_guard<std::mutex> lk(morphMtx_);
+        for (int t = 0; t < kMaxParticleTypes; t++) {
+            const MorphDecl& d = morphDecl_[t];
+            // A行: x=vbBase顶点(-1=未声明) y=位图 z=target数 w=wMin‰
+            info[t * 8 + 0] = -1;
+            if (!d.valid()) continue;
+            int tc = std::min((int)d.deltas.size(), 4);
+            int base = (int)(vb.size() / 8);
+            info[t * 8 + 0] = base;
+            info[t * 8 + 1] = (int)(d.mask & 0xFFFF);
+            info[t * 8 + 2] = tc;
+            info[t * 8 + 3] = d.wMin;
+            // B行: 各target域起始顶点偏移(位图升序)
+            int off = 0;
+            for (int k = 0; k < 4; k++) {
+                info[t * 8 + 4 + k] = (k < tc) ? off : 0;
+                if (k < tc) off += (int)d.deltas[k].size() / 8;
+            }
+            for (int k = 0; k < tc; k++)
+                vb.insert(vb.end(), d.deltas[k].begin(), d.deltas[k].end());
+        }
+    }
+    if (!g_dx11.device) return;
+    gpu_->morphVB.release();
+    if (!vb.empty()) {
+        gpu_->morphVB.buf = createStructBuf(16, vb.size() / 4, vb.data(),
+                                            true, false);
+        if (gpu_->morphVB.buf)
+            gpu_->morphVB.srv = createStructSrv(gpu_->morphVB.buf, 16);
+    }
+    gpu_->morphInfo.release();
+    gpu_->morphInfo.buf = createStructBuf(16, kMaxParticleTypes * 2,
+                                          info.data(), true, false);
+    if (gpu_->morphInfo.buf)
+        gpu_->morphInfo.srv = createStructSrv(gpu_->morphInfo.buf, 16);
+    dbgPrint("[particles] morph rebuilt: vb=%d float4, decls active\n",
+             (int)(vb.size() / 4));
+}
+
 void ParticleSystem::setGpuSkin(int type, const GpuSkinAsset* asset,
                                 const float* rootColMajor, bool autoPlay) {
     if (!gpu_ || type < 0 || type >= kMaxParticleTypes) return;
@@ -2743,6 +2804,27 @@ void ParticleSystem::uploadEmitterData() {
             if (em.stardustEnabled) typeStardust_[ti] = 1.0f;
         }
 
+        // #12295 摆放模式冻结标志: 叶族(0-3) + 动态mesh域(behaviorOf≥18:
+        // 器物/导入模型/碎片)在固定位置(mode4)+半径0(Box0点发射) →
+        // emitShift.z=1 — 物理pin块(b1q)钉死位置/姿态/尺寸, 免一切物理;
+        // dirCone.xy改载摆放姿态(yaw/pitch弧度, 速度恒0=方向语义空置复用,
+        // 跳过下方归一化)。emitShift.z/w现有消费者=流光(4)/雪雹(8)域,
+        // 与摆放类型不相交。非冻结发射器恒0零影响。
+        int bevPl = ParticleRegistry::instance().behaviorOf((int)em.type);
+        bool placeTy = ((int)ParticleType::Leaf <= bevPl &&
+                        bevPl <= (int)ParticleType::Paper) ||
+                       bevPl >= (int)ParticleType::Count;
+        bool placeFrozen = placeTy && em.emitPositionMode == 4 &&
+                           em.shape == EmitterShape::Box &&
+                           fabsf(em.sizeX) < 0.5f && fabsf(em.sizeY) < 0.5f &&
+                           fabsf(em.sizeZ) < 0.5f;
+        if (placeFrozen) {
+            g.emitShift[2] = 1.0f;
+            g.dirCone[0] = em.placeYaw;
+            g.dirCone[1] = em.placePitch;
+            g.dirCone[2] = 0.0f;
+            g.dirCone[3] = 0.0f;
+        } else {
         // 方向归一化
         float dlen = sqrtf(em.dirX*em.dirX + em.dirY*em.dirY + em.dirZ*em.dirZ);
         if (dlen > 0.001f) {
@@ -2757,6 +2839,7 @@ void ParticleSystem::uploadEmitterData() {
         }
         // coneAngle始终上传 — shape控制发射位置分布, coneAngle控制速度方向扩散
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
+        }
 
         // windEnv槽: xy=外部注入风(天气云风/RPC; 普通粒子恒0 — 粒子面板风
         // 已废除, 受风统一=全局微风/声浪通道), z=全局湍流(微风面板参数)
@@ -2803,7 +2886,9 @@ void ParticleSystem::uploadEmitterData() {
         // 流光: emitShift.z 复用 = 亮度vfxD(VS点光/阴影域分流判定读);
         //        w 复用 = 出生位置模式(固定位置=同位重叠能量分摊, 分散=独立光源)
         // w=雪雹终端坠速px/s (#10251: 天气米制绝对坠速; 0=滑条famK路径)
-        g.emitShift[2] = (em.type == (int)ParticleType::Spark) ? em.vfxD : 0.0f;
+        // #12295 摆放冻结标志优先(spark/雪雹与摆放类型域不相交): z=1保持
+        g.emitShift[2] = placeFrozen ? 1.0f
+                       : (em.type == (int)ParticleType::Spark) ? em.vfxD : 0.0f;
         g.emitShift[3] = (em.type == (int)ParticleType::SnowHail)
                              ? std::max(em.fallSpeedPx, 0.0f)
                          : (em.type == (int)ParticleType::Spark)
@@ -3816,6 +3901,8 @@ void ParticleSystem::update(float dt) {
     buildTypeTablesDX(tt);
     // #2412 3D物体浮力: per-type水中密度上传(原始类型id寻址, 0=禁用)
     memcpy(pp.uTypeDensity, tt.density, sizeof(pp.uTypeDensity));
+    // #12296 per-type渲染尺寸缩放上传(动态mesh域出生/摆放pin乘数)
+    memcpy(pp.uTypeSizeScale, tt.sizeScale, sizeof(pp.uTypeSizeScale));
     pp.uMaxParticlesPhys = maxParticles_;   // fwAllocChild边界
     pp.uOceanHorizon = oceanHorizon_;       // #10287 浮叶贴面锚(-1=回退B.x)
     pp.uEmitterWindCount = emitterWindCount_;
@@ -4192,6 +4279,8 @@ void ParticleSystem::update(float dt) {
         memcpy(ep.uTexBase, tt.texBase, sizeof(ep.uTexBase));
         memcpy(ep.uBehaviorAlias, tt.behaviorAlias, sizeof(ep.uBehaviorAlias));
         memcpy(ep.uTypeVariantCount, tt.variantCount, sizeof(ep.uTypeVariantCount));
+        // #12296 per-type渲染尺寸缩放(动态mesh域出生psize乘数)
+        memcpy(ep.uTypeSizeScale, tt.sizeScale, sizeof(ep.uTypeSizeScale));
         uploadCb(gpu_->cbEmit, &ep, sizeof(ep));
 
         ctx->CSSetConstantBuffers(1, 1, &gpu_->cbEmit);

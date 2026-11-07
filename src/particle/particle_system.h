@@ -505,6 +505,11 @@ struct EmitterConfig {
     // GPU物理CS把归属本emitter的已有粒子 pos += shift → 粒子实时跟随而非原地重新发射
     float shiftX = 0.0f;
     float shiftY = 0.0f;
+    // #12295 摆放姿态(弧度): 固定位置+半径0冻结发射器 dirCone.xy承载上传
+    // (mesh域17/18=轨道相机yaw/pitch → 粒子extra2.xy; 叶族=roll/pitch翻折
+    //  → 粒子rotation.xy) — 十字标记右键拖拽旋转实时写入, pin块每帧同步
+    float placeYaw = 0.0f;
+    float placePitch = 0.0f;
 };
 
 // ============================================================================
@@ -937,6 +942,24 @@ public:
     void killEmitterParticles(const std::vector<int>& ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // #2605 morph target模块(vs_morph): 声明类型的变体位图morph集
+    // (blend shape: base+Δ流GPU权重混合)。targets顺序=位图变体升序;
+    // 每target=展开三角形流逐顶点8float(Δpos.xyz,pad,Δnor.xyz,pad);
+    // wMinMilli=权重下限千分位(emitter vfxB经[wMin,1]→[0,1]映射)。
+    // GL/DX操作须owner线程(particleRunOnOwner); 线程安全(内部锁)。
+    void setMorphData(int type, uint32_t variantMask, int wMinMilli,
+                      const std::vector<std::vector<float>>& targets);
+    void rebuildMorphGpu();   // 声明表→morphVB(t20)/morphInfo(t21)重建
+    // #2605 morph target模块: per-type声明(CPU侧持久, rebuildMorphGpu消费)
+    struct MorphDecl {
+        uint32_t mask = 0;          // 变体位图(低16位)
+        int wMin = 0;               // 权重下限千分位
+        std::vector<std::vector<float>> deltas;   // 每target 8f/顶点增量流
+        bool valid() const { return mask != 0 && !deltas.empty(); }
+    };
+    std::mutex morphMtx_;
+    MorphDecl morphDecl_[64] = {};
+
     // GPU 骨骼: asset=null 清除该类型。root 为列主序 4x4, 空=单位阵。
     // autoPlay 由 update 推进时间; 查看器传 false, 自行 setGpuSkinTime。
     // 行为域6(鱼群/鱼类扩展)拒绝: 游动是 VS 体轴动画, 不写骨骼时钟。
@@ -1491,6 +1514,8 @@ private:
         Buf meshVerts;         // float4[] t4 (mesh顶点流)
         Buf meshInfo;          // int4[64] t5 (offset/count/变体模式/uvRaw)
         Buf meshVarOff;        // int[64*258] t11 (非均匀变体偏移表)
+        Buf morphVB;           // float4[] t20 morph增量流(#2605 vs_morph)
+        Buf morphInfo;         // int4[128] t21 morph声明表(A/B行×64类型)
         struct SkinGpu {
             Buf nodes, meshes, keys;
         };
