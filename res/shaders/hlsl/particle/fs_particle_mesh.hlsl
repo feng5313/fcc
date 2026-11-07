@@ -1380,10 +1380,12 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
         col += col * sheenM * 0.45;
         col += float3(1.0, 0.99, 0.95) * glintM * 0.35;
     }
-    // ★器物破损(#2605风主#12304重做): vType==18 — uTypeVfx[18].y滑条0..1
-    // 分档(与VS piece位移/缺失、c2碎裂联动): <0.6变脏变旧(污渍+褪色+灰尘),
-    // 0.4~渐显裂纹暗线(碎片位移前兆), 0.6+剥落斑露灰暗内层。
-    // 破口discard已废 — 缺片由VS piece塌缩, 完全碎裂由c2 spawn(母体即亡)。
+    // ★器物破损(#2605风主#12304重做; #12353强度减半): vType==18 —
+    // uTypeVfx[18].y滑条0..1 分档(与VS piece位移/缺失、c2碎裂联动):
+    // <0.6变脏变旧(污渍+褪色+灰尘), 0.4~渐显裂纹暗线(碎片位移前兆),
+    // 0.6+剥落斑露灰暗内层。破口discard已废 — 缺片由VS piece塌缩,
+    // 完全碎裂由c2 spawn(母体即亡)。#12353风主令: 变脏程度减半 —
+    // 各强度系数×0.5, 空间分布/分档阈值不变。
     if(vType==18u){
         float dmg = clamp(uTypeVfx[18].y, 0.0, 1.0);
         if(dmg > 0.004){
@@ -1399,11 +1401,11 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
             float thG = 1.0 - dmg * 0.85;   // 污斑阈值(dmg=1→0.15)
             float grime = smoothstep(thG, thG + 0.12, chunk);
             float dustM = smoothstep(thG + 0.05, thG + 0.20, dust) * 0.5;
-            float dk = grime * (0.18 + dmg * 0.22) + dustM * 0.12;
+            float dk = grime * (0.09 + dmg * 0.11) + dustM * 0.06;
             col.rgb *= 1.0 - dk;
-            // 陈旧褪色(上限40%, 始终可辨本体)
+            // 陈旧褪色(上限20%, 始终可辨本体)
             col.rgb = lerp(col.rgb, col.rgb * float3(0.85, 0.83, 0.80),
-                           min(dmg * 0.55, 0.40));
+                           min(dmg * 0.275, 0.20));
             // 裂纹(0.35起): 细噪声脊线暗线
             float cr = 1.0 - abs(fine*2.0-1.0);
             float crackW = saturate((dmg - 0.35) / 0.25);
@@ -1412,9 +1414,9 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
             // 剥落斑(0.55起): 露灰暗内层
             float peelW = saturate((dmg - 0.55) / 0.30);
             float peel = smoothstep(1.0 - peelW * 0.30, 1.03, chunk) * peelW;
-            col.rgb *= 1.0 - (crack * 0.30 + peel * 0.30);
+            col.rgb *= 1.0 - (crack * 0.15 + peel * 0.15);
             col.rgb = lerp(col.rgb, col.rgb * float3(0.55, 0.55, 0.60),
-                           saturate(crack * 0.5 + peel * 0.45));
+                           saturate(crack * 0.25 + peel * 0.225));
         }
     }
     // Lua注入体扩展公共接点(#2598恢复): papers原生化(#2549)时误删标记行,

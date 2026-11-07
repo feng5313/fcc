@@ -1278,8 +1278,14 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
             float densV = uTypeDensity(min((uint)ti, 63u));
             if (densV > 0.0 && uBehaviorAlias(min((uint)ti, 63u)) != 6u) {
-                // 粒子中心俯仰角 vs 水线俯仰角(该深度; asin 同 cs 链)
-                float2 iuvV = pos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
+                // #12353 半沉半浮: 逐顶点水线剖分 — pitchP用**顶点最终世界
+                // 位置**(worldPos, 含mesh旋转/尺寸)而非粒子中心恒定值: 跨水线
+                // 顶点vUnder沿mesh插值 → FS MRT逐像素分写水上直绘/水下折射
+                // 层 = 真实半浸没渲染。旧中心恒定值+波峰遮挡项使漂浮物(中心
+                // 贴水线, c2吃水2.5px钉浮)整体vUnder≈1 = 全没入折射层(风主
+                // 实测"器物完全显示在海洋下面"根因)。深度dMV/波峰遮挡路径
+                // 仍用粒子中心(视线遮挡是物体级属性)。
+                float2 iuvV = worldPos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
                 float pitchP = (uOceanAlignB.x - iuvV.y) * uOceanAlignB.y;
                 float cPxV = max(uOceanAlignA.w, 1.0);
                 float dMV = max(uOceanAlignA.z
