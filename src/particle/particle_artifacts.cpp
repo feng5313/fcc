@@ -296,7 +296,8 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
 
     // ---- C. 器物per-variant user回填: 密度+碎裂哨兵(user.y=100+碎片类型
     // id, c2门控[100,164))+材质碎片变体(user.z)+真实比例(user.w=kRealScale
-    // #12359, cs_emit发射size×user.w → 油桶≈7.7×网球大, 比例符合现实) ----
+    // #12366: mesh顶点已烘焙该比例, user.w仅供VS破损块piece位移∝比例,
+    // 发射/钉定链不再乘算) ----
     for (int i = 0; i < 10; i++) {
         nlohmann::json sp = {
             {"type", ty}, {"variant", i},

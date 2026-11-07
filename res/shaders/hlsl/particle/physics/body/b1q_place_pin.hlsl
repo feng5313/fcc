@@ -47,14 +47,8 @@
                 // --- 尺寸实时同步(面板大小/滚轮) × sizeScale ---
                 float szScQ = (tyQ >= 18u) ? uTypeSizeScaleAt(tyQ) : 1.0;
                 p.posSize.w = max(emQ.lifeParams.z, 0.1) * max(szScQ, 0.0001);
-                // #12359 器物变体真实尺寸比例(user.w=kRealScale) — 与
-                // cs_emit出生同式(锚=啤酒瓶0.24m), 摆放静物比例亦真实
-                {
-                    uint vvQ = uint(clamp(p.typeColor.y - emQ.extraParams.w,
-                                          0.0, 255.0));
-                    float4 usrQ = varParams[tyQ * 1024u + vvQ * 4u + 3u];
-                    if(usrQ.w > 0.01) p.posSize.w *= usrQ.w;
-                }
+                // (#12366尺寸根治: 真实比例已烘焙进mesh顶点
+                //  kArtMeshScale — 钉定尺寸不再乘变体user.w)
                 // --- 姿态实时同步(右键拖拽旋转) ---
                 if (bevQ == 17u || bevQ == 18u) {
                     p.extra2.x = emQ.dirCone.x;   // yaw

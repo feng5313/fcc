@@ -602,6 +602,19 @@ ParticleMesh generateArtifactMesh(int kind) {
                    {0.08f, 0.62f, 0.55f, 0.94f});
         }
     }
+    // #12366 尺寸根治(风主令: 默认大小10保持, 模型比例=真实物体): 器物
+    // kind0-9顶点直接烘焙真实比例 — VS无mesh归一化(vs_particle_mesh
+    // worldPos=pos+rp*size*screenScale), 烘焙后所有消费方(随机变体发射/
+    // 钉定摆放/碎片切割/破损morph增量)自动获得真实尺寸, 不依赖任何发射
+    // 链乘算。锚=啤酒瓶0.24m; 碎片kind10-15为独立单位域mesh不缩放
+    // (splitArtifactMesh切割烘焙后whole → 碎片mesh/质心自动带比例)。
+    if (kind >= 0 && kind < 10) {
+        static const float kArtMeshScale[10] = {
+            1.000f, 0.479f, 1.250f, 1.042f, 2.083f,
+            1.750f, 3.667f, 3.583f, 0.917f, 0.279f};
+        const float s = kArtMeshScale[kind];
+        for (auto &v : m.vertices) { v.x *= s; v.y *= s; v.z *= s; }
+    }
     recalcMeshNormals(m);
     return m;
 }

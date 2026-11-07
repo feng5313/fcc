@@ -797,15 +797,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
     // =贴图采空槽UV错乱。
     uint builtinDom = (pt==1u) ? 12u : 10u;
     if(variant >= builtinDom && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
-    // #12359 器物真实尺寸比例: 动态mesh域变体user.w>0.01=真实比例因子
-    // (器物kRealScale锚=啤酒瓶0.24m; 碎片/导入模型user.w=0恒等)。psize在
-    // 上方已按type sizeScale归一, 此处再乘per-variant比例 → size=10时
-    // 油桶(×3.667)≈7.7×网球(×0.279)大; 物理半径rPx同读posSize.w全链一致。
-    {
-        float4 usrSc = varParams[min(ptOrig, 63u) * 1024u
-                                 + min(variant, 255u) * 4u + 3u];
-        if(usrSc.w > 0.01) psize *= usrSc.w;
-    }
+    // (#12366尺寸根治: 真实比例已烘焙进mesh顶点本身
+    //  generateArtifactMesh kArtMeshScale — psize不再乘变体user.w)
     // === #10150 雪雹出生落点反推 (风主令: 参考落叶#9954, 3D空间粒子) ===
     // 旧出生带z≈0扁平 → 全部同深度 → 同一投影水线(z≈0线, 图片中段)齐刷刷
     // 消失。反推: 目标落点=水域∩图底1/4(叶#9954同带v[0.75,0.92], 窄水回退

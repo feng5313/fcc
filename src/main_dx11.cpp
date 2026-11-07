@@ -7173,6 +7173,20 @@ int main(int argc, char** argv) {
                                 rp.dropRadiusPx * 0.3f * 0.4f,
                                 0.14f * rp.strengthScale * 0.405f,
                                 false, false);
+                        } else if (wd.kind == 2) {
+                            // #2605 风主令: 器物落水/碎裂波完全复用鼠标click/
+                            // 冰雹参数链(#2527逐参数镜像): rad=dropRadiusPx×2.0
+                            // (同鼠标/雹), str=0.14×strengthScale(kClickStrength
+                            // /kHailStr同源) — 弃器物自创max(10,size·k)·
+                            // screenScale(4K下90px→海洋Rm=2.9m巨坑持续注入
+                            // =竖条纹乱纹根因); 每帧≤4对齐雨雹每帧≤3治理
+                            // (碎片爆发同帧入水防高度场淹没)
+                            int artInjected = 0;
+                            if (++artInjected > 4) continue;
+                            dx11ripples::injectDropAt(
+                                wd.u, wd.v,
+                                rp.dropRadiusPx * 2.0f,
+                                0.14f * rp.strengthScale);
                         } else {
                             dx11ripples::injectDropAt(wd.u, wd.v, wd.radius,
                                                       wd.strength);

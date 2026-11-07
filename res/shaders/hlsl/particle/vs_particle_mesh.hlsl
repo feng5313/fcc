@@ -736,15 +736,20 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                     if(dmgA > 0.004 && dmgA < 0.999
                        && vvArt != 1u && vvArt != 6u && vvArt < 8u){
                         // piece位移/缺失(顶部片=piece0/1最先)
+                        // #12366: 位移量×变体真实比例usrArt.w — mesh顶点
+                        // 已烘焙kArtMeshScale, 单位域常量需随比例缩放
                         float3 dirA = float3(0.28, 1.0, 0.12) * 0.9199;
+                        float artSc = max(usrArt.w, 0.05);
                         if(pieceA == 0){
                             mpos += dirA
-                                  * smoothstep(0.60, 0.99, dmgA) * 0.045;
+                                  * smoothstep(0.60, 0.99, dmgA) * 0.045
+                                  * artSc;
                             if(dmgA >= 0.80)
                                 mpos = float3(0.0, 0.0, 0.0);   // 缺片1(塌缩零面积)
                         } else if(pieceA == 1){
                             mpos += dirA
-                                  * smoothstep(0.80, 0.99, dmgA) * 0.035;
+                                  * smoothstep(0.80, 0.99, dmgA) * 0.035
+                                  * artSc;
                             if(dmgA >= 0.90)
                                 mpos = float3(0.0, 0.0, 0.0);   // 缺片2
                         }

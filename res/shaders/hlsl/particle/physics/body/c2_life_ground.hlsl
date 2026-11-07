@@ -252,12 +252,12 @@
                                 InterlockedAdd(
                                     counters[0].emitterAlive[emIdSh], 1u);
                         }
-                        // 碎裂冲击涟漪(水面处) — #12361 强度对齐鼠标交互
-                        // (kClickStrength=0.14, dx11_ripples同源)
+                        // 碎裂冲击涟漪(水面处) — #2605风主令: 完全复用鼠标
+                        // click/冰雹参数链, radius/strength由CPU消费端
+                        // (main_dx11 kind==2)镜像rp滑条覆写, GPU只传位置
                         if(overWater && posScr.y < floorYW + size * 2.0)
                             waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
-                                       max(10.0, size * 0.8) * screenScale,
-                                       0.14, 2.0);
+                                       0.0, 0.0, 2.0);
                         life = 0.0;   // 母体消亡(统一死亡回收)
                         vel = float3(0.0, 0.0, 0.0);
                     }
@@ -670,10 +670,10 @@
                         } else {
                             p.extra2.x = 1.0;
                         }
-                        // #12361 落水激发水波强度=鼠标交互同级
-                        // (kClickStrength=0.14, 海洋模式inject链×3同鼠标)
-                        waterEvent(iuvB, max(10.0, size * 0.9) * screenScale,
-                                   0.14, 2.0);
+                        // #2605风主令: 落水激发水波完全复用鼠标click/冰雹
+                        // 参数链, radius/strength由CPU消费端(main_dx11
+                        // kind==2)镜像rp滑条覆写, GPU只传位置
+                        waterEvent(iuvB, 0.0, 0.0, 2.0);
                     }
                 }
                 // === #11328 风主令: 3D浮力物体真实边缘碰撞(不淡出) ===

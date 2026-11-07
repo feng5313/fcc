@@ -968,6 +968,10 @@ void ParticleUI::setPanelVariant(int texIdx) {
   if (selectedType_ >= (int)ParticleType::Count &&
       particles::isArtifactType(selectedType_)) {
     vfxA_ = particles::artifactVariantDensity(selectedType_, texIdx - 1);
+    // #12367 风主令: 除随机模式外默认发射位置=固定位置 — 指定变体=摆放
+    // 静物(mode4, reassertPlacementDefaults补齐count1/life30/pos0.5/radius0);
+    // 随机变体=顶部下落showcase(mode1)
+    emitPositionMode_ = (texIdx > 0) ? 4 : 1;
     // 变体级各向异性材质默认(风主#12286; 与UI switchVariant路径同源)
     particles::ArtifactAniso ad = particles::artifactAnisoDefault(
         texIdx > 0 ? texIdx - 1 : -1);
@@ -3464,6 +3468,10 @@ void ParticleUI::renderUI() {
           anisoG_ = ad.g;
           anisoB_ = ad.b;
           anisoStrength_ = ad.strength;
+          // #12367 风主令: 指定变体=摆放静物 → 默认发射位置=固定位置;
+          // 下方reassertPlacementDefaults补齐(0.5,0.5)/半径0/count1/life30
+          // (随机变体paramTexIdx_==0走applyTypeDefaults类型默认mode1顶部下落)
+          emitPositionMode_ = 4;
         }
         if ((ParticleType)selectedType_ == ParticleType::Bird && paramTexIdx_ > 0) {
           paramSize_ = getBirdSizeBase(paramTexIdx_ - 1);
