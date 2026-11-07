@@ -478,7 +478,12 @@ std::string virtOf(const std::string& packRel, const std::string& inner) {
     std::string last = toLower(dsl == std::string::npos ? dir : dir.substr(dsl + 1));
     if (last == "fpk")
         dir = dsl == std::string::npos ? std::string() : dir.substr(0, dsl);
-    return joinPath(dir, inner);
+    std::string v = joinPath(dir, inner);
+    // (#2613) 折叠中缀双斜杠 — dir 尾杠拼接可产生 "res//shaders" 类脏 virt,
+    // 键匹配(遍历方按规范路径过滤)会被前缀比较静默击穿
+    for (size_t dd; (dd = v.find("//")) != std::string::npos;)
+        v.erase(dd, 1);
+    return v;
 }
 
 void rebuildMap(std::vector<PackMeta>& packs, std::unordered_map<std::string, Ent>& map) {
@@ -731,10 +736,19 @@ void collectExtraPackFiles(std::vector<std::pair<std::string, fs::path>>& out) {
 std::string toVirtKey(const std::string& path) {
     std::string p = path;
     normSlash(p);
+    // (#2613) 折叠中缀连续斜杠 — VFS-only 域路径(root带尾杠拼接产生
+    // "res/shaders//hlsl/...")与包内键("res/shaders/hlsl/...")必须同键
+    while (true) {
+        size_t d = p.find("//");
+        if (d == std::string::npos) break;
+        p.erase(d, 1);
+    }
     while (p.size() >= 2 && p[0] == '.' && p[1] == '/') p.erase(0, 2);
     if (p.size() >= 2 && ((p[1] == ':') || (p.size() > 1 && p[0] == '/'))) {
         std::string exe = g_exeDir;
         normSlash(exe);
+        while (exe.size() >= 2 && exe[exe.size() - 1] == '/' && exe[exe.size() - 2] != ':')
+            exe.pop_back();   // 剥尾杠保前缀匹配语义一致
         std::string el = toLower(exe);
         std::string pl = toLower(p);
         if (pl.rfind(el, 0) == 0) {

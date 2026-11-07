@@ -86,11 +86,10 @@ int forcePoll(std::vector<std::string>& changedRelPaths,
 bool getSourceCopy(const char* relPath, const char* group, std::string& out);
 
 /// base 形态源码拷贝 — 复制 entry 原文(展开#include, 不做
-/// Lua注入拼接)。快照 serve 时 init 所编即 base 形态; 热重载(注入版)构建
-/// 成功后用它预编 base 程序集(内容寻址缓存落盘), 快照才可安全推进到当前
-/// 真实源码 — 维持"快照内容必有过成功 base init ⇒ serve 必缓存热"不变式。
-/// 与 getSourceCopy 同线程语义; 失败(文件缺失)返回 false。
-bool getSourceCopyBase(const char* relPath, std::string& out);
+/// 注入拼接), 供 base 程序集预编译(gen/探测); group 缺省 particles,
+/// 非粒子域调用(sweep)传实际子域组名防热重载组污染。
+bool getSourceCopyBase(const char* relPath, std::string& out,
+                       const char* group = "particles");
 
 /// (#11678) 全量展开源码拷贝(注入拼接版) — 忽略当前激活集(particle/
 /// type/ 模块全展开), 注入拼接语义与 getSourceCopy 完全一致(含
@@ -157,6 +156,26 @@ void setInjectSuppressed(bool suppressed);
 /// 标记所有含注入标记行的 entry injectDirty + 注入代数+1 —
 /// 下一轮 watcher 派发 particles 组后台重建(未注册任何 hook 时零动作)。
 void forceInjectRebuild();
+
+/// (#2613) 装载期注入批量屏障 — begin/end 配对(可嵌套), 包住"一批"
+/// 注入注册(启动脚本装载/扩展包装载)。屏障期间 setLuaInject/
+/// setInjectSuppressed/forceInjectRebuild 只改状态不推进代数不标dirty
+/// (getSource 拼接用进入时冻结快照 → 编译管线不见半注册中间态源,
+/// 杜绝键漂移导致的首跑现场冷编译); 最外层 endInjectBatch 一次性
+/// 推进代数+全量标dirty, watcher 下轮以全部hook就绪终态重建(=gen
+/// inject_full 预编译键, 磁盘HIT零编译)。任意线程, 内部互斥。
+int  beginInjectBatch();
+void endInjectBatch();
+
+/// (#2613) 注入活动静止判据 — 存在未派发消费的 injectDirty 返回 true。
+/// watcher 派发前组合 luaBusy 使用: lua 忙碌时顺延注入组派发, 等空闲
+/// 以稳定注入集重建(防半注册中间态源进编译管线)。
+bool hasPendingInjectActivity();
+
+/// (#2613) 距最近一次注入活动的毫秒数(从未活动=恒静止)。watcher 派发
+/// 注入重建前判 <3s 顺延 — 覆盖非 lua 通道(blockai RPC 等)的逐 hook
+/// 注入序列(间隔秒级), 合并为一次终态重建。
+double injectQuietForMs();
 
 /// injectDirty 延迟消费 — 组重建回调在 reloadPrograms 实际执行后调用;
 /// 仅当自投递(快照 gen)以来无新注入提交时才清除各 entry 的 injectDirty。

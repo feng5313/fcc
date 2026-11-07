@@ -1325,14 +1325,16 @@ static void fccRunPumpTick(double curTime) {
 // 磁盘缓存; 无GL上下文/无窗口/无D3D设备需求), 供 --gen-shader-cache 调用。
 // 覆盖两类键(与运行期编译路径同键, 首跑全HIT):
 //   ① 基础版(=运行期init同键): buildBaseProgramSet(getSourceCopyBase) —
-//      10 CS + 9渲染入口(vs/fs_particle、mesh、rain、ripple×3)
-//      (#2549: 纸片形变/气动/彩纸屑着色已原生内联宿主shader → 基础版
-//      即完整纸片行为, 不再依赖注入版)
+//      (#2613) 枚举=粒子组文件全集自动扫描(groupSourcePaths×前缀形态
+//      推导, 与运行期 buildReloadProgs 同构), 新增 shader 文件自动纳入;
+//      此处(暖机链前)为种子集, 暖机链 jit_dispatch 后 group_sweep 段
+//      以懒登记全集再兜底补齐。
 //   ② 磁盘snippet注入版(=热重载buildReloadProgs同键): loadInjectSnippets
 //      预应用后getSourceCopy注入拼接(通用机制; 当前顶层inject为空)
-// 运行期lua自定义注入(fish子目录等)按需现场编译(~百ms级/个, D3DCompile
-// 而非GL驱动级30s冷编, 无阻塞风险)。atlas/perlin/mesh cache 与驱动 JIT 由
-// gen 暖机链(genwarm, #2203)在安装期收取并落盘, 首跑零生成。
+// 运行期lua自定义注入(fish子目录等)的注入版键由暖机链 inject_full/
+// group_sweep 段以终态预编; 装载批量屏障(#2613)保证运行期只见
+// base/终态两版键, 无半注册中间态漂移。atlas/perlin/mesh cache 与驱动
+// JIT 由 gen 暖机链(genwarm, #2203)在安装期收取并落盘, 首跑零生成。
 // 返回: 0=成功 | 3=HLSL编译错误(构建/安装阻断)。
 // ============================================================================
 static int fccPrecompileParticleHlsl(bool coreOnly = false, bool parallel = false,
@@ -2174,27 +2176,22 @@ int main(int argc, char** argv) {
             }
         }
         double ms = (platformGetTime() - t0) * 1000.0;
-        // expect: 各组 precompileShaders() 清单条数(代码核实; #2349 重校:
-        // #2341/#2316 加 sky ps_light/ps_mean_avg→6, #2281 oceanfft 双bank
-        // 7×2=14, ocean +surface/up→6, contour #2272 后12): render 全量19
-        // (内置2+overlay/cursor 5+hold/flip 3(#2235)+照片编辑器7+capture合成
-        // 2(#10886))/核心7; softbody 6; ripples 9(含#2235 ps_copy+#2419 ps_wind
-        // +#2514 vs_ring/ps_drop_batch/ps_ring_analytic);
-        // sway 3(vs+ps+csSwaySolver); ornament 2; sky 6; ocean 6; oceanfft 14;
-        // contour 12。核心集=core7+9+6+3+2=27。
-        const int expect = genCore ? (7 + 9 + 6 + 3 + 2) : (19 + 9 + 6 + 3 + 2 + 6 + 6 + 14 + 12);
+        // (#2613) expect 硬编码计数退役 — 清单各域演进后静态期望必然漂移
+        // (79/77 WARNING 即此类误报)。改为结构性校验: 全量模式编译总数为 0
+        // 才是异常(组清单/源目录部署错误)。
+        const int expect = 0;
         int got = nRender + nSoft + nRipple + nSway + nOrn + nSky + nOcean + nFft + nContour;
         cliPrint(
-            "Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d/%d, %.0f ms)\n",
-            nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft, nContour, got, expect, ms);
+            "Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d, %.0f ms)\n",
+            nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft, nContour, got, ms);
 
         // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
-        // 缓存, 基础版+磁盘snippet注入版; F#2173: GL程序缓存已随GL链移除)
-        // 默认全量38条(含mesh对 — 安装后首跑零编译); =core 跳过 mesh 对
-        // (141KB+167KB) → 34 条。
+        // 缓存; F#2173: GL程序缓存已随GL链移除)
+        // (#2613) 枚举=组文件自动扫描(种子集; mesh对等懒登记文件由暖机链
+        // 末尾 group_sweep 全集兜底); 进度计数自动钳制无硬编码依赖。
         // (#2260) parallel: 函数内部多线程编译(大文件并行收益显著)。
         s_genHlslPhase = 1;  // (#2219) 粒子域段
-        s_genHlslTotalHlsl = genCore ? 23 : 53;
+        s_genHlslTotalHlsl = genCore ? 23 : 53;   // (#2613) 仅进度显示基数(单调钳制), 非清单期望
         s_genHlslTotalPart = genCore ? 34 : 38;
         s_genHlslBase = dx11CompileProgressCount();  // 段内计数基线
         genwarm::genProgress(0.42, "particle_hlsl", 0, s_genHlslTotalPart);
@@ -2223,8 +2220,99 @@ int main(int argc, char** argv) {
                      cacheMissing);
         }
         if (partRv == 3 || chainRv == 3) fccGracefulExitNow(3);  // 真实HLSL错误 → 阻断构建/安装
-        if (got != expect)
-            cliPrint("WARNING: precompile count %d/%d (group lists changed?)\n", got, expect);
+        // (#2613) 全自动发现 sweep — 各域 precompileShaders 的形态表是
+        // "编译形态知识"(entry 约定/宏变体)但文件覆盖靠人肉清单必漂移。
+        // fpk VFS 全量枚举 res/shaders/hlsl 下 .hlsl(磁盘优先+包内兜底):
+        // 粒子组由组扫描全覆盖(跳过), 其余文件逐个先 peek 探测(已编键
+        // 零成本跳过), MISS 才按前缀候选 entry 序尝试编译 — 新增 shader
+        // 文件自动纳入安装缓存; 无入口的 include 片段/纯宏变体源(如
+        // cs_ocean_fft 无宏版)全候选失败按正常跳过。零硬编码清单, 与域
+        // 函数正交(域表条目此处必 HIT)。
+        // 位置注意: 必须在暖机链 chainRv 判定之后 — 宏变体源的预期编译
+        // 失败会计入全局 err 统计, 先于此处会让暖机链 errors>0 误判 rv=3。
+        if (!genCore) {
+            // 两阶段: ①forEachFile+peek探测(轻量)收集MISS任务 ②并行编译 —
+            // 大CS的D3DCompile深递归须64MB编译线程(#2595), 主线程直编必栈
+            // 溢出(8MB)。entry候选序[Main,main]两轮。
+            int swCovered = 0, swNoEntry = 0, swSrcFail = 0, swCompiled = 0;
+            struct SwItem { std::string rel, src; const char* target; };
+            std::vector<SwItem> swItems;
+            fpk::forEachFile([&](const fpk::FileInfo& fi) {
+                if (fi.virt.size() < 23 ||
+                    fi.virt.compare(fi.virt.size() - 5, 5, ".hlsl") != 0 ||
+                    fi.virt.compare(0, 17, "res/shaders/hlsl/") != 0)
+                    return;
+                std::string rel = fi.virt.substr(11);   // "hlsl/..."
+                // 规范化: virt 可能携带中缀双斜杠(vfsListDir 磁盘/包合并
+                // 拼接产物) — 去前导杠+折叠双杠, 否则前缀排除失效会把
+                // type/ 等纯 include 片段当独立 shader 编译(巨展开风险)
+                while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+                for (size_t dd; (dd = rel.find("//")) != std::string::npos;)
+                    rel.erase(dd, 1);
+                if (rel.compare(0, 13, "hlsl/particle") == 0 &&
+                    (rel.size() == 13 || rel[13] == '/'))
+                    return;   // 粒子组全域(F4 组扫描全覆盖)
+                size_t sl = rel.find_last_of('/');
+                std::string base = (sl == std::string::npos) ? rel : rel.substr(sl + 1);
+                const char *e1, *t1;
+                if (base.rfind("vs_", 0) == 0) { e1 = "VSMain"; t1 = "vs_5_0"; }
+                else if (base.rfind("fs_", 0) == 0 || base.rfind("ps_", 0) == 0) { e1 = "PSMain"; t1 = "ps_5_0"; }
+                else if (base.rfind("cs_", 0) == 0) { e1 = "CSMain"; t1 = "cs_5_0"; }
+                else { swNoEntry++; return; }   // 非 shader 形态命名(脚本/数据)
+                // 组名=hlsl 一级子目录(backend/sky/...; 根下散文件统一
+                // "gen-sweep") — 防把非粒子域文件拉进 particles 热重载组
+                std::string grp = "gen-sweep";
+                {
+                    size_t g0 = rel.find('/');
+                    size_t g1 = (g0 == std::string::npos)
+                                    ? std::string::npos
+                                    : rel.find('/', g0 + 1);
+                    if (g1 != std::string::npos) grp = rel.substr(g0 + 1, g1 - g0 - 1);
+                }
+                std::string src;
+                if (!shaderMgr::getSourceCopyBase(rel.c_str(), src, grp.c_str())) {
+                    swSrcFail++;
+                    return;
+                }
+                // 候选 entry 逐个探测: 命中即已覆盖; 全 MISS 收集待编
+                const char* entries[2] = { e1, "main" };   // 粒子族 Main, render/backend 族 main
+                for (int ei = 0; ei < 2; ei++) {
+                    if (dx11ShaderCachePeek(src.c_str(), entries[ei], t1, 0)) {
+                        swCovered++; return;   // 域函数已编/上轮已落盘
+                    }
+                }
+                swItems.push_back({std::move(rel), std::move(src), t1});
+            });
+            // 两轮编译: 主候选失败再试副候选(main) — 并行(64MB栈线程)
+            for (int round = 0; round < 2 && !swItems.empty(); round++) {
+                std::vector<Dx11ShTask> swTasks;
+                std::vector<SwItem> retry;
+                for (auto& it : swItems) {
+                    const char* entry =
+                        (it.target[0] == 'v') ? (round == 0 ? "VSMain" : "main")
+                        : (it.target[0] == 'p') ? (round == 0 ? "PSMain" : "main")
+                                                : (round == 0 ? "CSMain" : "main");
+                    Dx11ShTask t;
+                    t.src = it.src;
+                    t.entry = entry;
+                    t.target = it.target;
+                    t.flags = 0;
+                    t.label = it.rel;   // (#2424) GENFILE 文件级标签
+                    swTasks.push_back(std::move(t));
+                }
+                std::vector<ID3DBlob*> blobs;
+                dx11CompileShadersParallel(swTasks, blobs);
+                for (size_t i = 0; i < blobs.size(); i++) {
+                    if (blobs[i]) { blobs[i]->Release(); swCompiled++; }
+                    else if (round == 0) retry.push_back(swItems[i]);   // 主候选败→副候选轮
+                }
+                swItems = std::move(retry);
+            }
+            cliPrint("Auto sweep: %d covered, %d compiled, %d non-shader, %d srcfail\n",
+                     swCovered, swCompiled, swNoEntry, swSrcFail);
+        }
+        if (got == expect)   // (#2613) expect=0: 全量模式零编译=部署/组清单异常
+            cliPrint("WARNING: precompile count 0 (shader source dirs missing?)\n");
         // 退出码: 0=成功 | 2=容错(设备在但粒子 init 失败, 运行期按需现编, #1708)
         //          4=缓存不完备(#2235, 调用方应增量重试)
         fccGracefulExitNow(cacheMissing > 0 ? 4 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));

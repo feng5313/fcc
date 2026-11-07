@@ -542,6 +542,25 @@ int particleChain() {
         cliPrint("Dispatch-JIT warmup done (%.0f ms)\n", msSince(tWu0));
     }
 
+    // (#2613) 全集兜底预编译 — jit_dispatch 的真实 spawn 已触发全部懒登记
+    // (groupSourcePaths=组文件全集), 扩展注入也已终态提交。此处以终态把
+    // 粒子域 base+injected 两版全集落盘(已编条目内容寻址秒级 HIT, 仅补
+    // 增量); 枚举=collectPrecEnum 组扫描全自动(与运行期 buildReloadProgs
+    // 同构) — 静态清单退役后这是"运行期任何懒登记子集的键 ⊆ 安装缓存"
+    // 的结构性保证, 新增 shader 文件自动纳入, 杜绝首跑现场冷编译。
+    {
+        double tSwp0 = platformGetTime();
+        genProgress(0.8585, "group_sweep");   // >jit_dispatch 0.858, <save_cache 0.86
+        bool okB = particles::ParticleSystem::buildBaseProgramSet(false, true);
+        int nPendB = dx11FlushParallelJit();
+        bool okI = particles::ParticleSystem::precompileInjectedSet(false, true);
+        int nPendI = dx11FlushParallelJit();
+        cliPrint("Group sweep precompile (full auto): base=%s injected=%s "
+                 "(%.0f ms, jit=%d+%d)\n",
+                 okB ? "ok" : "FAIL", okI ? "ok" : "FAIL", msSince(tSwp0),
+                 nPendB, nPendI);
+    }
+
     // 落盘全部 cache(此时 atlas/mesh 已含 lua 登记数据) — 路径 = 运行期 init
     // 读取路径(.cache/), 首跑零生成。
     // (#2217) 同目录实例互斥: atlas/perlin/mesh 是MB级大文件, 与另一实例

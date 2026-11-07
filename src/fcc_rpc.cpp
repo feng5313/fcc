@@ -223,6 +223,17 @@ bool rpcCursor(const char* op, const nlohmann::json& args, nlohmann::json& out);
 // getSource 每次重新拼接(文件新内容+当前注入)。
 namespace {
 bool rpcShader(const char* op, const nlohmann::json& args, nlohmann::json& out) {
+    if (!strcmp(op, "inject_batch_begin") || !strcmp(op, "inject_batch_end")) {
+        // (#2613) 装载期注入批量屏障(RPC通路供lua宿主DLL调用) — begin/end
+        // 配对包住一批 set_inject(启动脚本/扩展包装载), 屏障期拼接签名冻结
+        // 杜绝半注册中间态源进编译管线(键漂移=首跑现场冷编译根因)。
+        bool begin = !strcmp(op, "inject_batch_begin");
+        unsigned gen = begin ? shaderMgr::beginInjectBatch()
+                             : (shaderMgr::endInjectBatch(), shaderMgr::injectGen());
+        out["ok"] = true;
+        out["gen"] = gen;
+        return true;
+    }
     if (!strcmp(op, "set_inject")) {
         // args: {hook, code?, id?} — code 缺省/null/空串 = 清除该hook该属主;
         // id = 属主槽位(同hook多脚本并存, 缺省""=legacy单槽)

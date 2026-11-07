@@ -1456,8 +1456,27 @@ void watchLoop() {
         }
         if (fpk::takeMapChanged()) onFpkMapChanged();
         std::vector<std::string> files, groups;
-        if (shaderMgr::pollEvents(files, groups) == 1)
-            dispatchGroups(files, groups);
+        // (#2613) 注入静止判据: lua worker 正忙(扩展包/脚本批量执行中,
+        // set_inject 还会来)或有未派发注入活动且距最近注入 <3s(blockai
+        // 等非 lua 通道的逐 hook RPC 注入序列间隔秒级, 合并为一次终态重建
+        // — 中间态源编译必失败(AI 注入体互相依赖)徒耗数十秒 CPU) → 本轮
+        // 不调 pollEvents(不消费, 静默窗自动顺延), 150ms 后重查; 静止时以
+        // 稳定注入集收组重建 — 防半注册中间态源进入编译管线(内容寻址键
+        // 漂移=首跑现场冷编译大核根因)。60s 兜底强制放行防饿死派发。
+        static double s_injectDeferSince = 0.0;
+        bool luaBusyNow = plugins().luaBusy() != 0;
+        bool deferInject =
+            shaderMgr::hasPendingInjectActivity() &&
+            (luaBusyNow || shaderMgr::injectQuietForMs() < 3000.0);
+        if (deferInject) {
+            if (s_injectDeferSince <= 0.0) s_injectDeferSince = now;
+            deferInject = (now - s_injectDeferSince) < 60.0;
+        }
+        if (!deferInject) {
+            s_injectDeferSince = 0.0;
+            if (shaderMgr::pollEvents(files, groups) == 1)
+                dispatchGroups(files, groups);
+        }
         extScan(now);
         maybeRunBaseSnapshot(now);   // 空闲窗口补编base集+推进LKG快照
     }

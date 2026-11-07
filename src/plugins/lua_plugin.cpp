@@ -4534,7 +4534,16 @@ static void workerThreadFunc() {
         // 定义幂等, 不依赖任何脚本侧设施)
         lua_register(g_L, "__fcc_rpc_sync_domains", l_rpc_sync_domains);
         luaL_dostring(g_L, kExtRpcLuaGlue);
+        // (#2613) 装载批量屏障: 启动脚本(fish.lua等重脚本逐个 set_inject,
+        // 注册间隔可超 watcher 0.25s 静默窗)期间宿主拼接签名冻结 — 杜绝
+        // 半注册中间态源进入编译管线(键漂移=首跑现场冷编译大核根因);
+        // 收口后 watcher 以全部 hook 就绪终态重建(gen 已预编译该键)。
+        // 经 fcc_rpc 宿主通路(本DLL与宿主 shader 状态隔离)。
+        if (g_host && g_host->version >= 30 && g_host->fcc_rpc)
+            g_host->fcc_rpc("shader", "inject_batch_begin", "{}");
         loadAutoScripts();
+        if (g_host && g_host->version >= 30 && g_host->fcc_rpc)
+            g_host->fcc_rpc("shader", "inject_batch_end", "{}");
     }
     // 启动脚本(含扩展包/localDirs)全部执行完毕 — gen-shader-cache 据此判定
     // "所有扩展的注入已提交", 安装期才不会漏编晚到扩展的 shader 变体。

@@ -5330,38 +5330,9 @@ bool ParticleSystem::holdsProgram(unsigned int prog) const {
 // 成功⇒快照可安全推进; 失败返回false(快照不推进, 下次自动重试)。
 // (离线gen场景无发射器时render内懒加载不会触发 → 首跑现场编译, 此处
 // 预编消除 — GL版同构)
-// E域渲染入口清单(vs_*→VSMain/vs_5_0; 其余PSMain/ps_5_0; flags=
-// compileFlagsFor: fs_particle/fs_particle_mesh=SKIP_OPTIMIZATION) —
-// buildBaseProgramSet/precompileInjectedSet共用
-struct DxRsEnt { const char* rel; const char* entry; const char* target; };
-static const DxRsEnt kDxRsRel[] = {
-    {"hlsl/particle/vs_particle.hlsl",         "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_particle.hlsl",         "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_particle_mesh.hlsl",    "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_particle_mesh.hlsl",    "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_fullscreen_rain.hlsl",  "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_fullscreen_rain.hlsl",  "PSMain", "ps_5_0"},
-    {"hlsl/particle/fs_ripple_drop.hlsl",      "PSMain", "ps_5_0"},
-    {"hlsl/particle/fs_ripple_update.hlsl",    "PSMain", "ps_5_0"},
-    {"hlsl/particle/fs_ripple_render.hlsl",    "PSMain", "ps_5_0"},
-    {"hlsl/particle/fs_light_resolve.hlsl",    "PSMain", "ps_5_0"},   // 流光点光resolve(#2416)
-    {"hlsl/particle/vs_light_resolve.hlsl",    "VSMain", "vs_5_0"},   // 流光点光resolve全屏三角(#2416)
-    {"hlsl/particle/fs_light_spot.hlsl",       "PSMain", "ps_5_0"},   // 光影点光粒子PS独立实现(#2416)
-    // #2597 B2: per-type渲染宿主12单元 — 单源特化(VS_/PS_FORCE_TYPE宏,
-    // 经uber间接include; mega残/caster/-3各pass仍用上方uber对零变化)
-    {"hlsl/particle/vs_mesh_fish.hlsl",    "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_mesh_fish.hlsl",    "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_mesh_bird.hlsl",    "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_mesh_bird.hlsl",    "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_mesh_insect.hlsl",  "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_mesh_insect.hlsl",  "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_mesh_snow.hlsl",    "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_mesh_snow.hlsl",    "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_mesh_paper.hlsl",   "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_mesh_paper.hlsl",   "PSMain", "ps_5_0"},
-    {"hlsl/particle/vs_mesh_smoke.hlsl",   "VSMain", "vs_5_0"},
-    {"hlsl/particle/fs_mesh_smoke.hlsl",   "PSMain", "ps_5_0"},
-};
+// (#2613) E域渲染入口清单(kDxRsRel静态表)已退役 — gen/探测枚举全部改为
+// collectPrecEnum() 组文件全自动扫描(groupSourcePaths×前缀形态推导, 与
+// 运行期 buildReloadProgs 同构), 新增 shader 文件自动纳入安装期预编译。
 // coreOnly 最小集过滤: mesh 渲染对跳过(预览无 FBX 粒子; 运行期 wantMesh
 // 现编, 内容寻址缓存兜底)
 static bool rsSkipCoreOnly(const char* rel) {
@@ -5380,7 +5351,7 @@ struct PrecTask {
     const char* entry;
     const char* target;
     UINT flags;
-    const char* rel;
+    std::string rel;   // (#2613) 组扫描枚举持有文件名所有权
     std::vector<Dx11ShMacro> macros;   // (#2595) 物理链零宏后恒空 — 编译框架通用传参保留
 };
 
@@ -5402,7 +5373,7 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
             size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= tasks.size()) return;
             auto& t = tasks[i];
-            dx11SetCompileLabel(t.rel);   // (#2424) 当前编译源文件标签
+            dx11SetCompileLabel(t.rel.c_str());   // (#2424) 当前编译源文件标签
             ID3DBlob* blob = nullptr;
             if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                                      &blob,
@@ -5410,7 +5381,7 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
                                      t.macros.size()) ||
                 !blob) {
                 failed.fetch_add(1, std::memory_order_relaxed);
-                dbgPrint("[particles] precompile: %s 失败: %s\n", t.rel,
+                dbgPrint("[particles] precompile: %s 失败: %s\n", t.rel.c_str(),
                          dx11LastShaderError());
                 continue;   // 继续预热其余条目(多落盘一个是一个)
             }
@@ -5443,14 +5414,14 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
 
 // 单条编译(串行路径共用)
 static bool precOne(const PrecTask& t, const char* who) {
-    dx11SetCompileLabel(t.rel);   // (#2424) 当前编译源文件标签
+    dx11SetCompileLabel(t.rel.c_str());   // (#2424) 当前编译源文件标签
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShaderEx(t.src.c_str(), t.entry, t.target, t.flags,
                              &blob,
                              t.macros.empty() ? nullptr : &t.macros[0],
                              t.macros.size()) ||
         !blob) {
-        dbgPrint("[particles] %s: %s 失败: %s\n", who, t.rel,
+        dbgPrint("[particles] %s: %s 失败: %s\n", who, t.rel.c_str(),
                  dx11LastShaderError());
         return false;
     }
@@ -5458,40 +5429,49 @@ static bool precOne(const PrecTask& t, const char* who) {
     return true;
 }
 
+// (#2613) 全自动识别枚举 — 与运行期 buildReloadProgs 同构: 粒子组文件
+// 全集(groupSourcePaths) × 前缀形态推导(particleShKind)。新 shader 文件
+// 命名规约即自动纳入安装期预编译, 杜绝人肉维护静态清单(kDxCsRel/kDxRsRel
+// 退役为运行期槽位绑定描述)漏编新文件 → 首跑现场冷编译。rsSkipCoreOnly
+// 仅作 coreOnly(调试最小集)裁剪。
+struct PrecEnumItem { std::string rel; const char* entry; const char* target; };
+static std::vector<PrecEnumItem> collectPrecEnum(bool coreOnly) {
+    std::vector<PrecEnumItem> out;
+    for (auto& rel : shaderMgr::groupSourcePaths("particles")) {
+        ParticleSystem::ReloadProgs::ShKind kind;
+        if (!particleShKind(rel, kind)) continue;
+        if (coreOnly && rsSkipCoreOnly(rel.c_str())) continue;
+        PrecEnumItem it;
+        it.rel = rel;
+        switch (kind) {
+        case ParticleSystem::ReloadProgs::kCs: it.entry = "CSMain"; it.target = "cs_5_0"; break;
+        case ParticleSystem::ReloadProgs::kVs: it.entry = "VSMain"; it.target = "vs_5_0"; break;
+        default:                              it.entry = "PSMain"; it.target = "ps_5_0"; break;
+        }
+        out.push_back(std::move(it));
+    }
+    return out;
+}
+
 bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
     // 阶段1: 串行收集源码快照(shaderMgr 锁内拷贝)
     std::vector<PrecTask> tasks;
-    tasks.reserve(kDxCsCount + 9);
-    for (int i = 0; i < kDxCsCount; i++) {
+    auto enumItems = collectPrecEnum(coreOnly);
+    tasks.reserve(enumItems.size());
+    for (auto& it : enumItems) {
         PrecTask t;
-        if (!shaderMgr::getSourceCopyBase(kDxCsRel[i], t.src)) {
+        if (!shaderMgr::getSourceCopyBase(it.rel.c_str(), t.src)) {
             dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
-                     kDxCsRel[i]);
+                     it.rel.c_str());
             return false;
         }
-        t.entry = "CSMain";
-        t.target = "cs_5_0";
-        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
-        t.rel = kDxCsRel[i];
+        t.entry = it.entry;
+        t.target = it.target;
+        t.flags = dxb::compileFlagsFor(it.rel.c_str());
+        t.rel = it.rel;
         // (#11678) 变体回退(base形态): 运行期空闲窗口补编/热重载预编在
         // 激活集非空时收集的是过滤版 → 回退全量版缓存键(gen 恒编 base 全量)
-        pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
-                          /*baseFlavor=*/true, t.src, t.macros);
-        tasks.push_back(std::move(t));
-    }
-    for (auto& e : kDxRsRel) {
-        if (coreOnly && rsSkipCoreOnly(e.rel)) continue;
-        PrecTask t;
-        if (!shaderMgr::getSourceCopyBase(e.rel, t.src)) {
-            dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
-                     e.rel);
-            return false;
-        }
-        t.entry = e.entry;
-        t.target = e.target;
-        t.flags = dxb::compileFlagsFor(e.rel);
-        t.rel = e.rel;
-        pickActiveVariant(e.rel, e.entry, e.target, t.flags,
+        pickActiveVariant(it.rel.c_str(), it.entry, it.target, t.flags,
                           /*baseFlavor=*/true, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
@@ -5536,39 +5516,24 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
 // (getSourceCopy注入拼接); snippet注入已注册时产出注入版缓存条目,
 // 未注册时与base版同键幂等零新增。任意线程; 无D3D设备需求。
 bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
-    // 阶段1: 串行收集注入拼接源码快照
+    // 阶段1: 串行收集注入拼接源码快照 — (#2613) 枚举全自动扫描化
     std::vector<PrecTask> tasks;
-    tasks.reserve(kDxCsCount + 9);
-    for (int i = 0; i < kDxCsCount; i++) {
+    auto enumItems = collectPrecEnum(coreOnly);
+    tasks.reserve(enumItems.size());
+    for (auto& it : enumItems) {
         PrecTask t;
-        if (!psrcCopy(kDxCsRel[i], t.src)) {
+        if (!psrcCopy(it.rel.c_str(), t.src)) {
             dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
-                     kDxCsRel[i]);
+                     it.rel.c_str());
             return false;
         }
-        t.entry = "CSMain";
-        t.target = "cs_5_0";
-        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
-        t.rel = kDxCsRel[i];
+        t.entry = it.entry;
+        t.target = it.target;
+        t.flags = dxb::compileFlagsFor(it.rel.c_str());
+        t.rel = it.rel;
         // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
         // 无GPU VM 路径同空集; 语义兜底保持一致
-        pickActiveVariant(kDxCsRel[i], "CSMain", "cs_5_0", t.flags,
-                          /*baseFlavor=*/false, t.src, t.macros);
-        tasks.push_back(std::move(t));
-    }
-    for (auto& e : kDxRsRel) {
-        if (coreOnly && rsSkipCoreOnly(e.rel)) continue;
-        PrecTask t;
-        if (!psrcCopy(e.rel, t.src)) {
-            dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
-                     e.rel);
-            return false;
-        }
-        t.entry = e.entry;
-        t.target = e.target;
-        t.flags = dxb::compileFlagsFor(e.rel);
-        t.rel = e.rel;
-        pickActiveVariant(e.rel, e.entry, e.target, t.flags,
+        pickActiveVariant(it.rel.c_str(), it.entry, it.target, t.flags,
                           /*baseFlavor=*/false, t.src, t.macros);
         tasks.push_back(std::move(t));
     }
@@ -5588,27 +5553,14 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
 // 同源(同 psrcCopy/宏/变体回退), 保证探测键=未来编译键(pickActiveVariant
 // 内部亦按缓存实存选键, 两处同状态同选择)。全命中才允许 init 直达注入版。
 bool ParticleSystem::injectedSetCacheHot(bool coreOnly) {
-    for (int i = 0; i < kDxCsCount; i++) {
+    auto enumItems = collectPrecEnum(coreOnly);   // (#2613) 全自动扫描枚举
+    for (auto& it : enumItems) {
         PrecTask t;
-        if (!psrcCopy(kDxCsRel[i], t.src)) return false;   // 源缺失: 保守冷启
-        t.entry = "CSMain";
-        t.target = "cs_5_0";
-        t.flags = dxb::compileFlagsFor(kDxCsRel[i]);
-        pickActiveVariant(kDxCsRel[i], t.entry, t.target, t.flags,
-                          /*baseFlavor=*/false, t.src, t.macros);
-        if (!dx11ShaderCachePeek(t.src.c_str(), t.entry, t.target, t.flags,
-                                 t.macros.empty() ? nullptr : &t.macros[0],
-                                 t.macros.size()))
-            return false;
-    }
-    for (auto& e : kDxRsRel) {
-        if (coreOnly && rsSkipCoreOnly(e.rel)) continue;
-        PrecTask t;
-        if (!psrcCopy(e.rel, t.src)) return false;
-        t.entry = e.entry;
-        t.target = e.target;
-        t.flags = dxb::compileFlagsFor(e.rel);
-        pickActiveVariant(e.rel, e.entry, e.target, t.flags,
+        if (!psrcCopy(it.rel.c_str(), t.src)) return false;   // 源缺失: 保守冷启
+        t.entry = it.entry;
+        t.target = it.target;
+        t.flags = dxb::compileFlagsFor(it.rel.c_str());
+        pickActiveVariant(it.rel.c_str(), it.entry, it.target, t.flags,
                           /*baseFlavor=*/false, t.src, t.macros);
         if (!dx11ShaderCachePeek(t.src.c_str(), t.entry, t.target, t.flags,
                                  t.macros.empty() ? nullptr : &t.macros[0],

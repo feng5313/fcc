@@ -141,6 +141,29 @@ unsigned g_fpkGenSeen = 0;                      // 上次 detect 见到的 fpk �
 // 编出的基础版程序源指纹恒定(不随lua注入内容漂移), NV驱动GLCache恒热
 // (~35ms/程序), lua注入冷编译(5~10s/程序)移到热重载后台线程adopt换装。
 static std::atomic<bool> g_injectSuppressed{false};
+// (#2613) 装载期注入批量屏障 — 扩展/启动脚本装载是"一批"注入注册
+// (fish.lua 逐个 set_inject, 重脚本注册间隔可超 watcher 0.25s 静默窗)。
+// 无屏障时 watcher 在任意部分注册态收组重建 → getSource 拼出中间态源
+// → 内容寻址键不在安装期 gen 预编译集(gen 只编 base/全注入两态) →
+// 首跑现场冷编译 727KB 大核卡死(#2613 根因)。屏障期间:
+// - setLuaInject/setInjectSuppressed/forceInjectRebuild 只改状态, 不推进
+//   g_injectGen、不标 injectDirty → 拼接签名冻结=装载进入时状态;
+// - applyInjectsLocked 用 g_injectsFrozen 快照拼接(防装载期文件热重载
+//   contentGen++ 触发的重拼读到半注册实时表);
+// - endInjectBatch 原子收口: 代数+1 + 全部含标记行 entries 标 dirty
+//   (=forceInjectRebuild 语义) → 下一轮 watcher 以"全部 hook 就绪"终态
+//   重建(=gen inject_full 预编译键, 磁盘 HIT 零编译)。
+// 嵌套计数, 最外层 begin 冻结快照 / 最外层 end 统一收口。
+static int g_injectBatch = 0;                  // g_mutex 保护
+static bool g_injectBatchDirty = false;        // 屏障期间是否有注入状态变化
+static std::set<std::string> g_injectBatchOwners;  // 屏障期间提交过的 owner
+static std::map<std::string, std::map<std::string, std::string>> g_injectsFrozen;
+// (#2613) 最近一次注入活动时刻(单调秒) — setLuaInject 实际变更(含batch
+// 分支)与 endInjectBatch 收口时刷新。watcher 派发注入重建前判
+// injectQuietForMs(): 未静止(如 blockai 等非 lua 通道的运行期逐 hook
+// 注入序列)则顺延, 合并多 hook 为一次终态重建 — 杜绝半注册中间态源
+// 进编译管线(键漂移=首跑现场冷编译根因; lua 装载屏障之外的通用防线)。
+static double g_lastInjectActivity = 0.0;      // g_mutex 保护
 static const char kInjectTag[] = "@LUA_INJECT:";
 // 形如标记但尾部有其它内容(如注释散文)的行 → 拒绝注入 + 报警去重。
 // key=relPath, value=上次报警的行内容 (同行不重复刷日志)
@@ -194,8 +217,11 @@ static void applyInjectsLocked(ShaderEntry& e) {
     e.contentGenApplied = g_contentGen;
     e.injected.clear();
     e.injectScanned = false;
+    // (#2613) 批量屏障期间用冻结快照 — 半注册实时表禁止进入拼接
+    // (装载期文件热重载 contentGen++ 触发的重拼也只见装载前状态)。
+    const auto& injects = (g_injectBatch > 0) ? g_injectsFrozen : g_injects;
     // base-first: 抑制期按无注入拼接(基础版指纹恒定, 驱动缓存恒热)
-    if (g_injects.empty() ||
+    if (injects.empty() ||
         g_injectSuppressed.load(std::memory_order_relaxed))
         return;
     if (e.content.find(kInjectTag) == std::string::npos) {
@@ -258,8 +284,8 @@ static void applyInjectsLocked(ShaderEntry& e) {
             isMarker = false;
         }
         if (isMarker) {
-            auto it = g_injects.find(hook);
-            if (it != g_injects.end()) {
+            auto it = injects.find(hook);
+            if (it != injects.end()) {
                 // 多属主按 owner 名字典序拼接 (确定性)。
                 // 空串槽跳过。
                 for (const auto& ov : it->second) {
@@ -274,7 +300,8 @@ static void applyInjectsLocked(ShaderEntry& e) {
                     out += "#line " + std::to_string(curLine + 1) + "\n";
                 }
             }
-            if (it == g_injects.end() || it->second.empty()) {
+            if (it == injects.end() || it->second.empty()) {
+                if (!lastNl) out += '\n';  // (#2613) 补换行 — 与注入体/普通行分支一致, 防"普通行后紧跟未注册标记行"吞行
                 out += line;            // hook 未注册: 保留原标记行(注释)
                 lastNl = false;
             }
@@ -983,8 +1010,10 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
 }
 
 // base 形态拷贝 — e.content 原样(不拼接注入), 供 base 程序
-// 集预编译。文件属粒子组(调用点已知), group 参数省去。
-bool getSourceCopyBase(const char* relPath, std::string& out) {
+// 集预编译。调用点已知所属组; group 参数默认 particles(主调用方),
+// 自动 sweep 等非粒子域调用传实际子域组名(避免热重载组污染)。
+bool getSourceCopyBase(const char* relPath, std::string& out,
+                       const char* group) {
     if (!relPath || !*relPath) return false;
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
@@ -999,7 +1028,7 @@ bool getSourceCopyBase(const char* relPath, std::string& out) {
         ShaderEntry e;
         e.relPath = key;
         e.fsPath = g_root + "/" + key;
-        e.groups.insert("particles");
+        e.groups.insert(group && *group ? group : "particles");
         it = g_entries.emplace(key, std::move(e)).first;
     }
     ShaderEntry& e = it->second;
@@ -1331,6 +1360,26 @@ int forcePoll(std::vector<std::string>& changedRelPaths,
     return 1;
 }
 
+// (#2613) 注入活动静止判据 — 是否存在未派发消费的 injectDirty。
+// watcher 在派发前查此标志 + luaBusy: lua worker 正忙(脚本批量执行中,
+// set_inject 还会来) → 派发顺延, 等空闲以稳定注入集重建, 防半注册
+// 中间态源进编译管线(键漂移=首跑现场冷编译根因)。任意线程。
+bool hasPendingInjectActivity() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    for (auto& kv : g_entries)
+        if (kv.second.loaded && kv.second.injectDirty) return true;
+    return false;
+}
+
+// (#2613) 距最近一次注入活动的毫秒数 — watcher 派发前判静止(默认阈值
+// 800ms: 合并逐 hook 注入序列为一次终态重建; 长间隔序列各自独立生效)。
+double injectQuietForMs() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_lastInjectActivity <= 0.0) return 1e12;   // 从无活动=恒静止
+    double d = (nowSec() - g_lastInjectActivity) * 1000.0;
+    return d > 0.0 ? d : 0.0;
+}
+
 // 注入延迟消费的对账清除 — 仅当自投递以来无新注入提交(代数未前进)时
 // 才清 injectDirty; 有新提交则保留 dirty 由下轮带最新内容重编, 零丢失。
 // #2077: 编译失败路径必须传 keepDirty=true — dirty被清+setLuaInject幂等
@@ -1435,6 +1484,18 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
         }
     }
     if (!changed) return g_injectGen;
+    g_lastInjectActivity = nowSec();   // (#2613) 注入活动计时(静止判据)
+    if (g_injectBatch > 0) {
+        // (#2613) 批量屏障期: 只写表+接线诊断集, 不推进代数不标dirty —
+        // 拼接签名(g_injectGen)冻结=装载进入时状态, 编译管线不见半注册
+        // 中间态(键漂移=首跑现场冷编译根因); endInjectBatch 统一收口。
+        g_injectBatchDirty = true;
+        g_injectBatchOwners.insert(own);
+        dbgPrint("[shaderMgr] LUA_INJECT '%s'[%s] %s (batched, gen=%u)\n",
+                 key.c_str(), own.c_str(), val.empty() ? "cleared" : "updated",
+                 g_injectGen);
+        return g_injectGen;
+    }
     g_injectGen++;
     // 标记含该 hook 标记行的已加载 entries → 下轮 pollHotReload (≤500ms)
     // 收组回调 rebuild → 重新 getSource (拼接新代码) → 内容寻址自动重编
@@ -1487,9 +1548,66 @@ void setInjectSuppressed(bool suppressed) {
     if (g_injectSuppressed.load(std::memory_order_relaxed) == suppressed)
         return;
     g_injectSuppressed.store(suppressed, std::memory_order_relaxed);
+    if (g_injectBatch > 0) {
+        // (#2613) 屏障期状态照记但代数推进延后 — endInjectBatch 统一失效
+        // 拼接缓存(屏障期拼接走 g_injectsFrozen, 状态切换即时生效)。
+        g_injectBatchDirty = true;
+        dbgPrint("[shaderMgr] inject %s (batched, gen=%u)\n",
+                 suppressed ? "SUPPRESSED(base-first)" : "restored", g_injectGen);
+        return;
+    }
     g_injectGen++;
     dbgPrint("[shaderMgr] inject %s (gen=%u)\n",
              suppressed ? "SUPPRESSED(base-first)" : "restored", g_injectGen);
+}
+
+// (#2613) 装载期注入批量屏障 — 见文件头 g_injectBatch 声明处设计注释。
+// begin/end 必须配对(可嵌套); end 收口动作与 forceInjectRebuild 同语义
+// (代数+1+全部含标记行 entries 标 dirty), watcher 下轮收组直接以全部
+// hook 就绪的终态重建 = gen inject_full 预编译键, 磁盘 HIT 零现场编译。
+int beginInjectBatch() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    int v = ++g_injectBatch;
+    if (v == 1) {   // 最外层: 冻结进入时注入快照 + 清批状态
+        g_injectsFrozen = g_injects;
+        g_injectBatchDirty = false;
+        g_injectBatchOwners.clear();
+    }
+    dbgPrint("[shaderMgr] inject batch begin (depth=%d, gen=%u)\n", v,
+             g_injectGen);
+    return g_injectGen;
+}
+
+void endInjectBatch() {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    if (g_injectBatch <= 0) return;
+    if (--g_injectBatch > 0) return;   // 嵌套: 最外层统一收口
+    unsigned prevGen = g_injectGen;
+    g_injectsFrozen.clear();
+    if (!g_injectBatchDirty) {
+        g_injectBatchOwners.clear();
+        dbgPrint("[shaderMgr] inject batch end (no-op, gen=%u)\n", prevGen);
+        return;
+    }
+    // 与 forceInjectRebuild 等价的一次性收口: 代数+1 + 全部含标记行
+    // entries 标 dirty(终态重建); batch 期间提交的 owner 置 pending
+    // (#9628 对账链路: 重编译成功后 clearInjectDirtyIfUnchanged 清除)。
+    g_injectGen++;
+    g_lastInjectActivity = nowSec();   // (#2613) 静止窗口从收口起算
+    int n = 0;
+    for (auto& kv : g_entries) {
+        ShaderEntry& e = kv.second;
+        if (!e.loaded) continue;
+        if (e.content.find(kInjectTag) != std::string::npos) {
+            e.injectDirty = true;
+            n++;
+        }
+    }
+    for (auto& o : g_injectBatchOwners)
+        g_ownerPendingGen[o] = g_injectGen;
+    g_injectBatchOwners.clear();
+    dbgPrint("[shaderMgr] inject batch end: %d entries injectDirty (gen=%u→%u)\n",
+             n, prevGen, g_injectGen);
 }
 
 // 强制注入版重建 — 含注入标记行的entry全部标injectDirty+代数+1,
@@ -1498,6 +1616,12 @@ void setInjectSuppressed(bool suppressed) {
 void forceInjectRebuild() {
     std::lock_guard<std::mutex> lk(g_mutex);
     if (g_injects.empty()) return;
+    if (g_injectBatch > 0) {
+        // (#2613) 屏障期退化为置批dirty — 收口统一推进(避免无效代数抖动;
+        // 屏障期拼接走冻结快照, 此处推进无终态意义)。
+        g_injectBatchDirty = true;
+        return;
+    }
     g_injectGen++;
     int n = 0;
     for (auto& kv : g_entries) {
@@ -1697,11 +1821,14 @@ int loadInjectSnippets() {
     // owner="papers" — 通用顶层snippet自动注册(#2549: papers三段注入已
     // 原生内联宿主shader, 当前仓库顶层无snippet → 此处空扫返回0, 机制
     // 保留供后续静态注入片段使用)。
+    // (#2613) 批量屏障包裹 — 逐个注册视为一个批, 收口统一终态重建。
     int n = 0;
+    beginInjectBatch();
     for (auto& s : snips) {
         setLuaInject(s.hook.c_str(), s.code.c_str(), "papers");
         n++;
     }
+    endInjectBatch();
     return n;
 #else
     return 0;
