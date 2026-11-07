@@ -1741,6 +1741,29 @@ void VideoPlayer::renderThreadFunc() {
         // 通用发布计数（GPU/SW/lite 同点）— 秒切看门狗与
         // SW 自恢复看门狗都以"发布计数前进"为解除依据。
         m_gpuPubCount.fetch_add(1, std::memory_order_relaxed);
+        // (#2608) 第一帧卡顿逐帧追踪: 发布点记录, 前150帧(5s@30fps)全序列。
+        // dt=距上帧间隔(卡顿=>50ms 直接可见), tp=视频时间线位置,
+        // 缓冲暂停=paused-for-cache(demux欠载), std=待命槽实例(预读), 与文件名关联的差异将逐帧呈现。
+        {
+            const int tlN = m_tlTraceN.load(std::memory_order_relaxed);
+            if (tlN >= 0 && tlN < 150) {
+                const uint32_t tlNow = GetTickCount();
+                const uint32_t tlLast = m_tlTraceLastMs.load(std::memory_order_relaxed);
+                const uint32_t tlDt = tlLast ? (tlNow - tlLast) : 0;
+                m_tlTraceLastMs.store(tlNow, std::memory_order_relaxed);
+                double tlTp = -1; int tlPfc = 0, tlPause = 0;
+                if (m_mpv) {
+                    mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &tlTp);
+                    mpv_get_property(m_mpv, "paused-for-cache", MPV_FORMAT_FLAG, &tlPfc);
+                    mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &tlPause);
+                }
+                videoGpuLog("[帧序列#2608] n=%d dt=%ums tp=%.3f pause=%d 缓冲暂停=%d std=%d%s\n",
+                            tlN, tlDt, tlTp, tlPause, tlPfc, (int)m_standby,
+                            (tlDt > 50 && tlN > 0) ? " ←异常间隔" : "");
+                if (m_tlTraceN.fetch_add(1, std::memory_order_relaxed) + 1 == 150)
+                    videoGpuLog("[帧序列#2608] 150帧窗口结束 tp=%.3f\n", tlTp);
+            }
+        }
         if (m_swRecoveryArmed.exchange(false, std::memory_order_relaxed))
             videoGpuLog("[视频] SW自恢复首帧已发布 %dx%d (渲染管线已恢复)\n", w, h);
 #ifdef _WIN32
@@ -3620,6 +3643,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 任何迟到的上一文件 FILE_LOADED 即便把 fileLoaded 置位，render 线程
             // 的 m_loadedPath==m_currentPath 校验也会拒绝把它 publish 到当前路径下。
             fileLoaded = true;
+            // (#2608) 逐帧追踪窗口重开: FILE_LOADED 起前60个发布帧逐帧记录
+            if (self) {
+                self->m_tlTraceN.store(0, std::memory_order_relaxed);
+                self->m_tlTraceLastMs.store(0, std::memory_order_relaxed);
+            }
             // 记录已通过 FILE_LOADED 的 path：publish 块用它做最后一道 belt-and-suspenders。
             if (self)
                 self->m_loadedPath = self->m_currentPath;

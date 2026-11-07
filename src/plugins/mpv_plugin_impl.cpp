@@ -1487,6 +1487,14 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
         vp_forceCloseGlobalMidi();
         std::unique_lock<std::mutex> lk(h->poolMu);
         if (h->player && h->player->currentPath() == path) {
+            // (#2608) 预热软解→硬解切换窗口门: 切换中 mpv core 忙于解码器重建,
+            // 此刻 promote+unpause 会被排队 ~437ms(实测首帧后冻结, test.mp4 专属
+            // 卡顿根因)。放弃本次 promote → showImage 降级冷加载(replace 重载走
+            // 完整装载, 无冻结; 切换恰已完成则下次 promote 即秒切)。
+            if (h->player->warmupHwdecPending()) {
+                dbgPrint("[视频] #2608 promote放弃: 预热软解切换未完成(免首帧后冻结), 走冷加载\n");
+                return false;
+            }
             applyResumePosition(h->player, startTime, false);
             h->player->setPaused(startPaused);
             if (!startPaused) h->player->setPaused(false);
@@ -1495,6 +1503,11 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
             return true;
         }
         int hit = findSlotByPathLocked(h, path, false, true);
+        // (#2608) 预读槽同门: 预热实例降级入池后软解切换可能仍未完成
+        if (hit >= 0 && h->slots[hit].vp && h->slots[hit].vp->warmupHwdecPending()) {
+            dbgPrint("[视频] #2608 promote放弃(槽#%d): 预热软解切换未完成, 走冷加载\n", hit);
+            return false;
+        }
         if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
             evictLruUntilMemoryOk(h, lk);
             return true;

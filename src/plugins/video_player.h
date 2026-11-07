@@ -103,6 +103,10 @@ public:
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
     bool firstFrameReady() const { return m_isMidi ? false : m_firstFrameReady; }
+    /// (#2608) 预热软解→硬解切换是否尚未完成 — promote 抢在此窗口内 unpause
+    /// 会被 mpv core 的解码器重建阻塞 ~400ms(首帧后冻结)。宿主据此放弃本次
+    /// promote 降级冷加载(实测无冻结)。
+    bool warmupHwdecPending() const { return m_warmupHwdecPending.load(std::memory_order_acquire); }
     bool fileLoaded() const { return m_isMidi ? (m_midiOutHandle != nullptr) : m_fileLoaded; }
     const std::string& currentPath() const { return m_currentPath; }
     /// After promote-from-prefetch: force renderer to pick up new dims/frame.
@@ -389,6 +393,11 @@ private:
     std::atomic<uint64_t> m_gpuPubCount{0};      // GPU 帧发布计数(渲染线程递增)
     std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
     std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace
+
+    // (#2608) 第一帧卡顿逐帧追踪: FILE_LOADED 重开窗口, 发布点逐帧记录前60帧
+    // (dt=距上帧间隔, tp=time-pos, 缓冲暂停=paused-for-cache); 卡顿=dt>50ms 直接可见
+    std::atomic<int> m_tlTraceN{-1};             // -1=未启用/已结束, 0..59=记录窗口
+    std::atomic<uint32_t> m_tlTraceLastMs{0};    // 上一记录帧tick
 
     // #9668 首帧看门狗 — 视频轨"硬解假死"运行期自适应。根因: hwdec 为显式
     // 列表(nvdec-copy,d3d11va-copy)时，若该 codec 在本机无可用 hwdevice

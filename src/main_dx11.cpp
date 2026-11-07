@@ -1636,15 +1636,26 @@ int main(int argc, char** argv) {
         // 启动段; 消除主线程启动波动传导: 实测插件段302ms轮先行晚175ms→出图
         // 1235ms)。线程内部自等插件就绪+守恒点放行; 守卫(壁纸/嵌入/设备已建)
         // 在原判定点评估后经事件放行/拒绝。
+        // (#2608) warmPath 必须 UTF-8: 此处先于2439 getUtf8Argv重建argv, 直接
+        // 调用转换(纯CommandLineToArgvW无依赖); 原ANSI(GBK)路径会让中文名/
+        // 特殊字符文件的预热loadfile失败(mpv按UTF-8打开)→promote永远miss,
+        // 预读池对非ASCII文件名整体失效(实测中文名反而因祸躲过promote冻结bug,
+        // ASCII名test.mp4吃到首帧后437ms冻结=专属卡顿根因)。
         if (!skipDevEarly) {
+            std::string warmUtf8;
             const char* warmPath = nullptr;
             bool warmMusic = false;
-            for (int i = 1; i < argc; i++) {
-                if (argv[i][0] == '-') continue;
-                warmPath = argv[i];
-                if (ImageList::isVideoFile(argv[i]) || ImageList::isMusicFile(argv[i]))
-                    warmMusic = true;  // 音乐或视频首文件
-                break;                 // 首个文件参数即启动媒体
+            {
+                auto utf8Args = getUtf8Argv();
+                for (size_t i = 1; i < utf8Args.size(); i++) {
+                    if (!utf8Args[i].empty() && utf8Args[i][0] == '-') continue;
+                    warmUtf8 = utf8Args[i];
+                    if (ImageList::isVideoFile(warmUtf8.c_str()) ||
+                        ImageList::isMusicFile(warmUtf8.c_str()))
+                        warmMusic = true;  // 音乐或视频首文件
+                    break;                 // 首个文件参数即启动媒体
+                }
+                if (!warmUtf8.empty()) warmPath = warmUtf8.c_str();
             }
             if (warmPath && warmMusic) {
                 g_bootWarmupGate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
