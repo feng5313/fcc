@@ -1,11 +1,13 @@
 @echo off
 rem Force MSVC toolchain (MSBuild/cl) English output (VSLANG=1033, ASCII-safe)
 set VSLANG=1033
-rem #2495: VS2026 MSBuild/cl/link IGNORE VSLANG and emit localized Chinese in
-rem GBK - under build.bat's chcp 65001 console that renders as mojibake. This
-rem script's tool output is entirely MSVC-generated => switch console to GBK
-rem (936) for correct rendering; caller (build.bat) restores 65001 afterwards.
-chcp 936 >nul
+rem #2495 originally switched the console to GBK(936) here because build.bat
+rem had switched it to 65001 and VS2026 MSVC emits localized GBK Chinese.
+rem #2612: ALL chcp switching removed - changing the console code page makes
+rem conhost rebuild its text buffer = clears the screen + wipes scrollback.
+rem On a Chinese system the OEM console page IS 936 already (VS2026 MSVC
+rem output renders correctly); on the caller side build.bat no longer
+rem switches to 65001 either (fcc CLI output uses WriteConsoleW).
 rem ============================================================================
 rem libaom one-time prebuild (shared by build.bat / build_dbg.bat)
 rem Builds aom ONCE into 3rd\libavif\ext\aom\build.libavif\aom.lib; libavif then

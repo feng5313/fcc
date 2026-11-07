@@ -10,8 +10,13 @@ rem #1894 P2: resource cache seed for pay build steps (docs/pay.md 4.4).
 rem Passed to CMake via -D; must stay ASCII, no spaces, keep quoted on use.
 set "PAY_SHARD_B=0x24,0x0b,0x8a,0xa1,0xd9,0xac,0x6d,0x48,0x3d,0xbe,0xb7,0x45,0x07,0x08,0xe0,0xf8,0x96,0x83,0xe7,0x73,0xdc,0x48,0xe1,0xd2,0xb0,0x87,0xf1,0x2e,0xa7,0x50,0x36,0x17"
 
-rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
-chcp 65001 >nul
+rem #2612: NO chcp here or anywhere in the build - switching the console
+rem code page (65001 <-> 936) makes conhost rebuild its text buffer, which
+rem CLEARS the screen and wipes scrollback history. Nothing needs a switch:
+rem - fcc CLI output writes Unicode via WriteConsoleW (code-page independent)
+rem - CMake/git/echo output is plain ASCII
+rem - VS2026 MSVC/cl emit localized GBK Chinese, and the OEM console page of
+rem   a Chinese system is already 936, so they render correctly as-is.
 
 rem Usage: build.bat [Release|RelWithDebInfo|Debug|install [silent] [msix]|installer|msix]
 rem Default: Release (optimized production build)
@@ -216,16 +221,12 @@ rem name via PATH.
 call scripts\fetch_nasm.bat
 if errorlevel 1 exit /b 1
 call scripts\prebuild_aom.bat
-if errorlevel 1 (
-    chcp 65001 >nul
-    exit /b 1
-)
+if errorlevel 1 exit /b 1
 
 rem === libmpv: MSVC links 3rd\mpv\libmpv.dll.a directly (no .def/mpv.lib step) ===
 rem === Fetch libmpv-2.dll if missing (dll not in submodule, GitHub size limit) ===
 call scripts\fetch_libmpv.bat
 if errorlevel 1 exit /b 1
-chcp 65001 >nul
 
 
 rem === Build LuaJIT static library (if not already built) ===
@@ -300,9 +301,10 @@ if "%NEED_CONFIGURE%"=="1" (
     rem #1631 B2: no hardcoded -G "Visual Studio 18 2026" - let CMake auto-pick
     rem the latest local VS generator; FCC_VS_GENERATOR env can override (CI pin).
     rem Existing build dir reuses the cached generator (NEED_CONFIGURE guards).
-    rem NOTE(#1656): keep this comment ASCII-only! cmd misparses multibyte UTF-8
-    rem inside parenthesized blocks under chcp 65001 (byte-offset desync turns
-    rem comment fragments into bogus "'xxx' is not recognized" commands).
+    rem NOTE(#1656): keep this comment ASCII-only! cmd parses .bat bytes with
+    rem the ANSI code page and misparses multibyte UTF-8 inside parenthesized
+    rem blocks (byte-offset desync turns comment fragments into bogus
+    rem "'xxx' is not recognized" commands).
     rem Explicit duplicate command lines instead of %GEN_ARGS% to stay simple.
     rem #8301: single configure command - installer flag removed, the installer
     rem target is always defined (see CMakeLists.txt) and is packed via a
@@ -328,11 +330,10 @@ rem both passes re-ran every custom step and relinked the webm plugin twice.
 if not "%BUILD_INSTALLER%"=="1" (
     rem NOTE: keep this block free of unescaped ')' inside echo lines - a
     rem closing paren inside an echo would prematurely close the if-block.
-    rem #2495: switch console to GBK(936) while MSVC builds - VS2026 MSBuild/cl/
-    rem link ignore VSLANG=1033 and emit localized GBK Chinese; under the UTF-8
-    rem (65001) console it renders as mojibake. Our tool prints in this window
-    rem are ASCII-only. Restored to 65001 right after the build step.
-    chcp 936 >nul
+    rem #2495 originally switched the console to GBK(936) for MSVC build
+    rem output; #2612 removed ALL chcp switching - it clears the screen and
+    rem wipes scrollback history (VS2026 MSVC ignores VSLANG; on a Chinese
+    rem system the OEM console page is already 936 so MSVC output is fine).
     echo === Build - %BUILD_CONFIG% - parallel ===
     rem /nologo: suppress MSBuild banner; /nr:false: no MSBuild node reuse -
     rem   reused worker nodes linger after the build and keep holding IntDir
@@ -346,7 +347,6 @@ if not "%BUILD_INSTALLER%"=="1" (
         popd
         exit /b 1
     )
-    chcp 65001 >nul
 )
 
 rem #2523 (owner order: every distributed exe must be signed): when an MSIX
@@ -383,17 +383,16 @@ if "%BUILD_INSTALLER%"=="1" (
     echo OK: old setup EXE, manifest and MSIX cleaned
     echo.
     echo === Build installer EXE - single pass, includes any stale targets ===
-    rem #2495: GBK(936) console for MSVC build output (VS2026 ignores VSLANG,
-    rem localized Chinese is GBK; UTF-8 console shows mojibake) - restored to
-    rem 65001 below. /nr:false: no MSBuild node reuse (see comment above).
-    chcp 936 >nul
+    rem #2495 originally switched to GBK(936) for MSVC output; #2612 removed
+    rem ALL chcp switching - it clears the screen and wipes scrollback history
+    rem (Chinese system OEM console page is already 936 = MSVC output is fine).
+    rem /nr:false: no MSBuild node reuse (see comment above).
     cmake --build . --config %BUILD_CONFIG% --target installer -- /nologo /m /nr:false /p:IgnoreWarnIntDirSharingDetected=true
     if errorlevel 1 (
         echo ERROR: installer build failed
         popd
         exit /b 1
     )
-    chcp 65001 >nul
     echo OK: installer EXE generated
     rem #2362: Authenticode-sign the setup EXE (no-op + WARNING if no cert)
     for %%F in (fcc-setup-*-x64.exe) do call :sign_step "%%~fF"
@@ -451,7 +450,8 @@ if "%BUILD_INSTALLER%"=="1" (
     echo OK: installed to %LOCALAPPDATA%\fcc
     rem #1939: install-phase cache prewarm - see :install_prewarm below.
     rem NOTE: keep this block ASCII-only without parens - multibyte UTF-8
-    rem comments with parens break cmd block parsing under chcp 6501, see #1656.
+    rem comments with parens break cmd block parsing under the ANSI code
+    rem page, see #1656.
     call :install_prewarm
     popd
     exit /b 0
