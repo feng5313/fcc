@@ -332,9 +332,21 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     return true;
 }
 
+// (#2608) 进程首个视频 pending 尚未冷加载完成 — 冷启动期禁止把 pending 主
+// 文件喂给预读池(prefetchNeighborMedia/tryCompletePendingVideo 共用): 预读槽
+// 装载+promote 实测比 active 槽直装慢 ~850ms; 冷加载完成后置 false(见
+// tryCompletePendingVideo 冷加载成功分支), 之后切换恢复预读+promote 机制。
+static bool s_pendingFirst = true;
+
 static void prefetchNeighborMedia(int preferDir) {
     auto& v = g_viewer;
     if (!v.mediaInitialized || !media::available() || v.images.empty()) return;
+    // (#2608) 冷启动期不预读邻居 — 主文件正走 active 槽冷加载; 此刻邻居
+    // 装载若在 active 受理(currentPath 预写)前做 nullAo 决策会保真AO开
+    // wasapi → 与主文件双开争用饿死播放时钟(实测画面冻结秒级)。主文件
+    // 冷加载完成后由 tryCompletePendingVideo 主动补一次(那时 active 已
+    // 受理 → 邻居钉 null 无争用)。
+    if (s_pendingFirst) return;
     const int n = (int)v.images.size();
     if (n <= 1) return;
     const int cur = v.images.currentIndex();
@@ -388,7 +400,7 @@ static void prefetchNeighborMedia(int preferDir) {
         if (iFwd != cur && iFwd != iBack)
             enqueue(v.images.source(iFwd), v.images.entry(iFwd).path);
     }
-    if (v.pendingVideoInit && !v.pendingVideoPath.empty()) {
+    if (v.pendingVideoInit && !v.pendingVideoPath.empty() && !s_pendingFirst) {
         const int pidx = v.images.currentIndex();
         if (pidx >= 0 && pidx < n && v.images.source(pidx) == v.pendingVideoPath)
             enqueue(v.pendingVideoPath, v.images.entry(pidx).path);
@@ -1071,7 +1083,11 @@ void showImage(int idx) {
         dbgPrint("[showImage] tryPromote: %.1fms promoted=%d\n",
                  (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted);
         if (!promoted) {
-            media::prefetch(newSource, startTime);
+            // (#2608) 冷启动首视频不入预读队列(s_pendingFirst 期) — 预读槽
+            // 装载+promote 比 active 直装慢 ~850ms; 50ms 后由
+            // tryCompletePendingVideo 冷加载兜底接管。
+            if (!s_pendingFirst)
+                media::prefetch(newSource, startTime);
             v.pendingVideoInit = true;
             v.pendingVideoPath = newSource;
             v.pendingVideoStartTime = startTime;
@@ -1815,7 +1831,8 @@ void tryCompletePendingVideo() {
     // 300ms 窗口内 Ready 概率趋零(实测每轮启动必落超时冷加载=纯白等 300ms);
     // 首个文件用 50ms 短窗(碰运气 Ready 晋升, 否则立即冷加载), 切换场景
     // (预读池已热/预读早已在途)保持原 300ms 完整窗口。
-    static bool s_pendingFirst = true;
+    // s_pendingFirst 为文件级(见 prefetchNeighborMedia 前), 冷启动期主文件
+    // 不入预读池(#2608)。
     if (v.pendingVideoPath != s_pendingPath) {
         s_pendingPath = v.pendingVideoPath;
         s_pendingT0 = platformGetTime();
@@ -1947,7 +1964,12 @@ void tryCompletePendingVideo() {
     // (#9640 挂起加载轮询已移至函数入口 — 见 tryCompletePendingVideo 开头注释)
 
     // 只尝试晋升 Ready 槽，绝不在主线程 cold load（避免卡预览条滚动）
-    media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
+    // (#2608) 冷启动首视频不入预读队列 — 预读槽装载+promote 实测比 active 槽
+    // 直装慢 ~850ms（Ready 后主线程 promote ~450ms 阻塞 + promote→首帧 ~380ms，
+    // 实测 1819-1893ms vs 冷加载 963-977ms）；首视频 50ms 短窗后直接 active 槽
+    // 冷加载，邻居照常预读。切换场景（s_pendingFirst=false）保持预读+promote。
+    if (!s_pendingFirst)
+        media::prefetch(v.pendingVideoPath, v.pendingVideoStartTime);
 
     // 封面/歌词提取是纯文件I/O，不依赖MPV播放器加载状态。
     // 尽早构建封面，与MPV媒体加载并行，避免面板显示后等待封面1~2秒。
@@ -1997,6 +2019,9 @@ void tryCompletePendingVideo() {
                 v.needsUpdate = true;
                 v.pendingVideoInit = false;
                 v.pendingVideoPath.clear();
+                // (#2608) 冷启动完成 — 补一次邻居预读（冷启动期被 s_pendingFirst
+                // 跳过；此刻 active 已受理，邻居装载钉 null AO 无 wasapi 争用）
+                prefetchNeighborMedia(s_lastNavDir);
                 dbgPrint("[视频] #1918 pending超时冷加载完成: %s\n",
                          v.currentSource.c_str());
                 if (v.isMusic && v.baseH < 1.0f) {
@@ -2026,6 +2051,12 @@ void tryCompletePendingVideo() {
     v.needsUpdate = true;
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();
+    if (s_pendingFirst) {
+        // 防御: 首视频经残余 Ready 槽 promote 接管(入队点已堵, 理论不可达) —
+        // 同步冷启动状态并补邻居预读, 避免下一视频仍被当"首视频"跳过预读
+        s_pendingFirst = false;
+        prefetchNeighborMedia(s_lastNavDir);
+    }
     if (v.isMusic) {
         // 封面已在 promote 前构建，这里只补充尺寸
         if (v.baseH < 1.0f) {

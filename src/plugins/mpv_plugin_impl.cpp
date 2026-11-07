@@ -617,6 +617,25 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     const double speed = from->speed();
     const int demotedIdx = h->activeIdx;
 
+    // (#2608) promote 分段计时 — 切换场景主线程阻塞定位(实测 Ready 晋升
+    // 单帧卡 ~450ms); >15ms 的段打印, 常态安静。
+    const auto promoteNowMs = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    const int64_t tPromote0 = promoteNowMs();
+    int64_t tPromotePrev = tPromote0;
+    const char* segName = "vol/loop/speed读取";
+    auto promoteSeg = [&](const char* next) {
+        const int64_t now = promoteNowMs();
+        if (now - tPromotePrev > 15)
+            dbgPrint("[视频] promote分段[%s] %dms\n", segName,
+                     (int)(now - tPromotePrev));
+        segName = next;
+        tPromotePrev = now;
+    };
+
     // 钉住两端：解锁后预读/驱逐不得复用或 delete 这两个实例（否则 UAF → Del 二次崩）
     h->slots[demotedIdx].state = SlotState::Busy;
     h->slots[toIdx].state = SlotState::Busy;
@@ -627,6 +646,7 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     h->touch(toIdx);
 
     lk.unlock();
+    promoteSeg("锁内钉住");
 
     // ── 主线程零阻塞降级/晋升 ─────────────────────────────────────────────
     // 降级/晋升动作若同步串行在主线程(join 渲染线程 end() fence 等待 +
@@ -651,10 +671,12 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
 #endif
     from->requestGpuDemote();    // 渲染线程: in-thread downgrade(关NV设备) + 自停靠
     from->setStandbyMode(true, true); // 优先级 BELOW_NORMAL + demux 减档(pending)
+    promoteSeg("from降级");
 
     // 晋升槽: Ready 预读槽渲染线程已自停靠 → join≈0; 保留锁存帧(不 invalidate)
     // → 主线程立即显示锁存首帧, GPU 升级期间 lite latch 帧无缝续供。
     to->parkRenderThreadKeepFrames();
+    promoteSeg("to停靠join");
     if (to->isMidiMode())
         pluginLog("[视频] promote MIDI槽: path=%s paused=%d\n",
                   to->currentPath().c_str(), (int)to->m_midiPaused);
@@ -689,22 +711,36 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         return false;
     }
     to->setStandbyMode(false, true); // 含 demux 播放档(pending) + HIGHEST 优先级
+    promoteSeg("setStandbyMode");
     to->setStandbyAudioNull(false);  // (#2608) 恢复真AO(wasapi后台开, 视频即时显示)
+    promoteSeg("setStandbyAudioNull");
     to->requestGpuUpgrade();         // 渲染线程: vd-lavc-threads=0 + upgradeNv + 看门狗
+    promoteSeg("requestGpuUpgrade");
     to->resumeRenderThread();        // 拉起线程(启动即消费 Upgrade 请求)
+    promoteSeg("resumeRenderThread");
     to->setOutputMuted(false);
     to->applyVolumeNow(vol);
+    promoteSeg("unmute+volume");
     to->setLoop(loop);
     to->setSpeed(speed);
     to->markFileChanged();
+    promoteSeg("loop/speed/markChanged");
     applyResumePosition(to, startTime, false);
+    promoteSeg("applyResumePosition");
     to->setPaused(startPaused);
     if (!startPaused)
         to->setPaused(false);
+    promoteSeg("setPaused");
     lk.lock();
+    promoteSeg("relock");
 
     const int fromIdx = findSlotIndexByVp(h, from);
     const int newToIdx = findSlotIndexByVp(h, to);
+    {
+        const int64_t now = promoteNowMs();
+        dbgPrint("[视频] promote总耗时 %dms -> slot#%d\n",
+                 (int)(now - tPromote0), toIdx);
+    }
     if (fromIdx < 0 || newToIdx < 0) {
         dbgPrint("[视频] promote 后槽已丢失，回滚 Busy\n");
         if (fromIdx >= 0) {
