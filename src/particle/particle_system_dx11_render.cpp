@@ -794,12 +794,16 @@ void ParticleSystem::ensureRainProgram() {
 // (#2361) 返回true=本帧实际绘制(FXAA内容门控消费); uScreenSize=RT物理
 // 尺寸(gl_FragCoord域 — fs全程像素域计算雨丝形状, RT按档缩放时必须跟随)
 bool ParticleSystem::drawFullscreenRain(bool testMode) {
-    // #2276: 无活跃雨发射器且非验收testMode → 本pass无权威参数可画, 直接早退
-    // (掩码位7仍可能来自sticky粒子消亡窗口/lua spawn — queryRainDrawParams零发射器给0强度)
+    // #2276: 无活跃雨/流光彩虹发射器且非验收testMode → 本pass无权威参数可画, 直接早退
+    // (掩码位7仍可能来自sticky粒子消亡窗口/lua spawn — queryRainDrawParams零发射器给0强度;
+    //  流光·彩虹(sv9锁定)mode4发射器同属本pass权威 — 彩虹弧走同一FS, 早退门放行)
     if (!testMode) {
         bool hasRainEmitter = false;
         for (const auto& e : emitters_) {
-            if (e.type == (int)ParticleType::Rain && e.emitRate > 0.0f) {
+            const bool rbSrc = (e.type == (int)ParticleType::Rain ||
+                                (e.type == (int)ParticleType::Spark &&
+                                 e.textureIndex == 9));
+            if (rbSrc && e.emitRate > 0.0f) {
                 hasRainEmitter = true;
                 break;
             }
@@ -851,7 +855,13 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
         float rbTheta[4] = {};
         int rbCount = 0;
         for (const auto& e : emitters_) {
-            if (e.type != (int)ParticleType::Rain || e.emitRate <= 0.0f) continue;
+            // 彩虹弧来源: 雨「固定位置」mode4 + 流光·彩虹变体(sv9锁定
+            // textureIndex==9)mode4 — 同一套FS与参数语义(半径=sizeX/
+            // 占比=sizeOverride%/清晰度=colorAlpha/方位=viewAngle)
+            const bool rbSrc = (e.type == (int)ParticleType::Rain ||
+                                (e.type == (int)ParticleType::Spark &&
+                                 e.textureIndex == 9));
+            if (!rbSrc || e.emitRate <= 0.0f) continue;
             if (e.emitPositionMode != 4 || rbCount >= 4) continue;
             rbArc[rbCount][0] = (float)screenW_ * 0.5f + e.posX;
             rbArc[rbCount][1] = (float)screenH_ * 0.5f - e.posY;

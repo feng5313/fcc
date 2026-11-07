@@ -1009,6 +1009,19 @@ void ParticleUI::setPanelVariant(int texIdx) {
       emitPositionMode_ = 1;   // 顶部进入大气层
       paramWindFactor_ = 0.0f;
     }
+    if (ssv == 9) {
+      // 彩虹(sv9): 复用雨「固定位置」mode4全屏拱形FS(观感默认同款, 与
+      // 下方mode4切入默认3701块一致) — 圆心0.5,0.5/半径0.3/弧占比36%/
+      // 弧中心方位0.4(左上偏左); 流光粒子继续发射作衬景(同轻雨衬彩虹)
+      emitPositionMode_ = 4;
+      emitPosX_ = 0.5f;
+      emitPosY_ = 0.5f;
+      emitRadius_ = 0.3f;
+      paramSize_ = 36.0f;    // 大小=彩虹弧占圆形周长%
+      viewAngle_ = 0.4f;     // 视角=弧中心方位(0.5=正顶)
+      paramAlpha_ = 0.0f;    // 不透明度=彩虹清晰度(0=最清晰; 1=弧不可见,
+                             // 语义同雨彩虹; EmitterConfig默认1须显式归零)
+    }
   }
   // #12295: mode4下变体切换会写回变体推荐粒数 — 重断言摆放默认
   reassertPlacementDefaults();
@@ -3566,12 +3579,17 @@ void ParticleUI::renderUI() {
           // 4K全屏对角(半径=2×paramSize, 半径滑条联动同域)
           if (spt == ParticleType::Spark && paramTexIdx_ == 1)
             szMax = 4096.0f;
+          // 流光·彩虹(sv9锁定): 大小=彩虹弧占圆形周长%(0~100, 同雨彩虹语义)
+          if (spt == ParticleType::Spark && paramTexIdx_ == 10)
+            szMax = 100.0f;
           if (paramSize_ > szMax)
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
                        szMax, "%.3f");
-          // 雨大小=彩虹占比语义提示
-          if (spt == ParticleType::Rain && pSliderWasHovered())
+          // 雨大小=彩虹占比语义提示(流光·彩虹变体同语义)
+          if ((spt == ParticleType::Rain ||
+               (spt == ParticleType::Spark && paramTexIdx_ == 10)) &&
+              pSliderWasHovered())
             ImGui::SetTooltip("%s",
                 _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
                   u8"普通(全图/顶部)雨该参数无视觉效果"));
@@ -3589,8 +3607,10 @@ void ParticleUI::renderUI() {
     pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
                  0.0f, 1.0f, "%.3f");
     ImGui::EndDisabled();
-    // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
-    if ((ParticleType)selectedType_ == ParticleType::Rain &&
+    // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示(流光·彩虹变体同语义)
+    if (((ParticleType)selectedType_ == ParticleType::Rain ||
+         ((ParticleType)selectedType_ == ParticleType::Spark &&
+          paramTexIdx_ == 10)) &&
         emitPositionMode_ == 4 && pSliderWasHovered())
       ImGui::SetTooltip("%s",
           _(u8"视角=彩虹弧中心位置: 0.5=顶部, 0/1=底部, "
@@ -3660,8 +3680,10 @@ void ParticleUI::renderUI() {
               // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
               paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
               em.sizeOverride = paramSize_;
-            } else if (selectedType_ == (int)ParticleType::Rain) {
-              // 雨固定位置=彩虹 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
+            } else if (selectedType_ == (int)ParticleType::Rain ||
+                       (selectedType_ == (int)ParticleType::Spark &&
+                        paramTexIdx_ == 10)) {
+              // 雨/流光彩虹固定位置 — 半径实时跟彩虹圆(恒DiskXY真值, 0合法)
               em.shape = EmitterShape::DiskXY;
               em.sizeX = er;
               em.sizeY = er;
@@ -3694,20 +3716,24 @@ void ParticleUI::renderUI() {
         }
       }
       if (prevMode != emitPositionMode_) {
-        // 雨「固定位置」=彩虹模式 — 切入即给彩虹观感默认:
-        // 圆心居中xy=0.5,0.5; 半径0.3; 大小=彩虹占圆形% 默认30;
-        // 雨丝密度0.2/雨丝粗细0.2/水花大小0.3 (轻雨衬彩虹)
-        // 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左); 大小默认36
+        // 雨「固定位置」=彩虹模式 / 流光·彩虹变体(sv9)mode4 — 切入即给
+        // 彩虹观感默认: 圆心居中xy=0.5,0.5; 半径0.3; 大小=彩虹占圆形% 36;
+        // 视角(=彩虹弧中心方位)默认0.4 (0.5=正顶, 0.4=左上偏左)
+        // (雨另给雨丝密度0.2/粗细0.2/水花0.3轻雨衬彩虹; 流光保持变体默认衬景)
         if (emitPositionMode_ == 4 &&
-            selectedType_ == (int)ParticleType::Rain) {
+            (selectedType_ == (int)ParticleType::Rain ||
+             (selectedType_ == (int)ParticleType::Spark &&
+              paramTexIdx_ == 10))) {
           emitPosX_ = 0.5f;
           emitPosY_ = 0.5f;
           emitRadius_ = 0.3f;
           paramSize_ = 36.0f;
-          vfxA_ = 0.2f;
-          vfxB_ = 0.2f;
-          vfxC_ = 0.3f;
           viewAngle_ = 0.4f;
+          if (selectedType_ == (int)ParticleType::Rain) {
+            vfxA_ = 0.2f;
+            vfxB_ = 0.2f;
+            vfxC_ = 0.3f;
+          }
         }
         // #12295 摆放模式(风主#12295): 叶族/纸片/器物/导入3D模型切「固定位置」
         // → 静物摆放默认: 最大粒子数1 / 寿命30顶格(cs_emit≥29.9=1e5无限常驻) /
@@ -5467,8 +5493,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     // 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
     // 半径归一化0~1对应图片长/宽中较大者: R = radius * max(sw, sh)
     float emitR = std::clamp(s.emitRadius, 0.0f, 1.0f) * (std::max)(sw, sh);
-    if (st == (int)ParticleType::Rain) {
-      // 雨「固定位置」=彩虹 — 全屏FS消费em.sizeX当彩虹圆半径,
+    if (st == (int)ParticleType::Rain ||
+        (st == (int)ParticleType::Spark && s.paramTexIdx == 10)) {
+      // 雨/流光彩虹「固定位置」=彩虹 — 全屏FS消费em.sizeX当彩虹圆半径,
       // 恒DiskXY真值(0=点也合法), 禁走通用0.1sw兜底(会把半径0错读成大圆)
       e.shape = EmitterShape::DiskXY;
       e.sizeX = emitR;

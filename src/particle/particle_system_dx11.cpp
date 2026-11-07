@@ -5639,6 +5639,11 @@ uint64_t ParticleSystem::cpuActiveTypeMask() const {
         int ti = (int)em.type;
         if (ti >= kMaxParticleTypes) continue;
         if (em.emitRate > 0.0f) m |= (1ull << ti);
+        // 流光·彩虹(sv9锁定): 彩虹弧画在全屏雨FS pass — 位7(Rain)同置,
+        // 否则drawTypeMask_位7门挡住drawFullscreenRain调用彩虹不渲染
+        if (ti == (int)ParticleType::Spark && em.textureIndex == 9 &&
+            em.emitRate > 0.0f)
+            m |= (1ull << (int)ParticleType::Rain);
     }
     return m | luaSpawnTypeMask_;
 }
