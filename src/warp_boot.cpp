@@ -771,6 +771,38 @@ void pumpDelayedPresent() {
         dbgPrint("[warpboot] 挂起阶段2补呈现成功(大图)\n");
 }
 
+/// (#2604) 先行图挂起中(presentWithHwnd未完成, 等待补屏)
+bool awaitPending() {
+    return s.awaitPresent && !s.presented && !s.tornDown;
+}
+
+// (#2604) B路径: NV设备创建快于大图解码的时序竞争 — dx11WaitDevice返回
+// 后泵(pumpDelayedPresent为唯一补屏路径)死亡, awaitPresent悬挂→presented
+// 永远false→先行图永不上屏→dx11Init按"无先行"初始化(DComp裸SetRoot(NV))
+// = 启动期窗口透明露桌面直到主链含图帧(冷缓存4K图必现)。dx11Init在呈现
+// 初始化前调用本函数有界等待补屏: presented=true→DComp机handoff(root保持
+// WARP visual, 打点门含图帧后原子切换)/UPLW机先行图直贴(主链首帧物理
+// 覆盖) — B并入A零闪烁。超时(图损坏/解码极慢)走原保底路径; WARP资源
+// 悬挂保留不teardown(解码线程可能仍在写staging, 释放=UAF风险, 安全第一,
+// 泄漏~几十MB至进程退出)。
+bool waitForPresent(int timeoutMs) {
+    if (!awaitPending() || s.dead.load()) return s.presented;
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+        pumpDelayedPresent();
+        if (!awaitPending() || s.dead.load()) break;
+        if (GetTickCount64() - t0 >= (ULONGLONG)timeoutMs) break;
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return s.presented;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(4);
+    }
+    return s.presented;
+}
+
 // ---------------------------------------------------------------------------
 // (#2345) WARP先行期轻量交互 — 全部主线程(dx11WaitDevice泵)调用。
 // ---------------------------------------------------------------------------

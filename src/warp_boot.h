@@ -58,6 +58,17 @@ bool rootSwitched();
 /// dx11WaitDevice泵每迭代调用本函数重试补上屏(否则大图WARP永不上屏)。
 void pumpDelayedPresent();
 
+/// (#2604) 先行图挂起中(presentWithHwnd未完成: 大图解码慢于NV设备创建,
+/// dx11WaitDevice泵窗口已关闭, awaitPresent悬挂) — dx11Init等待判断用。
+bool awaitPending();
+
+/// (#2604) B路径修复: 有界等待先行图补屏(内部pumpDelayedPresent+泵消息,
+/// 与原泵同线程=主线程调用)。将NV设备创建快于大图解码的竞争时序统一并入
+/// presented=true→handoff(DComp)/直贴覆盖(UPLW)的无缝接管路径。
+/// 返回true=presented; false=超时/解码失败/WM_QUIT(走无先行保底)。
+/// 超时后WARP资源悬挂保留不teardown(解码线程可能仍写staging=UAF风险)。
+bool waitForPresent(int timeoutMs);
+
 // ============================================================================
 // (#2345) WARP先行期轻量交互 — 呈现后到NV接管前(~1s, 设备创建窗口)用户
 // 可拖动/滚轮缩放/旋转先行图(否则"形同卡死")。由 dx11WaitDevice 的消息泵驱动:

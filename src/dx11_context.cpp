@@ -1771,6 +1771,21 @@ bool dx11Init(HWND hwnd, int w, int h) {
     }
     double tSwapChain = platformGetTime();
 
+    // (#2604) B路径修复: WARP先行图挂起中(大图解码慢于本NV设备创建,
+    // dx11WaitDevice泵窗口已关闭, awaitPresent悬挂)→presented永远false→
+    // 先行图永不上屏, 下方按"无先行"初始化(DComp裸SetRoot(NV))=启动期
+    // 窗口透明露桌面直到主链含图帧(冷缓存4K图必现)。有界等待补屏(泵
+    // 消息保窗口响应), 将竞争时序统一并入 presented→handoff(DComp)/
+    // 直贴覆盖(UPLW) 的无缝接管路径。超时走原保底; 资源悬挂保留
+    // (解码线程可能仍写staging, teardown=UAF风险, 安全第一)。
+    if (warpboot::awaitPending()) {
+        if (warpboot::waitForPresent(500))
+            dbgPrint("[DX11] #2604 先行图补屏成功(B并入A: presented)\n");
+        else
+            dbgPrint("[DX11] #2604 先行图等待超时/失败 — 保底无先行初始化"
+                     "(启动期或短暂露桌面)\n");
+    }
+
     // 4. DirectComposition（仅正常合成路径；HWND兼容模式跳过）
     double tDComp = tSwapChain;
     if (!g_dx11.hwndSwapChain) {
