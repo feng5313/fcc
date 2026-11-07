@@ -128,13 +128,14 @@
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
         else if(svSp4 == 8u)  baseMass = 3.0;   // 流星: 致密陨石 正质量下坠
     }
-    // 光影(sv0)+发射位置=固定位置 → 钉住的点光源(#11605风主令): 效果是光照,
-    // 固定位置时必须固定不动 — 重力/微风/声浪/湍流/像素碰撞一律不得移动它,
+    // 光影(sv0)/彩虹(sv9)+发射位置=固定位置 → 钉住的点光/彩虹衬景粒
+    // (#11605风主令/#12378风主令): 效果是光照/背景FS弧, 固定位置时必须
+    // 固定不动 — 重力/微风/声浪/湍流/像素碰撞一律不得移动它,
     // 只保留视图缩放平移与发射器位移(b4尾部)。判据: 属主发射器确为流光
     // (typeParams.x=CPU写的emitter类型)且模式=固定位置(CPU对Spark把
     // emitPositionMode转发到emitShift.w, VS同源); 排除昆虫星尘(借slot42但归属他发射器)
     bool sparkPin4 = false;
-    if(type==4u && svSp4 == 0u){
+    if(type==4u && (svSp4 == 0u || svSp4 == 9u)){
         int emIdP4 = int(p.extra.y);
         if(emIdP4 >= 0 && emIdP4 < uEmitterWindCount
            && abs(emitters[emIdP4].typeParams.x - 4.0) < 0.5

@@ -1011,13 +1011,17 @@ void ParticleUI::setPanelVariant(int texIdx) {
     }
     if (ssv == 9) {
       // 彩虹(sv9): 复用雨「固定位置」mode4全屏拱形FS(观感默认同款, 与
-      // 下方mode4切入默认3701块一致) — 圆心0.5,0.5/半径0.3/弧占比36%/
-      // 弧中心方位0.4(左上偏左); 流光粒子继续发射作衬景(同轻雨衬彩虹)
+      // switchVariant/restoreDefaults三路径同步) — 数量/发射率1+寿命30
+      // 无限(单粒常驻衬景, 彩虹本体是FS弧) + 圆心0.5,0.5/半径0.3/
+      // 弧占比36%/弧中心方位0.4(左上偏左)
+      particleCount_ = 1;
+      paramEmitRate_ = 1.0f;
+      paramLife_ = 30.0f;
       emitPositionMode_ = 4;
       emitPosX_ = 0.5f;
       emitPosY_ = 0.5f;
       emitRadius_ = 0.3f;
-      paramSize_ = 36.0f;    // 大小=彩虹弧占圆形周长%
+      paramSize_ = 30.0f;    // 大小=彩虹弧占圆形周长%(同类型默认, 免钳制/持久化回环边界)
       viewAngle_ = 0.4f;     // 视角=弧中心方位(0.5=正顶)
       paramAlpha_ = 0.0f;    // 不透明度=彩虹清晰度(0=最清晰; 1=弧不可见,
                              // 语义同雨彩虹; EmitterConfig默认1须显式归零)
@@ -2295,9 +2299,32 @@ void ParticleUI::reassertPlacementDefaults() {
 // #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小.
 // 冻结静物由物理pin块每帧同步posSize.w=lifeParams.z×sizeScale → sizeOverride
 // 实时生效(GPU当帧); shift=单像素步进(1单位), 普通≈6%(下限2). 返回true=消费.
+// #12378 彩虹(sv10)+mode4: 滚轮=缩放彩虹圆半径(发射半径0~1, ±0.03/格
+// 与拖拽滚轮同款), emitter DiskXY原地更新(彩虹弧当帧跟随).
 bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
   if (dir == 0)
     return false;
+  bool rbIcon = selectedType_ == (int)ParticleType::Spark &&
+                paramTexIdx_ == 10 && emitPositionMode_ == 4;
+  if (rbIcon) {
+    if (emitIconHitAll(mx, my) < 0)
+      return false;
+    emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? 0.03f : -0.03f),
+                             0.0f, 1.0f);
+    float er = emitRadius_ * (std::max)(scopeW_, scopeH_);
+    if (er > 0.5f) {
+      for (int id : emitterIds_) {
+        EmitterConfig *emp = emById(id);
+        if (!emp)
+          continue;
+        emp->shape = EmitterShape::DiskXY;
+        emp->sizeX = er;
+        emp->sizeY = er;
+        emp->sizeZ = 40.0f;
+      }
+    }
+    return true;
+  }
   if (!isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
     return false;
   if (emitIconHitAll(mx, my) < 0)
@@ -2310,10 +2337,14 @@ bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
 
 // #12295 摆放模式: 十字标记右键按下=开始旋转拖拽(非当前slot自动切换).
 // 复用emitIconBeginDrag的slot切换链后立即复位LMB拖拽标志(只借切换语义).
+// #12378 彩虹(sv10)+mode4同享右键旋转(弧中心方位语义, RotateBy分流).
 bool ParticleUI::emitIconRotateStart(int slot) {
   if (slot < 0)
     return false;
-  if (!isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
+  bool rbIcon = selectedType_ == (int)ParticleType::Spark &&
+                paramTexIdx_ == 10 && emitPositionMode_ == 4;
+  if (!rbIcon &&
+      !isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
     return false;
   emitIconBeginDrag(slot); // slot切换 + emitIconDragging_=true
   emitIconDragging_ = false; // 右键旋转不走位置拖拽
@@ -2325,9 +2356,27 @@ bool ParticleUI::emitIconRotateStart(int slot) {
 // #12295 摆放旋转拖拽: dx/dy像素增量 → placeYaw_/Pitch_弧度 + emitter原地更新
 // (pin块每帧同步GPU extra2.xy/rotation.xy). 0.0075rad/px≈0.43°/px;
 // shift=×0.25微步进(单像素级); pitch钳±1.55rad(±89°, 防翻越极点镜像).
+// #12378 彩虹: dx→viewAngle_(弧中心方位0~1, 右拖顺时针+; k=0.0075/2π
+// ≈0.00119/px与器物同角速度) — dy无语义(2D方位单轴), emitter原地更新
+// 彩虹弧当帧跟随.
 void ParticleUI::emitIconRotateBy(float dx, float dy, bool fine) {
   if (!emitIconRotating_)
     return;
+  bool rbIcon = selectedType_ == (int)ParticleType::Spark &&
+                paramTexIdx_ == 10 && emitPositionMode_ == 4;
+  if (rbIcon) {
+    constexpr float kVaPerPx = 0.0075f / 6.2831853f;
+    float k = fine ? kVaPerPx * 0.25f : kVaPerPx;
+    viewAngle_ = std::clamp(viewAngle_ + dx * k, 0.0f, 1.0f);
+    if (!emitterIds_.empty() && g_particleSystem) {
+      for (int id : emitterIds_) {
+        EmitterConfig *emp = emById(id);
+        if (emp)
+          emp->viewAngle = viewAngle_;
+      }
+    }
+    return;
+  }
   constexpr float kRadPerPx = 0.0075f;
   float k = fine ? kRadPerPx * 0.25f : kRadPerPx;
   placeYaw_ += dx * k;
@@ -3176,6 +3225,22 @@ void ParticleUI::renderUI() {
         emitPositionMode_ = 1;     // 顶部划落
         paramWindFactor_ = 0.0f;
       }
+      if (ssv == 9) {
+        // 彩虹: 复用雨「固定位置」mode4全屏拱形FS — 数量/发射率1+寿命30
+        // 无限(单粒常驻衬景, 彩虹本体是FS弧) + 圆心0.5,0.5/半径0.3/
+        // 弧占比36%/方位0.4/不透明度0=最清晰(默认1=弧不可见须归零)
+        // (三处变体默认路径同步: setPanelVariant/switchVariant/此处)
+        particleCount_ = 1;
+        paramEmitRate_ = 1.0f;
+        paramLife_ = 30.0f;
+        emitPositionMode_ = 4;
+        emitPosX_ = 0.5f;
+        emitPosY_ = 0.5f;
+        emitRadius_ = 0.3f;
+        paramSize_ = 30.0f;
+        viewAngle_ = 0.4f;
+        paramAlpha_ = 0.0f;
+      }
     }
     // 全量同步面板参数到 emitter
     pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
@@ -3486,6 +3551,22 @@ void ParticleUI::renderUI() {
             particleCount_ = 50;       // 流星默认50 (非流星模型300)
             emitPositionMode_ = 1;     // 顶部进入大气层
             paramWindFactor_ = 0.0f;   // 平流层不受风 (弹道直线, 湍流漂移shader端已压制)
+          }
+          if (ssv == 9) {
+            // 彩虹: 复用雨「固定位置」mode4全屏拱形FS(同setPanelVariant sv9块,
+            // 三处路径同步维护) — 数量/发射率1+寿命30无限(单粒常驻衬景,
+            // 彩虹本体是FS弧) + 圆心0.5,0.5/半径0.3/弧占比36%/方位0.4/
+            // 不透明度0=最清晰(EmitterConfig默认1=弧不可见须显式归零)
+            particleCount_ = 1;
+            paramEmitRate_ = 1.0f;
+            paramLife_ = 30.0f;
+            emitPositionMode_ = 4;
+            emitPosX_ = 0.5f;
+            emitPosY_ = 0.5f;
+            emitRadius_ = 0.3f;
+            paramSize_ = 30.0f;
+            viewAngle_ = 0.4f;
+            paramAlpha_ = 0.0f;
           }
         }
         // #12295: mode4下变体切换(UI下拉/面板滑条)重断言摆放默认
@@ -4802,6 +4883,26 @@ void ParticleUI::renderUI() {
         hasHover = true;
         hovX = ix;
         hovY = iy;
+        // #12378风主令: 悬浮提示编辑操作 — 摆放域(落叶/花瓣/轻飘物/
+        // 纸片/器物等动态mesh)与彩虹(sv10)的固定位置十字光标共享
+        // 左键移动/滚轮缩放/右键旋转交互; 其余类型交互子集不同不提示
+        if (si == hoverSlot) {
+          int tHov = -1, texHov = 0;
+          {
+            extern std::recursive_mutex g_imgPartMtx;
+            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+            auto itH = vecMap.find(g_overlay.currentImage);
+            if (itH != vecMap.end() && si < (int)itH->second.size()) {
+              tHov = itH->second[si].selectedType;
+              texHov = itH->second[si].paramTexIdx;
+            }
+          }
+          if (tHov >= 0 &&
+              (isPlacementDomainType(tHov) ||
+               (tHov == (int)ParticleType::Spark && texHov == 10)))
+            ImGui::SetTooltip(
+                "%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
+        }
       }
     }
     (void)hasHover; (void)hovX; (void)hovY;
