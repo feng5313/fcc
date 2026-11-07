@@ -467,7 +467,7 @@ static void resetEventVisuals() {
 
 // ── 窗口渲染 ────────────────────────────────────────────────────────────────
 // 统一面板吸附管理器 (#2603): X轴自由(图片下水平居中), Y轴默认吸附图片底缘
-// (24px间隙=原默认弹出位置), 拖近图片边缘磁吸/拖离解除/吸附后实时跟随。
+// (精确对齐, 间隙0), 拖近图片边缘磁吸/拖离解除/吸附后实时跟随。
 static psnap::Ctx g_snapCtx;
 
 void renderChatWindow() {
@@ -483,10 +483,9 @@ void renderChatWindow() {
         qy = io.DisplaySize.y * 0.45f;
         qw = 0; qh = 0;
     }
-    g_snapCtx.gapY = 24.0f;  // Y吸附间隙: 与图片底缘保持24px(原默认)
     psnap::frame(g_snapCtx, {/*snapX*/ 0, /*snapY*/ 1,
                              /*freeX*/ qx + (qw - WIN_W) * 0.5f,
-                             /*freeY*/ qy + qh + 24,
+                             /*freeY*/ qy + qh,
                              /*estW*/ WIN_W, /*estH*/ WIN_H});
     ImGui::SetNextWindowBgAlpha(0.8f);
     bool open = g_open;

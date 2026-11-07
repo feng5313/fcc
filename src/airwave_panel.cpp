@@ -117,8 +117,9 @@ void drawAirwavePanel() {
     float screenW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
     float screenH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
 
-    // ── 面板高度跟随图片显示高度 ──
-    float desiredPanelH = imgH;
+    // ── 固定面板高度 ──
+    // (高度自适应=跟随图片显示高度, 与吸附跟随互踩底缘完全不兼容, 统一改固定高度)
+    float desiredPanelH = s_hostApi->ui_px ? s_hostApi->ui_px(500) : 500.0f;
 
     // 自动关闭: 仅在图片尺寸变化时触发 (避免静态时反复关闭)
     static float s_prevImgW = -1.0f;
@@ -222,7 +223,7 @@ void drawAirwavePanel() {
     // 宽度用本帧自适应目标PANEL_W(非读回的陈旧值): 语言/字号切换时
     // PANEL_W即时变化, 窗口宽度随之更新 → 长翻译label不再溢出。
     // (ui_begin传的PANEL_W仅Appearing生效, 运行期必须此处主动刷新)
-    // 高度跟随图片显示高度。用户拖走面板(自由模式)后不再覆盖, 可自由放置。
+    // 高度固定500(与图片显示高度解耦)。用户拖走面板(自由模式)后不再覆盖, 可自由放置。
     if (snapped && s_hostApi->ui_set_window_size) {
         s_hostApi->ui_set_window_size(PANEL_W, desiredPanelH);
     }
