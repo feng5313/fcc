@@ -155,14 +155,24 @@
             if(rhoBV > 0.05) buoyRhoT = rhoBV;
         }
     }
-    // === #2605 器物碎裂(#12304重做): 破损滑条(vfxB)≥0.999 → 母体分裂为
-    // 6片真实切割碎片(per-variant mesh自动切割, CPU splitArtifactMesh) ===
-    // 碎片=独立物理实体: 继承母体速度×0.72+温和径向分离+上抛, 自由落体/
-    // 落地停驻/按材质浮沉; texIdx=fragBase+artVar*6+piece(60变体域, 碎片
-    // mesh=母体piece几何+断面cap, 纹理=母体器物纹理)。
+    // === #2605 器物碎裂(#12304重做/#12349修复): 破损滑条(vfxB)≥0.999 →
+    // 母体分裂为真实切割碎片(per-variant mesh自动切割, CPU splitArtifactMesh) ===
+    // #12349风主三则修复:
+    //  · 只碎一次: 碎片持发射器配额(extra.z=1+emitterAlive加一) — 母体亡
+    //    释放1配额但碎片占6 → cs_emit配额闸住补发, 碎片全消亡才重生; 新生
+    //    母体出生即≥0.999=按完整状态碎裂(dmgPrev=0), 每母体恰一次无连发。
+    //  · 对齐当前位置: 碎片出生位=母体位+R(yaw,pitch)·质心偏移×size×
+    //    screenScale(旋转链与VS mesh域轨道相机逐字同源行向量序) — 各片
+    //    拼合=母体原位完整形态; 尺寸=母体尺寸(piece几何=原物局部坐标)。
+    //  · 组成当前状态: 前值(上帧破损, extra2.z存档; b1q/c2未碎帧维护)分档
+    //    <0.8全片 / [0.8,0.9)缺piece0 / [0.9,0.99)缺piece0+1(VS缺片档同源)
+    //    / ≥0.99(重度破损staging)=完整全片(风主令)。
+    // 碎片=独立物理实体: 沿自身质心方向分离+上抛+翻滚, 自由落体/落地停驻/
+    // 按材质浮沉; texIdx=fragBase+artVar*6+piece(60变体域, 碎片mesh=母体
+    // piece几何+断面cap, 纹理=母体器物纹理)。
     // 球类(artVar≥8)不碎裂(#12304风主: 泄气变瘪走VS形变, 母体存活)。
     // 碎裂哨兵=user.y∈[100,164)(=100+碎片类型id; 常规lua user值<64零误触,
-    // 碎片自身user.y=0不触发=无递归)。
+    // 碎片自身user.y=质心偏移∈(-1,1)不触发=无递归); 空片=user.yzw=99哨兵。
     if(type == 18u && buoyRhoT > 0.0 && life > 0.0){
         int emIdSh = int(p.extra.y);
         float dmgSh = -1.0;
@@ -180,37 +190,66 @@
                     int fragTy = int(usrSh.y - 100.0 + 0.5);
                     int fragBase = uTexBaseAt(fragTy);
                     if(fragBase >= 0){
+                        float dmgPrev = clamp(p.extra2.z, 0.0, 1.0);
+                        bool fullSet = (dmgPrev >= 0.99);
+                        float yawS = p.extra2.x, pitS = p.extra2.y;
+                        float cyS = cos(yawS), syS = sin(yawS);
+                        float cpS = cos(pitS), spS = sin(pitS);
                         [loop] for(int ms = 0; ms < 6; ms++){
+                            float4 usrP = varParams[fragTy * 1024u
+                                      + (vvSh * 6u + uint(ms)) * 4u + 3u];
+                            if(usrP.y > 50.0) continue;   // 空片哨兵99
+                            bool visP = fullSet
+                                || (ms == 0 ? (dmgPrev < 0.80)
+                                            : (ms == 1 ? (dmgPrev < 0.90)
+                                                       : true));
+                            if(!visP) continue;
                             uint ciSh;
                             if(!fwAllocChild(ciSh)) break;
                             float raS = frac(sin((float(idx)+float(ms)*13.37)*91.17)*43758.5453);
                             float rbS = frac(sin((float(idx)+float(ms)*27.19)*123.456)*876.543);
                             float rcS = frac(sin((float(idx)+float(ms)*39.53)*543.21)*987.654);
-                            float angS = raS * 6.2831853;
-                            float spdS = 12.0 + rbS * 22.0;   // 温和分离
+                            // 质心偏移→世界(母体姿态Rx·Ry行向量链, VS同源)
+                            float3 offP = usrP.yzw;
+                            float3 o1 = float3(offP.x,
+                                               offP.y * cpS + offP.z * spS,
+                                               -offP.y * spS + offP.z * cpS);
+                            float3 o2 = float3(o1.x * cyS - o1.z * syS,
+                                               o1.y,
+                                               o1.x * syS + o1.z * cyS);
+                            float3 sepD = o2;
+                            float slS = length(sepD);
+                            sepD = (slS > 1e-4)
+                                ? sepD / slS
+                                : float3(cos(raS * 6.2832), 0.0,
+                                         sin(raS * 6.2832));
+                            float spdS = 45.0 + rbS * 50.0;
+                            float lifeS = 7.0 + rcS * 6.0;
                             Particle sg;
                             sg.posSize = float4(
-                                pos.x + cos(angS) * size * 0.16,
-                                pos.y + (0.5 - rbS) * size * 0.12,
-                                pos.z + sin(angS) * size * 0.16,
-                                size * (0.62 + rcS * 0.20));
+                                pos + o2 * size * screenScale, size);
                             sg.velLife = float4(
-                                vel.x * 0.72 + cos(angS) * spdS,
-                                vel.y * 0.72 + 18.0 + rcS * 26.0,
-                                vel.z * 0.72 + sin(angS) * spdS,
-                                7.0 + rbS * 6.0);
-                            sg.rotation = float4(0.0, 0.0, 7.0 + rbS * 6.0,
-                                                 raS * 1.2);
-                            sg.angVel = float4((raS - 0.5) * 5.0,
-                                               (rbS - 0.5) * 4.0,
-                                               (rcS - 0.5) * 6.0, 0.0);
+                                vel.x * 0.72 + sepD.x * spdS,
+                                vel.y * 0.72 + 30.0 + rcS * 45.0
+                                              + sepD.y * spdS * 0.35,
+                                vel.z * 0.72 + sepD.z * spdS,
+                                lifeS);
+                            sg.rotation = float4(0.0, 0.0, lifeS,
+                                                 (raS - 0.5) * 4.0);
+                            sg.angVel = float4((rbS - 0.5) * 8.0,
+                                               rbS * 1000.0, 0.0,
+                                               (rcS - 0.5) * 10.0);
                             sg.typeColor = float4((float)fragTy,
                                 float(fragBase) + float(vvSh) * 6.0 + float(ms),
                                 0.0, 1.0);
-                            sg.extra = float4(0.95, p.extra.y, 0.0, 0.0);
-                            sg.extra2 = float4(0.0, 0.0, 0.0, 0.0);
+                            sg.extra = float4(p.extra.x, p.extra.y,
+                                              1.0, 0.0);   // extra.z=1持配额
+                            sg.extra2 = float4(yawS, pitS, 0.0, 0.0);
                             sg.extra3 = float4(0.0, 0.0, 0.0, 0.0);
                             particles[ciSh] = sg;
+                            if(emIdSh >= 0 && emIdSh < 64)
+                                InterlockedAdd(
+                                    counters[0].emitterAlive[emIdSh], 1u);
                         }
                         // 碎裂冲击涟漪(水面处)
                         if(overWater && posScr.y < floorYW + size * 2.0)
@@ -222,6 +261,9 @@
                     }
                 }
             }
+        } else if(dmgSh >= 0.0){
+            // #12349 前值存档(未碎裂存活帧): 碎裂帧按上帧状态选片
+            p.extra2.z = clamp(dmgSh, 0.0, 1.0);
         }
     }
     if(type!=13u && type!=6u){

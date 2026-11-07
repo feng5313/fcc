@@ -6,6 +6,7 @@
 #include "particle_artifacts.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <mutex>
 #include <string>
@@ -21,7 +22,9 @@ namespace particles {
 namespace {
 
 constexpr const char *kTypeName = "\u5668\u7269";   // "器物" UTF-8
-constexpr float kTypeDensity = 1.0f;   // 类型级密度(门控; 真实值在变体user.x)
+constexpr float kTypeDensity = 0.5f;   // 类型级密度(门控+面板默认; 风主
+                                       // #12349: 默认0.5=漂浮水面, 变体
+                                       // user.x同值, 滑条可调>1下沉)
 constexpr float kDefSize = 10.0f;      // 随机模式默认大小(变体切换按声明覆盖; 风主令统一10)
 constexpr const char *kDensityTip =
     "\u6c34\u4e2d\u5bc6\u5ea6(\u6d6e\u529b\u4ea4\u4e92): <1\u4e0a\u6d6e "
@@ -29,7 +32,8 @@ constexpr const char *kDensityTip =
 
 // 10变体声明表: 名称(en + 4语言) / 尺寸默认·上限 / 推荐粒数
 // 尺寸按真实物体相对比例(网球6.7cm ↔ 油桶88cm ≈ 1:13)
-// 密度默认统一0.5(风主#12290: 全部漂浮水面; 滑条可调>1下沉)
+// sizeMax统一100.0(风主#12349: 滑条范围0~100, pSliderFloat箭头微调
+// 步进=(max-min)*0.001=0.1); 密度默认统一0.5(风主#12290/#12349)
 struct ArtDef {
     const char *cn, *en, *ja, *fr, *de, *es;
     float density;    // 默认水中密度(g/cm³): 0.5=漂浮(风主令), 滑条可调
@@ -42,31 +46,31 @@ const ArtDef kArts[10] = {
       0.50f, 10.0f, 100.0f, 12},   // 啤酒瓶
     {"\u6613\u62c9\u7f50", "Beverage Can", "\u7f36\u98f2\u6599",
      "Canette", "Getr\u00e4nkedose", "Lata de bebida",
-      0.50f, 10.0f, 45.0f, 16},     // 易拉罐
+      0.50f, 10.0f, 100.0f, 16},     // 易拉罐
     {"\u74f7\u82b1\u74f6", "Porcelain Vase", "\u78c1\u5668\u306e\u82b1\u74f6",
      "Vase en porcelaine", "Porzellanvase", "Jarr\u00f3n de porcelana",
-      0.50f, 10.0f, 90.0f, 8},     // 瓷花瓶
+      0.50f, 10.0f, 100.0f, 8},     // 瓷花瓶
     {"\u74e6\u7f50", "Clay Pot", "\u7d20\u713c\u304d\u306e\u58fa",
      "Pot en terre cuite", "Tonkrug", "Vasija de barro",
-      0.50f, 10.0f, 80.0f, 8},     // 瓦罐
+      0.50f, 10.0f, 100.0f, 8},     // 瓦罐
     {"\u6728\u7bb1", "Wooden Crate", "\u6728\u7bb1",
      "Caisse en bois", "Holzkiste", "Caja de madera",
-      0.50f, 10.0f, 180.0f, 6},    // 木箱
+      0.50f, 10.0f, 100.0f, 6},    // 木箱
     {"\u5b9d\u7bb1", "Treasure Chest", "\u5b9d\u7bb1",
      "Coffre au tr\u00e9sor", "Schatzkiste", "Cofre del tesoro",
-      0.50f, 10.0f, 200.0f, 6},    // 宝箱
+      0.50f, 10.0f, 100.0f, 6},    // 宝箱
     {"\u6cb9\u6876", "Oil Drum", "\u30bf\u30f3\u30af\u307e\u305f\u306f\u6cb9\u7f36",
      "Baril de p\u00e9trole", "\u00d6lfass", "Barril de petr\u00f3leo",
-      0.50f, 10.0f, 320.0f, 5},    // 油桶
+      0.50f, 10.0f, 100.0f, 5},    // 油桶
     {"\u6a61\u6728\u6876", "Oak Barrel", "\u30aa\u30fc\u30af\u6a3d",
      "Tonneau en ch\u00eane", "Eichenfass", "Barrica de roble",
-      0.50f, 10.0f, 330.0f, 5},    // 橡木桶
+      0.50f, 10.0f, 100.0f, 5},    // 橡木桶
     {"\u8db3\u7403", "Soccer Ball", "\u30b5\u30c3\u30ab\u30fc\u30dc\u30fc\u30eb",
      "Ballon de football", "Fu\u00dfball", "Bal\u00f3n de f\u00fatbol",
-      0.50f, 10.0f, 80.0f, 10},    // 足球
+      0.50f, 10.0f, 100.0f, 10},    // 足球
     {"\u7f51\u7403", "Tennis Ball", "\u30c6\u30cb\u30b9\u30dc\u30fc\u30eb",
      "Balle de tennis", "Tennisball", "Pelota de tenis",
-      0.50f, 10.0f, 25.0f, 20},     // 网球
+      0.50f, 10.0f, 100.0f, 20},     // 网球
 };
 
 // 碎片材质映射(器物变体→碎片变体): 0木 1金属 2玻璃 3瓷 4陶 5球皮
@@ -286,52 +290,50 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
 // #12304: 器物mesh=切割器whole流(piece编码, VS位移/缺片解码);
 // 碎片mesh=60变体(10器物×6piece, 含断面cap+质心化)
 bool runAssets(int type, int shardType, std::string &err) {
-    auto buildKind = [](std::vector<FbxMeshVarResult> &out,
-                        int lo, int hi, std::string &err2) {
-        for (int i = lo; i < hi; i++) {
-            ParticleMesh m = generateArtifactMesh(i);
-            if (!m.valid()) {
-                err2 = "generateArtifactMesh empty";
-                return false;
-            }
-            ParticleMesh whole;
-            ParticleMesh pieces[6];
-            splitArtifactMesh(m, i, whole, pieces);
-            FbxMeshVarResult b;
-            b.variant = i - lo;
-            b.uvRaw = true;
-            b.verts.reserve(whole.indices.size());
-            for (uint32_t idx : whole.indices)
-                b.verts.push_back(whole.vertices[idx]);
-            out.push_back(std::move(b));
-        }
-        return true;
-    };
     std::vector<FbxMeshVarResult> artBuilds, shardBuilds;
-    if (!buildKind(artBuilds, 0, 10, err)) return false;
-    // 碎片: 60变体 = splitArtifactMesh的pieces(kind0..7); 球类(8/9)
-    // 不碎裂 → 碎片变体补退化为完整球mesh的1/6空片(零顶点防越界)
+    // #12349 碎片质心偏移(whole物体坐标系): c2碎裂spawn对齐消费(user.yzw)
+    std::vector<std::array<float, 4>> shardUser;
+    shardUser.reserve(60);
+    // 单次split: whole变体构建+6碎片变体+质心采集(kind0..9; 球类8/9/
+    // 变瘪类1/6不切割 → pieces全空=退化三角形+99哨兵)
     for (int kind = 0; kind < 10; kind++) {
         ParticleMesh m = generateArtifactMesh(kind);
+        if (!m.valid()) {
+            err = "generateArtifactMesh empty";
+            return false;
+        }
         ParticleMesh whole;
         ParticleMesh pieces[6];
-        splitArtifactMesh(m, kind, whole, pieces);
+        float cents[6][3];
+        splitArtifactMesh(m, kind, whole, pieces, cents);
+        FbxMeshVarResult b;
+        b.variant = kind;
+        b.uvRaw = true;
+        b.verts.reserve(whole.indices.size());
+        for (uint32_t idx : whole.indices)
+            b.verts.push_back(whole.vertices[idx]);
+        artBuilds.push_back(std::move(b));
+        const ShardDef &sd = kShards[kShardMat[kind]];
         for (int p = 0; p < 6; p++) {
-            FbxMeshVarResult b;
-            b.variant = kind * 6 + p;
-            b.uvRaw = true;
+            FbxMeshVarResult sb;
+            sb.variant = kind * 6 + p;
+            sb.uvRaw = true;
             if (pieces[p].valid()) {
-                b.verts.reserve(pieces[p].indices.size());
+                sb.verts.reserve(pieces[p].indices.size());
                 for (uint32_t idx : pieces[p].indices)
-                    b.verts.push_back(pieces[p].vertices[idx]);
+                    sb.verts.push_back(pieces[p].vertices[idx]);
+                shardUser.push_back({sd.density, cents[p][0],
+                                     cents[p][1], cents[p][2]});
             } else {
-                // 球类空piece: 单退化三角形(VS零面积, spawn侧已门控球不碎)
+                // 空piece: 单退化三角形(VS零面积, c2 spawn侧按哨兵跳过)
+                // + 质心(99,99,99)哨兵(∉[100,164)碎裂哨兵域零递归)
                 MeshVertex v0{0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0, 1, 0};
-                b.verts.push_back(v0);
-                b.verts.push_back(v0);
-                b.verts.push_back(v0);
+                sb.verts.push_back(v0);
+                sb.verts.push_back(v0);
+                sb.verts.push_back(v0);
+                shardUser.push_back({sd.density, 99.0f, 99.0f, 99.0f});
             }
-            shardBuilds.push_back(std::move(b));
+            shardBuilds.push_back(std::move(sb));
         }
     }
     // owner路由(GL操作): commitFbxVariants内部setMeshData双系统重传
@@ -342,6 +344,19 @@ bool runAssets(int type, int shardType, std::string &err) {
             dbgPrint("[artifacts] commitFbxVariants shards=%d FAIL\n",
                      shardType);
     });
+    // #12349 碎片变体user回填: {材质密度, 质心偏移xyz}(覆盖注册期0值;
+    // c2碎裂spawn经varParams user.yzw取偏移对齐拼合, user.y>50=空片跳过)
+    for (int v60 = 0; v60 < 60 && shardType >= 0; v60++) {
+        nlohmann::json sp = {
+            {"type", shardType}, {"variant", v60},
+            {"user", shardUser[(size_t)v60]}};
+        nlohmann::json out = nlohmann::json::object();
+        fccrpc::rpcParticle("set_params", sp, out);
+        if (out.contains("error")) {
+            err = out["error"];
+            return false;
+        }
+    }
     // morph注册(#12304风主): 易拉罐(1)踩瘪/油桶(6)压瘪/足球(8)/网球(9)
     // 泄气 — 通用morph模块(vs_morph t20/t21)按vfxB权重GPU混合;
     // target顺序=位图变体升序(1,6,8,9); wMin=800(vfxB>0.8起变瘪)
@@ -467,6 +482,12 @@ void artifactFrameTick() {
 
 bool isArtifactType(int type) {
     return type >= 0 && type == s_type;
+}
+
+// 碎片类型id(-1=未注册) — 面板参数变更清场时连带kill碎片(#12349:
+// 碎片持配额, 孤儿碎片不清理会阻塞母体重发)
+int artifactShardTypeId() {
+    return s_shardType;
 }
 
 float artifactVariantDensity(int type, int variantIdx0) {

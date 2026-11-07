@@ -118,9 +118,13 @@ ParticleMesh generateArtifactMesh(int kind /*0..9*/);
 // VS length(n)解码还原; dmg=0时各cell共面顶点位移前拷贝=完全缝合),
 // cell按质心y降序编号(piece0=最顶片, VS裂缝/缺失档顶部先裂);
 // pieces=独立碎片: 断口噪声位移+断面cap+质心化+recalcMeshNormals;
+// centroids(可选, #12349碎片对齐)=各piece质心在whole物体坐标系的偏移
+// (c2碎裂spawn: 母体位+R·质心×size=拼合复现完整形态; 空片=(99,99,99)哨兵
+// — GPU user.yzw通道寻址, 99∉[100,164)哨兵域零递归误触);
 // 球类(kind≥8)不切割(whole=拷贝, 泄气形变走VS morph)
 void splitArtifactMesh(const ParticleMesh& src, int kind,
-                       ParticleMesh& whole, ParticleMesh pieces[6]);
+                       ParticleMesh& whole, ParticleMesh pieces[6],
+                       float centroids[6][3] = nullptr);
 
 // 瘪态morph target增量流(#2605风主#12304): 易拉罐踩瘪(1)/油桶压瘪(6)/
 // 球泄气(8/9) — CPU一次性k=1终态形变(局部凹陷/失稳褶皱/椭圆化)+

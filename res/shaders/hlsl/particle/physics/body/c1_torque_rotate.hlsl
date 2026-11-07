@@ -127,6 +127,13 @@
     float yawDamp = lerp(0.88, 0.95, seedA);
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
     roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
+    // #2605 静态mesh域(18器物/导入模型/碎片): 姿态唯一事实源=extra2.xy
+    // 轨道相机(VS同源消费, rotation.xy VS不读) — 翻滚积分同步进yaw/pitch:
+    // 碎裂碎片(出生angVel非零)真实翻滚, 角速度阻尼衰减自然停驻/漂浮缓变
+    if(type == 18u){
+        p.extra2.x += yawVel * dt;
+        p.extra2.y += pitchVel * dt;
+    }
     }
     // 流光流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
     // 速度向上飘 → 尾迹朝下; 重力下坠 → 尾迹朝上 (流星划落视觉)

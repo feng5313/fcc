@@ -21,6 +21,9 @@ void artifactFrameTick();
 // type是否器物类型(未注册=false)
 bool isArtifactType(int type);
 
+// 碎片类型id(-1=未注册) — 参数变更清场连带kill(防孤儿碎片持配额阻塞重发)
+int artifactShardTypeId();
+
 // 变体当前密度(variantIdx0=面板texIdx-1; -1=随机模式→返回变体均值)
 float artifactVariantDensity(int type, int variantIdx0);
 

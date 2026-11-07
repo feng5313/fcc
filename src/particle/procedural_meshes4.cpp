@@ -613,9 +613,16 @@ ParticleMesh generateArtifactMesh(int kind) {
 // 断口noise位移=粗糙锯齿茬口, 断面凸包扇形cap
 // ----------------------------------------------------------------------------
 void splitArtifactMesh(const ParticleMesh& src, int kind,
-                       ParticleMesh& whole, ParticleMesh pieces[6]) {
+                       ParticleMesh& whole, ParticleMesh pieces[6],
+                       float centroids[6][3]) {
     whole = src;   // uvRaw/textureIndex等元数据继承
     for (int pc = 0; pc < 6; pc++) pieces[pc] = ParticleMesh();
+    if (centroids)   // #12349: 空片=(99,99,99)哨兵(GPU user.yzw寻址域)
+        for (int pc = 0; pc < 6; pc++) {
+            centroids[pc][0] = 99.0f;
+            centroids[pc][1] = 99.0f;
+            centroids[pc][2] = 99.0f;
+        }
     // 变瘪变体(#12304风主): 易拉罐1/油桶6(踩瘪压瘪)+球8/9(泄气)走morph
     // 模块(vs_morph), 不切割不碎裂 — pieces留空
     if (kind == 1 || kind == 6 || kind >= 8) return;
@@ -966,6 +973,11 @@ void splitArtifactMesh(const ParticleMesh& src, int kind,
         }
 
         // ---- 7) piece输出: 质心化(碎片翻滚绕自身质心)+精确法线 ----
+        if (centroids) {   // #12349: 碎片对齐=质心在whole物体坐标系偏移
+            centroids[r][0] = c.cx;
+            centroids[r][1] = c.cy;
+            centroids[r][2] = c.cz;
+        }
         for (auto& v : c.v) {
             v.x -= c.cx; v.y -= c.cy; v.z -= c.cz;
         }

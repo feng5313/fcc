@@ -3894,10 +3894,19 @@ void ParticleUI::renderUI() {
           snapLife != paramLife_ || snapSpeed != paramSpeed_ ||
           snapEmit != paramEmitRate_;
       if (emitParamChanged) {
-        if (g_particleSystem)
+        if (g_particleSystem) {
           g_particleSystem->killTypeParticles(selectedType_);
+          // #12349 器物连带清碎片(碎片持发射器配额, 孤儿碎片不清理会
+          // 阻塞母体重发直至碎片寿终)
+          int shardT = particles::artifactShardTypeId();
+          if (shardT >= 0 && particles::isArtifactType(selectedType_))
+            g_particleSystem->killTypeParticles(shardT);
+        }
         if (g_particleSystemFS) {
           g_particleSystemFS->killTypeParticles(selectedType_);
+          int shardT = particles::artifactShardTypeId();
+          if (shardT >= 0 && particles::isArtifactType(selectedType_))
+            g_particleSystemFS->killTypeParticles(shardT);
           fsPboInvalidate_ = true; // FS该类型粒子将被清 → 旧帧画面失效
         }
       }
@@ -4305,7 +4314,12 @@ void ParticleUI::renderUI() {
           // 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
           // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
           // 当前slot可能在FS系统 → 双系统都清该类型(无emitter侧零开销)
-          if (g_particleSystem) {
+          // #12349 器物豁免: vfxA密度/vfxB破损均为实时通道(VS逐帧消费
+          // varParams/emitter值, 碎裂按前值extra2.z选片) — kill+重发会
+          // 重置损伤进程(前值归0)且拖动破损时疯狂重发
+          const bool artNoKill =
+              particles::isArtifactType((int)pt);
+          if (g_particleSystem && !artNoKill) {
             int kT = (int)pt;
             g_particleSystem->killTypeParticles(kT);
             if (g_particleSystemFS) {

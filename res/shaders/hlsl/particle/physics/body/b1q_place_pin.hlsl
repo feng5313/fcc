@@ -71,14 +71,14 @@
                             p.posSize.z > uBoundsMax.z;
                 bool deadQ = oobQ || p.velLife.w <= 0.0;
                 if (deadQ) p.velLife.w = -1.0;
-                if (slotEpoch[idx] == ep0) particles[idx] = p;
                 // --- 破损=1.0完全碎裂(#12292/#12304): 不再钉住 — 落回标准链,
-                //     c2碎裂块从钉定位置spawn 6片切割碎片(碎片自有自由落体/
-                //     浮沉物理), 母体c2即亡(d3回收)。门控与c2碎裂块逐字同源
-                //     (behavior18+density>0已在域内+user.y哨兵∈[100,164)+
-                //     非球变体vvQ<8 — 球类泄气变瘪不碎裂#12304) — 叶族/
-                //     导入模型等vfxB语义不同的摆放类型满档vfxB不误触发解冻;
-                //     破损<0.999=VS piece位移/缺片+FS脏旧, 保持冻结。 ---
+                //     c2碎裂块从钉定位置spawn切割碎片(碎片自有自由落体/
+                //     浮沉物理+配额持锁#12349), 母体c2即亡(d3回收)。门控与
+                //     c2碎裂块逐字同源(behavior18+density>0已在域内+user.y
+                //     哨兵∈[100,164)+非球变体vvQ<8 — 球类泄气变瘪不碎裂
+                //     #12304) — 叶族/导入模型等vfxB语义不同的摆放类型满档
+                //     vfxB不误触发解冻; 破损<0.999=VS piece位移/缺片+FS脏旧,
+                //     保持冻结。 ---
                 bool shatterQ = false;
                 if (bevQ == 18u && emQ.velParams.y >= 0.999f) {  // velParams.y=vfxB
                     int tbQ = uTexBaseAt((int)tyQ);
@@ -91,6 +91,11 @@
                         }
                     }
                 }
+                // #12349 破损前值存档(未碎裂存活帧): 碎裂帧c2按上帧状态
+                // 选片(组成当前可见状态); 出生extra2.z=0→出生即碎=完整全片
+                if (!deadQ && !shatterQ)
+                    p.extra2.z = clamp(emQ.velParams.y, 0.0, 1.0);
+                if (slotEpoch[idx] == ep0) particles[idx] = p;
                 if (!deadQ && !shatterQ) return;  // 冻结存活: 跳过b2..d3全部后续
             }
         }
