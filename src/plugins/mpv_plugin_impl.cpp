@@ -290,6 +290,13 @@ struct VideoPluginHandle {
     std::atomic<bool> workerStop{false};
     std::atomic<bool> workerStarted{false};
 
+    // (#2608) Ready 槽的延迟AO预恢复队列 — 预读装载钉 null 的槽在 Ready 后
+    // 由 worker 到期(2.5s)在后台重建真AO链：链重建(实测~800ms)发生在
+    // parked槽自己的核心线程上不可见，用户切过去时AO已就绪 → promote 零等待。
+    // slotIdx+loadId 双键校验，槽被复用/驱逐即放弃。qMu 保护。
+    struct AoPrewarm { int64_t dueMs; int slotIdx; uint64_t loadId; };
+    std::vector<AoPrewarm> aoPrewarms;
+
     /// 「当前焦点集合」（current, current±1）。
     /// 由 vp_prefetch_focus 写入；prefetchDoSync 完成后据此判断是否丢弃
     /// 已不再相关的过时 load（胶片条远跳后最常见的卡顿来源）。
@@ -682,6 +689,7 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         return false;
     }
     to->setStandbyMode(false, true); // 含 demux 播放档(pending) + HIGHEST 优先级
+    to->setStandbyAudioNull(false);  // (#2608) 恢复真AO(wasapi后台开, 视频即时显示)
     to->requestGpuUpgrade();         // 渲染线程: vd-lavc-threads=0 + upgradeNv + 看门狗
     to->resumeRenderThread();        // 拉起线程(启动即消费 Upgrade 请求)
     to->setOutputMuted(false);
@@ -861,8 +869,36 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     // 而预读槽不是活跃槽，其像素从不被主线程 blit——只有 promote 后的活跃槽
     // 才会走 copyLatestSW/renderToSW，此时它的 path 已与新文件一致。
 
+    // (#2608) 冷加载接管重查 — 本任务在文件头前置去重检查通过后、真正
+    // loadFile 之前, 主线程 #1918 冷加载可能已把同路径交给活跃槽(挂起受理
+    // 即预写 currentPath)。若继续, 池槽 rc 完成后会补发同文件第二次
+    // loadfile → 双 mpv 核并发加载+并发开 AO, 实测首帧 0.6s→4.8s。放弃。
+    {
+        VideoPlayer* active = h->active();
+        if (active &&
+            (active->currentPath() == path ||
+             (active->hasPendingLoadAfterRc() &&
+              active->pendingLoadMatches(path.c_str())))) {
+            dbgPrint("[视频] 预读放弃: 活跃槽已接管同路径: %s\n", path.c_str());
+            try { vp->stop(); } catch (...) {}
+            std::lock_guard<std::mutex> lk(h->poolMu);
+            markSlotIdleLocked(h, vp);
+            return;
+        }
+    }
+
     // 锁外 loadFile。驱逐可能移动槽下标，完成后必须按 vp 回查。
     vp->setStandbyMode(true);
+    // (#2608) v5: 仅活跃槽为空(冷启动首个装载)时保真AO — 装载顺带开好
+    // (~300ms单开无争用), promote 零等待。其余(邻居/切换目标/活跃装载在途)
+    // 一律钉null：本机实测 wasapi 第二次打开会重置音频图，后续打开与刚晋升
+    // 播放并发时播放时钟被饿死(画面冻结秒级)。钉null槽 Ready 后由 worker 到期
+    // 后台重建真AO(aoPrewarms)，用户切过去前已就绪。
+    {
+        VideoPlayer* act = h->active();
+        const bool nullAo = act && !act->currentPath().empty();
+        vp->setStandbyAudioNull(nullAo);
+    }
     vp->setDemuxerProfile(false);
     vp->setOutputMuted(true); // FILE_LOADED 不得把预读槽恢复成有声
     // 预读槽加载文件时设 loop=false：FILE_LOADED 会用 m_loop 设置 loop-file，
@@ -981,6 +1017,19 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     dbgPrint("[视频] 预读就绪 #%d %s @%.2f inst=%.1fMB\n",
              readyIdx, path.c_str(), startTime,
              vp->estimateMemoryBytes() / (1024.0 * 1024.0));
+    // (#2608) 钉过null的Ready槽登记延迟AO预恢复 — worker到期在槽自己的核心
+    // 线程后台重建真AO链(不可见), 用户切过去时AO已就绪 → promote零等待。
+    if (vp->audioNulled()) {
+        const int64_t nowMs = (int64_t)std::chrono::duration_cast<
+            std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                                           .time_since_epoch()).count();
+        const uint64_t readyLoadId = h->slots[readyIdx].loadId;
+        lk.unlock();
+        std::lock_guard<std::mutex> qlk(h->qMu);
+        // (#2608) 2.5s 延迟: 让刚晋升的视频先稳定播放(真AO链重建/wasapi开
+        // 会短暂重置音频图, 过早触发会拖慢刚出画的播放)。
+        h->aoPrewarms.push_back({nowMs + 2500, readyIdx, readyLoadId});
+    }
 }
 
 static void prefetchWorkerMain(VideoPluginHandle* h) {
@@ -1007,6 +1056,50 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
         fccWatchdogSetTimeout(wdSlot, 8000);
         drainDisposeQueue(h);
         fccWatchdogSetTimeout(wdSlot, 500);
+        // (#2608) 到期AO预恢复 — 钉null的Ready槽在后台重建真AO链(链重建
+        // ~800ms跑在槽自己核心线程上, 不阻塞任何可见路径)。slotIdx+loadId
+        // 双键校验, 槽被复用/驱逐即放弃。
+        {
+            std::vector<VideoPluginHandle::AoPrewarm> due;
+            {
+                std::lock_guard<std::mutex> qlk(h->qMu);
+                const int64_t nowMs = (int64_t)std::chrono::duration_cast<
+                    std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                                                   .time_since_epoch()).count();
+                for (size_t i = 0; i < h->aoPrewarms.size();) {
+                    if (h->aoPrewarms[i].dueMs <= nowMs) {
+                        due.push_back(h->aoPrewarms[i]);
+                        h->aoPrewarms.erase(h->aoPrewarms.begin() + (ptrdiff_t)i);
+                    } else {
+                        ++i;
+                    }
+                }
+            }
+            for (const auto& pw : due) {
+                std::lock_guard<std::mutex> plk(h->poolMu);
+                if (pw.slotIdx < 0 || pw.slotIdx >= (int)h->slots.size())
+                    continue;
+                PrefetchSlot& s = h->slots[pw.slotIdx];
+                if (!s.vp || s.loadId != pw.loadId ||
+                    s.state != SlotState::Ready)
+                    continue;  // 槽已复用/驱逐/非Ready — 放弃
+                s.vp->setStandbyAudioNull(false);
+                dbgPrint("[视频] Ready槽#%d后台AO预恢复完成(切换零等待)\n",
+                         pw.slotIdx);
+            }
+        }
+        // (#2608) 延迟IMM声卡监听启动 — 本机 IMM 初始化 ~427ms, 在 worker
+        // 后台跑(收集候选后锁外执行; 槽销毁只会发生在本worker线程, 指针安全)。
+        {
+            std::vector<VideoPlayer*> cand;
+            {
+                std::lock_guard<std::mutex> plk(h->poolMu);
+                for (auto& s : h->slots)
+                    if (s.vp && s.vp->audioWatchStartPending() && !s.vp->standbyMode())
+                        cand.push_back(s.vp);
+            }
+            for (auto* v : cand) v->tryStartDeferredAudioWatch();
+        }
         PrefetchReq req;
         bool have = false;
         {
@@ -1284,7 +1377,39 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
         h->player->requestGpuUpgrade();
         bool ok = h->player->loadFile(path, startTime, startPaused);
         if (ok) {
+            // (#2608) 冷加载接管 — 活跃槽已受理同路径, 清除队列中该路径的
+            // 待预读任务, 并使池内 Loading 槽的挂起加载失效(dropPendingLoad,
+            // rc 完成后不再补发)。否则池槽 rc 建好(~0.5-1.5s)后会对同一文件
+            // 补发第二次 loadfile → 双核并发加载+并发开 AO, 首帧被拖数秒。
+            // 注意: 此处禁 vp->stop() — 槽 rc 创建在途时 stop 的命令会被
+            // rc_create 内部 mpv 锁阻塞(实测可达 28s), 而本函数在主线程。
+            // 已实际提交 loadfile 的槽不受影响: worker 事后 stale 清理, 槽
+            // 沦为 Ready 缓存无害(用户切回时秒切)。
+            {   // 先清队列(独立作用域, 勿与 poolMu 嵌套)
+                std::lock_guard<std::mutex> qlk(h->qMu);
+                h->q.erase(std::remove_if(h->q.begin(), h->q.end(),
+                                          [&](const PrefetchReq& r) {
+                                              return r.path == path;
+                                          }),
+                           h->q.end());
+            }
+            h->qCv.notify_all();
             std::unique_lock<std::mutex> lk(h->poolMu);
+            for (size_t i = 0; i < h->slots.size(); ++i) {
+                PrefetchSlot& s = h->slots[i];
+                if ((int)i == h->activeIdx || !s.vp) continue;
+                if (s.state != SlotState::Loading) continue;  // Ready 缓存保留
+                bool mine = (s.path == path) || (s.vp->currentPath() == path) ||
+                            (s.vp->hasPendingLoadAfterRc() &&
+                             s.vp->pendingLoadMatches(path));
+                if (!mine) continue;
+                s.vp->dropPendingLoad();
+                s.loadId++;       // worker 的 stale 判定据此失效本任务
+                s.state = SlotState::Idle;
+                s.path.clear();
+                dbgPrint("[视频] 冷加载接管: 池槽%zu挂起预读已失效: %s\n",
+                         i, path);
+            }
             h->slots[h->activeIdx].path = path;
             h->slots[h->activeIdx].state = SlotState::Idle;
             h->touch(h->activeIdx);
@@ -1342,6 +1467,24 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
     } catch (...) {
         return false;
     }
+}
+
+// (#2608) 池内是否有 Loading 槽正在装载 path（含挂起未提交）— 供宿主延长
+// 预读耐心，杜绝冷加载与预读双核并发装载同一文件（双开 wasapi 互相拖垮播放）。
+bool vp_is_prefetching(VideoPluginHandle* h, const char* path) {
+    if (!h || !path) return false;
+    const std::string spath = path;
+    std::lock_guard<std::mutex> lk(h->poolMu);
+    for (size_t i = 0; i < h->slots.size(); ++i) {
+        const PrefetchSlot& s = h->slots[i];
+        if ((int)i == h->activeIdx || !s.vp) continue;
+        if (s.state != SlotState::Loading) continue;
+        if (s.path == spath || s.vp->currentPath() == spath ||
+            (s.vp->hasPendingLoadAfterRc() &&
+             s.vp->pendingLoadMatches(spath.c_str())))
+            return true;
+    }
+    return false;
 }
 
 void vp_prefetch_clear(VideoPluginHandle* h) {

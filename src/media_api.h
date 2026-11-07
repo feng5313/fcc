@@ -174,6 +174,15 @@ inline void prefetch(const std::string& path, double startTime = -1.0) {
     mpv->prefetch((VideoPluginHandle*)vh, path.c_str(), startTime);
 }
 
+/// (#2608) 池内是否有 Loading 槽正在装载 path（含挂起未提交）。
+/// 供宿主在预读在途时延长耐心——杜绝冷加载与预读双核并发装载同一文件。
+inline bool isPrefetching(const std::string& path) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->is_prefetching || path.empty()) return false;
+    return mpv->is_prefetching((VideoPluginHandle*)vh, path.c_str());
+}
+
 inline void prefetchClear() {
     auto* mpv = plugins().mpv();
     auto* vh = plugins().videoHandle();

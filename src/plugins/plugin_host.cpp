@@ -3660,6 +3660,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.prefetch = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch), "vp_prefetch");
         m_mpvFuncs.prefetch_clear = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch_clear), "vp_prefetch_clear");
         m_mpvFuncs.prefetch_focus = RESOLVE_FN(dll, decltype(m_mpvFuncs.prefetch_focus), "vp_prefetch_focus");
+        m_mpvFuncs.is_prefetching = RESOLVE_FN(dll, decltype(m_mpvFuncs.is_prefetching), "vp_is_prefetching");
         m_mpvFuncs.release_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_path), "vp_release_path");
         BRIDGE_FN(render_to_fbo);
         BRIDGE_FN(render_to_sw);

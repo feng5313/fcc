@@ -54,6 +54,11 @@ void vp_release_path(VideoPluginHandle* handle, const char* path);
 void vp_prefetch_focus(VideoPluginHandle* handle,
                        const char* const* keepPaths, int keepCount);
 
+// (#2608) 查询：池内是否有 Loading 槽正在装载 path（含挂起未提交）。
+// 供宿主在预读在途时延长耐心——避免冷加载与预读双核并发装载同一文件
+// （双开 wasapi 在慢音频机上互相拖垮播放时钟）。
+bool vp_is_prefetching(VideoPluginHandle* handle, const char* path);
+
 // ---- Rendering ----
 // Render to OpenGL FBO (returns true if a new frame was rendered)
 bool vp_render_to_fbo(VideoPluginHandle* handle, unsigned int fbo, int w, int h);

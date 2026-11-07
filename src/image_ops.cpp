@@ -1966,6 +1966,22 @@ void tryCompletePendingVideo() {
         // loadFile 内部先试 Ready 晋升，与预读完成无缝衔接（超时瞬间恰好
         // Ready 也走 promote 快路径）。
         if (platformGetTime() - s_pendingT0 > (s_pendingFirst ? 0.05 : 0.3)) {
+            // (#2608) 预读在途延长耐心 — 池槽正装载本文件，Ready 即 promote
+            // 秒切；此刻冷加载会双核并发装载同文件 + 双开 wasapi（慢音频机上
+            // 实测播放时钟被饿死 → 首帧冻结数秒）。上限 1.5s：worker 卡死/
+            // 装载极慢时兜底冷加载路径仍在。
+            static double s_extAbsT0 = 0.0;
+            static std::string s_extPath;
+            if (s_extPath != v.pendingVideoPath) {
+                s_extPath = v.pendingVideoPath;
+                s_extAbsT0 = platformGetTime();
+            }
+            if (media::isPrefetching(v.pendingVideoPath) &&
+                platformGetTime() - s_extAbsT0 < 1.5) {
+                s_pendingT0 = platformGetTime() -
+                              (s_pendingFirst ? 0.04 : 0.29);  // 回拨, 下tick重查
+                return;
+            }
             dbgPrint("[视频] #1918 pending超时(%.0fms)→冷加载: %s\n",
                      (platformGetTime() - s_pendingT0) * 1000.0,
                      v.pendingVideoPath.c_str());

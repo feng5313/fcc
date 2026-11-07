@@ -150,6 +150,25 @@ public:
     /// adjustDemuxer=false：仅改线程优先级（一般应同时缩 demux，避免多槽堆内存）。
     void setStandbyMode(bool standby, bool adjustDemuxer = true);
     bool standbyMode() const { return m_standby; }
+    /// (#2608) 预读槽视频装载钉 ao=null（池槽永不碰 wasapi——慢音频机上预读
+    /// AO 与活跃播放 AO 并发争用会饿死播放时钟）；on=false 恢复原 AO 值。
+    /// 幂等；音乐预读勿钉（晋升即有声）。
+    void setStandbyAudioNull(bool on);
+    /// (#2608) 当前是否处于钉null状态（worker据此登记延迟预恢复）
+    bool audioNulled() const { return m_aoNulled; }
+    /// (#2608) IMM声卡监听延迟启动 — 本机 IMM 初始化实测 ~427ms，promote/
+    /// 冷加载主线程同步跑卡帧；置pending由 prefetch worker 后台执行。
+    void deferAudioWatchStart() {
+        m_watchStartPending.store(true, std::memory_order_release);
+    }
+    bool audioWatchStartPending() const {
+        return m_watchStartPending.load(std::memory_order_acquire);
+    }
+    void tryStartDeferredAudioWatch() {
+        if (!m_watchStartPending.exchange(false, std::memory_order_acq_rel)) return;
+        if (m_standby || m_devEnum || !m_mpv) return;
+        startAudioDeviceWatch();
+    }
     /// 播放槽切回硬件解码（standby 创建时无 GPU/hwdec=no；晋升后调用）。
     void enableHardwareDecode();
     /// 按当前渲染模式设置 video-rotate —— SW 渲染上下文（预读槽/互操作
@@ -418,6 +437,9 @@ private:
     bool m_volumeMutedForLoad = false;
     bool m_outputMuted = false; // 降级待命：输出静音，保留 m_volume
     bool m_standby = false;
+    bool m_aoNulled = false;         // (#2608) 预读钉 ao=null 生效中
+    std::string m_aoRestore;         // 钉 null 前的原 ao 值(""=auto)
+    std::atomic<bool> m_watchStartPending{false};  // (#2608) IMM延迟启动待办
     size_t m_demuxBudgetBytes = 0; // 由 setDemuxerProfile / init 按空闲内存动态填
     // 待应用到 mpv 的 demux 档（避免 promote 时 stop/join 渲染线程）
     std::atomic<int> m_pendingDemuxPlayback{-1}; // -1=无；0=待命；1=播放

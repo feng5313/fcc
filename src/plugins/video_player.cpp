@@ -117,6 +117,91 @@ static bool vpIsIntelGpu() {
     return s_intel;
 }
 
+// (#2608) GL跨卡判定跨进程持久化 — 跨卡机(GL默认卡≠宿主D3D卡)上 lite-GL
+// 创建+探测实测 ~0.5s 且结论恒定(interop恒不可用), 每进程每次都付纯浪费。
+// 键=系统适配器集(LUID/VID/DID 按LUID排序), 换卡/增删显卡自动失效重探,
+// 删缓存文件亦可强制重探。
+struct VpGlCcAdapterKey { uint64_t luid; uint32_t vid, did; };
+
+static bool vpGlCcEnumAdapters(std::vector<VpGlCcAdapterKey>& out) {
+    out.clear();
+    IDXGIFactory1* f = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false;
+    IDXGIAdapter1* a = nullptr;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 d = {};
+        a->GetDesc1(&d);
+        a->Release();
+        VpGlCcAdapterKey k;
+        k.luid = (uint64_t)d.AdapterLuid.LowPart |
+                 ((uint64_t)d.AdapterLuid.HighPart << 32);
+        k.vid = d.VendorId; k.did = d.DeviceId;
+        out.push_back(k);
+    }
+    f->Release();
+    std::sort(out.begin(), out.end(), [](const VpGlCcAdapterKey& x,
+                                         const VpGlCcAdapterKey& y) {
+        return x.luid != y.luid ? x.luid < y.luid : x.vid != y.vid ? x.vid < y.vid
+                                                                   : x.did < y.did;
+    });
+    return !out.empty();
+}
+
+static const char* vpGlCcCachePath() {
+    static const std::string s_path = [] {
+        const char* la = getenv("LOCALAPPDATA");
+        std::string dir = (la && *la) ? (std::string(la) + "\\fcc") : std::string(".");
+        CreateDirectoryA(dir.c_str(), nullptr);  // 已存在无害
+        return dir + "\\vp_glcross.cache";
+    }();
+    return s_path.c_str();
+}
+
+// 进程内一次: 适配器集与上次探测一致且判定=跨卡 → true(免探测)
+static bool vpGlCcCacheProbeCross() {
+    static const bool s_cross = [] {
+        FILE* fp = fopen(vpGlCcCachePath(), "rb");
+        if (!fp) return false;
+        uint32_t magic = 0, cnt = 0; uint8_t verdict = 0;
+        bool ok = fread(&magic, 4, 1, fp) == 1 && magic == 0x31434347u /*GCC1*/ &&
+                  fread(&cnt, 4, 1, fp) == 1 && cnt > 0 && cnt <= 64;
+        std::vector<VpGlCcAdapterKey> key;
+        for (uint32_t i = 0; ok && i < cnt; i++) {
+            VpGlCcAdapterKey k{};
+            ok = fread(&k.luid, 8, 1, fp) == 1 && fread(&k.vid, 4, 1, fp) == 1 &&
+                 fread(&k.did, 4, 1, fp) == 1;
+            key.push_back(k);
+        }
+        if (ok) ok = fread(&verdict, 1, 1, fp) == 1 && verdict == 1;
+        fclose(fp);
+        if (!ok) return false;
+        std::vector<VpGlCcAdapterKey> cur;
+        if (!vpGlCcEnumAdapters(cur) || cur.size() != key.size()) return false;
+        for (size_t i = 0; i < cur.size(); i++)
+            if (cur[i].luid != key[i].luid || cur[i].vid != key[i].vid ||
+                cur[i].did != key[i].did)
+                return false;
+        dbgPrint("[视频] #2608 跨卡判定缓存命中: 本进程免lite-GL探测\n");
+        return true;
+    }();
+    return s_cross;
+}
+
+static void vpGlCcCacheSaveCross() {
+    std::vector<VpGlCcAdapterKey> key;
+    if (!vpGlCcEnumAdapters(key)) return;
+    FILE* fp = fopen(vpGlCcCachePath(), "wb");
+    if (!fp) return;
+    uint32_t magic = 0x31434347u, cnt = (uint32_t)key.size();
+    if (fwrite(&magic, 4, 1, fp) == 1 && fwrite(&cnt, 4, 1, fp) == 1)
+        for (auto& k : key)
+            if (fwrite(&k.luid, 8, 1, fp) != 1 || fwrite(&k.vid, 4, 1, fp) != 1 ||
+                fwrite(&k.did, 4, 1, fp) != 1)
+                break;
+    uint8_t v = 1; fwrite(&v, 1, 1, fp);
+    fclose(fp);
+}
+
 // (#2512) hwdec 统一写入口 — 软件适配器上硬解(d3d11va/dxva2/cuda)每次
 // 加载必失败: mpv 探测失败链实测 +300ms 且伴随多轮 AVHWDeviceContext/
 // dxva2_vld 噪声日志; 自动降 hwdec=no(纯软解, 无探测开销)。
@@ -544,13 +629,20 @@ void VideoPlayer::flushPendingLoadAfterRc() {
 
 void VideoPlayer::dropPendingLoad() {
     // #9640: 丢弃过期挂起(用户已切走) — 补发会加载旧文件=错画面闪烁
-    if (!m_hasPendingLoad) return;
-    m_hasPendingLoad = false;
-    dbgPrint("[视频] 丢弃过期挂起加载(已切走): %s\n", m_pendingLoadPath.c_str());
-    // 受理时预写的 currentPath 同步回滚(槽回到"无路径"状态)
-    if (m_currentPath == m_pendingLoadPath)
-        m_currentPath.clear();
-    m_pendingLoadPath.clear();
+    // #2608: 与 flushPendingLoadAfterRc 同持 m_mpvGate 双检 — 无锁时渲染
+    // 线程可能正取走载荷, 本函数白清标志后挂起加载仍会补发(重复loadfile)。
+    std::string path;
+    {   // 锁内取走(与 flush 的载荷提取互斥), 锁外打日志
+        std::lock_guard<std::mutex> gate(m_mpvGate);
+        if (!m_hasPendingLoad) return;
+        m_hasPendingLoad = false;
+        path = std::move(m_pendingLoadPath);
+        m_pendingLoadPath.clear();
+        // 受理时预写的 currentPath 同步回滚(槽回到"无路径"状态)
+        if (m_currentPath == path)
+            m_currentPath.clear();
+    }
+    dbgPrint("[视频] 丢弃过期挂起加载(已切走): %s\n", path.c_str());
 }
 
 void VideoPlayer::applyMpvOptionsForRc(int profile) {
@@ -638,8 +730,9 @@ void VideoPlayer::finishRcCommon() {
     mpv_request_log_messages(m_mpv, "warn");
 
     // 播放槽IMM声卡热插拔监听(预读槽省一轮回调)
+    // (#2608) 延迟后台启动 — IMM 初始化 ~427ms 会卡渲染线程帧产出
     if (!m_standby)
-        startAudioDeviceWatch();
+        deferAudioWatchStart();
 
     m_rcCreateInRenderThread.store(false, std::memory_order_release);
 }
@@ -775,7 +868,12 @@ void VideoPlayer::createRenderContextInThread() {
     // standby/active统一锁内创建 — 主线程从此零GL(原活跃槽主线程建窗在AI
     // 满载下拖帧)。
 #ifdef _WIN32
-    if (!m_gpu && m_useDx11 && !getenv("FCC_FORCE_SWRENDER") &&
+    // (#2608) 跨卡判定缓存 — 曾探测出跨卡(且适配器集未变)则整进程免 lite-GL
+    // 创建+探测(~0.5s, 跨卡机结论恒定, 每实例都付纯浪费)。
+    if (!g_glCrossCard.load(std::memory_order_acquire) && vpGlCcCacheProbeCross())
+        g_glCrossCard.store(true, std::memory_order_release);
+    if (!m_gpu && m_useDx11 && !g_glCrossCard.load(std::memory_order_acquire) &&
+        !getenv("FCC_FORCE_SWRENDER") &&
         !getenv("FCC_FORCE_SWDEC")) {
         void* d3dDev = nullptr;
         fccPluginGetDx11Device(&d3dDev, nullptr);
@@ -788,6 +886,7 @@ void VideoPlayer::createRenderContextInThread() {
             // 自动走 SW rc_create（纯 CPU 渲染零 GL，与粒子 GL 完全解耦）。
             if (gpu->isCrossCard()) {
                 g_glCrossCard.store(true, std::memory_order_release);
+                vpGlCcCacheSaveCross();  // (#2608) 持久化: 下次启动免探测
                 videoGpuLog("[视频] #9621b 跨卡机(GL≠D3D): 弃GL rc改SW rc — "
                             "interop恒不可用且GL渲染与粒子GL驱动级串行拖垮播放帧\n");
             } else {
@@ -1795,7 +1894,33 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
         m_aoReloadAllowHealthy = false;
         m_aoNeedsRecovery = false;
     } else if (!m_devEnum) {
-        startAudioDeviceWatch();
+        // (#2608) IMM 初始化本机实测 ~427ms（音频服务慢）— promote 主线程
+        // 同步跑卡帧(SLOW 431ms 实测); 延迟到 prefetch worker 后台启动。
+        deferAudioWatchStart();
+    }
+}
+
+void VideoPlayer::setStandbyAudioNull(bool on) {
+    // (#2608) 预读槽视频装载钉 ao=null — 池槽装载/驻留期间不再开 wasapi：
+    // 慢音频机上预读AO与活跃播放AO并发争用音频栈(开设备0.5~1.7s串行)，
+    // 实测播放音频时钟被饿死 → video-sync=audio 下画面冻结数秒。
+    // on=false(promote)恢复原值；幂等；音乐预读勿钉(晋升即有声)。
+    if (!m_mpv) return;
+    std::lock_guard<std::mutex> gate(m_mpvGate);
+    if (on && !m_aoNulled) {
+        char* cur = mpv_get_property_string(m_mpv, "ao");
+        m_aoRestore = cur ? cur : "";
+        if (cur) mpv_free(cur);
+        mpv_set_property_string(m_mpv, "ao", "null");
+        m_aoNulled = true;
+        dbgPrint("[视频] 预读槽AO钉null(免wasapi争用), 原=%s\n",
+                 m_aoRestore.empty() ? "(auto)" : m_aoRestore.c_str());
+    } else if (!on && m_aoNulled) {
+        mpv_set_property_string(m_mpv, "ao", m_aoRestore.c_str());
+        m_aoNulled = false;
+        m_aoReloadPending = false;  // 钉null期间FILE_LOADED可能误排恢复reload
+        dbgPrint("[视频] 槽AO恢复真设备: %s\n",
+                 m_aoRestore.empty() ? "(auto)" : m_aoRestore.c_str());
     }
 }
 
@@ -2552,7 +2677,10 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     // 默认 no 而非 inf：万一 FILE_LOADED 尚未处理时文件已到 EOF，
     // no 模式下 keep-open 会暂停 → 面板可靠检测 EOF → 列表循环正常工作。
     mpv_set_option_string(m_mpv, "loop-file", "no");
-    mpv_set_option_string(m_mpv, "audio-wait-open", "1");
+    // (#2608) audio-wait-open=no — =1 时首帧被压到 AO 完全打开才放行, wasapi
+    // 初始化慢的机器(实测 0.9~1.7s/次, 双核并发开 AO 更甚)首帧出图被拖数秒。
+    // =no 时视频立即起播, 音频设备后台异步打开后 mpv 自行对齐(audio master)。
+    mpv_set_option_string(m_mpv, "audio-wait-open", "no");
     // AO 初始化失败时落到 null（而非无 AO），便于检测并在设备恢复后 ao-reload
     mpv_set_option_string(m_mpv, "audio-fallback-to-null", "yes");
     // (#2512) 无音频设备钉 ao=null — 免 wasapi init 无设备枚举失败(实测
@@ -3434,8 +3562,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         startRenderThread();
 
     // stop() 会卸 IMM；播放实例需重新监听声卡热插拔
+    // (#2608) 延迟后台启动 — 冷加载在主线程, IMM 初始化 ~427ms 会卡帧
     if (!m_standby)
-        startAudioDeviceWatch();
+        deferAudioWatchStart();
 
     m_needRender.store(true); m_fileChanged = true;
     return true;
