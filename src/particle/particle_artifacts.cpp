@@ -181,7 +181,9 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
                                     {"normalMapEnabled", 1},
                                     {"normalStrength", 0.3f},
                                     {"anisoStrength", 0.0f}}},
-        {"count", 24},
+        {"count", 800},   // #12366: 类型默认maxParticles — 旧24配额把发射率
+                          // 钳死(rate×寿命30常驻远超24→"发射率参数与实际
+                          // 完全对不上"根因); 800=内置类型同默认
         {"light_roll", 90}, {"light_pitch", 15},
         {"emit_mode", 1},              // 顶部下落(落水浮沉观感完整)
         {"_caller", "builtin:artifacts"}};
@@ -212,7 +214,9 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
             {"type", ty},
             {"id", std::string("artifact_") + std::to_string(i + 1)},
             {"cn", d.cn}, {"en", d.en},
-            {"count", d.count},
+            // #12366: 变体count=默认maxParticles — 同类型级800(旧6~20
+            // 变体配额把发射率钳死; 数量仍可面板/发射率自由调节)
+            {"count", 800},
             {"size", d.size}, {"sizeMax", d.sizeMax},
             {"translations", nlohmann::json{
                 {"ja_JP", d.ja}, {"fr_FR", d.fr},

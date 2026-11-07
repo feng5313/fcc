@@ -90,7 +90,11 @@
         int emModeAr = 0;
         if(emIdAr >= 0 && emIdAr < uEmitterWindCount)
             emModeAr = int(emitters[emIdAr].emitShift.w + 0.5);
-        if(emModeAr != 4){
+        // #12366 出生保护0.6s: mode1顶部出生带在图片外上方(发射盒语义,
+        // 与叶族图顶飘入同源) — 无保护则出生帧即判出图销毁="发射率30
+        // 实际<1"根因(生1死1循环); 下落到图内~0.15s, 0.6s裕量。
+        float ageAr = max(initLife - life, 0.0);
+        if(emModeAr != 4 && ageAr > 0.6){
             float2 imgHAr = (uImgContent.z > 1.0)
                 ? float2(uImgContent.z, uImgContent.w) * 0.5
                 : float2(abs(uBoundsMax.x - uBoundsMin.x) * 0.5,
