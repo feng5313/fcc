@@ -143,6 +143,87 @@
     // 鱼群(t6)禁地面交互 — 域边界由游泳块管理(固定位置水下域)
     // #2412 3D浮力物体密度(原始类型id查表; 0=禁用, 内置类型恒0零回归)
     float buoyRhoT = uTypeDensityAt(min(uint(p.typeColor.x), 63u));
+    // #2605 per-variant密度覆盖: varParams user.x(如"器物"按物种真实密度:
+    // 木箱0.55上浮/瓷瓶2.4下沉/球0.15高浮) — 仅类型已声明密度(域门控,
+    // user通道默认0=零回归; 纸片等lua注入消费user的类型不受影响)
+    if(buoyRhoT > 0.0){
+        uint tyBV = min(uint(p.typeColor.x), 63u);
+        int tbBV = uTexBaseAt((int)tyBV);
+        if(tbBV >= 0){
+            uint vvBV = uint(clamp(p.typeColor.y - float(tbBV), 0.0, 255.0));
+            float rhoBV = varParams[tyBV * 1024u + vvBV * 4u + 3u].x;
+            if(rhoBV > 0.05) buoyRhoT = rhoBV;
+        }
+    }
+    // === #2605 器物碎裂(#12304重做): 破损滑条(vfxB)≥0.999 → 母体分裂为
+    // 6片真实切割碎片(per-variant mesh自动切割, CPU splitArtifactMesh) ===
+    // 碎片=独立物理实体: 继承母体速度×0.72+温和径向分离+上抛, 自由落体/
+    // 落地停驻/按材质浮沉; texIdx=fragBase+artVar*6+piece(60变体域, 碎片
+    // mesh=母体piece几何+断面cap, 纹理=母体器物纹理)。
+    // 球类(artVar≥8)不碎裂(#12304风主: 泄气变瘪走VS形变, 母体存活)。
+    // 碎裂哨兵=user.y∈[100,164)(=100+碎片类型id; 常规lua user值<64零误触,
+    // 碎片自身user.y=0不触发=无递归)。
+    if(type == 18u && buoyRhoT > 0.0 && life > 0.0){
+        int emIdSh = int(p.extra.y);
+        float dmgSh = -1.0;
+        if(emIdSh >= 0 && emIdSh < uEmitterWindCount)
+            dmgSh = emitters[emIdSh].velParams.y;   // vfxB=破损
+        if(dmgSh >= 0.999){
+            uint tySh = min(uint(p.typeColor.x), 63u);
+            int tbSh = uTexBaseAt((int)tySh);
+            if(tbSh >= 0){
+                uint vvSh = uint(clamp(p.typeColor.y - float(tbSh), 0.0, 255.0));
+                float4 usrSh = varParams[tySh * 1024u + vvSh * 4u + 3u];
+                if(usrSh.y >= 100.0 && usrSh.y < 164.0
+                    && usrSh.z >= 0.0 && usrSh.z < 16.0
+                    && vvSh != 1u && vvSh != 6u && vvSh < 8u){   // 变瘪类(易拉罐1/油桶6/球8/9)不碎裂走morph
+                    int fragTy = int(usrSh.y - 100.0 + 0.5);
+                    int fragBase = uTexBaseAt(fragTy);
+                    if(fragBase >= 0){
+                        [loop] for(int ms = 0; ms < 6; ms++){
+                            uint ciSh;
+                            if(!fwAllocChild(ciSh)) break;
+                            float raS = frac(sin((float(idx)+float(ms)*13.37)*91.17)*43758.5453);
+                            float rbS = frac(sin((float(idx)+float(ms)*27.19)*123.456)*876.543);
+                            float rcS = frac(sin((float(idx)+float(ms)*39.53)*543.21)*987.654);
+                            float angS = raS * 6.2831853;
+                            float spdS = 12.0 + rbS * 22.0;   // 温和分离
+                            Particle sg;
+                            sg.posSize = float4(
+                                pos.x + cos(angS) * size * 0.16,
+                                pos.y + (0.5 - rbS) * size * 0.12,
+                                pos.z + sin(angS) * size * 0.16,
+                                size * (0.62 + rcS * 0.20));
+                            sg.velLife = float4(
+                                vel.x * 0.72 + cos(angS) * spdS,
+                                vel.y * 0.72 + 18.0 + rcS * 26.0,
+                                vel.z * 0.72 + sin(angS) * spdS,
+                                7.0 + rbS * 6.0);
+                            sg.rotation = float4(0.0, 0.0, 7.0 + rbS * 6.0,
+                                                 raS * 1.2);
+                            sg.angVel = float4((raS - 0.5) * 5.0,
+                                               (rbS - 0.5) * 4.0,
+                                               (rcS - 0.5) * 6.0, 0.0);
+                            sg.typeColor = float4((float)fragTy,
+                                float(fragBase) + float(vvSh) * 6.0 + float(ms),
+                                0.0, 1.0);
+                            sg.extra = float4(0.95, p.extra.y, 0.0, 0.0);
+                            sg.extra2 = float4(0.0, 0.0, 0.0, 0.0);
+                            sg.extra3 = float4(0.0, 0.0, 0.0, 0.0);
+                            particles[ciSh] = sg;
+                        }
+                        // 碎裂冲击涟漪(水面处)
+                        if(overWater && posScr.y < floorYW + size * 2.0)
+                            waterEvent(posScr * uOceanAlignC.xy + uOceanAlignC.zw,
+                                       max(10.0, size * 0.8) * screenScale,
+                                       0.10, 2.0);
+                        life = 0.0;   // 母体消亡(统一死亡回收)
+                        vel = float3(0.0, 0.0, 0.0);
+                    }
+                }
+            }
+        }
+    }
     if(type!=13u && type!=6u){
     if(type==7u){
         if(pos.y < floorY){
@@ -529,7 +610,16 @@
                     vel.y += (bf.w - min(buoyRhoT, 1.0)) * 600.0 * dt;
                     // 首次入水: 涟漪事件(半径∝物体, 强度∝冲击速度)
                     if(p.extra2.x < 0.5){
-                        p.extra2.x = 1.0;
+                        // #2605: mesh域(beh17/18)extra2.x/y兼任轨道yaw/pitch
+                        // — 原恒写1.0rad=全部物体同角硬跳变; 改写随机朝向
+                        // (值≥1保持"已入水"哨兵语义<c2块内<0.5判定),
+                        // 浮物入水倾倒姿态各异(瓶横躺/箱歪斜更真实)
+                        if(type == 17u || type == 18u){
+                            p.extra2.x = 1.0 + frac(seed * 0.7331) * 6.2832;
+                            p.extra2.y = (frac(seed * 0.3719) - 0.5) * 0.8;
+                        } else {
+                            p.extra2.x = 1.0;
+                        }
                         waterEvent(iuvB, max(10.0, size * 0.9) * screenScale,
                                    clamp(abs(vel.y) / 900.0, 0.05, 0.20), 2.0);
                     }
@@ -598,6 +688,16 @@
             vel.y = 0.0;
             vel.xz *= max(0.0, 1.0 - 4.0*dt);
             if(type==15u) vel = float3(0.0, 0.0, 0.0);
+        } else if(buoyRhoT > 0.0) {
+            // === #2605 3D物体(器物/碎片)陆地落地: 停驻+强阻尼+躺地渐隐 ===
+            // (弹跳分支的life-=dt*2.5秒杀违背实体观感; 高坠小弹跳一次,
+            //  落定后翻滚衰减, 温和寿命衰减2~3s淡出)
+            pos.y = groundY;
+            vel.x *= 0.30; vel.z *= 0.30;
+            if(vel.y < -150.0) vel.y = -vel.y * 0.18;   // 高坠单次小弹跳
+            else vel.y = 0.0;
+            pitchVel *= 0.25; rollVel *= 0.25; yawVel *= 0.25;
+            life -= dt * 0.45;
         } else if(isLight) {
             // 轻粒子(叶/花瓣/蒲公英): 柔和着陆, 不弹跳
             vel = float3(vel.x*0.05, 0.0, vel.z*0.05);
