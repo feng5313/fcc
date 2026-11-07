@@ -1451,6 +1451,11 @@ static const int VIDEO_THUMB_MAX_CONCURRENT = 12;
 // 导致播放越来越卡。暂停/无视频时恢复全速。
 static const int VIDEO_THUMB_MAX_CONCURRENT_PLAYING = 2;
 static int effectiveVideoThumbMaxConcurrent() {
+    // (#2608) 主视频装载期(未出首帧)视频抽帧并发归零 — 12并发mpv抽帧风暴
+    // 会饿死主视频首帧(实测首帧5s: 缩略图缓存全miss时全目录并发抽帧)。
+    // 首帧出屏后恢复梯度: 播放中让路(2), 暂停/无视频全速(12)。
+    if (media::available() && !media::firstFrameReady())
+        return 0;
     if (media::available() && !media::isPaused())
         return VIDEO_THUMB_MAX_CONCURRENT_PLAYING;
     return VIDEO_THUMB_MAX_CONCURRENT;
@@ -1807,7 +1812,9 @@ static void thumbWorker() {
                     std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
                     enqueueThumbReq(item.path, item.maxDim, item.priority);
                 }
-                Sleep(2);
+                // (#2608) 并发受限重试粒度: 主视频装载期并发=0, 2ms轮询×12线程
+                // 纯锁竞争空转 → 15ms 粒度(出帧后 ≤15ms 内恢复抽帧)
+                Sleep(15);
                 continue;
             }
             bool ok = false;

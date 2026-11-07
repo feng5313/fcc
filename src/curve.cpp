@@ -3220,7 +3220,7 @@ void OverlayState::load(const std::string &imagePath) {
   //     可能过期的文件内嵌元数据 (与内嵌封面路径一致)。
   //     时间戳比较: 新版本通过 ts 判断哪个数据源更新 (无 ts 视为老数据 ts=0)。
   bool jsonHasEdits = fccJsonHasOverlayEdits(imagePath);
-  lms("sidecar#1 hasOverlayEdits(整份JSON解析)");   // (#2345) 打点
+  lms("sidecar#1 hasOverlayEdits(跨load空档含启动全程,非纯解析耗时)");   // (#2345) 打点: d=距上一打点墙钟, 3.9s级大值=两次load()之间隔了冷启动, 非JSON慢
   int64_t jsonTs = jsonHasEdits ? getImageTimestampFromFccJson(imagePath) : 0;
   lms("sidecar#2 getImageTimestamp(再解析同一文件)");   // (#2345) 打点
 
