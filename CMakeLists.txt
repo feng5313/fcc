@@ -1109,6 +1109,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_mesh.cpp
     src/particle/particle_artifacts.cpp  # #2605: 器物类型注册bootstrap+密度活接
     src/particle/skin_gpu.cpp
+    src/particle/mesh_cut_gpu.cpp  # #2605风主#12343: GPU mesh任意切割独立模块
     src/particle/particle_collision.cpp
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp

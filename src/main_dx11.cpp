@@ -49,6 +49,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "particle/particle_registry.h"  // gen期lua登记数据完成度判定
 #include "particle/insect_config.h"
 #include "particle/particle_mesh.h"
+#include "particle/mesh_cut_gpu.h"  // #2605风主#12343: GPU mesh任意切割模块自测钩子
 #include "stb_image_write.h"
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_ui.h"
@@ -7675,6 +7676,20 @@ int main(int argc, char** argv) {
                     s_videoPartClearQueued = true;
                 } else if (!videoMode) {
                     s_videoPartClearQueued = false;
+                }
+            }
+
+            // ===== FCC_MESH_CUT_TEST GPU mesh任意切割模块自测(#2605#12343) =====
+            // 用法: set FCC_MESH_CUT_TEST=1 & fcc.exe --log --no-exit --exit-sec 10
+            // (无需图片; 设备就绪即跑: 正确性A/B + 5000面单刀0.03ms基准)
+            {
+                static bool s_mcDone = false;
+                if (!s_mcDone && g_dx11.device && g_dx11.context) {
+                    const char* e = getenv("FCC_MESH_CUT_TEST");
+                    if (e && *e) {
+                        s_mcDone = true;
+                        particles::meshcut::selfTest();
+                    }
                 }
             }
 
