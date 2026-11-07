@@ -348,9 +348,9 @@ static dxb::F4 mkF4(float x, float y, float z, float w) {
 namespace dxb {
 uint32_t compileFlagsFor(const char* hlslRelPath) {
     if (!hlslRelPath) return 0;
-    // d3dcompiler_47 优化器内部bug/非确定性栈溢出的三个shader必须跳过优化
-    if (strcmp(hlslRelPath, "hlsl/particle/cs_physics.hlsl") == 0 ||
-        strcmp(hlslRelPath, "hlsl/particle/fs_particle.hlsl") == 0 ||
+    // d3dcompiler_47 优化器内部bug/非确定性栈溢出的shader必须跳过优化
+    // (cs_physics.hlsl旧单体已退役#2587, 其SKIP裁定随之移除)
+    if (strcmp(hlslRelPath, "hlsl/particle/fs_particle.hlsl") == 0 ||
         strcmp(hlslRelPath, "hlsl/particle/fs_particle_mesh.hlsl") == 0)
         return 0x4;   // D3DCOMPILE_SKIP_OPTIMIZATION
     // (#2595拆分§5.1→#2596 Phase4 O1复测裁定) 物理9单元: 8单元全优化放开

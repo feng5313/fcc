@@ -1520,18 +1520,17 @@ private:
         ID3D11Buffer* cbSort = nullptr;          // b1 cs_mesh_sort/cs_bb_sort共用
         ID3D11Buffer* cbFillSentinel = nullptr;  // b1 cs_fill_sentinel
 
-        // ---- 计算着色器 (D域10个; 源自 hlsl/particle/cs_*.hlsl) ----
-        // (#2595拆分) 物理9单元 csPhys[pre|bird|fish|insect|mid|vol|fw|light|post]
-        // (顺序=每帧dispatch序§4.2; 表kPhysUnitRel见dx11.cpp) — 默认路径;
-        // csPhysics=旧单体(FCC_PHYS_SPLIT=0回退/Phase3金标准对照, Phase4拆)
+        // ---- 计算着色器 (D域; 源自 hlsl/particle/cs_*.hlsl) ----
+        // (#2595拆分/#2587收官) 物理9单元 csPhys[pre|bird|fish|insect|mid|vol|fw|light|post]
+        // (顺序=每帧dispatch序§4.2; 表kPhysUnitRel见dx11.cpp) — 唯一路径
+        // (旧单体cs_physics.hlsl已退役#2587: include全物种段的双宿主=热重载
+        // 巨无霸重编根因, 金标准通过后回退通道拆除)
         ID3D11ComputeShader* csPhys[9] = {};
-        ID3D11ComputeShader* csPhysics = nullptr;
         // (#2597拆分§3.1) 发射7单元 csEmitUnit[gen|spark|bird|fish|snow|fire|fw]
         // (顺序=每帧dispatch序; 表kEmitUnitRel/行为域kEmitUnitBehavior见
-        // dx11.cpp) — 默认路径(FCC_EMIT_SPLIT=0回退旧单体);
+        // dx11.cpp) — 唯一路径(旧单体cs_emit.hlsl已退役#2587, 同上);
         // gen=通用域(无type/片段类型+动态own-domain), 其余=行为域特化
         ID3D11ComputeShader* csEmitUnit[7] = {};
-        ID3D11ComputeShader* csEmit = nullptr;
         ID3D11ComputeShader* csDefrag = nullptr;
         ID3D11ComputeShader* csLuaSpawn = nullptr;
         ID3D11ComputeShader* csLuaClear = nullptr;

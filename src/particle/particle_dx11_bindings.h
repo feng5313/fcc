@@ -92,11 +92,10 @@ enum SrvSlot {
 //   规范§2B脚注: 移植中新发现的RW缓冲按"声明顺序续排"局部编号并在此登记。
 // ----------------------------------------------------------------------------
 enum : int {
-    // cs_physics/#2595拆分9单元: GL bindings 0,1,2 + 12,13,16 + 15(bioGrid续排);
-    // **u3双义(拆分§4.4)**: 新路径(默认)=physState scratch; 旧单体FCC_PHYS_SPLIT=0回退时=emitters
+    // cs_physics 9单元(#2595拆分): GL bindings 0,1,2 + 12,13,16 + 15(bioGrid续排);
+    // u3=physState scratch(唯一路径, 旧单体已退役#2587; emitters→t3 SRV=kTEmitters)
     kUPhyParticles = 0, kUPhyFreeList = 1, kUPhyCounters = 2,
     kUPhyPhysState = 3,   // #2595: physState buffer(PhysStateGpu stride328方案B, fxc实测)
-    kUPhyEmitters  = 3,   // 旧单体路径专用(新路径emitters→t3 SRV=kTEmitters全局规范槽)
     kUPhySlotEpochs = 4, kUPhyVarParams = 5,
     kUPhyWaterEvents = 6, kUPhyBioGrid = 7,      // ⚠ bioGrid=续排登记(GL b15)
     // cs_emit: GL bindings 0,1,2,3,12,13 + 15(bioGrid统一u7; A/B定稿,

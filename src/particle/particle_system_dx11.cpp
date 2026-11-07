@@ -508,20 +508,11 @@ static bool psrcCopy(const char* relPath, std::string& out) {
 }
 
 // ============================================================================
-// (#2595拆分Phase2) 物理9单元架构: dispatch链/双路径开关/单元表 (§4.1/§4.2/§7)
+// (#2595拆分Phase2/#2587收官) 物理9单元架构: dispatch链/单元表 (§4.1/§4.2)
 // ============================================================================
-// 双路径开关(§7回滚策略, Phase3金标准通过后拆除): 默认=9单元链(金标准
-// 2026-11-06通过: 单鱼帧5/30两链diff=0全池identical; 多物种identity对齐
-// 鱼全等+类型计数等价, 仅发射槽位序/烟花派生链固有非确定差异(同链自比同量级,
-// 方案§4.5时序敏感原子路径容差口径, #2587止血令解除);
-// FCC_PHYS_SPLIT=0 → 旧单体内单dispatch(回滚通道)。
-static bool physSplitOn() {
-    static const bool on = [] {
-        const char* e = getenv("FCC_PHYS_SPLIT");
-        return !(e && e[0] == '0');
-    }();
-    return on;
-}
+// 旧单体cs_physics.hlsl已退役(#2587: 金标准2026-11-06通过后拆除回退通道 —
+// 其include全部物种f段, 改任一f段→旧单体巨无霸(1.2MB级SKIP产物)×过滤/全量
+// ×注入版重编=热重载"几分钟"根因; 拆分架构的编译收益被双宿主完全抵消)。
 // 单元表(顺序=每帧dispatch序§4.2: pre→bird→fish→insect→mid→vol→fw→light→post)
 static const char* const kPhysUnitRel[9] = {
     "hlsl/particle/cs_phys_pre.hlsl",
@@ -544,10 +535,7 @@ static bool physUnitActive(int unit, bool fishOn, bool birdOn) {
     return true;
 }
 // 就绪判定(§5.2: 9单元非空; 单元素失败=仅跳过该单元dispatch+dbgPrint D3区)
-// 参数=裸指针数组(GPUResources是private嵌套struct, 文件级函数不可命名其类型)
-static bool physUnitsReady(ID3D11ComputeShader* const* csPhys,
-                           ID3D11ComputeShader* legacy) {
-    if (!physSplitOn()) return legacy != nullptr;
+static bool physUnitsReady(ID3D11ComputeShader* const* csPhys) {
     for (int u = 0; u < 9; u++) if (!csPhys[u]) return false;
     return true;
 }
@@ -559,17 +547,10 @@ static int physUnitIndexFor(const char* rel) {
 }
 
 // ============================================================================
-// (#2597拆分§3.1) 发射7单元架构: 分组dispatch链/双路径开关/单元表
+// (#2597拆分§3.1/#2587收官) 发射7单元架构: 分组dispatch链/单元表
 // ============================================================================
-// 双路径开关(§5回滚策略): 默认=7单元链; FCC_EMIT_SPLIT=0 → 旧单体内
-// 单dispatch(回滚通道/金标准对照)。旧cs_emit.hlsl保留不删。
-static bool emitSplitOn() {
-    static const bool on = [] {
-        const char* e = getenv("FCC_EMIT_SPLIT");
-        return !(e && e[0] == '0');
-    }();
-    return on;
-}
+// 旧单体cs_emit.hlsl已退役(#2587: 回退通道拆除 — 其include全部发射type段,
+// 双宿主重编同cs_physics; 见上方物理区退役说明)。
 // 单元表(dispatch序=固定; gen在前=通用域兜底位)
 static const char* const kEmitUnitRel[7] = {
     "hlsl/particle/cs_emit_gen.hlsl",    // 0: 通用域(无type/片段类型+own-domain)
@@ -598,9 +579,8 @@ static int emitUnitIndexFor(const char* rel) {
         if (std::strcmp(kEmitUnitRel[u], rel) == 0) return u;
     return -1;
 }
-// 就绪判定: 7单元全非空才走新链 — 任一缺失=**整链回退旧单体**(行为完整性
-// 优先: emit漏单元=该类型本帧不出生=明显回归; 物理链是"跳过单元"容错,
-// emit链必须更保守)。调用处: emitUnitsAllReady ? 新链 : (csEmit ? 旧链 : 不发)。
+// 就绪判定: 7单元全非空才发射(行为完整性: emit漏单元=该类型本帧不出生=
+// 明显回归; 编译失败时懒加载兜底持续重试, 本帧不发射保守安全)。
 static bool emitUnitsAllReady(const ID3D11ComputeShader* const* units) {
     for (int u = 0; u < 7; u++) if (!units[u]) return false;
     return true;
@@ -874,7 +854,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(cbDefrag); SAFE_RELEASE(cbLuaClear); SAFE_RELEASE(cbLuaSpawn);
     SAFE_RELEASE(cbLuaSetState); SAFE_RELEASE(cbCompact); SAFE_RELEASE(cbSort);
     SAFE_RELEASE(cbFillSentinel);
-    SAFE_RELEASE(csPhysics); SAFE_RELEASE(csEmit); SAFE_RELEASE(csDefrag);
+    SAFE_RELEASE(csDefrag);
     for (int i = 0; i < 9; i++) SAFE_RELEASE(csPhys[i]);   // (#2595拆分)物理9单元
     for (int i = 0; i < 7; i++) SAFE_RELEASE(csEmitUnit[i]);  // (#2597拆分)发射7单元
     SAFE_RELEASE(csLuaSpawn); SAFE_RELEASE(csLuaClear);
@@ -3459,21 +3439,16 @@ void ParticleSystem::update(float dt) {
     // (DX版init已全量编译含physics — 无GL懒加载账; 保留懒加载守卫做
     // 热重载失败后的防御重建路径)
     tTag("post-defrag");
-    if (physSplitOn()) {
-        // (#2595拆分D3) 9单元懒加载兜底: 单单元失败仅跳过该单元dispatch+dbgPrint不阻塞
-        for (int u = 0; u < 9; u++) {
-            if (!gpu_->csPhys[u]) {
-                if (!compileCSFrom(kPhysUnitRel[u], &gpu_->csPhys[u]))
-                    dbgPrint("[particles] #2595 懒加载失败: %s (跳过该单元dispatch)\n",
-                             kPhysUnitRel[u]);
-                tTag("phys-load");
-            }
+    // (#2595拆分D3) 9单元懒加载兜底: 单单元失败仅跳过该单元dispatch+dbgPrint不阻塞
+    for (int u = 0; u < 9; u++) {
+        if (!gpu_->csPhys[u]) {
+            if (!compileCSFrom(kPhysUnitRel[u], &gpu_->csPhys[u]))
+                dbgPrint("[particles] #2595 懒加载失败: %s (跳过该单元dispatch)\n",
+                         kPhysUnitRel[u]);
+            tTag("phys-load");
         }
-    } else if (!gpu_->csPhysics) {
-        compileCSFrom("hlsl/particle/cs_physics.hlsl", &gpu_->csPhysics);
-        tTag("phys-load");
     }
-    if (!physUnitsReady(gpu_->csPhys, gpu_->csPhysics)) return;
+    if (!physUnitsReady(gpu_->csPhys)) return;
 
     dxb::EnvParams envU = {};
     // 全局风消灭旧面板风 — uWindBase恒0 (越界/无归属粒子回退=无风),
@@ -4025,22 +4000,17 @@ void ParticleSystem::update(float dt) {
         ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
     }
 
-    // (#2595拆分D4) 双路径绑定(immediate context全序§4.5): u3双义(§4.4)—
-    // 新链=physState; 旧单体emitters声明已迁t3(decl_core共用), t3←emitters.srv
-    // 两链都绑; slotEpoch/varParams保持RW-u4/u5(活跃CAS点, 偏离①)
-    const bool splitOn = physSplitOn();
+    // (#2595拆分D4) 绑定(immediate context全序§4.5): u3=physState;
+    // emitters声明已迁t3(decl_core共用), t3←emitters.srv;
+    // slotEpoch/varParams保持RW-u4/u5(活跃CAS点, 偏离①)
     bool fishOn = false, birdOn = false;   // 运行时dispatch判定(物种启停零permutation)
     csPhysSpeciesEnabled(fishOn, birdOn);
-    if (!splitOn) ctx->CSSetShader(gpu_->csPhysics, nullptr, 0);   // 旧链预设
     ctx->CSSetConstantBuffers(0, 1, &gpu_->cbEnv);
     ctx->CSSetConstantBuffers(1, 1, &gpu_->cbPhysics);
     bindUav(dxb::kUPhyParticles, gpu_->particles.uav);
     bindUav(dxb::kUPhyFreeList, gpu_->freeList.uav);
     bindUav(dxb::kUPhyCounters, gpu_->counters.uav);
-    if (splitOn) bindUav(dxb::kUPhyPhysState, gpu_->physState.uav);
-    // 旧单体不声明u3 — 勿绑emitters.uav: 与t3=emitters.srv同资源UAV+SRV双绑,
-    // 驱动hazard处理清SRV读=旧链emitters全读0(vfxF/windFactor/海洋参数=三症状根因,
-    // 帧5哨兵实测flyMulF旧0新1实锤 #2595)
+    bindUav(dxb::kUPhyPhysState, gpu_->physState.uav);
     bindUav(dxb::kUPhySlotEpochs, gpu_->slotEpochs.uav);
     bindUav(dxb::kUPhyVarParams, gpu_->varParams.uav);
     bindUav(dxb::kUPhyWaterEvents, gpu_->waterEvents.uav);
@@ -4069,16 +4039,12 @@ void ParticleSystem::update(float dt) {
     if (!physDeferred_) {
         tTag("pre-phys-dispatch");
         int numGroups = (csRange + 63) / 64;
-        if (splitOn) {
-            // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→light→post;
-            //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
-            for (int u = 0; u < 9; u++) {
-                if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
-                ctx->CSSetShader(gpu_->csPhys[u], nullptr, 0);
-                ctx->Dispatch(numGroups, 1, 1);
-            }
-        } else {
-            ctx->Dispatch(numGroups, 1, 1);   // 旧链: shader已在绑定区预设
+        // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→light→post;
+        //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
+        for (int u = 0; u < 9; u++) {
+            if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
+            ctx->CSSetShader(gpu_->csPhys[u], nullptr, 0);
+            ctx->Dispatch(numGroups, 1, 1);
         }
         tTag("post-phys-dispatch");
     }
@@ -4087,9 +4053,9 @@ void ParticleSystem::update(float dt) {
 
     // ---- Pass 2: 粒子发射 ----
     // 出生由GPU cs_emit单源(单源保证出生与水域判定同步)
-    // (#2597拆分§3.1) 7单元链(全就绪)或旧单体回退; 都缺=不发射(与原语义一致)
-    const bool emitNewChain = emitSplitOn() && emitUnitsAllReady(gpu_->csEmitUnit);
-    if (totalEmit > 0 && (emitNewChain || gpu_->csEmit)) {
+    // (#2597拆分§3.1) 7单元链; 单元缺失=本帧不发射(懒加载兜底持续重试)
+    const bool emitNewChain = emitUnitsAllReady(gpu_->csEmitUnit);
+    if (totalEmit > 0 && emitNewChain) {
         dxb::EmitParams ep = {};
         ep.uEmitterCount = emitEmitterCount;
         ep.uMaxParticles = emitMaxP;
@@ -4220,9 +4186,6 @@ void ParticleSystem::update(float dt) {
                 ctx->CSSetShader(gpu_->csEmitUnit[u], nullptr, 0);
                 ctx->Dispatch(emitGroups, 1, 1);
             }
-        } else {
-            ctx->CSSetShader(gpu_->csEmit, nullptr, 0);
-            ctx->Dispatch(emitGroups, 1, 1);
         }
         clearCsUavs(0, 8);
         clearCsSrvs(dxb::kTAtlas, 16);
@@ -4233,7 +4196,7 @@ void ParticleSystem::update(float dt) {
             if (env_.time - s_emitDiagT >= 2.0) {
                 s_emitDiagT = env_.time;
                 dbgPrint("[emitDiag] totalEmit=%d groups=%d chain=%s quota[gen=%d spk=%d bird=%d fish=%d snow=%d fire=%d fw=%d] gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d rangeFloor=%d maxP=%d\n",
-                         totalEmit, emitGroups, emitNewChain ? "7u" : (gpu_->csEmit ? "legacy" : "none"),
+                         totalEmit, emitGroups, emitNewChain ? "7u" : "none",
                          emitQuotaByUnit_[0], emitQuotaByUnit_[1], emitQuotaByUnit_[2],
                          emitQuotaByUnit_[3], emitQuotaByUnit_[4], emitQuotaByUnit_[5],
                          emitQuotaByUnit_[6],
@@ -4628,7 +4591,6 @@ namespace {
 // 登记, 预热须显式清单)共用。运行期跟踪为数据驱动(groupSourcePaths,
 // 渲染域mesh/rain/ripple/light懒编译登记即纳入)。
 const char* const kDxCsRel[] = {
-    "hlsl/particle/cs_emit.hlsl",   // (#2597) 旧单体=FCC_EMIT_SPLIT=0回退/金标准对照
     // (#2597拆分§3.1) 发射7单元(dispatch序=gen→特化); gen预热清单自动纳入
     "hlsl/particle/cs_emit_gen.hlsl",
     "hlsl/particle/cs_emit_spark.hlsl",
@@ -4645,7 +4607,6 @@ const char* const kDxCsRel[] = {
     "hlsl/particle/cs_mesh_sort.hlsl",
     "hlsl/particle/cs_bb_sort.hlsl",
     "hlsl/particle/cs_fill_sentinel.hlsl",
-    "hlsl/particle/cs_physics.hlsl",   // (#2595) 旧单体=回退/金标准对照, Phase3通过后拆
     // (#2595拆分§4.1) 物理9单元(dispatch序§4.2); gen预热清单自动纳入(§6)
     "hlsl/particle/cs_phys_pre.hlsl",
     "hlsl/particle/cs_phys_bird.hlsl",
@@ -5047,8 +5008,7 @@ void ParticleSystem::adoptFinishPhase2() {
                 if (cur) cur->Release();
                 cur = s;
             };
-            if (rel == "hlsl/particle/cs_emit.hlsl") sw(gpu_->csEmit);   // (#2597)旧单体=SPLIT=0回退链
-            else if (emitUnitIndexFor(rel.c_str()) >= 0)   // (#2597拆分§3.1) 7单元换装
+            if (emitUnitIndexFor(rel.c_str()) >= 0)   // (#2597拆分§3.1) 7单元换装
                 sw(gpu_->csEmitUnit[emitUnitIndexFor(rel.c_str())]);
             else if (rel == "hlsl/particle/cs_lua_spawn.hlsl") sw(gpu_->csLuaSpawn);
             else if (rel == "hlsl/particle/cs_lua_clear.hlsl") sw(gpu_->csLuaClear);
@@ -5058,7 +5018,6 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (rel == "hlsl/particle/cs_mesh_sort.hlsl") sw(gpu_->csMeshSort);
             else if (rel == "hlsl/particle/cs_bb_sort.hlsl") sw(gpu_->csBbSort);
             else if (rel == "hlsl/particle/cs_fill_sentinel.hlsl") sw(gpu_->csFillSentinel);
-            else if (rel == "hlsl/particle/cs_physics.hlsl") sw(gpu_->csPhysics);   // 旧单体(双路径保留, Phase3通过后拆)
             else if (physUnitIndexFor(rel.c_str()) >= 0)      // (#2595 D5) 9单元换装
                 sw(gpu_->csPhys[physUnitIndexFor(rel.c_str())]);
             // #2515: cs_skin_pose 挂槽 — dispatchGpuSkin 首编在主线程被#2228
@@ -5298,7 +5257,7 @@ bool ParticleSystem::ensureAdoptInitProgs() {
         {
             std::lock_guard<std::mutex> lk(progsSigMtx_);
             if (!pendingAdoptInit_.sig.empty() &&
-                pendingAdoptInit_.sig == progsSig_ && physUnitsReady(gpu_->csPhys, gpu_->csPhysics)) {   // (#2595 D6)
+                pendingAdoptInit_.sig == progsSig_ && physUnitsReady(gpu_->csPhys)) {   // (#2595 D6)
                 dbgPrint("[particles] init pending与已采纳集同内容, 丢弃\n");
                 pendingAdoptInit_.release();
                 return true;
@@ -5311,7 +5270,7 @@ bool ParticleSystem::ensureAdoptInitProgs() {
     // (#2517风主令) 出图速度优先: 粒子帧绝不等待任何预热 — 预热线程
     // 独立device后台付费, 主线程该跑就跑(JIT HIT多少算多少), 图片/UI
     // 出图路径完全不受影响。
-    return physUnitsReady(gpu_->csPhys, gpu_->csPhysics);   // (#2595 D6) 9单元/旧单体按开关判定
+    return physUnitsReady(gpu_->csPhys);   // (#2595 D6) 9单元就绪判定
 }
 
 // 本系统是否正持有该program对象 — GL版供热重载adopt/cleanup互查

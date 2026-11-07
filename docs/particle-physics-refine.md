@@ -273,7 +273,23 @@ u5(空出): 预留
 - [x] 旧机制注释清理(#2349/#11678 引用点全文检索; 过时表述退役化, 现行机制注释保留)
 - [x] temp 插桩脚本清理(诊断类 logdiff*/diag*/err_full.py 等; 复评工具保留 temp/phys_gold/)
 
-回滚策略: 每阶段独立 commit; Phase 2 起保留 cs_physics.hlsl 双路径开关宏 FCC_PHYS_SPLIT(默认开), 异常时 C++ 一键切回旧单 dispatch 路径, Phase 3 金标准通过后拆除开关。
+### Phase 5 — 旧单体退役（#2587, 2026-11-07, 分支 phys-mono-retire）
+> 根因: Phase4 漏拆旧单体 = "重构了个寂寞"(风主#12367)。旧单体 cs_physics.hlsl
+> (98行壳)include 全部物种 f 段 → 改任一 f 段 = 旧单体展开变 → 巨无霸重编
+> (SKIP 产物 1.2MB 级, 单次 25-107s)×(过滤版+全量版 pickActiveVariant 双份)
+> ×(lua 注入叠加版) ≈ **4 份巨无霸 = 热重载"几分钟"根因**。九单元拆分的编译
+> 收益被双宿主完全抵消。证据: 开发版缓存目录单注释改动写 1.2MB blob(19:44
+> 取证); 11/05-11/07 巨无霸键海量堆积; grep 实锤 include 关系。
+- [x] cs_physics.hlsl + cs_emit.hlsl 删除(方案§6"Phase3通过后拆"欠账补执行; cs_emit 同款双宿主: include 全部 type/cs_emit_* 段)
+- [x] physSplitOn()/emitSplitOn()/FCC_PHYS_SPLIT/FCC_EMIT_SPLIT env 退役(金标准 2026-11-06 已通过, 回退使命完成; git=真正回退通道)
+- [x] kDxCsRel 种子清单/adopt 换装/懒加载回退/旧链 dispatch/SAFE_RELEASE/compileFlagsFor SKIP 条目 全部移除(21 处编辑, 符号级 grep 零残留)
+- [x] include 图验证: 物种 f 段/发射 type 段唯一宿主 = 九单元/七单元(grep 实锤)
+- [x] 残留如实登记: cs_phys_fish 单元 SKIP 编译 25s(d3dcompiler_47 优化器深递
+  归栈溢出 O1 也崩, #2596 裁定独保 SKIP) — 退役后改 f 段 = 单次 25s(原 4 份
+  巨无霸 1-3 分钟); 其余单元 0.05-11.9s。vs/fs_particle_mesh(mesh 族渲染单体)
+  = 活默认路径(非专批类型兜底+编译失败回退)不退役, B2 彻底化另立项。
+
+回滚策略(历史): 每阶段独立 commit; Phase 2 起保留 cs_physics.hlsl 双路径开关宏 FCC_PHYS_SPLIT(默认开), 异常时 C++ 一键切回旧单 dispatch 路径, Phase 3 金标准通过后拆除开关。→ Phase5 已执行拆除(2026-11-07)。
 
 ---
 

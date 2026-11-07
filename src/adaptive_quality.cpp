@@ -148,7 +148,7 @@ void applyParticleLevel(int pl) {
     const int old = s_particleLevel;
     s_particleLevel = pl;
     if (pl > old) {
-        // 降档时清除存量粒子 — 配额只挡新出生(cs_emit.hlsl配额拒生),
+        // 降档时清除存量粒子 — 配额只挡新出生(cs_emit 7单元配额拒生),
         // 永生物种(飞鸟/鱼)存量不死=渲染成本不随档位下降(#2281 epyc实测:
         // 低档max=38/3 但 active 恒300 三分钟)。清场后发射器按新配额即时重发
         // (killTypeParticles 重发窗口兜杀, emitterAlive 计数随死亡回收恢复)。
