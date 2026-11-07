@@ -112,6 +112,25 @@ if not defined TSA_OK (
         echo       TSA server. Fix the proxy or add the TSA domains to the
         echo       ProxyOverride list ^(direct connection^). Current setting:
         reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyServer 2>nul | findstr /i "ProxyServer"
+        rem #2610: one-shot fix below - print a copy-paste "reg add" that keeps
+        rem the current ProxyOverride value and only APPENDS the TSA domains
+        rem (direct connection). Proxy tools (v2rayN etc.) rewrite ProxyOverride
+        rem when toggling the system proxy, which drops the exemption again;
+        rem re-apply the printed command when this failure recurs.
+        rem NOTE: keep every comment/echo in this file pure ASCII - cmd parses
+        rem .bat under the ANSI code page and UTF-8 CJK bytes corrupt the
+        rem bracket/percent structure (observed: "was unexpected at this time").
+        set "TSA_PO="
+        for /f "tokens=2*" %%k in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyOverride 2^>nul ^| findstr /i "ProxyOverride"') do set "TSA_PO=%%l"
+        if not defined TSA_PO set "TSA_PO=<local>"
+        echo       "%TSA_PO%" | findstr /c:"timestamp.digicert.com" >nul
+        if errorlevel 1 (
+            echo FIX ^(copy-paste^):
+            echo       reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyOverride /t REG_SZ /d "%TSA_PO%;timestamp.digicert.com;timestamp.sectigo.com;timestamp.globalsign.com;timestamp.trustprovider.com" /f
+        ) else (
+            echo       TSA domains already in ProxyOverride - proxy port itself is
+            echo       dead? Check the proxy process or disable the system proxy.
+        )
     )
     endlocal & exit /b 1
 )
