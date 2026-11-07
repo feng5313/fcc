@@ -6,9 +6,9 @@
 //
 // 数据(t20/t21, CPU setMorphData上传, 双系统同源):
 //   t20 morphVB   float4流, 每morph顶点2×float4 [Δpos.xyz,_][Δnor.xyz,_]
-//   t21 morphInfo int4[128] — A行[type]: (vbBase顶点|-1未声明, 变体位图
-//                低16位, target数, wMin千分位)
-//                B行[64+type]: (off0, off1, off2, off3) 各target域顶点偏移
+//   t21 morphInfo int4[128] — 交错布局: [t*2]=A行(声明) [t*2+1]=B行(偏移)
+//                A: (vbBase顶点|-1未声明, 变体位图低16位, target数, wMin千分位)
+//                B: (off0, off1, off2, off3) 各target域顶点偏移
 //   target顺序=位图变体升序; 变体v的target序=countbits(mask&((1<<v)-1))
 //
 // 权重源: 归属emitter vfxB(velParams.y)经 [wMin/1000,1]→[0,1] 线性映射
@@ -19,8 +19,9 @@
 void meshMorphApply(inout float3 pos, inout float3 nor, inout float3 norTrue,
                     uint typeRaw, int texBaseRaw, float texIdx,
                     int vertIdx, int emId) {
-    int4 mA = morphInfo[min(typeRaw, 63u)];
-    if (mA.x < 0 || mA.y <= 0) return;          // 未声明/空
+    int tSel = min(typeRaw, 63u);
+    int4 mA = morphInfo[tSel * 2];               // A行(声明)
+    if (mA.x < 0 || mA.y <= 0) return;           // 未声明/空
     int varIdx = (int)texIdx - texBaseRaw;
     if (varIdx < 0 || varIdx >= 16) return;
     if (((uint)mA.y & (1u << varIdx)) == 0u) return;   // 本变体无target
@@ -32,7 +33,7 @@ void meshMorphApply(inout float3 pos, inout float3 nor, inout float3 norTrue,
     if (w <= 0.002) return;
     // target域偏移(位图popcnt定位, 最多4 target)
     int tOrd = countbits((uint)mA.y & ((1u << varIdx) - 1u));
-    int4 mB = morphInfo[64 + min(typeRaw, 63u)];
+    int4 mB = morphInfo[tSel * 2 + 1];           // B行(偏移)
     int tOff = (tOrd == 0) ? mB.x : (tOrd == 1) ? mB.y
               : (tOrd == 2) ? mB.z : mB.w;
     int addr = (mA.x + tOff + vertIdx) * 2;
