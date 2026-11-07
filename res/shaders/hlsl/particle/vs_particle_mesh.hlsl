@@ -1306,6 +1306,16 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         } else {
             vUnder = 0.0;
         }
+        // #12295/#12304 摆放模式静物豁免: pin粒子(emitShift.z>0.5, b1q同源)
+        // 恒直绘层 — 静物是用户放在图片2D位置的物体(3D深度=场景深度),
+        // 不受海洋水下折射层/波峰遮挡影响。否则图片中心水域位置放置的
+        // 静物vUnder=1写折射层, 深水处alpha衰减→主层不可见=风主实测
+        // "w2.jpg添加器物粒子完全无显示"根因(叶/纸/导入模型同族受益)。
+        {
+            int emIdUV = (int)pdF(base + 21);
+            if (emIdUV >= 0 && emIdUV < uEmitterWindCount
+                && emitters[emIdUV].emitShift.z > 0.5) vUnder = 0.0;
+        }
         // ── 鱼群水波折射 (GL自有水波sim直采) ──
         // dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
         // 鱼每顶点采样同一GL波场 → 顶点间折射梯度不同 → 鱼随波变形, 与背景折射同源
