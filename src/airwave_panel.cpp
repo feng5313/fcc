@@ -205,7 +205,8 @@ void drawAirwavePanel() {
     const int defSnapX = (rightSpace >= PANEL_W + PANEL_MARGIN) ? 1 : 2;
     psnap::frame(s_snapCtx, {defSnapX, /*snapY*/ 4,
                              /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                             /*estW*/ PANEL_W, /*estH*/ desiredPanelH});
+                             /*estW*/ PANEL_W, /*estH*/ desiredPanelH,
+                             /*name*/ "airwave"});
 
     // flag 2=NoCollapse, 32=位置由 psnap 统一管理(host不再设位置)
     bool panelOpen =

@@ -2610,7 +2610,8 @@ static void renderLeftPanel(){
     // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603)
     psnap::frame(s_leftPanel.snap, {/*snapX*/ s_leftPanel.isLeftSide?2:1, /*snapY*/ 3,
                                     /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                                    /*estW*/ pw, /*estH*/ uiPx(400.0f)});
+                                    /*estW*/ pw, /*estH*/ uiPx(400.0f),
+                                    /*name*/ "editor_left"});
     ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(pw,g_viewer.screenH));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
@@ -3634,7 +3635,8 @@ static void renderRightPanel(){
     // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603); 默认吸附侧由isLeftSide记忆
     psnap::frame(s_rightPanel.snap, {/*snapX*/ s_rightPanel.isLeftSide?2:1, /*snapY*/ 3,
                                      /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                                     /*estW*/ pw, /*estH*/ uiPx(400.0f)});
+                                     /*estW*/ pw, /*estH*/ uiPx(400.0f),
+                                     /*name*/ "editor_right"});
     ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(pw,g_viewer.screenH));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;

@@ -550,7 +550,8 @@ void renderAutoFitContourWindow() {
     // 统一吸附管理器 (#2603): 智能候选位定位(默认无吸附), 可拖拽吸附
     psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
                              /*freeX*/ winPos.x, /*freeY*/ winPos.y,
-                             /*estW*/ initW, /*estH*/ estH});
+                             /*estW*/ initW, /*estH*/ estH,
+                             /*name*/ "autofit"});
 
     ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
@@ -4322,7 +4323,8 @@ void renderSettingsWindow() {
   psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
                            /*freeX*/ imgCX - initW * 0.5f,
                            /*freeY*/ imgCY * 0.5f,
-                           /*estW*/ initW, /*estH*/ initH});
+                           /*estW*/ initW, /*estH*/ initH,
+                           /*name*/ "settings"});
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
@@ -6558,47 +6560,6 @@ void renderPhysicsParamsWindow() {
     return;
   }
 
-  // 点击窗口外部 → 关闭 (与设置窗口相同机制)
-  {
-    POINT cp;
-    if (GetCursorPos(&cp)) {
-      bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-      static bool s_ppLmbWasDown = false;
-      if (lmbDown && !s_ppLmbWasDown && s_physicsParamsWinValid) {
-        float mx = (float)cp.x, my = (float)cp.y;
-        bool inWindow =
-            (mx >= s_physicsParamsWinPos.x &&
-             mx <= s_physicsParamsWinPos.x + s_physicsParamsWinSize.x &&
-             my >= s_physicsParamsWinPos.y &&
-             my <= s_physicsParamsWinPos.y + s_physicsParamsWinSize.y);
-        // 也要排除设置窗口和线框物理参数窗口（多个窗口可能同时打开）
-        bool inSettings = isPointInSettingsWindow(mx, my);
-        bool inCurvePhysics = isPointInCurvePhysicsWindow(mx, my);
-        // 点击在ImGui弹窗上时不关闭（WasActive: NewFrame后Active=false）
-        bool inAnyPopup = false;
-        {
-          ImGuiContext& g = *GImGui;
-          for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
-            ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
-            if (!pw || !pw->WasActive || pw->Hidden) continue;
-            if (mx >= pw->Pos.x && mx <= pw->Pos.x + pw->Size.x &&
-                my >= pw->Pos.y && my <= pw->Pos.y + pw->Size.y) {
-              inAnyPopup = true;
-              break;
-            }
-          }
-        }
-        // 只有点击在图片区域内时才关闭，点击图片外部区域不关闭
-        if (!inWindow && !inSettings && !inCurvePhysics && !inAnyPopup &&
-            g_viewer.isPointOnImage(mx, my)) {
-          closePhysicsParams();
-          s_ppLmbWasDown = lmbDown;
-          return;
-        }
-      }
-      s_ppLmbWasDown = lmbDown;
-    }
-  }
 
   s_physicsParamsWinValid = false;
 
@@ -6642,18 +6603,21 @@ void renderPhysicsParamsWindow() {
   }
 
   // (#2581) 超大字体自适应：初始尺寸/最小约束随UI字号等比放大
-  float initW = uiPx(520.0f);
-  float initH = uiPx(400.0f); // 默认仅"设置"展开(其余折叠), 高度相应减小(可调)
+  // (#2603) 初始尺寸与天气面板一致(360x660, 上限不出屏)
+  const float initW = (std::min)(uiPx(360.0f), v.screenW - 16.0f);
+  const float initH = (std::min)(uiPx(660.0f), v.screenH - 16.0f);
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
   ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(360), uiPx(300)),
                                       ImVec2(v.screenW, v.screenH));
-  // 统一吸附管理器 (#2603): 每次打开以图片中心定位(默认无吸附), 可拖拽吸附
-  psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
+  // 统一吸附管理器 (#2603): 默认吸附图片左缘(面板右缘贴图片左缘, 顶对齐),
+  // 拖拽可换边/解除; freeX/freeY 仅在无持久化记录且无吸附时兜底
+  psnap::frame(s_snapCtx, {/*snapX*/ 2, /*snapY*/ 3,
                            /*freeX*/ imgCX - initW * 0.5f,
                            /*freeY*/ imgCY - initH * 0.5f,
-                           /*estW*/ initW, /*estH*/ initH});
+                           /*estW*/ initW, /*estH*/ initH,
+                           /*name*/ "image_params"});
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse; // 滚动条自动显示/隐藏
   std::string title = std::string(_("图片参数")) + "###PhysicsParamsWin";
@@ -7212,7 +7176,8 @@ void renderCurvePhysicsWindow() {
   psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
                            /*freeX*/ imgCX - initW * 0.5f,
                            /*freeY*/ imgCY - initH * 0.5f,
-                           /*estW*/ initW, /*estH*/ initH});
+                           /*estW*/ initW, /*estH*/ initH,
+                           /*name*/ "curve"});
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
   char title[128];

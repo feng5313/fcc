@@ -2709,7 +2709,8 @@ void ParticleUI::renderUI() {
   bool justOpened = !snap_.wasOpen;
   psnap::frame(snap_, {/*snapX*/ 1, /*snapY*/ 3,
                        /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                       /*estW*/ uiPx(340.0f), /*estH*/ uiPx(600.0f)});
+                       /*estW*/ uiPx(340.0f), /*estH*/ uiPx(600.0f),
+                       /*name*/ "particle"});
 
   // 面板打开时: 从当前slot的已保存设置恢复面板成员变量
   // 确保面板显示值 = 实际运行值, 避免旧面板状态覆盖emitter/environment

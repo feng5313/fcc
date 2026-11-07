@@ -486,7 +486,8 @@ void renderChatWindow() {
     psnap::frame(g_snapCtx, {/*snapX*/ 0, /*snapY*/ 1,
                              /*freeX*/ qx + (qw - WIN_W) * 0.5f,
                              /*freeY*/ qy + qh,
-                             /*estW*/ WIN_W, /*estH*/ WIN_H});
+                             /*estW*/ WIN_W, /*estH*/ WIN_H,
+                             /*name*/ "llm"});
     ImGui::SetNextWindowBgAlpha(0.8f);
     bool open = g_open;
     if (!ImGui::Begin(_("AI助手"), &open)) {

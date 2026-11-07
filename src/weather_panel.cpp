@@ -600,7 +600,8 @@ void drawWeatherPanel() {
 
     psnap::frame(s_snapCtx, {/*snapX*/ 1, /*snapY*/ 3,
                              /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                             /*estW*/ PANEL_W, /*estH*/ PANEL_H});
+                             /*estW*/ PANEL_W, /*estH*/ PANEL_H,
+                             /*name*/ "weather"});
     ImGui::SetNextWindowSize(ImVec2(PANEL_W, PANEL_H), ImGuiCond_Appearing);
 
     if (!ImGui::Begin(_("天气/天空/海洋设置##weather"), &g_config.weatherPanelOpen,

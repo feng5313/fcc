@@ -41,12 +41,18 @@ struct Ctx {
     float lastH = 0, lastBottom = 0;
     // 关闭再打开时保留用户位置(不回到默认); false=每次打开回到默认吸附位置
     bool keepPosAcrossReopen = false;
+    // 吸附边持久化: persistKey=面板名(每帧由 OpenCfg.name 绑定),
+    // persistedSX/SY=已落盘值(与 snapX/snapY 不一致时在 end() 落盘, 极低频)
+    const char* persistKey = nullptr;
+    int persistedSX = -1, persistedSY = -1;
 };
 
 struct OpenCfg {
     int snapX = 0, snapY = 0;          // 打开时默认吸附对(0=该轴自由定位)
     float freeX = -1e9f, freeY = -1e9f; // snap=0 的轴使用的屏幕坐标(默认图片左上)
     float estW = 320, estH = 400;      // 打开首帧预估尺寸(定位/夹屏)
+    const char* name = nullptr;        // 持久化键(面板唯一名): 记住最后吸附边,
+                                       // 重开/重启后在持久化吸附边显示; null=不持久化
 };
 
 // 图片屏幕矩形 (旋转90/270宽高互换; 未加载回退全屏)

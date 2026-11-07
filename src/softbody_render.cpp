@@ -2605,7 +2605,8 @@ void drawPerfPanel() {
   // 统一吸附管理器 (#2603): 定位/吸附/跟随
   psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
                            /*freeX*/ 12.0f, /*freeY*/ 12.0f,
-                           /*estW*/ uiPx(480), /*estH*/ uiPx(300)});
+                           /*estW*/ uiPx(480), /*estH*/ uiPx(300),
+                           /*name*/ "perf"});
   // Fixed-ish panel size: plot fills THIS window, not the screen.
   // (AlwaysAutoResize + wide PlotLines previously inflated to near full-screen.)
   // 面板宽度自适应字号 (基准480/400/720 × uiPanelScale, 字体放大等比放大防裁切)

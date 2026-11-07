@@ -258,7 +258,8 @@ void renderPanel() {
     // ── 吸附定位/跟随/拖拽磁吸: 统一吸附管理器 psnap (#2603) ──
     psnap::frame(s_snapCtx, {/*snapX*/ 1, /*snapY*/ 3,
                              /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                             /*estW*/ uiPx(360.0f), /*estH*/ uiPx(200.0f)});
+                             /*estW*/ uiPx(360.0f), /*estH*/ uiPx(200.0f),
+                             /*name*/ "capture"});
     ImGui::SetNextWindowSize(ImVec2(uiPx(360.0f), 0), ImGuiCond_FirstUseEver);
 
     bool open = true;

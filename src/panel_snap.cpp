@@ -4,11 +4,20 @@
 // ============================================================================
 #include "panel_snap.h"
 #include "viewer.h"
+#include "cache_paths.h" // fccExeDir()
 
 #include "imgui_internal.h" // GImGui / GetCurrentWindowRead (拖动检测)
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <string>
+
+#ifdef _WIN32
+#include <windows.h> // MultiByteToWideChar (UTF-8 路径文件流, 同 curve.cpp 惯例)
+#endif
 
 namespace psnap {
 
@@ -16,6 +25,67 @@ namespace psnap {
 static constexpr float kSnapThreshold = 20.0f;
 // 打开后精修对齐帧数 (AlwaysAutoResize 需数帧才收敛到真实尺寸)
 static constexpr int kSettleFrames = 3;
+
+// ── 吸附边持久化: {exeDir}/panel_snap.json — {"面板名":{"x":1,"y":3}} ──
+// 记住各面板最后吸附的图片上/下/左/右边缘, 面板隐藏→显示时(含进程重启后)
+// 在持久化吸附边显示; 记录为(0,0)=上次自由态 → 回 OpenCfg 默认。
+static std::string persistPath() { return fccExeDir() + "\\panel_snap.json"; }
+
+// Windows UTF-8 路径文件流 (exeDir 可能含非 ASCII 用户名, 同 curve.cpp 惯例)
+static std::ifstream openPersistIfstream(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return std::ifstream();
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    return std::ifstream(wpath);
+#else
+    return std::ifstream(path);
+#endif
+}
+
+static std::ofstream openPersistOfstream(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return std::ofstream();
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    return std::ofstream(wpath);
+#else
+    return std::ofstream(path);
+#endif
+}
+
+static nlohmann::json& persistCache() { // 进程内整份缓存(首读常驻, 写时读改写)
+    static nlohmann::json j = [] {
+        std::ifstream f = openPersistIfstream(persistPath());
+        if (!f) return nlohmann::json::object();
+        try { nlohmann::json t; f >> t; return t.is_object() ? t : nlohmann::json::object(); }
+        catch (...) { return nlohmann::json::object(); }
+    }();
+    return j;
+}
+
+static bool loadPersistedSnap(const char* name, int& sx, int& sy) {
+    auto& j = persistCache();
+    auto it = j.find(name);
+    if (it == j.end() || !it->is_object()) return false;
+    auto x = it->find("x"), y = it->find("y");
+    if (x == it->end() || y == it->end() || !x->is_number() || !y->is_number()) return false;
+    sx = x->get<int>(); sy = y->get<int>();
+    return true;
+}
+
+static void savePersistedSnap(const char* name, int sx, int sy) {
+    if (!name) return;
+    auto& j = persistCache();
+    j[name] = { {"x", sx}, {"y", sy} };
+    try {
+        std::ofstream f = openPersistOfstream(persistPath());
+        if (f) f << j.dump(1);
+    } catch (...) { /* 写盘失败: 保留内存缓存, 下次吸附变化再试 */ }
+}
 
 void imageRect(float& l, float& t, float& r, float& b) {
     const ViewerState& v = g_viewer;
@@ -124,23 +194,32 @@ void frame(Ctx& s, const OpenCfg& cfg) {
     float imgL, imgT, imgR, imgB;
     imageRect(imgL, imgT, imgR, imgB);
 
-    // ── 打开首帧: 按默认吸附对(或自由坐标)定位 ──
+    // ── 打开首帧: 按吸附对(持久化吸附边 > OpenCfg默认)或自由坐标定位 ──
     if (!s.wasOpen) {
         s.wasOpen = true;
         s.settle = kSettleFrames;
+        s.persistKey = cfg.name;
         if (s.keepPosAcrossReopen && s.geomValid)
             return; // 保留用户位置与吸附关系(已吸附时由settle帧重新对齐)
         s.snapX = cfg.snapX;
         s.snapY = cfg.snapY;
+        // 持久化吸附边优先于默认: 记住面板最后吸附的图片边缘
+        // (记录(0,0)=上次自由态 → 无边可恢复 → 仍用默认)
+        if (cfg.name) {
+            int px, py;
+            if (loadPersistedSnap(cfg.name, px, py) && (px || py)) {
+                s.snapX = px; s.snapY = py;
+            }
+        }
         float w = s.geomValid ? s.size.x : cfg.estW;
         float h = s.geomValid ? s.size.y : cfg.estH;
         float fx = cfg.freeX, fy = cfg.freeY;
         if (fx < -1e8f) fx = imgL; // 自由轴未指定 → 图片左上角兜底
         if (fy < -1e8f) fy = imgT;
-        float x = cfg.snapX ? targetXForSnap(cfg.snapX, w, s.gapX, imgL, imgR, fx)
-                            : fx;
-        float y = cfg.snapY ? targetYForSnap(cfg.snapY, h, s.gapY, imgT, imgB, fy)
-                            : fy;
+        float x = s.snapX ? targetXForSnap(s.snapX, w, s.gapX, imgL, imgR, fx)
+                          : fx;
+        float y = s.snapY ? targetYForSnap(s.snapY, h, s.gapY, imgT, imgB, fy)
+                          : fy;
         clampToScreen(x, y, w, h);
         ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         return;
@@ -223,6 +302,13 @@ void end(Ctx& s) {
     s.geomValid = true;
     s.lastH = s.size.y;
     s.lastBottom = s.pos.y + s.size.y;
+
+    // 吸附边持久化: 吸附对变化即落盘(默认吸附/拖动磁吸/解除都算, 极低频)
+    if (s.persistKey && (s.snapX != s.persistedSX || s.snapY != s.persistedSY)) {
+        s.persistedSX = s.snapX;
+        s.persistedSY = s.snapY;
+        savePersistedSnap(s.persistKey, s.snapX, s.snapY);
+    }
 }
 
 void close(Ctx& s) {
