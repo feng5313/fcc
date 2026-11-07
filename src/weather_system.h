@@ -98,7 +98,7 @@ struct Params {
     float foamAmount = 1.0f;       // 泡沫量 0~2
     float reflectionStr = 0.33f;   // 反射强度 0~2 (风主: 默认0.33)
     float refractionStr = 1.0f;    // 折射强度 0~2
-    float clarity = 0.45f;         // 清澈度 0~1 (高=透见湖底)
+    float clarity = 0.9f;          // 清澈度 0~1 (高=透见湖底) (#12352 风主令: 默认0.9)
     float sunGlitter = 0.33f;      // 太阳耀斑 0~0.5 (风主: 默认0.33域减半)
     float cloudShadow = 0.3f;      // 云影强度 0~1 (#2100: 太阳被云遮挡→水面
                                    // 光斑,沿光路径采样云密度场; 0=旧全局覆盖遮挡;
