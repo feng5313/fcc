@@ -2300,7 +2300,8 @@ void ParticleUI::reassertPlacementDefaults() {
 // 冻结静物由物理pin块每帧同步posSize.w=lifeParams.z×sizeScale → sizeOverride
 // 实时生效(GPU当帧); shift=单像素步进(1单位), 普通≈6%(下限2). 返回true=消费.
 // #12378 彩虹(sv10)+mode4: 滚轮=缩放彩虹圆半径(发射半径0~1, ±0.03/格
-// 与拖拽滚轮同款), emitter DiskXY原地更新(彩虹弧当帧跟随).
+// 与拖拽滚轮同款; shift=1像素步进=1/max(scope)归一), emitter DiskXY原地
+// 更新(彩虹弧当帧跟随).
 bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
   if (dir == 0)
     return false;
@@ -2309,7 +2310,8 @@ bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
   if (rbIcon) {
     if (emitIconHitAll(mx, my) < 0)
       return false;
-    emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? 0.03f : -0.03f),
+    float stepRb = shift ? 1.0f / (std::max)(scopeW_, scopeH_) : 0.03f;
+    emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? stepRb : -stepRb),
                              0.0f, 1.0f);
     float er = emitRadius_ * (std::max)(scopeW_, scopeH_);
     if (er > 0.5f) {
