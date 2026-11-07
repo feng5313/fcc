@@ -55,22 +55,22 @@ const ArtDef kArts[10] = {
       0.50f, 10.0f, 100.0f, 8},     // 瓦罐
     {"\u6728\u7bb1", "Wooden Crate", "\u6728\u7bb1",
      "Caisse en bois", "Holzkiste", "Caja de madera",
-      0.50f, 10.0f, 100.0f, 6},    // 木箱
+      0.20f, 10.0f, 100.0f, 6},    // 木箱(风主#12355: 0.2高浮)
     {"\u5b9d\u7bb1", "Treasure Chest", "\u5b9d\u7bb1",
      "Coffre au tr\u00e9sor", "Schatzkiste", "Cofre del tesoro",
       0.50f, 10.0f, 100.0f, 6},    // 宝箱
     {"\u6cb9\u6876", "Oil Drum", "\u30bf\u30f3\u30af\u307e\u305f\u306f\u6cb9\u7f36",
      "Baril de p\u00e9trole", "\u00d6lfass", "Barril de petr\u00f3leo",
-      0.50f, 10.0f, 100.0f, 5},    // 油桶
+      0.05f, 10.0f, 100.0f, 5},    // 油桶(风主#12355: 0.05高浮)
     {"\u6a61\u6728\u6876", "Oak Barrel", "\u30aa\u30fc\u30af\u6a3d",
      "Tonneau en ch\u00eane", "Eichenfass", "Barrica de roble",
-      0.50f, 10.0f, 100.0f, 5},    // 橡木桶
+      0.20f, 10.0f, 100.0f, 5},    // 橡木桶(风主#12355: 0.2高浮)
     {"\u8db3\u7403", "Soccer Ball", "\u30b5\u30c3\u30ab\u30fc\u30dc\u30fc\u30eb",
      "Ballon de football", "Fu\u00dfball", "Bal\u00f3n de f\u00fatbol",
-      0.50f, 10.0f, 100.0f, 10},    // 足球
+      0.05f, 10.0f, 100.0f, 10},    // 足球(风主#12355: 0.05高浮)
     {"\u7f51\u7403", "Tennis Ball", "\u30c6\u30cb\u30b9\u30dc\u30fc\u30eb",
      "Balle de tennis", "Tennisball", "Pelota de tenis",
-      0.50f, 10.0f, 100.0f, 20},     // 网球
+      0.05f, 10.0f, 100.0f, 20},     // 网球(风主#12355: 0.05高浮)
 };
 
 // 碎片材质映射(器物变体→碎片变体): 0木 1金属 2玻璃 3瓷 4陶 5球皮
@@ -86,7 +86,7 @@ struct ShardDef {
 const ShardDef kShards[6] = {
     {"\u6728\u788e\u7247", "Wood Shard",
      "\u6728\u306e\u7834\u7247", "\u00c9clat de bois", "Holzsplitter",
-     "Fragmento de madera", 0.45f},
+     "Fragmento de madera", 0.20f},   // 木箱/宝箱/橡木桶碎片(风主#12355: 0.2)
     {"\u91d1\u5c5e\u788e\u7247", "Metal Shard",
      "\u91d1\u5c5e\u7247", "\u00c9clat de m\u00e9tal", "Metallsplitter",
      "Fragmento de metal", 2.70f},

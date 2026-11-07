@@ -1278,13 +1278,16 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             vUnder = 1.0 - smoothstep(-uOceanAlignB.w, uOceanAlignB.w, yW);
             float densV = uTypeDensity(min((uint)ti, 63u));
             if (densV > 0.0 && uBehaviorAlias(min((uint)ti, 63u)) != 6u) {
-                // #12353 半沉半浮: 逐顶点水线剖分 — pitchP用**顶点最终世界
-                // 位置**(worldPos, 含mesh旋转/尺寸)而非粒子中心恒定值: 跨水线
-                // 顶点vUnder沿mesh插值 → FS MRT逐像素分写水上直绘/水下折射
-                // 层 = 真实半浸没渲染。旧中心恒定值+波峰遮挡项使漂浮物(中心
-                // 贴水线, c2吃水2.5px钉浮)整体vUnder≈1 = 全没入折射层(风主
-                // 实测"器物完全显示在海洋下面"根因)。深度dMV/波峰遮挡路径
-                // 仍用粒子中心(视线遮挡是物体级属性)。
+                // #12353/#12355 半沉半浮 v2: 逐顶点水线剖分+**局部波面高程**
+                // — diff=顶点角−静水线角−该顶点处FFT波面高程角(surf图1tap)。
+                // 浮体骑在波面上, 其水线=局部波面: 波峰过顶→没入折射层,
+                // 波谷托底→整体直绘, 随波自然起伏。旧v1两处缺陷:
+                // ①中心恒定值+波峰路径max×1.25遮挡项 → 漂浮母体(中心贴水线)
+                //   整体vUnder≈1全没入折射层(#12353"完全显示在海洋下面");
+                // ②小物体(碎片)整体落在±0.8H/dMV软带内 → vUnder≈0.5幽灵
+                //   半透且随波峰max项在浮/没间整体跳变(#12355"碎片完全显示
+                //   在水面上层"观感) — 现改3px锐带+局部高程, 水线切过mesh。
+                // 深度dMV用粒子中心(顶点共享同深度, 视角遮挡属物体级)。
                 float2 iuvV = worldPos.xy * uOceanAlignC.xy + uOceanAlignC.zw;
                 float pitchP = (uOceanAlignB.x - iuvV.y) * uOceanAlignB.y;
                 float cPxV = max(uOceanAlignA.w, 1.0);
@@ -1292,22 +1295,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                                 * max(cPxV - pos.z, cPxV * 0.08), 1e-3);
                 float pitchC = asin(clamp(-uOceanAlignA.y / dMV,
                                           -0.9995, 0.9995));
-                // #11328 波峰遮挡: 视线路径3点采样FFT波面图取max波高 —
-                // 物在波谷被前方波峰遮挡→折射层; 波峰/水面物直绘
-                float hM = 0.0;
-                [unroll] for(int kV = 0; kV < 3; kV++){
-                    float vV = lerp(iuvV.y, uOceanAlignB.x, 0.35 * kV);
-                    float4 sV2 = uOceanSurfV.SampleLevel(s0,
-                                   clamp(float2(iuvV.x, vV), 0.001, 0.999), 0.0);
-                    if(sV2.w >= 0.0) hM = max(hM, sV2.r);
-                }
-                // #11328 遮挡增强: 波峰张角×1.25 + 过渡带0.8H/d(半透明
-                // 变淡不算遮挡, 波峰后物应基本没入折射)
-                float angWave = asin(clamp(hM * 1.25 / dMV, -0.5, 0.5));
-                // 软过渡带宽=波高在该距离的张角(0.8H/d)
-                float angB = max(uOceanAlignB.w * 0.8 / dMV, 0.004);
-                vUnder = 1.0 - smoothstep(-angB, angB,
-                                          pitchP - pitchC - angWave);
+                float4 svV = uOceanSurfV.SampleLevel(s0,
+                               clamp(iuvV, 0.001, 0.999), 0.0);
+                float angLoc = (svV.w >= 0.0)
+                    ? asin(clamp(svV.r / dMV, -0.5, 0.5)) : 0.0;
+                float angBv = max(3.0 / dMV, 1e-4);   // 3px软边
+                vUnder = 1.0 - smoothstep(-angBv, angBv,
+                                          pitchP - pitchC - angLoc);
             }
         } else {
             vUnder = 0.0;
