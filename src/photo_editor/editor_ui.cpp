@@ -2020,7 +2020,7 @@ void renderFilterSection(EditorAdjustData& adj,
         if(showApply){
             // 底部"应用": 滤镜效果烘焙到图片像素, 滤镜恢复默认(调光调色/美颜保持)
             ImGui::Separator();
-            if(ImGui::Button(_("应用"),ImVec2(-1,0)))
+            if(ImGui::Button(_("应用##EdFilterApply"),ImVec2(-1,0)))
                 editorBakeFilters();
         }
     }
@@ -2250,7 +2250,7 @@ static void renderInlinePanels(){
         }
 
         ImGui::Separator();
-        if(ImGui::Button(_("应用"),ImVec2(-1,0))){
+        if(ImGui::Button(_("应用##EdCanvasApply"),ImVec2(-1,0))){
             int nw=std::max(1,sw),nh=std::max(1,sh);
             int rc=editorApplyCanvasResize(nw,nh,scaleOriginal,anchorCol,anchorRow);
             if(rc==1){
@@ -2284,7 +2284,7 @@ static void renderInlinePanels(){
             std::swap(sw,sh); // 面板宽高输入框跟画布保持一致
         }
         ImGui::SameLine();
-        if(ImGui::Button(_("水平翻转"),ImVec2(rfW,0))){
+        if(ImGui::Button(_("水平翻转##EdFlipCanvas"),ImVec2(rfW,0))){
             editorFlipCanvasH();
         }
     }
@@ -2789,6 +2789,13 @@ static void renderLeftPanel(){
                 : (ctx.fcpReadOnly ? _("editor.fcp_newer_readonly") : _("保存")));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving && !ctx.fcpReadOnly) handleSaveAs();
             ImGui::PopID();
+        }
+        // 压缩质量: 有损格式(jpg/avif/webm/fcc图层)保存共用 (0-100, 默认88)
+        {
+            float q = ctx.globalQuality;
+            if(sliderRow("##edSaveQuality",&q,0.f,100.f,_("压缩质量")))
+                ctx.globalQuality = q;
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小"));
         }
     }
     ImGui::Separator();
@@ -3312,7 +3319,7 @@ static void renderLeftPanel(){
                 }
                 // 水平/垂直翻转
                 float flipW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
-                if(ImGui::Button(_("水平翻转"),ImVec2(flipW,0))){
+                if(ImGui::Button(_("水平翻转##EdFlipLayer"),ImVec2(flipW,0))){
                     bool anyCurve=false;
                     for(int idx:selIndices){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
@@ -3414,13 +3421,8 @@ static void renderLeftPanel(){
                 }
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
             }
-            // fcp压缩质量设置(保存fcp时生效; 1-100)
+            // 帧压缩质量(全局压缩质量已并入工具面板"压缩质量"滑条)
             {
-                float gq = ctx.globalQuality;
-                if(sliderRow("##fcpGQ",&gq,1.f,100.f,_("全局压缩质量"))){
-                    ctx.globalQuality = gq;
-                }
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"));
                 float fq = ctx.frameQuality;
                 if(sliderRow("##fcpFQ",&fq,1.f,100.f,_("帧压缩质量"))){
                     ctx.frameQuality = fq;
