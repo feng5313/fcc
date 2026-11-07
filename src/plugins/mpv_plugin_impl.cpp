@@ -1487,14 +1487,13 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
         vp_forceCloseGlobalMidi();
         std::unique_lock<std::mutex> lk(h->poolMu);
         if (h->player && h->player->currentPath() == path) {
-            // (#2608) 预热软解→硬解切换窗口门: 切换中 mpv core 忙于解码器重建,
-            // 此刻 promote+unpause 会被排队 ~437ms(实测首帧后冻结, test.mp4 专属
-            // 卡顿根因)。放弃本次 promote → showImage 降级冷加载(replace 重载走
-            // 完整装载, 无冻结; 切换恰已完成则下次 promote 即秒切)。
-            if (h->player->warmupHwdecPending()) {
-                dbgPrint("[视频] #2608 promote放弃: 预热软解切换未完成(免首帧后冻结), 走冷加载\n");
-                return false;
-            }
+            // (#2608) 预热软解/hwdec 切换不再阻断 promote: 渲染线程在"起播意图"
+            // 确立后即放弃硬解切换(保持软解播放), 播放中永不重建解码器 —
+            // 门拒绝只会让宿主冷加载重载(丢弃预热+二次装载, 风主实测卡顿变长)。
+            dbgPrint("[视频] #2608 promote命中: active player=%p pending=%d swRecent=%d playIntent=%d path=%s\n",
+                     (void*)h->player, (int)h->player->warmupHwdecPending(),
+                     (int)h->player->hwdecSwitchRecent(),
+                     (int)h->player->playIntent(), path);
             applyResumePosition(h->player, startTime, false);
             h->player->setPaused(startPaused);
             if (!startPaused) h->player->setPaused(false);
@@ -1503,10 +1502,13 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
             return true;
         }
         int hit = findSlotByPathLocked(h, path, false, true);
-        // (#2608) 预读槽同门: 预热实例降级入池后软解切换可能仍未完成
-        if (hit >= 0 && h->slots[hit].vp && h->slots[hit].vp->warmupHwdecPending()) {
-            dbgPrint("[视频] #2608 promote放弃(槽#%d): 预热软解切换未完成, 走冷加载\n", hit);
-            return false;
+        // (#2608) 预读槽同策略: 不阻断 promote(阻断=宿主冷加载重载, 卡顿变长)
+        if (hit >= 0 && h->slots[hit].vp) {
+            dbgPrint("[视频] #2608 promote命中: 槽#%d player=%p pending=%d swRecent=%d playIntent=%d\n",
+                     hit, (void*)h->slots[hit].vp,
+                     (int)h->slots[hit].vp->warmupHwdecPending(),
+                     (int)h->slots[hit].vp->hwdecSwitchRecent(),
+                     (int)h->slots[hit].vp->playIntent());
         }
         if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
             evictLruUntilMemoryOk(h, lk);

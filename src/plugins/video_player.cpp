@@ -822,11 +822,16 @@ void VideoPlayer::createRenderContextInThread() {
         // SW rc 裁定(mode==2, 无降级)不设 — auto-copy 硬解直接可用, 否则
         // 4K frame0 软解(~400-900ms)成为出图瓶颈(实测present后白等670ms)。
         // mode==1(纯音频/强制SW)不涉及视频解码, 走原配置。
-        if (swWarmupDowngrade && mode == 2 && !getenv("FCC_FORCE_SWDEC")) {
+        // (#2608) 已有起播意图(promote 命中/冷加载起播)时不做软解预热:
+        // 软解帧一旦起播, 后续 equip 硬解切换必然重建解码器(播放中零新帧 =
+        // 风主实测的首帧后冻结)。此时直接 auto-copy 硬解装载, 无切换无冻结。
+        if (swWarmupDowngrade && mode == 2 && !getenv("FCC_FORCE_SWDEC") &&
+            !m_playIntent.load(std::memory_order_acquire)) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
             m_warmupHwdecPending.store(true, std::memory_order_release);
+            m_hwdecWarmupSoft.store(true, std::memory_order_release);
             videoGpuLog("[视频] #2431 预热软解(hwdec=no): 免mpv内部D3D设备与"
-                        "宿主创建串行, 首帧上屏后切回auto-copy\n");
+                        "宿主创建串行, 首帧上屏后切回auto-copy [inst=%p]\n", (void*)this);
         }
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
@@ -1180,11 +1185,47 @@ void VideoPlayer::renderThreadFunc() {
         if (m_warmupHwdecPending.load(std::memory_order_acquire) && m_mpv) {
             void* probeDev = nullptr;
             fccPluginGetDx11Device(&probeDev, nullptr);
-            // 设备就绪即切回 — 不得依赖 m_paused: FILE_LOADED 的强制取消暂停
-            // 会把预热文件的 m_paused 翻 false(实测sk1轮切回永不触发, 软解
-            // frame0 跑满880ms直达出图)。
+            // (#2608) 设备就绪后延迟 3s 再切, 窗口内等"起播意图"到达:
+            // 启动 showImage 的 promote 常在设备就绪后数 ms~数百 ms 内到达,
+            // 若抢先切换, 起播后 mpv 忙于解码器重建(实测 360-900ms 零新帧) →
+            // 风主看到的"第一帧卡顿"。意图到达即放弃切换, 保持软解播放;
+            // 窗口过后仍无起播意图(主界面闲置)则切硬解, 零播放零感知。
+            bool doSwitch = false;
             if (probeDev) {
+                if (m_playIntent.load(std::memory_order_acquire)) {
+                    // (#2608) 起播中切换 = mpv 重建解码器, 首帧显示后零新帧 →
+                    // 风主实测的"第一帧卡顿"。小/中帧一律保持软解(1080p 软解
+                    // 实测 150 帧无一次 dt>50ms); 大帧(≥8Mpx)例外: 4K 软解跟
+                    // 不上帧率, 必须切硬解(代价一次重建, 远比幻灯片可接受)。
+                    const long long px = (long long)m_frameW * m_frameH;
+                    if (px >= 8000000LL) {
+                        videoGpuLog("[视频] #2608 起播中但大帧(%lldpx): 切硬解"
+                                    "(4K 软解跟不上帧率) [inst=%p]\n",
+                                    px, (void*)this);
+                        doSwitch = true;
+                    } else {
+                        m_warmupHwdecPending.store(false, std::memory_order_release);
+                        m_hwdecSwitchArmMs.store(0, std::memory_order_release);
+                        videoGpuLog("[视频] #2608 起播意图已确立: 保持软解, 放弃硬解切换"
+                                    "(免播放中重建冻结; 换文件时前置切回硬解) [inst=%p]\n",
+                                    (void*)this);
+                    }
+                } else {
+                    const uint32_t armMs = m_hwdecSwitchArmMs.load(std::memory_order_acquire);
+                    const uint32_t nowMs = GetTickCount();
+                    if (!armMs) {
+                        m_hwdecSwitchArmMs.store(nowMs, std::memory_order_release);
+                        videoGpuLog("[视频] #2608 设备就绪: 武装延迟切换"
+                                    "(3s内等起播意图) [inst=%p]\n", (void*)this);
+                    } else if (nowMs - armMs >= 3000) {
+                        doSwitch = true;
+                    }
+                }
+            }
+            if (doSwitch) {
                 m_warmupHwdecPending.store(false, std::memory_order_release);
+                m_hwdecSwitchArmMs.store(0, std::memory_order_release);
+                videoGpuLog("[视频] #2608 预热软解完成清除pending [inst=%p]\n", (void*)this);
                 // (#2573) AV1 × 无硬解能力 → 保持 hwdec=no 纯软解: 免
                 // auto-copy 的 nvdec AV1 帧失败风暴(实测渲染线程被 mpv
                 // 内部锁阻塞 ~800ms, 旧"hwdec-codec=no,av1"排除设置因
@@ -1200,6 +1241,7 @@ void VideoPlayer::renderThreadFunc() {
                 } else {
                     if (cs) mpv_free(cs);
                     // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
+                    m_hwdecSwitchTickMs.store(GetTickCount(), std::memory_order_release);   // (#2608) 解码器重建窗口起点
                     vpApplyHwdec(m_mpv, "auto-copy");
                     // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
                     // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
@@ -1945,6 +1987,19 @@ void VideoPlayer::setStandbyAudioNull(bool on) {
         dbgPrint("[视频] 槽AO恢复真设备: %s\n",
                  m_aoRestore.empty() ? "(auto)" : m_aoRestore.c_str());
     }
+}
+
+// (#2608) 软解→硬解切换下发后的解码器重建窗口判定: 窗口内 mpv core 忙于
+// 重建解码器(实测 360-900ms 无新帧), 此时 promote+unpause 会被排队, 表现为
+// 首帧显示后冻结(风主实测 test.mp4 首帧后 437ms)。宽限取 1200ms 覆盖实测
+// 上限(重建完成后再放行 promote, 播放启动即正常)。
+bool VideoPlayer::hwdecSwitchRecent() const {
+#ifdef _WIN32
+    const uint32_t t = m_hwdecSwitchTickMs.load(std::memory_order_acquire);
+    return t != 0 && (GetTickCount() - t) < 1200;
+#else
+    return false;
+#endif
 }
 
 #ifdef _WIN32
@@ -3413,6 +3468,9 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         m_pendingPause = extPause ? m_paused : startPaused;
         m_paused = m_pendingPause;
         m_pendingSeek = startTime;
+        // (#2608) 播放意图按本次装载的最终暂停意图重置: 预读槽(paused=true)
+        // 允许软解预热; 起播装载(paused=false)直接硬解装载, 免中途切换重建。
+        m_playIntent.store(!m_pendingPause, std::memory_order_release);
     }
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;
@@ -3488,6 +3546,33 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // #9668: hotReload 时线程活着(GL ctx 归渲染线程), 主线程绝不触碰 GL。
     if (!hotReload && m_gpu && !m_gpu->lite())
         m_gpu->downgrade();
+    // (#2608) 预热软解遗留 → 换文件前置切回硬解: 此刻渲染线程已停, loadfile 即将
+    // 卸载旧文件(无文件无播放), 切换零重建可见代价 — 补上"起播意图优先"策略中
+    // 推迟掉的那次切换, 后续文件直接硬解装载。
+    if (!hotReload && m_mpv && !isAudioOnlyPath(path) && !m_standby &&
+        !getenv("FCC_FORCE_SWDEC") && !getenv("FCC_FORCE_SWRENDER") &&
+        m_hwdecWarmupSoft.load(std::memory_order_acquire)) {
+        bool av1NoHw = false;
+        char* oldCodec = mpv_get_property_string(m_mpv, "current-tracks/video/codec");
+        if (oldCodec) {
+            void* probeDev = nullptr;
+            fccPluginGetDx11Device(&probeDev, nullptr);
+            av1NoHw = strcmp(oldCodec, "av1") == 0 && probeDev &&
+                !vpAv1HwdecUsable((ID3D11Device*)probeDev);
+            mpv_free(oldCodec);
+        }
+        m_warmupHwdecPending.store(false, std::memory_order_release);
+        m_hwdecSwitchArmMs.store(0, std::memory_order_release);
+        m_hwdecSwitchTickMs.store(0, std::memory_order_release);
+        m_hwdecWarmupSoft.store(false, std::memory_order_release);
+        if (av1NoHw) {
+            videoGpuLog("[视频] #2608 换文件保持软解: AV1无硬解能力\n");
+        } else {
+            vpApplyHwdec(m_mpv, "auto-copy");
+            videoGpuLog("[视频] #2608 换文件前置切回硬解(auto-copy): "
+                        "免播放中重建冻结\n");
+        }
+    }
 #endif
 
     // 排空 mpv 事件队列：loadfile 是异步命令，上一文件的 FILE_LOADED / PROPERTY_CHANGE
@@ -4529,6 +4614,9 @@ void VideoPlayer::togglePause() { setPaused(!m_paused); }
 
 void VideoPlayer::setPaused(bool paused) {
     m_paused = paused;
+    // (#2608) 起播意图 — 渲染线程据此放弃"预热软解→硬解"切换(播放中重建
+    // 解码器 = 零新帧冻结, 风主实测首帧后卡顿根因)
+    if (!paused) m_playIntent.store(true, std::memory_order_release);
     // (#2431) 外部暂停意图递增 — 补发(hotReload) loadFile 据此检测
     // 受理~补发窗口内的外部介入(见 loadFile 段注释)
     m_pauseReqSeq.fetch_add(1, std::memory_order_release);

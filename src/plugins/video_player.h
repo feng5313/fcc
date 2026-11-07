@@ -107,6 +107,14 @@ public:
     /// 会被 mpv core 的解码器重建阻塞 ~400ms(首帧后冻结)。宿主据此放弃本次
     /// promote 降级冷加载(实测无冻结)。
     bool warmupHwdecPending() const { return m_warmupHwdecPending.load(std::memory_order_acquire); }
+    /// (#2608) 软解切换下发后的解码器重建窗口内(实测360-900ms) — 期间即使
+    /// pending 已清(属性已下发) mpv 仍无新帧, promote 秒切同样冻结;
+    /// 宿主据此放弃 promote 降级冷加载(整装载, 硬解首帧直出, 实测无冻结)。
+    /// 实现见 video_player.cpp(依赖 GetTickCount)。
+    bool hwdecSwitchRecent() const;
+    /// (#2608) 播放意图 — 外部已要求起播(setPaused(false) / loadFile(startPaused=false))。
+    /// 起播后绝不再切 hwdec: mpv 重建解码器期间零新帧 = 用户可见的首帧后冻结。
+    bool playIntent() const { return m_playIntent.load(std::memory_order_acquire); }
     bool fileLoaded() const { return m_isMidi ? (m_midiOutHandle != nullptr) : m_fileLoaded; }
     const std::string& currentPath() const { return m_currentPath; }
     /// After promote-from-prefetch: force renderer to pick up new dims/frame.
@@ -394,10 +402,21 @@ private:
     std::atomic<uint64_t> m_glPubAtSwitch{0};    // 切换时的发布计数基线
     std::atomic<int> m_glKickStage{0};           // 0=未踢 1=已frame-step 2=已回退replace
 
-    // (#2608) 第一帧卡顿逐帧追踪: FILE_LOADED 重开窗口, 发布点逐帧记录前60帧
+    // (#2608) 第一帧卡顿逐帧追踪: FILE_LOADED 重开窗口, 发布点逐帧记录150帧
     // (dt=距上帧间隔, tp=time-pos, 缓冲暂停=paused-for-cache); 卡顿=dt>50ms 直接可见
-    std::atomic<int> m_tlTraceN{-1};             // -1=未启用/已结束, 0..59=记录窗口
+    std::atomic<int> m_tlTraceN{-1};             // -1=未启用/已结束, 0..149=记录窗口
     std::atomic<uint32_t> m_tlTraceLastMs{0};    // 上一记录帧tick
+    // (#2608) 软解→硬解切换下发时刻(0=从未切换): 解码器重建窗口内 promote 冻结
+    std::atomic<uint32_t> m_hwdecSwitchTickMs{0};
+    // (#2608) 播放意图 — loadFile(startPaused=false)/setPaused(false) 置位,
+    // 每次 loadFile 按暂停意图重置。起播后渲染线程放弃硬解切换(免重建冻结),
+    // 推迟到换文件时(无文件无播放)前置切换。
+    std::atomic<bool> m_playIntent{false};
+    // (#2608) 设备就绪时刻(延迟切换窗口起点, 0=未武装): 窗口内等起播意图
+    std::atomic<uint32_t> m_hwdecSwitchArmMs{0};
+    // (#2608) 本实例当前以"预热软解"跑(启动预热降级 SW rc 时置位): 换文件时
+    // 无播放状态下前置切回硬解, 之后清位; AV1 无硬解能力时同样清位(保持软解)
+    std::atomic<bool> m_hwdecWarmupSoft{false};
 
     // #9668 首帧看门狗 — 视频轨"硬解假死"运行期自适应。根因: hwdec 为显式
     // 列表(nvdec-copy,d3d11va-copy)时，若该 codec 在本机无可用 hwdevice
