@@ -214,8 +214,14 @@
                                   && !(restLegS && p.extra3.y > 4.4)
                                   && dot(vel.xy, vel.xy)
                                      < (20.0 * pxS) * (20.0 * pxS));
-                        int restS = 0;
-                        if(restGate6 && !evtW){
+                         // #12342 出生首决策(从未持有航点, extra3.x出生
+                         // 清零/槽位复用同置0): 强制巡航 — 掷骰30%/10%
+                         // idle+30%慢游会让新鱼出生即悬停/磨蹭数秒(风主
+                         // "新发射鱼状态诡异"); 节律自第二个航点(到达重
+                         // 决策)起正常掷骰。
+                         bool firstWpS = !haveWpS;
+                         int restS = 0;
+                         if(restGate6 && !evtW && !firstWpS){
                             // #12181 慢游期满必巡航(idle→慢游→巡航单向链):
                             // 慢速种慢游速度(1.5×baseNow≈20~30pxS)在低速锁
                             // 阈值20pxS附近(wobSp±30%个体差半数以下)→期满
@@ -234,7 +240,7 @@
                             else if(diceS < pIdlS + 0.30) restS = 5;
                             else if(fromIdleS) restS = 5;
                             }
-                        } else if(!evtW && fromIdleS){
+                         } else if(!evtW && fromIdleS && !firstWpS){
                             // #12170/#12176 风主铁律: idle出口只能是idle续/
                             // 头前慢游, 无方向变化 — restGate6=false(威胁/
                             // 快速种/模式3等)掷骰被跳过时restS=0直达巡航=
@@ -256,9 +262,12 @@
                         // 目标 — 格量化会把短距方向吸附轴向格=轴向倾向+
                         // 跳变, 风主#10478); 其余=bioStepWp扇区搜索
                         // (wpExS=意图精确点)。
-                        int pickS;
-                        float3 wpExS = pos;
-                        if(restS == 4 || fromIdleS){
+                         int pickS;
+                         float3 wpExS = pos;
+                         // #12342 首决策不走低速fromIdle自身格(出生低速非
+                         // idle醒来, 航点=正常扇区搜索; 方向基准低速时已由
+                         // 上方dirWpW头朝向门承载)
+                         if((restS == 4 || fromIdleS) && !firstWpS){
                             pickS = int(bioCellIndex(clamp(ccS, int3(1, 1, 1),
                                      int3(bioDim()) - int3(2, 2, 2))));
                         } else {
@@ -711,8 +720,11 @@
                                              && !(restLegH && p.extra3.y > 4.4)
                                              && dot(vel.xy, vel.xy)
                                                 < (20.0 * pxS) * (20.0 * pxS));
-                                  int restH = 0;
-                                   if(restGate6 && !evtH){
+                                   // #12342 出生首决策强制巡航(同S分支;
+                                   // 头鱼出生idle=整群出生即悬停)
+                                   bool firstWpH = !haveWp;
+                                   int restH = 0;
+                                    if(restGate6 && !evtH && !firstWpH){
                                        // #12181 慢游期满必巡航(单向链, 同S)
                                        if(restLegH && p.extra3.y > 4.4){
                                            restH = 0;
@@ -726,11 +738,11 @@
                                        else if(diceH < 0.40) restH = 5;
                                        else if(fromIdleH) restH = 5;
                                        }
-                                   } else if(!evtH && fromIdleH){
-                                       // #12170/#12176 idle出口约束覆盖掷骰
-                                       // 跳过路径(同S分支)
-                                       restH = 5;
-                                   }
+                                    } else if(!evtH && fromIdleH && !firstWpH){
+                                        // #12170/#12176 idle出口约束覆盖掷骰
+                                        // 跳过路径(同S分支)
+                                        restH = 5;
+                                    }
                                  // 航段参考速度(同S分支语义)
                                  float spdWpH = paceSp;
                                  if(restH == 4) spdWpH = 1.0;
@@ -754,9 +766,10 @@
                                  float3 domExtW = evtH ? boundsExtF : zExtW;
                                    // #10475/#10478 航点构造(同S): idle与
                                    // 原方向慢游=自身格标记/其余=bioStepWp。
-                                    int bestCell;
-                                    float3 wpExH = pos;   // #10478 意图精确点
-                                    if(restH == 4 || fromIdleH){
+                                     int bestCell;
+                                     float3 wpExH = pos;   // #10478 意图精确点
+                                     // #12342 首决策不走自身格(同S分支)
+                                     if((restH == 4 || fromIdleH) && !firstWpH){
                                         bestCell = int(bioCellIndex(clamp(ccH,
                                                  int3(1, 1, 1),
                                                  int3(bioDim()) - int3(2, 2, 2))));
@@ -1085,8 +1098,10 @@
                                      && !(restLegL && p.extra3.y > 4.4)
                                      && dot(vel.xy, vel.xy)
                                         < (20.0 * pxS) * (20.0 * pxS));
-                          int restL = 0;
-                           if(restGate6 && !evtW){
+                           // #12342 出生首决策强制巡航(同S/H分支)
+                           bool firstWpL = !haveWpL;
+                           int restL = 0;
+                            if(restGate6 && !evtW && !firstWpL){
                                // #12181 慢游期满必巡航(单向链, 同S)
                                if(restLegL && p.extra3.y > 4.4){
                                    restL = 0;
@@ -1099,19 +1114,20 @@
                                else if(diceL < 0.40) restL = 5;
                                else if(fromIdleL) restL = 5;
                                }
-                           } else if(!evtW && fromIdleL){
-                               // #12170/#12176 idle出口约束覆盖掷骰跳过
-                               // 路径(同S分支)
-                               restL = 5;
-                           }
+                            } else if(!evtW && fromIdleL && !firstWpL){
+                                // #12170/#12176 idle出口约束覆盖掷骰跳过
+                                // 路径(同S分支)
+                                restL = 5;
+                            }
                           float spdWpL = paceSp;
                           if(restL == 4) spdWpL = 1.0;
                           else if(restL == 5) spdWpL = baseNow * 1.75;
                           else if(paceSp < 1.0) spdWpL = baseNow * 3.0;
                           // #10475/#10478 航点构造(同S/H/J2)。
-                           int pickL;
-                           float3 wpExL = pos;   // #10478 意图精确点
-                           if(restL == 4 || fromIdleL){
+                            int pickL;
+                            float3 wpExL = pos;   // #10478 意图精确点
+                            // #12342 首决策不走自身格(同S/H分支)
+                            if((restL == 4 || fromIdleL) && !firstWpL){
                                pickL = int(bioCellIndex(clamp(ccL,
                                         int3(1, 1, 1),
                                         int3(bioDim()) - int3(2, 2, 2))));
