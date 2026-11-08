@@ -18,6 +18,7 @@
 #include "platform_win32.h"
 #include "font_registry.h"
 #include "settings_ui.h"
+#include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
 #include "i18n.h"
 
 #include <windows.h>
@@ -2700,6 +2701,7 @@ int runScreenshotMode() {
     // ImGui init (same as main_dx11.cpp)
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    tooltipGateInstall();  // #2621: hover tooltip 超时自动隐藏(与「弹出提示时长」联动)
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     ImGuiStyle& style = ImGui::GetStyle();

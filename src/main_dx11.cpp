@@ -38,6 +38,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "capture_recorder.h"  // #2304: 退出收尾录制/完整帧时点tick
 #include "render_backend.h"
 #include "renderer.h"
+#include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
 #include "ui_theme.h"
 #include "settings_ui.h"
 #include "sfx_file.h"  // fccaudio::ensure() 启动预热(COM MTA主线程永驻)
@@ -4215,6 +4216,7 @@ int main(int argc, char** argv) {
     // ---- ImGui 上下文创建 + 字体加载 (不依赖DX11设备，提前与异步设备创建并行) ----
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    tooltipGateInstall();  // #2621: hover tooltip 超时自动隐藏(与「弹出提示时长」联动)
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     // UI 间距/边框按系统 DPI 缩放（字号在每帧按 dpi 乘算，见 renderer）
