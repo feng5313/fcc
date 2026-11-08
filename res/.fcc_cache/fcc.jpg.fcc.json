@@ -1271,7 +1271,7 @@
         ],
         [
           0.268087,
-          0.560807
+          0.5608070000000001
         ],
         [
           0.326009,
@@ -1461,7 +1461,7 @@
         ],
         [
           0.421411,
-          0.877581
+          0.8775810000000001
         ],
         [
           0.422634,
@@ -1946,6 +1946,8 @@
       "paramTexIdx": 10,
       "paramWindFactor": 0.2,
       "pixelCollision": true,
+      "placePitch": 0.0,
+      "placeYaw": 0.0,
       "scope": 1,
       "selectedType": 16,
       "stardustEnabled": false,
@@ -1997,6 +1999,8 @@
       "paramTexIdx": 1,
       "paramWindFactor": 0.32,
       "pixelCollision": false,
+      "placePitch": 0.0,
+      "placeYaw": 0.0,
       "scope": 1,
       "selectedType": 0,
       "stardustEnabled": false,
@@ -2044,8 +2048,8 @@
     "sbScale": 0.27,
     "sbSpringK": 16.0,
     "sbStiffness": 0.66,
-    "windConstant": 0.6,
-    "windDirection": 0.0,
+    "windConstant": 3.648,
+    "windDirection": 316.600006,
     "windDuration": 0.3,
     "windForceMax": 0.1,
     "windForceMin": 0.0,
@@ -2095,6 +2099,8 @@
     "paramTexIdx": 0,
     "paramWindFactor": 0.0,
     "pixelCollision": false,
+    "placePitch": 0.0,
+    "placeYaw": 0.0,
     "scope": 1,
     "selectedType": 15,
     "stardustEnabled": false,
@@ -2108,7 +2114,7 @@
     "viewAngle": 0.5
   },
   "rotation": 0,
-  "ts": 1793390291,
+  "ts": 1794160936,
   "weather": {
     "autoCycle": false,
     "camFov": 62.0,
