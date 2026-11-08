@@ -2263,10 +2263,10 @@ static void testPaySite() {
     qr = pay::site::queryOrders();
     CHECK(qr.quotaHit && !qr.ok);   // 查询第 3 次: 本地拦截
 
-    // ---- 6. 访问令牌/URL(#12400) + 跳转限流(#12412: 每日至多2次) ----
+    // ---- 6. 访问令牌/URL(#12400)；#12415 跳转不限次 ----
     //      （可逆性由部署侧 mktoken -in 解密回 id|marker 端到端验证） ----
     pay::site::setBaseForTest(nullptr);   // 恢复默认域名
-    std::string url = pay::site::visitUrl();   // 跳转 1/2
+    std::string url = pay::site::visitUrl();
     CHECK(url.rfind("https://fcc.zyfun.com/?v=", 0) == 0);
     std::string tok = url.substr(strlen("https://fcc.zyfun.com/?v="));
     CHECK(tok.size() >= 140 && tok.size() <= 200);   // iv12+ct81+tag16 → b64≈144
@@ -2276,11 +2276,8 @@ static void testPaySite() {
               (c >= '0' && c <= '9') || c == '-' || c == '_'))
             b64ok = false;
     CHECK(b64ok);
-    CHECK(pay::site::visitUrl() != url);       // 跳转 2/2: 每次随机 iv → 令牌不重复
-    CHECK(pay::site::visitUrl().empty());      // 跳转 3/3: 超日限返回空串, 不访问网络
-    pay::site::resetQuotaForTest();            // 清跳转计数
-    std::string u4 = pay::site::visitUrl();    // 计数清零后恢复
-    CHECK(u4.rfind("https://fcc.zyfun.com/?v=", 0) == 0);
+    CHECK(pay::site::visitUrl() != url);       // 每次随机 iv → 令牌不重复
+    CHECK(pay::site::visitUrl() != url);       // #12415: 不限次数, 始终有效 URL
 
     // ---- 收尾: 恢复默认（防污染后续测试与真实注册表） ----
     pay::site::resetQuotaForTest();

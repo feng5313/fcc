@@ -167,12 +167,8 @@ std::string visitToken() {
     return b64url(blob.data(), blob.size());
 }
 
-static bool jumpAllow();   // 前置: 定义于配额区后（#12412 跳转限流）
-
 std::string visitUrl() {
-    // 主动限流（#12412 风主令：避免频繁访问服务器）：每日至多 kMaxJumpsPerDay 次
-    // （与服务器侧匿名访问日限 10 次一致），超限返回空串——不发起任何网络访问
-    if (!jumpAllow()) return "";
+    // #12415 风主令：有效设备令牌访问白名单不做次数限制——直返带令牌 URL
     std::string tok = visitToken();
     if (tok.empty()) return kBaseDefault;   // 极端失败降级: 裸 URL(匿名限次)
     return std::string(kBaseDefault) + "/?v=" + tok;
@@ -286,44 +282,6 @@ static void quotaRollback(bool upload) {
     if (s.day != todayStr()) return;
     int& v = upload ? s.up : s.q;
     if (v > 0) { --v; quotaSave(s); }
-}
-
-// ---------------------------------------------------------------------------
-// 官网跳转限流（#12412 风主令：主动避免频繁访问服务器）：注册表命名值
-// jday=yyyymmdd / jn=计数，每日至多 2 次（与服务器上传/查询日配额一致）
-// ---------------------------------------------------------------------------
-static const int kMaxJumpsPerDay = 2;
-
-static bool jumpAllow() {
-    std::lock_guard<std::mutex> lk(g_quotaMx);
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, quotaKey(), 0, nullptr,
-                        REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, nullptr,
-                        &k, nullptr) != ERROR_SUCCESS)
-        return true;   // 注册表异常不拦正常访问
-    wchar_t jday[16] = {};
-    DWORD jdayLen = sizeof(jday), type = 0;
-    DWORD jn = 0, cb = sizeof(DWORD);
-    bool sameDay =
-        RegQueryValueExW(k, L"jday", nullptr, &type, (LPBYTE)jday, &jdayLen) == ERROR_SUCCESS &&
-        type == REG_SZ;
-    std::wstring cur(jday, jdayLen / sizeof(wchar_t));
-    while (!cur.empty() && cur.back() == L'\0') cur.pop_back();
-    if (sameDay && RegQueryValueExW(k, L"jn", nullptr, nullptr, (LPBYTE)&jn, &cb) != ERROR_SUCCESS)
-        sameDay = false;
-    if (!sameDay || cur != todayStr()) {
-        jn = 0;
-        std::wstring d = todayStr();
-        RegSetValueExW(k, L"jday", 0, REG_SZ, (const BYTE*)d.c_str(),
-                       (DWORD)((d.size() + 1) * sizeof(wchar_t)));
-    }
-    bool allow = (int)jn < kMaxJumpsPerDay;
-    if (allow) {
-        jn++;
-        RegSetValueExW(k, L"jn", 0, REG_DWORD, (const BYTE*)&jn, sizeof(jn));
-    }
-    RegCloseKey(k);
-    return allow;
 }
 
 // ---------------------------------------------------------------------------
