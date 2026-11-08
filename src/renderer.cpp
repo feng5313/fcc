@@ -1670,7 +1670,9 @@ void renderFrame() {
             if (!s_fnEditorActive || p != s_fnEditorKey) {
                 s_fnEditorActive = true;
                 s_fnEditorKey = p;
-                s_fnEditor = pathFilenameToUtf8(fs::path(p));
+                // (#2635) sourceImagePath 是 UTF-8 — 经 utf8ToPath 中转
+                // (隐式 fs::path(char*) 按 ACP 解释会在 GBK 系统中文路径抛异常)
+                s_fnEditor = pathFilenameToUtf8(fcc::utf8ToPath(p));
             }
             fn = s_fnEditor;
         } else {
@@ -3067,34 +3069,26 @@ void renderVideoFrame() {
         s_musicCoverSource.clear();
     }
 
-    // 片源变更：丢弃上一文件的纹理与 SW 缓存。新首帧未到达前 mediaReady=false，
-    // 主循环以 dx11HoldFrameBlit 铺上一帧（用户实际看到的上一画面）或黑底，
-    // 绝不会把邻居/上一活跃文件的 RGBA 误 blit 到屏幕。
+    // 片源变更：(#2635) 旧纹理续显 — 不销毁视频纹理、不清 textureId。
+    // 新首帧未到达前 mediaReady 保持 true（dimsLoaded && textureId!=0），
+    // 主循环正常渲染路径继续画上一视频画面：真无缝（用户始终看到「最后
+    // 显示过的画面」，无快照铺底、无黑场、无来源不明帧）。新首帧到达后
+    // 由下方 needNew/尺寸匹配路径流式更新或重建。
     if (s_videoTexSource != v.currentSource) {
-        if (s_videoTex != render::INVALID_TEX && render::g_backend)
-            render::g_backend->destroyTexture(s_videoTex);
-        s_videoTex = render::INVALID_TEX;
-        s_swW = 0; s_swH = 0;
+        s_swW = 0; s_swH = 0;   // SW 渲染尺寸重新协商（新视频显示矩形/封顶）
         s_videoTexSource = v.currentSource;
         // 切到视频时，上一动画的独占纹理销毁（防泄漏/防旧动画帧残留）；
         // 视频纹理随后由 renderVideoFrame 自管（非 anim-owned）
         if (v.textureId && v.textureIsAnimOwned) {
             destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
             v.textureIsAnimOwned = false;
-        }
-        // 音乐模式例外：封面显示由插件 display override 提供（主体持有独立纹理，
-        // 见 main_dx11 syncDisplayOverrideToViewer）。切歌时保持旧封面显示直到
-        // 新封面一次性推送到位 — 绝不显示中间态（黑底/fcc.jpg 兜底），避免闪烁。
-        if (v.textureId && !v.isMusic)
             v.textureId = (ImTextureID)0;
-        // SW 缓存也作废：截帧/桌面背景不再返回邻居帧
+        }
+        // SW 缓存作废：截帧/桌面背景不再返回邻居帧
         s_lastVideoSwPixels.clear();
         s_lastVideoSwW = 0;
         s_lastVideoSwH = 0;
         s_lastVideoSwPath.clear();
-        // 注意：不在此 dx11HoldFrameInvalidate()。hold 缓存的是「上一帧合成画面」，
-        // 片源切换时若作废，main_dx11 的 gate 会落回 dx11Clear(0,0,0,1) 黑底兜底，
-        // 直到新首帧到达 —— 这就是用户看到的「黑帧」。
     }
 
     // GPU：mutex 下 CopyResource 到稳定展示纹理（禁止直接采 interop 共享纹理）。

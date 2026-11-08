@@ -301,6 +301,13 @@ inline bool firstFrameReady() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->first_frame_ready ? vf->first_frame_ready(vh) : false;
 }
+// (#2635) 装载请求在途(已受理未出首帧) — 缩略图并发调度区分「主媒体装载期
+// (让路)」与「无主媒体(CLI --gen-thumb / 看图模式, 全速)」。老插件无导出时
+// 回退 false(按无装载处理): 宁可抽帧全速, 不可并发归零死锁。
+inline bool loadInFlight() {
+    auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
+    return vf && vh && vf->has_load_in_flight ? vf->has_load_in_flight(vh) : false;
+}
 inline int frameW() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->frame_w ? vf->frame_w(vh) : 0;

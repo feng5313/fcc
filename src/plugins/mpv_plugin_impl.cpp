@@ -1757,6 +1757,11 @@ bool vp_first_frame_ready(VideoPluginHandle* h) {
     return h && h->player ? h->player->firstFrameReady() : false;
 }
 
+// (#2635) 装载请求在途(已受理未出首帧) — DLL 导出, host 并发调度用
+bool vp_load_in_flight(VideoPluginHandle* h) {
+    return h && h->player ? h->player->loadReqPending() : false;
+}
+
 bool vp_file_changed(VideoPluginHandle* h) {
     return h && h->player ? h->player->fileChanged() : false;
 }
@@ -2339,6 +2344,11 @@ static bool std_has_audio(void* handle) {
 static bool std_first_frame_ready(void* handle) {
     return vp_first_frame_ready((VideoPluginHandle*)handle);
 }
+// (#2635) 装载请求在途 — 宿主缩略图并发调度区分「主媒体装载期(让路)」与
+// 「无主媒体(CLI/看图模式, 全速)」。见 video_player.h loadReqPending()。
+static bool std_has_load_in_flight(void* handle) {
+    return vp_load_in_flight((VideoPluginHandle*)handle);
+}
 static bool std_file_changed(void* handle) {
     return vp_file_changed((VideoPluginHandle*)handle);
 }
@@ -2470,7 +2480,9 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_init_begin, std_init_core_done, std_init_core_failed, std_init_finish,
     std_has_pending_load, std_flush_pending_load,
     // #9640续: 挂起路径校验/过期丢弃(尾部追加)
-    std_pending_load_matches, std_drop_pending_load
+    std_pending_load_matches, std_drop_pending_load,
+    // (#2635) 装载在途查询(尾部追加) — 缩略图并发调度防死锁
+    std_has_load_in_flight
 };
 
 // 音乐模式双击不触发全屏（仅F键/菜单可切换）

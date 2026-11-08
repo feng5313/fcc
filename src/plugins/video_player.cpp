@@ -536,6 +536,18 @@ void VideoPlayer::resumeRenderThread() {
 // → 视频帧全迟到被丢(实测 mt.mp4 首帧后 Dropped 暴涨 74s 才恢复)。
 // want 裁定为 SW rc(纯 CPU 渲染直写内存, 零 GL)后, 播放与粒子 GL 完全解耦。
 static std::atomic<bool> g_glCrossCard{false};
+
+// (#2635) 跨卡机(GL≠D3D) SW 槽 hwdec 模式: 纯 "nvdec-copy" — NVDEC 经
+// NVIDIA 驱动, 不经 DXGI 适配器枚举(mpv 自建 d3d11 在跨卡机落错卡, init
+// 实测秒级且必败)。非跨卡机维持 auto-copy(进程内第2设备一次性 ~400ms)。
+// 内联跨卡缓存读取: 启动 SW 先行槽(未建 lite-GL)也能感知跨卡判定。
+static const char* vpHwdecCopyMode() {
+    if (!g_glCrossCard.load(std::memory_order_acquire) &&
+        vpGlCcCacheProbeCross())
+        g_glCrossCard.store(true, std::memory_order_release);
+    return g_glCrossCard.load(std::memory_order_acquire)
+               ? "nvdec-copy" : "auto-copy";
+}
 // GPU interop 升/降级全部移到渲染线程执行（GL 上下文与 mpv 由它独占）；
 // 主线程只置原子请求。升级期间 lite 锁存帧继续经 SW 管线显示（无缝接管），
 // 降级后自停靠（省 CPU + promote 时 join≈0）。
@@ -641,6 +653,8 @@ void VideoPlayer::dropPendingLoad() {
         // 受理时预写的 currentPath 同步回滚(槽回到"无路径"状态)
         if (m_currentPath == path)
             m_currentPath.clear();
+        // (#2635) 受理在途同步撤销 — 否则槽空置仍占用缩略图并发让路
+        m_loadReqPending.store(false, std::memory_order_release);
     }
     dbgPrint("[视频] 丢弃过期挂起加载(已切走): %s\n", path.c_str());
 }
@@ -666,7 +680,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
         if (getenv("FCC_FORCE_SWDEC")) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
         } else {
-            vpApplyHwdec(m_mpv, "auto-copy");
+            vpApplyHwdec(m_mpv, vpHwdecCopyMode());
             // (#2573) 旧 hwdec-codec=no,av1 排除设置已删 — 选项在本
             // libmpv 不存在(set -5, 从未生效); AV1 按能力探测在预热
             // 切回点/恢复路径逐案处理(vpApplyHwdecForFile)。
@@ -686,7 +700,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
     } else {
         // SW最小(rc GL创建失败回退): 保持旧回退分支行为(仅hwdec+rotate,
         // 不动缩放族), 观感字节级等价旧路径
-        vpApplyHwdec(m_mpv, "auto-copy");   // (#2573) hwdec-codec 已删(选项不存在)
+        vpApplyHwdec(m_mpv, vpHwdecCopyMode());   // (#2573) hwdec-codec 已删(选项不存在)
         mpv_set_property_string(m_mpv, "video-rotate", "no");
         m_appliedRotate.store(-1, std::memory_order_relaxed);
     }
@@ -831,7 +845,8 @@ void VideoPlayer::createRenderContextInThread() {
             m_warmupHwdecPending.store(true, std::memory_order_release);
             m_hwdecWarmupSoft.store(true, std::memory_order_release);
             videoGpuLog("[视频] #2431 预热软解(hwdec=no): 免mpv内部D3D设备与"
-                        "宿主创建串行, 首帧上屏后切回auto-copy [inst=%p]\n", (void*)this);
+                        "宿主创建串行, 首帧上屏后切回auto-copy [inst=%p]\n",
+                        (void*)this);
         }
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
@@ -1242,7 +1257,7 @@ void VideoPlayer::renderThreadFunc() {
                     if (cs) mpv_free(cs);
                     // (#2512) 软适配器(无GPU)不折腾: auto-copy 探测必败, 保持 no
                     m_hwdecSwitchTickMs.store(GetTickCount(), std::memory_order_release);   // (#2608) 解码器重建窗口起点
-                    vpApplyHwdec(m_mpv, "auto-copy");
+                    vpApplyHwdec(m_mpv, vpHwdecCopyMode());
                     // (#2431) 未发布+已装载(先行预热期): seek 0 强制 mpv 冲洗解码器
                     // 并以 auto-copy(d3d11va) 重解 frame 0 — 慢软解场景(4K级大帧,
                     // 实测400-900ms)不冲洗则出图被在途软解拖住。中小帧相反:
@@ -1425,6 +1440,19 @@ void VideoPlayer::renderThreadFunc() {
             }
         }
         if (!(flags & MPV_RENDER_UPDATE_FRAME)) {
+            // (#2635) 起播扣留超时兜底: 硬解首帧迟迟不发布(异常)时强制放行
+            // unpause, 防播放冻死。
+            if (m_holdUnpauseTillFirstFrame.load(std::memory_order_acquire)) {
+                const uint32_t dl = m_holdUnpauseDeadlineMs.load(
+                    std::memory_order_relaxed);
+                if (dl && (int32_t)(GetTickCount() - dl) >= 0) {
+                    m_holdUnpauseTillFirstFrame.store(false,
+                                                      std::memory_order_release);
+                    m_pendingPauseCmd.store(0, std::memory_order_release);
+                    kickPendingControls();
+                    videoGpuLog("[视频] #2635 起播扣留超时, 强制放行unpause\n");
+                }
+            }
             // Even without a new frame, we need to poll events periodically.
             // mpv_wait_event(0) is non-blocking; Sleep(1) prevents busy-loop.
             Sleep(1);
@@ -1783,6 +1811,19 @@ void VideoPlayer::renderThreadFunc() {
         // 通用发布计数（GPU/SW/lite 同点）— 秒切看门狗与
         // SW 自恢复看门狗都以"发布计数前进"为解除依据。
         m_gpuPubCount.fetch_add(1, std::memory_order_relaxed);
+        // (#2635) 起播扣留放行: 切回硬解+seek冲洗后的第一个新帧已发布,
+        // decoder 已定型 — 放行 unpause, 首帧出现即流畅播放。
+        if (m_holdUnpauseTillFirstFrame.load(std::memory_order_acquire)) {
+            const uint32_t swTick = m_hwdecSwitchTickMs.load(
+                std::memory_order_relaxed);
+            if (!swTick || GetTickCount() >= swTick) {
+                m_holdUnpauseTillFirstFrame.store(false,
+                                                  std::memory_order_release);
+                m_pendingPauseCmd.store(0, std::memory_order_release);
+                kickPendingControls();
+                videoGpuLog("[视频] #2635 硬解首帧已发布, 放行unpause\n");
+            }
+        }
         // (#2608) 第一帧卡顿逐帧追踪: 发布点记录, 前150帧(5s@30fps)全序列。
         // dt=距上帧间隔(卡顿=>50ms 直接可见), tp=视频时间线位置,
         // 缓冲暂停=paused-for-cache(demux欠载), std=待命槽实例(预读), 与文件名关联的差异将逐帧呈现。
@@ -2098,6 +2139,18 @@ static bool mpvSelectedVideoIsAlbumArt(mpv_handle* mpv) {
     bool isArt = (strcmp(aa, "yes") == 0);
     mpv_free(aa);
     return isArt;
+}
+
+// (#2635) 装载后是否会有视频帧产出 — 无视频轨(纯音乐)或选中轨为内嵌封面
+// (单帧 albumart, mpv 不推 UPDATE_FRAME)都不会有首帧, FILE_LOADED 即装载
+// 完成, 用于撤销缩略图并发让路(否则纯音乐播放期视频缩略图管线死锁)。
+static bool mpvHasRenderableVideo(mpv_handle* mpv) {
+    if (!mpv) return false;
+    char* aa = mpv_get_property_string(mpv, "current-tracks/video/albumart");
+    if (!aa) return false;  // 无视频轨
+    bool art = (strcmp(aa, "yes") == 0);
+    mpv_free(aa);
+    return !art;
 }
 
 // ── 渲染线程内执行的 GPU interop 升/降级 ──────────────────────────────────
@@ -2602,7 +2655,7 @@ void VideoPlayer::enableHardwareDecode() {
         return;
     }
     if (vcodec) mpv_free((void*)vcodec);
-    vpApplyHwdec(m_mpv, "auto-copy");
+    vpApplyHwdec(m_mpv, vpHwdecCopyMode());
     applyRotateForPlayback(); // SW 渲染保持 no（防旋转崩溃）
 }
 
@@ -3130,6 +3183,7 @@ void VideoPlayer::shutdown() {
     m_baseOverheadBytes = 0;
     m_fileLoaded = false;
     m_firstFrameReady = false;
+    m_loadReqPending.store(false, std::memory_order_release);  // (#2635)
     m_currentAo.clear();
     m_aoReloadPending = false;
     m_aoReloadAllowHealthy = false;
@@ -3413,6 +3467,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
             mpv_command(m_mpv, cmd);
             m_fileLoaded = false;
             m_firstFrameReady = false;
+            m_loadReqPending.store(false, std::memory_order_release);  // (#2635) 撤销残留 mpv 装载在途
         }
         // 先关闭旧设备
         midiCloseDevice();
@@ -3524,6 +3579,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         // 重载时无需再写(消除跨线程 string 竞态); 预读侧 prefetchDoSync 的
         // active->currentPath()==path 判断也据此提前跳过重复预读。
         m_currentPath = path;
+        // (#2635) 受理即装载在途 — rc 重建期同样要给缩略图并发让路
+        m_loadReqPending.store(true, std::memory_order_release);
         // #9652: 渲染线程可能已停靠(Ready预读槽requestRenderPark) — rc创建/
         // 重建无人执行=挂起永久滞留。拉起(startRenderThread幂等: running
         // =false时join旧线程(已退出, 立即返回)+起新线程消费rc请求)。
@@ -3568,7 +3625,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         if (av1NoHw) {
             videoGpuLog("[视频] #2608 换文件保持软解: AV1无硬解能力\n");
         } else {
-            vpApplyHwdec(m_mpv, "auto-copy");
+            vpApplyHwdec(m_mpv, vpHwdecCopyMode());
             videoGpuLog("[视频] #2608 换文件前置切回硬解(auto-copy): "
                         "免播放中重建冻结\n");
         }
@@ -3611,6 +3668,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // #9668: hotReload 已在受理时预写, 跳过赋值(避免与活跃渲染线程的 string 竞态)
     if (!hotReload)
         m_currentPath = path;
+    // (#2635) loadfile 下达即装载在途(hotReload 受理时已置位, 幂等)
+    m_loadReqPending.store(true, std::memory_order_release);
     m_loadedPath.clear();
 
     // 先静音再操作 pause/loadfile：keep-open 旧文件解暂停与 AO 重配的噪音都被压住
@@ -3635,6 +3694,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
         m_loadedPath.clear();
+        m_loadReqPending.store(false, std::memory_order_release);  // (#2635) 装载未受理
         invalidatePublishedSW();
         dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
         // 失败也保持线程停着（与 stop 一致）；有画面需求时由下次成功 load 拉起
@@ -3701,6 +3761,17 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 文件结束（含 keep-open 进入暂停后的 stop/replace）。仅诊断日志；
             // 不在此清理 fileLoaded 等：keep-open=yes 时本事件不是「真正卸载文件」，
             // 清理会导致秒切回到刚刚 keep-open 的文件时画面丢失。
+            // (#2635) 装载/解码失败(reason=ERROR)不会再有 FILE_LOADED/首帧 —
+            // 撤销装载在途, 否则缩略图并发让路永久挂起(管线死锁)。EOF/STOP
+            // (切走/stop)不动: 新装载的 loadReqPending 已在 gate 内重新置位。
+            if (self && event->data) {
+                auto* ef = (mpv_event_end_file*)event->data;
+                if (ef->reason == MPV_END_FILE_REASON_ERROR && ef->error < 0) {
+                    self->m_loadReqPending.store(false, std::memory_order_release);
+                    videoGpuLog("[视频] END_FILE error, 装载在途撤销: %s\n",
+                                mpv_error_string(ef->error));
+                }
+            }
         }
         else if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
             // (#2512) ao-reload(async)完成 — 补 aid cycle: 短暂切换强制重开
@@ -3736,6 +3807,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 记录已通过 FILE_LOADED 的 path：publish 块用它做最后一道 belt-and-suspenders。
             if (self)
                 self->m_loadedPath = self->m_currentPath;
+            // (#2635) 无视频帧产出(纯音乐/仅封面轨)时 FILE_LOADED 即装载完成
+            // — 撤销在途让路, 否则音乐播放期视频缩略图并发恒 0(死锁)。
+            // 有视频轨则保持, 由首帧出屏(m_firstFrameReady)自然撤销。
+            if (self && !mpvHasRenderableVideo(mpv))
+                self->m_loadReqPending.store(false, std::memory_order_release);
             // 清除残留的 EOF 状态（防止上一首的 eof-reached 导致误触发切换）
             eofReached = false;
             // 先恢复音量再解暂停；待命槽保持输出静音（勿用 setVolume(0) 抹掉用户音量）
@@ -4284,6 +4360,7 @@ void VideoPlayer::clearPathState() {
     m_currentPath.clear();
     m_loadedPath.clear();
     m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
+    m_loadReqPending.store(false, std::memory_order_release);  // (#2635) 路径作废同步撤销在途
     invalidatePublishedSW();
 }
 
@@ -4430,6 +4507,7 @@ void VideoPlayer::flushPendingControls() {
         m_volumeMutedForLoad = false;
         m_currentPath.clear();
         m_loadedPath.clear();
+        m_loadReqPending.store(false, std::memory_order_release);  // (#2635)
         invalidatePublishedSW();
     }
     int vol = m_pendingVolume.exchange(-1, std::memory_order_acq_rel);
@@ -4616,7 +4694,60 @@ void VideoPlayer::setPaused(bool paused) {
     m_paused = paused;
     // (#2608) 起播意图 — 渲染线程据此放弃"预热软解→硬解"切换(播放中重建
     // 解码器 = 零新帧冻结, 风主实测首帧后卡顿根因)
-    if (!paused) m_playIntent.store(true, std::memory_order_release);
+    if (!paused) {
+        m_playIntent.store(true, std::memory_order_release);
+        // (#2635) 预热软解槽起播: 起播前切回硬解+seek当前位置冲洗, 并把
+        // unpause 扣留到 decoder 定型后的第一个新帧发布(渲染线程放行, 带
+        // deadline 兜底) — 首帧出现即流畅播放, 消灭"首帧后隔几百 ms 才开
+        // 始正式播"(mpv 播放中 hwdec 变更的 drain 重建停顿)。装载初值已定
+        // 型的槽(非预热)不经此路径。
+        if (m_warmupHwdecPending.load(std::memory_order_acquire) && m_mpv &&
+            m_useDx11) {
+            void* probeDev = nullptr;
+            fccPluginGetDx11Device(&probeDev, nullptr);
+            if (probeDev) {
+            char* cs = mpv_get_property_string(m_mpv,
+                                               "current-tracks/video/codec");
+            const bool av1NoHw =
+                cs && strcmp(cs, "av1") == 0 &&
+                !vpAv1HwdecUsable((ID3D11Device*)probeDev);
+            mpv_free(cs);
+            bool expected = true;
+            if (av1NoHw) {
+                if (m_warmupHwdecPending.compare_exchange_strong(expected,
+                                                                 false)) {
+                    m_hwdecWarmupSoft.store(false,
+                                            std::memory_order_release);
+                    videoGpuLog("[视频] #2635 起播保持软解: AV1无硬解能力\n");
+                }
+            } else if (m_warmupHwdecPending.compare_exchange_strong(expected,
+                                                                    false)) {
+                m_hwdecSwitchArmMs.store(0, std::memory_order_relaxed);
+                m_hwdecWarmupSoft.store(false, std::memory_order_release);
+                m_hwdecSwitchTickMs.store(GetTickCount(),
+                                          std::memory_order_relaxed);
+                m_warmupSeek0DeadlineMs.store(0, std::memory_order_relaxed);
+                vpApplyHwdec(m_mpv, vpHwdecCopyMode());
+                double pos = -1.0;
+                char* posS = mpv_get_property_string(m_mpv, "time-pos");
+                if (posS) { pos = atof(posS); mpv_free(posS); }
+                char posStr[32];
+                snprintf(posStr, sizeof(posStr), "%.3f",
+                         pos > 0.0 ? pos : 0.0);
+                const char* seekFlush[] = {"seek", posStr,
+                                           "absolute+exact", nullptr};
+                mpv_command_async(m_mpv, 0, seekFlush);
+                m_holdUnpauseTillFirstFrame.store(true,
+                                                  std::memory_order_release);
+                m_holdUnpauseDeadlineMs.store(GetTickCount() + 2000,
+                                              std::memory_order_relaxed);
+                videoGpuLog("[视频] #2635 起播前切回硬解(%s)+seek %s 冲洗, "
+                            "unpause 扣留至硬解首帧\n",
+                            vpHwdecCopyMode(), posStr);
+            }
+            }
+        }
+    }
     // (#2431) 外部暂停意图递增 — 补发(hotReload) loadFile 据此检测
     // 受理~补发窗口内的外部介入(见 loadFile 段注释)
     m_pauseReqSeq.fetch_add(1, std::memory_order_release);
@@ -4635,6 +4766,10 @@ void VideoPlayer::setPaused(bool paused) {
     // 清除 pending：预读槽 loadFile(paused=true) 后若已晋升并 setPaused(false)，
     // 迟到的 FILE_LOADED 不得再按 pendingPause 把画面冻住。
     m_pendingPause = paused;
+    // (#2635) unpause 扣留中: 保持 pause pending 不 flush, 等渲染线程发布
+    // decoder 定型后的首帧再放行(见渲染线程发布点)
+    if (!paused && m_holdUnpauseTillFirstFrame.load(std::memory_order_acquire))
+        return;
     m_pendingPauseCmd.store(paused ? 1 : 0, std::memory_order_release);
     kickPendingControls();
 }
@@ -4701,6 +4836,7 @@ void VideoPlayer::stop() {
     m_paused = true;
     m_volumeMutedForLoad = false;
     m_outputMuted = false;
+    m_loadReqPending.store(false, std::memory_order_release);  // (#2635) 停止即无装载在途
     m_pendingVolume.store(-1, std::memory_order_relaxed);
     m_pendingPauseCmd.store(-1, std::memory_order_relaxed);
     m_pendingStop.store(false, std::memory_order_relaxed);

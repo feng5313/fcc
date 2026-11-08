@@ -1032,6 +1032,10 @@ typedef struct FccVideoPluginFuncs {
     // 用户已切走时丢弃(补发旧文件=错画面闪烁)。可空指针(老表视为恒匹配)。
     bool   (*pending_load_matches)(void* handle, const char* path);
     void   (*drop_pending_load)(void* handle);
+    // (#2635) 装载请求在途(已受理未出首帧) — 宿主缩略图并发调度区分「主媒体
+    // 装载期(让路)」与「无主媒体(CLI --gen-thumb / 看图模式, 全速)」。可空指针
+    // (老表回退 false=按无装载处理, 宁可全速不可死锁)。
+    bool   (*has_load_in_flight)(void* handle);
 } FccVideoPluginFuncs;
 
 // ---- Image processing plugin functions ----

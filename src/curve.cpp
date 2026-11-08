@@ -19,6 +19,7 @@
 #include "self_installer.h"  // selfinst::isInstallerMode: 安装/分享程序数据源判定
 #endif
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
+#include "str_convert.h" // (#2635) fcc::utf8ToPath: UTF-8↔fs::path 必须经其转换
 #include "busy_indicator.h" // (#2552) WARP无GPU机特效图"软件渲染转换"提示布防
 #include <algorithm>
 #include <vector>
@@ -710,8 +711,11 @@ void OverlayState::setCurrentImage(const std::string &path) {
           FccConfig tmp = g_config;
           // 快照恢复用默认值与自动逻辑一致: 音乐1 / 非音乐
           // (音乐判定同冷启动兜底: 按当前加载文件扩展名)
+          // (#2635) currentImage 是 UTF-8 — 严禁 char* 隐式构造 fs::path
+          // (MSVC 按 ACP/GBK 解释 UTF-8 字节, 非法序列 → filesystem 抛
+          // std::system_error), 必须经 utf8ToPath 中转。
           tmp.airwaveIdleMult = (g_viewer.isMusic ||
-                                 ImageList::isMusicFile(fs::path(currentImage)))
+                                 ImageList::isMusicFile(fcc::utf8ToPath(currentImage)))
                                     ? 1.0f : 0.0f;
           s_physicsDefaults.snapshotFromConfig(tmp);
         } else {
@@ -762,7 +766,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
     // 视频模式在本函数调用时同样未置位, 但视频默认=非音乐默认, 判定结果一致。
     bool isMusicFileMode = g_viewer.isMusic
                                ? true
-                               : ImageList::isMusicFile(fs::path(normPath));
+                               : ImageList::isMusicFile(fcc::utf8ToPath(normPath));
     if (hasAirwaveOverride) {
       // idleMult已在上面从per-image覆盖中设置
     } else if (hasCurves || hasRipple || hasParticles || hasSway) {
@@ -796,7 +800,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
     // 切换文件类型必须清除之前的特效, 否则与上一内容同款粒子配置重生成,
     // 视觉上与"未清除"无法区分(海鸥残留); 查看中仍可经面板手动添加
     pruneOrphanWaterRippleSlots();
-    const bool targetIsModel = ImageList::isFbxFile(fs::path(normPath));
+    const bool targetIsModel = ImageList::isFbxFile(fcc::utf8ToPath(normPath));
     if (particles::g_particleUI) {
       auto partIt = imageParticles.find(normPath);
       if (!targetIsModel && partIt != imageParticles.end() &&

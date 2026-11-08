@@ -103,6 +103,14 @@ public:
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
     bool firstFrameReady() const { return m_isMidi ? false : m_firstFrameReady; }
+    /// (#2635) 装载请求在途(已受理未出首帧) — loadfile 受理时置位, 装载完成
+    /// (首帧出屏/FILE_LOADED 无视频轨)/失败/stop 时清零。宿主缩略图并发调度
+    /// 据此区分「主媒体装载期(让路)」与「无主媒体(CLI --gen-thumb / 看图模式,
+    /// 全速)」— 旧判据 available()&&!firstFrameReady() 把后者也判成装载期,
+    /// 并发恒 0 导致视频缩略图管线死锁(#2635)。
+    bool loadReqPending() const {
+        return m_loadReqPending.load(std::memory_order_relaxed) && !m_firstFrameReady;
+    }
     /// (#2608) 预热软解→硬解切换是否尚未完成 — promote 抢在此窗口内 unpause
     /// 会被 mpv core 的解码器重建阻塞 ~400ms(首帧后冻结)。宿主据此放弃本次
     /// promote 降级冷加载(实测无冻结)。
@@ -381,6 +389,12 @@ private:
     // 导致 gate 在部分交错下失效 → 串帧残留。acq/rel 序保证可见性与顺序。
     std::atomic<bool> m_sawFirstReconfigAfterLoad{false};
 
+    // (#2635) 装载请求在途标志 — loadfile 受理(含 lazy-rc 挂起受理)时置位;
+    // 装载完成(首帧出屏 / FILE_LOADED 判定无视频帧产出=纯音乐)/loadfile 失败/
+    // END_FILE(ERROR)/stop/挂起丢弃时清零。atomic 必须: 主线程(持 gate)写,
+    // 宿主 thumbWorker 线程无锁读(并发档位调度)。见 loadReqPending()。
+    std::atomic<bool> m_loadReqPending{false};
+
     // 当前已写入 mpv 的 video-rotate 属性值（-1=no 不旋转，0=跟随元数据）。
     // SW 渲染上下文（预读槽/GPU互操作失败回退）必须恒为 no —— libmpv 0.41-dev
     // 的 SW 渲染路径渲染"需要旋转"的帧（±90° 元数据或显式角度）会读无效地址
@@ -417,6 +431,11 @@ private:
     // (#2608) 本实例当前以"预热软解"跑(启动预热降级 SW rc 时置位): 换文件时
     // 无播放状态下前置切回硬解, 之后清位; AV1 无硬解能力时同样清位(保持软解)
     std::atomic<bool> m_hwdecWarmupSoft{false};
+    // (#2635) 起播等首帧: 预热软解槽起播时已切回硬解+seek冲洗, unpause 延迟
+    // 到 decoder 定型后的第一个新帧发布(渲染线程放行) — 首帧出现即流畅播放,
+    // 消灭"第一帧显示后隔几百 ms 才开始播"的 decoder 重建停顿。deadline 兜底。
+    std::atomic<bool> m_holdUnpauseTillFirstFrame{false};
+    std::atomic<uint32_t> m_holdUnpauseDeadlineMs{0};
 
     // #9668 首帧看门狗 — 视频轨"硬解假死"运行期自适应。根因: hwdec 为显式
     // 列表(nvdec-copy,d3d11va-copy)时，若该 codec 在本机无可用 hwdevice

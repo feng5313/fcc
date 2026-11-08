@@ -62,6 +62,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #endif
 #include "share_program.h"  // #2410: 分享程序(挂载媒体启动重定向/制作)
 #include "cache_paths.h"
+#include "str_convert.h"  // (#2635) fcc::utf8ToPath: UTF-8 路径必须经其转 fs::path(文件前部 covAnimKindFor 等即需)
 #include "gen_warmup.h"     // #2203 安装期全量暖机链(gen CLI 入口调用)
 #include "updater.h"        // 自动更新(--update-orchestrate stage 编排 + init)
 #include "crash_report.h"   // 崩溃捕获/报告/issue 提交/加星检测(docs/pay.md §4.6)
@@ -544,7 +545,9 @@ static bool s_covAnimPending = false;  // 动画异步加载中
 // 判定封面源路径是否为动画文件（主体自己的格式知识，与插件无关）
 static CovAnim covAnimKindFor(const std::string& path) {
     if (path.empty()) return CovAnim::None;
-    std::string ext = fs::path(path).extension().string();
+    // (#2635) path 是 UTF-8 — 隐式 fs::path(char*) 按 ACP 解释会在 GBK 系统
+    // 中文路径上抛 system_error, 必须经 utf8ToPath 中转。
+    std::string ext = fcc::utf8ToPath(path).extension().string();
     for (auto& c : ext)
         c = (char)tolower((unsigned char)c);
     if (ext == ".gif") return CovAnim::Gif;  // GIF 加载完成后按 isAnimated 再回退
@@ -1572,7 +1575,9 @@ static void bootPrimaryPhysSize(int* outW, int* outH) {
     *outH = h;
 }
 
-int main(int argc, char** argv) {
+// (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
+// (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
+static int mainImpl(int argc, char** argv) {
     // #2523: AppX(MSIX)/COM 激活的进程命令行被系统注入 "-ServerName:
     // App.AppX...mca" 宿主参数(非用户意图) — 最早期从 argv 剥离, 否则
     // 参数解析报 Unknown argument 直接退出(向导无法弹出)。
@@ -1655,8 +1660,13 @@ int main(int argc, char** argv) {
                 for (size_t i = 1; i < utf8Args.size(); i++) {
                     if (!utf8Args[i].empty() && utf8Args[i][0] == '-') continue;
                     warmUtf8 = utf8Args[i];
-                    if (ImageList::isVideoFile(warmUtf8.c_str()) ||
-                        ImageList::isMusicFile(warmUtf8.c_str()))
+                    // (#2635) warmUtf8 是 UTF-8 — 严禁 char* 隐式构造 fs::path
+                    // (MSVC 按 ACP/GBK 解释 UTF-8 字节, 非法序列 → filesystem
+                    // 抛 std::system_error → main 未捕获 → 0xE06D7363 崩溃;
+                    // GBK 系统上打开中文路径视频必现)。必须经 utf8ToPath 中转。
+                    const fs::path warmFs = fcc::utf8ToPath(warmUtf8);
+                    if (ImageList::isVideoFile(warmFs) ||
+                        ImageList::isMusicFile(warmFs))
                         warmMusic = true;  // 音乐或视频首文件
                     break;                 // 首个文件参数即启动媒体
                 }
@@ -8813,6 +8823,22 @@ int main(int argc, char** argv) {
     llm::shutdown();              // AI助手agent worker取消+join(先于debug-server停止)
     debugServerStop();            // 关闭调试服务socket+线程(优雅退出)
     fccForceExitNow(0, 200);
+}
+
+// (#2635) 顶层异常诊断: 未捕获 C++ 异常先打印 what() 再原样重抛
+// (保留 backward 栈打印路径), 修复竖屏4K视频打开即崩的诊断盲区。
+int main(int argc, char** argv) {
+    try {
+        return mainImpl(argc, argv);
+    } catch (const std::exception& e) {
+        cliPrint("[fcc] 顶层未捕获异常: %s\n", e.what());
+        dbgPrint("[fcc] 顶层未捕获异常: %s\n", e.what());
+        throw;
+    } catch (...) {
+        cliPrint("[fcc] 顶层未捕获异常(非std::exception)\n");
+        dbgPrint("[fcc] 顶层未捕获异常(非std::exception)\n");
+        throw;
+    }
 }
 
 // ── #10886 GPU直通录屏: 主帧+FS粒子层 GPU合成到NV12纹理(零CPU回读) ──

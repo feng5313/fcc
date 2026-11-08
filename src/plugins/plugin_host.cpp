@@ -1454,9 +1454,13 @@ static int effectiveVideoThumbMaxConcurrent() {
     // (#2608) 主视频装载期(未出首帧)视频抽帧并发归零 — 12并发mpv抽帧风暴
     // 会饿死主视频首帧(实测首帧5s: 缩略图缓存全miss时全目录并发抽帧)。
     // 首帧出屏后恢复梯度: 播放中让路(2), 暂停/无视频全速(12)。
-    if (media::available() && !media::firstFrameReady())
+    // (#2635) 判据精准化: 旧判据 media::available()&&!firstFrameReady() 把
+    // 插件已注册但无主媒体(CLI --gen-thumb / 看图模式)也判成装载期 → 并发
+    // 恒 0 → 视频缩略图管线死锁(全目录缩略图失败)。改用 loadInFlight()
+    // (装载请求真实在途); 老插件无导出时回退 false(全速, 不死锁)。
+    if (media::loadInFlight())
         return 0;
-    if (media::available() && !media::isPaused())
+    if (media::available() && media::hasVideo() && !media::isPaused())
         return VIDEO_THUMB_MAX_CONCURRENT_PLAYING;
     return VIDEO_THUMB_MAX_CONCURRENT;
 }
@@ -1470,7 +1474,10 @@ static std::atomic<int> s_fbxThumbInFlight{0};
 //  传给 loadFbxScene 的 abortFlag 在烘焙帧间检查点生效, 退出无需等大模型解析完）
 static std::atomic<bool> s_fbxThumbAbort{false};
 static int effectiveFbxThumbMaxConcurrent() {
-    if (media::available() && !media::isPaused())
+    // (#2635) 让路限定真实视频播放中(有视频轨且非暂停) — 旧判据
+    // available()&&!isPaused() 在 CLI/看图模式(m_paused 初值 false)误判
+    // 为播放中。纯音乐播放(AO 轻量)也不再限制。
+    if (media::available() && media::hasVideo() && !media::isPaused())
         return FBX_THUMB_MAX_CONCURRENT_PLAYING;
     return FBX_THUMB_MAX_CONCURRENT;
 }
