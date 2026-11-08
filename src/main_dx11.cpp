@@ -6222,6 +6222,18 @@ static int mainImpl(int argc, char** argv) {
             const bool uplwDragFreeze =
                 dx11UplwActive() && g_viewer.isDragging &&
                 dx11IsWarpSoftwareAdapter() && dx11UplwFreezeSourceValid();
+            // (#2642) 缩放冻结 — UPLW 平台(纯VM软光栅/Intel集显回读墙)缩放
+            // 动画期间特效渲染冻结(与拖动冻结同款特效冻结点):
+            // 缩放与拖动本质差异 — 平移帧可模拟拖动, 缩放(scale变化)必须重画
+            // 图片+回读上屏(缩放反馈), 不能整段跳过; 只冻结特效(weather/sky/
+            // ripples/粒子overlay/ocean/sway 不渲染), 图片渲染/composite+UI/
+            // 翻转照常, dx11Present 走正常回读+限频路径。WARP 软光栅全场景
+            // ≈900ms/帧=卡顿主源; Intel 同步回读≈24ms 叠加特效 GPU 队列排空
+            // 亦超预算 → 缩放冻结不限定 WARP(区别于拖动冻结, 拖动 Intel 上屏
+            // 走平移帧不回读故渲染照跑)。天气钟同步冻结(wDt=0)=特效时基停走,
+            // 缩放结束从冻结相位无缝继续(零跳变, 同拖动松手语义)。
+            const bool uplwZoomFreeze =
+                dx11UplwActive() && g_viewer.zoomAnimating;
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
             if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
             if (doRender) gpuprof::frameBegin(g_dx11.context);
@@ -6236,15 +6248,16 @@ static int mainImpl(int argc, char** argv) {
                     dbgPrint(
                         "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
                         "content=%d fxDis=%d fbxLoad=%d fbxPend=%d doR=%d "
-                        "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
-                        "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
+                        "uplwFreeze=%d zoomFrz=%d hidden=%d init=%d stage=%d "
+                        "ui=%d mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
                         (int)mediaNeedsFrame, (int)mediaReady,
                         (int)isFullClothDisplayReady(),
                         (int)editor::isEditorActive(), (int)contentReady,
                         (int)aq::effectsDisabled(),
                         (int)g_viewer.fbxPlayer.isLoaded(),
                         (int)g_viewer.pendingFbxLoad, (int)doRender,
-                        (int)uplwDragFreeze, (int)g_viewer.imageHidden,
+                        (int)uplwDragFreeze, (int)uplwZoomFreeze,
+                        (int)g_viewer.imageHidden,
                         (int)s_particleInitDone, (int)s_partFinishStage,
                         particles::g_particleUI ? 1 : 0,
                         particles::g_particleUI
@@ -6483,7 +6496,8 @@ static int mainImpl(int argc, char** argv) {
                 // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
                 // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
                 // 松手从拖动前相位无缝继续 = 零跳变。Intel路径不受影响(渲染照跑)。
-                if (uplwDragFreeze) wDt = 0.0f;
+                // (#2642) 缩放冻结同款: 特效渲染已停, 时钟同步停 = 缩放结束零跳变。
+                if (uplwDragFreeze || uplwZoomFreeze) wDt = 0.0f;
                 weather::frameUpdate(wDt);
                 weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
                 weather::autoSaveIfChanged(wNow);
@@ -6500,7 +6514,8 @@ static int mainImpl(int argc, char** argv) {
             // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
             // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !(dbgSkip & 1) && !uplwDragFreeze && dx11sky::shouldRun()) {
+                !(dbgSkip & 1) && !uplwDragFreeze && !uplwZoomFreeze &&
+                dx11sky::shouldRun()) {
                 g_curStageStr = "sky";
 
                 dx11sky::frame();
@@ -6528,6 +6543,7 @@ static int mainImpl(int argc, char** argv) {
                 !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
                 !g_viewer.imageHidden &&  // 隐藏图片时水波后处理不绘制(暂停)
                 !uplwDragFreeze &&        // (#2354风主00:28令) 仅UPLW拖动冻结; DComp拖动特效照常
+                !uplwZoomFreeze &&        // (#2642) UPLW缩放冻结(同拖动语义); 声场冲击队列下方排空
                 dx11ripples::shouldRun();
             // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
             // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
@@ -7397,6 +7413,7 @@ static int mainImpl(int argc, char** argv) {
             }
             if (contentReady && s_particleTex && !g_viewer.imageHidden &&
                 !uplwDragFreeze &&   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+                !uplwZoomFreeze &&   // (#2642) UPLW缩放: 粒子不上sceneTex(同拖动冻结)
                 !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
                 // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
                 // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
@@ -7442,6 +7459,7 @@ static int mainImpl(int argc, char** argv) {
             if (doRender && contentReady && !rippleEditorActive && !g_viewer.imageHidden &&
                 !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
                 !uplwDragFreeze &&  // (#2354) 仅UPLW拖动冻结
+                !uplwZoomFreeze &&  // (#2642) UPLW缩放冻结(同拖动语义)
                 dx11ocean::shouldRun()) {
                 g_curStageStr = "ocean";
                 dx11ocean::frame();
@@ -7491,6 +7509,7 @@ static int mainImpl(int argc, char** argv) {
                 !g_viewer.imageHidden &&  // 隐藏图片时摆动后处理不绘制(暂停)
                 !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
                 !uplwDragFreeze &&        // (#2354风主00:28令) 仅UPLW拖动冻结, DComp照常
+                !uplwZoomFreeze &&        // (#2642) UPLW缩放冻结(同拖动语义)
                 dx11sway::shouldRun()) {
                 g_curStageStr = "sway";  // 临时异常定位标记
                 dx11sway::Params sp;
@@ -8381,7 +8400,8 @@ static int mainImpl(int argc, char** argv) {
             g_curStageStr = "holdCapture";
 
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !uplwDragFreeze)  // 隐藏帧(全透明)不入hold
+                !uplwDragFreeze &&  // 隐藏帧(全透明)不入hold
+                !uplwZoomFreeze)    // (#2642) 缩放帧特效不在场, 不入hold(保持缩放前含特效帧, 画面连续)
                 dx11HoldFrameCapture();
 
             // ImGui 渲染（最上层）
@@ -8442,7 +8462,8 @@ static int mainImpl(int argc, char** argv) {
             int syncInterval = 0;
             // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
             // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-            if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
+            if (doRender && !uplwDragFreeze && !uplwZoomFreeze)  // (#2642) 缩放冻结期ocean未跑, history不更新
+                dx11ocean::updateHistory();
             // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
             // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
             // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
