@@ -10,6 +10,7 @@
 #include "fcp_anim_player.h"  // fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
 #include "raw_codec.h"   // RAW 数码底片解码(LibRaw)
+#include "psd_codec.h"   // PSD/PSB 解码(psd_sdk: 图层/蒙版/16-32位深)
 #include "webm_facade.h"    // WebM(AV1) 首帧解码(插件门面)
 #include "fpk.h"
 
@@ -1185,6 +1186,21 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
         }
     }
 
+    // 2.7 PSD/PSB (psd_sdk — 优先于stb: 16/32位深、灰度/CMYK、无内嵌合成图、PSB大文档)
+    if (psdc::isPsdData(data, size)) {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        if (psdc::decodePsdRGBA(data, size, rgba, w, h)) {
+            result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+            result.w = w;
+            result.h = h;
+            result.origW = w;
+            result.origH = h;
+            dbgPrint("[解码] PSD(memory): %dx%d\n", w, h);
+            return applyMaxDim(std::move(result), maxDim);
+        }
+    }
+
     // 3. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
     {
         int w = 0, h = 0, ch = 0;
@@ -1292,6 +1308,24 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
             dbgPrint("[解码] AVIF: %dx%d (%s)\n", r.w, r.h, path.c_str());
             return applyMaxDim(std::move(r), maxDim);
         }
+    }
+    // PSD/PSB: psd_sdk 解码(优于stb: 16/32位深、灰度/CMYK、无内嵌合成图时图层合成、PSB)
+    if (ext == ".psd" || ext == ".psb") {
+        auto fdata_psd = readFileBytes(path);
+        if (!fdata_psd.empty() && psdc::isPsdData(fdata_psd.data(), fdata_psd.size())) {
+            std::vector<uint8_t> rgba;
+            int w = 0, h = 0;
+            if (psdc::decodePsdRGBA(fdata_psd.data(), fdata_psd.size(), rgba, w, h)) {
+                result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+                result.w = w;
+                result.h = h;
+                result.origW = w;
+                result.origH = h;
+                dbgPrint("[解码] PSD: %dx%d (%s)\n", w, h, path.c_str());
+                return applyMaxDim(std::move(result), maxDim);
+            }
+        }
+        // psd_sdk失败 → 落到下方stb/WIC通用路径兜底
     }
     // RAW: LibRaw 数码底片解码（maxDim 传入启用 half_size 缩略图加速）
     if (isRawExt(ext)) {
@@ -1708,6 +1742,11 @@ PixelData decodeFile(const std::string& path) {
     }
     // OpenRaster (.ora): 与decodeFileDownsampled相同的合成逻辑
     if (ext == ".ora" || ext == ".fcc") {
+        PixelData r = decodeFileDownsampled(path, 0);
+        if (r.pixels) return r;
+    }
+    // PSD/PSB: 与decodeFileDownsampled相同的psd_sdk解码逻辑(stb兜底)
+    if (ext == ".psd" || ext == ".psb") {
         PixelData r = decodeFileDownsampled(path, 0);
         if (r.pixels) return r;
     }

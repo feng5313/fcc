@@ -435,6 +435,42 @@ if(MSVC)
     set_target_properties(libwebm PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- psd_sdk (MolecularMatters, via submodule) ----
+# PSD/PSB 解析库(纯C++11): 头部/图层/合成图/蒙版, RAW/RLE/ZIP压缩全支持。
+# 排除两处避免冲突:
+#   Psdminiz.cpp     — 自带miniz v1.15与工程内3rd/miniz全局符号(tinfl_*)冲突,
+#                      psd_sdk仅用 tinfl_decompress_mem_to_mem, 直接复用工程内
+#                      miniz(miniz_tinfl.c)的同名符号, 零冗余零冲突
+#   PsdNativeFile_Linux.cpp — Win32构建不需要(Linux原生文件IO)
+add_library(psd_sdk STATIC
+    3rd/psd_sdk/src/Psd/PsdAllocator.cpp
+    3rd/psd_sdk/src/Psd/PsdBlendMode.cpp
+    3rd/psd_sdk/src/Psd/PsdColorMode.cpp
+    3rd/psd_sdk/src/Psd/PsdDecompressRle.cpp
+    3rd/psd_sdk/src/Psd/PsdExport.cpp
+    3rd/psd_sdk/src/Psd/PsdFile.cpp
+    3rd/psd_sdk/src/Psd/PsdFixedSizeString.cpp
+    3rd/psd_sdk/src/Psd/PsdInterleave.cpp
+    3rd/psd_sdk/src/Psd/PsdLayerCanvasCopy.cpp
+    3rd/psd_sdk/src/Psd/PsdMallocAllocator.cpp
+    3rd/psd_sdk/src/Psd/PsdMemoryFile.cpp
+    3rd/psd_sdk/src/Psd/PsdNativeFile.cpp
+    3rd/psd_sdk/src/Psd/PsdParseColorModeDataSection.cpp
+    3rd/psd_sdk/src/Psd/PsdParseDocument.cpp
+    3rd/psd_sdk/src/Psd/PsdParseImageDataSection.cpp
+    3rd/psd_sdk/src/Psd/PsdParseImageResourcesSection.cpp
+    3rd/psd_sdk/src/Psd/PsdParseLayerMaskSection.cpp
+    3rd/psd_sdk/src/Psd/PsdPch.cpp
+    3rd/psd_sdk/src/Psd/PsdStringUtil.cpp
+    3rd/psd_sdk/src/Psd/PsdSyncFileReader.cpp
+    3rd/psd_sdk/src/Psd/PsdSyncFileWriter.cpp
+)
+target_include_directories(psd_sdk PUBLIC 3rd/psd_sdk/src/Psd)
+if(MSVC)
+    target_compile_options(psd_sdk PRIVATE /utf-8 /W1)
+    set_target_properties(psd_sdk PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- Clipper2 (#1702: 线框合并/去重的多边形布尔运算) ----
 # AngusJohnson/Clipper2 v2.0.1 (zlib License) — union/difference/intersection
 # 仅取 boolean 引擎所需源文件(offset/rectclip为clipper.h聚合头依赖), 无全局副作用
@@ -847,6 +883,7 @@ add_executable(fcc WIN32
     src/image_save.cpp
     src/image_transform.cpp
     src/fcp_format.cpp
+    src/psd_codec.cpp      # PSD/PSB 解码(psd_sdk: 图层/蒙版/16-32位, fcc图层转换)
     src/texture_cache.cpp
     src/gif_player.cpp
     src/webp_player.cpp
@@ -1202,6 +1239,7 @@ target_link_libraries(fcc PRIVATE clipper2)
 target_link_libraries(fcc PRIVATE animated_gif)
 # LibRaw: RAW 数码底片解码(CR3/NEF/ARW/DNG/RAF..., LGPL-2.1, 静态链接未修改源码)
 target_link_libraries(fcc PRIVATE libraw)
+target_link_libraries(fcc PRIVATE psd_sdk)
 # ufbx: FBX 解析（网格/蒙皮/骨骼动画, #1773）
 target_link_libraries(fcc PRIVATE ufbx)
 # fastgltf: glb/glTF 解析（#1951）; 缺失时降级（gltf_model.cpp 编译 stub）
