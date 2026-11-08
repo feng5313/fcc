@@ -15,11 +15,12 @@ rem pay_ui.cpp 以 -DPAY_UI_CORE_ONLY 编入（纯逻辑：金额格式化/事�
 rem 状态机/方案金额；ImGui/Env/i18n 渲染段被编译期裁掉）
 rem P4 起加入 pay_channel.cpp + net/net_http.cpp（网关注入/延迟/浏览器钩子
 rem 隔离网络；net_http 仅链接不实际调用）
+rem #2625 起加入 pay_site.cpp（站点上传/查询; HttpFn 注入隔离网络）
 mkdir build_pay_tests 2>nul
 cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /DPAY_TESTS /DPAY_UI_CORE_ONLY /D_CRT_SECURE_NO_WARNINGS ^
    /Isrc /I3rd\json\single_include ^
    tests\pay\pay_tests.cpp src\pay\pay_core.cpp src\pay\pay_crypto.cpp src\pay\pay_ui.cpp ^
-   src\pay\pay_channel.cpp src\net\net_http.cpp ^
+   src\pay\pay_channel.cpp src\pay\pay_creds_master.cpp src\pay\pay_site.cpp src\net\net_http.cpp ^
    /Fe:build_pay_tests\pay_tests.exe /Fo:build_pay_tests\ ^
    /link bcrypt.lib advapi32.lib winhttp.lib ws2_32.lib
 
@@ -158,3 +159,4 @@ git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄
 | paypal hosted (PDT) | 事件驱动：无 pdt token start 诚实 Fail（setNoDefaultPdtForTest；零网关零浏览器）；webscr URL（return=127.0.0.1 回跳口+rm=1+invoice）；真实回环监听捕获 tx（测试 Winsock 直连注入 kick）→ pollEvent 即刻 cmd=_notify-synch 官方验真四重校验（Completed/mc_gross/mc_currency/invoice）；FAIL/金额不符/invoice 不符/HTTP 500→Fail；无事件 pollEvent 恒 Pending、按钮 check 诚实 Unknown 绝不凭空落账；stop 幂等；浏览器打开失败→Fail；creds JSON 覆盖按钮+token；零配置内嵌默认按钮+默认 PDT 令牌生效（defpdt） |
 | pay_ui state machine | 桩注入 ChannelApi 七场景：start 即时 Fail/Timeout→单次故障豁免；注入 Ok→立即落账；check 按钮（置标志→pump 消费）Unknown→留页提示；pollEvent 事件→即刻落账；取消按钮=检测一次未确认→api.stop+关闭；取消但已付（check Ok）→照常落账 |
 | order ledger (#11336/#11343/#11348/#11350) | 通道 start 登记持久化 → 启动补检测 settle/detach/keep（含幂等、故障保持 pending）；UI 主动落账后补检测跳过；**PayPal 重启补账**：Transaction Search 按 invoice 回查——Processed+金额币种相符才落账，Denied/Returned/Voided→失联，Pending/查无/OAuth 故障→保持 pending 下次再查，无 REST app 凭据→诚实跳过零调用；**线程纪律（风主令#11343）**：账本注册表 I/O 只在后台/工作线程（启动延迟线程 ledgerRefresh→redetect），渲染线程只读内存快照 ledgerSnapshot（变更增量 upsert 即时可见）；**绑定（风主令#11350）**：记录绑本机硬件ID+账户名摘要（POR2，不兼容旧记录），他机/他账户记录一律读不出 |
+| pay site (#2625) | 设备标识规范锚定 sha256(小写账户名+hw16hex)=64小写hex、同参恒定、账户变化即变；仅已结算单上传（pending 剔除）、POST/GET 形态与 URL 断言；本地日配额上传/查询各2次/日（第3次本地拦截零网络）；传输失败(0)回滚不计次；服务器429→quota_hit；查询 count/paid_at 解析；落账异步钩子在测试态禁用（确定性） |

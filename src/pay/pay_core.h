@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace pay {
@@ -14,6 +15,9 @@ struct OrderRec {
     int status = 0;
     char txn[32] = {};   // #2332 风主令：PayPal 回跳拿到的 tx 即刻落盘（重启后可直接 PDT 验真）
 };
+
+// 小写归一账户名（utf8；大小写改名不算换账户）。站点 API 设备标识与订单绑定共用
+std::string accountNameUtf8();
 
 bool orderRegister(const char* orderNo, int channel, uint64_t cents);
 // #2332 风主令：tx 获取即刻落盘（先落盘再验真，防"验真成功后、写库前"崩溃窗口）

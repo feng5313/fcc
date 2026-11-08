@@ -1,0 +1,67 @@
+// =====================================================================================
+// pay_site.h — fcc.zyfun.com 站点 API 客户端（订单上传/查询 v1，事务#2625）
+// =====================================================================================
+// 定位：
+//   * 纯后台设施（无 UI、无 i18n 文案）：落账后尽力上传 + 按需查询。
+//   * 设备标识 = SHA256( lower(账户名 utf8) "|" hex(硬件指纹16B) ) → 64 小写 hex，
+//     与服务端约定的 opaque id 一致（服务端不解读内容，仅作配额/索引键）。
+//   * 流量控制（风主令）：上传/查询 单机各 2 次/日 —— 本地注册表计数先行拦截，
+//     服务端 PostgreSQL 原子配额为权威兜底（双重防线）。
+//   * 传输复用 net::（WinHTTP 同步阻塞）—— 仅 worker 线程调用，渲染线程禁用！
+//   * 明文薄壳：无凭据、无敏感逻辑，不参与 seal 加密清单。
+// =====================================================================================
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace pay {
+namespace site {
+
+struct UploadResult {
+    bool ok = false;          // 请求到达服务器且响应可解析
+    bool quotaHit = false;    // 当日上传配额耗尽（本地计数或服务器 429）
+    int accepted = 0;         // 本次调用新接受订单数
+    int64_t total = 0;        // 服务器侧该设备订单总数
+};
+
+struct QueryResult {
+    bool ok = false;
+    bool quotaHit = false;    // 当日查询配额耗尽
+    int64_t count = 0;        // 成功支付订单个数
+    std::vector<int64_t> paidAt;  // 支付时间（unix 秒，升序，最多 100 条）
+};
+
+// 设备标识（64 小写 hex；账本同机同账户恒定）
+std::string deviceId();
+
+// 上传账本中全部已结算(status==1)订单（服务器按 id+单号幂等去重；超 32 单取最近 32）
+// worker 线程调用
+UploadResult uploadSettled();
+
+// 查询成功支付订单个数与支付时间。worker 线程调用
+QueryResult queryOrders();
+
+// 落账成功后的后台尽力上传（每日限额内；失败静默不重试轰炸；异步，立即返回）
+void notifySettledAsync();
+
+// ---- 传输抽象（生产=net:: WinHTTP 同步；PAY_TESTS 可注入桩） ----
+struct HttpRequest {
+    std::string url;
+    std::string method;   // "GET"/"POST"
+    std::string body;
+    std::string contentType;
+};
+using HttpFn = int (*)(const HttpRequest&, std::string& respBody);  // 返回 HTTP 状态码；0=传输失败
+
+#ifdef PAY_TESTS
+// ---- 测试钩子（交付版不含） ----
+void setHttpForTest(HttpFn fn);              // 注入传输实现（nullptr=恢复桩）
+void setRegKeyForTest(const wchar_t* path);  // 配额注册表键（空=恢复默认）
+void setBaseForTest(const char* url);        // API base URL（空=恢复默认）
+void resetQuotaForTest();                    // 清空本地当日配额计数
+#endif
+
+}  // namespace site
+}  // namespace pay

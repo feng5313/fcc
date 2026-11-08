@@ -16,6 +16,7 @@
 
 #include "pay_core.h"
 #include "pay_crypto.h"
+#include "pay_site.h"
 #include "pay_state_fmt.h"
 #include "fcc_version.h"   // FCC_VERSION_STR: 首数字=0 (0.x.x) → 限时免费态（风主钦定）
 
@@ -930,6 +931,11 @@ bool bindingOkLocked(const uint8_t* p) {
            memcmp(p + orderfmt::bAcct, acct, orderfmt::kBindAcctLen) == 0;
 }
 
+// 站点 API（pay_site）设备标识用：小写归一账户名 utf8（同 accountNameUtf8Locked）
+std::string accountNameUtf8() {
+    return accountNameUtf8Locked();
+}
+
 bool encodeOrderLocked(const OrderRec& rec, std::vector<uint8_t>& blob) {
     ensureOrderKeyLocked();
     uint8_t p[orderfmt::kRecPlain] = {};
@@ -1065,6 +1071,8 @@ bool orderMarkSettled(const char* orderNo) {
     rec.status = 1;
     if (!saveOrderLocked(rec)) return false;
     cacheUpsertLocked(rec);
+    // #2625: 落账成功 → 站点尽力上传（异步后台，每日限额内，失败静默）
+    site::notifySettledAsync();
     return true;
 }
 
@@ -1093,7 +1101,10 @@ bool listOrdersLocked(std::vector<OrderRec>& out) {
         std::wstring wname(name, cch);
         if (wname.size() > 3 && wname.compare(0, 3, std::wstring(orderfmt::kPrefix)) == 0) {
             OrderRec rec;
-            std::string no(wname.begin() + 3, wname.end());
+            std::string no;
+            no.reserve(wname.size() - 3);
+            for (size_t i = 3; i < wname.size(); i++)
+                no.push_back((char)wname[i]);   // 单号 ASCII; 显式收窄消除 C4244
             if (loadOrderLocked(no.c_str(), rec))
                 out.push_back(rec);
         }
@@ -1173,6 +1184,8 @@ bool orderSettleFromRestart(const char* orderNo) {
     rec.status = 1;
     if (!saveOrderLocked(rec)) return false;
     cacheUpsertLocked(rec);
+    // #2625: 重启补账落账 → 站点尽力上传（同 orderMarkSettled）
+    site::notifySettledAsync();
     return true;
 }
 

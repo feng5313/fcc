@@ -711,7 +711,8 @@ if(WIN32)
         src/pay/pay_core.cpp src/pay/pay_crypto.cpp src/pay/pay_ui.cpp
         src/pay/pay_core.h src/pay/pay_crypto.h src/pay/pay_state_fmt.h
         src/pay/pay_ui.h
-        src/pay/pay_channel.cpp)
+        src/pay/pay_channel.cpp
+        src/pay/pay_site.cpp)
 
     if(FCC_PAY_SEAL)
         add_custom_command(
@@ -753,7 +754,8 @@ if(WIN32)
         set(PAY_FCC_SRC ${PAY_DEC_DIR}/pay_core.cpp ${PAY_DEC_DIR}/pay_crypto.cpp
                         ${PAY_DEC_DIR}/pay_ui.cpp
                         ${PAY_DEC_DIR}/pay_channel.cpp
-                        ${PAY_DEC_DIR}/pay_creds_master.cpp)
+                        ${PAY_DEC_DIR}/pay_creds_master.cpp
+                        src/pay/pay_site.cpp)
     else()
         add_custom_command(
             OUTPUT "${PAY_DEC_DIR}/pay_integrity.cpp"
@@ -763,7 +765,8 @@ if(WIN32)
             VERBATIM
         )
         set(PAY_FCC_SRC src/pay/pay_core.cpp src/pay/pay_crypto.cpp src/pay/pay_ui.cpp
-                        src/pay/pay_channel.cpp src/pay/pay_creds_master.cpp)
+                        src/pay/pay_channel.cpp src/pay/pay_creds_master.cpp
+                        src/pay/pay_site.cpp)
     endif()
 endif()
 

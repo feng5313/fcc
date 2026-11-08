@@ -32,6 +32,7 @@
 // pay_ui.cpp 以 -DPAY_UI_CORE_ONLY 编入（纯逻辑；ImGui/Env/i18n 段被裁掉）。
 #include "../../src/pay/pay_core.h"
 #include "../../src/pay/pay_crypto.h"
+#include "../../src/pay/pay_site.h"
 #include "../../src/pay/pay_state_fmt.h"
 #include "../../src/pay/pay_ui.h"
 #include "../../src/pay/pay_channel.h"
@@ -2101,6 +2102,124 @@ static void testOrdersTodayLimit() {
     pay::resetForTest();
 }
 
+// =====================================================================================
+// T27 #2625 风主令：站点订单上传/查询（fcc.zyfun.com API v1）
+// —— 设备标识规范锚定 / 本地日配额(2次/日) / 传输失败回滚 / 服务器429 / 查询解析
+// =====================================================================================
+static int g_siteHttpCalls = 0;
+static std::string g_siteLastUrl, g_siteLastBody, g_siteLastMethod;
+static int g_siteStatus = 200;
+static std::string g_siteResp = "{}";
+
+static int fakeSiteHttp(const pay::site::HttpRequest& r, std::string& body) {
+    g_siteHttpCalls++;
+    g_siteLastUrl = r.url;
+    g_siteLastBody = r.body;
+    g_siteLastMethod = r.method;
+    body = g_siteResp;
+    return g_siteStatus;
+}
+
+static bool allLowerHex64(const std::string& s) {
+    if (s.size() != 64) return false;
+    for (char c : s)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+static void testPaySite() {
+    banner("pay site (#2625): device id / daily quota / upload / query (http injected)");
+    pay::site::setRegKeyForTest(L"Software\\fcc_pay_tests\\site");
+    pay::site::setBaseForTest("https://site.test");
+    pay::site::setHttpForTest(&fakeSiteHttp);
+    pay::site::resetQuotaForTest();
+
+    // ---- 1. 设备标识: 规范锚定 sha256(小写账户名 "|" hw16hex) → 64 小写 hex ----
+    pay::setHwidForTest(nullptr);   // 恢复本机 hw（测试只验证恒定与规范形状）
+    pay::setAccountNameForTest("alice");
+    const std::string idAlice = pay::site::deviceId();
+    CHECK(allLowerHex64(idAlice));
+    CHECK(idAlice == pay::site::deviceId());   // 同参恒定
+    {
+        uint8_t hw[16];
+        paycrypto::hwidFingerprint(hw);
+        std::string mat = std::string("alice") + "|" + paycrypto::toHex(hw, sizeof(hw));
+        uint8_t d[32];
+        paycrypto::sha256((const uint8_t*)mat.data(), mat.size(), d);
+        CHECK(idAlice == paycrypto::toHex(d, sizeof(d)));   // 钉死规范定义
+    }
+    pay::setAccountNameForTest("ALICE");   // 大小写归一后相同 → 同 id
+    CHECK(pay::site::deviceId() == idAlice);
+    pay::setAccountNameForTest("bob2");  // 换账户 → id 变化
+    CHECK(pay::site::deviceId() != idAlice);
+    pay::setAccountNameForTest("");
+
+    // ---- 2. 上传: 仅已结算单、JSON 形状、accepted/total 解析 ----
+    setup();
+    pay::init();
+    CHECK(pay::orderRegister("FCC2026PAYSITE01aa", 0, 3600));
+    CHECK(pay::orderRegister("FCC2026PAYSITE02ab", 1, 3600));
+    CHECK(pay::orderMarkSettled("FCC2026PAYSITE01aa"));
+    pay::ledgerRefresh();
+    g_siteHttpCalls = 0;
+    g_siteStatus = 200;
+    g_siteResp = "{\"id\":\"x\",\"accepted\":1,\"deduped\":0,\"total\":1}";
+    auto up = pay::site::uploadSettled();
+    CHECK(up.ok);
+    CHECK_EQ_U64((uint64_t)up.accepted, 1u);
+    CHECK_EQ_U64((uint64_t)up.total, 1u);
+    CHECK(g_siteHttpCalls == 1);
+    CHECK(g_siteLastMethod == "POST");
+    CHECK(g_siteLastUrl == "https://site.test/api/v1/orders");
+    CHECK(g_siteLastBody.find("\"FCC2026PAYSITE01aa\"") != std::string::npos);   // 已结算单在内
+    CHECK(g_siteLastBody.find("FCC2026PAYSITE02ab") == std::string::npos);       // pending 不上传
+    CHECK(g_siteLastBody.find("\"id\":\"") != std::string::npos);
+
+    // ---- 3. 本地日配额: 2 次/日; 第 3 次本地拦截零网络 ----
+    up = pay::site::uploadSettled();
+    CHECK(up.ok && !up.quotaHit);
+    CHECK(g_siteHttpCalls == 2);
+    up = pay::site::uploadSettled();
+    CHECK(up.quotaHit && !up.ok);
+    CHECK(g_siteHttpCalls == 2);   // 本地拦截: 网络零调用
+
+    // ---- 4. 传输失败(0)回滚不计次; 服务器429计次 ----
+    pay::site::resetQuotaForTest();
+    g_siteStatus = 0;
+    up = pay::site::uploadSettled();
+    CHECK(!up.ok && !up.quotaHit);
+    CHECK(g_siteHttpCalls == 3);
+    g_siteStatus = 200;
+    up = pay::site::uploadSettled();
+    CHECK(up.ok);   // 回滚生效: 配额未被占（若占则此调用 quotaHit）
+    g_siteStatus = 429;
+    up = pay::site::uploadSettled();
+    CHECK(up.quotaHit && !up.ok);   // 服务器429 → quota_hit
+
+    // ---- 5. 查询: count/paid_at 解析、GET 形态、查询配额独立 ----
+    pay::site::resetQuotaForTest();
+    g_siteStatus = 200;
+    g_siteResp = "{\"id\":\"x\",\"count\":2,\"paid_at\":[100,200]}";
+    auto qr = pay::site::queryOrders();
+    CHECK(qr.ok);
+    CHECK_EQ_U64((uint64_t)qr.count, 2u);
+    CHECK(qr.paidAt.size() == 2 && qr.paidAt[0] == 100 && qr.paidAt[1] == 200);
+    CHECK(g_siteLastMethod == "GET");
+    CHECK(g_siteLastUrl.rfind("https://site.test/api/v1/orders?id=", 0) == 0);
+    CHECK(g_siteLastUrl.size() > strlen("https://site.test/api/v1/orders?id="));
+    qr = pay::site::queryOrders();
+    CHECK(qr.ok);
+    qr = pay::site::queryOrders();
+    CHECK(qr.quotaHit && !qr.ok);   // 查询第 3 次: 本地拦截
+
+    // ---- 收尾: 恢复默认（防污染后续测试与真实注册表） ----
+    pay::site::resetQuotaForTest();
+    pay::site::setHttpForTest(nullptr);
+    pay::site::setRegKeyForTest(nullptr);
+    pay::site::setBaseForTest(nullptr);
+    pay::resetForTest();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -2139,6 +2258,7 @@ int main() {
     testPaypalRedetectSearch();
     testPaypalTxnRedetect();
     testOrdersTodayLimit();
+    testPaySite();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

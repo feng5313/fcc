@@ -56,6 +56,7 @@
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
 #include "ext_pay.h"        // extpay域 — 插件/扩展单独付费(注册表记录/声明/对话框)
+#include "pay/pay_site.h"   // paysite域 — fcc.zyfun.com 订单上传/查询(#2625)
 #include "hot_reload.h"     // hotreload域 — 热重载/Shader编译状态查询(#2077)
 #include "settings_ui.h"    // market域 — addLocalPkgDir/removeLocalPkgDir/
                             // localPkgDirs(本地扩展目录管理; UI「添加本地
@@ -1185,6 +1186,42 @@ static bool rpcExtPay(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// ---- paysite 域 — fcc.zyfun.com 站点订单上传/查询（#2625; 后台设施） ----
+// ops: help / id / upload / query
+// 注意: 网络调用为同步阻塞（net::），仅限 worker 线程域（debug-server/Lua 工作线程）；
+//       单机上传/查询各 2 次/日（本地计数+服务器配额双防），超限回 quota_hit=true。
+static bool rpcPaySite(const char* op, const nlohmann::json& args,
+                       nlohmann::json& out) {
+    if (!strcmp(op, "help")) {
+        out["domain"] = "paysite";
+        out["ops"] = {"id", "upload", "query"};
+        out["note"] = "fcc.zyfun.com 订单上传/查询; 上传/查询各2次/日(设备配额)";
+        return true;
+    }
+    if (!strcmp(op, "id")) {
+        out["device_id"] = pay::site::deviceId();
+        return true;
+    }
+    if (!strcmp(op, "upload")) {
+        auto r = pay::site::uploadSettled();
+        out["ok"] = r.ok;
+        out["quota_hit"] = r.quotaHit;
+        out["accepted"] = r.accepted;
+        out["total"] = r.total;
+        return true;
+    }
+    if (!strcmp(op, "query")) {
+        auto r = pay::site::queryOrders();
+        out["ok"] = r.ok;
+        out["quota_hit"] = r.quotaHit;
+        out["count"] = r.count;
+        out["paid_at"] = r.paidAt;
+        return true;
+    }
+    out["error"] = std::string("paysite: unknown op '") + op + "'";
+    return true;
+}
+
 // ---- log 域 — 统一日志查询/搜索(log.cpp环形缓冲+文件) ----
 // info{}/tail{n}/read{from,n}/search{q,limit,from_end}/clear{}
 static bool rpcLog(const char* op, const nlohmann::json& args,
@@ -2054,6 +2091,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
         else if (strcmp(domain, "market") == 0) handled = rpcMarket(op, args, out);
         else if (strcmp(domain, "extpay") == 0) handled = rpcExtPay(op, args, out);
+        else if (strcmp(domain, "paysite") == 0) handled = rpcPaySite(op, args, out);
         else if (strcmp(domain, "log") == 0) handled = rpcLog(op, args, out);
         else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
         else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
