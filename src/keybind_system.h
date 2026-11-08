@@ -55,6 +55,8 @@ struct ActionDef {
     std::string description; // detailed description for help
     std::string category;    // for grouping in UI
     bool fixedBinding;       // true = cannot rebind (e.g. F1)
+    bool hidden = false;     // true = 键鼠设置UI不显示(仍注册: 已有绑定
+                             // /isKnownUIAction/debug-server自动化可用)
 };
 
 class KeyBindSystem {

@@ -234,12 +234,16 @@ void KeyBindSystem::initDefaults() {
       {"open_extensions_settings", "打开设置「扩展」页（插件/扩展管理）", "设置",
        false},
 
-      // Pay dialog（无默认绑定；键位绑定与 debug-server 自动化入口）
-      {"open_pay_dialog", "打开付费支持对话框", "付费", false},
-      {"pay_confirm", "付费对话框：确认支付", "付费", false},
-      {"pay_check", "付费对话框：我已完成支付（检测一次）", "付费", false},
-      {"pay_cancel", "付费对话框：取消支付（检测后关闭）", "付费", false},
-      {"pay_close", "付费对话框：关闭", "付费", false},
+      // Pay dialog（无默认绑定；键位绑定与 debug-server 自动化入口）。
+      // hidden=true: 键鼠设置UI不显示付费分类（#2629风主令）；action注册
+      // 保留 — debug-server ui.trigger 自动化与既有用户绑定仍可达。
+      {"open_pay_dialog", "打开付费支持对话框", "付费", false, true},
+      {"pay_confirm", "付费对话框：确认支付", "付费", false, true},
+      {"pay_check", "付费对话框：我已完成支付（检测一次）", "付费", false,
+       true},
+      {"pay_cancel", "付费对话框：取消支付（检测后关闭）", "付费", false,
+       true},
+      {"pay_close", "付费对话框：关闭", "付费", false, true},
 
       // Debug / AI (热键可改; debug-server开启时同步开启日志文件)
       {"toggle_debug_server", "启动/关闭调试服务 debug-server（含日志）", "调试",
@@ -998,6 +1002,7 @@ void KeyBindSystem::renderTab() {
 
   std::string currentCategory;
   for (auto &act : m_actions) {
+    if (act.hidden) continue;  // 隐藏action不渲染(#2629付费分类)
     if (act.category != currentCategory) {
       currentCategory = act.category;
       // 分类标题跨两栏
