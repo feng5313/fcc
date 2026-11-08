@@ -2212,6 +2212,21 @@ static void testPaySite() {
     qr = pay::site::queryOrders();
     CHECK(qr.quotaHit && !qr.ok);   // 查询第 3 次: 本地拦截
 
+    // ---- 6. 访问令牌/URL(#12400): URL 形态 + 令牌 base64url 形状
+    //      （可逆性由部署侧 mktoken -in 解密回 id|marker 端到端验证） ----
+    pay::site::setBaseForTest(nullptr);   // 恢复默认域名
+    std::string url = pay::site::visitUrl();
+    CHECK(url.rfind("https://fcc.zyfun.com/?v=", 0) == 0);
+    std::string tok = url.substr(strlen("https://fcc.zyfun.com/?v="));
+    CHECK(tok.size() >= 140 && tok.size() <= 200);   // iv12+ct81+tag16 → b64≈144
+    bool b64ok = !tok.empty();
+    for (char c : tok)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            b64ok = false;
+    CHECK(b64ok);
+    CHECK(pay::site::visitUrl() != url);   // 每次随机 iv → 令牌不重复
+
     // ---- 收尾: 恢复默认（防污染后续测试与真实注册表） ----
     pay::site::resetQuotaForTest();
     pay::site::setHttpForTest(nullptr);

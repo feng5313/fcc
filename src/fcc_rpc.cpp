@@ -1194,12 +1194,17 @@ static bool rpcPaySite(const char* op, const nlohmann::json& args,
                        nlohmann::json& out) {
     if (!strcmp(op, "help")) {
         out["domain"] = "paysite";
-        out["ops"] = {"id", "upload", "query"};
+        out["ops"] = {"id", "url", "upload", "query"};
         out["note"] = "fcc.zyfun.com 订单上传/查询; 上传/查询各2次/日(设备配额)";
         return true;
     }
     if (!strcmp(op, "id")) {
         out["device_id"] = pay::site::deviceId();
+        return true;
+    }
+    if (!strcmp(op, "url")) {
+        // 官网访问 URL(?v=可逆加密令牌识别来源; 风主令#12400) — 设置关于页同源
+        out["url"] = pay::site::visitUrl();
         return true;
     }
     if (!strcmp(op, "upload")) {

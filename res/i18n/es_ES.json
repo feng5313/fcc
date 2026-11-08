@@ -2,6 +2,7 @@
   "code": "es_ES",
   "name": "Español",
   "translations": {
+    "访问网站": "Visitar el sitio",
     "相机视角 (度)": "Campo de visión (°)",
     "已保存": "Guardado",
     "输入文字": "Ingresar texto",

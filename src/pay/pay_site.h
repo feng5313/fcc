@@ -43,6 +43,11 @@ UploadResult uploadSettled();
 // 查询成功支付订单个数与支付时间。worker 线程调用
 QueryResult queryOrders();
 
+// 官网访问 URL: https://fcc.zyfun.com/?v=<AES-GCM 令牌>
+// 令牌 = 可逆加密(硬件ID+账户 SHA256 | 特殊标记), 站点解密验标记后按设备识别
+// 访问来源（风主令 #12400）。UI 线程可用（无网络调用）。
+std::string visitUrl();
+
 // 落账成功后的后台尽力上传（每日限额内；失败静默不重试轰炸；异步，立即返回）
 void notifySettledAsync();
 
@@ -52,6 +57,7 @@ struct HttpRequest {
     std::string method;   // "GET"/"POST"
     std::string body;
     std::string contentType;
+    std::string visitToken;   // X-Visit-Token 头（站点识别访问来源, #12400）
 };
 using HttpFn = int (*)(const HttpRequest&, std::string& respBody);  // 返回 HTTP 状态码；0=传输失败
 

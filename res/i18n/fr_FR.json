@@ -2,6 +2,7 @@
   "code": "fr_FR",
   "name": "Français",
   "translations": {
+    "访问网站": "Visiter le site",
     "相机视角 (度)": "Champ de vision (°)",
     "已保存": "Enregistré",
     "输入文字": "Saisir le texte",

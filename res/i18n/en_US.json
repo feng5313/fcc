@@ -2,6 +2,7 @@
   "code": "en_US",
   "name": "English",
   "translations": {
+    "访问网站": "Visit website",
     "相机视角 (度)": "Camera FOV (°)",
     "已保存": "Saved",
     "拖拽选择截屏区域    ESC 取消": "Drag to select    ESC to cancel",

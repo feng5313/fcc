@@ -73,6 +73,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "fpk.h"             // 扩展页: vfsListDir枚举扩展包(磁盘+fpk内置)
 #include "plugin_market.h"   // 扩展页: GitHub 搜索/下载安装/更新检测
 #include "ext_pay.h"         // 扩展页: 插件/扩展付费声明与付费入口
+#include "pay/pay_site.h"    // 关于页: 官网访问 URL(携带识别令牌, #12400)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -6352,6 +6353,22 @@ void renderSettingsWindow() {
       ImGui::TextUnformatted(
           _("在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。"));
       ImGui::PopTextWrapPos();
+
+      // 官方网站: 点击访问(URL 携带硬件ID+账户 SHA256 的可逆加密令牌,
+      // 站点解密识别访问来源; 风主令 #12400)
+      {
+        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::TextColored(getAccentColor(), "https://fcc.zyfun.com");
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s", _("访问网站"));
+          ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+          ShellExecuteW(nullptr, L"open",
+                        fcc::utf8ToWide(pay::site::visitUrl()).c_str(),
+                        nullptr, nullptr, SW_SHOWNORMAL);
+        }
+      }
 
       ImGui::Dummy(ImVec2(0, 6));
       ImGui::Separator();

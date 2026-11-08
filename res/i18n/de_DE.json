@@ -2,6 +2,7 @@
   "code": "de_DE",
   "name": "Deutsch",
   "translations": {
+    "访问网站": "Website besuchen",
     "相机视角 (度)": "Kamerablickfeld (°)",
     "已保存": "Gespeichert",
     "输入文字": "Text eingeben",

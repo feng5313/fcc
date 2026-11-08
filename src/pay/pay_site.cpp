@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <thread>
@@ -36,6 +38,10 @@ namespace site {
 // ---- 配置常量 ----
 static const wchar_t* kQuotaKeyDefault = L"Software\\FlowSeeSee\\site";
 static const char* kBaseDefault = "https://fcc.zyfun.com";
+static const char* kVisitMarker = "fccweb-visit-v1";
+// 访问令牌共享密钥（与服务端 /etc/fccweb.env VISIT_KEY 一致; 风主令 #12400）
+static const char* kVisitKeyHex =
+    "d4e544066d47c834c340985383a8d2ef354f52cfd3955335babba88f5c0fbc2b";
 static const uint32_t kTimeoutMs = 10000;
 static const int kDailyQuota = 2;          // 上传/查询 各 2 次/日（风主令）
 static const size_t kMaxOrdersPerUpload = 32;  // 服务端单请求上限
@@ -66,6 +72,8 @@ static std::string baseUrl() {
 // ---------------------------------------------------------------------------
 static int productionHttp(const HttpRequest& r, std::string& respBody) {
     net::HttpHeaders headers;
+    if (!r.visitToken.empty())
+        headers.push_back({"X-Visit-Token", r.visitToken});   // 站点识别访问来源(#12400)
     if (r.method == "POST" && !r.contentType.empty())
         headers.push_back({"Content-Type", r.contentType});
     net::HttpResult res = (r.method == "GET")
@@ -101,6 +109,64 @@ std::string deviceId() {
     uint8_t d[32] = {};
     paycrypto::sha256((const uint8_t*)mat.data(), mat.size(), d);
     return paycrypto::toHex(d, sizeof(d));
+}
+
+// ---------------------------------------------------------------------------
+// 访问令牌(#12400): AES-256-GCM( "<设备id>|fccweb-visit-v1" ) → base64url(iv|ct|tag)
+// 服务端以共享 VISIT_KEY 解密验标记 → 识别访问来源（限次主体=设备id 而非 IP）
+// ---------------------------------------------------------------------------
+static void hexToBytes(const char* hex, uint8_t* out, size_t n) {
+    static const char* hexd = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        const char* hi = strchr(hexd, hex[i * 2]);
+        const char* lo = strchr(hexd, hex[i * 2 + 1]);
+        out[i] = (uint8_t)(((hi ? hi - hexd : 0) << 4) | (lo ? lo - hexd : 0));
+    }
+}
+
+static std::string b64url(const uint8_t* d, size_t n) {
+    static const char* tbl =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    out.reserve((n * 8 + 5) / 6);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < n; i++) {
+        acc = (acc << 8) | d[i];
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            out += tbl[(acc >> bits) & 63];
+        }
+    }
+    if (bits > 0) out += tbl[(acc << (6 - bits)) & 63];
+    return out;
+}
+
+std::string visitToken() {
+    uint8_t key[32];
+    hexToBytes(kVisitKeyHex, key, sizeof(key));
+    uint8_t iv[12];
+    if (!paycrypto::randBytes(iv, sizeof(iv))) return "";
+    const std::string plain = deviceId() + "|" + kVisitMarker;
+    std::vector<uint8_t> ct(plain.size());
+    uint8_t tag[16];
+    if (!paycrypto::aesGcm(key, iv, nullptr, 0,
+                           (const uint8_t*)plain.data(), plain.size(),
+                           ct.data(), tag, true))
+        return "";
+    std::vector<uint8_t> blob;
+    blob.reserve(sizeof(iv) + ct.size() + sizeof(tag));
+    blob.insert(blob.end(), iv, iv + sizeof(iv));
+    blob.insert(blob.end(), ct.begin(), ct.end());
+    blob.insert(blob.end(), tag, tag + sizeof(tag));
+    return b64url(blob.data(), blob.size());
+}
+
+std::string visitUrl() {
+    std::string tok = visitToken();
+    if (tok.empty()) return kBaseDefault;   // 极端失败降级: 裸 URL(匿名限次)
+    return std::string(kBaseDefault) + "/?v=" + tok;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +302,7 @@ UploadResult uploadSettled() {
     hreq.method = "POST";
     hreq.contentType = "application/json";
     hreq.body = req.dump();
+    hreq.visitToken = visitToken();   // 站点识别访问来源(#12400)
     std::string resp;
     int st = httpCall(hreq, resp);
     if (st == 0) { quotaRollback(true); return out; }   // 传输失败不计次
@@ -261,6 +328,7 @@ QueryResult queryOrders() {
     HttpRequest hreq;
     hreq.url = baseUrl() + "/api/v1/orders?id=" + deviceId();
     hreq.method = "GET";
+    hreq.visitToken = visitToken();   // 站点识别访问来源(#12400)
     std::string resp;
     int st = httpCall(hreq, resp);
     if (st == 0) { quotaRollback(false); return out; }
