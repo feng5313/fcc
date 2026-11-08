@@ -167,7 +167,12 @@ std::string visitToken() {
     return b64url(blob.data(), blob.size());
 }
 
+static bool jumpAllow();   // 前置: 定义于配额区后（#12412 跳转限流）
+
 std::string visitUrl() {
+    // 主动限流（#12412 风主令：避免频繁访问服务器）：每日至多 kMaxJumpsPerDay 次
+    // （与服务器侧匿名访问日限 10 次一致），超限返回空串——不发起任何网络访问
+    if (!jumpAllow()) return "";
     std::string tok = visitToken();
     if (tok.empty()) return kBaseDefault;   // 极端失败降级: 裸 URL(匿名限次)
     return std::string(kBaseDefault) + "/?v=" + tok;
@@ -284,6 +289,44 @@ static void quotaRollback(bool upload) {
 }
 
 // ---------------------------------------------------------------------------
+// 官网跳转限流（#12412 风主令：主动避免频繁访问服务器）：注册表命名值
+// jday=yyyymmdd / jn=计数，每日至多 2 次（与服务器上传/查询日配额一致）
+// ---------------------------------------------------------------------------
+static const int kMaxJumpsPerDay = 2;
+
+static bool jumpAllow() {
+    std::lock_guard<std::mutex> lk(g_quotaMx);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, quotaKey(), 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, nullptr,
+                        &k, nullptr) != ERROR_SUCCESS)
+        return true;   // 注册表异常不拦正常访问
+    wchar_t jday[16] = {};
+    DWORD jdayLen = sizeof(jday), type = 0;
+    DWORD jn = 0, cb = sizeof(DWORD);
+    bool sameDay =
+        RegQueryValueExW(k, L"jday", nullptr, &type, (LPBYTE)jday, &jdayLen) == ERROR_SUCCESS &&
+        type == REG_SZ;
+    std::wstring cur(jday, jdayLen / sizeof(wchar_t));
+    while (!cur.empty() && cur.back() == L'\0') cur.pop_back();
+    if (sameDay && RegQueryValueExW(k, L"jn", nullptr, nullptr, (LPBYTE)&jn, &cb) != ERROR_SUCCESS)
+        sameDay = false;
+    if (!sameDay || cur != todayStr()) {
+        jn = 0;
+        std::wstring d = todayStr();
+        RegSetValueExW(k, L"jday", 0, REG_SZ, (const BYTE*)d.c_str(),
+                       (DWORD)((d.size() + 1) * sizeof(wchar_t)));
+    }
+    bool allow = (int)jn < kMaxJumpsPerDay;
+    if (allow) {
+        jn++;
+        RegSetValueExW(k, L"jn", 0, REG_DWORD, (const BYTE*)&jn, sizeof(jn));
+    }
+    RegCloseKey(k);
+    return allow;
+}
+
+// ---------------------------------------------------------------------------
 // 上传
 // ---------------------------------------------------------------------------
 UploadResult uploadSettled() {
@@ -293,9 +336,11 @@ UploadResult uploadSettled() {
 
     json orders = json::array();
     std::vector<json> items;
+    std::vector<std::string> pickedNos;   // 本次实际发送的单号（成功后逐单标记）
     items.reserve(led.size());
     for (const auto& r : led) {
-        if (r.status != 1) continue;   // 仅已结算订单
+        // 仅已结算且未成功上报过的订单（#12411 风主令：注册表标记严格防重复上传）
+        if (r.status != 1 || r.uploaded) continue;
         json o;
         // 支付时间：账本仅存订单创建 FILETIME（落账时刻未持久化；当面付/PDT 从
         // 创建到结算差异数分钟内），以创建时间作为 paid_at 上报
@@ -309,9 +354,9 @@ UploadResult uploadSettled() {
                             (int64_t)r.amountCents, at, std::string(r.txn));
         items.push_back(o);
     }
-    if (items.empty()) { out.ok = true; return out; }   // 无已结算订单：不耗配额
+    if (items.empty()) { out.ok = true; return out; }   // 无待上报订单：不耗配额
 
-    // 服务端单请求 ≤32：超限取最近 32 单（幂等去重下其余留待下日轮转）
+    // 服务端单请求 ≤32：超限取最近 32 单（其余留待下日轮转）
     if (items.size() > kMaxOrdersPerUpload) {
         // 按时间降序取前 32（简单选择：逐个剔除最旧）
         std::vector<size_t> idx(items.size());
@@ -325,6 +370,7 @@ UploadResult uploadSettled() {
     } else {
         orders = json(items);
     }
+    for (const auto& o : orders) pickedNos.push_back(o["no"].get<std::string>());
 
     if (!quotaTake(true)) { out.quotaHit = true; return out; }
 
@@ -347,8 +393,11 @@ UploadResult uploadSettled() {
         out.accepted = j.value("accepted", 0);
         out.total = j.value("total", (int64_t)0);
         out.ok = true;
+        // 服务器 2xx = 本批全部登记成功（新接受或幂等去重）→ 逐单标记，
+        // 之后永不再传（#12411 防重复上传）
+        for (const auto& no : pickedNos) orderMarkUploaded(no.c_str());
     } catch (...) {
-        // 2xx 但响应异常：视为失败（配额已计次，服务器已收到）
+        // 2xx 但响应异常：视为失败（配额已计次，服务器已收到；不标记，下次重传由服务端幂等）
     }
     return out;
 }

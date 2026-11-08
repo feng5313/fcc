@@ -2196,26 +2196,56 @@ static void testPaySite() {
         }
     }
 
-    // ---- 3. 本地日配额: 2 次/日; 第 3 次本地拦截零网络 ----
+    // ---- 3. 上报标记(#12411): 成功后注册表标记, 严格避免重复上传 ----
+    // (第 2 节 FCC2026PAYSITE01aa 已成功上报并被标记)
+    pay::site::resetQuotaForTest();
+    g_siteHttpCalls = 0;
     up = pay::site::uploadSettled();
     CHECK(up.ok && !up.quotaHit);
-    CHECK(g_siteHttpCalls == 2);
+    CHECK(g_siteHttpCalls == 0);   // 无待上报单: 零网络零配额
+    {
+        std::vector<pay::OrderRec> led;
+        pay::ledgerSnapshot(led);
+        bool found = false;
+        for (const auto& r : led)
+            if (strcmp(r.orderNo, "FCC2026PAYSITE01aa") == 0) {
+                found = true;
+                CHECK(r.status == 1 && r.uploaded == 1);   // 快照带已上报标记
+            }
+        CHECK(found);
+    }
+    // 新结算单 → 重新进入待传队列; 本地配额 2 次/日, 第 3 次本地拦截零网络
+    CHECK(pay::orderRegister("FCC2026PAYSITE03ab", 0, 3600));
+    CHECK(pay::orderMarkSettled("FCC2026PAYSITE03ab"));
+    pay::ledgerRefresh();
+    g_siteResp = "{\"id\":\"x\",\"accepted\":1,\"deduped\":0,\"total\":1}";
+    up = pay::site::uploadSettled();                        // 耗 1 次
+    CHECK(up.ok && !up.quotaHit && g_siteHttpCalls == 1);
+    up = pay::site::uploadSettled();                        // 已标记: 零网络不耗次
+    CHECK(up.ok && !up.quotaHit && g_siteHttpCalls == 1);
+    CHECK(pay::orderRegister("FCC2026PAYSITE04cd", 1, 3600));
+    CHECK(pay::orderMarkSettled("FCC2026PAYSITE04cd"));
+    pay::ledgerRefresh();
+    up = pay::site::uploadSettled();                        // 耗 2 次
+    CHECK(up.ok && g_siteHttpCalls == 2);
+    CHECK(pay::orderRegister("FCC2026PAYSITE05ef", 0, 3600));
+    CHECK(pay::orderMarkSettled("FCC2026PAYSITE05ef"));
+    pay::ledgerRefresh();
     up = pay::site::uploadSettled();
-    CHECK(up.quotaHit && !up.ok);
-    CHECK(g_siteHttpCalls == 2);   // 本地拦截: 网络零调用
+    CHECK(up.quotaHit && !up.ok && g_siteHttpCalls == 2);   // 本地拦截: 网络零调用
 
-    // ---- 4. 传输失败(0)回滚不计次; 服务器429计次 ----
+    // ---- 4. 失败不标记: 传输失败(0)回滚不计次, 单仍待传; 成功后标记 ----
     pay::site::resetQuotaForTest();
     g_siteStatus = 0;
-    up = pay::site::uploadSettled();
+    up = pay::site::uploadSettled();                        // FCC...05ef 仍在队列
     CHECK(!up.ok && !up.quotaHit);
     CHECK(g_siteHttpCalls == 3);
     g_siteStatus = 200;
-    up = pay::site::uploadSettled();
-    CHECK(up.ok);   // 回滚生效: 配额未被占（若占则此调用 quotaHit）
-    g_siteStatus = 429;
-    up = pay::site::uploadSettled();
-    CHECK(up.quotaHit && !up.ok);   // 服务器429 → quota_hit
+    up = pay::site::uploadSettled();                        // 回滚生效: 配额未被占
+    CHECK(up.ok);
+    CHECK(g_siteHttpCalls == 4);
+    up = pay::site::uploadSettled();                        // 成功已标记: 零网络
+    CHECK(up.ok && g_siteHttpCalls == 4);
 
     // ---- 5. 查询: count/paid_at 解析、GET 形态、查询配额独立 ----
     pay::site::resetQuotaForTest();
@@ -2233,10 +2263,10 @@ static void testPaySite() {
     qr = pay::site::queryOrders();
     CHECK(qr.quotaHit && !qr.ok);   // 查询第 3 次: 本地拦截
 
-    // ---- 6. 访问令牌/URL(#12400): URL 形态 + 令牌 base64url 形状
+    // ---- 6. 访问令牌/URL(#12400) + 跳转限流(#12412: 每日至多2次) ----
     //      （可逆性由部署侧 mktoken -in 解密回 id|marker 端到端验证） ----
     pay::site::setBaseForTest(nullptr);   // 恢复默认域名
-    std::string url = pay::site::visitUrl();
+    std::string url = pay::site::visitUrl();   // 跳转 1/2
     CHECK(url.rfind("https://fcc.zyfun.com/?v=", 0) == 0);
     std::string tok = url.substr(strlen("https://fcc.zyfun.com/?v="));
     CHECK(tok.size() >= 140 && tok.size() <= 200);   // iv12+ct81+tag16 → b64≈144
@@ -2246,7 +2276,11 @@ static void testPaySite() {
               (c >= '0' && c <= '9') || c == '-' || c == '_'))
             b64ok = false;
     CHECK(b64ok);
-    CHECK(pay::site::visitUrl() != url);   // 每次随机 iv → 令牌不重复
+    CHECK(pay::site::visitUrl() != url);       // 跳转 2/2: 每次随机 iv → 令牌不重复
+    CHECK(pay::site::visitUrl().empty());      // 跳转 3/3: 超日限返回空串, 不访问网络
+    pay::site::resetQuotaForTest();            // 清跳转计数
+    std::string u4 = pay::site::visitUrl();    // 计数清零后恢复
+    CHECK(u4.rfind("https://fcc.zyfun.com/?v=", 0) == 0);
 
     // ---- 收尾: 恢复默认（防污染后续测试与真实注册表） ----
     pay::site::resetQuotaForTest();

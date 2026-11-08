@@ -1022,12 +1022,17 @@ bool loadOrderLocked(const char* orderNo, OrderRec& out) {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kp.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS)
         return false;
     DWORD type = 0, cb = 0;
+    out.uploaded = 0;   // 先复位（up 命名值存在且=1 时再置位）
     LONG rc = RegQueryValueExW(k, L"", nullptr, &type, nullptr, &cb);
     std::vector<uint8_t> raw;
     if (rc == ERROR_SUCCESS && type == REG_BINARY && cb == orderfmt::kRecBlob) {
         raw.resize(cb);
         rc = RegQueryValueExW(k, L"", nullptr, nullptr, raw.data(), &cb);
     }
+    // 官网上报标记（命名值 up; 与 POR2 默认值共存, #12411 防重复上传）
+    DWORD up = 0, cbUp = sizeof(DWORD);
+    if (RegQueryValueExW(k, L"up", nullptr, nullptr, (LPBYTE)&up, &cbUp) == ERROR_SUCCESS && up == 1)
+        out.uploaded = 1;
     RegCloseKey(k);
     if (rc != ERROR_SUCCESS || raw.size() != orderfmt::kRecBlob) return false;
     return decodeOrderLocked(raw.data(), raw.size(), out) &&
@@ -1083,6 +1088,27 @@ bool orderMarkDetached(const char* orderNo) {
     if (!loadOrderLocked(orderNo, rec) || rec.status != 0) return false;
     rec.status = 2;
     if (!saveOrderLocked(rec)) return false;
+    cacheUpsertLocked(rec);
+    return true;
+}
+
+// 官网上报成功标记（#12411 风主令：严格避免重复上传）。仅已结算单可标记；
+// 命名值 up 与 POR2 默认值同键共存，save 重写 POR2 不影响标记。
+bool orderMarkUploaded(const char* orderNo) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_init || !orderNo || !orderNo[0]) return false;
+    OrderRec rec;
+    if (!loadOrderLocked(orderNo, rec) || rec.status != 1) return false;
+    std::wstring kp = orderKeyPathLocked(orderNo);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kp.c_str(), 0, nullptr, 0, KEY_WRITE,
+                        nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return false;
+    DWORD one = 1;
+    LONG rc = RegSetValueExW(k, L"up", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
+    RegCloseKey(k);
+    if (rc != ERROR_SUCCESS) return false;
+    rec.uploaded = 1;
     cacheUpsertLocked(rec);
     return true;
 }

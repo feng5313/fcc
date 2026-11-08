@@ -14,6 +14,7 @@ struct OrderRec {
     uint64_t createdFt = 0;
     int status = 0;
     char txn[32] = {};   // #2332 风主令：PayPal 回跳拿到的 tx 即刻落盘（重启后可直接 PDT 验真）
+    int uploaded = 0;    // 已成功上报官网标记（内存态; 持久化=订单子键命名值 up, 不动 POR2 记录）
 };
 
 // 小写归一账户名（utf8；大小写改名不算换账户）。站点 API 设备标识与订单绑定共用
@@ -24,6 +25,8 @@ bool orderRegister(const char* orderNo, int channel, uint64_t cents);
 bool orderSetTxn(const char* orderNo, const char* txn);
 bool orderMarkSettled(const char* orderNo);
 bool orderMarkDetached(const char* orderNo);
+// 官网上报标记（订单子键命名值 up=1; 上传成功后调用, 严格避免重复上传）
+bool orderMarkUploaded(const char* orderNo);
 size_t orderListPending(std::vector<OrderRec>& out);
 size_t orderListAll(std::vector<OrderRec>& out);
 bool orderSettleFromRestart(const char* orderNo);

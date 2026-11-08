@@ -6364,9 +6364,10 @@ void renderSettingsWindow() {
           ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-          ShellExecuteW(nullptr, L"open",
-                        fcc::utf8ToWide(pay::site::visitUrl()).c_str(),
-                        nullptr, nullptr, SW_SHOWNORMAL);
+          // 每日至多2次（与服务器日配额一致, #12412）; 超限 visitUrl() 返回空——不跳转
+          std::wstring url = fcc::utf8ToWide(pay::site::visitUrl());
+          if (!url.empty())
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
       }
 
