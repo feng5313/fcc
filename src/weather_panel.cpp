@@ -230,7 +230,7 @@ void skySection() {
         // 0~120 (最大现实1秒=特效2小时); 0=对应现实时间(1:1实时)
         sliderF(_("循环速度 (分/秒)"), &p.cycleSpeed, 0.0f, 120.0f, "%.1f");
     sliderF(_("太阳方位 (度)"), &p.sunAzimuth, 0.0f, 360.0f, "%.0f");
-    sliderF(_("正午太阳高度 (度)"), &p.sunMaxElev, 0.0f, 88.0f, "%.0f");
+    sliderF(_("太阳高度 (度)"), &p.sunMaxElev, 0.0f, 88.0f, "%.0f");
     sliderF(_("月相"), &p.moonPhase, 0.0f, 1.0f);
     {
         const char* dayLabel = st.dayF > 0.75f ? _("白天")
@@ -352,7 +352,7 @@ void skySection() {
         float sl = (p.horizonV >= 0.0f)
                        ? 1.0f - p.horizonV
                        : 1.0f - std::clamp(st.horizonV, 0.0f, 1.0f);
-        if (sliderF(_("天际线 (0=底部天空,1=顶部地面)"), &sl, 0.0f, 1.0f))
+        if (sliderF(_("天际线"), &sl, 0.0f, 1.0f))
             p.horizonV = 1.0f - std::clamp(sl, 0.0f, 1.0f);
     }
     // #10112风主令: 每种线框mask独立边缘融合 — 此滑条只管天空线框
