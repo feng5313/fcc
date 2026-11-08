@@ -1243,6 +1243,10 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     // 视频缩略图由 thumbWorker → libmpv vp_video_thumbnail，不经过此函数。
     if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
         return result;
+    // 3D模型(.fbx/.glb/.gltf): 非图片, 主链走loadFbxScene; 若落入此函数
+    // 会一路坠入WIC系统解码器探测黑洞(实测对glb不返回>7s, 白占线程)。
+    if (ImageList::isFbxFile(fp))
+        return result;
 
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
@@ -1780,6 +1784,9 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
     fs::path fp = utf8ToPath(path);
     // 音视频不走此路径
     if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
+        return empty;
+    // 3D模型非图片(主链loadFbxScene), 且会坠入WIC探测黑洞 — 提前拒绝
+    if (ImageList::isFbxFile(fp))
         return empty;
 
     std::string ext = fp.extension().string();

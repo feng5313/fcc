@@ -587,8 +587,14 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
     }).detach();
 }
 
+bool started() { return s.started.load(); }
+
 bool presentWithHwnd(HWND hwnd) {
     if (!hwnd || s.tornDown || s.presented) return false;
+    // 阶段1从未发起(prepareAsyncKick未调用: glb/fbx模型/视频/音乐等不在
+    // WARP静态图白名单的启动) → 无先行图可等, 不挂起。否则 awaitPresent
+    // 悬挂且 s.dead 永不置位(无线程), dx11Init #2604 白等满500ms超时。
+    if (!s.started.load()) return false;
     // (#2345大图) 阶段1未就绪(大图解码中) — 挂起等泵重试, 不放弃
     // (放弃=WARP图永不上屏, 用户干等NV接管~2s)
     if (!s.ready.load()) {

@@ -30,6 +30,9 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
 /// 阶段2(主线程, 窗口创建后): WARP首图上屏(DComp)。
 /// 成功=true: 持有窗口DComp target供dx11Init接管。合成未就绪/失败=false。
 bool presentWithHwnd(HWND hwnd);
+// 阶段1是否已发起(prepareAsyncKick调用过) — 未发起时presentWithHwnd
+// 直接false(无先行图可等), 供启动日志区分"未启动"与"解码挂起"。
+bool started();
 
 /// 是否持有(呈现中)先行状态 — dx11Init的DComp段优先接管。
 bool holdsPresentation();

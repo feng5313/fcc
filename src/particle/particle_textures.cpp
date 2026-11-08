@@ -1644,7 +1644,17 @@ bool ParticleTextureManager::declareDynSlotDims(const std::string& name,
     return true;
 }
 
-void ParticleTextureManager::relayout() {
+void ParticleTextureManager::flushRelayoutNow() {
+    // 仅owner线程(GL/DX上下文) — 与flushPendingUploads开头同一路由;
+    // 无排队幂等零操作, 有排队同步执行(声明方已在declareDynSlotDims
+    // 落盘, initSlotDims重读一致)。skipTrial: 调用方(查看器注入)已知
+    // 布局必变(新声明槽段), 试算TextureAtlas::build(~96ms)纯浪费;
+    // 若实际无变化只是多一次幂等重建(ensureSlots再生自愈), 正确性不变。
+    if (!relayoutPending_) return;
+    relayout(true);
+}
+
+void ParticleTextureManager::relayout(bool skipTrial) {
     // ★仅owner线程调用(flushPendingUploads开头) — GPU重建路由
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     // 幂等守卫 —
@@ -1657,7 +1667,7 @@ void ParticleTextureManager::relayout() {
     //   现试算新布局(纯CPU): 与当前entry逐一相同 → 仅清异步队列零破坏退出
     //   (GPU纹理/CPU像素页/生成上传标志全保留)。
     initSlotDims();   // 与computeLayout同源: 重读持久化声明(idempotent)
-    {
+    if (!skipTrial) {
         ptex::Texture dummyTex[TEX_SLOT_CAPACITY];
         {
             std::lock_guard<std::mutex> dimsLk(s_slotDimsMtx);   // #2572R2(bug4)

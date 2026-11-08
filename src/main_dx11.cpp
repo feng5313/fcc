@@ -4209,7 +4209,10 @@ static int mainImpl(int argc, char** argv) {
         double tWarpBoot = platformGetTime();
         bool warpOk = warpboot::presentWithHwnd(g_hwnd);
         dbgPrint("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
-                 warpOk ? "成功" : "挂起(大图解码中,泵将重试补屏)",
+                 warpOk ? "成功"
+                        : warpboot::started()
+                              ? "挂起(大图解码中,泵将重试补屏)"
+                              : "未启动(非静态图路径,无先行图)",
                  (platformGetTime() - tWarpBoot) * 1000);
         if (warpOk) bootMark("WARP首图先行上屏");  // (#2345) 打点
     }

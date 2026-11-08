@@ -486,6 +486,35 @@ struct FbxPlayer::Impl {
     particles::publishGpuSkin(ptype, nullptr, nullptr, false);
     gpuSkin = false;
 
+    // 1.8) 贴图槽尺寸批量预声明+同帧relayout — 全组declare完(排队幂等
+    //      去重: relayoutPending_为bool)后立即同步落定布局, mesh构建/上传
+    //      同帧一次完成。旧逻辑逐组declare+遇pending即return → N组=N帧全
+    //      图集relayout串行(glb 10材质组实测1.7s), 且每帧重试全量重建顶点流。
+    {
+      auto* ptexPre = particles::g_particleTextures;
+      for (size_t gi = 0; gi < groups.size(); ++gi) {
+        const MatGroup& grp = groups[gi];
+        const fbx::FbxTexture* tex =
+            grp.tex >= 0 && grp.tex < (int)scene->textures.size()
+                ? &scene->textures[grp.tex] : nullptr;
+        int w = 1, h = 1;   // 纯色材质=1x1槽, 与下方上传循环同源
+        if (tex && tex->w > 0 && tex->h > 0 && !tex->rgba.empty()) {
+          w = tex->w; h = tex->h;
+        }
+        int slot = particles::variantAtlasSlot(texBase, (int)gi);
+        int sw = 0, sh = 0;
+        ptexPre->getSlotDim(slot, sw, sh);
+        if (sw > 0 && sh > 0 && (w != sw || h != sh)) {
+          // #2572R2: name键声明(查看器动态类型) — segOffset=段内组号gi
+          ptexPre->declareDynSlotDims(reg.typeName(ptype), (int)gi, 1, w, h);
+        }
+      }
+      // 声明已全部落盘 — 同帧同步执行relayout(owner主线程合法, 幂等),
+      // 布局立即就位, 下方mesh构建/上传同帧完成; 不跨帧等flush(启动收尾
+      // stage泵的帧不走flushPendingUploads, 跨帧实测拖~300ms)。
+      ptexPre->flushRelayoutNow();
+    }
+
     particles::GpuSkinAsset skinAsset;
     float skinRoot[16];
     bool useSkin = false;
@@ -615,17 +644,9 @@ struct FbxPlayer::Impl {
         uint32_t b8 = (uint32_t)fbxm::clampf(bc[2], 0.f, 1.f) * 255 + 0.5f;
         px.push_back(r8 | (g8 << 8) | (b8 << 16) | 0xFF000000u);
       }
-      // 槽尺寸重声明（素材原生分辨率 — relayout挂起时下帧重试）
-      int sw = 0, sh = 0;
-      ptex->getSlotDim(slot, sw, sh);
-      if (sw > 0 && sh > 0 && (w != sw || h != sh)) {
-        // #2572R2: name键声明(查看器动态类型) — segOffset=段内组号gi
-        ptex->declareDynSlotDims(reg.typeName(ptype), (int)gi, 1, w, h);
-        if (ptex->isRelayoutPending()) {
-          relayoutWait = true;
-          return false;
-        }
-      }
+      // 槽尺寸已在1.8)批量预声明就位(同帧或relayout完成后的重试帧);
+      // 个别declare未生效的边界(如槽未注册)由setSlotFromRGBA内部
+      // box-filter适配当前槽尺寸兜底, 不会失败。
       if (!ptex->setSlotFromRGBA(slot, (const uint8_t*)px.data(), w, h)) {
         dbgPrint("[fbx] 查看器贴图上传失败: 组%zu %dx%d\n", gi, w, h);
         return false;

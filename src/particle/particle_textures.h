@@ -215,6 +215,10 @@ public:
                             int w, int h);
     // relayout是否排队中(register_type/set_texture_fbx 重试判定用)
     bool isRelayoutPending() const { return relayoutPending_; }
+    // owner线程立即执行排队的relayout(无排队=幂等零操作)。供注入路径同帧
+    // 落定布局 — 启动收尾stage泵的帧不走flushPendingUploads, 跨帧等flush
+    // 实测拖~300ms(布局就绪前的重活全部后移一帧以上)。
+    void flushRelayoutNow();
 
     // === 纹理Cache系统 (预生成, 避免每次运行时生成) ===
     // Atlas纹理cache
@@ -324,7 +328,7 @@ private:
     // 布局UV/页号表推送主+FS粒子系统(computeLayout末尾单点调用;
     // 防上传幂等跳过后FS系统持有陈旧表导致全屏鱼缸采错槽)
     void pushAtlasTablesToSystems();
-    void relayout();                 // 布局重开(声明变化; CPU侧标志清零, GPU纹理待owner删)
+    void relayout(bool skipTrial = false);   // 布局重开(声明变化; CPU侧标志清零, GPU纹理待owner删)
     void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素
     void uploadSlotToGPU(int slot, const ptex::Texture& tex); // 上传单个slot到GPU atlas
     void generateAll();              // 生成全部(仅测试用)
