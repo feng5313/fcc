@@ -286,6 +286,7 @@ int particleChain() {
     }
     particles::g_particleSystem->ensureRainShader();
     particles::g_particleSystem->ensureRenderProgram();
+    particles::g_particleSystem->ensureRainbowProgram();   // #2622独立彩虹FS(VS共用rain)
     particles::g_particleSystem->ensureRippleSim();
     double tFrame = msSince(t0);
 

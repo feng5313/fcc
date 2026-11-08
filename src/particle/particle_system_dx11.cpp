@@ -5154,6 +5154,7 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (meshHostTypeFor(rel.c_str()) >= 0)   // #2597 B2: 宿主槽表
                 sw(gpu_->meshPSByType[meshHostTypeFor(rel.c_str())]);
             else if (rel == "hlsl/particle/fs_fullscreen_rain.hlsl") sw(gpu_->rainPS);
+            else if (rel == "hlsl/particle/fs_rainbow.hlsl") sw(gpu_->rainbowPS);   // #2622独立彩虹
             else if (rel == "hlsl/particle/fs_ripple_drop.hlsl") sw(gpu_->rippleDropPS);
             else if (rel == "hlsl/particle/fs_ripple_update.hlsl") sw(gpu_->rippleUpdatePS);
             else if (rel == "hlsl/particle/fs_ripple_render.hlsl") sw(gpu_->rippleRenderPS);
@@ -5644,11 +5645,8 @@ uint64_t ParticleSystem::cpuActiveTypeMask() const {
         int ti = (int)em.type;
         if (ti >= kMaxParticleTypes) continue;
         if (em.emitRate > 0.0f) m |= (1ull << ti);
-        // 流光·彩虹(sv9锁定): 彩虹弧画在全屏雨FS pass — 位7(Rain)同置,
-        // 否则drawTypeMask_位7门挡住drawFullscreenRain调用彩虹不渲染
-        if (ti == (int)ParticleType::Spark && em.textureIndex == 9 &&
-            em.emitRate > 0.0f)
-            m |= (1ull << (int)ParticleType::Rain);
+        // (#2622) 流光·彩虹(sv9)不再借用位7(Rain) — 彩虹走独立drawRainbow
+        // pass(门控=位4 Spark自身+内部mode4自扫), 与全屏雨彻底断开关联
     }
     return m | luaSpawnTypeMask_;
 }

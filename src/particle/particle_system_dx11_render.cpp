@@ -386,6 +386,7 @@ void ParticleSystem::GPUResources::releaseRenderState() {
         SAFE_RELEASE(meshPSByType[i]);
     }
     SAFE_RELEASE(rainVS);     SAFE_RELEASE(rainPS);
+    SAFE_RELEASE(rainbowPS);  // #2622独立彩虹(VS共用rainVS)
     SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
     SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
     SAFE_RELEASE(rippleRenderVS); SAFE_RELEASE(rippleRenderPS);
@@ -393,6 +394,7 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     SAFE_RELEASE(cbBbVS); SAFE_RELEASE(cbBbFS);
     SAFE_RELEASE(cbMeshVS); SAFE_RELEASE(cbMeshFS);
     SAFE_RELEASE(cbRain);
+    SAFE_RELEASE(cbRainbow);   // #2622独立彩虹
     SAFE_RELEASE(cbRippleDrop); SAFE_RELEASE(cbRippleUpdate);
     SAFE_RELEASE(cbRippleRender); SAFE_RELEASE(cbFxaa);
     SAFE_RELEASE(cbBox);   // #2343: 查看器AA box resolve
@@ -501,6 +503,7 @@ void ParticleSystem::ensureRenderStateDX() {
     gpu_->cbMeshVS = createCb(sizeof(dxb::ParticleMeshVSParams));
     gpu_->cbMeshFS = createCb(sizeof(dxb::ParticleMeshFSParams));
     gpu_->cbRain = createCb(sizeof(dxb::FullscreenRainParams));
+    gpu_->cbRainbow = createCb(sizeof(dxb::RainbowParams));   // #2622独立彩虹
     gpu_->cbRippleDrop = createCb(sizeof(dxb::RippleDropParams));
     gpu_->cbRippleUpdate = createCb(sizeof(dxb::RippleUpdateParams));
     gpu_->cbRippleRender = createCb(sizeof(dxb::RippleRenderParams));
@@ -595,7 +598,8 @@ void ParticleSystem::ensureRenderStateDX() {
         g_dx11.device->CreateDepthStencilState(&dd, &gpu_->dsTestOffWrite);
     }
     if (!gpu_->cbBbVS || !gpu_->cbBbFS || !gpu_->cbMeshVS || !gpu_->cbMeshFS ||
-        !gpu_->cbRain || !gpu_->cbRippleDrop || !gpu_->cbRippleUpdate ||
+        !gpu_->cbRain || !gpu_->cbRainbow || !gpu_->cbRippleDrop ||
+        !gpu_->cbRippleUpdate ||
         !gpu_->cbRippleRender || !gpu_->cbFxaa || !gpu_->rsCullNone ||
         !gpu_->bsOverPremult || !gpu_->bsAdditive || !gpu_->bsGlowAdd ||
         !gpu_->bsEnergyAdd || !gpu_->bsNone ||
@@ -787,23 +791,34 @@ void ParticleSystem::ensureRainProgram() {
     ensureRenderProgramsDX(kDomRain);
 }
 
+// (#2622) 独立全屏彩虹FS程序(VS共用vs_fullscreen_rain大三角; fs_rainbow
+// 不进kDom三对族表 — ripple族同款独立懒编译, 幂等; 热重载走reload链5156区)
+void ParticleSystem::ensureRainbowProgram() {
+    if (gpu_ && gpu_->rainbowPS) return;   // VS共用rainVS(ensureRainProgram域)
+    if (!gpu_ || !g_dx11.device) return;
+    ensureRenderStateDX();
+    if (!gpu_->renderStateReady) return;
+    ID3D11PixelShader* ps = nullptr;
+    if (compilePSFrom("hlsl/particle/fs_rainbow.hlsl", &ps) && ps) {
+        if (gpu_->rainbowPS) gpu_->rainbowPS->Release();
+        gpu_->rainbowPS = ps;
+    }
+}
+
 // ============================================================================
 // 全屏程序化雨丝 [GL drawFullscreenRain 4619-4787 逐行对应]
 // Pass 0(零mesh, 含配套水花); b1=FullscreenRainParams; t33/t34/t35/t39
 // ============================================================================
 // (#2361) 返回true=本帧实际绘制(FXAA内容门控消费); uScreenSize=RT物理
 // 尺寸(gl_FragCoord域 — fs全程像素域计算雨丝形状, RT按档缩放时必须跟随)
+// (#2622) 彩虹已剥离至独立drawRainbow/fs_rainbow — 本pass回归纯雨
 bool ParticleSystem::drawFullscreenRain(bool testMode) {
-    // #2276: 无活跃雨/流光彩虹发射器且非验收testMode → 本pass无权威参数可画, 直接早退
-    // (掩码位7仍可能来自sticky粒子消亡窗口/lua spawn — queryRainDrawParams零发射器给0强度;
-    //  流光·彩虹(sv9锁定)mode4发射器同属本pass权威 — 彩虹弧走同一FS, 早退门放行)
+    // #2276: 无活跃雨发射器且非验收testMode → 本pass无权威参数可画, 直接早退
+    // (掩码位7仍可能来自sticky粒子消亡窗口/lua spawn — queryRainDrawParams零发射器给0强度)
     if (!testMode) {
         bool hasRainEmitter = false;
         for (const auto& e : emitters_) {
-            const bool rbSrc = (e.type == (int)ParticleType::Rain ||
-                                (e.type == (int)ParticleType::Spark &&
-                                 e.textureIndex == 9));
-            if (rbSrc && e.emitRate > 0.0f) {
+            if (e.type == (int)ParticleType::Rain && e.emitRate > 0.0f) {
                 hasRainEmitter = true;
                 break;
             }
@@ -844,46 +859,7 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     // 直接用发射器「水花强度」; 允许0; 禁止回落到0.65
     rp.uSplash = splash;
     rp.uTestMode = testMode ? 1 : 0;
-    // === 雨「固定位置」=彩虹 — 圆心(XY)+半径圆上GPU画拱形彩虹 ===
-    // 每条mode4雨emitter一条弧(≤4): 圆心=世界坐标(原点屏幕中心,Y上)→DX像素(y下);
-    // 半径=em.sizeX; 弧占比=大小参数%/100; 清晰度α=0.5*(1-不透明度参数)线性;
-    // 光照强度系数 f(L)=max(0,1-|L-1|); 视角参数=弧中心方位(v≤0.5经左半圆,
-    // v≥0.5经右半圆, 系数2π: 半个视角域走半圆)
-    {
-        float rbArc[4][4] = {};
-        float rbAlpha[4] = {};
-        float rbTheta[4] = {};
-        int rbCount = 0;
-        for (const auto& e : emitters_) {
-            // 彩虹弧来源: 雨「固定位置」mode4 + 流光·彩虹变体(sv9锁定
-            // textureIndex==9)mode4 — 同一套FS与参数语义(半径=sizeX/
-            // 占比=sizeOverride%/方位=viewAngle); 清晰度: 雨=不透明度参数
-            // (0.5*(1-α)), 流光彩虹=亮度vfxD重语义彩虹透明度(0=无1=最亮)
-            const bool rbSrc = (e.type == (int)ParticleType::Rain ||
-                                (e.type == (int)ParticleType::Spark &&
-                                 e.textureIndex == 9));
-            if (!rbSrc || e.emitRate <= 0.0f) continue;
-            if (e.emitPositionMode != 4 || rbCount >= 4) continue;
-            rbArc[rbCount][0] = (float)screenW_ * 0.5f + e.posX;
-            rbArc[rbCount][1] = (float)screenH_ * 0.5f - e.posY;
-            rbArc[rbCount][2] = std::max(e.sizeX, 0.0f);
-            rbArc[rbCount][3] = std::clamp(e.sizeOverride, 0.0f, 100.0f) / 100.0f;
-            float lightK = (std::max)(0.0f, 1.0f - std::fabs(e.lightDirStr - 1.0f));
-            float aRb = (e.type == (int)ParticleType::Rain)
-                            ? 0.5f * (1.0f - std::clamp(e.colorAlpha, 0.0f, 1.0f))
-                            : std::clamp(e.vfxD, 0.0f, 1.0f);
-            rbAlpha[rbCount] = aRb * lightK;
-            float v = std::clamp(e.viewAngle, 0.0f, 1.0f);
-            rbTheta[rbCount] = (v <= 0.5f)
-                ? (-1.5707964f - v * 6.2831853f)
-                : (1.5707964f - (v - 0.5f) * 6.2831853f);
-            rbCount++;
-        }
-        rp.uRainbowCount = rbCount;
-        memcpy(rp.uRainbowArc, rbArc, sizeof(rbArc));
-        memcpy(rp.uRainbowAlpha, rbAlpha, sizeof(rbAlpha));
-        memcpy(rp.uRainbowTheta, rbTheta, sizeof(rbTheta));
-    }
+    // (#2622) 彩虹弧收集已剥离至独立drawRainbow — 本pass纯雨丝+水花
     // 非随机模型: 雨丝用自定义色(参考向量); 简易HSL→RGB(与shader hsl2rgb一致)
     {
         float rR = 0.72f, rG = 0.80f, rB = 0.90f;
@@ -968,6 +944,92 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->Draw(3, 0);
+    return true;
+}
+
+// ============================================================================
+// (#2622) 独立全屏彩虹 — VS=vs_fullscreen_rain大三角(共用); PS=fs_rainbow;
+// b1=RainbowParams; t34=atmos遮蔽. 与雨pass完全解耦(彩虹发射器不置位7,
+// 不进雨FS). 返回true=本帧实际绘制(FXAA内容门控消费)
+// ============================================================================
+// 几何域=显示参考域(归一化): RT→显示为X/Y独立仿射(RT 256x64块量化, kx≠ky),
+// RT域正圆会变显示椭圆弧 → 圆心/半径以归一化参数由FS换算到显示像素域,
+// 与UI十字参考圆(emitIconScreenPosRad: 圆心=面板ex/ey, 半径=er×max(显示W,H))
+// 像素级对齐:
+//   弧来源(≤4): 雨「固定位置」mode4 + 流光·彩虹(sv9锁定textureIndex==9)mode4
+//   圆心=(0.5+posX/rtW, 0.5+posY/rtH) ≡ 面板(emitPosX, emitPosY) —
+//     (UI: posX=(ex-0.5)×scopeW, scopeW=screenW_=RT域, 同源恒等)
+//   半径=sizeX/max(rtW,rtH) ≡ er — FS内×max(显示W,H)与十字圆同式
+//   弧占比=sizeOverride%/100; 清晰度: 雨=0.5*(1-不透明度), 流光=vfxD;
+//   光照系数f(L)=max(0,1-|L-1|); 视角=弧中心方位(v≤0.5经左半圆, v≥0.5经右)
+bool ParticleSystem::drawRainbow() {
+    ensureRainbowProgram();
+    if (!gpu_ || !gpu_->rainVS || !gpu_->rainbowPS || !gpu_->cbRainbow ||
+        !g_dx11.context)
+        return false;
+    // 门控: 无mode4彩虹发射器(雨/流光)→本pass无内容, 早退
+    int rbCount = 0;
+    {
+        float arcs[4][4] = {}, alphas[4] = {}, thetas[4] = {};
+        const float rtW = (float)gpu_->rtW;
+        const float rtH = (float)gpu_->rtH;
+        const float rtMaxDim = (std::max)(rtW, rtH);
+        for (const auto& e : emitters_) {
+            const bool rbSrc = (e.type == (int)ParticleType::Rain ||
+                                (e.type == (int)ParticleType::Spark &&
+                                 e.textureIndex == 9));
+            if (!rbSrc || e.emitRate <= 0.0f) continue;
+            if (e.emitPositionMode != 4 || rbCount >= 4) continue;
+            arcs[rbCount][0] = 0.5f + (float)e.posX / rtW;          // =面板ex
+            arcs[rbCount][1] = 0.5f + (float)e.posY / rtH;          // =面板ey(y上)
+            arcs[rbCount][2] = (std::max)(e.sizeX, 0.0f) / rtMaxDim; // =er
+            arcs[rbCount][3] = std::clamp(e.sizeOverride, 0.0f, 100.0f) / 100.0f;
+            float lightK = (std::max)(0.0f, 1.0f - std::fabs(e.lightDirStr - 1.0f));
+            float aRb = (e.type == (int)ParticleType::Rain)
+                            ? 0.5f * (1.0f - std::clamp(e.colorAlpha, 0.0f, 1.0f))
+                            : std::clamp(e.vfxD, 0.0f, 1.0f);
+            alphas[rbCount] = aRb * lightK;
+            float v = std::clamp(e.viewAngle, 0.0f, 1.0f);
+            thetas[rbCount] = (v <= 0.5f)
+                ? (-1.5707964f - v * 6.2831853f)
+                : (1.5707964f - (v - 0.5f) * 6.2831853f);
+            rbCount++;
+        }
+        if (rbCount <= 0) return false;
+        dxb::RainbowParams rp = {};   // 全零初值(未用弧槽=0, count门控)
+        rp.uScreenSize[0] = rtW;
+        rp.uScreenSize[1] = rtH;
+        // 显示参考域尺寸 = 光照域仿射比(#2420 setLightDomain每帧推:
+        // k=AABB显示px/RTpx, RT量化/cap/降采样拉伸还原)×RT
+        rp.uDispSize[0] = (lightScaleX_ > 0.0f) ? lightScaleX_ * rtW : rtW;
+        rp.uDispSize[1] = (lightScaleY_ > 0.0f) ? lightScaleY_ * rtH : rtH;
+        rp.uAtmosMode = atmosMaskMode_;
+        rp.uMaskUvLocal = maskUvLocal_ ? 1 : 0;
+        const float maskRtS = rtW / (float)std::max(screenW_, 1);
+        rp.uAtmosCenter[0] = atmosMaskCenterX_ * maskRtS;
+        rp.uAtmosCenter[1] = atmosMaskCenterY_ * maskRtS;
+        rp.uAtmosDisp[0] = atmosMaskDispW_ * maskRtS;
+        rp.uAtmosDisp[1] = atmosMaskDispH_ * maskRtS;
+        rp.uAtmosCosSin[0] = atmosMaskCosR_;
+        rp.uAtmosCosSin[1] = atmosMaskSinR_;
+        rp.uRainbowCount = rbCount;
+        memcpy(rp.uRainbowArc, arcs, sizeof(arcs));
+        memcpy(rp.uRainbowAlpha, alphas, sizeof(alphas));
+        memcpy(rp.uRainbowTheta, thetas, sizeof(thetas));
+        flushMaskTextures();
+        auto* ctx = g_dx11.context;
+        uploadCb(gpu_->cbRainbow, &rp, sizeof(rp));
+        ctx->VSSetShader(gpu_->rainVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->rainbowPS, nullptr, 0);
+        ctx->PSSetConstantBuffers(1, 1, &gpu_->cbRainbow);  // b1(PS消费; VS无cb)
+        ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+        ID3D11ShaderResourceView* srv34 =
+            (atmosMaskMode_ > 0 && atmosMaskTex_) ? gpu_->atmosMaskSrv : nullptr;
+        ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &srv34);
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->Draw(3, 0);   // 全屏大三角
+    }
     return true;
 }
 
@@ -1442,6 +1504,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     bool rtContent = false;
     if ((drawTypeMask_ & (1ull << 7)) != 0)
         rtContent = drawFullscreenRain(false);
+    // ===== Pass 0.5: (#2622) 独立全屏彩虹 — 与雨pass解耦 =====
+    // 位4(Spark流光彩虹sv9)/位7(Rain mode4彩虹雨)任一在场即尝试; 内部
+    // 自扫mode4彩虹发射器, 无弧早退(位来自普通流光/普通雨时零成本)
+    if ((drawTypeMask_ & ((1ull << 4) | (1ull << 7))) != 0)
+        rtContent = drawRainbow() || rtContent;
 
     // ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
     // 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback

@@ -5643,8 +5643,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     float emitR = std::clamp(s.emitRadius, 0.0f, 1.0f) * (std::max)(sw, sh);
     if (st == (int)ParticleType::Rain ||
         (st == (int)ParticleType::Spark && s.paramTexIdx == 10)) {
-      // 雨/流光彩虹「固定位置」=彩虹 — 全屏FS消费em.sizeX当彩虹圆半径,
-      // 恒DiskXY真值(0=点也合法), 禁走通用0.1sw兜底(会把半径0错读成大圆)
+      // 雨/流光彩虹「固定位置」=彩虹 — 独立fs_rainbow消费em.sizeX当彩虹圆
+      // 半径(#2622: sizeX/rtMaxDim=归一化er, FS内×max(显示域)与十字参考圆
+      // 对齐), 恒DiskXY真值(0=点也合法), 禁走通用0.1sw兜底(会把半径0错读成大圆)
       e.shape = EmitterShape::DiskXY;
       e.sizeX = emitR;
       e.sizeY = emitR;

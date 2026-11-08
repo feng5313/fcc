@@ -1226,6 +1226,10 @@ public:
     /// 现场编译。与 ensureRainShader 同模式, 供 --gen-shader-cache 调用。
     void ensureRenderProgram();
 
+    /// (#2622) 预编译独立彩虹 FS(fs_rainbow; VS共用vs_fullscreen_rain) —
+    /// 供 --gen-shader-cache 等离线场景调用, 与 ensureRainShader 同模式幂等
+    void ensureRainbowProgram();
+
     /// 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();
@@ -1685,6 +1689,8 @@ private:
         ID3D11PixelShader* meshPSByType[kMaxParticleTypes] = {};
         ID3D11VertexShader* rainVS = nullptr;
         ID3D11PixelShader* rainPS = nullptr;
+        // (#2622) 独立彩虹FS(VS共用rainVS大三角源)
+        ID3D11PixelShader* rainbowPS = nullptr;
         ID3D11VertexShader* rippleDropVS = nullptr;
         ID3D11PixelShader* rippleDropPS = nullptr;
         ID3D11VertexShader* rippleUpdateVS = nullptr;
@@ -1697,6 +1703,7 @@ private:
         ID3D11Buffer* cbMeshVS = nullptr;        // ParticleMeshVSParams
         ID3D11Buffer* cbMeshFS = nullptr;        // ParticleMeshFSParams
         ID3D11Buffer* cbRain = nullptr;          // FullscreenRainParams
+        ID3D11Buffer* cbRainbow = nullptr;       // RainbowParams (#2622独立彩虹)
         ID3D11Buffer* cbRippleDrop = nullptr;    // RippleDropParams
         ID3D11Buffer* cbRippleUpdate = nullptr;  // RippleUpdateParams
         ID3D11Buffer* cbRippleRender = nullptr;  // RippleRenderParams
@@ -2191,6 +2198,11 @@ private:
     // (#2361) 返回true=本帧实际绘制(无发射器早退=false) — FXAA内容门控消费
     void ensureRainProgram();
     bool drawFullscreenRain(bool testMode);
+    // (#2622) 独立全屏彩虹FS(vs_fullscreen_rain大三角+fs_rainbow; b1=RainbowParams,
+    // t34=atmos遮蔽) — 断开与雨pass的关联; 几何=显示参考域(归一化), 与UI
+    // 十字参考圆对齐. 返回true=本帧实际绘制(FXAA内容门控消费)
+    // (ensureRainbowProgram在public区供gen预热)
+    bool drawRainbow();
     // 水波sim族(DX: RG32F乒乓RTV+t48读SRV, PS draw非CS)
     void destroyRippleSim();
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);

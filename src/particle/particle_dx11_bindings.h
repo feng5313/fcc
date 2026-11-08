@@ -604,7 +604,8 @@ struct alignas(16) ParticleMeshFSParams {
 };
 static_assert(sizeof(ParticleMeshFSParams) == 12928, "ParticleMeshFS=808reg(+IBL/shadow #2566)");
 
-// vs/fs_fullscreen_rain b1 (288B = 18 reg; VS无参数, 仅PS消费)
+// vs/fs_fullscreen_rain b1 (192B = 12 reg; VS无参数, 仅PS消费)
+// (#2622) 彩虹字段已剥离 → 独立fs_rainbow(RainbowParams), 雨FS回归纯雨
 struct alignas(16) FullscreenRainParams {
     float uScreenSize[2]; float uTime; float uIntensity;          // +0
     float uWind[2]; float uWindFactor; float uFallSpeed;          // +16
@@ -613,16 +614,29 @@ struct alignas(16) FullscreenRainParams {
     float uImgCenter[2]; float uImgDisp[2];                       // +64
     float uImgCosSin[2]; float uWaterCenter[2];                   // +80
     float uWaterDisp[2]; float uWaterCosSin[2];                   // +96
-    int32_t uAtmosMode; int32_t uMaskUvLocal; int32_t uUseCustomColor; int32_t uRainbowCount; // +112
+    int32_t uAtmosMode; int32_t uMaskUvLocal; int32_t uUseCustomColor; int32_t _padCc; // +112
     float uAtmosCenter[2]; float uAtmosDisp[2];                   // +128
     float uAtmosCosSin[2]; float _pad0[2];                        // +144
     float uRainColor[3]; float _pad1;                             // +160
     float uWeatherLight[3]; float _pad2;                          // +176
-    float uRainbowArc[4][4];                                      // +192 x,y=圆心DX像素(y向下) z=半径px w=弧占比
-    float uRainbowAlpha[4];                                       // +256
-    float uRainbowTheta[4];                                       // +272 (GL C++侧对未用槽上传0, count门控)
 };
-static_assert(sizeof(FullscreenRainParams) == 288, "FullscreenRain=18reg(反射实测)");
+static_assert(sizeof(FullscreenRainParams) == 192, "FullscreenRain=12reg(彩虹剥离#2622)");
+
+// vs_fullscreen_rain/fs_rainbow b1 (176B = 11 reg; VS无参数, 仅PS消费)
+// (#2622) 彩虹独立FS — 几何域=显示参考域(归一化): RT→显示X/Y独立仿射
+// (kx≠ky时RT域正圆→显示椭圆弧) → 圆心/半径归一化传入, FS内换算显示px,
+// 与UI十字参考圆(er×max(显示W,H))像素级对齐
+struct alignas(16) RainbowParams {
+    float uScreenSize[2]; float uDispSize[2];                     // +0 RTpx / 显示参考域px(=lightScale×RT)
+    int32_t uAtmosMode; int32_t uMaskUvLocal; float _pad0[2];     // +16
+    float uAtmosCenter[2]; float uAtmosDisp[2];                   // +32 RT像素(y上)
+    float uAtmosCosSin[2]; float _pad1[2];                        // +48
+    int32_t uRainbowCount; float _pad2[3];                        // +64 弧条数(≤4, 0=关)
+    float uRainbowArc[4][4];                                      // +80 x,y=圆心归一化显示域(y上0), z=半径比例(×max(uDispSize)), w=弧占比
+    float uRainbowAlpha[4];                                       // +144 峰值不透明度
+    float uRainbowTheta[4];                                       // +160 中心方位角rad(π/2=正上)
+};
+static_assert(sizeof(RainbowParams) == 176, "Rainbow=11reg(#2622独立)");
 
 // fs_ripple_drop b1 (16B; 单寄存器块无打包歧义)
 struct alignas(16) RippleDropParams {

@@ -27,7 +27,7 @@ cbuffer FullscreenRainParams : register(b1)
     int uAtmosMode;        // r7.x
     int uMaskUvLocal;      // r7.y
     int uUseCustomColor;   // r7.z // 1=非随机模型用自定义色
-    int uRainbowCount;     // r7.w // 彩虹弧条数(=mode4雨emitter数, 0=关)
+    int _padCc;            // r7.w // (#2622) 彩虹已剥离至fs_rainbow
     float2 uAtmosCenter;   // r8.xy
     float2 uAtmosDisp;     // r8.zw
     float2 uAtmosCosSin;   // r9.xy
@@ -35,13 +35,10 @@ cbuffer FullscreenRainParams : register(b1)
     float3 uRainColor;     // r10.xyz
     float _pad1;           // r10.w
     // 昼夜/天气光照色 (#10077): 存在天空线框时 weather 派生, 雨/水花受光出口
-    // 相乘 (夜里雨暗带夜蓝色调); 彩虹为用户显式特效不乘。
+    // 相乘 (夜里雨暗带夜蓝色调)。
     // GLSL默认值 vec3(1.0) — cbuffer无默认, CPU侧必须上传(1,1,1)兜底
     float3 uWeatherLight;  // r11.xyz
     float _pad2;           // r11.w
-    float4 uRainbowArc[4]; // r12..r15 // 每弧: x,y=圆心DX像素(y向下), z=半径px, w=弧长占整圆比例0-1
-    float4 uRainbowAlpha4; // r16 // GLSL float uRainbowAlpha[4] → float4打包; 每弧峰值不透明度 = 0.5*(1-不透明度参数) (0最清晰, 1不可见, 线性)
-    float4 uRainbowTheta4; // r17 // GLSL float uRainbowTheta[4](默认π/2) → float4打包; 每弧中心方位角(rad, 默认π/2=正上; 由视角参数映射: 0.5=顶, 0/1=底, 0~0.5经左, 0.5~1经右); CPU侧默认值1.5707963×4
 }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):
 // struct alignas(16) FullscreenRainParams {
@@ -52,14 +49,11 @@ cbuffer FullscreenRainParams : register(b1)
 //     float imgCenter[2]; float imgDisp[2];                      // r4
 //     float imgCosSin[2]; float waterCenter[2];                  // r5
 //     float waterDisp[2]; float waterCosSin[2];                  // r6
-//     int atmosMode; int maskUvLocal; int useCustomColor; int rainbowCount; // r7
+//     int atmosMode; int maskUvLocal; int useCustomColor; int padCc; // r7
 //     float atmosCenter[2]; float atmosDisp[2];                  // r8
 //     float atmosCosSin[2]; float pad0[2];                       // r9
 //     float rainColor[3]; float pad1;                            // r10
 //     float weatherLight[3]; float pad2;                         // r11
-//     float rainbowArc[4][4];                                    // r12..r15
-//     float rainbowAlpha[4];                                     // r16
-//     float rainbowTheta[4];                                     // r17
 // };
 Texture2D uSceneTex : register(t33);
 Texture2D uGroundMask : register(t35);
@@ -257,59 +251,7 @@ float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float 
   return float2(body * gate, crestAcc * gate);
 }
 
-// === 彩虹光谱色 — t: 0=红(外缘) → 1=紫(内缘), 7色分段平滑 ===
-float3 rainbowSpectrum(float t){
-  float x = clamp(t, 0.0, 1.0) * 6.0;
-  float i = floor(x);
-  float f = x - i;
-  f = f * f * (3.0 - 2.0 * f); // stop间smoothstep
-  float3 c0, c1;
-  if      (i < 0.5){ c0 = float3(1.00, 0.12, 0.05); c1 = float3(1.00, 0.45, 0.00); } // 红→橙
-  else if (i < 1.5){ c0 = float3(1.00, 0.45, 0.00); c1 = float3(1.00, 0.88, 0.05); } // 橙→黄
-  else if (i < 2.5){ c0 = float3(1.00, 0.88, 0.05); c1 = float3(0.15, 0.80, 0.15); } // 黄→绿
-  else if (i < 3.5){ c0 = float3(0.15, 0.80, 0.15); c1 = float3(0.10, 0.55, 0.95); } // 绿→蓝
-  else if (i < 4.5){ c0 = float3(0.10, 0.55, 0.95); c1 = float3(0.35, 0.20, 0.80); } // 蓝→靛
-  else             { c0 = float3(0.35, 0.20, 0.80); c1 = float3(0.65, 0.15, 0.90); } // 靛→紫
-  return lerp(c0, c1, f);
-}
-
-// 彩虹合成 — 拱顶居上(自然虹), 弧长=span×整圆, 带宽≈12%半径, 端部/边缘柔化
-// 返回预乘色rgb(已乘alpha) + a; 多弧叠加钳制防过曝
-float4 rainbowComposite(float2 fragDx){
-  float3 premul = float3(0.0, 0.0, 0.0);
-  float aAcc = 0.0;
-  for(int i = 0; i < 4; i++){
-    if(i >= uRainbowCount) break;
-    float4 arc = uRainbowArc[i];
-    float R = arc.z;
-    if(R < 1.0) continue;             // 半径0=点 → 无弧
-    float span = clamp(arc.w, 0.0, 1.0);
-    if(span <= 0.0005) continue;      // 0%=关
-    float2 d = fragDx - arc.xy;
-    float dist = length(d);
-    float band = max(R * 0.12, 2.0);
-    float nd = (dist - R) / band + 0.5; // 0=内缘 1=外缘
-    if(nd <= -0.02 || nd >= 1.02) continue;
-    // 角度: 屏幕y向下 → -y为上; ang=π/2(正上)为默认拱心
-    float ang = atan2(-d.y, d.x);
-    float halfAng = span * 3.14159265; // 半弧角 = 占比×整圆/2 (half是GLSL保留字!)
-    // 弧中心方位由视角参数给出(uRainbowTheta); 环绕角差wrap到[-π,π]
-    float adiff = ang - uRainbowTheta4[i];
-    float ad = abs(atan2(sin(adiff), cos(adiff)));
-    float aAng = (span >= 0.999) ? 1.0
-               : 1.0 - smoothstep(halfAng * 0.10, halfAng, ad); // 端部90%渐隐(过渡区x5防突兀)
-    if(aAng <= 0.002) continue;
-    float aBand = smoothstep(0.0, 0.16, nd) * smoothstep(1.0, 0.84, nd);
-    float alpha = uRainbowAlpha4[i] * aBand * aAng;
-    if(alpha <= 0.002) continue;
-    float3 col = rainbowSpectrum(1.0 - nd) * 1.10; // 外缘红; 轻提亮保可见
-    premul += col * alpha;
-    aAcc += alpha;
-  }
-  float aOut = clamp(aAcc, 0.0, 1.0);
-  premul = min(premul, float3(aOut, aOut, aOut));   // 预乘≤α, 防叠加过曝
-  return float4(premul, aOut);
-}
+// (#2622) 彩虹光谱/合成函数已剥离 — 彩虹独立渲染走 fs_rainbow.hlsl
 
 void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
 {
@@ -404,20 +346,13 @@ void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
     }
     a = rainA + waterA;
     a *= clamp(uOpacity, 0.0, 1.0) * atmosW;
-    // === 彩虹(发射位置=固定位置) — 自带清晰度映射, 不乘uOpacity ===
-    float4 rbow = float4(0.0, 0.0, 0.0, 0.0);
-    if(uRainbowCount > 0){
-      float2 fragDx = float2(frag.x, uScreenSize.y - frag.y); // GL(y上)→DX(y下)
-      rbow = rainbowComposite(fragDx);
-      rbow *= atmosW; // 与雨同步受大气遮蔽mask约束
-    }
-    a = clamp(a + rbow.a, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
     if(a < 0.01) discard;
     float3 rainCol = (uUseCustomColor != 0) ? uRainColor : float3(0.72, 0.80, 0.90);
     rainCol *= uWeatherLight;   // 雨丝受昼夜/天气光照 (#10077)
     waterRgb *= uWeatherLight;  // 水花受昼夜/天气光照 (#10077)
     float op = max(uOpacity, 0.001) * atmosW;
-    float3 premul = rainCol * (rainA * op) + waterRgb * (waterA * op) + rbow.rgb;
+    float3 premul = rainCol * (rainA * op) + waterRgb * (waterA * op);
     fragColor = float4(premul, a);
     return;
   }
