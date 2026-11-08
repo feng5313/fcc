@@ -38,7 +38,12 @@ rem Code signing (#2362): THE permanent fix for AV/SmartScreen false positives
 rem (publisher reputation; per-hash cloud submissions only cover one build).
 rem Set FCC_SIGN_PFX=<pfx path> (+FCC_SIGN_PWD) or FCC_SIGN_SHA1=<cert thumbprint
 rem from cert store - required for EV/HSM tokens), then run install.bat.
-rem SHA256 + RFC3161 timestamp. No cert configured = clean skip (warning).
+rem SHA256 + RFC3161 timestamp.
+rem #2627 full-sign default: EXE is the default route, and installer builds
+rem (install/installer/msix) with NO production cert auto-fall back to a local
+rem self-signed dev cert CN=fcc, so payload DLLs + inner exe image + setup EXE
+rem (+ MSIX when requested) are ALL signed in every build - no unsigned
+rem warnings. Production cert env still wins when configured.
 
 set "BUILD_CONFIG=Release"
 set "BUILD_INSTALLER=0"
@@ -349,23 +354,26 @@ if not "%BUILD_INSTALLER%"=="1" (
     )
 )
 
-rem #2523 (owner order: every distributed exe must be signed): when an MSIX
-rem build has no real cert configured (FCC_TS_VAULT/FCC_SIGN_PFX/FCC_SIGN_SHA1
-rem all empty), create a local dev cert CN=fcc up front and use it as the
-rem single signing cert for this build - payload presign / inner e entries /
-rem setup EXE / MSIX package all signed, so a bare build.bat msix no longer
-rem emits unsigned warnings.
+rem #2523 (owner order: every distributed exe must be signed): when an
+rem installer build (EXE or MSIX) has no real cert configured
+rem (FCC_TS_VAULT/FCC_SIGN_PFX/FCC_SIGN_SHA1 all empty), create a local dev
+rem cert CN=fcc up front and use it as the single signing cert for this
+rem build - payload presign / inner e entries / setup EXE / MSIX package all
+rem signed. #2627: extended from the msix route to the DEFAULT EXE route, so
+rem a bare install.bat / build.bat install also emits fully signed artifacts
+rem instead of unsigned WARNING skips.
 rem NOTE: the assignment below must be a standalone line - inside a paren
 rem block, %var% expands to the stale value (empty) from block parse time.
-set "MSIX_DEV_PRE=0"
-if "%BUILD_MSIX%"=="1" if not defined FCC_TS_VAULT if not defined FCC_SIGN_PFX if not defined FCC_SIGN_SHA1 set "MSIX_DEV_PRE=1"
-if "%MSIX_DEV_PRE%"=="1" call :msix_devcert
-if "%MSIX_DEV_PRE%"=="1" if errorlevel 1 (
-    echo ERROR: MSIX dev certificate setup failed
+set "SIGN_DEV_PRE=0"
+if "%BUILD_INSTALLER%"=="1" if not defined FCC_TS_VAULT if not defined FCC_SIGN_PFX if not defined FCC_SIGN_SHA1 set "SIGN_DEV_PRE=1"
+if "%SIGN_DEV_PRE%"=="1" call :sign_devcert
+if "%SIGN_DEV_PRE%"=="1" if errorlevel 1 (
+    echo ERROR: signing dev certificate setup failed
     popd
     exit /b 1
 )
-if "%MSIX_DEV_PRE%"=="1" set "FCC_SIGN_SHA1=%MSIX_DEV_SHA1%"
+if "%SIGN_DEV_PRE%"=="1" set "FCC_SIGN_SHA1=%MSIX_DEV_SHA1%"
+if "%SIGN_DEV_PRE%"=="1" echo Signing mode: local dev cert CN=fcc ^(no production cert configured - dev fallback, #2627^)
 
 if "%BUILD_INSTALLER%"=="1" (
     echo.
@@ -394,7 +402,8 @@ if "%BUILD_INSTALLER%"=="1" (
         exit /b 1
     )
     echo OK: installer EXE generated
-    rem #2362: Authenticode-sign the setup EXE (no-op + WARNING if no cert)
+    rem #2362/#2627: Authenticode-sign the setup EXE (a cert is always present
+    rem for installer builds: production cert env or the dev-cert fallback)
     for %%F in (fcc-setup-*-x64.exe) do call :sign_step "%%~fF"
     if errorlevel 1 exit /b 1
     dir /b fcc-setup-*-x64.exe 2>nul
@@ -539,7 +548,7 @@ rem The manifest Identity Publisher MUST equal the signing certificate
 rem subject or Add-AppxPackage rejects the package. Detection order:
 rem   1. FCC_MSIX_PUBLISHER env - explicit override
 rem   2. Authenticode subject of the signed setup EXE (prod TS/PFX/SHA1 path)
-rem   3. local self-signed dev cert CN=fcc (created+trusted by :msix_devcert)
+rem   3. local self-signed dev cert CN=fcc (created+trusted by :sign_devcert)
 set "MSIX_PUB="
 if defined FCC_MSIX_PUBLISHER (
     if not defined FCC_TS_VAULT if not defined FCC_SIGN_PFX if not defined FCC_SIGN_SHA1 (
@@ -569,7 +578,7 @@ if not defined MSIX_PUB (
     if defined FCC_SIGN_PFX exit /b 1
     if defined FCC_SIGN_SHA1 exit /b 1
     set "MSIX_DEV_MODE=1"
-    call :msix_devcert
+    call :sign_devcert
     if errorlevel 1 exit /b 1
     set "MSIX_PUB=CN=fcc"
 )
@@ -604,11 +613,12 @@ dir /b fcc-*-x64.msix 2>nul
 echo OK: MSIX package generated
 exit /b 0
 
-:msix_devcert
-rem #2523: ensure a local self-signed code-signing cert CN=fcc for dev MSIX
-rem signing: created once (3 years) in CurrentUser\My, then trusted via the
-rem TrustedPeople store (machine store first, user store fallback without
-rem admin). Add-AppxPackage requires the signer to be trusted.
+:sign_devcert
+rem #2523/#2627: ensure a local self-signed code-signing cert CN=fcc for dev
+rem full-sign fallback (EXE installer default route and MSIX): created once
+rem (3 years) in CurrentUser\My, then trusted via the TrustedPeople store
+rem (machine store first, user store fallback without admin). Add-AppxPackage
+rem requires the signer to be trusted; EXE signing only needs the private key.
 set "MSIX_DEV_SHA1="
 rem NOTE: no pipe chars in the powershell command - a caret-escaped ^| inside
 rem a for /f backquote is NOT unescaped by cmd and breaks the pipeline.
