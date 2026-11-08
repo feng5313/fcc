@@ -1611,6 +1611,9 @@ void renderFrame() {
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(v.screenW, v.screenH));
+    // 真实窗口内边距快照：##fcc 压零后，作用域内 Begin 的 tooltip 窗口
+    // (SetTooltip 继承当前样式栈) 需用它恢复，否则文字贴边、CJK 字形底部被裁剪
+    const ImVec2 realWinPadding = ImGui::GetStyle().WindowPadding;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##fcc", nullptr, flags);
@@ -1984,6 +1987,15 @@ void renderFrame() {
         ImGui::PushFont(nullptr, baseSize * 0.93f);
         float centerFontH = ImGui::GetTextLineHeight();
 
+        // 信息栏内 tooltip：##fcc 的零内边距样式会传入 tooltip 窗口（文字贴边、
+        // CJK 字形底部被窗口矩形裁剪），调用前恢复真实内边距(主题+DPI)，
+        // 与设置面板等其余 tooltip 观感一致。
+        auto infoBarTooltip = [realWinPadding](const char* text) {
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, realWinPadding);
+            ImGui::SetTooltip("%s", text);
+            ImGui::PopStyleVar();
+        };
+
         // ── 最左组: 文件名 + EXIF（文件名在信息栏最左侧, EXIF 在其右侧）──
         {
             constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
@@ -2126,7 +2138,7 @@ void renderFrame() {
                         case 2: tip = _("下一张"); break;
                         default: tip = mediaCtx ? _("播放/暂停") : _("幻灯片"); break;
                     }
-                    ImGui::SetTooltip("%s", tip);
+                    infoBarTooltip(tip);
                 }
                 ImU32 col = hov ? mpIconHi(a8) : mpIcon((int)(230 * alpha));
                 // 图标几何（与音乐面板 iconBtn 完全一致的三角/竖条形状）
@@ -2208,9 +2220,9 @@ void renderFrame() {
                         char tipFx[96];
                         snprintf(tipFx, sizeof(tipFx), "%s (%s)", tip,
                                  _("已固定"));
-                        ImGui::SetTooltip("%s", tipFx);
+                        infoBarTooltip(tipFx);
                     } else {
-                        ImGui::SetTooltip("%s", tip);
+                        infoBarTooltip(tip);
                     }
                 }
             }
