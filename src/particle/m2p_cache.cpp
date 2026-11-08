@@ -179,7 +179,7 @@ bool m2pFileIdentity(const std::string& path, uint64_t& size, int64_t& mtime) {
 uint64_t m2pTexDirsDigest(const std::vector<std::string>& texDirs) {
     static const char* kImgExt[] = {
         ".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".tga", ".webp",
-        ".gif", ".tif", ".tiff", ".hdr", ".pic", ".pnm", ".psd",
+        ".gif", ".tif", ".tiff", ".hdr", ".pic", ".pnm", ".psd", ".psb",
         ".avif", nullptr };
     struct Ent { std::string n; uint64_t sz; int64_t mt; };
     uint64_t h = 0xCBF29CE484222325ULL;

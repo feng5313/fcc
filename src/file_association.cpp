@@ -50,6 +50,7 @@ static const char* kImageExts[] = {
     "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "tga",
     "tif", "tiff", "ico", "svg", "pcx",
     "cur", "ani", "xcur", "ora", "fcc", "fbx", "glb", "gltf",
+    "psd", "psb",
     // RAW 数码底片（LibRaw; 与 image_list.cpp imageExtensions / raw_codec.cpp 同步）
     "crw", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "dng",
     "raf", "orf", "rw2", "raw", "pef", "ptx", "kdc", "dcr", "mrw",

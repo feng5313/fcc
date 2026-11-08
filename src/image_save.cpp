@@ -36,6 +36,7 @@
 #include "fcp_format.h"
 #include "compat.h"     // kFcpFormatVersion(FCP转码降级日志)
 #include "avif_codec.h"
+#include "psd_codec.h"    // PSD→FCP 图层保留转码(psd_sdk)
 #include "webm_facade.h"
 // audioc::AudioTrig / mixAudioToOpusTrack 由 webm_facade.h 提供(插件门面)
 
@@ -399,9 +400,21 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
             srcExt = srcExt.substr(sdot);
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
-        if ((srcExt == ".ora" || srcExt == ".fcc") && allowLayerTranscode) {
+        const bool srcIsPsd = (srcExt == ".psd" || srcExt == ".psb");
+        if ((srcExt == ".ora" || srcExt == ".fcc" || srcIsPsd) && allowLayerTranscode) {
             fcp::FcpDocument doc;
-            if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
+            bool layeredOk = false;
+            if (srcIsPsd) {
+                // PSD → FCP 图层保留转码(psd_sdk: 图层/透明度/可见性/像素蒙版)
+                std::vector<uint8_t> fdata = readFileBytes(srcPathUtf8);
+                psdc::PsdLayerDocument pdoc;
+                if (psdc::loadPsdLayers(fdata.data(), fdata.size(), pdoc, nullptr))
+                    layeredOk = psdc::psdToFcpDocument(pdoc, doc);
+            } else {
+                layeredOk = fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded &&
+                            !doc.layers.empty();
+            }
+            if (layeredOk) {
                 // 源为更高格式版本的 fcc → 转码为当前版本写出（新建文件,
                 // 原文件不动）；日志声明降级事实（未来版本特性可能无法保留）
                 if (doc.formatVersion > compat::kFcpFormatVersion)

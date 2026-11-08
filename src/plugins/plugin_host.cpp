@@ -3779,7 +3779,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         static const char* probeExts[] = {
             ".heic", ".heif", ".avif", ".jxl", ".hif", ".webp", ".webm",
             ".flac", ".ape", ".alac", ".m4a", ".ogg", ".opus", ".wav",
-            ".pdf", ".psd", ".tiff", ".dds", ".exr", ".hdr", ".raw",
+            ".pdf", ".psd", ".psb", ".tiff", ".dds", ".exr", ".hdr", ".raw",
             ".cr2", ".nef", ".arw", ".dng", ".rbg", ".xcf"
         };
         for (auto ext : probeExts) {

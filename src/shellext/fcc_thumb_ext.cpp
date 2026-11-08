@@ -77,6 +77,8 @@ static const wchar_t* kThumbExts[] = {
     // 图像格式: Windows 无内建解码缩略图
     L".tga", L".pcx", L".ora", L".svg", L".cur", L".ani", L".xcur",
     L".avif", L".webp", L".fcc",
+    // Photoshop 图层文档（Windows 无内建缩略图; psd_sdk 解码）
+    L".psd", L".psb",
     // RAW 数码底片（LibRaw; 与 image_list.cpp imageExtensions 同步）
     L".crw", L".cr2", L".cr3", L".nef", L".nrw", L".arw", L".srf", L".sr2",
     L".dng", L".raf", L".orf", L".rw2", L".raw", L".pef", L".ptx", L".kdc",

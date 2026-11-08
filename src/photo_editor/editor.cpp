@@ -28,6 +28,7 @@
 #include "../fcp_format.h"
 #include "../compat.h"     // kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
 #include "../avif_codec.h"
+#include "../psd_codec.h"   // PSD/PSB 图层级加载(psd_sdk)
 #include "../platform_time.h"
 #include "../settings_ui.h"
 #include "../texture_cache.h"
@@ -1862,6 +1863,63 @@ bool ensureEditorInitialized() {
             }
             // 动画解码失败, 回退到普通解码
             dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
+        }
+    }
+
+    // PSD/PSB: psd_sdk 图层级加载(图层/透明度/可见性/像素蒙版 → 可编辑图层)
+    {
+        std::string ext = path;
+        auto dotPos = ext.find_last_of('.');
+        if (dotPos != std::string::npos) {
+            ext = ext.substr(dotPos);
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        }
+        if (ext == ".psd" || ext == ".psb") {
+            auto fdata_psd = readFileBytes(path);
+            psdc::PsdLayerDocument pdoc;
+            if (psdc::loadPsdLayers(fdata_psd.data(), fdata_psd.size(), pdoc, nullptr) &&
+                !pdoc.layers.empty()) {
+                const int canvasW = pdoc.canvasW, canvasH = pdoc.canvasH;
+                ctx.layers.clear();
+                ctx.sourceImagePath = path;
+                ctx.initCanvas(canvasW, canvasH);
+                for (const psdc::PsdLayerData& pl : pdoc.layers) {
+                    auto l = std::make_unique<Layer>(
+                        pl.name.empty() ? "图层" : pl.name, canvasW, canvasH);
+                    // 图层像素放置到画布缓冲(offX,offY); 负偏移/越界裁剪
+                    const int dstX0 = pl.offX > 0 ? pl.offX : 0;
+                    const int dstY0 = pl.offY > 0 ? pl.offY : 0;
+                    const int srcX0 = pl.offX < 0 ? -pl.offX : 0;
+                    const int srcY0 = pl.offY < 0 ? -pl.offY : 0;
+                    const int copyW = std::min(pl.w - srcX0, canvasW - dstX0);
+                    const int copyH = std::min(pl.h - srcY0, canvasH - dstY0);
+                    if (copyW > 0 && copyH > 0) {
+                        for (int row = 0; row < copyH; ++row) {
+                            memcpy(l->pixels.data() +
+                                       ((size_t)(dstY0 + row) * canvasW + dstX0) * 4,
+                                   pl.rgba.data() + ((size_t)(srcY0 + row) * pl.w + srcX0) * 4,
+                                   (size_t)copyW * 4);
+                        }
+                    }
+                    l->opacity = pl.opacity;
+                    l->visible = pl.visible;
+                    l->texDirty = true;
+                    ctx.layers.push_back(std::move(l));
+                }
+                ctx.activeLayerIdx = ctx.layers.size() > 1 ? 1 : 0;
+                ctx.compositeDirty = true;
+                dbgPrint("[editor] loaded psd: %s %dx%d %zu layers\n", path.c_str(), canvasW,
+                         canvasH, pdoc.layers.size());
+                notifyLayersChanged();
+                ctx.previewMode = false; // 新图重置预览模式
+                ctx.animMode = false;
+                clearHistory();
+                pushHistorySnapshot();
+                ctx.backupDirty = false;
+                editorLoadAdjustData();
+                return true;
+            }
+            // 图层解析失败(扁平PSD/不支持色彩模式) → 落到下方单层解码
         }
     }
 

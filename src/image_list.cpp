@@ -97,6 +97,7 @@ static const char* imageExtensions[] = {
     ".ico", ".svg", ".pcx",
     ".cur", ".ani", ".xcur",
     ".ora", ".fcc",
+    ".psd", ".psb", // Photoshop 图层文档(psd_sdk: 图层级加载/编辑)
     ".fbx", // FBX 3D 模型（内置软渲染播放器）
     ".glb", ".gltf", // glb/glTF 3D 模型（fastgltf, 走 FBX 查看管线）
     // RAW 数码底片（LibRaw; 与 file_association.cpp kImageExts / raw_codec.cpp 同步）
