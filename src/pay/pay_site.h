@@ -43,9 +43,10 @@ UploadResult uploadSettled();
 // 查询成功支付订单个数与支付时间。worker 线程调用
 QueryResult queryOrders();
 
-// 官网访问 URL: https://fcc.zyfun.com/?v=<AES-GCM 令牌>
-// 令牌 = 可逆加密(硬件ID+账户 SHA256 | 特殊标记), 站点解密验标记后按设备识别
-// 访问来源（风主令 #12400）。UI 线程可用（无网络调用）。
+// 官网访问 URL: https://fcc.zyfun.com/?v=<令牌>。令牌 = AES-GCM 加密的
+// **单向散列设备标识**(deviceId, 即 SHA-256(账户名|硬件指纹) 散列)——
+// 不含硬件信息/账户名原文, 无隐私可泄露。站点解密后按设备识别访问来源
+// （风主令 #12400）。UI 线程可用（无网络调用）。
 std::string visitUrl();
 
 // 落账成功后的后台尽力上传（每日限额内；失败静默不重试轰炸；异步，立即返回）
@@ -67,6 +68,9 @@ void setHttpForTest(HttpFn fn);              // 注入传输实现（nullptr=恢
 void setRegKeyForTest(const wchar_t* path);  // 配额注册表键（空=恢复默认）
 void setBaseForTest(const char* url);        // API base URL（空=恢复默认）
 void resetQuotaForTest();                    // 清空本地当日配额计数
+// 订单防伪签名（#12402 规范锚定：与 uploadSettled 上传路径同一实现）
+std::string orderSigForTest(const char* no, int ch, int64_t amt, int64_t at,
+                            const char* txn);
 #endif
 
 }  // namespace site

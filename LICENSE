@@ -1,12 +1,13 @@
-Fan See See (fcc / 风吹吹)
+风吹吹（FCC/Fan See See)
 Copyright (c) 2024-2026 Feng
 Source: https://github.com/feng5313/fcc
 
 =====================================================================
-USER AGREEMENT / 用户协议
+用户协议/USER AGREEMENT
 =====================================================================
 
-ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后。
+中文文本在前，英文文本在后。
+ENGLISH TEXT FOLLOWS THE CHINESE TEXT.
 
 ---------------------------------------------------------------------
 用户协议（具有约束力的完整条款）
@@ -15,8 +16,9 @@ ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后�
 重要提示：本《用户协议》（下称"本协议"）是您与版权人（下称"作者"）之间就使用"风吹吹"（Fan See See / fcc，下称"本软件"）订立的具有法律约束力的合同。获取、编译、安装或以任何方式使用本软件，即表示您已阅读、理解并同意受本协议全部条款的约束。若您不同意本协议，请勿获取、编译、安装或使用本软件，并应立即删除其全部拷贝。
 
 第一条 源码开放与后付费
-  1.1 本软件源码开放（source-available），任何人均可获取本软件源代码用于阅读、学习、验证与自行编译，但不得分享、传播或分发修改过的代码或编译产物。
-  1.2 本软件对全部用户（不分个人或商业）统一适用后付费原则（第二条）。
+  1.1 本软件源码开放（source-available），但非免费软件，任何人均可获取本软件源代码用于阅读、学习、验证与自行编译，但不得分享、传播或分发修改过的代码或编译产物。
+  1.2 从任何渠道获取本软件源码后，不得修改、删除本软件和付费相关的代码。
+  1.3 本软件对全部用户（不分个人或商业）统一适用后付费原则（第二条）。
 
 第二条 后付费原则
   2.1 本软件采用后付费原则：先使用，后付费。计费主体为指定电脑和账户。
@@ -61,12 +63,15 @@ Agreement, do not obtain, compile, install, or use the Software, and
 you shall immediately delete all copies thereof.
 
 1. Source Availability and Post-Payment
-   1.1 The Software is source-available: anyone may obtain the
-       source code of the Software for reading, studying,
-       verification, and self-compilation, but shall not share,
-       disseminate, or distribute modified code or compiled
-       artifacts.
-   1.2 The Software uniformly applies the post-payment principle
+   1.1 The Software is source-available, but not free software:
+       anyone may obtain the source code of the Software for
+       reading, studying, verification, and self-compilation,
+       but shall not share, disseminate, or distribute modified
+       code or compiled artifacts.
+   1.2 After obtaining the source code of the Software from any
+       channel, you shall not modify or delete the Software's
+       payment-related code.
+   1.3 The Software uniformly applies the post-payment principle
        (Section 2) to all users, whether personal or commercial.
 
 2. Post-Payment Principle

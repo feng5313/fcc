@@ -1193,7 +1193,19 @@ std::string toolGrep(const json& args) {
     return r.dump();
 }
 
-// web_search: DuckDuckGo html版(无需key) → title/url/snippet
+// 系统默认区域名(如 "zh-CN"/"zh-Hans-CN"; 失败返回 "")
+static std::string sysLocaleName() {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) == 0)
+        return "";
+    std::string s;
+    for (wchar_t* p = name; *p; ++p) s += (char)*p;   // locale 名均为 ASCII
+    return s;
+}
+
+// web_search: Bing html版(无需key) → title/url/snippet
+// 地区分流(风主令#12409): 系统区域国家码=CN → cn.bing.com(mkt=zh-CN);
+// 其他地区 → www.bing.com 国际版(不加mkt, 按IP/Accept-Language自适应)
 std::string toolWebSearch(const json& args) {
     std::string q = args.value("query", "");
     if (q.empty()) return json{{"error", "web_search: need query"}}.dump();
@@ -1214,12 +1226,20 @@ std::string toolWebSearch(const json& args) {
     hdr.push_back({"User-Agent",
                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                    "AppleWebKit/537.36 (KHTML, like Gecko)"});
-    hdr.push_back({"Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"});
-    // Bing中国(DDG在国内网络不可达); noProxy直连避免代理出口被降级为推荐流;
-    // mkt=zh-CN降低纯英文query被降级概率
+    const std::string loc = sysLocaleName();   // "" → 兜底 en-US
+    const bool mainlandCN =
+        loc.size() >= 3 && _stricmp(loc.c_str() + loc.size() - 3, "-CN") == 0;
+    const std::string al = loc.empty()
+        ? std::string("en-US,en;q=0.9")
+        : loc + "," + loc.substr(0, loc.find('-')) + ";q=0.9,en;q=0.8";
+    hdr.push_back({"Accept-Language", al});
+    // noProxy直连避免代理出口被Bing降级为推荐流
     net::HttpResult r = net::get(
-        "https://cn.bing.com/search?q=" + enc + "&mkt=zh-CN&count=10", hdr,
-        15000, &g_s.cancel, /*noProxy=*/true);
+        (mainlandCN ? std::string("https://cn.bing.com/search?q=") + enc +
+                          "&mkt=zh-CN&count=10"
+                    : std::string("https://www.bing.com/search?q=") + enc +
+                          "&count=10"),
+        hdr, 15000, &g_s.cancel, /*noProxy=*/true);
     if (!r.ok())
         return json{{"error", "web_search: HTTP " + std::to_string(r.status) +
                                   " err=" + std::to_string(r.err) +

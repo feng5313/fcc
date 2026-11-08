@@ -42,6 +42,9 @@ static const char* kVisitMarker = "fccweb-visit-v1";
 // 访问令牌共享密钥（与服务端 /etc/fccweb.env VISIT_KEY 一致; 风主令 #12400）
 static const char* kVisitKeyHex =
     "d4e544066d47c834c340985383a8d2ef354f52cfd3955335babba88f5c0fbc2b";
+// 订单上传防伪共享密钥（与服务端 /etc/fccweb.env ORDER_KEY 一致; 风主令 #12402）
+static const char* kOrderKeyHex =
+    "bf48bcabdb08d8871914f1ee25916fafd6218dc0ad0e8a95d9e25a48c0244c4a";
 static const uint32_t kTimeoutMs = 10000;
 static const int kDailyQuota = 2;          // 上传/查询 各 2 次/日（风主令）
 static const size_t kMaxOrdersPerUpload = 32;  // 服务端单请求上限
@@ -113,6 +116,7 @@ std::string deviceId() {
 
 // ---------------------------------------------------------------------------
 // 访问令牌(#12400): AES-256-GCM( "<设备id>|fccweb-visit-v1" ) → base64url(iv|ct|tag)
+// 设备id = SHA-256(账户名|硬件指纹) 单向散列——令牌不含硬件/账户原文, 无隐私可泄露;
 // 服务端以共享 VISIT_KEY 解密验标记 → 识别访问来源（限次主体=设备id 而非 IP）
 // ---------------------------------------------------------------------------
 static void hexToBytes(const char* hex, uint8_t* out, size_t n) {
@@ -168,6 +172,34 @@ std::string visitUrl() {
     if (tok.empty()) return kBaseDefault;   // 极端失败降级: 裸 URL(匿名限次)
     return std::string(kBaseDefault) + "/?v=" + tok;
 }
+
+// ---------------------------------------------------------------------------
+// 订单防伪签名(#12402): HMAC-SHA256(ORDER_KEY, "fcc-order-v1|no|ch|amt|at|txn")
+// 仅真实结算账本(status==1)上传路径能产生——服务端验签拒绝一切无签名订单
+// ---------------------------------------------------------------------------
+static std::string orderSig(const std::string& no, int ch, int64_t amt,
+                            int64_t at, const std::string& txn) {
+    uint8_t key[32];
+    hexToBytes(kOrderKeyHex, key, sizeof(key));
+    char head[80];
+    snprintf(head, sizeof(head), "fcc-order-v1|%s|%d|", no.c_str(), ch);
+    std::string mat = head;
+    mat += std::to_string(amt);
+    mat += '|';
+    mat += std::to_string(at);
+    mat += '|';
+    mat += txn;
+    uint8_t d[32];
+    paycrypto::hmacSha256(key, sizeof(key), (const uint8_t*)mat.data(), mat.size(), d);
+    return paycrypto::toHex(d, sizeof(d));
+}
+
+#ifdef PAY_TESTS
+std::string orderSigForTest(const char* no, int ch, int64_t amt, int64_t at,
+                            const char* txn) {
+    return orderSig(no ? no : "", ch, amt, at, txn ? txn : "");
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // 本地日配额（注册表；worker 线程串行访问，仅异步上传路径加锁）
@@ -265,14 +297,16 @@ UploadResult uploadSettled() {
     for (const auto& r : led) {
         if (r.status != 1) continue;   // 仅已结算订单
         json o;
-        o["no"] = std::string(r.orderNo);
-        o["ch"] = r.channel;
-        o["amt"] = (int64_t)r.amountCents;
         // 支付时间：账本仅存订单创建 FILETIME（落账时刻未持久化；当面付/PDT 从
         // 创建到结算差异数分钟内），以创建时间作为 paid_at 上报
         int64_t at = (int64_t)((r.createdFt - 116444736000000000ULL) / 10000000ULL);
+        o["no"] = std::string(r.orderNo);
+        o["ch"] = r.channel;
+        o["amt"] = (int64_t)r.amountCents;
         o["at"] = at;
         o["txn"] = std::string(r.txn);
+        o["sig"] = orderSig(std::string(r.orderNo), r.channel,
+                            (int64_t)r.amountCents, at, std::string(r.txn));
         items.push_back(o);
     }
     if (items.empty()) { out.ok = true; return out; }   // 无已结算订单：不耗配额

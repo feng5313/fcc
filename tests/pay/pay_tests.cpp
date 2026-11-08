@@ -2175,6 +2175,27 @@ static void testPaySite() {
     CHECK(g_siteLastBody.find("FCC2026PAYSITE02ab") == std::string::npos);       // pending 不上传
     CHECK(g_siteLastBody.find("\"id\":\"") != std::string::npos);
 
+    // ---- 2b. 防伪签名(#12402): body 每单带 64hex sig; 与 orderSigForTest 同参重算一致 ----
+    {
+        const char* p = strstr(g_siteLastBody.c_str(), "\"sig\":\"");
+        CHECK(p != nullptr);
+        if (p) {
+            std::string sig(p + 7, 64);
+            CHECK(allLowerHex64(sig));
+            // 已知单: no=FCC2026PAYSITE01aa ch=0 amt=3600 txn=""(未调 orderSetTxn)
+            long long at = 0;
+            if (const char* q = strstr(g_siteLastBody.c_str(), "\"at\":"))
+                sscanf(q + 5, "%lld", &at);
+            CHECK(at > 0);
+            CHECK(sig == pay::site::orderSigForTest("FCC2026PAYSITE01aa", 0, 3600, at, ""));
+            // 规范形状: 异参异签名 / 同参恒定
+            CHECK(pay::site::orderSigForTest("FCC20261108000000deadbe01", 0, 3600, 1794110000, "T1")
+               != pay::site::orderSigForTest("FCC20261108000000deadbe02", 0, 3600, 1794110000, "T1"));
+            CHECK(pay::site::orderSigForTest("FCC20261108000000deadbe01", 0, 3600, 1794110000, "T1")
+               == pay::site::orderSigForTest("FCC20261108000000deadbe01", 0, 3600, 1794110000, "T1"));
+        }
+    }
+
     // ---- 3. 本地日配额: 2 次/日; 第 3 次本地拦截零网络 ----
     up = pay::site::uploadSettled();
     CHECK(up.ok && !up.quotaHit);

@@ -6354,8 +6354,8 @@ void renderSettingsWindow() {
           _("在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。"));
       ImGui::PopTextWrapPos();
 
-      // 官方网站: 点击访问(URL 携带硬件ID+账户 SHA256 的可逆加密令牌,
-      // 站点解密识别访问来源; 风主令 #12400)
+      // 官方网站: 点击访问(URL 附带单向散列设备标识令牌——仅为SHA256散列,
+      // 不含硬件/账户原文、无隐私; 站点识别访问来源; 风主令 #12400)
       {
         ImGui::Dummy(ImVec2(0, 4));
         ImGui::TextColored(getAccentColor(), "https://fcc.zyfun.com");

@@ -1203,7 +1203,7 @@ static bool rpcPaySite(const char* op, const nlohmann::json& args,
         return true;
     }
     if (!strcmp(op, "url")) {
-        // 官网访问 URL(?v=可逆加密令牌识别来源; 风主令#12400) — 设置关于页同源
+        // 官网访问 URL(附带单向散列设备标识令牌; 风主令#12400) — 设置关于页同源
         out["url"] = pay::site::visitUrl();
         return true;
     }
