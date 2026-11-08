@@ -213,8 +213,10 @@ float calcFileAssociationSectionHeight(float contentWidth,
 // ---- 渐进式提示 (toast hint) ----
 // 受频率限制的toast提示：每5分钟最多1次，总共最多maxCount次。
 // 提示次数持久化到 fcc.json。返回 true 表示本次弹出了toast。
+// durationSec: 显示时长(秒); <0 = 使用全局 g_config.toastDuration。
 bool tryShowHintToast(const std::string& hintKey, const std::string& text,
-                      int maxCount = 5, double cooldownSec = 300.0);
+                      int maxCount = 5, double cooldownSec = 300.0,
+                      double durationSec = -1.0);
 
 // ---- 本地扩展/插件目录管理 (#9320) ----
 // UI「添加本地扩展」按钮与 market.add_local / market.remove_local /

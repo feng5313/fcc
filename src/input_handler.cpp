@@ -843,8 +843,14 @@ static void processRawInputImpl() {
             }
           }
           // 编辑器模式：滚轮由编辑器自己处理(画布缩放)，跳过全局滚轮切图/缩放
-          // 但拖拽曲线进行中时，滚轮用于缩放曲线，需继续处理
-          if (editor::isEditorActive() && !g_overlay.isDraggingCurve)
+          // 但拖拽曲线进行中时，滚轮用于缩放曲线，需继续处理;
+          // 悬停控制点时(#2620)滚轮缩放线框, 亦需继续处理
+          // (editor_ui的画布/图层缩放在hoverAnchorZoom时让位)
+          const bool wheelHoverAnchorZoom = g_overlay.visible &&
+                                           g_overlay.hoverCurveIdx >= 0 &&
+                                           g_overlay.hoverAnchorIdx >= 0;
+          if (editor::isEditorActive() && !g_overlay.isDraggingCurve &&
+              !wheelHoverAnchorZoom)
             continue;
           {
             POINT cp;
@@ -947,6 +953,71 @@ static void processRawInputImpl() {
 
           int mods = getCurrentMods();
           int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
+
+          // (#2620) 悬停控制点时: 滚轮缩放该线框 (Shift=1像素步进)
+          // 优先级低于拖拽中的缩放; 0.8s突发窗口内连续滚轮并入同一条undo/历史
+          if (!g_overlay.isDraggingCurve && wheelHoverAnchorZoom) {
+            auto &curves = g_overlay.currentCurves();
+            int ci = g_overlay.hoverCurveIdx;
+            float factor =
+                delta > 0
+                    ? 1.0f + (g_config.wheelZoomFactor - 1.0f) *
+                                 g_config.zoomSpeedFactor * 0.25f
+                    : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) *
+                                          g_config.zoomSpeedFactor * 0.25f);
+            // Shift：以1显示像素为步进 — 按曲线包围盒长边(屏幕像素)精确±1px
+            // (归一化跨度×显示尺寸=像素跨度, 旋转保长度; 包围盒≤2px退回默认倍率)
+            if ((mods & BIND_MOD_SHIFT) != 0 && ci < (int)curves.size() &&
+                curves[ci].anchors.size() >= 2) {
+              float dispW_px = g_viewer.baseW * g_viewer.scale;
+              float dispH_px = g_viewer.baseH * g_viewer.scale;
+              if (dispW_px > 0.0f && dispH_px > 0.0f) {
+                ImVec2 bMin(1e30f, 1e30f), bMax(-1e30f, -1e30f);
+                for (const auto &a : curves[ci].anchors) {
+                  bMin.x = std::min(bMin.x, a.x);
+                  bMin.y = std::min(bMin.y, a.y);
+                  bMax.x = std::max(bMax.x, a.x);
+                  bMax.y = std::max(bMax.y, a.y);
+                }
+                float spanPx = std::max((bMax.x - bMin.x) * dispW_px,
+                                        (bMax.y - bMin.y) * dispH_px);
+                if (spanPx > 2.0f)
+                  factor = delta > 0 ? (spanPx + 1.0f) / spanPx
+                                     : (spanPx - 1.0f) / spanPx;
+              }
+            }
+            if (ci >= 0 && ci < (int)curves.size() &&
+                !curves[ci].anchors.empty()) {
+              // undo/历史: 0.8s突发窗口合并(编辑器模式仅窗口首格置pending,
+              // 由per-frame sync回写图层锚点后push统一历史)
+              static double s_wheelScaleLast = -1e9;
+              double nowT = platformGetTime();
+              if (nowT - s_wheelScaleLast > 0.8) {
+                if (editor::isEditorActive())
+                  editor::editorNotifyCurveModifiedForHistory();
+                else
+                  g_overlay.pushUndo();
+              }
+              s_wheelScaleLast = nowT;
+              // 以重心为中心等比缩放(与拖拽中滚轮缩放同款)
+              auto &anchors = curves[ci].anchors;
+              ImVec2 centroid(0, 0);
+              for (const auto &a : anchors) {
+                centroid.x += a.x;
+                centroid.y += a.y;
+              }
+              centroid.x /= anchors.size();
+              centroid.y /= anchors.size();
+              for (auto &a : anchors) {
+                a.x = centroid.x + (a.x - centroid.x) * factor;
+                a.y = centroid.y + (a.y - centroid.y) * factor;
+              }
+              if (!editor::isEditorActive())
+                g_overlay.save(g_overlay.currentImage);
+            }
+            g_viewer.needsUpdate = true;
+            continue;
+          }
 
           // Alt+拖拽曲线进行中 → 滚轮缩放曲线（保留，不纳入keybind）
           if (g_overlay.isDraggingCurve) {
@@ -3356,6 +3427,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 编辑器模式: 面板区域内的右键不触发画布右键菜单/曲线绘制等
   bool rmbDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
   static bool s_rmbWasDown = false;
+  static double s_rmbDownTime = 0;
+  static double s_lastRmbClickTime = 0;
+  static float s_rmbDownX = 0, s_rmbDownY = 0;
+  static bool s_rmbDraggingParticle = false;
+  static bool s_rmbLongPressed = false; // 右键长按已判定(松开时抑制单击检测)
+  static bool s_dragInCurve = false;    // 拖动起点在曲线内
+  static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
+  static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
+  static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
 
   // 编辑器面板区域检测: 右键在面板内时不触发任何画布右键逻辑
   bool rmbOnEditorPanel = false;
@@ -3369,19 +3449,121 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         cursorPos.y >= (long)rp.pos_y && cursorPos.y <= (long)(rp.pos_y + rp.h))
       rmbOnEditorPanel = true;
   }
+
+  // --- (#2620) 右键按住控制点 → 以线框中心为轴旋转线框 ---
+  // 独立状态机+消费按下沿(s_rmbWasDown=true): FBX orbit/VR pan/摆放旋转/
+  // 主链(绘制曲线/柔体拖拽/菜单起点)均不再触发。拖动旋转过松开不弹菜单;
+  // 纯单击(未移动)保留按下沿供主链释放分支弹控制点右键菜单。
+  // 旋转在屏幕像素空间进行(normalizedToScreen→绕轴心→screenToNormalized),
+  // 图像旋转/镜像下所见即所得; 轴心=锚点重心(与拖拽滚轮缩放同款)。
+  static bool s_rmbRotCurve = false;    // 旋转进行中
+  static bool s_rmbRotMoved = false;    // 已发生旋转位移
+  static bool s_rmbRotWasDown = false;  // 独立RMB边沿(编辑器右键工具模式s_rmbWasDown恒false)
+  static float s_rmbRotCX = 0, s_rmbRotCY = 0; // 轴心屏幕坐标
+  static float s_rmbRotAng = 0;         // 鼠标相对轴心角度(增量基准)
+  static int s_rmbRotIdx = -1;          // 旋转中的线框索引
+  if (rmbDown && !s_rmbRotWasDown) {
+    // 按下沿: 命中控制点 → 接管旋转
+    s_rmbRotCurve = false;
+    if (!rmbOnEditorPanel && g_overlay.visible && v.dimsLoaded) {
+      float dispW_rot = v.baseW * v.scale, dispH_rot = v.baseH * v.scale;
+      float cx_rot = v.screenW * 0.5f + v.offsetX, cy_rot = v.screenH * 0.5f + v.offsetY;
+      const bool flipRot = v.flipHRendered() && !editor::isEditorActive();
+      int ci_rot, ai_rot;
+      if (findNearestAnchor((float)cursorPos.x, (float)cursorPos.y, cx_rot,
+                            cy_rot, dispW_rot, dispH_rot, (float)v.rotation,
+                            g_config.bezierHandleRadius, ci_rot, ai_rot,
+                            flipRot)) {
+        auto &curvesRot = g_overlay.currentCurves();
+        if (ci_rot >= 0 && ci_rot < (int)curvesRot.size() &&
+            !curvesRot[ci_rot].anchors.empty()) {
+          ImVec2 centroid(0, 0);
+          for (const auto &a : curvesRot[ci_rot].anchors) {
+            centroid.x += a.x;
+            centroid.y += a.y;
+          }
+          centroid.x /= curvesRot[ci_rot].anchors.size();
+          centroid.y /= curvesRot[ci_rot].anchors.size();
+          ImVec2 cS = normalizedToScreen(centroid, cx_rot, cy_rot, dispW_rot,
+                                         dispH_rot, (float)v.rotation, flipRot);
+          s_rmbRotCX = cS.x;
+          s_rmbRotCY = cS.y;
+          s_rmbRotAng =
+              atan2f((float)cursorPos.y - cS.y, (float)cursorPos.x - cS.x);
+          s_rmbRotIdx = ci_rot;
+          s_rmbRotCurve = true;
+          s_rmbRotMoved = false;
+          // 供主链释放分支判定(纯单击弹控制点菜单)
+          s_rmbOnControlPoint = true;
+          s_rmbControlPointCurveIdx = ci_rot;
+          s_rmbControlPointAnchorIdx = ai_rot;
+          s_rmbDraggingParticle = false;
+          s_rmbLongPressed = false;
+          s_dragInCurve = false;
+          s_rmbDownTime = curTime;
+          s_rmbDownX = (float)cursorPos.x;
+          s_rmbDownY = (float)cursorPos.y;
+          // 消费按下沿: 主链按下分支(绘制曲线/柔体拖拽)不再启动
+          s_rmbWasDown = true;
+        }
+      }
+    }
+  } else if (rmbDown && s_rmbRotWasDown && s_rmbRotCurve) {
+    // 按住: 绕轴心旋转(位移超阈值才启动, 防误触)
+    float rotDx = (float)cursorPos.x - s_rmbDownX;
+    float rotDy = (float)cursorPos.y - s_rmbDownY;
+    float ang =
+        atan2f((float)cursorPos.y - s_rmbRotCY, (float)cursorPos.x - s_rmbRotCX);
+    if (s_rmbRotMoved ||
+        std::abs(rotDx) + std::abs(rotDy) > g_config.dragThreshold) {
+      float dAng = ang - s_rmbRotAng;
+      if (dAng > 3.14159265f)
+        dAng -= 2.0f * 3.14159265f;
+      else if (dAng < -3.14159265f)
+        dAng += 2.0f * 3.14159265f;
+      if (!s_rmbRotMoved) {
+        s_rmbRotMoved = true;
+        if (!editor::isEditorActive())
+          g_overlay.pushUndo(); // 修改前快照(编辑器由统一历史管理)
+      }
+      float dispW_rot = v.baseW * v.scale, dispH_rot = v.baseH * v.scale;
+      float cx_rot = v.screenW * 0.5f + v.offsetX,
+            cy_rot = v.screenH * 0.5f + v.offsetY;
+      const bool flipRot = v.flipHRendered() && !editor::isEditorActive();
+      auto &curvesRot = g_overlay.currentCurves();
+      if (s_rmbRotIdx >= 0 && s_rmbRotIdx < (int)curvesRot.size()) {
+        float rc = cosf(dAng), rs = sinf(dAng);
+        for (auto &a : curvesRot[s_rmbRotIdx].anchors) {
+          ImVec2 s = normalizedToScreen(a, cx_rot, cy_rot, dispW_rot, dispH_rot,
+                                       (float)v.rotation, flipRot);
+          float dx = s.x - s_rmbRotCX, dy = s.y - s_rmbRotCY;
+          ImVec2 s2(s_rmbRotCX + rc * dx - rs * dy, s_rmbRotCY + rs * dx + rc * dy);
+          a = screenToNormalized(s2, cx_rot, cy_rot, dispW_rot, dispH_rot,
+                                 (float)v.rotation, flipRot);
+        }
+      }
+      v.needsUpdate = true;
+    }
+    s_rmbRotAng = ang;
+  } else if (!rmbDown && s_rmbRotWasDown && s_rmbRotCurve) {
+    // 释放: 旋转过→持久化+不弹菜单; 纯单击→走主链释放分支弹控制点菜单
+    s_rmbRotCurve = false;
+    if (s_rmbRotMoved) {
+      if (editor::isEditorActive())
+        editor::editorNotifyCurveModifiedForHistory(); // sync回写+统一历史
+      else
+        g_overlay.save(g_overlay.currentImage);
+      s_rmbWasDown = false; // 主链释放分支跳过(不弹菜单)
+    }
+  }
+  s_rmbRotWasDown = rmbDown;
+
   // 编辑器模式: 右键功能是编辑工具(非Curve)时, 跳过所有画布右键交互(曲线绘制/戳刺/菜单)
   // 右键编辑功能由editor_ui.cpp的handleCanvasInteraction处理(rmb→lmb映射)
-  if (editor::isEditorActive() && editor::editorRightClickIsEditTool())
+  // 控制点旋转进行中不置位(保住s_rmbWasDown翻转, 释放逻辑正常)
+  if (editor::isEditorActive() && editor::editorRightClickIsEditTool() &&
+      !s_rmbRotCurve)
     rmbOnEditorPanel = true; // 复用rmbOnEditorPanel标志跳过所有右键逻辑
-  static double s_rmbDownTime = 0;
-  static double s_lastRmbClickTime = 0;
-  static float s_rmbDownX = 0, s_rmbDownY = 0;
-  static bool s_rmbDraggingParticle = false;
-  static bool s_rmbLongPressed = false; // 右键长按已判定(松开时抑制单击检测)
-  static bool s_dragInCurve = false;    // 拖动起点在曲线内
-  static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
-  static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
-  static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
   // FBX 模型右键拖拽旋转（orbit 相机）状态
   static bool s_rmbOrbitFbx = false;
   static bool s_rmbOrbitFbxMoved = false;
@@ -4183,9 +4365,20 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           g_overlay.hoverAnchorIdx != prevAi)
         v.needsUpdate = true;
 
-      // 控制点悬浮提示：刚进入控制点时弹toast
+      // 控制点悬浮提示 (#2620): 刚进入控制点时弹toast, 3秒自动消失
+      // 默认Alt+左键时用完整文案(可整体i18n); 自定义快捷键时动态拼接
       if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0) {
-        tryShowHintToast("drag_curve_hint", "Alt+左键 拖动线框");
+        std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
+        if (dcSc.empty()) dcSc = "Alt+左键";
+        if (dcSc == "Alt+左键")
+          tryShowHintToast("ctrl_pt_ops_hint",
+                           "鼠标左键移动，滚轮缩放，右键旋转，Alt移动线框",
+                           5, 300.0, 3.0);
+        else
+          tryShowHintToast("ctrl_pt_ops_hint",
+                           "鼠标左键移动，滚轮缩放，右键旋转，" + dcSc +
+                               "移动线框",
+                           5, 300.0, 3.0);
       }
 
       // 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)
