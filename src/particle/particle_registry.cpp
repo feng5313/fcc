@@ -423,11 +423,24 @@ void ParticleRegistry::savePersistedTxt() {
     std::string dir = fccCacheDir();
     if (dir.empty()) return;
     std::string p = dir + "/dyn_slots.txt";
+    // #2638根修: 本会话已注册动态类型的恢复组=历史残留(重新分配后本会话
+    // 段为权威) → 剔除, 同名仅保留会话段; 未注册name保留恢复组(待复活)。
+    // 旧版恢复组∪本会话段全量落盘 → 同名多组sum≠容量 → persistedBaseLocked
+    // 永远拒绝 → 每次注册都重新分配+txt增长(实测32→34→46段) → 动态域耗尽
+    // → registerType exhausted → 查看器每帧无限重试="卡死"。
+    std::set<std::string> sessionNames;
+    if (g_particleTextures) {
+        for (auto& [tid, m] : types_)
+            if (m.texBase >= TEX_DYN_BASE && m.varCapacity > 0)
+                sessionNames.insert(m.name);
+    }
     // slot→属主name (persisted恢复段打底, 本会话types_覆盖=最新声明)
     std::vector<std::string> owner(TEX_SLOT_CAPACITY);   // 空=无归属
-    for (auto& [nm, s] : persisted_)
+    for (auto& [nm, s] : persisted_) {
+        if (sessionNames.count(nm)) continue;
         for (int k = 0; k < s.count && s.base + k < TEX_SLOT_CAPACITY; k++)
             owner[s.base + k] = nm;
+    }
     if (g_particleTextures) {
         for (auto& [tid, m] : types_) {
             if (m.texBase < TEX_DYN_BASE || m.varCapacity <= 0) continue;

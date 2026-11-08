@@ -791,6 +791,9 @@ struct FbxPlayer::Impl {
       injected = false;
       injectQueued = false;
       relayoutWait = false;
+      // fitCamera归位cam缩放基准(dist=1.0=fit基座/yaw/pitch默认) — warpSubmit
+      // 第2帧起用fitCam基座×cam.dist, 漏调则cam.dist=结构初值3.0 → 画面×3缩小
+      fitCamera();
       rebuildBgTex();     // 立即挂黑底(1x1) → UI/取景先就绪, 离屏帧到达即替换
       warpSubmit(true);   // 场景解析完即出首帧
       dbgPrint("[fbx] WARP查看器: gpu_scene轻量管线 %dx%d (静态/动画首帧)\n",
@@ -871,12 +874,13 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   // 先unload顶掉在飞job(世代闩锁保证其晚到也不发布/不clobber)
   unload();
 #ifdef FCC_USE_DX11
-  // #2517: 低性能无GPU(WARP)机器保留3D查看器 — 查看器改走 gpu_scene 轻量PBR
-  // 离屏渲染, 不进粒子管线(粒子链巨型shader在WARP首帧要付15s+ JIT)。行为
-  // 无任何低性能限制: 自动旋转/动画播放与真GPU机一致(风主令#11784)。
-  m_impl->warpScene = dx11IsWarpSoftwareAdapter();
-  if (m_impl->warpScene)
-    dbgPrint("[fbx] WARP低性能机: 3D查看器轻量离屏渲染: %s\n", pathUtf8.c_str());
+  // #2638(风主令#12463): 3D查看器不需要特效 → gpu_scene轻量PBR直渲**常开**
+  // (直渲管线与真GPU输出逐像素一致, #2517行为无低性能限制/风主令#11784;
+  // 彻底脱离粒子管线注入链: dyn_slots动态段/全图集relayout/粒子init等待,
+  // 实测省~2s+)。原#2517仅WARP软显门控, 现全平台统一直渲。
+  m_impl->warpScene = true;
+  dbgPrint("[fbx] 3D查看器: gpu_scene轻量直渲(不依赖粒子管线): %s\n",
+           pathUtf8.c_str());
 #endif
   auto scene = std::make_shared<fbx::FbxSceneData>();
   Impl* impl = m_impl.get();
@@ -1279,6 +1283,8 @@ void FbxPlayer::setClearColor(uint32_t argb) {
   Impl& I = *m_impl;
   I.clearColor = argb;
   if (I.bgTex) I.rebuildBgTex();
+  // 直渲管线签名门控不含clear → force重渲即时生效
+  if (I.warpScene && I.scene) I.warpSubmit(true);
 }
 uint32_t FbxPlayer::getClearColor() const { return m_impl->clearColor; }
 
@@ -1288,6 +1294,7 @@ void FbxPlayer::setBgBrightness(float b) {
   uint32_t g = (uint32_t)(b * 255.0f + 0.5f);
   I.clearColor = 0xFF000000u | (g << 16) | (g << 8) | g;
   if (I.bgTex) I.rebuildBgTex();
+  if (I.warpScene && I.scene) I.warpSubmit(true);   // 直渲: force重渲生效
 }
 float FbxPlayer::getBgBrightness() const {
   return (float)((m_impl->clearColor >> 8) & 0xFF) / 255.0f;
@@ -1296,6 +1303,7 @@ void FbxPlayer::setLightIntensity(float s) {
   Impl& I = *m_impl;
   I.pbr.lightStr = fbxm::clampf(s, 0.0f, 2.0f);
   I.syncPbrEmitter();
+  if (I.warpScene && I.scene) I.warpSubmit(true);   // 直渲: force重渲生效
 }
 float FbxPlayer::getLightIntensity() const {
   return m_impl->pbr.lightStr;
@@ -1699,7 +1707,9 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
           if (tw <= 0) continue;
           w = acc;
         } else {
-          w = fbxm::mat4TransformPoint(slot, p);
+          // 非蒙皮: 几何→世界 = 节点链预计算矩阵(#1877同源 — 无动画clip时
+          // slotMat回退identity会丢节点变换, fit包围体虚胖致取景偏远)
+          w = fbxm::mat4TransformPoint(m.geometryToWorld, p);
         }
         bxn = std::min(bxn, w.x); bxx = std::max(bxx, w.x);
         byn = std::min(byn, w.y); byx = std::max(byx, w.y);
