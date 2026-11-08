@@ -1450,7 +1450,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
         // (与视频NV-DX抢设备, pumpParticleAsync直接return), 面板无意义;
         // 与右键菜单一致(菜单本就只在非视频显示特效编辑项)
-        if (v.isVideo || v.isAnimatedGif) {
+        // 3D模型查看模式(fbx)不需要特效支持 — 同款禁用(#2636)
+        if (v.isVideo || v.isAnimatedGif ||
+            v.fbxPlayer.isLoaded() || v.pendingFbxLoad) {
           return;   // 单动作粒度=函数返回
         }
         if (particles::g_particleUI) {
@@ -4530,6 +4532,12 @@ void toggleOverlayWithResident() {
   // 风主令: 视频模式禁止进入线框编辑 (退出方向不限)
   if (v.isVideo && !g_overlay.visible) {
     v.showToast(_("视频模式禁止切换线框编辑"));
+    return;
+  }
+  // 3D模型查看模式(fbx)不需要特效支持 — 线框是布料/天空/水波特效的
+  // 编辑基础, 同视频模式禁止进入 (退出方向不限, #2636)
+  if ((v.fbxPlayer.isLoaded() || v.pendingFbxLoad) && !g_overlay.visible) {
+    v.showToast(_("3D模型模式禁止切换线框编辑"));
     return;
   }
   g_overlay.toggleVisible();

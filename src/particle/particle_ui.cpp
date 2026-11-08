@@ -2753,13 +2753,17 @@ void ParticleUI::renderUI() {
   particles::artifactFrameTick();
 
   // 视频模式禁用粒子面板 — 覆盖所有进入视频的路径(切图/启动参数/竞态):
-  // 视频播放时粒子GL冻结(与视频NV-DX抢设备), 面板无意义且编辑会写入视频路径
-  // 的持久化配置。强制关闭+结束十字星拖拽, 落入下方!showUI_早退。
-  if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
+  // 视频播放时粒子GL冻结(与视频NV-DX抢设备, pumpParticleAsync直接return),
+  // 面板无意义且编辑会写入视频路径的持久化配置。强制关闭+结束十字星拖拽,
+  // 落入下方!showUI_早退。
+  // 3D模型查看模式(fbx)不需要特效支持 — 同款强制关闭(#2636);
+  // 查看器粒子化渲染走C++直调registry API(不经面板), 关闭无影响。
+  if (g_viewer.isVideo || g_viewer.isAnimatedGif ||
+      g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad) {
     if (showUI_) {
       showUI_ = false;
       emitIconEndDrag();
-      dbgPrint("[particle_ui] 视频模式: 粒子面板已强制关闭\n");
+      dbgPrint("[particle_ui] 视频/3D模型模式: 粒子面板已强制关闭\n");
     }
   }
   if (!showUI_) {

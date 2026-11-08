@@ -48,6 +48,11 @@ void registerAirwaveKeybinds() {
             dbgPrint("[声浪#1684] 视频模式: J键已禁用\n");
             return;
         }
+        // 3D模型查看模式(fbx)不需要特效支持 — 同款禁用(#2636)
+        if (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad) {
+            dbgPrint("[声浪#1684] 3D模型模式: J键已禁用\n");
+            return;
+        }
         bool panelOpen = g_config.airwavePanelOpen;
         g_config.airwavePanelOpen = !panelOpen;
         if (!panelOpen)
@@ -79,6 +84,12 @@ void drawAirwavePanel() {
     // 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制
     // (J键热键与右键菜单入口均已禁用; 此处为双保险, 兜底任何路径打开面板)
     if (g_viewer.isVideo || g_viewer.isAnimatedGif) { psnap::close(s_snapCtx); return; }
+
+    // 3D模型查看模式(fbx)特效不支持, 面板不绘制(双保险, #2636)
+    if (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad) {
+        psnap::close(s_snapCtx);
+        return;
+    }
 
     // 面板在音乐模式下显示，或系统音频捕获可用时显示(图片模式)
     bool isMusic = g_viewer.isMusic;

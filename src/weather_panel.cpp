@@ -37,7 +37,9 @@ extern void settingsSave();   // settings_ui.cpp: 全局 config 置脏落盘
 
 void weatherTogglePanel() {
     // 风主令: 视频/GIF模式禁止打开面板 (音乐模式允许); 已开时toggled=关闭, 不受限
-    if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
+    // 3D模型查看模式(fbx)不需要特效支持(天空/海洋为图片特效) — 同款禁止(#2636)
+    if (((g_viewer.isVideo || g_viewer.isAnimatedGif) ||
+         (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad)) &&
         !g_config.weatherPanelOpen)
         return;
     g_config.weatherPanelOpen = !g_config.weatherPanelOpen;
@@ -536,8 +538,13 @@ void registerWeatherKeybinds() {
         }
 #endif
         // 视频模式禁用 (天空/海洋为图片特效)
+        // 3D模型查看模式(fbx)不需要特效支持 — 同款禁用(#2636)
         if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
             dbgPrint("[天气] 视频模式: K键已禁用\n");
+            return;
+        }
+        if (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad) {
+            dbgPrint("[天气] 3D模型模式: K键已禁用\n");
             return;
         }
         weatherTogglePanel();
@@ -571,13 +578,16 @@ void registerWeatherKeybinds() {
 // ============================================================================
 // 独立面板当前是否实际显示 — 与 drawWeatherPanel 早退条件同源:
 // 视频/GIF/快速渲染模式下面板不绘制, 开关开着也不算可见; 音乐模式允许
-// (输入层速退豁免用, 见 input_handler.cpp settingsActive)
+// (输入层速退豁免用, 见 input_handler.cpp settingsActive);
+// 3D模型查看模式(fbx)特效不支持, 面板同样不绘制(#2636)
 bool isPanelVisible() {
     if (!g_config.weatherPanelOpen) return false;
 #ifdef FCC_USE_DX11
     if (aq::fastRenderBypass()) return false;   // (#2361) 授权档解锁
 #endif
     if (g_viewer.isVideo || g_viewer.isAnimatedGif) return false;
+    if (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad)
+        return false;
     return true;
 }
 

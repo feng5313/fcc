@@ -695,9 +695,11 @@ void frameUpdateAirwave() {
 
     // 视频模式强制关闭声浪面板(J键/热键已禁用, 面板失去入口;
     // 此处兜底: 音乐/图片模式打开面板后切到视频 → 立即关闭)
-    if (isVideoMode && g_config.airwavePanelOpen) {
+    // 3D模型查看模式(fbx)特效不支持 — 同款兜底(#2636)
+    bool isFbxView = g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad;
+    if ((isVideoMode || isFbxView) && g_config.airwavePanelOpen) {
         g_config.airwavePanelOpen = false;
-        dbgPrint("[声浪#1684] 视频模式: 声浪/声场面板已强制关闭\n");
+        dbgPrint("[声浪#1684] 视频/3D模型模式: 声浪/声场面板已强制关闭\n");
     }
 
     // 检测airwavePanelOpen变化: false→true时设置justOpened标记(重置面板跟随位置)

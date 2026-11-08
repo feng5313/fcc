@@ -327,7 +327,8 @@ local MEDIA_EXTS = {
     [".tiff"]=true, [".ico"]=true, [".svg"]=true, [".pcx"]=true,
     [".cur"]=true, [".ani"]=true, [".xcur"]=true, [".ora"]=true,
     [".fcc"]=true, [".avif"]=true, [".heic"]=true, [".heif"]=true,
-    [".fbx"]=true,  -- FBX 3D 模型（缩略图=宿主软渲染首帧, 磁盘缓存 .fcc_cache）
+    [".fbx"]=true,  -- FBX/glTF 3D 模型（缩略图=宿主软渲染首帧, 磁盘缓存 .fcc_cache）
+    [".glb"]=true, [".gltf"]=true,  -- 与 C++ image_list 同步(走 FBX 查看管线)
     -- videos
     [".mp4"]=true, [".mkv"]=true, [".avi"]=true, [".mov"]=true,
     [".wmv"]=true, [".flv"]=true, [".webm"]=true, [".m4v"]=true,
@@ -363,12 +364,14 @@ local function isVideoPath(path)
     return VIDEO_EXTS["." .. ext:lower()] == true
 end
 
--- FBX 3D 模型 — 缩略图为宿主软渲染首帧（无 origW/origH 分辨率语义,
+-- 3D 模型（.fbx/.glb/.gltf, 走 FBX 查看管线, 与 C++ ImageList::isFbxFile 同集）
+-- — 缩略图为宿主软渲染首帧（无 origW/origH 分辨率语义,
 -- publishThumbReady 会把 origW 回填为渲染尺寸 → 悬停标签需特判不显示假分辨率）
+local MODEL_EXTS = { ["fbx"]=true, ["glb"]=true, ["gltf"]=true }
 local function isFbxPath(path)
     local ext = path:match("%.([^.]+)$")
     if not ext then return false end
-    return ext:lower() == "fbx"
+    return MODEL_EXTS[ext:lower()] == true
 end
 
 -- Get directory from a path (handles both / and \)
@@ -1254,7 +1257,9 @@ local function renderUI()
     -- 统一 JPEG, .avif 遗留缓存同步清理).
     -- MUST run before M.visible check — user may trigger "设为封面" while filmstrip is closed.
     -- grab_video_frame runs on render thread (we're inside on_render callback).
-    if M.pendingSetCover then
+    -- 3D模型(.fbx/.glb/.gltf)路径不在此消费 — 离屏重渲耗时长(GPU两遍渲染),
+    -- 由下方 fcc.on_update worker线程处理(#2636), 避免阻塞渲染主线程。
+    if M.pendingSetCover and not isFbxPath(M.pendingSetCover) then
         local videoPath = M.pendingSetCover
         M.pendingSetCover = nil
         local ok, err = pcall(function()
@@ -1514,33 +1519,99 @@ fcc.register_keybind("explorer_zoom_in",  "放大预览条缩略图",    "插件
 fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
 
 -- "Set as Cover" — placed after "截屏录屏" in the context menu.
--- visible only when current file is a video (same guard as the click
--- handler / Shift+F11 hotkey below; no filmstrip-open requirement).
+-- visible when current file is a video (frame grab) or a 3D model
+-- (.fbx/.glb/.gltf — current-view offline re-render, #2636); same guard
+-- as the click handler / Shift+F11 hotkey below (no filmstrip-open requirement).
 fcc.register_menu_item("设为封面", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     if src == "" then return end
-    if not isVideoPath(src) then return end
+    if not isVideoPath(src) and not isFbxPath(src) then return end
     M.pendingSetCover = src
 end, "截屏录屏", function()
-    -- visible callback: only show for video files
+    -- visible callback: only show for video / 3D model files
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
-    return src ~= "" and isVideoPath(src)
+    return src ~= "" and (isVideoPath(src) or isFbxPath(src))
 end)
 
 -- "Set as Cover" hotkey — Shift+F11 (rebindable in the 键鼠设置 UI).
 -- Same guards as the context-menu click handler (current file must be a
--- video); works even with the filmstrip closed — renderUI processes
--- pendingSetCover BEFORE the M.visible check by design.
+-- video / 3D model); works even with the filmstrip closed — renderUI (video)
+-- and on_update (3D model) process pendingSetCover BEFORE the M.visible
+-- check by design.
 -- Key codes match keybind_system.cpp: F11=300, BIND_MOD_SHIFT=2.
 fcc.register_keybind("set_video_cover", "设为封面", "插件",
     300, 2, "Shift+F11", function()
         local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
         if src == "" then return end
-        if not isVideoPath(src) then return end
+        if not isVideoPath(src) and not isFbxPath(src) then return end
         M.pendingSetCover = src
     end)
 
 fcc.on_render(function() renderUI() end)
+
+-- ── (#2636) 3D模型「设为封面」— worker线程消费 ─────────────────────────────
+-- 视频截帧是内存拷贝(快, renderUI主线程即可); 3D模型当前视角需两遍GPU离屏
+-- 渲染(fbx.render_view, 数十~数百毫秒) — 放 on_update(worker线程)处理,
+-- 不阻塞渲染主线程(on_render跳帧机制兜底, lua互斥锁串行化无竞态)。
+-- 结果与视频设为封面同款: 覆盖 .fcc_cache/<完整文件名>.jpg(统一JPEG) +
+-- 清.avif遗留 + shell缩略图刷新 + 内存缩略图缓存失效。
+fcc.on_update(function()
+    if not M.pendingSetCover then return end
+    local src = M.pendingSetCover
+    if not isFbxPath(src) then return end   -- 视频路径由 renderUI 消费
+    M.pendingSetCover = nil
+    local ok, err = pcall(function()
+        local tmpPng = coverCachePath(src, ".setcover.tmp.png")
+        if not tmpPng or not fcc.create_dir(getDir(tmpPng)) then
+            log("setCoverModel: cannot derive/create cover dir for " .. src)
+            fcc.show_toast(tr("设为封面失败"))
+            return
+        end
+        -- 当前视角(相机/动画时刻/PBR/清屏色)离屏重渲 → 临时PNG
+        -- path=源一致性校验: 处理前已切走(查看器换了内容)则拒绝, 防错配
+        local r = fcc.rpc("fbx", "render_view",
+                          { path_out = tmpPng, path = src })
+        local decoded = false
+        if r and r.ok and not r.error then
+            local px, w, h = fcc.decode_image(tmpPng, 0)
+            if px and w and w > 0 and h and h > 0 then
+                decoded = true
+                local jpgPath = coverCachePath(src, ".jpg")
+                if jpgPath and fcc.save_image(jpgPath, px, w, h, "jpeg", 90) then
+                    -- 清理 .avif 遗留封面防残留遮蔽
+                    local oldAvif = coverCachePath(src, ".avif")
+                    if oldAvif and fcc.file_exists(oldAvif) then fcc.delete_file(oldAvif) end
+                    if fcc.shell_refresh_thumbnail then
+                        if not fcc.shell_refresh_thumbnail(src, jpgPath) then
+                            log("setCoverModel: shell_refresh_thumbnail failed")
+                        end
+                    end
+                    -- 内存缩略图缓存失效(下一次请求重读新封面)
+                    local oldEntry = M.thumbs[src]
+                    if oldEntry then
+                        if oldEntry.texId and oldEntry.texId > 0 then
+                            fcc.free_thumbnail(oldEntry.texId)
+                        end
+                        M.thumbs[src] = nil
+                    end
+                    if fcc.drop_thumbnail then fcc.drop_thumbnail(src) end
+                    log("setCoverModel: " .. w .. "x" .. h .. " -> " .. jpgPath)
+                    fcc.show_toast(tr("已设为封面"))
+                end
+            end
+        end
+        if fcc.file_exists(tmpPng) then fcc.delete_file(tmpPng) end
+        if not decoded then
+            log("setCoverModel: render_view/decode failed: " ..
+                tostring(r and (r.error or r.ok)))
+            fcc.show_toast(tr("设为封面失败"))
+        end
+    end)
+    if not ok then
+        log("setCoverModel ERROR: " .. tostring(err))
+        fcc.show_toast(tr("设为封面失败"))
+    end
+end)
 
 -- ── Debug interface ─────────────────────────────────────────────────────────
 M._debug = function()

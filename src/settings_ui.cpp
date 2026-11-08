@@ -2648,6 +2648,8 @@ bool saveCurrentToFileMetadata() {
 void renderContextMenu() {
   auto &v = g_viewer;
   bool isVid = v.isVideo || v.isAnimatedGif;
+  // 3D模型查看模式(fbx_player)不支持特效 — 特效菜单项与视频模式同款隐藏
+  bool isFbx = v.fbxPlayer.isLoaded() || v.pendingFbxLoad;
   // (#11330风主令) 安装/分享程序版: 只读展示分享内容 — 打开/导航/编辑/
   // 截屏录屏/文件操作/设置等菜单项禁用变灰(分享体验与安装向导不受扰)。
   const bool menuLocked = selfinst::g_installerMode;
@@ -3507,11 +3509,12 @@ void renderContextMenu() {
       }
     }
 
-    // ---- 物理模拟 (视频模式下隐藏) ----
+    // ---- 物理模拟 (视频模式/3D模型查看模式下隐藏) ----
     // 快速渲染模式(无GPU/VM)旁路态下物理模拟(布料/柔体/粒子)与特效编辑
     // 均不初始化, 相关菜单与按键一并禁用
     // (#2361) fastRenderBypass=仅旁路档; 用户授权档菜单解锁(功能真跑)
-    if (!isVid && !aq::fastRenderBypass()) {
+    // 3D模型查看模式(fbx)不需要特效支持 — 与视频模式同款隐藏(#2636)
+    if (!isVid && !isFbx && !aq::fastRenderBypass()) {
     ImGui::Separator();
     if (ImGui::BeginMenu(_("物理模拟"))) {
       // 局部物理
@@ -3603,7 +3606,7 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    } // end if (!isVid)
+    } // end if (!isVid && !isFbx)
 
     // ---- 编辑模式：撤销/重做 (线框编辑 或 粒子面板开启; 混合历史) ----
     // 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)

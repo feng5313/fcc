@@ -13,6 +13,7 @@
 //   unload{}              卸载模型+清理anim-owned纹理
 //   info{}                模型/动画/播放状态全量
 //   pause{on} speed{v} loop{on} seek{t} anim{idx} orbit{dx,dy} auto_rotate{on}
+//   render_view{path_out,w?,h?,path?} 当前视角离屏重渲PNG(#2636 设为封面, worker线程)
 //   mesh_snapshot{max_tris} → {verts:[8N]} (bind pose归一化[-0.5,0.5]域)
 //   mesh_groups{path}     独立场景分组网格清单(worker线程, 不碰viewer)
 //   mesh_verts{path,idx,max_tris} 单成员b64顶点流(8float/顶点)
@@ -102,6 +103,10 @@ std::shared_ptr<fbx::FbxSceneData> fbxSceneCacheLoad(
     fbxSceneCachePut(path, scene);
     return scene;
 }
+
+// model域 PNG编码(model_rpc.cpp 定义; fbx.render_view 出图共用)
+bool modelEncodePng(const uint8_t* rgbaPremul, int w, int h, bool withAlpha,
+                    std::vector<uint8_t>& out);
 
 bool rpcFbx(const char* op, const json& args, json& out) {
     FbxPlayer& fp = g_viewer.fbxPlayer;
@@ -486,6 +491,109 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             return 0;
         }, -1);
         if (r < 0) out["error"] = "cam: main thread busy (timeout)";
+        return true;
+    }
+    // ---- render_view (#2636) — 查看器当前视角离屏重渲 → PNG ----
+    // 3D模型「设为封面」用(与视频模式截当前帧同义, explorer.lua 消费):
+    // 快照查看器相机/动画时刻/PBR/清屏色 → 两遍离屏渲染复现用户当前视图:
+    //   ① camAuto 小图(同纵横比)实算 fit 基座 — 姿态包围体随动画时刻变化,
+    //      bind bounds 无法精确预演, 渲一遍小图拿 camOut 最可靠
+    //   ② fit基座+查看器增量(映射同 WARP 查看器 warpSubmit): yaw/pitch 直取,
+    //      dist = fitDist×查看器dist, target += 查看器target×(dist×0.5)
+    // args: {path_out, w?, h?, path?} — 出图缺省 455×256(16:9, 与 fbx 缩略图
+    // 同款几何: 高=maxDim, 宽=高×16/9); 结果写 PNG 文件({ok,w,h,path})。
+    // path=可选路径一致性校验(≠查看器当前源=已切走 → 拒绝, 防封面张冠李戴)
+    if (!strcmp(op, "render_view")) {
+        const std::string wantPath = args.value("path", "");
+        struct Snap {
+            bool loaded = false;
+            float cam[4] = {1, 0.7f, 0.32f, 40};   // dist,yaw,pitch,fovY(度)
+            float tgt[3] = {0, 0, 0};
+            int anim = -1;
+            double t = 0;
+            uint32_t clear = 0xFF000000u;
+            gpuscene::PbrParams pbr;
+            std::string path;
+        } s;
+        int got = mainThreadSync<int>([&fp, &s]() -> int {
+            if (!fp.isLoaded()) return 0;
+            s.loaded = true;
+            fp.getCam(s.cam);
+            fp.getCamTarget(s.tgt);
+            s.anim = fp.currentAnim();
+            s.t = fp.position();
+            s.clear = fp.getClearColor();
+            s.pbr = fp.pbrParams();
+            s.path = g_viewer.currentSource;
+            return 1;
+        }, -1);
+        if (got <= 0 || !s.loaded) {
+            out["error"] = "render_view: main thread busy / no loaded model";
+            return true;
+        }
+        if (!wantPath.empty() && wantPath != s.path) {
+            out["error"] = "render_view: viewer moved on (src mismatch)";
+            return true;
+        }
+        std::string file = args.value("path_out", "");
+        if (file.empty()) {
+            out["error"] = "render_view: missing path_out";
+            return true;
+        }
+        int h = args.value("h", 256);
+        int w = args.value("w", h * 16 / 9);
+        if (h < 64) h = 64;
+        if (h > 1024) h = 1024;
+        if (w < 64) w = 64;
+        if (w > 1820) w = 1820;
+        std::string err;
+        auto scene = fbxSceneCacheLoad(s.path, err, nullptr);
+        if (!scene) {
+            out["error"] = "render_view: " + err;
+            return true;
+        }
+        // ① 小图 camAuto 实算 fit 基座(1/16 尺寸, 纵横比一致)
+        std::vector<uint32_t> px;
+        gpuscene::OrbitCamera fit;
+        const int pw = std::max(8, w / 16), ph = std::max(8, h / 16);
+        if (!renderFbxSceneOffline(*scene, -1, s.anim, s.t, gpuscene::OrbitCamera{},
+                                   true, s.pbr, s.clear, pw, ph, px, &fit)) {
+            out["error"] = "render_view: fit pass failed (no GPU / WARP?)";
+            return true;
+        }
+        // ② fit基座 + 查看器增量(warpSubmit 同款映射)
+        gpuscene::OrbitCamera cam = fit;
+        cam.yaw = s.cam[1];
+        cam.pitch = s.cam[2];
+        cam.dist = fit.dist * std::max(s.cam[0], 0.02f);
+        const float kOff = cam.dist * 0.5f;
+        cam.target[0] = fit.target[0] + s.tgt[0] * kOff;
+        cam.target[1] = fit.target[1] + s.tgt[1] * kOff;
+        cam.target[2] = fit.target[2] + s.tgt[2] * kOff;
+        if (!renderFbxSceneOffline(*scene, -1, s.anim, s.t, cam, false, s.pbr,
+                                   s.clear, w, h, px, nullptr)) {
+            out["error"] = "render_view: render pass failed";
+            return true;
+        }
+        // RGBA8(预乘) → PNG(黑底不透明, 丢alpha)
+        std::vector<uint8_t> rgba(px.size() * 4);
+        if (!px.empty()) memcpy(rgba.data(), px.data(), rgba.size());
+        std::vector<uint8_t> png;
+        if (!modelEncodePng(rgba.data(), w, h, false, png)) {
+            out["error"] = "render_view: png encode failed";
+            return true;
+        }
+        FILE* f = fopen(file.c_str(), "wb");
+        if (!f) {
+            out["error"] = "render_view: cannot open file: " + file;
+            return true;
+        }
+        fwrite(png.data(), 1, png.size(), f);
+        fclose(f);
+        out["ok"] = true;
+        out["w"] = w;
+        out["h"] = h;
+        out["path"] = file;
         return true;
     }
     if (!strcmp(op, "clear_color")) {
