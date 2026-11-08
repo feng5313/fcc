@@ -2,9 +2,10 @@
 // fcc — 统一日志实现
 // 单一文件 %TEMP%\fcc_log.txt（追加, 跨会话保留, BOM 头）
 // 行格式: "2026-10-02 08:15:33.123 [D/I/W] 文本"
-// 大小控制(风主令#11045): 主日志配额 400MB — 启动时/定期/写入量触发检查,
-// 超限压缩保留最新一半(200MB); %TEMP% 内全部 fcc 日志总预算 500MB —
-// logHousekeepingTick() 定期(60s)聚合清理(压缩主日志+最旧优先截断其余)。
+// 大小控制(风主令#11045/#12459): 禁止压缩 — 主日志配额 128MB,
+// 启动时/定期/写入量触发检查, 超限直接清空重建(BOM 空文件重新起步);
+// %TEMP% 内全部 fcc 日志总预算 500MB — logHousekeepingTick() 定期(60s)
+// 聚合清理(超配额主日志清空 + 其余最旧优先截断)。
 // 内存环形缓冲(64k行)加速 tail; read/search 顺序扫描文件(调用前 flush)。
 // 线程: 任意线程可写(互斥); 查询API线程安全。
 // ============================================================================
@@ -35,17 +36,31 @@
 
 namespace {
 
-constexpr long long kMaxLogBytes = 400LL * 1024 * 1024;  // 主日志配额 400MB
-constexpr long long kCompactKeepBytes = 200LL * 1024 * 1024; // 压缩保留最新 200MB
+// 大小/节奏阈值集中一处(风主令#11045/#12459): 交付=constexpr; 单测
+// (-DLOG_TESTS)可注入小阈值加速 — 只改参数, 逻辑路径与交付完全一致。
+struct LogLimits {
+    long long maxLogBytes;           // 主日志配额(超限清空重建, 禁止压缩)
+    long long checkIntervalBytes;    // 写入量触发检查间隔
+    double checkIntervalSec;         // 时间触发检查间隔
+    long long totalBudgetBytes;      // %TEMP% 内全部 fcc 日志总预算
+    long long housekeepTargetBytes;  // 超预算清理回落水位
+    double housekeepIntervalSec;     // housekeeping 节流间隔
+};
+constexpr LogLimits kProdLogLimits = {
+    128LL * 1024 * 1024,   // maxLogBytes(风主令#12459: 禁压缩, 最大128MB)
+    32LL * 1024 * 1024,    // checkIntervalBytes
+    60.0,                  // checkIntervalSec
+    500LL * 1024 * 1024,   // totalBudgetBytes
+    400LL * 1024 * 1024,   // housekeepTargetBytes
+    60.0};                 // housekeepIntervalSec
+#ifdef LOG_TESTS
+LogLimits g_logLim = kProdLogLimits;  // 单测可改写
+#else
+const LogLimits& g_logLim = kProdLogLimits;  // 交付=只读引用(零开销)
+#endif
 constexpr size_t kRingMaxLines = 65536;                   // 环形缓冲行数上限
 constexpr size_t kRingMaxBytes = 16 * 1024 * 1024;        // 环形缓冲字节上限
-constexpr long long kCheckIntervalBytes = 32LL * 1024 * 1024; // 每写32MB检查一次
-constexpr double kCheckIntervalSec = 60.0;                // 每60s检查一次
-// %TEMP% 内全部 fcc 日志总预算 500MB(风主令#11045); 超限清理回落到 400MB
-// 水位(避免在预算边界反复触发)。
-constexpr long long kTotalLogBudgetBytes = 500LL * 1024 * 1024;
-constexpr long long kHousekeepTargetBytes = 400LL * 1024 * 1024;
-constexpr double kHousekeepIntervalSec = 60.0;
+double g_housekeepLastTick = -1e9;  // logHousekeepingTick 上次运行(节流)
 // 本程序在 %TEMP% 产生的核心日志(固定名清单; housekeeping 另有 fcc_*.log/
 // fcc_*.txt 通配兜底 — 无 fcc_ 前缀的日志(如 fishsize_diag.txt)必须登记
 // 在此才会被计入总量预算)。
@@ -92,8 +107,15 @@ double nowSec() {
     return (double)(t.QuadPart - start.QuadPart) / (double)freq.QuadPart;
 }
 
+#ifdef LOG_TESTS
+std::wstring g_testTempDirW;  // 单测沙箱目录(带尾反斜杠; 空=真实%TEMP%)
+#endif
+
 // %TEMP% 宽字符路径(带尾反斜杠; 失败返回空)
 std::wstring tempDirW() {
+#ifdef LOG_TESTS
+    if (!g_testTempDirW.empty()) return g_testTempDirW;
+#endif
     wchar_t buf[MAX_PATH + 1] = {};
     DWORD len = GetTempPathW(MAX_PATH, buf);
     if (len == 0 || len >= MAX_PATH) return std::wstring();
@@ -148,114 +170,55 @@ void closeLogFileLocked() {
     g_logReady = false;
 }
 
-// 盘上压缩(无常开句柄场景): 保留最新 keepBytes(行边界对齐), 重写为
-// BOM+tail。返回是否实际重写(文件≤keepBytes 或失败返回 false)。
-// setDebugEnabled 启动预压缩与 logHousekeepingTick(日志未启用时)共用。
-bool compactFileKeepTailW(const std::wstring& path, long long keepBytes) {
-    FILE* fr = _wfopen(path.c_str(), L"rb");
-    if (!fr) return false;
-    _fseeki64(fr, 0, SEEK_END);
-    long long size = _ftelli64(fr);
-    if (size <= keepBytes) {
-        fclose(fr);
-        return false;
-    }
-    long long readFrom = size - keepBytes;
-    if (readFrom < 0) readFrom = 0;
-    _fseeki64(fr, readFrom, SEEK_SET);
-    std::string tail;
-    char buf[64 * 1024];
-    size_t n;
-    bool first = true;
-    while ((n = fread(buf, 1, sizeof(buf), fr)) > 0) {
-        tail.append(buf, n);
-        if (first) {
-            first = false;
-            // 对齐到行边界(丢弃首行残段)
-            size_t nl = tail.find('\n');
-            if (nl != std::string::npos) tail.erase(0, nl + 1);
-        }
-    }
-    fclose(fr);
-    FILE* fw = _wfopen(path.c_str(), L"wb");
-    if (!fw) return false;
-    fwrite("\xEF\xBB\xBF", 1, 3, fw);
-    fwrite(tail.data(), 1, tail.size(), fw);
-    fclose(fw);
+// 截断为 BOM 空文件 — housekeeping 截断他日志 / 主日志超限清空共用。
+bool truncateToBomW(const std::wstring& path) {
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+    fwrite("\xEF\xBB\xBF", 1, 3, f);
+    fclose(f);
     return true;
 }
 
-// 压缩: 保留最新 kCompactKeepBytes(行边界对齐), 重写文件。
-// 调用方持有 g_logMtx。
-void compactLogFileLocked() {
-    if (!g_logFile || g_logPathW.empty()) return;
-    // 当前大小
-    _fseeki64(g_logFile, 0, SEEK_END);
-    long long size = _ftelli64(g_logFile);
-    if (size <= kCompactKeepBytes) return;
-
-    // 读尾部 keepBytes(跳到行边界)
-    long long readFrom = size - kCompactKeepBytes;
-    if (readFrom < 0) readFrom = 0;
-    _fseeki64(g_logFile, readFrom, SEEK_SET);
-    std::string tail;
-    {
-        char buf[64 * 1024];
-        size_t n;
-        bool first = true;
-        while ((n = fread(buf, 1, sizeof(buf), g_logFile)) > 0) {
-            tail.append(buf, n);
-            if (first) {
-                first = false;
-                // 对齐到行边界(丢弃首行残段)
-                size_t nl = tail.find('\n');
-                if (nl != std::string::npos) tail.erase(0, nl + 1);
-            }
-        }
-    }
-    // 重写(先关句柄)
+// 清空主日志(禁止压缩 — 风主令#12459, 超限处理即整体清空重建):
+// 重写为 BOM 空文件, 会话计数/行号基准/环形缓冲复位, 常开句柄自动重开。
+// 调用方持有 g_logMtx。logClearAll 与超限路径共用。
+bool clearLogFileLocked() {
+    if (g_logPathW.empty()) return false;
+    bool reopen = (g_logFile != nullptr) || g_debugEnabled.load();
     closeLogFileLocked();
-    const std::wstring& wpath = g_logPathW;
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
-    if (!f) return;
-    fwrite("\xEF\xBB\xBF", 1, 3, f);
-    time_t now = time(nullptr);
-    struct tm lt;
-    localtime_s(&lt, &now);
-    char hdr[160];
-    int hn = snprintf(hdr, sizeof(hdr),
-        "======== fcc log compacted %04d-%02d-%02d %02d:%02d:%02d "
-        "(kept newest %lldMB) ========\n",
-        lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min,
-        lt.tm_sec, kCompactKeepBytes / (1024 * 1024));
-    if (hn > 0) fwrite(hdr, 1, (size_t)hn, f);
-    fwrite(tail.data(), 1, tail.size(), f);
-    fclose(f);
-
-    // 重新打开 + 重计行数
-    g_logFile = _wfopen(wpath.c_str(), L"ab");
-    if (g_logFile) g_logReady = true;
-    long long newLines = countFileLines(wpath);
-    // 会话行号映射: 本会话行从压缩后文件的末尾继续
-    g_fileLines = newLines;
-    g_sessionFirstFileLine = newLines - g_sessionLines + 1;
-    if (g_sessionFirstFileLine < 1) g_sessionFirstFileLine = 1;
+    if (!truncateToBomW(g_logPathW)) {
+        if (reopen) {
+            g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
+            if (g_logFile) g_logReady = true;
+        }
+        return false;  // 清空失败保持原状, 下次再试
+    }
+    g_ring.clear();
+    g_ringBytes = 0;
+    g_fileLines = 0;
+    g_sessionFirstFileLine = 1;
+    g_sessionLines = 0;
     g_bytesSinceCheck = 0;
+    if (reopen) {
+        g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
+        if (g_logFile) g_logReady = true;
+    }
+    return true;
 }
 
-// 定期/定量触发的大小检查(调用方持有 g_logMtx)
+// 定期/定量触发的大小检查(调用方持有 g_logMtx): 超配额 → 清空重建
 void maybeCompactLocked() {
     if (!g_logFile) return;
     double now = nowSec();
     if (g_lastCheckTime == 0) g_lastCheckTime = now;
-    if (g_bytesSinceCheck < kCheckIntervalBytes &&
-        now - g_lastCheckTime < kCheckIntervalSec)
+    if (g_bytesSinceCheck < g_logLim.checkIntervalBytes &&
+        now - g_lastCheckTime < g_logLim.checkIntervalSec)
         return;
     g_lastCheckTime = now;
     g_bytesSinceCheck = 0;
     _fseeki64(g_logFile, 0, SEEK_END);
     long long size = _ftelli64(g_logFile);
-    if (size > kMaxLogBytes) compactLogFileLocked();
+    if (size > g_logLim.maxLogBytes) clearLogFileLocked();
 }
 
 } // namespace
@@ -282,7 +245,7 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
     g_logPath = wideToUtf8(wpath);
     g_logPathW = wpath;
 
-    // 既有文件行数(供行号定位); 超限时先压缩
+    // 既有文件行数(供行号定位); 超限清空重建(禁止压缩 — 风主令#12459)
     long long existLines = countFileLines(wpath);
     HANDLE hProbe = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ,
                                 nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
@@ -293,17 +256,19 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
         if (GetFileSizeEx(hProbe, &sz)) existBytes = sz.QuadPart;
         CloseHandle(hProbe);
     }
-    if (existBytes > kMaxLogBytes) {
-        // 预压缩: 保留最新一半(此时未开常开句柄)
-        if (compactFileKeepTailW(wpath, kCompactKeepBytes))
-            existLines = countFileLines(wpath);
+    bool truncated = false;
+    if (existBytes > g_logLim.maxLogBytes) {
+        // 清空为 BOM 空文件重新起步(此时未开常开句柄)
+        truncated = truncateToBomW(wpath);
+        if (truncated) existLines = 0;
     }
 
     // 常开追加句柄
     g_logFile = _wfopen(wpath.c_str(), L"ab");
     if (!g_logFile) return;
     bool emptyFile = (existBytes == 0);
-    if (emptyFile) fwrite("\xEF\xBB\xBF", 1, 3, g_logFile);  // 新文件写BOM
+    // 全新 0 字节文件补 BOM; 清空重建的文件已含 BOM 不重复写
+    if (emptyFile && !truncated) fwrite("\xEF\xBB\xBF", 1, 3, g_logFile);
 
     // 会话分隔线
     time_t now = time(nullptr);
@@ -556,30 +521,14 @@ std::vector<std::pair<long long, std::string>> logSearchLines(const std::string&
 
 bool logClearAll() {
     std::lock_guard<std::mutex> lk(g_logMtx);
-    if (g_logPathW.empty()) return false;
-    closeLogFileLocked();
-    FILE* f = _wfopen(g_logPathW.c_str(), L"wb");
-    if (!f) return false;
-    fwrite("\xEF\xBB\xBF", 1, 3, f);
-    fclose(f);
-    g_ring.clear();
-    g_ringBytes = 0;
-    g_fileLines = 0;
-    g_sessionFirstFileLine = 1;
-    g_sessionLines = 0;
-    g_bytesSinceCheck = 0;
-    // 日志仍启用则重开句柄
-    if (g_debugEnabled.load()) {
-        g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
-        if (g_logFile) g_logReady = true;
-    }
-    return true;
+    return clearLogFileLocked();
 }
 
-// ── 定期日志维护(风主令#11045) ─────────────────────────────────────────────
+// ── 定期日志维护(风主令#11045/#12459) ─────────────────────────────────────
 // %TEMP% 内本程序全部日志(固定名清单 + fcc_*.log/fcc_*.txt 通配兜底, 含历史
 // 版本遗留)总大小超 500MB 时:
-//   1) 主日志 > 200MB → 压缩保留最新一半(句柄开着走会话感知压缩);
+//   1) 主日志 > 128MB 配额 → 清空重建(禁止压缩 — 风主令#12459;
+//      句柄开着走会话感知清空);
 //   2) 仍超 400MB 水位 → 其余日志按最后写入时间从旧到新截断(BOM空文件);
 //   3) 极端兜底(理论上到不了): 全部截断后仍超 500MB 预算 → 清空主日志。
 // 其他进程/本进程的 append 句柄经 _SH_DENYNO 共享, 截断后 CRT "a" 模式
@@ -595,10 +544,9 @@ void logHousekeepingTick() {
         ~BusyGuard() { f.store(false); }
     } guard{s_busy};
 
-    static double s_last = -1e9;
     double now = nowSec();
-    if (now - s_last < kHousekeepIntervalSec) return;
-    s_last = now;
+    if (now - g_housekeepLastTick < g_logLim.housekeepIntervalSec) return;
+    g_housekeepLastTick = now;
 
     std::wstring tmp = tempDirW();
     if (tmp.empty()) return;
@@ -642,17 +590,17 @@ void logHousekeepingTick() {
         }
         (void)n0;
     }
-    if (total <= kTotalLogBudgetBytes) return;
+    if (total <= g_logLim.totalBudgetBytes) return;
 
-    // 1) 主日志压缩(会话感知优先)
+    // 1) 主日志超配额 → 清空重建(会话感知优先; 禁止压缩 — 风主令#12459)
     for (auto& e : ents) {
-        if (!e.isMain || e.size <= kCompactKeepBytes) continue;
+        if (!e.isMain || e.size <= g_logLim.maxLogBytes) continue;
         {
             std::lock_guard<std::mutex> lk(g_logMtx);
             if (g_logReady) {
-                compactLogFileLocked();
+                clearLogFileLocked();
             } else {
-                compactFileKeepTailW(e.path, kCompactKeepBytes);
+                truncateToBomW(e.path);
             }
         }
         WIN32_FILE_ATTRIBUTE_DATA fad;
@@ -664,7 +612,7 @@ void logHousekeepingTick() {
         }
         break;  // 清单内主日志仅一份
     }
-    if (total <= kHousekeepTargetBytes) return;
+    if (total <= g_logLim.housekeepTargetBytes) return;
 
     // 2) 其余日志最旧优先截断, 回落到水位
     std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) {
@@ -673,16 +621,57 @@ void logHousekeepingTick() {
         return a.ft.dwLowDateTime < b.ft.dwLowDateTime;
     });
     for (const auto& e : ents) {
-        if (total <= kHousekeepTargetBytes) break;
+        if (total <= g_logLim.housekeepTargetBytes) break;
         if (e.isMain || e.size <= 0) continue;
-        FILE* f = _wfopen(e.path.c_str(), L"wb");
-        if (!f) continue;
-        fwrite("\xEF\xBB\xBF", 1, 3, f);
-        fclose(f);
+        if (!truncateToBomW(e.path)) continue;
         total -= e.size;
     }
 
-    // 3) 极端兜底: 仍超总预算(主日志压缩失败等) → 清空主日志
-    if (total > kTotalLogBudgetBytes) logClearAll();
+    // 3) 极端兜底: 仍超总预算(主日志清空失败等) → 清空主日志
+    if (total > g_logLim.totalBudgetBytes) logClearAll();
 #endif
 }
+
+// ============================================================================
+// 测试钩子(-DLOG_TESTS; 交付版不含) — tests/log/log_tests.cpp 注入沙箱目录、
+// 小阈值与状态重置; 逻辑路径与交付完全一致。
+// ============================================================================
+#ifdef LOG_TESTS
+void setLogLimitsForTest(long long maxLogBytes, long long checkIntervalBytes,
+                         double checkIntervalSec, long long totalBudgetBytes,
+                         long long housekeepTargetBytes,
+                         double housekeepIntervalSec) {
+    g_logLim = {maxLogBytes, checkIntervalBytes, checkIntervalSec,
+                totalBudgetBytes, housekeepTargetBytes, housekeepIntervalSec};
+}
+
+void setLogTempDirForTest(const char* utf8Dir) {
+    g_testTempDirW.clear();
+    if (!utf8Dir || !*utf8Dir) return;
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8Dir, -1, nullptr, 0);
+    if (n <= 1) return;
+    std::wstring w((size_t)n - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8Dir, -1, w.data(), n);
+    if (!w.empty() && w.back() != L'\\') w += L'\\';
+    g_testTempDirW = w;
+}
+
+void resetLogHousekeepingForTest() { g_housekeepLastTick = -1e9; }
+
+void resetLogStateForTest() {
+    std::lock_guard<std::mutex> lk(g_logMtx);
+    closeLogFileLocked();
+    g_logPath.clear();
+    g_logDir.clear();
+    g_logPathW.clear();
+    g_fileLines = 0;
+    g_sessionFirstFileLine = 0;
+    g_sessionLines = 0;
+    g_bytesSinceCheck = 0;
+    g_lastCheckTime = 0;
+    g_ringDroppedOverflow = false;
+    g_ring.clear();
+    g_ringBytes = 0;
+    g_housekeepLastTick = -1e9;
+}
+#endif  // LOG_TESTS
