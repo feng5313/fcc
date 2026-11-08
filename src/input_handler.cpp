@@ -4365,7 +4365,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           g_overlay.hoverAnchorIdx != prevAi)
         v.needsUpdate = true;
 
-      // 控制点悬浮提示 (#2620/#2626): 刚进入控制点时弹toast, 3秒自动消失
+      // 控制点悬浮提示 (#2620/#2626): 每次进入控制点都显示, 离开再进入
+      // 重新显示(再入显示#2621), 时长跟随「弹出提示时长」全局设置。
       // 快捷键串随当前语言本地化(如英文"Alt+LMB"), 整句以%s占位i18n,
       // 自定义快捷键/任意语言下文案均正确
       if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0) {
@@ -4375,7 +4376,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         snprintf(hint, sizeof(hint),
                  _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框"),
                  dcSc.c_str());
-        tryShowHintToast("ctrl_pt_ops_hint", hint, 5, 300.0, 3.0);
+        g_viewer.showToast(_(hint));
       }
 
       // 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)
@@ -4386,7 +4387,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (g_overlay.skyLineHover != prevSky)
         v.needsUpdate = true;
       if (g_overlay.skyLineHover && !prevSky) {
-        tryShowHintToast("skyline_drag_hint", "拖动调节天际线");
+        g_viewer.showToast(_("拖动调节天际线"));  // 再入显示#2621, 时长随全局设置
       }
     }
   }
