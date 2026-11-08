@@ -29,6 +29,12 @@ int editorApplyCanvasResize(int nw, int nh, bool scaleOriginal,
 // 滤镜"应用"按钮同款功能: 当前滤镜效果GPU烘焙到0号层像素, 滤镜恢复默认并持久化
 // (调光调色/美颜参数不动; 无滤镜变更时no-op)
 void editorBakeFilters();
+// 调光调色"应用"按钮: 当前调光调色效果GPU烘焙到0号层像素, 调光调色恢复默认并持久化
+// (滤镜/美颜参数不动; 无调光调色变更时no-op)
+void editorBakeTone();
+// 美颜"应用"按钮: 当前美颜效果GPU烘焙到0号层像素, 美颜恢复默认并持久化
+// (调光调色/滤镜参数不动; 无美颜变更时no-op)
+void editorBakeBeauty();
 // 滤镜分类渲染 (编辑器工具面板与图片参数面板共用, 复用同一份控件代码):
 // adj=目标数据(直接修改); onAdjust=任意滤镜值变化回调(编辑器:重置GPU调色比对
 // 缓存; 图片参数面板:写实时槽+防抖落盘); showApply=显示底部"应用"烘焙按钮
@@ -37,12 +43,14 @@ void renderFilterSection(EditorAdjustData& adj,
                          const std::function<void()>& onAdjust,
                          bool showApply = true,
                          int headerFlags = 0);
-// 调光调色/美颜分类渲染 (同上共用模式)
+// 调光调色/美颜分类渲染 (同上共用模式; showApply=显示底部"应用"烘焙按钮, 仅编辑器)
 void renderToneSection(EditorAdjustData& adj,
                        const std::function<void()>& onAdjust,
+                       bool showApply = true,
                        int headerFlags = 0);
 void renderBeautySection(EditorAdjustData& adj,
                          const std::function<void()>& onAdjust,
+                         bool showApply = true,
                          int headerFlags = 0);
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();

@@ -362,12 +362,6 @@ struct FccConfig {
     bool llmToolCmd = true;       // 工具: cmd(命令执行)
     std::vector<std::string> llmPromptHistory;  // AI助手提示词历史(最新在前; 上键弹列表)
 
-    // 启动行为
-    // 等待物理Shader就绪再显示首图(默认开: 出图带物理效果)。
-    // #2233: 物理链已提速(precompile NORMAL优先级+与设备创建窗口并行+
-    // 等待循环泵mainThreadPump执行initGPU), 热缓存下等待实付~30ms。
-    bool waitPhysicsReady = true;
-
     // 插件动态加载
     bool opencvPluginEnabled = true;  // OpenCV SR插件开关（默认开）
     bool mpvPluginEnabled = true;     // MPV视频插件开关（默认开）

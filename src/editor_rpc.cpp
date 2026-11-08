@@ -1478,6 +1478,56 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // ---- bake_tone: 调光调色效果烘焙到0号层像素+调光调色恢复默认
+    //      (调光调色面板"应用"按钮同款, 滤镜/美颜参数不动) ----
+    if (!strcmp(op, "bake_tone")) {
+        json r = mainThreadSync<json>(
+            [] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "bake_tone: editor not active"}};
+                auto& a = editor::editorCtx().adjustData;
+                auto dump = [&]() {
+                    return json{{"exposure", a.hdr_exposure}, {"highlight", a.hdr_highlight},
+                                {"shadow", a.hdr_shadow}, {"brightness", a.bc_brightness},
+                                {"contrast", a.bc_contrast}, {"hue", a.hsl_hue},
+                                {"saturation", a.hsl_saturation}, {"lightness", a.hsl_lightness},
+                                {"levels_black", a.levels_black}, {"levels_white", a.levels_white},
+                                {"levels_gamma", a.levels_gamma},
+                                {"temperature", a.cb_temp}, {"tint", a.cb_tint}};
+                };
+                json before = dump();
+                editor::editorBakeTone();
+                return json{{"ok", true}, {"before", before}, {"after", dump()},
+                            {"hasData", a.hasData}};
+            },
+            json());
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- bake_beauty: 美颜效果烘焙到0号层像素+美颜恢复默认
+    //      (美颜面板"应用"按钮同款, 调光调色/滤镜参数不动) ----
+    if (!strcmp(op, "bake_beauty")) {
+        json r = mainThreadSync<json>(
+            [] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "bake_beauty: editor not active"}};
+                auto& a = editor::editorCtx().adjustData;
+                auto dump = [&]() {
+                    return json{{"smooth", a.beauty_smooth}, {"whiten", a.beauty_whiten},
+                                {"redden", a.beauty_redden}, {"sharpen", a.beauty_sharpen},
+                                {"eye_brighten", a.beauty_eye_brighten}};
+                };
+                json before = dump();
+                editor::editorBakeBeauty();
+                return json{{"ok", true}, {"before", before}, {"after", dump()},
+                            {"hasData", a.hasData}};
+            },
+            json());
+        out = std::move(r);
+        return true;
+    }
+
     // ---- transform: 全图旋转/翻转(画布设置面板同款功能) ----
     if (!strcmp(op, "transform")) {
         std::string mode = args.value("mode", "");

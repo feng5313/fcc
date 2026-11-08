@@ -2819,10 +2819,9 @@ void drawPerfPanel() {
   ImGui::Text("State        active=%d hybrid=%d fullMesh=%d awaiting=%d",
               (int)sb.active, (int)sb.hybridMode, (int)g_softbody.fullMeshMode,
               (int)sb.awaitingRebuild);
-  ImGui::Text("Enable       sb=%d cloth=%d override=%d forceDis=%d waitReady=%d",
+  ImGui::Text("Enable       sb=%d cloth=%d override=%d forceDis=%d",
               (int)g_config.sbEnabled, (int)g_config.clothEnabled,
-              (int)sb.clothOverride, (int)sb.clothForceDisable,
-              (int)g_config.waitPhysicsReady);
+              (int)sb.clothOverride, (int)sb.clothForceDisable);
   ImGui::Text("Grid         physDiv=%d meshDiv=%d verts=%d", sb.physDiv,
               sb.meshDiv, g_softbody.vertexCount);
   ImGui::Text("Sim          particles=%d active=%zu constraints=%zu colors=%zu",

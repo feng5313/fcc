@@ -1198,8 +1198,6 @@ static json configToJson() {
   j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
   // AV1扩展安装提示"不再提示"标志
   j["av1"]["ext_prompt_dismissed"] = g_config.av1ExtPromptDismissed;
-  // Startup behavior
-  j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
   // Desktop wallpaper
   j["desktop_wallpaper"]["enabled"] = g_config.desktopWallpaperEnabled;
   j["desktop_wallpaper"]["path"] = g_config.desktopWallpaperPath;
@@ -1790,8 +1788,6 @@ static void jsonToConfig(const json &j) {
       get("association", "prompt_dismissed", g_config.assocPromptDismissed);
   g_config.av1ExtPromptDismissed =
       get("av1", "ext_prompt_dismissed", g_config.av1ExtPromptDismissed);
-  g_config.waitPhysicsReady =
-      get("startup", "wait_physics_ready", g_config.waitPhysicsReady);
   g_config.desktopWallpaperEnabled =
       get("desktop_wallpaper", "enabled", g_config.desktopWallpaperEnabled);
   g_config.desktopWallpaperPath =
@@ -2455,7 +2451,7 @@ static void saveHintCounts() {
 }
 
 bool tryShowHintToast(const std::string &hintKey, const std::string &text,
-                      int maxCount, double cooldownSec) {
+                      int maxCount, double cooldownSec, double durationSec) {
   if (!s_hintCountsLoaded)
     loadHintCounts();
 
@@ -2475,7 +2471,10 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
   s_hintLastShown[hintKey] = now;
   saveHintCounts();
 
-  g_viewer.showToast(_(text.c_str()));
+  if (durationSec > 0.0)
+    g_viewer.showToast(_(text.c_str()), durationSec, kToastColDefault);
+  else
+    g_viewer.showToast(_(text.c_str()));
   return true;
 }
 
@@ -2719,45 +2718,48 @@ void renderContextMenu() {
     // 编辑器模式: 显示编辑器专属右键菜单
     // ========================================================================
     if (editor::isEditorActive()) {
-      // 编辑器模式右键菜单顶部也显示"打开..."
-      openFileMenuItem();
-      // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）
-      if (ImGui::MenuItem(_("打开为图层..."), nullptr)) {
-#ifdef _WIN32
-        std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
-        std::thread([initDir]() {
-          CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-          wchar_t szFile[MAX_PATH] = L"";
-          std::wstring initDirW;
-          if (!initDir.empty()) {
-              int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
-              if (wl > 1) { initDirW.resize(wl - 1);
-                  MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
-          }
-          OPENFILENAMEW ofn = {};
-          ofn.lStructSize = sizeof(ofn);
-          ofn.hwndOwner = nullptr;
-          ofn.lpstrFile = szFile;
-          ofn.nMaxFile = MAX_PATH;
-          ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
-          ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.fbx;*.glb;*.gltf;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos\0所有文件\0*.*\0";
-          ofn.nFilterIndex = 1;
-          ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-          if (GetOpenFileNameW(&ofn)) {
-            int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
-            std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
-            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
-            // 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
-            editor::editorQueueImportPath(utf8Path);
-          }
-          CoUninitialize();
-        }).detach();
-#endif
-        ImGui::CloseCurrentPopup();
-      }
-      ImGui::Separator();
-
       auto& ectx = editor::editorCtx();
+      // 控制点右键菜单(与下方线框操作分支同条件): 隐藏文件级菜单项
+      const bool onCtrlPtMenu = s_menuOnCtrlPt && g_overlay.visible;
+      if (!onCtrlPtMenu) {
+        // 编辑器模式右键菜单顶部也显示"打开..."
+        openFileMenuItem();
+        // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）
+        if (ImGui::MenuItem(_("打开为图层..."), nullptr)) {
+#ifdef _WIN32
+          std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
+          std::thread([initDir]() {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            wchar_t szFile[MAX_PATH] = L"";
+            std::wstring initDirW;
+            if (!initDir.empty()) {
+                int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+                if (wl > 1) { initDirW.resize(wl - 1);
+                    MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+            }
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = nullptr;
+            ofn.lpstrFile = szFile;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
+            ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.fbx;*.glb;*.gltf;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos\0所有文件\0*.*\0";
+            ofn.nFilterIndex = 1;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (GetOpenFileNameW(&ofn)) {
+              int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+              std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+              if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+              // 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
+              editor::editorQueueImportPath(utf8Path);
+            }
+            CoUninitialize();
+          }).detach();
+#endif
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
+      }
 
       // 编辑器模式下右键点击贝塞尔控制点: 显示曲线操作菜单
       if (s_menuOnCtrlPt && g_overlay.visible) {
@@ -2902,11 +2904,13 @@ void renderContextMenu() {
       }
 
       // 统一保存: 保存=源路径填入工具面板输入框+异步保存; 另存为=走工具面板保存按钮
-      if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str()))
-        editor::editorUnifiedSave(ectx.sourceImagePath);
-      if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str()))
-        editor::editorUnifiedSave(std::string());
-      ImGui::Separator();
+      if (!onCtrlPtMenu) {
+        if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str()))
+          editor::editorUnifiedSave(ectx.sourceImagePath);
+        if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str()))
+          editor::editorUnifiedSave(std::string());
+        ImGui::Separator();
+      }
       if (ImGui::MenuItem(_("撤销"), keybinds().shortcutForAction("undo").c_str(), nullptr, editor::canUndo())) editor::undoHistory();
       if (ImGui::MenuItem(_("重做"), keybinds().shortcutForAction("redo").c_str(), nullptr, editor::canRedo())) editor::redoHistory();
       // "删除全部线框"仅在控制点右键菜单中显示
@@ -2920,12 +2924,17 @@ void renderContextMenu() {
       ImGui::Separator();
       if (ImGui::BeginMenu(_("工具"))) {
         const char* toolNames[] = {_("画笔"),_("橡皮擦"),_("填充"),_("渐变"),_("文字"),_("取色器"),
-                                   _("魔术棒"),_("移动"),_("平移")};
+                                   _("魔术棒"),_("图层编辑"),_("平移")};
         editor::Tool tools[] = {editor::Tool::Brush,editor::Tool::Eraser,editor::Tool::Fill,editor::Tool::Gradient,
                                 editor::Tool::Text,editor::Tool::Eyedropper,
                                 editor::Tool::SelectMagic,editor::Tool::Move,editor::Tool::Hand};
+        // 右侧快捷键: 键鼠设置中注册的工具动作 (文字无默认绑定)
+        const char* toolActions[] = {"editor_tool_brush","editor_tool_eraser","editor_tool_fill",
+                                     "editor_tool_gradient",nullptr,"editor_tool_eyedropper",
+                                     "editor_tool_magic","editor_tool_move","editor_tool_hand"};
         for (int i = 0; i < 9; i++) {
-          if (ImGui::MenuItem(toolNames[i], nullptr, ectx.currentTool == tools[i]))
+          std::string toolSc = toolActions[i] ? keybinds().shortcutForAction(toolActions[i]) : std::string();
+          if (ImGui::MenuItem(toolNames[i], toolSc.empty() ? nullptr : toolSc.c_str(), ectx.currentTool == tools[i]))
             ectx.currentTool = tools[i];
         }
         ImGui::EndMenu();
@@ -4422,7 +4431,6 @@ void renderSettingsWindow() {
           g_config.defaultResidentMode = d.defaultResidentMode;
           g_config.allowMultiInstance = d.allowMultiInstance; // 允许多开
           g_config.crashSilent = d.crashSilent; // 禁用崩溃报告
-          g_config.waitPhysicsReady = d.waitPhysicsReady;
           // 内嵌图片起始宽度：embeddedDisplay模式下即时应用重置值
           if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0 &&
               g_config.embeddedDisplayWidth != d.embeddedDisplayWidth) {
@@ -4602,7 +4610,6 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       {
         std::vector<const char*> fpsModeNames = {_("垂直同步"), _("自定义FPS上限"), _("无限制")};
         int fpsModeVal = g_config.fpsMode;
@@ -6875,10 +6882,12 @@ void renderPhysicsParamsWindow() {
       s_ppAdjustLastEdit = ImGui::GetTime();
       editor::setLiveAdjust(imgPath, s_ppAdjust);
     };
-    editor::renderToneSection(s_ppAdjust, ppAdjustChanged);
+    editor::renderToneSection(s_ppAdjust, ppAdjustChanged,
+                              /*showApply=*/false);
     editor::renderFilterSection(s_ppAdjust, ppAdjustChanged,
                                 /*showApply=*/false);
-    editor::renderBeautySection(s_ppAdjust, ppAdjustChanged);
+    editor::renderBeautySection(s_ppAdjust, ppAdjustChanged,
+                                /*showApply=*/false);
   } // 调光调色/滤镜/美颜
 
   if (ImGui::CollapsingHeader(_("布料"))) {

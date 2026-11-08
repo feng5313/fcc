@@ -3124,7 +3124,6 @@ int main(int argc, char** argv) {
         setAlwaysClothes(true);
         ImageList::setClothOnlyImages(true);
         g_config.clothEnabled = true;
-        g_config.waitPhysicsReady = true;
         if (g_config.airwaveIdleMult < 1.0f) g_config.airwaveIdleMult = 1.0f;
         dbgPrint("[--always-clothes] 仅静止图 + 强制全图布料; "
                  "布料未就绪绝不 Present 平面图\n");
@@ -4542,7 +4541,7 @@ int main(int argc, char** argv) {
     // 且物理链已提速(precompile NORMAL优先级+提前至设备创建窗口并行),
     // 热缓存下 precompile+initGPU ≈30ms, 等待实付极小。
     // --always-clothes: 禁止超时后“继续显示首图”(那是平面图掩盖)
-    if (g_config.waitPhysicsReady || alwaysClothes()) {
+    {
         double tWaitStart = platformGetTime();
         const double kGpuWait = alwaysClothes() ? 5.0 : 0.5;
         while (!isSoftBodyGPUReady()) {
@@ -4703,8 +4702,8 @@ int main(int argc, char** argv) {
     // 防止GPU管线饱和 → D3D11内部同步阻塞CPU → 死亡螺旋
     static double s_prevFrameTotal = 0;   // 上一帧总耗时（秒）
     static int s_physStepsThisFrame = 3;  // 本帧允许的物理步数
-    // 第一帧跳过物理: 仅 waitPhysicsReady=false 时使用
-    // (waitPhysicsReady=true 已在主循环前等待物理就绪+预模拟, 首帧直接渲染布料形变)
+    // 首帧标志: 主循环前已等待物理就绪+预模拟, 首帧直接渲染布料形变,
+    // 仅需修正 frameDt 避免首帧跳过物理
     static bool s_firstFrameSkipped = false;
 
     // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
@@ -6083,16 +6082,10 @@ int main(int argc, char** argv) {
                     if (g_config.airwaveIdleMult < 1.0f) g_config.airwaveIdleMult = 1.0f;
                 }
 
-                // 第一帧: waitPhysicsReady/默认布料门禁时继续跑物理；
-                // 仅显式关闭等待时才跳过物理抢先 Present（仍会被 hold/门禁挡住平面图）
+                // 第一帧: 物理已在主循环前就绪, 继续跑物理;
+                // 仅修正 frameDt 避免跳过本帧物理
                 if (!s_firstFrameSkipped) {
                     s_firstFrameSkipped = true;
-                    if (!g_config.waitPhysicsReady && !g_config.clothEnabled && !alwaysClothes()) {
-                        s_lastFrameTime = curTime;
-                        tPhysics = platformGetTime() - _tPhysStart;
-                        goto skipPhysicsFirstFrame;
-                    }
-                    // 避免 frameDt=0 跳过本帧物理
                     s_lastFrameTime = curTime - physicsFixedDt;
                 }
 

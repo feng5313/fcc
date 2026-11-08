@@ -98,7 +98,7 @@ float getCpuPoolSelfTestSpeedup();
 unsigned getCpuSoftBodyWorkerCount();
 
 /// 同步完成首次物理rebuild + GPU上传 + 首次物理步进
-/// 用于waitPhysicsReady=true时，在主循环前准备就绪
+/// 启动时在主循环前调用，保证首帧即带物理效果
 /// 返回true表示物理已就绪，首帧即可显示带物理效果
 bool prepareFirstFramePhysics();
 

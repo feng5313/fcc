@@ -1741,6 +1741,121 @@ void editorBakeFilters(){
     dbgPrint("[editor#2275] 滤镜应用: 烘焙到像素 %dx%d, 滤镜恢复默认\n",w,h);
 }
 
+// 调光调色"应用"按钮 (#2618): 当前调光调色效果经GPU烘焙到0号层像素,
+// 调光调色参数恢复默认并持久化。滤镜/美颜保持非破坏性(参数不动);
+// 烘焙pass滤镜参数全零 → 结果=纯调光调色效果。调光调色位于adjust shader
+// 首段(先于滤镜/美颜) → 无滤镜/美颜时烘焙后视觉不变(效果成为像素一部分)。
+void editorBakeTone(){
+    auto&ctx=editorCtx();
+    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
+    if(!bg||!render::g_backend||bg->w<=0||bg->h<=0) return;
+    auto&a=ctx.adjustData;
+    int w=bg->w,h=bg->h;
+    bool hasTone=a.hdr_exposure!=0||a.hdr_highlight!=0||a.hdr_shadow!=0||
+        a.bc_brightness!=0||a.bc_contrast!=0||
+        a.hsl_hue!=0||a.hsl_saturation!=0||a.hsl_lightness!=0||
+        a.levels_black!=0||a.levels_white!=255||a.levels_gamma!=1.0f||
+        a.cb_temp!=0||a.cb_tint!=0;
+    if(!hasTone) return; // 无调光调色变更: no-op
+
+    if(s_adjTempTexA==render::INVALID_TEX) s_adjTempTexA=render::g_backend->createStagingTexture(w,h);
+    if(s_adjTempTexB==render::INVALID_TEX) s_adjTempTexB=render::g_backend->createStagingTexture(w,h);
+    if(s_adjTempTexA==render::INVALID_TEX||s_adjTempTexB==render::INVALID_TEX) return;
+
+    // 烘焙源: 同滤镜烘焙(0号层像素被直接修改过时基线过期 → 用pixels上传)
+    render::TexHandle src=s_adjBaseGpuTex;
+    if(bg->texDirty||src==render::INVALID_TEX){
+        render::g_backend->updateTextureSubData(s_adjTempTexA,bg->pixels.data(),0,0,w,h);
+        src=s_adjTempTexA;
+    }
+    // GPU烘焙: 调光调色pass(滤镜参数全零), dst=tempTexB(与src无别名)
+    render::Backend::AdjustParams ap={};
+    ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+    ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+    ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+    ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+    ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+    ap.imgW=(float)w; ap.imgH=(float)h;
+    render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
+    render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
+
+    // 调光调色恢复默认 + 持久化
+    a.hdr_exposure=0; a.hdr_highlight=0; a.hdr_shadow=0;
+    a.bc_brightness=0; a.bc_contrast=0;
+    a.hsl_hue=0; a.hsl_saturation=0; a.hsl_lightness=0;
+    a.levels_black=0; a.levels_white=255; a.levels_gamma=1.0f;
+    a.cb_temp=0; a.cb_tint=0;
+    a.hasData=!a.isDefault();
+
+    // 像素已烘焙: 基线快照过时, 强制下帧用新pixels重建(同滤镜烘焙)
+    s_adjPrevInit=false; s_adjGpuDirty=false;
+    invalidateAdjustBaseline();
+    bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+    ctx.markDirty();
+    pushHistorySnapshot();
+    editorSaveAdjustData();
+    g_viewer.needsUpdate=true;
+    g_viewer.showToast(_("调光调色已应用"));
+    dbgPrint("[editor#2618] 调光调色应用: 烘焙到像素 %dx%d, 调光调色恢复默认\n",w,h);
+}
+
+// 美颜"应用"按钮 (#2618): 当前美颜效果经GPU烘焙到0号层像素,
+// 美颜参数恢复默认并持久化。调光调色/滤镜保持非破坏性(参数不动);
+// 烘焙pass仅美颜两段(磨皮bilateral+美颜调色), 与预览管线同一shader/顺序。
+void editorBakeBeauty(){
+    auto&ctx=editorCtx();
+    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
+    if(!bg||!render::g_backend||bg->w<=0||bg->h<=0) return;
+    auto&a=ctx.adjustData;
+    int w=bg->w,h=bg->h;
+    bool hasFx=a.beauty_smooth>0.001f||a.beauty_whiten>0.001f||
+        a.beauty_redden>0.001f||a.beauty_sharpen>0.001f||a.beauty_eye_brighten>0.001f;
+    if(!hasFx) return; // 无美颜变更: no-op
+
+    if(s_adjTempTexA==render::INVALID_TEX) s_adjTempTexA=render::g_backend->createStagingTexture(w,h);
+    if(s_adjTempTexB==render::INVALID_TEX) s_adjTempTexB=render::g_backend->createStagingTexture(w,h);
+    if(s_adjTempTexA==render::INVALID_TEX||s_adjTempTexB==render::INVALID_TEX) return;
+
+    // 烘焙源: 同滤镜烘焙(0号层像素被直接修改过时基线过期 → 用pixels上传)
+    render::TexHandle src=s_adjBaseGpuTex;
+    if(bg->texDirty||src==render::INVALID_TEX){
+        render::g_backend->updateTextureSubData(s_adjTempTexA,bg->pixels.data(),0,0,w,h);
+        src=s_adjTempTexA;
+    }
+    // GPU烘焙: 可选磨皮bilateral(src→tempB) + 美颜调色 → 最终dst
+    // (磨皮后src=tempB → dst用tempA; 否则dst=tempB, 避免与src别名)
+    if(a.beauty_smooth>0.001f){
+        render::g_backend->applyBeautySmooth(src,s_adjTempTexB,w,h,a.beauty_smooth);
+        src=s_adjTempTexB;
+    }
+    render::Backend::BeautyParams bp={};
+    bp.smooth=a.beauty_smooth;
+    bp.whiten=a.beauty_whiten;
+    bp.redden=a.beauty_redden;
+    bp.sharpen=a.beauty_sharpen;
+    bp.eyeBrighten=a.beauty_eye_brighten;
+    bp.imgW=(float)w; bp.imgH=(float)h;
+    render::TexHandle dst=(src==s_adjTempTexB)?s_adjTempTexA:s_adjTempTexB;
+    render::g_backend->applyBeautyAdjust(src,dst,w,h,bp);
+    render::g_backend->readbackTexture(dst,bg->pixels.data(),0,0,w,h);
+
+    // 美颜恢复默认 + 持久化
+    a.beauty_smooth=0; a.beauty_whiten=0; a.beauty_redden=0;
+    a.beauty_sharpen=0; a.beauty_eye_brighten=0;
+    a.hasData=!a.isDefault();
+
+    // 像素已烘焙: 基线快照过时, 强制下帧用新pixels重建(同滤镜烘焙)
+    s_adjPrevInit=false; s_adjGpuDirty=false;
+    invalidateAdjustBaseline();
+    bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+    ctx.markDirty();
+    pushHistorySnapshot();
+    editorSaveAdjustData();
+    g_viewer.needsUpdate=true;
+    g_viewer.showToast(_("美颜已应用"));
+    dbgPrint("[editor#2618] 美颜应用: 烘焙到像素 %dx%d, 美颜恢复默认\n",w,h);
+}
+
 // ============================================================================
 // 元数据条目编辑辅助 (导入/导出/编辑缓冲)
 // ============================================================================
@@ -1943,6 +2058,7 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
 
 // ── 调光调色/滤镜/美颜 共享渲染 (编辑器工具面板与图片参数面板共用, 唯一实现) ──
 // onAdjust: 任意参数值变化(滑条/恢复)后回调; headerFlags: CollapsingHeader附加flags
+// showApply: 各分类底部"应用"烘焙按钮(仅编辑器工具面板)
 
 // 共用小组件: 组恢复按钮(分组标题行右侧) + 滑条行(值真实变化时回调)
 template <typename F>
@@ -1964,6 +2080,7 @@ static void adjSliderRow(const char* id,float* v,float mn,float mx,
 
 void renderToneSection(EditorAdjustData& adj,
                        const std::function<void()>& onAdjust,
+                       bool showApply,
                        int headerFlags) {
     if(ImGui::CollapsingHeader(_("调光调色"), headerFlags)){
         ImGui::Separator();ImGui::Text("%s",_("HDR"));
@@ -1989,6 +2106,12 @@ void renderToneSection(EditorAdjustData& adj,
         adjResetBtn("reset_cb",onAdjust,[&](){adj.cb_temp=0;adj.cb_tint=0;});
         adjSliderRow("##stemp",&adj.cb_temp,-100,100,_("色温"),onAdjust);
         adjSliderRow("##stint",&adj.cb_tint,-100,100,_("色调"),onAdjust);
+        if(showApply){
+            // 底部"应用": 调光调色效果烘焙到图片像素, 调光调色恢复默认(滤镜/美颜保持)
+            ImGui::Separator();
+            if(ImGui::Button(_("应用##EdToneApply"),ImVec2(-1,0)))
+                editorBakeTone();
+        }
     }
 }
 
@@ -2028,6 +2151,7 @@ void renderFilterSection(EditorAdjustData& adj,
 
 void renderBeautySection(EditorAdjustData& adj,
                          const std::function<void()>& onAdjust,
+                         bool showApply,
                          int headerFlags) {
     if(ImGui::CollapsingHeader(_("美颜"), headerFlags)){
         ImGui::Separator();ImGui::Text("%s",_("磨皮"));
@@ -2045,6 +2169,12 @@ void renderBeautySection(EditorAdjustData& adj,
         ImGui::Separator();ImGui::Text("%s",_("亮眼"));
         adjResetBtn("reset_beye",onAdjust,[&](){adj.beauty_eye_brighten=0;});
         adjSliderRow("##beye",&adj.beauty_eye_brighten,0.f,1.f,_("强度"),onAdjust);
+        if(showApply){
+            // 底部"应用": 美颜效果烘焙到图片像素, 美颜恢复默认(调光调色/滤镜保持)
+            ImGui::Separator();
+            if(ImGui::Button(_("应用##EdBeautyApply"),ImVec2(-1,0)))
+                editorBakeBeauty();
+        }
     }
 }
 
@@ -2635,17 +2765,18 @@ static void renderLeftPanel(){
     // 工具栏: 1行9个按钮, 自适应宽度
     ImGui::Separator();
     {
-        struct ToolBtn{Tool t;EdIcon ic;const char* tip;};
+        // 快捷键tip从键鼠配置动态获取(名称=键鼠配置项目名, 无绑定仅显示名称)
+        struct ToolBtn{Tool t;EdIcon ic;const char* name;const char* action;};
         const ToolBtn row[]={
-            {Tool::Hand,EDI_Hand,_("平移(H)")},
-            {Tool::Brush,EDI_Brush,_("画笔(B)")},
-            {Tool::Eraser,EDI_Eraser,_("橡皮擦(E)")},
-            {Tool::Gradient,EDI_Gradient,_("渐变(G)")},
-            {Tool::Text,EDI_Text,_("文字")},
-            {Tool::Eyedropper,EDI_Picker,_("取色器(I)")},
-            {Tool::Move,EDI_Move,_("平移/旋转/缩放(M)")},
-            {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
-            {Tool::Curve,EDI_Curve,_("线框(Q)")},
+            {Tool::Hand,EDI_Hand,_("平移"),"editor_tool_hand"},
+            {Tool::Brush,EDI_Brush,_("画笔"),"editor_tool_brush"},
+            {Tool::Eraser,EDI_Eraser,_("橡皮擦"),"editor_tool_eraser"},
+            {Tool::Gradient,EDI_Gradient,_("渐变"),"editor_tool_gradient"},
+            {Tool::Text,EDI_Text,_("文字"),nullptr},
+            {Tool::Eyedropper,EDI_Picker,_("取色器"),"editor_tool_eyedropper"},
+            {Tool::Move,EDI_Move,_("图层编辑"),"editor_tool_move"},
+            {Tool::SelectMagic,EDI_SelMagic,_("魔术棒"),"editor_tool_magic"},
+            {Tool::Curve,EDI_Curve,_("线框"),nullptr},
         };
         int nTools=sizeof(row)/sizeof(row[0]);
         float spacing=1.f;
@@ -2662,7 +2793,12 @@ static void renderLeftPanel(){
         for(int i=0;i<nTools;i++){
             if(i>0)ImGui::SameLine(0,spacing);
             bool dis = (row[i].t==Tool::Move) && moveDisabled;
-            toolBtn(row[i].t,row[i].ic,row[i].tip,btnSz,dis);
+            std::string tip=row[i].name;
+            if(row[i].action){
+                std::string sc=keybinds().shortcutForAction(row[i].action);
+                if(!sc.empty())tip+="("+sc+")";
+            }
+            toolBtn(row[i].t,row[i].ic,tip.c_str(),btnSz,dis);
         }
     }
     // 右键功能下拉框 (常态显示, 默认线框) — 自适应宽度
@@ -3483,12 +3619,21 @@ static void renderLeftPanel(){
             {
                 float btnW=ImGui::GetContentRegionAvail().x;
                 bool inPreview=ctx.previewMode;
-                if(ImGui::Button(inPreview?_("退出预览 (V)"):_("预览 (V)"),{btnW,0})){
+                // 快捷键从键鼠配置动态获取(editor_preview, 默认V; 空兜底同settings_ui惯例)
+                std::string pvSc=keybinds().shortcutForAction("editor_preview");
+                if(pvSc.empty())pvSc="V";
+                std::string btnLabel=std::string(inPreview?_("退出预览"):_("预览"))+" ("+pvSc+")";
+                if(ImGui::Button(btnLabel.c_str(),{btnW,0})){
                     if(inPreview) editorExitPreviewMode();
                     else editorEnterPreviewMode();
                 }
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",
-                    _("预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按V键或点击图片退出"));
+                if(ImGui::IsItemHovered()){
+                    char pvTip[256];
+                    snprintf(pvTip,sizeof(pvTip),
+                        _("预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按%s键或点击图片退出"),
+                        pvSc.c_str());
+                    ImGui::SetTooltip("%s",pvTip);
+                }
             }
         }
         ImGui::Separator();
@@ -4380,8 +4525,11 @@ static void handleCanvasInteraction(){
     if(mouseLRel0) s_dragActive=false;
 
     // 滚轮缩放: 编辑器激活时 (拖拽曲线时滚轮用于缩放曲线, 不缩放画布/图层)
+    // (#2620) 悬停控制点时滚轮缩放线框(input_handler统一处理), 画布/图层不缩放
     float wheel=ImGui::GetIO().MouseWheel;
-    if(onImage&&std::abs(wheel)>0.01f&&!g_overlay.isDraggingCurve){
+    bool hoverAnchorZoom = g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+                           g_overlay.hoverAnchorIdx >= 0;
+    if(onImage&&std::abs(wheel)>0.01f&&!g_overlay.isDraggingCurve&&!hoverAnchorZoom){
         if(ctx.currentTool==Tool::Move){
             // Move工具: 滚轮缩放所有选中图层, 以鼠标位置为缩放中心
             int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;

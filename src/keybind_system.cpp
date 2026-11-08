@@ -146,10 +146,10 @@ void KeyBindSystem::initDefaults() {
       {"original_size", "原始尺寸显示(100%缩放)", "视图", false},
 
       // 3D查看器 (模型查看: W/S缩放 A/D平移; 3D模式禁用其默认占用的微风W/速退S)
-      {"fbx_zoom_in", "3D模型拉近(W)", "3D查看器", false},
-      {"fbx_zoom_out", "3D模型拉远(S)", "3D查看器", false},
-      {"fbx_pan_left", "3D视角左移(A)", "3D查看器", false},
-      {"fbx_pan_right", "3D视角右移(D)", "3D查看器", false},
+      {"fbx_zoom_in", "3D模型拉近", "3D查看器", false},
+      {"fbx_zoom_out", "3D模型拉远", "3D查看器", false},
+      {"fbx_pan_left", "3D视角左移", "3D查看器", false},
+      {"fbx_pan_right", "3D视角右移", "3D查看器", false},
 
       // Editing
       {"save_image", "另存为/格式转换", "编辑", false},
@@ -179,14 +179,14 @@ void KeyBindSystem::initDefaults() {
       {"editor_delete_sel", "删除选区像素(编辑器)", "编辑", false},
       {"editor_invert_sel", "反选(编辑器)", "编辑", false},
       {"editor_invert_curve", "反相线框(编辑器)", "编辑", false},
-      {"editor_tool_brush", "画笔(编辑器)", "编辑", false},
-      {"editor_tool_eraser", "橡皮擦(编辑器)", "编辑", false},
-      {"editor_tool_fill", "填充(编辑器)", "编辑", false},
-      {"editor_tool_gradient", "渐变(编辑器)", "编辑", false},
-      {"editor_tool_eyedropper", "取色器(编辑器)", "编辑", false},
-      {"editor_tool_magic", "魔术棒(编辑器)", "编辑", false},
-      {"editor_tool_move", "移动(编辑器)", "编辑", false},
-      {"editor_tool_hand", "平移(编辑器)", "编辑", false},
+      {"editor_tool_brush", "画笔", "编辑", false},
+      {"editor_tool_eraser", "橡皮擦", "编辑", false},
+      {"editor_tool_fill", "填充", "编辑", false},
+      {"editor_tool_gradient", "渐变", "编辑", false},
+      {"editor_tool_eyedropper", "取色器", "编辑", false},
+      {"editor_tool_magic", "魔术棒", "编辑", false},
+      {"editor_tool_move", "图层编辑", "编辑", false},
+      {"editor_tool_hand", "平移", "编辑", false},
       {"editor_preview", "预览模式(编辑器)", "编辑", false},
       {"editor_exit", "退出编辑器", "编辑", false},
 
