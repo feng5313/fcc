@@ -3673,10 +3673,8 @@ void ParticleUI::renderUI() {
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
                        szMax, "%.3f");
-          // 雨大小=彩虹占比语义提示(流光·彩虹变体同语义)
-          if ((spt == ParticleType::Rain ||
-               (spt == ParticleType::Spark && paramTexIdx_ == 10)) &&
-              pSliderWasHovered())
+          // 雨大小=彩虹占比语义提示
+          if (spt == ParticleType::Rain && pSliderWasHovered())
             ImGui::SetTooltip("%s",
                 _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
                   u8"普通(全图/顶部)雨该参数无视觉效果"));
@@ -3694,10 +3692,8 @@ void ParticleUI::renderUI() {
     pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
                  0.0f, 1.0f, "%.3f");
     ImGui::EndDisabled();
-    // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示(流光·彩虹变体同语义)
-    if (((ParticleType)selectedType_ == ParticleType::Rain ||
-         ((ParticleType)selectedType_ == ParticleType::Spark &&
-          paramTexIdx_ == 10)) &&
+    // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
+    if ((ParticleType)selectedType_ == ParticleType::Rain &&
         emitPositionMode_ == 4 && pSliderWasHovered())
       ImGui::SetTooltip("%s",
           _(u8"视角=彩虹弧中心位置: 0.5=顶部, 0/1=底部, "
@@ -4105,17 +4101,14 @@ void ParticleUI::renderUI() {
           vfxB_ = std::clamp(vfxB_, 10.0f, 300.0f);
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else if (pt == ParticleType::Spark) {
-          // 风主令#12378: 彩虹(sv9锁定)只显示「彩虹透明度」(vfxD重语义
-          // 0=无弧1=最亮, render弧alpha直读), 闪烁/速度滑条隐藏
+          // 风主令#12378: 彩虹(sv9锁定)只显示「亮度」滑条(vfxD重语义=
+          // 彩虹透明度0=无弧1=最亮, render弧alpha直读), 闪烁/速度滑条隐藏
           // (衬景粒零尺寸恒钉死, 参数无意义)
           const bool rbSv =
               selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
           if (rbSv) {
-            pSliderFloat(TI(u8"彩虹透明度", "##rbalpha").c_str(), &vfxD_,
+            pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
                          0.0f, 1.0f, "%.3f");
-            if (pSliderWasHovered())
-              ImGui::SetTooltip("%s",
-                                _(u8"彩虹透明度: 0=无彩虹, 1.0=最亮彩虹"));
             vfxD_ = std::clamp(vfxD_, 0.0f, 1.0f);
           } else {
           // 流光: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
