@@ -4830,30 +4830,6 @@ void renderSettingsWindow() {
           }
         }
 
-        // ---- 声浪系统 ----
-        ImGui::Dummy(ImVec2(0, 4));
-        {
-          // 设置窗口绑运行时有效值(g_config), 修改经路由写入正确数据源(#10838)
-          bool awOn = g_config.airwaveEnabled;
-          if (ImGui::Checkbox(_("声浪系统"), &awOn)) {
-            setRuntimeAirwaveEnabled(awOn);
-            s_configDirty = true;
-          }
-        }
-        if (g_config.airwaveEnabled) {
-          configSliderFloat(_("声浪基础力度"), &g_config.airwaveBaseForce, 0.0f, 0.2f, "%.3f");
-          configSliderFloat(_("声浪力度系数"), &g_config.airwaveVolume, 0, 2, "%.2f");
-          configSliderFloat(_("声浪持续时间"), &g_config.airwaveDuration, 0.0f, 0.5f, "%.2f");
-          configSliderFloat(_("声浪波纹波长"), &g_config.airwaveWavelength, 0.01f, 2.0f, "%.2f");
-          configSliderFloat(_("声浪波纹频率"), &g_config.airwaveFrequency, 0, 10, "%.1f");
-          configSliderFloat(_("律动力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
-          configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
-          configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
-          configSliderFloat(_("力度方向"), &g_config.airwaveDirection, -1.0f, 360.0f, "%.1f°");
-          configSliderFloat(_("气动方向"), &g_config.airwaveAeroDirection, -1.0f, 360.0f, "%.1f°");
-          configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
-        }
-
       }
 
       // ---- 交互与缩放 ----
