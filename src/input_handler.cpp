@@ -957,6 +957,8 @@ static void processRawInputImpl() {
           // (#2620) 悬停控制点时: 滚轮缩放该线框 (Shift=1像素步进)
           // 优先级低于拖拽中的缩放; 0.8s突发窗口内连续滚轮并入同一条undo/历史
           if (!g_overlay.isDraggingCurve && wheelHoverAnchorZoom) {
+            // #2632: 滚轮缩放线框时隐藏控制点悬浮提示
+            g_viewer.hideToast();
             auto &curves = g_overlay.currentCurves();
             int ci = g_overlay.hoverCurveIdx;
             float factor =
@@ -3493,6 +3495,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           s_rmbRotIdx = ci_rot;
           s_rmbRotCurve = true;
           s_rmbRotMoved = false;
+          // #2632: 右键接管旋转(或纯单击弹控制点菜单)即隐藏控制点悬浮提示
+          g_viewer.hideToast();
           // 供主链释放分支判定(纯单击弹控制点菜单)
           s_rmbOnControlPoint = true;
           s_rmbControlPointCurveIdx = ci_rot;
@@ -4200,6 +4204,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           canDrag = belongsToActive || ctrlHeld;
         }
         if (canDrag) {
+        // #2632: 开始拖拽控制点/移动线框即隐藏控制点悬浮提示
+        g_viewer.hideToast();
         if (!editor::isEditorActive())
           g_overlay.pushUndo(); // 拖拽前保存快照(编辑器模式由统一历史管理)
         // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
@@ -4369,7 +4375,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       // 重新显示(再入显示#2621), 时长跟随「弹出提示时长」全局设置。
       // 快捷键串随当前语言本地化(如英文"Alt+LMB"), 整句以%s占位i18n,
       // 自定义快捷键/任意语言下文案均正确
-      if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0) {
+      // #2632: 右键旋转线框期间锚点漂移可能重新"进入"控制点,
+      // 此时属实际操作进行中, 不再弹出悬浮提示
+      if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0 && !s_rmbRotCurve) {
         std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
         if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
         char hint[256];

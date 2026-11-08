@@ -407,6 +407,13 @@ struct ViewerState {
         needsUpdate = true;
     }
 
+    // 立即隐藏当前toast(如控制点悬浮提示被实际操作取代时, #2632)
+    void hideToast() {
+        toastText.clear();
+        toastHideTime = 0;
+        needsUpdate = true;
+    }
+
     void showInfoBar() {
         // 音乐模式可通过配置关闭信息栏
         if (isMusic && !g_config.musicInfoBar) return;
