@@ -50,6 +50,7 @@
 #include "adaptive_quality.h" // aq::mode/autoFx (#2344 安装默认特效级别检测)
 #include "file_association.h"
 #include "fcc_version.h"
+#include "pay/pay_site.h"     // telemetrySendAsync (安装遥测 #12413)
 #include "stb_image.h"
 #include <mmsystem.h>
 #include <tlhelp32.h>

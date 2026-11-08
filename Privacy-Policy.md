@@ -18,7 +18,7 @@
 
 - **离线优先**：核心功能零联网。不联网时软件照常可用（更新检查、崩溃提交等附加功能静默失败）。
 - **最小化**：网络请求只传输完成该功能所必需的最少字段（见第 5 节明细）。
-- **无广告、无追踪**：本软件不含任何广告 SDK、统计分析 SDK、埋点、用户行为画像或跨应用追踪。
+- **无广告、无第三方追踪**：本软件不含任何广告 SDK、统计分析 SDK 或跨应用追踪；官方服务器仅保存匿名计数（安装/活跃统计，见 5.4 节），无用户行为画像。
 - **不上传您的图片**：您的照片/视频/音乐永远不会被自动上传（全部网络出口明细见第 5 节）。
 
 ## 3. 我们不收集的信息
@@ -69,6 +69,7 @@
 - **其他地区（PayPal）**：浏览器打开 PayPal 托管按钮付款页；付款完成后浏览器回跳 `127.0.0.1` 本地端口接收交易号，并经 PayPal 官方 PDT 接口验真（校验金额与订单号）；软件重启后对未完结订单经 PayPal Transaction Search API（`api-m.paypal.com`）回查。受 [PayPal 隐私政策](https://www.paypal.com/webapps/mpp/ua/privacy-full)约束。
 - **官网订单同步（fcc.zyfun.com，作者服务器）**：支付成功后，每日至多 2 次将"已结算订单"上传至官网：**设备标识 + 订单记录（订单号、渠道、金额、时间、第三方交易号）**。设备标识 = `SHA-256(小写归一 Windows 账户名 ‖ 硬件指纹16字节)` 的 64 位十六进制**单向散列**——不传输明文账户名、不传输 MachineGuid/卷序列号/SID 原文。用途：跨设备/重装后的付费状态识别与防重复。官网亦可查询（每日至多 2 次，返回已支付订单数与支付时间）。服务器侧仅保存该单向散列与订单记录，**不含也无法还原任何硬件信息、账户名或个人身份信息**，因此不构成可识别到个人的数据。
 - **官网访问链接**：软件"关于"页中的官网链接附带设备识别参数（加密形式）——内容仅为上述 SHA-256 单向散列设备标识本身，不含硬件信息、账户名或任何可还原的个人数据，用于作者官网识别访问来源设备。
+- **安装与活跃统计（fcc.zyfun.com）**：安装器在安装开始与安装成功时各上报一次"安装"事件；软件启动时按周期上报"活跃"事件（安装起前 7 日每日至多 1 次，其后每月至多 1 次；传输超时 3 秒，失败当日不重发）。字段仅含：上述 SHA-256 单向散列设备标识、事件类型（install/install_ok/active）、软件版本、界面语言。**不含任何使用行为或内容数据**；服务器按国家级 IP 段库进行地区聚合统计（不保存精确位置）。用途：统计安装量、安装成功率与活跃度，用于改进产品质量。
 - **关闭方式**：不使用付费功能即零传输（账本数据仍按第 4 节本地保存）。
 
 ### 5.5 AI 助手（完全可选；未配置端点前零请求）
@@ -98,7 +99,7 @@
 | PayPal | 国际付费 | 美国/新加坡等 |
 | Bing（Microsoft） | AI 联网搜索 | 中国/美国 |
 | 镜像站（gh-proxy.com 等） | 下载回退 | 以站点公示为准（仅见 URL+IP） |
-| fcc.zyfun.com（作者官网） | 订单同步/查询/访问识别 | 中国 |
+| fcc.zyfun.com（作者官网） | 订单同步/查询/访问识别/安装活跃统计 | 中国 |
 | 您配置的 LLM 服务商 | AI 助手 | 由您的配置决定 |
 
 ## 7. 安全措施
@@ -106,7 +107,7 @@
 - 账本与订单记录：AES-256-GCM 加密 + 防篡改校验（HKDF 派生密钥）；设备标识使用 SHA-256 单向散列。
 - GitHub 令牌：Windows DPAPI（当前用户）加密存储，绝不写入日志或崩溃报告。
 - 传输全部走 HTTPS（镜像站为 HTTPS 反代）。
-- 官网同步实施每日配额（上传/查询各 2 次）与幂等去重，防止重复传输。
+- 官网同步与遥测实施每日配额、幂等去重与周期限制（活跃：前 7 日每日 ≤1 次、其后每月 ≤1 次，超时当日不重发），防止重复传输。
 
 ## 8. 保留与删除
 
@@ -159,7 +160,7 @@ This policy applies to the Fan See See (fcc) Windows desktop application and its
 
 - **Offline first**: core features need no network; auxiliary features fail silently when offline.
 - **Data minimization**: each network request carries only the minimum fields needed.
-- **No ads, no trackers**: no ad SDK, no analytics SDK, no telemetry, no behavioral profiling, no cross-app tracking.
+- **No ads, no third-party trackers**: no ad SDK, no analytics SDK, no cross-app tracking, no behavioral profiling; the official server keeps only anonymous install/active counts (device hash + version + language, see 5.4).
 - **Your images stay local**: photos/videos/music are never uploaded automatically (see Section 5 for the complete list of network transfers).
 
 ## 3. Information we never collect
@@ -191,6 +192,7 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 - **Mainland China**: Alipay face-to-face payment (`openapi.alipay.com`): order number (`FCC+timestamp+random`, no device data), amount, subject "fcc support"; QR code + status polling.
 - **Other regions**: PayPal hosted button in your browser; the browser returns a transaction token to a `127.0.0.1` port, verified via PayPal PDT; pending orders are re-checked via the PayPal Transaction Search API after restart.
 - **Official-site order sync (fcc.zyfun.com)**: after a successful payment, at most 2 requests/day upload settled orders (order no., channel, amount, time, transaction id) together with a **device identifier = SHA-256(lowercased Windows account name ‖ hardware fingerprint) — a one-way hash; the plaintext account name and raw hardware values are never transmitted**. Purpose: cross-device payment recognition and de-duplication. The server stores only this one-way hash and the order records — **no hardware values, account names, or personal identities that could be linked back to you**. The About-page website link carries a device-recognition parameter (in encrypted form) whose content is nothing more than that same one-way SHA-256 device identifier — no hardware values, account names, or any reversible personal data — so the official site can recognize the visiting device.
+- **Install & active statistics (fcc.zyfun.com)**: the installer reports one "install" event at install start and one at install success; the app reports an "active" event at startup on a fixed cadence (at most once per day for the first 7 days after install, then at most once per month; 3-second timeout, no retry the same day on failure). Fields: the one-way SHA-256 device identifier, event type (install/install_ok/active), app version, UI language — **no usage-behavior or content data**. The server aggregates regions with a country-level IP-range database (no precise location stored). Purpose: measuring install volume, install success rate, and activity to improve the product.
 - Do not use the payment feature = zero transfers.
 
 **5.5 AI assistant (optional; zero requests until configured)** — Connects only to the **user-configured** OpenAI-compatible endpoint (a local inference server keeps data on-device). Sends: your prompts and conversation history; screenshots you attach (base64 PNG); tool-execution context (app operations, Lua, file read/write/search in the working directory, command output per your instructions). The web_search tool sends queries to Bing (`cn.bing.com` when the system locale is mainland China, `www.bing.com` otherwise); ripgrep is downloaded from GitHub on first use of agent tooling.
@@ -201,11 +203,11 @@ We do not collect names, email addresses, phone numbers, contacts, location, gov
 
 ## 6. Recipients and cross-border transfers
 
-GitHub (Microsoft), Alipay, PayPal, Bing (Microsoft), download mirrors, fcc.zyfun.com (author's site), and any LLM provider you configure. Some recipients are located outside your country; data is processed there under each provider's privacy policy.
+GitHub (Microsoft), Alipay, PayPal, Bing (Microsoft), download mirrors, fcc.zyfun.com (author's site: order sync/query, visit recognition, install & active statistics), and any LLM provider you configure. Some recipients are located outside your country; data is processed there under each provider's privacy policy.
 
 ## 7. Security
 
-AES-256-GCM encrypted ledger/order records with tamper checks; SHA-256 one-way device identifiers; DPAPI-protected tokens; HTTPS everywhere; daily quotas and idempotent de-duplication for site sync.
+AES-256-GCM encrypted ledger/order records with tamper checks; SHA-256 one-way device identifiers; DPAPI-protected tokens; HTTPS everywhere; daily quotas, idempotent de-duplication and cadence limits for site sync and telemetry (active: ≤1/day for the first 7 days, then ≤1/month; no same-day retry on timeout).
 
 ## 8. Retention and deletion
 

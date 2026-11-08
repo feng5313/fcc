@@ -110,6 +110,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 // P4：通道安装同样以本地声明触发（不 include pay_channel.h——该头引 pay_ui.h，
 // decryptset 降级态下 pay_ui.h 为空头会导致 main_dx11 编译断链）。
 #include "pay/pay_stub.h"
+#include "pay/pay_site.h"     // telemetryActiveAsync (活跃遥测 #12413)
 namespace pay {
 namespace channel {
 void install();
@@ -2979,6 +2980,16 @@ int main(int argc, char** argv) {
     // (位于统一日志开启后 — installerAutoOpenWizard 的运行日志可落盘)
     if (selfinst::g_installerMode && !selfinst::g_shareMode && pathArg.empty())
         selfinst::installerAutoOpenWizard();
+
+    // ---- (#12413 风主令) 活跃遥测: 正常播放器模式启动上报 active 事件 ----
+    // 排除: 安装器模式(install/install_ok 由 installThread 埋点)、分享程序
+    // (演示程序非安装存量)、VM/Wine(测试机污染统计)。detach 线程执行——
+    // 注册表检查+网络超时全程离开主线程, 严禁拖慢主界面体验(风主令)。
+    if (!selfinst::g_installerMode && !selfinst::g_shareMode &&
+        !dx11IsBasicRenderDriver() && !fccRunningUnderWine()) {
+        std::string langCode = I18n::instance().currentLanguageCode();
+        pay::site::telemetryActiveAsync(FCC_VERSION_STR, langCode.c_str());
+    }
     // ---- 加载插件 DLL（#2269 提前: 原在 DX11后端+shader预热后(~0.42s),
     // mpv函数表 ~0.5s 才就绪, 音乐封面先行管线被插件加载串行拖住 →
     // 出图慢。settingsInit 后立即启动异步扫描线程, DLL加载(含40MB

@@ -49,6 +49,26 @@ QueryResult queryOrders();
 // （风主令 #12400）。UI 线程可用（无网络调用）。
 std::string visitUrl();
 
+// ---- 安装/活跃遥测（#12413 风主令：服务器统计安装率/成功率/7日活跃/月活跃） ----
+// event: "install"(安装时, 安装器埋点) / "install_ok"(安装成功, 安装器埋点) /
+//        "active"(活跃, 正常启动埋点: 安装起前 7 日每日 ≤1 次, 之后每月 ≤1 次)。
+// 幂等（宁错过不多发）: 注册表标记(tele_* 值) + 服务端 PK(id,event,day) 双层。
+// ver/lang 由调用方传入（pay_site 不依赖主程序版本/i18n 符号, 保持可独立单测）;
+// lang 可为 nullptr（安装器早期 i18n 未就绪时）。返回 true=服务器已接收。
+bool telemetrySend(const char* event, const char* ver, const char* lang);
+
+// telemetryActive — 启动时调用（worker/任意线程; 内部按周期规则决定是否发送）。
+// 发送失败也记"今日已尝试"，当日不再重试（宁错过不多发）。
+bool telemetryActive(const char* ver, const char* lang);
+
+// telemetryActiveAsync — 同 telemetryActive 但 detach 线程执行（风主令: 严禁
+// 拖慢主界面体验——注册表检查+10s 网络超时全部离开调用线程）。启动埋点用。
+void telemetryActiveAsync(const char* ver, const char* lang);
+
+// telemetrySendAsync — detach 线程发送 install/install_ok（安装器埋点用,
+// 不阻塞安装主线程; active 请用 telemetryActive）。
+void telemetrySendAsync(const char* event, const char* ver, const char* lang);
+
 // 落账成功后的后台尽力上传（每日限额内；失败静默不重试轰炸；异步，立即返回）
 void notifySettledAsync();
 
@@ -59,6 +79,7 @@ struct HttpRequest {
     std::string body;
     std::string contentType;
     std::string visitToken;   // X-Visit-Token 头（站点识别访问来源, #12400）
+    uint32_t timeoutMs = 0;   // 0=默认(订单 10s)；遥测传 3s(风主令: 活跃/订单分别限 3s/10s)
 };
 using HttpFn = int (*)(const HttpRequest&, std::string& respBody);  // 返回 HTTP 状态码；0=传输失败
 

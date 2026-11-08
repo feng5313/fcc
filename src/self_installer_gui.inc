@@ -1895,6 +1895,12 @@ void appendBeforeManifestSentinel(const std::string& manifestPathUtf8,
 static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     InstallState& st = *stPtr;
     dbgPrint("[selfinst] 安装线程启动\n");
+    // (#12413 风主令) 安装遥测: install 事件（异步尽力; 服务端 PK 幂等,
+    // 重复安装/升级同日只计一次, 不阻塞安装流程）
+    {
+        std::string langCode = I18n::instance().currentLanguageCode();
+        pay::site::telemetrySendAsync("install", FCC_VERSION_STR, langCode.c_str());
+    }
     struct Fin {
         ~Fin() { dbgPrint("[selfinst] 安装线程结束\n"); }
     } fin;
@@ -2543,6 +2549,11 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     }
 
     setProg(st, 1.0f, kStepDone);
+    // (#12413 风主令) 安装成功遥测: install_ok 事件（异步尽力, 服务端幂等）
+    {
+        std::string langCode = I18n::instance().currentLanguageCode();
+        pay::site::telemetrySendAsync("install_ok", FCC_VERSION_STR, langCode.c_str());
+    }
     {
         std::lock_guard<std::mutex> lk(st.mtx);
         st.done = true;

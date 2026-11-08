@@ -25,8 +25,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <cwchar>
 #include <mutex>
 #include <thread>
 
@@ -45,7 +47,8 @@ static const char* kVisitKeyHex =
 // 订单上传防伪共享密钥（与服务端 /etc/fccweb.env ORDER_KEY 一致; 风主令 #12402）
 static const char* kOrderKeyHex =
     "bf48bcabdb08d8871914f1ee25916fafd6218dc0ad0e8a95d9e25a48c0244c4a";
-static const uint32_t kTimeoutMs = 10000;
+static const uint32_t kTimeoutMs = 10000;        // 订单上传/查询 10s(风主令)
+static const uint32_t kTeleTimeoutMs = 3000;     // 遥测 3s(风主令: 严禁拖慢体验; 超时当日不重发)
 static const int kDailyQuota = 2;          // 上传/查询 各 2 次/日（风主令）
 static const size_t kMaxOrdersPerUpload = 32;  // 服务端单请求上限
 
@@ -79,9 +82,10 @@ static int productionHttp(const HttpRequest& r, std::string& respBody) {
         headers.push_back({"X-Visit-Token", r.visitToken});   // 站点识别访问来源(#12400)
     if (r.method == "POST" && !r.contentType.empty())
         headers.push_back({"Content-Type", r.contentType});
+    const uint32_t tmo = r.timeoutMs ? r.timeoutMs : kTimeoutMs;
     net::HttpResult res = (r.method == "GET")
-        ? net::get(r.url, headers, kTimeoutMs)
-        : net::post(r.url, r.body, headers, kTimeoutMs);
+        ? net::get(r.url, headers, tmo)
+        : net::post(r.url, r.body, headers, tmo);
     respBody = std::move(res.body);
     return (int)res.status;   // 0 = 传输层失败
 }
@@ -282,6 +286,115 @@ static void quotaRollback(bool upload) {
     if (s.day != todayStr()) return;
     int& v = upload ? s.up : s.q;
     if (v > 0) { --v; quotaSave(s); }
+}
+
+// ---------------------------------------------------------------------------
+// 安装/活跃遥测（#12413 风主令）。注册表值（quotaKey() 下, 测试可重定向）:
+//   tele_ibday  安装基准日 yyyymmdd（active 周期起点; 老用户首次激活时=今天）
+//   tele_aday   上次 active 成功日（每日模式去重）
+//   tele_amonth 上次 active 成功月 yyyymm（每月模式去重）
+//   tele_atry   上次 active 尝试日（失败也记, 当日不再试——宁错过不多发）
+// ---------------------------------------------------------------------------
+static int daySerial(const std::wstring& ymd) {   // yyyymmdd → 天序号（差值=天数）
+    if (ymd.size() != 8) return -1;
+    std::tm t = {};
+    swscanf(ymd.c_str(), L"%4d%2d%2d", &t.tm_year, &t.tm_mon, &t.tm_mday);
+    t.tm_year -= 1900;
+    t.tm_mon -= 1;
+    return (int)(_mkgmtime(&t) / 86400);
+}
+
+static std::wstring regGetStr(HKEY k, const wchar_t* name) {
+    wchar_t buf[16] = {};
+    DWORD len = sizeof(buf), type = 0;
+    if (RegQueryValueExW(k, name, nullptr, &type, (LPBYTE)buf, &len) != ERROR_SUCCESS ||
+        type != REG_SZ)
+        return L"";
+    std::wstring s(buf, len / sizeof(wchar_t));
+    while (!s.empty() && s.back() == L'\0') s.pop_back();
+    return s;
+}
+
+bool telemetrySend(const char* event, const char* ver, const char* lang) {
+    if (!event || !*event) return false;
+    std::string id = deviceId();
+    if (id.empty()) return false;
+    json body = {{"id", id},
+                 {"event", event},
+                 {"ver", ver ? ver : ""},
+                 {"lang", lang ? lang : ""}};
+    HttpRequest r;
+    r.url = baseUrl() + "/api/v1/telemetry";
+    r.method = "POST";
+    r.body = body.dump();
+    r.contentType = "application/json";
+    r.visitToken = visitToken();
+    r.timeoutMs = kTeleTimeoutMs;   // 遥测 3s(风主令)
+    std::string resp;
+    return httpCall(r, resp) == 200;
+}
+
+bool telemetryActive(const char* ver, const char* lang) {
+    std::unique_lock<std::mutex> lk(g_quotaMx);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, quotaKey(), 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, nullptr,
+                        &k, nullptr) != ERROR_SUCCESS)
+        return false;   // 注册表异常: 宁错过
+    std::wstring today = todayStr(), month = today.substr(0, 6);
+    if (regGetStr(k, L"tele_atry") == today) {
+        RegCloseKey(k);
+        return true;    // 今日已尝试（成功或失败）——当日发送动作至多 1 次
+    }
+    std::wstring ibday = regGetStr(k, L"tele_ibday");
+    if (ibday.empty()) {
+        ibday = today;  // 老用户首次带遥测版本: 以今天为周期基准
+        RegSetValueExW(k, L"tele_ibday", 0, REG_SZ, (const BYTE*)ibday.c_str(),
+                       (DWORD)((ibday.size() + 1) * sizeof(wchar_t)));
+    }
+    int ib = daySerial(ibday), cur = daySerial(today);
+    bool dailyPhase = (ib < 0 || cur < 0) ? true : (cur - ib < 7);   // 前 7 日每日 1 次
+    bool need = dailyPhase ? regGetStr(k, L"tele_aday") != today
+                           : regGetStr(k, L"tele_amonth") != month;
+    if (!need) {
+        RegCloseKey(k);
+        return true;
+    }
+    RegSetValueExW(k, L"tele_atry", 0, REG_SZ, (const BYTE*)today.c_str(),
+                   (DWORD)((today.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    lk.unlock();
+    bool ok = telemetrySend("active", ver, lang);
+    lk.lock();
+    HKEY k2 = nullptr;
+    if (ok && RegCreateKeyExW(HKEY_CURRENT_USER, quotaKey(), 0, nullptr,
+                              REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr,
+                              &k2, nullptr) == ERROR_SUCCESS) {
+        RegSetValueExW(k2, L"tele_aday", 0, REG_SZ, (const BYTE*)today.c_str(),
+                       (DWORD)((today.size() + 1) * sizeof(wchar_t)));
+        RegSetValueExW(k2, L"tele_amonth", 0, REG_SZ, (const BYTE*)month.c_str(),
+                       (DWORD)((month.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(k2);
+    }
+    return ok;
+}
+
+void telemetrySendAsync(const char* event, const char* ver, const char* lang) {
+#ifdef PAY_TESTS
+    return;   // 测试确定性: 异步路径禁用（直接调 telemetrySend 验证）
+#else
+    std::string ev = event ? event : "", v = ver ? ver : "", l = lang ? lang : "";
+    std::thread([ev, v, l] { telemetrySend(ev.c_str(), v.c_str(), l.c_str()); }).detach();
+#endif
+}
+
+void telemetryActiveAsync(const char* ver, const char* lang) {
+#ifdef PAY_TESTS
+    return;   // 测试确定性: 异步路径禁用（直接调 telemetryActive 验证）
+#else
+    std::string v = ver ? ver : "", l = lang ? lang : "";
+    std::thread([v, l] { telemetryActive(v.c_str(), l.c_str()); }).detach();
+#endif
 }
 
 // ---------------------------------------------------------------------------

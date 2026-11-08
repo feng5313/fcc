@@ -2110,12 +2110,14 @@ static int g_siteHttpCalls = 0;
 static std::string g_siteLastUrl, g_siteLastBody, g_siteLastMethod;
 static int g_siteStatus = 200;
 static std::string g_siteResp = "{}";
+static uint32_t g_siteLastTmo = 0;
 
 static int fakeSiteHttp(const pay::site::HttpRequest& r, std::string& body) {
     g_siteHttpCalls++;
     g_siteLastUrl = r.url;
     g_siteLastBody = r.body;
     g_siteLastMethod = r.method;
+    g_siteLastTmo = r.timeoutMs;
     body = g_siteResp;
     return g_siteStatus;
 }
@@ -2171,6 +2173,7 @@ static void testPaySite() {
     CHECK(g_siteHttpCalls == 1);
     CHECK(g_siteLastMethod == "POST");
     CHECK(g_siteLastUrl == "https://site.test/api/v1/orders");
+    CHECK(g_siteLastTmo == 0);   // 订单路径默认超时(生产 10s; 遥测才带 3s, #12413 风主令)
     CHECK(g_siteLastBody.find("\"FCC2026PAYSITE01aa\"") != std::string::npos);   // 已结算单在内
     CHECK(g_siteLastBody.find("FCC2026PAYSITE02ab") == std::string::npos);       // pending 不上传
     CHECK(g_siteLastBody.find("\"id\":\"") != std::string::npos);
@@ -2287,6 +2290,60 @@ static void testPaySite() {
     pay::resetForTest();
 }
 
+// =====================================================================================
+// T28 #2625 风主令(#12413)：安装/活跃遥测 — 3s 双超时 / active 周期规则 /
+// 当日至多 1 次尝试（宁错过不多发）/ 异步路径测试禁用
+// =====================================================================================
+static void testPayTelemetry() {
+    banner("pay telemetry (#12413): send shape / 3s timeout / active rules");
+    pay::site::setRegKeyForTest(L"Software\\fcc_pay_tests\\site");
+    pay::site::setBaseForTest("https://site.test");
+    pay::site::setHttpForTest(&fakeSiteHttp);
+    pay::site::resetQuotaForTest();
+    pay::setAccountNameForTest("alice");
+
+    // ---- 1. telemetrySend: POST 形状 + 遥测 3s 超时(风主令: 活跃 3s/订单 10s) ----
+    g_siteHttpCalls = 0;
+    g_siteStatus = 200;
+    CHECK(pay::site::telemetrySend("install", "0.35.24", "zh-CN"));
+    CHECK(g_siteHttpCalls == 1);
+    CHECK(g_siteLastMethod == "POST");
+    CHECK(g_siteLastUrl == "https://site.test/api/v1/telemetry");
+    CHECK(g_siteLastTmo == 3000);   // 遥测 3s
+    CHECK(g_siteLastBody.find("\"event\":\"install\"") != std::string::npos);
+    CHECK(g_siteLastBody.find("\"ver\":\"0.35.24\"") != std::string::npos);
+    CHECK(g_siteLastBody.find("\"lang\":\"zh-CN\"") != std::string::npos);
+
+    // ---- 2. active: 首日发送 1 次; 同日再调不发(try 标记, 宁错过不多发) ----
+    g_siteHttpCalls = 0;
+    CHECK(pay::site::telemetryActive("0.35.24", "zh-CN"));
+    CHECK(g_siteHttpCalls == 1);
+    CHECK(g_siteLastBody.find("\"event\":\"active\"") != std::string::npos);
+    CHECK(pay::site::telemetryActive("0.35.24", "zh-CN"));
+    CHECK(g_siteHttpCalls == 1);   // 当日已尝试: 零网络
+
+    // ---- 3. 超时当日不重发(风主令): 传输失败后当日再调仍零网络 ----
+    pay::site::resetQuotaForTest();   // 清标记模拟新的一天
+    g_siteStatus = 0;                  // 传输层失败(超时)
+    CHECK(!pay::site::telemetryActive("0.35.24", "zh-CN"));
+    CHECK(g_siteHttpCalls == 2);
+    g_siteStatus = 200;
+    CHECK(pay::site::telemetryActive("0.35.24", "zh-CN"));
+    CHECK(g_siteHttpCalls == 2);   // 失败当日已记 try: 不重发
+
+    // ---- 4. 异步路径测试禁用(PAY_TESTS 确定性: 不产生网络调用) ----
+    pay::site::resetQuotaForTest();
+    pay::site::telemetrySendAsync("install", "0.35.24", "zh-CN");
+    pay::site::telemetryActiveAsync("0.35.24", "zh-CN");
+    CHECK(g_siteHttpCalls == 2);
+
+    pay::site::resetQuotaForTest();
+    pay::site::setHttpForTest(nullptr);
+    pay::site::setRegKeyForTest(nullptr);
+    pay::site::setBaseForTest(nullptr);
+    pay::setAccountNameForTest("");
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -2326,6 +2383,7 @@ int main() {
     testPaypalTxnRedetect();
     testOrdersTodayLimit();
     testPaySite();
+    testPayTelemetry();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();
