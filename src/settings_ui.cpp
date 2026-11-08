@@ -3171,8 +3171,10 @@ void renderContextMenu() {
     // ---- 打开文件 + 编辑图片（菜单顶部，所有模式） ----
     // "打开..."始终显示
     openFileMenuItem();
-    // "编辑图片"仅在静态图片模式（非embedded/非视频/非音乐）显示
-    if (!isVid && !g_viewer.isMusic && v.dimsLoaded && !g_viewer.embeddedDisplay) {
+    // "编辑图片"仅在静态图片模式（非embedded/非视频/非音乐/非3D模型）显示
+    // (#2636) 3D模型查看模式隐藏 — 照片编辑器不支持3D模型文件
+    if (!isVid && !isFbx && !g_viewer.isMusic && v.dimsLoaded &&
+        !g_viewer.embeddedDisplay) {
       if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
         extern bool g_pendingEnterEditor;
         extern std::string g_pendingEditorPath;
