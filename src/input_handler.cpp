@@ -4365,20 +4365,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           g_overlay.hoverAnchorIdx != prevAi)
         v.needsUpdate = true;
 
-      // 控制点悬浮提示 (#2620): 刚进入控制点时弹toast, 3秒自动消失
-      // 默认Alt+左键时用完整文案(可整体i18n); 自定义快捷键时动态拼接
+      // 控制点悬浮提示 (#2620/#2626): 刚进入控制点时弹toast, 3秒自动消失
+      // 快捷键串随当前语言本地化(如英文"Alt+LMB"), 整句以%s占位i18n,
+      // 自定义快捷键/任意语言下文案均正确
       if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0) {
         std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
-        if (dcSc.empty()) dcSc = "Alt+左键";
-        if (dcSc == "Alt+左键")
-          tryShowHintToast("ctrl_pt_ops_hint",
-                           "鼠标左键移动，滚轮缩放，右键旋转，Alt移动线框",
-                           5, 300.0, 3.0);
-        else
-          tryShowHintToast("ctrl_pt_ops_hint",
-                           "鼠标左键移动，滚轮缩放，右键旋转，" + dcSc +
-                               "移动线框",
-                           5, 300.0, 3.0);
+        if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
+        char hint[256];
+        snprintf(hint, sizeof(hint),
+                 _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框"),
+                 dcSc.c_str());
+        tryShowHintToast("ctrl_pt_ops_hint", hint, 5, 300.0, 3.0);
       }
 
       // 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)

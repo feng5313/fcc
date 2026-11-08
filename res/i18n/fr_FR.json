@@ -1656,7 +1656,7 @@
     "3D模型查看需要GPU(无GPU环境不支持)": "L'affichage des modèles 3D nécessite un GPU (rendu logiciel non pris en charge)",
     "清理显卡着色器缓存": "Vider le cache des shaders GPU",
     "鼠标左键移动，滚轮缩放，右键旋转": "Clic gauche : déplacer  |  Molette : échelle  |  Clic droit : pivoter",
-    "鼠标左键移动，滚轮缩放，右键旋转，Alt移动线框": "Clic gauche : déplacer  |  Molette : échelle  |  Clic droit : pivoter  |  Alt : déplacer le wireframe",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框": "Clic gauche : déplacer le point de contrôle  |  Molette : échelle  |  Clic droit : pivoter  |  %s : déplacer le wireframe",
     "Alt+左键+滚轮 缩放线框": "Alt+clic gauche+molette : redimensionner le wireframe"
   }
 }

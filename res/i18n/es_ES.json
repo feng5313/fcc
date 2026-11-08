@@ -1656,7 +1656,7 @@
     "3D模型查看需要GPU(无GPU环境不支持)": "La vista de modelos 3D requiere GPU (no compatible con renderización por software)",
     "清理显卡着色器缓存": "Limpiar la caché de shaders de GPU",
     "鼠标左键移动，滚轮缩放，右键旋转": "Clic izquierdo: mover  |  Rueda: escalar  |  Clic derecho: rotar",
-    "鼠标左键移动，滚轮缩放，右键旋转，Alt移动线框": "Clic izquierdo: mover  |  Rueda: escalar  |  Clic derecho: rotar  |  Alt: mover wireframe",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框": "Clic izquierdo: mover punto de control  |  Rueda: escalar  |  Clic derecho: rotar  |  %s: mover wireframe",
     "Alt+左键+滚轮 缩放线框": "Alt+clic izq.+rueda: escalar wireframe"
   }
 }

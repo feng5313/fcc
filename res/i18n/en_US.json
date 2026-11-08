@@ -1765,7 +1765,7 @@
     "3D模型查看需要GPU(无GPU环境不支持)": "3D model view requires a GPU (not supported on software rendering)",
     "清理显卡着色器缓存": "Clear GPU shader cache",
     "鼠标左键移动，滚轮缩放，右键旋转": "Left-click: move  |  Wheel: scale  |  Right-click: rotate",
-    "鼠标左键移动，滚轮缩放，右键旋转，Alt移动线框": "Left-click: move  |  Wheel: scale  |  Right-click: rotate  |  Alt: move wireframe",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框": "Left-click: move control point  |  Wheel: scale  |  Right-click: rotate  |  %s: move wireframe",
     "Alt+左键+滚轮 缩放线框": "Alt+Left-click+Wheel: scale wireframe"
   }
 }
