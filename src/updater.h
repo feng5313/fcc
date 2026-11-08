@@ -8,7 +8,7 @@
 //   * 全部网络调用在 worker 线程（net_http 同步 API，主线程禁用）。
 //   * 失败静默（不弹错误窗；Toast 仅两种：remind 模式发现新版本、
 //     更新失败回滚完成后的下次启动提示）。
-//   * 绝不破坏用户设置与数据：安装器 payload 不含 fcc.json/language.json
+//   * 绝不破坏用户设置与数据：安装器 payload 不含 fcc.json
 //     （self_installer.h）；安装前仍额外备份到 %LOCALAPPDATA%\fcc\backup\<旧ver>\，
 //     安装器退出码非 0 或新版本号校验失败 → 回滚备份。
 //   * 下载产物只落 %TEMP%\fcc_update_<ver>.exe。

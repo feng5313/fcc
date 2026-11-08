@@ -17,9 +17,9 @@ cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /D_CRT_SECURE_NO_WARNINGS ^
 build_pay_tests\i18n_tests.exe
 ```
 
-退出码 0=全过。实测 2026-10-25：`i18n tests: 26 passed, 0 failed`。
+退出码 0=全过。
 
-## 覆盖（26 断言）
+## 覆盖
 
 | 组 | 内容 |
 |----|------|
@@ -28,8 +28,9 @@ build_pay_tests\i18n_tests.exe
 | T4 | 非官方语种 addLanguage+setTranslation；不读文件；未知 key 回退原文 |
 | T2 | setTranslation 新 code 自动登记可选列表（空 name→UI 显示 code） |
 | T5 | loadLanguageFile 任意路径三形态（单语种须 langCode / languages 包装 / dumpAll）+失败路径 |
-| T6 | load(language.json) 用户自定义覆盖有效（runtimeKeys 登记） |
 | T7 | 运行期注册 vs 查询并发冒烟（m_rwMtx，不崩不死锁） |
+
+（#2624: language.json 已废除，原 T6 用例移除 — 自定义语言/译文仅经运行期注册）
 
 ## 未覆盖（设计取舍）
 

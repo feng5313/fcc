@@ -802,7 +802,6 @@ static bool s_assocPromptOpen = false;
 
 static bool s_settingsOpen = false;
 static std::string s_jsonPath;     // fcc.json path
-static std::string s_langJsonPath; // language.json path
 static json s_userSettings;        // user overrides from fcc.json
 
 // Tab selection
@@ -1902,7 +1901,6 @@ void ApplyConfigJson(const json &j) { jsonToConfig(j); }
 
 void settingsInit(const std::string &exeDir) {
   s_jsonPath = exeDir + "\\fcc.json";
-  s_langJsonPath = exeDir + "\\language.json";
 
   // (#11317风主令) 安装/分享程序版非安装阶段禁止在临时目录外写文件:
   // 配置持久化目录重定向 %TEMP%\fcc_installer\(安装版 exe 多在下载/
@@ -1911,7 +1909,6 @@ void settingsInit(const std::string &exeDir) {
     std::string troot = selfinst::installerTempRoot();
     if (!troot.empty()) {
       s_jsonPath = troot + "\\fcc.json";
-      s_langJsonPath = troot + "\\language.json";
     }
   }
 
@@ -1992,14 +1989,14 @@ void settingsInit(const std::string &exeDir) {
 std::string settingsJsonPath() { return s_jsonPath; }
 
 // (#2400) 语言切换+持久化单一权威入口 — 设置面板radio与插件/lua/RPC同源:
-// 应用(setLanguage) + fcc.json"language"(节流保存) + language.json落盘。
+// 应用(setLanguage) + fcc.json"language"(节流保存)。自定义语言/译文仅
+// 运行期注册(#2624: language.json 已废除)。
 bool settingsSetLanguage(const std::string &code) {
   I18n::instance().setLanguage(code); // 未注册code静默忽略
   if (I18n::instance().currentLanguageCode() != code)
     return false;
   s_userSettings["language"] = code;
   settingsSave();
-  I18n::instance().save(s_langJsonPath);
   return true;
 }
 
@@ -5494,14 +5491,15 @@ void renderSettingsWindow() {
                 // 重启后启动期换名生效 — 对用户均呈现"重启后生效"
                 mpvfetch::FetchResult r = mpvfetch::fetchTo(pluginsDir, &err);
                 if (r != mpvfetch::FetchResult::Fail) {
-                  // 下载产物不在卸载清单 — 补录(若清单存在)
+                  // 下载产物不在卸载清单 — 补录(若清单存在; #2624 插入
+                  // 哨兵之前 — 包域文件, 卸载需删除)
                   std::error_code ec;
                   std::filesystem::path mf =
                       fcc::utf8ToPath(pluginsDir).parent_path() /
                       "uninstall_manifest.txt";
                   if (std::filesystem::exists(mf, ec)) {
-                    std::ofstream f(mf, std::ios::binary | std::ios::app);
-                    f << "plugins/libmpv-2.dll\n";
+                    selfinst::appendBeforeManifestSentinel(
+                        fcc::pathToUtf8(mf), "plugins/libmpv-2.dll");
                   }
                 } else {
                   s_mpvDlErr = err;

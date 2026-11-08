@@ -5,8 +5,12 @@
 //
 // POLICY: uninstall only removes files that the installer put down (kInstallFiles,
 // kept in sync with installer's G_F[] extraction manifest). User-generated data
-// (fcc.json settings, .wallpaper backups, scripts.txt, any user files) is kept;
+// (fcc.json settings, .wallpaper backups, scripts.txt, any user files) is kept —
+// including market-downloaded extensions/plugins (#2624风主令) and the entire
+// HKCU\Software\FlowSeeSee key (config + pay domain + po_* order records);
 // the install directory is removed only when it becomes empty.
+// #2624: additionally removes the MSIX wrapper package (fcc app entry) when the
+// installer stub recorded its family name (HKCU\Software\FlowSeeSee\msix_family).
 // install dir = uninstall.exe 自身所在目录(支持自定义安装目录)。
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
@@ -14,6 +18,9 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <winstring.h>    // HSTRING (#2624: MSIX 包装包联动移除)
+#include <roapi.h>        // RoGetActivationFactory
+#include <inspectable.h>  // IInspectable
 #include <string>
 #include <vector>
 
@@ -26,6 +33,7 @@
 #pragma comment(lib,"shell32.lib")
 #pragma comment(lib,"ole32.lib")
 #pragma comment(lib,"advapi32.lib")
+#pragma comment(lib,"runtimeobject.lib")  // #2624: WinRT C-ABI(RoGetActivationFactory/WindowsCreateString)
 #pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 // === Localization ===
@@ -50,17 +58,33 @@ static const wchar_t* CFGK=L"Software\\FlowSeeSee";
 // 清单含该文件); 安装目录 shaders/ 子目录若存在必为用户自定义文件,
 // 卸载器一律不碰(DeleteInstallFiles/RemoveEmptyDirs 均无任何 shaders 条目)。
 static const wchar_t* kInstallFiles[]={
-    // 仅安装程序提取的文件。fcc.json/language.json 等运行期自动生成文件
+    // 仅安装程序提取的文件。fcc.json 等运行期自动生成文件
     // (含用户配置)一律不删 — 禁止乱删非安装文件。
+    // (#2624) 本清单仅作两处兜底: ①无 manifest 的旧版安装回退删除表;
+    // ②旧版 manifest(无哨兵)中 plugins\ 用户插件的内置白名单。
+    // 新版清单由安装器写入并以哨兵行精确分区 — 不再依赖本表同步。
     L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",L"FccThumb.dll",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
-    L"plugins\\fcc_webm_plugin.dll",
+    L"plugins\\fcc_webm_plugin.dll",L"plugins\\fcc_videoenc_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc_download.lua",
     L"fpk\\res.fpk",
     // i18n 翻译外置(官方 6 语言 JSON)
     L"i18n\\zh_CN.json",L"i18n\\en_US.json",L"i18n\\ja_JP.json",
     L"i18n\\fr_FR.json",L"i18n\\de_DE.json",L"i18n\\es_ES.json",
 };
+
+// (#2624风主令) 用户下载内容不随卸载删除: 市场安装的扩展(extensions\*)
+// 与插件(plugins\ 下非内置)。新版清单以哨兵行精确分区(见 LoadManifest),
+// 本过滤仅兜底旧版清单(市场产物曾被追加, 无哨兵可辨)。
+static bool IsUserContentRel(const std::wstring& rel){
+    if(_wcsnicmp(rel.c_str(),L"extensions\\",11)==0)return true;
+    if(_wcsnicmp(rel.c_str(),L"plugins\\",8)==0){
+        for(const wchar_t* f:kInstallFiles)
+            if(_wcsicmp(rel.c_str(),f)==0)return false;  // 内置白名单
+        return true;
+    }
+    return false;
+}
 
 // === Path helpers ===
 // 安装目录 = uninstall.exe 自身所在目录(DoUninstall 内取)
@@ -197,11 +221,16 @@ static void ForceDeleteFile(const std::wstring&path,ULONGLONG t0=0){
 
 // === 动态安装清单 ===
 // 新版安装器在安装目录生成 uninstall_manifest.txt(UTF-8, 每行一个相对
-// 路径, 与安装包尾部文件表 100% 同步)。存在则优先按它删除(文件增删随
-// 安装包自动同步, 不再依赖内置清单手工维护); 不存在(旧版安装)回退
-// kInstallFiles。返回是否成功加载。
+// 路径, 与安装包尾部文件表 100% 同步), 末尾哨兵行 "#user-content" 分区:
+// 哨兵前=安装包文件(卸载删除); 哨兵后=用户域内容(市场插件/扩展, 卸载
+// 保留, #2624风主令)。存在则优先按它删除; 不存在(旧版安装)回退
+// kInstallFiles + IsUserContentRel 兜底。返回是否成功加载;
+// userFrom=out.size() 表示无哨兵(旧版清单), 否则 out[userFrom..] 为用户域。
 static const wchar_t* kManifestName=L"uninstall_manifest.txt";
-static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out){
+static const char* kManifestSentinelA="#user-content";  // 与安装器 kManifestSentinel 一致
+static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out,size_t&userFrom){
+    out.clear();
+    userFrom=(size_t)-1;
     HANDLE h=CreateFileW((dir+L"\\"+kManifestName).c_str(),
         GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     if(h==INVALID_HANDLE_VALUE)return false;
@@ -210,15 +239,21 @@ static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out){
     while(ReadFile(h,buf,sizeof(buf),&rd,nullptr)&&rd>0)data.append(buf,rd);
     CloseHandle(h);
     std::string cur;
+    bool afterSentinel=false;
     for(size_t i=0;i<=data.size();i++){
         if(i==data.size()||data[i]=='\n'||data[i]=='\r'){
             if(!cur.empty()){
-                int wl=MultiByteToWideChar(CP_UTF8,0,cur.c_str(),(int)cur.size(),nullptr,0);
-                if(wl>0){
-                    std::wstring w(wl,0);
-                    MultiByteToWideChar(CP_UTF8,0,cur.c_str(),(int)cur.size(),&w[0],wl);
-                    for(auto&c:w)if(c==L'/')c=L'\\';
-                    out.push_back(w);
+                if(!afterSentinel&&cur==kManifestSentinelA){
+                    afterSentinel=true;
+                    userFrom=out.size();
+                }else{
+                    int wl=MultiByteToWideChar(CP_UTF8,0,cur.c_str(),(int)cur.size(),nullptr,0);
+                    if(wl>0){
+                        std::wstring w(wl,0);
+                        MultiByteToWideChar(CP_UTF8,0,cur.c_str(),(int)cur.size(),&w[0],wl);
+                        for(auto&c:w)if(c==L'/')c=L'\\';
+                        out.push_back(w);
+                    }
                 }
                 cur.clear();
             }
@@ -230,16 +265,21 @@ static bool LoadManifest(const std::wstring&dir,std::vector<std::wstring>&out){
 // Delete only the installed files from the manifest (user files are preserved).
 // skipUninstaller: uninstall.exe is locked while the uninstaller is still running
 // from it — skip it on the first pass; the --cleanup pass deletes it after exit.
-// manifest 优先; t0 时间戳防并发新装误删(见 ForceDeleteFile)。
+// manifest 优先(哨兵分区: 用户域跳过); 无哨兵旧清单经 IsUserContentRel
+// 兜底过滤; t0 时间戳防并发新装误删(见 ForceDeleteFile)。
 // 安装版 shaders 已打包进 fpk/res.fpk(vfs 虚拟路径) — 卸载只删清单文件
 // (含 fpk\res.fpk), **不碰安装目录 shaders/ 子目录**(可能存放用户自定义文件)。
 static void DeleteInstallFiles(const std::wstring&dir,bool skipUninstaller=false,ULONGLONG t0=0){
     std::vector<std::wstring> files;
-    if(!LoadManifest(dir,files)){
+    size_t userFrom=(size_t)-1;
+    if(!LoadManifest(dir,files,userFrom)){
         files.assign(kInstallFiles,kInstallFiles+sizeof(kInstallFiles)/sizeof(kInstallFiles[0]));
     }
-    for(const std::wstring&rel:files){
+    for(size_t i=0;i<files.size();i++){
+        const std::wstring&rel=files[i];
         if(skipUninstaller&&rel==L"uninstall.exe")continue;
+        if(userFrom!=(size_t)-1&&i>=userFrom)continue;  // 哨兵后=用户域内容
+        if(IsUserContentRel(rel))continue;              // 旧版清单兜底
         ForceDeleteFile(dir+L"\\"+rel,t0);
     }
     // 清单文件自身也要删除(cleanup pass 2 / manifest 加载失败后残留)
@@ -259,14 +299,15 @@ static bool IsDirEmpty(const std::wstring&d){
     return empty;
 }
 
-// Remove leftover install subdirectories (plugins/lua) only when empty,
-// then the install root itself only when empty.
+// Remove leftover install subdirectories (plugins/lua/i18n/fpk/include)
+// only when empty, then the install root itself only when empty.
 // shaders 子目录条目全部不含 — 安装版 shaders 已打包进
 // fpk/res.fpk, 安装目录 shaders/ 若存在必为用户自定义文件, 卸载器不碰。
+// extensions/ 不含 — 市场扩展目录=用户内容(#2624), 永不删。
 // (.cache 由 RmDirR 在 DoUninstall 递归删除)
 static void RemoveEmptyDirs(const std::wstring&dir){
     static const wchar_t* subdirs[]={
-        L"plugins",L"lua",L"i18n"};
+        L"plugins",L"lua",L"i18n",L"fpk",L"include"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
         if(GetFileAttributesW(d.c_str())!=INVALID_FILE_ATTRIBUTES&&(GetFileAttributesW(d.c_str())&FILE_ATTRIBUTE_DIRECTORY)
@@ -329,37 +370,159 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
     return false;
 }
 
-// (docs/pay.md 4.1.3): 清理 HKCU\Software\FlowSeeSee 但保留付费域数据 —
-// R1 = 值 "pay"(加密 PayState 副本, 卸载只经 fcc.exe --pay-uninstall-event 更新
-// 不删除, 保证重装计时继承/删除期不计费)。付费域子键(pay/pay_upd)同样保留;
-// 其余子键逐个 RegDeleteTreeW, 其余值(热键/关联迁移态等无付费语义)逐个删除。
-static bool IsPayName(const wchar_t* n){
-    return wcscmp(n,L"pay")==0||wcscmp(n,L"pay_upd")==0;
-}
-static void CleanAppKeyKeepPay(){
+// === #2624: MSIX 包装包联动移除 ===
+// Windows 对 MSIX 卸载无公开钩子(系统应用界面卸载 MSIX 项只移除包本身),
+// 由本卸载器联动: installer_stub 在包身份环境把包装包 FamilyName(版本无关)
+// 记录到 HKCU\Software\FlowSeeSee\msix_family — Publisher 随签名证书动态,
+// 只能运行期实录; 卸载经典安装同时按 FamilyName 枚举并移除包装包, 使
+// 两个卸载入口(uninstall.exe 直启 / 系统设置卸载项)都达成全清。
+//
+// WinRT PackageManager 最小 ABI 手工声明: COM 接口 vtable 一经发布不可变,
+// 方法顺序与 SDK winrt/windows.management.deployment.h v1 契约一致
+// (IPackageManager IID 9a7d4b65-5e8f-4fc7-a2e5-7f6925cb8b53)。迭代器与
+// Package/PackageId 指针均由调用直接返回(免 QI, 无需参数化接口 IID)。
+// WinRT 接口一律继承 IInspectable(vtable 含 GetIids/GetRuntimeClassName/
+// GetTrustLevel 三槽位) — 手工声明基类必须同为 IInspectable, 槽位才对得上。
+namespace msixabi {
+
+enum AsyncStatus{Started=0,Completed=1,Canceled=2,Errored=3};
+
+struct IIterator_Package;
+struct IIterable_Package:IInspectable{  // First = 接口首个方法(槽位7)
+    virtual HRESULT STDMETHODCALLTYPE First(IIterator_Package**) = 0;
+};
+struct IPackageId;
+struct IPackage:IInspectable{           // get_Id = 接口首个方法(槽位7)
+    virtual HRESULT STDMETHODCALLTYPE get_Id(IPackageId**) = 0;
+};
+struct IPackageId:IInspectable{         // get_FullName 为第 7 个方法(槽位13)
+    virtual HRESULT STDMETHODCALLTYPE get_Name(HSTRING*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Version(void*) = 0;      // PackageVersion 4×UINT32
+    virtual HRESULT STDMETHODCALLTYPE get_Architecture(int*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_ResourceId(HSTRING*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Publisher(HSTRING*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_PublisherId(HSTRING*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_FullName(HSTRING*) = 0;
+};
+struct IIterator_Package:IInspectable{
+    virtual HRESULT STDMETHODCALLTYPE get_Current(IPackage**) = 0;   // 槽位7
+    virtual HRESULT STDMETHODCALLTYPE MoveNext(boolean*) = 0;        // 槽位8
+    virtual HRESULT STDMETHODCALLTYPE get_HasCurrent(boolean*) = 0;  // 槽位9
+};
+MIDL_INTERFACE("00000035-0000-0000-C000-000000000046")
+IActivationFactory : IInspectable{
+    virtual HRESULT STDMETHODCALLTYPE ActivateInstance(IInspectable**) = 0;
+};
+MIDL_INTERFACE("00000036-0000-0000-C000-000000000046")
+IAsyncInfo : IInspectable{
+    virtual HRESULT STDMETHODCALLTYPE get_Status(AsyncStatus*) = 0;   // 槽位7
+    virtual HRESULT STDMETHODCALLTYPE get_ErrorCode(HRESULT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Id(unsigned int*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Cancel() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Close() = 0;
+};
+// vtable 顺序=SDK ABI 头 v1; 未调用槽位取二进制等价的占位签名
+MIDL_INTERFACE("9a7d4b65-5e8f-4fc7-a2e5-7f6925cb8b53")
+IPackageManager : IInspectable{
+    virtual HRESULT STDMETHODCALLTYPE AddPackageAsync(IUnknown*,IUnknown*,int,IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE UpdatePackageAsync(IUnknown*,IUnknown*,int,IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemovePackageAsync(HSTRING packageFullName,IUnknown** deploymentOperation) = 0;
+    virtual HRESULT STDMETHODCALLTYPE StagePackageAsync(IUnknown*,IUnknown*,IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RegisterPackageAsync(IUnknown*,IUnknown*,int,IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackages(IIterable_Package**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackagesByUserSecurityId(HSTRING,IIterable_Package**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackagesByNamePublisher(HSTRING,HSTRING,IIterable_Package**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackagesByUserSecurityIdNamePublisher(HSTRING,HSTRING,HSTRING,IIterable_Package**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindUsers(HSTRING,IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPackageState(HSTRING,int) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackageByPackageFullName(HSTRING,IPackage**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CleanupPackageForUserAsync(HSTRING,HSTRING,IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackagesByPackageFamilyName(HSTRING packageFamilyName,IIterable_Package** packageCollection) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackagesByUserSecurityIdPackageFamilyName(HSTRING,HSTRING,IIterable_Package**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindPackageByUserSecurityIdPackageFullName(HSTRING,HSTRING,IPackage**) = 0;
+};
+
+} // namespace msixabi
+
+// 读 stub 实录的包装包 FamilyName(值不存在返回 false)
+static bool RegReadMsixFamily(std::wstring& out){
+    out.clear();
     HKEY k=nullptr;
-    if(RegOpenKeyExW(HKEY_CURRENT_USER,CFGK,0,KEY_READ|KEY_WRITE,&k)!=ERROR_SUCCESS)return;
-    // 1) 子键: 先收集非付费域名称再删(枚举中直删索引会漂移, 收集后删最稳)
-    std::vector<std::wstring> subs;
-    for(DWORD i=0;;i++){
-        wchar_t name[256];DWORD nlen=256;
-        if(RegEnumKeyExW(k,i,name,&nlen,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)break;
-        name[255]=0;
-        if(IsPayName(name))continue;
-        subs.push_back(name);
-    }
-    for(size_t i=0;i<subs.size();i++)RegDeleteTreeW(k,subs[i].c_str());
-    // 2) 值: 保留 "pay"; 其余(明文无付费语义的配置卫生项)删除
-    std::vector<std::wstring> vals;
-    for(DWORD i=0;;i++){
-        wchar_t name[512];DWORD nlen=512;
-        if(RegEnumValueW(k,i,name,&nlen,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)break;
-        name[511]=0;
-        if(wcscmp(name,L"pay")==0)continue;
-        vals.push_back(name);
-    }
-    for(size_t i=0;i<vals.size();i++)RegDeleteValueW(k,vals[i].c_str());
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,CFGK,0,KEY_READ,&k)!=ERROR_SUCCESS)
+        return false;
+    wchar_t buf[256]={};
+    DWORD cb=sizeof(buf),typ=0;
+    bool ok=RegQueryValueExW(k,L"msix_family",nullptr,&typ,(LPBYTE)buf,&cb)==ERROR_SUCCESS
+            &&typ==REG_SZ&&buf[0];
     RegCloseKey(k);
+    if(ok)out=buf;
+    return ok;
+}
+
+// 移除 FamilyName 名下全部包装包(当前用户域, 无需提权)。尽力而为静默容错:
+// 包不存在=枚举为空 no-op; 包 in-use/移除失败跳过(重装可再走本流程)。
+static void RemoveMsixWrapper(const std::wstring& family){
+    if(family.empty())return;
+    bool comInit=SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
+    const wchar_t* kCls=L"Windows.Management.Deployment.PackageManager";
+    HSTRING hsFamily=nullptr,hsClass=nullptr;
+    msixabi::IActivationFactory* factory=nullptr;
+    IInspectable* inst=nullptr;
+    msixabi::IPackageManager* pm=nullptr;
+    msixabi::IIterable_Package* iterable=nullptr;
+    if(WindowsCreateString(family.c_str(),(UINT32)family.size(),&hsFamily)==S_OK&&
+       WindowsCreateString(kCls,(UINT32)wcslen(kCls),&hsClass)==S_OK&&
+       RoGetActivationFactory(hsClass,__uuidof(msixabi::IActivationFactory),
+                              (void**)&factory)==S_OK&&factory&&
+       factory->ActivateInstance(&inst)==S_OK&&inst&&
+       inst->QueryInterface(__uuidof(msixabi::IPackageManager),(void**)&pm)==S_OK&&pm&&
+       pm->FindPackagesByPackageFamilyName(hsFamily,&iterable)==S_OK&&iterable){
+        msixabi::IIterator_Package* it=nullptr;
+        if(iterable->First(&it)==S_OK&&it){
+            for(;;){
+                boolean has=FALSE;
+                if(it->get_HasCurrent(&has)!=S_OK||!has)break;
+                msixabi::IPackage* pkg=nullptr;
+                if(it->get_Current(&pkg)==S_OK&&pkg){
+                    msixabi::IPackageId* pid=nullptr;
+                    if(pkg->get_Id(&pid)==S_OK&&pid){
+                        HSTRING full=nullptr;
+                        if(pid->get_FullName(&full)==S_OK&&full){
+                            IUnknown* op=nullptr;
+                            if(pm->RemovePackageAsync(full,&op)==S_OK&&op){
+                                // 部署由服务端执行, 进程退出会中断客户端代理 → 轮询等待(≤15s)
+                                msixabi::IAsyncInfo* ai=nullptr;
+                                if(op->QueryInterface(__uuidof(msixabi::IAsyncInfo),
+                                                       (void**)&ai)==S_OK&&ai){
+                                    for(int i=0;i<150;i++){
+                                        msixabi::AsyncStatus st;
+                                        if(ai->get_Status(&st)!=S_OK||
+                                           st!=msixabi::Started)break;
+                                        Sleep(100);
+                                    }
+                                    ai->Release();
+                                }
+                                op->Release();
+                            }
+                            WindowsDeleteString(full);
+                        }
+                        pid->Release();
+                    }
+                    pkg->Release();
+                }
+                boolean moved=FALSE;
+                if(it->MoveNext(&moved)!=S_OK||!moved)break;
+            }
+            it->Release();
+        }
+    }
+    if(iterable)iterable->Release();
+    if(pm)pm->Release();
+    if(inst)inst->Release();
+    if(factory)factory->Release();
+    if(hsClass)WindowsDeleteString(hsClass);
+    if(hsFamily)WindowsDeleteString(hsFamily);
+    if(comInit)CoUninitialize();
 }
 
 // === Cleanup: running from %TEMP%, finish manifest deletion, self-delete on reboot ===
@@ -390,6 +553,10 @@ static bool DoUninstall(){
     if(lastSlash==std::wstring::npos)return false;
     dir.resize(lastSlash);
     std::wstring exe=dir+L"\\fcc.exe";
+    // #2624: 先读 stub 实录的 MSIX FamilyName(步骤 3 会清该值), 卸载尾部
+    // 据它联动移除 MSIX 包装包
+    std::wstring msixFamily;
+    RegReadMsixFamily(msixFamily);
     // 卸载时刻 T0 — 全部删除只针对 mtime<T0 的文件(防异步 cleanup
     // 与后续重装竞争误删刚装好的新文件, 详见 ForceDeleteFile)。
     ULONGLONG t0=0;{
@@ -471,18 +638,22 @@ static bool DoUninstall(){
         if(h!=INVALID_HANDLE_VALUE){do{DeleteFileW((sm+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));FindClose(h);}
     }
     RemoveDirectoryW(sm.c_str());
-    // 3. Delete registry entries (uninstall entry + app config: hotkey/assoc-migration state)
-    // (docs/pay.md 4.1.3): R1 付费状态副本(HKCU\Software\FlowSeeSee 值 "pay")
-    // 永不删除 — 删除会破坏重装计时继承(删除期不计费)。逐子键删除 +
-    // 逐值删除但跳过 "pay" 值与 "pay"/"pay_upd" 子键(付费域键全部保留)。
+    // 3. Delete registry entries — 仅卸载入口键。HKCU\Software\FlowSeeSee
+    //    整键保留(#2624风主令): 热键/关联迁移态等注册表配置 + 付费域
+    //    (值 "pay" R1 副本, 子键 pay/pay_upd, po_<订单号> 订单记录)全部
+    //    留给重装继承, 订单信息永不随卸载丢失。内部联动标记 msix_family
+    //    为过期数据, 单独清除。
     RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
-    CleanAppKeyKeepPay();
-    // 4. Delete installed files ONLY (fcc.json 等运行期生成文件不删),
-    //    empty dirs handled by cleanup
+    RegDeleteKeyValueW(HKEY_CURRENT_USER,CFGK,L"msix_family");
+    // 4. Delete installed files ONLY (fcc.json 等运行期生成文件不删; 用户
+    //    下载的扩展/插件保留 — IsUserContentRel), empty dirs handled by cleanup
     DeleteInstallFiles(dir,true,t0);
     // 4b. fcc-managed cache tree (no user data): pre-generated caches are
     //     disposable → 递归删除 .cache。禁止删除任何其他目录/文件。
     RmDirR(dir+L"\\.cache");
+    // 4c. #2624: 联动移除 MSIX 包装包(fcc 应用/fcc 安装程序系统入口) —
+    //     双卸载入口语义对称; 包装包不存在/移除失败静默容错
+    RemoveMsixWrapper(msixFamily);
     // 5. Copy self to temp and launch cleanup from there
     wchar_t selfPath[MAX_PATH];GetModuleFileNameW(0,selfPath,MAX_PATH);
     wchar_t tmpDir[MAX_PATH];GetTempPathW(MAX_PATH,tmpDir);
@@ -573,6 +744,13 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
     std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
     std::wstring uc=an+L"\n"+L(S_UnConf);
+    // #2624: 检测到 MSIX 包装包 → 提示联动移除 fcc 应用安装入口
+    {
+        std::wstring fam;
+        if(RegReadMsixFamily(fam))
+            uc+=IsZh()?L"\n\n将同时移除 fcc 应用（MSIX 安装程序）。"
+                      :L"\n\nThe fcc app (MSIX installer) will also be removed.";
+    }
     if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION)==IDYES){
         DoUninstall();
         // NOTE: Do NOT show success MessageBox here!

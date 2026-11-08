@@ -33,7 +33,7 @@ build_pay_tests\updater_tests.exe
 | body sha256 解析 | 正常 / 缺失 / 大写 hex 归一 / 杂文本 / dash 形式 / 63 位拒绝 / 非十六进制拒绝 / 多处取首 |
 | release json | 完整解析（version/sha/assetUrl）/ tag 垃圾 / asset 名不匹配（x86、错版本）/ 无 assets / body 缺 sha / 非 JSON |
 | 状态机 | http 注入三态：AVAILABLE / UP_TO_DATE / FAILED（网络失败、解析失败）；auto 链 DOWNLOADING→VERIFYING→READY（确定性 payload 落注入临时目录）；sha 不匹配→删产物→FAILED |
-| 备份/回滚 | 目录注入：两文件齐全备份→破坏→回滚恢复；仅 fcc.json；空目录；回滚源缺失不崩溃 |
+| 备份/回滚 | 目录注入：fcc.json 备份→破坏→回滚恢复（#2624 起单文件，language.json 已废除）；空目录；回滚源缺失不崩溃 |
 | 24h 节流 | 0/负数不跳过；<24h 跳过；恰满 24h 检查 |
 
 ## 未覆盖（设计取舍，说明）

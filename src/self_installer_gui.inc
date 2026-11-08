@@ -1863,6 +1863,34 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
 }
 
 
+// #2624: uninstall_manifest.txt 用户域哨兵行 — 哨兵之前=安装包文件
+// (卸载删除), 之后=用户域内容(市场插件/扩展, 卸载保留)。系统侧补录
+// (libmpv 按需下载/install_timing)必须插在哨兵之前。
+const char* kManifestSentinel = "#user-content";
+void appendBeforeManifestSentinel(const std::string& manifestPathUtf8,
+                                  const std::string& line) {
+    fs::path mf = fcc::utf8ToPath(manifestPathUtf8);
+    std::error_code ec;
+    if (!fs::exists(mf, ec)) return;
+    // 读回全部行 → 剥离既有哨兵 → 追加补录行 → 哨兵复位末尾
+    std::string body;
+    {
+        std::ifstream in(mf, std::ios::binary);
+        std::string l;
+        while (std::getline(in, l)) {
+            if (!l.empty() && l.back() == '\r') l.pop_back();
+            if (l == kManifestSentinel) continue;
+            body += l;
+            body += '\n';
+        }
+    }
+    body += line;
+    body += '\n';
+    std::ofstream out(mf, std::ios::binary | std::ios::trunc);
+    out << body << kManifestSentinel << "\n";
+}
+
+
 // 后台安装线程(silent: /S 静默标记 — 仅耗时记录 mode 字段用)
 static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     InstallState& st = *stPtr;
@@ -2060,6 +2088,9 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // #2410: share/* 分享数据不落盘, 不入卸载清单。
     // #2480: fcc.json = 用户配置, 卸载器永不删(不入清单; 装后用户改的
     // 配置/新导入记录都在里面)。
+    // #2624: 末尾哨兵行 — 哨兵后追加的均为用户域内容(市场插件/扩展),
+    // 卸载器一律保留; 系统侧补录(libmpv 按需下载/install_timing)必须
+    // 插在哨兵之前(appendBeforeManifestSentinel)。
     {
         std::ofstream mf(dir / "uninstall_manifest.txt",
                          std::ios::binary | std::ios::trunc);
@@ -2067,6 +2098,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             if (!isShareEntryName(e.name) &&
                 entryDiskName(e.name) != "fcc.json")
                 mf << entryDiskName(e.name) << "\n";
+        mf << kManifestSentinel << "\n";
     }
     // 提取完整性校验 — 逐文件存在性+大小比对(防并发删除/杀软
     // 隔离等一切外部干扰)。缺失时明确失败, 不静默"安装完成"。
@@ -2500,14 +2532,14 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     }
 
     // (#11420) 耗时记录将随 TimingFin 落 <dir>\install_timing.bin —
-    // 本次安装未从尾部提取过该文件则补录卸载清单(提取过的已在清单内)
+    // 本次安装未从尾部提取过该文件则补录卸载清单(提取过的已在清单内;
+    // #2624 补录插入哨兵之前 — 包域文件, 卸载需删除)
     if (!hasTailFile("install_timing.bin")) {
         std::error_code mec;
-        if (fs::exists(dir / "uninstall_manifest.txt", mec)) {
-            std::ofstream mf(dir / "uninstall_manifest.txt",
-                             std::ios::binary | std::ios::app);
-            mf << "install_timing.bin\n";
-        }
+        if (fs::exists(dir / "uninstall_manifest.txt", mec))
+            appendBeforeManifestSentinel(
+                fcc::pathToUtf8(dir / "uninstall_manifest.txt"),
+                "install_timing.bin");
     }
 
     setProg(st, 1.0f, kStepDone);

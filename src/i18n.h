@@ -1,7 +1,8 @@
 // ============================================================================
 // fcc i18n — 多语言支持
 // 参考 GNU gettext / Qt tr() / Unity I2Loc 的设计
-// 多语言数据持久化到 language.json
+// 语言选择持久化到 fcc.json "language"; 自定义语言/译文仅经 lua/插件/
+// RPC 运行期注册(#2624风主令: language.json 已废除, 不再落盘/读取)
 // 默认English, 支持中文, 日本語, Français, Deutsch, Español + 自定义扩展
 // ============================================================================
 #pragma once
@@ -41,10 +42,6 @@ public:
     // Initialize with default language (zh_CN)
     void init();
 
-    // Load/save language.json
-    void load(const std::string& path);
-    void save(const std::string& path) const;
-
     // Set current language by code
     void setLanguage(const std::string& code);
     void setLanguage(Language lang);
@@ -77,7 +74,7 @@ public:
     bool hasTranslation(const std::string& key) const;
 
     // Dump full runtime translation table to JSON file
-    // (--i18n-dump CLI: official res/i18n + language.json merged result)
+    // (--i18n-dump CLI: official res/i18n + 运行期注册合并结果)
     bool dumpAll(const std::string& path) const;
 
 private:
@@ -94,7 +91,6 @@ private:
 
     // alignas(64) 防止false sharing和内存对齐导致的SSO损坏
     alignas(64) std::string m_currentCode = "en_US";
-    std::string m_jsonPath;
 
     // All languages: code → LanguageData (mutable: 懒加载按需填充)
     mutable std::unordered_map<std::string, LanguageData> m_languages;

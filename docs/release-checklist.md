@@ -62,7 +62,7 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
       （remind 开启时右上角 Toast 一次）
 - [ ] 勾选「自动下载并安装更新」→ 状态行走完
       下载中 → 校验中 → 安装中 → **程序自动退出并由新版本重启**
-- [ ] 重启后关于页版本号 = 新版本；`fcc.json` / `language.json` 内容与更新前
+- [ ] 重启后关于页版本号 = 新版本；`fcc.json` 内容与更新前
       一致（用户设置零丢失）；自定义 lua/shader 完好
 - [ ] `%TEMP%` 内 `fcc_update_*.exe` / `fcc_upd_stage.exe` / `fcc_upd_plan.json`
       在新实例启动 ~15s 后被清理
@@ -72,8 +72,8 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ## 5. 回滚路径（安装失败时自动执行）
 
-- [ ] 失败后 `%LOCALAPPDATA%\fcc\backup\<旧ver>\` 内有 fcc.json/language.json
-      备份，且安装目录两文件已恢复
+- [ ] 失败后 `%LOCALAPPDATA%\fcc\backup\<旧ver>\` 内有 fcc.json
+      备份，且安装目录文件已恢复
 - [ ] 下次启动 Toast「上次自动更新失败，已恢复原配置」
 
 ## 6. 发布后

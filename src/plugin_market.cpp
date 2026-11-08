@@ -242,23 +242,10 @@ fs::path exeDir() {
     return fs::path(buf).parent_path();
 }
 
-// 安装产物补录卸载清单(已安装布局才存在清单; 记最终名而非 .new)
-void appendUninstallManifest(const std::vector<std::string>& relPaths) {
-    if (relPaths.empty()) return;
-    std::error_code ec;
-    fs::path mf = exeDir() / "uninstall_manifest.txt";
-    if (!fs::exists(mf, ec)) return;
-    std::ifstream fin(mf);
-    std::set<std::string> have;
-    std::string line;
-    while (std::getline(fin, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) have.insert(line);
-    }
-    std::ofstream f(mf, std::ios::binary | std::ios::app);
-    for (auto& p : relPaths)
-        if (!have.count(p)) f << p << "\n";
-}
+// (#2624风主令) 市场安装的插件/扩展属用户下载内容, 不随卸载删除 —
+// 不再登记 uninstall_manifest.txt(旧版登记的遗留行由卸载器
+// IsUserContentRel 过滤兜底; 用户卸载插件/扩展时 removeManifestLines
+// 仍会清掉历史行)。
 
 // 二进制落盘(UTF-8路径)。overwriteLockedAsNew=true 时目标被占用改写 <名>.new
 // 返回: 0=成功 1=成功(.new占位, 重启生效) -1=失败
@@ -672,7 +659,6 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
     else asPlugin = anyRootDll && !anyLua;
 
     fs::path base = exeDir();
-    std::vector<std::string> manifest;
     pendingOut = false;
 
     if (asPlugin) {
@@ -714,7 +700,6 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                 nNew++;
                 pendingOut = true;
             }
-            manifest.push_back("plugins/" + fn);  // 记最终名(.new重启换名)
             // 付费清单跟随落盘(收费项登记声明表, 记账id=dll主名)
             if (declOk) {
                 std::string stem = fn;
@@ -722,10 +707,9 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                     _stricmp(stem.c_str() + stem.size() - 4, ".dll") == 0)
                     stem.resize(stem.size() - 4);
                 std::vector<uint8_t> dj(declJson.begin(), declJson.end());
-                if (writeFileResilient(dstDir / fcc::utf8ToPath(stem +
-                                                                 ".market.json"),
-                                       dj, false) == 0)
-                    manifest.push_back("plugins/" + stem + ".market.json");
+                writeFileResilient(dstDir / fcc::utf8ToPath(stem +
+                                                           ".market.json"),
+                                   dj, false);
                 extpay::Decl d2 = declParsed;
                 d2.id = stem;
                 extpay::setDecl(stem, d2);
@@ -753,7 +737,6 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
             if (writeFileResilient(dst, data, /*dllNewFallback*/ false) < 0)
                 return "写入失败: extensions/" + repoName + "/" + it.rel;
             n++;
-            manifest.push_back("extensions/" + repoName + "/" + it.rel);
         }
         if (!anyLua) {
             // 无 lua 的包不算扩展(防误装纯文档仓库)
@@ -772,12 +755,9 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
                              std::ios::binary | std::ios::trunc);
             mk << marker;
             mk.close();
-            manifest.push_back("extensions/" + repoName +
-                               "/.fcc_install.json");
         }
         msgOut = "扩展已安装到 extensions/" + repoName + "（自动加载，立即生效）";
     }
-    appendUninstallManifest(manifest);
     return "";
 }
 

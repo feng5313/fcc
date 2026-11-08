@@ -1867,7 +1867,7 @@ int main(int argc, char** argv) {
     I18n::instance().init();
 
     // ---- --i18n-dump <path> 导出运行期完整翻译表后退出 ----
-    // (官方 res/i18n/*.json + language.json 用户自定义合并结果; 外置化等价
+    // (官方 res/i18n/*.json + 运行期注册合并结果; 外置化等价
     // 验证与翻译编辑工具用; 无参数默认输出 i18n_dump.json 到 cwd)
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--i18n-dump") != 0) continue;

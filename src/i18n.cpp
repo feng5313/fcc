@@ -37,7 +37,8 @@ I18n::I18n() { initDefaults(); }
 //    → <exe>/i18n (安装布局) → res/i18n (cwd)
 //  - 加载失败: 该语言表为空, tr() 回退中文 key(UI 仍可用) + dbgPrint 警告
 //    — 与 shaders 部署缺失同级的可诊断降级, 不静默
-//  - language.json(用户自定义翻译) 合并覆盖, 见 load()
+//  - 用户自定义语言/译文仅经运行期注册(lua/插件/RPC: setTranslation/
+//    addLanguage/loadLanguageFile), 优先于官方 json; #2624 起不再落盘
 // ---------------------------------------------------------------------------
 
 static bool i18nDirExists(const std::string &utf8Path) {
@@ -251,7 +252,6 @@ void I18n::init() {
 #ifdef _WIN32
   LANGID uiLang = GetUserDefaultUILanguage();
   DWORD primary = PRIMARYLANGID(uiLang);
-  DWORD sub = SUBLANGID(uiLang);
   switch (primary) {
   case LANG_CHINESE:
     m_currentCode = "zh_CN";
@@ -272,138 +272,11 @@ void I18n::init() {
     m_currentCode = "en_US";
     break;
   }
-  // Use Wide API for exe path to support non-ASCII directories
-  wchar_t exePathW[MAX_PATH];
-  if (GetModuleFileNameW(nullptr, exePathW, MAX_PATH) > 0) {
-    std::wstring ws(exePathW);
-    size_t pos = ws.find_last_of(L'\\');
-    if (pos != std::wstring::npos) {
-      std::wstring dir = ws.substr(0, pos);
-      std::wstring jsonPathW = dir + L"\\language.json";
-      // Convert to UTF-8 for internal use
-      int len = WideCharToMultiByte(CP_UTF8, 0, jsonPathW.c_str(), -1, nullptr, 0, nullptr, nullptr);
-      if (len > 0) {
-        std::string jsonPath(len - 1, 0);
-        WideCharToMultiByte(CP_UTF8, 0, jsonPathW.c_str(), -1, jsonPath.data(), len, nullptr, nullptr);
-        m_jsonPath = jsonPath;
-        // Use wide path for filesystem::exists to avoid ACP issues
-        DWORD attr = GetFileAttributesW(jsonPathW.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES) {
-          // language.json 仅在已存在时加载(用户自定义翻译覆盖官方
-          // res/i18n/*.json); 不 dump 全量副本(官方数据随安装包分发,
-          // 无需在用户盘上再复制一份)
-          load(jsonPath);
-        }
-      }
-    }
-  }
 #endif
-}
-
-void I18n::load(const std::string &path) {
-  std::lock_guard<std::mutex> lk(m_rwMtx);
-  m_jsonPath = path;
-  // MSVC: fs::path(const std::string&) interprets as ACP, not UTF-8.
-  // Use wide path for filesystem operations.
-  std::wstring wpath;
-#ifdef _WIN32
-  {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    if (wlen > 0) {
-      wpath.resize(wlen - 1);
-      MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    }
-  }
-  if (!wpath.empty() &&
-      GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    // 缺失时不自动 save 全量(官方翻译更新才不会被用户盘旧快照覆盖);
-    // 静默空表即可
-    return;
-  }
-#else
-  if (!std::filesystem::exists(path)) {
-    return;
-  }
-#endif
-  try {
-    std::ifstream ifs = i18nOpenIn(path);
-    json j;
-    ifs >> j;
-    ifs.close();
-
-    // NOTE: current_language is intentionally NOT read from language.json.
-    // Language selection is stored ONLY in fcc.json (by settingsInit).
-    // language.json stores custom translations only.
-
-    // Load custom languages (merge over defaults)
-    if (j.contains("languages") && j["languages"].is_object()) {
-      for (auto &[code, langData] : j["languages"].items()) {
-        if (code == "zh_CN")
-          continue; // zh_CN is always identity
-
-        LanguageData &ld = m_languages[code];
-        ld.code = code;
-        if (langData.contains("name"))
-          ld.name = langData["name"].get<std::string>();
-        if (langData.contains("translations") &&
-            langData["translations"].is_object()) {
-          for (auto &[key, val] : langData["translations"].items()) {
-            ld.translations[key] = val.get<std::string>();
-            // 用户自定义覆盖项: 登记后官方json懒加载不得覆盖(恢复#2233前语义)
-            ld.runtimeKeys.insert(key);
-          }
-        }
-
-        // Add to available list if not present
-        bool found = false;
-        for (auto &p : m_availableList) {
-          if (p.first == code) {
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          m_availableList.push_back({code, ld.name});
-        }
-      }
-    }
-  } catch (const std::exception &e) {
-    dbgPrint("[i18n] Failed to load language.json: %s\n", e.what());
-  }
-}
-
-void I18n::save(const std::string &path) const {
-  std::lock_guard<std::mutex> lk(m_rwMtx); // 与运行期注册并发保护(遍历m_languages)
-  try {
-    json j;
-    // NOTE: current_language is intentionally NOT written to language.json.
-    // Language selection is stored ONLY in fcc.json.
-    // language.json stores custom translations only.
-    j["languages"] = json::object();
-
-    for (auto &[code, ld] : m_languages) {
-      if (code == "zh_CN")
-        continue; // Don't save identity language
-
-      json langObj;
-      langObj["name"] = ld.name;
-      langObj["translations"] = json::object();
-      for (auto &[key, val] : ld.translations) {
-        langObj["translations"][key] = val;
-      }
-      j["languages"][code] = langObj;
-    }
-
-    std::ofstream ofs = i18nOpenOut(path);
-    ofs << j.dump(2);
-    ofs.close();
-  } catch (const std::exception &e) {
-    dbgPrint("[i18n] Failed to save language.json: %s\n", e.what());
-  }
 }
 
 // --i18n-dump — 导出运行期完整翻译表(官方 res/i18n/*.json +
-// language.json 用户自定义合并后的最终结果), 供翻译编辑
+// 运行期注册合并后的最终结果), 供翻译编辑
 // 工具使用。格式: { "<code>": {"name":..., "translations":{...}}, ... }
 bool I18n::dumpAll(const std::string &path) const {
   try {

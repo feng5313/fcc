@@ -577,8 +577,8 @@ std::string makeInstaller(const std::string& targetPath,
         if (installed) {
             // 全量递归收集 — 仅排除:
             //  · 缓存目录 .cache/.wallpaper/.fcc_cache(任意深度, fcc 自管)
-            //  · 运行期生成文件: language.json(界面语言, 卸载器永不删,
-            //    不打包免得装到新机覆盖他人配置)、uninstall_manifest.txt
+            //  · 运行期生成文件: language.json(#2624 已废除 — 老用户盘上
+            //    遗留文件不打包, 免得装到新机成死文件)、uninstall_manifest.txt
             //    (安装时重新生成)、.fcc.json/.icc.json(图片同目录缓存)
             //  · 自身 fcc.exe(基础 exe 已单独作为包体) / 目标输出文件自身
             //  · #2480: fcc.json 不再排除 — 导入粒子特效(particle.imports

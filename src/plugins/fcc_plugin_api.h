@@ -927,7 +927,7 @@ typedef struct FccHostApi {
     // 静态缓冲—有效期至下次调用(同get_language规则)。
     const char* (*list_languages_json)();
     // 切换当前UI语言到已注册code(设置面板语言radio完全同语义:
-    // 应用+持久化fcc.json/language.json; 内部经主线程执行)。
+    // 应用+持久化fcc.json; 内部经主线程执行。#2624: language.json已废除)。
     bool (*set_language)(const char* code);
 
 } FccHostApi;

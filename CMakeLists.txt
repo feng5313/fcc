@@ -1480,7 +1480,7 @@ endif()
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_uninst_icon.res"
             /link /out:"${INSTALLER_STAGING_DIR}/uninstall.exe"
             /SUBSYSTEM:WINDOWS
-            user32.lib shell32.lib ole32.lib advapi32.lib
+            user32.lib shell32.lib ole32.lib advapi32.lib runtimeobject.lib
         # #2413(风主令): 卸载器仅随安装包(Release 产物)构建 — 恒封印+自校验
         COMMAND "$<TARGET_FILE:selfseal>" seal "${INSTALLER_STAGING_DIR}/uninstall.exe" Release
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_uninstaller.cpp" selfseal

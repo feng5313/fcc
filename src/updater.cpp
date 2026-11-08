@@ -396,14 +396,15 @@ void deletePayUpdValue(const wchar_t* name) {
 }
 
 // ============================================================================
-// 备份 / 回滚（fcc.json + language.json → %LOCALAPPDATA%\fcc\backup\<旧ver>\）
+// 备份 / 回滚（fcc.json → %LOCALAPPDATA%\fcc\backup\<旧ver>\）
+// (#2624: language.json 已废除, 不再备份; 老用户盘上遗留文件原地不动)
 // ============================================================================
 bool backupConfigs(const std::filesystem::path& installDir,
                    const std::filesystem::path& backupDir) {
     std::error_code ec;
     std::filesystem::create_directories(backupDir, ec);
     if (ec) return false;
-    static const wchar_t* kFiles[] = {L"fcc.json", L"language.json"};
+    static const wchar_t* kFiles[] = {L"fcc.json"};
     bool any = false;
     for (const wchar_t* name : kFiles) {
         std::filesystem::path src = installDir / name;
@@ -411,13 +412,13 @@ bool backupConfigs(const std::filesystem::path& installDir,
         if (!CopyFileW(src.c_str(), (backupDir / name).c_str(), FALSE)) return false;
         any = true;
     }
-    return true;  // 两文件都不存在也视为成功（全新环境）
+    return true;  // 文件不存在也视为成功（全新环境）
 }
 
 int rollbackConfigs(const std::filesystem::path& backupDir,
                     const std::filesystem::path& installDir) {
     std::error_code ec;
-    static const wchar_t* kFiles[] = {L"fcc.json", L"language.json"};
+    static const wchar_t* kFiles[] = {L"fcc.json"};
     int restored = 0;
     for (const wchar_t* name : kFiles) {
         std::filesystem::path src = backupDir / name;

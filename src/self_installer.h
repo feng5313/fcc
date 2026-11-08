@@ -124,9 +124,9 @@ inline constexpr char kInstTimingMagic[8] = {'F', 'C', 'I', 'T', 'M', 'G',
 //   - 已安装布局(exe目录含 uninstall.exe / uninstall_manifest.txt):
 //     全量收集 exe 目录(程序+所有数据, 含用户新增的额外脚本/Shader/数据),
 //     仅排除缓存与运行期生成物: .cache/.wallpaper/.fcc_cache 目录(任意
-//     深度)、fcc.json/language.json(用户配置 — 卸载器永不删, 同理
-//     不打包以免装到新机覆盖他人配置)、uninstall_manifest.txt(安装时重新
-//     生成)、.fcc.json/.icc.json(图片缓存)、自身 exe、目标输出文件自身
+//     深度)、language.json(#2624 已废除, 老用户遗留文件不打包)、
+//     uninstall_manifest.txt(安装时重新生成)、.fcc.json/.icc.json(图片
+//     缓存)、自身 exe、目标输出文件自身
 //   - 开发树(无卸载器): 保持白名单收集(fcc_cli.exe/fcc.ico/LICENSE/
 //     plugins/*.dll/lua/*.lua/*.fpk), 避免把 build 产物目录
 //     的测试图/.lib/.map 等垃圾打进安装包; LICENSE 向上最多3级查找;
@@ -144,6 +144,14 @@ std::string makeInstaller(const std::string& targetPath,
                           bool cliCtx = false,
                           const std::vector<std::pair<std::string,
                               std::vector<uint8_t>>>* extraFiles = nullptr);
+
+// ── 卸载清单(安装目录 uninstall_manifest.txt)────────────────────────────
+// #2624: 清单以哨兵行 "#user-content" 分区 — 哨兵前=安装包文件(卸载删除),
+// 哨兵后=用户域内容(市场插件/扩展, 卸载保留)。系统侧补录(如 libmpv 按需
+// 下载)必须经本函数插到哨兵之前。清单不存在时静默 no-op。
+void appendBeforeManifestSentinel(const std::string& manifestPathUtf8,
+                                  const std::string& line);
+extern const char* kManifestSentinel;
 
 // ── 运行期加载钩子(安装版全功能运行) ──────────────────────────────────────
 

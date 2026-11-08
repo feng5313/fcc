@@ -46,10 +46,10 @@
 |------|-----|------|
 | 语种注册 | `fcc.add_language(code, name)` | 注册自定义语种进可选列表（设置面板语言区可见可选），配合 v14 `add_translation` 填译文；重复调用去重、可后补显示名 |
 | 任意路径配置 | `fcc.load_language_file(path[, lang])` | **从任意路径**读取语言配置 json 合并（json 形态：单语种 `{name?,translations{...}}`（此时 lang 必需）/ `{languages:{code:{...}}}` / `--i18n-dump` 输出格式）；返回 bool=合并成功 |
-| 列表/切换 | `fcc.languages()` / `fcc.set_language(code)` | 列出可选语种 `[{code,name}]`（name 空=显示 code）；切换到已注册 code＝设置面板 radio 全语义（应用＋fcc.json/language.json 持久化，内部主线程执行） |
+| 列表/切换 | `fcc.languages()` / `fcc.set_language(code)` | 列出可选语种 `[{code,name}]`（name 空=显示 code）；切换到已注册 code＝设置面板 radio 全语义（应用＋fcc.json 持久化，内部主线程执行；#2624 起 language.json 已废除） |
 
-**优先级语义（#2400 修复）**：运行期注册（lua/插件/load_language_file）与 language.json
-用户自定义 **>** 官方 res/i18n/*.json 懒加载（#2233 懒加载曾反转此优先级）。非官方
+**优先级语义（#2400 修复）**：运行期注册（lua/插件/load_language_file）
+**>** 官方 res/i18n/*.json 懒加载（#2233 懒加载曾反转此优先级）。非官方
 语种不读 res/i18n 文件。三通道同源实现：插件 ABI=FccHostApi v41 尾部字段
 `add_language/load_language_file_json/list_languages_json/set_language`；
 RPC=`app.i18n` action=`list/add_language/add_translation/load_file/set_language`

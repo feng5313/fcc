@@ -9,8 +9,9 @@
 //        #2400检查阶段实测曾反转: lua先注册→首查json赢)
 //   T4 — 非官方(插件/lua注册)语种不读res/i18n文件
 //   T5 — loadLanguageFile任意路径json(单语种/languages包装/dumpAll三形态)
-//   T6 — language.json(load)用户自定义覆盖仍有效
 //   T7 — 运行期注册 vs 查询并发冒烟(锁覆盖)
+// (#2624: language.json 已废除, 原 T6 用户自定义覆盖用例随之移除 —
+//  自定义语言/译文仅经运行期注册)
 // ============================================================================
 #include "i18n.h"
 
@@ -126,14 +127,6 @@ int main() {
 
         CHECK(!i.loadLanguageFile(p1, "")); // 单语种无langCode → 失败
         CHECK(!i.loadLanguageFile("build_pay_tests/i18n_work/nope.json", "xx_XX"));
-    }
-
-    banner("T6 load(language.json) 用户自定义覆盖有效");
-    {
-        std::string pj = workDir() + "/language.json";
-        CHECK(writeFile(pj, "{\"languages\":{\"en_US\":{\"name\":\"English\",\"translations\":{\"hello\":\"USER-OVERRIDE\"}}}}"));
-        i.load(pj);
-        checkStr("T6 user override", i.trIn("en_US", "hello"), "USER-OVERRIDE");
     }
 
     banner("T7 运行期注册 vs 查询并发冒烟");

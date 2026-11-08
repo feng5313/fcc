@@ -323,24 +323,20 @@ static void testBackupRollback() {
     std::filesystem::remove_all(bakRoot, ec);
     std::filesystem::create_directories(inst, ec);
 
-    // 场景1：两文件齐全
+    // 场景1：fcc.json 齐全（#2624: language.json 已废除, 不再备份）
     writeFileBytes(inst / "fcc.json", "{\"cfg\":1}");
-    writeFileBytes(inst / "language.json", "{\"lang\":1}");
     auto bak1 = bakRoot / "1.0.0";
     CHECK(upd::backupConfigsForTest(wideToUtf8Str(inst.wstring()).c_str(),
                                     wideToUtf8Str(bak1.wstring()).c_str()));
     CHECK(std::filesystem::exists(bak1 / "fcc.json", ec));
-    CHECK(std::filesystem::exists(bak1 / "language.json", ec));
     // 破坏原件 → 回滚恢复
     writeFileBytes(inst / "fcc.json", "corrupted");
-    DeleteFileW((inst / "language.json").c_str());
     CHECK_EQ_I(upd::rollbackConfigsForTest(wideToUtf8Str(bak1.wstring()).c_str(),
-                                           wideToUtf8Str(inst.wstring()).c_str()), 2);
+                                           wideToUtf8Str(inst.wstring()).c_str()), 1);
     std::string s;
     CHECK(readFileStr(inst / "fcc.json", s) && s == "{\"cfg\":1}");
-    CHECK(readFileStr(inst / "language.json", s) && s == "{\"lang\":1}");
 
-    // 场景2：仅 fcc.json（language.json 不存在）
+    // 场景2：仅 fcc.json → 备份/回滚往返
     std::filesystem::remove_all(inst, ec);
     std::filesystem::create_directories(inst, ec);
     writeFileBytes(inst / "fcc.json", "{\"only\":1}");
@@ -348,13 +344,12 @@ static void testBackupRollback() {
     CHECK(upd::backupConfigsForTest(wideToUtf8Str(inst.wstring()).c_str(),
                                     wideToUtf8Str(bak2.wstring()).c_str()));
     CHECK(std::filesystem::exists(bak2 / "fcc.json", ec));
-    CHECK(!std::filesystem::exists(bak2 / "language.json", ec));
     DeleteFileW((inst / "fcc.json").c_str());
     CHECK_EQ_I(upd::rollbackConfigsForTest(wideToUtf8Str(bak2.wstring()).c_str(),
                                            wideToUtf8Str(inst.wstring()).c_str()), 1);
     CHECK(readFileStr(inst / "fcc.json", s) && s == "{\"only\":1}");
 
-    // 场景3：空安装目录（两文件都没有）→ 备份成功，回滚恢复 0 个
+    // 场景3：空安装目录（无任何配置文件）→ 备份成功，回滚恢复 0 个
     std::filesystem::remove_all(inst, ec);
     std::filesystem::create_directories(inst, ec);
     auto bak3 = bakRoot / "3.0.0";

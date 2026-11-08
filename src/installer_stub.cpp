@@ -2,6 +2,7 @@
 // 解压到 %TEMP%\fcc_setup_run\fcc.exe 后原命令行启动。查看器逻辑在内层。
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winreg.h>      // RegCreateKeyExW (#2624: 记录 MSIX FamilyName)
 #include <winver.h>     // GetFileVersionInfoExW (#2523: 引导器版本对比)
 #include <appmodel.h>   // GetCurrentPackageId (#2523: MSIX 激活环境检测)
 
@@ -20,6 +21,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+
+#pragma comment(lib, "advapi32.lib")  // #2624: RegCreateKeyExW/RegSetValueExW
 
 static void fail(const wchar_t* msg) {
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
@@ -205,6 +208,35 @@ static int runAndWait(const std::wstring& exe, const std::wstring& args) {
     return (int)code;
 }
 
+// #2624: 包身份环境(MSIX AppX 激活/包目录直启)时取包装包 FamilyName
+// (版本无关, 包装包升级后仍有效); 无包身份返回空。
+static std::wstring currentPackageFamily() {
+    UINT32 pl = 0;
+    if (GetCurrentPackageId(&pl, nullptr) == APPMODEL_ERROR_NO_PACKAGE)
+        return std::wstring();
+    wchar_t fam[256];
+    UINT32 fl = 256;
+    if (GetCurrentPackageFamilyName(&fl, fam) != ERROR_SUCCESS)
+        return std::wstring();
+    return std::wstring(fam);
+}
+
+// #2624: 把 FamilyName 记录到 HKCU\Software\FlowSeeSee\msix_family —
+// 卸载器(uninstall.exe)据它联动移除 MSIX 包装包(fcc 应用/fcc 安装程序
+// 系统入口)。Publisher 随签名证书动态变化, 不能硬编码, 由 stub 运行期
+// 实录。写失败静默(联动卸载退化为仅经典清理)。
+static void recordMsixFamily(const std::wstring& family) {
+    if (family.empty()) return;
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee", 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(k, L"msix_family", 0, REG_SZ, (const BYTE*)family.c_str(),
+                   (DWORD)((family.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+}
+
+
 int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     std::vector<uint8_t> self;
     if (!readSelf(self)) {
@@ -253,6 +285,11 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         }
     }
 
+    // #2624: 任何包身份环境(AppX 激活/包目录直启, 含 /S 静默)先实录包装包
+    // FamilyName — 卸载器据它联动移除 MSIX 包装包(双卸载入口语义对称)。
+    std::wstring msixFamily = currentPackageFamily();
+    recordMsixFamily(msixFamily);
+
     // #2523: MSIX 包入口 = 引导器 — 装完即程序入口。仅 AppX 激活环境
     // 生效(普通双击 setup 始终弹安装向导, 保留重装/修复语义): 已安装且
     // 版本 >= 本包 → 直接启动已装 fcc.exe(参数与退出码透传); 未装/旧版
@@ -262,9 +299,7 @@ int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // 安装尾部已剥离(isInstallerMode false), 拿 /S 启动它只会 rc=1 报错,
     // 新包内容永远装不上。Start 菜单启动不带 /S, 捷径行为不变。
     {
-        UINT32 pl = 0;
-        if (!installReq &&
-            GetCurrentPackageId(&pl, nullptr) != APPMODEL_ERROR_NO_PACKAGE) {
+        if (!installReq && !msixFamily.empty()) {
             wchar_t lap[MAX_PATH];
             DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lap, MAX_PATH);
             if (ln > 0 && ln < MAX_PATH) {

@@ -31,7 +31,7 @@ void settingsSetReadOnly(bool readOnly);
 bool settingsTick();
 
 // (#2400) 程序化语言切换 — 与设置面板语言radio完全同语义(I18n::setLanguage +
-// fcc.json"language"持久化 + language.json落盘)。code未注册返回false。
+// fcc.json"language"持久化; #2624 起 language.json 已废除)。code未注册返回false。
 // 仅主线程调用(跨线程经fcc::mainThreadSync路由)。
 bool settingsSetLanguage(const std::string& code);
 
