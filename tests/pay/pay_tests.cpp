@@ -30,12 +30,14 @@
 // secrets/plaintext/ 保留为 seal 用明文主档。测试直编 src/pay 明文
 // （-DPAY_TESTS 暴露钩子，交付版不含）。
 // pay_ui.cpp 以 -DPAY_UI_CORE_ONLY 编入（纯逻辑；ImGui/Env/i18n 段被裁掉）。
-#include "../../src/pay/pay_core.h"
-#include "../../src/pay/pay_crypto.h"
-#include "../../src/pay/pay_site.h"
-#include "../../src/pay/pay_state_fmt.h"
-#include "../../src/pay/pay_ui.h"
-#include "../../src/pay/pay_channel.h"
+// 密封后 src/pay 明文不存在，头文件经 include 路径解析：
+// 开发模式 /Isrc\pay，secrets 模式 /Isecrets\plaintext（README 配方）
+#include "pay_core.h"
+#include "pay_crypto.h"
+#include "pay_site.h"
+#include "pay_state_fmt.h"
+#include "pay_ui.h"
+#include "pay_channel.h"
 #include "../../src/fcc_version.h"
 
 const char g_fcc_version[] = "1.0.0-paytests";   // 非0首数字=正常计费态（#2332；T23 测免费态）

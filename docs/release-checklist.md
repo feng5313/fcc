@@ -110,42 +110,47 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 
 ### 7.1 源码形态（入库态）
 
-- [ ] 开发期形态 = **明文直编**：`src/pay/` 仅 9 个明文
-  （pay_core/pay_crypto/pay_ui/pay_channel 的 .cpp + pay_core.h/pay_crypto.h/
-  pay_state_fmt.h/pay_ui.h + pay_stub.h 薄壳）+ `pay_channel.h` 明文薄壳头，
-  **`*.enc` 零残留**（`FCC_PAY_SEAL=OFF` 默认；构建产物 `pay_integrity.cpp`
-  由 `genint --plain` 生成，不依赖 secrets/）
-- [ ] `secrets/`（pay_master.key / pay_landings.txt / plaintext/）不入库
-  （`.gitignore`），作者离线备份 ≥2 份
-- [ ] 泄漏审计零命中：PEM 私钥块 / PAT 值（ghp_/github_pat_）/ 主密钥值
-  （64-hex 裸串与 0x 逗号形态）/ 分片值越出 4 个合法落点
-  （CMakeLists `_rs_cache_ca`、build.bat `PAY_SHARD_B`、paycrypt 内嵌、
-  pay_stub.h `kResCacheSalt4`）/ 通道凭据真实值（P9 已核查通过，
-  工具 temp/p9_audit.py 可复跑）
+- [ ] 运营期入库态 = **密封**：`src/pay/` 仅 `*.enc`×10 + 薄壳
+  `pay_stub.h`/`pay_channel.h`/`pay_site.h`（三处文件头 AI 声明一致，见 §7.6）；
+  明文主档 `secrets/plaintext/`（剥注释版，不入库）
+- [ ] 开发模式保留：明文直编 `src/pay/`（`FCC_PAY_SEAL=OFF` 默认；`build.bat`
+  探测 `.enc` 自动 ON；产物 `pay_integrity.cpp` 由 `genint --plain` 对明文生成）
+- [ ] `secrets/`（pay_master.key / plaintext/ / alipay_creds.json）不入库
+  （`.gitignore`），作者离线备份 ≥2 份；密钥档可由仓库内落点重建
+  （`tools/payseal/derive_master_key.py`，幂等实测 ✓）
+- [ ] 泄漏审计零命中（工具 `temp/p9_audit.py` 可复跑）：PEM 私钥块 / PAT 值
+  （ghp_/github_pat_）/ 主密钥值（64-hex 裸串与 0x 逗号形态）/ 分片值越出
+  合法落点（CMakeLists `_rs_cache_ca`、build.bat `PAY_SHARD_B`、paycrypt 内嵌、
+  pay_stub.h `kResCacheSalt4`）/ 凭据真实值。**双档口径**：私钥值零容忍；
+  app_id+支付宝公钥=公开线路参数，仅允许内嵌落点 pay_channel.h 与测试断言
+  （pay_tests.cpp）；PEM/PAT 测试 fixture 豁免（crash_tests/pay_tests）
 
-### 7.2 上线前 seal 四步（公开 GitHub 前执行，命令走查 2026-09-14）
+### 7.2 上线前 seal 四步（流水线全程只用仓库内材料+明文主档，走查 2026-11-08）
 
-- [ ] ① `secrets/plaintext/` 与 `src/pay/` 明文同步（逐字节）→
-  `build_pay_tests\seal.bat`（encrypt×9 + verify×9，需 `secrets/pay_master.key`）
-- [ ] ② `src/pay/` 删明文，仅留 `*.enc` + `pay_stub.h` + `pay_channel.h`
-- [ ] ③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练
-  （tests/pay/README.md：①改 .enc 1 字节→无 UI/无 stdout/不退出/CPU<1%
-  ②`--res-check-now` 强制置位→窗口全毁/不退出 ③正常版 --exit-sec 5 exit 0）
+- [ ] ① `secrets/plaintext/` 剥注释明文主档 → `python tools\payseal\seal.py`
+  （derive→strip→encrypt×10[落点交叉校验]→verify×10→roundtrip×10 逐字节；
+  清单=原 9+pay_site.cpp（含服务端共享密钥 #11630，genint hash 布局保持 8））
+- [ ] ② `src/pay/` 删明文，仅留 `*.enc` + 薄壳×3（stub/channel/site）
+- [ ] ③ `build.bat`（探测 `.enc` 自动 `-DFCC_PAY_SEAL=ON`）全量构建 + 篡改演练
+  （tests/pay/README.md：演练①改 .enc 1 字节→无 UI/无 stdout/不退出/CPU<1%
+  （实测 PASS 2026-11-08 ✓）；演练②已废（钩子随 PAY_TESTS 退役，参数归 updater）；
+  演练③正常版 --exit-sec 5 exit 0 ✓）
 - [ ] ④ 提交 `.enc`
-- 走查记录：P9 已在 temp\seal_check 完成 8 文件 encrypt→verify→decryptset
-  roundtrip（8/8 逐字节 SAME）+ 单字节翻转 verify FAIL（GCM 完整性），
-  命令语法与 tests/pay/README.md 一致；部分集 decryptset 必然整体降级
-  （防篡改设计语义，勿在部分 .enc 目录上期望"成功"）
+- 走查记录：2026-11-08 seal.py 全流水线跑通（encrypt/verify/roundtrip ×10
+  逐字节）；部分集 decryptset 必然整体降级（防篡改设计语义，勿在部分 .enc
+  目录上期望"成功"）。旧 build_pay_tests\seal.bat 已被 tools/payseal/ 取代。
 
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 24、`update.*` 18、`crash.*` 24（star.* 与奖励键已随机制删除；
+  `pay.*` 32（2026-11-08 实测；含 #2332 daily_limit 等新增）、`update.*` 18、
+  `crash.*` 24（star.* 与奖励键已随机制删除；
   机制类提示文案不进 UI：#10820/#10822 已删 channel_fail_credit/
   excluded_days/about_link，pay_failed 仅留"请稍后重试"用户指引；
   通道选择页已删（#10824 自动决策）：channel_page/recommended/next/back 删除；
   `editor.fcp_newer_readonly`（P7）各 1）
-- [ ] src 内 `_()` 引用的全部 key 六语齐备
+- [ ] src 内 `_()` 引用的全部 key 六语齐备（工具 `temp/i18n_audit.py` 可复跑，
+  2026-11-08 零命中 ✓；含 secrets/plaintext 明文主档源）
 
 ### 7.4 版本一致性
 

@@ -3,7 +3,9 @@
 单测：独立 `main`，不引 gtest，不接入 CMake 主目标。P3 起（风主令 2026-09-13）
 付费源码**开发期明文直编 `src/pay/`**（上线 github 前才 seal 加密，开关
 `FCC_PAY_SEAL` 见 CMakeLists.txt）；`secrets/plaintext/`
-保留为 seal 用明文主档（不入库）。
+保留为 seal 用明文主档（不入库，剥注释后）。**密封后单测从 secrets/plaintext
+源编译**（配方 `build_pay_tests\run_tests_secrets.bat`；pay_tests.cpp include 走
+include 路径解析：开发 `/Isrc\pay`，密封 `/Isecrets\plaintext`）。
 `/DPAY_TESTS` 暴露 `setClockForTest` / `setPathsForTest` 等测试钩子（交付版不含；
 同时禁用 P2 运行期抽查线程，避免测试进程出现后台线程）。
 
@@ -18,7 +20,7 @@ rem 隔离网络；net_http 仅链接不实际调用）
 rem #2625 起加入 pay_site.cpp（站点上传/查询; HttpFn 注入隔离网络）
 mkdir build_pay_tests 2>nul
 cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /DPAY_TESTS /DPAY_UI_CORE_ONLY /D_CRT_SECURE_NO_WARNINGS ^
-   /Isrc /I3rd\json\single_include ^
+   /Isrc /Isrc\pay /I3rd\json\single_include ^
    tests\pay\pay_tests.cpp src\pay\pay_core.cpp src\pay\pay_crypto.cpp src\pay\pay_ui.cpp ^
    src\pay\pay_channel.cpp src\pay\pay_creds_master.cpp src\pay\pay_site.cpp src\net\net_http.cpp ^
    /Fe:build_pay_tests\pay_tests.exe /Fo:build_pay_tests\ ^
@@ -46,14 +48,16 @@ python build_pay_tests\qr_xcheck.py
 
 | 模式 | 触发 | 行为 |
 |------|------|------|
-| `OFF`（默认，开发期） | `build.bat <cfg>` | fcc 直编 `src/pay/` 9 明文；`paycrypt genint --plain` 对明文算哈希生成 `pay_integrity.cpp`（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，不依赖 secrets/） |
-| `ON`（上线前 seal） | `cmake -DFCC_PAY_SEAL=ON ...` | decryptset 解密编译 + genint 密文哈希表（P2 原链路） |
+| `OFF`（默认，开发期） | `build.bat <cfg>` | fcc 直编 `src/pay/` 10 明文；`paycrypt genint --plain` 对明文算哈希生成 `pay_integrity.cpp`（master 取 `pay_core.cpp` 内嵌 rcs_k0/k1，不依赖 secrets/） |
+| `ON`（上线前 seal） | `build.bat` 探测到 `.enc` 自动注入 | decryptset 解密编译 + genint 密文哈希表（P2 原链路）；任一枚完整性失败→整集降级（静默失效，构建保持绿） |
 
-上线前 seal 步骤：
-① `secrets/plaintext/` 与 `src/pay/` 明文同步 → `build_pay_tests\seal.bat`
-（encrypt×9 + verify×9，需 `secrets/pay_master.key`）
-② `src/pay/` 删明文只留 `*.enc` + `pay_stub.h` + `pay_channel.h`
-③ `-DFCC_PAY_SEAL=ON` 全量构建 + 篡改三态演练（见下）
+上线前 seal 步骤（流水线 `tools\payseal\`，全程只用仓库内材料+明文主档）：
+① `secrets/plaintext/` 明文主档（剥注释版）→ `python tools\payseal\seal.py`
+（derive→strip→encrypt×10[落点交叉校验]→verify×10→roundtrip×10 逐字节；
+密钥档 `secrets/pay_master.key` 可由 `tools\payseal\derive_master_key.py`
+从仓库落点+内嵌 master 重建，幂等）
+② `src/pay/` 删明文只留 `*.enc` + 薄壳 `pay_stub.h`/`pay_channel.h`/`pay_site.h`
+③ `build.bat`（自动 `FCC_PAY_SEAL=ON`）全量构建 + 篡改演练（见下；演练②已废）
 ④ 提交 `.enc`。`build.bat` 的 `PAY_SHARD_B` 注入两模式均无害保留。
 
 - 产物全部落在 `build_pay_tests/`（已被 `.gitignore` 的 `build_*/` 覆盖）。
@@ -65,7 +69,9 @@ python build_pay_tests\qr_xcheck.py
 
 ```bat
 build_pay_tests\build_paycrypt.bat   :: cl 直编 tools/paycrypt.exe（host 工具）
-build_pay_tests\seal.bat             :: encrypt×9 + verify×9（需 secrets/pay_master.key）
+python tools\payseal\seal.py         :: 密封流水线（derive→strip→encrypt×10→verify×10→roundtrip×10）
+python tools\payseal\strip_comments.py :: 剥注释生成 secrets/plaintext 主档（幂等）
+python tools\payseal\derive_master_key.py :: 从仓库落点+内嵌master重建密钥档（幂等）
 build_pay_tests\paycrypt.exe verify --in src\pay\pay_core.cpp.enc ^
     -a "<CMakeLists _rs_cache_ca 值>" -b "<build.bat PAY_SHARD_B 值>" --stub src\pay\pay_stub.h
 ```
@@ -91,19 +97,19 @@ copy src\pay\pay_core.cpp.enc build_tamper_test\pay_core.cpp.enc.bak
 rem 翻转密文区 1 字节（偏移 100 落在 GCM 密文区；任何翻转必破 tag）
 python -c "p=r'src\pay\pay_core.cpp.enc';d=bytearray(open(p,'rb').read());d[100]^=0xff;open(p,'wb').write(d)"
 
-build.bat RelWithDebInfo
+build.bat            :: 探测 .enc 自动 FCC_PAY_SEAL=ON
 rem 构建日志出现: decryptset INTEGRITY FAIL -> full degraded set + genint degraded minimal
 rem 注意: 后置 "Ensure .cache" 步骤会运行僵尸 fcc.exe 永不退出 → 构建卡住。
 rem       按确切路径定位杀掉该子进程后构建继续（cache 步骤容错 #1708）：
-python build_tamper_test\findpid.py <仓库根>\build_RelWithDebInfo\RelWithDebInfo\fcc.exe
+python build_tamper_test\findpid.py <仓库根>\build\Release\fcc.exe
 rem   （输出 PID；务必先 python pidpath.py <PID> 核对路径=本 worktree，机主其他 fcc.exe 严禁误杀）
 taskkill /f /pid <PID>
 
-copy build_RelWithDebInfo\RelWithDebInfo\fcc.exe build_tamper_test\fcc_tampered_enc.exe
+copy build\Release\fcc.exe build_tamper_test\fcc_tampered_enc.exe
 
 copy /y build_tamper_test\pay_core.cpp.enc.bak src\pay\pay_core.cpp.enc   :: 还原密文
 python -c "import os;os.utime(r'src\pay\pay_core.cpp.enc')"               :: 关键: bump mtime(copy 保留旧时间戳会被增量构建跳过!)
-build.bat RelWithDebInfo          :: 还原正常版（无 INTEGRITY/degraded 输出 + pay\pay_core.cpp≈28KB）
+build.bat            :: 还原正常版（无 INTEGRITY/degraded 输出 + build\pay\pay_core.cpp≈42KB）
 
 rem 观察篡改版：无窗口 / 无 stdout / 不退出（--exit-sec 到点也不退）/ CPU≈0
 cd build_tamper_test
@@ -116,7 +122,8 @@ type out.txt                   :: 应为空（无 stdout）
 taskkill /f /pid <PID>
 ```
 
-### 演练②  运行期标志强制置位（测试钩子 `--res-check-now`）
+### 演练②  运行期标志强制置位（**已废**：`--res-check-now` 现归 updater 白名单参数，
+pay 运行期测试钩子已随 PAY_TESTS 退役，2026-11-08）
 
 ```bat
 build_RelWithDebInfo\RelWithDebInfo\fcc.exe --res-check-now --exit-sec 40
@@ -128,14 +135,14 @@ rem       CPU≈0.16%；观测后 taskkill /f /pid <PID>（先 findpid+pidpath �
 ### 演练③  正常版回归（不受影响）
 
 ```bat
-build_RelWithDebInfo\RelWithDebInfo\fcc.exe --exit-sec 5     :: 正常显示、5 秒自动退出 exit=0
+build\Release\fcc.exe --exit-sec 5     :: 正常显示、5 秒自动退出 exit=0（实测 2026-11-08 ✓）
 ```
 
 ### 清理
 
 ```bat
 del /q build_tamper_test\*.exe build_tamper_test\*.bak build_tamper_test\*.txt 2>nul
-git status     :: 核对 src/pay 仅余 *.enc + pay_stub.h，无密钥/明文泄漏
+git status     :: 核对 src/pay 仅余 *.enc + 薄壳（pay_stub.h/pay_channel.h/pay_site.h），无密钥/明文泄漏
 ```
 
 ## 覆盖矩阵（单测）

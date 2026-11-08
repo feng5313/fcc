@@ -387,6 +387,22 @@ static const char* kDegradedCreds =
 "extern const char kCmPrivPem[8] = { 0 };\n"
 "} }\n";
 
+// #2332 运营期：pay_site 降级形态——整集静默失效时供链接闭合的诚实 no-op/默认值
+// （无网络、无副作用；pay_site.h=明文薄壳常驻 src/pay，可安全 include）
+static const char* kDegradedSite =
+"#include \"pay_site.h\"\n"
+"namespace pay { namespace site {\n"
+"std::string deviceId() { return std::string(); }\n"
+"UploadResult uploadSettled() { return UploadResult(); }\n"
+"QueryResult queryOrders() { return QueryResult(); }\n"
+"std::string visitUrl() { return \"https://fcc.zyfun.com\"; }\n"
+"bool telemetrySend(const char*, const char*, const char*) { return false; }\n"
+"bool telemetryActive(const char*, const char*) { return false; }\n"
+"void telemetryActiveAsync(const char*, const char*) {}\n"
+"void telemetrySendAsync(const char*, const char*, const char*) {}\n"
+"void notifySettledAsync() {}\n"
+"} }\n";
+
 // ---------------------------------------------------------------- enc 读写
 static bool parseEnc(const std::vector<uint8_t>& raw, uint8_t e[32], uint8_t iv[12],
                      const uint8_t*& ct, size_t& ctLen, const uint8_t*& tag) {
@@ -642,8 +658,10 @@ static int cmdDecrypt(const ArgGet& ag) {
 // P4 起清单 7→8：新增 pay_channel.cpp（pay_channel.h 为明文薄壳头，不入清单）。
 // #2332 丙案：清单 8→9，新增 pay_creds_master.cpp（应用私钥嵌入主档；
 // genint hash 清单保持 8——新档保护=加密+整集降级，不参与哈希仲裁布局）。
-static const char* kPaySetNames[9] = { "pay_core.cpp", "pay_crypto.cpp", "pay_channel.cpp", "pay_core.h", "pay_crypto.h", "pay_state_fmt.h", "pay_ui.cpp", "pay_ui.h", "pay_creds_master.cpp" };
-static const int kPaySetN = 9;
+// #2332 运营期：清单 9→10，新增 pay_site.cpp（含订单防伪/访问令牌密钥 #11630；
+// pay_site.h=明文薄壳供跨 TU 引用，不入清单；genint 布局保持 8 不变）。
+static const char* kPaySetNames[10] = { "pay_core.cpp", "pay_crypto.cpp", "pay_channel.cpp", "pay_core.h", "pay_crypto.h", "pay_state_fmt.h", "pay_ui.cpp", "pay_ui.h", "pay_creds_master.cpp", "pay_site.cpp" };
+static const int kPaySetN = 10;
 
 static int cmdDecryptSet(const ArgGet& ag) {
     const char* ind = ag.opt("--indir"); const char* outd = ag.opt("--outdir");
@@ -678,11 +696,14 @@ static int cmdDecryptSet(const ArgGet& ag) {
     }
     fprintf(stderr, "paycrypt decryptset: INTEGRITY FAIL under %s -> full degraded set (silent-fail form)\n", ind);
     for (int i = 0; i < kPaySetN; i++) {
-        const char* body = i == 0 ? kDegradedCore
-                        : (i == 1 ? kDegradedCrypto
-                        : (i == 2 ? kDegradedChannel
-                        : (i == 6 ? kDegradedUi
-                        : (i == 8 ? kDegradedCreds : kDegradedHdr))));
+        const std::string nm(kPaySetNames[i]);
+        const char* body = nm == "pay_core.cpp" ? kDegradedCore
+                         : (nm == "pay_crypto.cpp" ? kDegradedCrypto
+                         : (nm == "pay_channel.cpp" ? kDegradedChannel
+                         : (nm == "pay_ui.cpp" ? kDegradedUi
+                         : (nm == "pay_creds_master.cpp" ? kDegradedCreds
+                         : (nm == "pay_site.cpp" ? kDegradedSite
+                         : kDegradedHdr)))));
         if (!writeAll(join(outDir, utf8ToW(kPaySetNames[i])), body, strlen(body))) {
             fprintf(stderr, "paycrypt: cannot write %s\n", kPaySetNames[i]);
             return 1;
