@@ -2763,10 +2763,15 @@ void ParticleSystem::uploadEmitterData() {
                 typeVfx_[ti][3] = 1.0f;
             if (ti == (int)ParticleType::SnowHail)
                 typeVfx_[ti][3] = em.vfxD;
-            if (ti == (int)ParticleType::Spark)
-                typeVfx_[ti][3] = em.vfxD;
-            if (ti == (int)ParticleType::Spark)
-                sparkVfxD_ = em.vfxD;   // resolve uMode正负判定(存活发射器最新值)
+            if (ti == (int)ParticleType::Spark) {
+                // 彩虹锁定变体(sv9): vfxD重语义=彩虹透明度(render弧alpha
+                // 直读e.vfxD, 0=无1=最亮) — 点光域写0(不照亮), resolve
+                // 聚合跳过(不覆盖其他流光发射器的亮度值)
+                bool rbEm = (em.textureIndex == 9);
+                typeVfx_[ti][3] = rbEm ? 0.0f : em.vfxD;
+                if (!rbEm)
+                    sparkVfxD_ = em.vfxD;   // resolve uMode正负判定(存活发射器最新值)
+            }
             // per-type 光照/各向异性/法线+风/像素碰撞/星尘(见GL版注释)
             typeLight_[ti][0] = em.lightDirRoll;
             typeLight_[ti][1] = em.lightDirPitch;

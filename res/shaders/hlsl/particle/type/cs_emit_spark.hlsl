@@ -45,8 +45,12 @@ if(pt==4u){
         vel *= spdK;
     }
     // 光影(sv0)/彩虹(sv9)+发射位置=固定位置 → 钉住的点光/彩虹衬景粒
-    // (#11605/#12378): 出生零速, 与物理CS sparkPin4同源判据(CPU对Spark把
-    // emitPositionMode转发到emitShift.w) — 存储状态不留速度, 光心钉死在发射点
-    if ((variant == 0u || variant == 9u) && abs(e.emitShift.w - 4.0) < 0.5)
+    // (#11605/#12378): 出生零速, 与物理CS sparkPin4同源判据 — 存储状态不留速度, 光心钉死在发射点
+    if ((variant == 0u || variant == 9u) && abs(e.emitShift.w - 4.0) < 0.5) {
         vel = float3(0.0, 0.0, 0.0);
+        // 彩虹锁定变体(extraParams.z=1): 衬景粒零尺寸(零像素quad不可见) —
+        // 彩虹本体=全屏FS弧, 风主令"删除光斑"; 随机域(z=0)sv9光斑粒子保留
+        if (variant == 9u && e.extraParams.z > 0.5)
+            psize = 0.0;
+    }
 }

@@ -857,7 +857,8 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
         for (const auto& e : emitters_) {
             // 彩虹弧来源: 雨「固定位置」mode4 + 流光·彩虹变体(sv9锁定
             // textureIndex==9)mode4 — 同一套FS与参数语义(半径=sizeX/
-            // 占比=sizeOverride%/清晰度=colorAlpha/方位=viewAngle)
+            // 占比=sizeOverride%/方位=viewAngle); 清晰度: 雨=不透明度参数
+            // (0.5*(1-α)), 流光彩虹=亮度vfxD重语义彩虹透明度(0=无1=最亮)
             const bool rbSrc = (e.type == (int)ParticleType::Rain ||
                                 (e.type == (int)ParticleType::Spark &&
                                  e.textureIndex == 9));
@@ -868,7 +869,10 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
             rbArc[rbCount][2] = std::max(e.sizeX, 0.0f);
             rbArc[rbCount][3] = std::clamp(e.sizeOverride, 0.0f, 100.0f) / 100.0f;
             float lightK = (std::max)(0.0f, 1.0f - std::fabs(e.lightDirStr - 1.0f));
-            rbAlpha[rbCount] = 0.5f * (1.0f - std::clamp(e.colorAlpha, 0.0f, 1.0f)) * lightK;
+            float aRb = (e.type == (int)ParticleType::Rain)
+                            ? 0.5f * (1.0f - std::clamp(e.colorAlpha, 0.0f, 1.0f))
+                            : std::clamp(e.vfxD, 0.0f, 1.0f);
+            rbAlpha[rbCount] = aRb * lightK;
             float v = std::clamp(e.viewAngle, 0.0f, 1.0f);
             rbTheta[rbCount] = (v <= 0.5f)
                 ? (-1.5707964f - v * 6.2831853f)

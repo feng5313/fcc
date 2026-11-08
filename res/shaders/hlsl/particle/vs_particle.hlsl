@@ -270,6 +270,9 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
     // 星尘(42)随后覆写rs不受影响; 流星(50)头部在2.0x上再×1.15更醒目
     if(type==4u) rs *= 2.0;
+    // 彩虹锁定变体衬景粒(出生端cs_emit_spark psize=0): 零尺寸纯FS弧 —
+    // 豁免267行2px下限防小光点残留(风主令"删除光斑"); 随机域sv9光斑不受影响
+    if(type==4u && size < 0.01) rs = 0.0;
     // 光影(sv0点光)光照半径实时跟随emitter「大小」(sizeOverride=
     // lifeParams.z): 无限寿命粒子永不重生, 出生size快照会让面板/
     // 半径滑条调光照范围失效 — 实时读emitter表(火焰hue/lit同款套路)

@@ -1025,6 +1025,8 @@ void ParticleUI::setPanelVariant(int texIdx) {
       viewAngle_ = 0.4f;     // 视角=弧中心方位(0.5=正顶)
       paramAlpha_ = 0.0f;    // 不透明度=彩虹清晰度(0=最清晰; 1=弧不可见,
                              // 语义同雨彩虹; EmitterConfig默认1须显式归零)
+      vfxD_ = 1.0f;          // 亮度重语义=彩虹透明度(0=无弧1=最亮, render直读);
+                             // 点光/resolve照亮链已豁免sv9(dx11.cpp聚合)
     }
   }
   // #12295: mode4下变体切换会写回变体推荐粒数 — 重断言摆放默认
@@ -3242,6 +3244,7 @@ void ParticleUI::renderUI() {
         paramSize_ = 30.0f;
         viewAngle_ = 0.4f;
         paramAlpha_ = 0.0f;
+        vfxD_ = 1.0f;   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
       }
     }
     // 全量同步面板参数到 emitter
@@ -3569,6 +3572,7 @@ void ParticleUI::renderUI() {
             paramSize_ = 30.0f;
             viewAngle_ = 0.4f;
             paramAlpha_ = 0.0f;
+            vfxD_ = 1.0f;   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
           }
         }
         // #12295: mode4下变体切换(UI下拉/面板滑条)重断言摆放默认
@@ -3708,6 +3712,14 @@ void ParticleUI::renderUI() {
                                     _(u8"逆风侧"), _(u8"固定位置"),
                                     _(u8"全屏")};
       int modeMax = allowFs ? 5 : 4;
+      // 风主令#12378: 彩虹(sv9锁定)只可「固定位置」— 彩虹弧仅mode4有
+      // 意义(圆心/半径/方位语义), 禁用滑条并强制归位(防挂起请求/旧档写入)
+      const bool rbLockMode =
+          selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+      if (rbLockMode) {
+        emitPositionMode_ = 4;
+        modeMax = 4;
+      }
       if (emitPositionMode_ > modeMax)
         emitPositionMode_ = modeMax; // 水波旧档mode5回退
       int prevMode = emitPositionMode_;
@@ -3723,9 +3735,13 @@ void ParticleUI::renderUI() {
           emitPositionMode_ = want;
         }
       }
+      if (rbLockMode)
+        ImGui::BeginDisabled(); // 彩虹恒固定位置, 滑条只读展示
       pSliderInt(
           TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, modeMax,
           posModeNames[emitPositionMode_ > modeMax ? 0 : emitPositionMode_]);
+      if (rbLockMode)
+        ImGui::EndDisabled();
       if (emitPositionMode_ == 4) {
         // 固定位置: 显示X/Y滑条
         bool posXChanged = pSliderFloat(TI(u8"位置X", "##emitpx").c_str(),
@@ -4089,6 +4105,19 @@ void ParticleUI::renderUI() {
           vfxB_ = std::clamp(vfxB_, 10.0f, 300.0f);
           vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else if (pt == ParticleType::Spark) {
+          // 风主令#12378: 彩虹(sv9锁定)只显示「彩虹透明度」(vfxD重语义
+          // 0=无弧1=最亮, render弧alpha直读), 闪烁/速度滑条隐藏
+          // (衬景粒零尺寸恒钉死, 参数无意义)
+          const bool rbSv =
+              selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+          if (rbSv) {
+            pSliderFloat(TI(u8"彩虹透明度", "##rbalpha").c_str(), &vfxD_,
+                         0.0f, 1.0f, "%.3f");
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s",
+                                _(u8"彩虹透明度: 0=无彩虹, 1.0=最亮彩虹"));
+            vfxD_ = std::clamp(vfxD_, 0.0f, 1.0f);
+          } else {
           // 流光: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
           // 0=恒亮. 渲染期参数(vs每帧读emitter表), 拖动实时生效不清粒子
           pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
@@ -4105,7 +4134,7 @@ void ParticleUI::renderUI() {
                                 u8"1.0全白, -1.0全黑, 0无效果"));
           vfxD_ = std::clamp(vfxD_, -1.0f, 1.0f);
           // vfxF=速度系数 — 全部流光变体运动速度倍率: 1=原生, <0.1静止
-          // (实时参数: CS物理每帧读emitParams.w缩放积分, 拖动即时生效不清粒子)
+          // (实时参数: CS物理每帧读emitParams.w缩放积分, 拖动即时生效)
           pSliderFloat(TI(u8"速度系数", "##sparkspeed").c_str(), &vfxF_,
                        0.0f, 5.0f, "%.3f");
           if (pSliderWasHovered())
@@ -4113,6 +4142,7 @@ void ParticleUI::renderUI() {
                               _(u8"运动速度倍率: 1=原生速度, 0.5=半速, 5=五倍速; "
                                 u8"小于0.1时粒子静止"));
           vfxF_ = std::clamp(vfxF_, 0.0f, 5.0f);
+          }
         } else {
           const char *la = u8"强度", *lb = u8"细节", *lc = u8"次级";
           // Fish槽位=鱼群专属 —
@@ -4433,6 +4463,11 @@ void ParticleUI::renderUI() {
     }
     bool colorEnabled = (useCustomColor_ || forceInsectColor) &&
                         (!randomModel || dynImportType);
+    // 风主令#12378: 彩虹(sv9锁定)禁用自定义颜色 — 彩虹七色由FS固定
+    const bool rbLockC =
+        selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 10;
+    if (rbLockC)
+      ImGui::BeginDisabled();
     ImGui::BeginDisabled(isRipple);
     // v45: 随机模型时禁用颜色开关(导入模型类型除外)
     if (randomModel && !dynImportType)
@@ -4514,9 +4549,14 @@ void ParticleUI::renderUI() {
       ImGui::SameLine();
       ImGui::Checkbox(TI(u8"星尘", "##stardust").c_str(), &stardustEnabled_);
     }
+    if (rbLockC)
+      ImGui::EndDisabled(); // 彩虹: 自定义颜色组禁用结束
     // v46: 各向异性 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
+    // 风主令#12378: 彩虹(sv9锁定)禁用各向异性/法线贴图(对FS弧无意义)
     {
       ImGui::Separator();
+      if (rbLockC)
+        ImGui::BeginDisabled();
       bool anisoEnabled = (anisoMode_ >= 1);
       ImGui::Checkbox(TI(u8"各向异性", "##aniso").c_str(), &anisoEnabled);
       if (ImGui::IsItemHovered())
@@ -4564,6 +4604,8 @@ void ParticleUI::renderUI() {
             "%s",
             _(u8"程序化生成的法线贴图, 影响高光和各向异性的方向性效果"));
     }
+    if (rbLockC)
+      ImGui::EndDisabled(); // 彩虹: 各向异性+法线贴图禁用结束
     ImGui::EndDisabled(); // 关闭 粒子参数区 的 BeginDisabled(isRipple)
 
     // v52: 方向光照/环境光/外部风力叠加/像素碰撞 已并入面板底部「环境参数」折叠类别
@@ -4846,6 +4888,11 @@ void ParticleUI::renderUI() {
     bool hasHover = false;
     int hoverSlot = emitIconHitAll(ImGui::GetIO().MousePos.x,
                                    ImGui::GetIO().MousePos.y);
+    // #12378 悬浮提示3秒自动消失: 首次hover起计时, 光标离开复位
+    static float s_emitTipT0 = -1.0f;
+    double nowT = ImGui::GetTime();
+    if (hoverSlot < 0)
+      s_emitTipT0 = -1.0f;
     for (int si = 0; si < count; si++) {
       float ix, iy, irad;
       if (!emitIconScreenPosRad(si, ix, iy, irad))
@@ -4887,23 +4934,28 @@ void ParticleUI::renderUI() {
         hovY = iy;
         // #12378风主令: 悬浮提示编辑操作 — 摆放域(落叶/花瓣/轻飘物/
         // 纸片/器物等动态mesh)与彩虹(sv10)的固定位置十字光标共享
-        // 左键移动/滚轮缩放/右键旋转交互; 其余类型交互子集不同不提示
+        // 左键移动/滚轮缩放/右键旋转交互; 其余类型交互子集不同不提示;
+        // 连续悬浮3秒后自动消失(计时器在循环外, 离开十字标记复位)
         if (si == hoverSlot) {
-          int tHov = -1, texHov = 0;
-          {
-            extern std::recursive_mutex g_imgPartMtx;
-            std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-            auto itH = vecMap.find(g_overlay.currentImage);
-            if (itH != vecMap.end() && si < (int)itH->second.size()) {
-              tHov = itH->second[si].selectedType;
-              texHov = itH->second[si].paramTexIdx;
+          if (s_emitTipT0 < 0.0f)
+            s_emitTipT0 = (float)nowT;
+          if (nowT - s_emitTipT0 < 3.0) {
+            int tHov = -1, texHov = 0;
+            {
+              extern std::recursive_mutex g_imgPartMtx;
+              std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+              auto itH = vecMap.find(g_overlay.currentImage);
+              if (itH != vecMap.end() && si < (int)itH->second.size()) {
+                tHov = itH->second[si].selectedType;
+                texHov = itH->second[si].paramTexIdx;
+              }
             }
+            if (tHov >= 0 &&
+                (isPlacementDomainType(tHov) ||
+                 (tHov == (int)ParticleType::Spark && texHov == 10)))
+              ImGui::SetTooltip(
+                  "%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
           }
-          if (tHov >= 0 &&
-              (isPlacementDomainType(tHov) ||
-               (tHov == (int)ParticleType::Spark && texHov == 10)))
-            ImGui::SetTooltip(
-                "%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
         }
       }
     }
