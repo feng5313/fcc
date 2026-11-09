@@ -9,7 +9,7 @@
 //   + Schlick/Smith + 各向异性HSV结构色掠射角色相偏移 + 解析值噪声法线贴图
 //   (仅高光) + 水下波纹UV扰动开关
 // 输出: 预乘alpha (pass0/1=(rgb,1)不透明; pass2=(rgb·a, a)软alpha over)
-// pass: 0=不透明 1=透明批不透明texel(cutoff discard, a<1丢弃) 2=透明软alpha
+// pass: 0=不透明批cutout(过cutoff即不透明画) 1=透明批硬texel(写深, 软texel留给pass2) 2=透明软alpha
 //
 // ---- 场景域绑定表 (gpu_scene_dx11.cpp 与本文件同步维护) ----
 //   t4  = MatParamBuf StructuredBuffer<float4> 2/材质 [baseColor][roughness,texIdx,-,-]
@@ -132,13 +132,16 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     float alpha = mBase.a;
     if (texFlag > 0.5) alpha *= texel.a;
 
-    // ---- alpha档 (与CPU光栅一致: cutoff丢弃, 不透明档/软档分流) ----
+    // ---- alpha档 ----
+    // #2644: pass0=不透明批cutout语义 — 过cutoff即按不透明画(硬边镂空)。
+    // 原实现对pass0/1统一把 [cutoff,0.996) 软texel丢弃"留给pass2", 但不透明批
+    // 子网格永不进pass2 → 贴图放大时双线性插值在alpha孤岛边缘产生大量中间值
+    // texel全被丢 → 壳面镂空穿模(近看严重, 远看mip预平均alpha≈1幸免)。
+    // pass1=透明批硬texel写深pass, 软texel留给pass2真alpha预乘混合(不变)。
     float cutoff = max(uPbr2.y, 0.004);
     if (alpha < cutoff) discard;
-    if (uPass != 2 && alpha >= 0.996) {
-        // 不透明输出
-    } else if (uPass != 2) {
-        discard; // pass0/1 遇软texel → 留给pass2
+    if (uPass == 1 && alpha < 0.996) {
+        discard; // 透明批软texel → 留给pass2
     }
     // (pass2 任意 alpha∈(cutoff,0.996) 软texel到此; a>=0.996已在pass1画过 —
     //  pass2再画一遍over(a≈1)结果等价不透明, 无害)

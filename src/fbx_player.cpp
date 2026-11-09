@@ -1452,7 +1452,11 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
     const fbx::FbxTexture* tex =
         mat && mat->texture >= 0 && mat->texture < (int)s.textures.size()
             ? &s.textures[mat->texture] : nullptr;
+    // 透明批分类: ①材质直通alpha ②glTF alphaMode=BLEND/MASK声明(作者意图,
+    // 忠实alpha两遍渲 — 硬texel写深+软texel真alpha预乘混合) ③贴图数据软alpha
+    // 占比(无声明时数据驱动判定, 二值主导cutout素材留不透明批cutout渲染)。
     bool trans = (mat && mat->baseColor[3] < 0.996f) ||
+                 (mat && mat->alphaBlend) ||
                  (tex && tex->softAlphaRatio >= 0.05f);
     SubRec r{off, (int)n, m.material, c, trans};
     (trans ? transparent : opaque).push_back(r);

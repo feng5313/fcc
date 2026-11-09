@@ -270,6 +270,11 @@ int internTexture(GltfCtx& c, size_t imageIdx) {
 void convertMaterial(const fg::Material& m, FbxMaterial& out, int texIdx) {
     out.texture = texIdx;
     out.doubleSided = m.doubleSided;         // 双面材质(薄面片如鱼鳍)→渲染禁背面剔除
+    // #2644: glTF alphaMode声明(BLEND=混合/MASK=镂空) — 作者意图alpha参与渲染;
+    // 忠实语义: 透明批两遍渲(硬texel写深+软texel真alpha混合)。原实现丢弃该
+    // 声明, alpha贴图素材(毛发/植被镂空)误落不透明批, 放大插值中间alpha被
+    // FS丢弃 → 壳面镂空穿模(theraposablondi.glb)。
+    out.alphaBlend = m.alphaMode != fg::AlphaMode::Opaque;
     fvec4 base = m.pbrData.baseColorFactor;  // 默认 (1,1,1,1)
     float roughness = m.pbrData.roughnessFactor;
     if (m.specularGlossiness) {

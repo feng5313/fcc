@@ -27,6 +27,10 @@ struct FbxMaterial {
   float roughness = 0.75f;                       // Blinn-Phong shininess = f(roughness)
   int texture = -1;                              // 纹理表索引; -1 = 无
   bool doubleSided = false;                      // 双面渲染（禁背面剔除）
+  // glTF alphaMode=BLEND/MASK 声明（作者意图: alpha参与渲染 — 混合/镂空）。
+  // 渲染端进透明批两遍渲: 硬texel(a≥0.996)写深度 + 软texel真alpha预乘混合,
+  // 忠实alpha语义; OPAQUE/未声明=false（数据驱动软alpha占比判定兜底）。
+  bool alphaBlend = false;
 };
 
 // 纹理 + mip 金字塔（2x2 box 逐层降采样）
