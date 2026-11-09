@@ -218,4 +218,11 @@ bool wizardOverlayActive();
 // 现安装版主流程与普通版一致, 保留供未来使用)
 bool hasCliLikeArgs(int argc, char** argv);
 
+// (#2655) GUI 启动后台 shader 预热: 冷缓存(shader_cache 无 gen_keys.txt)时
+// 派生本 exe --gen-shader-cache 子进程全量预编+驱动JIT, 期间 aq::warmPending
+// 特效全禁旁路, 编完自动恢复 — 根治 Intel/iGPU 老驱动冷编译数十秒/条导致的
+// 启动卡死(主线程每帧上屏等待 GPU 队列, UI 永不显示)。实现见 gui.inc。
+// force=true 忽略清单判据(运行期 miss 风暴兜底)。非 Windows/CLI 场景 no-op。
+void startupShaderWarm(bool force = false);
+
 }  // namespace selfinst

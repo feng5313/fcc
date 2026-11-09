@@ -32,6 +32,7 @@
 #include "shader_manager.h"      // shaderMgr::getSourceCopy(rel,"particles",out)
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
+#include "../platform_time.h"    // platformGetTime (#2655 FAILED日志节流)
 #include "../scene_snapshot.h"   // (#2563) lightScene 快照改共享场景快照服务 /*[S1#2563]*/
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
@@ -1072,11 +1073,18 @@ void ParticleSystem::ensureRippleSim() {
         !compilePSFrom("hlsl/particle/fs_ripple_update.hlsl", &gpu_->rippleUpdatePS) ||
         !compileVSFrom("hlsl/particle/vs_fullscreen_rain.hlsl", &gpu_->rippleRenderVS) ||
         !compilePSFrom("hlsl/particle/fs_ripple_render.hlsl", &gpu_->rippleRenderPS)) {
-        dbgPrint("[particles] ripple sim: program build FAILED (dropVS=%d dropPS=%d updVS=%d updPS=%d rndVS=%d rndPS=%d): %s\n",
-                 gpu_->rippleDropVS != nullptr, gpu_->rippleDropPS != nullptr,
-                 gpu_->rippleUpdateVS != nullptr, gpu_->rippleUpdatePS != nullptr,
-                 gpu_->rippleRenderVS != nullptr, gpu_->rippleRenderPS != nullptr,
-                 dx11LastShaderError());
+        // (#2655) 30s节流: bg kick落盘前的每帧重试会反复打这条(冷机器
+        // 曾8min刷4.5万条); kick落盘后下一帧重试即HIT恢复
+        static double s_lastFailLog = -100.0;
+        double nowT = platformGetTime();
+        if (nowT - s_lastFailLog >= 30.0) {
+            s_lastFailLog = nowT;
+            dbgPrint("[particles] ripple sim: program build FAILED (dropVS=%d dropPS=%d updVS=%d updPS=%d rndVS=%d rndPS=%d): %s\n",
+                     gpu_->rippleDropVS != nullptr, gpu_->rippleDropPS != nullptr,
+                     gpu_->rippleUpdateVS != nullptr, gpu_->rippleUpdatePS != nullptr,
+                     gpu_->rippleRenderVS != nullptr, gpu_->rippleRenderPS != nullptr,
+                     dx11LastShaderError());
+        }
         destroyRippleSim();
         return;   // 程序失败不计failCnt(GL同构: 热重载可修复)
     }

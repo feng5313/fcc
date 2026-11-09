@@ -1454,6 +1454,61 @@ static bool genLogReachedDone(const std::wstring& logPath) {
     return ss.str().find("GENPROG 1.0000 done") != std::string::npos;
 }
 
+// ============================================================================
+// (#2655) 启动 shader 预热 — GUI 冷缓存启动卡死根修(xin Intel UHD620 实测)
+// 老 iGPU 驱动对粒子等大 shader 的 DXBC→ISA 编译在 Create/dispatch 同步执行
+// 且单条可达数十秒(实测 cs_phys_fish 55.6s, 全量冷编十余分钟); 主线程每帧
+// UPLW staging 回读/Present 须等 GPU 队列排空的这些编译 → 窗口 Not
+// Responding、UI 永不显示。对策: shader_cache 无 gen 完成清单(gen_keys.txt)
+// 时后台派生本 exe --gen-shader-cache 子进程全量预编(内容寻址增量, 含驱动
+// JIT 收取), 期间 aq::warmPending() 特效全禁旁路(图片+UI先出), 编完自动恢复。
+// 与安装期 PH_CACHE 共用缓存目录与 ShInstall 目录锁(#2235并发语义); 会话
+// 预热成果经 FCC_SHADER_CACHE_EXTRA_SEARCH(#2424)被安装步骤搬运复用。
+// force=true: 忽略清单判据(运行期 miss 风暴兜底 — 升级后部分条目冷编)。
+// ============================================================================
+void startupShaderWarm(bool force) {
+    std::string cacheRoot = fccCacheDir();
+    if (cacheRoot.empty()) return;
+    std::error_code ec;
+    fs::path scDir = fcc::utf8ToPath(cacheRoot) / L"shader_cache";
+    if (!force && fs::exists(scDir / L"gen_keys.txt", ec)) return;
+    static std::atomic<bool> s_warmRunning{false};
+    bool idle = false;
+    if (!s_warmRunning.compare_exchange_strong(idle, true)) return;
+    std::string exeDir = fccExeDir();
+    if (exeDir.empty()) { s_warmRunning.store(false); return; }
+    aq::setWarmPending(true);
+    std::wstring scDirW = fcc::utf8ToWide(fcc::pathToUtf8(scDir));
+    fs::create_directories(scDir, ec);
+    std::wstring genLog = scDirW + L"\\gen_startup.txt";
+    std::wstring exeDirW = fcc::utf8ToWide(exeDir);
+    // 预算与安装期同款(#2532/#2235): 真GPU 首轮15min/重试5min×3(增量续编);
+    // HLSL 语法错误(rc=3)重试无意义 → 降级运行期按需编译(#1708语义)
+    std::thread([exeDirW, scDirW, genLog] {
+        FccDirMutexGuard warmLock("ShInstall", 60000);
+        if (!warmLock.h) {
+            dbgPrint("[selfinst] startup warm: 另一实例正在预热(ShInstall), 跳过\n");
+            aq::setWarmPending(false);
+            s_warmRunning.store(false);
+            return;
+        }
+        bool done = false;
+        for (int attempt = 1; attempt <= 3 && !done; ++attempt) {
+            int rc = runFccExeLogged(exeDirW,
+                                     L"--gen-shader-cache \"" + scDirW + L"\"",
+                                     genLog.c_str(), nullptr, 0.f, 1.f,
+                                     attempt == 1 ? 900000 : 300000,
+                                     nullptr, nullptr);
+            if (rc == 3) break;
+            done = genLogReachedDone(genLog);
+            dbgPrint("[selfinst] startup warm attempt %d rc=%d done=%d\n",
+                     attempt, rc, (int)done);
+        }
+        aq::setWarmPending(false);
+        s_warmRunning.store(false);
+    }).detach();
+}
+
 // 快捷方式
 static bool mkLnk(const std::wstring& tgt, const std::wstring& lnk,
                   const std::wstring& ico) {
@@ -2232,6 +2287,11 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         double tCache0 = nowSec();
         setProg(st, plan.b[PH_CACHE], kStepCache, -1, nullptr,
                 _("首次安装需预编译全部着色器，约需 1~5 分钟（视机器性能与显卡驱动缓存而定），请耐心等待…"));
+        // (#2655) 会话启动预热(gen 子进程)在跑 → 等其收敛再执行本步:
+        // 避免双 gen 并发争抢驱动编译锁; 预热完成后本步内容寻址全 HIT 秒过
+        // (完备性校验/增量重试照常)。ShInstall 锁语义(#2235)兜住其余并发。
+        while (aq::warmPending())
+            Sleep(250);
         // (#2235) 缓存步骤整体套安装级目录锁: 双安装并发时, 一方的
         // 清理会波及另一方 gen 刚落盘的缓存条目。与 gen 子进程的 ShBuild
         // 锁(编译粒度持锁)不同名不互斥; 等不到锁 = 另一安装实例正在做

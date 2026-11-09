@@ -37,6 +37,9 @@
 #include <atomic>
 #include <thread>
 #include <condition_variable>
+#include <deque>     // (#2655) bg kick 补编队列
+#include <unordered_set>  // (#2655) bg kick 去重
+#include <unordered_map>  // (#2655) 拒绝日志节流
 #include <memory>    // std::make_shared (#2228 bg编译job产物)
 #include <set>       // (#2235) gen自校验: 落盘路径登记
 #include <map>       // (#2281 P2) bitblt backbuffer RTV 缓存
@@ -4793,13 +4796,46 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
                                         ID3DBlob** outBlob) {
     std::vector<std::string> searchDirs;
     collectSearchDirs(searchDirs);
+    bool hit = false;
     for (const auto& cacheDir : searchDirs) {
         char cachePath[MAX_PATH];
         shaderCachePathOf(cachePath, sizeof(cachePath), cacheDir, h, target);
         if (tryLoadCachedBlob(cachePath, h, outBlob))
-            return true;
+            hit = true;
+        if (hit) break;
     }
-    return false;
+    // (#2655 诊断) 同hash 30s一条: 揭示查了哪些目录/文件为何不算命中
+    if (!hit) {
+        static std::mutex s_probeMtx;
+        static std::unordered_map<uint64_t, double> s_probeLast;
+        double nowT = platformGetTime();
+        bool logIt = false;
+        {
+            std::lock_guard<std::mutex> lk(s_probeMtx);
+            auto it = s_probeLast.find(h);
+            if (it == s_probeLast.end() || nowT - it->second > 30.0) {
+                s_probeLast[h] = nowT;
+                logIt = true;
+            }
+        }
+        if (logIt) {
+            std::string dirs;
+            for (const auto& d : searchDirs) {
+                char cp[MAX_PATH];
+                shaderCachePathOf(cp, sizeof(cp), d, h, target);
+                dirs += "\n    ";
+                dirs += cp;
+                dirs += GetFileAttributesA(cp) != INVALID_FILE_ATTRIBUTES
+                            ? " [file-exists]"
+                            : " [absent]";
+            }
+            dbgPrint("[DX11] diskcache MISS h=%llx %s%s: %s\n",
+                     (unsigned long long)h, target,
+                     fcc::onMainThread() ? " (main)" : " (bg)",
+                     dirs.c_str());
+        }
+    }
+    return hit;
 }
 
 // (#2260→#2349) 原子落盘共用: 编译+落盘全程无锁(#2349 ShBuild锁协议退役)。
@@ -4878,6 +4914,108 @@ static void srcDumpRecord(const char* src, size_t srcLen, const char* entry,
     }
 }
 
+// (#2655) 运行期 miss 通用后台补编队列: 主线程被 #2228 拒绝时把条目投递
+// 给本进程后台线程编译落盘 — 下一帧调用方重试即磁盘 HIT。此前"调用方
+// kick 后台重试"是空头约定(ripple/粒子等只 destroy+下帧主线程重试 →
+// 每帧拒绝风暴, 冷机器变体缺口永不自动补齐, xin 实测 8min 44870 次)。
+// 去重: 同 hash 在编(queued)/已编完(done)/真失败(failed)均跳过; 队列上限
+// 64 防失控。线程 detach — 进程退出随进程终止, started 标记防重复创建。
+struct BgCompileJob {
+    std::string src, entry, target;
+    UINT flags = 0;
+    std::vector<Dx11ShMacro> macros;
+    uint64_t h = 0;
+};
+static std::mutex s_bgKickMtx;
+static std::condition_variable s_bgKickCv;
+static std::deque<BgCompileJob> s_bgKickQ;
+static std::unordered_set<uint64_t> s_bgKickQueued, s_bgKickFailed;
+static bool s_bgKickStarted = false;
+static std::unordered_map<uint64_t, double> s_bgRejLogLast;  // 拒绝日志节流
+
+static void bgKickWorker() {
+    for (;;) {
+        BgCompileJob job;
+        {
+            std::unique_lock<std::mutex> lk(s_bgKickMtx);
+            s_bgKickCv.wait(lk, [] { return !s_bgKickQ.empty(); });
+            job = std::move(s_bgKickQ.front());
+            s_bgKickQ.pop_front();
+        }
+        // 后台线程: 不受 #2228 拒绝, 走正常编译+落盘路径
+        ID3DBlob* blob = nullptr;
+        const Dx11ShMacro* mac = job.macros.empty() ? nullptr : job.macros.data();
+        const bool ok =
+            dx11CompileShaderEx(job.src.c_str(), job.entry.c_str(), job.target.c_str(),
+                                job.flags, &blob, mac, job.macros.size());
+        if (blob) blob->Release();
+        // (#2655) 同hash 60s 一条(done 不再拦截后每帧重投会重复打印)
+        {
+            std::lock_guard<std::mutex> lk2(s_bgKickMtx);
+            auto it = s_bgRejLogLast.find(job.h);
+            double nowT = platformGetTime();
+            if (it == s_bgRejLogLast.end() || nowT - it->second >= 60.0) {
+                s_bgRejLogLast[job.h] = nowT;
+                std::string where;
+                {
+                    std::vector<std::string> sd;
+                    collectSearchDirs(sd);
+                    for (const auto& d : sd) {
+                        char p[MAX_PATH];
+                        shaderCachePathOf(p, sizeof(p), d, job.h, job.target.c_str());
+                        if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) {
+                            where = d;
+                            break;
+                        }
+                    }
+                }
+                dbgPrint("[DX11] bg kick %s: %s/%s h=%llx foundIn=%s\n",
+                         ok ? "compiled" : "FAILED", job.entry.c_str(),
+                         job.target.c_str(), (unsigned long long)job.h,
+                         where.empty() ? "(nowhere)" : where.c_str());
+            }
+        }
+        std::lock_guard<std::mutex> lk(s_bgKickMtx);
+        s_bgKickQueued.erase(job.h);
+        if (!ok) s_bgKickFailed.insert(job.h);  // done 不入集: 允许重投兜底
+    }
+}
+
+static void bgKickEnqueue(const char* src, const char* entry, const char* target,
+                          UINT flags, const Dx11ShMacro* macros, size_t nMacros,
+                          uint64_t h) {
+    std::lock_guard<std::mutex> lk(s_bgKickMtx);
+    const char* why = nullptr;
+    if (s_bgKickQueued.count(h)) why = "already-queued";
+    else if (s_bgKickFailed.count(h)) why = "already-failed";
+    // (#2655) 不拦 done: 编译成功落盘后主线程下帧即 HIT; 若因目录差异未
+    // HIT, 重投重编兜底(每次仅 DXBC 秒级) — 防变体被 done 永久搁置
+    else if (s_bgKickQ.size() >= 64) why = "queue-full";
+    if (why) {
+        double nowT = platformGetTime();
+        auto& last = s_bgRejLogLast[h];   // 复用拒绝日志节流表(30s同hash一条)
+        if (nowT - last < 30.0) return;
+        last = nowT;
+        dbgPrint("[DX11] bg kick enqueue skipped (%s): %s/%s h=%llx\n", why, entry,
+                 target, (unsigned long long)h);
+        return;
+    }
+    BgCompileJob j;
+    j.src = src;
+    j.entry = entry;
+    j.target = target;
+    j.flags = flags;
+    if (macros && nMacros) j.macros.assign(macros, macros + nMacros);
+    j.h = h;
+    s_bgKickQueued.insert(h);
+    s_bgKickQ.push_back(std::move(j));
+    if (!s_bgKickStarted) {
+        s_bgKickStarted = true;
+        std::thread(bgKickWorker).detach();
+    }
+    s_bgKickCv.notify_one();
+}
+
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                          UINT flags, ID3DBlob** outBlob,
                          const Dx11ShMacro* macros, size_t nMacros) {
@@ -4933,8 +5071,20 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // shader/kick后台重试; 缓存命中(上方)不受影响(纯文件读, 快)。
     // 启动期(帧循环未开, s_frameLoopLive=false)保持原同步编译行为。
     if (s_frameLoopLive.load() && fcc::onMainThread()) {
-        dbgPrint("[DX11] 主线程运行期编译拒绝(须走后台kick): %s/%s\n",
-                 entry, target);
+        // (#2655) 投递后台补编队列(编译落盘后下帧重试即 HIT); 日志同hash
+        // 30s 节流(冷机器变体补编期间曾每帧 2 条×8min 刷 4.5 万条)
+        bgKickEnqueue(src, entry, target, flags, macros, nMacros, h);
+        double nowT = platformGetTime();
+        bool logIt = true;
+        {
+            std::lock_guard<std::mutex> lk(s_bgKickMtx);
+            auto it = s_bgRejLogLast.find(h);
+            if (it != s_bgRejLogLast.end() && nowT - it->second < 30.0) logIt = false;
+            else s_bgRejLogLast[h] = nowT;
+        }
+        if (logIt)
+            dbgPrint("[DX11] 主线程运行期编译拒绝(已投递后台kick): %s/%s\n",
+                     entry, target);
         setLastShaderError(
             "main-thread runtime compile rejected (bg kick required): %s/%s",
             entry, target);

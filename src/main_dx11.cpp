@@ -1429,11 +1429,14 @@ static void genCompileNotify(int n, const char* label, const char* entry, const 
 }
 
 // 卡顿现场快照 (#9705): 主循环帧间隔超2s时枚举本进程全部线程抓RIP+所在
-// 模块偏移(仅 GetThreadContext, 无 StackWalk64/符号锁; 跨线程 Suspend 每线程
-// 仅数 ms 且 10s 冷却) — 显存紧张/WDDM整理期的"假死卡顿"此前只有帧间隔日志
-// 无现场证据(实测 pump=10180ms/pres=3000ms 无法定位持有者)。fcc.exe 内偏移
-// 可用 build\Release\fcc.map 事后符号化。force=true(#2654诊断): 无视冷却
-// 每次抓拍, 主线程也入列(自线程 suspend→getcontext→resume 安全)。
+// 模块偏移。#2655死锁根修: 旧版 SuspendThread→符号化→ResumeThread 在挂起
+// 窗口内取 LoaderLock/堆锁 — 被挂起线程若恰持该锁(igc64 冷编译期高频
+// LoadLibrary)则本函数永久死锁(xin UHD620 首帧>2s 必触发, 实测 RIP 停在
+// ntdll RtlWaitOnAddress, UI 永不显示)。现改为零挂起两段式: 先仅
+// GetThreadContext 采样 RIP 到静态数组(无 malloc 无锁), 结束后统一符号化
+// +打印(锁安全窗口)。运行中线程的 RIP 为瞬时近似值, 诊断足够。fcc.exe 内
+// 偏移可用 build\Release\fcc.map 事后符号化。force=true(#2654诊断): 无视
+// 冷却每次抓拍, 主线程也入列。
 static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
     static double s_lastDumpT = -100.0;
     double now = platformGetTime();
@@ -1442,58 +1445,63 @@ static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
     DWORD pid = GetCurrentProcessId();
-    DWORD selfTid = GetCurrentThreadId();
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
+    struct RipRec { DWORD tid; LONG pri; uint64_t rip; };
+    static RipRec recs[256];
     int n = 0;
     dbgPrint("[卡顿现场] dt=%.0fms 全线程RIP快照%s:\n", dtMs,
              force ? "(含主线程)" : "(主线程=本检测点)");
+    // 第一段: 零挂起采样(无锁无分配, 不存在死锁窗口)
     if (Thread32First(snap, &te)) {
         do {
             if (te.th32OwnerProcessID != pid) continue;
-            HANDLE h =
-                OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+            HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT, FALSE,
+                                  te.th32ThreadID);
             if (!h) continue;
-            if (SuspendThread(h) != (DWORD)-1) {
-                CONTEXT ctx{};
-                ctx.ContextFlags = CONTEXT_CONTROL;
-                if (GetThreadContext(h, &ctx)) {
+            CONTEXT ctx{};
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            if (GetThreadContext(h, &ctx)) {
 #ifdef _M_X64
-                    uint64_t rip = (uint64_t)ctx.Rip;
+                uint64_t rip = (uint64_t)ctx.Rip;
 #else
-                    uint64_t rip = (uint64_t)ctx.Eip;
+                uint64_t rip = (uint64_t)ctx.Eip;
 #endif
-                    HMODULE hm = nullptr;
-                    char name[96] = "(heap/stack)";
-                    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                           (LPCWSTR)rip, &hm) &&
-                        hm) {
-                        wchar_t wpath[MAX_PATH] = {};
-                        if (GetModuleFileNameW(hm, wpath, MAX_PATH) > 0) {
-                            const wchar_t* base = wpath;
-                            for (const wchar_t* q = wpath; *q; ++q)
-                                if (*q == L'\\' || *q == L'/') base = q + 1;
-                            int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, name, 95, nullptr,
-                                                          nullptr);
-                            if (len <= 0) snprintf(name, sizeof(name), "?");
-                        }
-                        dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=%s+0x%llx\n", te.th32ThreadID,
-                                 te.tpBasePri, name,
-                                 (unsigned long long)(rip - (uint64_t)(uintptr_t)hm));
-                    } else {
-                        dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=0x%llx (%s)\n", te.th32ThreadID,
-                                 te.tpBasePri, (unsigned long long)rip, name);
-                    }
-                    n++;
-                }
-                ResumeThread(h);
+                recs[n].tid = te.th32ThreadID;
+                recs[n].pri = te.tpBasePri;
+                recs[n].rip = rip;
+                ++n;
             }
             CloseHandle(h);
             if (n >= 256) break;
         } while (Thread32Next(snap, &te));
     }
     CloseHandle(snap);
+    // 第二段: 采样全部完成后统一符号化+打印(此时取 LoaderLock/堆锁安全)
+    for (int i = 0; i < n; ++i) {
+        HMODULE hm = nullptr;
+        char name[96] = "(heap/stack)";
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)recs[i].rip, &hm) &&
+            hm) {
+            wchar_t wpath[MAX_PATH] = {};
+            if (GetModuleFileNameW(hm, wpath, MAX_PATH) > 0) {
+                const wchar_t* base = wpath;
+                for (const wchar_t* q = wpath; *q; ++q)
+                    if (*q == L'\\' || *q == L'/') base = q + 1;
+                int len = WideCharToMultiByte(CP_UTF8, 0, base, -1, name, 95, nullptr,
+                                              nullptr);
+                if (len <= 0) snprintf(name, sizeof(name), "?");
+            }
+            dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=%s+0x%llx\n", recs[i].tid,
+                     recs[i].pri, name,
+                     (unsigned long long)(recs[i].rip - (uint64_t)(uintptr_t)hm));
+        } else {
+            dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=0x%llx (%s)\n", recs[i].tid,
+                     recs[i].pri, (unsigned long long)recs[i].rip, name);
+        }
+    }
     dbgPrint("[卡顿现场] 完成, %d线程\n", n);
 }
 
@@ -2879,6 +2887,16 @@ static int mainImpl(int argc, char** argv) {
     // 弱GPU自适应画质 — 安装程序模式自动档从"低"起步(安装默认值检测,#2344);
     // 分享程序模式有明确演示意图, 同普通版高档试探(弱机由aq自动降级)
     aq::init(ap.get<bool>("--aq-stress"), selfinst::g_installerMode && !selfinst::g_shareMode);
+
+#ifdef _WIN32
+    // (#2655) GUI 冷缓存启动 → 后台 gen 子进程全量 shader 预热 + 特效抑制门
+    // (aq::warmPending, 图片+UI先出, 编完特效自动渐现) — 根治 Intel/iGPU 老驱动
+    // 冷编译大 shader 数十秒/条期间主线程每帧上屏等待 GPU 队列的启动卡死。
+    // CLI(含 gen/screenshot/installer 打包等)不预热: 它们自管编译或早退。
+    if ((selfinst::g_installerMode || pathArg.empty()) &&
+        !selfinst::hasCliLikeArgs(argc, argv))
+        selfinst::startupShaderWarm();
+#endif
 
     // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
@@ -8586,6 +8604,18 @@ static int mainImpl(int argc, char** argv) {
 
                 // 弱GPU自适应画质 — 每帧评估(EMA+冷却, 内部幂等)
                 aq::tick(s_prevFrameTotal, frameEnd);
+
+#ifdef _WIN32
+                // (#2655) miss 风暴兜底: gen 清单在位但条目冷(升级后源码变更)
+                // 或启动判据未触发的场景 — 累计冷编 miss>60 条(大 shader iGPU
+                // 上数十秒/条=上屏等待风暴)且无预热在跑 → force 增量续编,
+                // 特效暂抑直至编完(已编条目内容寻址 HIT 秒过)。幂等(CAS)。
+                if (!aq::warmPending()) {
+                    int missN = 0;
+                    dx11CompileStats(nullptr, &missN, nullptr);
+                    if (missN > 60) selfinst::startupShaderWarm(true);
+                }
+#endif
 
                 // (#2354) 设备TDR死亡自愈 — 每秒检测GetDeviceRemovedReason;
                 // 死设备Present假成功(画面冻结/presentedFps假60), 唯一可靠恢复=
