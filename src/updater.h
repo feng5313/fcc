@@ -35,8 +35,11 @@ namespace upd {
 // ---- 生命周期 ----
 
 // 启动接线（main_dx11.cpp 在 settingsInit 之后调用一次）：
-// 注册 Env（update.*）、读取上次安装结果标记、启动 worker 线程
-// （延迟 3 分钟首检，此后每 24h；距上次成功检查 <24h 跳过）。
+// 注册 Env（update.*）、读取上次安装结果标记、启动 worker 线程。
+// worker 无定时首检/轮询 — 纯事件驱动（#12500）：仅 notifyUserFileOpen()
+// （用户打开文件，距上次检查含失败 <24h 静默跳过：一天最多自动检查一次，
+// 链接等失败不重试）与 checkNow()（关于页手动按钮，绕过节流）触发，
+// 全部网络在 worker 线程异步执行。
 void init();
 
 // 每帧主线程 tick（renderer.cpp settingsTick() 之后调用）：
@@ -44,9 +47,16 @@ void init();
 // INSTALLING 完成后请求进程退出（重启自身前的优雅退出）。
 void tick();
 
-// 用户手动检查（关于页按钮；绕过 24h 节流，成功后照常更新 last_check）。
+// 用户手动检查（关于页按钮；绕过 24h 节流，用户显式行为不受一天一次限制；
+// 无论成败照常更新 last_check → 随后 24h 内不再自动检查）。
 // 忙碌（Checking/Downloading/Verifying/Installing）时忽略。
 void checkNow();
+
+// 用户打开文件（main_dx11.cpp 启动文件加载完成处调用；仅主 UI 进程，
+// --gen-thumb 缩略图 / --desktop-wallpaper 壁纸等后台进程永不调用）
+// → worker 线程异步自动检查；距上次检查（含失败）<24h 静默跳过：
+// 一天最多自动检查一次，链接等失败不重试（#12500）。
+void notifyUserFileOpen();
 
 // 请求取消（退出路径调用；worker 在每个步骤间隙检查标志）。
 void requestCancel();
@@ -90,6 +100,7 @@ void resetForTest();
 void runCheckOnceForTest();
 const char* stateStrForTest();
 const char* latestForTest();
+long long lastCheckFtForTest();  // 注入形态记录的 last_check（失败也更新, #12500）
 #endif
 
 } // namespace upd

@@ -76,8 +76,6 @@ const wchar_t* kReleasesPage =
     L"https://github.com/feng5313/fcc/releases/latest";
 const uint32_t kCheckTimeoutMs = 15000;    // GitHub API 检查（docs §4.5）
 const uint32_t kDownloadTimeoutMs = 60000; // 大文件下载每步接收超时
-const int kFirstCheckDelaySec = 3 * 60;    // 启动后 3 分钟首检
-const int kFirstCheckDelaySecMock = 5;     // mock：5 秒（便于 debug-server 观测）
 const DWORD kInstallerWaitMs = 10 * 60 * 1000;    // 安装器等待上限 10 分钟
 const wchar_t* kPayUpdRegKey = L"Software\\FlowSeeSee\\pay_upd";  // docs/pay.md §5.1
 
@@ -613,7 +611,8 @@ bool readPlanFile(const std::wstring& path, Plan& p) {
 // worker 侧控制
 // ============================================================================
 std::atomic<bool> g_cancel{false};
-std::atomic<bool> g_wake{false};          // 手动检查请求
+std::atomic<bool> g_wake{false};          // 手动检查请求（关于页按钮）
+std::atomic<bool> g_fileOpen{false};      // 用户打开文件事件（异步自动检查触发）
 std::atomic<bool> g_inited{false};
 std::atomic<bool> g_exitRequested{false}; // INSTALLING 完成 → tick 退出进程
 std::atomic<int64_t> g_lastCheckFt{0};
@@ -646,7 +645,8 @@ void persistLastCheck(int64_t ft) {
 
 bool failCheck(const char* why) {
     setState(St::Failed, why);
-    return false;  // 检查失败静默（无弹窗；关于页仅状态行）
+    return false;  // 检查失败静默（无弹窗；关于页仅状态行）；last_check 已于
+                   // 发起时记录 → 24h 内不重试（#12500）
 }
 
 // 安装启动（真实形态）：备份→复制 stage→写计划→拉起 stage→请求退出。
@@ -732,9 +732,12 @@ bool autoFlow(const ReleaseInfo& ri) {
 }
 
 // 一次完整检查（worker / 手动 / 测试共用）。返回 false=FAILED。
+// 发起即记录 last_check（无论成败）：一天最多自动检查一次，链接等失败不
+// 重试（#12500）——worker 24h 节流据此判定，失败后当天不再自动发起。
 bool runCheck(bool manual) {
     if (busyState()) return false;
     setState(St::Checking);
+    persistLastCheck(nowFt());
 
     std::string body;
     bool ok = false;
@@ -763,7 +766,6 @@ bool runCheck(bool manual) {
         std::lock_guard<std::mutex> lk(g_mx);
         g_latest = ri.version;
     }
-    persistLastCheck(nowFt());
 #ifndef UPDATER_CORE_ONLY
     if (!mockEnabled()) writePayUpdSz(L"latest", ri.version);  // §5.1 提醒数据
 #endif
@@ -825,39 +827,26 @@ void registerUpdaterEnv() {
 }
 
 void workerLoop() {
-    const bool fastMock = mockEnabled();
-    const int firstDelaySec = fastMock ? kFirstCheckDelaySecMock : kFirstCheckDelaySec;
-    auto t0 = std::chrono::steady_clock::now();
-    bool ranFirst = false;
-    LOGI("[updater] worker 启动 firstDelay=%ds lastCheckFt=%lld\n", firstDelaySec,
+    LOGI("[updater] worker 启动(事件驱动: 用户打开文件/手动按钮触发, 无定时首检) "
+         "lastCheckFt=%lld\n",
          (long long)g_config.updateLastCheckFt);
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(g_cvMx);
-            g_cv.wait_for(lk, std::chrono::seconds(1),
-                          [] { return g_cancel.load() || g_wake.load(); });
+            g_cv.wait(lk, [] { return g_cancel.load() || g_wake.load() ||
+                                      g_fileOpen.load(); });
         }
         if (g_cancel.load()) return;
         if (g_wake.exchange(false)) {
-            runCheck(true);
+            runCheck(true);   // 手动(关于页按钮): 用户显式行为, 绕过 24h 节流
             continue;
         }
-        auto elapsed =
-            std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::steady_clock::now() - t0)
-                .count();
-        if (!ranFirst && elapsed >= firstDelaySec) {
-            ranFirst = true;
-            // 距上次成功检查 <24h 跳过（重启续期场景）
-            LOGI("[updater] 首检到期 elapsed=%llds skip=%d\n",
-                 (long long)elapsed,
-                 shouldSkipCheck(g_config.updateLastCheckFt, nowFt()) ? 1 : 0);
-            if (!shouldSkipCheck(g_config.updateLastCheckFt, nowFt()))
+        // 用户打开文件 → 异步检查；距上次检查(含失败)<24h 跳过：
+        // 一天最多自动检查一次, 链接等失败不重试(#12500)
+        if (g_fileOpen.exchange(false)) {
+            if (!shouldSkipCheck(g_lastCheckFt.load(), nowFt()))
                 runCheck(false);
-            continue;
         }
-        if (ranFirst && !shouldSkipCheck(g_lastCheckFt.load(), nowFt()))
-            runCheck(false);
     }
 }
 
@@ -979,7 +968,8 @@ bool parseReleaseJson(const std::string& json, ReleaseInfo& out) {
     }
 }
 
-// 距上次成功检查 <24h → 跳过（last_check 持久化节流；重启续期场景）
+// 距上次检查（含失败）<24h → 跳过（last_check 持久化节流；重启续期场景）。
+// 一天最多自动检查一次；链接等失败同样记录时刻 → 当天不重试（#12500）
 bool shouldSkipCheck(long long lastCheckFt, long long nowFt) {
     constexpr int64_t k24hFt = 86400LL * 10000000LL;
     if (lastCheckFt <= 0) return false;
@@ -1008,7 +998,7 @@ void init() {
     g_lastCheckFt.store(g_config.updateLastCheckFt);
     g_inited = true;
     if (!updateEnabled()) {
-        // 非安装版：不启动 worker（不联网首检/24h 检查、不提醒、不自动安装）
+        // 非安装版：不启动 worker（不联网检查、不提醒、不自动安装）
         LOGI("[updater] 非安装版 — 不检查更新(worker 未启动)\n");
         return;
     }
@@ -1046,6 +1036,21 @@ void tick() {
 #endif
 }
 
+// 用户打开文件（#12500：主进程 main 启动文件加载后调用；后台进程
+// --gen-thumb/--desktop-wallpaper 等永不调用）→ worker 线程异步检查，
+// 距上次检查（含失败）<24h 静默跳过：一天最多自动检查一次，失败不重试。
+void notifyUserFileOpen() {
+#ifndef UPDATER_CORE_ONLY
+    if (!updateEnabled()) return;
+    if (!g_inited.load()) return;  // init 之前不会发生(调用点在其后), 防御
+    {
+        std::lock_guard<std::mutex> lk(g_cvMx);  // 锁内置位防丢失唤醒
+        g_fileOpen = true;
+    }
+    g_cv.notify_all();
+#endif
+}
+
 void checkNow() {
 #ifndef UPDATER_CORE_ONLY
     if (!updateEnabled()) return;  // 非安装版不检查更新（风主令#10362）
@@ -1055,12 +1060,22 @@ void checkNow() {
         std::thread([] { runCheck(true); }).detach();
         return;
     }
-    g_wake = true;
+    {
+        std::lock_guard<std::mutex> lk(g_cvMx);  // 锁内置位防丢失唤醒
+        g_wake = true;
+    }
     g_cv.notify_all();
 #endif
 }
 
-void requestCancel() { g_cancel = true; }
+// 阻塞 wait 下必须显式唤醒退出（worker 无 1s 超时兜底了）
+void requestCancel() {
+    g_cancel = true;
+    {
+        std::lock_guard<std::mutex> lk(g_cvMx);
+        g_cv.notify_all();
+    }
+}
 
 int runOrchestrator(const std::string& planPathUtf8) {
     Plan p;
@@ -1269,6 +1284,8 @@ const char* latestForTest() {
     s = snap().latest;
     return s.c_str();
 }
+
+long long lastCheckFtForTest() { return g_testLastCheckFt; }
 
 bool sha256HexForTest(const void* data, size_t n, std::string& outHex) {
     Sha256 h;

@@ -3033,8 +3033,9 @@ static int mainImpl(int argc, char** argv) {
     }
 
     // ---- P5 自动更新接线（docs/pay.md §4.5）：settingsInit 之后（读 update
-    // 配置与 last_check）、窗口创建之前；worker 延迟 3 分钟首检（mock 5 秒），
-    // 全部网络在 worker 线程，失败静默。----
+    // 配置与 last_check）、窗口创建之前；worker 纯事件驱动（#12500：用户
+    // 打开文件异步检查/关于页手动按钮，无定时首检），全部网络在 worker
+    // 线程，失败静默。----
     upd::init();
 
     // ---- P6 崩溃报告接线（docs/pay.md §4.6）：崩溃标记检测（有则 Toast +
@@ -3225,6 +3226,14 @@ static int mainImpl(int argc, char** argv) {
                  : g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
     dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
              (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
+
+    // ---- (#12500 风主令) 用户打开文件 → 异步触发更新检查 ----
+    // 仅真实用户文件打开（双击关联/打开对话框新实例/带参启动；无参数启动的
+    // 内嵌图 embeddedDisplay 不算）；后台进程（--desktop-wallpaper 登录自启
+    // 壁纸工作进程等）不触发；--gen-thumb 等更早退出永不至此。worker 线程
+    // 异步执行 + 24h 节流（一天最多一次，链接等失败不重试），不阻塞首帧。
+    if (!g_viewer.embeddedDisplay && !desktopWallpaperCli && !g_viewer.images.empty())
+        upd::notifyUserFileOpen();
 
     // ---- 获取屏幕尺寸 (粒子簇需要fbW/fbH且需在sidecar解析前kick) ----
     int fbW = GetSystemMetrics(SM_CXSCREEN);

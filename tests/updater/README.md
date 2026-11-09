@@ -35,6 +35,7 @@ build_pay_tests\updater_tests.exe
 | 状态机 | http 注入三态：AVAILABLE / UP_TO_DATE / FAILED（网络失败、解析失败）；auto 链 DOWNLOADING→VERIFYING→READY（确定性 payload 落注入临时目录）；sha 不匹配→删产物→FAILED |
 | 备份/回滚 | 目录注入：fcc.json 备份→破坏→回滚恢复（#2624 起单文件，language.json 已废除）；空目录；回滚源缺失不崩溃 |
 | 24h 节流 | 0/负数不跳过；<24h 跳过；恰满 24h 检查 |
+| 失败不重试（#12500） | 检查发起即记录 last_check：网络失败/解析失败后 FAILED 且时刻已记录 → <24h 跳过（一天最多自动检查一次，链接等失败不重试）；恰满 24h 允许下次；成功路径语义不变 |
 
 ## 未覆盖（设计取舍，说明）
 
@@ -47,12 +48,16 @@ build_pay_tests\updater_tests.exe
 ## mock 端到端（真实 fcc.exe，验收用）
 
 ```bat
+rem #12500: 自动检查为事件驱动 — 仅用户打开文件时异步触发（≤1次/天, 失败不
+rem 重试）；无文件参数启动/后台进程(--gen-thumb/--desktop-wallpaper)不检查。
+rem 需安装版(update.enabled=true; 开发树 exe 不启动 worker)。
 set FCC_UPD_MOCK=1
-build\RelWithDebInfo\RelWithDebInfo\fcc.exe --debug-server --no-exit --exit-sec 60
-:: 另开终端（mock 首检 5 秒后开始流转）：
+"%LOCALAPPDATA%\fcc\fcc.exe" 某图.jpg --debug-server --no-exit --exit-sec 60
+:: 另开终端（打开文件后异步流转；不带文件参数启动则保持 IDLE=不检查）：
 curl http://127.0.0.1:8620/env?prefix=update.
 :: auto 链验证（config.* 全字段桥实时可写）：
 curl -X POST http://127.0.0.1:8620/env -d "{\"config.update.auto_enabled\":true}"
 curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('update.state')"
 :: 预期流转：CHECKING → AVAILABLE（remind Toast）→ DOWNLOADING → VERIFYING → READY（mock 停于此，无安装副作用）
+:: 24h 节流：再次带文件启动 → update.last_check 已记录（config.update.last_check）→ 保持 IDLE 不再检查
 ```

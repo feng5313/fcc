@@ -429,7 +429,8 @@ struct FccConfig {
     // 自动更新（docs/pay.md §4.5 / §5.2 P5；fcc.json "update" 节）
     bool updateRemindEnabled = true;  // 有新版本时提醒（Toast；默认开）
     bool updateAutoEnabled = false;   // 自动下载并静默安装（默认关）
-    long long updateLastCheckFt = 0;  // 上次成功检查时刻（FILETIME；<24h 跳过检查）
+    long long updateLastCheckFt = 0;  // 上次检查尝试时刻（FILETIME，无论成败；
+                                      // <24h 不再自动检查：一天最多一次，失败不重试 #12500）
 
     // 崩溃报告（docs/pay.md §4.6；fcc.json "crash" 节）
     // 禁用崩溃报告弹窗（默认勾选，#11606）：勾选 = 启动时不自动弹报告窗口，

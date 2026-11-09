@@ -11,6 +11,7 @@
 //      + sha 不匹配 → 删除产物 → FAILED
 //   6. 备份/回滚（目录注入，绝不触碰真实 %LOCALAPPDATA%）
 //   7. 24h 节流（shouldSkipCheck 边界）
+//   8. 失败不重试（#12500）：网络/解析失败也记录 last_check → <24h 跳过
 //
 // 编译运行：见 tests/updater/README.md（cl 命令行，产物 build_pay_tests/）。
 // 测试工作目录全部位于 build_pay_tests\upd_work\（build_* 已 gitignore）。
@@ -381,6 +382,56 @@ static void testThrottle() {
     CHECK(!upd::shouldSkipCheck(now - 25 * h1, now));
 }
 
+// =====================================================================================
+// T8 失败不重试（#12500：检查发起即记录 last_check，无论成败）
+// =====================================================================================
+static void testFailNoRetry() {
+    banner("fail records last_check, no retry within 24h (#12500)");
+    auto dir = [](const char *name) {
+        std::filesystem::path p = g_work / name;
+        std::error_code ec;
+        std::filesystem::create_directories(p, ec);
+        return p;
+    };
+    std::string tempUtf8 = wideToUtf8Str(dir("t8_temp").wstring());
+    std::string instUtf8 = wideToUtf8Str(dir("t8_install").wstring());
+    std::string bakUtf8 = wideToUtf8Str((g_work / "t8_backup").wstring());
+    const int64_t h1 = 3600LL * 10000000LL;
+    const int64_t day = 24 * h1;
+
+    // ① 网络失败 → FAILED 且 last_check 已记录（发起即记录，非成功才记录）
+    upd::resetForTest();
+    upd::setDirsForTest(instUtf8.c_str(), bakUtf8.c_str(), tempUtf8.c_str(),
+                        "9.9.9");
+    upd::setAutoForTest(false, false);
+    upd::setHttpForTest(injectHttp);
+    g_httpFail = true;
+    CHECK(upd::lastCheckFtForTest() == 0);  // reset 基线
+    upd::runCheckOnceForTest();
+    CHECK(strcmp(upd::stateStrForTest(), "FAILED") == 0);
+    long long last = upd::lastCheckFtForTest();
+    CHECK(last > 0);                                   // 失败也记录
+    CHECK(upd::shouldSkipCheck(last, last + 1));       // <24h → 不重试
+    CHECK(upd::shouldSkipCheck(last, last + day - 1)); // 差 1 tick 满 24h
+    CHECK(!upd::shouldSkipCheck(last, last + day));    // 恰满 24h → 允许下次
+
+    // ② 解析失败同样记录（last_check 单调推进）
+    g_httpFail = false;
+    g_releaseBody = "<html>rate limited</html>";
+    upd::runCheckOnceForTest();
+    CHECK(strcmp(upd::stateStrForTest(), "FAILED") == 0);
+    CHECK(upd::lastCheckFtForTest() >= last);
+
+    // ③ 成功路径照常记录（语义不变）
+    g_releaseBody = makeReleaseJson("v9.9.9", upd::mockPayloadShaForTest());
+    upd::runCheckOnceForTest();
+    CHECK(strcmp(upd::stateStrForTest(), "UP_TO_DATE") == 0);
+    CHECK(upd::lastCheckFtForTest() > 0);
+
+    upd::setHttpForTest(nullptr);
+    upd::resetForTest();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     {
@@ -400,6 +451,7 @@ int main() {
     testStateMachine();
     testBackupRollback();
     testThrottle();
+    testFailNoRetry();
 
     printf("\n=====================================================\n");
     printf("updater tests: %d passed, %d failed\n", g_pass, g_fail);
