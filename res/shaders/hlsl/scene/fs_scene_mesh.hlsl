@@ -8,8 +8,9 @@
 //   wrap双面漫反射 + 环境光黑图兜底0.30 + GGX双叶高光(窄roughness+宽0.75)
 //   + Schlick/Smith + 各向异性HSV结构色掠射角色相偏移 + 解析值噪声法线贴图
 //   (仅高光) + 水下波纹UV扰动开关
-// 输出: 预乘alpha (pass0/1=(rgb,1)不透明; pass2=(rgb·a, a)软alpha over)
-// pass: 0=不透明批cutout(过cutoff即不透明画) 1=透明批硬texel(写深, 软texel留给pass2) 2=透明软alpha
+// 输出: 预乘alpha (pass0/1=(rgb,1)不透明; pass2=(rgb·a, a)软alpha over+写深)
+// pass: 0=不透明批cutout(过cutoff即不透明画) 1=透明批硬texel(a≥0.996写深)
+//       2=透明批混合+写深(a∈[cutoff,0.996) 预乘over) 3=阴影深度pass(VS专用)
 //
 // ---- 场景域绑定表 (gpu_scene_dx11.cpp 与本文件同步维护) ----
 //   t4  = MatParamBuf StructuredBuffer<float4> 2/材质 [baseColor][roughness,texIdx,-,-]
@@ -56,7 +57,7 @@ cbuffer SceneDrawCB : register(b1) {
     int    uPass;          // 0=不透明 1=透明硬texel 2=透明软alpha
     int    uMatrixCount;   // 蒙皮矩阵行数(VS guard用; FS不读 — 布局同步#2517)
     float4 uMatBase;       // baseColor rgba
-    float4 uMatRp;         // [roughness, texFlag(1=有贴图texel直出), -, -]
+    float4 uMatRp;         // [roughness, texFlag(1=有贴图texel直出), alphaBlend声明, -]
 };
 
 struct PsIn {
@@ -133,15 +134,24 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     if (texFlag > 0.5) alpha *= texel.a;
 
     // ---- alpha档 ----
-    // #2644: pass0=不透明批cutout语义 — 过cutoff即按不透明画(硬边镂空)。
-    // 原实现对pass0/1统一把 [cutoff,0.996) 软texel丢弃"留给pass2", 但不透明批
-    // 子网格永不进pass2 → 贴图放大时双线性插值在alpha孤岛边缘产生大量中间值
-    // texel全被丢 → 壳面镂空穿模(近看严重, 远看mip预平均alpha≈1幸免)。
-    // pass1=透明批硬texel写深pass, 软texel留给pass2真alpha预乘混合(不变)。
+    // #2644v4: 透明批=预乘over混合+写深度(毛发/植被/镂空壳体行业标准做法)。
+    //   pass0=不透明批cutout(过cutoff即不透明画, 兜底无声明alpha贴图素材)
+    //   pass1=透明批硬texel(a≥0.996 不透明写深)
+    //   pass2=透明批其余(a∈[丢线,0.996) 预乘over混合+写深度):
+    //     BLEND声明材质(uMatRp.z=1): 丢线=0.004仅剔全透明 — glTF BLEND语义
+    //     无cutoff; 写深使壳面几何实心(资产UV落透明区/放大插值中间alpha不再
+    //     透壳=穿模根除), alpha全量参与颜色混合=毛发/软边淡出保真。
+    //     MASK/未声明: 丢线=cutoff(glTF MASK语义)。
+    //     真透明素材(glass)整体变单层实写 — 查看器可接受取舍(排序无关化)。
+    //   pass3=阴影深度pass(VS专用, FS不到)
+    // 不透明批原实现把[cutoff,0.996)丢给pass2但该批永不进pass2 → 放大插值
+    // 中间alpha壳面被吃空=镂空穿模(远看mip预平均alpha≈1幸免)。
     float cutoff = max(uPbr2.y, 0.004);
-    if (alpha < cutoff) discard;
+    float dropLine = cutoff;
+    if (uMatRp.z > 0.5) dropLine = 0.004;   // BLEND声明: 仅剔全透明底线
+    if (alpha < dropLine) discard;
     if (uPass == 1 && alpha < 0.996) {
-        discard; // 透明批软texel → 留给pass2
+        discard; // 透明批: 硬texel之外全留给pass2(混合+写深)
     }
     // (pass2 任意 alpha∈(cutoff,0.996) 软texel到此; a>=0.996已在pass1画过 —
     //  pass2再画一遍over(a≈1)结果等价不透明, 无害)
@@ -198,10 +208,10 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     C.iblCtl = float4(uIbl.x > 0.5 ? 1.0 : 0.0, uIbl.y, 0.0, 0.0);
     float3 rgb = pbrShadeCore(baseColor, Nspec, C, uSmp);
 
-    // ---- 预乘输出 (pass0/1 不透明写深; pass2 软alpha over混合) ----
-    if (uPass != 2) {
-        oCol = float4(rgb, 1.0);
-    } else {
+    // ---- 预乘输出 (pass0/1 不透明写深; pass2 预乘over混合+写深) ----
+    if (uPass == 2) {
         oCol = float4(rgb * alpha, alpha);
+    } else {
+        oCol = float4(rgb, 1.0);
     }
 }

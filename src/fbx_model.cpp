@@ -256,6 +256,25 @@ bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p) {
 // mip 金字塔构建 — 共享算子(声明见 fbx_model.h)
 void buildMips(FbxTexture& tex) {
     int w = tex.w, h = tex.h;
+    // #2644: 二值覆盖类贴图(毛发/植被镂空: alpha只有0/255主体+极少过渡)的
+    // mip降采样alpha用max(覆盖率保持 — 业界植被/毛发标准工序)。纯mean会让
+    // 高频发丝缝隙逐级稀释alpha(1-2级mip后整面~0.5糊状) → LOD采样半透明
+    // 壳乱序透视=穿模。渐变透明(玻璃/烟)贴图保持mean(混合保真)。
+    bool binaryAlpha = false;
+    {
+        const size_t n = (size_t)tex.w * tex.h;
+        if (n > 0 && !tex.rgba.empty()) {
+            size_t any = 0, soft = 0;
+            for (size_t i = 0; i < n; ++i) {
+                const unsigned a = (tex.rgba[i] >> 24) & 0xFF;
+                if (a < 250) {
+                    ++any;
+                    if (a > 0) ++soft;
+                }
+            }
+            binaryAlpha = any > 0 && (double)soft / (double)n < 0.02;
+        }
+    }
     tex.mipOffsets.clear();
     tex.mipOffsets.push_back(0);
     size_t srcBase = 0;  // 源级基址 — rgba 是全链拼接存储!
@@ -279,7 +298,10 @@ void buildMips(FbxTexture& tex) {
                 int a00 = ch(*p00, 24), a01 = ch(*p01, 24), a10 = ch(*p10, 24), a11 = ch(*p11, 24);
                 int64_t sa = a00 + a01 + a10 + a11;
                 uint32_t r, g, b, a;
-                a = (uint32_t)(sa / 4);
+                // 二值覆盖类: max保覆盖(相邻max级联, 高mip发丝并成实片);
+                // RGB仍按原alpha加权(边缘不预乘发黑)
+                a = binaryAlpha ? (uint32_t)std::max({a00, a01, a10, a11})
+                                : (uint32_t)(sa / 4);
                 if (sa > 0) {  // alpha 加权（半透明边缘不预乘发黑）
                     r = (uint32_t)((ch(*p00, 0) * a00 + ch(*p01, 0) * a01 + ch(*p10, 0) * a10 +
                                     ch(*p11, 0) * a11) /
