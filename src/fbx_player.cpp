@@ -1481,7 +1481,8 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
       b.centroid[1] = r.centroid.y;
       b.centroid[2] = r.centroid.z;
       b.transparent = r.trans;
-      out.desc.submeshes.push_back(b);    }
+      out.desc.submeshes.push_back(b);
+    }
   }
   out.desc.materials.clear();
   out.desc.materials.reserve(s.materials.size());
@@ -1491,7 +1492,6 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
     bm.roughness = fm.roughness;
     bm.texture = fm.texture;
     bm.doubleSided = fm.doubleSided;
-    bm.alphaBlend = fm.alphaBlend;
     out.desc.materials.push_back(bm);
   }
   out.desc.textures.clear();

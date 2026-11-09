@@ -82,8 +82,6 @@ struct BuildMaterial {
   float roughness = 0.75f;
   int texture = -1;             // 纹理表索引; -1=无(白)
   bool doubleSided = false;     // 双面材质: 渲染禁背面剔除(glTF doubleSided)
-  bool alphaBlend = false;      // glTF alphaMode=BLEND/MASK声明: 透明批丢线
-                                // 降为全透明底线(仅剔a≈0), alpha全量混合保真
 };
 
 struct BuildSubMesh {

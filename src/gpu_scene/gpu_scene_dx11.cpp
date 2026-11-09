@@ -21,9 +21,8 @@
 // 绘制语义与 CPU光栅/GL版逐项同构:
 //   - 背面剔除: GL(y-up)CCW正面 ≡ DX(y-down)默认CW=front(坐标系翻转抵消),
 //     CullBack; 双面材质CullNone; 双面着色NdotV翻转(FS)
-//   - 不透明 pass0 深度写入; 透明批次视深远→近排序, texel分层:
-//     pass1(硬a≥0.996写深,blend关) + pass2(其余预乘over混合+写深 #2644:
-//     alpha参与混合保软边, 写深防封闭壳前后层乱序透视=穿模)
+//   - 不透明 pass0 深度写入; 透明批次视深远→近排序,
+//     pass1(不透明texel写深, blend关) + pass2(软alpha预乘over, 深度只测不写)
 //   - alpha<cutoff discard; trilinear mip; REPEAT/MIRROR寻址; 水下波纹UV扰动
 //   - zNear/zFar/相机/光照方向重建 = renderScene 同公式
 //   - GL NDC z∈[-1,1] → D3D [0,1]: CPU侧一次性 zFix 矩阵左乘VP
@@ -416,7 +415,6 @@ struct SceneGpu::Impl {
     float roughness;
     int texture;
     bool doubleSided;
-    bool alphaBlend;   // glTF BLEND/MASK声明 → 透明批丢线=全透明底线
   };
   std::vector<CpuMaterial> cpuMaterials;
   struct SubmeshDraw {
@@ -1301,14 +1299,12 @@ struct SceneGpu::Impl {
       float roughness = 0.75f;
       int texIdx = -1;
       bool doubleSided = false;
-      bool alphaBlend = false;
       if (s.matIdx >= 0 && s.matIdx < (int)cpuMaterials.size()) {
         const CpuMaterial& m = cpuMaterials[s.matIdx];
         memcpy(baseColor, m.baseColor, sizeof(baseColor));
         roughness = m.roughness;
         texIdx = m.texture;
         doubleSided = m.doubleSided; // glTF doubleSided 禁背面剔除
-        alphaBlend = m.alphaBlend;   // glTF BLEND/MASK声明 → 丢线降0.004
       }
       ID3D11ShaderResourceView* texSrv = whiteSrv;
       bool hasTex = false;
@@ -1324,7 +1320,6 @@ struct SceneGpu::Impl {
       memcpy(cb1.matBase, baseColor, sizeof(cb1.matBase));
       cb1.matRp[0] = roughness;
       cb1.matRp[1] = hasTex ? 1.0f : 0.0f;
-      cb1.matRp[2] = alphaBlend ? 1.0f : 0.0f;  // #2644: BLEND声明→丢线0.004
       writeCb(cbDraw, &cb1, sizeof(cb1));
       // 双面材质禁背面剔除; 单面恢复(材质间状态切换)
       ctx->RSSetState(doubleSided ? rsNone : rsCull);
@@ -1336,14 +1331,14 @@ struct SceneGpu::Impl {
 
     // pass0: 不透明 (blend关, 深度写)
     for (int i = 0; i < opaqueCount; ++i) drawSub(drawOrder[i], 0);
-    // pass1: 透明批硬texel a≥0.996 (blend关, 深度写)
+    // pass1: 透明的不透明texel (blend关, 深度写 — 复刻CPU逐像素语义)
     for (SubmeshDraw* s : trans) drawSub(*s, 1);
-    // pass2: 透明批其余a∈[cutoff,0.996) (#2644v3: 预乘over混合+写深 — 毛发/
-    // 植被资产行业标准: alpha参与混合保软边, 写深防封闭壳前后层乱序透视=穿模)
+    // pass2: 透明软alpha (预乘over, 深度只测不写)
     ctx->OMSetBlendState(bsOver, nullptr, 0xFFFFFFFF);
-    ctx->OMSetDepthStencilState(dsWrite, 0);
+    ctx->OMSetDepthStencilState(dsTest, 0);
     for (SubmeshDraw* s : trans) drawSub(*s, 2);
     ctx->OMSetBlendState(bsOff, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(dsWrite, 0);
     drawnTris = tris;
 
     // 解绑RT (GL bindFramebuffer(0)对应; 亦避免CopyResource源仍绑RTV的使用
@@ -1449,7 +1444,6 @@ bool SceneGpu::build(const BuildDesc& desc) {
     cm.roughness = m.roughness;
     cm.texture = m.texture;
     cm.doubleSided = m.doubleSided;
-    cm.alphaBlend = m.alphaBlend;
     impl_->cpuMaterials.push_back(cm);
   }
   return impl_->build(desc);
