@@ -64,6 +64,8 @@ enum SrvSlot {
                            //   [Δpos.xyz,_][Δnor.xyz,_]; #2605 vs_morph模块)
     kTMorphInfo    = 21,  // StructuredBuffer<int4> [128] morph声明表 (A行[type]
                            //   =vbBase|-1/位图/数/wMin; B行[64+type]=4偏移)
+    kTSlotNormal   = 22,  // StructuredBuffer<int> [512] #2662 槽→器物法线槽
+                           //   (-1=无; fs_particle_mesh uSlotNormal, render/E)
     // ---- 纹理: t = 32 + 原GL纹理单元 ----
     kTexFirst      = 32,
     kTAtlas        = 32,  // Texture2DArray 图集 (GL u0, render/E)

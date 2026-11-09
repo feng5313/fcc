@@ -1145,6 +1145,7 @@ target_sources(fcc PRIVATE
     src/particle/procedural_textures4.cpp
     src/particle/procedural_textures5.cpp
     src/particle/procedural_textures6.cpp  # #2605: 器物10变体程序化纹理
+    src/particle/procedural_textures7.cpp  # #2662: 器物10变体专用结构化法线贴图
     src/particle/procedural_meshes2.cpp
     src/particle/procedural_meshes3.cpp
     src/particle/procedural_meshes4.cpp  # #2605: 器物10种程序化3D mesh

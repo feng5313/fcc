@@ -430,6 +430,12 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vLight=0;o.vCamPitch=0;o.vRim=0;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vVel=float3(0,0,0);o.vSeed=0.0;o.vAge=0.0;o.vImpact=float2(0,0);o.vImpactStr=0.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;
         }
         float3 mpos; float2 muv; float3 mnor=float3(0,0,0); float3 mnorTrue=float3(0,0,0);
+        // #2662: 器物/模型域(behavior17/18)真UV切线基 — 供FS结构化法线贴图
+        // T/B对齐(u向梯度正确; 旧固定mesh X/Y基对旋转体侧壁/box顶面错向)。
+        // 展开流vi-1/vi+1=同三角形邻居 → 数值差分解2x2得∂pos/∂u,∂pos/∂v;
+        // 退化(det≈0极点cap)回退mesh X/Y轴=原行为。蒙皮/变形前基向量
+        // (原始mesh系, 后续与mnor同链旋转)
+        float3 lTan=float3(1.0,0.0,0.0); float3 lBit=float3(0.0,1.0,0.0);
         if(flakeBB){
             if(vi>=6){
     o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vLight=0;o.vCamPitch=0;o.vRim=0;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vVel=float3(0,0,0);o.vSeed=0.0;o.vAge=0.0;o.vImpact=float2(0,0);o.vImpactStr=0.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;
@@ -450,6 +456,30 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             float4 d0=meshVerts[(sv+vi)*2];
             float4 d1=meshVerts[(sv+vi)*2+1];
             mpos=d0.xyz; muv=float2(d0.w,d1.x); mnor=d1.yzw; mnorTrue=mnor;
+            // #2662 数值切线(蒙皮前原始顶点; 邻居=同tri展开流±1)
+            if(uBehaviorAlias(min((uint)ti, 63u)) == 17u
+               || uBehaviorAlias(min((uint)ti, 63u)) == 18u){
+                int tBase = vi - vi % 3;
+                int na = tBase + (vi + 1) % 3;
+                int nb = tBase + (vi + 2) % 3;
+                float4 e0=meshVerts[(sv+na)*2];
+                float4 e0b=meshVerts[(sv+na)*2+1];
+                float4 e1=meshVerts[(sv+nb)*2];
+                float4 e1b=meshVerts[(sv+nb)*2+1];
+                float2 dUV1=float2(e0.w,e0b.x)-muv;
+                float2 dUV2=float2(e1.w,e1b.x)-muv;
+                float3 dP1=e0.xyz-mpos;
+                float3 dP2=e1.xyz-mpos;
+                float detT = dUV1.x*dUV2.y - dUV1.y*dUV2.x;
+                if(abs(detT) > 1e-9){
+                    float3 tT=(dP1*dUV2.y - dP2*dUV1.y)/detT;
+                    float3 tB=(dP2*dUV1.x - dP1*dUV2.x)/detT;
+                    float tlT=length(tT), tlB=length(tB);
+                    if(tlT>1e-6 && tlB>1e-6){
+                        lTan=tT/tlT; lBit=tB/tlB;
+                    }
+                }
+            }
             // 鱼pass(-2)是统一分支: 本 draw 全部顶点走 vs_fish_* 体轴动画,
             // 不读骨骼缓冲。行为域6再挡动态鱼扩展被画进其他 pass 的情况。
             [branch]
@@ -999,8 +1029,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         float3x3 my17=float3x3(cy17,0,sy17, 0,1,0, -sy17,0,cy17);  // Ry(yaw) ≡GLSL
         rp=mul(mul(mpos,mx17),my17); rn=mul(mul(mnor,mx17),my17);
         rnr=mul(mul(mnorTrue,mx17),my17);
-        rtan = mul(mul(float3(1,0,0),mx17),my17);
-        rbit = mul(mul(float3(0,1,0),mx17),my17);
+        // #2662: 数值UV切线基(退化回退X/Y=原行为) — 结构化法线对齐
+        rtan = mul(mul(lTan,mx17),my17);
+        rbit = mul(mul(lBit,mx17),my17);
     } else {
         rp=mul(mul(mpos,mx),mz); rn=mul(mul(mnor,mx),mz); rnr=mul(mul(mnorTrue,mx),mz);  // GL: M*v (column-major)
         rtan = mul(mul(float3(1,0,0),mx),mz);  // GL: M*v (column-major)

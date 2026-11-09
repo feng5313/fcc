@@ -9,7 +9,7 @@
 // 1 易拉罐: 拉丝铝+红彩印白飘带+顶盖拉环面板
 // 2 瓷花瓶: 白釉开片+青花(浪纹/缠枝/莲瓣/回纹口沿)
 // 3 瓦罐:   陶土斑驳+拉坯轮纹+窑变斑点+深色口沿内腔
-// 4 木箱:   松木板条+钢印框+箭头+铆钉
+// 4 木箱:   立方体亮橙松木板条箱+框木钉列(#2662重做)
 // 5 宝箱:   横橡木板+铁箍铆钉窄条+铜锁牌钥匙孔
 // 6 油桶:   铁红漆+双筋高光+白警示标(火焰图腾)+锈斑
 // 7 橡木桶: 立拼桶板+烙印椭圆标+镀锌箍铆钉
@@ -509,45 +509,57 @@ Texture makeClayPot(uint32_t seed) {
     return t.tex;
 }
 
-// ── 4 木箱: 松木板条+钢印 ──
-// 分区: FRONT u[0.02,0.98]v[0.02,0.66] / SIDE u[*,0.68-0.84] /
-// TOP u[*,0.86-0.985] / FRAME u[0.002-0.016]v[0.02-0.66]
+// ── 4 木箱(#2662重做, 参考Wooden_Crate.png): 立方体亮橙松木板条箱 ──
+// 分区(与mesh kind4 UV矩形一致): FACE u[0.03,0.97]v[0.03,0.50] 5竖板 /
+// SIDE v[0.53,0.72] 5竖板 / TOP v[0.75,0.90] 4横板 / FRAME v[0.93,0.995]
+// 素木竖纹+中央钉列
 Texture makeCrate(uint32_t seed) {
     ArtTex t(256, seed);
     t.fill(96, 70, 44);
-    // FRAME条(2px宽×竖纹)
-    for (int y = 5; y <= 169; y++)
-        for (int x = 0; x <= 4; x++) {
-            float v = (float)y / 255.0f;
-            float n = vnoisePeriodic((float)x * 0.5f, v * 30.0f, 256);
-            int d = (int)((n - 0.5f) * 26);
-            t.put(x, y, 118 + d, 86 + d, 54 + d);
+    // 前後大区(y 8-127): 5竖板条(亮橙松木+竖木纹+中棕细缝, 参考图Wooden_Crate.png)
+    planksVertical(t, 8, 247, 8, 127, 5, 204, 160, 108, 150, 114, 70,
+                   92, 62, 36, seed);
+    // 侧区(y 135-184): 5竖板条(稍暗一档=侧面受光差)
+    planksVertical(t, 8, 247, 135, 184, 5, 192, 150, 100, 140, 106, 64,
+                   92, 62, 36, seed + 3);
+    // 顶底区(y 191-230): 4横板条(板沿u延伸, 缝沿v均布, 木纹沿u横线)
+    for (int y = 191; y <= 230; y++) {
+        float fv = ((float)y - 191.0f) / 39.0f;   // 区内v归一
+        float fy = fv * 4.0f;
+        int pi = (int)fy;
+        float inP = fy - pi;
+        if (pi > 3) { pi = 3; inP = 1.0f; }
+        for (int x = 8; x <= 247; x++) {
+            float u = (float)x / 255.0f;
+            if (inP > 0.94f) { t.put(x, y, 88, 60, 34); continue; }
+            PerlinNoise2D pnp(seed + 7 + (uint32_t)pi * 53u);
+            float g1 = pnp.noise(u * 6.0f, inP * 24.0f);
+            float g2 = pnp.noise(u * 3.0f, inP * 46.0f);
+            float tone = 1.0f + (hash01((int)(pi * 41 + seed + 7)) - 0.5f)
+                                * 0.12f + g1 * 0.08f;
+            float line = (g2 > 0.42f) ? (g2 - 0.42f) * 2.0f : 0.0f;
+            t.put(x, y, (int)(202 * tone - line * 24),
+                      (int)(158 * tone - line * 20),
+                      (int)(106 * tone - line * 14));
         }
-    // SIDE横板条补丁(u 5-250, y 174-214): 竖板4条
-    planksVertical(t, 5, 250, 174, 214, 4, 190, 156, 106, 148, 112, 68,
-                   62, 42, 26, seed + 3);
-    // TOP横板条补丁(y 220-251): 板条沿u(横纹) — 用旋转90°: 逐u列走v向噪声
-    for (int y = 220; y <= 251; y++)
-        for (int x = 5; x <= 250; x++) {
-            float u = (float)x / 255.0f, v = (float)y / 255.0f;
-            float fu = (u - 0.02f) / 0.96f * 3.0f;
-            int pi = (int)fu;
-            float inP = fu - pi;
-            if (inP > 0.94f) { t.put(x, y, 62, 42, 26); continue; }
-            PerlinNoise2D pnp(seed + 7 + (uint32_t)pi * 77u);
-            float g1 = pnp.noise(v * 5.0f, inP * 30.0f);
-            float tone = 1.0f + g1 * 0.10f;
-            t.put(x, y, (int)(186 * tone), (int)(152 * tone), (int)(102 * tone));
+    }
+    // 框木条(y 237-254): 素木竖纹(u高频v低频=竖直纹线)
+    for (int y = 237; y <= 254; y++) {
+        float v = (float)y / 255.0f;
+        for (int x = 8; x <= 247; x++) {
+            float u = (float)x / 255.0f;
+            PerlinNoise2D pnp(seed + 21);
+            float g1 = pnp.noise(u * 42.0f, v * 5.0f);
+            float g2 = pnp.noise(u * 90.0f, v * 11.0f);
+            int d = (int)(g1 * 14 + g2 * 8);
+            t.put(x, y, 188 + d, 148 + d, 98 + d);
         }
-    // FRONT大区(y 5-169): 5竖板条
-    planksVertical(t, 5, 250, 5, 169, 5, 192, 158, 108, 150, 114, 70,
-                   62, 42, 26, seed);
-    // (风主#12306: 删除钢印符号图案/标签 — 素面板条+铆钉)
-    // 铆钉点(板缝上下)
-    for (int i = 0; i < 10; i++) {
-        float pu = 0.02f + (float)i / 9.0f * 0.96f;
-        t.disc(pu, 0.038f, 0.005f, 0.005f, 40, 28, 18);
-        t.disc(pu, 0.642f, 0.005f, 0.005f, 40, 28, 18);
+    }
+    // 框钉列(中央v行, u均布8颗: 深坑+亮心高光)
+    for (int i = 0; i < 8; i++) {
+        float cu = 0.03f + ((float)i + 0.5f) / 8.0f * 0.94f;
+        t.disc(cu, 0.9625f, 0.010f, 0.010f, 46, 34, 22);
+        t.disc(cu, 0.9625f, 0.0045f, 0.0045f, 172, 162, 144);
     }
     return t.tex;
 }

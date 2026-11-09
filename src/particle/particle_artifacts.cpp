@@ -133,6 +133,7 @@ constexpr float kShardSentinelBase = 100.0f;
 std::mutex s_mtx;
 int s_type = -1;      // 器物注册成功id(-1=未注册)
 int s_shardType = -1; // 碎片类型id(-1=未注册)
+int s_normalType = -1;// #2662 器物法线贴图隐藏类型id(-1=未注册)
 int s_phase = 0;      // 0=待注册 1=类型+变体已注册(待资产) 2=完成
 int s_skip = 0;       // 重试帧间隔
 
@@ -148,7 +149,8 @@ std::thread s_bgWorker;
 
 // ---- 阶段1a: 器物register_type + register_variant×10 + set_params×10 ----
 // user.x=密度(0.5默认) user.y=100+碎片类型id(碎裂哨兵) user.z=材质碎片变体
-bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
+bool runRegistration(int &typeOut, int &shardOut, int &normalOut,
+                     std::string &err) {
     nlohmann::json out;
     nlohmann::json rt = {
         {"name", kTypeName},
@@ -196,13 +198,15 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
                                     // behavior域聚合(ti=behaviorOf)同槽继承
                                     {"breezeScale", 1000.0f},
                                     {"airwaveScale", 1000.0f},
-                                    // 材质默认(风主#12286): 法线贴图开(纹理
-                                    // 细节丰富, PBR分支), 各向异性类型级关
-                                    // (随机模式混变体; 指定变体经面板
-                                    // applyAnisoDefaults按变体开启)
-                                    {"normalMapEnabled", 1},
-                                    {"normalStrength", 0.3f},
-                                    {"anisoStrength", 0.0f}}},
+                                     // 材质默认(风主#12286): 法线贴图开(纹理
+                                     // 细节丰富, PBR分支), 各向异性类型级关
+                                     // (随机模式混变体; 指定变体经面板
+                                     // applyAnisoDefaults按变体开启)
+                                     // #2662风主#12541: 结构化法线贴图重做,
+                                     // 默认强度0.3→0.55(凹凸感可见)
+                                     {"normalMapEnabled", 1},
+                                     {"normalStrength", 0.55f},
+                                     {"anisoStrength", 0.0f}}},
         {"count", 30},    // #12506 风主令: 随机模式最大粒子数默认30(画面密度上限)
                           // — #12366旧800是配额余量(rate×寿命30远超24致"发射率
                           // 与实际对不上"); 现rate5×life10=50在途, 30即显式密度钳
@@ -268,7 +272,7 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
                                     {"speed", 0.0f},
                                     {"mass", 10.0f},   // #12364 质量10(风主令)
                                     {"normalMapEnabled", 1},
-                                    {"normalStrength", 0.3f}}},
+                                    {"normalStrength", 0.55f}}},
         {"light_roll", 90}, {"light_pitch", 15},
         {"_caller", "builtin:artifact_shards"}};
     fccrpc::rpcParticle("register_type", rtSh, out);
@@ -316,6 +320,44 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
         }
     }
 
+    // ---- #2662: 器物法线贴图隐藏类型(10槽=atlas专用结构化法线图;
+    // 不发射粒子, 仅提供槽段; albedo槽→法线槽链接表由runAssets回填) ----
+    nlohmann::json rtN = {
+        {"name", "\u5668\u7269\u6cd5\u7ebf"},   // "器物法线"
+        {"name_en", "Artifact Normals"},
+        {"behavior", 18},
+        {"variants", 10},
+        {"defaultsFrom", -1},
+        {"tex_slot_w", 256}, {"tex_slot_h", 256},
+        {"density", 0.5f},
+        {"size", 10.0f},
+        {"sizeScale", 5.0f},
+        {"hidden", true},
+        {"defaults", nlohmann::json{{"life", 10.0f},
+                                    {"speed", 0.0f}}},
+        {"count", 1},
+        {"_caller", "builtin:artifact_normals"}};
+    out = nlohmann::json::object();
+    fccrpc::rpcParticle("register_type", rtN, out);
+    if (out.contains("error")) {
+        err = out["error"];
+        return false;
+    }
+    int tyN = out.value("type", -1);
+    if (tyN < 0) { err = "normal register_type: no type id"; return false; }
+    for (int i = 0; i < 10; i++) {
+        nlohmann::json rvN = {
+            {"type", tyN},
+            {"id", std::string("artifact_normal_") + std::to_string(i + 1)},
+            {"cn", kArts[i].cn}, {"en", kArts[i].en}};
+        out = nlohmann::json::object();
+        fccrpc::rpcParticle("register_variant", rvN, out);
+        if (out.contains("error")) {
+            err = out["error"];
+            return false;
+        }
+    }
+
     // ---- C. 器物per-variant user回填: 密度+碎裂哨兵(user.y=100+碎片类型
     // id, c2门控[100,164))+材质碎片变体(user.z)+真实比例(user.w=kRealScale
     // #12366: mesh顶点已烘焙该比例, user.w仅供VS破损块piece位移∝比例,
@@ -357,6 +399,7 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
     });
     typeOut = ty;
     shardOut = tySh;
+    normalOut = tyN;
     return true;
 }
 
@@ -501,7 +544,59 @@ bool runAssets(int type, int shardType, std::string &err) {
         if (!g_particleTextures->setSlotFromRGBA(
                 slot, tex.data.data(), tex.width, tex.height)) {
             err = "setSlotFromRGBA shard " + std::to_string(slot)
-                 + " failed";
+                  + " failed";
+            return false;
+        }
+    }
+    // ---- #2662: 器物专用结构化法线贴图(风主#12541) — 高度场与albedo同
+    // 布局(同seed), 上传atlas 10槽 + albedo槽→法线槽链接表(主/FS双系统,
+    // FS uSlotNormal按vTexIdx查表采同uv布局法线 → 板缝/箍/标签真凹凸) ----
+    if (s_normalType >= 0) {
+        const TypeMeta *tmN =
+            ParticleRegistry::instance().getTypeMeta(s_normalType);
+        if (!tmN || tmN->texBase < 0) {
+            err = "normal texBase missing";
+            return false;
+        }
+        for (int i = 0; i < 10; i++) {
+            ptex::Texture nt = ptex::generateArtifactNormal(i, 2605u + (uint32_t)i);
+            if (!nt.valid()) {
+                err = "artifact normal texture empty";
+                return false;
+            }
+            int nSlot = tmN->texBase + i;
+            if (!g_particleTextures->setSlotFromRGBA(
+                    nSlot, nt.data.data(), nt.width, nt.height)) {
+                err = "setSlotFromRGBA normal " + std::to_string(nSlot)
+                      + " failed";
+                return false;
+            }
+        }
+        // 链接表: 器物10槽+碎片60槽 → 母体法线槽(碎片UV继承母体布局对齐)
+        auto linkAll = [tbArt = tmt->texBase, tbSh = tmtSh->texBase,
+                        tbN = tmN->texBase]() {
+            for (int i = 0; i < 10; i++) {
+                int nSlot = tbN + i;
+                if (g_particleSystem)
+                    g_particleSystem->setSlotNormalLink(tbArt + i, nSlot);
+                if (g_particleSystemFS)
+                    g_particleSystemFS->setSlotNormalLink(tbArt + i, nSlot);
+                for (int p = 0; p < 6; p++) {
+                    if (g_particleSystem)
+                        g_particleSystem->setSlotNormalLink(
+                            tbSh + i * 6 + p, nSlot);
+                    if (g_particleSystemFS)
+                        g_particleSystemFS->setSlotNormalLink(
+                            tbSh + i * 6 + p, nSlot);
+                }
+            }
+        };
+        // 粒子系统就绪前重试等下轮worker(atlasRelayout可能改texBase,
+        // 链接必须用最终槽号 — g_particleTextures就绪即布局已定)
+        if (g_particleSystem || g_particleSystemFS) {
+            linkAll();
+        } else {
+            err = "particle systems not ready for normal links";
             return false;
         }
     }
@@ -526,8 +621,8 @@ static void artifactBgWorkerMain() {
         shardType = s_shardType;
     }
     if (phase == 0) {
-        int ty = -1, tySh = -1;
-        if (!runRegistration(ty, tySh, err)) {
+        int ty = -1, tySh = -1, tyN = -1;
+        if (!runRegistration(ty, tySh, tyN, err)) {
             dbgPrint("[artifacts] register retry: %s\n", err.c_str());
             return;
         }
@@ -537,9 +632,11 @@ static void artifactBgWorkerMain() {
             std::lock_guard<std::mutex> lk(s_mtx);
             s_type = ty;
             s_shardType = tySh;
+            s_normalType = tyN;   // #2662 器物法线类型
             s_phase = 1;
         }
-        dbgPrint("[artifacts] type=%d + shards=%d registered\n", ty, tySh);
+        dbgPrint("[artifacts] type=%d + shards=%d + normals=%d registered\n",
+                 ty, tySh, tyN);
         phase = 1;
     }
     if (phase == 1) {

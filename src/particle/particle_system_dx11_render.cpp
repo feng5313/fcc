@@ -1505,6 +1505,15 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     flushMaskTextures();
     // 槽→页号表SSBO(binding14, FS读uAtlasPages[])每帧SubData [GL 5455-5465]
     updSub(gpu_->atlasPages.buf, 0, atlasPages_, 512 * sizeof(int));
+    // #2662: 槽→器物法线槽链接表(t22, FS读uSlotNormal[]) — 锁内快照防worker并发写撕裂
+    {
+        int snap[512];
+        {
+            std::lock_guard<std::mutex> lk(slotNormalMtx_);
+            memcpy(snap, slotNormal_.data(), sizeof(snap));
+        }
+        updSub(gpu_->slotNormal.buf, 0, snap, 512 * sizeof(int));
+    }
 
     // ===== Pass 0: 全屏程序化雨丝(零mesh, 含配套水花/水波) =====
     // (#2361) rtContent: FXAA内容门控 — 空转帧(雨未画+0活粒子)RT全透明,
@@ -1718,6 +1727,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &srv34);
             ctx->PSSetShaderResources(dxb::kTCollisionTex, 1, &srv36);
             ctx->PSSetShaderResources(dxb::kTAtlasPages, 1, &gpu_->atlasPages.srv);
+            // #2662: 器物法线槽链接表(uSlotNormal) — 常驻绑定(未声明着色器零成本)
+            ctx->PSSetShaderResources(dxb::kTSlotNormal, 1,
+                                      &gpu_->slotNormal.srv);
         }
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const uint64_t mask = drawTypeMask_;  // 64类型位域

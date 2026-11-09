@@ -219,6 +219,10 @@ Texture generatePaperVariant(int variant, uint32_t seed);
 // 器物(#2605)10变体纹理 256×256: 0啤酒瓶/1易拉罐/2瓷花瓶/3瓦罐/4木箱/
 // 5宝箱/6油桶/7橡木桶/8足球/9网球 (数据行y=0 ↔ mesh v=0物体底部)
 Texture generateArtifactTexture(int kind, uint32_t seed);
+// 器物(#2662)10变体专用结构化法线贴图 256×256 — 高度场与albedo同布局
+// 同特征(板缝/箍/标签), 编码R=幅度amp G=dhdx/4+.5 B=dhdy/4+.5;
+// seed须与albedo一致(2605+kind)保证特征逐像素对齐
+Texture generateArtifactNormal(int kind, uint32_t seed);
 Texture generateFire(const FireParams& p);
 Texture generateSnowflake(const SnowflakeParams& p);
 Texture generateLightning(const LightningParams& p);

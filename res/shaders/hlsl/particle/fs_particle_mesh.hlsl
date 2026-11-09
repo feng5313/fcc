@@ -9,6 +9,8 @@
 //   t36 uPerlinNormalTex Texture2D 预生成Perlin法线(256x256 RGBA)
 //   t37 uRippleHF      Texture2D GL水波sim纹理 RG32F (域=全FBO [0,1]² v向上)
 //   t14 uAtlasPages    StructuredBuffer<int> 槽→页号 (GL std430 SSBO binding14)
+//   t22 uSlotNormal    StructuredBuffer<int> [512] 槽→器物法线槽 (#2662;
+//                     -1=无; vType==18器物域pbrShadeMesh消费, 与albedo同uv布局)
 //   b2  本文件松散 uniform 参数块 (等价 C++ struct 见下方注释)
 //   s0  linear + clamp
 //
@@ -50,6 +52,7 @@ Texture2D       uAtmosMask      : register(t34);
 Texture2D       uPerlinNormalTex: register(t36);
 Texture2D       uRippleHF       : register(t37);
 StructuredBuffer<int> uAtlasPages : register(t14);
+StructuredBuffer<int> uSlotNormal : register(t22);   // #2662 槽→器物法线槽
 SamplerState s0 : register(s0);
 // #2566: 阴影图PCF点采样 (s1=point+clamp, render侧samplers[kSmpPointClamp];
 //      IBL cubemap t45/深度图t46在pbr_core.hlsl声明)
@@ -458,9 +461,13 @@ float3 fsLightDir(){
 //  本函数=粒子管线条目: 视图空间V=(0,0,1) + perlin贴图法线扰动 + per-emitter
 //  参数装配。核心原则不变: 法线贴图只影响光照, 绝不修改baseColor!)
 // ============================================================================
-float3 pbrShadeMesh(float3 baseColor, float2 uv, float seed,
+// pbrShadeMeshArt: pbrShadeMesh全参版 — artNSlot≥0=器物专用结构化法线图槽
+// (#2662风主#12541: 高度场与albedo同布局, 板缝/箍/标签凹凸逐像素对齐;
+// rawUV=mesh原始UV(vUV)映射法线槽自身矩形; -1=原Perlin噪声路径)
+float3 pbrShadeMeshArt(float3 baseColor, float2 uv, float seed,
                   float normalFreq, float normalStrength,
-                  float roughness, float metallic, float specScale){
+                  float roughness, float metallic, float specScale,
+                  int artNSlot, float2 rawUV){
 
     // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
     // per-type: 从uTypeNormalWind[vType]读取; 昆虫(type16)用per-emitter值(多发射器不互串)
@@ -485,16 +492,30 @@ float3 pbrShadeMesh(float3 baseColor, float2 uv, float seed,
     float3 T = normalize(vTangentVS);          // 切线T: 翅长方向(mesh X轴经旋转)
     float3 B = normalize(vBitangentVS);        // 副切线B: 翅法线方向(mesh Y轴经旋转)
 
-    // === 程序化法线贴图: Perlin预生成贴图查找 → 微观凹凸(仅高光用) ===
+    // === 程序化法线贴图 → 微观凹凸(仅高光用) ===
     // N_spec哨兵(-100)=未扰动 → core内部直接用几何法线
     float3 N_spec = float3(-100.0, -100.0, -100.0);
     if(useNormalMap != 0 && normalStrength > 0.001){
-        float tileScale = normalFreq / 8.0;
-        float2 perlinUV = uv * tileScale + float2(seed * 0.7, seed * 0.3);
-        float3 normalSample = uPerlinNormalTex.Sample(s0, perlinUV).rgb;
-        float dhdx = normalSample.g * 4.0 - 2.0;  // 解码梯度dx (CPU端/4编码)
-        float dhdy = normalSample.b * 4.0 - 2.0;  // 解码梯度dy
-        N_spec = geoN + (T * dhdx + B * dhdy) * normalStrength * 0.8;
+        if(artNSlot >= 0 && artNSlot < uAtlasCount){
+            // #2662 器物结构化法线: atlas同页布局采样(R=amp G/B=梯度/4编码),
+            // 与albedo特征逐像素对齐 — 板缝槽/桶箍凸/标签贴面真凹凸
+            float4 aaN = uAtlasUVs[artNSlot];
+            float2 nuv = lerp(aaN.xy, aaN.zw, rawUV);
+            float3 ns = uTextureAtlas.SampleLevel(s0,
+                float3(nuv, (float)uAtlasPages[artNSlot]), 0.0).rgb;
+            float dhdx = ns.g * 4.0 - 2.0;
+            float dhdy = ns.b * 4.0 - 2.0;
+            float amp  = ns.r;    // 局部浮雕幅度(玻璃/釉低, 木石/缝高)
+            N_spec = geoN + (T * dhdx + B * dhdy)
+                          * normalStrength * (0.35 + 0.85 * amp);
+        } else {
+            float tileScale = normalFreq / 8.0;
+            float2 perlinUV = uv * tileScale + float2(seed * 0.7, seed * 0.3);
+            float3 normalSample = uPerlinNormalTex.Sample(s0, perlinUV).rgb;
+            float dhdx = normalSample.g * 4.0 - 2.0;  // 解码梯度dx (CPU端/4编码)
+            float dhdy = normalSample.b * 4.0 - 2.0;  // 解码梯度dy
+            N_spec = geoN + (T * dhdx + B * dhdy) * normalStrength * 0.8;
+        }
     }
 
     // === 共享PBR核心 (BRDF数学单一事实源, 与FBX场景查看器完全同源) ===
@@ -532,6 +553,13 @@ float3 pbrShadeMesh(float3 baseColor, float2 uv, float seed,
     C.shadowMul = shadowMul;
     C.iblCtl = iblCtl;
     return pbrShadeCore(baseColor, N_spec, C, s0);
+}
+// #2662: 8参旧签名=转发(昆虫/鱼同源调用零变化); 器物结构化法线走Art版
+float3 pbrShadeMesh(float3 baseColor, float2 uv, float seed,
+                  float normalFreq, float normalStrength,
+                  float roughness, float metallic, float specScale){
+    return pbrShadeMeshArt(baseColor, uv, seed, normalFreq, normalStrength,
+                           roughness, metallic, specScale, -1, float2(0.0, 0.0));
 }
 float3 blackbodyApprox(float t){
  t=clamp(t,0.0,1.0);
@@ -1343,7 +1371,13 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     // #2432风主令: 各向异性/法线贴图启用时升级PBR着色(鱼/昆虫同源pbrShadeMesh,
     // 导入模型与叶瓣mesh通用); 未启用时保持原简单光照路径零变化
     if(vEmNormal.x > 0.5 || vEmAniso.w > 0.001){
-        col = pbrShadeMesh(albedo, uv, vSeed, 30.0, 1.0, 0.55, 0.02, 1.0)
+        // #2662: 器物域(behavior18)槽→专用结构化法线槽查表(uSlotNormal,
+        // -1=无=导入模型/未注册期回退Perlin噪声路径)
+        int artNSlot = -1;
+        if(vType == 18u && vTexIdx >= 0 && vTexIdx < uAtlasCount)
+            artNSlot = uSlotNormal[vTexIdx];
+        col = pbrShadeMeshArt(albedo, uv, vSeed, 30.0, 1.0, 0.55, 0.02, 1.0,
+                              artNSlot, vUV)
               * uWeatherLight;
     }
     else if(vAtlasColor!=0){ col=albedo*(vLight+vRim*litGateG)*1.15; }

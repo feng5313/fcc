@@ -1654,6 +1654,7 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     // 器物(#2605风主#12286): 法线贴图默认开(程序化纹理细节→PBR分支);
     // 各向异性按变体材质(玻璃/拉丝金属/瓷釉/金漆开, 陶木皮革关),
     // 随机模式(texIdx=0)混变体→关
+    // #2662风主#12541: 结构化法线贴图重做, 默认强度0.3→0.55(凹凸感可见)
     ArtifactAniso ad = artifactAnisoDefault(texIdx > 0 ? texIdx - 1 : -1);
     anisoMode_ = ad.on ? 1 : 0;
     anisoR_ = ad.r;
@@ -1661,7 +1662,7 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     anisoB_ = ad.b;
     anisoStrength_ = ad.strength;
     normalMapEnabled_ = true;
-    normalStrength_ = 0.3f;
+    normalStrength_ = 0.55f;
   } else {
     // 各向异性默认仅叶/花瓣开; 鱼行为域(鱼群/鱼缸)默认关
     // 用户开启后套用鱼鳞各向异性高光默认色/强度
