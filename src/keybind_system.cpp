@@ -493,8 +493,9 @@ void KeyBindSystem::initDefaults() {
       // Debug / AI
       {BindInputType::Keyboard, GLFW_KEY_F5, BIND_MOD_NONE,
        "toggle_debug_server", "F5"},
-      {BindInputType::Keyboard, GLFW_KEY_L, BIND_MOD_NONE, "toggle_llm_chat",
-       "L"},
+      // AI助手窗口开关默认 Ctrl+I (风主#12490; Ctrl+I无占用, L键随之释放)
+      {BindInputType::Keyboard, GLFW_KEY_I, BIND_MOD_CTRL, "toggle_llm_chat",
+       "Ctrl+I"},
   };
 }
 

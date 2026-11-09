@@ -474,7 +474,7 @@ void renderChatWindow() {
     if (!g_open) { psnap::close(g_snapCtx); return; }
 
     ImGuiIO& io = ImGui::GetIO();
-    const float WIN_W = 1000, WIN_H = 600;
+    const float WIN_W = 600, WIN_H = 250; // 风主#12490: AI助手默认600x250
     ImGui::SetNextWindowSize(ImVec2(WIN_W, WIN_H), ImGuiCond_FirstUseEver);
     float qx, qy, qw, qh;
     g_viewer.displayQuadAABB(qx, qy, qw, qh);   // 图片实际显示AABB(含缩放/拖动)

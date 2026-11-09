@@ -21,6 +21,8 @@
 
 #include "imgui.h"
 
+struct ImGuiWindow; // imgui_internal.h
+
 namespace psnap {
 
 // 吸附编码 (每轴独立):
@@ -34,6 +36,7 @@ struct Ctx {
     int snapX = 0, snapY = 0;
     int settle = 0;         // 打开后前N帧按实际尺寸精修对齐(自适应高度收敛)
     bool movingLast = false;// 上一帧用户正在拖动本面板标题栏
+    bool resizingLast = false; // 上一帧用户正在拖拽 resize 本面板 (grip/边缘)
     ImVec2 pos{}, size{};   // 上一帧面板最终位置/尺寸
     bool geomValid = false;
     float gapX = 0, gapY = 0;      // 吸附间隙(0=精确贴合; 仅用于"相邻"边缘对1/2)
@@ -59,6 +62,10 @@ struct OpenCfg {
 void imageRect(float& l, float& t, float& r, float& b);
 // 面板完整保留在屏幕内 (8px 边距; 面板大于屏幕时贴边)
 void clampToScreen(float& x, float& y, float w, float h);
+// 用户是否正在拖拽 resize 指定窗口 (grip/边缘; 须在 Begin 后调用)。
+// 拖拽 resize 期间不得 SetWindowPos/SetWindowSize 覆盖 — ImGui 原生 resize
+// = 鼠标绝对定位+对侧固定, 外部覆盖会与其打架 (对侧漂移/鼠标不跟手 #2651)。
+bool userResizingWindow(ImGuiWindow* win);
 
 // 每帧 Begin() 之前调用: 默认弹出/精修对齐/吸附跟随/拖拽磁吸/解除吸附。
 // 全部通过 SetNextWindowPos(Always) 在 Begin 内生效 — 背景/内容同帧无撕裂。

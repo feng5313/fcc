@@ -139,6 +139,23 @@ static float targetYForSnap(int snap, float h, float gapY,
     }
 }
 
+// 用户是否正在拖拽 resize 指定窗口 (右下/左下 grip 或四边)。
+// ImGui 原生 resize = 鼠标绝对定位 + 对侧固定; 此时本管理器必须让位, 不得干预位置。
+bool userResizingWindow(ImGuiWindow* win) {
+    if (!win) return false;
+    ImGuiContext& g = *GImGui;
+    if (win->ResizeBorderHeld != -1) return true; // 边缘拖拽中 (Begin 内已更新)
+    ImGuiID grip0 = ImGui::GetWindowResizeCornerID(win, 0);
+    ImGuiID grip1 = ImGui::GetWindowResizeCornerID(win, 1);
+    ImGuiID bordL = ImGui::GetWindowResizeBorderID(win, ImGuiDir_Left);
+    ImGuiID bordR = ImGui::GetWindowResizeBorderID(win, ImGuiDir_Right);
+    ImGuiID bordU = ImGui::GetWindowResizeBorderID(win, ImGuiDir_Up);
+    ImGuiID bordD = ImGui::GetWindowResizeBorderID(win, ImGuiDir_Down);
+    return g.ActiveId == grip0 || g.ActiveId == grip1 ||
+           g.ActiveId == bordL || g.ActiveId == bordR ||
+           g.ActiveId == bordU || g.ActiveId == bordD;
+}
+
 // 拖动中: 按面板当前边缘与图片边缘距离, 每轴取最近一对判定吸附。
 // 吸附=面板贴在图片的边段上, 边段仅存在于图片投影范围内:
 // X 轴吸附(贴左右缘)要求面板与图片的 Y 投影重叠, Y 轴吸附(贴上下缘)要求 X 投影重叠。
@@ -242,6 +259,13 @@ void frame(Ctx& s, const OpenCfg& cfg) {
         return;
     }
 
+    // ── 用户拖拽 resize 中: 让位 ImGui 原生 resize (鼠标侧跟随/对侧固定)。
+    //    若仍按吸附边 SetNextWindowPos, 会与 ImGui 的鼠标绝对定位每帧互相覆盖:
+    //    尺寸逐帧漂移、对侧持续移动、鼠标抓的角不跟手 (#2651)。
+    //    松手后 (resizingLast=false) 下一帧自动恢复吸附对齐(用新尺寸) ──
+    if (s.resizingLast)
+        return;
+
     // ── 用户拖动中: 只动面板不动图片; 磁吸/解除每帧重判 ──
     // (ImGui 拖拽=窗口位置跟随鼠标绝对定位, 本帧位置=上帧位置+鼠标增量)
     if (s.movingLast) {
@@ -275,12 +299,14 @@ void end(Ctx& s) {
     // 用户是否正在拖动本面板 (NewFrame 已定 MovingWindow, 任意时点可查)
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
     s.movingLast = (win && GImGui->MovingWindow == win);
+    s.resizingLast = userResizingWindow(win); // 供下帧 frame() 让位原生 resize
 
     ImVec2 pos = ImGui::GetWindowPos();
     ImVec2 size = ImGui::GetWindowSize();
 
-    // 未吸附时内容高度变化(展开/折叠): 底缘锚定不遮下方
-    if (!s.movingLast && !s.snapX && !s.snapY && s.anchorBottom && s.geomValid &&
+    // 未吸附时内容高度变化(展开/折叠): 底缘锚定不遮下方。
+    // 用户拖拽 resize 改高度不属于内容自适应 — 拖动侧须跟随鼠标, 不得反转锚定 (#2651)
+    if (!s.movingLast && !s.resizingLast && !s.snapX && !s.snapY && s.anchorBottom && s.geomValid &&
         std::abs(size.y - s.lastH) > 0.5f) {
         float x = pos.x;
         float y = s.lastBottom - size.y;
