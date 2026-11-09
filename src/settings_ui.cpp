@@ -3864,6 +3864,37 @@ void renderContextMenu() {
       ImGui::Separator();
       // (#11330)安装/分享程序版禁用(只读展示: 子菜单置灰不可进入)
       if (ImGui::BeginMenu(_("文件操作"), !menuLocked)) {
+        // ---- 排序方式(复制上方; 与预览条右键菜单同源 #12470) ----
+        // ImageList::setSortMode 物理重排列表, 当前项按路径锚定 —
+        // 胶片条/图片预读/视频预读/导航的"邻近文件"判断全部跟随新序。
+        // checked=当前模式/逆序态(ImGui 矢量对勾)。
+        if (ImGui::BeginMenu(_("排序方式"), !menuLocked)) {
+          int mode = v.images.sortMode();
+          if (mode < 0 || mode > 3)
+            mode = 0;
+          const bool asc = v.images.sortAscending();
+          const char *modeKeys[] = {"名称", "时间", "类型", "大小"};
+          for (int i = 0; i < 4; ++i) {
+            if (ImGui::MenuItem(_(modeKeys[i]), nullptr, mode == i)) {
+              v.images.setSortMode(i, asc);
+              char buf[128];
+              snprintf(buf, sizeof(buf), _("已按 %s 排序 · %s"),
+                       _(modeKeys[i]), asc ? _("顺序") : _("逆序"));
+              v.showToast(buf);
+              ImGui::CloseCurrentPopup();
+            }
+          }
+          ImGui::Separator();
+          if (ImGui::MenuItem(_("逆序"), nullptr, !asc)) {
+            v.images.setSortMode(mode, !asc);
+            char buf[128];
+            snprintf(buf, sizeof(buf), _("已按 %s 排序 · %s"), _(modeKeys[mode]),
+                       asc ? _("逆序") : _("顺序"));
+            v.showToast(buf);
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::EndMenu();
+        }
         {
           std::string sc = keybinds().shortcutForAction("copy_file");
           if (sc.empty())

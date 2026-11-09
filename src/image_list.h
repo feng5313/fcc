@@ -86,6 +86,7 @@ public:
     /// 设置排序模式并按新模式重排（当前项按路径锚定，同文件新下标）。
     /// 主线程调用即刻生效；其他线程调用转为请求，由主线程 pollAsyncSort
     /// 下一帧应用（同 navigate_to 的 deferredNavigateAbs 模式）。
+    /// 模式同时持久化到该目录的 .fcc_cache/fcc.json（下次打开同目录沿用）。
     void setSortMode(int mode, bool ascending);
 
     // 获取上一张/下一张索引（循环环绕），跳过小图
@@ -171,10 +172,16 @@ private:
     bool applyPaths(const std::vector<fs::path>& paths);
     /// setSortMode 的属主线程执行体（更新状态并按需触发后台重排）
     void applySortMode(int mode, bool ascending);
+    /// 目录级排序持久化 {dir}/.fcc_cache/fcc.json（sortMode/sortAscending）：
+    /// build/buildSingle 载入（同目录再开沿用上次排序），applySortMode 落盘。
+    /// 均主线程调用；文件缺失/损坏回退默认（名称升序），只读卷写入失败仅记日志。
+    void loadDirSortSpec(const fs::path& dir);
+    void saveDirSortSpec() const;
 
     std::vector<ImageEntry> entries;
     std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
     int currentIdx = 0;
+    fs::path m_dir;           // 列表所属目录（embedded/虚拟路径为空=不持久化）
     int m_sortMode = 0;           // SortMode::Name — 主线程读写
     bool m_sortAscending = true;  // 主线程读写
     std::thread::id m_ownerTid{}; // 构造线程=属主线程（主线程）

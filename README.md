@@ -41,16 +41,6 @@ viewer.
 install.bat
 ```
 
-### Linux 运行 / Run on Linux (Wine)
-
-Windows 版可在 Linux 上经 wine 运行（wine ≥10 + DXVK 3.x，推荐 XWayland）：
-
-```sh
-tools/linux/fcc.sh ~/Pictures/photo.jpg
-```
-
-可行性分析、兼容性方案与环境变量见 [docs/wine-linux.md](./docs/wine-linux.md)。
-
 ---
 
 ## ⚖️ 用户协议 / User Agreement

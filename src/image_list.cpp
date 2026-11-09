@@ -5,8 +5,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <unordered_map>
 #include <utility>
+
+#include <nlohmann/json.hpp>
+
+#include "cache_paths.h"  // fccEnsureHiddenDir: .fcc_cache 目录隐藏属性
 
 #ifdef _WIN32
 #include <windows.h>
@@ -18,6 +23,70 @@
 // 宽窄/路径编码转换：全局唯一定义
 #include "str_convert.h"
 using namespace fcc;  // pathToUtf8 / utf8ToPath
+
+using json = nlohmann::json;
+
+// ---- 目录级排序持久化 {dir}/.fcc_cache/fcc.json ----
+// 只存列表排序规格（与每图 sidecar .fcc_cache/{名}.fcc.json 同目录不同文件）；
+// 读写走宽字符路径（中文/unicode 目录安全）。
+static fs::path dirSortSpecPath(const fs::path& dir) {
+    return dir / ".fcc_cache" / "fcc.json";
+}
+static std::fstream openSpecFile(const fs::path& p, std::ios_base::openmode mode) {
+#ifdef _WIN32
+    return std::fstream(p.wstring(), mode);
+#else
+    return std::fstream(p.string(), mode);
+#endif
+}
+
+// 载入目录持久化排序规格（主线程）：缺失/损坏/非法值 → 保持现值（默认名称升序）
+void ImageList::loadDirSortSpec(const fs::path& dir) {
+    if (dir.empty()) return;
+    std::fstream ifs = openSpecFile(dirSortSpecPath(dir), std::ios::in);
+    if (!ifs.is_open()) return;
+    try {
+        json j = json::parse(ifs);
+        int mode = j.value("sortMode", 0);
+        bool asc = j.value("sortAscending", true);
+        if (mode < 0 || mode > (int)SortMode::Size) mode = 0;
+        m_sortMode = mode;
+        m_sortAscending = asc;
+        if (m_list) {
+            m_list->sortMode.store(mode, std::memory_order_relaxed);
+            m_list->sortAsc.store(asc, std::memory_order_relaxed);
+        }
+        dbgPrint("[ImageList] dir sort spec loaded: mode=%d asc=%d (%s)\n",
+                 mode, asc ? 1 : 0, pathToUtf8(dir).c_str());
+    } catch (const std::exception& e) {
+        dbgPrint("[ImageList] dir sort spec parse failed: %s\n", e.what());
+    }
+}
+
+// 落盘当前排序规格（主线程）：合并既有键，只覆盖 sortMode/sortAscending；
+// 只读卷/无权限 → 失败仅记日志（不影响本次会话排序）
+void ImageList::saveDirSortSpec() const {
+    if (m_dir.empty()) return;
+    fccEnsureHiddenDir(m_dir / ".fcc_cache");
+    json j = json::object();
+    std::fstream ifs = openSpecFile(dirSortSpecPath(m_dir), std::ios::in);
+    if (ifs.is_open()) {
+        try {
+            json old = json::parse(ifs);
+            if (old.is_object()) j = old;
+        } catch (...) {}
+    }
+    j["sortMode"] = m_sortMode;
+    j["sortAscending"] = m_sortAscending;
+    std::fstream ofs = openSpecFile(dirSortSpecPath(m_dir), std::ios::out | std::ios::trunc);
+    if (!ofs.is_open()) {
+        dbgPrint("[ImageList] dir sort spec write failed: %s\n",
+                 pathToUtf8(m_dir).c_str());
+        return;
+    }
+    ofs << j.dump(2);
+    ofs.flush();
+}
 
 // entry()/source() 越界访问诊断 — 全进程限流(仅前8次), 定位越界调用方。
 // 出现即说明有调用方在列表空/重排瞬态使用了残留索引(典型: currentIndex()==0 但
@@ -296,7 +365,11 @@ void ImageList::buildSingle(const fs::path& inputPath) {
     std::string s = pathToUtf8(inputPath);
     if (s.substr(0, 10) == "embedded:/") {
         sources.back() = s;
+        m_dir.clear();      // 虚拟路径无目录归属 → 不持久化排序
+        return;
     }
+    m_dir = inputPath.parent_path();
+    loadDirSortSpec(m_dir);  // 同目录上次排序沿用（后续 addFile 也按此序插入）
 }
 
 void ImageList::build(const fs::path& inputPath) {
@@ -325,7 +398,13 @@ void ImageList::build(const fs::path& inputPath) {
         scanDir = inputPath.parent_path();
     }
 
-    if (seed.empty()) return;
+    if (seed.empty()) {
+        m_dir.clear();
+        return;
+    }
+
+    m_dir = scanDir;
+    loadDirSortSpec(m_dir);  // 目录持久化排序 → 后台扫描按此规格排序
 
     ImageEntry e;
     e.path = seed;
@@ -442,6 +521,7 @@ void ImageList::applySortMode(int mode, bool ascending) {
     if (mode == m_sortMode && ascending == m_sortAscending) return;
     m_sortMode = mode;
     m_sortAscending = ascending;
+    saveDirSortSpec();  // 目录级持久化：同目录下次打开沿用此排序
     if (!m_list) return;
     m_list->sortMode.store(mode, std::memory_order_relaxed);
     m_list->sortAsc.store(ascending, std::memory_order_relaxed);

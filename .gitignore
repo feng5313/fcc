@@ -30,9 +30,11 @@ libopencv_*.dll
 opencv_world*.dll
 
 # Temporary files
-*.png
+/*.png
 # 例外: 蝴蝶翅膀贴图必须纳入版本控制
 !res/textures/*.png
+res/.fcc_cache
+!res/.fcc_cache/fcc.jpg.fcc.json
 *.tmp
 *.log
 *.bak
