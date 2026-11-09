@@ -3,6 +3,7 @@
 // ============================================================================
 #include "plugin_host.h"
 #include "../log.h"
+#include "../panel_snap.h" // userResizingWindow: resize让位检测(#2651)
 #include "../platform_time.h"
 #include "../config.h"
 #include "../viewer.h"
@@ -896,9 +897,9 @@ static void cb_ui_plot_lines_sized(const char* label, const float* values, int v
                      overlay_text, scale_min, scale_max, ImVec2(0, h));
 }
 static void cb_ui_set_window_size(float w, float h) {
-    // 用户正在拖拽或resize当前窗口时, 不覆盖 — 让ImGui自由管理
+    // 用户正在拖拽/resize当前窗口时, 不覆盖 — 让ImGui自由管理
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-    if (win && GImGui->MovingWindow == win) return;
+    if (win && (GImGui->MovingWindow == win || psnap::userResizingWindow(win))) return;
     ImGui::SetWindowSize(ImVec2(w, h));
 }
 static double cb_ui_get_time() {
@@ -919,10 +920,10 @@ static void cb_ui_get_window_size(float* w, float* h) {
     if (h) *h = s.y;
 }
 static void cb_ui_set_window_pos(float x, float y) {
-    // 用户正在拖拽当前窗口时, 不覆盖位置 — 让ImGui自由管理拖拽
-    // 这样面板在跟随模式下也能被用户拖走(SetWindowPos不会与ImGui拖拽冲突)
+    // 用户正在拖拽/resize当前窗口时, 不覆盖位置 — 让ImGui自由管理拖拽
+    // 这样面板在跟随模式下也能被用户拖走/缩放(SetWindowPos不与ImGui冲突)
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-    if (win && GImGui->MovingWindow == win) return;
+    if (win && (GImGui->MovingWindow == win || psnap::userResizingWindow(win))) return;
     ImGui::SetWindowPos(ImVec2(x, y));
 }
 static bool cb_ui_is_window_hovered() {
