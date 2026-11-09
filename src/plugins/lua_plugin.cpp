@@ -3273,6 +3273,14 @@ static int l_ui_key_ctrl(lua_State* L) {
     lua_pushboolean(L, down ? 1 : 0);
     return 1;
 }
+// v44: Shift键态(滚轮精细步进用, host version>=44才可用)
+static int l_ui_key_shift(lua_State* L) {
+    bool down = false;
+    if (g_host && g_host->version >= 44 && g_host->ui_key_shift)
+        down = g_host->ui_key_shift();
+    lua_pushboolean(L, down ? 1 : 0);
+    return 1;
+}
 static int l_ui_mouse_down(lua_State* L) {
     int button = (int)luaL_optinteger(L, 1, 0);
     bool down = false;
@@ -4048,6 +4056,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"ui_get_mouse_wheel",l_ui_get_mouse_wheel},
     {"ui_mouse_down",l_ui_mouse_down},
     {"ui_key_ctrl",l_ui_key_ctrl},
+    {"ui_key_shift",l_ui_key_shift},   // v44: Shift键态(滚轮精细步进)
     {"get_language",l_get_language},
     {"add_translation",l_add_translation},
     // v41 (#2400): i18n自定义语种注册/任意路径加载/列表/切换

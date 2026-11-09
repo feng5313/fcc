@@ -20,6 +20,7 @@
 #include "image_ops.h"
 #include "image_save.h"
 #include "keybind_system.h"
+#include "zoom_step.h" // 滚轮缩放像素步进(Shift=1显示像素)
 #include "log.h"
 #include "adaptive_quality.h" // 特效级别切换
 #include "debug_server.h"     // toggle_debug_server 动作
@@ -491,8 +492,11 @@ bool escCloseImGuiUI() {
 // Windows构建(含DX/GL)整段不编译, 消除GLFW类型/函数依赖）
 // ============================================================================
 #ifndef _WIN32
+static bool g_shiftHeldGL = false;  // GLFW滚轮回调无mods → 由键盘事件跟踪Shift
 static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
                         int mods) {
+  if (key == GLFW_KEY_LEFT_SHIFT || key == GLFW_KEY_RIGHT_SHIFT)
+    g_shiftHeldGL = (action != GLFW_RELEASE);
   if (action != GLFW_PRESS && action != GLFW_REPEAT)
     return;
   auto &v = g_viewer;
@@ -743,10 +747,14 @@ static void cursorPosCallback(GLFWwindow *window, double x, double y) {
 }
 
 static void scrollCallback(GLFWwindow *window, double xoff, double yoff) {
-  // 非Win32平台：滚轮上=放大，下=缩小
-  float factor =
-      yoff > 0 ? g_config.wheelZoomFactor * g_config.zoomSpeedFactor
-               : 1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
+  // 非Win32平台：滚轮上=放大，下=缩小；Shift按下=1显示像素步进
+  auto &v = g_viewer;
+  int dir = yoff > 0 ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
+  float normalFactor = g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
+  float refDispPx = std::max(v.baseW * v.scale, v.baseH * v.scale);
+  float factor = g_shiftHeldGL
+                     ? wheelPixelZoomFactor(refDispPx, dir, normalFactor)
+                     : normalFactor;
   double ax, ay;
   getZoomAnchor(ax, ay);
   zoomAtMouse(factor, ax, ay);
@@ -777,6 +785,200 @@ extern HWND g_hwnd; // 来自 platform_win32.h
 
 // 由main_dx11.cpp提供: 判断屏幕坐标是否在交互区域内(图片+面板)
 extern "C" bool fccIsPointInteractive(int screenX, int screenY);
+
+
+// 曲线包围盒长边 → 屏幕显示像素跨度(归一化锚点×显示区尺寸); 不足2锚点返回0
+static float curveBboxSpanPx(const std::vector<BezierCurve> &curves, int ci,
+                             float dispWpx, float dispHpx) {
+  if (ci < 0 || ci >= (int)curves.size() || curves[ci].anchors.size() < 2)
+    return 0.0f;
+  float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+  for (const auto &a : curves[ci].anchors) {
+    minX = std::min(minX, a.x);
+    minY = std::min(minY, a.y);
+    maxX = std::max(maxX, a.x);
+    maxY = std::max(maxY, a.y);
+  }
+  return normalizedBboxSpanPx(minX, maxX, minY, maxY, dispWpx, dispHpx);
+}
+
+// 以重心为中心等比缩放曲线锚点(factor=倍率)
+static void scaleCurveAnchorsToFactor(BezierCurve &c, float factor) {
+  if (c.anchors.empty())
+    return;
+  ImVec2 centroid(0, 0);
+  for (const auto &a : c.anchors) {
+    centroid.x += a.x;
+    centroid.y += a.y;
+  }
+  centroid.x /= (float)c.anchors.size();
+  centroid.y /= (float)c.anchors.size();
+  for (auto &a : c.anchors) {
+    a.x = centroid.x + (a.x - centroid.x) * factor;
+    a.y = centroid.y + (a.y - centroid.y) * factor;
+  }
+}
+
+// ============================================================================
+// 滚轮缩放分发（原始输入门卫通过后的核心处理）
+// Shift按下 → 缩放步进=1**显示像素**（精确±1屏幕像素，与 wheelZoomFactor/
+// zoomSpeedFactor 无关）；线框曲线亦按包围盒长边±1像素。
+// ============================================================================
+static void wheelZoomDispatch(int delta, int mods) {
+  auto &v = g_viewer;
+  const int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
+  const bool shiftFine = (mods & BIND_MOD_SHIFT) != 0;
+  const float normalFactor = g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
+  // 线框曲线普通倍率步进(原语义: wheelZoomFactor增量×0.25, 缩为倒数)
+  const float curveStep = (g_config.wheelZoomFactor - 1.0f) *
+                          g_config.zoomSpeedFactor * 0.25f;
+  const float curveBaseFactor = delta > 0 ? 1.0f + curveStep : 1.0f / (1.0f + curveStep);
+  // Shift精细步进的参考边 = 图片当前显示长边(屏幕像素)
+  const float refDispPx = std::max(v.baseW * v.scale, v.baseH * v.scale);
+
+  // (#2620) 悬停控制点时: 滚轮缩放该线框 (Shift=1像素步进)
+  // 优先级低于拖拽中的缩放; 0.8s突发窗口内连续滚轮并入同一条undo/历史
+  const bool wheelHoverAnchorZoom = g_overlay.visible &&
+                                   g_overlay.hoverCurveIdx >= 0 &&
+                                   g_overlay.hoverAnchorIdx >= 0;
+  if (!g_overlay.isDraggingCurve && wheelHoverAnchorZoom) {
+    // #2632: 滚轮缩放线框时隐藏控制点悬浮提示
+    v.hideToast();
+    auto &curves = g_overlay.currentCurves();
+    int ci = g_overlay.hoverCurveIdx;
+    float factor = curveBaseFactor;
+    if (shiftFine)
+      factor = wheelPixelZoomFactor(
+          curveBboxSpanPx(curves, ci, v.baseW * v.scale, v.baseH * v.scale),
+          wheelDir, curveBaseFactor);
+    if (ci >= 0 && ci < (int)curves.size() && !curves[ci].anchors.empty()) {
+      // undo/历史: 0.8s突发窗口合并(编辑器模式仅窗口首格置pending,
+      // 由per-frame sync回写图层锚点后push统一历史)
+      static double s_wheelScaleLast = -1e9;
+      double nowT = platformGetTime();
+      if (nowT - s_wheelScaleLast > 0.8) {
+        if (editor::isEditorActive())
+          editor::editorNotifyCurveModifiedForHistory();
+        else
+          g_overlay.pushUndo();
+      }
+      s_wheelScaleLast = nowT;
+      scaleCurveAnchorsToFactor(curves[ci], factor);
+      if (!editor::isEditorActive())
+        g_overlay.save(g_overlay.currentImage);
+    }
+    v.needsUpdate = true;
+    return;
+  }
+
+  // Alt+拖拽曲线进行中 → 滚轮缩放曲线（上下文相关，不纳入keybind）
+  if (g_overlay.isDraggingCurve) {
+    auto &curves = g_overlay.currentCurves();
+    int ci = g_overlay.dragCurveIdx;
+    float factor = curveBaseFactor;
+    if (shiftFine)
+      factor = wheelPixelZoomFactor(
+          curveBboxSpanPx(curves, ci, v.baseW * v.scale, v.baseH * v.scale),
+          wheelDir, curveBaseFactor);
+    if (ci >= 0 && ci < (int)curves.size())
+      scaleCurveAnchorsToFactor(curves[ci], factor);
+    v.needsUpdate = true;
+    return;
+  }
+
+  // 滚轮模式切换：无修饰键时，Switch模式下滚轮切图而非缩放
+  if (v.wheelMode == WheelMode::Switch && mods == BIND_MOD_NONE) {
+    showImageSkipSmall(wheelDir > 0 ? -1 : 1);
+    return;
+  }
+
+  // 通过keybind系统分发滚轮操作（支持多action）
+  auto wheelActions =
+      keybinds().findActions(BindInputType::Wheel, wheelDir, mods);
+  if (wheelActions.empty()) {
+    // 无修饰键fallback：尝试NONE
+    if (mods != BIND_MOD_NONE)
+      wheelActions = keybinds().findActions(BindInputType::Wheel, wheelDir,
+                                            BIND_MOD_NONE);
+  }
+  bool hasZoom = false;
+  bool onlyVolume = !wheelActions.empty();
+  for (const auto &act : wheelActions) {
+    if (act == "zoom_in" || act == "zoom_out")
+      hasZoom = true;
+    else if (act != "volume_up" && act != "volume_down")
+      onlyVolume = false;
+  }
+  const bool volumeCapable =
+      (v.isVideo || v.isAnimatedGif || v.isMusic) && media::available();
+  // Shift+滚轮=精细缩放：绑定表里没缩放时，若解出的动作只是音量(且当前无音量
+  // 对象=纯图片)或为空 → 按1显示像素步进缩放；媒体保持默认音量语义不变。
+  if (shiftFine && !hasZoom &&
+      (wheelActions.empty() || (onlyVolume && !volumeCapable))) {
+    double ax, ay;
+    getZoomAnchor(ax, ay);
+    zoomAtMouse(wheelPixelZoomFactor(refDispPx, wheelDir, normalFactor), ax, ay);
+    return;
+  }
+
+  for (auto &action : wheelActions) {
+    // Shift: 按动作方向取1显示像素倍率(zoom_in=+1px, zoom_out=-1px)
+    float factorIn = shiftFine ? wheelPixelZoomFactor(refDispPx, +1, normalFactor)
+                               : normalFactor;
+    float factorOut = shiftFine ? wheelPixelZoomFactor(refDispPx, -1, normalFactor)
+                                : 1.0f / normalFactor;
+    if (action == "zoom_in") {
+      double ax, ay;
+      getZoomAnchor(ax, ay);
+      zoomAtMouse(factorIn, ax, ay);
+    } else if (action == "zoom_out") {
+      double ax, ay;
+      getZoomAnchor(ax, ay);
+      zoomAtMouse(factorOut, ax, ay);
+    } else if (action == "next_image") {
+      showImageSkipSmall(1);
+    } else if (action == "prev_image") {
+      showImageSkipSmall(-1);
+    } else if (action == "first_image") {
+      showImageFirst();
+    } else if (action == "last_image") {
+      showImageLast();
+    } else if (action == "page_up_image") {
+      showImagePage(-1);
+    } else if (action == "page_down_image") {
+      showImagePage(1);
+    } else if (action == "video_seek_fwd" &&
+               (v.isVideo || v.isAnimatedGif || v.isMusic)) {
+      if (media::available())
+        media::seekRelative(5.0);
+    } else if (action == "video_seek_back" &&
+               (v.isVideo || v.isAnimatedGif || v.isMusic)) {
+      if (media::available())
+        media::seekRelative(-5.0);
+    } else if (action == "volume_up" && volumeCapable) {
+      int nv = std::min(100, v.videoVolume + 5);
+      if (nv != v.videoVolume) {
+        v.videoVolume = nv;
+        if (media::available())
+          media::setVolume(nv);
+        char m[64];
+        snprintf(m, sizeof(m), _("音量: %d%%"), nv);
+        v.showToast(m);
+      }
+    } else if (action == "volume_down" && volumeCapable) {
+      int nv = std::max(0, v.videoVolume - 5);
+      if (nv != v.videoVolume) {
+        v.videoVolume = nv;
+        if (media::available())
+          media::setVolume(nv);
+        char m[64];
+        snprintf(m, sizeof(m), _("音量: %d%%"), nv);
+        v.showToast(m);
+      }
+    }
+  } // end for wheelActions
+}
+
 
 static void processRawInputImpl() {
   MSG msg;
@@ -810,13 +1012,15 @@ static void processRawInputImpl() {
           }
           // 粒子面板"固定发射位置"十字星图标拖拽中 —
           // 滚轮调节发射半径(位置+半径=出生圆盘/飞鸟昆虫活动范围),
-          // 消费掉事件禁止同时缩放图片/切图
+          // Shift按下=1像素步进; 消费掉事件禁止同时缩放图片/切图
           if (particles::g_particleUI &&
               particles::g_particleUI->isEmitIconDragging()) {
             bool panelOpen4Wheel = particles::g_particleUI->isPanelOpen();
             bool lmbDown4Wheel = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
             if (panelOpen4Wheel && lmbDown4Wheel && delta != 0) {
-              particles::g_particleUI->emitIconScroll(delta > 0 ? 1 : -1);
+              bool shiftDrag = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+              particles::g_particleUI->emitIconScroll(delta > 0 ? 1 : -1,
+                                                      shiftDrag);
               continue;
             }
           }
@@ -951,204 +1155,8 @@ static void processRawInputImpl() {
               continue;
           }
 
-          int mods = getCurrentMods();
-          int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
+          wheelZoomDispatch(delta, getCurrentMods());
 
-          // (#2620) 悬停控制点时: 滚轮缩放该线框 (Shift=1像素步进)
-          // 优先级低于拖拽中的缩放; 0.8s突发窗口内连续滚轮并入同一条undo/历史
-          if (!g_overlay.isDraggingCurve && wheelHoverAnchorZoom) {
-            // #2632: 滚轮缩放线框时隐藏控制点悬浮提示
-            g_viewer.hideToast();
-            auto &curves = g_overlay.currentCurves();
-            int ci = g_overlay.hoverCurveIdx;
-            float factor =
-                delta > 0
-                    ? 1.0f + (g_config.wheelZoomFactor - 1.0f) *
-                                 g_config.zoomSpeedFactor * 0.25f
-                    : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) *
-                                          g_config.zoomSpeedFactor * 0.25f);
-            // Shift：以1显示像素为步进 — 按曲线包围盒长边(屏幕像素)精确±1px
-            // (归一化跨度×显示尺寸=像素跨度, 旋转保长度; 包围盒≤2px退回默认倍率)
-            if ((mods & BIND_MOD_SHIFT) != 0 && ci < (int)curves.size() &&
-                curves[ci].anchors.size() >= 2) {
-              float dispW_px = g_viewer.baseW * g_viewer.scale;
-              float dispH_px = g_viewer.baseH * g_viewer.scale;
-              if (dispW_px > 0.0f && dispH_px > 0.0f) {
-                ImVec2 bMin(1e30f, 1e30f), bMax(-1e30f, -1e30f);
-                for (const auto &a : curves[ci].anchors) {
-                  bMin.x = std::min(bMin.x, a.x);
-                  bMin.y = std::min(bMin.y, a.y);
-                  bMax.x = std::max(bMax.x, a.x);
-                  bMax.y = std::max(bMax.y, a.y);
-                }
-                float spanPx = std::max((bMax.x - bMin.x) * dispW_px,
-                                        (bMax.y - bMin.y) * dispH_px);
-                if (spanPx > 2.0f)
-                  factor = delta > 0 ? (spanPx + 1.0f) / spanPx
-                                     : (spanPx - 1.0f) / spanPx;
-              }
-            }
-            if (ci >= 0 && ci < (int)curves.size() &&
-                !curves[ci].anchors.empty()) {
-              // undo/历史: 0.8s突发窗口合并(编辑器模式仅窗口首格置pending,
-              // 由per-frame sync回写图层锚点后push统一历史)
-              static double s_wheelScaleLast = -1e9;
-              double nowT = platformGetTime();
-              if (nowT - s_wheelScaleLast > 0.8) {
-                if (editor::isEditorActive())
-                  editor::editorNotifyCurveModifiedForHistory();
-                else
-                  g_overlay.pushUndo();
-              }
-              s_wheelScaleLast = nowT;
-              // 以重心为中心等比缩放(与拖拽中滚轮缩放同款)
-              auto &anchors = curves[ci].anchors;
-              ImVec2 centroid(0, 0);
-              for (const auto &a : anchors) {
-                centroid.x += a.x;
-                centroid.y += a.y;
-              }
-              centroid.x /= anchors.size();
-              centroid.y /= anchors.size();
-              for (auto &a : anchors) {
-                a.x = centroid.x + (a.x - centroid.x) * factor;
-                a.y = centroid.y + (a.y - centroid.y) * factor;
-              }
-              if (!editor::isEditorActive())
-                g_overlay.save(g_overlay.currentImage);
-            }
-            g_viewer.needsUpdate = true;
-            continue;
-          }
-
-          // Alt+拖拽曲线进行中 → 滚轮缩放曲线（保留，不纳入keybind）
-          if (g_overlay.isDraggingCurve) {
-            auto &curves = g_overlay.currentCurves();
-            int ci = g_overlay.dragCurveIdx;
-            float factor =
-                delta > 0
-                    ? 1.0f + (g_config.wheelZoomFactor - 1.0f) *
-                                 g_config.zoomSpeedFactor * 0.25f
-                    : 1.0f / (1.0f + (g_config.wheelZoomFactor - 1.0f) *
-                                         g_config.zoomSpeedFactor * 0.25f);
-            // Shift：以1显示像素为步进 — 按曲线包围盒长边(屏幕像素)精确±1px
-            // (归一化跨度×显示尺寸=像素跨度, 旋转保长度; 包围盒≤2px退回默认倍率)
-            if ((mods & BIND_MOD_SHIFT) != 0 && ci >= 0 &&
-                ci < (int)curves.size() && curves[ci].anchors.size() >= 2) {
-              float dispW_px = g_viewer.baseW * g_viewer.scale;
-              float dispH_px = g_viewer.baseH * g_viewer.scale;
-              if (dispW_px > 0.0f && dispH_px > 0.0f) {
-                ImVec2 bMin(1e30f, 1e30f), bMax(-1e30f, -1e30f);
-                for (const auto &a : curves[ci].anchors) {
-                  bMin.x = std::min(bMin.x, a.x);
-                  bMin.y = std::min(bMin.y, a.y);
-                  bMax.x = std::max(bMax.x, a.x);
-                  bMax.y = std::max(bMax.y, a.y);
-                }
-                float spanPx = std::max((bMax.x - bMin.x) * dispW_px,
-                                        (bMax.y - bMin.y) * dispH_px);
-                if (spanPx > 2.0f)
-                  factor = delta > 0 ? (spanPx + 1.0f) / spanPx
-                                     : (spanPx - 1.0f) / spanPx;
-              }
-            }
-            if (ci >= 0 && ci < (int)curves.size()) {
-              auto &anchors = curves[ci].anchors;
-              ImVec2 centroid(0, 0);
-              for (const auto &a : anchors) {
-                centroid.x += a.x;
-                centroid.y += a.y;
-              }
-              centroid.x /= anchors.size();
-              centroid.y /= anchors.size();
-              for (auto &a : anchors) {
-                a.x = centroid.x + (a.x - centroid.x) * factor;
-                a.y = centroid.y + (a.y - centroid.y) * factor;
-              }
-            }
-            g_viewer.needsUpdate = true;
-            continue;
-          }
-
-          // Alt+拖拽曲线进行中 → 滚轮缩放曲线（上下文相关，不纳入keybind）
-
-          // 滚轮模式切换：无修饰键时，Switch模式下滚轮切图而非缩放
-          if (g_viewer.wheelMode == WheelMode::Switch &&
-              mods == BIND_MOD_NONE) {
-            showImageSkipSmall(wheelDir > 0 ? -1 : 1);
-            continue;
-          }
-
-          // 通过keybind系统分发滚轮操作（支持多action）
-          auto wheelActions =
-              keybinds().findActions(BindInputType::Wheel, wheelDir, mods);
-          if (wheelActions.empty()) {
-            // 无修饰键fallback：尝试NONE
-            if (mods != BIND_MOD_NONE)
-              wheelActions = keybinds().findActions(BindInputType::Wheel,
-                                                    wheelDir, BIND_MOD_NONE);
-          }
-          for (auto &action : wheelActions) {
-            if (action == "zoom_in") {
-              float factor =
-                  g_config.wheelZoomFactor * g_config.zoomSpeedFactor;
-              double ax, ay;
-              getZoomAnchor(ax, ay);
-              zoomAtMouse(factor, ax, ay);
-            } else if (action == "zoom_out") {
-              float factor =
-                  1.0f / (g_config.wheelZoomFactor * g_config.zoomSpeedFactor);
-              double ax, ay;
-              getZoomAnchor(ax, ay);
-              zoomAtMouse(factor, ax, ay);
-            } else if (action == "next_image") {
-              showImageSkipSmall(1);
-            } else if (action == "prev_image") {
-              showImageSkipSmall(-1);
-            } else if (action == "first_image") {
-              showImageFirst();
-            } else if (action == "last_image") {
-              showImageLast();
-            } else if (action == "page_up_image") {
-              showImagePage(-1);
-            } else if (action == "page_down_image") {
-              showImagePage(1);
-            } else if (action == "video_seek_fwd" &&
-                       (g_viewer.isVideo || g_viewer.isAnimatedGif ||
-                        g_viewer.isMusic)) {
-              if (media::available())
-                media::seekRelative(5.0);
-            } else if (action == "video_seek_back" &&
-                       (g_viewer.isVideo || g_viewer.isAnimatedGif ||
-                        g_viewer.isMusic)) {
-              if (media::available())
-                media::seekRelative(-5.0);
-            } else if (action == "volume_up" &&
-                       (g_viewer.isVideo || g_viewer.isAnimatedGif ||
-                        g_viewer.isMusic)) {
-              int nv = std::min(100, g_viewer.videoVolume + 5);
-              if (nv != g_viewer.videoVolume) {
-                g_viewer.videoVolume = nv;
-                if (media::available())
-                  media::setVolume(nv);
-                char m[64];
-                snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-                g_viewer.showToast(m);
-              }
-            } else if (action == "volume_down" &&
-                       (g_viewer.isVideo || g_viewer.isAnimatedGif ||
-                        g_viewer.isMusic)) {
-              int nv = std::max(0, g_viewer.videoVolume - 5);
-              if (nv != g_viewer.videoVolume) {
-                g_viewer.videoVolume = nv;
-                if (media::available())
-                  media::setVolume(nv);
-                char m[64];
-                snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-                g_viewer.showToast(m);
-              }
-            }
-          } // end for wheelActions
         }
       }
     }
@@ -1320,7 +1328,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         v.needsUpdate = true;
         return;   // 单动作粒度=函数返回
       }
-      // AI助手窗口开关(L) — 任意模式可用; 开窗时确保debug-server+日志
+      // AI助手窗口开关(Ctrl+I) — 任意模式可用; 开窗时确保debug-server+日志
       if (action == "toggle_llm_chat") {
         llm::toggleChatWindow();
         v.needsUpdate = true;

@@ -20,6 +20,7 @@
 #include "settings_ui.h"
 #include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
 #include "i18n.h"
+#include "zoom_step.h"     // 滚轮缩放像素步进(Shift=1屏幕像素)
 
 #include <windows.h>
 #include <windowsx.h>
@@ -2296,13 +2297,23 @@ static void handleScreenshotInput() {
             g_ctx.dragCurveIdx = -1;
         }
         
-        // Wheel zoom on hovered frame
+        // Wheel zoom on hovered frame (Shift=1屏幕像素步进, 按包围盒长边精确±1px)
         if (wheel != 0) {
             int hitCurve = findCurveAtPoint(mouse.x, mouse.y);
             if (hitCurve >= 0) {
                 pushCurveUndo();
-                float scale = (wheel > 0) ? 1.01f : 0.99f;
                 auto& anchors = g_ctx.curves[hitCurve].anchors;
+                float baseScale = (wheel > 0) ? 1.01f : 0.99f;
+                float scale = baseScale;
+                if (io.KeyShift && anchors.size() >= 2) {
+                    float bMinX = 1e30f, bMinY = 1e30f, bMaxX = -1e30f, bMaxY = -1e30f;
+                    for (const auto& a : anchors) {
+                        bMinX = std::min(bMinX, a.x); bMinY = std::min(bMinY, a.y);
+                        bMaxX = std::max(bMaxX, a.x); bMaxY = std::max(bMaxY, a.y);
+                    }
+                    float spanPx = std::max(bMaxX - bMinX, bMaxY - bMinY);
+                    scale = wheelPixelZoomFactor(spanPx, wheel > 0 ? 1 : -1, baseScale);
+                }
                 ImVec2 ctr(0, 0);
                 for (auto& a : anchors) { ctr.x += a.x; ctr.y += a.y; }
                 ctr.x /= anchors.size(); ctr.y /= anchors.size();

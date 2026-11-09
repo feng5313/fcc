@@ -1,5 +1,5 @@
 // ============================================================================
-// fcc Plugin API v42 - Standard Third-Party Plugin Interface
+// fcc Plugin API v44 - Standard Third-Party Plugin Interface
 //
 // Design principles:
 // 1. Pure DLL - no headers needed by plugin developers
@@ -133,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 43
+#define FCC_PLUGIN_API_VERSION 44
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -949,6 +949,11 @@ typedef struct FccHostApi {
     // 任何字体字形, 全语言字体环境渲染一致)。须在 ui_menu_item 等
     // 提交项后立即调用(ImGui帧内)。
     void (*ui_draw_item_checkmark)();
+
+    // ---- v44: Shift 修饰键状态 (#12488 滚轮缩放1像素步进, append-only) ----
+    // 当前Shift键是否按下(与 ui_key_ctrl 同源: ImGui IO键态)。插件UI滚轮的
+    // 精细步进(如预览条缩略图按1像素缩放)需要读取。须在ImGui帧内调用。
+    bool (*ui_key_shift)();
 
 } FccHostApi;
 

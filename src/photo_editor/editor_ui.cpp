@@ -27,6 +27,7 @@
 #include "../panel_snap.h"  // psnap 统一面板吸附管理器 (#2603)
 #include "../keybind_system.h"
 #include "../image_ops.h"
+#include "../zoom_step.h"  // 滚轮缩放像素步进(Shift=1显示像素)
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
 #include "../avif_codec.h" // AV1扩展检测(hwAv1ExtMissing)
 #include "../log.h"        // dbgPrint
@@ -3411,12 +3412,12 @@ static void renderLeftPanel(){
                 prevRot = rotDeg;
                 ImGui::PushID("##lsrot");
                 lblW=ImGui::CalcTextSize(_("旋转图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
-                if(repeatButton("<",{btnW,0})){rotDeg=std::clamp(rotDeg-1.f,-180.f,180.f);}
+                if(repeatButton("<",{btnW,0})){rotDeg=std::clamp(rotDeg-0.1f,-180.f,180.f);}
                 ImGui::SameLine(0,2);
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
                 ImGui::SliderFloat("##lsrl",&rotDeg,-180.f,180.f,"%.1f°");
                 ImGui::SameLine(0,2);
-                if(repeatButton(">",{btnW,0})){rotDeg=std::clamp(rotDeg+1.f,-180.f,180.f);}
+                if(repeatButton(">",{btnW,0})){rotDeg=std::clamp(rotDeg+0.1f,-180.f,180.f);}
                 ImGui::SameLine();
                 ImGui::Text("%s",_("旋转图层"));
                 ImGui::PopID();
@@ -4532,7 +4533,9 @@ static void handleCanvasInteraction(){
     if(onImage&&std::abs(wheel)>0.01f&&!g_overlay.isDraggingCurve&&!hoverAnchorZoom){
         if(ctx.currentTool==Tool::Move){
             // Move工具: 滚轮缩放所有选中图层, 以鼠标位置为缩放中心
+            // 步进单位=屏幕显示像素(Shift按下=1像素), 参考边=图层当前显示长边
             int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;
+            const int dir=wheel>0?1:-1;
             auto selIndices=ctx.getSelectedIndices();
             bool allOk=!selIndices.empty();
             for(int idx:selIndices){
@@ -4542,15 +4545,26 @@ static void handleCanvasInteraction(){
                 float mouseCXL, mouseCYL;
                 screenToCanvas(mx, my, mouseCXL, mouseCYL);
                 float ccx=ctx.canvasW*0.5f, ccy=ctx.canvasH*0.5f;
+                // 画布像素→屏幕显示像素比例(显示区屏幕尺寸=baseW/baseH*scale)
+                float pxX=(ctx.canvasW>0)?(v.baseW*v.scale)/ctx.canvasW:1.f;
+                float pxY=(ctx.canvasH>0)?(v.baseH*v.scale)/ctx.canvasH:1.f;
                 bool anyCurve=false;
                 for(int idx:selIndices){
                     Layer* sl=ctx.layers[idx].get();
                     if(sl->isCurveLayer){
                         anyCurve=true;
-                        float refSize=(float)std::max(ctx.canvasW,ctx.canvasH);
-                        if(refSize<1.f)refSize=1.f;
-                        float stepScale=(float)stepPx/refSize;
-                        float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
+                        float bMinX=1e30f,bMinY=1e30f,bMaxX=-1e30f,bMaxY=-1e30f;
+                        for(auto&curvePts:sl->curveAnchors){
+                            for(auto&pt:curvePts){
+                                bMinX=std::min(bMinX,pt.x); bMinY=std::min(bMinY,pt.y);
+                                bMaxX=std::max(bMaxX,pt.x); bMaxY=std::max(bMaxY,pt.y);
+                            }
+                        }
+                        float refDispPx=normalizedBboxSpanPx(bMinX,bMaxX,bMinY,bMaxY,
+                             v.baseW*v.scale,v.baseH*v.scale);
+                        float refCanvasPx=(float)std::max(ctx.canvasW,ctx.canvasH);
+                        float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
+                        float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
                         float mxN=mouseCXL/ctx.canvasW, myN=mouseCYL/ctx.canvasH;
                         for(auto&curvePts:sl->curveAnchors){
                             for(auto&pt:curvePts){
@@ -4559,10 +4573,10 @@ static void handleCanvasInteraction(){
                             }
                         }
                     } else {
-                        float refSize=(float)std::max(sl->w,sl->h);
-                        if(refSize<1.f)refSize=1.f;
-                        float stepScale=(float)stepPx/refSize;
-                        float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
+                        float refDispPx=std::max(sl->w*sl->scaleX*pxX, sl->h*sl->scaleY*pxY);
+                        float refCanvasPx=std::max(sl->w*sl->scaleX, sl->h*sl->scaleY);
+                        float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
+                        float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
                         sl->offsetX = (mouseCXL-ccx)*(1.f-factor) + sl->offsetX*factor;
                         sl->offsetY = (mouseCYL-ccy)*(1.f-factor) + sl->offsetY*factor;
                         sl->scaleX *= factor;
@@ -4576,8 +4590,12 @@ static void handleCanvasInteraction(){
             }
         } else {
             // 非Move工具: 滚轮缩放整个画布视图, 以鼠标位置为中心 (即时, 不用动画)
+            // Shift按下=1显示像素步进(参考边=画布显示长边=baseW/baseH*scale屏幕px)
             float oldScale=v.scale;
-            float factor=wheel>0?1.1f:0.9f;
+            const int dir=wheel>0?1:-1;
+            const float baseFactor=wheel>0?1.1f:0.9f;
+            float refDispPx=std::max(v.baseW*oldScale, v.baseH*oldScale);
+            float factor=ImGui::GetIO().KeyShift ? wheelPixelZoomFactor(refDispPx,dir,baseFactor) : baseFactor;
             float newScale=std::clamp(oldScale*factor,0.05f,32.f);
             // 严禁跳过50%整数倍(actualZoom空间): 若目标跨过, 停在该值
             // actualZoom = baseW/naturalW * scale * 100

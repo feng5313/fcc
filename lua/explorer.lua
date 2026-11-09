@@ -65,11 +65,13 @@ end
 -- Layout: fixed height (THUMB), width follows aspect ratio (no square letterboxing).
 local ThumbSizes = {48, 64, 80, 96, 112, 128, 160, 192, 224, 256}
 local thumbIdx   = 4
+local thumbFineSz = 0   -- Shift精细缩放: >0=连续像素尺寸(覆盖预设档); 预设缩放时清零
 local THUMB_REQ  = ThumbSizes[#ThumbSizes]  -- 256
+local THUMB_MIN  = 16
 local THUMB_GAP  = 4
 local BAR_PAD    = 8
 local MAX_ASPECT = 2.5  -- cap ultra-wide so panoramas don't dominate the strip
-local function THUMB()  return ThumbSizes[thumbIdx] end
+local function THUMB()  return thumbFineSz > 0 and thumbFineSz or ThumbSizes[thumbIdx] end
 local function BAR_H()  return math.floor(THUMB() * 1.35) + BAR_PAD * 2 end
 
 -- Aspect for layout/draw; unknown → square until thumb arrives.
@@ -298,7 +300,8 @@ M.currentScale  = 1.0
 M.lastHoverIdx  = -1
 M.edgeScrollSpeed = 0
 M.lastTime      = 0
-M.pendingZoom   = 0
+M.pendingZoom   = 0    -- 预设档缩放累计(Ctrl+Wheel / Ctrl+↑↓)
+M.pendingZoomPx = 0    -- 像素步进缩放累计(Ctrl+Shift+Wheel, ±1px/格)
 M.requestToggle = false
 M.requestClose  = false
 M.ctxAction     = nil
@@ -863,13 +866,20 @@ local function renderFilmstrip()
     end
 
     -- 1c. Wheel → scroll strip; Ctrl+Wheel → zoom only (no scroll / no edge-scroll).
+    --     Ctrl+Shift+Wheel → 1像素步进微调缩略图尺寸(#12488)。
     local ctrlHeld = fcc.ui_key_ctrl and fcc.ui_key_ctrl() or false
+    local shiftHeld = fcc.ui_key_shift and fcc.ui_key_shift() or false
     local wheelStep = thumbSz + THUMB_GAP
     if fcc.ui_is_window_hovered() and not drag.active then
         local wheel = fcc.ui_get_mouse_wheel and fcc.ui_get_mouse_wheel() or 0
         if wheel ~= 0 then
             if ctrlHeld then
-                M.pendingZoom = M.pendingZoom + ((wheel > 0) and 1 or -1)
+                local dir = (wheel > 0) and 1 or -1
+                if shiftHeld then
+                    M.pendingZoomPx = M.pendingZoomPx + dir
+                else
+                    M.pendingZoom = M.pendingZoom + dir
+                end
             else
                 followCurrent = false -- 用户主动滚条，停止强制居中
                 flingVel = 0          -- wheel interrupts any running fling
@@ -1337,13 +1347,10 @@ local function renderUI()
         end
     end
 
-    if M.pendingZoom ~= 0 then
-        local oldSz = THUMB()
-        thumbIdx = math.max(1, math.min(#ThumbSizes, thumbIdx + M.pendingZoom))
-        M.pendingZoom = 0
+    -- 缩略图尺寸变化 → 条几何(可变宽布局随高度缩放)同步重算
+    local function applyThumbResize(oldSz)
         local newSz = THUMB()
         if oldSz ~= newSz and oldSz > 0 then
-            -- Variable-width layout scales with thumb height — rescale scroll
             local ratio = newSz / oldSz
             M.scrollTarget = M.scrollTarget * ratio
             M.scrollOffset = M.scrollOffset * ratio
@@ -1352,6 +1359,22 @@ local function renderUI()
             lastFileIdx = -1  -- re-clamp / re-center with new layout next frame
         end
     end
+
+    if M.pendingZoom ~= 0 then
+        local oldSz = THUMB()
+        thumbIdx = math.max(1, math.min(#ThumbSizes, thumbIdx + M.pendingZoom))
+        thumbFineSz = 0   -- 预设档缩放放弃连续像素尺寸(回到档位)
+        M.pendingZoom = 0
+        applyThumbResize(oldSz)
+    end
+    if M.pendingZoomPx ~= 0 then
+        local oldSz = THUMB()
+        local cur = thumbFineSz > 0 and thumbFineSz or ThumbSizes[thumbIdx]
+        thumbFineSz = math.max(THUMB_MIN, math.min(THUMB_REQ, cur + M.pendingZoomPx))
+        M.pendingZoomPx = 0
+        applyThumbResize(oldSz)
+    end
+
 
     -- Deferred set-cover: grab video frame → downscale → overwrite the video's
     -- .fcc_cache/<stem>.jpg (same file as the host's thumbnail disk cache;
@@ -1748,4 +1771,4 @@ M._debug = function()
 end
 filmstrip_debug = M._debug
 
-log("Filmstrip v11 loaded. Enter=toggle Esc=close Wheel/Drag=scroll (drag has inertia) Ctrl+Wheel/↑↓=zoom Click=navigate Right-click=menu")
+log("Filmstrip v11 loaded. Enter=toggle Esc=close Wheel/Drag=scroll (drag has inertia) Ctrl+Wheel/↑↓=zoom Ctrl+Shift+Wheel=±1px微调 Click=navigate Right-click=menu")

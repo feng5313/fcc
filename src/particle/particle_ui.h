@@ -385,7 +385,7 @@ public:
   void emitIconEndDrag();
   // 拖拽十字星图标期间滚轮调节半径 (dir: +1=放大一格, -1=缩小; 0=无)
   // 面板滑条与图标圆圈同步更新
-  void emitIconScroll(int dir);
+  void emitIconScroll(int dir, bool fine = false);   // fine(Shift按下)=半径1像素步进
   // 拖拽中半径是否刚被滚轮修改 (input_handler抑制图片滚轮缩放判定用)
   bool isEmitIconScrollActive() const { return emitIconScrollActive_; }
   // #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小

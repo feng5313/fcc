@@ -2264,6 +2264,10 @@ static float cb_ui_get_mouse_wheel() {
 static bool cb_ui_key_ctrl() {
     return ImGui::GetIO().KeyCtrl;
 }
+// ---- v44: Shift键态 (#12488 滚轮缩放1像素步进) ----
+static bool cb_ui_key_shift() {
+    return ImGui::GetIO().KeyShift;
+}
 static bool cb_ui_mouse_down(int button) {
     if (button < 0 || button > 4) return false;
     return ImGui::GetIO().MouseDown[button];
@@ -3476,6 +3480,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_file_sort_spec = cb_get_file_sort_spec;
     // v43 — vector checkmark right of last item (#12470续)
     m_hostApi->ui_draw_item_checkmark = cb_ui_draw_item_checkmark;
+    // v44 — Shift key state (#12488 滚轮缩放1像素步进)
+    m_hostApi->ui_key_shift = cb_ui_key_shift;
 }
 
 // ============================================================================

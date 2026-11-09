@@ -2234,11 +2234,14 @@ void ParticleUI::emitIconEndDrag() {
 }
 
 // 拖拽十字星期间滚轮调节半径 (dir: +1=放大, -1=缩小)
-// 每格±0.03 (0~1约33格, 精细); 同步面板滑条成员+emitter圆盘(原地更新不重发射)
-void ParticleUI::emitIconScroll(int dir) {
+// 每格±0.03 (0~1约33格, 精细); fine(Shift按下)=1像素步进(1/scope归一);
+// 同步面板滑条成员+emitter圆盘(原地更新不重发射)
+void ParticleUI::emitIconScroll(int dir, bool fine) {
   if (!emitIconDragging_ || dir == 0)
     return;
-  emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? 0.03f : -0.03f), 0.0f,
+  float scope = (std::max)(scopeW_, scopeH_);
+  float stepR = (fine && scope > 0.0f) ? 1.0f / scope : 0.03f;
+  emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? stepR : -stepR), 0.0f,
                            1.0f);
   emitIconScrollActive_ = true;
   // 流光·光影(sv0): 半径=光照范围 — paramSize_/sizeOverride为半径派生量

@@ -21,6 +21,7 @@
 #include "image_decoder.h"  // decodeFileQuick(#2567 统一解码器: jpg DCT/webp/avif/fcc/tiff/gif)
 #include "str_convert.h"    // fcc::utf8ToPath/pathToUtf8 — warpPathKey路径归一
 #include "texture_cache.h"  // pixelCacheGet/Put + g_decoding(#2567 跨子系统解码去重)
+#include "zoom_step.h"      // 滚轮缩放像素步进(Shift=1显示像素)
 #include <mutex>
 
 // dx11_context 提供(全局命名空间符号, #2354): Intel真GPU默认UPLW立即呈现
@@ -859,11 +860,22 @@ bool pumpMessage(const MSG* msg) {
         break;
     case WM_MOUSEWHEEL: {
         // 中心缩放步进×1.1^(Δ/120)(主路径锚点缩放/平滑动画由NV接管帧补齐)。
+        // Shift按下=1显示像素步进(参考边=基准显示长边×userScale, 精确±1px)。
         // 消费(不dispatch): 滞留到主循环会被ImGui二次缩放(双倍)
         float d = (float)(short)HIWORD(msg->wParam);
+        const bool shift = (LOWORD(msg->wParam) & MK_SHIFT) != 0 ||
+                           (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        const float baseFactor = powf(1.1f, d / 120.0f);
         {
             std::lock_guard<std::mutex> lk(s.pxMutex);
-            s.userScale *= powf(1.1f, d / 120.0f);
+            float factor = baseFactor;
+            if (shift && d != 0.0f) {
+                float refPx = std::max(s.baseDispW, s.baseDispH) * s.userScale;
+                float stepPx = std::max(1.0f, fabsf(d) / 120.0f);
+                factor = wheelPixelStepFactor(refPx, d > 0.0f ? 1 : -1, stepPx,
+                                              baseFactor);
+            }
+            s.userScale *= factor;
             if (s.userScale < 0.02f)  s.userScale = 0.02f;
             if (s.userScale > 30.0f)  s.userScale = 30.0f;
             s.geomDirty = true;
