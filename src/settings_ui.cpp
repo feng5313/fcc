@@ -4535,6 +4535,13 @@ void renderSettingsWindow() {
   s_settingsWinSize = ImGui::GetWindowSize();
   s_settingsWinValid = true;
 
+  // 主体区(TabBar+各页内容)占窗口减底部固定栏的高度; "常规/物理"页自带内层
+  // 滚动child, 外层再包一层使底部关闭按钮区不随内容滚动。
+  // NoScrollbar: 无内层滚动的页(键鼠/关于)与原窗口滚动观感保持一致。
+  float footerH = ImGui::GetFrameHeightWithSpacing() +
+                  ImGui::GetStyle().WindowPadding.y;
+  ImGui::BeginChild("##settings_body", ImVec2(0, -footerH),
+                    ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
   if (ImGui::BeginTabBar("##SettingsTabs")) {
     // ---- 常规 (显示+缩放+阴影+交互+关联+语言) ----
     if (ImGui::BeginTabItem(
@@ -6716,6 +6723,20 @@ void renderSettingsWindow() {
 
     s_forceTabSwitch = false; // one-shot consumed
     ImGui::EndTabBar();
+  }
+  ImGui::EndChild();
+
+  // ---- 底部非滚动区: 关闭按钮(i18n, 居中, 不随各页内容滚动) ----
+  ImGui::Separator();
+  {
+    const char *closeLabel = _("关闭");
+    float btnW = ImGui::CalcTextSize(closeLabel).x +
+                 ImGui::GetStyle().FramePadding.x * 2.0f;
+    float avail = ImGui::GetContentRegionAvail().x;
+    if (avail > btnW)
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - btnW) * 0.5f);
+    if (ImGui::Button(closeLabel))
+      closeSettings();
   }
 
   psnap::end(s_snapCtx);
