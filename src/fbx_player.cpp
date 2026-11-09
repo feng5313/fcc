@@ -1453,7 +1453,8 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
         mat && mat->texture >= 0 && mat->texture < (int)s.textures.size()
             ? &s.textures[mat->texture] : nullptr;
     bool trans = (mat && mat->baseColor[3] < 0.996f) ||
-                 (tex && tex->softAlphaRatio >= 0.05f);
+                 (tex && tex->softAlphaRatio >= 0.05f) ||
+                 (mat && mat->alphaBlend);  // glTF BLEND声明→透明批(pass1硬写深+pass2软混合)
     SubRec r{off, (int)n, m.material, c, trans};
     (trans ? transparent : opaque).push_back(r);
     off += (int)n;
@@ -1482,14 +1483,16 @@ void buildGpuDesc(const fbx::FbxSceneData& s, GpuSceneData& out,
   }
   out.desc.materials.clear();
   out.desc.materials.reserve(s.materials.size());
-  for (const auto& fm : s.materials) {
-    gpuscene::BuildMaterial bm;
-    memcpy(bm.baseColor, fm.baseColor, sizeof(bm.baseColor));
-    bm.roughness = fm.roughness;
-    bm.texture = fm.texture;
-    bm.doubleSided = fm.doubleSided;
-    out.desc.materials.push_back(bm);
-  }
+    for (const auto& fm : s.materials) {
+      gpuscene::BuildMaterial bm;
+      memcpy(bm.baseColor, fm.baseColor, sizeof(bm.baseColor));
+      bm.roughness = fm.roughness;
+      bm.texture = fm.texture;
+      bm.doubleSided = fm.doubleSided;
+      bm.alphaMode = fm.alphaBlend ? 1 : (fm.alphaMask ? 2 : 0);
+      bm.alphaMaskCutoff = fm.alphaMaskCutoff;
+      out.desc.materials.push_back(bm);
+    }
   out.desc.textures.clear();
   out.desc.textures.reserve(s.textures.size());
   for (const auto& ft : s.textures) {

@@ -254,8 +254,30 @@ bool applyTextureKeys(FbxSceneData& scene, const FbxTextureKeyParams& p) {
 }
 
 // mip 金字塔构建 — 共享算子(声明见 fbx_model.h)
+// 二值覆盖类贴图(mip0存在alpha<250且真半透明占比<2% = alpha几乎只有0/255两档:
+// 毛壳蒙版/植被卡/色度键抠图)alpha降采样用max — 覆盖率保持(植被/毛发标准
+// 工序): mip texel只要覆盖区内有任一不透明源即不透明, 远近观感恒定,
+// 消除均值滤波把透明缝隙平均成中间alpha的距离翻转(远看密实近看稀疏)。
+// 渐变半透明贴图(鱼鳍/薄纱)保持mean(灰度语义忠实)。
 void buildMips(FbxTexture& tex) {
     int w = tex.w, h = tex.h;
+    // 先扫 mip0 判档: hasAlpha(存在<250) 且 soft(0<a<250)占比<2% → 二值覆盖类
+    bool covMax = false;
+    {
+        const size_t n = (size_t)w * h;
+        if (n && !tex.rgba.empty()) {
+            size_t soft = 0, has = 0;
+            const uint32_t* p = tex.rgba.data();
+            for (size_t i = 0; i < n; ++i) {
+                const unsigned a = (p[i] >> 24) & 0xFFu;
+                if (a < 250) {
+                    ++has;
+                    if (a > 0) ++soft;
+                }
+            }
+            covMax = (has > 0) && ((float)soft / (float)n < 0.02f);
+        }
+    }
     tex.mipOffsets.clear();
     tex.mipOffsets.push_back(0);
     size_t srcBase = 0;  // 源级基址 — rgba 是全链拼接存储!
@@ -279,21 +301,35 @@ void buildMips(FbxTexture& tex) {
                 int a00 = ch(*p00, 24), a01 = ch(*p01, 24), a10 = ch(*p10, 24), a11 = ch(*p11, 24);
                 int64_t sa = a00 + a01 + a10 + a11;
                 uint32_t r, g, b, a;
-                a = (uint32_t)(sa / 4);
-                if (sa > 0) {  // alpha 加权（半透明边缘不预乘发黑）
-                    r = (uint32_t)((ch(*p00, 0) * a00 + ch(*p01, 0) * a01 + ch(*p10, 0) * a10 +
-                                    ch(*p11, 0) * a11) /
-                                   sa);
-                    g = (uint32_t)((ch(*p00, 8) * a00 + ch(*p01, 8) * a01 + ch(*p10, 8) * a10 +
-                                    ch(*p11, 8) * a11) /
-                                   sa);
-                    b = (uint32_t)((ch(*p00, 16) * a00 + ch(*p01, 16) * a01 + ch(*p10, 16) * a10 +
-                                    ch(*p11, 16) * a11) /
-                                   sa);
+                if (covMax && sa > 0) {
+                    // 覆盖保持: alpha=max, RGB=最高alpha texel的颜色(边缘不染
+                    // 透明区背景色, 等价逐级dilate)
+                    const uint32_t* ps[4] = {p00, p01, p10, p11};
+                    const int as[4] = {a00, a01, a10, a11};
+                    int bi = 0;
+                    for (int k = 1; k < 4; ++k)
+                        if (as[k] > as[bi]) bi = k;
+                    r = (uint32_t)ch(*ps[bi], 0);
+                    g = (uint32_t)ch(*ps[bi], 8);
+                    b = (uint32_t)ch(*ps[bi], 16);
+                    a = (uint32_t)as[bi];
                 } else {
-                    r = (uint32_t)((ch(*p00, 0) + ch(*p01, 0) + ch(*p10, 0) + ch(*p11, 0)) / 4);
-                    g = (uint32_t)((ch(*p00, 8) + ch(*p01, 8) + ch(*p10, 8) + ch(*p11, 8)) / 4);
-                    b = (uint32_t)((ch(*p00, 16) + ch(*p01, 16) + ch(*p10, 16) + ch(*p11, 16)) / 4);
+                    a = (uint32_t)(sa / 4);
+                    if (sa > 0) {  // alpha 加权（半透明边缘不预乘发黑）
+                        r = (uint32_t)((ch(*p00, 0) * a00 + ch(*p01, 0) * a01 + ch(*p10, 0) * a10 +
+                                        ch(*p11, 0) * a11) /
+                                       sa);
+                        g = (uint32_t)((ch(*p00, 8) * a00 + ch(*p01, 8) * a01 + ch(*p10, 8) * a10 +
+                                        ch(*p11, 8) * a11) /
+                                       sa);
+                        b = (uint32_t)((ch(*p00, 16) * a00 + ch(*p01, 16) * a01 + ch(*p10, 16) * a10 +
+                                        ch(*p11, 16) * a11) /
+                                       sa);
+                    } else {
+                        r = (uint32_t)((ch(*p00, 0) + ch(*p01, 0) + ch(*p10, 0) + ch(*p11, 0)) / 4);
+                        g = (uint32_t)((ch(*p00, 8) + ch(*p01, 8) + ch(*p10, 8) + ch(*p11, 8)) / 4);
+                        b = (uint32_t)((ch(*p00, 16) + ch(*p01, 16) + ch(*p10, 16) + ch(*p11, 16)) / 4);
+                    }
                 }
                 tex.rgba[base + (size_t)y * nw + x] = r | (g << 8) | (b << 16) | (a << 24);
             }

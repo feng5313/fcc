@@ -56,7 +56,7 @@ cbuffer SceneDrawCB : register(b1) {
     int    uPass;          // 0=不透明 1=透明硬texel 2=透明软alpha
     int    uMatrixCount;   // 蒙皮矩阵行数(VS guard用; FS不读 — 布局同步#2517)
     float4 uMatBase;       // baseColor rgba
-    float4 uMatRp;         // [roughness, texFlag(1=有贴图texel直出), -, -]
+    float4 uMatRp;         // [roughness, texFlag(1=有贴图texel直出), alphaMode(0无/1BLEND/2MASK), maskCutoff]
 };
 
 struct PsIn {
@@ -125,22 +125,31 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
         float wv = cos((uv.y * rs * 1.3 - uv.x * rs * 0.6) * 6.2831853);
         uv += float2(wu, wv) * uPbr2.w * 0.02;
     }
-    float4 texel = uTex.Sample(uSmp, uv);
+    float2 uvFinal = uv;
+    // glTF BLEND毛壳材质(uMatRp.z==1): 最小LOD钳制=图集等效分辨率 —
+    // 旧查看器(粒子管线)把全部模型贴图box-filter进256²图集后恒定LOD0采样:
+    // 毛缕贴图细发丝在图集分辨率下已平均成连续alpha覆盖, 全距离恒密实毛茸。
+    // gpu_scene直渲用原生分辨率+mip链: 近看LOD0采样原始texel→发丝间隙
+    // alpha=0→壳面镂空(近看穿模), 远看mip平均→密实=距离翻转。
+    // uMatRp.w=minLOD=log2(maxDim/256)(4096²→4), 与图集观感逐像素等价。
+    float4 texel;
+    if (uMatRp.z > 0.5 && uMatRp.z < 1.5) {
+        float lod = uTex.CalculateLevelOfDetail(uSmp, uvFinal);
+        texel = uTex.SampleLevel(uSmp, uvFinal, max(lod, uMatRp.w));
+    } else {
+        texel = uTex.Sample(uSmp, uvFinal);
+    }
     // CPU pbrShadeFbx 同构: 有贴图 → base=texel.rgb(不乘材质色, 3DMax语义);
     // 无贴图 → base=材质baseColor (顶点色缺省白不参与)
     float3 baseColor = lerp(mBase.rgb, texel.rgb, texFlag);
     float alpha = mBase.a;
     if (texFlag > 0.5) alpha *= texel.a;
 
-    // ---- alpha档 (与CPU光栅一致: cutoff丢弃, 不透明档/软档分流) ----
-    float cutoff = max(uPbr2.y, 0.004);
-    if (alpha < cutoff) discard;
-    if (uPass != 2 && alpha >= 0.996) {
-        // 不透明输出
-    } else if (uPass != 2) {
-        discard; // pass0/1 遇软texel → 留给pass2
+    // ---- alpha档: 零discard纯alpha-blend(风主令) ----
+    if (uPass == 1 && alpha < 0.996) {
+        discard; // 透明批软texel → pass2混合(路由非丢弃, 同帧必画)
     }
-    // (pass2 任意 alpha∈(cutoff,0.996) 软texel到此; a>=0.996已在pass1画过 —
+    // (pass2 任意软texel到此真alpha预乘混合; a>=0.996已在pass1画过 —
     //  pass2再画一遍over(a≈1)结果等价不透明, 无害)
 
     // ---- 法线/切线基 (世界空间; 双面翻转) ----
@@ -195,10 +204,7 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     C.iblCtl = float4(uIbl.x > 0.5 ? 1.0 : 0.0, uIbl.y, 0.0, 0.0);
     float3 rgb = pbrShadeCore(baseColor, Nspec, C, uSmp);
 
-    // ---- 预乘输出 (pass0/1 不透明写深; pass2 软alpha over混合) ----
-    if (uPass != 2) {
-        oCol = float4(rgb, 1.0);
-    } else {
-        oCol = float4(rgb * alpha, alpha);
-    }
+    // ---- 预乘输出 (风主令#12536: 全pass真alpha-blend — pass0/1写深混合,
+    //      硬texel a≈1≈不透明语义连续, 软texel刚毛/毛缕羽状) ----
+    oCol = float4(rgb * alpha, alpha);
 }

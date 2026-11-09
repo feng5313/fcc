@@ -55,7 +55,7 @@ cbuffer SceneDrawCB : register(b1) {
     int    uPass;         // 0=不透明 1=透明硬texel 2=透明软alpha (FS消费)
     int    uMatrixCount;  // 蒙皮矩阵表当前行数(骨+槽) — VS guard越界防护(#2517)
     float4 uMatBase;      // baseColor rgba
-    float4 uMatRp;        // [roughness, texFlag(1=有贴图texel直出), -, -]
+    float4 uMatRp;        // [roughness, texFlag(1=有贴图texel直出), alphaMode(0无/1BLEND/2MASK), maskCutoff]
 };
 
 struct VsOut {

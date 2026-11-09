@@ -270,6 +270,14 @@ int internTexture(GltfCtx& c, size_t imageIdx) {
 void convertMaterial(const fg::Material& m, FbxMaterial& out, int texIdx) {
     out.texture = texIdx;
     out.doubleSided = m.doubleSided;         // 双面材质(薄面片如鱼鳍)→渲染禁背面剔除
+    // alphaMode 作者意图 (glTF 2.0 §4.5.4): BLEND=真alpha混合(无cutoff),
+    // MASK=声明cutoff硬切全不透明。未声明(fbx/旧glb)保持 softAlphaRatio 判档。
+    if (m.alphaMode == fg::AlphaMode::Blend) out.alphaBlend = true;
+    else if (m.alphaMode == fg::AlphaMode::Mask) {
+        out.alphaMask = true;
+        out.alphaMaskCutoff =
+            fbxm::clampf(m.alphaCutoff > 0.0f ? m.alphaCutoff : 0.5f, 0.01f, 1.0f);
+    }
     fvec4 base = m.pbrData.baseColorFactor;  // 默认 (1,1,1,1)
     float roughness = m.pbrData.roughnessFactor;
     if (m.specularGlossiness) {

@@ -366,6 +366,7 @@ struct SceneGpu::Impl {
   ID3D11ShaderResourceView* matParamSrv = nullptr;
   // ---- 纹理 (t32; SRV持有纹理引用) ----
   std::vector<ID3D11ShaderResourceView*> texSrvs;
+  std::vector<float> texMinLods;   // 图集等效分辨率minLOD(BLEND毛壳FS采样钳制)
   ID3D11ShaderResourceView* whiteSrv = nullptr; // 白色兜底(无贴图材质)
   // ---- 离屏RT (RT+D24 DS) ----
   ID3D11Texture2D* colorTex = nullptr;
@@ -415,6 +416,8 @@ struct SceneGpu::Impl {
     float roughness;
     int texture;
     bool doubleSided;
+    int alphaMode;          // glTF声明: 0=无 1=BLEND 2=MASK (uMatRp.z)
+    float alphaMaskCutoff;  // MASK声明cutoff (uMatRp.w)
   };
   std::vector<CpuMaterial> cpuMaterials;
   struct SubmeshDraw {
@@ -1007,9 +1010,16 @@ struct SceneGpu::Impl {
     }
     // 贴图
     texSrvs.reserve(d.textures.size());
-    for (const auto& bt : d.textures) {
+    texMinLods.assign(d.textures.size(), 0.0f);
+    for (size_t ti = 0; ti < d.textures.size(); ++ti) {
       gsTrace("upTex loop begin\n");
-      texSrvs.push_back(uploadTexture(bt));
+      texSrvs.push_back(uploadTexture(d.textures[ti]));
+      // BLEND毛壳材质FS用: 图集等效分辨率minLOD=log2(maxDim/256)
+      // (≤256图集尺寸贴图=0钳制无效)
+      const int mx = std::max(d.textures[ti].w, d.textures[ti].h);
+      texMinLods[ti] = mx > 256
+          ? std::log2f((float)mx / 256.0f)
+          : 0.0f;
       gsTrace("upTex loop end\n");
     }
     // 白色兜底纹理 (无贴图材质)
@@ -1299,12 +1309,16 @@ struct SceneGpu::Impl {
       float roughness = 0.75f;
       int texIdx = -1;
       bool doubleSided = false;
+      int alphaMode = 0;            // glTF声明: 0=无 1=BLEND 2=MASK
+      float alphaMaskCutoff = 0.5f;
       if (s.matIdx >= 0 && s.matIdx < (int)cpuMaterials.size()) {
         const CpuMaterial& m = cpuMaterials[s.matIdx];
         memcpy(baseColor, m.baseColor, sizeof(baseColor));
         roughness = m.roughness;
         texIdx = m.texture;
         doubleSided = m.doubleSided; // glTF doubleSided 禁背面剔除
+        alphaMode = m.alphaMode;
+        alphaMaskCutoff = m.alphaMaskCutoff;
       }
       ID3D11ShaderResourceView* texSrv = whiteSrv;
       bool hasTex = false;
@@ -1320,6 +1334,11 @@ struct SceneGpu::Impl {
       memcpy(cb1.matBase, baseColor, sizeof(cb1.matBase));
       cb1.matRp[0] = roughness;
       cb1.matRp[1] = hasTex ? 1.0f : 0.0f;
+      cb1.matRp[2] = (float)alphaMode;        // glTF alphaMode声明(FS语义分流)
+      // BLEND=图集等效minLOD(FS近看采样钳制); 其余=MASK声明cutoff
+      cb1.matRp[3] = (alphaMode == 1 && hasTex && texIdx < (int)texMinLods.size())
+                         ? texMinLods[texIdx]
+                         : alphaMaskCutoff;
       writeCb(cbDraw, &cb1, sizeof(cb1));
       // 双面材质禁背面剔除; 单面恢复(材质间状态切换)
       ctx->RSSetState(doubleSided ? rsNone : rsCull);
@@ -1329,12 +1348,14 @@ struct SceneGpu::Impl {
       tris += s.vertCount / 3;
     };
 
-    // pass0: 不透明 (blend关, 深度写)
+    // pass0: 不透明批 (风主令#12536: 真alpha预乘over混合+写深 — FS全pass
+    // 预乘输出, 硬texel a≈1≈不透明语义连续, 软texel羽状; a<0.005守卫不写深,
+    // 壳面alpha=0区由背壳填充=无洞)
+    ctx->OMSetBlendState(bsOver, nullptr, 0xFFFFFFFF);
     for (int i = 0; i < opaqueCount; ++i) drawSub(drawOrder[i], 0);
-    // pass1: 透明的不透明texel (blend关, 深度写 — 复刻CPU逐像素语义)
+    // pass1: 透明批硬texel (预乘over+深度写; a≈1等价原不透明)
     for (SubmeshDraw* s : trans) drawSub(*s, 1);
     // pass2: 透明软alpha (预乘over, 深度只测不写)
-    ctx->OMSetBlendState(bsOver, nullptr, 0xFFFFFFFF);
     ctx->OMSetDepthStencilState(dsTest, 0);
     for (SubmeshDraw* s : trans) drawSub(*s, 2);
     ctx->OMSetBlendState(bsOff, nullptr, 0xFFFFFFFF);
@@ -1444,6 +1465,8 @@ bool SceneGpu::build(const BuildDesc& desc) {
     cm.roughness = m.roughness;
     cm.texture = m.texture;
     cm.doubleSided = m.doubleSided;
+    cm.alphaMode = m.alphaMode;
+    cm.alphaMaskCutoff = m.alphaMaskCutoff;
     impl_->cpuMaterials.push_back(cm);
   }
   return impl_->build(desc);
