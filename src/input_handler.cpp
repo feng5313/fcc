@@ -1433,6 +1433,16 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "toggle_flip_h") {
         // 左右翻转 — 键鼠可绑定/远程action可触发(菜单共用入口)
         toggleFlipH();
+      } else if (action == "toggle_image_hidden") {
+        // 图片隐藏开关(#12484, 默认H, 与菜单/信息栏共用入口) —
+        // 仅看图/音乐模式生效(编辑器/mpv视频/3D模型/壁纸无效);
+        // H与线框合并共用: 悬停控制点时让位merge_overlapping_curves
+        if (!imageDisplayModeActive())
+          return;   // 单动作粒度=函数返回
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0)
+          return;   // 单动作粒度=函数返回
+        toggleImageHidden();
       } else if (action == "toggle_wind") {
         // 3D查看器: W键默认绑定fbx_zoom_in, 禁用微风切换
         if (v.fbxPlayer.isLoaded()) return;
@@ -3167,10 +3177,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           // 图片右上角最小化按钮 → 隐藏图片与图片阴影（不最小化窗口）。
           // 全屏粒子在独立 overlay 窗口继续显示；点击任务栏 fcc 图标或信息栏恢复。
           dbgPrint("[#1857] 图片右上角最小化按钮被点击 → 隐藏图片与阴影\n");
-          v.imageHidden = true;
-          v.needsUpdate = true;
-          v.showInfoBar(); // 信息栏保持可见，提示恢复入口
-          v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+          setImageHidden(true); // 统一内核（菜单/信息栏/快捷键同源，含per-image覆盖写回）
         }
         s_lmbPressedOnImgCloseBtn = false;
         s_lmbPressedOnImgMinBtn = false;
@@ -3257,23 +3264,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.showInfoBar();
         }
         if (s_pressedOnHide && onHide) {
-          // 隐藏开关 — 切换图片隐藏状态(图片与阴影隐藏,
-          // 信息栏保持可见作恢复入口)。本图“设置”覆盖(settingsActive)存在时
-          // 同步写回覆盖并持久化(与图片参数窗口勾选框同源); 否则仅切换运行态。
-          bool to = !v.imageHidden;
-          auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
-          if (pit != g_overlay.imagePhysics.end() && pit->second.settingsActive) {
-            pit->second.hidden = to;
-            g_overlay.save(g_overlay.currentImage);
-          }
-          v.imageHidden = to;
-          v.needsUpdate = true;
-          v.showInfoBar();
-          if (to) {
-            // 隐藏期间设置类窗口不渲染 → 随隐藏关闭, 防自动恢复抵消
-            closeSettingsClassWindowsOnHide();
-            v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
-          }
+          // 隐藏开关 — 切换图片隐藏状态(图片与阴影隐藏, 信息栏保持可见作
+          // 恢复入口)。统一内核 toggleImageHidden(): 本图“设置”覆盖
+          // (settingsActive)存在时同步写回覆盖并持久化(与图片参数窗口
+          // 勾选框同源), 隐藏时并关闭设置类窗口(防自动恢复抵消)。
+          toggleImageHidden();
         }
         if (s_pressedOnAbout && onAbout) {
           // #10882: 点击信息栏"风吹吹 x.xx.xx"打开设置「关于」页

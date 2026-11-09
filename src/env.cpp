@@ -15,6 +15,7 @@
 #include "config.h"
 #include "viewer.h"
 #include "settings_ui.h"  // settingsSave(节流持久化)
+#include "image_ops.h"    // setImageHidden (#12484 图片隐藏统一内核)
 #include "fcc_version.h"
 #include "compat.h"       // P7: kLuaApiVersion / lastConfigVersion(只读注册)
 #include "log.h"
@@ -367,6 +368,11 @@ void Env::initBuiltins() {
                    "待改名新文件名主干(不含扩展名)");
     registerBool("viewer.residentMode", [] { return g_viewer.residentMode; },
                  [](bool v) { g_viewer.residentMode = v; }, "驻留模式(false=速退)");
+    // 图片隐藏态(#12484) — 远程可开合; 属主线程UI状态→写经mainThreadPost路由,
+    // 走统一内核setImageHidden(本图“设置”覆盖写回持久化+关闭设置类窗口+toast)
+    registerBool("viewer.imageHidden", [] { return g_viewer.imageHidden; },
+                 [](bool v) { fcc::mainThreadPost([v] { setImageHidden(v); }); },
+                 "图片隐藏(true=图片与阴影不绘制, 仅剩信息栏作恢复入口)");
     // 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取
     // 与 platform_win32.cpp 命中区域同源公式(旋转包围盒, 无阴影), clamp 屏内
     registerField("viewer.imgRect", "json", true, [](JsonRef& out) {

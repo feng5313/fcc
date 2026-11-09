@@ -22,6 +22,7 @@
 #include "fcp_format.h"   // loadFcpMetadataItems 音频元数据自动播放
 #include "fcp_anim_player.h"  // fcp动画播放控制(空格同步暂停动画+音频)
 #include "webm_player.h"      // (#2567) AV1无音轨webm启动先行预热
+#include "desktop_wallpaper.h" // desktopWallpaperIsActive(隐藏互斥场景)
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -1889,6 +1890,46 @@ void toggleFlipH() {
     v.showInfoBar();
     v.showToast(v.flipH ? _("左右翻转: 开") : _("左右翻转: 关"));
 }
+
+// ============================================================================
+// 图片隐藏开关 — 看图/音乐模式（菜单/信息栏/右上角按钮/快捷键共用内核）
+// ============================================================================
+// 看图/音乐模式判定：图片类内容显示上下文（静态图/内置动画/音乐封面）。
+// 编辑器画布必须可见、mpv视频隐藏=黑屏无意义、3D模型查看器另有WASD体系、
+// 桌面壁纸模式图片即壁纸（renderer自动取消隐藏）— 均归入不可用场景。
+bool imageDisplayModeActive() {
+    auto& v = g_viewer;
+    if (editor::isEditorActive()) return false;
+    if (desktopWallpaperIsActive()) return false;
+    if (v.isVideo) return false;
+    if (v.fbxPlayer.isLoaded() || v.pendingFbxLoad) return false;
+    return true;
+}
+
+// 设置图片隐藏状态：隐藏图片与图片阴影（全屏粒子overlay不受影响），主窗口
+// 该区域命中/渲染一并裁掉（鼠标穿透）；信息栏保持可见提供恢复入口。
+// 本图"设置"覆盖(settingsActive)存在时写回覆盖并持久化 — 与图片参数窗口
+// "隐藏"勾选框、信息栏开关同源（隐藏归属每张图，切图时按覆盖应用）。
+void setImageHidden(bool to) {
+    auto& v = g_viewer;
+    if (v.imageHidden == to) return;
+    v.imageHidden = to;
+    auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+    if (pit != g_overlay.imagePhysics.end() && pit->second.settingsActive) {
+        pit->second.hidden = to;
+        g_overlay.save(g_overlay.currentImage);
+    }
+    v.needsUpdate = true;
+    v.showInfoBar();
+    if (to) {
+        // 隐藏期间设置类窗口不渲染 → 随隐藏关闭，防自动恢复抵消
+        closeSettingsClassWindowsOnHide();
+        v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+    }
+}
+
+// 隐藏/显示切换 — 右键菜单"图片显示→隐藏"与 toggle_image_hidden 快捷键(默认H)共用
+void toggleImageHidden() { setImageHidden(!g_viewer.imageHidden); }
 
 // ============================================================================
 // 退出全屏/原始尺寸模式 — 用户拖拽或缩放时自动切换到"当前尺寸"

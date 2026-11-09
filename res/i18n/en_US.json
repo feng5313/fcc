@@ -1817,6 +1817,7 @@
     "共%d条  Tab选用 Del删除 Esc关闭": "%d items  Tab select Del delete Esc close",
     "关闭弹出窗口（设置/物理参数/粒子/截屏录屏面板）": "Close popup window (settings/physics/particle/capture panel)",
     "切换左右翻转(图片/动画/视频)": "Toggle horizontal flip (image/animation/video)",
+    "图片隐藏开关": "Toggle image visibility",
     "删除所有曲线(仅右键菜单)": "Delete all curves (context menu only)",
     "删除选区像素(编辑器)": "Delete selected pixels (editor)",
     "动画": "Animation",

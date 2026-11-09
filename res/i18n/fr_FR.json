@@ -1725,6 +1725,7 @@
     "共%d条  Tab选用 Del删除 Esc关闭": "%d éléments  Tab choisir Suppr supprimer Échap fermer",
     "关闭弹出窗口（设置/物理参数/粒子/截屏录屏面板）": "Fermer la fenêtre contextuelle (paramètres/physique/particules/panneau de capture)",
     "切换左右翻转(图片/动画/视频)": "Basculer le miroir horizontal (image/animation/vidéo)",
+    "图片隐藏开关": "Basculer l'affichage de l'image",
     "删除中...": "Suppression...",
     "删除所有曲线(仅右键菜单)": "Supprimer toutes les courbes (menu contextuel uniquement)",
     "删除选区像素(编辑器)": "Supprimer les pixels de la sélection (éditeur)",

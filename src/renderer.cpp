@@ -29,6 +29,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "fcc_version.h"
 #include "image_decoder.h"
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
+#include "keybind_system.h" // shortcutForAction(#12484 信息栏隐藏开关tooltip键位)
 
 // 粒子系统
 #include "particle/particle_ui.h"
@@ -2329,6 +2330,13 @@ void renderFrame() {
                 ImGui::GetWindowDrawList()->AddRectFilled(
                     ImVec2(hx1, hy1), ImVec2(hx2, hy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+                // tooltip: 动作说明 + 当前键位(toggle_image_hidden默认H, 键鼠设置可改绑)
+                std::string scHide =
+                    keybinds().shortcutForAction("toggle_image_hidden");
+                std::string tipHide = _s("图片隐藏开关");
+                if (!scHide.empty())
+                    tipHide += " (" + scHide + ")";
+                infoBarTooltip(tipHide.c_str());
             }
             ImGui::PushStyleColor(ImGuiCol_Text, hideCol);
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));

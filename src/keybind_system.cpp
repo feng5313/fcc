@@ -202,6 +202,8 @@ void KeyBindSystem::initDefaults() {
       // Display
       {"toggle_overlay", "切换曲线覆盖层显示", "显示", false},
       {"toggle_flip_h", "切换左右翻转(图片/动画/视频)", "显示", false},
+      // #12484 图片隐藏开关(右键菜单"图片显示→隐藏"/信息栏开关同源)
+      {"toggle_image_hidden", "图片隐藏开关", "显示", false},
       {"toggle_wind", "切换微风效果", "显示", false},
       {"toggle_softbody", "切换布料物理开关", "显示", false},
       {"toggle_cloth", "切换全图布料物理开关", "显示", false},
@@ -409,6 +411,10 @@ void KeyBindSystem::initDefaults() {
       // Display
       {BindInputType::Keyboard, GLFW_KEY_B, BIND_MOD_NONE, "toggle_overlay",
        "B"},
+      // #12484 图片隐藏开关 — 默认H(键鼠设置可改绑); 同键H按上下文让位:
+      // 编辑器=平移工具(editor_tool_hand), 悬停控制点=线框合并(merge_overlapping_curves)
+      {BindInputType::Keyboard, GLFW_KEY_H, BIND_MOD_NONE, "toggle_image_hidden",
+       "H"},
       // (微风无默认键, 可经键鼠设置自定义或右键菜单)
       {BindInputType::Keyboard, GLFW_KEY_F, BIND_MOD_NONE, "toggle_fullscreen",
        "F"},

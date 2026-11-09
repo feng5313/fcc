@@ -3425,17 +3425,18 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // 隐藏开关 — 隐藏图片与阴影(同图片右上角最小化按钮),
-      // 信息栏保持可见作恢复入口(点击任务栏图标/信息栏恢复);
+      // 隐藏开关 — 仅看图/音乐模式显示(#12484): 隐藏图片与阴影(同图片右上角
+      // 最小化按钮), 信息栏保持可见作恢复入口(点击任务栏图标/信息栏恢复);
+      // 快捷键 toggle_image_hidden(默认H, 键鼠设置可改绑)与本项共用入口。
       // 隐藏期间窗口命中区域仅剩信息栏(右键菜单不可达), 勾选态仅示意当前状态
-      if (ImGui::MenuItem(_("隐藏"), nullptr, v.imageHidden)) {
-        if (!v.imageHidden) {
-          v.imageHidden = true;
-          v.needsUpdate = true;
-          v.showInfoBar(); // 信息栏保持可见，提示恢复入口
-          v.showToast(_("已隐藏图片，点击任务栏图标或信息栏恢复"));
+      if (imageDisplayModeActive()) {
+        std::string scHide = keybinds().shortcutForAction("toggle_image_hidden");
+        if (scHide.empty())
+          scHide = "H";
+        if (ImGui::MenuItem(_("隐藏"), scHide.c_str(), v.imageHidden)) {
+          toggleImageHidden();
+          ImGui::CloseCurrentPopup();
         }
-        ImGui::CloseCurrentPopup();
       }
       // 顶置开关 — 切换并立即应用到窗口 + 持久化 (同信息栏顶置开关)
       if (ImGui::MenuItem(_("顶置"), nullptr, g_config.alwaysOnTop)) {
