@@ -34,43 +34,48 @@ constexpr const char *kDensityTip =
 // 尺寸按真实物体相对比例(网球6.7cm ↔ 油桶88cm ≈ 1:13)
 // sizeMax统一100.0(风主#12349: 滑条范围0~100, pSliderFloat箭头微调
 // 步进=(max-min)*0.001=0.1); 密度默认统一0.5(风主#12290/#12349)
+// 随机模式尺寸单源(风主#12506令: 完全去除随机大小, 固定用变体默认大小):
+// size=变体默认大小(→ set_params shape.x, cs_emit随机分支直读×sizeScale),
+// randSize=变体尺寸系数(→ shape.z; 真实比例已烘焙进mesh顶点, 大型器物混排
+// 过大 → 木箱/油桶/橡木桶×0.66); 锁定变体/摆放钉定走面板精确值不受影响
 struct ArtDef {
     const char *cn, *en, *ja, *fr, *de, *es;
     float density;    // 默认水中密度(g/cm³): 0.5=漂浮(风主令), 滑条可调
     float size, sizeMax;
+    float randSize;   // 随机模式尺寸系数(1.0=按真实比例原样)
     int count;
 };
 const ArtDef kArts[10] = {
     {"\u5564\u9152\u74f6", "Beer Bottle", "\u30d3\u30fc\u30eb\u74f6",
      "Bouteille de bi\u00e8re", "Bierflasche", "Botella de cerveza",
-      0.50f, 10.0f, 100.0f, 12},   // 啤酒瓶
+       0.50f, 10.0f, 100.0f, 1.0f, 12},   // 啤酒瓶
     {"\u6613\u62c9\u7f50", "Beverage Can", "\u7f36\u98f2\u6599",
      "Canette", "Getr\u00e4nkedose", "Lata de bebida",
-      0.50f, 10.0f, 100.0f, 16},     // 易拉罐
+       0.50f, 10.0f, 100.0f, 1.0f, 16},     // 易拉罐
     {"\u74f7\u82b1\u74f6", "Porcelain Vase", "\u78c1\u5668\u306e\u82b1\u74f6",
      "Vase en porcelaine", "Porzellanvase", "Jarr\u00f3n de porcelana",
-      0.50f, 10.0f, 100.0f, 8},     // 瓷花瓶
+       0.50f, 10.0f, 100.0f, 1.0f, 8},     // 瓷花瓶
     {"\u74e6\u7f50", "Clay Pot", "\u7d20\u713c\u304d\u306e\u58fa",
      "Pot en terre cuite", "Tonkrug", "Vasija de barro",
-      0.50f, 10.0f, 100.0f, 8},     // 瓦罐
+       0.50f, 10.0f, 100.0f, 1.0f, 8},     // 瓦罐
     {"\u6728\u7bb1", "Wooden Crate", "\u6728\u7bb1",
      "Caisse en bois", "Holzkiste", "Caja de madera",
-      0.20f, 10.0f, 100.0f, 6},    // 木箱(风主#12355: 0.2高浮)
+       0.20f, 10.0f, 100.0f, 0.66f, 6},    // 木箱(风主#12355: 0.2高浮; #12506随机上限×0.66)
     {"\u5b9d\u7bb1", "Treasure Chest", "\u5b9d\u7bb1",
      "Coffre au tr\u00e9sor", "Schatzkiste", "Cofre del tesoro",
-      0.50f, 10.0f, 100.0f, 6},    // 宝箱
+       0.50f, 10.0f, 100.0f, 1.0f, 6},    // 宝箱
     {"\u6cb9\u6876", "Oil Drum", "\u30bf\u30f3\u30af\u307e\u305f\u306f\u6cb9\u7f36",
      "Baril de p\u00e9trole", "\u00d6lfass", "Barril de petr\u00f3leo",
-      0.05f, 10.0f, 100.0f, 5},    // 油桶(风主#12355: 0.05高浮)
+       0.05f, 10.0f, 100.0f, 0.66f, 5},    // 油桶(风主#12355: 0.05高浮; #12506随机上限×0.66)
     {"\u6a61\u6728\u6876", "Oak Barrel", "\u30aa\u30fc\u30af\u6a3d",
      "Tonneau en ch\u00eane", "Eichenfass", "Barrica de roble",
-      0.20f, 10.0f, 100.0f, 5},    // 橡木桶(风主#12355: 0.2高浮)
+       0.20f, 10.0f, 100.0f, 0.66f, 5},    // 橡木桶(风主#12355: 0.2高浮; #12506随机上限×0.66)
     {"\u8db3\u7403", "Soccer Ball", "\u30b5\u30c3\u30ab\u30fc\u30dc\u30fc\u30eb",
      "Ballon de football", "Fu\u00dfball", "Bal\u00f3n de f\u00fatbol",
-      0.05f, 10.0f, 100.0f, 10},    // 足球(风主#12355: 0.05高浮)
+       0.05f, 10.0f, 100.0f, 1.0f, 10},    // 足球(风主#12355: 0.05高浮)
     {"\u7f51\u7403", "Tennis Ball", "\u30c6\u30cb\u30b9\u30dc\u30fc\u30eb",
      "Balle de tennis", "Tennisball", "Pelota de tenis",
-      0.05f, 10.0f, 100.0f, 20},     // 网球(风主#12355: 0.05高浮)
+       0.05f, 10.0f, 100.0f, 1.0f, 20},     // 网球(风主#12355: 0.05高浮)
 };
 
 // 碎片材质映射(器物变体→碎片变体): 0木 1金属 2玻璃 3瓷 4陶 5球皮
@@ -157,8 +162,9 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
               "\u7834\u635f\u7a0b\u5ea6: 0=\u5b8c\u597d; \u589e\u5927\u51fa"
               "\u73b0\u88c2\u7eb9/\u5265\u843d/\u7834\u53e3, \u5b9e\u65f6"
               "\u751f\u6548"}}})},
-        {"defaults", nlohmann::json{{"life", 30.0f},   // 顶格=常驻
-                                    {"speed", 0.0f},   // 纯重力下落
+         {"defaults", nlohmann::json{{"life", 10.0f},   // #12506 风主令: 随机模式寿命10秒
+                                     {"emitRate", 5.0f}, // #12506 风主令: 发射率默认5/秒
+                                     {"speed", 0.0f},   // 纯重力下落
                                     // #12364 质量10(风主令): 实体器物刚体
                                     // 质量(重物快落少受风); 碎片经emId归属
                                     // 继承同质量
@@ -181,9 +187,9 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
                                     {"normalMapEnabled", 1},
                                     {"normalStrength", 0.3f},
                                     {"anisoStrength", 0.0f}}},
-        {"count", 800},   // #12366: 类型默认maxParticles — 旧24配额把发射率
-                          // 钳死(rate×寿命30常驻远超24→"发射率参数与实际
-                          // 完全对不上"根因); 800=内置类型同默认
+        {"count", 30},    // #12506 风主令: 随机模式最大粒子数默认30(画面密度上限)
+                          // — #12366旧800是配额余量(rate×寿命30远超24致"发射率
+                          // 与实际对不上"); 现rate5×life10=50在途, 30即显式密度钳
         {"light_roll", 90}, {"light_pitch", 15},
         {"emit_mode", 1},              // 顶部下落(落水浮沉观感完整)
         {"_caller", "builtin:artifacts"}};
@@ -298,9 +304,14 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
     // id, c2门控[100,164))+材质碎片变体(user.z)+真实比例(user.w=kRealScale
     // #12366: mesh顶点已烘焙该比例, user.w仅供VS破损块piece位移∝比例,
     // 发射/钉定链不再乘算) ----
+    // shape.x=变体默认大小 / shape.z=随机模式尺寸系数(#12506风主令: 随机模式
+    // 完全去除大小随机, 固定用变体默认大小 — cs_emit随机分支直读shape.x×sizeScale
+    // ×shape.z写posSize.w; 木箱/油桶/橡木桶系数0.66压小混排观感)
     for (int i = 0; i < 10; i++) {
         nlohmann::json sp = {
             {"type", ty}, {"variant", i},
+            {"shape", nlohmann::json::array(
+                {kArts[i].size, 1.0f, kArts[i].randSize, 0.0f})},
             {"user", nlohmann::json::array(
                 {kArts[i].density,
                  kShardSentinelBase + (float)tySh,
@@ -312,6 +323,22 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
             return false;
         }
     }
+    // FS第二系统变体参数副本 — 其initVariantParamsFromRegistry快照早于本
+    // 注册(shape全1=系数丢失), 注册完成后显式补推(与setMorphData双系统同口径)
+    particleRunOnOwner([ty, tySh]() {
+        for (int i = 0; i < 10; i++) {
+            float shape[4] = {kArts[i].size, 1.0f, kArts[i].randSize, 0.0f};
+            float user[4] = {kArts[i].density,
+                             kShardSentinelBase + (float)tySh,
+                             (float)kShardMat[i], kRealScale[i]};
+            if (g_particleSystem)
+                g_particleSystem->setVariantParams(
+                    ty, i, shape, nullptr, nullptr, user);
+            if (g_particleSystemFS)
+                g_particleSystemFS->setVariantParams(
+                    ty, i, shape, nullptr, nullptr, user);
+        }
+    });
     typeOut = ty;
     shardOut = tySh;
     return true;
