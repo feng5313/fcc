@@ -132,6 +132,13 @@ void applyAlwaysOnTop();
 /// 将文件同时以 CF_HDROP（资源管理器粘贴文件）和 CF_UNICODETEXT（编辑器粘贴路径）放入剪贴板
 bool copyFileToClipboard(const std::string& utf8Path);
 
+/// 剪切文件到剪贴板：同 copyFileToClipboard，并附加
+/// CFSTR_PREFERREDDROPEFFECT=DROPEFFECT_MOVE（资源管理器粘贴=移动而非复制）
+bool cutFileToClipboard(const std::string& utf8Path);
+
+/// 纯文本放入剪贴板（CF_UNICODETEXT，供"复制文件路径"等）
+bool copyTextToClipboard(const std::string& utf8Text);
+
 /// 清理平台资源（关闭时调用）
 void cleanupPlatformWin32();
 

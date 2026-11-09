@@ -69,6 +69,19 @@ void drawExitConfirmPopup();
 // Returns true if a menu item was clicked (consumes the right-click)
 void renderContextMenu();
 
+// ---- 文件操作（右键菜单"文件操作"二级菜单与快捷键共用入口） ----
+// "打开..."媒体文件选择对话框 — 菜单项与快捷键 open_file(默认O)共用
+void openFileDialogPicker();
+// "打开为图层..."图片选择对话框 — 编辑器菜单与 open_as_layer(默认Shift+O)共用
+void openAsLayerPickerDialog();
+// 打开"重命名当前文件"对话框(F2/菜单"文件操作→文件改名")
+// 确认后排队 pendingRename*, 由 processPendingRename 帧头消费
+void requestRenameCurrentFile();
+// 重命名对话框渲染(ImGui帧内, 与 renderContextMenu 同层调用)
+void renderRenameDialog();
+// 重命名对话框是否打开 — 输入层据此拦截全局快捷键透传(Esc/Enter归对话框)
+bool isRenameDialogOpen();
+
 // Render settings window (call inside ImGui frame, after main window End)
 void renderSettingsWindow();
 

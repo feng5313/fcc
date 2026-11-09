@@ -121,6 +121,9 @@ struct ViewerState {
     std::atomic<int> deferredNavigateAbs{-1};
     // Del 只排队路径，主循环帧头再 stop/删文件/导航，避免按键回调里撞 mpv 渲染线程
     std::string pendingDeletePath;
+    // 文件改名(F2/菜单): 对话框确认后排队, 主循环帧头 processPendingRename 消费
+    std::string pendingRenamePath;   // 旧路径(绝对, UTF-8)
+    std::string pendingRenameStem;   // 新文件名主干(不含扩展名)
 
     // 速退模式关闭（=驻留）：鼠标在图片区域外透传给桌面，不被新fcc进程杀死
     // 桌面背景模式（fcc_desktop_mode）：同样受保护，且不被音乐模式实例杀死

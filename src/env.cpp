@@ -355,6 +355,16 @@ void Env::initBuiltins() {
     registerString("viewer.currentSource",
                    [] { return g_viewer.currentSource; }, nullptr,
                    "当前图来源路径");
+    // 文件改名管线(#2643): 写入 path+stem 模拟对话框确认, 主循环帧头
+    // processPendingRename 消费(与 rename_file 快捷键同链路, 自动化测试可达)
+    registerString("viewer.pendingRenamePath",
+                   [] { return g_viewer.pendingRenamePath; },
+                   [](const std::string& v) { g_viewer.pendingRenamePath = v; },
+                   "待改名文件路径(写=排队, 帧头消费)");
+    registerString("viewer.pendingRenameStem",
+                   [] { return g_viewer.pendingRenameStem; },
+                   [](const std::string& v) { g_viewer.pendingRenameStem = v; },
+                   "待改名新文件名主干(不含扩展名)");
     registerBool("viewer.residentMode", [] { return g_viewer.residentMode; },
                  [](bool v) { g_viewer.residentMode = v; }, "驻留模式(false=速退)");
     // 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取

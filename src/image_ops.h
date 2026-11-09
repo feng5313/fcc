@@ -25,6 +25,21 @@ void requestDeleteCurrentFile();
 /// 消费 pendingDeletePath：releasePath → 回收站 → removeAt → deferredNavigateAbs
 void processPendingDelete();
 
+// ============================================================================
+// 文件操作（右键菜单"文件操作"二级菜单与快捷键共用入口）
+// ============================================================================
+/// 复制当前文件到剪贴板(HDROP+路径文本) — 菜单/快捷键 copy_file; 含toast
+void copyCurrentFileToClipboard();
+/// 剪切当前文件(Preferred DropEffect=移动, 资源管理器粘贴=移动) — cut_file
+void cutCurrentFileToClipboard();
+/// 复制当前文件路径文本到剪贴板 — copy_file_path
+void copyCurrentFilePathToClipboard();
+/// 资源管理器中打开并选中当前文件 — open_file_location
+void openCurrentFileLocation();
+/// 消费 pendingRenamePath/Stem(重命名对话框确认后排队):
+/// releasePath → 磁盘改名 → .fcc_cache sidecar迁移 → 列表/缓存键更新 → 重载
+void processPendingRename();
+
 /// 导航到上一张/下一张图像（循环环绕）
 void showImageSkipSmall(int direction);
 
@@ -50,7 +65,7 @@ void zoomAtMouse(float factor, double mouseX, double mouseY);
 void getZoomAnchor(double& outX, double& outY);
 
 /// 原始尺寸显示(100%缩放, 1像素=1屏幕像素, 超屏不缩小; displayMode→2)
-/// 右键菜单"图片显示"子菜单与 original_size 快捷键(默认O)共用入口
+/// 右键菜单"图片显示"子菜单与 original_size 快捷键(默认Y)共用入口
 void showOriginalSize();
 
 /// 切换滚轮模式（缩放↔切图）

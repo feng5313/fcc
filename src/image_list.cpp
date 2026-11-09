@@ -681,6 +681,17 @@ int ImageList::removeAt(int idx) {
     return currentIdx;
 }
 
+// 文件改名(磁盘已重命名后调用): 原位更新条目路径与源字符串,
+// 保持索引/尺寸等状态不变(与 removeAt+addFile 重排队不同 —
+// 改名不应引起列表重排/当前索引漂移)
+void ImageList::renameAt(int idx, const fs::path& newPath) {
+    if (idx < 0 || idx >= (int)entries.size()) return;
+    std::error_code ec;
+    entries[idx].path = newPath;
+    if (idx < (int)sources.size())
+        sources[idx] = pathToUtf8(fs::absolute(newPath, ec));
+}
+
 // ============================================================================
 // v4: Incremental add of plugin-supported files from directory
 // ============================================================================

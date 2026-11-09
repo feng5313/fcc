@@ -1593,6 +1593,35 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 编辑模式下暂停移入回收站功能
         if (!editor::isEditorActive())
           requestDeleteCurrentFile();
+      } else if (action == "open_file") {
+        // "打开..."文件选择对话框(与右键菜单顶部项共用入口, 所有模式可用)
+        openFileDialogPicker();
+      } else if (action == "open_as_layer") {
+        // "打开为图层..." — 仅编辑器模式(与编辑器右键菜单项共用入口)
+        if (editor::isEditorActive())
+          openAsLayerPickerDialog();
+      } else if (action == "copy_file") {
+        // 复制当前文件到剪贴板; 线框模式让位copy_curve(曲线优先),
+        // 编辑器模式让位编辑器选区复制(Ctrl+C)
+        if (editor::isEditorActive() || g_overlay.visible)
+          return;   // 单动作粒度=函数返回
+        copyCurrentFileToClipboard();
+      } else if (action == "cut_file") {
+        // 剪切当前文件(Preferred DropEffect=资源管理器粘贴=移动); 让位策略同上
+        if (editor::isEditorActive() || g_overlay.visible)
+          return;   // 单动作粒度=函数返回
+        cutCurrentFileToClipboard();
+      } else if (action == "rename_file") {
+        // 重命名当前文件(编辑器模式暂停: 与编辑器保存源路径冲突)
+        if (editor::isEditorActive())
+          return;   // 单动作粒度=函数返回
+        requestRenameCurrentFile();
+      } else if (action == "copy_file_path") {
+        // 复制当前文件路径文本(任意模式可用)
+        copyCurrentFilePathToClipboard();
+      } else if (action == "open_file_location") {
+        // 资源管理器定位当前文件(任意模式可用)
+        openCurrentFileLocation();
       } else if (action == "edit_image") {
         if (editor::isEditorActive()) {
           // 编辑器已激活: Ctrl+E退出编辑器
@@ -1652,15 +1681,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           } else {
             v.showToast(_("无曲线可复制"));
           }
-        } else {
-          // 非线框模式: 复制文件到系统剪贴板（HDROP + 路径文本）
-          std::string path = v.images.source(v.images.currentIndex());
-          if (!path.empty() && copyFileToClipboard(path)) {
-            v.showToast(std::string(_("已复制: ")) +
-                            wideToUtf8(utf8ToPath(path).filename().wstring()),
-                        3.0);
-          }
         }
+        // 非线框模式: 文件复制由 copy_file action 处理(默认同绑Ctrl+C,
+        // 见"文件操作"二级菜单; 此处不再兼做文件复制避免同键双执行)
       } else if (action == "paste_curve") {
         // 编辑器模式: Ctrl+V由编辑器处理选区粘贴
         if (editor::isEditorActive()) return; 
@@ -1799,7 +1822,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           v.needsUpdate = true;
         }
       } else if (action == "original_size") {
-        // 原始尺寸显示(100%缩放), 默认O键(键鼠设置可自定义);
+        // 原始尺寸显示(100%缩放), 默认Y键(键鼠设置可自定义);
         // 与右键菜单"图片显示"子菜单共用入口; 编辑器模式忽略(displayMode为看图概念)
         if (editor::isEditorActive()) return;
         showOriginalSize();
@@ -2206,7 +2229,7 @@ static void processKeyboard(double curTime) {
       continue; // 只处理边缘触发
 
     // 热重载报错窗口激活时(焦点=本窗/子窗/右键菜单), Ctrl+C/
-    // Ctrl+A 不透传到全局keybind(copy_curve复制文件/曲线、editor_select_all
+    // Ctrl+A 不透传到全局keybind(copy_file复制文件、editor_select_all
     // 等泄漏且覆盖剪贴板), 由报错窗口实际执行复制/全选报错文本。
     // WantTextInput守卫不覆盖ReadOnly文本框(仅IME置位), 故须在此显式拦截。
     if (hotreload::isErrorWindowFocused() && ctrl && !shift && !alt &&
@@ -2223,6 +2246,11 @@ static void processKeyboard(double curTime) {
     // 删除/复制/切换等。WantTextInput/WantCaptureKeyboard守卫不覆盖ReadOnly
     // 框且只拦字符类, 不足以防F键/方向键/Delete/热键泄漏。
     if (llm::wantsKeyCapture())
+      continue;
+
+    // 文件重命名对话框打开: 全部按键归对话框(Esc取消/Enter确定)与输入框
+    // 打字, 不透传全局keybind(防误触Del删除文件/exit退出程序/F2重复开窗等)
+    if (isRenameDialogOpen())
       continue;
 
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键

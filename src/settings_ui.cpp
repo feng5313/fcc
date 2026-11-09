@@ -2645,6 +2645,178 @@ bool saveCurrentToFileMetadata() {
   return g_overlay.saveToMetadata(imgPath);
 }
 
+// ---- "打开..."媒体文件选择对话框: 右键菜单"打开..."(默认O)与快捷键
+// open_file 共用入口; 新实例打开(脱离Job避免代理连坐) ----
+void openFileDialogPicker() {
+#ifdef _WIN32
+  std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
+  std::thread([initDir]() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    wchar_t szFile[MAX_PATH] = L"";
+    std::wstring initDirW;
+    if (!initDir.empty()) {
+        int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+        if (wl > 1) { initDirW.resize(wl - 1);
+            MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+    }
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFile = szFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
+    ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.fbx;*.glb;*.gltf;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) {
+      wchar_t absPath[MAX_PATH] = {};
+      GetFullPathNameW(szFile, MAX_PATH, absPath, nullptr);
+      wchar_t exePath[MAX_PATH] = {};
+      GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+      STARTUPINFOW si = {};
+      si.cb = sizeof(si);
+      PROCESS_INFORMATION pi = {};
+      std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
+      // CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
+      // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(g_viewer.shouldExit),
+      // 新实例必须脱离 Job 才不会被代理的 Job 连坐杀死。本实例不经 fcc_cli
+      // 启动(如双击)时不在任何 Job 中, 此标志无效果(MSDN: no effect)。
+      if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
+                         CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        g_viewer.shouldExit = true;
+      }
+    }
+    CoUninitialize();
+  }).detach();
+#endif
+}
+
+// ---- "打开为图层..."图片选择对话框: 编辑器右键菜单项与快捷键
+// open_as_layer(默认Shift+O)共用入口; 工作线程只入队, 主线程drain导入 ----
+void openAsLayerPickerDialog() {
+#ifdef _WIN32
+  std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
+  std::thread([initDir]() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    wchar_t szFile[MAX_PATH] = L"";
+    std::wstring initDirW;
+    if (!initDir.empty()) {
+        int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+        if (wl > 1) { initDirW.resize(wl - 1);
+            MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+    }
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr;
+    ofn.lpstrFile = szFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
+    ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.fbx;*.glb;*.gltf;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos\0所有文件\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) {
+      int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+      std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+      if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+      // 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
+      editor::editorQueueImportPath(utf8Path);
+    }
+    CoUninitialize();
+  }).detach();
+#endif
+}
+
+// ---- 文件重命名对话框 (右键菜单"文件操作→文件改名"/快捷键 rename_file F2) ----
+static bool s_renameOpen = false;
+static char s_renameBuf[512] = "";
+static std::string s_renameExt;     // 扩展名(含点; 展示提示用)
+static std::string s_renameOldName; // 原完整文件名(展示用)
+static std::string s_renameOldPath; // 原路径(排队给 processPendingRename)
+
+void requestRenameCurrentFile() {
+  auto &v = g_viewer;
+  if (editor::isEditorActive()) return;  // 编辑器内改名源文件易与保存冲突
+  if (v.images.empty()) return;
+  std::string path = v.images.source(v.images.currentIndex());
+  if (path.empty() || path.rfind("embedded://", 0) == 0) return;  // 内置图不可改名
+  std::filesystem::path p = utf8ToPath(path);
+  std::string stem = fcc::pathToUtf8(p.stem());
+  snprintf(s_renameBuf, sizeof(s_renameBuf), "%s", stem.c_str());
+  s_renameExt = p.extension().string();
+  s_renameOldName = fcc::pathToUtf8(p.filename());
+  s_renameOldPath = path;
+  s_renameOpen = true;   // 弹窗由 renderRenameDialog 在 ImGui 帧内打开
+}
+
+// 重命名对话框是否打开 — 供输入层拦截全局快捷键透传
+// (Esc/Enter归对话框; 防打字时误触Del删除/exit退出等)
+bool isRenameDialogOpen() { return s_renameOpen; }
+
+// 与 renderContextMenu 同层调用(ImGui 帧内)
+void renderRenameDialog() {  if (!s_renameOpen) return;
+  // popup ID=窗口名hash: OpenPopup/IsPopupOpen/BeginPopupModal 必须同名
+  const char *title = _("重命名文件");
+  if (!ImGui::IsPopupOpen(title))
+    ImGui::OpenPopup(title);
+  ImGui::SetNextWindowSize(ImVec2(400, 0));
+  if (ImGui::BeginPopupModal(title)) {
+    // Esc取消 / Enter确定(输入框聚焦时Enter含于confirmed, 未聚焦时此处兜底)
+    bool escPressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    bool enterPressed = ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+    ImGui::TextDisabled("%s", s_renameOldName.c_str());
+    ImGui::Spacing();
+    bool confirmed = false;
+    ImGui::SetNextItemWidth(-1);
+    confirmed = ImGui::InputText("##rename_input", s_renameBuf,
+                                 sizeof(s_renameBuf),
+                                 ImGuiInputTextFlags_EnterReturnsTrue) &&
+                s_renameBuf[0] != '\0';
+    bool illegal = s_renameBuf[0] != '\0' &&
+                   (std::string(s_renameBuf).find_first_of("\\/:*?\"<>|") !=
+                        std::string::npos ||
+                    std::string(s_renameBuf) == "." ||
+                    std::string(s_renameBuf) == "..");
+    if (!s_renameExt.empty())
+      ImGui::TextDisabled(_("扩展名: %s"), s_renameExt.c_str());
+    if (s_renameBuf[0] == '\0') {
+      ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", _("文件名不能为空"));
+    } else if (illegal) {
+      ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s",
+                         _("文件名不能包含: \\ / : * ? \" < > |"));
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    bool okEnabled = s_renameBuf[0] != '\0' && !illegal;
+    // Enter确认同受校验门禁(禁用态不拦截bool旁路)
+    confirmed = confirmed && okEnabled;
+    float bw = 110.0f;
+    float avail = ImGui::GetContentRegionAvail().x;
+    // 按钮组居中显示(风主令): 总宽=两按钮+间距
+    float total = bw * 2 + 8.0f;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                         std::max(0.0f, (avail - total) * 0.5f));
+    if (ImGui::Button(_("取消"), ImVec2(bw, 0)) || escPressed) {
+      s_renameOpen = false;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, 8);
+    ImGui::BeginDisabled(!okEnabled);
+    if (ImGui::Button(_("确定"), ImVec2(bw, 0)) || confirmed ||
+        (enterPressed && okEnabled)) {
+      // 排队给主循环帧头 processPendingRename(避开渲染回调里撞 mpv)
+      g_viewer.pendingRenamePath = s_renameOldPath;
+      g_viewer.pendingRenameStem = s_renameBuf;
+      s_renameOpen = false;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::EndPopup();
+  }
+}
+
 void renderContextMenu() {
   auto &v = g_viewer;
   bool isVid = v.isVideo || v.isAnimatedGif;
@@ -2660,60 +2832,17 @@ void renderContextMenu() {
   if (ImGui::BeginPopup("##ContextMenu")) {
     s_contextMenuOpen = true;
 
-    // ---- "打开..." 菜单项：所有模式右键菜单顶部 ----
-    auto openFileMenuItem = [menuLocked]() {
-#ifdef _WIN32
-      if (ImGui::MenuItem(_("打开..."), nullptr, false, !menuLocked)) {
-        std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
-        std::thread([initDir]() {
-          CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-          wchar_t szFile[MAX_PATH] = L"";
-          std::wstring initDirW;
-          if (!initDir.empty()) {
-              int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
-              if (wl > 1) { initDirW.resize(wl - 1);
-                  MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
-          }
-          OPENFILENAMEW ofn = {};
-          ofn.lStructSize = sizeof(ofn);
-          ofn.hwndOwner = nullptr;
-          ofn.lpstrFile = szFile;
-          ofn.nMaxFile = MAX_PATH;
-          ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
-          ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.fbx;*.glb;*.gltf;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
-          ofn.nFilterIndex = 1;
-          ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-          if (GetOpenFileNameW(&ofn)) {
-            wchar_t absPath[MAX_PATH] = {};
-            GetFullPathNameW(szFile, MAX_PATH, absPath, nullptr);
-            wchar_t exePath[MAX_PATH] = {};
-            GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-            STARTUPINFOW si = {};
-            si.cb = sizeof(si);
-            PROCESS_INFORMATION pi = {};
-            std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
-            // CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
-            // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(g_viewer.shouldExit),
-            // 新实例必须脱离 Job 才不会被代理的 Job 连坐杀死。本实例不经 fcc_cli
-            // 启动(如双击)时不在任何 Job 中, 此标志无效果(MSDN: no effect)。
-            if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
-                               CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)) {
-              CloseHandle(pi.hThread);
-              CloseHandle(pi.hProcess);
-              g_viewer.shouldExit = true;
-            }
-          }
-          CoUninitialize();
-        }).detach();
-        ImGui::CloseCurrentPopup();
-      }
-#else
-      if (ImGui::MenuItem(_("打开..."), nullptr, false, !menuLocked)) {
-        ImGui::CloseCurrentPopup();
-      }
-#endif
-    };
 
+    // ---- "打开..." 菜单项：所有模式右键菜单顶部; 快捷键 open_file(默认O, 可改绑) ----
+    auto openFileMenuItem = [menuLocked]() {
+      std::string sc = keybinds().shortcutForAction("open_file");
+      if (sc.empty())
+        sc = "O";
+      if (ImGui::MenuItem(_("打开..."), sc.c_str(), false, !menuLocked)) {
+        openFileDialogPicker();
+        ImGui::CloseCurrentPopup();
+      }
+    };
     // ========================================================================
     // 编辑器模式: 显示编辑器专属右键菜单
     // ========================================================================
@@ -2724,39 +2853,16 @@ void renderContextMenu() {
       if (!onCtrlPtMenu) {
         // 编辑器模式右键菜单顶部也显示"打开..."
         openFileMenuItem();
-        // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）
-        if (ImGui::MenuItem(_("打开为图层..."), nullptr)) {
-#ifdef _WIN32
-          std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
-          std::thread([initDir]() {
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            wchar_t szFile[MAX_PATH] = L"";
-            std::wstring initDirW;
-            if (!initDir.empty()) {
-                int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
-                if (wl > 1) { initDirW.resize(wl - 1);
-                    MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
-            }
-            OPENFILENAMEW ofn = {};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner = nullptr;
-            ofn.lpstrFile = szFile;
-            ofn.nMaxFile = MAX_PATH;
-            ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
-            ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.fbx;*.glb;*.gltf;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos\0所有文件\0*.*\0";
-            ofn.nFilterIndex = 1;
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-            if (GetOpenFileNameW(&ofn)) {
-              int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
-              std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
-              if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
-              // 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
-              editor::editorQueueImportPath(utf8Path);
-            }
-            CoUninitialize();
-          }).detach();
-#endif
-          ImGui::CloseCurrentPopup();
+        // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）;
+        // 快捷键 open_as_layer(默认Shift+O, 可改绑)
+        {
+          std::string scLayer = keybinds().shortcutForAction("open_as_layer");
+          if (scLayer.empty())
+            scLayer = "Shift+O";
+          if (ImGui::MenuItem(_("打开为图层..."), scLayer.c_str())) {
+            openAsLayerPickerDialog();
+            ImGui::CloseCurrentPopup();
+          }
         }
         ImGui::Separator();
       }
@@ -3309,10 +3415,10 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
       {
-        // 原始尺寸(100%缩放) — 默认O键(键鼠设置可自定义), 与快捷键共用入口
+        // 原始尺寸(100%缩放) — 默认Y键(键鼠设置可自定义), 与快捷键共用入口
         std::string sc = keybinds().shortcutForAction("original_size");
         if (sc.empty())
-          sc = "O";
+          sc = "Y";
         if (ImGui::MenuItem(_("原始尺寸"), sc.c_str())) {
           showOriginalSize();
           ImGui::CloseCurrentPopup();
@@ -3751,33 +3857,72 @@ void renderContextMenu() {
     }
 #endif
 
-    // ---- 文件操作 ----
-    ImGui::Separator();
+    // ---- 文件操作（二级菜单） ----
     // 无参数启动显示内置 fcc.jpg(embedded://虚拟路径, 非磁盘文件):
-    // 复制/删除对虚拟路径无意义 — "复制文件"隐藏(同"编辑图片"惯例),
-    // "移入回收站"置灰(同编辑器模式惯例)
+    // 文件操作对虚拟路径无意义 — 整组隐藏(同"编辑图片"惯例)
     if (!g_viewer.embeddedDisplay) {
-      std::string sc = keybinds().shortcutForAction("copy_curve");
-      if (sc.empty())
-        sc = "Ctrl+C";
-      if (ImGui::MenuItem(_("复制文件"), sc.c_str(), false, !menuLocked)) {
-        std::string path = v.images.source(v.images.currentIndex());
-        if (!path.empty() && copyFileToClipboard(path))
-          v.showToast(_("已复制"));
-        ImGui::CloseCurrentPopup();
-      }
-    }
-    {
-      std::string sc = keybinds().shortcutForAction("delete_file");
-      if (sc.empty())
-        sc = "Del";
-      // 编辑模式下暂停移入回收站功能; 内置图片不可删除; (#11330)安装/
-      // 分享程序版禁用(接收方不可删除分享媒体源)
-      if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false,
-                           !editor::isEditorActive() &&
-                               !g_viewer.embeddedDisplay && !menuLocked)) {
-        requestDeleteCurrentFile();
-        ImGui::CloseCurrentPopup();
+      ImGui::Separator();
+      // (#11330)安装/分享程序版禁用(只读展示: 子菜单置灰不可进入)
+      if (ImGui::BeginMenu(_("文件操作"), !menuLocked)) {
+        {
+          std::string sc = keybinds().shortcutForAction("copy_file");
+          if (sc.empty())
+            sc = "Ctrl+C";
+          if (ImGui::MenuItem(_("复制"), sc.c_str(), false, !menuLocked)) {
+            copyCurrentFileToClipboard();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string sc = keybinds().shortcutForAction("cut_file");
+          if (sc.empty())
+            sc = "Ctrl+X";
+          if (ImGui::MenuItem(_("剪切"), sc.c_str(), false, !menuLocked)) {
+            cutCurrentFileToClipboard();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string sc = keybinds().shortcutForAction("delete_file");
+          if (sc.empty())
+            sc = "Del";
+          // 编辑模式下暂停移入回收站功能; (#11330)安装/分享程序版禁用
+          // (接收方不可删除分享媒体源)
+          if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false,
+                               !editor::isEditorActive() && !menuLocked)) {
+            requestDeleteCurrentFile();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string sc = keybinds().shortcutForAction("rename_file");
+          if (sc.empty())
+            sc = "F2";
+          if (ImGui::MenuItem(_("文件改名"), sc.c_str(), false, !menuLocked)) {
+            requestRenameCurrentFile();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        ImGui::Separator();
+        {
+          std::string sc = keybinds().shortcutForAction("copy_file_path");
+          if (sc.empty())
+            sc = "Shift+C";
+          if (ImGui::MenuItem(_("复制文件路径"), sc.c_str(), false, !menuLocked)) {
+            copyCurrentFilePathToClipboard();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string sc = keybinds().shortcutForAction("open_file_location");
+          if (sc.empty())
+            sc = "Ctrl+F";
+          if (ImGui::MenuItem(_("打开文件位置"), sc.c_str(), false, !menuLocked)) {
+            openCurrentFileLocation();
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        ImGui::EndMenu();
       }
     }
 

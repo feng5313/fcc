@@ -1717,7 +1717,10 @@ struct FccDropFiles {
 };
 #pragma pack(pop)
 
-bool copyFileToClipboard(const std::string& utf8Path) {
+// 文件→剪贴板共用内核：CF_HDROP + CF_UNICODETEXT；
+// cut=true 时附加 CFSTR_PREFERREDDROPEFFECT=DROPEFFECT_MOVE
+// (资源管理器读到后粘贴=移动文件, 标准 Explorer 剪切语义)
+static bool fileToClipboardImpl(const std::string& utf8Path, bool cut) {
     if (utf8Path.empty())
         return false;
 
@@ -1751,9 +1754,24 @@ bool copyFileToClipboard(const std::string& utf8Path) {
     memcpy(GlobalLock(hText), wpath.c_str(), textBytes);
     GlobalUnlock(hText);
 
+    // 剪切: "Preferred DropEffect" = DROPEFFECT_MOVE(2, objidl.h; 不引ole头用字面量)
+    UINT prefFmt = 0;
+    HGLOBAL hPref = nullptr;
+    if (cut) {
+        prefFmt = RegisterClipboardFormatW(L"Preferred DropEffect");
+        if (prefFmt) {
+            hPref = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+            if (hPref) {
+                *static_cast<DWORD*>(GlobalLock(hPref)) = 2; // DROPEFFECT_MOVE
+                GlobalUnlock(hPref);
+            }
+        }
+    }
+
     if (!OpenClipboard(g_hwnd)) {
         GlobalFree(hDrop);
         GlobalFree(hText);
+        if (hPref) GlobalFree(hPref);
         return false;
     }
     EmptyClipboard();
@@ -1762,6 +1780,43 @@ bool copyFileToClipboard(const std::string& utf8Path) {
     if (!ok)
         GlobalFree(hDrop);
     if (!SetClipboardData(CF_UNICODETEXT, hText))
+        GlobalFree(hText);
+    if (hPref) {
+        if (!SetClipboardData(prefFmt, hPref))
+            GlobalFree(hPref);
+    }
+    CloseClipboard();
+    return ok;
+}
+
+bool copyFileToClipboard(const std::string& utf8Path) {
+    return fileToClipboardImpl(utf8Path, false);
+}
+
+bool cutFileToClipboard(const std::string& utf8Path) {
+    return fileToClipboardImpl(utf8Path, true);
+}
+
+bool copyTextToClipboard(const std::string& utf8Text) {
+    if (utf8Text.empty())
+        return false;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Text.c_str(), -1, nullptr, 0);
+    if (wlen <= 0)
+        return false;
+    size_t textBytes = static_cast<size_t>(wlen) * sizeof(wchar_t);
+    HGLOBAL hText = GlobalAlloc(GMEM_MOVEABLE, textBytes);
+    if (!hText)
+        return false;
+    MultiByteToWideChar(CP_UTF8, 0, utf8Text.c_str(), -1,
+                        static_cast<wchar_t*>(GlobalLock(hText)), wlen);
+    GlobalUnlock(hText);
+    if (!OpenClipboard(g_hwnd)) {
+        GlobalFree(hText);
+        return false;
+    }
+    EmptyClipboard();
+    bool ok = SetClipboardData(CF_UNICODETEXT, hText) != nullptr;
+    if (!ok)
         GlobalFree(hText);
     CloseClipboard();
     return ok;

@@ -132,6 +132,10 @@ public:
     // 如果删除的是当前项，当前索引指向下一项（或回绕）
     int removeAt(int idx);
 
+    /// 文件改名（磁盘文件已重命名后调用）：原位更新条目 path 与 source
+    /// 字符串，索引/尺寸等状态保持不变（不触发列表重排）
+    void renameAt(int idx, const fs::path& newPath);
+
     /// 增量添加目录中匹配插件扩展名的文件（v4）
     /// extraExts: 额外支持的扩展名列表（如 ".heic", ".avif"）
     /// inputDir: 要扫描的目录

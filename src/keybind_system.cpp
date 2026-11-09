@@ -154,7 +154,7 @@ void KeyBindSystem::initDefaults() {
       // Editing
       {"save_image", "另存为/格式转换", "编辑", false},
       {"save_to_metadata", "保存到文件元数据", "编辑", false},
-      {"copy_curve", "复制曲线/文件到剪贴板", "编辑", false},
+      {"copy_curve", "复制线框到剪贴板", "编辑", false},
       {"cut_curve", "剪切曲线", "编辑", false},
       {"paste_curve", "粘贴曲线", "编辑", false},
       {"undo", "撤销操作", "编辑", false},
@@ -172,7 +172,6 @@ void KeyBindSystem::initDefaults() {
       {"desktop_wallpaper_cancel", "取消桌面背景(仅右键菜单)", "显示", true},
       {"edit_curve_physics", "鼠标在控制点上时开关线框设置", "编辑", false},
       {"open_image_physics", "打开/关闭图片参数", "编辑", false},
-      {"delete_file", "移动当前文件到回收站", "编辑", false},
       {"edit_image", "编辑图片（进入照片编辑器）", "编辑", false},
       {"editor_select_all", "全选(编辑器)", "编辑", false},
       {"editor_deselect", "取消选区(编辑器)", "编辑", false},
@@ -189,6 +188,16 @@ void KeyBindSystem::initDefaults() {
       {"editor_tool_hand", "平移", "编辑", false},
       {"editor_preview", "预览模式(编辑器)", "编辑", false},
       {"editor_exit", "退出编辑器", "编辑", false},
+
+      // 文件操作 (右键菜单"文件操作"二级菜单与快捷键共用)
+      {"open_file", "打开文件", "文件", false},
+      {"open_as_layer", "打开为图层(编辑器)", "文件", false},
+      {"copy_file", "复制文件到剪贴板", "文件", false},
+      {"cut_file", "剪切文件到剪贴板", "文件", false},
+      {"delete_file", "移动当前文件到回收站", "文件", false},
+      {"rename_file", "重命名当前文件", "文件", false},
+      {"copy_file_path", "复制文件路径", "文件", false},
+      {"open_file_location", "打开文件位置", "文件", false},
 
       // Display
       {"toggle_overlay", "切换曲线覆盖层显示", "显示", false},
@@ -312,8 +321,9 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+→"},
       {BindInputType::Keyboard, GLFW_KEY_LEFT, BIND_MOD_CTRL, "rotate_left",
        "Ctrl+←"},
-      {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_NONE, "original_size",
-       "O"},
+      // 原始尺寸默认Y(O让位给"打开文件"open_file)
+      {BindInputType::Keyboard, GLFW_KEY_Y, BIND_MOD_NONE, "original_size",
+       "Y"},
 
       // Editing
       {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_CTRL, "save_image",
@@ -334,8 +344,6 @@ void KeyBindSystem::initDefaults() {
        "E"},
       {BindInputType::Keyboard, GLFW_KEY_T, BIND_MOD_NONE, "open_image_physics",
        "T"},
-      {BindInputType::Keyboard, GLFW_KEY_DELETE, BIND_MOD_NONE, "delete_file",
-       "Del"},
       {BindInputType::Keyboard, GLFW_KEY_E, BIND_MOD_CTRL, "edit_image",
        "Ctrl+E"},
       {BindInputType::Keyboard, GLFW_KEY_A, BIND_MOD_CTRL, "editor_select_all",
@@ -379,6 +387,24 @@ void KeyBindSystem::initDefaults() {
        "H"},
       {BindInputType::Keyboard, GLFW_KEY_V, BIND_MOD_NONE, "editor_preview",
        "V"},
+
+      // 文件操作 (右键菜单"文件操作"二级菜单共用入口)
+      {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_NONE, "open_file",
+       "O"},
+      {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_SHIFT, "open_as_layer",
+       "Shift+O"},
+      {BindInputType::Keyboard, GLFW_KEY_C, BIND_MOD_CTRL, "copy_file",
+       "Ctrl+C"},
+      {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_CTRL, "cut_file",
+       "Ctrl+X"},
+      {BindInputType::Keyboard, GLFW_KEY_DELETE, BIND_MOD_NONE, "delete_file",
+       "Del"},
+      {BindInputType::Keyboard, GLFW_KEY_F2, BIND_MOD_NONE, "rename_file",
+       "F2"},
+      {BindInputType::Keyboard, GLFW_KEY_C, BIND_MOD_SHIFT, "copy_file_path",
+       "Shift+C"},
+      {BindInputType::Keyboard, GLFW_KEY_F, BIND_MOD_CTRL, "open_file_location",
+       "Ctrl+F"},
 
       // Display
       {BindInputType::Keyboard, GLFW_KEY_B, BIND_MOD_NONE, "toggle_overlay",
@@ -634,6 +660,31 @@ void KeyBindSystem::loadFromJson(const std::string &jsonPath) {
           merged.push_back(KeyBinding{BindInputType::Keyboard, GLFW_KEY_F8,
                                       BIND_MOD_NONE, "toggle_recording", "F8"});
           dbgPrint("[键鼠] 已迁移旧默认键位: 设置→F10, 录屏→F8 (F9=截屏录屏面板)\n");
+        }
+      }
+
+      // 一次性迁移: original_size 旧默认O → 新默认Y (O让位给"打开文件")
+      // 仅当JSON中仍是旧默认(未自定义)时移除, 让新默认生效;
+      // 已自定义成其他键则保持用户配置不动
+      {
+        const KeyBinding *oldOrig = nullptr;
+        for (auto &b : merged) {
+          if (b.action == "original_size" &&
+              b.inputType == BindInputType::Keyboard) {
+            oldOrig = &b;
+            break;
+          }
+        }
+        if (oldOrig && oldOrig->key == GLFW_KEY_O &&
+            oldOrig->modifiers == BIND_MOD_NONE) {
+          merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                      [](const KeyBinding &b) {
+                                        return b.action == "original_size";
+                                      }),
+                       merged.end());
+          merged.push_back({BindInputType::Keyboard, GLFW_KEY_Y, BIND_MOD_NONE,
+                            "original_size", "Y"});
+          dbgPrint("[键鼠] 已迁移旧默认键位: 原始尺寸O→Y (O=打开文件)\n");
         }
       }
 

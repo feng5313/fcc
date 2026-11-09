@@ -498,6 +498,216 @@ void processPendingDelete() {
 }
 
 // ============================================================================
+// 文件操作（右键菜单"文件操作"二级菜单与快捷键共用入口）
+// ============================================================================
+// 当前文件路径(embedded://虚拟路径/空列表返回空)
+static std::string currentFileOpPath() {
+    auto& v = g_viewer;
+    if (v.images.empty()) return std::string();
+    std::string path = v.images.source(v.images.currentIndex());
+    if (path.empty() || path.rfind("embedded://", 0) == 0) return std::string();
+    return path;
+}
+
+void copyCurrentFileToClipboard() {
+#ifdef _WIN32
+    std::string path = currentFileOpPath();
+    if (path.empty()) return;
+    if (copyFileToClipboard(path))
+        g_viewer.showToast(std::string(_("已复制: ")) +
+                               fcc::wideToUtf8(utf8ToPath(path).filename().wstring()), 3.0);
+#endif
+}
+
+void cutCurrentFileToClipboard() {
+#ifdef _WIN32
+    std::string path = currentFileOpPath();
+    if (path.empty()) return;
+    if (cutFileToClipboard(path))
+        g_viewer.showToast(std::string(_("已剪切: ")) +
+                               fcc::wideToUtf8(utf8ToPath(path).filename().wstring()), 3.0);
+#endif
+}
+
+void copyCurrentFilePathToClipboard() {
+#ifdef _WIN32
+    std::string path = currentFileOpPath();
+    if (path.empty()) return;
+    if (copyTextToClipboard(path))
+        g_viewer.showToast(_("已复制路径"), 3.0);
+#endif
+}
+
+void openCurrentFileLocation() {
+#ifdef _WIN32
+    std::string path = currentFileOpPath();
+    if (path.empty()) return;
+    std::wstring wpath = utf8ToPath(path).wstring();
+    // /select 定位到文件并选中(与资源管理器"打开文件位置"一致)
+    std::wstring args = L"/select,\"" + wpath + L"\"";
+    HINSTANCE h = ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(),
+                                nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(h) <= 32)
+        g_viewer.showToast(_("打开文件位置失败"), 3.0);
+#endif
+}
+
+// .fcc_cache sidecar/thumbnail 改名迁移: {old}[.fcc.json|.fcc.history.json|.jpg|.avif]
+// 与音乐封面键 {old}#{tag}[...|...]; 磁盘文件存在才改, 目标已存在跳过
+static void renameCacheSidecars(const fs::path& oldPath, const fs::path& newPath) {
+    std::error_code ec;
+    fs::path cacheDir = oldPath.parent_path() / ".fcc_cache";
+    if (!fs::is_directory(cacheDir, ec)) return;
+    std::string oldName = fcc::pathToUtf8(oldPath.filename());
+    std::string newName = fcc::pathToUtf8(newPath.filename());
+    auto isKnownSuffix = [](const std::string& s) {
+        return s.empty() || s == ".fcc.json" || s == ".fcc.history.json" ||
+               s == ".jpg" || s == ".avif";
+    };
+    // 先收集待改名对再执行(遍历中修改目录项可能跳项, Windows枚举句柄不失效)
+    std::vector<std::pair<fs::path, fs::path>> renames;
+    for (fs::directory_iterator it(cacheDir, ec), end; it != end && !ec; it.increment(ec)) {
+        std::string name = fcc::pathToUtf8(it->path().filename());
+        if (name.size() <= oldName.size() || name.compare(0, oldName.size(), oldName) != 0)
+            continue;
+        std::string rest = name.substr(oldName.size());
+        // 主文件附属(以.开头)或内嵌封面键(以#开头)两类
+        size_t cut = (rest[0] == '#') ? rest.find('.') : 0;
+        std::string head = (rest[0] == '#') ? rest.substr(0, cut) : "";
+        std::string tail = (rest[0] == '#') ? rest.substr(cut) : rest;
+        if (!isKnownSuffix(tail)) continue;
+        fs::path dst = cacheDir / utf8ToPath(newName + head + tail);
+        if (!fs::exists(dst, ec))
+            renames.push_back({it->path(), dst});
+    }
+    for (auto& [from, to] : renames)
+        fs::rename(from, to, ec);
+}
+
+// 通用 map 键迁移(路径改名后保持每图记录: 旋转/VR模式/播放位置等)
+template <typename MapT>
+static void moveMapKey(MapT& m, const std::string& from, const std::string& to) {
+    if (from == to) return;
+    auto it = m.find(from);
+    if (it == m.end()) return;
+    auto val = std::move(it->second);
+    m.erase(it);
+    m[to] = std::move(val);
+}
+
+void processPendingRename() {
+    auto& v = g_viewer;
+    if (v.pendingRenamePath.empty() || v.pendingRenameStem.empty()) return;
+    std::string stem = std::move(v.pendingRenameStem);
+    v.pendingRenameStem.clear();
+    std::string oldPathU8 = std::move(v.pendingRenamePath);
+    v.pendingRenamePath.clear();
+
+    // 非法文件名字符兜底校验(对话框已过滤)
+    if (stem.empty() || stem == "." || stem == ".." ||
+        stem.find_first_of("\\/:*?\"<>|") != std::string::npos) {
+        v.showToast(_("文件名含非法字符"), 3.0);
+        return;
+    }
+
+    int idx = v.images.indexOfPath(utf8ToPath(oldPathU8));
+    if (idx < 0) {   // 对话框打开期间列表重排/文件被移除
+        v.showToast(_("重命名失败"), 3.0);
+        return;
+    }
+    fs::path oldPath = v.images.entry(idx).path;
+    std::string ext = oldPath.extension().string();
+    fs::path newPath = oldPath.parent_path() / utf8ToPath(stem + ext);
+
+    std::error_code ec;
+    if (fs::exists(newPath, ec)) {
+        // 大小写改名(NTFS合法): exists大小写不敏感命中自身 → equivalent判同一文件放行
+        std::error_code ecEq;
+        if (!fs::equivalent(oldPath, newPath, ecEq) || ecEq) {
+            v.showToast(_("文件已存在"), 3.0);
+            return;
+        }
+    }
+
+    std::string oldSrcU8 = fcc::pathToUtf8(oldPath);
+    // 视频/音乐/GIF: mpv持句柄, 先释放(与删除流程一致)
+    bool isGif = false;
+    {
+        std::string e = ext;
+        std::transform(e.begin(), e.end(), e.begin(), ::tolower);
+        isGif = (e == ".gif");
+    }
+    if (ImageList::isVideoFile(oldPath) || ImageList::isMusicFile(oldPath) || isGif)
+        media::releasePath(oldSrcU8);
+#ifdef _WIN32
+    Sleep(50);   // 等 mpv 放句柄；与 processPendingDelete 一致
+#endif
+
+    fs::rename(oldPath, newPath, ec);
+    if (ec) {
+        v.showToast(_("重命名失败"), 3.0);
+        return;
+    }
+
+    renameCacheSidecars(oldPath, newPath);
+
+    v.images.renameAt(idx, newPath);
+    std::string newSrcU8 = v.images.source(idx);
+
+    // 每图内存记录键迁移(既有反斜杠原文键, 也有规范化斜杠键)
+    auto normSlashes = [](std::string s) {
+        for (auto& c : s) if (c == '\\') c = '/';
+        return s;
+    };
+    std::string oldNorm = normSlashes(oldSrcU8), newNorm = normSlashes(newSrcU8);
+    moveMapKey(v.imageRotations, oldSrcU8, newSrcU8);
+    moveMapKey(v.imageRotations, oldNorm, newNorm);
+    moveMapKey(v.videoPositions, oldSrcU8, newSrcU8);
+    moveMapKey(v.videoPositions, oldNorm, newNorm);
+    // overlay per-path 数据(线框/物理/封面/VR/翻转/粒子/天气/涟漪):
+    // 磁盘 sidecar 已改名, 内存键同步迁移(双键形都迁, 不存在即no-op)
+    moveMapKey(g_overlay.imageCurves, oldSrcU8, newSrcU8);
+    moveMapKey(g_overlay.imageCurves, oldNorm, newNorm);
+    moveMapKey(g_overlay.imagePhysics, oldSrcU8, newSrcU8);
+    moveMapKey(g_overlay.imagePhysics, oldNorm, newNorm);
+    moveMapKey(g_overlay.musicCoverLabels, oldSrcU8, newSrcU8);
+    moveMapKey(g_overlay.musicCoverLabels, oldNorm, newNorm);
+    moveMapKey(g_overlay.imageVrModes, oldSrcU8, newSrcU8);
+    moveMapKey(g_overlay.imageVrModes, oldNorm, newNorm);
+    moveMapKey(g_overlay.imageFlipH, oldSrcU8, newSrcU8);
+    moveMapKey(g_overlay.imageFlipH, oldNorm, newNorm);
+    moveMapKey(g_overlay.imageWeather, oldSrcU8, newSrcU8);
+    moveMapKey(g_overlay.imageWeather, oldNorm, newNorm);
+    {
+        // 粒子/涟漪: GL线程读, 主线程写需持 g_imgPartMtx (递归锁)
+        std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+        moveMapKey(g_overlay.imageParticles, oldSrcU8, newSrcU8);
+        moveMapKey(g_overlay.imageParticles, oldNorm, newNorm);
+        moveMapKey(g_overlay.imageRipple, oldSrcU8, newSrcU8);
+        moveMapKey(g_overlay.imageRipple, oldNorm, newNorm);
+    }
+
+    // overlay 当前键: 图片=路径原文; 音乐封面=路径+"#"+标签(前缀迁移)
+    std::string& ci = g_overlay.currentImage;
+    if (ci == oldSrcU8) ci = newSrcU8;
+    else if (ci == oldNorm) ci = newNorm;
+    else if (ci.rfind(oldSrcU8 + "#", 0) == 0) ci = newSrcU8 + ci.substr(oldSrcU8.size());
+    else if (ci.rfind(oldNorm + "#", 0) == 0) ci = newNorm + ci.substr(oldNorm.size());
+
+    // 触发从新路径重载(同删除流程: 清源→延迟导航到本索引)
+    v.currentSource.clear();
+    v.dimsLoaded = false;
+    if (v.pendingVideoPath == oldSrcU8) {
+        v.pendingVideoInit = false;
+        v.pendingVideoPath.clear();
+    }
+    v.deferredNavigateAbs.store(idx, std::memory_order_relaxed);
+    v.showToast(std::string(_("已重命名: ")) +
+                    fcc::wideToUtf8(newPath.filename().wstring()), 3.0);
+    v.needsUpdate = true;
+}
+
+// ============================================================================
 // 导航
 // ============================================================================
 // (#2606) 邻居预读入队 — 从 showImage 尾部提取成 helper: miss 路径挂
@@ -1556,7 +1766,7 @@ void applyZoomFactor(float factor) {
 }
 
 // 原始尺寸显示(100%缩放) — 右键菜单"图片显示"子菜单与
-// original_size 快捷键(默认O, 键鼠设置可自定义)共用入口
+// original_size 快捷键(默认Y, 键鼠设置可自定义)共用入口
 void showOriginalSize() {
     auto& v = g_viewer;
     // 缩放 100%：1 像素 = 1 屏幕像素（超屏不缩小）

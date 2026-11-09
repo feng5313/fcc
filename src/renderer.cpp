@@ -2633,6 +2633,12 @@ void renderFrame() {
       extern void renderContextMenu();
       renderContextMenu();
     }
+    // 文件重命名对话框(F2/菜单"文件操作→文件改名") — 模态弹层无条件渲染
+    // (图片隐藏/壁纸模式下也不悬挂已打开的对话框)
+    {
+      extern void renderRenameDialog();
+      renderRenameDialog();
+    }
 
     // 性能面板(F9)同属弹层 — 图片隐藏模式一并隐藏
     if (!v.imageHidden)

@@ -5983,6 +5983,8 @@ static int mainImpl(int argc, char** argv) {
 
             // 消费延迟删除（Del/菜单仅排队；此处再 stop/回收站/导航，避开按键回调撞 mpv）
             processPendingDelete();
+            // 消费延迟改名（F2对话框确认后排队；同样避开渲染回调撞 mpv）
+            processPendingRename();
             // (#2573自锁根修) 同上: 退出前关设备再清GPU缓存(勾选时)
             if (g_viewer.shouldExit) {
                 selfinst::flushGpuCacheCleanOnExit();
