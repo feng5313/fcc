@@ -1457,26 +1457,29 @@ unsigned platformUplwFailCount() { return s_uplwFails; }
 // 双线性), 尺寸语义与主链权威(窗口/DIB = SM_CXSCREEN DIP)打架: ULW把窗口重设
 // 成物理尺寸=图被额外放大1.75倍(偏大)+居中错位+逐像素alpha命中错位(鼠标失效)。
 // bgra=行主序 top-down 预乘BGRA, 必须与 w×h 紧凑行一致(逐行直拷, 不做缩放)。
-void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h) {
+// (#2642性能) 拆分: CompositeBeginH=DIB就绪返回bits指针 / FlushH=纯ULW上屏;
+// 本函数=Begin+memcpy+Flush 组合(行为零变化); 缩放冻结帧合成直写DIB
+// (platformUplwCompositeBegin/Flush 主链包装)省一次33MB memcpy。
+static uint8_t* uplwCompositeBeginH(HWND hwnd, int w, int h) {
     if (!hwnd || !IsWindow(hwnd)) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
             dbgPrint("[UPLW] 失败(hwnd无效) 累计%u\n", s_uplwFails);
-        return;
+        return nullptr;
     }
-    if (w <= 0 || h <= 0 || !bgra) {
+    if (w <= 0 || h <= 0) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
-            dbgPrint("[UPLW] 失败(尺寸/bgra无效 %dx%d) 累计%u\n", w, h, s_uplwFails);
-        return;
+            dbgPrint("[UPLW] 失败(尺寸无效 %dx%d) 累计%u\n", w, h, s_uplwFails);
+        return nullptr;
     }
     if (!ensureFastUplwDC(w, h)) {
         if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
             dbgPrint("[UPLW] 失败(DC创建失败 %dx%d) 累计%u\n", w, h, s_uplwFails);
-        return;
+        return nullptr;
     }
+    return (uint8_t*)g_uplwBits;
+}
 
-    // DIB 即预乘BGRA, 直接按行拷贝
-    memcpy(g_uplwBits, bgra, (size_t)w * h * 4);
-
+static void uplwFlushH(HWND hwnd, int w, int h) {
     POINT ptSrc = { 0, 0 };
     SIZE sizeWnd = { w, h };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
@@ -1499,6 +1502,26 @@ void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h) {
         dbgPrint("UpdateLayeredWindow 失败: 错误 %lu (累计%u)\n",
                  GetLastError(), s_uplwFails);
     }
+}
+
+// (#2642) 主链合成直写接口: Begin返回DIB位图(调用方直写合成) + Flush上屏
+uint8_t* platformUplwCompositeBegin(int w, int h) {
+    return uplwCompositeBeginH(g_hwnd, w, h);
+}
+
+void platformUplwFlush(int w, int h) { uplwFlushH(g_hwnd, w, h); }
+
+void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h) {
+    if (!bgra) {
+        if (++s_uplwFails == 1 || (s_uplwFails % 600) == 0)
+            dbgPrint("[UPLW] 失败(bgra无效) 累计%u\n", s_uplwFails);
+        return;
+    }
+    uint8_t* bits = uplwCompositeBeginH(hwnd, w, h);
+    if (!bits) return;
+    // DIB 即预乘BGRA, 直接按行拷贝
+    memcpy(bits, bgra, (size_t)w * h * 4);
+    uplwFlushH(hwnd, w, h);
 }
 
 // 主链 UPLW 呈现入口(尺寸权威 = g_dx11.width/height) — 实现见 platformUplwPresent
