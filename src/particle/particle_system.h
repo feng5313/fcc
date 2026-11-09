@@ -647,6 +647,11 @@ public:
     // 获取发射器配置 (可修改)
     EmitterConfig& getEmitter(int id) { return emitters_[id]; }
     int getEmitterCount() const { return (int)emitters_.size(); }
+    // #2654按需门: 是否有活发射器(type>=0, 死槽不算) — 粒子真要渲染才付GPU物化账
+    bool hasLiveEmitters() const {
+        for (const auto& e : emitters_) if (e.type >= 0) return true;
+        return false;
+    }
     // (#2281 I8) 发射器集合代际: add/remove/clear/set 时递增 — 外部(aq粒子
     // 档位)检测 emitters 重建(sidecar重载/场景重置)后重应用降档配额,
     // 否则新 emitter 的 maxParticles=sidecar 原值永不被降档(xin S2 实测
@@ -956,6 +961,9 @@ public:
     void killEmitterParticles(const std::vector<int>& ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // (#2654风主令·按需) 本帧活跃发射器实际采样的atlas槽集 — 指定变体=单槽,
+    // 随机模式=该类型变体域全部槽。供纹理管理器上传门过滤(未用到的槽不上传)。
+    void collectAtlasSlots(std::vector<int>& out) const;
     // #2605 morph target模块(vs_morph): 声明类型的变体位图morph集
     // (blend shape: base+Δ流GPU权重混合)。targets顺序=位图变体升序;
     // 每target=展开三角形流逐顶点8float(Δpos.xyz,pad,Δnor.xyz,pad);
@@ -964,6 +972,10 @@ public:
     void setMorphData(int type, uint32_t variantMask, int wMinMilli,
                       const std::vector<std::vector<float>>& targets);
     void rebuildMorphGpu();   // 声明表→morphVB(t20)/morphInfo(t21)重建
+    // #2654 媒体前台期让路: setMorphData只置pending(CPU声明表照常写),
+    // 退出媒体后由主循环每帧泵 flushDeferredMorph() 一次性重建GPU缓冲。
+    void flushDeferredMorph();
+    std::atomic<bool> morphRebuildPending_{false};
     // #2605 morph target模块: per-type声明(CPU侧持久, rebuildMorphGpu消费)
     struct MorphDecl {
         uint32_t mask = 0;          // 变体位图(低16位)

@@ -136,6 +136,10 @@ public:
         bool  (*gpu_path_active)(VideoPluginHandle*) = nullptr;
         bool  (*acquire_gpu_frame)(VideoPluginHandle*, void**, int*, int*) = nullptr;
         void  (*release_gpu_frame)(VideoPluginHandle*) = nullptr;
+        // (#2654) 新帧发布唤醒事件句柄(可选, GetProcAddress): 主循环节流等待用
+        void* (*frame_event)(VideoPluginHandle*) = nullptr;
+        // (#2654) 有已发布未被消费的帧(可选): 主循环"有货即渲染"判定
+        bool  (*has_new_frame)(VideoPluginHandle*) = nullptr;
         bool  (*is_ready)(VideoPluginHandle*);
         bool  (*has_video)(VideoPluginHandle*);
         bool  (*has_audio)(VideoPluginHandle*);
@@ -145,6 +149,9 @@ public:
         int   (*frame_h)(VideoPluginHandle*);
         // 可选(GetProcAddress): mpv estimated-vf-fps 视频实际渲染帧率
         double (*estimated_vf_fps)(VideoPluginHandle*) = nullptr;
+        // 可选(GetProcAddress, #2654): 内容帧率(container-fps优先, 稳定
+        // 不含掉帧; 回落estimated-vf-fps) — 主循环mediaMode节流封顶用
+        double (*content_fps)(VideoPluginHandle*) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
         void  (*seek)(VideoPluginHandle*, double);

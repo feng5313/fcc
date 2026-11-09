@@ -16,6 +16,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 
 #include "plugins/plugin_host.h"
 #include "media_api.h"
+#include "media_gate.h"   // #2654 mediaPlaybackPaused(视频/各内置动画播放器暂停态单源)
 #include "video_control_panel.h"
 #include "music_control_panel.h"
 #include "settings_ui.h"
@@ -1525,9 +1526,26 @@ static double s_videoShownFps = 0.0;      // 当前窗口统计值
 static double s_videoFrameWinT = -1e9;    // 1s 统计窗口起点
 static unsigned s_videoFrameWinN = 0;     // 窗口内新帧计数
 static double s_videoLastFrameT = -1e9;   // 最近一次新帧消费时刻
+// (#2654) 本主循环迭代是否消费到新视频/动图帧(主线程单点, 取后即清)
+static bool s_videoFrameConsumedThisIter = false;
+bool consumeVideoFrameFlag() {
+    const bool v = s_videoFrameConsumedThisIter;
+    s_videoFrameConsumedThisIter = false;
+    return v;
+}
+// 节拍门生效期: 播放中(非暂停)且最近0.3s内有新帧到达 — 此期间无新帧的迭代
+// 不必Present(旧实现每迭代都Present=61次/s>刷新60, FLIP_DISCARD把未上屏的
+// 解码帧挤掉→画面更新率掉到58~59); 暂停/无新帧期不生效(UI仍需持续上屏)。
+bool videoPacingGateActive() {
+    if (!(g_viewer.isVideo || g_viewer.isAnimatedGif)) return false;
+    if (mediaPlaybackPaused()) return false;   // 暂停期UI需持续上屏(交互最高优先级)
+    return platformGetTime() - s_videoLastFrameT < 0.30;
+}
+
 static void countVideoFrameShown() {
     double now = platformGetTime();
     s_videoLastFrameT = now;
+    s_videoFrameConsumedThisIter = true;
     s_videoFrameWinN++;
     if (s_videoFrameWinT < 0.0) s_videoFrameWinT = now;
     if (now - s_videoFrameWinT >= 1.0) {
@@ -3031,11 +3049,9 @@ void renderVideoFrame() {
             if (maxW < 320) maxW = 1280;
             if (maxH < 240) maxH = 720;
         }
-        // SW 路径硬上限 1920×1080。GPU 硬解直出按显示矩形（4K 全屏即 4K）。
-        if (!media::gpuPathActive()) {
-            if (maxW > 1920) maxW = 1920;
-            if (maxH > 1080) maxH = 1080;
-        }
+        // (#2654风主令) 不设SW路径分辨率硬上限: 旧1080p上限把4K屏全屏
+        // 视频强制降到1080p=自动降低视频渲染分辨率, 明令禁止。SW渲染
+        // 成本由显示矩形封顶(上方maxW/maxH)约束, 已不超显示所需像素量。
 
         // 滞后(±10%): 连续缩放/动画时显示矩形逐帧微变, 若每帧追新尺寸
         // 会每帧销毁重建流式纹理+mpv重渲染全帧。变化在带宽内保持旧封顶,

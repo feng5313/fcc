@@ -89,6 +89,13 @@ void releaseVideoDisplayTexture();
 /// 不依赖 renderToSW 的“未消费新帧”语义，暂停时也可取到最后一帧。
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH);
 
+// (#2654) 视频帧消费门 — consumeVideoFrameFlag(): 本次主循环迭代是否消费到
+// 新视频/动图帧(取后即清); videoPacingGateActive(): 播放中且最近有新帧到达
+// 的"节拍门"生效期。两者用于让无新帧的迭代不 Present, 消除超速重复Present
+// 把未上屏的解码帧丢弃(实测 presented=61/s 而 shown=58~59/s 的不满帧率来源)。
+bool consumeVideoFrameFlag();
+bool videoPacingGateActive();
+
 // renderer 模块拥有的全局变量
 // g_backend 在 render_backend.h，由所有渲染消费者共享
 extern render::MeshHandle g_mesh;

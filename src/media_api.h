@@ -269,6 +269,25 @@ inline void releaseGpuFrame() {
     if (mpv && vh && mpv->release_gpu_frame) mpv->release_gpu_frame(vh);
 }
 
+/// (#2654) 当前播放实例的「新帧已发布」唤醒事件句柄(Windows HANDLE, auto-reset)。
+/// 主循环节流等待它：解码帧一到即醒 → 每个内容帧都被消费上屏(满帧率根修)。
+/// 老插件DLL无导出/未初始化 → nullptr，节流自动回落纯 deadline 睡眠。
+inline void* frameEvent() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->frame_event) return nullptr;
+    return mpv->frame_event(vh);
+}
+
+/// (#2654) 是否有已发布但未被主线程消费的帧(与 acquireNewSWFrame/acquireGpuFrame
+/// 的版本门同语义)。true = 主循环本轮必须渲染(有货即渲染，杜绝节拍错位漏帧)。
+inline bool hasNewFrame() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->has_new_frame) return false;
+    return mpv->has_new_frame(vh);
+}
+
 /// 复制最新已就绪 SW 帧到 pixels（暂停/已消费后仍可用）。成功时填写 w/h。
 inline bool copyLatestSW(std::vector<uint8_t>& pixels, int& w, int& h) {
     auto* mpv = plugins().mpv();
@@ -323,6 +342,16 @@ inline double estimatedFps() {
     auto* vh = (VideoPluginHandle*)plugins().videoHandle();
     if (!mpv || !vh || !mpv->estimated_vf_fps) return 0.0;
     return mpv->estimated_vf_fps((VideoPluginHandle*)vh);
+}
+
+// 内容帧率(#2654): container-fps优先(标称帧率, 稳定不含解码掉帧),
+// 容器未知/异常回落estimated-vf-fps。主循环mediaMode节流封顶专用 —
+// 解码抖动期显示帧率不再被锁到解码低谷; 老DLL无导出时回落estimatedFps。
+inline double contentFps() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (mpv && vh && mpv->content_fps) return mpv->content_fps((VideoPluginHandle*)vh);
+    return estimatedFps();
 }
 
 // ---- Controls ----

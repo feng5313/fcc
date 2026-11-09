@@ -32,6 +32,12 @@ bool onParticleOwnerThread();      // 当前是否owner线程(未设置=true, le
 bool particleRouteActive();        // 是否已启用路由(worker模式)
 void particleRunOnOwner(std::function<void()> f);   // owner直跑/否则投递
 
+// #2654 媒体前台期让路队列: 视频/动图播放时粒子重活(mesh库写入、GPU物化、
+// 骨骼上传)不在主线程付账 → 排队; 媒体空闲帧由主循环 pumpParticleIdleJobs()
+// 统一执行(仍在owner线程)。非媒体期等价 particleRunOnOwner。
+void particleRunOnOwnerWhenIdle(std::function<void()> f);
+void pumpParticleIdleJobs();   // 主循环每帧调用(媒体空闲时排空)
+
 // owner首帧就绪信号 — worker part1(JIT哑帧)+首帧
 // 完成前false; legacy模式init完成即置位。消费方:
 // ①hot_reload particles组派发: false时跳过(改期重试, 脏标记保留) —

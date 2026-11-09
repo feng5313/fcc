@@ -325,6 +325,16 @@ private:
 // 全局模型库
 extern ParticleMeshLibrary* g_particleMeshes;
 
+// === mesh库GPU重传的让路/合并单源入口 (#2654) ===
+// 实测: 视频播放期 mesh 库全量重传(915k顶点展开→~29MB VB×主+FS两遍)在主线程
+// 造成 part/3d 段 22-41ms 尖峰并挤占GPU带宽(Present节奏掉到23fps)。
+// requestMeshLibraryUpload: 媒体前台期只置dirty排队; 否则owner线程立即重传。
+// flushDeferredMeshUpload: 主循环每帧泵, 媒体空闲时把排队的多次请求合并成
+// 一次全量重传(去重, 消除同轮多次重复上传)。
+void requestMeshLibraryUpload();
+void flushDeferredMeshUpload();
+bool meshLibraryUploadDeferred();   // 诊断: 排队未付账
+
 bool initParticleMeshes();
 void shutdownParticleMeshes();
 bool saveParticleMeshCache(const char* path);

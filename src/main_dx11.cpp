@@ -9,6 +9,7 @@
 #include "cpu_affinity.h"  // CPU 选核（--cpu-affinity / fcc.json display.cpu_affinity）
 #include "curve.h"
 #include "adaptive_quality.h"  // 弱GPU自适应画质
+#include "media_gate.h"        // #2654 媒体前台期(视频/动图)后台物化让路判定
 #include "image_list.h"
 #include "softbody.h"
 #include "softbody_gpu.h"
@@ -438,7 +439,7 @@ static void hpTimerRebuild() {
     if (!h) h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
 }
 
-static void hpWaitUntil(double deadline) {
+static void hpWaitUntil(double deadline, HANDLE evt = nullptr, double earliestWake = 0.0) {
     double remain = deadline - platformGetTime();
     if (remain <= 0) return;
 
@@ -469,7 +470,28 @@ static void hpWaitUntil(double deadline) {
                 if (waitMs < 20) waitMs = 20;
                 if (waitMs > 1000) waitMs = 1000;
                 if (SetWaitableTimer(s_timer, &due, 0, nullptr, nullptr, FALSE)) {
-                    DWORD wr = WaitForSingleObject(s_timer, waitMs);
+                    // (#2654) evt = 媒体「新帧已发布」事件(与定时器一起等，谁先到谁醒):
+                    //   帧到达且已过 earliestWake → 立即返回去渲染消费(满帧率根修，
+                    //   旧纯 deadline 睡眠因定时器超调 loop=58.2 < 内容到达60 → 漏帧);
+                    //   未过 earliestWake(内容fps>刷新率) → 继续睡到 deadline 合并帧，
+                    //   迭代率不超刷新率(不超额烧 CPU/GPU)。
+                    DWORD wr;
+                    if (evt) {
+                        HANDLE objs[2] = { s_timer, evt };
+                        wr = WaitForMultipleObjects(2, objs, FALSE, waitMs);
+                        if (wr == WAIT_FAILED) {
+                            // 播放器已拆卸(句柄失效) → 退回纯定时器等待
+                            evt = nullptr;
+                            earliestWake = 0.0;
+                            wr = WaitForSingleObject(s_timer, waitMs);
+                        } else if (wr == WAIT_OBJECT_0 + 1) {
+                            if (earliestWake <= 0.0 || platformGetTime() >= earliestWake)
+                                return;  // 新帧到达且已过合并点 → 立刻去渲染
+                            continue;  // 提前到达：按 deadline 节奏合并，不超额迭代
+                        }
+                    } else {
+                        wr = WaitForSingleObject(s_timer, waitMs);
+                    }
                     if (wr == WAIT_OBJECT_0) {
                         // 醒来后重新测量剩余（高精度定时器超调极小；普通定时器
                         // 可能超调 guardMs 以上 → 下一轮 guardMs 减半再试）
@@ -1410,11 +1432,12 @@ static void genCompileNotify(int n, const char* label, const char* entry, const 
 // 模块偏移(仅 GetThreadContext, 无 StackWalk64/符号锁; 跨线程 Suspend 每线程
 // 仅数 ms 且 10s 冷却) — 显存紧张/WDDM整理期的"假死卡顿"此前只有帧间隔日志
 // 无现场证据(实测 pump=10180ms/pres=3000ms 无法定位持有者)。fcc.exe 内偏移
-// 可用 build\Release\fcc.map 事后符号化。跳过主线程(即本检测点自身)。
-static void dumpStallThreadSnapshot(double dtMs) {
+// 可用 build\Release\fcc.map 事后符号化。force=true(#2654诊断): 无视冷却
+// 每次抓拍, 主线程也入列(自线程 suspend→getcontext→resume 安全)。
+static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
     static double s_lastDumpT = -100.0;
     double now = platformGetTime();
-    if (now - s_lastDumpT < 10.0) return;
+    if (!force && now - s_lastDumpT < 10.0) return;
     s_lastDumpT = now;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
@@ -1423,10 +1446,11 @@ static void dumpStallThreadSnapshot(double dtMs) {
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
     int n = 0;
-    dbgPrint("[卡顿现场] dt=%.0fms 全线程RIP快照(主线程=本检测点):\n", dtMs);
+    dbgPrint("[卡顿现场] dt=%.0fms 全线程RIP快照%s:\n", dtMs,
+             force ? "(含主线程)" : "(主线程=本检测点)");
     if (Thread32First(snap, &te)) {
         do {
-            if (te.th32OwnerProcessID != pid || te.th32ThreadID == selfTid) continue;
+            if (te.th32OwnerProcessID != pid) continue;
             HANDLE h =
                 OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
             if (!h) continue;
@@ -3862,10 +3886,9 @@ static int mainImpl(int argc, char** argv) {
             }
             // 鱼纹理先行上GPU — flushPendingUploads触碰g_dx11即时context
             // (非线程安全), init线程经owner路由转到主线程执行
-            if (particles::g_particleTextures)
-                particles::particleRunOnOwner([] {
-                    particles::g_particleTextures->flushPendingUploads(64);
-                });  // #2269 限量分帧
+            particles::particleRunOnOwner([] {
+                particles::flushAtlasUploadsForFrame();   // #2654/2269 媒体期小预算流式
+            });
             // ===== 水面mask提前同步 — 主循环的setWaterMask要等收尾stage太晚;
             // prebake(主线程物理预初始化, ~410ms完成)后fxcurvemask数据即可用。
             // mode3鱼群出生水域rejection采样 + 首帧emitterWaterFish水面鱼判定
@@ -4396,7 +4419,7 @@ static int mainImpl(int argc, char** argv) {
             double t0 = platformGetTime();
             bool more = false;
             if (particles::g_particleTextures) {
-                particles::g_particleTextures->flushPendingUploads(64);
+                particles::flushAtlasUploadsForFrame();  // #2654 统一入口(此路径非媒体期=64槽快传)
                 more = particles::g_particleTextures->hasPendingAtlasUploads();
             }
             if (more) {
@@ -4936,12 +4959,26 @@ static int mainImpl(int argc, char** argv) {
         // 卡顿诊断：相邻帧间隔 >30ms 即打印（不受异常 short-circuit 影响）
         {
             static double s_lastFrameStart = 0;
+            // (#2654诊断) FCC_STALL_SNAP_MS env覆盖快照阈值(默认2000): 启动波
+            // 100ms级尖峰也抓全线程RIP现场+打印上一帧段归属, 数据锁定阻塞源
+            static double s_snapMs = [] {
+                const char* e = getenv("FCC_STALL_SNAP_MS");
+                return e ? atof(e) : 2000.0;
+            }();
             if (s_lastFrameStart > 0) {
                 double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
                 if (dtMs > 30.0) {
-                    dbgPrint("[帧间隔] dt=%.1fms (上一帧含异常处理/pumpParticle/收尾)\n", dtMs);
-                    if (dtMs > 2000.0)
-                        dumpStallThreadSnapshot(dtMs);  // #9705 假死卡顿现场抓线程RIP
+                    extern const char* g_uiStage;
+                    dbgPrint("[帧间隔] dt=%.1fms stage=%s ui=%s prev(pre=%.1f pump=%.1f nav=%.1f "
+                             "ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f "
+                             "3d=%.1f pres=%.1f dxb=%.1f)\n",
+                             dtMs, g_curStageStr.c_str(), g_uiStage,
+                             tPre * 1000.0, tPump * 1000.0, tNav * 1000.0, tUI * 1000.0,
+                             tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
+                             tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0,
+                             tDxBegin * 1000.0);
+                    if (dtMs > s_snapMs)
+                        dumpStallThreadSnapshot(dtMs, s_snapMs < 1000.0);
                 }
             }
             s_lastFrameStart = frameStart;
@@ -8016,10 +8053,14 @@ static int mainImpl(int argc, char** argv) {
             // 重传贴图永不上传 → 槽收敛 uploaded 永 false → 扩展资源管线死锁
             // (出生门永闭=按钮永"安装中")。空队列零开销; 队列 swap 一次性
             // 消费, 与块内渲染路径(updateAndRender/FS泵)天然幂等去重。
-            if (s_particleInitDone && particles::g_particleTextures)
-                particles::g_particleTextures->flushPendingUploads(
-                    64);  // #2269 限量分帧: 启动期worker产出的200+slot单帧全量
-                          // 上传~350ms主线程冻结; 运行期增量远小于64,行为不变
+            if (s_particleInitDone)
+                particles::flushAtlasUploadsForFrame();  // #2654 媒体期2槽/256KB行带流式
+            // (#2654) 媒体前台期延后的粒子重活在媒体空闲帧统一付账:
+            // 先执行让路队列(mesh库写入/骨骼上传), 再合并重传VB与morph缓冲。
+            particles::pumpParticleIdleJobs();
+            particles::flushDeferredMeshUpload();
+            if (particles::g_particleSystem) particles::g_particleSystem->flushDeferredMorph();
+            if (particles::g_particleSystemFS) particles::g_particleSystemFS->flushDeferredMorph();
             // (#2550) 程序集换装推进无条件每帧执行 — 旧位置仅在下方粒子渲染块
             // 首部(runParticleFrameDX), 块被任一门控跳过(特效档=无/contentReady
             // 布料门/视频让路)时换装永不推进(ensureAdoptInitProgs 唯一消费点)
@@ -8028,14 +8069,18 @@ static int mainImpl(int argc, char** argv) {
             // fx=0直启glb实测20377帧恒0)。换装=程序集装载(每帧限额Create分帧),
             // 与本帧是否渲染粒子无关; 空查询零成本(原子读)。#2229贴图泵同款
             // "无条件推进"模式。
-            if (particles::g_particleSystem)
-                particles::g_particleSystem->ensureAdoptReloadProgs();
-            if (particles::g_particleSystemFS)
-                particles::g_particleSystemFS->ensureAdoptReloadProgs();
-            if (particles::g_particleSystem)
-                particles::g_particleSystem->ensureAdoptInitProgs();
-            if (particles::g_particleSystemFS)
-                particles::g_particleSystemFS->ensureAdoptInitProgs();
+            // (#2654) 媒体前台期让路: 视频/动图播放时粒子渲染已被门控暂停,
+            // shader换装(Create*Shader×N+驱动编译)是纯后台准备 → 不占前台帧。
+            if (!mediaForegroundBusy()) {
+                if (particles::g_particleSystem)
+                    particles::g_particleSystem->ensureAdoptReloadProgs();
+                if (particles::g_particleSystemFS)
+                    particles::g_particleSystemFS->ensureAdoptReloadProgs();
+                if (particles::g_particleSystem)
+                    particles::g_particleSystem->ensureAdoptInitProgs();
+                if (particles::g_particleSystemFS)
+                    particles::g_particleSystemFS->ensureAdoptInitProgs();
+            }
             // (#2550) fbx查看器豁免特效档门 — 3D模型查看器的粒子化渲染是查看
             // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
             // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
@@ -8462,7 +8507,18 @@ static int mainImpl(int argc, char** argv) {
             // 同步上屏还造成"图片外一大圈鼠标不穿透"(残影区命中)。跳过 = 屏幕保持
             // 上次上屏帧(跳帧帧无新内容, 语义正确)。swapchain 路径 doRender=false 帧
             // backbuffer 未更新, Present(0) 本就无新帧可取, 跳过仅省一次空调用。
-            if (doRender) dx11Present(syncInterval);
+            // (#2654风主令) 视频节拍门: 播放期只有"本迭代消费到新解码帧"才Present —
+            // 旧实现每迭代都Present(实测 presented=61次/s > 刷新60Hz), FLIP_DISCARD 把
+            // 还没上屏的解码帧挤掉 → 画面更新率被压到58~59(满帧率不达标真凶)。无新帧
+            // 迭代屏幕保持上次上屏画面(UI随下一个新帧一并上屏, 60fps下延迟≤16ms);
+            // 暂停期门不生效(UI需持续上屏)。
+            // (#2654满帧率根修) 本迭代是否消费到新解码帧 — 记录上屏时刻供节流派生，
+            // 无新帧迭代不Present(旧每迭代Present=61次/s>刷新60，FLIP挤掉未上屏帧)。
+            static double s_mediaFrameRenderT = 0.0;
+            const bool newMediaFrame = consumeVideoFrameFlag();
+            if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
+            const bool presSkip = videoPacingGateActive() && !newMediaFrame;
+            if (doRender && !presSkip) dx11Present(syncInterval);
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
@@ -8643,29 +8699,30 @@ static int mainImpl(int argc, char** argv) {
                     const char* mode = g_viewer.isMusic                               ? "music"
                                        : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video"
                                                                                       : "image";
-                    SoftBodyDebugState sb = getSoftBodyDebugState();
-                    const char* sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
-                    dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
-                             "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
-                             "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
-                             "presFps=%.0f "
-                             "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
-                             "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
-                             "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
-                             mode, g_viewer.fps, s_sumFrame * inv, s_sumUI * inv, s_sumHit * inv,
-                             s_sumVid * inv, s_sumPlug * inv, s_sumPhys * inv, s_sumMesh * inv,
-                             s_sumPart * inv, s_sumImGui * inv, s_sum3D * inv, s_sumPres * inv,
-                             s_sumN, dx11GetPresentedFps(), sbBackend, (int)sb.forceCPU,
-                             (int)sb.gpuInited, (unsigned long long)sb.cpuSteps,
-                             (unsigned long long)sb.gpuSteps, (int)sb.active, (int)sb.hybridMode,
-                             sb.physDiv, sb.particleCount, (int)sb.clothForceDisable,
-                             (int)sb.gpuActive, getBreezeForceX(), getBreezeForceZ(),
-                             getDirectWindForceX(), getDirectWindForceZ(), getClothWindForceX(),
-                             getClothWindForceZ());
-                    s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
-                    s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
-                    s_sumMesh = s_sumPart = s_sumImGui = 0;
-                    s_sumN = 0;
+                     SoftBodyDebugState sb = getSoftBodyDebugState();
+                     const char* sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
+                     extern double renderVideoShownFps();  // (#2654) 画面真实上屏率(1s窗)
+                     dbgPrint("[帧率] mode=%s fps=%.0f avgMs=%.3f "
+                              "(ui=%.3f hit=%.3f vid=%.3f plug=%.3f phys=%.3f "
+                              "mesh=%.3f part=%.3f imgui=%.3f 3d=%.3f pres=%.3f n=%d) "
+                              "presFps=%.0f shown=%.1f "
+                              "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
+                              "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
+                              "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
+                              mode, g_viewer.fps, s_sumFrame * inv, s_sumUI * inv, s_sumHit * inv,
+                              s_sumVid * inv, s_sumPlug * inv, s_sumPhys * inv, s_sumMesh * inv,
+                              s_sumPart * inv, s_sumImGui * inv, s_sum3D * inv, s_sumPres * inv,
+                              s_sumN, dx11GetPresentedFps(), renderVideoShownFps(), sbBackend,
+                              (int)sb.forceCPU, (int)sb.gpuInited, (unsigned long long)sb.cpuSteps,
+                              (unsigned long long)sb.gpuSteps, (int)sb.active, (int)sb.hybridMode,
+                              sb.physDiv, sb.particleCount, (int)sb.clothForceDisable,
+                              (int)sb.gpuActive, getBreezeForceX(), getBreezeForceZ(),
+                              getDirectWindForceX(), getDirectWindForceZ(), getClothWindForceX(),
+                              getClothWindForceZ());
+                     s_sumFrame = s_sumUI = s_sumHit = s_sumVid = 0;
+                     s_sumPlug = s_sumPhys = s_sum3D = s_sumPres = 0;
+                     s_sumMesh = s_sumPart = s_sumImGui = 0;
+                     s_sumN = 0;
                 }
             }
 
@@ -8744,16 +8801,21 @@ static int mainImpl(int argc, char** argv) {
                     // 视频/动图主循环上限=内容自身fps。内容帧到达率=内容fps,
                     // 更快的循环只是重复 Present 同一帧白烧 GPU(4K Present 饱和
                     // → mpv fence 超时问题同样被本封顶解决, 且比刷新率封顶更省: 24fps
-                    // 视频@60Hz屏 Present 60→24次/s)。取值: 视频用 mpv estimated-vf-fps
-                    // (mpv属性观察+原子缓存, 解码产出节奏估计, 含掉帧; 信息栏#12283改显
-                    // 实测上屏率 videoShownFps, 与本节流不再同源); 内置
+                    // 视频@60Hz屏 Present 60→24次/s)。取值(#2654): 视频用
+                    // media::contentFps() = container-fps优先(标称帧率, 稳定不
+                    // 含解码掉帧; 容器未知回落estimated-vf-fps) — 旧取纯
+                    // estimated-vf-fps(解码产出节奏, 含掉帧)时, 后台负载引发
+                    // 解码抖动→估计跌到45/30→显示帧率被锁到解码低谷, 卡顿
+                    // 持续远超诱因时长; 信息栏#12283显示实测上屏率
+                    // videoShownFps, 与本节流不同源。内置
                     // 动画(GIF/WebP/光标/FCP/WebM)用 总帧数/总时长。仅放缓不加速(取更大
                     // 周期): vsync/180fps 更严时自然保留其约束。估计不可用(加载中/异常值)
                     // 回落刷新率封顶兜底, GPU 保护不缺位。
                     double contentFps = 0.0;
-                    if (mediaMode) {
+                    // 暂停期不封顶：无新内容帧到达，UI/交互按刷新率重绘(前台最高优先级)
+                    if (mediaMode && !mediaPlaybackPaused()) {
                         if (g_viewer.isVideo) {
-                            double ef = media::estimatedFps();
+                            double ef = media::contentFps();
                             if (ef > 5.0 && ef < 240.0) contentFps = ef;
                         } else {
                             int n = 0;
@@ -8782,6 +8844,11 @@ static int mainImpl(int argc, char** argv) {
                     }
                     if (contentFps > 0.0) {
                         double capT = 1.0 / contentFps;
+                        // (#2654) 内容fps≈刷新率时不让节流严于vsync节奏: 按
+                        // 1/60=16.67ms sleep 会跨 vsync 边界抖动(实测偶发59fps),
+                        // 取 vsync 周期×0.98 让 Present 自身按刷新率对齐。
+                        if (vsyncFrameTime > 0.0 && capT < vsyncFrameTime * 1.06)
+                            capT = vsyncFrameTime * 0.98;
                         if (capT > targetFrameTime) targetFrameTime = capT;
                     } else if (mediaMode && vsyncFrameTime > 0.0 &&
                                (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
@@ -8789,9 +8856,44 @@ static int mainImpl(int argc, char** argv) {
                     // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
                     // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
                     if (!doRender && targetFrameTime < 1.0 / 900.0) targetFrameTime = 1.0 / 900.0;
-                    if (targetFrameTime > 0.0)
-                        hpWaitUntil(frameStart + targetFrameTime);
-                    else if (mediaMode) {
+                    // (#2654) 节流上限镜像给自适应画质: 内容被节流到30fps时
+                    // 1秒平均30fps是节流结果而非过载, 降档阈值须感知上限
+                    // (aq内部收紧为 min(kDownFps, cap×0.9))。每帧更新, 无节流
+                    // (targetFrameTime=0)自动复位为无上限。
+                    aq::setContentCapFps(targetFrameTime > 0.0 ? 1.0 / targetFrameTime : 0.0);
+                    if (targetFrameTime > 0.0) {
+                        // (#2654满帧率根修) mpv 播放期节律 = 内容帧到达节律，而不是
+                        // 固定 sleep。旧纯 deadline 睡眠被定时器超调(~1ms)支配 →
+                        // loop=57.4 < 内容到达60 → 每次缺口漏一个已解码帧(shown=56.6)。
+                        //   有未消费新帧 → 到 wakeAt(合并下限)即醒立刻渲染，绝不睡过货；
+                        //   无新帧     → 睡到 deadline，期间发布事件先到且已过合并点即醒。
+                        // 合并下限 mediaMerge = 刷新周期*0.92：内容fps>刷新率时多余帧
+                        // 按刷新率合并(迭代率≤~65/s，不超额烧CPU/GPU)。
+                        double deadline = frameStart + targetFrameTime;
+                        HANDLE mediaEvt = nullptr;
+                        if (g_viewer.isVideo && !mediaPlaybackPaused()) {
+                            mediaEvt = (HANDLE)media::frameEvent();
+                            double mediaMerge = vsyncFrameTime > 0.0 ? vsyncFrameTime * 0.92
+                                                                      : targetFrameTime * 0.92;
+                            // 合并点只看「上次内容帧上屏时刻」(s_mediaFrameRenderT)，绝不用
+                            // frameStart 推导 —— 用 frameStart 会把刚到达的解码帧压到下个
+                            // deadline 之后，两次到达被合并成一次消费，旧帧从未上屏
+                            // (实测 pace s≈176/186次·3s、shown=57~59 的真凶)。
+                            double mergeAt = s_mediaFrameRenderT + mediaMerge;
+                            if (media::hasNewFrame()) {
+                                // 有货：合并点一到就渲染(下限1ms防无谓空转)
+                                hpWaitUntil(std::max(mergeAt, frameStart + 0.001),
+                                            mediaEvt, mergeAt);
+                            } else if (mediaEvt) {
+                                // 无货：睡到 deadline，期间新帧发布且已过合并点 → 立即醒渲染
+                                hpWaitUntil(deadline, mediaEvt, mergeAt);
+                            } else {
+                                hpWaitUntil(deadline);  // 老DLL无导出 → 原纯deadline
+                            }
+                        } else {
+                            hpWaitUntil(deadline);
+                        }
+                    } else if (mediaMode) {
                         // 媒体模式 + 无节流配置(fpsMode=无限制, fpsCap>=1000哨兵)时
                         // 主循环全速空转(5000+fps)——视频帧由 mpv 解码节奏发布（如
                         // 29.97fps），空转迭代绝大多数走"无新帧快速返回"路径，纯烧 CPU。

@@ -179,8 +179,16 @@ public:
     // 同步生成(仅测试代码使用): 阻塞直到所有贴图生成完成
     void ensureSlotsSync(int baseSlot, int count);
     // 处理待上传的贴图 (必须在GL上下文中调用): 拾取worker完成的纹理 + 上传GPU
-    void flushPendingUploads(int maxSlots = -1);   // #2269 maxSlots>0=分帧限量
+    // #2269 maxSlots>0=分帧限量; #2654 maxBytes>0=本帧字节预算(大槽按行带流式
+    // 上传, 未完成槽保留进度下帧续传), 0=不限。
+    // #2654风主令·按需: maxSlots!=-1 的常规泵只上传**本帧真正被粒子采样的槽**
+    // (setSlotNeedMask + 外部set_pixels显式请求), 未用到的槽留在pending不传;
+    // maxSlots=-1(legacy全量, 安装warmup用)不受需求门限制。
+    void flushPendingUploads(int maxSlots = -1, size_t maxBytes = 0);
     bool hasPendingAtlasUploads() const;  // #2269 分帧上传是否仍有剩余
+
+    // 按需上传门 — 每帧由活跃发射器槽集重建(主线程, 廉价位图)
+    void setSlotNeedMask(const std::vector<int>& slots);
 
     uint32_t getTextureHandle() const { return atlasTexture_; }
     // Perlin法线贴图纹理 (256x256, RGB=height/dhdx/dhdy)
@@ -303,6 +311,18 @@ private:
     // 数组容量 167内置+89动态 = TEX_SLOT_CAPACITY(256)
     bool slotGenerated_[TEX_SLOT_CAPACITY] = {}; // 每个slot是否已生成像素(已拷贝到atlas CPU缓冲)
     bool slotUploaded_[TEX_SLOT_CAPACITY] = {};  // 每个slot是否已上传GPU
+    // #2654 行带流式上传进度: 已上传到槽内第几行(相对槽region顶部); 槽重新
+    // 排队/relayout时清零。整槽完成才置 slotUploaded_。
+    int slotUploadRow_[TEX_SLOT_CAPACITY] = {};
+    // #2654风主令·按需上传门: 本帧粒子采样槽集(位图) + 外部显式请求槽
+    // (set_pixels/setSlotFromRGBA 提交过像素的槽, 上传前保持请求态)。
+    uint64_t slotNeedMask_[TEX_SLOT_CAPACITY / 64] = {};
+    bool slotRequested_[TEX_SLOT_CAPACITY] = {};
+    bool slotNeeded(int slot) const {
+        if (slot < 0 || slot >= TEX_SLOT_CAPACITY) return false;
+        if (slotRequested_[slot]) return true;
+        return (slotNeedMask_[slot / 64] >> (slot % 64)) & 1ull;
+    }
     int pendingUploadStart_ = TEX_SLOT_CAPACITY; // 待上传范围起始
     int pendingUploadEnd_ = 0;           // 待上传范围结束
 
@@ -324,7 +344,7 @@ private:
 
     void startWorker();
     void workerLoop();
-    void uploadPendingIndependents(); // 主线程GL上下文拾取/上传perlin
+    void uploadPendingIndependents(size_t maxBytes = 0); // 主线程GL上下文拾取/上传perlin(#2654预算内才传)
 
     void computeLayout();            // 只计算atlas布局(UV/页号), 不生成像素
     // 布局UV/页号表推送主+FS粒子系统(computeLayout末尾单点调用;
@@ -338,6 +358,11 @@ private:
 };
 
 extern ParticleTextureManager* g_particleTextures;
+
+// 每帧图集上传泵统一入口 (#2654): 媒体前台期按小预算流式推进(不抢主线程帧
+// 时间/驱动带宽)，非媒体期64槽快传。管理器未就绪=零操作。
+void flushAtlasUploadsForFrame();
+
 bool initParticleTextures();
 void shutdownParticleTextures();
 bool saveAtlasCache(const char* path);

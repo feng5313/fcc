@@ -38,6 +38,7 @@
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
 #include "../viewer.h"          // #2595 harness: g_viewer.shouldExit(快照后无人值守退出)
+#include "../media_gate.h"      // #2654 媒体前台期GPU物化让路判定
 
 #include <cstdio>
 #include <cstdlib>
@@ -1494,8 +1495,28 @@ void ParticleSystem::uploadVariantParamsDX() {
 // GPU缓冲回读诊断 — 实现于 particle_system_dx11_render.cpp (readRangeDX
 // staging基建旁, GL 1027-1043逐行对应: meshVarOff窗口72B/meshVerts窗口32B)
 
+void ParticleSystem::collectAtlasSlots(std::vector<int>& out) const {
+    TypeTables tt;
+    buildTypeTablesDX(tt);
+    for (const auto& e : emitters_) {
+        if (e.type < 0 || e.type >= kMaxParticleTypes) continue;   // 死槽不算
+        const int base = tt.texBase[e.type];
+        if (base < 0) continue;
+        if (e.textureIndex >= 0) {   // 锁变体: 单槽
+            out.push_back(variantAtlasSlot(base, e.textureIndex));
+            continue;
+        }
+        int n = tt.variantCount[e.type];   // 随机模式: GPU按变体域选槽
+        if (n <= 0) n = builtinAtlasVariants(base);
+        for (int v = 0; v < n; v++) out.push_back(variantAtlasSlot(base, v));
+    }
+}
+
 void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     if (!meshes || count <= 0) return;
+    // #2654: 媒体前台期(视频/动图)让路 — CPU mesh库数据已由调用方更新,
+    // GPU VB/表重建排队(requestMeshLibraryUpload), 退出媒体后每帧泵统一付账。
+    if (mediaForegroundBusy()) { requestMeshLibraryUpload(); return; }
     // 展平所有mesh顶点到一个大缓冲
     // 每顶点 2个vec4 = [xyz, u] [v, nx, ny, nz]
     std::vector<float> flatData;
@@ -1655,6 +1676,16 @@ void ParticleSystem::setMorphData(int type, uint32_t variantMask,
         morphDecl_[type].wMin = wMinMilli;
         morphDecl_[type].deltas = targets;
     }
+    // #2654按需门: 媒体前台期(粒子不渲染)或无活发射器 → GPU重建排队,
+    // 粒子真要渲染时才付账(多次声明合并为一次重建)。CPU声明表已落, 语义不变。
+    if (mediaForegroundBusy() || !hasLiveEmitters()) { morphRebuildPending_.store(true); return; }
+    rebuildMorphGpu();
+}
+
+void ParticleSystem::flushDeferredMorph() {
+    if (!morphRebuildPending_.load()) return;
+    if (mediaForegroundBusy() || !hasLiveEmitters()) return;   // 仍未需要 → 继续让路
+    morphRebuildPending_.store(false);   // 多次声明合并为一次重建
     rebuildMorphGpu();
 }
 

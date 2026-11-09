@@ -7,10 +7,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>  // SetThreadPriority(后台worker降优先级)
+#endif
 
 #include "../log.h"
 #include "particle_mesh.h"
@@ -129,6 +135,16 @@ int s_type = -1;      // 器物注册成功id(-1=未注册)
 int s_shardType = -1; // 碎片类型id(-1=未注册)
 int s_phase = 0;      // 0=待注册 1=类型+变体已注册(待资产) 2=完成
 int s_skip = 0;       // 重试帧间隔
+
+// (#2654) 资产链后台worker: 注册+资产生成全是CPU重活(程序化网格生成/切割×10、
+// 纹理生成×10、setSlotFromRGBA×70、morph差值×4、set_params RPC×130)——曾在
+// 主线程同步执行, Z6c场景init期实测单帧469ms冻结(presFps=12)。移入后台线程
+// (BELOW_NORMAL, 低于渲染/解码): rpcParticle并发安全、setSlotFromRGBA线程安全
+// (动态槽直传)、GPU提交经particleRunOnOwner owner路由回主线程。视频播放期的
+// 卡顿尖峰实测归属=主线程物化付账(ptex图集大槽上传+mesh库VB/morph重建), 由
+// media_gate.h闸口让路/按字节预算流式消化, 本worker只产CPU数据。
+std::atomic<bool> s_bgRunning{false};
+std::thread s_bgWorker;
 
 // ---- 阶段1a: 器物register_type + register_variant×10 + set_params×10 ----
 // user.x=密度(0.5默认) user.y=100+碎片类型id(碎裂哨兵) user.z=材质碎片变体
@@ -395,7 +411,8 @@ bool runAssets(int type, int shardType, std::string &err) {
         }
     }
     // owner路由(GL操作): commitFbxVariants内部setMeshData双系统重传
-    particleRunOnOwner([type, shardType, artBuilds, shardBuilds]() {
+    // (#2654) 媒体前台期延后到空闲帧 — 库写入+VB重建不抢视频帧
+    particleRunOnOwnerWhenIdle([type, shardType, artBuilds, shardBuilds]() {
         if (!commitFbxVariants(type, artBuilds))
             dbgPrint("[artifacts] commitFbxVariants type=%d FAIL\n", type);
         if (shardType >= 0 && !commitFbxVariants(shardType, shardBuilds))
@@ -428,7 +445,7 @@ bool runAssets(int type, int shardType, std::string &err) {
         for (auto& s : mds)
             if (s.empty()) morphOk = false;
         if (morphOk) {
-            particleRunOnOwner([type, morphMask, mds]() {
+            particleRunOnOwnerWhenIdle([type, morphMask, mds]() {   // #2654 媒体期延后
                 if (g_particleSystem)
                     g_particleSystem->setMorphData(type, morphMask, 800, mds);
                 if (g_particleSystemFS)
@@ -488,54 +505,80 @@ bool runAssets(int type, int shardType, std::string &err) {
             return false;
         }
     }
-    // morph注册(#12304风主: 易拉罐1/油桶6/足球8/网球9变瘪, 纯GPU模块):
-    // target顺序=位图变体升序(1,6,8,9); wMin=800(vfxB>0.8起瘪)
-    {
-        const uint32_t morphMask =
-            (1u << 1) | (1u << 6) | (1u << 8) | (1u << 9);
-        std::vector<std::vector<float>> mds;
-        for (int k : {1, 6, 8, 9})
-            mds.push_back(deflateArtifactDelta(k));
-        particleRunOnOwner([type, morphMask, mds]() {
-            if (g_particleSystem)
-                g_particleSystem->setMorphData(type, morphMask, 800, mds);
-            if (g_particleSystemFS)
-                g_particleSystemFS->setMorphData(type, morphMask, 800, mds);
-        });
-    }
     return true;
 }
 
 }  // namespace
 
-void artifactFrameTick() {
-    std::lock_guard<std::mutex> lk(s_mtx);
-    if (s_phase >= 2) return;
-    // 就绪门: 纹理管理器+mesh库+owner路由(资产链需要); 每16帧重试一次
-    if (!g_particleTextures || !g_particleMeshes || !particleRouteActive())
-        return;
-    if (++s_skip < 16) return;
-    s_skip = 0;
+// (#2654) 后台worker主体: 顺序跑 phase0(注册) → phase1(资产)。CPU重活全部
+// 离主线程; 失败按旧语义留给tick重试(每16帧重新拉起worker)。owner未就绪等
+// 可重试错误直接结束本轮, 不占线程空转。
+static void artifactBgWorkerMain() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     std::string err;
-    if (s_phase == 0) {
+    int phase = -1, type = -1, shardType = -1;
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        phase = s_phase;
+        type = s_type;
+        shardType = s_shardType;
+    }
+    if (phase == 0) {
         int ty = -1, tySh = -1;
         if (!runRegistration(ty, tySh, err)) {
             dbgPrint("[artifacts] register retry: %s\n", err.c_str());
             return;
         }
-        s_type = ty;
-        s_shardType = tySh;
-        s_phase = 1;
+        type = ty;
+        shardType = tySh;
+        {
+            std::lock_guard<std::mutex> lk(s_mtx);
+            s_type = ty;
+            s_shardType = tySh;
+            s_phase = 1;
+        }
         dbgPrint("[artifacts] type=%d + shards=%d registered\n", ty, tySh);
+        phase = 1;
     }
-    if (s_phase == 1) {
-        if (!runAssets(s_type, s_shardType, err)) {
+    if (phase == 1) {
+        if (!runAssets(type, shardType, err)) {
             dbgPrint("[artifacts] assets retry: %s\n", err.c_str());
             return;
         }
-        s_phase = 2;
+        {
+            std::lock_guard<std::mutex> lk(s_mtx);
+            s_phase = 2;
+        }
         dbgPrint("[artifacts] assets ready (16 meshes+16 textures)\n");
     }
+}
+
+void artifactFrameTick() {
+    // 回收已结束的worker(标志清零=主体已完成, join仅收线程尾声, µs级)
+    if (!s_bgRunning.load(std::memory_order_acquire) && s_bgWorker.joinable())
+        s_bgWorker.join();
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        if (s_phase >= 2) return;
+        if (!g_particleTextures || !g_particleMeshes || !particleRouteActive())
+            return;
+        if (++s_skip < 16) return;
+        s_skip = 0;
+    }
+    // 已有worker在跑(失败重试等下轮tick) — exchange保证单实例
+    if (s_bgRunning.exchange(true, std::memory_order_acq_rel)) return;
+    s_bgWorker = std::thread([] {
+        artifactBgWorkerMain();
+        s_bgRunning.store(false, std::memory_order_release);
+    });
+}
+
+// (#2654) 关停收线程(ParticleUI::shutdown首步, 先于mesh/texture/registry拆除)
+void artifactShutdownJoin() {
+    if (s_bgWorker.joinable()) s_bgWorker.join();
+    s_bgRunning.store(false, std::memory_order_release);
 }
 
 bool isArtifactType(int type) {

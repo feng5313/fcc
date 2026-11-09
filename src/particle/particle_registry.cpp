@@ -296,14 +296,7 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
 void ParticleRegistry::tryApplyPendingMesh(const std::string& name, int type) {
     if (!g_particleMeshes) return;
     if (!g_particleMeshes->applyPendingMesh(name, type)) return;
-    particleRunOnOwner([] {   // particle_ui.h声明(头文件可见); =rpcOnOwnerAsync实体
-        if (g_particleSystem)
-            g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
-                                          g_particleMeshes->getMeshCount());
-        if (g_particleSystemFS)
-            g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
-                                            g_particleMeshes->getMeshCount());
-    });
+    requestMeshLibraryUpload();   // #2654: 媒体前台期排队, 否则owner重传主+FS双系统
 }
 
 void ParticleRegistry::replayPendingMeshes() {
@@ -2354,7 +2347,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             parsed.push_back(std::move(m));
         }
         // 写库 + 路由owner线程全量重传(mesh库与GL均owner管理)
-        rpcOnOwnerAsync([type, parsed = std::move(parsed)] {
+        // (#2654) 媒体前台期延后: 顶点展开是主线程CPU重活, 空闲帧再付账
+        particleRunOnOwnerWhenIdle([type, parsed = std::move(parsed)] {
             // 动态注册类型可超出内置mesh容量 → 扩容
             ParticleMesh* dst = g_particleMeshes->ensureMesh(type);
             if (!dst) {   // 静默失败=悬案 — 明确落日志
@@ -2390,14 +2384,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                          type, (int)parsed.size(), (int)dst->indices.size(),
                          (int)dst->vertices.size(), os.c_str());
             }
-            g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
-                                          g_particleMeshes->getMeshCount());
             // mode5发射器路由全屏粒子第二系统(g_particleSystemFS),
-            // 其mesh SSBO在init时拷贝内置数据(L281 particle_ui.cpp) —
-            // set_mesh必须同步重传, 否则FS系统的鱼读旧mesh+错配nv=渲染碎片
-            if (g_particleSystemFS)
-                g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
-                                                g_particleMeshes->getMeshCount());
+            // 其mesh SSBO在init时拷贝内置数据 — set_mesh必须同步重传主+FS,
+            // 否则FS系统的鱼读旧mesh+错配nv=渲染碎片。
+            // (#2654) requestMeshLibraryUpload: 媒体前台期排队让路, 否则owner立即重传。
+            requestMeshLibraryUpload();
             publishGpuSkin(type, nullptr, nullptr, false);
         });
         out["ok"] = true;
@@ -3067,7 +3058,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             std::vector<FbxMeshVarResult> results;
             results.reserve(served.size());
             for (auto& s : served) results.push_back(s.res);
-            rpcOnOwnerAsync([type, results, skin] {
+            // (#2654) 媒体前台期延后: 库写入(顶点拷贝)+骨骼GPU上传都是重活
+            particleRunOnOwnerWhenIdle([type, results, skin] {
                 commitFbxVariants(type, results);
                 if (skin.valid)
                     publishGpuSkin(type, &skin.asset, skin.root, true);
@@ -3197,7 +3189,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             return true;
         }
         // owner线程: 写库 + 重传主+FS系统(builds值拷贝进lambda)
-        rpcOnOwnerAsync([type, builds, skin] {
+        // (#2654) 媒体前台期延后到空闲帧付账
+        particleRunOnOwnerWhenIdle([type, builds, skin] {
             commitFbxVariants(type, builds);
             if (skin.valid)
                 publishGpuSkin(type, &skin.asset, skin.root, true);
@@ -3248,13 +3241,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "restore_mesh: owner route not active yet (retry)";
             return true;
         }
-        rpcOnOwnerAsync([type] {
+        particleRunOnOwnerWhenIdle([type] {   // #2654 媒体前台期延后
             if (!g_particleMeshes->restoreBuiltin(type)) return;
-            g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
-                                          g_particleMeshes->getMeshCount());
-            if (g_particleSystemFS)
-                g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
-                                                g_particleMeshes->getMeshCount());
+            requestMeshLibraryUpload();   // #2654: 主+FS双系统重传(媒体期排队让路)
             publishGpuSkin(type, nullptr, nullptr, false);
         });
         out["ok"] = true;

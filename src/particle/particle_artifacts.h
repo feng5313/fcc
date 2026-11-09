@@ -15,8 +15,13 @@
 
 namespace particles {
 
-// 启动注册重试环 — renderUI每帧调用(幂等; 就绪前静默重试)
+// 启动注册重试环 — renderUI每帧调用(幂等; 就绪前静默重试)。
+// (#2654) 注册+资产生成在后台worker线程(BELOW_NORMAL)执行, tick只负责
+// 拉起与回收; 主线程不再承担程序化网格/纹理生成(曾实测单帧469ms冻结)。
 void artifactFrameTick();
+
+// 关停收worker线程(ParticleUI::shutdown首步, 先于mesh/texture/registry拆除)
+void artifactShutdownJoin();
 
 // type是否器物类型(未注册=false)
 bool isArtifactType(int type);

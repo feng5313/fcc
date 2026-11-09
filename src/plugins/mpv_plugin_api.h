@@ -73,6 +73,11 @@ bool vp_copy_latest_sw(VideoPluginHandle* handle, uint8_t* outPixels, int* outW,
 bool vp_gpu_path_active(VideoPluginHandle* handle);
 bool vp_acquire_gpu_frame(VideoPluginHandle* handle, void** outD3dTex, int* outW, int* outH);
 void vp_release_gpu_frame(VideoPluginHandle* handle);
+// (#2654) 新帧发布唤醒事件句柄(auto-reset Windows HANDLE; 未初始化/非Windows=NULL)。
+// 主循环节流等待它 —— 解码帧到达即醒，满帧率根修。
+void* vp_frame_event(VideoPluginHandle* handle);
+// (#2654) 是否有已发布未被消费的帧(与 acquire_* 版本门同语义) — 主循环"有货即渲染"。
+bool vp_has_new_frame(VideoPluginHandle* handle);
 
 // ---- State queries ----
 bool vp_is_ready(VideoPluginHandle* handle);
@@ -84,6 +89,10 @@ int  vp_frame_w(VideoPluginHandle* handle);
 int  vp_frame_h(VideoPluginHandle* handle);
 // mpv estimated-vf-fps — 视频实际渲染帧率估计（0=尚无估计）
 double vp_estimated_vf_fps(VideoPluginHandle* handle);
+// 内容帧率(#2654): container-fps优先(稳定不含掉帧), 容器未知/异常值时
+// 回落estimated-vf-fps。主循环mediaMode节流封顶取值源 — 解码抖动期
+// 显示帧率不被锁到解码低谷。
+double vp_content_fps(VideoPluginHandle* handle);
 
 // ---- Controls ----
 void vp_set_volume(VideoPluginHandle* handle, int vol);

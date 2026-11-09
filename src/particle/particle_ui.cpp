@@ -26,6 +26,8 @@
 #include "softbody_render.h"     // getBreezeForceX/Y, getDirectWindForceX/Y
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
+#include "../media_gate.h"       // #2654 媒体前台期让路判定
+#include <deque>                 // #2654 媒体期延后重活队列
 #include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
 #include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
 #include "gpu_profiler.h"        // gpuprof::mark (#2527 粒子update/render分段计时)
@@ -85,6 +87,26 @@ void particleRunOnOwner(std::function<void()> f) {
     s_ownerRoute(std::move(f));
   else
     f();
+}
+
+// #2654 媒体前台期让路队列: 视频/动图播放时主线程帧时间与GPU带宽归前台,
+// 粒子重活(mesh库写入/GPU物化/骨骼上传)排队到媒体空闲帧再执行。
+std::deque<std::function<void()>> s_idleJobs;
+std::mutex s_idleJobsMtx;
+void particleRunOnOwnerWhenIdle(std::function<void()> f) {
+  if (!f) return;
+  if (!mediaForegroundBusy()) { particleRunOnOwner(std::move(f)); return; }
+  std::lock_guard<std::mutex> lk(s_idleJobsMtx);
+  s_idleJobs.push_back(std::move(f));
+}
+void pumpParticleIdleJobs() {
+  if (mediaForegroundBusy()) return;   // 媒体仍在播 → 继续让路
+  std::deque<std::function<void()>> jobs;
+  {
+    std::lock_guard<std::mutex> lk(s_idleJobsMtx);
+    jobs.swap(s_idleJobs);
+  }
+  for (auto& j : jobs) if (j) j();     // owner=主线程泵上下文, 直跑
 }
 
 // #2077: lua worker调用者标记(thread_local) — l_rpc入口置位,
@@ -547,10 +569,6 @@ bool ParticleUI::init(int screenW, int screenH) {
     g_particleSystem->setAtlasPages(g_particleTextures->getAtlasPages(),
                                     g_particleTextures->getAtlasCount());
   }
-  if (g_particleMeshes) {
-    g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
-                                  g_particleMeshes->getMeshCount());
-  }
   // 全屏粒子第二系统 — 与主系统同GL上下文懒初始化,
   // 共享atlas/mesh/变体参数表(纹理图集与mesh SSBO是GL全局资源, 双系统
   // 各自绑定消费)。失败非致命(mode5 slot回退主系统图域mode0盒)。
@@ -562,13 +580,12 @@ bool ParticleUI::init(int screenW, int screenH) {
       g_particleSystemFS->setAtlasPages(g_particleTextures->getAtlasPages(),
                                         g_particleTextures->getAtlasCount());
     }
-    if (g_particleMeshes)
-      g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
-                                      g_particleMeshes->getMeshCount());
     g_particleSystemFS->initVariantParamsFromRegistry();
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures ? g_particleTextures->getPerlinNormalTex() : 0);
   }
+  // (#2654) mesh库GPU重传: 双系统都在此点后一次性上传(媒体前台期排队让路)
+  requestMeshLibraryUpload();
   // 驱动SASS JIT成本thread-local —
   // 后台线程warmup(phys=1905ms)后, 主线程stage1 warmup仍重收(phys=2118ms)。
   // JIT源自巨型physics CS(216KB源码)的IL→SASS编译, glProgramBinary路径
@@ -579,6 +596,9 @@ bool ParticleUI::init(int screenW, int screenH) {
 }
 
 void ParticleUI::shutdown() {
+  // (#2654) 先收器物资产后台worker(仍在跑注册/生成时会访问registry/mesh/texture,
+  // 必须在它们拆除前join)
+  particles::artifactShutdownJoin();
   clearAllSlotEmitters();
   shutdownParticleMeshes();
   shutdownCollisionSystem();
@@ -2410,8 +2430,9 @@ void ParticleUI::updateAndRender(float dt) {
   }
 
   // 在GL上下文中flush待上传的按需贴图 (ensureSlots标记的CPU端贴图)
-  if (g_particleTextures)
-    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
+  // (#2654) 统一泵入口: 媒体播放期按字节预算行带流式(不抢主线程帧时间/驱动带宽),
+  // 非媒体期64槽快传。#2269 限量分帧语义不变。
+  flushAtlasUploadsForFrame();
 
   // 多slot: 只要任一slot仍有发射器就继续更新 (数据在场即激活, #10227)
   // 否则切换到其它slot编辑时, 其它正在发射的配置也会全部停更
@@ -6847,7 +6868,7 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
   // 渲染线程flush消费) — #2070同款(renderToPixels已修): 否则"资源就绪
   // 前无发射器"场景槽永不上传, 扩展注册链死锁。空队列零开销。
   if (g_particleTextures)
-    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
+    flushAtlasUploadsForFrame();  // #2654 统一泵入口(媒体期字节预算行带流式; #2269分帧语义不变)
   if (!anyEmitters || !g_particleSystem)
     return false;
 
@@ -6940,7 +6961,7 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   // GL线程flush消费) — 否则"资源就绪前无发射器"场景槽永不上传, 扩展
   // 注册链死锁(#2070)。空队列零开销; 与updateAndRender内每帧泵同源。
   if (g_particleTextures)
-    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
+    flushAtlasUploadsForFrame();  // #2654 统一泵入口(媒体期字节预算行带流式; #2269分帧语义不变)
 
   // 即使当前无发射器, 如有pendingKillAll仍需执行(GPU清零)
   if (!anyEmitters && !pendingKillAll_)
@@ -7374,7 +7395,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   if (g_particleTextures) {
     // set_pixels/setSlotPixelsAsync的像素经本泵上GPU(异步队列拾取); 上传泵
     // 只挂主系统渲染管线 — 仅FS发射器活跃(主系统渲染早退)时像素永不上传
-    g_particleTextures->flushPendingUploads(64);  // #2269 限量分帧(防启动期200+slot单帧~350ms冻结)
+    flushAtlasUploadsForFrame();  // #2654 统一泵入口(媒体期字节预算行带流式; #2269分帧语义不变)
     fsTag("flush-uploads");
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures->getPerlinNormalTex());

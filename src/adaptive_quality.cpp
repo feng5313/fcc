@@ -78,6 +78,16 @@ constexpr double kAdjCooldownSec = 2.0; // 调整后冷却(网格/粒子重建�
 // 数毫秒抖动), 均值≥上限×此系数 = 持续贴住 = 帧负载在预算内(升档等效信号)
 constexpr double kCapPinTolerance = 0.95;
 
+// (#2654) 主循环帧率治理镜像: mediaMode内容fps节流(vsync/内容fps封顶)
+// 的最终targetFrameTime反算上限, <=0=无上限。主线程每帧写(relaxed)。
+// 30fps内容播放时1秒平均30fps是节流结果而非过载 → 降档阈值须收紧。
+std::atomic<double> s_contentCapFps{0.0};
+
+// (#2655) 启动 shader 预热期特效抑制门(selfinst::startupShaderWarm 置/清):
+// 冷缓存时特效全禁旁路, 后台 gen 子进程编完(含驱动JIT)解除 — 根治 Intel/iGPU
+// 老驱动冷编译大 shader 数十秒/条期间主线程上屏等待 GPU 队列的启动卡死。
+std::atomic<bool> s_warmPending{false};
+
 // (#2562) 生效帧率上限(帧节奏口径, 镜像主循环帧率治理块 main_dx11
 // "帧率限制"段): 配置派生 maxFps(>0且<1000哨兵=有上限) + 壁纸进程硬上限
 // min(config,100)。覆盖率分档(20/10fps)不纳入 — 均低于降档阈值36,
@@ -89,6 +99,10 @@ double effectiveCapFps() {
     if (desktopWallpaperIsActive() && (cap <= 0.0 || cap > 100.0))
         cap = 100.0;
 #endif
+    // (#2654) mediaMode节流上限(内容fps/vsync封顶)并入: 取更严者。
+    // 内容30fps播放时实际帧率天花板=30, 统计口径必须按此解读。
+    double cc = s_contentCapFps.load(std::memory_order_relaxed);
+    if (cc > 0.0 && (cap <= 0.0 || cc < cap)) cap = cc;
     return cap;
 }
 
@@ -371,8 +385,9 @@ void init(bool stressTest, bool installerMode) {
     resetAutoTrackers(platformTimeNow(), false);
 }
 
-// 特效全禁判定: 固定档=无, 或自动模式降到无档
+// 特效全禁判定: 固定档=无, 或自动模式降到无档; (#2655) 预热期恒禁
 static bool effectsDisabledCore() {
+    if (s_warmPending.load(std::memory_order_relaxed)) return true;
     if ((Mode)s_mode == Mode::None) return true;
     return (Mode)s_mode == Mode::Auto && s_autoFx.load() == 0;
 }
@@ -388,6 +403,9 @@ int rippleResCap() {
 }
 bool active() { return s_level > 0; }
 bool effectsDisabled() { return effectsDisabledCore(); }
+
+void setWarmPending(bool on) { s_warmPending.store(on, std::memory_order_relaxed); }
+bool warmPending() { return s_warmPending.load(std::memory_order_relaxed); }
 
 // 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
 bool msaaOff() { return effectsDisabledCore(); }
@@ -472,6 +490,10 @@ bool fastRenderBypass() {
 #endif
 }
 void setMeshDivHook(MeshDivHook hook) { s_meshHook = hook; }
+
+void setContentCapFps(double fps) {
+    s_contentCapFps.store(fps > 0.0 ? fps : 0.0, std::memory_order_relaxed);
+}
 
 void setMode(int m) {
     if (m < 0 || m > (int)Mode::Auto) m = (int)Mode::Auto;
@@ -558,7 +580,15 @@ void tick(double /*frameSec*/, double curTime) {
     bool wantUp = s_stress ? !stressPhase1
               : pinMode    ? (avgFps >= upThreshold)
                            : (avgFps > kUpFps);
-    bool wantDown = s_stress ? stressPhase1 : (avgFps < kDownFps);
+    // (#2654) 降档阈值感知节流上限: 内容被mediaMode节流(如30fps视频)时
+    // 1秒平均30fps是节流结果≠过载 — 阈值收紧到cap×0.9, 贴住节流上限
+    // (含pacing落点容差)不降档; 无上限(0)维持原36fps语义。
+    double downThreshold = kDownFps;
+    {
+        double cap = effectiveCapFps();
+        if (cap > 0.0) downThreshold = std::min(kDownFps, cap * 0.9);
+    }
+    bool wantDown = s_stress ? stressPhase1 : (avgFps < downThreshold);
 
     int cur = s_autoFx.load();
     if (wantDown && cur > 0) {
@@ -582,7 +612,11 @@ DiagState diagState() {
     double upThreshold = kUpFps;
     d.capPinned = upPinModeThreshold(upThreshold); // (#2562) 有效阈值(封顶档=cap×容差)
     d.upFps = (float)upThreshold;
-    d.downFps = (float)kDownFps;
+    {   // (#2654) 降档阈值同感知节流上限(诊断口径与决策一致)
+        double cap = effectiveCapFps();
+        d.downFps = (float)((cap > 0.0) ? std::min(kDownFps, cap * 0.9)
+                                        : kDownFps);
+    }
     d.particleLevel = s_particleLevel;
     d.rippleCap = s_rippleCap;
     return d;

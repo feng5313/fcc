@@ -3727,6 +3727,10 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.gpu_path_active = RESOLVE_FN(dll, decltype(m_mpvFuncs.gpu_path_active), "vp_gpu_path_active");
         m_mpvFuncs.acquire_gpu_frame = RESOLVE_FN(dll, decltype(m_mpvFuncs.acquire_gpu_frame), "vp_acquire_gpu_frame");
         m_mpvFuncs.release_gpu_frame = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_gpu_frame), "vp_release_gpu_frame");
+        // (#2654) 发布唤醒事件句柄(可选导出; 老DLL=nullptr → 主循环节流回落纯deadline睡眠)
+        m_mpvFuncs.frame_event = RESOLVE_FN(dll, decltype(m_mpvFuncs.frame_event), "vp_frame_event");
+        // (#2654) 未消费帧查询(可选导出; 老DLL=nullptr → 走纯deadline节流)
+        m_mpvFuncs.has_new_frame = RESOLVE_FN(dll, decltype(m_mpvFuncs.has_new_frame), "vp_has_new_frame");
         BRIDGE_FN(is_ready);
         BRIDGE_FN(has_video);
         BRIDGE_FN(has_audio);
@@ -3735,6 +3739,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(frame_w);
         BRIDGE_FN(frame_h);
         m_mpvFuncs.estimated_vf_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.estimated_vf_fps), "vp_estimated_vf_fps");
+        m_mpvFuncs.content_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.content_fps), "vp_content_fps");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);

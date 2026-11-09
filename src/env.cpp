@@ -22,6 +22,7 @@
 #include "particle/particle_ui.h"  // g_particleUI(particle.uiVisible)
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
 #include "adaptive_quality.h"      // aq::mode/effectsDisabled (#2180 特效级别env)
+#include "media_api.h"             // #2654 media::estimatedFps()/contentFps() env键
 #include <cstdio>   // (#2354) snprintf (gpuMs键名)
 #include <set>
 #include <vector>
@@ -491,6 +492,28 @@ void Env::initBuiltins() {
             registerFloat("media.videoShownFps",
                           [] { return renderVideoShownFps(); }, nullptr,
                           "视频画面真实上屏帧率(1s窗, 暂停1.5s归零) — 信息栏视频模式显示值");
+            // (#2654诊断) 解码产出估计 vs 内容标称帧率 — 与 videoShownFps 对照
+            // 判读"不满帧率"是软解能力上限(如AV1 4K无硬解)还是后台抢占主线程
+            registerFloat("media.mpvEstimatedFps",
+                          [] { return media::estimatedFps(); }, nullptr,
+                          "mpv estimated-vf-fps(解码产出估计, 含掉帧; 暂停保持旧值)");
+            registerFloat("media.mpvContentFps",
+                          [] { return media::contentFps(); }, nullptr,
+                          "内容标称帧率(container-fps优先, 回落estimated) — 主循环节流源");
+            // (#2654诊断) 帧节拍门与解码帧唤醒事件是否生效 — 判读满帧率修复路径
+            extern bool videoPacingGateActive();
+            extern bool videoPacingGateActive();
+            registerBool("media.pacingGateActive",
+                         [] { return videoPacingGateActive(); }, nullptr,
+                         "视频节拍门生效中(播放期无新帧迭代不Present)");
+            registerBool("media.frameWakeEvent",
+                         [] { return g_viewer.isVideo && media::frameEvent() != nullptr; },
+                         nullptr,
+                         "解码帧发布唤醒事件可用(播放期主循环节流等它，帧一到即醒)");
+            registerBool("media.framePending",
+                         [] { return g_viewer.isVideo && media::hasNewFrame(); },
+                         nullptr,
+                         "已发布未消费的解码帧存在(主循环本轮须渲染，杜绝漏帧)");
         }
         // (#2354) 设备级死亡判读 — lastGetDataHr: 1=S_FALSE纯超时, DX错误码=
         // 设备移除类瞬败; deviceRemovedReason: 0=无设备, 0(S_OK)=活,

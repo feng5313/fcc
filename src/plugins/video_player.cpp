@@ -1555,7 +1555,9 @@ void VideoPlayer::renderThreadFunc() {
 #else
         } else {
 #endif
-            capSwDims(w, h);
+            // (#2654风主令#12504) 播放期不再降 SW 渲染分辨率：目标尺寸就是主线程
+            // 传入的显示矩形(m_asyncRenderW/H)，capSwDims 的 1920x1080 硬顶会把
+            // 4K竖屏 972x1728 压到 606x1080（画面被 GPU 放大=清晰度损失）。
             if (m_swScale < 0.999f) {
                 int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
                 int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
@@ -1682,7 +1684,9 @@ void VideoPlayer::renderThreadFunc() {
             // 播放槽过渡期（promote 后 GPU 升级完成前）也走本分支逐帧
             // latch — 封顶到 SW 管线上限，防 4K 显示矩形下 glReadPixels 每帧
             // 33MB 的带宽尖峰拖慢主线程纹理上传（与 capSwDims 同源策略）。
-            if (!m_standby)
+            // (#2654风主令#12504) 播放槽过渡期(lite锁存)不再封顶到1080 —— 按显示矩形
+            // 满分辨率回读；仅预读槽(standby)保留封顶，防池内多实例各持一份 4K 缓冲。
+            if (m_standby)
                 capSwDims(w, h);
             if (!m_gpu->ensureLatchTarget(w, h)) {
                 Sleep(16);
@@ -1811,6 +1815,8 @@ void VideoPlayer::renderThreadFunc() {
         // 通用发布计数（GPU/SW/lite 同点）— 秒切看门狗与
         // SW 自恢复看门狗都以"发布计数前进"为解除依据。
         m_gpuPubCount.fetch_add(1, std::memory_order_relaxed);
+        // (#2654) 唤醒主循环：新帧已就绪 → 等待该句柄的节流立即返回并消费
+        signalFramePublished();
         // (#2635) 起播扣留放行: 切回硬解+seek冲洗后的第一个新帧已发布,
         // decoder 已定型 — 放行 unpause, 首帧出现即流畅播放。
         if (m_holdUnpauseTillFirstFrame.load(std::memory_order_acquire)) {
@@ -2719,10 +2725,35 @@ bool VideoPlayer::isAudioOnlyPath(const std::string& path) {
     return false;
 }
 
+// (#2654) 帧发布唤醒事件(auto-reset) — 渲染线程 publish 新帧时置位，主循环节流
+// 等待该句柄使循环节奏跟随内容到达节拍(满帧率根修)。非Windows为 no-op。
+void VideoPlayer::ensureFrameEvent() {
+#ifdef _WIN32
+    if (!m_frameEvt)
+        m_frameEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#endif
+}
+
+void VideoPlayer::closeFrameEvent() {
+#ifdef _WIN32
+    if (m_frameEvt) {
+        CloseHandle((HANDLE)m_frameEvt);
+        m_frameEvt = nullptr;
+    }
+#endif
+}
+
+void VideoPlayer::signalFramePublished() {
+#ifdef _WIN32
+    if (m_frameEvt) SetEvent((HANDLE)m_frameEvt);
+#endif
+}
+
 bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     // #9640 阶段1(主线程, 快): 锁+mpv_create+lite-GL ctx+全部options;
     // 末尾启动后台线程跑 mpv_initialize(GPU高负载下可达18-30s的唯一黑洞段)。
     std::lock_guard<std::mutex> initLk(m_initMu);
+    ensureFrameEvent();  // (#2654) 发布唤醒事件(幂等, 重复begin同样保证句柄存在)
     if (m_mpv) {
         // 已有实例: 重复begin=此前begin过(core可能进行/完成/失败), 状态沿用
         return m_coreState.load(std::memory_order_acquire) != 3;
@@ -3173,6 +3204,7 @@ void VideoPlayer::shutdown() {
             m_mpv = nullptr;
         }
     }
+    closeFrameEvent();  // (#2654) 渲染线程已 join，无人再置位 → 安全关闭句柄
     for (int i = 0; i < 3; ++i) {
         m_frames[i].pixels.clear();
         m_frames[i].pixels.shrink_to_fit();

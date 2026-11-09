@@ -1778,6 +1778,25 @@ double vp_estimated_vf_fps(VideoPluginHandle* h) {
     return h && h->player ? h->player->estimatedVfFps() : 0.0;
 }
 
+// (#2654) 内容帧率: container-fps优先(稳定), 回落estimated-vf-fps
+double vp_content_fps(VideoPluginHandle* h) {
+    if (!h || !h->player) return 0.0;
+    double c = h->player->containerFps();
+    if (c > 5.0 && c < 240.0) return c;
+    return h->player->estimatedVfFps();
+}
+
+// (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,
+// 调用方每帧重新取即可(promote 秒切无需通知宿主)。
+void* vp_frame_event(VideoPluginHandle* h) {
+    return h && h->player ? h->player->frameEventHandle() : nullptr;
+}
+
+// (#2654) 有已发布未被消费的帧 — 主循环"有货即渲染"(节拍错位漏帧根修)
+bool vp_has_new_frame(VideoPluginHandle* h) {
+    return h && h->player ? h->player->hasUnconsumedFrame() : false;
+}
+
 void vp_set_volume(VideoPluginHandle* h, int vol) {
     if (h && h->player) try { h->player->setVolume(vol); } catch(...) {}
 }

@@ -12,12 +12,16 @@
 
 #include <cstdlib>
 #include <string>
+#include <iterator>   // #2654 make_move_iterator(预算前缀拾取)
 #include <chrono>
 #include <mutex>   // #2572R2(bug4): s_slotDimsMtx
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+#include "../bg_priority.h"  // #2654 后台worker降优先级
+#include "../media_gate.h"   // #2654 媒体前台期(视频/动图)上传让路判定
 
 using ptex::clamp01;
 using ptex::packRGBA;
@@ -1013,6 +1017,7 @@ static constexpr int kSlotPerlinTex = -2;
 static bool saveTextureCacheFile(const char* path, const ptex::Texture& tex);
 
 void ParticleTextureManager::workerLoop() {
+    setBgThreadPriority();  // #2654: 纹理CPU生成让路视频解码/渲染前台线程
     while (true) {
         int slot;
         {
@@ -1116,6 +1121,7 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
             slotGenerated_[slot] = true;
         }
         slotUploaded_[slot] = false;
+        slotUploadRow_[slot] = 0;   // #2654 行带进度归零(新像素从头传)
         pendingUploadStart_ = std::min(pendingUploadStart_, slot);
         pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
     }
@@ -1124,22 +1130,49 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
 // ============================================================================
 // flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
-void ParticleTextureManager::flushPendingUploads(int maxSlots) {
+void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
-    // -1. 槽尺寸声明变化 → owner线程全量重建布局+GPU纹理
-    //     (declareDynSlotDims在rpc线程只排队; 此处GL上下文安全执行)
-    if (relayoutPending_) relayout();
+    // 媒体前台期(#2654): 视频/动图播放时粒子渲染已被门控暂停, 图集物化是纯
+    // 后台准备 → relayout(582MB CPU页+GPU纹理重建)与perlin上传让路, 退出媒体
+    // 后的帧再付账; relayoutPending_保持排队, 上传泵整体跳过。
+    const bool media = mediaForegroundBusy();
+    if (relayoutPending_) {
+        if (media) return;
+        relayout();
+    }
 
-    // 0. 拾取后台生成的perlin独立纹理并上传GPU (主线程GL上下文)
-    uploadPendingIndependents();
+    // 0. 拾取后台生成的perlin独立纹理并上传GPU (主线程GL上下文; 预算外延后)
+    uploadPendingIndependents(maxBytes);
 
     // 1. 拾取worker线程完成的纹理, 拷贝到atlas CPU缓冲
+    // #2269/#2654: maxBytes>0时按预算部分拾取 — 超预算的大槽(2048x2048=16MB)
+    // 留在队列, 退出媒体后快传; 避免主线程单帧整槽memcpy抢前台CPU。
+    size_t uploadUsed = 0;
     {
         std::vector<std::pair<int, ptex::Texture>> completed;
         {
             std::lock_guard<std::mutex> lk(asyncMutex_);
-            if (!completedTextures_.empty())
-                completed.swap(completedTextures_);
+            if (!completedTextures_.empty()) {
+                if (maxBytes == 0) {
+                    completed.swap(completedTextures_);
+                } else {
+                    // 预算内拾取 + #2654按需门: 本帧没用到的槽(!slotNeeded)留在
+                    // 队列, 用到时才拷CPU+传GPU。倒序erase保索引有效。
+                    std::vector<size_t> take;
+                    size_t bytes = 0;
+                    for (size_t i = 0; i < completedTextures_.size(); i++) {
+                        if (!slotNeeded(completedTextures_[i].first)) continue;
+                        const size_t b = completedTextures_[i].second.data.size();
+                        if (bytes + b > maxBytes) break;   // 预算用尽=本帧停(下帧续)
+                        bytes += b;
+                        take.push_back(i);
+                    }
+                    completed.reserve(take.size());
+                    for (size_t i : take) completed.push_back(std::move(completedTextures_[i]));
+                    for (auto it = take.rbegin(); it != take.rend(); ++it)
+                        completedTextures_.erase(completedTextures_.begin() + *it);
+                }
+            }
         }
         for (auto& [slot, tex] : completed) {
             if (tex.valid() && slot < (int)atlas_.entries.size()) {
@@ -1154,6 +1187,7 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots) {
             slotGenerated_[slot] = true;
             slotQueued_[slot] = false;
             if (!slotUploaded_[slot]) {
+                slotUploadRow_[slot] = 0;   // 新像素从头传
                 pendingUploadStart_ = std::min(pendingUploadStart_, slot);
                 pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
             }
@@ -1170,76 +1204,55 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots) {
     ensureAtlasGPU();
     if (!atlasTexture_) return;
 
-    // 按页分组各自bounding box上传(2D_ARRAY分层)。
-    // 只上传已生成的槽位, 绝不把空白槽标成 uploaded (否则后续生成无法再上传)
-    // #2269 maxSlots>0: 分帧限量(启动收尾200+slot单帧~350ms主线程冻结 →
-    // 每帧N个, 剩余范围保留由下帧继续)
-    std::vector<int> dirtySlots;
-    int remainingMin = TEX_SLOT_CAPACITY, remainingMax = -1;
-    for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
-        if (slotUploaded_[slot] || !slotGenerated_[slot]) continue;
-        if (maxSlots > 0 && (int)dirtySlots.size() >= maxSlots) {
-            remainingMin = std::min(remainingMin, slot);
-            remainingMax = std::max(remainingMax, slot + 1);
-            continue;
-        }
-        slotUploaded_[slot] = true;
-        dirtySlots.push_back(slot);
-    }
-    if (dirtySlots.empty() && remainingMax < 0) {
-        pendingUploadStart_ = TEX_SLOT_CAPACITY;
-        pendingUploadEnd_ = 0;
-        return;
-    }
-
 #ifdef FCC_USE_DX11
-    // DX: 逐slot区域UpdateSubresource(2D_ARRAY slice=页); 批次尾GenerateMips
-    // (GL版pglGenerateMipmap同构 — 粒子缩小采样的mip过滤)。
-    int uploadedAny = 0;
     UINT mips = 1;
     if (atlasTexD_) {
         D3D11_TEXTURE2D_DESC td = {};
         atlasTexD_->GetDesc(&td);
         mips = td.MipLevels;
     }
-    for (int slot : dirtySlots) {
-        const auto& e = atlas_.entries[slot];
-        if (e.page < 0 || e.page >= atlas_.pageCount()) continue;
-        const ptex::Texture& pageTex = atlas_.pages[e.page];
-        // 页内越界钳制(声明变化窗口期防御)
-        const int minX = std::max(0, std::min(e.x, pageTex.width - 1));
-        const int minY = std::max(0, std::min(e.y, pageTex.height - 1));
-        const int maxX = std::min(e.x + e.w, pageTex.width);
-        const int maxY = std::min(e.y + e.h, pageTex.height);
-        int regionW = maxX - minX, regionH = maxY - minY;
-        if (regionW <= 0 || regionH <= 0) continue;
-        std::vector<uint8_t> regionData((size_t)regionW * regionH * 4);
-        for (int y = 0; y < regionH; y++) {
-            memcpy(&regionData[(size_t)y * regionW * 4],
-                   pageTex.pixel(minX, minY + y),
-                   (size_t)regionW * 4);
-        }
-        if (atlasTexD_ && g_dx11.context) {
-            UINT sub = D3D11CalcSubresource(0, (UINT)e.page, mips);
-            D3D11_BOX box;
-            box.left = (UINT)minX; box.top = (UINT)minY; box.front = 0;
-            box.right = (UINT)(minX + regionW);
-            box.bottom = (UINT)(minY + regionH);
-            box.back = 1;
-            g_dx11.context->UpdateSubresource(atlasTexD_, sub, &box,
-                                              regionData.data(), regionW * 4, 0);
-        }
-        ++uploadedAny;
-        dbgPrint("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
-                 slot, e.page, minX, minY, regionW, regionH);
-    }
-    // 单层mip无mip链可生成(且GL版无mip — 生成即偏离参照, #2159)
-    // if (uploadedAny > 0 && atlasTexD_ && atlasSrvD_ && g_dx11.context)
-    //     g_dx11.context->GenerateMips(atlasSrvD_);
+    auto uploadBand = [&](int page, int x, int yTop, int w, int rows,
+                          const uint8_t* px) {
+        if (!atlasTexD_ || !g_dx11.context) return;
+        UINT sub = D3D11CalcSubresource(0, (UINT)page, mips);
+        D3D11_BOX box;
+        box.left = (UINT)x; box.top = (UINT)yTop; box.front = 0;
+        box.right = (UINT)(x + w); box.bottom = (UINT)(yTop + rows);
+        box.back = 1;
+        g_dx11.context->UpdateSubresource(atlasTexD_, sub, &box, px,
+                                          (UINT)(w * 4), 0);
+    };
 #else
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlasTexture_);
-    int uploadedAny = 0;
-    for (int slot : dirtySlots) {
+    auto uploadBand = [&](int page, int x, int yTop, int w, int rows,
+                          const uint8_t* px) {
+        pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, yTop, page, w, rows, 1,
+                         GL_RGBA, GL_UNSIGNED_BYTE, px);
+    };
+#endif
+
+    // #2269 maxSlots>0=每帧处理槽数上限; #2654 maxBytes>0=每帧上传字节预算,
+    // 单槽按行带(row-band)流式跨帧推进 —— 旧实现把16MB大槽整槽一次性
+    // UpdateSubresource(实测22-41ms尖峰+驱动串行等待→视频Present掉到23fps)。
+    // 整槽完成才置slotUploaded_; 未完成槽保留进度(slotUploadRow_)下帧续传。
+    std::vector<int> touched;
+    int remainingMin = TEX_SLOT_CAPACITY, remainingMax = -1;
+    int fullyUploaded = 0;
+    for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++) {
+        if (slotUploaded_[slot] || !slotGenerated_[slot]) continue;
+        // #2654风主令·按需: 本帧粒子没采样的槽不上传(留pending范围, 用到时再传);
+        // maxSlots=-1(legacy全量路径)不受门限。
+        if (maxSlots != -1 && !slotNeeded(slot)) {
+            remainingMin = std::min(remainingMin, slot);
+            remainingMax = std::max(remainingMax, slot + 1);
+            continue;
+        }
+        if (maxSlots > 0 && (int)touched.size() >= maxSlots) {
+            remainingMin = std::min(remainingMin, slot);
+            remainingMax = std::max(remainingMax, slot + 1);
+            continue;
+        }
+        if (slot >= (int)atlas_.entries.size()) continue;   // 布局未就绪=无entry可传
         const auto& e = atlas_.entries[slot];
         if (e.page < 0 || e.page >= atlas_.pageCount()) continue;
         const ptex::Texture& pageTex = atlas_.pages[e.page];
@@ -1248,26 +1261,52 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots) {
         const int minY = std::max(0, std::min(e.y, pageTex.height - 1));
         const int maxX = std::min(e.x + e.w, pageTex.width);
         const int maxY = std::min(e.y + e.h, pageTex.height);
-        int regionW = maxX - minX, regionH = maxY - minY;
+        const int regionW = maxX - minX, regionH = maxY - minY;
         if (regionW <= 0 || regionH <= 0) continue;
-        std::vector<uint8_t> regionData((size_t)regionW * regionH * 4);
-        for (int y = 0; y < regionH; y++) {
-            memcpy(&regionData[(size_t)y * regionW * 4],
-                   pageTex.pixel(minX, minY + y),
-                   (size_t)regionW * 4);
+        const int row0 = std::max(0, std::min(slotUploadRow_[slot], regionH));
+        const size_t rowBytes = (size_t)regionW * 4;
+        int rows = regionH - row0;
+        if (maxBytes > 0) {
+            const size_t left = uploadUsed < maxBytes ? maxBytes - uploadUsed : 0;
+            rows = (int)std::min<size_t>(regionH - row0, left / rowBytes);
+            if (rows <= 0 && touched.empty()) rows = 1;   // 本帧首个槽: 至少一行=推进保证
+            if (rows <= 0) {
+                remainingMin = std::min(remainingMin, slot);
+                remainingMax = std::max(remainingMax, slot + 1);
+                continue;
+            }
         }
-        pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, minX, minY, e.page,
-                        regionW, regionH, 1,
-                        GL_RGBA, GL_UNSIGNED_BYTE, regionData.data());
-        ++uploadedAny;
-        dbgPrint("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
-                 slot, e.page, minX, minY, regionW, regionH);
+        std::vector<uint8_t> band((size_t)rows * rowBytes);
+        for (int y = 0; y < rows; y++) {
+            memcpy(&band[(size_t)y * rowBytes], pageTex.pixel(minX, minY + row0 + y),
+                   rowBytes);
+        }
+        uploadBand(e.page, minX, minY + row0, regionW, rows, band.data());
+        uploadUsed += (size_t)rows * rowBytes;
+        touched.push_back(slot);
+        slotUploadRow_[slot] = row0 + rows;
+        if (slotUploadRow_[slot] >= regionH) {
+            slotUploaded_[slot] = true;
+            slotUploadRow_[slot] = 0;
+            slotRequested_[slot] = false;   // #2654 外部请求已兑现
+            ++fullyUploaded;
+            dbgPrint("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
+                     slot, e.page, minX, minY, regionW, regionH);
+        } else {
+            remainingMin = std::min(remainingMin, slot);
+            remainingMax = std::max(remainingMax, slot + 1);
+            dbgPrint("[ptex] flushPendingUploads: slot %d page %d 行带 %d/%d (%dx%d)\n",
+                     slot, e.page, slotUploadRow_[slot], regionH, regionW, regionH);
+        }
     }
-    if (uploadedAny > 0 && pglGenerateMipmap) pglGenerateMipmap();
+
+#ifndef FCC_USE_DX11
+    // 单层mip无mip链可生成(GL版同构: 有整槽上传才生成mip, #2159)
+    if (fullyUploaded > 0 && pglGenerateMipmap) pglGenerateMipmap();
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 #endif
 
-    // #2269 分帧: 有剩余 → 保留范围下帧继续; 全部完成 → 复位。
+    // #2269/#2654 分帧: 有剩余(含行带未完成槽) → 保留范围下帧继续; 全完成 → 复位。
     // (worker中途完成的新slot会extend范围, 与保留范围自然合流)
     if (remainingMax > remainingMin) {
         pendingUploadStart_ = remainingMin;
@@ -1280,8 +1319,9 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots) {
 
 bool ParticleTextureManager::hasPendingAtlasUploads() const {
     if (pendingUploadStart_ >= pendingUploadEnd_) return false;
+    // #2654按需门: 未用到的槽不算"待上传"(否则收尾stage35永远等不到排空)
     for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++)
-        if (!slotUploaded_[slot] && slotGenerated_[slot]) return true;
+        if (!slotUploaded_[slot] && slotGenerated_[slot] && slotNeeded(slot)) return true;
     return false;
 }
 
@@ -1510,11 +1550,24 @@ bool ParticleTextureManager::setSlotPixelsAsync(int slot, const uint8_t* rgba,
     tex.data.assign(rgba, rgba + (size_t)w * h * 4);
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
-        completedTextures_.push_back({slot, std::move(tex)});
+        // #2654 同槽去重: 媒体期上传泵按预算让路时扩展会反复重提同一槽
+        // (model_to_particle 重试链), 队列若累积重复大纹理=内存膨胀(36槽×16MB/轮);
+        // 同槽同尺寸就地覆盖, 只保留最新一份。
+        bool replaced = false;
+        for (auto& p : completedTextures_) {
+            if (p.first == slot && p.second.width == w && p.second.height == h) {
+                p.second.data.assign(rgba, rgba + (size_t)w * h * 4);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) completedTextures_.push_back({slot, std::move(tex)});
         slotQueued_[slot] = false;   // 后续ensureSlots可覆盖重生成
         slotGenerated_[slot] = false; // flush拾取时置回true
         // ★关键: 强制重传(cache加载路径该槽可能已标uploaded, 不清则新像素永不上传GPU)
         slotUploaded_[slot] = false;
+        slotUploadRow_[slot] = 0;   // #2654 行带进度归零
+        slotRequested_[slot] = true; // #2654按需门: 外部显式提交的槽=需要(上传后清)
     }
     return true;  // GL线程 flushPendingUploads 拾取上传
 }
@@ -1708,6 +1761,7 @@ void ParticleTextureManager::relayout(bool skipTrial) {
     memset(slotQueued_, 0, sizeof(slotQueued_));
     memset(slotGenerated_, 0, sizeof(slotGenerated_));
     memset(slotUploaded_, 0, sizeof(slotUploaded_));
+    memset(slotUploadRow_, 0, sizeof(slotUploadRow_));   // #2654 新布局从头传
     pendingUploadStart_ = TEX_SLOT_CAPACITY;
     pendingUploadEnd_ = 0;
     layoutReady_ = false;      // computeLayout重跑(initSlotDims读新声明→新布局)
@@ -1802,6 +1856,7 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
             slotGenerated_[slot] = true;
             slotQueued_[slot] = false;
             slotUploaded_[slot] = false;   // 新像素待上传
+            slotUploadRow_[slot] = 0;      // #2654 行带进度归零
         }
         if (!completed.empty())
             dbgPrint("[ptex] saveAtlasCache: 拾取 %d 个动态槽像素到CPU镜像\n",
@@ -1925,6 +1980,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     for (int i = 0; i < TEX_SLOT_CAPACITY; i++) {
         slotGenerated_[i] = true;
         slotUploaded_[i] = false;
+        slotUploadRow_[i] = 0;   // #2654 行带进度从头计
     }
     pendingUploadStart_ = 0;
     pendingUploadEnd_ = TEX_SLOT_CAPACITY;
@@ -2133,12 +2189,17 @@ void ParticleTextureManager::requestPerlinNormalTexAsync() {
 }
 
 // flushPendingUploads 开头调用: 拾取状态2的perlin并GL上传 (主线程GL上下文, 仅perlin)
-void ParticleTextureManager::uploadPendingIndependents() {
+void ParticleTextureManager::uploadPendingIndependents(size_t maxBytes) {
     ptex::Texture ptexData; int pst = 0;   // 局部变量改名ptexData避免与namespace ptex混淆(原局部名ptex_)
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
         pst = perlinState_;
-        if (pst == 2) { ptexData = std::move(perlinPending_); perlinPending_ = ptex::Texture(); perlinState_ = 3; }
+        if (pst == 2) {
+            // #2654: 媒体前台期且本纹理超出本帧预算 → 状态保留(仍=2), 让路到
+            // 非媒体帧再上传; 未超预算则照常拾取上传。
+            if (maxBytes > 0 && perlinPending_.data.size() > maxBytes) return;
+            ptexData = std::move(perlinPending_); perlinPending_ = ptex::Texture(); perlinState_ = 3;
+        }
     }
     if (ptexData.valid() && !perlinNormalTex_) {
 #ifdef FCC_USE_DX11
@@ -2156,6 +2217,33 @@ void ParticleTextureManager::uploadPendingIndependents() {
         glBindTexture(GL_TEXTURE_2D,0);
         dbgPrint("[ptex] Perlin法线贴图后台就绪并上传GPU: %dx%d, tex=%u\n", ptexData.width, ptexData.height, perlinNormalTex_);
 #endif
+    }
+}
+
+void flushAtlasUploadsForFrame() {
+    if (!g_particleTextures) return;
+    // (#2654风主令) 按需: 视频/动图播放期粒子不渲染=图集上传毫无需求 → **整帧
+    // 跳过**(零上传/零relayout), 前台帧时间与GPU带宽全归视频。实测旧实现每帧
+    // 传大槽(16MB/格)=单帧22-41ms尖峰+Present节奏掉到23fps。
+    // #2229 防死锁语义保住: 空队列死锁发生在非视频场景, 非视频期照旧每帧泵;
+    // 离开视频后本泵恢复推进, 排队pending必然收敛。
+    if (mediaForegroundBusy()) return;
+    // 需求集=本帧活跃发射器真正采样的槽(主+FS双系统), 外加外部显式提交过像素的槽。
+    std::vector<int> need;
+    if (g_particleSystem) g_particleSystem->collectAtlasSlots(need);
+    if (g_particleSystemFS) g_particleSystemFS->collectAtlasSlots(need);
+    g_particleTextures->setSlotNeedMask(need);
+    // 64槽/帧 + 8MB/帧字节预算 — 大槽(2048x2048=16MB)按行带跨帧流式, 既快速
+    // 收敛(~480MB/s)又不让单帧上传吃掉前台帧时间(旧实现64槽无字节上限, 遇大槽
+    // 单帧可传数百MB=画面冻结)。
+    g_particleTextures->flushPendingUploads(64, 8u * 1024u * 1024u);
+}
+
+void ParticleTextureManager::setSlotNeedMask(const std::vector<int>& slots) {
+    memset(slotNeedMask_, 0, sizeof(slotNeedMask_));
+    for (int s : slots) {
+        if (s >= 0 && s < TEX_SLOT_CAPACITY)
+            slotNeedMask_[s / 64] |= 1ull << (s % 64);
     }
 }
 

@@ -82,6 +82,16 @@ public:
     bool acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH);
     /// 释放 acquireNewSWFrame 拿到的槽位(归还 m_mainReading)。
     void releaseSWFrame();
+    /// (#2654) 新帧发布事件句柄(Windows auto-reset event, 渲染线程 publish 时置位)。
+    /// 主循环节流等待它 —— 解码帧一到即醒，不再被固定 sleep 的定时器超调错过帧
+    /// (实测 loop=58.2 < 内容到达 60 → shown=59.2 不满帧率)。未初始化返回 nullptr。
+    void* frameEventHandle() const { return m_frameEvt; }
+    /// (#2654) 是否有已发布但未被主线程消费的帧(与 acquireNewSWFrame/acquireGpuFrame
+    /// 的版本门同语义)。主循环据此「有货即渲染、无货才睡」——彻底消除节拍错位漏帧。
+    bool hasUnconsumedFrame() const {
+        return m_frameVersion.load(std::memory_order_acquire) !=
+               m_consumedVersion.load(std::memory_order_acquire);
+    }
     /// 复制最新已就绪 SW 帧（不要求“未消费新帧”，暂停时也可用）。
     /// outPixels==nullptr 时只填写 *outW/*outH。
     /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
@@ -256,6 +266,11 @@ public:
     /// mpv estimated-vf-fps：视频实际渲染帧率估计（含掉帧影响的真实显示节奏）。
     /// 0 = 尚无估计（文件未加载/纯音频）。暂停时保持上次估计值。
     double estimatedVfFps() const { return m_estVfFps.load(std::memory_order_relaxed); }
+
+    /// mpv container-fps：容器标称帧率（稳定，不含解码掉帧）。0 = 未知。
+    /// 主循环mediaMode节流封顶取值源(#2654) — 用稳定内容帧率封顶，
+    /// 解码抖动期不再把显示帧率锁到解码低谷。
+    double containerFps() const { return m_containerFps.load(std::memory_order_relaxed); }
 
     void setLoop(bool loop);
     bool loop() const { return m_loop; }
@@ -649,6 +664,12 @@ private:
     std::atomic<bool> m_swEvalResetReq{false};
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
+    // (#2654) 帧发布唤醒事件(auto-reset HANDLE): initBegin 创建、shutdown 关闭,
+    // 发布点 SetEvent。void* 存储避免头文件引入 windows.h。
+    void* m_frameEvt = nullptr;
+    void ensureFrameEvent();
+    void closeFrameEvent();
+    void signalFramePublished();
     // GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
     std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
     std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠

@@ -48,6 +48,12 @@ void init(bool stressTest, bool installerMode);
 /// 内部做1秒窗口帧率统计、升降档决策(幂等apply)。
 void tick(double frameSec, double curTime);
 
+/// (#2654) 主循环帧率治理镜像: mediaMode内容fps节流/vsync封顶的最终
+/// targetFrameTime 反算的帧率上限(<=0=无上限)。降档阈值随之收紧:
+/// 内容被节流到30fps播放时, 1秒平均30fps≠过载, 不得误降档(假阳性)。
+/// 主线程每帧调用(relaxed原子)。
+void setContentCapFps(double fps);
+
 /// 当前是否应关闭阴影。渲染路径查询。
 bool shadowOff();
 
@@ -98,6 +104,14 @@ int currentLevel();
 /// 特效全禁(模式=无, 或自动模式降到无档)。粒子渲染/水波/布料柔体/阴影
 /// 各处查询旁路。
 bool effectsDisabled();
+
+/// (#2655) 启动 shader 预热期抑制门 — 冷缓存启动(shader_cache 无 gen 完成
+/// 清单)时由 selfinst::startupShaderWarm 置位: effectsDisabled 并"无"档旁路
+/// 全部特效, 后台 gen 子进程完成全量预编(含驱动 JIT)后解除。根治 Intel/iGPU
+/// 冷编译风暴启动卡死(老驱动在 Create/dispatch 同步编译大 shader 数十秒/条,
+/// 主线程每帧上屏回读等待 GPU 队列 → UI 永不显示)。
+void setWarmPending(bool on);
+bool warmPending();
 
 /// 特效全禁时 MSAA 旁路(与阴影/网格旁路同理: 无特效的平面图片
 /// 不需要抗锯齿, 而 4K 下 MSAA4x ResolveSubresource 是显著 GPU 开销)。

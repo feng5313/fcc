@@ -11,6 +11,8 @@
 #include "log.h"
 #include "cache_paths.h"
 #include "../fbx_model.h"   // fbx来源变体构建
+#include "../media_gate.h"  // #2654 媒体前台期mesh重传让路
+#include "particle_ui.h"    // particleRunOnOwner(owner路由)
 #include <cmath>
 #include <cstring>
 #include <cstdio>   // #2572R2: _remove — 老格式cache文件直清
@@ -19,6 +21,7 @@
 #include <tuple>
 #include <string>
 #include <unordered_map>
+#include <atomic>   // #2654 s_meshUploadDirty
 
 #ifdef _WIN32
 #include <windows.h>
@@ -2626,13 +2629,45 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
     }
     dst->variantOffsets.push_back(off);
     dst->textureIndex = particleTypeTexBase(type);
-    g_particleSystem->setMeshData(g_particleMeshes->getAllMeshes(),
-                                  g_particleMeshes->getMeshCount());
-    if (g_particleSystemFS)
-        g_particleSystemFS->setMeshData(g_particleMeshes->getAllMeshes(),
-                                        g_particleMeshes->getMeshCount());
+    requestMeshLibraryUpload();   // #2654: 媒体期排队让路, 非媒体期owner立即重传
     return true;
 }
+
+// === #2654 mesh库GPU重传: 媒体前台期让路 + 多次请求合并 ===
+namespace {
+std::atomic<bool> s_meshUploadDirty{false};
+
+void uploadMeshLibraryNow() {   // owner线程(DX域=主线程)付账
+    if (!g_particleMeshes || !g_particleSystem) return;
+    const ParticleMesh* all = g_particleMeshes->getAllMeshes();
+    const int n = g_particleMeshes->getMeshCount();
+    g_particleSystem->setMeshData(all, n);   // 主系统 VB/变体表重建
+    if (g_particleSystemFS) g_particleSystemFS->setMeshData(all, n);  // FS系统同源
+}
+} // namespace
+
+// #2654风主令·按需: mesh库VB只在粒子真要渲染时上传(有活跃发射器=主或FS系统
+// 任一在场); 0发射器场景整库重传毫无意义(内置库915k顶点≈29MB白烧)。
+static bool meshNeededNow() {
+    if (!g_particleUI) return false;
+    return g_particleUI->hasMainEmitters() || g_particleUI->hasFsEmitters();
+}
+
+void requestMeshLibraryUpload() {
+    if (mediaForegroundBusy() || !meshNeededNow()) {
+        s_meshUploadDirty.store(true);   // 媒体期/无需求: 只排队, 不占主线程帧时间
+        return;
+    }
+    particleRunOnOwner([] { uploadMeshLibraryNow(); });
+}
+
+void flushDeferredMeshUpload() {
+    if (!s_meshUploadDirty.load()) return;
+    if (mediaForegroundBusy() || !meshNeededNow()) return;   // 仍未需要 → 继续让路
+    s_meshUploadDirty.store(false);      // 合并: 排队的多次请求一次重传消化
+    particleRunOnOwner([] { uploadMeshLibraryNow(); });
+}
+bool meshLibraryUploadDeferred() { return s_meshUploadDirty.load(); }
 
 } // namespace particles
 
