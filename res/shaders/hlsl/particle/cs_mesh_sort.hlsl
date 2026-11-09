@@ -76,8 +76,11 @@ float meshDepthKey(uint ai) {
         // 渲染深度 = pos经Rx(ang)旋转后的z分量(vs: z2=pos.y*sa+pos.z*ca)
         return -(p.y*sin(ang) + p.z*cos(ang));
     }
-    // t11云雾键=-z-1e6 恒小于其他类型 → 云雾沉到列表最前(最先绘制,在最底层)
-    return -p.z - ((tp==11u) ? 1e6 : 0.0);
+    // 云组键=-z-1e6 恒小于其他类型 → 云团沉到列表最前(最先绘制,在最底层)
+    // (#2641)云雾并入烟雾: 云组=t11(不可达防御)+t12云组变体(texIdx<127:
+    // 白云/乌云/蒸气/雾气/毒气); 烟组(texIdx≥127)保持-z普通键(smoke专批内排序)
+    bool cloudSink = (tp==11u) || (tp==12u && particles[ai].typeColor.y < 127.0);
+    return -p.z - (cloudSink ? 1e6 : 0.0);
 }
 
 [numthreads(256,1,1)]

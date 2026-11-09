@@ -612,11 +612,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
 #endif
         // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
         if(type==11u || type==12u){
-            if(type==12u){
-                // 烟雾: size=CS物理累积值(含按年龄扩散生长); VS只做临终微胀
-                // (禁用 szHi 重算覆盖 — 那会丢弃「扩散速度」按存续时间的生长)
-            } else {
-                float szHi=max(uTypeVfx[type].w, 0.0);
+            // (#2641)云雾并入烟雾: 云组变体(texIdx<127)=旧云雾VS重算;
+            // 烟组=CS物理累积值(含按年龄扩散生长), VS只做临终微胀
+            // (禁用 szHi 重算覆盖 — 那会丢弃「扩散速度」按存续时间的生长)
+            float texIdxEarly = pdF(base+17);
+            bool cloudGrp = (type==11u) || (texIdxEarly < 127.0);
+            if(cloudGrp){
+                float szHi=max(uTypeVfx[12].w, 0.0);
                 float tSz=frac(seed*0.01713+seed*0.00137);
                 size=lerp(szHi*0.30, szHi, tSz);
                 size=clamp(size, 0.0, 1000.0);
@@ -860,9 +862,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                        clamp(length(uEnvWindExt) * 10.0, 0.0, 1.0);
             float aN = clamp(aScale / 30000.0, 0.0, 1.0) *
                        clamp(length(uEnvWindExt) * 2.5, 0.0, 1.0);
-            // 注入风drive倍率与物理CS一致 — 烟雾×5, 云雾×2
+            // 注入风drive倍率与物理CS一致 — 烟组变体×5, 云组(旧云雾)×2 (#2641合并)
             // (低风更快达到可见平流; 封顶clamp 0~1保持上限不变)
-            float mulLoc = (type==12u) ? 5.0 : 2.0;
+            float mulLoc = (type==11u || pdF(base+17) < 127.0) ? 2.0 : 5.0;
             float drv = clamp(length(emWind2) * wfLoc * mulLoc / 12.0, 0.0, 1.0);
             vWindDrv = max(drv, max(bN, aN));
             // 注入风 + 外部风 + 全局风等效向量(面板风废除后云雾平流方向统一源)
@@ -934,7 +936,7 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 ext = float3(fat*(1.0+0.12*ageLoc+turb), tall*(1.05+0.30*rise), fat*(1.0+0.12*ageLoc+turb));
                 pitch = 0.0; roll = 0.0;
             } else if(type==11u || type==12u){
-                // 云雾/烟雾分流包围盒: typeSteam(蒸汽/云雾)=扁盒横向铺展; typeSmoke(升腾烟)=竖直高盒烟柱
+                // (#2641)云雾并入烟雾 — 云组变体(sv0-4)=扁盒横向铺展; 烟组(sv5-9)=方形bbox
                 int cloudSV = (int)clamp(texIdxF - ((type==11u) ? 112.0 : 122.0), 0.0, 9.0);
                 #include "type/vs_smoke_size.hlsl"
                 volExtX = ext.x;
@@ -1119,17 +1121,17 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     }
     if(type==9u) sizeMul = 1.35;
     if(type==10u) sizeMul = 1.55;
-    if(type==11u){
-        // 云雾: 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
+    if(type==11u || (type==12u && texIdxF < 127.0)){
+        // 云组变体(旧云雾): 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
         // 目标: 可见云宽 = 2 * paramSize
         // 可见全宽 ≈ 0.58 * volExtX * size = 2 * paramSize → sizeMul = 2/(0.58*volExtX)
         sizeMul = 2.0 / (0.58 * volExtX);
     }
-    if(type==12u){
-        // 烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
-        // 对齐云雾补偿结构 2/(0.58*ext.x) — t12等轴ext=smkFat,
+    if(type==12u && texIdxF >= 127.0){
+        // 烟组变体(旧烟雾): 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
+        // 对齐云雾补偿结构 2/(0.58*ext.x) — 烟组等轴ext=smkFat,
         // 物理侧尺寸已按发射基准×1.35二次有界化 → 口径与云雾同构, 成本对齐。
-        // ×(1.7/1.35): 满龄可见口径锚定「基准×1.7」(t11语义是基准×2)。
+        // ×(1.7/1.35): 满龄可见口径锚定「基准×1.7」(云组语义是基准×2)。
         // 固定位置烟雾10团垂直链堆叠在~300px范围内(升速42px/s×8s), quad宽
         // ~2900px时每像素5-6层×STEPS次raymarch → 25ms尖峰触发aq降级链
         // (阴影开关+特效档切换=用户看到的"每几秒闪现横条")。口径×0.85
@@ -1176,8 +1178,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         }
         else if(type==9u) cap=150.0;
         else if(type==10u) cap=160.0;
-        else if(type==11u) cap=2500.0;
-        // 烟雾 cap 1600 — 固定位置烟雾10团垂直链完全重叠,
+        else if(type==11u || (type==12u && texIdxF < 127.0)) cap=2500.0;  // 云组(旧云雾)
+        // 烟组 cap 1600 — 固定位置烟雾10团垂直链完全重叠,
         // 满龄size=基准307×1.35(物理生长)×2.559(VS补偿)=1060 → quad宽4700px;
         // 超出屏幕的quad区域raymarch后alpha≈0无视觉贡献(密度场有效半径0.92
         // 在盒内, 屏外部分纯浪费填充率)。1600=4K屏高, 覆盖最大可见需求。
@@ -1448,6 +1450,10 @@ vAtlasColor=1;
         // 小精灵(isv==9)默认金色 FFDF07 — 与纹理本色同源(#10188: halo色取
         // vColor, 通用昆虫蓝会把光晕染蓝)
         vColor=float4(255.0/255.0, 223.0/255.0, 7.0/255.0, alpha);
+    }else if((type==12u && vTexIdx < 127.0)){
+        // (#2641)烟雾云组变体(白云/乌云/蒸气/雾气/毒气)=旧云雾: 经典色洁白
+        // (meshClassicRGB(12)是暖灰烟色, 会把云组染暗)
+        vColor=float4(1.0,1.0,1.0,alpha);
     }else{
         vColor=float4(meshClassicRGB(type),alpha);
     }
@@ -1460,8 +1466,8 @@ float sat=0.8;
  if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.85;
 else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
 else if(type==6u)sat=0.80;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
-else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
-else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
+ else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
+ else if(type==12u)sat=(vTexIdx<127.0)?0.04:0.08;else if(type==13u)sat=0.95; // 云组=旧云雾0.04
  else if(type==14u||type==15u)sat=0.45;
  else if(type==16u)sat=0.80;
  if(satOverride > 0.001) sat = satOverride;

@@ -2581,10 +2581,11 @@ void ParticleSystem::uploadEmitterData() {
         if (em.sizeVariance >= 0) tp.sizeVariance = em.sizeVariance; // 按物种体长派生的方差
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
-        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/云雾/烟雾/流光不加速
+        // 发射率保真(语义见GL版注释): 落叶/花瓣/纸片/烟雾(含云组, #2641合并)/流光不加速
         const bool emitFidelity =
             em.type == (int)ParticleType::Leaf || em.type == (int)ParticleType::Petal ||
-            em.type == (int)ParticleType::Paper || em.type == (int)ParticleType::CloudMist ||
+            em.type == (int)ParticleType::Paper ||
+            em.type == (int)ParticleType::CloudMist ||  // 旧云雾槽(不可达, 归一化12)
             em.type == (int)ParticleType::Smoke || em.type == (int)ParticleType::Spark;
         // typeBoost只加速发射率(见下方emitExpected), 不膨胀配额
         const float typeBoost =
@@ -5250,12 +5251,9 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
              out.insert("vs_snowmesh.hlsl"); break;
     case 9:  out.insert("fs_lightning.hlsl"); break;   // Lightning 闪电
     case 10: out.insert("fs_fire.hlsl"); break;        // Fire 火焰(强度坍缩; emit随cs_emit_fire宿主#2597)
-    case 11: // CloudMist 云雾 (billboard体积路径; vol 内部引用 renderFire
-             // 符号 → bb_fn_fire 必须连带激活)
-             out.insert("fs_cloud.hlsl");
-             out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
-             out.insert("bb_fn_fire.hlsl"); break;
-    case 12: // Smoke 烟雾 (同上 vol→fire 连带; +VS尺寸段)
+    case 11: // CloudMist 旧云雾(#2641已并入烟雾) — 入口归一化12后不可达;
+             // 防御同款模块(fs_cloud.hlsl已删, fs_smoke分支12共用)
+    case 12: // Smoke 烟雾 (vol→fire 连带; +VS尺寸段; 含云组变体sv0-4)
              out.insert("fs_smoke.hlsl"); out.insert("vs_smoke_size.hlsl");
              out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
              out.insert("bb_fn_fire.hlsl"); break;

@@ -2149,9 +2149,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 if (meshCounts_[t] <= 0) continue;
                 // t6鱼群改走mesh pass, 从排他列表移除 (t8仍由深度pass专属绘制)
                 // t3纸片移出合并pass → 下方Pass 1a01真深度通道(防排序翻转闪烁)
-                // #2597 B1: t5鸟/t16虫/t12烟移出合并pass → Pass 1a02 per-type
+                // #2597 B1: t5鸟/t16虫移出合并pass → Pass 1a02 per-type
                 //   专批(typeIdx四域并置列表+排序+专属draw)
-                if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 || t == 12 ||
+                // #2641: t12烟雾拆两组 — 云组(texIdx<127)落meshIdx参与本pass;
+                //   烟组(>=127)仍在Pass 1a02烟雾专批, VS -1模式只画meshIdx实例
+                //   → 烟组零双绘, t12不再整体跳过(否则纯云场景maxDraw=0隐形)
+                if (t == 3 || t == 5 || t == 8 || t == 9 || t == 10 ||
                     t == 13 || t == 14 || t == 15 || t == 16) continue;
                 // 行为域6(内置t6+动态鱼类别)全由鱼类专属pass(真z-test)绘制,
                 // 合并pass(无深度)再画一遍=远侧胸鳍/尾盖回身体上方(深度错乱) → 统一排除
@@ -2191,8 +2194,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 先例, VS零改动)。顶点数=该类型变体表宽(不再取全池maxDraw),
         // 实例数=专属pad — mega-draw残余实例数与顶点宽双缩减。
         // 绘制序: mega残→bird→insect(halo+正常)→smoke→paper(1a01)
-        // =不透明→半透明递增; 云雾t11沉底键(-z-1e6)恒沉mega残最前先画,
-        // 与云雾相关层序保持。
+        // =不透明→半透明递增; 烟雾云组变体(#2641旧云雾并入, texIdx<127)沉底键
+        // (-z-1e6)恒沉mega残最前先画, 与云团相关层序保持。
         {
             // ── 鸟(t5)专批: 正常遍(预乘over, 无深度测试同旧mega语义) ──
             if (meshCounts_[5] > 0 && (mask & (1ull << 5)) != 0 &&

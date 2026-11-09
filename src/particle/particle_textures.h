@@ -53,9 +53,11 @@ static constexpr int TEX_SNOWHAIL_BASE = 82;
 static constexpr int TEX_LIGHT_BASE  = 92;
 // 火焰变体 (102-111): 10种
 static constexpr int TEX_FIRE_BASE   = 102;
-// 云雾变体 (112-121): 水蒸气/毒气/云/雾 10变体
+// 云雾变体 (112-121): (#2641)云雾已并入烟雾(TEX_SMOKE_BASE) — 槽段保留仅作
+// 旧档变体号迁移源标识, 运行时不再使用(体积特效无贴图, 11类型入口已归一化12)
 static constexpr int TEX_CLOUDMIST_BASE = 112;
-// 烟雾变体 (122-131): 10种
+// 烟雾变体 (122-131): 10种 — sv0-4云组(白云/乌云/蒸气/雾气/毒气)+sv5-9烟组
+// (热汽/酸雾/炊烟/黑烟/燃香), 云组变体texIdx∈[122,126]
 static constexpr int TEX_SMOKE_BASE  = 122;
 // 烟花变体 (132-141): 10种
 static constexpr int TEX_FW_BASE     = 132;
@@ -129,7 +131,8 @@ extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
 extern const VariantName g_paperNames[10];  // 纸片10变体 (#2549)
 extern const VariantName g_fishNames[10];  // 鱼群变体名
-extern const VariantName g_cloudMistNames[10];
+// (#2641)云雾并入烟雾: 合并后烟雾10变体(sv0-4云组白云/乌云/蒸气/雾气/毒气,
+// sv5-9烟组热汽/酸雾/炊烟/黑烟/燃香) — g_cloudMistNames已删除
 extern const VariantName g_smokeNames[10];
 extern const VariantName g_snowHailNames[10];
 extern const VariantName g_lightningNames[10];
@@ -156,8 +159,7 @@ float getFishSwimHz(int variantIndex);      // 0..9, 鱼变体默认尾摆频率
 float getFishMouseAttract(int variantIndex); // 0..9, 鱼变体默认鼠标吸引(全类别统一-0.3)
 float getFishEmitRate(int variantIndex);    // 0..9, 鱼变体默认发射率(/秒); 类型级默认16见applyTypeDefaults
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
-void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);
-void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);
+void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);  // (#2641)云雾并入后烟雾10变体色
 void getFireworkClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 // 非树叶/花瓣: 各粒子类型经典默认色 (树叶/花瓣请用各自路径)

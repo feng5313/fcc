@@ -1088,6 +1088,10 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // 动态注册类型(registry id≥Count)合法 — 上限kMaxParticleTypes
     cfg.type = (type >= 0 && type < kMaxParticleTypes) ? type
                                                        : (int)ParticleType::Leaf;
+    // (#2641)云雾(11)已并入烟雾(12) — RPC旧类型归一化(变体号在下方
+    // textureIndex读取后再重映射)
+    const bool wasCloudMist = (cfg.type == (int)ParticleType::CloudMist);
+    if (wasCloudMist) cfg.type = (int)ParticleType::Smoke;
     TypeParams tp = getDefaultParams((ParticleType)cfg.type);
     getDefaultVfx((ParticleType)cfg.type, cfg.vfxA, cfg.vfxB, cfg.vfxC);
     cfg.vfxD = getDefaultVfxD((ParticleType)cfg.type);
@@ -1199,6 +1203,10 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
         if (cfg.textureIndex >= capTex || cfg.textureIndex < -1)
             cfg.textureIndex = -1;
     }
+    // (#2641)云雾(11)→烟雾(12)变体重映射(0-based; -1随机保持) — 旧云雾
+    // sv{水蒸气/毒气/白云/乌云/雾气}→新烟雾sv{蒸气4/毒气/白云0/乌云1/雾气3}
+    if (wasCloudMist && cfg.textureIndex >= 0)
+        cfg.textureIndex = legacyCloudMistSvToSmoke(cfg.textureIndex);
     rdF("gravityOverride", cfg.gravityOverride);
     rdF("windFactorOverride", cfg.windFactorOverride);
     rdF("sizeOverride", cfg.sizeOverride);

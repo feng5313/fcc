@@ -225,7 +225,6 @@ Texture generateLightning(const LightningParams& p);
 Texture generateWater(const WaterParams& p);
 Texture generateIce(const IceParams& p);
 Texture generateSteam(const SteamParams& p);
-Texture generateSteamVariant(int variant, uint32_t seed);
 Texture generateLaser(const LaserParams& p);
 Texture generateInk(const InkParams& p);
 Texture generateFrostedGlass(const FrostedGlassParams& p);

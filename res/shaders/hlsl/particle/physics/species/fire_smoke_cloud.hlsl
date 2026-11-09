@@ -12,24 +12,22 @@
     if((type==10u || type==11u || type==12u) && life > 0.0 && initLife > 1e-4){
         float age = clamp(1.0 - life/initLife, 0.0, 1.0);
         float rise = max(vel.y, 0.0);
-        if(type==12u){
-            // === v58 升腾烟系物理: 3水蒸气/3热雾/4烟 ===
+        // (#2641)云雾并入烟雾 — 烟雾变体(sv0-4云组=旧云雾静态云团/
+        // sv5-9烟组=升腾烟系)按粒子variant分流物理
+        float svS = (type==12u) ? clamp(p.typeColor.y - float(uTexBaseAt(12)), 0.0, 9.0) : 0.0;
+        bool smokeGrp = (type==12u && svS >= 4.5);
+        if(smokeGrp){
+            // === 升腾烟系物理(烟组变体: 热汽/酸雾/炊烟/黑烟/燃香) ===
             // uTypeBuoyancy[3].x=「升腾速度」vfxC(0~10), .y=「扩散速度」vfxB(0~3) (CPU ensureUBO传入)
             float riseCtrl = clamp(uTypeBuoyancy[3].x, 0.0, 10.0);
             float growCtrl = clamp(uTypeBuoyancy[3].y, 0.0, 3.0);
-            float svS = clamp(p.typeColor.y - float(uTexBaseAt(12)), 0.0, 9.0); // 烟模型variant(槽位查表)
-            // per-variant 基准升速(px/s): 水蒸气快升, 热雾缓涌, 烟居中
-            float vBase = 62.0;
-            if(svS < 0.5)       vBase = 88.0; // 沸腾水汽
-            else if(svS < 1.5)  vBase = 62.0; // 温泉水汽
-            else if(svS < 2.5)  vBase = 96.0; // 蒸汽熨斗
-            else if(svS < 3.5)  vBase = 34.0; // 桑拿热雾
-            else if(svS < 4.5)  vBase = 28.0; // 温泉热雾
-            else if(svS < 5.5)  vBase = 24.0; // 火山酸雾
-            else if(svS < 6.5)  vBase = 58.0; // 炊烟袅袅
-            else if(svS < 7.5)  vBase = 42.0; // 浓密黑烟
-            else if(svS < 8.5)  vBase = 66.0; // 香炉青烟
-            else                vBase = 30.0; // 蜡烛余烟
+            // per-variant 基准升速(px/s): 热汽快升, 酸雾缓涌, 烟居中 (#2641新序)
+            float vBase = 58.0;
+            if(svS < 5.5)       vBase = 88.0; // 热汽(旧沸腾水汽)
+            else if(svS < 6.5)  vBase = 24.0; // 酸雾(旧火山酸雾)
+            else if(svS < 7.5)  vBase = 58.0; // 炊烟
+            else if(svS < 8.5)  vBase = 42.0; // 黑烟(旧浓密黑烟)
+            else                vBase = 30.0; // 燃香(旧蜡烛余烟)
             // 升腾滑条映射: 0→0×, 2.0(默认)→1×, 10→4.6× (幂曲线, 低段细腻)
             // riseMul = (x/2.0)^1.35, x=2→1.0, x=10→4.6
             float riseMul = pow(max(riseCtrl,0.0) / 2.0, 1.35);
@@ -62,7 +60,8 @@
             float expandRate = (type==10u) ? 0.0 : 0.025; // 云雾几乎不胀, 形态靠噪声
             float sizeMax = (type==10u) ? 160.0 : 1000.0;
             size = (type==10u) ? size : min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
-            if(type==11u){
+            if(type==11u || (type==12u && svS < 4.5)){
+                // 云组变体(旧云雾: 白云/乌云/蒸气/雾气/毒气):
                 // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 叠加gentle零均值perlin微摆,
                 // 平流有界clamp(慢云被风吹缓移可见, 但绝不会快速飞移)
                 // 微摆幅度随湍流滑条调制 (0→0.5×, 2→1.5×)

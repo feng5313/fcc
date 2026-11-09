@@ -126,7 +126,11 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         typeIdx[2u * uTypeDomStride + slot] = idx;
         return;
     }
-    if (t == 12u) {
+    // (#2641)云雾并入烟雾: 仅烟组变体(texIdx≥127: 热汽/酸雾/炊烟/黑烟/燃香)
+    // 进t12烟雾专批(前景升腾烟); 云组变体(texIdx<127: 白云/乌云/蒸气/雾气/
+    // 毒气=旧云雾)落到下方tDom==12u的mesh域(mega残+沉底键, 全类型最底层) —
+    // 与#2527 t8 flake/hail变体分流同构
+    if (t == 12u && particles[idx].typeColor.y >= 127.0) {
         uint slot;
         InterlockedAdd(aliveCounter[0].smokeAlive, 1u, slot);
         typeIdx[3u * uTypeDomStride + slot] = idx;

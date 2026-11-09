@@ -109,8 +109,10 @@ enum class ParticleType : uint32_t {
     SnowHail = 8,    // 雪雹 (雪flake/冰雹/陨石家族; 槽位值8固定)
     Lightning = 9,   // 闪电 (瞬时+闪灭)
     Fire = 10,       // 火焰 (上升+湍流)
-    CloudMist = 11,  // 云雾 (体积特效: 水蒸气/毒气/白云/乌云/雾气; 槽位值11固定)
-    Smoke = 12,      // 烟雾 (上升+扩散+消散)
+    CloudMist = 11,  // 旧云雾 — 已并入烟雾(Smoke=12): 旧档加载/RPC入口归一化
+                     // 为12+变体重映射; 枚举槽保留(存档兼容/Count不漂移), UI类别删除
+    Smoke = 12,      // 烟雾 (云雾家族并入: sv0-4白云/乌云/蒸气/雾气/毒气=体积云团,
+                     //  sv5-9热汽/酸雾/炊烟/黑烟/燃香=升腾烟系; texIdx<127=云组)
     Firework = 13,   // 烟花 (爆炸+重力下落+闪烁)
     Splash = 14,     // 旧独立水花 — 加载时重映射为 Ripple
     Ripple = 15,     // 全图水波开关 (DX11: jquery.ripples 后处理扭曲场景 RT)
@@ -126,6 +128,25 @@ enum class ParticleType : uint32_t {
 // 系统容量常量(架构参数, 非业务限制; shader uniform定长约束)
 static constexpr int kMaxParticleTypes = 64;     // 类型槽容量(内置18+动态46)
 static constexpr int kMaxVariantsPerType = 256;  // 每类型变体表容量(mesh变体寻址域)
+
+// (#2641)云雾(11)并入烟雾(12) — 旧档/旧RPC入口的变体归一化表
+// 新烟雾10变体: sv0白云/sv1乌云/sv2蒸气/sv3雾气/sv4毒气/sv5热汽/sv6酸雾/
+// sv7炊烟/sv8黑烟/sv9燃香(←蜡烛余烟)
+// 旧云雾sv: 水蒸气01/02→蒸气, 毒气01/02→毒气, 水汽白云/棉花白云→白云,
+//           乌云01/02→乌云, 雾气01/02→雾气
+inline int legacyCloudMistSvToSmoke(int sv) {
+    static const int kMap[10] = {2, 2, 4, 4, 0, 0, 1, 1, 3, 3};
+    return (sv >= 0 && sv < 10) ? kMap[sv] : 0;
+}
+// 旧烟雾sv: 沸腾水汽/温泉水汽/蒸汽熨斗/桑拿热雾/温泉热雾→热汽, 火山酸雾→酸雾,
+//           炊烟袅袅→炊烟, 浓密黑烟→黑烟, 香炉青烟/蜡烛余烟→燃香
+inline int legacySmokeSvToSmoke(int sv) {
+    static const int kMap[10] = {5, 5, 5, 5, 5, 6, 7, 8, 9, 9};
+    return (sv >= 0 && sv < 10) ? kMap[sv] : 5;
+}
+// 烟雾云组变体(sv0-4: 白云/乌云/蒸气/雾气/毒气) — 旧云雾行为(静态体积云团,
+// 沉底绘制/微风声浪不受影响/vfxC=变化0~1.5); 烟组(sv5-9)=升腾烟系
+inline bool isSmokeCloudVariant(int sv) { return sv >= 0 && sv < 5; }
 
 // 获取类型名称
 inline const char* typeName(ParticleType t) {
@@ -153,7 +174,7 @@ inline const char* typeName(ParticleType t) {
     case ParticleType::Fire:
         return "火焰";
     case ParticleType::CloudMist:
-        return "云雾";
+        return "烟雾";  // 已并入烟雾(同Splash→水波先例: 返回合并后名)
     case ParticleType::Smoke:
         return "烟雾";
     case ParticleType::Firework:
@@ -211,12 +232,8 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
         b = 0.0f;
         c = -0.30f;
         break;  // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫; 风主#10596: 默认驱离加强-0.2→-0.3)
-    case ParticleType::CloudMist:
-        a = 0.80f;
-        b = 0.85f;
-        c = 0.40f;
-        break;  // 密度/柔软/变化 — 变化默认缓滚
-    case ParticleType::Smoke:
+    case ParticleType::CloudMist:  // 已并入烟雾 — 云组变体默认(变体切换时由
+    case ParticleType::Smoke:      // UI按组写入: 云组0.80/0.85/0.40, 烟组如下)
         a = 0.80f;
         b = 0.50f;
         c = 2.00f;
@@ -327,11 +344,10 @@ inline float getDefaultVfxF(ParticleType t) {
 inline float getDefaultBreeze(ParticleType t) {
     // 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
     if (t == ParticleType::Rain) return 0.0f;
-    // 云雾默认不受微风影响
-    if (t == ParticleType::CloudMist) return 0.0f;
     // 鱼群默认不受微风影响 — 水下鱼无风语义
     if (t == ParticleType::Fish) return 0.0f;
-    // 烟雾/火焰默认微风系数1000 (风主#10670)
+    // 烟雾/火焰默认微风系数1000 (风主#10670; 烟雾云组变体在shader层
+    // 不受微风/声浪影响, 系数值对云组无效果)
     if (t == ParticleType::Smoke || t == ParticleType::Fire) return 1000.0f;
     // 飞鸟默认微风系数3000 (风主#10670追加)
     if (t == ParticleType::Bird) return 3000.0f;
@@ -345,11 +361,9 @@ inline float getDefaultBreeze(ParticleType t) {
 inline float getDefaultAirwave(ParticleType t) {
     // 雨默认不受声浪影响
     if (t == ParticleType::Rain) return 0.0f;
-    // 云雾默认不受声浪影响
-    if (t == ParticleType::CloudMist) return 0.0f;
     // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
     if (t == ParticleType::Fish) return 0.0f;
-    // 烟雾/火焰默认声浪系数1000 (风主#10670)
+    // 烟雾/火焰默认声浪系数1000 (风主#10670; 云组变体shader层豁免)
     if (t == ParticleType::Smoke || t == ParticleType::Fire) return 1000.0f;
     // 飞鸟默认声浪系数8000 (风主#10670追加)
     if (t == ParticleType::Bird) return 8000.0f;

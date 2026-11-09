@@ -1237,6 +1237,15 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
       }
     }
     ps.paramTexIdx   = pj.value("paramTexIdx", ps.paramTexIdx);
+    // (#2641)云雾(11)已并入烟雾(12) — 旧档归一化: 类型改12+变体重映射
+    // (paramTexIdx为1-based变体号, 0=随机保持不变)
+    const bool wasCloudMist =
+        (ps.selectedType == (int)particles::ParticleType::CloudMist);
+    if (wasCloudMist) {
+        ps.selectedType = (int)particles::ParticleType::Smoke;
+        if (ps.paramTexIdx > 0)
+            ps.paramTexIdx = 1 + particles::legacyCloudMistSvToSmoke(ps.paramTexIdx - 1);
+    }
     ps.paramMeshIdx  = pj.value("paramMeshIdx", ps.paramMeshIdx);
     ps.paramGravity  = 9.8f;  // 固定常量
     ps.paramWindFactor = pj.value("paramWindFactor", ps.paramWindFactor);
@@ -1264,6 +1273,12 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
                            : 0.0f;
     ps.breezeScale   = pj.contains("breezeScale") ? pj.value("breezeScale", ps.breezeScale) : defBreeze;
     ps.airwaveScale  = pj.contains("airwaveScale") ? pj.value("airwaveScale", ps.airwaveScale) : defAirwave;
+    // (#2641)云雾旧档缺微风/声浪字段: 云组变体(白云/乌云/蒸气/雾气/毒气)原云雾
+    // 语义不受影响 — defBreeze(12)=1000对云组是错的, 强制回0(shader层云组亦豁免)
+    if (wasCloudMist) {
+        if (!pj.contains("breezeScale"))  ps.breezeScale  = 0.0f;
+        if (!pj.contains("airwaveScale")) ps.airwaveScale = 0.0f;
+    }
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);

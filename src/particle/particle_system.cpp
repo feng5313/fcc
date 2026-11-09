@@ -238,20 +238,10 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 0.25f;
             p.textureIndex = TEX_FW_BASE;
             break;
-        case ParticleType::CloudMist:
-            p.windFactor = 0.4f;
-            p.sizeBase = 300.0f; // 大小=随机上限; 实际粒径∈[30%,100%]
-            p.sizeVariance = 0.0f;
-            p.lifeBase = 6.0f;   // 合理寿命; 突兀靠柔和生消修, 不靠拖长寿命掩盖
-            p.lifeVariance = 1.5f;
-            p.speedBase = 3.5f;
-            p.speedVariance = 1.5f;
-            p.rotationSpeed = 0.0f;
-            p.turbulenceFactor = 0.15f;
-            p.textureIndex = TEX_CLOUDMIST_BASE;
-            break;
+        case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 归一化后不可达, 防御同参
         case ParticleType::Smoke:
             // 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
+            // 云组变体(sv0-4)的wind/speed/life旧云雾默认由UI变体切换按变体写入面板
             p.windFactor = 0.35f;
             p.sizeBase = 300.0f;
             p.sizeVariance = 0.0f;
@@ -331,7 +321,7 @@ float getDefaultMass(ParticleType type) {
                                                    //  GPU cs_physics按hv分化: flake0.1/冰雹3/陨石10)
         case ParticleType::Lightning: return 1.0f;
         case ParticleType::Fire:      return 0.0f;   // 质量0: 升腾靠体积特效, 粒子不默认上升
-        case ParticleType::CloudMist: return 0.0f;   // 质量0: 缓升靠初速度+FS
+        case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 云组缓升靠初速度+FS
         case ParticleType::Smoke:     return 0.0f;   // 质量0: 升腾靠CS目标升速(vfxC)
         case ParticleType::Firework:  return 5.0f;   // 用户指定默认质量5
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅

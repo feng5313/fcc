@@ -794,8 +794,7 @@ float volDensity(float3 p, uint type, float splash, out float3 emitCol, out floa
   #include "type/fs_water.hlsl"     // 水波 (type15 / type7雨波 splash>=1.5)
   #include "type/fs_lightning.hlsl" // 闪电 (type9)
   #include "type/fs_fire.hlsl"      // 火焰 (type10)
-  #include "type/fs_cloud.hlsl"     // 云雾 (type11)
-  #include "type/fs_smoke.hlsl"     // 烟 (type12)
+  #include "type/fs_smoke.hlsl"     // 烟雾 (type12; #2641云雾并入: sv0-4云组+sv5-9烟组)
   #include "type/fs_snowvol.hlsl"   // 雪花体积 (type6域; 鱼body分支在mainBody处展开)
   // 默认体积: 未匹配类型的通用软椭球 (else分支 — 模块命中即跳过)
   else {
@@ -872,36 +871,37 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   else dMin=length(ro+rd*tStar);
   if(dMin>0.92){alpha=0.0;return;}
  }
- int STEPS=9;
- if(vType==7u && vSplash<0.5) STEPS=7;
- else if(vType==9u) STEPS=20; // 电弧防断线
- else if(vType==10u) STEPS=16;
-  else if(vType==11u) STEPS=12;
-   else if(vType==12u) STEPS=10; // 等轴盒+0.92球early-out后10步保守; 固定位置10团垂直链完全重叠是成本主源
- else if(vType==15u || (vType==7u && vSplash>=1.5)) STEPS=18;
- else if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) STEPS=14;
- float stepLen=path/(float)STEPS;
- float3 accum=float3(0.0,0.0,0.0); float transm=1.0;
- float peakDens=0.0; float softAccum=0.0;
- float3 Ldir=normalize(float3(0.3,0.85,0.35));
- float emitGain=2.4;
- if(vType==11u){
-  int svG=clamp(vTexIdx-112, 0, 9);
-  // 白云再×1.5; 蒸汽×3; 雾气×2
-  if(svG==5) emitGain=2.475*1.8;        // 棉花白云: 更亮更凝实
-  else if(svG==4) emitGain=2.475*1.2;   // 水汽白云: 柔和
-  else if(svG==2||svG==3) emitGain=2.20;
-  else if(svG>=8) emitGain=1.35*2.0; // 雾气
-  else emitGain=1.45*3.0; // 水蒸气
- }
-   if(vType==12u){
-    int svG=clamp(vTexIdx-122, 0, 9);
-    if(svG<=2) emitGain=2.9;              // 水蒸气(0-2): 明亮通透
-    else if(svG<=4) emitGain=2.5;         // 热雾(3-4): 柔白明亮
-    else if(svG==5) emitGain=2.0;         // 火山酸雾: 浓重偏暗
-    else if(svG==7) emitGain=2.0;         // 浓密黑烟: 低albedo靠高absorb显暗
-    else emitGain=1.9;                    // 炊烟/青烟/蜡烛: 中等通透
-   }
+  int STEPS=9;
+  if(vType==7u && vSplash<0.5) STEPS=7;
+  else if(vType==9u) STEPS=20; // 电弧防断线
+  else if(vType==10u) STEPS=16;
+   else if(vType==11u) STEPS=12;  // 旧云雾槽(不可达, #2641并入12; 防御保留)
+   else if(vType==12u) STEPS=(vTexIdx<127.0)?12:10; // 云组=旧云雾12步; 烟组=等轴盒+0.92球early-out后10步保守
+  else if(vType==15u || (vType==7u && vSplash>=1.5)) STEPS=18;
+  else if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) STEPS=14;
+  float stepLen=path/(float)STEPS;
+  float3 accum=float3(0.0,0.0,0.0); float transm=1.0;
+  float peakDens=0.0; float softAccum=0.0;
+  float3 Ldir=normalize(float3(0.3,0.85,0.35));
+  float emitGain=2.4;
+  if(vType==11u||vType==12u){
+   // (#2641)云雾并入烟雾 — 合并后增益表(取各代表变体旧值):
+   // sv0白云=旧棉花白云2.475×1.8; sv1乌云=旧乌云(水蒸气档1.45×3.0);
+   // sv2蒸气=旧水蒸气01(1.45×3.0); sv3雾气=旧雾气01(1.35×2.0);
+   // sv4毒气=旧毒气01(2.20); sv5热汽=旧沸腾水汽(2.9);
+   // sv6酸雾=旧火山酸雾(2.0); sv7炊烟=旧炊烟袅袅(1.9);
+   // sv8黑烟=旧浓密黑烟(2.0); sv9燃香=旧蜡烛余烟(1.9)
+   // (type11入口已归一化12, 此处11分支仅防御)
+   int svG=clamp(int(vTexIdx-(vType==11u?112.0:122.0)), 0, 9);
+   if(vType==11u){ svG=clamp(svG,0,4); } // 旧云雾槽防御: 按云组处理
+   if(svG==0) emitGain=2.475*1.8;      // 白云: 更亮更凝实
+   else if(svG==1||svG==2) emitGain=1.45*3.0; // 乌云/蒸气
+   else if(svG==3) emitGain=1.35*2.0;  // 雾气
+   else if(svG==4) emitGain=2.20;      // 毒气
+   else if(svG==5) emitGain=2.9;       // 热汽: 明亮通透
+   else if(svG==6||svG==8) emitGain=2.0; // 酸雾/黑烟: 浓重偏暗/低albedo高absorb
+   else emitGain=1.9;                  // 炊烟/燃香: 中等通透
+  }
  if(vType==9u) emitGain=3.2;
  if(vType==10u) emitGain=2.2;
  if(vType==6u) emitGain=3.6+1.4*clamp(uTypeVfx[6].y,0.0,1.5); // 闪光→更亮
@@ -970,7 +970,8 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
    ? ((vType==11u||vType==12u) ? smoothstep(0.0005,0.007,od) : smoothstep(d0,d1,peakDens))
    : smoothstep(d0,d1,peakDens)*smoothstep(0.01,0.25,softAccum);
-  float rgbCap=(vType==11u)?1.65:1.8;
+   // 云组变体(旧云雾)上限1.65 — 亮云防冲白; 烟组1.8 (#2641合并)
+   float rgbCap=(vType==11u||(vType==12u&&vTexIdx<127.0))?1.65:1.8;
   rgb=min(accum*lifeFade, float3(rgbCap,rgbCap,rgbCap));
   // 火焰额外色帽: 禁止通道顶到白
   if(vType==10u){
@@ -1063,13 +1064,15 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   rgb=premul/max(outA,1e-4);
   alpha=outA;
  }
- if(vType==11u||vType==12u){
-  if(vType==11u){
-   int sv=clamp(vTexIdx-112, 0, 9);
-       if(sv==5){
-         // 棉花白云: 屏幕空间方向光照 + 团块alpha调制
-         // 自定义颜色 = 光照颜色: vColor.rgb 作为光色tint
-         float3 lightColor = max(vColor.rgb, float3(0.15,0.15,0.15));
+  if(vType==11u||vType==12u){
+   // (#2641)云雾并入烟雾 — 云组变体(vTexIdx<127: sv0白云/1乌云/2蒸气/3雾气/4毒气)
+   // 走旧云雾后处理; type11不可达仅防御(旧变体号压入云组)
+   if(vType==11u||vTexIdx<127.0){
+    int sv=clamp(int(vTexIdx-(vType==11u?112.0:122.0)), 0, 4);
+        if(sv==0){
+          // 白云(旧棉花白云): 屏幕空间方向光照 + 团块alpha调制
+          // 自定义颜色 = 光照颜色: vColor.rgb 作为光色tint
+          float3 lightColor = max(vColor.rgb, float3(0.15,0.15,0.15));
          float cloudCover=clamp(alpha, 0.0, 1.0);
            alpha=smoothstep(0.06, 0.50, cloudCover);
           // ── 团块亮度调制: perlin在屏幕空间创造角度方向亮度差异 ──
@@ -1150,67 +1153,59 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
            // lStr=1: 方向光照+50%环境光(立体感+底色)
            // lStr=2: 强方向光照(浓烈明暗对比)
            float lMix = clamp(lStr * 0.5, 0.0, 1.0); // lStr 0→0, 1→0.5, 2→1.0
-           rgb = lerp(ambientLit, dirLit, lMix);
-           rgb *= lerp(0.65, 1.0, lumpMul); // lumpMul: 团块亮度调制
-       } else if(sv==4){
+            rgb = lerp(ambientLit, dirLit, lMix);
+            rgb *= lerp(0.65, 1.0, lumpMul); // lumpMul: 团块亮度调制
+    } else if(sv==2 || sv==3){
+     // 蒸气/雾气: 可见但比白云淡 (alpha/亮度双压; 雾气更淡)
      float3 albedo=applyUserColor(float3(1.0,1.0,1.0));
-     float cover=clamp(alpha, 0.0, 1.0);
-     alpha=smoothstep(0.10, 0.55, cover);
+     float energy=clamp(dot(accum, float3(0.333,0.333,0.333))*lifeFade, 0.0, 2.0);
+     float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
+     float aGate=(sv==3)?0.12:0.08;
+     alpha=smoothstep(aGate, 0.42, cover)*((sv==3)?0.55:0.68);
      rgb=albedo;
-   } else if(sv==0 || sv==1 || sv>=8){
-    // 水蒸气/雾气: 可见但比白云淡 (alpha/亮度双压)
-    float3 albedo=applyUserColor(float3(1.0,1.0,1.0));
-    float energy=clamp(dot(accum, float3(0.333,0.333,0.333))*lifeFade, 0.0, 2.0);
-    float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
-    float aGate=(sv>=8)?0.12:0.08;
-    alpha=smoothstep(aGate, 0.42, cover)*((sv>=8)?0.55:0.68);
-    rgb=albedo;
-     } else {
-      // 毒气/乌云: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
-      // 随机模型用 per-variant 色 (乌云深灰/毒气色)
-      float3 albedo;
-      if(vAtlasColor!=0){
-       if(sv==2)      albedo=float3(0.55,0.85,0.20); // 毒气01
-       else if(sv==3) albedo=float3(0.55,0.30,0.75); // 毒气02
-       else if(sv==6) albedo=float3(0.28,0.30,0.34); // 乌云01
-       else if(sv==7) albedo=float3(0.18,0.20,0.24); // 乌云02
-       else           albedo=float3(1.0,1.0,1.0);
       } else {
-       albedo=applyUserColor(float3(1.0,1.0,1.0));
+       // 乌云/毒气: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
+       // 随机模型用 per-variant 色 (乌云深灰/毒气黄绿)
+       float3 albedo;
+       if(vAtlasColor!=0){
+        if(sv==1)      albedo=float3(0.28,0.30,0.34); // 乌云(旧乌云01)
+        else if(sv==4) albedo=float3(0.55,0.85,0.20); // 毒气(旧毒气01)
+        else           albedo=float3(1.0,1.0,1.0);
+       } else {
+        albedo=applyUserColor(float3(1.0,1.0,1.0));
+       }
+       float cover=clamp(alpha, 0.0, 1.0);
+       float aBoost=(sv==4)?1.45:1.25;   // 毒气浓, 乌云稍淡
+       alpha=clamp(smoothstep(0.08, 0.52, cover)*aBoost, 0.0, 0.92);
+       rgb=albedo;
       }
-      float cover=clamp(alpha, 0.0, 1.0);
-      float aBoost=(sv==2||sv==3)?1.45:1.25;
-      alpha=clamp(smoothstep(0.08, 0.52, cover)*aBoost, 0.0, 0.92);
-      rgb=albedo;
-     }
-   } else {
+    } else {
     // === 烟雾后处理: 同云雾水蒸气(sv0/1)路径 ===
     // rgb=固有色(亮), alpha=smoothstep(密度门) — 无0.52压暗/cap黑帽
     // 固有色: 随机模型(vAtlasColor)用 per-variant 色(黑烟炭黑/酸雾黄绿),
     //         自定义色走 applyUserColor → vColor (与 volDensity 的 emitCol 同源)
-    int sv=clamp(vTexIdx-122, 0, 9);
-    float3 albedo;
-    if(vAtlasColor!=0){
-     // 随机模型: per-variant 固有色表 (与 volDensity emitCol 同值)
-     if(sv==5)       albedo=float3(0.55,0.85,0.20); // 火山酸雾
-     else if(sv==6)  albedo=float3(0.75,0.73,0.70); // 炊烟袅袅
-     else if(sv==7)  albedo=float3(0.13,0.12,0.11); // 浓密黑烟
-     else if(sv==8)  albedo=float3(0.62,0.68,0.64); // 香炉青烟
-     else if(sv==9)  albedo=float3(0.72,0.71,0.70); // 蜡烛余烟
-     else            albedo=float3(1.0,1.0,1.0);            // 水蒸气/热雾: 白
-    } else {
-     albedo=applyUserColor(float3(1.0,1.0,1.0));
-    }
-     if(sv<=2){
-      // 水蒸气(sv0-2): 云雾水蒸气同款 — energy+cover双门
-      float energy=clamp(dot(accum, float3(0.333,0.333,0.333))*lifeFade, 0.0, 2.0);
-      float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
-      alpha=smoothstep(0.08, 0.42, cover)*0.68;
+     int sv=clamp(vTexIdx-122, 0, 9);
+     float3 albedo;
+     if(vAtlasColor!=0){
+      // 随机模型: per-variant 固有色表 (与 volDensity emitCol 同值; #2641新序)
+      if(sv==6)       albedo=float3(0.55,0.85,0.20); // 酸雾(旧火山酸雾)
+      else if(sv==7)  albedo=float3(0.75,0.73,0.70); // 炊烟
+      else if(sv==8)  albedo=float3(0.13,0.12,0.11); // 黑烟(旧浓密黑烟)
+      else if(sv==9)  albedo=float3(0.72,0.71,0.70); // 燃香(旧蜡烛余烟)
+      else            albedo=float3(1.0,1.0,1.0);    // 热汽(及云组): 白
      } else {
-      // 热雾(sv3-5)/烟(sv6-9): 云雾乌云/毒气同款 — 陡门消洋葱纹
-      float cover=clamp(alpha, 0.0, 1.0);
-      alpha=clamp(smoothstep(0.08, 0.52, cover)*1.25, 0.0, 0.92);
+      albedo=applyUserColor(float3(1.0,1.0,1.0));
      }
+      if(sv==5){
+       // 热汽(旧沸腾水汽): 云雾水蒸气同款 — energy+cover双门
+       float energy=clamp(dot(accum, float3(0.333,0.333,0.333))*lifeFade, 0.0, 2.0);
+       float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
+       alpha=smoothstep(0.08, 0.42, cover)*0.68;
+      } else {
+       // 酸雾/炊烟/黑烟/燃香: 云雾乌云/毒气同款 — 陡门消洋葱纹
+       float cover=clamp(alpha, 0.0, 1.0);
+       alpha=clamp(smoothstep(0.08, 0.52, cover)*1.25, 0.0, 0.92);
+      }
      // #10077 风主: 烟雾不自发光 — 受发射器光照强度调制 (lStr=1默认恒等,
      // 0=纯环境0.35, 灰尘烟在关光场景随光照变暗); 夜间另经出口×天气光照
      rgb = albedo * lerp(0.35, 1.0, clamp(vEmLight.z, 0.0, 1.0));

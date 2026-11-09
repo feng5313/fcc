@@ -26,16 +26,16 @@
         else if(pt==10u) psize = clamp(psize, 0.0, 220.0); // 大小滑条0~160, 下限0 (大小0=极小火舌)
         else if(pt==11u || pt==12u){
             // 语义: paramSize = 云絮团块半宽(像素)
-            // v58烟雾: 发射时随机30%~100%体量(此后CS按年龄扩散生长, VS不重算)
-            // 云雾(11): VS 每帧用 uTypeVfx[11].w 重算(保留原逻辑)
-            if(pt==12u){
-                float D=max(e.lifeParams.z, 0.0);
-                psize = lerp(D*0.30, D, rnd());
-                psize = clamp(psize, 4.0, 1500.0);
-            } else {
-                float D=max(e.lifeParams.z, 0.0);
+            // (#2641)云雾并入烟雾 — 云组变体(sv0-4)=旧云雾: psize=滑条D锚定
+            // (VS每帧用uTypeVfx[12].w重算); 烟组(sv5-9)=发射随机30%~100%体量
+            // (此后CS按年龄扩散生长, VS不重算)
+            float D=max(e.lifeParams.z, 0.0);
+            if(pt==11u || variant < 5u){
                 psize=D;
                 psize=clamp(psize, 0.0, 1500.0);
+            } else {
+                psize = lerp(D*0.30, D, rnd());
+                psize = clamp(psize, 4.0, 1500.0);
             }
          }
          else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
@@ -59,47 +59,50 @@
         }
         if(pt==11u || pt==12u) life = clamp(life, 2.0, 30.0); // 与UI寿命上限一致; 生消按比例25%/25%
         if(pt==7u) life = min(life, 2.8);
-        // v57 烟雾(升腾系)与云雾分流: 烟=明确上升初速 + per-variant 体量/寿命
+        // v57 烟雾(升腾系)与云雾分流: 烟组=明确上升初速 + per-variant 体量/寿命
         if(pt==11u || pt==12u){
             vel.x *= 0.15; vel.z = 0.0;
-            // v60: 云雾(11)/烟雾(12)发射时分配【不重叠】的z带→相对深度顺序恒定→交叠区over混合顺序稳定→消除两者间z-fighting闪烁。
+            // (#2641)云雾并入烟雾 — 云组变体(sv0-4)=旧云雾, 烟组(sv5-9)=升腾烟系
+            bool clGrpEmit = (pt==11u) || (variant < 5u);
+            // v60: 烟组/云组发射时分配【不重叠】的z带→相对深度顺序恒定→交叠区over混合顺序稳定→消除两者间z-fighting闪烁。
             //      默认平视(viewAngle≈0.5,pitchCam≈0)时渲染深度∝pos.z且z大=远:
-            //      烟雾(前景/更近)=更负z带[-8,-4.5]; 云雾(背景/更远)=较浅z带[-4,-0.5]; 中间[-4.5,-4]留空隔离带。
-            if(pt==12u){
-                pos.z = -(4.5 + rnd() * 3.5);   // 烟雾前景带 [-8,-4.5]
+            //      烟组(前景/更近)=更负z带[-8,-4.5]; 云组(背景/更远)=较浅z带[-4,-0.5]; 中间[-4.5,-4]留空隔离带。
+            if(clGrpEmit){
+                pos.z = -(0.5 + rnd() * 3.5);   // 云组背景带 [-4,-0.5]
             } else {
-                pos.z = -(0.5 + rnd() * 3.5);   // 云雾背景带 [-4,-0.5]
+                pos.z = -(4.5 + rnd() * 3.5);   // 烟组前景带 [-8,-4.5]
             }
-            if(pt==12u){
+            if(!clGrpEmit){
                 // 升腾烟系: 初速取发射速度向上 (speedBase=1, UI「速度」可调);
                 // 后续每帧由物理CS按「升腾速度」滑条目标趋近, 这里只管起步
                 vel.y = abs(vel.y);
                 uint sv=min(variant, 9u);
-                // 寿命严格=参数(无各变体系数0.95/1.15/0.90/1.20;
-                // 系数会让参数30时部分变体27s, 跨29.9无限寿命边界生死混合)。psize乘数保留
-                if(sv<=2u){                // 水蒸气(0-2): 大团蓬松
+                // 寿命严格=参数(无各变体系数; 系数会让参数30时部分变体27s,
+                // 跨29.9无限寿命边界生死混合)。psize乘数保留 (#2641新序:
+                // sv5热汽/6酸雾/7炊烟/8黑烟/9燃香)
+                if(sv==5u){                // 热汽(旧沸腾水汽): 大团蓬松
                     psize *= lerp(0.85, 1.20, rnd());
-                } else if(sv<=5u){         // 热雾(3-5): 宽展薄纱
+                } else if(sv==6u){         // 酸雾(旧火山酸雾): 宽展薄纱
                     psize *= lerp(1.05, 1.35, rnd());
-                } else if(sv==6u || sv==8u || sv==9u){ // 炊烟/青烟/蜡烛: 细瘦
+                } else if(sv==7u || sv==9u){ // 炊烟/燃香: 细瘦
                     psize *= lerp(0.42, 0.68, rnd());
-                } else {                   // 黑烟(7): 粗大浓重
+                } else {                   // 黑烟(8): 粗大浓重
                     psize *= lerp(1.00, 1.40, rnd());
                 }
             } else {
+                // 云组(旧云雾): 基础缓升 + per-variant分化(#2641新序:
+                // sv0白云/1乌云/2蒸气/3雾气/4毒气; 乌云/毒气走基础)
                 vel.y = max(abs(vel.y), 6.0) * 0.35;
-            }
-            if(pt==11u){
                 uint sv=min(variant, 9u);
-                if(sv<=1u){ // 水蒸气: 更快上升、略瘦
+                if(sv==2u){ // 蒸气(旧水蒸气): 更快上升、略瘦
                     vel.y = max(abs(vel.y), 9.0) * 0.55;
                     psize *= lerp(0.70, 0.95, rnd());
-                } else if(sv==4u || sv==5u){ // 白云: 慢漂、更大更蓬
+                } else if(sv==0u){ // 白云(旧棉花白云): 慢漂、更大更蓬
                     vel.y = max(abs(vel.y), 2.5) * 0.16;
                     vel.x *= 0.35;
-                    psize *= (sv==4u) ? lerp(1.05, 1.35, rnd()) : lerp(1.20, 1.55, rnd());
+                    psize *= lerp(1.20, 1.55, rnd());
                     psize=clamp(psize, 0.0, 1500.0);
-                } else if(sv>=8u){ // 雾气: 几乎不升、很散
+                } else if(sv==3u){ // 雾气: 几乎不升、很散
                     vel.y = max(abs(vel.y), 1.5) * 0.12;
                     psize *= lerp(1.10, 1.40, rnd());
                     psize=clamp(psize, 0.0, 1500.0);
@@ -133,9 +136,10 @@
     if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
     // 飞鸟初始水平平飞, pitch=0
     if(pt==5u){ initPitch=0.0; }
-    // t12烟雾 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
-    //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
-    if(pt==12u){ irv=0.0; initRoll=psize; }
+    // t12烟组变体 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
+    //        rollVel(irv)清零防物理累积漂移污染基准值。烟组渲染不用roll。
+    //        云组变体(#2641旧云雾并入)=随机roll(渲染无消费, 云物理不用roll槽)
+    if(pt==12u && variant >= 5u){ irv=0.0; initRoll=psize; }
     if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
     // #12362 器物域下落随机小幅旋转初速(风主令): 出生pitchVel/yawVel随机
     // ±0.4~0.8rad/s + c1持续噪声扭矩 = 实体坠落tumble观感; 摆放钉定

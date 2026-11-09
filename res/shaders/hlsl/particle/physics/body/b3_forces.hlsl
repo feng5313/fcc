@@ -33,10 +33,13 @@
     }
     float3 wp = pos*uWindParams.x + float3(0.0, time*uWindParams.y, 0.0) + noiseOffset*0.1;
     float3 wn = float3(perlin3D(wp), perlin3D(wp+float3(100.0,100.0,100.0)), perlin3D(wp+float3(200.0,200.0,200.0)));
-    // 云雾/烟雾面板风响应倍率 (烟雾×5, 云雾×2 —
+    // 云雾/烟雾面板风响应倍率 (烟组变体×5, 云组(旧云雾)×2 — #2641合并
+    // 按粒子variant分流: texIdx<127=云组;
     // 基础倍率太微弱, 风力滑条视觉可见)。只放大面板风+湍流项,
     // 微风/声浪按各自系数缩放不放大。
-    float cloudWindMul = (type==12u) ? 5.0 : ((type==11u) ? 2.0 : 1.0);
+    float svSmoke = (type==11u||type==12u) ? clamp(p.typeColor.y - float(uTexBaseAt(12)), 0.0, 9.0) : 0.0;
+    bool smokeCloudGrp = (type==11u) || (type==12u && svSmoke < 4.5);
+    float cloudWindMul = (type==11u||type==12u) ? (smokeCloudGrp ? 2.0 : 5.0) : 1.0;
     float3 windForce = (emWindBase*100.0*cloudWindMul + wn*emWindTurb*50.0*cloudWindMul*turbFactor) * windFactor;
     // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
     // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
@@ -77,7 +80,10 @@
         // 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
         // 此处类型级硬禁=用户误调大系数也不破坏水下物理)
         // 光影(sv0)固定位置同禁(#11605): 钉住的点光源不受任何环境力
-        if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)){
+        // 烟雾云组变体(#2641旧云雾并入)同禁 — 静态云团不受微风/声浪
+        // (类型系数per-type共享, 烟组开启微风时云组按variant硬禁)
+        if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)
+           && !smokeCloudGrp){
             // 微风力: 直接施加, 不经massInv, 系数含100放大
             windForce += uBreezeWind.xyz * breezeScale * 100.0;
             // 声浪力: 直接施加, 不经massInv, 系数含100放大

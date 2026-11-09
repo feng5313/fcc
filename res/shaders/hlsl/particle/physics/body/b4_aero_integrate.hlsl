@@ -80,7 +80,9 @@
         // 上限基准60/85×(0.03+0.97·drive)拉满≈1800/2550px/s≈
         // 2屏/s(狂飙仍受上限保护不失控); drive=per-emitter(cloudAdvDrive)。
         if(type==11u || type==12u){
-            float advBase = (type==11u) ? 1800.0 : 2550.0;
+            // (#2641)云雾并入烟雾: 云组变体(texIdx<127)=旧云雾1800, 烟组2550
+            float svAdv = clamp(p.typeColor.y - float(uTexBaseAt(12)), 0.0, 9.0);
+            float advBase = (type==11u || svAdv < 4.5) ? 1800.0 : 2550.0;
             float advCap = advBase * (0.03 + 0.97 * cloudAdvDrive);
             vel.x = clamp(vel.x, -advCap, advCap);
         }

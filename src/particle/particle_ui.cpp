@@ -337,13 +337,9 @@ fillVariantNames(int typeIdx,
     variantCount = 10;
     break;
   }
-  case ParticleType::CloudMist: {
-    for (int i = 0; i < 10; i++)
-      variantNames[i] = _(g_cloudMistNames[i].cn);
-    variantCount = 10;
-    break;
-  }
+  case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 与Smoke同表(入口归一化后不可达)
   case ParticleType::Smoke: {
+    // 合并后烟雾10变体: sv0-4云组(白云/乌云/蒸气/雾气/毒气) + sv5-9烟组
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_smokeNames[i].cn);
     variantCount = 10;
@@ -466,8 +462,7 @@ static int particleCountCapOf(int typeIdx, int variant = -1) {
     return 120;
   if (typeIdx == (int)ParticleType::Rain)
     return 80;
-  if (typeIdx == (int)ParticleType::CloudMist ||
-      typeIdx == (int)ParticleType::Smoke)
+  if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): 体积特效上限24
     return 24;
   if (typeIdx == (int)ParticleType::Lightning)
     return 6;
@@ -981,6 +976,21 @@ void ParticleUI::setPanelVariant(int texIdx) {
     anisoB_ = ad.b;
     anisoStrength_ = ad.strength;
   }
+  // (#2641)烟雾合并: 云组变体(sv0-4)恢复旧云雾型默认
+  // (与面板switchVariant/restoreDefaults三路径同步; RPC select_variant)
+  if (selectedType_ == (int)ParticleType::Smoke && texIdx > 0 &&
+      isSmokeCloudVariant(texIdx - 1)) {
+    particleCount_ = 14;
+    paramEmitRate_ = 10.0f;
+    paramSize_ = 300.0f;
+    paramSpeed_ = 3.5f;
+    paramLife_ = 6.0f;
+    paramWindFactor_ = 0.4f;
+    emitPositionMode_ = 1;  // 顶部
+    vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
+    getSmokeClassicColor(texIdx - 1, paramHue_, paramSaturation_,
+                         paramLightness_);
+  }
   // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
   if (selectedType_ == (int)ParticleType::Spark && texIdx > 0) {
@@ -1284,9 +1294,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     case ParticleType::Fire:
       g_particleTextures->ensureSlots(TEX_FIRE_BASE, domCnt(typeIdx, 10));
       break;
-    case ParticleType::CloudMist:
-      g_particleTextures->ensureSlots(TEX_CLOUDMIST_BASE, domCnt(typeIdx, 10));
-      break;
+    case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 同Smoke(不可达)
     case ParticleType::Smoke:
       g_particleTextures->ensureSlots(TEX_SMOKE_BASE, domCnt(typeIdx, 10));
       break;
@@ -1497,14 +1505,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
-  case ParticleType::CloudMist:
-    particleCount_ = 14;
-    paramEmitRate_ = 10.0f;
-    paramSize_ = 300.0f;
-    emitPositionMode_ = 1; // 顶部
-    getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
-                            paramLightness_);
-    break;
   case ParticleType::Lightning:
     particleCount_ = 4;
     paramEmitRate_ = 3.0f;
@@ -1670,7 +1670,8 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     normalMapEnabled_ =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Fire ||
-         fpt == ParticleType::CloudMist || fpt == ParticleType::Smoke);
+         fpt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达, 同Smoke)
+         fpt == ParticleType::Smoke);
     normalStrength_ = 0.3f;
   }
 }
@@ -2848,8 +2849,8 @@ void ParticleUI::renderUI() {
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
         _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
-        _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
-        _(u8"水波"), // 14=旧水花槽已合并为全图水波
+        _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
+        _(u8"水波"), // 14=旧水花槽已合并为全图水波; 11=旧云雾槽已并入烟雾
         _(u8"昆虫"),  // 16
         _(u8"泡泡")   // 17 (#2432)
     };
@@ -2865,7 +2866,7 @@ void ParticleUI::renderUI() {
       case ParticleType::Leaf: tbl = g_leafNames; cnt = 10; break;
       case ParticleType::Petal: tbl = g_petalNames; cnt = 12; break;
       case ParticleType::Fish: tbl = g_fishNames; cnt = 10; break; // 鱼群
-      case ParticleType::CloudMist: tbl = g_cloudMistNames; cnt = 10; break;
+      case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 同表(不可达)
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
       case ParticleType::SnowHail: tbl = g_snowHailNames; cnt = 10; break;
       case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
@@ -3124,10 +3125,10 @@ void ParticleUI::renderUI() {
     const char *typeNames2[] = {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"轻飘物"), _(u8"纸片"),
         _(u8"流光"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
-        _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
+        _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"烟雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
         _(u8"昆虫"),  // 16 (含第17项昆虫, 防选中时OOB读)
-        _(u8"泡泡")}; // 17 (#2432)
+        _(u8"泡泡")}; // 17 (#2432); 11=旧云雾槽已并入烟雾(#2641)
     // 动态注册类型名(registry); 未注册动态id回退"自定义"
     std::string dynName;
     const char *tName =
@@ -3205,6 +3206,20 @@ void ParticleUI::renderUI() {
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
+    // (#2641)烟雾合并: 云组变体恢复旧云雾型默认(与switchVariant同源)
+    if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0 &&
+        isSmokeCloudVariant(paramTexIdx_ - 1)) {
+      particleCount_ = 14;
+      paramEmitRate_ = 10.0f;
+      paramSize_ = 300.0f;
+      paramSpeed_ = 3.5f;
+      paramLife_ = 6.0f;
+      paramWindFactor_ = 0.4f;
+      emitPositionMode_ = 1;  // 顶部
+      vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
+      getSmokeClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
+                           paramLightness_);
+    }
     // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)恢复默认
     // 同样回到真实流星参数 (与变体切换路径一致)
     if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
@@ -3264,21 +3279,22 @@ void ParticleUI::renderUI() {
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
       _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
-      _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
-      _(u8"水波"), // 14 不显示; 15=全图水波
+      _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
+      _(u8"水波"), // 14 不显示; 15=全图水波; 11=旧云雾不显示(#2641已并入烟雾)
       _(u8"昆虫"),  // 16
       _(u8"泡泡")   // 17 泡泡 (#2432 独立PS)
   };
   // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改
   // (#10231 风主令: "雨""雪雹""水波"按钮删除 — 雨/雪/冰雹走天气面板
   // 「天空」属性的天气粒子; 水波走「线框属性=水面」的水波(涟漪特效)参数区)
+  // (#2641)云雾按钮删除 — 已并入烟雾(变体白云/乌云/蒸气/雾气/毒气)
   static const int kTypeBtnOrder[] = {
       (int)ParticleType::Leaf,  (int)ParticleType::Petal,
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
       (int)ParticleType::Insect, (int)ParticleType::Bird,
       (int)ParticleType::Fish,   (int)ParticleType::Lightning,
-      (int)ParticleType::Fire,   (int)ParticleType::CloudMist,
-      (int)ParticleType::Smoke,  (int)ParticleType::Firework,
+      (int)ParticleType::Fire,   (int)ParticleType::Smoke,
+      (int)ParticleType::Firework,
       (int)ParticleType::Spark   // 泡泡类别已删除(#2439并入轻飘物家族v9)
   };
   int typeBtnCol = 0;
@@ -3286,7 +3302,13 @@ void ParticleUI::renderUI() {
     if (typeBtnCol > 0 && typeBtnCol % 4 != 0)
       ImGui::SameLine();
     typeBtnCol++;
-    bool sel = (selectedType_ == tid);
+    // 旧槽合并高亮: 水花(14)→水波(15); 云雾(11)→烟雾(12, #2641已并入)
+    bool sel =
+        (selectedType_ == tid ||
+         (selectedType_ == (int)ParticleType::Splash &&
+          tid == (int)ParticleType::Ripple) ||
+         (selectedType_ == (int)ParticleType::CloudMist &&
+          tid == (int)ParticleType::Smoke));
     if (sel)
       ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.6f, 1.0f, 1.0f));
     char btnId[160];
@@ -3532,6 +3554,22 @@ void ParticleUI::renderUI() {
           int fsv = paramTexIdx_ - 1;
           if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
         }
+        // (#2641)烟雾合并: 云组变体(sv0-4白云/乌云/蒸气/雾气/毒气)恢复旧云雾型
+        // 默认(顶部发射/count14/rate10/speed3.5/vfx体积0.85变化0.40/变体经典色);
+        // 烟组(sv5-9)保持applyTypeDefaults(Smoke)升腾型默认, 无需覆写
+        if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0 &&
+            isSmokeCloudVariant(paramTexIdx_ - 1)) {
+          particleCount_ = 14;
+          paramEmitRate_ = 10.0f;
+          paramSize_ = 300.0f;
+          paramSpeed_ = 3.5f;
+          paramLife_ = 6.0f;
+          paramWindFactor_ = 0.4f;
+          emitPositionMode_ = 1;  // 顶部
+          vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
+          getSmokeClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
+                               paramLightness_);
+        }
         // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
         // — 流星不是负质量上升的流光! 正质量陨石下坠 + 顶部划落 + 高速短命 +
         // 零风感零湍流(弹道直线) (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
@@ -3618,7 +3656,8 @@ void ParticleUI::renderUI() {
     }
     {
       ParticleType spt = (ParticleType)selectedType_;
-      if (spt == ParticleType::CloudMist || spt == ParticleType::Smoke) {
+      if (spt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
+          spt == ParticleType::Smoke) {
         pSliderFloat(TI(u8"大小(随机上限)", "##size").c_str(),
                      &paramSize_, 0.0f, 1000.0f, "%.3f");
         if (pSliderWasHovered())
@@ -3995,9 +4034,9 @@ void ParticleUI::renderUI() {
       bool showVfx =
           (pt == ParticleType::Rain || pt == ParticleType::Fish ||
            pt == ParticleType::SnowHail || pt == ParticleType::Lightning ||
-           pt == ParticleType::Fire || pt == ParticleType::Firework ||
-           pt == ParticleType::CloudMist || pt == ParticleType::Smoke ||
-           pt == ParticleType::Ripple || pt == ParticleType::Bird ||
+            pt == ParticleType::Fire || pt == ParticleType::Firework ||
+            pt == ParticleType::Smoke ||  // (#2641)云雾并入, CloudMist死槽
+            pt == ParticleType::Ripple || pt == ParticleType::Bird ||
            pt == ParticleType::Insect || pt == ParticleType::Spark ||
            hasCustomPanel);
       if (showVfx) {
@@ -4173,15 +4212,20 @@ void ParticleUI::renderUI() {
             lb = u8"曳尾";
             lc = u8"余烬闪烁";
             break;
-          case ParticleType::CloudMist:
-            la = u8"云雾密度";
-            lb = u8"体积";
-            lc = u8"变化速度";
-            break;
+          case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 不可达, 同Smoke
           case ParticleType::Smoke:
-            la = u8"烟雾密度";
-            lb = u8"扩散速度";   // vfxB → uTypeBuoyancy[3].y → CS growCtrl(烟团放大快慢)
-            lc = u8"升腾速度";   // vfxC → uTypeBuoyancy[3].x → CS riseCtrl(烟柱上升快慢)
+            // 合并烟雾: 云组变体(sv0-4白云/乌云/蒸气/雾气/毒气)用云雾滑条语义
+            // (vfxB=体积柔软, vfxC=变化速度0~1.5); 烟组(sv5-9)升腾语义
+            // (随机模型paramTexIdx_=0按烟组显示)
+            if (isSmokeCloudVariant(paramTexIdx_ > 0 ? paramTexIdx_ - 1 : 5)) {
+              la = u8"烟雾密度";
+              lb = u8"体积";
+              lc = u8"变化速度";
+            } else {
+              la = u8"烟雾密度";
+              lb = u8"扩散速度";   // vfxB → uTypeBuoyancy[3].y → CS growCtrl(烟团放大快慢)
+              lc = u8"升腾速度";   // vfxC → uTypeBuoyancy[3].x → CS riseCtrl(烟柱上升快慢)
+            }
             break;
           default:
             break;
@@ -4205,7 +4249,14 @@ void ParticleUI::renderUI() {
                                 _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
                                   u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
             vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
-            float vfxCMax = (pt == ParticleType::Smoke) ? 10.0f : (isRipple ? 1.0f : 1.5f); // v58: 烟雾升腾速度0~10
+            // 合并烟雾: 烟组(sv5-9热汽/酸雾/炊烟/黑烟/燃香)升腾速度0~10,
+            // 云组(sv0-4)变化速度0~1.5 (v58烟雾升腾0~10; #2641并入云组)
+            float vfxCMax = (pt == ParticleType::Smoke &&
+                             !isSmokeCloudVariant(paramTexIdx_ > 0
+                                                      ? paramTexIdx_ - 1
+                                                      : 5))
+                                ? 10.0f
+                                : (isRipple ? 1.0f : 1.5f);
             vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
           }
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
@@ -4379,16 +4430,19 @@ void ParticleUI::renderUI() {
                                 _(u8"火焰喷射方向; 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
                                   u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
           }
-          if (pt == ParticleType::CloudMist) {
-            if (pSliderWasHovered())
-              ImGui::SetTooltip(
-                  "%s",
-                  _(u8"内部平流: 0=冻结, 0.5=缓滚, 1.5=翻涌 (非粒子闪现)"));
-          } else if (pt == ParticleType::Smoke) {
-            if (pSliderWasHovered())
-              ImGui::SetTooltip(
-                  "%s",
-                  _(u8"升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"));
+          if (pt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
+              pt == ParticleType::Smoke) {
+            if (pSliderWasHovered()) {
+              // 云组变体=云雾语义(变化速度), 烟组=升腾语义
+              if (isSmokeCloudVariant(paramTexIdx_ > 0 ? paramTexIdx_ - 1 : 5))
+                ImGui::SetTooltip(
+                    "%s",
+                    _(u8"内部平流: 0=冻结, 0.5=缓滚, 1.5=翻涌 (非粒子闪现)"));
+              else
+                ImGui::SetTooltip(
+                    "%s",
+                    _(u8"升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"));
+            }
           }
         }
         // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
@@ -5449,12 +5503,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
   float sw = scopeW_, sh = scopeH_;
   float ox = scopeOffX_, oy = scopeOffY_;
-  // 火/蒸汽/烟雾: ImageArea 裁到图片, 外侧条带完全不可见 → 顶部/底部锚在内侧
+  // 火/烟雾(含云组变体): ImageArea 裁到图片, 外侧条带完全不可见 → 顶部/底部锚在内侧
   const int t = s.selectedType;
   const bool isBird = (t == (int)ParticleType::Bird);
   const bool volInside =
       (t == (int)ParticleType::Fire || t == (int)ParticleType::CloudMist ||
-       t == (int)ParticleType::Smoke);
+       t == (int)ParticleType::Smoke);  // CloudMist=旧云雾槽(#2641并入烟雾)
   // 流光流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
   // "图外生成再落入"的富余 — 顶部/底部/逆风侧发射域必须锚在图片内侧
   // (与火/蒸汽/烟雾同策略), 否则流星在图外烧尽=完全不显示
@@ -5934,9 +5988,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Fire:
       g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
       break;
-    case ParticleType::CloudMist:
-      g_particleTextures->ensureSlots(TEX_CLOUDMIST_BASE, 10);
-      break;
+    case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 同Smoke(不可达)
     case ParticleType::Smoke:
       g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10);
       break;
@@ -6059,8 +6111,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
           e.sizeOverride = 300.0f;
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 1000.0f);
         if (e.lifeOverride <= 0.0f)
-          e.lifeOverride = (t == 11) ? 6.0f : 7.0f;
-        // 寿命钳制与UI滑条一致(0.3~30); 未设置→类型默认(云雾6/烟雾7)
+          e.lifeOverride = (t == 11) ? 6.0f : 7.0f;  // 11=旧云雾(不可达,归一化12)
+        // 寿命钳制与UI滑条一致(0.3~30); 未设置→类型默认(烟雾7; 云组变体切换时6)
         e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
         if (e.massOverride < -900.0f)
           e.massOverride = 0.0f; // 未设置(-999)→质量0缓升; 已设置值不改写
