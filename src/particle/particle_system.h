@@ -16,6 +16,7 @@
 //   GPU: Compute Shader物理步进 → 顶点着色器(读取SSBO) → 片段着色器(纹理采样)
 //   零CPU回读: 粒子位置永远在GPU内存中
 // ============================================================================
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -863,6 +864,9 @@ public:
     void setAtlasUVs(const float* uvs, int count);
     // 槽→图集页号(sampler2DArray层; 与setAtlasUVs同索引同步)
     void setAtlasPages(const int* pages, int count);
+    // #2662 槽→器物法线槽链接(-1=无; albedo槽→其专用法线图槽,
+    // FS uSlotNormal[t22]按vTexIdx查表; 主/FS双系统各持一份) — 线程安全
+    void setSlotNormalLink(int slot, int normalSlot);
     // === per-variant Shader 参数(Lua动态注册/修改) ===
     // 布局与 GLSL VariantParams SSBO(binding=13)严格一致:
     //   variantParams_[type*64 + variant*4*4 + i*4 + c]
@@ -1357,7 +1361,14 @@ public:
     /// 启动 serve 即最新版秒显直达, 免"旧秒显→后台12s冷编→换装"窗口)。
     /// 须持共享 GL context 线程调用(热重载 bg GL 线程)。失败返回 false
     /// (快照不推进, 下次启动自动重试)。
-    static bool buildBaseProgramSet(bool coreOnly = false, bool parallel = false);
+    /// (#2661) fullSet=true 枚举升级为 fpk/磁盘文件全集(∪懒登记) — 懒登记
+    /// 是"运行期用过才登记"子集, gen 暖机链的 render 帧驱动无法触发 mesh
+    /// 渲染族(uber/宿主对)懒加载(mesh 粒子异步就绪) → xin 实测安装后首启
+    /// 主线程现场编 150~210KB 大源 4 条(冷 D3DSCache 时驱动 ISA 分钟级)。
+    /// gen/arm 空闲补编传 true 结构性保证"粒子组任何文件 ⊆ 安装缓存";
+    /// 运行期 init/热重载(buildReloadProgs)不传=保持懒登记子集(重建最小)。
+    static bool buildBaseProgramSet(bool coreOnly = false, bool parallel = false,
+                                    bool fullSet = false);
     /// F#2173: 注入版程序集预编(静态, gen-shader-cache预热) — 与
     /// buildReloadProgs 同键(getSourceCopy注入拼接; 已注册snippet注入时
     /// 产出注入版缓存条目, 未注册时与base版同键幂等)。任意线程,
@@ -1367,7 +1378,9 @@ public:
     /// 运行期 wantMesh 时按需现编(后台线程+内容寻址缓存)。
     /// parallel=true gen编译段内部并行(#2260): 源码串行收集后多线程
     /// D3DCompile(parallel=true走#2349并行helper), 运行期调用方不传=串行。
-    static bool precompileInjectedSet(bool coreOnly = false, bool parallel = false);
+    /// (#2661) fullSet 见 buildBaseProgramSet(同语义, gen/arm 补编传 true)。
+    static bool precompileInjectedSet(bool coreOnly = false, bool parallel = false,
+                                      bool fullSet = false);
 
     /// 注入版程序集缓存探测(#2547) — 与 precompileInjectedSet 完全同款
     /// 源码收集(psrcCopy注入拼接+物种宏+pickActiveVariant变体回退), 对
@@ -1562,6 +1575,7 @@ private:
         ID3D11ComputeShader* csSkin = nullptr;
         bool csSkinTried = false;
         Buf atlasPages;  // int[512] t14 (槽→页号; render消费, 子任务E)
+        Buf slotNormal;  // int[512] t22 #2662 (槽→器物法线槽; render消费)
 
         // ---- 常量缓冲 (b0=Env; b1=各shader Params, 结构见 bindings 2C) ----
         ID3D11Buffer* cbEnv = nullptr;           // b0 (EnvParams, 832B)
@@ -2034,6 +2048,14 @@ private:
     uint32_t atlasPagesSSBO_ = 0;  // 页号表SSBO(binding14)
 #endif
     int atlasCount_ = 0;
+    // #2662: 槽→器物法线槽链接表(uSlotNormal t22; 默认-1=无) — 渲染帧
+    // SubData上传DX; worker线程setSlotNormalLink写(mutex保护)
+    std::mutex slotNormalMtx_;
+    std::array<int, 512> slotNormal_ = [] {
+        std::array<int, 512> a;
+        a.fill(-1);
+        return a;
+    }();
     // === per-variant Shader参数(binding=13 SSBO, 17type×16var×3vec4) ===
     std::mutex variantMtx_;
     float variantParams_[kMaxParticleTypes * kMaxVariantsPerType * 4 * 4] =

@@ -35,6 +35,7 @@
 #include "../weather_system.h"     // #2210 水流源头出生: flowSpeed/flowDir
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShader / dx11LastShaderError
 #include "../adaptive_quality.h" // #2529 aq::scaleParticleMax 档位缩放(上传侧)
+#include "../fpk.h"              // (#2661) collectPrecEnum fullSet 全集枚举
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
 #include "../viewer.h"          // #2595 harness: g_viewer.shouldExit(快照后无人值守退出)
@@ -53,6 +54,7 @@
 #include <functional>  // (#2595) 编译池8MB线程 std::function任务
 #include <atomic>
 #include <map>       // (#2354) range UAV缓存 — 真GPU驱动partial CPU box写静默丢弃
+#include <set>       // (#2661) collectPrecEnum fullSet 枚举去重
 
 namespace particles {
 
@@ -853,6 +855,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(csSkin);
     csSkinTried = false;
     atlasPages.release();
+    slotNormal.release();   // #2662 器物法线槽链接表t22
     SAFE_RELEASE(cbEnv); SAFE_RELEASE(cbPhysics); SAFE_RELEASE(cbEmit);
     SAFE_RELEASE(cbDefrag); SAFE_RELEASE(cbLuaClear); SAFE_RELEASE(cbLuaSpawn);
     SAFE_RELEASE(cbLuaSetState); SAFE_RELEASE(cbCompact); SAFE_RELEASE(cbSort);
@@ -1209,6 +1212,10 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->atlasPages.buf = createStructBuf(4, dxb::kAtlasPageSlots,
                                                nullptr, true, false);
         gpu_->atlasPages.srv = createStructSrv(gpu_->atlasPages.buf, 4);
+        // #2662: 器物法线槽链接表(t22; 初值-1全表由render帧首SubData上传)
+        gpu_->slotNormal.buf = createStructBuf(4, dxb::kAtlasPageSlots,
+                                               nullptr, true, false);
+        gpu_->slotNormal.srv = createStructSrv(gpu_->slotNormal.buf, 4);
     }
 
     gpu_->initialized = true;
@@ -1434,6 +1441,13 @@ void ParticleSystem::setAtlasPages(const int* pages, int count) {
     // 页号表同步(单页全0无害 — 层0); render期上传到gpu_->atlasPages(E)
     if (count > 512) count = 512;
     if (count > 0) memcpy(atlasPages_, pages, (size_t)count * sizeof(int));
+}
+
+// #2662: 槽→器物法线槽链接(worker线程写; render帧锁内快照上传t22)
+void ParticleSystem::setSlotNormalLink(int slot, int normalSlot) {
+    if (slot < 0 || slot >= 512) return;
+    std::lock_guard<std::mutex> lk(slotNormalMtx_);
+    slotNormal_[slot] = normalSlot;
 }
 
 // ============================================================================
@@ -5436,7 +5450,29 @@ struct PrecTask {
     UINT flags;
     std::string rel;   // (#2613) 组扫描枚举持有文件名所有权
     std::vector<Dx11ShMacro> macros;   // (#2595) 物理链零宏后恒空 — 编译框架通用传参保留
+    bool optional = false;   // (#2661) fullSet 预编增益条目: 失败仅警告不 fail
 };
+
+// (#2661) optional 可编译性预检 — 入口函数定义/引用存在性(词首+后随'('):
+// include 库(cs_emit_base/fish_lib/mid/post)无任何入口 → 在此拦截, 不发起
+// 注定失败的 D3DCompile(X3501 会毒化进程 err 统计 → gen 出口 errors>0 误判
+// "HLSL 语法错误" → 安装中止, build_2661e 实测 err=69)。懒登记条目不做预检
+// (运行期真实编译过的入口必然存在)。
+static bool precHasEntryDef(const std::string& src, const char* entry) {
+    const size_t el = strlen(entry);
+    size_t pos = 0;
+    while ((pos = src.find(entry, pos)) != std::string::npos) {
+        if (pos > 0 && (isalnum((unsigned char)src[pos - 1]) || src[pos - 1] == '_')) {
+            pos += el;
+            continue;   // 词中匹配(xxx_entry): 非独立标识符
+        }
+        size_t q = pos + el;
+        while (q < src.size() && (src[q] == ' ' || src[q] == '\t')) q++;
+        if (q < src.size() && src[q] == '(') return true;   // entry( = 定义/调用
+        pos += el;
+    }
+    return false;
+}
 
 // 并行执行编译任务(原子索引分发), 返回失败条数 — 复用 dx11_context
 // 的 dx11CompileShadersParallel(#2349 编译无锁路径; gen 预热段调用)
@@ -5463,6 +5499,17 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
                                      t.macros.empty() ? nullptr : &t.macros[0],
                                      t.macros.size()) ||
                 !blob) {
+                // (#2661) optional(fullSet 预编增益): 文件存在≠可编译入口
+                // (include库/异组入口), 警告跳过不计失败 — 懒登记条目失败仍
+                // 是程序集真缺口(计数暴露)。err 回滚: dx11CompileShaderEx 已
+                // +1 的失败计数属"预编尝试"非真错误(gen 出口 errors>0 会误判
+                // HLSL 真错误 → 安装中止)。
+                if (t.optional) {
+                    dx11CompileErrRetract();
+                    dbgPrint("[particles] precompile(optional) skip %s/%s: %s\n",
+                             t.rel.c_str(), t.entry, dx11LastShaderError());
+                    continue;
+                }
                 failed.fetch_add(1, std::memory_order_relaxed);
                 dbgPrint("[particles] precompile: %s 失败: %s\n", t.rel.c_str(),
                          dx11LastShaderError());
@@ -5504,6 +5551,12 @@ static bool precOne(const PrecTask& t, const char* who) {
                              t.macros.empty() ? nullptr : &t.macros[0],
                              t.macros.size()) ||
         !blob) {
+        if (t.optional) {   // (#2661) fullSet 预编增益: 警告跳过+err回滚(runPrecTasksParallel 同语义)
+            dx11CompileErrRetract();
+            dbgPrint("[particles] %s(optional) skip %s/%s: %s\n", who, t.rel.c_str(),
+                     t.entry, dx11LastShaderError());
+            return true;
+        }
         dbgPrint("[particles] %s: %s 失败: %s\n", who, t.rel.c_str(),
                  dx11LastShaderError());
         return false;
@@ -5517,41 +5570,117 @@ static bool precOne(const PrecTask& t, const char* who) {
 // 命名规约即自动纳入安装期预编译, 杜绝人肉维护静态清单(kDxCsRel/kDxRsRel
 // 退役为运行期槽位绑定描述)漏编新文件 → 首跑现场冷编译。rsSkipCoreOnly
 // 仅作 coreOnly(调试最小集)裁剪。
-struct PrecEnumItem { std::string rel; const char* entry; const char* target; };
-static std::vector<PrecEnumItem> collectPrecEnum(bool coreOnly) {
+// (#2661) fullSet=true: 枚举升级为 fpk VFS 文件全集 ∪ 懒登记 — groupSourcePaths
+// 是"运行期 getSource* 用过才登记"的子集, gen 暖机链的 render 帧驱动无法触发
+// mesh 渲染族(uber vs/fs_particle_mesh + mesh 宿主对)懒加载(mesh 粒子异步
+// 就绪, 12 帧内未实际 draw) → 懒登记缺 mesh 族 → buildBase/
+// precompileInjected/group_sweep 三层全漏(xin 实测: 安装后首启主线程现场编
+// 150~210KB 大源 4 条 MISS; 冷 D3DSCache 时驱动 ISA 编译分钟级=首启卡顿主体
+// 之一)。Auto sweep 对粒子组全域跳过(假设组扫描全覆盖)自此假设成立。
+// fpk 枚举含包内全集(安装版), 懒登记兜底开发树磁盘源(未打包) — 并集后
+// 字典序稳定(签名/任务序)。gen 编译段/inject_full/group_sweep/arm 空闲
+// 补编传 true; 运行期 init/热重载(buildReloadProgs)不传=懒登记最小重建。
+// (#2661) optional 标记: fullSet 从 fpk 全集新增的条目(懒登记之外的预编增益)
+// — 文件存在≠可编译入口(实测根级 cs_emit_base/fish_lib/mid/post=include 库
+// 无入口, cs_mesh_cut=main 特殊入口且属 meshcut 组): 懒登记条目=运行期真实
+// 编译过的(失败=程序集真缺口须暴露); optional 条目编译失败仅警告不 fail
+// (buildBase/precompileInjected 的 ok 语义不被预编尝试破坏), cs_ 形态附
+// main 副候选(cs_mesh_cut 真实入口, CSMain X3501 时兜底落盘正确键)。
+struct PrecEnumItem { std::string rel; const char* entry; const char* target; bool optional = false; };
+static std::vector<PrecEnumItem> collectPrecEnum(bool coreOnly, bool fullSet = false) {
     std::vector<PrecEnumItem> out;
-    for (auto& rel : shaderMgr::groupSourcePaths("particles")) {
+    std::vector<std::string> rels = shaderMgr::groupSourcePaths("particles");
+    std::vector<std::string> extra;   // fullSet fpk 增量(optional 语义)
+    if (fullSet) {
+        std::set<std::string> seen(rels.begin(), rels.end());
+        fpk::forEachFile([&](const fpk::FileInfo& fi) {
+            static const char kPfx[] = "res/shaders/hlsl/particle/";
+            if (fi.virt.size() < sizeof(kPfx) + 6 ||
+                fi.virt.compare(0, sizeof(kPfx) - 1, kPfx) != 0 ||
+                fi.virt.compare(fi.virt.size() - 5, 5, ".hlsl") != 0)
+                return;
+            // "res/shaders/" 12字符 → rel="hlsl/particle/..."
+            std::string rel = fi.virt.substr(12);
+            while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+            for (size_t dd; (dd = rel.find("//")) != std::string::npos;)
+                rel.erase(dd, 1);
+            // 子目录片段(common/inject/physics/type)是 #include 域非编译入口
+            // — 懒登记天然只含根入口(getSource* 只对入口调用), fpk 全集须同
+            // 样排除(实测含 type/ 片段则编译必败 → buildBaseProgramSet false
+            // → gen 暖机 init 容错失败)。"hlsl/particle/"=14字符。
+            if (rel.find('/', 14) != std::string::npos) return;
+            if (seen.insert(rel).second) extra.push_back(rel);
+        });
+        std::sort(extra.begin(), extra.end());
+    }
+    auto pushItem = [&out](const std::string& rel, bool opt) {
         ParticleSystem::ReloadProgs::ShKind kind;
-        if (!particleShKind(rel, kind)) continue;
-        if (coreOnly && rsSkipCoreOnly(rel.c_str())) continue;
+        if (!particleShKind(rel, kind)) return false;
         PrecEnumItem it;
         it.rel = rel;
+        it.optional = opt;
         switch (kind) {
         case ParticleSystem::ReloadProgs::kCs: it.entry = "CSMain"; it.target = "cs_5_0"; break;
         case ParticleSystem::ReloadProgs::kVs: it.entry = "VSMain"; it.target = "vs_5_0"; break;
         default:                              it.entry = "PSMain"; it.target = "ps_5_0"; break;
         }
         out.push_back(std::move(it));
+        return true;
+    };
+    for (auto& rel : rels) {
+        if (coreOnly && rsSkipCoreOnly(rel.c_str())) continue;
+        pushItem(rel, /*opt=*/false);
+    }
+    for (auto& rel : extra) {
+        if (coreOnly && rsSkipCoreOnly(rel.c_str())) continue;
+        if (pushItem(rel, /*opt=*/true)) {
+            // (#2661) optional cs_ 形态附 main 副候选(先peek已缓存则零任务):
+            // cs_mesh_cut(真实入口 main, meshcut 组但物理在粒子目录)等;
+            // include 库(cs_emit_base 等)两候选都 X3501 → optional 警告跳过。
+            ParticleSystem::ReloadProgs::ShKind kind;
+            if (particleShKind(rel, kind) &&
+                kind == ParticleSystem::ReloadProgs::kCs) {
+                PrecEnumItem it;
+                it.rel = rel;
+                it.entry = "main";
+                it.target = "cs_5_0";
+                it.optional = true;
+                out.push_back(std::move(it));
+            }
+        }
     }
     return out;
 }
 
-bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
+bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel, bool fullSet) {
     // 阶段1: 串行收集源码快照(shaderMgr 锁内拷贝)
     std::vector<PrecTask> tasks;
-    auto enumItems = collectPrecEnum(coreOnly);
+    auto enumItems = collectPrecEnum(coreOnly, fullSet);
     tasks.reserve(enumItems.size());
     for (auto& it : enumItems) {
         PrecTask t;
-        if (!shaderMgr::getSourceCopyBase(it.rel.c_str(), t.src)) {
+        if (!shaderMgr::getSourceCopyBase(it.rel.c_str(), t.src,
+                                          // (#2661) optional 条目组隔离: cs_mesh_cut
+                                          // (meshcut组)/emit库等非 particles 编译域文件
+                                          // 若以 particles 组登记 → 运行期 buildReloadProgs
+                                          // 按组枚举编译必败(X3501) → init failed(实测)。
+                                          // gen-sweep 组无重建回调 = 零热重载零污染。
+                                          it.optional ? "gen-sweep" : "particles")) {
             dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
                      it.rel.c_str());
+            if (it.optional) continue;   // (#2661) fullSet 增量: 警告跳过
             return false;
         }
         t.entry = it.entry;
         t.target = it.target;
         t.flags = dxb::compileFlagsFor(it.rel.c_str());
         t.rel = it.rel;
+        t.optional = it.optional;
+        if (it.optional && !precHasEntryDef(t.src, it.entry)) {
+            dbgPrint("[particles] buildBaseProgramSet: %s 无 %s 入口(片段库?), 跳过预编\n",
+                     it.rel.c_str(), it.entry);
+            continue;
+        }
         // (#11678) 变体回退(base形态): 运行期空闲窗口补编/热重载预编在
         // 激活集非空时收集的是过滤版 → 回退全量版缓存键(gen 恒编 base 全量)
         pickActiveVariant(it.rel.c_str(), it.entry, it.target, t.flags,
@@ -5598,14 +5727,22 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel) {
 // F#2173: 注入版预编(gen预热) — 与buildReloadProgs的psrcCopy同键
 // (getSourceCopy注入拼接); snippet注入已注册时产出注入版缓存条目,
 // 未注册时与base版同键幂等零新增。任意线程; 无D3D设备需求。
-bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
+bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fullSet) {
     // 阶段1: 串行收集注入拼接源码快照 — (#2613) 枚举全自动扫描化
     std::vector<PrecTask> tasks;
-    auto enumItems = collectPrecEnum(coreOnly);
+    auto enumItems = collectPrecEnum(coreOnly, fullSet);
     tasks.reserve(enumItems.size());
     for (auto& it : enumItems) {
         PrecTask t;
-        if (!psrcCopy(it.rel.c_str(), t.src)) {
+        // (#2661) optional 条目组隔离(buildBase 同源根因): psrcCopy 固定
+        // "particles" 组会把非本域文件拉进热重载组 → init/重建必败。
+        if (it.optional) {
+            if (!shaderMgr::getSourceCopy(it.rel.c_str(), "gen-sweep", t.src)) {
+                dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
+                         it.rel.c_str());
+                continue;
+            }
+        } else if (!psrcCopy(it.rel.c_str(), t.src)) {
             dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
                      it.rel.c_str());
             return false;
@@ -5614,6 +5751,12 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel) {
         t.target = it.target;
         t.flags = dxb::compileFlagsFor(it.rel.c_str());
         t.rel = it.rel;
+        t.optional = it.optional;
+        if (it.optional && !precHasEntryDef(t.src, it.entry)) {
+            dbgPrint("[particles] precompileInjectedSet: %s 无 %s 入口(片段库?), 跳过\n",
+                     it.rel.c_str(), it.entry);
+            continue;
+        }
         // (#11678) 变体回退(注入形态) — gen 端此处激活集恒空=直通;
         // 无GPU VM 路径同空集; 语义兜底保持一致
         pickActiveVariant(it.rel.c_str(), it.entry, it.target, t.flags,

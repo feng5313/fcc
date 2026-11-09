@@ -505,6 +505,12 @@ int dx11PrecompileTasksParallel(std::vector<Dx11ShTask>& tasks);
 /// errors=失败(含源码缺失拦截)。
 void dx11CompileStats(int* hits, int* misses, int* errors);
 
+/// (#2661) optional 预编尝试失败的 err 回滚 — fullSet 增量条目(文件存在≠
+/// 可编译入口, include库 X3501 等)失败不计"程序集真错误": gen 出口
+/// errors>0 会误判 HLSL 真错误 → 安装中止(err=69 实测)。调用方在确认
+/// 本次失败属"预编尝试"语义时回滚(计数≥0 钳制)。
+void dx11CompileErrRetract();
+
 /// 安装期 gen 暖机链(#2203): true = dx11CompileShaderEx 取到 blob(磁盘缓存命中
 /// 或新编译)后按 target 前缀在设备上 Create{Vertex,Pixel,Compute}Shader+Release
 /// — 驱动 DXBC→ISA JIT 在本进程收取(机器级驱动缓存落盘, 首跑零 JIT)。

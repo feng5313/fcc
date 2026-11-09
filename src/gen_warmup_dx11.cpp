@@ -260,7 +260,8 @@ int particleChain() {
         double t0 = platformGetTime();
         genProgress(0.53, "pump_init_no_gpu");
         cliPrint("No-device path: precompiling injected set (pure compile, no device)\n");
-        particles::ParticleSystem::precompileInjectedSet(false, true);
+        particles::ParticleSystem::precompileInjectedSet(false, true,
+                                                         /*fullSet=*/true);
         cliPrint("No-GPU injected set done (%.0f ms)\n", msSince(t0));
         return 2;   // 无设备: JIT/暖机链跳过(容错现状)
     }
@@ -483,7 +484,8 @@ int particleChain() {
         genProgress(0.856, "inject_full");   // <save_cache 0.86, 单调安全
         bool hadActive = !shaderMgr::activeTypeFilesEmpty();
         if (hadActive) shaderMgr::setActiveTypeFiles({});
-        bool okInj = particles::ParticleSystem::precompileInjectedSet(false, true);
+        bool okInj = particles::ParticleSystem::precompileInjectedSet(false, true,
+                                                                      /*fullSet=*/true);
         int nPendFu = dx11FlushParallelJit();   // 新编条目驱动 JIT 收取
         cliPrint("Inject FULL-variant precompile %s (%.0f ms, jit=%d)%s\n",
                  okInj ? "ok" : "FAILED", msSince(tFu0), nPendFu,
@@ -552,9 +554,11 @@ int particleChain() {
     {
         double tSwp0 = platformGetTime();
         genProgress(0.8585, "group_sweep");   // >jit_dispatch 0.858, <save_cache 0.86
-        bool okB = particles::ParticleSystem::buildBaseProgramSet(false, true);
+        bool okB = particles::ParticleSystem::buildBaseProgramSet(false, true,
+                                                                  /*fullSet=*/true);
         int nPendB = dx11FlushParallelJit();
-        bool okI = particles::ParticleSystem::precompileInjectedSet(false, true);
+        bool okI = particles::ParticleSystem::precompileInjectedSet(false, true,
+                                                                    /*fullSet=*/true);
         int nPendI = dx11FlushParallelJit();
         cliPrint("Group sweep precompile (full auto): base=%s injected=%s "
                  "(%.0f ms, jit=%d+%d)\n",

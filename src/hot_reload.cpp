@@ -398,7 +398,8 @@ void runBaseSnapshotJob() {
     // 已由dx11ApplyBgCompilePriority), 23条×~200ms级≈5s后台慢编不卡UI。
     const bool warpSerial = dx11IsWarpSoftwareAdapter();
     if (particles::ParticleSystem::buildBaseProgramSet(false,
-                                                       /*parallel=*/!warpSerial)) {
+                                                       /*parallel=*/!warpSerial,
+                                                       /*fullSet=*/true)) {
         if (shaderMgr::version() != v0) {
             // 编译期间有新派发(源码可能变了): 不推进快照防混合集, 稍后重试
             dbgPrint("[hot-reload] #2547 补编期间版本前进(源码/激活集变化), "
@@ -409,7 +410,8 @@ void runBaseSnapshotJob() {
         // (#2547) 注入版全套键落盘 — 当前注入态(含扩展)程序集预编, 保证
         // 下次启动 injectedSetCacheHot 全命中 → 直达注入版零热重载。
         // arm即上次换装/init后≥5s空闲, 注入态已稳定; 缓存全HIT零成本。
-        particles::ParticleSystem::precompileInjectedSet(false, !warpSerial);
+        particles::ParticleSystem::precompileInjectedSet(false, !warpSerial,
+                                                         /*fullSet=*/true);
         dbgPrint("[hot-reload] #2547 注入版程序集空闲补编完成(下次启动直达)\n");
         int snap = shaderMgr::snapshotLastGood();
         if (snap > 0)

@@ -1368,12 +1368,14 @@ static void fccRunPumpTick(double curTime) {
 static int fccPrecompileParticleHlsl(bool coreOnly = false, bool parallel = false,
                                      bool injected = true) {
     int nInj = shaderMgr::loadInjectSnippets();
-    bool okBase = particles::ParticleSystem::buildBaseProgramSet(coreOnly, parallel);
+    bool okBase = particles::ParticleSystem::buildBaseProgramSet(coreOnly, parallel,
+                                                                 /*fullSet=*/true);
     // (#2349) injected=false: gen 预热跳过注入版 — 泵期注入代数演进
     // (papers/fish/block-ai 分批提交)期间此处的注入态非最终态, 编了也会被
     // particleChain settle 后的最终态重建覆盖(同源大 shader 白编 107s);
     // 最终注入版由 genwarm::particleChain 收敛后统一编译一次。
-    bool okInj = !injected || particles::ParticleSystem::precompileInjectedSet(coreOnly, parallel);
+    bool okInj = !injected || particles::ParticleSystem::precompileInjectedSet(coreOnly, parallel,
+                                                                               /*fullSet=*/true);
     if (!okBase || !okInj) {
         cliPrint("Particle HLSL FAILED: base=%d injected=%d (snippets=%d)\n"
                  "last error: %s\n",
@@ -2355,6 +2357,11 @@ static int mainImpl(int argc, char** argv) {
             }
             cliPrint("Auto sweep: %d covered, %d compiled, %d non-shader, %d srcfail\n",
                      swCovered, swCompiled, swNoEntry, swSrcFail);
+            // (#2661) sweep 条目补录清单 — dx11WriteCacheManifest 在 Auto sweep
+            // 之前执行(main 出口顺序), sweep 搬运/新编落盘条目漏出 gen_keys.txt
+            // (xin 实测 scene 组 3 条) → 安装器 GC 的"上次清单"判据失准 + 下次
+            // 升级增量判定看不到。幂等重写(含全部 s_cachePathsWritten)。
+            dx11WriteCacheManifest();
         }
         if (got == expect)   // (#2613) expect=0: 全量模式零编译=部署/组清单异常
             cliPrint("WARNING: precompile count 0 (shader source dirs missing?)\n");

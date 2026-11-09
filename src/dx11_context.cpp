@@ -4539,6 +4539,13 @@ void dx11CompileStats(int* hits, int* misses, int* errors) {
     if (misses) *misses = s_shMisses.load(std::memory_order_relaxed);
     if (errors) *errors = s_shErrors.load(std::memory_order_relaxed);
 }
+// (#2661) optional 预编尝试失败回滚 — 见 dx11_context.h 声明处注释。
+void dx11CompileErrRetract() {
+    int e = s_shErrors.load(std::memory_order_relaxed);
+    while (e > 0 &&
+           !s_shErrors.compare_exchange_weak(e, e - 1, std::memory_order_relaxed))
+        ;
+}
 
 // ============================================================================
 // 安装期 gen 暖机(#2203) — 驱动 DXBC→ISA JIT 在安装进程内收取: blob 到手后
