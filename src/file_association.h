@@ -31,18 +31,23 @@ std::string getExtProgId(const std::string& ext);
 // 查询某扩展名当前是否关联到 fcc（检查 HKCU\Software\Classes\.ext 默认值）
 bool isExtAssociatedWithFcc(const std::string& ext);
 
-// 注册单个扩展名关联到 fcc
-// interactive=true: 注册后若 Windows 权威判定生效默认仍非 fcc(Win11 有竞争格式,
-// 直写 hash 不被新机制认可)，打开「设置→默认应用」对应条目页引导用户点选
+// 注册单个扩展名关联到 fcc（写入顺序铁律：ProgID键树→.ext默认→UC/UCL ProgId先Hash后）
+// interactive=true: 闭环重写重试后仍被 Windows 判为非 fcc 的该项，打开「设置→默认应用」
+// 对应条目页引导用户点选（兜底，正常情况闭环已修好，不再必弹）
 void registerOneExtension(const std::string& exePath, const std::string& ext,
                           bool interactive = false);
 
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
 
-// 批量注册完成后统一复查 Windows 权威判定(=COM QueryCurrentDefault), 统计生效默认≠fcc.*
-// 的项(Win11 有竞争格式 hash 不可伪造, 直写注册≠生效), 有则打开「设置→默认应用」总页
-// 一次引导用户点选。返回需确认项数。exts 元素带点或不带点均可。
+// 安装程序/CLI 用：整批一次性写入 + 整批一次壳广播 + 闭环校验（权威 COM 复查发现的
+// 被系统自愈项自动重写重试）。返回闭环后仍未生效的项数；本函数不弹设置页。
+int registerExtensionsForInstall(const std::string& exePath,
+                                 const std::vector<std::string>& exts);
+
+// 兜底引导：权威复查(=COM QueryCurrentDefault)统计生效默认≠fcc.* 的项，有则打开
+// 「设置→默认应用」总页一次引导用户点选。应先走闭环重写，只剩真残余时才调。
+// 返回需确认项数。exts 元素带点或不带点均可。
 int guideDefaultAppsForPending(const std::vector<std::string>& exts);
 
 // 清理旧版残留（icc.* ProgID、MuiCache 英文名等），并刷新关联：
@@ -61,8 +66,8 @@ bool isContextMenuRegistered();
 
 // ---- 批量操作（内部遍历，异步执行）----
 // 注册所有图片/视频/音乐扩展名
-// interactive=true: 完成后统计 Windows 权威判定≠fcc 的项，有则打开「设置→默认应用」
-// 总页一次引导用户点选（Win11 有竞争格式 hash 不可伪造，直写注册≠生效）
+// interactive=true: 闭环校验(权威复查+被系统自愈项自动重写重试)后仍有残余 → 打开
+// 「设置→默认应用」总页一次引导用户点选；非交互路同样闭环修复但不弹页
 void registerImageFileAssociationsAsync(const std::string& exePath, bool interactive = false);
 void registerVideoFileAssociationsAsync(const std::string& exePath, bool interactive = false);
 void registerMusicFileAssociationsAsync(const std::string& exePath, bool interactive = false);

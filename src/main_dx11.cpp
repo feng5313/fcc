@@ -2385,18 +2385,15 @@ static int mainImpl(int argc, char** argv) {
         const char* eq = strchr(argv[i], '=');
         std::string exePath = getFccExePath();
         cliPrint(_("注册文件类型关联...\n"));
-        std::vector<std::string> regd;  // 本轮实际注册的扩展名(带点), 收尾统一引导
+        std::vector<std::string> regd;  // 本轮注册的扩展名(带点)
         if (eq) {
             // 选择性注册：解析逗号分隔的扩展名列表
             std::string extList(eq + 1);
             std::string cur;
             for (size_t j = 0; j <= extList.size(); j++) {
                 if (j == extList.size() || extList[j] == ',') {
-                    if (!cur.empty()) {
-                        std::string ext = (cur[0] != '.') ? ("." + cur) : cur;
-                        registerOneExtension(exePath, ext);
-                        regd.push_back(ext);
-                    }
+                    if (!cur.empty())
+                        regd.push_back((cur[0] != '.') ? ("." + cur) : cur);
                     cur.clear();
                 } else {
                     cur += extList[j];
@@ -2404,22 +2401,17 @@ static int mainImpl(int argc, char** argv) {
             }
         } else {
             // 全部注册
-            for (const auto& ext : getImageExts()) {
-                registerOneExtension(exePath, ext);
-                regd.push_back(ext);
-            }
-            for (const auto& ext : getVideoExts()) {
-                registerOneExtension(exePath, ext);
-                regd.push_back(ext);
-            }
-            for (const auto& ext : getMusicExts()) {
-                registerOneExtension(exePath, ext);
-                regd.push_back(ext);
-            }
+            regd.insert(regd.end(), getImageExts().begin(), getImageExts().end());
+            regd.insert(regd.end(), getVideoExts().begin(), getVideoExts().end());
+            regd.insert(regd.end(), getMusicExts().begin(), getMusicExts().end());
         }
-        // Win11 24H2+ hash 不可伪造: 有竞争格式直写注册≠生效, 统一复查权威判定,
-        // 有需确认项 → 打开「设置→默认应用」引导(无UI进程: 仅拉起设置页, 无toast)
-        guideDefaultAppsForPending(regd);
+        // 整批一次性写入 + 整批一次壳广播 + 闭环重写重试(修掉被系统自愈回系统默认
+        // 的项)。旧逐项写入/逐项广播让 Explorer 关联监视器的自愈撞上我们的写入窗口，
+        // 每次安装都有若干项被判为未生效 → 弹「系统设置→默认应用」页(根因)。
+        // 闭环后仍有残余才拉起设置页兜底引导(无UI进程: 仅拉起设置页, 无toast)。
+        int pending = registerExtensionsForInstall(exePath, regd);
+        if (pending > 0)
+            guideDefaultAppsForPending(regd);
         cliPrint(_("文件类型关联完成\n"));
         fccForceExitNow(0);
     }

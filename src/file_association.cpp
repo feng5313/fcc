@@ -38,10 +38,13 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "ole32.lib")
 
-// 前向声明（COM 权威判定/设置页引导，定义在文件后部）
+// 前向声明（COM 权威判定/设置页引导/闭环校验，定义在文件后部）
 static bool queryEffectiveProgId(const std::wstring& extDotLower,
                                  std::string& outLower, bool force = false);
 static void openSettingsDefaultApps(const std::wstring& extDot);
+static std::vector<std::string> collectPendingExtDots(const std::vector<std::string>& exts);
+static int verifyRepairAssocBatch(const std::string& exePath,
+                                  const std::vector<std::string>& exts, int passes);
 
 // ============================================================================
 // 扩展名定义（无前导点，与7-Zip一致）
@@ -874,7 +877,13 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
         return;
     }
 
-    // 3. 获取时间戳（归一化：清零秒和毫秒）
+    // 3. 先写 ProgId —— 「有 Hash 无 ProgId」会被系统判为损坏并自愈回 AppX 默认，
+    //    故 ProgId 必须先在位（与 UserChoiceLatest 同一顺序铁律）
+    RegSetValueExW(hKey, L"ProgId", 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(progId.c_str()),
+                   (DWORD)((progId.size() + 1) * sizeof(wchar_t)));
+
+    // 4. 取键时间戳（归一化：清零秒和毫秒）作为 hash 绑定基线
     std::string timestamp = getUserChoiceTimestamp(hKey);
     if (timestamp.empty()) {
         dbgPrint("[关联] 无法获取 UserChoice 时间戳\n");
@@ -882,7 +891,7 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
         return;
     }
 
-    // 4. 获取 SID
+    // 5. 获取 SID
     std::string sid = getUserSidString();
     if (sid.empty()) {
         dbgPrint("[关联] 无法获取用户 SID\n");
@@ -890,23 +899,18 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
         return;
     }
 
-    // 5. 将 ext 和 progId 转为窄字符串（ASCII 安全转换）
+    // 6. 将 ext 和 progId 转为窄字符串（ASCII 安全转换）
     std::string extStr = "." + fromWStr(ext);
     std::string progIdStr = fromWStr(progId);
 
-    // 6. 计算 Hash
+    // 7. 计算 Hash
     std::string hash = computeUserChoiceHash(extStr, sid, progIdStr, timestamp);
 
-    // 7. 写入 Hash 值
+    // 8. 最后回填 Hash（本键再动一次时间戳；归一化后与基线同分钟 → hash 仍有效）
     std::wstring hashW(hash.begin(), hash.end());
     RegSetValueExW(hKey, L"Hash", 0, REG_SZ,
                    reinterpret_cast<const BYTE*>(hashW.c_str()),
                    (DWORD)((hashW.size() + 1) * sizeof(wchar_t)));
-
-    // 8. 写入 ProgId 值
-    RegSetValueExW(hKey, L"ProgId", 0, REG_SZ,
-                   reinterpret_cast<const BYTE*>(progId.c_str()),
-                   (DWORD)((progId.size() + 1) * sizeof(wchar_t)));
 
     RegCloseKey(hKey);
     dbgPrint("[关联] UserChoice Hash 已计算并设置: %s\n", hash.c_str());
@@ -940,8 +944,14 @@ static void removeFromOpenWithProgids(const std::wstring& ext, const std::wstrin
 // 同时清理旧版 icc.* 残留的 ProgID（从 icc 改名为 fcc 的向后兼容）
 // ============================================================================
 static void deleteShellExtensionInfoHKEY(HKEY root, const std::wstring& ext) {
+    // `.ext` 只清默认值（不整树删除）：shellex 等子键必须存活（缩略图扩展 FccThumb
+    // 挂在 .glb\shellex 上，整树删除会连带抹掉）
     std::wstring extPath = L"Software\\Classes\\." + ext;
-    RegDeleteTreeW(root, extPath.c_str());
+    HKEY hExt;
+    if (RegOpenKeyExW(root, extPath.c_str(), 0, KEY_SET_VALUE, &hExt) == ERROR_SUCCESS) {
+        RegDeleteValueW(hExt, nullptr);
+        RegCloseKey(hExt);
+    }
     // 删除当前 ProgID (fcc.ext)
     std::wstring progIdPath = L"Software\\Classes\\" + getProgIdForExt(ext);
     RegDeleteTreeW(root, progIdPath.c_str());
@@ -972,33 +982,11 @@ void deleteShellExtensionInfo(const std::wstring& ext) {
     removeFromOpenWithProgids(ext, progId);
 }
 
-// ============================================================================
-// AddShellExtensionInfo — 完全对应 7-Zip 同名函数
-// 对 HKCU 和 HKLM 都执行（HKLM 无权限时静默失败，与 7-Zip 一致）
-// ============================================================================
-static LONG addShellExtensionInfoHKEY(HKEY root,
-                                       const std::wstring& ext,
-                                       const std::wstring& programTitle,
-                                       const std::wstring& programOpenCommand,
-                                       const std::wstring& iconPath,
-                                       int iconIndex) {
-    // 1. 先删除旧关联
-    deleteShellExtensionInfoHKEY(root, ext);
-
-    std::wstring progIdName = getProgIdForExt(ext);
-
-    // 2. 创建 .ext 键，默认值 = ProgID
-    {
-        std::wstring extPath = L"Software\\Classes\\." + ext;
-        HKEY hExt;
-        LONG r = RegCreateKeyExW(root, extPath.c_str(), 0, nullptr, 0,
-                                 KEY_WRITE, nullptr, &hExt, nullptr);
-        if (r != ERROR_SUCCESS) return r;
-        regSetString(hExt, nullptr, progIdName.c_str());
-        RegCloseKey(hExt);
-    }
-
-    // 3. 创建 ProgID 键
+// ProgID 键树写入：默认值=类型显示名 + DefaultIcon + shell\open\command
+static LONG writeProgIdTree(HKEY root, const std::wstring& progIdName,
+                            const std::wstring& programTitle,
+                            const std::wstring& programOpenCommand,
+                            const std::wstring& iconPath, int iconIndex) {
     std::wstring progIdPath = L"Software\\Classes\\" + progIdName;
     HKEY hProgId;
     LONG r = RegCreateKeyExW(root, progIdPath.c_str(), 0, nullptr, 0,
@@ -1007,7 +995,7 @@ static LONG addShellExtensionInfoHKEY(HKEY root,
 
     regSetString(hProgId, nullptr, programTitle.c_str());
 
-    // 4. DefaultIcon
+    // DefaultIcon
     {
         HKEY hIcon;
         if (RegCreateKeyExW(hProgId, L"DefaultIcon", 0, nullptr, 0,
@@ -1018,7 +1006,7 @@ static LONG addShellExtensionInfoHKEY(HKEY root,
         }
     }
 
-    // 5. shell\open\command
+    // shell\open\command
     {
         HKEY hShell;
         if (RegCreateKeyExW(hProgId, L"shell", 0, nullptr, 0,
@@ -1041,6 +1029,44 @@ static LONG addShellExtensionInfoHKEY(HKEY root,
     }
 
     RegCloseKey(hProgId);
+    return ERROR_SUCCESS;
+}
+
+// ============================================================================
+// AddShellExtensionInfo — 对应 7-Zip 同名函数
+// HKCU 写入（HKLM 需管理员权限才能删除 → 不写，与 7-Zip/用户可控原则一致）
+// ★ 写入顺序（竞态铁律）：ProgID 键树先建妥 → `.ext` 默认值指过去 →
+//   UserChoice/UserChoiceLatest 各自 ProgId 先、Hash 最后。批量写入期 Explorer
+//   关联监视器会并发读这些键，读到「ProgID 缺失」或「有 Hash 无 ProgId」等非法
+//   中间态即把该项默认自愈回系统 AppX → 弹设置页根因(见 verifyRepairAssocBatch)。
+// ============================================================================
+static LONG addShellExtensionInfoHKEY(HKEY root,
+                                       const std::wstring& ext,
+                                       const std::wstring& programTitle,
+                                       const std::wstring& programOpenCommand,
+                                       const std::wstring& iconPath,
+                                       int iconIndex) {
+    std::wstring progIdName = getProgIdForExt(ext);
+
+    // 旧版 icc.<ext> ProgID 残留清理（独立键，不影响新 ProgID 存活窗口）
+    RegDeleteTreeW(root, (L"Software\\Classes\\icc." + ext).c_str());
+
+    // 1. ProgID 键树（先建：此后任何时刻 `.ext` 指向它都存在）
+    LONG r = writeProgIdTree(root, progIdName, programTitle,
+                             programOpenCommand, iconPath, iconIndex);
+    if (r != ERROR_SUCCESS) return r;
+
+    // 2. `.ext` 默认值 = ProgID（值级覆盖，保留 shellex 等既有子键）
+    {
+        std::wstring extPath = L"Software\\Classes\\." + ext;
+        HKEY hExt;
+        r = RegCreateKeyExW(root, extPath.c_str(), 0, nullptr, 0,
+                            KEY_WRITE, nullptr, &hExt, nullptr);
+        if (r != ERROR_SUCCESS) return r;
+        regSetString(hExt, nullptr, progIdName.c_str());
+        RegCloseKey(hExt);
+    }
+
     return ERROR_SUCCESS;
 }
 
@@ -1151,24 +1177,17 @@ static void openSettingsDefaultApps(const std::wstring& ext) {
     dbgPrint("[关联] 打开系统设置默认应用页: %S (hr=%lld)\n", uri.c_str(), (long long)(intptr_t)r);
 }
 
-// CLI/安装程序用: 批量注册完成后统一复查权威判定, 统计 Windows 生效默认≠fcc.*
-// 的项(Win11 有竞争格式 hash 不可伪造, 直写注册≠生效), 有则打开「设置→默认应用」
-// 总页一次引导用户点选(逐项弹会刷屏)。返回需确认项数。
+// 兜底引导：权威复查(强制跳过缓存)统计生效默认≠fcc.* 的项，有则打开「设置→默认应用」
+// 总页一次引导用户点选(逐项弹会刷屏)。返回需确认项数。调用方应先走闭环重写重试
+// (registerExtensionsForInstall/verifyRepairAssocBatch)，只剩真残余时才调本函数。
 int guideDefaultAppsForPending(const std::vector<std::string>& exts) {
-    int need = 0;
-    for (const auto& e : exts) {
-        std::string el = (e.size() > 0 && e[0] == '.') ? e.substr(1) : e;
-        for (char& c : el) c = (char)tolower((unsigned char)c);
-        std::string eff;
-        if (!queryEffectiveProgId(toWStr(el), eff, true)) break;  // COM不可用: 无法引导
-        if (eff.rfind("fcc.", 0) != 0) need++;
-    }
-    if (need > 0) {
+    std::vector<std::string> pending = collectPendingExtDots(exts);
+    if (!pending.empty()) {
         dbgPrint("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n",
-                 need, (int)exts.size());
+                 (int)pending.size(), (int)exts.size());
         openSettingsDefaultApps(L"");
     }
-    return need;
+    return (int)pending.size();
 }
 
 // ============================================================================
@@ -1189,6 +1208,75 @@ static void notifyShell() {
         FreeLibrary(hShell32);
     }
 }
+
+// ============================================================================
+// 闭环校验 — 直写 hash 与 Windows 自愈的竞态修复
+// Explorer 关联监视器会在批量写入期并发触碰 FileExts 键(hash 时间戳绑定被破坏)，
+// Windows 随即把该项生效默认自愈回系统 AppX(本机实测 avi/mp3 → WMP11.AssocFile.*)。
+// 写完必须用权威 COM 判定复查，被自愈的项自动重写后沉降再复查；闭环后仍残余的项
+// 才需要用户去「设置→默认应用」点选。
+// ============================================================================
+
+// 权威复查：返回生效默认≠fcc.* 的项(带点小写)。COM 不可用 → 返回空(无从判定)
+static std::vector<std::string> collectPendingExtDots(const std::vector<std::string>& exts) {
+    std::vector<std::string> pending;
+    for (const auto& e : exts) {
+        std::string el = (e.size() > 0 && e[0] == '.') ? e.substr(1) : e;
+        for (char& c : el) c = (char)tolower((unsigned char)c);
+        std::string eff;
+        if (!queryEffectiveProgId(toWStr(el), eff, true)) return {};  // COM 不可用
+        if (eff.rfind("fcc.", 0) != 0) pending.push_back("." + el);
+    }
+    return pending;
+}
+
+// 闭环复查 + 重写重试：passes=1 → 只复查；passes>=2 → 逐轮重写残余项并广播，
+// 末轮返回仍残余的项数（0 = 全部生效）。COM 不可用同样返回 0(无从判定/引导)。
+static int verifyRepairAssocBatch(const std::string& exePath,
+                                  const std::vector<std::string>& exts, int passes) {
+    if (exePath.empty() || passes <= 0) return 0;
+    std::vector<std::string> cur = exts;
+    for (int p = 0; p < passes; p++) {
+        std::vector<std::string> pending = collectPendingExtDots(cur);
+        if (pending.empty()) return 0;
+        if (p + 1 >= passes) return (int)pending.size();  // 末轮：残余交调用方引导
+        std::wstring wExe = toWStr(exePath);
+        std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+        for (const auto& e : pending) {
+            std::wstring wExt = toWStr(e.substr(1));
+            addShellExtensionInfo(wExt, getProgIdTypeName(wExt), command, wExe, 0);
+        }
+        dbgPrint("[关联] 闭环第%d轮重写 %d 项(被系统自愈回系统默认)\n",
+                 p + 1, (int)pending.size());
+        notifyShell();
+        Sleep(150);  // 沉降：等 Explorer 自愈写完后复查，避免读到中间态
+        cur = pending;
+    }
+    return 0;
+}
+
+// 安装程序/CLI 用：整批一次性写入 + 整批一次壳广播 + 闭环自动修复。
+// 返回闭环后仍未生效的项数（本函数不弹设置页 — 引导与否由调用方决定）。
+int registerExtensionsForInstall(const std::string& exePath,
+                                 const std::vector<std::string>& exts) {
+    if (exePath.empty() || exts.empty()) return 0;
+    std::wstring wExe = toWStr(exePath);
+    std::wstring command = L"\"" + wExe + L"\" \"%1\"";
+    registerFccFriendlyAppName(wExe);
+    for (const auto& e : exts) {
+        std::string el = (e.size() > 0 && e[0] == '.') ? e.substr(1) : e;
+        for (char& c : el) c = (char)tolower((unsigned char)c);
+        std::wstring wExt = toWStr(el);
+        addShellExtensionInfo(wExt, getProgIdTypeName(wExt), command, wExe, 0);
+    }
+    // 整批一次广播：逐项广播会反复唤醒 Explorer 关联监视器，撞上后续写入窗口放大竞态
+    notifyShell();
+    int pending = verifyRepairAssocBatch(exePath, exts, 3);
+    dbgPrint("[关联] 批量注册 %d 项完成，闭环后残余未生效 %d 项\n",
+             (int)exts.size(), pending);
+    return pending;
+}
+
 
 // ============================================================================
 // 查询/注册/取消 — UI 直接调用
@@ -1388,13 +1476,12 @@ void registerOneExtension(const std::string& exePath, const std::string& ext, bo
     addShellExtensionInfo(wExt, title, command, wExe, 0);
     notifyShell();
 
-    // Win11 24H2+: 有系统 App 竞争的格式, hash 不可伪造 → 注册不等于生效。
-    // 用户显式操作(设置面板勾选)时打开该项「设置→默认应用」页引导点选。
-    if (interactive) {
-        std::string eff;
-        if (queryEffectiveProgId(toWStr(extLower), eff) && eff.rfind("fcc.", 0) != 0)
-            openSettingsDefaultApps(toWStr(extLower));
-    }
+    // 闭环：被系统自愈回系统默认的项自动重写重试；仍残余 + 用户显式操作(设置面板
+    // 勾选)才打开该项「设置→默认应用」页引导点选（兜底，不再是每次必弹）
+    std::vector<std::string> one{ "." + extLower };
+    int pending = verifyRepairAssocBatch(exePath, one, interactive ? 3 : 2);
+    if (interactive && pending > 0)
+        openSettingsDefaultApps(toWStr(extLower));
 }
 
 void unregisterOneExtension(const std::string& ext) {
@@ -1464,8 +1551,9 @@ std::string getExtProgId(const std::string& ext) {
 // ============================================================================
 // 批量异步注册/取消
 // ============================================================================
-// interactive=true: 批量完成后权威复查整批(强制跳过缓存), 有 Windows 生效默认≠fcc
-// 的项(需用户在系统设置点选) → 打开「设置→默认应用」总页一次并返回。
+// 批量注册：已生效项只刷新显示名（不重写 UserChoice，避免无谓竞态）；整批完成后一次
+// 壳广播，再走闭环校验（被系统自愈的项自动重写重试）。interactive=true 时闭环后仍残余
+// 才打开「设置→默认应用」总页一次引导用户点选（兜底）。
 static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count,
                             bool interactive = false) {
     std::wstring wExe = toWStr(exePath);
@@ -1473,8 +1561,11 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
     registerFccFriendlyAppName(wExe);
     int registered = 0;
     bool dirty = false;
+    std::vector<std::string> dots;
+    dots.reserve((size_t)count);
     for (int i = 0; i < count; i++) {
         std::string dotExt = std::string(".") + exts[i];
+        dots.push_back(dotExt);
         std::wstring wExt = toWStr(exts[i]);
         std::wstring title = getProgIdTypeName(wExt);
         // 已关联：只刷新类型显示名，避免重写 UserChoice
@@ -1490,18 +1581,12 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
         notifyShell();
     dbgPrint("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
 
-    if (interactive) {
-        int need = 0;
-        for (int i = 0; i < count; i++) {
-            std::string eff;
-            if (!queryEffectiveProgId(toWStr(exts[i]), eff, true))
-                break;  // COM 不可用: 无法引导
-            if (eff.rfind("fcc.", 0) != 0) need++;
-        }
-        if (need > 0) {
-            dbgPrint("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n", need, count);
-            openSettingsDefaultApps(L"");
-        }
+    // 闭环：权威复查 + 自动重写被系统自愈的项（非交互也修 —— 自动关联语义 = 真生效）
+    int pending = verifyRepairAssocBatch(exePath, dots, interactive ? 3 : 2);
+    if (interactive && pending > 0) {
+        dbgPrint("[关联] %d/%d 项闭环后仍未生效，需用户在系统设置中确认(打开默认应用页)\n",
+                 pending, count);
+        openSettingsDefaultApps(L"");
     }
 }
 
@@ -1790,15 +1875,16 @@ std::string getExtProgId(const std::string&) { return {}; }
 bool isExtAssociatedWithFcc(const std::string&) { return false; }
 void registerOneExtension(const std::string&, const std::string&, bool) {}
 void unregisterOneExtension(const std::string&) {}
+int registerExtensionsForInstall(const std::string&, const std::vector<std::string>&) { return 0; }
 int guideDefaultAppsForPending(const std::vector<std::string>&) { return 0; }
 void cleanupLegacyAssociations() {}
 void ensureFileAssociations(const std::string&, bool) {}
 void registerContextMenu(const std::string&) {}
 void unregisterContextMenu() {}
 bool isContextMenuRegistered() { return false; }
-void registerImageFileAssociationsAsync(const std::string&) {}
-void registerVideoFileAssociationsAsync(const std::string&) {}
-void registerMusicFileAssociationsAsync(const std::string&) {}
+void registerImageFileAssociationsAsync(const std::string&, bool) {}
+void registerVideoFileAssociationsAsync(const std::string&, bool) {}
+void registerMusicFileAssociationsAsync(const std::string&, bool) {}
 void unregisterImageFileAssociationsAsync() {}
 void unregisterVideoFileAssociationsAsync() {}
 void unregisterMusicFileAssociationsAsync() {}
