@@ -3518,6 +3518,17 @@ void dx11Present(int syncInterval) {
                     dx11CountFrameFps(true, false);  // 平移帧=真实上屏
                     return;
                 }
+                // (#2642风主令#12468) UPLW缩放冻结 — 平移帧可模拟拖动, 缩放
+                // 不能; 主循环 uplwDragFreeze 已含 zoomAnimating(整段渲染跳过:
+                // 图片/特效/UI/composite 全不动, sceneTex 保持旧帧), 此处不
+                // 回读不上屏 — 层窗口位图保持 = 屏幕冻结在缩放开始前最后一帧
+                // FB(特效画面静止保留而非跳变消失); 动画结束(zoomAnimating=
+                // false)下帧恢复渲染+回读, 首帧即最终缩放状态。帧计数与限频
+                // 跳过帧同款(presented=false, 主循环活/不计上屏)。
+                if (g_viewer.zoomAnimating) {
+                    dx11CountFrameFps(false, false);
+                    return;
+                }
                 // 冻结缓冲不可用: 落入下方正常回读路径兜底
                 // (#2354) WARP=CPU光栅器回读即时; Intel真GPU=同步回读(驱动
                 // staging完成报告病态: Map(DO_NOT_WAIT) 199/199恒WAS_STILL_
