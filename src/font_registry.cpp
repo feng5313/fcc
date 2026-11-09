@@ -37,6 +37,27 @@ static std::vector<PendingFont> s_pendingFonts;
 static std::atomic<bool> s_scanDone{false};
 static std::atomic<bool> s_scanStarted{false};
 
+// UI字形范围: ChineseSimplifiedCommon + 勾选标记。
+// √(U+221A)是GB2312必含字形 — 所有合格UI字体(getUIFont按含'中'判定,
+// 默认NSimSun亦然)必然有它, 用作排序菜单等"选中"标记(✔ U+2714 非
+// GB2312, NSimSun等无此字形会渲染成'?')。✓/✔一并加入: 字体含有即
+// 可用(缺失时FreeType跳过, 无副作用)。
+static const ImWchar* uiGlyphRanges() {
+    static ImVector<ImWchar> s_ranges;
+    if (s_ranges.empty()) {
+        const ImWchar* base =
+            ImGui::GetIO().Fonts->GetGlyphRangesChineseSimplifiedCommon();
+        for (const ImWchar* p = base; *p; p += 2) {
+            s_ranges.push_back(p[0]);
+            s_ranges.push_back(p[1]);
+        }
+        s_ranges.push_back(0x221A); s_ranges.push_back(0x221A);  // √ 勾选
+        s_ranges.push_back(0x2713); s_ranges.push_back(0x2714);  // ✓✔(可选)
+        s_ranges.push_back(0);  // 终止符
+    }
+    return s_ranges.Data;
+}
+
 ImFont* ensureFontLoaded(const std::string& name) {
     for (auto& ff : g_fontFamilies) {
         if (ff.name == name) {
@@ -57,7 +78,7 @@ ImFont* ensureFontLoaded(const std::string& name) {
 
             ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(
                 ff.filePath.c_str(), 0.0f, &cfg,
-                ImGui::GetIO().Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                uiGlyphRanges());
 
             if (font) {
                 ff.font = font;
@@ -123,7 +144,7 @@ void loadDefaultFont() {
                                   ImGuiFreeTypeLoaderFlags_LightHinting;
             ImFont* font = io.Fonts->AddFontFromFileTTF(
                 utf8Path, 0.0f, &cfg,
-                io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                uiGlyphRanges());
             if (font) {
                 // 注册到 g_fontFamilies，避免后续 ensureFontLoaded 重复加载同一文件
                 g_fontFamilies.push_back({fe.name, utf8Path, fe.fontNo, false, font});

@@ -26,7 +26,7 @@ struct ImageEntry {
 
 class ImageList {
 public:
-    ImageList() = default;
+    ImageList();
     ~ImageList();
     ImageList(const ImageList&) = delete;
     ImageList& operator=(const ImageList&) = delete;
@@ -75,6 +75,18 @@ public:
 
     int currentIndex() const { return currentIdx; }
     int setCurrentIndex(int idx);
+
+    // ── 文件列表排序模式（#12470 预览条右键「排序」菜单）──
+    // 列表条目的物理顺序即胶片条/预读(图片 preloadOrder、视频
+    // prefetchNeighborMedia 的 cur±1)/导航的顺序 — 重排 entries 后
+    // 一切"邻近文件"判断自动跟随新序。
+    enum class SortMode { Name = 0, Time = 1, Type = 2, Size = 3 };
+    int  sortMode() const { return m_sortMode; }
+    bool sortAscending() const { return m_sortAscending; }
+    /// 设置排序模式并按新模式重排（当前项按路径锚定，同文件新下标）。
+    /// 主线程调用即刻生效；其他线程调用转为请求，由主线程 pollAsyncSort
+    /// 下一帧应用（同 navigate_to 的 deferredNavigateAbs 模式）。
+    void setSortMode(int mode, bool ascending);
 
     // 获取上一张/下一张索引（循环环绕），跳过小图
     int nextIndex(int direction) const;
@@ -153,10 +165,18 @@ private:
     void startAsyncSortOnly(fs::path dir, std::vector<fs::path> files);
     /// 用 paths 重建列表；复用同路径条目的尺寸等状态；按路径保持 current
     bool applyPaths(const std::vector<fs::path>& paths);
+    /// setSortMode 的属主线程执行体（更新状态并按需触发后台重排）
+    void applySortMode(int mode, bool ascending);
 
     std::vector<ImageEntry> entries;
     std::vector<std::string> sources;  // EUI-NEO 图像源的绝对路径字符串
     int currentIdx = 0;
+    int m_sortMode = 0;           // SortMode::Name — 主线程读写
+    bool m_sortAscending = true;  // 主线程读写
+    std::thread::id m_ownerTid{}; // 构造线程=属主线程（主线程）
+    // 非属主线程（lua worker等）发起的排序请求：主线程 pollAsyncSort 消费
+    std::atomic<int> m_reqSortMode{-1};
+    std::atomic<bool> m_reqSortAsc{true};
     static bool s_includeVideos;  // 默认 true（向后兼容）
     static bool s_includeMusic;   // 默认 false，按命令行参数类型决定
     static bool s_musicOnly;      // 默认 false，音乐独占模式
@@ -168,6 +188,12 @@ private:
         std::mutex mu;
         std::vector<fs::path> pending;
         std::atomic<bool> ready{false};
+        // 排序 spec（主线程写，后台线程排序时读 → 扫描中改排序即刻生效）
+        std::atomic<int> sortMode{0};   // ImageList::SortMode
+        std::atomic<bool> sortAsc{true};
+        // 目录扫描（发现文件的线程）运行中：避免 sort-only 重排打断它
+        // （gen bump 会丢弃扫描线程尚未发布的文件发现）
+        std::atomic<bool> scanning{false};
     };
     std::shared_ptr<AsyncListState> m_list = std::make_shared<AsyncListState>();
     std::thread m_listThread;

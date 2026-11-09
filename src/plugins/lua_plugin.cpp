@@ -3206,6 +3206,45 @@ static int l_ui_begin_popup_context_item(lua_State* L) {
     return 1;
 }
 
+// ---- v42: 子菜单 + 文件列表排序 (#12470) ----
+// ui_begin_menu(label[, enabled]) → bool；true 时渲染子项后必须 ui_end_menu()
+static int l_ui_begin_menu(lua_State* L) {
+    if (g_host && g_host->version >= 42 && g_host->ui_begin_menu) {
+        const char* label = luaL_checkstring(L, 1);
+        bool enabled = (lua_gettop(L) >= 2) ? (lua_toboolean(L, 2) != 0) : true;
+        lua_pushboolean(L, g_host->ui_begin_menu(label, enabled));
+    } else {
+        lua_pushboolean(L, false);
+    }
+    return 1;
+}
+static int l_ui_end_menu(lua_State* L) {
+    if (g_host && g_host->version >= 42 && g_host->ui_end_menu)
+        g_host->ui_end_menu();
+    return 0;
+}
+// sort_file_list(mode, ascending) — mode 0=名称 1=时间 2=类型 3=大小
+static int l_sort_file_list(lua_State* L) {
+    if (g_host && g_host->version >= 42 && g_host->sort_file_list)
+        g_host->sort_file_list((int)luaL_checkinteger(L, 1), lua_toboolean(L, 2) != 0);
+    return 0;
+}
+// get_file_sort_spec() → mode, ascending
+static int l_get_file_sort_spec(lua_State* L) {
+    int mode = 0, asc = 1;
+    if (g_host && g_host->version >= 42 && g_host->get_file_sort_spec)
+        g_host->get_file_sort_spec(&mode, &asc);
+    lua_pushinteger(L, mode);
+    lua_pushboolean(L, asc != 0);
+    return 2;
+}
+// v43: 最近提交项右侧绘制矢量对勾(无字体依赖)
+static int l_ui_draw_item_checkmark(lua_State* L) {
+    if (g_host && g_host->version >= 43 && g_host->ui_draw_item_checkmark)
+        g_host->ui_draw_item_checkmark();
+    return 0;
+}
+
 // ---- v14: i18n and mouse position ----
 static int l_tr(lua_State* L) {
     if (g_host && g_host->tr) {
@@ -3998,6 +4037,11 @@ static const luaL_Reg fcc_funcs[] = {
     {"ui_pop_style_var",l_ui_pop_style_var},
     {"ui_set_next_item_width",l_ui_set_next_item_width},
     {"ui_begin_popup_context_item",l_ui_begin_popup_context_item},
+    // v42 (#12470): 子菜单 + 文件列表排序
+    {"ui_begin_menu",l_ui_begin_menu},{"ui_end_menu",l_ui_end_menu},
+    {"sort_file_list",l_sort_file_list},
+    {"get_file_sort_spec",l_get_file_sort_spec},
+    {"ui_draw_item_checkmark",l_ui_draw_item_checkmark},
     // v14: i18n and mouse position
     {"tr",l_tr},
     {"ui_get_mouse_pos",l_ui_get_mouse_pos},

@@ -1,5 +1,5 @@
 // ============================================================================
-// fcc Plugin API v37 - Standard Third-Party Plugin Interface
+// fcc Plugin API v42 - Standard Third-Party Plugin Interface
 //
 // Design principles:
 // 1. Pure DLL - no headers needed by plugin developers
@@ -133,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 41
+#define FCC_PLUGIN_API_VERSION 43
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -929,6 +929,26 @@ typedef struct FccHostApi {
     // 切换当前UI语言到已注册code(设置面板语言radio完全同语义:
     // 应用+持久化fcc.json; 内部经主线程执行。#2624: language.json已废除)。
     bool (*set_language)(const char* code);
+
+    // ---- v42: 子菜单 + 文件列表排序 (#12470, append-only) ----
+    // 弹出菜单内的子菜单（须在 ui_begin_popup* 返回 true 的作用域内成对
+    // 使用：ui_begin_menu 返回 true 后渲染子项，最后调用 ui_end_menu）。
+    bool (*ui_begin_menu)(const char* label, bool enabled);
+    void (*ui_end_menu)();
+    // 按模式重排当前文件列表并保持当前项锚定(同文件新下标)：
+    // mode 0=名称(Explorer自然序) 1=时间(mtime) 2=类型(扩展名) 3=大小(字节)；
+    // ascending 非0=升序。列表物理序即胶片条/图片预读/视频预读的邻近序，
+    // 重排后一切邻居判断自动跟随。必须主线程(ImGui帧内)调用。
+    void (*sort_file_list)(int mode, int ascending);
+    // 查询当前文件列表排序 spec（供菜单勾选态）。
+    void (*get_file_sort_spec)(int* outMode, int* outAscending);
+
+    // ---- v43: 最近提交项右侧的矢量对勾 (#12470续, append-only) ----
+    // 在最近提交的菜单项/控件矩形右侧绘制 ImGui 原生矢量对勾(与
+    // MenuItem selected 同款 RenderCheckMark 绘制 — 纯矢量, 不依赖
+    // 任何字体字形, 全语言字体环境渲染一致)。须在 ui_menu_item 等
+    // 提交项后立即调用(ImGui帧内)。
+    void (*ui_draw_item_checkmark)();
 
 } FccHostApi;
 

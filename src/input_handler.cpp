@@ -3940,6 +3940,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
         // 通过keybind判断右键单击的所有操作（允许一个按键触发多个操作）
         {
+        // (#12470) 右键在插件事件capture矩形内(预览条经 fcc.events
+        // capture认领其矩形内的RMB — 归缩略图右键菜单): 本轮右键单击
+        // 动作(软体冲量/主图片菜单)全部跳过。否则双路(ImGui层缩略图
+        // popup+主菜单)同帧竞争弹窗栈, 谁后开谁在顶 → "随机"弹出其一。
+        // 只读查询(同#10830双击豁免的 queryMouseCapturedAt, 无副作用)。
+        bool rmbCapturedByPlugin =
+            plugins().queryMouseCapturedAt(2, (int)cursorPos.x, (int)cursorPos.y);
         int rmbMods = getCurrentMods();
         auto rmbActions =
             keybinds().findActions(BindInputType::Mouse, 1, rmbMods);
@@ -3947,7 +3954,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
         for (auto &rmbAction : rmbActions) {
           if (rmbAction == "softbody_impulse" && !g_overlay.visible &&
-              g_softbody.active && v.dimsLoaded) {
+              g_softbody.active && v.dimsLoaded && !rmbCapturedByPlugin) {
             // softbody_impulse: 对布料/全图布料施加深度冲量
             ImVec2 npos = screenToNorm(cursorPos);
             bool clickInCurve = false;
@@ -3994,12 +4001,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // 1. 取色器: 右键取背景色
         // 2. 面板区域: 面板有自己的右键功能
         // 3. 右键功能配置为编辑工具(非Curve): 右键执行编辑操作, 不弹菜单
+        // 4. (#12470) 右键已被插件capture矩形认领(见上方rmbCapturedByPlugin)
         bool suppressMenu = false;
         if(editor::isEditorActive() && editor::editorCtx().currentTool == editor::Tool::Eyedropper)
           suppressMenu = true;
         if(rmbOnEditorPanel)
           suppressMenu = true;
         if(editor::isEditorActive() && editor::editorRightClickIsEditTool())
+          suppressMenu = true;
+        if(rmbCapturedByPlugin)
           suppressMenu = true;
         if (!didSoftbodyImpulse && !suppressMenu) {
           g_contextMenuTriggered = true;

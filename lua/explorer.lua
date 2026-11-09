@@ -189,6 +189,12 @@ local function regI18n()
             ["设为封面"] = "Set as Cover",
             ["已设为封面"] = "Cover set",
             ["设为封面失败"] = "Cover failed",
+            ["排序方式"] = "Sort By",
+            ["名称"] = "Name",
+            ["时间"] = "Date",
+            ["类型"] = "Type",
+            ["大小"] = "Size",
+            ["逆序"] = "Descending",
         },
         ja_JP = {
             ["切换预览条"] = "フィルムストリップ切替",
@@ -204,6 +210,12 @@ local function regI18n()
             ["设为封面"] = "表紙に設定",
             ["已设为封面"] = "表紙に設定しました",
             ["设为封面失败"] = "表紙設定失敗",
+            ["排序方式"] = "並べ替え方法",
+            ["名称"] = "名前",
+            ["时间"] = "日付",
+            ["类型"] = "種類",
+            ["大小"] = "サイズ",
+            ["逆序"] = "降順",
         },
         fr_FR = {
             ["切换预览条"] = "Bande de film",
@@ -219,6 +231,12 @@ local function regI18n()
             ["设为封面"] = "Définir comme couverture",
             ["已设为封面"] = "Couverture définie",
             ["设为封面失败"] = "Échec de la couverture",
+            ["排序方式"] = "Trier par",
+            ["名称"] = "Nom",
+            ["时间"] = "Date",
+            ["类型"] = "Type",
+            ["大小"] = "Taille",
+            ["逆序"] = "Décroissant",
         },
         de_DE = {
             ["切换预览条"] = "Filmleiste",
@@ -234,6 +252,12 @@ local function regI18n()
             ["设为封面"] = "Als Cover festlegen",
             ["已设为封面"] = "Cover festgelegt",
             ["设为封面失败"] = "Cover fehlgeschlagen",
+            ["排序方式"] = "Sortieren nach",
+            ["名称"] = "Name",
+            ["时间"] = "Datum",
+            ["类型"] = "Typ",
+            ["大小"] = "Größe",
+            ["逆序"] = "Absteigend",
         },
         es_ES = {
             ["切换预览条"] = "Banda de película",
@@ -249,6 +273,12 @@ local function regI18n()
             ["设为封面"] = "Establecer como portada",
             ["已设为封面"] = "Portada establecida",
             ["设为封面失败"] = "Error de portada",
+            ["排序方式"] = "Ordenar por",
+            ["名称"] = "Nombre",
+            ["时间"] = "Fecha",
+            ["类型"] = "Tipo",
+            ["大小"] = "Tamaño",
+            ["逆序"] = "Descendente",
         },
     }
     for lang, entries in pairs(langs) do
@@ -1063,6 +1093,36 @@ local function renderFilmstrip()
             if fcc.ui_menu_item(tr("移入回收站"), nil, false, true) then
                 M.ctxAction = {type="delete", path=path}
             end
+            -- (#12470) 排序子菜单：当前模式/逆序激活项右侧画矢量对勾
+            -- (宿主 ui_draw_item_checkmark — RenderCheckMark 同款纯矢量
+            -- 绘制, 不依赖字体字形, 任意语言/字体环境渲染一致)。
+            -- 列表物理重排(当前项锚定) → 胶片条/图片预读/视频预读邻居
+            -- 判断全部跟随新序(宿主 setSortMode 统一实现)。
+            if fcc.ui_begin_menu and fcc.sort_file_list
+               and fcc.get_file_sort_spec then
+                if fcc.ui_begin_menu(tr("排序方式"), true) then
+                    local mode, asc = fcc.get_file_sort_spec()
+                    local items = {
+                        { tr("名称"), 0 }, { tr("时间"), 1 },
+                        { tr("类型"), 2 }, { tr("大小"), 3 },
+                    }
+                    for _, it in ipairs(items) do
+                        if fcc.ui_menu_item(it[1], nil, false, true) then
+                            fcc.sort_file_list(it[2], asc)
+                        end
+                        if mode == it[2] and fcc.ui_draw_item_checkmark then
+                            fcc.ui_draw_item_checkmark()
+                        end
+                    end
+                    if fcc.ui_menu_item(tr("逆序"), nil, false, true) then
+                        fcc.sort_file_list(mode, not asc)  -- 切换方向
+                    end
+                    if (not asc) and fcc.ui_draw_item_checkmark then
+                        fcc.ui_draw_item_checkmark()
+                    end
+                    fcc.ui_end_menu()
+                end
+            end
             fcc.ui_end_popup()
         end
 
@@ -1205,6 +1265,47 @@ local function renderFilmstrip()
 
     -- 13. Deferred context-menu actions
     processContextAction()
+end
+
+-- ── (#12470) RMB capture (事件系统) ─────────────────────────────────────
+-- 预览条可见时经 fcc.events 以 capture 认领条内右键(矩形=条窗口矩形):
+-- 宿主跳过主图片右键菜单/软体冲量(否则与 ImGui 层缩略图弹窗同帧竞争
+-- 弹窗栈, 谁后开谁在顶 → "随机"弹出其一)。capture 只消费宿主输入,
+-- 不碰 ImGui io 队列 — 缩略图右键菜单仍由 BeginPopupContextItem 正常弹出。
+-- 矩形随条几何变化(Ctrl+↑↓缩放/分辨率切换), set_rect 动态更新免重订阅。
+local rmbCapId   = nil
+local rmbCapRect = nil
+
+local function rmbCaptureAvail()
+    return fcc.events and fcc.events.on and fcc.events.off and fcc.events.set_rect
+end
+
+-- rect 参数为 nil → 注销; 否则确保订阅存在且矩形同步
+local function updateRmbCapture(x, y, w, h)
+    if not rmbCaptureAvail() then return end
+    if x then
+        if not rmbCapId then
+            rmbCapId = fcc.events.on("mouse", function() end, {
+                capture = true,
+                buttons = { 2 },  -- 事件系统鼠标键位: 0=左 1=中 2=右
+                rect = { x = x, y = y, w = w, h = h },
+            })
+            if rmbCapId then
+                rmbCapRect = { x, y, w, h }
+                log("rmbCapture on #" .. tostring(rmbCapId)
+                    .. " rect=" .. x .. "," .. y .. " " .. w .. "x" .. h)
+            end
+        elseif rmbCapRect[1] ~= x or rmbCapRect[2] ~= y
+            or rmbCapRect[3] ~= w or rmbCapRect[4] ~= h then
+            fcc.events.set_rect(rmbCapId, x, y, w, h)
+            rmbCapRect = { x, y, w, h }
+        end
+    elseif rmbCapId then
+        fcc.events.off(rmbCapId)
+        log("rmbCapture off #" .. tostring(rmbCapId))
+        rmbCapId = nil
+        rmbCapRect = nil
+    end
 end
 
 -- ── Main render entry ───────────────────────────────────────────────────────
@@ -1382,6 +1483,7 @@ local function renderUI()
             m_wasVisible = false
             fcc.set_fullscreen_ui(false)
         end
+        updateRmbCapture(nil)  -- 条暂停渲染, 释放右键capture
         return
     end
     -- 编辑器刚关闭且预览条仍可见: 恢复全屏UI
@@ -1396,6 +1498,7 @@ local function renderUI()
             fcc.set_fullscreen_ui(false)
             clearAllThumbs()
         end
+        updateRmbCapture(nil)  -- 条隐藏, 释放右键capture
         return
     end
 
@@ -1443,6 +1546,7 @@ local function renderUI()
         M.visible = false
         fcc.set_fullscreen_ui(false)
         m_wasVisible = false
+        updateRmbCapture(nil)  -- 窗口关闭, 释放右键capture
         fcc.ui_pop_style_var(4)
         fcc.ui_pop_style_color(3)
         return
@@ -1452,6 +1556,7 @@ local function renderUI()
     fcc.ui_set_window_size(sw, bh)
     winX, winY = fcc.ui_get_window_pos()
     winW, winH = fcc.ui_get_window_size()
+    updateRmbCapture(winX, winY, winW, winH)  -- (#12470) 认领条内右键
 
     -- Push UI font so all text in the filmstrip uses the user-configured font + size
     fcc.ui_push_font()

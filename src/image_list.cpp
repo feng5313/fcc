@@ -3,6 +3,7 @@
 #include "log.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <unordered_map>
 #include <utility>
@@ -45,32 +46,97 @@ static std::wstring normPathKey(const fs::path& p) {
     return s;
 }
 
-static bool logicalPathLess(const fs::path& a, const fs::path& b) {
-    // 与资源管理器「名称」列相同：StrCmpLogicalW 自然序（img2 < img10）
+// 与资源管理器「名称」列相同：StrCmpLogicalW 自然序（img2 < img10）
+static int logicalPathCompare(const fs::path& a, const fs::path& b) {
     int cmp = StrCmpLogicalW(a.filename().c_str(), b.filename().c_str());
-    if (cmp != 0) return cmp < 0;
-    return StrCmpLogicalW(a.c_str(), b.c_str()) < 0;
+    if (cmp != 0) return cmp < 0 ? -1 : 1;
+    cmp = StrCmpLogicalW(a.c_str(), b.c_str());
+    return cmp < 0 ? -1 : (cmp > 0 ? 1 : 0);
 }
-
-// 按名称逻辑序即可。不必读 Explorer 窗口项序：GetDisplayName×N 极慢且无必要。
-static void sortLikeFileExplorer(const fs::path&, std::vector<fs::path>& files) {
-    if (files.size() <= 1) return;
-    std::sort(files.begin(), files.end(), logicalPathLess);
-}
-
-static void sortProvisionalFast(std::vector<fs::path>& files) {
-    sortLikeFileExplorer({}, files);
+static bool logicalPathLess(const fs::path& a, const fs::path& b) {
+    return logicalPathCompare(a, b) < 0;
 }
 #else
-static void sortLikeFileExplorer(const fs::path&, std::vector<fs::path>& files) {
-    std::sort(files.begin(), files.end());
+static int logicalPathCompare(const fs::path& a, const fs::path& b) {
+    int c = a.filename().native().compare(b.filename().native());
+    if (c != 0) return c < 0 ? -1 : 1;
+    c = a.native().compare(b.native());
+    return c < 0 ? -1 : (c > 0 ? 1 : 0);
 }
-
-static void sortProvisionalFast(std::vector<fs::path>& files) {
-    if (files.size() <= 1) return;
-    std::sort(files.begin(), files.end());
+static bool logicalPathLess(const fs::path& a, const fs::path& b) {
+    return logicalPathCompare(a, b) < 0;
 }
 #endif
+
+// ── 多模式排序（#12470 预览条右键「排序」）───────────────────────────────
+// 主键按方向（asc/ascend 或降序），次键恒为名称自然序升序（Explorer 行为）。
+// stat 失败（虚拟路径/网络抖动）按 0 处理，排序内部自洽即可。
+static int64_t fileMtimeSec(const fs::path& p) {
+    std::error_code ec;
+    auto t = fs::last_write_time(p, ec);
+    if (ec) return 0;
+    using namespace std::chrono;
+    return duration_cast<seconds>(t.time_since_epoch()).count();
+}
+static uintmax_t fileSizeOr0(const fs::path& p) {
+    std::error_code ec;
+    uintmax_t s = fs::file_size(p, ec);
+    return ec ? (uintmax_t)0 : s;
+}
+
+// decorate-sort-undecorate：时间/大小模式每文件仅 stat 一次（N 次而非
+// O(N·logN) 次比较器内 stat — 冷缓存/网络目录下差距是秒级到分钟级）；
+// 类型模式扩展名小写预计算（"JPG"与"jpg"同组，与 Explorer 一致）。
+static void sortBySpec(std::vector<fs::path>& files, int mode, bool asc) {
+    if (files.size() <= 1) return;
+    struct Keyed {
+        fs::path path;
+        std::wstring extL;
+        int64_t mtime = 0;
+        uintmax_t size = 0;
+    };
+    const bool needTime = mode == (int)ImageList::SortMode::Time;
+    const bool needSize = mode == (int)ImageList::SortMode::Size;
+    const bool needExt  = mode == (int)ImageList::SortMode::Type;
+    std::vector<Keyed> keyed;
+    keyed.reserve(files.size());
+    for (auto& p : files) {
+        Keyed k;
+        k.path = std::move(p);
+        if (needTime) k.mtime = fileMtimeSec(k.path);
+        if (needSize) k.size = fileSizeOr0(k.path);
+        if (needExt) {
+            k.extL = k.path.extension().native();
+            for (auto& c : k.extL) c = (wchar_t)towlower(c);
+        }
+        keyed.push_back(std::move(k));
+    }
+    std::sort(keyed.begin(), keyed.end(), [&](const Keyed& a, const Keyed& b) {
+        switch (mode) {
+        case (int)ImageList::SortMode::Time:
+            if (a.mtime != b.mtime) return asc ? a.mtime < b.mtime : a.mtime > b.mtime;
+            break;
+        case (int)ImageList::SortMode::Type: {
+            int c = a.extL.compare(b.extL);
+            if (c != 0) return asc ? c < 0 : c > 0;
+            break;
+        }
+        case (int)ImageList::SortMode::Size:
+            if (a.size != b.size) return asc ? a.size < b.size : a.size > b.size;
+            break;
+        default: {  // Name：整键比较器直接按方向
+            int c = logicalPathCompare(a.path, b.path);
+            return asc ? c < 0 : c > 0;
+        }
+        }
+        return logicalPathLess(a.path, b.path);  // 次键恒名称升序
+    });
+    for (size_t i = 0; i < keyed.size(); ++i) files[i] = std::move(keyed[i].path);
+}
+
+static void sortProvisionalFast(std::vector<fs::path>& files, int mode, bool asc) {
+    sortBySpec(files, mode, asc);
+}
 
 // UTF-8 字符串 → fs::path：由 str_convert.h 的 fcc::utf8ToPath 提供
 // （image_list.h 中的声明改为包含 str_convert.h，见该文件）。
@@ -126,6 +192,10 @@ bool ImageList::s_includeVideos = true;
 bool ImageList::s_includeMusic = false;
 bool ImageList::s_musicOnly = false;
 bool ImageList::s_clothOnlyImages = false;
+
+// 捕获构造线程为属主线程（g_viewer 全局于主线程构造 — 排序重排等
+// 列表变更仅属主线程直接执行, 其余线程经 setSortMode 延迟请求）
+ImageList::ImageList() : m_ownerTid(std::this_thread::get_id()) {}
 
 bool ImageList::isClothEligible(const fs::path& p) {
     if (isVideoFile(p) || isMusicFile(p)) return false;
@@ -277,6 +347,9 @@ void ImageList::cancelAsyncList() {
     if (!m_list) return;
     m_list->gen.fetch_add(1, std::memory_order_relaxed);
     m_list->ready.store(false, std::memory_order_relaxed);
+    // 旧扫描线程 gen 已失效不会清此标志（其发布段 gen 校验失败即返回）；
+    // 新扫描启动时会重新置位。
+    m_list->scanning.store(false, std::memory_order_relaxed);
 }
 
 void ImageList::startAsyncScanAndSort(fs::path dir) {
@@ -284,6 +357,7 @@ void ImageList::startAsyncScanAndSort(fs::path dir) {
 
     const uint64_t gen = m_list->gen.fetch_add(1, std::memory_order_relaxed) + 1;
     m_list->ready.store(false, std::memory_order_relaxed);
+    m_list->scanning.store(true, std::memory_order_relaxed);
 
     auto state = m_list;
     if (m_listThread.joinable())
@@ -311,15 +385,17 @@ void ImageList::startAsyncScanAndSort(fs::path dir) {
                 }
             }
         }
-        sortLikeFileExplorer(dir, files);
+        // 排序时读取最新 spec（用户可能在扫描中切换排序模式）；
+        // 按 GetDisplayName×N 极慢且无必要，名称逻辑序即 Explorer 项序。
+        sortBySpec(files, state->sortMode.load(std::memory_order_relaxed),
+                   state->sortAsc.load(std::memory_order_relaxed));
         dbgPrint("[ImageList] Async scan done (%zu files)\n", files.size());
-        if (gen != state->gen.load(std::memory_order_acquire))
-            return;
         std::lock_guard<std::mutex> lk(state->mu);
         if (gen != state->gen.load(std::memory_order_relaxed))
-            return;
+            return;  // 已被取消/取代 — scanning 由新持有者管理
         state->pending = std::move(files);
         state->ready.store(true, std::memory_order_release);
+        state->scanning.store(false, std::memory_order_release);
     });
     dbgPrint("[ImageList] Directory scan started async\n");
 }
@@ -336,9 +412,9 @@ void ImageList::startAsyncSortOnly(fs::path dir, std::vector<fs::path> files) {
         m_listThread.detach();
 
     m_listThread = std::thread([state, dir = std::move(dir), files = std::move(files), gen]() mutable {
-        sortLikeFileExplorer(dir, files);
-        if (gen != state->gen.load(std::memory_order_acquire))
-            return;
+        // 排序时读最新 spec：排序在途时切换模式，无需再 bump gen 重排
+        sortBySpec(files, state->sortMode.load(std::memory_order_relaxed),
+                   state->sortAsc.load(std::memory_order_relaxed));
         std::lock_guard<std::mutex> lk(state->mu);
         if (gen != state->gen.load(std::memory_order_relaxed))
             return;
@@ -346,6 +422,39 @@ void ImageList::startAsyncSortOnly(fs::path dir, std::vector<fs::path> files) {
         state->ready.store(true, std::memory_order_release);
     });
     dbgPrint("[ImageList] Explorer sort started async (%zu files)\n", nFiles);
+}
+
+// (#12470) 设置排序模式并重排。当前项按路径锚定（applyPaths），下标更新后
+// 胶片条/图片预读(preloadOrder)/视频预读(cur±1)/导航全部跟随新序。
+// 非属主线程调用转为请求，由主线程 pollAsyncSort 下一帧应用（同
+// navigate_to 的 deferredNavigateAbs 模式）— API 对任意线程安全。
+void ImageList::setSortMode(int mode, bool ascending) {
+    if (mode < 0 || mode > (int)SortMode::Size) return;
+    if (std::this_thread::get_id() != m_ownerTid) {
+        m_reqSortMode.store(mode, std::memory_order_relaxed);
+        m_reqSortAsc.store(ascending, std::memory_order_relaxed);
+        return;
+    }
+    applySortMode(mode, ascending);
+}
+
+void ImageList::applySortMode(int mode, bool ascending) {
+    if (mode == m_sortMode && ascending == m_sortAscending) return;
+    m_sortMode = mode;
+    m_sortAscending = ascending;
+    if (!m_list) return;
+    m_list->sortMode.store(mode, std::memory_order_relaxed);
+    m_list->sortAsc.store(ascending, std::memory_order_relaxed);
+    if (m_list->scanning.load(std::memory_order_acquire)) {
+        // 目录扫描进行中：后台线程最终排序读取最新 spec，完成即按新序应用；
+        // 不打断扫描（sort-only 的 gen bump 会丢弃扫描尚未发布的文件发现）。
+        return;
+    }
+    if (entries.size() <= 1) return;
+    std::vector<fs::path> paths;
+    paths.reserve(entries.size());
+    for (auto& e : entries) paths.push_back(e.path);
+    startAsyncSortOnly(fs::path(), std::move(paths));
 }
 
 bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
@@ -455,6 +564,11 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
 }
 
 bool ImageList::pollAsyncSort() {
+    // 主线程消费跨线程排序请求（debug-server lua worker 等入口）
+    if (std::this_thread::get_id() == m_ownerTid) {
+        int req = m_reqSortMode.exchange(-1, std::memory_order_acq_rel);
+        if (req >= 0) applySortMode(req, m_reqSortAsc.load(std::memory_order_relaxed));
+    }
     if (!m_list || !m_list->ready.load(std::memory_order_acquire))
         return false;
 
@@ -623,12 +737,15 @@ int ImageList::addPluginFiles(const fs::path& inputDir,
     }
 
     if (added > 0) {
-        // 快速逻辑名重排；Explorer 视图顺序异步对齐
+        // 快速按当前排序 spec 重排立即生效（与后台排序同一比较器）
         std::vector<fs::path> paths;
         paths.reserve(entries.size());
         for (auto& e : entries) paths.push_back(e.path);
-        sortProvisionalFast(paths);
+        sortProvisionalFast(paths, m_sortMode, m_sortAscending);
         applyPaths(paths);
+        // 无条件触发异步精排（bump gen 打断在途扫描）：扫描线程的最终快照
+        // 是其启动时的枚举视图，可能不含刚添加的文件 — 若让它发布，
+        // applyPaths 会把不在快照里的新文件从列表中丢弃。
         startAsyncSortOnly(inputDir, std::move(paths));
 
         dbgPrint("[ImageList] Added %d plugin-format files from directory\n", added);
@@ -649,12 +766,14 @@ bool ImageList::addFile(const fs::path& p) {
     entries.push_back(e);
     sources.push_back(pathToUtf8(fs::absolute(p, ec)));
 
-    // 快速逻辑名重排立即生效；Explorer 精排后台异步对齐（同 addPluginFiles）
+    // 快速按当前排序 spec 重排立即生效；后台异步精排同 spec 对齐。
+    // 无条件触发（bump gen 打断在途扫描）：在途扫描的最终快照可能不含
+    // 该新文件，若由它发布，applyPaths 会把新文件从列表中丢弃。
     fs::path dir = p.parent_path();
     std::vector<fs::path> paths;
     paths.reserve(entries.size());
     for (auto& en : entries) paths.push_back(en.path);
-    sortProvisionalFast(paths);
+    sortProvisionalFast(paths, m_sortMode, m_sortAscending);
     applyPaths(paths);
     if (fs::is_directory(dir, ec))
         startAsyncSortOnly(dir, std::move(paths));

@@ -2217,6 +2217,38 @@ static bool cb_ui_begin_popup_context_item(const char* id) {
     return ImGui::BeginPopupContextItem(id);
 }
 
+// ---- v42: Submenu + file-list sort (#12470) ----
+static bool cb_ui_begin_menu(const char* label, bool enabled) {
+    return ImGui::BeginMenu(label, enabled);
+}
+static void cb_ui_end_menu() {
+    ImGui::EndMenu();
+}
+static void cb_sort_file_list(int mode, int ascending) {
+    g_viewer.images.setSortMode(mode, ascending != 0);
+}
+static void cb_get_file_sort_spec(int* outMode, int* outAscending) {
+    if (outMode) *outMode = g_viewer.images.sortMode();
+    if (outAscending) *outAscending = g_viewer.images.sortAscending() ? 1 : 0;
+}
+
+// ---- v43: 最近提交项右侧的矢量对勾 (#12470续) ----
+// ImGui::RenderCheckMark 同款纯矢量绘制(与 MenuItem selected 勾一致),
+// 不依赖字体字形 — 任意语言/字体环境渲染一致。画在最近项矩形右缘内侧,
+// 垂直居中(菜单项内文字之后)。
+static void cb_ui_draw_item_checkmark() {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    ImVec2 bmin = ImGui::GetItemRectMin();
+    ImVec2 bmax = ImGui::GetItemRectMax();
+    float h = bmax.y - bmin.y;
+    if (h <= 0.0f) return;
+    float sz = ImMin(h * 0.55f, ImGui::GetFontSize() * 1.1f);
+    // 右缘内收: 对勾整体落在项右端, 与文本留出间距
+    ImVec2 pos(bmax.x - sz * 1.05f, (bmin.y + bmax.y) * 0.5f - sz * 0.45f);
+    ImGui::RenderCheckMark(window->DrawList, pos,
+                           ImGui::GetColorU32(ImGuiCol_Text), sz);
+}
+
 // ---- v14: i18n and mouse position ----
 static const char* cb_tr(const char* key) {
     return I18n::instance().tr(key);
@@ -3437,6 +3469,13 @@ void PluginHost::buildHostApi() {
     m_hostApi->vfs_exists = cb_vfs_exists;
     m_hostApi->vfs_stat = cb_vfs_stat;
     m_hostApi->vfs_list = cb_vfs_list;
+    // v42 — submenu + file-list sort (#12470 filmstrip sort menu)
+    m_hostApi->ui_begin_menu = cb_ui_begin_menu;
+    m_hostApi->ui_end_menu = cb_ui_end_menu;
+    m_hostApi->sort_file_list = cb_sort_file_list;
+    m_hostApi->get_file_sort_spec = cb_get_file_sort_spec;
+    // v43 — vector checkmark right of last item (#12470续)
+    m_hostApi->ui_draw_item_checkmark = cb_ui_draw_item_checkmark;
 }
 
 // ============================================================================
