@@ -23,6 +23,9 @@
 #include "gpu_profiler.h"   // (#2316) mark: march/合成段计时细分
 #include "softbody_render.h"   // getDeformFieldForPostFX (#2191 布料跟随)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
+#include "mouse_sampler.h"   // #2663 mousesample (轨迹显示/诊断)
+#include "platform_win32.h"  // #2663 g_hwnd (轨迹显示: 客户区→屏幕px)
+#include "env.h"             // #2663 weather.cloudTrailDebug 注册
 // (#2663) 鼠标换算走共享 mouseScreenToDxPx (dx11_context.h, 风主令#12566)
 
 #include <atomic>
@@ -1046,8 +1049,11 @@ double s_lastCloudT = -1.0;
 // ── #2663 云层轨迹交互场 (鼠标轨迹 → 云层驱散/生成) ──
 // 2D 世界 XZ 累积场 (R16G16F 1024²×2 ping-pong, 域±40.96km=farKm 上限):
 //   R=生成累积 [0,1] / G=驱散累积 [0,1]; 每帧 decay(τ)+splat+saturate。
-// 模式与半径由 weather.cloudMouseBrush 滑条控制: 符号=模式, |v|=笔刷半径
-// 比例 (1.0=图片宽度一半)。
+// 模式由 weather.cloudMouseBrush 滑条符号控制; |v|=最终带宽比例 (1.0=
+// 图宽/2 观感) — #2663七轮种子模型 (风主令#12569): 轨迹线=无限细种子
+// (160m 细线, 高沉积率即时饱和可见), 云带从线上纯平滑扩散渐宽/消回
+// (Dstep≤0.2 多子步), 带体连续由 march 端 bandFloor 保证, 生成=消散的
+// 光滑逆过程, 非整块补丁。
 // march 侧调制在 ps_clouds cloudShape (wc 覆盖率) — 视/光 march 同一函数
 // → 孔洞光照穿透一致; 海洋云影同步 (dx11_ocean t13 + r21.z)。
 // 滑条归零后排空窗 (~3τ) 内继续衰减更新 = 云渐回原状而非跳变。
@@ -1073,19 +1079,32 @@ static SRWLOCK s_trailInjLock = SRWLOCK_INIT;
 static TrailInj s_trailInj[16];
 static int s_trailInjN = 0;
 
+// ── #2663六轮 轨迹显示 (风主令#12567×3): 消费侧种子线 stamps 屏幕轨迹环
+// 与当前帧 stamp 圆 — 与生成的云带同源同屏验证 (weather.cloudTrailDebug) ──
+static bool s_trailDisp = false;
+struct TrailDispPt { float x, y, r; double t; };
+static TrailDispPt s_trailDispRing[128];
+static int s_trailDispN = 0;   // 环形缓冲写满 128 后滚动覆盖
+
 
 static constexpr int kTrailRes = 1024;       // 1024² texel=80m (航迹带≈5-10 texel 起步, #2663二轮)
 static constexpr double kTrailTauGen = 8.0;  // 生成航迹云带衰减 τ (秒; contrail 持久)
 static constexpr double kTrailTauDiss = 6.0; // 驱散条带空洞愈合 τ (秒)
 static constexpr double kTrailDrainS = 24.0; // 关闭后排空窗 (~3τgen)
-static constexpr float kTrailRate = 3.2f;    // 沉积率 (#2663二轮: 快速成形)
-static constexpr float kTrailSpread = 0.35f; // 各向扩散率 (1/s; 航迹随时间加宽)
+static constexpr float kTrailRate = 12.0f;   // 沉积率 (#2663七轮: 细线种子
+                                             // 2-3帧饱和≈50ms 即时可见)
+// #2663七轮 (风主令"还是分段跳变! 鼠标轨迹线无限细作种子"):
+//   种子=160m 细线(2texel); 带体连续性由 march 端 bandFloor 密度地板保证
+//   (remap 噪声门限不再切带); 终宽 dMax=3+|v|·56 texel 由纯平滑扩散渐宽
+//   (Dstep≤0.2 多子步, 前沿连续无斑驳); 沉积率高=细线即时饱和可见。
+static unsigned s_trailUpdId = 0;             // (保留: 诊断/未来用途)
 
 struct CBTrailT {                     // 与 ps_cloud_trail.hlsl 严格一致
-    float r0[4];                      // x=decayR(生成τ), y=decayG(驱散τ), z=扩散率(dt基), w=pad
-    float r1[4];                      // x=鼠标stamp数, yzw=pad
+    float r0[4];                      // x=decayR(生成τ), y=decayG(驱散τ),
+                                      // z=Dstep(扩散子步系数≤0.2), w=pad
+    float r1[4];                      // x=stamp数, y=扩散子步数n, zw=pad
     float r2[4];                      // xy=风平流uv偏移(本帧), zw=pad
-    float splats[16][4];              // xy=worldXZ, z=radius_m, w=strength带符号
+    float splats[16][4];              // 种子线: xy=worldXZ, z=radius_m, w=strength带符号
 };
 
 static bool ensureTrailRT() {
@@ -1185,14 +1204,47 @@ static bool screenToImageUVLocal(const ImageXform& m, float px, float py,
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
+// 云层中面世界 XZ → 屏幕 px (imageUVToCloudXZ 逆变换; #2663六轮轨迹显示)
+static bool cloudXZToScreen(float x, float z, float radiusM,
+                            const weather::Params& p,
+                            const weather::State& st,
+                            const ImageXform& xf,
+                            float& sx, float& sy, float& srPx) {
+    float altMid = p.cloudAltitude + p.cloudThickness * 0.35f;
+    float horiz = sqrtf(x * x + z * z);
+    if (horiz < 1.0f) return false;
+    float pitch = atanf(altMid / horiz);
+    float yaw = atan2f(x, z);
+    float fv = p.fovVRad();
+    float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+    float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
+    float u = 0.5f + yaw / fovH;
+    float v = st.horizonV - pitch / fv;
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return false;
+    float lx = (u - 0.5f) * xf.dw, ly = (v - 0.5f) * xf.dh;
+    float px = xf.cx + xf.cosR * lx - xf.sinR * ly;
+    float py = xf.cy + xf.sinR * lx + xf.cosR * ly;
+    POINT pt{(LONG)px, (LONG)py};   // 客户区 → 屏幕 (sweepDebug 青线同域)
+    if (g_hwnd && ClientToScreen(g_hwnd, &pt)) {
+        px = (float)pt.x;
+        py = (float)pt.y;
+    }
+    sx = px;
+    sy = py;
+    float t3 = sqrtf(horiz * horiz + altMid * altMid);
+    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * t3);
+    return true;
+}
+
 // 每帧 trail 场更新: 风平流+扩散+双τ衰减 + 鼠标段 stamps (CPU)
 // (#2663二轮 风主令#12560: 对齐喷气飞机航迹 — 生成=航迹云带 / 驱散=条带
 // 空洞; 场随风漂移粘滞云介质, 随时间加宽, 双通道独立衰减)
 static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                              const weather::State& st, double now) {
     const float brush = p.cloudMouseBrush;
-    const bool brushWant = std::fabs(brush) > 0.001f && p.skyEnabled &&
-                           p.cloudCoverage > 0.003f;
+    // #2663七轮 (风主令: coverage=0 也要能测/生效): 晴空 contrail 语义 —
+    // 覆盖率门控撤除, 滑条|v|>0 且天空开即激活 (带体地板注入不依赖自然云)
+    const bool brushWant = std::fabs(brush) > 0.001f && p.skyEnabled;
     // 3D轨迹注入 pending (只探测不消耗): 独立于滑条激活 — 3D粒子航迹
     // 不应要求用户开着鼠标笔刷才生效
     bool injPending = false;
@@ -1221,18 +1273,18 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     }
     const bool dbgTrail = s_trailDbg != 0;
     float mx, my;
+    // #2663七轮: 种子=无限细细线 (160m=2texel, 风主令#12569) — 细线即时
+    // 饱和可见(kTrailRate=12), 带体从细线纯平滑扩散渐宽至 dMax 终宽
+    const float dMaxT6 = 3.0f + std::fabs(brush) * 56.0f;
+    const float seedRM = 160.0f;
     if (brushWant && dbgTrail) {
-        float rPx = std::fabs(brush) * xf.dw * 0.5f;
-        if (rPx < 3.0f) rPx = 3.0f;
         float sgn = (brush > 0.0f) ? 1.0f : -1.0f;
-        double a = now * 0.45;
+        // #2663七轮: 慢速 ~250m/s (喷气机量级, 旧0.45=4km/s 每帧甩67m胖块
+        // = "一大块一大块打补丁"观感根因之一); 带尖平滑生长
+        double a = now * 0.028;
         float wx = sinf((float)a) * 9000.0f;
         float wz = 6500.0f + cosf((float)a) * 2200.0f;
-        float altMid = p.cloudAltitude + p.cloudThickness * 0.35f;
-        float t3 = sqrtf(wx * wx + wz * wz + altMid * altMid);  // 射线长
-        trailSplatInject(wx, wz,
-                         rPx * (p.fovVRad() / (std::max)(xf.dh, 1.0f)) * t3,
-                         sgn * kTrailRate * (float)dt);
+        trailSplatInject(wx, wz, seedRM, sgn * kTrailRate * (float)dt);
     } else if (brushWant && mouseScreenToDxPx(mx, my)) {
         float iu, iv;
         bool onImg = screenToImageUVLocal(xf, mx, my, iu, iv);
@@ -1240,9 +1292,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         float xz[2], t3;
         bool projOk = onImg && iv < st.horizonV &&
                       imageUVToCloudXZ(iu, iv, p, st, xf, xz[0], xz[1], t3);
-        // 航迹带宽半径 = |v|·图宽/2 (生成带与驱散空洞同半径语义)
-        float rPx = std::fabs(brush) * xf.dw * 0.5f;
-        if (rPx < 3.0f) rPx = 3.0f;
+        // #2663四轮: 鼠标轨迹线=无限细种子 (带宽由生长剖面 k 随 |v| 渐宽,
+        // 1.0→全宽≈图宽/2 观感; 非整块拍补丁)
         float mdt = (float)((s_mTrailLastT > 0.0 && now > s_mTrailLastT)
                                 ? std::min(now - s_mTrailLastT, 0.1) : 0.016);
         s_mTrailLastT = now;
@@ -1251,10 +1302,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             float x, z, tt;
             if (nMouse >= 16 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                 return;
-            float rM = rPx * (p.fovVRad() / (std::max)(xf.dh, 1.0f)) * tt;
             cbT.splats[nMouse][0] = x;
             cbT.splats[nMouse][1] = z;
-            cbT.splats[nMouse][2] = rM;
+            cbT.splats[nMouse][2] = seedRM;
             cbT.splats[nMouse][3] = sgn * kTrailRate * mdt;
             nMouse++;
         };
@@ -1270,7 +1320,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             if (segPx > 0.45f * xf.dw) {
                 addStamp(iu, iv);    // 跨屏瞬移: 单点 (ripples 同语义)
             } else {
-                int n = (int)(segPx / (rPx * 0.4f));
+                // 种子线稠密化: ~6px/点 (近场≈60m < 种子半径, 线连续无缝)
+                int n = (int)(segPx / 6.0f);
                 if (n < 1) n = 1;
                 if (n > 16) n = 16;
                 for (int k = 1; k <= n; k++)
@@ -1279,9 +1330,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             }
         }
         if (projOk) { s_mTrailU = iu; s_mTrailV = iv; }
-        // 强度均摊到段内 stamps (总量=率×dt, 与移动速度无关)
-        if (nMouse > 1)
-            for (int k = 0; k < nMouse; k++) cbT.splats[k][3] /= (float)nMouse;
+        // #2663七轮: 每 stamp 全额沉积 (率×dt, 不再均摊) — 轨迹线上每点
+        // 途经即得满帧沉积 = 细线即时饱和可见; 段稠密化重叠沉积由场端
+        // saturate 封顶, 无过冲 (旧均摊使快速划线每点仅得 1/n = 线暗且延迟)
     } else {
         s_mTrailValid = false;
     }
@@ -1299,14 +1350,44 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     s_trailInjN = 0;
     ReleaseSRWLockExclusive(&s_trailInjLock);
 
-    // ── 更新 pass: src ping → dst pong (风平流+扩散+双τ+stamps) ──
+    // #2663六轮 轨迹显示捕获: 消费侧最终 stamps (鼠标段+3D注入) → 屏幕环
+    if (s_trailDisp && nMouse > 0) {
+        for (int k = 0; k < nMouse; k++) {
+            float sx, sy, sr;
+            if (!cloudXZToScreen(cbT.splats[k][0], cbT.splats[k][1],
+                                 cbT.splats[k][2], p, st, xf, sx, sy, sr))
+                continue;
+            s_trailDispRing[s_trailDispN % 128] = {sx, sy, sr, now};
+            s_trailDispN++;
+        }
+    }
+
+    // ── 更新 pass: src ping → dst pong (风平流+平滑扩散+双τ+stamps) ──
     cbT.r0[0] = expf(-(float)dt / (float)kTrailTauGen);    // R: 航迹云带 τ
     cbT.r0[1] = expf(-(float)dt / (float)kTrailTauDiss);   // G: 条带空洞愈合 τ
-    cbT.r0[2] = kTrailSpread * (float)dt;                  // 扩散 (时间基)
+    // #2663六轮: 纯平滑扩散 D=(dMax/1.6)²/(2τ) (连续再播种稳态宽≈dMax);
+    // 显式欧拉稳定需每子步 Dstep≤0.2 → n=ceil(D·dt/0.2) 子步
+    float dS = (dMaxT6 / 1.6f) * (dMaxT6 / 1.6f) / (2.0f * (float)kTrailTauGen);
+    int nSub = (int)ceilf(dS * (float)dt / 0.2f);
+    if (nSub < 1) nSub = 1;
+    if (nSub > 8) nSub = 8;
+    cbT.r0[2] = dS * (float)dt / (float)nSub;
     cbT.r1[0] = (float)nMouse;
+    cbT.r1[1] = (float)nSub;
     // 风平流 uv 偏移: 与 ps_clouds 噪声域 windVec·0.6 同源 → 航迹粘滞云介质
     cbT.r2[0] = st.cloudWindX * 0.6f * (float)dt / 81920.0f;
     cbT.r2[1] = st.cloudWindZ * 0.6f * (float)dt / 81920.0f;
+    // #2663五轮诊断桩 (1Hz): 场更新链路状态
+    static double s_trailDbgT = -1.0;
+    if (now - s_trailDbgT > 1.0) {
+        s_trailDbgT = now;
+        dbgPrint("[trail#2663] on=%d ps=%d nMouse=%d inj=%d brush=%.2f "
+                 "dMax=%.0f D=%.1f n=%d s0=(%.0f,%.0f,r%.0f,s%.3f) snapInit=%d\n",
+                 (int)s_trailOn, s_psTrail ? 1 : 0, nMouse, (int)injPending,
+                 brush, dMaxT6, dS, nSub, cbT.splats[0][0],
+                 cbT.splats[0][1], cbT.splats[0][2], cbT.splats[0][3],
+                 (int)s_trailSnapInit);
+    }
     int src = s_trailCur, dst = 1 - s_trailCur;
     ID3D11ShaderResourceView* srvs[1] = { s_trail[src].srv };
     drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvs, 1,
@@ -1323,6 +1404,51 @@ void trailSplatInject(float wx, float wz, float radiusM, float strength) {
     AcquireSRWLockExclusive(&s_trailInjLock);
     if (s_trailInjN < 16) s_trailInj[s_trailInjN++] = {wx, wz, radiusM, strength};
     ReleaseSRWLockExclusive(&s_trailInjLock);
+}
+
+// ── #2663六轮 云轨迹显示 (风主令#12567×3): 消费侧种子线轨迹 + 当前stamp
+// 半径圆, ImGui 前景层 — 与生成的云带同源同屏验证。env:
+//   weather.cloudTrailDebug (bool) 青=种子线轨迹(2s渐隐) 白点=本帧stamps
+//   黄圈=最新stamp半径 (云带应从黄圈内平滑渐宽生长) ──
+#include "imgui.h"
+void drawTrailDebugOverlay() {
+    // env 惰性注册 (首次调用注册一次)
+    static bool s_envDone = false;
+    if (!s_envDone) {
+        s_envDone = true;
+        Env::instance().registerBool(
+            "weather.cloudTrailDebug",
+            [] { return s_trailDisp; },
+            [](bool v) { s_trailDisp = v; },
+            "#2663 云轨迹交互显示: 青=种子线轨迹(2s渐隐) 白点=本帧stamps "
+            "黄圈=最新stamp半径(云带应从黄圈处平滑渐宽)");
+    }
+    if (!s_trailDisp || s_trailDispN <= 0) return;
+    const double now = platformGetTime();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    // 青色轨迹 (2s 渐隐; 环形缓冲按时间序)
+    ImVec2 prev{};
+    bool has = false;
+    int start = (std::max)(0, s_trailDispN - 128);
+    for (int i = start; i < s_trailDispN; i++) {
+        const TrailDispPt& q = s_trailDispRing[i % 128];
+        float age = (float)(now - q.t);
+        if (age > 2.0f) { has = false; continue; }
+        ImVec2 cur(q.x, q.y);
+        int a = (int)(230 * (1.0f - age / 2.0f));
+        if (has)
+            dl->AddLine(prev, cur, IM_COL32(0, 235, 235, a), 2.5f);
+        dl->AddCircleFilled(cur, 2.0f, IM_COL32(235, 235, 235, a));
+        prev = cur;
+        has = true;
+    }
+    // 最新 stamp 半径圆 (黄)
+    if (s_trailDispN > 0) {
+        const TrailDispPt& q = s_trailDispRing[(s_trailDispN - 1) % 128];
+        if (now - q.t < 0.5f && q.r > 1.0f)
+            dl->AddCircle(ImVec2(q.x, q.y), q.r,
+                          IM_COL32(255, 215, 0, 200), 40, 2.0f);
+    }
 }
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
@@ -1674,7 +1800,11 @@ void frame() {
         }
         cloudMaxHz = s_envHz;
     }
-    const bool cloudsOn = p.cloudCoverage > 0.003f && cloudMaxHz > 0.0f;
+    // #2663七轮 (风主令: coverage=0 也要能测/生效): 笔刷激活(含排空窗)时
+    // 云 pass 恒跑 — contrail 独立于自然覆盖 (晴空航迹); s_trailOn 为上一
+    // 帧状态(updateCloudTrail 在下方调用, 一帧滞后无感)
+    const bool cloudsOn = (p.cloudCoverage > 0.003f || s_trailOn) &&
+                          cloudMaxHz > 0.0f;
     double now = platformGetTime();
     bool runClouds = false;
     if (cloudsOn) {
@@ -2037,7 +2167,7 @@ void frame() {
     cb.fogDensity = p.fogDensity;
     cb.dayF = st.dayF;
     cb.cloudOn = (s_domeReady && s_domeShow >= 0 && s_dome[s_domeShow].srv &&
-                  p.cloudCoverage > 0.003f) ? 1.0f : 0.0f;
+                  (p.cloudCoverage > 0.003f || s_trailOn)) ? 1.0f : 0.0f;
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
     cb.cloudCoverage = p.cloudCoverage;   // 风暴整幕压暗因子输入

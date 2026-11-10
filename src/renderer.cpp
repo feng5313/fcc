@@ -45,6 +45,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
+#include "dx11_sky.h"  // drawTrailDebugOverlay (#2663 云轨迹交互显示)
 #include "warp_boot.h"   // (#2345) WARP先行期交互渲染前对齐
 extern "C" uint32_t dx11CreateColorTexture(int w, int h);
 extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d);
@@ -2647,6 +2648,9 @@ void renderFrame() {
     busy::draw();
     // #2503 鼠标扫掠轨迹可视化对比(风主令#11682): CPU轨迹 vs GPU判定轨迹
     particles::drawSweepDebugOverlay();
+    // #2663 云轨迹交互显示(风主令#12567): 种子线轨迹+stamp半径圈, 与
+    // 生成的云带同屏验证 (env weather.cloudTrailDebug)
+    dx11sky::drawTrailDebugOverlay();
     // #10645 退出确认弹窗(下载任务进行中拦截用户退出) — 无条件绘制
     // (桌面壁纸/图片隐藏模式也要能交互)
     drawExitConfirmPopup();

@@ -63,9 +63,38 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 | `POST /reload_error[?title=&label=&toast=]` body=错误文本或JSON | #2027 直发热重载报错: 追加到报错窗口(自动弹出并滚动到最新条目); body=原始多行文本 或 JSON `{text,title,label,toast}` |
 | `POST /reload_info[?label=&toast=1]` body=JSON | #2027 直发热重载成功报告: 仅报错窗口已打开时追加(关闭时静默丢弃) |
 | `GET\|POST /restart` | **#1873 重启进程**: 默认按原命令行重启; `?args=`或body `{"args":...}` 换新参数。2s延迟后start新实例+旧进程正常清理退出(workdir保留; 响应`{ok,restarting,delay_s,workdir,launch}`) |
-| `GET /screenshot?x=&y=&w=&h=[&fmt=bmp]` | 渲染帧区域抓取PNG或指定格式(缺省=图片显示区) |
+| `GET /screenshot?x=&y=&w=&h=[&layer=all\|imgui][&fmt=bmp]` | 渲染帧区域抓取PNG/BMP。**默认源=sceneTex(不含ImGui UI层!)**; `?layer=all`=swapchain后备缓冲全帧(**含全部ImGui UI层**, 验证overlay/toast/面板必用, #2219)。详见下方"截图端点详解" |
 | `GET\|POST /fs_screenshot?x=&y=&w=&h=[&fmt=bmp]` | 全屏粒子(FS)层区域抓取(#1873) |
 | `GET\|POST /model_render?src=...` | **#1877 单模型渲染PNG直出**(GET query或POST JSON body; 参数同`model.render`, 见下) |
+
+## 截图端点详解 (⚠️三个数据源, 验证UI层必看)
+
+fcc 画面由**三个独立合成层**组成, 对应三个截图端点, 用错=内容缺失:
+
+| 端点 | 数据源 | 含ImGui UI? | 坐标域 |
+|---|---|---|---|
+| `/screenshot` (默认) | sceneTex 场景纹理 | ❌ **不含** | sceneTex渲染分辨率 |
+| `/screenshot?layer=all` (或`imgui`) | swapchain后备缓冲 | ✅ **含全部UI层**(#2219) | 窗口客户区像素 |
+| `/fs_screenshot` | FS全屏粒子层回读缓冲(#1873) | ❌(粒子层自身) | FS层渲染分辨率 |
+
+**关键陷阱 (#2663实测教训)**:
+- 验证 ImGui 绘制内容 (前景overlay/Toast/面板/自定义标记) **必须加 `?layer=all`** —
+  默认 sceneTex 源静默丢掉全部 ImGui 层, 画面"看起来正常"但 UI 元素永远不出现,
+  极易误判为代码 bug (实际是截图参数错)。
+- **x/y/w/h 显式传参即覆盖默认区域**; `?x=0&y=0&w=0&h=0` 是显式空矩形 → 503
+  "capture failed"。要默认图像区裁剪就**完全省略**这四个参数 (缺省=viewer.imgRect)。
+- `?layer=all` 缺省同样裁剪图像显示区 (含其上UI层); 要全屏加显式 x=0&y=0&w=<客户区宽>&h=<客户区高>。
+- 响应头 `X-Capture-W`/`X-Capture-H` = 实际输出像素, 可核对区域是否被钳制。
+- 坐标域可能不同口径: sceneTex 渲染分辨率 ≠ 客户区像素 (缩放渲染时); layer=all 恒为客户区像素。
+
+```bat
+:: 例: 验证 ImGui 前景 overlay (默认图像区+全部UI层)
+curl "http://127.0.0.1:8621/screenshot?layer=all" -o ui.png
+:: 例: 全屏含UI (客户区全帧; 宽高按 /health 机器分辨率或 viewer.screenW/H)
+curl "http://127.0.0.1:8621/screenshot?layer=all&x=0&y=0&w=3840&h=2160" -o full.png
+:: 例: 仅场景内容(无UI)的图像区 — 与 layer=all 对比定位UI层问题
+curl "http://127.0.0.1:8621/screenshot" -o scene.png
+```
 
 ## RPC 域
 
@@ -226,6 +255,6 @@ curl "http://127.0.0.1:8620/model_render?src=particle&type=6&variant=2" -o fish.
 - **线程模型**: HTTP线程→mainThreadSync/队列→主线程执行UI操作; 不会阻塞渲染; 主循环卡顿时 trigger_sync 超时报错不挂死。
 - trigger/trigger_sync 的动作语义=按下其键盘绑定, 含编辑器模式过滤等全部行为; 编程调用不受 WantTextInput 打字保护限制。
 - /lua 执行环境=LuaJIT worker线程, 可并发多任务(结果按 taskid 路由); `?timeout` 缺省15s上限120s。
-- screenshot 只截 fcc 自渲染内容(非屏幕DC), 默认抓图片区域, 带 x/y/w/h 抓任意渲染区(像素=渲染分辨率)。#1839起默认返回PNG(RGB24), `?fmt=bmp`为兼容24bpp BMP; 编码在HTTP连接线程, 渲染线程仅做像素转储。
+- screenshot 只截 fcc 自渲染内容(非屏幕DC), 默认抓图片区域, 带 x/y/w/h 抓任意渲染区(像素=渲染分辨率); **默认不含ImGui UI层, 验证UI内容必须 `?layer=all`** (详见上方"截图端点详解")。#1839起默认返回PNG(RGB24), `?fmt=bmp`为兼容24bpp BMP; 编码在HTTP连接线程, 渲染线程仅做像素转储。
 - 安全边界: 调试模式显式开启; `fcc.exit()` / `fcc.rpc('app','exit')` / `ui.trigger('exit')` / exit action 会真实退出程序。
 - 相对路径 lua 文件: fcc_cli.exe 把子进程 cwd 固定为 exe 目录, 但会通过 `FCC_CLI_CWD` 环境变量透传调用者 cwd — 相对路径先按进程 cwd 探测、未命中按调用者 cwd 解析。

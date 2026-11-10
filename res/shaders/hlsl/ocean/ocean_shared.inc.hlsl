@@ -337,18 +337,26 @@ float oceanCloudDensity(float3 p) {
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;
+    float bandFloor = 0.0;   // #2663七轮 带体地板 (与 ps_clouds cloudShape 同构)
     // #2663 云层轨迹交互 (与 ps_clouds cloudShape 同式; 域±40.96km) —
-    // 生成=消散的光滑逆过程 (wc 不做噪声调制, 三轮风主令); 外缘 2.5km
-    // 淡出 (CLAMP 外推隐患)
+    // 生成=消散的光滑逆过程; 带密度受云密度参数控制 (×cloudDens);
+    // 竖向 vBand=hp包络∩下层软窗 (厚度拉满根治, 六轮); 外缘 2.5km 淡出
+    // (CLAMP 外推隐患)
     if (cloudBrushOn > 0.5) {
         float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float2 tr = cloudTrailTex.SampleLevel(samp, tuv, 0).rg * (ef.x * ef.y);
-        wc = max(wc, tr.r * 0.55);
+        // #2663七轮: 带体自有竖向剖面 (与 ps_clouds 同式, 云型解耦恒连续)
+        float vBand = smoothstep(0.16, 0.26, hf)
+                    * (1.0 - smoothstep(0.42, 0.55, hf));
+        bandFloor = tr.r * (1.0 - tr.g) * vBand * cloudDens;
+        wc = max(wc, tr.r * cloudDens * vBand);
         wc *= 1.0 - tr.g;
     }
     float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
+    // #2663七轮 带体密度地板: 云影航迹恒连续 (remap 噪声低谷不再切带)
+    d = max(d, bandFloor);
     if (d <= 0.004) return 0.0;
     d = saturate(d);
     d = pow(d, lerp(1.30, 0.55, hf));

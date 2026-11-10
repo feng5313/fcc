@@ -24,10 +24,17 @@ float cloudTrailOn();
 // #2663 3D轨迹注入 (任意线程安全): 世界空间轨迹点写入云轨迹场 — 与鼠标
 // 轨迹同一原理, 供 3D 粒子 (如飞行器) 飞过云层生成喷气航迹云带 /
 // 驱散条带空洞 (#12551; #12559: 泛 3D 轨迹支持, 非鸟类专属)。
-//   radiusM = 世界半径 (米); strength = 带符号沉积量 (正=云带生成 /
-//   负=空洞驱散, 建议 率×dt 尺度, 参照 dx11_sky.cpp kTrailRate)。
-//   每帧调用; 场内经风平流/扩散/双τ衰减统一演化; ring 16 满丢弃。
+//   radiusM = 种子线半径 (米; 细线 ~160m=2texel — 云带由种子纯平滑扩散
+//   渐宽, 最终带宽由滑条生长剖面控制, #2663七轮种子模型);
+//   strength = 带符号沉积量 (正=云带生成 / 负=空洞驱散, 建议 率×dt 尺度,
+//   参照 dx11_sky.cpp kTrailRate)。
+//   每帧调用; 场内经风平流/渐进生长/双τ衰减统一演化; ring 16 满丢弃。
 void trailSplatInject(float wx, float wz, float radiusM, float strength);
+
+// #2663六轮 云轨迹交互显示 (#12567×3): ImGui 前景层画消费侧种子线轨迹
+// (青线2s渐隐+白点) 与最新stamp半径 (黄圈, 云带应从黄圈处平滑渐宽),
+// 与生成的云带同源同屏验证。每帧前景绘制点调用; env weather.cloudTrailDebug。
+void drawTrailDebugOverlay();
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
 // D3DCompile; 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----

@@ -151,7 +151,10 @@ float cloudShape(float3 p, float lod) {
                 + float4(0.02, 0.20, 0.48, 0.625) * wSC
                 + float4(0.01, 0.0625, 0.78, 1.0) * wC;
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
-    if (g <= 0.0) return 0.0;
+    // #2663七轮: 早退仅限 brush 关 — 带体须在任意云型/晴空渲染 (stratus
+    // 区 g 仅覆 hf 0.02-0.11, 种子高度 hf0.35 处 g=0 → 旧版带体消失);
+    // brush 开时 g=0 区继续走链 (base 恒0, 只为带体地板)
+    if (g <= 0.0 && brushOn <= 0.5) return 0.0;
 
     // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
     // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
@@ -183,6 +186,7 @@ float cloudShape(float3 p, float lod) {
     // wb≡1 无洞, cov0.3(默认) 仅 9% 偏移 = 低覆盖观感不变
     wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
     float wc = saturate(coverage) * wb;
+    float bandFloor = 0.0;   // #2663七轮 带体密度地板 (侵蚀链后合成=恒连续)
     // ── #2663 云层轨迹交互: 覆盖率 wc 直接调制 ──
     // 生成: 轨迹处等效覆盖率地板抬升 (云带突破滑条低覆盖生成, 结构仍走
     // 3D噪声/remap = 自然云带而非实心块); 驱散: 覆盖压制 (累积=1 全穿洞)。
@@ -196,10 +200,18 @@ float cloudShape(float3 p, float lod) {
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float2 tr = trailT.SampleLevel(sampTrail, tuv, 0).rg * (ef.x * ef.y);
-        // #2663三轮 (风主令: 生成=消散的光滑逆过程): 注入 wc 不做噪声调制
-        // — 二轮 modn 调制使噪声低谷区 remap 门限过高 → 带体分段缺失
-        // ("分段跳变"根因)。带体表面纹理由既有 detail 侵蚀链承担。
-        wc = max(wc, tr.r * 0.55);
+        // #2663三轮: 注入 wc 不做噪声调制 (二轮 modn 门限=带体分段根因已撤)
+        // #2663五轮: 带密度受云密度参数控制 (×density)
+        // #2663六轮: 竖向 vBand = g包络 ∩ 层内下层软窗 (hf 0.28-0.52 渐零)
+        //   — 注入云恒不高于自然云厚度且跨云型连续, 拒绝全层高墙
+        // #2663七轮 (放大镜实锤): vBand 与自然云型 g 解耦 — 带体自有竖向
+        // 剖面 (hf 0.16→0.26 渐入 / 0.42→0.55 渐出, 中心≈hf_seed 0.35=
+        // altMid 注入高度): 晴空/stratus/cumulus 任意云型恒连续薄层
+        // (~0.6km 厚, 拒绝全层高墙); 自然云区带体与云共存融合
+        float vBand = smoothstep(0.16, 0.26, hf)
+                    * (1.0 - smoothstep(0.42, 0.55, hf));
+        bandFloor = tr.r * (1.0 - tr.g) * vBand * density;
+        wc = max(wc, tr.r * density * vBand);
         wc *= 1.0 - tr.g;
     }
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
@@ -230,6 +242,11 @@ float cloudShape(float3 p, float lod) {
     base = skRemap(base, det * 0.4 * hf
                         * lerp(0.75, 1.75, saturate(detailAmp)) * detFade,
                    1.0, 0.0, 1.0);
+
+    // #2663七轮 带体密度地板 (侵蚀链后): trNet·vBand·density — 航迹芯恒
+    // 连续实体 (噪声低谷/det侵蚀不再切成片状); 密度滑条控制浓度; 场的扩散
+    // 梯度=边缘羽化。真实 contrail 本为平滑连续条带, 无蜂窝破碎。
+    base = max(base, bandFloor);
 
     // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮)
     return pow(saturate(base), (1.0 - hf) * 0.8 + 0.5);
