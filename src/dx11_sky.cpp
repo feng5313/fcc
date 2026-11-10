@@ -1102,10 +1102,6 @@ static constexpr int kTrailRes = 2048;        // 2048² texel (域±40.96km → 
 // 只剩 风平流→τ衰减(disQ 放慢)→湍流侵蚀→R 硬归零固定 30s (完全消散)。
 // 场纹理 RGBA16F: B=生成幅年龄 / A=驱散幅年龄 (stamp 处清零逐帧累加,
 // 供湍流门控=活跃描绘处不受蚀 + 生命周期终点)。
-static constexpr double kTrailTauBand = 4.0;  // 生成带消散 τ 基准 (秒)
-static constexpr float kTrailDisQ = 0.25f;    // 十五轮(风主令#12604): 生成带
-                                              // 消散速度系数 (τ_eff=4/0.25=16s,
-                                              // 湍流侵蚀同慢; R 硬归零固定30s)
 static constexpr double kTrailTauDiss = 6.0;  // 驱散条带空洞愈合 τ (秒)
 static constexpr double kTrailDrainS = 34.0;  // 排空窗 ≥ R 硬归零 30s
 static constexpr float kTrailSeedR = 60.0f;   // 种子半径下限 (≈1.5 texel 细线)
@@ -1311,7 +1307,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 float x, z, tt;
                 if (nMouse >= 16 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                     return;
-                float lM = ampCap * 0.5f * xf.dw * fv * tt / dhPx;
+                float lM = ampCap * 0.25f * xf.dw * fv * tt / dhPx;
                 float r = std::max(lM, kTrailSeedR);   // 细滑条下限=种子细线
                 cbT.splats[nMouse][0] = x;
                 cbT.splats[nMouse][1] = z;
@@ -1326,7 +1322,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             };
             // 带半径目标 (本帧指向处, |滑条|×图宽/2) — 十五轮: stamp 直接按
             // 此加粗; 稠密化间距 = 半径·0.5 (宽核大间距, 细滑条下限=种子细线)
-            float rNow = ampCap * 0.5f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
+            float rNow = ampCap * 0.25f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
             float spcT = std::max(rNow * 0.5f, kTrailSeedR);
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
@@ -1380,7 +1376,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     float growL = frameL > 0.0f ? frameL : s_trailGrowL;
     if (frameL > 0.0f) {
         s_trailGrowL = frameL;
-        s_trailGrowPx = ampCap * 0.5f * xf.dw;   // 屏幕语义半径 (鼠标路径)
+        s_trailGrowPx = ampCap * 0.25f * xf.dw;   // 屏幕语义半径 (鼠标路径)
     }
 
     // #2663六轮/八轮 轨迹显示捕获: 种子线轨迹 (青) + 带半径目标圆 (黄) —
@@ -1397,14 +1393,14 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         }
     }
 
-    // ── 更新 pass: src ping → dst pong (风平流+膨胀渐宽+双τ+stamps+幅钳制) ──
-    cbT.r0[0] = expf(-(float)dt * kTrailDisQ / (float)kTrailTauBand);   // R:
-        // 航迹带消散 (十三轮: 速度×0.33 → τ_eff≈12s; 与成形基准分离)
+    // ── 更新 pass: src ping → dst pong (风平流+包络/愈合+湍流纹理+stamps) ──
+    // 十六轮: R 无 exp 衰减 (shader 年龄包络 0-22s 平台→30s 归零), r0[0] 弃用
+    cbT.r0[0] = 0.0f;
     cbT.r0[1] = expf(-(float)dt / (float)kTrailTauDiss);   // G: 条带空洞愈合 τ
     cbT.r0[2] = 0.0f;   // 十五轮: 波前输运已删 (stamp 直接加粗到目标半径)
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
     cbT.r1[0] = (float)nMouse;
-    cbT.r1[1] = kTrailDisQ;   // R 消散速度 (shader: τ/侵蚀/硬归零同步放慢)
+    cbT.r1[1] = 0.0f;   // 十六轮弃用 (旧 R 消散速度)
     // 风平流 uv 偏移: 与 ps_clouds 噪声域 windVec·0.6 同源 → 航迹粘滞云介质
     cbT.r2[0] = st.cloudWindX * 0.6f * (float)dt / 81920.0f;
     cbT.r2[1] = st.cloudWindZ * 0.6f * (float)dt / 81920.0f;

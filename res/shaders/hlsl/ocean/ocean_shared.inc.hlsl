@@ -350,7 +350,7 @@ float oceanCloudDensity(float3 p) {
         // #2663七轮: 带体自有竖向剖面 (与 ps_clouds 同式, 云型解耦恒连续)
         // #2663十四轮: 竖向=固定米数窄窗 (恒线状, 与云厚度无关) + 结构
         // 不乘 cloudDens (密度滑条只影响渲染浓淡) — 与 ps_clouds 同步
-        float vHalf = clamp(cloudThick * 0.04, 30.0, 120.0)
+        float vHalf = clamp(cloudThick * 0.04, 150.0, 240.0)
                     / max(cloudThick, 1.0);
         float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
                     * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));

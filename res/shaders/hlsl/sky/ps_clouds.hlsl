@@ -215,7 +215,10 @@ float cloudShape(float3 p, float lod) {
         // 30, 120)m 绕种子面) — 恒"线状"种子, 与云厚度无关; 旧 hf 比例窗
         // 在厚层=数百米竖帷幕 → 生成"饼状"。水平半径由场输运长到目标 L,
         // 竖向恒细 = 不规则棒状云带 (噪声 n 调制=不规则)
-        float vHalf = clamp(cloudThick * 0.04, 30.0, 120.0)
+        // #2663十六轮: 下限 150m — 旧 30m 下限时带高 60m < march 步进竖向
+        // 采样 (44~88m) = 逐射线量化 = 竖直方向断裂根因 (w2_22-40-35.png);
+        // 300m 带高 ≥3.4 步连续, 对厚层仍线状 (~19% 层高)
+        float vHalf = clamp(cloudThick * 0.04, 150.0, 240.0)
                     / max(cloudThick, 1.0);
         float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
                     * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
