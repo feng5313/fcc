@@ -137,6 +137,7 @@ bool Params::operator==(const Params& o) const {
            cloudWind == o.cloudWind && cloudWindDir == o.cloudWindDir &&
            cloudDetail == o.cloudDetail &&
            cloudEvolve == o.cloudEvolve &&
+           cloudMouseBrush == o.cloudMouseBrush &&
            waveHeight == o.waveHeight && waveLength == o.waveLength &&
            waveChoppy == o.waveChoppy && waveDetail == o.waveDetail &&
              waveSpeed == o.waveSpeed && camHeight == o.camHeight &&
@@ -191,6 +192,7 @@ std::string paramsToJsonString(const Params& p) {
     j["cloudWindDir"] = p.cloudWindDir;
     j["cloudDetail"] = p.cloudDetail;
     j["cloudEvolve"] = p.cloudEvolve;
+    j["cloudMouseBrush"] = p.cloudMouseBrush;   // #2663 云层鼠标轨迹交互
     j["waveHeight"] = p.waveHeight;
     j["waveLength"] = p.waveLength;
     j["waveChoppy"] = p.waveChoppy;
@@ -257,6 +259,11 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudWindDir = getF("cloudWindDir", out.cloudWindDir);
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
         out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 1.0f);  // 0~1 (#2589 范围收窄, 旧档>1压到上限)
+        {
+            // #2663 云层鼠标轨迹交互 -1~1 (旧档缺省 0=关)
+            float b = getF("cloudMouseBrush", 0.0f);
+            out.cloudMouseBrush = (std::max)(-1.0f, (std::min)(1.0f, b));
+        }
         out.waveHeight = getF("waveHeight", out.waveHeight);
         out.waveLength = getF("waveLength", out.waveLength);
         out.waveChoppy = getF("waveChoppy", out.waveChoppy);
@@ -347,6 +354,7 @@ void copySkyFields(Params& dst, const Params& src) {
     dst.cloudWindDir = src.cloudWindDir;
     dst.cloudDetail = src.cloudDetail;
     dst.cloudEvolve = src.cloudEvolve;
+    dst.cloudMouseBrush = src.cloudMouseBrush;   // #2663 云层轨迹交互
 }
 
 // 海洋域字段 (waterSection 面板可调项, 不含 oceanEnabled)
@@ -1142,6 +1150,12 @@ void registerEnv() {
                       [](double v) { params().cloudEvolve =
                           (float)(v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v)); },
                        "云内部演化速度 0~1");
+    env.registerFloat("weather.cloudMouseBrush",
+                      [] { return params().cloudMouseBrush; },
+                      [](double v) { params().cloudMouseBrush =
+                          (float)(v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v)); },
+                      "云层轨迹交互 -1驱散~+1生成 (|v|=航迹带宽比例, "
+                      "0=关; 鼠标轨迹 #2663)");
     env.registerFloat("weather.starIntensity",
                       [] { return params().starIntensity; },
                       [](double v) { params().starIntensity = (float)v; },

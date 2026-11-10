@@ -442,6 +442,13 @@ bool dx11ReadbackUI(uint8_t* buffer, int w, int h);
 /// 逻辑=鼠标事件混乱)。仅 fast 模式可能为 true。
 bool dx11FastPresentOwed();
 
+/// (#2663) 鼠标屏幕px → DX backbuffer px 统一换算: mousesample 平滑屏幕
+/// 坐标 → ScreenToClient → DX 像素 → flipH 镜像(编辑器模式不镜像)。
+/// 水波调用点(main_dx11)/云层轨迹交互(dx11_sky)共用同一实现, 防重复
+/// 漂移 (#2663 风主令#12566: 鼠标轨迹获取复用已有代码)。
+/// 返回 false = 尚无有效鼠标采样。
+bool mouseScreenToDxPx(float& mx, float& my);
+
 // 捕获当前离屏场景到staging buffer (不修改backbuffer, 不影响后续Present)
 // 用于粒子碰撞: 在图片渲染后、粒子渲染前调用
 void dx11CaptureBackground(uint8_t* buffer, int w, int h);

@@ -6753,37 +6753,10 @@ static int mainImpl(int argc, char** argv) {
 
                 if (rp.perspective < 0.0f) rp.perspective = 0.0f;
                 if (rp.perspective > 1.0f) rp.perspective = 1.0f;
-                // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
+                // 屏幕 → 客户区 → DX backbuffer 像素 (统一实现, 与高度场
+                // 顶左原点一致; #2663 风主令#12566 抽为共享函数)
                 float mx = 0.0f, my = 0.0f;
-                {
-                    const auto& ms = mousesample::get();   // 统一鼠标源(固定频率平滑,帧率无关)
-                    POINT pt{(LONG)ms.smX, (LONG)ms.smY};  // smX/smY 为屏幕坐标(像素,原点左上)
-                    if (g_hwnd && ScreenToClient(g_hwnd, &pt)) {
-                        RECT rc = {};
-                        GetClientRect(g_hwnd, &rc);
-                        float cw = (float)(rc.right - rc.left);
-                        float ch = (float)(rc.bottom - rc.top);
-                        if (cw < 1.0f) cw = 1.0f;
-                        if (ch < 1.0f) ch = 1.0f;
-                        mx = (float)pt.x * (float)g_dx11.width / cw;
-                        my = (float)pt.y * (float)g_dx11.height / ch;
-                    } else {
-                        float sx = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
-                        float sy = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
-                        mx = ms.smX * (float)g_dx11.width / sx;
-                        my = ms.smY * (float)g_dx11.height / sy;
-                    }
-                }
-                // 翻转下鼠标X绕图像显示中心(RT像素, 与dx11FlipFrameH
-                // 同轴)镜像 — 水波落点/轨迹贴合光标所见位置; 编辑器模式不镜像(同渲染
-                // 门禁)。inside的RT矩形判定在居中图下自映射; mouseOnImage为图像AABB
-                // 中心对称判定, 镜像不改变语义; fx mask检查用镜像值=视觉mask一致
-                if (g_viewer.flipHRendered() && !editor::isEditorActive() &&
-                    g_viewer.screenW > 0.0f) {
-                    float sxScale = (float)g_dx11.width / g_viewer.screenW;
-                    float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
-                    mx = 2.0f * cxPx - mx;
-                }
+                if (!mouseScreenToDxPx(mx, my)) { mx = my = 0.0f; }
                 // 鼠标轨迹水波: 水波粒子在跑 或 海洋水体模式 (#9656三轮: 海洋
                 // 开启+水面mask时鼠标交互同样驱动高度场 — 无水波发射器时旧版
                 // inside=false = 鼠标波纹无响应) (与面板当前选中类型无关)

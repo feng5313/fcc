@@ -13,8 +13,21 @@
 
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
+struct ID3D11ShaderResourceView;
 
 namespace dx11sky {
+
+// #2663 轨迹交互场 (海洋云影同步消费; null=未就绪)
+ID3D11ShaderResourceView* cloudTrailSrv();
+// #2663 轨迹交互对云 march 生效标志 (含关闭后排空窗)
+float cloudTrailOn();
+// #2663 3D轨迹注入 (任意线程安全): 世界空间轨迹点写入云轨迹场 — 与鼠标
+// 轨迹同一原理, 供 3D 粒子 (如飞行器) 飞过云层生成喷气航迹云带 /
+// 驱散条带空洞 (#12551; #12559: 泛 3D 轨迹支持, 非鸟类专属)。
+//   radiusM = 世界半径 (米); strength = 带符号沉积量 (正=云带生成 /
+//   负=空洞驱散, 建议 率×dt 尺度, 参照 dx11_sky.cpp kTrailRate)。
+//   每帧调用; 场内经风平流/扩散/双τ衰减统一演化; ring 16 满丢弃。
+void trailSplatInject(float wx, float wz, float radiusM, float strength);
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138 主线程帧路径永不做
 // D3DCompile; 编译/报错期间旧 shader 继续渲染 = 画面与UI不卡) ----
@@ -34,6 +47,8 @@ struct ShaderBuild {
     ID3DBlob* psSkyUp = nullptr;  // (#2316令1方案①) 低RT合成上采样
                                    // blit PS(内联源,可选: 失败中低档
                                    // 全分辨率路径不回归)
+    ID3DBlob* psTrail = nullptr;  // #2663 云轨迹场更新PS(文件源,可选:
+                                   // 失败保留旧, 交互停用)
     void release();
 };
 /// 任意线程: 收集全族源码快照后**并行编译**产 blob(#2349; 源码经

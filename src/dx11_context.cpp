@@ -108,6 +108,40 @@ namespace render { void dx11FlushRetiredTextures(); }
 #include "viewer.h"
 void dx11FsOverlayFlipH(float mirrorUC);
 
+// (#2663) 鼠标屏幕px → DX backbuffer px 统一换算 (水波调用点/云层轨迹
+// 交互共用; 风主令#12566: 复用单一实现, 不在消费方重复展开)
+#include "mouse_sampler.h"
+namespace editor { bool isEditorActive(); }  // photo_editor/editor.h
+bool mouseScreenToDxPx(float& mx, float& my) {
+    const mousesample::State& ms = mousesample::get();
+    if (!ms.valid) return false;
+    POINT pt{(LONG)ms.smX, (LONG)ms.smY};
+    if (g_hwnd && ScreenToClient(g_hwnd, &pt)) {
+        RECT rc = {};
+        GetClientRect(g_hwnd, &rc);
+        float cw = (float)(rc.right - rc.left);
+        float ch = (float)(rc.bottom - rc.top);
+        if (cw < 1.0f) cw = 1.0f;
+        if (ch < 1.0f) ch = 1.0f;
+        mx = (float)pt.x * (float)g_dx11.width / cw;
+        my = (float)pt.y * (float)g_dx11.height / ch;
+    } else {
+        float sx = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
+        float sy = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
+        mx = ms.smX * (float)g_dx11.width / sx;
+        my = ms.smY * (float)g_dx11.height / sy;
+    }
+    // flipH 镜像 (RT像素, 绕图像显示中心, 与 dx11FlipFrameH 同轴;
+    // 编辑器模式不镜像 — 与渲染门禁一致)
+    if (g_viewer.flipHRendered() && !editor::isEditorActive() &&
+        g_viewer.screenW > 0.0f) {
+        float sxScale = (float)g_dx11.width / g_viewer.screenW;
+        float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
+        mx = 2.0f * cxPx - mx;
+    }
+    return true;
+}
+
 // 动态加载函数指针
 typedef HRESULT (WINAPI *PFN_D3D11CreateDevice)(
     IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,

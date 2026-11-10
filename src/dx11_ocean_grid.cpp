@@ -649,10 +649,10 @@ void draw(const DrawCtx& ctx) {
     if (!ctx.cbData || ctx.cbSize != 416) return;   // CBOcean 布局一致性 (r0~r25, #2218 +r25)
     if (!ensureDepth(ctx.w, ctx.h)) return;
 
-    // PS t0~t11 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
+    // PS t0~t13 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
     // 给主管线留陌生绑定 — 本 pass 自绑全部槽位, 恢复入态)
-    ID3D11ShaderResourceView* srvGet[12] = {};
-    g_dx11.context->PSGetShaderResources(0, 12, srvGet);
+    ID3D11ShaderResourceView* srvGet[14] = {};
+    g_dx11.context->PSGetShaderResources(0, 14, srvGet);
     ID3D11SamplerState* sampGet[3] = {};
     g_dx11.context->PSGetSamplers(0, 3, sampGet);
     // VS/IA/RS/OM 同纪律保存恢复 (虽然下帧 drawQuad 全量覆盖, pass 自身
@@ -731,12 +731,14 @@ void draw(const DrawCtx& ctx) {
         if (s_noPs) ps = nullptr;   // #2180 二分诊断: 隔离像素侧
         g_dx11.context->PSSetShader(ps, nullptr, 0);
 
-        ID3D11ShaderResourceView* srv[12] = {
+        ID3D11ShaderResourceView* srv[14] = {
             ctx.sceneSrv, ctx.maskSrv, ctx.rippleSrv, ctx.obstSrv, ctx.histSrv,
             ctx.partSrv, ctx.worleySrv, ctx.dispSrv, ctx.normSrv, ctx.skyMaskSrv,
             ctx.shoreSrv,   // t10 岸距离场 (#10150; null=纹理未绑, 深水语义)
-            ctx.deformSrv };  // t11 布料变形场 (#2191; null=布料未激活)
-        g_dx11.context->PSSetShaderResources(0, 12, srv);
+            ctx.deformSrv,  // t11 布料变形场 (#2191; null=布料未激活)
+            nullptr,        // t12 保留
+            ctx.trailSrv }; // t13 云轨迹交互场 (#2663)
+        g_dx11.context->PSSetShaderResources(0, 14, srv);
         ID3D11SamplerState* samps[3] = { ctx.sampClamp, ctx.sampClamp, ctx.sampWrap };
         g_dx11.context->PSSetSamplers(0, 3, samps);
         // VS: t7 位移图 + s1 WRAP LINEAR (FFT 位移采样)
@@ -806,8 +808,8 @@ void draw(const DrawCtx& ctx) {
     }
 
     // 恢复主管线绑定 (#9656十六轮驱动崩溃修复纪律)
-    g_dx11.context->PSSetShaderResources(0, 12, srvGet);
-    for (int i = 0; i < 12; i++) if (srvGet[i]) srvGet[i]->Release();
+    g_dx11.context->PSSetShaderResources(0, 14, srvGet);
+    for (int i = 0; i < 14; i++) if (srvGet[i]) srvGet[i]->Release();
     g_dx11.context->PSSetSamplers(0, 3, sampGet);
     for (int i = 0; i < 3; i++) if (sampGet[i]) sampGet[i]->Release();
     // VS/IA/RS/OM 恢复入态

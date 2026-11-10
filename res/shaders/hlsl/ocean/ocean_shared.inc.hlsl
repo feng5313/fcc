@@ -37,7 +37,7 @@ cbuffer CB : register(b0) {
     float4 r19;  // x=云影强度, y=cloudBase, z=cloudThick, w=cloudEvolve (#2100云影)
     float4 r20;  // xy=云风m/s世界xz, z=cloudDensity, w=保留 (#2100云影)
     float4 r21;  // x=oceanHorizon 水面线框bbox顶边=海洋几何地平线 (#10112);
-                 // y=#2564 hdrOut(1=主RT线性光)
+                 // y=#2564 hdrOut(1=主RT线性光); z=#2663 云轨迹交互开关(与天空云同步)
     float4 r22;  // #2180 网格pass: xy=clipmap原点世界xz, z=gridOn(本入口恒1), w=保留
     float4 r23;  // #2191 x=deformOn(布料变形场有效), y=deformDiv(网格分度);
                  // zw=#2218 水流平流累计偏移(世界xz m, CPU积分 — 拖流速滑条连续)
@@ -101,6 +101,7 @@ cbuffer CB : register(b0) {
 #define morphPhase   r20.w   // #2589 演化相位(CPU积分实时连续; dx11_ocean已填)
 #define oceanHorizon r21.x
 #define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
+#define cloudBrushOn r21.z    // #2663 云轨迹交互 (云影与天空云同步调制)
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
@@ -132,8 +133,10 @@ Texture2DArray fftNormTex : register(t8);  // FFT 法线图 xy=梯度 z=Jxx w=�
 Texture2D skyMaskTex : register(t9);  // 天空线框 mask (#10112: 重叠带动态全遮盖)
 Texture2D<float> shoreDistTex : register(t10);  // #10150 岸距离场 R32F (米,
                                                 // 水>0岸<0; CPU EDT 连续场)
-StructuredBuffer<float4> deformBuf : register(t11);  // #2191 布料变形场 (主图 VS 同款;
-                                                     // deformOn=0 时保证不访问, null 安全)
+    StructuredBuffer<float4> deformBuf : register(t11);  // #2191 布料变形场 (主图 VS 同款;
+                                                      // deformOn=0 时保证不访问, null 安全)
+    Texture2D cloudTrailTex : register(t13);  // #2663 云层轨迹交互场 (dx11_sky 同一张;
+                                              // cloudBrushOn=0 时保证不访问, null 安全)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 SamplerState sampW : register(s2);   // WRAP (#9656二轮: worley平铺采样)
@@ -334,6 +337,17 @@ float oceanCloudDensity(float3 p) {
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;
+    // #2663 云层轨迹交互 (与 ps_clouds cloudShape 同式; 域±40.96km) —
+    // 生成=消散的光滑逆过程 (wc 不做噪声调制, 三轮风主令); 外缘 2.5km
+    // 淡出 (CLAMP 外推隐患)
+    if (cloudBrushOn > 0.5) {
+        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
+        float2 ef = smoothstep(0.0, 0.03, tuv)
+                  * (1.0 - smoothstep(0.97, 1.0, tuv));
+        float2 tr = cloudTrailTex.SampleLevel(samp, tuv, 0).rg * (ef.x * ef.y);
+        wc = max(wc, tr.r * 0.55);
+        wc *= 1.0 - tr.g;
+    }
     float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
     if (d <= 0.004) return 0.0;
     d = saturate(d);

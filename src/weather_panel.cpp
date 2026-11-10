@@ -262,6 +262,14 @@ void skySection() {
     sliderF(_("云演化"), &p.cloudEvolve, 0.0f, 1.0f, "%.2f");
     sliderF(_("云风速 (米/秒)"), &p.cloudWind, 0.0f, 1000.0f, "%.0f");
     sliderF(_("云风向 (度)"), &p.cloudWindDir, 0.0f, 360.0f, "%.0f");
+    // #2663 云层轨迹交互: <0 驱散 / >0 生成, |v|=航迹带宽比例(1.0=图宽一半);
+    // 生成=喷气航迹式云带 / 驱散=条带空洞, 航迹随风漂移渐宽 (0=关)
+    sliderF(_("云轨迹交互 驱散←→生成"), &p.cloudMouseBrush, -1.0f, 1.0f, "%.2f");
+    if (p.cloudMouseBrush != 0.0f) {
+        ImGui::TextDisabled("%s",
+            p.cloudMouseBrush < 0.0f ? _("鼠标轨迹处云层形成条带空洞")
+                                     : _("鼠标轨迹处生成喷气航迹式云带"));
+    }
     ImGui::Separator();
 
     // ── 天气粒子联动 (#9632/#9656): 雨/雪/冰雹 + 强度滑条 + 闪电 ──

@@ -31,6 +31,13 @@
 Texture3D cloudNoiseT : register(t7);
 SamplerState sampCN : register(s3);
 
+// #2663 云层轨迹交互场 (世界XZ 累积场, dx11_sky ping-pong 更新):
+// R=生成累积(航迹云带) [0,1] / G=驱散累积(条带空洞) [0,1]; 域 ±40.96km
+// (farKm=40 上限); 场自身随风平流粘滞云介质 (更新pass内位移, 此处绝对
+// 采样) = 喷气航迹语义; τ 衰减+扩散加宽自然消散/愈合。
+Texture2D trailT : register(t8);
+SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
+
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
     float4 r1;   // xy=cosSin(图片旋转), z=horizonV, w=fovV(弧度)
@@ -45,6 +52,7 @@ cbuffer CB : register(b0) {
     float4 r10;  // x=evolve(#9649 云演化), y=云内闪电亮度, zw=闪点dome UV (#2100)
     float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=快照冻结演化相位(已弃用) (#2100 dome架构)
     float4 r12;  // #2589 x=实时连续演化相位 morphLive (不随快照冻结, 逐帧积分)
+                 // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
 };
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
@@ -76,6 +84,7 @@ cbuffer CB : register(b0) {
 #define evolve        r10.x
 #define morphPhase    r11.w   // #2589 快照冻结演化相位 (分块一致性; 已弃用留填充)
 #define morphLive     r12.x   // #2589 实时连续演化相位 (CPU逐帧积分, 不随快照冻结)
+#define brushOn       r12.y   // #2663 云层轨迹交互 (0=跳过采样, 帧级coherent分支)
 #define cflashI       r10.y
 #define cflashX       r10.z
 #define cflashY       r10.w
@@ -174,6 +183,25 @@ float cloudShape(float3 p, float lod) {
     // wb≡1 无洞, cov0.3(默认) 仅 9% 偏移 = 低覆盖观感不变
     wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
     float wc = saturate(coverage) * wb;
+    // ── #2663 云层轨迹交互: 覆盖率 wc 直接调制 ──
+    // 生成: 轨迹处等效覆盖率地板抬升 (云带突破滑条低覆盖生成, 结构仍走
+    // 3D噪声/remap = 自然云带而非实心块); 驱散: 覆盖压制 (累积=1 全穿洞)。
+    // 采样于 march 时刻 (live, 同 morphLive 先例) — dome 分块间差异由合成端
+    // crossfade 平滑; 固定世界绝对 XZ → 鼠标持续指向处持续作用 (画笔语义)。
+    // 视/光 march 同一 cloudShape → 驱散孔洞的光照穿透一致。
+    if (brushOn > 0.5) {
+        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
+        // 域外缘 2.5km 平滑归零 (CLAMP 会把边缘 texel 无限外推 = 航迹
+        // 被直线条带延长到雾界的隐患)
+        float2 ef = smoothstep(0.0, 0.03, tuv)
+                  * (1.0 - smoothstep(0.97, 1.0, tuv));
+        float2 tr = trailT.SampleLevel(sampTrail, tuv, 0).rg * (ef.x * ef.y);
+        // #2663三轮 (风主令: 生成=消散的光滑逆过程): 注入 wc 不做噪声调制
+        // — 二轮 modn 调制使噪声低谷区 remap 门限过高 → 带体分段缺失
+        // ("分段跳变"根因)。带体表面纹理由既有 detail 侵蚀链承担。
+        wc = max(wc, tr.r * 0.55);
+        wc *= 1.0 - tr.g;
+    }
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
     // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
     // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
