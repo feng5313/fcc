@@ -1103,7 +1103,9 @@ static constexpr int kTrailRes = 2048;        // 2048² texel (域±40.96km → 
 // 场纹理 RGBA16F: B=生成幅年龄 / A=驱散幅年龄 (stamp 处清零逐帧累加,
 // 供湍流门控=活跃描绘处不受蚀 + 生命周期终点)。
 static constexpr double kTrailTauDiss = 6.0;  // 驱散条带空洞愈合 τ (秒)
-static constexpr double kTrailDrainS = 34.0;  // 排空窗 ≥ R 硬归零 30s
+static constexpr double kTrailDrainS = 160.0; // 排空窗 ≥ R 包络 150s (场需持续
+                                              // 风平流+包络演化; 旧 34s 窗后场
+                                              // 冻结=带不再随云漂移根因)
 static constexpr float kTrailSeedR = 60.0f;   // 种子半径下限 (≈1.5 texel 细线)
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2663八轮 (风主令#12583): 带半径目标 L = |滑条|×图宽/2 (屏幕语义) — 本帧
