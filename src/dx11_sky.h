@@ -25,34 +25,12 @@ float cloudTrailOn();
 // 轨迹同一原理, 供 3D 粒子 (如飞行器) 飞过云层生成喷气航迹云带 /
 // 驱散条带空洞 (#12551; #12559: 泛 3D 轨迹支持, 非鸟类专属)。
 //   radiusM = 种子线半径 (米; 细线 ~60m≈1.5texel@2048²场) **且** =带半径目标 —
-//     场以 radiusM/τgen texel/秒 膨胀渐宽, 稳态剖面 amp(d)=A·exp(-d/radiusM)
-//     (#2663八轮: 带体从细线渐渐生长, 非瞬间块);
+//     场波前输运在成形窗(1s)内连续推进到该半径, 出窗停止扩散 (#2663十二轮);
 //   strength = 带符号沉积量 (正=云带生成 / 负=空洞驱散; "喷涂 per 距离"尺度 ≈
 //     |目标幅|·间距/(2·radiusM), 参照 dx11_sky.cpp 鼠标路径) — 场端按滑条|v|
-//     钳幅 (滑条激活时), 滑条关仅3D注入时上限=1。
-//   每帧调用; 场内经风平流/渐进生长/双τ衰减统一演化; ring 16 满丢弃。
+//     钳幅 (滑条激活时; 驱散侧全额饱和=完全穿透), 滑条关仅3D注入时上限=1。
+//   每帧调用; 场内经风平流/波前输运/双τ衰减/湍流消散统一演化; ring 16 满丢弃。
 void trailSplatInject(float wx, float wz, float radiusM, float strength);
-
-// #2663八轮 轨迹场实时诊断 (updateCloudTrail 每帧写; debug-server sky域读)
-struct TrailDiag {
-    bool on = false;        // 场更新/march 生效 (含关闭后排空窗)
-    bool brushWant = false; // 滑条|v|>0.001 且天空开
-    bool injPending = false; // 3D注入 ring 有待排水项
-    int stamps = 0;         // 本帧种子点数 (鼠标段+注入)
-    float brush = 0.0f;     // 滑条值
-    float cap = 0.0f;       // 幅上限 = |滑条| (注入独立激活时=1)
-    float growL = 0.0f;     // 带半径目标 (世界 m)
-    float growPx = 0.0f;    // 同一目标的屏幕 px 半径
-    float spreadTexel = 0.0f;   // 本帧膨胀 texel (=growL/80m/τgen·dt)
-    int dbgMode = 0;        // FCC_SKY_TRAIL_DEBUG (1=合成光标轨迹 2=3D注入mover)
-    double lastT = 0.0;     // 最近一次场更新时刻 (platformGetTime)
-};
-TrailDiag cloudTrailDiag();
-
-// #2663八轮 轨迹场 GPU 回读诊断 (须主线程调用): R/G max/mean; pathOut 非空
-// → PGM(P5) 灰度落盘目检 (channel 0=R 生成带 / 1=G 驱散空洞)。调试专用。
-bool cloudTrailDump(const char* pathOut, int channel, float& rMax, float& gMax,
-                    float& rMean, float& gMean, int& res);
 
 // #2663六轮 云轨迹交互显示 (#12567×3): ImGui 前景层画消费侧种子线轨迹
 // (青线2s渐隐+白点) 与最新stamp半径 (黄圈, 云带应从黄圈处平滑渐宽),

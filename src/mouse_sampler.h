@@ -53,12 +53,4 @@ const State& get();
 /// 默认(true,false)=宽松旧语义；未喂入前不收紧（防非输入路径回归）。
 void setPointerDomain(bool topIsClient, bool overUiPanel);
 
-/// #2663八轮 调试光标覆盖（debug-server sky域/自动化注入，任意线程安全）：
-/// frames>0 期间以 (x,y)（屏幕坐标像素，同 GetCursorPos 域）作为原始光标源，
-/// 配额耗尽后恢复真实光标 — 无头环境可验证真实鼠标消费链路（水波/粒子/云轨迹）。
-void setDebugPosition(float x, float y, int frames);
-
-/// 读取当前调试覆盖状态；返回是否仍处于覆盖期。
-bool getDebugPosition(float& x, float& y, int& frames);
-
 } // namespace mousesample

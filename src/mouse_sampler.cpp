@@ -10,7 +10,6 @@
 #include "config.h"  // g_config.mouseFps
 #include "viewer.h"  // g_viewer.lastMouseX/Y（trackCursor 每渲染帧写入的单一原始源）
 
-#include <atomic>
 #include <cmath>
 #ifdef _WIN32
 #include <windows.h>  // GetAsyncKeyState / VK_LBUTTON（统一按钮读取）
@@ -26,13 +25,6 @@ double g_accum = 0.0;     // 固定步长累加器（秒）
 // 光标命中域（trackCursor 每帧喂入；默认宽松=旧全局语义，防非输入路径回归）
 bool g_topIsClient = true;
 bool g_overUiPanel = false;
-
-// #2663八轮 调试光标覆盖（debug-server sky域 / 自动化注入）：frames>0 期间以
-// (x,y)（屏幕坐标像素）代替真实光标源，耗尽后恢复真实光标 —— 与粒子
-// particleSetMouseDebug 同范式，让无头环境能验证真实鼠标消费链路。
-std::atomic<float> g_dbgX{0.0f};
-std::atomic<float> g_dbgY{0.0f};
-std::atomic<int> g_dbgFrames{0};
 
 // 平滑时间常数（秒）：与水波 dx11_ripples.cpp frame() 的 tau=0.018f 一致（以水波为基准）
 constexpr float kSmoothTau = 0.018f;
@@ -56,18 +48,9 @@ int effectiveFps() {
 /// @param dtStep 固定步长（秒）= 1/mouseFps。因 dtStep 固定，平滑系数 a 恒定，
 ///        总平滑量只取决于真实经过时间与 tau → 帧率无关。
 void stepOnce(float dtStep) {
-    // 单一原始源：trackCursor 本帧已写入 g_viewer.lastMouseX/Y（屏幕坐标像素）；
-    // #2663八轮调试覆盖激活时以注入坐标为原始源（每步消耗 1 帧配额）
-    int dbg = g_dbgFrames.load();
-    float rawX, rawY;
-    if (dbg > 0) {
-        rawX = g_dbgX.load();
-        rawY = g_dbgY.load();
-        g_dbgFrames.store(dbg - 1);
-    } else {
-        rawX = (float)g_viewer.lastMouseX;
-        rawY = (float)g_viewer.lastMouseY;
-    }
+    // 单一原始源：trackCursor 本帧已写入 g_viewer.lastMouseX/Y（屏幕坐标像素）
+    float rawX = (float)g_viewer.lastMouseX;
+    float rawY = (float)g_viewer.lastMouseY;
     g_state.rawX = rawX;
     g_state.rawY = rawY;
 
@@ -145,20 +128,6 @@ const State& get() { return g_state; }
 void setPointerDomain(bool topIsClient, bool overUiPanel) {
     g_topIsClient = topIsClient;
     g_overUiPanel = overUiPanel;
-}
-
-// #2663八轮 调试光标覆盖 API（任意线程安全；frames<=0 立即恢复真实光标）
-void setDebugPosition(float x, float y, int frames) {
-    g_dbgX.store(x);
-    g_dbgY.store(y);
-    g_dbgFrames.store(frames > 0 ? frames : 0);
-}
-
-bool getDebugPosition(float& x, float& y, int& frames) {
-    x = g_dbgX.load();
-    y = g_dbgY.load();
-    frames = g_dbgFrames.load();
-    return frames > 0;
 }
 
 } // namespace mousesample
