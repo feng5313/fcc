@@ -3741,14 +3741,13 @@ void ParticleUI::renderUI() {
             paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
                        szMax, "%.3f");
-          // 器物随机模式大小语义(#12506风主令: 完全去除随机大小, 固定用
-          // 各变体默认大小 — cs_emit直读变体shape.x×系数, 本滑条不参与)
+          // 器物随机模式大小语义(#12506/#12548风主令: 完全去除随机大小,
+          // 固定用各变体默认大小 — cs_emit直读变体shape.x×sizeScale, 本滑条不参与)
           if (particles::isArtifactType((int)spt) && paramTexIdx_ == 0 &&
               pSliderWasHovered())
             ImGui::SetTooltip("%s",
-                _(u8"随机模式: 各器物用变体默认固定大小(无随机浮动; "
-                  u8"木箱/油桶/橡木桶按上限×0.66压小), 此滑条不生效; "
-                  u8"指定变体或摆放时滑条=精确大小"));
+                _(u8"随机模式: 各器物用变体默认固定大小(无随机浮动), "
+                  u8"此滑条不生效; 指定变体或摆放时滑条=精确大小"));
           // 雨大小=彩虹占比语义提示
           if (spt == ParticleType::Rain && pSliderWasHovered())
             ImGui::SetTooltip("%s",

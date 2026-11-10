@@ -402,21 +402,18 @@
     // =贴图采空槽UV错乱。
     uint builtinDom = (pt==1u) ? 12u : 10u;
     if(variant >= builtinDom && texIdx < dynBE) texIdx = dynBE + float(variant) - 10.0;
-    // 动态mesh域(id≥18)随机模式变体尺寸 — varParams shape.x=变体默认大小(面板
-    // 域值, ×sizeScale), shape.z=变体尺寸系数(#12506木箱/油桶/橡木桶0.66)。
-    // 风主#12506令: 随机模式完全去除大小随机 → psize固定=变体默认×系数
-    // (shape.x未声明≤0的导入模型回退面板大小×系数, 方差保留零回归)。
-    // 锁定变体(extraParams.z>0.5)/摆放冻结(emitShift.z>0.5, pin每帧重钉
-    // posSize.w=面板精确值)不乘算; 乘入psize(=posSize.w)后VS视觉/物理浮力
-    // 半径/碎裂碎片继承全链同步。
+    // 动态mesh域(id≥18)随机模式变体尺寸 — varParams shape.x=变体默认大小
+    // (面板域值, ×sizeScale)。风主#12506令: 随机模式完全去除大小随机;
+    // #12548令: 发射器物粒子不随机改变大小 — psize=变体默认大小精确值
+    // (原#12506的shape.z系数0.66一并去除; shape.x未声明≤0的导入模型回退
+    // 面板大小+方差路径, 零回归)。锁定变体(extraParams.z>0.5)/摆放冻结
+    // (emitShift.z>0.5, pin每帧重钉posSize.w=面板精确值)不乘算; psize
+    // (=posSize.w)后VS视觉/物理浮力半径/碎裂碎片继承全链同步。
     if(ptOrig >= 18u && e.extraParams.z <= 0.5 && e.emitShift.z <= 0.5){
         uint rsTy = min(ptOrig, 63u);
         float4 vsVar = varParams[rsTy * 1024u + variant * 4u];
-        float rsCoef = max(vsVar.z, 0.05);
         if(vsVar.x > 0.0)
-            psize = vsVar.x * max(uTypeSizeScaleEM(rsTy), 0.0001) * rsCoef;
-        else
-            psize *= rsCoef;
+            psize = vsVar.x * max(uTypeSizeScaleEM(rsTy), 0.0001);
     }
     bool precipRT = false;
 #if defined(EMIT_U_SNOW)

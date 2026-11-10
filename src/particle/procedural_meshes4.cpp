@@ -398,30 +398,39 @@ ParticleMesh generateArtifactMesh(int kind) {
                         base + i + 1);
         }
     } else if (kind == 4) {
-        // 木箱(#2662风主#12539/#12540: 以Wooden_Crate.png为标准重做, 立方体):
-        // 面板盒(侧面竖板+顶底盖板)嵌框内 + 4竖角柱 + 上下框沿凸缘 —
+        // 木箱(#2662风主#12539/#12540+#12552: 严格对齐参考图, 立方体开口箱):
+        // 4壁竖板薄板(厚0.01, 内面即内壁) + 内底横板 + 顶/底边条圈梁 —
+        // 风主#12552令: 无钉子, 四垂直边无边条, 仅顶/底有边条;
         // 外廓恒±0.5立方(×kArtMeshScale 2.083 = 标准0.5m木箱);
-        // 板缝/木纹/钉子走贴图分区(FRAME条带钉列)
-        const UvRect face{0.03f, 0.03f, 0.97f, 0.50f};    // 前後: 竖板条
-        const UvRect side{0.03f, 0.53f, 0.97f, 0.72f};    // 侧面: 竖板条
-        const UvRect tb{0.03f, 0.75f, 0.97f, 0.90f};      // 顶底: 横板条
-        const UvRect frame{0.03f, 0.93f, 0.97f, 0.995f};  // 框木: 竖纹+钉列
-        // 面板盒(顶/底盖板凹进框沿0.06=参考图台阶感)
-        addBox(m, 0.0f, 0.0f, 0.0f, 0.44f, 0.44f, 0.44f,
-               face, side, tb);
-        // 4竖角柱(全高±0.5, 截面0.11, 外缘±0.5)
-        for (float sx : {-1.0f, 1.0f}) for (float sz : {-1.0f, 1.0f})
-            addBox(m, sx * 0.445f, 0.0f, sz * 0.445f, 0.055f, 0.5f, 0.055f,
+        // 板缝/木纹走贴图分区(FRAME条带横纹素木)
+        const UvRect face{0.03f, 0.03f, 0.97f, 0.50f};    // 前後壁: 4竖板
+        const UvRect side{0.03f, 0.53f, 0.97f, 0.72f};    // 左右壁: 4竖板
+        const UvRect tb{0.03f, 0.75f, 0.97f, 0.90f};      // 内底: 4横板
+        const UvRect frame{0.03f, 0.93f, 0.97f, 0.995f};  // 边条: 横纹素木
+        // 4壁薄板(y±0.45, 外面±0.47, 无顶盖=开口箱; 壁内面±0.46=内壁)
+        addBox(m, 0, 0, 0.465f, 0.465f, 0.45f, 0.005f, face, face, tb);
+        addBox(m, 0, 0, -0.465f, 0.465f, 0.45f, 0.005f, face, face, tb);
+        addBox(m, 0.465f, 0, 0, 0.005f, 0.45f, 0.465f, side, side, tb);
+        addBox(m, -0.465f, 0, 0, 0.005f, 0.45f, 0.465f, side, side, tb);
+        // 内底(y=0.14, ±0.455嵌壁内面内, 深凹0.36=参考图内腔进深)
+        addBox(m, 0, 0.14f, 0, 0.455f, 0.005f, 0.455f, tb, tb, tb);
+        // 箱底封板(外视被底边条遮蔽, 防仰视穿帮)
+        addBox(m, 0, -0.45f, 0, 0.465f, 0.005f, 0.465f, tb, tb, tb);
+        // 顶边条圈梁(y[0.40,0.50], 外缘±0.5内缘±0.39; 前後梁x∈±0.39与
+        // 左右梁z∈±0.5精确平铺零重叠=零z-fight, 边角对接参考图平接缝)
+        for (float sz : {-1.0f, 1.0f})
+            addBox(m, 0, 0.45f, sz * 0.445f, 0.39f, 0.05f, 0.055f,
                    frame, frame, frame);
-        // 顶/底框沿凸缘(四面圈梁, 外缘±0.5, 与角柱齐平)
-        for (float sy : {-1.0f, 1.0f}) {
-            for (float sz : {-1.0f, 1.0f})   // 前後缘梁(沿X)
-                addBox(m, 0.0f, sy * 0.445f, sz * 0.445f, 0.445f, 0.055f,
-                       0.055f, frame, frame, frame);
-            for (float sx : {-1.0f, 1.0f})   // 左右缘梁(沿Z)
-                addBox(m, sx * 0.445f, sy * 0.445f, 0.0f, 0.055f, 0.055f,
-                       0.445f, frame, frame, frame);
-        }
+        for (float sx : {-1.0f, 1.0f})
+            addBox(m, sx * 0.445f, 0.45f, 0, 0.055f, 0.05f, 0.5f,
+                   frame, frame, frame);
+        // 底边条圈梁(y[-0.50,-0.43]稍薄于顶=参考图比例)
+        for (float sz : {-1.0f, 1.0f})
+            addBox(m, 0, -0.465f, sz * 0.445f, 0.39f, 0.035f, 0.055f,
+                   frame, frame, frame);
+        for (float sx : {-1.0f, 1.0f})
+            addBox(m, sx * 0.445f, -0.465f, 0, 0.055f, 0.035f, 0.5f,
+                   frame, frame, frame);
     } else if (kind == 5) {
         // 宝箱: 基座+半椭圆挤出盖+3铁箍+锁扣
         buildTreasureChest(m);

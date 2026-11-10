@@ -499,6 +499,9 @@ float3 pbrShadeMeshArt(float3 baseColor, float2 uv, float seed,
         if(artNSlot >= 0 && artNSlot < uAtlasCount){
             // #2662 器物结构化法线: atlas同页布局采样(R=amp G/B=梯度/4编码),
             // 与albedo特征逐像素对齐 — 板缝槽/桶箍凸/标签贴面真凹凸
+            // #12548凹凸方向根修: 高度场扰动一阶公式 N = geoN − T·h_u − B·h_v
+            // (T=∂P/∂u, B=∂P/∂v; 正梯度叠加=凹槽渲染成凸脊, 木箱板缝凸出
+            // 实测即此; 符号取负后板缝凹槽/钉坑/开裂纹=凹, 箍/标签/筋带=凸)
             float4 aaN = uAtlasUVs[artNSlot];
             float2 nuv = lerp(aaN.xy, aaN.zw, rawUV);
             float3 ns = uTextureAtlas.SampleLevel(s0,
@@ -506,7 +509,7 @@ float3 pbrShadeMeshArt(float3 baseColor, float2 uv, float seed,
             float dhdx = ns.g * 4.0 - 2.0;
             float dhdy = ns.b * 4.0 - 2.0;
             float amp  = ns.r;    // 局部浮雕幅度(玻璃/釉低, 木石/缝高)
-            N_spec = geoN + (T * dhdx + B * dhdy)
+            N_spec = geoN - (T * dhdx + B * dhdy)
                           * normalStrength * (0.35 + 0.85 * amp);
         } else {
             float tileScale = normalFreq / 8.0;

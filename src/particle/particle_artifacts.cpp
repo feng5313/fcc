@@ -40,48 +40,47 @@ constexpr const char *kDensityTip =
 // 尺寸按真实物体相对比例(网球6.7cm ↔ 油桶88cm ≈ 1:13)
 // sizeMax统一100.0(风主#12349: 滑条范围0~100, pSliderFloat箭头微调
 // 步进=(max-min)*0.001=0.1); 密度默认统一0.5(风主#12290/#12349)
-// 随机模式尺寸单源(风主#12506令: 完全去除随机大小, 固定用变体默认大小):
-// size=变体默认大小(→ set_params shape.x, cs_emit随机分支直读×sizeScale),
-// randSize=变体尺寸系数(→ shape.z; 真实比例已烘焙进mesh顶点, 大型器物混排
-// 过大 → 木箱/油桶/橡木桶×0.66); 锁定变体/摆放钉定走面板精确值不受影响
+// 随机模式尺寸单源(风主#12506令: 完全去除随机大小, 固定用变体默认大小;
+// #12548令: 发射不随机改变大小 — 原#12506大型器物×0.66系数一并去除):
+// size=变体默认大小(→ set_params shape.x, cs_emit随机分支直读×sizeScale);
+// 锁定变体/摆放钉定走面板精确值不受影响
 struct ArtDef {
     const char *cn, *en, *ja, *fr, *de, *es;
     float density;    // 默认水中密度(g/cm³): 0.5=漂浮(风主令), 滑条可调
     float size, sizeMax;
-    float randSize;   // 随机模式尺寸系数(1.0=按真实比例原样)
     int count;
 };
 const ArtDef kArts[10] = {
     {"\u5564\u9152\u74f6", "Beer Bottle", "\u30d3\u30fc\u30eb\u74f6",
      "Bouteille de bi\u00e8re", "Bierflasche", "Botella de cerveza",
-       0.50f, 10.0f, 100.0f, 1.0f, 12},   // 啤酒瓶
+       0.50f, 10.0f, 100.0f, 12},     // 啤酒瓶
     {"\u6613\u62c9\u7f50", "Beverage Can", "\u7f36\u98f2\u6599",
      "Canette", "Getr\u00e4nkedose", "Lata de bebida",
-       0.50f, 10.0f, 100.0f, 1.0f, 16},     // 易拉罐
+       0.50f, 10.0f, 100.0f, 16},     // 易拉罐
     {"\u74f7\u82b1\u74f6", "Porcelain Vase", "\u78c1\u5668\u306e\u82b1\u74f6",
      "Vase en porcelaine", "Porzellanvase", "Jarr\u00f3n de porcelana",
-       0.50f, 10.0f, 100.0f, 1.0f, 8},     // 瓷花瓶
+       0.50f, 10.0f, 100.0f, 8},     // 瓷花瓶
     {"\u74e6\u7f50", "Clay Pot", "\u7d20\u713c\u304d\u306e\u58fa",
      "Pot en terre cuite", "Tonkrug", "Vasija de barro",
-       0.50f, 10.0f, 100.0f, 1.0f, 8},     // 瓦罐
+       0.50f, 10.0f, 100.0f, 8},     // 瓦罐
     {"\u6728\u7bb1", "Wooden Crate", "\u6728\u7bb1",
      "Caisse en bois", "Holzkiste", "Caja de madera",
-       0.20f, 10.0f, 100.0f, 0.66f, 6},    // 木箱(风主#12355: 0.2高浮; #12506随机上限×0.66)
+       0.20f, 10.0f, 100.0f, 6},     // 木箱(风主#12355: 0.2高浮)
     {"\u5b9d\u7bb1", "Treasure Chest", "\u5b9d\u7bb1",
      "Coffre au tr\u00e9sor", "Schatzkiste", "Cofre del tesoro",
-       0.50f, 10.0f, 100.0f, 1.0f, 6},    // 宝箱
+       0.50f, 10.0f, 100.0f, 6},    // 宝箱
     {"\u6cb9\u6876", "Oil Drum", "\u30bf\u30f3\u30af\u307e\u305f\u306f\u6cb9\u7f36",
      "Baril de p\u00e9trole", "\u00d6lfass", "Barril de petr\u00f3leo",
-       0.05f, 10.0f, 100.0f, 0.66f, 5},    // 油桶(风主#12355: 0.05高浮; #12506随机上限×0.66)
+       0.05f, 10.0f, 100.0f, 5},    // 油桶(风主#12355: 0.05高浮)
     {"\u6a61\u6728\u6876", "Oak Barrel", "\u30aa\u30fc\u30af\u6a3d",
      "Tonneau en ch\u00eane", "Eichenfass", "Barrica de roble",
-       0.20f, 10.0f, 100.0f, 0.66f, 5},    // 橡木桶(风主#12355: 0.2高浮; #12506随机上限×0.66)
+       0.20f, 10.0f, 100.0f, 5},    // 橡木桶(风主#12355: 0.2高浮)
     {"\u8db3\u7403", "Soccer Ball", "\u30b5\u30c3\u30ab\u30fc\u30dc\u30fc\u30eb",
      "Ballon de football", "Fu\u00dfball", "Bal\u00f3n de f\u00fatbol",
-       0.05f, 10.0f, 100.0f, 1.0f, 10},    // 足球(风主#12355: 0.05高浮)
+       0.05f, 10.0f, 100.0f, 10},    // 足球(风主#12355: 0.05高浮)
     {"\u7f51\u7403", "Tennis Ball", "\u30c6\u30cb\u30b9\u30dc\u30fc\u30eb",
      "Balle de tennis", "Tennisball", "Pelota de tenis",
-       0.05f, 10.0f, 100.0f, 1.0f, 20},     // 网球(风主#12355: 0.05高浮)
+       0.05f, 10.0f, 100.0f, 20},     // 网球(风主#12355: 0.05高浮)
 };
 
 // 碎片材质映射(器物变体→碎片变体): 0木 1金属 2玻璃 3瓷 4陶 5球皮
@@ -133,7 +132,7 @@ constexpr float kShardSentinelBase = 100.0f;
 std::mutex s_mtx;
 int s_type = -1;      // 器物注册成功id(-1=未注册)
 int s_shardType = -1; // 碎片类型id(-1=未注册)
-int s_normalType = -1;// #2662 器物法线贴图隐藏类型id(-1=未注册)
+int s_normalType = -1;// #2662 器物法线贴图隐藏类型id(-1=未注册/降级); 仅worker线程读写
 int s_phase = 0;      // 0=待注册 1=类型+变体已注册(待资产) 2=完成
 int s_skip = 0;       // 重试帧间隔
 
@@ -149,8 +148,9 @@ std::thread s_bgWorker;
 
 // ---- 阶段1a: 器物register_type + register_variant×10 + set_params×10 ----
 // user.x=密度(0.5默认) user.y=100+碎片类型id(碎裂哨兵) user.z=材质碎片变体
-bool runRegistration(int &typeOut, int &shardOut, int &normalOut,
-                     std::string &err) {
+// (#2662死亡螺旋教训: 法线类型注册不在本链 — 注册链任何失败会阻塞整个
+// 器物资产链导致器物全灭, 法线注册已挪到runAssets开头且失败仅降级)
+bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
     nlohmann::json out;
     nlohmann::json rt = {
         {"name", kTypeName},
@@ -320,56 +320,18 @@ bool runRegistration(int &typeOut, int &shardOut, int &normalOut,
         }
     }
 
-    // ---- #2662: 器物法线贴图隐藏类型(10槽=atlas专用结构化法线图;
-    // 不发射粒子, 仅提供槽段; albedo槽→法线槽链接表由runAssets回填) ----
-    nlohmann::json rtN = {
-        {"name", "\u5668\u7269\u6cd5\u7ebf"},   // "器物法线"
-        {"name_en", "Artifact Normals"},
-        {"behavior", 18},
-        {"variants", 10},
-        {"defaultsFrom", -1},
-        {"tex_slot_w", 256}, {"tex_slot_h", 256},
-        {"density", 0.5f},
-        {"size", 10.0f},
-        {"sizeScale", 5.0f},
-        {"hidden", true},
-        {"defaults", nlohmann::json{{"life", 10.0f},
-                                    {"speed", 0.0f}}},
-        {"count", 1},
-        {"_caller", "builtin:artifact_normals"}};
-    out = nlohmann::json::object();
-    fccrpc::rpcParticle("register_type", rtN, out);
-    if (out.contains("error")) {
-        err = out["error"];
-        return false;
-    }
-    int tyN = out.value("type", -1);
-    if (tyN < 0) { err = "normal register_type: no type id"; return false; }
-    for (int i = 0; i < 10; i++) {
-        nlohmann::json rvN = {
-            {"type", tyN},
-            {"id", std::string("artifact_normal_") + std::to_string(i + 1)},
-            {"cn", kArts[i].cn}, {"en", kArts[i].en}};
-        out = nlohmann::json::object();
-        fccrpc::rpcParticle("register_variant", rvN, out);
-        if (out.contains("error")) {
-            err = out["error"];
-            return false;
-        }
-    }
-
     // ---- C. 器物per-variant user回填: 密度+碎裂哨兵(user.y=100+碎片类型
     // id, c2门控[100,164))+材质碎片变体(user.z)+真实比例(user.w=kRealScale
     // #12366: mesh顶点已烘焙该比例, user.w仅供VS破损块piece位移∝比例,
     // 发射/钉定链不再乘算) ----
-    // shape.x=变体默认大小 / shape.z=随机模式尺寸系数(#12506风主令: 随机模式
-    // 完全去除大小随机, 固定用变体默认大小 — cs_emit随机分支直读shape.x×sizeScale
-    // ×shape.z写posSize.w; 木箱/油桶/橡木桶系数0.66压小混排观感)
+    // shape.x=变体默认大小(#12506/#12548风主令: 随机模式完全去除大小随机,
+    // 固定用变体默认大小 — cs_emit随机分支直读shape.x×sizeScale写posSize.w,
+    // 不乘任何系数); shape.z恒1.0(旧#12506系数0.66已废除, 字段保留占位)
     for (int i = 0; i < 10; i++) {
         nlohmann::json sp = {
             {"type", ty}, {"variant", i},
             {"shape", nlohmann::json::array(
-                {kArts[i].size, 1.0f, kArts[i].randSize, 0.0f})},
+                {kArts[i].size, 1.0f, 1.0f, 0.0f})},
             {"user", nlohmann::json::array(
                 {kArts[i].density,
                  kShardSentinelBase + (float)tySh,
@@ -385,7 +347,7 @@ bool runRegistration(int &typeOut, int &shardOut, int &normalOut,
     // 注册(shape全1=系数丢失), 注册完成后显式补推(与setMorphData双系统同口径)
     particleRunOnOwner([ty, tySh]() {
         for (int i = 0; i < 10; i++) {
-            float shape[4] = {kArts[i].size, 1.0f, kArts[i].randSize, 0.0f};
+            float shape[4] = {kArts[i].size, 1.0f, 1.0f, 0.0f};
             float user[4] = {kArts[i].density,
                              kShardSentinelBase + (float)tySh,
                              (float)kShardMat[i], kRealScale[i]};
@@ -399,14 +361,73 @@ bool runRegistration(int &typeOut, int &shardOut, int &normalOut,
     });
     typeOut = ty;
     shardOut = tySh;
-    normalOut = tyN;
     return true;
+}
+
+// ---- #2662: 器物法线贴图隐藏类型注册(10槽=atlas专用结构化法线图; 不发射
+// 粒子, 仅提供槽段; albedo槽→法线槽链接表由runAssets尾部回填)。
+// 死亡螺旋教训(#12546): 法线注册曾放runRegistration, 一次失败即阻塞整个
+// 器物资产链→器物全灭 — 本函数任何失败仅dbgPrint降级(s_normalType保持-1,
+// FS回退perlin路径), 器物本体照常生成显示; register_type同名幂等+
+// defineVariant同id幂等, runAssets重试时重复注册安全复用原槽 ----
+static int registerNormalType(std::string &err) {
+    nlohmann::json out;
+    nlohmann::json rtN = {
+        {"name", "\u5668\u7269\u6cd5\u7ebf"},   // "器物法线"
+        {"name_en", "Artifact Normals"},
+        {"behavior", 18},
+        {"variants", 10},
+        {"defaultsFrom", -1},
+        {"tex_slot_w", 256}, {"tex_slot_h", 256},
+        {"density", 0.5f},
+        {"size", 10.0f},
+        {"sizeScale", 5.0f},
+        {"hidden", true},
+        {"defaults", nlohmann::json{{"life", 10.0f},
+                                    {"speed", 0.0f}}},
+        {"count", 1},
+        {"_caller", "builtin:artifact_normals"}};
+    fccrpc::rpcParticle("register_type", rtN, out);
+    if (out.contains("error")) {
+        err = out["error"];
+        return -1;
+    }
+    int tyN = out.value("type", -1);
+    if (tyN < 0) {
+        err = "no type id";
+        return -1;
+    }
+    for (int i = 0; i < 10; i++) {
+        nlohmann::json rvN = {
+            {"type", tyN},
+            {"id", std::string("artifact_normal_") + std::to_string(i + 1)},
+            {"cn", kArts[i].cn}, {"en", kArts[i].en}};
+        out = nlohmann::json::object();
+        fccrpc::rpcParticle("register_variant", rvN, out);
+        if (out.contains("error")) {
+            err = out["error"];
+            return -1;
+        }
+    }
+    return tyN;
 }
 
 // ---- 阶段2: mesh变体表提交(owner) + 纹理直传(器物+碎片) ----
 // #12304: 器物mesh=切割器whole流(piece编码, VS位移/缺片解码);
 // 碎片mesh=60变体(10器物×6piece, 含断面cap+质心化)
 bool runAssets(int type, int shardType, std::string &err) {
+    // 法线类型注册(降级语义, 见registerNormalType注释)
+    if (s_normalType < 0) {
+        std::string nerr;
+        int tyN = registerNormalType(nerr);
+        if (tyN >= 0) {
+            s_normalType = tyN;   // 仅worker线程读写(见s_normalType声明)
+            dbgPrint("[artifacts] normals type=%d registered\n", tyN);
+        } else {
+            dbgPrint("[artifacts] normal register degrade: %s\n",
+                     nerr.c_str());
+        }
+    }
     std::vector<FbxMeshVarResult> artBuilds, shardBuilds;
     // #12349 碎片质心偏移(whole物体坐标系): c2碎裂spawn对齐消费(user.yzw)
     std::vector<std::array<float, 4>> shardUser;
@@ -550,31 +571,36 @@ bool runAssets(int type, int shardType, std::string &err) {
     }
     // ---- #2662: 器物专用结构化法线贴图(风主#12541) — 高度场与albedo同
     // 布局(同seed), 上传atlas 10槽 + albedo槽→法线槽链接表(主/FS双系统,
-    // FS uSlotNormal按vTexIdx查表采同uv布局法线 → 板缝/箍/标签真凹凸) ----
+    // FS uSlotNormal按vTexIdx查表采同uv布局法线 → 板缝/箍/标签真凹凸)。
+    // 任何失败仅dbgPrint降级(链接表保持-1=FS回退perlin路径), 绝不阻塞
+    // 器物资产链(死亡螺旋教训, 见registerNormalType注释) ----
     if (s_normalType >= 0) {
         const TypeMeta *tmN =
             ParticleRegistry::instance().getTypeMeta(s_normalType);
-        if (!tmN || tmN->texBase < 0) {
-            err = "normal texBase missing";
-            return false;
-        }
-        for (int i = 0; i < 10; i++) {
+        bool nOk = tmN && tmN->texBase >= 0;
+        if (!nOk)
+            dbgPrint("[artifacts] normal degrade: texBase missing\n");
+        for (int i = 0; nOk && i < 10; i++) {
             ptex::Texture nt = ptex::generateArtifactNormal(i, 2605u + (uint32_t)i);
-            if (!nt.valid()) {
-                err = "artifact normal texture empty";
-                return false;
-            }
             int nSlot = tmN->texBase + i;
-            if (!g_particleTextures->setSlotFromRGBA(
+            if (!nt.valid() || !g_particleTextures->setSlotFromRGBA(
                     nSlot, nt.data.data(), nt.width, nt.height)) {
-                err = "setSlotFromRGBA normal " + std::to_string(nSlot)
-                      + " failed";
-                return false;
+                dbgPrint("[artifacts] normal degrade: slot %d failed\n",
+                         nSlot);
+                nOk = false;
             }
         }
-        // 链接表: 器物10槽+碎片60槽 → 母体法线槽(碎片UV继承母体布局对齐)
-        auto linkAll = [tbArt = tmt->texBase, tbSh = tmtSh->texBase,
-                        tbN = tmN->texBase]() {
+        if (nOk && !g_particleSystem && !g_particleSystemFS) {
+            // init顺序保证(textures→system→meshes)此处system必就绪, 兜底降级
+            dbgPrint("[artifacts] normal degrade: systems not ready\n");
+            nOk = false;
+        }
+        if (nOk) {
+            // 链接表: 器物10槽+碎片60槽 → 母体法线槽(碎片UV继承母体布局
+            // 对齐); 槽号=registry持久分配器身份(dyn_slots稳定, relayout
+            // 只改页/UV不改槽号) — 直接用tmN/tmt/tmtSh当前值即可
+            int tbArt = tmt->texBase, tbSh = tmtSh->texBase,
+                tbN = tmN->texBase;
             for (int i = 0; i < 10; i++) {
                 int nSlot = tbN + i;
                 if (g_particleSystem)
@@ -590,14 +616,6 @@ bool runAssets(int type, int shardType, std::string &err) {
                             tbSh + i * 6 + p, nSlot);
                 }
             }
-        };
-        // 粒子系统就绪前重试等下轮worker(atlasRelayout可能改texBase,
-        // 链接必须用最终槽号 — g_particleTextures就绪即布局已定)
-        if (g_particleSystem || g_particleSystemFS) {
-            linkAll();
-        } else {
-            err = "particle systems not ready for normal links";
-            return false;
         }
     }
     return true;
@@ -621,8 +639,8 @@ static void artifactBgWorkerMain() {
         shardType = s_shardType;
     }
     if (phase == 0) {
-        int ty = -1, tySh = -1, tyN = -1;
-        if (!runRegistration(ty, tySh, tyN, err)) {
+        int ty = -1, tySh = -1;
+        if (!runRegistration(ty, tySh, err)) {
             dbgPrint("[artifacts] register retry: %s\n", err.c_str());
             return;
         }
@@ -632,11 +650,9 @@ static void artifactBgWorkerMain() {
             std::lock_guard<std::mutex> lk(s_mtx);
             s_type = ty;
             s_shardType = tySh;
-            s_normalType = tyN;   // #2662 器物法线类型
             s_phase = 1;
         }
-        dbgPrint("[artifacts] type=%d + shards=%d + normals=%d registered\n",
-                 ty, tySh, tyN);
+        dbgPrint("[artifacts] type=%d + shards=%d registered\n", ty, tySh);
         phase = 1;
     }
     if (phase == 1) {

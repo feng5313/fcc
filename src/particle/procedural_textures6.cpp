@@ -510,17 +510,17 @@ Texture makeClayPot(uint32_t seed) {
 }
 
 // ── 4 木箱(#2662重做, 参考Wooden_Crate.png): 立方体亮橙松木板条箱 ──
-// 分区(与mesh kind4 UV矩形一致): FACE u[0.03,0.97]v[0.03,0.50] 5竖板 /
-// SIDE v[0.53,0.72] 5竖板 / TOP v[0.75,0.90] 4横板 / FRAME v[0.93,0.995]
-// 素木竖纹+中央钉列
+// 分区(与mesh kind4 UV矩形一致): FACE u[0.03,0.97]v[0.03,0.50] 4竖板 /
+// SIDE v[0.53,0.72] 4竖板 / TOP v[0.75,0.90] 4横板(内底) / FRAME
+// v[0.93,0.995] 边条横纹素木 — 风主#12552令: 无钉子
 Texture makeCrate(uint32_t seed) {
     ArtTex t(256, seed);
     t.fill(96, 70, 44);
-    // 前後大区(y 8-127): 5竖板条(亮橙松木+竖木纹+中棕细缝, 参考图Wooden_Crate.png)
-    planksVertical(t, 8, 247, 8, 127, 5, 204, 160, 108, 150, 114, 70,
+    // 前後大区(y 8-127): 4竖板条(亮橙松木+竖木纹+中棕细缝, 参考图Wooden_Crate.png)
+    planksVertical(t, 8, 247, 8, 127, 4, 204, 160, 108, 150, 114, 70,
                    92, 62, 36, seed);
-    // 侧区(y 135-184): 5竖板条(稍暗一档=侧面受光差)
-    planksVertical(t, 8, 247, 135, 184, 5, 192, 150, 100, 140, 106, 64,
+    // 侧区(y 135-184): 4竖板条(稍暗一档=侧面受光差)
+    planksVertical(t, 8, 247, 135, 184, 4, 192, 150, 100, 140, 106, 64,
                    92, 62, 36, seed + 3);
     // 顶底区(y 191-230): 4横板条(板沿u延伸, 缝沿v均布, 木纹沿u横线)
     for (int y = 191; y <= 230; y++) {
@@ -543,23 +543,17 @@ Texture makeCrate(uint32_t seed) {
                       (int)(106 * tone - line * 14));
         }
     }
-    // 框木条(y 237-254): 素木竖纹(u高频v低频=竖直纹线)
+    // 边条(y 237-254): 素木横纹(u低频v高频=沿梁u向长纹线, 风主#12552无钉)
     for (int y = 237; y <= 254; y++) {
         float v = (float)y / 255.0f;
         for (int x = 8; x <= 247; x++) {
             float u = (float)x / 255.0f;
             PerlinNoise2D pnp(seed + 21);
-            float g1 = pnp.noise(u * 42.0f, v * 5.0f);
-            float g2 = pnp.noise(u * 90.0f, v * 11.0f);
+            float g1 = pnp.noise(u * 5.0f, v * 42.0f);
+            float g2 = pnp.noise(u * 11.0f, v * 90.0f);
             int d = (int)(g1 * 14 + g2 * 8);
             t.put(x, y, 188 + d, 148 + d, 98 + d);
         }
-    }
-    // 框钉列(中央v行, u均布8颗: 深坑+亮心高光)
-    for (int i = 0; i < 8; i++) {
-        float cu = 0.03f + ((float)i + 0.5f) / 8.0f * 0.94f;
-        t.disc(cu, 0.9625f, 0.010f, 0.010f, 46, 34, 22);
-        t.disc(cu, 0.9625f, 0.0045f, 0.0045f, 172, 162, 144);
     }
     return t.tex;
 }

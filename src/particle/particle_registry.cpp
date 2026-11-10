@@ -516,6 +516,16 @@ int ParticleRegistry::defineVariant(
         list.resize(varCap);
         plist.resize(varCap);
     }
+    // 幂等重注册(#2662死亡螺旋根治): 同type同id(空id退cn匹配)已定义 →
+    // 复用原槽返回。注册链中途失败重试时, 顺序分配会因"变体域全满"返回
+    // -1 → 链永远失败 → 资产永不上传(器物全灭实测: 法线段注册失败后每帧
+    // 重试, 器物本体第一个register_variant即域满死锁) — 幂等复用让重试
+    // 安全推进到真正的失败点。
+    for (int v = 0; v < varCap && v < (int)list.size(); v++) {
+        if (list[v].slot < 0) continue;
+        if (!id.empty() ? (list[v].id == id) : (list[v].cn == cn))
+            return list[v].slot;
+    }
     if (slot < 0) {
         if (isDyn) {
             // 动态类型: 槽段内顺序分配(首个空位) — 完全数据驱动

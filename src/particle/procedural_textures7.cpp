@@ -174,16 +174,10 @@ Hx artHeight(int kind, float u, float v, uint32_t seed, const NCtx& nc) {
         if (v < 0.025f) h -= 0.04f;                       // 底火痕
         break;
     }
-    case 4: {  // 木箱(#2662新分区): 竖板缝深槽+横板缝+框木纹+钉坑
-        if (v >= 0.9255f && v <= 0.9961f) {               // FRAME v[0.93,0.995]
+    case 4: {  // 木箱(#12552对齐参考图): 4竖板缝槽+横板缝+边条横纹(无钉)
+        if (v >= 0.9255f && v <= 0.9961f) {               // 边条 v[0.93,0.995]
             amp = 0.85f;
-            h += nc.s21.noise(u * 42.0f, v * 5.0f) * 0.035f;
-            for (int i = 0; i < 8; i++) {                 // 钉坑×8
-                float cu = 0.03f + ((float)i + 0.5f) / 8.0f * 0.94f;
-                if (discHit(u, v, cu, 0.9625f, 0.010f, 0.010f)) {
-                    h -= 0.30f; amp = 1.0f;
-                }
-            }
+            h += nc.s21.noise(u * 5.0f, v * 42.0f) * 0.035f; // 横纹(沿梁u向)
         } else if (v >= 0.7451f && v <= 0.9020f) {        // TOP v[0.75,0.90] 4横板
             amp = 1.0f;
             float fv = (v - 0.75f) / 0.15f;
@@ -196,7 +190,7 @@ Hx artHeight(int kind, float u, float v, uint32_t seed, const NCtx& nc) {
             if (inP > 0.94f) h -= 0.55f;                  // 横板缝槽
         } else if (v >= 0.5294f && v <= 0.7216f) {        // SIDE v[0.53,0.72]
             int pi; float inP; bool inB;
-            plankUV(u, 0.5294f, 0.7216f, v, 5, pi, inP, inB);
+            plankUV(u, 0.5294f, 0.7216f, v, 4, pi, inP, inB);
             amp = 1.0f;
             h += (hash01(pi * 97 + (int)seed + 3) - 0.5f) * 0.07f;
             float vLoc = (v - 0.5294f) / 0.1922f;
@@ -205,7 +199,7 @@ Hx artHeight(int kind, float u, float v, uint32_t seed, const NCtx& nc) {
             if (inP > 0.96f) h -= 0.55f;                  // 竖板缝槽
         } else if (v >= 0.0294f && v <= 0.5020f) {        // FACE v[0.03,0.50]
             int pi; float inP; bool inB;
-            plankUV(u, 0.0294f, 0.5020f, v, 5, pi, inP, inB);
+            plankUV(u, 0.0294f, 0.5020f, v, 4, pi, inP, inB);
             amp = 1.0f;
             h += (hash01(pi * 97 + (int)seed) - 0.5f) * 0.07f;
             float vLoc = (v - 0.0294f) / 0.4726f;
