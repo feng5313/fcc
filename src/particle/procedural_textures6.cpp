@@ -523,6 +523,9 @@ Texture makeCrate(uint32_t seed) {
     planksVertical(t, 8, 247, 135, 184, 4, 192, 150, 100, 140, 106, 64,
                    92, 62, 36, seed + 3);
     // 顶底区(y 191-230): 4横板条(板沿u延伸, 缝沿v均布, 木纹沿u横线)
+    // #12553修: 缝判据inP>0.94的fy区间[200.165,200.75]无整数行→暗缝从未
+    // 渲染(板间只剩色调差=波浪状不均条带的视觉来源) → 改inP>0.90使每板
+    // 末行(200/210/220)为1px暗缝, 4板9px+1px缝严格均分
     for (int y = 191; y <= 230; y++) {
         float fv = ((float)y - 191.0f) / 39.0f;   // 区内v归一
         float fy = fv * 4.0f;
@@ -531,7 +534,7 @@ Texture makeCrate(uint32_t seed) {
         if (pi > 3) { pi = 3; inP = 1.0f; }
         for (int x = 8; x <= 247; x++) {
             float u = (float)x / 255.0f;
-            if (inP > 0.94f) { t.put(x, y, 88, 60, 34); continue; }
+            if (inP > 0.90f && pi < 3) { t.put(x, y, 88, 60, 34); continue; }
             PerlinNoise2D pnp(seed + 7 + (uint32_t)pi * 53u);
             float g1 = pnp.noise(u * 6.0f, inP * 24.0f);
             float g2 = pnp.noise(u * 3.0f, inP * 46.0f);
