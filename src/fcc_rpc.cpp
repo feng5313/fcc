@@ -24,6 +24,9 @@
 //             remove / status
 //   plugin  — 插件枚举与插件API调用(#9647): list(已加载插件清单) /
 //             rpc_domains(插件注册的扩展RPC域) / call(定向调用插件API)
+//   sky     — 体积云轨迹交互调试 (#2663八轮): cloud_trail_mouse(调试光标
+//             覆盖注入)/cloud_trail_info(场实时诊断)/cloud_trail_field
+//             (场GPU回读统计+可选PGM落盘) — 无头验证渐渐生成/驱散全链路
 //
 // 结果缓冲: thread_local — lua worker 线程与 debug-server 每连接线程互不干扰。
 // ============================================================================
@@ -71,6 +74,10 @@
 #include "dx11_ocean_fft.h" // ocean域 — FFT级联参数/位移法线图回读 (#2218)
 #include "dx11_ocean_grid.h" // ocean域 — 网格结构快照 (#2218)
 #include "dx11_ripples.h"   // ripples域 — 注入链路统计 (#2527)
+#ifdef FCC_USE_DX11
+#include "dx11_sky.h"       // sky域 — 云轨迹交互场诊断/回读 (#2663八轮)
+#endif
+#include "mouse_sampler.h"  // sky域 — 调试光标覆盖注入 (#2663八轮)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
 #include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
@@ -1560,6 +1567,76 @@ static bool rpcRipples(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// #2663八轮 sky域 — 体积云轨迹交互调试通路 (无头验证鼠标/3D轨迹全链路):
+//   cloud_trail_mouse={x,y=屏幕px,frames} → mousesample 调试光标覆盖
+//     (frames=0 立即恢复真实光标; 覆盖期走真实鼠标消费链 mouseScreenToDxPx)
+//   cloud_trail_info → 场实时诊断快照 (on/cap/带半径/膨胀/stamps/...)
+//   cloud_trail_field={path?,channel?=0(R带/1=G空洞)} → 场GPU回读统计 +
+//     可选 PGM 灰度落盘目检 (主线程执行, 仅调试触发)
+static bool rpcSky(const char* op, const nlohmann::json& args,
+                   nlohmann::json& out) {
+#ifdef FCC_USE_DX11
+    if (!strcmp(op, "cloud_trail_mouse")) {
+        float x = args.value("x", 0.0f);
+        float y = args.value("y", 0.0f);
+        int frames = args.value("frames", 30);
+        if (frames < 0) frames = 0;
+        if (frames > 600) frames = 600;
+        mousesample::setDebugPosition(x, y, frames);
+        float dx = 0.0f, dy = 0.0f;
+        int df = 0;
+        mousesample::getDebugPosition(dx, dy, df);
+        const mousesample::State& ms = mousesample::get();
+        out["ok"] = true;
+        out["dbgX"] = dx; out["dbgY"] = dy; out["frames"] = df;
+        out["smX"] = ms.smX; out["smY"] = ms.smY; out["valid"] = ms.valid;
+        return true;
+    }
+    if (!strcmp(op, "cloud_trail_info")) {
+        dx11sky::TrailDiag d = dx11sky::cloudTrailDiag();
+        out["ok"] = true;
+        out["on"] = d.on;
+        out["brushWant"] = d.brushWant;
+        out["injPending"] = d.injPending;
+        out["stamps"] = d.stamps;
+        out["brush"] = d.brush;
+        out["ampCap"] = d.cap;
+        out["growL_m"] = d.growL;
+        out["growPx"] = d.growPx;
+        out["spreadTexelPerFrame"] = d.spreadTexel;
+        out["dbgMode"] = d.dbgMode;
+        out["lastT"] = d.lastT;
+        return true;
+    }
+    if (!strcmp(op, "cloud_trail_field")) {
+        std::string path = args.value("path", std::string());
+        int ch = args.value("channel", 0);
+        struct FieldStat { bool ok; float rMax, gMax, rMean, gMean; int res; };
+        FieldStat st = fcc::mainThreadSync<FieldStat>(
+            [path, ch] {
+                FieldStat s{};
+                float rm = 0.0f, gm = 0.0f, rmn = 0.0f, gmn = 0.0f;
+                int res = 0;
+                s.ok = dx11sky::cloudTrailDump(
+                    path.empty() ? nullptr : path.c_str(), ch,
+                    rm, gm, rmn, gmn, res);
+                s.rMax = rm; s.gMax = gm; s.rMean = rmn; s.gMean = gmn;
+                s.res = res;
+                return s;
+            },
+            FieldStat{});
+        out["ok"] = st.ok;
+        out["res"] = st.res;
+        out["channel"] = ch;
+        out["rMax"] = st.rMax; out["gMax"] = st.gMax;
+        out["rMean"] = st.rMean; out["gMean"] = st.gMean;
+        if (!path.empty()) out["path"] = path;
+        return true;
+    }
+#endif
+    return false;
+}
+
 static bool rpcOcean(const char* op, const nlohmann::json& args,
                      nlohmann::json& out) {
     // ① 切换海洋 grid 线框叠加 ({on?=toggle} — 与海洋面板 mesh线框同字段)
@@ -2106,6 +2183,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
         else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
         else if (strcmp(domain, "ripples") == 0) handled = rpcRipples(op, args, out);
+        else if (strcmp(domain, "sky") == 0) handled = rpcSky(op, args, out);
         else if (strcmp(domain, "perf") == 0) handled = rpcPerf(op, args, out);
         else {
             // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;

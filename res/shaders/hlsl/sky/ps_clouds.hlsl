@@ -208,10 +208,21 @@ float cloudShape(float3 p, float lod) {
         // 剖面 (hf 0.16→0.26 渐入 / 0.42→0.55 渐出, 中心≈hf_seed 0.35=
         // altMid 注入高度): 晴空/stratus/cumulus 任意云型恒连续薄层
         // (~0.6km 厚, 拒绝全层高墙); 自然云区带体与云共存融合
-        float vBand = smoothstep(0.16, 0.26, hf)
-                    * (1.0 - smoothstep(0.42, 0.55, hf));
-        bandFloor = tr.r * (1.0 - tr.g) * vBand * density;
-        wc = max(wc, tr.r * density * vBand);
+        // #2663七轮: vBand 与自然云型 g 解耦 — 带体自有竖向剖面, 晴空/
+        // stratus/cumulus 任意云型恒连续薄层; 自然云区带体与云共存融合
+        // #2663十轮: 窗口上移层上部 (0.46→0.56 渐入 / 0.68→0.80 渐出, 中心
+        // ≈0.62=CPU altMid 种子面): 层底注入 amb=地面反弹(暗棕)+向光 march
+        // 穿带体 od 爆表 = 暗灰椭圆块根因 (九轮实测); 层上部受光面
+        // (amb≈天空环境亮色/向光 od 短/beersT 亮环) = 白色航迹观感
+        float vBand = smoothstep(0.46, 0.56, hf)
+                    * (1.0 - smoothstep(0.68, 0.80, hf));
+        // #2663九轮: 带体密度用本地噪声 n 调制 (有纹理→受光如自然云);
+        // #2663十轮: 增益 0.5→0.32 / wc 0.42→0.32 — 旧值 τ_view 饱和不透明
+        // →带体底部自阴影发黑 (边缘 τ 小亮白、核心暗 = 实锤); 降 τ 至透光
+        // = 整带呈边缘那样的亮白。主体仍严格 ∝|v| (场幅上限=|滑条|)
+        float trNet = min(1.0, tr.r * 1.6);
+        bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * (1.0 - tr.g) * vBand * density;
+        wc = max(wc, trNet * 0.32 * density * vBand);
         wc *= 1.0 - tr.g;
     }
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);

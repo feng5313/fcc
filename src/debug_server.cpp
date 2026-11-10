@@ -494,6 +494,13 @@ nlohmann::json buildHelpJson() {
         "落点({u,v,count?,radiusPx?,strength?,sound?}; 需水面mask/水波emitter"
         "使frame()活跃; 无鼠标环境自动化验收)",
         {"stats", "inject"});
+    dom("sky",
+        "#2663八轮 体积云轨迹交互调试: cloud_trail_mouse={x,y=屏幕px,frames?}"
+        "调试光标覆盖(frames=0恢复真实光标; 覆盖期走真实鼠标消费链→云轨迹) / "
+        "cloud_trail_info=场实时诊断(on/brush/幅上限cap/带半径growL+px/膨胀"
+        "texel/stamps/dbgMode) / cloud_trail_field={path?,channel?}=场GPU回读"
+        "(R/G max+mean统计, path→PGM灰度落盘目检; 主线程执行仅调试触发)",
+        {"cloud_trail_mouse", "cloud_trail_info", "cloud_trail_field"});
     h["rpc_domains"] = std::move(doms);
 
     // ---- lua API 概览(/lua 与 --host --lua 同一环境) ----
