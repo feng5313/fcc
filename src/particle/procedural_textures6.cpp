@@ -511,8 +511,8 @@ Texture makeClayPot(uint32_t seed) {
 
 // ── 4 木箱(#2662重做, 参考Wooden_Crate.png): 立方体亮橙松木板条箱 ──
 // 分区(与mesh kind4 UV矩形一致): FACE u[0.03,0.97]v[0.03,0.50] 4竖板 /
-// SIDE v[0.53,0.72] 4竖板 / TOP v[0.75,0.90] 4横板(内底) / FRAME
-// v[0.93,0.995] 边条横纹素木 — 风主#12552令: 无钉子
+// SIDE v[0.53,0.72] 4竖板 / TOP v[0.75,0.90] 4横板(顶底盖板) / FRAME
+// v[0.93,0.995] 边条横纹素木 — 风主#12552令: 无钉子; #12553顶底封板条
 Texture makeCrate(uint32_t seed) {
     ArtTex t(256, seed);
     t.fill(96, 70, 44);
