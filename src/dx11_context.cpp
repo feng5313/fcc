@@ -3409,6 +3409,10 @@ static void uplwImageDisplayRect(RECT* out) {
     out->left = x1; out->top = y1; out->right = x2; out->bottom = y2;
 }
 
+// (#2642风主#12571) 最近渲染帧图片显示矩形 — 缩放冻结时精确擦除冻结源中
+// 图片实际位置(动画首帧已推进一步, srcRect≠冻结源图片位置), 见消费点注释。
+static RECT s_uplwLastRenderedImgRect = {0, 0, 0, 0};
+
 // (#2642) 双线性子矩形缩放拷贝 — 平移帧矩形 memcpy 的缩放推广(平移=
 // 缩放比1特例)。dst/src 均为全帧缓冲(BGRA预乘, 预乘空间线性插值语义
 // 正确), dr/sr 为其内子矩形; 采样中心对齐+边缘clamp; 缩小时简单双线性
@@ -3757,7 +3761,32 @@ void dx11Present(int syncInterval) {
                     if (!s_zoomFreezeValid) {
                         // 冻结源=s_uplwBuf(缩放开始前最后帧, 含特效画面)
                         memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
-                        uplwImageDisplayRect(&s_zoomSrcRect);
+                        // (#2642风主#12571) 采样源=冻结源图片真实矩形 — 首帧
+                        // 动画已推进一步(lerp0.4), 若按当前 scale 取 srcRect:
+                        // ①采样区裁掉图片边缘(冻结源图片在推进前位置)整动画
+                        // 期内容偏移, 结束恢复渲染时内容跳变; ②缩小时清零区
+                        // <实际图=环带残影滞留(多层重叠两来源)。dstR 逐帧按
+                        // 当前 scale 现算 → 完整图片(含其上特效+阴影)缩放。
+                        // 重冻结(反向滚轮动画间断)时 s_uplwBuf 已被间帧渲染
+                        // 更新=图片新位置, 旧位置为背景无残影(无需多点擦除,
+                        // 多擦反伤特效区域)。
+                        s_zoomSrcRect = s_uplwLastRenderedImgRect;
+                        // 冻结源中擦除图片矩形: 其内容以缩放形式呈现于dstR;
+                        // 不擦除则缩小时 dstR<srcRect, dstR 外围残留冻结源
+                        // 原图边缘 = 大图套小图多层重叠。擦除后图片外=透明
+                        // (透桌面, 同平移帧露边语义), 图片外特效静止保留
+                        // (#12468); 单帧内 memcpy+擦+blit 原子合成上屏无
+                        // 中间态, 无闪烁。
+                        {
+                            const size_t rbE = (size_t)w * 4;
+                            for (int yy = s_zoomSrcRect.top;
+                                 yy < s_zoomSrcRect.bottom; yy++)
+                                memset(s_dragFreeze +
+                                           (size_t)yy * rbE +
+                                           (size_t)s_zoomSrcRect.left * 4,
+                                       0, (size_t)(s_zoomSrcRect.right -
+                                                   s_zoomSrcRect.left) * 4);
+                        }
                         // 信息栏条带擦除(同拖动: 信息栏不跟随缩放动画)
                         double scZ = (g_viewer.screenW > 0.0)
                                          ? (double)w / g_viewer.screenW : 1.0;
@@ -3773,9 +3802,9 @@ void dx11Present(int syncInterval) {
                         }
                         s_zoomFreezeValid = true;
                         dbgPrint("[UPLW] 缩放冻结帧就绪 (%dx%d srcRect=%ld,%ld"
-                                 "-%ld,%ld)\n", w, h, s_zoomSrcRect.left,
-                                 s_zoomSrcRect.top, s_zoomSrcRect.right,
-                                 s_zoomSrcRect.bottom);
+                                 "-%ld,%ld 擦除图片旧矩形)\n", w, h,
+                                 s_zoomSrcRect.left, s_zoomSrcRect.top,
+                                 s_zoomSrcRect.right, s_zoomSrcRect.bottom);
                     }
                     // 每帧 = 冻结源全帧(特效静止) + 图片矩形缩放到当前scale
                     // (#2642性能) 合成直写DIB(platformUplwCompositeBegin
@@ -3832,6 +3861,12 @@ void dx11Present(int syncInterval) {
                     fresh && (g_viewer.textureId == 0 || !s_frameContentValid);
                 if (noImgFrame) fresh = false;
                 if (fresh) s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
+                // (#2642风主#12571) 每渲染帧记录图片实际显示矩形 — 缩放冻结
+                // 首帧动画已推进一步(lerp0.4), srcRect 按推进后 scale 计算而
+                // 冻结源(s_uplwBuf=滚轮前渲染帧)图片在推进前位置: 缩小时清零
+                // 区 < 实际图 → 环带残影整动画期滞留(多层重叠另一来源)。
+                // 本记录=冻结源图片精确位置, 冻结时一并擦除。μs 级成本。
+                if (fresh) uplwImageDisplayRect(&s_uplwLastRenderedImgRect);
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
                 // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
