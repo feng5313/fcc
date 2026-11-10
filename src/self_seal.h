@@ -223,11 +223,15 @@ inline bool sealDigest(const uint8_t* buf,
         runChunk(0);
         for (auto& t : th)
             if (t.joinable()) t.join();
-        for (uint32_t i = 1; i < nC; i++)
-            if (!okv[i]) runChunk(i);
     } else {
         runChunk(0);
     }
+    // #2664: 任何失败块(含主线程的块0、nC==1 单块路径)都由主线程补跑一次:
+    // 旧版只补跑 1..nC-1, 主线程块单次 CNG 瞬态失败(高负载下哈希对象分配
+    // 失败)即整体 false, 是构建期假失败根因之一。重跑确定性一致, 真实基础
+    // 设施故障仍返回 false, 篡改检测(mismatch)不受影响。
+    for (uint32_t i = 0; i < nC; i++)
+        if (!okv[i]) runChunk(i);
     for (uint32_t i = 0; i < nC; i++)
         if (!okv[i]) return false;
     // 汇总: MD5( u64le(L) ‖ u32le(nC) ‖ d_0… )
@@ -255,6 +259,9 @@ inline bool sealDigest(const uint8_t* buf,
 
 // 缓冲区自校验: peEnd 定位封印块(先跳 Authenticode 证书 blob), 重算 MD5 比对。
 // 兼容安装/分享程序布局([PE][封印块][尾部...])。失败置 *why, *ms=耗时(可选)。
+// #2664: *ms 在所有退出路径(含 peLayout/blockAt/sealDigest 早退)都记录 —
+// 旧版仅在末尾设置, 失败时恒打印 0.0ms, 掩盖了 "md5 failed"(CNG 瞬态) 与
+// "md5 mismatch"(内容不符) 的区分, 误导构建期随机故障定位。
 inline bool verifySelfBuf(const uint8_t* buf, size_t n, const char** why,
                           double* ms = nullptr) {
     const char* dummy = "";
@@ -262,8 +269,16 @@ inline bool verifySelfBuf(const uint8_t* buf, size_t n, const char** why,
     LARGE_INTEGER f, t0, t1;
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
+    auto stampMs = [&]() {
+        if (!ms) return;
+        QueryPerformanceCounter(&t1);
+        *ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+    };
     size_t peEnd = 0, secDir = 0;
-    if (!peLayout(buf, n, &peEnd, &secDir, why)) return false;
+    if (!peLayout(buf, n, &peEnd, &secDir, why)) {
+        stampMs();
+        return false;
+    }
     // 跳过 Authenticode 证书 blob(VA=文件偏移, signtool 置于 peEnd 处)
     size_t pos = peEnd;
     if (secDir) {
@@ -271,18 +286,23 @@ inline bool verifySelfBuf(const uint8_t* buf, size_t n, const char** why,
         if (sz && (uint64_t)va + sz <= n && va == pos) pos += sz;
     }
     const uint8_t* want = nullptr;
-    if (!blockAt(buf, n, pos, &want)) { *why = "seal block missing"; return false; }
+    if (!blockAt(buf, n, pos, &want)) {
+        *why = "seal block missing";
+        stampMs();
+        return false;
+    }
     // 哈希区间: 排除证书目录项 8B 与 checksum 8B(见 sealHashRanges)
     std::vector<std::pair<size_t, size_t>> ranges;
     sealHashRanges(buf, peEnd, secDir, ranges);
     uint8_t got[16];
-    if (!sealDigest(buf, ranges, got)) { *why = "md5 failed"; return false; }
+    if (!sealDigest(buf, ranges, got)) {
+        *why = "md5 failed";
+        stampMs();
+        return false;
+    }
     bool ok = memcmp(got, want, 16) == 0;
     if (!ok) *why = "md5 mismatch";
-    if (ms) {
-        QueryPerformanceCounter(&t1);
-        *ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
-    }
+    stampMs();
     return ok;
 }
 
