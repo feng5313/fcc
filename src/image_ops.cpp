@@ -1731,9 +1731,6 @@ void smoothZoomTo(float newTarget) {
     newTarget = std::max(newTarget, minPanelScale(g_viewer));
 
     auto& v = g_viewer;
-    // (#2642风主令) 先关闭信息栏再缩放(同拖动图片语义): 缩放期间信息栏不显示,
-    // 快照/合成帧因此不含信息栏像素=无残缺无残留; 手势结束恢复正常显示逻辑。
-    v.infoBarVisible = false;
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
     v.zoomAnimStartTime = getTimeNow();
     v.needsUpdate = true;
@@ -1764,7 +1761,6 @@ void applyZoomFactor(float factor) {
 
     v.zoomAnimStartScale = v.scale;
     v.targetScale = target;
-    v.infoBarVisible = false;   // (#2642风主令) 先关闭信息栏再缩放(同拖动语义)
     v.zoomAnimating = true;
     v.zoomAnimStartTime = getTimeNow();
     v.needsUpdate = true;
@@ -1817,11 +1813,11 @@ void zoomAtMouse(float factor, double mouseX, double mouseY) {
     float targetOffsetX = (float)mouseX - cx - ((float)mouseX - cx - v.offsetX) * (targetScale / v.scale);
     float targetOffsetY = (float)mouseY - cy - ((float)mouseY - cy - v.offsetY) * (targetScale / v.scale);
     v.targetScale = targetScale;
-    v.infoBarVisible = false;   // (#2642风主令) 先关闭信息栏再缩放(同拖动语义)
     v.zoomAnimating = true;
     v.needsUpdate = true;
     v.zoomAnimMouseX = mouseX;
     v.zoomAnimMouseY = mouseY;
+    v.showInfoBar();
 }
 
 void getZoomAnchor(double& outX, double& outY) {

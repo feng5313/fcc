@@ -423,10 +423,6 @@ struct ViewerState {
     void showInfoBar() {
         // 音乐模式可通过配置关闭信息栏
         if (isMusic && !g_config.musicInfoBar) return;
-        // (#2642风主令) 先关闭信息栏再缩放: 缩放动画期间信息栏一律不显示
-        // (同拖动图片语义) — 所有显示入口在此统一让路, 保证缩放冻结快照/
-        // 合成帧不含信息栏像素(否则信息栏残缺/残留在缩小的图片上)。
-        if (zoomAnimating) return;
         // 内嵌图片(embedded://fcc.jpg)虽然无EXIF，但信息栏应正常显示（图片模式）
         infoBarVisible = true;
         infoBarHideTime = currentTime + g_config.infoBarDurationMs / 1000.0;

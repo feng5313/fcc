@@ -6001,13 +6001,7 @@ static int mainImpl(int argc, char** argv) {
                 // 树林/草地摆动持续动画 (微风/声浪驱动) — 不可休眠
                 // 挂饰摆动同理 — 不可休眠
                 bool swayAnimating = hasWindSwayCurves() || dx11orn::shouldRun();
-                // (#2642风主令) 缩放动画期间不显示信息栏(先关闭信息栏再缩放,
-                // 同拖动图片语义) — zoomAnimating 不再触发 showInfoBar: 否则
-                // "干净帧"又带上信息栏, 快照被污染 = 合成帧信息栏残缺/残留。
-                // 拖动/旋转保持原语义(拖动期信息栏不显示由冻结源擦除保证)。
-                if (!g_viewer.zoomAnimating &&
-                    (g_viewer.rotAnimating || g_viewer.isDragging))
-                    g_viewer.showInfoBar();
+                if (animating) g_viewer.showInfoBar();
                 bool needsRefresh =
                     g_viewer.infoBarVisible ||
                     (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime);
