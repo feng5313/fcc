@@ -1185,17 +1185,19 @@ void updateViewerFrameLogic() {
     // 及 input_handler 贴顶唤醒一致。
     // 信息栏已显示时，鼠标悬停在信息栏本体(g_infoBarH，随字号自适应)上保持显示，
     // 防止阅读信息期间超时消失；移出后到时隐藏，需再贴顶重新触发。
-    {
+    // (#2642风主令) 缩放动画期间不显示信息栏(先关闭信息栏再缩放, 同拖动图片
+    // 语义): 贴顶触发/编辑器强制显示都让路, 动画结束后恢复正常显示逻辑。
+    if (!v.zoomAnimating) {
         float triggerH = v.infoBarVisible ? g_infoBarH : kInfoBarTopEdgeH;
         if (v.lastMouseY >= 0 && v.lastMouseY < triggerH &&
             v.lastMouseX >= 0 && v.lastMouseX < v.screenW) {
             v.showInfoBar();
         }
-    }
 
-    // 编辑器模式: 信息栏持续显示（自动隐藏但鼠标移动时刷新）
-    if (editor::isEditorActive()) {
-        v.showInfoBar();
+        // 编辑器模式: 信息栏持续显示（自动隐藏但鼠标移动时刷新）
+        if (editor::isEditorActive()) {
+            v.showInfoBar();
+        }
     }
 
     // 图片隐藏模式的互斥场景自动恢复 —

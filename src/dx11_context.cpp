@@ -3455,9 +3455,12 @@ static bool s_uplwBufOnScreen = false;
 // 缩放快照 P 就绪且与屏幕同源(合成帧全由 P 生成; 渲染帧上屏即作废, 手势
 // 重启复用 P 连续不跳回旧图位)。
 static bool s_zoomSnapPrepared = false;
+// (#2642风主令: 先关闭信息栏再缩放) 手势开始后已补过一帧"无信息栏"渲染 —
+// 快照 P 必须取自该干净帧: 否则顶带(信息栏像素)会被当图片源缩放进图片
+// = 信息栏残缺/图片残留的根因。手势完全结束作废。
+static bool s_zoomCleanRendered = false;
 static UplwRectF s_zoomSrcFull = {0, 0, 0, 0};  // P 中图片完整几何(物理px)
 static double s_zoomSrcScale = 0.0;             // 快照时的 scale(仿射比例基准)
-static int s_zoomUiBandH = 0;               // 顶部信息栏/触发带高(物理px)
 static bool s_zoomFreezeFrame = false;      // 本帧走缩放冻结合成(eval 权威)
 
 // 滚轮手势停顿窗口(秒): 连续滚轮期间恒走 CPU 合成上屏, 不与 GPU 渲染帧交替
@@ -3472,17 +3475,27 @@ static bool uplwZoomGestureActive() {
 
 void dx11UplwZoomFreezeEval() {
     const bool prev = s_zoomFreezeFrame;
+    const bool gesture = uplwZoomGestureActive();
     bool frame = false;
     if (dx11UplwActive() && !g_viewer.isDragging && !g_viewer.imageHidden &&
-        uplwZoomGestureActive()) {
+        gesture) {
         if (s_dragFreeze && s_frzW == g_dx11.width && s_frzH == g_dx11.height) {
-            if (s_zoomSnapPrepared || (s_uplwHasFrame && s_uplwBufOnScreen))
+            if (s_zoomSnapPrepared ||
+                (s_zoomCleanRendered && s_uplwHasFrame && s_uplwBufOnScreen)) {
                 frame = true;
+            } else {
+                // 快照还没取到干净(无信息栏)渲染帧: 本帧先不合成, 逼主循环渲染
+                // 一帧(信息栏已被缩放入口关闭)作快照源。
+                g_viewer.needsUpdate = true;
+            }
         }
     }
     s_zoomFreezeFrame = frame;
-    if (prev && !frame) g_viewer.needsUpdate = true;  // 手势结束: 补锐化渲染帧
-    if (!frame && !uplwZoomGestureActive()) s_zoomSnapPrepared = false;
+    if (prev && !frame) g_viewer.needsUpdate = true;  // 手势结束: 补锐化渲染帧(信息栏恢复正常逻辑)
+    if (!frame && !gesture) {
+        s_zoomSnapPrepared = false;
+        s_zoomCleanRendered = false;
+    }
 }
 
 bool dx11UplwZoomFreezeFrame() { return s_zoomFreezeFrame; }
@@ -3584,7 +3597,7 @@ static void uplwZoomDstRectF(const UplwRectF& sr, double snapScale,
 //    或桌面透出(等价 GPU 路径 clear)
 // ② sr→dr 均匀缩放 blit(像素中心仿射映射, 两轴同比例=严格不变形; 快照边界外
 //    采样写透明) — 跟手(#12542)、单层无残影(#12571)
-// ③ UI带从快照贴回最上层 — 放大时盖住带区也不丢信息栏(无 UI 交替闪)
+// ③ 无 UI 带处理: 缩放前信息栏已关闭(风主令), 快照即纯画面, 无信息栏可保
 static void uplwBlitRectF(uint8_t* dst, int w, int h, const uint8_t* src,
                           const UplwRectF& sr, const UplwRectF& dr) {
     const double srW = sr.right - sr.left, srH = sr.bottom - sr.top;
@@ -3705,15 +3718,14 @@ static void uplwBlitRectF(uint8_t* dst, int w, int h, const uint8_t* src,
 }
 
 static void uplwComposeZoomFrame(uint8_t* dst, int w, int h, const uint8_t* src,
-                                 const UplwRectF& sr, const UplwRectF& dr,
-                                 int uiBandH) {
+                                 const UplwRectF& sr, const UplwRectF& dr) {
     const size_t rowB = (size_t)w * 4;
-    // 图片旧位 hole = sr ∩ 屏(UI带以下), 逐行清透明; 其余整行取快照
+    // 图片旧位 hole = sr ∩ 屏, 逐行清透明; 其余整行取快照(缩放前信息栏已关闭,
+    // 快照即纯画面 — 无信息栏带需特殊处理, 风主令#先关信息栏再缩放)
     const int hx0 = (sr.left < 0.0) ? 0 : (int)floor(sr.left);
     const int hx1 = (sr.right > (double)w) ? w : (int)ceil(sr.right);
-    const int hy0raw = (sr.top < 0.0) ? 0 : (int)floor(sr.top);
+    const int hy0 = (sr.top < 0.0) ? 0 : (int)floor(sr.top);
     const int hy1 = (sr.bottom > (double)h) ? h : (int)ceil(sr.bottom);
-    const int hy0 = (hy0raw > uiBandH) ? hy0raw : uiBandH;
     const bool hasHole = hx1 > hx0 && hy1 > hy0;
     for (int y = 0; y < h; y++) {
         uint8_t* dRow = dst + (size_t)y * rowB;
@@ -3725,11 +3737,10 @@ static void uplwComposeZoomFrame(uint8_t* dst, int w, int h, const uint8_t* src,
                 memcpy(dRow + (size_t)hx1 * 4, sRow + (size_t)hx1 * 4,
                        (size_t)(w - hx1) * 4);
         } else {
-            memcpy(dRow, sRow, rowB);   // 非图片区整行(特效+UI)保留
+            memcpy(dRow, sRow, rowB);   // 非图片区整行(特效)保留
         }
     }
     uplwBlitRectF(dst, w, h, src, sr, dr);
-    if (uiBandH > 0) memcpy(dst, src, (size_t)uiBandH * rowB);
 }
 
 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口 OS 级命中测试按[已呈现位图]逐
@@ -3887,8 +3898,7 @@ void dx11Present(int syncInterval) {
                             uplwZoomDstRectF(s_zoomSrcFull, s_zoomSrcScale,
                                              &cur);
                             uplwComposeZoomFrame(s_uplwBuf, w, h, s_dragFreeze,
-                                                 s_zoomSrcFull, cur,
-                                                 s_zoomUiBandH);
+                                                 s_zoomSrcFull, cur);
                             memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
                             // 平移源图片几何=合成画面里的图片矩形(cur), 不按当前
                             // scale 重算: 快照中阴影边距已随 k 缩放, 重算会错位。
@@ -4021,19 +4031,13 @@ void dx11Present(int syncInterval) {
                             uplwImageRectFullF(&s_zoomSrcFull);
                             s_zoomSrcScale = (double)g_viewer.scale;
                         }
-                        double scZ = (g_viewer.screenW > 0.0)
-                                         ? (double)w / g_viewer.screenW : 1.0;
-                        int ibH = (int)(46.0f * (float)scZ + 0.5f);
-                        if (ibH > h) ibH = h;
-                        if (ibH < 0) ibH = 0;
-                        s_zoomUiBandH = ibH;
                         s_zoomSnapPrepared = true;
                         dbgPrint("[UPLW] 缩放冻结帧就绪 (%dx%d imgFull=%.0f,%.0f"
-                                 "-%.0f,%.0f snapScale=%.3f uiBand=%d src=%s"
+                                 "-%.0f,%.0f snapScale=%.3f src=%s"
                                  " lastRect=%d,%d-%d,%d)\n", w, h,
                                  s_zoomSrcFull.left, s_zoomSrcFull.top,
                                  s_zoomSrcFull.right, s_zoomSrcFull.bottom,
-                                 s_zoomSrcScale, ibH,
+                                 s_zoomSrcScale,
                                  s_uplwLastRenderedValid ? "rendered" : "recomputed",
                                  s_uplwLastRenderedImgRect.left,
                                  s_uplwLastRenderedImgRect.top,
@@ -4048,7 +4052,7 @@ void dx11Present(int syncInterval) {
                     uint8_t* compDst = uplwBits ? uplwBits : s_uplwBuf;
                     double _zc0 = platformGetTime();
                     uplwComposeZoomFrame(compDst, w, h, s_dragFreeze,
-                                         s_zoomSrcFull, dstF, s_zoomUiBandH);
+                                         s_zoomSrcFull, dstF);
                     double _zc1 = platformGetTime();
                     // (#2220) 命中语义与渲染帧一致: 交互区域内透明像素 alpha=1
                     uplwLiftInteractiveAlpha(compDst, w, h);
@@ -4122,6 +4126,9 @@ void dx11Present(int syncInterval) {
                     // (#2642) 渲染帧内容取代合成画面 → 缩放快照 P 过时作废;
                     // 本帧真正上屏后 s_uplwBufOnScreen 置真(下次手势据此取新 P)。
                     s_zoomSnapPrepared = false;
+                    // (#2642风主令: 先关信息栏再缩放) 手势期补的渲染帧=无信息栏
+                    // 干净帧 → 允许 eval 开始合成(快照自此帧取)。
+                    if (uplwZoomGestureActive()) s_zoomCleanRendered = true;
                 }
                 // (#2220) 交互区域 alpha≥1 提升(ULW 命中测试按已呈现位图逐像素
                 // alpha, 见 uplwLiftInteractiveAlpha) — 回读帧与缩放合成帧同源共用
@@ -4167,6 +4174,9 @@ void dx11Present(int syncInterval) {
                         }
                     } else {
                         s_uplwOwed = false;  // 内容==已上屏 → 屏幕已正确
+                        // (#2642) 内容与最近上屏帧逐字节相等 → 屏幕就是缓冲内容
+                        // (信息栏本就隐藏时的"干净帧"常为无变化帧), 镜像成立。
+                        s_uplwBufOnScreen = true;
                     }
                 } else {
                     doUplw = true;  // 脏跟踪缓冲不可用 → 兜底逐帧上屏
