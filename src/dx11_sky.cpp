@@ -1097,23 +1097,21 @@ static int s_trailDispN = 0;   // 环形缓冲写满 128 后滚动覆盖
 static constexpr int kTrailRes = 2048;        // 2048² texel (域±40.96km → 40m/texel)
 // #2663八轮/九轮: 1024² (80m/texel) 在近场 (t3≈8km, ≈9px/texel) 把带体量化成
 // 大块 = "一大块一大块打补丁"观感根因之一; 2048² → 近场≈2.2px/texel 连续。
-// #2663十二轮 (风主令#12590/紧急): 删除形态学膨胀 — 改**渐扩半径环带
-// 输运** (shader: 半径随年龄线性长到 L, 幅值向环带均值连续混合): 波前
-// 连续光滑无形态学块; 扩散仅在成形窗 kTrailFormS(1s) 内活跃, 出窗静默=
-// 不再外扩, 立刻纯消散 (τband + 湍流侵蚀); 年龄 ≥10s 幅度硬归零。
-// 场纹理 RGBA16F: B=生成幅年龄 / A=驱散幅年龄 (stamp 处清零逐帧累加)。
-static constexpr double kTrailFormS = 1.0;    // 成形窗 (秒): ≤1s 后停止扩散
+// #2663十五轮 (风主令#12604): **去除种子→目标带生长过程** — stamp 直接按
+// 目标比例加粗 (splats.z = 带半径目标 = |滑条|×图宽/2 该处世界米); 场演化
+// 只剩 风平流→τ衰减(disQ 放慢)→湍流侵蚀→R 硬归零固定 30s (完全消散)。
+// 场纹理 RGBA16F: B=生成幅年龄 / A=驱散幅年龄 (stamp 处清零逐帧累加,
+// 供湍流门控=活跃描绘处不受蚀 + 生命周期终点)。
 static constexpr double kTrailTauBand = 4.0;  // 生成带消散 τ 基准 (秒)
-static constexpr float kTrailDisQ = 0.33f;    // 十三轮(风主令#12602): 生成带消散
-                                              // 速度×0.33 (衰减τ/湍流侵蚀/硬归零
-                                              // 时限同步放慢 → 带寿命 ~30s)
+static constexpr float kTrailDisQ = 0.25f;    // 十五轮(风主令#12604): 生成带
+                                              // 消散速度系数 (τ_eff=4/0.25=16s,
+                                              // 湍流侵蚀同慢; R 硬归零固定30s)
 static constexpr double kTrailTauDiss = 6.0;  // 驱散条带空洞愈合 τ (秒)
-static constexpr double kTrailDrainS = 34.0;  // 排空窗 ≥ 带硬归零 10/0.33≈30s
-static constexpr float kTrailSeedR = 60.0f;   // 种子细线半径 (≈1.5 texel, 无限细)
+static constexpr double kTrailDrainS = 34.0;  // 排空窗 ≥ R 硬归零 30s
+static constexpr float kTrailSeedR = 60.0f;   // 种子半径下限 (≈1.5 texel 细线)
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2663八轮 (风主令#12583): 带半径目标 L = |滑条|×图宽/2 (屏幕语义) — 本帧
-// 指向处按 t3 换算成世界米缓存 (无 stamp 帧沿用上一值); shader 膨胀以
-// L/τgen texel/秒 向外推进 → 稳态剖面 amp(d)=A·exp(-d/L)。
+// 指向处按 t3 换算成世界米缓存 (无 stamp 帧沿用上一值); overlay 黄圈同源。
 static float s_trailGrowL = 0.0f;    // 带半径目标 (世界 m)
 static float s_trailGrowPx = 0.0f;   // 同一目标的屏幕 px 半径 (overlay 黄圈)
 static unsigned s_trailUpdId = 0;    // (保留: 诊断/未来用途)
@@ -1304,45 +1302,48 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             bool projOk = onImg && iv < st.horizonV &&
                           imageUVToCloudXZ(iu, iv, p, st, xf, xz[0], xz[1], t3);
             s_mTrailLastT = now;
-            // 种子=无限细细线 (kTrailSeedR≈1.5 texel) + 屏幕语义带半径目标:
-            //   |v|×图宽/2 px → 指向处世界米 (cloudXZToScreen srPx 公式互逆)
+            // #2663十五轮 (风主令#12604): 种子**直接按目标比例加粗** — stamp
+            // 半径 = 该处带半径目标 = |滑条|×图宽/2 px → 世界米 (与
+            // cloudXZToScreen srPx 公式互逆), 无逐帧生长过程;
             // 沉积按"喷涂 per 距离"语义: 峰值 ∝ stamp间距/2r → 划过的幅度与
-            //   鼠标速度/帧率无关 (快划=同样一条细线, 慢划/重复划=累加到上限)
+            // 鼠标速度/帧率无关 (快划=一层, 慢划/重复划=累加到上限)
             auto addStamp = [&](float uu, float vv, float spacingM) {
                 float x, z, tt;
                 if (nMouse >= 16 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                     return;
+                float lM = ampCap * 0.5f * xf.dw * fv * tt / dhPx;
+                float r = std::max(lM, kTrailSeedR);   // 细滑条下限=种子细线
                 cbT.splats[nMouse][0] = x;
                 cbT.splats[nMouse][1] = z;
-                cbT.splats[nMouse][2] = kTrailSeedR;
-                // #2663十一轮 (风主令#12590②): 驱散沉积**全额强度** (不受
-                // |滑条|钳制; 幅度×2 → 单次快划核内即刻饱和 1 = 无论滑条值
-                // 都完全穿透云层); |v| 只控半径 (frameL); 生成沉积幅上限仍
-                // = |滑条| (0.01≈不见/1.0浓带)
+                cbT.splats[nMouse][2] = r;
+                // 驱散全额强度 (×2 单划核内饱和 = 完全穿透云层, |v|只控半径);
+                // 生成幅上限 = |滑条| (0.01≈不见/1.0浓带)
                 float amp = (sgn > 0.0f) ? ampCap : 2.0f;
                 cbT.splats[nMouse][3] = sgn * amp *
-                    std::min(1.0f, spacingM / (2.0f * kTrailSeedR));
+                    std::min(1.0f, spacingM / (2.0f * r));
                 nMouse++;
-                float lM = ampCap * 0.5f * xf.dw * fv * tt / dhPx;
                 if (lM > frameL) frameL = lM;
             };
+            // 带半径目标 (本帧指向处, |滑条|×图宽/2) — 十五轮: stamp 直接按
+            // 此加粗; 稠密化间距 = 半径·0.5 (宽核大间距, 细滑条下限=种子细线)
+            float rNow = ampCap * 0.5f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
+            float spcT = std::max(rNow * 0.5f, kTrailSeedR);
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
             } else if (!s_mTrailValid) {
-                addStamp(iu, iv, kTrailSeedR);   // 首点起手 (半核量)
+                addStamp(iu, iv, spcT);   // 首点起手 (半核量)
                 s_mTrailValid = true;
             } else {
                 float du = iu - s_mTrailU, dv = iv - s_mTrailV;
                 float segPx = sqrtf((du * xf.dw) * (du * xf.dw) +
                                     (dv * xf.dh) * (dv * xf.dh));
                 if (segPx > 0.45f * xf.dw) {
-                    addStamp(iu, iv, 2.0f * kTrailSeedR);  // 跨屏瞬移: 单点满量
+                    addStamp(iu, iv, 2.0f * spcT);  // 跨屏瞬移: 单点满量
                 } else {
-                    // 种子线稠密化: 间距≈种子半径 (世界米, 本帧指向处 px→m 换算)
-                    // → 细线连续无缝, 相邻核轻度重叠
+                    // 稠密化: 间距≈spcT → 轨迹连续无缝, 相邻核轻度重叠
                     float mp = (t3 > 0.0f) ? fv * t3 / dhPx : 1.0f;
                     float segM = segPx * mp;
-                    int n = (int)(segM / kTrailSeedR + 0.5f);
+                    int n = (int)(segM / spcT + 0.5f);
                     if (n < 1) n = 1;
                     if (n > 16) n = 16;
                     float spacingM = segM / (float)n;
@@ -1400,10 +1401,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     cbT.r0[0] = expf(-(float)dt * kTrailDisQ / (float)kTrailTauBand);   // R:
         // 航迹带消散 (十三轮: 速度×0.33 → τ_eff≈12s; 与成形基准分离)
     cbT.r0[1] = expf(-(float)dt / (float)kTrailTauDiss);   // G: 条带空洞愈合 τ
-    // 十二轮: 环带输运半径目标 = 带半径 (texel); shader 内半径随年龄 1s 内
-    // 线性长到此值 (成形窗内连续外推, 出窗静默); 旧形态学膨胀已整体删除
-    float bandRTex = growL / kTrailTexM;
-    cbT.r0[2] = bandRTex;
+    cbT.r0[2] = 0.0f;   // 十五轮: 波前输运已删 (stamp 直接加粗到目标半径)
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
     cbT.r1[0] = (float)nMouse;
     cbT.r1[1] = kTrailDisQ;   // R 消散速度 (shader: τ/侵蚀/硬归零同步放慢)

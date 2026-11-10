@@ -355,9 +355,11 @@ float oceanCloudDensity(float3 p) {
         float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
                     * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
         // #2663九轮: 与 ps_clouds 同式 — 带体密度用本地形状噪声 n(=shape) 调制
+        // #2663十五轮: 密度与云密度正相关 (0.3 地板保可见) — 与 ps_clouds 同步
         float trNet = min(1.0, tr.r * 1.6);
-        bandFloor = trNet * (0.35 + 0.65 * shape) * 0.32 * (1.0 - tr.g) * vBand;
-        wc = max(wc, trNet * 0.32 * vBand);
+        float densK = 0.3 + 0.7 * cloudDens;
+        bandFloor = trNet * (0.35 + 0.65 * shape) * 0.32 * densK * (1.0 - tr.g) * vBand;
+        wc = max(wc, trNet * 0.32 * densK * vBand);
         wc *= 1.0 - tr.g;
     }
     float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;

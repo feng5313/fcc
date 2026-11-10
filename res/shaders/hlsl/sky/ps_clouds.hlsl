@@ -219,13 +219,13 @@ float cloudShape(float3 p, float lod) {
                     / max(cloudThick, 1.0);
         float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
                     * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
-        // #2663十四轮 (风主令): 带体结构**不乘 density** — 密度滑条只经
-        // extK 影响渲染浓淡 (低密度=细纱/高密度=浓白); 旧 ×density 在
-        // density=0.05 时 bandFloor≈0.002 < march d>0.005 早退阈值 =
-        // 带不渲染 = "生成过程几乎没有"根因; 噪声调制保受光纹理
+        // #2663十五轮 (风主令#12604): 带体密度与云密度**正相关**
+        // (0.3 地板 + 0.7·density — 低密度=细纱仍可见, 高密度=浓白;
+        // 旧纯 ×density 在 0.05 时 <0.005 早退阈值 = 带消失根因)
         float trNet = min(1.0, tr.r * 1.6);
-        bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * (1.0 - tr.g) * vBand;
-        wc = max(wc, trNet * 0.32 * vBand);
+        float densK = 0.3 + 0.7 * density;
+        bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * densK * (1.0 - tr.g) * vBand;
+        wc = max(wc, trNet * 0.32 * densK * vBand);
         wc *= 1.0 - tr.g;
     }
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
