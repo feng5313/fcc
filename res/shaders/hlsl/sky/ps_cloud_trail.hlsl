@@ -25,7 +25,7 @@ cbuffer CB : register(b0) {
                          // z=pad(十五轮起未用) w=ampCap(R 幅上限)
     float4 r1;           // x=stamp数, y=R消散速度(十三轮 0.33), zw=pad
     float4 r2;           // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512), w=帧dt
-    float4 splats[16];   // 种子线: xy=worldXZ, z=radius_m, w=strength(带符号)
+    float4 splats[32];   // 种子线: xy=worldXZ, z=radius_m, w=strength(带符号)
 };
 
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -78,17 +78,18 @@ float4 main(PS_IN i) : SV_Target {
     }
     // ③c G 生命周期硬限 10s (R 由包络 30s 收敛, 无需另设)
     v.y *= 1.0 - smoothstep(kLifeS * 0.92, kLifeS, age.y);
-    // ⑤ 种子线 stamps (平台核: 0.5r 内恒幅并集连续, 外 0.5r 平滑降至 0;
-    //    旧 f² 软核并集在间距 0.5r 下呈等距串珠 — 大半径时周期间距数十px
-    //    肉眼可见 = 竖直方向不连续根因 w2_23-06-52.png; 生成=+ / 驱散=−;
+    // ⑤ 种子线 stamps (宽平台核: 0.8r 内恒幅并集连续, 外 0.2r 平滑降至 0;
+    //    旧 0.5r 平台+0.5r 稠密间距在竖直快速划动/远距投影下段间留缝 =
+    //    等距横条串珠 (w2_23-06-52/w2_23-20-40.png); 十八轮: 间距 0.2r +
+    //    平台 0.8r + 32 stamps = 4× 冗余并集恒连续; 生成=+ / 驱散=−;
     //    stamp 处年龄清零)
-    [loop] for (int m = 0; m < 16; m++) {
+    [loop] for (int m = 0; m < 32; m++) {
         if ((float)m >= r1.x) break;
         float4 s = splats[m];
         if (s.z <= 0.0) continue;
         float d = length(xz - s.xy) / s.z;
         if (d >= 1.0) continue;
-        float f = smoothstep(0.0, 1.0, saturate((1.0 - d) * 2.0));
+        float f = smoothstep(0.0, 1.0, saturate((1.0 - d) * 5.0));
         if (s.w > 0.0) { v.x += f * s.w; age.x = 0.0; }
         else           { v.y += f * (-s.w); age.y = 0.0; }
     }

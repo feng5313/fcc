@@ -218,7 +218,7 @@ float cloudShape(float3 p, float lod) {
         // #2663十六轮: 下限 150m — 旧 30m 下限时带高 60m < march 步进竖向
         // 采样 (44~88m) = 逐射线量化 = 竖直方向断裂根因 (w2_22-40-35.png);
         // 300m 带高 ≥3.4 步连续, 对厚层仍线状 (~19% 层高)
-        float vHalf = clamp(cloudThick * 0.04, 150.0, 240.0)
+        float vHalf = clamp(cloudThick * 0.04, 250.0, 320.0)
                     / max(cloudThick, 1.0);
         float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
                     * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));

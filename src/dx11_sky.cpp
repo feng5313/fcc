@@ -1120,7 +1120,7 @@ struct CBTrailT {                     // 与 ps_cloud_trail.hlsl 严格一致
     float r1[4];                      // x=stamp数, y=R消散速度(十三轮0.33), zw=pad
     float r2[4];                      // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512),
                                       // w=帧dt (十一轮消散湍流)
-    float splats[16][4];              // 种子线: xy=worldXZ, z=radius_m, w=strength带符号
+    float splats[32][4];              // 种子线: xy=worldXZ, z=radius_m, w=strength带符号
 };
 
 static bool ensureTrailRT() {
@@ -1307,7 +1307,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             // 鼠标速度/帧率无关 (快划=一层, 慢划/重复划=累加到上限)
             auto addStamp = [&](float uu, float vv, float spacingM) {
                 float x, z, tt;
-                if (nMouse >= 16 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
+                if (nMouse >= 32 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                     return;
                 float lM = ampCap * 0.25f * xf.dw * fv * tt / dhPx;
                 float r = std::max(lM, kTrailSeedR);   // 细滑条下限=种子细线
@@ -1325,7 +1325,10 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             // 带半径目标 (本帧指向处, |滑条|×图宽/2) — 十五轮: stamp 直接按
             // 此加粗; 稠密化间距 = 半径·0.5 (宽核大间距, 细滑条下限=种子细线)
             float rNow = ampCap * 0.25f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
-            float spcT = std::max(rNow * 0.5f, kTrailSeedR);
+            // #2663十八轮: 间距=r·0.2 (4×冗余重叠) — 竖直划动时每帧轨迹段
+            // 沿投影弧长的 stamp 并集恒搭接 (旧 0.5r 间距在快速竖直划动/远距
+            // 投影下段间留缝 = 等距横条串珠 w2_23-20-40.png)
+            float spcT = std::max(rNow * 0.2f, 30.0f);
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
             } else if (!s_mTrailValid) {
@@ -1343,7 +1346,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                     float segM = segPx * mp;
                     int n = (int)(segM / spcT + 0.5f);
                     if (n < 1) n = 1;
-                    if (n > 16) n = 16;
+                    if (n > 32) n = 32;
                     float spacingM = segM / (float)n;
                     for (int k = 1; k <= n; k++)
                         addStamp(s_mTrailU + du * (float)k / n,
@@ -1363,7 +1366,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // ── 3D轨迹注入排水 (主线程; 鼠标 stamps 之后追加) ──
     // ring 满溢丢弃的已在注入端处理; 活跃性由上方 injPending 探测覆盖。
     AcquireSRWLockExclusive(&s_trailInjLock);
-    for (int k = 0; k < s_trailInjN && nMouse < 16; k++) {
+    for (int k = 0; k < s_trailInjN && nMouse < 32; k++) {
         cbT.splats[nMouse][0] = s_trailInj[k].x;
         cbT.splats[nMouse][1] = s_trailInj[k].z;
         cbT.splats[nMouse][2] = s_trailInj[k].r;
