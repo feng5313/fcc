@@ -208,21 +208,24 @@ float cloudShape(float3 p, float lod) {
         // 剖面 (hf 0.16→0.26 渐入 / 0.42→0.55 渐出, 中心≈hf_seed 0.35=
         // altMid 注入高度): 晴空/stratus/cumulus 任意云型恒连续薄层
         // (~0.6km 厚, 拒绝全层高墙); 自然云区带体与云共存融合
-        // #2663七轮: vBand 与自然云型 g 解耦 — 带体自有竖向剖面, 晴空/
-        // stratus/cumulus 任意云型恒连续薄层; 自然云区带体与云共存融合
-        // #2663十轮: 窗口上移层上部 (0.46→0.56 渐入 / 0.68→0.80 渐出, 中心
-        // ≈0.62=CPU altMid 种子面): 层底注入 amb=地面反弹(暗棕)+向光 march
-        // 穿带体 od 爆表 = 暗灰椭圆块根因 (九轮实测); 层上部受光面
-        // (amb≈天空环境亮色/向光 od 短/beersT 亮环) = 白色航迹观感
-        float vBand = smoothstep(0.46, 0.56, hf)
-                    * (1.0 - smoothstep(0.68, 0.80, hf));
-        // #2663九轮: 带体密度用本地噪声 n 调制 (有纹理→受光如自然云);
-        // #2663十轮: 增益 0.5→0.32 / wc 0.42→0.32 — 旧值 τ_view 饱和不透明
-        // →带体底部自阴影发黑 (边缘 τ 小亮白、核心暗 = 实锤); 降 τ 至透光
-        // = 整带呈边缘那样的亮白。主体仍严格 ∝|v| (场幅上限=|滑条|)
+        // #2663七轮: vBand 与自然云型 g 解耦; 自然云区带体与云共存融合
+        // #2663十轮: 种子面在层上部 0.62 (amb=天空环境亮色/向光 od 短/
+        // beersT 亮环 = 白色航迹观感; 层底注入=地面反弹暗块根因)
+        // #2663十四轮 (风主令): 竖向剖面=**固定米数窄窗** (±clamp(厚·4%,
+        // 30, 120)m 绕种子面) — 恒"线状"种子, 与云厚度无关; 旧 hf 比例窗
+        // 在厚层=数百米竖帷幕 → 生成"饼状"。水平半径由场输运长到目标 L,
+        // 竖向恒细 = 不规则棒状云带 (噪声 n 调制=不规则)
+        float vHalf = clamp(cloudThick * 0.04, 30.0, 120.0)
+                    / max(cloudThick, 1.0);
+        float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
+                    * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
+        // #2663十四轮 (风主令): 带体结构**不乘 density** — 密度滑条只经
+        // extK 影响渲染浓淡 (低密度=细纱/高密度=浓白); 旧 ×density 在
+        // density=0.05 时 bandFloor≈0.002 < march d>0.005 早退阈值 =
+        // 带不渲染 = "生成过程几乎没有"根因; 噪声调制保受光纹理
         float trNet = min(1.0, tr.r * 1.6);
-        bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * (1.0 - tr.g) * vBand * density;
-        wc = max(wc, trNet * 0.32 * density * vBand);
+        bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * (1.0 - tr.g) * vBand;
+        wc = max(wc, trNet * 0.32 * vBand);
         wc *= 1.0 - tr.g;
     }
     base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);

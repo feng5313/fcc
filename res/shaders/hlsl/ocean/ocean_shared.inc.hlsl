@@ -348,14 +348,16 @@ float oceanCloudDensity(float3 p) {
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float2 tr = cloudTrailTex.SampleLevel(samp, tuv, 0).rg * (ef.x * ef.y);
         // #2663七轮: 带体自有竖向剖面 (与 ps_clouds 同式, 云型解耦恒连续)
-        // #2663十轮: 窗口上移层上部 (中心≈0.62=CPU altMid) + 增益下调 —
-        // 层底自阴影暗块根修, 与 ps_clouds 同步
-        float vBand = smoothstep(0.46, 0.56, hf)
-                    * (1.0 - smoothstep(0.68, 0.80, hf));
+        // #2663十四轮: 竖向=固定米数窄窗 (恒线状, 与云厚度无关) + 结构
+        // 不乘 cloudDens (密度滑条只影响渲染浓淡) — 与 ps_clouds 同步
+        float vHalf = clamp(cloudThick * 0.04, 30.0, 120.0)
+                    / max(cloudThick, 1.0);
+        float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
+                    * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
         // #2663九轮: 与 ps_clouds 同式 — 带体密度用本地形状噪声 n(=shape) 调制
         float trNet = min(1.0, tr.r * 1.6);
-        bandFloor = trNet * (0.35 + 0.65 * shape) * 0.32 * (1.0 - tr.g) * vBand * cloudDens;
-        wc = max(wc, trNet * 0.32 * cloudDens * vBand);
+        bandFloor = trNet * (0.35 + 0.65 * shape) * 0.32 * (1.0 - tr.g) * vBand;
+        wc = max(wc, trNet * 0.32 * vBand);
         wc *= 1.0 - tr.g;
     }
     float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
