@@ -2269,6 +2269,15 @@ static bool cb_ui_key_ctrl() {
 static bool cb_ui_key_shift() {
     return ImGui::GetIO().KeyShift;
 }
+// ---- v45: 主窗口句柄 (#2665 wid视频窗整合) ----
+extern HWND g_hwnd;   // platform_win32.cpp 全局主窗口
+static void* cb_get_main_hwnd() {
+#ifdef _WIN32
+    return (void*)g_hwnd;
+#else
+    return nullptr;
+#endif
+}
 static bool cb_ui_mouse_down(int button) {
     if (button < 0 || button > 4) return false;
     return ImGui::GetIO().MouseDown[button];
@@ -3483,6 +3492,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_draw_item_checkmark = cb_ui_draw_item_checkmark;
     // v44 — Shift key state (#12488 滚轮缩放1像素步进)
     m_hostApi->ui_key_shift = cb_ui_key_shift;
+    // v45 — 主窗口句柄 (#2665 wid视频窗整合)
+    m_hostApi->get_main_hwnd = cb_get_main_hwnd;
 }
 
 // ============================================================================
@@ -3740,6 +3751,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(frame_h);
         m_mpvFuncs.estimated_vf_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.estimated_vf_fps), "vp_estimated_vf_fps");
         m_mpvFuncs.content_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.content_fps), "vp_content_fps");
+        m_mpvFuncs.wid_embed = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_embed), "vp_wid_embed");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);

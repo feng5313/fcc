@@ -78,6 +78,31 @@ void fccPluginGetDx11Device(void** device, void** context) {
     }
 }
 
+// #2665 wid视频窗整合桥 — 主窗HWND(位置同步/z序/输入转发锚点)与
+// 视频显示矩形(主窗客户区坐标系)。老宿主(version<45)返回空/零。
+void* fccPluginGetMainHwnd() {
+    if (s_hostApi && s_hostApi->version >= 45 && s_hostApi->get_main_hwnd)
+        return s_hostApi->get_main_hwnd();
+    return nullptr;
+}
+void fccPluginGetVideoRect(float* x, float* y, float* w, float* h) {
+    if (x) *x = 0; if (y) *y = 0; if (w) *w = 0; if (h) *h = 0;
+    if (s_hostApi && s_hostApi->image_get_rect)
+        s_hostApi->image_get_rect(x, y, w, h);
+}
+// #2665 viewer逻辑视口尺寸(viewer坐标系=逻辑像素) — wid窗逻辑→客户像素
+// 换算用(与宿主wdAvoidImageRect同款公式: sc=ClientW/screenW, DPI≠100%时≠1)。
+// 老宿主或无效时返回false(调用方按1:1处理)。
+bool fccPluginGetViewerSize(int* w, int* h) {
+    if (w) *w = 0;
+    if (h) *h = 0;
+    if (s_hostApi && s_hostApi->viewer_get_screen_size) {
+        s_hostApi->viewer_get_screen_size(w, h);
+        return w && h && *w > 0 && *h > 0;
+    }
+    return false;
+}
+
 // #9640: GL初始化串行锁桥 — 详见fcc_plugin_api.h v36注释(视频插件GL ctx
 // 创建/rc_create与宿主粒子worker窗口创建在NV驱动全局锁上互踢根治)。
 // 老宿主(version<36)或无API时返回false, 调用方无锁直跑(旧观感兼容)。
@@ -1378,6 +1403,9 @@ void vp_shutdown(VideoPluginHandle* h) {
 bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
     try {
+        // (#2665) wid嵌入实验(FCC_WID_EMBED=1): initBegin阶段已对播放槽
+        // 设wid/vo=gpu/d3d11/hwdec=d3d11va(mpv_initialize前, 无rc概念),
+        // 此处无需运行时干预(完整版将在此整合主窗位置同步)。
         // MIDI 文件: 绕过预读槽/promote 机制, 直接在 active 槽加载。
         // 原因: MCI 播放器无帧、轻量, 预读/promote 的并发竞态会导致
         // promote 先于 loadFile 完成时 MCI 设备未就绪 (seek/play 报 263)。
@@ -1784,6 +1812,12 @@ double vp_content_fps(VideoPluginHandle* h) {
     double c = h->player->containerFps();
     if (c > 5.0 && c < 240.0) return c;
     return h->player->estimatedVfFps();
+}
+
+// (#2665) wid嵌入状态 — mpv独立呈现(宿主无帧可取), 宿主尺寸链路据此
+// 按frame_w/frame_h直接更新视频显示矩形
+bool vp_wid_embed(VideoPluginHandle* h) {
+    return h && h->player && h->player->widEmbed();
 }
 
 // (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,

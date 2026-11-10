@@ -108,7 +108,13 @@ public:
     /// 清除实例层的路径状态（promote 校验失败时作废不可信的 path）。
     void clearPathState();
 
-    bool isReady() const { return m_isMidi ? (m_midiOutHandle != nullptr) : (m_mpvGl != nullptr); }
+    bool isReady() const {
+        if (m_isMidi) return m_midiOutHandle != nullptr;
+        // (#2665) wid嵌入模式: 无rc(mpv独立d3d11呈现), 就绪=mpv在
+        return m_widEmbed ? (m_mpv != nullptr) : (m_mpvGl != nullptr);
+    }
+    /// (#2665) wid嵌入模式状态 — 宿主尺寸链路/呈现归属判定用(vp_wid_embed导出)
+    bool widEmbed() const { return m_widEmbed; }
     bool hasVideo() const { return m_isMidi ? false : m_hasVideo; }
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
@@ -282,8 +288,19 @@ public:
 
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() { }
-    bool isOpen() const { return m_mpvGl != nullptr; }
+    bool isOpen() const { return m_widEmbed ? (m_mpv != nullptr) : (m_mpvGl != nullptr); }
     void resize(int, int, int, int) {}
+    // (#2665) wid嵌入模式启用 — 请求mpv以vo=gpu(d3d11)+wid独立呈现到指定
+    // 窗口(全GPU零拷贝)。仅置原子标志(任意线程安全), wid/vo/gpu-api/hwdec
+    // 属性由渲染线程wid事件泵首航下发(该线程=mpv独占线程, 免锁竞争)。
+    // 须在loadFile前调用。幂等。
+    void enableWidEmbed(void* hwnd);
+    // (#2665) wid属性一次性下发 — 渲染线程wid事件泵消费m_widHwndReq
+    void widApplyPending();
+    // (#2665) wid模式每秒性能诊断(time-pos/vf-fps/hwdec), 渲染线程事件泵调用
+    void widDiagTick();
+    // (#2665) wid视频窗跟随主窗视频区域(节流50ms+矩形去抖), 渲染线程事件泵调用
+    void widSyncWindow();
 
     // Track list
     int trackCount();
@@ -388,6 +405,14 @@ private:
     bool m_useDx11 = false;
     bool m_gpuInterop = false;
     bool m_hwdecLogged = false;
+    // (#2665) wid嵌入模式 — mpv以vo=gpu(d3d11)+wid独立呈现到指定窗口,
+    // 全GPU零拷贝(硬解d3d11va), 绕开GL interop(Intel楔死)与SW渲染(CPU瓶颈)
+    // 两条渲染管线。渲染线程退化为事件泵(无rc无渲染)。
+    bool m_widEmbed = false;
+    std::atomic<void*> m_widHwndReq{ nullptr };   // 待下发的wid窗口(渲染线程消费后清零)
+    uint32_t m_widDiagLastMs = 0;                 // (#2665) wid诊断节流
+    uint32_t m_widSyncLastMs = 0;                 // (#2665) wid窗口跟随节流(渲染线程)
+    int32_t m_widRectLast[4] = { 0, 0, 0, 0 };    // (#2665) 上次同步的屏幕矩形(x,y,w,h)，去抖(int32_t=LONG, 免windows.h依赖)
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;
 #endif

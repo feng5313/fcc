@@ -335,6 +335,14 @@ inline int frameH() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
     return vf && vh && vf->frame_h ? vf->frame_h(vh) : 0;
 }
+// (#2665) wid嵌入模式 — mpv自呈现到插件视频窗, 宿主无帧可取(frameRendered
+// 恒 false); 宿主据此按 frame_w/frame_h 直接更新视频显示矩形(baseW)。
+// 老插件无导出时 false(原纹理驱动路径)。
+inline bool widEmbed() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    return mpv && vh && mpv->wid_embed ? mpv->wid_embed((VideoPluginHandle*)vh) : false;
+}
 // 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
 // 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
 inline double estimatedFps() {

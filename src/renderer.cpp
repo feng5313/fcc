@@ -3010,6 +3010,26 @@ void renderVideoFrame() {
     int vw = media::frameW();
     int vh = media::frameH();
 
+    // (#2665) wid嵌入模式: mpv独立呈现到插件视频窗, 宿主取帧恒失败
+    // (frameRendered=false) → 下方纹理驱动的尺寸更新不执行, baseW(视频
+    // 显示矩形=插件wid窗跟随锚点)不更新。这里直接按插件上报的帧尺寸
+    // 走同款尺寸逻辑; 纹理/尺寸语义与正常路径一致。
+    if (media::widEmbed()) {
+        if (vw > 0 && vh > 0 && (vw != v.currentNaturalW || vh != v.currentNaturalH)) {
+            v.images.setDimensions(v.images.currentIndex(), vw, vh);
+            if (!v.videoFullscreen) v.calcBaseSize(vw, vh);
+            v.currentTexW = vw; v.currentTexH = vh;
+            v.currentNaturalW = vw; v.currentNaturalH = vh;
+            v.imageDownsampled = false;
+            v.needsUpdate = true;
+        }
+        if (!v.dimsLoaded && vw > 0 && vh > 0) {
+            v.dimsLoaded = true;
+            if (!v.isMusic) v.showInfoBar();
+        }
+        return;
+    }
+
     // 渲染分辨率：按需封顶以避免超分辨率SW渲染的巨大带宽浪费
     int renderW, renderH;
     {

@@ -133,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 44
+#define FCC_PLUGIN_API_VERSION 45
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -954,6 +954,11 @@ typedef struct FccHostApi {
     // 当前Shift键是否按下(与 ui_key_ctrl 同源: ImGui IO键态)。插件UI滚轮的
     // 精细步进(如预览条缩略图按1像素缩放)需要读取。须在ImGui帧内调用。
     bool (*ui_key_shift)();
+
+    // ---- v45: 主窗口句柄 (#2665 wid视频窗整合, append-only) ----
+    // 返回 fcc 主窗口 HWND(视频wid窗的位置同步/z-order/输入转发锚点)。
+    // 非Windows平台返回 nullptr。
+    void* (*get_main_hwnd)();
 
 } FccHostApi;
 

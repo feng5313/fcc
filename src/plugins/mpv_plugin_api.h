@@ -89,6 +89,8 @@ int  vp_frame_w(VideoPluginHandle* handle);
 int  vp_frame_h(VideoPluginHandle* handle);
 // mpv estimated-vf-fps — 视频实际渲染帧率估计（0=尚无估计）
 double vp_estimated_vf_fps(VideoPluginHandle* handle);
+// (#2665) wid嵌入模式状态 — 宿主按插件上报尺寸自更新视频显示矩形
+bool vp_wid_embed(VideoPluginHandle* handle);
 // 内容帧率(#2654): container-fps优先(稳定不含掉帧), 容器未知/异常值时
 // 回落estimated-vf-fps。主循环mediaMode节流封顶取值源 — 解码抖动期
 // 显示帧率不被锁到解码低谷。
