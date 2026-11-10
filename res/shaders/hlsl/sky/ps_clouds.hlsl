@@ -53,6 +53,7 @@ cbuffer CB : register(b0) {
     float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=快照冻结演化相位(已弃用) (#2100 dome架构)
     float4 r12;  // #2589 x=实时连续演化相位 morphLive (不随快照冻结, 逐帧积分)
                  // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
+                 // #2663 z=brushK=|滑条| 0-1 (二十二轮: 竖窗厚度∝滑条)
 };
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
@@ -85,6 +86,7 @@ cbuffer CB : register(b0) {
 #define morphPhase    r11.w   // #2589 快照冻结演化相位 (分块一致性; 已弃用留填充)
 #define morphLive     r12.x   // #2589 实时连续演化相位 (CPU逐帧积分, 不随快照冻结)
 #define brushOn       r12.y   // #2663 云层轨迹交互 (0=跳过采样, 帧级coherent分支)
+#define brushK        r12.z   // #2663二十二轮 |滑条| 0-1 (竖窗厚度缩放)
 #define cflashI       r10.y
 #define cflashX       r10.z
 #define cflashY       r10.w
@@ -110,7 +112,7 @@ float2 pixelToImageUV(float2 px) {
 // 链 + 按步距选 mip = 任意步距等效过采样 (88m 小步距的无层纹效果, 但步距
 // /覆盖不变 → 云厚度感不变, 性能零变化); detail 域 (qd=q·1.8, 频率×3.75)
 // 自动 +log2(3.75)=1.907 级。光 od (ls=thick/64≤34m) 基础 mip0。
-float cloudShape(float3 p, float lod) {
+float cloudShape(float3 p, float lod, float dy) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
 
     // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
@@ -211,17 +213,23 @@ float cloudShape(float3 p, float lod) {
         // #2663七轮: vBand 与自然云型 g 解耦; 自然云区带体与云共存融合
         // #2663十轮: 种子面在层上部 0.62 (amb=天空环境亮色/向光 od 短/
         // beersT 亮环 = 白色航迹观感; 层底注入=地面反弹暗块根因)
-        // #2663十四轮 (风主令): 竖向剖面=**固定米数窄窗** (±clamp(厚·4%,
-        // 30, 120)m 绕种子面) — 恒"线状"种子, 与云厚度无关; 旧 hf 比例窗
-        // 在厚层=数百米竖帷幕 → 生成"饼状"。水平半径由场输运长到目标 L,
-        // 竖向恒细 = 不规则棒状云带 (噪声 n 调制=不规则)
-        // #2663十六轮: 下限 150m — 旧 30m 下限时带高 60m < march 步进竖向
-        // 采样 (44~88m) = 逐射线量化 = 竖直方向断裂根因 (w2_22-40-35.png);
-        // 300m 带高 ≥3.4 步连续, 对厚层仍线状 (~19% 层高)
-        float vHalf = clamp(cloudThick * 0.04, 250.0, 320.0)
-                    / max(cloudThick, 1.0);
-        float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
-                    * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
+        // #2663十四轮 (风主令): 竖向剖面=**固定米数窄窗** — 恒"线状"种子,
+        // 与云厚度无关; 水平半径由场输运长到目标 L, 竖向恒细 = 不规则
+        // 棒状云带 (噪声 n 调制=不规则)
+        // #2663十六轮: 下限 250m — 薄带点采样 < march 步距竖向分量 (44~
+        // 264m) = 逐射线量化断裂根因 (w2_22-40-35.png)
+        // #2663二十二轮 (风主令: 滑条0.01应细到几乎不可见): 竖窗厚度与
+        // |滑条|成正比 (1.0→250-320m 与旧版一致, 0.01→下限 8m 细线), 且
+        // 点采样窗改为**步距区间重叠积分** duty=ov/max(|dy|,2·vHalfM):
+        // 步区间 [p.y, p.y+dy] 与竖窗 [y0±vHalfM] 的重叠/分母 = 积分守恒
+        // — 薄带在任意步距下贡献恒连续 (十六轮被迫抬下限 250m 的混叠
+        // 断裂根除, 下限降到 8m), 且大步距(远场)自动变淡 = 远处细带更淡
+        float vHalfM = max(clamp(cloudThick * 0.04, 250.0, 320.0)
+                           * brushK, 8.0);
+        float y0 = cloudBase + 0.62 * cloudThick;
+        float ov = max(0.0, min(max(p.y, p.y + dy), y0 + vHalfM)
+                          - max(min(p.y, p.y + dy), y0 - vHalfM));
+        float vBand = ov / max(abs(dy), 2.0 * vHalfM);
         // #2663十五轮 (风主令#12604): 带体密度与云密度**正相关**
         // (0.3 地板 + 0.7·density — 低密度=细纱仍可见, 高密度=浓白;
         // 旧纯 ×density 在 0.05 时 <0.005 早退阈值 = 带消失根因)
@@ -293,12 +301,12 @@ float lightOpticalDepth(float3 p, float3 L) {
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp, 0.0);               // 光od: ls=thick/64≤34m 基础mip0
+        cd += cloudShape(sp, 0.0, L.y * ls);     // 光od: ls=thick/64≤34m 基础mip0
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp, 0.0), (1.0 - dhf) * 0.8 + 0.5);
+    cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0), (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -450,7 +458,7 @@ float4 main(PS_IN i) : SV_Target {
         // detail 域 cloudShape 内部自动 +1.907。等效于 S4 的 88m 小步距
         // 过采样效果, 但步距/覆盖不变 (云厚度感不变), 性能零变化。
         float mip = max(0.0, log2(dt * 1.4 / 97.66));
-        float d = cloudShape(p, mip);
+        float d = cloudShape(p, mip, rd.y * dt);   // 二十二轮: dy=步竖向位移
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合

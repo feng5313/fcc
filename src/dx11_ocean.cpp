@@ -862,6 +862,8 @@ void frame() {
         cb.ohPad[0] = dx11HdrOut() ? 1.0f : 0.0f;
         // #2663 r21.z 云轨迹交互: 云影与天空云同步 (t13=dx11_sky 轨迹场)
         cb.ohPad[1] = dx11sky::cloudTrailOn();
+        // #2663二十二轮 r21.w: 竖窗厚度系数 (与天空云 march r12.z 同源)
+        cb.ohPad[2] = dx11sky::cloudTrailBrushK();
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     // (#2281 I6) 低/中档禁 SSR — histOn=0 走 shader 既有 scene 回退

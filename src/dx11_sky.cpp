@@ -108,7 +108,9 @@ struct CBClouds {                 // 192B
     float screenSize[2], frameId, farKm;         // r9
     float evolve, flashI, flashX, flashY;        // r10
     float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位快照冻结)
-    float morphLive, brushOn, pad12[2];            // r12 (#2589 detail域实时演化相位:
+    float morphLive, brushOn, brushK, pad12;       // r12 (#2589 detail域实时演化相位:
+                                       // #2663 brushK=|滑条| 0-1 (二十二轮:
+                                       // march 竖窗厚度与滑条成正比, 3D注入时=1)
                                                   // 不冻结, 逐帧连续; #2663 y=云层
                                                   // 轨迹交互开关: |滑条|>0或排空窗)
 };
@@ -1073,6 +1075,7 @@ static ID3D11Buffer* s_cbTrail = nullptr;
 static double s_trailLastActiveT = -1e9;   // 最近有效滑条时刻 (排空窗基准)
 static double s_trailLastT = -1.0;         // 上次更新 pass 时刻 (decay dt)
 static bool s_trailOn = false;             // march 端生效标志 (含排空窗)
+static float s_trailBrushK = 1.0f;         // #2663二十二轮 |滑条| 0-1 (march 竖窗缩放)
 // 鼠标轨迹段状态 (图片 UV 域; 段稠密化沿轨迹插值 stamp)
 static bool s_mTrailValid = false;
 static float s_mTrailU = 0.0f, s_mTrailV = 0.0f;
@@ -1106,7 +1109,9 @@ static constexpr double kTrailTauDiss = 6.0;  // 驱散条带空洞愈合 τ (�
 static constexpr double kTrailDrainS = 800.0; // 排空窗 ≥ R 包络 750s (十九轮
                                               // 消散×0.2; 场需持续风平流+包络
                                               // 演化, 窗后场冻结=带钉在天空)
-static constexpr float kTrailSeedR = 60.0f;   // 种子半径下限 (≈1.5 texel 细线)
+static constexpr float kTrailSeedR = 20.0f;   // 种子半径下限 (0.5 texel;
+                                               // #2663二十二轮 60→20: 细滑条
+                                               // 近场带径 120m→40m=线级)
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2663八轮 (风主令#12583): 带半径目标 L = |滑条|×图宽/2 (屏幕语义) — 本帧
 // 指向处按 t3 换算成世界米缓存 (无 stamp 帧沿用上一值); overlay 黄圈同源。
@@ -1291,6 +1296,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // brush=0.01 几乎不见 / 1.0浓带 (风主令#12583②)
     const float ampCap = brushWant ? std::max(std::fabs(brush), 0.001f) : 1.0f;
     const float sgn = brush > 0.0f ? 1.0f : -1.0f;
+    // 二十二轮: march 竖窗厚度系数 (滑条激活=|v|; 关闭/排空期沿用旧值防
+    // 竖窗突跳; 初始 1.0 = 3D 注入全幅竖窗)
+    if (brushWant) s_trailBrushK = std::min(std::fabs(brush), 1.0f);
     if (brushWant) {
         if (mouseScreenToDxPx(mx, my)) {
             float iu, iv;
@@ -1315,8 +1323,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 cbT.splats[nMouse][1] = z;
                 cbT.splats[nMouse][2] = r;
                 // 驱散全额强度 (×2 单划核内饱和 = 完全穿透云层, |v|只控半径);
-                // 生成幅上限 = |滑条| (0.01≈不见/1.0浓带)
-                float amp = (sgn > 0.0f) ? ampCap : 2.0f;
+                // 生成幅=恒1 (二十一轮: 场幅与|滑条|解耦 — 细带同幅同寿命,
+                // |v| 只控粗细; 旧 ∝|v| 使细带低幅先跌破可见阈值=细带快消根因)
+                float amp = (sgn > 0.0f) ? 1.0f : 2.0f;
                 cbT.splats[nMouse][3] = sgn * amp *
                     std::min(1.0f, spacingM / (2.0f * r));
                 nMouse++;
@@ -1328,7 +1337,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             // #2663十八轮: 间距=r·0.2 (4×冗余重叠) — 竖直划动时每帧轨迹段
             // 沿投影弧长的 stamp 并集恒搭接 (旧 0.5r 间距在快速竖直划动/远距
             // 投影下段间留缝 = 等距横条串珠 w2_23-20-40.png)
-            float spcT = std::max(rNow * 0.2f, 30.0f);
+            // #2663二十二轮: 0.2·实际 stamp 半径 (含 seedR 下限) — 旧下限 30m
+            // 在细滑条 (stamp r=20m 下限起效) 时 30m>0.8r=16m 平台宽 = 段缝
+            float spcT = std::max(rNow, kTrailSeedR) * 0.2f;
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
             } else if (!s_mTrailValid) {
@@ -1787,6 +1798,9 @@ ID3D11ShaderResourceView* cloudTrailSrv() {
 float cloudTrailOn() {
     return (s_trailOn && s_trail[0].tex) ? 1.0f : 0.0f;   // SRV 未就绪=0 (null 安全)
 }
+float cloudTrailBrushK() {
+    return s_trailBrushK;   // #2663二十二轮 |滑条| 0-1 (海洋云影 CB r21.w 同步)
+}
 
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
@@ -2148,6 +2162,7 @@ void frame() {
                     (s_trailOn && s_trailSnap.srv) ? s_trailSnap.srv
                                                    : nullptr;
                 cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
+                cb.brushK = s_trailBrushK;  // 二十二轮: 竖窗厚度∝|滑条| (r12.z)
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
                 ID3D11ShaderResourceView* srvs[9] = { nullptr, wsrv, nullptr, nullptr,
                                                       nullptr, nullptr, nullptr,

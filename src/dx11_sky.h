@@ -21,6 +21,7 @@ namespace dx11sky {
 ID3D11ShaderResourceView* cloudTrailSrv();
 // #2663 轨迹交互对云 march 生效标志 (含关闭后排空窗)
 float cloudTrailOn();
+float cloudTrailBrushK();   // #2663二十二轮 |滑条| 0-1 (march 竖窗厚度缩放)
 // #2663 3D轨迹注入 (任意线程安全): 世界空间轨迹点写入云轨迹场 — 与鼠标
 // 轨迹同一原理, 供 3D 粒子 (如飞行器) 飞过云层生成喷气航迹云带 /
 // 驱散条带空洞 (#12551; #12559: 泛 3D 轨迹支持, 非鸟类专属)。

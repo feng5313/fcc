@@ -102,6 +102,7 @@ cbuffer CB : register(b0) {
 #define oceanHorizon r21.x
 #define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
 #define cloudBrushOn r21.z    // #2663 云轨迹交互 (云影与天空云同步调制)
+#define cloudBrushK  r21.w    // #2663二十二轮 |滑条| 0-1 (竖窗厚度缩放, 与天空云同步)
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
@@ -350,7 +351,9 @@ float oceanCloudDensity(float3 p) {
         // #2663七轮: 带体自有竖向剖面 (与 ps_clouds 同式, 云型解耦恒连续)
         // #2663十四轮: 竖向=固定米数窄窗 (恒线状, 与云厚度无关) + 结构
         // 不乘 cloudDens (密度滑条只影响渲染浓淡) — 与 ps_clouds 同步
-        float vHalf = clamp(cloudThick * 0.04, 250.0, 320.0)
+        // #2663二十二轮: 厚度×|滑条| (0.01→8m 细线) — 与 ps_clouds 同步
+        float vHalf = max(clamp(cloudThick * 0.04, 250.0, 320.0)
+                          * cloudBrushK, 8.0)
                     / max(cloudThick, 1.0);
         float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
                     * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
