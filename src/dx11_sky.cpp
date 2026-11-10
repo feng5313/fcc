@@ -1103,9 +1103,9 @@ static constexpr int kTrailRes = 2048;        // 2048² texel (域±40.96km → 
 // 场纹理 RGBA16F: B=生成幅年龄 / A=驱散幅年龄 (stamp 处清零逐帧累加,
 // 供湍流门控=活跃描绘处不受蚀 + 生命周期终点)。
 static constexpr double kTrailTauDiss = 6.0;  // 驱散条带空洞愈合 τ (秒)
-static constexpr double kTrailDrainS = 160.0; // 排空窗 ≥ R 包络 150s (场需持续
-                                              // 风平流+包络演化; 旧 34s 窗后场
-                                              // 冻结=带不再随云漂移根因)
+static constexpr double kTrailDrainS = 800.0; // 排空窗 ≥ R 包络 750s (十九轮
+                                              // 消散×0.2; 场需持续风平流+包络
+                                              // 演化, 窗后场冻结=带钉在天空)
 static constexpr float kTrailSeedR = 60.0f;   // 种子半径下限 (≈1.5 texel 细线)
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2663八轮 (风主令#12583): 带半径目标 L = |滑条|×图宽/2 (屏幕语义) — 本帧
@@ -1309,7 +1309,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 float x, z, tt;
                 if (nMouse >= 32 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                     return;
-                float lM = ampCap * 0.25f * xf.dw * fv * tt / dhPx;
+                float lM = ampCap * 0.125f * xf.dw * fv * tt / dhPx;
                 float r = std::max(lM, kTrailSeedR);   // 细滑条下限=种子细线
                 cbT.splats[nMouse][0] = x;
                 cbT.splats[nMouse][1] = z;
@@ -1324,7 +1324,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             };
             // 带半径目标 (本帧指向处, |滑条|×图宽/2) — 十五轮: stamp 直接按
             // 此加粗; 稠密化间距 = 半径·0.5 (宽核大间距, 细滑条下限=种子细线)
-            float rNow = ampCap * 0.25f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
+            float rNow = ampCap * 0.125f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
             // #2663十八轮: 间距=r·0.2 (4×冗余重叠) — 竖直划动时每帧轨迹段
             // 沿投影弧长的 stamp 并集恒搭接 (旧 0.5r 间距在快速竖直划动/远距
             // 投影下段间留缝 = 等距横条串珠 w2_23-20-40.png)
@@ -1381,7 +1381,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     float growL = frameL > 0.0f ? frameL : s_trailGrowL;
     if (frameL > 0.0f) {
         s_trailGrowL = frameL;
-        s_trailGrowPx = ampCap * 0.25f * xf.dw;   // 屏幕语义半径 (鼠标路径)
+        s_trailGrowPx = ampCap * 0.125f * xf.dw;   // 屏幕语义半径 (鼠标路径)
     }
 
     // #2663六轮/八轮 轨迹显示捕获: 种子线轨迹 (青) + 带半径目标圆 (黄) —
