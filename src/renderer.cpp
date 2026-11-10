@@ -1119,6 +1119,7 @@ void updateViewerFrameLogic() {
 
     // 缩放动画
     if (v.zoomAnimating && !v.isDragging) {
+        v.zoomGestureT = v.currentTime;  // (#2642) 手势时刻: UPLW缩放冻结合成窗口据此延续
         float lerp = 0.4f;
         float diff = v.targetScale - v.scale;
         if (std::abs(diff) < 0.001f) {
@@ -1147,6 +1148,7 @@ void updateViewerFrameLogic() {
     } else if (v.isDragging && v.zoomAnimating) {
         v.zoomAnimating = false;
         v.scale = v.targetScale;
+        v.zoomGestureT = 0.0;  // (#2642) 拖动接管缩放: 手势窗口作废(冻结平移自有语义)
     }
 
     // 旋转动画
