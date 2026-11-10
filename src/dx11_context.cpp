@@ -48,6 +48,7 @@
 #include <vector>
 #include <tmmintrin.h>  // (#2642) PMULHRSW/SSSE3 — 缩放冻结帧双线性向量化
 #include <intrin.h>     // (#2642) __cpuid — SSSE3能力检测
+#include <direct.h>     // (#2642取证) _mkdir — FCC_ZOOM_DUMP 导出目录
 
 // 启动子阶段计时辅助（仅在dx11Init中使用）
 #include "platform_time.h"
@@ -3347,71 +3348,147 @@ void dx11SetInteractiveDrag(bool active) {
              s_dragRestart ? " + 首帧RESTART清积压" : "");
 }
 
-// (#2354风主22:53令) UPLW拖动冻结帧平移 — dst = src 平移 (dx,dy)物理像素,
-// 移出区域=全透明(预乘0)。拖动中 GPU 渲染整段跳过(sceneTex 冻结=保留含
-// 特效的最后帧FB, 风主令"至少显示冻结的最后一帧FB"), CPU 平移冻结帧直呈:
-// 33MB行拷≈1-2ms + ULW≈20ms — 无GPU参与无呈现队列, Intel 回读病态(Map探针
-// 实锤 DO_NOT_WAIT ok=0/199、同步24-33ms)下唯一能跟手的拖动路径。
-static void uplwShiftBgra(uint8_t* dst, const uint8_t* src,
-                          int w, int h, int dx, int dy) {
-    if (!dst || !src || w <= 0 || h <= 0) return;
-    const size_t rowB = (size_t)w * 4;
-    if (dx <= -w || dx >= w || dy <= -h || dy >= h) { // 整帧移出 → 全透明
-        memset(dst, 0, rowB * (size_t)h);
-        return;
-    }
-    if (dy > 0)      memset(dst, 0, rowB * (size_t)dy);               // 顶部空行
-    else if (dy < 0) memset(dst + rowB * (size_t)(h + dy), 0,
-                            rowB * (size_t)(-dy));                     // 底部空行
-    int y0 = dy > 0 ? dy : 0, y1 = dy < 0 ? h + dy : h;                // dst有效行
-    size_t cxB = (size_t)(dx > 0 ? dx : -dx) * 4;   // 行内空列宽
-    for (int y = y0; y < y1; y++) {
-        uint8_t* d = dst + (size_t)y * rowB;
-        const uint8_t* s = src + (size_t)(y - dy) * rowB;
-        if (dx > 0) {
-            memset(d, 0, cxB);
-            memcpy(d + cxB, s, rowB - cxB);
-        } else if (dx < 0) {
-            memcpy(d, s + cxB, rowB - cxB);
-            memset(d + rowB - cxB, 0, cxB);
-        } else {
-            memcpy(d, s, rowB);
-        }
-    }
+// ============================================================================
+// (#2642) UPLW 缩放冻结帧 — 双缓冲合成体系(全新实现)
+// 不变式: 屏幕内容的三种来源(渲染帧回读/拖动平移帧/缩放合成帧)各自维护
+// "屏幕镜像"状态(s_uplwBufOnScreen/s_uplwScreenHasBar)与图片完整几何记录
+// (s_imgGeom*); 缩放快照P只取"真正上屏的无栏渲染帧", 手势期间P只读、
+// 背缓冲逐帧全量重建(拷贝P→图片旧位清透明[清在副本上!]→P采样缩放重画)。
+// ============================================================================
+// 最近一次真实上屏内容的图片完整几何(物理px, 不裁剪)与当时scale — 缩放
+// 快照采样区/仿射基准(渲染帧与平移帧两处记录; 平移帧几何=冻结几何+位移)。
+static double s_imgGeomL = 0, s_imgGeomT = 0, s_imgGeomR = 0, s_imgGeomB = 0;
+static double s_imgGeomScale = 0;        // ≤0 = 无有效记录
+// 屏幕内容镜像: s_uplwBuf==屏幕当前内容 / 屏幕内容含信息栏像素。
+// 快照P与拖动冻结源都要求 onScreen&&!hasBar(干净渲染帧), 杜绝
+// 从陈旧缓冲冻结(缩放后拖动图片缩回=变小)与栏像素烙进冻结源(残缺/残留)。
+static bool s_uplwBufOnScreen = false;
+static bool s_uplwScreenHasBar = false;
+// 缩放冻结合成状态
+static bool s_zoomFreezeFrame = false;   // 本帧走缩放合成(eval权威, present消费)
+static bool s_zoomSnapReady = false;     // 快照P有效(手势重启期间连续复用)
+static double s_zoomSnapL = 0, s_zoomSnapT = 0, s_zoomSnapR = 0, s_zoomSnapB = 0;
+static double s_zoomSnapScale = 0;       // 快照时scale(仿射比例基准)
+// 拖动冻结状态(present内消费)
+static bool s_dragFreezeValid = false;
+static double s_freezeOffX = 0, s_freezeOffY = 0;
+static double s_frzGeomL = 0, s_frzGeomT = 0, s_frzGeomR = 0, s_frzGeomB = 0;
+static double s_frzScale = 0;
+// 冻结工作缓冲(拖动平移源 / 缩放只读快照P, 互斥)与回读缓冲
+static uint8_t* s_uplwBuf = nullptr;
+static int s_bufW = 0, s_bufH = 0;
+static uint8_t* s_dragFreeze = nullptr;
+static int s_frzW = 0, s_frzH = 0;
+static RECT s_frzImgRect = {0, 0, 0, 0}; // 拖动平移的图片矩形(物理px∩屏)
+
+// 滚轮手势停顿窗口(秒): 动画结束后短窗内保持合成, 连续滚轮间隙不落回
+// 渲染帧(合成↔渲染交替=特效静止↔活动+两种采样器交替=闪烁沸腾)。
+static const double kZoomSettleSec = 0.30;
+static double s_zoomAnimLastT = 0;       // 最近一次 zoomAnimating=true 时刻
+
+static bool uplwZoomGestureActive() {
+    if (g_viewer.zoomAnimating) return true;
+    return s_zoomAnimLastT > 0.0 &&
+           platformGetTime() - s_zoomAnimLastT < kZoomSettleSec;
 }
 
-// (#2642) UPLW 冻结帧图片显示矩形 — 拖动平移帧(#2354)/缩放冻结帧(#2642)
-// 共用公式: 中心=fbo/2+offset(物理px), 尺寸=base*scale, 旋转取外接, 含
-// 阴影边距, clamp 到屏。不依赖 s_interactiveRgn(部分路径为空 → v4.2
-// rects=0 平移帧全透明隐形, 实测实锤)。空矩形(图片在屏外)返回后
-// right<=left, 消费端拷贝循环自动零行。
-static void uplwImageDisplayRect(RECT* out) {
+// (#2642) 缩放冻结帧逐帧eval — 主循环渲染段之前调用, 渲染门与 dx11Present
+// 消费同一结果(两侧独立判定会错位: 门跳渲染而present走回读=读未渲染旧
+// sceneTex 上屏=图片跳回旧缩放位=闪烁)。
+void dx11UplwZoomFreezeEval() {
+    if (g_viewer.zoomAnimating) s_zoomAnimLastT = platformGetTime();
+    const bool gesture = uplwZoomGestureActive();
+    // 低性能硬件缩放手势/拖动期信息栏一律不显示: 已在显示的立即关闭(冻结
+    // 源/合成帧因此无栏像素=无需任何擦除), 再点亮由 showInfoBar 呛断
+    // (dx11UplwBarChoked); 停顿/松手后恢复渲染, 信息栏按正常逻辑回归。
+    if (dx11UplwActive() && (gesture || g_viewer.isDragging) &&
+        g_viewer.infoBarVisible) {
+        g_viewer.infoBarVisible = false;
+        g_viewer.needsUpdate = true;     // 尽快出一帧无栏渲染(作快照/冻结源)
+    }
+    const bool prev = s_zoomFreezeFrame;
+    bool frame = false;
+    if (dx11UplwActive() && !g_viewer.isDragging && !g_viewer.imageHidden &&
+        gesture && s_uplwHasFrame && !s_uplwScreenHasBar && s_dragFreeze &&
+        s_frzW == g_dx11.width && s_frzH == g_dx11.height &&
+        (s_zoomSnapReady || s_uplwBufOnScreen))
+        frame = true;
+    s_zoomFreezeFrame = frame;
+    if (prev && !frame)
+        g_viewer.needsUpdate = true;     // 手势结束: 补一帧锐化渲染
+    if (!frame && !gesture)
+        s_zoomSnapReady = false;         // 手势彻底结束: 快照作废
+}
+
+bool dx11UplwZoomFreezeFrame() { return s_zoomFreezeFrame; }
+
+// (#2642) 信息栏呛断 — viewer.showInfoBar 每次调用查询: 低性能硬件缩放手势
+// 窗口或拖动期间一律不点亮(贴顶触发/动画期强制显示/滚轮路径等全部入口)。
+bool dx11UplwBarChoked() {
+    return dx11UplwActive() &&
+           (uplwZoomGestureActive() || g_viewer.isDragging);
+}
+
+// (#2642) 拖动冻结源就绪 — 屏幕当前内容==s_uplwBuf 且无栏(干净渲染帧/平移
+// 帧)。未就绪时主循环不跳渲染、present走回读路径, 一帧当前状态无栏渲染
+// 上屏后自动就绪 — 替代旧版"从陈旧缓冲冻结"(缩放后拖动图片缩回=变小
+// 真凶)与"冻结源擦信息栏带"(吃图片顶部像素=残缺真凶), 两处擦除全部根除。
+bool dx11UplwDragFreezeReady() {
+    return s_uplwHasFrame && s_uplwBufOnScreen && !s_uplwScreenHasBar;
+}
+
+// (#2642) 图片完整显示几何(物理px, double, 不裁剪) — 拖动/缩放冻结共用
+// 公式(中心=fbo/2+offset, 尺寸=base*scale, 旋转外接, 含阴影边距)取完整
+// 几何不clamp: 图片超出/拖出屏幕时屏外部分无内容(快照边界外采样=透明),
+// 但几何必须保持完整 — 裁剪矩形互映射会改变宽高比=缩放变形根源。
+static void uplwImageGeomD(double* l, double* t, double* r, double* b) {
     extern bool imageShadowEnabled();
     float shPx = 0.0f;
     if (imageShadowEnabled() && !aq::shadowOff())
         shPx = g_config.shadowBlur + g_config.shadowSpread;
-    float dW = (float)g_viewer.baseW * g_viewer.scale;
-    float dH = (float)g_viewer.baseH * g_viewer.scale;
-    float rad = (float)g_viewer.rotation * 3.14159265f / 180.0f;
-    float rc = cosf(rad), rs = sinf(rad);
-    float ex = (fabsf(rc) * dW + fabsf(rs) * dH) * 0.5f + shPx;
-    float ey = (fabsf(rs) * dW + fabsf(rc) * dH) * 0.5f + shPx;
-    const int w = g_dx11.width, h = g_dx11.height;
-    double sc0 = (g_viewer.screenW > 0.0) ? (double)w / g_viewer.screenW : 1.0;
-    float ccx = (float)((g_dx11.width * 0.5 + g_viewer.offsetX) * sc0);
-    float ccy = (float)((g_dx11.height * 0.5 + g_viewer.offsetY) * sc0);
-    int x1 = (int)floorf(ccx - ex), y1 = (int)floorf(ccy - ey);
-    int x2 = (int)ceilf(ccx + ex), y2 = (int)ceilf(ccy + ey);
+    const double dW = (double)g_viewer.baseW * g_viewer.scale;
+    const double dH = (double)g_viewer.baseH * g_viewer.scale;
+    const double rad = (double)g_viewer.rotation * 3.14159265358979 / 180.0;
+    const double rc = cos(rad), rs = sin(rad);
+    const double ex = (fabs(rc) * dW + fabs(rs) * dH) * 0.5 + shPx;
+    const double ey = (fabs(rs) * dW + fabs(rc) * dH) * 0.5 + shPx;
+    const double sc0 = (g_viewer.screenW > 0.0)
+                           ? (double)g_dx11.width / g_viewer.screenW : 1.0;
+    const double ccx =
+        ((double)g_dx11.width * 0.5 + g_viewer.offsetX) * sc0;
+    const double ccy =
+        ((double)g_dx11.height * 0.5 + g_viewer.offsetY) * sc0;
+    *l = ccx - ex; *t = ccy - ey; *r = ccx + ex; *b = ccy + ey;
+}
+
+// 几何矩形裁剪到屏(整数像素, 空矩形收敛到零宽高)
+static void uplwGeomClipD(double l, double t, double r, double b,
+                          int w, int h, RECT* out) {
+    long x1 = (long)floor(l), y1 = (long)floor(t);
+    long x2 = (long)ceil(r), y2 = (long)ceil(b);
     if (x1 < 0) x1 = 0;
     if (y1 < 0) y1 = 0;
     if (x2 > w) x2 = w;
     if (y2 > h) y2 = h;
+    if (x2 < x1) x2 = x1;
+    if (y2 < y1) y2 = y1;
     out->left = x1; out->top = y1; out->right = x2; out->bottom = y2;
 }
 
-// (#2642风主#12571) 最近渲染帧图片显示矩形 — 缩放冻结时精确擦除冻结源中
-// 图片实际位置(动画首帧已推进一步, srcRect≠冻结源图片位置), 见消费点注释。
-static RECT s_uplwLastRenderedImgRect = {0, 0, 0, 0};
+// (#2642) 缩放dst几何 — 快照src几何按 k=当前scale/快照scale 等比缩放,
+// 中心=当前图片中心: 两轴同比例=宽高比严格不变, 超屏部分由blit裁切/透明,
+// 阴影边距随几何同缩放(视觉一致)。
+static void uplwScaleDstGeom(double sl, double st, double sr, double sb,
+                             double snapScale,
+                             double* dl, double* dt, double* dr, double* db) {
+    const double k =
+        (snapScale > 1e-4) ? (double)g_viewer.scale / snapScale : 1.0;
+    double cl, ct, cr, cb;
+    uplwImageGeomD(&cl, &ct, &cr, &cb);   // 当前中心(动画推进/锚点跟随)
+    const double ccx = (cl + cr) * 0.5, ccy = (ct + cb) * 0.5;
+    const double hw = (sr - sl) * 0.5 * k, hh = (sb - st) * 0.5 * k;
+    *dl = ccx - hw; *dt = ccy - hh; *dr = ccx + hw; *db = ccy + hh;
+}
 
 // (#2642) 双线性子矩形缩放拷贝 — 平移帧矩形 memcpy 的缩放推广(平移=
 // 缩放比1特例)。dst/src 均为全帧缓冲(BGRA预乘, 预乘空间线性插值语义
@@ -3488,110 +3565,200 @@ static void uplwBilinVRow(uint8_t* dst, const uint8_t* h0,
                                       h1[off + c] * wy15 + 16384) >> 15);
 }
 
-static void uplwBilinearBlitRect(uint8_t* dst, int dstW,
-                                 const uint8_t* src, int srcW,
-                                 RECT dr, RECT sr) {
-    const int dw = dr.right - dr.left, dh = dr.bottom - dr.top;
-    const int sw = sr.right - sr.left, sh = sr.bottom - sr.top;
-    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
-    const float fx = (float)sw / (float)dw, fy = (float)sh / (float)dh;
-    const size_t dstRow = (size_t)dstW * 4, srcRow = (size_t)srcW * 4;
-    // 恒等缩放(动画首帧scale=1.0) → 行memcpy(该阈值内必sw==dw/sh==dh)
-    if (fx > 0.999995f && fx < 1.000005f &&
-        fy > 0.999995f && fy < 1.000005f) {
-        for (int y = 0; y < dh; y++)
-            memcpy(dst + (size_t)(dr.top + y) * dstRow +
-                         (size_t)dr.left * 4,
-                   src + (size_t)(sr.top + y) * srcRow +
-                         (size_t)sr.left * 4,
-                   (size_t)dw * 4);
-        return;
-    }
+// (#2642) 均匀缩放重采样 — src=只读快照(全帧缓冲), 采样几何区
+// [sxL,sxT,sxR,sxB](可越界), 写入dst几何区[dL,dT,dR,dB](∩屏)。
+// 像素中心仿射: 采样坐标 = srcL + (dst像素中心-dL)·(srcW/dstW) - 0.5,
+// 两轴同比例(fx==fy, 均匀k)=宽高比严格不变。垂直越界行(采样sy在快照
+// [0,h)外)=整段透明 — 屏外内容快照本就没有, 停顿后的渲染帧自然揭示;
+// 行内水平越界列钳到边缘列(仅屏幕边缘≤1px, 不可感)。预乘BGRA空间采样。
+// SSSE3行原语(uplwBilinHRow/VRow)复用; dh≥96行分段多线程。
+static void uplwBlitScaledF(uint8_t* dst, int w, int h, const uint8_t* src,
+                            double sxL, double sxT, double sxR, double sxB,
+                            double dL, double dT, double dR, double dB) {
+    const double sw = sxR - sxL, sh = sxB - sxT;
+    const double dw = dR - dL, dh = dB - dT;
+    if (sw <= 0.0 || sh <= 0.0 || dw <= 0.0 || dh <= 0.0) return;
+    const int dx0 = std::max(0, (int)floor(dL));
+    const int dx1 = std::min(w, (int)ceil(dR));
+    const int dy0 = std::max(0, (int)floor(dT));
+    const int dy1 = std::min(h, (int)ceil(dB));
+    if (dx1 <= dx0 || dy1 <= dy0) return;
+    const double fx = sw / dw, fy = sh / dh;
+    const int dwPix = dx1 - dx0;
+    const size_t rowB = (size_t)w * 4;
     const bool sse = uplwSsse3Ok();
-    const int64_t fxq = (int64_t)(fx * 65536.0f + 0.5f);
-    const int64_t ax0 = (int64_t)((0.5f * fx - 0.5f) * 65536.0f);
-    auto rowsJob = [&](int yb, int ye, uint8_t* H0, uint8_t* H1) {
-        const float sw1f = (float)sw - 1.0f, sh1f = (float)sh - 1.0f;
+    const int64_t fxq = (int64_t)(fx * 65536.0 + 0.5);
+    const int64_t ax0 =
+        (int64_t)((sxL + ((double)dx0 + 0.5 - dL) * fx - 0.5) * 65536.0 + 0.5);
+    auto rowJob = [&](int yb, int ye, uint8_t* H0, uint8_t* H1) {
         for (int y = yb; y < ye; y++) {
-            int64_t ay = (int64_t)((((double)y + 0.5) * (double)fy - 0.5) *
-                                   65536.0);
-            int y0 = (int)(ay >> 16);
-            if (y0 < 0) y0 = 0;
-            if (y0 > sh - 1) y0 = sh - 1;
-            int y1 = y0 + 1;
-            if (y1 > sh - 1) y1 = sh - 1;
-            const unsigned fyr = (unsigned)(ay & 0xffff);
-            uint8_t* dRow = dst + (size_t)(dr.top + y) * dstRow +
-                            (size_t)dr.left * 4;
-            const uint8_t* s0 = src + (size_t)(sr.top + y0) * srcRow +
-                                       (size_t)sr.left * 4;
-            const uint8_t* s1 = src + (size_t)(sr.top + y1) * srcRow +
-                                       (size_t)sr.left * 4;
-            if (sse) {
-                if (y1 == y0 || fyr == 0) {   // 权重0: 单行采样直写
-                    uplwBilinHRow(dRow, s0, sw, dw, ax0, fxq);
-                    continue;
-                }
-                uplwBilinHRow(H0, s0, sw, dw, ax0, fxq);
-                uplwBilinHRow(H1, s1, sw, dw, ax0, fxq);
-                uplwBilinVRow(dRow, H0, H1, dw, (int)(fyr >> 1));
-            } else {
-                // 标量回退(无SSSE3古董CPU, 理论不可达)
-                const float wy = (float)fyr / 65536.0f;
-                const float w0 = 1.0f - wy, w1 = wy;
-                float sx = 0.5f * fx - 0.5f;
+            uint8_t* dRow = dst + (size_t)y * rowB + (size_t)dx0 * 4;
+            const double sy = sxT + ((double)y + 0.5 - dT) * fy - 0.5;
+            const int y0 = (int)floor(sy);
+            if (sy < -1.0 || sy > (double)h) {
+                // 整行采样在快照外 → 透明(透桌面)
+                memset(dRow, 0, (size_t)dwPix * 4);
+                continue;
+            }
+            const double wy = sy - (double)y0;
+            int ya = y0, yb2 = y0 + 1;
+            if (ya < 0) ya = 0;               // 半覆盖: 钳边缘行(≤1px不可感)
+            if (yb2 > h - 1) yb2 = h - 1;
+            if (yb2 < 0) yb2 = 0;
+            const uint8_t* s0 = src + (size_t)ya * rowB;
+            const uint8_t* s1 = src + (size_t)yb2 * rowB;
+            int wy15 = (int)(wy * 32767.0 + 0.5);
+            if (wy15 < 0) wy15 = 0;
+            if (wy15 > 32767) wy15 = 32767;
+            if (!sse) {                        // 标量回退(理论不可达)
+                const double wv0 = 1.0 - wy, wv1 = wy;
+                const double sw1 = (double)w - 1.0;
+                double sx = sxL + ((double)dx0 + 0.5 - dL) * fx - 0.5;
                 uint8_t* o = dRow;
-                for (int x = 0; x < dw; x++, sx += fx, o += 4) {
-                    float t = sx < 0.0f
-                                  ? 0.0f
-                                  : (sx > sw1f ? sw1f : sx);
+                for (int x = 0; x < dwPix; x++, sx += fx, o += 4) {
+                    const double t =
+                        sx < 0.0 ? 0.0 : (sx > sw1 ? sw1 : sx);
                     const int x0 = (int)t;
-                    const int x1 = (x0 + 1 < sw) ? x0 + 1 : x0;
-                    const float wx = t - (float)x0;
-                    const float a = 1.0f - wx, b = wx;
+                    const int xa = (x0 + 1 < w) ? x0 + 1 : x0;
+                    const double wxv = t - (double)x0;
+                    const double a = 1.0 - wxv, b2 = wxv;
                     const uint8_t* p00 = s0 + (size_t)x0 * 4;
-                    const uint8_t* p01 = s0 + (size_t)x1 * 4;
+                    const uint8_t* p01 = s0 + (size_t)xa * 4;
                     const uint8_t* p10 = s1 + (size_t)x0 * 4;
-                    const uint8_t* p11 = s1 + (size_t)x1 * 4;
-                    o[0] = (uint8_t)(p00[0] * a * w0 + p01[0] * b * w0 +
-                                     p10[0] * a * w1 + p11[0] * b * w1 +
-                                     0.5f);
-                    o[1] = (uint8_t)(p00[1] * a * w0 + p01[1] * b * w0 +
-                                     p10[1] * a * w1 + p11[1] * b * w1 +
-                                     0.5f);
-                    o[2] = (uint8_t)(p00[2] * a * w0 + p01[2] * b * w0 +
-                                     p10[2] * a * w1 + p11[2] * b * w1 +
-                                     0.5f);
-                    o[3] = (uint8_t)(p00[3] * a * w0 + p01[3] * b * w0 +
-                                     p10[3] * a * w1 + p11[3] * b * w1 +
-                                     0.5f);
+                    const uint8_t* p11 = s1 + (size_t)xa * 4;
+                    for (int c = 0; c < 4; c++)
+                        o[c] = (uint8_t)(p00[c] * a * wv0 +
+                                         p01[c] * b2 * wv0 +
+                                         p10[c] * a * wv1 +
+                                         p11[c] * b2 * wv1 + 0.5);
                 }
+            } else if (wy15 == 0 || ya == yb2) {
+                uplwBilinHRow(dRow, s0, w, dwPix, ax0, fxq);
+            } else {
+                uplwBilinHRow(H0, s0, w, dwPix, ax0, fxq);
+                uplwBilinHRow(H1, s1, w, dwPix, ax0, fxq);
+                uplwBilinVRow(dRow, H0, H1, dwPix, wy15);
             }
         }
     };
     const unsigned hw = std::thread::hardware_concurrency();
-    unsigned nt = (sse && dh >= 96 && hw > 1) ? (hw < 8u ? hw : 8u) : 1u;
+    unsigned nt = (sse && (dy1 - dy0) >= 96 && hw > 1)
+                      ? (hw < 8u ? hw : 8u) : 1u;
     if (nt <= 1u) {
-        std::vector<uint8_t> hbuf((size_t)dw * 8);
-        rowsJob(0, dh, hbuf.data(), hbuf.data() + (size_t)dw * 4);
+        std::vector<uint8_t> hbuf((size_t)dwPix * 8);
+        rowJob(dy0, dy1, hbuf.data(), hbuf.data() + (size_t)dwPix * 4);
         return;
     }
     std::vector<std::thread> pool;
     pool.reserve(nt - 1);
     std::vector<std::vector<uint8_t>> hbufs(nt);
-    for (auto& hb : hbufs) hb.resize((size_t)dw * 8);
-    const int step = (dh + (int)nt - 1) / (int)nt;
+    for (auto& hb : hbufs) hb.resize((size_t)dwPix * 8);
+    const int step = (dy1 - dy0 + (int)nt - 1) / (int)nt;
     for (unsigned t = 0; t < nt; t++) {
-        int yb = (int)t * step, ye = yb + step;
-        if (ye > dh) ye = dh;
+        int yb = dy0 + (int)t * step, ye = yb + step;
+        if (ye > dy1) ye = dy1;
         if (yb >= ye) break;
         uint8_t* H0 = hbufs[t].data();
-        uint8_t* H1 = H0 + (size_t)dw * 4;
-        if (t + 1 == nt) { rowsJob(yb, ye, H0, H1); break; }  // 主线程末段
-        pool.emplace_back(
-            [&rowsJob, yb, ye, H0, H1] { rowsJob(yb, ye, H0, H1); });
+        uint8_t* H1 = H0 + (size_t)dwPix * 4;
+        if (t + 1 == nt) { rowJob(yb, ye, H0, H1); break; }  // 主线程末段
+        pool.emplace_back([&rowJob, yb, ye, H0, H1] {
+            rowJob(yb, ye, H0, H1);
+        });
     }
     for (auto& th : pool) th.join();
+}
+
+// (#2642) 缩放冻结帧双缓冲合成 — snap=只读快照P(手势开始前真正上屏的无栏
+// 渲染帧), dst=ULW背缓冲逐帧全量重建:
+// ①背景=快照整帧逐行拷贝(特效静止), 图片旧位(src∩屏)清透明 — 清在dst
+//   副本上, snap永不被写;
+// ②图片=src几何区→dst几何区均匀缩放重采样(采样源=snap原样完整)。
+// 旧擦除算法把快照本身清零后再从同一缓冲采样=采到全零=缩放期整张图片
+// 消失、动画间隙渲染帧又出现=疯狂闪烁 — 双缓冲语义从结构上根除。
+// dst全覆盖屏幕时跳过背景拷贝(blit输出覆盖全帧, 越界行写透明)。
+static void uplwComposeScaleFrame(uint8_t* dst, int w, int h,
+                                  const uint8_t* snap,
+                                  double sl, double st, double sr, double sb,
+                                  double dl, double dt, double dr, double db) {
+    const size_t rowB = (size_t)w * 4;
+    const bool fullCover =
+        dl <= 0.0 && dt <= 0.0 && dr >= (double)w && db >= (double)h;
+    if (!fullCover) {
+        const int hx0 = sl < 0.0 ? 0 : (int)floor(sl);
+        const int hx1 = sr > (double)w ? w : (int)ceil(sr);
+        const int hy0 = st < 0.0 ? 0 : (int)floor(st);
+        const int hy1 = sb > (double)h ? h : (int)ceil(sb);
+        const bool hole = hx1 > hx0 && hy1 > hy0;
+        for (int y = 0; y < h; y++) {
+            uint8_t* d = dst + (size_t)y * rowB;
+            const uint8_t* s = snap + (size_t)y * rowB;
+            if (hole && y >= hy0 && y < hy1) {
+                if (hx0 > 0) memcpy(d, s, (size_t)hx0 * 4);
+                memset(d + (size_t)hx0 * 4, 0,
+                       (size_t)(hx1 - hx0) * 4);
+                if (hx1 < w)
+                    memcpy(d + (size_t)hx1 * 4, s + (size_t)hx1 * 4,
+                           (size_t)(w - hx1) * 4);
+            } else {
+                memcpy(d, s, rowB);
+            }
+        }
+    }
+    uplwBlitScaledF(dst, w, h, snap, sl, st, sr, sb, dl, dt, dr, db);
+}
+
+// (#2642取证) FCC_ZOOM_DUMP=N + FCC_ZOOM_DUMP_DIR=目录: 缩放合成帧(ULW
+// 背缓冲=真实屏幕内容)逐帧写BMP — UPLW 内容不进 backbuffer, /screenshot
+// 看不到合成画面, 缩放视觉验证必须走这里。0/缺省=关(零成本)。
+static void uplwDumpFrame(const uint8_t* bgra, int w, int h, int frame) {
+    static int s_max = -1;
+    static std::string s_dir;
+    if (s_max < 0) {
+        const char* e = getenv("FCC_ZOOM_DUMP");
+        s_max = (e && atoi(e) > 0) ? atoi(e) : 0;
+        const char* d = getenv("FCC_ZOOM_DUMP_DIR");
+        s_dir = (d && d[0]) ? d : "temp";
+        if (s_max > 0) _mkdir(s_dir.c_str());
+    }
+    if (s_max <= 0 || frame <= 0 || frame > s_max || !bgra) return;
+    // BGRA→BMP(BGR, 自下而上行序)
+    std::vector<uint8_t> row((size_t)w * 3);
+    const size_t dataB = row.size() * (size_t)h;
+    const size_t off = 14 + 40;
+    std::vector<uint8_t> hdr(off, 0);
+    auto put16 = [&](size_t o, unsigned v) {
+        hdr[o] = (uint8_t)(v & 0xff);
+        hdr[o + 1] = (uint8_t)(v >> 8);
+    };
+    auto put32 = [&](size_t o, uint32_t v) {
+        for (int i = 0; i < 4; i++) hdr[o + i] = (uint8_t)(v >> (i * 8));
+    };
+    hdr[0] = 'B'; hdr[1] = 'M';
+    put32(2, (uint32_t)(off + dataB));
+    put32(10, (uint32_t)off);
+    put32(14, 40);
+    put32(18, (uint32_t)w);
+    put32(22, (uint32_t)h);
+    put16(26, 1);
+    put16(28, 24);
+    put32(34, (uint32_t)dataB);
+    put32(38, 2835); put32(42, 2835);
+    char path[512];
+    snprintf(path, sizeof(path), "%s\\zf%04d.bmp",
+             s_dir.c_str(), frame);
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(hdr.data(), 1, off, f);
+    for (int y = h - 1; y >= 0; y--) {
+        const uint8_t* s = bgra + (size_t)y * w * 4;
+        for (int x = 0; x < w; x++) {
+            row[(size_t)x * 3] = s[x * 4];
+            row[(size_t)x * 3 + 1] = s[x * 4 + 1];
+            row[(size_t)x * 3 + 2] = s[x * 4 + 2];
+        }
+        fwrite(row.data(), 1, row.size(), f);
+    }
+    fclose(f);
 }
 
 void dx11Present(int syncInterval) {
@@ -3619,17 +3786,12 @@ void dx11Present(int syncInterval) {
     if (dx11UplwActive()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;
-        static uint8_t* s_uplwBuf = nullptr;
-        static int s_bufW = 0, s_bufH = 0;
-        static RECT s_frzImgRect = {0, 0, 0, 0};  // 冻结时图片显示矩形(物理px)
         bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
         if (w > 0 && h > 0) {
             // (#2354风主00:28令修复) 冻结缓冲与 s_uplwBuf 同生命周期预分配:
             // 拖动开始零 new/delete — xin 内存临界环境 33MB 分配触发硬页错误
             // 卡 ~1s(实测 mouseToPresent 987-1046ms 根因), 预分配后拖动首帧
             // 与 win10 同级(2.76ms 实证)。
-            static uint8_t* s_dragFreeze = nullptr;
-            static int s_frzW = 0, s_frzH = 0;
             if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
                 delete[] s_uplwBuf;
                 delete[] s_dragFreeze; s_dragFreeze = nullptr; s_frzW = 0;
@@ -3639,8 +3801,15 @@ void dx11Present(int syncInterval) {
                 s_dragFreeze = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
                 s_frzW = s_dragFreeze ? w : 0; s_frzH = s_dragFreeze ? h : 0;
                 s_bufW = w; s_bufH = h;
-                // (#2560) 新缓冲零初始化=冻结源失效(直至下次含图回读)
+                // (#2560) 新缓冲零初始化=冻结源失效(直至下次含图回读);
+                // (#2642) 屏幕镜像/缩放快照/拖动冻结/几何记录全作废
                 s_uplwHasFrame = false;
+                s_uplwBufOnScreen = false;
+                s_uplwScreenHasBar = false;
+                s_zoomSnapReady = false;
+                s_dragFreezeValid = false;
+                s_zoomFreezeFrame = false;
+                s_imgGeomScale = 0;
             }
             if (s_uplwBuf) {
                 // (#2354风主22:53令) 拖动=冻结帧CPU平移+UPLW立即呈现。
@@ -3650,46 +3819,37 @@ void dx11Present(int syncInterval) {
                 // 病态死刑, 见 maptest 实锤)零GPU, 拖动延迟≈平移2ms+ULW 20ms。
                 // (#2354风主00:28令) 平移帧清除 UI 区域(信息栏等快照跟随平移
                 // =信息栏被拖着跑, 风主怒斥) — 拖动中信息栏不显示, 松手恢复。
-                static bool s_freezeValid = false;
-                static double s_freezeOffX = 0, s_freezeOffY = 0;
                 if (!g_viewer.isDragging) {
-                    s_freezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
-                } else if (s_uplwHasFrame && s_dragFreeze && s_frzW == w) {
-                    // (#2560) 冻结源有效性 — 先行图期间开始拖动时(主链首帧
-                    // 回读之前 isDragging 已置位): s_uplwBuf 尚为零初始化或
-                    // 只含无图空白帧, 据此冻结 → 平移帧全透明 → ULW 覆盖
-                    // 先行图("拖住WARP图不松开, DX图不显示"根因)。未含真实
-                    // 含图帧 → 不走冻结分支, 落入下方正常回读路径首帧即上
-                    // 屏真实帧; 下帧起冻结源有效, 冻结平移机制照常接管。
-                    if (!s_freezeValid) {
-                        // 冻结源=s_uplwBuf(最近成功回读内容=拖动前最后帧)
+                    s_dragFreezeValid = false;   // 松手: 下帧恢复渲染+回读正常路径
+                } else if (dx11UplwDragFreezeReady() && s_dragFreeze &&
+                           s_frzW == w) {
+                    // (#2642) 冻结源就绪门(dx11UplwDragFreezeReady): 屏幕当前
+                    // 内容==s_uplwBuf 且无信息栏像素(干净帧)。未就绪(缩放合成
+                    // 期/信息栏刚关闭/先行图期)→落入下方回读路径, 主循环拖动
+                    // 门同样按就绪放行渲染, 一帧当前状态无栏渲染上屏后平移
+                    // 接管 — 根除旧版两缺陷: 从陈旧缓冲冻结(缩放后拖动图片
+                    // 缩回=变小)与冻结源擦信息栏带(图片顶部在栏下被擦成
+                    // 透明=残缺)。信息栏由 eval 入口即关+showInfoBar 呛断,
+                    // 拖动中恒无栏, 松手后恢复正常显示逻辑。
+                    if (!s_dragFreezeValid) {
+                        // 冻结源=s_uplwBuf(==屏幕内容, 无栏)
                         memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
-                        // 图片显示矩形(uplwImageDisplayRect: 拖动/缩放冻结帧
-                        // 共用公式, 风主00:48令: 只平移图片区域)
-                        uplwImageDisplayRect(&s_frzImgRect);
-                        int x1 = s_frzImgRect.left, x2 = s_frzImgRect.right;
-                        // 冻结源擦除信息栏条带: 信息栏固定绘制在窗口顶部
-                        // y≈0..46(renderer.cpp y=4+字体), x 贴图片宽度 — 全屏
-                        // 图片时叠在图片顶部, 平移会带走(风主实测"拖动了信
-                        // 息栏"); 拖动中信息栏不显示(松手恢复), 擦除带=
-                        // y 0..46×图片x范围(图片与信息栏不重叠时擦的是
-                        // 空白透明, 零副作用)。
-                        double scI = (g_viewer.screenW > 0.0)
-                                         ? (double)w / g_viewer.screenW : 1.0;
-                        int ibH = (int)(46.0f * (float)scI + 0.5f);
-                        if (ibH > 0 && x2 > x1) {
-                            if (ibH > h) ibH = h;
-                            const size_t rb0 = (size_t)w * 4;
-                            for (int yy = 0; yy < ibH; yy++)
-                                memset(s_dragFreeze + (size_t)yy * rb0 +
-                                           (size_t)x1 * 4,
-                                       0, (size_t)(x2 - x1) * 4);
-                        }
+                        // P(s_dragFreeze)被平移源覆写 → 缩放快照作废(松手后
+                        // 窗口内紧跟滚轮必须重新取样, 不得复用脏P)
+                        s_zoomSnapReady = false;
+                        // 图片完整几何(与源同帧)与平移矩形(∩屏)
+                        uplwImageGeomD(&s_frzGeomL, &s_frzGeomT,
+                                       &s_frzGeomR, &s_frzGeomB);
+                        uplwGeomClipD(s_frzGeomL, s_frzGeomT,
+                                      s_frzGeomR, s_frzGeomB, w, h,
+                                      &s_frzImgRect);
+                        s_frzScale = (double)g_viewer.scale;
                         s_freezeOffX = g_viewer.offsetX;
                         s_freezeOffY = g_viewer.offsetY;
-                        s_freezeValid = true;
-                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d imgRect=%d,%d"
-                                 "-%d,%d)\n", w, h, x1, s_frzImgRect.top, x2,
+                        s_dragFreezeValid = true;
+                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d imgRect=%ld,%ld"
+                                 "-%ld,%ld)\n", w, h, s_frzImgRect.left,
+                                 s_frzImgRect.top, s_frzImgRect.right,
                                  s_frzImgRect.bottom);
                     }
                     // offsetX/Y 为 screenW 坐标系 → 物理像素换算
@@ -3699,8 +3859,8 @@ void dx11Present(int syncInterval) {
                         (g_viewer.offsetX - s_freezeOffX) * sc);
                     int dy = (int)llround(
                         (g_viewer.offsetY - s_freezeOffY) * sc);
-                    // 平移帧 = 全透明底 + 仅图片矩形(含阴影, 信息栏带已从
-                    // 冻结源擦除)位移拷贝 — 信息栏不跟随, 图片区域完整
+                    // 平移帧 = 全透明底 + 仅图片矩形(含阴影)位移拷贝 —
+                    // 冻结源本无栏(就绪门保证), 无需任何擦除; 图片区域完整
                     memset(s_uplwBuf, 0, (size_t)w * h * 4);
                     const size_t rowB = (size_t)w * 4;
                     int sx1 = s_frzImgRect.left, sy1 = s_frzImgRect.top;
@@ -3721,6 +3881,16 @@ void dx11Present(int syncInterval) {
                     presentFastUplw(s_uplwBuf);
                     // (#2560) 冻结源已验含图 → 平移帧=真实含图上屏
                     s_uplwContentShown = true;
+                    // (#2642) 平移帧==屏幕内容(镜像成立, 无栏); 记录平移后
+                    // 图片完整几何(累计位移) — 拖动中/松手后紧跟滚轮时缩放
+                    // 快照采样区据此, 不错位
+                    s_uplwBufOnScreen = true;
+                    s_uplwScreenHasBar = false;
+                    s_imgGeomL = s_frzGeomL + dx;
+                    s_imgGeomT = s_frzGeomT + dy;
+                    s_imgGeomR = s_frzGeomR + dx;
+                    s_imgGeomB = s_frzGeomB + dy;
+                    s_imgGeomScale = s_frzScale;
                     // (#2354) 平移帧节奏诊断(每30帧): 拖动延迟爬升定位
                     {
                         static int s_pdCnt = 0;
@@ -3742,106 +3912,82 @@ void dx11Present(int syncInterval) {
                     dx11CountFrameFps(true, false);  // 平移帧=真实上屏
                     return;
                 }
-                // (#2642风主令#12468/#12542) UPLW缩放冻结帧 — 拖动平移帧的
-                // 缩放推广(复用冻结源/呈现/矩形公式全套机制): 冻结源特效区域
-                // 静止保留(#12468: 显示缩放前最后一帧FB, 特效不消失) + 图片矩形
-                // 按动画scale CPU双线性缩放跟手上屏(#12542: 流畅是根本目的 —
-                // 全静止=缩放零反馈+松手全场景渲染尖峰(WARP≈900ms)=更卡)。主
-                // 循环 uplwDragFreeze 已含 zoomAnimating(整段渲染跳过, GPU零
-                // 负载), 本分支纯CPU合成+UPLW直呈。动画结束(zoomAnimating=
-                // false)恢复渲染: 屏幕已是最终缩放状态(缩放帧末帧即最终
-                // scale), 松手仅特效回归(同拖动松手语义), 无反馈延迟无跳变。
-                static bool s_zoomFreezeValid = false;
-                static RECT s_zoomSrcRect = {0, 0, 0, 0};
-                if (!g_viewer.zoomAnimating) {
-                    s_zoomFreezeValid = false;  // 动画结束: 下帧恢复渲染+回读
-                } else if (s_uplwHasFrame && s_dragFreeze && s_frzW == w) {
-                    // (#2560) 冻结源有效性同拖动分支: 先行图期间未含真实含图
-                    // 帧不冻结, 落入下方回读路径首帧上屏后再接管。
-                    if (!s_zoomFreezeValid) {
-                        // 冻结源=s_uplwBuf(缩放开始前最后帧, 含特效画面)
+                // (#2642) UPLW缩放冻结帧 — 双缓冲逐帧全量重建合成上屏。
+                // 本分支由 dx11UplwZoomFreezeEval 同源判定(s_zoomFreezeFrame)
+                // 驱动(主循环渲染门消费同一结果: 手势窗内GPU渲染整段跳过,
+                // 两侧独立判定会错位=闪烁)。双buffer语义:
+                //   P = s_dragFreeze(只读快照 = 手势开始前真正上屏的无栏渲染帧,
+                //       含特效画面, eval已验 onScreen&&!hasBar)
+                //   dst = ULW背缓冲(逐帧全量重建: 拷贝P→图片旧位清透明[清在
+                //       副本上]→从P完整采样按当前scale缩放重画)
+                // 旧擦除算法把P的图片矩形清零后再从同一缓冲同矩形采样=采到
+                // 全零透明 = 缩放期整张图片消失, 动画间隙渲染帧图片又出现
+                // = 逐帧交替疯狂闪烁(win10实锤) — 双buffer从结构上根除。
+                // 特效静止(背景=P)+图片跟手缩放; 手势窗停顿后 eval 置
+                // needsUpdate 补一帧锐化渲染(同拖动松手语义)。
+                if (s_zoomFreezeFrame) {
+                    if (!s_zoomSnapReady) {
+                        // 快照P = s_uplwBuf(eval已验==屏幕内容且无栏)
                         memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
-                        // (#2642风主#12571) 采样源=冻结源图片真实矩形 — 首帧
-                        // 动画已推进一步(lerp0.4), 若按当前 scale 取 srcRect:
-                        // ①采样区裁掉图片边缘(冻结源图片在推进前位置)整动画
-                        // 期内容偏移, 结束恢复渲染时内容跳变; ②缩小时清零区
-                        // <实际图=环带残影滞留(多层重叠两来源)。dstR 逐帧按
-                        // 当前 scale 现算 → 完整图片(含其上特效+阴影)缩放。
-                        // 重冻结(反向滚轮动画间断)时 s_uplwBuf 已被间帧渲染
-                        // 更新=图片新位置, 旧位置为背景无残影(无需多点擦除,
-                        // 多擦反伤特效区域)。
-                        s_zoomSrcRect = s_uplwLastRenderedImgRect;
-                        // 冻结源中擦除图片矩形: 其内容以缩放形式呈现于dstR;
-                        // 不擦除则缩小时 dstR<srcRect, dstR 外围残留冻结源
-                        // 原图边缘 = 大图套小图多层重叠。擦除后图片外=透明
-                        // (透桌面, 同平移帧露边语义), 图片外特效静止保留
-                        // (#12468); 单帧内 memcpy+擦+blit 原子合成上屏无
-                        // 中间态, 无闪烁。
-                        {
-                            const size_t rbE = (size_t)w * 4;
-                            for (int yy = s_zoomSrcRect.top;
-                                 yy < s_zoomSrcRect.bottom; yy++)
-                                memset(s_dragFreeze +
-                                           (size_t)yy * rbE +
-                                           (size_t)s_zoomSrcRect.left * 4,
-                                       0, (size_t)(s_zoomSrcRect.right -
-                                                   s_zoomSrcRect.left) * 4);
+                        // 快照几何=最近上屏内容的图片完整几何记录(与P同源;
+                        // 首帧动画已推进一步, 按快照时刻重算会错位=环带残影)
+                        if (s_imgGeomScale > 0.0) {
+                            s_zoomSnapL = s_imgGeomL;
+                            s_zoomSnapT = s_imgGeomT;
+                            s_zoomSnapR = s_imgGeomR;
+                            s_zoomSnapB = s_imgGeomB;
+                            s_zoomSnapScale = s_imgGeomScale;
+                        } else {
+                            uplwImageGeomD(&s_zoomSnapL, &s_zoomSnapT,
+                                           &s_zoomSnapR, &s_zoomSnapB);
+                            s_zoomSnapScale = (double)g_viewer.scale;
                         }
-                        // 信息栏条带擦除(同拖动: 信息栏不跟随缩放动画)
-                        double scZ = (g_viewer.screenW > 0.0)
-                                         ? (double)w / g_viewer.screenW : 1.0;
-                        int ibH = (int)(46.0f * (float)scZ + 0.5f);
-                        if (ibH > 0 && s_zoomSrcRect.right > s_zoomSrcRect.left) {
-                            if (ibH > h) ibH = h;
-                            const size_t rbZ = (size_t)w * 4;
-                            for (int yy = 0; yy < ibH; yy++)
-                                memset(s_dragFreeze + (size_t)yy * rbZ +
-                                           (size_t)s_zoomSrcRect.left * 4,
-                                       0, (size_t)(s_zoomSrcRect.right -
-                                                   s_zoomSrcRect.left) * 4);
-                        }
-                        s_zoomFreezeValid = true;
-                        dbgPrint("[UPLW] 缩放冻结帧就绪 (%dx%d srcRect=%ld,%ld"
-                                 "-%ld,%ld 擦除图片旧矩形)\n", w, h,
-                                 s_zoomSrcRect.left, s_zoomSrcRect.top,
-                                 s_zoomSrcRect.right, s_zoomSrcRect.bottom);
+                        s_zoomSnapReady = true;
+                        dbgPrint("[UPLW] 缩放冻结快照就绪 (%dx%d geom=%.0f,"
+                                 "%.0f-%.0f,%.0f scale=%.3f src=%s)\n", w, h,
+                                 s_zoomSnapL, s_zoomSnapT, s_zoomSnapR,
+                                 s_zoomSnapB, s_zoomSnapScale,
+                                 s_imgGeomScale > 0.0 ? "record" : "recompute");
                     }
-                    // 每帧 = 冻结源全帧(特效静止) + 图片矩形缩放到当前scale
-                    // (#2642性能) 合成直写DIB(platformUplwCompositeBegin
-                    // 返回DIB位图) — 免presentFastUplw内33MB memcpy(合成即
-                    // 传输); Begin失败(理论不可达)回退s_uplwBuf原路径。
-                    // 图片矩形全覆盖时跳过冻结源拷贝(blit结果覆盖全帧)。
+                    // dst几何=快照几何×k(当前scale/快照scale), 中心=当前中心
+                    double dL, dT, dR, dB;
+                    uplwScaleDstGeom(s_zoomSnapL, s_zoomSnapT, s_zoomSnapR,
+                                     s_zoomSnapB, s_zoomSnapScale,
+                                     &dL, &dT, &dR, &dB);
+                    // 合成直写DIB(免presentFastUplw内33MB memcpy); Begin
+                    // 失败(理论不可达)回退s_uplwBuf原路径
                     extern uint8_t* platformUplwCompositeBegin(int w, int h);
                     extern void platformUplwFlush(int w, int h);
                     uint8_t* uplwBits = platformUplwCompositeBegin(w, h);
                     uint8_t* compDst = uplwBits ? uplwBits : s_uplwBuf;
                     double _zc0 = platformGetTime();
-                    RECT dstR;
-                    uplwImageDisplayRect(&dstR);
-                    const bool fullCover =
-                        dstR.left <= 0 && dstR.top <= 0 &&
-                        dstR.right >= w && dstR.bottom >= h;
-                    if (!fullCover)
-                        memcpy(compDst, s_dragFreeze, (size_t)w * h * 4);
+                    uplwComposeScaleFrame(compDst, w, h, s_dragFreeze,
+                                          s_zoomSnapL, s_zoomSnapT,
+                                          s_zoomSnapR, s_zoomSnapB,
+                                          dL, dT, dR, dB);
                     double _zc1 = platformGetTime();
-                    uplwBilinearBlitRect(compDst, w, s_dragFreeze, w,
-                                         dstR, s_zoomSrcRect);
-                    double _zc2 = platformGetTime();
-                    if (uplwBits)
+                    if (uplwBits) {
                         platformUplwFlush(w, h);
-                    else
+                        // 屏幕内容=合成帧(DIB), s_uplwBuf≠屏幕 → 镜像不成立
+                        // (快照连续性由 s_zoomSnapReady 维持, 不据此重建)
+                        s_uplwBufOnScreen = false;
+                    } else {
                         presentFastUplw(s_uplwBuf);
-                    double _zc3 = platformGetTime();
+                        s_uplwBufOnScreen = true;
+                    }
+                    s_uplwScreenHasBar = false;   // 合成帧必无栏(快照无栏)
+                    double _zc2 = platformGetTime();
                     static int s_zfCnt = 0;
                     if ((s_zfCnt++ % 30) == 0)
-                        dbgPrint("[UPLW-zoom] cpy=%.1fms bl=%.1fms ulw=%.1fms"
-                                 " fc=%d dst=%ld,%ld-%ld,%ld\n",
+                        dbgPrint("[UPLW-zoom] fr%d cpy+bl=%.1fms ulw=%.1fms"
+                                 " dst=%.0f,%.0f-%.0f,%.0f k=%.3f\n", s_zfCnt,
                                  (_zc1 - _zc0) * 1000.0,
-                                 (_zc2 - _zc1) * 1000.0,
-                                 (_zc3 - _zc2) * 1000.0, (int)fullCover,
-                                 dstR.left, dstR.top, dstR.right,
-                                 dstR.bottom);
-                    s_uplwContentShown = true;  // 冻结源已验含图=真实含图上屏
+                                 (_zc2 - _zc1) * 1000.0, dL, dT, dR, dB,
+                                 (s_zoomSnapScale > 1e-4)
+                                     ? (double)g_viewer.scale / s_zoomSnapScale
+                                     : 1.0);
+                    s_uplwContentShown = true;  // 快照已验含图=真实含图上屏
+                    uplwDumpFrame(compDst, w, h, s_zfCnt);  // 取证(env门控)
                     dx11CountFrameFps(true, false);  // 缩放帧=真实上屏
                     return;
                 }
@@ -3860,13 +4006,15 @@ void dx11Present(int syncInterval) {
                 const bool noImgFrame =
                     fresh && (g_viewer.textureId == 0 || !s_frameContentValid);
                 if (noImgFrame) fresh = false;
-                if (fresh) s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
-                // (#2642风主#12571) 每渲染帧记录图片实际显示矩形 — 缩放冻结
-                // 首帧动画已推进一步(lerp0.4), srcRect 按推进后 scale 计算而
-                // 冻结源(s_uplwBuf=滚轮前渲染帧)图片在推进前位置: 缩小时清零
-                // 区 < 实际图 → 环带残影整动画期滞留(多层重叠另一来源)。
-                // 本记录=冻结源图片精确位置, 冻结时一并擦除。μs 级成本。
-                if (fresh) uplwImageDisplayRect(&s_uplwLastRenderedImgRect);
+                if (fresh) {
+                    s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
+                    // (#2642) 记录本帧图片完整几何+当时scale — 缩放快照的
+                    // 采样区/仿射基准(与缓冲内容同帧同源, 首帧动画已推进一步
+                    // 时按快照时刻重算会错位=环带残影)
+                    uplwImageGeomD(&s_imgGeomL, &s_imgGeomT,
+                                   &s_imgGeomR, &s_imgGeomB);
+                    s_imgGeomScale = (double)g_viewer.scale;
+                }
                 // (#2220) 交互区域 alpha≥1 提升 — ULW 层窗口的 OS 级命中测试
                 // (WindowFromPoint/点击/滚轮投递)按[已呈现位图]逐像素 alpha:
                 // alpha=0 → 穿透到下层窗口。区域(每帧权威更新)与内容 alpha
@@ -3945,6 +4093,12 @@ void dx11Present(int syncInterval) {
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
                     s_uplwContentShown = true;   // (#2560) doUplw 仅含图帧可达(noImgFrame已拦)
+                    // (#2642) 屏幕内容==s_uplwBuf → 镜像成立; 栏状态=本帧
+                    // infoBarVisible(渲染与呈现同帧同线程, 状态一致) — 缩放
+                    // 快照/拖动冻结源就绪判定(dx11UplwDragFreezeReady/eval)
+                    // 据此保证"干净帧"才可作冻结源
+                    s_uplwBufOnScreen = true;
+                    s_uplwScreenHasBar = g_viewer.infoBarVisible;
                     // (#2354) 拖动延迟测量链③呈现完成(UPLW路径)
                     {
                         extern double g_dragPresentT;

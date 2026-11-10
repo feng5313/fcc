@@ -6290,11 +6290,23 @@ static int mainImpl(int argc, char** argv) {
             // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
             // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
             // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
+            // (#2642) 缩放冻结帧同源判定 — dx11UplwZoomFreezeEval 每帧先算,
+            // 渲染门与 dx11Present 消费同一结果(两侧独立判定会错位: 门跳渲染
+            // 而 present 走回读=读未渲染旧 sceneTex=图片跳回旧缩放位=闪烁)。
+            // 手势窗=zoomAnimating+结束后短窗: 连续滚轮期间 GPU 整段跳过且
+            // 不与渲染帧交替(交替=特效静止↔活动+两种采样器=闪烁沸腾), 停顿
+            // 后 eval 置 needsUpdate 补一帧锐化渲染。eval 同时负责手势/拖动
+            // 期信息栏关闭(冻结快照无栏像素)。
+            dx11UplwZoomFreezeEval();
+            const bool zoomFreeze = dx11UplwZoomFreezeFrame();
+            // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
+            // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
+            // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
+            const bool dragFreeze =
+                g_viewer.isDragging && dx11IsWarpSoftwareAdapter() &&
+                dx11UplwDragFreezeReady();
             const bool uplwDragFreeze =
-                dx11UplwActive() &&
-                (g_viewer.zoomAnimating ||
-                 (g_viewer.isDragging && dx11IsWarpSoftwareAdapter())) &&
-                dx11UplwFreezeSourceValid();
+                dx11UplwActive() && (zoomFreeze || dragFreeze);
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
             if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
             if (doRender) gpuprof::frameBegin(g_dx11.context);

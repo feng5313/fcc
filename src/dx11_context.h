@@ -137,6 +137,24 @@ bool dx11UplwActive();
 /// 门控联动: 源无效时拖动中不跳渲染, 保证首帧含图渲染+回读后再冻结。
 bool dx11UplwFreezeSourceValid();
 
+/// (#2642) UPLW 缩放冻结帧逐帧eval — 主循环渲染段之前调用, 一次性决定
+/// 本帧是否走缩放冻结合成(dx11Present 消费同一结果 dx11UplwZoomFreezeFrame,
+/// 渲染门与呈现两侧独立判定会错位=闪烁)。手势窗口 = zoomAnimating 期间 +
+/// 结束后短窗(连续滚轮间隙不落回渲染帧=无交替沸腾); 期间信息栏一律关闭
+/// (已显示的立即关, 再点亮由 dx11UplwBarChoked 呛断) — 冻结快照/合成帧
+/// 因此无信息栏像素, 停顿/松手后恢复正常显示逻辑。
+void dx11UplwZoomFreezeEval();
+bool dx11UplwZoomFreezeFrame();
+
+/// (#2642) 信息栏呛断 — viewer.showInfoBar 调用点: 低性能硬件(UPLW)缩放
+/// 手势窗口或拖动期间一律不点亮信息栏。
+bool dx11UplwBarChoked();
+
+/// (#2642) UPLW 拖动冻结源就绪 — 屏幕当前内容==s_uplwBuf 且无信息栏像素
+/// (干净帧)。未就绪时主循环不跳渲染、dx11Present 走回读路径, 一帧当前
+/// 状态无栏渲染上屏后自动就绪(根除陈旧源冻结=拖动变小/擦带残缺)。
+bool dx11UplwDragFreezeReady();
+
 /// (#2560) UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移帧)。
 /// warpboot 拆卸安全网: UPLW 机"视觉出图"打点必须等含图帧物理上屏
 /// (先行图被真实覆盖), 而非仅 present 被调用 — 否则先行图资源被拆而
