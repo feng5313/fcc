@@ -6290,24 +6290,11 @@ static int mainImpl(int argc, char** argv) {
             // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
             // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
             // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
-            // (#2642风主令#12581) 特效=无时缩放不冻结: 渲染本就快, 走正常
-            // 每帧重绘路径 — 冻结/渲染帧交替是闪烁根源之一, 无特效场景
-            // 无需冻结机制(拖动冻结保留: 平移帧跟手语义与特效无关)。
-            // (#2642风主令#12580/#12581/#双buffer令) 缩放冻结帧同源判定 — 本帧
-            // 是否走 CPU 双缓冲合成上屏(dx11Present 消费同一结果, 两侧独立判定
-            // 会错位: 门跳渲染而 present 走回读=读未渲染旧 sceneTex=图片跳回)。
-            // 手势窗口 = zoomAnimating 或最近滚轮后 kZoomSettleSec: 连续滚轮期间
-            // GPU 整段跳过且不与渲染帧交替(交替=特效静止↔活动 + CPU双线性↔GPU
-            // 采样 = 闪烁沸腾), 滚动停顿后 eval 置 needsUpdate 补一帧锐化渲染。
-            // fx=0 档同样冻结(WARP 渲染本就慢, 冻结才跟手; 合成帧与渲染帧内容
-            // 等价, 无交替视觉差)。
-            dx11UplwZoomFreezeEval();
-            const bool zoomFreeze = dx11UplwZoomFreezeFrame();
-            const bool dragFreeze =
-                g_viewer.isDragging && dx11IsWarpSoftwareAdapter() &&
-                dx11UplwFreezeSourceValid();   // (#2560) 源无效则不跳渲染
             const bool uplwDragFreeze =
-                dx11UplwActive() && (zoomFreeze || dragFreeze);
+                dx11UplwActive() &&
+                (g_viewer.zoomAnimating ||
+                 (g_viewer.isDragging && dx11IsWarpSoftwareAdapter())) &&
+                dx11UplwFreezeSourceValid();
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
             if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
             if (doRender) gpuprof::frameBegin(g_dx11.context);

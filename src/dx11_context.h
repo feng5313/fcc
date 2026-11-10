@@ -137,16 +137,6 @@ bool dx11UplwActive();
 /// 门控联动: 源无效时拖动中不跳渲染, 保证首帧含图渲染+回读后再冻结。
 bool dx11UplwFreezeSourceValid();
 
-/// (#2642风主令#12463/#12580) UPLW 缩放冻结帧 — 双缓冲逐帧重建合成上屏判定:
-/// 主循环每帧渲染段之前调用 dx11UplwZoomFreezeEval() 一次性决定本帧是否走
-/// 缩放冻结合成(GPU 整段跳过 + dx11Present 逐帧全量重建 ULW 背缓冲), 渲染门
-/// uplwDragFreeze 与 dx11Present 消费同一结果 dx11UplwZoomFreezeFrame() —
-/// 两侧独立判定会错位(门跳渲染而 present 走回读=读未渲染的旧 sceneTex 上屏
-/// =图片跳回旧缩放位=闪烁)。手势窗口 = zoomAnimating 或最近滚轮输入后
-/// kZoomSettleSec 内(连续滚轮期间恒走合成, 停顿后才补一帧锐化渲染)。
-void dx11UplwZoomFreezeEval();
-bool dx11UplwZoomFreezeFrame();
-
 /// (#2560) UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移帧)。
 /// warpboot 拆卸安全网: UPLW 机"视觉出图"打点必须等含图帧物理上屏
 /// (先行图被真实覆盖), 而非仅 present 被调用 — 否则先行图资源被拆而

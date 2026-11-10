@@ -74,9 +74,6 @@ struct ViewerState {
     // 累积滚轮缩放：多帧逼近目标缩放
     float zoomVelocity = 0;  // 当前每帧缩放增量
     double zoomAnimMouseX = 0, zoomAnimMouseY = 0;
-    // (#2642) 最近一次缩放手势时刻(platformGetTime时基, 0=无) — UPLW缩放冻结
-    // 合成的手势窗口起点: 整段滚轮期间恒走合成路径, 停顿后才补渲染帧。
-    double zoomGestureT = 0.0;
 
     // 旋转动画（平滑插值）
     bool rotAnimating = false;
