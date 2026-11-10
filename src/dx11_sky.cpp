@@ -1266,7 +1266,11 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
 // 空洞; 场随风漂移粘滞云介质, 十二轮起成形1s后停止扩散、纯消散)
 static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                              const weather::State& st, double now) {
-    const float brush = p.cloudMouseBrush;
+    float brush = p.cloudMouseBrush;
+    // #2663二十三轮 (风主令): Shift 按下 = 云交互值 ×(-2.0) (默认 0.1 →
+    // -0.2 临时切换驱散并加倍), 松开恢复 — 只改生效值, 滑条/UI 显示不动;
+    // brush=0 时 Shift 仍为 0 (关闭语义不被修饰键翻转)
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) brush *= -2.0f;
     // #2663七轮 (风主令: coverage=0 也要能测/生效): 晴空 contrail 语义 —
     // 覆盖率门控撤除, 滑条|v|>0 且天空开即激活 (带体地板注入不依赖自然云)
     const bool brushWant = std::fabs(brush) > 0.001f && p.skyEnabled;

@@ -260,8 +260,9 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.cloudDetail = getF("cloudDetail", out.cloudDetail);
         out.cloudEvolve = (std::min)(getF("cloudEvolve", out.cloudEvolve), 1.0f);  // 0~1 (#2589 范围收窄, 旧档>1压到上限)
         {
-            // #2663 云层鼠标轨迹交互 -1~1 (旧档缺省 0=关)
-            float b = getF("cloudMouseBrush", 0.0f);
+            // #2663 云层鼠标轨迹交互 -1~1 (二十三轮风主令: 缺省 0.1;
+            // 存档显式 0=用户手动关闭状态, 尊重不迁移)
+            float b = getF("cloudMouseBrush", 0.1f);
             out.cloudMouseBrush = (std::max)(-1.0f, (std::min)(1.0f, b));
         }
         out.waveHeight = getF("waveHeight", out.waveHeight);
