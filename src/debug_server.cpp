@@ -1771,17 +1771,25 @@ void debugServerCaptureFrameTick() {
 
     int x = 0, y = 0, w = 0, h = 0;
     bool fullFrame = false;
+    bool snapReq = false;
     {
         std::lock_guard<std::mutex> lk(g_snap.mtx);
-        if (!g_snap.pending || g_snap.done) {
+        if (g_snap.pending && !g_snap.done) {
+            snapReq = true;
+            x = g_snap.x; y = g_snap.y; w = g_snap.w; h = g_snap.h;
+            fullFrame = g_snap.fullFrame;
+        } else {
             // 请求方已超时取走/作废: 残留stage=1的轮询状态归零(staging保留复用)
             s_stage = 0;
-            return;
         }
-        x = g_snap.x; y = g_snap.y; w = g_snap.w; h = g_snap.h;
-        fullFrame = g_snap.fullFrame;
     }
-    if (w <= 0 && h <= 0 && !fullFrame) { fail(); return; }
+    // (#2219) ImGui 窗口列举请求(g_uiWin)与截图请求(g_snap)共用本tick: 两者都无
+    // 请求才返回。旧版只认 g_snap → /ui_windows 恒 timeout("render stalled?")。
+    {
+        std::lock_guard<std::mutex> lk(g_uiWin.mtx);
+        if (!snapReq && !g_uiWin.pending) return;
+    }
+    if (snapReq && w <= 0 && h <= 0 && !fullFrame) { fail(); return; }
     // 竞态防护: 旧请求超时作废与新请求同帧接力时(pending短暂false→true),
     // stage1残留的旧Copy轮询参数与新请求不符 → 作废重提交(防staging尺寸错配)
     if (s_stage == 1 && (w != s_subW || h != s_subH || fullFrame != s_subFull))
@@ -1792,7 +1800,7 @@ void debugServerCaptureFrameTick() {
             .count();
     };
 
-    if (s_stage == 0) {
+    if (snapReq && s_stage == 0) {
         // ── 提交阶段(每请求一次): 建staging+提交CopySubresourceRegion ──
         // 数据源: fullFrame=backbuffer(含ImGui, 本tick在Present前, Copy排在本帧
         // flip之前); 否则sceneTex(自有离屏场景RT, 无flip交互)。
@@ -1808,8 +1816,9 @@ void debugServerCaptureFrameTick() {
         s_copySubmitT = steadyNow();
         const bool useBackbuffer =
             !g_fastRenderMode &&  // #2356 WARP: backbuffer无内容, 必用sceneTex
-            !dx11UplwActive() &&  // #2550 Intel UPLW同理: UPLW像素流=sceneTex回读,
-                                  // backbuffer闲置(swapchain blt链无人present)
+            !dx11UplwPresentActive() &&  // #2550 Intel UPLW同理: UPLW像素流=sceneTex回读,
+                                   // backbuffer闲置(swapchain blt链无人present);
+                                   // (#2665) wid合成期backbuffer有DComp合成内容→用BB
             (fullFrame || aq::effectsDisabled());  // #2329 直渲路径数据源适配
         ID3D11Texture2D* srcTex = nullptr;
         if (useBackbuffer) {
@@ -1864,7 +1873,7 @@ void debugServerCaptureFrameTick() {
                  (int)fullFrame, useBackbuffer ? "backbuffer" : "sceneTex");
         // 落到下方Map轮询(首帧即尝试, GPU闲时同帧完成)
     }
-    if (s_stage == 1) {
+    if (snapReq && s_stage == 1) {
         // ── 回读轮询: DO_NOT_WAIT非阻塞Map, 未就绪下一帧再试 ──
         D3D11_MAPPED_SUBRESOURCE mp;
         HRESULT hr = dx.context->Map(s_staging, 0, D3D11_MAP_READ,
@@ -1987,7 +1996,7 @@ void debugServerCaptureFrameTick() {
     // dx11Present走回读+UPLW从不写backbuffer → 取sceneTex(与呈现内容一致)。
     // (#2550) Intel UPLW同款: UPLW下渲染/UI全在sceneTex, backbuffer闲置。
     ID3D11Texture2D* bb = nullptr;
-    if (g_fastRenderMode || dx11UplwActive()) {
+    if (g_fastRenderMode || dx11UplwPresentActive()) {
         if (!dx.sceneTex) { uiWinFail("sceneTex not ready"); return; }
         bb = dx.sceneTex;
         bb->AddRef();   // 统一生命周期(下方Release)

@@ -476,6 +476,22 @@ int uploadCapDim() {
     return cap;
 }
 
+// (#2678) 出图/预载快速档 = 屏幕短边×0.8 — DCT精确档位选择下落进"长边≥该值"
+// 的最大缩放档(7008x4672→1/4档≈350ms, 旧uploadCapDim 4096口径撞1/1全量1.66s)。
+// 先行图与预加载共用本口径; 最终清晰度由 hi-res 升级(缓存<uploadCapDim触发)补。
+int displayQuickDim() {
+    int screenMin = (int)std::min(g_viewer.screenW, g_viewer.screenH);
+    if (screenMin <= 0) screenMin = 1080;
+    int dim = screenMin * 8 / 10;
+    if (dim < 512) dim = 512;
+    return dim;
+}
+
+// (#2678) 预加载暂停门控 — 主循环每帧写pending在飞状态; worker挂起消费。
+static std::atomic<bool> s_preloadPaused{false};
+void setPreloadPaused(bool paused) { s_preloadPaused.store(paused); }
+bool preloadPaused() { return s_preloadPaused.load(); }
+
 // ===== 大纹理延后上传（#2351 弱 GPU 主线程防卡顿）=====
 // Intel 核显驱动对带初始数据的 CreateTexture2D / DEFAULT 纹理
 // UpdateSubresource 做同步 staging 拷贝，40MB 纹理实测阻塞主线程
@@ -1071,6 +1087,11 @@ void enqueueHiResUpgrade(const std::string& path) {
     }
 
     std::thread([path, cap]() {
+#ifdef _WIN32
+        // (#2678) 弱机让路: 后台全量升级解码降优先级 — 主线程(渲染/交互泵/
+        // 分块上传)优先吃CPU; xin实锤解码风暴饿死主线程(pres 200-460ms丢消息)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
         // 与 quick/preloader 交叉去重(g_decoding): 在飞则本次升级放弃
         {
             std::lock_guard<std::mutex> lk(g_decodingMutex);

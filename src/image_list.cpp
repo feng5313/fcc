@@ -101,12 +101,16 @@ void ImageList::entryOobDiag(int idx) const {
 
 #ifdef _WIN32
 // Normalize for path equality: absolute, lowercase, '\\', no trailing slash.
+// (#2678) 纯词法归一(零文件系统访问) — 旧版 fs::weakly_canonical 逐组件stat:
+// 扫描线程每发现文件就发布全量快照, 主线程 pollAsyncSort 每轮对全部条目重算
+// key = O(n²)次stat, HDD大目录(2183条)实测主线程停顿5.4s(首帧pre段被饿=出图
+// 慢真凶之一)。词法归一(absolute仅相对路径拼cwd + lexically_normal消./..)对
+// "已绝对+无符号链接"路径(扫描器枚举/CLI展开路径)与canonical等价。
 static std::wstring normPathKey(const fs::path& p) {
     std::error_code ec;
-    fs::path abs = fs::weakly_canonical(p, ec);
-    if (ec) abs = fs::absolute(p, ec);
+    fs::path abs = p.is_relative() ? fs::absolute(p, ec) : p;
     if (ec) abs = p;
-    std::wstring s = abs.wstring();
+    std::wstring s = abs.lexically_normal().native();
     for (auto& c : s) {
         if (c == L'/') c = L'\\';
         else c = (wchar_t)towlower(c);
@@ -450,12 +454,18 @@ void ImageList::startAsyncScanAndSort(fs::path dir) {
             if (it->is_regular_file(fec) && !fec && ImageList::isImageFile(it->path())
                 && !isInternalFccFile(it->path())) {
                 files.push_back(it->path());
-                // (#2345风主令) 每扫描到一个文件立即同步列表(枚举序快照,
-                // 全目录扫完后排序的最终快照覆盖): 启动WARP期换图立刻有
-                // 真实邻居(此前等全目录扫描+排序完才Applied, 大目录~1s窗口
-                // 内换图换回自己="无反应")。pollAsyncSort按key幂等合并+按
-                // 当前路径对齐索引, 主线程poll应用(dx11WaitDevice泵/主循环)。
-                if (gen == state->gen.load(std::memory_order_acquire)) {
+                // (#2345风主令) 扫描期间增量同步列表(枚举序快照, 全目录扫完后
+                // 排序的最终快照覆盖): 启动WARP期换图立刻有真实邻居(此前等全
+                // 目录扫描+排序完才Applied, 大目录~1s窗口内换图换回自己="无
+                // 反应")。pollAsyncSort按key幂等合并+按当前路径对齐索引, 主线程
+                // poll应用(dx11WaitDevice泵/主循环)。
+                // (#2678) 发布节流: 每发现kPublishBatch个文件发布一次全量快照
+                // — 旧版逐文件发布, 主线程每轮poll对全部条目O(n)合并 = O(n²)
+                // (2183文件目录实测主线程累计停顿5.4s, 首帧pre段被饿); 节流后
+                // 发布轮次÷32, 邻居可见性延迟仅数十ms(扫描32文件耗时)。
+                constexpr size_t kPublishBatch = 32;
+                if (files.size() % kPublishBatch == 0 &&
+                    gen == state->gen.load(std::memory_order_acquire)) {
                     std::lock_guard<std::mutex> lk(state->mu);
                     if (gen == state->gen.load(std::memory_order_relaxed)) {
                         state->pending = files;   // 全量快照(含刚发现的文件)
@@ -596,7 +606,10 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
             ImageEntry e;
             e.path = p;
             newEntries.push_back(std::move(e));
-            newSources.push_back(pathToUtf8(fs::absolute(p)));
+            // (#2678) 扫描枚举路径本已绝对 — 仅相对路径才 absolute(免无谓调用)
+            std::error_code aec;
+            newSources.push_back(pathToUtf8(
+                p.is_relative() ? fs::absolute(p, aec) : p));
         }
         if (!curKey.empty() && key == curKey) {
             newCurrent = (int)newEntries.size() - 1;

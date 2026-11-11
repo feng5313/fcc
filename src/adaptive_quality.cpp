@@ -375,8 +375,19 @@ void adjustAuto(int target, int dir, double fps, double now) {
 
 void init(bool stressTest, bool installerMode) {
     s_stress = stressTest;
-    // 安装程序: 低特效起步向上试探(安全基线); 普通运行: 高特效起步
+    // (#2678风主令) 低性能硬件(无卡/Intel UHD620级集显及相近更低)自动档起步=
+    // 无特效 — UPLW呈现路径tick决策停用(#2354), 起步档即自动档最终值; 旧版
+    // 普通运行一律高起步 → xin"自动识别为高特效"+特效跑不动卡死。
+    // 真硬件(NVIDIA/独显/大显存)维持原分叉: 安装=低试探, 普通=高起步。
+#ifdef FCC_USE_DX11
+    if (dx11LowEndGpu()) {
+        s_autoBaseline = (int)Mode::None;
+    } else {
+        s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;
+    }
+#else
     s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;
+#endif
     s_autoFx.store(s_autoBaseline);
     s_inited = true;
     dbgPrint("[自适应画质] 启用 自动起步档=%s%s\n", fxName(s_autoBaseline),

@@ -2846,25 +2846,46 @@ void VideoPlayer::widSyncWindow() {
     const LONG sx = pt.x, sy = pt.y, sw2 = (LONG)(rw * sc), sh2 = (LONG)(rh * sc);
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
         sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3]) {
-        // 未变 — 低频重锚z序(每~500ms): 他普通窗可能插入盖住wid窗
+        // 未变 — 低频重锚z序(每~500ms): 他普通窗可能插入主窗与vid窗之间
         static uint32_t s_reanchorMs = 0;
         if (now - s_reanchorMs >= 500) {
             s_reanchorMs = now;
+            LONG_PTR ex2 = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (!(ex2 & WS_EX_TRANSPARENT))
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex2 | WS_EX_TRANSPARENT);
+            // vid紧贴主窗正下方(风主令: 仅HWND_BOTTOM会被他窗插入遮挡视频):
+            // 主顶→vid顶→主顶, 主窗洞透出的下一层恒=vid窗; NOACTIVATE不抢前台
+            SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
-                         SWP_SHOWWINDOW);   // 兼恢复显示(主窗从最小化还原)
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         return;   // 矩形未变, 免移动
     }
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
-    // (#2665 P1b) z序=普通组顶部(HWND_TOP): 主窗(TOPMOST+layered)恒浮其上,
-    // 视频经主窗alpha=1洞透出, UI像素(面板/菜单/信息栏)合成在vid之上,
-    // 鼠标命中主窗洞像素走宿主原交互路径(wid窗收不到任何鼠标消息)。
-    // 勿用hWndInsertAfter=main — 会把wid插进topmost组主窗之上(盖UI+吃鼠标)
-    SetWindowPos(hwnd, HWND_TOP, sx, sy, sw2, sh2,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=普通组顶\n",
+    // (#2665) vid窗=纯视觉层: 紧贴主窗正下方 + WS_EX_TRANSPARENT(命中跳过)。
+    // 主窗(layered, SetWindowRgn交互区域含视频矩形)在其上方 → 鼠标全部归主窗
+    // (缩放/拖动/右键/滚轮即时), UI(面板/菜单/信息栏)经主窗合成在视频之上;
+    // 视频像素从主窗 alpha=0 处透出。旧版 HWND_TOP 让vid窗压在主窗之上:
+    // 盖住UI + 截走鼠标(xin实锤 /input_hittest onOurWindow=false=面板不响应/
+    // 右键不弹/滚轮无效根因); 仅HWND_BOTTOM则他窗插在中间遮住视频(风主实锤
+    // "视频几乎全被遮挡") → 三步z序 主顶→vid顶→主顶 使vid恒为主窗洞的下一层。
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_TRANSPARENT))
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+    // SWP_FRAMECHANGED: 改 exstyle 后须强制重新评估, 否则穿透命中不生效(OS缓存)
+    SetWindowPos(hwnd, HWND_BOTTOM, sx, sy, sw2, sh2,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=紧贴主窗下+穿透\n",
                 sx, sy, sw2, sh2);
 #endif
 }

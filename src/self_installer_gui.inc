@@ -1796,6 +1796,9 @@ static bool noGpuNoDx11() { return false; }
 // 保留#2425另一半: aq 实测降档也触发(轻特效都跑不动)。
 static bool installFxNoneDetected() {
     if (noGpuNoDx11()) return true;   // (#2494) 无GPU/不支持DX11 → 弹框
+#ifdef FCC_USE_DX11
+    if (dx11LowEndGpu()) return true; // (#2678) 集显级低性能硬件 → 弹框(知情取舍)
+#endif
     int m = aq::mode();
     if (m == (int)aq::Mode::None) return true;
     if (m == (int)aq::Mode::Auto && aq::autoFx() == (int)aq::Mode::None)
@@ -2584,10 +2587,11 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         int fx = o.fxQuality;
         bool overwrite = (fx >= 0);
         if (fx < 0) {
-            if (noGpuNoDx11()) {
-                fx = 1;          // (#2425) /S 静默无UI兜底: 低档(2D水波/天空
-                                 // 轻特效可跑; 旧#2220"无显卡=无特效"一刀切
-                                 // =VM"毫无效果"根因之一; 重特效运行期旁路)
+            // (#2678风主令) 低性能硬件(无显卡/Intel UHD620级集显及相近更低) →
+            // 无特效+硬件性能不足锁, 无条件覆盖既有值(旧版误写"自动"在UPLW机
+            // 恒停高起步=特效跑不动卡死)。旧#2425无卡低档兜底并入本判据。
+            if (dx11LowEndGpu()) {
+                fx = 0;
                 overwrite = true;
             } else {
                 fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档

@@ -211,6 +211,12 @@ bool imgCornerHovered() {
            v.lastMouseY >= g.zoneY1 && v.lastMouseY <= g.zoneY2;
 }
 
+// (#2678) 右上角按钮悬浮淡入/淡出是否进行中 — 主循环静态场景签名门查询
+// (动画未完成期间须连续渲染帧推进s_imgCornerAlpha, 不得静态休眠)。
+bool imgCornerFadeAnimating() {
+    return s_imgCornerAlpha != (imgCornerHovered() ? 1.0f : 0.0f);
+}
+
 // ============================================================================
 // UI 主题 — 根据用户配置的背景色和文字色，设置 ImGui 全局颜色样式
 // 在 ImGui::NewFrame() 后、所有窗口渲染前调用
@@ -1783,18 +1789,29 @@ void renderFrame() {
         // 对用户无意义。
         // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
         {
-            float shownFps;
-            if ((v.isVideo || v.isAnimatedGif) && media::available()) {
-                shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
-            } else {
-                // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
-                // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
-                // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
-                // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
-                extern double dx11GetPresentedFps();
-                shownFps = (float)dx11GetPresentedFps();
+            // (#2678) fps 显示文本节流≤2Hz: 数字逐帧抖动会让 dx11ScreenStatic()
+            // 的 memcmp 恒判"屏幕变化"→UPLW 静态场景门永不闭合(低配机每帧白耗
+            // 渲染+回读)。仅节流显示缓存; 测量口径(dx11GetPresentedFps/
+            // videoShownFps)不受影响。0.5s 刷新率对帧率读数足够。
+            static char s_fpsText[32] = "";
+            static double s_fpsTextAt = -1e9;
+            double nowT = ImGui::GetTime();
+            if (nowT - s_fpsTextAt >= 0.5) {
+                s_fpsTextAt = nowT;
+                float shownFps;
+                if ((v.isVideo || v.isAnimatedGif) && media::available()) {
+                    shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
+                } else {
+                    // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
+                    // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
+                    // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
+                    // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
+                    extern double dx11GetPresentedFps();
+                    shownFps = (float)dx11GetPresentedFps();
+                }
+                snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
             }
-            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+            snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
         }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {

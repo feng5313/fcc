@@ -127,3 +127,14 @@ bool chunkedUploadInFlight(const std::string& path);
 /// (#2351) 交互门控：交互期(拖动/缩放/旋转)闭闸=true，松手开=false；
 /// worker 线程据其让路给渲染（图片交互优先级最高）。
 void setUploadWorkerGate(bool closed);
+
+/// (#2678) 预加载暂停门控：主循环每帧写（切图/首图 pending 在飞=true）。
+/// 预加载 worker 据其挂起消费 — 弱机(xin UHD620)解码风暴抢满CPU/内存带宽
+/// 饿死主线程(实测 pollAsyncSort时段12.7s、上传被饿13.3s、pres 200-460ms)。
+void setPreloadPaused(bool paused);
+bool preloadPaused();
+
+/// (#2678) 出图/预载快速档：屏幕短边×0.8（下限512）。DCT精确档位选择下
+/// 落进"长边≥该值"的最大缩放档(32MP横图→1/4≈350ms)，先行图/预载共用；
+/// 清晰度由 hi-res 升级管线补全。与 uploadCapDim(上传终档)分离。
+int displayQuickDim();

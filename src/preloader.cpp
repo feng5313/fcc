@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <chrono>  // 字节快照节流
 #include <mutex>
+#ifdef _WIN32
+#include <windows.h>  // (#2678) SetThreadPriority(预加载线程降优先级)
+#endif
 
 // ============================================================================
 // 预加载器状态
@@ -27,11 +30,22 @@ static std::vector<std::thread> g_preloaderThreads;
 // 工作线程
 // ============================================================================
 static void preloaderWorker() {
+#ifdef _WIN32
+    // (#2678) 弱机保护: 后台解码线程低于普通优先级 — 主线程(渲染/输入泵/
+    // 分块上传)优先吃CPU; xin(UHD620)解码满载风暴饿死主线程实锤(首帧pre段
+    // 12.7s、上传被饿13.3s、pres 200-460ms丢鼠标消息)。
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     while (true) {
         std::string path;
         {
             std::unique_lock<std::mutex> lock(g_preloadMutex);
-            g_preloadCV.wait(lock, [] { return g_preloaderStop.load() || !g_preloadQueue.empty(); });
+            // (#2678) pending在飞(首图/切图未落定)时挂起消费 — 让出CPU给主链
+            // 出图交互; 落定后照常推进邻居预载(秒切语义不变)。150ms轮询唤醒。
+            while (!g_preloaderStop.load() &&
+                   (g_preloadQueue.empty() || preloadPaused())) {
+                g_preloadCV.wait_for(lock, std::chrono::milliseconds(150));
+            }
             // 收到停止信号时立即退出，不处理队列中的剩余项
             if (g_preloaderStop.load()) return;
             if (g_preloadQueue.empty()) continue;
@@ -66,14 +80,12 @@ static void preloaderWorker() {
             g_decoding.insert(path);
         }
 
-        // 预加载: 只解码到上传上限 (decodeFileQuick).
-        // JPEG 走 DCT transform ~10ms/张, 所有邻居快速就绪 → 切图秒切.
-        // 全分辨率升级由 enqueueHiResUpgrade 在切图后按需触发 (放大看细节才需要;
-        // 全分辨率预加载大图 stb 解码 1-2 秒/张, 邻居来不及就绪 → 切图 miss → 卡顿).
-        // quickDim 与上传口径(uploadCapDim)统一: 解码一次到位即最终尺寸,
-        // 上传零二次降采样, hi-res 升级直接跳过(缓存已达cap) — 消除
-        // 旧版 4800 解码→4096 主线程降采样卡顿+二次全量解码的双重浪费。
-        int quickDim = uploadCapDim();
+        // 预加载: 只解码到出图快速档 (decodeFileQuick + displayQuickDim).
+        // JPEG 走 DCT 精确档位(屏幕短边×0.8 → 32MP图落1/4档~350ms, 旧4096
+        // 口径撞1/1全量1.7s/张 — xin预载24张风暴抢满CPU实锤 #2678)。邻居快速
+        // 就绪→切图秒出(短暂糊由hi-res升级补锐, enqueueHiResUpgrade缓存<cap
+        // 自动触发); 全分辨率不再是预载目标(切图后才需要放大看细节)。
+        int quickDim = displayQuickDim();
 
         PixelData pd = decodeFileQuick(path, quickDim);
         if (pd.pixels) {

@@ -300,6 +300,45 @@ bool dx11HasIntelAdapter() {
     return hasIntel;
 }
 
+// (#2678风主令) 低性能硬件判定 — 无显卡(全软件适配器)或集显级GPU: Intel UHD
+// Graphics 620及相近/更低核显(共享显存, dedicated≤512MB), 无 NVIDIA 独显在场。
+// NVIDIA 独显恒 false; 有 dedicated>512MB 硬件卡(Arc独显/AMD/Radeon独显等)
+// 恒 false。特效级别自动检测(安装器落盘+运行期起步档)据此定"无特效" —
+// 老 iGPU 跑特效管线=交互卡死丢消息(xin UHD620 实锤)。结果进程内缓存。
+bool dx11LowEndGpu() {
+    static int v = -1;
+    if (v >= 0) return v == 1;
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) { v = 1; return true; }   // 无法枚举 → 按低性能保守
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory) {
+        v = 1;
+        return true;
+    }
+    bool low = true;
+    const unsigned long long kDiscMin = 512ull * 1024 * 1024;
+    for (UINT i = 0; low; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) &&
+            !isMicrosoftSoftwareAdapter(desc)) {
+            if (desc.VendorId == 0x10DE || desc.DedicatedVideoMemory > kDiscMin)
+                low = false;   // NVIDIA独显或大显存硬件卡 → 非低性能
+        }
+        adapter->Release();
+    }
+    factory->Release();
+    v = low ? 1 : 0;
+    dbgPrint("[DX11] 低性能硬件判定=%d (无卡/集显级→特效默认无)\n", v);
+    return v == 1;
+}
+
 // (#2354风主20:40令建插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径 —
 // 见 dx11_context.h 头注。禁 DComp/present 呈现队列, 最新帧优先直呈。
 bool dx11UplwActive() {
@@ -2032,6 +2071,44 @@ static bool ensureUiDummy() {
     return s_uiDummySrv != nullptr;
 }
 
+// 呈现目标重建 — 离屏场景RT(sceneTex R16F + SRV + RTV, 预乘全透明清零), 失败
+// 回退 backbuffer 直渲视图。语义同 dx11Init 第6步; dx11Resize 与 #2665 wid
+// 合成路径换链后共用此实现（换交换链后旧 buffer/RTV 全部作废）。
+static bool dx11RebuildSceneRT(int w, int h) {
+    SAFE_RELEASE(g_dx11.rtv);
+    SAFE_RELEASE(g_dx11.sceneSrv);
+    SAFE_RELEASE(g_dx11.sceneTex);
+    if (!g_dx11.device || w <= 0 || h <= 0) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w; td.Height = (UINT)h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                 &g_dx11.sceneTex)) && g_dx11.sceneTex) {
+        g_dx11.device->CreateShaderResourceView(g_dx11.sceneTex, nullptr,
+                                                &g_dx11.sceneSrv);
+        if (SUCCEEDED(g_dx11.device->CreateRenderTargetView(
+                g_dx11.sceneTex, nullptr, &g_dx11.rtv)) && g_dx11.rtv) {
+            g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k_sceneInitClear);
+            return true;
+        }
+        SAFE_RELEASE(g_dx11.sceneTex);
+        SAFE_RELEASE(g_dx11.sceneSrv);
+    }
+    ID3D11Texture2D* backBuf = nullptr;   // 回退: backbuffer 直渲
+    if (g_dx11.swapChain) {
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) {
+            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
+            backBuf->Release();
+        }
+    }
+    return g_dx11.rtv != nullptr;
+}
+
 void dx11Resize(int w, int h) {
     if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;    SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.sceneSrv);
@@ -2064,40 +2141,8 @@ void dx11Resize(int w, int h) {
             }
         }
         dx11UiFrameRelease();   // (#2564) ImGui 离屏 UI 层随尺寸重建
-        ID3D11Texture2D* backBuf = nullptr;
-        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
-        if (backBuf) {
-            g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
-            backBuf->Release();
-        }
-        // 重建离屏场景RT (sceneTex 失败时 rtv 保持 backbuffer 直渲回退)
-        // (#2564) R16G16B16A16_FLOAT — 见 init 第6步注释
-        D3D11_TEXTURE2D_DESC td = {};
-        td.Width = w; td.Height = h;
-        td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr,
-                                                     &g_dx11.sceneTex))) {
-            g_dx11.device->CreateShaderResourceView(g_dx11.sceneTex, nullptr,
-                                                    &g_dx11.sceneSrv);
-            SAFE_RELEASE(g_dx11.rtv);
-            if (SUCCEEDED(g_dx11.device->CreateRenderTargetView(
-                    g_dx11.sceneTex, nullptr, &g_dx11.rtv)) && g_dx11.rtv) {
-                // 离屏视图接管 (清零同 init: 防未定义内容闪现)
-                g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k_sceneInitClear);
-            } else {
-                SAFE_RELEASE(g_dx11.sceneTex);
-                SAFE_RELEASE(g_dx11.sceneSrv);
-                g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
-                if (backBuf) {
-                    g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
-                    backBuf->Release();
-                }
-            }
-        }
+        // 场景RT重建(离屏 sceneTex, 失败回退 backbuffer 直渲) — helper见本文件上方
+        dx11RebuildSceneRT(w, h);
         g_dx11.width = w; g_dx11.height = h;
         dx11HoldFrameInvalidate();
         dx11UpscalerNotifyReset();   // v39: 尺寸变化 → 插件(DLSS)重置时序历史
@@ -2286,7 +2331,9 @@ static bool dx11UseDirectBackbuf() {
     // 分裂在两纹理, 回读只见UI不见图片 → Intel 核显(启动默认档 fx=无即
     // 满足直渲条件)UPLW 上屏无画面。swapchain 在 UPLW 下闲置, 直渲省的
     // composite 拷贝本就被 UPLW 早退跳过, 禁用零性能损失。
-    if (dx11UplwActive()) return false;
+    // (#2665) 判定用 dx11UplwPresentActive(): wid合成接管时像素流是GPU直呈,
+    // 不再回读 sceneTex → 直渲(免全屏拷贝)成立且更省。
+    if (dx11UplwPresentActive()) return false;
     if (!aq::effectsDisabled()) return false; // 仅特效全禁
     if (s_upscalerFn) return false;           // DLSS 插件链需 sceneTex 源
     return g_dx11.swapChain != nullptr && g_dx11.rtv != nullptr;
@@ -2883,7 +2930,7 @@ static void drawExitBlit(ID3D11RenderTargetView* rtv) {
 // ③directBB/正常合成: 场景+UI 都已落 backbuffer → 光标画 buffer0。
 ID3D11RenderTargetView* dx11CursorTargetRtv()
 {
-    if ((g_fastRenderMode && dx11IsWarpSoftwareAdapter()) || dx11UplwActive())
+    if ((g_fastRenderMode && dx11IsWarpSoftwareAdapter()) || dx11UplwPresentActive())
         return g_dx11.rtv;                               // sceneTex (present 回读)
     if (dx11HdrOut())
         return s_uiRtv;                                  // HDR 离屏 UI 层
@@ -2914,8 +2961,9 @@ void dx11CompositeScene() {
     }
     // (#2354) Intel UPLW实验路径同款早退: UI 保持画 sceneTex (UPLW 端整体
     // 回读含UI, 见下方"仅纯VM快速模式"注) — 免 sceneTex→backbuffer 拷贝
-    // (UPLW 模式 swapchain 闲置, 拷贝纯浪费)
-    if (dx11UplwActive()) {
+    // (UPLW 模式 swapchain 闲置, 拷贝纯浪费)。(#2665) wid合成接管时不早退:
+    // 像素流为 sceneTex→backbuffer→DComp 合成, UI 必须随 blit 上屏。
+    if (dx11UplwPresentActive()) {
         if (g_dx11.rtv)
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         // (#2569) ImGui 随后直绘主 RT(帧末安全区) — 只 note 不 dirty
@@ -3293,6 +3341,38 @@ static bool s_uplwContentShown = false;
 bool dx11UplwFreezeSourceValid() { return s_uplwHasFrame; }
 bool dx11UplwContentShown() { return s_uplwContentShown; }
 
+// (#2678) 屏幕静态确认 — UPLW路径memcmp脏检测(#10404)的镜像延伸: 连续
+// s_staticRunMin 帧回读内容==已上屏内容(零欠屏)即"屏幕与最新渲染一致"。
+// 主循环静态场景签名门(签名未变→跳过渲染与回读)用它作二次确认, 防签名
+// 漏项(未建模的输出变化)误判静态 — memcmp是零漏检的权威。变化/弃帧/无图
+// 帧/尺寸变化即清零(重建信任需重新连续帧确认)。
+static int s_uplwStaticRun = 0;
+static const int kStaticRunMin = 3;
+// (#2678) UPLW 屏幕镜像缓冲 — doUplw 正常路径(#10404)、pan 平移帧、缩放冻结
+// 重建三处呈现点共享: 呈现后 memcpy 维护 = 屏幕内容权威镜像; 任何呈现前
+// memcmp 它做脏检测。旧版仅正常路径持有(块内static), pan/缩放帧呈现后镜像
+// 停留旧内容 → 静止拖动期(dx=dy=0)每帧全量 UPLW 白耗 + 松手后首帧误判变。
+static uint8_t* s_uplwPrev = nullptr;
+static int s_prevW = 0, s_prevH = 0;
+// (#2678) 呈现点统一维护镜像(懒分配): w/h 与当前回读面一致时 memcpy。
+static void uplwMirrorEnsure(int w, int h) {
+    if (!s_uplwPrev || s_prevW != w || s_prevH != h) {
+        delete[] s_uplwPrev;
+        s_uplwPrev = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
+        s_prevW = w; s_prevH = h;
+        s_uplwStaticRun = 0;   // 尺寸变化=内容权威失效(同#2678旧逻辑)
+    }
+}
+static void uplwMirrorPresented(const uint8_t* buf, int w, int h) {
+    uplwMirrorEnsure(w, h);
+    if (s_uplwPrev && buf)
+        memcpy(s_uplwPrev, buf, (size_t)w * h * 4);
+}
+bool dx11ScreenStatic() {
+    return s_uplwContentShown && !s_uplwOwed.load(std::memory_order_relaxed) &&
+           s_uplwStaticRun >= kStaticRunMin;
+}
+
 // (#2560) 本帧渲染内容有效性 — main_dx11 display-gate 渲染段每帧经
 // dx11UplwSetFrameContentValid 写入: true=本帧含有效画面(图片渲染分支/
 // hold铺底/图片隐藏模式透明清屏), false=未就绪透明帧。接管初期纹理已就绪
@@ -3320,7 +3400,7 @@ void dx11SetInteractiveDrag(bool active) {
     if (active == s_dragActive) return;
     s_dragActive = active;
     if (g_fastRenderMode && dx11IsWarpSoftwareAdapter()) return;  // UPLW无队列
-    if (dx11UplwActive()) return;  // (#2354) Intel UPLW实验路径同款(UPLW无flip队列)
+    if (dx11UplwPresentActive()) return;  // (#2354) UPLW回读路径无flip队列; (#2665) wid合成期有队列须收缩
     // 交换链延迟切换: waitable 合成链走 SwapChain2; 无句柄(hwnd blt/老驱动)
     // 走设备级 IDXGIDevice1(SetMaximumFrameLatency 对 blt 同样生效)
     UINT lat = active ? 1u : (UINT)latencyCap();
@@ -3402,14 +3482,14 @@ void dx11UplwZoomFreezeEval() {
     // 低性能硬件缩放手势/拖动期信息栏一律不显示: 已在显示的立即关闭(冻结
     // 源/合成帧因此无栏像素=无需任何擦除), 再点亮由 showInfoBar 呛断
     // (dx11UplwBarChoked); 停顿/松手后恢复渲染, 信息栏按正常逻辑回归。
-    if (dx11UplwActive() && (gesture || g_viewer.isDragging) &&
+    if (dx11UplwPresentActive() && (gesture || g_viewer.isDragging) &&
         g_viewer.infoBarVisible) {
         g_viewer.infoBarVisible = false;
         g_viewer.needsUpdate = true;     // 尽快出一帧无栏渲染(作快照/冻结源)
     }
     const bool prev = s_zoomFreezeFrame;
     bool frame = false;
-    if (dx11UplwActive() && !g_viewer.isDragging && !g_viewer.imageHidden &&
+    if (dx11UplwPresentActive() && !g_viewer.isDragging && !g_viewer.imageHidden &&
         gesture && s_uplwHasFrame && !s_uplwScreenHasBar && s_dragFreeze &&
         s_frzW == g_dx11.width && s_frzH == g_dx11.height &&
         (s_zoomSnapReady || s_uplwBufOnScreen))
@@ -3426,7 +3506,7 @@ bool dx11UplwZoomFreezeFrame() { return s_zoomFreezeFrame; }
 // (#2642) 信息栏呛断 — viewer.showInfoBar 每次调用查询: 低性能硬件缩放手势
 // 窗口或拖动期间一律不点亮(贴顶触发/动画期强制显示/滚轮路径等全部入口)。
 bool dx11UplwBarChoked() {
-    return dx11UplwActive() &&
+    return dx11UplwPresentActive() &&
            (uplwZoomGestureActive() || g_viewer.isDragging);
 }
 
@@ -3790,6 +3870,164 @@ static void dx11WidHole(uint8_t* buf, int w, int h) {
     }
 }
 
+// ============================================================================
+// (#2665风主令) wid直通视频合成呈现路径 — 零回读根修
+// wid嵌入时视频像素在插件vid窗自己的GPU呈现链里(不经宿主场景)。UPLW这条呈现
+// 路径要求CPU位图 → 为UI上屏每帧把整幅场景GPU→CPU回读(Map): xin(4K + iGPU共享
+// 内存 + mpv满载)实测400ms/帧 → 主循环2.5Hz → 鼠标消息积压丢失(面板不响应/
+// 滚轮无效/右键不弹), 且直通本身失去意义。改为与NVIDIA机同构的已验证路径:
+// 合成交换链(PREMULTIPLIED)+DirectComposition 直呈 — 场景在视频矩形处不画
+// (alpha=0) → 下层vid窗透出满帧视频, UI(面板/右键菜单/信息栏)由DWM合成其上;
+// 主窗 SLWA(255) → 整窗像素命中主窗(鼠标不再穿透到vid窗), 交互即时。
+// ============================================================================
+static bool s_widCompActive = false;
+bool dx11WidCompositionActive() { return s_widCompActive; }
+bool dx11UplwPresentActive() { return dx11UplwActive() && !s_widCompActive; }
+
+// UPLW/回退直呈链 — blt(DISCARD)+BufferCount=1: 分层窗上 flip 模型内容不上屏,
+// 故CPU位图路径必须 blt(语义同 dx11Init 第3步)。换链后旧 buffer 视图与场景RT
+// 全部作废 → invalidateBackbufRtvCache + dx11RebuildSceneRT。
+static bool dx11CreateHwndSwapChain(HWND hwnd) {
+    if (!g_dx11.dxgiFactory || !hwnd) return false;
+    SAFE_RELEASE(g_dx11.swapChain);
+    DXGI_SWAP_CHAIN_DESC1 scd = {};
+    scd.Width = (UINT)g_dx11.width;
+    scd.Height = (UINT)g_dx11.height;
+    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scd.SampleDesc.Count = 1;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.BufferCount = 1;   // blt模型固定1后备缓冲
+    scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;   // blt: 分层窗口兼容(flip不上屏)
+    scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+    scd.Flags = 0;   // 无翻转队列 → WAITABLE 语义不适用(回读端自行限频)
+    HRESULT hr = g_dx11.dxgiFactory->CreateSwapChainForHwnd(
+        (IUnknown*)g_dx11.device, hwnd, &scd, nullptr, nullptr, &g_dx11.swapChain);
+    if (FAILED(hr) || !g_dx11.swapChain) {
+        dbgPrint("[DX11] wid回退: CreateSwapChainForHwnd 失败 0x%08lX\n", hr);
+        return false;
+    }
+    pkScWaitableFlag() = false;
+    pkLatencyHandle() = nullptr;
+    pkLatencySc() = nullptr;
+    invalidateBackbufRtvCache();
+    g_dx11.hwndSwapChain = true;
+    return dx11RebuildSceneRT(g_dx11.width, g_dx11.height);
+}
+
+// 恢复设备级在途帧上限(拖动期曾收缩为1) — blt链无翻转队列, 设备级设置生效
+static void dx11RestoreFrameLatency() {
+    IDXGIDevice1* d1 = nullptr;
+    if (g_dx11.device &&
+        SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&d1)) && d1) {
+        d1->SetMaximumFrameLatency((UINT)latencyCap());
+        d1->Release();
+    }
+}
+
+static bool dx11EnterWidComposition(HWND hwnd) {
+    if (s_widCompActive) return true;
+    if (!g_dx11.device || !g_dx11.dxgiFactory || !hwnd) return false;
+    if (dx11DCompUnavailable() || !s_pDCompositionCreateDevice) {
+        dbgPrint("[#2665] wid合成不可用(DComp缺失/wine) — 保持UPLW回读路径\n");
+        return false;
+    }
+    if (g_dx11.hdrOut) {
+        // HDR 语义由 vid 窗自行呈现, 宿主UI走PQ合成链不适用 → 不切换路径
+        dbgPrint("[#2665] HDR输出下wid保持UPLW回读路径(合成链为LDR 8bit)\n");
+        return false;
+    }
+    SAFE_RELEASE(g_dx11.rtv);
+    SAFE_RELEASE(g_dx11.swapChain);   // CPU位图直呈链退役(回读不再发生)
+
+    DXGI_SWAP_CHAIN_DESC1 scd = {};
+    scd.Width = (UINT)g_dx11.width;
+    scd.Height = (UINT)g_dx11.height;
+    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scd.SampleDesc.Count = 1;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.BufferCount = 2;   // 浅队列: UI合成延迟≤1帧(交互优先于吞吐)
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;   // alpha=0处透出下层vid窗
+    scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    HRESULT hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+        (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
+    if (FAILED(hr)) {   // 老驱动不支持该标志 → 无标志重试(dx11Present退避门控兜底)
+        scd.Flags = 0;
+        hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+            (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
+    }
+    bool chainOk = SUCCEEDED(hr) && g_dx11.swapChain;
+    pkScWaitableFlag() = chainOk && scd.Flags != 0;   // ResizeBuffers 须传同标志
+    if (chainOk) {
+        IDXGISwapChain2* sc2 = nullptr;
+        if (SUCCEEDED(g_dx11.swapChain->QueryInterface(
+                __uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2) {
+            sc2->SetMaximumFrameLatency(1);   // wid期UI在途≤1帧(退出时恢复latencyCap)
+            pkLatencyHandle() = sc2->GetFrameLatencyWaitableObject();
+            pkLatencySc() = g_dx11.swapChain;
+            sc2->Release();
+        } else {
+            pkLatencyHandle() = nullptr;
+            pkLatencySc() = nullptr;
+        }
+        invalidateBackbufRtvCache();
+        // DComp 树: device/target 复用(常规启动已建则不重建), visual 挂新链
+        if (!g_dx11.dcompDevice) {
+            hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice,
+                                             __uuidof(IDCompositionDevice),
+                                             (void**)&g_dx11.dcompDevice);
+            chainOk = SUCCEEDED(hr) && g_dx11.dcompDevice != nullptr;
+        }
+        if (chainOk && !g_dx11.dcompTarget) {
+            hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
+            chainOk = SUCCEEDED(hr) && g_dx11.dcompTarget != nullptr;
+        }
+        SAFE_RELEASE(g_dx11.dcompVisual);
+        if (chainOk) {
+            hr = g_dx11.dcompDevice->CreateVisual(&g_dx11.dcompVisual);
+            chainOk = SUCCEEDED(hr) && g_dx11.dcompVisual != nullptr;
+        }
+        if (chainOk)
+            chainOk = SUCCEEDED(g_dx11.dcompVisual->SetContent((IUnknown*)g_dx11.swapChain));
+        if (chainOk)
+            chainOk = SUCCEEDED(g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual));
+        if (chainOk)
+            chainOk = SUCCEEDED(g_dx11.dcompDevice->Commit());
+    }
+    if (!chainOk || !dx11RebuildSceneRT(g_dx11.width, g_dx11.height)) {
+        dbgPrint("[#2665] wid合成建立失败(0x%08lX) — 回退UPLW回读直呈\n", hr);
+        SAFE_RELEASE(g_dx11.dcompVisual);
+        if (!dx11CreateHwndSwapChain(hwnd)) return false;
+        dx11RestoreFrameLatency();
+        return false;
+    }
+
+    // 分层窗像素流交还DWM合成(位图模式→属性模式): alpha=255 使整窗像素命中
+    // 主窗(缩放/拖动/右键/滚轮不再被vid窗吃掉), 透明处仅影响合成不影响命中。
+    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+    s_uplwHasFrame = false;
+    s_uplwBufOnScreen = false;
+    s_uplwScreenHasBar = false;
+    s_widCompActive = true;
+    g_dx11.hwndSwapChain = false;
+    dbgPrint("[#2665] wid合成路径启用: 合成交换链+DComp零回读(视频矩形透出vid窗)\n");
+    return true;
+}
+
+static void dx11ExitWidComposition(HWND hwnd) {
+    if (!s_widCompActive) return;
+    s_widCompActive = false;
+    if (g_dx11.dcompTarget && g_dx11.dcompVisual) {
+        g_dx11.dcompTarget->SetRoot(nullptr);   // 摘掉合成树(主窗回到CPU位图流)
+        if (g_dx11.dcompDevice) g_dx11.dcompDevice->Commit();
+    }
+    SAFE_RELEASE(g_dx11.dcompVisual);   // device/target 保留复用(后续wid再启用)
+    if (!dx11CreateHwndSwapChain(hwnd))
+        dbgPrint("[#2665] wid退出后直呈链重建失败 — 呈现待下次回读路径恢复\n");
+    dx11RestoreFrameLatency();
+    dbgPrint("[#2665] wid合成路径退出: 恢复UPLW逐像素回读直呈\n");
+}
+
 void dx11Present(int syncInterval) {
     // (#2345) 首帧呈现时刻 — 启动端到端唯一客观口径("N秒才出图"类反馈定位)
     static bool s_bootPresentLogged = false;
@@ -3812,7 +4050,22 @@ void dx11Present(int syncInterval) {
     // 立即呈现(FCC_INTEL_UPLW=0可回退) — iGPU共享内存回读近零成本, UPLW无
     // swapchain/DWM帧队列=拖动跟手(禁DComp/present呈现队列, 只使用最新帧);
     // 特效引擎保留(fastRenderMode不触发)。
-    if (dx11UplwActive()) {
+    // (#2665风主令) wid直通视频: 呈现路径按状态翻转 — 合成交换链+DComp(零回读)
+    // 接管期间主窗不走UPLW位图流(每帧整幅回读被mpv满载iGPU拖到400ms/帧=主循环
+    // 2.5Hz=鼠标消息积压丢失的根因); vid窗关闭/退出wid后自动恢复UPLW(Intel默认)。
+    // enter失败则粘滞回退(不再逐帧重试), wid翻转离开时复位允许再试。
+    static bool s_widCompFailed = false;
+    const bool widNow = g_viewer.isVideo && media::widEmbed();
+    if (widNow != s_widCompActive) {
+        if (widNow) {
+            if (!s_widCompFailed && !dx11EnterWidComposition(g_hwnd))
+                s_widCompFailed = true;
+        } else {
+            dx11ExitWidComposition(g_hwnd);
+            s_widCompFailed = false;
+        }
+    }
+    if (dx11UplwPresentActive()) {
         extern void presentFastUplw(uint8_t* bgra);
         int w = g_dx11.width, h = g_dx11.height;
         bool doUplw = false;   // 提升作用域: 末尾帧率计数需要(=本帧是否上屏)
@@ -3898,19 +4151,41 @@ void dx11Present(int syncInterval) {
                         int dyp = sy + dy;
                         if (dyp < 0 || dyp >= h) continue;
                         int dxp = sx1 + dx, cnt = sx2 - sx1;
-                        if (dxp < 0) { cnt += dxp; dxp = 0; }
+                        // 左溢出: 目标裁掉的列数必须同步右移源起点 — 旧版源仍
+                        // 从sx1取=屏幕左缘永远显示冻结矩形开头内容(图片位置不
+                        // 更新+错位残缺, xin实锤 #2678问题3)
+                        int srcx = sx1;
+                        if (dxp < 0) { cnt += dxp; srcx -= dxp; dxp = 0; }
                         if (dxp + cnt > w) cnt = w - dxp;
                         if (cnt <= 0) continue;
                         memcpy(s_uplwBuf + (size_t)dyp * rowB +
                                    (size_t)dxp * 4,
                                s_dragFreeze + (size_t)sy * rowB +
-                                   (size_t)sx1 * 4,
+                                   (size_t)srcx * 4,
                                (size_t)cnt * 4);
                     }
                     // (#2665 P1b) wid洞: 平移后矩形内透明像素a=1(鼠标不穿透,
                     // vid窗经洞透出); 旧洞位rgb=0残差不可见且随memset清除
                     dx11WidHole(s_uplwBuf, w, h);
+                    // (#2678) pan帧脏检测: 内容==屏幕镜像(dx=dy=0 按下未动,
+                    // 或 UP 丢失 isDragging 卡死期)且该内容已在屏 → 跳过本次
+                    // UPLW 全量同步调用(VM 上 8MB≈40ms/帧白耗 = xin 静止期
+                    // 卡死放大器)。memcmp(SSE 8MB≈0.5ms) 远廉于 UPLW。
+                    if (s_uplwPrev && s_prevW == w && s_prevH == h &&
+                        s_uplwBufOnScreen &&
+                        memcmp(s_uplwBuf, s_uplwPrev,
+                               (size_t)w * h * 4) == 0) {
+                        // (#2678) 跳过=屏幕内容连续未变(与正常路径memcmp相等
+                        // 分支同义) → 维护静态计数使 dx11ScreenStatic 闭合,
+                        // 静态场景门生效(按住不动期主循环休眠, 鼠标动即醒)。
+                        s_uplwOwed = false;
+                        if (s_uplwStaticRun < 1000) s_uplwStaticRun++;
+                        return;   // 屏幕已是该内容, 零系统调用零上传
+                    }
                     presentFastUplw(s_uplwBuf);
+                    s_uplwStaticRun = 0;   // (#2678) 呈现=内容变化, 连续未变链清零
+                                                   // (与正常路径changed分支对齐)
+                    uplwMirrorPresented(s_uplwBuf, w, h);   // (#2678) 统一镜像维护
                     // (#2560) 冻结源已验含图 → 平移帧=真实含图上屏
                     s_uplwContentShown = true;
                     // (#2642) 平移帧==屏幕内容(镜像成立, 无栏); 记录平移后
@@ -4005,9 +4280,11 @@ void dx11Present(int syncInterval) {
                         // 屏幕内容=合成帧(DIB), s_uplwBuf≠屏幕 → 镜像不成立
                         // (快照连续性由 s_zoomSnapReady 维持, 不据此重建)
                         s_uplwBufOnScreen = false;
+                        uplwMirrorPresented(compDst, w, h);   // (#2678) 屏幕真实内容=合成帧
                     } else {
                         presentFastUplw(s_uplwBuf);
                         s_uplwBufOnScreen = true;
+                        uplwMirrorPresented(s_uplwBuf, w, h);   // (#2678) 统一镜像维护
                     }
                     s_uplwScreenHasBar = false;   // 合成帧必无栏(快照无栏)
                     double _zc2 = platformGetTime();
@@ -4063,31 +4340,50 @@ void dx11Present(int syncInterval) {
                 // 第二次点击才执行第一次的操作"根因(点击路由到下层窗口)。
                 // 区域内真透明像素(纯黑)提升为 alpha=1(0.4% 不可见, 预乘一致,
                 // 不改变画面); 加色发光像素(rgb>0,a=0)不动; 区域外不动。
+                // (#2678) 门控: 仅真实回读帧(缓冲被新内容覆盖, 提升需重做)或
+                // 矩形集合变化时扫描 — 4K 全矩形逐像素遍历在弃帧上是纯浪费
+                // (缓冲未变, 提升结果仍在); xin pres 病理组成之一。
                 {
                     extern int fccInteractiveRectsSnapshot(RECT* out,
                                                            int maxRects);
                     RECT rects[48];
                     int nR = fccInteractiveRectsSnapshot(rects, 48);
-                    for (int ri = 0; ri < nR; ri++) {
-                        int x1 = (int)rects[ri].left, y1 = (int)rects[ri].top;
-                        int x2 = (int)rects[ri].right, y2 = (int)rects[ri].bottom;
-                        if (x1 < 0) x1 = 0;
-                        if (y1 < 0) y1 = 0;
-                        if (x2 > w) x2 = w;
-                        if (y2 > h) y2 = h;
-                        for (int yy = y1; yy < y2; yy++) {
-                            uint8_t* row = s_uplwBuf + (size_t)yy * w * 4;
-                            for (int xx = x1; xx < x2; xx++) {
-                                uint8_t* p = row + xx * 4;
-                                if (!(p[0] | p[1] | p[2] | p[3]))
-                                    p[3] = 1;
+                    static RECT s_prevRects[48];
+                    static int s_prevNR = -1;
+                    bool rectsChanged = (nR != s_prevNR);
+                    if (!rectsChanged) {
+                        for (int i = 0; i < nR; i++) {
+                            if (memcmp(&rects[i], &s_prevRects[i],
+                                       sizeof(RECT))) {
+                                rectsChanged = true;
+                                break;
                             }
                         }
                     }
+                    if (fresh || rectsChanged) {
+                        s_prevNR = nR;
+                        for (int ri = 0; ri < nR; ri++) {
+                            s_prevRects[ri] = rects[ri];
+                            int x1 = (int)rects[ri].left, y1 = (int)rects[ri].top;
+                            int x2 = (int)rects[ri].right, y2 = (int)rects[ri].bottom;
+                            if (x1 < 0) x1 = 0;
+                            if (y1 < 0) y1 = 0;
+                            if (x2 > w) x2 = w;
+                            if (y2 > h) y2 = h;
+                            for (int yy = y1; yy < y2; yy++) {
+                                uint8_t* row = s_uplwBuf + (size_t)yy * w * 4;
+                                for (int xx = x1; xx < x2; xx++) {
+                                    uint8_t* p = row + xx * 4;
+                                    if (!(p[0] | p[1] | p[2] | p[3]))
+                                        p[3] = 1;
+                                }
+                            }
+                        }
+                        // (#2665 P1b) wid视频洞: 矩形内透明像素a=1 → vid窗经主窗透出
+                        // 且鼠标不穿透(交互归主窗原路径); UI/特效像素保留原生合成在上
+                        dx11WidHole(s_uplwBuf, w, h);
+                    }
                 }
-                // (#2665 P1b) wid视频洞: 矩形内透明像素a=1 → vid窗经主窗透出
-                // 且鼠标不穿透(交互归主窗原路径); UI/特效像素保留原生合成在上
-                dx11WidHole(s_uplwBuf, w, h);
                 // (#10404) UPLW 脏检测 + 变化限频 — UPLW 是同步 win32k 调用,
                 // VM(WARP/DWM软件合成)上 5-9ms/帧 + 忙时尖峰 30ms+; 旧版每帧
                 // 无条件 memcpy 8MB + UPLW(静止画面也全链重跑), 菜单弹出/
@@ -4103,22 +4399,21 @@ void dx11Present(int syncInterval) {
                 //    (右键菜单点击项/点外关闭后菜单仍显示; 用户点"幽灵菜单"
                 //    实际落到图片逻辑 = 鼠标事件混乱)。真上屏或内容回到已
                 //    上屏状态(memcmp相等)时清欠屏。
-                static uint8_t* s_uplwPrev = nullptr;
-                static int s_prevW = 0, s_prevH = 0;
-                if (!s_uplwPrev || s_prevW != w || s_prevH != h) {
-                    delete[] s_uplwPrev;
-                    s_uplwPrev = new (std::nothrow) uint8_t[(size_t)w * h * 4]();
-                    s_prevW = w; s_prevH = h;
-                }
+                // (#2678) 镜像缓冲提升文件级(pan/缩放冻结/正常三呈现点共享),
+                // 此处仅确保尺寸就绪(memcmp 前置: 尺寸变化重置静态计数)。
+                uplwMirrorEnsure(w, h);
                 doUplw = false;
                 if (noImgFrame) {
                     s_uplwOwed = false;   // (#2560) 无图帧=屏幕保持现状, 无新内容可欠
+                    s_uplwStaticRun = 0;
                 } else if (!fresh) {
                     s_uplwOwed = true;   // 回读弃帧: 场景可能已领先屏幕
+                    s_uplwStaticRun = 0;
                 } else if (s_uplwPrev) {
                     bool changed = memcmp(s_uplwBuf, s_uplwPrev,
                                           (size_t)w * h * 4) != 0;
                     if (changed) {
+                        s_uplwStaticRun = 0;
                         double now = platformGetTime();
                         static double s_uplwLastT = 0.0;
                         if (s_uplwLastT > 0.0 && now - s_uplwLastT < 0.033) {
@@ -4129,9 +4424,12 @@ void dx11Present(int syncInterval) {
                         }
                     } else {
                         s_uplwOwed = false;  // 内容==已上屏 → 屏幕已正确
+                        // (#2678) 静态计数(封顶防溢出) — dx11ScreenStatic消费
+                        if (s_uplwStaticRun < 1000) s_uplwStaticRun++;
                     }
                 } else {
                     doUplw = true;  // 脏跟踪缓冲不可用 → 兜底逐帧上屏
+                    s_uplwStaticRun = 0;
                 }
                 if (doUplw) {
                     presentFastUplw(s_uplwBuf);
@@ -4153,6 +4451,8 @@ void dx11Present(int syncInterval) {
                         memcpy(s_uplwPrev, s_uplwBuf, (size_t)w * h * 4);
                         s_uplwOwed = false;  // 真实上屏 → 清欠屏
                     }
+                    // 注: 此处 memcpy 即镜像维护(与 uplwMirrorPresented 同义,
+                    // 保留原样以就近清欠屏; ensure 已在 memcmp 前完成分配)
                 }
             }
         }

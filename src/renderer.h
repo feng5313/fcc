@@ -76,6 +76,8 @@ struct ImgCornerBtnGeom {
 ImgCornerBtnGeom computeImgCornerBtnGeom();
 /// 鼠标当前是否处于图片右上角按钮触发区（信息栏可见/顶部悬停条不算）
 bool imgCornerHovered();
+/// (#2678) 右上角按钮悬浮淡入/淡出动画进行中(静态场景签名门查询)。
+bool imgCornerFadeAnimating();
 
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();

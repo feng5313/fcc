@@ -1840,6 +1840,17 @@ void smoothRotateTo(float newRot) {
     auto& v = g_viewer;
     newRot = std::fmod(newRot, 360.0f);
     if (newRot < 0) newRot += 360;
+    // (#2665) wid直通: 动画中间角由 mpv 着色器旋转 → 视频矩形未及互换时出现
+    // 黑边/扭曲, 且逐帧改 mpv 属性无意义 → 一律即时到位(零帧率代价)。
+    if (v.isVideo && media::widEmbed()) {
+        v.rotation = newRot;
+        v.rotAnimTarget = newRot;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        media::setVideoTransform(((int)std::round(newRot) % 360 + 360) % 360,
+                                 v.flipH);
+        return;
+    }
     float diff = newRot - fmodf(v.rotation, 360.0f);
     if (diff > 180) diff -= 360;
     else if (diff <= -180) diff += 360;
