@@ -3492,7 +3492,8 @@ void dx11UplwZoomFreezeEval() {
     if (dx11UplwPresentActive() && !g_viewer.isDragging && !g_viewer.imageHidden &&
         gesture && s_uplwHasFrame && !s_uplwScreenHasBar && s_dragFreeze &&
         s_frzW == g_dx11.width && s_frzH == g_dx11.height &&
-        (s_zoomSnapReady || s_uplwBufOnScreen))
+        (s_zoomSnapReady || s_uplwBufOnScreen ||
+         (s_uplwPrev && s_prevW == g_dx11.width && s_prevH == g_dx11.height)))
         frame = true;
     s_zoomFreezeFrame = frame;
     if (prev && !frame)
@@ -3556,19 +3557,16 @@ static void uplwGeomClipD(double l, double t, double r, double b,
     out->left = x1; out->top = y1; out->right = x2; out->bottom = y2;
 }
 
-// (#2642) 缩放dst几何 — 快照src几何按 k=当前scale/快照scale 等比缩放,
-// 中心=当前图片中心: 两轴同比例=宽高比严格不变, 超屏部分由blit裁切/透明,
-// 阴影边距随几何同缩放(视觉一致)。
+// (#2642/#2678B) 缩放dst几何 — 直通当前真实渲染几何(uplwImageGeomD同MVP口径)。
+// 旧版把快照矩形(含阴影边距sh_snap)按k缩放绕当前中心: 边距被放大为sh×k与
+// 补锐化帧的真实sh差 → 手势结束图片跳位(风主#12722"缩放↔拖动衔接混乱"之一);
+// 直通后动画全程=最终渲染位零跳变, 快照内容经composeScaleFrame仿射映射到真实
+// 矩形(边距比例差<1%, 动画期欠采样不可感)。sl..sb/snapScale仅调用侧日志用。
 static void uplwScaleDstGeom(double sl, double st, double sr, double sb,
                              double snapScale,
                              double* dl, double* dt, double* dr, double* db) {
-    const double k =
-        (snapScale > 1e-4) ? (double)g_viewer.scale / snapScale : 1.0;
-    double cl, ct, cr, cb;
-    uplwImageGeomD(&cl, &ct, &cr, &cb);   // 当前中心(动画推进/锚点跟随)
-    const double ccx = (cl + cr) * 0.5, ccy = (ct + cb) * 0.5;
-    const double hw = (sr - sl) * 0.5 * k, hh = (sb - st) * 0.5 * k;
-    *dl = ccx - hw; *dt = ccy - hh; *dr = ccx + hw; *db = ccy + hh;
+    (void)sl; (void)st; (void)sr; (void)sb; (void)snapScale;
+    uplwImageGeomD(dl, dt, dr, db);
 }
 
 // (#2642) 双线性子矩形缩放拷贝 — 平移帧矩形 memcpy 的缩放推广(平移=
@@ -4234,8 +4232,13 @@ void dx11Present(int syncInterval) {
                 // needsUpdate 补一帧锐化渲染(同拖动松手语义)。
                 if (s_zoomFreezeFrame) {
                     if (!s_zoomSnapReady) {
-                        // 快照P = s_uplwBuf(eval已验==屏幕内容且无栏)
-                        memcpy(s_dragFreeze, s_uplwBuf, (size_t)w * h * 4);
+                        // (#2678B) 快照P=屏幕真实内容镜像 — uplwBits(DIB合成)期
+                        // s_uplwBuf≠屏幕(旧版吃错缓冲=第二段手势内容错位真凶之一);
+                        // 镜像在所有呈现点维护(s_uplwPrev==屏幕), 未就绪回退buf
+                        const uint8_t* snapSrc =
+                            (s_uplwPrev && s_prevW == w && s_prevH == h)
+                                ? s_uplwPrev : s_uplwBuf;
+                        memcpy(s_dragFreeze, snapSrc, (size_t)w * h * 4);
                         // 快照几何=最近上屏内容的图片完整几何记录(与P同源;
                         // 首帧动画已推进一步, 按快照时刻重算会错位=环带残影)
                         if (s_imgGeomScale > 0.0) {
@@ -4298,6 +4301,12 @@ void dx11Present(int syncInterval) {
                                      ? (double)g_viewer.scale / s_zoomSnapScale
                                      : 1.0);
                     s_uplwContentShown = true;  // 快照已验含图=真实含图上屏
+                    // (#2678B) 记录本帧几何+scale(与pan/正常路径同语义) —
+                    // 旧版唯缩放冻结不更新 → 两段手势间快照重建基准停留旧位,
+                    // 屏幕已是新缩放位 → 第二段手势大小/位置混乱(风主#12722真凶)
+                    s_imgGeomL = dL; s_imgGeomT = dT;
+                    s_imgGeomR = dR; s_imgGeomB = dB;
+                    s_imgGeomScale = (double)g_viewer.scale;
                     uplwDumpFrame(compDst, w, h, s_zfCnt);  // 取证(env门控)
                     dx11CountFrameFps(true, false);  // 缩放帧=真实上屏
                     return;

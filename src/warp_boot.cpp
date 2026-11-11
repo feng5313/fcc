@@ -72,7 +72,12 @@ struct State {
     std::atomic<bool> started{false};   // prepareAsyncKick 已发起
     std::atomic<bool> ready{false};     // 阶段1完成(合成就绪)
     std::atomic<bool> dead{false};      // 阶段1失败(不再尝试)
-    int imgW = 0, imgH = 0;             // 阶段1缓存: 首图原始尺寸(Rgn计算)
+    int imgW = 0, imgH = 0;             // 阶段1缓存: 解码像素尺寸(Rgn计算)
+    // (#2678B) 原图尺寸 — 先行图显示几何与正式图calcBaseSize(tex.origW/origH)
+    // 同源: quick档(≤屏)按自身算firstFit"不放大"(1728居中) vs 正式按原图(7008>屏)
+    // 缩小适配(3236x2160) → 切换大小跳变(风主#12722)。几何用orig, 像素双线性
+    // 拉伸到该几何 = 仅清晰度渐进、大小/位置零跳变。
+    int imgOrigW = 0, imgOrigH = 0;
     int fitW = 0, fitH = 0;             // 呈现目标尺寸(fbW/fbH)
     bool presented = false;
     bool handedOff = false;
@@ -472,6 +477,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         // 约束只需"WARP设备先建", kick后并发的是设备"使用"与纯CPU解码)。
         const bool uplw = dx11UplwActive();
         int iw = 0, ih = 0;
+        int origW = 0, origH = 0;   // (#2678B) 原图尺寸(pd块外捕获, 先行几何用)
         std::shared_ptr<std::vector<uint8_t>> wicHold;
         auto freePx = [&]() {
             wicHold.reset();
@@ -586,6 +592,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 wicHold = pd.pixels;
                 iw = pd.w; ih = pd.h;
+                origW = pd.origW > 0 ? pd.origW : iw;   // (#2678B) 原图捕获(回退像素)
+                origH = pd.origH > 0 ? pd.origH : ih;
             }
         }
         if (iw <= 0 || ih <= 0) {
@@ -598,8 +606,9 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         // ---- 5. 合成首图(firstFit几何+预乘BGRA; #2557 sidecar旋转一致) ----
         if (uplw) {
             // (#2678) UPLW: CPU直合成进 ulwlPixels(条带并行), 无staging/无Map
+            // (#2678B) 几何输入=原图尺寸(与主链calcBaseSize同源, 消除切换跳变)
             float dispW = 0, dispH = 0;
-            firstFitDisplaySize(iw, ih, screenW, screenH, &dispW, &dispH);
+            firstFitDisplaySize(origW, origH, screenW, screenH, &dispW, &dispH);
             if (dispW > (float)fbW) dispW = (float)fbW;
             if (dispH > (float)fbH) dispH = (float)fbH;
             int rotDeg = readSidecarRotation(path);
@@ -608,6 +617,7 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                 s.imgPixels = wicHold->data();
                 s.imgPixelsWic = wicHold;
                 s.imgW = iw; s.imgH = ih;
+                s.imgOrigW = origW; s.imgOrigH = origH;   // (#2678B) 原图口径缓存
                 s.fitW = fbW; s.fitH = fbH;
                 s.baseDispW = dispW; s.baseDispH = dispH;
                 s.baseRotDeg = rotDeg;
@@ -638,7 +648,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         }
         {
             float dispW = 0, dispH = 0;
-            firstFitDisplaySize(iw, ih, screenW, screenH, &dispW, &dispH);
+            // (#2678B) 几何输入=原图尺寸(与主链calcBaseSize同源, 消除切换跳变)
+            firstFitDisplaySize(origW, origH, screenW, screenH, &dispW, &dispH);
             if (dispW > (float)fbW) dispW = (float)fbW;   // 兜底钳制
             if (dispH > (float)fbH) dispH = (float)fbH;
 
@@ -666,7 +677,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     std::lock_guard<std::mutex> lk(s.pxMutex);
                     s.imgPixels = wicHold->data();  // 保留供交互重合成
                     s.imgPixelsWic = wicHold;       // 像素持有(shared_ptr)
-                    s.imgW = iw; s.imgH = ih;      // Rgn计算缓存
+                    s.imgW = iw; s.imgH = ih;      // 像素尺寸缓存(Rgn回退基准)
+                    s.imgOrigW = origW; s.imgOrigH = origH;   // (#2678B) Rgn原图口径
                     s.fitW = fbW; s.fitH = fbH;
                     s.baseDispW = dispW; s.baseDispH = dispH;
                     s.baseRotDeg = rotDeg;
@@ -862,11 +874,13 @@ void teardown() {
              "引用NV帧)\n");
 }
 
-/// 阶段1缓存的首图原始尺寸(presentWithHwnd的Rgn计算用); 未就绪返回0
+/// 阶段1缓存的首图原图尺寸(presentWithHwnd的Rgn计算用, #2678B与显示几何同源);
+/// 未就绪返回0; orig缺失回退像素尺寸。
 int warpbootLastImageSize(int* w, int* h) {
-    if (w) *w = s.imgW;
-    if (h) *h = s.imgH;
-    return (s.imgW > 0 && s.imgH > 0) ? 1 : 0;
+    if (s.imgW <= 0 || s.imgH <= 0) return 0;
+    if (w) *w = s.imgOrigW > 0 ? s.imgOrigW : s.imgW;
+    if (h) *h = s.imgOrigH > 0 ? s.imgOrigH : s.imgH;
+    return 1;
 }
 
 bool everPresented() { return s.presented; }
@@ -1220,6 +1234,7 @@ void switchImage(const char* pathUtf8) {
     std::thread([path, mySeq]() {
         // ---- 解码(#2567 统一解码器, 阶段1同款: decodeFileQuick + 像素缓存共享) ----
         int iw = 0, ih = 0;
+        int origW = 0, origH = 0;   // (#2678B) 原图尺寸(pd块外捕获)
         std::shared_ptr<std::vector<uint8_t>> wicHold;
         {
             // (#2678) 与阶段1同款快速档(屏幕短边×0.8 → DCT最大缩放档),
@@ -1251,6 +1266,8 @@ void switchImage(const char* pathUtf8) {
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 wicHold = pd.pixels;
                 iw = pd.w; ih = pd.h;
+                origW = pd.origW > 0 ? pd.origW : iw;   // (#2678B) 原图捕获(回退像素)
+                origH = pd.origH > 0 ? pd.origH : ih;
             }
         }
         auto freePx = [&]() { wicHold.reset(); };
@@ -1268,7 +1285,9 @@ void switchImage(const char* pathUtf8) {
             return;
         }
         float dispW = 0, dispH = 0;
-        firstFitDisplaySize(iw, ih, s.screenW, s.screenH, &dispW, &dispH);
+        // (#2678B) 原图口径(与主链calcBaseSize同源) — WARP期导航发生在接管前
+        // (v.firstFit仍true) → firstFit口径正确, 消除切换跳变。
+        firstFitDisplaySize(origW, origH, s.screenW, s.screenH, &dispW, &dispH);
         if (dispW > (float)s.fitW) dispW = (float)s.fitW;   // 兜底钳制
         if (dispH > (float)s.fitH) dispH = (float)s.fitH;
         {
@@ -1281,6 +1300,7 @@ void switchImage(const char* pathUtf8) {
             s.imgPixels = wicHold->data();
             s.imgPixelsWic = wicHold;
             s.imgW = iw; s.imgH = ih;
+            s.imgOrigW = origW; s.imgOrigH = origH;   // (#2678B) 原图口径(Rgn同源)
             s.baseDispW = dispW; s.baseDispH = dispH;   // 新基准
             s.baseRotDeg = readSidecarRotation(path);   // (#2557) 新图sidecar旋转
             s.userOffX = 0; s.userOffY = 0;             // 换图几何清零

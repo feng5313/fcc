@@ -346,7 +346,9 @@ struct ViewerState {
 
     // 检查点是否在（缩放后的）图像区域内
     bool isPointOnImage(float px, float py) const {
-        if (!textureId) return false;  // 尚未显示内容
+        // (#2665) 就绪判定与display-gate mediaReady对齐: wid直通视频宿主无纹理
+        // (textureId恒0), 用dimsLoaded(插件上报尺寸=就绪); 图片路径两者均成立
+        if (!dimsLoaded && !textureId) return false;
         float cx, cy;
         imageCenter(cx, cy);
         float halfW = baseW * scale * 0.5f;

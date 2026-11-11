@@ -6101,10 +6101,11 @@ static int mainImpl(int argc, char** argv) {
                 if (!g_viewer.needsUpdate && !animating && !overlayActive && !hasVisibleCurves &&
                     !refreshGate && !pendingLoad && !swayAnimating && !softBodyActive &&
                     !(videoPlaying && !dx11WidCompositionActive()) && !fbxPlaying && !uiActive &&
-                    !(dx11WidCompositionActive() && curTime >= s_widCompNextDueT) &&
-                    // (#2665) wid合成期vid窗自播满帧(30fps), 宿主逐帧满幅渲染只会与mpv争iGPU
-                    // (xin实锤loopFps=5.4→鼠标积压); 静态期按签名门休眠, 交互由签名即时唤醒,
-                    // 面板进度每250ms醒一帧周期刷新(nextDueT)。
+                    (!dx11WidCompositionActive() ||
+                     (sceneSigStatic && curTime < s_widCompNextDueT)) &&
+                    // (#2665) wid合成期仅"签名静态且未到期"才允许休眠: 鼠标移动/悬停面板
+                    // 签名翻转即时醒(逐圈doRender→hover/点击UI即时重绘, 风主实锤旧门
+                    // 静态休眠期UI要等250ms到期才重绘=面板操作延迟巨大); 到期醒一帧刷进度。
                     !g_viewer.slideshowActive &&  // 幻灯片模式定时切图不可休眠
                     !dx11FastPresentOwed() &&  // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
                     g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&

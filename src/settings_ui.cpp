@@ -3310,7 +3310,9 @@ void renderContextMenu() {
         std::string sc = keybinds().shortcutForAction("rotate_cw_1");
         if (sc.empty())
           sc = "Shift+R";
-        if (ImGui::MenuItem(_("顺时针旋转1°"), sc.c_str())) {
+        // (#2665风主令) wid直通仅支持90°步进旋转(mpv着色器矩形不互换, 任意角黑边) → 置灰
+        const bool widDirect = v.isVideo && media::widEmbed();
+        if (ImGui::MenuItem(_("顺时针旋转1°"), sc.c_str(), false, !widDirect)) {
           rotateBy(1.0f);
           int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
           std::string rotKey = v.isMusic
@@ -3327,7 +3329,9 @@ void renderContextMenu() {
         }
       }
       // 左右翻转开关 — 图片/动画/视频水平镜像显示, 持久化到图片.fcc.json
-      if (ImGui::MenuItem(_("左右翻转"), nullptr, v.flipH)) {
+      // (#2665风主令) wid直通期翻转无效(mpv fliph不生效) → 置灰禁用
+      if (ImGui::MenuItem(_("左右翻转"), nullptr, v.flipH,
+                          !(v.isVideo && media::widEmbed()))) {
         toggleFlipH();
         ImGui::CloseCurrentPopup();
       }

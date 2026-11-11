@@ -498,11 +498,13 @@ void VideoPlayer::pauseRenderThread() {
     std::lock_guard<std::mutex> gate(m_mpvGate);
     if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
-    // (#2665) wid窗随线程停靠隐藏(无事件泵维持; promote回来时widSyncWindow
-    // 重新显示) — loadFile路径不停靠, 免重载闪烁
+    // (#2665) wid窗随线程停靠挪屏外 — loadFile路径不停靠, 免重载闪烁。
+    // 绝不可ShowWindow(HIDE): vid是主窗owner, owner隐藏会连带隐藏主窗(假死)
     if (m_widEmbed) {
         HWND wh = vpWidVideoHwnd();
-        if (wh && IsWindow(wh) && IsWindowVisible(wh)) ShowWindow(wh, SW_HIDE);
+        if (wh && IsWindow(wh) && IsWindowVisible(wh))
+            SetWindowPos(wh, nullptr, -32767, -32767, 1, 1,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
     }
     invalidatePublishedSW();
 }
@@ -5149,10 +5151,13 @@ void VideoPlayer::stop() {
     stopAudioDeviceWatch();
     std::lock_guard<std::mutex> gate(m_mpvGate);
     stopRenderThread();
-    // (#2665) wid窗随停止隐藏(切图片/清列表等; 不隐藏则黑窗残留)
+    // (#2665) wid窗随停止挪屏外(切图片/清列表等; 不处理则黑窗残留)。绝不可hide:
+    // vid是主窗owner, owner隐藏会连带隐藏主窗(风主"切换卡死"实锤)
     if (m_widEmbed) {
         HWND wh = vpWidVideoHwnd();
-        if (wh && IsWindow(wh) && IsWindowVisible(wh)) ShowWindow(wh, SW_HIDE);
+        if (wh && IsWindow(wh) && IsWindowVisible(wh))
+            SetWindowPos(wh, nullptr, -32767, -32767, 1, 1,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
     }
 #ifdef _WIN32
     // 冻结防护: 同 loadFile —— 线程已停不得残留完整 interop（NV 设备

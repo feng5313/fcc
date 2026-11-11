@@ -1840,15 +1840,19 @@ void smoothRotateTo(float newRot) {
     auto& v = g_viewer;
     newRot = std::fmod(newRot, 360.0f);
     if (newRot < 0) newRot += 360;
-    // (#2665) wid直通: 动画中间角由 mpv 着色器旋转 → 视频矩形未及互换时出现
-    // 黑边/扭曲, 且逐帧改 mpv 属性无意义 → 一律即时到位(零帧率代价)。
+    // (#2665风主令) wid直通期任意角旋转禁用: mpv着色器旋转不互换视频矩形 →
+    // 画面扭曲/裁切, 仅90°步进即时直通(rotateBy90同款)保留 — 其余一律忽略
     if (v.isVideo && media::widEmbed()) {
-        v.rotation = newRot;
-        v.rotAnimTarget = newRot;
-        v.rotAnimating = false;
-        v.needsUpdate = true;
-        media::setVideoTransform(((int)std::round(newRot) % 360 + 360) % 360,
-                                 v.flipH);
+        int r = ((int)std::round(newRot) % 360 + 360) % 360;
+        if (r % 90 == 0) {
+            v.rotation = newRot;
+            v.rotAnimTarget = newRot;
+            v.rotAnimating = false;
+            v.needsUpdate = true;
+            media::setVideoTransform(r, v.flipH);
+            return;
+        }
+        v.showToast(_("直通模式已禁用任意角旋转(仅支持90°步进)"));
         return;
     }
     float diff = newRot - fmodf(v.rotation, 360.0f);
@@ -1886,13 +1890,9 @@ void rotateBy90(float delta) {
 
 void rotateBy(float delta) {
     auto& v = g_viewer;
-    // #2665 P1b: 视频wid模式任意角旋转直通mpv(着色器支持非90°角, 零代价)
+    // (#2665风主令) wid直通期任意角旋转禁用(仅90°步进直通保留, 见smoothRotateTo)
     if (v.isVideo && media::widEmbed()) {
-        v.rotation += delta;
-        v.rotAnimTarget = v.rotation;
-        v.needsUpdate = true;
-        media::setVideoTransform(((int)std::round(v.rotation) % 360 + 360) % 360,
-                                 v.flipH);
+        v.showToast(_("直通模式已禁用任意角旋转(仅支持90°步进)"));
         return;
     }
     // 快速连发（长按repeat 30次/秒）时：先快进到上一动画目标再叠加，
@@ -1909,11 +1909,13 @@ void rotateBy(float delta) {
 void toggleFlipH() {
     auto& v = g_viewer;
     if (editor::isEditorActive()) return;  // 编辑模式暂停翻转(同旋转)
+    // (#2665风主令) wid直通期翻转禁用(mpv video-flip-horizontal在wid窗呈现不生效) —
+    // flipH状态保持不变, 菜单置灰+热键/滑块忽略
+    if (v.isVideo && media::widEmbed()) {
+        v.showToast(_("直通模式已禁用左右翻转"));
+        return;
+    }
     v.flipH = !v.flipH;
-    // #2665 P1b: 视频wid模式翻转直通mpv(video-flip-horizontal, GPU零代价)
-    if (v.isVideo && media::widEmbed())
-        media::setVideoTransform(((int)std::round(v.rotAnimTarget) % 360 + 360) % 360,
-                                 v.flipH);
     // 音乐模式下翻转存储在 overlay key(含封面标签)，普通模式存储在图片路径(同rotation)
     std::string flipKey = v.isMusic
                               ? g_overlay.currentImage

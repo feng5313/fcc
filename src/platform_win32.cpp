@@ -1058,7 +1058,10 @@ void updateWindowHitRegion() {
     // 图片/音乐/3D 全模式无画面(yun UHD630 实测)。dx11UplwActive() 是
     // "像素流走 ULW" 的准确谓词; FL<11_0 老GPU(fast=1 但 blt+SLWA(255)
     // 直呈)不在其列, 照常走区域裁剪(整窗不透明需 region, 跳过=黑屏)。
-    if (dx11UplwActive() && !forceFullScreen) {
+    // (#2665) 门控谓词改用dx11UplwPresentActive: wid合成期主窗走DComp+SLWA(255)
+    // (整窗不透明命中, alpha=0不自动穿透) → 必须照常提交SetWindowRgn区域裁剪,
+    // 区域外点击穿透到下层窗口(风主实锤合成期穿透失效)。真UPLW位图路径才跳过。
+    if (dx11UplwPresentActive() && !forceFullScreen) {
         if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
         DeleteObject(targetRgn);
         return;
