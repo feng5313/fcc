@@ -2822,16 +2822,38 @@ void VideoPlayer::widSyncWindow() {
     HWND hwnd = vpWidVideoHwnd();
     HWND main = (HWND)fccPluginGetMainHwnd();
     if (!hwnd || !IsWindow(hwnd) || !main) return;
-    // 主窗最小化/隐藏 — wid窗同步隐藏(否则黑窗悬浮)
-    if (IsIconic(main) || !IsWindowVisible(main)) {
-        if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
-        return;
+    // (#2665风主令, 根修取代BOTTOM/TOPMOST横跳): vid窗=主窗的owner, 主窗=owned。
+    // Win32 owner机制系统级保证: owned(主窗)恒紧贴owner(vid)之上, 任何他窗不得
+    // 插入两者之间; 点击fcc整对升到最上(切换得上层), 点击他窗正常退层(视频像
+    // 普通应用被盖), z序全自动联动 — 无需任何手动SetWindowPos z操作/重锚。
+    if (GetWindowLongPtrW(main, GWLP_HWNDPARENT) != (LONG_PTR)hwnd) {
+        // vid先挪屏外并置可见(1x1): owner须可见, 避免owned主窗被未显vid拖隐
+        SetWindowPos(hwnd, nullptr, -32767, -32767, 1, 1,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowLongPtrW(main, GWLP_HWNDPARENT, (LONG_PTR)hwnd);
+        LONG_PTR mex = GetWindowLongPtrW(main, GWL_EXSTYLE);
+        if (!(mex & WS_EX_APPWINDOW))   // owned默认不入任务栏 → 显式保fcc任务栏条目
+            SetWindowLongPtrW(main, GWL_EXSTYLE, mex | WS_EX_APPWINDOW);
+        m_widRectLast[0] = -32767;
+        videoGpuLog("[视频] #2665 owner联动: main.owner=vid (层序系统锁定+成对升退)\n");
+    }
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_TRANSPARENT)) {
+        // 命中穿透: 鼠标全归主窗(缩放/拖动/右键/滚轮即时), vid仅视觉层
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     float rx = 0, ry = 0, rw = 0, rh = 0;
     fccPluginGetVideoRect(&rx, &ry, &rw, &rh);
-    if (rw < 2 || rh < 2) {
-        // 无有效显示矩形(音频/未装载) — 同步隐藏
-        if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
+    // 主窗最小化/隐藏/无有效矩形(音频): vid挪屏外 — 绝不可ShowWindow(_HIDE):
+    // owner隐藏会连带隐藏owned主窗(fcc整窗消失)
+    if (IsIconic(main) || !IsWindowVisible(main) || rw < 2 || rh < 2) {
+        if (m_widRectLast[0] != -32767) {
+            SetWindowPos(hwnd, nullptr, -32767, -32767, 1, 1,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            m_widRectLast[0] = -32767;
+        }
         return;
     }
     // 逻辑坐标→客户像素(宿主wdAvoidImageRect同款公式): image_get_rect返回
@@ -2845,47 +2867,13 @@ void VideoPlayer::widSyncWindow() {
     ClientToScreen(main, &pt);
     const LONG sx = pt.x, sy = pt.y, sw2 = (LONG)(rw * sc), sh2 = (LONG)(rh * sc);
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
-        sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3]) {
-        // 未变 — 低频重锚z序(每~500ms): 他普通窗可能插入主窗与vid窗之间
-        static uint32_t s_reanchorMs = 0;
-        if (now - s_reanchorMs >= 500) {
-            s_reanchorMs = now;
-            LONG_PTR ex2 = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if (!(ex2 & WS_EX_TRANSPARENT))
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex2 | WS_EX_TRANSPARENT);
-            // vid紧贴主窗正下方(风主令: 仅HWND_BOTTOM会被他窗插入遮挡视频):
-            // 主顶→vid顶→主顶, 主窗洞透出的下一层恒=vid窗; NOACTIVATE不抢前台
-            SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        return;   // 矩形未变, 免移动
-    }
+        sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3])
+        return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
-    // (#2665) vid窗=纯视觉层: 紧贴主窗正下方 + WS_EX_TRANSPARENT(命中跳过)。
-    // 主窗(layered, SetWindowRgn交互区域含视频矩形)在其上方 → 鼠标全部归主窗
-    // (缩放/拖动/右键/滚轮即时), UI(面板/菜单/信息栏)经主窗合成在视频之上;
-    // 视频像素从主窗 alpha=0 处透出。旧版 HWND_TOP 让vid窗压在主窗之上:
-    // 盖住UI + 截走鼠标(xin实锤 /input_hittest onOurWindow=false=面板不响应/
-    // 右键不弹/滚轮无效根因); 仅HWND_BOTTOM则他窗插在中间遮住视频(风主实锤
-    // "视频几乎全被遮挡") → 三步z序 主顶→vid顶→主顶 使vid恒为主窗洞的下一层。
-    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (!(ex & WS_EX_TRANSPARENT))
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
-    // SWP_FRAMECHANGED: 改 exstyle 后须强制重新评估, 否则穿透命中不生效(OS缓存)
-    SetWindowPos(hwnd, HWND_BOTTOM, sx, sy, sw2, sh2,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-    SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(main, HWND_TOP, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=紧贴主窗下+穿透\n",
+    SetWindowPos(hwnd, nullptr, sx, sy, sw2, sh2,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=owner锁定(主上vid下)\n",
                 sx, sy, sw2, sh2);
 #endif
 }
@@ -2992,6 +2980,12 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
             // 旧线程可能已退出(窗口被销毁) — join后再起新线程,
             // 否则对joinable线程赋值触发std::terminate
             if (s_widWin.th.joinable()) {
+                // (#2665) 销毁旧vid窗前先解除owner链: owner被销毁时OS连带销毁
+                // owned(主窗)! 主窗owner置null待新vid就绪后widSyncWindow重设
+                HWND main = (HWND)fccPluginGetMainHwnd();
+                if (main && s_widWin.hwnd &&
+                    GetWindowLongPtrW(main, GWLP_HWNDPARENT) == (LONG_PTR)s_widWin.hwnd)
+                    SetWindowLongPtrW(main, GWLP_HWNDPARENT, (LONG_PTR)0);
                 if (s_widWin.hwnd && IsWindow(s_widWin.hwnd))
                     PostMessageW(s_widWin.hwnd, WM_CLOSE, 0, 0);
                 s_widWin.th.join();
