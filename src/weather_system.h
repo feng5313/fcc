@@ -52,7 +52,7 @@ struct Params {
     float snowAmount = 1.0f;       // (保留) 降雪密度倍率
 
     // ── 大气 ──
-    float turbidity = 2.0f;        // 浑浊度 0~10 (0纯瑞利湛蓝 #9677; 2 晴空 6 霾 10 浓雾)
+    float turbidity = 0.0f;        // 浑浊度 0~10 (默认0=纯瑞利湛蓝; 6 霾 10 浓雾)
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
     // ── 体积云 ──
