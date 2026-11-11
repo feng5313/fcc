@@ -343,6 +343,14 @@ inline bool widEmbed() {
     auto* vh = plugins().videoHandle();
     return mpv && vh && mpv->wid_embed ? mpv->wid_embed((VideoPluginHandle*)vh) : false;
 }
+// (#2665 P1b) wid旋转/翻转直通 — 宿主旋转/翻转动作在 isVideo&&widEmbed 时
+// 调用(mpv GPU着色器实现, 零帧率代价); 非wid/老插件 no-op(原纹理路径)。
+inline void setVideoTransform(int deg, bool flipH) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (mpv && vh && mpv->set_transform)
+        mpv->set_transform((VideoPluginHandle*)vh, deg, flipH);
+}
 // 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
 // 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
 inline double estimatedFps() {

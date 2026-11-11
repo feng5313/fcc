@@ -115,6 +115,10 @@ public:
     }
     /// (#2665) wid嵌入模式状态 — 宿主尺寸链路/呈现归属判定用(vp_wid_embed导出)
     bool widEmbed() const { return m_widEmbed; }
+    /// (#2665 P1b) wid模式旋转/翻转直通mpv(GPU shader渲染零帧率代价):
+    /// video-rotate=用户角度+元数据自动叠加, video-flip-horizontal=左右翻转。
+    /// 宿主在isVideo&&widEmbed时经vp_set_transform下达; 新文件装载后自动重发。
+    void applyWidTransform(int deg, bool flipH);
     bool hasVideo() const { return m_isMidi ? false : m_hasVideo; }
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
@@ -413,6 +417,8 @@ private:
     uint32_t m_widDiagLastMs = 0;                 // (#2665) wid诊断节流
     uint32_t m_widSyncLastMs = 0;                 // (#2665) wid窗口跟随节流(渲染线程)
     int32_t m_widRectLast[4] = { 0, 0, 0, 0 };    // (#2665) 上次同步的屏幕矩形(x,y,w,h)，去抖(int32_t=LONG, 免windows.h依赖)
+    int m_widRotDeg = 0;                          // (#2665 P1b) 宿主用户旋转角(度), FILE_LOADED后重发mpv
+    bool m_widFlipH = false;                      // (#2665 P1b) 宿主左右翻转状态
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;
 #endif

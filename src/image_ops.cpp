@@ -1852,6 +1852,16 @@ void smoothRotateTo(float newRot) {
 
 void rotateBy90(float delta) {
     auto& v = g_viewer;
+    // #2665 P1b: 视频wid模式旋转直通mpv(GPU着色器零帧率代价, 宿主无纹理
+    // 可MVP旋转); file-local option重置点(FILE_LOADED)插件自动重发
+    if (v.isVideo && media::widEmbed()) {
+        v.rotation += delta;   // 状态同步(hit测试/矩形swap用)
+        v.rotAnimTarget = v.rotation;
+        v.needsUpdate = true;
+        media::setVideoTransform(((int)std::round(v.rotation) % 360 + 360) % 360,
+                                 v.flipH);
+        return;
+    }
     // 长按repeat(2次/秒)连发时：先把未完成的动画快进到目标再snap
     // （rotateBy90 的目标恒为90°整数倍，快进后snap基准不变）
     if (v.rotAnimating) v.rotation = v.rotAnimTarget;
@@ -1865,6 +1875,15 @@ void rotateBy90(float delta) {
 
 void rotateBy(float delta) {
     auto& v = g_viewer;
+    // #2665 P1b: 视频wid模式任意角旋转直通mpv(着色器支持非90°角, 零代价)
+    if (v.isVideo && media::widEmbed()) {
+        v.rotation += delta;
+        v.rotAnimTarget = v.rotation;
+        v.needsUpdate = true;
+        media::setVideoTransform(((int)std::round(v.rotation) % 360 + 360) % 360,
+                                 v.flipH);
+        return;
+    }
     // 快速连发（长按repeat 30次/秒）时：先快进到上一动画目标再叠加，
     // 否则动画反复从当前角度重启，慢速段永远走不完 → 视觉上不转
     if (v.rotAnimating) v.rotation = v.rotAnimTarget;
@@ -1880,6 +1899,10 @@ void toggleFlipH() {
     auto& v = g_viewer;
     if (editor::isEditorActive()) return;  // 编辑模式暂停翻转(同旋转)
     v.flipH = !v.flipH;
+    // #2665 P1b: 视频wid模式翻转直通mpv(video-flip-horizontal, GPU零代价)
+    if (v.isVideo && media::widEmbed())
+        media::setVideoTransform(((int)std::round(v.rotAnimTarget) % 360 + 360) % 360,
+                                 v.flipH);
     // 音乐模式下翻转存储在 overlay key(含封面标签)，普通模式存储在图片路径(同rotation)
     std::string flipKey = v.isMusic
                               ? g_overlay.currentImage

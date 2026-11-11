@@ -155,6 +155,8 @@ public:
         // 可选(GetProcAddress, #2665): wid嵌入模式 — mpv独立呈现到视频窗,
         // 宿主无帧可取; 宿主据此按插件上报尺寸更新baseW(视频显示矩形源)
         bool  (*wid_embed)(VideoPluginHandle*) = nullptr;
+        // 可选(GetProcAddress, #2665 P1b): wid旋转/翻转直通(GPU着色器零代价)
+        void  (*set_transform)(VideoPluginHandle*, int deg, bool flipH) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
         void  (*seek)(VideoPluginHandle*, double);

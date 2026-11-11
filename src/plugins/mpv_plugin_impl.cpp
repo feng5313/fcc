@@ -1820,6 +1820,12 @@ bool vp_wid_embed(VideoPluginHandle* h) {
     return h && h->player && h->player->widEmbed();
 }
 
+// (#2665 P1b) wid旋转/翻转直通(仅wid模式生效, 其余no-op) — 宿主在
+// isVideo&&widEmbed的旋转/翻转动作点调用; mpv GPU着色器实现零帧率代价
+void vp_set_transform(VideoPluginHandle* h, int deg, bool flipH) {
+    if (h && h->player) h->player->applyWidTransform(deg, flipH);
+}
+
 // (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,
 // 调用方每帧重新取即可(promote 秒切无需通知宿主)。
 void* vp_frame_event(VideoPluginHandle* h) {

@@ -107,6 +107,7 @@ bool g_fastRenderMode = false;
 namespace render { void dx11FlushRetiredTextures(); }
 // 左右翻转 — viewer状态 + FS层镜像翻转(定义在本文件后部)
 #include "viewer.h"
+#include "media_api.h"   // (#2665 P1b) widEmbed/视频区alpha洞判定
 void dx11FsOverlayFlipH(float mirrorUC);
 
 // (#2663) 鼠标屏幕px → DX backbuffer px 统一换算 (水波调用点/云层轨迹
@@ -3761,6 +3762,34 @@ static void uplwDumpFrame(const uint8_t* bgra, int w, int h, int frame) {
     fclose(f);
 }
 
+// (#2665 P1b) wid视频区alpha洞 — mpv自呈现窗(#2665 wid嵌入)位于layered主窗
+// 之下, 主窗视频显示矩形内 alpha==0 像素合成即透出黑底盖住vid窗 → 提升为
+// 预乘(0,0,0,1): UI/特效像素(alpha>0)原生浮vid之上(面板/菜单/信息栏可见),
+// 透明洞像素 alpha=1 不穿透 → 鼠标归主窗(缩放/拖动/hover原路径零延迟)。
+// 矩形=宿主视频显示矩形(wdAvoidImageRect同款公式, 逻辑→物理sc换算+rot swap)。
+static void dx11WidHole(uint8_t* buf, int w, int h) {
+    auto& v = g_viewer;
+    if (!v.isVideo || !media::widEmbed() || v.baseW <= 0 || v.baseH <= 0 ||
+        v.screenW <= 0)
+        return;
+    const float sc = (float)w / v.screenW;   // 逻辑→物理像素
+    const float cx = (v.screenW * 0.5f + v.offsetX) * sc;
+    const float cy = (v.screenH * 0.5f + v.offsetY) * sc;
+    float hw = v.baseW * v.scale * 0.5f * sc;
+    float hh = v.baseH * v.scale * 0.5f * sc;
+    if (v.isRotated90()) std::swap(hw, hh);
+    int x1 = std::max(0, (int)(cx - hw)), x2 = std::min(w, (int)(cx + hw));
+    int y1 = std::max(0, (int)(cy - hh)), y2 = std::min(h, (int)(cy + hh));
+    if (x2 <= x1 || y2 <= y1) return;
+    for (int yy = y1; yy < y2; yy++) {
+        uint8_t* row = buf + (size_t)yy * w * 4;
+        for (int xx = x1; xx < x2; xx++) {
+            uint8_t* p = row + xx * 4;
+            if (!p[3]) p[3] = 1;   // 仅透明像素; 预乘rgb=0保持(不可见残差)
+        }
+    }
+}
+
 void dx11Present(int syncInterval) {
     // (#2345) 首帧呈现时刻 — 启动端到端唯一客观口径("N秒才出图"类反馈定位)
     static bool s_bootPresentLogged = false;
@@ -3878,6 +3907,9 @@ void dx11Present(int syncInterval) {
                                    (size_t)sx1 * 4,
                                (size_t)cnt * 4);
                     }
+                    // (#2665 P1b) wid洞: 平移后矩形内透明像素a=1(鼠标不穿透,
+                    // vid窗经洞透出); 旧洞位rgb=0残差不可见且随memset清除
+                    dx11WidHole(s_uplwBuf, w, h);
                     presentFastUplw(s_uplwBuf);
                     // (#2560) 冻结源已验含图 → 平移帧=真实含图上屏
                     s_uplwContentShown = true;
@@ -3965,6 +3997,8 @@ void dx11Present(int syncInterval) {
                                           s_zoomSnapL, s_zoomSnapT,
                                           s_zoomSnapR, s_zoomSnapB,
                                           dL, dT, dR, dB);
+                    // (#2665 P1b) wid洞: 缩放合成后当前视频矩形透明像素a=1
+                    dx11WidHole(compDst, w, h);
                     double _zc1 = platformGetTime();
                     if (uplwBits) {
                         platformUplwFlush(w, h);
@@ -4003,8 +4037,14 @@ void dx11Present(int syncInterval) {
                 // 29ms 级窗口, r10 只查 textureId 拦不住 → 透明帧覆盖先行图
                 // = WARP→DX 切换闪烁)。也不得置冻结源有效。语义=屏幕保持
                 // 现状(先行图/上一屏), 非弃帧非欠屏。
+                // (#2665 P1b) wid模式无宿主纹理(mpv自呈现窗) — textureId恒0
+                // 不得误判"换图间隙"(否则UPLW永不上屏新内容=面板/菜单不出现、
+                // 缩放拖动冻结判定失效卡死); 有图判定改dimsLoaded(插件上报
+                // 视频尺寸=vid窗在展示)。
+                const bool wid = g_viewer.isVideo && media::widEmbed();
                 const bool noImgFrame =
-                    fresh && (g_viewer.textureId == 0 || !s_frameContentValid);
+                    fresh && ((wid ? !g_viewer.dimsLoaded : g_viewer.textureId == 0) ||
+                              !s_frameContentValid);
                 if (noImgFrame) fresh = false;
                 if (fresh) {
                     s_uplwHasFrame = true;   // (#2560) 含图真实帧 → 冻结源自此有效
@@ -4045,6 +4085,9 @@ void dx11Present(int syncInterval) {
                         }
                     }
                 }
+                // (#2665 P1b) wid视频洞: 矩形内透明像素a=1 → vid窗经主窗透出
+                // 且鼠标不穿透(交互归主窗原路径); UI/特效像素保留原生合成在上
+                dx11WidHole(s_uplwBuf, w, h);
                 // (#10404) UPLW 脏检测 + 变化限频 — UPLW 是同步 win32k 调用,
                 // VM(WARP/DWM软件合成)上 5-9ms/帧 + 忙时尖峰 30ms+; 旧版每帧
                 // 无条件 memcpy 8MB + UPLW(静止画面也全链重跑), 菜单弹出/

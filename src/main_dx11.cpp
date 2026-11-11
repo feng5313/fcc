@@ -6258,8 +6258,15 @@ static int mainImpl(int argc, char** argv) {
 
             const bool mediaNeedsFrame =
                 g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+            // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
+            // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
+            // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
+            // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
             const bool mediaReady =
-                !mediaNeedsFrame || (g_viewer.dimsLoaded && g_viewer.textureId != 0);
+                !mediaNeedsFrame ||
+                (g_viewer.dimsLoaded &&
+                 (g_viewer.textureId != 0 ||
+                  (g_viewer.isVideo && media::widEmbed())));
             // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
             const bool contentReady =
                 mediaReady && (editor::isEditorActive() || isFullClothDisplayReady());

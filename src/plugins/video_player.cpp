@@ -2846,11 +2846,11 @@ void VideoPlayer::widSyncWindow() {
     const LONG sx = pt.x, sy = pt.y, sw2 = (LONG)(rw * sc), sh2 = (LONG)(rh * sc);
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
         sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3]) {
-        // 未变 — 低频重锚z序(每~500ms): 他窗可能插入主窗与wid窗之间
+        // 未变 — 低频重锚z序(每~500ms): 他普通窗可能插入盖住wid窗
         static uint32_t s_reanchorMs = 0;
         if (now - s_reanchorMs >= 500) {
             s_reanchorMs = now;
-            SetWindowPos(hwnd, main, 0, 0, 0, 0,
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
                          SWP_SHOWWINDOW);   // 兼恢复显示(主窗从最小化还原)
         }
@@ -2858,11 +2858,30 @@ void VideoPlayer::widSyncWindow() {
     }
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
-    SetWindowPos(hwnd, main, sx, sy, sw2, sh2,
+    // (#2665 P1b) z序=普通组顶部(HWND_TOP): 主窗(TOPMOST+layered)恒浮其上,
+    // 视频经主窗alpha=1洞透出, UI像素(面板/菜单/信息栏)合成在vid之上,
+    // 鼠标命中主窗洞像素走宿主原交互路径(wid窗收不到任何鼠标消息)。
+    // 勿用hWndInsertAfter=main — 会把wid插进topmost组主窗之上(盖UI+吃鼠标)
+    SetWindowPos(hwnd, HWND_TOP, sx, sy, sw2, sh2,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=main\n",
+    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=普通组顶\n",
                 sx, sy, sw2, sh2);
 #endif
+}
+
+// (#2665 P1b) wid旋转/翻转直通 — mpv gpu vo在D3D11着色器里旋转/镜像,
+// 零帧率代价(实测满帧保持); video-rotate叠加在元数据旋转之上(绝对角
+// 语义与GL路径一致), video-flip-horizontal=宿主flipH左右镜像语义。
+void VideoPlayer::applyWidTransform(int deg, bool flipH) {
+    if (!m_widEmbed || !m_mpv) return;
+    m_widRotDeg = ((deg % 360) + 360) % 360;
+    m_widFlipH = flipH;
+    char rotStr[16];
+    snprintf(rotStr, sizeof(rotStr), "%d", m_widRotDeg);
+    mpv_set_property_string(m_mpv, "video-rotate", rotStr);
+    mpv_set_property_string(m_mpv, "video-flip-horizontal", flipH ? "yes" : "no");
+    videoGpuLog("[视频] #2665 wid变换直通: rotate=%d flipH=%d\n",
+                m_widRotDeg, (int)flipH);
 }
 
 // (#2665) wid属性一次性下发 — 渲染线程wid事件泵消费m_widHwndReq。
@@ -2965,18 +2984,14 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
                 wc.lpfnWndProc = DefWindowProcW;
                 wc.lpszClassName = L"fcc_wid_video";
                 RegisterClassW(&wc);
-                const int sw = GetSystemMetrics(SM_CXSCREEN);
-                const int sh = GetSystemMetrics(SM_CYSCREEN);
-                int w = 3072, h = 1728;
-                if (w > sw || h > sh) { w = sw * 4 / 5; h = w * 9 / 16; }
+                // (#2665 P1b) 初始1x1左上隐藏窗 — 首帧对齐前不挡主窗UI/透出
+                // (旧3072x1728居中大黑窗裸奔); widSyncWindow首次显示挪至视频矩形
                 HWND hwnd = CreateWindowExW(
                     WS_EX_TOOLWINDOW, L"fcc_wid_video", L"fcc_wid_video",
-                    WS_POPUP, (sw - w) / 2, (sh - h) / 2, w, h,
+                    WS_POPUP, 0, 0, 1, 1,
                     nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-                // 初始隐藏: 首次widSyncWindow对齐视频矩形时SWP_SHOWWINDOW显示,
-                // 免装载期黑窗裸奔(纯音频模式则恒不显示)
-                videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p %dx%d\n",
-                            (void*)hwnd, w, h);
+                videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p (待同步)\n",
+                            (void*)hwnd);
                 // 存到全局供主线程读(s_ready事件保证发布先行)
                 s_widWin.hwnd = hwnd;
                 SetEvent(ready);
@@ -4107,6 +4122,9 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 任何迟到的上一文件 FILE_LOADED 即便把 fileLoaded 置位，render 线程
             // 的 m_loadedPath==m_currentPath 校验也会拒绝把它 publish 到当前路径下。
             fileLoaded = true;
+            // (#2665 P1b) mpv装载新文件重置file-local options — wid旋转/翻转重发
+            if (self && self->m_widEmbed)
+                self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
             // (#2608) 逐帧追踪窗口重开: FILE_LOADED 起前60个发布帧逐帧记录
             if (self) {
                 self->m_tlTraceN.store(0, std::memory_order_relaxed);
