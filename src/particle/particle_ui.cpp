@@ -6,6 +6,7 @@
 #include "color_popup.h"   // ColorPopupButton4
 #include "config.h"        // g_config
 #include "ui_theme.h"      // getAccentColor
+#include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "curve.h"         // OverlayState / imageParticles
 #include "image_list.h"    // ImageList::isFbxFile (#2559 模型查看器粒子配置抑制)
 #include "fx_curve_mask.h" // fxcurvemask::active (水波mask在场判定, rippleFrameTick)
@@ -210,85 +211,37 @@ static void pLabelRight(const char *label) {
     ImGui::TextUnformatted(label);
 }
 
-// 带微调按钮的浮点滑条 (粒子面板统一使用; 标签格式fmt默认"%.3f")
+// 带微调按钮的浮点滑条 (统一实现 uisl; 粒子面板统一使用; 标签格式fmt默认"%.3f")
 static bool pSliderFloat(const char *label, float *v, float mn, float mx,
                          const char *fmt = nullptr) {
-  bool changed = false;
-  float step = (mx - mn) * 0.001f;
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  // 面板使用PushItemWidth: 滑条宽度=ItemWidth扣除两侧按钮
-  float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                             40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderFloat("##s", v, mn, mx, fmt ? fmt : "%.3f") || changed;
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
+  uisl::Opts o;
+  o.fmt = fmt;
+  uisl::Result r;
+  bool changed = uisl::sliderFloat(label, v, mn, mx, o, &r);
+  s_pSliderHovered = r.hovered;
   return changed;
 }
 
-// 带微调按钮的浮点滑条 (自定义显示文本, 如风向点钟/模型分类名)
+// 带微调按钮的浮点滑条 (自定义显示文本, 如风向点钟/模型分类名; 步进下限0.1)
 static bool pSliderFloatText(const char *label, float *v, float mn, float mx,
                              const char *display) {
-  bool changed = false;
-  float step = (std::max)((mx - mn) * 0.001f, 0.1f);
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                             40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderFloat("##s", v, mn, mx, display) || changed;
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
+  uisl::Opts o;
+  o.fmt = display;
+  o.stepFloor = 0.1f;
+  uisl::Result r;
+  bool changed = uisl::sliderFloat(label, v, mn, mx, o, &r);
+  s_pSliderHovered = r.hovered;
   return changed;
 }
 
-// 带微调按钮的整型滑条
+// 带微调按钮的整型滑条 (统一实现 uisl)
 static bool pSliderInt(const char *label, int *v, int mn, int mx,
                        const char *fmt = nullptr) {
-  bool changed = false;
-  int step = (std::max)(1, (int)((mx - mn) * 0.001f + 0.5f));
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                             40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderInt("##s", v, mn, mx, fmt ? fmt : "%d") || changed;
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
+  uisl::Opts o;
+  o.fmt = fmt;
+  uisl::Result r;
+  bool changed = uisl::sliderInt(label, v, mn, mx, o, &r);
+  s_pSliderHovered = r.hovered;
   return changed;
 }
 

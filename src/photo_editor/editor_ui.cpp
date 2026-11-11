@@ -29,6 +29,7 @@
 #include "../image_ops.h"
 #include "../zoom_step.h"  // 滚轮缩放像素步进(Shift=1显示像素)
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
+#include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "../avif_codec.h" // AV1扩展检测(hwAv1ExtMissing)
 #include "../log.h"        // dbgPrint
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
@@ -1378,94 +1379,27 @@ static const char* getToolName(Tool t){
     }
 }
 
-// ── 带步进箭头的滑动条 ──
-// 左右各加一个小箭头按钮, 步进 = (max-min)/1000
+// ── 带微调箭头的滑动条 ── 控件本体在 ui_slider.cpp 统一实现(#2679)
 // 文件级函数: 标签在滑动条后面(同行), 所有滑动条使用统一label宽度保证对齐
 static float s_sliderLabelW = 0.f; // 动态计算的统一label宽度
-// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复(默认50ms=20次/秒)
-static bool repeatButton(const char* label, const ImVec2& size){
-    ImGui::PushButtonRepeat(true);
-    bool clicked = ImGui::Button(label, size);
-    ImGui::PopButtonRepeat();
-    return clicked;
-}
 
+// 滑条行 (统一实现 uisl): < > 微调按钮 + 滑条 + 右侧标签(列宽按s_sliderLabelW对齐)
+// 步进对齐10幂, 调节值归整为步进倍数; id作PushID键, label为显示文本
 static bool sliderRow(const char*id,float*v,float mn,float mx,const char* label){
-    float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
-    float prev=*v;   // 记录初值, 返回值=值是否真实变化(值未变返回false,
-                     // 避免滑条每帧触发markDirty)
-    ImGui::PushID(id);
-    float btnW=ImGui::GetFrameHeight()*0.7f;
-    float step=(mx-mn)*0.001f;
-    if(repeatButton("<",{btnW,0})){*v=std::clamp(*v-step,mn,mx);}
-    ImGui::SameLine(0,2);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
-    ImGui::SliderFloat(id,v,mn,mx);
-    ImGui::SameLine(0,2);
-    if(repeatButton(">",{btnW,0})){*v=std::clamp(*v+step,mn,mx);}
-    ImGui::SameLine();
-    ImGui::Text("%s",label);
-    ImGui::PopID();
-    return std::abs(*v-prev)>0.0001f;
+    uisl::Opts o;
+    o.shown=label;
+    o.useItemWidth=false;
+    o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
+    o.labelPad=8.f;
+    return uisl::sliderFloat(id,v,mn,mx,o);
 }
 static bool sliderIntRow(const char*id,int*v,int mn,int mx,const char* label){
-    float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
-    int prev=*v;   // 同sliderRow, 返回真实变化
-    ImGui::PushID(id);
-    float btnW=ImGui::GetFrameHeight()*0.7f;
-    int step=std::max(1,(int)((mx-mn)*0.001f+0.5f));
-    if(repeatButton("<",{btnW,0})){*v=std::clamp(*v-step,mn,mx);}
-    ImGui::SameLine(0,2);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
-    ImGui::SliderInt(id,v,mn,mx);
-    ImGui::SameLine(0,2);
-    if(repeatButton(">",{btnW,0})){*v=std::clamp(*v+step,mn,mx);}
-    ImGui::SameLine();
-    ImGui::Text("%s",label);
-    ImGui::PopID();
-    return *v!=prev;
-}
-// 返回true表示值被改变
-static bool sliderFloatStepped(const char* id,float*v,float mn,float mx,const char* fmt=nullptr){
-    bool changed=false;
-    float step=(mx-mn)*0.001f;
-    float btnW=ImGui::GetFrameHeight()*0.7f;
-    ImGui::PushID((ImGuiID)(intptr_t)(id+1));
-    if(repeatButton("<",{btnW,0})){
-        *v=std::clamp(*v-step,mn,mx);changed=true;
-    }
-    ImGui::PopID();
-    ImGui::SameLine(0,2);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-btnW-2);
-    changed=ImGui::SliderFloat(id,v,mn,mx,fmt?fmt:"%.3f")||changed;
-    ImGui::SameLine(0,2);
-    ImGui::PushID((ImGuiID)(intptr_t)(id+2));
-    if(repeatButton(">",{btnW,0})){
-        *v=std::clamp(*v+step,mn,mx);changed=true;
-    }
-    ImGui::PopID();
-    return changed;
-}
-
-static bool sliderIntStepped(const char* id,int*v,int mn,int mx){
-    bool changed=false;
-    int step=std::max(1,(int)((mx-mn)*0.001f+0.5f));
-    float btnW=ImGui::GetFrameHeight()*0.7f;
-    ImGui::PushID((ImGuiID)(intptr_t)(id+1));
-    if(repeatButton("<",{btnW,0})){
-        *v=std::clamp(*v-step,mn,mx);changed=true;
-    }
-    ImGui::PopID();
-    ImGui::SameLine(0,2);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-btnW-2);
-    changed=ImGui::SliderInt(id,v,mn,mx)||changed;
-    ImGui::SameLine(0,2);
-    ImGui::PushID((ImGuiID)(intptr_t)(id+2));
-    if(repeatButton(">",{btnW,0})){
-        *v=std::clamp(*v+step,mn,mx);changed=true;
-    }
-    ImGui::PopID();
-    return changed;
+    uisl::Opts o;
+    o.shown=label;
+    o.useItemWidth=false;
+    o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
+    o.labelPad=8.f;
+    return uisl::sliderInt(id,v,mn,mx,o);
 }
 static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f,bool disabled=false){
     auto&ctx=editorCtx();bool sel=ctx.currentTool==tool;
@@ -3350,9 +3284,8 @@ static void renderLeftPanel(){
                     s_curveTrackLayer = ctx.activeLayerIdx;
                 }
 
-                float btnW=ImGui::GetFrameHeight()*0.7f;
-                float lblW;
-                // 缩放滑动条
+                // 缩放滑动条 (统一实现 uisl): < > 微调按钮 + 滑条 + 右侧标签;
+                // 步进对齐10幂(域199→0.1), 落值归整为步进倍数
                 float scalePct, prev;
                 if(isCurve){
                     scalePct = s_curveScalePct;
@@ -3361,18 +3294,14 @@ static void renderLeftPanel(){
                     scalePct = al->scaleX*100.f;
                 }
                 prev = scalePct;
-                ImGui::PushID("##lsscale");
-                lblW=ImGui::CalcTextSize(_("缩放图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
-                float stepVal=(200.f-1.f)*0.001f;
-                if(repeatButton("<",{btnW,0})){scalePct=std::clamp(scalePct-stepVal,1.f,200.f);}
-                ImGui::SameLine(0,2);
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
-                ImGui::SliderFloat("##lssl",&scalePct,1.f,200.f,"%.1f%%");
-                ImGui::SameLine(0,2);
-                if(repeatButton(">",{btnW,0})){scalePct=std::clamp(scalePct+stepVal,1.f,200.f);}
-                ImGui::SameLine();
-                ImGui::Text("%s",_("缩放图层"));
-                ImGui::PopID();
+                {
+                    uisl::Opts o;
+                    o.fmt = "%.1f%%";
+                    o.shown = _("缩放图层");
+                    o.useItemWidth = false;
+                    o.labelPad = 8.f;
+                    uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o);
+                }
                 if(std::abs(scalePct-prev)>0.01f){
                     float factor=scalePct/prev;
                     if(isCurve) s_curveScalePct = scalePct;
@@ -3402,7 +3331,7 @@ static void renderLeftPanel(){
                     if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();
                 }
-                // 旋转滑动条
+                // 旋转滑动条 (统一实现 uisl; 域360→步进1°, 落值归整为1°倍数)
                 float rotDeg, prevRot;
                 if(isCurve){
                     rotDeg = s_curveRotDeg;
@@ -3410,17 +3339,14 @@ static void renderLeftPanel(){
                     rotDeg = al->rotation;
                 }
                 prevRot = rotDeg;
-                ImGui::PushID("##lsrot");
-                lblW=ImGui::CalcTextSize(_("旋转图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
-                if(repeatButton("<",{btnW,0})){rotDeg=std::clamp(rotDeg-0.1f,-180.f,180.f);}
-                ImGui::SameLine(0,2);
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
-                ImGui::SliderFloat("##lsrl",&rotDeg,-180.f,180.f,"%.1f°");
-                ImGui::SameLine(0,2);
-                if(repeatButton(">",{btnW,0})){rotDeg=std::clamp(rotDeg+0.1f,-180.f,180.f);}
-                ImGui::SameLine();
-                ImGui::Text("%s",_("旋转图层"));
-                ImGui::PopID();
+                {
+                    uisl::Opts o;
+                    o.fmt = "%.1f°";
+                    o.shown = _("旋转图层");
+                    o.useItemWidth = false;
+                    o.labelPad = 8.f;
+                    uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o);
+                }
                 if(std::abs(rotDeg-prevRot)>0.01f){
                     if(isCurve) s_curveRotDeg = rotDeg;
                     float deltaRad=(rotDeg-prevRot)*3.14159265358979f/180.f;

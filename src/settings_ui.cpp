@@ -6,6 +6,7 @@
 #include "fpk.h"       // setExtraPackDirs/scan(本地扩展目录res.fpk挂载; #9320)
 #include "hot_reload.h"  // requestForceScan/loadExtensionPackage/unloadExtensionPackage(本地扩展; #9320)
 #include "color_popup.h"  // ColorPopupButton4
+#include "ui_slider.h"    // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 
 static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩展目录→Env+fpk(定义于helper区; #9320)
 #include "ui_theme.h"
@@ -314,74 +315,30 @@ static void s_ac_cancelAutoFitWindow() {
     s_afPixels.shrink_to_fit();
 }
 
-// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
-// (同粒子面板 pRepeatButton)
-static bool s_afRepeatButton(const char* label, const ImVec2& size) {
-    ImGui::PushButtonRepeat(true);
-    bool clicked = ImGui::Button(label, size);
-    ImGui::PopButtonRepeat();
-    return clicked;
-}
-
-// 带左右微调按钮的浮点滑条 (参照粒子面板 pSliderFloat 布局):
-//   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进=(max-min)/1000, 长按重复
-// 返回滑条本体hover状态(供tooltip; IsItemHovered在组合控件后指向末项)
+// 带左右微调按钮的浮点滑条 (统一实现 uisl; ContentRegionAvail 宽度域):
+//   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进对齐10幂, 调节值归整为步进倍数
+// 返回滑条本体hover状态(供tooltip; hover由Result给出, 不受末项按钮影响)
 // changed(可选)=值是否变化
 static bool s_afSliderFloat(const char* label, float* v, float mn, float mx,
                             const char* fmt, bool* changed = nullptr) {
-    bool ch = false;
-    float step = (mx - mn) * 0.001f;
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float lblW = ImGui::CalcTextSize(_(label)).x + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::PushID(label);
-    if (s_afRepeatButton("<", {btnW, 0})) {
-        *v = std::clamp(*v - step, mn, mx);
-        ch = true;
-    }
-    ImGui::SameLine(0, 2);
-    float avail = ImGui::GetContentRegionAvail().x;
-    ImGui::SetNextItemWidth(std::max(avail - btnW - lblW - 6.0f, 40.0f));
-    ch = ImGui::SliderFloat("##s", v, mn, mx, fmt) || ch;
-    bool hov = ImGui::IsItemHovered();
-    ImGui::SameLine(0, 2);
-    if (s_afRepeatButton(">", {btnW, 0})) {
-        *v = std::clamp(*v + step, mn, mx);
-        ch = true;
-    }
-    ImGui::PopID();
-    ImGui::SameLine();
-    ImGui::TextUnformatted(_(label));
-    if (changed) *changed = ch;
-    return hov;
+    uisl::Opts o;
+    o.fmt = fmt;
+    o.useItemWidth = false;
+    uisl::Result r;
+    uisl::sliderFloat(label, v, mn, mx, o, &r);
+    if (changed) *changed = r.changed;
+    return r.hovered;
 }
 
-// 带左右微调按钮的整型滑条 (同上布局; 步进=max(1, 范围/1000))
+// 带左右微调按钮的整型滑条 (同上布局/步进规则)
 static bool s_afSliderInt(const char* label, int* v, int mn, int mx,
                           bool* changed = nullptr) {
-    bool ch = false;
-    int step = std::max(1, (int)(((float)(mx - mn) * 0.001f) + 0.5f));
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float lblW = ImGui::CalcTextSize(_(label)).x + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::PushID(label);
-    if (s_afRepeatButton("<", {btnW, 0})) {
-        *v = std::clamp(*v - step, mn, mx);
-        ch = true;
-    }
-    ImGui::SameLine(0, 2);
-    float avail = ImGui::GetContentRegionAvail().x;
-    ImGui::SetNextItemWidth(std::max(avail - btnW - lblW - 6.0f, 40.0f));
-    ch = ImGui::SliderInt("##s", v, mn, mx) || ch;
-    bool hov = ImGui::IsItemHovered();
-    ImGui::SameLine(0, 2);
-    if (s_afRepeatButton(">", {btnW, 0})) {
-        *v = std::clamp(*v + step, mn, mx);
-        ch = true;
-    }
-    ImGui::PopID();
-    ImGui::SameLine();
-    ImGui::TextUnformatted(_(label));
-    if (changed) *changed = ch;
-    return hov;
+    uisl::Opts o;
+    o.useItemWidth = false;
+    uisl::Result r;
+    uisl::sliderInt(label, v, mn, mx, o, &r);
+    if (changed) *changed = r.changed;
+    return r.hovered;
 }
 
 void renderAutoFitContourWindow() {
@@ -1722,15 +1679,21 @@ static void jsonToConfig(const json &j) {
    // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
    g_config.fxHwInsufficient =
        get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
-   // (#2425) 旧版"非NVIDIA一刀切"误锁自愈 — 锁=true 只由旧安装器默认
-   // 路径产生(用户运行期主动切"特效:无"不写锁, 见 settingsSave/信息栏
-   // 切换路径), 新版已移除该一刀切; 存量锁全部为旧误锁: 解锁+无档恢复
-   // 低档(2D水波/天空轻特效可跑; FL<11 老卡运行期快速渲染模式仍旁路,
-   // 无实质伤害)。不落盘 — 用户下次保存设置时自然持久化, 每次启动幂等。
-   if (!selfinst::g_installerMode && g_config.fxHwInsufficient) {
-       g_config.fxHwInsufficient = false;
-       if (g_config.fxQuality == 0) g_config.fxQuality = 1;
-   }
+    // (#2425) 旧版"非NVIDIA一刀切"误锁自愈 — 锁=true 只由旧安装器默认
+    // 路径产生(用户运行期主动切"特效:无"不写锁, 见 settingsSave/信息栏
+    // 切换路径), 新版已移除该一刀切; 存量锁全部为旧误锁: 解锁+无档恢复
+    // 低档(2D水波/天空轻特效可跑; FL<11 老卡运行期快速渲染模式仍旁路,
+    // 无实质伤害)。不落盘 — 用户下次保存设置时自然持久化, 每次启动幂等。
+    // (#2678风主令) 低性能硬件(无卡/集显级)不自愈 — 新安装器对该类机器
+    // 落盘fx=0+锁是真实硬件判定(非误锁), 自愈会把xin拉回"低"跑特效卡死。
+    if (!selfinst::g_installerMode && g_config.fxHwInsufficient
+#ifdef FCC_USE_DX11
+        && !dx11LowEndGpu()
+#endif
+    ) {
+        g_config.fxHwInsufficient = false;
+        if (g_config.fxQuality == 0) g_config.fxQuality = 1;
+    }
     if (selfinst::g_installerMode) {
         // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
         // 实况全新起步+向导确认+安装收尾写目标目录)。
@@ -4075,58 +4038,21 @@ static void s_uiLabelRight(const char *label) {
     ImGui::TextUnformatted(label);
 }
 
-// 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
-//   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进=(max-min)/1000, 长按按KeyRepeatRate重复
-// 滑条宽=CalcItemWidth()扣除两侧按钮 (尊重所在窗口PushItemWidth宽度域)
+// 带左右微调按钮的浮点滑条 (统一实现 uisl; CalcItemWidth()宽度域, 尊重所在窗口PushItemWidth)
+//   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进对齐10幂, 调节值归整为步进倍数, 长按重复
 static bool uiSliderFloat(const char *label, float *v, float mn, float mx,
                           const char *fmt = "%.3f") {
-  bool changed = false;
-  float step = (mx - mn) * 0.001f;
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float sliderW =
-      (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-  ImGui::PushID(label);
-  if (s_uiRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderFloat("##s", v, mn, mx, fmt) || changed;
-  ImGui::SameLine(0, 2);
-  if (s_uiRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  s_uiLabelRight(label);
-  return changed;
+  uisl::Opts o;
+  o.fmt = fmt;
+  return uisl::sliderFloat(label, v, mn, mx, o);
 }
 
-// 带左右微调按钮的整型滑条 (同上布局; 步进=max(1, 范围/1000))
+// 带左右微调按钮的整型滑条 (同上布局/步进规则)
 static bool uiSliderInt(const char *label, int *v, int mn, int mx,
                         const char *fmt = "%d") {
-  bool changed = false;
-  int step = (std::max)(1, (int)(((float)(mx - mn) * 0.001f) + 0.5f));
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float sliderW =
-      (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-  ImGui::PushID(label);
-  if (s_uiRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderInt("##s", v, mn, mx, fmt) || changed;
-  ImGui::SameLine(0, 2);
-  if (s_uiRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  s_uiLabelRight(label);
-  return changed;
+  uisl::Opts o;
+  o.fmt = fmt;
+  return uisl::sliderInt(label, v, mn, mx, o);
 }
 
 static void configSliderFloat(const char *label, float *v, float min, float max,

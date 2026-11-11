@@ -1,0 +1,136 @@
+// ============================================================================
+// 统一滑动条控件实现 — 见 ui_slider.h (#2679)
+// 滑条本体逻辑（布局/步进/归整）只在此处一份，各面板经 Opts 复用。
+// ============================================================================
+#include "ui_slider.h"
+
+#include <type_traits>
+
+namespace uisl {
+
+// 微调按钮：repeat=true 长按连续步进（首次点击立即触发）
+static bool stepBtn(const char *label, const ImVec2 &size, bool repeat) {
+  if (repeat) {
+    ImGui::PushButtonRepeat(true);
+    bool clicked = ImGui::Button(label, size);
+    ImGui::PopButtonRepeat();
+    return clicked;
+  }
+  return ImGui::Button(label, size);
+}
+
+// 值归整到步进整数倍（就近）；倍数用整数运算，避免浮点残差累积。
+// 边界非倍数时由调用方再 clamp 优先边界。
+template <typename T>
+static T snapVal(T v, float step) {
+  long long k = std::llround((double)v / (double)step);
+  return (T)((double)k * (double)step);
+}
+
+// 滑条宽度：显式 width 优先；useItemWidth→CalcItemWidth 域扣两侧按钮；
+// 否则用 ContentRegionAvail 扣按钮+右标签预留（可选 ratioCap 上限）
+static float sliderWidth(const Opts &o, float btnW, float labelReserve) {
+  if (o.width >= 0.0f) return (std::max)(40.0f, o.width);
+  float w;
+  if (o.useItemWidth) {
+    w = ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f;
+  } else {
+    float avail = ImGui::GetContentRegionAvail().x;
+    float gaps = 2.0f * 2.0f + (o.labelRight ? ImGui::GetStyle().ItemSpacing.x : 0.0f);
+    w = avail - 2.0f * btnW - labelReserve - gaps;
+    if (o.widthRatioCap > 0.0f)
+      w = (std::min)(w, avail * o.widthRatioCap - 2.0f * btnW - 4.0f);
+  }
+  return (std::max)(w, 40.0f);
+}
+
+// 右侧标签：shown 截断"##"后缀（行控件惯例，label本身含##隐藏标识）
+static void drawLabelRight(const char *shown, const Opts &o) {
+  ImGui::SameLine();
+  if (o.alignLabel) ImGui::AlignTextToFramePadding();
+  const char *hash = strstr(shown, "##");
+  if (hash)
+    ImGui::TextUnformatted(shown, hash);
+  else
+    ImGui::TextUnformatted(shown);
+}
+
+template <typename T>
+static bool rowImpl(const char *label, T *v, T mn, T mx, const Opts &o,
+                    Result *res, bool isInt, const char *defFmt) {
+  const float btnW = ImGui::GetFrameHeight() * 0.7f;
+  const char *fmt = o.fmt ? o.fmt : defFmt;
+  const float step = alignedStep((float)mn, (float)mx, fmt, o.step, o.stepFloor, isInt);
+  const char *shown = o.shown ? o.shown : label;
+  float labelReserve = 0.0f;
+  if (o.labelRight) {
+    const char *hash = strstr(shown, "##");
+    float tw = o.labelW >= 0.0f ? o.labelW : ImGui::CalcTextSize(shown, hash).x;
+    labelReserve = tw + ImGui::GetStyle().ItemSpacing.x + o.labelPad;
+  }
+  const T prev = *v;
+  bool stepped = false, dragDone = false, hovered = false, edit = false;
+
+  if (o.disabled) ImGui::BeginDisabled();
+  ImGui::PushID(label);
+  if (stepBtn("<", {btnW, 0}, o.repeat)) {
+    T nv = snapVal(std::clamp(*v - (T)step, mn, mx), step);
+    *v = std::clamp(nv, mn, mx);
+    stepped = true;
+  }
+  ImGui::SameLine(0, 2);
+  ImGui::SetNextItemWidth(sliderWidth(o, btnW, labelReserve));
+  if constexpr (std::is_same_v<T, int>)
+    edit = ImGui::SliderInt("##s", v, mn, mx, fmt);
+  else
+    edit = ImGui::SliderFloat("##s", v, (float)mn, (float)mx, fmt);
+  hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+  dragDone = ImGui::IsItemDeactivatedAfterEdit();
+  if (edit)  // 拖动落值同样归整到步进网格（未触碰时保留原值，不误改持久化配置）
+    *v = std::clamp(snapVal(*v, step), mn, mx);
+  ImGui::SameLine(0, 2);
+  if (stepBtn(">", {btnW, 0}, o.repeat)) {
+    T nv = snapVal(std::clamp(*v + (T)step, mn, mx), step);
+    *v = std::clamp(nv, mn, mx);
+    stepped = true;
+  }
+  ImGui::PopID();
+  if (o.disabled) ImGui::EndDisabled();
+  if (o.labelRight) drawLabelRight(shown, o);
+
+  const bool changed = (*v != prev);
+  if (res) {
+    res->changed = changed;
+    res->stepped = stepped;
+    res->dragDone = dragDone;
+    res->hovered = hovered;
+  }
+  return changed;
+}
+
+bool sliderFloat(const char *label, float *v, float mn, float mx, const Opts &o,
+                 Result *res) {
+  return rowImpl(label, v, mn, mx, o, res, false, "%.3f");
+}
+
+bool sliderInt(const char *label, int *v, int mn, int mx, const Opts &o,
+               Result *res) {
+  return rowImpl(label, v, mn, mx, o, res, true, "%d");
+}
+
+// double：本 ImGui 版无 SliderDouble → float 中转，写回时按步进归整
+bool sliderDouble(const char *label, double *v, double mn, double mx,
+                  const Opts &o, Result *res) {
+  float f = (float)*v;
+  Result r;
+  rowImpl(label, &f, (float)mn, (float)mx, o, &r, false, "%.3f");
+  if (r.changed || r.stepped) {
+    float step = alignedStep((float)mn, (float)mx, o.fmt ? o.fmt : "%.3f",
+                             o.step, o.stepFloor, false);
+    *v = snapVal((double)f, step);
+  }
+  if (res) *res = r;
+  return r.changed;
+}
+
+}  // namespace uisl

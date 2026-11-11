@@ -21,6 +21,7 @@
 #include "settings_ui.h"  // settingsSave() 置脏持久化
 #include "str_convert.h"
 #include "ui_theme.h"  // uiPx 面板缩放
+#include "ui_slider.h" // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "viewer.h"    // g_viewer(图片屏幕矩形)
 
 #include <imgui.h>
@@ -144,59 +145,24 @@ void comboRow(const char* label, int* v, const char* const* items, int n,
     if (changed) settingsSave();
 }
 
-// <按钮 滑条 >按钮 + 右侧标签(step=微调步进)
+// <按钮 滑条 >按钮 + 右侧标签 (统一实现 uisl; step=期望微调步进, 对齐为10幂后生效)
 void sliderRowI(const char* label, int* v, int mn, int mx, int step,
                 bool enabled) {
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-    bool changed = false;
-    ImGui::BeginDisabled(!enabled);
-    ImGui::PushID(label);
-    if (repeatBtn("<", {btnW, 0})) {
-        *v = std::clamp(*v - step, mn, mx);
-        changed = true;
-    }
-    ImGui::SameLine(0, 2);
-    ImGui::SetNextItemWidth(sliderW);
-    if (ImGui::SliderInt("##c", v, mn, mx, "%d")) changed = true;
-    ImGui::SameLine(0, 2);
-    if (repeatBtn(">", {btnW, 0})) {
-        *v = std::clamp(*v + step, mn, mx);
-        changed = true;
-    }
-    ImGui::PopID();
-    ImGui::EndDisabled();
-    labelRight(label);
-    if (changed) settingsSave();
+    uisl::Opts o;
+    o.step = (float)step;
+    o.alignLabel = true;   // 行控件惯例: 右标签与控件垂直居中
+    o.disabled = !enabled;
+    if (uisl::sliderInt(label, v, mn, mx, o)) settingsSave();
 }
 
 void sliderRowD(const char* label, double* v, double mn, double mx, double step,
                 const char* fmt, bool enabled) {
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-    bool changed = false;
-    float f = (float)*v;  // 本 ImGui 版无 SliderDouble → float 中转
-    ImGui::BeginDisabled(!enabled);
-    ImGui::PushID(label);
-    if (repeatBtn("<", {btnW, 0})) {
-        f = std::clamp(f - (float)step, (float)mn, (float)mx);
-        changed = true;
-    }
-    ImGui::SameLine(0, 2);
-    ImGui::SetNextItemWidth(sliderW);
-    if (ImGui::SliderFloat("##c", &f, (float)mn, (float)mx, fmt)) changed = true;
-    ImGui::SameLine(0, 2);
-    if (repeatBtn(">", {btnW, 0})) {
-        f = std::clamp(f + (float)step, (float)mn, (float)mx);
-        changed = true;
-    }
-    ImGui::PopID();
-    ImGui::EndDisabled();
-    labelRight(label);
-    if (changed) {
-        *v = (double)f;
-        settingsSave();
-    }
+    uisl::Opts o;
+    o.fmt = fmt;
+    o.step = (float)step;
+    o.alignLabel = true;
+    o.disabled = !enabled;
+    if (uisl::sliderDouble(label, v, mn, mx, o)) settingsSave();
 }
 
 // 黄色字体带黑色阴影的文字(#10881; 阴影=右下偏移1px黑字打底)

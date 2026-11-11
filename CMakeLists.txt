@@ -954,6 +954,8 @@ add_executable(fcc WIN32
     src/system_audio_capture.cpp
      src/i18n.cpp
      src/settings_ui.cpp
+      # #2679: 统一滑动条控件(布局/步进/归整一份实现, 各面板转发)
+      src/ui_slider.cpp
      # #2304: 截屏录屏 — 硬件编码插件懒加载门面(录屏状态机/截图)
      src/capture_recorder.cpp
      src/capture_panel.cpp

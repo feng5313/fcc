@@ -22,6 +22,7 @@
 #include "webm_player.h"           // WebM(AV1)动画播放控制
 #include "fbx_player.h"           // FBX 骨骼动画播放控制
 #include "ui_theme.h"             // 媒体面板主题色
+#include "ui_slider.h"            // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -1331,41 +1332,29 @@ bool renderVideoControlPanel() {
                 ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrab, mpGrab(230));
                 ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, mpGrabActive(255));
-                // 左微调按钮 — 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音)
+                // 左右微调按钮 — 离散点击直接应用(不用长按重复, 避免高频重建滤镜链爆音);
+                // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
+                // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
                 ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, mpBtnActive(255));
-                ImGui::PushID("##veqbal");
-                if (ImGui::Button("<", {btnW, 0})) {
-                    balance = std::clamp(balance - 1.0f, -100.0f, 100.0f);
-                    g_config.audioBalance = balance / 100.0f;
-                    media::setAudioBalance(g_config.audioBalance);
-                    v.needsUpdate = true;
-                    setPanelResident(v);
-                }
-                ImGui::SameLine(0, 2);
-                ImGui::SetNextItemWidth(sliderW);
-                // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
-                // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
-                if(ImGui::SliderFloat("##s", &balance, -100.0f, 100.0f, "%.0f")) {
+                uisl::Opts so;
+                so.fmt = "%.0f";
+                so.width = sliderW;
+                so.labelRight = false;
+                so.repeat = false;
+                uisl::Result sr;
+                uisl::sliderFloat("##veqbal", &balance, -100.0f, 100.0f, so, &sr);
+                if (sr.changed) {
                     g_config.audioBalance = balance / 100.0f;
                     v.needsUpdate = true;
                     setPanelResident(v);
                 }
-                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                if (sr.stepped || sr.dragDone) {
                     media::setAudioBalance(g_config.audioBalance);
                     v.needsUpdate = true;
                     setPanelResident(v);
                 }
-                ImGui::SameLine(0, 2);
-                if (ImGui::Button(">", {btnW, 0})) {
-                    balance = std::clamp(balance + 1.0f, -100.0f, 100.0f);
-                    g_config.audioBalance = balance / 100.0f;
-                    media::setAudioBalance(g_config.audioBalance);
-                    v.needsUpdate = true;
-                    setPanelResident(v);
-                }
-                ImGui::PopID();
                 ImGui::PopStyleColor(8);
                 // "右" 标签
                 ImGui::SameLine();
