@@ -683,6 +683,9 @@ private:
   void applyEmitterPose(const ParticleSettings &s, EmitterConfig &e) const;
   // 全部固定位置slot的最大发射半径(px) — bounds margin扩展用
   float maxFixedEmitRadiusPx() const;
+  // 十字星图标遍历的slot总数 — 以持久化列表为准(空列表=0, 无幽灵slot:
+  // currentSlot_越界时面板成员是删除后的残留值, 不代表真实粒子)
+  int emitIconSlotCount() const;
   void
   syncAllEmitterTransforms(); // 每帧: 图片拖动/缩放后所有slot发射器对齐图片
   void createCustomEmitter(const ParticleSettings &s,

@@ -2079,6 +2079,16 @@ bool ParticleUI::isEmitIconVisible() const {
   return showUI_ && g_viewer.dimsLoaded;
 }
 
+// 图标遍历的slot总数 — 持久化列表为准。删除最后一个slot后列表空,
+// currentSlot_被钳制回0(越界), 若按 max(slotCount, currentSlot_+1) 遍历会
+// 用面板残留值画出无粒子对应的幽灵十字光标(#2672)。
+int ParticleUI::emitIconSlotCount() const {
+  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+  const auto &vec = g_overlay.imageParticles;
+  auto it = vec.find(g_overlay.currentImage);
+  return (it == vec.end()) ? 0 : (int)it->second.size();
+}
+
 // slotSettingsOrPanel: slot索引有效时读imageParticles持久化值;
 // slot==-1(当前编辑slot)读面板实时成员 (可能尚未写回)
 // g_overlay 已由 curve.h 全局声明 (extern), 此处直接使用
@@ -2098,24 +2108,24 @@ static bool slotEmitPos(int slot, const ParticleSettings *&out) {
 float ParticleUI::maxFixedEmitRadiusPx() const {
   float base = (std::max)((float)screenW_, (float)screenH_);
   float best = 0.0f;
-  // 当前编辑slot的面板实时值
-  if (emitPositionMode_ == 4)
-    best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
   // 其他slot的持久化值 (可从粒子GL线程调用 → 互斥)
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
-  if (it != vec.end()) {
-    int n = (int)it->second.size();
-    if (currentSlot_ >= 0 && currentSlot_ < n)
-      n = currentSlot_; // currentSlot已用面板值, 跳过持久化副本
-    for (int i = 0; i < n; i++) {
-      const ParticleSettings &s = it->second[i];
-      if (s.emitPositionMode == 4) {
-        float r = std::clamp(s.emitRadius, 0.0f, 1.0f) * base;
-        if (r > best)
-          best = r;
-      }
+  int n = (it != vec.end()) ? (int)it->second.size() : 0;
+  // 当前编辑slot的面板实时值(可能尚未写回) — 仅当该slot真实存在才计入,
+  // 空列表时面板成员是删除后的残留值(#2672), 虚扩margin会让无粒子边界外扩
+  if (currentSlot_ >= 0 && currentSlot_ < n) {
+    if (emitPositionMode_ == 4)
+      best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
+    n = currentSlot_; // currentSlot已用面板值, 跳过持久化副本
+  }
+  for (int i = 0; i < n; i++) {
+    const ParticleSettings &s = it->second[i];
+    if (s.emitPositionMode == 4) {
+      float r = std::clamp(s.emitRadius, 0.0f, 1.0f) * base;
+      if (r > best)
+        best = r;
     }
   }
   return best;
@@ -2166,11 +2176,9 @@ int ParticleUI::emitIconHitAll(float mx, float my) const {
   // 的光标X, 与视觉图标位置对齐
   if (mouseFlipActive())
     mx = 2.0f * mouseFlipAxisX() - mx;
-  const auto &vec = g_overlay.imageParticles;
-  auto it = vec.find(g_overlay.currentImage);
-  int slotCount = (it == vec.end()) ? 0 : (int)it->second.size();
-  // 含currentSlot_ (可能尚未写回vec)
-  int count = (std::max)(slotCount, currentSlot_ + 1);
+  // 遍历真实slot(持久化列表) — currentSlot_越界(列表空)不再有幽灵图标可命中,
+  // 否则无粒子时该位置左键被拖拽吃掉(#2672)
+  int count = emitIconSlotCount();
   const float kHitR = 16.0f;
   float bestD2 = kHitR * kHitR;
   int best = -1;
@@ -3064,6 +3072,8 @@ void ParticleUI::renderUI() {
           emitterIds_.clear();
           currentPreset_ = -1;
           pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
+          emitIconEndDrag();   // 十字星交互态复位(无slot可拖/转/滚轮)
+          emitIconRotateEnd(); // #12295 摆放旋转拖拽复位
         } else {
           if (currentSlot_ >= (int)vec.size())
             currentSlot_ = (int)vec.size() - 1;
@@ -4963,9 +4973,7 @@ void ParticleUI::renderUI() {
   // (面板关闭时renderUI早退, 不走这里)
   if (isEmitIconVisible()) {
     const auto &vecMap = g_overlay.imageParticles;
-    auto it = vecMap.find(g_overlay.currentImage);
-    int slotCount = (it == vecMap.end()) ? 0 : (int)it->second.size();
-    int count = (std::max)(slotCount, currentSlot_ + 1);
+    int count = emitIconSlotCount(); // 真实slot列表(空=无光标, #2672)
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     float hovX = 0, hovY = 0;
     bool hasHover = false;
