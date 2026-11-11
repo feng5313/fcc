@@ -8985,6 +8985,15 @@ static int mainImpl(int argc, char** argv) {
                     } else if (mediaMode && vsyncFrameTime > 0.0 &&
                                (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
                         targetFrameTime = vsyncFrameTime * 0.98;  // 兜底(内容fps未知)
+                    // (#2678E风主令) 交互手势期解除帧率上限(预睡): 拖动/缩放/旋转/
+                    // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
+                    // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
+                    // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
+                    const bool gesturePacingFree =
+                        g_viewer.isDragging || g_viewer.zoomAnimating ||
+                        g_viewer.rotAnimating || g_overlay.isDraggingPoint ||
+                        g_overlay.isDraggingCurve || g_overlay.skyLineDragging;
+                    if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
                     // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
                     // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
                     if (!doRender && targetFrameTime < 1.0 / 900.0) targetFrameTime = 1.0 / 900.0;

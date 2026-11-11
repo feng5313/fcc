@@ -1731,6 +1731,15 @@ void smoothZoomTo(float newTarget) {
     newTarget = std::max(newTarget, minPanelScale(g_viewer));
 
     auto& v = g_viewer;
+    // (#12736风主令) 低性能硬件/低帧率: 一步到位(本函数名虽"smooth", 该场景禁平滑)
+    if (!dx11ZoomSmoothAllowed()) {
+        v.scale = newTarget;
+        v.targetScale = newTarget;
+        v.zoomAnimStartScale = newTarget;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
     v.zoomAnimStartTime = getTimeNow();
     v.needsUpdate = true;
@@ -1759,6 +1768,15 @@ void applyZoomFactor(float factor) {
     }
     target = std::max(target, minPanelScale(v));
 
+    // (#12736风主令) 低性能硬件/低帧率: 一步到位(锚=图片中心, offset 不动)
+    if (!dx11ZoomSmoothAllowed()) {
+        v.scale = target;
+        v.targetScale = target;
+        v.zoomAnimStartScale = target;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
     v.zoomAnimStartScale = v.scale;
     v.targetScale = target;
     v.zoomAnimating = true;
@@ -1812,6 +1830,23 @@ void zoomAtMouse(float factor, double mouseX, double mouseY) {
     float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
     float targetOffsetX = (float)mouseX - cx - ((float)mouseX - cx - v.offsetX) * (targetScale / v.scale);
     float targetOffsetY = (float)mouseY - cy - ((float)mouseY - cy - v.offsetY) * (targetScale / v.scale);
+    // (#12736风主令) 低性能硬件/低帧率: 一步到位 — scale 与锚点偏移同帧落定,
+    // 插值动画在这种帧率下收敛需数秒(=缩放延迟真凶)。
+    if (!dx11ZoomSmoothAllowed()) {
+        v.scale = targetScale;
+        v.targetScale = targetScale;
+        v.zoomAnimStartScale = targetScale;
+        v.zoomAnimating = false;
+        v.offsetX = targetOffsetX;
+        v.offsetY = targetOffsetY;
+        v.targetOffsetX = targetOffsetX;
+        v.targetOffsetY = targetOffsetY;
+        v.zoomAnimMouseX = mouseX;
+        v.zoomAnimMouseY = mouseY;
+        v.needsUpdate = true;
+        v.showInfoBar();
+        return;
+    }
     v.targetScale = targetScale;
     v.zoomAnimating = true;
     v.needsUpdate = true;

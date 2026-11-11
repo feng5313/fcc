@@ -522,6 +522,13 @@ local edSessionActive = false
 local edSourcePath = nil
 local edBaseline = nil   -- dir snapshot at editor entry: { [name] = size }
 local edAddedCount = 0   -- last reconciliation: files added (debug)
+-- v2 全异步会话：目录扫描走 fcc.async 协程（C++ http 工作线程执行），
+-- UI 线程零阻塞。gen 会话代数在进入/退出时递增，作废在飞结果；
+-- edReconcileActions 由 worker 协程产出、渲染线程每帧应用（host API
+-- 全部回到渲染线程，执行上下文与旧同步实现一致）。
+local edSessionGen = 0
+local edReconcileActions = nil  -- pending actions from worker coroutine
+local edReconcileDir = nil
 
 local function isFccInternalName(name)
     local lower = name:lower()
@@ -531,11 +538,11 @@ local function isFccInternalName(name)
     return lower:match("^%.fcc_") ~= nil  -- .fcc_cache/.fcc_cover_*/.fcc_bak...
 end
 
--- Snapshot directory listing into { [name] = size } (media files only)
-local function snapshotDir(dir)
+-- 纯过滤：list_files 的 JSON → { [name] = size }（仅媒体文件）。
+-- 无任何 host IO 调用（json_decode 为纯 C 解析），可在 worker 协程内执行。
+local function snapshotFromJson(json)
     local snap = {}
-    local json, cnt = fcc.list_files(dir, "*")
-    if not json or not cnt or cnt <= 0 then return snap end
+    if not json or json == "" then return snap end
     local ok, items = pcall(fcc.json_decode, json)
     if not ok or type(items) ~= "table" then return snap end
     for _, it in ipairs(items) do
@@ -548,41 +555,42 @@ local function snapshotDir(dir)
     return snap
 end
 
-local function reconcileDirAfterEditor()
-    edAddedCount = 0
-    if not edSourcePath or edSourcePath == "" or not edBaseline then return end
-    local dir = getDir(edSourcePath)
-    if dir == "" then return end
-
-    -- Current list membership (normalized keys) for O(1) lookup
-    local known = {}
-    local n = fcc.get_file_count()
-    for i = 0, n - 1 do
-        local p = fcc.get_file_path(i)
-        if p and p ~= "" then known[normKey(p)] = true end
-    end
-
-    local now = snapshotDir(dir)
+-- 纯比对（worker 协程内执行，不碰 host API）：
+-- now=退出时快照 base=进入时基线 known=渲染线程预建的已知列表键集。
+-- 产出动作列表 { {op="add"|"refresh", full=path} }，由渲染线程应用。
+local function buildReconcileActions(now, base, known, dir)
     local sep = dir:match("\\") and "\\" or "/"
-    local added = 0
-    local refreshed = 0
+    local actions = {}
     for name, size in pairs(now) do
-        local baseSize = edBaseline[name]
+        local baseSize = base[name]
         if baseSize == nil then
             -- New file since editor entry → add to list if not listed yet
-            if fcc.add_file_to_list then
-                local full = dir .. sep .. name
-                if not known[normKey(full)] then
-                    if fcc.add_file_to_list(full) then
-                        added = added + 1
-                        known[normKey(full)] = true
-                    end
-                end
+            local full = dir .. sep .. name
+            if not known[normKey(full)] then
+                actions[#actions + 1] = { op = "add", full = full }
+                known[normKey(full)] = true
             end
         elseif baseSize ~= size then
-            -- Overwritten in place (or original source saved by editor):
-            -- invalidate GPU thumb + host cache → re-decode on next request
-            local full = dir .. sep .. name
+            -- Overwritten in place (or original source saved by editor)
+            actions[#actions + 1] = { op = "refresh",
+                                      full = dir .. sep .. name }
+        end
+    end
+    return actions
+end
+
+-- 渲染线程应用对账动作（add_file_to_list / 缩略图失效 / 跟焦复位）
+local function applyReconcileActions(actions, dir)
+    if not actions then return end
+    local added, refreshed = 0, 0
+    for _, act in ipairs(actions) do
+        if act.op == "add" then
+            if fcc.add_file_to_list and fcc.add_file_to_list(act.full) then
+                added = added + 1
+            end
+        elseif act.op == "refresh" then
+            local full = act.full
+            -- Invalidate GPU thumb + host cache → re-decode on next request
             if M.thumbs[full] then
                 freeThumbEntry(full, true)
                 for i = #M.thumbOrder, 1, -1 do
@@ -595,7 +603,6 @@ local function reconcileDirAfterEditor()
         end
     end
     edAddedCount = added
-
     if added > 0 then
         -- fileCount 变化会经 fileChanged 跟焦重新居中；此处再强制一次，防止
         -- added 条目恰好插在当前项之前导致 curIdx 与 lastFileIdx 双双位移而未触发
@@ -1476,30 +1483,84 @@ local function renderUI()
     end
 
     -- 编辑模式: 暂停预览条渲染（但不改变 visible 状态，退出编辑后自动恢复）
-    -- 会话跟踪：进入时对编辑源目录做基线快照；退出时对账，把编辑器存盘的
-    -- 新文件补进列表、并刷新被覆盖文件的缩略图
+    -- 会话跟踪（全异步）：进入时 worker 协程扫目录建基线；退出时 worker
+    -- 协程扫描+比对产出动作，渲染线程下一帧应用。UI 线程绝不碰磁盘 IO
+    -- （同步扫描 3868 条目在弱机上曾阻塞 18.5s → 编辑器"卡死"真凶）。
     local editorActive = fcc.config_get("__editor_active", "bool")
+    -- 应用上一会话遗留的对账动作（host API 全在渲染线程执行）
+    if edReconcileActions then
+        local acts, d = edReconcileActions, edReconcileDir
+        edReconcileActions = nil
+        edReconcileDir = nil
+        applyReconcileActions(acts, d or "")
+    end
     if editorActive and not edSessionActive then
         edSessionActive = true
+        edSessionGen = edSessionGen + 1
         edSourcePath = fcc.viewer_get_current_source and
                        fcc.viewer_get_current_source() or nil
         edAddedCount = 0
         edBaseline = nil
-        if edSourcePath and edSourcePath ~= "" then
-            local dir = getDir(edSourcePath)
-            if dir ~= "" then
-                edBaseline = snapshotDir(dir)
+        local d
+        if edSourcePath and edSourcePath ~= "" then d = getDir(edSourcePath) end
+        if d and d ~= "" then
+            local gen = edSessionGen
+            log("editor session start: " .. edSourcePath .. " (baseline pending)")
+            fcc.async(function()
+                local json, err = fcc.list_files_async(d)
+                -- 过期会话/已退出 → 丢弃（worker 持渲染锁读写全局，线程安全）
+                if gen ~= edSessionGen or not edSessionActive then return end
+                if not json then
+                    log("editor baseline failed: " .. tostring(err))
+                    return
+                end
+                local snap = snapshotFromJson(json)
+                if gen ~= edSessionGen or not edSessionActive then return end
+                edBaseline = snap
                 local nBase = 0
-                for _ in pairs(edBaseline) do nBase = nBase + 1 end
-                log("editor session start: " .. edSourcePath
-                    .. " (baseline " .. nBase .. " media entries)")
-            end
+                for _ in pairs(snap) do nBase = nBase + 1 end
+                log("editor baseline ready: " .. nBase .. " media entries")
+            end)
+        else
+            log("editor session start: " .. tostring(edSourcePath)
+                .. " (no dir)")
         end
     elseif not editorActive and edSessionActive then
         edSessionActive = false
-        reconcileDirAfterEditor()
+        edSessionGen = edSessionGen + 1  -- 作废可能在飞的基线快照
+        local base, srcPath = edBaseline, edSourcePath
         edSourcePath = nil
         edBaseline = nil
+        -- 基线未就绪（秒进秒出）或无目录 → 跳过对账（下次退出兜底）
+        if srcPath and srcPath ~= "" and base then
+            local d = getDir(srcPath)
+            if d ~= "" then
+                -- 渲染线程同步建 known（内存 O(n)，无磁盘 IO）
+                local known = {}
+                local n = fcc.get_file_count()
+                for i = 0, n - 1 do
+                    local p = fcc.get_file_path(i)
+                    if p and p ~= "" then known[normKey(p)] = true end
+                end
+                local gen = edSessionGen
+                fcc.async(function()
+                    local json = fcc.list_files_async(d)
+                    if not json then
+                        log("editorReconcile: rescan failed")
+                        return
+                    end
+                    if gen ~= edSessionGen then return end
+                    local now = snapshotFromJson(json)
+                    if gen ~= edSessionGen then return end
+                    local actions = buildReconcileActions(now, base, known, d)
+                    if gen ~= edSessionGen then return end
+                    if #actions > 0 then
+                        edReconcileActions = actions
+                        edReconcileDir = d
+                    end
+                end)
+            end
+        end
     end
     if editorActive then
         if m_wasVisible then

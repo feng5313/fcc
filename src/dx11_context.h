@@ -134,7 +134,14 @@ bool dx11LowEndGpu();
 /// 诊断逃生门回退DComp。Intel UPLW下特效保留(fastRenderMode不触发, 与WARP
 /// 特效禁不同); FS全屏粒子DComp层此模式不可用(安全降级)。窗口创建前可用
 /// (env+枚举判定, NVIDIA机直通零变化)。结果进程内缓存。
+/// (#2678) 例外: dx11LowEndGpu() 低性能集显不走UPLW — 该级硬件回读上屏实测
+/// pres=199~526ms/帧(fps 4~5)=交互卡死, DComp直呈 pres=0.26~0.66ms(fps 92~150)。
 bool dx11UplwActive();
+
+/// (#12736风主令) 缩放平滑动画许可 — 低性能硬件(dx11LowEndGpu)或实测帧率过低
+/// (<30fps)时 false: 平滑靠逐帧 lerp 推进, 低帧率下收敛需 ~10 帧=数秒"到位"
+/// 延迟, 必须一步到位(目标值直接落 scale/offset)。帧率读数用主循环呈现统计。
+bool dx11ZoomSmoothAllowed();
 
 /// (#2665) wid直通视频合成呈现路径 — mpv wid嵌入(视频由插件独立窗GPU呈现,
 /// 不经宿主)时主窗停用UPLW(逐像素CPU回读上屏), 改走合成交换链+DirectComposition:

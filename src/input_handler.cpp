@@ -4289,6 +4289,20 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive() &&
         !onInfoBarStrip) {
+      // (#2678B/#12736) 按下=缩放意图终结: 动画未到位时一步收敛到终态
+      // (scale 与锚点偏移同帧落定, 与逐帧插值的闭式终点一致)。旧版中间态
+      // scale 被冻结帧沿用 → 平移源内容/几何与当前 scale 不符 = 大小衔接
+      // 错误+图片平移拷贝残缺(风主#12722实锤)。
+      if (v.zoomAnimating) {
+        float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
+        float mx = (float)v.zoomAnimMouseX, my = (float)v.zoomAnimMouseY;
+        float ratio = v.scale > 0.0f ? v.targetScale / v.scale : 1.0f;
+        v.offsetX = mx - cx - (mx - cx - v.offsetX) * ratio;
+        v.offsetY = my - cy - (my - cy - v.offsetY) * ratio;
+        v.scale = v.targetScale;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+      }
       v.isDragging = true;
       v.hasDragged = false;
       v.mouseDownTime = curTime;

@@ -41,6 +41,9 @@
 #include "../particle/particle_ui.h"
 #include <deque>
 #include <mutex>
+#include <atomic>
+#include <thread>
+#include "../main_dispatch.h"   // (#2678F) fcc::mainThreadPost(后台解码完成唤醒主循环)
 
 // WebP animated encoding
 #include "webp/encode.h"
@@ -1196,6 +1199,32 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
     markDirty();
 }
 
+// (#2678F) 解码缓冲所有权接管: pd.pixels 唯一引用时 move 进图层像素(零拷贝),
+// 大图(7008x4672=131MB)在弱机上 memcpy 也是秒级卡顿源
+void EditorContext::loadFromPixelData(PixelData& pd, const std::string& path) {
+    layers.clear();
+    sourceImagePath = path;
+    initCanvas(pd.w, pd.h);
+    std::string layerName = _("背景");
+    if (!path.empty()) {
+        auto slash = path.find_last_of("\\/");
+        std::string fn = (slash != std::string::npos) ? path.substr(slash + 1) : path;
+        auto dot = fn.find_last_of('.');
+        if (dot != std::string::npos) fn = fn.substr(0, dot);
+        if (!fn.empty()) layerName = fn;
+    }
+    auto bg = std::make_unique<Layer>(layerName, pd.w, pd.h);
+    if (pd.pixels.use_count() == 1 && pd.pixels->size() >= (size_t)pd.w * pd.h * 4) {
+        bg->pixels = std::move(*pd.pixels);   // 接管解码缓冲
+    } else {
+        std::memcpy(bg->pixels.data(), pd.pixels->data(), (size_t)pd.w * pd.h * 4);
+    }
+    bg->locked = true;   // 原图默认锁定
+    layers.push_back(std::move(bg));
+    activeLayerIdx = 0;
+    markDirty();
+}
+
 void EditorContext::screenToCanvas(float sx, float sy, float& cx, float& cy) const {
     float dw = canvasW * viewScale, dh = canvasH * viewScale;
     float ox = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX;
@@ -1335,11 +1364,25 @@ bool enterEditor(const std::string& sourcePath) {
     return true;
 }
 
+namespace {
+// (#2678F) 编辑器进入全量解码任务 — decodeFileDownsampled(maxDim=0) 在弱机
+// (xin UHD620/Celeron级)实测 19.3s 同步冻结主循环(看门狗 wd_ 报告+UI全停滞),
+// 移至 worker 线程; 主循环照常泵(鼠标/面板不丢)。worker 只写自身 pd/done。
+struct EditorDecodeJob {
+    std::string path;
+    std::atomic<bool> done{false};   // release/acquire 与 pd 写入配对
+    PixelData pd;                    // done=true 后主线程取走
+};
+std::shared_ptr<EditorDecodeJob> s_editorDecode;   // 主线程持有(worker持自身副本)
+}
+
 bool ensureEditorInitialized() {
     auto& ctx = g_ctx;
     if (ctx.pendingImagePath.empty()) return true;
     std::string path = ctx.pendingImagePath;
-    ctx.pendingImagePath.clear();
+    // (#2678F) pendingImagePath 保持到初始化真正完成(全量解码在飞期逐帧重试),
+    // 各成功分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
+    auto finishInit = [&ctx] { ctx.pendingImagePath.clear(); };
     // 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
     ctx.metadataItems.clear();
     ctx.metadataDirty = false;
@@ -1781,6 +1824,7 @@ bool ensureEditorInitialized() {
                     }
 
                     editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
+                    finishInit();           // (#2678F) 初始化完成→清空pending
                     return true;
                 }
             }
@@ -1859,6 +1903,7 @@ bool ensureEditorInitialized() {
                 pushHistorySnapshot();
                 ctx.backupDirty = false;
                 editorLoadAdjustData();
+                finishInit();   // (#2678F) 初始化完成→清空pending
                 return true;
             }
             // 动画解码失败, 回退到普通解码
@@ -1917,6 +1962,7 @@ bool ensureEditorInitialized() {
                 pushHistorySnapshot();
                 ctx.backupDirty = false;
                 editorLoadAdjustData();
+                finishInit();   // (#2678F) 初始化完成→清空pending
                 return true;
             }
             // 图层解析失败(扁平PSD/不支持色彩模式) → 落到下方单层解码
@@ -1925,12 +1971,49 @@ bool ensureEditorInitialized() {
 
     // maxDim=0: 不降采样, 保持原始分辨率（编辑保存不允许改变分辨率）
     // (8/15前曾是2048, 大图进编辑器被强制缩小导致保存后分辨率改变)
-    int maxDim = 0;
-    watchdog::selfBudget(30000);  // 同步解码不可分片, 预算窗口
-    PixelData pd = decodeFileDownsampled(path, maxDim);
+    // (#2678F) 全量解码走 worker 线程 — 同步版弱机(xin UHD620)实测 19.3s
+    // 冻结主循环(鼠标/UI全停滞, 看门狗 wd_ 报告); 在飞期返回 false(UI早退),
+    // 主循环照常泵保持交互, 完成帧落地继续 loadFromRGBA。
+    const int maxDim = 0;
+    if (!s_editorDecode || s_editorDecode->path != path) {
+        auto job = std::make_shared<EditorDecodeJob>();
+        job->path = path;
+        s_editorDecode = job;
+        dbgPrint("[editor] 后台全量解码启动: %s\n", path.c_str());
+        setPreloadPaused(true);   // (#2678F) 解码期暂停邻图预加载(完成时恢复)
+        g_viewer.showToast(_("图片载入中…"));
+        g_viewer.needsUpdate = true;
+        std::thread([job, maxDim] {
+            // 弱机(xin Celeron级)实测: 全量解码线程满优先级 → 主循环被饿死
+            // (RPC 12s 不响应), 降最低优先级 + 暂停看图邻图预加载让出CPU
+#ifdef _WIN32
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#endif
+            PixelData pd = decodeFileDownsampled(job->path, maxDim);
+            job->pd = std::move(pd);
+            job->done.store(true, std::memory_order_release);
+            fcc::mainThreadPost([job] {
+                // 仍是当前job才恢复(在飞期换图则旧job失效, 预加载由新job管理,
+                // 此处不得提前恢复抢CPU)
+                if (s_editorDecode == job) {
+                    setPreloadPaused(false);   // (#2678F) 解码落定→恢复预加载
+                    g_viewer.needsUpdate = true;
+                }
+            });
+        }).detach();
+        return false;
+    }
+    if (!s_editorDecode->done.load(std::memory_order_acquire)) {
+        g_viewer.needsUpdate = true;   // 解码在飞: 逐帧重试(主循环不阻塞)
+        return false;
+    }
+    PixelData pd = std::move(s_editorDecode->pd);
+    s_editorDecode.reset();
+    setPreloadPaused(false);   // (#2678F) 消费即恢复(reset后worker的post判等失败不再恢复)
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] decode failed: %s\n", path.c_str());
         ctx.active = false;
+        finishInit();   // (#2678F) 失败也清空(否则每帧无限重试解码)
         return false;
     }
     // 安全校验: 像素缓冲区大小必须匹配 w*h*4
@@ -1938,10 +2021,13 @@ bool ensureEditorInitialized() {
     if (pd.pixels->size() < expectedSize) {
         dbgPrint("[editor] decode buffer mismatch: %s got %zu expected %zu\n", path.c_str(), pd.pixels->size(), expectedSize);
         ctx.active = false;
+        finishInit();   // (#2678F) 失败也清空
         return false;
     }
     dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
-    ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, path);
+    // (#2678F) 落地阶段(图层像素接管 + GPU纹理上传)预算窗口 — 弱机秒级
+    watchdog::selfBudget(6000);
+    ctx.loadFromPixelData(pd, path);   // 唯一引用=move接管, 无拷贝
     // 加载完成后push初始快照, 确保能undo到最初状态
     ctx.previewMode = false;
     ctx.animMode = false;
@@ -1951,6 +2037,7 @@ bool ensureEditorInitialized() {
     pushHistorySnapshot();
     ctx.backupDirty = false; // 加载完成, 无未保存变更
     editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
+    finishInit();           // (#2678F) 初始化完成→清空pending
     return true;
 }
 
@@ -1962,6 +2049,8 @@ static void cleanupPreviewResources();
 void exitEditor() {
     auto& ctx = g_ctx;
     waitForAsyncSave(); // 等待异步保存完成
+    s_editorDecode.reset();  // (#2678F) 在飞解码丢弃(退出后不再落地; worker持副本自灭)
+    setPreloadPaused(false); // (#2678F) 丢弃后worker的post判等失败不再恢复, 退出时无条件恢复
     // 是否已保存(含无修改): 决定退出后能否延续编辑视图 —
     // 已保存: 原图文件=编辑结果(比例=退出时画布) ; 未保存丢弃: 原图=进入时原图(比例可能已不同)
     bool wasSaved = !ctx.backupDirty;

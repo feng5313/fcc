@@ -20,6 +20,7 @@
 #include <set>
 #include "../render_backend.h"
 #include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
+#include "../image_decoder.h" // (#2678F) PixelData: loadFromPixelData接管解码缓冲
 
 // 日志输出(log.h同款声明, header内轻量引用)
 void dbgPrint(const char* fmt, ...);
@@ -404,6 +405,9 @@ struct EditorContext {
 #define markDirty() markDirtyFrom(__FILE__ ":" __FUNCTION__)
     void initCanvas(int w, int h);
     void loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path);
+    // (#2678F) 解码缓冲所有权接管版: pd.pixels 唯一引用时 move 进图层(零拷贝),
+    // 否则退化为 memcpy — 大图(xin 7008x4672=131MB)免二次拷贝卡顿
+    void loadFromPixelData(PixelData& pd, const std::string& path);
 
     // 坐标变换
     void screenToCanvas(float sx, float sy, float& cx, float& cy) const;

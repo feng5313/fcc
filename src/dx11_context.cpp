@@ -339,6 +339,19 @@ bool dx11LowEndGpu() {
     return v == 1;
 }
 
+
+// (#12736风主令) 缩放平滑动画许可 — 见 dx11_context.h 声明处注释。
+// 平滑推进靠逐帧 lerp(0.4/帧), 收敛需 ~10 帧: 低性能硬件/低帧率下这=数秒
+// 的"缩放到位"延迟(风主斥"低帧率时不要搞什么狗屁平滑"), 一律一步到位。
+bool dx11ZoomSmoothAllowed() {
+    if (dx11LowEndGpu()) return false;
+    const double fps = g_dx11.loopFps > 0.0
+                           ? g_dx11.loopFps
+                           : g_dx11.presentedFps;
+    if (fps > 0.0 && fps < 30.0) return false;
+    return true;
+}
+
 // (#2354风主20:40令建插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径 —
 // 见 dx11_context.h 头注。禁 DComp/present 呈现队列, 最新帧优先直呈。
 bool dx11UplwActive() {
@@ -359,14 +372,24 @@ bool dx11UplwActive() {
                      fccRunningUnderWine() ? " (wine: 降级blt+SLWA(255)不透明)" : "");
         } else if (dx11HasIntelAdapter() && !dx11HasNvidiaAdapter() &&
                    !(e && *e == '0')) {
-            // (#2428风主令) Intel 真GPU默认走 UPLW 立即呈现 (拖动跟手优先,
-            // 特效保留, FS粒子层降级); env=0 诊断逃生门=强制回DComp
-            v = 1;
-            if (e && *e == '1')
-                dbgPrint("[DX11] Intel UPLW立即呈现已为默认路径 (FCC_INTEL_UPLW=1 冗余)\n");
-            else
-                dbgPrint("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
-                         "FCC_INTEL_UPLW=0 可回退DComp)\n");
+            // (#2678风主令) 低性能硬件(UHD620级集显)默认改走 DComp GPU合成直呈:
+            // xin UHD620 实测 UPLW CPU回读上屏 pres=199~526ms/帧(fps 4~5, 鼠标
+            // 消息积压=交互卡死真凶), 同机 DComp pres=0.26~0.66ms(fps 92~150)。
+            // #2428 "Intel恒UPLW跟手"仅适用非低性能 iGPU; FCC_INTEL_UPLW=1 仍可
+            // 强制 UPLW 作对照档。
+            if (dx11LowEndGpu() && !(e && *e == '1')) {
+                v = 0;
+                dbgPrint("[DX11] 低性能Intel集显: DComp GPU合成直呈默认 (#2678, "
+                         "UPLW回读pres实测200~526ms=交互卡顿真凶; "
+                         "FCC_INTEL_UPLW=1 可回退UPLW)\n");
+            } else {
+                v = 1;
+                if (e && *e == '1')
+                    dbgPrint("[DX11] FCC_INTEL_UPLW=1: Intel UPLW立即呈现已为默认路径 (冗余)\n");
+                else
+                    dbgPrint("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
+                             "FCC_INTEL_UPLW=0 可回退DComp)\n");
+            }
         } else if (fccRunningUnderWine()) {
             // (#2545) wine 默认 UPLW 逐像素呈现: wine dcomp 纯 stub(见
             // dx11DCompUnavailable)无法 DComp 透明合成; blt+SLWA(255) 不透明
@@ -3477,7 +3500,15 @@ static bool uplwZoomGestureActive() {
 // 消费同一结果(两侧独立判定会错位: 门跳渲染而present走回读=读未渲染旧
 // sceneTex 上屏=图片跳回旧缩放位=闪烁)。
 void dx11UplwZoomFreezeEval() {
-    if (g_viewer.zoomAnimating) s_zoomAnimLastT = platformGetTime();
+    // (#12736) 手势窗由"缩放终态推进"驱动 — 低性能硬件/低帧率即时缩放不置
+    // zoomAnimating, 但滚轮连打期仍需合成帧覆盖(WARP回读/渲染成本), 停顿后
+    // 补一帧锐化渲染; zoomAnimating(平滑档)同样续窗。
+    static double s_lastScaleSeen = -1.0;
+    const double scNow = (double)g_viewer.scale;
+    if (g_viewer.zoomAnimating ||
+        (s_lastScaleSeen >= 0.0 && scNow != s_lastScaleSeen))
+        s_zoomAnimLastT = platformGetTime();
+    s_lastScaleSeen = scNow;
     const bool gesture = uplwZoomGestureActive();
     // 低性能硬件缩放手势/拖动期信息栏一律不显示: 已在显示的立即关闭(冻结
     // 源/合成帧因此无栏像素=无需任何擦除), 再点亮由 showInfoBar 呛断
