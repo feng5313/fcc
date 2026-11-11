@@ -15,6 +15,7 @@
 
 #include "log.h"
 #include "config.h"      // shadowBlur/shadowSpread — WARP期间窗口Rgn边距
+#include "viewer.h"      // (#2678B) g_viewer.firstFit — 换图口径与主链calcBaseSize同源
 #include "input_events.h"   // inputVkToGlfw — WARP期键盘VK→glfw键码(查键位表)
 #include "input_handler.h"  // inputEnsureVkMap — VK映射表注册(查表前必须调)
 #include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
@@ -160,6 +161,18 @@ static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
     float ratio = (float)screenW / natW;
     float r2    = (float)screenH / natH;
     if (r2 < ratio) ratio = r2;
+    *outW = (float)natW * ratio;
+    *outH = (float)natH * ratio;
+}
+
+// (#2678B) 导航换图口径几何 — 主链 ViewerState::calcBaseSize 非firstFit分支
+// 同源(viewer.h L292-298): fitMargin带边距适配 + ratio≤1.0(不放大)。启动首图
+// 已消费firstFit后WARP期导航用此口径, 与主链正式帧零跳变。
+static void navFitDisplaySize(int natW, int natH, int screenW, int screenH,
+                              float* outW, float* outH) {
+    float maxW = (float)screenW * (1.0f - g_config.fitMargin * 2);
+    float maxH = (float)screenH * (1.0f - g_config.fitMargin * 2);
+    float ratio = std::min(std::min(maxW / (float)natW, maxH / (float)natH), 1.0f);
     *outW = (float)natW * ratio;
     *outH = (float)natH * ratio;
 }
@@ -1285,9 +1298,13 @@ void switchImage(const char* pathUtf8) {
             return;
         }
         float dispW = 0, dispH = 0;
-        // (#2678B) 原图口径(与主链calcBaseSize同源) — WARP期导航发生在接管前
-        // (v.firstFit仍true) → firstFit口径正确, 消除切换跳变。
-        firstFitDisplaySize(origW, origH, s.screenW, s.screenH, &dispW, &dispH);
+        // (#2678B) 口径与主链calcBaseSize严格同源: firstFit未消费(启动极早期
+        // 导航)=全屏适应无margin; 已消费(启动首图加载时置false)=WARP期常规导航
+        // 走fitMargin口径 — 旧版恒firstFit口径致接管后跳变(残留根治)。
+        if (g_viewer.firstFit)
+            firstFitDisplaySize(origW, origH, s.screenW, s.screenH, &dispW, &dispH);
+        else
+            navFitDisplaySize(origW, origH, s.screenW, s.screenH, &dispW, &dispH);
         if (dispW > (float)s.fitW) dispW = (float)s.fitW;   // 兜底钳制
         if (dispH > (float)s.fitH) dispH = (float)s.fitH;
         {
