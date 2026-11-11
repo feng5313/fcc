@@ -963,6 +963,13 @@ static float sparkLightHalfRadius(float emitRadius, float scopeW, float scopeH) 
   return std::clamp(er * 0.5f, 4.0f, 4096.0f);
 }
 
+// 轻飘物家族变体级大小默认 — v9肥皂泡(#2439并入家族) 3.0 (#2674风主令),
+// 其余变体返回-1走类型默认sizeBase(10); setPanelVariant/switchVariant/
+// restoreDefaults三路径共用
+static float dandelionVariantSizeDefault(int variantIdx) {
+  return variantIdx == 9 ? 3.0f : -1.0f;
+}
+
 void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
   if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // 上限kMaxVariantsPerType(256)
@@ -1010,6 +1017,13 @@ void ParticleUI::setPanelVariant(int texIdx) {
     vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
     getSmokeClassicColor(texIdx - 1, paramHue_, paramSaturation_,
                          paramLightness_);
+  }
+  // (#2674)轻飘物·肥皂泡(v9)变体级大小默认3.0 (与面板switchVariant/
+  // restoreDefaults三路径同步; RPC setPanelVariant)
+  if (selectedType_ == (int)ParticleType::Dandelion && texIdx > 0) {
+    float bsz = dandelionVariantSizeDefault(texIdx - 1);
+    if (bsz >= 0.0f)
+      paramSize_ = bsz;
   }
   // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
@@ -1544,9 +1558,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramHue_ = -1.0f;  // 随机模型用贴图色
     break;
   case ParticleType::Firework:
-    // 配额=并发烟花壳数; 默认全图升空
-    particleCount_ = 5;
-    paramEmitRate_ = 3.0f;
+    // 配额=并发烟花壳数; 默认全图升空 (#2674风主令: 所有变体统一默认)
+    particleCount_ = 3;
+    paramEmitRate_ = 1.5f;
     emitPositionMode_ = 0; // 全图
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -3241,6 +3255,12 @@ void ParticleUI::renderUI() {
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
+    // (#2674)轻飘物·肥皂泡(v9)恢复大小默认3.0 (与switchVariant/setPanelVariant三路径同步)
+    if ((ParticleType)selectedType_ == ParticleType::Dandelion && paramTexIdx_ > 0) {
+      float bsz = dandelionVariantSizeDefault(paramTexIdx_ - 1);
+      if (bsz >= 0.0f)
+        paramSize_ = bsz;
+    }
     // (#2641)烟雾合并: 云组变体恢复旧云雾型默认(与switchVariant同源)
     if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0 &&
         isSmokeCloudVariant(paramTexIdx_ - 1)) {
@@ -3583,6 +3603,13 @@ void ParticleUI::renderUI() {
               selectedType_, paramTexIdx_ - 1);
           if (szDef >= 0.0f)
             paramSize_ = szDef;
+        }
+        // (#2674)轻飘物·肥皂泡(v9)变体切换大小默认3.0 (三路径同步)
+        if ((ParticleType)selectedType_ == ParticleType::Dandelion &&
+            paramTexIdx_ > 0) {
+          float bsz = dandelionVariantSizeDefault(paramTexIdx_ - 1);
+          if (bsz >= 0.0f)
+            paramSize_ = bsz;
         }
         // 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
