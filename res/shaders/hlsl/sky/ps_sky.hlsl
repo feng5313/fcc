@@ -889,9 +889,8 @@ float4 main(PS_IN i) : SV_Target {
 
     float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);
 
-    // ── 天空基底 (线性) ──
+    // ── 天空基底 (线性; 标定增益已烘焙于 skSkyRadiance/skSkyGain) ──
     float3 lin = skSkyRadiance(rd, sunDir, turbidity, moonI, moonColor);
-    lin *= 1.30;   // 整体系数 (曲线标定于观感, 压地平线过曝)
 
     // 天体辐射 (云后合成 — #风主: 云覆盖率/密度拉满仍遮不住星空/太阳):
     // 旧版天体在云合成前直加 lin, 云合成 lin*(1-cloudA) 线性衰减对 HDR

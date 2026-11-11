@@ -30,7 +30,8 @@ struct Settings {
 
 constexpr int kSize = 128;     // 每面边长
 constexpr int kMips = 8;       // 128..1 全链
-constexpr float kRadScale = 1.30f;   // 与ps_sky可见天空合成同基数
+constexpr float kRadScale = 1.60f;   // IBL亮度补偿: 旧1.30标在旧膨胀辐射上, 换物理
+                                     // 单散射辐射后按半球实测亮度比≈1.6同源补偿
 
 // 每设备一份 (主设备=main()单例; worker设备调用方自持)
 class Env {

@@ -371,16 +371,20 @@ float4 main(PS_IN i) : SV_Target {
     // sun:amb ≈ 10:1 (amb=LUT(up45)×0.05 vs sun=LUT(sunDir)×0.1×E), 直射
     // 主导明暗结构; 旧 ×3.25 使 sun:amb≈3:1 = 环境光淹没直射衰减的明暗
     // 对比 (云体只剩均匀灰白)。×1.3 → sun:amb≈8:1 (直射主导, 环境托底)
+    // 天空环境光 — 物理大气辐射 (skSkyRadiance) ×1.8: 旧×1.3标定在旧膨胀辐射上,
+    // 换物理辐射后同源补偿 (实测正午天顶45°亮度比≈1.4), sun:amb 直射主导结构不变
     float3 ambS = skSkyRadiance(float3(0.7071, 0.7071, 0.0), sunDir, turbidity,
-                                moonI, moonColor) * 1.3;
+                                moonI, moonColor) * 1.8;
     ambS = lerp(ambS, float3(length(ambS), length(ambS), length(ambS)), 0.5);
     // 地面反弹 — #2100 参考直译 (L166-167): LUT(down45°)×5×0.05=×0.25 混
     // 暗棕 ground_color(0.27,0.19,0.03); 参考 LUT 下半球=地面方向暗辐射。
     // 旧 ×1.30 权重 × skSkyRadiance 下半球地平亮色收敛 = 云底亮蓝灰
     // (顶:底≈1.5:1) vs 参考云底暗棕 (4:1+) = 无底部阴影无体积感
     static const float3 kGndAlbedo = float3(0.27, 0.19, 0.03);
+    // 地面反弹 — 物理辐射 ×0.45 (旧×0.25在旧膨胀辐射上, 实测地平线方向亮度比≈1.8
+    // 同源补偿); 混暗棕 ground albedo → 云底阴影层次保留
     float3 gndS = skSkyRadiance(float3(0.7071, -0.7071, 0.0), sunDir, turbidity,
-                                moonI, moonColor) * 0.25;
+                                moonI, moonColor) * 0.45;
     float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
 
     // 步进 (clayjohn v2 同构: 起点 per-pixel hash 抖动 + 固定步长增长)

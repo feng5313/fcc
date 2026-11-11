@@ -509,7 +509,9 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
 
     // ── SSR 平面镜像反射 (#9656三轮: 水线支点镜像+全FB不均匀拉伸) ──
     float3 rrMir = float3(rd.x, -rd.y, rd.z);
-    float3 skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 1.30;
+    // 天空反射 — 物理大气辐射 ×2.0 (旧×1.30标在旧膨胀辐射上, 实测镜像方向亮度比
+    // ≈1.5 同源补偿); 色相转瑞利湛蓝 → 水面反射呈真实天蓝色而非灰白
+    float3 skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 2.0;
     float yLo = 0.0, yHi = iuv.y;
     [unroll] for (int k = 0; k < 8; k++) {
         float ym = 0.5 * (yLo + yHi);

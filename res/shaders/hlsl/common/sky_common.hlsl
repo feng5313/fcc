@@ -125,98 +125,120 @@ float skRemap(float v, float lo, float hi, float nlo, float nhi) {
 }
 
 // ----------------------------------------------------------------------------
-// 大气 — 解析单散射近似 (艺术导向曲线; 参考 Preetham 色彩走向 + 实时近似)
+// 大气 — 解析单散射 (瑞利分子 + 气溶胶米氏), 通道化光学厚度 λ⁻⁴
 // 线性空间; 输入输出均为线性 RGB
 // ----------------------------------------------------------------------------
 
-// 相对气团 (Kasten-Young): 天顶=1, 地平线≈38
-// 正确形式基于太阳天顶角度数: am = 1/(cos z + 0.50572(96.07995-z°)^-1.6364)
-// (旧实现用 (1-c²)^-1.253 — 天顶算出 0.04, 地平线比值膨胀至 ~200, 日落透射
-//  过早归零 → 晨昏云光/太阳盘骤灭 → 天空颜色跳变 #9625)
+// 气团 (Kasten-Young): 天顶=1, 地平线≈38
+// am = 1/(cos z + 0.50572(96.07995-z°)^-1.6364)
 float skAirMass(float cosZenith) {
     float zDeg = degrees(acos(clamp(cosZenith, -1.0, 1.0)));
     float denom = cosZenith + 0.50572 * pow(max(96.07995 - zDeg, 1.5), -1.6364);
     return 1.0 / max(denom, 0.02);
 }
 
-// 阳光穿透色 (低仰角→暖橙红, 浑浊度→整体衰减偏黄)
-// 瑞利散射 β∝λ⁻⁴: 蓝衰减最快 (B≈4.4×R, 650/450nm) — 系数通道必须
-// R<G<B, 否则正午直射光偏蓝、云/雾全染紫 (R>G>B 是反向错误)
-// 标定 (AM1.5 实测): 天顶太阳≈(0.91,0.84,0.72) 微暖白, 地平线≈(0.49,0.29,0.10) 橙红
-// #2524 晨昏橙红饱和增强 (风主: 金边/落日橙红饱和度不够): 低仰角做亮度
-// 保持的饱和度外推 (色差绕亮度轴放大 1+0.7·duskAmt 倍, 地平线 ~1.7×) —
-// 太阳盘辉光/云直射/天空米氏/海面耀斑全链同源变橙红; ramp (0.06,0.5)
-// 29°→3° 宽域缓变 (风主: 白亮→橙红过渡要平缓), 高仰角零变化
+// 瑞利光学厚度/气团 (650/550/460nm 实测, β∝λ⁻⁴ → R<G<B)
+static const float3 skTauRayleigh = float3(0.034, 0.104, 0.222);
+// 气溶胶光学厚度: 浑浊度 0=洁净大气(纯瑞利, 无雾白) → 10=浓雾
+float skTauAerosol(float turbidity) { return max(turbidity, 0.0) * 0.01; }
+// 气溶胶以散射为主 (吸收份额小) → 浑浊增亮天光而非压暗
+static const float skAerosolAbsorb = 0.10;
+// 分子散射天光色度 (线性 sRGB, B归一): 短波主导 + sRGB色域裁剪 → R/G 极低
+static const float3 skRayleighTint = float3(0.041, 0.163, 1.0);
+// 气溶胶散射色度 (中性微暖雾霭)
+static const float3 skAerosolTint = float3(1.0, 0.98, 0.94);
+static const float skRayleighGain = 0.877;   // 分子散射亮度增益
+static const float skAerosolGain  = 0.234;   // 气溶胶散射亮度增益
+static const float skAerosolMulti = 6.0;     // 多散射填充: phaseM ∝ (1 + multi·τM)
+static const float skPathCap      = 6.5;     // 视线散射路径气团封顶 (地平线大气柱有限)
+static const float skSkyGain      = 0.60;    // 辐射→显示标定增益 (ACES/gamma 反解实测晴空图)
+
+// 阳光穿透色: 绝对气团 × 通道化光学厚度
+// AM1.5 (正午, 浊0) ≈ (0.94,0.84,0.69) 微暖白; 地平线瑞利极限 ≈ (0.28,0.02,0.00) 橙红
+// 旧实现系数 (0.35+0.22·(t-1)) 在 t<0.59 为负 → 大气零衰减/越厚越亮反相 (#2675根修)
+// 晨昏饱和外推 (#2524): 色差绕亮度轴放大 1+0.7·duskAmt — 太阳盘/云直射/海面耀斑同源
 float3 skSunTransmit(float sunDirY, float turbidity) {
-    float am = skAirMass(sunDirY) / skAirMass(1.0);   // 相对天顶气团
-    float k = am * (0.35 + 0.22 * (turbidity - 1.0));
-    float3 extinct = exp(-float3(0.085, 0.15, 0.28) * k * 1.4);
+    float am = skAirMass(sunDirY);
+    float tm = skTauAerosol(turbidity);
+    float3 trans = exp(-(skTauRayleigh + tm) * am);
     float duskAmt = 1.0 - smoothstep(0.06, 0.50, sunDirY);
-    float lum = dot(extinct, float3(0.299, 0.587, 0.114));
-    extinct = max(lum + (extinct - lum) * (1.0 + 0.7 * duskAmt), 0.0);
-    // 地平线下快速衰减 (太阳落下)
-    extinct *= smoothstep(-0.12, 0.02, sunDirY);
-    return extinct;
+    float lum = dot(trans, float3(0.299, 0.587, 0.114));
+    trans = max(lum + (trans - lum) * (1.0 + 0.7 * duskAmt), 0.0);
+    trans *= smoothstep(-0.12, 0.02, sunDirY);   // 太阳落下 → 归零
+    return trans;
 }
 
-// 天空基底辐射 (单次散射近似):
-//   rd 视线 / sunDir 太阳方向 / turbidity 浑浊度 / moonGlowMoon 夜间月光晕强度
+// 天空基底辐射 (单散射场): rd 视线 / sunDir 太阳方向 / turbidity 浑浊度 / moon* 夜间月光
+// 垂直梯度由视线气团自然产生 (天顶薄柱→饱和湛蓝, 地平线厚柱→亮淡蓝雾白)
 float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
                      float moonLightI, float3 moonCol) {
     float up = rd.y;
     float sunElev = sunDir.y;
-    float dayF = smoothstep(-0.10, 0.14, sunElev);         // 昼夜过渡
+    float dayF = smoothstep(-0.10, 0.14, sunElev);
     float duskF = exp(-abs(sunElev) * 5.5);                 // 晨昏 (太阳近地平线) 峰值
     float twiF = smoothstep(-0.28, -0.02, sunElev) * (1.0 - dayF); // 民用暮光余晖
+    float cosSun = dot(rd, sunDir);
+    float tm = skTauAerosol(turbidity);
 
-    // ── 瑞利梯度: 天顶色 / 地平线色 随太阳高度与晨昏混合 ──
-    // #9677: 天顶加深加饱和 (纯瑞利湛蓝), 低浊区 (<0.8) 完全无灰化 —
-    // 浑浊度0+雾0 → 高饱和深蓝天空
-    float3 zenDay = float3(0.036, 0.105, 0.42);
-    float3 horDay = float3(0.36, 0.52, 0.88);
+    // ── 白天单散射场 (瑞利蓝 + 气溶胶雾白) ──
+    float mv = min(skAirMass(up), skPathCap);
+    float amS = skAirMass(max(sunElev, 0.02));
+    float3 inc  = exp(-(skTauRayleigh + tm) * amS);          // 入射太阳光谱
+    float3 incD = exp(-(skTauRayleigh + tm * skAerosolAbsorb) * amS);
+    float3 midR = exp(-(skTauRayleigh + tm) * (amS + mv) * 0.5);   // 散射点→眼
+    float3 midM = exp(-(skTauRayleigh + tm * skAerosolAbsorb) * (amS + mv) * 0.5);
+    float phaseR = 0.75 * (1.0 + cosSun * cosSun);          // Rayleigh 相位
+    float gM = 0.76;
+    float phaseM = (1.0 - gM * gM) /
+                   pow(max(1.0 + gM * gM - 2.0 * gM * cosSun, 1e-3), 1.5) *
+                   (4.0 * SKY_PI) * (1.0 + skAerosolMulti * tm);   // HG + 多散射
+    float3 field = skRayleighTint * (inc * midR) * (skRayleighGain * mv * phaseR)
+                 + skAerosolTint * (incD * midM) * (skAerosolGain * tm * mv * phaseM);
+
+    // ── 夜间基底 + 晨昏/暮光锚色 (已认可观感保留) ──
     float3 zenNight = float3(0.0022, 0.0045, 0.011);
     float3 horNight = float3(0.010, 0.017, 0.036);
-    float3 horDusk = float3(1.00, 0.32, 0.07);   // #2524 晨昏地平线橙红加饱和
-    float3 zenDusk = float3(0.10, 0.10, 0.26);
+    float3 zenDusk  = float3(0.10, 0.10, 0.26);
+    float3 horDusk  = float3(1.00, 0.32, 0.07);   // #2524 晨昏地平线橙红
+    float gd = exp(-max(up, 0.0) * 4.5);
+    float3 col = lerp(lerp(horNight, zenNight, saturate(up * 3.0)), field, dayF);
+    col = lerp(col, lerp(zenDusk, horDusk, gd), duskF * 0.85);
+    col = lerp(col, col * 0.55 + float3(0.10, 0.07, 0.12), twiF * 0.5);
 
-    float3 zen = lerp(zenNight, zenDay, dayF);
-    float3 hor = lerp(horNight, horDay, dayF);
-    zen = lerp(zen, zenDusk, duskF * 0.75);
-    hor = lerp(hor, horDusk, duskF * 0.9);
-    hor = lerp(hor, hor * 0.55 + float3(0.10, 0.07, 0.12), twiF * 0.6);
-
-    // 浑浊度: 地平线雾霭增白, 天顶变灰 — 低浊纯净区后移 (#9677:
-    // t<0.8 零灰化=纯瑞利; hz 曲线 (t-0.8)/9.2)
-    float hz = saturate((turbidity - 0.8) / 9.2);
-    hor = lerp(hor, float3(0.72, 0.74, 0.75) * lerp(1.0, 0.45, dayF * 0.0 + 1.0) * (0.25 + 0.75 * dayF), hz * 0.55);
-    zen = lerp(zen, zen * 0.6 + float3(0.10, 0.11, 0.13) * dayF, hz * 0.45);
-
-    // 垂直梯度: 地平线带宽随浑浊度/晨昏展宽
-    float kGrad = lerp(5.0, 2.6, hz) * lerp(1.0, 0.55, duskF);
-    float g = exp(-max(up, 0.0) * kGrad);
-    float3 col = lerp(zen, hor, g);
-
-    // ── 米氏前向散射: 太阳盘 + 平滑辉光 ──
-    // #9848 太阳重做 (风主: 太阳太大+辉光薄膜环): 旧 pow(cosSun,24/6)
-    // 双中频带边界=环感; 参考式平滑晕 — 紧贴高斯+远场反比 (无环带),
-    // 盘指数 1280→5120 (角直径 3.75°→1.875° 再减半)
-    float cosSun = dot(rd, sunDir);
-    float mieAmt = lerp(0.25, 1.0, duskF) * lerp(1.0, 2.2, hz);
-    float3 sunTint = skSunTransmit(sunElev, turbidity);
+    // ── 太阳盘 + 平滑辉光 (低浊纯瑞利弱晕, 高浊气溶胶强晕) ──
     float ang = acos(clamp(cosSun, -1.0, 1.0));
+    float mieAmt = lerp(0.25, 1.0, duskF) * lerp(1.0, 2.2, saturate(turbidity / 10.0));
+    float3 sunTint = skSunTransmit(sunElev, turbidity);
     float sunDisk = pow(saturate(cosSun), 5120.0) * 1.6;
     float glow = exp(-ang * 60.0) * 0.10
                + 1.0 / (0.02 + ang * 55.0) * 0.0006;
-    col += sunTint * (sunDisk + glow) * mieAmt * dayF * (0.35 + 0.65 * g);
+    col += sunTint * (sunDisk + glow) * mieAmt * dayF * (0.35 + 0.65 * gd);
 
     // ── 夜间: 月光晕 + 月色天空抬升 ──
-    col += moonCol * moonLightI * pow(saturate(cosSun * 0.5 + 0.5), 5.0) * 0.06 * (1.0 - dayF);
+    col += moonCol * moonLightI * pow(saturate(cosSun * 0.5 + 0.5), 5.0) *
+           0.06 * (1.0 - dayF);
 
-    // 地平线下 (海面/地面方向的暗色收敛, 供反射回退用)
+    // ── 地平线下: 收敛到地平线辐射 (海面反射/雾色回退用) ──
     float below = smoothstep(0.0, -0.18, up);
-    col = lerp(col, hor * lerp(0.65, 0.30, hz), below * 0.85);
-    return col;
+    if (below > 0.0) {
+        float mvH = min(skAirMass(0.02), skPathCap);
+        float3 hR = exp(-(skTauRayleigh + tm) * (amS + mvH) * 0.5);
+        float3 hD = exp(-(skTauRayleigh + tm * skAerosolAbsorb) * (amS + mvH) * 0.5);
+        float3 horF = skRayleighTint * (inc * hR) * (skRayleighGain * mvH * phaseR)
+                    + skAerosolTint * (incD * hD) * (skAerosolGain * tm * mvH * phaseM);
+        col = lerp(col, horF * lerp(0.65, 0.30, saturate(tm / 0.5)), below * 0.85);
+    }
+    return col * skSkyGain;
 }
+
+// 天空地平线颜色快捷取用 (海面环境光/雾色/泡沫光照/远云雾化)
+// 消费者美术增益按旧辐射标定 → 换物理辐射后同源补偿 (实测亮度比 ≈1.9)
+static const float skHorizonAmbGain = 1.9;
+float3 skHorizonColor(float3 sunDir, float turbidity, float moonLightI, float3 moonCol) {
+    return skSkyRadiance(float3(0.0, 0.02, 1.0), sunDir, turbidity,
+                         moonLightI, moonCol) * skHorizonAmbGain;
+}
+
 
 // 双叶 HG 相位 (体积云): 前向 g1 + 后向 g2
 float skPhaseHG(float cosT, float g1, float g2, float mixF) {
@@ -234,11 +256,6 @@ float3 skImageUVToRay(float2 iuv, float horizonV, float fovV, float aspect) {
     float pitch = (horizonV - iuv.y) * fovV;
     float cp = cos(pitch);
     return float3(sin(yaw) * cp, sin(pitch), cos(yaw) * cp);
-}
-
-// 天空地平线颜色快捷取用 (海面环境光/雾色/泡沫光照)
-float3 skHorizonColor(float3 sunDir, float turbidity, float moonLightI, float3 moonCol) {
-    return skSkyRadiance(float3(0.0, 0.02, 1.0), sunDir, turbidity, moonLightI, moonCol);
 }
 
 // 八面体半球映射 (参考 clayjohn v2 clouds.glsl oct_to_vec3 同源)
