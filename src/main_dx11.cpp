@@ -883,6 +883,20 @@ extern "C" void editorOnTouchInput(const TOUCHINPUT* inputs, UINT count, HWND hw
 bool g_pendingEnterEditor = false;
 std::string g_pendingEditorPath;
 
+// (#2665) ImGui输入事件即时消费门 — WndProc把点击/按键/滚轮/字符入ImGui
+// 事件队列(backend仅在NewFrame消费), 静止休眠期主循环节拍250ms + ImGui建帧
+// 限速(shouldRebuildImGui上限取自静态期g_viewer.fps≈4Hz)两段叠加 = 点击延迟
+// 可达0.5s(风主实锤"点击后半秒才有反应")。输入消息置位本标志: ①唤醒主循环
+// (needsUpdate), ②renderFrame绕过建帧限速立即NewFrame消费 → 事件→画面=一圈。
+static bool s_imguiInputPending = false;
+static bool fccIsImGuiInputMsg(UINT m) {
+    return m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL ||
+           m == WM_CHAR || m == WM_SYSCHAR || m == WM_IME_CHAR ||
+           m == WM_KEYDOWN || m == WM_KEYUP ||
+           m == WM_SYSKEYDOWN || m == WM_SYSKEYUP ||
+           (m >= WM_XBUTTONDOWN && m <= WM_XBUTTONUP);
+}
+
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
     // consumes the message.
@@ -915,11 +929,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // 走焦点不受影响)。SetCapture 标准语义: 捕获期间全部鼠标消息直达
         // 本窗口, 释放消息必然到达。
         SetCapture(hWnd);
+        s_imguiInputPending = true;   // (#2665) 即时NewFrame消费(修点击半秒延迟)
+        g_viewer.needsUpdate = true;
         break;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
         ReleaseCapture();
+        s_imguiInputPending = true;   // (#2665) 释放沿同须即时消费(点击=按下+释放)
+        g_viewer.needsUpdate = true;
         break;
     case WM_SETFOCUS:
         g_fccKeyboardFocusLost = false;
@@ -931,6 +949,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         break;
     default:
         break;
+    }
+
+    // (#2665) 滚轮/按键/字符等其余输入消息 — 入ImGui队列前同样置即时消费
+    // 标志(面板滚动/菜单键盘导航/文本输入的响应不依赖250ms节拍)
+    if (fccIsImGuiInputMsg(msg)) {
+        s_imguiInputPending = true;
+        g_viewer.needsUpdate = true;
     }
 
     // 图片隐藏模式恢复 — 任务栏 fcc 图标点击(激活/SC_MINIMIZE)
@@ -6204,10 +6229,14 @@ static int mainImpl(int argc, char** argv) {
             // 分段诊断标记
             g_curStageStr = "plugin.render";
             // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
-            if (editor::isEditorActive() || !s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
+            if (editor::isEditorActive() || !s_imguiEverBuilt ||
+                s_imguiInputPending ||          // (#2665) 输入事件待消费: 绕过建帧
+                                                // 限速立即NewFrame(修点击半秒延迟)
+                shouldRebuildImGui(curTime)) {
                 g_uiStage = "u.renderFrame";
                 double _tRFS = platformGetTime();
                 renderFrame();
+                s_imguiInputPending = false;    // 事件已被本次NewFrame消费
                 double _rfMs = (platformGetTime() - _tRFS) * 1000.0;
                 if (_rfMs > 30.0) dbgPrint("[ui探针] renderFrame %.1fms\n", _rfMs);
                 s_imguiEverBuilt = true;

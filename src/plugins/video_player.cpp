@@ -1100,7 +1100,7 @@ void VideoPlayer::renderThreadFunc() {
                     m_position, m_speed, m_frameW, m_frameH, m_hasVideo, m_hasAudio,
                     m_paused, m_eofReached, m_loop);
                 widDiagTick();
-                widSyncWindow();   // 窗口跟随主窗视频区域(节流50ms+矩形去抖)
+                widSyncWindow();   // 窗口跟随主窗视频区域(每拍+矩形去抖; 动画期逐帧跟随无抖动)
                 Sleep(1);
                 continue;
             }
@@ -2811,16 +2811,15 @@ static struct WidVideoWin {
 
 static HWND vpWidVideoHwnd() { return s_widWin.hwnd; }
 
-// (#2665) wid视频窗位置同步 — 渲染线程事件泵节流调用(~50ms)。
-// 宿主视频显示矩形(主窗客户区坐标)→屏幕坐标→视频窗SetWindowPos,
-// z序锚定主窗正上方(hWndInsertAfter=main, 每次锚定防他窗插入)。
-// P1a: 视频窗盖视频矩形, 矩形外UI可见; P1b将改主窗alpha透出+输入转发。
+// (#2665) wid视频窗位置同步 — 渲染线程事件泵每拍调用(Sleep(1)≈1kHz),
+// 矩形去抖(未变不动)承担节流。宿主视频显示矩形(主窗客户区坐标)→屏幕坐标
+// →视频窗SetWindowPos, z序由owner关系系统锁定(hWndInsertAfter无需指定)。
+// ⚠禁止时间节流(旧50ms版): 缩放/拖动动画期宿主洞每帧平滑移动而vid窗20Hz
+// 阶梯跟随, 可见视频=洞∩vid窗, 边缘在两者错位间左右振荡(风主实锤"缩放
+// 画面严重左右抖动")。静止期矩形不变→零SetWindowPos, 无开销。
 void VideoPlayer::widSyncWindow() {
 #ifdef _WIN32
     if (!m_widEmbed) return;
-    const uint32_t now = GetTickCount();
-    if (m_widSyncLastMs && now - m_widSyncLastMs < 50) return;
-    m_widSyncLastMs = now;
     HWND hwnd = vpWidVideoHwnd();
     HWND main = (HWND)fccPluginGetMainHwnd();
     if (!hwnd || !IsWindow(hwnd) || !main) return;

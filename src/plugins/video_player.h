@@ -415,8 +415,7 @@ private:
     bool m_widEmbed = false;
     std::atomic<void*> m_widHwndReq{ nullptr };   // 待下发的wid窗口(渲染线程消费后清零)
     uint32_t m_widDiagLastMs = 0;                 // (#2665) wid诊断节流
-    uint32_t m_widSyncLastMs = 0;                 // (#2665) wid窗口跟随节流(渲染线程)
-    int32_t m_widRectLast[4] = { 0, 0, 0, 0 };    // (#2665) 上次同步的屏幕矩形(x,y,w,h)，去抖(int32_t=LONG, 免windows.h依赖)
+    int32_t m_widRectLast[4] = { 0, 0, 0, 0 };    // (#2665) 上次同步的屏幕矩形(x,y,w,h)，去抖(int32_t=LONG, 免windows.h依赖); 动画期每拍跟随(禁时间节流,见widSyncWindow)
     int m_widRotDeg = 0;                          // (#2665 P1b) 宿主用户旋转角(度), FILE_LOADED后重发mpv
     bool m_widFlipH = false;                      // (#2665 P1b) 宿主左右翻转状态
 #ifdef _WIN32
