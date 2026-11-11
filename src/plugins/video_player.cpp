@@ -2885,6 +2885,10 @@ void VideoPlayer::widSyncWindow() {
 // (#2665 P1b) wid旋转/翻转直通 — mpv gpu vo在D3D11着色器里旋转/镜像,
 // 零帧率代价(实测满帧保持); video-rotate叠加在元数据旋转之上(绝对角
 // 语义与GL路径一致), video-flip-horizontal=宿主flipH左右镜像语义。
+// (#2665风主令) 90°/270°时下发互换aspect: mpv呈现顺序=先按原始aspect
+// 适配窗口再旋转 → 旋转后画面在(已互换的)纵向矩形内两侧大黑边且变小;
+// video-aspect-override=H:W 使适配目标=旋转后画面 → 填满矩形无黑边,
+// 与epyc纹理路径(frameW/H互换同fit)效果一致。0°/180°恢复no(容器aspect)。
 void VideoPlayer::applyWidTransform(int deg, bool flipH) {
     if (!m_widEmbed || !m_mpv) return;
     m_widRotDeg = ((deg % 360) + 360) % 360;
@@ -2893,6 +2897,21 @@ void VideoPlayer::applyWidTransform(int deg, bool flipH) {
     snprintf(rotStr, sizeof(rotStr), "%d", m_widRotDeg);
     mpv_set_property_string(m_mpv, "video-rotate", rotStr);
     mpv_set_property_string(m_mpv, "video-flip-horizontal", flipH ? "yes" : "no");
+    if (m_widRotDeg % 180 == 90) {
+        int64_t fw = 0, fh = 0;
+        mpv_get_property(m_mpv, "width", MPV_FORMAT_INT64, &fw);
+        mpv_get_property(m_mpv, "height", MPV_FORMAT_INT64, &fh);
+        if (fw <= 0) fw = m_frameW;
+        if (fh <= 0) fh = m_frameH;
+        if (fw > 0 && fh > 0) {
+            char asp[32];
+            snprintf(asp, sizeof(asp), "%lld:%lld", (long long)fh, (long long)fw);
+            mpv_set_property_string(m_mpv, "video-aspect-override", asp);
+            videoGpuLog("[视频] #2665 wid旋转aspect互换: %s\n", asp);
+        }
+    } else {
+        mpv_set_property_string(m_mpv, "video-aspect-override", "no");
+    }
     videoGpuLog("[视频] #2665 wid变换直通: rotate=%d flipH=%d\n",
                 m_widRotDeg, (int)flipH);
 }
@@ -4309,10 +4328,17 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 // 也会被 m_loadedPath==m_currentPath 校验 + pathEpoch 拦下。
                 frameW = (int)*(int64_t*)prop->data; hasVideo = true;
                 dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
+                // (#2665) 旋转态下分辨率变化 → 互换aspect需按新尺寸重发
+                if (self && self->m_widEmbed && self->m_widRotDeg % 180 == 90 &&
+                    frameW > 0 && frameH > 0)
+                    self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
             }
             else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
                 frameH = (int)*(int64_t*)prop->data;
                 dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
+                if (self && self->m_widEmbed && self->m_widRotDeg % 180 == 90 &&
+                    frameW > 0 && frameH > 0)
+                    self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
             }
             else if (strcmp(prop->name, "video-params/w") == 0 && prop->format == MPV_FORMAT_INT64) {
                 int nw = (int)*(int64_t*)prop->data;
