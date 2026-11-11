@@ -80,31 +80,31 @@ float skyAirMass(float cosZenith) {
     return 1.0f / fmaxf(denom, 0.02f);
 }
 
-// ---- sky_common.hlsl 大气常量 同源 (#2675 物理单散射) ----
+// ---- sky_common.hlsl 大气常量 同源 (#2675/#12657 能量守恒单散射) ----
 constexpr Vec3 kTauRayleigh = {0.034f, 0.104f, 0.222f};   // 瑞利光学厚度/气团 λ⁻⁴
-constexpr float kTauAerosolK = 0.01f;                     // 浑浊度→气溶胶光学厚度
-constexpr float kAerosolAbsorb = 0.10f;                   // 气溶胶吸收份额 (散射为主)
+constexpr float kTauAerosolK = 0.030f;                    // 浑浊度→气溶胶OD 幂律系数
+constexpr float kTauAerosolPow = 1.3f;                    // 2≈洁净0.07/6≈霾0.49/10≈浓浊1.2
+constexpr float kOmegaMin = 0.45f;                        // 单次散射反照率下限 (脏霾吸光压暗)
+constexpr float kOmegaMax = 0.75f;                        // 上限 (浊雾端略升=灰白雾幕感)
 constexpr Vec3 kRayleighTint = {0.041f, 0.163f, 1.0f};    // 分子散射天光色度
 constexpr Vec3 kAerosolTint = {1.0f, 0.98f, 0.94f};       // 气溶胶雾霭色度
 constexpr float kRayleighGain = 0.877f;
-constexpr float kAerosolGain = 0.234f;
-constexpr float kAerosolMulti = 6.0f;
+constexpr float kAerosolGain = 0.30f;
+constexpr float kAerosolMulti = 2.5f;                     // 多散射填充上限 (有界)
 constexpr float kPathCap = 6.5f;
 constexpr float kSkyGain = 0.60f;
 
+inline float tauAerosol(float turbidity) {
+    return kTauAerosolK * powf(fmaxf(turbidity, 0.0f), kTauAerosolPow);
+}
 inline Vec3 tauVec(float tm, float dist) {
     return v3(-(kTauRayleigh.x + tm) * dist, -(kTauRayleigh.y + tm) * dist,
               -(kTauRayleigh.z + tm) * dist);
 }
-inline Vec3 tauVecAbsorb(float tm, float dist) {
-    float ta = tm * kAerosolAbsorb;
-    return v3(-(kTauRayleigh.x + ta) * dist, -(kTauRayleigh.y + ta) * dist,
-              -(kTauRayleigh.z + ta) * dist);
-}
 
 // ---- sky_common.hlsl skSunTransmit 同源 ----
 Vec3 skySunTransmit(float sunDirY, float turbidity) {
-    float tm = fmaxf(turbidity, 0.0f) * kTauAerosolK;
+    float tm = tauAerosol(turbidity);
     Vec3 trans = expv(tauVec(tm, skyAirMass(sunDirY)));
     float duskAmt = 1.0f - sstep(0.06f, 0.50f, sunDirY);
     float lum = dot3(trans, v3(0.299f, 0.587f, 0.114f));
@@ -124,24 +124,30 @@ Vec3 skyRadiance(Vec3 rd, Vec3 sunDir, float turbidity, float moonI,
     float duskF = expf(-fabsf(sunElev) * 5.5f);
     float twiF = sstep(-0.28f, -0.02f, sunElev) * (1.0f - dayF);
     float cosSun = dot3(rd, sunDir);
-    float tm = fmaxf(turbidity, 0.0f) * kTauAerosolK;
+    float tm = tauAerosol(turbidity);
+    float beta = (kTauRayleigh.x + kTauRayleigh.y + kTauRayleigh.z) / 3.0f + tm;
+    float omega = lerp1(kOmegaMin, kOmegaMax, clamp01(turbidity / 10.0f));
 
-    // 白天单散射场 (瑞利蓝 + 气溶胶雾白), 垂直梯度来自视线气团
+    // 白天单散射场 (#12657 能量守恒): 总消光入射 + 饱和列深积分 + 同约定米氏相位
     float mv = fminf(skyAirMass(up), kPathCap);
     float amS = skyAirMass(fmaxf(sunElev, 0.02f));
-    Vec3 inc = expv(tauVec(tm, amS));
-    Vec3 incD = expv(tauVecAbsorb(tm, amS));
-    Vec3 midR = expv(tauVec(tm, (amS + mv) * 0.5f));
-    Vec3 midM = expv(tauVecAbsorb(tm, (amS + mv) * 0.5f));
+    Vec3 inc = expv(tauVec(tm, amS));                       // 直射光束 (总消光)
+    Vec3 midR = expv(tauVec(tm, (amS + mv) * 0.5f));        // 散射点→眼 (总消光)
+    float colM = (1.0f - expf(-beta * mv)) / fmaxf(beta, 1e-4f);  // 列深积分(饱和)
     float phaseR = 0.75f * (1.0f + cosSun * cosSun);
     float gM = 0.76f;
-    float phaseM = (1.0f - gM * gM) /
-                   powf(fmaxf(1.0f + gM * gM - 2.0f * gM * cosSun, 1e-3f), 1.5f) *
-                   (4.0f * 3.14159265358979f) * (1.0f + kAerosolMulti * tm);
+    float phaseM = (1.0f - gM * gM)
+                 / (4.0f * powf(fmaxf(1.0f + gM * gM - 2.0f * gM * cosSun,
+                                      1e-3f), 1.5f));
+    float fill = 1.0f + kAerosolMulti * (1.0f - expf(-beta * mv));
+    float sigM = omega * tm;                                // 散射系数 (吸收1-ω)
+    // #12672 多散射各向同性化: τM>0.12 雾幕完全各向同性 (不绑定太阳方位)
+    float isoT = clamp01(tm / 0.12f);
+    float phaseV = lerp1(phaseM, 1.0f, isoT);
     Vec3 field = add(mul(mulv(mulv(kRayleighTint, inc), midR),
                          kRayleighGain * mv * phaseR),
-                     mul(mulv(mulv(kAerosolTint, incD), midM),
-                         kAerosolGain * tm * phaseM));
+                     mul(mulv(kAerosolTint, inc),
+                         kAerosolGain * sigM * colM * phaseV * fill));
 
     Vec3 zenNight = v3(0.0022f, 0.0045f, 0.011f);
     Vec3 horNight = v3(0.010f, 0.017f, 0.036f);
@@ -154,7 +160,7 @@ Vec3 skyRadiance(Vec3 rd, Vec3 sunDir, float turbidity, float moonI,
 
     float ang = acosf(clamp11(cosSun));
     float mieAmt = lerp1(0.25f, 1.0f, duskF) *
-                   lerp1(1.0f, 2.2f, clamp01(turbidity / 10.0f));
+                   lerp1(1.0f, 1.25f, clamp01(turbidity / 10.0f));
     Vec3 sunTint = skySunTransmit(sunElev, turbidity);
     float sunDisk = powf(clamp01(cosSun), 5120.0f) * 1.6f;
     float glow = expf(-ang * 60.0f) * 0.10f +
@@ -169,11 +175,12 @@ Vec3 skyRadiance(Vec3 rd, Vec3 sunDir, float turbidity, float moonI,
     if (below > 0.0f) {
         float mvH = fminf(skyAirMass(0.02f), kPathCap);
         Vec3 hR = expv(tauVec(tm, (amS + mvH) * 0.5f));
-        Vec3 hD = expv(tauVecAbsorb(tm, (amS + mvH) * 0.5f));
+        float colH = (1.0f - expf(-beta * mvH)) / fmaxf(beta, 1e-4f);
+        float fillH = 1.0f + kAerosolMulti * (1.0f - expf(-beta * mvH));
         Vec3 horF = add(mul(mulv(mulv(kRayleighTint, inc), hR),
                             kRayleighGain * mvH * phaseR),
-                        mul(mulv(mulv(kAerosolTint, incD), hD),
-                            kAerosolGain * tm * phaseM));
+                        mul(mulv(kAerosolTint, inc),
+                            kAerosolGain * sigM * colH * phaseV * fillH));
         col = lerp3(col, mul(horF, lerp1(0.65f, 0.30f, clamp01(tm / 0.5f))),
                     below * 0.85f);
     }

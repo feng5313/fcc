@@ -70,6 +70,9 @@ float3 sceneLight(float3 disp) {
 
     // HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升)
     float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);
+    // #12675 风主令: 浑浊整体降低天空光照 — 雾霾吸光压暗 (与 CPU
+    // weather::hazeAmbientMul 同常数 exp(-1.5·τM), τM=0.030·turb^1.3)
+    inten *= exp(-0.045 * pow(max(turbidity, 0.0), 1.3));
 
     // 亮度自适应 (#2316 GPU直通零回读): cnt>8 有效时 sum/cnt clamp
     float2 mr = meanRGTex.Load(int3(0, 0, 0)).xy;

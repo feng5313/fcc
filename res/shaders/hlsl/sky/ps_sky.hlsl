@@ -995,20 +995,26 @@ float4 main(PS_IN i) : SV_Target {
     // ── 天体云遮蔽合成 (#风主: 云拉满遮不住星空/太阳) ──
     // occ: cloudA 拉满 → 0 (完全遮蔽); 云缝/薄云 → 天体透出
     float occ = pow(saturate(1.0 - cloudA * 1.2), 2.5);
-    // #2524 落日盘遮天替换合成: 旧加性使盘色与亮晨昏天空叠加 (盘4.2+天
-    // 空1.5 → ACES 白点洗成粉白, "太阳橙红"失效) — 盘是日轮实体, 本应遮
-    // 挡背后天空 (与月亮盘同模式), 替换后 duskSunDisc 标定色直接呈现;
-    // 白天盘 60·HDR >> 天空 (~0.5), 替换与加性无观感差
-    lin += starsC * occ;
+    // #12675 风主令: 星空/月光受气溶胶消光 — 浊度↑星点明显变稀, 拉满全灭
+    // (微星/星座/银河/行星全在 starField 内同吃本因子; 月盘/月光同源)。
+    // 点源对比消光: 亚像素星点经气溶胶散射光被移出点像(且雾幕抬背景) → 有效
+    // 消光显著强于天空漫射场, τM×8 ×气团 (与 CPU weather::astroVisibility
+    // 同常数; 相对已验收 turb0 星空基线, 瑞利基线已烘焙):
+    // turb0=1 不回归 / turb2 天顶0.57 地平0.01 / turb6 天顶0.02 / turb10≈0
+    // (Beer-Lambert×气团: 低仰角星比天顶星先熄, 物理正确)
+    float extAir = min(skAirMass(max(rd.y, 0.02)), skPathCap);
+    float astroExt = exp(-skTauAerosol(turbidity) * 8.0 * extAir);
+    lin += starsC * astroExt * occ;
     lin = lerp(lin, sunD4.rgb, sunD4.a * occ);
     // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
     // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
     float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
     lin += sunGlow(rd, sunDir, skSunTransmit(sunDir.y, turbidity)) * occGlow;
     if (moonI > 0.001) {
-        // 月亮盘: 不透明实体 (暗区=地照微光深灰), 云遮蔽降低盘可见度
-        lin = lerp(lin, moon4.rgb, moon4.a * occ);
-        lin += moonG * occ;
+        // 月亮盘: 不透明实体 (暗区=地照微光深灰), 云遮蔽降低盘可见度;
+        // 同吃气溶胶消光 (月光与星光同为地外光源, 浓雾中月轮变暗)
+        lin = lerp(lin, moon4.rgb, moon4.a * occ * astroExt);
+        lin += moonG * occ * astroExt;
     }
 
     // ── 地平线雾 (海面/低空空气透视) ──
