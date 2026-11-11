@@ -4314,6 +4314,21 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
           }
+          // #12635-2 烟雾交互画笔(全局渲染属性非per-emitter; 正=驱散/负=生成,
+          // Shift临时反转×2) — 直写双系统; 持久化经exportSettings(
+          // s.smokeBrushK)auto-save; 不走anyVfxChanged(会kill重发清烟场)
+          if (pt == ParticleType::Smoke) {
+            if (pSliderFloat(TI(u8"烟雾交互", "##smokebrush").c_str(),
+                             &smokeBrushK_, -1.0f, 1.0f, "%.2f")) {
+              if (particles::g_particleSystem)
+                particles::g_particleSystem->setSmokeBrushK(smokeBrushK_);
+              if (particles::g_particleSystemFS)
+                particles::g_particleSystemFS->setSmokeBrushK(smokeBrushK_);
+            }
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s",
+                _(u8"鼠标划过烟雾: 正=驱散吹洞, 负=生成增浓; 按住Shift临时反转并增强"));
+          }
           if (pt == ParticleType::Ripple) {
             if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
@@ -5112,6 +5127,8 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.vfxD = p.value("vfxD", 0.6f);
            cp.settings.vfxE = p.value("vfxE", 0.0f); // 直接读角度0~360°
           cp.settings.vfxF = p.value("vfxF", 0.0f);
+          cp.settings.smokeBrushK = std::clamp(
+              p.value("smokeBrushK", 0.10f), -1.0f, 1.0f);   // #12635-2
           cp.settings.glowR = p.value("glowR", 0.2196f);
           cp.settings.glowG = p.value("glowG", 0.7412f);
           cp.settings.glowB = p.value("glowB", 0.9725f);
@@ -5207,6 +5224,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.vfxD = vfxD_;
   s.vfxE = vfxE_;
   s.vfxF = vfxF_;
+  s.smokeBrushK = smokeBrushK_;   // #12635-2 烟雾交互画笔(auto-save链)
   s.glowR = glowR_;
   s.glowG = glowG_;
   s.glowB = glowB_;
@@ -5282,6 +5300,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   vfxD_ = s.vfxD;
   vfxE_ = s.vfxE; // 直接读角度0~360°, 不兼容旧时钟档
   vfxF_ = s.vfxF;
+  smokeBrushK_ = s.smokeBrushK;   // #12635-2 烟雾交互画笔
   // 流光(Spark)速度系数语义升级迁移: 旧档vfxF=0.0(从未设置的旧默认,
   // 旧UI无此滑条恒存0)按新语义会变"静止" — 归一到原生速度1.0;
   // 用户主动设置的小值(0.001~0.1静止带)不受影响;
@@ -5311,6 +5330,11 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   viewAngle_ = s.viewAngle;
   // 加载设置后同步 mouseAttract_ ← vfxC_ (否则鼠标吸引参数无效果)
   mouseAttract_ = vfxC_;
+  // #12635-2 烟雾交互画笔: 加载设置后同步到渲染系统(主+FS双系统)
+  if (particles::g_particleSystem)
+    particles::g_particleSystem->setSmokeBrushK(smokeBrushK_);
+  if (particles::g_particleSystemFS)
+    particles::g_particleSystemFS->setSmokeBrushK(smokeBrushK_);
   // v38: 自定义颜色开关
   useCustomColor_ = s.useCustomColor;
   // v37: 各向异性

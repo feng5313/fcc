@@ -91,6 +91,11 @@ enum SrvSlot {
                            //   pbr_core.hlsl声明, model_ibl bake, fs_particle_mesh)
     kTModelShadow  = 46,  // Texture2D<float> uShadowMap (#2566 模型方向光
                            //   1024²深度图; pbr_core.hlsl声明, render/E caster pass)
+    // ---- #2669 烟雾3D体积云 (fs_smoke_march消费; render/E每帧绑) ----
+    kTSmokeField   = 47,  // Texture3D uSmokeField — 演化后密度场(ping)
+    kTSmokeNoise   = 48,  // Texture3D uSmokeNoise — 天空云噪声128³(dx11sky桥接)
+    kCSmokeAcc     = 49,  // StructuredBuffer<uint4> S1增量(cs_smoke_merge读)
+    kCSmokeFieldSrc= 50,  // Texture3D 旧场(cs_smoke_merge平流/扩散采样)
 };
 
 // ----------------------------------------------------------------------------
@@ -656,6 +661,24 @@ struct alignas(16) RippleRenderParams {
 struct alignas(16) FxaaParams {
     float uInvSize[2]; float _pad0[2];               // 1/宽, 1/高
 };
+
+// ----------------------------------------------------------------------------
+// #2669 烟雾3D体积云: CS/PS共用CB(b1; cs_smoke_splat/cs_smoke_merge/
+// fs_smoke_march共用128B; fs_smoke_up无CB)
+// ----------------------------------------------------------------------------
+struct alignas(16) SmokeCloudCB {
+    float uGrid[4];     // +0   xyz=体素数(nx,ny,nz), w=S1实例数上限(splat暂存)
+    float uDomain[4];   // +16  xyz=域半尺寸px(wx,wy,wz), w=dt
+    float uInject[4];   // +32  x=kIn注入系数, y=发射器数, z=vfxA密度, w=vfxB扩散
+    float uEvolve[4];   // +48  x=风Xpx/s, y=风Ypx/s, z=升腾px/s, w=交互画笔
+    float uMouse[4];    // +64  xy=鼠标世界px, z=交互半径px, w=动画钟s
+    float uSun[4];      // +80  xyz=太阳方向(Y上), w=太阳强度
+    float uSunCol[4];   // +96  rgb=太阳色, w=dayF
+    float uAmb[4];      // +112 rgb=环境光色, w=闪电加成
+    // (fs_smoke_march的步数/volRT尺寸经uMarch传 — 见下pad扩展)
+    float uMarch[4];    // +128 x=噪声就绪, y=march步数(分级6/8/10), z=volW, w=volH
+};
+static_assert(sizeof(SmokeCloudCB) == 144, "SmokeCloud=9reg(#2669)");
 
 // ----------------------------------------------------------------------------
 // §编译flag裁定 (父事务#2159转达C(#2162)最终裁定 + A/C实测; 2026-10;

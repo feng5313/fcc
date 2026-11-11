@@ -868,6 +868,21 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(csMeshSort); SAFE_RELEASE(csBbSort);
     SAFE_RELEASE(csFillSentinel); SAFE_RELEASE(csZeroFill);
     SAFE_RELEASE(csZeroFill128);
+    // #2669 烟雾3D体积云资源
+    SAFE_RELEASE(csSmokeSplat); SAFE_RELEASE(csSmokeMerge);
+    SAFE_RELEASE(vsSmokeTri); SAFE_RELEASE(psSmokeMarch); SAFE_RELEASE(psSmokeUp);
+    SAFE_RELEASE(cbSmokeCloud);
+    SAFE_RELEASE(smokeAccUav); SAFE_RELEASE(smokeAccSrv); SAFE_RELEASE(smokeAccBuf);
+    for (int i = 0; i < 2; i++) {
+        SAFE_RELEASE(smokeFieldUav[i]);
+        SAFE_RELEASE(smokeFieldSrv[i]);
+        SAFE_RELEASE(smokeFieldTex[i]);
+    }
+    smokeFieldCur = 0;
+    smokeGN[0] = smokeGN[1] = smokeGN[2] = 0;
+    SAFE_RELEASE(smokeVolRtv); SAFE_RELEASE(smokeVolSrv); SAFE_RELEASE(smokeVolTex);
+    smokeVolW = smokeVolH = 0;
+    smokeCloudBroken = false;
     for (int i = 0; i < dxb::kSamplerCount; i++) SAFE_RELEASE(samplers[i]);
     SAFE_RELEASE(readScratch);
     SAFE_RELEASE(frameQuery);   // GPU积压探针(#2269)
@@ -3829,6 +3844,10 @@ void ParticleSystem::update(float dt) {
     bool mdActive = particleConsumeMouseDebug(md);
     if (mdActive && env_.mouseFlipH)
         md.x = 2.0f * env_.mouseFlipAxisWorldX - md.x;   // 翻转显示同轴镜像
+    // #2669 烟雾3D体积云交互鼠标快照(md优先=E2E测试通道; render端CB消费)
+    smokeMouseX_ = mdActive ? md.x : env_.mouseWorldX;
+    smokeMouseY_ = mdActive ? md.y : env_.mouseWorldY;
+    smokeMouseOn_ = env_.mouseInside || mdActive;
     envU.uMouseRadiusScale = {env_.mouseRadiusScale,
                               (env_.mouseInside || mdActive) ? 1.0f : 0.0f, 0, 0};
     // #2503 鼠标扫掠轨迹环 (泡泡/气球b2b_pop破裂判定, #2483/#2491旧环彻底重写) —
@@ -4760,6 +4779,12 @@ const char* const kDxCsRel[] = {
     // #2515: 查看器/GPU蒙皮姿态CS入预编清单 — 曾缺席致首跑必走主线程懒编译,
     // 被#2228闸门拒绝后 csSkinTried 一次性标志=本进程永久无蒙皮(骨骼动画消失)
     "hlsl/particle/cs_skin_pose.hlsl",
+    // #2669 烟雾3D体积云: S1 splat/S2 merge CS + S3/S3b渲染对(核心必建)
+    "hlsl/particle/cs_smoke_splat.hlsl",
+    "hlsl/particle/cs_smoke_merge.hlsl",
+    "hlsl/particle/vs_smoke_tri.hlsl",
+    "hlsl/particle/fs_smoke_march.hlsl",
+    "hlsl/particle/fs_smoke_up.hlsl",
 };
 constexpr int kDxCsCount = (int)(sizeof(kDxCsRel) / sizeof(kDxCsRel[0]));
 
@@ -5124,7 +5149,9 @@ void ParticleSystem::adoptFinishPhase2() {
         static const HostMap kMap[] = {
             {"mesh_fish.hlsl", 6},   {"mesh_bird.hlsl", 5},
             {"mesh_insect.hlsl", 16}, {"mesh_snow.hlsl", 8},
-            {"mesh_paper.hlsl", 3},  {"mesh_smoke.hlsl", 12},
+            {"mesh_paper.hlsl", 3},
+            // #2669 mesh_smoke退役: t12走3D体积云专批(cs_splat/cs_merge/
+            // fs_smoke_march), 不再是mesh宿主
         };
         const char* base = strrchr(rel, '/');
         base = base ? base + 1 : rel;
@@ -5156,6 +5183,9 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (rel == "hlsl/particle/cs_defrag.hlsl") sw(gpu_->csDefrag);
             else if (rel == "hlsl/particle/cs_compact.hlsl") sw(gpu_->csCompact);
             else if (rel == "hlsl/particle/cs_mesh_sort.hlsl") sw(gpu_->csMeshSort);
+            // #2669 烟雾3D体积云换装
+            else if (rel == "hlsl/particle/cs_smoke_splat.hlsl") sw(gpu_->csSmokeSplat);
+            else if (rel == "hlsl/particle/cs_smoke_merge.hlsl") sw(gpu_->csSmokeMerge);
             else if (rel == "hlsl/particle/cs_bb_sort.hlsl") sw(gpu_->csBbSort);
             else if (rel == "hlsl/particle/cs_fill_sentinel.hlsl") sw(gpu_->csFillSentinel);
             else if (physUnitIndexFor(rel.c_str()) >= 0)      // (#2595 D5) 9单元换装
@@ -5173,6 +5203,8 @@ void ParticleSystem::adoptFinishPhase2() {
             };
             if (rel == "hlsl/particle/vs_particle.hlsl") sw(gpu_->renderVS);
             else if (rel == "hlsl/particle/vs_particle_mesh.hlsl") sw(gpu_->meshVS);
+            else if (rel == "hlsl/particle/vs_smoke_tri.hlsl")   // #2669 全屏三角
+                sw(gpu_->vsSmokeTri);
             else if (meshHostTypeFor(rel.c_str()) >= 0)   // #2597 B2: 宿主槽表
                 sw(gpu_->meshVSByType[meshHostTypeFor(rel.c_str())]);
             else if (rel == "hlsl/particle/vs_light_resolve.hlsl") sw(gpu_->lightResolveVS);
@@ -5206,6 +5238,9 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (rel == "hlsl/particle/fs_ripple_render.hlsl") sw(gpu_->rippleRenderPS);
             else if (rel == "hlsl/particle/fs_light_resolve.hlsl") sw(gpu_->lightPS);
             else if (rel == "hlsl/particle/fs_light_spot.hlsl") sw(gpu_->lightSpotPS);
+            // #2669 烟雾3D体积云: S3 march + S3b上采样
+            else if (rel == "hlsl/particle/fs_smoke_march.hlsl") sw(gpu_->psSmokeMarch);
+            else if (rel == "hlsl/particle/fs_smoke_up.hlsl") sw(gpu_->psSmokeUp);
             else bound = false;
         }
         if (!bound) {

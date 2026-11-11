@@ -1891,6 +1891,24 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["enabled"] = g_particleSystem->fxaaEnabled();
         return true;
     }
+    // #12635-2 烟雾交互画笔强度 — lua: fcc.rpc('particle','set_smoke_brush',{k=0.5})
+    // debug-server: POST /rpc/particle/set_smoke_brush {"k":-0.5}; k缺省=查询
+    // (-1生成~+1驱散; 渲染期属性不落盘, 面板滑条/UI持久化独立)
+    if (!strcmp(op, "set_smoke_brush")) {
+        if (!g_particleSystem) {
+            out["error"] = "set_smoke_brush: system not ready";
+            return true;
+        }
+        if (args.contains("k")) {
+            float k = std::clamp(args.value("k", 0.10f), -1.0f, 1.0f);
+            g_particleSystem->setSmokeBrushK(k);
+            if (g_particleSystemFS)
+                g_particleSystemFS->setSmokeBrushK(k);
+        }
+        out["ok"] = true;
+        out["k"] = g_particleSystem->smokeBrushK();
+        return true;
+    }
     if (!strcmp(op, "register_variant")) {
         // args: {type, slot?(缺=动态分配), id, cn, en, translations?{lang:name}}
         if (!args.contains("type") || !args.contains("cn")) {

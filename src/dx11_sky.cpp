@@ -1806,6 +1806,15 @@ float cloudTrailBrushK() {
     return s_trailBrushK;   // #2663二十二轮 |滑条| 0-1 (海洋云影 CB r21.w 同步)
 }
 
+// ── #2669 烟雾3D体积云: 云噪声3D资产共享 ──
+ID3D11ShaderResourceView* noise3DSrvLazy() {
+    if (!s_noise3DSrv) kickBakeNoise();   // CAS幂等闸; 后台烘焙+主线程上传渐次就绪
+    return s_noise3DSrv;
+}
+ID3D11SamplerState* noise3DSampler() {
+    return s_samp3D;
+}
+
 void frame() {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (s_warmPending.load(std::memory_order_acquire))

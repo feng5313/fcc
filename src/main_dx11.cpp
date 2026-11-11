@@ -3451,6 +3451,17 @@ static int mainImpl(int argc, char** argv) {
             // 粒子亮度 (FS 实例 weatherLight 恒为默认恒等 1,1,1)
             particles::g_particleSystem->setWeatherLight(s_weatherLight[0], s_weatherLight[1],
                                                          s_weatherLight[2]);
+            // #2669 烟雾3D体积云光照快照(与天空云层同源): sunColor含强度,
+            // uSun.w=1(强度并入色); 环境光=partLight(昼夜调子), 闪=flashScene
+            // (云外bolt全量语义)。FS系统不设(DComp独立层恒等光, #2367先例,
+            // 保持构造默认斜上光)。
+            {
+                const auto& st = weather::state();
+                const float sd[3] = {st.sunDir[0], st.sunDir[1], st.sunDir[2]};
+                const float scol[3] = {st.sunColor[0], st.sunColor[1], st.sunColor[2]};
+                particles::g_particleSystem->setSmokeSkyLight(sd, 1.0f, scol,
+                                                              st.dayF, st.flashScene);
+            }
         }
 
         // 水波折射桥 — (1)一次性注册DX落点转发钩子(内部mutex线程
@@ -8177,7 +8188,10 @@ static int mainImpl(int argc, char** argv) {
                     for (int i = 0; i < emitterCount; i++) {
                         const auto& em = particles::g_particleSystem->getEmitter(i);
                         int et = (int)em.type;
-                        bool isCloudFog = (et == 11 || et == 12 || et == 15);
+                        // (#2669)烟雾(12)移出: 已改全屏3D体积云管线, volRT自带
+                        // 档位分辨率(aq 25/58%), 旧1/4 RT降采样=二次模糊不可取;
+                        // 仅云雾(11)/水波(15)维持低频降采样
+                        bool isCloudFog = (et == 11 || et == 15);
                         // 有活跃发射的低频体积(云雾/烟雾/水波)算一个; 其它类型出现则不降采样
                         if (em.maxParticles > 0 && em.emitRate > 0.0f) {
                             if (isCloudFog)

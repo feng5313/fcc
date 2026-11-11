@@ -117,6 +117,9 @@ struct ParticleSettings {
   float vfxD = 0.6f; // 水波: 衰减速度（默认 0.60）
   float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
   float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=0.6)
+  // #12635-2 烟雾交互画笔(-1生成~+1驱散, 默认0.10轻驱散=云交互#2663同款;
+  // 仅Smoke类型面板暴露; Shift临时反转×2)
+  float smokeBrushK = 0.10f;
   float glowR = 0.2196f, glowG = 0.7412f,
         glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
   // 烟花音效总音量 (0~1, 仅 Firework 使用)
@@ -177,8 +180,9 @@ inline bool operator==(const ParticleSettings &a, const ParticleSettings &b) {
          a.emitRadius == b.emitRadius &&
          a.placeYaw == b.placeYaw && a.placePitch == b.placePitch &&
          a.vfxA == b.vfxA && a.vfxB == b.vfxB &&
-         a.vfxC == b.vfxC && a.vfxD == b.vfxD && a.vfxE == b.vfxE &&
-         a.vfxF == b.vfxF && a.glowR == b.glowR && a.glowG == b.glowG &&
+          a.vfxC == b.vfxC && a.vfxD == b.vfxD && a.vfxE == b.vfxE &&
+          a.vfxF == b.vfxF && a.smokeBrushK == b.smokeBrushK &&
+          a.glowR == b.glowR && a.glowG == b.glowG &&
          a.glowB == b.glowB && a.fwSfxVolume == b.fwSfxVolume &&
          a.fwMaxRandomKinds == b.fwMaxRandomKinds &&
          a.viewAngle == b.viewAngle &&
@@ -559,6 +563,7 @@ private:
   float vfxD_ = 0.6f; // 水波衰减速度（默认 0.60）
   float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
   float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 0.6; 见 getDefaultVfxF)
+  float smokeBrushK_ = 0.10f;   // #12635-2 烟雾交互画笔(-1生成~+1驱散)
   float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
   float fwSfxVolume_ = 1.0f;    // 烟花音效音量 0~1
   int fwMaxRandomKinds_ = 3;    // 随机模型同时种类 1~10

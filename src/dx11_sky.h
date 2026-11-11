@@ -14,6 +14,7 @@
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
 struct ID3D11ShaderResourceView;
+struct ID3D11SamplerState;   // #2669 noise3DSampler返回(前向声明, 与上同式)
 
 namespace dx11sky {
 
@@ -32,6 +33,11 @@ float cloudTrailBrushK();   // #2663二十二轮 |滑条| 0-1 (march 竖窗厚�
 //     钳幅 (滑条激活时; 驱散侧全额饱和=完全穿透), 滑条关仅3D注入时上限=1。
 //   每帧调用; 场内经风平流/波前输运/双τ衰减/湍流消散统一演化; ring 16 满丢弃。
 void trailSplatInject(float wx, float wz, float radiusM, float strength);
+
+// ── #2669 烟雾3D体积云: 云噪声3D资产共享桥接 ──
+// 128³ Perlin-Worley + mip链(lazy后台烘焙; 未就绪=null → march端均匀降级)
+ID3D11ShaderResourceView* noise3DSrvLazy();
+ID3D11SamplerState* noise3DSampler();   // linear+wrap 3D采样器(烘焙就绪恒有)
 
 // #2663六轮 云轨迹交互显示 (#12567×3): ImGui 前景层画消费侧种子线轨迹
 // (青线2s渐隐+白点) 与最新stamp半径 (黄圈, 云带应从黄圈处平滑渐宽),

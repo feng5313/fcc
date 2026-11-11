@@ -1161,6 +1161,25 @@ public:
     }
     // 只读访问 — 单粒子渲染导出(model_rpc)把主系统天气光照同步到FS实例用
     float weatherLightR() const { return weatherLightR_; }
+
+    // #2669 烟雾3D体积云: 天空光照快照(S3 march消费 — 与天空云层同源光照;
+    // 无天空线框=固定柔和斜上光维持体积层次)
+    void setSmokeSkyLight(const float sunDir[3], float sunI,
+                          const float sunCol[3], float dayF, float flash) {
+        smokeSunDir_[0] = sunDir[0];
+        smokeSunDir_[1] = sunDir[1];
+        smokeSunDir_[2] = sunDir[2];
+        smokeSunI_ = sunI;
+        smokeSunCol_[0] = sunCol[0];
+        smokeSunCol_[1] = sunCol[1];
+        smokeSunCol_[2] = sunCol[2];
+        smokeDayF_ = dayF;
+        smokeFlash_ = flash;
+    }
+    // #12635-2 烟雾交互画笔强度(参照云交互#2663 cloudMouseBrush):
+    // 正=鼠标划过驱散, 负=增强; UI滑条写, S2 stamp消费; Shift反转在render端
+    void setSmokeBrushK(float k) { smokeBrushK_ = k; }
+    float smokeBrushK() const { return smokeBrushK_; }
     float weatherLightG() const { return weatherLightG_; }
     float weatherLightB() const { return weatherLightB_; }
 
@@ -1352,6 +1371,10 @@ public:
     /// 返回true=CS已就绪(或换装成功); false=blob仍在途/换装失败
     /// (本帧跳过粒子dispatch)。
     bool ensureAdoptInitProgs();
+
+    /// (#2669) 烟雾3D体积云资源幂等重建(aq档位/域尺寸变化触发; 失败置
+    /// smokeCloudBroken本运行禁用) — render端管线块消费
+    bool ensureSmokeCloudRT();
 #endif
 
     /// base 形态程序集构建(静态, 不依赖系统实例状态) — 用
@@ -1612,6 +1635,29 @@ private:
         // (#2345) 128B槽版 — 粒子池stride128结构化UAV的元素单位=块序号,
         // uint版对其FirstElement/NumElements单位错位(越界E_INVALIDARG)
         ID3D11ComputeShader* csZeroFill128 = nullptr;
+
+        // ---- #2669 烟雾3D体积云 (S1 splat CS / S2 merge CS / S3 march+up PS) ----
+        ID3D11ComputeShader* csSmokeSplat = nullptr;   // S1: 粒子→3D网格原子累加
+        ID3D11ComputeShader* csSmokeMerge = nullptr;   // S2: 场演化(增量合并/平流/τ/交互)
+        ID3D11VertexShader* vsSmokeTri = nullptr;      // 全屏大三角(S3/S3b; 自持防TDR)
+        ID3D11PixelShader* psSmokeMarch = nullptr;     // S3: 全屏3D体积march
+        ID3D11PixelShader* psSmokeUp = nullptr;        // S3b: 上采样over(acc直接)
+        ID3D11Buffer* cbSmokeCloud = nullptr;          // SmokeCloudCB 144B(b1共用)
+        ID3D11Buffer* smokeAccBuf = nullptr;           // S1增量 StructuredBuffer<uint4>
+        ID3D11UnorderedAccessView* smokeAccUav = nullptr;
+        ID3D11ShaderResourceView* smokeAccSrv = nullptr;  // S2读(增量)
+        // 3D密度场 ping-pong (RGBA16F; S2写UAV读SRV, S3读SRV)
+        ID3D11Texture3D* smokeFieldTex[2] = {nullptr, nullptr};
+        ID3D11UnorderedAccessView* smokeFieldUav[2] = {nullptr, nullptr};
+        ID3D11ShaderResourceView* smokeFieldSrv[2] = {nullptr, nullptr};
+        int smokeFieldCur = 0;                          // 演化后场(S3消费)
+        int smokeGN[3] = {0, 0, 0};                     // 体素数(档位变化重建)
+        // 半分辨率volRT(S3输出/S3b采样)
+        ID3D11Texture2D* smokeVolTex = nullptr;
+        ID3D11RenderTargetView* smokeVolRtv = nullptr;
+        ID3D11ShaderResourceView* smokeVolSrv = nullptr;
+        int smokeVolW = 0, smokeVolH = 0;
+        bool smokeCloudBroken = false;                  // 资源/编译失败本运行禁用
 
         // ---- 采样器 (表2D: s0..s3 静态4态) ----
         ID3D11SamplerState* samplers[dxb::kSamplerCount] = {};
@@ -2206,6 +2252,18 @@ private:
     // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float weatherLightR_ = 1.0f, weatherLightG_ = 1.0f, weatherLightB_ = 1.0f;  // #10077 天气光照色
+    // #2669 烟雾体积云光照快照(无天空/FS系统=固定柔和斜上光维持体积层次;
+    // DComp独立层恒等光语义同#2367 weatherLight)
+    float smokeSunDir_[3] = {0.30f, 0.70f, 0.60f};
+    float smokeSunI_ = 0.5f;   // 柔和斜上光(主系统每帧被weather快照覆盖)
+    float smokeSunCol_[3] = {1.0f, 1.0f, 1.0f};
+    float smokeDayF_ = 1.0f, smokeFlash_ = 0.0f;
+    float smokeBrushK_ = 0.10f;   // #12635-2 烟雾交互(默认0.1=云交互同款轻驱散)
+    // 交互鼠标快照(update端mdActive(E2E)覆盖env_.mouseWorld*; render端CB消费)
+    float smokeMouseX_ = 0.0f, smokeMouseY_ = 0.0f;
+    bool smokeMouseOn_ = false;
+    // 无活粒子后的余烟衰减窗(render端维护: 有活粒子刷新6s, 余烟τ=1.8s渐散)
+    float smokeFadeTimer_ = 0.0f;
     float envAmbientCoef_ = 0.8f;
 
     // 内部: 上传发射器数据到GPU

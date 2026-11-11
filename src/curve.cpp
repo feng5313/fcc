@@ -1291,6 +1291,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.vfxD          = pj.value("vfxD", ps.vfxD);
     ps.vfxE          = pj.value("vfxE", ps.vfxE);
     ps.vfxF          = pj.value("vfxF", ps.vfxF);
+    ps.smokeBrushK   = std::clamp(pj.value("smokeBrushK", ps.smokeBrushK), -1.0f, 1.0f);
     ps.glowR         = pj.value("glowR", ps.glowR);
     ps.glowG         = pj.value("glowG", ps.glowG);
     ps.glowB         = pj.value("glowB", ps.glowB);
@@ -1863,6 +1864,7 @@ static json particleSettingsToJson(const particles::ParticleSettings &ps) {
     p["placeYaw"] = round6(ps.placeYaw);
     p["placePitch"] = round6(ps.placePitch);
     p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
+    p["smokeBrushK"] = round6(ps.smokeBrushK);   // #12635-2 烟雾交互画笔
     p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
     p["fwSfxVolume"] = round6(ps.fwSfxVolume);
     p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
@@ -2772,6 +2774,7 @@ static std::string serializeSingleImage(
       p["paramMass"] = round6(ps.paramMass);
       p["pixelCollision"] = ps.pixelCollision;
       p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
+      p["smokeBrushK"] = round6(ps.smokeBrushK);   // #12635-2 烟雾交互画笔
       p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
       p["fwSfxVolume"] = round6(ps.fwSfxVolume);
       p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;

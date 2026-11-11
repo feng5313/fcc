@@ -33,6 +33,9 @@
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
 #include "../platform_time.h"    // platformGetTime (#2655 FAILED日志节流)
+#include "../adaptive_quality.h"  // #2669 aq::effectiveMode(烟雾体积云分辨率/步数分级)
+#include "../dx11_sky.h"          // #2669 noise3DSrvLazy/noise3DSampler(云噪声3D桥接)
+#include <windows.h>             // #12635-2 GetAsyncKeyState(烟雾交互Shift反转, 云交互#2663同源)
 #include "../scene_snapshot.h"   // (#2563) lightScene 快照改共享场景快照服务 /*[S1#2563]*/
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
@@ -1431,6 +1434,149 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 }
 
 // ============================================================================
+// (#2669) 烟雾3D体积云资源幂等重建 — aq::effectiveMode分档(分级比例同云层
+// qualityFor: Low/Mid 25% High 58%): volRT百分比/march步数6/8/10/体素32/28/24px/
+// nz 32/40/48。域=世界域(screenW_/screenH_, 与粒子VS NDC换算同源, 非RT尺寸);
+// volRT=粒子RT×pct(march输出, S3b上采样回主RT)。档位/尺寸变化→释放重建;
+// 重建即清场(Texture3D/Buffer初始内容未定义→CreateUAV后ClearUAV归零);
+// 任一创建失败→smokeCloudBroken本运行禁用。主线程render内调用(#2217铁律)。
+// ============================================================================
+bool ParticleSystem::ensureSmokeCloudRT() {
+    if (gpu_->smokeCloudBroken) return false;
+    if (!g_dx11.device || !g_dx11.context) return false;
+    const int m = aq::effectiveMode();
+    int pct = 58, vox = 24, nz = 48;
+    if (m == (int)aq::Mode::Low)      { pct = 25; vox = 32; nz = 32; }
+    else if (m == (int)aq::Mode::Mid) { pct = 25; vox = 28; nz = 40; }
+    const float ww = (float)std::max(screenW_, 2);
+    const float wh = (float)std::max(screenH_, 2);
+    const int nx = std::clamp((int)(ww * 2.0f / (float)vox + 0.5f), 64, 512);
+    const int ny = std::clamp((int)(wh * 2.0f / (float)vox + 0.5f), 48, 320);
+    int vw = std::max(gpu_->rtW, 8) * pct / 100;
+    int vh = std::max(gpu_->rtH, 8) * pct / 100;
+    if (vw < 8) vw = 8;
+    if (vh < 8) vh = 8;
+    auto& g = *gpu_;
+    if (g.cbSmokeCloud && g.smokeAccBuf && g.smokeAccUav && g.smokeAccSrv &&
+        g.smokeFieldTex[0] && g.smokeFieldTex[1] && g.smokeFieldUav[0] &&
+        g.smokeFieldUav[1] && g.smokeFieldSrv[0] && g.smokeFieldSrv[1] &&
+        g.smokeVolTex && g.smokeVolRtv && g.smokeVolSrv &&
+        g.smokeGN[0] == nx && g.smokeGN[1] == ny && g.smokeGN[2] == nz &&
+        g.smokeVolW == vw && g.smokeVolH == vh)
+        return true;   // 就绪快路径
+    // ---- 释放重建 ----
+    SAFE_RELEASE(g.cbSmokeCloud);
+    SAFE_RELEASE(g.smokeAccUav); SAFE_RELEASE(g.smokeAccSrv);
+    SAFE_RELEASE(g.smokeAccBuf);
+    for (int i = 0; i < 2; i++) {
+        SAFE_RELEASE(g.smokeFieldUav[i]);
+        SAFE_RELEASE(g.smokeFieldSrv[i]);
+        SAFE_RELEASE(g.smokeFieldTex[i]);
+    }
+    SAFE_RELEASE(g.smokeVolRtv); SAFE_RELEASE(g.smokeVolSrv);
+    SAFE_RELEASE(g.smokeVolTex);
+    g.smokeFieldCur = 0;
+    g.smokeGN[0] = nx; g.smokeGN[1] = ny; g.smokeGN[2] = nz;
+    g.smokeVolW = vw; g.smokeVolH = vh;
+    // CB 144B(SmokeCloudCB, S1/S2/S3共用b1)
+    if (!(g.cbSmokeCloud = createCb(sizeof(dxb::SmokeCloudCB))))
+        goto smoke_fail;
+    // S1增量 StructuredBuffer<uint4>(定点累加, BioGrid同款原子通路)
+    const UINT accN = (UINT)nx * ny * nz;
+    {
+        D3D11_BUFFER_DESC d = {};
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.ByteWidth = accN * 16;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        d.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &g.smokeAccBuf)) ||
+            !g.smokeAccBuf) {
+            dbgPrint("[smoke3d] fail@accBuf %ux%ux%d=%uB\n", nx, ny, nz, d.ByteWidth);
+            goto smoke_fail;
+        }
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = DXGI_FORMAT_UNKNOWN;   // structured buffer必须UNKNOWN(结构由shader stride定义)
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = accN;
+        if (FAILED(g_dx11.device->CreateUnorderedAccessView(
+                g.smokeAccBuf, &ud, &g.smokeAccUav))) {
+            dbgPrint("[smoke3d] fail@accUav\n");
+            goto smoke_fail;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = DXGI_FORMAT_UNKNOWN;   // 同上(structured SRV)
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = accN;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(
+                g.smokeAccBuf, &sd, &g.smokeAccSrv))) {
+            dbgPrint("[smoke3d] fail@accSrv\n");
+            goto smoke_fail;
+        }
+    }
+    // 3D密度场 ping-pong(RGBA16F: rgb=色加权和, a=密度)
+    for (int i = 0; i < 2; i++) {
+        D3D11_TEXTURE3D_DESC d = {};
+        d.Width = (UINT)nx; d.Height = (UINT)ny; d.Depth = (UINT)nz;
+        d.MipLevels = 1; d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(g_dx11.device->CreateTexture3D(&d, nullptr, &g.smokeFieldTex[i])) ||
+            !g.smokeFieldTex[i]) {
+            dbgPrint("[smoke3d] fail@fieldTex%d %dx%dx%d\n", i, nx, ny, nz);
+            goto smoke_fail;
+        }
+        if (FAILED(g_dx11.device->CreateUnorderedAccessView(
+                g.smokeFieldTex[i], nullptr, &g.smokeFieldUav[i])) ||
+            FAILED(g_dx11.device->CreateShaderResourceView(
+                g.smokeFieldTex[i], nullptr, &g.smokeFieldSrv[i]))) {
+            dbgPrint("[smoke3d] fail@fieldView%d\n", i);
+            goto smoke_fail;
+        }
+        const float fz[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // 清场(初始内容未定义)
+        g_dx11.context->ClearUnorderedAccessViewFloat(g.smokeFieldUav[i], fz);
+    }
+    // volRT(S3 march输出/S3b采样)
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = (UINT)vw; d.Height = (UINT)vh;
+        d.MipLevels = 1; d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&d, nullptr, &g.smokeVolTex)) ||
+            !g.smokeVolTex ||
+            FAILED(g_dx11.device->CreateRenderTargetView(
+                g.smokeVolTex, nullptr, &g.smokeVolRtv)) ||
+            FAILED(g_dx11.device->CreateShaderResourceView(
+                g.smokeVolTex, nullptr, &g.smokeVolSrv))) {
+            dbgPrint("[smoke3d] fail@volRT %dx%d\n", vw, vh);
+            goto smoke_fail;
+        }
+        const float fz[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        g_dx11.context->ClearRenderTargetView(g.smokeVolRtv, fz);
+    }
+    dbgPrint("[smoke3d] 资源就绪: 网格%dx%dx%d(vox=%dpx) volRT=%dx%d(pct=%d) acc=%.1fMB\n",
+             nx, ny, nz, vox, vw, vh, pct, accN * 16.0f / 1048576.0f);
+    return true;
+smoke_fail:
+    SAFE_RELEASE(g.cbSmokeCloud);
+    SAFE_RELEASE(g.smokeAccUav); SAFE_RELEASE(g.smokeAccSrv);
+    SAFE_RELEASE(g.smokeAccBuf);
+    for (int i = 0; i < 2; i++) {
+        SAFE_RELEASE(g.smokeFieldUav[i]);
+        SAFE_RELEASE(g.smokeFieldSrv[i]);
+        SAFE_RELEASE(g.smokeFieldTex[i]);
+    }
+    SAFE_RELEASE(g.smokeVolRtv); SAFE_RELEASE(g.smokeVolSrv);
+    SAFE_RELEASE(g.smokeVolTex);
+    g.smokeGN[0] = g.smokeGN[1] = g.smokeGN[2] = 0;
+    g.smokeVolW = g.smokeVolH = 0;
+    g.smokeCloudBroken = true;
+    dbgPrint("[smoke3d] !!! 资源创建失败 — 本运行禁用烟雾3D体积云\n");
+    return false;
+}
+
+// ============================================================================
 // 渲染粒子 — 全部draw pass [GL render() 5221-5970 逐行对应]
 // 计算侧(compact/sort/分类计数回读)已在update()内完成。
 // textureAtlas参数: GL句柄在DX域不可用(接口兼容保留), 实际图集SRV由
@@ -2266,27 +2412,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 meshHostRestore();   // #2597 B2: 归位uber
             }
 
-            // ── 烟雾(t12)专批: 预乘over无深度(同旧mega语义; 排序键=-z) ──
-            if (meshCounts_[12] > 0 && (mask & (1ull << 12)) != 0 &&
-                drawSmokePad_ > 0) {
-                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1,
-                                          &gpu_->typeIdxSrv[3]);   // smoke域段视图
-                meshHostBind(12);   // #2597 B2: 烟雾宿主
-                mp.uCurrentType = 12;
-                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                // (#2587) 烟volBox=单mesh无变体表: fallback=meshCounts_[12]全宽
-                // (36顶点=12三角形)。/10是十变体合并家族的VS单变体寻址契约
-                // (鸟5/虫16/雪8/鱼6, 与info[].z同源L1646) — 烟套用=每实例
-                // 只画3顶点=1个三角形=斜对角切半面片(大粒子实测+FS探针
-                // 零片元实锤; 旧mega fallback=全宽无此bug=B1专批引入回归)
-                const int sd = (meshVarMaxVerts_[12] > 0) ? meshVarMaxVerts_[12]
-                                                          : meshCounts_[12];
-                ctx->DrawInstanced(sd, drawSmokePad_, 0, 0);
-                mp.uCurrentType = -1;
-                uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
-                meshHostRestore();   // #2597 B2: 归位uber
-            }
+            // ── 烟雾(t12)专批 — (#2669)退役: 旧volBox mesh路径(vs/fs_mesh_smoke)
+            // 已删除, t12全变体改走全屏3D体积云管线(S1 splat→S2演化→S3 march
+            // →S3b上采样), 见Pass 1a03(纸片pass后); 本块保留位置注释防回退 ──
         }
 
         // ===== Pass 1a01: 纸片(t3)真深度通道 (防z-fighting) =====
@@ -2325,7 +2453,145 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         }
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     }
-    rMark2(1);   // mesh pass完成(含t15体积raymarch)
+
+    // ===== Pass 1a03: (#2669) 烟雾(t12)全屏3D体积云 =====
+    // S1 cs_smoke_splat: 粒子→3D密度网格原子累加(BioGrid同款uint4定点;
+    //   单粒子=3D影响范围+渲染属性代理)
+    // S2 cs_smoke_merge: 场演化(增量kIn稳态/6邻域扩散/τ=1.8s衰减/交互画笔;
+    //   全UAV链 u0=acc读/u1=新场写/u2=旧场读 — 实测render阶段CS读SRV异常,
+    //   UAV链顺序dispatch一致=标准compute管线模式)
+    // S3 fs_smoke_march: volRT全屏体积raymarch(ps_clouds技术栈: coverage门/
+    //   3D噪声雕刻/高度pow/6向锥太阳od/Beer·Powder/能量守恒)
+    // S3b fs_smoke_up: 半分volRT→主RT上采样(acc直接over=acc+bg·T)
+    // 放mesh pass后: S3/S3b切换VS/PS, 纸片块"沿用meshVS绑定"假设不受影响;
+    // 烟雾体积介质覆盖不透明mesh=物理正确。bb pass自持设置不受影响。
+    if (!gpu_->smokeCloudBroken &&
+        gpu_->csSmokeSplat && gpu_->csSmokeMerge && gpu_->vsSmokeTri &&
+        gpu_->psSmokeMarch && gpu_->psSmokeUp &&
+        (drawSmokePad_ > 0 || smokeFadeTimer_ > 0.0f) &&
+        ensureSmokeCloudRT()) {
+        const float sdt = std::max(env_.deltaTime, 0.001f);
+        // 余烟衰减窗: 有活粒子刷新6s; 无活粒子后场继续τ渐散(τ=1.8s, 6s≈3.3τ归零)
+        smokeFadeTimer_ = (drawSmokePad_ > 0) ? 6.0f : (smokeFadeTimer_ - sdt);
+        const int mLv = aq::effectiveMode();
+        const float marchK =
+            (mLv == (int)aq::Mode::Low) ? 6.0f :
+            (mLv == (int)aq::Mode::Mid) ? 8.0f : 10.0f;
+        // 天空云噪声3D桥接(lazy后台烘焙; null=march端均匀降级)
+        ID3D11ShaderResourceView* noiseSrv = dx11sky::noise3DSrvLazy();
+        // ---- CB组装(SmokeCloudCB 144B; S1/S2/S3共用b1) ----
+        dxb::SmokeCloudCB sc = {};
+        sc.uGrid[0] = (float)gpu_->smokeGN[0];
+        sc.uGrid[1] = (float)gpu_->smokeGN[1];
+        sc.uGrid[2] = (float)gpu_->smokeGN[2];
+        sc.uGrid[3] = (float)std::max(drawSmokePad_, 0);   // S1实例数上限
+        sc.uDomain[0] = (float)std::max(screenW_, 2) * 0.5f;   // 世界域半宽(与VS NDC同源)
+        sc.uDomain[1] = (float)std::max(screenH_, 2) * 0.5f;
+        sc.uDomain[2] = 80.0f;   // 深度半域px=粒子z物理钳制域(fire_smoke_cloud clamp±80)
+        sc.uDomain[3] = sdt;
+        {
+            int emN = (int)emitters_.size();
+            if (emN > 64) emN = 64;
+            sc.uInject[0] = 1.0f - expf(-sdt / 0.5f);   // kIn稳态注入
+            sc.uInject[1] = (float)emN;
+            sc.uInject[2] = typeVfx_[12][0];   // vfxA密度
+            sc.uInject[3] = typeVfx_[12][1];   // vfxB扩散/体积
+        }
+        // 风: xy=0(粒子物理自身受微风系数默认0=不漂移, 场平流≠粒子运动会双像;
+        // 场由每帧splat跟随+升腾分量驱动) z=升腾(vfxC烟组0~10→0~80px/s)
+        float bk = std::clamp(smokeBrushK_, -1.0f, 1.0f);
+        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) bk = -bk * 2.0f;   // Shift反转增强(云交互#2663同款)
+        sc.uEvolve[0] = 0.0f;
+        sc.uEvolve[1] = 0.0f;
+        sc.uEvolve[2] = typeVfx_[12][2] * 8.0f;
+        sc.uEvolve[3] = bk;
+        sc.uMouse[0] = smokeMouseX_;
+        sc.uMouse[1] = smokeMouseY_;
+        sc.uMouse[2] = 320.0f * std::max(env_.mouseRadiusScale, 0.1f);
+        sc.uMouse[3] = env_.time;
+        sc.uSun[0] = smokeSunDir_[0]; sc.uSun[1] = smokeSunDir_[1];
+        sc.uSun[2] = smokeSunDir_[2]; sc.uSun[3] = smokeSunI_;
+        sc.uSunCol[0] = smokeSunCol_[0]; sc.uSunCol[1] = smokeSunCol_[1];
+        sc.uSunCol[2] = smokeSunCol_[2]; sc.uSunCol[3] = smokeDayF_;
+        sc.uAmb[0] = weatherLightR_; sc.uAmb[1] = weatherLightG_;
+        sc.uAmb[2] = weatherLightB_; sc.uAmb[3] = smokeFlash_;
+        sc.uMarch[0] = noiseSrv ? 1.0f : 0.0f;
+        sc.uMarch[1] = marchK;
+        sc.uMarch[2] = typeVfx_[12][3];   // 云组szHi(vfxD; S1云组size重映射VS同源)
+        sc.uMarch[3] = (float)gpu_->smokeVolH;
+        uploadCb(gpu_->cbSmokeCloud, &sc, sizeof(sc));
+        // ---- S1: 粒子→3D网格原子累加(活粒子在场才dispatch) ----
+        // acc无条件先清零: 衰减窗路径(无活粒子)S1不跑, 残留acc会让S2重复注入
+        const UINT accZero[4] = {0, 0, 0, 0};
+        ctx->ClearUnorderedAccessViewUint(gpu_->smokeAccUav, accZero);
+        if (drawSmokePad_ > 0) {
+            ctx->CSSetShader(gpu_->csSmokeSplat, nullptr, 0);
+            ID3D11ShaderResourceView* s1P = gpu_->particles.srv;   // t0粒子池
+            ID3D11ShaderResourceView* s1E = gpu_->emitters.srv;    // t3发射器表
+            ID3D11ShaderResourceView* s1T = gpu_->typeIdxSrv[3];   // t6域3列表
+            ctx->CSSetShaderResources(0, 1, &s1P);
+            ctx->CSSetShaderResources(3, 1, &s1E);
+            ctx->CSSetShaderResources(6, 1, &s1T);
+            ctx->CSSetUnorderedAccessViews(0, 1, &gpu_->smokeAccUav, nullptr);
+            ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSmokeCloud);
+            ctx->Dispatch((drawSmokePad_ + 63) / 64, 1, 1);
+        }
+        // ---- S2: 场演化(平流/扩散/τ/画笔; ping-pong) ----
+        // 全UAV链: u0=acc读(S1写)/u1=新场写/u2=旧场读(手动三线性) —
+        // 实测render阶段CS读SRV断(PS读有值/CS读0), UAV链顺序dispatch一致
+        const int dst = 1 - gpu_->smokeFieldCur;
+        ctx->CSSetShader(gpu_->csSmokeMerge, nullptr, 0);
+        ID3D11UnorderedAccessView* s2Uavs[3] = {
+            gpu_->smokeAccUav, gpu_->smokeFieldUav[dst],
+            gpu_->smokeFieldUav[gpu_->smokeFieldCur]};
+        ctx->CSSetUnorderedAccessViews(0, 3, s2Uavs, nullptr);
+        ID3D11SamplerState* s2Smp = gpu_->samplers[dxb::kSmpLinearClamp];
+        ctx->CSSetSamplers(0, 1, &s2Smp);
+        ctx->Dispatch((gpu_->smokeGN[0] + 3) / 4, (gpu_->smokeGN[1] + 3) / 4,
+                      (gpu_->smokeGN[2] + 3) / 4);
+        ID3D11UnorderedAccessView* nullUav3[3] = {nullptr, nullptr, nullptr};
+        ID3D11ShaderResourceView* nullSrv1 = nullptr;
+        ctx->CSSetUnorderedAccessViews(0, 3, nullUav3, nullptr);   // u0/u1/u2
+        ctx->CSSetShaderResources(dxb::kCSmokeFieldSrc, 1, &nullSrv1);
+        gpu_->smokeFieldCur = dst;
+        // ---- S3: volRT全屏march(bsNone直写, 无深度) ----
+        D3D11_VIEWPORT vpV = {0, 0, (FLOAT)gpu_->smokeVolW,
+                              (FLOAT)gpu_->smokeVolH, 0.0f, 1.0f};
+        ctx->OMSetRenderTargets(1, &gpu_->smokeVolRtv, nullptr);
+        ctx->RSSetViewports(1, &vpV);
+        ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+        ctx->VSSetShader(gpu_->vsSmokeTri, nullptr, 0);
+        ctx->PSSetShader(gpu_->psSmokeMarch, nullptr, 0);
+        ID3D11ShaderResourceView* s3Srv[2] = {
+            gpu_->smokeFieldSrv[gpu_->smokeFieldCur], noiseSrv};
+        ctx->PSSetShaderResources(dxb::kTSmokeField, 2, s3Srv);   // t47场/t48噪声
+        ID3D11SamplerState* s3Smp[2] = {
+            gpu_->samplers[dxb::kSmpLinearClamp],
+            gpu_->samplers[dxb::kSmpLinearWrap]};   // s1=3D噪声wrap(表内s2)
+        ctx->PSSetSamplers(0, 2, s3Smp);
+        ctx->PSSetConstantBuffers(1, 1, &gpu_->cbSmokeCloud);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* nullSrv47[2] = {nullptr, nullptr};
+        ctx->PSSetShaderResources(dxb::kTSmokeField, 2, nullSrv47);
+        // ---- S3b: 上采样over回主粒子RT ----
+        // volRT.rgb=acc(T加权辐射=视线最终色,预乘语义) → over: acc+bg·T
+        ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
+        ctx->RSSetViewports(1, &vp);
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0);
+        ctx->PSSetShader(gpu_->psSmokeUp, nullptr, 0);
+        ID3D11ShaderResourceView* s3bSrv[1] = {gpu_->smokeVolSrv};
+        ctx->PSSetShaderResources(0, 1, s3bSrv);   // t0=volRT
+        ID3D11SamplerState* s1Restore = gpu_->samplers[dxb::kSmpPointClamp];
+        ctx->PSSetSamplers(1, 1, &s1Restore);   // 恢复表s1(S3污染成wrap)
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* nullSrv0[1] = {nullptr};
+        ctx->PSSetShaderResources(0, 1, nullSrv0);
+        rtContent = true;   // FXAA内容门控
+    }
+    rMark2(1);   // mesh pass完成(含t15体积raymarch+#2669烟雾3D体积云)
 
     // ===== Pass 2: Billboard (Spark/Lightning/Fire/Firework; 飞鸟/鱼群走mesh pass) =====
     const uint64_t bbMask = (1ull << 4) | (1ull << 9) | (1ull << 10) | (1ull << 13);
