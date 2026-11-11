@@ -517,6 +517,8 @@ private:
     // 仅在渲染线程 VIDEO_RECONFIG 时读取（只读属性，无写反馈循环）。
     // frameW()/frameH() 据此返回显示尺寸（90/270 时对调宽高）。
     std::atomic<int> m_displayRotate{0};
+    // (#2665) 元数据旋转=mpv总rotate-用户video-rotate: wid期宿主几何互换只认它
+    std::atomic<int> m_metaRotate{0};
     double m_duration = 0;
     double m_position = 0;
     double m_speed = 1.0;

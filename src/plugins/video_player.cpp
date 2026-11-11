@@ -2898,9 +2898,11 @@ void VideoPlayer::applyWidTransform(int deg, bool flipH) {
     mpv_set_property_string(m_mpv, "video-rotate", rotStr);
     mpv_set_property_string(m_mpv, "video-flip-horizontal", flipH ? "yes" : "no");
     if (m_widRotDeg % 180 == 90) {
+        // mpv的width/height是旋转后(已互换)的显示参数 — 取未旋转源尺寸
+        // 用video-params/w|h(解码器参数, 恒源朝向), 与宿主base几何语义一致
         int64_t fw = 0, fh = 0;
-        mpv_get_property(m_mpv, "width", MPV_FORMAT_INT64, &fw);
-        mpv_get_property(m_mpv, "height", MPV_FORMAT_INT64, &fh);
+        mpv_get_property(m_mpv, "video-params/w", MPV_FORMAT_INT64, &fw);
+        mpv_get_property(m_mpv, "video-params/h", MPV_FORMAT_INT64, &fh);
         if (fw <= 0) fw = m_frameW;
         if (fh <= 0) fh = m_frameH;
         if (fw > 0 && fh > 0) {
@@ -4285,6 +4287,12 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 int rot = 0;
                 if (r) { rot = atoi(r) % 360; if (rot < 0) rot += 360; mpv_free(r); }
                 self->m_displayRotate.store(rot, std::memory_order_relaxed);
+                // (#2665) mpv的rotate含用户video-rotate(总角) — wid期宿主几何需
+                // 源朝向尺寸(用户旋转归宿主矩形swap+mpv aspect互换负责),
+                // 元数据旋转=总角-用户角; 否则frameW/H互换触发宿主重fit=画面缩小
+                self->m_metaRotate.store(
+                    ((rot - self->m_widRotDeg) % 360 + 360) % 360,
+                    std::memory_order_relaxed);
             }
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
@@ -4326,27 +4334,35 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             else if (strcmp(prop->name, "width") == 0 && prop->format == MPV_FORMAT_INT64) {
                 // 无条件接受 width：迟到的旧文件尺寸即便满足 publish 前置条件，
                 // 也会被 m_loadedPath==m_currentPath 校验 + pathEpoch 拦下。
-                frameW = (int)*(int64_t*)prop->data; hasVideo = true;
-                dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
-                // (#2665) 旋转态下分辨率变化 → 互换aspect需按新尺寸重发
-                if (self && self->m_widEmbed && self->m_widRotDeg % 180 == 90 &&
-                    frameW > 0 && frameH > 0)
-                    self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
+                // (#2665) wid旋转态(90/270)下 mpv的width/height=旋转后互换的
+                // 显示参数, 不是源尺寸 — 宿主据此重fit会逐次缩小画面(实锤: 旋转
+                // 300ms后461x768塌成614x346=×0.75) → 旋转态不采纳本事件,
+                // 源尺寸由video-params/w|h维护。
+                if (!(self && self->m_widEmbed && self->m_widRotDeg % 180 == 90)) {
+                    frameW = (int)*(int64_t*)prop->data; hasVideo = true;
+                    dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
+                }
             }
             else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
-                frameH = (int)*(int64_t*)prop->data;
-                dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
-                if (self && self->m_widEmbed && self->m_widRotDeg % 180 == 90 &&
-                    frameW > 0 && frameH > 0)
-                    self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
+                if (!(self && self->m_widEmbed && self->m_widRotDeg % 180 == 90)) {
+                    frameH = (int)*(int64_t*)prop->data;
+                    dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
+                }
             }
             else if (strcmp(prop->name, "video-params/w") == 0 && prop->format == MPV_FORMAT_INT64) {
                 int nw = (int)*(int64_t*)prop->data;
                 if (nw > 0) { frameW = nw; hasVideo = true; }
+                // (#2665) 旋转态下源尺寸变化(流中换分辨率) → 互换aspect按新源重发
+                if (self && self->m_widEmbed && self->m_widRotDeg % 180 == 90 &&
+                    frameW > 0 && frameH > 0)
+                    self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
             }
             else if (strcmp(prop->name, "video-params/h") == 0 && prop->format == MPV_FORMAT_INT64) {
                 int nh = (int)*(int64_t*)prop->data;
                 if (nh > 0) frameH = nh;
+                if (self && self->m_widEmbed && self->m_widRotDeg % 180 == 90 &&
+                    frameW > 0 && frameH > 0)
+                    self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
             }
             else if (strcmp(prop->name, "video-out-params/w") == 0 && prop->format == MPV_FORMAT_INT64 && self) {
                 // 滤镜链输出宽（管线最终帧, 与窗口无关）— VR 模式 frameW 覆写用
@@ -4541,7 +4557,11 @@ int VideoPlayer::frameW() const {
     case 2: case 4: case 6: h = (m_frameH + 1) / 2; break;   // TB
     default: break;
     }
-    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90) ? h : w;
+    // (#2665) wid期互换只认元数据旋转(m_metaRotate): 用户旋转由宿主矩形swap+
+    // mpv aspect负责 — 若按总角互换, 宿主wid块会把互换尺寸当源尺寸重fit=缩小
+    int swapRot = m_widEmbed ? m_metaRotate.load(std::memory_order_relaxed)
+                             : m_displayRotate.load(std::memory_order_relaxed);
+    return (swapRot % 180 == 90) ? h : w;
 }
 
 int VideoPlayer::frameH() const {
@@ -4551,7 +4571,9 @@ int VideoPlayer::frameH() const {
     case 2: case 4: case 6: h = (m_frameH + 1) / 2; break;
     default: break;
     }
-    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90) ? w : h;
+    int swapRot = m_widEmbed ? m_metaRotate.load(std::memory_order_relaxed)
+                             : m_displayRotate.load(std::memory_order_relaxed);
+    return (swapRot % 180 == 90) ? w : h;
 }
 
 bool VideoPlayer::gpuInteropActive() const {
