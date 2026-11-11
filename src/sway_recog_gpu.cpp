@@ -219,6 +219,17 @@ void segArcPts(const Env& env, const Seg& s, float inv,
     au.push_back(uR); av.push_back(s.baseV);
 }
 
+// 分割诊断打印关卡(env FCC_SEG_DIAG=1)。控制台直写在管道满时永久阻塞
+// (start /b 无读者场景, #2678 xin死锁同族), 默认关闭。
+static bool segDiagEnabled() {
+    static bool on = [] {
+        char b[8] = {};
+        return !!GetEnvironmentVariableA("FCC_SEG_DIAG", b, sizeof(b)) &&
+               b[0] == '1';
+    }();
+    return on;
+}
+
 /// 单条线框多边形 → 凸起段 (每个上部凸起 = 1 段, 一一对应)
 void splitSegs(const std::vector<Vec2>& poly, bool isForest,
                const RecogParams& rp, std::vector<Seg>& segs) {
@@ -253,19 +264,21 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
 
     // ── 峰候选: 局部极小 + 平台中心化 (光滑贝塞尔输入, 无噪声) ──
     {
-        int nInf = 0;
-        for (int x = env.lo; x <= env.hi; x++)
-            if (top[x] > 1e8f) nInf++;
-        printf("[SEGIN] %s n=%zu x[%.3f,%.3f] y[%.3f,%.3f] cols[%d,%d] inf=%d "
-               "top[lo]=%.3f top[hi]=%.3f\n",
-               isForest ? "F" : "G", poly.size(),
-               poly.empty() ? 0.f : poly.front().x,
-               poly.empty() ? 0.f : poly.front().x,
-               poly.empty() ? 0.f : poly.front().y,
-               poly.empty() ? 0.f : poly.back().y, env.lo, env.hi, nInf,
-               top[env.lo] < 1e8f ? top[env.lo] : -1.f,
-               top[env.hi] < 1e8f ? top[env.hi] : -1.f);
-        fflush(stdout);
+        if (segDiagEnabled()) {
+            int nInf = 0;
+            for (int x = env.lo; x <= env.hi; x++)
+                if (top[x] > 1e8f) nInf++;
+            printf("[SEGIN] %s n=%zu x[%.3f,%.3f] y[%.3f,%.3f] cols[%d,%d] inf=%d "
+                   "top[lo]=%.3f top[hi]=%.3f\n",
+                   isForest ? "F" : "G", poly.size(),
+                   poly.empty() ? 0.f : poly.front().x,
+                   poly.empty() ? 0.f : poly.front().x,
+                   poly.empty() ? 0.f : poly.front().y,
+                   poly.empty() ? 0.f : poly.back().y, env.lo, env.hi, nInf,
+                   top[env.lo] < 1e8f ? top[env.lo] : -1.f,
+                   top[env.hi] < 1e8f ? top[env.hi] : -1.f);
+            fflush(stdout);
+        }
     }
     std::vector<int> peaks;
     for (int x = env.lo + 1; x <= env.hi - 1; x++) {
@@ -365,13 +378,7 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         segArcPts(env, s, inv1, s.arcU, s.arcV);
         segs.push_back(s);
         {
-            static int s_diag = [] {
-                char b[8] = {};
-                return !!GetEnvironmentVariableA("FCC_SEG_DIAG", b,
-                                                 sizeof(b)) &&
-                       b[0] == '1';
-            }();
-            if (s_diag)
+            if (segDiagEnabled())
                 printf("[SEG] %s [%d,%d]FWHM[%d,%d]p%d v=%.3f base=%.3f d=%.3f w=%.4f %s\n",
                        isForest ? "F" : "G", s.xl, s.xr, s.xL, s.xR, s.xp,
                        s.peakV, s.baseV, s.depth, s.width,
