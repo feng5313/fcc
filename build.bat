@@ -282,6 +282,14 @@ if errorlevel 1 (
 )
 copy ..\res\fcc.ico .\ >nul 2>&1
 
+rem #2677 version bump trigger: touch BEFORE the configure step below so the
+rem installer route ALWAYS reconfigures (ZERO_CHECK watches this file via
+rem CMAKE_CONFIGURE_DEPENDS, see bottom of CMakeLists.txt) and the version
+rem auto-increments for every packed setup EXE / MSIX. Placement matters:
+rem before configure => a forced full configure (NEED_CONFIGURE=1) records
+rem the fresh mtime and does NOT bump twice. Non-installer builds skip it.
+if "%BUILD_INSTALLER%"=="1" cmake -E touch version_bump_trigger
+
 rem Determine if reconfigure is needed: not configured / build type mismatch
 rem with cache (#8301: installer is NO LONGER a configure flag - the installer
 rem target is always defined in CMakeLists.txt, so switching between build and

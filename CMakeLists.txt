@@ -1557,4 +1557,18 @@ endif()
 
     message(STATUS "Installer target: cmake --build . --target installer -> ${INSTALLER_FILE_NAME}")
 
-# 2281-P2 version bump reconfigure trigger 
+# 2281-P2 / #2677 version bump reconfigure trigger
+# The version auto-increment at the top of this file runs at CONFIGURE time.
+# Incremental builds skip configure (build.bat) and VS ZERO_CHECK only
+# re-runs cmake when CMakeLists.txt itself changed - daily commits do not
+# always touch it, so installer packing could reuse a stale version forever.
+# Fix: build.bat (installer route) touches this trigger file BEFORE its
+# configure step; ZERO_CHECK tracks it via CMAKE_CONFIGURE_DEPENDS, re-runs
+# cmake and bumps the version before the installer target builds. The touch
+# precedes configure in build.bat so a forced full configure does not bump
+# twice. Plain non-installer builds never touch it (no pointless bumps).
+set(FCC_VERSION_BUMP_TRIGGER "${CMAKE_CURRENT_BINARY_DIR}/version_bump_trigger")
+if(NOT EXISTS "${FCC_VERSION_BUMP_TRIGGER}")
+    file(TOUCH "${FCC_VERSION_BUMP_TRIGGER}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCC_VERSION_BUMP_TRIGGER}")
