@@ -11,8 +11,8 @@
 // 场演化只剩:
 //   ① 风平流: 采样域随云风偏移 (×0.6 与云 march 同值) → 航迹与云层同速漂移
 //   ② R 年龄包络 (二十轮根修 差分比形式): 0-550s 平台 → 550-750s 渐落 0
-//      (750s 完全消散, 与粗细/帧率无关; 湍流扰动=每帧复合乘法是"5秒消散"
-//      真凶已删, 纹理由 march 侧云噪声 n 调制承担); G=τdiss 愈合+10s
+//      (750s 完全消散, 与粗细/帧率无关; 二十轮同时误删③b场端湍流并移交
+//      march 端云噪声 n — #2676 已恢复场端原设计, 见③b); G=τdiss 愈合+10s
 //   ③ 消散湍流扰动: 噪声纹理调制 (0.55 地板不蚀幅), 坐标取风平流**随动
 //      系** (图案贴随云带同漂 = 充分体现风速风向且无带缘抖动)
 //   ④ stamps: 平台核 (0.5r 内恒幅并集连续无串珠) 沉积 per 距离;
@@ -31,6 +31,20 @@ cbuffer CB : register(b0) {
 
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
+// 消散湍流噪声 (十六轮原设计: 2D 值噪声双八度; hash→双线性→smooth fade)
+float tHash(float2 p) {
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+float tNoise(float2 p) {
+    float2 ip = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = tHash(ip);
+    float b = tHash(ip + float2(1.0, 0.0));
+    float c = tHash(ip + float2(0.0, 1.0));
+    float d = tHash(ip + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
 float4 main(PS_IN i) : SV_Target {
     static const float kTex = 1.0 / 2048.0;   // 场 texel 步长 (2048²)
     static const float kFormS = 1.0;          // (保留: G 残尾门控)
@@ -47,8 +61,8 @@ float4 main(PS_IN i) : SV_Target {
     //    包络从未生效; 且包络/hard-zero 每帧相乘也是复合衰减):
     //    R: 年龄包络差分比 env(age)/env(age-dt) = 精确单次施加 — 0-22s
     //    平台 → 22-30s 渐落 0 (**30s 完全消散** 设计需求, 与粗细/帧率无关);
-    //    湍流纹理由 march 侧云噪声 n 调制承担 (bandFloor 0.35+0.65n),
-    //    场端不再每帧乘性扰动
+    //    湍流纹理由 ③b 场端随动值噪声承担 (差分比单次施加; 二十轮误用
+    //    march 端云噪声 n 调制 bandFloor = 洋葱圈纹根源, 已撤)
     //    G: τdiss 指数愈合 (dt-exp 正确逐帧形式) + 10s hard-zero 同差分比
     v.y *= r0.y;
     // #2663二十二轮 (风主令: 轨迹云被驱散后不应恢复): G 高度永久削减 R —
@@ -62,6 +76,33 @@ float4 main(PS_IN i) : SV_Target {
     float gzA = 1.0 - smoothstep(kLifeS * 0.92, kLifeS, age.y);
     float gzP = 1.0 - smoothstep(kLifeS * 0.92, kLifeS, age.y - r2.w);
     v.y *= gzA / max(gzP, 1e-4);
+    // ③b 消散湍流扰动 (#2676 恢复十六轮原设计 + 根治两缺陷):
+    // 原设计 = 场端值噪声纹理调制 (320m/110m **带尺度**双八度, 0.55 地板
+    // 不蚀幅, 年龄 1-4s 渐入, 图案坐标 = 风平流随动系 base = 贴随云带同漂
+    // + 自漂移翻涌)。二十轮因"每帧乘法复合 = 5秒消散"bug 误删整块, 并把
+    // 纹理职责错交给 march 端云噪声 n (bandFloor 0.35+0.65n): n 为 12.5km
+    // 周期 3D PW worley — 1-3km 细胞印在百米级带上 = 洋葱圈纹, 且属云介质
+    // 坐标 = 准静态印花不随带生消漂移 (#12658/#12676/#12679 实锤)。本块
+    // 按原设计恢复, 并根治原实现两缺陷:
+    //   a) 每帧乘法复合 (v.x *= mod 逐帧: τ≈3.4s = "5秒消散"真凶) → 差分比
+    //      modN/modP = 帧率无关精确单次施加 (同二十轮 envA/envP 手法)
+    //   b) 自漂移改 512s 闭环圆周 (r2.z wrap 处 cos/sin 连续; 旧线性漂移
+    //      wrap 跳变 = 每 512s 一帧纹理错位)
+    float tgA = smoothstep(1.0, 4.0, age.x);
+    if (tgA > 0.001 && v.x > 0.0) {
+        float2 xzA = base * 81920.0 - 40960.0;    // 材料随动坐标 (含风平流)
+        float ca = 0.0122715 * r2.z;              // 2π/512·t — wrap 连续圆周
+        float cp = 0.0122715 * (r2.z - r2.w);
+        float2 flN = float2(cos(ca), sin(ca)) * 46.65;   // |(38,-27)| 十六轮速率
+        float2 flP = float2(cos(cp), sin(cp)) * 46.65;
+        float tbN = tNoise(xzA * (1.0 / 320.0) + flN * (1.0 / 320.0)) * 0.65
+                  + tNoise(xzA * (1.0 / 110.0) - flN * (1.35 / 110.0)) * 0.35;
+        float tbP = tNoise(xzA * (1.0 / 320.0) + flP * (1.0 / 320.0)) * 0.65
+                  + tNoise(xzA * (1.0 / 110.0) - flP * (1.35 / 110.0)) * 0.35;
+        float tgP = smoothstep(1.0, 4.0, age.x - r2.w);
+        v.x *= lerp(1.0, 0.55 + 0.45 * tbN, tgA)
+             / max(lerp(1.0, 0.55 + 0.45 * tbP, tgP), 1e-4);
+    }
     // ⑤ 种子线 stamps (宽平台核: 0.8r 内恒幅并集连续, 外 0.2r 平滑降至 0;
     //    旧 0.5r 平台+0.5r 稠密间距在竖直快速划动/远距投影下段间留缝 =
     //    等距横条串珠 (w2_23-06-52/w2_23-20-40.png); 十八轮: 间距 0.2r +

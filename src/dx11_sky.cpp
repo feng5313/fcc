@@ -1421,7 +1421,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
     cbT.r1[0] = (float)nMouse;
     cbT.r1[1] = 0.0f;   // 十六轮弃用 (旧 R 消散速度)
-    // 风平流 uv 偏移: 与 ps_clouds 噪声域 windVec·0.6 同源 → 航迹粘滞云介质
+    // 风平流 uv 偏移: 与 ps_clouds 噪声域同值 (windVec = cloudWind×0.6,
+    // 见下方 cb.windX) → 航迹与云层同速漂移 (十七轮实录: trail 风平流本
+    // = 云 march 同值 ×0.6; #2676 曾误改 1.0× = 带漂移快于云介质 67%)
     cbT.r2[0] = st.cloudWindX * 0.6f * (float)dt / 81920.0f;
     cbT.r2[1] = st.cloudWindZ * 0.6f * (float)dt / 81920.0f;
     // 消散湍流: 图案时间 (wrap 512s 防大数值 hash 精度劣化) + 帧步长

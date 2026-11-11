@@ -237,7 +237,11 @@ float cloudShape(float3 p, float lod, float dy) {
         // 1.6→2.0 补偿 (重复划线仍饱和 1.0; 细带同幅同寿命语义不变)
         float trNet = min(1.0, tr.r * 2.0);
         float densK = 0.3 + 0.7 * density;
-        bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * densK * (1.0 - tr.g) * vBand;
+        // #2676: 湍流纹理职责回归场端 ③b (ps_cloud_trail 恢复十六轮随动
+        // 值噪声 320m/110m) — 此处带体恒幅。二十轮误用 3D PW worley n 调制
+        // (0.35+0.65n): 1-3km 细胞印在百米级带 = 洋葱圈纹, 且 n 属云介质
+        // 坐标 = 准静态印花不随带生消漂移, 已撤
+        bandFloor = trNet * 0.32 * densK * (1.0 - tr.g) * vBand;
         wc = max(wc, trNet * 0.32 * densK * vBand);
         wc *= 1.0 - tr.g;
     }
