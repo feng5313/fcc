@@ -233,7 +233,9 @@ float cloudShape(float3 p, float lod, float dy) {
         // #2663十五轮 (风主令#12604): 带体密度与云密度**正相关**
         // (0.3 地板 + 0.7·density — 低密度=细纱仍可见, 高密度=浓白;
         // 旧纯 ×density 在 0.05 时 <0.005 早退阈值 = 带消失根因)
-        float trNet = min(1.0, tr.r * 1.6);
+        // #2673 (Stage1): 羽化加宽后单次划过核内累积均值 0.85→~0.55, 增益
+        // 1.6→2.0 补偿 (重复划线仍饱和 1.0; 细带同幅同寿命语义不变)
+        float trNet = min(1.0, tr.r * 2.0);
         float densK = 0.3 + 0.7 * density;
         bandFloor = trNet * (0.35 + 0.65 * n) * 0.32 * densK * (1.0 - tr.g) * vBand;
         wc = max(wc, trNet * 0.32 * densK * vBand);

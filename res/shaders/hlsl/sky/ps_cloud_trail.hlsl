@@ -71,9 +71,13 @@ float4 main(PS_IN i) : SV_Target {
         if ((float)m >= r1.x) break;
         float4 s = splats[m];
         if (s.z <= 0.0) continue;
-        float d = length(xz - s.xy) / s.z;
-        if (d >= 1.0) continue;
-        float f = smoothstep(0.0, 1.0, saturate((1.0 - d) * 5.0));
+        float dist = length(xz - s.xy);
+        if (dist >= s.z) continue;
+        // #2673 (闪烁根修R3): 旧羽化=0.2r (中细滑条下 20-40m < 1 texel 40m)
+        // 点采样在网格上混叠 — 邻 texel 值随 stamp 亚 texel 相位剧烈变化 =
+        // 场边缘沸腾。羽化下限 2.5 texel (100m) 且钳 ≤r (种子细线域不塌平台)
+        float wF = min(max(0.2 * s.z, 100.0), s.z);
+        float f = 1.0 - smoothstep(s.z - wF, s.z, dist);
         if (s.w > 0.0) { v.x += f * s.w; age.x = 0.0; }
         else           { v.y += f * (-s.w); age.y = 0.0; }
     }
