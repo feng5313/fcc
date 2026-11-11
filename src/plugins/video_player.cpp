@@ -1093,6 +1093,10 @@ void VideoPlayer::renderThreadFunc() {
             // 时长/pending控制(与正常路径同一线程模型: 全部mpv调用集中本线程)。
             // mpv自己以vo=gpu(d3d11)+wid呈现到独立窗口, 硬解d3d11va零拷贝。
             if (m_widEmbed && m_mpv) {
+                // (#2665) 窗口跟随放迭代最前: 缩放/拖动几何变更的拾取上界=1个
+                // 泵节拍(Sleep(1)), 不被 processMpvEvents/widDiagTick 的偶发耗时
+                // 推后(实测每步2ms贴齐, 偶发>2ms滞后源) — 矩形未变时零开销。
+                widSyncWindow();
                 widApplyPending();
                 if (!m_widEmbed) { Sleep(1); continue; }  // wid下发失败回退原管线
                 processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured,
@@ -1100,7 +1104,6 @@ void VideoPlayer::renderThreadFunc() {
                     m_position, m_speed, m_frameW, m_frameH, m_hasVideo, m_hasAudio,
                     m_paused, m_eofReached, m_loop);
                 widDiagTick();
-                widSyncWindow();   // 窗口跟随主窗视频区域(每拍+矩形去抖; 动画期逐帧跟随无抖动)
                 Sleep(1);
                 continue;
             }
