@@ -2586,16 +2586,15 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     {
         int fx = o.fxQuality;
         bool overwrite = (fx >= 0);
-        if (fx < 0) {
-            // (#2678风主令) 低性能硬件(无显卡/Intel UHD620级集显及相近更低) →
-            // 无特效+硬件性能不足锁, 无条件覆盖既有值(旧版误写"自动"在UPLW机
-            // 恒停高起步=特效跑不动卡死)。旧#2425无卡低档兜底并入本判据。
-            if (dx11LowEndGpu()) {
-                fx = 0;
-                overwrite = true;
-            } else {
-                fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档
-            }
+        // (#2678风主令续) 低性能硬件(无显卡/Intel UHD620级集显及相近更低) →
+        // 无特效+硬件性能不足锁, 优先于检测流程值/捕获档/既有值, 无条件覆盖
+        // (旧版判据仅在 fx<0 捕获路径生效, 显式auto(4)绕过=xin实测"安装强制
+        // 开特效"残留真凶; UPLW机恒停高起步=特效跑不动卡顿)。旧#2425兜底并入。
+        if (dx11LowEndGpu()) {
+            fx = 0;
+            overwrite = true;
+        } else if (fx < 0) {
+            fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档
         }
         if (fx < 0 || fx > 4) fx = 4;
         writeDefaultFxQuality(dir, fx, overwrite, o.fxUnlock);
