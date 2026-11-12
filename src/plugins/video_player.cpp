@@ -2873,6 +2873,9 @@ void VideoPlayer::widSyncWindow() {
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
         sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3])
         return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
+    // (#2665) 旋转一步到位门: mpv 未应用旋转前不动窗(避免"旧内容装新窗"跳变
+    // 段被用户看见), RECONFIG 到达或 300ms 超时后放行移动。
+    if (m_widTransPending && GetTickCount() - m_widTransT0 < 300) return;
     // (#2665) 移动按vsync合并 — 拖动中每鼠标帧移窗=数十次/秒DWM全屏重合成,
     // iGPU拖垮(xin实测鼠标消费掉到17Hz)。间隔<16ms本轮跳过(下一拍追上新位,
     // 收敛误差≤16ms, 与宿主洞60Hz呈现同节奏=无错位抖动, 区别于旧50ms节流)。
@@ -2908,6 +2911,8 @@ void VideoPlayer::applyWidTransform(int deg, bool flipH) {
     if (!m_widEmbed || !m_mpv) return;
     m_widRotDeg = ((deg % 360) + 360) % 360;
     m_widFlipH = flipH;
+    m_widTransPending = true;   // (#2665) vid窗等mpv应用旋转(VIDEO_RECONFIG)后再动=一步到位
+    m_widTransT0 = GetTickCount();
     videoGpuLog("[#2665x] t=%u applyWidTransform rot=%d flip=%d (set_property前)\n",
                 GetTickCount(), m_widRotDeg, (int)flipH);
     char rotStr[16];
@@ -4256,6 +4261,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
             videoGpuLog("[#2665x] t=%u VIDEO_RECONFIG事件\n", GetTickCount());
+            if (self) self->m_widTransPending = false;  // (#2665) mpv已应用变换 → 放行vid窗移动
             // 新文件的 VIDEO_RECONFIG：loadFile 已先 stopRenderThread+pre-drain，
             // 旧文件的 keep-open teardown reconfig 不会进入新渲染线程。此处置位
             // m_sawFirstReconfigAfterLoad 作为 publish 块的硬门：mpv 的渲染上下文

@@ -418,6 +418,8 @@ private:
     int32_t m_widRectLast[4] = { 0, 0, 0, 0 };    // (#2665) 上次同步的屏幕矩形(x,y,w,h)，去抖(int32_t=LONG, 免windows.h依赖); 动画期每拍跟随(禁时间节流,见widSyncWindow)
     int m_widRotDeg = 0;                          // (#2665 P1b) 宿主用户旋转角(度), FILE_LOADED后重发mpv
     bool m_widFlipH = false;                      // (#2665 P1b) 宿主左右翻转状态
+    bool m_widTransPending = false;               // (#2665) 旋转在途: mpv未应用前vid窗不动(一步到位门)
+    DWORD m_widTransT0 = 0;                       // (#2665) 旋转命令时刻, 300ms超时兜底放行
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;
 #endif
