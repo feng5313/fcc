@@ -3321,9 +3321,11 @@ void renderContextMenu() {
         std::string sc = keybinds().shortcutForAction("rotate_cw_1");
         if (sc.empty())
           sc = "Shift+R";
-        // (#2665风主令) wid直通仅支持90°步进旋转(mpv着色器矩形不互换, 任意角黑边) → 置灰
-        const bool widDirect = v.isVideo && media::widEmbed();
-        if (ImGui::MenuItem(_("顺时针旋转1°"), sc.c_str(), false, !widDirect)) {
+        // (#2665风主令定案) 直通期本libmpv硬解nv12不支持任意角旋转(autorotate
+        // "not supported"铁证) → 任意角菜单项置灰禁用; 热键经smoothRotateTo
+        // wid分支no-op拦截; 开直通沿任意角自动吸附标准角度(见toggle内核)
+        if (ImGui::MenuItem(_("顺时针旋转1°"), sc.c_str(),
+                            false, !(v.isVideo && media::widEmbed()))) {
           rotateBy(1.0f);
           int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
           std::string rotKey = v.isMusic
@@ -3490,10 +3492,11 @@ void renderContextMenu() {
         ImGui::Separator();
         // (#2665风主令) 硬件直通 — 开=mpv在插件vid窗内GPU直呈(硬解d3d11va零拷贝,
         // 宿主只在视频矩形挖洞, UI由DWM合成其上); 关=宿主纹理上传路径。
-        // 低性能硬件(集显级/无卡)默认开(见settings加载判据)。直通期只支持90°整数倍
-        // 旋转、不支持任意角旋转与左右翻转(上述两项置灰)。切换要重建vo/hwdec链 →
-        // 保播放位置重载。
-        if (ImGui::MenuItem(_("硬件直通"), nullptr, g_config.hwDirect)) {
+        // 低性能硬件(集显级/无卡)默认开(见settings加载判据)。本libmpv硬解nv12
+        // 不支持任意角旋转(autorotate报错铁证) — 任意角沿自动退出直通走宿主GL
+        // GPU MVP旋转; 菜单勾选=实际wid激活状态(media::widEmbed, 运行时真相源),
+        // 旧显示config意图=与渲染路径不符(风主实测怒斥)。切换=重建走首航路径。
+        if (ImGui::MenuItem(_("硬件直通"), nullptr, media::widEmbed())) {
           toggleHardwareDirect();   // 内核见image_ops: config下发+保位置重载
           ImGui::CloseCurrentPopup();
         }

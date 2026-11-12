@@ -2368,16 +2368,15 @@ static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
     if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
 }
 static void cb_image_get_rect(float* x, float* y, float* w, float* h) {
-    // 返回图片实际显示区域（屏幕坐标，含scale/offset）
-    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-    float dispW = g_viewer.baseW * g_viewer.scale;
-    float dispH = g_viewer.baseH * g_viewer.scale;
-    if (g_viewer.isRotated90()) std::swap(dispW, dispH);
-    if (x) *x = cx - dispW * 0.5f;
-    if (y) *y = cy - dispH * 0.5f;
-    if (w) *w = dispW;
-    if (h) *h = dispH;
+    // (#2665风主令修正) 任意角AABB口径(displayQuadAABB): 90°整数倍时=swap矩形
+    // (与旧值一致), 任意角时=旋转后内容包围盒 — wid直通任意角旋转的vid窗矩形
+    // 联动基础(旧isRotated90仅90°倍数, 任意角返回未旋转矩形=裁切狗屎已废弃)
+    float ax = 0, ay = 0, aw = 0, ah = 0;
+    g_viewer.displayQuadAABB(ax, ay, aw, ah);
+    if (x) *x = ax;
+    if (y) *y = ay;
+    if (w) *w = aw;
+    if (h) *h = ah;
 }
 static void cb_video_set_speed(double speed) {
     media::setSpeed(speed);
@@ -3696,15 +3695,17 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.estimated_vf_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.estimated_vf_fps), "vp_estimated_vf_fps");
         m_mpvFuncs.content_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.content_fps), "vp_content_fps");
         m_mpvFuncs.wid_embed = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_embed), "vp_wid_embed");
+        // (#2665无缝切换) wid呈现接管(嵌入且装载完成) — 呈现链交接门控
+        m_mpvFuncs.wid_ready = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_ready), "vp_wid_ready");
         m_mpvFuncs.set_transform = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_transform), "vp_set_transform");
         // (#2665根修) vid窗跟随改主线程调用(可选导出, 老DLL=nullptr则不移动)
         m_mpvFuncs.wid_sync = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_sync), "vp_wid_sync");
         // (#2665风主令) 硬件直通开关下发(可选导出, 老DLL=nullptr则按集显启发式)
         m_mpvFuncs.set_direct_default =
             RESOLVE_FN(dll, decltype(m_mpvFuncs.set_direct_default), "vp_set_direct_default");
-        // (#2665风主令) 当前实例即时切换直通(可选导出)
-        m_mpvFuncs.set_direct_live =
-            RESOLVE_FN(dll, decltype(m_mpvFuncs.set_direct_live), "vp_set_direct_live");
+        // (#2665根修) 直通切换=重建播放器走首航路径(运行时vo切换已废弃)
+        m_mpvFuncs.rebuild_player =
+            RESOLVE_FN(dll, decltype(m_mpvFuncs.rebuild_player), "vp_rebuild_player");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);

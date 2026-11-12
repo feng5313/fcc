@@ -6027,9 +6027,15 @@ static int mainImpl(int argc, char** argv) {
             {
                 bool animating =
                     g_viewer.zoomAnimating || g_viewer.rotAnimating || g_viewer.isDragging;
-                // (#2354/#11089) 拖动/缩放/旋转期呈现队列收缩(latency=1+首帧
-                // RESTART清积压) — 显示端立即吃当前帧, 图片贴合光标无追赶
-                dx11SetInteractiveDrag(animating);
+                // (#2678) 编辑器画布交互/反色光标移动同属交互手势期: 拖动/缩放
+                // 用外, 画笔/橡皮hover光标跟随鼠标也必须收缩呈现队列(latency=1+
+                // 首帧RESTART清积压)。呈现管线恒2帧+DWM合成 = 屏幕显示的光标
+                // 滞后硬件鼠标指针2-3帧(60Hz屏≈50ms) = "画笔光标不实时跟随鼠标"
+                // 的根因; 收缩后显示端立即吃当前帧, 光标逐鼠标消息跟手。
+                bool editorGesture =
+                    editor::isEditorActive() &&
+                    (editor::editorCanvasInteracting() || editor::editorCursorFollowing());
+                dx11SetInteractiveDrag(animating || editorGesture);
                 bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                                      g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
                 bool hasVisibleCurves = hasSoftbodyCurves(g_overlay.currentCurves());
@@ -6082,6 +6088,14 @@ static int mainImpl(int argc, char** argv) {
                 if (dx11UplwActive() || dx11WidCompositionActive()) {
                     static uint64_t s_prevSig = 0;
                     static bool s_prevSigValid = false;
+                    // (#2665风主实测) wid合成进入后2s内禁静态门: 装载(340ms)+vid窗SHOW
+                    // +DWM首合成链完整建立前, 静态休眠会停主窗帧提交 → DWM不重合成
+                    // vid层 = "直通默认无画面需点击"(点击→签名变→新帧→DWM醒)。
+                    static double s_widCompEnterT = -1e9;
+                    if (dx11WidCompositionActive() && !s_prevSigValid)
+                        s_widCompEnterT = curTime;   // 合成期首个签名拍=进入时刻
+                    const bool widCompGrace =
+                        dx11WidCompositionActive() && curTime - s_widCompEnterT < 2.0;
                     uint64_t sig = 1469598103934665603ull;   // FNV-1a 基数
                     auto mix = [&sig](uint64_t v) {
                         sig ^= v;
@@ -6116,7 +6130,7 @@ static int mainImpl(int argc, char** argv) {
                         // 合成期无UPLW回读镜像(dx11ScreenStatic恒false): 签名未变+特效全禁
                         // = 屏幕与已呈现帧一致(vid窗自播, UI静止) — 周期进度刷新由
                         // s_widCompNextDueT 驱动(休眠门与doRender两处), 不依赖回读memcmp
-                        sceneSigStatic = s_prevSigValid && sig == s_prevSig &&
+                        sceneSigStatic = !widCompGrace && s_prevSigValid && sig == s_prevSig &&
                                          aq::effectsDisabled();
                     } else {
                         sceneSigStatic = s_prevSigValid && sig == s_prevSig &&
@@ -6403,7 +6417,7 @@ static int mainImpl(int argc, char** argv) {
                                       ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
                                       : dx11RenderDue(frameContentChanged);
 #endif
-            if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.25;   // (#2665) 已刷新→顺延
+            if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
             // (#2665诊断) 拖动期渲染节奏: 每32渲染帧打一次(时刻/位移/doRender/签名)
             if (g_viewer.isDragging && doRender) {
                 static uint32_t s_dragDiagN = 0;
@@ -8703,7 +8717,10 @@ static int mainImpl(int argc, char** argv) {
             // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
             // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
             // 矩形同帧就位, 每帧最多一次窗口重定位。
-            if (dx11WidCompositionActive()) media::widSyncWindow();
+            // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
+            // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
+            // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
+            if (g_viewer.isVideo) media::widSyncWindow();
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/

@@ -1879,19 +1879,17 @@ void smoothRotateTo(float newRot) {
     auto& v = g_viewer;
     newRot = std::fmod(newRot, 360.0f);
     if (newRot < 0) newRot += 360;
-    // (#2665风主令) wid直通期任意角旋转禁用: mpv着色器旋转不互换视频矩形 →
-    // 画面扭曲/裁切, 仅90°步进即时直通(rotateBy90同款)保留 — 其余一律忽略
+    // (#2665风主令定案) 本libmpv硬解nv12不支持任意角旋转(autorotate报错铁证) →
+    // 直通期间任意角旋转**禁用**: 非90°整数倍请求直接忽略(菜单置灰+热键no-op);
+    // 正交沿: 直通内mpv着色器直跳终态零代价(实测真转)
     if (v.isVideo && media::widEmbed()) {
-        int r = ((int)std::round(newRot) % 360 + 360) % 360;
-        if (r % 90 == 0) {
-            v.rotation = newRot;
-            v.rotAnimTarget = newRot;
-            v.rotAnimating = false;
-            v.needsUpdate = true;
-            media::setVideoTransform(r, v.flipH);
-            return;
-        }
-        v.showToast(_("直通模式已禁用任意角旋转(仅支持90°步进)"));
+        float m90 = std::fmod(newRot, 90.0f);
+        if (m90 >= 0.5f && m90 <= 89.5f) return;   // 直通期任意角=禁用
+        v.rotation = newRot;
+        v.rotAnimTarget = newRot;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        media::setVideoTransform(newRot, v.flipH);
         return;
     }
     float diff = newRot - fmodf(v.rotation, 360.0f);
@@ -1911,11 +1909,12 @@ void rotateBy90(float delta) {
     if (v.isVideo && media::widEmbed()) {
         v.rotation += delta;   // 状态同步(hit测试/矩形swap用)
         v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;   // 一步到位: 不做插值动画中间帧
         v.needsUpdate = true;
         dbgPrint("[#2665x] t=%u rotateBy90 %+g -> %g (wid直通, 命令时刻)\n",
                  GetTickCount(), delta, v.rotation);
-        media::setVideoTransform(((int)std::round(v.rotation) % 360 + 360) % 360,
-                                 v.flipH);
+        double r = std::fmod(std::fmod(v.rotation, 360.0) + 360.0, 360.0);
+        media::setVideoTransform(r, v.flipH);
         return;
     }
     // (#2665风主令) 低性能集显: 旋转一步到位直跳终态, 不做动画插值
@@ -1942,9 +1941,15 @@ void rotateBy90(float delta) {
 
 void rotateBy(float delta) {
     auto& v = g_viewer;
-    // (#2665风主令) wid直通期任意角旋转禁用(仅90°步进直通保留, 见smoothRotateTo)
+    // (#2665风主令修正) wid直通任意角支持(同smoothRotateTo): 直跳终态下发mpv
     if (v.isVideo && media::widEmbed()) {
-        v.showToast(_("直通模式已禁用任意角旋转(仅支持90°步进)"));
+        if (v.rotAnimating) v.rotation = v.rotAnimTarget;
+        v.rotation += delta;
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        double r = std::fmod(std::fmod(v.rotation, 360.0) + 360.0, 360.0);
+        media::setVideoTransform(r, v.flipH);
         return;
     }
     // 快速连发（长按repeat 30次/秒）时：先快进到上一动画目标再叠加，
@@ -2061,6 +2066,9 @@ void toggleWheelMode() {
 // 宿主只在视频矩形挖洞, UI由DWM合成其上); 关=宿主纹理上传路径。低性能硬件默认开
 // (settings加载按dx11LowEndGpu定)。直通期只支持90°整数倍旋转、不支持任意角旋转与
 // 左右翻转(菜单置灰见settings_ui)。切换需重建vo/hwdec链 → 保播放位置重载。
+// (#2665) 直通重建异步慢段pending — toggle快段置位, tryCompletePendingVideo续接
+static bool s_directRebuildPend = false;
+
 void toggleHardwareDirect() {
     auto& v = g_viewer;
     // 非视频(图片/音乐/webm/fbx)无mpv直通链可切 → 静默no-op: 菜单项本身只在
@@ -2068,9 +2076,24 @@ void toggleHardwareDirect() {
     if (!v.isVideo || !media::available()) return;
     g_config.hwDirect = !g_config.hwDirect;
     settingsSave();
-    // 即时切换当前实例(渲染线程拆rc↔重建rc, 保播放位置); 进程级默认供后续实例/预读槽
+    // (#2665风主令定案) 开直通沿: 任意角旋转状态自动吸附最近标准角度(90°整数倍)
+    // — 本libmpv硬解不支持任意角; 宿主rotation正交化使vid窗AABB矩形与插件侧
+    // (applyWidTransform吸附)同步=切换后画面/矩形一致无黑边
+    if (g_config.hwDirect && v.isVideo) {
+        float snapped = std::round(v.rotation / 90.0f) * 90.0f;
+        int r = ((int)std::lround(snapped) % 360 + 360) % 360;
+        v.rotation = (float)r;
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+    }
     media::setDirectDefault(g_config.hwDirect);
-    media::setDirectLive(g_config.hwDirect);
+    // (#2665无缝切换) 不提前清视频纹理 — 旧GL末帧保留冻结显示(UPLW照常),
+    // wid装载完成帧由dx11Present的widReady门控原子交接(DComp+挖洞+vid窗
+    // SHOW同帧)=零空窗; 旧"立即清纹理"=重建~1s黑屏空窗真凶
+    v.needsUpdate = true;
+    media::rebuildPlayer(g_config.hwDirect);
+    s_directRebuildPend = true;   // tryCompletePendingVideo 续接慢段
     v.needsUpdate = true;
     v.showToast(g_config.hwDirect ? _("硬件直通: 开") : _("硬件直通: 关"));
 }
@@ -2161,6 +2184,18 @@ void bootMediaWarmup(const std::string& path, double startTime) {
 
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
+    // (#2665) 直通重建异步慢段续接 — 快段(toggle: shutdown+initBegin)已秒回,
+    // 此处每帧轮询后台mpv_initialize完成→initFinish(插件尾部钩子保位置重载)
+    if (s_directRebuildPend) {
+        if (media::initCoreFailed()) {
+            s_directRebuildPend = false;
+            dbgPrint("[视频] #2665 直通重建: mpv_initialize失败\n");
+        } else if (media::initCoreDone()) {
+            s_directRebuildPend = false;
+            media::initFinishTwoPhase();   // 插件initFinish尾部: loadFile保位置
+        }
+        return;   // 重建期间不进常规装载状态机(防误触发冷加载)
+    }
     // #9640: rc完成后的挂起加载补发 — 必须在 pendingVideoInit 早退守卫之前:
     // 冷加载路径 loadFile 受理挂起(rc进行中)即返回 true, 主线程随即清
     // pendingVideoInit(视为加载完成), 之后本函数每帧早退 — 轮询若在守卫后,

@@ -155,16 +155,20 @@ public:
         // 可选(GetProcAddress, #2665): wid嵌入模式 — mpv独立呈现到视频窗,
         // 宿主无帧可取; 宿主据此按插件上报尺寸更新baseW(视频显示矩形源)
         bool  (*wid_embed)(VideoPluginHandle*) = nullptr;
-        // 可选(GetProcAddress, #2665 P1b): wid旋转/翻转直通(GPU着色器零代价)
-        void  (*set_transform)(VideoPluginHandle*, int deg, bool flipH) = nullptr;
+        // 可选(GetProcAddress, #2665无缝切换): wid呈现接管(嵌入且装载完成) —
+        // 宿主呈现链交接(DComp/挖洞)门控; null=按wid_embed旧语义
+        bool  (*wid_ready)(VideoPluginHandle*) = nullptr;
+        // 可选(GetProcAddress, #2665 P1b): wid旋转/翻转直通(GPU着色器零代价, 任意角)
+        void  (*set_transform)(VideoPluginHandle*, double deg, bool flipH) = nullptr;
         // 可选(GetProcAddress, #2665根修): wid视频窗跟随 — 主线程每帧Present后
         // 调用(插件内去抖+层序维护); 老DLL=nullptr → 窗不随面板移动(降级)
         void  (*wid_sync)(VideoPluginHandle*) = nullptr;
         // 可选(GetProcAddress, #2665风主令): 硬件直通开关(进程级默认, 无handle)
         // — config.hwDirect下发, 插件initBegin裁定是否wid嵌入
         void  (*set_direct_default)(bool on) = nullptr;
-        // 可选(GetProcAddress, #2665风主令): 当前实例即时切换直通(渲染线程消费)
-        void  (*set_direct_live)(VideoPluginHandle*, bool on) = nullptr;
+        // 可选(GetProcAddress, #2665根修): 直通切换=重建播放器走首航路径
+        // (运行时vo切换输出链中毒已废弃) — 主线程shutdown+init+保位置重载
+        void  (*rebuild_player)(VideoPluginHandle*, bool on) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
         void  (*seek)(VideoPluginHandle*, double);

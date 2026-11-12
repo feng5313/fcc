@@ -764,34 +764,60 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         if (editorGPUDrawn) {
             auto& ectx = editor::editorCtx();
 
-            // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
-            // 编辑模式也显示阴影边框 (自适应降级时同步关闭)
-            // imageShadowEnabled()=本图"设置"覆盖优先的全局阴影开关
+            // 棋盘格底纹+画布阴影: 两层绘制(在合成纹理之下) —
+            // ① 阴影环: 画布外扩quad, 内容区采样1x1全透明纹理(shader in_分支
+            //    a=c.a*uAlpha=0 全透, 不遮画布), 仅pad环画阴影渐变(与看图模式
+            //    图片阴影同shader路径)。
+            //    旧版单pass棋盘与阴影共用外扩quad: 内容区uv边界与图片层光栅化
+            //    存在亚像素差 → 画布外露出1行棋盘纹(风主实锤"底部一行棋盘纹")。
+            // ② 棋盘格: quad严格等于画布区域(shadowPx=0), 精确覆盖无外露。
             float shadowPx = (imageShadowEnabled() && !aq::shadowOff())
                                  ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-            // 编辑器有效缩放: 使显示尺寸 = baseW * scale (与面板定位一致)
-            float edScale = v.scale * v.baseW / (float)ectx.canvasW;
-            if (ectx.showCheckerBg) {
+            // 编辑器有效缩放: 与图层渲染共用 syncEditorViewFromViewer 像素对齐口径
+            float edScale = ectx.viewScale;
+            {
                 int cw = ectx.canvasW, ch = ectx.canvasH;
                 if (cw > 0 && ch > 0) {
-                    render::Mat4 checkerMvp;
-                    buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, edScale, (float)v.rotation,
-                                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
-                    float checkerScaleX = (float)cw / 8.0f;
-                    float checkerScaleY = (float)ch / 8.0f;
                     float dispW2 = cw * edScale;
                     float dispH2 = ch * edScale;
-                    float shadowPadX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
-                    float shadowPadY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
-                    render::g_backend->setForceOpaque(true);
-                    render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
-                    // 棋盘格不需要真实纹理采样, 用任意有效纹理
-                    render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f,
-                                                  shadowPadX, shadowPadY,
-                                                  (imageShadowEnabled() && !aq::shadowOff())
-                                                      ? g_config.shadowOpacity : 0.0f);
-                    render::g_backend->setCheckerMode(false);
-                    render::g_backend->setForceOpaque(false);
+                    // ① 阴影环(画布外, 独立于棋盘格开关)
+                    if (shadowPx > 0.0f) {
+                        static render::TexHandle s_edShadowClearTex = render::INVALID_TEX;
+                        if (s_edShadowClearTex == render::INVALID_TEX) {
+                            s_edShadowClearTex = render::g_backend->createStreamingTexture(1, 1);
+                            if (s_edShadowClearTex != render::INVALID_TEX) {
+                                const uint8_t zero[4] = {0, 0, 0, 0};
+                                render::g_backend->updateTextureData(s_edShadowClearTex, zero, 1, 1);
+                            }
+                        }
+                        if (s_edShadowClearTex != render::INVALID_TEX) {
+                            render::Mat4 shadowMvp;
+                            buildImageMVP_FBO(shadowMvp, (float)cw, (float)ch, edScale,
+                                              (float)v.rotation, v.offsetX, v.offsetY,
+                                              (float)fboW, (float)fboH, shadowPx);
+                            float padX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
+                            float padY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
+                            render::g_backend->setForceOpaque(false); // 内容区走纹理alpha=全透
+                            render::g_backend->renderMesh(editorMesh, s_edShadowClearTex,
+                                                          shadowMvp, 1.0f, padX, padY,
+                                                          g_config.shadowOpacity);
+                        }
+                    }
+                    // ② 棋盘格: quad严格=画布区域(与底图图层MVP参数完全一致)
+                    if (ectx.showCheckerBg) {
+                        render::Mat4 checkerMvp;
+                        buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, edScale,
+                                          (float)v.rotation, v.offsetX, v.offsetY,
+                                          (float)fboW, (float)fboH, 0.0f);
+                        float checkerScaleX = (float)cw / 8.0f;
+                        float checkerScaleY = (float)ch / 8.0f;
+                        render::g_backend->setForceOpaque(true);
+                        render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
+                        // 棋盘格不需要真实纹理采样, 用任意有效纹理
+                        render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f, 0, 0, 0);
+                        render::g_backend->setCheckerMode(false);
+                        render::g_backend->setForceOpaque(false);
+                    }
                 }
             }
 
@@ -1481,6 +1507,17 @@ void exifRequestBackground(const fs::path::string_type& nativePath) {
 
 bool shouldRebuildImGui(double now, double minIntervalSec) {
     static double s_lastBuild = -1e9;
+    // (#2665风主令) 手势期(拖动/缩放/旋转/平移/曲线拖点)每圈建帧:
+    // g_viewer.fps是滑动均值, 静止期主循环节拍250ms→fps≈4Hz, 拖动开始后
+    // 均值恢复需数百ms, 期间ImGui建帧被钳4Hz=面板拖影/巨大延迟实锤
+    // (视频渲染不依赖建帧=流畅, 面板4Hz=狗屎对比)。手势期主循环已由
+    // vsync/内容帧节律限频(main_dx11 9107), 建帧不超频, 恒建=零延迟跟随。
+    if (g_viewer.isDragging || g_viewer.zoomAnimating || g_viewer.rotAnimating ||
+        g_viewer.offsetAnimating || g_overlay.isDraggingPoint ||
+        g_overlay.isDraggingCurve || g_overlay.skyLineDragging) {
+        s_lastBuild = now;
+        return true;
+    }
     // 图片/Present 可不限帧；ImGui 建帧单独限速：
     //   - 上限 120fps（minIntervalSec 默认 1/120）
     //   - 且不超过当前主循环 FPS（g_viewer.fps）

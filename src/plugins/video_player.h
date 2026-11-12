@@ -47,6 +47,9 @@ public:
     bool initCoreDone() const { return m_coreState.load(std::memory_order_acquire) == 2; }
     bool initCoreFailed() const { return m_coreState.load(std::memory_order_acquire) == 3; }
     bool initFinish();
+    /// (#2665) 直通重建慢段统一出口: initFinish所有成功return前消费
+    /// m_rebuildPending → loadFile保位置重载(DX11早退路径曾遗漏=切换后永不装载)
+    void finishRebuildReload();
     /// #9640 lazy rc创建(渲染线程执行, initFinish DX11路径移交): rc_create的
     /// GL探测在GPU高负载下可达60s, 主线程执行=单帧卡死忙碌; 渲染线程拥有
     /// GL ctx与mpv事件循环, 此处执行主线程零卡顿(首帧自然延后)。
@@ -115,17 +118,29 @@ public:
     }
     /// (#2665) wid嵌入模式状态 — 宿主尺寸链路/呈现归属判定用(vp_wid_embed导出)
     bool widEmbed() const { return m_widEmbed; }
+    /// (#2665无缝切换) wid呈现接管状态 = 嵌入且画面真上屏 — 宿主呈现链
+    /// 交接(DComp/挖洞)据此门控: 旧GL帧冻结显示到vid窗真出帧才交接。
+    /// 锚=estimated-vf-fps>0(FILE_LOADED后mpv还要0.3-0.8s渲染链预热+首帧
+    /// present, 锚FILE_LOADED=透出黑vid窗=半秒空窗实测铁证d9907行232→399);
+    /// 暂停=vf估计保持上次值直接放行; 2s兜底防首次装载即暂停的死锁。
+    /// 实现在.cpp(用GetTickCount, 本头文件不依赖windows.h)
+    bool widReady() const;
     /// (#2665风主令) 硬件直通进程级默认 — 宿主config(右键菜单·视频控制)经
     /// vp_set_direct_default下发: 1=开 0=关 -1=未下发(回落集显启发式)。
     /// initBegin据此裁定是否wid嵌入; 切换后需重载播放实例(vo/hwdec链不同)才生效。
     static void setDirectDefault(bool on);
-    /// (#2665风主令) 当前实例即时切换硬件直通(不重建mpv): 开=渲染线程拆rc→wid事件泵
-    /// +vo=gpu/wid(文件不重载); 关=vo=libmpv+隐藏vid窗→lazy重建rc→挂起补发loadfile保位置
-    void setDirectLive(bool on);
+    /// (#2665根修) 直通切换=重建播放器走首航路径(异步两阶段: 快段shutdown+
+    /// initBegin, 慢段initFinish由宿主主循环状态机续, 完成钩子保位置重载)
+    void rebuildPlayerForDirect(bool on);
+    /// (#2665无缝切换) 退役=shutdown减销毁 — 保留mpv实例(wid模式vo=gpu继续
+    /// 自渲染呈现vid窗=画面持续, GL模式实例休眠), 新实例画面就绪后独立线程
+    /// 销毁(make-before-break零空窗零黑帧)
+    void retireForRebuild();
     /// (#2665 P1b) wid模式旋转/翻转直通mpv(GPU shader渲染零帧率代价):
-    /// video-rotate=用户角度+元数据自动叠加, video-flip-horizontal=左右翻转。
-    /// 宿主在isVideo&&widEmbed时经vp_set_transform下达; 新文件装载后自动重发。
-    void applyWidTransform(int deg, bool flipH);
+    /// video-rotate=用户角度+元数据自动叠加(支持任意角, mpv着色器原生),
+    /// video-flip-horizontal=左右翻转。宿主在isVideo&&widEmbed时经
+    /// vp_set_transform下达; 新文件装载后自动重发。
+    void applyWidTransform(double deg, bool flipH);
     bool hasVideo() const { return m_isMidi ? false : m_hasVideo; }
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
@@ -308,6 +323,8 @@ public:
     void enableWidEmbed(void* hwnd);
     // (#2665) wid属性一次性下发 — 渲染线程wid事件泵消费m_widHwndReq
     void widApplyPending();
+    // (#2665) wid失败回退GL管线(vo=libmpv+rc重建+保位置补发) — 下发失败/装载看门狗共用
+    void widFallbackToGl(const char* why);
     // (#2665) wid模式每秒性能诊断(time-pos/vf-fps/hwdec), 渲染线程事件泵调用
     void widDiagTick();
     // (#2665) wid视频窗跟随主窗视频区域(节流50ms+矩形去抖), 渲染线程事件泵调用
@@ -423,11 +440,19 @@ private:
     std::atomic<void*> m_widHwndReq{ nullptr };   // 待下发的wid窗口(渲染线程消费后清零)
     uint32_t m_widDiagLastMs = 0;                 // (#2665) wid诊断节流
     int32_t m_widRectLast[4] = { 0, 0, 0, 0 };    // (#2665) 上次同步的屏幕矩形(x,y,w,h)，去抖(int32_t=LONG, 免windows.h依赖); 动画期每拍跟随(禁时间节流,见widSyncWindow)
-    int m_widRotDeg = 0;                          // (#2665 P1b) 宿主用户旋转角(度), FILE_LOADED后重发mpv
+    double m_widRotDeg = 0.0;                     // (#2665 P1b) 宿主用户旋转角(度,支持任意角), FILE_LOADED后重发mpv
     bool m_widFlipH = false;                      // (#2665 P1b) 宿主左右翻转状态
     bool m_widTransPending = false;               // (#2665) 旋转在途: mpv未应用前vid窗不动(一步到位门)
     unsigned long m_widTransT0 = 0;               // (#2665) 旋转命令时刻(GetTickCount, DWORD同义), 300ms超时兜底放行; 本头文件不依赖windows.h故用unsigned long
-    std::atomic<int> m_directLiveReq{-1};          // (#2665) 即时直通切换请求: 1=开 0=关 -1=无(渲染线程消费)
+    unsigned long m_widLoadT0 = 0;                 // (#2665) wid装载看门狗: loadfile发出时刻(渲染线程), FILE_LOADED清零; 超时=vo死锁, 回退GL管线
+    bool m_widHidePending = false;                 // (#2665) 关直通延迟隐藏vid窗: 等宿主首帧(m_firstFrameReady)再SW_HIDE, 3s兜底
+    unsigned long m_widHideT0 = 0;                 // (#2665) 延迟隐藏计时起点
+    bool m_rebuildPending = false;                 // (#2665) 直通重建异步慢段待办: initFinish尾部loadFile保位置
+    std::string m_rebuildPath;                     // (#2665) 重建保位置重载路径
+    double m_rebuildPos = 0.0;                     // (#2665) 重建保存的播放位置
+    bool m_rebuildPaused = false;                  // (#2665) 重建保存的暂停态
+    unsigned long m_widLoadDoneMs = 0;             // (#2665无缝) FILE_LOADED时刻(widReady 2s兜底用), loadFile清零
+    unsigned long m_firstReadyMs = 0;              // (#2665无缝) GL首帧ready时刻(退役销毁/vid窗退场等场景上屏后执行)
 
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;

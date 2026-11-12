@@ -1820,9 +1820,15 @@ bool vp_wid_embed(VideoPluginHandle* h) {
     return h && h->player && h->player->widEmbed();
 }
 
-// (#2665 P1b) wid旋转/翻转直通(仅wid模式生效, 其余no-op) — 宿主在
+// (#2665无缝切换) wid呈现接管 = 嵌入且装载完成 — 宿主呈现链交接(DComp/
+// 挖洞/vid窗SHOW)据此门控, 装载完成前旧GL帧保留冻结显示=无空窗
+bool vp_wid_ready(VideoPluginHandle* h) {
+    return h && h->player && h->player->widReady();
+}
+
+// (#2665 P1b) wid旋转/翻转直通(仅wid模式生效, 其余no-op; 任意角) — 宿主在
 // isVideo&&widEmbed的旋转/翻转动作点调用; mpv GPU着色器实现零帧率代价
-void vp_set_transform(VideoPluginHandle* h, int deg, bool flipH) {
+void vp_set_transform(VideoPluginHandle* h, double deg, bool flipH) {
     if (h && h->player) h->player->applyWidTransform(deg, flipH);
 }
 
@@ -1837,9 +1843,10 @@ void vp_set_direct_default(bool on) {
     VideoPlayer::setDirectDefault(on);
 }
 
-// (#2665风主令) 当前实例即时切换直通(渲染线程消费, 不重建mpv/不shutdown)
-void vp_set_direct_live(VideoPluginHandle* h, bool on) {
-    if (h && h->player) h->player->setDirectLive(on);
+// (#2665根修) 直通切换=重建播放器走首航路径 — 运行时libmpv↔gpu切换输出链
+// 中毒(只出首帧后冻结, 0.36.8对照实验铁证), 主线程shutdown+init+保位置重载
+void vp_rebuild_player(VideoPluginHandle* h, bool on) {
+    if (h && h->player) h->player->rebuildPlayerForDirect(on);
 }
 
 // (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,

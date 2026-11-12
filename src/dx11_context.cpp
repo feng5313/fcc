@@ -4051,7 +4051,9 @@ static void uplwDumpFrame(const uint8_t* bgra, int w, int h, int frame) {
 // 矩形=宿主视频显示矩形(wdAvoidImageRect同款公式, 逻辑→物理sc换算+rot swap)。
 static void dx11WidHole(uint8_t* buf, int w, int h) {
     auto& v = g_viewer;
-    if (!v.isVideo || !media::widEmbed() || v.baseW <= 0 || v.baseH <= 0 ||
+    // (#2665无缝切换) 同widNow口径widReady: UPLW粘滞回退场景下装载完成前
+    // 不提升alpha(旧GL帧整幅正常显示), 装载完成帧才开洞
+    if (!v.isVideo || !media::widReady() || v.baseW <= 0 || v.baseH <= 0 ||
         v.screenW <= 0)
         return;
     const float sc = (float)w / v.screenW;   // 逻辑→物理像素
@@ -4084,8 +4086,14 @@ static void dx11WidHole(uint8_t* buf, int w, int h) {
 // 主窗 SLWA(255) → 整窗像素命中主窗(鼠标不再穿透到vid窗), 交互即时。
 // ============================================================================
 static bool s_widCompActive = false;
+// (#2665根修) UPLW退役单向开关 — 首次wid合成进入即SetLayeredWindowAttributes
+// (LWA_ALPHA)切属性模式, win32k规定SLWA与UpdateLayeredWindow不可混用 → 退出
+// 后ULW静默失效=主窗黑屏(风主实测"关直通画面消失"; 无[UPLW]失败日志因ULW不
+// 报错)。故UPLW单向退役: 进过一次wid后主窗恒走DComp合成交换链呈现(保留链,
+// exit仅翻标志; DComp pres 0.26-0.66ms 远优于UPLW回读200-526ms=#2678风主令实测)。
+static bool s_uplwRetired = false;
 bool dx11WidCompositionActive() { return s_widCompActive; }
-bool dx11UplwPresentActive() { return dx11UplwActive() && !s_widCompActive; }
+bool dx11UplwPresentActive() { return dx11UplwActive() && !s_widCompActive && !s_uplwRetired; }
 
 // UPLW/回退直呈链 — blt(DISCARD)+BufferCount=1: 分层窗上 flip 模型内容不上屏,
 // 故CPU位图路径必须 blt(语义同 dx11Init 第3步)。换链后旧 buffer 视图与场景RT
@@ -4129,6 +4137,28 @@ static void dx11RestoreFrameLatency() {
 
 static bool dx11EnterWidComposition(HWND hwnd) {
     if (s_widCompActive) return true;
+    // (#2665无缝切换) 启动即composition链的真GPU(epyc等非UPLW非WARP): 链规格
+    // 与wid链完全同型(PREMULTIPLIED透明, dx11Init 1764行) — 无需重建! 重建
+    // 空档=DComp visual断内容=黑屏(风主实测0.36.20"多了黑屏"); 只翻标志,
+    // 挖洞由场景渲染按widReady开。HDR链(10bit)与UPLW链仍走原重建路径
+    if (!g_dx11.hwndSwapChain && g_dx11.swapChain && g_dx11.dcompTarget &&
+        g_dx11.dcompVisual && !g_dx11.hdrOut) {
+        s_widCompActive = true;
+        dbgPrint("[#2665] wid合成: 启动composition链原样复用(免重建免黑屏)\n");
+        return true;
+    }
+    // (#2665根修) UPLW退役后二次进入: 合成交换链/DComp树仍在(exit不摘不释放),
+    // 只需重申SLWA(255)+翻标志 — 重复CreateSwapChainForComposition会泄漏旧链
+    if (s_uplwRetired && g_dx11.dcompTarget && g_dx11.dcompVisual &&
+        g_dx11.swapChain && !g_dx11.hwndSwapChain) {
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        s_uplwHasFrame = false;
+        s_uplwBufOnScreen = false;
+        s_uplwScreenHasBar = false;
+        s_widCompActive = true;
+        dbgPrint("[#2665] wid合成路径复用(链保留): UPLW已退役, 二次进入免重建\n");
+        return true;
+    }
     if (!g_dx11.device || !g_dx11.dxgiFactory || !hwnd) return false;
     if (dx11DCompUnavailable() || !s_pDCompositionCreateDevice) {
         dbgPrint("[#2665] wid合成不可用(DComp缺失/wine) — 保持UPLW回读路径\n");
@@ -4208,6 +4238,7 @@ static bool dx11EnterWidComposition(HWND hwnd) {
     // 分层窗像素流交还DWM合成(位图模式→属性模式): alpha=255 使整窗像素命中
     // 主窗(缩放/拖动/右键/滚轮不再被vid窗吃掉), 透明处仅影响合成不影响命中。
     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+    s_uplwRetired = true;   // (#2665根修) SLWA已设, ULW从此失效 — 单向退役UPLW
     s_uplwHasFrame = false;
     s_uplwBufOnScreen = false;
     s_uplwScreenHasBar = false;
@@ -4220,15 +4251,14 @@ static bool dx11EnterWidComposition(HWND hwnd) {
 static void dx11ExitWidComposition(HWND hwnd) {
     if (!s_widCompActive) return;
     s_widCompActive = false;
-    if (g_dx11.dcompTarget && g_dx11.dcompVisual) {
-        g_dx11.dcompTarget->SetRoot(nullptr);   // 摘掉合成树(主窗回到CPU位图流)
-        if (g_dx11.dcompDevice) g_dx11.dcompDevice->Commit();
-    }
-    SAFE_RELEASE(g_dx11.dcompVisual);   // device/target 保留复用(后续wid再启用)
-    if (!dx11CreateHwndSwapChain(hwnd))
-        dbgPrint("[#2665] wid退出后直呈链重建失败 — 呈现待下次回读路径恢复\n");
-    dx11RestoreFrameLatency();
-    dbgPrint("[#2665] wid合成路径退出: 恢复UPLW逐像素回读直呈\n");
+    // (#2665根修) 保留合成交换链+DComp树不摘 — 摘树+回退UPLW不可行:
+    // enter时SLWA(LWA_ALPHA)已切属性模式, win32k禁SLWA与ULW混用 → UPLW的
+    // UpdateLayeredWindow静默失效=主窗黑屏(风主实测"关直通画面消失")。
+    // 且DComp pres 0.26-0.66ms远优于UPLW回读200-526ms(#2678风主令实测),
+    // 主窗自首次wid起恒走合成交换链呈现(s_uplwRetired单向退役), 视频区
+    // 挖洞随widEmbed=false消失=全窗UI正常合成。
+    dbgPrint("[#2665] wid合成退出: 保留合成交换链呈现(UPLW已退役, 摘链回退"
+             "UPLW会因SLWA/ULW互斥黑屏)\n");
 }
 
 void dx11Present(int syncInterval) {
@@ -4258,11 +4288,26 @@ void dx11Present(int syncInterval) {
     // 2.5Hz=鼠标消息积压丢失的根因); vid窗关闭/退出wid后自动恢复UPLW(Intel默认)。
     // enter失败则粘滞回退(不再逐帧重试), wid翻转离开时复位允许再试。
     static bool s_widCompFailed = false;
-    const bool widNow = g_viewer.isVideo && media::widEmbed();
+    // (#2665无缝切换) 交接门控=widReady(嵌入且装载完成): 重建期(widEmbed已true
+    // 但装载未完)主窗保持UPLW+旧GL帧冻结显示, FILE_LOADED帧才DComp交接+挖洞
+    // (vid窗SHOW同帧) = 无空窗; 旧条件widEmbed在initBegin瞬间true=1s黑屏空窗。
+    // (#2665双向无缝) 退出延迟到GL首帧: wid激活中(s_widCompActive)且GL新帧
+    // 未上纹理(textureId==0, 开直通交接时已清)时保持widNow=true — DComp+透明
+    // 视频区继续透出vid窗冻结画面; GL首帧上传后widNow=false退出合成(主窗新帧
+    // 盖vid窗, 插件泵延迟隐藏vid窗) = 关直通零空窗
+    const bool widNow = g_viewer.isVideo &&
+        (media::widReady() || (s_widCompActive && g_viewer.textureId == 0));
     if (widNow != s_widCompActive) {
         if (widNow) {
             if (!s_widCompFailed && !dx11EnterWidComposition(g_hwnd))
                 s_widCompFailed = true;
+            // (#2665无缝切换) 交接帧原子清视频纹理: toggle起旧GL末帧冻结显示,
+            // 至wid装载完成本帧清纹理(视频区转透明)+DComp激活+Present后vid窗
+            // SHOW, 一个DWM合成周期完成新旧画面替换 = 零空窗; needsUpdate强制
+            // 交接帧重绘(静止节流门下场景不刷=旧帧位图滞留盖vid窗)
+            extern void releaseVideoDisplayTexture();
+            releaseVideoDisplayTexture();
+            g_viewer.needsUpdate = true;
         } else {
             dx11ExitWidComposition(g_hwnd);
             s_widCompFailed = false;

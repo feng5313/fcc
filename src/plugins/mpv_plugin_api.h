@@ -91,16 +91,19 @@ int  vp_frame_h(VideoPluginHandle* handle);
 double vp_estimated_vf_fps(VideoPluginHandle* handle);
 // (#2665) wid嵌入模式状态 — 宿主按插件上报尺寸自更新视频显示矩形
 bool vp_wid_embed(VideoPluginHandle* handle);
-// (#2665 P1b) wid旋转/翻转直通(GPU着色器零帧率代价; 非wid模式no-op)
-void vp_set_transform(VideoPluginHandle* handle, int deg, bool flipH);
+// (#2665无缝切换) wid呈现接管 = 嵌入且装载完成 — 宿主呈现链交接据此门控
+bool vp_wid_ready(VideoPluginHandle* handle);
+// (#2665 P1b) wid旋转/翻转直通(GPU着色器零帧率代价, 支持任意角; 非wid模式no-op)
+void vp_set_transform(VideoPluginHandle* handle, double deg, bool flipH);
 // (#2665根修) wid视频窗跟随 — 主线程每帧Present后调用(插件内矩形去抖+层序维护);
 // 非wid/老DLL no-op。旧版由插件泵线程调用=跨线程序列化(拖动掉3Hz)已废弃。
 void vp_wid_sync(VideoPluginHandle* handle);
 // (#2665风主令) 硬件直通开关(进程级默认, 无handle) — 宿主config下发;
 // 下次 video init(initBegin)据此裁定是否wid嵌入。切换后需重载播放实例生效。
 void vp_set_direct_default(bool on);
-// (#2665风主令) 当前实例即时切换硬件直通(渲染线程消费请求, 不重建mpv)
-void vp_set_direct_live(VideoPluginHandle* handle, bool on);
+// (#2665根修) 直通切换=重建播放器走首航路径 — 运行时libmpv↔gpu切换已被帧序列
+// 证实输出链中毒(只出首帧后冻结), 主线程shutdown+init+保位置重载(1-2s)。
+void vp_rebuild_player(VideoPluginHandle* handle, bool on);
 // 内容帧率(#2654): container-fps优先(稳定不含掉帧), 容器未知/异常值时
 // 回落estimated-vf-fps。主循环mediaMode节流封顶取值源 — 解码抖动期
 // 显示帧率不被锁到解码低谷。
