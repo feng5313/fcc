@@ -1093,10 +1093,10 @@ void VideoPlayer::renderThreadFunc() {
             // 时长/pending控制(与正常路径同一线程模型: 全部mpv调用集中本线程)。
             // mpv自己以vo=gpu(d3d11)+wid呈现到独立窗口, 硬解d3d11va零拷贝。
             if (m_widEmbed && m_mpv) {
-                // (#2665) 窗口跟随放迭代最前: 缩放/拖动几何变更的拾取上界=1个
-                // 泵节拍(Sleep(1)), 不被 processMpvEvents/widDiagTick 的偶发耗时
-                // 推后(实测每步2ms贴齐, 偶发>2ms滞后源) — 矩形未变时零开销。
-                widSyncWindow();
+                // (#2665根修) vid窗跟随移出泵线程 — 泵线程SetWindowPos(vid=主窗
+                // owner)会把WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的
+                // 主线程, 两线程互相序列化 → 拖动迭代掉3Hz。现由主线程每帧
+                // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
                 widApplyPending();
                 if (!m_widEmbed) { Sleep(1); continue; }  // wid下发失败回退原管线
                 processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured,
@@ -2814,32 +2814,26 @@ static struct WidVideoWin {
 
 static HWND vpWidVideoHwnd() { return s_widWin.hwnd; }
 
-// (#2665) wid视频窗位置同步 — 渲染线程事件泵每拍调用(Sleep(1)≈1kHz),
-// 矩形去抖(未变不动)承担节流。宿主视频显示矩形(主窗客户区坐标)→屏幕坐标
-// →视频窗SetWindowPos, z序由owner关系系统锁定(hWndInsertAfter无需指定)。
-// ⚠禁止时间节流(旧50ms版): 缩放/拖动动画期宿主洞每帧平滑移动而vid窗20Hz
-// 阶梯跟随, 可见视频=洞∩vid窗, 边缘在两者错位间左右振荡(风主实锤"缩放
-// 画面严重左右抖动")。静止期矩形不变→零SetWindowPos, 无开销。
+// (#2665) wid视频窗位置同步 — 主线程每帧Present后调用一次(矩形去抖=静止期零调用)。
+// ⚠废弃owner关系(旧vid=main.owner): 移动owner会连带挪owned主窗(整对挪位=视觉
+// 上面板不跟手), 且WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的主线程
+// (跨线程序列化) → xin拖动实测迭代掉3Hz。现vid=主窗同级下层窗:
+// insertAfter=主窗(继承其topmost band)+从主窗GW_HWNDNEXT向下遍历校验顺序(系统窗
+// 可插在两者之间, 精确匹配会抖动 — 同 platform_win32.cpp fsOverlay 已验证范式)。
 void VideoPlayer::widSyncWindow() {
 #ifdef _WIN32
     if (!m_widEmbed) return;
     HWND hwnd = vpWidVideoHwnd();
     HWND main = (HWND)fccPluginGetMainHwnd();
     if (!hwnd || !IsWindow(hwnd) || !main) return;
-    // (#2665风主令, 根修取代BOTTOM/TOPMOST横跳): vid窗=主窗的owner, 主窗=owned。
-    // Win32 owner机制系统级保证: owned(主窗)恒紧贴owner(vid)之上, 任何他窗不得
-    // 插入两者之间; 点击fcc整对升到最上(切换得上层), 点击他窗正常退层(视频像
-    // 普通应用被盖), z序全自动联动 — 无需任何手动SetWindowPos z操作/重锚。
-    if (GetWindowLongPtrW(main, GWLP_HWNDPARENT) != (LONG_PTR)hwnd) {
-        // vid先挪屏外并置可见(1x1): owner须可见, 避免owned主窗被未显vid拖隐
-        SetWindowPos(hwnd, nullptr, -32767, -32767, 1, 1,
-                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        SetWindowLongPtrW(main, GWLP_HWNDPARENT, (LONG_PTR)hwnd);
+    // owner链解除(幂等): 主窗不再随vid窗挪位; owned主窗默认不入任务栏 → 保条目
+    if (GetWindowLongPtrW(main, GWLP_HWNDPARENT) != 0) {
+        SetWindowLongPtrW(main, GWLP_HWNDPARENT, (LONG_PTR)0);
         LONG_PTR mex = GetWindowLongPtrW(main, GWL_EXSTYLE);
-        if (!(mex & WS_EX_APPWINDOW))   // owned默认不入任务栏 → 显式保fcc任务栏条目
+        if (!(mex & WS_EX_APPWINDOW))
             SetWindowLongPtrW(main, GWL_EXSTYLE, mex | WS_EX_APPWINDOW);
-        m_widRectLast[0] = -32767;
-        videoGpuLog("[视频] #2665 owner联动: main.owner=vid (层序系统锁定+成对升退)\n");
+        m_widRectLast[0] = -32767;   // 强制重新就位
+        videoGpuLog("[视频] #2665 owner链解除: vid窗改为主窗同级下层窗\n");
     }
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (!(ex & WS_EX_TRANSPARENT)) {
@@ -2850,8 +2844,7 @@ void VideoPlayer::widSyncWindow() {
     }
     float rx = 0, ry = 0, rw = 0, rh = 0;
     fccPluginGetVideoRect(&rx, &ry, &rw, &rh);
-    // 主窗最小化/隐藏/无有效矩形(音频): vid挪屏外 — 绝不可ShowWindow(_HIDE):
-    // owner隐藏会连带隐藏owned主窗(fcc整窗消失)
+    // 主窗最小化/隐藏/无有效矩形(音频): vid挪屏外(同级窗无owner连带, 主窗不受影响)
     if (IsIconic(main) || !IsWindowVisible(main) || rw < 2 || rh < 2) {
         if (m_widRectLast[0] != -32767) {
             SetWindowPos(hwnd, nullptr, -32767, -32767, 1, 1,
@@ -2870,31 +2863,30 @@ void VideoPlayer::widSyncWindow() {
     POINT pt = { (LONG)(rx * sc), (LONG)(ry * sc) };
     ClientToScreen(main, &pt);
     const LONG sx = pt.x, sy = pt.y, sw2 = (LONG)(rw * sc), sh2 = (LONG)(rh * sc);
+    // 层序校验: vid必须在主窗正下方(允许中间隔系统窗 → 向下遍历z序判定)
+    bool below = false;
+    HWND h = main;
+    for (int guard = 0; guard < 64 && h; ++guard) {
+        h = GetWindow(h, GW_HWNDNEXT);
+        if (h == hwnd) { below = true; break; }
+    }
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
-        sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3])
-        return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
-    // (#2665) 旋转一步到位门: mpv 未应用旋转前不动窗(避免"旧内容装新窗"跳变
-    // 段被用户看见), RECONFIG 到达或 300ms 超时后放行移动。
-    if (m_widTransPending && GetTickCount() - m_widTransT0 < 300) return;
-    // (#2665) 移动按vsync合并 — 拖动中每鼠标帧移窗=数十次/秒DWM全屏重合成,
-    // iGPU拖垮(xin实测鼠标消费掉到17Hz)。间隔<16ms本轮跳过(下一拍追上新位,
-    // 收敛误差≤16ms, 与宿主洞60Hz呈现同节奏=无错位抖动, 区别于旧50ms节流)。
-    static DWORD s_lastMoveMs = 0;
-    const DWORD nowMs = GetTickCount();
-    if (s_lastMoveMs && nowMs - s_lastMoveMs < 16) return;
-    s_lastMoveMs = nowMs;
+        sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3] && below)
+        return;   // 矩形+层序均就位: 静止期零SetWindowPos
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
-    // (#2665) 同步移动保留(风主判ASYNC方向错: 面板是ImGui与窗位无关, 回退)
+    // (#2665风主令) 旋转一步到位: 窗矩形随旋转命令同拍就位, 不再等VIDEO_RECONFIG
+    // 门(旧门把已旋转内容装在旧矩形里数段=风主"压扁/缩小中间过程")
+    m_widTransPending = false;
     const DWORD swpT0 = GetTickCount();
-    SetWindowPos(hwnd, nullptr, sx, sy, sw2, sh2,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd, main, sx, sy, sw2, sh2,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
     const DWORD swpMs = GetTickCount() - swpT0;
-    // 诊断日志节流: 每次都打在拖动中=1kHz洪水拖慢泵; 每64次采样1条+慢调用(>3ms)必打
+    // 诊断日志节流: 拖动期每次都打=洪水拖慢循环; 每64次采样1条+慢调用(>3ms)必打
     static uint32_t s_swpLogN = 0;
     if (swpMs > 3 || (s_swpLogN++ & 63) == 0)
-        videoGpuLog("[视频] #2665 wid窗同步: t=%u swp=%lums screen=(%d,%d %dx%d)\n",
-                    swpT0, swpMs, sx, sy, sw2, sh2);
+        videoGpuLog("[视频] #2665 wid窗同步(主线程): t=%u swp=%lums screen=(%d,%d %dx%d) below=%d\n",
+                    swpT0, swpMs, sx, sy, sw2, sh2, (int)below);
 #endif
 }
 

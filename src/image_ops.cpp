@@ -1918,6 +1918,17 @@ void rotateBy90(float delta) {
                                  v.flipH);
         return;
     }
+    // (#2665风主令) 低性能集显: 旋转一步到位直跳终态, 不做动画插值
+    // (插值在低帧率机上龟速爬=风主"做个屁的平滑动画")
+    if (dx11LowEndGpu()) {
+        float snapped = std::round(v.rotation / 90.0f) * 90.0f;
+        int r = (int)std::lround(snapped + delta);   // 整数取模(float 取模非法: C2296)
+        v.rotation = ((r % 360) + 360) % 360;
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
     // 长按repeat(2次/秒)连发时：先把未完成的动画快进到目标再snap
     // （rotateBy90 的目标恒为90°整数倍，快进后snap基准不变）
     if (v.rotAnimating) v.rotation = v.rotAnimTarget;

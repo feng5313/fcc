@@ -8692,6 +8692,12 @@ static int mainImpl(int argc, char** argv) {
             // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
             const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
             if ((doRender || dcFreeze) && !presSkip) dx11Present(syncInterval);
+            // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
+            // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
+            // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
+            // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
+            // 矩形同帧就位, 每帧最多一次窗口重定位。
+            if (dx11WidCompositionActive()) media::widSyncWindow();
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/

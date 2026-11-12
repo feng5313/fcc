@@ -157,6 +157,9 @@ public:
         bool  (*wid_embed)(VideoPluginHandle*) = nullptr;
         // 可选(GetProcAddress, #2665 P1b): wid旋转/翻转直通(GPU着色器零代价)
         void  (*set_transform)(VideoPluginHandle*, int deg, bool flipH) = nullptr;
+        // 可选(GetProcAddress, #2665根修): wid视频窗跟随 — 主线程每帧Present后
+        // 调用(插件内去抖+层序维护); 老DLL=nullptr → 窗不随面板移动(降级)
+        void  (*wid_sync)(VideoPluginHandle*) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
         void  (*seek)(VideoPluginHandle*, double);

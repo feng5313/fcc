@@ -93,6 +93,9 @@ double vp_estimated_vf_fps(VideoPluginHandle* handle);
 bool vp_wid_embed(VideoPluginHandle* handle);
 // (#2665 P1b) wid旋转/翻转直通(GPU着色器零帧率代价; 非wid模式no-op)
 void vp_set_transform(VideoPluginHandle* handle, int deg, bool flipH);
+// (#2665根修) wid视频窗跟随 — 主线程每帧Present后调用(插件内矩形去抖+层序维护);
+// 非wid/老DLL no-op。旧版由插件泵线程调用=跨线程序列化(拖动掉3Hz)已废弃。
+void vp_wid_sync(VideoPluginHandle* handle);
 // 内容帧率(#2654): container-fps优先(稳定不含掉帧), 容器未知/异常值时
 // 回落estimated-vf-fps。主循环mediaMode节流封顶取值源 — 解码抖动期
 // 显示帧率不被锁到解码低谷。

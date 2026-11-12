@@ -351,6 +351,13 @@ inline void setVideoTransform(int deg, bool flipH) {
     if (mpv && vh && mpv->set_transform)
         mpv->set_transform((VideoPluginHandle*)vh, deg, flipH);
 }
+// (#2665根修) wid视频窗跟随 — 主线程每帧Present后调用(插件内矩形去抖+层序维护),
+// 消除旧插件泵线程移动vid窗的跨线程序列化(xin拖动实测迭代掉3Hz)。老DLL无导出=no-op。
+inline void widSyncWindow() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (mpv && vh && mpv->wid_sync) mpv->wid_sync(vh);
+}
 // 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
 // 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
 inline double estimatedFps() {

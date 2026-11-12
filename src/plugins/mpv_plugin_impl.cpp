@@ -1826,6 +1826,12 @@ void vp_set_transform(VideoPluginHandle* h, int deg, bool flipH) {
     if (h && h->player) h->player->applyWidTransform(deg, flipH);
 }
 
+// (#2665根修) wid视频窗跟随 — 宿主主线程每帧Present后调用一次(内部矩形去抖
+// +层序维护); 插件泵线程不再移动该窗(旧版=跨线程序列化, 拖动迭代掉3Hz)
+void vp_wid_sync(VideoPluginHandle* h) {
+    if (h && h->player) h->player->widSyncWindow();
+}
+
 // (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,
 // 调用方每帧重新取即可(promote 秒切无需通知宿主)。
 void* vp_frame_event(VideoPluginHandle* h) {
