@@ -2901,8 +2901,8 @@ void VideoPlayer::applyWidTransform(int deg, bool flipH) {
     if (!m_widEmbed || !m_mpv) return;
     m_widRotDeg = ((deg % 360) + 360) % 360;
     m_widFlipH = flipH;
-    dbgPrint("[#2665x] t=%u applyWidTransform rot=%d flip=%d (set_property前)\n",
-             GetTickCount(), m_widRotDeg, (int)flipH);
+    videoGpuLog("[#2665x] t=%u applyWidTransform rot=%d flip=%d (set_property前)\n",
+                GetTickCount(), m_widRotDeg, (int)flipH);
     char rotStr[16];
     snprintf(rotStr, sizeof(rotStr), "%d", m_widRotDeg);
     mpv_set_property_string(m_mpv, "video-rotate", rotStr);
@@ -4248,7 +4248,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
-            dbgPrint("[#2665x] t=%u VIDEO_RECONFIG事件\n", GetTickCount());
+            videoGpuLog("[#2665x] t=%u VIDEO_RECONFIG事件\n", GetTickCount());
             // 新文件的 VIDEO_RECONFIG：loadFile 已先 stopRenderThread+pre-drain，
             // 旧文件的 keep-open teardown reconfig 不会进入新渲染线程。此处置位
             // m_sawFirstReconfigAfterLoad 作为 publish 块的硬门：mpv 的渲染上下文
