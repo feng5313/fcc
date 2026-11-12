@@ -126,6 +126,10 @@ int uploadCapDim();
 void pollChunkedTextureUploads();
 /// 指定路径是否有分块上传在飞（pending handler 防重复入队用）
 bool chunkedUploadInFlight(const std::string& path);
+/// (#2678) 上传job停滞判定：存在且处于无进展态(state0积压/state3驱动内
+/// 挂死)超过 staleSec 秒。pending 2s同步兜底据此放行，防画面永久冻结。
+/// state6主线程分块每帧有界推进，不算停滞。
+bool uploadJobStalled(const std::string& path, double staleSec);
 /// (#2351) 交互门控：交互期(拖动/缩放/旋转)闭闸=true，松手开=false；
 /// worker 线程据其让路给渲染（图片交互优先级最高）。
 void setUploadWorkerGate(bool closed);

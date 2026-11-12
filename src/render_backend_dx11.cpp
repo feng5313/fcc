@@ -527,6 +527,16 @@ public:
                         ad->Release(); dxgiDev->Release();
                         return true;
                     }
+                    if (d.VendorId == 0x8086) {   // Intel: 恒主线程分块
+                        // (#2678 xin铁证) UM驱动同进程第二设备在真实连切burst下
+                        // worker卡死在UpdateSubresource/Flush驱动调用内(无超时
+                        // 保护, 10s EVENT超时在其后永不触发): 微基准probe通过
+                        // 但多job并发+主设备同时渲染时永久无应答, 8个job永挂,
+                        // pending画面永久冻结。回退state6主线程有界分块
+                        // (#2606为Intel调优的本命路径)。
+                        ad->Release(); dxgiDev->Release();
+                        return false;
+                    }
                     if (d.VendorId == 0x1414) {   // 微软软件适配器(WARP/
                         // BasicRender): 多设备共享驱动线程池=死锁区, 恒同步
                         ad->Release(); dxgiDev->Release();

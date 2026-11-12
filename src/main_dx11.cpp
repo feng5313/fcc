@@ -5325,7 +5325,8 @@ static int mainImpl(int argc, char** argv) {
                 if (curTime - g_viewer.pendingImageStartTime > 2.0 &&
                     (!quickDecodeInFlight(g_viewer.pendingImagePath) ||
                      quickDecodeStale(g_viewer.pendingImagePath, 8.0)) &&
-                    !chunkedUploadInFlight(g_viewer.pendingImagePath)) {
+                    (!chunkedUploadInFlight(g_viewer.pendingImagePath) ||
+                     uploadJobStalled(g_viewer.pendingImagePath, 3.0))) {
                     dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
                              g_viewer.pendingImagePath.c_str());
                     // #2567: 兜底解码与上传路径同口径 — (#2678实测xin再收紧)

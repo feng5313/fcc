@@ -99,6 +99,11 @@ bool s_uploadWorkerStarted = false;
 // poll；poll 被恢复调用的第一时间开门唤醒 worker。交互期间 Intel 驱动队列
 // 归渲染独占，大纹理 DMA 排到松手后进行（需求原文优先级）。
 std::atomic<bool> s_uploadGate{false};
+// (#2678) worker 挂死毒化：state3 job 运行超时 = worker 卡死在驱动调用内
+// (UpdateSubresource/Flush 无超时保护, 10s EVENT 超时在其后永不触发;
+// xin UHD620 铁证: 微基准 probe 通过但真实连切 burst 下永久挂死)。
+// 毒化后新 job 一律走主线程有界分块(state6), worker 线程弃置。
+std::atomic<bool> s_workerPoisoned{false};
 
 void uploadWorkerLoop() {
     for (;;) {
@@ -523,6 +528,8 @@ GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
 #ifdef FCC_USE_DX11
     mainChunk = !render::g_backend->uploadSupportsWorkerThread();
 #endif
+    // (#2678) worker毒化(驱动层挂死实证)后新job一律主线程分块
+    if (!mainChunk && s_workerPoisoned.load()) mainChunk = true;
     if (!mainChunk && !render::g_backend->uploadSupportsWorkerThread()) return {};
     if (!mainChunk) ensureUploadWorker();
     auto j = std::make_shared<ChunkedTexJob>();
@@ -567,10 +574,28 @@ void pollChunkedTextureUploads() {
         std::lock_guard<std::mutex> lk(s_chunkMu);
         if (s_chunkJobs.empty()) return;
         for (auto& j : s_chunkJobs) {
+            // (#2678) worker挂死看门狗: state3运行>3s=驱动内挂死, 毒化worker
+            // 并放弃本job(worker线程可能永不归; 若归来改写state=1, 条目已出表
+            // 无消费方, 幂等安全)。挂死后该pending的2s同步兜底闸同步放行。
+            if (j->state == 3 &&
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - j->tStart).count() > 3000.0) {
+                if (!s_workerPoisoned.exchange(true))
+                    dbgPrint("[纹理上传] worker在驱动层挂死(job %s 运行>3s无应答) "
+                             "→ 毒化, 后续job转主线程有界分块\n",
+                             j->path.c_str());
+                j->state = 2;
+            }
             if (j->state == 0 &&
                 j->path != g_viewer.currentSource &&
                 j->path != g_viewer.pendingImagePath) {
                 j->state = 2;   // 取消未认领的半成品
+            }
+            // (#2678) 毒化后积压的state0 job → 主线程分块接力
+            if (s_workerPoisoned.load() && j->state == 0) {
+                j->state = 6;
+                j->handle = 0;
+                j->nextRow = 0;
             }
             if (j->state == 4) {
                 // (#2354) worker失败 — 落地112行注释宣称的"主线程poll回退
@@ -706,6 +731,11 @@ void pollChunkedTextureUploads() {
                 // cancelled 但 worker 已产出 → 后端释放共享条目
                 if (st == 2 && s_chunkJobs[i]->doneTex && render::g_backend)
                     render::g_backend->releaseWorkerHandle(s_chunkJobs[i]->doneTex);
+                // (#2678) 终结必须同步摘路径: 旧实现仅完成路径(628/695)摘,
+                // 被573取消的条目出表后 s_chunkPaths 残留 →
+                // chunkedUploadInFlight 永true → 回切该图时挂pending无job
+                // + 2s兜底被闸死 → 画面永久冻结(隐性冻结路径)。
+                s_chunkPaths.erase(s_chunkJobs[i]->path);
                 s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
             } else {
                 ++i;
@@ -716,6 +746,19 @@ void pollChunkedTextureUploads() {
 
 bool chunkedUploadInFlight(const std::string& path) {
     return s_chunkPaths.count(path) > 0;
+}
+
+// (#2678) 上传job停滞判定 — pending 2s同步兜底的放行条件:
+// job存在且处于无进展态(state0积压/state3驱动内挂死)超过staleSec。
+// state6主线程分块每帧有界推进(42MB≈180ms), 不算停滞。
+bool uploadJobStalled(const std::string& path, double staleSec) {
+    std::lock_guard<std::mutex> lk(s_chunkMu);
+    for (auto& j : s_chunkJobs)
+        if (j->path == path && (j->state == 0 || j->state == 3))
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - j->tStart).count()
+                   > staleSec * 1000.0;
+    return false;
 }
 
 static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
