@@ -9037,6 +9037,16 @@ static int mainImpl(int argc, char** argv) {
                         g_viewer.rotAnimating || g_overlay.isDraggingPoint ||
                         g_overlay.isDraggingCurve || g_overlay.skyLineDragging;
                     if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
+                    else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
+                        // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
+                        // 被内容fps节律(如29.97→33ms)钳到~30Hz, 面板/画面跟随迟滞
+                        // 巨大(风主"拖动视频面板不实时跟随"实锤)。放宽到 vsync 节律:
+                        // wid 模式 vid 窗自播与宿主节律无关; SW 纹理路径有新帧
+                        // hpWaitUntil 即时醒零漏帧, 无新帧按 vsync 重绘 = 60Hz 跟手。
+                        // 保持 vsync 上限不归零: 媒体模式全速空转烧 CPU + Present
+                        // GPU 饱和(见 8935 注释), vsync 足够且省电。
+                        targetFrameTime = vsyncFrameTime * 0.98;
+                    }
                     // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
                     // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
                     if (!doRender && targetFrameTime < 1.0 / 900.0) targetFrameTime = 1.0 / 900.0;

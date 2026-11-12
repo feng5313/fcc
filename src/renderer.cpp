@@ -1800,7 +1800,18 @@ void renderFrame() {
                 s_fpsTextAt = nowT;
                 float shownFps;
                 if ((v.isVideo || v.isAnimatedGif) && media::available()) {
-                    shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
+                    if (v.isVideo && media::widEmbed()) {
+                        // (#2665) wid直通: mpv自呈现, 宿主收不到新帧消费
+                        // 事件, videoShownFps 恒0 — 改用 mpv 侧输出帧率:
+                        // estimated-vf-fps(mpv呈现管线实测节奏, 含掉帧)
+                        // 优先, 0(尚无估计)回落 contentFps(容器标称帧率)。
+                        // 暂停显示0保持诚实。
+                        double vf = media::estimatedFps();
+                        shownFps = media::isPaused() ? 0.0f
+                            : (float)(vf > 0.5 ? vf : media::contentFps());
+                    } else {
+                        shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
+                    }
                 } else {
                     // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
                     // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
@@ -1809,7 +1820,15 @@ void renderFrame() {
                     extern double dx11GetPresentedFps();
                     shownFps = (float)dx11GetPresentedFps();
                 }
-                snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
+                // (#2665) 智能小数: 整数帧率(25/50)无小数, 影视帧率(23.976/
+                // 29.97/59.94)保留2位 — %.0f 会把 29.97 抹成 30(风主"未正确
+                // 显示播放帧率"之一), %.2f 统一又给 25.00 冗余。
+                if (shownFps < 0.5f)
+                    snprintf(s_fpsText, sizeof(s_fpsText), "0 FPS");
+                else if (std::abs(shownFps - std::round(shownFps)) < 0.05f)
+                    snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
+                else
+                    snprintf(s_fpsText, sizeof(s_fpsText), "%.2f FPS", shownFps);
             }
             snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
         }
@@ -2919,35 +2938,6 @@ void renderFrame() {
     }
 
     g_rfStage = "rf.render";
-    // (#2665风主令) wid旋转/翻转过渡黑场 — 宿主矩形互换(渲染帧即时生效)与
-    // mpv内容旋转(video-rotate属性滞后1-3帧应用)错配期: 纵向窗口装横向内容
-    // =压扁、反向=拉伸, 即"旋转经历压扁/拉伸中间过程没一步到位"真凶。
-    // 过渡期160ms在视频矩形顶层画不透明黑块盖住vid窗全部错配帧(转场黑场
-    // 惯例, 无变形感知), 恢复后一步到位呈现新朝向完整画面。连按R刷新计时=
-    // 旋转期间持续黑场, 停止后立即稳定。UPLW路径另有dx11WidHole同语义盖板。
-    {
-        static int s_xfLastRot = -999;
-        static bool s_xfLastFlip = false;
-        static double s_xfT0 = -1e9;
-        int rot = v.normRotation();
-        bool flip = v.flipHRendered();
-        if (rot != s_xfLastRot || flip != s_xfLastFlip) {
-            s_xfLastRot = rot;
-            s_xfLastFlip = flip;
-            s_xfT0 = ImGui::GetTime();
-        }
-        if (media::widEmbed() && v.isVideo &&
-            ImGui::GetTime() - s_xfT0 < 0.160) {
-            float cx = v.screenW * 0.5f + v.offsetX;
-            float cy = v.screenH * 0.5f + v.offsetY;
-            float hw = v.baseW * v.scale * 0.5f;
-            float hh = v.baseH * v.scale * 0.5f;
-            if (v.isRotated90()) std::swap(hw, hh);
-            ImGui::GetBackgroundDrawList()->AddRectFilled(
-                ImVec2(cx - hw, cy - hh), ImVec2(cx + hw, cy + hh),
-                IM_COL32(0, 0, 0, 255));
-        }
-    }
     // 弹出全局UI字体
     if (uiFont)
         ImGui::PopFont();
