@@ -5357,6 +5357,12 @@ void drawEditorCursorGPU(){
     render::g_backend->drawInvertCursor(g_cursorState.sx, g_cursorState.sy,
                                         g_cursorState.radius, g_cursorState.shape);
 }
+
+// 画布按住操作中(画笔/橡皮涂描、渐变拖动、选区框选) — 主循环据此解除帧率上限,
+// 让光标与描边逐鼠标消息跟手(交互优先级高于节律/后台预加载)。
+bool editorCanvasInteracting(){
+    return s_paint.painting || s_sel.sel || s_grad.drag;
+}
 // ============================================================================
 // 内联面板: 调光调色/滤镜/画布/AI (嵌入工具面板，非独立窗口)
 // 在renderLeftPanel内调用，使用当前ImGui上下文

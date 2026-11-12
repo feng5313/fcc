@@ -1367,11 +1367,15 @@ void showImage(int idx) {
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
         // 2. cache miss 则入队异步 quick 解码, 期间继续显示旧图让物理正常运行
-        // quickDim 与上传口径(uploadCapDim)统一: 一次解码即最终尺寸,
-        // 不再触发 hi-res 重复解码(缓存≥cap自动跳过), 重型格式(fcc/avif/raw)
-        // 只解一次而非 quick+hi-res 两遍全量
-        int quickDim = uploadCapDim();
+        // (#2678风主令·交互优先) 先行图口径 = displayQuickDim(屏幕短边×0.8),
+        // 不再是 uploadCapDim(屏幕长边×2, xin 4K=4096≈44.7MB): 用户指向的最新
+        // 内容必须即时出图, 全高清档交给后台 hi-res 升级补(降采样图自动触发)。
+        int quickDim = displayQuickDim();
         if (quickDim < 256) quickDim = 256;
+
+        // (#2678风主令·交互优先) 作废陈旧在飞工作 — 驱动队列/CPU 只服务用户最新
+        // 指向的图：连切时上一张的后台分块上传/高清升级立即取消，不再排队。
+        abortStaleInteractiveLoads(newSource);
 
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
         // 缓存查询+同步解码耗时观测
@@ -1488,7 +1492,7 @@ void showImage(int idx) {
             // texCache 命中切图即可，禁止 quick 重复解码（会以低清覆盖
             // pixelCache 里的高清像素 → 触发又一轮 hi-res 升级浪费）。
             if (!chunkedUploadInFlight(newSource))
-                enqueueQuickDecode(newSource, quickDim);
+                enqueueQuickDecode(newSource, quickDim, true);
             else
                 dbgPrint("[显示图片] 分块上传在飞, 挂pending等完成: %s\n",
                          newSource.c_str());

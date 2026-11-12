@@ -5560,8 +5560,8 @@ static int mainImpl(int argc, char** argv) {
                     // 标记为普通图片，走静态路径
                     g_viewer.pendingImagePath = savedSrc;
                     g_viewer.pendingImageStartTime = g_viewer.currentTime;
-                    extern void enqueueQuickDecode(const std::string& path, int maxDim);
-                    enqueueQuickDecode(savedSrc, 2048);
+                    // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
+                    enqueueQuickDecode(savedSrc, 2048, true);
                     dbgPrint("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
                 }
             }
@@ -5791,8 +5791,8 @@ static int mainImpl(int argc, char** argv) {
                     g_viewer.pendingFcpPath.clear();
                     g_viewer.pendingImagePath = savedSrc;
                     g_viewer.pendingImageStartTime = g_viewer.currentTime;
-                    extern void enqueueQuickDecode(const std::string& path, int maxDim);
-                    enqueueQuickDecode(savedSrc, 2048);
+                    // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
+                    enqueueQuickDecode(savedSrc, 2048, true);
                 }
             }
 
@@ -9042,10 +9042,15 @@ static int mainImpl(int argc, char** argv) {
                     // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
                     // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
                     // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
+                    // (#2678风主令·实时显示) ①编辑器画布按住(画笔/橡皮/渐变/选区)
+                    // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
+                    // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
+                    // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
                     const bool gesturePacingFree =
                         g_viewer.isDragging || g_viewer.zoomAnimating ||
                         g_viewer.rotAnimating || g_overlay.isDraggingPoint ||
-                        g_overlay.isDraggingCurve || g_overlay.skyLineDragging;
+                        g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
+                        (editor::isEditorActive() && editor::editorCanvasInteracting());
                     if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
                     else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
                         // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
@@ -9057,6 +9062,9 @@ static int mainImpl(int argc, char** argv) {
                         // GPU 饱和(见 8935 注释), vsync 足够且省电。
                         targetFrameTime = vsyncFrameTime * 0.98;
                     }
+                    if (!mediaMode && !g_viewer.pendingImagePath.empty() &&
+                        vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
+                        targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
                     // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
                     // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
                     if (!doRender && targetFrameTime < 1.0 / 900.0) targetFrameTime = 1.0 / 900.0;

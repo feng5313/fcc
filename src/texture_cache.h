@@ -94,13 +94,17 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
 
 // ---- 渐进式加载：异步 quick 解码管线 ----
 /// 异步解码屏幕尺寸缩略图（避免阻塞主线程，特别是大图解码数百 ms 时）
-/// 解码完成后写入 g_pixelCache 并标记 g_pendingQuickDecode；
-/// 主循环 pollQuickDecode() 检测并切图
-void enqueueQuickDecode(const std::string& path, int maxDim);
+/// 解码完成后写入 g_pixelCache；主循环 pending handler 检测并切图。
+/// interactive=true = 用户当前指向的图：线程取常规优先级且不受"让路"降级，
+/// 陈旧目标（已不是 pending/current）解码直接放弃 — 连切时最新内容优先。
+void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive = false);
 /// 查询某路径是否在quick解码中(在飞=等待; 不在飞+超时=解码失败)
 bool quickDecodeInFlight(const std::string& path);
 /// (#2678) quick解码是否超龄(入队超过maxAgeSec仍在飞=疑似卡死, 调用方兜底)
 bool quickDecodeStale(const std::string& path, double maxAgeSec);
+/// (#2678风主令·交互优先) 切图时作废陈旧在飞工作：除 targetPath 外的分块上传
+/// job 取消、非目标的后台高清升级请求丢弃 — 驱动队列/CPU 只服务最新指向内容。
+void abortStaleInteractiveLoads(const std::string& targetPath);
 /// 主循环每帧调用：检查 quick 解码是否就绪，完成则切图并触发物理 rebuild
 /// 返回 true 表示本帧切了图
 bool pollQuickDecode();

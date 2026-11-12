@@ -419,7 +419,7 @@ private:
     int m_widRotDeg = 0;                          // (#2665 P1b) 宿主用户旋转角(度), FILE_LOADED后重发mpv
     bool m_widFlipH = false;                      // (#2665 P1b) 宿主左右翻转状态
     bool m_widTransPending = false;               // (#2665) 旋转在途: mpv未应用前vid窗不动(一步到位门)
-    DWORD m_widTransT0 = 0;                       // (#2665) 旋转命令时刻, 300ms超时兜底放行
+    unsigned long m_widTransT0 = 0;               // (#2665) 旋转命令时刻(GetTickCount, DWORD同义), 300ms超时兜底放行; 本头文件不依赖windows.h故用unsigned long
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;
 #endif

@@ -604,5 +604,7 @@ struct EditorCursorState {
 };
 extern EditorCursorState g_cursorState;
 void drawEditorCursorGPU();
+/// 画布按住操作中(画笔涂描/橡皮/渐变拖动/选区框选) — 主循环解除帧率上限，光标跟手
+bool editorCanvasInteracting();
 
 } // namespace editor
