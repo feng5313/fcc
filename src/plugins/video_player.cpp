@@ -120,24 +120,6 @@ static bool vpIsIntelGpu() {
     return s_intel;
 }
 
-// (#2665风主令) 硬件直通开关 — 宿主config(右键菜单·视频控制最后一项, 低性能硬件
-// 默认开)经 vp_set_direct_default 下发进程级默认; -1=未下发(回落集显启发式)。
-// env(FCC_WID_EMBED/FCC_NO_WID)仅作诊断逃生门, config优先。
-static std::atomic<int> s_directDefault{-1};
-
-void VideoPlayer::setDirectDefault(bool on) {
-    s_directDefault.store(on ? 1 : 0, std::memory_order_release);
-    videoGpuLog("[视频] #2665 硬件直通透电: %d (进程级默认)\n", on ? 1 : 0);
-}
-
-static bool vpDirectWanted() {
-    const int d = s_directDefault.load(std::memory_order_acquire);
-    if (d >= 0) return d == 1;
-    if (getenv("FCC_WID_EMBED")) return true;
-    if (getenv("FCC_NO_WID")) return false;
-    return vpIsIntelGpu();
-}
-
 
 // (#2608) GL跨卡判定跨进程持久化 — 跨卡机(GL默认卡≠宿主D3D卡)上 lite-GL
 // 创建+探测实测 ~0.5s 且结论恒定(interop恒不可用), 每进程每次都付纯浪费。
@@ -327,6 +309,30 @@ namespace {
 static size_t processWorkingSetBytes() { return 0; }
 }
 #endif
+
+// (#2665风主令) 硬件直通开关 — 宿主config(右键菜单·视频控制最后一项, 低性能硬件
+// 默认开)经 vp_set_direct_default 下发进程级默认: 1=开 0=关 -1=未下发(回落集显
+// 启发式); env(FCC_WID_EMBED/FCC_NO_WID)仅作诊断逃生门, config优先。
+static std::atomic<int> s_directDefault{-1};
+
+void VideoPlayer::setDirectDefault(bool on) {
+    s_directDefault.store(on ? 1 : 0, std::memory_order_release);
+#ifdef _WIN32
+    videoGpuLog("[视频] #2665 硬件直通透电: %d (进程级默认)\n", on ? 1 : 0);
+#endif
+}
+
+#ifdef _WIN32
+// initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式
+static bool vpDirectWanted() {
+    const int d = s_directDefault.load(std::memory_order_acquire);
+    if (d >= 0) return d == 1;
+    if (getenv("FCC_WID_EMBED")) return true;
+    if (getenv("FCC_NO_WID")) return false;
+    return vpIsIntelGpu();
+}
+#endif
+
 
 #include "mpv/client.h"
 #include "mpv/render.h"
