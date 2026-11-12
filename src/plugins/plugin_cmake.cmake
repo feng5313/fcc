@@ -177,10 +177,6 @@ endif()
 # 每次必跑并重写 avif.lib(mtime 提升) → 本插件每次都被判定过期而真实重链接。
 # avif+aom 两库内容不变时 mtime 稳定 → 插件链接增量判定生效, 零重链。
 target_link_libraries(fcc_webm_plugin PRIVATE avif aom)
-if(TARGET libaom_prebuilt)
-    # aom.lib 由 deploy 步骤(copy_if_different)同步, 链接前必须完成
-    add_dependencies(fcc_webm_plugin libaom_prebuilt)
-endif()
 
 # MF 硬编(MFTEnumEx/MFT): avif_hw_mf.cpp #pragma comment 自带, Win系统库兜底
 if(WIN32)

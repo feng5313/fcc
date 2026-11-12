@@ -219,7 +219,12 @@ if defined PERL_BIN (
     if errorlevel 1 echo WARNING: perl not found - libaom configure needs it ^(rtcd.pl^). Install Git for Windows or strawberryperl.
 )
 
-rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===
+rem === libaom prebuild for the active config (consumed via IMPORTED lib by libavif) ===
+rem Ownership: scripts\prebuild_aom.bat owns the aom subbuild tree and caches it
+rem via build.libavif\prebuild.marker (<config>;<args>;<aom rev>) - the main
+rem build tree never nests an aom MSBuild pass (#2686: an ExternalProject there
+rem re-ran the inner build after every main configure and printed dozens of
+rem duplicate "Building Custom Rule .../ext/aom/CMakeLists.txt" lines).
 rem Ensure an assembler exists first (#7/#2495): fetch_nasm.bat verifies a
 rem runnable yasm/nasm on PATH and otherwise AUTO-INSTALLS NASM via
 rem winget (NASM.NASM, installed onto PATH by winget - never into the
@@ -227,7 +232,7 @@ rem project or system tool dirs like C:\Strawberry). aom finds it by bare
 rem name via PATH.
 call scripts\fetch_nasm.bat
 if errorlevel 1 exit /b 1
-call scripts\prebuild_aom.bat
+call scripts\prebuild_aom.bat %BUILD_CONFIG%
 if errorlevel 1 exit /b 1
 
 rem === libmpv: MSVC links 3rd\mpv\libmpv.dll.a directly (no .def/mpv.lib step) ===
