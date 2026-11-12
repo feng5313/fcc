@@ -3452,6 +3452,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.offsetY = v.dragOffY + (float)dy;
       v.targetOffsetX = v.offsetX;
       v.targetOffsetY = v.offsetY;
+      // (#2665诊断) 拖动输入消费节奏: 每32次打一次(与渲染侧[#2665d]对照)
+      {
+          static uint32_t s_dragInputN = 0;
+          if ((s_dragInputN++ & 31) == 0)
+              dbgPrint("[#2665i] t=%u dragInput off=(%.0f,%.0f) n=%u\n",
+                       GetTickCount(), v.offsetX, v.offsetY, s_dragInputN);
+      }
       // (#2354) 拖动延迟测量链①鼠标move: 鼠标位置→图片offset更新瞬间
       extern double g_dragMouseT;
       g_dragMouseT = platformGetTime();

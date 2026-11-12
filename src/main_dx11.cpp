@@ -6398,6 +6398,14 @@ static int mainImpl(int argc, char** argv) {
                                       : dx11RenderDue(frameContentChanged);
 #endif
             if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.25;   // (#2665) 已刷新→顺延
+            // (#2665诊断) 拖动期渲染节奏: 每32渲染帧打一次(时刻/位移/doRender/签名)
+            if (g_viewer.isDragging && doRender) {
+                static uint32_t s_dragDiagN = 0;
+                if ((s_dragDiagN++ & 31) == 0)
+                    dbgPrint("[#2665d] t=%u drag off=(%.0f,%.0f) doRender=%d sigStatic=%d n=%u\n",
+                             GetTickCount(), g_viewer.offsetX, g_viewer.offsetY,
+                             (int)doRender, (int)sceneSigStatic, s_dragDiagN);
+            }
             // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
             // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
             // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏

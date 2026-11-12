@@ -2875,14 +2875,10 @@ void VideoPlayer::widSyncWindow() {
         return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
-    // (#2665风主令) ASYNCWINDOWPOS: 同步SetWindowPos在iGPU满载(mpv+宿主两层
-    // DComp合成)时DWM合成排队阻塞泵线程实测数十ms/次 → 拖动中vid窗跟随间隔
-    // 拉大=视频画面滞后鼠标数百ms("面板不实时跟随"真凶)。异步=调用立即返回,
-    // DWM连续应用最新位置(移动天然合并旧位置)=跟手; 泵1kHz全速。
+    // (#2665) 同步移动保留(风主判ASYNC方向错: 面板是ImGui与窗位无关, 回退)
     const DWORD swpT0 = GetTickCount();
     SetWindowPos(hwnd, nullptr, sx, sy, sw2, sh2,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW |
-                 SWP_ASYNCWINDOWPOS);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     const DWORD swpMs = GetTickCount() - swpT0;
     // 诊断日志节流: 每次都打在拖动中=1kHz洪水拖慢泵; 每64次采样1条+慢调用(>3ms)必打
     static uint32_t s_swpLogN = 0;
