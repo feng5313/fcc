@@ -144,6 +144,8 @@ void KeyBindSystem::initDefaults() {
       {"rotate_ccw_fine", "逆时针微调10度", "视图", false},
       {"rotate_cw_1", "顺时针旋转1度", "视图", false},
       {"original_size", "原始尺寸显示(100%缩放)", "视图", false},
+      // (#2665风主令) 硬件直通开/关(仅视频; 右键菜单「视频控制」最后一项同内核)
+      {"toggle_hw_direct", "硬件直通", "视图", false},
 
       // 3D查看器 (模型查看: W/S缩放 A/D平移; 3D模式禁用其默认占用的微风W/速退S)
       {"fbx_zoom_in", "3D模型拉近", "3D查看器", false},

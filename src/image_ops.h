@@ -71,6 +71,10 @@ void showOriginalSize();
 /// 切换滚轮模式（缩放↔切图）
 void toggleWheelMode();
 
+/// (#2665风主令) 硬件直通开/关 — 右键菜单「视频控制」最后一项与键位action
+/// toggle_hw_direct 共用内核: config下发插件(initBegin裁定wid嵌入)+保位置重载
+void toggleHardwareDirect();
+
 /// 退出全屏/原始尺寸模式，切换到"当前尺寸"模式（displayMode→0）
 /// 保存当前位置和缩放作为恢复点。在拖拽/缩放交互时调用。
 void breakDisplayMode();

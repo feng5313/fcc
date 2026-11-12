@@ -1436,6 +1436,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
+      } else if (action == "toggle_hw_direct") {
+        // (#2665风主令) 硬件直通开/关 — 与右键菜单「视频控制」最后一项共用内核
+        toggleHardwareDirect();
       } else if (action == "toggle_overlay") {
         toggleOverlayWithResident();
       } else if (action == "toggle_flip_h") {

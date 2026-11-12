@@ -2057,6 +2057,35 @@ void toggleWheelMode() {
     settingsSave();
 }
 
+// (#2665风主令) 硬件直通开/关 — 开=mpv在插件vid窗内GPU直呈(硬解d3d11va零拷贝,
+// 宿主只在视频矩形挖洞, UI由DWM合成其上); 关=宿主纹理上传路径。低性能硬件默认开
+// (settings加载按dx11LowEndGpu定)。直通期只支持90°整数倍旋转、不支持任意角旋转与
+// 左右翻转(菜单置灰见settings_ui)。切换需重建vo/hwdec链 → 保播放位置重载。
+void toggleHardwareDirect() {
+    auto& v = g_viewer;
+    if (!v.isVideo || !media::available()) {
+        v.showToast(_("硬件直通仅对视频生效"));
+        return;
+    }
+    g_config.hwDirect = !g_config.hwDirect;
+    settingsSave();
+    media::setDirectDefault(g_config.hwDirect);
+    std::string src = v.images.source(v.images.currentIndex());
+    double pos = media::position();
+    bool wasPaused = media::isPaused();
+    media::shutdown();
+    if (media::init(true) || media::init(false)) {
+        if (!src.empty()) {
+            if (!media::loadFile(src, pos, wasPaused))
+                media::loadFile(src, 0.0, wasPaused);
+            v.needsUpdate = true;
+        }
+    } else {
+        dbgPrint("[#2665] 硬件直通切换后 media::init 失败 src=%s\n", src.c_str());
+    }
+    v.showToast(g_config.hwDirect ? _("硬件直通: 开") : _("硬件直通: 关"));
+}
+
 // ============================================================================
 // 延迟视频初始化 — MPV插件异步加载完成后在主循环中调用
 // ============================================================================

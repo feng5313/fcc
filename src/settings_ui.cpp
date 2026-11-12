@@ -3494,23 +3494,7 @@ void renderContextMenu() {
         // 旋转、不支持任意角旋转与左右翻转(上述两项置灰)。切换要重建vo/hwdec链 →
         // 保播放位置重载。
         if (ImGui::MenuItem(_("硬件直通"), nullptr, g_config.hwDirect)) {
-          g_config.hwDirect = !g_config.hwDirect;
-          settingsSave();
-          media::setDirectDefault(g_config.hwDirect);
-          std::string src = v.images.source(v.images.currentIndex());
-          double pos = media::position();
-          bool wasPaused = media::isPaused();
-          media::shutdown();
-          if (media::init(true) || media::init(false)) {
-            if (!src.empty()) {
-              if (!media::loadFile(src, pos, wasPaused))
-                media::loadFile(src, 0.0, wasPaused);
-              v.needsUpdate = true;
-            }
-          } else {
-            dbgPrint("[#2665] 硬件直通切换后 media::init 失败 src=%s\n", src.c_str());
-          }
-          v.showToast(g_config.hwDirect ? _("硬件直通: 开") : _("硬件直通: 关"));
+          toggleHardwareDirect();   // 内核见image_ops: config下发+保位置重载
           ImGui::CloseCurrentPopup();
         }
         ImGui::EndMenu();
