@@ -138,6 +138,13 @@ struct FbxPlayer::Impl {
   fbxr::Camera warpSigCam;
   double warpSigTime = -1.0;
   int warpSigClip = -2;
+  // (#2665) WARP动画渲染节流+失败退避 — 每帧渲染走 fbxwarp::render 全周期
+  // (make_unique SceneGpu+build顶点/StructuredBuffer churn+drawFrame WARP CPU
+  // 软光栅+destroy), 动画播放时30ms/帧无限循环(xin实测birds.glb 14s资源耗尽
+  // 进程死亡)。限20fps(动画时钟仍真实推进, 帧率低时间正确); 渲染失败(shader
+  // 编译期ok=0)指数退避250ms→500ms, 防编译窗口期重试风暴。
+  ULONGLONG warpLastSubmitT = 0;
+  int warpFailStreak = 0;
 
   // ---- 播放状态 ----
   double time = 0;
@@ -252,6 +259,12 @@ struct FbxPlayer::Impl {
 #ifdef FCC_USE_DX11
     if (!warpScene || !scene || !warp) return;
     if (warpW < 8 || warpH < 8) return;
+    // (#2665) 节流+失败退避(见字段注释) — force(手动操作/参数变更)不受限
+    const ULONGLONG nowT = GetTickCount64();
+    const int fs = std::min(warpFailStreak, 4);   // 封顶防溢出
+    const ULONGLONG minGap = fs > 0 ? (ULONGLONG)(250 * fs) : 50;
+    if (!force && nowT - warpLastSubmitT < minGap) return;
+    warpLastSubmitT = nowT;
     const int clip = (curAnim >= 0 && curAnim < (int)scene->animations.size())
                          ? curAnim
                          : -1;
@@ -299,6 +312,10 @@ struct FbxPlayer::Impl {
                                     oW, oH, px.data(), &camOut,
                                     /*useMainDev=*/true);
     const double ms = (double)(GetTickCount64() - t0);
+    if (!ok)
+      ++warpFailStreak;   // (#2665) 失败连击→下次提交退避250ms起
+    else
+      warpFailStreak = 0;
     {
       std::lock_guard<std::mutex> lk(st->m);
       st->busy = false;
