@@ -1820,15 +1820,7 @@ void renderFrame() {
                     extern double dx11GetPresentedFps();
                     shownFps = (float)dx11GetPresentedFps();
                 }
-                // (#2665) 智能小数: 整数帧率(25/50)无小数, 影视帧率(23.976/
-                // 29.97/59.94)保留2位 — %.0f 会把 29.97 抹成 30(风主"未正确
-                // 显示播放帧率"之一), %.2f 统一又给 25.00 冗余。
-                if (shownFps < 0.5f)
-                    snprintf(s_fpsText, sizeof(s_fpsText), "0 FPS");
-                else if (std::abs(shownFps - std::round(shownFps)) < 0.05f)
-                    snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
-                else
-                    snprintf(s_fpsText, sizeof(s_fpsText), "%.2f FPS", shownFps);
+                snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
             }
             snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
         }
