@@ -3570,7 +3570,18 @@ void VideoPlayer::shutdown() {
     m_aoNeedsRecovery = false;
     m_aoReloadDueMs = 0;
     m_lastAoRecoveryAttemptMs = 0;
-    m_audioDeviceDirty.store(false);
+    m_audioDeviceDirty.store(false, std::memory_order_release);
+#ifdef _WIN32
+    // (#2665风主令) 直通状态随实例销毁复位 — 残留m_widEmbed=true会让宿主停在wid
+    // 合成路径(不画视频纹理+vid窗留冻结残影), 关直通切换后画面不刷新(实测两帧
+    // 截图哈希相同/videoShownFps=0而mpv位置前进); vid窗=同级窗, 隐藏无owner连带
+    if (m_widEmbed) {
+        HWND vh = vpWidVideoHwnd();
+        if (vh && IsWindow(vh)) ShowWindow(vh, SW_HIDE);
+        m_widEmbed = false;
+        m_widTransPending = false;
+    }
+#endif
 }
 
 void VideoPlayer::notifyAudioDeviceChanged() {
