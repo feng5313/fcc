@@ -15,7 +15,9 @@
         // (#2641)云雾并入烟雾 — 烟雾变体(sv0-4云组=旧云雾静态云团/
         // sv5-9烟组=升腾烟系)按粒子variant分流物理
         float svS = (type==12u) ? clamp(p.typeColor.y - float(uTexBaseAt(12)), 0.0, 9.0) : 0.0;
-        bool smokeGrp = (type==12u && svS >= 4.5);
+        // (#2669) sv2蒸气=白色竖团下起冒语义: 走升腾烟系物理(云组静态粒子
+        // 堆积源点+50px场平流拖尾=雪人双泡根因); 其余sv0/1/3/4云组保持悬浮
+        bool smokeGrp = (type==12u && (svS >= 4.5 || svS == 2.0));
         if(smokeGrp){
             // === 升腾烟系物理(烟组变体: 热汽/酸雾/炊烟/黑烟/燃香) ===
             // uTypeBuoyancy[3].x=「升腾速度」vfxC(0~10), .y=「扩散速度」vfxB(0~3) (CPU ensureUBO传入)
@@ -23,16 +25,24 @@
             float growCtrl = clamp(uTypeBuoyancy[3].y, 0.0, 3.0);
             // per-variant 基准升速(px/s): 热汽快升, 酸雾缓涌, 烟居中 (#2641新序)
             float vBase = 58.0;
-            if(svS < 5.5)       vBase = 88.0; // 热汽(旧沸腾水汽)
+            if(svS < 2.5)       vBase = 42.0; // 蒸气(#2669: 水面稳定冒汽42px/s,
+                                              // ×8s=336px连续柱+顶fade渐散)
+            else if(svS < 5.5)  vBase = 88.0; // 热汽(旧沸腾水汽)
             else if(svS < 6.5)  vBase = 24.0; // 酸雾(旧火山酸雾)
             else if(svS < 7.5)  vBase = 58.0; // 炊烟
             else if(svS < 8.5)  vBase = 42.0; // 黑烟(旧浓密黑烟)
             else                vBase = 30.0; // 燃香(旧蜡烛余烟)
             // 升腾滑条映射: 0→0×, 2.0(默认)→1×, 10→4.6× (幂曲线, 低段细腻)
             // riseMul = (x/2.0)^1.35, x=2→1.0, x=10→4.6
-            float riseMul = pow(max(riseCtrl,0.0) / 2.0, 1.35);
+            // sv2蒸气vfxC=变化速度(0.7=morph演化)非升腾语义→固定1.0×(42px/s)
+            float riseMul = (svS < 2.5) ? 1.0 : pow(max(riseCtrl,0.0) / 2.0, 1.35);
+            // 蒸汽车组(sv2蒸气/sv5热汽): 恒速+禁生长(sv2 R74定稿例外推广;
+            // sv5沿用旧减速→顶部堆积爆白幽灵头+size生长放大, 同根因)
+            bool steamSv = (svS < 2.5 || (svS > 4.5 && svS < 5.5));
             // 上升包络: 年轻直冲, 高空升速衰减(烟团摊开变慢)
-            float vProf = lerp(1.0, 0.45, smoothstep(0.35, 0.95, age));
+            // sv2/sv5蒸气恒速: 减速→粒子高空堆积密度倒置(顶亮底淡=真实蒸气
+            // 反相根因; 蒸气柱密度应源区最高顶部消散)
+            float vProf = steamSv ? 1.0 : lerp(1.0, 0.45, smoothstep(0.35, 0.95, age));
             // 一阶惯性趋近目标升速 (时间常数≈0.8s, 拖动滑条平滑变速不跳变)
             vel.y += (vBase * riseMul * vProf - vel.y) * min(dt * 1.25, 1.0);
             vel.y = clamp(vel.y, 0.0, 400.0);
@@ -41,6 +51,13 @@
             // 蛇形幅度随湍流滑条调制 (0→0.5×, 2→1.5×)
             // (积分点改动态advCap, 风力/微风/声浪全程可感); Y向风也参与平流。
             vel.x += perlin3D(float3(seed*0.037, time*0.6, 7.7)) * 26.0 * (0.25 + 0.625*clamp(emWindTurb/2.0, 0.0, 1.0)) * dt;
+            // sv2蒸气锥形外扩(卷吸): 恒定横向加速度2.2px/s²→8s≈70px展宽,
+            // 粒子随龄分离=顶部展宽+体素密度随高度自然衰减(真实羽流剖面;
+            // 等宽竖柱+均匀密度=站立幽灵像根因); 左右对半按seed分流
+            if(svS < 2.5) vel.x += ((seed > 0.5) ? 1.0 : -1.0) * 2.2 * dt;
+            // sv5热汽横向阻尼: 场风漂移过猛(-44px/s柱斜躺近水平=水面涂片
+            // 根因); 每帧×0.7衰减累积侧向速度(含风漂)→柱近垂直缓倾
+            if(svS > 4.5 && svS < 5.5) vel.x *= 0.7;
             vel.z = 0.0;
             // 扩散生长(二次有界): 一阶趋近「发射基准尺寸×1.35」。
             // (2.2×上限会使满龄quad达5504×5003px(6.7屏), 10团垂直链重叠
@@ -50,7 +67,9 @@
             // 密度场noise/eRate动态表达, 物理尺寸生长只是辅助。)
             float szBase = max(roll, 4.0); // roll槽=t12发射基准尺寸(irv=0→物理不漂移)
             float growRate = lerp(0.05, 1.30, growCtrl / 3.0) * (0.45 + 0.55*age);
-            float szTarget = szBase * 1.35;
+            // sv2/sv5蒸气不胀: splat核幅度恒定非质量守恒, size↑=注入质量↑
+            // →顶部亮宽(与vProf同根因); 蒸气柱宽由粒子半径定恒定
+            float szTarget = steamSv ? szBase : szBase * 1.35;
             size = min(lerp(size, szTarget, clamp(dt * growRate * 2.0, 0.0, 1.0)), szTarget);
             shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         } else {
@@ -71,6 +90,9 @@
                 vel.z = 0.0;
                 // Y向: 保留缓升语义(云雾默认缓升), 但允许风平流主导:
                 // 上限扩至本类型advCap同级(下限0.6防倒灌下沉假象, 上限随风×30)
+                // 旧clamp(0.8,6.0)把向下风分量吃死且向上也被压到6px/s。
+                // (#2669 R93试sv4粒子缓沉-9px/s→沉入水面碰撞层被c2清除
+                //  alive 44→3崩溃; 下沉语义改由场平流kRiseK[4]=-0.8承担)
                 float yCap = 1800.0 * (0.003 + 0.997 * cloudAdvDrive);
                 vel.y = clamp(vel.y, 0.6, max(6.0, yCap));
             }

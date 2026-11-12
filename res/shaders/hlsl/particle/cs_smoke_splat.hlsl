@@ -28,7 +28,7 @@ cbuffer SmokeCloudCB : register(b1) {
     float4 uDomain;  // xyz=域半尺寸(wx,wy,wz)px, w=dt
     float4 uInject;  // x=kIn注入系数, y=发射器数, z=vfxA密度滑条, w=vfxB扩散滑条
     float4 uEvolve;  // x=风Xpx/s, y=风Ypx/s, z=升腾px/s, w=烟雾交互画笔
-    float4 uMouse;   // xy=鼠标世界px, z=交互半径px, w=动画钟s
+    float4 uMouse;   // x=morph相位速度(云组), y=未用, z=stamp数, w=动画钟s
     float4 uSun;     // xyz=太阳方向(Y上), w=太阳强度
     float4 uSunCol;  // rgb=太阳色, w=dayF
     float4 uAmb;     // rgb=环境光色, w=闪电加成
@@ -48,16 +48,18 @@ float3 splatHsl(float h, float l, float s) {
 // per-variant 3D形态语义表: x=半径基数(×size×persp), y=水平, z=竖直, w=深度
 // 名称语义: 白云团/乌云大扁/蒸气竖团/雾气薄层/毒气团/热汽升柱/酸雾团/
 // 炊烟细柱/黑烟紧实团/燃香细线
+// (#12623⑨)大部分球形(1/1/1): 形态学职责在march端雕刻, splat=纯影响
+// 范围球; 柱状语义变体(sv2蒸气/sv7炊烟/sv9燃香)保留竖向拉长
 static const float4 kSv3[10] = {
-    float4(0.36, 1.70, 0.55, 0.90),   // sv0 白云
-    float4(0.42, 2.10, 0.50, 0.90),   // sv1 乌云
-    float4(0.26, 0.90, 1.40, 0.75),   // sv2 蒸气
-    float4(0.34, 1.60, 0.45, 1.60),   // sv3 雾气(宽薄层)
-    float4(0.34, 1.30, 0.85, 1.00),   // sv4 毒气
-    float4(0.30, 0.95, 1.55, 0.70),   // sv5 热汽
-    float4(0.36, 1.45, 0.70, 1.00),   // sv6 酸雾
+    float4(0.34, 1.00, 1.00, 1.00),   // sv0 白云(球形)
+    float4(0.42, 1.00, 1.00, 1.00),   // sv1 乌云(球形; 扁平形态由march链管)
+    float4(0.20, 0.80, 1.55, 0.65),   // sv2 蒸气(窄竖柱)
+    float4(0.30, 1.00, 1.00, 1.00),   // sv3 雾气(球形; 贴地薄层由posY+形态链管)
+    float4(0.34, 1.00, 1.00, 1.00),   // sv4 毒气(球形)
+    float4(0.30, 1.00, 1.00, 1.00),   // sv5 热汽(球形; 升柱由升腾物理管)
+    float4(0.34, 1.00, 1.00, 1.00),   // sv6 酸雾(球形)
     float4(0.20, 0.55, 2.30, 0.45),   // sv7 炊烟(细柱)
-    float4(0.36, 1.25, 0.95, 1.00),   // sv8 黑烟
+    float4(0.36, 1.00, 1.00, 1.00),   // sv8 黑烟(球形)
     float4(0.13, 0.45, 2.60, 0.35)    // sv9 燃香(细线)
 };
 
@@ -94,14 +96,23 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
         float tSz = frac(seed * 0.01713 + seed * 0.00137);
         size = clamp(lerp(szHi * 0.30, szHi, tSz), 0.0, 1000.0);
     }
-    // 寿命淡入淡出(前25%/后25%)
+    // 寿命淡入淡出(前25%/后25%); sv2/sv5蒸气出生快淡入0.10(25%×8s=2s×
+    // 42px/s=84px源区过淡=柱基与水面脱节根因; 快淡入锚定源头)
     float lifeR = (initLife > 0.5 && initLife < 9e4) ? clamp(life / initLife, 0.0, 1.0) : 1.0;
-    float lifeFade = clamp((1.0 - lifeR) / 0.25, 0.0, 1.0) * clamp(lifeR / 0.25, 0.0, 1.0);
+    float fadeInK = (sv == 2 || sv == 5) ? 0.10 : 0.25;
+    float lifeFade = clamp((1.0 - lifeR) / 0.25, 0.0, 1.0) * clamp(lifeR / fadeInK, 0.0, 1.0);
     // 变体色(vs_particle_mesh后处理同源)
     float3 col;
     if (hue < 0.0) {
         if (sv == 1)            col = float3(0.28, 0.30, 0.34);
-        else if (sv == 4 || sv == 6) col = float3(0.55, 0.85, 0.20);
+        else if (sv == 3)       col = float3(0.66, 0.73, 0.84);  // 雾: 强冷蓝灰
+                            // artist tint(暮光暖×浅灰=奶油色根因; 冷albedo
+                            // ×暖光≈中性灰蓝=雾自然融入暮色)
+        else if (sv == 4 || sv == 6) col = float3(0.45, 0.55, 0.22);  // 毒/酸:
+                                    // 浑浊橄榄绿(旧0.55,0.85,0.20荧光艳绿=
+                                    // 卡通贴纸根因; 毒气应阴险浑浊)
+        else if (sv == 5)       col = float3(0.80, 0.84, 0.90);  // sv5热汽:
+                                    // 冷调白(纯白×暮暖光=奶油斑根因, sv3同解)
         else if (sv == 7)       col = float3(0.75, 0.73, 0.70);
         else if (sv == 8)       col = float3(0.13, 0.12, 0.11);
         else if (sv == 9)       col = float3(0.72, 0.71, 0.70);
@@ -116,25 +127,23 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
         col = max(col, float3(0.02, 0.02, 0.02));
     }
     col *= lerp(0.35, 1.0, lStr);
-    // 密度贡献(vs_smoke densMul表同源)
-    float densMul;
-    if (sv == 0) {
-        float volK = clamp(uInject.w / 1.5, 0.0, 1.0);
-        densMul = lerp(0.02, 1.40, pow(volK, 0.4));
-    }
-    else if (sv == 1 || sv == 4 || sv == 6 || sv == 8) densMul = 1.40;
-    else if (sv == 2 || sv == 5) densMul = 1.30;
-    else if (sv == 3) densMul = 1.15;
-    else densMul = 1.20;
+    // 密度贡献(vs_smoke densMul表同源); (#12797)vfxB不再缩放splat半径/幅度
+    // — 粒子=纯影响范围(尺寸滑条管); 覆盖率语义在march端coverage门
+    static const float kDensMul[10] = {
+        1.40, 1.40, 0.30, 0.30, 0.45,   // sv0-4云组(sv2蒸气/sv3雾0.30轻透;
+                                        // sv4毒气0.45浑浊半透, 旧1.40实心)
+        0.45, 0.45, 1.20, 1.40, 1.20 }; // sv5热汽0.45克制/sv6酸雾0.45同毒气
+    float densMul = kDensMul[sv];
     float contrib = densMul * clamp(alpha, 0.0, 1.0) * lifeFade;
     if (contrib <= 0.0) return;
-    // 3D椭球半径(px): kSv3表基数×各向异性×size×persp
+    // 3D椭球半径(px): kSv3表基数×各向异性×size×persp; ×1.14=旧vfxB默认
+    // 0.95(volK=0.63)半径缩放补偿(语义迁移后观感守恒)
     float sizeCap = cloudGrp ? 2500.0 : 1600.0;
     float screenScale = 1.0;   // CS无uScrRes; size已含屏幕尺度
     float persp = 1.0 / (1.0 + max(pos.z, -200.0) * 0.0005);
     float bs = clamp(size, 0.0, sizeCap) * screenScale * persp;
     float4 sv3 = kSv3[sv];
-    float3 rad = bs * sv3.x * float3(sv3.y, sv3.z, sv3.w);
+    float3 rad = bs * sv3.x * 1.14 * float3(sv3.y, sv3.z, sv3.w);
     rad = clamp(rad, 2.0, 2048.0);
     // 世界→体素
     float3 halfDom = uDomain.xyz;
@@ -145,7 +154,9 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     int3 lo = max(int3(floor(g0 * gridN - radV)), int3(0, 0, 0));
     int3 hi = min(int3(ceil(g0 * gridN + radV)), int3(gridN) - 1);
     // 高斯核遍历累加(定点×65535; k>0.02才原子加省带宽)
-    // 椭球归一坐标 q=(voxPos-g0*gridN)/radV, 核=exp(-6|q|²)(1-|q|²)
+    // 椭球归一坐标 q=(voxPos-g0*gridN)/radV, 核=exp(-3.5|q|²)(1-|q|²)宽缓坡;
+    // 纯平滑coverage场 — 花椰菜形态学职责在march端smokeShape(PW细胞链),
+    // 低分辨率场内噪声侵蚀=形态缺失根因(已移除)
     float3 gc = g0 * gridN;
     [loop] for (int z = lo.z; z <= hi.z; z++) {
         [loop] for (int y = lo.y; y <= hi.y; y++) {
@@ -153,7 +164,17 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
                 float3 q = (float3(x, y, z) + 0.5 - gc) / max(radV, 1e-3);
                 float d2 = dot(q, q);
                 if (d2 >= 1.0) continue;
-                float g = exp(-d2 * 6.0) * (1.0 - d2);
+                float g;
+                if (sv == 3) {
+                    // sv3雾气平台核(#2663云交互同构): 0.72r内恒幅0.85+外缘
+                    // 渐隐+浅穹顶 — 高斯核盘间谷深→gate全灭=离散纱垫根因;
+                    // 平台并集恒连续=纱幕
+                    g = (d2 < 0.5184)
+                      ? 0.85 * (1.0 - d2 * 0.15)
+                      : lerp(0.79, 0.0, saturate((d2 - 0.5184) / 0.4816));
+                } else {
+                    g = exp(-d2 * 3.5) * (1.0 - d2);
+                }
                 if (g < 0.02) continue;
                 float k = contrib * g;
                 uint idx = (uint(z) * uint(gridN.y) + uint(y)) * uint(gridN.x) + uint(x);

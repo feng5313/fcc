@@ -1180,6 +1180,11 @@ public:
     // 正=鼠标划过驱散, 负=增强; UI滑条写, S2 stamp消费; Shift反转在render端
     void setSmokeBrushK(float k) { smokeBrushK_ = k; }
     float smokeBrushK() const { return smokeBrushK_; }
+    // (#12811)烟雾vfx/变体直写(双系统; 见成员注释)
+    void setSmokeVfx(float a, float b, float c, float d) {
+        smokeVfx_[0] = a; smokeVfx_[1] = b; smokeVfx_[2] = c; smokeVfx_[3] = d;
+    }
+    void setSmokeVariantIdx(int sv) { smokeVariantSel_ = sv; }
     float weatherLightG() const { return weatherLightG_; }
     float weatherLightB() const { return weatherLightB_; }
 
@@ -2258,10 +2263,21 @@ private:
     float smokeSunI_ = 0.5f;   // 柔和斜上光(主系统每帧被weather快照覆盖)
     float smokeSunCol_[3] = {1.0f, 1.0f, 1.0f};
     float smokeDayF_ = 1.0f, smokeFlash_ = 0.0f;
-    float smokeBrushK_ = 0.10f;   // #12635-2 烟雾交互(默认0.1=云交互同款轻驱散)
+    float smokeBrushK_ = 0.10f;   // #12635-2 烟雾交互画笔(云交互#2663同款语义:
+                                  // 正=生成/负=驱散, Shift按下×-2临时驱散加倍)
     // 交互鼠标快照(update端mdActive(E2E)覆盖env_.mouseWorld*; render端CB消费)
     float smokeMouseX_ = 0.0f, smokeMouseY_ = 0.0f;
     bool smokeMouseOn_ = false;
+    // #2669 轨迹段状态(云交互同款沿轨迹稠密化stamp; render端维护/消费)
+    bool smokeTrailValid_ = false;
+    float smokeTrailX_ = 0.0f, smokeTrailY_ = 0.0f;
+    // (#12811根修)烟雾vfx/变体UI直写通道: typeVfx_[12]为per-emitter每帧
+    // 后写覆盖(last-writer-wins), 多emitter共存(面板+RPC/多槽)时面板滑条
+    // 值被其他emitter固定值每帧冲掉=「密度/覆盖率/变化速度毫无效果」根因;
+    // UI直写(同setSmokeBrushK产品验证模式), -1哨兵=未设回落typeVfx_
+    // (RPC-only单emitter路径兼容)
+    float smokeVfx_[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+    int smokeVariantSel_ = -1;
     // 无活粒子后的余烟衰减窗(render端维护: 有活粒子刷新6s, 余烟τ=1.8s渐散)
     float smokeFadeTimer_ = 0.0f;
     float envAmbientCoef_ = 0.8f;

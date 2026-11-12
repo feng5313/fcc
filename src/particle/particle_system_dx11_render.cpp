@@ -1445,11 +1445,14 @@ bool ParticleSystem::ensureSmokeCloudRT() {
     if (gpu_->smokeCloudBroken) return false;
     if (!g_dx11.device || !g_dx11.context) return false;
     const int m = aq::effectiveMode();
-    int pct = 58, vox = 24, nz = 48;
+    int pct = 85, vox = 20, nz = 48;   // High: 85%RT(70%上采样颗粒感根因)+20px体素
     if (m == (int)aq::Mode::Low)      { pct = 25; vox = 32; nz = 32; }
-    else if (m == (int)aq::Mode::Mid) { pct = 25; vox = 28; nz = 40; }
-    const float ww = (float)std::max(screenW_, 2);
-    const float wh = (float)std::max(screenH_, 2);
+    else if (m == (int)aq::Mode::Mid) { pct = 50; vox = 26; nz = 40; }
+    // (#12623⑤)域外扩10%余量: RT=图片AABB仅~12px padding, 场体素在图片
+    // 边缘即被域边界截断=烟靠近四边消失根因; 与render端uDomain同系数
+    const float kDomM = 1.10f;
+    const float ww = (float)std::max(screenW_, 2) * kDomM;
+    const float wh = (float)std::max(screenH_, 2) * kDomM;
     const int nx = std::clamp((int)(ww * 2.0f / (float)vox + 0.5f), 64, 512);
     const int ny = std::clamp((int)(wh * 2.0f / (float)vox + 0.5f), 48, 320);
     int vw = std::max(gpu_->rtW, 8) * pct / 100;
@@ -2475,8 +2478,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         smokeFadeTimer_ = (drawSmokePad_ > 0) ? 6.0f : (smokeFadeTimer_ - sdt);
         const int mLv = aq::effectiveMode();
         const float marchK =
-            (mLv == (int)aq::Mode::Low) ? 6.0f :
-            (mLv == (int)aq::Mode::Mid) ? 8.0f : 10.0f;
+            (mLv == (int)aq::Mode::Low) ? 10.0f :
+            (mLv == (int)aq::Mode::Mid) ? 16.0f : 24.0f;   // High近景24步(dz≈6.7px→噪声mip0.7; 旧14步dz11.4→mip1.5把60px细胞模糊掉=光滑泡沫球根因, 云层dt<texel时mip≈0保持crisp)
         // 天空云噪声3D桥接(lazy后台烘焙; null=march端均匀降级)
         ID3D11ShaderResourceView* noiseSrv = dx11sky::noise3DSrvLazy();
         // ---- CB组装(SmokeCloudCB 144B; S1/S2/S3共用b1) ----
@@ -2485,8 +2488,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         sc.uGrid[1] = (float)gpu_->smokeGN[1];
         sc.uGrid[2] = (float)gpu_->smokeGN[2];
         sc.uGrid[3] = (float)std::max(drawSmokePad_, 0);   // S1实例数上限
-        sc.uDomain[0] = (float)std::max(screenW_, 2) * 0.5f;   // 世界域半宽(与VS NDC同源)
-        sc.uDomain[1] = (float)std::max(screenH_, 2) * 0.5f;
+        // (#12623⑤)域外扩10%(与ensureSmokeCloudRT网格同系数): 场覆盖超
+        // 出图片边缘, 靠边烟雾不再被域边界截断; 世界坐标系不变
+        sc.uDomain[0] = (float)std::max(screenW_, 2) * 0.5f * 1.10f;
+        sc.uDomain[1] = (float)std::max(screenH_, 2) * 0.5f * 1.10f;
         sc.uDomain[2] = 80.0f;   // 深度半域px=粒子z物理钳制域(fire_smoke_cloud clamp±80)
         sc.uDomain[3] = sdt;
         {
@@ -2494,20 +2499,109 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             if (emN > 64) emN = 64;
             sc.uInject[0] = 1.0f - expf(-sdt / 0.5f);   // kIn稳态注入
             sc.uInject[1] = (float)emN;
-            sc.uInject[2] = typeVfx_[12][0];   // vfxA密度
-            sc.uInject[3] = typeVfx_[12][1];   // vfxB扩散/体积
+            // (#12811)UI直写优先(多emitter共存时typeVfx_后写覆盖=滑条失效根因)
+            sc.uInject[2] = smokeVfx_[0] >= 0.0f ? smokeVfx_[0] : typeVfx_[12][0];   // vfxA密度
+            sc.uInject[3] = smokeVfx_[1] >= 0.0f ? smokeVfx_[1] : typeVfx_[12][1];   // vfxB覆盖率
         }
-        // 风: xy=0(粒子物理自身受微风系数默认0=不漂移, 场平流≠粒子运动会双像;
-        // 场由每帧splat跟随+升腾分量驱动) z=升腾(vfxC烟组0~10→0~80px/s)
+        // (#12811)vfxC/vfxD同源直写(升腾/变化速度/szHi)
+        const float smokeVfxC_ = smokeVfx_[2] >= 0.0f ? smokeVfx_[2] : typeVfx_[12][2];
+        const float smokeVfxD_ = smokeVfx_[3] >= 0.0f ? smokeVfx_[3] : typeVfx_[12][3];
+        // (#2669)当前烟雾变体: UI直写优先(#12811: 扫描首emitter会被共存
+        // RPC/其他槽emitter劫持); 兼容emitter.textureIndex=0-based变体索引
+        int svSel = smokeVariantSel_;
+        float stampHue = -1.0f, stampSat = 0.0f, stampLit = 0.0f;
+        if (svSel < 0) {
+            for (const auto& em : emitters_) {
+                if (em.type == (int)ParticleType::Smoke) {
+                    int ti = em.textureIndex;
+                    if (ti >= 122 && ti <= 131) ti -= 122;
+                    svSel = (ti >= 0 && ti <= 9) ? ti : 0;
+                    if (em.colorHue >= 0.0f) {   // ④轨迹生成色=当前变体自定义色
+                        stampHue = em.colorHue;
+                        stampSat = em.colorSaturation;
+                        stampLit = em.colorLightness;
+                    }
+                    break;
+                }
+            }
+        } else {
+            // UI变体已知: 取该变体当前面板色(自定义色拾取)
+            for (const auto& em : emitters_) {
+                if (em.type == (int)ParticleType::Smoke && em.colorHue >= 0.0f) {
+                    stampHue = em.colorHue;
+                    stampSat = em.colorSaturation;
+                    stampLit = em.colorLightness;
+                    break;
+                }
+            }
+        }
+        if (svSel < 0) svSel = 0;
+        const bool cloudGrp = (svSel >= 0 && svSel < 5);
+        static const float kRiseK[5] = {0.05f, 0.03f, 1.0f, 0.0f, -0.8f};
+        // 风: xy=全局风吹场平流(风主#12708令: 必须计算风力效果; v系y向上与
+        // env_.globalWind同系) z=升腾(vfxC烟组0~10→0~80px/s)
         float bk = std::clamp(smokeBrushK_, -1.0f, 1.0f);
-        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) bk = -bk * 2.0f;   // Shift反转增强(云交互#2663同款)
-        sc.uEvolve[0] = 0.0f;
-        sc.uEvolve[1] = 0.0f;
-        sc.uEvolve[2] = typeVfx_[12][2] * 8.0f;
+        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) bk = -bk * 2.0f;   // Shift=驱散加倍(云交互#2663二十三轮同款)
+        // (#12796)风力/声浪: 场平流=全局风+微风+声浪合成(粒子物理同源受力;
+        // 场记忆与粒子同向漂移=烟体连贯; 微风z分量=3D深度→屏幕域只取x)
+        sc.uEvolve[0] = env_.globalWindX * 4.0f
+                      + env_.breezeWindX * 30.0f + env_.airwaveWindX * 12.0f;
+        sc.uEvolve[1] = env_.globalWindY * 4.0f;
+        // 云组=固定升腾表(sv2蒸气3.5×8=28px/s竖团上升/其余近零悬浮贴地);
+        // 烟组=vfxC升腾滑条0-10×8px/s
+        sc.uEvolve[2] = cloudGrp ? kRiseK[svSel] * 8.0f
+                                 : smokeVfxC_ * 8.0f;
         sc.uEvolve[3] = bk;
-        sc.uMouse[0] = smokeMouseX_;
-        sc.uMouse[1] = smokeMouseY_;
-        sc.uMouse[2] = 320.0f * std::max(env_.mouseRadiusScale, 0.1f);
+        // ── #2669轨迹stamp稠密化(云交互#2663同款: 沿鼠标轨迹段按间距插值;
+        //    带半径=|滑条|·图宽/8 px(下限细线14px); 间距0.2r=4×冗余并集连续;
+        //    沉积∝spacing/2r=速度/帧率无关(快划一层/慢划累加到上限);
+        //    跨屏瞬移单点满量; 正=生成幅恒1, 负=驱散幅2完全穿透; n≤32) ──
+        const float sw = (float)std::max(screenW_, 2);
+        int nSt = 0;
+        if (std::fabs(bk) > 0.001f && smokeMouseOn_) {
+            const float sgn = bk > 0.0f ? 1.0f : -1.0f;   // 正=生成, 负=驱散
+            const float amp = (sgn > 0.0f) ? 1.0f : 2.0f;
+            const float rPx = std::max(std::fabs(bk) * 0.125f * sw, 14.0f);
+            const float spcT = rPx * 0.2f;
+            const float mx = smokeMouseX_, my = smokeMouseY_;
+            auto addStamp = [&](float x, float y, float spacing) {
+                if (nSt >= 32) return;
+                sc.splats[nSt][0] = x;
+                sc.splats[nSt][1] = y;
+                sc.splats[nSt][2] = 0.0f;   // ④球心z=域中层(棍体居中)
+                sc.splats[nSt][3] = rPx;    // w=半径px
+                // 幅∝划过间距(速度无关沉积); 正生成/负驱散×2完全穿透
+                sc.uStampAmp[nSt >> 2][nSt & 3] =
+                    sgn * amp * std::min(1.0f, spacing / (2.0f * rPx));
+                nSt++;
+            };
+            if (!smokeTrailValid_) {
+                addStamp(mx, my, spcT);   // 首点起手(半核量)
+                smokeTrailValid_ = true;
+            } else {
+                const float dx = mx - smokeTrailX_, dy = my - smokeTrailY_;
+                const float segPx = std::sqrt(dx * dx + dy * dy);
+                if (segPx > 0.45f * sw) {
+                    addStamp(mx, my, 2.0f * spcT);   // 跨屏瞬移: 单点满量
+                } else {
+                    int n = (int)(segPx / spcT + 0.5f);
+                    if (n < 1) n = 1;
+                    if (n > 32) n = 32;
+                    const float spacing = segPx / (float)n;
+                    for (int k = 1; k <= n; k++)
+                        addStamp(smokeTrailX_ + dx * (float)k / n,
+                                 smokeTrailY_ + dy * (float)k / n, spacing);
+                }
+            }
+            smokeTrailX_ = mx; smokeTrailY_ = my;
+        } else {
+            smokeTrailValid_ = false;   // 滑条关/光标离场: 段断开
+        }
+        // 变化速度×0.5(#12811: 云层0.15标定在19s/轮=肉眼不可感; 0.5→
+        // vfxC=1.5时1.3s/轮=形态演化清晰可见)
+        sc.uMouse[0] = cloudGrp ? 0.5f * smokeVfxC_ : 0.0f;
+        sc.uMouse[1] = (float)svSel;   // 变体索引0-9(march端per-variant分支: 乌云密实/雾气贴地带…; merge端<5=云组扩散分档)
+        sc.uMouse[2] = (float)nSt;   // merge端消费=本帧stamp数
         sc.uMouse[3] = env_.time;
         sc.uSun[0] = smokeSunDir_[0]; sc.uSun[1] = smokeSunDir_[1];
         sc.uSun[2] = smokeSunDir_[2]; sc.uSun[3] = smokeSunI_;
@@ -2517,8 +2611,48 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         sc.uAmb[2] = weatherLightB_; sc.uAmb[3] = smokeFlash_;
         sc.uMarch[0] = noiseSrv ? 1.0f : 0.0f;
         sc.uMarch[1] = marchK;
-        sc.uMarch[2] = typeVfx_[12][3];   // 云组szHi(vfxD; S1云组size重映射VS同源)
+        sc.uMarch[2] = smokeVfxD_;   // 云组szHi(vfxD; S1云组size重映射VS同源)
         sc.uMarch[3] = (float)gpu_->smokeVolH;
+        // ④轨迹生成色: 自定义色优先, 否则变体经典色(HSL→RGB与splat端
+        // splatHsl同构: 饱和色亮帽0.78+亮度增益×(1+0.35lit))
+        {
+            float cH = stampHue, cS = stampSat, cL = stampLit;
+            if (cH < 0.0f) getSmokeClassicColor(svSel < 0 ? 0 : svSel, cH, cS, cL);
+            float litU = (cS > 0.041f) ? std::min(cL, 0.78f) : cL;
+            auto hslPx = [litU](float hDeg, float s) {
+                float c = (1.0f - std::fabs(2.0f * litU - 1.0f)) * s;
+                float hp = std::fmod(hDeg, 360.0f) / 60.0f;
+                if (hp < 0.0f) hp += 6.0f;
+                float x = c * (1.0f - std::fabs(std::fmod(hp, 2.0f) - 1.0f));
+                float r, g, b;
+                if (hp < 1)      { r = c; g = x; b = 0; }
+                else if (hp < 2) { r = x; g = c; b = 0; }
+                else if (hp < 3) { r = 0; g = c; b = x; }
+                else if (hp < 4) { r = 0; g = x; b = c; }
+                else if (hp < 5) { r = x; g = 0; b = c; }
+                else             { r = c; g = 0; b = x; }
+                float m = litU - c * 0.5f;
+                float k = 1.0f + litU * 0.35f;
+                return std::make_tuple((r + m) * k, (g + m) * k, (b + m) * k);
+            };
+            auto [cr, cg, cb] = hslPx(cH, cS);
+            sc.uStampCol[0] = std::max(cr, 0.02f);
+            sc.uStampCol[1] = std::max(cg, 0.02f);
+            sc.uStampCol[2] = std::max(cb, 0.02f);
+        }
+        // (#12795)水面mask矩形(march端水下裁剪; 与computeEmitterWaterFish
+        // 同源几何: 屏幕frag系y下+旋转矩形)
+        sc.uWaterRect[0][0] = waterMaskCenterX_;
+        sc.uWaterRect[0][1] = waterMaskCenterY_;
+        sc.uWaterRect[0][2] = waterMaskDispW_ * 0.5f;
+        sc.uWaterRect[0][3] = waterMaskDispH_ * 0.5f;
+        sc.uWaterRect[1][0] = waterMaskCosR_;
+        sc.uWaterRect[1][1] = waterMaskSinR_;
+        sc.uWaterRect[1][2] = (waterMaskActive_ && waterMaskTex_) ? 1.0f : 0.0f;
+        // (#12623⑤)RT半宽(uWaterRect[1].w/uStampCol.w): march像素映射与
+        // 水面mask换算按图片AABB, 场域已外扩10%
+        sc.uWaterRect[1][3] = (float)std::max(screenW_, 2) * 0.5f;
+        sc.uStampCol[3] = (float)std::max(screenH_, 2) * 0.5f;
         uploadCb(gpu_->cbSmokeCloud, &sc, sizeof(sc));
         // ---- S1: 粒子→3D网格原子累加(活粒子在场才dispatch) ----
         // acc无条件先清零: 衰减窗路径(无活粒子)S1不跑, 残留acc会让S2重复注入
@@ -2566,6 +2700,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ID3D11ShaderResourceView* s3Srv[2] = {
             gpu_->smokeFieldSrv[gpu_->smokeFieldCur], noiseSrv};
         ctx->PSSetShaderResources(dxb::kTSmokeField, 2, s3Srv);   // t47场/t48噪声
+        // (#12795)水面mask→t49(march水下裁剪采样)
+        ID3D11ShaderResourceView* s3Water =
+            (waterMaskActive_ && waterMaskTex_) ? gpu_->waterMaskSrv : nullptr;
+        ctx->PSSetShaderResources(49, 1, &s3Water);
         ID3D11SamplerState* s3Smp[2] = {
             gpu_->samplers[dxb::kSmpLinearClamp],
             gpu_->samplers[dxb::kSmpLinearWrap]};   // s1=3D噪声wrap(表内s2)

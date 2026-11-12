@@ -963,6 +963,60 @@ static float sparkLightHalfRadius(float emitRadius, float scopeW, float scopeH) 
   return std::clamp(er * 0.5f, 4.0f, 4096.0f);
 }
 
+// #12791 烟雾变体默认不透明度 — 单一来源: applySmokeVariantDefaults
+// (变体切换)与defaultAlphaOf(取消自定义色重置)共用。alpha无-1哨兵
+// (emitter无条件消费面板值), 不重置则残留用户alpha无法回变体默认。
+static float smokeVariantDefaultAlpha(int ssv) {
+  static const float kAlpha[10] = {1.0f,1.0f,0.9f,0.85f,0.9f, 0.55f,0.85f,0.9f,1.0f,0.75f};
+  return kAlpha[std::clamp(ssv, 0, 9)];
+}
+
+// #2669 烟雾10变体按名字语义的默认参数表(风主#12687 3A级验收) —
+// setPanelVariant/switchVariant/restoreDefaults三处变体路径共用单一来源。
+// 语义: 白云蓬松大团/乌云大扁暗团/蒸气白色竖团/雾气贴地薄层/毒气黄绿团/
+//       热汽轻透升柱/酸雾低黄绿团/炊烟细柱渐散/黑烟紧实浓团/燃香极细袅袅
+static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
+    float& rate, float& size, float& speed, float& life, float& wind,
+    float& alpha, float& radius, float& posY,
+    float& vfxA, float& vfxB, float& vfxC, float& vfxD) {
+  // radius=DiskXY出生散布半径(×max(sw,sh)); #2669云组sv0: 0.42散布430px+
+  // size220影响半径~85px → 中等团簇(相邻偶交叠成簇, 团间蓝天隙); 瓣场域
+  // 300px在团尺度雕刻花椰菜(旧: 0.30+260合并半屏巨团 / 0.45+160独立圆球)
+  // radius=DiskXY出生散布半径(×max(sw,sh)); #2669定案(花椰菜轮廓=多对流泡
+  // union拼合): 团间距~影响半径×0.8=部分交叠成2-4团花椰菜簇(R58实锤: 0.14
+  // 过密融合成单一平滑大块泡沫贴片; R54 0.42过疏=独立卵形泡沫群; 0.30×1024
+  // =307px散布90粒子间距~75px vs 影响100px=部分交叠多圆弧拼合)
+  static const float kRadius[10] = {0.30f,0.30f,0.05f,0.42f,0.22f, 0.0f,0.22f,0.0f,0.0f,0.0f};
+  // (#12623⑥⑦)sv5热汽/7炊烟/8黑烟/9燃香=固定位置半径0(精确点发射)
+  // sv2蒸气0.05: 贴源窄柱(旧0.08横向散布过宽=蛋形非竖柱)
+  // posY语义: 1=屏幕上方0=底(applyEmitterPose case4: e.posY=oy+(emitPosY-0.5)*sh)
+  // (#12623⑦)烟柱类(sv5/7/8/9)=图中心0.5精确点; 云组悬空/贴地语义保留
+  static const float kPosY[10]   = {0.97f,0.97f,0.20f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
+  // #2669 sv0 size 260: 影响半径~100px(配合散布0.22间距42px充分交叠连续场)
+  static const float kSize[10]   = {260.f,320.f,135.f,220.f,150.f, 185.f,150.f,90.f,170.f,55.f};
+  // count=maxParticles: 云组满上限90连续云面(稀疏=离散团根因)
+  static const float kCount[10]  = {90,70,90,90,70, 45,45,24,26,30};
+  static const float kRate[10]   = {12,14,16,14,9, 14,9,9,10,5};
+  static const float kSpeed[10]  = {3.5f,3.0f,3.5f,1.6f,2.5f, 3.0f,2.0f,2.5f,3.0f,2.0f};
+  static const float kLife[10]   = {7,7,8,9,8, 8,8,10,8,11};
+  // vfxC: 云组(sv0-4)=变化速度0-1.5(→morph形态演化0.15×vfxC相位/s);
+  // 烟组(sv5-9)=升腾速度0-10(×8px/s)
+  static const float kVfxC[10]   = {0.35f,0.30f,0.70f,0.45f,0.60f, 0.8f,0.5f,5.5f,4.5f,7.0f};
+  count = (int)kCount[ssv];
+  rate = kRate[ssv]; size = kSize[ssv]; speed = kSpeed[ssv]; life = kLife[ssv];
+  wind = 0.4f; alpha = smokeVariantDefaultAlpha(ssv); radius = kRadius[ssv]; posY = kPosY[ssv];
+  // (#12623⑧)蒸气/雾气/毒气/酸雾(sv2/3/4/6)=底部水平带(贴地/贴水面
+  // 语义); 白云/乌云/烟柱类=固定位置源点
+  mode = (ssv == 2 || ssv == 3 || ssv == 4 || ssv == 6) ? 2 : 4;
+  // (#12623③)密度vfxA默认0.5=半透(0=不可见, 1.5=满浓度; march端extK全幅线性)
+  vfxA = 0.5f;
+  // (#12797)vfxB=烟雾覆盖率(云层coverage同语义): 默认0.9→covK≈0.99守恒
+  // 旧默认观感(旧语义splat半径缩放已移除)
+  vfxB = 0.9f;
+  vfxC = kVfxC[ssv];
+  vfxD = 0.8f;                         // 云组szHi大团(烟组不消费)
+}
+
 void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
   if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // 上限kMaxVariantsPerType(256)
@@ -996,20 +1050,16 @@ void ParticleUI::setPanelVariant(int texIdx) {
     anisoB_ = ad.b;
     anisoStrength_ = ad.strength;
   }
-  // (#2641)烟雾合并: 云组变体(sv0-4)恢复旧云雾型默认
-  // (与面板switchVariant/restoreDefaults三路径同步; RPC select_variant)
-  if (selectedType_ == (int)ParticleType::Smoke && texIdx > 0 &&
-      isSmokeCloudVariant(texIdx - 1)) {
-    particleCount_ = 14;
-    paramEmitRate_ = 10.0f;
-    paramSize_ = 300.0f;
-    paramSpeed_ = 3.5f;
-    paramLife_ = 6.0f;
-    paramWindFactor_ = 0.4f;
-    emitPositionMode_ = 1;  // 顶部
-    vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
-    getSmokeClassicColor(texIdx - 1, paramHue_, paramSaturation_,
-                         paramLightness_);
+  // (#2641/#2669)烟雾变体: 按名字语义默认表(三路径共用单一来源; RPC select_variant)
+  if (selectedType_ == (int)ParticleType::Smoke && texIdx > 0) {
+    int ssv = texIdx - 1;
+    applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
+        paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
+        paramAlpha_, emitRadius_, emitPosY_, vfxA_, vfxB_, vfxC_, vfxD_);
+    emitPosX_ = 0.5f;
+    // #12791 全10变体支持自定义色: 取色器初值=变体经典色(关闭时GPU走
+    // per-variant固有色, 勾选后HSL初值即变体语义色, 无stale残留)
+    getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
   }
   // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
@@ -1178,6 +1228,9 @@ float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
     a = 0.97f;
     int fsv = texIdx - 1;
     if (texIdx > 0 && (fsv == 4 || fsv == 5)) a = 0.60f; // 烛火/喷枪
+  } else if (typeIdx == (int)ParticleType::Smoke) {
+    // #12791 烟雾变体默认不透明度(单一来源; 随机模式=1.0)
+    a = (texIdx > 0) ? smokeVariantDefaultAlpha(texIdx - 1) : 1.0f;
   } else if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
     // 动态注册类型声明默认(register_type defaults={alpha=值}; 驼峰/蛇形同键)
     const TypeMeta *tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
@@ -3231,19 +3284,15 @@ void ParticleUI::renderUI() {
       vfxC_ = getFishMouseAttract(fsvU);
       mouseAttract_ = vfxC_;
     }
-    // (#2641)烟雾合并: 云组变体恢复旧云雾型默认(与switchVariant同源)
-    if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0 &&
-        isSmokeCloudVariant(paramTexIdx_ - 1)) {
-      particleCount_ = 14;
-      paramEmitRate_ = 10.0f;
-      paramSize_ = 300.0f;
-      paramSpeed_ = 3.5f;
-      paramLife_ = 6.0f;
-      paramWindFactor_ = 0.4f;
-      emitPositionMode_ = 1;  // 顶部
-      vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
-      getSmokeClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
-                           paramLightness_);
+    // (#2641/#2669)烟雾变体恢复: 按名字语义默认表(共享函数单一来源, 三路径同步)
+    if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0) {
+      int ssv = paramTexIdx_ - 1;
+      applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
+          paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
+          paramAlpha_, emitRadius_, emitPosY_, vfxA_, vfxB_, vfxC_, vfxD_);
+      emitPosX_ = 0.5f;
+      // #12791 全10变体支持自定义色(同setPanelVariant)
+      getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
     }
     // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)恢复默认
     // 同样回到真实流星参数 (与变体切换路径一致)
@@ -3579,21 +3628,15 @@ void ParticleUI::renderUI() {
           int fsv = paramTexIdx_ - 1;
           if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
         }
-        // (#2641)烟雾合并: 云组变体(sv0-4白云/乌云/蒸气/雾气/毒气)恢复旧云雾型
-        // 默认(顶部发射/count14/rate10/speed3.5/vfx体积0.85变化0.40/变体经典色);
-        // 烟组(sv5-9)保持applyTypeDefaults(Smoke)升腾型默认, 无需覆写
-        if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0 &&
-            isSmokeCloudVariant(paramTexIdx_ - 1)) {
-          particleCount_ = 14;
-          paramEmitRate_ = 10.0f;
-          paramSize_ = 300.0f;
-          paramSpeed_ = 3.5f;
-          paramLife_ = 6.0f;
-          paramWindFactor_ = 0.4f;
-          emitPositionMode_ = 1;  // 顶部
-          vfxA_ = 0.80f; vfxB_ = 0.85f; vfxC_ = 0.40f;
-          getSmokeClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
-                               paramLightness_);
+        // (#2641/#2669)烟雾变体切换: 按名字语义默认表(共享函数单一来源, 三路径同步)
+        if ((ParticleType)selectedType_ == ParticleType::Smoke && paramTexIdx_ > 0) {
+          int ssv = paramTexIdx_ - 1;
+          applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
+              paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
+              paramAlpha_, emitRadius_, emitPosY_, vfxA_, vfxB_, vfxC_, vfxD_);
+          emitPosX_ = 0.5f;
+          // #12791 全10变体支持自定义色(同setPanelVariant)
+          getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
         }
         // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)默认参数
         // — 流星不是负质量上升的流光! 正质量陨石下坠 + 顶部划落 + 高速短命 +
@@ -4251,7 +4294,7 @@ void ParticleUI::renderUI() {
             // (随机模型paramTexIdx_=0按烟组显示)
             if (isSmokeCloudVariant(paramTexIdx_ > 0 ? paramTexIdx_ - 1 : 5)) {
               la = u8"烟雾密度";
-              lb = u8"体积";
+              lb = u8"烟雾覆盖率";   // (#12797)云层coverage同语义: 门控可见烟比例
               lc = u8"变化速度";
             } else {
               la = u8"烟雾密度";
@@ -4314,10 +4357,26 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
           }
-          // #12635-2 烟雾交互画笔(全局渲染属性非per-emitter; 正=驱散/负=生成,
-          // Shift临时反转×2) — 直写双系统; 持久化经exportSettings(
-          // s.smokeBrushK)auto-save; 不走anyVfxChanged(会kill重发清烟场)
+          // #12635-2/#2669 烟雾交互画笔(全局渲染属性非per-emitter; 云交互#2663
+          // 同款语义: 正=生成轨迹烟带/负=驱散吹洞, Shift临时切换驱散×2) —
+          // 直写双系统; 持久化经exportSettings(s.smokeBrushK)auto-save;
+          // 不走anyVfxChanged(会kill重发清烟场)
           if (pt == ParticleType::Smoke) {
+            // (#12811)烟雾vfx=实时通道直写双系统(不走typeVfx_每帧per-emitter
+            // 后写覆盖=多emitter共存时滑条失效根因; 密度/覆盖率/变化速度/
+            // 升腾速度/交互全部render端逐帧消费, 无需kill+重发清场)
+            // vfxD=云组szHi(无滑条, 变体默认0.8经applySmokeVariantDefaults)
+            if (particles::g_particleSystem)
+              particles::g_particleSystem->setSmokeVfx(vfxA_, vfxB_, vfxC_, vfxD_);
+            if (particles::g_particleSystemFS)
+              particles::g_particleSystemFS->setSmokeVfx(vfxA_, vfxB_, vfxC_, vfxD_);
+            // 当前变体直写(轨迹生成色/march per-variant分支; 0-based)
+            int ssvNow = (paramTexIdx_ > 0) ? (paramTexIdx_ - 1)
+                                            : (isSmokeCloudVariant(0) ? 0 : 5);
+            if (particles::g_particleSystem)
+              particles::g_particleSystem->setSmokeVariantIdx(ssvNow);
+            if (particles::g_particleSystemFS)
+              particles::g_particleSystemFS->setSmokeVariantIdx(ssvNow);
             if (pSliderFloat(TI(u8"烟雾交互", "##smokebrush").c_str(),
                              &smokeBrushK_, -1.0f, 1.0f, "%.2f")) {
               if (particles::g_particleSystem)
@@ -4327,7 +4386,7 @@ void ParticleUI::renderUI() {
             }
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s",
-                _(u8"鼠标划过烟雾: 正=驱散吹洞, 负=生成增浓; 按住Shift临时反转并增强"));
+                _(u8"鼠标轨迹划过烟雾: 正=生成烟带, 负=驱散吹洞(永久); 按住Shift临时切换驱散并加倍(云交互同款)"));
           }
           if (pt == ParticleType::Ripple) {
             if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
@@ -4502,7 +4561,11 @@ void ParticleUI::renderUI() {
           // 重置损伤进程(前值归0)且拖动破损时疯狂重发
           const bool artNoKill =
               particles::isArtifactType((int)pt);
-          if (g_particleSystem && !artNoKill) {
+          // (#12811)烟雾豁免: vfx密度/覆盖率/变化速度/升腾全部实时通道
+          // (march/merge逐帧消费, 上方每帧直写) — kill+重发会清场重育
+          // =拖滑条时烟体反复消失重长, 观感「参数无效」且打断场演化
+          const bool smokeNoKill = (pt == ParticleType::Smoke);
+          if (g_particleSystem && !artNoKill && !smokeNoKill) {
             int kT = (int)pt;
             g_particleSystem->killTypeParticles(kT);
             if (g_particleSystemFS) {
@@ -5793,11 +5856,13 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeY = sep;
       e.sizeZ = 24.0f;
     } else if (st == (int)ParticleType::Smoke) {
-      // v58: 烟雾固定位置 — 随机范围=粒子大小的25% (粒子从近似同一点升起)
-      float spread = s.paramSize * 0.25f;
-      e.sizeX = spread;
-      e.sizeY = spread;
-      e.sizeZ = spread;
+      // (#12623⑥)固定位置半径0=精确点发射(Box0哨兵同鱼/摆放域;
+      // 旧恒size×25%随机散布=「半径0不应该随机位置」根因); 出生后
+      // 升腾/湍流物理仍提供自然形态演化
+      e.shape = EmitterShape::Box;
+      e.sizeX = 0.0f;
+      e.sizeY = 0.0f;
+      e.sizeZ = 0.0f;
     } else if (st == (int)ParticleType::Lightning ||
                st == (int)ParticleType::Firework) {
       e.sizeX = 4.0f;
@@ -6161,7 +6226,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.dirZ = 0.0f; // 禁止默认冲镜头
       if (t == 11 || t == 12) {
         // 烟/雾: 大小跟面板滑条走 (禁强制320~520把滑条锁死)
-        e.maxParticles = std::min(e.maxParticles, 24);
+        // #2669云组(sv0-4体积云团簇)=90: 24上限压制kCount=52→粒子全交叠
+        // 成单一巨团=棉球根因; 烟组(sv5-9柱/团)=45(sv5热汽kCount=40需>24;
+        // splat成本廉, march分辨率固定不随粒子数涨)
+        // textureIndex=-1=类型默认(sv0云组), 0-4云组, 兼容122+sv域
+        int tiV = e.textureIndex;
+        if (tiV >= 122 && tiV <= 131) tiV -= 122;
+        const bool cloudGrpV = (t == 12 && tiV >= -1 && tiV < 5);
+        e.maxParticles = std::min(e.maxParticles, cloudGrpV ? 90 : 45);
         e.emitRate = std::min(e.emitRate, 30.0f);
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 300.0f;

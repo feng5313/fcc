@@ -670,15 +670,20 @@ struct alignas(16) SmokeCloudCB {
     float uGrid[4];     // +0   xyz=体素数(nx,ny,nz), w=S1实例数上限(splat暂存)
     float uDomain[4];   // +16  xyz=域半尺寸px(wx,wy,wz), w=dt
     float uInject[4];   // +32  x=kIn注入系数, y=发射器数, z=vfxA密度, w=vfxB扩散
-    float uEvolve[4];   // +48  x=风Xpx/s, y=风Ypx/s, z=升腾px/s, w=交互画笔
-    float uMouse[4];    // +64  xy=鼠标世界px, z=交互半径px, w=动画钟s
+    float uEvolve[4];   // +48  x=风Xpx/s, y=风Ypx/s, z=升腾px/s, w=交互画笔(未用)
+    float uMouse[4];    // +64  xy=鼠标世界px(未用), z=stamp数, w=动画钟s
     float uSun[4];      // +80  xyz=太阳方向(Y上), w=太阳强度
     float uSunCol[4];   // +96  rgb=太阳色, w=dayF
     float uAmb[4];      // +112 rgb=环境光色, w=闪电加成
     // (fs_smoke_march的步数/volRT尺寸经uMarch传 — 见下pad扩展)
     float uMarch[4];    // +128 x=噪声就绪, y=march步数(分级6/8/10), z=volW, w=volH
+    float splats[32][4];   // +144 #2669④轨迹stamp: xyz=球心世界px, w=半径px
+    float uStampAmp[8][4]; // +656 32 stamp幅(正生成/负驱散; ∝划过间距)
+    float uStampCol[4];    // +784 rgb=轨迹生成色(变体自定义/经典色)
+    float uWaterRect[2][4];// +800 (#12795)水面mask矩形: {cx,cy,hw,hh}{cos,sin,active,pad}
 };
-static_assert(sizeof(SmokeCloudCB) == 144, "SmokeCloud=9reg(#2669)");
+static_assert(sizeof(SmokeCloudCB) == 144 + 32 * 16 + 8 * 16 + 16 + 32,
+              "SmokeCloud=9reg+32splats+amp+col+water(#2669)");
 
 // ----------------------------------------------------------------------------
 // §编译flag裁定 (父事务#2159转达C(#2162)最终裁定 + A/C实测; 2026-10;

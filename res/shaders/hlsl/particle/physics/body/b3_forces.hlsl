@@ -80,14 +80,18 @@
         // 鱼群(t6)同禁 — 水下鱼不受微风/声浪(系数默认也应为0,
         // 此处类型级硬禁=用户误调大系数也不破坏水下物理)
         // 光影(sv0)固定位置同禁(#11605): 钉住的点光源不受任何环境力
-        // 烟雾云组变体(#2641旧云雾并入)同禁 — 静态云团不受微风/声浪
-        // (类型系数per-type共享, 烟组开启微风时云组按variant硬禁)
-        if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)
-           && !smokeCloudGrp){
-            // 微风力: 直接施加, 不经massInv, 系数含100放大
-            windForce += uBreezeWind.xyz * breezeScale * 100.0;
-            // 声浪力: 直接施加, 不经massInv, 系数含100放大
-            windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
+        // (#12796)烟雾全变体(含云组)受微风/声浪 — 天空云层豁免=dx11_sky
+        // 层级设计要求, 烟雾≠天空云层; ×windFactor=风感度控制最终影响强度
+        if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)){
+            if(type == 11u || type == 12u){
+                windForce += uBreezeWind.xyz * breezeScale * 100.0 * windFactor;
+                windForce += uAirwaveWind.xyz * airwaveScale * 100.0 * windFactor;
+            } else {
+                // 微风力: 直接施加, 不经massInv, 系数含100放大
+                windForce += uBreezeWind.xyz * breezeScale * 100.0;
+                // 声浪力: 直接施加, 不经massInv, 系数含100放大
+                windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
+            }
         }
         // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展
         float bN = clamp(breezeScale / 80000.0, 0.0, 1.0);
@@ -95,8 +99,14 @@
         extWindN = max(extWindN, bN * clamp(length(uBreezeWind.xyz) * 10.0, 0.0, 1.0));
         extWindN = max(extWindN, aN * clamp(length(uAirwaveWind.xyz) * 2.5, 0.0, 1.0));
         if(type==11u || type==12u){
+            // (#12796)烟雾drive线性化: 旧extWindN=breezeScale/80000(烟雾默认
+            // 系数1000→0.0125≈0)+|风|×10在0.1N即饱和=任何非零风同速漂移
+            // (滑条全程无效感); 改全幅线性归一(微风0-6/声浪0-10)×windFactor
+            // =风感度+滑条双参数全程单调可控
+            float bMag = min(length(uBreezeWind.xyz) / 6.0, 1.0);
+            float aMag = min(length(uAirwaveWind.xyz) / 10.0, 1.0);
             cloudAdvDrive = clamp(length(emWindBase) * windFactor / 12.0, 0.0, 1.0);
-            cloudAdvDrive = max(cloudAdvDrive, extWindN);
+            cloudAdvDrive = max(cloudAdvDrive, max(bMag, aMag) * windFactor);
         }
     }
     accel += windForce;

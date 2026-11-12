@@ -22,32 +22,30 @@ cbuffer SmokeCloudCB : register(b1) {
     float4 uDomain;  // xyz=域半尺寸px, w=dt
     float4 uInject;  // x=kIn注入系数, y=发射器数, z=vfxA密度, w=vfxB扩散
     float4 uEvolve;  // x=风Xpx/s, y=风Ypx/s, z=升腾px/s, w=交互画笔
-    float4 uMouse;   // xy=鼠标世界px, z=交互半径px, w=动画钟s
+    float4 uMouse;   // xy=未用(morph速度march端消费), z=本帧轨迹stamp数, w=动画钟s
     float4 uSun;     // xyz=太阳方向, w=强度
     float4 uSunCol;  // rgb=太阳色, w=dayF
     float4 uAmb;     // rgb=环境光, w=闪电
     float4 uMarch;   // x=噪声就绪, y=march步数, z=云组szHi(vfxD), w=volRT高
+    float4 splats[32];    // #2669④轨迹stamp: xyz=球心世界px, w=半径px
+    float4 uStampAmp[8];  // 32 stamp幅(4/float4; 正生成/负驱散; ∝划过间距)
+    float4 uStampCol;     // rgb=生成色(当前变体自定义/经典色), w=未用
 };
 
-// 手动三线性采样(等价SampleLevel linear+clamp; UAV无采样器)
+// 手动三线性采样(等价SampleLevel linear+clamp; UAV无采样器) — 显式8角。
+// (#2669根修) 旧bz/by循环版c被by=1迭代覆盖(ca/cb同取i1.y行→返回src[y+1]),
+// y方向恒偏置+1体素=F_new(v)=F_old(v+1)→场内容每帧向v−(世界底)搬运堆积v0。
 float4 sampleSrc(float3 uvw) {
     float3 g = saturate(uvw) * uGrid.xyz - 0.5;
     int3 N = int3(uGrid.xyz);
     int3 i0 = clamp(int3(floor(g)), int3(0, 0, 0), N - 1);
     int3 i1 = min(i0 + 1, N - 1);
     float3 f = saturate(g - float3(i0));
-    float4 c;
-    [unroll] for (int bz = 0; bz < 2; bz++) {
-        [unroll] for (int by = 0; by < 2; by++) {
-            float4 ca = lerp(srcT[int3(i0.x, i0.y + by, i0.z + bz)],
-                             srcT[int3(i1.x, i0.y + by, i0.z + bz)], f.x);
-            float4 cb = lerp(srcT[int3(i0.x, i1.y + by, i0.z + bz)],
-                             srcT[int3(i1.x, i1.y + by, i0.z + bz)], f.x);
-            if (bz == 0) c = lerp(ca, cb, f.y);
-            else c = lerp(c, lerp(ca, cb, f.y), f.z);
-        }
-    }
-    return c;
+    float4 a = lerp(srcT[int3(i0.x, i0.y, i0.z)], srcT[int3(i1.x, i0.y, i0.z)], f.x);
+    float4 b = lerp(srcT[int3(i0.x, i1.y, i0.z)], srcT[int3(i1.x, i1.y, i0.z)], f.x);
+    float4 c = lerp(srcT[int3(i0.x, i0.y, i1.z)], srcT[int3(i1.x, i0.y, i1.z)], f.x);
+    float4 d = lerp(srcT[int3(i0.x, i1.y, i1.z)], srcT[int3(i1.x, i1.y, i1.z)], f.x);
+    return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
 }
 
 [numthreads(4, 4, 4)]
@@ -57,10 +55,16 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     float dt = max(uDomain.w, 0.001);
     float3 vox = (uDomain.xyz * 2.0) / gridN;   // 体素尺寸px
     float3 uvw = (float3(DTid) + 0.5) / gridN;
-    // ── 平流回退采样(风+升腾; 世界位移→uvw位移, y取反: 世界Y上=RT v负) ──
-    float3 flow = float3(uEvolve.x, uEvolve.y + uEvolve.z, 0.0) * dt;
-    float3 disp = float3(flow.x, -flow.y, 0.0) / (uDomain.xyz * 2.0);
-    float3 uvwB = uvw - disp;
+    // ── 平流回退采样(风+升腾) ── 半拉格朗日: v系=splat系(v=1=世界顶),
+    // 世界+Y流动=内容向v+推进 → F_new(v)=F_old(v−flow·dt/域高) → uvwB=uvw−Δ
+    // sv3雾气贴地: 竖向平流置零(风+升腾) — 薄雾带沿水面漂移不被上掀
+    // (globalWindY>0×30s≈爬升180px=悬浮云堤根因)
+    // sv5热汽: 横向风平流×0.25(柱内聚——全景风切把升柱撕成贴水散斑根因;
+    // 粒子侧仍受风=柱体缓倾)
+    float windK5 = (uMouse.y == 5.0) ? 0.08 : 1.0;
+    float3 flow = float3(uEvolve.x * windK5,
+                         (uMouse.y == 3.0) ? 0.0 : uEvolve.y + uEvolve.z, 0.0) * dt;
+    float3 uvwB = uvw - flow / (uDomain.xyz * 2.0);
     float4 s0 = sampleSrc(uvwB);
     // ── 扩散: 6邻域低通(3D; 帧率无关k) ──
     float3 texel = 1.0 / gridN;
@@ -73,26 +77,48 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
         sampleSrc(uvwB - float3(0, 0, texel.z));
     float4 sm = (s0 * 2.0 + nb / 3.0) / 4.0;
     float dk = 1.0 - exp(-dt * 4.0);
-    float4 v = lerp(s0, sm, saturate(dk * 0.30));
+    // 扩散分档(uMouse.y=变体索引): 云组(sv<5)0.10平滑场(#12623③暗部噪点
+    // 根因=0.04几乎不扩散, 20px体素量化在低密度门限区=块状噪点; 形态学
+    // 职责已在march端噪声链, 场=纯平滑coverage); 烟组0.16柱形沿运动方向糊
+    float smoothK = (uMouse.y < 4.5) ? 0.10 : 0.16;
+    float4 v = lerp(s0, sm, saturate(dk * smoothK));
     // ── τ衰减(残迹消散; rgb/a同因子=albedo守恒) ──
     v *= exp(-dt / 1.8);
     // ── S1增量合并(kIn稳态注入) ──
+    // sv3雾气增益0.5: 静态粒子每帧沉积→稳态v_ss=inc×kIn×gain×τ/dt,
+    // gain=8时中心饱和1.35平顶(白色扁圆盘pancake根因); 0.5→v_ss≈0.18-0.85
+    // 保留高斯剖面=柔软雾丘密度起伏
     uint idx = (DTid.z * uint(gridN.y) + DTid.y) * uint(gridN.x) + DTid.x;
     uint4 accU = smokeAcc[idx];
     float4 inc = float4(accU.x, accU.y, accU.z, accU.w) * (1.0 / 65535.0);
-    v += inc * uInject.x * 8.0;   // ×8=kIn稳态增益标定(τ=1.8s驻留平衡)
-    // ── 交互画笔(3D柱: xy距离, z全高; 正驱散负生成) ──
-    if (abs(uEvolve.w) > 0.001) {
-        float3 wp = (uvw - 0.5) * (uDomain.xyz * 2.0);   // 体素世界坐标
-        float2 dpx = wp.xy - uMouse.xy;
-        float dd = length(dpx) / max(uMouse.z, 1.0);
-        if (dd < 1.0) {
-            float g2 = exp(-dd * dd * 3.0);
-            float dw = uEvolve.w * dt * 6.0;
-            if (dw > 0.0)
-                v *= max(1.0 - g2 * dw, 0.0);
+    // 注入增益分档(#12791透明通道线性响应): 静态云组sv0/sv1=2.5(原8:
+    // v_ss=inc×28.8任何alpha>0.05饱和=alpha旋钮失效根因; 2.5→v_ss(α=1)
+    // 仍到帽1.35外观不变, α=0.15→0.57线性变透)/sv3雾1.0/sv4毒气+sv6酸雾
+    // 1.6(同理)/sv5热汽3.6(升柱)/sv7-9动态柱8(运动驻留短不饱和, 校准值)
+    float svGain = (uMouse.y == 3.0) ? 1.0
+                 : (uMouse.y == 4.0 || uMouse.y == 6.0) ? 1.6
+                 : (uMouse.y == 5.0) ? 3.6
+                 : (uMouse.y <= 1) ? 2.5 : 8.0;
+    v += inc * uInject.x * svGain;
+    // ── 轨迹 stamps(#2669④3D球棍状: stamp=球心xyz+半径, 沿轨迹球并集=棍
+    //    状体; 旧2D柱(z全高)=片状烟根因。平台核0.8r恒幅+外0.2r羽化=并集
+    //    连续无串珠(#2663云交互同核); 正=生成加性新烟(uStampCol变体色),
+    //    负=驱散永久乘削减写回; 幅∝划过间距=速度/帧率无关) ──
+    float nSt = uMouse.z;
+    if (nSt > 0.0) {
+        float3 wv = (uvw - 0.5) * (uDomain.xyz * 2.0);   // 体素世界xyz(px)
+        [loop] for (int m = 0; m < 32; m++) {
+            if ((float)m >= nSt) break;
+            float4 s = splats[m];                        // xyz=球心, w=半径
+            float amp = uStampAmp[m >> 2][m & 3];
+            if (s.w <= 0.0 || amp == 0.0) continue;
+            float d = length(wv - s.xyz) / s.w;          // 3D各向同性球距
+            if (d >= 1.0) continue;
+            float f = (d < 0.8) ? 1.0 : smoothstep(1.0, 0.8, d);
+            if (amp > 0.0)
+                v += float4(uStampCol.rgb * f * amp, f * amp);    // 生成(变体色)
             else
-                v *= min(1.0 + g2 * (-dw) * 0.8, 4.0);
+                v *= max(1.0 - f * (-amp), 0.0);                  // 驱散永久削
         }
     }
     if (v.w < 0.002) v = float4(0, 0, 0, 0);   // 残尾清零(收敛确定)

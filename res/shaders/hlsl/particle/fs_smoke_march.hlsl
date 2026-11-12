@@ -1,18 +1,21 @@
 // ============================================================================
-// fs_smoke_march.hlsl — #2669 烟雾3D体积云 S3: 全屏体积raymarch(真3D网格采样)
+// fs_smoke_march.hlsl — #2669 烟雾全屏体积raymarch (独立于天空云层)
 //
-// 参照天空云层ps_clouds技术栈, 屏幕空间近景版 — 视线沿世界Z轴步进穿3D
-// 密度网格(结合BioGrid式3D网格), 立体感三重来源:
-//   ① 3D密度场z向结构(粒子posZ分布+椭球) ② 噪声雕刻域随z变化(3D噪声)
-//   ③ 太阳向光od=6向锥采样(ps_clouds lightOpticalDepth同构, 真三维)
-// 密度链(ps_clouds cloudShape语义): 网格密度→coverage门(浓度=实心度)
-// →3D噪声雕刻(天空云128³共享资产, 域=世界px/尺度)→高度pow(下密上絮)
-// 光照(ps_clouds直译): 太阳Beer·Powder(beersT=2e^-od(1-e^-2od): 薄缘亮环/
-// 厚体自暗)×HG相位 + 环境; 直射主导(≈2:1); 能量守恒 acc+=T·L·(1-dT)
-// 步数=uMarchP.y(#12635-4 特效级别分级6/8/10)。
+// ps_clouds(产品验证的云层渲染)的密度链/光照链完整移植, px近景域标定:
+//   密度 = splat合并场(BioGrid粒子影响范围) × wb覆盖纹理(fbm锐化+morph
+//          crossfade演化+风锁定=花椰菜轮廓源, 云层三机制直译) →
+//          PW细胞自侵蚀 remap(n,-(1-e),1) → coverage门 remap(base,1-wc,1)
+//          ×min(wc,0.35) → detail侵蚀(r叶PW+高度反转) → 高度pow底密顶絮
+//   (云层花椰菜多瓣形态学=这条链产生; 旧在splat端低分辨率场侵蚀=形态缺失根因)
+//   光照 = 光od锥形5步+远点采样smokeShape(与视密度同源=明暗一致) →
+//          双Beer·Powder → 三叶max HG原式相位+银边窄叶 → 直射×6主导 →
+//          环境=天空色×1.3混灰/地面反弹暗棕 按skyVis竖直自遮蔽混合 →
+//          能量守恒积分 Lacc+=T·(amb+beersT·sun·phase)·(1-dT)
+//   合成 = premult over: acc+bg·T (alpha=1-T严格一致)
 // ============================================================================
 Texture3D<float4> fieldT : register(t47);  // 烟雾3D密度场(kTSmokeField; 演化后ping)
 Texture3D<float4> noiseT : register(t48);   // 天空云噪声3D 128³+mip(kTSmokeNoise桥接共享)
+Texture2D<float4> waterT : register(t49);   // (#12795)水面mask R8(水区=1; 海洋3D水面分割)
 SamplerState sampF : register(s0);          // linear+clamp
 SamplerState sampN : register(s1);          // linear+wrap
 
@@ -21,11 +24,16 @@ cbuffer SmokeCloudCB : register(b1) {
     float4 uDomain;  // xyz=域半尺寸px, w=dt
     float4 uInject;  // x=kIn, y=发射器数, z=vfxA密度滑条, w=vfxB
     float4 uEvolve;  // x=风X, y=风Y, z=升腾, w=交互画笔
-    float4 uMouse;   // xy=鼠标世界px, z=交互半径, w=动画钟s
+    float4 uMouse;   // x=morph相位速度(云组变化), y=未用, z=stamp数, w=动画钟
     float4 uSun;     // xyz=太阳方向(Y上), w=太阳强度
     float4 uSunCol;  // rgb=太阳色, w=dayF
     float4 uAmb;     // rgb=环境光, w=闪电加成
-    float4 uMarch;   // x=噪声就绪, y=march步数(分级), z=云组szHi(vfxD), w=volRT高
+    float4 uMarch;   // x=噪声就绪, y=march步数(分级), z=云组szHi, w=volRT高
+    float4 splats[32];    // #2669轨迹stamp: xyz=球心世界px, w=半径px
+    float4 uStampAmp[8];  // 32 stamp幅(4/float4; ∝划过间距=速度无关沉积)
+    float4 uStampCol;     // rgb=轨迹生成色(当前变体自定义/经典色), w=未用
+    float4 uWaterRect[2]; // (#12795)水面mask矩形: 0=(cx,cy,halfW,halfH)
+                          // 1=(cosR,sinR,active,未用); 世界px→屏幕frag→旋转
 };
 
 struct PS_IN {
@@ -33,89 +41,300 @@ struct PS_IN {
     float2 uv : TEXCOORD0;
 };
 
-// HG相位(ps_clouds同式)
-float phaseHG(float c, float g) {
-    float g2 = g * g;
-    return (1.0 - g2) / (4.0 * 3.14159265 * pow(1.0 + g2 - 2.0 * g * c, 1.5));
+// HG相位原式(ps_clouds同款未归一, 直译光照链量级才能与参考一致)
+float skHG(float cosT, float g) {
+    return 0.0795775 * (1.0 - g * g)
+         / pow(1.0 + g * g - 2.0 * g * cosT, 1.5);
+}
+
+float skRemap(float v, float l0, float l1, float o0, float o1) {
+    float t = saturate((v - l0) / max(l1 - l0, 1e-4));
+    return o0 + t * (o1 - o0);
 }
 
 // 网格密度采样(世界px→uvw); 域外=0
 float4 fieldAt(float3 wp) {
     float3 uvw = (wp + uDomain.xyz) / (uDomain.xyz * 2.0);
-    if (any(uvw < 0.0) || any(uvw > 1.0)) return 0;
+    if (any(uvw < 0.0) || any(uvw > 1.0)) return 0.0;
     return fieldT.SampleLevel(sampF, uvw, 0);
 }
 
-// 太阳向光od(ps_clouds lightOpticalDepth同构: 6向锥形采样网格3D密度)
-float sunOD(float3 wp, float3 L, float ls) {
-    static const float3 kRV[6] = {
-        float3(0.0, 0.0, 0.0),
-        float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
-        float3(0.090, -0.274, 0.958),   float3(0.281, 0.424, -0.861),
-        float3(-0.169, 0.147, 0.975) };
-    float od = 0.0;
-    [loop] for (int j = 1; j < 6; j++) {
-        float3 sp = wp + (L + kRV[j] * 0.35) * ls * (float)j;
-        od += fieldAt(sp).w;
+// (#12795)水下裁剪: 世界px→屏幕frag(y下)→mask矩形旋转逆变换采样;
+// 水区(>0.5)=3D水面下方→密度0(海洋水面=吸收边界, 场内水下密度不渲染;
+// 与CPU computeEmitterWaterFish同源变换)
+// (#12623⑤)RT半宽(uWaterRect[1].w/uStampCol.w): 域外扩后世界→frag映射
+// 仍按RT(图片AABB)非场域
+float waterMaskAt(float3 wp) {
+    if (uWaterRect[1].z < 0.5) return 0.0;
+    float fx = wp.x + uWaterRect[1].w;
+    float fy = uStampCol.w - wp.y;
+    float dx = fx - uWaterRect[0].x, dy = fy - uWaterRect[0].y;
+    float lx = uWaterRect[1].x * dx + uWaterRect[1].y * dy;
+    float ly = -uWaterRect[1].y * dx + uWaterRect[1].x * dy;
+    float u = lx / (2.0 * uWaterRect[0].z) + 0.5;
+    float v = ly / (2.0 * uWaterRect[0].w) + 0.5;
+    if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) return 0.0;
+    return waterT.SampleLevel(sampF, float2(u, v), 0).r;
+}
+
+// 烟雾密度链(ps_clouds cloudShape完整移植, px域标定):
+// splat合并场(哪里有烟) → ×lobes瓣场(PW r团簇=花椰菜轮廓源) → PW细胞自侵蚀 →
+// coverage门 → detail侵蚀(高度反转) → 高度pow。hf=域内竖向0..1(底密顶絮)。
+// 基础细胞域720px周期(worley12→细胞~60px); detail域400px; lobes域600px。
+float smokeShape(float3 wp, float lod, float hf) {
+    float dens = min(fieldAt(wp).w, 1.35);
+    if (dens <= 0.02) return 0.0;
+    int svSel = (int)(uMouse.y + 0.5);
+    // (#12797)覆盖率(vfxB, 云层coverage同语义): 门控场密度→可见烟比例;
+    // 0=只余最浓核残丝, 1.5=全场覆盖(旧splat半径缩放语义已移除)
+    float volK = saturate(uInject.w / 1.5);
+    float covK = lerp(0.30, 1.45, volK);
+    bool steamGrp = (svSel == 2 || svSel == 5);   // sv2蒸气/sv5热汽=同材质
+    // ── sv3雾气=贴地薄纱(独立形状链, 早退) ──
+    // 静态粒子沉积稳态∝重叠数→饱和(1.35帽): 直接dens柔门限→统一轻透幅度;
+    // 完全绕过云雕刻链(coverage门+PW细胞+detail=积云形态学, 雾被雕成
+    // 积云排根因); 760px低频噪声只做大尺度起伏(雾无瓣/无细胞结构);
+    // 幅度0.10: od≈d×extK×160px厚带≈1.2→T≈0.30纱幕半透
+    if (svSel == 3) {
+        // y域×2拉伸=柔缓billow柱状起伏(纯平面白涂 smear 根因消)
+        float m = noiseT.SampleLevel(sampN,
+            wp * float3(1.0 / 420.0, 1.0 / 840.0, 1.0 / 420.0), lod).r;
+        float gate = skRemap(dens * covK, 0.10, 0.65, 0.0, 1.0);
+        return gate * lerp(0.30, 1.0, m) * 0.024;
     }
-    return od * ls * 0.010;
+    // 域180px: 瓣特征~60px=团内碎瓣花椰菜(旧300px瓣~100px太大=圆弧平滑泼溅
+    // 贴纸根因; 云层weather特征尺度≈云团尺度同构→我们团~150-350px配60px碎瓣)
+    // 纹理域风锁定(云层L120同构)形态随体
+    float2 wq = (wp.xy - uEvolve.xy * uMouse.w) * (1.0 / 180.0);
+    // morph演化(云层L136-142直译: 双固定偏移场cos包络crossfade=天气图原地
+    // 重组; uMouse.x=morph相位速度(云组vfxC变化速度×0.15云层标定), 0=冻结)
+    float mfade = 0.5 - 0.5 * cos(uMouse.w * uMouse.x * 6.2831853);
+    float2 morphA = float2(
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 5.2, 0.37), 0).r,
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 9.7, 0.37), 0).r) - 0.63;
+    float2 morphB = float2(
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 77.3, 0.37), 0).r,
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 41.9, 0.37), 0).r) - 0.63;
+    float2 mOff = lerp(morphA, morphB, mfade);
+    float2 wq2 = wq + mOff * 0.8;
+    // lobes=PW团簇瓣场(r μ0.63): 起伏调制coverage; mip0 crisp采样(旧mip1
+    // 柔化=轮廓羽状糊边根因); 谷地深切割出团内裂隙明暗结构
+    float4 wT = noiseT.SampleLevel(sampN, float3(wq2, 0.63), 0);
+    float lobes = saturate((wT.r - 0.35) * 4.0);
+    // coverage量级对齐云层滑条0.45×wb + **高度分带切割**(真实积云形态:
+    // 底部连续基座hf<0.15不切/顶部花椰菜碎瓣冠hf>0.55全雕; 旧z向贯穿切割
+    // →瓣间透亮bg=对比反向成泡沫贴片, 真实瓣间深缝看到的是背光云壁=暗)
+    // per-variant: sv1乌云地板0.85密实无洞(雨云=高coverage云, 云层cov→1
+    // 无洞标定L189; 0.55仍切30%洞→洞缘beers爆亮=UFO中心光球根因);
+    // sv1乌云直射×0.6(雨云吸收多散射少, 薄缘beers白环压暗=消UFO灯)
+    // sv2蒸气轻透: wcBase×0.57(蒸气=稀薄水汽, 高coverage云门→厚实白团
+    // =泡沫感; 低门幅→薄透绒团, 底图隐约透出=蒸汽语义)
+    float wcBase = saturate(dens * (steamGrp ? 0.20 : 0.35) * covK);
+    // sv2/sv5蒸气0.90: 柱连续+轻雕(popcorn圆瓣轮廓根因=瓣调制过强)
+    float lobeFloor = (svSel == 1) ? 0.75
+                    : (svSel == 3 || steamGrp) ? 0.90 : 0.06;
+    float wc = lerp(wcBase, wcBase * lerp(lobeFloor, 1.0, lobes),
+                    smoothstep(steamGrp ? 0.05
+                             : (svSel == 4) ? 0.10 : 0.15,
+                               steamGrp ? 0.40
+                             : (svSel == 4) ? 0.40 : 0.55, hf));
+    if (wc <= 0.012) return 0.0;
+    // 基础形状: PW细胞自侵蚀(ps_clouds L168-171同构); 域420px→细胞~35px:
+    // 团~120px覆3-4细胞雕团面碎瓣(旧720域60px细胞仅2个/团=表面无雕刻=
+    // 光滑椭圆泡沫团根因; 云层细胞尺度≈云团/2同构出花椰菜面)
+    float3 nq = wp * (1.0 / 420.0);
+    nq.xy += mOff * 0.45;   // (#12623①)基础细胞域随morph重组=表面花椰菜重排
+                            // (仅lobes瓣morph在实心团稳态下不可感=变化速度无效
+                            // 根因; 细胞边界移动=全形态可见演化)
+    if (steamGrp) nq.y *= 0.55;   // sv2/sv5蒸气竖向拉伸细胞420→764px=垂直须缕
+    float4 nT = noiseT.SampleLevel(sampN, nq, lod);
+    float n = nT.r;
+    float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
+    float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
+    // (#12623④)云型竖向包络(ps_clouds L143-155直译): g=底入smoothstep-
+    // 顶蚀smoothstep — sv0白云=积云塔(平底缓入0.01-0.0625+0.78-1.0顶蚀=
+    // 圆塔顶花椰菜); sv1乌云=层积云厚层(0.02-0.20入+0.48-0.625顶蚀=
+    // 高覆盖雨云扁平体); 其余变体宽包络(仅防顶底漏不干预形态)
+    float4 gGrad = (svSel == 0) ? float4(0.01, 0.0625, 0.78, 1.00)
+                  : (svSel == 1) ? float4(0.02, 0.20, 0.48, 0.625)
+                  : float4(0.02, 0.30, 0.60, 0.95);
+    float gEnv = smoothstep(gGrad.x, gGrad.y, hf) - smoothstep(gGrad.z, gGrad.w, hf);
+    // coverage门(ps_clouds L242/246同式: base×g入remap门限1-wc)
+    base = skRemap(base * gEnv, 1.0 - wc, 1.0, 0.0, 1.0);
+    // 幅度封顶0.6(云层0.35按km程标定; 我们近景程~80px, d均值~0.15→od仅3=
+    // 整团都在薄缘亮区=发光棉球+亮边环绕贴纸根因; ×补偿→核心od≈8暗核/
+    // 缘od<1窄亮环/中间od2-6明暗带并存)
+    // 幅度封顶0.42+extK0.15组合标定: 核心od≈4-6穿透带(beersT明暗带存活)
+    // 而非≫1全闷平涂; 云层原值0.35按km程, 我们近景程~160px斜程补偿
+    // sv2/sv5蒸气幅度帽0.26: 小紧凑团每视线od≫1→alpha恒1=Lacc饱和blown蛋
+    // 根因; 帽降→T保持0.3-0.6(轻透+beersT明暗带存活)
+    base *= min(wc, steamGrp ? 0.34 : 0.42);
+    // detail侵蚀(ps_clouds L253-269同构); 域200px=base420×1/2.1(偏移log2(2.1)
+    // =1.07按域比例换算), 细胞~17px crisp细侵蚀雕花椰菜绒缘;
+    // sv1乌云域280px絮更大块(200px细碎在暗团上=喷砂颗粒感)
+    // sv3雾气320px大细胞柔侵蚀(17px细胞在雾面=毛毡颗粒感根因)
+    float qdScale = (svSel == 1) ? 280.0 : (svSel == 3) ? 320.0 : 200.0;
+    float3 qd = wp * (1.0 / qdScale);
+    qd.xy += mOff * 0.9;   // (#12623①)detail域同morph(绒缘碎瓣演化)
+    if (steamGrp) qd.y *= 0.55;     // sv2/sv5蒸气detail同拉伸=竖向细须缕
+    float4 dT = noiseT.SampleLevel(sampN, qd, lod + 1.07 + log2(qdScale / 200.0));
+    float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
+    det = lerp(det, 1.0 - det, saturate(hf * 4.0));
+    // 侵蚀幅度随wc边缘度: 边缘带强侵蚀雕碎瓣轮廓(轮廓=alpha边界, 实心团
+    // 内部od≫1平涂是厚实体物理必然, 立体感唯一来源=碎瓣轮廓+方向性亮环
+    // 不对称; 内部弱化保实体), 基系数0.55=detailAmp1.375在云层认可带内
+    // sv1乌云侵蚀×0.6: 顶部塔状平滑(暗团上碎雕刻=亮噪点颗粒雪花感)
+    float edgeK = lerp(1.5, 0.6, saturate(wc / 0.35))
+                * ((svSel == 1) ? 0.6 : steamGrp ? 0.8
+                : (svSel == 3) ? 0.7 : (svSel == 4) ? 1.3 : 1.0);
+    base = skRemap(base, det * 0.50 * hf * edgeK, 1.0, 0.0, 1.0);
+    // 高度pow(底致密顶絮); sv2/sv5蒸气恒1.0(柱均匀密度, 消上重下轻);
+    // sv3雾气0.75软剖面(云层1.3@底均匀压制=水平硬切线根因)
+    return pow(saturate(base), steamGrp ? 1.0
+           : (svSel == 3) ? 0.75 : ((1.0 - hf) * 0.8 + 0.5));
 }
 
 float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
-    // 视线march: uv→世界(x,y), z∈[-wz,+wz] K步(正交域, 粒子世界2.5D)
-    // 世界→RT uv映射(vs_particle_mesh同源): uv.x=0.5+pos.x/W, uv.y=0.5-pos.y/H
-    // (RT v=0=顶行=世界+Y上) → 逆映射 y须翻转, 否则上下镜像
-    float2 wxy = float2(i.uv.x - 0.5, 0.5 - i.uv.y) * (uDomain.xy * 2.0);
+    // (#12623⑤)像素→世界映射按RT半宽(图片AABB; 场域已外扩10%余量,
+    // volRT像素网格=RT像素, 若用场域映射会整体放大1.1倍错位)
+    float2 wxy = float2(i.uv.x - 0.5, 0.5 - i.uv.y)
+               * float2(uWaterRect[1].w, uStampCol.w) * 2.0;
     float wz = uDomain.z;
-    const int K = clamp((int)uMarch.y, 4, 16);
-    float t = uMouse.w;   // 动画钟
-    float dz = (wz * 2.0) / (float)K;
+    const int K = clamp((int)uMarch.y, 4, 24);
+    // 像素视线方向rd(伪FOV投影: 屏幕边缘斜穿场→cosT随像素变=方向性明暗带
+    // 随位置变化, 与云层rd沿dome逐texel变化同构; 旧rd恒(0,0,1)=相位全场
+    // 均匀→明暗带不随位置变+银边环绕全轮廓=贴纸cue根因)
+    float3 rd = normalize(float3(wxy, wz * 2.0));
+    rd.z = max(rd.z, 0.25);   // 掠射下限防边缘程爆炸
+    rd = normalize(rd);
+    float dz = (wz * 2.0) / ((float)K * rd.z);   // 沿rd步长(z分量覆盖±wz域)
     float3 sunDir = normalize(uSun.xyz + float3(1e-5, 1e-5, 0.0));
-    float cosT = sunDir.z;   // dot(view(0,0,1), sun)
-    float ph = phaseHG(cosT, 0.55) * 4.0 + 0.35;
-    float ls = 26.0;   // 向光采样步长px(锥形6步≈160px光程=域深量级)
+
+    // ── 光照三色(ps_clouds L345-382直译) ──
+    float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
+    // 晨昏因子(ps_clouds L353直译: 太阳越低金边越强)
+    float duskRim = (1.0 - smoothstep(0.06, 0.50, sunDir.y)) * sunUp;
+    // 场景亮度耦合: 无天空快照时weather默认白天太阳(dayF=1)与傍晚底图不符
+    // =冷白贴边光晕贴纸感根因; 暗环境⇒低太阳(物理一致), 并按暗度暖化压蓝绿
+    float sceneK = clamp(length(uAmb.rgb) * 2.4, 0.25, 1.0);
+    float duskK = max(duskRim, 1.0 - sceneK);
+    float3 sunWarm = uSunCol.rgb;
+    sunWarm.g *= 1.0 - 0.55 * duskK;
+    sunWarm.b *= 1.0 - 0.85 * duskK;
+    float3 atmoSun = sunWarm * lerp(5.0, 6.0, duskK) * sunUp * uSun.w * sceneK;
+    // sv1乌云直射×0.15+银边禁用(雨云内部几乎无光; 0.6下银边叶×4.5dusk在
+    // cosT≈sunDir.z≈0.9薄缘仍爆白球=UFO灯, 真实雨云轮廓无银边)
+    // sv2蒸气直射×0.40(稀薄水汽弱散射; 逆光cosT≈1全场命中银边叶HG(0.92)=
+    // 108×dusk4.5=整柱银边区爆白根因)
+    bool sv1Cloud = (abs(uMouse.y - 1.0) < 0.5);
+    int svM = (int)(uMouse.y + 0.5);
+    bool svSteam = (svM == 2 || svM == 5);   // 蒸汽车组(轻透材质同sv2)
+    atmoSun *= sv1Cloud ? 0.15 : (svSteam ? 0.40 : (svM == 3 ? 0.08 : 1.0));
+    // 天空环境×0.8(向光/背光侧直射带对比: 云层标定sun:amb≈8:1, 旧amb1.2
+    // 使直射/amb≈0.3=内部明暗带弱=平涂感; 团实心od≫1时直射带是唯一立体
+    // 感来源——顶部光路短beersT大亮/底部光路长暗)
+    float3 ambS = uAmb.rgb * 0.8;
+    ambS = lerp(ambS, float3(length(ambS), length(ambS), length(ambS)), 0.5);
+    static const float3 kGndAlbedo = float3(0.27, 0.19, 0.03);
+    float3 gndS = uAmb.rgb * 0.25;                          // 地面反弹暗棕
+    float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
+
+    // 相位: 三叶max HG原式+银边窄叶(ps_clouds L416-429直译; cosT=dot(rd,L)
+    // 随像素变=同云层逐视线方向的空间明暗分异)
+    float cosT = dot(rd, sunDir);
+    float gMid = clamp(0.4 - 1.4 * sunDir.y, -0.95, 0.95);
+    float phase = max(max(skHG(cosT, 0.6), skHG(cosT, gMid)),
+                      skHG(cosT, -0.2));
+    // 银边窄叶(傍晚增益×4.5; sv1乌云禁用——内部直射近零时薄缘孤立爆亮球
+    // =UFO灯, 真实雨云轮廓无银边)
+    // sv2蒸气phase硬帽3.5: HG在cosT→1非物理发散(多散射+粒子尺度截断),
+    // 烟柱小且逆光全场cosT≈1→不限帽整柱爆白
+    phase += skHG(cosT, 0.92) * (1.0 + 3.5 * duskRim)
+           * (sv1Cloud ? 0.0 : 1.0);
+    if (svSteam) phase = min(phase, 3.5);
+    if (svM == 3) phase = min(phase, 2.0);   // 雾: 正向散射叶更弱(暮雾无直射)
+
+    // 消光标定(px域): 云层L448 densGain曲线原样; 基准0.15配合幅度0.42→
+    // 核心od≈4-6(光od进穿透带出明暗带; 更高则实心平涂)
+    // (#12791/#12623③)密度滑条vfxA全幅线性: 旧地板0.30=密度0仍厚不透明
+    // 根因; 0→extK=0完全不可见, 0.5→od÷3=半透, 1.5=原满浓度
+    float densityK = saturate(uInject.z / 1.5);
+    float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, densityK));
+    float extK = 0.15 * densityK * densGain;
+
+    // 步距→mip(ps_clouds L460同式: 基础texel=420/128=3.28px)
+    float mip = max(0.0, log2(dz * 1.4 / 3.281));
+
+    // 静态空间抖动起点(ps_clouds同款去带状; 沿rd偏移在循环内消费)
+    // (#12623③)全局×0.5: 高频抖动×detail侵蚀在暗部(amb主导区)=逐像素od
+    // 差异=沙纸噪点根因; High档24步dz≈7px带状风险低, 减抖动换平滑
+    float ign = frac(sin(dot(i.uv * 913.7, float2(12.9898, 78.233))) * 43758.5453);
+    ign *= 0.5;
+
     float T = 1.0;
-    float3 acc = 0;
+    float3 Lacc = 0;
     [loop] for (int k = 0; k < K; k++) {
-        float zk = -wz + ((k + 0.5) / (float)K) * wz * 2.0;
-        float3 wp = float3(wxy, zk);
-        float4 f = fieldAt(wp);
-        float dens0 = min(f.w, 1.35);   // 密度钳(合并叠加封顶)
-        if (dens0 < 0.02) continue;
-        float3 albedo = f.rgb / max(f.w, 1e-4);
-        float cov = saturate((dens0 - 0.10) / 0.60);   // coverage门
-        // 3D噪声雕刻(域=世界px/220 团块尺度; z+时间流动; 升腾=域y下移)
-        float n = 0.75;
-        if (uMarch.x > 0.5) {
-            float3 nq = wp / 220.0;
-            nq.z += t * 0.005;
-            nq.y -= t * uEvolve.z * 0.003;
-            n = noiseT.SampleLevel(sampN, nq, 1.0).r;
+        // 沿rd步进: 起点屏幕平面z=-wz, 步长dz(z分量覆盖域深)+静态抖动
+        float3 wp = float3(wxy, -wz) + rd * (dz * ((float)k + ign));
+        // hf=域内竖向0..1(底密顶絮剖面)
+        float hf = saturate((wp.y + uDomain.y) / (uDomain.y * 2.0));
+        float d = smokeShape(wp, mip, hf);
+        if (d <= 0.005) continue;
+        // (#12795)海洋3D水面下方无烟(水面=分割边界; 每步采样只在有密度处)
+        if (waterMaskAt(wp) > 0.5) continue;
+        // 变体色: splat场rgb/a(splat端per-variant albedo: 乌云暗灰/毒气黄绿/…)
+        float4 fCol = fieldAt(wp);
+        float3 albedo = fCol.rgb / max(fCol.w, 1e-4);
+        // 光od: 锥形5步+远点采样smokeShape(视/光同源=明暗结构一致)。
+        // 云层物理一致标度(L298/L315): ls=thick/64≈1.6%层厚, od=extK·cd·ls·3
+        // →od_light≈3-5进beersT活跃带(瓣间明暗结构源; 旧ls=8px=5%层厚→
+        // od_light≈15≫6→beersT≈0内部零直射变化=均匀平涂泡沫根因)
+        float ls = 2.5;
+        float cd = 0.0;
+        static const float3 kRV[6] = {
+            float3(0.0, 0.0, 0.0),
+            float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
+            float3(0.090, -0.274, 0.958),   float3(0.281, 0.424, -0.861),
+            float3(-0.169, 0.147, 0.975) };
+        float hfL = hf;
+        [loop] for (int j = 1; j < 6; j++) {
+            // 锥形扩散(ps_clouds L303原式: sp+=L·ls+kRV·ls·i, 无缩减系数)
+            float3 sp = wp + sunDir * ls + kRV[j] * ls * (float)j;
+            cd += smokeShape(sp, mip, saturate((sp.y + uDomain.y) / (uDomain.y * 2.0)));
         }
-        // 高度pow(ps_clouds同式: 底致密顶絮; hf=竖向0..1)
-        float hf = (zk + wz) / (wz * 2.0);
-        float hp = pow(0.75, (1.0 - hf) * 0.8 + 0.5);
-        float d = dens0 * cov * hp * saturate(n * 2.2 - 0.65);
-        if (d < 0.008) continue;
-        // 太阳od(真3D锥采样)→Beer·Powder
-        float od = sunOD(wp, sunDir, ls);
-        float beersT = 2.0 * exp(-od) * (1.0 - exp(-2.0 * od));
-        // 入射: 太阳(直射主导2:1) + 环境 + 闪电 — UI合成域无tone mapping, L≤1.2
-        float3 L = uSunCol.rgb * (uSun.w * beersT * ph * 2.0) +
-                   uAmb.rgb * (0.30 + 0.25 * uSunCol.w) +
-                   uAmb.www * 0.6;
-        float st = d * 2.4;
-        float dT = exp(-st * dz * 0.018);
-        acc += T * albedo * L * (1.0 - dT);
+        // sv2/sv5蒸气远点45px(×18的2.5倍): 柱尺度自遮蔽——逆光时核被柱体
+        // 自身挡光→核暗缘亮结构(18px只看局部=整柱无影=均匀发光根因)
+        float3 dp = wp + sunDir * (ls * (svSteam ? 45.0 : 18.0));
+        cd += smokeShape(dp, mip, saturate((dp.y + uDomain.y) / (uDomain.y * 2.0)));
+        float od = extK * cd * ls * 3.0;   // 云层L315物理一致: od=extK·cd·ls·3(消光同标度)
+        // 双Beer·Powder(ps_clouds原式: 薄缘od<1亮环/厚体od>3暗核)
+        // sv3雾: 双B-P在薄场恒od_light≈0.2→beersT恒0.5峰值=直射glow不稳;
+        // 雾内光=多个散射漫射场→固定漫射值(浓区略暗)
+        float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
+        if (svM == 3) beersT = lerp(0.50, 0.22, saturate(d * 3.0));
+        // 环境: 地面反弹→天空环境 按高度混合(ps_clouds L471直译);
+        // sv1乌云AO近似: amb×lerp(0.5,1,beersT)——瓣间缝隙被周围云体遮蔽
+        // →光od大beersT小→暗/暴露瓣缘→亮(乌云立体感来源; 团内hf范围窄
+        // amb渐变弱, 直射×0.15后需AO补明暗)
+        // sv3雾气贴地: 天空光主导(雾全露天空下, 地面反弹仅6%——旧18%棕
+        // 混入=奶油暖调贡献之一)
+        float ambSkyK = (svM == 3) ? max(smoothstep(0.0, 1.0, hf), 0.94)
+                                   : smoothstep(0.0, 1.0, hf);
+        float3 amb = lerp(atmoGnd, ambS, ambSkyK);
+        amb *= sv1Cloud ? lerp(0.5, 1.0, beersT) : 1.0;
+        // 能量守恒积分(ps_clouds L474-476原式; ×albedo=变体色)
+        float dT = exp(-d * extK * dz);
+        Lacc += T * albedo * (amb + beersT * atmoSun * phase
+                              + uAmb.www * 0.6) * (1.0 - dT);
         T *= dT;
         if (T < 0.02) break;
     }
     float alpha = 1.0 - T;
-    if (alpha < 0.004) return 0;
-    alpha = smoothstep(0.04, 0.60, alpha) * 0.96;   // 陡门(缓=防帧间震荡闪烁)
-    alpha *= lerp(0.30, 1.0, clamp(uInject.z, 0.0, 1.5) / 1.5);
-    acc = acc / (1.0 + 0.25 * acc);   // Reinhard软限(显示域收敛)
-    return float4(acc, alpha);   // rgb=acc(T加权辐射; S3b直接over: acc+bg·T)
-    // [diag#2669] 探针: 到达此行=管线通(红屏); 早退全透=密度链断
-    // return float4(1.0, 0.0, 0.0, 1.0);
+    if (alpha < 0.003) return 0;
+    // HDR软限: luma基压缩(逐通道各自Reinhard会白化高亮区色相=自定义色
+    // 只在阴影区可见的根因; 全通道同一缩放因子=色度守恒, 云层白烟无感,
+    // 有色烟雾色调全程保持)
+    float lumK = dot(Lacc, float3(0.299, 0.587, 0.114));
+    Lacc *= 1.0 / (1.0 + 0.5 * lumK);
+    return float4(Lacc, alpha);   // premult over: acc + bg·T (能量守恒)
 }
