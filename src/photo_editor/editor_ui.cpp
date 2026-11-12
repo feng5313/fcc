@@ -32,6 +32,7 @@
 #include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "../avif_codec.h" // AV1扩展检测(hwAv1ExtMissing)
 #include "../log.h"        // dbgPrint
+#include "../platform_time.h"  // platformGetTime(光标绘制时刻诊断)
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
 #include "../clipboard_util.h" // 系统剪贴板(跨fcc进程图像复制/粘贴)
 
@@ -4400,6 +4401,14 @@ static void handleCanvasInteraction(){
 
     float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
     bool onImage=isMouseOnImage(mx,my);
+    // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
+    // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
+    // 进入即时即可画（不受后台补齐影响）。
+    if (ctx.baseFullPending && onImage && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
+        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
+        waitForEditorFullBase();
+    }
     auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
 
     // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
@@ -5344,6 +5353,7 @@ static void handleCanvasInteraction(){
         g_cursorState.sy=my;
         g_cursorState.radius=cursorR;
         g_cursorState.shape=shape;
+        g_cursorState.moveT=platformGetTime();   // 鼠标消息驱动的坐标更新时刻
     } else {
         g_cursorState.active=false;
     }
@@ -5354,8 +5364,18 @@ void drawEditorCursorGPU(){
     if(!g_cursorState.active) return;
     if(g_cursorState.radius < 1.0f) return;
     if(!render::g_backend) return;
+    g_cursorState.drawT = platformGetTime();   // env诊断: 光标最后一次上屏时刻
+    g_cursorState.drawCount++;                 // env诊断: 上屏率由计数/时间算得
     render::g_backend->drawInvertCursor(g_cursorState.sx, g_cursorState.sy,
                                         g_cursorState.radius, g_cursorState.shape);
+}
+
+// 光标显示且250ms内有鼠标移动 — 主循环据此解除帧率上限(逐鼠标消息跟手),
+// 静止期恢复常规节律(弱机不空转烧GPU)。
+bool editorCursorFollowing(){
+    if(!g_cursorState.active) return false;
+    double now = platformGetTime();
+    return g_cursorState.moveT > 0.0 && (now - g_cursorState.moveT) < 0.25;
 }
 
 // 画布按住操作中(画笔/橡皮涂描、渐变拖动、选区框选) — 主循环据此解除帧率上限,
@@ -5548,6 +5568,10 @@ void editorPreRenderAdjust(){
     if(!bg||bg->w<=0||bg->h<=0) return;
     if(!render::g_backend) return;
 
+    // (#2678风主令·进入即时) 底图为GPU画布纹理(全量补齐在飞期)、无CPU像素基线：
+    // 跳过调色 pipeline，否则会覆盖已 blit 上屏的画布内容；补齐完成后自动应用
+    if(bg->pixels.empty()) return;
+
     int w=bg->w, h=bg->h;
 
     // 基线GPU纹理: 首次或图片切换时从bg->pixels创建
@@ -5699,6 +5723,9 @@ void editorSyncGpuPixels(){
     if(ctx.layers.empty()) return;
     Layer*bg=ctx.layers[0].get();
     if(!bg||bg->w<=0||bg->h<=0) return;
+    // (#2678风主令·进入即时) 底图为显示档纹理后备期须先等全量补齐(回读需CPU像素)
+    waitForEditorFullBase();
+    if(bg->pixels.empty()) return;   // 底图仅有GPU画布纹理(补齐在飞期)：无CPU像素可同步
     if(!render::g_backend) return;
     render::TexHandle tex=(render::TexHandle)bg->texHandle;
     if(tex==render::INVALID_TEX) return;

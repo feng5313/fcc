@@ -6127,8 +6127,10 @@ static int mainImpl(int argc, char** argv) {
                 }
                 // 签名静态时 needsRefresh(信息栏常驻)不再强制渲染 — 屏幕已正确
                 const bool refreshGate = needsRefresh && !sceneSigStatic;
+                // (#2678) 待进入编辑器必须唤醒: 静态场景休眠期pending无人消费=Ctrl+E无响应
                 if (!g_viewer.needsUpdate && !animating && !overlayActive && !hasVisibleCurves &&
-                    !refreshGate && !pendingLoad && !swayAnimating && !softBodyActive &&
+                    !refreshGate && !pendingLoad && !g_pendingEnterEditor &&
+                    !swayAnimating && !softBodyActive &&
                     !(videoPlaying && !dx11WidCompositionActive()) && !fbxPlaying && !uiActive &&
                     (!dx11WidCompositionActive() ||
                      (sceneSigStatic && curTime < s_widCompNextDueT)) &&
@@ -6145,9 +6147,13 @@ static int mainImpl(int argc, char** argv) {
                     continue;
                 }
                 dirtyWasSet = g_viewer.needsUpdate;
+                // (#2678) 编辑器光标移动=内容变化: 必须逐帧重绘+上屏, 否则反色光标
+                // 停在旧位置(vsync静态门控跳帧 = 风主"画笔光标不实时跟随鼠标")
                 frameContentChanged = dirtyWasSet || animating || overlayActive ||
                                       hasVisibleCurves || softBodyActive || videoPlaying ||
-                                      fbxPlaying || pendingLoad;
+                                      fbxPlaying || pendingLoad ||
+                                      (editor::isEditorActive() &&
+                                       editor::editorCursorFollowing());
                 g_viewer.needsUpdate = false;
             }
 
@@ -6233,7 +6239,7 @@ static int mainImpl(int argc, char** argv) {
             // 分段诊断标记
             g_curStageStr = "plugin.render";
             // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
-            if (editor::isEditorActive() || !s_imguiEverBuilt ||
+            if (editor::isEditorActive() || g_pendingEnterEditor || !s_imguiEverBuilt ||
                 s_imguiInputPending ||          // (#2665) 输入事件待消费: 绕过建帧
                                                 // 限速立即NewFrame(修点击半秒延迟)
                 shouldRebuildImGui(curTime)) {
@@ -9056,7 +9062,9 @@ static int mainImpl(int argc, char** argv) {
                         g_viewer.isDragging || g_viewer.zoomAnimating ||
                         g_viewer.rotAnimating || g_overlay.isDraggingPoint ||
                         g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
-                        (editor::isEditorActive() && editor::editorCanvasInteracting());
+                        (editor::isEditorActive() &&
+                         (editor::editorCanvasInteracting() ||
+                          editor::editorCursorFollowing()));
                     if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
                     else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
                         // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随

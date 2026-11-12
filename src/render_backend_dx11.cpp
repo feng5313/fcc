@@ -337,16 +337,27 @@ public:
         // 创建DEFAULT纹理, 支持UpdateSubresource(box)局部更新
         // 用于编辑器图层: 避免DYNAMIC纹理DISCARD导致的全量重写
         // 同时支持RENDER_TARGET (GPU画笔render-to-texture)
+        // (#2678/xin铁证) Intel UM驱动对**带初始数据**的CreateTexture2D做同步
+        // staging拷贝: 画布尺寸(7008x4672=131MB)时主线程冻结并把核显打死
+        // (DXGI_ERROR_DEVICE_REMOVED→deviceGuard自重启)。大纹理不预置初始内容,
+        // 由调用方立即上传全量数据或RT绘制填充(所有调用点均如此)。
         if (w <= 0 || h <= 0) return INVALID_TEX;
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-        // 初始内容全0
-        std::vector<uint8_t> zeros((size_t)w * h * 4, 0);
-        D3D11_SUBRESOURCE_DATA srd = {}; srd.pSysMem = zeros.data(); srd.SysMemPitch = w * 4;
+        const size_t bytes = (size_t)w * h * 4;
+        // ≤8MB 才预置全0(小纹理同步拷贝开销可忽略, 保持确定初始值)
+        std::vector<uint8_t> zeros;
+        D3D11_SUBRESOURCE_DATA srd = {};
+        const D3D11_SUBRESOURCE_DATA* psrd = nullptr;
+        if (bytes <= (8u << 20)) {
+            zeros.assign(bytes, 0);
+            srd.pSysMem = zeros.data(); srd.SysMemPitch = w * 4;
+            psrd = &srd;
+        }
         DX11Tex e;
-        if (FAILED(g_dx11.device->CreateTexture2D(&td, &srd, &e.tex))) return INVALID_TEX;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, psrd, &e.tex))) return INVALID_TEX;
         D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
         svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
         if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }

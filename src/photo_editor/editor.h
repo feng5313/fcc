@@ -309,6 +309,14 @@ struct EditorContext {
     int canvasW = 0, canvasH = 0;
     std::vector<std::unique_ptr<Layer>> layers;
     int activeLayerIdx = 0;
+    // (#2678风主令·进入即时) 底图待补齐全量分辨率: 进入编辑器把已解码的显示档纹理
+    // GPU拉伸进画布尺寸的**自有 RT+SRV 纹理**(即时可看、可画)，全量档后台解码 +
+    // 有界分块上传补齐进同一纹理；"编辑保存不允许改变分辨率"由保存路径等待补齐保证。
+    bool baseFullPending = false;
+    // 底图仅有GPU纹理、无CPU像素(补齐在飞期)：CPU工具/回读须先等补齐
+    bool basePixelsMissing() const {
+        return !layers.empty() && layers[0] && layers[0]->pixels.empty();
+    }
     // 图层多选 (参考Windows文件浏览器: Ctrl=切换, Shift=范围)
     std::set<int> multiSelectIndices;
     // 获取所有选中图层索引 (多选时返回multiSelectIndices, 单选时返回{activeLayerIdx})
@@ -425,6 +433,17 @@ uint32_t allocLayerHistId();
 // ============================================================================
 bool enterEditor(const std::string& sourcePath);
 bool ensureEditorInitialized();
+/// (#2678风主令) 编辑器视口几何同步到 viewer 口径（viewScale=view显示尺寸/画布尺寸，
+/// 偏移/旋转同 viewer）；面板定位、命中映射与 GPU 绘制共用同一几何。
+void syncEditorViewFromViewer();
+
+/// (#2678风主令·进入即时) 每帧调用：推进底图全量分辨率补齐（后台解码完成→
+/// 画布尺寸纹理有界分块上传→底图接管CPU像素与自有纹理）。无补齐在飞时空转。
+void pollEditorFullUpgrade();
+/// 底图是否已是全量分辨率（保存/合成需要）
+bool editorBaseFullyReady();
+/// 保存前等待补齐完成（有界阻塞：解码+分块上传推进；用户显式保存可接受）
+void waitForEditorFullBase();
 void exitEditor();
 bool isEditorActive();
 bool editorConsumesInput();
@@ -601,10 +620,15 @@ struct EditorCursorState {
     float sx = 0, sy = 0;      // 屏幕坐标
     float radius = 0;          // 屏幕像素半径
     int shape = 0;             // 0=圆形 1=斜条 2=喷枪 3=粉笔
+    double drawT = 0;          // 最后一次实际绘制时刻(platformGetTime), env诊断跟随滞后用
+    double moveT = 0;          // 最后一次光标坐标被更新时刻(鼠标消息驱动)
+    unsigned long long drawCount = 0;  // 累计绘制帧数(env算光标上屏率)
 };
 extern EditorCursorState g_cursorState;
 void drawEditorCursorGPU();
 /// 画布按住操作中(画笔涂描/橡皮/渐变拖动/选区框选) — 主循环解除帧率上限，光标跟手
 bool editorCanvasInteracting();
+/// 光标显示且近期(250ms内)有鼠标移动 — 主循环据此解除帧率上限，反色光标逐鼠标消息跟手
+bool editorCursorFollowing();
 
 } // namespace editor
