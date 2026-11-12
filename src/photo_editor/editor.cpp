@@ -36,6 +36,7 @@
 #include "../video_control_panel.h"
 #include "../music_control_panel.h"
 #include "../curve.h"
+#include "../adaptive_quality.h"   // (#2678) aq::shadowOff: 场景纹理阴影环
 #include "../cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../keybind_system.h"
 #include "../particle/particle_ui.h"
@@ -1119,13 +1120,69 @@ void EditorContext::moveLayer(int from, int to) {
 
 // 自动备份
 #include "stb_image_write.h"
+bool editorCanGPURender();   // 定义于本文件后部(备份GPU合成判定)
+// (#2678) 异步备份全链状态 — editorPollAsyncOps每帧推进
+static render::Backend::AsyncReadback* s_backupRB = nullptr;      // 回读在飞
+static render::Backend::AsyncReadback* s_backupMapped = nullptr;  // 已Map等PNG完成
+static std::string s_backupPath;
+static int s_backupW = 0, s_backupH = 0;
+static std::atomic<bool> s_backupPngDone{false};
+static std::atomic<bool> s_backupBusy{false};   // 全链(合成→回读→PNG)占用
+// canvas空间图层MVP(无viewer变换, edScale=1): 备份GPU合成用
+static void buildLayerCanvasMVP(render::Mat4& mvp, Layer* l, int canvasW, int canvasH) {
+    float canvasAnchorX = (l->offsetX + l->w * 0.5f - canvasW * 0.5f);
+    float canvasAnchorY = (l->offsetY + l->h * 0.5f - canvasH * 0.5f);
+    bool hasRot = std::abs(l->rotation) > 0.01f;
+    bool hasScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
+    if (!hasRot && !hasScale) {
+        buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, 1.0f, 0.0f,
+                          canvasAnchorX, canvasAnchorY,
+                          (float)canvasW, (float)canvasH, 0.0f);
+        return;
+    }
+    // 组合变换(与renderEditorLayers显示路径同数学, viewRot=0/edScale=1)
+    render::Mat4 ortho;
+    for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
+    ortho[0] = 2.0f / canvasW;
+    ortho[5] = -2.0f / canvasH;
+    ortho[10] = 1.0f;
+    ortho[12] = -1.0f; ortho[13] = 1.0f; ortho[15] = 1.0f;
+    render::Mat4 Tview;
+    render::mat4Identity(Tview);
+    Tview[12] = canvasW * 0.5f + canvasAnchorX;
+    Tview[13] = canvasH * 0.5f + canvasAnchorY;
+    render::Mat4 Slayer;
+    for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
+    Slayer[0] = std::max(l->scaleX, 0.001f);
+    Slayer[5] = std::max(l->scaleY, 0.001f);
+    Slayer[10] = 1.0f; Slayer[15] = 1.0f;
+    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrc = cosf(lrad), lrs = sinf(lrad);
+    render::Mat4 Rlayer;
+    for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
+    Rlayer[0] = lrc; Rlayer[1] = lrs;
+    Rlayer[4] = -lrs; Rlayer[5] = lrc;
+    Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
+    render::Mat4 Sview;
+    for (int j = 0; j < 16; ++j) Sview[j] = 0.0f;
+    Sview[0] = (float)l->w * 0.5f;
+    Sview[5] = (float)l->h * 0.5f;
+    Sview[10] = 1.0f; Sview[15] = 1.0f;
+    render::Mat4 tmp1, tmp2, tmp3;
+    render::mat4Mul(tmp1, Sview, Slayer);
+    render::mat4Mul(tmp2, Rlayer, tmp1);
+    render::mat4Mul(tmp3, Tview, tmp2);
+    render::mat4Mul(mvp, ortho, tmp3);
+}
+static void editorBackupWritePng(const char* ptr, int pitch, int w, int h,
+                                 const std::string& pathUtf8);
 void editorAutoBackup() {
     auto& ctx = g_ctx;
     if (!ctx.backupDirty || ctx.canvasW <= 0) return;
     double now = ImGui::GetTime();
     if (now - ctx.lastBackupTime < 30.0) return; // 30秒间隔
-    std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+    if (s_backupBusy.load()) return;             // 上一份全链未完成
+    if (!render::g_backend) return;
     std::string baseName = "untitled";
     // 备份目录: 图片所在目录的 .fcc_cache/（与视频/音乐封面缓存同位，不污染图片目录）。
     // 无源路径（新建画布）或取不到目录时回退系统 TEMP。
@@ -1158,41 +1215,152 @@ void editorAutoBackup() {
     std::string backupPath = backupDir + "/" + baseName + ".backup.png";
     ctx.backupDirty = false;
     ctx.lastBackupTime = now;
-    // (#2678) PNG压缩+写盘后台化 — 24MP(96MB) stb压缩在弱机实测14s量级,
-    // 主线程同步做=画笔光标冻死几十秒(SLOW ui铁证)。主线程只做必须主线程的
-    // compositeLayers(GPU回读), 压缩+落盘移交后台线程; buf move零拷贝。
-    // 30s间隔节流 + 在飞单例(有更Advanced的backupDirty会由下轮30s再触发)。
-    {
-        static std::atomic<bool> s_backupWriteInFlight{false};
-        if (s_backupWriteInFlight.exchange(true))
-            return;  // 上一份还没写完: 丢本轮(下一轮30s会重触发)
+
+    // (#2678) 备份全链异步化 — 旧路径主线程compositeLayers(compositeLayers内
+    // editorSyncGpuPixels全画布GPU回读131MB + CPU合成memcpy)在UHD620实测冻结
+    // 1.2~1.5s("auto-backup dispatched"同毫秒SLOW ui=1248/1459ms铁证)。
+    // 新路径: ①GPU画布合成(图层renderMesh→canvasRT, 纯GPU ~ms) ②异步staging
+    // 回读(主线程只发Copy命令, query轮询) ③Map后后台线程直接从mapped指针PNG
+    // 编码(stride=RowPitch, 主线程零memcpy) ④完成后Unmap。
+    if (!editorCanGPURender()) {
+        // 罕见(锁定普通层+mask层lockGuard): CPU合成语义无法GPU化 — 保持旧
+        // 同步合成+后台PNG(用户显式配置出此结构, 一次性代价可接受)
+        std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+        s_backupBusy.store(true);
         const int bw = ctx.canvasW, bh = ctx.canvasH;
         std::thread([buf = std::move(buf), bw, bh, backupPath]() {
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
-            {
-#ifdef _WIN32
-                int wlen = MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, nullptr, 0);
-                std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-                if (wlen > 1)
-                    MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, wPath.data(), wlen);
-                FILE* f = _wfopen(wPath.c_str(), L"wb");
-                if (f) {
-                    stbi_write_png_to_func([](void* ctx2, void* data, int size) {
-                        fwrite(data, 1, size, (FILE*)ctx2);
-                    }, f, bw, bh, 4, buf.data(), bw * 4);
-                    fclose(f);
-                }
-#else
-                stbi_write_png(backupPath.c_str(), bw, bh, 4, buf.data(), bw * 4);
-#endif
-            }
-            dbgPrint("[editor] auto-backup done: %s\n", backupPath.c_str());
-            s_backupWriteInFlight.store(false);
+            editorBackupWritePng((const char*)buf.data(), bw * 4, bw, bh, backupPath);
         }).detach();
+        dbgPrint("[editor] auto-backup dispatched(cpu): %s\n", backupPath.c_str());
+        return;
     }
-    dbgPrint("[editor] auto-backup dispatched: %s\n", backupPath.c_str());
+    // ① GPU画布合成纹理(画布尺寸, 持久复用)
+    if (ctx.gpuCompositeTex == 0 || ctx.gpuCompositeW != ctx.canvasW ||
+        ctx.gpuCompositeH != ctx.canvasH) {
+        if (ctx.gpuCompositeTex) render::g_backend->destroyTexture(ctx.gpuCompositeTex);
+        ctx.gpuCompositeTex = render::g_backend->createStagingTexture(ctx.canvasW, ctx.canvasH);
+        ctx.gpuCompositeW = ctx.canvasW;
+        ctx.gpuCompositeH = ctx.canvasH;
+    }
+    render::MeshHandle mesh = g_editorMesh;
+    if (!ctx.gpuCompositeTex || mesh == render::INVALID_MESH) return;
+    if (!render::g_backend->beginPaintTarget(ctx.gpuCompositeTex)) return;
+    render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    render::g_backend->setDeformBuffer(nullptr, 0);
+    render::g_backend->setBlendMode(0);
+    render::g_backend->setNearestFilter(true);
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || l->opacity <= 0.f) continue;
+        if (l->isCurveLayer) continue;
+        render::Mat4 mvp;
+        buildLayerCanvasMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH);
+        if (l->isMaskLayer) {
+            if (!l->hasEraseMask()) continue;
+            if (l->maskTexDirty) l->uploadMaskTexture();
+            if (!l->maskTexHandle) continue;
+            render::g_backend->setBlendMode(1);
+            render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
+                                          mvp, l->opacity, 0, 0, 0);
+            render::g_backend->setBlendMode(0);
+        } else {
+            if (l->texDirty) l->uploadTexture();
+            if (!l->texHandle) continue;
+            render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
+                                          mvp, l->opacity, 0, 0, 0);
+        }
+    }
+    render::g_backend->setNearestFilter(false);
+    render::g_backend->endPaintTarget();
+    // ② 异步回读(主线程零阻塞)
+    auto* rb = render::g_backend->beginAsyncReadback(ctx.gpuCompositeTex, 0, 0,
+                                                     ctx.canvasW, ctx.canvasH);
+    if (!rb) { ctx.backupDirty = true; return; }   // 下轮30s重试
+    s_backupRB = rb;
+    s_backupPath = backupPath;
+    s_backupW = ctx.canvasW; s_backupH = ctx.canvasH;
+    s_backupBusy.store(true);
+    dbgPrint("[editor] auto-backup dispatched(gpu): %s\n", backupPath.c_str());
+}
+
+// 备份PNG落盘(任意线程): 先写.tmp再原子替换, 避免半截文件被恢复
+static void editorBackupWritePng(const char* ptr, int pitch, int w, int h,
+                                 const std::string& pathUtf8) {
+    std::string tmpPath = pathUtf8 + ".tmp";
+    bool ok = false;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, tmpPath.c_str(), -1, nullptr, 0);
+    std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+    if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, tmpPath.c_str(), -1, wPath.data(), wlen);
+    FILE* f = _wfopen(wPath.c_str(), L"wb");
+    if (f) {
+        ok = true;
+        stbi_write_png_to_func([](void* ctx2, void* data, int size) {
+            fwrite(data, 1, size, (FILE*)ctx2);
+        }, f, w, h, 4, ptr, pitch);
+        fclose(f);
+    }
+    if (ok) {
+        int wlen2 = MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), -1, nullptr, 0);
+        std::wstring wDst(wlen2 > 0 ? wlen2 - 1 : 0, L'\0');
+        if (wlen2 > 1) MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), -1, wDst.data(), wlen2);
+        ok = MoveFileExW(wPath.c_str(), wDst.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    }
+#else
+    FILE* f = fopen(tmpPath.c_str(), "wb");
+    if (f) {
+        ok = true;
+        stbi_write_png_to_func([](void* ctx2, void* data, int size) {
+            fwrite(data, 1, size, (FILE*)ctx2);
+        }, f, w, h, 4, ptr, pitch);
+        fclose(f);
+    }
+    if (ok) ok = rename(tmpPath.c_str(), pathUtf8.c_str()) == 0;
+#endif
+    if (!ok) dbgPrint("[editor] auto-backup FAILED: %s\n", pathUtf8.c_str());
+}
+
+// (#2678) 每帧推进异步操作 — renderer.cpp主循环调用(编辑器激活与否都调,
+// 保证退出编辑器后在飞回读也能收尾)
+void editorPollAsyncOps() {
+    auto* B = render::g_backend;
+    if (!B) return;
+    // 备份链: 在飞回读→Map→后台PNG→Unmap
+    if (s_backupRB) {
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        render::Backend::AsyncReadback* rb = s_backupRB;
+        if (B->pollAsyncReadback(rb, ptr, pitch)) {
+            s_backupRB = nullptr;
+            if (ptr) {
+                s_backupMapped = rb;
+                s_backupPngDone.store(false);
+                std::string path = s_backupPath;
+                int w = s_backupW, h = s_backupH;
+                std::thread([ptr, pitch, w, h, path]() {
+#ifdef _WIN32
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+                    editorBackupWritePng((const char*)ptr, pitch, w, h, path);
+                    s_backupPngDone.store(true);
+                    dbgPrint("[editor] auto-backup done: %s\n", path.c_str());
+                }).detach();
+            } else {
+                B->endAsyncReadback(rb);
+                s_backupBusy.store(false);
+            }
+        }
+    }
+    if (s_backupMapped && s_backupPngDone.load()) {
+        B->endAsyncReadback(s_backupMapped);
+        s_backupMapped = nullptr;
+        s_backupBusy.store(false);
+    }
+    // 笔画回读链(editor_ui.cpp实现): 应用像素+延迟pushHistory
+    editorPollPendingStrokes();
 }
 
 // (#2678风主令) 编辑器视口几何 = viewer 唯一口径：画布显示尺寸 = baseW*scale，
@@ -1205,10 +1373,21 @@ void syncEditorViewFromViewer() {
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return;
     float vs = (v.baseW > 0) ? v.scale * v.baseW / (float)ctx.canvasW
                              : std::min(ImGui::GetIO().DisplaySize.x / ctx.canvasW,
-                                        ImGui::GetIO().DisplaySize.y / ctx.canvasH);
+                                         ImGui::GetIO().DisplaySize.y / ctx.canvasH);
+    // 像素级对齐(根治画布底边1px透明条): D3D光栅化按"像素中心在quad内"覆盖 —
+    // quad边界落在像素中间时最底一行中心可能在边界外→透明条。对齐规则:
+    // 显示高度取整为偶数像素(半尺寸=整数) + 显示中心取整到整像素 → quad顶/底
+    // 边界恒为整数像素边界, 最底行中心=边界-0.5必被覆盖; 棋盘层与图层共用此
+    // 口径(同一viewScale/offset) → 两层像素级精确同覆盖。调整量≤1px不可察觉。
+    float dispH = ctx.canvasH * vs;
+    if (dispH > 0.f) {
+        float hPix = std::round(dispH);
+        if (std::fmod(hPix, 2.f) != 0.f) hPix += 1.f;   // 偶数 → 半尺寸为整数
+        vs *= hPix / dispH;                             // 等比微调 ≤~0.5px
+    }
     ctx.viewScale = vs;
-    ctx.viewOffsetX = v.offsetX;
-    ctx.viewOffsetY = v.offsetY;
+    ctx.viewOffsetX = std::round(v.offsetX);
+    ctx.viewOffsetY = std::round(v.offsetY);            // 中心整数 → 边界整数
     ctx.viewRotation = v.rotation;
 }
 
@@ -2294,6 +2473,8 @@ static void cleanupPreviewResources();
 void exitEditor() {
     auto& ctx = g_ctx;
     waitForAsyncSave(); // 等待异步保存完成
+    // (#2678) 在飞笔画异步回读必须先落地(pending持Layer*, 下方layers.clear()悬垂)
+    editorFlushPendingStrokeReadbacks();
     s_editorDecode.reset();  // (#2678F) 在飞解码丢弃(退出后不再落地; worker持副本自灭)
     setPreloadPaused(false); // (#2678F) 丢弃后worker的post判等失败不再恢复, 退出时无条件恢复
     // (#2678风主令·进入即时) 丢弃在飞的全量补齐：底图纹理为图层自有，
@@ -2316,6 +2497,12 @@ void exitEditor() {
     s_compositeTex = 0;
     if (ctx.compositeTexHandle && render::g_backend) render::g_backend->destroyTexture(ctx.compositeTexHandle);
     ctx.compositeTexHandle = 0; ctx.compositeTexW = 0; ctx.compositeTexH = 0;
+    // (#2678保留模式) 图层暂存/GPU画布合成纹理一并释放; 场景状态复位
+    if (ctx.layersRTHandle && render::g_backend) render::g_backend->destroyTexture(ctx.layersRTHandle);
+    ctx.layersRTHandle = 0; ctx.layersRTW = 0; ctx.layersRTH = 0;
+    if (ctx.gpuCompositeTex && render::g_backend) render::g_backend->destroyTexture(ctx.gpuCompositeTex);
+    ctx.gpuCompositeTex = 0; ctx.gpuCompositeW = 0; ctx.gpuCompositeH = 0;
+    ctx.sceneValid = false; ctx.sceneDirtyValid = false;
     releaseEditorMesh(); // 释放编辑器专用网格
     ctx.active = false;
     ctx.backupDirty = false;
@@ -3459,6 +3646,8 @@ void editorSaveToPathAsync(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return;
     if (editorWriteBlockedByFcpVersion()) return; // 高版本fcc只读保护
+    // (#2678) 保存快照读layer->pixels — 在飞笔画异步回读先落地(最后笔画不丢)
+    editorFlushPendingStrokeReadbacks();
     if (editorIsSaving()) {
         dbgPrint("[editor] #7647 保存进行中, 忽略新保存请求: %s\n", path.c_str());
         return;
@@ -3797,6 +3986,9 @@ static void cleanupPreviewResources() {
     s_previewTexW = s_previewTexH = 0;
     s_previewStaticBg.clear(); // 静态背景缓存失效(下次进入重建)
     s_previewPlayer.unload();
+    // (#2678保留模式) 预览期间compositeTex被预览帧覆盖 → 场景失效全量重画
+    g_ctx.markSceneDirtyFull();
+    g_ctx.sceneValid = false;
 }
 
 void editorEnterPreviewMode() {
@@ -3985,6 +4177,48 @@ FcpAnimPlayer* editorPreviewPlayer() {
 }
 
 
+// (#2678保留模式) 画布区域脏标记(画布像素坐标→屏幕坐标并集)
+// 画笔dab/局部编辑用; 视图有旋转时canvasToScreen映射不成立→全量(保守正确)
+void EditorContext::markSceneDirtyCanvasRect(int cx0, int cy0, int cx1, int cy1) {
+    if (std::abs(viewRotation) > 0.01f) { markSceneDirtyFull(); return; }
+    float pad = 2.0f;   // 光栅化边缘余量
+    float ax, ay, bx, by;
+    canvasToScreen((float)cx0, (float)cy0, ax, ay);
+    canvasToScreen((float)cx1, (float)cy1, bx, by);
+    int sx0 = (int)std::floor(std::min(ax, bx) - pad);
+    int sy0 = (int)std::floor(std::min(ay, by) - pad);
+    int sx1 = (int)std::ceil(std::max(ax, bx) + pad);
+    int sy1 = (int)std::ceil(std::max(ay, by) + pad);
+    if (!sceneDirtyValid) {
+        sceneDirtyX0 = sx0; sceneDirtyY0 = sy0;
+        sceneDirtyX1 = sx1; sceneDirtyY1 = sy1;
+        sceneDirtyValid = true;
+    } else {
+        sceneDirtyX0 = std::min(sceneDirtyX0, sx0);
+        sceneDirtyY0 = std::min(sceneDirtyY0, sy0);
+        sceneDirtyX1 = std::max(sceneDirtyX1, sx1);
+        sceneDirtyY1 = std::max(sceneDirtyY1, sy1);
+    }
+}
+
+// (#2678保留模式) scissored清零: erase blend(dst*=(1-srcA)) + 不透明白quad → dst全0
+// (ClearRenderTargetView不受scissor限制, 局部清零必须走光栅化)
+static render::TexHandle s_scissorClearTex = render::INVALID_TEX;
+static void editorScissorClear(render::MeshHandle mesh, int fboW, int fboH) {
+    if (s_scissorClearTex == render::INVALID_TEX) {
+        s_scissorClearTex = render::g_backend->createStreamingTexture(1, 1);
+        if (s_scissorClearTex == render::INVALID_TEX) return;
+        const uint8_t white[4] = {255, 255, 255, 255};
+        render::g_backend->updateTextureData(s_scissorClearTex, white, 1, 1);
+    }
+    render::Mat4 mvp;
+    buildImageMVP_FBO(mvp, (float)fboW, (float)fboH, 1.0f, 0.0f, 0.0f, 0.0f,
+                      (float)fboW, (float)fboH, 0.0f);
+    render::g_backend->setBlendMode(1);
+    render::g_backend->renderMesh(mesh, s_scissorClearTex, mvp, 1.0f, 0, 0, 0);
+    render::g_backend->setBlendMode(0);
+}
+
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
     if (!render::g_backend) return false;
@@ -4001,25 +4235,33 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
     auto& v = g_viewer;
 
-    // 0. 创建/重建中间合成纹理 (与backbuffer同尺寸, 透明起始)
-    // 目的: 将所有编辑器图层渲染到此纹理, mask erase只影响图层像素不影响棋盘格底色
-    // 然后由renderer.cpp将此纹理alpha合成到棋盘格之上
+    // 0. (#2678保留模式) 创建/重建场景纹理与图层透明暂存 (均backbuffer尺寸)
+    // compositeTex=持久场景(棋盘+阴影+图层全合成驻留GPU);
+    // layersRT=图层透明合成暂存(mask擦除语义: 图层须先在透明buffer合成再叠上棋盘)
     if (ctx.compositeTexHandle == 0 || ctx.compositeTexW != fboW || ctx.compositeTexH != fboH) {
         if (ctx.compositeTexHandle) render::g_backend->destroyTexture(ctx.compositeTexHandle);
         // createStagingTexture: 初始全0(透明), 支持作为render target
         ctx.compositeTexHandle = render::g_backend->createStagingTexture(fboW, fboH);
         ctx.compositeTexW = fboW;
         ctx.compositeTexH = fboH;
+        ctx.sceneValid = false;
     }
-    if (!ctx.compositeTexHandle) return false;
+    if (ctx.layersRTHandle == 0 || ctx.layersRTW != fboW || ctx.layersRTH != fboH) {
+        if (ctx.layersRTHandle) render::g_backend->destroyTexture(ctx.layersRTHandle);
+        ctx.layersRTHandle = render::g_backend->createStagingTexture(fboW, fboH);
+        ctx.layersRTW = fboW;
+        ctx.layersRTH = fboH;
+        ctx.sceneValid = false;
+    }
+    if (!ctx.compositeTexHandle || !ctx.layersRTHandle) return false;
 
     // 0. 清除GPU变形buffer (布料物理效果可能残留, 会覆盖编辑器quad顶点位置)
     // 编辑器渲染的是平面2D图层, 不应有任何变形
     render::g_backend->setDeformBuffer(nullptr, 0);
     render::g_backend->setBlendMode(0);
-    // 编辑器有效缩放: 使渲染显示尺寸 = baseW * scale (与面板定位getImageRect一致)
-    // canvasW(画布像素, 可能降采样) ≠ baseW(看图fit尺寸), 用比例修正消除面板间隙
-    float edScale = v.scale * v.baseW / (float)ctx.canvasW;
+    // 编辑器有效缩放: 与棋盘层共用 syncEditorViewFromViewer 的像素对齐口径
+    // (viewScale = v.scale*baseW/canvasW 且显示高度取整到整像素, 消除底边1px透明条)
+    float edScale = ctx.viewScale;
     // 缩放为50%整数倍时像素点对点显示; >=100%也用最近邻
     {
         float nearestHalf = std::round(edScale * 2.f) * 0.5f;
@@ -4028,11 +4270,15 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     }
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
+    // (#2678保留模式) 上传覆盖整层GPU纹理 → 全量重画(上传本身低频)
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
-        if (l->texDirty) l->uploadTexture();
+        if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
         // mask图层也需要确保mask纹理上传
-        if (l->isMaskLayer && l->maskTexDirty && l->hasEraseMask()) l->uploadMaskTexture();
+        if (l->isMaskLayer && l->maskTexDirty && l->hasEraseMask()) {
+            l->uploadMaskTexture();
+            ctx.markSceneDirtyFull();
+        }
     }
 
     // 1.2 预览模式: 看图模式语义 — 动画帧不叠加, 动画播放预览纹理
@@ -4077,10 +4323,70 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         return true;
     }
 
-    // 1.5 切换渲染目标到中间合成纹理, 清除为透明
-    // 这样mask erase只影响图层像素(使其变透明), 不会影响后续叠加的棋盘格底色
-    if (!render::g_backend->beginPaintTarget(ctx.compositeTexHandle)) return false;
-    render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    // (#2678保留模式) 场景键: 视图/画布/结构/开关任一变化 → 全量重画。
+    // 结构签名覆盖图层增删/排序/可见性/不透明度/变换/锁定/mask存在性 —
+    // 与markDirty纪律解耦(漏调也能检出), 每帧哈希成本 ~层数×15ns。
+    {
+        uint64_t lsig = 1469598103934665603ull;
+        auto mixf = [&lsig](float f) {
+            uint32_t b; std::memcpy(&b, &f, 4); lsig ^= b; lsig *= 1099511628211ull;
+        };
+        for (auto& l : ctx.layers) {
+            if (!l) continue;
+            lsig ^= l->histId; lsig *= 1099511628211ull;
+            lsig ^= (l->visible ? 1ull : 0ull) | (l->isMaskLayer ? 2ull : 0ull) |
+                    (l->isCurveLayer ? 4ull : 0ull) | (l->locked ? 8ull : 0ull) |
+                    (!l->eraseMask.empty() ? 16ull : 0ull);
+            lsig *= 1099511628211ull;
+            lsig ^= (uint64_t)l->blendMode; lsig *= 1099511628211ull;
+            mixf(l->opacity); mixf(l->offsetX); mixf(l->offsetY);
+            mixf(l->rotation); mixf(l->scaleX); mixf(l->scaleY);
+        }
+        float shadowPx = (imageShadowEnabled() && !aq::shadowOff())
+                             ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        if (!ctx.sceneValid ||
+            ctx.sceneKeyScale != ctx.viewScale ||
+            ctx.sceneKeyOffX != ctx.viewOffsetX || ctx.sceneKeyOffY != ctx.viewOffsetY ||
+            ctx.sceneKeyRot != ctx.viewRotation ||
+            ctx.sceneKeyCanvasW != ctx.canvasW || ctx.sceneKeyCanvasH != ctx.canvasH ||
+            ctx.sceneKeyFboW != fboW || ctx.sceneKeyFboH != fboH ||
+            ctx.sceneKeyChecker != ctx.showCheckerBg ||
+            ctx.sceneKeyShadow != shadowPx ||
+            ctx.sceneKeyLayers != lsig) {
+            ctx.markSceneDirtyFull();
+            ctx.sceneKeyScale = ctx.viewScale;
+            ctx.sceneKeyOffX = ctx.viewOffsetX; ctx.sceneKeyOffY = ctx.viewOffsetY;
+            ctx.sceneKeyRot = ctx.viewRotation;
+            ctx.sceneKeyCanvasW = ctx.canvasW; ctx.sceneKeyCanvasH = ctx.canvasH;
+            ctx.sceneKeyFboW = fboW; ctx.sceneKeyFboH = fboH;
+            ctx.sceneKeyChecker = ctx.showCheckerBg;
+            ctx.sceneKeyShadow = shadowPx;
+            ctx.sceneKeyLayers = lsig;
+        }
+    }
+
+    // (#2678保留模式) 无脏区=场景静止: 零重画, renderer只把场景纹理blit上屏
+    if (!ctx.sceneDirtyValid) return true;
+    int dx0 = std::max(0, ctx.sceneDirtyX0), dy0 = std::max(0, ctx.sceneDirtyY0);
+    int dx1 = std::min(fboW - 1, ctx.sceneDirtyX1), dy1 = std::min(fboH - 1, ctx.sceneDirtyY1);
+    if (dx0 > dx1 || dy0 > dy1) {   // 脏区在屏外(画布移出视口): 丢弃
+        ctx.sceneDirtyValid = false;
+        return true;
+    }
+    int dscW = dx1 - dx0 + 1, dscH = dy1 - dy0 + 1;
+    const bool fullRedraw = (dscW >= fboW && dscH >= fboH);
+
+    // 1.5 pass A: 图层透明暂存(scissor=脏区; 全量时=整屏与旧clear等价)
+    // mask erase只影响图层像素(使其变透明), 不影响棋盘格底色
+    if (!render::g_backend->beginPaintTarget(ctx.layersRTHandle)) return false;
+    if (!fullRedraw) {
+        render::g_backend->setScissorRect(dx0, dy0, dscW, dscH);
+        // scissored清零: erase blend + 不透明quad → dst *= (1-1) = 0
+        // (ClearRenderTargetView不受scissor限制, 用quad清)
+        editorScissorClear(mesh, fboW, fboH);
+    } else {
+        render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    }
 
     // 2. 按序渲染每个可见图层(从底层到顶层)
     // 每个图层构建独立MVP: 基础viewer变换 + 图层自身offset/rotation/scale
@@ -4196,9 +4502,75 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         }
     }
 
-    // 恢复渲染目标到backbuffer
+    // 恢复渲染目标到backbuffer (pass A结束)
+    if (!fullRedraw) render::g_backend->setScissorRect(0, 0, 0, 0);
     render::g_backend->endPaintTarget();
 
+    // (#2678保留模式) pass B: 场景纹理(scissor=脏区): 清零+阴影环+棋盘+图层blit
+    if (!render::g_backend->beginPaintTarget(ctx.compositeTexHandle)) return false;
+    if (!fullRedraw) render::g_backend->setScissorRect(dx0, dy0, dscW, dscH);
+    if (!fullRedraw) editorScissorClear(mesh, fboW, fboH);
+    else render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    {
+        // ① 阴影环(画布外, 独立于棋盘格开关) — 与renderer.cpp旧路径同参数
+        float shadowPx = ctx.sceneKeyShadow;
+        float edScaleB = ctx.viewScale;
+        float dispW2 = ctx.canvasW * edScaleB, dispH2 = ctx.canvasH * edScaleB;
+        if (shadowPx > 0.0f) {
+            static render::TexHandle s_edShadowClearTex = render::INVALID_TEX;
+            if (s_edShadowClearTex == render::INVALID_TEX) {
+                s_edShadowClearTex = render::g_backend->createStreamingTexture(1, 1);
+                if (s_edShadowClearTex != render::INVALID_TEX) {
+                    const uint8_t zero[4] = {0, 0, 0, 0};
+                    render::g_backend->updateTextureData(s_edShadowClearTex, zero, 1, 1);
+                }
+            }
+            if (s_edShadowClearTex != render::INVALID_TEX) {
+                render::Mat4 shadowMvp;
+                buildImageMVP_FBO(shadowMvp, (float)ctx.canvasW, (float)ctx.canvasH, edScaleB,
+                                  (float)v.rotation, v.offsetX, v.offsetY,
+                                  (float)fboW, (float)fboH, shadowPx);
+                float padX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
+                float padY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
+                render::g_backend->setForceOpaque(false); // 内容区走纹理alpha=全透
+                render::g_backend->renderMesh(mesh, s_edShadowClearTex,
+                                              shadowMvp, 1.0f, padX, padY,
+                                              g_config.shadowOpacity);
+            }
+        }
+        // ② 棋盘格: quad严格=画布区域(与底图图层MVP参数完全一致)
+        if (ctx.showCheckerBg) {
+            render::Mat4 checkerMvp;
+            buildImageMVP_FBO(checkerMvp, (float)ctx.canvasW, (float)ctx.canvasH, edScaleB,
+                              (float)v.rotation, v.offsetX, v.offsetY,
+                              (float)fboW, (float)fboH, 0.0f);
+            float checkerScaleX = (float)ctx.canvasW / 8.0f;
+            float checkerScaleY = (float)ctx.canvasH / 8.0f;
+            render::g_backend->setForceOpaque(true);
+            render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
+            // 棋盘格不需要真实纹理采样, 用任意有效纹理(layersRT即可)
+            render::g_backend->renderMesh(mesh, (render::TexHandle)ctx.layersRTHandle,
+                                          checkerMvp, 1.0f, 0, 0, 0);
+            render::g_backend->setCheckerMode(false);
+            render::g_backend->setForceOpaque(false);
+        }
+        // ③ 图层透明暂存alpha合成到场景(1:1 blit, 不再套viewer变换)
+        {
+            render::Mat4 blitMvp;
+            buildImageMVP_FBO(blitMvp, (float)fboW, (float)fboH, 1.0f, 0.0f,
+                              0.0f, 0.0f, (float)fboW, (float)fboH, 0.0f);
+            render::g_backend->setBlendMode(0); // 正常alpha blend
+            render::g_backend->setNearestFilter(true); // 1:1 blit, 像素点对点
+            render::g_backend->renderMesh(mesh, (render::TexHandle)ctx.layersRTHandle,
+                                          blitMvp, 1.0f, 0, 0, 0);
+            render::g_backend->setNearestFilter(false);
+        }
+    }
+    if (!fullRedraw) render::g_backend->setScissorRect(0, 0, 0, 0);
+    render::g_backend->endPaintTarget();
+
+    ctx.sceneDirtyValid = false;
+    ctx.sceneValid = true;
     return true;
 }
 

@@ -901,6 +901,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
     // consumes the message.
     switch (msg) {
+    case WM_SETCURSOR:
+        // (#2678) 画笔反色环硬件光标: 客户区内接管系统箭头(扫描输出级
+        // 0延迟跟随硬件鼠标, GPU环链路固有2~3帧滞后)。主循环每帧也重设
+        // (鼠标消息后系统恢复类光标), 此处消息级响应保首帧即时。
+        if (LOWORD(lParam) == HTCLIENT && editor::editorBrushHwCursorActive()) {
+            HCURSOR hc = (HCURSOR)editor::editorBrushHwCursorHandle();
+            if (hc) { SetCursor(hc); return TRUE; }
+        }
+        break;
     case WM_CLOSE:
         // #10645: 市场下载任务进行中 → 弹退出确认框(下一帧渲染), 本次不退出;
         // 其余路径保持原语义: 最先处理, 不让 ImGui/DestroyWindow/当前帧拖住退出

@@ -245,6 +245,27 @@ public:
                                int offsetX, int offsetY,
                                int subW, int subH) = 0;
 
+  // (#2678) ---- 异步GPU→CPU回读: 主线程零阻塞 ----
+  // 大纹理(4K画布131MB)同步Map在Intel UM驱动上阻塞1s+ → 主线程冻结。
+  // 协议: 主线程beginAsyncReadback发起(仅记录GPU命令,立即返回) →
+  // 每帧pollAsyncReadback非阻塞轮询(GPU拷贝完成时Map并返回像素指针,
+  // 映射保持) → 消费者(可为后台线程)读完后主线程endAsyncReadback释放。
+  // 句柄opaque虚基类; 同一时间可多个在飞。
+  struct AsyncReadback { virtual ~AsyncReadback() = default; };
+  virtual AsyncReadback *beginAsyncReadback(TexHandle tex,
+                                            int x, int y, int w, int h) = 0;
+  // true=完成且已Map: outPtr/outRowPitch有效(行距可能>width*4,逐行取);
+  // false=仍在飞, 下帧再问。失败(设备丢失等)也返回true且outPtr=nullptr。
+  virtual bool pollAsyncReadback(AsyncReadback *rb,
+                                 const uint8_t *&outPtr, int &outRowPitch) = 0;
+  // Unmap+释放句柄。调用后outPtr失效(消费者必须已读完)。
+  virtual void endAsyncReadback(AsyncReadback *rb) = 0;
+
+  // (#2678) ---- 光栅化scissor: 限制renderMesh像素写入区域 ----
+  // 保留模式脏矩形渲染核心: scissor外的片元被GPU硬件丢弃,
+  // 画笔只重画改动区域而非全屏。坐标=当前RT左上原点像素; w<=0||h<=0=关闭。
+  virtual void setScissorRect(int x, int y, int w, int h) = 0;
+
   // ---- GPU调光调色/滤镜 (全屏quad render-to-texture) ----
   // GPU调整参数: 所有调光调色和滤镜参数打包为256字节constant buffer
   // 操作: 从srcTex采样 → GPU shader处理 → 写入dstTex

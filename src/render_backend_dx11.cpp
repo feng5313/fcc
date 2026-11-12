@@ -208,6 +208,9 @@ public:
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = FALSE;
         g_dx11.device->CreateRasterizerState(&rd, &m_rasterizerState);
+        // (#2678) scissor变体: 保留模式脏矩形渲染(编辑器画笔只重画改动区域)
+        rd.ScissorEnable = TRUE;
+        g_dx11.device->CreateRasterizerState(&rd, &m_rasterizerStateScissor);
         return true;
     }
 
@@ -224,7 +227,7 @@ public:
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
-        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_eraseBlendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState); SAFE_RELEASE(m_samplerWrap); SAFE_RELEASE(m_samplerPoint);
+        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_eraseBlendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState); SAFE_RELEASE(m_rasterizerStateScissor); SAFE_RELEASE(m_samplerWrap); SAFE_RELEASE(m_samplerPoint);
         SAFE_RELEASE(m_cbufVS); SAFE_RELEASE(m_cbufPS);
         if (m_deformCB) { m_deformCB->Release(); m_deformCB = nullptr; }
         // GPU画笔资源
@@ -944,7 +947,7 @@ public:
         // 根据混合模式选择blend state
         ID3D11BlendState* bs = (m_blendMode == 1 && m_eraseBlendState) ? m_eraseBlendState : m_blendState;
         ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
-        ctx->RSSetState(m_rasterizerState);
+        applyRasterState(ctx);
         ctx->DrawIndexed(m.indexCount, 0, 0);
 
         // 清理VS SRV绑定
@@ -1034,6 +1037,22 @@ public:
         // 设置画笔RT
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
         m_paintTexId = tex;
+        // 视口必须对齐RT纹理尺寸: 调用方MVP按fboW/fboH=RT尺寸构建,
+        // viewport若继承backbuffer(尺寸≠RT), 光栅化只覆盖RT左下角
+        // backbuffer大小区域 — 编辑器进入blit显示档到画布纹理
+        // (7008x4672)时只画进左下1920x1080块 = "先显示缩小版图片"
+        // (补齐分块上传后才全幅) 的根因
+        {
+            auto it = g_dx11Textures.find(tex);
+            if (it != g_dx11Textures.end() && it->second.tex) {
+                D3D11_TEXTURE2D_DESC d = {};
+                it->second.tex->GetDesc(&d);
+                if (d.Width > 0 && d.Height > 0) {
+                    D3D11_VIEWPORT vp = {0, 0, (FLOAT)d.Width, (FLOAT)d.Height, 0.f, 1.f};
+                    g_dx11.context->RSSetViewports(1, &vp);
+                }
+            }
+        }
         // #2228 主线程零编译: 缺对象→kick后台(paintDabs有完整守卫)
         if (!m_brushVS || !m_brushPS || !m_brushIL) dx11KickRenderShadersBg();
         return true;
@@ -1050,9 +1069,8 @@ public:
             g_dx11.context->RSSetViewports(1, &m_savedViewport);
             m_hasSavedViewport = false;
         }
-        // 恢复默认rasterizer (关闭scissor)
-        if (m_rasterizerState)
-            g_dx11.context->RSSetState(m_rasterizerState);
+        // 恢复默认rasterizer (按当前scissor状态选变体)
+        applyRasterState(g_dx11.context);
         m_paintTexId = 0;
     }
 
@@ -1317,6 +1335,104 @@ public:
             g_dx11.context->Unmap(staging, 0);
         }
         staging->Release();
+    }
+
+    // (#2678) 统一raster状态: scissor激活时用带ScissorEnable的变体
+    void applyRasterState(ID3D11DeviceContext* ctx) {
+        if (m_scissorOn && m_rasterizerStateScissor) {
+            D3D11_RECT r = {(LONG)m_scissorX, (LONG)m_scissorY,
+                            (LONG)(m_scissorX + m_scissorW), (LONG)(m_scissorY + m_scissorH)};
+            ctx->RSSetScissorRects(1, &r);
+            ctx->RSSetState(m_rasterizerStateScissor);
+        } else {
+            ctx->RSSetState(m_rasterizerState);
+        }
+    }
+    void setScissorRect(int x, int y, int w, int h) override {
+        if (w <= 0 || h <= 0) {
+            m_scissorOn = false;
+        } else {
+            m_scissorOn = true;
+            m_scissorX = x; m_scissorY = y; m_scissorW = w; m_scissorH = h;
+        }
+        if (g_dx11.context) applyRasterState(g_dx11.context);
+    }
+
+    // (#2678) ---- 异步回读实现 ----
+    // begin: 主线程发GPU命令(CopySubresourceRegion+event query), 立即返回。
+    // poll: 非阻塞GetData(query); 完成时Map(此时无GPU等待)并保持映射。
+    // end: 消费者读完像素后Unmap+释放。Map期间GPU管线照常执行(staging不参与)。
+    struct Dx11AsyncReadback final : AsyncReadback {
+        ID3D11Texture2D* staging = nullptr;
+        ID3D11Query* query = nullptr;
+        int w = 0, h = 0;
+        bool mapped = false;
+        bool failed = false;
+        D3D11_MAPPED_SUBRESOURCE mapInfo = {};
+    };
+    AsyncReadback* beginAsyncReadback(TexHandle tex, int x, int y, int w, int h) override {
+        auto it = g_dx11Textures.find(tex);
+        if (it == g_dx11Textures.end() || !it->second.tex) return nullptr;
+        if (w <= 0 || h <= 0) return nullptr;
+        D3D11_TEXTURE2D_DESC desc;
+        it->second.tex->GetDesc(&desc);
+        if (x < 0 || y < 0 || x + w > (int)desc.Width || y + h > (int)desc.Height)
+            return nullptr;
+        D3D11_TEXTURE2D_DESC sd = desc;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.BindFlags = 0;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        sd.MiscFlags = 0;
+        sd.Width = w; sd.Height = h;
+        sd.MipLevels = 1; sd.ArraySize = 1; sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+        ID3D11Texture2D* staging = nullptr;
+        if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging)) || !staging)
+            return nullptr;
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        ID3D11Query* query = nullptr;
+        if (FAILED(g_dx11.device->CreateQuery(&qd, &query)) || !query) {
+            staging->Release();
+            return nullptr;
+        }
+        D3D11_BOX box;
+        box.left = x; box.top = y; box.front = 0;
+        box.right = x + w; box.bottom = y + h; box.back = 1;
+        g_dx11.context->CopySubresourceRegion(staging, 0, 0, 0, 0, it->second.tex, 0, &box);
+        g_dx11.context->End(query);
+        auto* rb = new Dx11AsyncReadback();
+        rb->staging = staging; rb->query = query; rb->w = w; rb->h = h;
+        return rb;
+    }
+    bool pollAsyncReadback(AsyncReadback* handle, const uint8_t*& outPtr, int& outRowPitch) override {
+        outPtr = nullptr; outRowPitch = 0;
+        auto* rb = dynamic_cast<Dx11AsyncReadback*>(handle);
+        if (!rb) return true;
+        if (rb->failed) return true;
+        if (!rb->mapped) {
+            BOOL done = FALSE;
+            HRESULT hr = g_dx11.context->GetData(rb->query, &done, sizeof(done), 0);
+            if (FAILED(hr) || hr == S_FALSE) return false;   // 仍在飞
+            if (!done) return false;
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (FAILED(g_dx11.context->Map(rb->staging, 0, D3D11_MAP_READ, 0, &mp))) {
+                rb->failed = true;
+                return true;
+            }
+            rb->mapInfo = mp;
+            rb->mapped = true;
+        }
+        outPtr = (const uint8_t*)rb->mapInfo.pData;
+        outRowPitch = (int)rb->mapInfo.RowPitch;
+        return true;
+    }
+    void endAsyncReadback(AsyncReadback* handle) override {
+        auto* rb = dynamic_cast<Dx11AsyncReadback*>(handle);
+        if (!rb) return;
+        if (rb->mapped && rb->staging) g_dx11.context->Unmap(rb->staging, 0);
+        if (rb->staging) rb->staging->Release();
+        if (rb->query) rb->query->Release();
+        delete rb;
     }
 
     // ---- GPU 调光调色/滤镜 ----
@@ -1707,7 +1823,7 @@ public:
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
         // 关闭depth/cull
-        if (m_rasterizerState) ctx->RSSetState(m_rasterizerState);
+        if (m_rasterizerState) applyRasterState(ctx);
 
         // 反色blend
         float blendFactor[4] = {0,0,0,0};
@@ -1751,6 +1867,9 @@ private:
     ID3D11BlendState* m_blendState=nullptr; ID3D11BlendState* m_eraseBlendState=nullptr;
     ID3D11SamplerState* m_samplerState=nullptr;
     ID3D11RasterizerState* m_rasterizerState=nullptr;
+    ID3D11RasterizerState* m_rasterizerStateScissor=nullptr; // (#2678)scissor变体
+    bool m_scissorOn=false;                       // (#2678)scissor激活标志
+    int m_scissorX=0, m_scissorY=0, m_scissorW=0, m_scissorH=0;
     int m_blendMode = 0; // 0=Normal, 1=Erase
     ID3D11Buffer* m_cbufVS=nullptr; ID3D11Buffer* m_cbufPS=nullptr;
     float m_forceOpaque = 0.0f;  // 0=alpha 1=视频强制不透明
@@ -2178,7 +2297,7 @@ void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* 
     ctx->PSSetSamplers(0, 1, &m_samplerState);
 
     // 关闭depth, 关闭culling
-    if (m_rasterizerState) ctx->RSSetState(m_rasterizerState);
+    if (m_rasterizerState) applyRasterState(ctx);
     // 不透明blend
     float blendFactor[4] = {0,0,0,0};
     ctx->OMSetBlendState(m_adjustBlend, blendFactor, 0xFFFFFFFF);

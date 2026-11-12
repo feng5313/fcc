@@ -334,10 +334,31 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     render::g_backend->endPaintTarget();
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
+    // (#2678保留模式) 本段dab改动的画布区域 → 场景纹理脏矩形(scissor重画)
+    // 仅覆盖线段包围盒+半径, 不触发全屏重画 — 画笔光标/笔迹实时跟手的关键
+    {
+        auto& sctx = editorCtx();
+        float minX = std::min(lx, cx) - radius, minY = std::min(ly, cy) - radius;
+        float maxX = std::max(lx, cx) + radius, maxY = std::max(ly, cy) + radius;
+        sctx.markSceneDirtyCanvasRect((int)std::floor(minX), (int)std::floor(minY),
+                                      (int)std::ceil(maxX), (int)std::ceil(maxY));
+    }
 }
 
-// GPU画笔: 笔画结束 — 区域回读GPU数据供撤销/保存 (仅鼠标释放时调用一次)
-// 优化: 只回读dab包围盒区域而非全画布(readbackTexture支持区域)
+// GPU画笔: 笔画结束 — 异步回读GPU数据供撤销/保存 (鼠标释放时发起)
+// (#2678) 旧版主线程同步readbackTexture: 大笔画bbox≈全画布(131MB)在
+// UHD620上Map阻塞1s+ = 释放瞬间光标冻死。新版beginAsyncReadback零阻塞,
+// editorPollPendingStrokes在完成帧应用像素并pushHistorySnapshot(undo快照
+// 需pixels已同步→延迟1~2帧, FIFO顺序保持)。
+// 优化: 只回读dab包围盒区域而非全画布
+struct PendingStroke {
+    render::Backend::AsyncReadback* rb = nullptr;
+    Layer* layer = nullptr;        // 主线程唯一访问
+    bool isMask = false;
+    int x0 = 0, y0 = 0, rw = 0, rh = 0;
+};
+static std::vector<PendingStroke> s_pendingStrokes;
+
 static void gpuPaintEnd(Layer* l, bool eraser) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
     bool isMask = l->isMaskLayer || l->isCurveLayer;
@@ -353,10 +374,20 @@ static void gpuPaintEnd(Layer* l, bool eraser) {
         if (bx0<=bx1 && by0<=by1) { x0=bx0; y0=by0; x1=bx1; y1=by1; }
     }
     int rw = x1-x0+1, rh = y1-y0+1;
+    if (rw <= 0 || rh <= 0) return;
+    auto* rb = render::g_backend->beginAsyncReadback(tex, x0, y0, rw, rh);
+    if (rb) {
+        PendingStroke ps;
+        ps.rb = rb; ps.layer = l; ps.isMask = isMask;
+        ps.x0 = x0; ps.y0 = y0; ps.rw = rw; ps.rh = rh;
+        s_pendingStrokes.push_back(std::move(ps));
+        return;
+    }
+    // API不可用(罕见): 同步回退(旧路径, 正确性保底)
+    static thread_local std::vector<uint8_t> tmp;
+    tmp.resize((size_t)rw * rh * 4);
+    render::g_backend->readbackTexture(tex, tmp.data(), x0, y0, rw, rh);
     if (isMask) {
-        static thread_local std::vector<uint8_t> tmp;
-        tmp.resize((size_t)rw * rh * 4);
-        render::g_backend->readbackTexture(tex, tmp.data(), x0, y0, rw, rh);
         if (l->eraseMask.size() != (size_t)l->w * l->h) l->initEraseMask();
         for (int y = 0; y < rh; y++) {
             const uint8_t* src = tmp.data() + (size_t)y*rw*4 + 3;
@@ -367,9 +398,6 @@ static void gpuPaintEnd(Layer* l, bool eraser) {
         l->markChangeRect(x0, y0, x1, y1); // undo增量: 笔画实际区域
         l->invalidateMaskDirtyRect();
     } else {
-        static thread_local std::vector<uint8_t> tmp;
-        tmp.resize((size_t)rw * rh * 4);
-        render::g_backend->readbackTexture(tex, tmp.data(), x0, y0, rw, rh);
         for (int y = 0; y < rh; y++) {
             memcpy(l->pixels.data() + ((size_t)(y0+y)*l->w + x0)*4,
                    tmp.data() + (size_t)y*rw*4, (size_t)rw*4);
@@ -377,6 +405,64 @@ static void gpuPaintEnd(Layer* l, bool eraser) {
         l->texDirty = false;
         l->markChangeRect(x0, y0, x1, y1); // undo增量: 笔画实际区域
         l->invalidateDirtyRect();
+    }
+}
+
+// 异步笔画像素落地(主线程): 回读完成帧调用
+static void applyPendingStrokePixels(PendingStroke& ps, const uint8_t* ptr, int pitch) {
+    Layer* l = ps.layer;
+    if (!l || !ptr) return;
+    if (ps.isMask) {
+        if (l->eraseMask.size() != (size_t)l->w * l->h) l->initEraseMask();
+        for (int y = 0; y < ps.rh; y++) {
+            const uint8_t* src = ptr + (size_t)y*pitch + 3;
+            uint8_t* dst = l->eraseMask.data() + (size_t)(ps.y0+y)*l->w + ps.x0;
+            for (int x = 0; x < ps.rw; x++) dst[x] = src[x*4];
+        }
+        l->maskTexDirty = false;
+        l->markChangeRect(ps.x0, ps.y0, ps.x0+ps.rw-1, ps.y0+ps.rh-1);
+        l->invalidateMaskDirtyRect();
+    } else {
+        if (l->pixels.size() < (size_t)l->w*l->h*4) return;
+        for (int y = 0; y < ps.rh; y++) {
+            memcpy(l->pixels.data() + ((size_t)(ps.y0+y)*l->w + ps.x0)*4,
+                   ptr + (size_t)y*pitch, (size_t)ps.rw*4);
+        }
+        l->texDirty = false;
+        l->markChangeRect(ps.x0, ps.y0, ps.x0+ps.rw-1, ps.y0+ps.rh-1);
+        l->invalidateDirtyRect();
+    }
+}
+
+// 每帧推进笔画回读(editorPollAsyncOps调用): FIFO完成→应用像素→延迟push
+void editorPollPendingStrokes() {
+    auto* B = render::g_backend;
+    if (!B) return;
+    for (auto it = s_pendingStrokes.begin(); it != s_pendingStrokes.end();) {
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        if (!B->pollAsyncReadback(it->rb, ptr, pitch)) { ++it; continue; }
+        PendingStroke ps = std::move(*it);
+        it = s_pendingStrokes.erase(it);
+        if (ptr) applyPendingStrokePixels(ps, ptr, pitch);
+        B->endAsyncReadback(ps.rb);
+        pushHistorySnapshotCore();   // undo快照延迟到此(pixels已同步); Core版防递归
+    }
+}
+
+// 阻塞冲刷在飞笔画回读 — undo/redo/保存/退出编辑器前调用(modal前置, ≤1次GPU拷贝时长)
+void editorFlushPendingStrokeReadbacks() {
+    auto* B = render::g_backend;
+    while (!s_pendingStrokes.empty() && B) {
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        if (!B->pollAsyncReadback(s_pendingStrokes[0].rb, ptr, pitch)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        PendingStroke ps = std::move(s_pendingStrokes[0]);
+        s_pendingStrokes.erase(s_pendingStrokes.begin());
+        if (ptr) applyPendingStrokePixels(ps, ptr, pitch);
+        B->endAsyncReadback(ps.rb);
+        pushHistorySnapshotCore();   // Core版: 此处已在flush内, 防递归
     }
 }
 struct SelState{bool sel=false;float sx=0,sy=0,cx=0,cy=0;std::vector<float> lasso;};
@@ -5006,7 +5092,8 @@ static void handleCanvasInteraction(){
             }
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             ctx.markDirty();
-            pushHistorySnapshot();
+            // (#2678) pushHistorySnapshot延迟到异步回读完成帧
+            // (editorPollPendingStrokes内) — 释放瞬间零冻结
             s_autoMergeDirty=true;
         }
         break;}
@@ -5059,7 +5146,7 @@ static void handleCanvasInteraction(){
             }
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             ctx.markDirty();
-            pushHistorySnapshot();
+            // (#2678) pushHistorySnapshot延迟到异步回读完成帧
             s_autoMergeDirty=true;
         }
         break;}
@@ -5354,15 +5441,122 @@ static void handleCanvasInteraction(){
         g_cursorState.radius=cursorR;
         g_cursorState.shape=shape;
         g_cursorState.moveT=platformGetTime();   // 鼠标消息驱动的坐标更新时刻
+        editorUpdateBrushHwCursor();             // (#2678) 硬件光标环(可用则接管)
     } else {
         g_cursorState.active=false;
+        editorUpdateBrushHwCursor();             // 复位硬件光标
     }
+}
+
+// (#2678) ---- 硬件光标环(单色反色) ----
+// 风主令"画笔光标实时跟随硬件鼠标位置": GPU环走 app渲染→Present→DComp→
+// DWM合成→扫描 链路, flip+DWM固有2~3帧(~50ms)滞后, 且弱机上更糟; 硬件
+// 光标由显示管线扫描输出级直接叠加(0延迟, 与系统箭头同层) — 单色光标
+// AND/XOR掩码天然支持反色, 视觉与GPU反色环一致。限制: 驱动光标尺寸上限
+// (超限回退GPU环); 仅圆形(shape0)接管(斜条/喷枪/粉笔形状GPU渲染保真)。
+#ifdef _WIN32
+static HCURSOR s_hwRingCursor = nullptr;
+static float s_hwRingRadius = -1.f;
+
+static HCURSOR createInvertRingCursorWin(float radius) {
+    int size = (int)std::ceil(radius * 2.0f) + 2;
+    if (size < 3) size = 3;
+    // 单色光标: hbmColor=nullptr + hbmMask高度2H (上半=AND, 下半=XOR)
+    // 反色环描边: AND=1(保留屏幕) XOR=1(反转); 其余: AND=1 XOR=0(全透明)
+    int stride = ((size + 31) / 32) * 4;
+    std::vector<BYTE> mask((size_t)stride * size * 2, 0);
+    // AND段全1(保留屏幕), XOR段全0(透明); 环描边处置XOR=1(反转)
+    BYTE* andBase = mask.data();
+    BYTE* xorBase = mask.data() + (size_t)stride * size;
+    for (int i = 0; i < stride * size; i++) andBase[i] = 0xFF;
+    float c = (size - 1) * 0.5f;
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            float dx = x - c, dy = y - c;
+            float d = std::sqrt(dx * dx + dy * dy);
+            if (std::abs(d - radius) <= 1.3f) {
+                xorBase[(size_t)y * stride + x / 8] |= (BYTE)(0x80 >> (x % 8));
+            }
+        }
+    }
+    HBITMAP hbm = CreateBitmap(size, size * 2, 1, 1, mask.data());
+    if (!hbm) return nullptr;
+    ICONINFO ii = {};
+    ii.fIcon = FALSE;
+    ii.xHotspot = (DWORD)(int)c;
+    ii.yHotspot = (DWORD)(int)c;
+    ii.hbmMask = hbm;
+    ii.hbmColor = nullptr;
+    HCURSOR cur = CreateIconIndirect(&ii);
+    DeleteObject(hbm);
+    return cur;
+}
+#endif
+
+void editorUpdateBrushHwCursor() {
+#ifdef _WIN32
+    // 接管条件: 环激活+圆形+半径在驱动尺寸上限内
+    auto& ctx = editorCtx();
+    const int s_hwAllow = 1;   // (env键editor.hwCursor=0禁用: 注册后接入)
+    bool want = g_cursorState.active && s_hwAllow &&
+                g_cursorState.shape == 0 &&
+                ctx.currentTool == Tool::Brush;   // 橡皮shape/视觉一致性回退GPU
+    if (want) {
+        int maxCur = GetSystemMetrics(SM_CXCURSOR);
+        // SM_CXCURSOR是"推荐"值(通常32)非硬上限; 单色大光标驱动普遍支持
+        // 到256+, 用实测上限: 创建成功即生效, 失败自动回退
+        (void)maxCur;
+        float r = g_cursorState.radius;
+        if (r < 2.f || r > 128.f) want = false;   // 超大笔刷回退GPU环
+        else {
+            if (!s_hwRingCursor || std::abs(r - s_hwRingRadius) > 0.5f) {
+                if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
+                s_hwRingCursor = createInvertRingCursorWin(r);
+                s_hwRingRadius = s_hwRingCursor ? r : -1.f;
+                if (!s_hwRingCursor) want = false;   // 驱动不支持该尺寸
+            }
+            if (want && !s_hwRingCursor) want = false;
+        }
+    }
+    if (want && !g_cursorState.hwActive) {
+        g_cursorState.hwActive = true;
+        if (s_hwRingCursor) SetCursor(s_hwRingCursor);
+    } else if (!want && g_cursorState.hwActive) {
+        g_cursorState.hwActive = false;
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));   // 交还系统箭头
+    } else if (want && s_hwRingCursor) {
+        SetCursor(s_hwRingCursor);   // 持续重设: 系统在鼠标消息后恢复类光标
+    }
+#endif
+}
+bool editorBrushHwCursorActive() {
+#ifdef _WIN32
+    return g_cursorState.hwActive && s_hwRingCursor != nullptr;
+#else
+    return false;
+#endif
+}
+void* editorBrushHwCursorHandle() {
+#ifdef _WIN32
+    return (void*)s_hwRingCursor;
+#else
+    return nullptr;
+#endif
+}
+void editorDisposeBrushHwCursor() {
+#ifdef _WIN32
+    if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
+    s_hwRingRadius = -1.f;
+    g_cursorState.hwActive = false;
+#endif
 }
 
 // GPU反色光标: 在ImGui RenderDrawData之后调用, 直接在backbuffer上反色绘制
 void drawEditorCursorGPU(){
     if(!g_cursorState.active) return;
     if(g_cursorState.radius < 1.0f) return;
+    // (#2678) 硬件光标环接管期跳过GPU绘制(避免双环; 硬件环0延迟)
+    if(g_cursorState.hwActive) return;
     if(!render::g_backend) return;
     g_cursorState.drawT = platformGetTime();   // env诊断: 光标最后一次上屏时刻
     g_cursorState.drawCount++;                 // env诊断: 上屏率由计数/时间算得
@@ -5572,6 +5766,16 @@ void editorPreRenderAdjust(){
     // 跳过调色 pipeline，否则会覆盖已 blit 上屏的画布内容；补齐完成后自动应用
     if(bg->pixels.empty()) return;
 
+    // (#2678) 默认参数直通: 参数全默认时GPU纹理即正确内容(基线/画布均为原始
+    // 像素), 跳过调色pipeline — 否则每次进入白跑一遍全画布GPU pass并武装
+    // s_adjGpuDirty → 后续备份/合成触发全画布回读, UHD620实测Map阻塞
+    // 1.2~1.5s主线程冻结(auto-backup SLOW ui=1248/1459ms铁证)。
+    if(ctx.adjustData.isDefault()) {
+        if(!s_adjPrevInit) { s_adjPrevAdjust = ctx.adjustData; s_adjPrevInit = true; return; }
+        if(s_adjPrevAdjust.isDefault()) return;   // 稳态默认: 无事可做
+        // 非默认→默认恢复: 继续走管线回写基线
+    }
+
     int w=bg->w, h=bg->h;
 
     // 基线GPU纹理: 首次或图片切换时从bg->pixels创建
@@ -5708,6 +5912,7 @@ void editorPreRenderAdjust(){
     bg->texDirty = false; // GPU已直接写入纹理, 无需重新上传
     bg->invalidateDirtyRect();
     ctx.compositeDirty = true;
+    ctx.markSceneDirtyFull();   // (#2678保留模式) bgTex内容已变 → 场景全量重画
     ctx.adjustData.hasData = !ctx.adjustData.isDefault();
     s_adjPrevAdjust = ctx.adjustData;
     s_adjPrevInit = true;
@@ -5737,6 +5942,7 @@ void editorSyncGpuPixels(){
 
 void cleanupEditorUIResources(){
     lstResetGesture(); // drop stale layer-list gesture/fling state
+    editorDisposeBrushHwCursor();   // (#2678) 释放硬件光标环+恢复系统箭头
     if (s_selTex != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_selTex);
         s_selTex = render::INVALID_TEX;
