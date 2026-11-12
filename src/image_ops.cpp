@@ -2063,10 +2063,9 @@ void toggleWheelMode() {
 // 左右翻转(菜单置灰见settings_ui)。切换需重建vo/hwdec链 → 保播放位置重载。
 void toggleHardwareDirect() {
     auto& v = g_viewer;
-    if (!v.isVideo || !media::available()) {
-        v.showToast(_("硬件直通仅对视频生效"));
-        return;
-    }
+    // 非视频(图片/音乐/webm/fbx)无mpv直通链可切 → 静默no-op: 菜单项本身只在
+    // isVideo时出现, action也不该弹废话提示
+    if (!v.isVideo || !media::available()) return;
     g_config.hwDirect = !g_config.hwDirect;
     settingsSave();
     media::setDirectDefault(g_config.hwDirect);
