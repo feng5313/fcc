@@ -2919,6 +2919,35 @@ void renderFrame() {
     }
 
     g_rfStage = "rf.render";
+    // (#2665风主令) wid旋转/翻转过渡黑场 — 宿主矩形互换(渲染帧即时生效)与
+    // mpv内容旋转(video-rotate属性滞后1-3帧应用)错配期: 纵向窗口装横向内容
+    // =压扁、反向=拉伸, 即"旋转经历压扁/拉伸中间过程没一步到位"真凶。
+    // 过渡期160ms在视频矩形顶层画不透明黑块盖住vid窗全部错配帧(转场黑场
+    // 惯例, 无变形感知), 恢复后一步到位呈现新朝向完整画面。连按R刷新计时=
+    // 旋转期间持续黑场, 停止后立即稳定。UPLW路径另有dx11WidHole同语义盖板。
+    {
+        static int s_xfLastRot = -999;
+        static bool s_xfLastFlip = false;
+        static double s_xfT0 = -1e9;
+        int rot = v.normRotation();
+        bool flip = v.flipHRendered();
+        if (rot != s_xfLastRot || flip != s_xfLastFlip) {
+            s_xfLastRot = rot;
+            s_xfLastFlip = flip;
+            s_xfT0 = ImGui::GetTime();
+        }
+        if (media::widEmbed() && v.isVideo &&
+            ImGui::GetTime() - s_xfT0 < 0.160) {
+            float cx = v.screenW * 0.5f + v.offsetX;
+            float cy = v.screenH * 0.5f + v.offsetY;
+            float hw = v.baseW * v.scale * 0.5f;
+            float hh = v.baseH * v.scale * 0.5f;
+            if (v.isRotated90()) std::swap(hw, hh);
+            ImGui::GetBackgroundDrawList()->AddRectFilled(
+                ImVec2(cx - hw, cy - hh), ImVec2(cx + hw, cy + hh),
+                IM_COL32(0, 0, 0, 255));
+        }
+    }
     // 弹出全局UI字体
     if (uiFont)
         ImGui::PopFont();

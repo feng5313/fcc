@@ -3881,6 +3881,26 @@ static void dx11WidHole(uint8_t* buf, int w, int h) {
     if (!v.isVideo || !media::widEmbed() || v.baseW <= 0 || v.baseH <= 0 ||
         v.screenW <= 0)
         return;
+    // (#2665风主令) 旋转/翻转过渡黑场 — 宿主矩形互换(渲染帧即时)与mpv内容
+    // 旋转(video-rotate属性滞后1-3帧应用)错配期: 纵向窗口装横向内容(压扁)
+    // 或反向(拉伸), 即"旋转经历压扁/拉伸中间过程没一步到位"真凶。过渡期
+    // 160ms内矩形整片置不透明黑(alpha=255, premultiply rgb=0)盖住vid窗全部
+    // 错配帧; 恢复后一步到位呈现新朝向完整画面(黑场=转场惯例, 无变形感知)。
+    // 连按R刷新计时=旋转期间持续黑场, 停止后立即稳定呈现。
+    static int s_holeLastRot = -999;
+    static bool s_holeLastFlip = false;
+    static DWORD s_holeXfT0 = 0;
+    {
+        int rot = v.normRotation();
+        bool flip = v.flipHRendered();
+        if (rot != s_holeLastRot || flip != s_holeLastFlip) {
+            s_holeLastRot = rot;
+            s_holeLastFlip = flip;
+            s_holeXfT0 = GetTickCount();
+        }
+    }
+    const bool xfMasking =
+        s_holeXfT0 != 0 && (GetTickCount() - s_holeXfT0) < 160;
     const float sc = (float)w / v.screenW;   // 逻辑→物理像素
     const float cx = (v.screenW * 0.5f + v.offsetX) * sc;
     const float cy = (v.screenH * 0.5f + v.offsetY) * sc;
@@ -3894,7 +3914,11 @@ static void dx11WidHole(uint8_t* buf, int w, int h) {
         uint8_t* row = buf + (size_t)yy * w * 4;
         for (int xx = x1; xx < x2; xx++) {
             uint8_t* p = row + xx * 4;
-            if (!p[3]) p[3] = 1;   // 仅透明像素; 预乘rgb=0保持(不可见残差)
+            if (xfMasking) {
+                p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255;  // 过渡黑场盖板
+            } else if (!p[3]) {
+                p[3] = 1;   // 仅透明像素; 预乘rgb=0保持(不可见残差)
+            }
         }
     }
 }
