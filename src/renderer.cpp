@@ -3034,6 +3034,10 @@ void invalidateMusicCoverTexture() {
 void renderVideoFrame() {
     auto& v = g_viewer;
     if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
+    // 音乐画面唯一来源是插件 display override（MusicCover 封面列表 → 主体判定
+    // 静态/动画形式）。mpv 把音频内嵌封面解码成一条单帧 albumart 视频轨，消费它
+    // 会在 override 到位前把文件内嵌封面抢先上屏（先显示错误画面再切换）→ 不消费。
+    if (v.isMusic) return;
 
     int vw = media::frameW();
     int vh = media::frameH();
@@ -3412,6 +3416,10 @@ void invalidateMusicCoverTexture() {
 void renderVideoFrame() {
     auto& v = g_viewer;
     if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
+    // 音乐画面唯一来源是插件 display override（MusicCover 封面列表 → 主体判定
+    // 静态/动画形式）。mpv 把音频内嵌封面解码成一条单帧 albumart 视频轨，消费它
+    // 会在 override 到位前把文件内嵌封面抢先上屏（先显示错误画面再切换）→ 不消费。
+    if (v.isMusic) return;
 
     int vw = media::frameW();
     int vh = media::frameH();

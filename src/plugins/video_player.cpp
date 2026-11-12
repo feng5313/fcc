@@ -4053,7 +4053,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // m_currentPath 校验 + pathEpoch（invalidatePublishedSW）」三道屏障保证，
     // post-drain 既冗余又有害，故删除。
 
-    // loadfile 会重置 file-local 的 vid/audio-display；封面 override 关闭视频轨时须重施加
+    // loadfile 会重置 file-local 的 vid/audio-display → 按片源类型重新裁定视频轨：
+    // 纯音频的内嵌封面是 mpv 单帧 albumart 视频轨，音乐画面由主体 display override
+    // （插件封面列表）提供，装载即关视频轨，免封面轨解码、免它抢先上屏。
+    m_videoEnabled = !isAudioOnlyPath(path);
     // 尺寸期望无条件清零 — 槽复用（demote→prefetch 新文件）时旧文件的
     // m_asyncRenderW/H 残留会让新文件首帧按旧尺寸渲染（宽高比不符→mpv 内部
     // letterbox 黑边）；GPU/SW 消费方（acquireGpuFrame/acquireNewSWFrame/

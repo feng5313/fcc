@@ -6357,8 +6357,9 @@ static int mainImpl(int argc, char** argv) {
             // (#2354) 拖动延迟测量链②本帧渲染开始
             if (g_viewer.isDragging) g_dragRenderT = platformGetTime();
 
-            // 媒体（视频/GIF/音乐）：先更新到纹理, 再判定是否可上屏
-            bool skipVideoRender = displayOverridden;
+            // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
+            // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
+            bool skipVideoRender = displayOverridden || g_viewer.isMusic;
             if (!skipVideoRender && g_viewer.mediaInitialized &&
                 (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
                 double _tVideoStart = platformGetTime();
