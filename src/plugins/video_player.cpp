@@ -2996,10 +2996,9 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     // interop(Intel WGL_NV_dx_interop驱动级楔死)与SW渲染(CPU 4K瓶颈)双
     // 管线。选项在mpv_initialize前下发 = 无vo=libmpv期, 全程无rc概念,
     // 渲染线程直接走wid事件泵。P0: 视频窗为独立顶层窗(性能验证用)。
-    // (#2665风主令) 回退wid直通方案 — Intel默认启用后屡出显示异常(冻结bug
-    // 窗未就位致视频不显示等), 恢复帧上传路径为默认; wid仅FCC_WID_EMBED=1
-    // 显式实验用。原依据(xin UPLW 150-230ms/帧+SW渲染=2fps)保留为已知代价。
-    if (useDx11 && !standby && getenv("FCC_WID_EMBED") != nullptr) {
+    if (useDx11 && !standby &&
+        (getenv("FCC_WID_EMBED") ||
+         (vpIsIntelGpu() && !getenv("FCC_NO_WID")))) {
         // (#2665) wid嵌入 — FCC_WID_EMBED=1强制 / Intel核显默认启用(FCC_NO_WID
         // 逃生门): mpv以vo=gpu(d3d11)+wid独立呈现到顶层视频窗, 硬解d3d11va
         // 零拷贝, 绕开GL interop(Intel WGL_NV_dx_interop驱动级楔死)与SW渲染
