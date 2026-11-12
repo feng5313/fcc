@@ -119,6 +119,9 @@ public:
     /// vp_set_direct_default下发: 1=开 0=关 -1=未下发(回落集显启发式)。
     /// initBegin据此裁定是否wid嵌入; 切换后需重载播放实例(vo/hwdec链不同)才生效。
     static void setDirectDefault(bool on);
+    /// (#2665风主令) 当前实例即时切换硬件直通(不重建mpv): 开=渲染线程拆rc→wid事件泵
+    /// +vo=gpu/wid(文件不重载); 关=vo=libmpv+隐藏vid窗→lazy重建rc→挂起补发loadfile保位置
+    void setDirectLive(bool on);
     /// (#2665 P1b) wid模式旋转/翻转直通mpv(GPU shader渲染零帧率代价):
     /// video-rotate=用户角度+元数据自动叠加, video-flip-horizontal=左右翻转。
     /// 宿主在isVideo&&widEmbed时经vp_set_transform下达; 新文件装载后自动重发。
@@ -424,6 +427,8 @@ private:
     bool m_widFlipH = false;                      // (#2665 P1b) 宿主左右翻转状态
     bool m_widTransPending = false;               // (#2665) 旋转在途: mpv未应用前vid窗不动(一步到位门)
     unsigned long m_widTransT0 = 0;               // (#2665) 旋转命令时刻(GetTickCount, DWORD同义), 300ms超时兜底放行; 本头文件不依赖windows.h故用unsigned long
+    std::atomic<int> m_directLiveReq{-1};          // (#2665) 即时直通切换请求: 1=开 0=关 -1=无(渲染线程消费)
+
 #ifdef _WIN32
     std::unique_ptr<VideoGpuDx11> m_gpu;
 #endif

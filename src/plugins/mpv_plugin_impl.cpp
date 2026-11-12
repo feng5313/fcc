@@ -1837,6 +1837,11 @@ void vp_set_direct_default(bool on) {
     VideoPlayer::setDirectDefault(on);
 }
 
+// (#2665风主令) 当前实例即时切换直通(渲染线程消费, 不重建mpv/不shutdown)
+void vp_set_direct_live(VideoPluginHandle* h, bool on) {
+    if (h && h->player) h->player->setDirectLive(on);
+}
+
 // (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,
 // 调用方每帧重新取即可(promote 秒切无需通知宿主)。
 void* vp_frame_event(VideoPluginHandle* h) {

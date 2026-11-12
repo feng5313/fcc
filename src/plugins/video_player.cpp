@@ -322,6 +322,14 @@ void VideoPlayer::setDirectDefault(bool on) {
 #endif
 }
 
+// (#2665风主令) 当前实例即时切换(主线程调用, 渲染线程消费请求) — 不重建mpv/不shutdown
+void VideoPlayer::setDirectLive(bool on) {
+    m_directLiveReq.store(on ? 1 : 0, std::memory_order_release);
+#ifdef _WIN32
+    videoGpuLog("[视频] #2665 硬件直通即时切换请求: %d\n", on ? 1 : 0);
+#endif
+}
+
 #ifdef _WIN32
 // initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式
 static bool vpDirectWanted() {
@@ -494,6 +502,7 @@ void VideoPlayer::s_updateCallback(void* ctx) {
 // mpv_render_context_render() is synchronous and CPU-heavy (YUV→RGBA),
 // so offloading it eliminates the main-thread stall that caused stutter.
 static HWND vpWidVideoHwnd();   // (#2665) wid视频窗单例(定义于initBegin区)
+static HWND vpEnsureWidWindow();  // (#2665) 窗创建/重建helper(即时开启直通用)
 void VideoPlayer::startRenderThread() {
     // 防御：running=false 但仍 joinable 时先回收，避免 operator= 触发 std::terminate
     if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
@@ -1096,6 +1105,45 @@ void VideoPlayer::renderThreadFunc() {
             Sleep(50);
             continue;
         }
+        // (#2665风主令) 硬件直通即时切换(同实例, 不重建mpv) — 开: 拆rc(GL ctx current下
+        // free)→wid事件泵+vo=gpu/wid(VO切换安全, 文件不重载); 关: vo=libmpv+隐藏vid窗
+        // →lazy重建rc→挂起补发loadfile保播放位置(rc重建后mpv不推旧帧=已知陷阱)
+        const int directReq = m_directLiveReq.exchange(-1, std::memory_order_acq_rel);
+#ifdef _WIN32
+        if (directReq == 1 && m_mpv && !m_widEmbed) {
+            if (m_mpvGl) {
+                if (m_rcIsGl.load(std::memory_order_acquire) && m_gpu && !glBound) {
+                    VideoGlInitLock glLk;
+                    if (glLk.acquire(3000)) glBound = m_gpu->makeCurrent();
+                }
+                mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+                mpv_render_context_free(m_mpvGl);
+                m_mpvGl = nullptr;
+            }
+            if (m_gpu) { m_gpu->destroy(); m_gpu.reset(); m_gpuInterop = false; glBound = false; }
+            m_rcIsGl.store(false, std::memory_order_release);
+            enableWidEmbed(vpEnsureWidWindow());
+            videoGpuLog("[视频] #2665 即时开启直通: rc已拆, wid窗=%p (泵下发vo=gpu)\n",
+                        (void*)vpWidVideoHwnd());
+        } else if (directReq == 0 && m_widEmbed && m_mpv) {
+            mpv_set_property_string(m_mpv, "vo", "libmpv");   // 本线程=mpv调用权持有者
+            m_widEmbed = false;
+            m_widTransPending = false;
+            HWND vh = vpWidVideoHwnd();
+            if (vh && IsWindow(vh)) ShowWindow(vh, SW_HIDE);
+            const double pos = m_position;
+            const bool wasPaused = m_paused;
+            const std::string path = m_currentPath;
+            m_rcModeReq.store(1, std::memory_order_release);   // DX11槽: rc段按探测定GL/SW
+            m_rcCreateInRenderThread.store(true, std::memory_order_release);
+            if (!path.empty()) loadFile(path, pos, wasPaused, /*hotReload=*/true);
+            videoGpuLog("[视频] #2665 即时关闭直通: vo=libmpv+rc重建+保位置补发 pos=%.2f\n", pos);
+        } else if (directReq >= 0) {
+            videoGpuLog("[视频] #2665 直通切换请求忽略(req=%d wid=%d mpv=%p gl=%p)\n",
+                        directReq, (int)m_widEmbed, (void*)m_mpv, (void*)m_mpvGl);
+        }
+#endif
+
         // makeCurrent 失败后重试（WGL 上下文可能被 upgradeNv/downgrade
         // 短暂占用后被释放；绑定成功才允许 GL 分支真正工作）
         // #9640: lazy-rc待建期间跳过(首绑归rc段锁内); 重试同样入锁, 锁忙
@@ -2839,6 +2887,49 @@ static struct WidVideoWin {
 
 static HWND vpWidVideoHwnd() { return s_widWin.hwnd; }
 
+// (#2665风主令) vid窗确保存在(独立消息泵线程宿主) — initBegin与"即时开启直通"共用。
+// 旧线程可能已退出(窗被销毁): join后再起新线程(对joinable线程赋值否则std::terminate)。
+static HWND vpEnsureWidWindow() {
+#ifdef _WIN32
+    if (s_widWin.hwnd && IsWindow(s_widWin.hwnd)) return s_widWin.hwnd;
+    if (s_widWin.th.joinable()) {
+        if (s_widWin.hwnd && IsWindow(s_widWin.hwnd))
+            PostMessageW(s_widWin.hwnd, WM_CLOSE, 0, 0);
+        s_widWin.th.join();
+        s_widWin.hwnd = nullptr;
+    }
+    if (!s_widWin.ready)
+        s_widWin.ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ResetEvent(s_widWin.ready);
+    s_widWin.th = std::thread([](HANDLE ready) {
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpszClassName = L"fcc_wid_video";
+        RegisterClassW(&wc);
+        // 初始1x1左上隐藏窗 — 首次同步前不挡主窗UI/透出(大黑窗裸奔旧弊)
+        HWND hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW, L"fcc_wid_video", L"fcc_wid_video",
+            WS_POPUP, 0, 0, 1, 1,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p (待同步)\n", (void*)hwnd);
+        s_widWin.hwnd = hwnd;
+        SetEvent(ready);
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (msg.message == WM_CLOSE || msg.message == WM_QUIT) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        videoGpuLog("[视频] #2665 wid视频窗线程退出\n");
+    }, s_widWin.ready);
+    WaitForSingleObject(s_widWin.ready, 5000);
+    return s_widWin.hwnd;
+#else
+    return nullptr;
+#endif
+}
+
+
 // (#2665) wid视频窗位置同步 — 主线程每帧Present后调用一次(矩形去抖=静止期零调用)。
 // ⚠废弃owner关系(旧vid=main.owner): 移动owner会连带挪owned主窗(整对挪位=视觉
 // 上面板不跟手), 且WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的主线程
@@ -3027,52 +3118,9 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         // Intel默认启用的依据: xin实测UPLW呈现150-230ms/帧+SW渲染叠加=2fps,
         // wid嵌入实测4K HEVC 46Mbps满帧30fps零拷贝直渲(wid_test7)。
         // 窗口线程宿主与消息泵要求见上方 WidVideoWin 注释(s_widWin)。
-        if (!s_widWin.hwnd || !IsWindow(s_widWin.hwnd)) {
-            // 旧线程可能已退出(窗口被销毁) — join后再起新线程,
-            // 否则对joinable线程赋值触发std::terminate
-            if (s_widWin.th.joinable()) {
-                // (#2665) 销毁旧vid窗前先解除owner链: owner被销毁时OS连带销毁
-                // owned(主窗)! 主窗owner置null待新vid就绪后widSyncWindow重设
-                HWND main = (HWND)fccPluginGetMainHwnd();
-                if (main && s_widWin.hwnd &&
-                    GetWindowLongPtrW(main, GWLP_HWNDPARENT) == (LONG_PTR)s_widWin.hwnd)
-                    SetWindowLongPtrW(main, GWLP_HWNDPARENT, (LONG_PTR)0);
-                if (s_widWin.hwnd && IsWindow(s_widWin.hwnd))
-                    PostMessageW(s_widWin.hwnd, WM_CLOSE, 0, 0);
-                s_widWin.th.join();
-                s_widWin.hwnd = nullptr;
-            }
-            if (!s_widWin.ready)
-                s_widWin.ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            ResetEvent(s_widWin.ready);
-            s_widWin.th = std::thread([](HANDLE ready) {
-                WNDCLASSW wc = {};
-                wc.lpfnWndProc = DefWindowProcW;
-                wc.lpszClassName = L"fcc_wid_video";
-                RegisterClassW(&wc);
-                // (#2665 P1b) 初始1x1左上隐藏窗 — 首帧对齐前不挡主窗UI/透出
-                // (旧3072x1728居中大黑窗裸奔); widSyncWindow首次显示挪至视频矩形
-                HWND hwnd = CreateWindowExW(
-                    WS_EX_TOOLWINDOW, L"fcc_wid_video", L"fcc_wid_video",
-                    WS_POPUP, 0, 0, 1, 1,
-                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-                videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p (待同步)\n",
-                            (void*)hwnd);
-                // 存到全局供主线程读(s_ready事件保证发布先行)
-                s_widWin.hwnd = hwnd;
-                SetEvent(ready);
-                MSG msg;
-                while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-                    if (msg.message == WM_CLOSE || msg.message == WM_QUIT) break;
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                videoGpuLog("[视频] #2665 wid视频窗线程退出\n");
-            }, s_widWin.ready);
-            WaitForSingleObject(s_widWin.ready, 5000);
-        }
-        if (s_widWin.hwnd) {
-            int64_t widOpt = (int64_t)(intptr_t)s_widWin.hwnd;
+        HWND vh = vpEnsureWidWindow();   // (#2665) 窗创建/重建共用helper(即时开启直通亦走它)
+        if (vh) {
+            int64_t widOpt = (int64_t)(intptr_t)vh;
             mpv_set_option(m_mpv, "wid", MPV_FORMAT_INT64, &widOpt);
             mpv_set_option_string(m_mpv, "vo", "gpu");
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1

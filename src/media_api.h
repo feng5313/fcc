@@ -364,6 +364,12 @@ inline void setDirectDefault(bool on) {
     auto* mpv = plugins().mpv();
     if (mpv && mpv->set_direct_default) mpv->set_direct_default(on);
 }
+// (#2665风主令) 当前实例即时切换直通 — 渲染线程拆rc↔重建rc, 不shutdown/不重载黑洞
+inline void setDirectLive(bool on) {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (mpv && vh && mpv->set_direct_live) mpv->set_direct_live(vh, on);
+}
 // 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
 // 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
 inline double estimatedFps() {

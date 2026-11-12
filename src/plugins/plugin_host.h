@@ -163,6 +163,8 @@ public:
         // 可选(GetProcAddress, #2665风主令): 硬件直通开关(进程级默认, 无handle)
         // — config.hwDirect下发, 插件initBegin裁定是否wid嵌入
         void  (*set_direct_default)(bool on) = nullptr;
+        // 可选(GetProcAddress, #2665风主令): 当前实例即时切换直通(渲染线程消费)
+        void  (*set_direct_live)(VideoPluginHandle*, bool on) = nullptr;
         void  (*set_volume)(VideoPluginHandle*, int);
         int   (*volume)(VideoPluginHandle*);
         void  (*seek)(VideoPluginHandle*, double);

@@ -2068,20 +2068,10 @@ void toggleHardwareDirect() {
     if (!v.isVideo || !media::available()) return;
     g_config.hwDirect = !g_config.hwDirect;
     settingsSave();
+    // 即时切换当前实例(渲染线程拆rc↔重建rc, 保播放位置); 进程级默认供后续实例/预读槽
     media::setDirectDefault(g_config.hwDirect);
-    std::string src = v.images.source(v.images.currentIndex());
-    double pos = media::position();
-    bool wasPaused = media::isPaused();
-    media::shutdown();
-    if (media::init(true) || media::init(false)) {
-        if (!src.empty()) {
-            if (!media::loadFile(src, pos, wasPaused))
-                media::loadFile(src, 0.0, wasPaused);
-            v.needsUpdate = true;
-        }
-    } else {
-        dbgPrint("[#2665] 硬件直通切换后 media::init 失败 src=%s\n", src.c_str());
-    }
+    media::setDirectLive(g_config.hwDirect);
+    v.needsUpdate = true;
     v.showToast(g_config.hwDirect ? _("硬件直通: 开") : _("硬件直通: 关"));
 }
 

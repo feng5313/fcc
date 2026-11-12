@@ -3702,6 +3702,9 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         // (#2665风主令) 硬件直通开关下发(可选导出, 老DLL=nullptr则按集显启发式)
         m_mpvFuncs.set_direct_default =
             RESOLVE_FN(dll, decltype(m_mpvFuncs.set_direct_default), "vp_set_direct_default");
+        // (#2665风主令) 当前实例即时切换直通(可选导出)
+        m_mpvFuncs.set_direct_live =
+            RESOLVE_FN(dll, decltype(m_mpvFuncs.set_direct_live), "vp_set_direct_live");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);
