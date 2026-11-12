@@ -2873,6 +2873,13 @@ void VideoPlayer::widSyncWindow() {
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
         sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3])
         return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
+    // (#2665) 移动按vsync合并 — 拖动中每鼠标帧移窗=数十次/秒DWM全屏重合成,
+    // iGPU拖垮(xin实测鼠标消费掉到17Hz)。间隔<16ms本轮跳过(下一拍追上新位,
+    // 收敛误差≤16ms, 与宿主洞60Hz呈现同节奏=无错位抖动, 区别于旧50ms节流)。
+    static DWORD s_lastMoveMs = 0;
+    const DWORD nowMs = GetTickCount();
+    if (s_lastMoveMs && nowMs - s_lastMoveMs < 16) return;
+    s_lastMoveMs = nowMs;
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
     // (#2665) 同步移动保留(风主判ASYNC方向错: 面板是ImGui与窗位无关, 回退)

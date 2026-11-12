@@ -4294,6 +4294,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       startedSkyLineDrag = true;
       v.needsUpdate = true;
     }
+    static bool s_pausedForDrag = false;  // (#2665) 拖动暂停的wid视频, 松手恢复
     if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive() &&
         !onInfoBarStrip) {
       // (#2678B/#12736) 按下=缩放意图终结: 动画未到位时一步收敛到终态
@@ -4317,6 +4318,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.dragStartY = v.lastMouseY;
       v.dragOffX = v.offsetX;
       v.dragOffY = v.offsetY;
+      // (#2665) 拖动期暂停视频 — xin实测铁证: 拖动中鼠标消费从60Hz掉到17Hz,
+      // mpv 4K解码+vid窗每帧移动把iGPU/DWM拖垮=面板不跟手真凶。按住期暂停
+      // wid视频(释放GPU给交互), 松手恢复播放。
+      if (v.isVideo && media::widEmbed() && !media::isPaused()) {
+        media::setPaused(true);
+        s_pausedForDrag = true;
+      }
     }
     // 编辑器模式 + Curve工具: 左键启动曲线绘制
     if (!startedAnchorDrag && !startedSkyLineDrag && editor::isEditorActive() &&
@@ -4503,6 +4511,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     if (v.isDragging) {
       v.isDragging = false;
+      if (s_pausedForDrag) {   // (#2665) 松手恢复拖动期暂停的视频
+        media::setPaused(false);
+        s_pausedForDrag = false;
+      }
       if (!v.hasDragged &&
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
