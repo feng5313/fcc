@@ -2873,16 +2873,24 @@ void VideoPlayer::widSyncWindow() {
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
         sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3])
         return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
-    // (#2665) 旋转一步到位门: mpv 未应用旋转前不动窗(避免"旧内容装新窗"跳变
-    // 段被用户看见), RECONFIG 到达或 300ms 超时后放行移动。
-    if (m_widTransPending && GetTickCount() - m_widTransT0 < 300) return;
-    // (#2665) 移动按vsync合并 — 拖动中每鼠标帧移窗=数十次/秒DWM全屏重合成,
-    // iGPU拖垮(xin实测鼠标消费掉到17Hz)。间隔<16ms本轮跳过(下一拍追上新位,
-    // 收敛误差≤16ms, 与宿主洞60Hz呈现同节奏=无错位抖动, 区别于旧50ms节流)。
-    static DWORD s_lastMoveMs = 0;
+    // (#2665风主令根治) 连续几何变更(拖动/缩放动画)期间 vid窗冻结不动 —
+    // vid窗=主窗owner, 每次移动触发owner↔owned联动+DWM 4K全屏重合成, iGPU上
+    // 实测把主循环迭代拖到200ms/帧(3.8Hz, 面板不跟手真凶)。冻结期宿主洞/面板
+    // 以鼠标速率即时刷新; 矩形连续≥120ms不变(松手/动画结束)才一步吸附到位。
+    static DWORD s_chgLastMs = 0, s_stableSince = 0;
     const DWORD nowMs = GetTickCount();
-    if (s_lastMoveMs && nowMs - s_lastMoveMs < 16) return;
-    s_lastMoveMs = nowMs;
+    if (s_chgLastMs && nowMs - s_chgLastMs < 60) {
+        s_stableSince = 0;      // 持续变更: 冻结
+        s_chgLastMs = nowMs;
+        return;
+    }
+    if (s_stableSince == 0) s_stableSince = nowMs;
+    s_chgLastMs = nowMs;
+    if (nowMs - s_stableSince < 120) return;   // 未稳定, 继续冻结
+    s_stableSince = 0;
+    // (#2665) 旋转一步到位门: mpv未应用旋转(VIDEO_RECONFIG未到)不动窗,
+    // 300ms超时兜底 — 窗与已旋转内容同拍到位=一步。
+    if (m_widTransPending && nowMs - m_widTransT0 < 300) return;
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
     // (#2665) 同步移动保留(风主判ASYNC方向错: 面板是ImGui与窗位无关, 回退)
