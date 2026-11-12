@@ -3331,7 +3331,7 @@ static void renderLeftPanel(){
                     if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();
                 }
-                // 旋转滑动条 (统一实现 uisl; 域360→步进1°, 落值归整为1°倍数)
+                // 旋转滑动条 (统一实现 uisl; 域360→步进0.1°, 落值归整为0.1°倍数)
                 float rotDeg, prevRot;
                 if(isCurve){
                     rotDeg = s_curveRotDeg;
@@ -3342,6 +3342,7 @@ static void renderLeftPanel(){
                 {
                     uisl::Opts o;
                     o.fmt = "%.1f°";
+                    o.step = 0.1f;
                     o.shown = _("旋转图层");
                     o.useItemWidth = false;
                     o.labelPad = 8.f;
