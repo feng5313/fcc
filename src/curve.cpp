@@ -1347,6 +1347,15 @@ static std::string getFilename(const std::string &path) {
   return (pos != std::string::npos) ? path.substr(pos + 1) : path;
 }
 
+// 出厂演示图 fcc.jpg 的身份 (#2687): 两种虚拟 key 都指向同一份出厂数据 —
+// embedded://fcc.jpg (无参数启动) 与 {dir}/#fcc.jpg (音乐封面, image_ops.cpp)
+static bool isFactoryFccImage(const std::string &imagePath) {
+  std::string fname = getFilename(imagePath);
+  if (fname == "fcc.jpg")
+    return true;
+  return fname.size() > 1 && fname[0] == '#' && fname.substr(1) == "fcc.jpg";
+}
+
 // 构造新格式拆分路径: {dir}/.fcc_cache/{filename}.fcc.json
 static std::string getFccCacheJsonPath(const std::string &imagePath) {
   std::string dir = getDir(imagePath);
@@ -1548,7 +1557,7 @@ std::shared_ptr<const json> sidecarCachedPeek(const std::string &path) {
 // 磁盘层劫持。
 std::shared_ptr<const json> sidecarJsonForImage(const std::string &imagePath) {
   auto derived = sidecarJsonAt(getFccCacheJsonPath(imagePath));
-  if (getFilename(imagePath) != "fcc.jpg")
+  if (!isFactoryFccImage(imagePath))
     return derived;
 #if defined(_WIN32) && defined(FCC_USE_DX11)
   const bool packOnly = selfinst::isInstallerMode();   // 安装/分享程序: 只认包内
@@ -3173,6 +3182,17 @@ void OverlayState::load(const std::string &imagePath) {
 
     // .fcc.json 无数据或元数据更新 → 从内嵌元数据读取
     if (!embeddedMeta.empty() && embeddedMeta != "{}") {
+      // (#2687) 内嵌元数据与出厂 sidecar 同构: "ripple"/"weather"独立节同样恢复
+      // (旧此处只取 curves/physics/particles → 水波参数落回 defaultRippleSettings,
+      //  lightDirStr=0.18 ≠ 出厂 0.09 → 水波亮度与无参数启动不同)
+      json embRoot;
+      try { embRoot = json::parse(embeddedMeta); } catch(...) {}
+      if (embRoot.is_object()) {
+        if (embRoot.contains("ripple") && embRoot["ripple"].is_object())
+          imageRipple[imagePath] = parseParticleSettingsFromJson(embRoot["ripple"]);
+        if (embRoot.contains("weather") && embRoot["weather"].is_object())
+          imageWeather[imagePath] = embRoot["weather"].dump();
+      }
       int rotation = 0;
       bool hasRotation = false;
       bool loadedFlipH = false;
