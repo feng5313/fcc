@@ -1908,6 +1908,8 @@ void rotateBy90(float delta) {
         v.rotation += delta;   // 状态同步(hit测试/矩形swap用)
         v.rotAnimTarget = v.rotation;
         v.needsUpdate = true;
+        dbgPrint("[#2665x] t=%u rotateBy90 %+g -> %g (wid直通, 命令时刻)\n",
+                 GetTickCount(), delta, v.rotation);
         media::setVideoTransform(((int)std::round(v.rotation) % 360 + 360) % 360,
                                  v.flipH);
         return;

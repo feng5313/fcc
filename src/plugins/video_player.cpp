@@ -2875,10 +2875,20 @@ void VideoPlayer::widSyncWindow() {
         return;   // 矩形未变, 免移动; 层序由owner关系系统锁定, 无需重锚
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
+    // (#2665风主令) ASYNCWINDOWPOS: 同步SetWindowPos在iGPU满载(mpv+宿主两层
+    // DComp合成)时DWM合成排队阻塞泵线程实测数十ms/次 → 拖动中vid窗跟随间隔
+    // 拉大=视频画面滞后鼠标数百ms("面板不实时跟随"真凶)。异步=调用立即返回,
+    // DWM连续应用最新位置(移动天然合并旧位置)=跟手; 泵1kHz全速。
+    const DWORD swpT0 = GetTickCount();
     SetWindowPos(hwnd, nullptr, sx, sy, sw2, sh2,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=owner锁定(主上vid下)\n",
-                sx, sy, sw2, sh2);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW |
+                 SWP_ASYNCWINDOWPOS);
+    const DWORD swpMs = GetTickCount() - swpT0;
+    // 诊断日志节流: 每次都打在拖动中=1kHz洪水拖慢泵; 每64次采样1条+慢调用(>3ms)必打
+    static uint32_t s_swpLogN = 0;
+    if (swpMs > 3 || (s_swpLogN++ & 63) == 0)
+        videoGpuLog("[视频] #2665 wid窗同步: t=%u swp=%lums screen=(%d,%d %dx%d)\n",
+                    swpT0, swpMs, sx, sy, sw2, sh2);
 #endif
 }
 
@@ -2895,6 +2905,8 @@ void VideoPlayer::applyWidTransform(int deg, bool flipH) {
     if (!m_widEmbed || !m_mpv) return;
     m_widRotDeg = ((deg % 360) + 360) % 360;
     m_widFlipH = flipH;
+    dbgPrint("[#2665x] t=%u applyWidTransform rot=%d flip=%d (set_property前)\n",
+             GetTickCount(), m_widRotDeg, (int)flipH);
     char rotStr[16];
     snprintf(rotStr, sizeof(rotStr), "%d", m_widRotDeg);
     mpv_set_property_string(m_mpv, "video-rotate", rotStr);
@@ -4240,6 +4252,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+            dbgPrint("[#2665x] t=%u VIDEO_RECONFIG事件\n", GetTickCount());
             // 新文件的 VIDEO_RECONFIG：loadFile 已先 stopRenderThread+pre-drain，
             // 旧文件的 keep-open teardown reconfig 不会进入新渲染线程。此处置位
             // m_sawFirstReconfigAfterLoad 作为 publish 块的硬门：mpv 的渲染上下文
