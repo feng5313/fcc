@@ -14,6 +14,8 @@
 
 #include <atomic>   // getMemoryBudget 节流缓存
 #include <chrono>
+#include <map>      // (#2678) g_quickInFlight 时间戳
+#include "platform_time.h"  // (#2678) platformGetTime 超龄判定
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"   // (#2345) dx11AdapterDedicatedVram 轻量VRAM预算取数
@@ -952,8 +954,10 @@ static std::mutex g_hiResInFlightMutex;
 // 工作线程: decodeFileQuick 解码屏幕尺寸缩略图 → 写入 g_pixelCache
 // 主线程: pending handler 调用 loadTexture(pendingImagePath) 触发 GL 上传 + 切图
 // (loadTexture 内部 uploadPixelData 是 GL 调用, 必须在主线程)
-static std::set<std::string> g_quickInFlight;  // 防止重复入队
+static std::map<std::string, double> g_quickInFlight;  // path→入队时刻(#2678超时判定)
 static std::mutex g_quickInFlightMutex;
+static std::atomic<int> g_quickThreadsLive{0}; // (#2678) quick线程并发上限
+static constexpr int kQuickMaxThreads = 4;     // 弱核显机器防解码风暴(CPU饱和饿死主线程)
 
 // 记录 quick 出图（屏幕尺寸缩略图）的全局时间戳，
 // 用于 pollHiResUpgrade 判断 hi-res 升级是否紧随 quick（决定是否抑制 rebuild）
@@ -978,10 +982,24 @@ void enqueueQuickDecode(const std::string& path, int maxDim) {
     {
         std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
         if (g_quickInFlight.count(path)) return;  // 已在解码
-        g_quickInFlight.insert(path);
+        // (#2678) 并发上限: 快速连切(3868张目录)会为每个跳过的中间图开线程,
+        // 全核解码风暴让主线程消息泵饿死=交互卡死。超限时仅"当前查看图"
+        // 强制入队(顶掉计数为它腾位由上限检查放行), 其余丢弃 — 预加载器
+        // /hi-res 会在用户停留时补齐。
+        if (g_quickThreadsLive.load(std::memory_order_relaxed) >= kQuickMaxThreads &&
+            path != g_viewer.pendingImagePath)
+            return;
+        g_quickInFlight[path] = platformGetTime();  // (#2678) 记入队时刻: 超时判定用
     }
 
+    ++g_quickThreadsLive;
     std::thread([path, maxDim]() {
+        struct QuickLiveDec { ~QuickLiveDec() { --g_quickThreadsLive; } } _liveDec;
+#ifdef _WIN32
+        // (#2678) 解码让路: quick线程 BELOW_NORMAL — 主线程(消息泵/渲染/
+        // 交互)优先吃CPU; 同 hi-res 让路(#2678 款), 防连切期解码风暴卡死。
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
         double tStart = 0;
 #ifdef _WIN32
         LARGE_INTEGER f, c1, c2;
@@ -1052,6 +1070,16 @@ bool quickDecodeInFlight(const std::string& path) {
     }
     std::lock_guard<std::mutex> lk(g_decodingMutex);
     return g_decoding.count(path) > 0;
+}
+
+// (#2678) quick解码超龄 — pending 2s兜底被 inFlight 无限压制会让"永不
+// 显示"固化(quick线程卡在慢盘IO/极端竞争时)。入队超过 maxAgeSec 视同
+// 卡死, 调用方(主循环兜底)不再等待, 直接同步兜底解码。
+bool quickDecodeStale(const std::string& path, double maxAgeSec) {
+    std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+    auto it = g_quickInFlight.find(path);
+    if (it == g_quickInFlight.end()) return false;
+    return platformGetTime() - it->second > maxAgeSec;
 }
 
 void enqueueHiResUpgrade(const std::string& path) {

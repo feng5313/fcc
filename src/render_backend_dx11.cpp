@@ -2422,6 +2422,41 @@ extern "C" uint32_t dx11CreateColorTexture(int w, int h) {
     return id;
 }
 
+// (#2678) 手势冻结帧快照纹理 — B8G8R8A8(backbuffer同格式, CopyResource免转换)
+// DEFAULT+SRV注册进 g_dx11Textures(renderMesh 可采样); outTex2D 返回裸指针
+// 供 CopyResource 目标使用(所有权仍归句柄, 调用方不Release)。
+extern "C" uint32_t dx11CreateSnapshotTexture(int w, int h, void** outTex2D) {
+    if (outTex2D) *outTex2D = nullptr;
+    if (!g_dx11.device || w <= 0 || h <= 0) return 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    render::DX11Tex e;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex)))
+        return 0;
+    D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+    svd.Format = td.Format;
+    svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    svd.Texture2D.MipLevels = 1;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) {
+        e.tex->Release();
+        return 0;
+    }
+    e.w = w;
+    e.h = h;
+    uint32_t id = render::g_nextTexId++;
+    render::g_dx11Textures[id] = e;
+    if (outTex2D)
+        *outTex2D = e.tex;
+    return id;
+}
+
 static HANDLE fccNvDxMutex() {
     static HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\fccNvDxLock");
     return h;

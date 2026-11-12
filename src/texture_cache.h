@@ -99,6 +99,8 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
 void enqueueQuickDecode(const std::string& path, int maxDim);
 /// 查询某路径是否在quick解码中(在飞=等待; 不在飞+超时=解码失败)
 bool quickDecodeInFlight(const std::string& path);
+/// (#2678) quick解码是否超龄(入队超过maxAgeSec仍在飞=疑似卡死, 调用方兜底)
+bool quickDecodeStale(const std::string& path, double maxAgeSec);
 /// 主循环每帧调用：检查 quick 解码是否就绪，完成则切图并触发物理 rebuild
 /// 返回 true 表示本帧切了图
 bool pollQuickDecode();

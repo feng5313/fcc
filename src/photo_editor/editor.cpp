@@ -1146,27 +1146,43 @@ void editorAutoBackup() {
         backupDir = d;
     }
     std::string backupPath = backupDir + "/" + baseName + ".backup.png";
-    // stbi_write_png 用 fopen(ACP)；中文/Unicode 路径经 _wfopen 中转（同 editorSave 系列做法）
-#ifdef _WIN32
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, nullptr, 0);
-        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-        if (wlen > 1)
-            MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, wPath.data(), wlen);
-        FILE* f = _wfopen(wPath.c_str(), L"wb");
-        if (f) {
-            stbi_write_png_to_func([](void* ctx2, void* data, int size) {
-                fwrite(data, 1, size, (FILE*)ctx2);
-            }, f, ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
-            fclose(f);
-        }
-    }
-#else
-    stbi_write_png(backupPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
-#endif
     ctx.backupDirty = false;
     ctx.lastBackupTime = now;
-    dbgPrint("[editor] auto-backup: %s\n", backupPath.c_str());
+    // (#2678) PNG压缩+写盘后台化 — 24MP(96MB) stb压缩在弱机实测14s量级,
+    // 主线程同步做=画笔光标冻死几十秒(SLOW ui铁证)。主线程只做必须主线程的
+    // compositeLayers(GPU回读), 压缩+落盘移交后台线程; buf move零拷贝。
+    // 30s间隔节流 + 在飞单例(有更Advanced的backupDirty会由下轮30s再触发)。
+    {
+        static std::atomic<bool> s_backupWriteInFlight{false};
+        if (s_backupWriteInFlight.exchange(true))
+            return;  // 上一份还没写完: 丢本轮(下一轮30s会重触发)
+        const int bw = ctx.canvasW, bh = ctx.canvasH;
+        std::thread([buf = std::move(buf), bw, bh, backupPath]() {
+#ifdef _WIN32
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+            {
+#ifdef _WIN32
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, nullptr, 0);
+                std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+                if (wlen > 1)
+                    MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, wPath.data(), wlen);
+                FILE* f = _wfopen(wPath.c_str(), L"wb");
+                if (f) {
+                    stbi_write_png_to_func([](void* ctx2, void* data, int size) {
+                        fwrite(data, 1, size, (FILE*)ctx2);
+                    }, f, bw, bh, 4, buf.data(), bw * 4);
+                    fclose(f);
+                }
+#else
+                stbi_write_png(backupPath.c_str(), bw, bh, 4, buf.data(), bw * 4);
+#endif
+            }
+            dbgPrint("[editor] auto-backup done: %s\n", backupPath.c_str());
+            s_backupWriteInFlight.store(false);
+        }).detach();
+    }
+    dbgPrint("[editor] auto-backup dispatched: %s\n", backupPath.c_str());
 }
 
 void EditorContext::initCanvas(int w, int h) {

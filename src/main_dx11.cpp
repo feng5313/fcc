@@ -5323,19 +5323,22 @@ static int mainImpl(int argc, char** argv) {
                 // (跳过后续预读)并清pending, 不再永久占住切图管线
                 // (#2351) 分块上传在飞=正常等待(不触发同步兜底, 防止误判失败)
                 if (curTime - g_viewer.pendingImageStartTime > 2.0 &&
-                    !quickDecodeInFlight(g_viewer.pendingImagePath) &&
+                    (!quickDecodeInFlight(g_viewer.pendingImagePath) ||
+                     quickDecodeStale(g_viewer.pendingImagePath, 8.0)) &&
                     !chunkedUploadInFlight(g_viewer.pendingImagePath)) {
                     dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
                              g_viewer.pendingImagePath.c_str());
-                    // #2567: 兜底解码与上传路径同口径(uploadCapDim=4096) —
-                    // 全尺寸口径(g_maxTextureSize)会让像素缓存存全尺寸(80MP=323MB)
-                    // 且上传时主线程box-filter降采样卡数百ms。
+                    // #2567: 兜底解码与上传路径同口径 — (#2678实测xin再收紧)
+                    // uploadCapDim(4096)口径7008x4672 WIC解码实测1.66s主线程
+                    // 巨慢帧(编辑器退出重载ui=1660ms铁证) → 兜底改用
+                    // displayQuickDim()(屏幕短边×0.8≈1728, DCT 1/4档~300ms)
+                    // 先行出图, 清晰度由缓存命中/hi-res升级补齐。
                     // embedded:/decodeFileQuick不支持, 保持全尺寸口径
                     bool _embFallback = g_viewer.pendingImagePath.rfind(
                                             "embedded:/", 0) == 0;
                     GLTexture tex2 = loadTextureSync(
                         g_viewer.pendingImagePath,
-                        _embFallback ? 0 : uploadCapDim());
+                        _embFallback ? 0 : displayQuickDim());
                     if (tex2.id ||
                         chunkedUploadInFlight(g_viewer.pendingImagePath)) {
                         // 兜底成功: 像素已入缓存; 大图(>4MB)分块上传在飞时
@@ -6419,6 +6422,9 @@ static int mainImpl(int argc, char** argv) {
             // 期信息栏关闭(冻结快照无栏像素)。
             dx11UplwZoomFreezeEval();
             const bool zoomFreeze = dx11UplwZoomFreezeFrame();
+            // (#2678) DComp/直渲手势冻结 — 与UPLW冻结同帧消费(渲染门/composite
+            // /gate全链同一判定), 跳过图片重渲染用GPU快照跟手变换
+            const bool dcFreeze = dx11DCompFreezeEval();
             // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
             // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
             // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
@@ -6494,7 +6500,8 @@ static int mainImpl(int argc, char** argv) {
             // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
             // 不写 → 保持上帧值。
             static bool s_gateContentValid = false;
-            if (doRender && contentReady && !g_viewer.imageHidden && !uplwDragFreeze) {
+            if (doRender && contentReady && !g_viewer.imageHidden &&
+                !uplwDragFreeze && !dcFreeze) {
 #ifdef _WIN32
                 if (desktopWallpaperIsActive())
                     dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -6503,13 +6510,13 @@ static int mainImpl(int argc, char** argv) {
                     dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
                 renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
                 s_gateContentValid = true;
-            } else if (g_viewer.imageHidden && !uplwDragFreeze) {
+            } else if (g_viewer.imageHidden && !uplwDragFreeze && !dcFreeze) {
                 // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
                 // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
                 // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
                 dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
                 s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
-            } else if (!uplwDragFreeze) {
+            } else if (!uplwDragFreeze && !dcFreeze) {
                 // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
                 // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
                 if (dx11HoldFrameValid()) {
@@ -6540,7 +6547,7 @@ static int mainImpl(int argc, char** argv) {
             }
             // (#2560) 每帧(非freeze)同步给 UPLW 上屏门 — textureId 只证明图已
             // 加载, 本标志证明"本帧画了有效画面"(闪烁根修权威信号)
-            if (!uplwDragFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
+            if (!uplwDragFreeze && !dcFreeze) dx11UplwSetFrameContentValid(s_gateContentValid);
             if (doRender) gpuprof::mark("img3d");
 
             // 水波/地面/天空/障碍 mask — 启动期已 prebake; 此处 sync 早退为主
@@ -8572,7 +8579,7 @@ static int mainImpl(int argc, char** argv) {
             // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
             // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
             if (contentReady && !g_viewer.imageHidden && g_viewer.flipH &&
-                !editor::isEditorActive() && !uplwDragFreeze) {
+                !editor::isEditorActive() && !uplwDragFreeze && !dcFreeze) {
                 float sxScale =
                     (g_viewer.screenW > 0.0f) ? (float)g_dx11.width / g_viewer.screenW : 1.0f;
                 float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
@@ -8584,7 +8591,7 @@ static int mainImpl(int argc, char** argv) {
             g_curStageStr = "holdCapture";
 
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !uplwDragFreeze)  // 隐藏帧(全透明)不入hold
+                !uplwDragFreeze && !dcFreeze)  // 隐藏帧(全透明)不入hold
                 dx11HoldFrameCapture();
 
             // ImGui 渲染（最上层）
@@ -8600,7 +8607,14 @@ static int mainImpl(int argc, char** argv) {
             // (dx11UiFrameBegin), composite 出口 blit 场景+UI → 10bit PQ
             // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
             // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
-            if (doRender && !uplwDragFreeze) {
+            // (#2678) 冻结快照收录 — 时点=本帧内容渲染完成且UI未画(backbuffer
+            // 纯图片内容无UI像素), ImGui直绘前。快照恒=最近干净帧, 手势开始
+            // 时直接可用(首滚零等待)。仅真实渲染帧收录(跳帧帧backbuffer在
+            // FLIP模型下内容不可靠, 不得污染快照源); 冻结帧本身跳过(内容=
+            // 变换快照不可作源)。
+            if ((doRender || dcFreeze) && !uplwDragFreeze && !dcFreeze)
+                dx11DCompFreezeSnapshotTry();
+            if ((doRender || dcFreeze) && !uplwDragFreeze) {
                 if (dx11HdrOut()) {
                     dx11UiFrameBegin();
                     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -8645,7 +8659,7 @@ static int mainImpl(int argc, char** argv) {
             int syncInterval = 0;
             // SSR 历史帧更新 (#9642-5): Present 前复制本帧最终画面(含全部动态特效)
             // 供下一帧海洋 SSR 反射 — dx11ocean 内部自判海洋未开时零开销早退
-            if (doRender && !uplwDragFreeze) dx11ocean::updateHistory();
+            if (doRender && !uplwDragFreeze && !dcFreeze) dx11ocean::updateHistory();
             // (#2361) 门控跳帧期跳过 Present — doRender=false 帧渲染段走 hold 铺底
             // 分支(hold 帧不含 ImGui, 见 holdCapture 处"ImGui 不入 hold"), fast(WARP/
             // UPLW)路径若照常 Present 会把"hold 覆盖 sceneTex 抹掉 UI"的帧读回上屏,
@@ -8667,7 +8681,7 @@ static int mainImpl(int argc, char** argv) {
             // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
             // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
             const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
-            if (doRender && !presSkip) dx11Present(syncInterval);
+            if ((doRender || dcFreeze) && !presSkip) dx11Present(syncInterval);
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
