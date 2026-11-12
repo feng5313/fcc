@@ -1832,6 +1832,11 @@ void vp_wid_sync(VideoPluginHandle* h) {
     if (h && h->player) h->player->widSyncWindow();
 }
 
+// (#2665风主令) 硬件直通开关(进程级默认) — 宿主config下发, initBegin裁定wid嵌入
+void vp_set_direct_default(bool on) {
+    VideoPlayer::setDirectDefault(on);
+}
+
 // (#2654) 新帧发布唤醒事件句柄(主循环节流等待) — 晋升/换槽后句柄随 active 实例变,
 // 调用方每帧重新取即可(promote 秒切无需通知宿主)。
 void* vp_frame_event(VideoPluginHandle* h) {

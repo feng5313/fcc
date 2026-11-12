@@ -96,6 +96,9 @@ void vp_set_transform(VideoPluginHandle* handle, int deg, bool flipH);
 // (#2665根修) wid视频窗跟随 — 主线程每帧Present后调用(插件内矩形去抖+层序维护);
 // 非wid/老DLL no-op。旧版由插件泵线程调用=跨线程序列化(拖动掉3Hz)已废弃。
 void vp_wid_sync(VideoPluginHandle* handle);
+// (#2665风主令) 硬件直通开关(进程级默认, 无handle) — 宿主config下发;
+// 下次 video init(initBegin)据此裁定是否wid嵌入。切换后需重载播放实例生效。
+void vp_set_direct_default(bool on);
 // 内容帧率(#2654): container-fps优先(稳定不含掉帧), 容器未知/异常值时
 // 回落estimated-vf-fps。主循环mediaMode节流封顶取值源 — 解码抖动期
 // 显示帧率不被锁到解码低谷。

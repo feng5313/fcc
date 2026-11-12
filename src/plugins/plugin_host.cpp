@@ -3699,6 +3699,9 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.set_transform = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_transform), "vp_set_transform");
         // (#2665根修) vid窗跟随改主线程调用(可选导出, 老DLL=nullptr则不移动)
         m_mpvFuncs.wid_sync = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_sync), "vp_wid_sync");
+        // (#2665风主令) 硬件直通开关下发(可选导出, 老DLL=nullptr则按集显启发式)
+        m_mpvFuncs.set_direct_default =
+            RESOLVE_FN(dll, decltype(m_mpvFuncs.set_direct_default), "vp_set_direct_default");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);

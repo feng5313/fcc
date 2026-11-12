@@ -1120,6 +1120,8 @@ static json configToJson() {
   j["sr"]["scale_factor"] = g_config.srScaleFactor;
   // Window
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
+  // (#2665) 硬件直通开关(右键菜单·视频控制最后一项)
+  j["media"]["hw_direct"] = g_config.hwDirect;
   j["window"]["fps_mode"] = g_config.fpsMode;
   j["window"]["custom_fps_cap"] = g_config.customFpsCap;
   if (!selfinst::g_installerMode) {
@@ -1620,6 +1622,15 @@ static void jsonToConfig(const json &j) {
   g_config.srScaleFactor = get("sr", "scale_factor", g_config.srScaleFactor);
   // Window
   g_config.alwaysOnTop = get("window", "always_on_top", g_config.alwaysOnTop);
+  // (#2665风主令) 硬件直通: json无此键时按硬件判据定默认(低性能硬件=集显级/无卡
+  // 默认直通), 有键则尊重用户选择; 判定结果下发插件(video_player initBegin决策源)
+  {
+    if (j.contains("media") && j["media"].contains("hw_direct"))
+      g_config.hwDirect = j["media"]["hw_direct"].get<bool>();
+    else
+      g_config.hwDirect = dx11LowEndGpu();
+    media::setDirectDefault(g_config.hwDirect);
+  }
    // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
    {
        // 优先读取新字段 fps_mode — 从参数 j 读(env_set 传入的是单键 patch,
@@ -3475,6 +3486,32 @@ void renderContextMenu() {
             v.showToast(m);
             ImGui::CloseCurrentPopup();
           }
+        }
+        ImGui::Separator();
+        // (#2665风主令) 硬件直通 — 开=mpv在插件vid窗内GPU直呈(硬解d3d11va零拷贝,
+        // 宿主只在视频矩形挖洞, UI由DWM合成其上); 关=宿主纹理上传路径。
+        // 低性能硬件(集显级/无卡)默认开(见settings加载判据)。直通期只支持90°整数倍
+        // 旋转、不支持任意角旋转与左右翻转(上述两项置灰)。切换要重建vo/hwdec链 →
+        // 保播放位置重载。
+        if (ImGui::MenuItem(_("硬件直通"), nullptr, g_config.hwDirect)) {
+          g_config.hwDirect = !g_config.hwDirect;
+          settingsSave();
+          media::setDirectDefault(g_config.hwDirect);
+          std::string src = v.images.source(v.images.currentIndex());
+          double pos = media::position();
+          bool wasPaused = media::isPaused();
+          media::shutdown();
+          if (media::init(true) || media::init(false)) {
+            if (!src.empty()) {
+              if (!media::loadFile(src, pos, wasPaused))
+                media::loadFile(src, 0.0, wasPaused);
+              v.needsUpdate = true;
+            }
+          } else {
+            dbgPrint("[#2665] 硬件直通切换后 media::init 失败 src=%s\n", src.c_str());
+          }
+          v.showToast(g_config.hwDirect ? _("硬件直通: 开") : _("硬件直通: 关"));
+          ImGui::CloseCurrentPopup();
         }
         ImGui::EndMenu();
       }

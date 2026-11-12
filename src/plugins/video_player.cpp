@@ -120,6 +120,25 @@ static bool vpIsIntelGpu() {
     return s_intel;
 }
 
+// (#2665风主令) 硬件直通开关 — 宿主config(右键菜单·视频控制最后一项, 低性能硬件
+// 默认开)经 vp_set_direct_default 下发进程级默认; -1=未下发(回落集显启发式)。
+// env(FCC_WID_EMBED/FCC_NO_WID)仅作诊断逃生门, config优先。
+static std::atomic<int> s_directDefault{-1};
+
+void VideoPlayer::setDirectDefault(bool on) {
+    s_directDefault.store(on ? 1 : 0, std::memory_order_release);
+    videoGpuLog("[视频] #2665 硬件直通透电: %d (进程级默认)\n", on ? 1 : 0);
+}
+
+static bool vpDirectWanted() {
+    const int d = s_directDefault.load(std::memory_order_acquire);
+    if (d >= 0) return d == 1;
+    if (getenv("FCC_WID_EMBED")) return true;
+    if (getenv("FCC_NO_WID")) return false;
+    return vpIsIntelGpu();
+}
+
+
 // (#2608) GL跨卡判定跨进程持久化 — 跨卡机(GL默认卡≠宿主D3D卡)上 lite-GL
 // 创建+探测实测 ~0.5s 且结论恒定(interop恒不可用), 每进程每次都付纯浪费。
 // 键=系统适配器集(LUID/VID/DID 按LUID排序), 换卡/增删显卡自动失效重探,
@@ -2988,9 +3007,12 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     // interop(Intel WGL_NV_dx_interop驱动级楔死)与SW渲染(CPU 4K瓶颈)双
     // 管线。选项在mpv_initialize前下发 = 无vo=libmpv期, 全程无rc概念,
     // 渲染线程直接走wid事件泵。P0: 视频窗为独立顶层窗(性能验证用)。
-    if (useDx11 && !standby &&
-        (getenv("FCC_WID_EMBED") ||
-         (vpIsIntelGpu() && !getenv("FCC_NO_WID")))) {
+    // (#2665风主令) 硬件直通 = 右键菜单·视频控制最后一项(config.hwDirect, 低性能
+    // 硬件默认开)经 vp_set_direct_default 下发; env仅诊断逃生门。开启时mpv以
+    // vo=gpu(d3d11)+wid独立呈现到视频窗, 硬解d3d11va零拷贝, 绕开GL interop
+    // (Intel WGL_NV_dx_interop驱动级楔死)与SW渲染(CPU 4K瓶颈)双管线。选项在
+    // mpv_initialize前下发 = 无vo=libmpv期, 全程无rc概念, 渲染线程走wid事件泵。
+    if (useDx11 && !standby && vpDirectWanted()) {
         // (#2665) wid嵌入 — FCC_WID_EMBED=1强制 / Intel核显默认启用(FCC_NO_WID
         // 逃生门): mpv以vo=gpu(d3d11)+wid独立呈现到顶层视频窗, 硬解d3d11va
         // 零拷贝, 绕开GL interop(Intel WGL_NV_dx_interop驱动级楔死)与SW渲染

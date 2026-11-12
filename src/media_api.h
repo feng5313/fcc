@@ -358,6 +358,12 @@ inline void widSyncWindow() {
     auto* vh = (VideoPluginHandle*)plugins().videoHandle();
     if (mpv && vh && mpv->wid_sync) mpv->wid_sync(vh);
 }
+// (#2665风主令) 硬件直通开关下发 — config.hwDirect(右键菜单·视频控制最后一项,
+// 低性能硬件默认开)给插件进程级默认; 下次 video init(initBegin)生效。老DLL无导出=no-op。
+inline void setDirectDefault(bool on) {
+    auto* mpv = plugins().mpv();
+    if (mpv && mpv->set_direct_default) mpv->set_direct_default(on);
+}
 // 视频实际渲染帧率估计（mpv estimated-vf-fps，含掉帧影响的真实显示节奏）。
 // 0 = 尚无估计。信息栏在视频模式显示此值（主循环空转率对用户无意义）。
 inline double estimatedFps() {

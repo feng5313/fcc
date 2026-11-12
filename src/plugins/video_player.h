@@ -115,6 +115,10 @@ public:
     }
     /// (#2665) wid嵌入模式状态 — 宿主尺寸链路/呈现归属判定用(vp_wid_embed导出)
     bool widEmbed() const { return m_widEmbed; }
+    /// (#2665风主令) 硬件直通进程级默认 — 宿主config(右键菜单·视频控制)经
+    /// vp_set_direct_default下发: 1=开 0=关 -1=未下发(回落集显启发式)。
+    /// initBegin据此裁定是否wid嵌入; 切换后需重载播放实例(vo/hwdec链不同)才生效。
+    static void setDirectDefault(bool on);
     /// (#2665 P1b) wid模式旋转/翻转直通mpv(GPU shader渲染零帧率代价):
     /// video-rotate=用户角度+元数据自动叠加, video-flip-horizontal=左右翻转。
     /// 宿主在isVideo&&widEmbed时经vp_set_transform下达; 新文件装载后自动重发。
