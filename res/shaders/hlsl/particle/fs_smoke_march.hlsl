@@ -98,15 +98,20 @@ float smokeShape(float3 wp, float lod, float hf) {
     // 贴纸根因; 云层weather特征尺度≈云团尺度同构→我们团~150-350px配60px碎瓣)
     // 纹理域风锁定(云层L120同构)形态随体
     float2 wq = (wp.xy - uEvolve.xy * uMouse.w) * (1.0 / 180.0);
-    // morph演化(云层L136-142直译: 双固定偏移场cos包络crossfade=天气图原地
-    // 重组; uMouse.x=morph相位速度(云组vfxC变化速度×0.5标定), 0=冻结)
+    // morph演化(云层L136-142直译: 双偏移场cos包络crossfade=天气图重组;
+    // uMouse.x=morph相位速度(云组vfxC变化速度×0.5标定), 0=冻结)
+    // (#12902九④)A/B场采样坐标各自±漂移(乘uMouse.x守恒0=冻结语义): 八期
+    // 双固定场=变化速度1时1Hz A↔B钟摆往复; 场自身域漂移(0.03/s≈10px)+
+    // crossfade=回到同包络相位时形态已前移, 演化连续无周期; A/B反向漂移
+    // 进一步打散对称
     float mfade = 0.5 - 0.5 * cos(uMouse.w * uMouse.x * 6.2831853);
+    float2 mdq = uMouse.w * uMouse.x * float2(0.030, 0.017);
     float2 morphA = float2(
-        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 5.2, 0.37), 0).r,
-        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 9.7, 0.37), 0).r) - 0.63;
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 + mdq + 5.2, 0.37), 0).r,
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 + mdq + 9.7, 0.37), 0).r) - 0.63;
     float2 morphB = float2(
-        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 77.3, 0.37), 0).r,
-        noiseT.SampleLevel(sampN, float3(wq * 0.55 + 41.9, 0.37), 0).r) - 0.63;
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 - mdq + 77.3, 0.37), 0).r,
+        noiseT.SampleLevel(sampN, float3(wq * 0.55 - mdq + 41.9, 0.37), 0).r) - 0.63;
     float2 mOff = lerp(morphA, morphB, mfade);
     // (#12902七①)密度场warp(云层wdq=(wq+morph*0.8)直译): 烟团轮廓=splat堆积
     // 形态, morph必须作用于场采样坐标才有"云演化"级形态重组(旧版只warp
@@ -143,6 +148,23 @@ float smokeShape(float3 wp, float lod, float hf) {
                                steamGrp ? 0.40
                              : (svSel == 4) ? 0.40 : 0.55, hf));
     if (wc <= 0.012) return 0.0;
+    // (#12623⑤)白云低空=云海波峰(参考f2332: 连绵波峰波谷+翻涌): 大尺度
+    // 640px主波+230px次级波门控coverage(波谷削减→波峰带连绵); 波相位随
+    // 域漂移×uMouse.x(变化速度联动, 0=冻结)反向异速滚动=波峰翻涌; 低空带
+    // hN0.16-0.42过渡=高处恢复普通团云不扰顶部发射
+    if (svSel == 0) {
+        float hN0 = (wp.y + uDomain.y) / (uDomain.y * 2.0);
+        float seaK = 1.0 - smoothstep(0.16, 0.42, hN0);
+        if (seaK > 0.001) {
+            float2 roll = uEvolve.xy * uMouse.w * uMouse.x / 640.0;
+            float wv = noiseT.SampleLevel(sampN, float3(
+                wp.xz * (1.0 / 640.0) + roll * 0.5, 0.53), 0).r * 0.62
+                     + noiseT.SampleLevel(sampN, float3(
+                wp.xz * (1.0 / 230.0) - roll * 1.9, 0.71), 0).r * 0.38;
+            float wave = smoothstep(0.40, 0.68, wv);
+            wc *= lerp(1.0, 0.22 + wave * 1.10, seaK * 0.72);
+        }
+    }
     // 基础形状: PW细胞自侵蚀(ps_clouds L168-171同构); 域420px→细胞~35px:
     // 团~120px覆3-4细胞雕团面碎瓣(旧720域60px细胞仅2个/团=表面无雕刻=
     // 光滑椭圆泡沫团根因; 云层细胞尺度≈云团/2同构出花椰菜面)

@@ -141,11 +141,26 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     float bs = clamp(size, 0.0, sizeCap) * screenScale * persp;
     float4 sv3 = kSv3[sv];
     float3 rad = bs * sv3.x * 1.14 * float3(sv3.y, sv3.z, sv3.w);
+    // (#12623⑤)白云低空=云海层: hN0.16全效→0.42归零(与march端seaK同带):
+    // 低空粒子核水平铺展×1.85+竖直压扁×0.40=密度沉积贴地海面; 底部发射
+    // →出生段沉积云海+持续升腾补新=翻涌更新, 高处恢复球形不扰顶部发射
+    if (sv == 0) {
+        float hN0 = (pos.y + uDomain.y) / (uDomain.y * 2.0);
+        float lowK = 1.0 - smoothstep(0.16, 0.42, hN0);
+        rad.x *= 1.0 + lowK * 0.85;
+        rad.z *= 1.0 + lowK * 0.85;
+        rad.y *= 1.0 - lowK * 0.60;
+    }
     rad = clamp(rad, 2.0, 2048.0);
     // 世界→体素
     float3 halfDom = uDomain.xyz;
     float3 gridN = uGrid.xyz;
     float3 vox = (halfDom * 2.0) / gridN;          // 体素尺寸px
+    // (#12902九③)核最小轴≥1.1体素: 细线变体最小轴(燃香size90→14px/炊烟
+    // 11px)<体素~20px→椭球错过体素中心=欠采样稀释殆尽(燃香不显示根因);
+    // 等比放大守恒形态比(细线轮廓由march端侵蚀雕刻), 浓度kDensMul不变
+    float minAx = min(rad.x, min(rad.y, rad.z));
+    if (minAx < vox.x * 1.1) rad *= (vox.x * 1.1) / max(minAx, 1e-3);
     float3 g0 = (pos + halfDom) / (halfDom * 2.0); // 归一[0,1]
     float3 radV = rad / vox;                        // 半径体素数
     int3 lo = max(int3(floor(g0 * gridN - radV)), int3(0, 0, 0));
@@ -154,12 +169,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     // 椭球归一坐标 q=(voxPos-g0*gridN)/radV, 核=exp(-3.5|q|²)(1-|q|²)宽缓坡;
     // 纯平滑coverage场 — 花椰菜形态学职责在march端smokeShape(PW细胞链),
     // 低分辨率场内噪声侵蚀=形态缺失根因(已移除)
-    // (#12902八⑤)核采样步进上限(风主令: 烟雾=全屏特效, 性能须与粒子大小/
-    // 数量解耦): 大粒子核体素数∝radV³(600px雾气radV≈15→31³≈3万体素/粒子
-    // ×90=270万原子加/帧=大小滑条拖慢根因); stride=ceil(radV/3)每轴采样
-    // ≤7³=343体素封顶, 核值×stride³体积补偿=总质量守恒(场merge端扩散
-    // 平滑+sampF线性采样补插值空隙, 形态不受欠采样影响)
-    int stride = max(1, (int)ceil(max(radV.x, max(radV.y, radV.z)) / 3.0));
+    // (#12902九①)stride仅超大核启用: 八期ceil(radV/3)对常用核(radV5-7)也
+    // 跳采→采样间隔2-3体素+×stride³能量集中=棋盘点云稀疏回归。九期改
+    // ceil((radV-4)/4)帽3: radV≤8逐体素保核形, 仅超大核跳采且间隔≤3体素
+    // (merge扩散+线性采样补平滑); 体素上限(2radV/3)³, radV16+→17³≈5千×90
+    // ≈44万原子加/帧仍5×低于全采270万=性能与size解耦保持
+    int stride = clamp((int)ceil((max(radV.x, max(radV.y, radV.z)) - 4.0) / 4.0), 1, 3);
     float gainV = (float)(stride * stride * stride);
     float3 gc = g0 * gridN;
     [loop] for (int z = lo.z; z <= hi.z; z += stride) {
