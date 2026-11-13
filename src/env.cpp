@@ -409,9 +409,6 @@ void Env::initBuiltins() {
     registerBool("editor.baseFullPending", [] {
         return editor::editorCtx().baseFullPending;
     }, nullptr, "底图全量像素是否仍在后台补齐");
-    registerBool("editor.cursorHw", [] {
-        return editor::g_cursorState.hwActive;
-    }, nullptr, "#2678 硬件光标环是否接管(扫描输出级0延迟跟随)");
     registerFloat("viewer.lastMouseX", [] { return g_viewer.lastMouseX; }, nullptr,
                   "消息泵采到的真实鼠标屏幕坐标X");
     registerFloat("viewer.lastMouseY", [] { return g_viewer.lastMouseY; }, nullptr,

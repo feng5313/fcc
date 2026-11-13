@@ -654,22 +654,18 @@ void editorExitCurveMode();
 struct EditorCursorState {
     bool active = false;       // 是否显示光标
     float sx = 0, sy = 0;      // 屏幕坐标
-    float radius = 0;          // 屏幕像素半径
+    float radius = 0;          // 屏幕像素半径(最小1px)
     int shape = 0;             // 0=圆形 1=斜条 2=喷枪 3=粉笔
-    bool hwActive = false;     // (#2678) 硬件光标承载环(扫描输出级0延迟跟随)
     double drawT = 0;          // 最后一次实际绘制时刻(platformGetTime), env诊断跟随滞后用
     double moveT = 0;          // 最后一次光标坐标被更新时刻(鼠标消息驱动)
     unsigned long long drawCount = 0;  // 累计绘制帧数(env算光标上屏率)
 };
 extern EditorCursorState g_cursorState;
 void drawEditorCursorGPU();
-// (#2678) 硬件光标环(单色反色, 扫描输出级0延迟跟随硬件鼠标):
-// 光标状态变化时重建/切换; WM_SETCURSOR用editorBrushHwCursorHandle取句柄
-void editorUpdateBrushHwCursor();
-bool editorBrushHwCursorActive();
-void* editorBrushHwCursorHandle();   // HCURSOR(避免头文件拉windows.h)
-bool editorGpuCursorHidesArrow();    // (#2678) GPU环绘制期应隐藏系统箭头
-void editorDisposeBrushHwCursor();
+// (#2678风主令·终版) GPU统一光标: 硬件光标机制已删除(驱动乱码/换代方块/尺寸
+// 上限三重不可靠); WM_SETCURSOR按editorGpuCursorHidesArrow隐藏箭头防双光标
+bool editorGpuCursorHidesArrow();    // GPU环绘制期应隐藏系统箭头
+void editorUpdateBrushCursorFrame(); // GPU统一光标帧钩子(箭头恢复转换)
 /// 画布按住操作中(画笔涂描/橡皮/渐变拖动/选区框选) — 主循环解除帧率上限，光标跟手
 bool editorCanvasInteracting();
 /// 光标显示且近期(250ms内)有鼠标移动 — 主循环据此解除帧率上限，反色光标逐鼠标消息跟手

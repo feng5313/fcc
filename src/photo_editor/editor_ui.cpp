@@ -5512,6 +5512,8 @@ static void handleCanvasInteraction(){
     if(onImage&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         bool er=ctx.currentTool==Tool::Eraser;
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
+        // (#2678风主令) 画笔光标最小1像素 — 不论画布缩放/笔刷大小设置
+        if (cursorR < 1.0f) cursorR = 1.0f;
         int shape=(int)(er?ctx.eraser.shape:ctx.brush.shape);
         // 设置GPU反色光标状态 (由drawEditorCursorGPU在ImGui渲染后执行)
         g_cursorState.active=true;
@@ -5523,118 +5525,25 @@ static void handleCanvasInteraction(){
     } else {
         g_cursorState.active=false;
     }
-    // (#2678) 硬件光标每帧唯一求值点移到本函数调用之后(所有提前return路径
-    // ——面板/预览/窗口拖动/未加载——的active状态已定, 单点收敛无闪烁;
-    // 旧版在函数尾部调用, 提前return绕过=hwActive悬垂=面板上残留画笔环)
+    // (#2678风主令·GPU统一光标) 帧钩子在函数调用后统一求值(所有提前return
+    // 路径——面板/预览/窗口拖动/未加载——的active状态已定, 单点收敛无残留)
 }
 
-// (#2678) ---- 硬件光标环(单色反色) ----
-// 风主令"画笔光标实时跟随硬件鼠标位置": GPU环走 app渲染→Present→DComp→
-// DWM合成→扫描 链路, flip+DWM固有2~3帧(~50ms)滞后, 且弱机上更糟; 硬件
-// 光标由显示管线扫描输出级直接叠加(0延迟, 与系统箭头同层) — 单色光标
-// AND/XOR掩码天然支持反色, 视觉与GPU反色环一致。限制: 驱动光标尺寸上限
-// (超限回退GPU环); 仅圆形(shape0)接管(斜条/喷枪/粉笔形状GPU渲染保真)。
-#ifdef _WIN32
-static HCURSOR s_hwRingCursor = nullptr;
-static float s_hwRingRadius = -1.f;
-static HCURSOR s_hwRingOld = nullptr;   // 换下的上一代光标(延迟销毁: 此刻可能仍在显示管线)
-
-static HCURSOR createInvertRingCursorWin(float radius) {
-    int size = (int)std::ceil(radius * 2.0f) + 2;
-    if (size < 3) size = 3;
-    // 单色光标: hbmColor=nullptr + hbmMask高度2H (上半=AND, 下半=XOR)
-    // 反色环描边: AND=1(保留屏幕) XOR=1(反转); 其余: AND=1 XOR=0(全透明)
-    int stride = ((size + 31) / 32) * 4;
-    std::vector<BYTE> mask((size_t)stride * size * 2, 0);
-    // AND段全1(保留屏幕), XOR段全0(透明); 环描边处置XOR=1(反转)
-    BYTE* andBase = mask.data();
-    BYTE* xorBase = mask.data() + (size_t)stride * size;
-    for (int i = 0; i < stride * size; i++) andBase[i] = 0xFF;
-    float c = (size - 1) * 0.5f;
-    for (int y = 0; y < size; y++) {
-        for (int x = 0; x < size; x++) {
-            float dx = x - c, dy = y - c;
-            float d = std::sqrt(dx * dx + dy * dy);
-            if (std::abs(d - radius) <= 1.3f) {
-                xorBase[(size_t)y * stride + x / 8] |= (BYTE)(0x80 >> (x % 8));
-            }
-        }
-    }
-    HBITMAP hbm = CreateBitmap(size, size * 2, 1, 1, mask.data());
-    if (!hbm) return nullptr;
-    ICONINFO ii = {};
-    ii.fIcon = FALSE;
-    ii.xHotspot = (DWORD)(int)c;
-    ii.yHotspot = (DWORD)(int)c;
-    ii.hbmMask = hbm;
-    ii.hbmColor = nullptr;
-    HCURSOR cur = CreateIconIndirect(&ii);
-    DeleteObject(hbm);
-    return cur;
+// (#2678风主令·终版) 硬件光标机制彻底删除 — 单色大光标驱动乱码(#12893)、
+// 换代销毁显示句柄方块/消失(#12893)、SM_CXCURSOR尺寸上限三重不可靠。
+// 画笔光标统一GPU反色环(backbuffer绘制, 任意尺寸, 最小1px); 箭头隐藏由
+// WM_SETCURSOR按editorGpuCursorHidesArrow处理, 单一显示无双光标。
+// GPU反色环绘制期隐藏系统箭头(环与箭头不共存)
+bool editorGpuCursorHidesArrow() {
+    return g_cursorState.active;
 }
-#endif
-
-void editorUpdateBrushHwCursor() {
+// 每帧调用(handleCanvasInteraction后): GPU环期箭头被WM_SETCURSOR设NULL
+// 隐藏 — 环结束(离开画布/切工具/预览)时鼠标不动则WM_SETCURSOR不来,
+// 箭头会一直隐藏: 转换帧显式恢复
+void editorUpdateBrushCursorFrame() {
 #ifdef _WIN32
-    // 接管条件: 环激活+圆形+半径在驱动尺寸上限内
-    // (FCC_EDITOR_CURSOR_HW=0逃生舱: 禁用硬件环回退GPU环)
-    auto& ctx = editorCtx();
-    static const int s_hwAllow = [] {
-        const char* e = getenv("FCC_EDITOR_CURSOR_HW");
-        return (e && *e == '0') ? 0 : 1;
-    }();
-    bool want = g_cursorState.active && s_hwAllow &&
-                g_cursorState.shape == 0 &&
-                ctx.currentTool == Tool::Brush;   // 橡皮shape/视觉一致性回退GPU
-    if (want) {
-        // (#2678风主实测#12893) 单色光标超过系统支持尺寸(SM_CXCURSOR, 通常32/
-        // DPI缩放)时CreateIconIndirect仍成功但驱动显示为乱码 — 以系统指标为
-        // 硬上限, 超限回退GPU环(任意尺寸空心圆+箭头已隐藏, 视觉一致)
-        int maxCur = std::min(GetSystemMetrics(SM_CXCURSOR),
-                              GetSystemMetrics(SM_CYCURSOR));
-        float r = g_cursorState.radius;
-        int need = (int)std::ceil(r * 2.f) + 2;
-        if (r < 2.f || need > maxCur) want = false;   // 超驱动上限→GPU环
-        else {
-            // 迟滞1.5px: slider拖动期降低重建频率(高频SetCursor切换=驱动
-            // 随机乱码诱因); 静态时半径差<1.5px视觉不可分辨
-            if (!s_hwRingCursor || std::abs(r - s_hwRingRadius) > 1.5f) {
-                // (#2678风主实测#12893) 换代时序: 先SetCursor(新)再延迟销毁旧。
-                // 销毁"正在显示"的句柄瞬间驱动渲染方块/空白(slider拖动每帧
-                // 重建=大概率方块/消失); 旧句柄留一代(s_hwRingOld), 下次重建
-                // 时销毁的上上代早已离开显示管线 — 安全
-                HCURSOR nu = createInvertRingCursorWin(r);
-                if (nu) {
-                    HCURSOR old = s_hwRingCursor;
-                    s_hwRingCursor = nu;
-                    s_hwRingRadius = r;
-                    SetCursor(nu);                       // 先切换显示
-                    if (s_hwRingOld) DestroyCursor(s_hwRingOld);  // 销毁上上代
-                    s_hwRingOld = old;                   // 本代旧句柄延迟一代
-                } else {
-                    if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
-                    if (s_hwRingOld) { DestroyCursor(s_hwRingOld); s_hwRingOld = nullptr; }
-                    s_hwRingRadius = -1.f;
-                    want = false;   // 驱动不支持该尺寸
-                }
-            }
-            if (want && !s_hwRingCursor) want = false;
-        }
-    }
-    if (want && !g_cursorState.hwActive) {
-        g_cursorState.hwActive = true;
-        if (s_hwRingCursor) SetCursor(s_hwRingCursor);
-    } else if (!want && g_cursorState.hwActive) {
-        g_cursorState.hwActive = false;
-        SetCursor(LoadCursor(nullptr, IDC_ARROW));   // 交还系统箭头
-    } else if (want && s_hwRingCursor) {
-        SetCursor(s_hwRingCursor);   // 持续重设: 系统在鼠标消息后恢复类光标
-    }
-    // GPU反色环期箭头由WM_SETCURSOR设NULL隐藏 — 结束时(离开画布/切工具/
-    // 预览模式)鼠标不动则WM_SETCURSOR不来, 箭头会一直隐藏: 转换帧显式恢复
     static bool s_gpuHide = false;
-    bool gpuHideNow = g_cursorState.active && !g_cursorState.hwActive;
-    if (gpuHideNow) {
+    if (editorGpuCursorHidesArrow()) {
         s_gpuHide = true;
     } else if (s_gpuHide) {
         s_gpuHide = false;
@@ -5642,42 +5551,11 @@ void editorUpdateBrushHwCursor() {
     }
 #endif
 }
-bool editorBrushHwCursorActive() {
-#ifdef _WIN32
-    return g_cursorState.hwActive && s_hwRingCursor != nullptr;
-#else
-    return false;
-#endif
-}
-// (#2678) GPU反色环绘制期隐藏系统箭头(橡皮/非圆shape/超大半径等硬件环
-// 不可用回退GPU环时, 类光标箭头会与GPU环同时显示=双光标)
-bool editorGpuCursorHidesArrow() {
-    return g_cursorState.active && !g_cursorState.hwActive;
-}
-void* editorBrushHwCursorHandle() {
-#ifdef _WIN32
-    return (void*)s_hwRingCursor;
-#else
-    return nullptr;
-#endif
-}
-void editorDisposeBrushHwCursor() {
-#ifdef _WIN32
-    // 先恢复箭头再销毁: 已销毁句柄仍在显示=驱动残像错乱
-    SetCursor(LoadCursor(nullptr, IDC_ARROW));
-    if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
-    if (s_hwRingOld) { DestroyCursor(s_hwRingOld); s_hwRingOld = nullptr; }
-    s_hwRingRadius = -1.f;
-    g_cursorState.hwActive = false;
-#endif
-}
 
 // GPU反色光标: 在ImGui RenderDrawData之后调用, 直接在backbuffer上反色绘制
 void drawEditorCursorGPU(){
     if(!g_cursorState.active) return;
     if(g_cursorState.radius < 1.0f) return;
-    // (#2678) 硬件光标环接管期跳过GPU绘制(避免双环; 硬件环0延迟)
-    if(g_cursorState.hwActive) return;
     if(!render::g_backend) return;
     g_cursorState.drawT = platformGetTime();   // env诊断: 光标最后一次上屏时刻
     g_cursorState.drawCount++;                 // env诊断: 上屏率由计数/时间算得
@@ -6063,7 +5941,6 @@ void editorSyncGpuPixels(){
 
 void cleanupEditorUIResources(){
     lstResetGesture(); // drop stale layer-list gesture/fling state
-    editorDisposeBrushHwCursor();   // (#2678) 释放硬件光标环+恢复系统箭头
     if (s_selTex != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_selTex);
         s_selTex = render::INVALID_TEX;
@@ -6115,7 +5992,7 @@ void renderEditorPanels(){
     // 将编辑器合成纹理显示在图片位置 (覆盖原始图片)
     // 这里通过renderCanvasInteraction处理鼠标操作
     handleCanvasInteraction();
-    editorUpdateBrushHwCursor();   // (#2678) 硬件光标单点每帧求值(active已定, 提前return路径全覆盖)
+    editorUpdateBrushCursorFrame();  // (#2678风主令) GPU统一光标帧钩子(箭头恢复转换)
     // 左右面板
     renderLeftPanel();
     renderRightPanel();

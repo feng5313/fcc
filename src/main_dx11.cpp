@@ -902,19 +902,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // consumes the message.
     switch (msg) {
     case WM_SETCURSOR:
-        // (#2678) 画笔反色环硬件光标: 客户区内接管系统箭头(扫描输出级
-        // 0延迟跟随硬件鼠标, GPU环链路固有2~3帧滞后)。主循环每帧也重设
-        // (鼠标消息后系统恢复类光标), 此处消息级响应保首帧即时。
-        if (LOWORD(lParam) == HTCLIENT) {
-            if (editor::editorBrushHwCursorActive()) {
-                HCURSOR hc = (HCURSOR)editor::editorBrushHwCursorHandle();
-                if (hc) { SetCursor(hc); return TRUE; }
-            } else if (editor::editorGpuCursorHidesArrow()) {
-                // GPU反色环绘制期(橡皮/非圆shape/超大半径): 隐藏箭头
-                // 只留GPU环 — 否则箭头+环双光标同时显示
-                SetCursor(nullptr);
-                return TRUE;
-            }
+        // (#2678风主令·终版) 画笔光标统一GPU反色环(硬件光标机制已删除);
+        // 环绘制期(editorGpuCursorHidesArrow)隐藏系统箭头防双光标,
+        // 环结束后editorUpdateBrushCursorFrame恢复箭头。
+        if (LOWORD(lParam) == HTCLIENT && editor::editorGpuCursorHidesArrow()) {
+            SetCursor(nullptr);
+            return TRUE;
         }
         break;
     case WM_CLOSE:
