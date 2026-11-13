@@ -6,6 +6,7 @@
         float4 brushPad;
         float4 brushGrad;   // (#2678渐变) 与PS侧同尺寸(VS不读, 保证cbuffer视图一致)
         float4 brushGrad2;
+        float4 brushGrad3;
     };
     struct VS_IN { float2 pos : POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
     struct VS_OUT { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };

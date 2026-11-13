@@ -1113,7 +1113,8 @@ public:
             float texW, texH, invTexW, invTexH;           // brushDim
             float hasSelection, shape, frameSeed, pad3;   // brushPad (hasSelection>0.5=有选区, shape=笔刷形状, frameSeed=喷枪每帧随机种子)
             float gradX0, gradY0, gradX1, gradY1;         // brushGrad (#2678渐变)
-            float gradC2R, gradC2G, gradC2B, gradType;    // brushGrad2
+            float gradC2R, gradC2G, gradC2B, gradC2A;     // brushGrad2
+            float gradType, gradPad0, gradPad1, gradPad2; // brushGrad3
         };
         BrushCB cbData = {};
         cbData.radius = radius; cbData.hardness = hardness;
@@ -1326,7 +1327,8 @@ public:
             float texW, texH, invTexW, invTexH;
             float hasSelection, shape, frameSeed, pad3;
             float gradX0, gradY0, gradX1, gradY1;
-            float gradC2R, gradC2G, gradC2B, gradType;
+            float gradC2R, gradC2G, gradC2B, gradC2A;
+            float gradType, gradPad0, gradPad1, gradPad2;
         };
         BrushCB cbData = {};
         cbData.blendMode = 2.f;   // PS渐变分支
@@ -1336,7 +1338,8 @@ public:
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
         cbData.pad3 = aMode;
         cbData.gradX0 = x0; cbData.gradY0 = y0; cbData.gradX1 = x1; cbData.gradY1 = y1;
-        cbData.gradC2R = c2r; cbData.gradC2G = c2g; cbData.gradC2B = c2b; cbData.gradType = (float)type;
+        cbData.gradC2R = c2r; cbData.gradC2G = c2g; cbData.gradC2B = c2b; cbData.gradC2A = c2a;
+        cbData.gradType = (float)type;
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};

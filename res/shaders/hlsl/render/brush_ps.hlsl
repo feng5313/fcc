@@ -5,7 +5,8 @@
         float4 brushDim;      // texW, texH, invTexW, invTexH
         float4 brushPad;      // hasSelection, shape, frameSeed, aMode(0正常 1仅勾A亮度转A 2强制不透明)
         float4 brushGrad;     // (#2678渐变) x0, y0, x1, y1 (图层像素坐标)
-        float4 brushGrad2;    // (#2678渐变) c2.r, c2.g, c2.b, type(0线性1径向2角度)
+        float4 brushGrad2;    // (#2678渐变) c2.r, c2.g, c2.b, c2.a
+        float4 brushGrad3;    // (#2678渐变) type(0线性1径向2角度), pad, pad, pad
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
@@ -31,7 +32,7 @@
             if (len < 0.001) discard;
             float invLen = 1.0 / len;
             float t;
-            int type = (int)brushGrad2.w;
+            int type = (int)brushGrad3.x;
             if (type == 0) {        // 线性
                 t = ((p.x - g0.x) * dx + (p.y - g0.y) * dy) * invLen * invLen;
             } else if (type == 1) { // 径向

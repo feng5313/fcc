@@ -5586,14 +5586,18 @@ void editorUpdateBrushHwCursor() {
                 g_cursorState.shape == 0 &&
                 ctx.currentTool == Tool::Brush;   // 橡皮shape/视觉一致性回退GPU
     if (want) {
-        int maxCur = GetSystemMetrics(SM_CXCURSOR);
-        // SM_CXCURSOR是"推荐"值(通常32)非硬上限; 单色大光标驱动普遍支持
-        // 到256+, 用实测上限: 创建成功即生效, 失败自动回退
-        (void)maxCur;
+        // (#2678风主实测#12893) 单色光标超过系统支持尺寸(SM_CXCURSOR, 通常32/
+        // DPI缩放)时CreateIconIndirect仍成功但驱动显示为乱码 — 以系统指标为
+        // 硬上限, 超限回退GPU环(任意尺寸空心圆+箭头已隐藏, 视觉一致)
+        int maxCur = std::min(GetSystemMetrics(SM_CXCURSOR),
+                              GetSystemMetrics(SM_CYCURSOR));
         float r = g_cursorState.radius;
-        if (r < 2.f || r > 128.f) want = false;   // 超大笔刷回退GPU环
+        int need = (int)std::ceil(r * 2.f) + 2;
+        if (r < 2.f || need > maxCur) want = false;   // 超驱动上限→GPU环
         else {
-            if (!s_hwRingCursor || std::abs(r - s_hwRingRadius) > 0.5f) {
+            // 迟滞1.5px: slider拖动期降低重建频率(高频SetCursor切换=驱动
+            // 随机乱码诱因); 静态时半径差<1.5px视觉不可分辨
+            if (!s_hwRingCursor || std::abs(r - s_hwRingRadius) > 1.5f) {
                 // make-before-break: 先建新光标再销毁旧 — 销毁"正在显示"的
                 // 句柄(UHD620实测)驱动显示残像=错乱光标
                 HCURSOR nu = createInvertRingCursorWin(r);
