@@ -5537,6 +5537,7 @@ static void handleCanvasInteraction(){
 #ifdef _WIN32
 static HCURSOR s_hwRingCursor = nullptr;
 static float s_hwRingRadius = -1.f;
+static HCURSOR s_hwRingOld = nullptr;   // 换下的上一代光标(延迟销毁: 此刻可能仍在显示管线)
 
 static HCURSOR createInvertRingCursorWin(float radius) {
     int size = (int)std::ceil(radius * 2.0f) + 2;
@@ -5598,15 +5599,21 @@ void editorUpdateBrushHwCursor() {
             // 迟滞1.5px: slider拖动期降低重建频率(高频SetCursor切换=驱动
             // 随机乱码诱因); 静态时半径差<1.5px视觉不可分辨
             if (!s_hwRingCursor || std::abs(r - s_hwRingRadius) > 1.5f) {
-                // make-before-break: 先建新光标再销毁旧 — 销毁"正在显示"的
-                // 句柄(UHD620实测)驱动显示残像=错乱光标
+                // (#2678风主实测#12893) 换代时序: 先SetCursor(新)再延迟销毁旧。
+                // 销毁"正在显示"的句柄瞬间驱动渲染方块/空白(slider拖动每帧
+                // 重建=大概率方块/消失); 旧句柄留一代(s_hwRingOld), 下次重建
+                // 时销毁的上上代早已离开显示管线 — 安全
                 HCURSOR nu = createInvertRingCursorWin(r);
                 if (nu) {
-                    if (s_hwRingCursor) DestroyCursor(s_hwRingCursor);
+                    HCURSOR old = s_hwRingCursor;
                     s_hwRingCursor = nu;
                     s_hwRingRadius = r;
+                    SetCursor(nu);                       // 先切换显示
+                    if (s_hwRingOld) DestroyCursor(s_hwRingOld);  // 销毁上上代
+                    s_hwRingOld = old;                   // 本代旧句柄延迟一代
                 } else {
                     if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
+                    if (s_hwRingOld) { DestroyCursor(s_hwRingOld); s_hwRingOld = nullptr; }
                     s_hwRingRadius = -1.f;
                     want = false;   // 驱动不支持该尺寸
                 }
@@ -5656,11 +5663,12 @@ void* editorBrushHwCursorHandle() {
 }
 void editorDisposeBrushHwCursor() {
 #ifdef _WIN32
+    // 先恢复箭头再销毁: 已销毁句柄仍在显示=驱动残像错乱
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
     if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
+    if (s_hwRingOld) { DestroyCursor(s_hwRingOld); s_hwRingOld = nullptr; }
     s_hwRingRadius = -1.f;
     g_cursorState.hwActive = false;
-    // 销毁前先恢复系统箭头: 已销毁句柄仍在显示=驱动残像错乱光标
-    SetCursor(LoadCursor(nullptr, IDC_ARROW));
 #endif
 }
 
