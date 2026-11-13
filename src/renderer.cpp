@@ -2935,13 +2935,16 @@ void renderFrame() {
 // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
-    // 宽度按当前封面类型从配置读取（fcc.jpg→embeddedDisplayWidth，其余→musicCoverWidth），
-    // 全屏时使用屏幕宽度上限。每次与当前baseW比对，偏差超阈值则纠正（自愈）：
-    // a) 首次启动设置；b) 启动竞态——占位路径在插件封面列表就绪前label尚为空，误用musicCoverWidth，
-    //    真实封面到达后此处自动纠正为embeddedDisplayWidth；c) 运行中切换封面导致宽度源变化。
-    // zoom只改scale不改baseW，故该自愈不会干扰用户缩放；设置滑条会同步更新config+baseW，期望值一致不冲突。
-    float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
-    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
+    // 宽度目标 displayMode 感知（0=配置宽 1=全屏等比适配 2=原始像素1:1，
+    // musicCoverTargetWidth 统一实现）。每次与当前baseW比对，偏差超阈值则纠正
+    // （自愈）：a) 首次启动设置；b) 启动竞态——占位路径在插件封面列表就绪前label
+    // 尚为空，误用musicCoverWidth，真实封面到达后此处自动纠正；
+    // c) 运行中切换封面导致宽度源变化。
+    // 三态切换(cycleDisplayMode)已按本目标落位 → 零偏差无操作，不再打架。
+    // zoom只改scale不改baseW，故该自愈不会干扰用户缩放；设置滑条会同步更新
+    // config+baseW，期望值一致不冲突。
+    float wantW = musicCoverTargetWidth(texW, texH);
+    if (wantW <= 0) return;
     if (!v.dimsLoaded || v.baseW < 1.0f || std::abs(v.baseW - wantW) > 0.5f) {
         v.baseW = wantW;
     }

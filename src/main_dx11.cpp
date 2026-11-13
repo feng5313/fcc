@@ -604,11 +604,10 @@ static void covAnimAdoptFrame(const uint8_t* rgba, int w, int h) {
     g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
     // 与 applyMusicCoverSize / syncDisplayOverrideToViewer 相同的尺寸语义
     if (g_viewer.isMusic) {
-        // 宽度自愈（fcc.jpg封面用embeddedDisplayWidth）
-        float maxW =
-            g_viewer.musicFullscreen ? (float)g_viewer.screenW : (float)g_viewer.screenW * 0.95f;
-        float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
-        if (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f)
+        // 宽度自愈（displayMode 感知: 0=配置宽 1=全屏 2=原始像素; fcc.jpg封面用
+        // embeddedDisplayWidth），musicCoverTargetWidth 统一实现
+        float wantW = musicCoverTargetWidth(w, h);
+        if (wantW > 0 && (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f))
             g_viewer.baseW = wantW;
         float newBaseH = g_viewer.baseW * (float)h / (float)w;
         if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
@@ -810,11 +809,12 @@ static void syncDisplayOverrideToViewer() {
                 g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
                 g_viewer.imageDownsampled = false;
                 if (g_viewer.isMusic) {
-                    // 宽度自愈（同sync静态分支）：fcc.jpg封面用embeddedDisplayWidth
-                    float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW
-                                                          : (float)g_viewer.screenW * 0.95f;
-                    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
-                    if (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f)
+                    // 宽度自愈（displayMode 感知: 0=配置宽 1=全屏 2=原始像素），
+                    // musicCoverTargetWidth 统一实现；三态切换(cycleDisplayMode)已按
+                    // 目标落位 → 零偏差无操作（修复全屏/原始尺寸被拉回配置宽的错乱）
+                    float wantW = musicCoverTargetWidth(s_covAnimW, s_covAnimH);
+                    if (wantW > 0 && (g_viewer.baseW < 1.0f ||
+                                      std::abs(g_viewer.baseW - wantW) > 0.5f))
                         g_viewer.baseW = wantW;
                     float newBaseH = g_viewer.baseW * (float)s_covAnimH / (float)s_covAnimW;
                     if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
@@ -835,13 +835,13 @@ static void syncDisplayOverrideToViewer() {
                 g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
                 g_viewer.imageDownsampled = false;
                 if (g_viewer.isMusic) {
-                    // 宽度按当前封面类型配置源（fcc.jpg→embeddedDisplayWidth），
-                    // 与当前baseW偏差超阈值则纠正（自愈启动竞态：占位路径在封面列表就绪前
-                    // label为空误用musicCoverWidth；以及运行中切换封面宽度源变化）
-                    float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW
-                                                          : (float)g_viewer.screenW * 0.95f;
-                    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
-                    if (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f)
+                    // 宽度 displayMode 感知（0=配置宽, fcc.jpg→embeddedDisplayWidth；
+                    // 1=全屏适配 2=原始像素），与当前baseW偏差超阈值则纠正（自愈启动
+                    // 竞态：占位路径在封面列表就绪前label为空误用musicCoverWidth；
+                    // 以及运行中切换封面宽度源变化）；三态切换已按目标落位零偏差
+                    float wantW = musicCoverTargetWidth(s_ovrTexW, s_ovrTexH);
+                    if (wantW > 0 && (g_viewer.baseW < 1.0f ||
+                                      std::abs(g_viewer.baseW - wantW) > 0.5f))
                         g_viewer.baseW = wantW;
                     float newBaseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
                     if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {

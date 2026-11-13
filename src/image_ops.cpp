@@ -1244,6 +1244,7 @@ void showImage(int idx) {
             v.currentSource = newSource;
             v.videoFullscreen = false;
             v.displayMode = 0;
+            v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志，防残留
             v.needsUpdate = true;
             // 延迟初始化期间也给出占位尺寸，避免歌词短暂出现在正中
             if (isMusic && v.baseH < 1.0f) {
@@ -1322,6 +1323,7 @@ void showImage(int idx) {
         v.isMusic = isMusic;
         v.videoFullscreen = false;
         v.displayMode = 0;
+        v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志，防残留
         v.needsUpdate = true;
         if (isMusic && media::musicCoverAvailable()) {
             // 封面提取是纯文件I/O，不依赖MPV播放器加载状态。
@@ -1788,6 +1790,27 @@ void applyZoomFactor(float factor) {
     v.needsUpdate = true;
 }
 
+// 音乐模式封面目标显示宽度（displayMode 感知）— 各封面尺寸自愈点共用：
+// main_dx11.cpp syncDisplayOverrideToViewer(静态/动画接管)、covAnimAdoptFrame、
+// renderer.cpp applyMusicCoverSize。
+// displayMode==2 原始尺寸: 1:1 像素（texW，可超屏，超屏部分拖拽查看）
+// displayMode==1 全屏: 等比适配屏幕（contain）
+// displayMode==0: 配置宽度（musicCoverDisplayWidth，受屏宽上限约束）
+float musicCoverTargetWidth(int texW, int texH) {
+    auto& v = g_viewer;
+    if (texW <= 0 || texH <= 0) return 0.0f;
+    if (v.displayMode == 2)
+        return (float)texW;   // 原始尺寸 1:1
+    if (v.displayMode == 1) {
+        // 全屏等比适配（contain）；旋转由渲染 MVP 处理，此处按纹理原生宽高比
+        float ratio = std::min((float)v.screenW / (float)texW,
+                               (float)v.screenH / (float)texH);
+        return (float)texW * ratio;
+    }
+    float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
+    return std::min((float)media::musicCoverDisplayWidth(), maxW);
+}
+
 // 原始尺寸显示(100%缩放) — 右键菜单"图片显示"子菜单与
 // original_size 快捷键(默认Y, 键鼠设置可自定义)共用入口
 void showOriginalSize() {
@@ -1806,6 +1829,119 @@ void showOriginalSize() {
     float ow, oh;
     v.computeOriginalSize(ow, oh);
     if (ow > 0) { v.baseW = ow; v.baseH = oh; }
+    if (v.isMusic) {
+        // 音乐模式：当前尺寸模式下封面底部锚定面板（offsetY≠0），沿用到
+        // 原始尺寸会导致画面出屏 — 归零居中，与每帧自愈目标(musicCoverTargetWidth)一致
+        v.offsetX = 0;
+        v.offsetY = 0;
+        v.targetOffsetX = 0;
+        v.targetOffsetY = 0;
+        v.offsetAnimating = false;
+    }
+    v.needsUpdate = true;
+}
+
+// 全屏显示模式三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
+// — F键(toggle_fullscreen)、右键菜单"切换全屏"、双击(非音乐)共用入口
+void cycleDisplayMode() {
+    auto& v = g_viewer;
+    // ── 音乐模式：封面 baseW 受每帧宽度自愈管理（musicCoverTargetWidth），
+    //    三态切换直接落位到自愈目标，自愈零偏差不触发二次纠偏/offsetY补偿跳变
+    if (v.isMusic) {
+        if (v.displayMode == 0) {
+            v.savedScale = v.scale;
+            v.savedOffsetX = v.offsetX;
+            v.savedOffsetY = v.offsetY;
+        }
+        v.displayMode = (v.displayMode + 1) % 3;
+        v.videoFullscreen = (v.displayMode == 1);
+        // 面板自动隐藏(music_control_panel)等依赖此标志
+        v.musicFullscreen = (v.displayMode == 1);
+        if (v.displayMode == 0) {
+            // 恢复用户缩放与位置（saved* 布局下 baseW 即自愈目标宽，自洽）
+            v.scale = v.savedScale;
+            v.offsetX = v.savedOffsetX;
+            v.offsetY = v.savedOffsetY;
+        } else {
+            // 全屏/原始尺寸：居中显示（封面底部锚定语义不适用）
+            v.scale = 1.0f;
+            v.offsetX = 0;
+            v.offsetY = 0;
+        }
+        float wantW = musicCoverTargetWidth(v.currentTexW, v.currentTexH);
+        if (wantW > 0) {
+            v.baseW = wantW;
+            v.baseH = wantW * (float)v.currentTexH / (float)v.currentTexW;
+        }
+        v.targetScale = v.scale;
+        v.targetOffsetX = v.offsetX;
+        v.targetOffsetY = v.offsetY;
+        v.offsetAnimating = false;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
+    // ── 图片/视频
+    if (v.displayMode == 0) {
+        // 当前尺寸 → 全屏：保存状态
+        v.savedScale = v.scale;
+        v.savedOffsetX = v.offsetX;
+        v.savedOffsetY = v.offsetY;
+        v.scale = 1.0f;
+        v.offsetY = 0;
+        float fbw, fbh;
+        v.computeFullscreenSize(fbw, fbh);
+        if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
+            float dispW = v.isRotated90() ? fbh : fbw;
+            if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
+        }
+        v.displayMode = 1;
+        v.videoFullscreen = true;
+    } else if (v.displayMode == 1) {
+        // 全屏 → 原始尺寸(100%)：若当前已接近 100% 则直接回到当前尺寸
+        float natW, natH;
+        v.computeOriginalSize(natW, natH);
+        if (natW > 0) {
+            // 显示尺寸 = base * scale；与真实原始尺寸差 <5% 则跳过
+            float curDispW = (v.isRotated90() ? v.baseH : v.baseW) * v.scale;
+            float curDispH = (v.isRotated90() ? v.baseW : v.baseH) * v.scale;
+            float natDispW = v.isRotated90() ? natH : natW;
+            float natDispH = v.isRotated90() ? natW : natH;
+            if (natDispW > 0 && natDispH > 0
+                && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+                v.scale = v.savedScale;
+                v.offsetX = v.savedOffsetX;
+                v.offsetY = v.savedOffsetY;
+                v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+                v.displayMode = 0;
+                v.videoFullscreen = false;
+            } else {
+                v.baseW = natW; v.baseH = natH;
+                v.scale = 1.0f;
+                v.offsetX = v.savedOffsetX;
+                v.displayMode = 2;
+                v.videoFullscreen = false;
+            }
+        } else {
+            v.scale = 1.0f;
+            v.displayMode = 2;
+            v.videoFullscreen = false;
+        }
+    } else {
+        // 原始尺寸 → 当前尺寸：恢复保存的状态
+        v.scale = v.savedScale;
+        v.offsetX = v.savedOffsetX;
+        v.offsetY = v.savedOffsetY;
+        v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+        v.displayMode = 0;
+        v.videoFullscreen = false;
+    }
+    v.targetScale = v.scale;
+    // 同步音乐全屏状态（面板自动隐藏等功能依赖此标志）
+    v.musicFullscreen = (v.displayMode == 1);
     v.needsUpdate = true;
 }
 
@@ -2408,6 +2544,7 @@ void tryCompletePendingVideo() {
                 v.isAnimatedGif = v.pendingVideoIsGif;
                 v.videoFullscreen = false;
                 v.displayMode = 0;
+                v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志
                 v.needsUpdate = true;
                 v.pendingVideoInit = false;
                 v.pendingVideoPath.clear();
@@ -2440,6 +2577,7 @@ void tryCompletePendingVideo() {
     v.isAnimatedGif = v.pendingVideoIsGif;
     v.videoFullscreen = false;
     v.displayMode = 0;
+    v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志
     v.needsUpdate = true;
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();

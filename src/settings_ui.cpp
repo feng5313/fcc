@@ -3368,30 +3368,9 @@ void renderContextMenu() {
         }
       }
       if (ImGui::MenuItem(_("切换全屏"), keybinds().shortcutForAction("toggle_fullscreen").c_str())) {
-        v.videoFullscreen = !v.videoFullscreen;
-        if (v.videoFullscreen) {
-          v.displayMode = 1;
-          v.savedScale = v.scale;
-          v.savedOffsetX = v.offsetX;
-          v.savedOffsetY = v.offsetY;
-          v.scale = 1.0f;
-          v.offsetY = 0;
-          float fbw, fbh;
-          v.computeFullscreenSize(fbw, fbh);
-          if (fbw > 0) {
-            v.baseW = fbw; v.baseH = fbh;
-            float dispW = v.isRotated90() ? fbh : fbw;
-            v.offsetX = (dispW >= v.screenW * 0.8f) ? 0 : v.savedOffsetX;
-          }
-        } else {
-          v.displayMode = 0;
-          v.scale = v.savedScale;
-          v.offsetX = v.savedOffsetX;
-          v.offsetY = v.savedOffsetY;
-          v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-        }
-        v.targetScale = v.scale;
-        v.needsUpdate = true;
+        // (#2690) 三态循环：当前尺寸→全屏→原始尺寸→当前尺寸（与F键/双击共用
+        // cycleDisplayMode；音乐模式按封面自愈目标宽度落位，面板随全屏自动隐藏）
+        cycleDisplayMode();
         ImGui::CloseCurrentPopup();
       }
       {
@@ -4159,6 +4138,9 @@ static void sysSliderInt(const char *label, int *v, int min, int max) {
 // 高度按封面宽高比自适应，并补偿offsetY保持图片底部位置不变（面板/歌词不跳动）。
 static void applyEmbeddedWidthToMusic() {
   if (!g_viewer.isMusic || !g_viewer.dimsLoaded) return;
+  // (#2690) 全屏/原始尺寸模式下宽度由 displayMode 决定(musicCoverTargetWidth)，
+  // 滑条仅影响"当前尺寸"模式的起始显示宽度，退出该模式后生效
+  if (g_viewer.displayMode != 0) return;
   std::string label = media::musicCoverLabel();
   if (label != "fcc.jpg" && label != "fcc.png") return;
   float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW

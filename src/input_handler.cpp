@@ -1163,71 +1163,6 @@ static void processRawInputImpl() {
   }
 }
 
-// 全屏显示模式切换：三态循环 当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-static void toggleFullscreen(ViewerState &v) {
-  if (v.displayMode == 0) {
-    // 当前尺寸 → 全屏：保存状态
-    v.savedScale = v.scale;
-    v.savedOffsetX = v.offsetX;
-    v.savedOffsetY = v.offsetY;
-    v.scale = 1.0f;
-    v.offsetY = 0;
-    float fbw, fbh;
-    v.computeFullscreenSize(fbw, fbh);
-    if (fbw > 0) {
-      v.baseW = fbw; v.baseH = fbh;
-      // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
-      float dispW = v.isRotated90() ? fbh : fbw;
-      if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
-    }
-    v.displayMode = 1;
-    v.videoFullscreen = true;
-  } else if (v.displayMode == 1) {
-    // 全屏 → 原始尺寸(100%)：若当前已接近 100% 则直接回到当前尺寸
-    float natW, natH;
-    v.computeOriginalSize(natW, natH);
-    if (natW > 0) {
-      // 显示尺寸 = base * scale；与真实原始尺寸差 <5% 则跳过
-      float curDispW = (v.isRotated90() ? v.baseH : v.baseW) * v.scale;
-      float curDispH = (v.isRotated90() ? v.baseW : v.baseH) * v.scale;
-      float natDispW = v.isRotated90() ? natH : natW;
-      float natDispH = v.isRotated90() ? natW : natH;
-      if (natDispW > 0 && natDispH > 0
-          && std::abs(curDispW - natDispW) / natDispW < 0.05f
-          && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
-        v.scale = v.savedScale;
-        v.offsetX = v.savedOffsetX;
-        v.offsetY = v.savedOffsetY;
-        v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-        v.displayMode = 0;
-        v.videoFullscreen = false;
-      } else {
-        v.baseW = natW; v.baseH = natH;
-        v.scale = 1.0f;
-        v.offsetX = v.savedOffsetX;
-        v.displayMode = 2;
-        v.videoFullscreen = false;
-      }
-    } else {
-      v.scale = 1.0f;
-      v.displayMode = 2;
-      v.videoFullscreen = false;
-    }
-  } else {
-    // 原始尺寸 → 当前尺寸：恢复保存的状态
-    v.scale = v.savedScale;
-    v.offsetX = v.savedOffsetX;
-    v.offsetY = v.savedOffsetY;
-    v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-    v.displayMode = 0;
-    v.videoFullscreen = false;
-  }
-  v.targetScale = v.scale;
-  // 同步音乐全屏状态（面板自动隐藏等功能依赖此标志）
-  v.musicFullscreen = (v.displayMode == 1);
-  v.needsUpdate = true;
-}
-
 
 // ============================================================================
 // 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
@@ -1498,7 +1433,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
                                           : _("全图布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
-        toggleFullscreen(v);
+        cycleDisplayMode();   // (#2690) 三态循环公共实现(image_ops.cpp)，含音乐模式落位
       } else if (action == "delete_curve") {
         // Shift+D: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
         if (g_overlay.hoverCurveIdx >= 0) {
@@ -4517,7 +4452,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
               !onInfoBarStrip &&
               !plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
                                               (int)cursorPos.y)) {
-            toggleFullscreen(v);
+            cycleDisplayMode();   // (#2690) 双击三态循环公共实现(image_ops.cpp)
           }
         }
         v.lastClickTime = curTime;
