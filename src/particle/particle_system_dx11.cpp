@@ -3817,6 +3817,11 @@ void ParticleSystem::update(float dt) {
         envU.uTypeWindScale[i * 2]     = typeNormalWind_[i][2]; // breezeScale
         envU.uTypeWindScale[i * 2 + 1] = typeNormalWind_[i][3]; // airwaveScale
     }
+    // (#12902七⑥风主令)烟雾不受间歇风: breeze通道=间歇阵风sine包络+恒定风
+    // 并入(softbody L1177), 粒子物理侧per-type归零(间歇脉动=烟体拉扯漂移;
+    // 恒定风效果由场平流uEvolve专供, 涟漪#2518R3同语义); 声浪同豁免
+    envU.uTypeWindScale[(int)ParticleType::Smoke * 2] = 0.0f;
+    envU.uTypeWindScale[(int)ParticleType::Smoke * 2 + 1] = 0.0f;
 
     // 昆虫鼠标交互(uMouse语义见GL版注释)
     envU.uMouse = {env_.mouseWorldX, env_.mouseWorldY, 0.0f, env_.scatterImpulse};

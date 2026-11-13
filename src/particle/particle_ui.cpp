@@ -990,8 +990,10 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   // (#12623⑥⑦)sv5热汽/7炊烟/8黑烟/9燃香=固定位置半径0(精确点发射)
   // sv2蒸气0.05: 贴源窄柱(旧0.08横向散布过宽=蛋形非竖柱)
   // posY语义: 1=屏幕上方0=底(applyEmitterPose case4: e.posY=oy+(emitPosY-0.5)*sh)
-  // (#12623⑦)烟柱类(sv5/7/8/9)=图中心0.5精确点; 云组悬空/贴地语义保留
-  static const float kPosY[10]   = {0.97f,0.97f,0.20f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
+  // (#12902七④)白云0.60/乌云0.55上半居中带(旧0.97顶部+散布0.30→世界y至
+  // +638px, 场域半高仅387px→41%粒子出域顶被裁→有效团614x363横带=
+  // 长条椭圆根因); 烟柱类(sv5/7/8/9)=图中心0.5精确点
+  static const float kPosY[10]   = {0.60f,0.55f,0.20f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
   // #2669 sv0 size 260: 影响半径~100px(配合散布0.22间距42px充分交叠连续场)
   static const float kSize[10]   = {260.f,320.f,135.f,220.f,150.f, 185.f,150.f,90.f,170.f,55.f};
   // count=maxParticles: 云组满上限90连续云面(稀疏=离散团根因)
@@ -2660,8 +2662,19 @@ void ParticleUI::updateAndRender(float dt) {
   {
     // 统一鼠标源(固定频率平滑,帧率无关,与物理帧率无关); valid=false时回退原始缓存值防非DX路径回归
     const auto& msmp = mousesample::get();
-    float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
-    float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
+    float mx = msmp.valid ? (float)msmp.smX : (float)g_viewer.lastMouseX;
+    float my = msmp.valid ? (float)msmp.smY : (float)g_viewer.lastMouseY;
+    // (#12902七②)smX/rawX=屏幕绝对坐标 → 客户区系(getScopeRect=g_viewer
+    // 客户区矩形; 云交互mouseScreenToDxPx同款ScreenToClient — 旧版屏幕系
+    // 直接减客户区scope中心=窗口位置级恒偏移=烟雾交互不对准鼠标根因;
+    // lastMouseX回退=WM_MOUSEMOVE客户区系免转)
+    if (msmp.valid) {
+      POINT mpt{(LONG)msmp.smX, (LONG)msmp.smY};
+      if (g_hwnd && ScreenToClient(g_hwnd, &mpt)) {
+        mx = (float)mpt.x;
+        my = (float)mpt.y;
+      }
+    }
     // 1) 使用scope rect计算图片中心 (屏幕坐标)
     float sLeft, sTop, sRight, sBottom;
     getScopeRect(sLeft, sTop, sRight, sBottom);
@@ -2678,8 +2691,16 @@ void ParticleUI::updateAndRender(float dt) {
     float myRel = scopeCy - my;
     // #2503 raw光标同映射(破裂扫掠轨迹专用): 源=未平滑rawX/Y
     // (快扫物理路径1:1, 无τ滞后/削角; 平滑链继续供吸引/驱散力)
-    float rmx = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
-    float rmy = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+    // (#12902七②)rawX同屏幕绝对坐标→客户区系(同上方smX转换)
+    float rmx = msmp.valid ? (float)msmp.rawX : (float)g_viewer.lastMouseX;
+    float rmy = msmp.valid ? (float)msmp.rawY : (float)g_viewer.lastMouseY;
+    if (msmp.valid) {
+      POINT rpt{(LONG)msmp.rawX, (LONG)msmp.rawY};
+      if (g_hwnd && ScreenToClient(g_hwnd, &rpt)) {
+        rmx = (float)rpt.x;
+        rmy = (float)rpt.y;
+      }
+    }
     if (flipMouse)
       rmx = 2.0f * scopeCx - rmx;
     float rmxRel = rmx - scopeCx;
@@ -5817,6 +5838,14 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeX = emitR;
       e.sizeY = emitR;
       e.sizeZ = 40.0f;
+      // (#12902七④)烟雾z向散布=团簇3D化(打破z=0平面薄饼=白云乌云椭圆
+      // 根因; cs_emit_mid DiskXY按type12消费z): 团状(白云/乌云/毒气/酸雾)
+      // 0.6×R / 柱状窄0.3×R(蒸气/热汽及烟组用户调半径时)
+      if (st == (int)ParticleType::Smoke) {
+        int ssvS = (s.paramTexIdx > 0) ? (s.paramTexIdx - 1) : -1;
+        bool pillar = (ssvS == 2 || ssvS == 5 || ssvS >= 7);
+        e.sizeZ = emitR * (pillar ? 0.3f : 0.6f);
+      }
     } else if (isFish) {
       // 鱼固定位置半径0 → 出生点=(x,y)单点 + 活动范围
       // 全图。size哨兵0: cs_emit圆盘公式退化单点; cs_physics域钳
@@ -7386,8 +7415,17 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     // 世界=RT域原点屏心 → 屏幕坐标减屏心后×k (Y翻转向正);
     // mouseInside保持显示域判定(屏幕内外语义, 与比例无关)
     const auto &msmp = mousesample::get();
-    float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
-    float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
+    float mx = msmp.valid ? (float)msmp.smX : (float)g_viewer.lastMouseX;
+    float my = msmp.valid ? (float)msmp.smY : (float)g_viewer.lastMouseY;
+    // (#12902七②)FS段同款: smX屏幕绝对坐标→客户区系(winW/H=窗口客户区
+    // 显示空间; 旧版屏幕系直接减窗口中心=窗口位置级恒偏移)
+    if (msmp.valid) {
+      POINT mpt{(LONG)msmp.smX, (LONG)msmp.smY};
+      if (g_hwnd && ScreenToClient(g_hwnd, &mpt)) {
+        mx = (float)mpt.x;
+        my = (float)mpt.y;
+      }
+    }
     // FS层翻转轴=图像显示中心(dx11FsOverlayPresent同轴, 非窗口
     // 中心) — 鼠标X同轴镜像后交互贴合光标; 镜像后越出[0,winW]即视觉死区
     // (该侧FS层本就无镜像内容), inside=false语义正确
@@ -7399,8 +7437,16 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     env.mouseWorldY = ((float)winH * 0.5f - my) * k;
     // #2503 raw光标同映射(破裂扫掠轨迹专用, FS实例世界=RT域原点屏心)
     {
-      float rmx = msmp.valid ? msmp.rawX : (float)g_viewer.lastMouseX;
-      float rmy = msmp.valid ? msmp.rawY : (float)g_viewer.lastMouseY;
+      float rmx = msmp.valid ? (float)msmp.rawX : (float)g_viewer.lastMouseX;
+      float rmy = msmp.valid ? (float)msmp.rawY : (float)g_viewer.lastMouseY;
+      // (#12902七②)rawX同屏幕绝对坐标→客户区系(同上方smX转换)
+      if (msmp.valid) {
+        POINT rpt{(LONG)msmp.rawX, (LONG)msmp.rawY};
+        if (g_hwnd && ScreenToClient(g_hwnd, &rpt)) {
+          rmx = (float)rpt.x;
+          rmy = (float)rpt.y;
+        }
+      }
       if (flipMouse)
         rmx = 2.0f * axisScreenX - rmx;
       env.cursorRawX = (rmx - (float)winW * 0.5f) * k;

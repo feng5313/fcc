@@ -15,7 +15,7 @@
 // ============================================================================
 Texture3D<float4> fieldT : register(t47);  // 烟雾3D密度场(kTSmokeField; 演化后ping)
 Texture3D<float4> noiseT : register(t48);   // 天空云噪声3D 128³+mip(kTSmokeNoise桥接共享)
-Texture2D<float4> waterT : register(t49);   // (#12795)水面mask R8(水区=1; 海洋3D水面分割)
+Texture2D<float4> waterT : register(t49);   // (#12902七⑩)已废: 旧2D水面mask(3D海面水平面判断不再采样; 绑定保留防槽位漂移)
 SamplerState sampF : register(s0);          // linear+clamp
 SamplerState sampN : register(s1);          // linear+wrap
 
@@ -59,22 +59,13 @@ float4 fieldAt(float3 wp) {
     return fieldT.SampleLevel(sampF, uvw, 0);
 }
 
-// (#12795)水下裁剪: 世界px→屏幕frag(y下)→mask矩形旋转逆变换采样;
-// 水区(>0.5)=3D水面下方→密度0(海洋水面=吸收边界, 场内水下密度不渲染;
-// 与CPU computeEmitterWaterFish同源变换)
-// (#12623⑤)RT半宽(uWaterRect[1].w/uStampCol.w): 域外扩后世界→frag映射
-// 仍按RT(图片AABB)非场域
-float waterMaskAt(float3 wp) {
-    if (uWaterRect[1].z < 0.5) return 0.0;
-    float fx = wp.x + uWaterRect[1].w;
-    float fy = uStampCol.w - wp.y;
-    float dx = fx - uWaterRect[0].x, dy = fy - uWaterRect[0].y;
-    float lx = uWaterRect[1].x * dx + uWaterRect[1].y * dy;
-    float ly = -uWaterRect[1].y * dx + uWaterRect[1].x * dy;
-    float u = lx / (2.0 * uWaterRect[0].z) + 0.5;
-    float v = ly / (2.0 * uWaterRect[0].w) + 0.5;
-    if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) return 0.0;
-    return waterT.SampleLevel(sampF, float2(u, v), 0).r;
+// (#12902七⑩风主终裁定)3D海洋水面下无烟: 海面=世界y水平面(uWaterRect[0].x
+// =CPU传RT半高×(1-2×水面顶v)), wp.y<海面y=3D水下→密度0(步进skip)。
+// 无海洋/无水面mask(uWaterRect[1].z=0)则无限制。
+// 旧2D屏幕mask矩形裁剪(wp→屏幕frag→mask采样)=屏幕水线以下全裁, 近海面
+// 上方3D空间的烟也被裁=残缺区形状随mask的狗屎根因, 已彻底废除
+bool underOcean(float3 wp) {
+    return uWaterRect[1].z > 0.5 && wp.y < uWaterRect[0].x;
 }
 
 // 烟雾密度链(ps_clouds cloudShape完整移植, px域标定):
@@ -82,8 +73,6 @@ float waterMaskAt(float3 wp) {
 // coverage门 → detail侵蚀(高度反转) → 高度pow。hf=域内竖向0..1(底密顶絮)。
 // 基础细胞域720px周期(worley12→细胞~60px); detail域400px; lobes域600px。
 float smokeShape(float3 wp, float lod, float hf) {
-    float dens = min(fieldAt(wp).w, 1.35);
-    if (dens <= 0.02) return 0.0;
     int svSel = (int)(uMouse.y + 0.5);
     // (#12797)覆盖率(vfxB, 云层coverage同语义): 门控场密度→可见烟比例;
     // 0=只余最浓核残丝, 1.5=全场覆盖(旧splat半径缩放语义已移除)
@@ -95,19 +84,22 @@ float smokeShape(float3 wp, float lod, float hf) {
     // 完全绕过云雕刻链(coverage门+PW细胞+detail=积云形态学, 雾被雕成
     // 积云排根因); 760px低频噪声只做大尺度起伏(雾无瓣/无细胞结构);
     // 幅度0.10: od≈d×extK×160px厚带≈1.2→T≈0.30纱幕半透
+    float4 fv0 = fieldAt(wp);   // 粗判+warp后精采双用途(性能: 空区零morph采样)
     if (svSel == 3) {
+        float dens = min(fv0.w, 1.35);
         // y域×2拉伸=柔缓billow柱状起伏(纯平面白涂 smear 根因消)
         float m = noiseT.SampleLevel(sampN,
             wp * float3(1.0 / 420.0, 1.0 / 840.0, 1.0 / 420.0), lod).r;
         float gate = skRemap(dens * covK, 0.10, 0.65, 0.0, 1.0);
         return gate * lerp(0.30, 1.0, m) * 0.024;
     }
+    if (fv0.w <= 0.02) return 0.0;
     // 域180px: 瓣特征~60px=团内碎瓣花椰菜(旧300px瓣~100px太大=圆弧平滑泼溅
     // 贴纸根因; 云层weather特征尺度≈云团尺度同构→我们团~150-350px配60px碎瓣)
     // 纹理域风锁定(云层L120同构)形态随体
     float2 wq = (wp.xy - uEvolve.xy * uMouse.w) * (1.0 / 180.0);
     // morph演化(云层L136-142直译: 双固定偏移场cos包络crossfade=天气图原地
-    // 重组; uMouse.x=morph相位速度(云组vfxC变化速度×0.15云层标定), 0=冻结)
+    // 重组; uMouse.x=morph相位速度(云组vfxC变化速度×0.5标定), 0=冻结)
     float mfade = 0.5 - 0.5 * cos(uMouse.w * uMouse.x * 6.2831853);
     float2 morphA = float2(
         noiseT.SampleLevel(sampN, float3(wq * 0.55 + 5.2, 0.37), 0).r,
@@ -116,6 +108,18 @@ float smokeShape(float3 wp, float lod, float hf) {
         noiseT.SampleLevel(sampN, float3(wq * 0.55 + 77.3, 0.37), 0).r,
         noiseT.SampleLevel(sampN, float3(wq * 0.55 + 41.9, 0.37), 0).r) - 0.63;
     float2 mOff = lerp(morphA, morphB, mfade);
+    // (#12902七①)密度场warp(云层wdq=(wq+morph*0.8)直译): 烟团轮廓=splat堆积
+    // 形态, morph必须作用于场采样坐标才有"云演化"级形态重组(旧版只warp
+    // 瓣/细胞/detail噪声相位=轮廓静止=变化速度毫无效果根因)。
+    // 0.8×wq域(180px)直译但幅度收敛60px(144px≈团尺度全幅=剪切变形放射感;
+    // 60px=明显形态重组不破坏团簇)
+    // (#12902七⑨)warp边缘衰减: warp偏移把采样点推出密度区/场域=团缘残缺
+    // 硬边根因 — 距域边60px内幅度线性归零(warp只重组内部形态, 不制造边界)
+    float2 warpEd = saturate(min(uDomain.xy - abs(wp.xy), 60.0) / 60.0);
+    float warpK = min(warpEd.x, warpEd.y);
+    float dens = min(fieldAt(
+        float3(wp.xy + mOff * 60.0 * warpK, wp.z)).w, 1.35);
+    if (dens <= 0.02) return 0.0;
     float2 wq2 = wq + mOff * 0.8;
     // lobes=PW团簇瓣场(r μ0.63): 起伏调制coverage; mip0 crisp采样(旧mip1
     // 柔化=轮廓羽状糊边根因); 谷地深切割出团内裂隙明暗结构
@@ -151,16 +155,14 @@ float smokeShape(float3 wp, float lod, float hf) {
     float n = nT.r;
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
-    // (#12623④)云型竖向包络(ps_clouds L143-155直译): g=底入smoothstep-
-    // 顶蚀smoothstep — sv0白云=积云塔(平底缓入0.01-0.0625+0.78-1.0顶蚀=
-    // 圆塔顶花椰菜); sv1乌云=层积云厚层(0.02-0.20入+0.48-0.625顶蚀=
-    // 高覆盖雨云扁平体); 其余变体宽包络(仅防顶底漏不干预形态)
-    float4 gGrad = (svSel == 0) ? float4(0.01, 0.0625, 0.78, 1.00)
-                  : (svSel == 1) ? float4(0.02, 0.20, 0.48, 0.625)
-                  : float4(0.02, 0.30, 0.60, 0.95);
-    float gEnv = smoothstep(gGrad.x, gGrad.y, hf) - smoothstep(gGrad.z, gGrad.w, hf);
-    // coverage门(ps_clouds L242/246同式: base×g入remap门限1-wc)
-    base = skRemap(base * gEnv, 1.0 - wc, 1.0, 0.0, 1.0);
+    // (#12902七④)gEnv竖向包络彻底删除: 任何以**全屏hf**为基准的竖向窗
+    // 都会随机裁切用户任意摆放的烟体(posY/半径任意→hf分布全域) — 顶蚀
+    // 窗吃掉烟体上部=横带压缩(长条形根因之三)。平底凸顶形态由detail
+    // 高度反转(底侵蚀)+高度pow承担; hf仅用于光照ambSkyK/侵蚀幅度调制
+    // (#12902七②终极根因)vs_smoke_tri uv.y翻转为像素同向+PSMain wxy.y=
+    // (uv.y-0.5): 屏幕顶=世界y+(全链同向, S3/S3b恒等无翻转)
+    // coverage门(ps_clouds L242/246同式: base入remap门限1-wc)
+    base = skRemap(base, 1.0 - wc, 1.0, 0.0, 1.0);
     // 幅度封顶0.6(云层0.35按km程标定; 我们近景程~80px, d均值~0.15→od仅3=
     // 整团都在薄缘亮区=发光棉球+亮边环绕贴纸根因; ×补偿→核心od≈8暗核/
     // 缘od<1窄亮环/中间od2-6明暗带并存)
@@ -195,19 +197,21 @@ float smokeShape(float3 wp, float lod, float hf) {
 }
 
 float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
-    // (#12623⑤)像素→世界映射按RT半宽(图片AABB; 场域已外扩10%余量,
-    // volRT像素网格=RT像素, 若用场域映射会整体放大1.1倍错位)
-    float2 wxy = float2(i.uv.x - 0.5, 0.5 - i.uv.y)
+    // (#12902七②终极根因)vs_smoke_tri全屏三角: clip y+1=屏幕顶对应uv.y=1
+    // → 屏幕顶uv.y=1。旧(0.5-uv.y)映射→屏幕顶=世界y负=**march屏幕y整体镜像**
+    // (交互烟带位置镜像/白云emitter竖位镜像/hf上下颠倒/rd.y与sunDir反向)。
+    // 修正: 屏幕顶=世界y+(uv.y-0.5); x向无镜像(uv.x=0=clip x-1=左)不变
+    float2 wxy = float2(i.uv.x - 0.5, i.uv.y - 0.5)
                * float2(uWaterRect[1].w, uStampCol.w) * 2.0;
     float wz = uDomain.z;
     const int K = clamp((int)uMarch.y, 4, 24);
-    // 像素视线方向rd(伪FOV投影: 屏幕边缘斜穿场→cosT随像素变=方向性明暗带
-    // 随位置变化, 与云层rd沿dome逐texel变化同构; 旧rd恒(0,0,1)=相位全场
-    // 均匀→明暗带不随位置变+银边环绕全轮廓=贴纸cue根因)
-    float3 rd = normalize(float3(wxy, wz * 2.0));
-    rd.z = max(rd.z, 0.25);   // 掠射下限防边缘程爆炸
-    rd = normalize(rd);
-    float dz = (wz * 2.0) / ((float)K * rd.z);   // 沿rd步长(z分量覆盖±wz域)
+    // (#12902七⑦)视线垂直化rd=(0,0,1): 旧伪FOV rd.xy∝像素位置(边缘视线斜穿
+    // ~82°) — 薄密度层内视线xy路径=径向~1.1×RT半宽(边缘560px)=密度沿径向
+    // 涂抹=「图片中心放射样」根因; 云层ps_clouds亦为层垂直march(渲染方式
+    // 对齐=风主#12902③诉求)。相位cosT用垂直视线, 方向性明暗由sunDir+锥形
+    // 光od采样提供。
+    float3 rd = float3(0.0, 0.0, 1.0);
+    float dz = (wz * 2.0) / (float)K;   // 垂直步长恒定(z覆盖±wz域)
     float3 sunDir = normalize(uSun.xyz + float3(1e-5, 1e-5, 0.0));
 
     // ── 光照三色(ps_clouds L345-382直译) ──
@@ -273,15 +277,21 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
 
     float T = 1.0;
     float3 Lacc = 0;
+    // (#12902七③)累进变步长(云层L483直译: 黄金比低差异序列逐步抖动去行相干
+    // — 恒定步长下同一图像行rd相同→采样相位沿行相干→体素/细胞周期噪声被
+    // 拉直=暗部摩尔纹/横纹根因; 步长系数均值1.0总程不变, per-pixel静态ign
+    // 帧间稳定)
+    float tAcc = dz * ign;
     [loop] for (int k = 0; k < K; k++) {
-        // 沿rd步进: 起点屏幕平面z=-wz, 步长dz(z分量覆盖域深)+静态抖动
-        float3 wp = float3(wxy, -wz) + rd * (dz * ((float)k + ign));
+        // 沿rd步进: 起点屏幕平面z=-wz+静态抖动, 步长黄金比变步(云层同款)
+        float3 wp = float3(wxy, -wz) + rd * tAcc;
+        tAcc += dz * (0.82 + 0.36 * frac(ign * 7.31 + (float)k * 0.618034));
         // hf=域内竖向0..1(底密顶絮剖面)
         float hf = saturate((wp.y + uDomain.y) / (uDomain.y * 2.0));
         float d = smokeShape(wp, mip, hf);
         if (d <= 0.005) continue;
-        // (#12795)海洋3D水面下方无烟(水面=分割边界; 每步采样只在有密度处)
-        if (waterMaskAt(wp) > 0.5) continue;
+        // (#12902七⑩)3D海洋水面下无烟(海面世界y水平面比较)
+        if (underOcean(wp)) continue;
         // 变体色: splat场rgb/a(splat端per-variant albedo: 乌云暗灰/毒气黄绿/…)
         float4 fCol = fieldAt(wp);
         float3 albedo = fCol.rgb / max(fCol.w, 1e-4);

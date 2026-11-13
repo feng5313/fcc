@@ -2550,11 +2550,19 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // env_.globalWind同系) z=升腾(vfxC烟组0~10→0~80px/s)
         float bk = std::clamp(smokeBrushK_, -1.0f, 1.0f);
         if (GetAsyncKeyState(VK_SHIFT) & 0x8000) bk = -bk * 2.0f;   // Shift=驱散加倍(云交互#2663二十三轮同款)
-        // (#12796)风力/声浪: 场平流=全局风+微风+声浪合成(粒子物理同源受力;
-        // 场记忆与粒子同向漂移=烟体连贯; 微风z分量=3D深度→屏幕域只取x)
-        sc.uEvolve[0] = env_.globalWindX * 4.0f
-                      + env_.breezeWindX * 30.0f + env_.airwaveWindX * 12.0f;
-        sc.uEvolve[1] = env_.globalWindY * 4.0f;
+        // (#12902七⑥风主令)烟雾场平流=**恒定风only**(间歇风脉动=烟体拉扯
+        // 漂移+边界堆积根因; 声浪同不进 — 涟漪#2518R3同语义先例):
+        // getBreezeSteadyForce*=纯恒定分量(s_steady, 不含阵风sine包络),
+        // 线性化同updateGlobalWindEnv量纲(tanh(mag*10)*6), ×4=原globalWind倍率
+        {
+            float sx = getBreezeSteadyForceX(), sz = getBreezeSteadyForceZ();
+            float sMag = std::sqrt(sx * sx + sz * sz);
+            float sN = (sMag > 1e-7f) ? std::tanh(sMag * 10.0f) * 6.0f : 0.0f;
+            float wx = (sMag > 1e-7f) ? sx / sMag * sN : 0.0f;
+            float wy = (sMag > 1e-7f) ? -sz / sMag * sN : 0.0f;  // Y=-Z投影(同updateGlobalWindEnv)
+            sc.uEvolve[0] = wx * 4.0f;
+            sc.uEvolve[1] = wy * 4.0f;
+        }
         // 云组=固定升腾表(sv2蒸气3.5×8=28px/s竖团上升/其余近零悬浮贴地);
         // 烟组=固定升腾表(原滑条默认值语义)
         sc.uEvolve[2] = kRiseK[svSel] * 8.0f;
@@ -2648,17 +2656,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             sc.uStampCol[1] = std::max(cg, 0.02f);
             sc.uStampCol[2] = std::max(cb, 0.02f);
         }
-        // (#12795)水面mask矩形(march端水下裁剪; 与computeEmitterWaterFish
-        // 同源几何: 屏幕frag系y下+旋转矩形)
-        sc.uWaterRect[0][0] = waterMaskCenterX_;
-        sc.uWaterRect[0][1] = waterMaskCenterY_;
-        sc.uWaterRect[0][2] = waterMaskDispW_ * 0.5f;
-        sc.uWaterRect[0][3] = waterMaskDispH_ * 0.5f;
-        sc.uWaterRect[1][0] = waterMaskCosR_;
-        sc.uWaterRect[1][1] = waterMaskSinR_;
+        // (#12902七⑩风主终裁定)3D海洋水面: 海面=世界y水平面 = RT半高×
+        // (1-2×水面顶v)(waterSpanTop_: mask首含水行v, v=0=图顶=世界y+RT半高;
+        // 波浪起伏在烟尺度可忽略) — march端 wp.y<海面y=3D水下无烟。
+        // 旧2D屏幕mask矩形裁剪=屏幕水线以下全裁(近海面上方3D空间的烟也被
+        // 裁)=残缺区形状随mask的狗屎根因, 已彻底废除
+        sc.uWaterRect[0][0] = (float)std::max(screenH_, 2) * 0.5f
+                            * (1.0f - 2.0f * waterSpanTop_);
         sc.uWaterRect[1][2] = (waterMaskActive_ && waterMaskTex_) ? 1.0f : 0.0f;
-        // (#12623⑤)RT半宽(uWaterRect[1].w/uStampCol.w): march像素映射与
-        // 水面mask换算按图片AABB, 场域已外扩10%
+        // (#12623⑤)RT半宽(uWaterRect[1].w/uStampCol.w): march像素映射按
+        // 图片AABB, 场域已外扩10%
         sc.uWaterRect[1][3] = (float)std::max(screenW_, 2) * 0.5f;
         sc.uStampCol[3] = (float)std::max(screenH_, 2) * 0.5f;
         uploadCb(gpu_->cbSmokeCloud, &sc, sizeof(sc));

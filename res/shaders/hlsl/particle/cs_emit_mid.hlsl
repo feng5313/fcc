@@ -21,6 +21,9 @@
         float a=rnd()*6.2832,r=sqrt(rnd());
         if(uint(e.typeParams.x)==4u) r=0.0;
         pos+=float3(cos(a)*r*sz.x,sin(a)*r*sz.y,0.0);
+        // (#12902七④)烟雾出生z向散布: 打破z=0平面薄饼(旧场厚度仅2×球半径
+        // 扁盒=白云乌云椭圆根因); sz.z=CPU端per-variant竖比(团状0.6/柱状0.3)
+        if(uint(e.typeParams.x)==12u) pos.z+=(rnd()-0.5)*sz.z;
     }
     float3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+float3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
