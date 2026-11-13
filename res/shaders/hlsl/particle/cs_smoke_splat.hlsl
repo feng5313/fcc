@@ -87,15 +87,11 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
         lStr = clamp(emitters[emId].lightParams.z, 0.0, 1.0);
     }
     int sv = clamp((int)texIdx - 122, 0, 9);
-    bool cloudGrp = (sv < 5);
-    // 云组size重映射(vs_particle_mesh 643-655同源: uTypeVfx[12].w×seed
-    // [30%,100%]; uMarch.z=vfxD) — S1与VS半径语义一致, vfxD滑条即时生效
-    if (cloudGrp) {
-        float seed = pdF(base + 13);
-        float szHi = max(uMarch.z, 0.0);
-        float tSz = frac(seed * 0.01713 + seed * 0.00137);
-        size = clamp(lerp(szHi * 0.30, szHi, tSz), 0.0, 1000.0);
-    }
+    const bool cloudGrp = (sv < 5);
+    // (#12902①根修)云组size重映射已删: uMarch.z=vfxD(0~1.5归一化域)覆盖
+    // 粒子px域size(260)→lerp(0.24,0.8)亚像素崩塌=云组完全不显示根因。
+    // size=发射端锚定(cs_emit_post: 云烟统一lerp(D*0.3,D,rnd))+CS物理生长,
+    // S1/VS/物理三端同源, 不再重算覆盖。
     // 寿命淡入淡出(前25%/后25%); sv2/sv5蒸气出生快淡入0.10(25%×8s=2s×
     // 42px/s=84px源区过淡=柱基与水面脱节根因; 快淡入锚定源头)
     float lifeR = (initLife > 0.5 && initLife < 9e4) ? clamp(life / initLife, 0.0, 1.0) : 1.0;

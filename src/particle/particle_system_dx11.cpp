@@ -3800,15 +3800,9 @@ void ParticleSystem::update(float dt) {
             }
         }
     }
-    // 烟雾(升腾系): vfxC升腾速度→buoyancy[12], vfxB扩散速度→buoyancy[13]
-    // 放循环外: typeBuoyancy[13]会被 i==13 迭代清零(详见GL版注释)
-    {
-        int smokeI = (int)ParticleType::Smoke;
-        envU.uTypeBuoyancy[smokeI] =
-            std::clamp(typeVfx_[smokeI][2], 0.0f, 10.0f);   // vfxC升腾速度(0~10)
-        envU.uTypeBuoyancy[smokeI + 1] =
-            std::clamp(typeVfx_[smokeI][1], 0.0f, 3.0f);    // vfxB扩散速度
-    }
+    // (#12902②)烟雾vfxC/vfxB→buoyancy传递已删: 扩散速度/升腾速度参数废除,
+    // 统一密度/覆盖率/变化速度(物理端fire_smoke_cloud升腾/生长固定档;
+    // 场平流升腾=render端kRiseK per-variant固定表)
     // 火焰: 「火焰强度」vfxA(0~1.5) → typeBuoyancy[10]
     envU.uTypeBuoyancy[10] =
         std::clamp(typeVfx_[10][0], 0.0f, 1.5f);

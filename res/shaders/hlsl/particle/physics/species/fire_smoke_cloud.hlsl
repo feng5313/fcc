@@ -19,10 +19,11 @@
         // 堆积源点+50px场平流拖尾=雪人双泡根因); 其余sv0/1/3/4云组保持悬浮
         bool smokeGrp = (type==12u && (svS >= 4.5 || svS == 2.0));
         if(smokeGrp){
-            // === 升腾烟系物理(烟组变体: 热汽/酸雾/炊烟/黑烟/燃香) ===
-            // uTypeBuoyancy[3].x=「升腾速度」vfxC(0~10), .y=「扩散速度」vfxB(0~3) (CPU ensureUBO传入)
-            float riseCtrl = clamp(uTypeBuoyancy[3].x, 0.0, 10.0);
-            float growCtrl = clamp(uTypeBuoyancy[3].y, 0.0, 3.0);
+            // === 升腾烟系物理(升腾变体: sv2蒸气/热汽/酸雾/炊烟/黑烟/燃香) ===
+            // (#12902②)扩散速度/升腾速度参数已删(统一密度/覆盖率/变化速度):
+            // 升腾=固定1.0×(原vfxC默认2.0→pow(2/2,1.35)=1.0同值), per-variant
+            // vBase差异化(88/24/58/42/30px/s); 扩散生长=固定0.9档
+            // (原vfxB默认0.9→lerp(0.05,1.30,0.3)=0.43同值)
             // per-variant 基准升速(px/s): 热汽快升, 酸雾缓涌, 烟居中 (#2641新序)
             float vBase = 58.0;
             if(svS < 2.5)       vBase = 42.0; // 蒸气(#2669: 水面稳定冒汽42px/s,
@@ -32,10 +33,8 @@
             else if(svS < 7.5)  vBase = 58.0; // 炊烟
             else if(svS < 8.5)  vBase = 42.0; // 黑烟(旧浓密黑烟)
             else                vBase = 30.0; // 燃香(旧蜡烛余烟)
-            // 升腾滑条映射: 0→0×, 2.0(默认)→1×, 10→4.6× (幂曲线, 低段细腻)
-            // riseMul = (x/2.0)^1.35, x=2→1.0, x=10→4.6
-            // sv2蒸气vfxC=变化速度(0.7=morph演化)非升腾语义→固定1.0×(42px/s)
-            float riseMul = (svS < 2.5) ? 1.0 : pow(max(riseCtrl,0.0) / 2.0, 1.35);
+            // (#12902②)固定升速1.0×(原滑条默认2.0语义等价值)
+            float riseMul = 1.0;
             // 蒸汽车组(sv2蒸气/sv5热汽): 恒速+禁生长(sv2 R74定稿例外推广;
             // sv5沿用旧减速→顶部堆积爆白幽灵头+size生长放大, 同根因)
             bool steamSv = (svS < 2.5 || (svS > 4.5 && svS < 5.5));
@@ -66,7 +65,8 @@
             // 1.35×使满龄quad≈2340px, 与云雾完全同构; 烟团摊开形态主要靠
             // 密度场noise/eRate动态表达, 物理尺寸生长只是辅助。)
             float szBase = max(roll, 4.0); // roll槽=t12发射基准尺寸(irv=0→物理不漂移)
-            float growRate = lerp(0.05, 1.30, growCtrl / 3.0) * (0.45 + 0.55*age);
+            // (#12902②)扩散生长固定0.9档(原vfxB默认0.9语义等价值)
+            float growRate = lerp(0.05, 1.30, 0.9 / 3.0) * (0.45 + 0.55*age);
             // sv2/sv5蒸气不胀: splat核幅度恒定非质量守恒, size↑=注入质量↑
             // →顶部亮宽(与vProf同根因); 蒸气柱宽由粒子半径定恒定
             float szTarget = steamSv ? szBase : szBase * 1.35;

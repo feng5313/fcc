@@ -26,11 +26,12 @@
         else if(pt==10u) psize = clamp(psize, 0.0, 220.0); // 大小滑条0~160, 下限0 (大小0=极小火舌)
         else if(pt==11u || pt==12u){
             // 语义: paramSize = 云絮团块半宽(像素)
-            // (#2641)云雾并入烟雾 — 云组变体(sv0-4)=旧云雾: psize=滑条D锚定
-            // (VS每帧用uTypeVfx[12].w重算); 烟组(sv5-9)=发射随机30%~100%体量
-            // (此后CS按年龄扩散生长, VS不重算)
+            // (#12902①)云烟统一发射式: 随机30%~100%体量(per-particle多样性
+            // 出生定型; 旧云组psize=D恒定+VS/splat端uTypeVfx[12].w重算覆盖
+            // =滑条size失效+vfxD归一化域崩塌双重根因, 重算已全删)
+            // 云组CS物理微胀(0.025)保悬浮团形态; 烟组CS按年龄扩散生长1.35×
             float D=max(e.lifeParams.z, 0.0);
-            if(pt==11u || variant < 5u){
+            if(pt==11u){
                 psize=D;
                 psize=clamp(psize, 0.0, 1500.0);
             } else {

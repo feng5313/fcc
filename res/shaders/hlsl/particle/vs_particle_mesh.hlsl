@@ -640,19 +640,10 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
 #else
         type = uBehaviorAlias(min(type, 63u));
 #endif
-        // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
+        // 烟/雾(#12902①): 云组szHi重算已删 — uTypeVfx[12].w=typeVfx_[12][3]
+        // =tp.sizeBase固定表值(px), 重算覆盖会丢弃发射端滑条D与CS物理生长;
+        // 云烟统一=发射随机30%~100%(cs_emit_post)+CS物理生长, VS零重算。
         if(type==11u || type==12u){
-            // (#2641)云雾并入烟雾: 云组变体(texIdx<127)=旧云雾VS重算;
-            // 烟组=CS物理累积值(含按年龄扩散生长), VS只做临终微胀
-            // (禁用 szHi 重算覆盖 — 那会丢弃「扩散速度」按存续时间的生长)
-            float texIdxEarly = pdF(base+17);
-            bool cloudGrp = (type==11u) || (texIdxEarly < 127.0);
-            if(cloudGrp){
-                float szHi=max(uTypeVfx[12].w, 0.0);
-                float tSz=frac(seed*0.01713+seed*0.00137);
-                size=lerp(szHi*0.30, szHi, tSz);
-                size=clamp(size, 0.0, 1000.0);
-            }
             // 临终微胀: 消散时略散开, 配合 alpha 缓出, 避免「啪」灭
             // 与寿命后25%淡出对齐的微胀
             float fadeOut=smoothstep(0.0, 0.25, vLifeRatio);

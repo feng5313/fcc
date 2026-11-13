@@ -16,6 +16,7 @@
 //   GPU: Compute Shader物理步进 → 顶点着色器(读取SSBO) → 片段着色器(纹理采样)
 //   零CPU回读: 粒子位置永远在GPU内存中
 // ============================================================================
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -1181,8 +1182,13 @@ public:
     void setSmokeBrushK(float k) { smokeBrushK_ = k; }
     float smokeBrushK() const { return smokeBrushK_; }
     // (#12811)烟雾vfx/变体直写(双系统; 见成员注释)
+    // (#12902②)统一语义钳域: vfxA密度/vfxB覆盖率/vfxC变化速度均0~1.5
+    // (旧烟组升腾vfxC 0~10/扩散vfxB 0~3存档值恢复时被钳到新域)
     void setSmokeVfx(float a, float b, float c, float d) {
-        smokeVfx_[0] = a; smokeVfx_[1] = b; smokeVfx_[2] = c; smokeVfx_[3] = d;
+        smokeVfx_[0] = std::clamp(a, 0.0f, 1.5f);
+        smokeVfx_[1] = std::clamp(b, 0.0f, 1.5f);
+        smokeVfx_[2] = std::clamp(c, 0.0f, 1.5f);
+        smokeVfx_[3] = d;
     }
     void setSmokeVariantIdx(int sv) { smokeVariantSel_ = sv; }
     float weatherLightG() const { return weatherLightG_; }

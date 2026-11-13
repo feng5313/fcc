@@ -2500,11 +2500,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             sc.uInject[0] = 1.0f - expf(-sdt / 0.5f);   // kIn稳态注入
             sc.uInject[1] = (float)emN;
             // (#12811)UI直写优先(多emitter共存时typeVfx_后写覆盖=滑条失效根因)
-            sc.uInject[2] = smokeVfx_[0] >= 0.0f ? smokeVfx_[0] : typeVfx_[12][0];   // vfxA密度
-            sc.uInject[3] = smokeVfx_[1] >= 0.0f ? smokeVfx_[1] : typeVfx_[12][1];   // vfxB覆盖率
+            // (#12902②)钳域0~1.5: 旧烟组升腾vfxC(0~10)/扩散vfxB(0~3)存档
+            // 残值经typeVfx_回落路径恢复时统一到新语义域
+            sc.uInject[2] = smokeVfx_[0] >= 0.0f ? smokeVfx_[0]
+                          : std::clamp(typeVfx_[12][0], 0.0f, 1.5f);   // vfxA密度
+            sc.uInject[3] = smokeVfx_[1] >= 0.0f ? smokeVfx_[1]
+                          : std::clamp(typeVfx_[12][1], 0.0f, 1.5f);   // vfxB覆盖率
         }
         // (#12811)vfxC/vfxD同源直写(升腾/变化速度/szHi)
-        const float smokeVfxC_ = smokeVfx_[2] >= 0.0f ? smokeVfx_[2] : typeVfx_[12][2];
+        const float smokeVfxC_ = smokeVfx_[2] >= 0.0f ? smokeVfx_[2]
+                               : std::clamp(typeVfx_[12][2], 0.0f, 1.5f);
         const float smokeVfxD_ = smokeVfx_[3] >= 0.0f ? smokeVfx_[3] : typeVfx_[12][3];
         // (#2669)当前烟雾变体: UI直写优先(#12811: 扫描首emitter会被共存
         // RPC/其他槽emitter劫持); 兼容emitter.textureIndex=0-based变体索引
@@ -2536,8 +2541,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             }
         }
         if (svSel < 0) svSel = 0;
-        const bool cloudGrp = (svSel >= 0 && svSel < 5);
-        static const float kRiseK[5] = {0.05f, 0.03f, 1.0f, 0.0f, -0.8f};
+        // (#12902②)全10变体固定场升腾表(×8px/s): 升腾速度参数废除后
+        // per-variant语义基准 — 云组{白云悬浮/乌云悬浮/蒸气8/雾贴地0/毒气
+        // 微沉-6.4}; 烟组=原kVfxC默认值{热汽6.4/酸雾4/炊烟44/黑烟36/燃香56}
+        static const float kRiseK[10] = {0.05f, 0.03f, 1.0f, 0.0f, -0.8f,
+                                         0.8f, 0.5f, 5.5f, 4.5f, 7.0f};
         // 风: xy=全局风吹场平流(风主#12708令: 必须计算风力效果; v系y向上与
         // env_.globalWind同系) z=升腾(vfxC烟组0~10→0~80px/s)
         float bk = std::clamp(smokeBrushK_, -1.0f, 1.0f);
@@ -2548,9 +2556,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                       + env_.breezeWindX * 30.0f + env_.airwaveWindX * 12.0f;
         sc.uEvolve[1] = env_.globalWindY * 4.0f;
         // 云组=固定升腾表(sv2蒸气3.5×8=28px/s竖团上升/其余近零悬浮贴地);
-        // 烟组=vfxC升腾滑条0-10×8px/s
-        sc.uEvolve[2] = cloudGrp ? kRiseK[svSel] * 8.0f
-                                 : smokeVfxC_ * 8.0f;
+        // 烟组=固定升腾表(原滑条默认值语义)
+        sc.uEvolve[2] = kRiseK[svSel] * 8.0f;
         sc.uEvolve[3] = bk;
         // ── #2669轨迹stamp稠密化(云交互#2663同款: 沿鼠标轨迹段按间距插值;
         //    带半径=|滑条|·图宽/8 px(下限细线14px); 间距0.2r=4×冗余并集连续;
@@ -2599,7 +2606,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         }
         // 变化速度×0.5(#12811: 云层0.15标定在19s/轮=肉眼不可感; 0.5→
         // vfxC=1.5时1.3s/轮=形态演化清晰可见)
-        sc.uMouse[0] = cloudGrp ? 0.5f * smokeVfxC_ : 0.0f;
+        // (#12902②)全10变体统一变化速度(旧烟组uMouse[0]=0=morph冻结已废)
+        sc.uMouse[0] = 0.5f * smokeVfxC_;
         sc.uMouse[1] = (float)svSel;   // 变体索引0-9(march端per-variant分支: 乌云密实/雾气贴地带…; merge端<5=云组扩散分档)
         sc.uMouse[2] = (float)nSt;   // merge端消费=本帧stamp数
         sc.uMouse[3] = env_.time;
@@ -2611,7 +2619,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         sc.uAmb[2] = weatherLightB_; sc.uAmb[3] = smokeFlash_;
         sc.uMarch[0] = noiseSrv ? 1.0f : 0.0f;
         sc.uMarch[1] = marchK;
-        sc.uMarch[2] = smokeVfxD_;   // 云组szHi(vfxD; S1云组size重映射VS同源)
+        sc.uMarch[2] = smokeVfxD_;   // (#12902①)遗留槽: 云组szHi重映射已删, 无消费
         sc.uMarch[3] = (float)gpu_->smokeVolH;
         // ④轨迹生成色: 自定义色优先, 否则变体经典色(HSL→RGB与splat端
         // splatHsl同构: 饱和色亮帽0.78+亮度增益×(1+0.35lit))

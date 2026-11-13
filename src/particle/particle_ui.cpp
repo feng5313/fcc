@@ -999,9 +999,9 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   static const float kRate[10]   = {12,14,16,14,9, 14,9,9,10,5};
   static const float kSpeed[10]  = {3.5f,3.0f,3.5f,1.6f,2.5f, 3.0f,2.0f,2.5f,3.0f,2.0f};
   static const float kLife[10]   = {7,7,8,9,8, 8,8,10,8,11};
-  // vfxC: 云组(sv0-4)=变化速度0-1.5(→morph形态演化0.15×vfxC相位/s);
-  // 烟组(sv5-9)=升腾速度0-10(×8px/s)
-  static const float kVfxC[10]   = {0.35f,0.30f,0.70f,0.45f,0.60f, 0.8f,0.5f,5.5f,4.5f,7.0f};
+  // vfxC: (#12902②)全10变体=变化速度0-1.5(→morph形态演化0.15×vfxC相位/s;
+  // 烟组旧升腾语义0-10已废除, 升腾=物理端vBase+场平流kRiseK固定表)
+  static const float kVfxC[10]   = {0.35f,0.30f,0.70f,0.45f,0.60f, 0.50f,0.45f,0.60f,0.70f,0.65f};
   count = (int)kCount[ssv];
   rate = kRate[ssv]; size = kSize[ssv]; speed = kSpeed[ssv]; life = kLife[ssv];
   wind = 0.4f; alpha = smokeVariantDefaultAlpha(ssv); radius = kRadius[ssv]; posY = kPosY[ssv];
@@ -4289,18 +4289,12 @@ void ParticleUI::renderUI() {
             break;
           case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 不可达, 同Smoke
           case ParticleType::Smoke:
-            // 合并烟雾: 云组变体(sv0-4白云/乌云/蒸气/雾气/毒气)用云雾滑条语义
-            // (vfxB=体积柔软, vfxC=变化速度0~1.5); 烟组(sv5-9)升腾语义
-            // (随机模型paramTexIdx_=0按烟组显示)
-            if (isSmokeCloudVariant(paramTexIdx_ > 0 ? paramTexIdx_ - 1 : 5)) {
-              la = u8"烟雾密度";
-              lb = u8"烟雾覆盖率";   // (#12797)云层coverage同语义: 门控可见烟比例
-              lc = u8"变化速度";
-            } else {
-              la = u8"烟雾密度";
-              lb = u8"扩散速度";   // vfxB → uTypeBuoyancy[3].y → CS growCtrl(烟团放大快慢)
-              lc = u8"升腾速度";   // vfxC → uTypeBuoyancy[3].x → CS riseCtrl(烟柱上升快慢)
-            }
+            // (#12902②)全10变体统一三参数: 烟雾密度/烟雾覆盖率/变化速度
+            // (热汽/酸雾/炊烟/黑烟/燃香的扩散速度/升腾速度已废除 —
+            // 扩散=物理端固定档, 升腾=per-variant固定表)
+            la = u8"烟雾密度";
+            lb = u8"烟雾覆盖率";   // (#12797)云层coverage同语义: 门控可见烟比例
+            lc = u8"变化速度";
             break;
           default:
             break;
@@ -4324,14 +4318,8 @@ void ParticleUI::renderUI() {
                                 _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
                                   u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
             vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
-            // 合并烟雾: 烟组(sv5-9热汽/酸雾/炊烟/黑烟/燃香)升腾速度0~10,
-            // 云组(sv0-4)变化速度0~1.5 (v58烟雾升腾0~10; #2641并入云组)
-            float vfxCMax = (pt == ParticleType::Smoke &&
-                             !isSmokeCloudVariant(paramTexIdx_ > 0
-                                                      ? paramTexIdx_ - 1
-                                                      : 5))
-                                ? 10.0f
-                                : (isRipple ? 1.0f : 1.5f);
+            // (#12902②)全10变体统一变化速度0~1.5(烟组升腾0~10已废除)
+            float vfxCMax = isRipple ? 1.0f : 1.5f;
             vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
           }
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
@@ -4539,15 +4527,12 @@ void ParticleUI::renderUI() {
           if (pt == ParticleType::CloudMist ||  // (#2641)已并入烟雾(不可达)
               pt == ParticleType::Smoke) {
             if (pSliderWasHovered()) {
-              // 云组变体=云雾语义(变化速度), 烟组=升腾语义
-              if (isSmokeCloudVariant(paramTexIdx_ > 0 ? paramTexIdx_ - 1 : 5))
-                ImGui::SetTooltip(
-                    "%s",
-                    _(u8"内部平流: 0=冻结, 0.5=缓滚, 1.5=翻涌 (非粒子闪现)"));
-              else
-                ImGui::SetTooltip(
-                    "%s",
-                    _(u8"升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"));
+              // (#12902②)全10变体统一: 密度/覆盖率/变化速度
+              ImGui::SetTooltip(
+                  "%s",
+                  _(u8"烟雾密度: 0=不可见, 0.5=半透, 1.5=满浓度; "
+                    u8"烟雾覆盖率: 云层coverage同语义, 控制可见烟团比例; "
+                    u8"变化速度: 形态演化(0=冻结, 0.5=缓滚, 1.5=翻涌)"));
             }
           }
         }
