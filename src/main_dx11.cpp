@@ -6750,8 +6750,10 @@ static int mainImpl(int argc, char** argv) {
                 // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
                 // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
                 // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
-                // 松手从拖动前相位无缝继续 = 零跳变。Intel路径不受影响(渲染照跑)。
-                if (uplwDragFreeze) wDt = 0.0f;
+                // 松手从拖动前相位无缝继续 = 零跳变。
+                // (#2692) DComp手势冻结(dcFreeze)同款冻结 — 特效渲染已整段跳过,
+                // 时钟同步停, 松手零跳变。
+                if (uplwDragFreeze || dcFreeze) wDt = 0.0f;
                 weather::frameUpdate(wDt);
                 weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
                 weather::autoSaveIfChanged(wNow);
@@ -6768,7 +6770,8 @@ static int mainImpl(int argc, char** argv) {
             // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
             // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !(dbgSkip & 1) && !uplwDragFreeze && dx11sky::shouldRun()) {
+                !(dbgSkip & 1) && !uplwDragFreeze && !dcFreeze &&
+                dx11sky::shouldRun()) {
                 g_curStageStr = "sky";
 
                 dx11sky::frame();
@@ -6795,7 +6798,7 @@ static int mainImpl(int argc, char** argv) {
                 doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
                 !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
                 !g_viewer.imageHidden &&  // 隐藏图片时水波后处理不绘制(暂停)
-                !uplwDragFreeze &&        // (#2354风主00:28令) 仅UPLW拖动冻结; DComp拖动特效照常
+                !uplwDragFreeze && !dcFreeze &&  // (#2692) 手势冻结: 特效整段跳过(同UPLW#2642)
                 dx11ripples::shouldRun();
             // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
             // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
@@ -7637,7 +7640,7 @@ static int mainImpl(int argc, char** argv) {
                 partOH = g_dx11.height;
             }
             if (contentReady && s_particleTex && !g_viewer.imageHidden &&
-                !uplwDragFreeze &&   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+                !uplwDragFreeze && !dcFreeze &&   // (#2692) 手势冻结: 粒子不上sceneTex
                 !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
                 // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
                 // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
@@ -7680,9 +7683,12 @@ static int mainImpl(int argc, char** argv) {
             // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
             // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
             // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
+            // (#2692风主令修订) DComp低性能机(特效开启)帧率不足: 手势冻结帧特效
+            // 整段跳过(同UPLW#2642"冻结特效"语义, 快照=含特效完整帧静止保留),
+            // 高性能机不受影响 — dcFreeze仅在拖动/缩放手势窗内激活。
             if (doRender && contentReady && !rippleEditorActive && !g_viewer.imageHidden &&
                 !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
-                !uplwDragFreeze &&  // (#2354) 仅UPLW拖动冻结
+                !uplwDragFreeze && !dcFreeze &&  // (#2692) 手势冻结: 特效整段跳过
                 dx11ocean::shouldRun()) {
                 g_curStageStr = "ocean";
                 dx11ocean::frame();
@@ -7724,6 +7730,7 @@ static int mainImpl(int argc, char** argv) {
             //   本就不绘制, 不存在覆盖问题.
             const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
                                 !g_viewer.imageHidden &&  // 隐藏图片时挂饰不绘制
+                                !dcFreeze &&              // (#2692) 手势冻结: 特效整段跳过
                                 dx11orn::shouldRun();
             // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
             //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
@@ -7731,7 +7738,7 @@ static int mainImpl(int argc, char** argv) {
             if (doRender && contentReady && !editor::isEditorActive() &&
                 !g_viewer.imageHidden &&  // 隐藏图片时摆动后处理不绘制(暂停)
                 !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
-                !uplwDragFreeze &&        // (#2354风主00:28令) 仅UPLW拖动冻结, DComp照常
+                !uplwDragFreeze && !dcFreeze &&  // (#2692) 手势冻结: 特效整段跳过
                 dx11sway::shouldRun()) {
                 g_curStageStr = "sway";  // 临时异常定位标记
                 dx11sway::Params sp;
@@ -8520,7 +8527,7 @@ static int mainImpl(int argc, char** argv) {
                         }
                         particles::g_particleUI->setSceneSnap(snap);
                     }
-                    if (doRender) {
+                    if (doRender && !dcFreeze) {  // (#2692) 手势冻结帧跳过粒子帧核心
                         static bool s_z6FirstPost = false;
                         if (!s_z6FirstPost) {
                             s_z6FirstPost = true;

@@ -3021,6 +3021,15 @@ void dx11CompositeScene() {
         return;
     }
 
+    // (#2692) sceneTex合成路径(特效开启)手势冻结帧: 图片/特效渲染已被主循环
+    // 跳过(sceneTex停留手势前旧帧) — 此处绑sceneTex→清透明+快照按当前手势
+    // 仿射blit(跟手内容), 随后照常出口blit到后备缓冲, ImGui随后直绘BB。
+    // 与直渲分支(上方s_directBB块)同款语义。
+    if (dx11DCompFreezeActive() && g_dx11.rtv) {
+        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        dx11DCompFreezeBlit();   // 内部: 清透明 + 快照仿射blit到当前RT
+    }
+
     // 解绑RT (sceneTex 不能同时作为 RTV 绑定)
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
@@ -3581,6 +3590,7 @@ bool dx11UplwDragFreezeReady() {
 // ============================================================================
 static ID3D11Texture2D* s_dcFreezeTex = nullptr;   // CopyResource目标(裸指针, 所有权归句柄)
 static uint32_t s_dcFreezeHandle = 0;              // render句柄(renderMesh采样)
+static ID3D11RenderTargetView* s_dcFreezeRtv = nullptr;  // (#2692) sceneTex(16F)→8bit收录blit目标
 static int s_dcFreezeW = 0, s_dcFreezeH = 0;
 static bool s_dcFreezeValid = false;        // 快照可用(无栏干净帧)
 static bool s_dcFreezeFrameActive = false;  // 本帧冻结blit(eval权威)
@@ -3596,15 +3606,24 @@ extern "C" void dx11DestroyTexture(uint32_t h);
 static void dcFreezeInvalidate() {
     if (s_dcFreezeHandle) { dx11DestroyTexture(s_dcFreezeHandle); s_dcFreezeHandle = 0; }
     s_dcFreezeTex = nullptr;
+    if (s_dcFreezeRtv) { s_dcFreezeRtv->Release(); s_dcFreezeRtv = nullptr; }
     s_dcFreezeW = s_dcFreezeH = 0;
     s_dcFreezeValid = false;
 }
 
-// 直渲路径手势冻结可用性(判定与dx11UseDirectBackbuf同源条件)。
+// DComp呈现路径手势冻结可用性 — 直渲backbuffer(#2316)与sceneTex合成
+// (#2564, 特效开启)双路径。(#2692) 扩展: 特效开启时直渲路径不存在
+// (dx11UseDirectBackbuf 要求特效全禁)→旧版仅 s_directBB 门控=特效开启
+// 手势无任何冻结保护, 每步全量重渲染24MP≈0.9s/步(xin实测800ms/帧完全不
+// 跟手) — 恢复UPLW#2642同款"冻结特效"语义: 手势期整图+特效整段跳过,
+// 快照仿射blit GPU跟手。UPLW路径排除(自有#2642冻结体系+回读呈现);
+// WARP(fastRenderMode)/HDR/upscaler各自排除。
 // 布料激活图排除: renderMesh通用VS挂deformSRV时quad顶点被布料网格扭曲,
 // 冻结快照blit会花屏 — 布料图手势保持全量渲染原语义(布料=特效链一环)。
 static bool dcFreezePathUsable() {
-    return s_directBB && !g_fastRenderMode && !g_dx11.hdrOut && !s_upscalerFn &&
+    return !g_fastRenderMode && !g_dx11.hdrOut && !s_upscalerFn &&
+           !dx11UplwPresentActive() && g_dx11.swapChain &&
+           (s_directBB || g_dx11.sceneTex) &&
            !editor::isEditorActive() && !g_viewer.imageHidden &&
            g_viewer.textureId != 0 && g_viewer.dimsLoaded &&
            !getSoftBodyDebugState().gpuActive;
@@ -3633,6 +3652,9 @@ bool dx11DCompFreezeEval() {
     }
     if (s_dcFreezeValid) {
         s_dcFreezeFrameActive = true;
+        if (!prev)
+            dbgPrint("[dcFreeze] 手势冻结帧激活 (drag=%d zoom=%d)\n",
+                     (int)g_viewer.isDragging, (int)uplwZoomGestureActive());
         return true;
     }
     // 无快照: 本帧全量渲染(present前SnapshotTry收录), 下帧起冻结
@@ -3662,20 +3684,39 @@ void dx11DCompFreezeSnapshotTry() {
         s_dcFreezeW = g_dx11.width;
         s_dcFreezeH = g_dx11.height;
     }
-    // backbuffer → 快照 (GPU-GPU拷贝 ~0.5ms)
-    ID3D11Texture2D* bb = nullptr;
-    if (FAILED(g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_,
-                                           (void**)&bb)) || !bb)
-        return;
-    ID3D11RenderTargetView* nullRtv = nullptr;
-    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-    g_dx11.context->CopyResource(s_dcFreezeTex, bb);
-    bb->Release();
+    // 快照源 = 本帧渲染目标内容 (~0.5ms) — (#2692) 按路径分支:
+    //   直渲: 内容在 backbuffer(8bit) → CopyResource 免转换;
+    //   sceneTex合成(特效开启): 内容在 sceneTex(R16G16B16A16_FLOAT) → 跨格式
+    //   CopyResource 非法(#2564), 走出口blit管线(ensureExitPipeline LDR恒等
+    //   直出)绘制到快照RTV(8bit, 与直渲快照同格式同语义)。此刻(composite前
+    //   UI前)sceneTex=本帧完整内容无UI, 与直渲backbuffer同款干净帧。
+    if (s_directBB) {
+        ID3D11Texture2D* bb = nullptr;
+        if (FAILED(g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_,
+                                               (void**)&bb)) || !bb)
+            return;
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        g_dx11.context->CopyResource(s_dcFreezeTex, bb);
+        bb->Release();
+    } else {
+        if (!g_dx11.sceneTex || !g_dx11.sceneSrv) return;
+        if (!s_dcFreezeRtv) {
+            if (FAILED(g_dx11.device->CreateRenderTargetView(
+                    s_dcFreezeTex, nullptr, &s_dcFreezeRtv)) || !s_dcFreezeRtv)
+                return;
+        }
+        if (!ensureExitPipeline()) return;   // PS后台编译中: 跳过收录, 下帧再试
+        drawExitBlit(s_dcFreezeRtv);
+    }
     s_dcSnapScale = g_viewer.scale;
     s_dcSnapOffX = g_viewer.offsetX;
     s_dcSnapOffY = g_viewer.offsetY;
     s_dcSnapRot = g_viewer.rotation;
     s_dcSnapSource = g_viewer.currentSource;
+    if (!s_dcFreezeValid)
+        dbgPrint("[dcFreeze] 快照收录 %dx%d src=%s\n", g_dx11.width,
+                 g_dx11.height, s_directBB ? "backbuffer" : "sceneTex/exitblit");
     s_dcFreezeValid = true;
 }
 
