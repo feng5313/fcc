@@ -240,6 +240,20 @@ public:
                          TexHandle selTex = INVALID_TEX,
                          int shape = 0,
                          int channelMask = 0xF) = 0;
+  // (#2678) 渐变填充: 单quad覆盖整个paint target, per-pixel按位置计算t
+  // (0=线性 1=径向 2=角度), 颜色=c1→c2插值(含alpha), 预乘src-over混合。
+  // 坐标=图层像素坐标; 着色器未就绪返回false(调用方回退CPU路径)。
+  virtual bool paintGradient(float x0, float y0, float x1, float y1,
+                             float c1r, float c1g, float c1b, float c1a,
+                             float c2r, float c2g, float c2b, float c2a,
+                             int type, int texW, int texH,
+                             TexHandle selTex = INVALID_TEX,
+                             int channelMask = 0xF) {
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)c1r; (void)c1g; (void)c1b; (void)c1a;
+    (void)c2r; (void)c2g; (void)c2b; (void)c2a; (void)type; (void)texW; (void)texH;
+    (void)selTex; (void)channelMask;
+    return false;
+  }
   // 从GPU纹理回读到CPU缓冲
   virtual void readbackTexture(TexHandle tex, uint8_t *out,
                                int offsetX, int offsetY,

@@ -434,6 +434,15 @@ static void applyPendingStrokePixels(PendingStroke& ps, const uint8_t* ptr, int 
     }
 }
 
+// (#2678) 回读落地前图层可能已被结构操作(合并/删除/undo恢复)销毁 — 悬垂防护:
+// 仅当指针仍被ctx.layers持有才应用像素(否则丢弃该笔迹的CPU落地, GPU资源照常释放)
+static bool strokeLayerAlive(const Layer* l) {
+    if (!l) return false;
+    for (auto& lyr : editorCtx().layers)
+        if (lyr.get() == l) return true;
+    return false;
+}
+
 // 每帧推进笔画回读(editorPollAsyncOps调用): FIFO完成→应用像素→延迟push
 void editorPollPendingStrokes() {
     auto* B = render::g_backend;
@@ -443,9 +452,10 @@ void editorPollPendingStrokes() {
         if (!B->pollAsyncReadback(it->rb, ptr, pitch)) { ++it; continue; }
         PendingStroke ps = std::move(*it);
         it = s_pendingStrokes.erase(it);
-        if (ptr) applyPendingStrokePixels(ps, ptr, pitch);
+        bool alive = strokeLayerAlive(ps.layer);
+        if (ptr && alive) applyPendingStrokePixels(ps, ptr, pitch);
         B->endAsyncReadback(ps.rb);
-        pushHistorySnapshotCore();   // undo快照延迟到此(pixels已同步); Core版防递归
+        if (alive) pushHistorySnapshotCore();   // undo快照延迟到此(pixels已同步); Core版防递归
     }
 }
 
@@ -460,11 +470,57 @@ void editorFlushPendingStrokeReadbacks() {
         }
         PendingStroke ps = std::move(s_pendingStrokes[0]);
         s_pendingStrokes.erase(s_pendingStrokes.begin());
-        if (ptr) applyPendingStrokePixels(ps, ptr, pitch);
+        bool alive = strokeLayerAlive(ps.layer);
+        if (ptr && alive) applyPendingStrokePixels(ps, ptr, pitch);
         B->endAsyncReadback(ps.rb);
-        pushHistorySnapshotCore();   // Core版: 此处已在flush内, 防递归
+        if (alive) pushHistorySnapshotCore();   // Core版: 此处已在flush内, 防递归
     }
 }
+// (#2678) GPU渐变: 单quad全图层per-pixel着色(线性/径向/角度), CPU零逐像素
+// 循环(旧版4K全图CPU循环+atan2=超大图秒级延迟)。像素/undo走异步回读落地
+// (与笔画同一PendingStroke机制: 完成帧apply+pushHistorySnapshotCore)。
+// 返回false=GPU路径不可用(着色器未就绪/无后端), 调用方回退CPU drawGradient。
+static bool gpuGradient(Layer* l, float x0, float y0, float x1, float y1,
+                        const uint8_t c1[4], const uint8_t c2[4], int type) {
+    if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return false;
+    if (l->isMaskLayer || l->isCurveLayer) return false;   // mask层语义走CPU
+    render::TexHandle tex = (render::TexHandle)l->texHandle;
+    if (!tex) {
+        l->uploadTexture();
+        tex = (render::TexHandle)l->texHandle;
+        if (!tex) return false;
+    }
+    if (!render::g_backend->beginPaintTarget(tex)) return false;
+    bool ok = render::g_backend->paintGradient(
+        x0, y0, x1, y1,
+        c1[0]/255.f, c1[1]/255.f, c1[2]/255.f, c1[3]/255.f,
+        c2[0]/255.f, c2[1]/255.f, c2[2]/255.f, c2[3]/255.f,
+        type, l->w, l->h, getSelectionTexture(), editorCtx().channelMask());
+    render::g_backend->endPaintTarget();
+    if (!ok) return false;
+    l->texDirty = false;                    // GPU纹理已是最新
+    editorCtx().markSceneDirtyFull();       // 内容全变 → 场景全量重画上屏
+    // 像素落地: 异步回读全图层(完成帧apply+markChangeRect全图+快照)
+    auto* rb = render::g_backend->beginAsyncReadback(tex, 0, 0, l->w, l->h);
+    if (rb) {
+        PendingStroke ps;
+        ps.rb = rb; ps.layer = l; ps.isMask = false;
+        ps.x0 = 0; ps.y0 = 0; ps.rw = l->w; ps.rh = l->h;
+        s_pendingStrokes.push_back(std::move(ps));
+        return true;
+    }
+    // 回读API不可用(罕见): 同步回退保数据(旧路径正确性保底)
+    static std::vector<uint8_t> gtmp;
+    gtmp.resize((size_t)l->w * l->h * 4);
+    render::g_backend->readbackTexture(tex, gtmp.data(), 0, 0, l->w, l->h);
+    if (l->pixels.size() >= (size_t)l->w * l->h * 4)
+        memcpy(l->pixels.data(), gtmp.data(), (size_t)l->w * l->h * 4);
+    l->texDirty = false;
+    l->markFullChange();
+    l->invalidateDirtyRect();
+    return true;
+}
+
 struct SelState{bool sel=false;float sx=0,sy=0,cx=0,cy=0;std::vector<float> lasso;};
 static SelState s_sel;
 struct GradState{bool drag=false;float sx=0,sy=0;};
@@ -3874,13 +3930,21 @@ static void renderRightPanel(){
             if(s_autoMergeOn) s_autoMergeDirty=true; // 刚开启时执行一次
         }
         // 开启时仅在脏标志置位时执行一次合并 (而非每帧执行)
+        // (#2678) 笔迹像素在飞(异步回读)或正在画时绝不合并, 保留脏标志延后执行:
+        //  - mergeAllExceptBase用CPU像素合成 → 回读未落地=新笔迹内容丢失
+        //  - 合并销毁源图层 → 笔画目标层(s_paint.gpuLayer)/PendingStroke.layer悬垂
+        // 回读通常1~2帧完成, 延后合并用户不可感知且零阻塞
         if(s_autoMergeOn&&s_autoMergeDirty){
-            ctx.mergeAllExceptBase();
-            syncOverlayFromCurveLayers();
-            s_autoMergeDirty=false;
+            if(s_pendingStrokes.empty()&&!s_paint.painting){
+                ctx.mergeAllExceptBase();
+                syncOverlayFromCurveLayers();
+                s_autoMergeDirty=false;
+            }
         }
         ImGui::SameLine(0,2);
-        if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
+        if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){
+            editorFlushPendingStrokeReadbacks(); // (#2678) 合成用CPU像素, 在飞笔迹先落地
+            ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
         ImGui::SameLine(0,2);
         // 动画模式开关: 开启后图层可标记为动画帧(帧时长/插值), 保存时写入fcp动画属性
         if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode)){
@@ -3900,6 +3964,7 @@ static void renderRightPanel(){
                 }
                 ctx.selection.clear();
             }
+            editorFlushPendingStrokeReadbacks(); // (#2678) 待删图层在飞笔迹先落地, undo快照含最后一笔
             ctx.deleteLayer(ctx.activeLayerIdx);
             pushHistorySnapshot();
             s_autoMergeDirty=true;
@@ -4494,6 +4559,13 @@ static void handleCanvasInteraction(){
         ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
         ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
         waitForEditorFullBase();
+    }
+    // (#2678) CPU像素类工具(填充/魔术棒/取色/渐变/选区/线框)读l->pixels —
+    // 在飞笔画异步回读先落地(通常已完成零等待; 画笔/橡皮GPU路径不冲刷保持零阻塞)
+    if (!s_pendingStrokes.empty() && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ctx.currentTool != Tool::Brush && ctx.currentTool != Tool::Eraser &&
+        ctx.currentTool != Tool::Move && ctx.currentTool != Tool::Hand) {
+        editorFlushPendingStrokeReadbacks();
     }
     auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
 
@@ -5162,8 +5234,15 @@ static void handleCanvasInteraction(){
         if(lRel&&s_grad.drag){
             s_grad.drag=false;Layer*el=ensureEditLayer();
             float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
-            drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,sp,ctx.channelMask());
-            el->texDirty=true;ctx.markDirty();pushHistorySnapshot();s_autoMergeDirty=true;
+            // (#2678) GPU渐变优先: 单quad per-pixel着色零CPU循环;
+            // 像素/undo走异步回读(完成帧快照), 自动合并由pendingStrokes守卫延后
+            if(gpuGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type)){
+                ctx.markDirty();
+                s_autoMergeDirty=true;   // pushHistorySnapshot延迟到回读落地帧
+            } else {
+                drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,sp,ctx.channelMask());
+                el->texDirty=true;ctx.markDirty();pushHistorySnapshot();s_autoMergeDirty=true;
+            }
         }
         break;
     case Tool::Eyedropper:{
@@ -5441,11 +5520,12 @@ static void handleCanvasInteraction(){
         g_cursorState.radius=cursorR;
         g_cursorState.shape=shape;
         g_cursorState.moveT=platformGetTime();   // 鼠标消息驱动的坐标更新时刻
-        editorUpdateBrushHwCursor();             // (#2678) 硬件光标环(可用则接管)
     } else {
         g_cursorState.active=false;
-        editorUpdateBrushHwCursor();             // 复位硬件光标
     }
+    // (#2678) 硬件光标每帧唯一求值点移到本函数调用之后(所有提前return路径
+    // ——面板/预览/窗口拖动/未加载——的active状态已定, 单点收敛无闪烁;
+    // 旧版在函数尾部调用, 提前return绕过=hwActive悬垂=面板上残留画笔环)
 }
 
 // (#2678) ---- 硬件光标环(单色反色) ----
@@ -5496,8 +5576,12 @@ static HCURSOR createInvertRingCursorWin(float radius) {
 void editorUpdateBrushHwCursor() {
 #ifdef _WIN32
     // 接管条件: 环激活+圆形+半径在驱动尺寸上限内
+    // (FCC_EDITOR_CURSOR_HW=0逃生舱: 禁用硬件环回退GPU环)
     auto& ctx = editorCtx();
-    const int s_hwAllow = 1;   // (env键editor.hwCursor=0禁用: 注册后接入)
+    static const int s_hwAllow = [] {
+        const char* e = getenv("FCC_EDITOR_CURSOR_HW");
+        return (e && *e == '0') ? 0 : 1;
+    }();
     bool want = g_cursorState.active && s_hwAllow &&
                 g_cursorState.shape == 0 &&
                 ctx.currentTool == Tool::Brush;   // 橡皮shape/视觉一致性回退GPU
@@ -5510,10 +5594,18 @@ void editorUpdateBrushHwCursor() {
         if (r < 2.f || r > 128.f) want = false;   // 超大笔刷回退GPU环
         else {
             if (!s_hwRingCursor || std::abs(r - s_hwRingRadius) > 0.5f) {
-                if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
-                s_hwRingCursor = createInvertRingCursorWin(r);
-                s_hwRingRadius = s_hwRingCursor ? r : -1.f;
-                if (!s_hwRingCursor) want = false;   // 驱动不支持该尺寸
+                // make-before-break: 先建新光标再销毁旧 — 销毁"正在显示"的
+                // 句柄(UHD620实测)驱动显示残像=错乱光标
+                HCURSOR nu = createInvertRingCursorWin(r);
+                if (nu) {
+                    if (s_hwRingCursor) DestroyCursor(s_hwRingCursor);
+                    s_hwRingCursor = nu;
+                    s_hwRingRadius = r;
+                } else {
+                    if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
+                    s_hwRingRadius = -1.f;
+                    want = false;   // 驱动不支持该尺寸
+                }
             }
             if (want && !s_hwRingCursor) want = false;
         }
@@ -5527,6 +5619,16 @@ void editorUpdateBrushHwCursor() {
     } else if (want && s_hwRingCursor) {
         SetCursor(s_hwRingCursor);   // 持续重设: 系统在鼠标消息后恢复类光标
     }
+    // GPU反色环期箭头由WM_SETCURSOR设NULL隐藏 — 结束时(离开画布/切工具/
+    // 预览模式)鼠标不动则WM_SETCURSOR不来, 箭头会一直隐藏: 转换帧显式恢复
+    static bool s_gpuHide = false;
+    bool gpuHideNow = g_cursorState.active && !g_cursorState.hwActive;
+    if (gpuHideNow) {
+        s_gpuHide = true;
+    } else if (s_gpuHide) {
+        s_gpuHide = false;
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    }
 #endif
 }
 bool editorBrushHwCursorActive() {
@@ -5535,6 +5637,11 @@ bool editorBrushHwCursorActive() {
 #else
     return false;
 #endif
+}
+// (#2678) GPU反色环绘制期隐藏系统箭头(橡皮/非圆shape/超大半径等硬件环
+// 不可用回退GPU环时, 类光标箭头会与GPU环同时显示=双光标)
+bool editorGpuCursorHidesArrow() {
+    return g_cursorState.active && !g_cursorState.hwActive;
 }
 void* editorBrushHwCursorHandle() {
 #ifdef _WIN32
@@ -5548,6 +5655,8 @@ void editorDisposeBrushHwCursor() {
     if (s_hwRingCursor) { DestroyCursor(s_hwRingCursor); s_hwRingCursor = nullptr; }
     s_hwRingRadius = -1.f;
     g_cursorState.hwActive = false;
+    // 销毁前先恢复系统箭头: 已销毁句柄仍在显示=驱动残像错乱光标
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
 #endif
 }
 
@@ -5994,6 +6103,7 @@ void renderEditorPanels(){
     // 将编辑器合成纹理显示在图片位置 (覆盖原始图片)
     // 这里通过renderCanvasInteraction处理鼠标操作
     handleCanvasInteraction();
+    editorUpdateBrushHwCursor();   // (#2678) 硬件光标单点每帧求值(active已定, 提前return路径全覆盖)
     // 左右面板
     renderLeftPanel();
     renderRightPanel();

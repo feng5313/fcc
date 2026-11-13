@@ -668,6 +668,7 @@ void drawEditorCursorGPU();
 void editorUpdateBrushHwCursor();
 bool editorBrushHwCursorActive();
 void* editorBrushHwCursorHandle();   // HCURSOR(避免头文件拉windows.h)
+bool editorGpuCursorHidesArrow();    // (#2678) GPU环绘制期应隐藏系统箭头
 void editorDisposeBrushHwCursor();
 /// 画布按住操作中(画笔涂描/橡皮/渐变拖动/选区框选) — 主循环解除帧率上限，光标跟手
 bool editorCanvasInteracting();

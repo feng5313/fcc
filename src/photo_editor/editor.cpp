@@ -1260,14 +1260,17 @@ void editorAutoBackup() {
         buildLayerCanvasMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH);
         if (l->isMaskLayer) {
             if (!l->hasEraseMask()) continue;
-            if (l->maskTexDirty) l->uploadMaskTexture();
+            if (l->maskTexDirty) { l->uploadMaskTexture(); ctx.markSceneDirtyFull(); }
             if (!l->maskTexHandle) continue;
             render::g_backend->setBlendMode(1);
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
                                           mvp, l->opacity, 0, 0, 0);
             render::g_backend->setBlendMode(0);
         } else {
-            if (l->texDirty) l->uploadTexture();
+            // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则
+            // renderEditorLayers的texDirty路径被抢先消费→场景永不重建→
+            // 该层新内容(渐变等)不上屏
+            if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
             if (!l->texHandle) continue;
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
                                           mvp, l->opacity, 0, 0, 0);
@@ -1495,7 +1498,7 @@ uint32_t getCompositeTexture() {
             ctx.compositeDirty=false;
             return s_transparentTex;
         }
-        if (l->texDirty) l->uploadTexture();
+        if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
         ctx.compositeDirty = false;
         return l->texHandle;
     }
@@ -1503,7 +1506,7 @@ uint32_t getCompositeTexture() {
     // 多图层: 检查是否需要重新合成
     bool anyDirty = ctx.compositeDirty;
     for (auto& l : ctx.layers) {
-        if (l->texDirty) { l->uploadTexture(); anyDirty = true; }
+        if (l->texDirty) { l->uploadTexture(); anyDirty = true; ctx.markSceneDirtyFull(); }
     }
 
     if (!anyDirty && s_compositeTex && s_compositeW == ctx.canvasW && s_compositeH == ctx.canvasH)

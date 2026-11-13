@@ -239,6 +239,7 @@ public:
             SAFE_RELEASE(m_brushPaintBlend[i]);
             SAFE_RELEASE(m_brushAirbrushBlend[i]);
             SAFE_RELEASE(m_brushEraseBlend[i]);
+            SAFE_RELEASE(m_gradBlend[i]);
         }
         SAFE_RELEASE(m_brushRS); SAFE_RELEASE(m_brushRSNoScissor);
         for (auto& [id, rtv] : g_brushRTVs) { SAFE_RELEASE(rtv); }
@@ -1105,12 +1106,14 @@ public:
         }
 
         // 更新constant buffer — 必须与HLSL cbuffer布局完全一致
-        // HLSL: float4 brushParams, float4 brushColor, float4 brushDim, float4 brushPad
+        // HLSL: float4 brushParams, brushColor, brushDim, brushPad, brushGrad, brushGrad2
         struct BrushCB {
             float radius, hardness, opacity, blendMode;   // brushParams
-            float colorR, colorG, colorB, colorUnused;    // brushColor
+            float colorR, colorG, colorB, colorA;         // brushColor (a=渐变c1.a)
             float texW, texH, invTexW, invTexH;           // brushDim
-            float hasSelection, shape, frameSeed, pad3;       // brushPad (hasSelection>0.5=有选区, shape=笔刷形状, frameSeed=喷枪每帧随机种子)
+            float hasSelection, shape, frameSeed, pad3;   // brushPad (hasSelection>0.5=有选区, shape=笔刷形状, frameSeed=喷枪每帧随机种子)
+            float gradX0, gradY0, gradX1, gradY1;         // brushGrad (#2678渐变)
+            float gradC2R, gradC2G, gradC2B, gradType;    // brushGrad2
         };
         BrushCB cbData = {};
         cbData.radius = radius; cbData.hardness = hardness;
@@ -1294,6 +1297,155 @@ public:
         for (int d = 0; d < dabCount; d++) {
             ctx->Draw(4, d * 4);
         }
+    }
+
+    // (#2678) 渐变填充: 复用brush着色器族(blendMode==2分支), 单quad全图层
+    // 预乘src-over混合(ONE/INV_SRC_ALPHA); 着色器未就绪返回false回退CPU
+    bool paintGradient(float x0, float y0, float x1, float y1,
+                       float c1r, float c1g, float c1b, float c1a,
+                       float c2r, float c2g, float c2b, float c2a,
+                       int type, int texW, int texH,
+                       TexHandle selTex = INVALID_TEX,
+                       int channelMask = 0xF) override {
+        if (texW <= 0 || texH <= 0) return false;
+        if ((channelMask & 0xF) == 0) return false;
+        if (!m_brushVS || !m_brushPS || !m_brushIL) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto* ctx = g_dx11.context;
+
+        // aMode与paintDabs一致: 0=正常 1=仅勾A(亮度转A) 2=A不勾(强制不透明)
+        float aMode = 0.f;
+        if (channelMask == 0x8) aMode = 1.f;
+        else if ((channelMask & 0x8) == 0) aMode = 2.f;
+
+        struct BrushCB {
+            float radius, hardness, opacity, blendMode;
+            float colorR, colorG, colorB, colorA;
+            float texW, texH, invTexW, invTexH;
+            float hasSelection, shape, frameSeed, pad3;
+            float gradX0, gradY0, gradX1, gradY1;
+            float gradC2R, gradC2G, gradC2B, gradType;
+        };
+        BrushCB cbData = {};
+        cbData.blendMode = 2.f;   // PS渐变分支
+        cbData.colorR = c1r; cbData.colorG = c1g; cbData.colorB = c1b; cbData.colorA = c1a;
+        cbData.texW = (float)texW; cbData.texH = (float)texH;
+        cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
+        cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
+        cbData.pad3 = aMode;
+        cbData.gradX0 = x0; cbData.gradY0 = y0; cbData.gradX1 = x1; cbData.gradY1 = y1;
+        cbData.gradC2R = c2r; cbData.gradC2G = c2g; cbData.gradC2B = c2b; cbData.gradType = (float)type;
+
+        if (!m_brushCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(BrushCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_brushCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_brushCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cbData, sizeof(cbData));
+            ctx->Unmap(m_brushCB, 0);
+        }
+
+        // 单quad覆盖整个纹理
+        float verts[] = {
+            0.f,      0.f,      -1.f, -1.f, 0.f,
+            (float)texW, 0.f,       1.f, -1.f, 0.f,
+            0.f,      (float)texH, -1.f,  1.f, 0.f,
+            (float)texW, (float)texH, 1.f,  1.f, 0.f,
+        };
+        UINT stride = 5 * sizeof(float);
+        if (!m_brushVB || m_brushVBCap < sizeof(verts)) {
+            SAFE_RELEASE(m_brushVB);
+            D3D11_BUFFER_DESC vbd = {};
+            vbd.Usage = D3D11_USAGE_DYNAMIC;
+            vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            vbd.ByteWidth = sizeof(verts);
+            g_dx11.device->CreateBuffer(&vbd, nullptr, &m_brushVB);
+            m_brushVBCap = sizeof(verts);
+        }
+        if (m_brushVB) {
+            D3D11_MAPPED_SUBRESOURCE vmp = {};
+            if (SUCCEEDED(ctx->Map(m_brushVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &vmp))) {
+                memcpy(vmp.pData, verts, sizeof(verts));
+                ctx->Unmap(m_brushVB, 0);
+            }
+        }
+
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)texW; vp.Height = (float)texH;
+        vp.MaxDepth = 1.0f;
+        ctx->RSSetViewports(1, &vp);
+
+        if (!m_brushRSNoScissor) {
+            D3D11_RASTERIZER_DESC rd = {};
+            rd.FillMode = D3D11_FILL_SOLID;
+            rd.CullMode = D3D11_CULL_NONE;
+            rd.DepthClipEnable = FALSE;
+            rd.ScissorEnable = FALSE;
+            g_dx11.device->CreateRasterizerState(&rd, &m_brushRSNoScissor);
+        }
+
+        ctx->PSSetShader(m_brushPS, nullptr, 0);
+        ctx->PSSetConstantBuffers(0, 1, &m_brushCB);
+        ctx->VSSetShader(m_brushVS, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &m_brushCB);
+        ctx->IASetInputLayout(m_brushIL);
+        UINT off = 0;
+        ctx->IASetVertexBuffers(0, 1, &m_brushVB, &stride, &off);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+
+        // 通道写入掩码
+        int mi = channelMask & 0xF;
+        UINT wm = 0;
+        if (mi & 1) wm |= D3D11_COLOR_WRITE_ENABLE_RED;
+        if (mi & 2) wm |= D3D11_COLOR_WRITE_ENABLE_GREEN;
+        if (mi & 4) wm |= D3D11_COLOR_WRITE_ENABLE_BLUE;
+        if (mi & 8) wm |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        if (aMode > 1.5f) wm |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        // 预乘src-over: shader输出(rgb*a, a)
+        if (!m_gradBlend[mi]) {
+            D3D11_BLEND_DESC bd = {};
+            bd.RenderTarget[0].BlendEnable = TRUE;
+            bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+            bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+            bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[0].RenderTargetWriteMask = wm;
+            g_dx11.device->CreateBlendState(&bd, &m_gradBlend[mi]);
+        }
+        ctx->OMSetBlendState(m_gradBlend[mi], nullptr, 0xFFFFFFFF);
+        ctx->RSSetState(m_brushRSNoScissor);
+
+        // 选区纹理
+        if (selTex != INVALID_TEX) {
+            auto selIt = g_dx11Textures.find(selTex);
+            if (selIt != g_dx11Textures.end() && selIt->second.srv) {
+                ctx->PSSetShaderResources(0, 1, &selIt->second.srv);
+                ctx->PSSetSamplers(0, 1, &m_samplerState);
+            } else {
+                ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+                ctx->PSSetShaderResources(0, 1, nullSRV);
+            }
+        } else {
+            ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+            ctx->PSSetShaderResources(0, 1, nullSRV);
+        }
+
+        ctx->Draw(4, 0);
+
+        ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+        ctx->PSSetShaderResources(0, 1, nullSRV);
+        return true;
     }
 
     void readbackTexture(TexHandle tex, uint8_t* out, int offsetX, int offsetY, int subW, int subH) override {
@@ -1901,6 +2053,7 @@ private:
     ID3D11BlendState* m_brushPaintBlend[16] = {};   // MAX alpha (圆形/斜条/扁平)
     ID3D11BlendState* m_brushAirbrushBlend[16] = {}; // ADD alpha (喷枪: 累积)
     ID3D11BlendState* m_brushEraseBlend[16] = {};
+    ID3D11BlendState* m_gradBlend[16] = {};          // (#2678渐变) 预乘src-over
     ID3D11RasterizerState* m_brushRS = nullptr;
     ID3D11RasterizerState* m_brushRSNoScissor = nullptr;
     ID3D11RenderTargetView* m_savedRTV = nullptr;
