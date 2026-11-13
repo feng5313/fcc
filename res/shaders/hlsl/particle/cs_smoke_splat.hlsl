@@ -60,7 +60,8 @@ static const float4 kSv3[10] = {
     float4(0.34, 1.00, 1.00, 1.00),   // sv6 酸雾(球形)
     float4(0.20, 0.55, 2.30, 0.45),   // sv7 炊烟(细柱)
     float4(0.36, 1.00, 1.00, 1.00),   // sv8 黑烟(球形)
-    float4(0.13, 0.45, 2.60, 0.35)    // sv9 燃香(细线)
+    float4(0.30, 0.45, 2.60, 0.35)    // sv9 燃香(细线; x 0.13→0.30: 旧核
+                                       // ≈3px<体素20px=稀释殆尽不显示根因)
 };
 
 [numthreads(64, 1, 1)]
@@ -153,10 +154,17 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     // 椭球归一坐标 q=(voxPos-g0*gridN)/radV, 核=exp(-3.5|q|²)(1-|q|²)宽缓坡;
     // 纯平滑coverage场 — 花椰菜形态学职责在march端smokeShape(PW细胞链),
     // 低分辨率场内噪声侵蚀=形态缺失根因(已移除)
+    // (#12902八⑤)核采样步进上限(风主令: 烟雾=全屏特效, 性能须与粒子大小/
+    // 数量解耦): 大粒子核体素数∝radV³(600px雾气radV≈15→31³≈3万体素/粒子
+    // ×90=270万原子加/帧=大小滑条拖慢根因); stride=ceil(radV/3)每轴采样
+    // ≤7³=343体素封顶, 核值×stride³体积补偿=总质量守恒(场merge端扩散
+    // 平滑+sampF线性采样补插值空隙, 形态不受欠采样影响)
+    int stride = max(1, (int)ceil(max(radV.x, max(radV.y, radV.z)) / 3.0));
+    float gainV = (float)(stride * stride * stride);
     float3 gc = g0 * gridN;
-    [loop] for (int z = lo.z; z <= hi.z; z++) {
-        [loop] for (int y = lo.y; y <= hi.y; y++) {
-            [loop] for (int x = lo.x; x <= hi.x; x++) {
+    [loop] for (int z = lo.z; z <= hi.z; z += stride) {
+        [loop] for (int y = lo.y; y <= hi.y; y += stride) {
+            [loop] for (int x = lo.x; x <= hi.x; x += stride) {
                 float3 q = (float3(x, y, z) + 0.5 - gc) / max(radV, 1e-3);
                 float d2 = dot(q, q);
                 if (d2 >= 1.0) continue;
@@ -172,7 +180,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
                     g = exp(-d2 * 3.5) * (1.0 - d2);
                 }
                 if (g < 0.02) continue;
-                float k = contrib * g;
+                float k = min(contrib * g * gainV, 8.0f);  // 帽防定点溢出
                 uint idx = (uint(z) * uint(gridN.y) + uint(y)) * uint(gridN.x) + uint(x);
                 // 定点累加(uint4构造须4参: 标量可广播, 向量不可单参传入)
                 float3 colF = saturate(col) * k * 65535.0 + 0.5;

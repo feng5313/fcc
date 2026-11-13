@@ -83,7 +83,10 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     float smoothK = (uMouse.y < 4.5) ? 0.10 : 0.16;
     float4 v = lerp(s0, sm, saturate(dk * smoothK));
     // ── τ衰减(残迹消散; rgb/a同因子=albedo守恒) ──
-    v *= exp(-dt / 1.8);
+    // (#12902八⑥)τ 1.8→6.0s: 旧1.8s=交互烟带消散/驱散空洞恢复过快(滑条
+    // 划完2s就没了), 改与粒子生长节奏(life 7-11s)同量级=带驻留可见;
+    // 粒子烟=持续splat稳态不受影响, 仅残迹尾变长(烟迹自然残留)
+    v *= exp(-dt / 6.0);
     // ── S1增量合并(kIn稳态注入) ──
     // sv3雾气增益0.5: 静态粒子每帧沉积→稳态v_ss=inc×kIn×gain×τ/dt,
     // gain=8时中心饱和1.35平顶(白色扁圆盘pancake根因); 0.5→v_ss≈0.18-0.85
@@ -91,14 +94,13 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     uint idx = (DTid.z * uint(gridN.y) + DTid.y) * uint(gridN.x) + DTid.x;
     uint4 accU = smokeAcc[idx];
     float4 inc = float4(accU.x, accU.y, accU.z, accU.w) * (1.0 / 65535.0);
-    // 注入增益分档(#12791透明通道线性响应): 静态云组sv0/sv1=2.5(原8:
-    // v_ss=inc×28.8任何alpha>0.05饱和=alpha旋钮失效根因; 2.5→v_ss(α=1)
-    // 仍到帽1.35外观不变, α=0.15→0.57线性变透)/sv3雾1.0/sv4毒气+sv6酸雾
-    // 1.6(同理)/sv5热汽3.6(升柱)/sv7-9动态柱8(运动驻留短不饱和, 校准值)
-    float svGain = (uMouse.y == 3.0) ? 1.0
-                 : (uMouse.y == 4.0 || uMouse.y == 6.0) ? 1.6
-                 : (uMouse.y == 5.0) ? 3.6
-                 : (uMouse.y <= 1) ? 2.5 : 8.0;
+    // 注入增益分档(#12791透明通道线性响应; #12902八⑥τ 1.8→6.0s稳态∝τ
+    // 膨胀×3.33 → 全档÷3守恒观感): 静态云组sv0/sv1=0.8/sv3雾0.3/
+    // sv4毒气+sv6酸雾0.5/sv5热汽1.2/sv7-9动态柱2.6
+    float svGain = (uMouse.y == 3.0) ? 0.30
+                 : (uMouse.y == 4.0 || uMouse.y == 6.0) ? 0.50
+                 : (uMouse.y == 5.0) ? 1.20
+                 : (uMouse.y <= 1) ? 0.80 : 2.60;
     v += inc * uInject.x * svGain;
     // ── 轨迹 stamps(#2669④3D球棍状: stamp=球心xyz+半径, 沿轨迹球并集=棍
     //    状体; 旧2D柱(z全高)=片状烟根因。平台核0.8r恒幅+外0.2r羽化=并集

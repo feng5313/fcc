@@ -986,16 +986,19 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   // union拼合): 团间距~影响半径×0.8=部分交叠成2-4团花椰菜簇(R58实锤: 0.14
   // 过密融合成单一平滑大块泡沫贴片; R54 0.42过疏=独立卵形泡沫群; 0.30×1024
   // =307px散布90粒子间距~75px vs 影响100px=部分交叠多圆弧拼合)
-  static const float kRadius[10] = {0.30f,0.30f,0.05f,0.42f,0.22f, 0.0f,0.22f,0.0f,0.0f,0.0f};
   // (#12623⑥⑦)sv5热汽/7炊烟/8黑烟/9燃香=固定位置半径0(精确点发射)
   // sv2蒸气0.05: 贴源窄柱(旧0.08横向散布过宽=蛋形非竖柱)
-  // posY语义: 1=屏幕上方0=底(applyEmitterPose case4: e.posY=oy+(emitPosY-0.5)*sh)
-  // (#12902七④)白云0.60/乌云0.55上半居中带(旧0.97顶部+散布0.30→世界y至
-  // +638px, 场域半高仅387px→41%粒子出域顶被裁→有效团614x363横带=
-  // 长条椭圆根因); 烟柱类(sv5/7/8/9)=图中心0.5精确点
-  static const float kPosY[10]   = {0.60f,0.55f,0.20f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
-  // #2669 sv0 size 260: 影响半径~100px(配合散布0.22间距42px充分交叠连续场)
-  static const float kSize[10]   = {260.f,320.f,135.f,220.f,150.f, 185.f,150.f,90.f,170.f,55.f};
+  // posY语义: 1=屏幕上方0=底(applyEmitterPose case4: e.posY=oy+(posY-0.5)*sh)
+  // (#12902八①)白云/乌云=顶部0.92+散布收敛0.12(顶部语义回归; 旧0.97+0.30
+  // 出域顶裁长条由散布收敛规避); 蒸气sv2=0.50水线上方mode4(#12902八④: 旧
+  // 0.20底部带在海洋3D水面下方被裁=不显示根因); 烟柱类=图中心0.5精确点
+  static const float kPosY[10]   = {0.92f,0.92f,0.50f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
+  // (#12902八①)顶部带散布收敛(0.30→0.12: 0.92世界y291+散布123px→[168,414]
+  // 域顶387内近似安全, 超出少量被域clamp堆积为云顶缘)
+  static const float kRadius[10] = {0.12f,0.12f,0.05f,0.42f,0.22f, 0.0f,0.22f,0.0f,0.0f,0.0f};
+  // (#12902八②③)雾气600/毒气380; (#12902八④)燃香90(旧55×kSv3核≈3px<
+  // 体素20px=稀释殆尽不显示根因之一)
+  static const float kSize[10]   = {260.f,320.f,135.f,600.f,380.f, 185.f,150.f,90.f,170.f,90.f};
   // count=maxParticles: 云组满上限90连续云面(稀疏=离散团根因)
   static const float kCount[10]  = {90,70,90,90,70, 45,45,24,26,30};
   static const float kRate[10]   = {12,14,16,14,9, 14,9,9,10,5};
@@ -1006,17 +1009,17 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   static const float kVfxC[10]   = {0.35f,0.30f,0.70f,0.45f,0.60f, 0.50f,0.45f,0.60f,0.70f,0.65f};
   count = (int)kCount[ssv];
   rate = kRate[ssv]; size = kSize[ssv]; speed = kSpeed[ssv]; life = kLife[ssv];
-  wind = 0.4f; alpha = smokeVariantDefaultAlpha(ssv); radius = kRadius[ssv]; posY = kPosY[ssv];
-  // (#12623⑧)蒸气/雾气/毒气/酸雾(sv2/3/4/6)=底部水平带(贴地/贴水面
-  // 语义); 白云/乌云/烟柱类=固定位置源点
-  mode = (ssv == 2 || ssv == 3 || ssv == 4 || ssv == 6) ? 2 : 4;
-  // (#12623③)密度vfxA默认0.5=半透(0=不可见, 1.5=满浓度; march端extK全幅线性)
-  vfxA = 0.5f;
-  // (#12797)vfxB=烟雾覆盖率(云层coverage同语义): 默认0.9→covK≈0.99守恒
-  // 旧默认观感(旧语义splat半径缩放已移除)
-  vfxB = 0.9f;
+  // (#12623⑧+#12902八④)雾气/毒气/酸雾(sv3/4/6)=底部水平带; 蒸气sv2改
+  // mode4固定水线上方(旧mode2底部带在海洋3D水面下被裁=不显示); 其余固定位置
+  mode = (ssv == 3 || ssv == 4 || ssv == 6) ? 2 : 4;
+  // (#12902八①③)per-variant密度/覆盖率默认: 白云/乌云0.10/0.50(顶部轻纱
+  // 淡云), 毒气密度0.30, 其余0.5/0.9
+  static const float kVfxA[10] = {0.10f,0.10f,0.50f,0.50f,0.30f, 0.50f,0.50f,0.50f,0.50f,0.50f};
+  static const float kVfxB[10] = {0.50f,0.50f,0.90f,0.90f,0.90f, 0.90f,0.90f,0.90f,0.90f,0.90f};
+  vfxA = kVfxA[ssv];
+  vfxB = kVfxB[ssv];
   vfxC = kVfxC[ssv];
-  vfxD = 0.8f;                         // 云组szHi大团(烟组不消费)
+  vfxD = 0.8f;                         // 遗留槽(szHi重映射已废, 无消费)
 }
 
 void ParticleUI::setPanelVariant(int texIdx) {
