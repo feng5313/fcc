@@ -989,8 +989,9 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   // (#12623⑥⑦)sv5热汽/7炊烟/8黑烟/9燃香=固定位置半径0(精确点发射)
   // sv2蒸气0.05: 贴源窄柱(旧0.08横向散布过宽=蛋形非竖柱)
   // posY语义: 1=屏幕上方0=底(applyEmitterPose case4: e.posY=oy+(posY-0.5)*sh)
-  // (#12902九②)白云/乌云=真顶部0.97+散布0.06(0.47×sh≈331+61px散布=392微
-  // 出域顶387→clamp堆积云顶缘可接受; 八期0.92+0.12偏中带); 蒸气sv2=0.50
+  // (#12902九②)白云/乌云=真顶部0.97+散布0.06 — 默认顶部带(mode1)后仅作手动
+  // 切固定位置fallback(0.47×sh≈331+61px散布=392微出域顶387→clamp堆积云顶缘
+  // 可接受; 八期0.92+0.12偏中带); 蒸气sv2=0.50
   // 水线上方mode4(#12902八④: 旧0.20底部带在海洋3D水面下方被裁=不显示根因);
   // 烟柱类=图中心0.5精确点
   static const float kPosY[10]   = {0.97f,0.97f,0.50f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
@@ -1009,9 +1010,11 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   static const float kVfxC[10]   = {0.35f,0.30f,0.70f,0.45f,0.60f, 0.50f,0.45f,0.60f,0.70f,0.65f};
   count = (int)kCount[ssv];
   rate = kRate[ssv]; size = kSize[ssv]; speed = kSpeed[ssv]; life = kLife[ssv];
+  // 白云/乌云(sv0/1)默认顶部带 — 风主令(旧mode4固定点, 云集中顶缘一点)
   // (#12623⑧+#12902八④)雾气/毒气/酸雾(sv3/4/6)=底部水平带; 蒸气sv2改
   // mode4固定水线上方(旧mode2底部带在海洋3D水面下被裁=不显示); 其余固定位置
-  mode = (ssv == 3 || ssv == 4 || ssv == 6) ? 2 : 4;
+  mode = (ssv == 0 || ssv == 1) ? 1
+       : (ssv == 3 || ssv == 4 || ssv == 6) ? 2 : 4;
   // (#12902八①③)per-variant密度/覆盖率默认: 白云/乌云0.10/0.50(顶部轻纱
   // 淡云), 毒气密度0.30, 其余0.5/0.9
   static const float kVfxA[10] = {0.10f,0.10f,0.50f,0.50f,0.30f, 0.50f,0.50f,0.50f,0.50f,0.50f};
