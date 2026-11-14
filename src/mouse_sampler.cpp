@@ -48,9 +48,31 @@ int effectiveFps() {
 /// @param dtStep 固定步长（秒）= 1/mouseFps。因 dtStep 固定，平滑系数 a 恒定，
 ///        总平滑量只取决于真实经过时间与 tau → 帧率无关。
 void stepOnce(float dtStep) {
-    // 单一原始源：trackCursor 本帧已写入 g_viewer.lastMouseX/Y（屏幕坐标像素）
-    float rawX = (float)g_viewer.lastMouseX;
-    float rawY = (float)g_viewer.lastMouseY;
+    // (#2703) 真实 mouseFps 采样：每个固定步直接 GetCursorPos 读硬件光标。
+    // 旧版读 trackCursor 每渲染帧写入的 lastMouseX/Y — 渲染帧率(拖动期25fps)
+    // 低于 mouseFps(90Hz) 时，一帧内多步读同一原始点 = 有效采样率被钳到
+    // 渲染帧率，"90Hz鼠标采样"名存实亡(风主实锤)。GetCursorPos 微秒级，
+    // 每帧≤4步×每步一次 = 可忽略成本。非Windows保持旧单一源。
+    float rawX, rawY;
+#ifdef _WIN32
+    {
+        POINT pt;
+        if (GetCursorPos(&pt)) {
+            rawX = (float)pt.x;
+            rawY = (float)pt.y;
+            // 回写单一原始源：trackCursor 本帧采样前，水波/粒子消费方在步进
+            // 间读 lastMouseX/Y 也能拿到本步最新位置(而非上一渲染帧的旧值)
+            g_viewer.lastMouseX = rawX;
+            g_viewer.lastMouseY = rawY;
+        } else
+#endif
+        {
+            rawX = (float)g_viewer.lastMouseX;
+            rawY = (float)g_viewer.lastMouseY;
+        }
+#ifdef _WIN32
+    }
+#endif
     g_state.rawX = rawX;
     g_state.rawY = rawY;
 

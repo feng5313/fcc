@@ -232,7 +232,15 @@ void pumpEvents() {
 }
 
 // ── 主线程: Render 前每帧 ──
+// (#2703) 惰性快照: 仅 query 挂起(或首帧)才重建 — 每帧全窗口树 json 重建
+// (字符串构造+堆分配, xin 4K 实测 ~1.8ms/帧)在无人查询时是纯浪费。
+static std::atomic<bool> g_snapWanted{false};
+static bool g_snapEverBuilt = false;
 void snapshotWindows() {
+    if (!g_snapWanted.load(std::memory_order_relaxed) && g_snapEverBuilt)
+        return;
+    g_snapWanted.store(false, std::memory_order_relaxed);
+    g_snapEverBuilt = true;
     ImGuiContext &g = *GImGui;
     ImGuiIO &io = ImGui::GetIO();
     nlohmann::json arr = nlohmann::json::array();
@@ -279,7 +287,11 @@ bool injectingMouse() {
 // ── RPC (任意线程) ──
 bool rpc(const char *op, const nlohmann::json &args, nlohmann::json &out) {
     if (!strcmp(op, "query")) {
+        // (#2703) 惰性快照: 标记挂起→主线程 lambda 内按需构建(本帧已构建
+        // 则 wanted=false 零成本), 保证 query 恒读到新鲜窗口树
+        g_snapWanted.store(true, std::memory_order_relaxed);
         out = fcc::mainThreadSync<nlohmann::json>([] {
+            snapshotWindows();
             nlohmann::json j;
             j["windows"] = g_windowsSnap;
             j["io"] = g_ioSnap;

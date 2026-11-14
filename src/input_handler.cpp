@@ -2738,8 +2738,15 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
                      wasSettingsOpen || particlePanelOpen ||
                      anyPanelWindowOpen();
 
-  if (!GetCursorPos(&s.cursorPos))
-    return false;
+  // (#2703统一采样) 消费统一鼠标采样器(mousesample::update 已在本帧开头按
+  // mouseFps 90Hz 真采样推进, 每步直接读硬件光标) — 拖动offset/区域判定/
+  // 水波轨迹/粒子交互全链同源同时刻, 不再独立 GetCursorPos(采样点分裂)。
+  {
+    const mousesample::State &ms = mousesample::get();
+    if (!ms.valid) return false;
+    s.cursorPos.x = (LONG)ms.rawX;
+    s.cursorPos.y = (LONG)ms.rawY;
+  }
 
   s.onImg = v.isPointOnImage((float)s.cursorPos.x, (float)s.cursorPos.y);
   bool inInteractive = fccIsPointInteractive(s.cursorPos.x, s.cursorPos.y);

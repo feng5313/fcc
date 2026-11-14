@@ -127,6 +127,44 @@ render::MeshHandle g_mesh = render::INVALID_MESH;
 // renderFrame 内部分段诊断标记 (#9656 vsync切换卡顿定位:
 // SLOW帧打印此标记 = 冻结发生时renderFrame执行到的段)
 const char* g_rfStage = "";
+// (#2703) rfStage耗时统计 — 各段1s窗口均值, 每秒dbgPrint一行。
+// 仅主线程写(无锁); 字符串字面量指针恒定可作槽位key。
+static double s_rfAcc[10] = {};
+static const char* s_rfNames[10] = {};
+static int s_rfN = 0;
+static double s_rfWinT = 0.0;
+static double s_rfStageT0 = 0.0;
+static void rfStageMark(const char* s) {
+    const double now = platformGetTime();
+    if (g_rfStage && *g_rfStage) {
+        int slot = -1;
+        for (int i = 0; i < s_rfN; i++)
+            if (s_rfNames[i] == g_rfStage) { slot = i; break; }
+        if (slot < 0 && s_rfN < 10) {
+            slot = s_rfN++;
+            s_rfNames[slot] = g_rfStage;
+        }
+        if (slot >= 0) s_rfAcc[slot] += (now - s_rfStageT0) * 1000.0;
+    }
+    if (s_rfWinT > 0.0 && now - s_rfWinT >= 1.0 && s_rfN > 0) {
+        char line[512] = "";
+        size_t off = 0;
+        for (int i = 0; i < s_rfN && off < sizeof(line) - 48; i++) {
+            const char* nm = s_rfNames[i];
+            if (!strncmp(nm, "rf.", 3)) nm += 3;  // 剥前缀
+            snprintf(line + off, sizeof(line) - off, "%s=%.2f ", nm,
+                     s_rfAcc[i] / (now - s_rfWinT));
+            off = strlen(line);
+            s_rfAcc[i] = 0.0;
+        }
+        dbgPrint("[rfPerf] %s\n", line);
+        s_rfWinT = now;   // (#2703修) 仅打印时重置窗口(无条件重置=永不满足1s)
+    } else if (s_rfWinT <= 0.0) {
+        s_rfWinT = now;   // 首次初始化
+    }
+    s_rfStageT0 = now;
+    g_rfStage = s;
+}
 // ui段细分标记 (#9656: u.renderFrame=renderFrame内部 / u.hitRegion=
 // updateWindowHitRegion / u.frameLogic=跳帧路径updateViewerFrameLogic)
 const char* g_uiStage = "";
@@ -962,6 +1000,25 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         }
     }
 #endif
+    // (#2703风主令) 拖动期图片位置=渲染提交时刻的最新鼠标位置直接计算:
+    // 主循环 input 阶段(帧开头)算的 offsetX 到渲染(帧末尾)之间隔着整帧的
+    // 物理/特效耗时(低特效拖动期可达数百ms) → MVP 用的是几百ms前的鼠标位置
+    // =拖动延迟巨大(渲染帧率不降也卡)。此处渲染时刻即时读硬件光标重算
+    // (与 input_handler 拖动分支同公式同数据源, 松手零跳变), 图片位置更新
+    // 率=渲染提交率, 25fps 渲染也即时跟随。水波/粒子 GPU 侧鼠标 uniform
+    // 由 mousesample 每 90Hz 步进回写 lastMouseX/Y, 同样是最新位置。
+    if (v.isDragging) {
+        POINT pt;
+        if (GetCursorPos(&pt)) {
+            float nx = v.dragOffX + (float)((double)pt.x - v.dragStartX);
+            float ny = v.dragOffY + (float)((double)pt.y - v.dragStartY);
+            if (nx != v.offsetX || ny != v.offsetY) {
+                v.offsetX = nx;  v.offsetY = ny;
+                v.targetOffsetX = nx;  v.targetOffsetY = ny;
+                v.needsUpdate = true;
+            }
+        }
+    }
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
@@ -1552,7 +1609,7 @@ static double videoShownFps() {
 double renderVideoShownFps() { return videoShownFps(); }
 
 void renderFrame() {
-    g_rfStage = "rf.logic";
+    rfStageMark("rf.logic");
     updateViewerFrameLogic();
 
     auto& v = g_viewer;
@@ -1590,7 +1647,7 @@ void renderFrame() {
 #endif
     uia::pumpEvents();   // 通用UI自动化: 到期注入事件发射(官方io事件队列)
     ImGui::NewFrame();
-    g_rfStage = "rf.theme";
+    rfStageMark("rf.theme");
 
     // #2220: 消费Esc弹窗关闭请求 — 必须在所有BeginPopup之前 → 当帧即关
     consumeCloseImGuiPopupsRequest();
@@ -1623,7 +1680,7 @@ void renderFrame() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##fcc", nullptr, flags);
-    g_rfStage = "rf.imgwin";
+    rfStageMark("rf.imgwin");
 
     if (v.dimsLoaded && v.baseW > 0 && v.baseH > 0 && v.textureId &&
         !v.imageHidden) { // 隐藏模式不建 ##img 占位/不画曲线overlay
@@ -1651,7 +1708,7 @@ void renderFrame() {
     }
 
     // 信息栏（桌面壁纸模式不显示；音乐封面不显示）
-    g_rfStage = "rf.infobar";
+    rfStageMark("rf.infobar");
     if (v.infoBarVisible && !desktopWallpaperIsActive()) {
         float alpha = 1.0f;
         float rem = (float)(v.infoBarHideTime - v.currentTime);
@@ -2605,7 +2662,7 @@ void renderFrame() {
 
     // 提示文字（Toast）— 显示在鼠标光标上方
     // 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
-    g_rfStage = "rf.toast";
+    rfStageMark("rf.toast");
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
@@ -2650,7 +2707,7 @@ void renderFrame() {
         v.needsUpdate = true;
     }
 
-    g_rfStage = "rf.popups";
+    rfStageMark("rf.popups");
     // 后台忙碌提示(#2103) — 图片左下角黑边黄字(热重载/编译Shader/插件/
     // 扩展/预加载图片/视频/缩略图)。前景绘制(最上层, 不被面板遮挡)。
     busy::draw();
@@ -2688,7 +2745,7 @@ void renderFrame() {
     ImGui::End();
     ImGui::PopStyleVar(2);
 
-    g_rfStage = "rf.panels";
+    rfStageMark("rf.panels");
     // 安装向导窗口(##fcc End 之后作为独立顶层窗口, 需要交互!)
     selfInstWizardHook();
 
@@ -2777,7 +2834,7 @@ void renderFrame() {
     // 插件/扩展付费对话框(插件单独收费; 独立于主体通道; 任意模式照常弹出)
     extpay::renderDialog();
 
-    g_rfStage = "rf.tick";
+    rfStageMark("rf.tick");
     // 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
     // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 为纯置脏）。
     // 桌面壁纸模式的 persistConfig 走 settingsSaveNow 立即落盘，不依赖本 tick。
@@ -2909,16 +2966,18 @@ void renderFrame() {
         }
     }
 
-    g_rfStage = "rf.render";
+    rfStageMark("rf.render");
     // 弹出全局UI字体
     if (uiFont)
         ImGui::PopFont();
     // 弹出字号PushFont
     ImGui::PopFont();
 
+    rfStageMark("rf.snapshot");
     uia::snapshotWindows();   // 通用UI自动化: 窗口树快照(ui.query数据源)
+    rfStageMark("rf.igrender");
     ImGui::Render();
-    g_rfStage = "";
+    rfStageMark("");
 }
 
 // ============================================================================

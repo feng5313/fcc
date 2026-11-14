@@ -1069,7 +1069,38 @@ void updateWindowHitRegion() {
 #endif
 
     // EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
-    if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
+    // (#2703) 手势期全屏化: 拖动/缩放/旋转中区域随图片每帧变化 → 每帧
+    // 提交SetWindowRgn, 而DWM侧同步等GPU在弱GPU+特效积压时50~500ms/次
+    // (xin UHD620实测日志实锤) → 应用速率<<提交速率 → 裁剪区域滞后数百
+    // ms → 图片已渲染到新位置却被旧窗口区域裁掉不可见 = "帧率正常但图片
+    // 移动延迟巨大"真凶。手势期一次性扩为全屏区域后停更: 全屏覆盖任意
+    // 手势目的地, 零后续提交; 命中语义不变(穿透由下方PtInRegion
+    // (s_interactiveRgn)独立判定, btnHeld冻结沿用); 松手后作废缓存, 下帧
+    // EqualRgn失配自动恢复精确区域。
+    static bool s_gestureRgnFull = false;
+    const bool gesture = (g_viewer.isDragging || g_viewer.zoomAnimating ||
+                          g_viewer.rotAnimating || g_viewer.offsetAnimating) &&
+                         !forceFullScreen;
+    if (s_gestureRgnFull && !gesture) {
+        // 手势结束: 作废缓存, 强制下一帧恢复精确区域提交
+        s_gestureRgnFull = false;
+        if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
+    }
+    if (gesture) {
+        if (!s_gestureRgnFull) {
+            HRGN full = CreateRectRgn(0, 0, (int)g_viewer.screenW,
+                                      (int)g_viewer.screenH);
+            if (full) {
+                s_gestureRgnFull = true;
+                if (s_lastSetRgn) {
+                    DeleteObject(s_lastSetRgn);
+                    s_lastSetRgn = nullptr;
+                }
+                queueWindowRgn(full);   // 拥有权转移给侧线程
+            }
+        }
+        DeleteObject(targetRgn);   // 本帧构建区域弃用(全屏已覆盖)
+    } else if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
         DeleteObject(targetRgn);
     } else if (glStormActive()) {
         // #9640: GL初始化风暴期(worker窗口创建/视频rc_create驱动争用窗口) —

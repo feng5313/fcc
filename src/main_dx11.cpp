@@ -5144,6 +5144,12 @@ static int mainImpl(int argc, char** argv) {
 
         double curTime = platformGetTime();
 
+        // (#2703统一采样) 统一鼠标采样/平滑 — 固定频率(mouseFps,默认90Hz,
+        // 每步直接GetCursorPos=真采样率)帧率无关推进。必须在 processWin32Input
+        // (trackCursor) 之前: trackCursor 消费统一采样点(不再独立GetCursorPos),
+        // 拖动offset/区域判定/水波轨迹/粒子交互/lastMouseX 全部同源同时刻。
+        mousesample::update(curTime);
+
         // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
         double _tHitStart = platformGetTime();
         updateWindowHitRegion();
@@ -5153,9 +5159,6 @@ static int mainImpl(int argc, char** argv) {
         processWin32Input(curTime, &inputBreak);
         tInput = inputBreak.kbMouseSec;
         tCursor = inputBreak.cursorSec;
-        // 统一鼠标采样/平滑 — 固定频率(mouseFps,默认90Hz,与物理帧率无关)帧率无关推进。
-        // 须在 trackCursor(写入 lastMouseX/Y)之后、各 GPU 消费方(水波/粒子)之前调用。
-        mousesample::update(curTime);
         // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
         // 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
         // (#2573自锁根修) 安装向导勾选了清理→先关D3D设备再清(设备在世时
@@ -6292,6 +6295,21 @@ static int mainImpl(int argc, char** argv) {
                 updateWindowHitRegion();
                 double _hrMs = (platformGetTime() - _tHRS) * 1000.0;
                 if (_hrMs > 30.0) dbgPrint("[ui探针] hitRegion %.1fms\n", _hrMs);
+                // (#2703) hitRegion 1s均值统计(与rfPerf同一诊断体系)
+                {
+                    static double s_hrAcc = 0.0, s_hrWinT = 0.0;
+                    static int s_hrN = 0;
+                    s_hrAcc += _hrMs; s_hrN++;
+                    const double nowHR = platformGetTime();
+                    if (s_hrWinT > 0.0 && nowHR - s_hrWinT >= 1.0) {
+                        dbgPrint("[rfPerf] hitRegion=%.2f n=%d\n",
+                                 s_hrAcc / (double)s_hrN, s_hrN);
+                        s_hrAcc = 0.0; s_hrN = 0;
+                        s_hrWinT = nowHR;   // (#2703修) 仅打印时重置窗口
+                    } else if (s_hrWinT <= 0.0) {
+                        s_hrWinT = nowHR;   // 首次初始化
+                    }
+                }
             } else {
                 g_uiStage = "u.frameLogic";
                 updateViewerFrameLogic();
