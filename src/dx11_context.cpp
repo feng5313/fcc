@@ -4621,6 +4621,15 @@ void dx11Present(int syncInterval) {
                 g_dx11.swapChain->Present(syncInterval, pflags);
                 pkdiag::p0Result(platformGetTime() - _p0);
                 presented = true;
+                // (#2703) 拖动延迟测量链③呈现完成(pmode0路径) — 旧版仅
+                // pmode2 有打点, fpsMode=1(自定义上限, 用户最常用)恒走
+                // 此分支 → drag.mouseToPresentMs 恒 0 (xin 4K 实测)。
+                {
+                    extern double g_dragPresentT;
+                    extern double g_dragMouseT;
+                    if (g_dragMouseT > 0.0)
+                        g_dragPresentT = platformGetTime();
+                }
             }
         }
     }
