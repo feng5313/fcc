@@ -181,8 +181,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     // 云海薄核radV.y≈2被y向跳采=层间空洞。
     // 正解=大核写L1半分辨率增量网格: 核=纯平滑高斯无任何细节, 半分辨率
     // 采样零损失; 低网格内**逐体素**写入(无跳采)+merge端三线性上
-    // 采样=平滑场。成本÷8且低体素半径cap12等比=每粒子上限~7200低体素
-    // ×90≈65万原子加/帧封顶=性能与size解耦保持(风主令恒定预算)。
+    // 采样=平滑场。成本÷8+写入预算cap(十③12000低体素/粒子, ×90≈108万
+    // 原子加/帧封顶)=性能与size解耦保持(风主令恒定预算)。
     // 分级: 胖核(rMax>6且rMin>1.8)→L1; 细核/薄核(燃香炊烟蒸气柱/云海薄
     // 饼)全采本就便宜(体积∝rMax²·rMin)且保真→L0。sv3平台核在两分支同式
     // (0.72r恒幅平台+外缘渐隐, 盘间谷深gate全灭根因#2663同构)
@@ -217,12 +217,18 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     float rMaxV = max(radV.x, max(radV.y, radV.z));
     float rMinV = min(radV.x, min(radV.y, radV.z));
     if (rMaxV > 6.0 && rMinV > 1.8) {
-        // L1半分辨率: gridLo=ceil(gridN/2)(cpp同式建buffer); 低体素半径cap12
-        // 等比缩放守恒形态比(极端巨核size2500防预算爆炸, 并集云形态不受损)
+        // L1半分辨率: gridLo=ceil(gridN/2)(cpp同式建buffer)
+        // (#12902十③cap改写入预算, #2697竖条纹根修): 旧固定半径cap12在
+        // 深度轴超细体素下误伤 — vox.z=域深160px/nz48=3.33px仅vox.x的1/3,
+        // 核radV.z天然巨大(雾气600px→57.7)→max轴等比cap把x/y也压4.8倍
+        // (核768px→160px)→90粒子团散布=串珠块状+竖条纹(风主t_13-33-28
+        // 实锤)。改按写入量预算: vol=(4/3)π·ax·ay·az×0.52(椭球占比),
+        // 超12000低体素才等比缩(≈24³球/粒子, ×90≈108万原子加/帧封顶);
+        // 雾气600px vol≈917/白云260 vol≈415均不触发=核物理尺寸保真
         float3 gridLo = ceil(uGrid.xyz * 0.5);
         float3 radVLo = radV * 0.5;
-        float rm = max(radVLo.x, max(radVLo.y, radVLo.z));
-        if (rm > 12.0) radVLo *= 12.0 / rm;
+        float volLo = 4.18879 * radVLo.x * radVLo.y * radVLo.z * 0.52;
+        if (volLo > 12000.0) radVLo *= pow(12000.0 / volLo, 1.0 / 3.0);
         SPLAT_BOX(smokeAccLo, gridLo, radVLo)
     } else {
         SPLAT_BOX(smokeAcc, gridN, radV)
