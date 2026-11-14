@@ -437,8 +437,8 @@ static int particleCountCapOf(int typeIdx, int variant = -1) {
     return 120;
   if (typeIdx == (int)ParticleType::Rain)
     return 80;
-  if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): 体积特效上限24
-    return 24;
+  if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): #13085风主令上限300
+    return 300;
   if (typeIdx == (int)ParticleType::Lightning)
     return 6;
   if (typeIdx == (int)ParticleType::SnowHail)
@@ -953,9 +953,11 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   // (#12902八②③)雾气600/毒气380; (#12902八④)燃香90(旧55×kSv3核≈3px<
   // 体素20px=稀释殆尽不显示根因之一)
   static const float kSize[10]   = {260.f,320.f,135.f,600.f,380.f, 185.f,150.f,90.f,170.f,90.f};
-  // count=maxParticles: 云组满上限90连续云面(稀疏=离散团根因)
-  static const float kCount[10]  = {90,70,90,90,70, 45,45,24,26,30};
-  static const float kRate[10]   = {12,14,16,14,9, 14,9,9,10,5};
+  // count=maxParticles: #13085风主令全10变体统一配额300(稳态粒子数由rate×life
+  // 决定, 配额只是上限 — 不再因旧24/45/90上限截断云团连续性)
+  static const float kCount[10]  = {300,300,300,300,300, 300,300,300,300,300};
+  // rate=发射率: #13085风主令全10变体统一默认16 (旧按变体语义12/14/9/5等)
+  static const float kRate[10]   = {16,16,16,16,16, 16,16,16,16,16};
   static const float kSpeed[10]  = {3.5f,3.0f,3.5f,1.6f,2.5f, 3.0f,2.0f,2.5f,3.0f,2.0f};
   static const float kLife[10]   = {7,7,8,9,8, 8,8,10,8,11};
   // vfxC: (#12902②)全10变体=变化速度0-1.5(→morph形态演化0.15×vfxC相位/s;
@@ -1591,8 +1593,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
                             paramLightness_);
     break;
   case ParticleType::Smoke:
-    particleCount_ = 8;      // v58: 默认最大粒子数8
-    paramEmitRate_ = 1.0f;   // v58: 发射速率默认1
+    particleCount_ = 300;      // #13085风主令: 默认最大粒子数300 (旧8太稀薄)
+    paramEmitRate_ = 16.0f;    // #13085风主令: 发射率默认16 (旧1)
     paramSize_ = 300.0f;     // v58: 恢复300
     paramSpeed_ = 1.0f;      // v58: 发射速度默认1
     emitPositionMode_ = 4;   // 固定位置 (v58: 烟雾默认固定位置升腾)
@@ -5191,7 +5193,7 @@ bool initParticleUI(int screenW, int screenH) {
            cp.settings.vfxE = p.value("vfxE", 0.0f); // 直接读角度0~360°
           cp.settings.vfxF = p.value("vfxF", 0.0f);
           cp.settings.smokeBrushK = std::clamp(
-              p.value("smokeBrushK", 0.10f), -1.0f, 1.0f);   // #12635-2
+              p.value("smokeBrushK", -0.2f), -1.0f, 1.0f);   // #12635-2/#13085
           cp.settings.glowR = p.value("glowR", 0.2196f);
           cp.settings.glowG = p.value("glowG", 0.7412f);
           cp.settings.glowB = p.value("glowB", 0.9725f);
@@ -6234,14 +6236,10 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.dirZ = 0.0f; // 禁止默认冲镜头
       if (t == 11 || t == 12) {
         // 烟/雾: 大小跟面板滑条走 (禁强制320~520把滑条锁死)
-        // #2669云组(sv0-4体积云团簇)=90: 24上限压制kCount=52→粒子全交叠
-        // 成单一巨团=棉球根因; 烟组(sv5-9柱/团)=45(sv5热汽kCount=40需>24;
-        // splat成本廉, march分辨率固定不随粒子数涨)
+        // #13085风主令: 云组(sv0-4)/烟组(sv5-9)配额上限统一300 — 旧24/45/90
+        // 截断云团连续性(splat成本廉, march分辨率固定不随粒子数涨)
         // textureIndex=-1=类型默认(sv0云组), 0-4云组, 兼容122+sv域
-        int tiV = e.textureIndex;
-        if (tiV >= 122 && tiV <= 131) tiV -= 122;
-        const bool cloudGrpV = (t == 12 && tiV >= -1 && tiV < 5);
-        e.maxParticles = std::min(e.maxParticles, cloudGrpV ? 90 : 45);
+        e.maxParticles = std::min(e.maxParticles, 300);
         e.emitRate = std::min(e.emitRate, 30.0f);
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 300.0f;
